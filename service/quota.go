@@ -456,6 +456,11 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 	if err != nil {
 		return err
 	}
+	// 分组模式下跳过 Token 自身的 RemainQuota 检查和扣减
+	if token.TokenGroupId > 0 {
+		// 分组额度已在中间件层检查，这里不扣减 Token 自身额度
+		return nil
+	}
 	if !relayInfo.TokenUnlimited && token.RemainQuota < quota {
 		return fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", logger.FormatQuota(token.RemainQuota), logger.FormatQuota(quota))
 	}
@@ -506,6 +511,20 @@ func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 	if sendEmail {
 		if (quota + preConsumedQuota) != 0 {
 			checkAndSendQuotaNotify(relayInfo, quota, preConsumedQuota)
+		}
+	}
+
+	// 更新令牌分组已用额度
+	if relayInfo != nil && relayInfo.TokenGroupId > 0 {
+		if common.BatchUpdateEnabled {
+			model.AddTokenGroupBatchUpdate(relayInfo.TokenGroupId, quota)
+		} else {
+			if updateErr := model.UpdateTokenGroupUsedQuota(relayInfo.TokenGroupId, quota); updateErr != nil {
+				common.SysLog(fmt.Sprintf("failed to update token group used quota: %s", updateErr.Error()))
+			}
+		}
+		if common.RedisEnabled {
+			_ = model.CacheIncrTokenGroupUsedQuota(relayInfo.TokenGroupId, int64(quota))
 		}
 	}
 
