@@ -48,6 +48,7 @@ token_group.db_error: "Token group database error, please try again later"
 token_group.quota_insufficient: "Token group quota is insufficient"
 token_group.model_forbidden: "Token group does not allow access to model {{.Model}}"
 token_group.disabled: "Token group is disabled"
+token_group.quota_exhausted: "Token group quota has been exhausted"
 
 # Redemption messages
 redemption.name_length: "Redemption code name length must be between 1-20"

@@ -56,6 +56,7 @@ const (
 	MsgTokenGroupQuotaInsufficient  = "token_group.quota_insufficient"
 	MsgTokenGroupModelForbidden     = "token_group.model_forbidden"
 	MsgTokenGroupDisabled           = "token_group.disabled"
+	MsgTokenGroupQuotaExhausted     = "token_group.quota_exhausted"
 )
 
 // Redemption related messages

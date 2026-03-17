@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -386,6 +387,48 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 		c.Set("token_model_limit", token.GetModelLimitsMap())
 	} else {
 		c.Set("token_model_limit_enabled", false)
+	}
+	// Token Group 额度和模型权限检查
+	if token.TokenGroupId > 0 {
+		tokenGroup, err := model.GetTokenGroupCache(token.TokenGroupId)
+		if err != nil {
+			abortWithOpenAiMessage(c, http.StatusInternalServerError, "获取令牌分组信息失败")
+			return fmt.Errorf("获取令牌分组信息失败: %w", err)
+		}
+		if tokenGroup.Status != common.TokenStatusEnabled {
+			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgTokenGroupDisabled))
+			return fmt.Errorf("令牌分组已禁用")
+		}
+		// 额度检查：分组已用 < 分组上限
+		if tokenGroup.UsedQuota >= tokenGroup.QuotaLimit {
+			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgTokenGroupQuotaExhausted))
+			return fmt.Errorf("令牌分组额度已用尽")
+		}
+		// 覆盖 token_quota 为分组剩余额度
+		c.Set("token_unlimited_quota", false)
+		c.Set("token_quota", tokenGroup.QuotaLimit-tokenGroup.UsedQuota)
+
+		// 模型权限交集
+		if tokenGroup.ModelLimitsEnabled {
+			groupModels := tokenGroup.GetModelLimitsMap()
+			if token.ModelLimitsEnabled {
+				// 交集
+				tokenModels := token.GetModelLimitsMap()
+				intersected := make(map[string]bool)
+				for m := range groupModels {
+					if tokenModels[m] {
+						intersected[m] = true
+					}
+				}
+				c.Set("token_model_limit_enabled", true)
+				c.Set("token_model_limit", intersected)
+			} else {
+				c.Set("token_model_limit_enabled", true)
+				c.Set("token_model_limit", groupModels)
+			}
+		}
+
+		common.SetContextKey(c, constant.ContextKeyTokenGroupId, tokenGroup.Id)
 	}
 	common.SetContextKey(c, constant.ContextKeyTokenGroup, token.Group)
 	common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, token.CrossGroupRetry)

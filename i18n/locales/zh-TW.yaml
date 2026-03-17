@@ -49,6 +49,7 @@ token_group.db_error: "令牌分組資料庫錯誤，請稍後重試"
 token_group.quota_insufficient: "令牌分組額度不足"
 token_group.model_forbidden: "令牌分組不允許存取模型 {{.Model}}"
 token_group.disabled: "令牌分組已停用"
+token_group.quota_exhausted: "令牌分組額度已用盡"
 
 # Redemption messages
 redemption.name_length: "兌換碼名稱長度必須在1-20之間"
