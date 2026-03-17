@@ -135,3 +135,20 @@ func GetAllTokenGroups(userId int, offset int, limit int) ([]*TokenGroup, int64,
 	err = query.Order("id desc").Offset(offset).Limit(limit).Find(&groups).Error
 	return groups, total, err
 }
+
+// IsTokenGroupNameDuplicated checks if a token group name already exists for the user (excluding excludeId).
+func IsTokenGroupNameDuplicated(userId int, excludeId int, name string) (bool, error) {
+	var count int64
+	query := DB.Model(&TokenGroup{}).Where("user_id = ? AND name = ?", userId, name)
+	if excludeId > 0 {
+		query = query.Where("id != ?", excludeId)
+	}
+	err := query.Count(&count).Error
+	return count > 0, err
+}
+
+// AssignTokensToGroup sets the token_group_id for the given token IDs (only for the specified user).
+func AssignTokensToGroup(tokenIds []int, userId int, groupId int) error {
+	return DB.Model(&Token{}).Where("id IN ? AND user_id = ?", tokenIds, userId).
+		Update("token_group_id", groupId).Error
+}
