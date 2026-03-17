@@ -38,6 +38,18 @@ token.exhausted: "該令牌額度已用盡 TokenStatusExhausted[sk-{{.Prefix}}**
 token.status_unavailable: "該令牌狀態不可用"
 token.db_error: "無效的令牌，資料庫查詢出錯，請聯繫管理員"
 
+# Token group messages
+token_group.name_empty: "令牌分組名稱不能為空"
+token_group.name_too_long: "令牌分組名稱過長"
+token_group.not_found: "令牌分組不存在"
+token_group.quota_negative: "令牌分組額度不能為負數"
+token_group.quota_exceed_user: "令牌分組總額度超出使用者額度"
+token_group.has_tokens: "無法刪除仍有令牌的分組"
+token_group.db_error: "令牌分組資料庫錯誤，請稍後重試"
+token_group.quota_insufficient: "令牌分組額度不足"
+token_group.model_forbidden: "令牌分組不允許存取模型 {{.Model}}"
+token_group.disabled: "令牌分組已停用"
+
 # Redemption messages
 redemption.name_length: "兌換碼名稱長度必須在1-20之間"
 redemption.count_positive: "兌換碼個數必須大於0"

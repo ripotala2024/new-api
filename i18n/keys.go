@@ -44,6 +44,20 @@ const (
 	MsgTokenDbError              = "token.db_error"
 )
 
+// Token group related messages
+const (
+	MsgTokenGroupNameEmpty          = "token_group.name_empty"
+	MsgTokenGroupNameTooLong        = "token_group.name_too_long"
+	MsgTokenGroupNotFound           = "token_group.not_found"
+	MsgTokenGroupQuotaNegative      = "token_group.quota_negative"
+	MsgTokenGroupQuotaExceedUser    = "token_group.quota_exceed_user"
+	MsgTokenGroupHasTokens          = "token_group.has_tokens"
+	MsgTokenGroupDbError            = "token_group.db_error"
+	MsgTokenGroupQuotaInsufficient  = "token_group.quota_insufficient"
+	MsgTokenGroupModelForbidden     = "token_group.model_forbidden"
+	MsgTokenGroupDisabled           = "token_group.disabled"
+)
+
 // Redemption related messages
 const (
 	MsgRedemptionNameLength        = "redemption.name_length"
