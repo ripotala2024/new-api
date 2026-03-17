@@ -29,3 +29,45 @@ data/
 .gomodcache/
 .gocache-temp
 .gopath
+
+# 灵妙AI开发助手自动添加
+*.log
+.specstory/
+log/
+logs/
+**/AGENTS.md
+**/WARP.md
+**/GEMINI.md
+.bmad/
+.claude/commands/bmad/
+.cursor/rules/bmad/
+.cursor/rules/root-prompt.mdc
+
+# MCP反馈端口文件（灵妙AI开发助手自动添加）
+.mcp-feedback-port
+
+# 点思工坊工作流目录（灵妙AI开发助手自动添加）
+.diansi/workflows
+
+# 数据库数据目录（灵妙AI开发助手自动添加）
+mysql_data/
+redis_data/
+pgvector_data/
+
+# 进程ID文件目录（灵妙AI开发助手自动添加）
+.pids/
+
+# 本地设置文件（灵妙AI开发助手自动添加）
+.claude/settings.local.json
+
+# Cursor Rules 自动生成文件（灵妙AI开发助手自动添加）
+.cursor/rules/AIB_BASE_RULE.mdc
+.cursor/rules/root-prompt.mdc
+.cursor/rules/root-prompt.md
+
+# Claude-Mem Cursor 集成文件（灵妙AI开发助手自动添加）
+.cursor/rules/claude-mem-context.mdc
+.cursor/hooks.json
+
+# Gemini CLI 本地配置（灵妙AI开发助手自动添加）
+.gemini/
