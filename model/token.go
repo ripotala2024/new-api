@@ -325,6 +325,13 @@ func (token *Token) SelectUpdate() (err error) {
 }
 
 func (token *Token) Delete() (err error) {
+	// 如果属于分组，减少分组 UsedQuota
+	if token.TokenGroupId > 0 && token.UsedQuota > 0 {
+		_ = UpdateTokenGroupUsedQuota(token.TokenGroupId, -token.UsedQuota)
+		if common.RedisEnabled {
+			_ = cacheIncrTokenGroupUsedQuota(token.TokenGroupId, -int64(token.UsedQuota))
+		}
+	}
 	defer func() {
 		if shouldUpdateRedis(true, err) {
 			gopool.Go(func() {
@@ -466,6 +473,20 @@ func BatchDeleteTokens(ids []int, userId int) (int, error) {
 	if err := tx.Where("user_id = ? AND id IN (?)", userId, ids).Delete(&Token{}).Error; err != nil {
 		tx.Rollback()
 		return 0, err
+	}
+
+	// 更新分组 UsedQuota
+	groupQuotaDeltas := make(map[int]int)
+	for _, t := range tokens {
+		if t.TokenGroupId > 0 && t.UsedQuota > 0 {
+			groupQuotaDeltas[t.TokenGroupId] += t.UsedQuota
+		}
+	}
+	for groupId, delta := range groupQuotaDeltas {
+		_ = UpdateTokenGroupUsedQuota(groupId, -delta)
+		if common.RedisEnabled {
+			_ = cacheIncrTokenGroupUsedQuota(groupId, -int64(delta))
+		}
 	}
 
 	if err := tx.Commit().Error; err != nil {
