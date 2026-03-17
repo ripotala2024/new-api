@@ -62,6 +62,7 @@ const EditTokenModal = (props) => {
   const formApiRef = useRef(null);
   const [models, setModels] = useState([]);
   const [groups, setGroups] = useState([]);
+  const [tokenGroups, setTokenGroups] = useState([]);
   const isEdit = props.editingToken.id !== undefined;
 
   const getInitValues = () => ({
@@ -73,6 +74,7 @@ const EditTokenModal = (props) => {
     model_limits: [],
     allow_ips: '',
     group: '',
+    group_id: 0,
     cross_group_retry: false,
     tokenCount: 1,
   });
@@ -149,6 +151,25 @@ const EditTokenModal = (props) => {
     }
   };
 
+  const loadTokenGroups = async () => {
+    try {
+      const res = await API.get('/api/token-group/', {
+        params: { p: 1, page_size: 100 },
+      });
+      const { success, data } = res.data;
+      if (success) {
+        setTokenGroups(
+          (data.data || [])
+            .filter((g) => g.status === 1)
+            .map((g) => ({
+              label: g.name,
+              value: g.id,
+            })),
+        );
+      }
+    } catch (_) {}
+  };
+
   const loadToken = async () => {
     setLoading(true);
     let res = await API.get(`/api/token/${props.editingToken.id}`);
@@ -179,6 +200,7 @@ const EditTokenModal = (props) => {
     }
     loadModels();
     loadGroups();
+    loadTokenGroups();
   }, [props.editingToken.id]);
 
   useEffect(() => {
@@ -376,6 +398,24 @@ const EditTokenModal = (props) => {
                         label={t('令牌分组')}
                         style={{ width: '100%' }}
                       />
+                    )}
+                  </Col>
+                  <Col span={24}>
+                    <Form.Select
+                      field='group_id'
+                      label={t('所属分组')}
+                      placeholder={t('未分组')}
+                      optionList={[
+                        { label: t('未分组'), value: 0 },
+                        ...tokenGroups,
+                      ]}
+                      showClear
+                      style={{ width: '100%' }}
+                    />
+                    {values.group_id > 0 && (
+                      <div className='text-xs text-orange-500 mt-1'>
+                        {t('由分组控制')}
+                      </div>
                     )}
                   </Col>
                   <Col

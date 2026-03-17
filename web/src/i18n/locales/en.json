@@ -3309,6 +3309,23 @@
     "输入价格：{{symbol}}{{price}} / 1M tokens": "Input Price: {{symbol}}{{price}} / 1M tokens",
     "输出价格 {{symbol}}{{price}} / 1M tokens": "Output Price {{symbol}}{{price}} / 1M tokens",
     "输出价格：{{symbol}}{{price}} / 1M tokens": "Output Price: {{symbol}}{{price}} / 1M tokens",
-    "输出价格：{{symbol}}{{total}} / 1M tokens": "Output Price: {{symbol}}{{total}} / 1M tokens"
+    "输出价格：{{symbol}}{{total}} / 1M tokens": "Output Price: {{symbol}}{{total}} / 1M tokens",
+    "令牌列表": "Token List",
+    "令牌分组管理": "Token Group Management",
+    "分组名称": "Group Name",
+    "额度上限": "Quota Limit",
+    "使用率": "Usage",
+    "模型限制": "Model Limits",
+    "Token数量": "Token Count",
+    "管理Token": "Manage Tokens",
+    "创建分组": "Create Group",
+    "编辑分组": "Edit Group",
+    "由分组控制": "Controlled by group",
+    "所属分组": "Token Group",
+    "未分组": "Ungrouped",
+    "可分配额度": "Available Quota",
+    "确认删除该分组？删除后组内令牌将变为未分组状态。": "Are you sure you want to delete this group? Tokens in this group will become ungrouped.",
+    "删除分组": "Delete Group",
+    "个模型": "models"
   }
 }

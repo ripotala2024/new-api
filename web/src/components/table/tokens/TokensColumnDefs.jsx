@@ -473,6 +473,17 @@ export const getTokensColumns = ({
       render: (text, record) => renderGroupColumn(text, record, t),
     },
     {
+      title: t('所属分组'),
+      dataIndex: 'group_name',
+      key: 'token_group',
+      render: (text) => {
+        if (!text) {
+          return <Tag color='grey' shape='circle'>{t('未分组')}</Tag>;
+        }
+        return <Tag color='blue' shape='circle'>{text}</Tag>;
+      },
+    },
+    {
       title: t('密钥'),
       key: 'token_key',
       render: (text, record) =>

@@ -18,12 +18,23 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import React from 'react';
+import { Tabs, TabPane } from '@douyinfe/semi-ui';
+import { useTranslation } from 'react-i18next';
 import TokensTable from '../../components/table/tokens';
+import TokenGroupsTable from '../../components/table/token-groups';
 
 const Token = () => {
+  const { t } = useTranslation();
   return (
     <div className='mt-[60px] px-2'>
-      <TokensTable />
+      <Tabs type='line'>
+        <TabPane tab={t('令牌列表')} itemKey='tokens'>
+          <TokensTable />
+        </TabPane>
+        <TabPane tab={t('令牌分组')} itemKey='groups'>
+          <TokenGroupsTable />
+        </TabPane>
+      </Tabs>
     </div>
   );
 };
