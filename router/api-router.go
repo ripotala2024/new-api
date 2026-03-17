@@ -255,6 +255,22 @@ func SetApiRouter(router *gin.Engine) {
 			tokenRoute.POST("/batch", controller.DeleteTokenBatch)
 		}
 
+		tokenGroupRoute := apiRouter.Group("/token-group")
+		tokenGroupRoute.Use(middleware.UserAuth())
+		{
+			tokenGroupRoute.GET("/", controller.GetTokenGroups)
+			tokenGroupRoute.POST("/", controller.CreateTokenGroup)
+			tokenGroupRoute.PUT("/", controller.UpdateTokenGroup)
+			tokenGroupRoute.DELETE("/:id", controller.DeleteTokenGroup)
+			tokenGroupRoute.GET("/:id/tokens", controller.GetTokenGroupTokens)
+			tokenGroupRoute.PUT("/:id/tokens", controller.UpdateTokenGroupTokens)
+		}
+		tokenGroupAdminRoute := apiRouter.Group("/token-group")
+		tokenGroupAdminRoute.Use(middleware.AdminAuth())
+		{
+			tokenGroupAdminRoute.GET("/all", controller.GetAllTokenGroupsAdmin)
+		}
+
 		usageRoute := apiRouter.Group("/usage")
 		usageRoute.Use(middleware.CORS(), middleware.CriticalRateLimit())
 		{
