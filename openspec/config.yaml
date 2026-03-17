@@ -1,0 +1,18 @@
+# OpenSpec Configuration
+# Project: new-api
+
+version: "1.0"
+
+project:
+  name: new-api
+  language: go
+  framework: gin
+
+paths:
+  changes: changes/
+  specs: specs/
+  archive: changes/archive/
+
+settings:
+  auto_archive: true
+  require_review: false

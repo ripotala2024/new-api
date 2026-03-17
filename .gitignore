@@ -20,7 +20,6 @@ tiktoken_cache
 .gomodcache/
 .cache
 web/bun.lock
-plans
 .claude
 
 electron/node_modules
@@ -71,3 +70,4 @@ pgvector_data/
 
 # Gemini CLI 本地配置（灵妙AI开发助手自动添加）
 .gemini/
+.ace-tool/
