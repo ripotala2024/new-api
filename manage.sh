@@ -453,3 +453,164 @@ build_and_push() {
 }
 
 # PLACEHOLDER_OPS_FUNCTIONS
+
+# === 运维工具 ===
+
+detect_db_type() {
+    # 从 docker-compose.yml 检测数据库类型
+    if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^postgres$"; then
+        echo "postgres"
+    elif docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^mysql$"; then
+        echo "mysql"
+    else
+        echo "unknown"
+    fi
+}
+
+ops_backup_db() {
+    ensure_dirs
+    local db_type
+    db_type=$(detect_db_type)
+    local timestamp
+    timestamp=$(date +%Y%m%d_%H%M%S)
+    local backup_file
+
+    case "$db_type" in
+        postgres)
+            backup_file="${BACKUP_DIR}/pg_backup_${timestamp}.sql"
+            print_step "备份 PostgreSQL 到 $backup_file..."
+            docker exec postgres pg_dump -U root -d new-api > "$backup_file"
+            ;;
+        mysql)
+            backup_file="${BACKUP_DIR}/mysql_backup_${timestamp}.sql"
+            print_step "备份 MySQL 到 $backup_file..."
+            docker exec mysql mysqldump -uroot -p123456 new-api > "$backup_file"
+            ;;
+        *)
+            print_error "未检测到运行中的数据库容器"
+            return 1
+            ;;
+    esac
+    local size
+    size=$(du -h "$backup_file" | awk '{print $1}')
+    print_info "备份完成: $backup_file ($size)"
+}
+
+ops_restore_db() {
+    local backups
+    backups=$(ls -t "$BACKUP_DIR"/*.sql 2>/dev/null)
+    if [[ -z "$backups" ]]; then
+        print_warn "未找到备份文件"
+        return
+    fi
+    echo ""
+    print_info "可用备份文件："
+    local i=1
+    local files=()
+    while IFS= read -r f; do
+        local size
+        size=$(du -h "$f" | awk '{print $1}')
+        echo "  $i) $(basename "$f") ($size)"
+        files+=("$f")
+        ((i++))
+    done <<< "$backups"
+    echo ""
+    echo -en "${CYAN}选择备份文件编号: ${NC}"
+    read -r choice
+    if [[ -z "$choice" ]] || [[ "$choice" -lt 1 ]] || [[ "$choice" -gt ${#files[@]} ]]; then
+        print_error "无效选择"
+        return 1
+    fi
+    local selected="${files[$((choice-1))]}"
+    if ! confirm "确认从 $(basename "$selected") 恢复数据库？此操作将覆盖现有数据！"; then
+        print_warn "已取消"
+        return
+    fi
+    local db_type
+    db_type=$(detect_db_type)
+    case "$db_type" in
+        postgres)
+            print_step "恢复 PostgreSQL..."
+            docker exec -i postgres psql -U root -d new-api < "$selected"
+            ;;
+        mysql)
+            print_step "恢复 MySQL..."
+            docker exec -i mysql mysql -uroot -p123456 new-api < "$selected"
+            ;;
+        *)
+            print_error "未检测到运行中的数据库容器"
+            return 1
+            ;;
+    esac
+    print_info "数据库恢复完成"
+}
+
+ops_clean_logs() {
+    echo -en "${CYAN}清理多少天前的日志？[默认 7]: ${NC}"
+    read -r days
+    days="${days:-7}"
+    local count
+    count=$(find "$LOG_DIR" -name "*.log" -mtime +"$days" 2>/dev/null | wc -l | tr -d ' ')
+    if [[ "$count" -eq 0 ]]; then
+        print_info "没有 ${days} 天前的日志文件"
+        return
+    fi
+    print_info "找到 $count 个日志文件"
+    if confirm "确认删除？"; then
+        find "$LOG_DIR" -name "*.log" -mtime +"$days" -delete
+        print_info "已清理 $count 个日志文件"
+    fi
+}
+
+ops_disk_usage() {
+    echo ""
+    print_step "磁盘总览："
+    df -h . | head -2
+    echo ""
+    print_step "项目目录大小："
+    du -sh "$DATA_DIR" "$LOG_DIR" "$BACKUP_DIR" 2>/dev/null || true
+    echo ""
+    if check_cmd docker; then
+        print_step "Docker 磁盘使用："
+        docker system df 2>/dev/null || true
+    fi
+}
+
+ops_health_check() {
+    echo ""
+    print_step "API 健康检查..."
+    local response
+    if response=$(curl -sf "$HEALTH_URL" 2>/dev/null); then
+        print_info "API 响应正常："
+        echo "$response" | python3 -m json.tool 2>/dev/null || echo "$response"
+    else
+        print_error "API 无响应"
+    fi
+    echo ""
+    print_step "端口检查..."
+    if command -v lsof &>/dev/null; then
+        lsof -i :"$APP_PORT" 2>/dev/null || print_warn "端口 $APP_PORT 未被监听"
+    elif command -v ss &>/dev/null; then
+        ss -tlnp | grep ":$APP_PORT" || print_warn "端口 $APP_PORT 未被监听"
+    fi
+}
+
+ops_show_config() {
+    echo ""
+    print_info "当前配置："
+    echo "  模式:       $(mode_label)"
+    echo "  版本:       $(get_version)"
+    echo "  端口:       $APP_PORT"
+    echo "  日志目录:   $LOG_DIR"
+    echo "  数据目录:   $DATA_DIR"
+    echo "  备份目录:   $BACKUP_DIR"
+    echo "  Compose:    $COMPOSE_FILE"
+    echo "  K3s 目录:   $K3S_DEPLOY_DIR"
+    echo ""
+    if [[ "$CURRENT_MODE" == "docker" ]] || [[ "$CURRENT_MODE" == "dev" ]]; then
+        print_step "Docker Compose 环境变量："
+        docker compose -f "$COMPOSE_FILE" config 2>/dev/null | grep -A 20 "environment:" | head -25 || true
+    fi
+}
+
+# PLACEHOLDER_MENUS
