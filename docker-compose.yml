@@ -55,6 +55,8 @@ services:
     image: redis:latest
     container_name: redis
     restart: always
+    volumes:
+      - ./data/redis:/data
     networks:
       - new-api-network
 
@@ -67,7 +69,7 @@ services:
       POSTGRES_PASSWORD: 123456  # ⚠️ IMPORTANT: Change this password in production!
       POSTGRES_DB: new-api
     volumes:
-      - pg_data:/var/lib/postgresql/data
+      - ./data/postgres:/var/lib/postgresql/data
     networks:
       - new-api-network
 #    ports:
@@ -81,15 +83,12 @@ services:
 #      MYSQL_ROOT_PASSWORD: 123456  # ⚠️ IMPORTANT: Change this password in production!
 #      MYSQL_DATABASE: new-api
 #    volumes:
-#      - mysql_data:/var/lib/mysql
+#      - ./data/mysql:/var/lib/mysql
 #    networks:
 #      - new-api-network
 #    ports:
 #      - "3306:3306"  # Uncomment if you need to access MySQL from outside Docker
 
-volumes:
-  pg_data:
-#  mysql_data:
 
 networks:
   new-api-network:
