@@ -121,3 +121,180 @@ mode_label() {
 }
 
 # PLACEHOLDER_SERVICE_FUNCTIONS
+
+# === 服务管理 ===
+
+ensure_dirs() {
+    mkdir -p "$LOG_DIR" "$DATA_DIR/postgres" "$DATA_DIR/redis" "$BACKUP_DIR"
+}
+
+# --- dev 模式 ---
+dev_start_infra() {
+    print_step "启动基础设施容器 (postgres + redis)..."
+    docker compose -f "$COMPOSE_FILE" up -d redis postgres
+    print_info "基础设施已启动"
+}
+
+dev_stop_infra() {
+    print_step "停止基础设施容器..."
+    docker compose -f "$COMPOSE_FILE" stop redis postgres
+    print_info "基础设施已停止"
+}
+
+dev_start() {
+    ensure_dirs
+    dev_start_infra
+    if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+        print_warn "$APP_NAME 已在运行 (PID: $(cat "$PID_FILE"))"
+        return
+    fi
+    print_step "启动 $APP_NAME..."
+    nohup "$APP_BINARY" --port "$APP_PORT" --log-dir "$LOG_DIR" > "$LOG_DIR/stdout.log" 2>&1 &
+    echo $! > "$PID_FILE"
+    sleep 1
+    if kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+        print_info "$APP_NAME 已启动 (PID: $(cat "$PID_FILE"))"
+    else
+        print_error "$APP_NAME 启动失败，请检查日志"
+        rm -f "$PID_FILE"
+    fi
+}
+
+dev_stop() {
+    if [[ -f "$PID_FILE" ]]; then
+        local pid
+        pid=$(cat "$PID_FILE")
+        if kill -0 "$pid" 2>/dev/null; then
+            print_step "停止 $APP_NAME (PID: $pid)..."
+            kill "$pid"
+            sleep 2
+            if kill -0 "$pid" 2>/dev/null; then
+                print_warn "进程未退出，强制终止..."
+                kill -9 "$pid" 2>/dev/null || true
+            fi
+            print_info "$APP_NAME 已停止"
+        else
+            print_warn "PID $pid 不存在，清理 PID 文件"
+        fi
+        rm -f "$PID_FILE"
+    else
+        print_warn "$APP_NAME 未在运行（无 PID 文件）"
+    fi
+    dev_stop_infra
+}
+
+dev_restart() {
+    dev_stop
+    sleep 1
+    dev_start
+}
+
+dev_status() {
+    echo ""
+    if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+        print_info "$APP_NAME 运行中 (PID: $(cat "$PID_FILE"))"
+    else
+        print_warn "$APP_NAME 未运行"
+    fi
+    echo ""
+    print_step "基础设施容器状态："
+    docker compose -f "$COMPOSE_FILE" ps redis postgres 2>/dev/null || print_warn "无法获取容器状态"
+    echo ""
+    print_step "健康检查："
+    if curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
+        print_info "API 健康检查通过"
+    else
+        print_warn "API 健康检查失败"
+    fi
+}
+
+# --- docker 模式 ---
+docker_start() {
+    ensure_dirs
+    print_step "启动所有服务..."
+    docker compose -f "$COMPOSE_FILE" up -d
+    print_info "所有服务已启动"
+}
+
+docker_stop() {
+    print_step "停止所有服务..."
+    docker compose -f "$COMPOSE_FILE" down
+    print_info "所有服务已停止"
+}
+
+docker_restart() {
+    print_step "重启所有服务..."
+    docker compose -f "$COMPOSE_FILE" restart
+    print_info "所有服务已重启"
+}
+
+docker_status() {
+    echo ""
+    docker compose -f "$COMPOSE_FILE" ps
+    echo ""
+    print_step "健康检查："
+    if curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
+        print_info "API 健康检查通过"
+    else
+        print_warn "API 健康检查失败"
+    fi
+}
+
+docker_exec_shell() {
+    print_step "进入 $APP_NAME 容器..."
+    docker exec -it "$APP_NAME" sh
+}
+
+# --- k3s 模式 ---
+k3s_start() {
+    ensure_dirs
+    print_step "部署到 K3s 集群..."
+    kubectl apply -f "$K3S_DEPLOY_DIR/"
+    print_info "K3s 部署已提交"
+    print_step "等待 Pod 就绪..."
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$APP_NAME" --timeout=120s || true
+}
+
+k3s_stop() {
+    print_step "删除 K3s 部署..."
+    kubectl delete -f "$K3S_DEPLOY_DIR/" --ignore-not-found
+    print_info "K3s 部署已删除"
+}
+
+k3s_restart() {
+    print_step "滚动重启..."
+    kubectl -n "$K3S_NAMESPACE" rollout restart deployment/"$APP_NAME"
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$APP_NAME" --timeout=120s || true
+    print_info "滚动重启完成"
+}
+
+k3s_status() {
+    echo ""
+    print_step "Pods："
+    kubectl -n "$K3S_NAMESPACE" get pods -o wide
+    echo ""
+    print_step "Services："
+    kubectl -n "$K3S_NAMESPACE" get svc
+    echo ""
+    print_step "Deployments："
+    kubectl -n "$K3S_NAMESPACE" get deployments
+}
+
+k3s_exec_shell() {
+    local pod
+    pod=$(kubectl -n "$K3S_NAMESPACE" get pods -l app="$APP_NAME" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+    if [[ -z "$pod" ]]; then
+        print_error "未找到运行中的 Pod"
+        return 1
+    fi
+    print_step "进入 Pod $pod..."
+    kubectl -n "$K3S_NAMESPACE" exec -it "$pod" -- sh
+}
+
+# --- 统一调度 ---
+do_start()   { "${CURRENT_MODE}_start"; }
+do_stop()    { "${CURRENT_MODE}_stop"; }
+do_restart() { "${CURRENT_MODE}_restart"; }
+do_status()  { "${CURRENT_MODE}_status"; }
+
+# PLACEHOLDER_LOG_FUNCTIONS
