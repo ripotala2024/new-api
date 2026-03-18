@@ -71,3 +71,6 @@ pgvector_data/
 # Gemini CLI 本地配置（灵妙AI开发助手自动添加）
 .gemini/
 .ace-tool/
+
+# Git Worktrees 隔离工作区
+.worktrees/
