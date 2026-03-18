@@ -298,3 +298,94 @@ do_restart() { "${CURRENT_MODE}_restart"; }
 do_status()  { "${CURRENT_MODE}_status"; }
 
 # PLACEHOLDER_LOG_FUNCTIONS
+
+# === 日志管理 ===
+
+log_tail_file() {
+    local lines="${1:-100}"
+    local log_file
+    log_file=$(find "$LOG_DIR" -name "*.log" -type f -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | awk '{print $2}')
+    if [[ -z "$log_file" ]]; then
+        # macOS 兼容：find 不支持 -printf
+        log_file=$(ls -t "$LOG_DIR"/*.log 2>/dev/null | head -1)
+    fi
+    if [[ -z "$log_file" ]]; then
+        print_warn "未找到日志文件"
+        return
+    fi
+    print_info "日志文件: $log_file"
+    tail -n "$lines" "$log_file"
+}
+
+log_follow() {
+    case "$CURRENT_MODE" in
+        dev)
+            local log_file
+            log_file=$(ls -t "$LOG_DIR"/*.log 2>/dev/null | head -1)
+            if [[ -z "$log_file" ]]; then
+                print_warn "未找到日志文件"
+                return
+            fi
+            print_info "实时跟踪: $log_file (Ctrl+C 退出)"
+            tail -f "$log_file"
+            ;;
+        docker)
+            print_info "实时跟踪 Docker 日志 (Ctrl+C 退出)"
+            docker compose -f "$COMPOSE_FILE" logs -f --tail=100 "$APP_NAME"
+            ;;
+        k3s)
+            print_info "实时跟踪 K3s 日志 (Ctrl+C 退出)"
+            kubectl -n "$K3S_NAMESPACE" logs -f deployment/"$APP_NAME" --tail=100
+            ;;
+    esac
+}
+
+log_errors() {
+    case "$CURRENT_MODE" in
+        dev)
+            print_info "搜索错误日志..."
+            grep -i -n "error\|panic\|fatal" "$LOG_DIR"/*.log 2>/dev/null | tail -50 || print_info "未找到错误日志"
+            ;;
+        docker)
+            print_info "搜索 Docker 错误日志..."
+            docker compose -f "$COMPOSE_FILE" logs --tail=500 "$APP_NAME" 2>/dev/null | grep -i "error\|panic\|fatal" | tail -50 || print_info "未找到错误日志"
+            ;;
+        k3s)
+            print_info "搜索 K3s 错误日志..."
+            kubectl -n "$K3S_NAMESPACE" logs deployment/"$APP_NAME" --tail=500 2>/dev/null | grep -i "error\|panic\|fatal" | tail -50 || print_info "未找到错误日志"
+            ;;
+    esac
+}
+
+log_search() {
+    echo -en "${CYAN}输入搜索关键字: ${NC}"
+    read -r keyword
+    if [[ -z "$keyword" ]]; then
+        print_warn "关键字不能为空"
+        return
+    fi
+    case "$CURRENT_MODE" in
+        dev)
+            grep -n "$keyword" "$LOG_DIR"/*.log 2>/dev/null | tail -50 || print_info "未找到匹配内容"
+            ;;
+        docker)
+            docker compose -f "$COMPOSE_FILE" logs --tail=1000 "$APP_NAME" 2>/dev/null | grep "$keyword" | tail -50 || print_info "未找到匹配内容"
+            ;;
+        k3s)
+            kubectl -n "$K3S_NAMESPACE" logs deployment/"$APP_NAME" --tail=1000 2>/dev/null | grep "$keyword" | tail -50 || print_info "未找到匹配内容"
+            ;;
+    esac
+}
+
+log_recent() {
+    echo -en "${CYAN}查看最近多少行 [默认 50]: ${NC}"
+    read -r lines
+    lines="${lines:-50}"
+    case "$CURRENT_MODE" in
+        dev)    log_tail_file "$lines" ;;
+        docker) docker compose -f "$COMPOSE_FILE" logs --tail="$lines" "$APP_NAME" ;;
+        k3s)    kubectl -n "$K3S_NAMESPACE" logs deployment/"$APP_NAME" --tail="$lines" ;;
+    esac
+}
+
+# PLACEHOLDER_BUILD_FUNCTIONS
