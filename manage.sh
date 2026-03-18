@@ -14,6 +14,7 @@ APP_NAME="new-api"
 APP_PORT=3000
 APP_BINARY="./new-api"
 PID_FILE="./new-api.pid"
+FRONTEND_PID_FILE="./frontend-dev.pid"
 LOG_DIR="./logs"
 COMPOSE_FILE="./docker-compose.yml"
 K3S_DEPLOY_DIR="./deploy/k3s"
@@ -74,13 +75,15 @@ check_cmd() {
 
 check_dependencies() {
     local warnings=0
-    if ! check_cmd docker; then
-        print_warn "docker 未安装，部分功能不可用"
-        ((warnings++))
-    fi
-    if ! docker compose version &>/dev/null 2>&1; then
-        print_warn "docker compose 不可用，部分功能不可用"
-        ((warnings++))
+    if [[ "$CURRENT_MODE" == "docker" ]]; then
+        if ! check_cmd docker; then
+            print_warn "docker 未安装，docker 模式不可用"
+            ((warnings++))
+        fi
+        if ! docker compose version &>/dev/null 2>&1; then
+            print_warn "docker compose 不可用，docker 模式不可用"
+            ((warnings++))
+        fi
     fi
     if [[ "$CURRENT_MODE" == "dev" ]]; then
         check_cmd go   || { print_warn "go 未安装，无法编译后端"; ((warnings++)); }
@@ -129,34 +132,98 @@ ensure_dirs() {
 }
 
 # --- dev 模式 ---
-dev_start_infra() {
-    print_step "启动基础设施容器 (postgres + redis)..."
-    docker compose -f "$COMPOSE_FILE" up -d redis postgres
-    print_info "基础设施已启动"
+dev_install_deps() {
+    print_step "安装 Go 依赖..."
+    go mod download
+    print_info "Go 依赖安装完成"
+    print_step "安装前端依赖..."
+    (cd web && bun install)
+    print_info "前端依赖安装完成"
 }
 
-dev_stop_infra() {
-    print_step "停止基础设施容器..."
-    docker compose -f "$COMPOSE_FILE" stop redis postgres
-    print_info "基础设施已停止"
+dev_build() {
+    local version
+    version=$(get_version)
+    print_step "构建前端 (version: $version)..."
+    (cd web && VITE_REACT_APP_VERSION="$version" bun run build)
+    print_info "前端构建完成: web/dist/"
+    print_step "编译后端 (version: $version)..."
+    go build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=${version}'" -o "$APP_NAME"
+    print_info "后端编译完成: ./$APP_NAME"
 }
 
 dev_start() {
     ensure_dirs
-    dev_start_infra
     if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
         print_warn "$APP_NAME 已在运行 (PID: $(cat "$PID_FILE"))"
         return
     fi
+
+    # 检查必要工具
+    if ! check_cmd go; then
+        print_error "go 未安装，无法启动开发模式"
+        return 1
+    fi
+    if ! check_cmd bun; then
+        print_error "bun 未安装，无法启动开发模式"
+        return 1
+    fi
+
+    # 安装依赖
+    dev_install_deps
+
+    # 构建前端 + 编译后端
+    dev_build
+
+    # 启动后端
     print_step "启动 $APP_NAME..."
     nohup "$APP_BINARY" --port "$APP_PORT" --log-dir "$LOG_DIR" > "$LOG_DIR/stdout.log" 2>&1 &
     echo $! > "$PID_FILE"
     sleep 1
     if kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
         print_info "$APP_NAME 已启动 (PID: $(cat "$PID_FILE"))"
+        print_info "访问地址: http://localhost:${APP_PORT}"
     else
-        print_error "$APP_NAME 启动失败，请检查日志"
+        print_error "$APP_NAME 启动失败，请检查日志: $LOG_DIR/stdout.log"
         rm -f "$PID_FILE"
+    fi
+}
+
+dev_start_frontend_dev() {
+    if [[ -f "$FRONTEND_PID_FILE" ]] && kill -0 "$(cat "$FRONTEND_PID_FILE")" 2>/dev/null; then
+        print_warn "前端开发服务器已在运行 (PID: $(cat "$FRONTEND_PID_FILE"))"
+        return
+    fi
+    if ! check_cmd bun; then
+        print_error "bun 未安装"
+        return 1
+    fi
+    (cd web && bun install)
+    print_step "启动前端开发服务器 (Vite HMR)..."
+    (cd web && nohup bun run dev > "../$LOG_DIR/frontend-dev.log" 2>&1 &
+     echo $! > "../$FRONTEND_PID_FILE")
+    sleep 2
+    if [[ -f "$FRONTEND_PID_FILE" ]] && kill -0 "$(cat "$FRONTEND_PID_FILE")" 2>/dev/null; then
+        print_info "前端开发服务器已启动 (PID: $(cat "$FRONTEND_PID_FILE"))"
+        print_info "前端热重载: http://localhost:5173"
+    else
+        print_error "前端开发服务器启动失败，请检查日志: $LOG_DIR/frontend-dev.log"
+        rm -f "$FRONTEND_PID_FILE"
+    fi
+}
+
+dev_stop_frontend_dev() {
+    if [[ -f "$FRONTEND_PID_FILE" ]]; then
+        local pid
+        pid=$(cat "$FRONTEND_PID_FILE")
+        if kill -0 "$pid" 2>/dev/null; then
+            print_step "停止前端开发服务器 (PID: $pid)..."
+            kill "$pid" 2>/dev/null || true
+            sleep 1
+            kill -9 "$pid" 2>/dev/null || true
+            print_info "前端开发服务器已停止"
+        fi
+        rm -f "$FRONTEND_PID_FILE"
     fi
 }
 
@@ -180,7 +247,7 @@ dev_stop() {
     else
         print_warn "$APP_NAME 未在运行（无 PID 文件）"
     fi
-    dev_stop_infra
+    dev_stop_frontend_dev
 }
 
 dev_restart() {
@@ -191,14 +258,16 @@ dev_restart() {
 
 dev_status() {
     echo ""
+    # 后端状态
     if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
         print_info "$APP_NAME 运行中 (PID: $(cat "$PID_FILE"))"
     else
         print_warn "$APP_NAME 未运行"
     fi
-    echo ""
-    print_step "基础设施容器状态："
-    docker compose -f "$COMPOSE_FILE" ps redis postgres 2>/dev/null || print_warn "无法获取容器状态"
+    # 前端开发服务器状态
+    if [[ -f "$FRONTEND_PID_FILE" ]] && kill -0 "$(cat "$FRONTEND_PID_FILE")" 2>/dev/null; then
+        print_info "前端开发服务器运行中 (PID: $(cat "$FRONTEND_PID_FILE"))"
+    fi
     echo ""
     print_step "健康检查："
     if curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
@@ -607,7 +676,7 @@ ops_show_config() {
     echo "  Compose:    $COMPOSE_FILE"
     echo "  K3s 目录:   $K3S_DEPLOY_DIR"
     echo ""
-    if [[ "$CURRENT_MODE" == "docker" ]] || [[ "$CURRENT_MODE" == "dev" ]]; then
+    if [[ "$CURRENT_MODE" == "docker" ]]; then
         print_step "Docker Compose 环境变量："
         docker compose -f "$COMPOSE_FILE" config 2>/dev/null | grep -A 20 "environment:" | head -25 || true
     fi
@@ -625,8 +694,10 @@ menu_service() {
         echo "  3) 重启服务"
         echo "  4) 查看状态"
         if [[ "$CURRENT_MODE" == "dev" ]]; then
-            echo "  5) 仅启动基础设施 (DB + Redis)"
-            echo "  6) 仅停止基础设施"
+            echo "  5) 安装依赖 (Go + Bun)"
+            echo "  6) 仅编译 (前端 + 后端)"
+            echo "  7) 启动前端热重载 (Vite HMR)"
+            echo "  8) 停止前端热重载"
         fi
         if [[ "$CURRENT_MODE" == "docker" ]]; then
             echo "  5) 进入容器 Shell"
@@ -646,14 +717,24 @@ menu_service() {
             4) do_status; pause ;;
             5)
                 case "$CURRENT_MODE" in
-                    dev) dev_start_infra; pause ;;
+                    dev) dev_install_deps; pause ;;
                     docker) docker_exec_shell ;;
                     k3s) k3s_exec_shell ;;
                 esac
                 ;;
             6)
                 if [[ "$CURRENT_MODE" == "dev" ]]; then
-                    dev_stop_infra; pause
+                    dev_build; pause
+                fi
+                ;;
+            7)
+                if [[ "$CURRENT_MODE" == "dev" ]]; then
+                    dev_start_frontend_dev; pause
+                fi
+                ;;
+            8)
+                if [[ "$CURRENT_MODE" == "dev" ]]; then
+                    dev_stop_frontend_dev; pause
                 fi
                 ;;
             q|Q) return ;;
