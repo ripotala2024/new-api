@@ -74,6 +74,9 @@ const EditTokenGroupModal = ({ visible, group, onClose, onSuccess }) => {
       loadModels();
       if (isEdit) {
         const vals = { ...group };
+        vals.unlimited_quota = vals.quota_limit === 0;
+        vals.max_quota = vals.quota_limit || 0;
+        vals.status = vals.status === 1;
         if (vals.model_limits) {
           vals.model_limits = vals.model_limits.split(',').filter(Boolean);
           vals.model_limits_enabled = vals.model_limits.length > 0;
@@ -91,15 +94,18 @@ const EditTokenGroupModal = ({ visible, group, onClose, onSuccess }) => {
     setLoading(true);
     try {
       const payload = { ...values };
-      payload.max_quota = parseInt(payload.max_quota) || 0;
+      payload.quota_limit = payload.unlimited_quota ? 0 : (parseInt(payload.max_quota) || 0);
+      delete payload.max_quota;
+      delete payload.unlimited_quota;
       payload.model_limits = (payload.model_limits || []).join(',');
       payload.model_limits_enabled = payload.model_limits.length > 0;
+      payload.status = payload.status ? 1 : 0;
 
       let res;
       if (isEdit) {
-        res = await API.put('/api/token-group/', { ...payload, id: group.id });
+        res = await API.put('/api/token-dept/', { ...payload, id: group.id });
       } else {
-        res = await API.post('/api/token-group/', payload);
+        res = await API.post('/api/token-dept/', payload);
       }
       const { success, message } = res.data;
       if (success) {
@@ -124,7 +130,7 @@ const EditTokenGroupModal = ({ visible, group, onClose, onSuccess }) => {
             {isEdit ? t('更新') : t('新建')}
           </Tag>
           <Title heading={4} className='m-0'>
-            {isEdit ? t('编辑分组') : t('创建分组')}
+            {isEdit ? t('编辑部门') : t('创建部门')}
           </Title>
         </Space>
       }
@@ -166,7 +172,7 @@ const EditTokenGroupModal = ({ visible, group, onClose, onSuccess }) => {
             <>
               <Form.Input
                 field='name'
-                label={t('分组名称')}
+                label={t('部门名称')}
                 placeholder={t('请输入名称')}
                 rules={[{ required: true, message: t('请输入名称') }]}
                 showClear

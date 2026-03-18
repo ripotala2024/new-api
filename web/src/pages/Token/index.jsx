@@ -31,7 +31,7 @@ const Token = () => {
         <TabPane tab={t('令牌列表')} itemKey='tokens'>
           <TokensTable />
         </TabPane>
-        <TabPane tab={t('令牌分组')} itemKey='groups'>
+        <TabPane tab={t('令牌部门')} itemKey='groups'>
           <TokenGroupsTable />
         </TabPane>
       </Tabs>

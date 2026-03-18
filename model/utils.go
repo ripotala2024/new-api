@@ -17,7 +17,7 @@ const (
 	BatchUpdateTypeUsedQuota
 	BatchUpdateTypeChannelUsedQuota
 	BatchUpdateTypeRequestCount
-	BatchUpdateTypeTokenGroupUsedQuota
+	BatchUpdateTypeTokenDeptUsedQuota
 	BatchUpdateTypeCount // if you add a new type, you need to add a new map and a new lock
 )
 
@@ -92,10 +92,10 @@ func batchUpdate() {
 				updateUserRequestCount(key, value)
 			case BatchUpdateTypeChannelUsedQuota:
 				updateChannelUsedQuota(key, value)
-			case BatchUpdateTypeTokenGroupUsedQuota:
-				err := UpdateTokenGroupUsedQuota(key, value)
+			case BatchUpdateTypeTokenDeptUsedQuota:
+				err := UpdateTokenDeptUsedQuota(key, value)
 				if err != nil {
-					common.SysLog("failed to batch update token group used quota: " + err.Error())
+					common.SysLog("failed to batch update token dept used quota: " + err.Error())
 				}
 			}
 		}
@@ -117,7 +117,7 @@ func shouldUpdateRedis(fromDB bool, err error) bool {
 	return common.RedisEnabled && fromDB && err == nil
 }
 
-// AddTokenGroupBatchUpdate adds a token group used quota update to the batch queue
-func AddTokenGroupBatchUpdate(groupId int, quota int) {
-	addNewRecord(BatchUpdateTypeTokenGroupUsedQuota, groupId, quota)
+// AddTokenDeptBatchUpdate adds a token dept used quota update to the batch queue
+func AddTokenDeptBatchUpdate(deptId int, quota int) {
+	addNewRecord(BatchUpdateTypeTokenDeptUsedQuota, deptId, quota)
 }

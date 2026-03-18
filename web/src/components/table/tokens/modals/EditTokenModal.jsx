@@ -74,7 +74,7 @@ const EditTokenModal = (props) => {
     model_limits: [],
     allow_ips: '',
     group: '',
-    group_id: 0,
+    dept_id: 0,
     cross_group_retry: false,
     tokenCount: 1,
   });
@@ -153,13 +153,13 @@ const EditTokenModal = (props) => {
 
   const loadTokenGroups = async () => {
     try {
-      const res = await API.get('/api/token-group/', {
+      const res = await API.get('/api/token-dept/', {
         params: { p: 1, page_size: 100 },
       });
       const { success, data } = res.data;
       if (success) {
         setTokenGroups(
-          (data.data || [])
+          (data.items || data.data || [])
             .filter((g) => g.status === 1)
             .map((g) => ({
               label: g.name,
@@ -402,19 +402,19 @@ const EditTokenModal = (props) => {
                   </Col>
                   <Col span={24}>
                     <Form.Select
-                      field='group_id'
-                      label={t('所属分组')}
-                      placeholder={t('未分组')}
+                      field='dept_id'
+                      label={t('所属部门')}
+                      placeholder={t('无部门')}
                       optionList={[
-                        { label: t('未分组'), value: 0 },
+                        { label: t('无部门'), value: 0 },
                         ...tokenGroups,
                       ]}
                       showClear
                       style={{ width: '100%' }}
                     />
-                    {values.group_id > 0 && (
+                    {values.dept_id > 0 && (
                       <div className='text-xs text-orange-500 mt-1'>
-                        {t('由分组控制')}
+                        {t('由部门控制')}
                       </div>
                     )}
                   </Col>

@@ -255,20 +255,20 @@ func SetApiRouter(router *gin.Engine) {
 			tokenRoute.POST("/batch", controller.DeleteTokenBatch)
 		}
 
-		tokenGroupRoute := apiRouter.Group("/token-group")
-		tokenGroupRoute.Use(middleware.UserAuth())
+		tokenDeptRoute := apiRouter.Group("/token-dept")
+		tokenDeptRoute.Use(middleware.UserAuth())
 		{
-			tokenGroupRoute.GET("/", controller.GetTokenGroups)
-			tokenGroupRoute.POST("/", controller.CreateTokenGroup)
-			tokenGroupRoute.PUT("/", controller.UpdateTokenGroup)
-			tokenGroupRoute.DELETE("/:id", controller.DeleteTokenGroup)
-			tokenGroupRoute.GET("/:id/tokens", controller.GetTokenGroupTokens)
-			tokenGroupRoute.PUT("/:id/tokens", controller.UpdateTokenGroupTokens)
+			tokenDeptRoute.GET("/", controller.GetTokenDepts)
+			tokenDeptRoute.POST("/", controller.CreateTokenDept)
+			tokenDeptRoute.PUT("/", controller.UpdateTokenDept)
+			tokenDeptRoute.DELETE("/:id", controller.DeleteTokenDept)
+			tokenDeptRoute.GET("/:id/tokens", controller.GetTokenDeptTokens)
+			tokenDeptRoute.PUT("/:id/tokens", controller.UpdateTokenDeptTokens)
 		}
-		tokenGroupAdminRoute := apiRouter.Group("/token-group")
-		tokenGroupAdminRoute.Use(middleware.AdminAuth())
+		tokenDeptAdminRoute := apiRouter.Group("/token-dept")
+		tokenDeptAdminRoute.Use(middleware.AdminAuth())
 		{
-			tokenGroupAdminRoute.GET("/all", controller.GetAllTokenGroupsAdmin)
+			tokenDeptAdminRoute.GET("/all", controller.GetAllTokenDeptsAdmin)
 		}
 
 		usageRoute := apiRouter.Group("/usage")

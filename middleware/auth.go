@@ -388,34 +388,35 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 	} else {
 		c.Set("token_model_limit_enabled", false)
 	}
-	// Token Group 额度和模型权限检查
-	if token.TokenGroupId > 0 {
-		tokenGroup, err := model.GetTokenGroupCache(token.TokenGroupId)
+	// Token Dept 额度和模型权限检查
+	if token.DeptId > 0 {
+		tokenDept, err := model.GetTokenDeptCache(token.DeptId)
 		if err != nil {
-			abortWithOpenAiMessage(c, http.StatusInternalServerError, "获取令牌分组信息失败")
-			return fmt.Errorf("获取令牌分组信息失败: %w", err)
+			abortWithOpenAiMessage(c, http.StatusInternalServerError, "获取令牌部门信息失败")
+			return fmt.Errorf("获取令牌部门信息失败: %w", err)
 		}
-		if tokenGroup.Status != common.TokenStatusEnabled {
-			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgTokenGroupDisabled))
-			return fmt.Errorf("令牌分组已禁用")
+		if tokenDept.Status != common.TokenStatusEnabled {
+			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgTokenDeptDisabled))
+			return fmt.Errorf("令牌部门已禁用")
 		}
-		// 额度检查：分组已用 < 分组上限
-		if tokenGroup.UsedQuota >= tokenGroup.QuotaLimit {
-			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgTokenGroupQuotaExhausted))
-			return fmt.Errorf("令牌分组额度已用尽")
+		// 额度检查：部门已用 < 部门上限
+		if tokenDept.QuotaLimit > 0 && tokenDept.UsedQuota >= tokenDept.QuotaLimit {
+			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgTokenDeptQuotaExhausted))
+			return fmt.Errorf("令牌部门额度已用尽")
 		}
-		// 覆盖 token_quota 为分组剩余额度
-		c.Set("token_unlimited_quota", false)
-		c.Set("token_quota", tokenGroup.QuotaLimit-tokenGroup.UsedQuota)
+		// 覆盖 token_quota 为部门剩余额度
+		if tokenDept.QuotaLimit > 0 {
+			c.Set("token_unlimited_quota", false)
+			c.Set("token_quota", tokenDept.QuotaLimit-tokenDept.UsedQuota)
+		}
 
 		// 模型权限交集
-		if tokenGroup.ModelLimitsEnabled {
-			groupModels := tokenGroup.GetModelLimitsMap()
+		if tokenDept.ModelLimitsEnabled {
+			deptModels := tokenDept.GetModelLimitsMap()
 			if token.ModelLimitsEnabled {
-				// 交集
 				tokenModels := token.GetModelLimitsMap()
 				intersected := make(map[string]bool)
-				for m := range groupModels {
+				for m := range deptModels {
 					if tokenModels[m] {
 						intersected[m] = true
 					}
@@ -424,11 +425,11 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 				c.Set("token_model_limit", intersected)
 			} else {
 				c.Set("token_model_limit_enabled", true)
-				c.Set("token_model_limit", groupModels)
+				c.Set("token_model_limit", deptModels)
 			}
 		}
 
-		common.SetContextKey(c, constant.ContextKeyTokenGroupId, tokenGroup.Id)
+		common.SetContextKey(c, constant.ContextKeyTokenDeptId, tokenDept.Id)
 	}
 	common.SetContextKey(c, constant.ContextKeyTokenGroup, token.Group)
 	common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, token.CrossGroupRetry)

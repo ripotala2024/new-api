@@ -44,12 +44,12 @@ const TokenGroupsTable = () => {
   const loadGroups = useCallback(async (page, size) => {
     setLoading(true);
     try {
-      const res = await API.get('/api/token-group/', {
+      const res = await API.get('/api/token-dept/', {
         params: { p: page || 1, page_size: size || 10 },
       });
       const { success, message, data } = res.data;
       if (success) {
-        setGroups(data.data || []);
+        setGroups(data.items || []);
         setTotal(data.total || 0);
       } else {
         showError(t(message));
@@ -68,11 +68,11 @@ const TokenGroupsTable = () => {
 
   const handleDelete = (record) => {
     Modal.confirm({
-      title: t('删除分组'),
-      content: t('确认删除该分组？删除后组内令牌将变为未分组状态。'),
+      title: t('删除部门'),
+      content: t('确认删除该部门？删除后部门内令牌将变为无部门状态。'),
       onOk: async () => {
         try {
-          const res = await API.delete(`/api/token-group/${record.id}`);
+          const res = await API.delete(`/api/token-dept/${record.id}`);
           const { success, message } = res.data;
           if (success) {
             showSuccess(t('操作成功完成'));
@@ -89,14 +89,14 @@ const TokenGroupsTable = () => {
 
   const columns = useMemo(() => [
     {
-      title: t('分组名称'),
+      title: t('部门名称'),
       dataIndex: 'name',
     },
     {
       title: t('额度上限'),
-      dataIndex: 'max_quota',
+      dataIndex: 'quota_limit',
       render: (text, record) => {
-        if (record.unlimited_quota) {
+        if (record.quota_limit === 0) {
           return <Tag color='white' shape='circle'>{t('无限额度')}</Tag>;
         }
         return renderQuota(text);
@@ -111,11 +111,11 @@ const TokenGroupsTable = () => {
       title: t('使用率'),
       key: 'usage',
       render: (_, record) => {
-        if (record.unlimited_quota) {
+        if (record.quota_limit === 0) {
           return <Tag color='white' shape='circle'>{t('无限额度')}</Tag>;
         }
         const used = parseInt(record.used_quota) || 0;
-        const max = parseInt(record.max_quota) || 0;
+        const max = parseInt(record.quota_limit) || 0;
         const pct = max > 0 ? (used / max) * 100 : 0;
         const popoverContent = (
           <div className='text-xs p-2'>
@@ -189,7 +189,7 @@ const TokenGroupsTable = () => {
               setManageVisible(true);
             }}
           >
-            {t('管理Token')}
+            {t('管理部门令牌')}
           </Button>
           <Button
             type='danger'
@@ -215,7 +215,7 @@ const TokenGroupsTable = () => {
             setEditVisible(true);
           }}
         >
-          {t('创建分组')}
+          {t('创建部门')}
         </Button>
       </div>
 

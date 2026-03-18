@@ -456,9 +456,9 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 	if err != nil {
 		return err
 	}
-	// 分组模式下跳过 Token 自身的 RemainQuota 检查和扣减
-	if token.TokenGroupId > 0 {
-		// 分组额度已在中间件层检查，这里不扣减 Token 自身额度
+	// 部门模式下跳过 Token 自身的 RemainQuota 检查和扣减
+	if token.DeptId > 0 {
+		// 部门额度已在中间件层检查，这里不扣减 Token 自身额度
 		return nil
 	}
 	if !relayInfo.TokenUnlimited && token.RemainQuota < quota {
@@ -514,17 +514,17 @@ func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 		}
 	}
 
-	// 更新令牌分组已用额度
-	if relayInfo != nil && relayInfo.TokenGroupId > 0 {
+	// 更新令牌部门已用额度
+	if relayInfo != nil && relayInfo.TokenDeptId > 0 {
 		if common.BatchUpdateEnabled {
-			model.AddTokenGroupBatchUpdate(relayInfo.TokenGroupId, quota)
+			model.AddTokenDeptBatchUpdate(relayInfo.TokenDeptId, quota)
 		} else {
-			if updateErr := model.UpdateTokenGroupUsedQuota(relayInfo.TokenGroupId, quota); updateErr != nil {
-				common.SysLog(fmt.Sprintf("failed to update token group used quota: %s", updateErr.Error()))
+			if updateErr := model.UpdateTokenDeptUsedQuota(relayInfo.TokenDeptId, quota); updateErr != nil {
+				common.SysLog(fmt.Sprintf("failed to update token dept used quota: %s", updateErr.Error()))
 			}
 		}
 		if common.RedisEnabled {
-			_ = model.CacheIncrTokenGroupUsedQuota(relayInfo.TokenGroupId, int64(quota))
+			_ = model.CacheIncrTokenDeptUsedQuota(relayInfo.TokenDeptId, int64(quota))
 		}
 	}
 

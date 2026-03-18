@@ -25,8 +25,27 @@ func buildMaskedTokenResponse(token *model.Token) *model.Token {
 
 func buildMaskedTokenResponses(tokens []*model.Token) []*model.Token {
 	maskedTokens := make([]*model.Token, 0, len(tokens))
+	// Collect unique dept IDs
+	deptIds := make(map[int]bool)
 	for _, token := range tokens {
-		maskedTokens = append(maskedTokens, buildMaskedTokenResponse(token))
+		if token.DeptId > 0 {
+			deptIds[token.DeptId] = true
+		}
+	}
+	// Batch load dept names
+	deptNames := make(map[int]string)
+	for deptId := range deptIds {
+		dept, err := model.GetTokenDeptById(deptId)
+		if err == nil {
+			deptNames[deptId] = dept.Name
+		}
+	}
+	for _, token := range tokens {
+		masked := buildMaskedTokenResponse(token)
+		if name, ok := deptNames[masked.DeptId]; ok {
+			masked.DeptName = name
+		}
+		maskedTokens = append(maskedTokens, masked)
 	}
 	return maskedTokens
 }
@@ -221,7 +240,7 @@ func AddToken(c *gin.Context) {
 		AllowIps:           token.AllowIps,
 		Group:              token.Group,
 		CrossGroupRetry:    token.CrossGroupRetry,
-		TokenGroupId:       token.TokenGroupId,
+		DeptId:             token.DeptId,
 	}
 	err = cleanToken.Insert()
 	if err != nil {
@@ -300,7 +319,7 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.AllowIps = token.AllowIps
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry
-		cleanToken.TokenGroupId = token.TokenGroupId
+		cleanToken.DeptId = token.DeptId
 	}
 	err = cleanToken.Update()
 	if err != nil {

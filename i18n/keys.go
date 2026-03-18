@@ -46,17 +46,17 @@ const (
 
 // Token group related messages
 const (
-	MsgTokenGroupNameEmpty          = "token_group.name_empty"
-	MsgTokenGroupNameTooLong        = "token_group.name_too_long"
-	MsgTokenGroupNotFound           = "token_group.not_found"
-	MsgTokenGroupQuotaNegative      = "token_group.quota_negative"
-	MsgTokenGroupQuotaExceedUser    = "token_group.quota_exceed_user"
-	MsgTokenGroupHasTokens          = "token_group.has_tokens"
-	MsgTokenGroupDbError            = "token_group.db_error"
-	MsgTokenGroupQuotaInsufficient  = "token_group.quota_insufficient"
-	MsgTokenGroupModelForbidden     = "token_group.model_forbidden"
-	MsgTokenGroupDisabled           = "token_group.disabled"
-	MsgTokenGroupQuotaExhausted     = "token_group.quota_exhausted"
+	MsgTokenDeptNameEmpty          = "token_dept.name_empty"
+	MsgTokenDeptNameTooLong        = "token_dept.name_too_long"
+	MsgTokenDeptNotFound           = "token_dept.not_found"
+	MsgTokenDeptQuotaNegative      = "token_dept.quota_negative"
+	MsgTokenDeptQuotaExceedUser    = "token_dept.quota_exceed_user"
+	MsgTokenDeptHasTokens          = "token_dept.has_tokens"
+	MsgTokenDeptDbError            = "token_dept.db_error"
+	MsgTokenDeptQuotaInsufficient  = "token_dept.quota_insufficient"
+	MsgTokenDeptModelForbidden     = "token_dept.model_forbidden"
+	MsgTokenDeptDisabled           = "token_dept.disabled"
+	MsgTokenDeptQuotaExhausted     = "token_dept.quota_exhausted"
 )
 
 // Redemption related messages

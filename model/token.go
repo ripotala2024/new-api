@@ -28,7 +28,8 @@ type Token struct {
 	UsedQuota          int            `json:"used_quota" gorm:"default:0"` // used quota
 	Group              string         `json:"group" gorm:"default:''"`
 	CrossGroupRetry    bool           `json:"cross_group_retry"` // 跨分组重试，仅auto分组有效
-	TokenGroupId       int            `json:"token_group_id" gorm:"type:int;default:0;index"`
+	DeptId             int            `json:"dept_id" gorm:"type:int;default:0;index"`
+	DeptName           string         `json:"dept_name" gorm:"-"`
 	DeletedAt          gorm.DeletedAt `gorm:"index"`
 }
 
@@ -305,7 +306,7 @@ func (token *Token) Update() (err error) {
 		}
 	}()
 	err = DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
-		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "token_group_id").Updates(token).Error
+		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "dept_id").Updates(token).Error
 	return err
 }
 
@@ -326,10 +327,10 @@ func (token *Token) SelectUpdate() (err error) {
 
 func (token *Token) Delete() (err error) {
 	// 如果属于分组，减少分组 UsedQuota
-	if token.TokenGroupId > 0 && token.UsedQuota > 0 {
-		_ = UpdateTokenGroupUsedQuota(token.TokenGroupId, -token.UsedQuota)
+	if token.DeptId > 0 && token.UsedQuota > 0 {
+		_ = UpdateTokenDeptUsedQuota(token.DeptId, -token.UsedQuota)
 		if common.RedisEnabled {
-			_ = cacheIncrTokenGroupUsedQuota(token.TokenGroupId, -int64(token.UsedQuota))
+			_ = cacheIncrTokenDeptUsedQuota(token.DeptId, -int64(token.UsedQuota))
 		}
 	}
 	defer func() {
@@ -478,14 +479,14 @@ func BatchDeleteTokens(ids []int, userId int) (int, error) {
 	// 更新分组 UsedQuota
 	groupQuotaDeltas := make(map[int]int)
 	for _, t := range tokens {
-		if t.TokenGroupId > 0 && t.UsedQuota > 0 {
-			groupQuotaDeltas[t.TokenGroupId] += t.UsedQuota
+		if t.DeptId > 0 && t.UsedQuota > 0 {
+			groupQuotaDeltas[t.DeptId] += t.UsedQuota
 		}
 	}
 	for groupId, delta := range groupQuotaDeltas {
-		_ = UpdateTokenGroupUsedQuota(groupId, -delta)
+		_ = UpdateTokenDeptUsedQuota(groupId, -delta)
 		if common.RedisEnabled {
-			_ = cacheIncrTokenGroupUsedQuota(groupId, -int64(delta))
+			_ = cacheIncrTokenDeptUsedQuota(groupId, -int64(delta))
 		}
 	}
 

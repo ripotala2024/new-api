@@ -19,7 +19,7 @@ const ManageTokensModal = ({ visible, group, onClose, onSuccess }) => {
     setLoading(true);
     try {
       // Load group's current tokens
-      const groupRes = await API.get(`/api/token-group/${group.id}/tokens`);
+      const groupRes = await API.get(`/api/token-dept/${group.id}/tokens`);
       const groupTokenIds = new Set();
       if (groupRes.data.success) {
         (groupRes.data.data || []).forEach((tk) => groupTokenIds.add(tk.id));
@@ -30,7 +30,7 @@ const ManageTokensModal = ({ visible, group, onClose, onSuccess }) => {
         params: { p: 1, page_size: 1000 },
       });
       if (allRes.data.success) {
-        const tokens = (allRes.data.data || []).map((tk) => ({
+        const tokens = (allRes.data.data?.items || allRes.data.data || []).map((tk) => ({
           label: tk.name,
           value: tk.id,
           key: tk.id,
@@ -54,7 +54,7 @@ const ManageTokensModal = ({ visible, group, onClose, onSuccess }) => {
   const handleSave = async () => {
     setSaving(true);
     try {
-      const res = await API.put(`/api/token-group/${group.id}/tokens`, {
+      const res = await API.put(`/api/token-dept/${group.id}/tokens`, {
         token_ids: selectedKeys,
       });
       const { success, message } = res.data;
@@ -73,7 +73,7 @@ const ManageTokensModal = ({ visible, group, onClose, onSuccess }) => {
 
   return (
     <Modal
-      title={`${t('管理Token')} - ${group?.name || ''}`}
+      title={`${t('管理部门令牌')} - ${group?.name || ''}`}
       visible={visible}
       onOk={handleSave}
       onCancel={onClose}
