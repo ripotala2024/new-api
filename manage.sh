@@ -614,3 +614,245 @@ ops_show_config() {
 }
 
 # PLACEHOLDER_MENUS
+
+# === 菜单系统 ===
+
+menu_service() {
+    while true; do
+        header "服务管理 [$(mode_label)]"
+        echo "  1) 启动服务"
+        echo "  2) 停止服务"
+        echo "  3) 重启服务"
+        echo "  4) 查看状态"
+        if [[ "$CURRENT_MODE" == "dev" ]]; then
+            echo "  5) 仅启动基础设施 (DB + Redis)"
+            echo "  6) 仅停止基础设施"
+        fi
+        if [[ "$CURRENT_MODE" == "docker" ]]; then
+            echo "  5) 进入容器 Shell"
+        fi
+        if [[ "$CURRENT_MODE" == "k3s" ]]; then
+            echo "  5) 进入 Pod Shell"
+        fi
+        echo ""
+        echo "  q) 返回上级"
+        echo ""
+        echo -en "${CYAN}请选择: ${NC}"
+        read -r choice
+        case "$choice" in
+            1) do_start; pause ;;
+            2) do_stop; pause ;;
+            3) do_restart; pause ;;
+            4) do_status; pause ;;
+            5)
+                case "$CURRENT_MODE" in
+                    dev) dev_start_infra; pause ;;
+                    docker) docker_exec_shell ;;
+                    k3s) k3s_exec_shell ;;
+                esac
+                ;;
+            6)
+                if [[ "$CURRENT_MODE" == "dev" ]]; then
+                    dev_stop_infra; pause
+                fi
+                ;;
+            q|Q) return ;;
+            *) print_warn "无效选择" ;;
+        esac
+    done
+}
+
+menu_logs() {
+    while true; do
+        header "日志管理 [$(mode_label)]"
+        echo "  1) 实时跟踪日志"
+        echo "  2) 查看错误日志"
+        echo "  3) 按关键字搜索"
+        echo "  4) 查看最近 N 行"
+        echo ""
+        echo "  q) 返回上级"
+        echo ""
+        echo -en "${CYAN}请选择: ${NC}"
+        read -r choice
+        case "$choice" in
+            1) log_follow ;;
+            2) log_errors; pause ;;
+            3) log_search; pause ;;
+            4) log_recent; pause ;;
+            q|Q) return ;;
+            *) print_warn "无效选择" ;;
+        esac
+    done
+}
+
+menu_build() {
+    while true; do
+        header "构建与编译"
+        echo "  1) 编译后端 (Go)"
+        echo "  2) 构建前端 (Bun)"
+        echo "  3) 全量构建 (前端 + 后端)"
+        echo "  4) 构建 Docker 镜像"
+        echo "  5) 构建并推送镜像"
+        echo ""
+        echo "  q) 返回上级"
+        echo ""
+        echo -en "${CYAN}请选择: ${NC}"
+        read -r choice
+        case "$choice" in
+            1) build_backend; pause ;;
+            2) build_frontend; pause ;;
+            3) build_all; pause ;;
+            4) build_docker_image; pause ;;
+            5) build_and_push; pause ;;
+            q|Q) return ;;
+            *) print_warn "无效选择" ;;
+        esac
+    done
+}
+
+menu_ops() {
+    while true; do
+        header "运维工具 [$(mode_label)]"
+        echo "  1) 数据库备份"
+        echo "  2) 数据库恢复"
+        echo "  3) 清理日志"
+        echo "  4) 磁盘空间检查"
+        echo "  5) 健康检查"
+        echo "  6) 查看配置"
+        echo ""
+        echo "  q) 返回上级"
+        echo ""
+        echo -en "${CYAN}请选择: ${NC}"
+        read -r choice
+        case "$choice" in
+            1) ops_backup_db; pause ;;
+            2) ops_restore_db; pause ;;
+            3) ops_clean_logs; pause ;;
+            4) ops_disk_usage; pause ;;
+            5) ops_health_check; pause ;;
+            6) ops_show_config; pause ;;
+            q|Q) return ;;
+            *) print_warn "无效选择" ;;
+        esac
+    done
+}
+
+switch_mode() {
+    header "切换模式"
+    echo "  当前模式: $(mode_label)"
+    echo ""
+    echo "  1) 开发模式 (Dev)"
+    echo "  2) Docker Compose 模式"
+    echo "  3) K3s 集群模式"
+    echo ""
+    echo -en "${CYAN}请选择: ${NC}"
+    read -r choice
+    case "$choice" in
+        1) CURRENT_MODE="dev" ;;
+        2) CURRENT_MODE="docker" ;;
+        3) CURRENT_MODE="k3s" ;;
+        *) print_warn "无效选择"; return ;;
+    esac
+    check_dependencies
+    print_info "已切换到: $(mode_label)"
+}
+
+show_main_menu() {
+    while true; do
+        header "$APP_NAME 管理工具 v$(get_version) [$(mode_label)]"
+        echo "  1) 服务管理"
+        echo "  2) 日志管理"
+        echo "  3) 构建与编译"
+        echo "  4) 运维工具"
+        echo "  5) 切换模式"
+        echo ""
+        echo "  0) 退出"
+        echo ""
+        echo -en "${CYAN}请选择: ${NC}"
+        read -r choice
+        case "$choice" in
+            1) menu_service ;;
+            2) menu_logs ;;
+            3) menu_build ;;
+            4) menu_ops ;;
+            5) switch_mode ;;
+            0) echo ""; print_info "再见！"; exit 0 ;;
+            *) print_warn "无效选择" ;;
+        esac
+    done
+}
+
+# === 命令行参数解析 ===
+
+parse_args() {
+    local cmd=""
+    local extra_args=()
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --mode=*)
+                CURRENT_MODE="${1#*=}"
+                if [[ ! "$CURRENT_MODE" =~ ^(dev|docker|k3s)$ ]]; then
+                    print_error "无效模式: $CURRENT_MODE (可选: dev, docker, k3s)"
+                    exit 1
+                fi
+                ;;
+            start|stop|restart|status|logs|build|backup|health)
+                cmd="$1"
+                ;;
+            *)
+                extra_args+=("$1")
+                ;;
+        esac
+        shift
+    done
+
+    # 检测模式
+    detect_mode
+    check_dependencies
+
+    # 无命令 → 进入交互菜单
+    if [[ -z "$cmd" ]]; then
+        show_main_menu
+        return
+    fi
+
+    # 执行命令
+    case "$cmd" in
+        start)   do_start ;;
+        stop)    do_stop ;;
+        restart) do_restart ;;
+        status)  do_status ;;
+        logs)
+            local follow=false
+            local lines=100
+            for arg in "${extra_args[@]}"; do
+                case "$arg" in
+                    -f|--follow) follow=true ;;
+                    -n) ;; # 下一个参数是行数
+                    [0-9]*) lines="$arg" ;;
+                esac
+            done
+            if $follow; then
+                log_follow
+            else
+                log_recent <<< "$lines"
+            fi
+            ;;
+        build)
+            local target="${extra_args[0]:-all}"
+            case "$target" in
+                backend)  build_backend ;;
+                frontend) build_frontend ;;
+                all)      build_all ;;
+                docker)   build_docker_image ;;
+                *) print_error "无效构建目标: $target (可选: backend, frontend, all, docker)"; exit 1 ;;
+            esac
+            ;;
+        backup) ops_backup_db ;;
+        health) ops_health_check ;;
+    esac
+}
+
+# === 入口 ===
+parse_args "$@"
