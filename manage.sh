@@ -389,3 +389,67 @@ log_recent() {
 }
 
 # PLACEHOLDER_BUILD_FUNCTIONS
+
+# === 构建与编译 ===
+
+build_backend() {
+    if ! check_cmd go; then
+        print_error "go 未安装，无法编译后端"
+        return 1
+    fi
+    local version
+    version=$(get_version)
+    print_step "编译后端 (version: $version)..."
+    go build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=${version}'" -o "$APP_NAME"
+    print_info "后端编译完成: ./$APP_NAME"
+}
+
+build_frontend() {
+    if ! check_cmd bun; then
+        print_error "bun 未安装，无法构建前端"
+        return 1
+    fi
+    local version
+    version=$(get_version)
+    print_step "构建前端 (version: $version)..."
+    (cd web && bun install && VITE_REACT_APP_VERSION="$version" bun run build)
+    print_info "前端构建完成: web/dist/"
+}
+
+build_all() {
+    build_frontend
+    build_backend
+    print_info "全量构建完成"
+}
+
+build_docker_image() {
+    if ! check_cmd docker; then
+        print_error "docker 未安装"
+        return 1
+    fi
+    local version
+    version=$(get_version)
+    local tag="${APP_NAME}:${version}"
+    print_step "构建 Docker 镜像: $tag..."
+    docker build -t "$tag" -t "${APP_NAME}:latest" .
+    print_info "Docker 镜像构建完成: $tag"
+}
+
+build_and_push() {
+    echo -en "${CYAN}输入镜像仓库地址 (如 registry.example.com/new-api): ${NC}"
+    read -r registry
+    if [[ -z "$registry" ]]; then
+        print_error "仓库地址不能为空"
+        return 1
+    fi
+    local version
+    version=$(get_version)
+    local tag="${registry}:${version}"
+    print_step "构建并推送: $tag..."
+    docker build -t "$tag" -t "${registry}:latest" .
+    docker push "$tag"
+    docker push "${registry}:latest"
+    print_info "镜像已推送: $tag"
+}
+
+# PLACEHOLDER_OPS_FUNCTIONS
