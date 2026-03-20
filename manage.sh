@@ -498,10 +498,14 @@ build_docker_image() {
     fi
     local version
     version=$(get_version)
-    local tag="${APP_NAME}:${version}"
-    print_step "构建 Docker 镜像: $tag..."
-    docker build -t "$tag" -t "${APP_NAME}:latest" .
-    print_info "Docker 镜像构建完成: $tag"
+    local image_tag="${APP_NAME}:local"
+    print_step "构建 Docker 镜像: ${image_tag} (v${version})..."
+    DOCKER_BUILDKIT=1 docker buildx build \
+        --load \
+        -t "$image_tag" \
+        .
+    ok "Docker 镜像构建完成: ${image_tag}"
+    print_info "运行 'docker compose up -d' 即可生效"
 }
 
 build_and_push() {

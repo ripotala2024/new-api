@@ -1,8 +1,9 @@
 # New-API Docker Compose Configuration
 # 
 # Quick Start:
-#   1. docker-compose up -d
-#   2. Access at http://localhost:3000
+#   1. ./manage.sh build docker  (构建本地镜像)
+#   2. docker-compose up -d
+#   3. Access at http://localhost:3000
 #
 # Using MySQL instead of PostgreSQL:
 #   1. Comment out the postgres service and SQL_DSN line 15
@@ -16,9 +17,6 @@ version: '3.4' # For compatibility with older Docker versions
 
 services:
   new-api:
-    build:
-      context: .
-      dockerfile: Dockerfile
     image: new-api:local
     container_name: new-api
     restart: always

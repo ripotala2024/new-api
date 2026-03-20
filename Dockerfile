@@ -1,22 +1,17 @@
-FROM docker.io/oven/bun:latest AS builder
-
-ARG HTTP_PROXY
-ARG HTTPS_PROXY
-ENV HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY}
+FROM docker.m.daocloud.io/oven/bun:latest AS builder
 
 WORKDIR /build
-COPY web/package.json .
-RUN bun install
+COPY web/package.json web/bun.lock* ./
+RUN bun config set registry https://registry.npmmirror.com/ \
+    && bun install
 COPY ./web .
 COPY ./VERSION .
-RUN DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$(cat VERSION) bun run build
+RUN --mount=type=cache,target=/root/.bun/install/cache \
+    DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$(cat VERSION) bun run build
 
-FROM docker.io/library/golang:alpine AS builder2
-ENV GO111MODULE=on CGO_ENABLED=0
-
-ARG HTTP_PROXY
-ARG HTTPS_PROXY
-ENV HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY}
+FROM docker.m.daocloud.io/library/golang:alpine AS builder2
+ENV GO111MODULE=on CGO_ENABLED=0 \
+    GOPROXY=https://goproxy.cn,direct
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -26,15 +21,18 @@ ENV GOEXPERIMENT=greenteagc
 WORKDIR /build
 
 ADD go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
 
 COPY . .
 COPY --from=builder /build/dist ./web/dist
-RUN go build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(cat VERSION)'" -o new-api
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    go build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(cat VERSION)'" -o new-api
 
-FROM docker.io/library/debian:bookworm-slim
+FROM docker.m.daocloud.io/library/debian:bookworm-slim
 
-RUN apt-get update \
+RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tzdata libasan8 wget \
     && rm -rf /var/lib/apt/lists/* \
     && update-ca-certificates
