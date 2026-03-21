@@ -283,9 +283,6 @@ func ExportLogsCSV(c *gin.Context) {
 			_ = common.Unmarshal([]byte(log.Other), &other)
 		}
 
-		// 实际模型
-		upstreamModel := other.UpstreamModelName
-
 		// 缓存 tokens
 		cacheTokensStr := strconv.Itoa(other.CacheTokens)
 		cacheCreationTokensStr := strconv.Itoa(other.CacheCreationTokens)
