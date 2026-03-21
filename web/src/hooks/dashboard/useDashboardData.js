@@ -56,6 +56,7 @@ export const useDashboardData = (userState, userDispatch, statusState) => {
   const [quotaData, setQuotaData] = useState([]);
   const [consumeQuota, setConsumeQuota] = useState(0);
   const [consumeTokens, setConsumeTokens] = useState(0);
+  const [tokenStats, setTokenStats] = useState(null);
   const [times, setTimes] = useState(0);
   const [pieData, setPieData] = useState([{ type: 'null', value: '0' }]);
   const [lineData, setLineData] = useState([]);
@@ -213,6 +214,29 @@ export const useDashboardData = (userState, userDispatch, statusState) => {
     }
   }, [activeUptimeTab]);
 
+  const loadTokenStats = useCallback(async () => {
+    try {
+      const { start_timestamp, end_timestamp, username } = inputs;
+      const localStartTimestamp = Date.parse(start_timestamp) / 1000;
+      const localEndTimestamp = Date.parse(end_timestamp) / 1000;
+
+      let url = '';
+      if (isAdminUser) {
+        url = `/api/data/token-stats?username=${username}&start_timestamp=${localStartTimestamp}&end_timestamp=${localEndTimestamp}`;
+      } else {
+        url = `/api/data/self/token-stats?start_timestamp=${localStartTimestamp}&end_timestamp=${localEndTimestamp}`;
+      }
+
+      const res = await API.get(url);
+      const { success, data } = res.data;
+      if (success) {
+        setTokenStats(data);
+      }
+    } catch (err) {
+      console.error('loadTokenStats error:', err);
+    }
+  }, [inputs, isAdminUser]);
+
   const getUserData = useCallback(async () => {
     let res = await API.get(`/api/user/self`);
     const { success, message, data } = res.data;
@@ -225,9 +249,9 @@ export const useDashboardData = (userState, userDispatch, statusState) => {
 
   const refresh = useCallback(async () => {
     const data = await loadQuotaData();
-    await loadUptimeData();
+    await Promise.all([loadUptimeData(), loadTokenStats()]);
     return data;
-  }, [loadQuotaData, loadUptimeData]);
+  }, [loadQuotaData, loadUptimeData, loadTokenStats]);
 
   const handleSearchConfirm = useCallback(
     async (updateChartDataCallback) => {
@@ -271,6 +295,7 @@ export const useDashboardData = (userState, userDispatch, statusState) => {
     setConsumeQuota,
     consumeTokens,
     setConsumeTokens,
+    tokenStats,
     times,
     setTimes,
     pieData,
@@ -312,6 +337,7 @@ export const useDashboardData = (userState, userDispatch, statusState) => {
     handleCloseModal,
     loadQuotaData,
     loadUptimeData,
+    loadTokenStats,
     getUserData,
     refresh,
     handleSearchConfirm,
