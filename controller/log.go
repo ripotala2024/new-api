@@ -252,12 +252,12 @@ func ExportLogsCSV(c *gin.Context) {
 
 	header := []string{
 		"时间", "用户名", "令牌名称", "分组", "类型",
-		"请求模型", "实际模型",
+		"请求模型",
 		"输入tokens", "输出tokens", "缓存tokens", "缓存创建tokens",
 		"总花费", "输入花费", "输出花费", "缓存读取花费", "缓存创建花费",
 		"专属倍率",
 		"用时(s)", "首字时间(s)", "流式",
-		"渠道ID", "渠道名称", "IP", "请求ID",
+		"IP", "请求ID",
 	}
 	_ = writer.Write(header)
 
@@ -355,7 +355,6 @@ func ExportLogsCSV(c *gin.Context) {
 			log.Group,
 			logTypeToString(log.Type),
 			log.ModelName,
-			upstreamModel,
 			strconv.Itoa(log.PromptTokens),
 			strconv.Itoa(log.CompletionTokens),
 			cacheTokensStr,
@@ -369,8 +368,6 @@ func ExportLogsCSV(c *gin.Context) {
 			strconv.Itoa(log.UseTime),
 			frtStr,
 			streamStr,
-			strconv.Itoa(log.ChannelId),
-			log.ChannelName,
 			log.Ip,
 			log.RequestId,
 		}
