@@ -83,6 +83,7 @@ const Dashboard = () => {
     dashboardData.performanceMetrics,
     dashboardData.navigate,
     dashboardData.t,
+    dashboardData.tokenStats,
   );
 
   // ========== 数据处理 ==========
@@ -92,7 +93,10 @@ const Dashboard = () => {
         dashboardCharts.updateChartData(data);
       }
     });
-    await dashboardData.loadUptimeData();
+    await Promise.all([
+      dashboardData.loadUptimeData(),
+      dashboardData.loadTokenStats(),
+    ]);
   };
 
   const handleRefresh = async () => {
