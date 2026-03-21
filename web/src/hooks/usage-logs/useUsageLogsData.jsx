@@ -72,6 +72,7 @@ export const useLogsData = () => {
   const [logCount, setLogCount] = useState(0);
   const [pageSize, setPageSize] = useState(ITEMS_PER_PAGE);
   const [logType, setLogType] = useState(0);
+  const [exportLoading, setExportLoading] = useState(false);
 
   // User and admin
   const isAdminUser = isAdmin();
@@ -761,6 +762,42 @@ export const useLogsData = () => {
     await loadLogs(1, pageSize);
   };
 
+  // Export CSV function
+  const handleExportCSV = async () => {
+    if (exportLoading) return;
+    setExportLoading(true);
+    try {
+      const {
+        username,
+        token_name,
+        model_name,
+        start_timestamp,
+        end_timestamp,
+        channel,
+        group,
+        request_id,
+        logType: formLogType,
+      } = getFormValues();
+      const currentLogType = formLogType !== undefined ? formLogType : logType;
+      let localStartTimestamp = Date.parse(start_timestamp) / 1000;
+      let localEndTimestamp = Date.parse(end_timestamp) / 1000;
+      let url = `/api/log/export?type=${currentLogType}&username=${username}&token_name=${token_name}&model_name=${model_name}&start_timestamp=${localStartTimestamp}&end_timestamp=${localEndTimestamp}&channel=${channel}&group=${group}&request_id=${request_id}`;
+      url = encodeURI(url);
+
+      const baseURL = import.meta.env.VITE_REACT_APP_SERVER_URL || '';
+      const link = document.createElement('a');
+      link.href = baseURL + url;
+      link.download = 'logs_export.csv';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (e) {
+      showError(e.message || '导出失败');
+    } finally {
+      setExportLoading(false);
+    }
+  };
+
   // Copy text function
   const copyText = async (e, text) => {
     e.stopPropagation();
@@ -858,6 +895,8 @@ export const useLogsData = () => {
     hasExpandableRows,
     setLogType,
     openParamOverrideModal,
+    exportLoading,
+    onExportCSV: handleExportCSV,
 
     // Translation
     t,

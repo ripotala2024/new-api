@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"encoding/csv"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -168,4 +170,64 @@ func DeleteHistoryLogs(c *gin.Context) {
 		"data":    count,
 	})
 	return
+}
+
+func ExportLogsCSV(c *gin.Context) {
+	logType, _ := strconv.Atoi(c.Query("type"))
+	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
+	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
+	username := c.Query("username")
+	tokenName := c.Query("token_name")
+	modelName := c.Query("model_name")
+	channel, _ := strconv.Atoi(c.Query("channel"))
+	group := c.Query("group")
+	requestId := c.Query("request_id")
+
+	logs, err := model.GetAllLogsForExport(logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, requestId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Content-Disposition", "attachment; filename=logs_export.csv")
+	// Write UTF-8 BOM for Excel compatibility
+	_, _ = c.Writer.Write([]byte{0xEF, 0xBB, 0xBF})
+
+	writer := csv.NewWriter(c.Writer)
+	defer writer.Flush()
+
+	header := []string{
+		"id", "user_id", "created_at", "type", "content",
+		"username", "token_name", "model_name", "quota",
+		"prompt_tokens", "completion_tokens", "use_time",
+		"is_stream", "channel_id", "token_id", "group",
+		"ip", "request_id", "other",
+	}
+	_ = writer.Write(header)
+
+	for _, log := range logs {
+		row := []string{
+			strconv.Itoa(log.Id),
+			strconv.Itoa(log.UserId),
+			fmt.Sprintf("%d", log.CreatedAt),
+			strconv.Itoa(log.Type),
+			log.Content,
+			log.Username,
+			log.TokenName,
+			log.ModelName,
+			strconv.Itoa(log.Quota),
+			strconv.Itoa(log.PromptTokens),
+			strconv.Itoa(log.CompletionTokens),
+			strconv.Itoa(log.UseTime),
+			strconv.FormatBool(log.IsStream),
+			strconv.Itoa(log.ChannelId),
+			strconv.Itoa(log.TokenId),
+			log.Group,
+			log.Ip,
+			log.RequestId,
+			log.Other,
+		}
+		_ = writer.Write(row)
+	}
 }

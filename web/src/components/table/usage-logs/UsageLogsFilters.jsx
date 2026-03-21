@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 
 import React from 'react';
 import { Button, Form } from '@douyinfe/semi-ui';
-import { IconSearch } from '@douyinfe/semi-icons';
+import { IconSearch, IconDownload } from '@douyinfe/semi-icons';
 
 import { DATE_RANGE_PRESETS } from '../../../constants/console.constants';
 
@@ -32,6 +32,8 @@ const LogsFilters = ({
   setLogType,
   loading,
   isAdminUser,
+  exportLoading,
+  onExportCSV,
   t,
 }) => {
   return (
@@ -176,6 +178,17 @@ const LogsFilters = ({
             >
               {t('重置')}
             </Button>
+            {isAdminUser && (
+              <Button
+                type='tertiary'
+                icon={<IconDownload />}
+                loading={exportLoading}
+                onClick={onExportCSV}
+                size='small'
+              >
+                {t('导出CSV')}
+              </Button>
+            )}
             <Button
               type='tertiary'
               onClick={() => setShowColumnSelector(true)}
