@@ -331,9 +331,12 @@ const logSearchCountLimit = 10000
 func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string) (logs []*Log, total int64, err error) {
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
-		tx = LOG_DB.Where("logs.user_id = ?", userId)
+		tx = LOG_DB.Where("logs.user_id = ? AND logs.type != ?", userId, LogTypeError)
+	} else if logType == LogTypeError {
+		// 普通用户不允许查看错误日志，降级为默认查询
+		tx = LOG_DB.Where("logs.user_id = ? AND logs.type != ?", userId, LogTypeError)
 	} else {
-		tx = LOG_DB.Where("logs.user_id = ? and logs.type = ?", userId, logType)
+		tx = LOG_DB.Where("logs.user_id = ? AND logs.type = ?", userId, logType)
 	}
 
 	if modelName != "" {
