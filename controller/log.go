@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -172,6 +174,55 @@ func DeleteHistoryLogs(c *gin.Context) {
 	return
 }
 
+// logOtherExport 用于解析 other JSON 中导出需要的字段
+type logOtherExport struct {
+	ModelRatio          float64 `json:"model_ratio"`
+	CompletionRatio     float64 `json:"completion_ratio"`
+	GroupRatio          float64 `json:"group_ratio"`
+	UserGroupRatio      float64 `json:"user_group_ratio"`
+	CacheTokens         int     `json:"cache_tokens"`
+	CacheRatio          float64 `json:"cache_ratio"`
+	CacheCreationTokens int     `json:"cache_creation_tokens"`
+	CacheCreationRatio  float64 `json:"cache_creation_ratio"`
+	ModelPrice          float64 `json:"model_price"`
+	UpstreamModelName   string  `json:"upstream_model_name"`
+	Frt                 float64 `json:"frt"`
+}
+
+func logTypeToString(t int) string {
+	switch t {
+	case 1:
+		return "充值"
+	case 2:
+		return "消费"
+	case 3:
+		return "管理"
+	case 4:
+		return "系统"
+	case 5:
+		return "错误"
+	case 6:
+		return "退款"
+	default:
+		return "未知"
+	}
+}
+
+func getExportCurrencyConfig() (symbol string, rate float64, displayType string) {
+	displayType = operation_setting.GetQuotaDisplayType()
+	symbol = operation_setting.GetCurrencySymbol()
+	rate = operation_setting.GetUsdToCurrencyRate(operation_setting.USDExchangeRate)
+	return
+}
+
+func formatAmountForExport(usdAmount float64, symbol string, rate float64, displayType string) string {
+	if displayType == operation_setting.QuotaDisplayTypeTokens {
+		// TOKENS 模式下返回 quota 单位的等价值
+		return fmt.Sprintf("%.2f", usdAmount*common.QuotaPerUnit)
+	}
+	return fmt.Sprintf("%s%.6f", symbol, usdAmount*rate)
+}
+
 func ExportLogsCSV(c *gin.Context) {
 	logType, _ := strconv.Atoi(c.Query("type"))
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
@@ -198,35 +249,123 @@ func ExportLogsCSV(c *gin.Context) {
 	defer writer.Flush()
 
 	header := []string{
-		"id", "user_id", "created_at", "type", "content",
-		"username", "token_name", "model_name", "quota",
-		"prompt_tokens", "completion_tokens", "use_time",
-		"is_stream", "channel_id", "token_id", "group",
-		"ip", "request_id", "other",
+		"时间", "用户名", "令牌名称", "分组", "类型",
+		"请求模型", "实际模型",
+		"输入tokens", "输出tokens", "缓存tokens", "缓存创建tokens",
+		"总花费", "输入花费", "输出花费", "缓存读取花费", "缓存创建花费",
+		"专属倍率",
+		"用时(s)", "首字时间(s)", "流式",
+		"渠道ID", "渠道名称", "IP", "请求ID",
 	}
 	_ = writer.Write(header)
 
+	symbol, rate, displayType := getExportCurrencyConfig()
+
 	for _, log := range logs {
+		// 时间格式化
+		timeStr := time.Unix(log.CreatedAt, 0).Format("2006-01-02 15:04:05")
+
+		// 流式
+		streamStr := "否"
+		if log.IsStream {
+			streamStr = "是"
+		}
+
+		// 总花费
+		totalCostUSD := float64(log.Quota) / common.QuotaPerUnit
+		totalCost := formatAmountForExport(totalCostUSD, symbol, rate, displayType)
+
+		// 解析 other JSON
+		var other logOtherExport
+		if log.Other != "" {
+			_ = common.Unmarshal([]byte(log.Other), &other)
+		}
+
+		// 实际模型
+		upstreamModel := other.UpstreamModelName
+
+		// 缓存 tokens
+		cacheTokensStr := strconv.Itoa(other.CacheTokens)
+		cacheCreationTokensStr := strconv.Itoa(other.CacheCreationTokens)
+
+		// 四列花费明细
+		inputCost := ""
+		outputCost := ""
+		cacheReadCost := ""
+		cacheCreateCost := ""
+
+		// 仅在非按次计费时计算明细
+		if other.ModelPrice == 0 && other.ModelRatio > 0 {
+			// 确定生效的 group_ratio
+			groupRatio := other.GroupRatio
+			if other.UserGroupRatio > 0 {
+				groupRatio = other.UserGroupRatio
+			}
+
+			basePrice := other.ModelRatio * 2.0 // USD per 1M tokens
+
+			// 输入花费：(prompt_tokens - cache_tokens) 部分
+			inputTokens := log.PromptTokens - other.CacheTokens
+			if inputTokens < 0 {
+				inputTokens = 0
+			}
+			inputUSD := float64(inputTokens) / 1_000_000 * basePrice * groupRatio
+			inputCost = formatAmountForExport(inputUSD, symbol, rate, displayType)
+
+			// 输出花费
+			outputUSD := float64(log.CompletionTokens) / 1_000_000 * basePrice * other.CompletionRatio * groupRatio
+			outputCost = formatAmountForExport(outputUSD, symbol, rate, displayType)
+
+			// 缓存读取花费
+			if other.CacheTokens > 0 && other.CacheRatio > 0 {
+				cacheReadUSD := float64(other.CacheTokens) / 1_000_000 * basePrice * other.CacheRatio * groupRatio
+				cacheReadCost = formatAmountForExport(cacheReadUSD, symbol, rate, displayType)
+			}
+
+			// 缓存创建花费
+			if other.CacheCreationTokens > 0 && other.CacheCreationRatio > 0 {
+				cacheCreateUSD := float64(other.CacheCreationTokens) / 1_000_000 * basePrice * other.CacheCreationRatio * groupRatio
+				cacheCreateCost = formatAmountForExport(cacheCreateUSD, symbol, rate, displayType)
+			}
+		}
+
+		// 专属倍率
+		userGroupRatioStr := ""
+		if other.UserGroupRatio > 0 {
+			userGroupRatioStr = fmt.Sprintf("%.2f", other.UserGroupRatio)
+		}
+
+		// 首字时间（毫秒→秒）
+		frtStr := ""
+		if other.Frt > 0 {
+			frtStr = fmt.Sprintf("%.2f", other.Frt/1000)
+		}
+
 		row := []string{
-			strconv.Itoa(log.Id),
-			strconv.Itoa(log.UserId),
-			fmt.Sprintf("%d", log.CreatedAt),
-			strconv.Itoa(log.Type),
-			log.Content,
+			timeStr,
 			log.Username,
 			log.TokenName,
+			log.Group,
+			logTypeToString(log.Type),
 			log.ModelName,
-			strconv.Itoa(log.Quota),
+			upstreamModel,
 			strconv.Itoa(log.PromptTokens),
 			strconv.Itoa(log.CompletionTokens),
+			cacheTokensStr,
+			cacheCreationTokensStr,
+			totalCost,
+			inputCost,
+			outputCost,
+			cacheReadCost,
+			cacheCreateCost,
+			userGroupRatioStr,
 			strconv.Itoa(log.UseTime),
-			strconv.FormatBool(log.IsStream),
+			frtStr,
+			streamStr,
 			strconv.Itoa(log.ChannelId),
-			strconv.Itoa(log.TokenId),
-			log.Group,
+			log.ChannelName,
 			log.Ip,
 			log.RequestId,
-			log.Other,
 		}
 		_ = writer.Write(row)
 	}
