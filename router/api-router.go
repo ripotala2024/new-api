@@ -305,6 +305,8 @@ func SetApiRouter(router *gin.Engine) {
 		dataRoute := apiRouter.Group("/data")
 		dataRoute.GET("/", middleware.AdminAuth(), controller.GetAllQuotaDates)
 		dataRoute.GET("/self", middleware.UserAuth(), controller.GetUserQuotaDates)
+		dataRoute.GET("/token-stats", middleware.AdminAuth(), controller.GetAllTokenStats)
+		dataRoute.GET("/self/token-stats", middleware.UserAuth(), controller.GetUserTokenStats)
 
 		logRoute.Use(middleware.CORS(), middleware.CriticalRateLimit())
 		{
