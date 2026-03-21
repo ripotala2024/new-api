@@ -294,8 +294,8 @@ func ExportLogsCSV(c *gin.Context) {
 		cacheReadCost := ""
 		cacheCreateCost := ""
 
-		// 仅在非按次计费时计算明细
-		if other.ModelPrice == 0 && other.ModelRatio > 0 {
+		// model_price == -1 表示走倍率计费，此时才能计算分项花费
+		if other.ModelPrice < 0 && other.ModelRatio > 0 {
 			// 确定生效的 group_ratio
 			groupRatio := other.GroupRatio
 			if other.UserGroupRatio > 0 {
