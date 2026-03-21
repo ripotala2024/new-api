@@ -74,8 +74,9 @@ const renderRank = (index) => {
 
 // 错误率渲染
 const renderErrorRate = (val) => {
-  const style = val > 10 ? { color: '#f5222d', fontWeight: 'bold' } : {};
-  return <Text style={style}>{val.toFixed(1)}%</Text>;
+  const v = val ?? 0;
+  const style = v > 10 ? { color: '#f5222d', fontWeight: 'bold' } : {};
+  return <Text style={style}>{v.toFixed(1)}%</Text>;
 };
 
 export default function Ranking() {
@@ -165,7 +166,7 @@ export default function Ranking() {
         title: t('平均耗时'),
         dataIndex: 'avg_use_time',
         sorter: true,
-        render: (val) => `${val.toFixed(1)}s`,
+        render: (val) => `${(val ?? 0).toFixed(1)}s`,
       },
     );
 

@@ -30,12 +30,12 @@ func buildRankingCacheExprs() (cacheExpr, cacheCreationExpr string) {
 		cacheExpr = `COALESCE(SUM(CASE WHEN other != '' AND other != '{}' THEN CAST(other::json->>'cache_tokens' AS INTEGER) ELSE 0 END), 0)`
 		cacheCreationExpr = `COALESCE(SUM(CASE WHEN other != '' AND other != '{}' THEN CAST(other::json->>'cache_creation_tokens' AS INTEGER) ELSE 0 END), 0)`
 	} else if common.UsingMySQL || common.LogSqlType == common.DatabaseTypeMySQL {
-		cacheExpr = `COALESCE(SUM(CAST(JSON_EXTRACT(other, '$.cache_tokens') AS SIGNED)), 0)`
-		cacheCreationExpr = `COALESCE(SUM(CAST(JSON_EXTRACT(other, '$.cache_creation_tokens') AS SIGNED)), 0)`
+		cacheExpr = `COALESCE(SUM(CASE WHEN other != '' AND other != '{}' THEN CAST(JSON_EXTRACT(other, '$.cache_tokens') AS SIGNED) ELSE 0 END), 0)`
+		cacheCreationExpr = `COALESCE(SUM(CASE WHEN other != '' AND other != '{}' THEN CAST(JSON_EXTRACT(other, '$.cache_creation_tokens') AS SIGNED) ELSE 0 END), 0)`
 	} else {
 		// SQLite
-		cacheExpr = `COALESCE(SUM(CAST(json_extract(other, '$.cache_tokens') AS INTEGER)), 0)`
-		cacheCreationExpr = `COALESCE(SUM(CAST(json_extract(other, '$.cache_creation_tokens') AS INTEGER)), 0)`
+		cacheExpr = `COALESCE(SUM(CASE WHEN other != '' AND other != '{}' THEN CAST(json_extract(other, '$.cache_tokens') AS INTEGER) ELSE 0 END), 0)`
+		cacheCreationExpr = `COALESCE(SUM(CASE WHEN other != '' AND other != '{}' THEN CAST(json_extract(other, '$.cache_creation_tokens') AS INTEGER) ELSE 0 END), 0)`
 	}
 	return
 }
@@ -43,7 +43,7 @@ func buildRankingCacheExprs() (cacheExpr, cacheCreationExpr string) {
 // buildRankingSQL 构建排行榜聚合 SQL
 // scope: user/token/group/model/channel
 // whereClause: 时间范围和用户过滤条件
-func buildRankingSQL(scope string, whereClause string) string {
+func buildRankingSQL(scope string, whereClause string) (string, error) {
 	cacheExpr, cacheCreationExpr := buildRankingCacheExprs()
 
 	// 公共聚合列
@@ -76,10 +76,12 @@ func buildRankingSQL(scope string, whereClause string) string {
 	case "channel":
 		selectCols = fmt.Sprintf("channel_id AS id, %s", commonAgg)
 		groupBy = "channel_id"
+	default:
+		return "", fmt.Errorf("invalid ranking scope: %s", scope)
 	}
 
 	return fmt.Sprintf("SELECT %s FROM logs WHERE type IN (2, 5) AND %s GROUP BY %s ORDER BY quota DESC LIMIT ?",
-		selectCols, whereClause, groupBy)
+		selectCols, whereClause, groupBy), nil
 }
 
 // GetRanking 获取排行榜数据
@@ -104,9 +106,12 @@ func GetRanking(scope string, startTime, endTime int64, userId, limit int) ([]*R
 
 	args = append(args, limit)
 
-	sql := buildRankingSQL(scope, whereClause)
+	sql, err := buildRankingSQL(scope, whereClause)
+	if err != nil {
+		return nil, err
+	}
 	var items []*RankingItem
-	err := LOG_DB.Raw(sql, args...).Scan(&items).Error
+	err = LOG_DB.Raw(sql, args...).Scan(&items).Error
 	if err != nil {
 		return nil, err
 	}
