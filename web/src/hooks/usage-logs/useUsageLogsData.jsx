@@ -784,13 +784,16 @@ export const useLogsData = () => {
       let url = `/api/log/export?type=${currentLogType}&username=${username}&token_name=${token_name}&model_name=${model_name}&start_timestamp=${localStartTimestamp}&end_timestamp=${localEndTimestamp}&channel=${channel}&group=${group}&request_id=${request_id}`;
       url = encodeURI(url);
 
-      const baseURL = import.meta.env.VITE_REACT_APP_SERVER_URL || '';
+      const res = await API.get(url, { responseType: 'blob' });
+      const blob = new Blob([res.data], { type: 'text/csv; charset=utf-8' });
+      const downloadUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
-      link.href = baseURL + url;
+      link.href = downloadUrl;
       link.download = 'logs_export.csv';
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      window.URL.revokeObjectURL(downloadUrl);
     } catch (e) {
       showError(e.message || '导出失败');
     } finally {
