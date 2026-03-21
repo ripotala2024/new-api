@@ -31,6 +31,7 @@ import {
 } from '@douyinfe/semi-icons';
 import { renderQuota } from '../../helpers';
 import { createSectionTitle } from '../../helpers/dashboard';
+import { formatTokenCount } from '../../helpers/tokenFormat';
 
 export const useDashboardStats = (
   userState,
@@ -41,6 +42,7 @@ export const useDashboardStats = (
   performanceMetrics,
   navigate,
   t,
+  tokenStats,
 ) => {
   const groupedStatsData = useMemo(
     () => [
@@ -102,7 +104,10 @@ export const useDashboardStats = (
           },
           {
             title: t('统计Tokens'),
-            value: isNaN(consumeTokens) ? 0 : consumeTokens.toLocaleString(),
+            value: tokenStats
+              ? formatTokenCount(tokenStats.total_tokens)
+              : isNaN(consumeTokens) ? 0 : consumeTokens.toLocaleString(),
+            tokenStatsDetail: tokenStats,
             icon: <IconTextStroked />,
             avatarColor: 'pink',
             trendData: trendData.tokens,
@@ -140,6 +145,7 @@ export const useDashboardStats = (
       times,
       consumeQuota,
       consumeTokens,
+      tokenStats,
       trendData,
       performanceMetrics,
       navigate,
