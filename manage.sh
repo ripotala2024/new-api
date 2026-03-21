@@ -23,6 +23,7 @@ HEALTH_URL="http://localhost:${APP_PORT}/api/status"
 BACKUP_DIR="./backups"
 VERSION_FILE="./VERSION"
 DATA_DIR="./data"
+EXPORT_DIR="./data/backup"
 
 # --- 当前模式（dev/docker/k3s）---
 CURRENT_MODE=""
@@ -540,6 +541,42 @@ detect_db_type() {
     fi
 }
 
+ops_export_db_zip() {
+    mkdir -p "$EXPORT_DIR"
+    local db_type
+    db_type=$(detect_db_type)
+    local timestamp
+    timestamp=$(date +%Y%m%d_%H%M%S)
+    local sql_file zip_file
+
+    case "$db_type" in
+        postgres)
+            sql_file="${EXPORT_DIR}/pg_export_${timestamp}.sql"
+            zip_file="${EXPORT_DIR}/pg_export_${timestamp}.sql.zip"
+            print_step "正在导出 PostgreSQL 数据库..."
+            docker exec postgres pg_dump -U root -d new-api > "$sql_file"
+            ;;
+        mysql)
+            sql_file="${EXPORT_DIR}/mysql_export_${timestamp}.sql"
+            zip_file="${EXPORT_DIR}/mysql_export_${timestamp}.sql.zip"
+            print_step "正在导出 MySQL 数据库..."
+            docker exec mysql mysqldump -uroot -p123456 new-api > "$sql_file"
+            ;;
+        *)
+            print_error "未检测到运行中的数据库容器"
+            return 1
+            ;;
+    esac
+
+    print_step "正在压缩为 zip..."
+    (cd "$EXPORT_DIR" && zip "$(basename "$zip_file")" "$(basename "$sql_file")" && rm "$(basename "$sql_file")")
+
+    local size
+    size=$(du -h "$zip_file" | awk '{print $1}')
+    print_info "导出完成: $zip_file ($size)"
+    print_info "可拷贝到 Mac 进行还原: psql -U <user> -d <db> -f <解压后的sql文件>"
+}
+
 ops_backup_db() {
     ensure_dirs
     local db_type
@@ -800,10 +837,11 @@ menu_ops() {
         header "运维工具 [$(mode_label)]"
         echo "  1) 数据库备份"
         echo "  2) 数据库恢复"
-        echo "  3) 清理日志"
-        echo "  4) 磁盘空间检查"
-        echo "  5) 健康检查"
-        echo "  6) 查看配置"
+        echo "  3) 导出数据库(zip，用于迁移/调试)"
+        echo "  4) 清理日志"
+        echo "  5) 磁盘空间检查"
+        echo "  6) 健康检查"
+        echo "  7) 查看配置"
         echo ""
         echo "  q) 返回上级"
         echo ""
@@ -812,10 +850,11 @@ menu_ops() {
         case "$choice" in
             1) ops_backup_db; pause ;;
             2) ops_restore_db; pause ;;
-            3) ops_clean_logs; pause ;;
-            4) ops_disk_usage; pause ;;
-            5) ops_health_check; pause ;;
-            6) ops_show_config; pause ;;
+            3) ops_export_db_zip; pause ;;
+            4) ops_clean_logs; pause ;;
+            5) ops_disk_usage; pause ;;
+            6) ops_health_check; pause ;;
+            7) ops_show_config; pause ;;
             q|Q) return ;;
             *) print_warn "无效选择" ;;
         esac
@@ -882,7 +921,7 @@ parse_args() {
                     exit 1
                 fi
                 ;;
-            start|stop|restart|status|logs|build|backup|health)
+            start|stop|restart|status|logs|build|backup|export|health)
                 cmd="$1"
                 ;;
             *)
@@ -935,6 +974,7 @@ parse_args() {
             esac
             ;;
         backup) ops_backup_db ;;
+        export) ops_export_db_zip ;;
         health) ops_health_check ;;
     esac
 }
