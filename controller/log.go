@@ -187,6 +187,8 @@ type logOtherExport struct {
 	ModelPrice          float64 `json:"model_price"`
 	UpstreamModelName   string  `json:"upstream_model_name"`
 	Frt                 float64 `json:"frt"`
+	Claude              bool    `json:"claude"`
+	UsageSemantic       string  `json:"usage_semantic"`
 }
 
 func logTypeToString(t int) string {
@@ -304,8 +306,13 @@ func ExportLogsCSV(c *gin.Context) {
 
 			basePrice := other.ModelRatio * 2.0 // USD per 1M tokens
 
-			// 输入花费：(prompt_tokens - cache_tokens) 部分
-			inputTokens := log.PromptTokens - other.CacheTokens
+			// 输入花费：Claude API 的 prompt_tokens 已不包含缓存 tokens，无需减去
+			inputTokens := log.PromptTokens
+			isClaudeSemantic := other.Claude || other.UsageSemantic == "anthropic"
+			if !isClaudeSemantic {
+				inputTokens -= other.CacheTokens
+				inputTokens -= other.CacheCreationTokens
+			}
 			if inputTokens < 0 {
 				inputTokens = 0
 			}
