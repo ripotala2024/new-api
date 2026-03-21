@@ -18,10 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import React from 'react';
-import { Card, Avatar, Skeleton, Tag } from '@douyinfe/semi-ui';
+import { Card, Avatar, Skeleton, Tag, Tooltip } from '@douyinfe/semi-ui';
 import { VChart } from '@visactor/react-vchart';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { formatTokenCount } from '../../helpers/tokenFormat';
 
 const StatsCards = ({
   groupedStatsData,
@@ -75,7 +76,25 @@ const StatsCards = ({
                             />
                           }
                         >
-                          {item.value}
+                          {item.tokenStatsDetail ? (
+                            <Tooltip
+                              content={
+                                <div style={{ padding: '4px 0' }}>
+                                  <div>{t('输入 Tokens')}: {formatTokenCount(item.tokenStatsDetail.prompt_tokens)}</div>
+                                  <div>{t('输出 Tokens')}: {formatTokenCount(item.tokenStatsDetail.completion_tokens)}</div>
+                                  <div>{t('缓存读取')}: {formatTokenCount(item.tokenStatsDetail.cache_tokens)}</div>
+                                  <div>{t('缓存创建')}: {formatTokenCount(item.tokenStatsDetail.cache_creation_tokens)}</div>
+                                </div>
+                              }
+                              position="right"
+                            >
+                              <span style={{ cursor: 'help', borderBottom: '1px dashed currentColor' }}>
+                                {item.value}
+                              </span>
+                            </Tooltip>
+                          ) : (
+                            item.value
+                          )}
                         </Skeleton>
                       </div>
                     </div>
