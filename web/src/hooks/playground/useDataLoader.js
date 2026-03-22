@@ -57,13 +57,13 @@ export const useDataLoader = (
   const loadGroups = useCallback(async () => {
     try {
       const res = await API.get(API_ENDPOINTS.USER_GROUPS);
-      const { success, message, data } = res.data;
+      const { success, message, data, order } = res.data;
 
       if (success) {
         const userGroup =
           userState?.user?.group ||
           JSON.parse(localStorage.getItem('user'))?.group;
-        const groupOptions = processGroupsData(data, userGroup);
+        const groupOptions = processGroupsData(data, userGroup, order);
         setGroups(groupOptions);
 
         const hasCurrentGroup = groupOptions.some(

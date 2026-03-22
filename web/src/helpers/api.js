@@ -185,7 +185,7 @@ export const processModelsData = (data, currentModel) => {
 };
 
 // 处理分组数据
-export const processGroupsData = (data, userGroup) => {
+export const processGroupsData = (data, userGroup, order) => {
   let groupOptions = Object.entries(data).map(([group, info]) => ({
     label:
       info.desc.length > 20 ? info.desc.substring(0, 20) + '...' : info.desc,
@@ -193,6 +193,16 @@ export const processGroupsData = (data, userGroup) => {
     ratio: info.ratio,
     fullLabel: info.desc,
   }));
+
+  // Sort by backend-provided order (JSON config order)
+  if (order && Array.isArray(order)) {
+    const orderMap = new Map(order.map((key, idx) => [key, idx]));
+    groupOptions.sort((a, b) => {
+      const ia = orderMap.has(a.value) ? orderMap.get(a.value) : Infinity;
+      const ib = orderMap.has(b.value) ? orderMap.get(b.value) : Infinity;
+      return ia - ib;
+    });
+  }
 
   if (groupOptions.length === 0) {
     groupOptions = [

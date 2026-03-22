@@ -12,10 +12,7 @@ import (
 )
 
 func GetGroups(c *gin.Context) {
-	groupNames := make([]string, 0)
-	for groupName := range ratio_setting.GetGroupRatioCopy() {
-		groupNames = append(groupNames, groupName)
-	}
+	groupNames := ratio_setting.GetGroupRatioOrderedKeys()
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -29,13 +26,16 @@ func GetUserGroups(c *gin.Context) {
 	userId := c.GetInt("id")
 	userGroup, _ = model.GetUserGroup(userId, false)
 	userUsableGroups := service.GetUserUsableGroups(userGroup)
-	for groupName, _ := range ratio_setting.GetGroupRatioCopy() {
-		// UserUsableGroups contains the groups that the user can use
+	orderedKeys := ratio_setting.GetGroupRatioOrderedKeys()
+	// Build ordered list of usable group names
+	order := make([]string, 0)
+	for _, groupName := range orderedKeys {
 		if desc, ok := userUsableGroups[groupName]; ok {
 			usableGroups[groupName] = map[string]interface{}{
 				"ratio": service.GetUserGroupRatio(userGroup, groupName),
 				"desc":  desc,
 			}
+			order = append(order, groupName)
 		}
 	}
 	if _, ok := userUsableGroups["auto"]; ok {
@@ -43,10 +43,12 @@ func GetUserGroups(c *gin.Context) {
 			"ratio": "自动",
 			"desc":  setting.GetUsableGroupDescription("auto"),
 		}
+		order = append(order, "auto")
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
 		"data":    usableGroups,
+		"order":   order,
 	})
 }

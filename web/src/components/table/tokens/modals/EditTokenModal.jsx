@@ -130,13 +130,22 @@ const EditTokenModal = (props) => {
 
   const loadGroups = async () => {
     let res = await API.get(`/api/user/self/groups`);
-    const { success, message, data } = res.data;
+    const { success, message, data, order } = res.data;
     if (success) {
       let localGroupOptions = Object.entries(data).map(([group, info]) => ({
         label: info.desc,
         value: group,
         ratio: info.ratio,
       }));
+      // Sort by backend-provided order (JSON config order)
+      if (order && Array.isArray(order)) {
+        const orderMap = new Map(order.map((key, idx) => [key, idx]));
+        localGroupOptions.sort((a, b) => {
+          const ia = orderMap.has(a.value) ? orderMap.get(a.value) : Infinity;
+          const ib = orderMap.has(b.value) ? orderMap.get(b.value) : Infinity;
+          return ia - ib;
+        });
+      }
       if (statusState?.status?.default_use_auto_group) {
         if (localGroupOptions.some((group) => group.value === 'auto')) {
           localGroupOptions.sort((a, b) => (a.value === 'auto' ? -1 : 1));

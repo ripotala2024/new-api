@@ -3,11 +3,17 @@ package ratio_setting
 import (
 	"encoding/json"
 	"errors"
+	"strings"
+	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/types"
 )
+
+// groupRatioRawJSON preserves the original JSON string to maintain key order.
+var groupRatioRawJSON string
+var groupRatioRawJSONMutex sync.RWMutex
 
 var defaultGroupRatio = map[string]float64{
 	"default": 1,
@@ -78,7 +84,62 @@ func GroupRatio2JSONString() string {
 }
 
 func UpdateGroupRatioByJSONString(jsonStr string) error {
-	return types.LoadFromJsonString(groupRatioMap, jsonStr)
+	err := types.LoadFromJsonString(groupRatioMap, jsonStr)
+	if err == nil {
+		groupRatioRawJSONMutex.Lock()
+		groupRatioRawJSON = jsonStr
+		groupRatioRawJSONMutex.Unlock()
+	}
+	return err
+}
+
+// GetGroupRatioOrderedKeys extracts keys from the raw JSON string in their original order.
+// Falls back to unordered map keys if raw JSON is unavailable.
+func GetGroupRatioOrderedKeys() []string {
+	groupRatioRawJSONMutex.RLock()
+	raw := groupRatioRawJSON
+	groupRatioRawJSONMutex.RUnlock()
+
+	if raw != "" {
+		if keys := extractJSONObjectKeys(raw); len(keys) > 0 {
+			return keys
+		}
+	}
+	// fallback: unordered
+	result := make([]string, 0)
+	for k := range groupRatioMap.ReadAll() {
+		result = append(result, k)
+	}
+	return result
+}
+
+// extractJSONObjectKeys parses a JSON object string and returns keys in order.
+func extractJSONObjectKeys(jsonStr string) []string {
+	dec := json.NewDecoder(strings.NewReader(jsonStr))
+	// read opening {
+	t, err := dec.Token()
+	if err != nil {
+		return nil
+	}
+	if delim, ok := t.(json.Delim); !ok || delim != '{' {
+		return nil
+	}
+	var keys []string
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			break
+		}
+		if key, ok := t.(string); ok {
+			keys = append(keys, key)
+			// skip the value
+			var v json.RawMessage
+			if err := dec.Decode(&v); err != nil {
+				break
+			}
+		}
+	}
+	return keys
 }
 
 func GetGroupRatio(name string) float64 {
