@@ -22,7 +22,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { API, isAdmin, showError, timestamp2string } from '../../helpers';
 import { getDefaultTime, getInitialTimestamp } from '../../helpers/dashboard';
-import { TIME_OPTIONS } from '../../constants/dashboard.constants';
+import { TIME_OPTIONS, CONSUME_TIME_RANGE } from '../../constants/dashboard.constants';
 import { useIsMobile } from '../common/useIsMobile';
 import { useMinimumLoadingTime } from '../common/useMinimumLoadingTime';
 
@@ -61,6 +61,10 @@ export const useDashboardData = (userState, userDispatch, statusState) => {
   const [pieData, setPieData] = useState([{ type: 'null', value: '0' }]);
   const [lineData, setLineData] = useState([]);
   const [modelColors, setModelColors] = useState({});
+
+  // ========== 资源消耗独立时间范围 ==========
+  const [consumeTimeRange, setConsumeTimeRange] = useState(CONSUME_TIME_RANGE.TODAY);
+  const [consumeRangeLoading, setConsumeRangeLoading] = useState(false);
 
   // ========== 图表状态 ==========
   const [activeChartTab, setActiveChartTab] = useState('1');
@@ -237,6 +241,70 @@ export const useDashboardData = (userState, userDispatch, statusState) => {
     }
   }, [inputs, isAdminUser]);
 
+  const getConsumeTimeRangeTimestamps = useCallback((range) => {
+    const nowTs = Math.floor(Date.now() / 1000);
+    switch (range) {
+      case CONSUME_TIME_RANGE.TODAY: {
+        const todayStart = new Date();
+        todayStart.setHours(0, 0, 0, 0);
+        return { start: Math.floor(todayStart.getTime() / 1000), end: nowTs };
+      }
+      case CONSUME_TIME_RANGE.MONTH: {
+        const monthStart = new Date();
+        monthStart.setDate(1);
+        monthStart.setHours(0, 0, 0, 0);
+        return { start: Math.floor(monthStart.getTime() / 1000), end: nowTs };
+      }
+      case CONSUME_TIME_RANGE.ALL:
+        return { start: 0, end: nowTs };
+      default:
+        return { start: 0, end: nowTs };
+    }
+  }, []);
+
+  const loadConsumeByRange = useCallback(async (range) => {
+    setConsumeRangeLoading(true);
+    try {
+      const { start: startTs, end: endTs } = getConsumeTimeRangeTimestamps(range);
+      const { username } = inputs;
+
+      const quotaUrl = isAdminUser
+        ? `/api/data/?username=${username}&start_timestamp=${startTs}&end_timestamp=${endTs}&default_time=hour`
+        : `/api/data/self/?start_timestamp=${startTs}&end_timestamp=${endTs}&default_time=hour`;
+
+      const quotaRes = await API.get(quotaUrl);
+      if (quotaRes.data.success) {
+        const data = quotaRes.data.data || [];
+        let totalQuota = 0;
+        let totalTokens = 0;
+        data.forEach((item) => {
+          totalQuota += item.quota;
+          totalTokens += item.count;
+        });
+        setConsumeQuota(totalQuota);
+        setConsumeTokens(totalTokens);
+      }
+
+      const tokenUrl = isAdminUser
+        ? `/api/data/token-stats?username=${username}&start_timestamp=${startTs}&end_timestamp=${endTs}`
+        : `/api/data/self/token-stats?start_timestamp=${startTs}&end_timestamp=${endTs}`;
+
+      const tokenRes = await API.get(tokenUrl);
+      if (tokenRes.data.success) {
+        setTokenStats(tokenRes.data.data);
+      }
+    } catch (err) {
+      console.error('loadConsumeByRange error:', err);
+    } finally {
+      setConsumeRangeLoading(false);
+    }
+  }, [inputs.username, isAdminUser, getConsumeTimeRangeTimestamps]);
+
+  const handleConsumeTimeRangeChange = useCallback((range) => {
+    setConsumeTimeRange(range);
+    loadConsumeByRange(range);
+  }, [loadConsumeByRange]);
+
   const getUserData = useCallback(async () => {
     let res = await API.get(`/api/user/self`);
     const { success, message, data } = res.data;
@@ -330,6 +398,11 @@ export const useDashboardData = (userState, userDispatch, statusState) => {
     announcementsEnabled,
     faqEnabled,
     uptimeEnabled,
+
+    // 资源消耗时间范围
+    consumeTimeRange,
+    consumeRangeLoading,
+    handleConsumeTimeRangeChange,
 
     // 函数
     handleInputChange,
