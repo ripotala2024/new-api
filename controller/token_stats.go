@@ -75,7 +75,7 @@ func GetUserTokenStats(c *gin.Context) {
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
 
-	if endTimestamp-startTimestamp > 2592000 {
+	if startTimestamp > 0 && endTimestamp-startTimestamp > 2592000 {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "时间跨度不能超过 1 个月",
