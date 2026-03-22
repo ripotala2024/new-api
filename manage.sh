@@ -826,6 +826,31 @@ ops_health_check() {
     fi
 }
 
+ops_clean_dangling_images() {
+    if ! check_cmd docker; then
+        print_error "docker 未安装"
+        return 1
+    fi
+    local images
+    images=$(docker images -f "dangling=true" -q 2>/dev/null)
+    if [[ -z "$images" ]]; then
+        print_info "没有虚悬镜像"
+        return 0
+    fi
+    local count
+    count=$(echo "$images" | wc -l | tr -d ' ')
+    echo ""
+    print_info "发现 $count 个虚悬镜像："
+    docker images -f "dangling=true" --format "  {{.ID}}  {{.Size}}  (created {{.CreatedSince}})"
+    echo ""
+    if confirm "确认删除这些虚悬镜像？"; then
+        docker image prune -f
+        print_info "虚悬镜像已清理"
+    else
+        print_info "已取消"
+    fi
+}
+
 ops_show_config() {
     echo ""
     print_info "当前配置："
@@ -964,6 +989,7 @@ menu_ops() {
         echo "  6) 磁盘空间检查"
         echo "  7) 健康检查"
         echo "  8) 查看配置"
+        echo "  9) 清理虚悬镜像 (Docker)"
         echo ""
         echo "  q) 返回上级"
         echo ""
@@ -978,6 +1004,7 @@ menu_ops() {
             6) ops_disk_usage; pause ;;
             7) ops_health_check; pause ;;
             8) ops_show_config; pause ;;
+            9) ops_clean_dangling_images; pause ;;
             q|Q) return ;;
             *) print_warn "无效选择" ;;
         esac
