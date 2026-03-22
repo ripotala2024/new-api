@@ -332,11 +332,13 @@ export const getChannelsColumns = ({
     {
       key: COLUMN_KEYS.ID,
       title: t('ID'),
+      sorter: (a, b) => a.id - b.id,
       dataIndex: 'id',
     },
     {
       key: COLUMN_KEYS.NAME,
       title: t('名称'),
+      sorter: (a, b) => (a.name || '').localeCompare(b.name || '', 'zh-CN'),
       dataIndex: 'name',
       render: (text, record, index) => {
         const passThroughEnabled = isRequestPassThroughEnabled(record);
@@ -461,6 +463,7 @@ export const getChannelsColumns = ({
       key: COLUMN_KEYS.GROUP,
       title: t('分组'),
       dataIndex: 'group',
+      sorter: (a, b) => (a.group || '').localeCompare(b.group || '', 'zh-CN'),
       render: (text, record, index) => (
         <div>
           <Space spacing={2}>
@@ -480,6 +483,7 @@ export const getChannelsColumns = ({
       key: COLUMN_KEYS.TYPE,
       title: t('类型'),
       dataIndex: 'type',
+      sorter: (a, b) => (a.type || 0) - (b.type || 0),
       render: (text, record, index) => {
         if (record.children === undefined) {
           return <>{renderType(text, record, t)}</>;
@@ -492,6 +496,7 @@ export const getChannelsColumns = ({
       key: COLUMN_KEYS.STATUS,
       title: t('状态'),
       dataIndex: 'status',
+      sorter: (a, b) => (a.status || 0) - (b.status || 0),
       render: (text, record, index) => {
         if (text === 3) {
           if (record.other_info === '') {
@@ -520,12 +525,14 @@ export const getChannelsColumns = ({
       key: COLUMN_KEYS.RESPONSE_TIME,
       title: t('响应时间'),
       dataIndex: 'response_time',
+      sorter: (a, b) => (a.response_time || 0) - (b.response_time || 0),
       render: (text, record, index) => <div>{renderResponseTime(text, t)}</div>,
     },
     {
       key: COLUMN_KEYS.BALANCE,
       title: t('已用/剩余'),
       dataIndex: 'expired_time',
+      sorter: (a, b) => (a.used_quota || 0) - (b.used_quota || 0),
       render: (text, record, index) => {
         if (record.children === undefined) {
           return (
@@ -571,6 +578,7 @@ export const getChannelsColumns = ({
       key: COLUMN_KEYS.PRIORITY,
       title: t('优先级'),
       dataIndex: 'priority',
+      sorter: (a, b) => (a.priority || 0) - (b.priority || 0),
       render: (text, record, index) => {
         if (record.children === undefined) {
           return (
@@ -626,6 +634,7 @@ export const getChannelsColumns = ({
       key: COLUMN_KEYS.WEIGHT,
       title: t('权重'),
       dataIndex: 'weight',
+      sorter: (a, b) => (a.weight || 0) - (b.weight || 0),
       render: (text, record, index) => {
         if (record.children === undefined) {
           return (
