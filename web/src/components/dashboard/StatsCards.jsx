@@ -27,6 +27,7 @@ import { formatTokenCount } from '../../helpers/tokenFormat';
 const StatsCards = ({
   groupedStatsData,
   loading,
+  consumeRangeLoading,
   getTrendSpec,
   CARD_PROPS,
   CHART_CONFIG,
@@ -62,7 +63,7 @@ const StatsCards = ({
                       <div className='text-xs text-gray-500'>{item.title}</div>
                       <div className='text-lg font-semibold'>
                         <Skeleton
-                          loading={loading}
+                          loading={loading || (idx === 2 && consumeRangeLoading)}
                           active
                           placeholder={
                             <Skeleton.Paragraph
