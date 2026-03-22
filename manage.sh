@@ -577,6 +577,130 @@ ops_export_db_zip() {
     print_info "可拷贝到 Mac 进行还原: psql -U <user> -d <db> -f <解压后的sql文件>"
 }
 
+ops_import_db_zip() {
+    local zip_files=()
+    while IFS= read -r f; do
+        zip_files+=("$f")
+    done < <(find "$EXPORT_DIR" -maxdepth 1 -name '*.zip' -type f | sort -r)
+
+    if [[ ${#zip_files[@]} -eq 0 ]]; then
+        print_error "在 $EXPORT_DIR 下未找到 zip 文件"
+        return 1
+    fi
+
+    header "选择要导入的数据库备份"
+    local i=1
+    for f in "${zip_files[@]}"; do
+        local fname size
+        fname=$(basename "$f")
+        size=$(du -h "$f" | awk '{print $1}')
+        echo "  ${i}) ${fname}  (${size})"
+        ((i++))
+    done
+    echo ""
+    echo "  q) 取消"
+    echo ""
+    echo -en "${CYAN}请选择: ${NC}"
+    read -r choice
+
+    [[ "$choice" == "q" || "$choice" == "Q" ]] && return 0
+    if ! [[ "$choice" =~ ^[0-9]+$ ]] || (( choice < 1 || choice > ${#zip_files[@]} )); then
+        print_error "无效选择"
+        return 1
+    fi
+
+    local selected="${zip_files[$((choice - 1))]}"
+    print_info "已选择: $(basename "$selected")"
+
+    # 自动检测运行中的 PostgreSQL 容器
+    local pg_containers=()
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && pg_containers+=("$line")
+    done < <(docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null | grep -i 'postgres' | awk '{print $1}')
+
+    if [[ ${#pg_containers[@]} -eq 0 ]]; then
+        print_error "未检测到运行中的 PostgreSQL 容器"
+        return 1
+    fi
+
+    local pg_container
+    if [[ ${#pg_containers[@]} -eq 1 ]]; then
+        pg_container="${pg_containers[0]}"
+        print_info "检测到 PG 容器: ${pg_container}"
+    else
+        echo ""
+        echo -e "${CYAN}检测到多个 PG 容器，请选择:${NC}"
+        local j=1
+        for c in "${pg_containers[@]}"; do
+            local img
+            img=$(docker inspect --format '{{.Config.Image}}' "$c" 2>/dev/null)
+            echo "  ${j}) ${c}  (${img})"
+            ((j++))
+        done
+        echo ""
+        echo -en "${CYAN}请选择: ${NC}"
+        read -r pg_choice
+        if ! [[ "$pg_choice" =~ ^[0-9]+$ ]] || (( pg_choice < 1 || pg_choice > ${#pg_containers[@]} )); then
+            print_error "无效选择"
+            return 1
+        fi
+        pg_container="${pg_containers[$((pg_choice - 1))]}"
+    fi
+
+    local pg_user="${IMPORT_PG_USER:-root}"
+    local pg_db="${IMPORT_PG_DB:-new-api}"
+
+    echo ""
+    print_info "目标: docker exec ${pg_container} psql -U ${pg_user} -d ${pg_db}"
+    print_warn "将先删除再重建目标数据库，所有现有数据会丢失"
+    if ! confirm "确认导入？"; then
+        print_info "已取消"
+        return 0
+    fi
+
+    # 删除并重建目标数据库
+    print_step "正在重建数据库 ${pg_db}..."
+    docker exec "${pg_container}" psql -U "$pg_user" -d postgres \
+        -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='${pg_db}' AND pid <> pg_backend_pid();" --quiet 2>/dev/null
+    docker exec "${pg_container}" dropdb -U "$pg_user" --if-exists "$pg_db"
+    docker exec "${pg_container}" createdb -U "$pg_user" "$pg_db"
+
+    # 解压到临时目录
+    local tmp_dir
+    tmp_dir=$(mktemp -d)
+    trap "rm -rf '$tmp_dir'" RETURN
+
+    print_step "正在解压 $(basename "$selected")..."
+    unzip -q "$selected" -d "$tmp_dir"
+
+    local sql_file
+    sql_file=$(find "$tmp_dir" -name '*.sql' -type f | head -1)
+    if [[ -z "$sql_file" ]]; then
+        print_error "zip 中未找到 .sql 文件"
+        return 1
+    fi
+
+    # 拷贝 sql 文件到容器内并执行
+    local container_sql="/tmp/import_$(date +%s).sql"
+    print_step "正在拷贝 SQL 到容器..."
+    docker cp "$sql_file" "${pg_container}:${container_sql}"
+
+    print_step "正在导入到 ${pg_db}..."
+    docker exec "${pg_container}" psql -U "$pg_user" -d "$pg_db" \
+        -f "$container_sql" --quiet --set ON_ERROR_STOP=1 2>&1 | tail -5
+    local rc=${PIPESTATUS[0]}
+
+    # 清理容器内临时文件
+    docker exec "${pg_container}" rm -f "$container_sql" 2>/dev/null
+
+    if [[ $rc -eq 0 ]]; then
+        print_info "导入完成！"
+    else
+        print_error "导入过程中出现错误，请检查上方输出"
+        return 1
+    fi
+}
+
 ops_backup_db() {
     ensure_dirs
     local db_type
@@ -838,10 +962,11 @@ menu_ops() {
         echo "  1) 数据库备份"
         echo "  2) 数据库恢复"
         echo "  3) 导出数据库(zip，用于迁移/调试)"
-        echo "  4) 清理日志"
-        echo "  5) 磁盘空间检查"
-        echo "  6) 健康检查"
-        echo "  7) 查看配置"
+        echo "  4) 导入数据库(从zip恢复到本机PG)"
+        echo "  5) 清理日志"
+        echo "  6) 磁盘空间检查"
+        echo "  7) 健康检查"
+        echo "  8) 查看配置"
         echo ""
         echo "  q) 返回上级"
         echo ""
@@ -851,10 +976,11 @@ menu_ops() {
             1) ops_backup_db; pause ;;
             2) ops_restore_db; pause ;;
             3) ops_export_db_zip; pause ;;
-            4) ops_clean_logs; pause ;;
-            5) ops_disk_usage; pause ;;
-            6) ops_health_check; pause ;;
-            7) ops_show_config; pause ;;
+            4) ops_import_db_zip; pause ;;
+            5) ops_clean_logs; pause ;;
+            6) ops_disk_usage; pause ;;
+            7) ops_health_check; pause ;;
+            8) ops_show_config; pause ;;
             q|Q) return ;;
             *) print_warn "无效选择" ;;
         esac
@@ -975,6 +1101,7 @@ parse_args() {
             ;;
         backup) ops_backup_db ;;
         export) ops_export_db_zip ;;
+        import) ops_import_db_zip ;;
         health) ops_health_check ;;
     esac
 }
