@@ -84,6 +84,9 @@ const Dashboard = () => {
     dashboardData.navigate,
     dashboardData.t,
     dashboardData.tokenStats,
+    dashboardData.consumeTimeRange,
+    dashboardData.consumeRangeLoading,
+    dashboardData.handleConsumeTimeRangeChange,
   );
 
   // ========== 数据处理 ==========
@@ -169,6 +172,7 @@ const Dashboard = () => {
       <StatsCards
         groupedStatsData={groupedStatsData}
         loading={dashboardData.loading}
+        consumeRangeLoading={dashboardData.consumeRangeLoading}
         getTrendSpec={getTrendSpec}
         CARD_PROPS={CARD_PROPS}
         CHART_CONFIG={CHART_CONFIG}
