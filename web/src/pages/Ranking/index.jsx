@@ -201,11 +201,13 @@ export default function Ranking() {
   }, [fetchData]);
 
   return (
-    <div>
+    <div className='mt-[60px] px-2'>
       <Tabs
-        type='button'
+        type='line'
         activeKey={scope}
         onChange={(key) => setScope(key)}
+        className='ranking-tabs'
+        style={{ marginBottom: 8 }}
       >
         {tabs.map((tab) => (
           <TabPane tab={t(tab.labelKey)} itemKey={tab.key} key={tab.key} />
@@ -243,12 +245,12 @@ export default function Ranking() {
       </div>
 
       <CardTable
+        key={scope}
         columns={columns}
         dataSource={data}
         loading={loading}
-        rowKey='name'
+        rowKey={(record, index) => `${scope}-${index}`}
         hidePagination
-        onChange={() => {}}
       />
     </div>
   );
