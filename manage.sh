@@ -501,10 +501,7 @@ build_docker_image() {
     version=$(get_version)
     local image_tag="${APP_NAME}:local"
     print_step "构建 Docker 镜像: ${image_tag} (v${version})..."
-    DOCKER_BUILDKIT=1 docker buildx build \
-        --load \
-        -t "$image_tag" \
-        .
+    docker build -t "$image_tag" .
     print_info "Docker 镜像构建完成: ${image_tag}"
     print_info "运行 'docker compose up -d' 即可生效"
 }
