@@ -56,6 +56,19 @@ export const DEFAULT_TIME_RANGE = {
   WEEK: 'week',
 };
 
+// ========== 资源消耗时间范围 ==========
+export const CONSUME_TIME_RANGE = {
+  TODAY: 'today',
+  MONTH: 'month',
+  ALL: 'all',
+};
+
+export const CONSUME_TIME_RANGE_OPTIONS = [
+  { label: '今日', value: 'today' },
+  { label: '本月', value: 'month' },
+  { label: '全部', value: 'all' },
+];
+
 // ========== 图表默认配置 ==========
 export const DEFAULT_CHART_SPECS = {
   PIE: {
