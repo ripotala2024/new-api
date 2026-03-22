@@ -505,7 +505,7 @@ build_docker_image() {
         --load \
         -t "$image_tag" \
         .
-    ok "Docker 镜像构建完成: ${image_tag}"
+    print_info "Docker 镜像构建完成: ${image_tag}"
     print_info "运行 'docker compose up -d' 即可生效"
 }
 

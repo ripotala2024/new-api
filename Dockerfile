@@ -2,7 +2,8 @@ FROM docker.m.daocloud.io/oven/bun:latest AS builder
 
 WORKDIR /build
 COPY web/package.json web/bun.lock* ./
-RUN bun config set registry https://registry.npmmirror.com/ \
+RUN echo '[install]' > bunfig.toml \
+    && echo 'registry = "https://registry.npmmirror.com/"' >> bunfig.toml \
     && bun install
 COPY ./web .
 COPY ./VERSION .
