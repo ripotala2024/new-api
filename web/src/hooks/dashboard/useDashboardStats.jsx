@@ -29,9 +29,11 @@ import {
   IconTypograph,
   IconSend,
 } from '@douyinfe/semi-icons';
+import { RadioGroup, Radio } from '@douyinfe/semi-ui';
 import { renderQuota } from '../../helpers';
 import { createSectionTitle } from '../../helpers/dashboard';
 import { formatTokenCount } from '../../helpers/tokenFormat';
+import { CONSUME_TIME_RANGE_OPTIONS } from '../../constants/dashboard.constants';
 
 export const useDashboardStats = (
   userState,
@@ -43,7 +45,31 @@ export const useDashboardStats = (
   navigate,
   t,
   tokenStats,
+  consumeTimeRange,
+  consumeRangeLoading,
+  onConsumeTimeRangeChange,
 ) => {
+  const consumeTitle = useMemo(() => (
+    <div className="flex items-center justify-between w-full">
+      <span className="flex items-center gap-1.5">
+        {createSectionTitle(Zap, t('资源消耗'))}
+      </span>
+      <RadioGroup
+        type="button"
+        size="small"
+        value={consumeTimeRange}
+        onChange={(e) => onConsumeTimeRangeChange(e.target.value)}
+        style={{ flexShrink: 0 }}
+      >
+        {CONSUME_TIME_RANGE_OPTIONS.map((opt) => (
+          <Radio key={opt.value} value={opt.value}>
+            {t(opt.label)}
+          </Radio>
+        ))}
+      </RadioGroup>
+    </div>
+  ), [consumeTimeRange, onConsumeTimeRangeChange, t]);
+
   const groupedStatsData = useMemo(
     () => [
       {
@@ -91,7 +117,7 @@ export const useDashboardStats = (
         ],
       },
       {
-        title: createSectionTitle(Zap, t('资源消耗')),
+        title: consumeTitle,
         color: 'bg-yellow-50',
         items: [
           {
@@ -150,6 +176,7 @@ export const useDashboardStats = (
       performanceMetrics,
       navigate,
       t,
+      consumeTitle,
     ],
   );
 
