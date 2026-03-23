@@ -23,7 +23,7 @@ type RankingItem struct {
 	ErrorCount          int64   `json:"error_count"`
 	ErrorRate           float64 `json:"error_rate"`
 	AvgUseTime          float64 `json:"avg_use_time"`
-	// 错误细分（仅渠道排行返回非零值）
+	// 错误细分（所有维度均返回）
 	RetrySuccessCount int64 `json:"retry_success_count"` // 重试成功：该渠道失败但最终其他渠道成功
 	RetryFailedCount  int64 `json:"retry_failed_count"`  // 重试失败：该渠道失败且最终也失败
 	DirectErrorCount  int64 `json:"direct_error_count"`  // 直接错误：未触发重试（request_id 为空）
@@ -72,25 +72,8 @@ func buildRankingSQL(scope string, whereClause string, timeFilter string) (strin
 		strings.Replace(cacheCreationExpr, "other", "l.other", -1),
 		errorCountExpr)
 
-	var selectCols, groupBy string
-	var extraCols string
-	switch scope {
-	case "user":
-		selectCols = fmt.Sprintf("l.user_id AS id, l.username AS name, %s", commonAgg)
-		groupBy = "l.user_id, l.username"
-	case "token":
-		selectCols = fmt.Sprintf("l.token_id AS id, l.token_name AS name, l.username AS user_name, l.%s AS %s, %s",
-			logGroupCol, logGroupCol, commonAgg)
-		groupBy = fmt.Sprintf("l.token_id, l.token_name, l.username, l.%s", logGroupCol)
-	case "group":
-		selectCols = fmt.Sprintf("l.%s AS name, %s", logGroupCol, commonAgg)
-		groupBy = fmt.Sprintf("l.%s", logGroupCol)
-	case "model":
-		selectCols = fmt.Sprintf("l.model_name AS name, %s", commonAgg)
-		groupBy = "l.model_name"
-	case "channel":
-		// 渠道维度额外聚合错误细分
-		extraCols = `,
+	// 错误细分列（所有维度通用）
+	errorDetailCols := `,
 		COALESCE(SUM(CASE WHEN l.type = 5 AND l.request_id <> ''
 			AND sr.request_id IS NOT NULL
 			THEN 1 ELSE 0 END), 0) AS retry_success_count,
@@ -99,7 +82,24 @@ func buildRankingSQL(scope string, whereClause string, timeFilter string) (strin
 			THEN 1 ELSE 0 END), 0) AS retry_failed_count,
 		COALESCE(SUM(CASE WHEN l.type = 5 AND l.request_id = ''
 			THEN 1 ELSE 0 END), 0) AS direct_error_count`
-		selectCols = fmt.Sprintf("l.channel_id AS id, %s%s", commonAgg, extraCols)
+
+	var selectCols, groupBy string
+	switch scope {
+	case "user":
+		selectCols = fmt.Sprintf("l.user_id AS id, l.username AS name, %s%s", commonAgg, errorDetailCols)
+		groupBy = "l.user_id, l.username"
+	case "token":
+		selectCols = fmt.Sprintf("l.token_id AS id, l.token_name AS name, l.username AS user_name, l.%s AS %s, %s%s",
+			logGroupCol, logGroupCol, commonAgg, errorDetailCols)
+		groupBy = fmt.Sprintf("l.token_id, l.token_name, l.username, l.%s", logGroupCol)
+	case "group":
+		selectCols = fmt.Sprintf("l.%s AS name, %s%s", logGroupCol, commonAgg, errorDetailCols)
+		groupBy = fmt.Sprintf("l.%s", logGroupCol)
+	case "model":
+		selectCols = fmt.Sprintf("l.model_name AS name, %s%s", commonAgg, errorDetailCols)
+		groupBy = "l.model_name"
+	case "channel":
+		selectCols = fmt.Sprintf("l.channel_id AS id, %s%s", commonAgg, errorDetailCols)
 		groupBy = "l.channel_id"
 	default:
 		return "", fmt.Errorf("invalid ranking scope: %s", scope)
