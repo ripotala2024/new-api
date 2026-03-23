@@ -79,6 +79,25 @@ const renderErrorRate = (val) => {
   return <Text style={style}>{v.toFixed(1)}%</Text>;
 };
 
+// 可折叠列标题渲染
+const ExpandableTitle = ({ title, expanded, onToggle }) => (
+  <span
+    style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }}
+    onClick={(e) => { e.stopPropagation(); onToggle(); }}
+  >
+    {title} {expanded ? '▲' : '▼'}
+  </span>
+);
+
+// 错误数渲染（非零红色）
+const renderErrorNumber = (val) => {
+  const v = val ?? 0;
+  if (v > 0) {
+    return <Text style={{ color: '#f5222d' }}>{renderNumber(v)}</Text>;
+  }
+  return renderNumber(v);
+};
+
 export default function Ranking() {
   const { t } = useTranslation();
   const admin = isAdmin();
@@ -90,6 +109,8 @@ export default function Ranking() {
   const [customRange, setCustomRange] = useState(null);
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [showTokenDetail, setShowTokenDetail] = useState(false);
+  const [showErrorDetail, setShowErrorDetail] = useState(false);
 
   // 列定义
   const columns = useMemo(() => {
@@ -129,33 +150,115 @@ export default function Ranking() {
       );
     }
 
-    // 公共数据列（可排序）
-    baseColumns.push(
-      {
-        title: t('消耗金额'),
-        dataIndex: 'quota',
-        sorter: true,
-        defaultSortOrder: 'descend',
-        render: (val) => renderQuota(val),
-      },
-      {
-        title: t('总Token'),
-        dataIndex: 'total_tokens',
+    // 消耗金额
+    baseColumns.push({
+      title: t('消耗金额'),
+      dataIndex: 'quota',
+      sorter: true,
+      defaultSortOrder: 'descend',
+      render: (val) => renderQuota(val),
+    });
+
+    // 总 Token（可折叠展开细分）
+    baseColumns.push({
+      title: (
+        <ExpandableTitle
+          title={t('总Token')}
+          expanded={showTokenDetail}
+          onToggle={() => setShowTokenDetail((v) => !v)}
+        />
+      ),
+      dataIndex: 'total_tokens',
+      sorter: true,
+      render: (val) => renderNumber(val),
+    });
+
+    // Token 细分列（展开时显示）
+    if (showTokenDetail) {
+      baseColumns.push(
+        {
+          title: t('输入Token'),
+          dataIndex: 'prompt_tokens',
+          sorter: true,
+          render: (val) => renderNumber(val),
+        },
+        {
+          title: t('输出Token'),
+          dataIndex: 'completion_tokens',
+          sorter: true,
+          render: (val) => renderNumber(val),
+        },
+        {
+          title: t('缓存读取'),
+          dataIndex: 'cache_tokens',
+          sorter: true,
+          render: (val) => renderNumber(val),
+        },
+        {
+          title: t('缓存创建'),
+          dataIndex: 'cache_creation_tokens',
+          sorter: true,
+          render: (val) => renderNumber(val),
+        },
+      );
+    }
+
+    // 请求次数
+    baseColumns.push({
+      title: t('请求次数'),
+      dataIndex: 'request_count',
+      sorter: true,
+      render: (val) => renderNumber(val),
+    });
+
+    // 错误次数（渠道维度可折叠展开细分）
+    if (scope === 'channel') {
+      baseColumns.push({
+        title: (
+          <ExpandableTitle
+            title={t('错误次数')}
+            expanded={showErrorDetail}
+            onToggle={() => setShowErrorDetail((v) => !v)}
+          />
+        ),
+        dataIndex: 'error_count',
         sorter: true,
         render: (val) => renderNumber(val),
-      },
-      {
-        title: t('请求次数'),
-        dataIndex: 'request_count',
-        sorter: true,
-        render: (val) => renderNumber(val),
-      },
-      {
+      });
+
+      if (showErrorDetail) {
+        baseColumns.push(
+          {
+            title: t('重试成功'),
+            dataIndex: 'retry_success_count',
+            sorter: true,
+            render: (val) => renderNumber(val),
+          },
+          {
+            title: t('重试失败'),
+            dataIndex: 'retry_failed_count',
+            sorter: true,
+            render: (val) => renderErrorNumber(val),
+          },
+          {
+            title: t('直接错误'),
+            dataIndex: 'direct_error_count',
+            sorter: true,
+            render: (val) => renderErrorNumber(val),
+          },
+        );
+      }
+    } else {
+      baseColumns.push({
         title: t('错误次数'),
         dataIndex: 'error_count',
         sorter: true,
         render: (val) => renderNumber(val),
-      },
+      });
+    }
+
+    // 错误率 + 平均耗时
+    baseColumns.push(
       {
         title: t('错误率'),
         dataIndex: 'error_rate',
@@ -171,7 +274,7 @@ export default function Ranking() {
     );
 
     return baseColumns;
-  }, [scope, admin, t]);
+  }, [scope, admin, t, showTokenDetail, showErrorDetail]);
 
   // 数据请求
   const fetchData = useCallback(async () => {
