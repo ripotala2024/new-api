@@ -217,50 +217,41 @@ export default function Ranking() {
       render: (val) => renderNumber(val),
     });
 
-    // 错误次数（渠道维度可折叠展开细分）
-    if (scope === 'channel') {
-      baseColumns.push({
-        title: (
-          <ExpandableTitle
-            title={t('错误次数')}
-            expanded={showErrorDetail}
-            onToggle={() => setShowErrorDetail((v) => !v)}
-          />
-        ),
-        dataIndex: 'error_count',
-        sorter: (a, b) => (a.error_count ?? 0) - (b.error_count ?? 0),
-        render: (val) => renderNumber(val),
-      });
+    // 错误次数（所有维度可折叠展开细分）
+    baseColumns.push({
+      title: (
+        <ExpandableTitle
+          title={t('错误次数')}
+          expanded={showErrorDetail}
+          onToggle={() => setShowErrorDetail((v) => !v)}
+        />
+      ),
+      dataIndex: 'error_count',
+      sorter: (a, b) => (a.error_count ?? 0) - (b.error_count ?? 0),
+      render: (val) => renderNumber(val),
+    });
 
-      if (showErrorDetail) {
-        baseColumns.push(
-          {
-            title: t('重试成功'),
-            dataIndex: 'retry_success_count',
-            sorter: (a, b) => (a.retry_success_count ?? 0) - (b.retry_success_count ?? 0),
-            render: (val) => renderNumber(val),
-          },
-          {
-            title: t('重试失败'),
-            dataIndex: 'retry_failed_count',
-            sorter: (a, b) => (a.retry_failed_count ?? 0) - (b.retry_failed_count ?? 0),
-            render: (val) => renderErrorNumber(val),
-          },
-          {
-            title: t('直接错误'),
-            dataIndex: 'direct_error_count',
-            sorter: (a, b) => (a.direct_error_count ?? 0) - (b.direct_error_count ?? 0),
-            render: (val) => renderErrorNumber(val),
-          },
-        );
-      }
-    } else {
-      baseColumns.push({
-        title: t('错误次数'),
-        dataIndex: 'error_count',
-        sorter: (a, b) => (a.error_count ?? 0) - (b.error_count ?? 0),
-        render: (val) => renderNumber(val),
-      });
+    if (showErrorDetail) {
+      baseColumns.push(
+        {
+          title: t('重试成功'),
+          dataIndex: 'retry_success_count',
+          sorter: (a, b) => (a.retry_success_count ?? 0) - (b.retry_success_count ?? 0),
+          render: (val) => renderNumber(val),
+        },
+        {
+          title: t('重试失败'),
+          dataIndex: 'retry_failed_count',
+          sorter: (a, b) => (a.retry_failed_count ?? 0) - (b.retry_failed_count ?? 0),
+          render: (val) => renderErrorNumber(val),
+        },
+        {
+          title: t('直接错误'),
+          dataIndex: 'direct_error_count',
+          sorter: (a, b) => (a.direct_error_count ?? 0) - (b.direct_error_count ?? 0),
+          render: (val) => renderErrorNumber(val),
+        },
+      );
     }
 
     // 错误率 + 平均耗时
