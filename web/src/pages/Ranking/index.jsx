@@ -6,6 +6,7 @@ import {
   Radio,
   DatePicker,
   Select,
+  Input,
   Tag,
   Typography,
 } from '@douyinfe/semi-ui';
@@ -47,6 +48,14 @@ const LIMIT_OPTIONS = [
   { value: 50, label: 'Top 50' },
   { value: 100, label: 'Top 100' },
   { value: 200, label: 'Top 200' },
+];
+
+const ERROR_RATE_OPTIONS = [
+  { value: 0, labelKey: '不限' },
+  { value: 5, label: '>5%' },
+  { value: 10, label: '>10%' },
+  { value: 20, label: '>20%' },
+  { value: 50, label: '>50%' },
 ];
 
 // 排名 Badge 渲染
@@ -117,6 +126,10 @@ export default function Ranking() {
   const [loading, setLoading] = useState(false);
   const [showTokenDetail, setShowTokenDetail] = useState(false);
   const [showErrorDetail, setShowErrorDetail] = useState(false);
+  const [filterName, setFilterName] = useState('');
+  const [filterErrorRate, setFilterErrorRate] = useState(0);
+  const [filterMinQuota, setFilterMinQuota] = useState('');
+  const [filterMinRequests, setFilterMinRequests] = useState('');
 
   // 列定义
   const columns = useMemo(() => {
@@ -273,6 +286,31 @@ export default function Ranking() {
     return baseColumns;
   }, [scope, admin, t, showTokenDetail, showErrorDetail]);
 
+  // 本地过滤
+  const filteredData = useMemo(() => {
+    let result = data;
+    if (filterName) {
+      const keyword = filterName.toLowerCase();
+      result = result.filter((r) => (r.name ?? '').toLowerCase().includes(keyword));
+    }
+    if (filterErrorRate > 0) {
+      result = result.filter((r) => (r.error_rate ?? 0) > filterErrorRate);
+    }
+    if (filterMinQuota !== '') {
+      const minQ = parseFloat(filterMinQuota);
+      if (!isNaN(minQ)) {
+        result = result.filter((r) => (r.quota ?? 0) >= minQ * 500000);
+      }
+    }
+    if (filterMinRequests !== '') {
+      const minR = parseInt(filterMinRequests, 10);
+      if (!isNaN(minR)) {
+        result = result.filter((r) => (r.request_count ?? 0) >= minR);
+      }
+    }
+    return result;
+  }, [data, filterName, filterErrorRate, filterMinQuota, filterMinRequests]);
+
   // 数据请求
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -306,7 +344,13 @@ export default function Ranking() {
       <Tabs
         type='line'
         activeKey={scope}
-        onChange={(key) => setScope(key)}
+        onChange={(key) => {
+          setScope(key);
+          setFilterName('');
+          setFilterErrorRate(0);
+          setFilterMinQuota('');
+          setFilterMinRequests('');
+        }}
         className='ranking-tabs'
         style={{ marginBottom: 8 }}
       >
@@ -345,12 +389,46 @@ export default function Ranking() {
         />
       </div>
 
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', marginBottom: 16 }}>
+        <Input
+          prefix={t('搜索名称')}
+          value={filterName}
+          onChange={setFilterName}
+          style={{ width: 200 }}
+          showClear
+        />
+        <Select
+          prefix={t('错误率')}
+          value={filterErrorRate}
+          onChange={setFilterErrorRate}
+          style={{ width: 140 }}
+          optionList={ERROR_RATE_OPTIONS.map((o) => ({
+            value: o.value,
+            label: o.label || t(o.labelKey),
+          }))}
+        />
+        <Input
+          prefix={t('最低消耗')}
+          value={filterMinQuota}
+          onChange={setFilterMinQuota}
+          style={{ width: 160 }}
+          showClear
+        />
+        <Input
+          prefix={t('最低请求')}
+          value={filterMinRequests}
+          onChange={setFilterMinRequests}
+          style={{ width: 160 }}
+          showClear
+        />
+      </div>
+
       <CardTable
         key={scope}
         columns={columns}
-        dataSource={data}
+        dataSource={filteredData}
         loading={loading}
-        rowKey={(record, index) => `${scope}-${index}`}
+        rowKey={(_, index) => `${scope}-${index}`}
         hidePagination
       />
     </div>
