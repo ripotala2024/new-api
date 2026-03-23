@@ -8,6 +8,8 @@ export const formatTokenCount = (count) => {
   const num = Number(count);
   if (num < 1000) return num.toLocaleString();
   if (num < 1_000_000) return Math.round(num / 1000).toLocaleString() + 'K';
-  if (num < 1_000_000_000) return (num / 1_000_000).toFixed(1) + 'M';
-  return (num / 1_000_000_000).toFixed(1) + 'B';
+  const millions = num / 1_000_000;
+  return millions < 100
+    ? millions.toFixed(2) + 'M'
+    : millions.toFixed(1) + 'M';
 };
