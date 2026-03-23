@@ -156,8 +156,19 @@ func GetRanking(scope string, startTime, endTime int64, userId, limit int) ([]*R
 	if err != nil {
 		return nil, err
 	}
+
+	// 设置 SQL 语句级超时
+	timeout := common.RankingQueryTimeout
+	db := LOG_DB
+	if common.UsingPostgreSQL || common.LogSqlType == common.DatabaseTypePostgreSQL {
+		db = db.Exec(fmt.Sprintf("SET LOCAL statement_timeout = '%d'", timeout*1000))
+	} else if common.UsingMySQL || common.LogSqlType == common.DatabaseTypeMySQL {
+		db = db.Exec(fmt.Sprintf("SET SESSION MAX_EXECUTION_TIME = %d", timeout*1000))
+	}
+	// SQLite 已有内置 busy_timeout
+
 	var items []*RankingItem
-	err = LOG_DB.Raw(sql, args...).Scan(&items).Error
+	err = db.Raw(sql, args...).Scan(&items).Error
 	if err != nil {
 		return nil, err
 	}
