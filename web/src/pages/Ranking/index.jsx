@@ -79,13 +79,19 @@ const renderErrorRate = (val) => {
   return <Text style={style}>{v.toFixed(1)}%</Text>;
 };
 
-// 可折叠列标题渲染
+// 可折叠列标题渲染（展开按钮独立，不阻止排序事件冒泡）
 const ExpandableTitle = ({ title, expanded, onToggle }) => (
-  <span
-    style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }}
-    onClick={(e) => { e.stopPropagation(); onToggle(); }}
-  >
-    {title} {expanded ? '▲' : '▼'}
+  <span style={{ whiteSpace: 'nowrap' }}>
+    {title}{' '}
+    <span
+      role="button"
+      tabIndex={0}
+      style={{ cursor: 'pointer', userSelect: 'none', fontSize: '0.8em' }}
+      onClick={(e) => { e.stopPropagation(); onToggle(); }}
+      onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); onToggle(); } }}
+    >
+      {expanded ? '▲' : '▼'}
+    </span>
   </span>
 );
 
@@ -154,7 +160,7 @@ export default function Ranking() {
     baseColumns.push({
       title: t('消耗金额'),
       dataIndex: 'quota',
-      sorter: true,
+      sorter: (a, b) => (a.quota ?? 0) - (b.quota ?? 0),
       defaultSortOrder: 'descend',
       render: (val) => renderQuota(val),
     });
@@ -169,7 +175,7 @@ export default function Ranking() {
         />
       ),
       dataIndex: 'total_tokens',
-      sorter: true,
+      sorter: (a, b) => (a.total_tokens ?? 0) - (b.total_tokens ?? 0),
       render: (val) => renderNumber(val),
     });
 
@@ -179,25 +185,25 @@ export default function Ranking() {
         {
           title: t('输入Token'),
           dataIndex: 'prompt_tokens',
-          sorter: true,
+          sorter: (a, b) => (a.prompt_tokens ?? 0) - (b.prompt_tokens ?? 0),
           render: (val) => renderNumber(val),
         },
         {
           title: t('输出Token'),
           dataIndex: 'completion_tokens',
-          sorter: true,
+          sorter: (a, b) => (a.completion_tokens ?? 0) - (b.completion_tokens ?? 0),
           render: (val) => renderNumber(val),
         },
         {
           title: t('缓存读取'),
           dataIndex: 'cache_tokens',
-          sorter: true,
+          sorter: (a, b) => (a.cache_tokens ?? 0) - (b.cache_tokens ?? 0),
           render: (val) => renderNumber(val),
         },
         {
           title: t('缓存创建'),
           dataIndex: 'cache_creation_tokens',
-          sorter: true,
+          sorter: (a, b) => (a.cache_creation_tokens ?? 0) - (b.cache_creation_tokens ?? 0),
           render: (val) => renderNumber(val),
         },
       );
@@ -207,7 +213,7 @@ export default function Ranking() {
     baseColumns.push({
       title: t('请求次数'),
       dataIndex: 'request_count',
-      sorter: true,
+      sorter: (a, b) => (a.request_count ?? 0) - (b.request_count ?? 0),
       render: (val) => renderNumber(val),
     });
 
@@ -222,7 +228,7 @@ export default function Ranking() {
           />
         ),
         dataIndex: 'error_count',
-        sorter: true,
+        sorter: (a, b) => (a.error_count ?? 0) - (b.error_count ?? 0),
         render: (val) => renderNumber(val),
       });
 
@@ -231,19 +237,19 @@ export default function Ranking() {
           {
             title: t('重试成功'),
             dataIndex: 'retry_success_count',
-            sorter: true,
+            sorter: (a, b) => (a.retry_success_count ?? 0) - (b.retry_success_count ?? 0),
             render: (val) => renderNumber(val),
           },
           {
             title: t('重试失败'),
             dataIndex: 'retry_failed_count',
-            sorter: true,
+            sorter: (a, b) => (a.retry_failed_count ?? 0) - (b.retry_failed_count ?? 0),
             render: (val) => renderErrorNumber(val),
           },
           {
             title: t('直接错误'),
             dataIndex: 'direct_error_count',
-            sorter: true,
+            sorter: (a, b) => (a.direct_error_count ?? 0) - (b.direct_error_count ?? 0),
             render: (val) => renderErrorNumber(val),
           },
         );
@@ -252,7 +258,7 @@ export default function Ranking() {
       baseColumns.push({
         title: t('错误次数'),
         dataIndex: 'error_count',
-        sorter: true,
+        sorter: (a, b) => (a.error_count ?? 0) - (b.error_count ?? 0),
         render: (val) => renderNumber(val),
       });
     }
@@ -262,13 +268,13 @@ export default function Ranking() {
       {
         title: t('错误率'),
         dataIndex: 'error_rate',
-        sorter: true,
+        sorter: (a, b) => (a.error_rate ?? 0) - (b.error_rate ?? 0),
         render: (val) => renderErrorRate(val),
       },
       {
         title: t('平均耗时'),
         dataIndex: 'avg_use_time',
-        sorter: true,
+        sorter: (a, b) => (a.avg_use_time ?? 0) - (b.avg_use_time ?? 0),
         render: (val) => `${(val ?? 0).toFixed(1)}s`,
       },
     );
