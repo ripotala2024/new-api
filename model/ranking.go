@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 )
@@ -22,6 +23,10 @@ type RankingItem struct {
 	ErrorCount          int64   `json:"error_count"`
 	ErrorRate           float64 `json:"error_rate"`
 	AvgUseTime          float64 `json:"avg_use_time"`
+	// 错误细分（仅渠道排行返回非零值）
+	RetrySuccessCount int64 `json:"retry_success_count"` // 重试成功：该渠道失败但最终其他渠道成功
+	RetryFailedCount  int64 `json:"retry_failed_count"`  // 重试失败：该渠道失败且最终也失败
+	DirectErrorCount  int64 `json:"direct_error_count"`  // 直接错误：未触发重试（request_id 为空）
 }
 
 // buildRankingCacheExprs 构建跨数据库兼容的缓存 token SQL 表达式
@@ -40,73 +45,114 @@ func buildRankingCacheExprs() (cacheExpr, cacheCreationExpr string) {
 	return
 }
 
-// buildRankingSQL 构建排行榜聚合 SQL
+// buildRankingSQL 构建排行榜聚合 SQL（CTE + LEFT JOIN 修正 error_count）
 // scope: user/token/group/model/channel
-// whereClause: 时间范围和用户过滤条件
-func buildRankingSQL(scope string, whereClause string) (string, error) {
+// whereClause: 时间范围和用户过滤条件（不含 WHERE 关键字）
+// timeFilter: 仅时间范围条件（用于 CTE 子查询，不含用户过滤）
+func buildRankingSQL(scope string, whereClause string, timeFilter string) (string, error) {
 	cacheExpr, cacheCreationExpr := buildRankingCacheExprs()
+
+	// 修正后的 error_count：只计入最终失败（排除重试成功的中间错误）
+	errorCountExpr := `COALESCE(SUM(CASE WHEN l.type = 5
+		AND (l.request_id = '' OR sr.request_id IS NULL)
+		THEN 1 ELSE 0 END), 0)`
 
 	// 公共聚合列
 	commonAgg := fmt.Sprintf(`
-		COALESCE(SUM(CASE WHEN type = 2 THEN quota ELSE 0 END), 0) AS quota,
-		COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
-		COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+		COALESCE(SUM(CASE WHEN l.type = 2 THEN l.quota ELSE 0 END), 0) AS quota,
+		COALESCE(SUM(l.prompt_tokens), 0) AS prompt_tokens,
+		COALESCE(SUM(l.completion_tokens), 0) AS completion_tokens,
 		%s AS cache_tokens,
 		%s AS cache_creation_tokens,
 		COUNT(*) AS request_count,
-		COALESCE(SUM(CASE WHEN type != 2 THEN 1 ELSE 0 END), 0) AS error_count,
-		COALESCE(AVG(use_time), 0) AS avg_use_time`,
-		cacheExpr, cacheCreationExpr)
+		%s AS error_count,
+		COALESCE(AVG(l.use_time), 0) AS avg_use_time`,
+		// cache 表达式中的列名需要加 l. 前缀
+		strings.Replace(cacheExpr, "other", "l.other", -1),
+		strings.Replace(cacheCreationExpr, "other", "l.other", -1),
+		errorCountExpr)
 
 	var selectCols, groupBy string
+	var extraCols string
 	switch scope {
 	case "user":
-		selectCols = fmt.Sprintf("user_id AS id, username AS name, %s", commonAgg)
-		groupBy = "user_id, username"
+		selectCols = fmt.Sprintf("l.user_id AS id, l.username AS name, %s", commonAgg)
+		groupBy = "l.user_id, l.username"
 	case "token":
-		selectCols = fmt.Sprintf("token_id AS id, token_name AS name, username AS user_name, %s AS %s, %s",
+		selectCols = fmt.Sprintf("l.token_id AS id, l.token_name AS name, l.username AS user_name, l.%s AS %s, %s",
 			logGroupCol, logGroupCol, commonAgg)
-		groupBy = fmt.Sprintf("token_id, token_name, username, %s", logGroupCol)
+		groupBy = fmt.Sprintf("l.token_id, l.token_name, l.username, l.%s", logGroupCol)
 	case "group":
-		selectCols = fmt.Sprintf("%s AS name, %s", logGroupCol, commonAgg)
-		groupBy = logGroupCol
+		selectCols = fmt.Sprintf("l.%s AS name, %s", logGroupCol, commonAgg)
+		groupBy = fmt.Sprintf("l.%s", logGroupCol)
 	case "model":
-		selectCols = fmt.Sprintf("model_name AS name, %s", commonAgg)
-		groupBy = "model_name"
+		selectCols = fmt.Sprintf("l.model_name AS name, %s", commonAgg)
+		groupBy = "l.model_name"
 	case "channel":
-		selectCols = fmt.Sprintf("channel_id AS id, %s", commonAgg)
-		groupBy = "channel_id"
+		// 渠道维度额外聚合错误细分
+		extraCols = `,
+		COALESCE(SUM(CASE WHEN l.type = 5 AND l.request_id <> ''
+			AND sr.request_id IS NOT NULL
+			THEN 1 ELSE 0 END), 0) AS retry_success_count,
+		COALESCE(SUM(CASE WHEN l.type = 5 AND l.request_id <> ''
+			AND sr.request_id IS NULL
+			THEN 1 ELSE 0 END), 0) AS retry_failed_count,
+		COALESCE(SUM(CASE WHEN l.type = 5 AND l.request_id = ''
+			THEN 1 ELSE 0 END), 0) AS direct_error_count`
+		selectCols = fmt.Sprintf("l.channel_id AS id, %s%s", commonAgg, extraCols)
+		groupBy = "l.channel_id"
 	default:
 		return "", fmt.Errorf("invalid ranking scope: %s", scope)
 	}
 
-	return fmt.Sprintf("SELECT %s FROM logs WHERE type IN (2, 5) AND %s GROUP BY %s ORDER BY quota DESC LIMIT ?",
-		selectCols, whereClause, groupBy), nil
+	// CTE: 找出时间范围内所有成功的 request_id
+	cte := fmt.Sprintf(`WITH success_requests AS (
+		SELECT DISTINCT request_id
+		FROM logs
+		WHERE type = 2 AND request_id <> '' AND %s
+	)`, timeFilter)
+
+	return fmt.Sprintf(`%s
+		SELECT %s
+		FROM logs l
+		LEFT JOIN success_requests sr
+			ON l.request_id = sr.request_id AND l.type = 5
+		WHERE l.type IN (2, 5) AND %s
+		GROUP BY %s
+		ORDER BY quota DESC
+		LIMIT ?`,
+		cte, selectCols, whereClause, groupBy), nil
 }
 
 // GetRanking 获取排行榜数据
 func GetRanking(scope string, startTime, endTime int64, userId, limit int) ([]*RankingItem, error) {
 	var whereClause string
+	var timeFilter string
 	var args []interface{}
 
 	if startTime > 0 && endTime > 0 {
-		whereClause = "created_at >= ? AND created_at <= ?"
-		args = append(args, startTime, endTime)
+		timeFilter = "created_at >= ? AND created_at <= ?"
+		whereClause = "l.created_at >= ? AND l.created_at <= ?"
+		args = append(args, startTime, endTime) // CTE 参数
+		args = append(args, startTime, endTime) // 主查询参数
 	} else if startTime > 0 {
-		whereClause = "created_at >= ?"
-		args = append(args, startTime)
+		timeFilter = "created_at >= ?"
+		whereClause = "l.created_at >= ?"
+		args = append(args, startTime) // CTE 参数
+		args = append(args, startTime) // 主查询参数
 	} else {
+		timeFilter = "1 = 1"
 		whereClause = "1 = 1"
 	}
 
 	if userId > 0 {
-		whereClause += " AND user_id = ?"
+		whereClause += " AND l.user_id = ?"
 		args = append(args, userId)
 	}
 
 	args = append(args, limit)
 
-	sql, err := buildRankingSQL(scope, whereClause)
+	sql, err := buildRankingSQL(scope, whereClause, timeFilter)
 	if err != nil {
 		return nil, err
 	}
