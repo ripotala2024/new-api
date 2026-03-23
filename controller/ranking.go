@@ -1,13 +1,35 @@
 package controller
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 )
+
+// 排行查询并发信号量
+var rankingSemaphore chan struct{}
+
+func init() {
+	rankingSemaphore = make(chan struct{}, common.RankingMaxConcurrent)
+}
+
+func acquireRankingSemaphore() bool {
+	select {
+	case rankingSemaphore <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func releaseRankingSemaphore() {
+	<-rankingSemaphore
+}
 
 // parsePeriodToTimeRange 将 period 参数转换为 Unix 时间戳范围
 func parsePeriodToTimeRange(period, startDate, endDate string) (int64, int64) {
@@ -81,12 +103,24 @@ func GetRanking(c *gin.Context) {
 		return
 	}
 
+	// 并发控制
+	if !acquireRankingSemaphore() {
+		c.JSON(http.StatusTooManyRequests, gin.H{"success": false, "message": "ranking query is busy, please try again later"})
+		return
+	}
+	defer releaseRankingSemaphore()
+
 	period := c.DefaultQuery("period", "today")
 	startDate := c.Query("start_date")
 	endDate := c.Query("end_date")
 	limit := parseLimit(c)
 
 	startTime, endTime := parsePeriodToTimeRange(period, startDate, endDate)
+
+	// "全部"时检查行数，超阈值自动回退到近180天
+	if period == "all" {
+		startTime, endTime = checkAndFallbackTimeRange(startTime, endTime)
+	}
 
 	items, err := model.GetRankingWithCache(scope, period, startDate, endDate, startTime, endTime, 0, limit)
 	if err != nil {
@@ -108,6 +142,13 @@ func GetSelfRanking(c *gin.Context) {
 		return
 	}
 
+	// 并发控制
+	if !acquireRankingSemaphore() {
+		c.JSON(http.StatusTooManyRequests, gin.H{"success": false, "message": "ranking query is busy, please try again later"})
+		return
+	}
+	defer releaseRankingSemaphore()
+
 	userId := c.GetInt("id")
 	period := c.DefaultQuery("period", "today")
 	startDate := c.Query("start_date")
@@ -126,4 +167,15 @@ func GetSelfRanking(c *gin.Context) {
 		"success": true,
 		"data":    items,
 	})
+}
+
+// checkAndFallbackTimeRange 检查日志行数，超阈值自动回退到近180天
+func checkAndFallbackTimeRange(startTime, endTime int64) (int64, int64) {
+	var count int64
+	model.LOG_DB.Table("logs").Where("type IN (2, 5)").Count(&count)
+	if count > int64(common.RankingMaxRows) {
+		common.SysLog(fmt.Sprintf("ranking: logs count %d exceeds threshold %d, falling back to last 180 days", count, common.RankingMaxRows))
+		return time.Now().AddDate(0, 0, -180).Unix(), time.Now().Unix()
+	}
+	return startTime, endTime
 }
