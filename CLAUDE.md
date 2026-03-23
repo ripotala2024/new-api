@@ -130,3 +130,11 @@ For request structs that are parsed from client JSON and then re-marshaled to up
   - field absent in client JSON => `nil` => omitted on marshal;
   - field explicitly set to zero/false => non-`nil` pointer => must still be sent upstream.
 - Avoid using non-pointer scalars with `omitempty` for optional request parameters, because zero values (`0`, `0.0`, `false`) will be silently dropped during marshal.
+
+<dev-specs>
+
+<local-docker-postgres-debug>
+数据库采用PG，在本机的docker下部署，调试的时候通过docker ps去找到目标容器执行SQL.
+</local-docker-postgres-debug>
+
+</dev-specs>

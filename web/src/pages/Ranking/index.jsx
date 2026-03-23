@@ -180,8 +180,9 @@ export default function Ranking() {
       const params = { scope, period, limit };
       if (period === 'custom' && customRange) {
         const [start, end] = customRange;
-        params.start_date = start.toISOString().split('T')[0];
-        params.end_date = end.toISOString().split('T')[0];
+        const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        params.start_date = fmt(start);
+        params.end_date = fmt(end);
       }
       const url = admin ? '/api/log/ranking' : '/api/log/self/ranking';
       const res = await API.get(url, { params });
