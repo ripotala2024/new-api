@@ -128,6 +128,11 @@ var RelayTimeout int // unit is second
 var RelayMaxIdleConns int
 var RelayMaxIdleConnsPerHost int
 
+// Ranking query protection
+var RankingQueryTimeout = 10   // SQL 语句超时（秒）
+var RankingMaxConcurrent = 2   // 最大并发查询数
+var RankingMaxRows = 500000    // 超过此阈值时"全部"自动回退到近180天
+
 var GeminiSafetySetting string
 
 // https://docs.cohere.com/docs/safety-modes Type; NONE/CONTEXTUAL/STRICT

@@ -104,6 +104,10 @@ func InitEnv() {
 	RelayMaxIdleConns = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS", 500)
 	RelayMaxIdleConnsPerHost = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS_PER_HOST", 100)
 
+	RankingQueryTimeout = GetEnvOrDefault("RANKING_QUERY_TIMEOUT", 10)
+	RankingMaxConcurrent = GetEnvOrDefault("RANKING_MAX_CONCURRENT", 2)
+	RankingMaxRows = GetEnvOrDefault("RANKING_MAX_ROWS", 500000)
+
 	// Initialize string variables with GetEnvOrDefaultString
 	GeminiSafetySetting = GetEnvOrDefaultString("GEMINI_SAFETY_SETTING", "BLOCK_NONE")
 	CohereSafetySetting = GetEnvOrDefaultString("COHERE_SAFETY_SETTING", "NONE")
