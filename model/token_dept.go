@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -151,4 +152,20 @@ func IsTokenDeptNameDuplicated(userId int, excludeId int, name string) (bool, er
 func AssignTokensToDept(tokenIds []int, userId int, deptId int) error {
 	return DB.Model(&Token{}).Where("id IN ? AND user_id = ?", tokenIds, userId).
 		Update("dept_id", deptId).Error
+}
+
+// RecalcAllTokenDeptUsedQuotas recalculates used_quota for ALL token depts
+// by summing the used_quota of their assigned tokens.
+// Safe to call on startup — idempotent.
+func RecalcAllTokenDeptUsedQuotas() error {
+	var deptIds []int
+	if err := DB.Model(&TokenDept{}).Pluck("id", &deptIds).Error; err != nil {
+		return err
+	}
+	for _, deptId := range deptIds {
+		if err := RecalcTokenDeptUsedQuota(deptId); err != nil {
+			common.SysLog(fmt.Sprintf("failed to recalc token dept %d used quota: %s", deptId, err.Error()))
+		}
+	}
+	return nil
 }

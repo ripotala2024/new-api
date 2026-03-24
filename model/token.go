@@ -30,6 +30,7 @@ type Token struct {
 	CrossGroupRetry    bool           `json:"cross_group_retry"` // 跨分组重试，仅auto分组有效
 	DeptId             int            `json:"dept_id" gorm:"type:int;default:0;index"`
 	DeptName           string         `json:"dept_name" gorm:"-"`
+	Remark             string         `json:"remark" gorm:"type:varchar(200);default:''"`
 	DeletedAt          gorm.DeletedAt `gorm:"index"`
 }
 
@@ -306,7 +307,7 @@ func (token *Token) Update() (err error) {
 		}
 	}()
 	err = DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
-		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "dept_id").Updates(token).Error
+		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "dept_id", "remark").Updates(token).Error
 	return err
 }
 

@@ -456,6 +456,20 @@ export const getTokensColumns = ({
       dataIndex: 'name',
     },
     {
+      title: t('备注'),
+      dataIndex: 'remark',
+      render: (text) => {
+        if (!text) return '-';
+        return (
+          <Tooltip content={text} position='top'>
+            <Typography.Text ellipsis={{ showTooltip: false }} style={{ maxWidth: 120 }}>
+              {text}
+            </Typography.Text>
+          </Tooltip>
+        );
+      },
+    },
+    {
       title: t('状态'),
       dataIndex: 'status',
       key: 'status',

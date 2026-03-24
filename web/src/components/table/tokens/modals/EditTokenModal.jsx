@@ -76,6 +76,7 @@ const EditTokenModal = (props) => {
     group: '',
     dept_id: 0,
     cross_group_retry: false,
+    remark: '',
     tokenCount: 1,
   });
 
@@ -386,6 +387,17 @@ const EditTokenModal = (props) => {
                       label={t('名称')}
                       placeholder={t('请输入名称')}
                       rules={[{ required: true, message: t('请输入名称') }]}
+                      showClear
+                    />
+                  </Col>
+                  <Col span={24}>
+                    <Form.TextArea
+                      field='remark'
+                      label={t('备注')}
+                      placeholder={t('请输入备注信息')}
+                      autosize
+                      rows={1}
+                      maxCount={200}
                       showClear
                     />
                   </Col>

@@ -241,6 +241,7 @@ func AddToken(c *gin.Context) {
 		Group:              token.Group,
 		CrossGroupRetry:    token.CrossGroupRetry,
 		DeptId:             token.DeptId,
+		Remark:             token.Remark,
 	}
 	err = cleanToken.Insert()
 	if err != nil {
@@ -320,6 +321,7 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry
 		cleanToken.DeptId = token.DeptId
+		cleanToken.Remark = token.Remark
 	}
 	err = cleanToken.Update()
 	if err != nil {

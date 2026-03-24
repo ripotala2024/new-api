@@ -258,6 +258,10 @@ func migrateDB() error {
 	if err := migrateTokenGroupToTokenDept(); err != nil {
 		return err
 	}
+	// Recalc all token dept used quotas on startup
+	if err := RecalcAllTokenDeptUsedQuotas(); err != nil {
+		common.SysLog("failed to recalc all token dept used quotas: " + err.Error())
+	}
 
 	err := DB.AutoMigrate(
 		&Channel{},
