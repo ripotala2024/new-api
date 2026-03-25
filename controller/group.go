@@ -28,6 +28,7 @@ func GetUserGroups(c *gin.Context) {
 	userGroup, _ = model.GetUserGroup(userId, false)
 	userTag, _ = model.GetUserTag(userId)
 	userUsableGroups := service.GetUserUsableGroups(userGroup, userTag)
+	isTagMode := userTag != "" && setting.GetTagUsableGroups(userTag) != nil
 	orderedKeys := ratio_setting.GetGroupRatioOrderedKeys()
 	// Build ordered list of usable group names
 	order := make([]string, 0)
@@ -37,8 +38,7 @@ func GetUserGroups(c *gin.Context) {
 				"ratio": service.GetUserGroupRatio(userGroup, groupName),
 				"desc":  displayName,
 			}
-			// tag 模式下 displayName 不等于 groupName 时，传 display_name 给前端
-			if displayName != groupName {
+			if isTagMode {
 				groupInfo["display_name"] = displayName
 				groupInfo["desc"] = setting.GetUsableGroupDescription(groupName)
 			}
