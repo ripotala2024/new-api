@@ -28,7 +28,12 @@ func GetUserGroups(c *gin.Context) {
 	userGroup, _ = model.GetUserGroup(userId, false)
 	userTag, _ = model.GetUserTag(userId)
 	userUsableGroups := service.GetUserUsableGroups(userGroup, userTag)
-	isTagMode := userTag != "" && setting.GetTagUsableGroups(userTag) != nil
+	// tag 模式：用户有 tag 且有配置，或者有 default 标签配置
+	effectiveTag := userTag
+	if effectiveTag == "" {
+		effectiveTag = "default"
+	}
+	isTagMode := setting.GetTagUsableGroups(effectiveTag) != nil
 	orderedKeys := ratio_setting.GetGroupRatioOrderedKeys()
 	// Build ordered list of usable group names
 	order := make([]string, 0)
