@@ -54,3 +54,12 @@ func GetUserGroups(c *gin.Context) {
 		"order":   order,
 	})
 }
+
+func GetTagList(c *gin.Context) {
+	tags := setting.GetTagUsableGroupKeys()
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    tags,
+	})
+}
