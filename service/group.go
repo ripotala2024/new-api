@@ -7,7 +7,16 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
 
-func GetUserUsableGroups(userGroup string) map[string]string {
+func GetUserUsableGroups(userGroup string, userTag ...string) map[string]string {
+	// 有 tag 且有配置 → 完全替换默认列表
+	if len(userTag) > 0 && userTag[0] != "" {
+		tagGroups := setting.GetTagUsableGroups(userTag[0])
+		if tagGroups != nil && len(tagGroups) > 0 {
+			return tagGroups
+		}
+	}
+
+	// 无 tag 或 tag 未配置 → 走原有逻辑
 	groupsCopy := setting.GetUserUsableGroupsCopy()
 	if userGroup != "" {
 		specialSettings, b := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.Get(userGroup)

@@ -23,9 +23,11 @@ func GetGroups(c *gin.Context) {
 func GetUserGroups(c *gin.Context) {
 	usableGroups := make(map[string]map[string]interface{})
 	userGroup := ""
+	userTag := ""
 	userId := c.GetInt("id")
 	userGroup, _ = model.GetUserGroup(userId, false)
-	userUsableGroups := service.GetUserUsableGroups(userGroup)
+	userTag, _ = model.GetUserTag(userId)
+	userUsableGroups := service.GetUserUsableGroups(userGroup, userTag)
 	orderedKeys := ratio_setting.GetGroupRatioOrderedKeys()
 	// Build ordered list of usable group names
 	order := make([]string, 0)
