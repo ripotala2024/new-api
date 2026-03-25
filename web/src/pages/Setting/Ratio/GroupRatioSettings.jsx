@@ -100,9 +100,11 @@ export default function GroupRatioSettings(props) {
 
   useEffect(() => {
     const currentInputs = {};
-    for (let key in props.options) {
-      if (Object.keys(inputs).includes(key)) {
+    for (let key in inputs) {
+      if (key in props.options) {
         currentInputs[key] = props.options[key];
+      } else {
+        currentInputs[key] = inputs[key];
       }
     }
     setInputs(currentInputs);
