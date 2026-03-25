@@ -32,11 +32,17 @@ func GetUserGroups(c *gin.Context) {
 	// Build ordered list of usable group names
 	order := make([]string, 0)
 	for _, groupName := range orderedKeys {
-		if desc, ok := userUsableGroups[groupName]; ok {
-			usableGroups[groupName] = map[string]interface{}{
+		if displayName, ok := userUsableGroups[groupName]; ok {
+			groupInfo := map[string]interface{}{
 				"ratio": service.GetUserGroupRatio(userGroup, groupName),
-				"desc":  desc,
+				"desc":  displayName,
 			}
+			// tag 模式下 displayName 不等于 groupName 时，传 display_name 给前端
+			if displayName != groupName {
+				groupInfo["display_name"] = displayName
+				groupInfo["desc"] = setting.GetUsableGroupDescription(groupName)
+			}
+			usableGroups[groupName] = groupInfo
 			order = append(order, groupName)
 		}
 	}

@@ -137,6 +137,7 @@ const EditTokenModal = (props) => {
         label: info.desc,
         value: group,
         ratio: info.ratio,
+        displayName: info.display_name || '',
       }));
       // Sort by backend-provided order (JSON config order)
       if (order && Array.isArray(order)) {
