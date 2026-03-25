@@ -68,6 +68,7 @@ const EditUserModal = (props) => {
   const [addAmountLocal, setAddAmountLocal] = useState('');
   const isMobile = useIsMobile();
   const [groupOptions, setGroupOptions] = useState([]);
+  const [tagOptions, setTagOptions] = useState([]);
   const [bindingModalVisible, setBindingModalVisible] = useState(false);
   const formApiRef = useRef(null);
 
@@ -86,6 +87,7 @@ const EditUserModal = (props) => {
     email: '',
     quota: 0,
     group: 'default',
+    tag: '',
     remark: '',
   });
 
@@ -96,6 +98,15 @@ const EditUserModal = (props) => {
     } catch (e) {
       showError(e.message);
     }
+    try {
+      let res = await API.get(`/api/tag/`);
+      if (res.data.success) {
+        setTagOptions([
+          { label: t('无标签'), value: '' },
+          ...res.data.data.map((tag) => ({ label: tag, value: tag })),
+        ]);
+      }
+    } catch (_) {}
   };
 
   const handleCancel = () => props.handleClose();
@@ -300,6 +311,16 @@ const EditUserModal = (props) => {
                           allowAdditions
                           search
                           rules={[{ required: true, message: t('请选择分组') }]}
+                        />
+                      </Col>
+
+                      <Col span={24}>
+                        <Form.Select
+                          field='tag'
+                          label={t('用户标签')}
+                          placeholder={t('选择标签以控制可见分组')}
+                          optionList={tagOptions}
+                          showClear
                         />
                       </Col>
 
