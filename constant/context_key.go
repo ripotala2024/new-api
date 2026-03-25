@@ -52,6 +52,7 @@ const (
 	ContextKeyUserGroup   ContextKey = "user_group"
 	ContextKeyUsingGroup  ContextKey = "group"
 	ContextKeyUserName    ContextKey = "username"
+	ContextKeyUserTag     ContextKey = "user_tag"
 
 	ContextKeyLocalCountTokens ContextKey = "local_count_tokens"
 
