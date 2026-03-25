@@ -970,7 +970,7 @@ export const renderGroupOption = (item) => {
           {item.displayName || value}
         </Typography.Text>
         <Typography.Text type='secondary' size='small'>
-          {item.displayName ? value : label}
+          {label}
         </Typography.Text>
       </div>
       {item.ratio && renderRatio(item.ratio)}
