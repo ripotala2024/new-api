@@ -514,7 +514,13 @@ build_docker_image() {
 
     # 构建新镜像
     print_step "构建 Docker 镜像: ${image_tag} (v${version})..."
-    docker build -t "$image_tag" .
+    if ! docker build -t "$image_tag" .; then
+        print_error "Docker 镜像构建失败"
+        if [[ -n "${backup_tag:-}" ]]; then
+            print_info "旧镜像备份仍在: ${backup_tag}"
+        fi
+        return 1
+    fi
 
     # 清理旧备份，保留最近 N 个
     local backup_tags=()
@@ -526,8 +532,11 @@ build_docker_image() {
         local to_remove=$(( ${#backup_tags[@]} - backup_keep ))
         print_step "清理旧备份镜像（保留最近 ${backup_keep} 个，删除 ${to_remove} 个）..."
         for (( i=0; i<to_remove; i++ )); do
-            docker rmi "${APP_NAME}:${backup_tags[$i]}" 2>/dev/null && \
+            if docker rmi "${APP_NAME}:${backup_tags[$i]}" 2>/dev/null; then
                 print_step "已删除: ${APP_NAME}:${backup_tags[$i]}"
+            else
+                print_warn "无法删除: ${APP_NAME}:${backup_tags[$i]}（可能被容器引用）"
+            fi
         done
     fi
 
@@ -537,7 +546,7 @@ build_docker_image() {
     # 打印回退提示
     if [[ -n "${backup_tag:-}" ]]; then
         echo ""
-        print_info "回退命令: docker tag ${backup_tag} ${image_tag} && docker compose restart ${APP_NAME}"
+        print_info "回退命令: docker tag ${backup_tag} ${image_tag} && docker compose up -d ${APP_NAME}"
     fi
 }
 
