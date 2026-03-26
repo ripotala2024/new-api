@@ -500,10 +500,45 @@ build_docker_image() {
     local version
     version=$(get_version)
     local image_tag="${APP_NAME}:local"
+    local backup_keep=5
+
+    # 备份当前镜像（如果存在）
+    if docker image inspect "$image_tag" &>/dev/null; then
+        local backup_tag="${APP_NAME}:local-$(date +%Y%m%d-%H%M%S)"
+        print_step "备份当前镜像: ${image_tag} → ${backup_tag}"
+        docker tag "$image_tag" "$backup_tag"
+        print_info "备份完成: ${backup_tag}"
+    else
+        print_step "首次构建，跳过备份"
+    fi
+
+    # 构建新镜像
     print_step "构建 Docker 镜像: ${image_tag} (v${version})..."
     docker build -t "$image_tag" .
+
+    # 清理旧备份，保留最近 N 个
+    local backup_tags=()
+    while IFS= read -r tag; do
+        [[ -n "$tag" ]] && backup_tags+=("$tag")
+    done < <(docker images --format '{{.Tag}}' "$APP_NAME" | grep '^local-' | sort)
+
+    if (( ${#backup_tags[@]} > backup_keep )); then
+        local to_remove=$(( ${#backup_tags[@]} - backup_keep ))
+        print_step "清理旧备份镜像（保留最近 ${backup_keep} 个，删除 ${to_remove} 个）..."
+        for (( i=0; i<to_remove; i++ )); do
+            docker rmi "${APP_NAME}:${backup_tags[$i]}" 2>/dev/null && \
+                print_step "已删除: ${APP_NAME}:${backup_tags[$i]}"
+        done
+    fi
+
     print_info "Docker 镜像构建完成: ${image_tag}"
     print_info "运行 'docker compose up -d' 即可生效"
+
+    # 打印回退提示
+    if [[ -n "${backup_tag:-}" ]]; then
+        echo ""
+        print_info "回退命令: docker tag ${backup_tag} ${image_tag} && docker compose restart ${APP_NAME}"
+    fi
 }
 
 build_and_push() {
