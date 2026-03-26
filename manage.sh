@@ -106,10 +106,16 @@ detect_mode() {
         CURRENT_MODE="k3s"
         return
     fi
-    # 自动检测：docker（new-api 容器正在运行）
-    if check_cmd docker && docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${APP_NAME}$"; then
-        CURRENT_MODE="docker"
-        return
+    # 自动检测：docker（容器正在运行，或 docker 可用且 compose 文件存在）
+    if check_cmd docker; then
+        if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${APP_NAME}$"; then
+            CURRENT_MODE="docker"
+            return
+        fi
+        if [[ -f "$COMPOSE_FILE" ]] && docker compose version &>/dev/null 2>&1; then
+            CURRENT_MODE="docker"
+            return
+        fi
     fi
     # 兜底：dev
     CURRENT_MODE="dev"
