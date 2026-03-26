@@ -449,16 +449,21 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 	if relayInfo.IsPlayground {
 		return nil
 	}
-	//if relayInfo.TokenUnlimited {
-	//	return nil
-	//}
 	token, err := model.GetTokenByKey(relayInfo.TokenKey, false)
 	if err != nil {
 		return err
 	}
-	// 部门模式下跳过 Token 自身的 RemainQuota 检查和扣减
+	// 部门模式：检查部门剩余额度
 	if token.DeptId > 0 {
-		// 部门额度已在中间件层检查，这里不扣减 Token 自身额度
+		dept, err := model.GetTokenDeptCache(token.DeptId)
+		if err != nil {
+			return fmt.Errorf("获取部门信息失败: %w", err)
+		}
+		if dept.QuotaLimit > 0 && dept.UsedQuota+quota > dept.QuotaLimit {
+			return fmt.Errorf("token dept quota is not enough, dept remain: %s, need: %s",
+				logger.FormatQuota(dept.QuotaLimit-dept.UsedQuota),
+				logger.FormatQuota(quota))
+		}
 		return nil
 	}
 	if !relayInfo.TokenUnlimited && token.RemainQuota < quota {
@@ -525,6 +530,13 @@ func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 		}
 		if common.RedisEnabled {
 			_ = model.CacheIncrTokenDeptUsedQuota(relayInfo.TokenDeptId, int64(quota))
+		}
+		// 超限告警
+		if dept, err := model.GetTokenDeptCache(relayInfo.TokenDeptId); err == nil {
+			if dept.QuotaLimit > 0 && dept.UsedQuota > dept.QuotaLimit {
+				common.SysLog(fmt.Sprintf("WARNING: token dept %d used_quota exceeded limit after post-consume (limit=%d, used=%d)",
+					relayInfo.TokenDeptId, dept.QuotaLimit, dept.UsedQuota))
+			}
 		}
 	}
 

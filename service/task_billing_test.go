@@ -33,6 +33,7 @@ func TestMain(m *testing.M) {
 
 	common.UsingSQLite = true
 	common.RedisEnabled = false
+	model.InitCol()
 	common.BatchUpdateEnabled = false
 	common.LogConsumeEnabled = true
 
@@ -43,6 +44,7 @@ func TestMain(m *testing.M) {
 		&model.Log{},
 		&model.Channel{},
 		&model.UserSubscription{},
+		&model.TokenDept{},
 	); err != nil {
 		panic("failed to migrate: " + err.Error())
 	}

@@ -88,6 +88,17 @@ func UnlinkTokensFromDept(deptId int) error {
 	return DB.Model(&Token{}).Where("dept_id = ?", deptId).Update("dept_id", 0).Error
 }
 
+// GetTokensRemainQuotaSumByDeptId returns the sum of remain_quota for all tokens in a dept.
+func GetTokensRemainQuotaSumByDeptId(deptId int, excludeTokenId int) (int, error) {
+	var sum int
+	query := DB.Model(&Token{}).Where("dept_id = ?", deptId)
+	if excludeTokenId > 0 {
+		query = query.Where("id != ?", excludeTokenId)
+	}
+	err := query.Select("COALESCE(SUM(remain_quota), 0)").Scan(&sum).Error
+	return sum, err
+}
+
 func UpdateTokenDeptUsedQuota(deptId int, delta int) error {
 	return DB.Model(&TokenDept{}).Where("id = ?", deptId).
 		Update("used_quota", gorm.Expr("used_quota + ?", delta)).Error

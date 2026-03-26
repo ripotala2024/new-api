@@ -206,6 +206,13 @@ func AddToken(c *gin.Context) {
 			return
 		}
 	}
+	// 部门额度校验：令牌额度不能超过部门剩余可分配额度
+	if token.DeptId > 0 && !token.UnlimitedQuota && token.RemainQuota > 0 {
+		if err := checkTokenQuotaInDept(token.DeptId, 0, token.RemainQuota); err != nil {
+			common.ApiErrorI18n(c, i18n.MsgTokenDeptQuotaInsufficient)
+			return
+		}
+	}
 	// 检查用户令牌数量是否已达上限
 	maxTokens := operation_setting.GetMaxUserTokens()
 	count, err := model.CountUserTokens(c.GetInt("id"))
@@ -323,6 +330,13 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.DeptId = token.DeptId
 		cleanToken.Remark = token.Remark
 	}
+	// 部门额度校验：令牌额度不能超过部门剩余可分配额度
+	if cleanToken.DeptId > 0 && !cleanToken.UnlimitedQuota && cleanToken.RemainQuota > 0 {
+		if err := checkTokenQuotaInDept(cleanToken.DeptId, cleanToken.Id, cleanToken.RemainQuota); err != nil {
+			common.ApiErrorI18n(c, i18n.MsgTokenDeptQuotaInsufficient)
+			return
+		}
+	}
 	err = cleanToken.Update()
 	if err != nil {
 		common.ApiError(c, err)
@@ -356,4 +370,23 @@ func DeleteTokenBatch(c *gin.Context) {
 		"message": "",
 		"data":    count,
 	})
+}
+
+// checkTokenQuotaInDept checks if adding newRemainQuota to a dept would exceed the dept's QuotaLimit.
+func checkTokenQuotaInDept(deptId int, excludeTokenId int, newRemainQuota int) error {
+	dept, err := model.GetTokenDeptById(deptId)
+	if err != nil {
+		return err
+	}
+	if dept.QuotaLimit <= 0 {
+		return nil // 部门无限额，不限制
+	}
+	existingSum, err := model.GetTokensRemainQuotaSumByDeptId(deptId, excludeTokenId)
+	if err != nil {
+		return err
+	}
+	if existingSum+newRemainQuota > dept.QuotaLimit {
+		return fmt.Errorf("exceed dept quota limit")
+	}
+	return nil
 }
