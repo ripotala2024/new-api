@@ -17,6 +17,7 @@ import (
 type UserBase struct {
 	Id       int    `json:"id"`
 	Group    string `json:"group"`
+	Tag      string `json:"tag"`
 	Email    string `json:"email"`
 	Quota    int    `json:"quota"`
 	Status   int    `json:"status"`
@@ -30,6 +31,7 @@ func (user *UserBase) WriteContext(c *gin.Context) {
 	common.SetContextKey(c, constant.ContextKeyUserStatus, user.Status)
 	common.SetContextKey(c, constant.ContextKeyUserEmail, user.Email)
 	common.SetContextKey(c, constant.ContextKeyUserName, user.Username)
+	common.SetContextKey(c, constant.ContextKeyUserTag, user.Tag)
 	common.SetContextKey(c, constant.ContextKeyUserSetting, user.GetSetting())
 }
 
@@ -102,6 +104,7 @@ func GetUserCache(userId int) (userCache *UserBase, err error) {
 	userCache = &UserBase{
 		Id:       user.Id,
 		Group:    user.Group,
+		Tag:      user.Tag,
 		Quota:    user.Quota,
 		Status:   user.Status,
 		Username: user.Username,

@@ -967,7 +967,7 @@ export const renderGroupOption = (item) => {
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
         <Typography.Text strong type={disabled ? 'tertiary' : undefined}>
-          {value}
+          {item.displayName || value}
         </Typography.Text>
         <Typography.Text type='secondary' size='small'>
           {label}

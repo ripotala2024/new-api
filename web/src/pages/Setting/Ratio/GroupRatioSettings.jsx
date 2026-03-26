@@ -35,6 +35,7 @@ export default function GroupRatioSettings(props) {
   const [inputs, setInputs] = useState({
     GroupRatio: '',
     UserUsableGroups: '',
+    TagUsableGroups: '',
     GroupGroupRatio: '',
     'group_ratio_setting.group_special_usable_group': '',
     AutoGroups: '',
@@ -99,9 +100,11 @@ export default function GroupRatioSettings(props) {
 
   useEffect(() => {
     const currentInputs = {};
-    for (let key in props.options) {
-      if (Object.keys(inputs).includes(key)) {
+    for (let key in inputs) {
+      if (key in props.options) {
         currentInputs[key] = props.options[key];
+      } else {
+        currentInputs[key] = inputs[key];
       }
     }
     setInputs(currentInputs);
@@ -158,6 +161,30 @@ export default function GroupRatioSettings(props) {
               ]}
               onChange={(value) =>
                 setInputs({ ...inputs, UserUsableGroups: value })
+              }
+            />
+          </Col>
+        </Row>
+        <Row gutter={16}>
+          <Col xs={24} sm={16}>
+            <Form.TextArea
+              label={t('标签可用分组')}
+              placeholder={t('为一个 JSON 文本，键为标签名，值为分组映射')}
+              extraText={t(
+                '按标签控制用户可见分组。有标签的用户只能看到标签关联的分组，完全替换默认列表。格式：{"tagA": {"分组名": "展示描述"}, "tagB": {...}}',
+              )}
+              field={'TagUsableGroups'}
+              autosize={{ minRows: 6, maxRows: 12 }}
+              trigger='blur'
+              stopValidateWithError
+              rules={[
+                {
+                  validator: (rule, value) => verifyJSON(value),
+                  message: t('不是合法的 JSON 字符串'),
+                },
+              ]}
+              onChange={(value) =>
+                setInputs({ ...inputs, TagUsableGroups: value })
               }
             />
           </Col>

@@ -321,6 +321,12 @@ func SetApiRouter(router *gin.Engine) {
 			groupRoute.GET("/", controller.GetGroups)
 		}
 
+		tagRoute := apiRouter.Group("/tag")
+		tagRoute.Use(middleware.AdminAuth())
+		{
+			tagRoute.GET("/", controller.GetTagList)
+		}
+
 		prefillGroupRoute := apiRouter.Group("/prefill_group")
 		prefillGroupRoute.Use(middleware.AdminAuth())
 		{
