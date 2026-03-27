@@ -144,6 +144,29 @@ func (s *BillingSession) GetPreConsumedQuota() int {
 // PreConsume — 统一预扣费入口（含信任额度旁路）
 // ---------------------------------------------------------------------------
 
+// checkTokenDeptQuota 检查令牌部门额度是否已超限。
+// 独立于 trust bypass，在 preConsume 中无条件调用。
+func checkTokenDeptQuota(relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
+	if relayInfo == nil || relayInfo.TokenDeptId <= 0 {
+		return nil
+	}
+	dept, err := model.GetTokenDeptCache(relayInfo.TokenDeptId)
+	if err != nil {
+		return types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
+	}
+	if dept.QuotaLimit <= 0 {
+		return nil // 无限额
+	}
+	if dept.UsedQuota >= dept.QuotaLimit {
+		return types.NewErrorWithStatusCode(
+			fmt.Errorf("token dept quota is not enough (limit=%d, used=%d)", dept.QuotaLimit, dept.UsedQuota),
+			types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden,
+			types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog(),
+		)
+	}
+	return nil
+}
+
 // preConsume 执行预扣费：信任检查 -> 令牌预扣 -> 资金来源预扣。
 // 任一步骤失败时原子回滚已完成的步骤。
 func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIError {
@@ -155,6 +178,11 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 		logger.LogInfo(c, fmt.Sprintf("用户 %d 额度充足, 信任且不需要预扣费 (funding=%s)", s.relayInfo.UserId, s.funding.Source()))
 	} else if effectiveQuota > 0 {
 		logger.LogInfo(c, fmt.Sprintf("用户 %d 需要预扣费 %s (funding=%s)", s.relayInfo.UserId, logger.FormatQuota(effectiveQuota), s.funding.Source()))
+	}
+
+	// ---- 部门额度硬检查（不受信任旁路影响） ----
+	if apiErr := checkTokenDeptQuota(s.relayInfo); apiErr != nil {
+		return apiErr
 	}
 
 	// ---- 1) 预扣令牌额度 ----
