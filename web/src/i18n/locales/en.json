@@ -3379,6 +3379,8 @@
     "全部检查": "Check All",
     "部门诊断": "Department Diagnosis",
     "部门模型限制": "Department Model Limits",
+    "部门总额度超出用户额度": "Department total quota exceeds user quota",
+    "令牌额度总和超出部门限额": "Token quota sum exceeds department limit",
     "已启用但列表为空": "Enabled but list is empty",
     "未启用": "Not Enabled",
     "发现 {{count}} 个令牌存在配置问题": "Found {{count}} token(s) with configuration issues",
