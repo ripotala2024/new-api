@@ -60,13 +60,6 @@ func CreateTokenDept(c *gin.Context) {
 		return
 	}
 
-	if dept.QuotaLimit > 0 {
-		if err := checkTokenDeptQuota(userId, 0, dept.QuotaLimit); err != nil {
-			common.ApiErrorI18n(c, i18n.MsgTokenDeptQuotaExceedUser)
-			return
-		}
-	}
-
 	if dup, err := isTokenDeptNameDuplicated(userId, 0, dept.Name); err != nil {
 		common.ApiErrorI18n(c, i18n.MsgTokenDeptDbError)
 		return
@@ -112,13 +105,6 @@ func UpdateTokenDept(c *gin.Context) {
 	if err != nil {
 		common.ApiErrorI18n(c, i18n.MsgTokenDeptNotFound)
 		return
-	}
-
-	if dept.QuotaLimit > 0 {
-		if err := checkTokenDeptQuota(userId, dept.Id, dept.QuotaLimit); err != nil {
-			common.ApiErrorI18n(c, i18n.MsgTokenDeptQuotaExceedUser)
-			return
-		}
 	}
 
 	if dup, err := isTokenDeptNameDuplicated(userId, dept.Id, dept.Name); err != nil {
@@ -246,21 +232,6 @@ func GetAllTokenDeptsAdmin(c *gin.Context) {
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(items)
 	common.ApiSuccess(c, pageInfo)
-}
-
-func checkTokenDeptQuota(userId int, excludeId int, newQuota int) error {
-	existingSum, err := model.GetUserTokenDeptsQuotaSum(userId, excludeId)
-	if err != nil {
-		return err
-	}
-	userQuota, err := model.GetUserQuota(userId, false)
-	if err != nil {
-		return err
-	}
-	if existingSum+newQuota > userQuota {
-		return fmt.Errorf("quota exceeded")
-	}
-	return nil
 }
 
 func isTokenDeptNameDuplicated(userId int, excludeId int, name string) (bool, error) {
