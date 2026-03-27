@@ -479,6 +479,7 @@ func DiagnoseAllTokenDepts(c *gin.Context) {
 		DeptId      int          `json:"dept_id"`
 		DeptName    string       `json:"dept_name"`
 		DeptModels  []string     `json:"dept_models"`
+		DeptIssues  []string     `json:"dept_issues,omitempty"`
 		HasIssues   bool         `json:"has_issues"`
 		IssueCount  int          `json:"issue_count"`
 		TokenIssues []tokenIssue `json:"token_issues,omitempty"`
@@ -493,7 +494,23 @@ func DiagnoseAllTokenDepts(c *gin.Context) {
 			DeptName: dept.Name,
 		}
 
+		// Quota diagnostics
+		if dept.QuotaLimit > 0 {
+			allDeptsQuotaSum, err := model.GetUserTokenDeptsQuotaSum(userId, 0)
+			if err == nil {
+				userQuota, err2 := model.GetUserQuota(userId, false)
+				if err2 == nil && allDeptsQuotaSum > userQuota {
+					summary.DeptIssues = append(summary.DeptIssues, "dept_quota_exceeds_user")
+				}
+			}
+			tokenQuotaSum, err := model.GetTokensRemainQuotaSumByDeptId(dept.Id, 0)
+			if err == nil && tokenQuotaSum > dept.QuotaLimit {
+				summary.DeptIssues = append(summary.DeptIssues, "token_quota_sum_exceeds_dept")
+			}
+		}
+
 		if !dept.ModelLimitsEnabled {
+			summary.HasIssues = len(summary.DeptIssues) > 0
 			results = append(results, summary)
 			continue
 		}
@@ -585,7 +602,7 @@ func DiagnoseAllTokenDepts(c *gin.Context) {
 			}
 		}
 
-		summary.HasIssues = summary.IssueCount > 0
+		summary.HasIssues = summary.IssueCount > 0 || len(summary.DeptIssues) > 0
 		results = append(results, summary)
 	}
 
