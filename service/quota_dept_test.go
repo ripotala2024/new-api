@@ -1,6 +1,7 @@
 package service
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -131,4 +132,69 @@ func TestPreConsumeTokenQuota_NoDept_Unlimited(t *testing.T) {
 	ri := makeRelayInfo(token.Id, token.Key, true, 0)
 	err := PreConsumeTokenQuota(ri, 99999)
 	assert.NoError(t, err)
+}
+
+// --- postUpdateTokenDeptQuota ---
+
+func TestPostUpdateTokenDeptQuota_UpdatesUsedQuota(t *testing.T) {
+	truncateDeptQuotaTables(t)
+	dept := seedDeptForService(t, 1, "dept-post-update", 10000, 3000)
+	ri := makeRelayInfo(0, "", false, dept.Id)
+
+	postUpdateTokenDeptQuota(ri, 500)
+
+	updated, err := model.GetTokenDeptById(dept.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 3500, updated.UsedQuota)
+}
+
+func TestPostUpdateTokenDeptQuota_NoDept(t *testing.T) {
+	// TokenDeptId == 0 时不应 panic 或报错
+	ri := makeRelayInfo(0, "", false, 0)
+	postUpdateTokenDeptQuota(ri, 500) // should be no-op
+}
+
+func TestPostUpdateTokenDeptQuota_ZeroQuota(t *testing.T) {
+	truncateDeptQuotaTables(t)
+	dept := seedDeptForService(t, 1, "dept-zero", 10000, 3000)
+	ri := makeRelayInfo(0, "", false, dept.Id)
+
+	postUpdateTokenDeptQuota(ri, 0)
+
+	updated, err := model.GetTokenDeptById(dept.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 3000, updated.UsedQuota)
+}
+
+// --- checkTokenDeptQuota ---
+
+func TestCheckTokenDeptQuota_WithinLimit(t *testing.T) {
+	truncateDeptQuotaTables(t)
+	dept := seedDeptForService(t, 1, "dept-check-ok", 10000, 3000)
+	ri := makeRelayInfo(0, "", false, dept.Id)
+	err := checkTokenDeptQuota(ri)
+	assert.Nil(t, err)
+}
+
+func TestCheckTokenDeptQuota_ExceedLimit(t *testing.T) {
+	truncateDeptQuotaTables(t)
+	dept := seedDeptForService(t, 1, "dept-check-exceed", 10000, 10000)
+	ri := makeRelayInfo(0, "", false, dept.Id)
+	apiErr := checkTokenDeptQuota(ri)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusForbidden, apiErr.StatusCode)
+}
+
+func TestCheckTokenDeptQuota_NoLimit(t *testing.T) {
+	truncateDeptQuotaTables(t)
+	dept := seedDeptForService(t, 1, "dept-check-nolimit", 0, 99999)
+	ri := makeRelayInfo(0, "", false, dept.Id)
+	err := checkTokenDeptQuota(ri)
+	assert.Nil(t, err)
+}
+
+func TestCheckTokenDeptQuota_NoDept(t *testing.T) {
+	ri := makeRelayInfo(0, "", false, 0)
+	err := checkTokenDeptQuota(ri)
+	assert.Nil(t, err)
 }

@@ -213,6 +213,8 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
 
+	postUpdateTokenDeptQuota(relayInfo, quota)
+
 	logModel := modelName
 	if extraContent != "" {
 		logContent += ", " + extraContent
@@ -318,6 +320,8 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		logger.LogError(ctx, "error settling billing: "+err.Error())
 	}
 
+	postUpdateTokenDeptQuota(relayInfo, quota)
+
 	logModel := relayInfo.OriginModelName
 	if extraContent != "" {
 		logContent += ", " + extraContent
@@ -418,27 +422,34 @@ func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 	}
 
 	// 更新令牌部门已用额度
-	if relayInfo != nil && relayInfo.TokenDeptId > 0 {
-		if common.BatchUpdateEnabled {
-			model.AddTokenDeptBatchUpdate(relayInfo.TokenDeptId, quota)
-		} else {
-			if updateErr := model.UpdateTokenDeptUsedQuota(relayInfo.TokenDeptId, quota); updateErr != nil {
-				common.SysLog(fmt.Sprintf("failed to update token dept used quota: %s", updateErr.Error()))
-			}
-		}
-		if common.RedisEnabled {
-			_ = model.CacheIncrTokenDeptUsedQuota(relayInfo.TokenDeptId, int64(quota))
-		}
-		// 超限告警
-		if dept, err := model.GetTokenDeptCache(relayInfo.TokenDeptId); err == nil {
-			if dept.QuotaLimit > 0 && dept.UsedQuota > dept.QuotaLimit {
-				common.SysLog(fmt.Sprintf("WARNING: token dept %d used_quota exceeded limit after post-consume (limit=%d, used=%d)",
-					relayInfo.TokenDeptId, dept.QuotaLimit, dept.UsedQuota))
-			}
-		}
-	}
+	postUpdateTokenDeptQuota(relayInfo, quota)
 
 	return nil
+}
+
+// postUpdateTokenDeptQuota 更新令牌部门已用额度（DB + Redis 缓存）。
+// 从 PostConsumeQuota 中提取的公共逻辑，供所有消费路径复用。
+func postUpdateTokenDeptQuota(relayInfo *relaycommon.RelayInfo, quota int) {
+	if relayInfo == nil || relayInfo.TokenDeptId <= 0 || quota == 0 {
+		return
+	}
+	if common.BatchUpdateEnabled {
+		model.AddTokenDeptBatchUpdate(relayInfo.TokenDeptId, quota)
+	} else {
+		if updateErr := model.UpdateTokenDeptUsedQuota(relayInfo.TokenDeptId, quota); updateErr != nil {
+			common.SysLog(fmt.Sprintf("failed to update token dept used quota: %s", updateErr.Error()))
+		}
+	}
+	if common.RedisEnabled {
+		_ = model.CacheIncrTokenDeptUsedQuota(relayInfo.TokenDeptId, int64(quota))
+	}
+	// 超限告警
+	if dept, err := model.GetTokenDeptCache(relayInfo.TokenDeptId); err == nil {
+		if dept.QuotaLimit > 0 && dept.UsedQuota > dept.QuotaLimit {
+			common.SysLog(fmt.Sprintf("WARNING: token dept %d used_quota exceeded limit after post-consume (limit=%d, used=%d)",
+				relayInfo.TokenDeptId, dept.QuotaLimit, dept.UsedQuota))
+		}
+	}
 }
 
 func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int) {
