@@ -4,7 +4,6 @@ metadata:
   name: new-api-config
   namespace: new-api
 data:
-  SQL_DSN: "postgresql://root:123456@postgres:5432/new-api"
   REDIS_CONN_STRING: "redis://redis:6379"
   TZ: "Asia/Shanghai"
   ERROR_LOG_ENABLED: "true"

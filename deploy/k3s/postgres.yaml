@@ -21,9 +21,15 @@ spec:
             - containerPort: 5432
           env:
             - name: POSTGRES_USER
-              value: "root"
+              valueFrom:
+                secretKeyRef:
+                  name: new-api-secret
+                  key: postgres-user
             - name: POSTGRES_PASSWORD
-              value: "123456"
+              valueFrom:
+                secretKeyRef:
+                  name: new-api-secret
+                  key: postgres-password
             - name: POSTGRES_DB
               value: "new-api"
           volumeMounts:

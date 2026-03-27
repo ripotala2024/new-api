@@ -3,7 +3,7 @@ set -euo pipefail
 
 # ============================================================
 # new-api 管理脚本
-# 支持 dev / docker / k3s 三种部署模式
+# 支持 dev / docker / k3s / swarm 四种部署模式
 # ============================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,13 +19,15 @@ LOG_DIR="./logs"
 COMPOSE_FILE="./docker-compose.yml"
 K3S_DEPLOY_DIR="./deploy/k3s"
 K3S_NAMESPACE="new-api"
+SWARM_STACK_NAME=""
+SWARM_STACK_FILE=""
 HEALTH_URL="http://localhost:${APP_PORT}/api/status"
 BACKUP_DIR="./backups"
 VERSION_FILE="./VERSION"
 DATA_DIR="./data"
 EXPORT_DIR="./data/backup"
 
-# --- 当前模式（dev/docker/k3s）---
+# --- 当前模式（dev/docker/k3s/swarm）---
 CURRENT_MODE=""
 
 # --- 颜色 ---
@@ -93,6 +95,12 @@ check_dependencies() {
     if [[ "$CURRENT_MODE" == "k3s" ]]; then
         check_cmd kubectl || { print_warn "kubectl 未安装，k3s 模式不可用"; ((warnings++)); }
     fi
+    if [[ "$CURRENT_MODE" == "swarm" ]]; then
+        if ! check_cmd docker; then
+            print_warn "docker 未安装，swarm 模式不可用"
+            ((warnings++))
+        fi
+    fi
     return 0
 }
 
@@ -105,6 +113,17 @@ detect_mode() {
     if check_cmd kubectl && kubectl get namespace "$K3S_NAMESPACE" &>/dev/null 2>&1; then
         CURRENT_MODE="k3s"
         return
+    fi
+    # 自动检测：swarm
+    if check_cmd docker && docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null | grep -q "active"; then
+        if docker stack ls 2>/dev/null | grep -q "^${SWARM_STACK_NAME} "; then
+            CURRENT_MODE="swarm"
+            return
+        fi
+        if [[ -f "$SWARM_STACK_FILE" ]]; then
+            CURRENT_MODE="swarm"
+            return
+        fi
     fi
     # 自动检测：docker（容器正在运行，或 docker 可用且 compose 文件存在）
     if check_cmd docker; then
@@ -126,6 +145,7 @@ mode_label() {
         dev)    echo "开发模式 (Dev)" ;;
         docker) echo "Docker Compose 模式" ;;
         k3s)    echo "K3s 集群模式" ;;
+        swarm)  echo "Docker Swarm 模式" ;;
         *)      echo "未知模式" ;;
     esac
 }
@@ -367,6 +387,77 @@ k3s_exec_shell() {
     kubectl -n "$K3S_NAMESPACE" exec -it "$pod" -- sh
 }
 
+# --- panel 镜像构建 ---
+panel_build() {
+    local version
+    version=$(get_version)
+    print_step "构建控制面板镜像 (${version})..."
+    podman build -t new-api-panel:local -t "new-api-panel:${version}" ./panel
+    print_info "控制面板镜像构建完成: new-api-panel:${version}"
+}
+
+# --- k3s 升级/回滚/扩缩容 ---
+k3s_upgrade() {
+    local image="${1:-}"
+    if [[ -z "$image" ]]; then
+        echo -en "${CYAN}请输入新镜像（如 new-api:v1.2.0）: ${NC}"
+        read -r image
+    fi
+    if [[ -z "$image" ]]; then
+        print_error "镜像不能为空"
+        return 1
+    fi
+    print_step "滚动升级到 ${image}..."
+    kubectl -n "$K3S_NAMESPACE" set image deployment/"$APP_NAME" "$APP_NAME=$image"
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$APP_NAME" --timeout=120s
+    print_info "升级完成: ${image}"
+}
+
+k3s_rollback() {
+    print_step "回滚到上一版本..."
+    kubectl -n "$K3S_NAMESPACE" rollout undo deployment/"$APP_NAME"
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$APP_NAME" --timeout=120s
+    print_info "回滚完成"
+}
+
+k3s_scale() {
+    local replicas="${1:-}"
+    if [[ -z "$replicas" ]]; then
+        echo -en "${CYAN}请输入副本数: ${NC}"
+        read -r replicas
+    fi
+    kubectl -n "$K3S_NAMESPACE" scale deployment/"$APP_NAME" --replicas="$replicas"
+    print_info "已调整为 ${replicas} 副本"
+}
+
+k3s_logs() {
+    local lines="${1:-100}"
+    kubectl -n "$K3S_NAMESPACE" logs -l app="$APP_NAME" --tail="$lines" --timestamps
+}
+
+k3s_logs_follow() {
+    kubectl -n "$K3S_NAMESPACE" logs -l app="$APP_NAME" -f --tail=100 --timestamps
+}
+
+k3s_publish() {
+    local version
+    version=$(get_version)
+    local tar_file="${APP_NAME}-${version}.tar.gz"
+
+    print_step "导出镜像..."
+    podman save "${APP_NAME}:local" | gzip > "/tmp/${tar_file}"
+
+    print_step "上传到 COS..."
+    coscli cp "/tmp/${tar_file}" "cos://new-api-releases/${tar_file}"
+
+    local manifest="{\"latest\":\"${version}\",\"file\":\"${tar_file}\",\"versions\":[{\"version\":\"${version}\",\"file\":\"${tar_file}\",\"date\":\"$(date +%Y-%m-%d)\"}]}"
+    echo "$manifest" > /tmp/manifest.json
+    coscli cp /tmp/manifest.json "cos://new-api-releases/manifest.json"
+
+    rm -f "/tmp/${tar_file}" /tmp/manifest.json
+    print_info "镜像已发布: ${version}"
+}
+
 # --- 统一调度 ---
 do_start()   { "${CURRENT_MODE}_start"; }
 do_stop()    { "${CURRENT_MODE}_stop"; }
@@ -413,6 +504,10 @@ log_follow() {
             print_info "实时跟踪 K3s 日志 (Ctrl+C 退出)"
             kubectl -n "$K3S_NAMESPACE" logs -f deployment/"$APP_NAME" --tail=100
             ;;
+        swarm)
+            print_info "实时跟踪 Swarm 日志 (Ctrl+C 退出)"
+            docker service logs -f --tail=100 "${SWARM_STACK_NAME}_new-api"
+            ;;
     esac
 }
 
@@ -429,6 +524,10 @@ log_errors() {
         k3s)
             print_info "搜索 K3s 错误日志..."
             kubectl -n "$K3S_NAMESPACE" logs deployment/"$APP_NAME" --tail=500 2>/dev/null | grep -i "error\|panic\|fatal" | tail -50 || print_info "未找到错误日志"
+            ;;
+        swarm)
+            print_info "搜索 Swarm 错误日志..."
+            docker service logs --tail=500 "${SWARM_STACK_NAME}_new-api" 2>/dev/null | grep -i "error\|panic\|fatal" | tail -50 || print_info "未找到错误日志"
             ;;
     esac
 }
@@ -450,6 +549,9 @@ log_search() {
         k3s)
             kubectl -n "$K3S_NAMESPACE" logs deployment/"$APP_NAME" --tail=1000 2>/dev/null | grep "$keyword" | tail -50 || print_info "未找到匹配内容"
             ;;
+        swarm)
+            docker service logs --tail=1000 "${SWARM_STACK_NAME}_new-api" 2>/dev/null | grep "$keyword" | tail -50 || print_info "未找到匹配内容"
+            ;;
     esac
 }
 
@@ -461,6 +563,7 @@ log_recent() {
         dev)    log_tail_file "$lines" ;;
         docker) docker compose -f "$COMPOSE_FILE" logs --tail="$lines" "$APP_NAME" ;;
         k3s)    kubectl -n "$K3S_NAMESPACE" logs deployment/"$APP_NAME" --tail="$lines" ;;
+        swarm)  docker service logs --tail="$lines" "${SWARM_STACK_NAME}_new-api" ;;
     esac
 }
 
@@ -1068,6 +1171,7 @@ switch_mode() {
     echo "  1) 开发模式 (Dev)"
     echo "  2) Docker Compose 模式"
     echo "  3) K3s 集群模式"
+    echo "  4) Docker Swarm 模式"
     echo ""
     echo -en "${CYAN}请选择: ${NC}"
     read -r choice
@@ -1075,6 +1179,7 @@ switch_mode() {
         1) CURRENT_MODE="dev" ;;
         2) CURRENT_MODE="docker" ;;
         3) CURRENT_MODE="k3s" ;;
+        4) CURRENT_MODE="swarm" ;;
         *) print_warn "无效选择"; return ;;
     esac
     check_dependencies
@@ -1116,12 +1221,12 @@ parse_args() {
         case "$1" in
             --mode=*)
                 CURRENT_MODE="${1#*=}"
-                if [[ ! "$CURRENT_MODE" =~ ^(dev|docker|k3s)$ ]]; then
-                    print_error "无效模式: $CURRENT_MODE (可选: dev, docker, k3s)"
+                if [[ ! "$CURRENT_MODE" =~ ^(dev|docker|k3s|swarm)$ ]]; then
+                    print_error "无效模式: $CURRENT_MODE (可选: dev, docker, k3s, swarm)"
                     exit 1
                 fi
                 ;;
-            start|stop|restart|status|logs|build|backup|export|health)
+            start|stop|restart|status|logs|build|backup|export|health|publish|upgrade|rollback|scale)
                 cmd="$1"
                 ;;
             *)
@@ -1170,13 +1275,18 @@ parse_args() {
                 frontend) build_frontend ;;
                 all)      build_all ;;
                 docker)   build_docker_image ;;
-                *) print_error "无效构建目标: $target (可选: backend, frontend, all, docker)"; exit 1 ;;
+                panel)    panel_build ;;
+                *) print_error "无效构建目标: $target (可选: backend, frontend, all, docker, panel)"; exit 1 ;;
             esac
             ;;
         backup) ops_backup_db ;;
         export) ops_export_db_zip ;;
         import) ops_import_db_zip ;;
         health) ops_health_check ;;
+        publish) k3s_publish ;;
+        upgrade) k3s_upgrade "${extra_args[0]:-}" ;;
+        rollback) k3s_rollback ;;
+        scale) k3s_scale "${extra_args[0]:-}" ;;
     esac
 }
 
