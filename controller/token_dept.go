@@ -256,11 +256,12 @@ type diagnoseTokenResult struct {
 }
 
 type diagnoseResponse struct {
-	DeptName      string                `json:"dept_name"`
-	DeptModels    []string              `json:"dept_models"`
-	DeptModelLimitEnabled bool          `json:"dept_model_limit_enabled"`
-	TokenResults  []diagnoseTokenResult `json:"token_results"`
-	HasIssues     bool                  `json:"has_issues"`
+	DeptName              string                `json:"dept_name"`
+	DeptModels            []string              `json:"dept_models"`
+	DeptModelLimitEnabled bool                  `json:"dept_model_limit_enabled"`
+	DeptWarnings          []diagnoseWarning     `json:"dept_warnings"`
+	TokenResults          []diagnoseTokenResult `json:"token_results"`
+	HasIssues             bool                  `json:"has_issues"`
 }
 
 // DiagnoseTokenDept checks model permission consistency for all tokens in a dept.
@@ -286,10 +287,37 @@ func DiagnoseTokenDept(c *gin.Context) {
 	deptModels := dept.GetModelLimits()
 	deptModelsMap := dept.GetModelLimitsMap()
 
+	// --- Quota diagnostics ---
+	var deptWarnings []diagnoseWarning
+
+	// Check 1: dept quota exceeds user quota
+	if dept.QuotaLimit > 0 {
+		allDeptsQuotaSum, err := model.GetUserTokenDeptsQuotaSum(userId, 0)
+		if err == nil {
+			userQuota, err2 := model.GetUserQuota(userId, false)
+			if err2 == nil && allDeptsQuotaSum > userQuota {
+				deptWarnings = append(deptWarnings, diagnoseWarning{
+					Type: "dept_quota_exceeds_user",
+				})
+			}
+		}
+	}
+
+	// Check 2: token quota sum exceeds dept limit
+	if dept.QuotaLimit > 0 {
+		tokenQuotaSum, err := model.GetTokensRemainQuotaSumByDeptId(id, 0)
+		if err == nil && tokenQuotaSum > dept.QuotaLimit {
+			deptWarnings = append(deptWarnings, diagnoseWarning{
+				Type: "token_quota_sum_exceeds_dept",
+			})
+		}
+	}
+
 	resp := diagnoseResponse{
 		DeptName:              dept.Name,
 		DeptModels:            deptModels,
 		DeptModelLimitEnabled: dept.ModelLimitsEnabled,
+		DeptWarnings:          deptWarnings,
 		TokenResults:          make([]diagnoseTokenResult, 0, len(tokens)),
 	}
 
@@ -301,6 +329,9 @@ func DiagnoseTokenDept(c *gin.Context) {
 				TokenName: tk.Name,
 				TokenGroup: tk.Group,
 			})
+		}
+		if len(resp.DeptWarnings) > 0 {
+			resp.HasIssues = true
 		}
 		common.ApiSuccess(c, resp)
 		return
@@ -419,6 +450,10 @@ func DiagnoseTokenDept(c *gin.Context) {
 			resp.HasIssues = true
 		}
 		resp.TokenResults = append(resp.TokenResults, result)
+	}
+
+	if len(resp.DeptWarnings) > 0 {
+		resp.HasIssues = true
 	}
 
 	common.ApiSuccess(c, resp)
