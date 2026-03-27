@@ -1,6 +1,8 @@
 package k8s
 
 import (
+	"io"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -172,5 +174,120 @@ func TestGetClusterInfo(t *testing.T) {
 	}
 	if info.NodeCount != 3 {
 		t.Errorf("expected 3 nodes, got %d", info.NodeCount)
+	}
+}
+
+// --- Mock 默认返回路径 ---
+
+func TestMockClient_DefaultReturns(t *testing.T) {
+	defer ResetClient()
+	mock := &MockClient{} // 不设置任何 Func
+	SetClient(mock)
+
+	deps, err := Client().ListDeployments("ns")
+	if err != nil || deps != nil {
+		t.Errorf("ListDeployments default: expected nil,nil got %v,%v", deps, err)
+	}
+
+	dep, err := Client().GetDeployment("ns", "x")
+	if err != nil || dep != nil {
+		t.Errorf("GetDeployment default: expected nil,nil got %v,%v", dep, err)
+	}
+
+	if err := Client().ScaleDeployment("ns", "x", 1); err != nil {
+		t.Errorf("ScaleDeployment default: expected nil got %v", err)
+	}
+
+	if err := Client().UpdateDeploymentImage("ns", "x", "c", "img"); err != nil {
+		t.Errorf("UpdateDeploymentImage default: expected nil got %v", err)
+	}
+
+	if err := Client().RollbackDeployment("ns", "x"); err != nil {
+		t.Errorf("RollbackDeployment default: expected nil got %v", err)
+	}
+
+	pods, err := Client().ListPods("ns", nil)
+	if err != nil || pods != nil {
+		t.Errorf("ListPods default: expected nil,nil got %v,%v", pods, err)
+	}
+
+	reader, err := Client().GetPodLogs("ns", "x", nil)
+	if err != nil || reader != nil {
+		t.Errorf("GetPodLogs default: expected nil,nil got %v,%v", reader, err)
+	}
+
+	nodes, err := Client().ListNodes()
+	if err != nil || nodes != nil {
+		t.Errorf("ListNodes default: expected nil,nil got %v,%v", nodes, err)
+	}
+
+	info, err := Client().GetClusterInfo()
+	if err != nil || info != nil {
+		t.Errorf("GetClusterInfo default: expected nil,nil got %v,%v", info, err)
+	}
+}
+
+// --- GetPodLogs ---
+
+func TestGetPodLogs(t *testing.T) {
+	defer ResetClient()
+	mock := setupMock()
+
+	logContent := "2024-01-01T00:00:00Z log line\n"
+	mock.GetPodLogsFunc = func(ns, name string, opts *corev1.PodLogOptions) (io.ReadCloser, error) {
+		if name != "pod-1" {
+			t.Errorf("expected pod-1, got %s", name)
+		}
+		return io.NopCloser(strings.NewReader(logContent)), nil
+	}
+
+	reader, err := Client().GetPodLogs(Namespace, "pod-1", nil)
+	if err != nil {
+		t.Fatalf("GetPodLogs: %v", err)
+	}
+	defer reader.Close()
+
+	data, _ := io.ReadAll(reader)
+	if string(data) != logContent {
+		t.Errorf("expected %q, got %q", logContent, string(data))
+	}
+}
+
+// --- 单例管理 ---
+
+func TestSetClientAndReset(t *testing.T) {
+	defer ResetClient()
+
+	mock1 := &MockClient{}
+	mock1.ListNodesFunc = func() ([]corev1.Node, error) {
+		return []corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "a"}}}, nil
+	}
+	SetClient(mock1)
+
+	nodes, _ := Client().ListNodes()
+	if len(nodes) != 1 || nodes[0].Name != "a" {
+		t.Error("mock1 not active")
+	}
+
+	// 替换
+	mock2 := &MockClient{}
+	mock2.ListNodesFunc = func() ([]corev1.Node, error) {
+		return []corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "b"}}, {ObjectMeta: metav1.ObjectMeta{Name: "c"}}}, nil
+	}
+	SetClient(mock2)
+
+	nodes, _ = Client().ListNodes()
+	if len(nodes) != 2 {
+		t.Error("mock2 not active after SetClient")
+	}
+
+	// Reset
+	ResetClient()
+	// 不调用 Client() 因为会尝试连接真实集群
+}
+
+func TestNamespaceConstant(t *testing.T) {
+	if Namespace != "new-api" {
+		t.Errorf("expected new-api, got %s", Namespace)
 	}
 }
