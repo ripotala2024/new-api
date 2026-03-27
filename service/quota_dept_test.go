@@ -132,3 +132,35 @@ func TestPreConsumeTokenQuota_NoDept_Unlimited(t *testing.T) {
 	err := PreConsumeTokenQuota(ri, 99999)
 	assert.NoError(t, err)
 }
+
+// --- postUpdateTokenDeptQuota ---
+
+func TestPostUpdateTokenDeptQuota_UpdatesUsedQuota(t *testing.T) {
+	truncateDeptQuotaTables(t)
+	dept := seedDeptForService(t, 1, "dept-post-update", 10000, 3000)
+	ri := makeRelayInfo(0, "", false, dept.Id)
+
+	postUpdateTokenDeptQuota(ri, 500)
+
+	updated, err := model.GetTokenDeptById(dept.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 3500, updated.UsedQuota)
+}
+
+func TestPostUpdateTokenDeptQuota_NoDept(t *testing.T) {
+	// TokenDeptId == 0 时不应 panic 或报错
+	ri := makeRelayInfo(0, "", false, 0)
+	postUpdateTokenDeptQuota(ri, 500) // should be no-op
+}
+
+func TestPostUpdateTokenDeptQuota_ZeroQuota(t *testing.T) {
+	truncateDeptQuotaTables(t)
+	dept := seedDeptForService(t, 1, "dept-zero", 10000, 3000)
+	ri := makeRelayInfo(0, "", false, dept.Id)
+
+	postUpdateTokenDeptQuota(ri, 0)
+
+	updated, err := model.GetTokenDeptById(dept.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 3000, updated.UsedQuota)
+}
