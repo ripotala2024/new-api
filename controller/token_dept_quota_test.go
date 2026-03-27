@@ -52,71 +52,17 @@ func seedTestTokenInDept(t *testing.T, userId int, deptId int, name string, rema
 	return token
 }
 
-// --- checkTokenQuotaInDept ---
+// --- AddToken without dept quota pre-validation ---
 
-func TestCheckTokenQuotaInDept_NoDeptLimit(t *testing.T) {
+// TestAddToken_NoDeptQuotaPreValidation verifies that adding a token exceeding dept quota
+// is now allowed (pre-validation removed, runtime enforcement handles it).
+func TestAddToken_NoDeptQuotaPreValidation(t *testing.T) {
 	setupDeptQuotaTestDB(t)
-	dept := seedTestDept(t, 1, "no-limit", 0)
-	err := checkTokenQuotaInDept(dept.Id, 0, 999999)
-	if err != nil {
-		t.Fatalf("expected no error for unlimited dept, got: %v", err)
-	}
-}
-
-func TestCheckTokenQuotaInDept_WithinLimit(t *testing.T) {
-	setupDeptQuotaTestDB(t)
-	dept := seedTestDept(t, 1, "within-limit", 10000)
-	seedTestTokenInDept(t, 1, dept.Id, "existing", 3000)
-	err := checkTokenQuotaInDept(dept.Id, 0, 5000)
-	if err != nil {
-		t.Fatalf("expected no error, got: %v", err)
-	}
-}
-
-func TestCheckTokenQuotaInDept_ExactLimit(t *testing.T) {
-	setupDeptQuotaTestDB(t)
-	dept := seedTestDept(t, 1, "exact-limit", 10000)
-	seedTestTokenInDept(t, 1, dept.Id, "existing", 3000)
-	err := checkTokenQuotaInDept(dept.Id, 0, 7000)
-	if err != nil {
-		t.Fatalf("expected no error at exact limit, got: %v", err)
-	}
-}
-
-func TestCheckTokenQuotaInDept_ExceedLimit(t *testing.T) {
-	setupDeptQuotaTestDB(t)
-	dept := seedTestDept(t, 1, "exceed-limit", 10000)
-	seedTestTokenInDept(t, 1, dept.Id, "existing", 3000)
-	err := checkTokenQuotaInDept(dept.Id, 0, 8000)
-	if err == nil {
-		t.Fatal("expected error when exceeding dept limit, got nil")
-	}
-}
-
-func TestCheckTokenQuotaInDept_ExcludesSelf(t *testing.T) {
-	setupDeptQuotaTestDB(t)
-	dept := seedTestDept(t, 1, "exclude-self", 10000)
-	existing := seedTestTokenInDept(t, 1, dept.Id, "self", 6000)
-
-	err := checkTokenQuotaInDept(dept.Id, existing.Id, 9000)
-	if err != nil {
-		t.Fatalf("expected no error when excluding self, got: %v", err)
-	}
-	err = checkTokenQuotaInDept(dept.Id, existing.Id, 11000)
-	if err == nil {
-		t.Fatal("expected error when exceeding limit even excluding self")
-	}
-}
-
-// --- AddToken with dept quota check ---
-
-func TestAddToken_DeptQuotaExceed(t *testing.T) {
-	setupDeptQuotaTestDB(t)
-	dept := seedTestDept(t, 1, "add-exceed", 10000)
+	dept := seedTestDept(t, 1, "no-precheck", 10000)
 	seedTestTokenInDept(t, 1, dept.Id, "existing", 8000)
 
 	body := map[string]interface{}{
-		"name":         "new-token",
+		"name":         "exceed-token",
 		"remain_quota": 5000,
 		"expired_time": -1,
 		"dept_id":      dept.Id,
@@ -126,8 +72,8 @@ func TestAddToken_DeptQuotaExceed(t *testing.T) {
 	AddToken(ctx)
 
 	resp := decodeAPIResponse(t, recorder)
-	if resp.Success {
-		t.Fatal("expected AddToken to fail when exceeding dept quota")
+	if !resp.Success {
+		t.Fatalf("expected AddToken to succeed without pre-validation, got: %s", resp.Message)
 	}
 }
 
@@ -152,11 +98,13 @@ func TestAddToken_DeptQuotaWithinLimit(t *testing.T) {
 	}
 }
 
-// --- UpdateToken with dept quota check ---
+// --- UpdateToken without dept quota pre-validation ---
 
-func TestUpdateToken_DeptQuotaExceed(t *testing.T) {
+// TestUpdateToken_NoDeptQuotaPreValidation verifies that updating a token to exceed dept quota
+// is now allowed (pre-validation removed).
+func TestUpdateToken_NoDeptQuotaPreValidation(t *testing.T) {
 	setupDeptQuotaTestDB(t)
-	dept := seedTestDept(t, 1, "update-exceed", 10000)
+	dept := seedTestDept(t, 1, "no-precheck-update", 10000)
 	token := seedTestTokenInDept(t, 1, dept.Id, "to-update", 3000)
 	seedTestTokenInDept(t, 1, dept.Id, "other", 6000)
 
@@ -172,8 +120,8 @@ func TestUpdateToken_DeptQuotaExceed(t *testing.T) {
 	UpdateToken(ctx)
 
 	resp := decodeAPIResponse(t, recorder)
-	if resp.Success {
-		t.Fatal("expected UpdateToken to fail when exceeding dept quota")
+	if !resp.Success {
+		t.Fatalf("expected UpdateToken to succeed without pre-validation, got: %s", resp.Message)
 	}
 }
 
