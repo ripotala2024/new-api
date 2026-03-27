@@ -213,6 +213,8 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
 
+	postUpdateTokenDeptQuota(relayInfo, quota)
+
 	logModel := modelName
 	if extraContent != "" {
 		logContent += ", " + extraContent
