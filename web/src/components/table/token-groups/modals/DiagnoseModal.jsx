@@ -24,6 +24,8 @@ const WARNING_CONFIG = {
   token_model_exceeds_dept: { color: 'orange', severity: 'warning' },
   token_no_limit_but_dept_limited: { color: 'blue', severity: 'info' },
   some_effective_models_unavailable: { color: 'orange', severity: 'warning' },
+  dept_quota_exceeds_user: { color: 'orange', severity: 'warning' },
+  token_quota_sum_exceeds_dept: { color: 'orange', severity: 'warning' },
 };
 
 const DiagnoseModal = ({ visible, group, onClose }) => {
@@ -64,6 +66,8 @@ const DiagnoseModal = ({ visible, group, onClose }) => {
       token_model_exceeds_dept: t('令牌模型超出部门限制'),
       token_no_limit_but_dept_limited: t('令牌未限制模型，受部门限制约束'),
       some_effective_models_unavailable: t('部分有效模型在分组中不可用'),
+      dept_quota_exceeds_user: t('部门总额度超出用户额度'),
+      token_quota_sum_exceeds_dept: t('令牌额度总和超出部门限额'),
     };
     return labels[type] || type;
   };
@@ -180,6 +184,23 @@ const DiagnoseModal = ({ visible, group, onClose }) => {
                 </Paragraph>
               )}
             </div>
+
+            {/* Dept-level quota warnings */}
+            {data?.dept_warnings?.length > 0 && (
+              <Banner
+                type='warning'
+                description={
+                  <div>
+                    {data.dept_warnings.map((w, idx) => (
+                      <Tag key={idx} color={WARNING_CONFIG[w.type]?.color || 'orange'} size='small' style={{ marginRight: 8 }}>
+                        {getWarningLabel(w.type)}
+                      </Tag>
+                    ))}
+                  </div>
+                }
+                style={{ marginBottom: 16 }}
+              />
+            )}
 
             {/* Result summary */}
             {data.has_issues ? (

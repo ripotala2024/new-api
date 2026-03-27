@@ -23,6 +23,8 @@ const ISSUE_LABELS = {
   token_no_limit_but_dept_limited: { color: 'blue', label: '令牌未限制模型，受部门限制约束' },
   empty_intersection: { color: 'red', label: '令牌与部门模型无交集' },
   no_effective_models: { color: 'red', label: '令牌无可用模型' },
+  dept_quota_exceeds_user: { color: 'orange', label: '部门总额度超出用户额度' },
+  token_quota_sum_exceeds_dept: { color: 'orange', label: '令牌额度总和超出部门限额' },
 };
 
 const DiagnoseAllModal = ({ visible, onClose }) => {
@@ -109,6 +111,18 @@ const DiagnoseAllModal = ({ visible, onClose }) => {
                       }
                       itemKey={String(dept.dept_id)}
                     >
+                      {dept.dept_issues?.length > 0 && (
+                        <div style={{ marginBottom: 8 }}>
+                          {dept.dept_issues.map((issue, idx) => {
+                            const cfg = ISSUE_LABELS[issue] || { color: 'grey', label: issue };
+                            return (
+                              <Tag key={idx} color={cfg.color} size='small' style={{ marginRight: 8 }}>
+                                {t(cfg.label)}
+                              </Tag>
+                            );
+                          })}
+                        </div>
+                      )}
                       <List
                         size='small'
                         dataSource={dept.token_issues || []}
