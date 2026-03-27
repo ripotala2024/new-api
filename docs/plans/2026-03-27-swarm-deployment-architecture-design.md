@@ -168,6 +168,26 @@ healthcheck:
 
 ## 6. 控制面板功能设计
 
+### 6.0 认证与访问控制
+
+**登录认证：**
+- 控制面板所有页面和 API 均需登录后访问（除登录页本身）
+- 管理员账号在首次启动时通过环境变量或初始化向导设置
+- 密码使用 bcrypt 哈希存储
+- 登录后签发 JWT Token，前端存储在 httpOnly cookie 中
+- Token 过期时间可配置（默认 24h），支持续期
+
+**安全措施：**
+- 登录失败限流：连续 5 次失败后锁定 15 分钟
+- 所有 API 请求校验 JWT Token
+- Traefik Dashboard iframe 嵌入也在登录保护范围内
+- 支持配置 IP 白名单（可选，通过 Traefik middleware 实现）
+
+**账号管理：**
+- 首版仅支持单管理员账号（够用，控制面板是运维工具）
+- 支持在面板内修改密码
+- 密码重置：通过环境变量 `ADMIN_RESET=true` 重启后进入重置流程
+
 ### 6.1 服务状态监控
 
 - 各 new-api 实例运行状态、CPU/内存占用
@@ -318,7 +338,9 @@ new-api-panel/                    # 独立仓库
 │   ├── cos/                      # COS 操作封装
 │   │   └── client.go
 │   └── auth/                     # 认证
-│       └── jwt.go
+│       ├── jwt.go
+│       ├── middleware.go          # 登录校验中间件
+│       └── login.go              # 登录/密码管理
 ├── web/                          # React 前端
 │   ├── src/
 │   │   ├── pages/
