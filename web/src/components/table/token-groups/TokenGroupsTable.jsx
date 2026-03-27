@@ -10,7 +10,7 @@ import {
   Popover,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconPlus } from '@douyinfe/semi-icons';
+import { IconPlus, IconShield } from '@douyinfe/semi-icons';
 import {
   IllustrationNoResult,
   IllustrationNoResultDark,
@@ -19,6 +19,8 @@ import { useTranslation } from 'react-i18next';
 import { API, showError, showSuccess, renderQuota } from '../../../helpers';
 import EditTokenGroupModal from './modals/EditTokenGroupModal';
 import ManageTokensModal from './modals/ManageTokensModal';
+import DiagnoseModal from './modals/DiagnoseModal';
+import DiagnoseAllModal from './modals/DiagnoseAllModal';
 
 const { Paragraph } = Typography;
 
@@ -40,6 +42,9 @@ const TokenGroupsTable = () => {
   const [editingGroup, setEditingGroup] = useState({});
   const [manageVisible, setManageVisible] = useState(false);
   const [managingGroup, setManagingGroup] = useState({});
+  const [diagnoseVisible, setDiagnoseVisible] = useState(false);
+  const [diagnosingGroup, setDiagnosingGroup] = useState({});
+  const [diagnoseAllVisible, setDiagnoseAllVisible] = useState(false);
 
   const loadGroups = useCallback(async (page, size) => {
     setLoading(true);
@@ -192,6 +197,16 @@ const TokenGroupsTable = () => {
             {t('管理部门令牌')}
           </Button>
           <Button
+            type='tertiary'
+            size='small'
+            onClick={() => {
+              setDiagnosingGroup(record);
+              setDiagnoseVisible(true);
+            }}
+          >
+            {t('诊断')}
+          </Button>
+          <Button
             type='danger'
             size='small'
             onClick={() => handleDelete(record)}
@@ -205,7 +220,7 @@ const TokenGroupsTable = () => {
 
   return (
     <>
-      <div className='mb-4'>
+      <div className='mb-4' style={{ display: 'flex', gap: 8 }}>
         <Button
           theme='solid'
           type='primary'
@@ -215,27 +230,32 @@ const TokenGroupsTable = () => {
             setEditVisible(true);
           }}
         >
-          {t('创建部门')}
+          {t('新建部门')}
+        </Button>
+        <Button
+          theme='light'
+          type='tertiary'
+          icon={<IconShield />}
+          onClick={() => setDiagnoseAllVisible(true)}
+        >
+          {t('全部检查')}
         </Button>
       </div>
 
       <Table
         columns={columns}
         dataSource={groups}
-        loading={loading}
         rowKey='id'
-        scroll={{ x: 'max-content' }}
+        loading={loading}
         pagination={{
           currentPage: activePage,
-          pageSize: pageSize,
-          total: total,
-          showSizeChanger: true,
-          pageSizeOptions: [10, 20, 50],
+          pageSize,
+          total,
+          onPageChange: setActivePage,
           onPageSizeChange: (size) => {
             setPageSize(size);
             setActivePage(1);
           },
-          onPageChange: setActivePage,
         }}
         empty={
           <Empty
@@ -269,6 +289,20 @@ const TokenGroupsTable = () => {
           setManagingGroup({});
         }}
         onSuccess={refresh}
+      />
+
+      <DiagnoseModal
+        visible={diagnoseVisible}
+        group={diagnosingGroup}
+        onClose={() => {
+          setDiagnoseVisible(false);
+          setDiagnosingGroup({});
+        }}
+      />
+
+      <DiagnoseAllModal
+        visible={diagnoseAllVisible}
+        onClose={() => setDiagnoseAllVisible(false)}
       />
     </>
   );

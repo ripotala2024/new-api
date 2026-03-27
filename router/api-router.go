@@ -268,6 +268,8 @@ func SetApiRouter(router *gin.Engine) {
 			tokenDeptRoute.DELETE("/:id", controller.DeleteTokenDept)
 			tokenDeptRoute.GET("/:id/tokens", controller.GetTokenDeptTokens)
 			tokenDeptRoute.PUT("/:id/tokens", controller.UpdateTokenDeptTokens)
+			tokenDeptRoute.GET("/:id/diagnose", controller.DiagnoseTokenDept)
+			tokenDeptRoute.GET("/diagnose-all", controller.DiagnoseAllTokenDepts)
 		}
 		tokenDeptAdminRoute := apiRouter.Group("/token-dept")
 		tokenDeptAdminRoute.Use(middleware.AdminAuth())

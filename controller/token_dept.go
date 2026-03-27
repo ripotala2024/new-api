@@ -266,3 +266,333 @@ func checkTokenDeptQuota(userId int, excludeId int, newQuota int) error {
 func isTokenDeptNameDuplicated(userId int, excludeId int, name string) (bool, error) {
 	return model.IsTokenDeptNameDuplicated(userId, excludeId, name)
 }
+
+// --- Token Dept Diagnose ---
+
+type diagnoseWarning struct {
+	Type   string   `json:"type"`
+	Models []string `json:"models,omitempty"`
+}
+
+type diagnoseTokenResult struct {
+	TokenId             int               `json:"token_id"`
+	TokenName           string            `json:"token_name"`
+	TokenGroup          string            `json:"token_group"`
+	TokenModelLimits    []string          `json:"token_model_limits,omitempty"`
+	GroupAvailModels    []string          `json:"group_available_models"`
+	EffectiveModels     []string          `json:"effective_models"`
+	Warnings            []diagnoseWarning `json:"warnings"`
+}
+
+type diagnoseResponse struct {
+	DeptName      string                `json:"dept_name"`
+	DeptModels    []string              `json:"dept_models"`
+	DeptModelLimitEnabled bool          `json:"dept_model_limit_enabled"`
+	TokenResults  []diagnoseTokenResult `json:"token_results"`
+	HasIssues     bool                  `json:"has_issues"`
+}
+
+// DiagnoseTokenDept checks model permission consistency for all tokens in a dept.
+func DiagnoseTokenDept(c *gin.Context) {
+	userId := c.GetInt("id")
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiErrorI18n(c, i18n.MsgInvalidId)
+		return
+	}
+	dept, err := model.GetTokenDeptByIds(id, userId)
+	if err != nil {
+		common.ApiErrorI18n(c, i18n.MsgTokenDeptNotFound)
+		return
+	}
+
+	tokens, err := model.GetTokensByDeptId(id, userId)
+	if err != nil {
+		common.ApiErrorI18n(c, i18n.MsgTokenDeptDbError)
+		return
+	}
+
+	deptModels := dept.GetModelLimits()
+	deptModelsMap := dept.GetModelLimitsMap()
+
+	resp := diagnoseResponse{
+		DeptName:              dept.Name,
+		DeptModels:            deptModels,
+		DeptModelLimitEnabled: dept.ModelLimitsEnabled,
+		TokenResults:          make([]diagnoseTokenResult, 0, len(tokens)),
+	}
+
+	// If dept has no model limits, no restriction issues possible
+	if !dept.ModelLimitsEnabled {
+		for _, tk := range tokens {
+			resp.TokenResults = append(resp.TokenResults, diagnoseTokenResult{
+				TokenId:   tk.Id,
+				TokenName: tk.Name,
+				TokenGroup: tk.Group,
+			})
+		}
+		common.ApiSuccess(c, resp)
+		return
+	}
+
+	// Cache group -> enabled models to avoid repeated DB queries
+	groupModelsCache := make(map[string][]string)
+
+	for _, tk := range tokens {
+		result := diagnoseTokenResult{
+			TokenId:    tk.Id,
+			TokenName:  tk.Name,
+			TokenGroup: tk.Group,
+			Warnings:   []diagnoseWarning{},
+		}
+
+		// Get group available models (cached)
+		groupModels, ok := groupModelsCache[tk.Group]
+		if !ok {
+			groupModels = model.GetGroupEnabledModels(tk.Group)
+			groupModelsCache[tk.Group] = groupModels
+		}
+		result.GroupAvailModels = groupModels
+		groupModelsMap := make(map[string]bool, len(groupModels))
+		for _, m := range groupModels {
+			groupModelsMap[m] = true
+		}
+
+		// Compute effective models (what the token can actually use)
+		var effectiveMap map[string]bool
+		if tk.ModelLimitsEnabled {
+			tokenModels := tk.GetModelLimits()
+			result.TokenModelLimits = tokenModels
+			// Intersection of dept models and token models
+			effectiveMap = make(map[string]bool)
+			tokenModelsMap := tk.GetModelLimitsMap()
+			for m := range deptModelsMap {
+				if tokenModelsMap[m] {
+					effectiveMap[m] = true
+				}
+			}
+		} else {
+			// Token has no limit, effective = dept models
+			effectiveMap = make(map[string]bool)
+			for m := range deptModelsMap {
+				effectiveMap[m] = true
+			}
+		}
+
+		effective := make([]string, 0, len(effectiveMap))
+		for m := range effectiveMap {
+			effective = append(effective, m)
+		}
+		result.EffectiveModels = effective
+
+		// Warning: token has models outside dept limits
+		if tk.ModelLimitsEnabled {
+			var exceedsDept []string
+			for _, m := range tk.GetModelLimits() {
+				if !deptModelsMap[m] {
+					exceedsDept = append(exceedsDept, m)
+				}
+			}
+			if len(exceedsDept) > 0 {
+				result.Warnings = append(result.Warnings, diagnoseWarning{
+					Type:   "token_model_exceeds_dept",
+					Models: exceedsDept,
+				})
+			}
+		}
+
+		// Info: token has no model limit but dept does — token is implicitly restricted
+		if !tk.ModelLimitsEnabled {
+			result.Warnings = append(result.Warnings, diagnoseWarning{
+				Type:   "token_no_limit_but_dept_limited",
+				Models: deptModels,
+			})
+		}
+
+		// Warning: empty effective models
+		if len(effective) == 0 {
+			result.Warnings = append(result.Warnings, diagnoseWarning{
+				Type: "no_effective_models",
+			})
+		}
+
+		// Warning: empty intersection (token + dept both have limits but no overlap)
+		if tk.ModelLimitsEnabled && len(effective) == 0 {
+			result.Warnings = append(result.Warnings, diagnoseWarning{
+				Type: "empty_intersection",
+			})
+		}
+
+		// Warning: effective models exist but none available in group
+		if len(effective) > 0 {
+			var effectiveNotInGroup []string
+			for m := range effectiveMap {
+				if !groupModelsMap[m] {
+					effectiveNotInGroup = append(effectiveNotInGroup, m)
+				}
+			}
+			if len(effectiveNotInGroup) == len(effective) {
+				result.Warnings = append(result.Warnings, diagnoseWarning{
+					Type:   "all_effective_models_unavailable",
+					Models: effectiveNotInGroup,
+				})
+			} else if len(effectiveNotInGroup) > 0 {
+				result.Warnings = append(result.Warnings, diagnoseWarning{
+					Type:   "some_effective_models_unavailable",
+					Models: effectiveNotInGroup,
+				})
+			}
+		}
+
+		if len(result.Warnings) > 0 {
+			resp.HasIssues = true
+		}
+		resp.TokenResults = append(resp.TokenResults, result)
+	}
+
+	common.ApiSuccess(c, resp)
+}
+
+// DiagnoseAllTokenDepts checks all depts for the current user and returns a summary.
+func DiagnoseAllTokenDepts(c *gin.Context) {
+	userId := c.GetInt("id")
+	depts, _, err := model.GetAllTokenDeptsByUserId(userId, 0, 1000)
+	if err != nil {
+		common.ApiErrorI18n(c, i18n.MsgTokenDeptDbError)
+		return
+	}
+
+	type tokenIssue struct {
+		TokenId   int      `json:"token_id"`
+		TokenName string   `json:"token_name"`
+		TokenGroup string  `json:"token_group"`
+		Issues    []string `json:"issues"`
+	}
+
+	type deptSummary struct {
+		DeptId      int          `json:"dept_id"`
+		DeptName    string       `json:"dept_name"`
+		DeptModels  []string     `json:"dept_models"`
+		HasIssues   bool         `json:"has_issues"`
+		IssueCount  int          `json:"issue_count"`
+		TokenIssues []tokenIssue `json:"token_issues,omitempty"`
+	}
+
+	results := make([]deptSummary, 0, len(depts))
+	groupModelsCache := make(map[string][]string)
+
+	for _, dept := range depts {
+		summary := deptSummary{
+			DeptId:   dept.Id,
+			DeptName: dept.Name,
+		}
+
+		if !dept.ModelLimitsEnabled {
+			results = append(results, summary)
+			continue
+		}
+
+		deptModels := dept.GetModelLimits()
+		summary.DeptModels = deptModels
+		deptModelsMap := dept.GetModelLimitsMap()
+
+		tokens, err := model.GetTokensByDeptId(dept.Id, userId)
+		if err != nil {
+			results = append(results, summary)
+			continue
+		}
+
+		for _, tk := range tokens {
+			groupModels, ok := groupModelsCache[tk.Group]
+			if !ok {
+				groupModels = model.GetGroupEnabledModels(tk.Group)
+				groupModelsCache[tk.Group] = groupModels
+			}
+			groupModelsMap := make(map[string]bool, len(groupModels))
+			for _, m := range groupModels {
+				groupModelsMap[m] = true
+			}
+
+			var issues []string
+
+			// Check token models exceed dept limits
+			if tk.ModelLimitsEnabled {
+				var exceedsDept []string
+				for _, m := range tk.GetModelLimits() {
+					if !deptModelsMap[m] {
+						exceedsDept = append(exceedsDept, m)
+					}
+				}
+				if len(exceedsDept) > 0 {
+					issues = append(issues, fmt.Sprintf("token_model_exceeds_dept:%s", joinModels(exceedsDept)))
+				}
+			}
+
+			// Info: token has no model limit but dept does
+			if !tk.ModelLimitsEnabled {
+				issues = append(issues, fmt.Sprintf("token_no_limit_but_dept_limited:%s", joinModels(deptModels)))
+			}
+
+			// Check empty intersection
+			if tk.ModelLimitsEnabled {
+				hasOverlap := false
+				tokenModelsMap := tk.GetModelLimitsMap()
+				for m := range deptModelsMap {
+					if tokenModelsMap[m] {
+						hasOverlap = true
+						break
+					}
+				}
+				if !hasOverlap {
+					issues = append(issues, "empty_intersection")
+				}
+			}
+
+			// Check no effective models
+			var effectiveMap map[string]bool
+			if tk.ModelLimitsEnabled {
+				effectiveMap = make(map[string]bool)
+				tokenModelsMap := tk.GetModelLimitsMap()
+				for m := range deptModelsMap {
+					if tokenModelsMap[m] {
+						effectiveMap[m] = true
+					}
+				}
+			} else {
+				effectiveMap = make(map[string]bool)
+				for m := range deptModelsMap {
+					effectiveMap[m] = true
+				}
+			}
+			if len(effectiveMap) == 0 && !tk.ModelLimitsEnabled {
+				issues = append(issues, "no_effective_models")
+			}
+
+			if len(issues) > 0 {
+				summary.IssueCount++
+				summary.TokenIssues = append(summary.TokenIssues, tokenIssue{
+					TokenId:    tk.Id,
+					TokenName:  tk.Name,
+					TokenGroup: tk.Group,
+					Issues:     issues,
+				})
+			}
+		}
+
+		summary.HasIssues = summary.IssueCount > 0
+		results = append(results, summary)
+	}
+
+	common.ApiSuccess(c, results)
+}
+
+func joinModels(models []string) string {
+	result := ""
+	for i, m := range models {
+		if i > 0 {
+			result += ","
+		}
+		result += m
+	}
+	return result
+}
