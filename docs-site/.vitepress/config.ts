@@ -48,6 +48,7 @@ export default defineConfig({
           { text: '令牌设置说明', link: '/guide/token-settings' },
           { text: '充值与额度', link: '/guide/recharge' },
           { text: '支持的模型列表', link: '/guide/models' },
+          { text: 'Claude Code 国内使用指南', link: '/guide/claude-code-cn' },
           { text: '大客户专属服务', link: '/guide/enterprise' },
         ],
       },
