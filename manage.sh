@@ -396,6 +396,13 @@ panel_build() {
     print_info "控制面板镜像构建完成: new-api-panel:${version}"
 }
 
+# --- 文档站镜像构建 ---
+docs_build() {
+    print_step "构建文档站镜像..."
+    podman build -t new-api-docs:local ./docs-site
+    print_info "文档站镜像构建完成: new-api-docs:local"
+}
+
 # --- k3s 升级/回滚/扩缩容 ---
 k3s_upgrade() {
     local image="${1:-}"
@@ -1276,7 +1283,8 @@ parse_args() {
                 all)      build_all ;;
                 docker)   build_docker_image ;;
                 panel)    panel_build ;;
-                *) print_error "无效构建目标: $target (可选: backend, frontend, all, docker, panel)"; exit 1 ;;
+                docs)     docs_build ;;
+                *) print_error "无效构建目标: $target (可选: backend, frontend, all, docker, panel, docs)"; exit 1 ;;
             esac
             ;;
         backup) ops_backup_db ;;
