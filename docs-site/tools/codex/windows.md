@@ -18,11 +18,11 @@ npm install -g @openai/codex
 
 ```powershell
 # 临时设置
-$env:OPENAI_BASE_URL = "https://你的域名/v1"
+$env:OPENAI_BASE_URL = "https://api.lingmiaoai.com/v1"
 $env:OPENAI_API_KEY = "sk-你的Key"
 
 # 永久设置（推荐）
-[System.Environment]::SetEnvironmentVariable("OPENAI_BASE_URL", "https://你的域名/v1", "User")
+[System.Environment]::SetEnvironmentVariable("OPENAI_BASE_URL", "https://api.lingmiaoai.com/v1", "User")
 [System.Environment]::SetEnvironmentVariable("OPENAI_API_KEY", "sk-你的Key", "User")
 ```
 

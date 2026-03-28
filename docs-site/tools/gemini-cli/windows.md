@@ -20,11 +20,11 @@ npm install -g @anthropic-ai/claude-code
 
 ```powershell
 # 临时设置
-$env:GEMINI_API_BASE_URL = "https://你的域名"
+$env:GEMINI_API_BASE_URL = "https://api.lingmiaoai.com"
 $env:GEMINI_API_KEY = "sk-你的Key"
 
 # 永久设置（推荐）
-[System.Environment]::SetEnvironmentVariable("GEMINI_API_BASE_URL", "https://你的域名", "User")
+[System.Environment]::SetEnvironmentVariable("GEMINI_API_BASE_URL", "https://api.lingmiaoai.com", "User")
 [System.Environment]::SetEnvironmentVariable("GEMINI_API_KEY", "sk-你的Key", "User")
 ```
 

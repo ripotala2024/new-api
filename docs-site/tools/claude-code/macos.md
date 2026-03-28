@@ -19,7 +19,7 @@ npm install -g @anthropic-ai/claude-code
 在 `~/.zshrc`（或 `~/.bashrc`）中添加：
 
 ```bash
-export ANTHROPIC_BASE_URL="https://你的域名"
+export ANTHROPIC_BASE_URL="https://api.lingmiaoai.com"
 export ANTHROPIC_API_KEY="sk-你的Key"
 ```
 

@@ -17,7 +17,7 @@ npm install -g @google/gemini-cli
 在 `~/.bashrc` 中添加：
 
 ```bash
-export GEMINI_API_BASE_URL="https://你的域名"
+export GEMINI_API_BASE_URL="https://api.lingmiaoai.com"
 export GEMINI_API_KEY="sk-你的Key"
 ```
 

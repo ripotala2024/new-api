@@ -47,7 +47,7 @@ pip install openai
 from openai import OpenAI
 
 client = OpenAI(
-    base_url="https://你的域名/v1",
+    base_url="https://api.lingmiaoai.com/v1",
     api_key="sk-你的Key",
 )
 

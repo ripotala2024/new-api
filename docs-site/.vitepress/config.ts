@@ -2,7 +2,7 @@ import { defineConfig } from 'vitepress'
 
 export default defineConfig({
   lang: 'zh-CN',
-  title: 'New API 文档',
+  title: '灵妙AI聚合网关',
   description: 'AI API 网关使用指南',
   head: [['link', { rel: 'icon', href: '/favicon.ico' }]],
 
@@ -78,6 +78,15 @@ export default defineConfig({
               { text: 'Windows', link: '/tools/gemini-cli/windows' },
               { text: 'macOS', link: '/tools/gemini-cli/macos' },
               { text: 'Linux', link: '/tools/gemini-cli/linux' },
+            ],
+          },
+          {
+            text: 'OpenCode',
+            collapsed: true,
+            items: [
+              { text: 'Windows', link: '/tools/opencode/windows' },
+              { text: 'macOS', link: '/tools/opencode/macos' },
+              { text: 'Linux', link: '/tools/opencode/linux' },
             ],
           },
         ],

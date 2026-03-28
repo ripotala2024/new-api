@@ -1,6 +1,6 @@
 # 快速上手
 
-只需 3 步，即可开始使用 New API。
+只需 3 步，即可开始使用灵妙AI聚合网关。
 
 ## 第 1 步：注册账号
 
@@ -25,7 +25,7 @@
 使用你的 API Key 调用接口：
 
 ```bash
-curl https://你的域名/v1/chat/completions \
+curl https://api.lingmiaoai.com/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-你的Key" \
   -d '{
@@ -34,7 +34,11 @@ curl https://你的域名/v1/chat/completions \
   }'
 ```
 
-将 `你的域名` 替换为实际的平台地址，`sk-你的Key` 替换为上一步创建的 Key。
+将 `sk-你的Key` 替换为上一步创建的 Key。
+
+::: tip 大客户专属域名
+如果你是大客户用户，请使用分配给你的专属域名替换上述地址，具体请联系客服获取。
+:::
 
 ## 下一步
 

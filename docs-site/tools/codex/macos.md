@@ -17,7 +17,7 @@ npm install -g @openai/codex
 在 `~/.zshrc` 中添加：
 
 ```bash
-export OPENAI_BASE_URL="https://你的域名/v1"
+export OPENAI_BASE_URL="https://api.lingmiaoai.com/v1"
 export OPENAI_API_KEY="sk-你的Key"
 ```
 

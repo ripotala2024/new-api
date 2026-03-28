@@ -1,13 +1,17 @@
 # 接口概览
 
-New API 完全兼容 OpenAI API 格式，你可以使用任何支持 OpenAI API 的客户端或 SDK 直接接入。
+灵妙AI聚合网关同时兼容 OpenAI、Anthropic、Gemini 三大原生 API 协议，你可以使用任何支持这些协议的客户端或 SDK 直接接入。
 
 ## 基础信息
 
-- **Base URL**：`https://你的域名/v1`
+- **Base URL**：`https://api.lingmiaoai.com/v1`
 - **认证方式**：Bearer Token（在请求 Header 中携带 API Key）
 - **请求格式**：JSON
 - **响应格式**：JSON
+
+::: tip 大客户专属域名
+大客户用户请使用分配的专属域名替换上述地址，具体请联系客服获取。
+:::
 
 ## 认证
 

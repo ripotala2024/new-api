@@ -7,7 +7,7 @@ NextChat（ChatGPT Next Web）是一款流行的开源 AI 对话客户端。
 1. 访问 NextChat 应用（自部署或在线版）
 2. 点击左下角「设置」
 3. 在「自定义接口」中填写：
-   - **接口地址**：`https://你的域名`
+   - **接口地址**：`https://api.lingmiaoai.com`
    - **API Key**：`sk-你的Key`
 4. 选择模型后即可开始对话
 
