@@ -9,7 +9,7 @@ import Traffic from './pages/Traffic'
 import Infra from './pages/Infra'
 import Config from './pages/Config'
 import Login from './pages/Login'
-import { useAuth } from './hooks/useAuth'
+import { useAuth, AuthProvider } from './hooks/useAuth'
 
 const { Sider, Content } = Layout
 
@@ -49,17 +49,25 @@ function AppLayout() {
   )
 }
 
-export default function App() {
+function AppRoutes() {
   const { isLoggedIn, loading } = useAuth()
 
   if (loading) return null
 
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="/*" element={isLoggedIn ? <AppLayout /> : <Navigate to="/login" />} />
-      </Routes>
-    </BrowserRouter>
+    <Routes>
+      <Route path="/login" element={<Login />} />
+      <Route path="/*" element={isLoggedIn ? <AppLayout /> : <Navigate to="/login" />} />
+    </Routes>
+  )
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <BrowserRouter>
+        <AppRoutes />
+      </BrowserRouter>
+    </AuthProvider>
   )
 }

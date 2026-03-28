@@ -1,7 +1,16 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, createContext, useContext } from 'react'
 import axios from 'axios'
 
-export function useAuth() {
+interface AuthContextType {
+  isLoggedIn: boolean
+  loading: boolean
+  login: (password: string) => Promise<void>
+  logout: () => void
+}
+
+const AuthContext = createContext<AuthContextType | null>(null)
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoggedIn, setIsLoggedIn] = useState(false)
   const [loading, setLoading] = useState(true)
 
@@ -29,5 +38,15 @@ export function useAuth() {
     setIsLoggedIn(false)
   }
 
-  return { isLoggedIn, loading, login, logout }
+  return (
+    <AuthContext.Provider value={{ isLoggedIn, loading, login, logout }}>
+      {children}
+    </AuthContext.Provider>
+  )
+}
+
+export function useAuth() {
+  const ctx = useContext(AuthContext)
+  if (!ctx) throw new Error('useAuth must be used within AuthProvider')
+  return ctx
 }
