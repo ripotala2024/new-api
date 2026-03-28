@@ -6,7 +6,7 @@ metadata:
   name: new-api-dev
 servers: 1
 agents: 0
-image: rancher/k3s:v1.31.4-k3s1
+image: rancher/k3s:v1.33.6-k3s1
 ports:
   # Ingress HTTP/HTTPS
   - port: 8080:80

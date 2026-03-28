@@ -109,6 +109,17 @@ ensure_podman_env() {
             print_warn "调整方法: podman machine stop && podman machine set --memory 8192 && podman machine start"
         fi
     fi
+
+    # 检查 rootful 模式（k3d 需要 cgroup 写权限）
+    if check_cmd podman; then
+        local is_rootful
+        is_rootful=$(podman machine inspect 2>/dev/null | grep -c '"Rootful": true' || echo "0")
+        if [[ "$is_rootful" -eq 0 ]]; then
+            print_error "Podman machine 未启用 rootful 模式，k3d 需要 cgroup 写权限"
+            print_warn "修复方法: podman machine stop && podman machine set --rootful && podman machine start"
+            return 1
+        fi
+    fi
     return 0
 }
 
