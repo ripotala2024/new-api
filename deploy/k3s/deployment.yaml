@@ -22,6 +22,12 @@ spec:
           envFrom:
             - configMapRef:
                 name: new-api-config
+          env:
+            - name: SQL_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: new-api-secret
+                  key: sql-dsn
           volumeMounts:
             - name: app-data
               mountPath: /data
