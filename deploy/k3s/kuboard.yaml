@@ -1,0 +1,84 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kuboard
+  namespace: new-api
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kuboard-role
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["*"]
+  - nonResourceURLs: ["*"]
+    verbs: ["*"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kuboard-role-binding
+subjects:
+  - kind: ServiceAccount
+    name: kuboard
+    namespace: new-api
+roleRef:
+  kind: ClusterRole
+  name: kuboard-role
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kuboard
+  namespace: new-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kuboard
+  template:
+    metadata:
+      labels:
+        app: kuboard
+    spec:
+      serviceAccountName: kuboard
+      containers:
+        - name: kuboard
+          image: eipwork/kuboard:v4
+          ports:
+            - containerPort: 80
+          volumeMounts:
+            - name: kuboard-data
+              mountPath: /data
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 30
+            periodSeconds: 30
+      volumes:
+        - name: kuboard-data
+          hostPath:
+            path: /kuboard-data
+            type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kuboard
+  namespace: new-api
+spec:
+  selector:
+    app: kuboard
+  ports:
+    - port: 80
+      targetPort: 80
+  type: ClusterIP

@@ -18,6 +18,8 @@ ports:
     nodeFilters: [loadbalancer]
   - port: 30090:30090
     nodeFilters: [loadbalancer]
+  - port: 30080:30080
+    nodeFilters: [loadbalancer]
 options:
   k3s:
     extraArgs:

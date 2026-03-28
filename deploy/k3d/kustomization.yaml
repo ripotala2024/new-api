@@ -12,6 +12,7 @@ resources:
   - ../k3s/deployment.yaml
   - ../k3s/service.yaml
   - ../k3s/panel.yaml
+  - ../k3s/kuboard.yaml
 
 # 不引入 ingress.yaml 和 hpa.yaml — 开发环境用 NodePort 直连，不需要 HPA
 
@@ -22,8 +23,8 @@ images:
     newTag: local
   # panel 镜像
   - name: new-api-panel
-    newName: new-api-panel
-    newTag: local
+    newName: localhost/new-api-panel
+    newTag: 0.1.0-dev
 
 patches:
   - path: patches/service-nodeport.yaml
