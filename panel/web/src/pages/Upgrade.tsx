@@ -4,13 +4,14 @@ import axios from 'axios'
 
 interface Version {
   version: string
-  file: string
+  image: string
   date: string
+  revision: string
+  active: boolean
 }
 
 interface Manifest {
   latest: string
-  file: string
   versions: Version[]
 }
 
@@ -26,18 +27,11 @@ export default function Upgrade() {
       .finally(() => setLoading(false))
   }, [])
 
-  const handleDownloadAndUpgrade = async (file: string, version: string) => {
+  const handleUpgrade = async (image: string) => {
     setUpgrading(true)
     try {
-      const form = new FormData()
-      form.append('file', file)
-      await axios.post('/api/versions/download', form)
-      Toast.success('镜像下载完成')
-
-      const upgradeForm = new FormData()
-      upgradeForm.append('image', `new-api:${version}`)
-      await axios.post('/api/upgrade', upgradeForm)
-      Toast.success(`升级到 ${version} 已触发`)
+      await axios.post('/api/upgrade', { image })
+      Toast.success(`升级到 ${image} 已触发`)
     } catch {
       Toast.error('升级失败')
     } finally {
@@ -57,15 +51,17 @@ export default function Upgrade() {
   if (loading) return <Spin size="large" />
 
   const columns = [
-    { title: '版本', dataIndex: 'version', key: 'version', render: (v: string) => (
-      <span>{v} {manifest?.latest === v && <Tag color="green">最新</Tag>}</span>
+    { title: 'Revision', dataIndex: 'revision', key: 'revision' },
+    { title: '镜像', dataIndex: 'image', key: 'image', render: (v: string, r: Version) => (
+      <span>{v} {r.active && <Tag color="green">当前</Tag>}</span>
     )},
-    { title: '文件', dataIndex: 'file', key: 'file' },
-    { title: '日期', dataIndex: 'date', key: 'date' },
+    { title: '创建时间', dataIndex: 'date', key: 'date' },
     { title: '操作', key: 'action', render: (_: unknown, r: Version) => (
-      <Button size="small" loading={upgrading} onClick={() => handleDownloadAndUpgrade(r.file, r.version)}>
-        升级到此版本
-      </Button>
+      r.active ? null : (
+        <Button size="small" loading={upgrading} onClick={() => handleUpgrade(r.image)}>
+          切换到此版本
+        </Button>
+      )
     )},
   ]
 
@@ -73,10 +69,10 @@ export default function Upgrade() {
     <div>
       <h2>升级管理</h2>
       <Card style={{ marginBottom: 16 }}>
-        <p>当前最新版本: <strong>{manifest?.latest ?? '未知'}</strong></p>
+        <p>当前镜像: <strong>{manifest?.latest ?? '未知'}</strong></p>
         <Button type="warning" onClick={handleRollback}>回滚到上一版本</Button>
       </Card>
-      <Table dataSource={manifest?.versions || []} columns={columns} rowKey="version" pagination={false} />
+      <Table dataSource={manifest?.versions || []} columns={columns} rowKey="revision" pagination={false} />
     </div>
   )
 }

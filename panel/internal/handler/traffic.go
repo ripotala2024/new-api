@@ -2,29 +2,17 @@ package handler
 
 import (
 	"net/http"
-	"net/http/httputil"
-	"net/url"
-	"os"
 
+	"github.com/QuantumNous/new-api-panel/internal/k8s"
 	"github.com/gin-gonic/gin"
 )
 
-var traefikAPIURL string
-
-func init() {
-	traefikAPIURL = os.Getenv("TRAEFIK_API_URL")
-	if traefikAPIURL == "" {
-		traefikAPIURL = "http://traefik:8080"
-	}
-}
-
-// ProxyTraefikAPI 代理 Traefik API 请求
-func ProxyTraefikAPI(c *gin.Context) {
-	target, err := url.Parse(traefikAPIURL)
+// GetTrafficServices 获取命名空间下的 Service 列表
+func GetTrafficServices(c *gin.Context) {
+	svcs, err := k8s.Client().ListServices(k8s.Namespace)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "invalid traefik url"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.ServeHTTP(c.Writer, c.Request)
+	c.JSON(http.StatusOK, gin.H{"data": svcs})
 }

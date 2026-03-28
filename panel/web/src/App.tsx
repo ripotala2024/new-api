@@ -1,6 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom'
-import { Layout, Nav } from '@douyinfe/semi-ui'
-import { IconDesktop, IconServer, IconUpload, IconFile, IconPulse, IconSetting } from '@douyinfe/semi-icons'
+import { Layout, Nav, Button } from '@douyinfe/semi-ui'
+import { IconDesktop, IconServer, IconUpload, IconFile, IconPulse, IconSetting, IconExit } from '@douyinfe/semi-icons'
 import Dashboard from './pages/Dashboard'
 import Services from './pages/Services'
 import Upgrade from './pages/Upgrade'
@@ -15,6 +15,12 @@ const { Sider, Content } = Layout
 
 function AppLayout() {
   const navigate = useNavigate()
+  const { logout } = useAuth()
+
+  const handleLogout = () => {
+    logout()
+    navigate('/login')
+  }
 
   return (
     <Layout style={{ height: '100vh' }}>
@@ -31,19 +37,27 @@ function AppLayout() {
           ]}
           onSelect={({ itemKey }) => navigate(itemKey as string)}
           header={{ text: 'New API Panel' }}
-          footer={{ collapseButton: true }}
+          footer={{
+            children: (
+              <Button icon={<IconExit />} theme="light" type="tertiary" block onClick={handleLogout}>
+                登出
+              </Button>
+            ),
+          }}
         />
       </Sider>
       <Content style={{ padding: 24, overflow: 'auto' }}>
-        <Routes>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/services" element={<Services />} />
-          <Route path="/upgrade" element={<Upgrade />} />
-          <Route path="/logs" element={<Logs />} />
-          <Route path="/traffic" element={<Traffic />} />
-          <Route path="/infra" element={<Infra />} />
-          <Route path="/config" element={<Config />} />
-        </Routes>
+        <div style={{ maxWidth: '100%', width: '100%' }}>
+          <Routes>
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/services" element={<Services />} />
+            <Route path="/upgrade" element={<Upgrade />} />
+            <Route path="/logs" element={<Logs />} />
+            <Route path="/traffic" element={<Traffic />} />
+            <Route path="/infra" element={<Infra />} />
+            <Route path="/config" element={<Config />} />
+          </Routes>
+        </div>
       </Content>
     </Layout>
   )

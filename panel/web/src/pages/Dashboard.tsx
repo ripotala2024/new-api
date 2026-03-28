@@ -2,30 +2,23 @@ import { useEffect, useState } from 'react'
 import { Card, Row, Col, Descriptions, Spin } from '@douyinfe/semi-ui'
 import axios from 'axios'
 
-interface SwarmInfo {
-  swarm: Record<string, unknown>
-  containers: number
-  images: number
-  serverVersion: string
-  os: string
-  arch: string
-  cpus: number
-  memory: number
+interface ClusterInfo {
+  version: string
+  node_count: number
+  pod_count: number
+  deploy_count: number
+  total_cpu: number
+  total_memory_gb: number
 }
 
 export default function Dashboard() {
-  const [info, setInfo] = useState<SwarmInfo | null>(null)
-  const [services, setServices] = useState<unknown[]>([])
+  const [info, setInfo] = useState<ClusterInfo | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    Promise.all([
-      axios.get('/api/swarm/info'),
-      axios.get('/api/services'),
-    ]).then(([infoRes, svcRes]) => {
-      setInfo(infoRes.data.data)
-      setServices(svcRes.data.data || [])
-    }).finally(() => setLoading(false))
+    axios.get('/api/cluster/info')
+      .then(res => setInfo(res.data.data))
+      .finally(() => setLoading(false))
   }, [])
 
   if (loading) return <Spin size="large" />
@@ -35,26 +28,25 @@ export default function Dashboard() {
       <h2>集群总览</h2>
       <Row gutter={16} style={{ marginBottom: 16 }}>
         <Col span={6}>
-          <Card title="服务数">{services.length}</Card>
+          <Card title="Deployment 数">{info?.deploy_count ?? '-'}</Card>
         </Col>
         <Col span={6}>
-          <Card title="容器数">{info?.containers ?? '-'}</Card>
+          <Card title="Pod 数">{info?.pod_count ?? '-'}</Card>
         </Col>
         <Col span={6}>
-          <Card title="镜像数">{info?.images ?? '-'}</Card>
+          <Card title="节点数">{info?.node_count ?? '-'}</Card>
         </Col>
         <Col span={6}>
-          <Card title="CPU 核心">{info?.cpus ?? '-'}</Card>
+          <Card title="CPU 核心">{info?.total_cpu ?? '-'}</Card>
         </Col>
       </Row>
       {info && (
         <Card title="系统信息">
           <Descriptions
             data={[
-              { key: 'Docker 版本', value: info.serverVersion },
-              { key: '操作系统', value: info.os },
-              { key: '架构', value: info.arch },
-              { key: '内存', value: `${Math.round((info.memory || 0) / 1024 / 1024 / 1024)} GB` },
+              { key: 'K8s 版本', value: info.version },
+              { key: '节点数', value: String(info.node_count) },
+              { key: '内存', value: `${info.total_memory_gb} GB` },
             ]}
           />
         </Card>

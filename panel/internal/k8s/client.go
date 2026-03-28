@@ -23,8 +23,12 @@ const Namespace = "new-api"
 
 // ClusterInfo holds basic cluster metadata.
 type ClusterInfo struct {
-	Version   string `json:"version"`
-	NodeCount int    `json:"node_count"`
+	Version       string `json:"version"`
+	NodeCount     int    `json:"node_count"`
+	PodCount      int    `json:"pod_count"`
+	DeployCount   int    `json:"deploy_count"`
+	TotalCPU      int64  `json:"total_cpu"`
+	TotalMemoryGB int64  `json:"total_memory_gb"`
 }
 
 // K8sAPI defines the operations available on a Kubernetes cluster.
@@ -38,6 +42,8 @@ type K8sAPI interface {
 	GetPodLogs(namespace, name string, opts *corev1.PodLogOptions) (io.ReadCloser, error)
 	ListNodes() ([]corev1.Node, error)
 	GetClusterInfo() (*ClusterInfo, error)
+	ListReplicaSets(namespace string, lbls map[string]string) ([]appsv1.ReplicaSet, error)
+	ListServices(namespace string) ([]corev1.Service, error)
 }
 
 // --- singleton ---
@@ -197,8 +203,48 @@ func (r *RealClient) GetClusterInfo() (*ClusterInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	pods, err := r.ListPods(Namespace, nil)
+	if err != nil {
+		return nil, err
+	}
+	deploys, err := r.ListDeployments(Namespace)
+	if err != nil {
+		return nil, err
+	}
+
+	var totalCPU int64
+	var totalMemBytes int64
+	for _, n := range nodes {
+		totalCPU += n.Status.Capacity.Cpu().Value()
+		totalMemBytes += n.Status.Capacity.Memory().Value()
+	}
+
 	return &ClusterInfo{
-		Version:   sv.GitVersion,
-		NodeCount: len(nodes),
+		Version:       sv.GitVersion,
+		NodeCount:     len(nodes),
+		PodCount:      len(pods),
+		DeployCount:   len(deploys),
+		TotalCPU:      totalCPU,
+		TotalMemoryGB: totalMemBytes / 1024 / 1024 / 1024,
 	}, nil
+}
+
+func (r *RealClient) ListReplicaSets(namespace string, lbls map[string]string) ([]appsv1.ReplicaSet, error) {
+	opts := metav1.ListOptions{}
+	if len(lbls) > 0 {
+		opts.LabelSelector = labels.Set(lbls).String()
+	}
+	list, err := r.cs.AppsV1().ReplicaSets(namespace).List(context.TODO(), opts)
+	if err != nil {
+		return nil, err
+	}
+	return list.Items, nil
+}
+
+func (r *RealClient) ListServices(namespace string) ([]corev1.Service, error) {
+	list, err := r.cs.CoreV1().Services(namespace).List(context.TODO(), metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return list.Items, nil
 }

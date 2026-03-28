@@ -2,6 +2,10 @@ import { useEffect, useState, useRef } from 'react'
 import { Select, Button, Card, Switch } from '@douyinfe/semi-ui'
 import axios from 'axios'
 
+interface Deployment {
+  metadata: { name: string }
+}
+
 export default function Logs() {
   const [services, setServices] = useState<string[]>([])
   const [selected, setSelected] = useState('')
@@ -12,9 +16,7 @@ export default function Logs() {
 
   useEffect(() => {
     axios.get('/api/services').then(res => {
-      const names = (res.data.data || []).map((s: { Spec: { Name: string } }) =>
-        s.Spec.Name.replace('new-api_', '')
-      )
+      const names = (res.data.data || []).map((d: Deployment) => d.metadata.name)
       setServices(names)
       if (names.length > 0) setSelected(names[0])
     })

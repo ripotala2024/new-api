@@ -53,6 +53,7 @@ func main() {
 		api.POST("/services/:name/scale", handler.ScaleService)
 
 		// 升级回滚
+		api.GET("/versions", handler.GetVersions)
 		api.POST("/upgrade", handler.UpgradeService)
 		api.POST("/rollback", handler.RollbackService)
 
@@ -63,8 +64,8 @@ func main() {
 		api.GET("/nodes", handler.GetNodes)
 		api.GET("/cluster/info", handler.GetSwarmInfo)
 
-		// 流量（代理 Traefik API）
-		api.Any("/traefik/*path", handler.ProxyTraefikAPI)
+		// 流量
+		api.GET("/traffic/services", handler.GetTrafficServices)
 
 		// 配置
 		api.GET("/config", handler.GetConfig)

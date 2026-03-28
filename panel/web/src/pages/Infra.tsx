@@ -2,34 +2,39 @@ import { useEffect, useState } from 'react'
 import { Table, Card, Descriptions, Spin } from '@douyinfe/semi-ui'
 import axios from 'axios'
 
-interface Node {
-  ID: string
-  Description: {
-    Hostname: string
-    Platform: { Architecture: string; OS: string }
-    Resources: { NanoCPUs: number; MemoryBytes: number }
+interface K8sNode {
+  metadata: { name: string; uid: string }
+  status: {
+    addresses: { type: string; address: string }[]
+    nodeInfo: {
+      osImage: string
+      architecture: string
+      kubeletVersion: string
+      operatingSystem: string
+      containerRuntimeVersion: string
+    }
+    capacity: { cpu: string; memory: string }
   }
-  Status: { State: string; Addr: string }
-  Spec: { Role: string; Availability: string }
 }
 
-interface SwarmInfo {
-  serverVersion: string
-  os: string
-  arch: string
-  cpus: number
-  memory: number
+interface ClusterInfo {
+  version: string
+  node_count: number
+  pod_count: number
+  deploy_count: number
+  total_cpu: number
+  total_memory_gb: number
 }
 
 export default function Infra() {
-  const [nodes, setNodes] = useState<Node[]>([])
-  const [info, setInfo] = useState<SwarmInfo | null>(null)
+  const [nodes, setNodes] = useState<K8sNode[]>([])
+  const [info, setInfo] = useState<ClusterInfo | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     Promise.all([
       axios.get('/api/nodes'),
-      axios.get('/api/swarm/info'),
+      axios.get('/api/cluster/info'),
     ]).then(([nodesRes, infoRes]) => {
       setNodes(nodesRes.data.data || [])
       setInfo(infoRes.data.data)
@@ -38,14 +43,20 @@ export default function Infra() {
 
   if (loading) return <Spin size="large" />
 
+  const getAddr = (n: K8sNode, type: string) =>
+    n.status.addresses?.find(a => a.type === type)?.address || '-'
+
   const columns = [
-    { title: '主机名', key: 'hostname', render: (_: unknown, r: Node) => r.Description.Hostname },
-    { title: '角色', key: 'role', render: (_: unknown, r: Node) => r.Spec.Role },
-    { title: '状态', key: 'state', render: (_: unknown, r: Node) => r.Status.State },
-    { title: '可用性', key: 'avail', render: (_: unknown, r: Node) => r.Spec.Availability },
-    { title: 'IP', key: 'addr', render: (_: unknown, r: Node) => r.Status.Addr },
-    { title: 'CPU', key: 'cpu', render: (_: unknown, r: Node) => `${r.Description.Resources.NanoCPUs / 1e9} 核` },
-    { title: '内存', key: 'mem', render: (_: unknown, r: Node) => `${Math.round(r.Description.Resources.MemoryBytes / 1024 / 1024 / 1024)} GB` },
+    { title: '节点名', dataIndex: 'metadata.name', key: 'name', render: (_: unknown, r: K8sNode) => r.metadata.name },
+    { title: '状态', key: 'os', render: (_: unknown, r: K8sNode) => r.status.nodeInfo.osImage },
+    { title: 'IP', key: 'ip', render: (_: unknown, r: K8sNode) => getAddr(r, 'InternalIP') },
+    { title: '架构', key: 'arch', render: (_: unknown, r: K8sNode) => r.status.nodeInfo.architecture },
+    { title: 'CPU', key: 'cpu', render: (_: unknown, r: K8sNode) => `${r.status.capacity.cpu} 核` },
+    { title: '内存', key: 'mem', render: (_: unknown, r: K8sNode) => {
+      const ki = parseInt(r.status.capacity.memory) || 0
+      return `${Math.round(ki / 1024 / 1024)} GB`
+    }},
+    { title: '容器运行时', key: 'runtime', render: (_: unknown, r: K8sNode) => r.status.nodeInfo.containerRuntimeVersion },
   ]
 
   return (
@@ -54,13 +65,16 @@ export default function Infra() {
       {info && (
         <Card title="集群信息" style={{ marginBottom: 16 }}>
           <Descriptions data={[
-            { key: 'Docker', value: info.serverVersion },
-            { key: 'OS', value: info.os },
-            { key: '架构', value: info.arch },
+            { key: 'K8s 版本', value: info.version },
+            { key: '节点数', value: String(info.node_count) },
+            { key: 'Pod 数', value: String(info.pod_count) },
+            { key: 'Deployment 数', value: String(info.deploy_count) },
+            { key: '总 CPU', value: `${info.total_cpu} 核` },
+            { key: '总内存', value: `${info.total_memory_gb} GB` },
           ]} />
         </Card>
       )}
-      <Table dataSource={nodes} columns={columns} rowKey="ID" pagination={false} />
+      <Table dataSource={nodes} columns={columns} rowKey="metadata.uid" pagination={false} />
     </div>
   )
 }
