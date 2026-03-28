@@ -1,0 +1,42 @@
+# Claude Code — Windows 配置
+
+## 前置要求
+
+- Windows 10/11
+- Node.js 18+（[安装指南](/env/nodejs)）
+- 一个有效的 API Key（[创建 API Key](/guide/create-key)）
+
+## 安装 Claude Code
+
+打开 PowerShell，运行：
+
+```powershell
+npm install -g @anthropic-ai/claude-code
+```
+
+## 配置中转站
+
+设置环境变量，将请求指向本平台：
+
+```powershell
+# 临时设置（当前会话有效）
+$env:ANTHROPIC_BASE_URL = "https://你的域名"
+$env:ANTHROPIC_API_KEY = "sk-你的Key"
+
+# 永久设置（推荐）
+[System.Environment]::SetEnvironmentVariable("ANTHROPIC_BASE_URL", "https://你的域名", "User")
+[System.Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", "sk-你的Key", "User")
+```
+
+## 验证
+
+```powershell
+claude --version
+```
+
+如果正常输出版本号，说明安装成功。启动 Claude Code 后尝试对话，确认可以正常使用。
+
+## 常见问题
+
+- **连接超时**：检查域名是否正确，网络是否可达
+- **认证失败**：确认 API Key 是否正确，是否有足够额度

@@ -1,0 +1,35 @@
+# Codex — macOS 配置
+
+## 前置要求
+
+- macOS 12+
+- Node.js 22+（[安装指南](/env/nodejs)）
+- 一个有效的 API Key（[创建 API Key](/guide/create-key)）
+
+## 安装 Codex
+
+```bash
+npm install -g @openai/codex
+```
+
+## 配置中转站
+
+在 `~/.zshrc` 中添加：
+
+```bash
+export OPENAI_BASE_URL="https://你的域名/v1"
+export OPENAI_API_KEY="sk-你的Key"
+```
+
+保存后执行 `source ~/.zshrc` 使配置生效。
+
+## 验证
+
+```bash
+codex --version
+```
+
+## 常见问题
+
+- **连接超时**：检查域名是否正确，注意 URL 末尾需要 `/v1`
+- **认证失败**：确认 API Key 是否正确，是否有足够额度
