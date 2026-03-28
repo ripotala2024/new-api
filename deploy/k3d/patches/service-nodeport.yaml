@@ -1,0 +1,24 @@
+# 将 ClusterIP 服务改为 NodePort，方便本地直连
+apiVersion: v1
+kind: Service
+metadata:
+  name: new-api
+  namespace: new-api
+spec:
+  type: NodePort
+  ports:
+    - port: 3000
+      targetPort: 3000
+      nodePort: 30000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: panel
+  namespace: new-api
+spec:
+  type: NodePort
+  ports:
+    - port: 9090
+      targetPort: 9090
+      nodePort: 30090
