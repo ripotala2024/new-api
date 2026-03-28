@@ -19,6 +19,9 @@ LOG_DIR="./logs"
 COMPOSE_FILE="./docker-compose.yml"
 K3S_DEPLOY_DIR="./deploy/k3s"
 K3S_NAMESPACE="new-api"
+K3D_CONFIG="./deploy/k3d/k3d-config.yaml"
+K3D_CLUSTER_NAME="new-api-dev"
+K3D_DEPLOY_DIR="./deploy/k3d"
 SWARM_STACK_NAME=""
 SWARM_STACK_FILE=""
 HEALTH_URL="http://localhost:${APP_PORT}/api/status"
@@ -26,6 +29,11 @@ BACKUP_DIR="./backups"
 VERSION_FILE="./VERSION"
 DATA_DIR="./data"
 EXPORT_DIR="./data/backup"
+MODE_FILE="./.manage-mode"
+
+# --- COS 镜像仓库 ---
+COS_BUCKET="lingmiao-token-1362340643"
+COS_IMAGES=("new-api" "new-api-panel")
 
 # --- 当前模式（dev/docker/k3s/swarm）---
 CURRENT_MODE=""
@@ -76,6 +84,107 @@ check_cmd() {
     command -v "$1" &>/dev/null
 }
 
+detect_platform() {
+    local os arch
+    os=$(uname -s | tr '[:upper:]' '[:lower:]')
+    arch=$(uname -m)
+    case "$arch" in
+        x86_64)  arch="amd64" ;;
+        aarch64) arch="arm64" ;;
+    esac
+    echo "${os}-${arch}"
+}
+
+cos_check_deps() {
+    local missing=()
+    check_cmd coscli || missing+=("coscli")
+    check_cmd jq     || missing+=("jq")
+    if (( ${#missing[@]} > 0 )); then
+        print_error "缺少依赖: ${missing[*]}"
+        print_info "安装方法:"
+        for dep in "${missing[@]}"; do
+            case "$dep" in
+                coscli) print_step "coscli: https://cloud.tencent.com/document/product/436/63144" ;;
+                jq)     print_step "jq: brew install jq (macOS) / apt install jq (Linux)" ;;
+            esac
+        done
+        return 1
+    fi
+    return 0
+}
+
+# 检测并配置 Podman 环境（k3d 需要 Docker socket）
+ensure_podman_env() {
+    # 检查 podman machine 是否运行
+    if check_cmd podman; then
+        if ! podman machine inspect 2>/dev/null | grep -q '"State": "running"'; then
+            print_error "Podman machine 未运行，请先执行: podman machine start"
+            return 1
+        fi
+    fi
+
+    # 设置 DOCKER_HOST（如果未设置且 podman 可用）
+    if [[ -z "${DOCKER_HOST:-}" ]] && check_cmd podman; then
+        local socket
+        socket=$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}' 2>/dev/null || true)
+        if [[ -n "$socket" ]]; then
+            export DOCKER_HOST="unix://${socket}"
+        fi
+    fi
+
+    # 检查内存（建议 >= 6GB）
+    if check_cmd podman; then
+        local mem_bytes
+        mem_bytes=$(podman machine inspect --format '{{.Resources.Memory}}' 2>/dev/null || echo "0")
+        local mem_gb=$(( mem_bytes / 1073741824 ))
+        if [[ "$mem_gb" -lt 6 ]]; then
+            print_warn "Podman machine 内存为 ${mem_gb}GB，建议 >= 6GB"
+            print_warn "调整方法: podman machine stop && podman machine set --memory 8192 && podman machine start"
+        fi
+    fi
+
+    # 检查 rootful 模式（k3d 需要 cgroup 写权限）
+    if check_cmd podman; then
+        local is_rootful
+        is_rootful=$(podman machine inspect 2>/dev/null | grep -c '"Rootful": true' || echo "0")
+        if [[ "$is_rootful" -eq 0 ]]; then
+            print_error "Podman machine 未启用 rootful 模式，k3d 需要 cgroup 写权限"
+            print_warn "修复方法: podman machine stop && podman machine set --rootful && podman machine start"
+            return 1
+        fi
+    fi
+    return 0
+}
+
+cos_url() {
+    # 生成 COS 路径: cos://bucket/image/file
+    local image="$1"
+    local file="${2:-}"
+    if [[ -n "$file" ]]; then
+        echo "cos://${COS_BUCKET}/${image}/${file}"
+    else
+        echo "cos://${COS_BUCKET}/${image}/"
+    fi
+}
+
+cos_download_manifest() {
+    local image="$1"
+    local tmp_file="/tmp/${image}-manifest.json"
+    if coscli cp "$(cos_url "$image" manifest.json)" "$tmp_file" 2>/dev/null; then
+        echo "$tmp_file"
+    else
+        # 不存在则创建空 manifest
+        echo '{"latest":"","versions":[]}' > "$tmp_file"
+        echo "$tmp_file"
+    fi
+}
+
+cos_upload_manifest() {
+    local image="$1"
+    local tmp_file="/tmp/${image}-manifest.json"
+    coscli cp "$tmp_file" "$(cos_url "$image" manifest.json)"
+}
+
 check_dependencies() {
     local warnings=0
     if [[ "$CURRENT_MODE" == "docker" ]]; then
@@ -95,6 +204,11 @@ check_dependencies() {
     if [[ "$CURRENT_MODE" == "k3s" ]]; then
         check_cmd kubectl || { print_warn "kubectl 未安装，k3s 模式不可用"; ((warnings++)); }
     fi
+    if [[ "$CURRENT_MODE" == "k3d" ]]; then
+        check_cmd k3d     || { print_warn "k3d 未安装（宿主机 CLI 工具，k3d 会在 Podman 容器中创建 K3s 集群）"; print_warn "安装方法: brew install k3d"; ((warnings++)); }
+        check_cmd kubectl || { print_warn "kubectl 未安装（宿主机 CLI 工具，用于连接和管理集群）"; print_warn "安装方法: brew install kubectl"; ((warnings++)); }
+        print_info "提示: 可通过 ./manage.sh k3d setup 一键检测并安装所需工具"
+    fi
     if [[ "$CURRENT_MODE" == "swarm" ]]; then
         if ! check_cmd docker; then
             print_warn "docker 未安装，swarm 模式不可用"
@@ -109,9 +223,23 @@ detect_mode() {
     if [[ -n "$CURRENT_MODE" ]]; then
         return
     fi
+    # 读取上次保存的模式
+    if [[ -f "$MODE_FILE" ]]; then
+        local saved_mode
+        saved_mode=$(cat "$MODE_FILE" 2>/dev/null)
+        if [[ "$saved_mode" =~ ^(dev|docker|k3s|k3d|swarm)$ ]]; then
+            CURRENT_MODE="$saved_mode"
+            return
+        fi
+    fi
     # 自动检测：k3s
     if check_cmd kubectl && kubectl get namespace "$K3S_NAMESPACE" &>/dev/null 2>&1; then
         CURRENT_MODE="k3s"
+        return
+    fi
+    # 自动检测：k3d
+    if check_cmd k3d && k3d cluster list 2>/dev/null | grep -q "$K3D_CLUSTER_NAME"; then
+        CURRENT_MODE="k3d"
         return
     fi
     # 自动检测：swarm
@@ -145,6 +273,7 @@ mode_label() {
         dev)    echo "开发模式 (Dev)" ;;
         docker) echo "Docker Compose 模式" ;;
         k3s)    echo "K3s 集群模式" ;;
+        k3d)    echo "k3d 本地开发模式" ;;
         swarm)  echo "Docker Swarm 模式" ;;
         *)      echo "未知模式" ;;
     esac
@@ -439,23 +568,657 @@ k3s_logs_follow() {
     kubectl -n "$K3S_NAMESPACE" logs -l app="$APP_NAME" -f --tail=100 --timestamps
 }
 
-k3s_publish() {
+cos_publish() {
+    header "发布镜像到 COS"
+    cos_check_deps || return 1
+    ensure_podman_env || return 1
+
     local version
     version=$(get_version)
-    local tar_file="${APP_NAME}-${version}.tar.gz"
+    if [[ -z "$version" || "$version" == "unknown" ]]; then
+        print_error "VERSION 文件为空，请先设置版本号"
+        return 1
+    fi
 
-    print_step "导出镜像..."
-    podman save "${APP_NAME}:local" | gzip > "/tmp/${tar_file}"
+    local platform
+    platform=$(detect_platform)
+    local os="${platform%-*}"
+    local arch="${platform#*-}"
+    local set_latest=true
 
-    print_step "上传到 COS..."
-    coscli cp "/tmp/${tar_file}" "cos://new-api-releases/${tar_file}"
+    # 解析参数
+    for arg in "$@"; do
+        case "$arg" in
+            --no-latest) set_latest=false ;;
+        esac
+    done
 
-    local manifest="{\"latest\":\"${version}\",\"file\":\"${tar_file}\",\"versions\":[{\"version\":\"${version}\",\"file\":\"${tar_file}\",\"date\":\"$(date +%Y-%m-%d)\"}]}"
-    echo "$manifest" > /tmp/manifest.json
-    coscli cp /tmp/manifest.json "cos://new-api-releases/manifest.json"
+    print_info "版本: ${version} | 平台: ${platform}"
+    echo ""
 
-    rm -f "/tmp/${tar_file}" /tmp/manifest.json
-    print_info "镜像已发布: ${version}"
+    for image in "${COS_IMAGES[@]}"; do
+        local tar_name="${image}-${version}-${os}-${arch}.tar.gz"
+        local tar_path="/tmp/${tar_name}"
+
+        # 导出镜像
+        print_step "[${image}] 导出镜像..."
+        if ! podman save "${image}:local" | gzip > "$tar_path"; then
+            print_error "[${image}] 导出失败，跳过"
+            rm -f "$tar_path"
+            continue
+        fi
+        local size
+        size=$(du -h "$tar_path" | cut -f1 | tr -d ' ')
+        print_info "[${image}] 导出完成: ${tar_name} (${size})"
+
+        # 上传到 COS
+        print_step "[${image}] 上传到 COS..."
+        if ! coscli cp "$tar_path" "$(cos_url "$image" "$tar_name")"; then
+            print_error "[${image}] 上传失败"
+            rm -f "$tar_path"
+            continue
+        fi
+        print_info "[${image}] 上传完成"
+
+        # 更新 manifest
+        print_step "[${image}] 更新 manifest..."
+        local manifest_file
+        manifest_file=$(cos_download_manifest "$image")
+
+        # 去重：删除同版本同平台的旧条目，追加新条目
+        local new_entry
+        new_entry=$(jq -n \
+            --arg ver "$version" \
+            --arg os "$os" \
+            --arg arch "$arch" \
+            --arg file "$tar_name" \
+            --arg date "$(date +%Y-%m-%d)" \
+            --arg size "$size" \
+            '{version:$ver, os:$os, arch:$arch, file:$file, date:$date, size:$size}')
+
+        jq --arg ver "$version" --arg os "$os" --arg arch "$arch" \
+            '.versions = [.versions[] | select(.version != $ver or .os != $os or .arch != $arch)]' \
+            "$manifest_file" > "${manifest_file}.tmp" && mv "${manifest_file}.tmp" "$manifest_file"
+
+        jq --argjson entry "$new_entry" \
+            '.versions += [$entry]' \
+            "$manifest_file" > "${manifest_file}.tmp" && mv "${manifest_file}.tmp" "$manifest_file"
+
+        # 更新 latest
+        if $set_latest; then
+            jq --arg ver "$version" '.latest = $ver' \
+                "$manifest_file" > "${manifest_file}.tmp" && mv "${manifest_file}.tmp" "$manifest_file"
+        fi
+
+        cos_upload_manifest "$image"
+        rm -f "$tar_path"
+        print_info "[${image}] 发布完成"
+        echo ""
+    done
+
+    print_info "所有镜像发布完成: v${version} (${platform})"
+}
+
+cos_pull() {
+    header "从 COS 拉取镜像"
+    cos_check_deps || return 1
+
+    local platform
+    platform=$(detect_platform)
+    local cur_os="${platform%-*}"
+    local cur_arch="${platform#*-}"
+    local show_all_arch=false
+
+    for arg in "$@"; do
+        case "$arg" in
+            --all-arch) show_all_arch=true ;;
+        esac
+    done
+
+    print_info "当前平台: ${platform}"
+    echo ""
+
+    # 收集所有镜像的版本信息
+    local all_entries=()
+    local entry_index=0
+
+    for image in "${COS_IMAGES[@]}"; do
+        local manifest_file
+        manifest_file=$(cos_download_manifest "$image")
+        local latest
+        latest=$(jq -r '.latest // ""' "$manifest_file")
+
+        # 按平台过滤
+        local versions
+        if $show_all_arch; then
+            versions=$(jq -c '.versions[]' "$manifest_file")
+        else
+            versions=$(jq -c --arg os "$cur_os" --arg arch "$cur_arch" \
+                '.versions[] | select(.os == $os and .arch == $arch)' "$manifest_file")
+        fi
+
+        if [[ -z "$versions" ]]; then
+            print_warn "${image}: 无匹配 ${platform} 的版本"
+            continue
+        fi
+
+        echo -e "  ${GREEN}${image}${NC} (latest: ${latest:-无})"
+        echo "  ─────────────────────────────────"
+
+        while IFS= read -r entry; do
+            entry_index=$((entry_index + 1))
+            local ver file size date entry_os entry_arch
+            ver=$(echo "$entry" | jq -r '.version')
+            file=$(echo "$entry" | jq -r '.file')
+            size=$(echo "$entry" | jq -r '.size // "?"')
+            date=$(echo "$entry" | jq -r '.date // "?"')
+            entry_os=$(echo "$entry" | jq -r '.os')
+            entry_arch=$(echo "$entry" | jq -r '.arch')
+
+            local latest_mark=""
+            [[ "$ver" == "$latest" ]] && latest_mark="  ★ latest"
+
+            local arch_info=""
+            $show_all_arch && arch_info=" ${entry_os}-${entry_arch}"
+
+            printf "  %2d) %-10s%s  %-6s  %s%s\n" \
+                "$entry_index" "$ver" "$arch_info" "$size" "$date" "$latest_mark"
+
+            # 存储条目信息: image|file|version|latest
+            all_entries+=("${image}|${file}|${ver}|${latest}")
+        done <<< "$versions"
+        echo ""
+    done
+
+    if (( entry_index == 0 )); then
+        print_warn "没有找到匹配当前平台的镜像"
+        return 0
+    fi
+
+    # 用户选择
+    echo -en "${CYAN}请选择要导入的镜像 (多选用逗号分隔, a=全部latest): ${NC}"
+    read -r selection
+
+    local selected_indices=()
+    if [[ "$selection" == "a" || "$selection" == "A" ]]; then
+        # 选择所有 latest 版本
+        for i in "${!all_entries[@]}"; do
+            IFS='|' read -r img file ver latest <<< "${all_entries[$i]}"
+            if [[ "$ver" == "$latest" ]]; then
+                selected_indices+=("$i")
+            fi
+        done
+        if (( ${#selected_indices[@]} == 0 )); then
+            print_warn "没有设置 latest 的镜像"
+            return 0
+        fi
+    else
+        IFS=',' read -ra nums <<< "$selection"
+        for num in "${nums[@]}"; do
+            num=$(echo "$num" | tr -d ' ')
+            if [[ "$num" =~ ^[0-9]+$ ]] && (( num >= 1 && num <= entry_index )); then
+                selected_indices+=("$((num - 1))")
+            else
+                print_warn "忽略无效选择: $num"
+            fi
+        done
+    fi
+
+    if (( ${#selected_indices[@]} == 0 )); then
+        print_info "未选择任何镜像"
+        return 0
+    fi
+
+    # 下载并导入
+    for idx in "${selected_indices[@]}"; do
+        IFS='|' read -r image file ver latest <<< "${all_entries[$idx]}"
+        local tar_path="/tmp/${file}"
+
+        print_step "[${image}] 下载 ${file}..."
+        if ! coscli cp "$(cos_url "$image" "$file")" "$tar_path"; then
+            print_error "[${image}] 下载失败"
+            continue
+        fi
+
+        print_step "[${image}] 导入镜像..."
+        if [[ "$CURRENT_MODE" == "k3d" ]]; then
+            k3d image import "$tar_path" -c "$K3D_CLUSTER_NAME"
+        elif [[ "$CURRENT_MODE" == "k3s" ]] && check_cmd ctr; then
+            ctr -n k8s.io image import "$tar_path"
+        elif check_cmd podman; then
+            podman load -i "$tar_path"
+        elif check_cmd docker; then
+            docker load -i "$tar_path"
+        else
+            print_error "未找到可用的容器运行时"
+            rm -f "$tar_path"
+            continue
+        fi
+
+        # 打 tag
+        if check_cmd podman; then
+            podman tag "${image}:${ver}" "${image}:local" 2>/dev/null || true
+            [[ "$ver" == "$latest" ]] && podman tag "${image}:${ver}" "${image}:latest" 2>/dev/null || true
+        elif check_cmd docker; then
+            docker tag "${image}:${ver}" "${image}:local" 2>/dev/null || true
+            [[ "$ver" == "$latest" ]] && docker tag "${image}:${ver}" "${image}:latest" 2>/dev/null || true
+        fi
+
+        rm -f "$tar_path"
+        print_info "[${image}] 导入完成: v${ver}"
+    done
+
+    echo ""
+    print_info "镜像拉取完成"
+}
+
+cos_set_latest() {
+    local image="${1:-}"
+    local version="${2:-}"
+
+    if [[ -z "$image" || -z "$version" ]]; then
+        print_error "用法: manage.sh set-latest <镜像名> <版本号>"
+        print_info "可用镜像: ${COS_IMAGES[*]}"
+        return 1
+    fi
+
+    # 验证镜像名
+    local valid=false
+    for img in "${COS_IMAGES[@]}"; do
+        [[ "$img" == "$image" ]] && valid=true && break
+    done
+    if ! $valid; then
+        print_error "未知镜像: ${image}"
+        print_info "可用镜像: ${COS_IMAGES[*]}"
+        return 1
+    fi
+
+    cos_check_deps || return 1
+
+    print_step "获取 ${image} 的 manifest..."
+    local manifest_file
+    manifest_file=$(cos_download_manifest "$image")
+
+    # 验证版本存在
+    local exists
+    exists=$(jq --arg ver "$version" '[.versions[] | select(.version == $ver)] | length' "$manifest_file")
+    if (( exists == 0 )); then
+        print_error "版本 ${version} 不存在于 ${image} 的 manifest 中"
+        print_info "可用版本:"
+        jq -r '.versions[] | "  \(.version) (\(.os)-\(.arch))"' "$manifest_file"
+        return 1
+    fi
+
+    local old_latest
+    old_latest=$(jq -r '.latest // ""' "$manifest_file")
+
+    jq --arg ver "$version" '.latest = $ver' \
+        "$manifest_file" > "${manifest_file}.tmp" && mv "${manifest_file}.tmp" "$manifest_file"
+
+    cos_upload_manifest "$image"
+    print_info "${image} latest: ${old_latest:-无} → ${version}"
+}
+
+# --- k3s 集群安装与管理（从 k3s-init.sh 合入）---
+
+k3s_check_system() {
+    if [[ "$(uname)" != "Linux" ]]; then
+        print_error "K3s 仅支持 Linux 系统"
+        return 1
+    fi
+    if [[ $EUID -ne 0 ]]; then
+        print_error "请使用 root 或 sudo 运行"
+        return 1
+    fi
+    local mem_mb
+    mem_mb=$(free -m | awk '/Mem:/{print $2}')
+    local cpu_count
+    cpu_count=$(nproc)
+    print_info "系统: $(uname -r) | CPU: ${cpu_count} 核 | 内存: ${mem_mb} MB"
+    if (( mem_mb < 1024 )); then
+        print_warn "内存不足 1GB，可能影响稳定性"
+    fi
+}
+
+k3s_setup() {
+    header "安装 K3s 主节点"
+    k3s_check_system || return 1
+
+    if ! confirm "开始安装 K3s 主节点？"; then
+        print_info "已取消"; return
+    fi
+
+    local install_args="--disable=traefik"
+    if command -v podman &>/dev/null; then
+        print_info "检测到 Podman，将配置为容器运行时"
+        install_args="${install_args} --container-runtime-endpoint=unix:///run/podman/podman.sock"
+    fi
+
+    print_step "下载并安装 K3s..."
+    curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server ${install_args}" sh -
+
+    print_step "等待集群就绪..."
+    local retries=30
+    while (( retries > 0 )); do
+        if kubectl get nodes &>/dev/null; then break; fi
+        sleep 2
+        (( retries-- ))
+    done
+
+    if (( retries == 0 )); then
+        print_error "K3s 启动超时"
+        return 1
+    fi
+
+    mkdir -p ~/.kube
+    cp /etc/rancher/k3s/k3s.yaml ~/.kube/config
+    chmod 600 ~/.kube/config
+    print_info "K3s 主节点安装完成"
+
+    local token master_ip
+    token=$(cat /var/lib/rancher/k3s/server/node-token)
+    master_ip=$(hostname -I | awk '{print $1}')
+
+    echo ""
+    print_info "加入集群信息:"
+    print_step "主节点 IP: ${master_ip}"
+    print_step "Token: ${token}"
+    echo ""
+    print_info "在工作节点上运行: ./manage.sh k3s join"
+}
+
+k3s_join() {
+    header "加入 K3s 集群"
+    k3s_check_system || return 1
+
+    local master_ip token
+    echo -en "${CYAN}请输入主节点 IP 地址: ${NC}"
+    read -r master_ip
+    echo -en "${CYAN}请输入节点 Token: ${NC}"
+    read -r token
+
+    if [[ -z "$master_ip" || -z "$token" ]]; then
+        print_error "IP 和 Token 不能为空"
+        return 1
+    fi
+
+    if ! confirm "确认加入集群 ${master_ip}？"; then
+        print_info "已取消"; return
+    fi
+
+    print_step "加入集群中..."
+    curl -sfL https://get.k3s.io | K3S_URL="https://${master_ip}:6443" K3S_TOKEN="${token}" sh -
+
+    print_info "工作节点已加入集群"
+}
+
+k3s_traefik() {
+    header "安装 Traefik Ingress"
+
+    if ! check_cmd kubectl; then
+        print_error "kubectl 未找到，请先安装 K3s"
+        return 1
+    fi
+
+    if ! check_cmd helm; then
+        if confirm "Helm 未安装，是否自动安装？"; then
+            curl -sfL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+        else
+            print_error "需要 Helm 来安装 Traefik"
+            return 1
+        fi
+    fi
+    print_step "添加 Traefik Helm 仓库..."
+    helm repo add traefik https://traefik.github.io/charts 2>/dev/null || true
+    helm repo update
+
+    print_step "安装 Traefik..."
+    helm upgrade --install traefik traefik/traefik \
+        --namespace kube-system \
+        --set ports.web.port=80 \
+        --set ports.websecure.port=443 \
+        --set ingressRoute.dashboard.enabled=true \
+        --set providers.kubernetesIngress.enabled=true \
+        --set logs.general.level=INFO
+
+    print_info "Traefik 安装完成"
+}
+
+k3s_deploy_app() {
+    header "部署应用到 K3s 集群"
+
+    if ! check_cmd kubectl; then
+        print_error "kubectl 未找到"
+        return 1
+    fi
+    if [[ ! -d "$K3S_DEPLOY_DIR" ]]; then
+        print_error "部署目录不存在: ${K3S_DEPLOY_DIR}"
+        return 1
+    fi
+
+    print_warn "请确认以下配置已修改："
+    print_step "deploy/k3s/secret.yaml    — 数据库密码、JWT Secret"
+    print_step "deploy/k3s/ingress.yaml   — 域名配置"
+    print_step "deploy/k3s/configmap.yaml — 环境变量"
+    echo ""
+
+    if ! confirm "配置已就绪，开始部署？"; then
+        print_info "已取消"; return
+    fi
+    local files=(namespace.yaml secret.yaml configmap.yaml postgres.yaml redis.yaml deployment.yaml service.yaml ingress.yaml hpa.yaml panel.yaml)
+    for f in "${files[@]}"; do
+        local filepath="${K3S_DEPLOY_DIR}/${f}"
+        if [[ -f "$filepath" ]]; then
+            print_step "部署 ${f}..."
+            kubectl apply -f "$filepath"
+        fi
+    done
+
+    print_step "等待 Pod 就绪..."
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$APP_NAME" --timeout=120s || true
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/panel --timeout=120s || true
+
+    echo ""
+    k3s_status
+    print_info "部署完成"
+}
+
+k3s_uninstall() {
+    header "卸载 K3s"
+
+    if ! confirm "确认卸载 K3s？所有数据将丢失！"; then
+        print_info "已取消"; return
+    fi
+
+    if [[ -f /usr/local/bin/k3s-uninstall.sh ]]; then
+        print_step "卸载 K3s Server..."
+        /usr/local/bin/k3s-uninstall.sh
+    elif [[ -f /usr/local/bin/k3s-agent-uninstall.sh ]]; then
+        print_step "卸载 K3s Agent..."
+        /usr/local/bin/k3s-agent-uninstall.sh
+    else
+        print_warn "未找到 K3s 卸载脚本"
+        return 1
+    fi
+
+    print_info "K3s 已卸载"
+}
+
+# === k3d 本地开发集群 ===
+
+k3d_setup() {
+    header "k3d 本地开发环境初始化"
+
+    # 1. 检测工具
+    print_step "检测必要工具..."
+    local missing=()
+    check_cmd k3d     || missing+=("k3d")
+    check_cmd kubectl || missing+=("kubectl")
+
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        print_warn "缺少工具: ${missing[*]}"
+        if check_cmd brew; then
+            if confirm "是否通过 Homebrew 安装？"; then
+                for tool in "${missing[@]}"; do
+                    print_step "安装 ${tool}..."
+                    brew install "$tool"
+                done
+            else
+                print_error "请手动安装: brew install ${missing[*]}"
+                return 1
+            fi
+        else
+            print_error "请手动安装: ${missing[*]}"
+            return 1
+        fi
+    fi
+    print_info "工具检测通过"
+
+    # 2. 检测 Podman 环境
+    print_step "检测 Podman 环境..."
+    ensure_podman_env || return 1
+    print_info "Podman 环境就绪"
+
+    # 3. 创建集群
+    if k3d cluster list 2>/dev/null | grep -q "$K3D_CLUSTER_NAME"; then
+        print_warn "集群 ${K3D_CLUSTER_NAME} 已存在"
+        if confirm "是否删除并重建？"; then
+            k3d cluster delete "$K3D_CLUSTER_NAME"
+        else
+            print_info "跳过集群创建"
+            return 0
+        fi
+    fi
+
+    print_step "创建 k3d 集群: ${K3D_CLUSTER_NAME}..."
+    k3d cluster create --config "$K3D_CONFIG"
+    print_info "集群创建成功"
+
+    # 4. 验证
+    print_step "验证集群连接..."
+    kubectl cluster-info
+    echo ""
+    print_info "k3d 本地开发环境初始化完成！"
+    echo ""
+    print_info "后续步骤:"
+    print_step "构建镜像:  ./manage.sh k3d build"
+    print_step "部署服务:  ./manage.sh k3d deploy"
+    print_step "查看状态:  ./manage.sh k3d status"
+}
+
+k3d_build() {
+    header "构建本地开发镜像"
+    ensure_podman_env || return 1
+
+    local version
+    version=$(get_version)
+    if [[ -z "$version" || "$version" == "unknown" ]]; then
+        print_error "VERSION 文件为空，请先设置版本号"
+        return 1
+    fi
+
+    print_step "构建 new-api 镜像 (v${version})..."
+    podman build -t "new-api:${version}" -t "new-api:local" .
+    print_info "new-api 镜像构建完成: new-api:${version}"
+
+    print_step "构建 panel 镜像 (v${version})..."
+    podman build -t "new-api-panel:${version}" -t "new-api-panel:local" ./panel
+    print_info "panel 镜像构建完成: new-api-panel:${version}"
+}
+
+k3d_deploy() {
+    header "部署到 k3d 集群"
+    ensure_podman_env || return 1
+
+    local version
+    version=$(get_version)
+    if [[ -z "$version" || "$version" == "unknown" ]]; then
+        print_error "VERSION 文件为空，请先设置版本号"
+        return 1
+    fi
+
+    # 检查集群是否存在
+    if ! k3d cluster list 2>/dev/null | grep -q "$K3D_CLUSTER_NAME"; then
+        print_error "集群 ${K3D_CLUSTER_NAME} 不存在，请先执行: ./manage.sh k3d setup"
+        return 1
+    fi
+
+    # 导入带版本号的镜像
+    print_step "导入镜像到 k3d 集群 (v${version})..."
+    k3d image import "new-api:${version}" "new-api-panel:${version}" -c "$K3D_CLUSTER_NAME"
+    print_info "镜像导入完成"
+
+    # 首次部署用 kustomize，后续用 set image 触发滚动更新
+    if kubectl -n "$K3S_NAMESPACE" get deployment/"$APP_NAME" &>/dev/null; then
+        # 已有部署 → 滚动更新
+        print_step "滚动更新 deployment..."
+        kubectl -n "$K3S_NAMESPACE" set image deployment/"$APP_NAME" "$APP_NAME=new-api:${version}"
+        kubectl -n "$K3S_NAMESPACE" set image deployment/panel panel="new-api-panel:${version}"
+    else
+        # 首次部署 → 用 kustomize
+        print_step "首次部署，应用 Kustomize overlay..."
+        kubectl apply -k "$K3D_DEPLOY_DIR"
+    fi
+
+    # 等待就绪
+    print_step "等待 Pod 就绪..."
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$APP_NAME" --timeout=120s || true
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/panel --timeout=120s || true
+
+    echo ""
+    k3d_status
+    echo ""
+    print_info "部署完成: v${version}"
+    print_info "访问地址:"
+    print_step "new-api: http://localhost:30000"
+    print_step "panel:   http://localhost:30090"
+}
+
+k3d_status() {
+    if ! k3d cluster list 2>/dev/null | grep -q "$K3D_CLUSTER_NAME"; then
+        print_error "集群 ${K3D_CLUSTER_NAME} 不存在"
+        return 1
+    fi
+
+    echo ""
+    print_step "集群信息："
+    k3d cluster list
+    echo ""
+    print_step "Pods："
+    kubectl -n "$K3S_NAMESPACE" get pods -o wide 2>/dev/null || print_warn "namespace ${K3S_NAMESPACE} 不存在或无 Pod"
+    echo ""
+    print_step "Services："
+    kubectl -n "$K3S_NAMESPACE" get svc 2>/dev/null || true
+}
+
+k3d_logs() {
+    local target="${1:-$APP_NAME}"
+    kubectl -n "$K3S_NAMESPACE" logs -l "app=${target}" --tail=100 --timestamps
+}
+
+k3d_logs_follow() {
+    local target="${1:-$APP_NAME}"
+    kubectl -n "$K3S_NAMESPACE" logs -l "app=${target}" -f --tail=100 --timestamps
+}
+
+k3d_stop() {
+    print_step "暂停 k3d 集群..."
+    k3d cluster stop "$K3D_CLUSTER_NAME"
+    print_info "集群已暂停（数据保留）"
+}
+
+k3d_start() {
+    print_step "恢复 k3d 集群..."
+    ensure_podman_env || return 1
+    k3d cluster start "$K3D_CLUSTER_NAME"
+    print_info "集群已恢复"
+}
+
+k3d_destroy() {
+    if confirm "确认销毁集群 ${K3D_CLUSTER_NAME}？（数据将丢失）"; then
+        k3d cluster delete "$K3D_CLUSTER_NAME"
+        print_info "集群已销毁"
+    fi
 }
 
 # --- 统一调度 ---
@@ -1022,9 +1785,88 @@ ops_show_config() {
     fi
 }
 
-# PLACEHOLDER_MENUS
-
 # === 菜单系统 ===
+
+menu_cluster() {
+    while true; do
+        if [[ "$CURRENT_MODE" == "k3d" ]]; then
+            header "k3d 集群管理"
+            echo "  1) 初始化集群 (setup)"
+            echo "  2) 构建镜像 (build)"
+            echo "  3) 部署应用 (deploy)"
+            echo "  4) 发布镜像到 COS (publish)"
+            echo "  5) 从 COS 拉取镜像 (pull)"
+            echo "  6) 查看状态 (status)"
+            echo "  7) 查看日志 (logs)"
+            echo "  8) 暂停集群 (stop)"
+            echo "  9) 恢复集群 (start)"
+            echo "  d) 销毁集群 (destroy)"
+        elif [[ "$CURRENT_MODE" == "k3s" ]]; then
+            header "K3s 集群管理"
+            if [[ "$(uname)" != "Linux" ]]; then
+                print_warn "当前为 macOS，K3s 安装/加入/卸载仅限 Linux 服务器"
+                print_info "本地开发请切换到 k3d 模式: 主菜单 → 切换模式 → k3d"
+                echo ""
+            fi
+            echo "  1) 安装主节点 (setup) [仅 Linux]"
+            echo "  2) 加入工作节点 (join) [仅 Linux]"
+            echo "  3) 安装 Traefik (traefik)"
+            echo "  4) 部署应用 (deploy)"
+            echo "  5) 查看状态 (status)"
+            echo "  6) 滚动升级 (upgrade)"
+            echo "  7) 回滚 (rollback)"
+            echo "  8) 扩缩容 (scale)"
+            echo "  9) 发布镜像到 COS (publish)"
+            echo "  a) 从 COS 拉取镜像 (pull)"
+            echo "  b) 设置 latest 版本 (set-latest)"
+            echo "  u) 卸载 K3s (uninstall) [仅 Linux]"
+        else
+            print_warn "集群管理仅在 k3s/k3d 模式下可用，当前模式: $(mode_label)"
+            print_info "请先切换模式: 主菜单 → 切换模式 → K3s/k3d"
+            pause
+            return
+        fi
+        echo ""
+        echo "  q) 返回上级"
+        echo ""
+        echo -en "${CYAN}请选择: ${NC}"
+        read -r choice
+
+        if [[ "$CURRENT_MODE" == "k3d" ]]; then
+            case "$choice" in
+                1) k3d_setup; pause ;;
+                2) k3d_build; pause ;;
+                3) k3d_deploy; pause ;;
+                4) cos_publish; pause ;;
+                5) cos_pull; pause ;;
+                6) k3d_status; pause ;;
+                7) k3d_logs; pause ;;
+                8) k3d_stop; pause ;;
+                9) k3d_start; pause ;;
+                d|D) k3d_destroy; pause ;;
+                q|Q) return ;;
+                *) print_warn "无效选择" ;;
+            esac
+        elif [[ "$CURRENT_MODE" == "k3s" ]]; then
+            case "$choice" in
+                1) k3s_setup; pause ;;
+                2) k3s_join; pause ;;
+                3) k3s_traefik; pause ;;
+                4) k3s_deploy_app; pause ;;
+                5) k3s_status; pause ;;
+                6) k3s_upgrade; pause ;;
+                7) k3s_rollback; pause ;;
+                8) k3s_scale; pause ;;
+                9) cos_publish; pause ;;
+                a|A) cos_pull; pause ;;
+                b|B) cos_set_latest; pause ;;
+                u|U) k3s_uninstall; pause ;;
+                q|Q) return ;;
+                *) print_warn "无效选择" ;;
+            esac
+        fi
+    done
+}
 
 menu_service() {
     while true; do
@@ -1171,7 +2013,8 @@ switch_mode() {
     echo "  1) 开发模式 (Dev)"
     echo "  2) Docker Compose 模式"
     echo "  3) K3s 集群模式"
-    echo "  4) Docker Swarm 模式"
+    echo "  4) k3d 本地开发模式"
+    echo "  5) Docker Swarm 模式"
     echo ""
     echo -en "${CYAN}请选择: ${NC}"
     read -r choice
@@ -1179,11 +2022,13 @@ switch_mode() {
         1) CURRENT_MODE="dev" ;;
         2) CURRENT_MODE="docker" ;;
         3) CURRENT_MODE="k3s" ;;
-        4) CURRENT_MODE="swarm" ;;
+        4) CURRENT_MODE="k3d" ;;
+        5) CURRENT_MODE="swarm" ;;
         *) print_warn "无效选择"; return ;;
     esac
     check_dependencies
-    print_info "已切换到: $(mode_label)"
+    echo "$CURRENT_MODE" > "$MODE_FILE"
+    print_info "已切换到: $(mode_label)（已保存，下次启动将自动使用此模式）"
 }
 
 show_main_menu() {
@@ -1193,7 +2038,8 @@ show_main_menu() {
         echo "  2) 日志管理"
         echo "  3) 构建与编译"
         echo "  4) 运维工具"
-        echo "  5) 切换模式"
+        echo "  5) 集群管理 (k3s/k3d)"
+        echo "  6) 切换模式"
         echo ""
         echo "  0) 退出"
         echo ""
@@ -1204,7 +2050,8 @@ show_main_menu() {
             2) menu_logs ;;
             3) menu_build ;;
             4) menu_ops ;;
-            5) switch_mode ;;
+            5) menu_cluster ;;
+            6) switch_mode ;;
             0) echo ""; print_info "再见！"; exit 0 ;;
             *) print_warn "无效选择" ;;
         esac
@@ -1221,12 +2068,12 @@ parse_args() {
         case "$1" in
             --mode=*)
                 CURRENT_MODE="${1#*=}"
-                if [[ ! "$CURRENT_MODE" =~ ^(dev|docker|k3s|swarm)$ ]]; then
-                    print_error "无效模式: $CURRENT_MODE (可选: dev, docker, k3s, swarm)"
+                if [[ ! "$CURRENT_MODE" =~ ^(dev|docker|k3s|k3d|swarm)$ ]]; then
+                    print_error "无效模式: $CURRENT_MODE (可选: dev, docker, k3s, k3d, swarm)"
                     exit 1
                 fi
                 ;;
-            start|stop|restart|status|logs|build|backup|export|health|publish|upgrade|rollback|scale)
+            start|stop|restart|status|logs|build|backup|export|health|publish|pull|set-latest|upgrade|rollback|scale|k3d|k3s)
                 cmd="$1"
                 ;;
             *)
@@ -1283,10 +2130,78 @@ parse_args() {
         export) ops_export_db_zip ;;
         import) ops_import_db_zip ;;
         health) ops_health_check ;;
-        publish) k3s_publish ;;
+        publish) cos_publish "${extra_args[@]}" ;;
+        pull) cos_pull "${extra_args[@]}" ;;
+        set-latest) cos_set_latest "${extra_args[@]}" ;;
         upgrade) k3s_upgrade "${extra_args[0]:-}" ;;
         rollback) k3s_rollback ;;
         scale) k3s_scale "${extra_args[0]:-}" ;;
+        k3d)
+            local subcmd="${extra_args[0]:-}"
+            case "$subcmd" in
+                setup)   k3d_setup ;;
+                build)   k3d_build ;;
+                deploy)  k3d_deploy ;;
+                publish) cos_publish ;;
+                pull)    cos_pull "${extra_args[@]:1}" ;;
+                status)  k3d_status ;;
+                logs)    k3d_logs "${extra_args[1]:-}" ;;
+                stop)    k3d_stop ;;
+                start)   k3d_start ;;
+                destroy) k3d_destroy ;;
+                *)
+                    echo "用法: manage.sh k3d <command>"
+                    echo ""
+                    echo "可用命令:"
+                    echo "  setup    一键初始化 k3d 本地开发环境"
+                    echo "  build    构建本地开发镜像"
+                    echo "  deploy   部署到 k3d 集群"
+                    echo "  publish  发布镜像到 COS"
+                    echo "  pull     从 COS 拉取镜像"
+                    echo "  status   查看集群状态"
+                    echo "  logs     查看 Pod 日志"
+                    echo "  stop     暂停集群"
+                    echo "  start    恢复集群"
+                    echo "  destroy  销毁集群"
+                    ;;
+            esac
+            ;;
+        k3s)
+            local subcmd="${extra_args[0]:-}"
+            case "$subcmd" in
+                setup)     k3s_setup ;;
+                join)      k3s_join ;;
+                traefik)   k3s_traefik ;;
+                deploy)    k3s_deploy_app ;;
+                status)    k3s_status ;;
+                logs)      k3s_logs "${extra_args[1]:-100}" ;;
+                upgrade)   k3s_upgrade "${extra_args[1]:-}" ;;
+                rollback)  k3s_rollback ;;
+                scale)     k3s_scale "${extra_args[1]:-}" ;;
+                publish)   cos_publish ;;
+                pull)        cos_pull "${extra_args[@]:1}" ;;
+                set-latest)  cos_set_latest "${extra_args[@]:1}" ;;
+                uninstall) k3s_uninstall ;;
+                *)
+                    echo "用法: manage.sh k3s <command>"
+                    echo ""
+                    echo "可用命令:"
+                    echo "  setup      安装 K3s 主节点"
+                    echo "  join       加入集群（工作节点）"
+                    echo "  traefik    安装 Traefik Ingress"
+                    echo "  deploy     部署应用到集群"
+                    echo "  status     查看集群状态"
+                    echo "  logs       查看 Pod 日志"
+                    echo "  upgrade    滚动升级"
+                    echo "  rollback   回滚到上一版本"
+                    echo "  scale      扩缩容"
+                    echo "  publish    发布镜像到 COS"
+                    echo "  pull       从 COS 拉取镜像"
+                    echo "  set-latest 设置 latest 版本"
+                    echo "  uninstall  卸载 K3s"
+                    ;;
+            esac
+            ;;
     esac
 }
 

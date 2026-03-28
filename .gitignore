@@ -76,3 +76,4 @@ pgvector_data/
 .worktrees/
 new-api.pid
 1ms-helper
+.manage-mode
