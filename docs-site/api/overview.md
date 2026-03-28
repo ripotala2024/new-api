@@ -1,37 +1,58 @@
 # 接口概览
 
-灵妙AI聚合网关同时兼容 OpenAI、Anthropic、Gemini 三大原生 API 协议，你可以使用任何支持这些协议的客户端或 SDK 直接接入。
+灵妙AI聚合网关同时兼容 OpenAI、Anthropic、Gemini 三大原生 API 协议。
 
-## 基础信息
+## 核心优势
 
-- **Base URL**：`https://api.lingmiaoai.com/v1`
-- **认证方式**：Bearer Token（在请求 Header 中携带 API Key）
-- **请求格式**：JSON
-- **响应格式**：JSON
+**OpenAI 协议可调用所有模型**——这是最通用的接入方式。只需将 `model` 参数改为目标模型名称，即可用同一套代码调用 GPT、Claude、Gemini 等所有模型。
+
+Anthropic 和 Gemini 原生协议适合已有对应 SDK 集成的场景，可以直接切换 Base URL 接入。
+
+## 三大协议对比
+
+| 项目 | OpenAI 协议 | Anthropic 协议 | Gemini 协议 |
+|------|------------|---------------|------------|
+| Base URL | `https://api.lingmiaoai.com/v1` | `https://api.lingmiaoai.com/v1` | `https://api.lingmiaoai.com/v1beta` |
+| 认证方式 | `Authorization: Bearer sk-xxx` | `x-api-key: sk-xxx` + `anthropic-version: 2023-06-01` | `key=sk-xxx`（query param） |
+| 可调用模型 | **所有模型**（含 Claude、Gemini） | Claude 系列 | Gemini 系列 |
+| 适用场景 | 通用接入，推荐首选 | 已有 Anthropic SDK 集成 | 已有 Gemini SDK 集成 |
 
 ::: tip 大客户专属域名
 大客户用户请使用分配的专属域名替换上述地址，具体请联系客服获取。
 :::
 
-## 认证
-
-所有 API 请求都需要在 Header 中携带 API Key：
-
-```
-Authorization: Bearer sk-你的Key
-```
-
 ## 可用接口
+
+### OpenAI 协议
 
 | 接口 | 路径 | 说明 |
 |------|------|------|
-| [聊天补全](/api/chat) | `POST /v1/chat/completions` | 多轮对话，最常用 |
-| [文本补全](/api/completions) | `POST /v1/completions` | 单次文本补全 |
-| [图像生成](/api/images) | `POST /v1/images/generations` | AI 生成图片 |
-| [语音](/api/audio) | `POST /v1/audio/speech` | 文本转语音 |
-| [嵌入](/api/embeddings) | `POST /v1/embeddings` | 文本向量化 |
-| [审查](/api/moderation) | `POST /v1/moderations` | 内容安全审查 |
-| 模型列表 | `GET /v1/models` | 查看可用模型 |
+| [聊天补全](/api/openai/chat) | `POST /v1/chat/completions` | 多轮对话，最常用 |
+| [Responses API](/api/openai/responses) | `POST /v1/responses` | OpenAI 新版 API 格式 |
+| [图像生成](/api/openai/images) | `POST /v1/images/generations` | AI 生成图片 |
+
+### Anthropic 协议
+
+| 接口 | 路径 | 说明 |
+|------|------|------|
+| [Messages](/api/anthropic/messages) | `POST /v1/messages` | Claude 原生对话接口 |
+
+### Gemini 协议
+
+| 接口 | 路径 | 说明 |
+|------|------|------|
+| [generateContent](/api/gemini/generate) | `POST /v1beta/models/{model}:generateContent` | Gemini 原生生成接口 |
+
+## 快速验证
+
+用 curl 快速验证连通性：
+
+```bash
+curl https://api.lingmiaoai.com/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-你的Key" \
+  -d '{"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]}'
+```
 
 ## 错误码
 
