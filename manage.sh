@@ -153,6 +153,11 @@ detect_mode() {
         CURRENT_MODE="k3s"
         return
     fi
+    # 自动检测：k3d
+    if check_cmd k3d && k3d cluster list 2>/dev/null | grep -q "$K3D_CLUSTER_NAME"; then
+        CURRENT_MODE="k3d"
+        return
+    fi
     # 自动检测：swarm
     if check_cmd docker && docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null | grep -q "active"; then
         if docker stack ls 2>/dev/null | grep -q "^${SWARM_STACK_NAME} "; then
@@ -184,6 +189,7 @@ mode_label() {
         dev)    echo "开发模式 (Dev)" ;;
         docker) echo "Docker Compose 模式" ;;
         k3s)    echo "K3s 集群模式" ;;
+        k3d)    echo "k3d 本地开发模式" ;;
         swarm)  echo "Docker Swarm 模式" ;;
         *)      echo "未知模式" ;;
     esac
@@ -1368,7 +1374,8 @@ switch_mode() {
     echo "  1) 开发模式 (Dev)"
     echo "  2) Docker Compose 模式"
     echo "  3) K3s 集群模式"
-    echo "  4) Docker Swarm 模式"
+    echo "  4) k3d 本地开发模式"
+    echo "  5) Docker Swarm 模式"
     echo ""
     echo -en "${CYAN}请选择: ${NC}"
     read -r choice
@@ -1376,7 +1383,8 @@ switch_mode() {
         1) CURRENT_MODE="dev" ;;
         2) CURRENT_MODE="docker" ;;
         3) CURRENT_MODE="k3s" ;;
-        4) CURRENT_MODE="swarm" ;;
+        4) CURRENT_MODE="k3d" ;;
+        5) CURRENT_MODE="swarm" ;;
         *) print_warn "无效选择"; return ;;
     esac
     check_dependencies
@@ -1418,12 +1426,12 @@ parse_args() {
         case "$1" in
             --mode=*)
                 CURRENT_MODE="${1#*=}"
-                if [[ ! "$CURRENT_MODE" =~ ^(dev|docker|k3s|swarm)$ ]]; then
-                    print_error "无效模式: $CURRENT_MODE (可选: dev, docker, k3s, swarm)"
+                if [[ ! "$CURRENT_MODE" =~ ^(dev|docker|k3s|k3d|swarm)$ ]]; then
+                    print_error "无效模式: $CURRENT_MODE (可选: dev, docker, k3s, k3d, swarm)"
                     exit 1
                 fi
                 ;;
-            start|stop|restart|status|logs|build|backup|export|health|publish|upgrade|rollback|scale)
+            start|stop|restart|status|logs|build|backup|export|health|publish|upgrade|rollback|scale|k3d)
                 cmd="$1"
                 ;;
             *)
@@ -1484,6 +1492,32 @@ parse_args() {
         upgrade) k3s_upgrade "${extra_args[0]:-}" ;;
         rollback) k3s_rollback ;;
         scale) k3s_scale "${extra_args[0]:-}" ;;
+        k3d)
+            local subcmd="${extra_args[0]:-}"
+            case "$subcmd" in
+                setup)   k3d_setup ;;
+                build)   k3d_build ;;
+                deploy)  k3d_deploy ;;
+                status)  k3d_status ;;
+                logs)    k3d_logs "${extra_args[1]:-}" ;;
+                stop)    k3d_stop ;;
+                start)   k3d_start ;;
+                destroy) k3d_destroy ;;
+                *)
+                    echo "用法: manage.sh k3d <command>"
+                    echo ""
+                    echo "可用命令:"
+                    echo "  setup    一键初始化 k3d 本地开发环境"
+                    echo "  build    构建本地开发镜像"
+                    echo "  deploy   部署到 k3d 集群"
+                    echo "  status   查看集群状态"
+                    echo "  logs     查看 Pod 日志"
+                    echo "  stop     暂停集群"
+                    echo "  start    恢复集群"
+                    echo "  destroy  销毁集群"
+                    ;;
+            esac
+            ;;
     esac
 }
 
