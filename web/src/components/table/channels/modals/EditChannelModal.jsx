@@ -49,6 +49,7 @@ import {
   Tooltip,
   Collapse,
   Dropdown,
+  TagInput,
 } from '@douyinfe/semi-ui';
 import {
   getChannelModels,
@@ -193,6 +194,12 @@ const EditChannelModal = (props) => {
     pass_through_body_enabled: false,
     system_prompt: '',
     system_prompt_override: false,
+    intent_intercept_enabled: false,
+    intent_intercept_target_channel_id: null,
+    intent_intercept_target_model: '',
+    intent_intercept_system_prompt: '',
+    intent_intercept_use_builtin_keywords: true,
+    intent_intercept_custom_keywords: [],
     settings: '',
     // 仅 Vertex: 密钥格式（存入 settings.vertex_key_type）
     vertex_key_type: 'json',
@@ -400,6 +407,21 @@ const EditChannelModal = (props) => {
 
   // 高级设置折叠状态
   const [advancedSettingsOpen, setAdvancedSettingsOpen] = useState(false);
+  const [allChannels, setAllChannels] = useState([]);
+
+  useEffect(() => {
+    const fetchChannels = async () => {
+      try {
+        const res = await API.get('/api/channel/?p=0&page_size=1000');
+        if (res?.data?.success) {
+          setAllChannels(res.data.data || []);
+        }
+      } catch (e) {
+        console.error('获取渠道列表失败:', e);
+      }
+    };
+    if (props.visible) fetchChannels();
+  }, [props.visible]);
   const formContainerRef = useRef(null);
   const doubaoApiClickCountRef = useRef(0);
   const initialBaseUrlRef = useRef('');
@@ -809,6 +831,15 @@ const EditChannelModal = (props) => {
           data.system_prompt = parsedSettings.system_prompt || '';
           data.system_prompt_override =
             parsedSettings.system_prompt_override || false;
+          if (parsedSettings.intent_intercept) {
+            const ic = parsedSettings.intent_intercept;
+            data.intent_intercept_enabled = ic.enabled || false;
+            data.intent_intercept_target_channel_id = ic.target_channel_id || null;
+            data.intent_intercept_target_model = ic.target_model || '';
+            data.intent_intercept_system_prompt = ic.system_prompt || '';
+            data.intent_intercept_use_builtin_keywords = ic.use_builtin_keywords !== false;
+            data.intent_intercept_custom_keywords = ic.custom_keywords || [];
+          }
         } catch (error) {
           console.error('解析渠道设置失败:', error);
           data.force_format = false;
@@ -931,6 +962,12 @@ const EditChannelModal = (props) => {
         pass_through_body_enabled: data.pass_through_body_enabled,
         system_prompt: data.system_prompt,
         system_prompt_override: data.system_prompt_override || false,
+        intent_intercept_enabled: data.intent_intercept_enabled || false,
+        intent_intercept_target_channel_id: data.intent_intercept_target_channel_id || null,
+        intent_intercept_target_model: data.intent_intercept_target_model || '',
+        intent_intercept_system_prompt: data.intent_intercept_system_prompt || '',
+        intent_intercept_use_builtin_keywords: data.intent_intercept_use_builtin_keywords !== false,
+        intent_intercept_custom_keywords: data.intent_intercept_custom_keywords || [],
       });
       initialModelsRef.current = (data.models || [])
         .map((model) => (model || '').trim())
@@ -1310,6 +1347,12 @@ const EditChannelModal = (props) => {
       pass_through_body_enabled: false,
       system_prompt: '',
       system_prompt_override: false,
+      intent_intercept_enabled: false,
+      intent_intercept_target_channel_id: null,
+      intent_intercept_target_model: '',
+      intent_intercept_system_prompt: '',
+      intent_intercept_use_builtin_keywords: true,
+      intent_intercept_custom_keywords: [],
     });
     // 重置密钥模式状态
     setKeyMode('append');
@@ -1679,6 +1722,16 @@ const EditChannelModal = (props) => {
       system_prompt: localInputs.system_prompt || '',
       system_prompt_override: localInputs.system_prompt_override || false,
     };
+    if (localInputs.intent_intercept_enabled) {
+      channelExtraSettings.intent_intercept = {
+        enabled: true,
+        target_channel_id: localInputs.intent_intercept_target_channel_id,
+        target_model: localInputs.intent_intercept_target_model,
+        system_prompt: localInputs.intent_intercept_system_prompt || '',
+        use_builtin_keywords: localInputs.intent_intercept_use_builtin_keywords !== false,
+        custom_keywords: localInputs.intent_intercept_custom_keywords || [],
+      };
+    }
     localInputs.setting = JSON.stringify(channelExtraSettings);
 
     // 处理 settings 字段（包括企业账户设置和字段透传控制）
@@ -1758,6 +1811,12 @@ const EditChannelModal = (props) => {
     delete localInputs.pass_through_body_enabled;
     delete localInputs.system_prompt;
     delete localInputs.system_prompt_override;
+    delete localInputs.intent_intercept_enabled;
+    delete localInputs.intent_intercept_target_channel_id;
+    delete localInputs.intent_intercept_target_model;
+    delete localInputs.intent_intercept_system_prompt;
+    delete localInputs.intent_intercept_use_builtin_keywords;
+    delete localInputs.intent_intercept_custom_keywords;
     delete localInputs.is_enterprise_account;
     // 顶层的 vertex_key_type 不应发送给后端
     delete localInputs.vertex_key_type;
@@ -2438,6 +2497,57 @@ const EditChannelModal = (props) => {
 
                   <Form.TextArea field='system_prompt' label={t('系统提示词')} placeholder={t('输入系统提示词，用户的系统提示词将优先于此设置')} onChange={(value) => handleChannelSettingsChange('system_prompt', value)} autosize showClear extraText={t('用户优先：如果用户在请求中指定了系统提示词，将优先使用用户的设置')} />
                   <Form.Switch field='system_prompt_override' label={t('系统提示词拼接')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('system_prompt_override', value)} extraText={t('如果用户请求中包含系统提示词，则使用此设置拼接到用户的系统提示词前面')} />
+
+                  {/* 身份意图拦截配置 */}
+                  <Form.Switch field='intent_intercept_enabled' label={t('身份意图拦截')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('intent_intercept_enabled', value)} extraText={t('当检测到用户询问身份类问题时，自动转发到指定渠道和模型')} />
+                  {inputs.intent_intercept_enabled && (
+                    <>
+                      <Form.Select
+                        field='intent_intercept_target_channel_id'
+                        label={t('拦截目标渠道')}
+                        placeholder={t('选择目标渠道')}
+                        optionList={allChannels
+                          .filter((ch) => ch.id !== channelId)
+                          .map((ch) => ({
+                            value: ch.id,
+                            label: `${ch.name} (ID: ${ch.id})`,
+                          }))}
+                        onChange={(value) => handleChannelSettingsChange('intent_intercept_target_channel_id', value)}
+                      />
+                      <Form.Input
+                        field='intent_intercept_target_model'
+                        label={t('拦截目标模型')}
+                        placeholder={t('如 gpt-4o-mini')}
+                        onChange={(value) => handleChannelSettingsChange('intent_intercept_target_model', value)}
+                        showClear
+                      />
+                      <Form.Switch
+                        field='intent_intercept_use_builtin_keywords'
+                        label={t('使用内置关键词库')}
+                        checkedText={t('开')}
+                        uncheckedText={t('关')}
+                        onChange={(value) => handleChannelSettingsChange('intent_intercept_use_builtin_keywords', value)}
+                        extraText={t('内置中英文身份类问题关键词，如"你是谁"、"who are you"等')}
+                      />
+                      <div style={{ marginBottom: 12 }}>
+                        <label className='semi-form-field-label-text'>{t('自定义关键词')}</label>
+                        <TagInput
+                          value={inputs.intent_intercept_custom_keywords || []}
+                          placeholder={t('输入关键词后回车添加')}
+                          onChange={(value) => handleChannelSettingsChange('intent_intercept_custom_keywords', value)}
+                        />
+                      </div>
+                      <Form.TextArea
+                        field='intent_intercept_system_prompt'
+                        label={t('拦截注入系统提示词')}
+                        placeholder={t('如：你是XX助手，来自XX公司')}
+                        onChange={(value) => handleChannelSettingsChange('intent_intercept_system_prompt', value)}
+                        autosize
+                        showClear
+                        extraText={t('可选，拦截时注入的系统提示词')}
+                      />
+                    </>
+                  )}
                 </div>
               </div>
             );
