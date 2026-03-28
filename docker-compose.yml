@@ -94,6 +94,17 @@ services:
 #      - "3306:3306"  # Uncomment if you need to access MySQL from outside Docker
 
 
+  docs:
+    build:
+      context: ./docs-site
+      dockerfile: Dockerfile
+    container_name: docs
+    restart: always
+    ports:
+      - "8080:80"
+    networks:
+      - new-api-network
+
 networks:
   new-api-network:
     driver: bridge

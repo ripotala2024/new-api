@@ -1,0 +1,38 @@
+# Gemini CLI — Windows 配置
+
+## 前置要求
+
+- Windows 10/11
+- Node.js 18+（[安装指南](/env/nodejs)）
+- 一个有效的 API Key（[创建 API Key](/guide/create-key)）
+
+## 安装 Gemini CLI
+
+打开 PowerShell，运行：
+
+```powershell
+npm install -g @anthropic-ai/claude-code
+```
+
+> 注意：Gemini CLI 的安装方式请参考 Google 官方文档，此处为示例。
+
+## 配置中转站
+
+```powershell
+# 临时设置
+$env:GEMINI_API_BASE_URL = "https://你的域名"
+$env:GEMINI_API_KEY = "sk-你的Key"
+
+# 永久设置（推荐）
+[System.Environment]::SetEnvironmentVariable("GEMINI_API_BASE_URL", "https://你的域名", "User")
+[System.Environment]::SetEnvironmentVariable("GEMINI_API_KEY", "sk-你的Key", "User")
+```
+
+## 验证
+
+启动 Gemini CLI 后尝试对话，确认可以正常使用。
+
+## 常见问题
+
+- **连接超时**：检查域名是否正确，网络是否可达
+- **认证失败**：确认 API Key 是否正确，是否有足够额度
