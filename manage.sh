@@ -131,8 +131,9 @@ check_dependencies() {
         check_cmd kubectl || { print_warn "kubectl 未安装，k3s 模式不可用"; ((warnings++)); }
     fi
     if [[ "$CURRENT_MODE" == "k3d" ]]; then
-        check_cmd k3d     || { print_warn "k3d 未安装，请执行: brew install k3d"; ((warnings++)); }
-        check_cmd kubectl || { print_warn "kubectl 未安装，请执行: brew install kubectl"; ((warnings++)); }
+        check_cmd k3d     || { print_warn "k3d 未安装（宿主机 CLI 工具，k3d 会在 Podman 容器中创建 K3s 集群）"; print_warn "安装方法: brew install k3d"; ((warnings++)); }
+        check_cmd kubectl || { print_warn "kubectl 未安装（宿主机 CLI 工具，用于连接和管理集群）"; print_warn "安装方法: brew install kubectl"; ((warnings++)); }
+        print_info "提示: 可通过 ./manage.sh k3d setup 一键检测并安装所需工具"
     fi
     if [[ "$CURRENT_MODE" == "swarm" ]]; then
         if ! check_cmd docker; then
