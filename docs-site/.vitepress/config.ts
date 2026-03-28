@@ -62,6 +62,7 @@ export default defineConfig({
               { text: 'Windows', link: '/tools/claude-code/windows' },
               { text: 'macOS', link: '/tools/claude-code/macos' },
               { text: 'Linux', link: '/tools/claude-code/linux' },
+              { text: 'VSCode 插件', link: '/tools/claude-code/vscode' },
             ],
           },
           {
@@ -71,6 +72,7 @@ export default defineConfig({
               { text: 'Windows', link: '/tools/codex/windows' },
               { text: 'macOS', link: '/tools/codex/macos' },
               { text: 'Linux', link: '/tools/codex/linux' },
+              { text: 'VSCode 插件', link: '/tools/codex/vscode' },
             ],
           },
           {
