@@ -58,6 +58,9 @@ const (
 
 	ContextKeySystemPromptOverride ContextKey = "system_prompt_override"
 
+	ContextKeyIntentIntercepted ContextKey = "intent_intercepted"
+	ContextKeyPreInterceptModel ContextKey = "pre_intercept_model"
+
 	// ContextKeyFileSourcesToCleanup stores file sources that need cleanup when request ends
 	ContextKeyFileSourcesToCleanup ContextKey = "file_sources_to_cleanup"
 
