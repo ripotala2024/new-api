@@ -1125,11 +1125,11 @@ k3d_build() {
     fi
 
     print_step "构建 new-api 镜像 (v${version})..."
-    podman build -t "new-api:${version}" -t "new-api:local" .
+    podman build -f Dockerfile.k3d -t "new-api:${version}" -t "new-api:local" .
     print_info "new-api 镜像构建完成: new-api:${version}"
 
     print_step "构建 panel 镜像 (v${version})..."
-    podman build -t "new-api-panel:${version}" -t "new-api-panel:local" ./panel
+    podman build -f Dockerfile.k3d -t "new-api-panel:${version}" -t "new-api-panel:local" ./panel
     print_info "panel 镜像构建完成: new-api-panel:${version}"
 }
 
@@ -1150,35 +1150,134 @@ k3d_deploy() {
         return 1
     fi
 
-    # 导入带版本号的镜像
-    print_step "导入镜像到 k3d 集群 (v${version})..."
-    k3d image import "new-api:${version}" "new-api-panel:${version}" -c "$K3D_CLUSTER_NAME"
+    # Podman 镜像无法被 k3d 直接读取，需通过 tar 中转
+    local tmp_dir
+    tmp_dir=$(mktemp -d)
+    trap "rm -rf '$tmp_dir'" RETURN
+
+    print_step "导出 Podman 镜像为 tar..."
+    podman save "new-api:local" -o "${tmp_dir}/new-api.tar"
+    podman save "new-api-panel:local" -o "${tmp_dir}/panel.tar"
+
+    print_step "导入镜像到 k3d 集群..."
+    k3d image import "${tmp_dir}/new-api.tar" "${tmp_dir}/panel.tar" -c "$K3D_CLUSTER_NAME"
     print_info "镜像导入完成"
 
-    # 首次部署用 kustomize，后续用 set image 触发滚动更新
-    if kubectl -n "$K3S_NAMESPACE" get deployment/"$APP_NAME" &>/dev/null; then
-        # 已有部署 → 滚动更新
-        print_step "滚动更新 deployment..."
-        kubectl -n "$K3S_NAMESPACE" set image deployment/"$APP_NAME" "$APP_NAME=new-api:${version}"
-        kubectl -n "$K3S_NAMESPACE" set image deployment/panel panel="new-api-panel:${version}"
-    else
-        # 首次部署 → 用 kustomize
-        print_step "首次部署，应用 Kustomize overlay..."
-        kubectl apply -k "$K3D_DEPLOY_DIR"
-    fi
+    # Podman 镜像带 localhost/ 前缀，k8s 短名解析为 docker.io/library/
+    # 需要在 k3d 节点内重 tag 以匹配 kustomize 生成的 Pod spec
+    local k3d_node="k3d-${K3D_CLUSTER_NAME}-server-0"
+    print_step "修正 containerd 镜像标签..."
+    docker exec "$k3d_node" ctr -n k8s.io images tag "localhost/new-api:local" "docker.io/library/new-api:local" 2>/dev/null || true
+    docker exec "$k3d_node" ctr -n k8s.io images tag "localhost/new-api-panel:local" "localhost/new-api-panel:0.1.0-dev" 2>/dev/null || true
+
+    # 使用 kustomize 部署（--load-restrictor 解决跨目录引用）
+    print_step "应用 Kustomize overlay..."
+    kubectl kustomize "$K3D_DEPLOY_DIR" --load-restrictor=LoadRestrictionsNone | kubectl apply -f -
+
+    # 重启 deployment 以拉取最新镜像
+    print_step "重启 deployment..."
+    kubectl -n "$K3S_NAMESPACE" rollout restart deployment/"$APP_NAME"
+    kubectl -n "$K3S_NAMESPACE" rollout restart deployment/panel
 
     # 等待就绪
     print_step "等待 Pod 就绪..."
     kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$APP_NAME" --timeout=120s || true
     kubectl -n "$K3S_NAMESPACE" rollout status deployment/panel --timeout=120s || true
 
+    # 等待 Kuboard 就绪并自动导入集群
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/kuboard --timeout=120s || true
+    k3d_kuboard_import
+
     echo ""
     k3d_status
     echo ""
     print_info "部署完成: v${version}"
     print_info "访问地址:"
-    print_step "new-api: http://localhost:30000"
-    print_step "panel:   http://localhost:30090"
+    print_step "new-api:  http://localhost:30000"
+    print_step "panel:    http://localhost:30090"
+    print_step "kuboard:  http://localhost:30080"
+}
+
+# 自动将当前 k3d 集群导入 Kuboard v4
+k3d_kuboard_import() {
+    local kuboard_url="http://localhost:30080"
+    local kuboard_user="admin"
+    local kuboard_pass="Kuboard123"
+    local cluster_name="k3d-dev"
+
+    # 等待 Kuboard 就绪
+    print_step "等待 Kuboard 就绪..."
+    local retries=0
+    while ! curl -sf "${kuboard_url}/" >/dev/null 2>&1; do
+        retries=$((retries + 1))
+        if [[ $retries -ge 30 ]]; then
+            print_warn "Kuboard 未就绪，跳过集群导入（可稍后手动访问 ${kuboard_url} 导入）"
+            return 0
+        fi
+        sleep 2
+    done
+
+    # 检查是否已导入
+    local login_result
+    login_result=$(curl -sf -X POST "${kuboard_url}/api/login.kuboard.cn/v4/login" \
+        -H 'Content-Type: application/json' \
+        -d "{\"username\":\"${kuboard_user}\",\"password\":\"$(echo -n "${kuboard_pass}" | base64)\"}" 2>/dev/null) || {
+        print_warn "Kuboard 登录失败，跳过集群导入（默认密码可能已修改）"
+        return 0
+    }
+
+    local token
+    token=$(echo "$login_result" | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['accessToken'])" 2>/dev/null) || {
+        print_warn "无法解析 Kuboard Token，跳过集群导入"
+        return 0
+    }
+
+    # 检查集群是否已存在
+    local cluster_list
+    cluster_list=$(curl -sf "${kuboard_url}/api/cluster.kuboard.cn/v4/cluster" \
+        -H "Authorization: Bearer ${token}" 2>/dev/null)
+    if echo "$cluster_list" | grep -q "\"name\":\"${cluster_name}\"" 2>/dev/null; then
+        print_info "Kuboard 已导入集群 ${cluster_name}，跳过"
+        return 0
+    fi
+
+    # 获取 in-cluster ServiceAccount Token
+    local sa_token
+    sa_token=$(kubectl exec deployment/kuboard -n "$K3S_NAMESPACE" -- \
+        cat /var/run/secrets/kubernetes.io/serviceaccount/token 2>/dev/null) || {
+        print_warn "无法获取 ServiceAccount Token，跳过集群导入"
+        return 0
+    }
+
+    # 导入集群
+    print_step "导入 k3d 集群到 Kuboard..."
+    local import_result
+    import_result=$(curl -sf -X POST "${kuboard_url}/api/cluster.kuboard.cn/v4/cluster" \
+        -H "Content-Type: application/json" \
+        -H "Authorization: Bearer ${token}" \
+        -d "{
+            \"apiVersion\": \"cluster.kuboard.cn/v4\",
+            \"kind\": \"Cluster\",
+            \"metadata\": {\"name\": \"${cluster_name}\"},
+            \"spec\": {
+                \"description\": \"k3d local dev cluster (auto-imported)\",
+                \"importType\": \"token\",
+                \"importSecretInfo\": \"${sa_token}\",
+                \"apiServerUrl\": \"https://kubernetes.default.svc\",
+                \"apiServerSkipVerifyHostname\": true,
+                \"timeZone\": \"Asia/Shanghai\"
+            },
+            \"status\": {\"status\": \"unknown\"}
+        }" 2>/dev/null) || {
+        print_warn "集群导入请求失败"
+        return 0
+    }
+
+    if echo "$import_result" | grep -q '"code":200' 2>/dev/null; then
+        print_info "集群 ${cluster_name} 已成功导入 Kuboard"
+    else
+        print_warn "集群导入返回异常: ${import_result}"
+    fi
 }
 
 k3d_status() {
@@ -1807,6 +1906,7 @@ menu_cluster() {
             echo "  7) 查看日志 (logs)"
             echo "  8) 暂停集群 (stop)"
             echo "  9) 恢复集群 (start)"
+            echo "  k) 导入集群到 Kuboard (kuboard)"
             echo "  d) 销毁集群 (destroy)"
         elif [[ "$CURRENT_MODE" == "k3s" ]]; then
             header "K3s 集群管理"
@@ -1850,6 +1950,7 @@ menu_cluster() {
                 7) k3d_logs; pause ;;
                 8) k3d_stop; pause ;;
                 9) k3d_start; pause ;;
+                k|K) k3d_kuboard_import; pause ;;
                 d|D) k3d_destroy; pause ;;
                 q|Q) return ;;
                 *) print_warn "无效选择" ;;
@@ -2157,6 +2258,7 @@ parse_args() {
                 stop)    k3d_stop ;;
                 start)   k3d_start ;;
                 destroy) k3d_destroy ;;
+                kuboard) k3d_kuboard_import ;;
                 *)
                     echo "用法: manage.sh k3d <command>"
                     echo ""
@@ -2164,6 +2266,7 @@ parse_args() {
                     echo "  setup    一键初始化 k3d 本地开发环境"
                     echo "  build    构建本地开发镜像"
                     echo "  deploy   部署到 k3d 集群"
+                    echo "  kuboard  导入集群到 Kuboard"
                     echo "  publish  发布镜像到 COS"
                     echo "  pull     从 COS 拉取镜像"
                     echo "  status   查看集群状态"
