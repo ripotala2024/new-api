@@ -16,6 +16,17 @@ npm install -g @openai/codex
 
 ## 配置中转站
 
+### 方式一：配置文件（推荐）
+
+编辑 `%USERPROFILE%\.codex\config.toml`（如不存在则新建）：
+
+```toml
+api_key = "sk-你的Key"
+base_url = "https://api.lingmiaoai.com/v1"
+```
+
+### 方式二：环境变量
+
 ```powershell
 # 临时设置
 $env:OPENAI_BASE_URL = "https://api.lingmiaoai.com/v1"

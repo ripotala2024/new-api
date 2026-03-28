@@ -16,6 +16,21 @@ npm install -g @anthropic-ai/claude-code
 
 ## 配置中转站
 
+### 方式一：配置文件（推荐）
+
+编辑 `%USERPROFILE%\.claude\settings.json`（如不存在则新建）：
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://api.lingmiaoai.com",
+    "ANTHROPIC_API_KEY": "sk-你的Key"
+  }
+}
+```
+
+### 方式二：环境变量
+
 设置环境变量，将请求指向本平台：
 
 ```powershell

@@ -14,6 +14,19 @@ npm install -g @google/gemini-cli
 
 ## 配置中转站
 
+### 方式一：配置文件（推荐）
+
+编辑 `~/.gemini/settings.json`（如不存在则新建）：
+
+```json
+{
+  "baseUrl": "https://api.lingmiaoai.com",
+  "apiKey": "sk-你的Key"
+}
+```
+
+### 方式二：环境变量
+
 在 `~/.zshrc` 中添加：
 
 ```bash
