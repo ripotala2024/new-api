@@ -1437,8 +1437,13 @@ menu_cluster() {
             echo "  8) 销毁集群 (destroy)"
         elif [[ "$CURRENT_MODE" == "k3s" ]]; then
             header "K3s 集群管理"
-            echo "  1) 安装主节点 (setup)"
-            echo "  2) 加入工作节点 (join)"
+            if [[ "$(uname)" != "Linux" ]]; then
+                print_warn "当前为 macOS，K3s 安装/加入/卸载仅限 Linux 服务器"
+                print_info "本地开发请切换到 k3d 模式: 主菜单 → 切换模式 → k3d"
+                echo ""
+            fi
+            echo "  1) 安装主节点 (setup) [仅 Linux]"
+            echo "  2) 加入工作节点 (join) [仅 Linux]"
             echo "  3) 安装 Traefik (traefik)"
             echo "  4) 部署应用 (deploy)"
             echo "  5) 查看状态 (status)"
@@ -1446,7 +1451,7 @@ menu_cluster() {
             echo "  7) 回滚 (rollback)"
             echo "  8) 扩缩容 (scale)"
             echo "  9) 发布镜像 (publish)"
-            echo "  u) 卸载 K3s (uninstall)"
+            echo "  u) 卸载 K3s (uninstall) [仅 Linux]"
         else
             print_warn "集群管理仅在 k3s/k3d 模式下可用，当前模式: $(mode_label)"
             print_info "请先切换模式: 主菜单 → 切换模式 → K3s/k3d"
