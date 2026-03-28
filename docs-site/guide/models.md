@@ -1,0 +1,76 @@
+# 支持的模型列表
+
+本平台当前支持以下 AI 模型，所有模型均可通过 OpenAI 协议统一调用。
+
+## Anthropic（Claude 系列）
+
+| 模型名称 | 说明 |
+|----------|------|
+| claude-opus-4-6 | Claude Opus 4.6，最强推理能力 |
+| claude-sonnet-4-6 | Claude Sonnet 4.6，性能与速度均衡 |
+| claude-haiku-4-5 | Claude Haiku 4.5，快速响应 |
+| claude-opus-4-5 | Claude Opus 4.5 |
+| claude-opus-4-5-20251101 | Claude Opus 4.5（固定版本） |
+| claude-sonnet-4-5 | Claude Sonnet 4.5 |
+| claude-sonnet-4-5-20250929 | Claude Sonnet 4.5（固定版本） |
+| claude-haiku-4-5-20251001 | Claude Haiku 4.5（固定版本） |
+
+## Google（Gemini 系列）
+
+| 模型名称 | 说明 |
+|----------|------|
+| gemini-3.1-pro | Gemini 3.1 Pro，高性能推理 |
+| gemini-3.1-pro-preview | Gemini 3.1 Pro Preview |
+| gemini-3.1-flash-image-preview | Gemini 3.1 Flash Image，支持图像生成 |
+| gemini-3-pro-image-preview | Gemini 3 Pro Image，支持图像生成 |
+| gemini-3-flash-preview | Gemini 3 Flash Preview，快速响应 |
+
+## 简写别名
+
+为方便使用，平台提供了一组简短的模型别名，可直接在 `model` 参数中使用：
+
+### Claude 别名
+
+| 别名 | 对应模型 |
+|------|----------|
+| mco-4 | claude-opus-4-6 |
+| mco-1 | claude-opus-4-5 |
+| mcs-5 | claude-sonnet-4-6 |
+| mcs-1 | claude-sonnet-4-5 |
+| mch-1 | claude-haiku-4-5 |
+
+### Gemini 别名
+
+| 别名 | 对应模型 |
+|------|----------|
+| mgg-2 | gemini-3.1-pro-preview |
+| mgg-6 | gemini-3-pro-image-preview |
+| mgg-7 | gemini-3-flash-preview |
+
+::: tip 别名用法
+别名与正式模型名完全等价，例如 `"model": "mcs-5"` 等同于 `"model": "claude-sonnet-4-6"`。
+:::
+
+## 使用示例
+
+```bash
+# 使用正式模型名
+curl https://api.lingmiaoai.com/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-你的Key" \
+  -d '{"model": "claude-sonnet-4-6", "messages": [{"role": "user", "content": "你好"}]}'
+
+# 使用简写别名，效果相同
+curl https://api.lingmiaoai.com/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-你的Key" \
+  -d '{"model": "mcs-5", "messages": [{"role": "user", "content": "你好"}]}'
+```
+
+::: tip 大客户专属域名
+如果你是大客户用户，请使用分配给你的专属域名替换上述地址，详情请参阅[大客户专属服务](/guide/enterprise)。
+:::
+
+::: info 模型更新
+模型列表会随上游供应商的更新而调整，请以平台实际可用模型为准。
+:::
