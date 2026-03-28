@@ -28,6 +28,10 @@ $env:GEMINI_API_KEY = "sk-你的Key"
 [System.Environment]::SetEnvironmentVariable("GEMINI_API_KEY", "sk-你的Key", "User")
 ```
 
+::: tip 大客户专属域名
+如果你是大客户用户，请将上述地址替换为分配给你的专属域名，具体请联系客服获取。
+:::
+
 ## 验证
 
 启动 Gemini CLI 后尝试对话，确认可以正常使用。

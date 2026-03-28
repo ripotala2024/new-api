@@ -61,6 +61,10 @@ opencode -v
 OpenCode 的 `baseURL` 需要加 `/v1` 路径，与 Claude Code 的环境变量配置不同。
 :::
 
+::: tip 大客户专属域名
+如果你是大客户用户，请将上述地址替换为分配给你的专属域名，具体请联系客服获取。
+:::
+
 ::: tip 推荐使用 WSL
 OpenCode 官方推荐在 Windows 上使用 WSL 以获得最佳体验。
 :::
