@@ -37,7 +37,7 @@ curl https://api.lingmiaoai.com/v1/chat/completions \
 将 `sk-你的Key` 替换为上一步创建的 Key。
 
 ::: tip 大客户专属域名
-如果你是大客户用户，请使用分配给你的专属域名替换上述地址，具体请联系客服获取。
+如果你是大客户用户，请使用分配给你的专属域名替换上述地址，详情请参阅[大客户专属服务](/guide/enterprise)。
 :::
 
 ## 下一步

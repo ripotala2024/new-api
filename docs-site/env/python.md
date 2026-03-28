@@ -59,5 +59,5 @@ print(response.choices[0].message.content)
 ```
 
 ::: tip 大客户专属域名
-如果你是大客户用户，请将上述 `base_url` 替换为分配给你的专属域名，具体请联系客服获取。
+如果你是大客户用户，请将上述 `base_url` 替换为分配给你的专属域名，详情请参阅[大客户专属服务](/guide/enterprise)。
 :::

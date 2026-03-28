@@ -47,6 +47,7 @@ export default defineConfig({
           { text: '创建 API Key', link: '/guide/create-key' },
           { text: '令牌设置说明', link: '/guide/token-settings' },
           { text: '充值与额度', link: '/guide/recharge' },
+          { text: '大客户专属服务', link: '/guide/enterprise' },
         ],
       },
       {
