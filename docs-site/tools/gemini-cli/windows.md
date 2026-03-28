@@ -20,12 +20,24 @@ npm install -g @anthropic-ai/claude-code
 
 ### 方式一：配置文件（推荐）
 
-编辑 `%USERPROFILE%\.gemini\settings.json`（如不存在则新建）：
+创建配置目录 `%USERPROFILE%\.gemini\`（如不存在），然后创建以下两个文件：
+
+#### .env
+
+```bash
+GOOGLE_GEMINI_BASE_URL=https://api.lingmiaoai.com
+GEMINI_API_KEY=sk-你的Key
+```
+
+#### settings.json
 
 ```json
 {
-  "baseUrl": "https://api.lingmiaoai.com",
-  "apiKey": "sk-你的Key"
+  "security": {
+    "auth": {
+      "selectedType": "gemini-api-key"
+    }
+  }
 }
 ```
 
@@ -33,11 +45,11 @@ npm install -g @anthropic-ai/claude-code
 
 ```powershell
 # 临时设置
-$env:GEMINI_API_BASE_URL = "https://api.lingmiaoai.com"
+$env:GOOGLE_GEMINI_BASE_URL = "https://api.lingmiaoai.com"
 $env:GEMINI_API_KEY = "sk-你的Key"
 
 # 永久设置（推荐）
-[System.Environment]::SetEnvironmentVariable("GEMINI_API_BASE_URL", "https://api.lingmiaoai.com", "User")
+[System.Environment]::SetEnvironmentVariable("GOOGLE_GEMINI_BASE_URL", "https://api.lingmiaoai.com", "User")
 [System.Environment]::SetEnvironmentVariable("GEMINI_API_KEY", "sk-你的Key", "User")
 ```
 

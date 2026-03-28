@@ -16,11 +16,32 @@ npm install -g @openai/codex
 
 ### 方式一：配置文件（推荐）
 
-编辑 `~/.codex/config.toml`（如不存在则新建）：
+创建配置目录（如不存在）：
+
+```bash
+mkdir -p ~/.codex
+```
+
+然后创建以下两个文件：
+
+#### ~/.codex/config.toml
 
 ```toml
-api_key = "sk-你的Key"
+model = "o3"
+model_provider = "lingmiao"
+
+[model_providers.lingmiao]
+name = "OpenAI"
 base_url = "https://api.lingmiaoai.com/v1"
+wire_api = "responses"
+```
+
+#### ~/.codex/auth.json
+
+```json
+{
+  "OPENAI_API_KEY": "sk-你的Key"
+}
 ```
 
 ### 方式二：环境变量

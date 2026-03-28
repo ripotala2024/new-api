@@ -16,12 +16,30 @@ npm install -g @google/gemini-cli
 
 ### 方式一：配置文件（推荐）
 
-编辑 `~/.gemini/settings.json`（如不存在则新建）：
+创建配置目录（如不存在）：
+
+```bash
+mkdir -p ~/.gemini
+```
+
+然后创建以下两个文件：
+
+#### ~/.gemini/.env
+
+```bash
+GOOGLE_GEMINI_BASE_URL=https://api.lingmiaoai.com
+GEMINI_API_KEY=sk-你的Key
+```
+
+#### ~/.gemini/settings.json
 
 ```json
 {
-  "baseUrl": "https://api.lingmiaoai.com",
-  "apiKey": "sk-你的Key"
+  "security": {
+    "auth": {
+      "selectedType": "gemini-api-key"
+    }
+  }
 }
 ```
 
@@ -30,7 +48,7 @@ npm install -g @google/gemini-cli
 在 `~/.zshrc` 中添加：
 
 ```bash
-export GEMINI_API_BASE_URL="https://api.lingmiaoai.com"
+export GOOGLE_GEMINI_BASE_URL="https://api.lingmiaoai.com"
 export GEMINI_API_KEY="sk-你的Key"
 ```
 
