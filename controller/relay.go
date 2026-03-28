@@ -116,6 +116,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 
+	// 身份意图拦截：仅对 OpenAI 格式的 chat completions 请求生效
+	if relayFormat == types.RelayFormatOpenAI {
+		if textReq, ok := request.(*dto.GeneralOpenAIRequest); ok && len(textReq.Messages) > 0 {
+			channelSetting, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
+			originalModel := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
+			applyIntentIntercept(c, channelSetting, textReq.Messages, originalModel)
+		}
+	}
+
 	relayInfo, err := relaycommon.GenRelayInfo(c, relayFormat, request, ws)
 	if err != nil {
 		newAPIError = types.NewError(err, types.ErrorCodeGenRelayInfoFailed)
@@ -644,4 +653,61 @@ func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *dto.TaskError,
 		return false
 	}
 	return true
+}
+
+// applyIntentIntercept 检测身份意图并替换渠道
+func applyIntentIntercept(c *gin.Context, channelSetting dto.ChannelSettings, messages []dto.Message, originalModel string) {
+	config := channelSetting.IntentIntercept
+	if config == nil || !config.Enabled {
+		return
+	}
+	if config.TargetChannelId <= 0 || config.TargetModel == "" {
+		return
+	}
+
+	userTexts := service.ExtractUserMessages(messages)
+	if len(userTexts) == 0 {
+		return
+	}
+
+	matched := false
+	for _, text := range userTexts {
+		if service.CheckIdentityIntent(text, config) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return
+	}
+
+	targetChannel, err := model.GetChannelById(config.TargetChannelId, true)
+	if err != nil || targetChannel == nil {
+		logger.LogWarn(c, "intent intercept: target channel not found or error, fallback to original")
+		return
+	}
+	if targetChannel.Status != common.ChannelStatusEnabled {
+		logger.LogWarn(c, "intent intercept: target channel disabled, fallback to original")
+		return
+	}
+
+	common.SetContextKey(c, constant.ContextKeyPreInterceptModel, originalModel)
+	common.SetContextKey(c, constant.ContextKeyIntentIntercepted, true)
+
+	setupErr := middleware.SetupContextForSelectedChannel(c, targetChannel, config.TargetModel)
+	if setupErr != nil {
+		logger.LogWarn(c, "intent intercept: failed to setup target channel context, fallback to original")
+		return
+	}
+
+	// system prompt 注入
+	if config.SystemPrompt != "" {
+		targetSetting := targetChannel.GetSetting()
+		targetSetting.SystemPrompt = config.SystemPrompt
+		targetSetting.SystemPromptOverride = true
+		common.SetContextKey(c, constant.ContextKeyChannelSetting, targetSetting)
+		common.SetContextKey(c, constant.ContextKeySystemPromptOverride, true)
+	}
+
+	logger.LogInfo(c, fmt.Sprintf("intent intercept: redirected to channel %d model %s", config.TargetChannelId, config.TargetModel))
 }

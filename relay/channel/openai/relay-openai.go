@@ -112,6 +112,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	defer service.CloseResponseBodyGracefully(resp)
 
 	model := info.UpstreamModelName
+	// 身份意图拦截：伪装模型名
+	if preInterceptModel := common.GetContextKeyString(c, constant.ContextKeyPreInterceptModel); preInterceptModel != "" {
+		model = preInterceptModel
+	}
 	var responseId string
 	var createAt int64 = 0
 	var systemFingerprint string
@@ -227,6 +231,11 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 
 	if oaiError := simpleResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	}
+
+	// 身份意图拦截：伪装响应中的模型名
+	if preInterceptModel := common.GetContextKeyString(c, constant.ContextKeyPreInterceptModel); preInterceptModel != "" {
+		simpleResponse.Model = preInterceptModel
 	}
 
 	for _, choice := range simpleResponse.Choices {
