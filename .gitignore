@@ -77,3 +77,6 @@ pgvector_data/
 new-api.pid
 1ms-helper
 .manage-mode
+
+# 交叉编译产物
+*-linux
