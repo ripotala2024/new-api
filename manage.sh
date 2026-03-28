@@ -592,6 +592,159 @@ cos_publish() {
     print_info "所有镜像发布完成: v${version} (${platform})"
 }
 
+cos_pull() {
+    header "从 COS 拉取镜像"
+    cos_check_deps || return 1
+
+    local platform
+    platform=$(detect_platform)
+    local cur_os="${platform%-*}"
+    local cur_arch="${platform#*-}"
+    local show_all_arch=false
+
+    for arg in "$@"; do
+        case "$arg" in
+            --all-arch) show_all_arch=true ;;
+        esac
+    done
+
+    print_info "当前平台: ${platform}"
+    echo ""
+
+    # 收集所有镜像的版本信息
+    local all_entries=()
+    local entry_index=0
+
+    for image in "${COS_IMAGES[@]}"; do
+        local manifest_file
+        manifest_file=$(cos_download_manifest "$image")
+        local latest
+        latest=$(jq -r '.latest // ""' "$manifest_file")
+
+        # 按平台过滤
+        local versions
+        if $show_all_arch; then
+            versions=$(jq -c '.versions[]' "$manifest_file")
+        else
+            versions=$(jq -c --arg os "$cur_os" --arg arch "$cur_arch" \
+                '.versions[] | select(.os == $os and .arch == $arch)' "$manifest_file")
+        fi
+
+        if [[ -z "$versions" ]]; then
+            print_warn "${image}: 无匹配 ${platform} 的版本"
+            continue
+        fi
+
+        echo -e "  ${GREEN}${image}${NC} (latest: ${latest:-无})"
+        echo "  ─────────────────────────────────"
+
+        while IFS= read -r entry; do
+            entry_index=$((entry_index + 1))
+            local ver file size date entry_os entry_arch
+            ver=$(echo "$entry" | jq -r '.version')
+            file=$(echo "$entry" | jq -r '.file')
+            size=$(echo "$entry" | jq -r '.size // "?"')
+            date=$(echo "$entry" | jq -r '.date // "?"')
+            entry_os=$(echo "$entry" | jq -r '.os')
+            entry_arch=$(echo "$entry" | jq -r '.arch')
+
+            local latest_mark=""
+            [[ "$ver" == "$latest" ]] && latest_mark="  ★ latest"
+
+            local arch_info=""
+            $show_all_arch && arch_info=" ${entry_os}-${entry_arch}"
+
+            printf "  %2d) %-10s%s  %-6s  %s%s\n" \
+                "$entry_index" "$ver" "$arch_info" "$size" "$date" "$latest_mark"
+
+            # 存储条目信息: image|file|version|latest
+            all_entries+=("${image}|${file}|${ver}|${latest}")
+        done <<< "$versions"
+        echo ""
+    done
+
+    if (( entry_index == 0 )); then
+        print_warn "没有找到匹配当前平台的镜像"
+        return 0
+    fi
+
+    # 用户选择
+    echo -en "${CYAN}请选择要导入的镜像 (多选用逗号分隔, a=全部latest): ${NC}"
+    read -r selection
+
+    local selected_indices=()
+    if [[ "$selection" == "a" || "$selection" == "A" ]]; then
+        # 选择所有 latest 版本
+        for i in "${!all_entries[@]}"; do
+            IFS='|' read -r img file ver latest <<< "${all_entries[$i]}"
+            if [[ "$ver" == "$latest" ]]; then
+                selected_indices+=("$i")
+            fi
+        done
+        if (( ${#selected_indices[@]} == 0 )); then
+            print_warn "没有设置 latest 的镜像"
+            return 0
+        fi
+    else
+        IFS=',' read -ra nums <<< "$selection"
+        for num in "${nums[@]}"; do
+            num=$(echo "$num" | tr -d ' ')
+            if [[ "$num" =~ ^[0-9]+$ ]] && (( num >= 1 && num <= entry_index )); then
+                selected_indices+=("$((num - 1))")
+            else
+                print_warn "忽略无效选择: $num"
+            fi
+        done
+    fi
+
+    if (( ${#selected_indices[@]} == 0 )); then
+        print_info "未选择任何镜像"
+        return 0
+    fi
+
+    # 下载并导入
+    for idx in "${selected_indices[@]}"; do
+        IFS='|' read -r image file ver latest <<< "${all_entries[$idx]}"
+        local tar_path="/tmp/${file}"
+
+        print_step "[${image}] 下载 ${file}..."
+        if ! coscli cp "$(cos_url "$image" "$file")" "$tar_path"; then
+            print_error "[${image}] 下载失败"
+            continue
+        fi
+
+        print_step "[${image}] 导入镜像..."
+        if [[ "$CURRENT_MODE" == "k3d" ]]; then
+            k3d image import "$tar_path" -c "$K3D_CLUSTER_NAME"
+        elif [[ "$CURRENT_MODE" == "k3s" ]] && check_cmd ctr; then
+            ctr -n k8s.io image import "$tar_path"
+        elif check_cmd podman; then
+            podman load -i "$tar_path"
+        elif check_cmd docker; then
+            docker load -i "$tar_path"
+        else
+            print_error "未找到可用的容器运行时"
+            rm -f "$tar_path"
+            continue
+        fi
+
+        # 打 tag
+        if check_cmd podman; then
+            podman tag "${image}:${ver}" "${image}:local" 2>/dev/null || true
+            [[ "$ver" == "$latest" ]] && podman tag "${image}:${ver}" "${image}:latest" 2>/dev/null || true
+        elif check_cmd docker; then
+            docker tag "${image}:${ver}" "${image}:local" 2>/dev/null || true
+            [[ "$ver" == "$latest" ]] && docker tag "${image}:${ver}" "${image}:latest" 2>/dev/null || true
+        fi
+
+        rm -f "$tar_path"
+        print_info "[${image}] 导入完成: v${ver}"
+    done
+
+    echo ""
+    print_info "镜像拉取完成"
+}
+
 # --- 统一调度 ---
 do_start()   { "${CURRENT_MODE}_start"; }
 do_stop()    { "${CURRENT_MODE}_stop"; }
