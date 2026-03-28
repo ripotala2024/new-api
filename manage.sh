@@ -19,6 +19,9 @@ LOG_DIR="./logs"
 COMPOSE_FILE="./docker-compose.yml"
 K3S_DEPLOY_DIR="./deploy/k3s"
 K3S_NAMESPACE="new-api"
+K3D_CONFIG="./deploy/k3d/k3d-config.yaml"
+K3D_CLUSTER_NAME="new-api-dev"
+K3D_DEPLOY_DIR="./deploy/k3d"
 SWARM_STACK_NAME=""
 SWARM_STACK_FILE=""
 HEALTH_URL="http://localhost:${APP_PORT}/api/status"
@@ -76,6 +79,38 @@ check_cmd() {
     command -v "$1" &>/dev/null
 }
 
+# 检测并配置 Podman 环境（k3d 需要 Docker socket）
+ensure_podman_env() {
+    # 检查 podman machine 是否运行
+    if check_cmd podman; then
+        if ! podman machine inspect 2>/dev/null | grep -q '"State": "running"'; then
+            print_error "Podman machine 未运行，请先执行: podman machine start"
+            return 1
+        fi
+    fi
+
+    # 设置 DOCKER_HOST（如果未设置且 podman 可用）
+    if [[ -z "${DOCKER_HOST:-}" ]] && check_cmd podman; then
+        local socket
+        socket=$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}' 2>/dev/null || true)
+        if [[ -n "$socket" ]]; then
+            export DOCKER_HOST="unix://${socket}"
+        fi
+    fi
+
+    # 检查内存（建议 >= 6GB）
+    if check_cmd podman; then
+        local mem_bytes
+        mem_bytes=$(podman machine inspect --format '{{.Resources.Memory}}' 2>/dev/null || echo "0")
+        local mem_gb=$(( mem_bytes / 1073741824 ))
+        if [[ "$mem_gb" -lt 6 ]]; then
+            print_warn "Podman machine 内存为 ${mem_gb}GB，建议 >= 6GB"
+            print_warn "调整方法: podman machine stop && podman machine set --memory 8192 && podman machine start"
+        fi
+    fi
+    return 0
+}
+
 check_dependencies() {
     local warnings=0
     if [[ "$CURRENT_MODE" == "docker" ]]; then
@@ -94,6 +129,10 @@ check_dependencies() {
     fi
     if [[ "$CURRENT_MODE" == "k3s" ]]; then
         check_cmd kubectl || { print_warn "kubectl 未安装，k3s 模式不可用"; ((warnings++)); }
+    fi
+    if [[ "$CURRENT_MODE" == "k3d" ]]; then
+        check_cmd k3d     || { print_warn "k3d 未安装，请执行: brew install k3d"; ((warnings++)); }
+        check_cmd kubectl || { print_warn "kubectl 未安装，请执行: brew install kubectl"; ((warnings++)); }
     fi
     if [[ "$CURRENT_MODE" == "swarm" ]]; then
         if ! check_cmd docker; then
