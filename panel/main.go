@@ -70,6 +70,18 @@ func main() {
 		api.GET("/config", handler.GetConfig)
 	}
 
+	// 静态文件 serve（SPA）
+	webDir := os.Getenv("WEB_DIR")
+	if webDir == "" {
+		webDir = "web/dist"
+	}
+	r.Static("/assets", webDir+"/assets")
+	r.StaticFile("/favicon.svg", webDir+"/favicon.svg")
+	r.StaticFile("/icons.svg", webDir+"/icons.svg")
+	r.NoRoute(func(c *gin.Context) {
+		c.File(webDir + "/index.html")
+	})
+
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "9090"
