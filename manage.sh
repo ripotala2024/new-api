@@ -27,6 +27,10 @@ VERSION_FILE="./VERSION"
 DATA_DIR="./data"
 EXPORT_DIR="./data/backup"
 
+# --- COS 镜像仓库 ---
+COS_BUCKET="lingmiao-token-1362340643"
+COS_IMAGES=("new-api" "new-api-panel")
+
 # --- 当前模式（dev/docker/k3s/swarm）---
 CURRENT_MODE=""
 
@@ -74,6 +78,64 @@ get_version() {
 
 check_cmd() {
     command -v "$1" &>/dev/null
+}
+
+detect_platform() {
+    local os arch
+    os=$(uname -s | tr '[:upper:]' '[:lower:]')
+    arch=$(uname -m)
+    case "$arch" in
+        x86_64)  arch="amd64" ;;
+        aarch64) arch="arm64" ;;
+    esac
+    echo "${os}-${arch}"
+}
+
+cos_check_deps() {
+    local missing=()
+    check_cmd coscli || missing+=("coscli")
+    check_cmd jq     || missing+=("jq")
+    if (( ${#missing[@]} > 0 )); then
+        print_error "缺少依赖: ${missing[*]}"
+        print_info "安装方法:"
+        for dep in "${missing[@]}"; do
+            case "$dep" in
+                coscli) print_step "coscli: https://cloud.tencent.com/document/product/436/63144" ;;
+                jq)     print_step "jq: brew install jq (macOS) / apt install jq (Linux)" ;;
+            esac
+        done
+        return 1
+    fi
+    return 0
+}
+
+cos_url() {
+    # 生成 COS 路径: cos://bucket/image/file
+    local image="$1"
+    local file="${2:-}"
+    if [[ -n "$file" ]]; then
+        echo "cos://${COS_BUCKET}/${image}/${file}"
+    else
+        echo "cos://${COS_BUCKET}/${image}/"
+    fi
+}
+
+cos_download_manifest() {
+    local image="$1"
+    local tmp_file="/tmp/${image}-manifest.json"
+    if coscli cp "$(cos_url "$image" manifest.json)" "$tmp_file" 2>/dev/null; then
+        echo "$tmp_file"
+    else
+        # 不存在则创建空 manifest
+        echo '{"latest":"","versions":[]}' > "$tmp_file"
+        echo "$tmp_file"
+    fi
+}
+
+cos_upload_manifest() {
+    local image="$1"
+    local tmp_file="/tmp/${image}-manifest.json"
+    coscli cp "$tmp_file" "$(cos_url "$image" manifest.json)"
 }
 
 check_dependencies() {
