@@ -778,19 +778,30 @@ k3d_build() {
 
     local version
     version=$(get_version)
+    if [[ -z "$version" || "$version" == "unknown" ]]; then
+        print_error "VERSION 文件为空，请先设置版本号"
+        return 1
+    fi
 
-    print_step "构建 new-api 镜像..."
-    podman build -t "new-api:local" -t "new-api:${version}" .
-    print_info "new-api 镜像构建完成"
+    print_step "构建 new-api 镜像 (v${version})..."
+    podman build -t "new-api:${version}" -t "new-api:local" .
+    print_info "new-api 镜像构建完成: new-api:${version}"
 
-    print_step "构建 panel 镜像..."
-    podman build -t "new-api-panel:local" -t "new-api-panel:${version}" ./panel
-    print_info "panel 镜像构建完成"
+    print_step "构建 panel 镜像 (v${version})..."
+    podman build -t "new-api-panel:${version}" -t "new-api-panel:local" ./panel
+    print_info "panel 镜像构建完成: new-api-panel:${version}"
 }
 
 k3d_deploy() {
     header "部署到 k3d 集群"
     ensure_podman_env || return 1
+
+    local version
+    version=$(get_version)
+    if [[ -z "$version" || "$version" == "unknown" ]]; then
+        print_error "VERSION 文件为空，请先设置版本号"
+        return 1
+    fi
 
     # 检查集群是否存在
     if ! k3d cluster list 2>/dev/null | grep -q "$K3D_CLUSTER_NAME"; then
@@ -798,15 +809,22 @@ k3d_deploy() {
         return 1
     fi
 
-    # 导入镜像
-    print_step "导入镜像到 k3d 集群..."
-    k3d image import new-api:local new-api-panel:local -c "$K3D_CLUSTER_NAME"
+    # 导入带版本号的镜像
+    print_step "导入镜像到 k3d 集群 (v${version})..."
+    k3d image import "new-api:${version}" "new-api-panel:${version}" -c "$K3D_CLUSTER_NAME"
     print_info "镜像导入完成"
 
-    # 部署
-    print_step "应用 Kustomize overlay..."
-    kubectl apply -k "$K3D_DEPLOY_DIR"
-    print_info "部署已提交"
+    # 首次部署用 kustomize，后续用 set image 触发滚动更新
+    if kubectl -n "$K3S_NAMESPACE" get deployment/"$APP_NAME" &>/dev/null; then
+        # 已有部署 → 滚动更新
+        print_step "滚动更新 deployment..."
+        kubectl -n "$K3S_NAMESPACE" set image deployment/"$APP_NAME" "$APP_NAME=new-api:${version}"
+        kubectl -n "$K3S_NAMESPACE" set image deployment/panel panel="new-api-panel:${version}"
+    else
+        # 首次部署 → 用 kustomize
+        print_step "首次部署，应用 Kustomize overlay..."
+        kubectl apply -k "$K3D_DEPLOY_DIR"
+    fi
 
     # 等待就绪
     print_step "等待 Pod 就绪..."
@@ -816,6 +834,7 @@ k3d_deploy() {
     echo ""
     k3d_status
     echo ""
+    print_info "部署完成: v${version}"
     print_info "访问地址:"
     print_step "new-api: http://localhost:30000"
     print_step "panel:   http://localhost:30090"
