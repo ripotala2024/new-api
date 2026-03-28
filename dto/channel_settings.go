@@ -1,12 +1,22 @@
 package dto
 
+type IntentInterceptConfig struct {
+	Enabled            bool     `json:"enabled,omitempty"`
+	TargetChannelId    int      `json:"target_channel_id,omitempty"`
+	TargetModel        string   `json:"target_model,omitempty"`
+	SystemPrompt       string   `json:"system_prompt,omitempty"`
+	UseBuiltinKeywords *bool    `json:"use_builtin_keywords,omitempty"` // nil 视为 true
+	CustomKeywords     []string `json:"custom_keywords,omitempty"`
+}
+
 type ChannelSettings struct {
-	ForceFormat            bool   `json:"force_format,omitempty"`
-	ThinkingToContent      bool   `json:"thinking_to_content,omitempty"`
-	Proxy                  string `json:"proxy"`
-	PassThroughBodyEnabled bool   `json:"pass_through_body_enabled,omitempty"`
-	SystemPrompt           string `json:"system_prompt,omitempty"`
-	SystemPromptOverride   bool   `json:"system_prompt_override,omitempty"`
+	ForceFormat            bool                   `json:"force_format,omitempty"`
+	ThinkingToContent      bool                   `json:"thinking_to_content,omitempty"`
+	Proxy                  string                 `json:"proxy"`
+	PassThroughBodyEnabled bool                   `json:"pass_through_body_enabled,omitempty"`
+	SystemPrompt           string                 `json:"system_prompt,omitempty"`
+	SystemPromptOverride   bool                   `json:"system_prompt_override,omitempty"`
+	IntentIntercept        *IntentInterceptConfig  `json:"intent_intercept,omitempty"`
 }
 
 type VertexKeyType string
