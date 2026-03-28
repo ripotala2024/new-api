@@ -29,6 +29,7 @@ BACKUP_DIR="./backups"
 VERSION_FILE="./VERSION"
 DATA_DIR="./data"
 EXPORT_DIR="./data/backup"
+MODE_FILE="./.manage-mode"
 
 # --- 当前模式（dev/docker/k3s/swarm）---
 CURRENT_MODE=""
@@ -148,6 +149,15 @@ detect_mode() {
     # 已通过 --mode 指定
     if [[ -n "$CURRENT_MODE" ]]; then
         return
+    fi
+    # 读取上次保存的模式
+    if [[ -f "$MODE_FILE" ]]; then
+        local saved_mode
+        saved_mode=$(cat "$MODE_FILE" 2>/dev/null)
+        if [[ "$saved_mode" =~ ^(dev|docker|k3s|k3d|swarm)$ ]]; then
+            CURRENT_MODE="$saved_mode"
+            return
+        fi
     fi
     # 自动检测：k3s
     if check_cmd kubectl && kubectl get namespace "$K3S_NAMESPACE" &>/dev/null 2>&1; then
@@ -1640,7 +1650,8 @@ switch_mode() {
         *) print_warn "无效选择"; return ;;
     esac
     check_dependencies
-    print_info "已切换到: $(mode_label)"
+    echo "$CURRENT_MODE" > "$MODE_FILE"
+    print_info "已切换到: $(mode_label)（已保存，下次启动将自动使用此模式）"
 }
 
 show_main_menu() {
