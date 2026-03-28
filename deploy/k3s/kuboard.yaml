@@ -48,6 +48,10 @@ spec:
       containers:
         - name: mysql
           image: mysql:8.0
+          args:
+            - --innodb-buffer-pool-size=64M
+            - --innodb-log-file-size=16M
+            - --max-connections=20
           ports:
             - containerPort: 3306
           env:
@@ -55,6 +59,8 @@ spec:
               value: kuboard123
             - name: MYSQL_DATABASE
               value: kuboard
+            - name: MYSQL_ROOT_HOST
+              value: "%"
           volumeMounts:
             - name: kuboard-mysql-data
               mountPath: /var/lib/mysql
@@ -106,12 +112,16 @@ spec:
           ports:
             - containerPort: 80
           env:
-            - name: SPRING_DATASOURCE_URL
+            - name: DB_DRIVER
+              value: "com.mysql.cj.jdbc.Driver"
+            - name: DB_URL
               value: "jdbc:mysql://kuboard-mysql:3306/kuboard?characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true"
-            - name: SPRING_DATASOURCE_USERNAME
+            - name: DB_USERNAME
               value: root
-            - name: SPRING_DATASOURCE_PASSWORD
+            - name: DB_PASSWORD
               value: kuboard123
+            - name: JVM_XMX
+              value: "384M"
           volumeMounts:
             - name: kuboard-data
               mountPath: /data
