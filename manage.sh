@@ -1410,9 +1410,75 @@ ops_show_config() {
     fi
 }
 
-# PLACEHOLDER_MENUS
-
 # === 菜单系统 ===
+
+menu_cluster() {
+    while true; do
+        if [[ "$CURRENT_MODE" == "k3d" ]]; then
+            header "k3d 集群管理"
+            echo "  1) 初始化集群 (setup)"
+            echo "  2) 构建镜像 (build)"
+            echo "  3) 部署应用 (deploy)"
+            echo "  4) 查看状态 (status)"
+            echo "  5) 查看日志 (logs)"
+            echo "  6) 暂停集群 (stop)"
+            echo "  7) 恢复集群 (start)"
+            echo "  8) 销毁集群 (destroy)"
+        elif [[ "$CURRENT_MODE" == "k3s" ]]; then
+            header "K3s 集群管理"
+            echo "  1) 安装主节点 (setup)"
+            echo "  2) 加入工作节点 (join)"
+            echo "  3) 安装 Traefik (traefik)"
+            echo "  4) 部署应用 (deploy)"
+            echo "  5) 查看状态 (status)"
+            echo "  6) 滚动升级 (upgrade)"
+            echo "  7) 回滚 (rollback)"
+            echo "  8) 扩缩容 (scale)"
+            echo "  9) 发布镜像 (publish)"
+            echo "  u) 卸载 K3s (uninstall)"
+        else
+            print_warn "集群管理仅在 k3s/k3d 模式下可用，当前模式: $(mode_label)"
+            print_info "请先切换模式: 主菜单 → 切换模式 → K3s/k3d"
+            pause
+            return
+        fi
+        echo ""
+        echo "  q) 返回上级"
+        echo ""
+        echo -en "${CYAN}请选择: ${NC}"
+        read -r choice
+
+        if [[ "$CURRENT_MODE" == "k3d" ]]; then
+            case "$choice" in
+                1) k3d_setup; pause ;;
+                2) k3d_build; pause ;;
+                3) k3d_deploy; pause ;;
+                4) k3d_status; pause ;;
+                5) k3d_logs; pause ;;
+                6) k3d_stop; pause ;;
+                7) k3d_start; pause ;;
+                8) k3d_destroy; pause ;;
+                q|Q) return ;;
+                *) print_warn "无效选择" ;;
+            esac
+        elif [[ "$CURRENT_MODE" == "k3s" ]]; then
+            case "$choice" in
+                1) k3s_setup; pause ;;
+                2) k3s_join; pause ;;
+                3) k3s_traefik; pause ;;
+                4) k3s_deploy_app; pause ;;
+                5) k3s_status; pause ;;
+                6) k3s_upgrade; pause ;;
+                7) k3s_rollback; pause ;;
+                8) k3s_scale; pause ;;
+                9) k3s_publish; pause ;;
+                u|U) k3s_uninstall; pause ;;
+                q|Q) return ;;
+                *) print_warn "无效选择" ;;
+            esac
+        fi
+    done
+}
 
 menu_service() {
     while true; do
@@ -1583,7 +1649,8 @@ show_main_menu() {
         echo "  2) 日志管理"
         echo "  3) 构建与编译"
         echo "  4) 运维工具"
-        echo "  5) 切换模式"
+        echo "  5) 集群管理 (k3s/k3d)"
+        echo "  6) 切换模式"
         echo ""
         echo "  0) 退出"
         echo ""
@@ -1594,7 +1661,8 @@ show_main_menu() {
             2) menu_logs ;;
             3) menu_build ;;
             4) menu_ops ;;
-            5) switch_mode ;;
+            5) menu_cluster ;;
+            6) switch_mode ;;
             0) echo ""; print_info "再见！"; exit 0 ;;
             *) print_warn "无效选择" ;;
         esac
