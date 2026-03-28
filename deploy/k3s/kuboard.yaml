@@ -28,6 +28,58 @@ roleRef:
   name: kuboard-role
   apiGroup: rbac.authorization.k8s.io
 ---
+# Kuboard 专用 MySQL
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kuboard-mysql
+  namespace: new-api
+spec:
+  serviceName: kuboard-mysql
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kuboard-mysql
+  template:
+    metadata:
+      labels:
+        app: kuboard-mysql
+    spec:
+      containers:
+        - name: mysql
+          image: mysql:8.0
+          ports:
+            - containerPort: 3306
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              value: kuboard123
+            - name: MYSQL_DATABASE
+              value: kuboard
+          volumeMounts:
+            - name: kuboard-mysql-data
+              mountPath: /var/lib/mysql
+  volumeClaimTemplates:
+    - metadata:
+        name: kuboard-mysql-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kuboard-mysql
+  namespace: new-api
+spec:
+  selector:
+    app: kuboard-mysql
+  ports:
+    - port: 3306
+      targetPort: 3306
+  clusterIP: None
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -44,11 +96,22 @@ spec:
         app: kuboard
     spec:
       serviceAccountName: kuboard
+      initContainers:
+        - name: wait-mysql
+          image: busybox:1.36
+          command: ['sh', '-c', 'until nc -z kuboard-mysql 3306; do echo waiting for mysql; sleep 2; done']
       containers:
         - name: kuboard
           image: eipwork/kuboard:v4
           ports:
             - containerPort: 80
+          env:
+            - name: SPRING_DATASOURCE_URL
+              value: "jdbc:mysql://kuboard-mysql:3306/kuboard?characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true"
+            - name: SPRING_DATASOURCE_USERNAME
+              value: root
+            - name: SPRING_DATASOURCE_PASSWORD
+              value: kuboard123
           volumeMounts:
             - name: kuboard-data
               mountPath: /data
@@ -56,13 +119,13 @@ spec:
             httpGet:
               path: /
               port: 80
-            initialDelaySeconds: 15
+            initialDelaySeconds: 30
             periodSeconds: 10
           livenessProbe:
             httpGet:
               path: /
               port: 80
-            initialDelaySeconds: 30
+            initialDelaySeconds: 60
             periodSeconds: 30
       volumes:
         - name: kuboard-data
