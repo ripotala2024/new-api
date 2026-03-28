@@ -497,6 +497,164 @@ k3s_publish() {
     print_info "镜像已发布: ${version}"
 }
 
+# === k3d 本地开发集群 ===
+
+k3d_setup() {
+    header "k3d 本地开发环境初始化"
+
+    # 1. 检测工具
+    print_step "检测必要工具..."
+    local missing=()
+    check_cmd k3d     || missing+=("k3d")
+    check_cmd kubectl || missing+=("kubectl")
+
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        print_warn "缺少工具: ${missing[*]}"
+        if check_cmd brew; then
+            if confirm "是否通过 Homebrew 安装？"; then
+                for tool in "${missing[@]}"; do
+                    print_step "安装 ${tool}..."
+                    brew install "$tool"
+                done
+            else
+                print_error "请手动安装: brew install ${missing[*]}"
+                return 1
+            fi
+        else
+            print_error "请手动安装: ${missing[*]}"
+            return 1
+        fi
+    fi
+    print_info "工具检测通过"
+
+    # 2. 检测 Podman 环境
+    print_step "检测 Podman 环境..."
+    ensure_podman_env || return 1
+    print_info "Podman 环境就绪"
+
+    # 3. 创建集群
+    if k3d cluster list 2>/dev/null | grep -q "$K3D_CLUSTER_NAME"; then
+        print_warn "集群 ${K3D_CLUSTER_NAME} 已存在"
+        if confirm "是否删除并重建？"; then
+            k3d cluster delete "$K3D_CLUSTER_NAME"
+        else
+            print_info "跳过集群创建"
+            return 0
+        fi
+    fi
+
+    print_step "创建 k3d 集群: ${K3D_CLUSTER_NAME}..."
+    k3d cluster create --config "$K3D_CONFIG"
+    print_info "集群创建成功"
+
+    # 4. 验证
+    print_step "验证集群连接..."
+    kubectl cluster-info
+    echo ""
+    print_info "k3d 本地开发环境初始化完成！"
+    echo ""
+    print_info "后续步骤:"
+    print_step "构建镜像:  ./manage.sh k3d build"
+    print_step "部署服务:  ./manage.sh k3d deploy"
+    print_step "查看状态:  ./manage.sh k3d status"
+}
+
+k3d_build() {
+    header "构建本地开发镜像"
+    ensure_podman_env || return 1
+
+    local version
+    version=$(get_version)
+
+    print_step "构建 new-api 镜像..."
+    podman build -t "new-api:local" -t "new-api:${version}" .
+    print_info "new-api 镜像构建完成"
+
+    print_step "构建 panel 镜像..."
+    podman build -t "new-api-panel:local" -t "new-api-panel:${version}" ./panel
+    print_info "panel 镜像构建完成"
+}
+
+k3d_deploy() {
+    header "部署到 k3d 集群"
+    ensure_podman_env || return 1
+
+    # 检查集群是否存在
+    if ! k3d cluster list 2>/dev/null | grep -q "$K3D_CLUSTER_NAME"; then
+        print_error "集群 ${K3D_CLUSTER_NAME} 不存在，请先执行: ./manage.sh k3d setup"
+        return 1
+    fi
+
+    # 导入镜像
+    print_step "导入镜像到 k3d 集群..."
+    k3d image import new-api:local new-api-panel:local -c "$K3D_CLUSTER_NAME"
+    print_info "镜像导入完成"
+
+    # 部署
+    print_step "应用 Kustomize overlay..."
+    kubectl apply -k "$K3D_DEPLOY_DIR"
+    print_info "部署已提交"
+
+    # 等待就绪
+    print_step "等待 Pod 就绪..."
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$APP_NAME" --timeout=120s || true
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/panel --timeout=120s || true
+
+    echo ""
+    k3d_status
+    echo ""
+    print_info "访问地址:"
+    print_step "new-api: http://localhost:30000"
+    print_step "panel:   http://localhost:30090"
+}
+
+k3d_status() {
+    if ! k3d cluster list 2>/dev/null | grep -q "$K3D_CLUSTER_NAME"; then
+        print_error "集群 ${K3D_CLUSTER_NAME} 不存在"
+        return 1
+    fi
+
+    echo ""
+    print_step "集群信息："
+    k3d cluster list
+    echo ""
+    print_step "Pods："
+    kubectl -n "$K3S_NAMESPACE" get pods -o wide 2>/dev/null || print_warn "namespace ${K3S_NAMESPACE} 不存在或无 Pod"
+    echo ""
+    print_step "Services："
+    kubectl -n "$K3S_NAMESPACE" get svc 2>/dev/null || true
+}
+
+k3d_logs() {
+    local target="${1:-$APP_NAME}"
+    kubectl -n "$K3S_NAMESPACE" logs -l "app=${target}" --tail=100 --timestamps
+}
+
+k3d_logs_follow() {
+    local target="${1:-$APP_NAME}"
+    kubectl -n "$K3S_NAMESPACE" logs -l "app=${target}" -f --tail=100 --timestamps
+}
+
+k3d_stop() {
+    print_step "暂停 k3d 集群..."
+    k3d cluster stop "$K3D_CLUSTER_NAME"
+    print_info "集群已暂停（数据保留）"
+}
+
+k3d_start() {
+    print_step "恢复 k3d 集群..."
+    ensure_podman_env || return 1
+    k3d cluster start "$K3D_CLUSTER_NAME"
+    print_info "集群已恢复"
+}
+
+k3d_destroy() {
+    if confirm "确认销毁集群 ${K3D_CLUSTER_NAME}？（数据将丢失）"; then
+        k3d cluster delete "$K3D_CLUSTER_NAME"
+        print_info "集群已销毁"
+    fi
+}
+
 # --- 统一调度 ---
 do_start()   { "${CURRENT_MODE}_start"; }
 do_stop()    { "${CURRENT_MODE}_stop"; }
