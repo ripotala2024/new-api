@@ -1794,11 +1794,13 @@ menu_cluster() {
             echo "  1) 初始化集群 (setup)"
             echo "  2) 构建镜像 (build)"
             echo "  3) 部署应用 (deploy)"
-            echo "  4) 查看状态 (status)"
-            echo "  5) 查看日志 (logs)"
-            echo "  6) 暂停集群 (stop)"
-            echo "  7) 恢复集群 (start)"
-            echo "  8) 销毁集群 (destroy)"
+            echo "  4) 发布镜像到 COS (publish)"
+            echo "  5) 从 COS 拉取镜像 (pull)"
+            echo "  6) 查看状态 (status)"
+            echo "  7) 查看日志 (logs)"
+            echo "  8) 暂停集群 (stop)"
+            echo "  9) 恢复集群 (start)"
+            echo "  d) 销毁集群 (destroy)"
         elif [[ "$CURRENT_MODE" == "k3s" ]]; then
             header "K3s 集群管理"
             if [[ "$(uname)" != "Linux" ]]; then
@@ -1814,7 +1816,9 @@ menu_cluster() {
             echo "  6) 滚动升级 (upgrade)"
             echo "  7) 回滚 (rollback)"
             echo "  8) 扩缩容 (scale)"
-            echo "  9) 发布镜像 (publish)"
+            echo "  9) 发布镜像到 COS (publish)"
+            echo "  a) 从 COS 拉取镜像 (pull)"
+            echo "  b) 设置 latest 版本 (set-latest)"
             echo "  u) 卸载 K3s (uninstall) [仅 Linux]"
         else
             print_warn "集群管理仅在 k3s/k3d 模式下可用，当前模式: $(mode_label)"
@@ -1833,11 +1837,13 @@ menu_cluster() {
                 1) k3d_setup; pause ;;
                 2) k3d_build; pause ;;
                 3) k3d_deploy; pause ;;
-                4) k3d_status; pause ;;
-                5) k3d_logs; pause ;;
-                6) k3d_stop; pause ;;
-                7) k3d_start; pause ;;
-                8) k3d_destroy; pause ;;
+                4) cos_publish; pause ;;
+                5) cos_pull; pause ;;
+                6) k3d_status; pause ;;
+                7) k3d_logs; pause ;;
+                8) k3d_stop; pause ;;
+                9) k3d_start; pause ;;
+                d|D) k3d_destroy; pause ;;
                 q|Q) return ;;
                 *) print_warn "无效选择" ;;
             esac
@@ -1851,7 +1857,9 @@ menu_cluster() {
                 6) k3s_upgrade; pause ;;
                 7) k3s_rollback; pause ;;
                 8) k3s_scale; pause ;;
-                9) k3s_publish; pause ;;
+                9) cos_publish; pause ;;
+                a|A) cos_pull; pause ;;
+                b|B) cos_set_latest; pause ;;
                 u|U) k3s_uninstall; pause ;;
                 q|Q) return ;;
                 *) print_warn "无效选择" ;;
@@ -2065,7 +2073,7 @@ parse_args() {
                     exit 1
                 fi
                 ;;
-            start|stop|restart|status|logs|build|backup|export|health|publish|upgrade|rollback|scale|k3d|k3s)
+            start|stop|restart|status|logs|build|backup|export|health|publish|pull|set-latest|upgrade|rollback|scale|k3d|k3s)
                 cmd="$1"
                 ;;
             *)
@@ -2122,7 +2130,9 @@ parse_args() {
         export) ops_export_db_zip ;;
         import) ops_import_db_zip ;;
         health) ops_health_check ;;
-        publish) cos_publish ;;
+        publish) cos_publish "${extra_args[@]}" ;;
+        pull) cos_pull "${extra_args[@]}" ;;
+        set-latest) cos_set_latest "${extra_args[@]}" ;;
         upgrade) k3s_upgrade "${extra_args[0]:-}" ;;
         rollback) k3s_rollback ;;
         scale) k3s_scale "${extra_args[0]:-}" ;;
@@ -2132,6 +2142,8 @@ parse_args() {
                 setup)   k3d_setup ;;
                 build)   k3d_build ;;
                 deploy)  k3d_deploy ;;
+                publish) cos_publish ;;
+                pull)    cos_pull "${extra_args[@]:1}" ;;
                 status)  k3d_status ;;
                 logs)    k3d_logs "${extra_args[1]:-}" ;;
                 stop)    k3d_stop ;;
@@ -2144,6 +2156,8 @@ parse_args() {
                     echo "  setup    一键初始化 k3d 本地开发环境"
                     echo "  build    构建本地开发镜像"
                     echo "  deploy   部署到 k3d 集群"
+                    echo "  publish  发布镜像到 COS"
+                    echo "  pull     从 COS 拉取镜像"
                     echo "  status   查看集群状态"
                     echo "  logs     查看 Pod 日志"
                     echo "  stop     暂停集群"
@@ -2164,7 +2178,9 @@ parse_args() {
                 upgrade)   k3s_upgrade "${extra_args[1]:-}" ;;
                 rollback)  k3s_rollback ;;
                 scale)     k3s_scale "${extra_args[1]:-}" ;;
-                publish)   k3s_publish ;;
+                publish)   cos_publish ;;
+                pull)        cos_pull "${extra_args[@]:1}" ;;
+                set-latest)  cos_set_latest "${extra_args[@]:1}" ;;
                 uninstall) k3s_uninstall ;;
                 *)
                     echo "用法: manage.sh k3s <command>"
@@ -2180,6 +2196,8 @@ parse_args() {
                     echo "  rollback   回滚到上一版本"
                     echo "  scale      扩缩容"
                     echo "  publish    发布镜像到 COS"
+                    echo "  pull       从 COS 拉取镜像"
+                    echo "  set-latest 设置 latest 版本"
                     echo "  uninstall  卸载 K3s"
                     ;;
             esac
