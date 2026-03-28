@@ -501,23 +501,95 @@ k3s_logs_follow() {
     kubectl -n "$K3S_NAMESPACE" logs -l app="$APP_NAME" -f --tail=100 --timestamps
 }
 
-k3s_publish() {
+cos_publish() {
+    header "发布镜像到 COS"
+    cos_check_deps || return 1
+    ensure_podman_env || return 1
+
     local version
     version=$(get_version)
-    local tar_file="${APP_NAME}-${version}.tar.gz"
+    if [[ -z "$version" || "$version" == "unknown" ]]; then
+        print_error "VERSION 文件为空，请先设置版本号"
+        return 1
+    fi
 
-    print_step "导出镜像..."
-    podman save "${APP_NAME}:local" | gzip > "/tmp/${tar_file}"
+    local platform
+    platform=$(detect_platform)
+    local os="${platform%-*}"
+    local arch="${platform#*-}"
+    local set_latest=true
 
-    print_step "上传到 COS..."
-    coscli cp "/tmp/${tar_file}" "cos://new-api-releases/${tar_file}"
+    # 解析参数
+    for arg in "$@"; do
+        case "$arg" in
+            --no-latest) set_latest=false ;;
+        esac
+    done
 
-    local manifest="{\"latest\":\"${version}\",\"file\":\"${tar_file}\",\"versions\":[{\"version\":\"${version}\",\"file\":\"${tar_file}\",\"date\":\"$(date +%Y-%m-%d)\"}]}"
-    echo "$manifest" > /tmp/manifest.json
-    coscli cp /tmp/manifest.json "cos://new-api-releases/manifest.json"
+    print_info "版本: ${version} | 平台: ${platform}"
+    echo ""
 
-    rm -f "/tmp/${tar_file}" /tmp/manifest.json
-    print_info "镜像已发布: ${version}"
+    for image in "${COS_IMAGES[@]}"; do
+        local tar_name="${image}-${version}-${os}-${arch}.tar.gz"
+        local tar_path="/tmp/${tar_name}"
+
+        # 导出镜像
+        print_step "[${image}] 导出镜像..."
+        if ! podman save "${image}:local" | gzip > "$tar_path"; then
+            print_error "[${image}] 导出失败，跳过"
+            rm -f "$tar_path"
+            continue
+        fi
+        local size
+        size=$(du -h "$tar_path" | cut -f1 | tr -d ' ')
+        print_info "[${image}] 导出完成: ${tar_name} (${size})"
+
+        # 上传到 COS
+        print_step "[${image}] 上传到 COS..."
+        if ! coscli cp "$tar_path" "$(cos_url "$image" "$tar_name")"; then
+            print_error "[${image}] 上传失败"
+            rm -f "$tar_path"
+            continue
+        fi
+        print_info "[${image}] 上传完成"
+
+        # 更新 manifest
+        print_step "[${image}] 更新 manifest..."
+        local manifest_file
+        manifest_file=$(cos_download_manifest "$image")
+
+        # 去重：删除同版本同平台的旧条目，追加新条目
+        local new_entry
+        new_entry=$(jq -n \
+            --arg ver "$version" \
+            --arg os "$os" \
+            --arg arch "$arch" \
+            --arg file "$tar_name" \
+            --arg date "$(date +%Y-%m-%d)" \
+            --arg size "$size" \
+            '{version:$ver, os:$os, arch:$arch, file:$file, date:$date, size:$size}')
+
+        jq --arg ver "$version" --arg os "$os" --arg arch "$arch" \
+            '.versions = [.versions[] | select(.version != $ver or .os != $os or .arch != $arch)]' \
+            "$manifest_file" > "${manifest_file}.tmp" && mv "${manifest_file}.tmp" "$manifest_file"
+
+        jq --argjson entry "$new_entry" \
+            '.versions += [$entry]' \
+            "$manifest_file" > "${manifest_file}.tmp" && mv "${manifest_file}.tmp" "$manifest_file"
+
+        # 更新 latest
+        if $set_latest; then
+            jq --arg ver "$version" '.latest = $ver' \
+                "$manifest_file" > "${manifest_file}.tmp" && mv "${manifest_file}.tmp" "$manifest_file"
+        fi
+
+        cos_upload_manifest "$image"
+        rm -f "$tar_path"
+        print_info "[${image}] 发布完成"
+        echo ""
+    done
+
+    print_info "所有镜像发布完成: v${version} (${platform})"
 }
 
 # --- 统一调度 ---
@@ -1345,7 +1417,7 @@ parse_args() {
         export) ops_export_db_zip ;;
         import) ops_import_db_zip ;;
         health) ops_health_check ;;
-        publish) k3s_publish ;;
+        publish) cos_publish ;;
         upgrade) k3s_upgrade "${extra_args[0]:-}" ;;
         rollback) k3s_rollback ;;
         scale) k3s_scale "${extra_args[0]:-}" ;;
