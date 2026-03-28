@@ -745,6 +745,53 @@ cos_pull() {
     print_info "镜像拉取完成"
 }
 
+cos_set_latest() {
+    local image="${1:-}"
+    local version="${2:-}"
+
+    if [[ -z "$image" || -z "$version" ]]; then
+        print_error "用法: manage.sh set-latest <镜像名> <版本号>"
+        print_info "可用镜像: ${COS_IMAGES[*]}"
+        return 1
+    fi
+
+    # 验证镜像名
+    local valid=false
+    for img in "${COS_IMAGES[@]}"; do
+        [[ "$img" == "$image" ]] && valid=true && break
+    done
+    if ! $valid; then
+        print_error "未知镜像: ${image}"
+        print_info "可用镜像: ${COS_IMAGES[*]}"
+        return 1
+    fi
+
+    cos_check_deps || return 1
+
+    print_step "获取 ${image} 的 manifest..."
+    local manifest_file
+    manifest_file=$(cos_download_manifest "$image")
+
+    # 验证版本存在
+    local exists
+    exists=$(jq --arg ver "$version" '[.versions[] | select(.version == $ver)] | length' "$manifest_file")
+    if (( exists == 0 )); then
+        print_error "版本 ${version} 不存在于 ${image} 的 manifest 中"
+        print_info "可用版本:"
+        jq -r '.versions[] | "  \(.version) (\(.os)-\(.arch))"' "$manifest_file"
+        return 1
+    fi
+
+    local old_latest
+    old_latest=$(jq -r '.latest // ""' "$manifest_file")
+
+    jq --arg ver "$version" '.latest = $ver' \
+        "$manifest_file" > "${manifest_file}.tmp" && mv "${manifest_file}.tmp" "$manifest_file"
+
+    cos_upload_manifest "$image"
+    print_info "${image} latest: ${old_latest:-无} → ${version}"
+}
+
 # --- 统一调度 ---
 do_start()   { "${CURRENT_MODE}_start"; }
 do_stop()    { "${CURRENT_MODE}_stop"; }
