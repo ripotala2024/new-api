@@ -503,6 +503,191 @@ k3s_publish() {
     print_info "镜像已发布: ${version}"
 }
 
+# --- k3s 集群安装与管理（从 k3s-init.sh 合入）---
+
+k3s_check_system() {
+    if [[ "$(uname)" != "Linux" ]]; then
+        print_error "K3s 仅支持 Linux 系统"
+        return 1
+    fi
+    if [[ $EUID -ne 0 ]]; then
+        print_error "请使用 root 或 sudo 运行"
+        return 1
+    fi
+    local mem_mb
+    mem_mb=$(free -m | awk '/Mem:/{print $2}')
+    local cpu_count
+    cpu_count=$(nproc)
+    print_info "系统: $(uname -r) | CPU: ${cpu_count} 核 | 内存: ${mem_mb} MB"
+    if (( mem_mb < 1024 )); then
+        print_warn "内存不足 1GB，可能影响稳定性"
+    fi
+}
+
+k3s_setup() {
+    header "安装 K3s 主节点"
+    k3s_check_system || return 1
+
+    if ! confirm "开始安装 K3s 主节点？"; then
+        print_info "已取消"; return
+    fi
+
+    local install_args="--disable=traefik"
+    if command -v podman &>/dev/null; then
+        print_info "检测到 Podman，将配置为容器运行时"
+        install_args="${install_args} --container-runtime-endpoint=unix:///run/podman/podman.sock"
+    fi
+
+    print_step "下载并安装 K3s..."
+    curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server ${install_args}" sh -
+
+    print_step "等待集群就绪..."
+    local retries=30
+    while (( retries > 0 )); do
+        if kubectl get nodes &>/dev/null; then break; fi
+        sleep 2
+        (( retries-- ))
+    done
+
+    if (( retries == 0 )); then
+        print_error "K3s 启动超时"
+        return 1
+    fi
+
+    mkdir -p ~/.kube
+    cp /etc/rancher/k3s/k3s.yaml ~/.kube/config
+    chmod 600 ~/.kube/config
+    print_info "K3s 主节点安装完成"
+
+    local token master_ip
+    token=$(cat /var/lib/rancher/k3s/server/node-token)
+    master_ip=$(hostname -I | awk '{print $1}')
+
+    echo ""
+    print_info "加入集群信息:"
+    print_step "主节点 IP: ${master_ip}"
+    print_step "Token: ${token}"
+    echo ""
+    print_info "在工作节点上运行: ./manage.sh k3s join"
+}
+
+k3s_join() {
+    header "加入 K3s 集群"
+    k3s_check_system || return 1
+
+    local master_ip token
+    echo -en "${CYAN}请输入主节点 IP 地址: ${NC}"
+    read -r master_ip
+    echo -en "${CYAN}请输入节点 Token: ${NC}"
+    read -r token
+
+    if [[ -z "$master_ip" || -z "$token" ]]; then
+        print_error "IP 和 Token 不能为空"
+        return 1
+    fi
+
+    if ! confirm "确认加入集群 ${master_ip}？"; then
+        print_info "已取消"; return
+    fi
+
+    print_step "加入集群中..."
+    curl -sfL https://get.k3s.io | K3S_URL="https://${master_ip}:6443" K3S_TOKEN="${token}" sh -
+
+    print_info "工作节点已加入集群"
+}
+
+k3s_traefik() {
+    header "安装 Traefik Ingress"
+
+    if ! check_cmd kubectl; then
+        print_error "kubectl 未找到，请先安装 K3s"
+        return 1
+    fi
+
+    if ! check_cmd helm; then
+        if confirm "Helm 未安装，是否自动安装？"; then
+            curl -sfL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+        else
+            print_error "需要 Helm 来安装 Traefik"
+            return 1
+        fi
+    fi
+    print_step "添加 Traefik Helm 仓库..."
+    helm repo add traefik https://traefik.github.io/charts 2>/dev/null || true
+    helm repo update
+
+    print_step "安装 Traefik..."
+    helm upgrade --install traefik traefik/traefik \
+        --namespace kube-system \
+        --set ports.web.port=80 \
+        --set ports.websecure.port=443 \
+        --set ingressRoute.dashboard.enabled=true \
+        --set providers.kubernetesIngress.enabled=true \
+        --set logs.general.level=INFO
+
+    print_info "Traefik 安装完成"
+}
+
+k3s_deploy_app() {
+    header "部署应用到 K3s 集群"
+
+    if ! check_cmd kubectl; then
+        print_error "kubectl 未找到"
+        return 1
+    fi
+    if [[ ! -d "$K3S_DEPLOY_DIR" ]]; then
+        print_error "部署目录不存在: ${K3S_DEPLOY_DIR}"
+        return 1
+    fi
+
+    print_warn "请确认以下配置已修改："
+    print_step "deploy/k3s/secret.yaml    — 数据库密码、JWT Secret"
+    print_step "deploy/k3s/ingress.yaml   — 域名配置"
+    print_step "deploy/k3s/configmap.yaml — 环境变量"
+    echo ""
+
+    if ! confirm "配置已就绪，开始部署？"; then
+        print_info "已取消"; return
+    fi
+    local files=(namespace.yaml secret.yaml configmap.yaml postgres.yaml redis.yaml deployment.yaml service.yaml ingress.yaml hpa.yaml panel.yaml)
+    for f in "${files[@]}"; do
+        local filepath="${K3S_DEPLOY_DIR}/${f}"
+        if [[ -f "$filepath" ]]; then
+            print_step "部署 ${f}..."
+            kubectl apply -f "$filepath"
+        fi
+    done
+
+    print_step "等待 Pod 就绪..."
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$APP_NAME" --timeout=120s || true
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/panel --timeout=120s || true
+
+    echo ""
+    k3s_status
+    print_info "部署完成"
+}
+
+k3s_uninstall() {
+    header "卸载 K3s"
+
+    if ! confirm "确认卸载 K3s？所有数据将丢失！"; then
+        print_info "已取消"; return
+    fi
+
+    if [[ -f /usr/local/bin/k3s-uninstall.sh ]]; then
+        print_step "卸载 K3s Server..."
+        /usr/local/bin/k3s-uninstall.sh
+    elif [[ -f /usr/local/bin/k3s-agent-uninstall.sh ]]; then
+        print_step "卸载 K3s Agent..."
+        /usr/local/bin/k3s-agent-uninstall.sh
+    else
+        print_warn "未找到 K3s 卸载脚本"
+        return 1
+    fi
+
+    print_info "K3s 已卸载"
+}
+
 # === k3d 本地开发集群 ===
 
 k3d_setup() {
@@ -1431,7 +1616,7 @@ parse_args() {
                     exit 1
                 fi
                 ;;
-            start|stop|restart|status|logs|build|backup|export|health|publish|upgrade|rollback|scale|k3d)
+            start|stop|restart|status|logs|build|backup|export|health|publish|upgrade|rollback|scale|k3d|k3s)
                 cmd="$1"
                 ;;
             *)
@@ -1515,6 +1700,38 @@ parse_args() {
                     echo "  stop     暂停集群"
                     echo "  start    恢复集群"
                     echo "  destroy  销毁集群"
+                    ;;
+            esac
+            ;;
+        k3s)
+            local subcmd="${extra_args[0]:-}"
+            case "$subcmd" in
+                setup)     k3s_setup ;;
+                join)      k3s_join ;;
+                traefik)   k3s_traefik ;;
+                deploy)    k3s_deploy_app ;;
+                status)    k3s_status ;;
+                logs)      k3s_logs "${extra_args[1]:-100}" ;;
+                upgrade)   k3s_upgrade "${extra_args[1]:-}" ;;
+                rollback)  k3s_rollback ;;
+                scale)     k3s_scale "${extra_args[1]:-}" ;;
+                publish)   k3s_publish ;;
+                uninstall) k3s_uninstall ;;
+                *)
+                    echo "用法: manage.sh k3s <command>"
+                    echo ""
+                    echo "可用命令:"
+                    echo "  setup      安装 K3s 主节点"
+                    echo "  join       加入集群（工作节点）"
+                    echo "  traefik    安装 Traefik Ingress"
+                    echo "  deploy     部署应用到集群"
+                    echo "  status     查看集群状态"
+                    echo "  logs       查看 Pod 日志"
+                    echo "  upgrade    滚动升级"
+                    echo "  rollback   回滚到上一版本"
+                    echo "  scale      扩缩容"
+                    echo "  publish    发布镜像到 COS"
+                    echo "  uninstall  卸载 K3s"
                     ;;
             esac
             ;;
