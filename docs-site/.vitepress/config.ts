@@ -93,15 +93,32 @@ export default defineConfig({
       },
       {
         text: 'API 接口文档',
-        collapsed: true,
+        collapsed: false,
         items: [
           { text: '接口概览', link: '/api/overview' },
-          { text: '聊天补全', link: '/api/chat' },
-          { text: '文本补全', link: '/api/completions' },
-          { text: '图像生成', link: '/api/images' },
-          { text: '语音', link: '/api/audio' },
-          { text: '嵌入', link: '/api/embeddings' },
-          { text: '审查', link: '/api/moderation' },
+          {
+            text: 'OpenAI 协议',
+            collapsed: true,
+            items: [
+              { text: '聊天补全', link: '/api/openai/chat' },
+              { text: 'Responses API', link: '/api/openai/responses' },
+              { text: '图像生成', link: '/api/openai/images' },
+            ],
+          },
+          {
+            text: 'Anthropic 协议',
+            collapsed: true,
+            items: [
+              { text: 'Messages', link: '/api/anthropic/messages' },
+            ],
+          },
+          {
+            text: 'Gemini 协议',
+            collapsed: true,
+            items: [
+              { text: 'generateContent', link: '/api/gemini/generate' },
+            ],
+          },
         ],
       },
       {
