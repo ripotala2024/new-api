@@ -950,7 +950,15 @@ registry_detect_platform() {
 registry_gen_tag() {
     local version
     version=$(get_version)
-    echo "${version}-$(date +'%Y%m%d')"
+    local base="${version}-$(date +'%Y%m%d')"
+    # 如果传入了平台参数且是单平台，追加架构后缀
+    local platform="${1:-}"
+    if [[ -n "$platform" && "$platform" != *","* ]]; then
+        local arch="${platform##*/}"  # linux/arm64 → arm64
+        echo "${base}-${arch}"
+    else
+        echo "$base"
+    fi
 }
 
 registry_full_image() {
@@ -1047,7 +1055,7 @@ registry_publish() {
     fi
 
     local tag
-    tag=$(registry_gen_tag)
+    tag=$(registry_gen_tag "$platform")
     local is_multi=false
     [[ "$platform" == *","* ]] && is_multi=true
 

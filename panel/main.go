@@ -70,6 +70,7 @@ func main() {
 		// Registry 镜像管理
 		api.GET("/registry/tags", handler.GetRegistryTags)
 		api.GET("/registry/current", handler.GetRegistryCurrentVersions)
+		api.GET("/registry/platform", handler.GetNodePlatform)
 		api.POST("/registry/upgrade", handler.RegistryUpgrade)
 		api.POST("/registry/restart", handler.RestartDeployment)
 

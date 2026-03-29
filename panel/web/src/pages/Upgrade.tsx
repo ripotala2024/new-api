@@ -5,6 +5,7 @@ import axios from 'axios'
 interface TagInfo {
   tag: string
   created: string
+  platform: string
 }
 
 interface CurrentVersions {
@@ -17,7 +18,7 @@ const IMAGE_TABS = [
   { key: 'new-api-docs', label: 'Docs' },
 ]
 
-function ImageTab({ image, currentImage }: { image: string; currentImage: string }) {
+function ImageTab({ image, currentImage, nodeArch }: { image: string; currentImage: string; nodeArch: string }) {
   const [tags, setTags] = useState<TagInfo[]>([])
   const [loading, setLoading] = useState(true)
   const [upgrading, setUpgrading] = useState(false)
@@ -72,6 +73,9 @@ function ImageTab({ image, currentImage }: { image: string; currentImage: string
   // 从完整镜像路径中提取 tag
   const currentTag = currentImage?.split(':').pop() || ''
 
+  const isCompatible = (platform: string) =>
+    platform === 'multi' || !nodeArch || platform === nodeArch
+
   const columns = [
     {
       title: '版本',
@@ -83,20 +87,34 @@ function ImageTab({ image, currentImage }: { image: string; currentImage: string
         </span>
       ),
     },
+    {
+      title: '平台',
+      dataIndex: 'platform',
+      key: 'platform',
+      render: (platform: string) => (
+        <Tag color={isCompatible(platform) ? 'blue' : 'red'}>
+          {platform}
+        </Tag>
+      ),
+    },
     { title: '日期', dataIndex: 'created', key: 'created' },
     {
       title: '操作',
       key: 'action',
-      render: (_: unknown, record: TagInfo) =>
-        record.tag === currentTag ? null : (
+      render: (_: unknown, record: TagInfo) => {
+        if (record.tag === currentTag) return null
+        const compat = isCompatible(record.platform)
+        return (
           <Button
             size="small"
             loading={upgrading}
+            disabled={!compat}
             onClick={() => handleUpgrade(record.tag)}
           >
-            升级到此版本
+            {compat ? '升级到此版本' : '平台不兼容'}
           </Button>
-        ),
+        )
+      },
     },
   ]
 
@@ -121,12 +139,19 @@ function ImageTab({ image, currentImage }: { image: string; currentImage: string
 
 export default function Upgrade() {
   const [currentVersions, setCurrentVersions] = useState<CurrentVersions>({})
+  const [nodeArch, setNodeArch] = useState('')
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    axios.get('/api/registry/current')
-      .then(res => setCurrentVersions(res.data.data || {}))
-      .catch(() => Toast.error('获取当前版本失败'))
+    Promise.all([
+      axios.get('/api/registry/current'),
+      axios.get('/api/registry/platform'),
+    ])
+      .then(([versionsRes, platformRes]) => {
+        setCurrentVersions(versionsRes.data.data || {})
+        setNodeArch(platformRes.data.data?.arch || '')
+      })
+      .catch(() => Toast.error('获取版本信息失败'))
       .finally(() => setLoading(false))
   }, [])
 
@@ -146,6 +171,7 @@ export default function Upgrade() {
               <ImageTab
                 image={tab.key}
                 currentImage={currentVersions[tab.key] || ''}
+                nodeArch={nodeArch}
               />
             </TabPane>
           ))}

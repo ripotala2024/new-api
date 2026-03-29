@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api-panel/internal/k8s"
 	"github.com/QuantumNous/new-api-panel/internal/registry"
@@ -67,6 +68,25 @@ func GetRegistryCurrentVersions(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": result})
 }
 
+// getNodeArch 获取集群节点架构
+func getNodeArch() string {
+	nodes, err := k8s.Client().ListNodes()
+	if err != nil || len(nodes) == 0 {
+		return ""
+	}
+	return nodes[0].Status.NodeInfo.Architecture
+}
+
+// GetNodePlatform 返回集群节点架构信息
+func GetNodePlatform(c *gin.Context) {
+	arch := getNodeArch()
+	if arch == "" {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "无法获取节点架构"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": gin.H{"arch": arch}})
+}
+
 // RegistryUpgrade 升级指定镜像到目标版本
 func RegistryUpgrade(c *gin.Context) {
 	var req struct {
@@ -82,6 +102,18 @@ func RegistryUpgrade(c *gin.Context) {
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown image: " + req.Image})
 		return
+	}
+
+	// 平台兼容性检查
+	tagPlatform := registry.ExtractPlatformFromTag(req.Tag)
+	if tagPlatform != "multi" {
+		nodeArch := getNodeArch()
+		if nodeArch != "" && !strings.EqualFold(tagPlatform, nodeArch) {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "平台不兼容: 镜像为 " + tagPlatform + "，节点为 " + nodeArch,
+			})
+			return
+		}
 	}
 
 	cfg, err := registry.LoadConfig()

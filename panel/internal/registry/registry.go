@@ -19,8 +19,9 @@ type Config struct {
 }
 
 type TagInfo struct {
-	Tag     string `json:"tag"`
-	Created string `json:"created"`
+	Tag      string `json:"tag"`
+	Created  string `json:"created"`
+	Platform string `json:"platform"`
 }
 
 func LoadConfig() (*Config, error) {
@@ -67,8 +68,9 @@ func (c *Config) ListTags(image string) ([]TagInfo, error) {
 	var tags []TagInfo
 	for _, t := range result.Tags {
 		tags = append(tags, TagInfo{
-			Tag:     t,
-			Created: extractDateFromTag(t),
+			Tag:      t,
+			Created:  extractDateFromTag(t),
+			Platform: ExtractPlatformFromTag(t),
 		})
 	}
 
@@ -79,14 +81,26 @@ func (c *Config) ListTags(image string) ([]TagInfo, error) {
 	return tags, nil
 }
 
-// extractDateFromTag 从 "0.1.0-dev-20260329" 格式中提取日期部分
+// extractDateFromTag 从 "0.1.0-20260329-arm64" 格式中提取日期部分
 func extractDateFromTag(tag string) string {
 	parts := strings.Split(tag, "-")
-	if len(parts) > 0 {
-		last := parts[len(parts)-1]
-		if len(last) == 8 { // YYYYMMDD
-			return last[:4] + "-" + last[4:6] + "-" + last[6:8]
+	for _, p := range parts {
+		if len(p) == 8 && p >= "20" && p[0] >= '0' && p[0] <= '9' {
+			return p[:4] + "-" + p[4:6] + "-" + p[6:8]
 		}
 	}
 	return ""
+}
+
+// ExtractPlatformFromTag 从 tag 末尾提取架构标识
+// "0.1.0-20260329-arm64" → "arm64", "0.1.0-20260329-amd64" → "amd64"
+// 无架构后缀（多平台 manifest）→ "multi"
+func ExtractPlatformFromTag(tag string) string {
+	knownArch := map[string]bool{"amd64": true, "arm64": true, "arm": true, "s390x": true, "ppc64le": true}
+	parts := strings.Split(tag, "-")
+	last := parts[len(parts)-1]
+	if knownArch[last] {
+		return last
+	}
+	return "multi"
 }
