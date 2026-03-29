@@ -1,0 +1,22 @@
+# deploy/k3s-external-db/service-external-pg.yaml
+# 保持 Service 名为 "postgres"，这样 K3S 内部 DNS 解析不变
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: new-api
+spec:
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: postgres
+  namespace: new-api
+subsets:
+  - addresses:
+      - ip: HOST_IP_PLACEHOLDER  # 替换为宿主机实际 IP
+    ports:
+      - port: 5432
