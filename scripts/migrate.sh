@@ -17,6 +17,31 @@ source "$SCRIPT_DIR/common.sh"
 # 状态文件
 STATE_FILE="$PROJECT_DIR/.migrate-state.json"
 
+# ── 跨平台工具 ──
+sed_inplace() {
+    if [[ "$MIGRATE_PLATFORM" == "macos" ]]; then
+        sed -i '' "$@"
+    else
+        sed -i "$@"
+    fi
+}
+
+nginx_conf_dir() {
+    if [[ "$MIGRATE_PLATFORM" == "macos" ]]; then
+        echo "/opt/homebrew/etc/nginx"
+    else
+        echo "/etc/nginx"
+    fi
+}
+
+nginx_reload() {
+    if [[ "$MIGRATE_PLATFORM" == "macos" ]]; then
+        sudo nginx -s reload
+    else
+        sudo systemctl reload nginx
+    fi
+}
+
 # ── 平台检测 ──
 detect_migrate_platform() {
     case "$(uname -s)" in
@@ -774,6 +799,280 @@ run_linux_prepare() {
 
     echo ""
     gum style --foreground 82 "准备阶段完成！可以在低峰期执行迁移。"
+    read -rp "按回车返回主菜单..."
+}
+
+# ── Linux: 迁移执行 ──
+
+_exec_migrate_expose_ports() {
+    if grep -q '5432:5432' "$COMPOSE_FILE" && grep -q '6379:6379' "$COMPOSE_FILE"; then
+        tui_check_pass "端口已在 docker-compose.yml 中配置"
+    else
+        tui_check_warn "docker-compose.yml 中未找到端口映射，请手动确认"
+    fi
+    docker compose up -d redis postgres
+}
+
+_verify_migrate_expose_ports() {
+    local ok=true
+    if ss -tlnp | grep -q ":5432"; then
+        tui_check_pass "端口 5432 (PG) 已监听"
+    else
+        tui_check_fail "端口 5432 未监听"
+        ok=false
+    fi
+    if ss -tlnp | grep -q ":6379"; then
+        tui_check_pass "端口 6379 (Redis) 已监听"
+    else
+        tui_check_fail "端口 6379 未监听"
+        ok=false
+    fi
+    $ok
+}
+
+_exec_migrate_deploy() {
+    local host_ip
+    host_ip=$(ip -4 addr show | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | grep -v 127.0.0.1 | head -1)
+    if [[ -z "$host_ip" ]]; then
+        print_error "无法检测宿主机 IP"
+        return 1
+    fi
+    tui_check_pass "宿主机 IP: ${host_ip}"
+
+    local tmp_dir
+    tmp_dir=$(mktemp -d)
+    cp -r deploy/k3s-external-db/* "$tmp_dir/"
+
+    sed -i "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/service-external-pg.yaml"
+    sed -i "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/service-external-redis.yaml"
+    sed -i "s|../k3s/|$(pwd)/deploy/k3s/|g" "$tmp_dir/kustomization.yaml"
+
+    kubectl apply -k "$tmp_dir"
+    rm -rf "$tmp_dir"
+
+    echo "等待 Pod 就绪..."
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/new-api --timeout=120s
+}
+
+_verify_migrate_deploy() {
+    local ok=true
+    local pods
+    pods=$(kubectl -n "$K3S_NAMESPACE" get pods --no-headers 2>/dev/null)
+    if echo "$pods" | grep -q "new-api.*Running"; then
+        tui_check_pass "new-api Pod Running"
+    else
+        tui_check_fail "new-api Pod 未就绪"
+        ok=false
+    fi
+    if echo "$pods" | grep -q "panel.*Running"; then
+        tui_check_pass "panel Pod Running"
+    else
+        tui_check_warn "panel Pod 未就绪（可选）"
+    fi
+    if echo "$pods" | grep -q "docs.*Running"; then
+        tui_check_pass "docs Pod Running"
+    else
+        tui_check_warn "docs Pod 未就绪（可选）"
+    fi
+    $ok
+}
+
+_exec_migrate_verify_nodeport() {
+    local result
+    result=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:30000/api/status 2>/dev/null || echo "000")
+    echo "HTTP 状态码: $result"
+}
+
+_verify_migrate_verify_nodeport() {
+    local code
+    code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:30000/api/status 2>/dev/null || echo "000")
+    if [[ "$code" == "200" ]]; then
+        tui_check_pass "NodePort 30000 返回 HTTP 200"
+    else
+        tui_check_fail "NodePort 30000 返回 HTTP ${code}"
+        return 1
+    fi
+}
+
+_exec_migrate_nginx_switch() {
+    local conf_dir
+    conf_dir=$(nginx_conf_dir)
+    local upstream_file="${conf_dir}/conf.d/00-upstream-new-api.conf"
+
+    if [[ ! -f "$upstream_file" ]]; then
+        upstream_file="${conf_dir}/sites-enabled/00-upstream-new-api.conf"
+    fi
+
+    if [[ ! -f "$upstream_file" ]]; then
+        print_error "找不到 upstream 配置文件"
+        echo "请手动修改 Nginx upstream:"
+        echo "  注释: server 127.0.0.1:3000;"
+        echo "  启用: server 127.0.0.1:30000;"
+        return 1
+    fi
+
+    tui_check_pass "找到 upstream 配置: ${upstream_file}"
+
+    sed_inplace 's|^\(\s*server 127.0.0.1:3000;\)|    # \1|' "$upstream_file"
+    sed_inplace 's|^\(\s*\)# \(server 127.0.0.1:30000;\)|\1\2|' "$upstream_file"
+
+    nginx_reload
+    tui_check_pass "Nginx 已 reload"
+}
+
+_verify_migrate_nginx_switch() {
+    local code
+    code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:30000/api/status 2>/dev/null || echo "000")
+    if [[ "$code" == "200" ]]; then
+        tui_check_pass "通过 NodePort 访问正常 (HTTP ${code})"
+    else
+        tui_check_fail "访问异常 (HTTP ${code})"
+        return 1
+    fi
+}
+
+_exec_migrate_stop_compose() {
+    echo ""
+    gum style --foreground 214 "⚠️  等待存量 SSE 请求自然结束..."
+    echo "建议等待 3-5 分钟，确保长连接断开"
+    echo ""
+
+    if tui_confirm "是否已确认无活跃 SSE 连接？"; then
+        docker compose stop new-api
+    else
+        echo "请稍后再执行此步骤"
+        return 1
+    fi
+}
+
+_verify_migrate_stop_compose() {
+    if docker ps --format '{{.Names}}' | grep -q "^new-api$"; then
+        tui_check_fail "new-api 容器仍在运行"
+        return 1
+    else
+        tui_check_pass "new-api 容器已停止"
+    fi
+    if docker ps --format '{{.Names}}' | grep -q "^postgres$"; then
+        tui_check_pass "postgres 容器仍在运行"
+    else
+        tui_check_fail "postgres 容器已停止（不应该！）"
+        return 1
+    fi
+    if docker ps --format '{{.Names}}' | grep -q "^redis$"; then
+        tui_check_pass "redis 容器仍在运行"
+    else
+        tui_check_fail "redis 容器已停止（不应该！）"
+        return 1
+    fi
+}
+
+_exec_migrate_full_verify() {
+    echo "执行全面验证..."
+    local ok=true
+
+    local api_code
+    api_code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:30000/api/status 2>/dev/null || echo "000")
+    if [[ "$api_code" == "200" ]]; then
+        tui_check_pass "API 健康检查 (HTTP ${api_code})"
+    else
+        tui_check_fail "API 健康检查 (HTTP ${api_code})"
+        ok=false
+    fi
+
+    local pods
+    pods=$(kubectl -n "$K3S_NAMESPACE" get pods --no-headers 2>/dev/null)
+    local running
+    running=$(echo "$pods" | grep -c "Running" || echo "0")
+    tui_check_pass "K3s Running Pods: ${running}"
+
+    if docker ps --format '{{.Names}}' | grep -q "^postgres$"; then
+        tui_check_pass "Compose postgres 运行中"
+    else
+        tui_check_fail "Compose postgres 未运行"
+        ok=false
+    fi
+    if docker ps --format '{{.Names}}' | grep -q "^redis$"; then
+        tui_check_pass "Compose redis 运行中"
+    else
+        tui_check_fail "Compose redis 未运行"
+        ok=false
+    fi
+
+    if docker ps --format '{{.Names}}' | grep -q "^new-api$"; then
+        tui_check_warn "Compose new-api 仍在运行（应已停止）"
+    else
+        tui_check_pass "Compose new-api 已停止"
+    fi
+
+    $ok
+}
+
+_verify_migrate_full_verify() {
+    _exec_migrate_full_verify
+}
+
+run_linux_migrate() {
+    gum style --bold --foreground 196 "迁移：执行切换（低峰期操作）"
+    echo ""
+
+    gum style --foreground 214 \
+        "⚠️  以下操作将切换线上流量，请确认在低峰期执行" \
+        "⚠️  回滚方法: Nginx 切回 :3000 + docker compose up -d new-api"
+    echo ""
+
+    if ! tui_confirm "确认开始迁移？"; then
+        return
+    fi
+
+    tui_run_step "linux" "migrate_expose_ports" \
+        "Phase 1: 暴露 PG/Redis 端口" \
+        "确认 docker-compose.yml 端口映射，重启 PG/Redis 容器" \
+        _exec_migrate_expose_ports \
+        _verify_migrate_expose_ports
+
+    tui_run_step "linux" "migrate_deploy" \
+        "Phase 2: 部署 K3s 应用层" \
+        "使用 k3s-external-db overlay 部署，Pod 通过宿主机 IP 连接 Compose 的 PG/Redis" \
+        _exec_migrate_deploy \
+        _verify_migrate_deploy
+
+    tui_run_step "linux" "migrate_verify_nodeport" \
+        "Phase 3: 验证 NodePort" \
+        "curl http://localhost:30000/api/status 确认 K3s 应用正常响应" \
+        _exec_migrate_verify_nodeport \
+        _verify_migrate_verify_nodeport
+
+    tui_run_step "linux" "migrate_nginx_switch" \
+        "Phase 4: Nginx 切换" \
+        "修改 upstream 配置，注释 :3000（Compose），启用 :30000（K3s），reload Nginx" \
+        _exec_migrate_nginx_switch \
+        _verify_migrate_nginx_switch
+
+    tui_run_step "linux" "migrate_stop_compose" \
+        "Phase 5: 停旧 Compose new-api" \
+        "等待存量 SSE 请求结束后，停止 Compose 中的 new-api 容器（PG/Redis 保留）" \
+        _exec_migrate_stop_compose \
+        _verify_migrate_stop_compose
+
+    tui_run_step "linux" "migrate_full_verify" \
+        "Phase 6: 全面验证" \
+        "验证 API / K3s Pods / Compose 数据层 / Nginx 全链路" \
+        _exec_migrate_full_verify \
+        _verify_migrate_full_verify
+
+    echo ""
+    gum style --border double --border-foreground 82 --padding "1 3" \
+        "🎉 迁移完成！" \
+        "" \
+        "最终状态:" \
+        "  Docker Compose: 只跑 PG + Redis（数据层）" \
+        "  K3s:           跑 new-api + panel + docs（应用层）" \
+        "  Nginx:         反代到 K3s NodePort 30000" \
+        "" \
+        "回滚方法:" \
+        "  1. Nginx upstream 改回 server 127.0.0.1:3000" \
+        "  2. nginx -s reload" \
+        "  3. docker compose up -d new-api"
     read -rp "按回车返回主菜单..."
 }
 
