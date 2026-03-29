@@ -35,6 +35,15 @@ MODE_FILE="./.manage-mode"
 COS_BUCKET="lingmiao-token-1362340643"
 COS_IMAGES=("new-api" "new-api-panel")
 
+# --- Registry 镜像仓库 ---
+REGISTRY_URL="${REGISTRY_URL:-}"
+REGISTRY_USERNAME="${REGISTRY_USERNAME:-}"
+REGISTRY_PASSWORD="${REGISTRY_PASSWORD:-}"
+REGISTRY_NAMESPACE="${REGISTRY_NAMESPACE:-}"
+REGISTRY_IMAGES=("new-api" "new-api-panel" "new-api-docs")
+REGISTRY_DOCKERFILES=("Dockerfile" "panel/Dockerfile" "docs-site/Dockerfile")
+REGISTRY_CONTEXTS=("." "./panel" "./docs-site")
+
 # --- 当前模式（dev/docker/k3s/swarm）---
 CURRENT_MODE=""
 
@@ -864,6 +873,52 @@ cos_set_latest() {
 
     cos_upload_manifest "$image"
     print_info "${image} latest: ${old_latest:-无} → ${version}"
+}
+
+# === Registry 镜像仓库 ===
+
+registry_check_env() {
+    local missing=()
+    [[ -z "$REGISTRY_URL" ]] && missing+=("REGISTRY_URL")
+    [[ -z "$REGISTRY_USERNAME" ]] && missing+=("REGISTRY_USERNAME")
+    [[ -z "$REGISTRY_PASSWORD" ]] && missing+=("REGISTRY_PASSWORD")
+    [[ -z "$REGISTRY_NAMESPACE" ]] && missing+=("REGISTRY_NAMESPACE")
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        print_error "缺少环境变量: ${missing[*]}"
+        print_info "请设置: export REGISTRY_URL=xxx REGISTRY_USERNAME=xxx REGISTRY_PASSWORD=xxx REGISTRY_NAMESPACE=xxx"
+        return 1
+    fi
+}
+
+registry_login() {
+    print_step "登录镜像仓库 ${REGISTRY_URL}..."
+    echo "$REGISTRY_PASSWORD" | podman login "$REGISTRY_URL" -u "$REGISTRY_USERNAME" --password-stdin
+    if [[ $? -ne 0 ]]; then
+        print_error "登录失败"
+        return 1
+    fi
+    print_info "登录成功"
+}
+
+registry_detect_platform() {
+    local arch
+    arch=$(uname -m)
+    case "$arch" in
+        arm64|aarch64) echo "linux/arm64" ;;
+        x86_64|amd64)  echo "linux/amd64" ;;
+        *) print_error "不支持的架构: $arch"; return 1 ;;
+    esac
+}
+
+registry_gen_tag() {
+    local version
+    version=$(get_version)
+    echo "${version}-$(date +'%Y%m%d')"
+}
+
+registry_full_image() {
+    local name="$1" tag="$2"
+    echo "${REGISTRY_URL}/${REGISTRY_NAMESPACE}/${name}:${tag}"
 }
 
 # --- k3s 集群安装与管理（从 k3s-init.sh 合入）---
