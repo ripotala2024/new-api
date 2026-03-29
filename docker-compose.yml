@@ -42,6 +42,10 @@ services:
 #      - GOOGLE_ANALYTICS_ID=G-XXXXXXXXXX  # Google Analytics 的测量 ID (Google Analytics Measurement ID)
 #      - UMAMI_WEBSITE_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx  # Umami 网站 ID (Umami Website ID)
 #      - UMAMI_SCRIPT_URL=https://analytics.umami.is/script.js  # Umami 脚本 URL，默认为官方地址 (Umami Script URL, defaults to official URL)
+#      - REGISTRY_URL=registry.example.com
+#      - REGISTRY_USERNAME=your-username
+#      - REGISTRY_PASSWORD=your-password
+#      - REGISTRY_NAMESPACE=lingmiao
 
     depends_on:
       - redis

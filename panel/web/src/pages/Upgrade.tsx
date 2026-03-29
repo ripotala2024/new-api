@@ -1,78 +1,130 @@
-import { useEffect, useState } from 'react'
-import { Card, Button, Table, Toast, Spin, Tag } from '@douyinfe/semi-ui'
+import { useEffect, useState, useCallback } from 'react'
+import { Card, Button, Table, Toast, Spin, Tag, Tabs, TabPane, Modal } from '@douyinfe/semi-ui'
 import axios from 'axios'
 
-interface Version {
-  version: string
-  image: string
-  date: string
-  revision: string
-  active: boolean
+interface TagInfo {
+  tag: string
+  created: string
 }
 
-interface Manifest {
-  latest: string
-  versions: Version[]
+interface CurrentVersions {
+  [key: string]: string
 }
 
-export default function Upgrade() {
-  const [manifest, setManifest] = useState<Manifest | null>(null)
+const IMAGE_TABS = [
+  { key: 'new-api', label: 'New API' },
+  { key: 'new-api-panel', label: 'Panel' },
+  { key: 'new-api-docs', label: 'Docs' },
+]
+
+function ImageTab({ image, currentImage }: { image: string; currentImage: string }) {
+  const [tags, setTags] = useState<TagInfo[]>([])
   const [loading, setLoading] = useState(true)
   const [upgrading, setUpgrading] = useState(false)
 
-  useEffect(() => {
-    axios.get('/api/versions')
-      .then(res => setManifest(res.data.data))
-      .catch(() => Toast.error('获取版本列表失败'))
+  const fetchTags = useCallback(() => {
+    setLoading(true)
+    axios.get('/api/registry/tags', { params: { image } })
+      .then(res => setTags(res.data.data?.tags || []))
+      .catch(() => Toast.error(`获取 ${image} 版本列表失败`))
       .finally(() => setLoading(false))
-  }, [])
+  }, [image])
 
-  const handleUpgrade = async (image: string) => {
-    setUpgrading(true)
-    try {
-      await axios.post('/api/upgrade', { image })
-      Toast.success(`升级到 ${image} 已触发`)
-    } catch {
-      Toast.error('升级失败')
-    } finally {
-      setUpgrading(false)
-    }
+  useEffect(() => { fetchTags() }, [fetchTags])
+
+  const handleUpgrade = (tag: string) => {
+    Modal.confirm({
+      title: '确认升级',
+      content: `确定将 ${image} 升级到 ${tag}？`,
+      onOk: async () => {
+        setUpgrading(true)
+        try {
+          await axios.post('/api/registry/upgrade', { image, tag })
+          Toast.success(`${image} 升级到 ${tag} 已触发`)
+        } catch {
+          Toast.error('升级失败')
+        } finally {
+          setUpgrading(false)
+        }
+      },
+    })
   }
 
-  const handleRollback = async () => {
-    try {
-      await axios.post('/api/rollback')
-      Toast.success('回滚已触发')
-    } catch {
-      Toast.error('回滚失败')
-    }
-  }
+  // 从完整镜像路径中提取 tag
+  const currentTag = currentImage?.split(':').pop() || ''
+
+  const columns = [
+    {
+      title: '版本',
+      dataIndex: 'tag',
+      key: 'tag',
+      render: (tag: string) => (
+        <span>
+          {tag} {tag === currentTag && <Tag color="green">当前</Tag>}
+        </span>
+      ),
+    },
+    { title: '日期', dataIndex: 'created', key: 'created' },
+    {
+      title: '操作',
+      key: 'action',
+      render: (_: unknown, record: TagInfo) =>
+        record.tag === currentTag ? null : (
+          <Button
+            size="small"
+            loading={upgrading}
+            onClick={() => handleUpgrade(record.tag)}
+          >
+            升级到此版本
+          </Button>
+        ),
+    },
+  ]
 
   if (loading) return <Spin size="large" />
 
-  const columns = [
-    { title: 'Revision', dataIndex: 'revision', key: 'revision' },
-    { title: '镜像', dataIndex: 'image', key: 'image', render: (v: string, r: Version) => (
-      <span>{v} {r.active && <Tag color="green">当前</Tag>}</span>
-    )},
-    { title: '创建时间', dataIndex: 'date', key: 'date' },
-    { title: '操作', key: 'action', render: (_: unknown, r: Version) => (
-      r.active ? null : (
-        <Button size="small" loading={upgrading} onClick={() => handleUpgrade(r.image)}>
-          切换到此版本
-        </Button>
-      )
-    )},
-  ]
+  return (
+    <Table
+      dataSource={tags}
+      columns={columns}
+      rowKey="tag"
+      pagination={{ pageSize: 20 }}
+    />
+  )
+}
+
+export default function Upgrade() {
+  const [currentVersions, setCurrentVersions] = useState<CurrentVersions>({})
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    axios.get('/api/registry/current')
+      .then(res => setCurrentVersions(res.data.data || {}))
+      .catch(() => Toast.error('获取当前版本失败'))
+      .finally(() => setLoading(false))
+  }, [])
+
+  if (loading) return <Spin size="large" />
 
   return (
     <div>
       <h2>升级管理</h2>
       <Card style={{ marginBottom: 16 }}>
-        <p>当前镜像: <strong>{manifest?.latest ?? '未知'}</strong></p>
-        <Button type="warning" onClick={handleRollback}>回滚到上一版本</Button>
+        <Tabs type="line">
+          {IMAGE_TABS.map(tab => (
+            <TabPane
+              tab={`${tab.label} (${currentVersions[tab.key]?.split(':').pop() || '未知'})`}
+              itemKey={tab.key}
+              key={tab.key}
+            >
+              <ImageTab
+                image={tab.key}
+                currentImage={currentVersions[tab.key] || ''}
+              />
+            </TabPane>
+          ))}
+        </Tabs>
       </Card>
-      <Table dataSource={manifest?.versions || []} columns={columns} rowKey="revision" pagination={false} />
     </div>
   )
 }

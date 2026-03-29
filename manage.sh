@@ -35,6 +35,15 @@ MODE_FILE="./.manage-mode"
 COS_BUCKET="lingmiao-token-1362340643"
 COS_IMAGES=("new-api" "new-api-panel")
 
+# --- Registry 镜像仓库 ---
+REGISTRY_URL="${REGISTRY_URL:-}"
+REGISTRY_USERNAME="${REGISTRY_USERNAME:-}"
+REGISTRY_PASSWORD="${REGISTRY_PASSWORD:-}"
+REGISTRY_NAMESPACE="${REGISTRY_NAMESPACE:-}"
+REGISTRY_IMAGES=("new-api" "new-api-panel" "new-api-docs")
+REGISTRY_DOCKERFILES=("Dockerfile" "panel/Dockerfile" "docs-site/Dockerfile")
+REGISTRY_CONTEXTS=("." "./panel" "./docs-site")
+
 # --- 当前模式（dev/docker/k3s/swarm）---
 CURRENT_MODE=""
 
@@ -864,6 +873,200 @@ cos_set_latest() {
 
     cos_upload_manifest "$image"
     print_info "${image} latest: ${old_latest:-无} → ${version}"
+}
+
+# === Registry 镜像仓库 ===
+
+registry_check_env() {
+    local missing=()
+    [[ -z "$REGISTRY_URL" ]] && missing+=("REGISTRY_URL")
+    [[ -z "$REGISTRY_USERNAME" ]] && missing+=("REGISTRY_USERNAME")
+    [[ -z "$REGISTRY_PASSWORD" ]] && missing+=("REGISTRY_PASSWORD")
+    [[ -z "$REGISTRY_NAMESPACE" ]] && missing+=("REGISTRY_NAMESPACE")
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        print_error "缺少环境变量: ${missing[*]}"
+        print_info "请设置: export REGISTRY_URL=xxx REGISTRY_USERNAME=xxx REGISTRY_PASSWORD=xxx REGISTRY_NAMESPACE=xxx"
+        return 1
+    fi
+}
+
+registry_login() {
+    print_step "登录镜像仓库 ${REGISTRY_URL}..."
+    echo "$REGISTRY_PASSWORD" | podman login "$REGISTRY_URL" -u "$REGISTRY_USERNAME" --password-stdin
+    if [[ $? -ne 0 ]]; then
+        print_error "登录失败"
+        return 1
+    fi
+    print_info "登录成功"
+}
+
+registry_detect_platform() {
+    local arch
+    arch=$(uname -m)
+    case "$arch" in
+        arm64|aarch64) echo "linux/arm64" ;;
+        x86_64|amd64)  echo "linux/amd64" ;;
+        *) print_error "不支持的架构: $arch"; return 1 ;;
+    esac
+}
+
+registry_gen_tag() {
+    local version
+    version=$(get_version)
+    echo "${version}-$(date +'%Y%m%d')"
+}
+
+registry_full_image() {
+    local name="$1" tag="$2"
+    echo "${REGISTRY_URL}/${REGISTRY_NAMESPACE}/${name}:${tag}"
+}
+
+registry_build_push_single() {
+    local name="$1" dockerfile="$2" context="$3" platform="$4" tag="$5"
+    local full_image full_latest
+
+    full_image=$(registry_full_image "$name" "$tag")
+    full_latest=$(registry_full_image "$name" "latest")
+
+    print_step "构建 ${name} (${platform})..."
+    podman build \
+        --platform "$platform" \
+        -f "$dockerfile" \
+        -t "$full_image" \
+        -t "$full_latest" \
+        "$context"
+    if [[ $? -ne 0 ]]; then
+        print_error "${name} 构建失败"
+        return 1
+    fi
+
+    print_step "推送 ${full_image}..."
+    podman push "$full_image"
+    print_step "推送 ${full_latest}..."
+    podman push "$full_latest"
+    print_info "${name} 推送完成"
+}
+
+registry_build_push_multi() {
+    local name="$1" dockerfile="$2" context="$3" platforms="$4" tag="$5"
+    local full_image full_latest manifest_name
+
+    full_image=$(registry_full_image "$name" "$tag")
+    full_latest=$(registry_full_image "$name" "latest")
+    manifest_name="localhost/${name}-manifest:${tag}"
+
+    # 清理旧 manifest
+    podman manifest rm "$manifest_name" 2>/dev/null || true
+
+    print_step "创建 manifest: ${name}..."
+    podman manifest create "$manifest_name"
+
+    IFS=',' read -ra PLATS <<< "$platforms"
+    for plat in "${PLATS[@]}"; do
+        print_step "构建 ${name} (${plat})..."
+        podman build \
+            --platform "$plat" \
+            -f "$dockerfile" \
+            --manifest "$manifest_name" \
+            "$context"
+        if [[ $? -ne 0 ]]; then
+            print_error "${name} 构建失败 (${plat})"
+            return 1
+        fi
+    done
+
+    print_step "推送 manifest ${full_image}..."
+    podman manifest push "$manifest_name" "docker://${full_image}"
+    print_step "推送 manifest ${full_latest}..."
+    podman manifest push "$manifest_name" "docker://${full_latest}"
+
+    # 清理
+    podman manifest rm "$manifest_name" 2>/dev/null || true
+    print_info "${name} 多平台推送完成"
+}
+
+registry_publish() {
+    header "Registry 镜像构建与推送"
+
+    registry_check_env || return 1
+    registry_login || return 1
+
+    local platform=""
+    local only=""
+
+    # 解析参数
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --platform) platform="$2"; shift ;;
+            --only) only="$2"; shift ;;
+            *) print_warn "未知参数: $1" ;;
+        esac
+        shift
+    done
+
+    # 自动检测平台
+    if [[ -z "$platform" ]]; then
+        platform=$(registry_detect_platform) || return 1
+    fi
+
+    local tag
+    tag=$(registry_gen_tag)
+    local is_multi=false
+    [[ "$platform" == *","* ]] && is_multi=true
+
+    print_info "版本标签: ${tag}"
+    print_info "目标平台: ${platform}"
+    print_info "仓库地址: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}"
+    echo ""
+
+    local i
+    for i in "${!REGISTRY_IMAGES[@]}"; do
+        local name="${REGISTRY_IMAGES[$i]}"
+        local dockerfile="${REGISTRY_DOCKERFILES[$i]}"
+        local ctx="${REGISTRY_CONTEXTS[$i]}"
+
+        # --only 过滤
+        if [[ -n "$only" ]]; then
+            case "$only" in
+                new-api) [[ "$name" != "new-api" ]] && continue ;;
+                panel)   [[ "$name" != "new-api-panel" ]] && continue ;;
+                docs)    [[ "$name" != "new-api-docs" ]] && continue ;;
+                *) print_error "无效的 --only 值: $only (可选: new-api, panel, docs)"; return 1 ;;
+            esac
+        fi
+
+        if $is_multi; then
+            registry_build_push_multi "$name" "$dockerfile" "$ctx" "$platform" "$tag" || return 1
+        else
+            registry_build_push_single "$name" "$dockerfile" "$ctx" "$platform" "$tag" || return 1
+        fi
+    done
+
+    echo ""
+    print_info "全部推送完成！"
+    print_info "标签: ${tag} + latest"
+}
+
+registry_status() {
+    header "Registry 镜像仓库状态"
+
+    if [[ -z "$REGISTRY_URL" ]]; then
+        print_warn "未配置 REGISTRY_URL 环境变量"
+    else
+        print_info "仓库地址:  ${REGISTRY_URL}"
+        print_info "命名空间:  ${REGISTRY_NAMESPACE:-未设置}"
+        print_info "用户名:    ${REGISTRY_USERNAME:-未设置}"
+        print_info "密码:      ${REGISTRY_PASSWORD:+******}"
+    fi
+
+    echo ""
+    print_info "本地镜像:"
+    for name in "${REGISTRY_IMAGES[@]}"; do
+        echo ""
+        print_step "${name}:"
+        podman images --format "  {{.Repository}}:{{.Tag}}  {{.Size}}  {{.Created}}" \
+            --filter "reference=*${name}*" 2>/dev/null || echo "  (无)"
+    done
 }
 
 # --- k3s 集群安装与管理（从 k3s-init.sh 合入）---
@@ -2181,7 +2384,7 @@ parse_args() {
                     exit 1
                 fi
                 ;;
-            start|stop|restart|status|logs|build|backup|export|health|publish|pull|set-latest|upgrade|rollback|scale|k3d|k3s)
+            start|stop|restart|status|logs|build|backup|export|health|publish|pull|set-latest|upgrade|rollback|scale|k3d|k3s|registry)
                 cmd="$1"
                 ;;
             *)
@@ -2310,6 +2513,30 @@ parse_args() {
                     echo "  pull       从 COS 拉取镜像"
                     echo "  set-latest 设置 latest 版本"
                     echo "  uninstall  卸载 K3s"
+                    ;;
+            esac
+            ;;
+        registry)
+            local subcmd="${extra_args[0]:-}"
+            case "$subcmd" in
+                publish) registry_publish "${extra_args[@]:1}" ;;
+                status)  registry_status ;;
+                *)
+                    echo "用法: manage.sh registry <command>"
+                    echo ""
+                    echo "可用命令:"
+                    echo "  publish  构建并推送镜像到仓库"
+                    echo "  status   查看仓库配置和本地镜像"
+                    echo ""
+                    echo "选项:"
+                    echo "  --platform linux/amd64,linux/arm64  指定目标平台（默认自动检测）"
+                    echo "  --only new-api|panel|docs           只构建指定镜像"
+                    echo ""
+                    echo "环境变量:"
+                    echo "  REGISTRY_URL        仓库地址"
+                    echo "  REGISTRY_USERNAME   用户名"
+                    echo "  REGISTRY_PASSWORD   密码"
+                    echo "  REGISTRY_NAMESPACE  命名空间"
                     ;;
             esac
             ;;
