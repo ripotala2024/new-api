@@ -5,7 +5,7 @@
 #
 # 功能:
 #   1. 复制 SSL 证书到 nginx ssl 目录
-#   2. 渲染并安装 new-api.conf
+#   2. 渲染并安装 4 个 nginx conf 文件（upstream + 三域名）
 #   3. 添加 /etc/hosts 解析
 #   4. 测试并 reload nginx
 # =============================================================================
@@ -69,16 +69,25 @@ install_conf() {
     info "=== 安装 nginx 配置 ==="
     mkdir -p "$NGINX_CONF_DIR"
 
-    local src="$PROJECT_ROOT/deploy/nginx/new-api.conf"
-    local dst="$NGINX_CONF_DIR/new-api.conf"
+    local confs=(
+        "00-upstream-new-api.conf"
+        "api.api-dev.lingmiaoai.com.conf"
+        "api.lingmiaoai.com.conf"
+        "zyapi.xmsxb.com.conf"
+    )
 
-    if [[ ! -f "$src" ]]; then
-        error "配置模板不存在: deploy/nginx/new-api.conf"
-    fi
+    for conf in "${confs[@]}"; do
+        local src="$PROJECT_ROOT/deploy/nginx/$conf"
+        local dst="$NGINX_CONF_DIR/$conf"
 
-    # 替换占位符并写入目标
-    sed "s|__NGINX_SSL_DIR__|$NGINX_SSL_DIR|g" "$src" > "$dst"
-    info "  ✓ new-api.conf → $dst"
+        if [[ ! -f "$src" ]]; then
+            error "配置模板不存在: deploy/nginx/$conf"
+        fi
+
+        # 替换占位符并写入目标
+        sed "s|__NGINX_SSL_DIR__|$NGINX_SSL_DIR|g" "$src" > "$dst"
+        info "  ✓ $conf → $dst"
+    done
 }
 
 # ── 3. 添加 hosts 解析 ──
