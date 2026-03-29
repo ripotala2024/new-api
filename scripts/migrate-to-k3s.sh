@@ -18,8 +18,61 @@ warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
 error() { echo -e "${RED}[ERROR]${NC} $*"; exit 1; }
 confirm() { read -rp "$1 [y/N] " ans; [[ "$ans" =~ ^[Yy]$ ]] || error "用户取消"; }
 
+# ── 平台检测 ──
+detect_platform() {
+    case "$(uname -s)" in
+        Darwin) PLATFORM=macos ;;
+        Linux)  PLATFORM=linux ;;
+        *)      error "不支持的平台: $(uname -s)" ;;
+    esac
+    info "平台: $PLATFORM"
+}
+
+# ── 跨平台 helper ──
+get_host_ip() {
+    if [[ "$PLATFORM" == "macos" ]]; then
+        ifconfig | grep 'inet ' | grep -v 127.0.0.1 | awk '{print $2}' | head -1
+    else
+        ip -4 addr show | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | grep -v 127.0.0.1 | head -1
+    fi
+}
+
+check_port() {
+    local port=$1
+    if [[ "$PLATFORM" == "macos" ]]; then
+        lsof -iTCP:"$port" -sTCP:LISTEN -P -n 2>/dev/null | grep -q LISTEN
+    else
+        ss -tlnp | grep -q ":$port"
+    fi
+}
+
+sed_inplace() {
+    if [[ "$PLATFORM" == "macos" ]]; then
+        sed -i '' "$@"
+    else
+        sed -i "$@"
+    fi
+}
+
+nginx_conf_dir() {
+    if [[ "$PLATFORM" == "macos" ]]; then
+        echo "/opt/homebrew/etc/nginx"
+    else
+        echo "/etc/nginx"
+    fi
+}
+
+nginx_reload() {
+    if [[ "$PLATFORM" == "macos" ]]; then
+        sudo nginx -s reload
+    else
+        sudo systemctl reload nginx
+    fi
+}
+
 # ── 检测宿主机 IP ──
-HOST_IP=$(ip -4 addr show | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | grep -v 127.0.0.1 | head -1)
+detect_platform
+HOST_IP=$(get_host_ip)
 [ -z "$HOST_IP" ] && error "无法检测宿主机 IP"
 info "检测到宿主机 IP: $HOST_IP"
 
@@ -34,13 +87,13 @@ phase1() {
     sleep 3
 
     # 验证
-    if ss -tlnp | grep -q ':5432'; then
+    if check_port 5432; then
         info "PG 端口 5432 ✓"
     else
         error "PG 端口 5432 未监听"
     fi
 
-    if ss -tlnp | grep -q ':6379'; then
+    if check_port 6379; then
         info "Redis 端口 6379 ✓"
     else
         error "Redis 端口 6379 未监听"
@@ -63,8 +116,8 @@ phase2() {
     info "=== Phase 2: 部署 K3S 应用层 ==="
 
     # 替换 HOST_IP_PLACEHOLDER
-    sed -i "s/HOST_IP_PLACEHOLDER/$HOST_IP/g" deploy/k3s-external-db/service-external-pg.yaml
-    sed -i "s/HOST_IP_PLACEHOLDER/$HOST_IP/g" deploy/k3s-external-db/service-external-redis.yaml
+    sed_inplace "s/HOST_IP_PLACEHOLDER/$HOST_IP/g" deploy/k3s-external-db/service-external-pg.yaml
+    sed_inplace "s/HOST_IP_PLACEHOLDER/$HOST_IP/g" deploy/k3s-external-db/service-external-redis.yaml
     info "已替换 HOST_IP_PLACEHOLDER → $HOST_IP"
 
     # 确保 namespace 存在
@@ -124,7 +177,8 @@ phase4() {
 
     # 查找 Nginx 配置
     NGINX_CONF=""
-    for f in /etc/nginx/conf.d/new-api.conf /etc/nginx/sites-available/new-api /etc/nginx/conf.d/default.conf; do
+    NGINX_BASE=$(nginx_conf_dir)
+    for f in "$NGINX_BASE/conf.d/new-api.conf" "$NGINX_BASE/sites-available/new-api" "$NGINX_BASE/conf.d/default.conf"; do
         [ -f "$f" ] && NGINX_CONF="$f" && break
     done
     [ -z "$NGINX_CONF" ] && error "未找到 Nginx 配置文件，请手动指定"
@@ -152,7 +206,7 @@ EOF
     confirm "Nginx 配置已修改？"
 
     sudo nginx -t || error "Nginx 配置语法错误"
-    sudo nginx -s reload
+    nginx_reload
     info "第一次 reload — 两后端轮询中，请观察几分钟..."
     confirm "确认无报错，准备切换全部流量到 K3S？"
 
@@ -162,7 +216,7 @@ EOF
     confirm "已修改？"
 
     sudo nginx -t || error "Nginx 配置语法错误"
-    sudo nginx -s reload
+    nginx_reload
     info "第二次 reload — 新请求全部走 K3S"
     info "等待存量 SSE 连接自然结束（3-5 分钟）..."
     sleep 180

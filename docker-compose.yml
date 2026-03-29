@@ -1,14 +1,43 @@
-# New-API Data Layer (Docker Compose)
-# 应用层已迁移到 K3S，此文件仅管理数据层（PG/Redis）
+# New-API Docker Compose Configuration
 #
-# K3S Pod 通过宿主机 IP + 暴露端口连接数据层
+# 包含: new-api 应用 + PG + Redis
 # 部署: docker compose up -d
+# 访问: http://localhost:3000
 #
 # ⚠️  IMPORTANT: Change all default passwords before deploying to production!
 
 version: '3.4'
 
 services:
+  new-api:
+    image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api:latest
+    container_name: new-api
+    restart: always
+    command: --log-dir /app/logs
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/data
+      - ./logs:/app/logs
+    env_file:
+      - .env
+    environment:
+      - SQL_DSN=postgresql://root:123456@postgres:5432/new-api
+      - REDIS_CONN_STRING=redis://redis
+      - TZ=Asia/Shanghai
+      - ERROR_LOG_ENABLED=true
+      - BATCH_UPDATE_ENABLED=true
+    depends_on:
+      - redis
+      - postgres
+    networks:
+      - new-api-network
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/api/status | grep -o '\"success\":\\s*true' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
   redis:
     image: redis:latest
     container_name: redis
