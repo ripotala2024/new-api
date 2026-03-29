@@ -45,6 +45,9 @@ show_help() {
     echo "  disk               磁盘使用情况"
     echo "  clean-images       清理虚悬镜像"
     echo ""
+    echo "迁移:"
+    echo "  migrate            Docker Compose → K3S 迁移向导（TUI）"
+    echo ""
     echo "集群:"
     echo "  k3s <command>      K3s 集群管理（setup|join|traefik|deploy|status|upgrade|rollback|scale|uninstall）"
     echo "  k3d <command>      k3d 本地开发（setup|build|deploy|status|logs|stop|start|destroy|kuboard）"
@@ -185,6 +188,10 @@ main() {
                     echo "  kuboard  导入集群到 Kuboard"
                     ;;
             esac
+            ;;
+
+        migrate)
+            bash "$SCRIPT_DIR/scripts/migrate.sh"
             ;;
 
         registry)
