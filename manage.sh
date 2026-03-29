@@ -2140,27 +2140,43 @@ ops_health_check() {
 }
 
 ops_clean_dangling_images() {
-    if ! check_cmd docker; then
-        print_error "docker 未安装"
+    local runtime=""
+    if check_cmd podman 2>/dev/null; then
+        runtime="podman"
+    elif check_cmd docker 2>/dev/null; then
+        runtime="docker"
+    fi
+
+    if [[ -z "$runtime" ]]; then
+        print_error "未找到 docker 或 podman"
         return 1
     fi
+
+    print_info "使用 $runtime 清理虚悬镜像"
     local images
-    images=$(docker images -f "dangling=true" -q 2>/dev/null)
+    images=$($runtime images -f "dangling=true" -q 2>/dev/null)
     if [[ -z "$images" ]]; then
         print_info "没有虚悬镜像"
-        return 0
-    fi
-    local count
-    count=$(echo "$images" | wc -l | tr -d ' ')
-    echo ""
-    print_info "发现 $count 个虚悬镜像："
-    docker images -f "dangling=true" --format "  {{.ID}}  {{.Size}}  (created {{.CreatedSince}})"
-    echo ""
-    if confirm "确认删除这些虚悬镜像？"; then
-        docker image prune -f
-        print_info "虚悬镜像已清理"
     else
-        print_info "已取消"
+        local count
+        count=$(echo "$images" | wc -l | tr -d ' ')
+        echo ""
+        print_info "发现 $count 个虚悬镜像："
+        $runtime images -f "dangling=true" --format "  {{.ID}}  {{.Size}}  (created {{.CreatedSince}})"
+        echo ""
+        if confirm "确认删除这些虚悬镜像？"; then
+            $runtime image prune -f
+            print_info "虚悬镜像已清理"
+        else
+            print_info "已取消"
+        fi
+    fi
+
+    # k3s/k3d 节点：用 crictl 清理
+    if check_cmd crictl 2>/dev/null; then
+        echo ""
+        print_info "使用 crictl 清理未使用的容器镜像"
+        crictl rmi --prune 2>/dev/null && print_info "crictl 清理完成" || print_warn "crictl 清理跳过"
     fi
 }
 
@@ -2436,6 +2452,7 @@ menu_registry() {
         echo "  1) 查看仓库状态"
         echo "  2) 构建并推送镜像"
         echo "  3) 同步配置到 K8s Secret"
+        echo "  4) 清理虚悬镜像"
         echo ""
         echo "  q) 返回上级"
         echo ""
@@ -2445,6 +2462,7 @@ menu_registry() {
             1) registry_status; pause ;;
             2) registry_publish; pause ;;
             3) registry_sync_secret; pause ;;
+            4) ops_clean_dangling_images; pause ;;
             q|Q) return ;;
             *) print_warn "无效选择" ;;
         esac
@@ -2633,6 +2651,7 @@ parse_args() {
                 publish) registry_publish "${extra_args[@]:1}" ;;
                 status)  registry_status ;;
                 sync-secret) registry_sync_secret ;;
+                clean) ops_clean_dangling_images ;;
                 *)
                     echo "用法: manage.sh registry <command>"
                     echo ""
@@ -2640,6 +2659,7 @@ parse_args() {
                     echo "  publish      构建并推送镜像到仓库"
                     echo "  status       查看仓库配置和本地镜像"
                     echo "  sync-secret  将 .env 中的 registry 配置写入 K8s Secret"
+                    echo "  clean        清理虚悬镜像"
                     echo ""
                     echo "选项:"
                     echo "  --platform linux/amd64,linux/arm64  指定目标平台（默认自动检测）"
