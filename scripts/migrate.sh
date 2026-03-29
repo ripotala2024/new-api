@@ -159,6 +159,144 @@ state_step_reset() {
     echo "$tmp" > "$STATE_FILE"
 }
 
+# ── TUI 组件 ──
+
+# 显示标题横幅
+tui_header() {
+    local env_label
+    if [[ "$MIGRATE_PLATFORM" == "macos" ]]; then
+        env_label="macOS (开发机)"
+    else
+        env_label="Linux (生产服务器)"
+    fi
+    gum style \
+        --border double \
+        --border-foreground 212 \
+        --padding "1 3" \
+        --margin "1 0" \
+        "🚀 Docker Compose → K3S 迁移向导" \
+        "环境: ${env_label}"
+}
+
+# 选择菜单
+tui_choose() {
+    local header="$1"
+    shift
+    gum choose --header "$header" "$@"
+}
+
+# 确认对话框
+tui_confirm() {
+    local prompt="${1:-确认执行？}"
+    gum confirm "$prompt"
+}
+
+# 显示步骤说明框
+tui_step_info() {
+    local title="$1"
+    local body="$2"
+    gum style \
+        --border rounded \
+        --border-foreground 39 \
+        --padding "1 2" \
+        --margin "0 0 1 0" \
+        "$title" "" "$body"
+}
+
+# 带 spinner 执行命令
+tui_spin() {
+    local title="$1"
+    shift
+    gum spin --spinner dot --title "$title" -- "$@"
+}
+
+# 显示验证结果
+tui_check_pass() {
+    gum style --foreground 82 "  ✅ $1"
+}
+
+tui_check_fail() {
+    gum style --foreground 196 "  ❌ $1"
+}
+
+tui_check_warn() {
+    gum style --foreground 214 "  ⚠️  $1"
+}
+
+# 步骤状态图标
+tui_step_icon() {
+    local status="$1"
+    case "$status" in
+        completed) echo "✅" ;;
+        skipped)   echo "⏭️" ;;
+        failed)    echo "❌" ;;
+        *)         echo "○" ;;
+    esac
+}
+
+# 统一步骤执行流程: 说明 → 确认 → 执行 → 验证
+# 用法: tui_run_step <platform> <step_key> <title> <description> <exec_fn> <verify_fn>
+tui_run_step() {
+    local platform="$1" step_key="$2" title="$3" desc="$4" exec_fn="$5" verify_fn="$6"
+
+    # 检查是否已完成
+    local status
+    status=$(state_step_status "$platform" "$step_key")
+    if [[ "$status" == "completed" ]]; then
+        gum style --foreground 82 "✅ ${title} (已完成，跳过)"
+        return 0
+    fi
+
+    # 显示说明
+    tui_step_info "$title" "$desc"
+
+    # 确认执行
+    local choice
+    choice=$(gum choose --header "操作选择:" "执行" "跳过" "退出")
+    case "$choice" in
+        "跳过")
+            gum style --foreground 214 "⏭️  已跳过: ${title}"
+            return 0
+            ;;
+        "退出")
+            gum style --foreground 214 "退出向导"
+            exit 0
+            ;;
+    esac
+
+    # 执行
+    echo ""
+    if $exec_fn; then
+        echo ""
+        # 验证
+        if $verify_fn; then
+            state_step_complete "$platform" "$step_key"
+            echo ""
+            gum style --foreground 82 "✅ ${title} 完成"
+        else
+            echo ""
+            tui_check_fail "${title} 验证失败"
+            local retry
+            retry=$(gum choose --header "验证失败，如何处理？" "重试" "跳过" "退出")
+            case "$retry" in
+                "重试") tui_run_step "$platform" "$step_key" "$title" "$desc" "$exec_fn" "$verify_fn" ;;
+                "跳过") return 0 ;;
+                "退出") exit 1 ;;
+            esac
+        fi
+    else
+        echo ""
+        tui_check_fail "${title} 执行失败"
+        local retry
+        retry=$(gum choose --header "执行失败，如何处理？" "重试" "跳过" "退出")
+        case "$retry" in
+            "重试") tui_run_step "$platform" "$step_key" "$title" "$desc" "$exec_fn" "$verify_fn" ;;
+            "跳过") return 0 ;;
+            "退出") exit 1 ;;
+        esac
+    fi
+}
+
 # ── 主入口（占位，后续 Task 填充）──
 main() {
     detect_migrate_platform
