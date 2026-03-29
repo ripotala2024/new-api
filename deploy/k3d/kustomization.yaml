@@ -4,17 +4,10 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
 resources:
-  - ../k3s/namespace.yaml
-  - ../k3s/configmap.yaml
-  - ../k3s/secret.yaml
-  - ../k3s/postgres.yaml
-  - ../k3s/redis.yaml
-  - ../k3s/deployment.yaml
-  - ../k3s/service.yaml
-  - ../k3s/panel.yaml
-  - ../k3s/kuboard.yaml
+  - ../k3s
 
-# 不引入 ingress.yaml 和 hpa.yaml — 开发环境用 NodePort 直连，不需要 HPA
+# 不引入 ingress.yaml 和 hpa.yaml — 通过 patch 删除或在 base 中按需拆分
+# 开发环境用 NodePort 直连，不需要 HPA
 
 images:
   # new-api 镜像：生产用 calciumion/new-api:latest，开发用本地构建
@@ -28,4 +21,22 @@ images:
 
 patches:
   - path: patches/service-nodeport.yaml
-  - path: patches/dev-resources.yaml
+  # 开发环境不需要 ingress 和 hpa，通过 patch 删除
+  - target:
+      kind: Ingress
+      name: new-api
+    patch: |
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata:
+        name: new-api
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: new-api
+    patch: |
+      $patch: delete
+      apiVersion: autoscaling/v2
+      kind: HorizontalPodAutoscaler
+      metadata:
+        name: new-api

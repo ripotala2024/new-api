@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: docs
-  namespace: new-api
+  namespace: new-api-tools
 spec:
   replicas: 1
   selector:
@@ -30,19 +30,12 @@ spec:
               port: 80
             initialDelaySeconds: 10
             periodSeconds: 30
-          resources:
-            requests:
-              cpu: 10m
-              memory: 16Mi
-            limits:
-              cpu: 100m
-              memory: 64Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: docs
-  namespace: new-api
+  namespace: new-api-tools
 spec:
   selector:
     app: docs

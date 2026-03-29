@@ -2,7 +2,7 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: panel
-  namespace: new-api
+  namespace: new-api-tools
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -26,7 +26,7 @@ metadata:
 subjects:
   - kind: ServiceAccount
     name: panel
-    namespace: new-api
+    namespace: new-api-tools
 roleRef:
   kind: ClusterRole
   name: panel-role
@@ -36,7 +36,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: panel
-  namespace: new-api
+  namespace: new-api-tools
 spec:
   replicas: 1
   selector:
@@ -57,32 +57,32 @@ spec:
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: new-api-secret
+                  name: tools-secret
                   key: jwt-secret
             - name: ADMIN_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: new-api-secret
+                  name: tools-secret
                   key: panel-admin-password
             - name: REGISTRY_URL
               valueFrom:
                 secretKeyRef:
-                  name: new-api-secret
+                  name: tools-secret
                   key: registry-url
             - name: REGISTRY_USERNAME
               valueFrom:
                 secretKeyRef:
-                  name: new-api-secret
+                  name: tools-secret
                   key: registry-username
             - name: REGISTRY_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: new-api-secret
+                  name: tools-secret
                   key: registry-password
             - name: REGISTRY_NAMESPACE
               valueFrom:
                 secretKeyRef:
-                  name: new-api-secret
+                  name: tools-secret
                   key: registry-namespace
           readinessProbe:
             httpGet:
@@ -101,7 +101,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: panel
-  namespace: new-api
+  namespace: new-api-tools
 spec:
   selector:
     app: panel
