@@ -7,7 +7,7 @@ COPY web/ .
 RUN bun run build
 
 # Stage 2: 后端构建
-FROM golang:1.22-alpine AS backend
+FROM golang:1.25-alpine AS backend
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download

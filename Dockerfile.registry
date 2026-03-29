@@ -1,0 +1,16 @@
+# Dockerfile.registry — 纯 COPY 模式
+# 所有编译在宿主机完成，容器只做打包
+# 要求: web/dist 已构建, new-api 二进制已编译
+
+FROM docker.m.daocloud.io/library/debian:bookworm-slim
+
+RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates tzdata libasan8 wget \
+    && rm -rf /var/lib/apt/lists/* \
+    && update-ca-certificates
+
+COPY new-api /
+EXPOSE 3000
+WORKDIR /data
+ENTRYPOINT ["/new-api"]
