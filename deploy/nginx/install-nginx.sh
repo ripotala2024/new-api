@@ -6,10 +6,18 @@
 # 功能:
 #   1. 复制 SSL 证书到 nginx ssl 目录
 #   2. 渲染并安装 4 个 nginx conf 文件（upstream + 三域名）
-#   3. 添加 /etc/hosts 解析
+#   3. 添加 /etc/hosts 解析（仅本地开发，需加 --with-hosts）
 #   4. 测试并 reload nginx
 # =============================================================================
 set -euo pipefail
+
+# ── 参数解析 ──
+WITH_HOSTS=false
+for arg in "$@"; do
+    case "$arg" in
+        --with-hosts) WITH_HOSTS=true ;;
+    esac
+done
 
 # ── 颜色 ──
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -141,7 +149,11 @@ main() {
     detect_platform
     install_certs
     install_conf
-    install_hosts
+    if [[ "$WITH_HOSTS" == "true" ]]; then
+        install_hosts
+    else
+        info "跳过 hosts 配置（如需添加请加 --with-hosts）"
+    fi
     test_and_reload
     echo ""
     info "=== 安装完成 ==="
