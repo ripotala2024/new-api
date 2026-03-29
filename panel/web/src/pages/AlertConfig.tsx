@@ -238,7 +238,7 @@ export default function AlertConfig() {
         footer={null}
       >
         <Form
-          initValues={editingRule || { error_code: '', error_type: '', status_code: 0, keyword: '', level: 3, enabled: 1 }}
+          initValues={editingRule ? { ...editingRule } as Record<string, unknown> : { error_code: '', error_type: '', status_code: 0, keyword: '', level: 3, enabled: 1 }}
           onSubmit={handleSaveRule}
         >
           <Form.Input field="error_code" label="错误码" placeholder="如 invalid_api_key" />

@@ -1,11 +1,13 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { Card, Table, Tag, Select, Typography, Switch, Row, Col } from '@douyinfe/semi-ui'
+import type { TagColor } from '@douyinfe/semi-ui/lib/es/tag/interface'
 import { IconBell, IconBellStroked } from '@douyinfe/semi-icons'
 import axios from 'axios'
-import { useMonitorSSE, ClassifiedError } from '../hooks/useMonitorSSE'
+import { useMonitorSSE } from '../hooks/useMonitorSSE'
+import type { ClassifiedError } from '../hooks/useMonitorSSE'
 import { useInterval } from '../hooks/useInterval'
 
-const LEVEL_CONFIG: Record<number, { color: string; text: string }> = {
+const LEVEL_CONFIG: Record<number, { color: TagColor; text: string }> = {
   1: { color: 'red', text: '1级' },
   2: { color: 'orange', text: '2级' },
   3: { color: 'grey', text: '3级' },
@@ -15,6 +17,7 @@ interface Stats {
   level1: number
   level2: number
   level3: number
+  [key: string]: number
 }
 
 interface DutyStatus {
@@ -216,7 +219,7 @@ export default function Monitor() {
             value={levelFilter}
             onChange={v => setLevelFilter(v as number | '')}
             style={{ width: 120 }}
-            allowClear
+            showClear
           >
             <Select.Option value={1}>1级</Select.Option>
             <Select.Option value={2}>2级</Select.Option>
@@ -227,7 +230,7 @@ export default function Monitor() {
             value={channelFilter}
             onChange={v => setChannelFilter(v as string)}
             style={{ width: 150 }}
-            allowClear
+            showClear
             filter
           >
             {[...new Set(errors.map(e => e.channel_id))].filter(Boolean).map(id => (
