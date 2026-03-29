@@ -21,6 +21,7 @@ function ImageTab({ image, currentImage }: { image: string; currentImage: string
   const [tags, setTags] = useState<TagInfo[]>([])
   const [loading, setLoading] = useState(true)
   const [upgrading, setUpgrading] = useState(false)
+  const [restarting, setRestarting] = useState(false)
 
   const fetchTags = useCallback(() => {
     setLoading(true)
@@ -45,6 +46,24 @@ function ImageTab({ image, currentImage }: { image: string; currentImage: string
           Toast.error('升级失败')
         } finally {
           setUpgrading(false)
+        }
+      },
+    })
+  }
+
+  const handleRestart = () => {
+    Modal.confirm({
+      title: '确认重启',
+      content: `确定重启 ${image}？`,
+      onOk: async () => {
+        setRestarting(true)
+        try {
+          await axios.post('/api/registry/restart', { image })
+          Toast.success(`${image} 重启已触发`)
+        } catch {
+          Toast.error('重启失败')
+        } finally {
+          setRestarting(false)
         }
       },
     })
@@ -84,12 +103,19 @@ function ImageTab({ image, currentImage }: { image: string; currentImage: string
   if (loading) return <Spin size="large" />
 
   return (
-    <Table
-      dataSource={tags}
-      columns={columns}
-      rowKey="tag"
-      pagination={{ pageSize: 20 }}
-    />
+    <div>
+      <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'flex-end' }}>
+        <Button loading={restarting} onClick={handleRestart}>
+          重启服务
+        </Button>
+      </div>
+      <Table
+        dataSource={tags}
+        columns={columns}
+        rowKey="tag"
+        pagination={{ pageSize: 20 }}
+      />
+    </div>
   )
 }
 
