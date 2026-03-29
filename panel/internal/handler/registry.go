@@ -14,8 +14,8 @@ var imageDeploymentMap = map[string]struct {
 	Container  string
 }{
 	"new-api":       {Deployment: "new-api", Container: "new-api"},
-	"new-api-panel": {Deployment: "new-api-panel", Container: "panel"},
-	"new-api-docs":  {Deployment: "new-api-docs", Container: "docs"},
+	"new-api-panel": {Deployment: "panel", Container: "panel"},
+	"new-api-docs":  {Deployment: "docs", Container: "docs"},
 }
 
 // GetRegistryTags 获取指定镜像的版本标签列表
