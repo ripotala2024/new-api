@@ -80,3 +80,6 @@ new-api.pid
 
 # 交叉编译产物
 *-linux
+
+# SSL 证书
+ssl/
