@@ -106,7 +106,17 @@ main() {
                 docker)   build_docker_image ;;
                 panel)    panel_build ;;
                 docs)     docs_build ;;
-                *) print_error "无效构建目标: $target (可选: backend|frontend|all|docker|panel|docs)"; exit 1 ;;
+                *)
+                    echo "用法: manage.sh build [target]"
+                    echo ""
+                    echo "可用目标:"
+                    echo "  backend   编译 Go 后端"
+                    echo "  frontend  构建前端"
+                    echo "  all       前后端联合构建（默认）"
+                    echo "  docker    构建 Docker 镜像"
+                    echo "  panel     构建控制面板镜像"
+                    echo "  docs      构建文档站镜像"
+                    ;;
             esac
             ;;
 
@@ -131,7 +141,20 @@ main() {
                 rollback)  k3s_rollback ;;
                 scale)     k3s_scale "${extra_args[1]:-}" ;;
                 uninstall) k3s_uninstall ;;
-                *) print_error "用法: manage.sh k3s <setup|join|traefik|deploy|status|upgrade|rollback|scale|uninstall>"; exit 1 ;;
+                *)
+                    echo "用法: manage.sh k3s <command>"
+                    echo ""
+                    echo "可用命令:"
+                    echo "  setup      安装 K3s 主节点"
+                    echo "  join       加入集群（工作节点）"
+                    echo "  traefik    安装 Traefik Ingress"
+                    echo "  deploy     部署应用到集群"
+                    echo "  status     查看集群状态"
+                    echo "  upgrade    滚动升级（manage.sh k3s upgrade <image>）"
+                    echo "  rollback   回滚到上一版本"
+                    echo "  scale      扩缩容（manage.sh k3s scale <replicas>）"
+                    echo "  uninstall  卸载 K3s"
+                    ;;
             esac
             ;;
 
@@ -147,7 +170,20 @@ main() {
                 start)   k3d_start ;;
                 destroy) k3d_destroy ;;
                 kuboard) k3d_kuboard_import ;;
-                *) print_error "用法: manage.sh k3d <setup|build|deploy|status|logs|stop|start|destroy|kuboard>"; exit 1 ;;
+                *)
+                    echo "用法: manage.sh k3d <command>"
+                    echo ""
+                    echo "可用命令:"
+                    echo "  setup    一键初始化 k3d 本地开发环境"
+                    echo "  build    构建本地开发镜像"
+                    echo "  deploy   部署到 k3d 集群"
+                    echo "  status   查看集群状态"
+                    echo "  logs     查看 Pod 日志"
+                    echo "  stop     暂停集群"
+                    echo "  start    恢复集群"
+                    echo "  destroy  销毁集群"
+                    echo "  kuboard  导入集群到 Kuboard"
+                    ;;
             esac
             ;;
 
@@ -158,7 +194,19 @@ main() {
                 status)      registry_status ;;
                 sync-secret) registry_sync_secret ;;
                 clean)       ops_clean_dangling_images ;;
-                *) print_error "用法: manage.sh registry <publish|status|sync-secret|clean>"; exit 1 ;;
+                *)
+                    echo "用法: manage.sh registry <command>"
+                    echo ""
+                    echo "可用命令:"
+                    echo "  publish      构建并推送镜像到仓库"
+                    echo "  status       查看仓库配置和本地镜像"
+                    echo "  sync-secret  将 .env 中的 registry 配置写入 K8s Secret"
+                    echo "  clean        清理虚悬镜像"
+                    echo ""
+                    echo "选项:"
+                    echo "  --platform linux/amd64,linux/arm64  指定目标平台（默认自动检测）"
+                    echo "  --only new-api|panel|docs           只构建指定镜像"
+                    ;;
             esac
             ;;
 
