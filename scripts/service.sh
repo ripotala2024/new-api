@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# scripts/service.sh — 服务管理
+
+# === dev 模式 ===
+
+dev_install_deps() {
+    print_step "安装 Go 依赖..."
+    go mod download
+    print_info "Go 依赖安装完成"
+    print_step "安装前端依赖..."
+    (cd web && bun install)
+    print_info "前端依赖安装完成"
+}
+
+dev_build() {
+    local version
+    version=$(get_version)
+    print_step "构建前端 (version: $version)..."
+    (cd web && VITE_REACT_APP_VERSION="$version" bun run build)
+    print_info "前端构建完成: web/dist/"
+    print_step "编译后端 (version: $version)..."
+    go build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=${version}'" -o "$APP_NAME"
+    print_info "后端编译完成: ./$APP_NAME"
+}
+
+dev_start() {
+    ensure_dirs
+    if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+        print_warn "$APP_NAME 已在运行 (PID: $(cat "$PID_FILE"))"
+        return
+    fi
+
+    # 检查必要工具
+    if ! check_cmd go; then
+        print_error "go 未安装，无法启动开发模式"
+        return 1
+    fi
+    if ! check_cmd bun; then
+        print_error "bun 未安装，无法启动开发模式"
+        return 1
+    fi
+
+    # 安装依赖
+    dev_install_deps
+
+    # 构建前端 + 编译后端
+    dev_build
+
+    # 启动后端
+    print_step "启动 $APP_NAME..."
+    nohup "$APP_BINARY" --port "$APP_PORT" --log-dir "$LOG_DIR" > "$LOG_DIR/stdout.log" 2>&1 &
+    echo $! > "$PID_FILE"
+    sleep 1
+    if kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+        print_info "$APP_NAME 已启动 (PID: $(cat "$PID_FILE"))"
+        print_info "访问地址: http://localhost:${APP_PORT}"
+    else
+        print_error "$APP_NAME 启动失败，请检查日志: $LOG_DIR/stdout.log"
+        rm -f "$PID_FILE"
+    fi
+}
+
+dev_start_frontend_dev() {
+    if [[ -f "$FRONTEND_PID_FILE" ]] && kill -0 "$(cat "$FRONTEND_PID_FILE")" 2>/dev/null; then
+        print_warn "前端开发服务器已在运行 (PID: $(cat "$FRONTEND_PID_FILE"))"
+        return
+    fi
+    if ! check_cmd bun; then
+        print_error "bun 未安装"
+        return 1
+    fi
+    (cd web && bun install)
+    print_step "启动前端开发服务器 (Vite HMR)..."
+    (cd web && nohup bun run dev > "../$LOG_DIR/frontend-dev.log" 2>&1 &
+     echo $! > "../$FRONTEND_PID_FILE")
+    sleep 2
+    if [[ -f "$FRONTEND_PID_FILE" ]] && kill -0 "$(cat "$FRONTEND_PID_FILE")" 2>/dev/null; then
+        print_info "前端开发服务器已启动 (PID: $(cat "$FRONTEND_PID_FILE"))"
+        print_info "前端热重载: http://localhost:5173"
+    else
+        print_error "前端开发服务器启动失败，请检查日志: $LOG_DIR/frontend-dev.log"
+        rm -f "$FRONTEND_PID_FILE"
+    fi
+}
+
+dev_stop_frontend_dev() {
+    if [[ -f "$FRONTEND_PID_FILE" ]]; then
+        local pid
+        pid=$(cat "$FRONTEND_PID_FILE")
+        if kill -0 "$pid" 2>/dev/null; then
+            print_step "停止前端开发服务器 (PID: $pid)..."
+            kill "$pid" 2>/dev/null || true
+            sleep 1
+            kill -9 "$pid" 2>/dev/null || true
+            print_info "前端开发服务器已停止"
+        fi
+        rm -f "$FRONTEND_PID_FILE"
+    fi
+}
+
+dev_stop() {
+    if [[ -f "$PID_FILE" ]]; then
+        local pid
+        pid=$(cat "$PID_FILE")
+        if kill -0 "$pid" 2>/dev/null; then
+            print_step "停止 $APP_NAME (PID: $pid)..."
+            kill "$pid"
+            sleep 2
+            if kill -0 "$pid" 2>/dev/null; then
+                print_warn "进程未退出，强制终止..."
+                kill -9 "$pid" 2>/dev/null || true
+            fi
+            print_info "$APP_NAME 已停止"
+        else
+            print_warn "PID $pid 不存在，清理 PID 文件"
+        fi
+        rm -f "$PID_FILE"
+    else
+        print_warn "$APP_NAME 未在运行（无 PID 文件）"
+    fi
+    dev_stop_frontend_dev
+}
+
+dev_restart() {
+    dev_stop
+    sleep 1
+    dev_start
+}
+
+dev_status() {
+    echo ""
+    # 后端状态
+    if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+        print_info "$APP_NAME 运行中 (PID: $(cat "$PID_FILE"))"
+    else
+        print_warn "$APP_NAME 未运行"
+    fi
+    # 前端开发服务器状态
+    if [[ -f "$FRONTEND_PID_FILE" ]] && kill -0 "$(cat "$FRONTEND_PID_FILE")" 2>/dev/null; then
+        print_info "前端开发服务器运行中 (PID: $(cat "$FRONTEND_PID_FILE"))"
+    fi
+    echo ""
+    print_step "健康检查："
+    if curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
+        print_info "API 健康检查通过"
+    else
+        print_warn "API 健康检查失败"
+    fi
+}
+
+# === docker 模式 ===
+
+docker_start() {
+    ensure_dirs
+    print_step "启动所有服务..."
+    docker compose -f "$COMPOSE_FILE" up -d
+    print_info "所有服务已启动"
+}
+
+docker_stop() {
+    print_step "停止所有服务..."
+    docker compose -f "$COMPOSE_FILE" down
+    print_info "所有服务已停止"
+}
+
+docker_restart() {
+    print_step "重启所有服务..."
+    docker compose -f "$COMPOSE_FILE" restart
+    print_info "所有服务已重启"
+}
+
+docker_status() {
+    echo ""
+    docker compose -f "$COMPOSE_FILE" ps
+    echo ""
+    print_step "健康检查："
+    if curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
+        print_info "API 健康检查通过"
+    else
+        print_warn "API 健康检查失败"
+    fi
+}
+
+docker_exec_shell() {
+    print_step "进入 $APP_NAME 容器..."
+    docker exec -it "$APP_NAME" sh
+}
+
+# === k3s 模式 ===
+
+k3s_start() {
+    ensure_dirs
+    print_step "部署到 K3s 集群..."
+    kubectl apply -f "$K3S_DEPLOY_DIR/"
+    print_info "K3s 部署已提交"
+    print_step "等待 Pod 就绪..."
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$APP_NAME" --timeout=120s || true
+}
+
+k3s_stop() {
+    print_step "删除 K3s 部署..."
+    kubectl delete -f "$K3S_DEPLOY_DIR/" --ignore-not-found
+    print_info "K3s 部署已删除"
+}
+
+k3s_restart() {
+    local target="${1:-all}"
+
+    if [[ "$target" == "all" ]]; then
+        for dep in new-api panel docs; do
+            print_step "重启 $dep..."
+            kubectl -n "$K3S_NAMESPACE" rollout restart deployment/"$dep" 2>/dev/null || print_warn "$dep 不存在，跳过"
+        done
+        for dep in new-api panel docs; do
+            kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$dep" --timeout=120s 2>/dev/null || true
+        done
+    else
+        print_step "重启 $target..."
+        kubectl -n "$K3S_NAMESPACE" rollout restart deployment/"$target"
+        kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$target" --timeout=120s || true
+    fi
+    print_info "重启完成"
+}
+
+k3s_status() {
+    echo ""
+    print_step "Pods："
+    kubectl -n "$K3S_NAMESPACE" get pods -o wide
+    echo ""
+    print_step "Services："
+    kubectl -n "$K3S_NAMESPACE" get svc
+    echo ""
+    print_step "Deployments："
+    kubectl -n "$K3S_NAMESPACE" get deployments
+}
+
+k3s_exec_shell() {
+    local pod
+    pod=$(kubectl -n "$K3S_NAMESPACE" get pods -l app="$APP_NAME" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+    if [[ -z "$pod" ]]; then
+        print_error "未找到运行中的 Pod"
+        return 1
+    fi
+    print_step "进入 Pod $pod..."
+    kubectl -n "$K3S_NAMESPACE" exec -it "$pod" -- sh
+}
+
+# === k3d 模式 ===
+
+k3d_stop() {
+    print_step "暂停 k3d 集群..."
+    k3d cluster stop "$K3D_CLUSTER_NAME"
+    print_info "集群已暂停（数据保留）"
+}
+
+k3d_start() {
+    print_step "恢复 k3d 集群..."
+    ensure_podman_env || return 1
+    k3d cluster start "$K3D_CLUSTER_NAME"
+    print_info "集群已恢复"
+}
+
+# === 统一调度 ===
+
+do_start()   { "${CURRENT_MODE}_start"; }
+do_stop()    { "${CURRENT_MODE}_stop"; }
+do_restart() { "${CURRENT_MODE}_restart" "$@"; }
+do_status()  { "${CURRENT_MODE}_status"; }

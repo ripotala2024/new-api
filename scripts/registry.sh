@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# scripts/registry.sh — 镜像仓库管理
+
+registry_check_env() {
+    local missing=()
+    [[ -z "$REGISTRY_URL" ]] && missing+=("REGISTRY_URL")
+    [[ -z "$REGISTRY_USERNAME" ]] && missing+=("REGISTRY_USERNAME")
+    [[ -z "$REGISTRY_PASSWORD" ]] && missing+=("REGISTRY_PASSWORD")
+    [[ -z "$REGISTRY_NAMESPACE" ]] && missing+=("REGISTRY_NAMESPACE")
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        print_error "缺少环境变量: ${missing[*]}"
+        print_info "请设置: export REGISTRY_URL=xxx REGISTRY_USERNAME=xxx REGISTRY_PASSWORD=xxx REGISTRY_NAMESPACE=xxx"
+        return 1
+    fi
+}
+
+registry_login() {
+    print_step "登录镜像仓库 ${REGISTRY_URL}..."
+    echo "$REGISTRY_PASSWORD" | podman login "$REGISTRY_URL" -u "$REGISTRY_USERNAME" --password-stdin
+    if [[ $? -ne 0 ]]; then
+        print_error "登录失败"
+        return 1
+    fi
+    print_info "登录成功"
+}
+
+registry_detect_platform() {
+    local arch
+    arch=$(uname -m)
+    case "$arch" in
+        arm64|aarch64) echo "linux/arm64" ;;
+        x86_64|amd64)  echo "linux/amd64" ;;
+        *) print_error "不支持的架构: $arch"; return 1 ;;
+    esac
+}
+
+registry_gen_tag() {
+    local version
+    version=$(get_version)
+    local base="${version}-$(date +'%Y%m%d')"
+    # 如果传入了平台参数且是单平台，追加架构后缀
+    local platform="${1:-}"
+    if [[ -n "$platform" && "$platform" != *","* ]]; then
+        local arch="${platform##*/}"  # linux/arm64 → arm64
+        echo "${base}-${arch}"
+    else
+        echo "$base"
+    fi
+}
+registry_full_image() {
+    local name="$1" tag="$2"
+    echo "${REGISTRY_URL}/${REGISTRY_NAMESPACE}/${name}:${tag}"
+}
+
+registry_build_push_single() {
+    local name="$1" dockerfile="$2" context="$3" platform="$4" tag="$5"
+    local full_image full_latest
+
+    full_image=$(registry_full_image "$name" "$tag")
+    full_latest=$(registry_full_image "$name" "latest")
+
+    print_step "构建 ${name} (${platform})..."
+    podman build \
+        --platform "$platform" \
+        -f "$dockerfile" \
+        -t "$full_image" \
+        -t "$full_latest" \
+        "$context"
+    if [[ $? -ne 0 ]]; then
+        print_error "${name} 构建失败"
+        return 1
+    fi
+
+    print_step "推送 ${full_image}..."
+    podman push "$full_image"
+    print_step "推送 ${full_latest}..."
+    podman push "$full_latest"
+    print_info "${name} 推送完成"
+}
+
+registry_build_push_multi() {
+    local name="$1" dockerfile="$2" context="$3" platforms="$4" tag="$5"
+    local full_image full_latest manifest_name
+
+    full_image=$(registry_full_image "$name" "$tag")
+    full_latest=$(registry_full_image "$name" "latest")
+    manifest_name="localhost/${name}-manifest:${tag}"
+
+    # 清理旧 manifest
+    podman manifest rm "$manifest_name" 2>/dev/null || true
+
+    print_step "创建 manifest: ${name}..."
+    podman manifest create "$manifest_name"
+
+    IFS=',' read -ra PLATS <<< "$platforms"
+    for plat in "${PLATS[@]}"; do
+        print_step "构建 ${name} (${plat})..."
+        podman build \
+            --platform "$plat" \
+            -f "$dockerfile" \
+            --manifest "$manifest_name" \
+            "$context"
+        if [[ $? -ne 0 ]]; then
+            print_error "${name} 构建失败 (${plat})"
+            return 1
+        fi
+    done
+
+    print_step "推送 manifest ${full_image}..."
+    podman manifest push "$manifest_name" "docker://${full_image}"
+    print_step "推送 manifest ${full_latest}..."
+    podman manifest push "$manifest_name" "docker://${full_latest}"
+
+    # 清理
+    podman manifest rm "$manifest_name" 2>/dev/null || true
+    print_info "${name} 多平台推送完成"
+}
+
+registry_publish() {
+    header "Registry 镜像构建与推送"
+
+    registry_check_env || return 1
+    registry_login || return 1
+
+    local platform=""
+    local only=""
+
+    # 解析参数
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --platform) platform="$2"; shift ;;
+            --only) only="$2"; shift ;;
+            *) print_warn "未知参数: $1" ;;
+        esac
+        shift
+    done
+
+    # 自动检测平台
+    if [[ -z "$platform" ]]; then
+        platform=$(registry_detect_platform) || return 1
+    fi
+
+    local tag
+    tag=$(registry_gen_tag "$platform")
+    local is_multi=false
+    [[ "$platform" == *","* ]] && is_multi=true
+    print_info "版本标签: ${tag}"
+    print_info "目标平台: ${platform}"
+    print_info "仓库地址: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}"
+    echo ""
+
+    local i
+    for i in "${!REGISTRY_IMAGES[@]}"; do
+        local name="${REGISTRY_IMAGES[$i]}"
+        local dockerfile="${REGISTRY_DOCKERFILES[$i]}"
+        local ctx="${REGISTRY_CONTEXTS[$i]}"
+
+        # --only 过滤
+        if [[ -n "$only" ]]; then
+            case "$only" in
+                new-api) [[ "$name" != "new-api" ]] && continue ;;
+                panel)   [[ "$name" != "new-api-panel" ]] && continue ;;
+                docs)    [[ "$name" != "new-api-docs" ]] && continue ;;
+                *) print_error "无效的 --only 值: $only (可选: new-api, panel, docs)"; return 1 ;;
+            esac
+        fi
+
+        if $is_multi; then
+            registry_build_push_multi "$name" "$dockerfile" "$ctx" "$platform" "$tag" || return 1
+        else
+            registry_build_push_single "$name" "$dockerfile" "$ctx" "$platform" "$tag" || return 1
+        fi
+    done
+
+    echo ""
+    print_info "全部推送完成！"
+    print_info "标签: ${tag} + latest"
+}
+
+registry_status() {
+    header "Registry 镜像仓库状态"
+
+    if [[ -z "$REGISTRY_URL" ]]; then
+        print_warn "未配置 REGISTRY_URL 环境变量"
+    else
+        print_info "仓库地址:  ${REGISTRY_URL}"
+        print_info "命名空间:  ${REGISTRY_NAMESPACE:-未设置}"
+        print_info "用户名:    ${REGISTRY_USERNAME:-未设置}"
+        print_info "密码:      ${REGISTRY_PASSWORD:+******}"
+    fi
+    echo ""
+    print_info "本地镜像:"
+    for name in "${REGISTRY_IMAGES[@]}"; do
+        echo ""
+        print_step "${name}:"
+        podman images --format "  {{.Repository}}:{{.Tag}}  {{.Size}}  {{.Created}}" \
+            --filter "reference=*${name}*" 2>/dev/null || echo "  (无)"
+    done
+}
+
+# 将 .env 中的 registry 配置同步到 k8s Secret
+registry_sync_secret() {
+    header "同步 Registry 配置到 K8s Secret"
+
+    registry_check_env || return 1
+
+    local namespace="${K3S_NAMESPACE:-new-api}"
+    local secret_name="new-api-secret"
+
+    # 检查 kubectl 可用
+    if ! command -v kubectl &>/dev/null; then
+        print_error "kubectl 未安装"
+        return 1
+    fi
+
+    # 检查集群连接
+    if ! kubectl cluster-info &>/dev/null; then
+        print_error "无法连接 K8s 集群"
+        return 1
+    fi
+
+    # 检查 secret 是否存在
+    if ! kubectl get secret "$secret_name" -n "$namespace" &>/dev/null; then
+        print_error "Secret $secret_name 不存在于 $namespace 命名空间"
+        return 1
+    fi
+
+    print_info "目标: $namespace/$secret_name"
+    print_info "写入: REGISTRY_URL=$REGISTRY_URL"
+    print_info "写入: REGISTRY_USERNAME=$REGISTRY_USERNAME"
+    print_info "写入: REGISTRY_PASSWORD=******"
+    print_info "写入: REGISTRY_NAMESPACE=$REGISTRY_NAMESPACE"
+    echo ""
+
+    # 用 kubectl patch 写入 base64 编码的值
+    kubectl patch secret "$secret_name" -n "$namespace" --type merge -p "{
+        \"data\": {
+            \"registry-url\": \"$(echo -n "$REGISTRY_URL" | base64)\",
+            \"registry-username\": \"$(echo -n "$REGISTRY_USERNAME" | base64)\",
+            \"registry-password\": \"$(echo -n "$REGISTRY_PASSWORD" | base64)\",
+            \"registry-namespace\": \"$(echo -n "$REGISTRY_NAMESPACE" | base64)\"
+        }
+    }"
+
+    if [[ $? -eq 0 ]]; then
+        print_info "Secret 已更新，重启 panel 以生效:"
+        echo "  kubectl rollout restart deployment/panel -n $namespace"
+    else
+        print_error "Secret 更新失败"
+        return 1
+    fi
+}
