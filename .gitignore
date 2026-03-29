@@ -83,3 +83,6 @@ new-api.pid
 
 # SSL 证书
 ssl/
+
+# 迁移状态文件
+.migrate-state.json

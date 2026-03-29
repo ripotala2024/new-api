@@ -97,11 +97,74 @@ ensure_jq() {
     exit 1
 }
 
+# ── 状态管理 ──
+state_init() {
+    if [[ ! -f "$STATE_FILE" ]]; then
+        cat > "$STATE_FILE" <<'EOF'
+{
+  "platform": "",
+  "started_at": "",
+  "updated_at": "",
+  "macos": {},
+  "linux": {}
+}
+EOF
+    fi
+    # 写入平台和时间
+    local now
+    now=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+    local tmp
+    tmp=$(jq --arg p "$MIGRATE_PLATFORM" --arg t "$now" \
+        '.platform = $p | if .started_at == "" then .started_at = $t else . end | .updated_at = $t' \
+        "$STATE_FILE")
+    echo "$tmp" > "$STATE_FILE"
+}
+
+state_get() {
+    local key="$1"
+    jq -r "$key // empty" "$STATE_FILE"
+}
+
+state_set() {
+    local key="$1" value="$2"
+    local now
+    now=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+    local tmp
+    tmp=$(jq --arg v "$value" --arg t "$now" \
+        "${key} = \$v | .updated_at = \$t" \
+        "$STATE_FILE")
+    echo "$tmp" > "$STATE_FILE"
+}
+
+state_step_status() {
+    local platform="$1" step="$2"
+    state_get ".${platform}.${step}.status"
+}
+
+state_step_complete() {
+    local platform="$1" step="$2"
+    local now
+    now=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+    local tmp
+    tmp=$(jq --arg t "$now" \
+        ".${platform}.${step} = {\"status\": \"completed\", \"at\": \$t} | .updated_at = \$t" \
+        "$STATE_FILE")
+    echo "$tmp" > "$STATE_FILE"
+}
+
+state_step_reset() {
+    local platform="$1" step="$2"
+    local tmp
+    tmp=$(jq "del(.${platform}.${step})" "$STATE_FILE")
+    echo "$tmp" > "$STATE_FILE"
+}
+
 # ── 主入口（占位，后续 Task 填充）──
 main() {
     detect_migrate_platform
     ensure_gum
     ensure_jq
+    state_init
     echo "TUI 向导启动成功 (平台: $MIGRATE_PLATFORM)"
 }
 
