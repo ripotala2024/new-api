@@ -371,13 +371,54 @@ show_status_overview() {
     read -rp "按回车返回主菜单..."
 }
 
-# ── 主入口（占位，后续 Task 填充）──
+# ── 主菜单 ──
+show_main_menu() {
+    while true; do
+        clear
+        tui_header
+
+        local choice
+        if [[ "$MIGRATE_PLATFORM" == "macos" ]]; then
+            choice=$(tui_choose "选择操作:" \
+                "准备：构建推送镜像" \
+                "准备：k3d 本地验证" \
+                "状态总览" \
+                "重置状态" \
+                "退出")
+        else
+            choice=$(tui_choose "选择操作:" \
+                "准备：安装 K3s + 凭证 + 预拉取" \
+                "迁移：执行切换" \
+                "状态总览" \
+                "重置状态" \
+                "退出")
+        fi
+
+        case "$choice" in
+            "准备：构建推送镜像")     run_macos_registry ;;
+            "准备：k3d 本地验证")     run_macos_k3d_verify ;;
+            "准备：安装 K3s + 凭证 + 预拉取") run_linux_prepare ;;
+            "迁移：执行切换")         run_linux_migrate ;;
+            "状态总览")              show_status_overview ;;
+            "重置状态")
+                if tui_confirm "确认重置所有状态？"; then
+                    rm -f "$STATE_FILE"
+                    state_init
+                    gum style --foreground 82 "状态已重置"
+                    sleep 1
+                fi
+                ;;
+            "退出") exit 0 ;;
+        esac
+    done
+}
+
 main() {
     detect_migrate_platform
     ensure_gum
     ensure_jq
     state_init
-    echo "TUI 向导启动成功 (平台: $MIGRATE_PLATFORM)"
+    show_main_menu
 }
 
 main "$@"
