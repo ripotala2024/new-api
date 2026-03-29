@@ -1047,6 +1047,28 @@ registry_publish() {
     print_info "标签: ${tag} + latest"
 }
 
+registry_status() {
+    header "Registry 镜像仓库状态"
+
+    if [[ -z "$REGISTRY_URL" ]]; then
+        print_warn "未配置 REGISTRY_URL 环境变量"
+    else
+        print_info "仓库地址:  ${REGISTRY_URL}"
+        print_info "命名空间:  ${REGISTRY_NAMESPACE:-未设置}"
+        print_info "用户名:    ${REGISTRY_USERNAME:-未设置}"
+        print_info "密码:      ${REGISTRY_PASSWORD:+******}"
+    fi
+
+    echo ""
+    print_info "本地镜像:"
+    for name in "${REGISTRY_IMAGES[@]}"; do
+        echo ""
+        print_step "${name}:"
+        podman images --format "  {{.Repository}}:{{.Tag}}  {{.Size}}  {{.Created}}" \
+            --filter "reference=*${name}*" 2>/dev/null || echo "  (无)"
+    done
+}
+
 # --- k3s 集群安装与管理（从 k3s-init.sh 合入）---
 
 k3s_check_system() {
@@ -2362,7 +2384,7 @@ parse_args() {
                     exit 1
                 fi
                 ;;
-            start|stop|restart|status|logs|build|backup|export|health|publish|pull|set-latest|upgrade|rollback|scale|k3d|k3s)
+            start|stop|restart|status|logs|build|backup|export|health|publish|pull|set-latest|upgrade|rollback|scale|k3d|k3s|registry)
                 cmd="$1"
                 ;;
             *)
@@ -2491,6 +2513,30 @@ parse_args() {
                     echo "  pull       从 COS 拉取镜像"
                     echo "  set-latest 设置 latest 版本"
                     echo "  uninstall  卸载 K3s"
+                    ;;
+            esac
+            ;;
+        registry)
+            local subcmd="${extra_args[0]:-}"
+            case "$subcmd" in
+                publish) registry_publish "${extra_args[@]:1}" ;;
+                status)  registry_status ;;
+                *)
+                    echo "用法: manage.sh registry <command>"
+                    echo ""
+                    echo "可用命令:"
+                    echo "  publish  构建并推送镜像到仓库"
+                    echo "  status   查看仓库配置和本地镜像"
+                    echo ""
+                    echo "选项:"
+                    echo "  --platform linux/amd64,linux/arm64  指定目标平台（默认自动检测）"
+                    echo "  --only new-api|panel|docs           只构建指定镜像"
+                    echo ""
+                    echo "环境变量:"
+                    echo "  REGISTRY_URL        仓库地址"
+                    echo "  REGISTRY_USERNAME   用户名"
+                    echo "  REGISTRY_PASSWORD   密码"
+                    echo "  REGISTRY_NAMESPACE  命名空间"
                     ;;
             esac
             ;;
