@@ -2400,6 +2400,27 @@ switch_mode() {
     print_info "已切换到: $(mode_label)（已保存，下次启动将自动使用此模式）"
 }
 
+menu_registry() {
+    while true; do
+        header "镜像仓库管理"
+        echo "  1) 查看仓库状态"
+        echo "  2) 构建并推送镜像"
+        echo "  3) 同步配置到 K8s Secret"
+        echo ""
+        echo "  q) 返回上级"
+        echo ""
+        echo -en "${CYAN}请选择: ${NC}"
+        read -r choice
+        case "$choice" in
+            1) registry_status; pause ;;
+            2) registry_publish; pause ;;
+            3) registry_sync_secret; pause ;;
+            q|Q) return ;;
+            *) print_warn "无效选择" ;;
+        esac
+    done
+}
+
 show_main_menu() {
     while true; do
         header "$APP_NAME 管理工具 v$(get_version) [$(mode_label)]"
@@ -2408,7 +2429,8 @@ show_main_menu() {
         echo "  3) 构建与编译"
         echo "  4) 运维工具"
         echo "  5) 集群管理 (k3s/k3d)"
-        echo "  6) 切换模式"
+        echo "  6) 镜像仓库管理"
+        echo "  7) 切换模式"
         echo ""
         echo "  0) 退出"
         echo ""
@@ -2420,7 +2442,8 @@ show_main_menu() {
             3) menu_build ;;
             4) menu_ops ;;
             5) menu_cluster ;;
-            6) switch_mode ;;
+            6) menu_registry ;;
+            7) switch_mode ;;
             0) echo ""; print_info "再见！"; exit 0 ;;
             *) print_warn "无效选择" ;;
         esac
