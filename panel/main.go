@@ -3,9 +3,12 @@ package main
 import (
 	"log"
 	"os"
+	"time"
 
 	"github.com/QuantumNous/new-api-panel/internal/auth"
 	"github.com/QuantumNous/new-api-panel/internal/handler"
+	"github.com/QuantumNous/new-api-panel/internal/monitor"
+	"github.com/QuantumNous/new-api-panel/internal/store"
 	"github.com/gin-gonic/gin"
 )
 
@@ -35,6 +38,47 @@ func main() {
 	auth.InitAdmin(hash)
 
 	r := gin.Default()
+
+	// 监控模块（可选，需要 NEWAPI_DB_DSN）
+	monitorEnabled := false
+	if newAPIDBDSN := os.Getenv("NEWAPI_DB_DSN"); newAPIDBDSN != "" {
+		sqlitePath := os.Getenv("MONITOR_SQLITE_PATH")
+		if sqlitePath == "" {
+			sqlitePath = "/data/monitor.db"
+		}
+		sqliteDB, err := store.InitSQLite(sqlitePath)
+		if err != nil {
+			log.Printf("WARNING: monitor SQLite init failed: %v", err)
+		} else {
+			pgDB, err := store.InitPG(newAPIDBDSN)
+			if err != nil {
+				log.Printf("WARNING: monitor PG init failed: %v", err)
+			} else {
+				pollInterval := 30 * time.Second
+				if v := os.Getenv("MONITOR_POLL_INTERVAL"); v != "" {
+					if d, err := time.ParseDuration(v); err == nil {
+						pollInterval = d
+					}
+				}
+
+				poller := monitor.NewPoller(monitor.PollerConfig{
+					PGDB:                      pgDB,
+					SQLiteDB:                  sqliteDB,
+					Interval:                  pollInterval,
+					FrequencyUpgradeWindow:    5 * time.Minute,
+					FrequencyUpgradeThreshold: 10,
+				})
+
+				handler.InitMonitor(poller, sqliteDB)
+				go poller.Start()
+
+				monitorEnabled = true
+				log.Println("Monitor module enabled")
+			}
+		}
+	} else {
+		log.Println("NEWAPI_DB_DSN not set, monitor module disabled")
+	}
 
 	// 健康检查
 	r.GET("/api/health", func(c *gin.Context) {
@@ -77,6 +121,24 @@ func main() {
 
 		// 配置
 		api.GET("/config", handler.GetConfig)
+
+		// 监控（仅当 NEWAPI_DB_DSN 配置时启用）
+		if monitorEnabled {
+			api.GET("/monitor/errors", handler.MonitorErrors)
+			api.GET("/monitor/stats", handler.MonitorStats)
+			api.GET("/monitor/sse", handler.MonitorSSE)
+
+			api.GET("/monitor/duty", handler.GetDutyConfig)
+			api.PUT("/monitor/duty", handler.UpdateDutyConfig)
+			api.POST("/monitor/duty/override", handler.OverrideDuty)
+
+			api.GET("/monitor/rules", handler.GetAlertRules)
+			api.POST("/monitor/rules", handler.CreateAlertRule)
+			api.PUT("/monitor/rules/:id", handler.UpdateAlertRule)
+			api.DELETE("/monitor/rules/:id", handler.DeleteAlertRule)
+
+			api.GET("/monitor/alerts", handler.GetAlertHistory)
+		}
 	}
 
 	// 静态文件 serve（SPA）
