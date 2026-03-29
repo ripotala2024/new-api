@@ -297,6 +297,80 @@ tui_run_step() {
     fi
 }
 
+# ── 步骤定义 ──
+
+# macOS 步骤定义
+MACOS_STEPS=(
+    "registry_publish:构建推送镜像"
+    "registry_verify:验证镜像已推送"
+    "k3d_setup:创建 k3d 集群"
+    "k3d_registry_secret:配置 Registry 凭证"
+    "k3d_expose_ports:暴露 PG/Redis 端口"
+    "k3d_deploy:部署应用（external-db）"
+    "k3d_verify_nodeport:验证 NodePort"
+    "k3d_stop_compose:停 Compose new-api"
+    "k3d_functional_test:功能验证"
+    "k3d_cleanup:清理（销毁 k3d + 恢复）"
+)
+
+# Linux 步骤定义
+LINUX_STEPS=(
+    "k3s_setup:安装 K3s"
+    "k3s_registry_secret:配置 Registry 凭证"
+    "k3s_pull_images:预拉取镜像"
+    "migrate_expose_ports:暴露 PG/Redis 端口"
+    "migrate_deploy:部署 K3s 应用层"
+    "migrate_verify_nodeport:验证 NodePort"
+    "migrate_nginx_switch:Nginx 切换"
+    "migrate_stop_compose:停旧 Compose new-api"
+    "migrate_full_verify:全面验证"
+)
+
+# ── 状态总览 ──
+show_status_overview() {
+    tui_header
+
+    local total=0 done=0
+
+    if [[ "$MIGRATE_PLATFORM" == "macos" ]]; then
+        gum style --bold --foreground 39 "开发机（macOS）步骤:"
+        echo ""
+        for entry in "${MACOS_STEPS[@]}"; do
+            local key="${entry%%:*}"
+            local label="${entry#*:}"
+            local status
+            status=$(state_step_status "macos" "$key")
+            local icon
+            icon=$(tui_step_icon "$status")
+            echo "  ${icon} ${label}"
+            ((total++))
+            [[ "$status" == "completed" ]] && ((done++)) || true
+        done
+    else
+        gum style --bold --foreground 39 "生产服务器（Linux）步骤:"
+        echo ""
+        for entry in "${LINUX_STEPS[@]}"; do
+            local key="${entry%%:*}"
+            local label="${entry#*:}"
+            local status
+            status=$(state_step_status "linux" "$key")
+            local icon
+            icon=$(tui_step_icon "$status")
+            echo "  ${icon} ${label}"
+            ((total++))
+            [[ "$status" == "completed" ]] && ((done++)) || true
+        done
+    fi
+
+    echo ""
+    local pct=0
+    [[ $total -gt 0 ]] && pct=$(( done * 100 / total ))
+    gum style --bold "进度: ${done}/${total} (${pct}%)"
+    echo ""
+
+    read -rp "按回车返回主菜单..."
+}
+
 # ── 主入口（占位，后续 Task 填充）──
 main() {
     detect_migrate_platform
