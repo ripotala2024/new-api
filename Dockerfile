@@ -8,6 +8,7 @@ RUN echo '[install]' > bunfig.toml \
 COPY ./web .
 COPY ./VERSION .
 RUN --mount=type=cache,target=/root/.bun/install/cache \
+    NODE_OPTIONS="--max-old-space-size=4096" \
     DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$(cat VERSION) bun run build
 
 FROM docker.m.daocloud.io/library/golang:alpine AS builder2
