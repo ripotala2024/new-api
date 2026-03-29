@@ -1,13 +1,12 @@
 import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom'
 import { Layout, Nav, Button } from '@douyinfe/semi-ui'
-import { IconDesktop, IconServer, IconUpload, IconFile, IconPulse, IconSetting, IconExit } from '@douyinfe/semi-icons'
+import { IconDesktop, IconServer, IconUpload, IconFile, IconPulse, IconExit } from '@douyinfe/semi-icons'
 import Dashboard from './pages/Dashboard'
 import Services from './pages/Services'
 import Upgrade from './pages/Upgrade'
 import Logs from './pages/Logs'
 import Traffic from './pages/Traffic'
 import Infra from './pages/Infra'
-import Config from './pages/Config'
 import Login from './pages/Login'
 import { useAuth, AuthProvider } from './hooks/useAuth'
 
@@ -27,13 +26,12 @@ function AppLayout() {
       <Sider>
         <Nav
           items={[
-            { itemKey: '/', text: '总览', icon: <IconDesktop /> },
+            { itemKey: '/', text: '面板总览', icon: <IconDesktop /> },
             { itemKey: '/services', text: '服务管理', icon: <IconServer /> },
             { itemKey: '/upgrade', text: '升级管理', icon: <IconUpload /> },
-            { itemKey: '/logs', text: '日志', icon: <IconFile /> },
+            { itemKey: '/logs', text: '查看日志', icon: <IconFile /> },
             { itemKey: '/traffic', text: '流量监控', icon: <IconPulse /> },
             { itemKey: '/infra', text: '基础设施', icon: <IconServer /> },
-            { itemKey: '/config', text: '配置', icon: <IconSetting /> },
           ]}
           onSelect={({ itemKey }) => navigate(itemKey as string)}
           header={{ text: 'New API Panel' }}
@@ -55,7 +53,6 @@ function AppLayout() {
             <Route path="/logs" element={<Logs />} />
             <Route path="/traffic" element={<Traffic />} />
             <Route path="/infra" element={<Infra />} />
-            <Route path="/config" element={<Config />} />
           </Routes>
         </div>
       </Content>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Table, Card, Descriptions, Spin } from '@douyinfe/semi-ui'
+import { Table, Card, Descriptions, Spin, Button } from '@douyinfe/semi-ui'
 import axios from 'axios'
 
 interface K8sNode {
@@ -30,14 +30,17 @@ export default function Infra() {
   const [nodes, setNodes] = useState<K8sNode[]>([])
   const [info, setInfo] = useState<ClusterInfo | null>(null)
   const [loading, setLoading] = useState(true)
+  const [kuboardUrl, setKuboardUrl] = useState('')
 
   useEffect(() => {
     Promise.all([
       axios.get('/api/nodes'),
       axios.get('/api/cluster/info'),
-    ]).then(([nodesRes, infoRes]) => {
+      axios.get('/api/config'),
+    ]).then(([nodesRes, infoRes, configRes]) => {
       setNodes(nodesRes.data.data || [])
       setInfo(infoRes.data.data)
+      setKuboardUrl(configRes.data.data?.kuboard_url || '')
     }).finally(() => setLoading(false))
   }, [])
 
@@ -61,7 +64,14 @@ export default function Infra() {
 
   return (
     <div>
-      <h2>基础设施</h2>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+        <h2 style={{ margin: 0 }}>基础设施</h2>
+        {kuboardUrl && (
+          <Button theme="light" onClick={() => window.open(kuboardUrl, '_blank')}>
+            打开 Kuboard
+          </Button>
+        )}
+      </div>
       {info && (
         <Card title="集群信息" style={{ marginBottom: 16 }}>
           <Descriptions data={[

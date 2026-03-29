@@ -16,5 +16,6 @@ func GetConfig(c *gin.Context) {
 		"domain":         os.Getenv("DOMAIN"),
 		"panel_version":  os.Getenv("PANEL_VERSION"),
 		"orchestrator":   "k3s",
+		"kuboard_url":    os.Getenv("KUBOARD_URL"),
 	}})
 }
