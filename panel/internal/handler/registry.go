@@ -102,3 +102,30 @@ func RegistryUpgrade(c *gin.Context) {
 		"image":   fullImage,
 	})
 }
+
+// RestartDeployment 重启指定服务的 deployment
+func RestartDeployment(c *gin.Context) {
+	var req struct {
+		Image string `json:"image" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	dm, ok := imageDeploymentMap[req.Image]
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown image: " + req.Image})
+		return
+	}
+
+	if err := k8s.Client().RollbackDeployment(k8s.Namespace, dm.Deployment); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message": "重启已触发",
+		"deployment": dm.Deployment,
+	})
+}

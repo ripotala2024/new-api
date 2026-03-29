@@ -503,10 +503,40 @@ k3s_stop() {
 }
 
 k3s_restart() {
-    print_step "滚动重启..."
-    kubectl -n "$K3S_NAMESPACE" rollout restart deployment/"$APP_NAME"
-    kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$APP_NAME" --timeout=120s || true
-    print_info "滚动重启完成"
+    local target="${1:-}"
+    if [[ -z "$target" ]]; then
+        # 交互选择
+        header "选择要重启的服务"
+        echo "  1) new-api"
+        echo "  2) panel"
+        echo "  3) docs"
+        echo "  4) 全部"
+        echo ""
+        echo -en "${CYAN}请选择: ${NC}"
+        read -r choice
+        case "$choice" in
+            1) target="new-api" ;;
+            2) target="panel" ;;
+            3) target="docs" ;;
+            4) target="all" ;;
+            *) print_warn "无效选择"; return ;;
+        esac
+    fi
+
+    if [[ "$target" == "all" ]]; then
+        for dep in new-api panel docs; do
+            print_step "重启 $dep..."
+            kubectl -n "$K3S_NAMESPACE" rollout restart deployment/"$dep" 2>/dev/null || print_warn "$dep 不存在，跳过"
+        done
+        for dep in new-api panel docs; do
+            kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$dep" --timeout=120s 2>/dev/null || true
+        done
+    else
+        print_step "重启 $target..."
+        kubectl -n "$K3S_NAMESPACE" rollout restart deployment/"$target"
+        kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$target" --timeout=120s || true
+    fi
+    print_info "重启完成"
 }
 
 k3s_status() {

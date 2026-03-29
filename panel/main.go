@@ -71,6 +71,7 @@ func main() {
 		api.GET("/registry/tags", handler.GetRegistryTags)
 		api.GET("/registry/current", handler.GetRegistryCurrentVersions)
 		api.POST("/registry/upgrade", handler.RegistryUpgrade)
+		api.POST("/registry/restart", handler.RestartDeployment)
 
 		// 配置
 		api.GET("/config", handler.GetConfig)
