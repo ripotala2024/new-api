@@ -676,6 +676,107 @@ run_macos_k3d_verify() {
     read -rp "按回车返回主菜单..."
 }
 
+# ── Linux: 准备阶段 ──
+
+_exec_k3s_setup() {
+    source "$SCRIPT_DIR/cluster.sh"
+    k3s_setup
+}
+
+_verify_k3s_setup() {
+    if kubectl get nodes 2>/dev/null | grep -q "Ready"; then
+        tui_check_pass "K3s 节点状态 Ready"
+    else
+        tui_check_fail "K3s 节点未就绪"
+        return 1
+    fi
+}
+
+_exec_k3s_registry_secret() {
+    source "$SCRIPT_DIR/registry.sh"
+    registry_check_env || return 1
+    kubectl apply -f deploy/k3s/namespace.yaml
+    kubectl create secret docker-registry registry-secret \
+        --docker-server="$REGISTRY_URL" \
+        --docker-username="$REGISTRY_USERNAME" \
+        --docker-password="$REGISTRY_PASSWORD" \
+        -n "$K3S_NAMESPACE" \
+        --dry-run=client -o yaml | kubectl apply -f -
+    kubectl apply -f deploy/k3s/secret.yaml
+    registry_sync_secret 2>/dev/null || true
+}
+
+_verify_k3s_registry_secret() {
+    if kubectl get secret registry-secret -n "$K3S_NAMESPACE" &>/dev/null; then
+        tui_check_pass "Registry Secret 已创建"
+    else
+        tui_check_fail "Registry Secret 不存在"
+        return 1
+    fi
+}
+
+_exec_k3s_pull_images() {
+    source "$SCRIPT_DIR/registry.sh"
+    registry_check_env || return 1
+    local ok=true
+    for name in "${REGISTRY_IMAGES[@]}"; do
+        local full_latest
+        full_latest=$(registry_full_image "$name" "latest")
+        echo "拉取 ${full_latest}..."
+        if crictl pull "$full_latest" 2>/dev/null || \
+           ctr -n k8s.io images pull "$full_latest" 2>/dev/null; then
+            tui_check_pass "${name} 拉取成功"
+        else
+            tui_check_fail "${name} 拉取失败"
+            ok=false
+        fi
+    done
+    $ok
+}
+
+_verify_k3s_pull_images() {
+    local ok=true
+    for name in "${REGISTRY_IMAGES[@]}"; do
+        local full_latest
+        full_latest=$(registry_full_image "$name" "latest")
+        if crictl images 2>/dev/null | grep -q "$name" || \
+           ctr -n k8s.io images list 2>/dev/null | grep -q "$name"; then
+            tui_check_pass "${name} 镜像已缓存"
+        else
+            tui_check_fail "${name} 镜像未找到"
+            ok=false
+        fi
+    done
+    $ok
+}
+
+run_linux_prepare() {
+    gum style --bold --foreground 212 "准备：安装 K3s + 凭证 + 预拉取"
+    echo ""
+
+    tui_run_step "linux" "k3s_setup" \
+        "Step 1: 安装 K3s" \
+        "安装 K3s 单节点集群" \
+        _exec_k3s_setup \
+        _verify_k3s_setup
+
+    tui_run_step "linux" "k3s_registry_secret" \
+        "Step 2: 配置 Registry 拉取凭证" \
+        "在 K3s 集群内创建 imagePullSecret + 同步 panel registry 配置" \
+        _exec_k3s_registry_secret \
+        _verify_k3s_registry_secret
+
+    tui_run_step "linux" "k3s_pull_images" \
+        "Step 3: 预拉取镜像" \
+        "将 new-api/panel/docs 三个镜像预拉取到 K3s 节点，部署时秒级启动" \
+        _exec_k3s_pull_images \
+        _verify_k3s_pull_images
+
+    echo ""
+    gum style --foreground 82 "准备阶段完成！可以在低峰期执行迁移。"
+    read -rp "按回车返回主菜单..."
+}
+
 # ── 主菜单 ──
 show_main_menu() {
     while true; do
