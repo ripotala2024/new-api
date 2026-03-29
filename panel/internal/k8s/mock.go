@@ -20,6 +20,7 @@ type MockClient struct {
 	GetClusterInfoFunc       func() (*ClusterInfo, error)
 	ListReplicaSetsFunc      func(namespace string, lbls map[string]string) ([]appsv1.ReplicaSet, error)
 	ListServicesFunc         func(namespace string) ([]corev1.Service, error)
+	ExecInPodFunc            func(namespace, podName string, command []string) (string, error)
 }
 
 func (m *MockClient) ListDeployments(namespace string) ([]appsv1.Deployment, error) {
@@ -97,4 +98,11 @@ func (m *MockClient) ListServices(namespace string) ([]corev1.Service, error) {
 		return m.ListServicesFunc(namespace)
 	}
 	return nil, nil
+}
+
+func (m *MockClient) ExecInPod(namespace, podName string, command []string) (string, error) {
+	if m.ExecInPodFunc != nil {
+		return m.ExecInPodFunc(namespace, podName, command)
+	}
+	return "", nil
 }

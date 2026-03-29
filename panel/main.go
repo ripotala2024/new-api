@@ -66,6 +66,7 @@ func main() {
 
 		// 流量
 		api.GET("/traffic/services", handler.GetTrafficServices)
+		api.GET("/traffic/stats", handler.GetTrafficStats)
 
 		// Registry 镜像管理
 		api.GET("/registry/tags", handler.GetRegistryTags)

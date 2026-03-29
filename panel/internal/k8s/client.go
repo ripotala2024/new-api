@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -17,6 +18,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/tools/remotecommand"
+	"k8s.io/client-go/kubernetes/scheme"
 )
 
 const Namespace = "new-api"
@@ -44,6 +47,7 @@ type K8sAPI interface {
 	GetClusterInfo() (*ClusterInfo, error)
 	ListReplicaSets(namespace string, lbls map[string]string) ([]appsv1.ReplicaSet, error)
 	ListServices(namespace string) ([]corev1.Service, error)
+	ExecInPod(namespace, podName string, command []string) (string, error)
 }
 
 // --- singleton ---
@@ -86,7 +90,8 @@ func ResetClient() {
 
 // RealClient wraps a kubernetes.Clientset.
 type RealClient struct {
-	cs *kubernetes.Clientset
+	cs  *kubernetes.Clientset
+	cfg *rest.Config
 }
 
 func mustNewRealClient() *RealClient {
@@ -98,7 +103,7 @@ func mustNewRealClient() *RealClient {
 	if err != nil {
 		panic(fmt.Sprintf("k8s: failed to create clientset: %v", err))
 	}
-	return &RealClient{cs: cs}
+	return &RealClient{cs: cs, cfg: cfg}
 }
 
 func buildConfig() (*rest.Config, error) {
@@ -247,4 +252,35 @@ func (r *RealClient) ListServices(namespace string) ([]corev1.Service, error) {
 		return nil, err
 	}
 	return list.Items, nil
+}
+
+func (r *RealClient) ExecInPod(namespace, podName string, command []string) (string, error) {
+	req := r.cs.CoreV1().RESTClient().Post().
+		Resource("pods").
+		Name(podName).
+		Namespace(namespace).
+		SubResource("exec").
+		VersionedParams(&corev1.PodExecOptions{
+			Command: command,
+			Stdout:  true,
+			Stderr:  true,
+		}, scheme.ParameterCodec)
+
+	exec, err := remotecommand.NewSPDYExecutor(r.cfg, "POST", req.URL())
+	if err != nil {
+		return "", fmt.Errorf("create executor: %w", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	err = exec.StreamWithContext(ctx, remotecommand.StreamOptions{
+		Stdout: &stdout,
+		Stderr: &stderr,
+	})
+	if err != nil {
+		return "", fmt.Errorf("exec in pod %s: %w (stderr: %s)", podName, err, stderr.String())
+	}
+	return stdout.String(), nil
 }
