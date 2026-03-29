@@ -1121,7 +1121,7 @@ registry_sync_secret() {
     }"
 
     if [[ $? -eq 0 ]]; then
-        print_success "Secret 已更新，重启 panel 以生效:"
+        print_info "Secret 已更新，重启 panel 以生效:"
         echo "  kubectl rollout restart deployment/panel -n $namespace"
     else
         print_error "Secret 更新失败"
