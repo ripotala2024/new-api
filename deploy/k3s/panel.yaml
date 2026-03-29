@@ -64,6 +64,26 @@ spec:
                 secretKeyRef:
                   name: new-api-secret
                   key: panel-admin-password
+            - name: REGISTRY_URL
+              valueFrom:
+                secretKeyRef:
+                  name: new-api-secret
+                  key: registry-url
+            - name: REGISTRY_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: new-api-secret
+                  key: registry-username
+            - name: REGISTRY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: new-api-secret
+                  key: registry-password
+            - name: REGISTRY_NAMESPACE
+              valueFrom:
+                secretKeyRef:
+                  name: new-api-secret
+                  key: registry-namespace
           readinessProbe:
             httpGet:
               path: /api/health
