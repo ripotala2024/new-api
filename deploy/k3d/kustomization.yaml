@@ -10,14 +10,18 @@ resources:
 # 开发环境用 NodePort 直连，不需要 HPA
 
 images:
-  # new-api 镜像：生产用 calciumion/new-api:latest，开发用本地构建
-  - name: calciumion/new-api
+  # new-api: 生产用阿里云仓库，开发用本地构建
+  - name: registry.cn-beijing.aliyuncs.com/tjydy/new-api
     newName: new-api
     newTag: local
-  # panel 镜像
-  - name: new-api-panel
-    newName: localhost/new-api-panel
-    newTag: 0.1.0-dev
+  # panel: 开发用本地构建
+  - name: registry.cn-beijing.aliyuncs.com/tjydy/new-api-panel
+    newName: new-api-panel
+    newTag: local
+  # docs: 开发用本地构建
+  - name: registry.cn-beijing.aliyuncs.com/tjydy/new-api-docs
+    newName: new-api-docs
+    newTag: local
 
 patches:
   - path: patches/service-nodeport.yaml

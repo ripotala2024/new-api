@@ -50,7 +50,7 @@ spec:
       serviceAccountName: panel
       containers:
         - name: panel
-          image: new-api-panel:latest
+          image: registry.cn-beijing.aliyuncs.com/tjydy/new-api-panel:latest
           ports:
             - containerPort: 9090
           env:

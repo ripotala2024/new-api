@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: docs
-          image: new-api-docs:latest
+          image: registry.cn-beijing.aliyuncs.com/tjydy/new-api-docs:latest
           ports:
             - containerPort: 80
           readinessProbe:

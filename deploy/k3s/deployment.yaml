@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: new-api
-          image: calciumion/new-api:latest
+          image: registry.cn-beijing.aliyuncs.com/tjydy/new-api:latest
           args: ["--log-dir", "/app/logs"]
           ports:
             - containerPort: 3000
