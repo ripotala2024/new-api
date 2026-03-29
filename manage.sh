@@ -1076,7 +1076,58 @@ registry_status() {
     done
 }
 
-# --- k3s 集群安装与管理（从 k3s-init.sh 合入）---
+# 将 .env 中的 registry 配置同步到 k8s Secret
+registry_sync_secret() {
+    header "同步 Registry 配置到 K8s Secret"
+
+    registry_check_env || return 1
+
+    local namespace="${K3S_NAMESPACE:-new-api}"
+    local secret_name="new-api-secret"
+
+    # 检查 kubectl 可用
+    if ! command -v kubectl &>/dev/null; then
+        print_error "kubectl 未安装"
+        return 1
+    fi
+
+    # 检查集群连接
+    if ! kubectl cluster-info &>/dev/null; then
+        print_error "无法连接 K8s 集群"
+        return 1
+    fi
+
+    # 检查 secret 是否存在
+    if ! kubectl get secret "$secret_name" -n "$namespace" &>/dev/null; then
+        print_error "Secret $secret_name 不存在于 $namespace 命名空间"
+        return 1
+    fi
+
+    print_info "目标: $namespace/$secret_name"
+    print_info "写入: REGISTRY_URL=$REGISTRY_URL"
+    print_info "写入: REGISTRY_USERNAME=$REGISTRY_USERNAME"
+    print_info "写入: REGISTRY_PASSWORD=******"
+    print_info "写入: REGISTRY_NAMESPACE=$REGISTRY_NAMESPACE"
+    echo ""
+
+    # 用 kubectl patch 写入 base64 编码的值
+    kubectl patch secret "$secret_name" -n "$namespace" --type merge -p "{
+        \"data\": {
+            \"registry-url\": \"$(echo -n "$REGISTRY_URL" | base64)\",
+            \"registry-username\": \"$(echo -n "$REGISTRY_USERNAME" | base64)\",
+            \"registry-password\": \"$(echo -n "$REGISTRY_PASSWORD" | base64)\",
+            \"registry-namespace\": \"$(echo -n "$REGISTRY_NAMESPACE" | base64)\"
+        }
+    }"
+
+    if [[ $? -eq 0 ]]; then
+        print_success "Secret 已更新，重启 panel 以生效:"
+        echo "  kubectl rollout restart deployment/panel -n $namespace"
+    else
+        print_error "Secret 更新失败"
+        return 1
+    fi
+}
 
 k3s_check_system() {
     if [[ "$(uname)" != "Linux" ]]; then
@@ -2528,12 +2579,14 @@ parse_args() {
             case "$subcmd" in
                 publish) registry_publish "${extra_args[@]:1}" ;;
                 status)  registry_status ;;
+                sync-secret) registry_sync_secret ;;
                 *)
                     echo "用法: manage.sh registry <command>"
                     echo ""
                     echo "可用命令:"
-                    echo "  publish  构建并推送镜像到仓库"
-                    echo "  status   查看仓库配置和本地镜像"
+                    echo "  publish      构建并推送镜像到仓库"
+                    echo "  status       查看仓库配置和本地镜像"
+                    echo "  sync-secret  将 .env 中的 registry 配置写入 K8s Secret"
                     echo ""
                     echo "选项:"
                     echo "  --platform linux/amd64,linux/arm64  指定目标平台（默认自动检测）"
