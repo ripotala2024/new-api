@@ -371,6 +371,63 @@ show_status_overview() {
     read -rp "按回车返回主菜单..."
 }
 
+# ── macOS: 构建推送镜像 ──
+
+_exec_registry_publish() {
+    # 加载 registry 函数
+    source "$SCRIPT_DIR/registry.sh"
+    registry_check_env || return 1
+    registry_login || return 1
+    registry_publish
+}
+
+_verify_registry_publish() {
+    local ok=true
+    for name in "${REGISTRY_IMAGES[@]}"; do
+        local full_latest
+        full_latest=$(registry_full_image "$name" "latest")
+        if podman image exists "$full_latest" 2>/dev/null; then
+            tui_check_pass "${name} 镜像存在"
+        else
+            tui_check_fail "${name} 镜像不存在"
+            ok=false
+        fi
+    done
+    $ok
+}
+
+_exec_registry_verify() {
+    source "$SCRIPT_DIR/registry.sh"
+    registry_check_env || return 1
+    registry_status
+}
+
+_verify_registry_verify() {
+    tui_check_pass "镜像仓库状态已显示"
+    return 0
+}
+
+run_macos_registry() {
+    gum style --bold --foreground 212 "准备：构建推送镜像"
+    echo ""
+
+    tui_run_step "macos" "registry_publish" \
+        "Step 1: 构建并推送镜像" \
+        "执行 registry publish，构建 new-api/panel/docs 三个镜像并推送到 Registry" \
+        _exec_registry_publish \
+        _verify_registry_publish
+
+    tui_run_step "macos" "registry_verify" \
+        "Step 2: 验证镜像已推送" \
+        "检查 Registry 中的镜像状态" \
+        _exec_registry_verify \
+        _verify_registry_verify
+
+    echo ""
+    gum style --foreground 82 "镜像构建推送完成"
+    read -rp "按回车返回主菜单..."
+}
+
 # ── 主菜单 ──
 show_main_menu() {
     while true; do
