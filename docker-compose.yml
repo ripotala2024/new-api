@@ -10,7 +10,10 @@ version: '3.4'
 
 services:
   new-api:
-    image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: new-api:local
     container_name: new-api
     restart: always
     command: --log-dir /app/logs
@@ -19,8 +22,6 @@ services:
     volumes:
       - ./data:/data
       - ./logs:/app/logs
-    env_file:
-      - .env
     environment:
       - SQL_DSN=postgresql://root:123456@postgres:5432/new-api
       - REDIS_CONN_STRING=redis://redis
