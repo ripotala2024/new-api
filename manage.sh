@@ -921,6 +921,132 @@ registry_full_image() {
     echo "${REGISTRY_URL}/${REGISTRY_NAMESPACE}/${name}:${tag}"
 }
 
+registry_build_push_single() {
+    local name="$1" dockerfile="$2" context="$3" platform="$4" tag="$5"
+    local full_image full_latest
+
+    full_image=$(registry_full_image "$name" "$tag")
+    full_latest=$(registry_full_image "$name" "latest")
+
+    print_step "构建 ${name} (${platform})..."
+    podman build \
+        --platform "$platform" \
+        -f "$dockerfile" \
+        -t "$full_image" \
+        -t "$full_latest" \
+        "$context"
+    if [[ $? -ne 0 ]]; then
+        print_error "${name} 构建失败"
+        return 1
+    fi
+
+    print_step "推送 ${full_image}..."
+    podman push "$full_image"
+    print_step "推送 ${full_latest}..."
+    podman push "$full_latest"
+    print_info "${name} 推送完成"
+}
+
+registry_build_push_multi() {
+    local name="$1" dockerfile="$2" context="$3" platforms="$4" tag="$5"
+    local full_image full_latest manifest_name
+
+    full_image=$(registry_full_image "$name" "$tag")
+    full_latest=$(registry_full_image "$name" "latest")
+    manifest_name="localhost/${name}-manifest:${tag}"
+
+    # 清理旧 manifest
+    podman manifest rm "$manifest_name" 2>/dev/null || true
+
+    print_step "创建 manifest: ${name}..."
+    podman manifest create "$manifest_name"
+
+    IFS=',' read -ra PLATS <<< "$platforms"
+    for plat in "${PLATS[@]}"; do
+        print_step "构建 ${name} (${plat})..."
+        podman build \
+            --platform "$plat" \
+            -f "$dockerfile" \
+            --manifest "$manifest_name" \
+            "$context"
+        if [[ $? -ne 0 ]]; then
+            print_error "${name} 构建失败 (${plat})"
+            return 1
+        fi
+    done
+
+    print_step "推送 manifest ${full_image}..."
+    podman manifest push "$manifest_name" "docker://${full_image}"
+    print_step "推送 manifest ${full_latest}..."
+    podman manifest push "$manifest_name" "docker://${full_latest}"
+
+    # 清理
+    podman manifest rm "$manifest_name" 2>/dev/null || true
+    print_info "${name} 多平台推送完成"
+}
+
+registry_publish() {
+    header "Registry 镜像构建与推送"
+
+    registry_check_env || return 1
+    registry_login || return 1
+
+    local platform=""
+    local only=""
+
+    # 解析参数
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --platform) platform="$2"; shift ;;
+            --only) only="$2"; shift ;;
+            *) print_warn "未知参数: $1" ;;
+        esac
+        shift
+    done
+
+    # 自动检测平台
+    if [[ -z "$platform" ]]; then
+        platform=$(registry_detect_platform) || return 1
+    fi
+
+    local tag
+    tag=$(registry_gen_tag)
+    local is_multi=false
+    [[ "$platform" == *","* ]] && is_multi=true
+
+    print_info "版本标签: ${tag}"
+    print_info "目标平台: ${platform}"
+    print_info "仓库地址: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}"
+    echo ""
+
+    local i
+    for i in "${!REGISTRY_IMAGES[@]}"; do
+        local name="${REGISTRY_IMAGES[$i]}"
+        local dockerfile="${REGISTRY_DOCKERFILES[$i]}"
+        local ctx="${REGISTRY_CONTEXTS[$i]}"
+
+        # --only 过滤
+        if [[ -n "$only" ]]; then
+            case "$only" in
+                new-api) [[ "$name" != "new-api" ]] && continue ;;
+                panel)   [[ "$name" != "new-api-panel" ]] && continue ;;
+                docs)    [[ "$name" != "new-api-docs" ]] && continue ;;
+                *) print_error "无效的 --only 值: $only (可选: new-api, panel, docs)"; return 1 ;;
+            esac
+        fi
+
+        if $is_multi; then
+            registry_build_push_multi "$name" "$dockerfile" "$ctx" "$platform" "$tag" || return 1
+        else
+            registry_build_push_single "$name" "$dockerfile" "$ctx" "$platform" "$tag" || return 1
+        fi
+    done
+
+    echo ""
+    print_info "全部推送完成！"
+    print_info "标签: ${tag} + latest"
+}
+
 # --- k3s 集群安装与管理（从 k3s-init.sh 合入）---
 
 k3s_check_system() {
