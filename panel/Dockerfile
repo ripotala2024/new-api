@@ -21,5 +21,17 @@ RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 COPY --from=backend /build/panel .
 COPY --from=frontend /build/dist ./web/dist
+
+# 持久化目录（主数据库 + 监控 SQLite）
+RUN mkdir -p /data
+VOLUME /data
+
+# 环境变量默认值
+# NEWAPI_DB_DSN: 主数据库连接串（PostgreSQL/MySQL/SQLite）
+# MONITOR_SQLITE_PATH: 监控模块 SQLite 路径
+# MONITOR_POLL_INTERVAL: 监控轮询间隔
+ENV MONITOR_SQLITE_PATH=/data/monitor.db \
+    MONITOR_POLL_INTERVAL=30s
+
 EXPOSE 9090
 CMD ["./panel"]
