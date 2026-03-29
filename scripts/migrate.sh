@@ -428,6 +428,254 @@ run_macos_registry() {
     read -rp "按回车返回主菜单..."
 }
 
+# ── macOS: k3d 本地验证 ──
+
+_exec_k3d_setup() {
+    source "$SCRIPT_DIR/cluster.sh"
+    ensure_podman_env || return 1
+    k3d_setup
+}
+
+_verify_k3d_setup() {
+    if k3d cluster list 2>/dev/null | grep -q "$K3D_CLUSTER_NAME"; then
+        tui_check_pass "k3d 集群 ${K3D_CLUSTER_NAME} 已创建"
+    else
+        tui_check_fail "k3d 集群未找到"
+        return 1
+    fi
+    if kubectl get nodes 2>/dev/null | grep -q "Ready"; then
+        tui_check_pass "节点状态 Ready"
+    else
+        tui_check_fail "节点未就绪"
+        return 1
+    fi
+}
+
+_exec_k3d_registry_secret() {
+    source "$SCRIPT_DIR/registry.sh"
+    registry_check_env || return 1
+    kubectl create namespace "$K3S_NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+    kubectl create secret docker-registry registry-secret \
+        --docker-server="$REGISTRY_URL" \
+        --docker-username="$REGISTRY_USERNAME" \
+        --docker-password="$REGISTRY_PASSWORD" \
+        -n "$K3S_NAMESPACE" \
+        --dry-run=client -o yaml | kubectl apply -f -
+}
+
+_verify_k3d_registry_secret() {
+    if kubectl get secret registry-secret -n "$K3S_NAMESPACE" &>/dev/null; then
+        tui_check_pass "Registry Secret 已创建"
+    else
+        tui_check_fail "Registry Secret 不存在"
+        return 1
+    fi
+}
+
+_exec_k3d_expose_ports() {
+    if grep -q '5432:5432' "$COMPOSE_FILE" && grep -q '6379:6379' "$COMPOSE_FILE"; then
+        tui_check_pass "端口已在 docker-compose.yml 中配置"
+    else
+        tui_check_warn "请确认 docker-compose.yml 中 PG(5432) 和 Redis(6379) 端口已暴露"
+    fi
+    docker compose up -d redis postgres
+}
+
+_verify_k3d_expose_ports() {
+    local ok=true
+    if lsof -iTCP:5432 -sTCP:LISTEN -P -n 2>/dev/null | grep -q LISTEN; then
+        tui_check_pass "端口 5432 (PG) 已监听"
+    else
+        tui_check_fail "端口 5432 未监听"
+        ok=false
+    fi
+    if lsof -iTCP:6379 -sTCP:LISTEN -P -n 2>/dev/null | grep -q LISTEN; then
+        tui_check_pass "端口 6379 (Redis) 已监听"
+    else
+        tui_check_fail "端口 6379 未监听"
+        ok=false
+    fi
+    $ok
+}
+
+_exec_k3d_deploy() {
+    local host_ip
+    host_ip=$(ifconfig | grep 'inet ' | grep -v 127.0.0.1 | awk '{print $2}' | head -1)
+    if [[ -z "$host_ip" ]]; then
+        print_error "无法检测宿主机 IP"
+        return 1
+    fi
+    tui_check_pass "宿主机 IP: ${host_ip}"
+
+    local tmp_dir
+    tmp_dir=$(mktemp -d)
+    cp -r deploy/k3s-external-db/* "$tmp_dir/"
+
+    sed -i '' "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/service-external-pg.yaml"
+    sed -i '' "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/service-external-redis.yaml"
+    sed -i '' "s|../k3s/|$(pwd)/deploy/k3s/|g" "$tmp_dir/kustomization.yaml"
+
+    kubectl apply -k "$tmp_dir"
+    rm -rf "$tmp_dir"
+
+    kubectl -n "$K3S_NAMESPACE" rollout status deployment/new-api --timeout=120s 2>/dev/null || true
+}
+
+_verify_k3d_deploy() {
+    local pods
+    pods=$(kubectl -n "$K3S_NAMESPACE" get pods --no-headers 2>/dev/null)
+    if echo "$pods" | grep -q "new-api.*Running"; then
+        tui_check_pass "new-api Pod Running"
+    else
+        tui_check_fail "new-api Pod 未就绪"
+        return 1
+    fi
+}
+
+_exec_k3d_verify_nodeport() {
+    local result
+    result=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:30000/api/status 2>/dev/null || echo "000")
+    echo "HTTP 状态码: $result"
+}
+
+_verify_k3d_verify_nodeport() {
+    local code
+    code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:30000/api/status 2>/dev/null || echo "000")
+    if [[ "$code" == "200" ]]; then
+        tui_check_pass "NodePort 30000 返回 HTTP 200"
+    else
+        tui_check_fail "NodePort 30000 返回 HTTP ${code}"
+        return 1
+    fi
+}
+
+_exec_k3d_stop_compose() {
+    docker compose stop new-api
+}
+
+_verify_k3d_stop_compose() {
+    if docker ps --format '{{.Names}}' | grep -q "^new-api$"; then
+        tui_check_fail "new-api 容器仍在运行"
+        return 1
+    else
+        tui_check_pass "new-api 容器已停止"
+    fi
+}
+
+_exec_k3d_functional_test() {
+    echo "执行功能验证..."
+    local ok=true
+
+    local api_code
+    api_code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:30000/api/status 2>/dev/null || echo "000")
+    if [[ "$api_code" == "200" ]]; then
+        tui_check_pass "API 健康检查 (HTTP ${api_code})"
+    else
+        tui_check_fail "API 健康检查 (HTTP ${api_code})"
+        ok=false
+    fi
+
+    local panel_code
+    panel_code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:30090 2>/dev/null || echo "000")
+    if [[ "$panel_code" =~ ^(200|301|302)$ ]]; then
+        tui_check_pass "Panel 面板 (HTTP ${panel_code})"
+    else
+        tui_check_warn "Panel 面板 (HTTP ${panel_code})，可能未部署"
+    fi
+
+    local docs_code
+    docs_code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:30080 2>/dev/null || echo "000")
+    if [[ "$docs_code" =~ ^(200|301|302)$ ]]; then
+        tui_check_pass "Docs 文档站 (HTTP ${docs_code})"
+    else
+        tui_check_warn "Docs 文档站 (HTTP ${docs_code})，可能未部署"
+    fi
+
+    $ok
+}
+
+_verify_k3d_functional_test() {
+    _exec_k3d_functional_test
+}
+
+_exec_k3d_cleanup() {
+    k3d cluster delete "$K3D_CLUSTER_NAME" 2>/dev/null || true
+    docker compose up -d
+}
+
+_verify_k3d_cleanup() {
+    local ok=true
+    if k3d cluster list 2>/dev/null | grep -q "$K3D_CLUSTER_NAME"; then
+        tui_check_fail "k3d 集群仍存在"
+        ok=false
+    else
+        tui_check_pass "k3d 集群已销毁"
+    fi
+    if docker ps --format '{{.Names}}' | grep -q "^new-api$"; then
+        tui_check_pass "Compose new-api 已恢复"
+    else
+        tui_check_warn "Compose new-api 未运行"
+    fi
+    $ok
+}
+
+run_macos_k3d_verify() {
+    gum style --bold --foreground 212 "准备：k3d 本地验证（完全模拟生产拓扑）"
+    echo ""
+
+    tui_run_step "macos" "k3d_setup" \
+        "Step 1: 创建 k3d 集群" \
+        "创建本地 K3s 集群（k3d）" \
+        _exec_k3d_setup \
+        _verify_k3d_setup
+
+    tui_run_step "macos" "k3d_registry_secret" \
+        "Step 2: 配置 Registry 凭证" \
+        "在 k3d 集群内创建 imagePullSecret，用于从 Registry 拉取镜像" \
+        _exec_k3d_registry_secret \
+        _verify_k3d_registry_secret
+
+    tui_run_step "macos" "k3d_expose_ports" \
+        "Step 3: 暴露 PG/Redis 端口" \
+        "确认 docker-compose.yml 已暴露 5432/6379，重启 PG/Redis 容器" \
+        _exec_k3d_expose_ports \
+        _verify_k3d_expose_ports
+
+    tui_run_step "macos" "k3d_deploy" \
+        "Step 4: 部署应用（external-db overlay）" \
+        "使用 k3s-external-db overlay 部署，Pod 从 Registry 拉取镜像，通过宿主机 IP 连接 Compose 的 PG/Redis" \
+        _exec_k3d_deploy \
+        _verify_k3d_deploy
+
+    tui_run_step "macos" "k3d_verify_nodeport" \
+        "Step 5: 验证 NodePort" \
+        "curl http://localhost:30000/api/status 确认应用正常响应" \
+        _exec_k3d_verify_nodeport \
+        _verify_k3d_verify_nodeport
+
+    tui_run_step "macos" "k3d_stop_compose" \
+        "Step 6: 停 Compose new-api" \
+        "停止 Docker Compose 中的 new-api 容器，模拟生产切换" \
+        _exec_k3d_stop_compose \
+        _verify_k3d_stop_compose
+
+    tui_run_step "macos" "k3d_functional_test" \
+        "Step 7: 功能验证" \
+        "验证 API / Panel / Docs 全部走 K3s NodePort" \
+        _exec_k3d_functional_test \
+        _verify_k3d_functional_test
+
+    tui_run_step "macos" "k3d_cleanup" \
+        "Step 8: 清理（销毁 k3d + 恢复 Compose）" \
+        "销毁 k3d 集群，恢复 Docker Compose 原状" \
+        _exec_k3d_cleanup \
+        _verify_k3d_cleanup
+
+    echo ""
+    gum style --foreground 82 "🎉 k3d 本地验证全部通过！可以放心在生产服务器执行迁移。"
+    read -rp "按回车返回主菜单..."
+}
+
 # ── 主菜单 ──
 show_main_menu() {
     while true; do
