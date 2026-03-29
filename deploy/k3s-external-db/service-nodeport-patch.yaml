@@ -1,0 +1,12 @@
+# deploy/k3s-external-db/service-nodeport-patch.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: new-api
+  namespace: new-api
+spec:
+  type: NodePort
+  ports:
+    - port: 3000
+      targetPort: 3000
+      nodePort: 30000
