@@ -215,6 +215,92 @@ k3s_traefik() {
     print_info "Traefik 安装完成"
 }
 
+# Nginx 反代预检查：验证配置文件存在且端口正确
+# 配置文件名跟生产一致，域名根据环境区分（api-dev / api）
+k3s_preflight_nginx() {
+    header "Nginx 反代预检查"
+
+    # 检测环境：如果当前域名含 api-dev 则为预发环境
+    local domain_suffix="api.lingmiaoai.com"
+    if nginx -T 2>/dev/null | grep -q "api-dev.lingmiaoai.com"; then
+        domain_suffix="api-dev.lingmiaoai.com"
+    fi
+
+    local -A checks=(
+        ["api.lingmiaoai.com.conf"]="api.${domain_suffix}|30000"
+        ["doc.lingmiaoai.com.conf"]="doc.${domain_suffix}|30080"
+        ["panel.api.lingmiaoai.com.conf"]="panel.${domain_suffix}|30090"
+        ["kuboard.api.lingmiaoai.com.conf"]="kuboard.${domain_suffix}|30081"
+    )
+
+    local nginx_dir="/etc/nginx/conf.d"
+    local ssl_cert="/etc/nginx/ssl/${domain_suffix%%.*}-${domain_suffix#*.}.crt"
+    local errors=0
+
+    # SSL 证书检查
+    # 尝试匹配 api-dev.lingmiaoai.crt 或 api.lingmiaoai.crt
+    local found_cert=false
+    for pattern in /etc/nginx/ssl/*lingmiaoai*crt; do
+        if [[ -f "$pattern" ]]; then
+            found_cert=true
+            break
+        fi
+    done
+    if $found_cert; then
+        print_info "SSL 证书: 已找到"
+    else
+        print_error "SSL 证书: 未找到 /etc/nginx/ssl/*lingmiaoai*"
+        errors=$((errors + 1))
+    fi
+
+    for conf in "${!checks[@]}"; do
+        local filepath="${nginx_dir}/${conf}"
+        local expected="${checks[$conf]}"
+        local expected_domain="${expected%|*}"
+        local expected_port="${expected#*|}"
+
+        # 配置文件存在性
+        if [[ ! -f "$filepath" ]]; then
+            print_error "缺少配置: ${conf} (域名: ${expected_domain}, 端口: ${expected_port})"
+            errors=$((errors + 1))
+            continue
+        fi
+
+        # 检查 server_name
+        if ! grep -q "server_name.*${expected_domain}" "$filepath"; then
+            print_warn "${conf}: server_name 未匹配 ${expected_domain}"
+            errors=$((errors + 1))
+        fi
+
+        # 检查 proxy_pass 端口
+        if ! grep -q "proxy_pass.*127.0.0.1:${expected_port}" "$filepath"; then
+            local actual_port
+            actual_port=$(grep "proxy_pass" "$filepath" | grep -oP ':\K\d+' | head -1)
+            print_error "${conf}: 端口 ${actual_port:-未知} → 应为 ${expected_port}"
+            errors=$((errors + 1))
+        else
+            print_info "${conf}: ${expected_domain} → :${expected_port}"
+        fi
+    done
+
+    # nginx 语法检查
+    if check_cmd nginx; then
+        if nginx -t 2>/dev/null; then
+            print_info "Nginx 语法检查: 通过"
+        else
+            print_error "Nginx 语法检查: 失败"
+            errors=$((errors + 1))
+        fi
+    fi
+
+    echo ""
+    if [[ $errors -gt 0 ]]; then
+        print_error "预检查发现 ${errors} 个问题，请修复后再部署"
+        return 1
+    fi
+    print_info "Nginx 预检查全部通过"
+}
+
 k3s_deploy_app() {
     header "部署应用到 K3s 集群"
 
@@ -235,6 +321,13 @@ k3s_deploy_app() {
 
     if ! confirm "配置已就绪，开始部署？"; then
         print_info "已取消"; return
+    fi
+
+    # Nginx 反代预检查
+    if ! k3s_preflight_nginx; then
+        if ! confirm "Nginx 预检查未通过，是否继续部署？"; then
+            print_info "已取消"; return
+        fi
     fi
 
     # 预拉取基础设施镜像

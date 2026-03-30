@@ -139,6 +139,7 @@ main() {
                 join)      k3s_join ;;
                 traefik)   k3s_traefik ;;
                 deploy)    k3s_deploy_app ;;
+                preflight) k3s_preflight_nginx ;;
                 status)    k3s_status ;;
                 upgrade)   k3s_upgrade "${extra_args[1]:-}" ;;
                 rollback)  k3s_rollback ;;
@@ -152,6 +153,7 @@ main() {
                     echo "  join       加入集群（工作节点）"
                     echo "  traefik    安装 Traefik Ingress"
                     echo "  deploy     部署应用到集群"
+                    echo "  preflight  Nginx 反代预检查"
                     echo "  status     查看集群状态"
                     echo "  upgrade    滚动升级（manage.sh k3s upgrade <image>）"
                     echo "  rollback   回滚到上一版本"
