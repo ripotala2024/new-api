@@ -1,4 +1,4 @@
-FROM docker.m.daocloud.io/library/alpine:3.19
+FROM library/alpine:3.19
 RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 COPY panel-linux ./panel

@@ -2,6 +2,6 @@
 # vitepress 在宿主机构建完成，容器只做打包
 # 要求: .vitepress/dist 已构建
 
-FROM docker.m.daocloud.io/library/nginx:alpine
+FROM library/nginx:alpine
 COPY .vitepress/dist /usr/share/nginx/html
 EXPOSE 80

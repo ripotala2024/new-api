@@ -1,6 +1,6 @@
 # 轻量 Dockerfile: 跳过前端构建，使用本机预构建的 web/dist
 # 用法: 先在本机 cd web && bun run build，再 docker compose up -d --build
-FROM docker.m.daocloud.io/library/golang:alpine AS builder
+FROM library/golang:alpine AS builder
 
 ENV GO111MODULE=on CGO_ENABLED=0 \
     GOPROXY=https://goproxy.cn,direct
@@ -20,7 +20,7 @@ COPY . .
 RUN --mount=type=cache,target=/root/.cache/go-build \
     go build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(cat VERSION)'" -o new-api
 
-FROM docker.m.daocloud.io/library/debian:bookworm-slim
+FROM library/debian:bookworm-slim
 
 RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \

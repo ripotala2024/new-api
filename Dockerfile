@@ -1,4 +1,4 @@
-FROM docker.m.daocloud.io/oven/bun:latest AS builder
+FROM oven/bun:latest AS builder
 
 WORKDIR /build
 COPY web/package.json web/bun.lock* ./
@@ -11,7 +11,7 @@ RUN --mount=type=cache,target=/root/.bun/install/cache \
     NODE_OPTIONS="--max-old-space-size=4096" \
     DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$(cat VERSION) bun run build
 
-FROM docker.m.daocloud.io/library/golang:alpine AS builder2
+FROM library/golang:alpine AS builder2
 ENV GO111MODULE=on CGO_ENABLED=0 \
     GOPROXY=https://goproxy.cn,direct
 
@@ -31,7 +31,7 @@ COPY --from=builder /build/dist ./web/dist
 RUN --mount=type=cache,target=/root/.cache/go-build \
     go build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(cat VERSION)'" -o new-api
 
-FROM docker.m.daocloud.io/library/debian:bookworm-slim
+FROM library/debian:bookworm-slim
 
 RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \

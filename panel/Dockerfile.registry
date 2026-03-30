@@ -2,7 +2,7 @@
 # 所有编译在宿主机完成，容器只做打包
 # 要求: panel 二进制已编译, web/dist 已构建
 
-FROM docker.m.daocloud.io/library/alpine:3.20
+FROM library/alpine:3.20
 RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 COPY panel .
