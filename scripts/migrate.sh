@@ -559,15 +559,19 @@ _exec_k3d_deploy() {
 
     local tmp_dir
     tmp_dir=$(mktemp -d)
-    # 复制 overlay 和 base 到 tmp，保持相对路径结构
-    mkdir -p "$tmp_dir/k3s-external-db" "$tmp_dir/k3s"
-    cp -r deploy/k3s-external-db/* "$tmp_dir/k3s-external-db/"
-    cp -r deploy/k3s/* "$tmp_dir/k3s/"
+    # 将 base 文件复制到 overlay 目录内，避免 kustomize 跨目录安全限制
+    cp -r deploy/k3s-external-db/* "$tmp_dir/"
+    cp deploy/k3s/namespace.yaml deploy/k3s/configmap.yaml deploy/k3s/secret.yaml \
+       deploy/k3s/deployment.yaml deploy/k3s/service.yaml deploy/k3s/panel.yaml \
+       deploy/k3s/docs.yaml deploy/k3s/kuboard.yaml deploy/k3s/ingress.yaml \
+       deploy/k3s/hpa.yaml "$tmp_dir/"
+    # 将 ../k3s/ 引用改为当前目录
+    sed -i '' 's|../k3s/||g' "$tmp_dir/kustomization.yaml"
 
-    sed -i '' "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/k3s-external-db/service-external-pg.yaml"
-    sed -i '' "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/k3s-external-db/service-external-redis.yaml"
+    sed -i '' "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/service-external-pg.yaml"
+    sed -i '' "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/service-external-redis.yaml"
 
-    kubectl apply -k "$tmp_dir/k3s-external-db"
+    kubectl apply -k "$tmp_dir"
     rm -rf "$tmp_dir"
 
     kubectl -n "$K3S_NAMESPACE" rollout status deployment/new-api --timeout=120s 2>/dev/null || true
@@ -872,14 +876,17 @@ _exec_migrate_deploy() {
 
     local tmp_dir
     tmp_dir=$(mktemp -d)
-    mkdir -p "$tmp_dir/k3s-external-db" "$tmp_dir/k3s"
-    cp -r deploy/k3s-external-db/* "$tmp_dir/k3s-external-db/"
-    cp -r deploy/k3s/* "$tmp_dir/k3s/"
+    cp -r deploy/k3s-external-db/* "$tmp_dir/"
+    cp deploy/k3s/namespace.yaml deploy/k3s/configmap.yaml deploy/k3s/secret.yaml \
+       deploy/k3s/deployment.yaml deploy/k3s/service.yaml deploy/k3s/panel.yaml \
+       deploy/k3s/docs.yaml deploy/k3s/kuboard.yaml deploy/k3s/ingress.yaml \
+       deploy/k3s/hpa.yaml "$tmp_dir/"
+    sed -i 's|../k3s/||g' "$tmp_dir/kustomization.yaml"
 
-    sed -i "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/k3s-external-db/service-external-pg.yaml"
-    sed -i "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/k3s-external-db/service-external-redis.yaml"
+    sed -i "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/service-external-pg.yaml"
+    sed -i "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/service-external-redis.yaml"
 
-    kubectl apply -k "$tmp_dir/k3s-external-db"
+    kubectl apply -k "$tmp_dir"
     rm -rf "$tmp_dir"
 
     echo "等待 Pod 就绪..."
