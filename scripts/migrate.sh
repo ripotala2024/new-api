@@ -854,7 +854,14 @@ _exec_migrate_expose_ports() {
     else
         tui_check_warn "docker-compose.yml 中未找到端口映射，请手动确认"
     fi
-    docker compose up -d redis postgres
+    # 需要先 down 再 up，否则旧容器没有端口映射
+    if check_cmd podman-compose; then
+        podman-compose down
+        podman-compose up -d redis postgres
+    else
+        docker compose down
+        docker compose up -d redis postgres
+    fi
 }
 
 _verify_migrate_expose_ports() {
