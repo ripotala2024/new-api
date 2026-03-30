@@ -1141,6 +1141,7 @@ show_main_menu() {
             choice=$(tui_choose "选择操作:" \
                 "准备：构建推送镜像" \
                 "准备：k3d 本地验证" \
+                "重置 k3d 环境" \
                 "状态总览" \
                 "重置状态" \
                 "退出")
@@ -1156,6 +1157,18 @@ show_main_menu() {
         case "$choice" in
             "准备：构建推送镜像")     run_macos_registry ;;
             "准备：k3d 本地验证")     run_macos_k3d_verify ;;
+            "重置 k3d 环境")
+                if tui_confirm "确认重置 k3d 环境？（销毁集群 + 清理镜像）"; then
+                    source "$SCRIPT_DIR/cluster.sh"
+                    k3d_reset
+                    # 同时重置 k3d 相关步骤状态
+                    for key in k3d_setup k3d_registry_secret k3d_deploy k3d_verify_nodeport k3d_stop_compose k3d_functional_test k3d_cleanup; do
+                        state_set_step "macos" "$key" "pending"
+                    done
+                    gum style --foreground 82 "k3d 环境已重置，可重新执行本地验证"
+                    read -rp "按回车返回主菜单..."
+                fi
+                ;;
             "准备：安装 K3s + 凭证 + 预拉取") run_linux_prepare ;;
             "迁移：执行切换")         run_linux_migrate ;;
             "状态总览")              show_status_overview ;;
