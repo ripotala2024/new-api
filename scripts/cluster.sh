@@ -555,6 +555,48 @@ k3d_setup() {
     k3d cluster create --config "$K3D_CONFIG"
     print_info "集群创建成功"
 
+    # 3.5 导入 K3s sandbox 镜像（国内无法直接拉取 Docker Hub）
+    print_step "导入 K3s sandbox 镜像..."
+    local pause_img="rancher/mirrored-pause:3.6"
+    if ! podman image exists "$pause_img" 2>/dev/null; then
+        print_step "拉取 ${pause_img}..."
+        podman pull "$pause_img" || { print_warn "拉取失败，集群可能无法正常启动 Pod"; }
+    fi
+    local tmp_pause
+    tmp_pause=$(mktemp -d)
+    podman save "$pause_img" -o "${tmp_pause}/pause.tar" 2>/dev/null && \
+        k3d image import "${tmp_pause}/pause.tar" -c "$K3D_CLUSTER_NAME" && \
+        print_info "sandbox 镜像导入完成" || \
+        print_warn "sandbox 镜像导入失败"
+    rm -rf "$tmp_pause"
+
+    # 同时导入 K3s 系统组件镜像
+    print_step "导入 K3s 系统组件镜像..."
+    local sys_images=(
+        "rancher/mirrored-coredns-coredns:1.12.0"
+        "rancher/mirrored-library-traefik:2.11.24"
+        "rancher/mirrored-metrics-server:v0.7.2"
+        "rancher/local-path-provisioner:v0.0.30"
+    )
+    local tmp_sys
+    tmp_sys=$(mktemp -d)
+    for img in "${sys_images[@]}"; do
+        if ! podman image exists "$img" 2>/dev/null; then
+            print_step "  拉取 ${img}..."
+            podman pull "$img" 2>/dev/null || { print_warn "  拉取 ${img} 失败，跳过"; continue; }
+        fi
+        local tar_name
+        tar_name=$(echo "$img" | tr '/:' '_')
+        podman save "$img" -o "${tmp_sys}/${tar_name}.tar" 2>/dev/null || continue
+    done
+    local sys_tars=("${tmp_sys}"/*.tar)
+    if [[ -f "${sys_tars[0]}" ]]; then
+        k3d image import "${sys_tars[@]}" -c "$K3D_CLUSTER_NAME" 2>/dev/null && \
+            print_info "系统组件镜像导入完成" || \
+            print_warn "部分系统镜像导入失败"
+    fi
+    rm -rf "$tmp_sys"
+
     # 4. 验证
     print_step "验证集群连接..."
     kubectl cluster-info
