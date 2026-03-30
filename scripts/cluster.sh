@@ -620,13 +620,27 @@ k3d_build() {
         return 1
     fi
 
+    # 交叉编译：宿主机编译 linux/arm64 二进制 + 前端
+    registry_parse_platform "linux/arm64"
+    registry_build_newapi || { registry_clean_artifacts; return 1; }
+    registry_build_panel  || { registry_clean_artifacts; return 1; }
+    registry_build_docs   || { registry_clean_artifacts; return 1; }
+
+    # 用 Dockerfile.registry 打包镜像（纯 COPY 模式）
     print_step "构建 new-api 镜像 (v${version})..."
-    podman build -f Dockerfile.k3d -t "new-api:${version}" -t "new-api:local" .
+    podman build -f Dockerfile.registry -t "new-api:${version}" -t "new-api:local" .
     print_info "new-api 镜像构建完成: new-api:${version}"
 
     print_step "构建 panel 镜像 (v${version})..."
-    podman build -f Dockerfile.k3d -t "new-api-panel:${version}" -t "new-api-panel:local" ./panel
+    podman build -f panel/Dockerfile.registry -t "new-api-panel:${version}" -t "new-api-panel:local" ./panel
     print_info "panel 镜像构建完成: new-api-panel:${version}"
+
+    print_step "构建 docs 镜像 (v${version})..."
+    podman build -f docs-site/Dockerfile.registry -t "new-api-docs:${version}" -t "new-api-docs:local" ./docs-site
+    print_info "docs 镜像构建完成: new-api-docs:${version}"
+
+    # 清理编译产物
+    registry_clean_artifacts
 }
 
 k3d_deploy() {
@@ -690,9 +704,10 @@ k3d_deploy() {
     print_step "导出 Podman 镜像为 tar..."
     podman save "new-api:local" -o "${tmp_dir}/new-api.tar"
     podman save "new-api-panel:local" -o "${tmp_dir}/panel.tar"
+    podman save "new-api-docs:local" -o "${tmp_dir}/docs.tar"
 
     print_step "导入镜像到 k3d 集群..."
-    k3d image import "${tmp_dir}/new-api.tar" "${tmp_dir}/panel.tar" -c "$K3D_CLUSTER_NAME"
+    k3d image import "${tmp_dir}/new-api.tar" "${tmp_dir}/panel.tar" "${tmp_dir}/docs.tar" -c "$K3D_CLUSTER_NAME"
     print_info "镜像导入完成"
 
     # Podman 镜像带 localhost/ 前缀，k8s 短名解析为 docker.io/library/
@@ -700,7 +715,8 @@ k3d_deploy() {
     local k3d_node="k3d-${K3D_CLUSTER_NAME}-server-0"
     print_step "修正 containerd 镜像标签..."
     docker exec "$k3d_node" ctr -n k8s.io images tag "localhost/new-api:local" "docker.io/library/new-api:local" 2>/dev/null || true
-    docker exec "$k3d_node" ctr -n k8s.io images tag "localhost/new-api-panel:local" "localhost/new-api-panel:0.1.0-dev" 2>/dev/null || true
+    docker exec "$k3d_node" ctr -n k8s.io images tag "localhost/new-api-panel:local" "docker.io/library/new-api-panel:local" 2>/dev/null || true
+    docker exec "$k3d_node" ctr -n k8s.io images tag "localhost/new-api-docs:local" "docker.io/library/new-api-docs:local" 2>/dev/null || true
 
     # 使用 kustomize 部署（--load-restrictor 解决跨目录引用）
     print_step "应用 Kustomize overlay..."
@@ -709,15 +725,17 @@ k3d_deploy() {
     # 重启 deployment 以拉取最新镜像
     print_step "重启 deployment..."
     kubectl -n "$K3S_NAMESPACE" rollout restart deployment/"$APP_NAME"
-    kubectl -n "$K3S_NAMESPACE" rollout restart deployment/panel
+    kubectl -n new-api-tools rollout restart deployment/panel
+    kubectl -n new-api-tools rollout restart deployment/docs
 
     # 等待就绪
     print_step "等待 Pod 就绪..."
     kubectl -n "$K3S_NAMESPACE" rollout status deployment/"$APP_NAME" --timeout=120s || true
-    kubectl -n "$K3S_NAMESPACE" rollout status deployment/panel --timeout=120s || true
+    kubectl -n new-api-tools rollout status deployment/panel --timeout=120s || true
+    kubectl -n new-api-tools rollout status deployment/docs --timeout=120s || true
 
     # 等待 Kuboard 就绪并自动导入集群
-    kubectl -n "$K3S_NAMESPACE" rollout status deployment/kuboard --timeout=120s || true
+    kubectl -n kuboard rollout status deployment/kuboard --timeout=120s || true
     k3d_kuboard_import
 
     echo ""
