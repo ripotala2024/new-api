@@ -399,11 +399,14 @@ show_status_overview() {
 # ── macOS: 构建推送镜像 ──
 
 _exec_registry_publish() {
-    # 加载 registry 函数
-    source "$SCRIPT_DIR/registry.sh"
-    registry_check_env || return 1
-    registry_login || return 1
+    # registry.sh 中的函数依赖 SCRIPT_DIR 指向项目根
+    local _saved_script_dir="$SCRIPT_DIR"
+    SCRIPT_DIR="$PROJECT_DIR"
+    source "$_saved_script_dir/registry.sh"
+    registry_check_env || { SCRIPT_DIR="$_saved_script_dir"; return 1; }
+    registry_login || { SCRIPT_DIR="$_saved_script_dir"; return 1; }
     registry_publish
+    SCRIPT_DIR="$_saved_script_dir"
 }
 
 _verify_registry_publish() {
@@ -422,9 +425,12 @@ _verify_registry_publish() {
 }
 
 _exec_registry_verify() {
-    source "$SCRIPT_DIR/registry.sh"
-    registry_check_env || return 1
+    local _saved_script_dir="$SCRIPT_DIR"
+    SCRIPT_DIR="$PROJECT_DIR"
+    source "$_saved_script_dir/registry.sh"
+    registry_check_env || { SCRIPT_DIR="$_saved_script_dir"; return 1; }
     registry_status
+    SCRIPT_DIR="$_saved_script_dir"
 }
 
 _verify_registry_verify() {
@@ -477,8 +483,9 @@ _verify_k3d_setup() {
 }
 
 _exec_k3d_registry_secret() {
-    source "$SCRIPT_DIR/registry.sh"
-    registry_check_env || return 1
+    local _saved="$SCRIPT_DIR"; SCRIPT_DIR="$PROJECT_DIR"
+    source "$_saved/registry.sh"
+    registry_check_env || { SCRIPT_DIR="$_saved"; return 1; }
     kubectl create namespace "$K3S_NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
     kubectl create secret docker-registry registry-secret \
         --docker-server="$REGISTRY_URL" \
@@ -486,6 +493,7 @@ _exec_k3d_registry_secret() {
         --docker-password="$REGISTRY_PASSWORD" \
         -n "$K3S_NAMESPACE" \
         --dry-run=client -o yaml | kubectl apply -f -
+    SCRIPT_DIR="$_saved"
 }
 
 _verify_k3d_registry_secret() {
@@ -718,8 +726,9 @@ _verify_k3s_setup() {
 }
 
 _exec_k3s_registry_secret() {
-    source "$SCRIPT_DIR/registry.sh"
-    registry_check_env || return 1
+    local _saved="$SCRIPT_DIR"; SCRIPT_DIR="$PROJECT_DIR"
+    source "$_saved/registry.sh"
+    registry_check_env || { SCRIPT_DIR="$_saved"; return 1; }
     kubectl apply -f deploy/k3s/namespace.yaml
     kubectl create secret docker-registry registry-secret \
         --docker-server="$REGISTRY_URL" \
@@ -729,6 +738,7 @@ _exec_k3s_registry_secret() {
         --dry-run=client -o yaml | kubectl apply -f -
     kubectl apply -f deploy/k3s/secret.yaml
     registry_sync_secret 2>/dev/null || true
+    SCRIPT_DIR="$_saved"
 }
 
 _verify_k3s_registry_secret() {
@@ -741,8 +751,9 @@ _verify_k3s_registry_secret() {
 }
 
 _exec_k3s_pull_images() {
-    source "$SCRIPT_DIR/registry.sh"
-    registry_check_env || return 1
+    local _saved="$SCRIPT_DIR"; SCRIPT_DIR="$PROJECT_DIR"
+    source "$_saved/registry.sh"
+    registry_check_env || { SCRIPT_DIR="$_saved"; return 1; }
     local ok=true
     for name in "${REGISTRY_IMAGES[@]}"; do
         local full_latest
@@ -756,6 +767,7 @@ _exec_k3s_pull_images() {
             ok=false
         fi
     done
+    SCRIPT_DIR="$_saved"
     $ok
 }
 
