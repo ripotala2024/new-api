@@ -56,16 +56,33 @@ detect_migrate_platform() {
 
 # ── jq 依赖检测 ──
 ensure_jq() {
-    if command -v jq &>/dev/null; then
-        return 0
-    fi
-    print_error "需要 jq 来管理状态文件"
+    command -v jq &>/dev/null && return 0
+
+    print_step "安装 jq..."
     if [[ "$MIGRATE_PLATFORM" == "macos" ]]; then
-        echo "安装: brew install jq"
+        if command -v brew &>/dev/null; then
+            brew install jq
+        else
+            print_error "请手动安装 jq: brew install jq"
+            exit 1
+        fi
     else
-        echo "安装: sudo apt install -y jq 或 sudo yum install -y jq"
+        if command -v dnf &>/dev/null; then
+            sudo dnf install -y --disablerepo=charm jq
+        elif command -v apt-get &>/dev/null; then
+            sudo apt-get update && sudo apt-get install -y jq
+        elif command -v yum &>/dev/null; then
+            sudo yum install -y --disablerepo=charm jq
+        else
+            print_error "请手动安装 jq"
+            exit 1
+        fi
     fi
-    exit 1
+
+    if ! command -v jq &>/dev/null; then
+        print_error "jq 安装失败"
+        exit 1
+    fi
 }
 
 # ── 状态管理 ──

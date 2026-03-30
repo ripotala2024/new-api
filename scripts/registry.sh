@@ -154,9 +154,9 @@ registry_ensure_deps() {
                     if check_cmd apt-get; then
                         sudo apt-get update && sudo apt-get install -y podman || { print_error "podman 安装失败"; return 1; }
                     elif check_cmd dnf; then
-                        sudo dnf install -y podman || { print_error "podman 安装失败"; return 1; }
+                        sudo dnf install -y --disablerepo='charm*' podman || { print_error "podman 安装失败"; return 1; }
                     elif check_cmd yum; then
-                        sudo yum install -y podman || { print_error "podman 安装失败"; return 1; }
+                        sudo yum install -y --disablerepo='charm*' podman || { print_error "podman 安装失败"; return 1; }
                     else
                         print_error "无法自动安装 podman，请手动安装"; return 1
                     fi

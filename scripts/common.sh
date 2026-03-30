@@ -241,6 +241,17 @@ ensure_bun() {
 ensure_gum() {
     check_cmd gum && return 0
 
+    # 优先安装仓库自带的 bash shim（无外部依赖）
+    local shim_path
+    shim_path="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gum-shim.sh"
+    if [[ -f "$shim_path" ]]; then
+        print_step "安装 gum shim..."
+        sudo cp "$shim_path" /usr/local/bin/gum
+        sudo chmod +x /usr/local/bin/gum
+        print_info "gum (bash shim) 安装完成"
+        return 0
+    fi
+
     if [[ "$(uname -s)" == "Darwin" ]]; then
         if check_cmd brew; then
             print_step "安装 gum (brew)..."
