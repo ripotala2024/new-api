@@ -604,7 +604,43 @@ k3d_deploy() {
         return 1
     fi
 
-    # Podman 镜像无法被 k3d 直接读取，需通过 tar 中转
+    # ── 导入基础设施镜像 ──
+    # 从 deploy/k3s/ 的 yaml 中自动解析镜像，排除自建镜像（由 kustomize images 替换）
+    print_step "解析基础设施镜像..."
+    local infra_images=()
+    while IFS= read -r img; do
+        # 跳过自建镜像（registry.cn-beijing...），这些由 k3d overlay 替换为本地构建
+        [[ "$img" == registry.cn-beijing* ]] && continue
+        infra_images+=("$img")
+    done < <(grep -rh 'image:' "$K3S_DEPLOY_DIR"/*.yaml | sed 's/.*image:\s*//' | sort -u)
+
+    if [[ ${#infra_images[@]} -gt 0 ]]; then
+        local tmp_dir
+        tmp_dir=$(mktemp -d)
+
+        print_step "拉取并导入基础设施镜像到 k3d..."
+        for img in "${infra_images[@]}"; do
+            local tar_name
+            tar_name=$(echo "$img" | tr '/:' '_')
+            if podman image exists "$img" 2>/dev/null; then
+                print_info "  ${img} (本地已有)"
+            else
+                print_step "  拉取 ${img}..."
+                podman pull "$img" || { print_warn "  拉取 ${img} 失败，跳过"; continue; }
+            fi
+            podman save "$img" -o "${tmp_dir}/${tar_name}.tar"
+        done
+
+        local tar_files=("${tmp_dir}"/*.tar)
+        if [[ -f "${tar_files[0]}" ]]; then
+            print_step "导入到 k3d 集群..."
+            k3d image import "${tar_files[@]}" -c "$K3D_CLUSTER_NAME"
+            print_info "基础设施镜像导入完成"
+        fi
+        rm -rf "$tmp_dir"
+    fi
+
+    # ── 导入本地构建镜像 ──
     local tmp_dir
     tmp_dir=$(mktemp -d)
     trap "rm -rf '$tmp_dir'" RETURN
@@ -649,12 +685,13 @@ k3d_deploy() {
     print_info "访问地址:"
     print_step "new-api:  http://localhost:30000"
     print_step "panel:    http://localhost:30090"
-    print_step "kuboard:  http://localhost:30080"
+    print_step "docs:     http://localhost:30080"
+    print_step "kuboard:  http://localhost:30081"
 }
 
 # 自动将当前 k3d 集群导入 Kuboard v4
 k3d_kuboard_import() {
-    local kuboard_url="http://localhost:30080"
+    local kuboard_url="http://localhost:30081"
     local kuboard_user="admin"
     local kuboard_pass="Kuboard123"
     local cluster_name="k3d-dev"
