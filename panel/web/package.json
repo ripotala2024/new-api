@@ -12,6 +12,8 @@
   "dependencies": {
     "@douyinfe/semi-icons": "^2.93.0",
     "@douyinfe/semi-ui": "^2.93.0",
+    "@visactor/react-vchart": "^2.0.20",
+    "@visactor/vchart": "^2.0.20",
     "axios": "^1.14.0",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
