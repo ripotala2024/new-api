@@ -76,7 +76,10 @@ k3s_setup() {
     fi
 
     print_step "下载并安装 K3s..."
-    curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server ${install_args}" sh -
+    # 国内使用 rancher 镜像加速
+    curl -sfL https://rancher-mirror.rancher.cn/k3s/k3s-install.sh | \
+        INSTALL_K3S_MIRROR=cn \
+        INSTALL_K3S_EXEC="server ${install_args}" sh -
 
     print_step "等待集群就绪..."
     local retries=30
@@ -128,7 +131,9 @@ k3s_join() {
     fi
 
     print_step "加入集群中..."
-    curl -sfL https://get.k3s.io | K3S_URL="https://${master_ip}:6443" K3S_TOKEN="${token}" sh -
+    curl -sfL https://rancher-mirror.rancher.cn/k3s/k3s-install.sh | \
+        INSTALL_K3S_MIRROR=cn \
+        K3S_URL="https://${master_ip}:6443" K3S_TOKEN="${token}" sh -
 
     print_info "工作节点已加入集群"
 }
@@ -143,7 +148,7 @@ k3s_traefik() {
 
     if ! check_cmd helm; then
         if confirm "Helm 未安装，是否自动安装？"; then
-            curl -sfL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+            curl -sfL https://mirrors.huaweicloud.com/helm/get-helm-3 | bash
         else
             print_error "需要 Helm 来安装 Traefik"
             return 1
