@@ -145,6 +145,7 @@ main() {
                 rollback)  k3s_rollback ;;
                 scale)     k3s_scale "${extra_args[1]:-}" ;;
                 uninstall) k3s_uninstall ;;
+                kuboard)     k3s_import_kuboard ;;
                 *)
                     echo "用法: manage.sh k3s <command>"
                     echo ""
@@ -159,6 +160,7 @@ main() {
                     echo "  rollback   回滚到上一版本"
                     echo "  scale      扩缩容（manage.sh k3s scale <replicas>）"
                     echo "  uninstall  卸载 K3s"
+                    echo "  kuboard    导入集群到 Kuboard"
                     ;;
             esac
             ;;

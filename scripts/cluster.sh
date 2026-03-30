@@ -61,19 +61,48 @@ k3s_check_system() {
     fi
 }
 
+k3s_probe_mirrors() {
+    local mirrors=("docker.1ms.run" "docker.xuanyuan.me" "dockerhub.icu")
+    local reachable=()
+    local unreachable=()
+
+    for m in "${mirrors[@]}"; do
+        if curl -sf --max-time 5 "https://${m}/v2/" >/dev/null 2>&1; then
+            reachable+=("$m")
+        else
+            print_warn "镜像代理不可达: ${m}"
+            unreachable+=("$m")
+        fi
+    done
+
+    # 可达的排前面，不可达的排后面
+    PROBED_MIRRORS=("${reachable[@]}" "${unreachable[@]}")
+    if [[ ${#reachable[@]} -eq 0 ]]; then
+        print_warn "所有镜像代理均不可达，将使用默认列表"
+        PROBED_MIRRORS=("${mirrors[@]}")
+    fi
+}
+
 k3s_setup_registries() {
     local registries_file="/etc/rancher/k3s/registries.yaml"
-    local mirror="${DOCKER_MIRROR:-docker.1ms.run}"
 
-    print_step "配置 K3s 镜像代理 (${mirror})..."
+    print_step "探测镜像代理可达性..."
+    k3s_probe_mirrors
+
+    print_step "配置 K3s 镜像代理..."
     mkdir -p /etc/rancher/k3s
+
+    # 生成 endpoint 列表
+    local endpoints=""
+    for m in "${PROBED_MIRRORS[@]}"; do
+        endpoints="${endpoints}      - \"https://${m}\"\n"
+    done
 
     cat > "$registries_file" <<EOF
 mirrors:
   "docker.io":
     endpoint:
-      - "https://${mirror}"
-      - "https://docker.xuanyuan.me"
+$(echo -e "$endpoints")
 EOF
 
     # 如果配置了阿里云仓库凭证，追加 configs 段
@@ -92,11 +121,21 @@ EOF
 
     print_info "已写入 ${registries_file}"
 
-    # 如果 K3s 已在运行，重启使配置生效
+    # 如果 K3s 已在运行，重启使配置生效并等待就绪
     if systemctl is-active k3s &>/dev/null; then
-        print_step "重启 K3s 使镜像代理生效..."
+        print_step "重启 K3s 使镜像代理配置生效..."
         systemctl restart k3s
-        sleep 3
+        sleep 5
+        local retries=0
+        while ! kubectl get nodes &>/dev/null; do
+            retries=$((retries + 1))
+            if (( retries > 30 )); then
+                print_error "K3s 重启后未恢复就绪"
+                return 1
+            fi
+            sleep 2
+        done
+        print_info "K3s 已重启，镜像代理配置已生效"
     fi
 }
 
@@ -301,6 +340,96 @@ k3s_preflight_nginx() {
     print_info "Nginx 预检查全部通过"
 }
 
+k3s_import_kuboard() {
+    header "导入集群到 Kuboard"
+
+    local kuboard_url="http://localhost:30081"
+    local cluster_name="new-api"
+    local kuboard_user="admin"
+    local kuboard_pass="Kuboard123"
+
+    # 1. 等待 Kuboard Pod Ready
+    print_step "等待 Kuboard 就绪..."
+    kubectl -n kuboard rollout status deployment/kuboard --timeout=120s 2>/dev/null || {
+        print_error "Kuboard 未就绪"
+        return 1
+    }
+
+    # 等待 API 可用
+    local retries=0
+    while ! curl -sf "${kuboard_url}" >/dev/null 2>&1; do
+        retries=$((retries + 1))
+        if (( retries > 30 )); then
+            print_error "Kuboard API 不可达: ${kuboard_url}"
+            return 1
+        fi
+        sleep 2
+    done
+    print_info "Kuboard API 已就绪"
+
+    # 2. 登录获取 Token
+    local login_result
+    login_result=$(curl -sf -X POST "${kuboard_url}/api/login.kuboard.cn/v4/login" \
+        -H 'Content-Type: application/json' \
+        -d "{\"username\":\"${kuboard_user}\",\"password\":\"$(echo -n "${kuboard_pass}" | base64)\"}" 2>/dev/null) || {
+        print_warn "Kuboard 登录失败，跳过集群导入（默认密码可能已修改）"
+        return 0
+    }
+
+    local token
+    token=$(echo "$login_result" | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['accessToken'])" 2>/dev/null) || {
+        print_warn "无法解析 Kuboard Token，跳过集群导入"
+        return 0
+    }
+
+    # 3. 检查集群是否已存在
+    local cluster_list
+    cluster_list=$(curl -sf "${kuboard_url}/api/cluster.kuboard.cn/v4/cluster" \
+        -H "Authorization: Bearer ${token}" 2>/dev/null)
+    if echo "$cluster_list" | grep -q "\"name\":\"${cluster_name}\"" 2>/dev/null; then
+        print_info "Kuboard 已导入集群 ${cluster_name}，跳过"
+        return 0
+    fi
+
+    # 4. 获取 ServiceAccount Token
+    local sa_token
+    sa_token=$(kubectl exec deployment/kuboard -n kuboard -- \
+        cat /var/run/secrets/kubernetes.io/serviceaccount/token 2>/dev/null) || {
+        print_warn "无法获取 ServiceAccount Token，跳过集群导入"
+        return 0
+    }
+
+    # 5. 导入集群
+    print_step "导入 K3s 集群到 Kuboard..."
+    local import_result
+    import_result=$(curl -sf -X POST "${kuboard_url}/api/cluster.kuboard.cn/v4/cluster" \
+        -H "Content-Type: application/json" \
+        -H "Authorization: Bearer ${token}" \
+        -d "{
+            \"apiVersion\": \"cluster.kuboard.cn/v4\",
+            \"kind\": \"Cluster\",
+            \"metadata\": {\"name\": \"${cluster_name}\"},
+            \"spec\": {
+                \"description\": \"K3s production cluster (auto-imported)\",
+                \"importType\": \"token\",
+                \"importSecretInfo\": \"${sa_token}\",
+                \"apiServerUrl\": \"https://kubernetes.default.svc\",
+                \"apiServerSkipVerifyHostname\": true,
+                \"timeZone\": \"Asia/Shanghai\"
+            },
+            \"status\": {\"status\": \"unknown\"}
+        }" 2>/dev/null) || {
+        print_warn "集群导入请求失败"
+        return 0
+    }
+
+    if echo "$import_result" | grep -q '"code":200' 2>/dev/null; then
+        print_info "集群 ${cluster_name} 已成功导入 Kuboard"
+    else
+        print_warn "集群导入返回异常: ${import_result}"
+    fi
+}
+
 k3s_deploy_app() {
     header "部署应用到 K3s 集群"
 
@@ -350,6 +479,9 @@ k3s_deploy_app() {
     echo ""
     k3s_status
     print_info "部署完成"
+
+    # 自动导入集群到 Kuboard
+    k3s_import_kuboard || true
 }
 
 k3s_uninstall() {
