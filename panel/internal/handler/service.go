@@ -9,7 +9,7 @@ import (
 
 // GetServices 获取所有 Deployment
 func GetServices(c *gin.Context) {
-	deployments, err := k8s.Client().ListDeployments(k8s.Namespace)
+	deployments, err := k8s.Client().ListDeployments(k8s.DefaultNamespace)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -20,12 +20,12 @@ func GetServices(c *gin.Context) {
 // GetServiceTasks 获取 Deployment 下的 Pod 列表
 func GetServiceTasks(c *gin.Context) {
 	name := c.Param("name")
-	deploy, err := k8s.Client().GetDeployment(k8s.Namespace, name)
+	deploy, err := k8s.Client().GetDeployment(k8s.DefaultNamespace, name)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	pods, err := k8s.Client().ListPods(k8s.Namespace, deploy.Spec.Selector.MatchLabels)
+	pods, err := k8s.Client().ListPods(k8s.DefaultNamespace, deploy.Spec.Selector.MatchLabels)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -43,7 +43,7 @@ func ScaleService(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid replicas (0-10)"})
 		return
 	}
-	if err := k8s.Client().ScaleDeployment(k8s.Namespace, name, req.Replicas); err != nil {
+	if err := k8s.Client().ScaleDeployment(k8s.DefaultNamespace, name, req.Replicas); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

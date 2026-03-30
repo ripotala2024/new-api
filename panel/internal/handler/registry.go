@@ -52,7 +52,7 @@ func GetRegistryCurrentVersions(c *gin.Context) {
 	result := make(map[string]string)
 
 	for imageName, dm := range imageDeploymentMap {
-		deploy, err := k8s.Client().GetDeployment(k8s.Namespace, dm.Deployment)
+		deploy, err := k8s.Client().GetDeployment(k8s.DefaultNamespace, dm.Deployment)
 		if err != nil {
 			result[imageName] = "unknown"
 			continue
@@ -124,7 +124,7 @@ func RegistryUpgrade(c *gin.Context) {
 
 	fullImage := cfg.URL + "/" + cfg.Namespace + "/" + req.Image + ":" + req.Tag
 
-	if err := k8s.Client().UpdateDeploymentImage(k8s.Namespace, dm.Deployment, dm.Container, fullImage); err != nil {
+	if err := k8s.Client().UpdateDeploymentImage(k8s.DefaultNamespace, dm.Deployment, dm.Container, fullImage); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -151,7 +151,7 @@ func RestartDeployment(c *gin.Context) {
 		return
 	}
 
-	if err := k8s.Client().RollbackDeployment(k8s.Namespace, dm.Deployment); err != nil {
+	if err := k8s.Client().RollbackDeployment(k8s.DefaultNamespace, dm.Deployment); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

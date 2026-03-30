@@ -20,7 +20,7 @@ func UpgradeService(c *gin.Context) {
 	if req.Container == "" {
 		req.Container = "new-api"
 	}
-	if err := k8s.Client().UpdateDeploymentImage(k8s.Namespace, "new-api", req.Container, req.Image); err != nil {
+	if err := k8s.Client().UpdateDeploymentImage(k8s.DefaultNamespace, "new-api", req.Container, req.Image); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -29,7 +29,7 @@ func UpgradeService(c *gin.Context) {
 
 // RollbackService 回滚 Deployment
 func RollbackService(c *gin.Context) {
-	if err := k8s.Client().RollbackDeployment(k8s.Namespace, "new-api"); err != nil {
+	if err := k8s.Client().RollbackDeployment(k8s.DefaultNamespace, "new-api"); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

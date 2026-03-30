@@ -20,6 +20,9 @@ type MockClient struct {
 	GetClusterInfoFunc       func() (*ClusterInfo, error)
 	ListReplicaSetsFunc      func(namespace string, lbls map[string]string) ([]appsv1.ReplicaSet, error)
 	ListServicesFunc         func(namespace string) ([]corev1.Service, error)
+	ListStatefulSetsFunc     func(namespace string) ([]appsv1.StatefulSet, error)
+	GetStatefulSetFunc       func(namespace, name string) (*appsv1.StatefulSet, error)
+	ScaleStatefulSetFunc     func(namespace, name string, replicas int32) error
 	ExecInPodFunc            func(namespace, podName string, command []string) (string, error)
 }
 
@@ -98,6 +101,27 @@ func (m *MockClient) ListServices(namespace string) ([]corev1.Service, error) {
 		return m.ListServicesFunc(namespace)
 	}
 	return nil, nil
+}
+
+func (m *MockClient) ListStatefulSets(namespace string) ([]appsv1.StatefulSet, error) {
+	if m.ListStatefulSetsFunc != nil {
+		return m.ListStatefulSetsFunc(namespace)
+	}
+	return nil, nil
+}
+
+func (m *MockClient) GetStatefulSet(namespace, name string) (*appsv1.StatefulSet, error) {
+	if m.GetStatefulSetFunc != nil {
+		return m.GetStatefulSetFunc(namespace, name)
+	}
+	return nil, nil
+}
+
+func (m *MockClient) ScaleStatefulSet(namespace, name string, replicas int32) error {
+	if m.ScaleStatefulSetFunc != nil {
+		return m.ScaleStatefulSetFunc(namespace, name, replicas)
+	}
+	return nil
 }
 
 func (m *MockClient) ExecInPod(namespace, podName string, command []string) (string, error) {

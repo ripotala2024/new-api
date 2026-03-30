@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,7 +23,17 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 )
 
-const Namespace = "new-api"
+// DefaultNamespace 保持向后兼容
+const DefaultNamespace = "new-api"
+
+// Namespaces 是 Panel 监控的 namespace 列表，可通过 PANEL_NAMESPACES 环境变量覆盖
+var Namespaces = []string{"new-api", "new-api-tools", "kuboard"}
+
+func init() {
+	if env := os.Getenv("PANEL_NAMESPACES"); env != "" {
+		Namespaces = strings.Split(env, ",")
+	}
+}
 
 // ClusterInfo holds basic cluster metadata.
 type ClusterInfo struct {
@@ -47,6 +58,9 @@ type K8sAPI interface {
 	GetClusterInfo() (*ClusterInfo, error)
 	ListReplicaSets(namespace string, lbls map[string]string) ([]appsv1.ReplicaSet, error)
 	ListServices(namespace string) ([]corev1.Service, error)
+	ListStatefulSets(namespace string) ([]appsv1.StatefulSet, error)
+	GetStatefulSet(namespace, name string) (*appsv1.StatefulSet, error)
+	ScaleStatefulSet(namespace, name string, replicas int32) error
 	ExecInPod(namespace, podName string, command []string) (string, error)
 }
 
@@ -208,11 +222,11 @@ func (r *RealClient) GetClusterInfo() (*ClusterInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	pods, err := r.ListPods(Namespace, nil)
+	pods, err := r.ListPods(DefaultNamespace, nil)
 	if err != nil {
 		return nil, err
 	}
-	deploys, err := r.ListDeployments(Namespace)
+	deploys, err := r.ListDeployments(DefaultNamespace)
 	if err != nil {
 		return nil, err
 	}
@@ -252,6 +266,26 @@ func (r *RealClient) ListServices(namespace string) ([]corev1.Service, error) {
 		return nil, err
 	}
 	return list.Items, nil
+}
+
+func (r *RealClient) ListStatefulSets(namespace string) ([]appsv1.StatefulSet, error) {
+	list, err := r.cs.AppsV1().StatefulSets(namespace).List(context.TODO(), metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return list.Items, nil
+}
+
+func (r *RealClient) GetStatefulSet(namespace, name string) (*appsv1.StatefulSet, error) {
+	return r.cs.AppsV1().StatefulSets(namespace).Get(context.TODO(), name, metav1.GetOptions{})
+}
+
+func (r *RealClient) ScaleStatefulSet(namespace, name string, replicas int32) error {
+	patch := fmt.Sprintf(`{"spec":{"replicas":%d}}`, replicas)
+	_, err := r.cs.AppsV1().StatefulSets(namespace).Patch(
+		context.TODO(), name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
+	)
+	return err
 }
 
 func (r *RealClient) ExecInPod(namespace, podName string, command []string) (string, error) {
