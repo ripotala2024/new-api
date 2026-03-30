@@ -81,9 +81,10 @@ k3s_setup() {
     fi
 
     print_step "下载并安装 K3s..."
-    # 国内使用 rancher 镜像加速
+    # 国内使用 rancher 镜像加速，跳过 SELinux RPM（仓库不可达）
     curl -sfL https://rancher-mirror.rancher.cn/k3s/k3s-install.sh | \
         INSTALL_K3S_MIRROR=cn \
+        INSTALL_K3S_SKIP_SELINUX_RPM=true \
         INSTALL_K3S_EXEC="server ${install_args}" sh -
 
     print_step "等待集群就绪..."
@@ -138,6 +139,7 @@ k3s_join() {
     print_step "加入集群中..."
     curl -sfL https://rancher-mirror.rancher.cn/k3s/k3s-install.sh | \
         INSTALL_K3S_MIRROR=cn \
+        INSTALL_K3S_SKIP_SELINUX_RPM=true \
         K3S_URL="https://${master_ip}:6443" K3S_TOKEN="${token}" sh -
 
     print_info "工作节点已加入集群"
