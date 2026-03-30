@@ -559,13 +559,15 @@ _exec_k3d_deploy() {
 
     local tmp_dir
     tmp_dir=$(mktemp -d)
-    cp -r deploy/k3s-external-db/* "$tmp_dir/"
+    # 复制 overlay 和 base 到 tmp，保持相对路径结构
+    mkdir -p "$tmp_dir/k3s-external-db" "$tmp_dir/k3s"
+    cp -r deploy/k3s-external-db/* "$tmp_dir/k3s-external-db/"
+    cp -r deploy/k3s/* "$tmp_dir/k3s/"
 
-    sed -i '' "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/service-external-pg.yaml"
-    sed -i '' "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/service-external-redis.yaml"
-    sed -i '' "s|../k3s/|$(pwd)/deploy/k3s/|g" "$tmp_dir/kustomization.yaml"
+    sed -i '' "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/k3s-external-db/service-external-pg.yaml"
+    sed -i '' "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/k3s-external-db/service-external-redis.yaml"
 
-    kubectl apply -k "$tmp_dir"
+    kubectl apply -k "$tmp_dir/k3s-external-db"
     rm -rf "$tmp_dir"
 
     kubectl -n "$K3S_NAMESPACE" rollout status deployment/new-api --timeout=120s 2>/dev/null || true
@@ -870,13 +872,14 @@ _exec_migrate_deploy() {
 
     local tmp_dir
     tmp_dir=$(mktemp -d)
-    cp -r deploy/k3s-external-db/* "$tmp_dir/"
+    mkdir -p "$tmp_dir/k3s-external-db" "$tmp_dir/k3s"
+    cp -r deploy/k3s-external-db/* "$tmp_dir/k3s-external-db/"
+    cp -r deploy/k3s/* "$tmp_dir/k3s/"
 
-    sed -i "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/service-external-pg.yaml"
-    sed -i "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/service-external-redis.yaml"
-    sed -i "s|../k3s/|$(pwd)/deploy/k3s/|g" "$tmp_dir/kustomization.yaml"
+    sed -i "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/k3s-external-db/service-external-pg.yaml"
+    sed -i "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/k3s-external-db/service-external-redis.yaml"
 
-    kubectl apply -k "$tmp_dir"
+    kubectl apply -k "$tmp_dir/k3s-external-db"
     rm -rf "$tmp_dir"
 
     echo "等待 Pod 就绪..."
