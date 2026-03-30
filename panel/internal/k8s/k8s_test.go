@@ -21,8 +21,8 @@ func TestListDeployments(t *testing.T) {
 	mock := setupMock()
 
 	mock.ListDeploymentsFunc = func(ns string) ([]appsv1.Deployment, error) {
-		if ns != Namespace {
-			t.Errorf("expected namespace %s, got %s", Namespace, ns)
+		if ns != DefaultNamespace {
+			t.Errorf("expected namespace %s, got %s", DefaultNamespace, ns)
 		}
 		return []appsv1.Deployment{
 			{ObjectMeta: metav1.ObjectMeta{Name: "new-api"}},
@@ -30,7 +30,7 @@ func TestListDeployments(t *testing.T) {
 		}, nil
 	}
 
-	deps, err := Client().ListDeployments(Namespace)
+	deps, err := Client().ListDeployments(DefaultNamespace)
 	if err != nil {
 		t.Fatalf("ListDeployments: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestGetDeployment(t *testing.T) {
 		}, nil
 	}
 
-	dep, err := Client().GetDeployment(Namespace, "new-api")
+	dep, err := Client().GetDeployment(DefaultNamespace, "new-api")
 	if err != nil {
 		t.Fatalf("GetDeployment: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestScaleDeployment(t *testing.T) {
 		return nil
 	}
 
-	if err := Client().ScaleDeployment(Namespace, "new-api", 3); err != nil {
+	if err := Client().ScaleDeployment(DefaultNamespace, "new-api", 3); err != nil {
 		t.Fatalf("ScaleDeployment: %v", err)
 	}
 	if scaledTo != 3 {
@@ -89,7 +89,7 @@ func TestUpdateDeploymentImage(t *testing.T) {
 		return nil
 	}
 
-	if err := Client().UpdateDeploymentImage(Namespace, "new-api", "new-api", "new-api:v2"); err != nil {
+	if err := Client().UpdateDeploymentImage(DefaultNamespace, "new-api", "new-api", "new-api:v2"); err != nil {
 		t.Fatalf("UpdateDeploymentImage: %v", err)
 	}
 	if updatedImage != "new-api:v2" {
@@ -110,7 +110,7 @@ func TestRollbackDeployment(t *testing.T) {
 		return nil
 	}
 
-	if err := Client().RollbackDeployment(Namespace, "new-api"); err != nil {
+	if err := Client().RollbackDeployment(DefaultNamespace, "new-api"); err != nil {
 		t.Fatalf("RollbackDeployment: %v", err)
 	}
 	if !called {
@@ -128,7 +128,7 @@ func TestListPods(t *testing.T) {
 		}, nil
 	}
 
-	pods, err := Client().ListPods(Namespace, map[string]string{"app": "new-api"})
+	pods, err := Client().ListPods(DefaultNamespace, map[string]string{"app": "new-api"})
 	if err != nil {
 		t.Fatalf("ListPods: %v", err)
 	}
@@ -241,7 +241,7 @@ func TestGetPodLogs(t *testing.T) {
 		return io.NopCloser(strings.NewReader(logContent)), nil
 	}
 
-	reader, err := Client().GetPodLogs(Namespace, "pod-1", nil)
+	reader, err := Client().GetPodLogs(DefaultNamespace, "pod-1", nil)
 	if err != nil {
 		t.Fatalf("GetPodLogs: %v", err)
 	}
@@ -286,8 +286,71 @@ func TestSetClientAndReset(t *testing.T) {
 	// 不调用 Client() 因为会尝试连接真实集群
 }
 
-func TestNamespaceConstant(t *testing.T) {
-	if Namespace != "new-api" {
-		t.Errorf("expected new-api, got %s", Namespace)
+func TestListStatefulSets(t *testing.T) {
+	defer ResetClient()
+	mock := setupMock()
+
+	mock.ListStatefulSetsFunc = func(ns string) ([]appsv1.StatefulSet, error) {
+		return []appsv1.StatefulSet{
+			{ObjectMeta: metav1.ObjectMeta{Name: "postgres", Namespace: ns}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "redis", Namespace: ns}},
+		}, nil
+	}
+
+	sts, err := Client().ListStatefulSets("new-api")
+	if err != nil {
+		t.Fatalf("ListStatefulSets: %v", err)
+	}
+	if len(sts) != 2 {
+		t.Fatalf("expected 2 statefulsets, got %d", len(sts))
+	}
+	if sts[0].Name != "postgres" {
+		t.Errorf("expected postgres, got %s", sts[0].Name)
+	}
+}
+
+func TestGetStatefulSet(t *testing.T) {
+	defer ResetClient()
+	mock := setupMock()
+
+	mock.GetStatefulSetFunc = func(ns, name string) (*appsv1.StatefulSet, error) {
+		return &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		}, nil
+	}
+
+	sts, err := Client().GetStatefulSet("new-api", "postgres")
+	if err != nil {
+		t.Fatalf("GetStatefulSet: %v", err)
+	}
+	if sts.Name != "postgres" {
+		t.Errorf("expected postgres, got %s", sts.Name)
+	}
+}
+
+func TestScaleStatefulSet(t *testing.T) {
+	defer ResetClient()
+	mock := setupMock()
+
+	var scaledTo int32
+	mock.ScaleStatefulSetFunc = func(ns, name string, replicas int32) error {
+		scaledTo = replicas
+		return nil
+	}
+
+	if err := Client().ScaleStatefulSet("new-api", "postgres", 2); err != nil {
+		t.Fatalf("ScaleStatefulSet: %v", err)
+	}
+	if scaledTo != 2 {
+		t.Errorf("expected 2, got %d", scaledTo)
+	}
+}
+
+func TestNamespaces(t *testing.T) {
+	if len(Namespaces) != 3 {
+		t.Errorf("expected 3 namespaces, got %d", len(Namespaces))
+	}
+	if Namespaces[0] != "new-api" {
+		t.Errorf("expected first namespace new-api, got %s", Namespaces[0])
 	}
 }
