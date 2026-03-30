@@ -1163,7 +1163,7 @@ show_main_menu() {
                     k3d_reset
                     # 同时重置 k3d 相关步骤状态
                     for key in k3d_setup k3d_registry_secret k3d_deploy k3d_verify_nodeport k3d_stop_compose k3d_functional_test k3d_cleanup; do
-                        state_set_step "macos" "$key" "pending"
+                        state_step_reset "macos" "$key"
                     done
                     gum style --foreground 82 "k3d 环境已重置，可重新执行本地验证"
                     read -rp "按回车返回主菜单..."
