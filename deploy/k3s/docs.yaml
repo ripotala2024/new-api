@@ -16,6 +16,7 @@ spec:
       imagePullSecrets:
         - name: registry-secret
       containers:
+        - name: docs
           image: registry.cn-beijing.aliyuncs.com/tjydy/new-api-docs:latest
           ports:
             - containerPort: 80
