@@ -1030,27 +1030,40 @@ _verify_migrate_verify_nodeport() {
 _exec_migrate_nginx_switch() {
     local conf_dir
     conf_dir=$(nginx_conf_dir)
-    local upstream_file="${conf_dir}/conf.d/00-upstream-new-api.conf"
 
-    if [[ ! -f "$upstream_file" ]]; then
-        upstream_file="${conf_dir}/sites-enabled/00-upstream-new-api.conf"
-    fi
-
-    if [[ ! -f "$upstream_file" ]]; then
-        print_error "找不到 upstream 配置文件"
-        echo "请手动修改 Nginx upstream:"
-        echo "  注释: server 127.0.0.1:3000;"
-        echo "  启用: server 127.0.0.1:30000;"
+    # 检查 api 配置是否已指向 K3s NodePort
+    local api_conf="${conf_dir}/conf.d/api.lingmiaoai.com.conf"
+    if [[ ! -f "$api_conf" ]]; then
+        print_error "找不到 ${api_conf}"
         return 1
     fi
 
-    tui_check_pass "找到 upstream 配置: ${upstream_file}"
+    # 如果还是旧端口 3000，自动切换到 30000
+    if grep -q "proxy_pass.*127.0.0.1:3000;" "$api_conf"; then
+        sed_inplace 's|proxy_pass http://127.0.0.1:3000;|proxy_pass http://127.0.0.1:30000;|' "$api_conf"
+        tui_check_pass "api 端口 3000 → 30000"
+    elif grep -q "proxy_pass.*127.0.0.1:30000;" "$api_conf"; then
+        tui_check_pass "api 端口已是 30000"
+    else
+        print_warn "api 配置中未找到预期的 proxy_pass，请手动检查"
+    fi
 
-    sed_inplace 's|^\(\s*server 127.0.0.1:3000;\)|    # \1|' "$upstream_file"
-    sed_inplace 's|^\(\s*\)# \(server 127.0.0.1:30000;\)|\1\2|' "$upstream_file"
+    # doc 配置
+    local doc_conf="${conf_dir}/conf.d/doc.lingmiaoai.com.conf"
+    if [[ -f "$doc_conf" ]] && grep -q "proxy_pass.*127.0.0.1:8080;" "$doc_conf"; then
+        sed_inplace 's|proxy_pass http://127.0.0.1:8080;|proxy_pass http://127.0.0.1:30080;|' "$doc_conf"
+        tui_check_pass "doc 端口 8080 → 30080"
+    elif [[ -f "$doc_conf" ]] && grep -q "proxy_pass.*127.0.0.1:30080;" "$doc_conf"; then
+        tui_check_pass "doc 端口已是 30080"
+    fi
 
-    nginx_reload
-    tui_check_pass "Nginx 已 reload"
+    if nginx -t 2>/dev/null; then
+        nginx_reload
+        tui_check_pass "Nginx 已 reload"
+    else
+        print_error "Nginx 语法检查失败，未 reload"
+        return 1
+    fi
 }
 
 _verify_migrate_nginx_switch() {
