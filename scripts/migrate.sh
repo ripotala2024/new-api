@@ -491,14 +491,16 @@ _exec_k3d_registry_secret() {
         local ns_status
         ns_status=$(kubectl get namespace "$K3S_NAMESPACE" -o jsonpath='{.status.phase}' 2>/dev/null)
         if [[ "$ns_status" == "Terminating" ]]; then
-            print_step "等待 namespace ${K3S_NAMESPACE} 删除完成..."
-            kubectl wait --for=delete namespace/"$K3S_NAMESPACE" --timeout=60s 2>/dev/null || {
-                print_warn "namespace 删除超时，尝试清理 finalizer..."
-                kubectl get namespace "$K3S_NAMESPACE" -o json | \
-                    sed 's/"finalizers": \[[^]]*\]/"finalizers": []/' | \
-                    kubectl replace --raw "/api/v1/namespaces/${K3S_NAMESPACE}/finalize" -f -
-                sleep 2
-            }
+            print_step "namespace ${K3S_NAMESPACE} 正在删除，清理 finalizer..."
+            kubectl get namespace "$K3S_NAMESPACE" -o json | \
+                sed 's/"finalizers": \[[^]]*\]/"finalizers": []/' | \
+                kubectl replace --raw "/api/v1/namespaces/${K3S_NAMESPACE}/finalize" -f - 2>/dev/null || true
+            # 等待最多 10 秒
+            local i=0
+            while kubectl get namespace "$K3S_NAMESPACE" &>/dev/null && [[ $i -lt 10 ]]; do
+                sleep 1
+                ((i++))
+            done
         fi
     fi
     kubectl create namespace "$K3S_NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
