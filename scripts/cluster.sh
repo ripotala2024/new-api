@@ -767,3 +767,33 @@ k3d_destroy() {
         print_info "集群已销毁"
     fi
 }
+
+k3d_reset() {
+    header "重置 k3d 开发环境"
+
+    # 1. 销毁集群
+    if k3d cluster list 2>/dev/null | grep -q "$K3D_CLUSTER_NAME"; then
+        print_step "销毁集群 ${K3D_CLUSTER_NAME}..."
+        k3d cluster delete "$K3D_CLUSTER_NAME"
+        print_info "集群已销毁"
+    else
+        print_info "集群不存在，跳过"
+    fi
+
+    # 2. 清理本地构建镜像
+    if check_cmd podman; then
+        print_step "清理本地构建镜像..."
+        for img in new-api new-api-panel new-api-docs; do
+            podman rmi -f "${img}:local" 2>/dev/null || true
+        done
+        # 清理 dangling 镜像
+        podman image prune -f 2>/dev/null || true
+        print_info "本地镜像已清理"
+    fi
+
+    echo ""
+    print_info "重置完成！重新初始化："
+    print_step "  ./manage.sh k3d setup"
+    print_step "  ./manage.sh k3d build"
+    print_step "  ./manage.sh k3d deploy"
+}

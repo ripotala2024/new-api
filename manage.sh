@@ -176,6 +176,7 @@ main() {
                 stop)    k3d_stop ;;
                 start)   k3d_start ;;
                 destroy) k3d_destroy ;;
+                reset)   k3d_reset ;;
                 kuboard) k3d_kuboard_import ;;
                 *)
                     echo "用法: manage.sh k3d <command>"
@@ -189,6 +190,7 @@ main() {
                     echo "  stop     暂停集群"
                     echo "  start    恢复集群"
                     echo "  destroy  销毁集群"
+                    echo "  reset    重置环境（销毁集群 + 清理镜像）"
                     echo "  kuboard  导入集群到 Kuboard"
                     ;;
             esac
