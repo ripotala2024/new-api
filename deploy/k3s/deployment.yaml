@@ -13,6 +13,8 @@ spec:
       labels:
         app: new-api
     spec:
+      imagePullSecrets:
+        - name: registry-secret
       containers:
         - name: new-api
           image: registry.cn-beijing.aliyuncs.com/tjydy/new-api:latest

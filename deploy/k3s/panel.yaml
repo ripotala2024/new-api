@@ -48,6 +48,8 @@ spec:
         app: panel
     spec:
       serviceAccountName: panel
+      imagePullSecrets:
+        - name: registry-secret
       containers:
         - name: panel
           image: registry.cn-beijing.aliyuncs.com/tjydy/new-api-panel:latest

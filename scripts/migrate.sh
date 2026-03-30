@@ -504,11 +504,18 @@ _exec_k3d_registry_secret() {
         fi
     fi
     kubectl create namespace "$K3S_NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+    kubectl create namespace new-api-tools --dry-run=client -o yaml | kubectl apply -f -
     kubectl create secret docker-registry registry-secret \
         --docker-server="$REGISTRY_URL" \
         --docker-username="$REGISTRY_USERNAME" \
         --docker-password="$REGISTRY_PASSWORD" \
         -n "$K3S_NAMESPACE" \
+        --dry-run=client -o yaml | kubectl apply -f -
+    kubectl create secret docker-registry registry-secret \
+        --docker-server="$REGISTRY_URL" \
+        --docker-username="$REGISTRY_USERNAME" \
+        --docker-password="$REGISTRY_PASSWORD" \
+        -n new-api-tools \
         --dry-run=client -o yaml | kubectl apply -f -
     SCRIPT_DIR="$_saved"
 }
@@ -753,11 +760,18 @@ _exec_k3s_registry_secret() {
     source "$_saved/registry.sh"
     registry_check_env || { SCRIPT_DIR="$_saved"; return 1; }
     kubectl apply -f deploy/k3s/namespace.yaml
+    kubectl create namespace new-api-tools --dry-run=client -o yaml | kubectl apply -f -
     kubectl create secret docker-registry registry-secret \
         --docker-server="$REGISTRY_URL" \
         --docker-username="$REGISTRY_USERNAME" \
         --docker-password="$REGISTRY_PASSWORD" \
         -n "$K3S_NAMESPACE" \
+        --dry-run=client -o yaml | kubectl apply -f -
+    kubectl create secret docker-registry registry-secret \
+        --docker-server="$REGISTRY_URL" \
+        --docker-username="$REGISTRY_USERNAME" \
+        --docker-password="$REGISTRY_PASSWORD" \
+        -n new-api-tools \
         --dry-run=client -o yaml | kubectl apply -f -
     kubectl apply -f deploy/k3s/secret.yaml
     registry_sync_secret 2>/dev/null || true
