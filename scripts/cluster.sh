@@ -75,6 +75,11 @@ k3s_setup() {
         install_args="${install_args} --container-runtime-endpoint=unix:///run/podman/podman.sock"
     fi
 
+    # 禁用 Charm 仓库避免 yum/dnf 卡死
+    if [[ -f /etc/yum.repos.d/charm.repo ]]; then
+        sudo dnf config-manager --set-disabled charm 2>/dev/null || true
+    fi
+
     print_step "下载并安装 K3s..."
     # 国内使用 rancher 镜像加速
     curl -sfL https://rancher-mirror.rancher.cn/k3s/k3s-install.sh | \
