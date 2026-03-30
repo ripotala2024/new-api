@@ -126,52 +126,24 @@ registry_ensure_deps() {
     check_cmd podman || missing+=("podman")
 
     if [[ ${#missing[@]} -eq 0 ]]; then
+        # 确保 GOPROXY 已配置（即使 Go 已安装）
+        if is_china_network && [[ "${GOPROXY:-}" != *"goproxy.cn"* ]]; then
+            export GOPROXY=https://goproxy.cn,direct
+            print_info "已配置 GOPROXY=https://goproxy.cn,direct"
+        fi
         print_info "依赖检查通过 (go=$(go version | awk '{print $3}'), bun=$(bun --version), podman=$(podman --version | awk '{print $3}'))"
         return 0
     fi
 
     print_warn "缺少依赖: ${missing[*]}"
 
-    local os
-    os=$(uname -s | tr '[:upper:]' '[:lower:]')
-
     for tool in "${missing[@]}"; do
-        print_step "安装 ${tool}..."
         case "$tool" in
-            go)
-                if [[ "$os" == "darwin" ]]; then
-                    if check_cmd brew; then
-                        brew install go || { print_error "go 安装失败"; return 1; }
-                    else
-                        print_error "请手动安装 Go: https://go.dev/dl/"; return 1
-                    fi
-                elif [[ "$os" == "linux" ]]; then
-                    # 使用官方二进制安装，避免发行版仓库版本过旧
-                    local go_ver="1.25.1" arch
-                    arch=$(uname -m)
-                    case "$arch" in
-                        x86_64)       arch="amd64" ;;
-                        aarch64|arm64) arch="arm64" ;;
-                    esac
-                    local go_tar="go${go_ver}.linux-${arch}.tar.gz"
-                    print_info "下载 Go ${go_ver} (${arch})..."
-                    curl -fsSL "https://go.dev/dl/${go_tar}" -o "/tmp/${go_tar}" \
-                        && sudo rm -rf /usr/local/go \
-                        && sudo tar -C /usr/local -xzf "/tmp/${go_tar}" \
-                        && rm -f "/tmp/${go_tar}" \
-                        || { print_error "Go 安装失败"; return 1; }
-                    export PATH="/usr/local/go/bin:$PATH"
-                fi
-                ;;
-            bun)
-                if [[ "$os" == "darwin" ]] && check_cmd brew; then
-                    brew install oven-sh/bun/bun || { print_error "bun 安装失败"; return 1; }
-                else
-                    curl -fsSL https://bun.sh/install | bash || { print_error "bun 安装失败"; return 1; }
-                    export PATH="$HOME/.bun/bin:$PATH"
-                fi
-                ;;
+            go)     ensure_go     || return 1 ;;
+            bun)    ensure_bun    || return 1 ;;
             podman)
+                local os
+                os=$(uname -s | tr '[:upper:]' '[:lower:]')
                 if [[ "$os" == "darwin" ]]; then
                     if check_cmd brew; then
                         brew install podman || { print_error "podman 安装失败"; return 1; }
@@ -236,6 +208,7 @@ registry_build_newapi() {
         CGO_ENABLED=0 GOOS="$REGISTRY_GOOS" GOARCH="$REGISTRY_GOARCH" GOEXPERIMENT=greenteagc \
             go build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=${version}'" -o new-api
     ) || { print_error "new-api 后端编译失败"; return 1; }
+    print_info "GOPROXY=$(go env GOPROXY)"
 
     print_info "new-api 编译完成"
 }

@@ -133,7 +133,7 @@ ensure_go() {
 
         print_step "下载 Go ${go_version} (${arch})..."
         print_step "源: ${url}"
-        curl -fSL -o "/tmp/${tarball}" "$url"
+        curl -fSL --connect-timeout 10 --max-time 300 -o "/tmp/${tarball}" "$url"
         sudo rm -rf /usr/local/go
         sudo tar -C /usr/local -xzf "/tmp/${tarball}"
         rm -f "/tmp/${tarball}"
@@ -149,16 +149,16 @@ ensure_go() {
         return 1
     fi
 
-    # 国内环境配置 GOPROXY
-    if is_china_network; then
-        go env -w GOPROXY=https://goproxy.cn,direct
+    # 国内环境配置 GOPROXY（export 优先级高于 go env -w）
+    if is_china_network && [[ "${GOPROXY:-}" != *"goproxy.cn"* ]]; then
+        export GOPROXY=https://goproxy.cn,direct
         print_info "已配置 GOPROXY=https://goproxy.cn,direct"
     fi
 
     print_info "Go $(go version | awk '{print $3}') 安装完成"
 }
 
-# 确保 Bun 已安装（Linux 走 GitHub Release 二进制，macOS 走 brew）
+# 确保 Bun 已安装（国内走 npmmirror，海外走 GitHub Release）
 ensure_bun() {
     check_cmd bun && return 0
 
@@ -178,27 +178,56 @@ ensure_bun() {
             x86_64)  arch="x64" ;;
             aarch64) arch="aarch64" ;;
         esac
-        local zipfile="bun-linux-${arch}.zip"
-        local url
-        url=$(github_release_url "oven-sh/bun" "bun-v${bun_version}" "$zipfile")
 
-        print_step "下载 Bun ${bun_version} (${arch})..."
-        print_step "源: ${url}"
-        curl -fSL -o "/tmp/${zipfile}" "$url"
-
-        if ! check_cmd unzip; then
-            print_step "安装 unzip..."
-            if check_cmd apt-get; then
-                sudo apt-get install -y unzip
-            elif check_cmd yum; then
-                sudo yum install -y unzip
+        if is_china_network; then
+            # 国内环境：从 npmmirror 下载 npm 包提取二进制
+            local pkg_arch="$arch"
+            [[ "$arch" == "aarch64" ]] && pkg_arch="aarch64"
+            local tgz_url="https://registry.npmmirror.com/@oven/bun-linux-${pkg_arch}/-/bun-linux-${pkg_arch}-${bun_version}.tgz"
+            print_step "下载 Bun ${bun_version} (${arch})..."
+            print_step "源: ${tgz_url}"
+            if curl -fSL --connect-timeout 10 --max-time 120 -o "/tmp/bun.tgz" "$tgz_url"; then
+                tar -xzf /tmp/bun.tgz -C /tmp/ package/bin/bun
+                sudo mv /tmp/package/bin/bun /usr/local/bin/bun
+                sudo chmod +x /usr/local/bin/bun
+                rm -rf /tmp/bun.tgz /tmp/package
+            else
+                print_error "Bun 下载失败"; return 1
             fi
-        fi
+        else
+            # 海外环境：从 GitHub Release 下载
+            local zipfile="bun-linux-${arch}.zip"
+            local url
+            url=$(github_release_url "oven-sh/bun" "bun-v${bun_version}" "$zipfile")
 
-        unzip -o "/tmp/${zipfile}" -d /tmp/
-        sudo mv "/tmp/bun-linux-${arch}/bun" /usr/local/bin/bun
-        sudo chmod +x /usr/local/bin/bun
-        rm -rf "/tmp/${zipfile}" "/tmp/bun-linux-${arch}"
+            print_step "下载 Bun ${bun_version} (${arch})..."
+            print_step "源: ${url}"
+            if ! curl -fSL --connect-timeout 10 --max-time 120 -o "/tmp/${zipfile}" "$url"; then
+                local direct_url="https://github.com/oven-sh/bun/releases/download/bun-v${bun_version}/${zipfile}"
+                if [[ "$url" != "$direct_url" ]]; then
+                    print_warn "代理下载失败，尝试直连..."
+                    print_step "源: ${direct_url}"
+                    curl -fSL --connect-timeout 10 --max-time 300 -o "/tmp/${zipfile}" "$direct_url" \
+                        || { print_error "Bun 下载失败"; return 1; }
+                else
+                    print_error "Bun 下载失败"; return 1
+                fi
+            fi
+
+            if ! check_cmd unzip; then
+                print_step "安装 unzip..."
+                if check_cmd apt-get; then
+                    sudo apt-get install -y unzip
+                elif check_cmd yum; then
+                    sudo yum install -y unzip
+                fi
+            fi
+
+            unzip -o "/tmp/${zipfile}" -d /tmp/
+            sudo mv "/tmp/bun-linux-${arch}/bun" /usr/local/bin/bun
+            sudo chmod +x /usr/local/bin/bun
+            rm -rf "/tmp/${zipfile}" "/tmp/bun-linux-${arch}"
+        fi
     fi
 
     if ! check_cmd bun; then
@@ -234,7 +263,17 @@ ensure_gum() {
 
         print_step "下载 gum ${gum_version} (${arch})..."
         print_step "源: ${url}"
-        curl -fSL -o "/tmp/${tarball}" "$url"
+        if ! curl -fSL --connect-timeout 10 --max-time 120 -o "/tmp/${tarball}" "$url"; then
+            local direct_url="https://github.com/charmbracelet/gum/releases/download/v${gum_version}/${tarball}"
+            if [[ "$url" != "$direct_url" ]]; then
+                print_warn "代理下载失败，尝试直连..."
+                print_step "源: ${direct_url}"
+                curl -fSL --connect-timeout 10 --max-time 300 -o "/tmp/${tarball}" "$direct_url" \
+                    || { print_error "gum 下载失败"; return 1; }
+            else
+                print_error "gum 下载失败"; return 1
+            fi
+        fi
         tar -xzf "/tmp/${tarball}" -C /tmp/ gum
         sudo mv /tmp/gum /usr/local/bin/gum
         sudo chmod +x /usr/local/bin/gum
