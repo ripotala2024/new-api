@@ -824,6 +824,62 @@ _verify_k3s_pull_images() {
     $ok
 }
 
+_exec_k3s_infra_prepull() {
+    local _saved="$SCRIPT_DIR"; SCRIPT_DIR="$PROJECT_DIR"
+    source "$_saved/registry.sh"
+    registry_prepull_infra
+    local rc=$?
+    SCRIPT_DIR="$_saved"
+    return $rc
+}
+
+_verify_k3s_infra_prepull() {
+    local ctr_bin="/usr/local/bin/ctr"
+    local mirror="${DOCKER_MIRROR:-docker.1ms.run}"
+    local ok=true
+    for image in "${K3S_INFRA_IMAGES[@]}"; do
+        local mirror_ref="${mirror}/${image}"
+        if "$ctr_bin" -n k8s.io images ls -q 2>/dev/null | grep -qF "$mirror_ref"; then
+            tui_check_pass "${image} 已缓存"
+        else
+            tui_check_fail "${image} 未找到"
+            ok=false
+        fi
+    done
+    $ok
+}
+
+_exec_k3s_preflight_nginx() {
+    k3s_preflight_nginx
+}
+
+_verify_k3s_preflight_nginx() {
+    local nginx_dir="/etc/nginx/conf.d"
+    local ok=true
+    local -A port_checks=(
+        ["api.lingmiaoai.com.conf"]="30000"
+        ["doc.lingmiaoai.com.conf"]="30080"
+        ["panel.api.lingmiaoai.com.conf"]="30090"
+        ["kuboard.api.lingmiaoai.com.conf"]="30081"
+    )
+    for conf in "${!port_checks[@]}"; do
+        local port="${port_checks[$conf]}"
+        if [[ -f "${nginx_dir}/${conf}" ]] && grep -q "proxy_pass.*127.0.0.1:${port}" "${nginx_dir}/${conf}"; then
+            tui_check_pass "${conf} → :${port}"
+        else
+            tui_check_fail "${conf} 配置异常"
+            ok=false
+        fi
+    done
+    if nginx -t 2>/dev/null; then
+        tui_check_pass "Nginx 语法检查通过"
+    else
+        tui_check_fail "Nginx 语法检查失败"
+        ok=false
+    fi
+    $ok
+}
+
 run_linux_prepare() {
     gum style --bold --foreground 212 "准备：安装 K3s + 凭证 + 预拉取"
     echo ""
@@ -845,6 +901,18 @@ run_linux_prepare() {
         "将 new-api/panel/docs 三个镜像预拉取到 K3s 节点，部署时秒级启动" \
         _exec_k3s_pull_images \
         _verify_k3s_pull_images
+
+    tui_run_step "linux" "k3s_infra_prepull" \
+        "Step 4: 预拉取基础设施镜像" \
+        "将 postgres/redis/busybox/mysql/kuboard 等基础镜像通过代理导入 K3s" \
+        _exec_k3s_infra_prepull \
+        _verify_k3s_infra_prepull
+
+    tui_run_step "linux" "k3s_preflight_nginx" \
+        "Step 5: Nginx 反代预检查" \
+        "验证 nginx 配置文件存在、端口指向 K3s NodePort、SSL 证书和语法正确" \
+        _exec_k3s_preflight_nginx \
+        _verify_k3s_preflight_nginx
 
     echo ""
     gum style --foreground 82 "准备阶段完成！可以在低峰期执行迁移。"
