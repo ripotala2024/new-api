@@ -724,12 +724,17 @@ _exec_k3s_registry_secret() {
     registry_check_env || { SCRIPT_DIR="$_saved"; return 1; }
 
     # 配置 K3s containerd 的 registry 认证（crictl pull 需要）
+    # 同时配置 Docker Hub 国内镜像代理（pause 等基础镜像需要）
     sudo mkdir -p /etc/rancher/k3s
     sudo tee /etc/rancher/k3s/registries.yaml > /dev/null <<EOF
 mirrors:
   "${REGISTRY_URL}":
     endpoint:
       - "https://${REGISTRY_URL}"
+  "docker.io":
+    endpoint:
+      - "https://docker.1ms.run"
+      - "https://docker.xuanyuan.me"
 configs:
   "${REGISTRY_URL}":
     auth:
