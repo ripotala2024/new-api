@@ -51,62 +51,8 @@ detect_migrate_platform() {
     esac
 }
 
-# ── gum 依赖检测与安装 ──
-ensure_gum() {
-    if command -v gum &>/dev/null; then
-        return 0
-    fi
-
-    echo ""
-    echo "迁移向导需要 gum (TUI 工具)"
-    echo ""
-
-    if [[ "$MIGRATE_PLATFORM" == "macos" ]]; then
-        read -rp "是否自动安装? brew install gum [Y/n] " ans
-        if [[ ! "$ans" =~ ^[Nn]$ ]]; then
-            brew install gum
-        else
-            echo "请手动安装: brew install gum"
-            exit 1
-        fi
-    else
-        if command -v apt-get &>/dev/null; then
-            read -rp "是否自动安装? (apt) [Y/n] " ans
-            if [[ ! "$ans" =~ ^[Nn]$ ]]; then
-                sudo mkdir -p /etc/apt/keyrings
-                curl -fsSL https://repo.charm.sh/apt/gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/charm.gpg
-                echo "deb [signed-by=/etc/apt/keyrings/charm.gpg] https://repo.charm.sh/apt/ * *" | sudo tee /etc/apt/sources.list.d/charm.list
-                sudo apt update && sudo apt install -y gum
-            else
-                echo "请手动安装: https://github.com/charmbracelet/gum#installation"
-                exit 1
-            fi
-        elif command -v yum &>/dev/null; then
-            read -rp "是否自动安装? (yum) [Y/n] " ans
-            if [[ ! "$ans" =~ ^[Nn]$ ]]; then
-                echo '[charm]
-name=Charm
-baseurl=https://repo.charm.sh/yum/
-enabled=1
-gpgcheck=1
-gpgkey=https://repo.charm.sh/yum/gpg.key' | sudo tee /etc/yum.repos.d/charm.repo
-                sudo yum install -y gum
-            else
-                echo "请手动安装: https://github.com/charmbracelet/gum#installation"
-                exit 1
-            fi
-        else
-            echo "请手动安装 gum: https://github.com/charmbracelet/gum#installation"
-            exit 1
-        fi
-    fi
-
-    # 验证安装
-    if ! command -v gum &>/dev/null; then
-        print_error "gum 安装失败"
-        exit 1
-    fi
-}
+# ── gum 依赖检测与安装（调用 common.sh 统一版本）──
+# ensure_gum() 已移至 scripts/common.sh
 
 # ── jq 依赖检测 ──
 ensure_jq() {

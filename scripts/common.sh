@@ -33,6 +33,10 @@ REGISTRY_IMAGES=("new-api" "new-api-panel" "new-api-docs")
 REGISTRY_DOCKERFILES=("Dockerfile" "panel/Dockerfile" "docs-site/Dockerfile")
 REGISTRY_CONTEXTS=("." "./panel" "./docs-site")
 
+# --- 国内镜像加速（.env 可覆盖）---
+GITHUB_PROXY="${GITHUB_PROXY:-}"
+GO_DL_MIRROR="${GO_DL_MIRROR:-https://golang.google.cn/dl}"
+
 # --- 当前模式（dev/docker/k3s/k3d）---
 CURRENT_MODE=""
 
@@ -85,6 +89,163 @@ detect_platform() {
         aarch64) arch="arm64" ;;
     esac
     echo "${os}-${arch}"
+}
+
+# 判断是否国内网络环境（GITHUB_PROXY 非空即为国内）
+is_china_network() {
+    [[ -n "${GITHUB_PROXY:-}" ]]
+}
+
+# 拼接 GitHub Release 下载 URL，国内环境自动加代理前缀
+# 用法: github_release_url "owner/repo" "v1.0.0" "file.tar.gz"
+github_release_url() {
+    local repo="$1" tag="$2" file="$3"
+    local url="https://github.com/${repo}/releases/download/${tag}/${file}"
+    if is_china_network; then
+        echo "${GITHUB_PROXY}${url}"
+    else
+        echo "$url"
+    fi
+}
+
+# 确保 Go 已安装（Linux 走国内镜像二进制安装，macOS 走 brew）
+ensure_go() {
+    check_cmd go && return 0
+
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        if check_cmd brew; then
+            print_step "安装 go (brew)..."
+            brew install go
+        else
+            print_error "请手动安装 Go: https://go.dev/dl/"
+            return 1
+        fi
+    else
+        local go_version="1.25.1"
+        local arch
+        arch=$(uname -m)
+        case "$arch" in
+            x86_64)  arch="amd64" ;;
+            aarch64) arch="arm64" ;;
+        esac
+        local tarball="go${go_version}.linux-${arch}.tar.gz"
+        local url="${GO_DL_MIRROR}/${tarball}"
+
+        print_step "下载 Go ${go_version} (${arch})..."
+        print_step "源: ${url}"
+        curl -fSL -o "/tmp/${tarball}" "$url"
+        sudo rm -rf /usr/local/go
+        sudo tar -C /usr/local -xzf "/tmp/${tarball}"
+        rm -f "/tmp/${tarball}"
+
+        export PATH="/usr/local/go/bin:$PATH"
+        if ! grep -q '/usr/local/go/bin' /etc/profile.d/go.sh 2>/dev/null; then
+            echo 'export PATH="/usr/local/go/bin:$PATH"' | sudo tee /etc/profile.d/go.sh >/dev/null
+        fi
+    fi
+
+    if ! check_cmd go; then
+        print_error "Go 安装失败"
+        return 1
+    fi
+
+    # 国内环境配置 GOPROXY
+    if is_china_network; then
+        go env -w GOPROXY=https://goproxy.cn,direct
+        print_info "已配置 GOPROXY=https://goproxy.cn,direct"
+    fi
+
+    print_info "Go $(go version | awk '{print $3}') 安装完成"
+}
+
+# 确保 Bun 已安装（Linux 走 GitHub Release 二进制，macOS 走 brew）
+ensure_bun() {
+    check_cmd bun && return 0
+
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        if check_cmd brew; then
+            print_step "安装 bun (brew)..."
+            brew install oven-sh/bun/bun
+        else
+            print_error "请手动安装 Bun: https://bun.sh/docs/installation"
+            return 1
+        fi
+    else
+        local bun_version="1.2.5"
+        local arch
+        arch=$(uname -m)
+        case "$arch" in
+            x86_64)  arch="x64" ;;
+            aarch64) arch="aarch64" ;;
+        esac
+        local zipfile="bun-linux-${arch}.zip"
+        local url
+        url=$(github_release_url "oven-sh/bun" "bun-v${bun_version}" "$zipfile")
+
+        print_step "下载 Bun ${bun_version} (${arch})..."
+        print_step "源: ${url}"
+        curl -fSL -o "/tmp/${zipfile}" "$url"
+
+        if ! check_cmd unzip; then
+            print_step "安装 unzip..."
+            if check_cmd apt-get; then
+                sudo apt-get install -y unzip
+            elif check_cmd yum; then
+                sudo yum install -y unzip
+            fi
+        fi
+
+        unzip -o "/tmp/${zipfile}" -d /tmp/
+        sudo mv "/tmp/bun-linux-${arch}/bun" /usr/local/bin/bun
+        sudo chmod +x /usr/local/bin/bun
+        rm -rf "/tmp/${zipfile}" "/tmp/bun-linux-${arch}"
+    fi
+
+    if ! check_cmd bun; then
+        print_error "Bun 安装失败"
+        return 1
+    fi
+    print_info "Bun $(bun --version) 安装完成"
+}
+
+# 确保 gum 已安装（Linux 走 GitHub Release 二进制，macOS 走 brew）
+ensure_gum() {
+    check_cmd gum && return 0
+
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        if check_cmd brew; then
+            print_step "安装 gum (brew)..."
+            brew install gum
+        else
+            print_error "请手动安装 gum: https://github.com/charmbracelet/gum#installation"
+            return 1
+        fi
+    else
+        local gum_version="0.14.5"
+        local arch
+        arch=$(uname -m)
+        case "$arch" in
+            x86_64)  arch="x86_64" ;;
+            aarch64) arch="aarch64" ;;
+        esac
+        local tarball="gum_${gum_version}_Linux_${arch}.tar.gz"
+        local url
+        url=$(github_release_url "charmbracelet/gum" "v${gum_version}" "$tarball")
+
+        print_step "下载 gum ${gum_version} (${arch})..."
+        print_step "源: ${url}"
+        curl -fSL -o "/tmp/${tarball}" "$url"
+        tar -xzf "/tmp/${tarball}" -C /tmp/ gum
+        sudo mv /tmp/gum /usr/local/bin/gum
+        sudo chmod +x /usr/local/bin/gum
+        rm -f "/tmp/${tarball}"
+    fi
+
+    if ! check_cmd gum; then
+        print_error "gum 安装失败"
+        return 1
+    fi
+    print_info "gum $(gum --version) 安装完成"
 }
 
 # 检测并配置 Podman 环境（k3d 需要 Docker socket）
@@ -143,8 +304,20 @@ check_dependencies() {
         fi
     fi
     if [[ "$CURRENT_MODE" == "dev" ]]; then
-        check_cmd go   || { print_warn "go 未安装，无法编译后端"; ((warnings++)); }
-        check_cmd bun  || { print_warn "bun 未安装，无法构建前端"; ((warnings++)); }
+        local missing_dev=()
+        check_cmd go  || missing_dev+=("go")
+        check_cmd bun || missing_dev+=("bun")
+        if [[ ${#missing_dev[@]} -gt 0 ]]; then
+            print_warn "缺少依赖: ${missing_dev[*]}"
+            if confirm "是否自动安装？"; then
+                for dep in "${missing_dev[@]}"; do
+                    "ensure_${dep}" || { print_error "${dep} 安装失败"; return 1; }
+                done
+            else
+                print_error "请手动安装: ${missing_dev[*]}"
+                return 1
+            fi
+        fi
     fi
     if [[ "$CURRENT_MODE" == "k3s" ]]; then
         check_cmd kubectl || { print_warn "kubectl 未安装，k3s 模式不可用"; ((warnings++)); }
