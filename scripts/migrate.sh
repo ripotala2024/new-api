@@ -722,6 +722,30 @@ _exec_k3s_registry_secret() {
     local _saved="$SCRIPT_DIR"; SCRIPT_DIR="$PROJECT_DIR"
     source "$_saved/registry.sh"
     registry_check_env || { SCRIPT_DIR="$_saved"; return 1; }
+
+    # 配置 K3s containerd 的 registry 认证（crictl pull 需要）
+    sudo mkdir -p /etc/rancher/k3s
+    sudo tee /etc/rancher/k3s/registries.yaml > /dev/null <<EOF
+mirrors:
+  "${REGISTRY_URL}":
+    endpoint:
+      - "https://${REGISTRY_URL}"
+configs:
+  "${REGISTRY_URL}":
+    auth:
+      username: "${REGISTRY_USERNAME}"
+      password: "${REGISTRY_PASSWORD}"
+EOF
+    # 重启 K3s 使 registries.yaml 生效
+    sudo systemctl restart k3s
+    print_step "等待 K3s 重启..."
+    local retries=30
+    while (( retries > 0 )); do
+        if kubectl get nodes &>/dev/null; then break; fi
+        sleep 2
+        (( retries-- ))
+    done
+
     kubectl apply -f deploy/k3s/namespace.yaml
     kubectl create namespace new-api-tools --dry-run=client -o yaml | kubectl apply -f -
     kubectl create secret docker-registry registry-secret \
