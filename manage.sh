@@ -53,7 +53,7 @@ show_help() {
     echo "  k3d <command>      k3d 本地开发（setup|build|deploy|status|logs|stop|start|destroy|kuboard）"
     echo ""
     echo "镜像仓库:"
-    echo "  registry <command> 镜像仓库管理（publish|status|sync-secret|clean）"
+    echo "  registry <command> 镜像仓库管理（publish|prepull|status|sync-secret|clean）"
     echo ""
     echo "选项:"
     echo "  --mode=MODE        指定模式（dev|docker|k3s|k3d）"
@@ -198,6 +198,7 @@ main() {
             local subcmd="${extra_args[0]:-}"
             case "$subcmd" in
                 publish)     registry_publish "${extra_args[@]:1}" ;;
+                prepull)     registry_prepull_infra "${extra_args[@]:1}" ;;
                 status)      registry_status ;;
                 sync-secret) registry_sync_secret ;;
                 clean)       ops_clean_dangling_images ;;
@@ -206,6 +207,7 @@ main() {
                     echo ""
                     echo "可用命令:"
                     echo "  publish      构建并推送镜像到仓库"
+                    echo "  prepull      预拉取基础设施镜像到 K3s"
                     echo "  status       查看仓库配置和本地镜像"
                     echo "  sync-secret  将 .env 中的 registry 配置写入 K8s Secret"
                     echo "  clean        清理虚悬镜像"

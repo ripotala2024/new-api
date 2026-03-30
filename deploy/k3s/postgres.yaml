@@ -38,7 +38,7 @@ spec:
       volumes:
         - name: pg-data
           hostPath:
-            path: /opt/new-api/data/postgres
+            path: /home/newapi/new-api/data/postgres
             type: DirectoryOrCreate
 ---
 apiVersion: v1

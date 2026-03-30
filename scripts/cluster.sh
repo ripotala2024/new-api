@@ -61,6 +61,45 @@ k3s_check_system() {
     fi
 }
 
+k3s_setup_registries() {
+    local registries_file="/etc/rancher/k3s/registries.yaml"
+    local mirror="${DOCKER_MIRROR:-docker.1ms.run}"
+
+    print_step "配置 K3s 镜像代理 (${mirror})..."
+    mkdir -p /etc/rancher/k3s
+
+    cat > "$registries_file" <<EOF
+mirrors:
+  "docker.io":
+    endpoint:
+      - "https://${mirror}"
+      - "https://docker.xuanyuan.me"
+EOF
+
+    # 如果配置了阿里云仓库凭证，追加 configs 段
+    if [[ -n "${REGISTRY_URL:-}" && -n "${REGISTRY_USERNAME:-}" ]]; then
+        cat >> "$registries_file" <<EOF
+  "${REGISTRY_URL}":
+    endpoint:
+      - "https://${REGISTRY_URL}"
+configs:
+  "${REGISTRY_URL}":
+    auth:
+      username: "${REGISTRY_USERNAME}"
+      password: "${REGISTRY_PASSWORD}"
+EOF
+    fi
+
+    print_info "已写入 ${registries_file}"
+
+    # 如果 K3s 已在运行，重启使配置生效
+    if systemctl is-active k3s &>/dev/null; then
+        print_step "重启 K3s 使镜像代理生效..."
+        systemctl restart k3s
+        sleep 3
+    fi
+}
+
 k3s_setup() {
     header "安装 K3s 主节点"
     k3s_check_system || return 1
@@ -100,6 +139,9 @@ k3s_setup() {
     cp /etc/rancher/k3s/k3s.yaml ~/.kube/config
     chmod 600 ~/.kube/config
     print_info "K3s 主节点安装完成"
+
+    # 配置镜像代理加速
+    k3s_setup_registries
 
     local token master_ip
     token=$(cat /var/lib/rancher/k3s/server/node-token)
@@ -194,6 +236,11 @@ k3s_deploy_app() {
     if ! confirm "配置已就绪，开始部署？"; then
         print_info "已取消"; return
     fi
+
+    # 预拉取基础设施镜像
+    print_step "预拉取基础设施镜像..."
+    registry_prepull_infra || print_warn "部分镜像预拉取失败，将依赖 K3s 在线拉取"
+
     local files=(namespace.yaml secret.yaml configmap.yaml postgres.yaml redis.yaml deployment.yaml service.yaml ingress.yaml hpa.yaml panel.yaml)
     for f in "${files[@]}"; do
         local filepath="${K3S_DEPLOY_DIR}/${f}"

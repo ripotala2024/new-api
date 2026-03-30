@@ -409,3 +409,91 @@ registry_sync_secret() {
         return 1
     fi
 }
+
+# ── K3s 基础设施镜像预拉取 ──
+# 与 deploy/k3s/*.yaml 中引用的镜像保持一致
+K3S_INFRA_IMAGES=(
+    "postgres:15"
+    "redis:latest"
+    "busybox:1.36"
+    "mysql:8.0"
+    "eipwork/kuboard:v4"
+    "rancher/mirrored-library-busybox:1.37.0"
+)
+
+# 通过 Podman 拉取镜像并导入 K3s containerd
+# 用法: registry_prepull_infra [image1 image2 ...]
+# 不传参则使用 K3S_INFRA_IMAGES 列表
+registry_prepull_infra() {
+    header "预拉取基础设施镜像到 K3s"
+
+    local images=("$@")
+    if [[ ${#images[@]} -eq 0 ]]; then
+        images=("${K3S_INFRA_IMAGES[@]}")
+    fi
+
+    local mirror="${DOCKER_MIRROR:-docker.1ms.run}"
+    local ctr_bin="/usr/local/bin/ctr"
+    local failed=0
+    local skipped=0
+    local imported=0
+
+    # 检查工具
+    if ! check_cmd podman; then
+        print_error "podman 未安装"
+        return 1
+    fi
+    if [[ ! -x "$ctr_bin" ]]; then
+        print_error "ctr 未找到: $ctr_bin"
+        return 1
+    fi
+
+    print_info "镜像代理: ${mirror}"
+    print_info "镜像数量: ${#images[@]}"
+    echo ""
+
+    for image in "${images[@]}"; do
+        # 判断是 library 镜像还是带命名空间的镜像
+        local full_ref="docker.io/${image}"
+        if [[ "$image" != */* ]]; then
+            full_ref="docker.io/library/${image}"
+        fi
+
+        # 检查 K3s containerd 中是否已存在（检查 mirror 前缀的完整镜像）
+        local mirror_ref="${mirror}/${image}"
+        if "$ctr_bin" -n k8s.io images ls -q 2>/dev/null | grep -qF "$mirror_ref"; then
+            print_info "跳过（已存在）: ${image}"
+            skipped=$((skipped + 1))
+            continue
+        fi
+
+        print_step "拉取 ${image}..."
+
+        if ! podman pull "$mirror_ref" >/dev/null 2>&1; then
+            print_error "拉取失败: ${image}"
+            failed=$((failed + 1))
+            continue
+        fi
+
+        print_step "导入 K3s..."
+        if ! podman save "$mirror_ref" | "$ctr_bin" -n k8s.io images import --all-platforms - >/dev/null 2>&1; then
+            print_error "导入失败: ${image}"
+            failed=$((failed + 1))
+            continue
+        fi
+
+        # 打标签：mirror_ref → docker.io/... 格式
+        "$ctr_bin" -n k8s.io images tag "$mirror_ref" "$full_ref" 2>/dev/null || true
+        # library 镜像额外打 docker.io/<image> 标签（K3s 可能用短名引用）
+        if [[ "$image" != */* ]]; then
+            "$ctr_bin" -n k8s.io images tag "$mirror_ref" "docker.io/${image}" 2>/dev/null || true
+        fi
+
+        print_info "完成: ${image}"
+        imported=$((imported + 1))
+    done
+
+    echo ""
+    print_info "预拉取完成: 导入 ${imported}, 跳过 ${skipped}, 失败 ${failed}"
+    [[ $failed -eq 0 ]]
+}

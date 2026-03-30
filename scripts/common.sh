@@ -36,6 +36,7 @@ REGISTRY_CONTEXTS=("." "./panel" "./docs-site")
 # --- 国内镜像加速（.env 可覆盖）---
 GITHUB_PROXY="${GITHUB_PROXY:-}"
 GO_DL_MIRROR="${GO_DL_MIRROR:-https://golang.google.cn/dl}"
+DOCKER_MIRROR="${DOCKER_MIRROR:-docker.1ms.run}"
 
 # --- 当前模式（dev/docker/k3s/k3d）---
 CURRENT_MODE=""
