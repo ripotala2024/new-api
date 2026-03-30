@@ -1,5 +1,6 @@
 FROM library/alpine:3.19
-RUN apk add --no-cache ca-certificates tzdata
+RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apk/repositories \
+    && apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 COPY panel-linux ./panel
 COPY web/dist ./web/dist

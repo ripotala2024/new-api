@@ -17,7 +17,8 @@ RUN CGO_ENABLED=0 go build -o panel .
 
 # Stage 3: 运行
 FROM alpine:3.19
-RUN apk add --no-cache ca-certificates tzdata
+RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apk/repositories \
+    && apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 COPY --from=backend /build/panel .
 COPY --from=frontend /build/dist ./web/dist
