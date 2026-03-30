@@ -70,10 +70,6 @@ k3s_setup() {
     fi
 
     local install_args="--disable=traefik"
-    if command -v podman &>/dev/null; then
-        print_info "检测到 Podman，将配置为容器运行时"
-        install_args="${install_args} --container-runtime-endpoint=unix:///run/podman/podman.sock"
-    fi
 
     # 禁用 Charm 仓库避免 yum/dnf 卡死
     if [[ -f /etc/yum.repos.d/charm.repo ]]; then
