@@ -20,6 +20,8 @@ ports:
     nodeFilters: [loadbalancer]
   - port: 30080:30080
     nodeFilters: [loadbalancer]
+  - port: 30081:30081
+    nodeFilters: [loadbalancer]
 volumes:
   # 将项目 ./data 映射到节点内，与 docker-compose 保持一致
   # 注意：需从项目根目录执行 k3d cluster create
