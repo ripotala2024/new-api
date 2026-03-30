@@ -850,7 +850,12 @@ _verify_k3s_infra_prepull() {
 }
 
 _exec_k3s_preflight_nginx() {
+    local _saved="$SCRIPT_DIR"; SCRIPT_DIR="$PROJECT_DIR"
+    source "$_saved/cluster.sh"
     k3s_preflight_nginx
+    local rc=$?
+    SCRIPT_DIR="$_saved"
+    return $rc
 }
 
 _verify_k3s_preflight_nginx() {
