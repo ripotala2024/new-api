@@ -18,7 +18,7 @@ type versionEntry struct {
 
 // GetVersions 从 deployment 和 replicaset 历史获取版本信息
 func GetVersions(c *gin.Context) {
-	deploy, err := k8s.Client().GetDeployment(k8s.Namespace, "new-api")
+	deploy, err := k8s.Client().GetDeployment(k8s.DefaultNamespace, "new-api")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -26,7 +26,7 @@ func GetVersions(c *gin.Context) {
 
 	currentImage := deploy.Spec.Template.Spec.Containers[0].Image
 
-	rsList, err := k8s.Client().ListReplicaSets(k8s.Namespace, map[string]string{"app": "new-api"})
+	rsList, err := k8s.Client().ListReplicaSets(k8s.DefaultNamespace, map[string]string{"app": "new-api"})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

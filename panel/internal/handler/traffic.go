@@ -16,7 +16,7 @@ import (
 
 // GetTrafficServices 获取命名空间下的 Service 列表
 func GetTrafficServices(c *gin.Context) {
-	svcs, err := k8s.Client().ListServices(k8s.Namespace)
+	svcs, err := k8s.Client().ListServices(k8s.DefaultNamespace)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -62,7 +62,7 @@ type TrafficStatsResponse struct {
 func GetTrafficStats(c *gin.Context) {
 	client := k8s.Client()
 
-	svcs, err := client.ListServices(k8s.Namespace)
+	svcs, err := client.ListServices(k8s.DefaultNamespace)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -91,14 +91,14 @@ func GetTrafficStats(c *gin.Context) {
 			continue
 		}
 
-		pods, err := client.ListPods(k8s.Namespace, selector)
+		pods, err := client.ListPods(k8s.DefaultNamespace, selector)
 		if err != nil {
 			result = append(result, ss)
 			continue
 		}
 
 		// 并发采集每个 Pod 的网络数据
-		podStats := collectPodStats(client, k8s.Namespace, pods)
+		podStats := collectPodStats(client, k8s.DefaultNamespace, pods)
 		for _, ps := range podStats {
 			ss.TotalConnections += ps.Connections
 			ss.TotalRxBytes += ps.RxBytes

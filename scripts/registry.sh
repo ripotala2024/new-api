@@ -439,8 +439,8 @@ registry_prepull_infra() {
     local imported=0
 
     # 检查工具
-    if ! check_cmd podman; then
-        print_error "podman 未安装"
+    if ! check_cmd crictl && ! check_cmd podman; then
+        print_error "crictl 和 podman 均未安装，无法预拉取镜像"
         return 1
     fi
     if [[ ! -x "$ctr_bin" ]]; then
@@ -459,9 +459,8 @@ registry_prepull_infra() {
             full_ref="docker.io/library/${image}"
         fi
 
-        # 检查 K3s containerd 中是否已存在（检查 mirror 前缀的完整镜像）
-        local mirror_ref="${mirror}/${image}"
-        if "$ctr_bin" -n k8s.io images ls -q 2>/dev/null | grep -qF "$mirror_ref"; then
+        # 检查 K3s containerd 中是否已存在
+        if "$ctr_bin" -n k8s.io images ls -q 2>/dev/null | grep -qF "$full_ref"; then
             print_info "跳过（已存在）: ${image}"
             skipped=$((skipped + 1))
             continue
@@ -469,6 +468,17 @@ registry_prepull_infra() {
 
         print_step "拉取 ${image}..."
 
+        # 优先尝试 crictl pull（走 K3s containerd + registries.yaml mirror）
+        if crictl pull "$full_ref" >/dev/null 2>&1; then
+            print_info "crictl 拉取成功: ${image}"
+            imported=$((imported + 1))
+            continue
+        fi
+
+        print_warn "crictl 拉取失败，fallback 到 podman..."
+
+        # fallback: podman pull（通过 mirror）→ ctr import
+        local mirror_ref="${mirror}/${image}"
         if ! podman pull "$mirror_ref" >/dev/null 2>&1; then
             print_error "拉取失败: ${image}"
             failed=$((failed + 1))
@@ -489,7 +499,7 @@ registry_prepull_infra() {
             "$ctr_bin" -n k8s.io images tag "$mirror_ref" "docker.io/${image}" 2>/dev/null || true
         fi
 
-        print_info "完成: ${image}"
+        print_info "podman 导入完成: ${image}"
         imported=$((imported + 1))
     done
 

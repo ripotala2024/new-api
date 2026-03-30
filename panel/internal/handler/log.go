@@ -22,12 +22,12 @@ func GetServiceLogs(c *gin.Context) {
 	}
 
 	// 找到 deployment 下的第一个 pod
-	deploy, err := k8s.Client().GetDeployment(k8s.Namespace, name)
+	deploy, err := k8s.Client().GetDeployment(k8s.DefaultNamespace, name)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	pods, err := k8s.Client().ListPods(k8s.Namespace, deploy.Spec.Selector.MatchLabels)
+	pods, err := k8s.Client().ListPods(k8s.DefaultNamespace, deploy.Spec.Selector.MatchLabels)
 	if err != nil || len(pods) == 0 {
 		c.JSON(http.StatusNotFound, gin.H{"error": "no pods found"})
 		return
@@ -39,7 +39,7 @@ func GetServiceLogs(c *gin.Context) {
 		Timestamps: true,
 	}
 
-	reader, err := k8s.Client().GetPodLogs(k8s.Namespace, pods[0].Name, opts)
+	reader, err := k8s.Client().GetPodLogs(k8s.DefaultNamespace, pods[0].Name, opts)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
