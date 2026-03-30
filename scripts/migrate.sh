@@ -293,10 +293,9 @@ MACOS_STEPS=(
     "registry_verify:验证镜像已推送"
     "k3d_setup:创建 k3d 集群"
     "k3d_registry_secret:配置 Registry 凭证"
-    "k3d_expose_ports:暴露 PG/Redis 端口"
-    "k3d_deploy:部署应用（external-db）"
+    "k3d_deploy:部署应用（全栈）"
     "k3d_verify_nodeport:验证 NodePort"
-    "k3d_stop_compose:停 Compose new-api"
+    "k3d_stop_compose:停 Compose"
     "k3d_functional_test:功能验证"
     "k3d_cleanup:清理（销毁 k3d + 恢复）"
 )
@@ -306,8 +305,7 @@ LINUX_STEPS=(
     "k3s_setup:安装 K3s"
     "k3s_registry_secret:配置 Registry 凭证"
     "k3s_pull_images:预拉取镜像"
-    "migrate_expose_ports:暴露 PG/Redis 端口"
-    "migrate_deploy:部署 K3s 应用层"
+    "migrate_deploy:部署 K3s 全栈"
     "migrate_verify_nodeport:验证 NodePort"
     "migrate_nginx_switch:Nginx 切换"
     "migrate_stop_compose:停旧 Compose new-api"
@@ -492,70 +490,32 @@ _verify_k3d_registry_secret() {
     fi
 }
 
-_exec_k3d_expose_ports() {
-    if grep -q '5432:5432' "$COMPOSE_FILE" && grep -q '6379:6379' "$COMPOSE_FILE"; then
-        tui_check_pass "端口已在 docker-compose.yml 中配置"
-    else
-        tui_check_warn "请确认 docker-compose.yml 中 PG(5432) 和 Redis(6379) 端口已暴露"
-    fi
-    docker compose up -d redis postgres
-}
-
-_verify_k3d_expose_ports() {
-    local ok=true
-    if lsof -iTCP:5432 -sTCP:LISTEN -P -n 2>/dev/null | grep -q LISTEN; then
-        tui_check_pass "端口 5432 (PG) 已监听"
-    else
-        tui_check_fail "端口 5432 未监听"
-        ok=false
-    fi
-    if lsof -iTCP:6379 -sTCP:LISTEN -P -n 2>/dev/null | grep -q LISTEN; then
-        tui_check_pass "端口 6379 (Redis) 已监听"
-    else
-        tui_check_fail "端口 6379 未监听"
-        ok=false
-    fi
-    $ok
-}
-
 _exec_k3d_deploy() {
-    local host_ip
-    host_ip=$(ifconfig | grep 'inet ' | grep -v 127.0.0.1 | awk '{print $2}' | head -1)
-    if [[ -z "$host_ip" ]]; then
-        print_error "无法检测宿主机 IP"
-        return 1
-    fi
-    tui_check_pass "宿主机 IP: ${host_ip}"
+    kubectl apply -k deploy/k3d/
 
-    local tmp_dir
-    tmp_dir=$(mktemp -d)
-    # 将 base 文件复制到 overlay 目录内，避免 kustomize 跨目录安全限制
-    cp -r deploy/k3s-external-db/* "$tmp_dir/"
-    cp deploy/k3s/namespace.yaml deploy/k3s/configmap.yaml deploy/k3s/secret.yaml \
-       deploy/k3s/deployment.yaml deploy/k3s/service.yaml deploy/k3s/panel.yaml \
-       deploy/k3s/docs.yaml deploy/k3s/kuboard.yaml deploy/k3s/ingress.yaml \
-       deploy/k3s/hpa.yaml "$tmp_dir/"
-    # 将 ../k3s/ 引用改为当前目录
-    sed -i '' 's|../k3s/||g' "$tmp_dir/kustomization.yaml"
+    echo "等待 PG/Redis 就绪..."
+    kubectl -n "$K3S_NAMESPACE" rollout status statefulset/postgres --timeout=120s || true
+    kubectl -n "$K3S_NAMESPACE" rollout status statefulset/redis --timeout=120s || true
 
-    sed -i '' "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/service-external-pg.yaml"
-    sed -i '' "s/HOST_IP_PLACEHOLDER/${host_ip}/g" "$tmp_dir/service-external-redis.yaml"
-
-    kubectl apply -k "$tmp_dir"
-    rm -rf "$tmp_dir"
-
+    echo "等待应用就绪..."
     kubectl -n "$K3S_NAMESPACE" rollout status deployment/new-api --timeout=120s 2>/dev/null || true
+    kubectl rollout status deployment/panel -n new-api-tools --timeout=120s 2>/dev/null || true
+    kubectl rollout status deployment/docs -n new-api-tools --timeout=120s 2>/dev/null || true
 }
 
 _verify_k3d_deploy() {
+    local ok=true
     local pods
-    pods=$(kubectl -n "$K3S_NAMESPACE" get pods --no-headers 2>/dev/null)
-    if echo "$pods" | grep -q "new-api.*Running"; then
-        tui_check_pass "new-api Pod Running"
-    else
-        tui_check_fail "new-api Pod 未就绪"
-        return 1
-    fi
+    pods=$(kubectl get pods --all-namespaces --no-headers 2>/dev/null | grep -E "^(new-api|new-api-tools|kuboard)\s")
+    for name in postgres redis new-api; do
+        if echo "$pods" | grep -q "${name}.*Running"; then
+            tui_check_pass "${name} Pod Running"
+        else
+            tui_check_fail "${name} Pod 未就绪"
+            ok=false
+        fi
+    done
+    $ok
 }
 
 _exec_k3d_verify_nodeport() {
@@ -576,15 +536,17 @@ _verify_k3d_verify_nodeport() {
 }
 
 _exec_k3d_stop_compose() {
-    docker compose stop new-api
+    docker compose down
 }
 
 _verify_k3d_stop_compose() {
-    if docker ps --format '{{.Names}}' | grep -q "^new-api$"; then
-        tui_check_fail "new-api 容器仍在运行"
-        return 1
+    local running
+    running=$(docker ps --format '{{.Names}}' 2>/dev/null | grep -cE "^(new-api|postgres|redis)$" || echo "0")
+    if [[ "$running" -eq 0 ]]; then
+        tui_check_pass "Compose 容器已全部停止"
     else
-        tui_check_pass "new-api 容器已停止"
+        tui_check_fail "仍有 ${running} 个 Compose 容器在运行"
+        return 1
     fi
 }
 
@@ -661,38 +623,32 @@ run_macos_k3d_verify() {
         _exec_k3d_registry_secret \
         _verify_k3d_registry_secret
 
-    tui_run_step "macos" "k3d_expose_ports" \
-        "Step 3: 暴露 PG/Redis 端口" \
-        "确认 docker-compose.yml 已暴露 5432/6379，重启 PG/Redis 容器" \
-        _exec_k3d_expose_ports \
-        _verify_k3d_expose_ports
-
     tui_run_step "macos" "k3d_deploy" \
-        "Step 4: 部署应用（external-db overlay）" \
-        "使用 k3s-external-db overlay 部署，Pod 从 Registry 拉取镜像，通过宿主机 IP 连接 Compose 的 PG/Redis" \
+        "Step 3: 部署应用（全栈，含 PG/Redis StatefulSet）" \
+        "使用 deploy/k3d/ overlay 部署，PG/Redis 作为 StatefulSet 在集群内运行" \
         _exec_k3d_deploy \
         _verify_k3d_deploy
 
     tui_run_step "macos" "k3d_verify_nodeport" \
-        "Step 5: 验证 NodePort" \
+        "Step 4: 验证 NodePort" \
         "curl http://localhost:30000/api/status 确认应用正常响应" \
         _exec_k3d_verify_nodeport \
         _verify_k3d_verify_nodeport
 
     tui_run_step "macos" "k3d_stop_compose" \
-        "Step 6: 停 Compose new-api" \
-        "停止 Docker Compose 中的 new-api 容器，模拟生产切换" \
+        "Step 5: 停 Compose" \
+        "停止 Docker Compose 全部容器，验证 K3s 完全独立运行" \
         _exec_k3d_stop_compose \
         _verify_k3d_stop_compose
 
     tui_run_step "macos" "k3d_functional_test" \
-        "Step 7: 功能验证" \
+        "Step 6: 功能验证" \
         "验证 API / Panel / Docs 全部走 K3s NodePort" \
         _exec_k3d_functional_test \
         _verify_k3d_functional_test
 
     tui_run_step "macos" "k3d_cleanup" \
-        "Step 8: 清理（销毁 k3d + 恢复 Compose）" \
+        "Step 7: 清理（销毁 k3d + 恢复 Compose）" \
         "销毁 k3d 集群，恢复 Docker Compose 原状" \
         _exec_k3d_cleanup \
         _verify_k3d_cleanup
