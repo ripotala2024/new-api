@@ -40,6 +40,11 @@ GO_DL_MIRROR="${GO_DL_MIRROR:-https://golang.google.cn/dl}"
 # --- 当前模式（dev/docker/k3s/k3d）---
 CURRENT_MODE=""
 
+# --- 禁用 Charm 仓库（国内不可达，会导致 dnf/yum 卡死）---
+if [[ -f /etc/yum.repos.d/charm.repo ]] && grep -q 'enabled=1' /etc/yum.repos.d/charm.repo 2>/dev/null; then
+    sudo dnf config-manager --set-disabled charm 2>/dev/null || true
+fi
+
 # --- 颜色 ---
 RED='\033[0;31m'
 GREEN='\033[0;32m'
