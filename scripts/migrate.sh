@@ -766,12 +766,20 @@ EOF
 }
 
 _verify_k3s_registry_secret() {
+    local ok=true
     if kubectl get secret registry-secret -n "$K3S_NAMESPACE" &>/dev/null; then
         tui_check_pass "Registry Secret 已创建"
     else
         tui_check_fail "Registry Secret 不存在"
-        return 1
+        ok=false
     fi
+    if [[ -f /etc/rancher/k3s/registries.yaml ]]; then
+        tui_check_pass "K3s registries.yaml 已配置"
+    else
+        tui_check_fail "K3s registries.yaml 未配置"
+        ok=false
+    fi
+    $ok
 }
 
 _exec_k3s_pull_images() {
