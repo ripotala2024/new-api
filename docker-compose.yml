@@ -1,8 +1,13 @@
 # New-API Docker Compose Configuration
 #
-# 包含: new-api 应用 + PG + Redis
+# 包含: new-api 应用 + PG + Redis + Panel(可选)
 # 部署: docker compose up -d
 # 访问: http://localhost:3000
+#
+# Panel 运维面板 (可选):
+#   本地全栈: docker compose --profile panel up -d
+#   外网单独: NEWAPI_DB_DSN=postgresql://... docker compose --profile panel up -d panel
+#   访问: http://localhost:9090
 #
 # ⚠️  IMPORTANT: Change all default passwords before deploying to production!
 
@@ -79,6 +84,35 @@ services:
 #    ports:
 #      - "3306:3306"  # Uncomment if you need to access MySQL from outside Docker
 
+
+  panel:
+    profiles: [panel]
+    build:
+      context: ./panel
+      dockerfile: Dockerfile
+    image: new-api-panel:local
+    container_name: panel
+    restart: always
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./data/panel:/data
+    environment:
+      - NEWAPI_DB_DSN=postgresql://root:123456@postgres:5432/new-api
+      - MONITOR_SQLITE_PATH=/data/monitor.db
+      - MONITOR_POLL_INTERVAL=30s
+      - JWT_SECRET=change-me-in-production
+      - ADMIN_PASSWORD=admin123
+      - TZ=Asia/Shanghai
+    depends_on:
+      - postgres
+    networks:
+      - new-api-network
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:9090/api/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
 
 networks:
   new-api-network:
