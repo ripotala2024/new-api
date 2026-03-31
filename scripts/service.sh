@@ -150,34 +150,138 @@ dev_status() {
 
 # === docker 模式 ===
 
+# 可用服务及其 profile 映射
+# 核心服务（无 profile）: new-api, redis, postgres
+# 可选服务（有 profile）: panel(panel), docs-site(docs)
+DOCKER_PROFILE_SERVICES=("panel" "docs-site")
+DOCKER_CORE_SERVICES=("new-api" "redis" "postgres")
+
+# 将用户友好名称映射为 compose 服务名和 profile
+_docker_resolve_target() {
+    local target="$1"
+    case "$target" in
+        panel)     echo "panel panel" ;;       # service profile
+        docs|doc)  echo "docs-site docs" ;;
+        new-api)   echo "new-api" ;;
+        redis)     echo "redis" ;;
+        postgres|pg) echo "postgres" ;;
+        *)         echo "" ;;
+    esac
+}
+
 docker_start() {
     ensure_dirs
-    print_step "启动所有服务..."
-    docker compose -f "$COMPOSE_FILE" up -d
-    print_info "所有服务已启动"
+    local target="${1:-}"
+
+    if [[ -z "$target" ]]; then
+        # 默认：只启动核心服务
+        print_step "启动核心服务 (new-api + postgres + redis)..."
+        docker compose -f "$COMPOSE_FILE" up -d
+        print_info "核心服务已启动"
+    elif [[ "$target" == "all" ]]; then
+        # 全部启动（含 panel + docs）
+        print_step "启动全部服务..."
+        docker compose -f "$COMPOSE_FILE" --profile panel --profile docs up -d
+        print_info "全部服务已启动"
+    else
+        local resolved
+        resolved=$(_docker_resolve_target "$target")
+        if [[ -z "$resolved" ]]; then
+            print_error "未知服务: $target (可选: new-api, redis, postgres, panel, docs, all)"
+            return 1
+        fi
+        local svc profile
+        svc=$(echo "$resolved" | awk '{print $1}')
+        profile=$(echo "$resolved" | awk '{print $2}')
+        if [[ -n "$profile" ]]; then
+            print_step "启动 $svc..."
+            docker compose -f "$COMPOSE_FILE" --profile "$profile" up -d "$svc"
+        else
+            print_step "启动 $svc..."
+            docker compose -f "$COMPOSE_FILE" up -d "$svc"
+        fi
+        print_info "$svc 已启动"
+    fi
 }
 
 docker_stop() {
-    print_step "停止所有服务..."
-    docker compose -f "$COMPOSE_FILE" down
-    print_info "所有服务已停止"
+    local target="${1:-}"
+
+    if [[ -z "$target" ]]; then
+        print_step "停止核心服务..."
+        docker compose -f "$COMPOSE_FILE" down
+        print_info "核心服务已停止"
+    elif [[ "$target" == "all" ]]; then
+        print_step "停止全部服务..."
+        docker compose -f "$COMPOSE_FILE" --profile panel --profile docs down
+        print_info "全部服务已停止"
+    else
+        local resolved
+        resolved=$(_docker_resolve_target "$target")
+        if [[ -z "$resolved" ]]; then
+            print_error "未知服务: $target (可选: new-api, redis, postgres, panel, docs, all)"
+            return 1
+        fi
+        local svc profile
+        svc=$(echo "$resolved" | awk '{print $1}')
+        profile=$(echo "$resolved" | awk '{print $2}')
+        print_step "停止 $svc..."
+        if [[ -n "$profile" ]]; then
+            docker compose -f "$COMPOSE_FILE" --profile "$profile" stop "$svc"
+            docker compose -f "$COMPOSE_FILE" --profile "$profile" rm -f "$svc"
+        else
+            docker compose -f "$COMPOSE_FILE" stop "$svc"
+        fi
+        print_info "$svc 已停止"
+    fi
 }
 
 docker_restart() {
-    print_step "重启所有服务..."
-    docker compose -f "$COMPOSE_FILE" restart
-    print_info "所有服务已重启"
+    local target="${1:-}"
+
+    if [[ -z "$target" ]]; then
+        print_step "重启核心服务..."
+        docker compose -f "$COMPOSE_FILE" restart
+        print_info "核心服务已重启"
+    elif [[ "$target" == "all" ]]; then
+        print_step "重启全部服务..."
+        docker compose -f "$COMPOSE_FILE" --profile panel --profile docs restart
+        print_info "全部服务已重启"
+    else
+        local resolved
+        resolved=$(_docker_resolve_target "$target")
+        if [[ -z "$resolved" ]]; then
+            print_error "未知服务: $target (可选: new-api, redis, postgres, panel, docs, all)"
+            return 1
+        fi
+        local svc profile
+        svc=$(echo "$resolved" | awk '{print $1}')
+        profile=$(echo "$resolved" | awk '{print $2}')
+        print_step "重启 $svc..."
+        if [[ -n "$profile" ]]; then
+            docker compose -f "$COMPOSE_FILE" --profile "$profile" restart "$svc"
+        else
+            docker compose -f "$COMPOSE_FILE" restart "$svc"
+        fi
+        print_info "$svc 已重启"
+    fi
 }
 
 docker_status() {
     echo ""
-    docker compose -f "$COMPOSE_FILE" ps
+    print_step "服务状态："
+    docker compose -f "$COMPOSE_FILE" --profile panel --profile docs ps -a
     echo ""
     print_step "健康检查："
     if curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
-        print_info "API 健康检查通过"
+        print_info "new-api 健康检查通过"
     else
-        print_warn "API 健康检查失败"
+        print_warn "new-api 健康检查失败"
+    fi
+    if curl -sf "http://localhost:9090/api/health" >/dev/null 2>&1; then
+        print_info "panel 健康检查通过"
+    else
+        print_warn "panel 健康检查失败（可能未启动）"
     fi
 }
 
@@ -262,7 +366,7 @@ k3d_start() {
 
 # === 统一调度 ===
 
-do_start()   { "${CURRENT_MODE}_start"; }
-do_stop()    { "${CURRENT_MODE}_stop"; }
+do_start()   { "${CURRENT_MODE}_start" "$@"; }
+do_stop()    { "${CURRENT_MODE}_stop" "$@"; }
 do_restart() { "${CURRENT_MODE}_restart" "$@"; }
 do_status()  { "${CURRENT_MODE}_status"; }

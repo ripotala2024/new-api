@@ -27,9 +27,9 @@ show_help() {
     echo "用法: manage.sh [--mode=dev|docker|k3s|k3d] <command> [args...]"
     echo ""
     echo "服务管理:"
-    echo "  start              启动服务"
-    echo "  stop               停止服务"
-    echo "  restart [target]   重启服务（k3s 模式可指定 new-api|panel|docs|all）"
+    echo "  start [target]     启动服务（docker 模式可指定 new-api|panel|docs|all）"
+    echo "  stop [target]      停止服务（docker 模式可指定 new-api|panel|docs|all）"
+    echo "  restart [target]   重启服务（docker/k3s 模式可指定 new-api|panel|docs|all）"
     echo "  status             查看服务状态"
     echo ""
     echo "构建:"
@@ -95,9 +95,9 @@ main() {
     fi
 
     case "$cmd" in
-        start)   do_start ;;
-        stop)    do_stop ;;
-        restart) do_restart "${extra_args[@]}" ;;
+        start)   do_start "${extra_args[@]+"${extra_args[@]}"}" ;;
+        stop)    do_stop "${extra_args[@]+"${extra_args[@]}"}" ;;
+        restart) do_restart "${extra_args[@]+"${extra_args[@]}"}" ;;
         status)  do_status ;;
 
         build)
