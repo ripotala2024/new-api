@@ -1,6 +1,6 @@
 # New-API Docker Compose Configuration
 #
-# 包含: new-api 应用 + PG + Redis + Panel(可选)
+# 包含: new-api 应用 + PG + Redis + Panel(可选) + Docs(可选)
 # 部署: docker compose up -d
 # 访问: http://localhost:3000
 #
@@ -8,6 +8,10 @@
 #   本地全栈: docker compose --profile panel up -d
 #   外网单独: NEWAPI_DB_DSN=postgresql://... docker compose --profile panel up -d panel
 #   访问: http://localhost:9090
+#
+# Docs 文档站 (可选):
+#   启动: docker compose --profile docs up -d
+#   访问: http://localhost:30080
 #
 # ⚠️  IMPORTANT: Change all default passwords before deploying to production!
 
@@ -113,6 +117,19 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+
+  docs-site:
+    profiles: [docs]
+    build:
+      context: ./docs-site
+      dockerfile: Dockerfile
+    image: new-api-docs:local
+    container_name: docs-site
+    restart: always
+    ports:
+      - "30080:80"
+    networks:
+      - new-api-network
 
 networks:
   new-api-network:
