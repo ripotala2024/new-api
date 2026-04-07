@@ -331,6 +331,17 @@ registry_publish() {
     # 清理宿主机编译产物
     registry_clean_artifacts
 
+    # 将 IMAGE_TAG 写入 .env，供 docker-compose 使用
+    local env_file="$SCRIPT_DIR/.env"
+    if [[ -f "$env_file" ]]; then
+        if grep -q '^IMAGE_TAG=' "$env_file"; then
+            sed -i.bak "s|^IMAGE_TAG=.*|IMAGE_TAG=${tag}|" "$env_file" && rm -f "${env_file}.bak"
+        else
+            echo "IMAGE_TAG=${tag}" >> "$env_file"
+        fi
+        print_info "已更新 .env: IMAGE_TAG=${tag}"
+    fi
+
     echo ""
     print_info "全部推送完成！"
     print_info "标签: ${tag} + latest"

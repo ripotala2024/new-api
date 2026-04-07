@@ -19,10 +19,7 @@ version: '3.4'
 
 services:
   new-api:
-    build:
-      context: .
-      dockerfile: Dockerfile.local
-    image: new-api:local
+    image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api:${IMAGE_TAG:-latest}
     container_name: new-api
     restart: always
     command: --log-dir /app/logs
@@ -90,11 +87,7 @@ services:
 
 
   panel:
-    profiles: [panel]
-    build:
-      context: ./panel
-      dockerfile: Dockerfile
-    image: new-api-panel:local
+    image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-panel:${IMAGE_TAG:-latest}
     container_name: panel
     restart: always
     ports:
@@ -119,11 +112,7 @@ services:
       retries: 3
 
   docs-site:
-    profiles: [docs]
-    build:
-      context: ./docs-site
-      dockerfile: Dockerfile
-    image: new-api-docs:local
+    image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-docs:${IMAGE_TAG:-latest}
     container_name: docs-site
     restart: always
     ports:
