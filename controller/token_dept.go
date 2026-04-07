@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 
 	"github.com/gin-gonic/gin"
@@ -113,6 +114,21 @@ func UpdateTokenDept(c *gin.Context) {
 	} else if dup {
 		common.ApiErrorI18n(c, i18n.MsgAlreadyExists)
 		return
+	}
+
+	// 缩减额度时校验：新上限不能低于已分配的令牌额度总和
+	if dept.QuotaLimit > 0 && dept.QuotaLimit < existing.QuotaLimit {
+		allocated, err := model.GetTokensRemainQuotaSumByDeptId(dept.Id, 0)
+		if err != nil {
+			common.ApiErrorI18n(c, i18n.MsgTokenDeptDbError)
+			return
+		}
+		if dept.QuotaLimit < allocated {
+			common.ApiErrorI18n(c, i18n.MsgTokenDeptLimitBelowAllocated, map[string]any{
+				"Allocated": logger.FormatQuota(allocated),
+			})
+			return
+		}
 	}
 
 	existing.Name = dept.Name

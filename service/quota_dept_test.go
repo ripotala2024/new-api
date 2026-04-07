@@ -76,7 +76,8 @@ func TestPreConsumeTokenQuota_DeptExactLimit(t *testing.T) {
 	token := seedTokenForService(t, 1, dept.Id, "t1", "dept-key-exact", 5000)
 	ri := makeRelayInfo(token.Id, token.Key, false, dept.Id)
 	err := PreConsumeTokenQuota(ri, 2000)
-	assert.NoError(t, err)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "token dept quota is not enough")
 }
 
 func TestPreConsumeTokenQuota_DeptExceedLimit(t *testing.T) {

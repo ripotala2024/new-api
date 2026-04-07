@@ -361,7 +361,7 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 		if err != nil {
 			return fmt.Errorf("获取部门信息失败: %w", err)
 		}
-		if dept.QuotaLimit > 0 && dept.UsedQuota+quota > dept.QuotaLimit {
+		if dept.QuotaLimit > 0 && dept.UsedQuota+quota >= dept.QuotaLimit {
 			return fmt.Errorf("token dept quota is not enough, dept remain: %s, need: %s",
 				logger.FormatQuota(dept.QuotaLimit-dept.UsedQuota),
 				logger.FormatQuota(quota))

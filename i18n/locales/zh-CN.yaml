@@ -48,6 +48,9 @@ token_dept.db_error: "令牌部门数据库错误，请稍后重试"
 token_dept.model_forbidden: "令牌部门不允许访问模型 {{.Model}}"
 token_dept.disabled: "令牌部门已禁用"
 token_dept.quota_exhausted: "令牌部门额度已用尽"
+token.quota_exceed_dept_limit: "令牌额度不能超过所属部门的额度上限（{{.DeptLimit}}）"
+token.sum_exceed_dept_limit: "部门下所有令牌的额度总和将超过部门额度上限（{{.DeptLimit}}），当前已分配 {{.Allocated}}"
+token_dept.limit_below_allocated: "部门额度上限不能低于已分配给令牌的额度总和（{{.Allocated}}）"
 
 # Redemption messages
 redemption.name_length: "兑换码名称长度必须在1-20之间"

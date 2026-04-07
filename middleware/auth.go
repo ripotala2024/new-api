@@ -401,7 +401,7 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 			return fmt.Errorf("令牌部门已禁用")
 		}
 		// 额度检查：部门已用 >= 部门上限时拒绝
-		if tokenDept.QuotaLimit > 0 && tokenDept.UsedQuota > tokenDept.QuotaLimit {
+		if tokenDept.QuotaLimit > 0 && tokenDept.UsedQuota >= tokenDept.QuotaLimit {
 			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgTokenDeptQuotaExhausted))
 			return fmt.Errorf("令牌部门额度已用尽")
 		}

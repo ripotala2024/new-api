@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -206,6 +207,12 @@ func AddToken(c *gin.Context) {
 			return
 		}
 	}
+	// 部门额度校验：令牌额度不能超过部门额度上限
+	if token.DeptId > 0 && !token.UnlimitedQuota && token.RemainQuota > 0 {
+		if err := validateTokenQuotaAgainstDept(c, token.DeptId, 0, token.RemainQuota); err != nil {
+			return
+		}
+	}
 	// 检查用户令牌数量是否已达上限
 	maxTokens := operation_setting.GetMaxUserTokens()
 	count, err := model.CountUserTokens(c.GetInt("id"))
@@ -310,6 +317,16 @@ func UpdateToken(c *gin.Context) {
 	if statusOnly != "" {
 		cleanToken.Status = token.Status
 	} else {
+		// 部门额度校验
+		deptId := token.DeptId
+		if deptId == 0 {
+			deptId = cleanToken.DeptId
+		}
+		if deptId > 0 && !token.UnlimitedQuota && token.RemainQuota > 0 {
+			if err := validateTokenQuotaAgainstDept(c, deptId, cleanToken.Id, token.RemainQuota); err != nil {
+				return
+			}
+		}
 		// If you add more fields, please also update token.Update()
 		cleanToken.Name = token.Name
 		cleanToken.ExpiredTime = token.ExpiredTime
@@ -337,6 +354,41 @@ func UpdateToken(c *gin.Context) {
 
 type TokenBatch struct {
 	Ids []int `json:"ids"`
+}
+
+// validateTokenQuotaAgainstDept 校验令牌额度是否超过部门额度上限。
+// excludeTokenId > 0 时排除该令牌自身（用于更新场景）。
+// 校验失败时直接写 response 并返回 error。
+func validateTokenQuotaAgainstDept(c *gin.Context, deptId int, excludeTokenId int, tokenQuota int) error {
+	dept, err := model.GetTokenDeptById(deptId)
+	if err != nil {
+		common.ApiErrorI18n(c, i18n.MsgTokenDeptNotFound)
+		return err
+	}
+	if dept.QuotaLimit <= 0 {
+		return nil // 无限额度，不校验
+	}
+	// 单令牌额度不能超过部门上限
+	if tokenQuota > dept.QuotaLimit {
+		common.ApiErrorI18n(c, i18n.MsgTokenQuotaExceedDeptLimit, map[string]any{
+			"DeptLimit": logger.FormatQuota(dept.QuotaLimit),
+		})
+		return fmt.Errorf("token quota exceeds dept limit")
+	}
+	// 部门下所有令牌额度总和不能超过部门上限
+	allocated, err := model.GetTokensRemainQuotaSumByDeptId(deptId, excludeTokenId)
+	if err != nil {
+		common.ApiError(c, err)
+		return err
+	}
+	if allocated+tokenQuota > dept.QuotaLimit {
+		common.ApiErrorI18n(c, i18n.MsgTokenSumExceedDeptLimit, map[string]any{
+			"DeptLimit": logger.FormatQuota(dept.QuotaLimit),
+			"Allocated": logger.FormatQuota(allocated),
+		})
+		return fmt.Errorf("token sum exceeds dept limit")
+	}
+	return nil
 }
 
 func DeleteTokenBatch(c *gin.Context) {

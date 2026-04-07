@@ -55,6 +55,9 @@ const (
 	MsgTokenDeptModelForbidden     = "token_dept.model_forbidden"
 	MsgTokenDeptDisabled           = "token_dept.disabled"
 	MsgTokenDeptQuotaExhausted     = "token_dept.quota_exhausted"
+	MsgTokenQuotaExceedDeptLimit   = "token.quota_exceed_dept_limit"
+	MsgTokenSumExceedDeptLimit     = "token.sum_exceed_dept_limit"
+	MsgTokenDeptLimitBelowAllocated = "token_dept.limit_below_allocated"
 )
 
 // Redemption related messages
