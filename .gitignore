@@ -86,3 +86,6 @@ ssl/
 
 # 迁移状态文件
 .migrate-state.json
+
+# 测试生成的图片
+tests/**/*.jpg
