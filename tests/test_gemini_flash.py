@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 API_KEY = os.getenv("API_KEY")
 BASE_URL = os.getenv("BASE_URL")
+MODEL = os.getenv("MODEL", "gemini-3.1-flash-image-preview")
 CHANNEL_NAME = os.getenv("CHANNEL_NAME", "default")
 OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), CHANNEL_NAME)
 
@@ -143,7 +144,7 @@ def generate_image(prompt, index, total):
                 "Authorization": f"Bearer {API_KEY}",
             },
             json={
-                "model": "gemini-3.1-flash-image",
+                "model": MODEL,
                 "messages": [
                     {"role": "user", "content": prompt}
                 ],
