@@ -8,6 +8,7 @@ import base64
 import json
 import os
 import re
+import time
 import requests
 from dotenv import load_dotenv
 
@@ -131,81 +132,111 @@ PROMPTS = [
 ]
 
 
+MAX_RETRIES = int(os.getenv("MAX_RETRIES", "3"))
+RETRY_BACKOFF = 5  # 首次重试等待秒数，后续指数递增
+
+
+def _is_retryable(status_code):
+    """判断 HTTP 状态码是否值得重试（5xx / Cloudflare 特殊码）"""
+    return status_code >= 500 or status_code in (429, 408)
+
+
 def generate_image(prompt, index, total):
-    """调用 API 生成单张图片，返回 (成功数, 文本回复)"""
+    """调用 API 生成单张图片，带自动重试，返回成功保存的图片数"""
     print(f"\n[{index}/{total}] {prompt}")
-    print("  请求中...")
 
-    try:
-        resp = requests.post(
-            f"{BASE_URL}/chat/completions",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {API_KEY}",
-            },
-            json={
-                "model": MODEL,
-                "messages": [
-                    {"role": "user", "content": prompt}
-                ],
-                "response_modalities": ["image", "text"],
-                "stream": True,
-            },
-            stream=True,
-            timeout=(10, 300),
-        )
-    except requests.RequestException as e:
-        print(f"  请求异常: {e}")
-        return 0
+    for attempt in range(1, MAX_RETRIES + 1):
+        if attempt > 1:
+            wait = RETRY_BACKOFF * (2 ** (attempt - 2))
+            print(f"  第 {attempt}/{MAX_RETRIES} 次重试，等待 {wait}s...")
+            time.sleep(wait)
+        else:
+            print("  请求中...")
 
-    if resp.status_code != 200:
-        print(f"  HTTP {resp.status_code}: {resp.text[:200]}")
-        return 0
-
-    # 从 SSE 流中拼接完整内容
-    content = ""
-    model = ""
-    for line in resp.iter_lines(decode_unicode=True):
-        if not line or not line.startswith("data: "):
-            continue
-        data_str = line[6:]
-        if data_str == "[DONE]":
-            break
         try:
-            chunk = json.loads(data_str)
-        except json.JSONDecodeError:
-            continue
-        if not model and chunk.get("model"):
-            model = chunk["model"]
-        choices = chunk.get("choices", [])
-        if not choices:
-            continue
-        delta = choices[0].get("delta", {})
-        if delta.get("content"):
-            content += delta["content"]
+            resp = requests.post(
+                f"{BASE_URL}/chat/completions",
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {API_KEY}",
+                },
+                json={
+                    "model": MODEL,
+                    "messages": [
+                        {"role": "user", "content": prompt}
+                    ],
+                    "response_modalities": ["image", "text"],
+                    "stream": True,
+                },
+                stream=True,
+                timeout=(10, 300),
+            )
+        except requests.RequestException as e:
+            print(f"  请求异常: {e}")
+            if attempt < MAX_RETRIES:
+                continue
+            return 0
 
-    # 提取 markdown 内嵌的 base64 图片
-    images = re.findall(r"data:image/[^;]+;base64,[A-Za-z0-9+/=]+", content)
-    if not images:
-        print(f"  未返回图片，回复: {content[:100]}")
-        return 0
+        if resp.status_code != 200:
+            print(f"  HTTP {resp.status_code}: {resp.text[:200]}")
+            if _is_retryable(resp.status_code) and attempt < MAX_RETRIES:
+                continue
+            return 0
 
-    saved = 0
-    for i, data_url in enumerate(images):
-        _, b64data = data_url.split(",", 1)
-        img_bytes = base64.b64decode(b64data)
-        suffix = f"_{i}" if len(images) > 1 else ""
-        filepath = os.path.join(OUTPUT_DIR, f"output_{index:03d}{suffix}.jpg")
-        with open(filepath, "wb") as f:
-            f.write(img_bytes)
-        print(f"  已保存: {filepath} ({len(img_bytes)} bytes)")
-        saved += 1
+        # 从 SSE 流中拼接完整内容
+        content = ""
+        model = ""
+        try:
+            for line in resp.iter_lines(decode_unicode=True):
+                if not line or not line.startswith("data: "):
+                    continue
+                data_str = line[6:]
+                if data_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data_str)
+                except json.JSONDecodeError:
+                    continue
+                if not model and chunk.get("model"):
+                    model = chunk["model"]
+                choices = chunk.get("choices", [])
+                if not choices:
+                    continue
+                delta = choices[0].get("delta", {})
+                if delta.get("content"):
+                    content += delta["content"]
+        except requests.RequestException as e:
+            print(f"  流读取异常: {e}")
+            if attempt < MAX_RETRIES:
+                continue
+            return 0
 
-    text = re.sub(r"!\[.*?\]\(data:image/[^)]+\)", "", content).strip()
-    if text:
-        print(f"  文本: {text[:100]}")
+        # 提取 markdown 内嵌的 base64 图片
+        images = re.findall(r"data:image/[^;]+;base64,[A-Za-z0-9+/=]+", content)
+        if not images:
+            print(f"  未返回图片，回复: {content[:100]}")
+            if attempt < MAX_RETRIES:
+                continue
+            return 0
 
-    return saved
+        saved = 0
+        for i, data_url in enumerate(images):
+            _, b64data = data_url.split(",", 1)
+            img_bytes = base64.b64decode(b64data)
+            suffix = f"_{i}" if len(images) > 1 else ""
+            filepath = os.path.join(OUTPUT_DIR, f"output_{index:03d}{suffix}.jpg")
+            with open(filepath, "wb") as f:
+                f.write(img_bytes)
+            print(f"  已保存: {filepath} ({len(img_bytes)} bytes)")
+            saved += 1
+
+        text = re.sub(r"!\[.*?\]\(data:image/[^)]+\)", "", content).strip()
+        if text:
+            print(f"  文本: {text[:100]}")
+
+        return saved
+
+    return 0
 
 
 def main():
