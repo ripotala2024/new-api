@@ -366,7 +366,6 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 				logger.FormatQuota(dept.QuotaLimit-dept.UsedQuota),
 				logger.FormatQuota(quota))
 		}
-		return nil
 	}
 	if !relayInfo.TokenUnlimited && token.RemainQuota < quota {
 		return fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", logger.FormatQuota(token.RemainQuota), logger.FormatQuota(quota))
