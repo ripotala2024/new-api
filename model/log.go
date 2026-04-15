@@ -409,10 +409,7 @@ const logSearchCountLimit = 10000
 func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string) (logs []*Log, total int64, err error) {
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
-		tx = LOG_DB.Where("logs.user_id = ? AND logs.type != ?", userId, LogTypeError)
-	} else if logType == LogTypeError {
-		// 普通用户不允许查看错误日志，降级为默认查询
-		tx = LOG_DB.Where("logs.user_id = ? AND logs.type != ?", userId, LogTypeError)
+		tx = LOG_DB.Where("logs.user_id = ?", userId)
 	} else {
 		tx = LOG_DB.Where("logs.user_id = ? AND logs.type = ?", userId, logType)
 	}
@@ -497,8 +494,13 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 		rpmTpmQuery = rpmTpmQuery.Where(logGroupCol+" = ?", group)
 	}
 
-	tx = tx.Where("type = ?", LogTypeConsume)
-	rpmTpmQuery = rpmTpmQuery.Where("type = ?", LogTypeConsume)
+	if logType == LogTypeUnknown {
+		tx = tx.Where("type = ?", LogTypeConsume)
+		rpmTpmQuery = rpmTpmQuery.Where("type = ?", LogTypeConsume)
+	} else {
+		tx = tx.Where("type = ?", logType)
+		rpmTpmQuery = rpmTpmQuery.Where("type = ?", logType)
+	}
 
 	// 只统计最近60秒的rpm和tpm
 	rpmTpmQuery = rpmTpmQuery.Where("created_at >= ?", time.Now().Add(-60*time.Second).Unix())
