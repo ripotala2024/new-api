@@ -24,6 +24,17 @@ DATA_DIR="./data"
 EXPORT_DIR="./data/backup"
 MODE_FILE="./.manage-mode"
 
+# --- Dev 模式：Panel / Docs ---
+PANEL_DIR="./panel"
+PANEL_BINARY="./panel/panel"
+PANEL_PORT=9090
+PANEL_PID_FILE="./panel.pid"
+PANEL_FRONTEND_PID_FILE="./panel-frontend-dev.pid"
+DOCS_DIR="./docs-site"
+DOCS_PID_FILE="./docs-dev.pid"
+DOCS_PORT=5175
+DEV_COMPOSE_FILE="./docker-compose.dev.yml"
+
 # --- Registry 镜像仓库 ---
 REGISTRY_URL="${REGISTRY_URL:-}"
 REGISTRY_USERNAME="${REGISTRY_USERNAME:-}"
