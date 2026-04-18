@@ -127,6 +127,107 @@ dev_stop_frontend_dev() {
     fi
 }
 
+# === dev 模式: panel ===
+
+panel_dev_build() {
+    if ! check_cmd go; then
+        print_error "go 未安装，无法编译 panel"
+        return 1
+    fi
+    local version
+    version=$(get_version)
+    print_step "编译 panel 后端 (version: $version)..."
+    (cd "$PANEL_DIR" && go build -o panel .)
+    print_info "panel 编译完成: $PANEL_BINARY"
+}
+
+panel_dev_start() {
+    dev_ensure_infra
+    ensure_dirs
+    mkdir -p "$DATA_DIR/panel"
+
+    if [[ -f "$PANEL_PID_FILE" ]] && kill -0 "$(cat "$PANEL_PID_FILE")" 2>/dev/null; then
+        print_warn "panel 已在运行 (PID: $(cat "$PANEL_PID_FILE"))"
+        return
+    fi
+
+    if check_cmd bun && [[ -d "$PANEL_DIR/web" ]]; then
+        (cd "$PANEL_DIR/web" && bun install)
+    fi
+
+    panel_dev_build || return 1
+
+    print_step "启动 panel..."
+    NEWAPI_DB_DSN="${NEWAPI_DB_DSN:-${SQL_DSN}}" \
+    MONITOR_SQLITE_PATH="$DATA_DIR/panel/monitor.db" \
+    nohup "$PANEL_BINARY" > "$LOG_DIR/panel-stdout.log" 2>&1 &
+    echo $! > "$PANEL_PID_FILE"
+    sleep 1
+    if [[ -f "$PANEL_PID_FILE" ]] && kill -0 "$(cat "$PANEL_PID_FILE")" 2>/dev/null; then
+        print_info "panel 已启动 (PID: $(cat "$PANEL_PID_FILE"))"
+        print_info "访问地址: http://localhost:${PANEL_PORT}"
+    else
+        print_error "panel 启动失败，请检查日志: $LOG_DIR/panel-stdout.log"
+        rm -f "$PANEL_PID_FILE"
+    fi
+}
+
+panel_dev_start_frontend() {
+    if [[ -f "$PANEL_FRONTEND_PID_FILE" ]] && kill -0 "$(cat "$PANEL_FRONTEND_PID_FILE")" 2>/dev/null; then
+        print_warn "panel 前端开发服务器已在运行 (PID: $(cat "$PANEL_FRONTEND_PID_FILE"))"
+        return
+    fi
+    if ! check_cmd bun; then
+        print_error "bun 未安装"
+        return 1
+    fi
+    (cd "$PANEL_DIR/web" && bun install)
+    print_step "启动 panel 前端开发服务器..."
+    (cd "$PANEL_DIR/web" && nohup bun run dev --port 5174 > "../../$LOG_DIR/panel-frontend-dev.log" 2>&1 &
+     echo $! > "../../$PANEL_FRONTEND_PID_FILE")
+    sleep 2
+    if [[ -f "$PANEL_FRONTEND_PID_FILE" ]] && kill -0 "$(cat "$PANEL_FRONTEND_PID_FILE")" 2>/dev/null; then
+        print_info "panel 前端开发服务器已启动 (PID: $(cat "$PANEL_FRONTEND_PID_FILE"))"
+        print_info "panel 前端热重载: http://localhost:5174"
+    else
+        print_error "panel 前端开发服务器启动失败，请检查日志: $LOG_DIR/panel-frontend-dev.log"
+        rm -f "$PANEL_FRONTEND_PID_FILE"
+    fi
+}
+
+panel_dev_stop() {
+    if [[ -f "$PANEL_FRONTEND_PID_FILE" ]]; then
+        local pid
+        pid=$(cat "$PANEL_FRONTEND_PID_FILE")
+        if kill -0 "$pid" 2>/dev/null; then
+            print_step "停止 panel 前端开发服务器 (PID: $pid)..."
+            kill "$pid" 2>/dev/null || true
+            sleep 1
+            kill -9 "$pid" 2>/dev/null || true
+            print_info "panel 前端开发服务器已停止"
+        fi
+        rm -f "$PANEL_FRONTEND_PID_FILE"
+    fi
+    if [[ -f "$PANEL_PID_FILE" ]]; then
+        local pid
+        pid=$(cat "$PANEL_PID_FILE")
+        if kill -0 "$pid" 2>/dev/null; then
+            print_step "停止 panel (PID: $pid)..."
+            kill "$pid"
+            sleep 2
+            if kill -0 "$pid" 2>/dev/null; then
+                kill -9 "$pid" 2>/dev/null || true
+            fi
+            print_info "panel 已停止"
+        else
+            print_warn "panel PID $pid 不存在，清理 PID 文件"
+        fi
+        rm -f "$PANEL_PID_FILE"
+    else
+        print_warn "panel 未在运行（无 PID 文件）"
+    fi
+}
+
 dev_stop() {
     if [[ -f "$PID_FILE" ]]; then
         local pid
