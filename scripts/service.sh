@@ -228,6 +228,48 @@ panel_dev_stop() {
     fi
 }
 
+# === dev 模式: docs-site ===
+
+docs_dev_start() {
+    if [[ -f "$DOCS_PID_FILE" ]] && kill -0 "$(cat "$DOCS_PID_FILE")" 2>/dev/null; then
+        print_warn "docs-site 已在运行 (PID: $(cat "$DOCS_PID_FILE"))"
+        return
+    fi
+    if ! check_cmd bun; then
+        print_error "bun 未安装"
+        return 1
+    fi
+    print_step "启动 docs-site 开发服务器..."
+    (cd "$DOCS_DIR" && bun install)
+    (cd "$DOCS_DIR" && nohup bun run dev --port "$DOCS_PORT" > "../$LOG_DIR/docs-dev.log" 2>&1 &
+     echo $! > "../$DOCS_PID_FILE")
+    sleep 2
+    if [[ -f "$DOCS_PID_FILE" ]] && kill -0 "$(cat "$DOCS_PID_FILE")" 2>/dev/null; then
+        print_info "docs-site 已启动 (PID: $(cat "$DOCS_PID_FILE"))"
+        print_info "访问地址: http://localhost:${DOCS_PORT}"
+    else
+        print_error "docs-site 启动失败，请检查日志: $LOG_DIR/docs-dev.log"
+        rm -f "$DOCS_PID_FILE"
+    fi
+}
+
+docs_dev_stop() {
+    if [[ -f "$DOCS_PID_FILE" ]]; then
+        local pid
+        pid=$(cat "$DOCS_PID_FILE")
+        if kill -0 "$pid" 2>/dev/null; then
+            print_step "停止 docs-site (PID: $pid)..."
+            kill "$pid" 2>/dev/null || true
+            sleep 1
+            kill -9 "$pid" 2>/dev/null || true
+            print_info "docs-site 已停止"
+        fi
+        rm -f "$DOCS_PID_FILE"
+    else
+        print_warn "docs-site 未在运行（无 PID 文件）"
+    fi
+}
+
 dev_stop() {
     if [[ -f "$PID_FILE" ]]; then
         local pid
