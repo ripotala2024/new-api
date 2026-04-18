@@ -3,6 +3,35 @@
 
 # === dev 模式 ===
 
+dev_ensure_infra() {
+    if ! check_cmd docker; then
+        print_error "docker 未安装，无法启动开发基础设施"
+        return 1
+    fi
+    print_step "启动开发基础设施（PG + Redis）..."
+    docker compose -f "$DEV_COMPOSE_FILE" up -d
+    print_info "基础设施已就绪（PG: localhost:5432, Redis: localhost:6379）"
+}
+
+dev_stop_infra() {
+    if ! check_cmd docker; then
+        return 0
+    fi
+    local running=0
+    for pf in "$PID_FILE" "$PANEL_PID_FILE" "$DOCS_PID_FILE"; do
+        if [[ -f "$pf" ]] && kill -0 "$(cat "$pf")" 2>/dev/null; then
+            running=$((running + 1))
+        fi
+    done
+    if (( running == 0 )); then
+        print_step "关闭开发基础设施..."
+        docker compose -f "$DEV_COMPOSE_FILE" down
+        print_info "基础设施已关闭"
+    else
+        print_info "仍有 $running 个服务运行中，保留基础设施"
+    fi
+}
+
 dev_install_deps() {
     print_step "安装 Go 依赖..."
     go mod download
