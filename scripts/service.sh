@@ -53,40 +53,54 @@ dev_build() {
 }
 
 dev_start() {
-    ensure_dirs
-    if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-        print_warn "$APP_NAME 已在运行 (PID: $(cat "$PID_FILE"))"
-        return
-    fi
+    local target="${1:-new-api}"
 
-    # 检查必要工具
-    if ! check_cmd go; then
-        print_error "go 未安装，无法启动开发模式"
-        return 1
-    fi
-    if ! check_cmd bun; then
-        print_error "bun 未安装，无法启动开发模式"
-        return 1
-    fi
-
-    # 安装依赖
-    dev_install_deps
-
-    # 构建前端 + 编译后端
-    dev_build
-
-    # 启动后端
-    print_step "启动 $APP_NAME..."
-    nohup "$APP_BINARY" --port "$APP_PORT" --log-dir "$LOG_DIR" > "$LOG_DIR/stdout.log" 2>&1 &
-    echo $! > "$PID_FILE"
-    sleep 1
-    if kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-        print_info "$APP_NAME 已启动 (PID: $(cat "$PID_FILE"))"
-        print_info "访问地址: http://localhost:${APP_PORT}"
-    else
-        print_error "$APP_NAME 启动失败，请检查日志: $LOG_DIR/stdout.log"
-        rm -f "$PID_FILE"
-    fi
+    case "$target" in
+        new-api)
+            dev_ensure_infra
+            ensure_dirs
+            if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+                print_warn "$APP_NAME 已在运行 (PID: $(cat "$PID_FILE"))"
+                return
+            fi
+            if ! check_cmd go; then
+                print_error "go 未安装，无法启动开发模式"
+                return 1
+            fi
+            if ! check_cmd bun; then
+                print_error "bun 未安装，无法启动开发模式"
+                return 1
+            fi
+            dev_install_deps
+            dev_build
+            print_step "启动 $APP_NAME..."
+            nohup "$APP_BINARY" --port "$APP_PORT" --log-dir "$LOG_DIR" > "$LOG_DIR/stdout.log" 2>&1 &
+            echo $! > "$PID_FILE"
+            sleep 1
+            if kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+                print_info "$APP_NAME 已启动 (PID: $(cat "$PID_FILE"))"
+                print_info "访问地址: http://localhost:${APP_PORT}"
+            else
+                print_error "$APP_NAME 启动失败，请检查日志: $LOG_DIR/stdout.log"
+                rm -f "$PID_FILE"
+            fi
+            ;;
+        panel)
+            panel_dev_start
+            ;;
+        docs)
+            docs_dev_start
+            ;;
+        all)
+            dev_start new-api
+            panel_dev_start
+            docs_dev_start
+            ;;
+        *)
+            print_error "未知目标: $target (可选: new-api, panel, docs, all)"
+            return 1
+            ;;
+    esac
 }
 
 dev_start_frontend_dev() {
@@ -271,52 +285,101 @@ docs_dev_stop() {
 }
 
 dev_stop() {
-    if [[ -f "$PID_FILE" ]]; then
-        local pid
-        pid=$(cat "$PID_FILE")
-        if kill -0 "$pid" 2>/dev/null; then
-            print_step "停止 $APP_NAME (PID: $pid)..."
-            kill "$pid"
-            sleep 2
-            if kill -0 "$pid" 2>/dev/null; then
-                print_warn "进程未退出，强制终止..."
-                kill -9 "$pid" 2>/dev/null || true
+    local target="${1:-new-api}"
+
+    case "$target" in
+        new-api)
+            if [[ -f "$PID_FILE" ]]; then
+                local pid
+                pid=$(cat "$PID_FILE")
+                if kill -0 "$pid" 2>/dev/null; then
+                    print_step "停止 $APP_NAME (PID: $pid)..."
+                    kill "$pid"
+                    sleep 2
+                    if kill -0 "$pid" 2>/dev/null; then
+                        print_warn "进程未退出，强制终止..."
+                        kill -9 "$pid" 2>/dev/null || true
+                    fi
+                    print_info "$APP_NAME 已停止"
+                else
+                    print_warn "PID $pid 不存在，清理 PID 文件"
+                fi
+                rm -f "$PID_FILE"
+            else
+                print_warn "$APP_NAME 未在运行（无 PID 文件）"
             fi
-            print_info "$APP_NAME 已停止"
-        else
-            print_warn "PID $pid 不存在，清理 PID 文件"
-        fi
-        rm -f "$PID_FILE"
-    else
-        print_warn "$APP_NAME 未在运行（无 PID 文件）"
-    fi
-    dev_stop_frontend_dev
+            dev_stop_frontend_dev
+            dev_stop_infra
+            ;;
+        panel)
+            panel_dev_stop
+            ;;
+        docs)
+            docs_dev_stop
+            ;;
+        all)
+            dev_stop new-api
+            panel_dev_stop
+            docs_dev_stop
+            dev_stop_infra
+            ;;
+        *)
+            print_error "未知目标: $target (可选: new-api, panel, docs, all)"
+            return 1
+            ;;
+    esac
 }
 
 dev_restart() {
-    dev_stop
+    local target="${1:-new-api}"
+    dev_stop "$target"
     sleep 1
-    dev_start
+    dev_start "$target"
 }
 
 dev_status() {
     echo ""
-    # 后端状态
+    # 基础设施状态
+    if check_cmd docker; then
+        print_step "开发基础设施："
+        docker compose -f "$DEV_COMPOSE_FILE" ps -a 2>/dev/null || print_warn "dev compose 未运行"
+        echo ""
+    fi
+    # new-api 状态
     if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
         print_info "$APP_NAME 运行中 (PID: $(cat "$PID_FILE"))"
     else
         print_warn "$APP_NAME 未运行"
     fi
-    # 前端开发服务器状态
     if [[ -f "$FRONTEND_PID_FILE" ]] && kill -0 "$(cat "$FRONTEND_PID_FILE")" 2>/dev/null; then
-        print_info "前端开发服务器运行中 (PID: $(cat "$FRONTEND_PID_FILE"))"
+        print_info "new-api 前端开发服务器运行中 (PID: $(cat "$FRONTEND_PID_FILE"))"
+    fi
+    # panel 状态
+    if [[ -f "$PANEL_PID_FILE" ]] && kill -0 "$(cat "$PANEL_PID_FILE")" 2>/dev/null; then
+        print_info "panel 运行中 (PID: $(cat "$PANEL_PID_FILE"))"
+    else
+        print_warn "panel 未运行"
+    fi
+    if [[ -f "$PANEL_FRONTEND_PID_FILE" ]] && kill -0 "$(cat "$PANEL_FRONTEND_PID_FILE")" 2>/dev/null; then
+        print_info "panel 前端开发服务器运行中 (PID: $(cat "$PANEL_FRONTEND_PID_FILE"))"
+    fi
+    # docs 状态
+    if [[ -f "$DOCS_PID_FILE" ]] && kill -0 "$(cat "$DOCS_PID_FILE")" 2>/dev/null; then
+        print_info "docs-site 运行中 (PID: $(cat "$DOCS_PID_FILE"))"
+    else
+        print_warn "docs-site 未运行"
     fi
     echo ""
     print_step "健康检查："
     if curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
-        print_info "API 健康检查通过"
+        print_info "new-api 健康检查通过"
     else
-        print_warn "API 健康检查失败"
+        print_warn "new-api 健康检查失败"
+    fi
+    if curl -sf "http://localhost:${PANEL_PORT}/api/health" >/dev/null 2>&1; then
+        print_info "panel 健康检查通过"
+    else
+        print_warn "panel 健康检查失败（可能未启动）"
     fi
 }
 
