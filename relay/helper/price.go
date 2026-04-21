@@ -61,6 +61,7 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	var audioRatio float64
 	var audioCompletionRatio float64
 	var freeModel bool
+	var dynamicPricingHit *types.DynamicPricingHit
 	if !usePrice {
 		preConsumedTokens := common.Max(promptTokens, common.PreConsumedQuota)
 		if meta.MaxTokens != 0 {
@@ -87,6 +88,15 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		imageRatio, _ = ratio_setting.GetImageRatio(info.OriginModelName)
 		audioRatio = ratio_setting.GetAudioRatio(info.OriginModelName)
 		audioCompletionRatio = ratio_setting.GetAudioCompletionRatio(info.OriginModelName)
+
+		// 动态定价覆盖：按 promptTokens 命中档位后，以档位倍率覆盖 modelRatio / completionRatio。
+		// 保留 baseCompletionRatio 用于推导：
+		//   modelRatio'      = baseModelRatio      * tier.InputRatio
+		//   completionRatio' = baseCompletionRatio * (tier.OutputRatio / tier.InputRatio)
+		// 结合既有结算公式 finalOutput = completion * modelRatio' * completionRatio'
+		// 恰好还原为 completion * baseModelRatio * baseCompletionRatio * tier.OutputRatio。
+		dynamicPricingHit = applyDynamicPricing(c, info, promptTokens, &modelRatio, &completionRatio)
+
 		ratio := modelRatio * groupRatioInfo.GroupRatio
 		preConsumedQuota = int(float64(preConsumedTokens) * ratio)
 	} else {
@@ -130,6 +140,7 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		CacheCreation5mRatio: cacheCreationRatio5m,
 		CacheCreation1hRatio: cacheCreationRatio1h,
 		QuotaToPreConsume:    preConsumedQuota,
+		DynamicPricing:       dynamicPricingHit,
 	}
 
 	if common.DebugEnabled {
