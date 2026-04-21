@@ -66,14 +66,11 @@ func applyDynamicPricing(c *gin.Context, info *relaycommon.RelayInfo, promptToke
 
 	hitInfo := &types.DynamicPricingHit{
 		TierIndex:   tierIdx,
-		LowerBound:  ratio_setting.LowerBoundOfTier(info.OriginModelName, tierIdx),
-		UpperBound:  tier.MaxInputTokens,
+		LowerBound:  tier.MinInputTokens,
+		UpperBound:  tier.MaxInputTokens, // -1 表示 +∞
 		InputRatio:  tier.InputRatio,
 		OutputRatio: tier.OutputRatio,
 		Overflow:    overflow,
-	}
-	if hitInfo.UpperBound <= 0 {
-		hitInfo.UpperBound = -1 // 统一 +∞ 表示
 	}
 	return hitInfo
 }
@@ -87,7 +84,7 @@ func BuildDynamicPricingSuffix(priceData types.PriceData) string {
 		return ""
 	}
 	upper := "+∞"
-	if dp.UpperBound > 0 {
+	if dp.UpperBound >= 0 {
 		upper = fmt.Sprintf("%d", dp.UpperBound)
 	}
 	suffix := fmt.Sprintf("，动态定价命中档位#%d [%d, %s] 输入倍率 %.2fx 输出倍率 %.2fx",

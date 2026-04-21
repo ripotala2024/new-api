@@ -54,7 +54,7 @@ func (p *PriceData) ToSetting() string {
 	if p.DynamicPricing != nil {
 		dp := p.DynamicPricing
 		upper := "+∞"
-		if dp.UpperBound > 0 {
+		if dp.UpperBound >= 0 {
 			upper = fmt.Sprintf("%d", dp.UpperBound)
 		}
 		base += fmt.Sprintf(", DynamicPricing[tier#%d (%d,%s] in=%.2fx out=%.2fx overflow=%t]", dp.TierIndex, dp.LowerBound, upper, dp.InputRatio, dp.OutputRatio, dp.Overflow)

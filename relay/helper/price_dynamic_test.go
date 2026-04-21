@@ -34,6 +34,9 @@ func newTestContext() *gin.Context {
 	return c
 }
 
+// 通用两档规则：[0,256000] + [256001,1000000]
+const twoTierJSON = `{"m":{"model":"m","tiers":[{"min_input_tokens":0,"max_input_tokens":256000,"input_ratio":1,"output_ratio":1},{"min_input_tokens":256001,"max_input_tokens":1000000,"input_ratio":4,"output_ratio":4}]}}`
+
 func TestApplyDynamicPricing_NotConfigured(t *testing.T) {
 	_ = ratio_setting.UpdateDynamicPricingByJSONString(`{}`)
 	c := newTestContext()
@@ -46,7 +49,9 @@ func TestApplyDynamicPricing_NotConfigured(t *testing.T) {
 }
 
 func TestApplyDynamicPricing_HitFirstTier(t *testing.T) {
-	_ = ratio_setting.UpdateDynamicPricingByJSONString(`{"m":{"model":"m","tiers":[{"max_input_tokens":256000,"input_ratio":1,"output_ratio":1},{"max_input_tokens":1000000,"input_ratio":4,"output_ratio":4}]}}`)
+	if err := ratio_setting.UpdateDynamicPricingByJSONString(twoTierJSON); err != nil {
+		t.Fatalf("load err: %v", err)
+	}
 	c := newTestContext()
 	info := &relaycommon.RelayInfo{OriginModelName: "m"}
 	mr, cr := 3.0, 6.0
@@ -59,24 +64,56 @@ func TestApplyDynamicPricing_HitFirstTier(t *testing.T) {
 	}
 }
 
-func TestApplyDynamicPricing_HitSecondTier(t *testing.T) {
-	_ = ratio_setting.UpdateDynamicPricingByJSONString(`{"m":{"model":"m","tiers":[{"max_input_tokens":256000,"input_ratio":1,"output_ratio":1},{"max_input_tokens":1000000,"input_ratio":4,"output_ratio":4}]}}`)
+func TestApplyDynamicPricing_HitAtZero(t *testing.T) {
+	// 边界：promptTokens=0 应命中第 0 档
+	if err := ratio_setting.UpdateDynamicPricingByJSONString(twoTierJSON); err != nil {
+		t.Fatalf("load err: %v", err)
+	}
 	c := newTestContext()
 	info := &relaycommon.RelayInfo{OriginModelName: "m"}
 	mr, cr := 3.0, 6.0
-	hit := applyDynamicPricing(c, info, 500_000, &mr, &cr)
-	if hit == nil || hit.TierIndex != 1 {
-		t.Fatalf("expect tier1, got %+v", hit)
+	hit := applyDynamicPricing(c, info, 0, &mr, &cr)
+	if hit == nil || hit.TierIndex != 0 || hit.LowerBound != 0 {
+		t.Fatalf("expect tier0 lower=0, got %+v", hit)
 	}
-	// modelRatio' = 3 * 4 = 12, completionRatio' = 6 * (4/4) = 6
+}
+
+func TestApplyDynamicPricing_HitAtUpperBoundary(t *testing.T) {
+	// 边界：promptTokens 恰等于第 0 档 max_input_tokens → 命中第 0 档
+	if err := ratio_setting.UpdateDynamicPricingByJSONString(twoTierJSON); err != nil {
+		t.Fatalf("load err: %v", err)
+	}
+	c := newTestContext()
+	info := &relaycommon.RelayInfo{OriginModelName: "m"}
+	mr, cr := 3.0, 6.0
+	hit := applyDynamicPricing(c, info, 256_000, &mr, &cr)
+	if hit == nil || hit.TierIndex != 0 {
+		t.Fatalf("256000 should hit tier0, got %+v", hit)
+	}
+}
+
+func TestApplyDynamicPricing_HitAtLowerBoundaryOfNext(t *testing.T) {
+	// 边界：promptTokens 恰等于第 1 档 min_input_tokens → 命中第 1 档
+	if err := ratio_setting.UpdateDynamicPricingByJSONString(twoTierJSON); err != nil {
+		t.Fatalf("load err: %v", err)
+	}
+	c := newTestContext()
+	info := &relaycommon.RelayInfo{OriginModelName: "m"}
+	mr, cr := 3.0, 6.0
+	hit := applyDynamicPricing(c, info, 256_001, &mr, &cr)
+	if hit == nil || hit.TierIndex != 1 {
+		t.Fatalf("256001 should hit tier1, got %+v", hit)
+	}
 	if mr != 12.0 || cr != 6.0 {
 		t.Fatalf("tier1 expect mr=12 cr=6, got mr=%v cr=%v", mr, cr)
 	}
 }
 
 func TestApplyDynamicPricing_AsymmetricRatio(t *testing.T) {
-	// InputRatio=2, OutputRatio=3 → completionRatio' = base * 1.5
-	_ = ratio_setting.UpdateDynamicPricingByJSONString(`{"m":{"model":"m","tiers":[{"max_input_tokens":-1,"input_ratio":2,"output_ratio":3}]}}`)
+	json := `{"m":{"model":"m","tiers":[{"min_input_tokens":0,"max_input_tokens":-1,"input_ratio":2,"output_ratio":3}]}}`
+	if err := ratio_setting.UpdateDynamicPricingByJSONString(json); err != nil {
+		t.Fatalf("load err: %v", err)
+	}
 	c := newTestContext()
 	info := &relaycommon.RelayInfo{OriginModelName: "m"}
 	mr, cr := 3.0, 6.0
@@ -93,7 +130,9 @@ func TestApplyDynamicPricing_AsymmetricRatio(t *testing.T) {
 }
 
 func TestApplyDynamicPricing_Overflow(t *testing.T) {
-	_ = ratio_setting.UpdateDynamicPricingByJSONString(`{"m":{"model":"m","tiers":[{"max_input_tokens":256000,"input_ratio":1,"output_ratio":1},{"max_input_tokens":1000000,"input_ratio":4,"output_ratio":4}]}}`)
+	if err := ratio_setting.UpdateDynamicPricingByJSONString(twoTierJSON); err != nil {
+		t.Fatalf("load err: %v", err)
+	}
 	c := newTestContext()
 	info := &relaycommon.RelayInfo{OriginModelName: "m"}
 	mr, cr := 3.0, 6.0
@@ -103,8 +142,32 @@ func TestApplyDynamicPricing_Overflow(t *testing.T) {
 	}
 }
 
+func TestApplyDynamicPricing_InfinityTierHit(t *testing.T) {
+	// +∞ 档命中：不应产生 overflow，UpperBound 应为 -1
+	json := `{"m":{"model":"m","tiers":[{"min_input_tokens":0,"max_input_tokens":100,"input_ratio":1,"output_ratio":1},{"min_input_tokens":101,"max_input_tokens":-1,"input_ratio":4,"output_ratio":4}]}}`
+	if err := ratio_setting.UpdateDynamicPricingByJSONString(json); err != nil {
+		t.Fatalf("load err: %v", err)
+	}
+	c := newTestContext()
+	info := &relaycommon.RelayInfo{OriginModelName: "m"}
+	mr, cr := 3.0, 6.0
+	hit := applyDynamicPricing(c, info, 5_000_000, &mr, &cr)
+	if hit == nil || hit.TierIndex != 1 || hit.Overflow {
+		t.Fatalf("expect inf tier hit no overflow, got %+v", hit)
+	}
+	if hit.UpperBound != -1 {
+		t.Fatalf("expect UpperBound=-1 for +∞ tier, got %d", hit.UpperBound)
+	}
+}
+
 func TestApplyDynamicPricing_InvalidInputRatio(t *testing.T) {
-	_ = ratio_setting.UpdateDynamicPricingByJSONString(`{"m":{"model":"m","tiers":[{"max_input_tokens":-1,"input_ratio":0,"output_ratio":1}]}}`)
+	// input_ratio=0 是非法倍率，应被 applyDynamicPricing 跳过。
+	// 为了绕过 validate 强制要求 input_ratio > 0 的语义（validate 只检查衔接，不检查 ratio），
+	// 这里测试 applyDynamicPricing 自己的防御。
+	json := `{"m":{"model":"m","tiers":[{"min_input_tokens":0,"max_input_tokens":-1,"input_ratio":0,"output_ratio":1}]}}`
+	if err := ratio_setting.UpdateDynamicPricingByJSONString(json); err != nil {
+		t.Fatalf("load err: %v", err)
+	}
 	c := newTestContext()
 	info := &relaycommon.RelayInfo{OriginModelName: "m"}
 	mr, cr := 3.0, 6.0
@@ -131,7 +194,7 @@ func TestBuildDynamicPricingSuffix_Hit(t *testing.T) {
 func TestBuildDynamicPricingSuffix_Overflow(t *testing.T) {
 	pd := types_PriceDataWithHit(1, 256001, 1000000, 4, 4, true)
 	s := BuildDynamicPricingSuffix(pd)
-	if s == "" || !containsStr(s, "超档兜底") {
+	if s == "" || !strings.Contains(s, "超档兜底") {
 		t.Fatalf("overflow suffix should include 超档兜底, got %q", s)
 	}
 }
@@ -139,13 +202,7 @@ func TestBuildDynamicPricingSuffix_Overflow(t *testing.T) {
 func TestBuildDynamicPricingSuffix_InfinityUpper(t *testing.T) {
 	pd := types_PriceDataWithHit(2, 1000001, -1, 8, 8, false)
 	s := BuildDynamicPricingSuffix(pd)
-	if !containsStr(s, "+∞") {
+	if !strings.Contains(s, "+∞") {
 		t.Fatalf("infinity tier should render +∞, got %q", s)
 	}
-}
-
-// ---- test helpers ---------------------------------------------------------
-
-func containsStr(s, sub string) bool {
-	return strings.Contains(s, sub)
 }
