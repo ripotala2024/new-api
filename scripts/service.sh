@@ -641,3 +641,4 @@ do_start()   { "${CURRENT_MODE}_start" "$@"; }
 do_stop()    { "${CURRENT_MODE}_stop" "$@"; }
 do_restart() { "${CURRENT_MODE}_restart" "$@"; }
 do_status()  { "${CURRENT_MODE}_status"; }
+do_deploy()  { "${CURRENT_MODE}_deploy" "$@"; }

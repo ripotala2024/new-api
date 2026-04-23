@@ -31,6 +31,7 @@ show_help() {
     echo "  stop [target]      停止服务（可指定 new-api|panel|docs|all，默认 new-api）"
     echo "  restart [target]   重启服务（可指定 new-api|panel|docs|all，默认 new-api）"
     echo "  status             查看服务状态"
+    echo "  deploy [target]    拉取最新镜像并更新（可指定 new-api|panel|docs|all，默认 new-api）"
     echo ""
     echo "构建:"
     echo "  build [target]     构建（backend|frontend|all|docker|panel|docs，默认 all）"
@@ -99,6 +100,7 @@ main() {
         stop)    do_stop "${extra_args[@]+"${extra_args[@]}"}" ;;
         restart) do_restart "${extra_args[@]+"${extra_args[@]}"}" ;;
         status)  do_status ;;
+        deploy)  do_deploy "${extra_args[@]+"${extra_args[@]}"}" ;;
 
         build)
             local target="${extra_args[0]:-all}"
