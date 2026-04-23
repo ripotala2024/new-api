@@ -502,6 +502,42 @@ docker_restart() {
     fi
 }
 
+docker_deploy() {
+    local target="${1:-}"
+
+    if [[ -z "$target" ]]; then
+        print_step "拉取并更新核心服务 (new-api)..."
+        docker compose -f "$COMPOSE_FILE" pull new-api
+        docker compose -f "$COMPOSE_FILE" up -d new-api
+        print_info "new-api 已更新"
+    elif [[ "$target" == "all" ]]; then
+        print_step "拉取并更新全部服务..."
+        docker compose -f "$COMPOSE_FILE" --profile panel --profile docs pull
+        docker compose -f "$COMPOSE_FILE" --profile panel --profile docs up -d
+        print_info "全部服务已更新"
+    else
+        local resolved
+        resolved=$(_docker_resolve_target "$target")
+        if [[ -z "$resolved" ]]; then
+            print_error "未知服务: $target (可选: new-api, panel, docs, all)"
+            return 1
+        fi
+        local svc profile
+        svc=$(echo "$resolved" | awk '{print $1}')
+        profile=$(echo "$resolved" | awk '{print $2}')
+        if [[ -n "$profile" ]]; then
+            print_step "拉取并更新 $svc..."
+            docker compose -f "$COMPOSE_FILE" --profile "$profile" pull "$svc"
+            docker compose -f "$COMPOSE_FILE" --profile "$profile" up -d "$svc"
+        else
+            print_step "拉取并更新 $svc..."
+            docker compose -f "$COMPOSE_FILE" pull "$svc"
+            docker compose -f "$COMPOSE_FILE" up -d "$svc"
+        fi
+        print_info "$svc 已更新"
+    fi
+}
+
 docker_status() {
     echo ""
     print_step "服务状态："
