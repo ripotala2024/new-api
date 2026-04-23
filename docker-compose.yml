@@ -87,6 +87,7 @@ services:
 
 
   panel:
+    profiles: ["panel"]
     image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-panel:${IMAGE_TAG:-latest}
     container_name: panel
     restart: always
@@ -112,6 +113,7 @@ services:
       retries: 3
 
   docs-site:
+    profiles: ["docs"]
     image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-docs:${IMAGE_TAG:-latest}
     container_name: docs-site
     restart: always
