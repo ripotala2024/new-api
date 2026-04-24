@@ -88,7 +88,7 @@ services:
 
   panel:
     profiles: ["panel"]
-    image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-panel:${IMAGE_TAG:-latest}
+    image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-panel:${PANEL_IMAGE_TAG:-latest}
     container_name: panel
     restart: always
     ports:
@@ -102,8 +102,6 @@ services:
       - JWT_SECRET=change-me-in-production
       - ADMIN_PASSWORD=admin123
       - TZ=Asia/Shanghai
-    depends_on:
-      - postgres
     networks:
       - new-api-network
     healthcheck:
@@ -114,7 +112,7 @@ services:
 
   docs-site:
     profiles: ["docs"]
-    image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-docs:${IMAGE_TAG:-latest}
+    image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-docs:${DOCS_IMAGE_TAG:-latest}
     container_name: docs-site
     restart: always
     ports:

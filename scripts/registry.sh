@@ -21,6 +21,13 @@ registry_login() {
         print_error "登录失败"
         return 1
     fi
+    # 同步凭证到 docker config（podman-compose/docker compose 读取此文件）
+    local docker_cfg="$HOME/.docker/config.json"
+    local podman_cfg="$HOME/.config/containers/auth.json"
+    if [[ -f "$podman_cfg" ]]; then
+        mkdir -p "$(dirname "$docker_cfg")"
+        cp "$podman_cfg" "$docker_cfg"
+    fi
     print_info "登录成功"
 }
 

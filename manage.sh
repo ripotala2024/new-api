@@ -74,6 +74,7 @@ main() {
                     print_error "无效模式: $CURRENT_MODE (可选: dev, docker, k3s, k3d)"
                     exit 1
                 fi
+                echo "$CURRENT_MODE" > "$MODE_FILE"
                 ;;
             help|-h|--help) show_help; exit 0 ;;
             *)
@@ -91,6 +92,8 @@ main() {
     check_dependencies
 
     if [[ -z "$cmd" ]]; then
+        print_info "当前模式: $(mode_label) [${CURRENT_MODE}]"
+        echo ""
         show_help
         exit 0
     fi

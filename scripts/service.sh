@@ -505,6 +505,8 @@ docker_restart() {
 docker_deploy() {
     local target="${1:-}"
 
+    registry_login || return 1
+
     if [[ -z "$target" ]]; then
         print_step "拉取并更新核心服务 (new-api)..."
         docker compose -f "$COMPOSE_FILE" pull new-api
