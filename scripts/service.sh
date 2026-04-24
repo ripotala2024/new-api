@@ -391,6 +391,26 @@ dev_status() {
 DOCKER_PROFILE_SERVICES=("panel" "docs-site")
 DOCKER_CORE_SERVICES=("new-api" "redis" "postgres")
 
+# 静默执行 docker compose 命令，失败时输出错误信息
+_docker_compose_quiet() {
+    local output
+    if ! output=$(docker compose "$@" 2>&1); then
+        echo "$output" >&2
+        return 1
+    fi
+}
+
+# 将服务名映射为镜像地址（用于 docker pull 精确拉取单个镜像）
+_docker_resolve_image() {
+    local svc="$1"
+    case "$svc" in
+        new-api)   echo "${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api:${IMAGE_TAG:-latest}" ;;
+        panel)     echo "${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-panel:${PANEL_IMAGE_TAG:-latest}" ;;
+        docs-site) echo "${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-docs:${DOCS_IMAGE_TAG:-latest}" ;;
+        *)         echo "" ;;
+    esac
+}
+
 # 将用户友好名称映射为 compose 服务名和 profile
 _docker_resolve_target() {
     local target="$1"
@@ -416,7 +436,7 @@ docker_start() {
     elif [[ "$target" == "all" ]]; then
         # 全部启动（含 panel + docs）
         print_step "启动全部服务..."
-        docker compose -f "$COMPOSE_FILE" --profile panel --profile docs up -d
+        COMPOSE_PROFILES=panel,docs docker compose -f "$COMPOSE_FILE" up -d
         print_info "全部服务已启动"
     else
         local resolved
@@ -430,7 +450,7 @@ docker_start() {
         profile=$(echo "$resolved" | awk '{print $2}')
         if [[ -n "$profile" ]]; then
             print_step "启动 $svc..."
-            docker compose -f "$COMPOSE_FILE" --profile "$profile" up -d "$svc"
+            COMPOSE_PROFILES="$profile" docker compose -f "$COMPOSE_FILE" up -d "$svc"
         else
             print_step "启动 $svc..."
             docker compose -f "$COMPOSE_FILE" up -d "$svc"
@@ -448,7 +468,7 @@ docker_stop() {
         print_info "核心服务已停止"
     elif [[ "$target" == "all" ]]; then
         print_step "停止全部服务..."
-        docker compose -f "$COMPOSE_FILE" --profile panel --profile docs down
+        COMPOSE_PROFILES=panel,docs docker compose -f "$COMPOSE_FILE" down
         print_info "全部服务已停止"
     else
         local resolved
@@ -462,8 +482,8 @@ docker_stop() {
         profile=$(echo "$resolved" | awk '{print $2}')
         print_step "停止 $svc..."
         if [[ -n "$profile" ]]; then
-            docker compose -f "$COMPOSE_FILE" --profile "$profile" stop "$svc"
-            docker compose -f "$COMPOSE_FILE" --profile "$profile" rm -f "$svc"
+            COMPOSE_PROFILES="$profile" docker compose -f "$COMPOSE_FILE" stop "$svc"
+            COMPOSE_PROFILES="$profile" docker compose -f "$COMPOSE_FILE" rm -f "$svc"
         else
             docker compose -f "$COMPOSE_FILE" stop "$svc"
         fi
@@ -480,7 +500,7 @@ docker_restart() {
         print_info "核心服务已重启"
     elif [[ "$target" == "all" ]]; then
         print_step "重启全部服务..."
-        docker compose -f "$COMPOSE_FILE" --profile panel --profile docs restart
+        COMPOSE_PROFILES=panel,docs docker compose -f "$COMPOSE_FILE" restart
         print_info "全部服务已重启"
     else
         local resolved
@@ -494,7 +514,7 @@ docker_restart() {
         profile=$(echo "$resolved" | awk '{print $2}')
         print_step "重启 $svc..."
         if [[ -n "$profile" ]]; then
-            docker compose -f "$COMPOSE_FILE" --profile "$profile" restart "$svc"
+            COMPOSE_PROFILES="$profile" docker compose -f "$COMPOSE_FILE" restart "$svc"
         else
             docker compose -f "$COMPOSE_FILE" restart "$svc"
         fi
@@ -507,16 +527,23 @@ docker_deploy() {
 
     registry_login || return 1
 
-    # podman-compose pull 不支持服务名参数，只用 --profile 限定范围
+    # podman-compose pull 会拉取所有活跃服务的镜像，无法精确指定单个服务
+    # 因此使用 docker pull 直接拉取目标镜像，再用 compose up -d 更新容器
     if [[ -z "$target" ]]; then
+        local img
+        img=$(_docker_resolve_image "new-api")
         print_step "拉取并更新核心服务 (new-api)..."
-        docker compose -f "$COMPOSE_FILE" pull
-        docker compose -f "$COMPOSE_FILE" up -d new-api
+        docker pull "$img"
+        _docker_compose_quiet -f "$COMPOSE_FILE" up -d new-api
         print_info "new-api 已更新"
     elif [[ "$target" == "all" ]]; then
         print_step "拉取并更新全部服务..."
-        docker compose -f "$COMPOSE_FILE" --profile panel --profile docs pull
-        docker compose -f "$COMPOSE_FILE" --profile panel --profile docs up -d
+        local svc img
+        for svc in new-api panel docs-site; do
+            img=$(_docker_resolve_image "$svc")
+            [[ -n "$img" ]] && docker pull "$img"
+        done
+        COMPOSE_PROFILES=panel,docs _docker_compose_quiet -f "$COMPOSE_FILE" up -d
         print_info "全部服务已更新"
     else
         local resolved
@@ -525,17 +552,16 @@ docker_deploy() {
             print_error "未知服务: $target (可选: new-api, panel, docs, all)"
             return 1
         fi
-        local svc profile
+        local svc profile img
         svc=$(echo "$resolved" | awk '{print $1}')
         profile=$(echo "$resolved" | awk '{print $2}')
+        img=$(_docker_resolve_image "$svc")
+        print_step "拉取并更新 $svc..."
+        [[ -n "$img" ]] && docker pull "$img"
         if [[ -n "$profile" ]]; then
-            print_step "拉取并更新 $svc..."
-            docker compose -f "$COMPOSE_FILE" --profile "$profile" pull
-            docker compose -f "$COMPOSE_FILE" --profile "$profile" up -d "$svc"
+            COMPOSE_PROFILES="$profile" _docker_compose_quiet -f "$COMPOSE_FILE" up -d "$svc"
         else
-            print_step "拉取并更新 $svc..."
-            docker compose -f "$COMPOSE_FILE" pull
-            docker compose -f "$COMPOSE_FILE" up -d "$svc"
+            _docker_compose_quiet -f "$COMPOSE_FILE" up -d "$svc"
         fi
         print_info "$svc 已更新"
     fi
@@ -544,7 +570,7 @@ docker_deploy() {
 docker_status() {
     echo ""
     print_step "服务状态："
-    docker compose -f "$COMPOSE_FILE" --profile panel --profile docs ps -a
+    COMPOSE_PROFILES=panel,docs docker compose -f "$COMPOSE_FILE" ps -a
     echo ""
     print_step "健康检查："
     if curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
