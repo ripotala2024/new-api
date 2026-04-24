@@ -507,9 +507,10 @@ docker_deploy() {
 
     registry_login || return 1
 
+    # podman-compose pull 不支持服务名参数，只用 --profile 限定范围
     if [[ -z "$target" ]]; then
         print_step "拉取并更新核心服务 (new-api)..."
-        docker compose -f "$COMPOSE_FILE" pull new-api
+        docker compose -f "$COMPOSE_FILE" pull
         docker compose -f "$COMPOSE_FILE" up -d new-api
         print_info "new-api 已更新"
     elif [[ "$target" == "all" ]]; then
@@ -529,11 +530,11 @@ docker_deploy() {
         profile=$(echo "$resolved" | awk '{print $2}')
         if [[ -n "$profile" ]]; then
             print_step "拉取并更新 $svc..."
-            docker compose -f "$COMPOSE_FILE" --profile "$profile" pull "$svc"
+            docker compose -f "$COMPOSE_FILE" --profile "$profile" pull
             docker compose -f "$COMPOSE_FILE" --profile "$profile" up -d "$svc"
         else
             print_step "拉取并更新 $svc..."
-            docker compose -f "$COMPOSE_FILE" pull "$svc"
+            docker compose -f "$COMPOSE_FILE" pull
             docker compose -f "$COMPOSE_FILE" up -d "$svc"
         fi
         print_info "$svc 已更新"
