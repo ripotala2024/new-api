@@ -364,13 +364,18 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 		if err != nil {
 			return fmt.Errorf("获取部门信息失败: %w", err)
 		}
-		if dept.QuotaLimit > 0 && dept.UsedQuota+quota >= dept.QuotaLimit {
+		if dept.QuotaLimit > 0 && dept.UsedQuota+quota > dept.QuotaLimit {
 			return fmt.Errorf("token dept quota is not enough, dept remain: %s, need: %s",
 				logger.FormatQuota(dept.QuotaLimit-dept.UsedQuota),
 				logger.FormatQuota(quota))
 		}
 	}
-	if !relayInfo.TokenUnlimited && token.RemainQuota < quota {
+	// 无限额度 token：跳过自身额度检查和扣减
+	if token.UnlimitedQuota {
+		return nil
+	}
+	// 有限额度 token：检查并扣减自身额度
+	if token.RemainQuota < quota {
 		return fmt.Errorf("token quota is not enough, token remain quota: %s, need quota: %s", logger.FormatQuota(token.RemainQuota), logger.FormatQuota(quota))
 	}
 	err = model.DecreaseTokenQuota(relayInfo.TokenId, relayInfo.TokenKey, quota)
