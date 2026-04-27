@@ -140,6 +140,10 @@ func UpdateTokenDept(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgUpdateFailed)
 		return
 	}
+	// 清除 Redis 缓存
+	if common.RedisEnabled {
+		_ = model.CacheDeleteTokenDept(existing.Id)
+	}
 	common.ApiSuccess(c, existing)
 }
 
@@ -159,6 +163,10 @@ func DeleteTokenDept(c *gin.Context) {
 	if err := dept.Delete(); err != nil {
 		common.ApiErrorI18n(c, i18n.MsgDeleteFailed)
 		return
+	}
+	// 清除 Redis 缓存
+	if common.RedisEnabled {
+		_ = model.CacheDeleteTokenDept(id)
 	}
 	common.ApiSuccess(c, nil)
 }

@@ -27,6 +27,11 @@ func cacheDeleteTokenDept(id int) error {
 	return common.RedisDelKey(fmt.Sprintf("token_dept:%d", id))
 }
 
+// CacheDeleteTokenDept is the exported version for controller layer
+func CacheDeleteTokenDept(id int) error {
+	return cacheDeleteTokenDept(id)
+}
+
 func cacheIncrTokenDeptUsedQuota(id int, increment int64) error {
 	return common.RedisHIncrBy(fmt.Sprintf("token_dept:%d", id), "used_quota", increment)
 }
