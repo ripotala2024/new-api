@@ -239,6 +239,7 @@ export type ModelSettings = {
   AutoGroups: string
   DefaultUseAutoGroup: boolean
   'group_ratio_setting.group_special_usable_group': string
+  DynamicPricing?: string
 }
 
 export type MaintenanceSettings = {
