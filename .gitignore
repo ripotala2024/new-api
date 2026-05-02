@@ -8,6 +8,9 @@ upload
 build
 *.db-journal
 logs
+web/default/dist
+web/classic/dist
+web/node_modules
 web/dist
 .env
 one-api
@@ -20,7 +23,9 @@ tiktoken_cache
 .gomodcache/
 .cache
 web/bun.lock
+plans
 .claude
+.cursor
 
 electron/node_modules
 electron/dist
@@ -89,3 +94,6 @@ ssl/
 
 # 测试生成的图片
 tests/**/*.jpg
+.test
+token_estimator_test.go
+skills-lock.json
