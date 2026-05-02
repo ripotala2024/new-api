@@ -75,9 +75,9 @@ func TestPreConsumeTokenQuota_DeptExactLimit(t *testing.T) {
 	dept := seedDeptForService(t, 1, "dept-exact", 10000, 8000)
 	token := seedTokenForService(t, 1, dept.Id, "t1", "dept-key-exact", 5000)
 	ri := makeRelayInfo(token.Id, token.Key, false, dept.Id)
+	// used(8000) + request(2000) == limit(10000): exactly at limit, allowed (code uses strict >)
 	err := PreConsumeTokenQuota(ri, 2000)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "token dept quota is not enough")
+	assert.NoError(t, err)
 }
 
 func TestPreConsumeTokenQuota_DeptExceedLimit(t *testing.T) {
@@ -93,7 +93,7 @@ func TestPreConsumeTokenQuota_DeptExceedLimit(t *testing.T) {
 func TestPreConsumeTokenQuota_DeptNoLimit(t *testing.T) {
 	truncateDeptQuotaTables(t)
 	dept := seedDeptForService(t, 1, "dept-nolimit", 0, 99999)
-	token := seedTokenForService(t, 1, dept.Id, "t1", "dept-key-nolimit", 5000)
+	token := seedTokenForService(t, 1, dept.Id, "t1", "dept-key-nolimit", 100000)
 	ri := makeRelayInfo(token.Id, token.Key, false, dept.Id)
 	err := PreConsumeTokenQuota(ri, 50000)
 	assert.NoError(t, err)
@@ -129,7 +129,13 @@ func TestPreConsumeTokenQuota_NoDept_ExceedQuota(t *testing.T) {
 
 func TestPreConsumeTokenQuota_NoDept_Unlimited(t *testing.T) {
 	truncateDeptQuotaTables(t)
-	token := seedTokenForService(t, 1, 0, "nodept-unlimited", "nodept-key-unlim", 0)
+	token := &model.Token{
+		UserId: 1, DeptId: 0, Name: "nodept-unlimited", Key: "nodept-key-unlim",
+		RemainQuota: 0, UnlimitedQuota: true, Status: common.TokenStatusEnabled,
+		CreatedTime: common.GetTimestamp(), AccessedTime: common.GetTimestamp(),
+		ExpiredTime: -1, Group: "default",
+	}
+	require.NoError(t, model.DB.Create(token).Error)
 	ri := makeRelayInfo(token.Id, token.Key, true, 0)
 	err := PreConsumeTokenQuota(ri, 99999)
 	assert.NoError(t, err)

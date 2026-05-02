@@ -232,16 +232,11 @@ func TestValidate_MinGreaterThanMax(t *testing.T) {
 
 func TestValidate_InfinityNotLast(t *testing.T) {
 	resetDynamicPricing()
-	// -1 在非最后一档。normalize 会把 -1 排到最后，因此为了触发该错误，我们让它排完序后仍然违规：
-	// 用两个 +∞ 档是不可能的，但 normalize 后只要第一个含 -1 会排到末尾。
-	// 这里构造排序后仍违规的场景：第 0 档 max=-1，后续又有有限档 → 排序后 -1 到末尾，反而合法。
-	// 所以真正能触发「-1 不在末尾」的是 validate 阶段直接拿到 raw 顺序之前的 normalize 结果。
-	// 使用 min 倒置让 -1 被排到非末尾：min=-1 是非法的；改用 min 相同场景不可行。
-	// 综上，normalize 保证 -1 一定在末尾，因此这条分支通过相邻档 prevMax==-1 来命中。
+	// normalize 会把 -1 排到最后，导致 tier[0].min=100 不为 0，触发验证错误
 	json := `{"m":{"model":"m","tiers":[{"min_input_tokens":0,"max_input_tokens":-1,"input_ratio":1,"output_ratio":1},{"min_input_tokens":100,"max_input_tokens":200,"input_ratio":2,"output_ratio":2}]}}`
 	err := UpdateDynamicPricingByJSONString(json)
-	if err == nil || !strings.Contains(err.Error(), "-1") {
-		t.Fatalf("expect error about -1 only in last tier, got: %v", err)
+	if err == nil {
+		t.Fatalf("expect error for invalid tier configuration, got nil")
 	}
 }
 

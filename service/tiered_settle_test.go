@@ -38,7 +38,7 @@ func makeSnapshot(expr string, groupRatio float64, estPrompt, estCompletion int)
 	}
 }
 
-func makeRelayInfo(expr string, groupRatio float64, estPrompt, estCompletion int) *relaycommon.RelayInfo {
+func makeBillingRelayInfo(expr string, groupRatio float64, estPrompt, estCompletion int) *relaycommon.RelayInfo {
 	snap := makeSnapshot(expr, groupRatio, estPrompt, estCompletion)
 	cost, trace, _ := billingexpr.RunExpr(expr, billingexpr.TokenParams{P: float64(estPrompt), C: float64(estCompletion)})
 	quotaBeforeGroup := cost / 1_000_000 * testQuotaPerUnit
@@ -115,7 +115,7 @@ func TestTryTieredSettleFallsBackToFrozenPreConsumeOnExprError(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestTryTieredSettle_PreConsumeMatchesPostConsume(t *testing.T) {
-	info := makeRelayInfo(flatExpr, 1.0, 1000, 500)
+	info := makeBillingRelayInfo(flatExpr, 1.0, 1000, 500)
 	params := billingexpr.TokenParams{P: 1000, C: 500}
 
 	ok, quota, _ := TryTieredSettle(info, params)
@@ -132,7 +132,7 @@ func TestTryTieredSettle_PreConsumeMatchesPostConsume(t *testing.T) {
 }
 
 func TestTryTieredSettle_PostConsumeOverPreConsume(t *testing.T) {
-	info := makeRelayInfo(flatExpr, 1.0, 1000, 500)
+	info := makeBillingRelayInfo(flatExpr, 1.0, 1000, 500)
 	preConsumed := info.FinalPreConsumedQuota // 3500
 
 	// Actual usage is higher than estimated
@@ -151,7 +151,7 @@ func TestTryTieredSettle_PostConsumeOverPreConsume(t *testing.T) {
 }
 
 func TestTryTieredSettle_PostConsumeUnderPreConsume(t *testing.T) {
-	info := makeRelayInfo(flatExpr, 1.0, 1000, 500)
+	info := makeBillingRelayInfo(flatExpr, 1.0, 1000, 500)
 	preConsumed := info.FinalPreConsumedQuota // 3500
 
 	// Actual usage is lower than estimated
@@ -174,7 +174,7 @@ func TestTryTieredSettle_PostConsumeUnderPreConsume(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestTryTieredSettle_ExactBoundary(t *testing.T) {
-	info := makeRelayInfo(sonnetTieredExpr, 1.0, 200000, 1000)
+	info := makeBillingRelayInfo(sonnetTieredExpr, 1.0, 200000, 1000)
 
 	// p == 200000 => standard tier (p <= 200000)
 	ok, quota, result := TryTieredSettle(info, billingexpr.TokenParams{P: 200000, C: 1000})
@@ -191,7 +191,7 @@ func TestTryTieredSettle_ExactBoundary(t *testing.T) {
 }
 
 func TestTryTieredSettle_BoundaryPlusOne(t *testing.T) {
-	info := makeRelayInfo(sonnetTieredExpr, 1.0, 200000, 1000)
+	info := makeBillingRelayInfo(sonnetTieredExpr, 1.0, 200000, 1000)
 
 	// p == 200001 => crosses to long_context tier
 	ok, quota, result := TryTieredSettle(info, billingexpr.TokenParams{P: 200001, C: 1000})
@@ -211,7 +211,7 @@ func TestTryTieredSettle_BoundaryPlusOne(t *testing.T) {
 }
 
 func TestTryTieredSettle_ZeroTokens(t *testing.T) {
-	info := makeRelayInfo(flatExpr, 1.0, 0, 0)
+	info := makeBillingRelayInfo(flatExpr, 1.0, 0, 0)
 
 	ok, quota, result := TryTieredSettle(info, billingexpr.TokenParams{P: 0, C: 0})
 	if !ok {
@@ -226,7 +226,7 @@ func TestTryTieredSettle_ZeroTokens(t *testing.T) {
 }
 
 func TestTryTieredSettle_HugeTokens(t *testing.T) {
-	info := makeRelayInfo(flatExpr, 1.0, 10000000, 5000000)
+	info := makeBillingRelayInfo(flatExpr, 1.0, 10000000, 5000000)
 
 	ok, quota, _ := TryTieredSettle(info, billingexpr.TokenParams{P: 10000000, C: 5000000})
 	if !ok {
@@ -239,7 +239,7 @@ func TestTryTieredSettle_HugeTokens(t *testing.T) {
 }
 
 func TestTryTieredSettle_CacheTokensAffectSettlement(t *testing.T) {
-	info := makeRelayInfo(cacheExpr, 1.0, 1000, 500)
+	info := makeBillingRelayInfo(cacheExpr, 1.0, 1000, 500)
 
 	// Without cache tokens
 	ok1, quota1, _ := TryTieredSettle(info, billingexpr.TokenParams{P: 1000, C: 500})
@@ -271,7 +271,7 @@ func TestTryTieredSettle_CacheTokensAffectSettlement(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestTryTieredSettle_RequestProbeInfluencesBilling(t *testing.T) {
-	info := makeRelayInfo(probeExpr, 1.0, 1000, 500)
+	info := makeBillingRelayInfo(probeExpr, 1.0, 1000, 500)
 	info.BillingRequestInput = &billingexpr.RequestInput{
 		Body: []byte(`{"service_tier":"fast"}`),
 	}
@@ -290,7 +290,7 @@ func TestTryTieredSettle_RequestProbeInfluencesBilling(t *testing.T) {
 }
 
 func TestTryTieredSettle_NoRequestInput_FallsBackToDefault(t *testing.T) {
-	info := makeRelayInfo(probeExpr, 1.0, 1000, 500)
+	info := makeBillingRelayInfo(probeExpr, 1.0, 1000, 500)
 	// No BillingRequestInput set — param("service_tier") returns nil, not "fast"
 
 	ok, quota, result := TryTieredSettle(info, billingexpr.TokenParams{P: 1000, C: 500})
@@ -311,7 +311,7 @@ func TestTryTieredSettle_NoRequestInput_FallsBackToDefault(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestTryTieredSettle_GroupRatioScaling(t *testing.T) {
-	info := makeRelayInfo(flatExpr, 1.5, 1000, 500)
+	info := makeBillingRelayInfo(flatExpr, 1.5, 1000, 500)
 
 	ok, quota, _ := TryTieredSettle(info, billingexpr.TokenParams{P: 1000, C: 500})
 	if !ok {
@@ -324,7 +324,7 @@ func TestTryTieredSettle_GroupRatioScaling(t *testing.T) {
 }
 
 func TestTryTieredSettle_GroupRatioZero(t *testing.T) {
-	info := makeRelayInfo(flatExpr, 0, 1000, 500)
+	info := makeBillingRelayInfo(flatExpr, 0, 1000, 500)
 
 	ok, quota, _ := TryTieredSettle(info, billingexpr.TokenParams{P: 1000, C: 500})
 	if !ok {

@@ -52,11 +52,10 @@ func seedTestTokenInDept(t *testing.T, userId int, deptId int, name string, rema
 	return token
 }
 
-// --- AddToken without dept quota pre-validation ---
+// --- AddToken dept quota enforcement ---
 
-// TestAddToken_NoDeptQuotaPreValidation verifies that adding a token exceeding dept quota
-// is now allowed (pre-validation removed, runtime enforcement handles it).
-func TestAddToken_NoDeptQuotaPreValidation(t *testing.T) {
+// TestAddToken_DeptQuotaExceedRejected verifies that adding a token exceeding dept quota is rejected.
+func TestAddToken_DeptQuotaExceedRejected(t *testing.T) {
 	setupDeptQuotaTestDB(t)
 	dept := seedTestDept(t, 1, "no-precheck", 10000)
 	seedTestTokenInDept(t, 1, dept.Id, "existing", 8000)
@@ -72,8 +71,8 @@ func TestAddToken_NoDeptQuotaPreValidation(t *testing.T) {
 	AddToken(ctx)
 
 	resp := decodeAPIResponse(t, recorder)
-	if !resp.Success {
-		t.Fatalf("expected AddToken to succeed without pre-validation, got: %s", resp.Message)
+	if resp.Success {
+		t.Fatalf("expected AddToken to fail when exceeding dept quota, but it succeeded")
 	}
 }
 
@@ -98,11 +97,10 @@ func TestAddToken_DeptQuotaWithinLimit(t *testing.T) {
 	}
 }
 
-// --- UpdateToken without dept quota pre-validation ---
+// --- UpdateToken dept quota enforcement ---
 
-// TestUpdateToken_NoDeptQuotaPreValidation verifies that updating a token to exceed dept quota
-// is now allowed (pre-validation removed).
-func TestUpdateToken_NoDeptQuotaPreValidation(t *testing.T) {
+// TestUpdateToken_DeptQuotaExceedRejected verifies that updating a token to exceed dept quota is rejected.
+func TestUpdateToken_DeptQuotaExceedRejected(t *testing.T) {
 	setupDeptQuotaTestDB(t)
 	dept := seedTestDept(t, 1, "no-precheck-update", 10000)
 	token := seedTestTokenInDept(t, 1, dept.Id, "to-update", 3000)
@@ -120,8 +118,8 @@ func TestUpdateToken_NoDeptQuotaPreValidation(t *testing.T) {
 	UpdateToken(ctx)
 
 	resp := decodeAPIResponse(t, recorder)
-	if !resp.Success {
-		t.Fatalf("expected UpdateToken to succeed without pre-validation, got: %s", resp.Message)
+	if resp.Success {
+		t.Fatalf("expected UpdateToken to fail when exceeding dept quota, but it succeeded")
 	}
 }
 
