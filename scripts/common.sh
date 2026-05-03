@@ -33,7 +33,7 @@ PANEL_FRONTEND_PID_FILE="./panel-frontend-dev.pid"
 DOCS_DIR="./docs-site"
 DOCS_PID_FILE="./docs-dev.pid"
 DOCS_PORT=5175
-DEV_COMPOSE_FILE="./docker-compose.dev.yml"
+DEV_COMPOSE_FILE="./docker-compose.infra.yml"
 
 # --- Registry 镜像仓库 ---
 REGISTRY_URL="${REGISTRY_URL:-}"
