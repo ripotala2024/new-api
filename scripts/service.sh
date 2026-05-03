@@ -10,7 +10,7 @@ dev_ensure_infra() {
     fi
     print_step "启动开发基础设施（PG + Redis）..."
     docker compose -f "$DEV_COMPOSE_FILE" up -d
-    print_info "基础设施已就绪（PG: localhost:5432, Redis: localhost:6379）"
+    print_info "基础设施已就绪（PG: localhost:5432, Redis: localhost:6380）"
 }
 
 dev_stop_infra() {
