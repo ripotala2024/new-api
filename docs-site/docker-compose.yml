@@ -1,0 +1,21 @@
+version: '3.8'
+
+services:
+  docs-site:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: lingmiao-docs-site
+    ports:
+      - "8080:80"
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+    labels:
+      - "com.docker.compose.project=lingmiao-docs"
+    networks:
+      - docs-network
+
+networks:
+  docs-network:
+    driver: bridge
