@@ -592,8 +592,49 @@ docker_exec_shell() {
     docker exec -it "$APP_NAME" sh
 }
 
+_docker_check_image_tag() {
+    local svc="$1"
+    case "$svc" in
+        new-api)
+            if [[ -z "${IMAGE_TAG:-}" ]]; then
+                print_error "IMAGE_TAG 未设置，请先在 .env 中配置版本号"
+                return 1
+            fi
+            ;;
+        new-api-3001)
+            if [[ -z "${IMAGE_TAG_3001:-}" ]]; then
+                if ! grep -q "^IMAGE_TAG_3001=" "$SCRIPT_DIR/.env" 2>/dev/null; then
+                    echo "IMAGE_TAG_3001=" >> "$SCRIPT_DIR/.env"
+                    print_warn "已在 .env 中添加 IMAGE_TAG_3001 变量，请填写版本号后重试"
+                else
+                    print_error "IMAGE_TAG_3001 为空，请在 .env 中填写版本号"
+                fi
+                return 1
+            fi
+            ;;
+    esac
+    return 0
+}
+
 docker_pull() {
     local target="${1:-}"
+
+    if [[ -z "$target" || "$target" == "all" ]]; then
+        local svc
+        for svc in new-api new-api-3001; do
+            _docker_check_image_tag "$svc" || return 1
+        done
+    else
+        local resolved
+        resolved=$(_docker_resolve_target "$target")
+        if [[ -z "$resolved" ]]; then
+            print_error "未知目标: $target (可选: 3000, 3001, all)"
+            return 1
+        fi
+        local svc
+        svc=$(echo "$resolved" | awk '{print $1}')
+        _docker_check_image_tag "$svc" || return 1
+    fi
 
     registry_login || return 1
 
@@ -609,14 +650,7 @@ docker_pull() {
         done
         print_info "镜像拉取完成"
     else
-        local resolved
-        resolved=$(_docker_resolve_target "$target")
-        if [[ -z "$resolved" ]]; then
-            print_error "未知目标: $target (可选: 3000, 3001, all)"
-            return 1
-        fi
-        local svc img
-        svc=$(echo "$resolved" | awk '{print $1}')
+        local img
         img=$(_docker_resolve_image "$svc")
         if [[ -z "$img" ]]; then
             print_error "无法解析 $svc 的镜像地址"
