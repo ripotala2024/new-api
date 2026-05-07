@@ -18,6 +18,10 @@ K3D_CONFIG="./deploy/k3d/k3d-config.yaml"
 K3D_CLUSTER_NAME="new-api-dev"
 K3D_DEPLOY_DIR="./deploy/k3d"
 HEALTH_URL="http://localhost:${APP_PORT}/api/status"
+# --- 蓝绿部署 ---
+APP_PORT_3001=3001
+APP_SERVICE_3001="new-api-3001"
+HEALTH_URL_3001="http://localhost:${APP_PORT_3001}/api/status"
 BACKUP_DIR="./backups"
 VERSION_FILE="./VERSION"
 DATA_DIR="./data"
