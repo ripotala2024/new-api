@@ -12,20 +12,20 @@ NC='\033[0m'
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# 清理函数：退出时杀掉所有子进程
+PIDS=()
+
+# 清理函数：退出时杀掉所有子进程树
 cleanup() {
     echo ""
     echo -e "${YELLOW}正在停止所有服务...${NC}"
-    if [ -n "$FRONTEND_PID" ] && kill -0 "$FRONTEND_PID" 2>/dev/null; then
-        kill "$FRONTEND_PID" 2>/dev/null
-        wait "$FRONTEND_PID" 2>/dev/null
-        echo -e "${GREEN}✓ 前端服务已停止${NC}"
-    fi
-    if [ -n "$BACKEND_PID" ] && kill -0 "$BACKEND_PID" 2>/dev/null; then
-        kill "$BACKEND_PID" 2>/dev/null
-        wait "$BACKEND_PID" 2>/dev/null
-        echo -e "${GREEN}✓ 后端服务已停止${NC}"
-    fi
+    for pid in "${PIDS[@]}"; do
+        if kill -0 "$pid" 2>/dev/null; then
+            # 杀掉进程及其子进程
+            pkill -P "$pid" 2>/dev/null
+            kill "$pid" 2>/dev/null
+        fi
+    done
+    wait 2>/dev/null
     echo -e "${GREEN}所有服务已停止${NC}"
     exit 0
 }
@@ -113,6 +113,7 @@ if ! command -v bun &> /dev/null; then
 fi
 (cd web/default && bun run dev) &
 FRONTEND_PID=$!
+PIDS+=($FRONTEND_PID)
 sleep 3
 if kill -0 "$FRONTEND_PID" 2>/dev/null; then
     echo -e "${GREEN}✓ 前端服务已启动 (PID: $FRONTEND_PID, 端口: 3001)${NC}"
@@ -136,10 +137,12 @@ echo -e "${GREEN}服务启动中...${NC}"
 echo -e "${YELLOW}按 Ctrl+C 停止所有服务${NC}"
 echo ""
 
-# 启动后端（前台运行，Ctrl+C 触发 cleanup）
+# 启动后端
 ./new-api &
 BACKEND_PID=$!
+PIDS+=($BACKEND_PID)
 
-# 等待任一子进程退出
-wait -n "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null
+# 等待所有子进程，Ctrl+C 触发 cleanup
+set +e
+wait
 cleanup
