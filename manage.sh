@@ -107,7 +107,7 @@ main() {
         deploy)  do_deploy "${extra_args[@]+"${extra_args[@]}"}" ;;
         pull)
             if [[ "$CURRENT_MODE" != "docker" ]]; then
-                print_error "pull 命令仅支持 docker 模式（当前: $CURRENT_MODE）"
+                print_error "pull 命令仅支持 docker 模式 (当前: $CURRENT_MODE)"
                 exit 1
             fi
             docker_pull "${extra_args[@]+"${extra_args[@]}"}"
