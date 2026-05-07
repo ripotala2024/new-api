@@ -404,10 +404,11 @@ _docker_compose_quiet() {
 _docker_resolve_image() {
     local svc="$1"
     case "$svc" in
-        new-api)   echo "${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api:${IMAGE_TAG:-latest}" ;;
-        panel)     echo "${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-panel:${PANEL_IMAGE_TAG:-latest}" ;;
-        docs-site) echo "${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-docs:${DOCS_IMAGE_TAG:-latest}" ;;
-        *)         echo "" ;;
+        new-api)      echo "${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api:${IMAGE_TAG:-latest}" ;;
+        new-api-3001) echo "${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api:${IMAGE_TAG_3001:-latest}" ;;
+        panel)        echo "${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-panel:${PANEL_IMAGE_TAG:-latest}" ;;
+        docs-site)    echo "${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-docs:${DOCS_IMAGE_TAG:-latest}" ;;
+        *)            echo "" ;;
     esac
 }
 
@@ -415,12 +416,13 @@ _docker_resolve_image() {
 _docker_resolve_target() {
     local target="$1"
     case "$target" in
-        panel)     echo "panel panel" ;;       # service profile
-        docs|doc)  echo "docs-site docs" ;;
-        new-api)   echo "new-api" ;;
-        redis)     echo "redis" ;;
-        postgres|pg) echo "postgres" ;;
-        *)         echo "" ;;
+        3000|new-api)      echo "new-api" ;;
+        3001|new-api-3001) echo "new-api-3001" ;;
+        panel)             echo "panel panel" ;;
+        docs|doc)          echo "docs-site docs" ;;
+        redis)             echo "redis" ;;
+        postgres|pg)       echo "postgres" ;;
+        *)                 echo "" ;;
     esac
 }
 
@@ -570,24 +572,60 @@ docker_deploy() {
 docker_status() {
     echo ""
     print_step "服务状态："
-    COMPOSE_PROFILES=panel,docs docker compose -f "$COMPOSE_FILE" ps -a
+    docker compose -f "$COMPOSE_FILE" ps -a
     echo ""
     print_step "健康检查："
     if curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
-        print_info "new-api 健康检查通过"
+        print_info "new-api (3000) 健康检查通过"
     else
-        print_warn "new-api 健康检查失败"
+        print_warn "new-api (3000) 健康检查失败"
     fi
-    if curl -sf "http://localhost:9090/api/health" >/dev/null 2>&1; then
-        print_info "panel 健康检查通过"
+    if curl -sf "$HEALTH_URL_3001" >/dev/null 2>&1; then
+        print_info "new-api-3001 (3001) 健康检查通过"
     else
-        print_warn "panel 健康检查失败（可能未启动）"
+        print_warn "new-api-3001 (3001) 健康检查失败（可能未启动）"
     fi
 }
 
 docker_exec_shell() {
     print_step "进入 $APP_NAME 容器..."
     docker exec -it "$APP_NAME" sh
+}
+
+docker_pull() {
+    local target="${1:-}"
+
+    registry_login || return 1
+
+    if [[ -z "$target" || "$target" == "all" ]]; then
+        print_step "拉取所有 new-api 镜像..."
+        local svc img
+        for svc in new-api new-api-3001; do
+            img=$(_docker_resolve_image "$svc")
+            if [[ -n "$img" ]]; then
+                print_step "拉取 $svc: $img"
+                docker pull "$img"
+            fi
+        done
+        print_info "镜像拉取完成"
+    else
+        local resolved
+        resolved=$(_docker_resolve_target "$target")
+        if [[ -z "$resolved" ]]; then
+            print_error "未知目标: $target (可选: 3000, 3001, all)"
+            return 1
+        fi
+        local svc img
+        svc=$(echo "$resolved" | awk '{print $1}')
+        img=$(_docker_resolve_image "$svc")
+        if [[ -z "$img" ]]; then
+            print_error "无法解析 $svc 的镜像地址"
+            return 1
+        fi
+        print_step "拉取 $svc: $img"
+        docker pull "$img"
+        print_info "$svc 镜像拉取完成"
+    fi
 }
 
 # === k3s 模式 ===
