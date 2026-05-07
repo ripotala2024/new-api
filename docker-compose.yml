@@ -1,17 +1,8 @@
 # New-API Docker Compose Configuration
 #
-# 包含: new-api 应用 + PG + Redis + Panel(可选) + Docs(可选)
+# 包含: new-api 应用 + new-api-3001 蓝绿部署 + PG + Redis
 # 部署: docker compose up -d
-# 访问: http://localhost:3000
-#
-# Panel 运维面板 (可选):
-#   本地全栈: docker compose --profile panel up -d
-#   外网单独: NEWAPI_DB_DSN=postgresql://... docker compose --profile panel up -d panel
-#   访问: http://localhost:9090
-#
-# Docs 文档站 (可选):
-#   启动: docker compose --profile docs up -d
-#   访问: http://localhost:30080
+# 访问: http://localhost:3000 (主) / http://localhost:3001 (蓝绿)
 #
 # ⚠️  IMPORTANT: Change all default passwords before deploying to production!
 
@@ -35,6 +26,34 @@ services:
       - ERROR_LOG_ENABLED=true
       - BATCH_UPDATE_ENABLED=true
       - NODE_NAME=new-api-node-1
+    depends_on:
+      - redis
+      - postgres
+    networks:
+      - new-api-network
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/api/status | grep -o '\"success\":\\s*true' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  new-api-3001:
+    image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api:${IMAGE_TAG_3001:-latest}
+    container_name: new-api-3001
+    restart: always
+    command: --log-dir /app/logs
+    ports:
+      - "3001:3000"
+    volumes:
+      - ./data/3001:/data
+      - ./logs/3001:/app/logs
+    environment:
+      - SQL_DSN=postgresql://root:123456@postgres:5432/new-api
+      - REDIS_CONN_STRING=redis://:123456@redis:6379
+      - TZ=Asia/Shanghai
+      - ERROR_LOG_ENABLED=true
+      - BATCH_UPDATE_ENABLED=true
+      - NODE_NAME=new-api-3001
     depends_on:
       - redis
       - postgres
@@ -126,41 +145,6 @@ services:
 #      - new-api-network
 #    ports:
 #      - "3306:3306"  # Uncomment if you need to access MySQL from outside Docker
-
-
-  panel:
-    profiles: ["panel"]
-    image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-panel:${PANEL_IMAGE_TAG:-latest}
-    container_name: panel
-    restart: always
-    ports:
-      - "9090:9090"
-    volumes:
-      - ./data/panel:/data
-    environment:
-      - NEWAPI_DB_DSN=postgresql://root:123456@postgres:5432/new-api
-      - MONITOR_SQLITE_PATH=/data/monitor.db
-      - MONITOR_POLL_INTERVAL=30s
-      - JWT_SECRET=change-me-in-production
-      - ADMIN_PASSWORD=admin123
-      - TZ=Asia/Shanghai
-    networks:
-      - new-api-network
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O - http://localhost:9090/api/health || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-
-  docs-site:
-    profiles: ["docs"]
-    image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/new-api-docs:${DOCS_IMAGE_TAG:-latest}
-    container_name: docs-site
-    restart: always
-    ports:
-      - "30080:80"
-    networks:
-      - new-api-network
 
 networks:
   new-api-network:
