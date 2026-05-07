@@ -44,9 +44,9 @@ REGISTRY_URL="${REGISTRY_URL:-}"
 REGISTRY_USERNAME="${REGISTRY_USERNAME:-}"
 REGISTRY_PASSWORD="${REGISTRY_PASSWORD:-}"
 REGISTRY_NAMESPACE="${REGISTRY_NAMESPACE:-}"
-REGISTRY_IMAGES=("new-api" "new-api-panel" "new-api-docs")
-REGISTRY_DOCKERFILES=("Dockerfile" "panel/Dockerfile" "docs-site/Dockerfile")
-REGISTRY_CONTEXTS=("." "./panel" "./docs-site")
+REGISTRY_IMAGES=("new-api")
+REGISTRY_DOCKERFILES=("Dockerfile")
+REGISTRY_CONTEXTS=(".")
 
 # --- 国内镜像加速（.env 可覆盖）---
 GITHUB_PROXY="${GITHUB_PROXY:-}"

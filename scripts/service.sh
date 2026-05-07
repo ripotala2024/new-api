@@ -388,7 +388,7 @@ dev_status() {
 # 可用服务及其 profile 映射
 # 核心服务（无 profile）: new-api, redis, postgres
 # 可选服务（有 profile）: panel(panel), docs-site(docs)
-DOCKER_PROFILE_SERVICES=("panel" "docs-site")
+DOCKER_PROFILE_SERVICES=()
 DOCKER_CORE_SERVICES=("new-api" "new-api-3001" "redis" "postgres")
 
 # 静默执行 docker compose 命令，失败时输出错误信息
