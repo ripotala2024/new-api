@@ -47,6 +47,7 @@ import GroupTable from './components/GroupTable';
 import AutoGroupList from './components/AutoGroupList';
 import GroupGroupRatioRules from './components/GroupGroupRatioRules';
 import GroupSpecialUsableRules from './components/GroupSpecialUsableRules';
+import TagUsableGroupRules from './components/TagUsableGroupRules';
 
 const { Text, Title, Paragraph } = Typography;
 
@@ -178,6 +179,10 @@ export default function GroupRatioSettings(props) {
     }));
   }, []);
 
+  const handleTagUsableGroupsChange = useCallback((value) => {
+    setInputs((prev) => ({ ...prev, TagUsableGroups: value }));
+  }, []);
+
   const dv = dataVersionRef.current;
 
   const renderVisualMode = () => (
@@ -191,6 +196,18 @@ export default function GroupRatioSettings(props) {
           groupRatio={inputs.GroupRatio}
           userUsableGroups={inputs.UserUsableGroups}
           onChange={handleGroupTableChange}
+        />
+      </Form.Section>
+
+      <Form.Section text={t('标签可用分组')}>
+        <Text type='tertiary' size='small' style={{ display: 'block', marginBottom: 12 }}>
+          {t('按标签控制用户可见分组。有标签的用户只能看到标签关联的分组，完全替换默认列表')}
+        </Text>
+        <TagUsableGroupRules
+          key={`tug_${dv}`}
+          value={inputs.TagUsableGroups}
+          groupNames={groupNames}
+          onChange={handleTagUsableGroupsChange}
         />
       </Form.Section>
 

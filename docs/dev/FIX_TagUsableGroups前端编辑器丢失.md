@@ -29,9 +29,19 @@
 2. `inputs` state 添加 `TagUsableGroups: ''`
 3. `renderManualMode()` 中在"用户可选分组"TextArea 之后插入"标签可用分组"TextArea
 
-### 方案 B（可视化编辑模式）— 待实施
+### 方案 B（可视化编辑模式）— 已完成
 
-在 `renderVisualMode()` 中新增 `Form.Section`，提供标签可用分组的可视化编辑组件。
+新建组件：`web/classic/src/pages/Setting/Ratio/components/TagUsableGroupRules.jsx`
+
+修改文件：`web/classic/src/pages/Setting/Ratio/GroupRatioSettings.jsx`
+
+实现内容：
+1. 新建 `TagUsableGroupRules` 可视化编辑组件，参照 `GroupSpecialUsableRules` 模式
+   - 按标签名分组，每个标签一个可折叠卡片
+   - 卡片内展示分组名 + 展示描述列表，支持增删改
+   - 底部提供"添加标签"入口（Input + Button）
+2. `GroupRatioSettings.jsx` 中 import 组件、添加 `handleTagUsableGroupsChange` callback
+3. `renderVisualMode()` 在"分组管理"Section 之后插入"标签可用分组"Section
 
 ## 经验教训
 
