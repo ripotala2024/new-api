@@ -12,13 +12,33 @@ NC='\033[0m'
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+# 清理函数：退出时杀掉所有子进程
+cleanup() {
+    echo ""
+    echo -e "${YELLOW}正在停止所有服务...${NC}"
+    if [ -n "$FRONTEND_PID" ] && kill -0 "$FRONTEND_PID" 2>/dev/null; then
+        kill "$FRONTEND_PID" 2>/dev/null
+        wait "$FRONTEND_PID" 2>/dev/null
+        echo -e "${GREEN}✓ 前端服务已停止${NC}"
+    fi
+    if [ -n "$BACKEND_PID" ] && kill -0 "$BACKEND_PID" 2>/dev/null; then
+        kill "$BACKEND_PID" 2>/dev/null
+        wait "$BACKEND_PID" 2>/dev/null
+        echo -e "${GREEN}✓ 后端服务已停止${NC}"
+    fi
+    echo -e "${GREEN}所有服务已停止${NC}"
+    exit 0
+}
+
+trap cleanup SIGINT SIGTERM
+
 echo -e "${BLUE}========================================${NC}"
 echo -e "${BLUE}  New-API 开发模式快速启动${NC}"
 echo -e "${BLUE}========================================${NC}"
 echo ""
 
 # 1. 检查 Go 环境
-echo -e "${YELLOW}[1/6]${NC} 检查 Go 环境..."
+echo -e "${YELLOW}[1/7]${NC} 检查 Go 环境..."
 if ! command -v go &> /dev/null; then
     echo -e "${RED}✗ 错误: 未找到 go 命令${NC}"
     exit 1
@@ -27,7 +47,7 @@ echo -e "${GREEN}✓ Go 版本: $(go version | awk '{print $3}')${NC}"
 echo ""
 
 # 2. 检查数据库连接
-echo -e "${YELLOW}[2/6]${NC} 检查数据库连接..."
+echo -e "${YELLOW}[2/7]${NC} 检查数据库连接..."
 
 # 检查 PostgreSQL
 if docker ps --filter "name=postgres" --format "{{.Names}}" | grep -q "postgres"; then
@@ -49,7 +69,7 @@ fi
 echo ""
 
 # 3. 加载环境变量
-echo -e "${YELLOW}[3/6]${NC} 加载环境变量..."
+echo -e "${YELLOW}[3/7]${NC} 加载环境变量..."
 if [ -f ".env.local" ]; then
     export $(grep -v '^#' .env.local | xargs)
     echo -e "${GREEN}✓ 已加载 .env.local${NC}"
@@ -63,7 +83,7 @@ fi
 echo ""
 
 # 4. 准备前端占位文件（开发模式）
-echo -e "${YELLOW}[4/6]${NC} 准备前端占位文件..."
+echo -e "${YELLOW}[4/7]${NC} 准备前端占位文件..."
 mkdir -p web/default/dist web/classic/dist
 if [ ! -f "web/default/dist/index.html" ]; then
     echo '<!doctype html><html><head><title>dev</title></head><body>use frontend dev server</body></html>' > web/default/dist/index.html
@@ -74,8 +94,8 @@ fi
 echo -e "${GREEN}✓ 前端占位文件已就绪${NC}"
 echo ""
 
-# 5. 编译项目
-echo -e "${YELLOW}[5/6]${NC} 编译项目..."
+# 5. 编译后端
+echo -e "${YELLOW}[5/7]${NC} 编译后端..."
 if [ ! -f "new-api" ] || [ "main.go" -nt "new-api" ]; then
     echo -e "${BLUE}正在编译...${NC}"
     go build -o new-api .
@@ -85,17 +105,41 @@ else
 fi
 echo ""
 
-# 6. 启动服务
-echo -e "${YELLOW}[6/6]${NC} 启动 New-API 服务..."
+# 6. 启动前端开发服务器
+echo -e "${YELLOW}[6/7]${NC} 启动前端开发服务器..."
+if ! command -v bun &> /dev/null; then
+    echo -e "${RED}✗ 错误: 未找到 bun 命令${NC}"
+    exit 1
+fi
+(cd web/default && bun run dev) &
+FRONTEND_PID=$!
+sleep 3
+if kill -0 "$FRONTEND_PID" 2>/dev/null; then
+    echo -e "${GREEN}✓ 前端服务已启动 (PID: $FRONTEND_PID, 端口: 3001)${NC}"
+else
+    echo -e "${RED}✗ 前端服务启动失败${NC}"
+    exit 1
+fi
+echo ""
+
+# 7. 启动后端服务
+echo -e "${YELLOW}[7/7]${NC} 启动后端服务..."
 echo -e "${BLUE}----------------------------------------${NC}"
 echo -e "${GREEN}环境配置:${NC}"
+echo -e "  后端:   ${BLUE}http://localhost:3000${NC}"
+echo -e "  前端:   ${BLUE}http://localhost:3001${NC}"
 echo -e "  数据库: ${BLUE}${SQL_DSN}${NC}"
 echo -e "  Redis:  ${BLUE}${REDIS_CONN_STRING}${NC}"
 echo -e "${BLUE}----------------------------------------${NC}"
 echo ""
 echo -e "${GREEN}服务启动中...${NC}"
-echo -e "${YELLOW}按 Ctrl+C 停止服务${NC}"
+echo -e "${YELLOW}按 Ctrl+C 停止所有服务${NC}"
 echo ""
 
-# 启动服务
-./new-api
+# 启动后端（前台运行，Ctrl+C 触发 cleanup）
+./new-api &
+BACKEND_PID=$!
+
+# 等待任一子进程退出
+wait -n "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null
+cleanup
