@@ -23,7 +23,7 @@ tiktoken_cache
 .gomodcache/
 .cache
 web/bun.lock
-plans
+
 .claude
 .cursor
 
