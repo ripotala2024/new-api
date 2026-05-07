@@ -31,7 +31,8 @@ show_help() {
     echo "  stop [target]      停止服务（可指定 new-api|panel|docs|all，默认 new-api）"
     echo "  restart [target]   重启服务（可指定 new-api|panel|docs|all，默认 new-api）"
     echo "  status             查看服务状态"
-    echo "  deploy [target]    拉取最新镜像并更新（可指定 new-api|panel|docs|all，默认 new-api）"
+    echo "  pull [target]      拉取镜像（可指定 3000|3001|all，默认 all，仅 docker 模式）"
+    echo "  deploy [target]    拉取最新镜像并更新（可指定 new-api|3000|3001|all，默认 new-api）"
     echo ""
     echo "构建:"
     echo "  build [target]     构建（backend|frontend|all|docker|panel|docs，默认 all）"
@@ -104,6 +105,13 @@ main() {
         restart) do_restart "${extra_args[@]+"${extra_args[@]}"}" ;;
         status)  do_status ;;
         deploy)  do_deploy "${extra_args[@]+"${extra_args[@]}"}" ;;
+        pull)
+            if [[ "$CURRENT_MODE" != "docker" ]]; then
+                print_error "pull 命令仅支持 docker 模式（当前: $CURRENT_MODE）"
+                exit 1
+            fi
+            docker_pull "${extra_args[@]+"${extra_args[@]}"}"
+            ;;
 
         build)
             local target="${extra_args[0]:-all}"
