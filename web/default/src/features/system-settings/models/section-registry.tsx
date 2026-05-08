@@ -3,7 +3,6 @@ import { IoNetDeploymentSettingsSection } from '../integrations/ionet-deployment
 import type { ModelSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
 import { ClaudeSettingsCard } from './claude-settings-card'
-import { DynamicPricingCard } from './dynamic-pricing-card'
 import { GeminiSettingsCard } from './gemini-settings-card'
 import { GlobalSettingsCard } from './global-settings-card'
 import { GrokSettingsCard } from './grok-settings-card'
@@ -138,16 +137,6 @@ const MODELS_SECTIONS = [
           enabled: settings['model_deployment.ionet.enabled'],
           apiKey: settings['model_deployment.ionet.api_key'],
         }}
-      />
-    ),
-  },
-  {
-    id: 'dynamic-pricing',
-    titleKey: 'Dynamic Pricing',
-    descriptionKey: 'Configure tiered pricing rules by input token count',
-    build: (settings: ModelSettings) => (
-      <DynamicPricingCard
-        defaultValue={settings.DynamicPricing ?? ''}
       />
     ),
   },
