@@ -28,6 +28,10 @@ DATA_DIR="./data"
 EXPORT_DIR="./data/backup"
 MODE_FILE="./.manage-mode"
 
+# --- COS 备份上传 ---
+COS_BACKUP_BUCKET="${COS_BACKUP_BUCKET:-}"
+COS_BACKUP_PATH="${COS_BACKUP_PATH:-/new-api/backups}"
+
 # --- Dev 模式：Panel / Docs ---
 PANEL_DIR="./panel"
 PANEL_BINARY="./panel/panel"
