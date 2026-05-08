@@ -50,7 +50,7 @@ echo ""
 echo -e "${YELLOW}[2/7]${NC} 检查数据库连接..."
 
 # 检查 PostgreSQL
-if docker ps --filter "name=postgres" --format "{{.Names}}" | grep -q "postgres"; then
+if docker ps --filter "name=new-api-dev-pg" --format "{{.Names}}" | grep -q "new-api-dev-pg"; then
     echo -e "${GREEN}✓ PostgreSQL 容器运行中${NC}"
 else
     echo -e "${RED}✗ PostgreSQL 容器未运行${NC}"
@@ -59,7 +59,7 @@ else
 fi
 
 # 检查 Redis
-if docker ps --filter "name=redis" --format "{{.Names}}" | grep -q "redis"; then
+if docker ps --filter "name=new-api-dev-redis" --format "{{.Names}}" | grep -q "new-api-dev-redis"; then
     echo -e "${GREEN}✓ Redis 容器运行中${NC}"
 else
     echo -e "${RED}✗ Redis 容器未运行${NC}"
