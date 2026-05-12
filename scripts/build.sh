@@ -69,7 +69,7 @@ build_docker_image() {
 
     # 构建新镜像
     print_step "构建 Docker 镜像: ${image_tag} (v${version})..."
-    if ! docker build -t "$image_tag" .; then
+    if ! DOCKER_BUILDKIT=1 docker build -t "$image_tag" .; then
         print_error "Docker 镜像构建失败"
         if [[ -n "${backup_tag:-}" ]]; then
             print_info "旧镜像备份仍在: ${backup_tag}"
