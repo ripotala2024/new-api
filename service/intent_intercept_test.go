@@ -3,7 +3,9 @@ package service
 import (
 	"testing"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -228,4 +230,41 @@ func TestMatchComboKeywords(t *testing.T) {
 			require.Equal(t, tc.want, matchComboKeywords(tc.text))
 		})
 	}
+}
+
+// ─── ResolveIntentProtocolFamily ───────────────────────────────────
+
+func TestResolveIntentProtocolFamily(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		channelType int
+		want        types.RelayFormat
+	}{
+		{"openai", constant.ChannelTypeOpenAI, types.RelayFormatOpenAI},
+		{"azure as openai", constant.ChannelTypeAzure, types.RelayFormatOpenAI},
+		{"deepseek as openai", constant.ChannelTypeDeepSeek, types.RelayFormatOpenAI},
+		{"anthropic as claude", constant.ChannelTypeAnthropic, types.RelayFormatClaude},
+		{"aws as claude", constant.ChannelTypeAws, types.RelayFormatClaude},
+		{"gemini", constant.ChannelTypeGemini, types.RelayFormatGemini},
+		{"vertex as gemini", constant.ChannelTypeVertexAi, types.RelayFormatGemini},
+		{"codex as responses", constant.ChannelTypeCodex, types.RelayFormatOpenAIResponses},
+		{"unknown type returns empty", 9999, types.RelayFormat("")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, ResolveIntentProtocolFamily(tc.channelType))
+		})
+	}
+}
+
+func TestIsInterceptableRelayFormat(t *testing.T) {
+	t.Parallel()
+	require.True(t, IsInterceptableRelayFormat(types.RelayFormatOpenAI))
+	require.True(t, IsInterceptableRelayFormat(types.RelayFormatClaude))
+	require.True(t, IsInterceptableRelayFormat(types.RelayFormatGemini))
+	require.True(t, IsInterceptableRelayFormat(types.RelayFormatOpenAIResponses))
+	require.False(t, IsInterceptableRelayFormat(types.RelayFormatEmbedding))
+	require.False(t, IsInterceptableRelayFormat(types.RelayFormatOpenAIAudio))
+	require.False(t, IsInterceptableRelayFormat(types.RelayFormatOpenAIImage))
 }
