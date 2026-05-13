@@ -1,5 +1,7 @@
 {
   "Base input and output token prices for this tier.": "Base input and output token prices for this tier.",
   "Each tier supports up to 2 conditions. The last tier without conditions is the fallback.": "Each tier supports up to 2 conditions. The last tier without conditions is the fallback.",
-  "Set separate prices for cache reads and writes.": "Set separate prices for cache reads and writes."
+  "Set separate prices for cache reads and writes.": "Set separate prices for cache reads and writes.",
+  "Route identity questions to another channel/model": "Route identity questions to another channel/model",
+  "Target channel must share the same protocol family": "Target channel must share the same protocol family"
 }
