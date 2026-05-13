@@ -97,5 +97,20 @@
   "Well-Known URL": "Well-Known URL",
   "whsec_xxx": "whsec_xxx",
   "Worker URL": "Worker URL",
-  "Xinference": "Xinference"
+  "Xinference": "Xinference",
+  "Identity Intent Intercept": "Identity Intent Intercept",
+  "Enable Intent Intercept": "Enable Intent Intercept",
+  "Route identity questions to another channel/model": "Route identity questions to another channel/model",
+  "Target channel must share the same protocol family": "Target channel must share the same protocol family",
+  "Target Channel": "Target Channel",
+  "Select target channel": "Select target channel",
+  "Target Model": "Target Model",
+  "Use Built-in Keywords": "Use Built-in Keywords",
+  "Match against built-in identity question patterns": "Match against built-in identity question patterns",
+  "Custom Keywords": "Custom Keywords",
+  "Comma-separated, e.g. who are you, what model": "Comma-separated, e.g. who are you, what model",
+  "Injected System Prompt": "Injected System Prompt",
+  "Optional override injected into target request": "Optional override injected into target request",
+  "Overrides target channel system prompt when non-empty": "Overrides target channel system prompt when non-empty",
+  "unknown": "unknown"
 }
