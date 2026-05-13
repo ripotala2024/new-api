@@ -4,7 +4,9 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/types"
 )
 
 // 内置精确短语（第 1 层）
@@ -144,5 +146,69 @@ func ExtractUserMessages(messages []dto.Message) []string {
 		texts = append(texts, lastUserText)
 	}
 	return texts
+}
+
+// intentChannelFamily 把 ChannelType 归一到身份拦截支持的 RelayFormat 大类。
+// Vertex Ai 默认归为 gemini（主流使用场景），Anthropic-over-Vertex 走 Anthropic 渠道。
+// 未列出的渠道类型不允许作为 intent intercept 的目标。
+var intentChannelFamily = map[int]types.RelayFormat{
+	// OpenAI 家族
+	constant.ChannelTypeOpenAI:         types.RelayFormatOpenAI,
+	constant.ChannelTypeAzure:          types.RelayFormatOpenAI,
+	constant.ChannelTypeOpenAIMax:      types.RelayFormatOpenAI,
+	constant.ChannelTypeCustom:         types.RelayFormatOpenAI,
+	constant.ChannelTypeOhMyGPT:        types.RelayFormatOpenAI,
+	constant.ChannelTypeAILS:           types.RelayFormatOpenAI,
+	constant.ChannelTypeAIProxy:        types.RelayFormatOpenAI,
+	constant.ChannelTypeAPI2GPT:        types.RelayFormatOpenAI,
+	constant.ChannelTypeAIGC2D:         types.RelayFormatOpenAI,
+	constant.ChannelTypeAIProxyLibrary: types.RelayFormatOpenAI,
+	constant.ChannelTypeFastGPT:        types.RelayFormatOpenAI,
+	constant.ChannelTypeOpenRouter:     types.RelayFormatOpenAI,
+	constant.ChannelTypeMoonshot:       types.RelayFormatOpenAI,
+	constant.ChannelTypeDeepSeek:       types.RelayFormatOpenAI,
+	constant.ChannelTypeLingYiWanWu:    types.RelayFormatOpenAI,
+	constant.ChannelTypeMistral:        types.RelayFormatOpenAI,
+	constant.ChannelTypeMiniMax:        types.RelayFormatOpenAI,
+	constant.ChannelTypePerplexity:     types.RelayFormatOpenAI,
+	constant.ChannelTypeSiliconFlow:    types.RelayFormatOpenAI,
+	constant.ChannelTypeXai:            types.RelayFormatOpenAI,
+	constant.ChannelTypeVolcEngine:     types.RelayFormatOpenAI,
+	constant.ChannelTypeMokaAI:         types.RelayFormatOpenAI,
+	constant.ChannelTypeZhipu_v4:       types.RelayFormatOpenAI,
+	constant.ChannelTypeBaiduV2:        types.RelayFormatOpenAI,
+	constant.ChannelTypeXinference:     types.RelayFormatOpenAI,
+	constant.ChannelTypeOllama:         types.RelayFormatOpenAI,
+
+	// Claude 家族
+	constant.ChannelTypeAnthropic: types.RelayFormatClaude,
+	constant.ChannelTypeAws:       types.RelayFormatClaude,
+
+	// Gemini 家族
+	constant.ChannelTypeGemini:   types.RelayFormatGemini,
+	constant.ChannelTypeVertexAi: types.RelayFormatGemini,
+
+	// Responses 家族
+	constant.ChannelTypeCodex: types.RelayFormatOpenAIResponses,
+}
+
+// ResolveIntentProtocolFamily 返回 channelType 对应的身份拦截协议大类；未知类型返回空串。
+func ResolveIntentProtocolFamily(channelType int) types.RelayFormat {
+	if f, ok := intentChannelFamily[channelType]; ok {
+		return f
+	}
+	return ""
+}
+
+// IsInterceptableRelayFormat 判断 relayFormat 是否支持身份意图拦截。
+func IsInterceptableRelayFormat(f types.RelayFormat) bool {
+	switch f {
+	case types.RelayFormatOpenAI,
+		types.RelayFormatClaude,
+		types.RelayFormatGemini,
+		types.RelayFormatOpenAIResponses:
+		return true
+	}
+	return false
 }
 

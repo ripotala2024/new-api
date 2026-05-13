@@ -1057,3 +1057,95 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 
 	return mediaInputs
 }
+
+// ExtractUserTexts 实现 IntentInput。
+// Input 可能是 string 或 []Input，Input.Content 可能是 string 或 []{type,text,...}。
+// 仅抽取 role=="user" 的 text（Input 为裸 string 时按 user 处理）。
+func (r *OpenAIResponsesRequest) ExtractUserTexts() []string {
+	if r == nil || len(r.Input) == 0 {
+		return nil
+	}
+
+	// 顶层 input 是一个纯字符串：直接当 user 文本处理。
+	if common.GetJsonType(r.Input) == "string" {
+		var s string
+		if err := common.Unmarshal(r.Input, &s); err == nil && s != "" {
+			return []string{s}
+		}
+		return nil
+	}
+
+	if common.GetJsonType(r.Input) != "array" {
+		return nil
+	}
+
+	var inputs []Input
+	if err := common.Unmarshal(r.Input, &inputs); err != nil {
+		return nil
+	}
+
+	var all []string
+	for _, it := range inputs {
+		if it.Role != "user" {
+			continue
+		}
+		text := extractResponsesItemText(it.Content)
+		if text == "" {
+			continue
+		}
+		all = append(all, text)
+	}
+	return pickFirstAndLast(all)
+}
+
+// extractResponsesItemText 从 Input.Content (RawMessage) 里提取 text：
+//   - 若是 string 直接返回
+//   - 若是 array，合并 type 以 "text" 或 "input_text" 结尾的条目的 text 字段
+func extractResponsesItemText(content json.RawMessage) string {
+	if len(content) == 0 {
+		return ""
+	}
+	switch common.GetJsonType(content) {
+	case "string":
+		var s string
+		_ = common.Unmarshal(content, &s)
+		return s
+	case "array":
+		var parts []map[string]any
+		if err := common.Unmarshal(content, &parts); err != nil {
+			return ""
+		}
+		var merged string
+		for _, part := range parts {
+			typeStr, _ := part["type"].(string)
+			if typeStr != "input_text" && typeStr != "text" {
+				continue
+			}
+			if text, ok := part["text"].(string); ok {
+				merged += text
+			}
+		}
+		return merged
+	}
+	return ""
+}
+
+// ExtractUserTexts 实现 IntentInput 接口。
+// 注：Message.StringContent() 已处理多模态消息，只返回 text part。
+func (r *GeneralOpenAIRequest) ExtractUserTexts() []string {
+	if r == nil {
+		return nil
+	}
+	var all []string
+	for i := range r.Messages {
+		if r.Messages[i].Role != "user" {
+			continue
+		}
+		text := r.Messages[i].StringContent()
+		if text == "" {
+			continue
+		}
+		all = append(all, text)
+	}
+	return pickFirstAndLast(all)
+}
