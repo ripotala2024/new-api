@@ -29,6 +29,7 @@ import {
   Route,
   Server,
   Settings,
+  Shield,
   SlidersHorizontal,
   Wand2,
 } from 'lucide-react'
@@ -93,6 +94,7 @@ import {
   getAllModels,
   getChannel,
   getChannelKey,
+  getChannels,
   getGroups,
   getPrefillGroups,
   refreshCodexCredential,
@@ -107,6 +109,7 @@ import {
   FIELD_PLACEHOLDERS,
   MODEL_FETCHABLE_TYPES,
   SUCCESS_MESSAGES,
+  resolveIntentProtocolFamily,
 } from '../../constants'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
@@ -336,6 +339,13 @@ export function ChannelMutateDrawer({
     queryFn: () => getPrefillGroups('model'),
   })
 
+  // Fetch all channels for intent intercept target selection
+  const { data: allChannelsData } = useQuery({
+    queryKey: ['all_channels_for_intercept'],
+    queryFn: () => getChannels({ p: 0, page_size: 1000 }),
+    enabled: open,
+  })
+
   const { copyToClipboard } = useCopyToClipboard()
 
   const {
@@ -382,6 +392,16 @@ export function ChannelMutateDrawer({
     'upstream_model_update_check_enabled'
   )
   const currentSettings = form.watch('settings')
+  const interceptEnabled = form.watch('intent_intercept_enabled')
+  const currentFamily = resolveIntentProtocolFamily(currentType ?? undefined)
+  const targetChannelOptions = useMemo(() => {
+    if (!currentFamily) return []
+    return (allChannelsData?.data?.items ?? [])
+      .filter((ch) => ch.id !== channelId)
+      .filter((ch) => resolveIntentProtocolFamily(ch.type) === currentFamily)
+      .map((ch) => ({ value: ch.id, label: `${ch.name} (ID: ${ch.id})` }))
+  }, [allChannelsData, currentFamily, channelId])
+
   const {
     unlocked: doubaoApiEditUnlocked,
     handleClick: handleApiConfigSecretClick,
@@ -3219,6 +3239,146 @@ export function ChannelMutateDrawer({
                         </FormItem>
                       )}
                     />
+
+                    <div className='space-y-3 rounded-lg border p-4'>
+                      <SubHeading
+                        title={t('Identity Intent Intercept')}
+                        icon={<Shield className='h-3.5 w-3.5' />}
+                      />
+                      <FormField
+                        control={form.control}
+                        name='intent_intercept_enabled'
+                        render={({ field }) => (
+                          <FormItem className='flex items-center justify-between'>
+                            <div className='space-y-0.5'>
+                              <FormLabel>{t('Enable Intent Intercept')}</FormLabel>
+                              <FormDescription>
+                                {t('Route identity questions to another channel/model')}
+                              </FormDescription>
+                            </div>
+                            <FormControl>
+                              <Switch checked={field.value} onCheckedChange={field.onChange} />
+                            </FormControl>
+                          </FormItem>
+                        )}
+                      />
+
+                      {interceptEnabled && (
+                        <>
+                          <div className='text-muted-foreground text-xs'>
+                            {t('Target channel must share the same protocol family')}:{' '}
+                            <code>{currentFamily ?? t('unknown')}</code>
+                          </div>
+
+                          <FormField
+                            control={form.control}
+                            name='intent_intercept_target_channel_id'
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t('Target Channel')}</FormLabel>
+                                <FormControl>
+                                  <Select
+                                    value={field.value ? String(field.value) : ''}
+                                    onValueChange={(v) => field.onChange(v ? Number(v) : null)}
+                                  >
+                                    <SelectTrigger>
+                                      <SelectValue placeholder={t('Select target channel')} />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      {targetChannelOptions.map((opt) => (
+                                        <SelectItem key={opt.value} value={String(opt.value)}>
+                                          {opt.label}
+                                        </SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+
+                          <FormField
+                            control={form.control}
+                            name='intent_intercept_target_model'
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t('Target Model')}</FormLabel>
+                                <FormControl>
+                                  <Input placeholder='gpt-4o-mini' {...field} />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+
+                          <FormField
+                            control={form.control}
+                            name='intent_intercept_use_builtin_keywords'
+                            render={({ field }) => (
+                              <FormItem className='flex items-center justify-between'>
+                                <div className='space-y-0.5'>
+                                  <FormLabel>{t('Use Built-in Keywords')}</FormLabel>
+                                  <FormDescription>
+                                    {t('Match against built-in identity question patterns')}
+                                  </FormDescription>
+                                </div>
+                                <FormControl>
+                                  <Switch checked={field.value ?? true} onCheckedChange={field.onChange} />
+                                </FormControl>
+                              </FormItem>
+                            )}
+                          />
+
+                          <FormField
+                            control={form.control}
+                            name='intent_intercept_custom_keywords'
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t('Custom Keywords')}</FormLabel>
+                                <FormControl>
+                                  <Textarea
+                                    rows={2}
+                                    placeholder={t('Comma-separated, e.g. who are you, what model')}
+                                    value={(field.value ?? []).join(', ')}
+                                    onChange={(e) =>
+                                      field.onChange(
+                                        e.target.value
+                                          .split(',')
+                                          .map((s) => s.trim())
+                                          .filter(Boolean)
+                                      )
+                                    }
+                                  />
+                                </FormControl>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+
+                          <FormField
+                            control={form.control}
+                            name='intent_intercept_system_prompt'
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t('Injected System Prompt')}</FormLabel>
+                                <FormControl>
+                                  <Textarea
+                                    rows={3}
+                                    placeholder={t('Optional override injected into target request')}
+                                    {...field}
+                                  />
+                                </FormControl>
+                                <FormDescription>
+                                  {t('Overrides target channel system prompt when non-empty')}
+                                </FormDescription>
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                        </>
+                      )}
+                    </div>
 
                     {MODEL_FETCHABLE_TYPES.has(currentType) && (
                       <div className='space-y-3 rounded-lg border p-4'>

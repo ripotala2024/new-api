@@ -381,3 +381,21 @@ export const CHANNEL_TYPE_WARNINGS: Record<number, string> = {
   8: 'If connecting to upstream One API or New API relay projects, use OpenAI type instead unless you know what you are doing',
   37: 'Dify channels only support chatflow and agent, and agent does not support images',
 }
+
+// 身份拦截协议大类（与后端 service.ResolveIntentProtocolFamily 保持一致）
+export const INTENT_PROTOCOL_FAMILIES = {
+  openai: new Set([1, 3, 4, 6, 7, 8, 9, 10, 12, 13, 20, 21, 22, 25, 26, 27, 31, 34, 35, 40, 42, 43, 44, 45, 46, 47, 48]),
+  claude: new Set([14, 33]),
+  gemini: new Set([24, 41]),
+  openai_responses: new Set([57]),
+} as const
+
+export type IntentProtocolFamily = keyof typeof INTENT_PROTOCOL_FAMILIES
+
+export function resolveIntentProtocolFamily(channelType?: number): IntentProtocolFamily | null {
+  if (channelType == null) return null
+  for (const family of Object.keys(INTENT_PROTOCOL_FAMILIES) as IntentProtocolFamily[]) {
+    if (INTENT_PROTOCOL_FAMILIES[family].has(channelType)) return family
+  }
+  return null
+}

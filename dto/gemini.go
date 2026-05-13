@@ -580,3 +580,29 @@ type GeminiBatchEmbeddingResponse struct {
 type ContentEmbedding struct {
 	Values []float64 `json:"values"`
 }
+
+// ExtractUserTexts 实现 IntentInput。
+// 遍历 Contents，Role=="user" 时把该 content 的所有 text parts 拼接；非 text part 跳过。
+func (r *GeminiChatRequest) ExtractUserTexts() []string {
+	if r == nil {
+		return nil
+	}
+	var all []string
+	for i := range r.Contents {
+		if r.Contents[i].Role != "user" {
+			continue
+		}
+		var merged string
+		for _, part := range r.Contents[i].Parts {
+			if part.Text == "" {
+				continue
+			}
+			merged += part.Text
+		}
+		if merged == "" {
+			continue
+		}
+		all = append(all, merged)
+	}
+	return pickFirstAndLast(all)
+}

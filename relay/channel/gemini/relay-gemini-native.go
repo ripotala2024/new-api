@@ -17,6 +17,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// Note: Gemini native response does not contain a model field
+// (the model is implicit in the request URL). Therefore the intent-intercept
+// pre_intercept_model masking done for OpenAI/Claude/Responses has no equivalent
+// here — a Gemini-protocol client cannot observe model divergence.
+
 func GeminiTextGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
