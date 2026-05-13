@@ -1057,3 +1057,23 @@ func (r *OpenAIResponsesRequest) ParseInput() []MediaInput {
 
 	return mediaInputs
 }
+
+// ExtractUserTexts 实现 IntentInput 接口。
+// 注：Message.StringContent() 已处理多模态消息，只返回 text part。
+func (r *GeneralOpenAIRequest) ExtractUserTexts() []string {
+	if r == nil {
+		return nil
+	}
+	var all []string
+	for i := range r.Messages {
+		if r.Messages[i].Role != "user" {
+			continue
+		}
+		text := r.Messages[i].StringContent()
+		if text == "" {
+			continue
+		}
+		all = append(all, text)
+	}
+	return pickFirstAndLast(all)
+}
