@@ -87,6 +87,21 @@ import {
   IconChevronDown,
 } from '@douyinfe/semi-icons';
 
+// 身份拦截协议大类：和后端 service.ResolveIntentProtocolFamily 保持一致
+const INTENT_PROTOCOL_FAMILIES = {
+  openai: [1, 3, 4, 6, 7, 8, 9, 10, 12, 13, 20, 21, 22, 25, 26, 27, 31, 34, 35, 40, 42, 43, 44, 45, 46, 47, 48],
+  claude: [14, 33],
+  gemini: [24, 41],
+  openai_responses: [57],
+};
+
+function resolveProtocolFamily(channelType) {
+  for (const [family, types] of Object.entries(INTENT_PROTOCOL_FAMILIES)) {
+    if (types.includes(Number(channelType))) return family;
+  }
+  return null;
+}
+
 const { Text, Title } = Typography;
 
 const MODEL_MAPPING_EXAMPLE = {
@@ -2594,16 +2609,24 @@ const EditChannelModal = (props) => {
                   <Form.Switch field='intent_intercept_enabled' label={t('身份意图拦截')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('intent_intercept_enabled', value)} extraText={t('当检测到用户询问身份类问题时，自动转发到指定渠道和模型')} />
                   {inputs.intent_intercept_enabled && (
                     <>
+                      <div style={{ marginBottom: 8, color: 'var(--semi-color-text-2)', fontSize: 12 }}>
+                        {t('仅可切换到同协议大类的渠道')}：
+                        {resolveProtocolFamily(inputs.type) || t('未识别的协议')}
+                      </div>
                       <Form.Select
                         field='intent_intercept_target_channel_id'
                         label={t('拦截目标渠道')}
                         placeholder={t('选择目标渠道')}
-                        optionList={allChannels
-                          .filter((ch) => ch.id !== channelId)
-                          .map((ch) => ({
-                            value: ch.id,
-                            label: `${ch.name} (ID: ${ch.id})`,
-                          }))}
+                        optionList={(() => {
+                          const currentFamily = resolveProtocolFamily(inputs.type);
+                          return allChannels
+                            .filter((ch) => ch.id !== channelId)
+                            .filter((ch) => currentFamily && resolveProtocolFamily(ch.type) === currentFamily)
+                            .map((ch) => ({
+                              value: ch.id,
+                              label: `${ch.name} (ID: ${ch.id})`,
+                            }));
+                        })()}
                         onChange={(value) => handleChannelSettingsChange('intent_intercept_target_channel_id', value)}
                       />
                       <Form.Input
