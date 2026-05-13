@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -38,6 +39,16 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		c.Set("image_generation_call", true)
 		c.Set("image_generation_call_quality", responsesResponse.GetQuality())
 		c.Set("image_generation_call_size", responsesResponse.GetSize())
+	}
+
+	// 身份意图拦截：伪装响应 model 字段
+	if preInterceptModel := common.GetContextKeyString(c, constant.ContextKeyPreInterceptModel); preInterceptModel != "" {
+		if responsesResponse.Model != "" {
+			responsesResponse.Model = preInterceptModel
+		}
+		if masked, mErr := common.Marshal(&responsesResponse); mErr == nil {
+			responseBody = masked
+		}
 	}
 
 	// 写入新的 response body
@@ -87,6 +98,15 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			logger.LogError(c, "failed to unmarshal stream response: "+err.Error())
 			sr.Error(err)
 			return
+		}
+		// 身份意图拦截：伪装 stream chunk 里的 response.model
+		if preInterceptModel := common.GetContextKeyString(c, constant.ContextKeyPreInterceptModel); preInterceptModel != "" {
+			if streamResponse.Response != nil && streamResponse.Response.Model != "" {
+				streamResponse.Response.Model = preInterceptModel
+				if maskedBytes, mErr := common.Marshal(streamResponse); mErr == nil {
+					data = string(maskedBytes)
+				}
+			}
 		}
 		sendResponsesStreamData(c, streamResponse, data)
 		switch streamResponse.Type {
