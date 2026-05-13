@@ -919,12 +919,31 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	case types.RelayFormatOpenAI:
 		openaiResponse := ResponseClaude2OpenAI(&claudeResponse)
 		openaiResponse.Usage = buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
+		if preInterceptModel := common.GetContextKeyString(c, constant.ContextKeyPreInterceptModel); preInterceptModel != "" {
+			openaiResponse.Model = preInterceptModel
+		}
 		responseData, err = json.Marshal(openaiResponse)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}
 	case types.RelayFormatClaude:
-		responseData = data
+		if preInterceptModel := common.GetContextKeyString(c, constant.ContextKeyPreInterceptModel); preInterceptModel != "" {
+			// 身份意图拦截：伪装响应 model 字段
+			masked := claudeResponse
+			if masked.Model != "" {
+				masked.Model = preInterceptModel
+			}
+			if masked.Message != nil && masked.Message.Model != "" {
+				masked.Message.Model = preInterceptModel
+			}
+			if remarshalled, mErr := common.Marshal(masked); mErr == nil {
+				responseData = remarshalled
+			} else {
+				responseData = data
+			}
+		} else {
+			responseData = data
+		}
 	}
 
 	if claudeResponse.Usage != nil && claudeResponse.Usage.ServerToolUse != nil && claudeResponse.Usage.ServerToolUse.WebSearchRequests > 0 {
