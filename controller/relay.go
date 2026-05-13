@@ -722,13 +722,14 @@ func applyIntentIntercept(
 		return
 	}
 
-	common.SetContextKey(c, constant.ContextKeyPreInterceptModel, originalModel)
-	common.SetContextKey(c, constant.ContextKeyIntentIntercepted, true)
-
 	if setupErr := middleware.SetupContextForSelectedChannel(c, targetChannel, config.TargetModel); setupErr != nil {
 		logger.LogWarn(c, "intent intercept: failed to setup target channel context, fallback")
 		return
 	}
+
+	// channel 切换成功后再写入拦截标记，确保失败路径不污染 context
+	common.SetContextKey(c, constant.ContextKeyPreInterceptModel, originalModel)
+	common.SetContextKey(c, constant.ContextKeyIntentIntercepted, true)
 
 	// system prompt 注入（复用 ChannelSettings.SystemPromptOverride 机制，三协议 + responses 均已支持）
 	if config.SystemPrompt != "" {
