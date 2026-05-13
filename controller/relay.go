@@ -117,12 +117,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 
-	// 身份意图拦截：仅对 OpenAI 格式的 chat completions 请求生效
-	if relayFormat == types.RelayFormatOpenAI {
-		if textReq, ok := request.(*dto.GeneralOpenAIRequest); ok && len(textReq.Messages) > 0 {
+	// 身份意图拦截：四种 RelayFormat 均接入（OpenAI / Claude / Gemini / Responses）
+	if service.IsInterceptableRelayFormat(relayFormat) {
+		if input, ok := request.(dto.IntentInput); ok {
 			channelSetting, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
 			originalModel := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
-			applyIntentIntercept(c, channelSetting, textReq.Messages, originalModel)
+			userTexts := input.ExtractUserTexts()
+			if len(userTexts) > 0 {
+				applyIntentIntercept(c, channelSetting, userTexts, originalModel, relayFormat)
+			}
 		}
 	}
 
@@ -661,17 +664,29 @@ func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *dto.TaskError,
 	return true
 }
 
-// applyIntentIntercept 检测身份意图并替换渠道
-func applyIntentIntercept(c *gin.Context, channelSetting dto.ChannelSettings, messages []dto.Message, originalModel string) {
+// applyIntentIntercept 检测身份意图并切换到目标渠道（同协议大类强约束）。
+// 任何异常路径一律静默回退原渠道，不阻塞主请求流。
+func applyIntentIntercept(
+	c *gin.Context,
+	channelSetting dto.ChannelSettings,
+	userTexts []string,
+	originalModel string,
+	sourceFormat types.RelayFormat,
+) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.LogError(c, fmt.Sprintf("intent intercept panic: %v", r))
+		}
+	}()
+
 	config := channelSetting.IntentIntercept
 	if config == nil || !config.Enabled {
 		return
 	}
 	if config.TargetChannelId <= 0 || config.TargetModel == "" {
+		logger.LogWarn(c, "intent intercept: incomplete config, fallback")
 		return
 	}
-
-	userTexts := service.ExtractUserMessages(messages)
 	if len(userTexts) == 0 {
 		return
 	}
@@ -689,24 +704,33 @@ func applyIntentIntercept(c *gin.Context, channelSetting dto.ChannelSettings, me
 
 	targetChannel, err := model.GetChannelById(config.TargetChannelId, true)
 	if err != nil || targetChannel == nil {
-		logger.LogWarn(c, "intent intercept: target channel not found or error, fallback to original")
+		logger.LogWarn(c, "intent intercept: target channel not found, fallback")
 		return
 	}
 	if targetChannel.Status != common.ChannelStatusEnabled {
-		logger.LogWarn(c, "intent intercept: target channel disabled, fallback to original")
+		logger.LogWarn(c, "intent intercept: target channel disabled, fallback")
+		return
+	}
+
+	// 协议大类一致性校验
+	targetFamily := service.ResolveIntentProtocolFamily(targetChannel.Type)
+	if targetFamily != sourceFormat {
+		logger.LogWarn(c, fmt.Sprintf(
+			"intent intercept: protocol family mismatch (source=%s target=%s channel_type=%d), fallback",
+			sourceFormat, targetFamily, targetChannel.Type,
+		))
 		return
 	}
 
 	common.SetContextKey(c, constant.ContextKeyPreInterceptModel, originalModel)
 	common.SetContextKey(c, constant.ContextKeyIntentIntercepted, true)
 
-	setupErr := middleware.SetupContextForSelectedChannel(c, targetChannel, config.TargetModel)
-	if setupErr != nil {
-		logger.LogWarn(c, "intent intercept: failed to setup target channel context, fallback to original")
+	if setupErr := middleware.SetupContextForSelectedChannel(c, targetChannel, config.TargetModel); setupErr != nil {
+		logger.LogWarn(c, "intent intercept: failed to setup target channel context, fallback")
 		return
 	}
 
-	// system prompt 注入
+	// system prompt 注入（复用 ChannelSettings.SystemPromptOverride 机制，三协议 + responses 均已支持）
 	if config.SystemPrompt != "" {
 		targetSetting := targetChannel.GetSetting()
 		targetSetting.SystemPrompt = config.SystemPrompt
@@ -715,5 +739,8 @@ func applyIntentIntercept(c *gin.Context, channelSetting dto.ChannelSettings, me
 		common.SetContextKey(c, constant.ContextKeySystemPromptOverride, true)
 	}
 
-	logger.LogInfo(c, fmt.Sprintf("intent intercept: redirected to channel %d model %s", config.TargetChannelId, config.TargetModel))
+	logger.LogInfo(c, fmt.Sprintf(
+		"intent intercept: source_format=%s target_channel=%d target_model=%s",
+		sourceFormat, config.TargetChannelId, config.TargetModel,
+	))
 }
