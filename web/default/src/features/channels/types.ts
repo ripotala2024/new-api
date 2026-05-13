@@ -61,6 +61,15 @@ export type Channel = z.infer<typeof channelSchema>
 // Channel Settings Types
 // ============================================================================
 
+export interface IntentInterceptConfig {
+  enabled?: boolean
+  target_channel_id?: number | null
+  target_model?: string
+  system_prompt?: string
+  use_builtin_keywords?: boolean
+  custom_keywords?: string[]
+}
+
 export interface ChannelSettings {
   force_format?: boolean
   thinking_to_content?: boolean
@@ -68,6 +77,7 @@ export interface ChannelSettings {
   pass_through_body_enabled?: boolean
   system_prompt?: string
   system_prompt_override?: boolean
+  intent_intercept?: IntentInterceptConfig
 }
 
 export interface ChannelOtherSettings {
