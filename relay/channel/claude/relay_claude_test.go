@@ -2,10 +2,17 @@ package claude
 
 import (
 	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/types"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -379,4 +386,28 @@ func TestRequestOpenAI2ClaudeMessage_ConvertsTextFileContentToText(t *testing.T)
 	require.Equal(t, "text", content[0].Type)
 	require.NotNil(t, content[0].Text)
 	require.Equal(t, "alpha\nbeta", *content[0].Text)
+}
+
+func TestHandleClaudeResponseData_ModelMaskingWithPreInterceptModel(t *testing.T) {
+	t.Parallel()
+
+	// 伪装模型名场景：context 有 pre_intercept_model，响应里 model 字段应被替换
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+	common.SetContextKey(c, constant.ContextKeyPreInterceptModel, "gpt-4o")
+
+	info := &relaycommon.RelayInfo{
+		RelayFormat: types.RelayFormatClaude,
+	}
+	claudeInfo := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+
+	raw := []byte(`{"type":"message_start","message":{"id":"m1","model":"claude-sonnet-4"}}`)
+	apiErr := HandleClaudeResponseData(c, info, claudeInfo, &http.Response{}, raw)
+	require.Nil(t, apiErr)
+
+	out := w.Body.String()
+	require.Contains(t, out, `"model":"gpt-4o"`)
+	require.NotContains(t, out, `"model":"claude-sonnet-4"`)
 }
