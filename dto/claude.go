@@ -598,3 +598,23 @@ func (u *ClaudeUsage) GetCacheCreationTotalTokens() int {
 type ClaudeServerToolUse struct {
 	WebSearchRequests int `json:"web_search_requests"`
 }
+
+// ExtractUserTexts 实现 IntentInput。
+// 复用 ClaudeMessage.GetStringContent()：string 直接返回；ContentBlock 数组只返回 text 类型块拼接。
+func (r *ClaudeRequest) ExtractUserTexts() []string {
+	if r == nil {
+		return nil
+	}
+	var all []string
+	for i := range r.Messages {
+		if r.Messages[i].Role != "user" {
+			continue
+		}
+		text := r.Messages[i].GetStringContent()
+		if text == "" {
+			continue
+		}
+		all = append(all, text)
+	}
+	return pickFirstAndLast(all)
+}
