@@ -453,7 +453,7 @@ const EditChannelModal = (props) => {
       try {
         const res = await API.get('/api/channel/?p=0&page_size=1000');
         if (res?.data?.success) {
-          setAllChannels(res.data.data || []);
+          setAllChannels(res.data.data?.items || []);
         }
       } catch (e) {
         console.error('获取渠道列表失败:', e);
