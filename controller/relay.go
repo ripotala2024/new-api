@@ -119,23 +119,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	// 身份意图拦截：四种 RelayFormat 均接入（OpenAI / Claude / Gemini / Responses）
 	if service.IsInterceptableRelayFormat(relayFormat) {
-		logger.LogInfo(c, fmt.Sprintf("[IntentIntercept] relayFormat=%s, interceptable=true", relayFormat))
 		if input, ok := request.(dto.IntentInput); ok {
-			logger.LogInfo(c, "[IntentIntercept] request implements IntentInput")
 			channelSetting, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
 			originalModel := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
 			userTexts := input.ExtractUserTexts()
-			logger.LogInfo(c, fmt.Sprintf("[IntentIntercept] extracted userTexts: %v", userTexts))
 			if len(userTexts) > 0 {
 				applyIntentIntercept(c, channelSetting, userTexts, originalModel, relayFormat)
-			} else {
-				logger.LogInfo(c, "[IntentIntercept] no user texts extracted, skip")
 			}
-		} else {
-			logger.LogInfo(c, "[IntentIntercept] request does NOT implement IntentInput")
 		}
-	} else {
-		logger.LogInfo(c, fmt.Sprintf("[IntentIntercept] relayFormat=%s, not interceptable", relayFormat))
 	}
 
 	relayInfo, err := relaycommon.GenRelayInfo(c, relayFormat, request, ws)
@@ -689,9 +680,7 @@ func applyIntentIntercept(
 	}()
 
 	config := channelSetting.IntentIntercept
-	logger.LogInfo(c, fmt.Sprintf("[IntentIntercept] config=%+v", config))
 	if config == nil || !config.Enabled {
-		logger.LogInfo(c, "[IntentIntercept] config is nil or disabled, skip")
 		return
 	}
 	if config.TargetChannelId <= 0 || config.TargetModel == "" {
@@ -699,7 +688,6 @@ func applyIntentIntercept(
 		return
 	}
 	if len(userTexts) == 0 {
-		logger.LogInfo(c, "[IntentIntercept] no user texts, skip")
 		return
 	}
 
@@ -707,12 +695,10 @@ func applyIntentIntercept(
 	for _, text := range userTexts {
 		if service.CheckIdentityIntent(text, config) {
 			matched = true
-			logger.LogInfo(c, fmt.Sprintf("[IntentIntercept] matched identity intent in text: %s", text))
 			break
 		}
 	}
 	if !matched {
-		logger.LogInfo(c, "[IntentIntercept] no identity intent matched, skip")
 		return
 	}
 
@@ -728,7 +714,6 @@ func applyIntentIntercept(
 
 	// 协议大类一致性校验
 	targetFamily := service.ResolveIntentProtocolFamily(targetChannel.Type)
-	logger.LogInfo(c, fmt.Sprintf("[IntentIntercept] sourceFormat=%s, targetFamily=%s, targetChannelType=%d", sourceFormat, targetFamily, targetChannel.Type))
 	if targetFamily != sourceFormat {
 		logger.LogWarn(c, fmt.Sprintf(
 			"intent intercept: protocol family mismatch (source=%s target=%s channel_type=%d), fallback",
