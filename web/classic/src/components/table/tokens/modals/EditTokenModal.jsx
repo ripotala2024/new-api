@@ -27,6 +27,7 @@ import {
   getCurrencyConfig,
   getModelCategories,
   selectFilter,
+  isAdmin,
 } from '../../../../helpers';
 import {
   quotaToDisplayAmount,
@@ -53,6 +54,7 @@ import {
   IconSave,
   IconClose,
   IconKey,
+  IconShield,
 } from '@douyinfe/semi-icons';
 import { useTranslation } from 'react-i18next';
 import { StatusContext } from '../../../../context/Status';
@@ -70,6 +72,11 @@ const EditTokenModal = (props) => {
   const [tokenGroups, setTokenGroups] = useState([]);
   const [showQuotaInput, setShowQuotaInput] = useState(false);
   const isEdit = props.editingToken.id !== undefined;
+  const isAdminUser = isAdmin();
+  const [channelOptions, setChannelOptions] = useState([]);
+  const [channelSearching, setChannelSearching] = useState(false);
+  const [channelRouteOn, setChannelRouteOn] = useState(false);
+  const channelSearchTimerRef = useRef(null);
 
   const getInitValues = () => ({
     name: '',
@@ -85,6 +92,9 @@ const EditTokenModal = (props) => {
     cross_group_retry: false,
     remark: '',
     tokenCount: 1,
+    rpm_limit: 0,
+    channel_route_enabled: false,
+    channel_route_id: 0,
   });
 
   const handleCancel = () => {
@@ -104,6 +114,63 @@ const EditTokenModal = (props) => {
       formApiRef.current.setValue('expired_time', timestamp2string(timestamp));
     } else {
       formApiRef.current.setValue('expired_time', -1);
+    }
+  };
+
+  const loadChannels = async (keyword = '') => {
+    if (!isAdminUser) return;
+    setChannelSearching(true);
+    try {
+      const url = keyword
+        ? `/api/channel/search?keyword=${encodeURIComponent(keyword)}&p=1&page_size=50`
+        : `/api/channel/?p=1&page_size=50`;
+      const res = await API.get(url);
+      const { success, data } = res.data;
+      if (success) {
+        const items = data?.items || [];
+        setChannelOptions(
+          items.map((c) => ({
+            label: `#${c.id} ${c.name}${c.status === 1 ? '' : ` (${t('已禁用')})`}`,
+            value: c.id,
+          })),
+        );
+      }
+    } catch (_) {
+      // ignore
+    } finally {
+      setChannelSearching(false);
+    }
+  };
+
+  const handleChannelSearch = (value) => {
+    if (channelSearchTimerRef.current) {
+      clearTimeout(channelSearchTimerRef.current);
+    }
+    channelSearchTimerRef.current = setTimeout(() => {
+      loadChannels(value);
+    }, 300);
+  };
+
+  const ensureChannelOption = async (id) => {
+    if (!isAdminUser || !id) return;
+    if (channelOptions.some((o) => o.value === id)) return;
+    try {
+      const res = await API.get(`/api/channel/${id}`);
+      const { success, data } = res.data;
+      if (success && data) {
+        setChannelOptions((prev) => {
+          if (prev.some((o) => o.value === data.id)) return prev;
+          return [
+            ...prev,
+            {
+              label: `#${data.id} ${data.name}${data.status === 1 ? '' : ` (${t('已禁用')})`}`,
+              value: data.id,
+            },
+          ];
+        });
+      }
+    } catch (_) {
+      // ignore
     }
   };
 
@@ -204,8 +271,17 @@ const EditTokenModal = (props) => {
       data.remain_amount = Number(
         quotaToDisplayAmount(data.remain_quota || 0).toFixed(6),
       );
+      // Admin policy normalization
+      data.rpm_limit = Number(data.rpm_limit || 0);
+      data.channel_route_id = Number(data.channel_route_id || 0);
+      data.channel_route_enabled =
+        Boolean(data.channel_route_enabled) || data.channel_route_id > 0;
       if (formApiRef.current) {
         formApiRef.current.setValues({ ...getInitValues(), ...data });
+      }
+      setChannelRouteOn(!!data.channel_route_enabled);
+      if (isAdminUser && data.channel_route_id > 0) {
+        ensureChannelOption(data.channel_route_id);
       }
     } else {
       showError(message);
@@ -230,9 +306,14 @@ const EditTokenModal = (props) => {
         loadToken();
       } else {
         formApiRef.current?.setValues(getInitValues());
+        setChannelRouteOn(false);
+      }
+      if (isAdminUser && channelOptions.length === 0) {
+        loadChannels('');
       }
     } else {
       formApiRef.current?.reset();
+      setChannelRouteOn(false);
     }
   }, [props.visiable, props.editingToken.id]);
 
@@ -271,6 +352,21 @@ const EditTokenModal = (props) => {
       }
       localInputs.model_limits = localInputs.model_limits.join(',');
       localInputs.model_limits_enabled = localInputs.model_limits.length > 0;
+      // Admin policy fields: only send when current user is admin; clear channel id when disabled
+      if (!isAdminUser) {
+        delete localInputs.rpm_limit;
+        delete localInputs.channel_route_enabled;
+        delete localInputs.channel_route_id;
+      } else {
+        localInputs.rpm_limit = Math.max(0, parseInt(localInputs.rpm_limit, 10) || 0);
+        if (!localInputs.channel_route_enabled) {
+          localInputs.channel_route_id = 0;
+        } else if (!localInputs.channel_route_id) {
+          showError(t('请选择要绑定的渠道'));
+          setLoading(false);
+          return;
+        }
+      }
       let res = await API.put(`/api/token/`, {
         ...localInputs,
         id: parseInt(props.editingToken.id),
@@ -315,6 +411,20 @@ const EditTokenModal = (props) => {
         }
         localInputs.model_limits = localInputs.model_limits.join(',');
         localInputs.model_limits_enabled = localInputs.model_limits.length > 0;
+        if (!isAdminUser) {
+          delete localInputs.rpm_limit;
+          delete localInputs.channel_route_enabled;
+          delete localInputs.channel_route_id;
+        } else {
+          localInputs.rpm_limit = Math.max(0, parseInt(localInputs.rpm_limit, 10) || 0);
+          if (!localInputs.channel_route_enabled) {
+            localInputs.channel_route_id = 0;
+          } else if (!localInputs.channel_route_id) {
+            showError(t('请选择要绑定的渠道'));
+            setLoading(false);
+            break;
+          }
+        }
         let res = await API.post(`/api/token/`, localInputs);
         const { success, message } = res.data;
         if (success) {
@@ -704,6 +814,80 @@ const EditTokenModal = (props) => {
                   </Col>
                 </Row>
               </Card>
+
+              {isAdminUser && (
+                <Card className='!rounded-2xl shadow-sm border-0'>
+                  <div className='flex items-center mb-2'>
+                    <Avatar
+                      size='small'
+                      color='orange'
+                      className='mr-2 shadow-md'
+                    >
+                      <IconShield size={16} />
+                    </Avatar>
+                    <div>
+                      <Text className='text-lg font-medium'>
+                        {t('管理员策略')}
+                      </Text>
+                      <div className='text-xs text-gray-600'>
+                        {t('仅管理员可见：该密钥的速率限制与渠道绑定')}
+                      </div>
+                    </div>
+                  </div>
+                  <Row gutter={12}>
+                    <Col span={24}>
+                      <Form.InputNumber
+                        field='rpm_limit'
+                        label={t('RPM 限制（每个密钥）')}
+                        placeholder={t('0 表示不限速')}
+                        min={0}
+                        step={1}
+                        precision={0}
+                        extraText={t(
+                          '0 表示不限速。仅统计 60 秒滑动窗口内的成功请求。',
+                        )}
+                        style={{ width: '100%' }}
+                      />
+                    </Col>
+                    <Col span={24}>
+                      <Form.Switch
+                        field='channel_route_enabled'
+                        label={t('绑定到指定渠道')}
+                        extraText={t(
+                          '启用后，该密钥仅路由到所选渠道，并跳过负载均衡。',
+                        )}
+                        onChange={(checked) => {
+                          setChannelRouteOn(!!checked);
+                          if (!checked) {
+                            formApiRef.current?.setValue('channel_route_id', 0);
+                          }
+                        }}
+                      />
+                    </Col>
+                    <Col span={24}>
+                      <Form.Select
+                        field='channel_route_id'
+                        label={t('绑定渠道')}
+                        placeholder={t('按 ID 或名称搜索...')}
+                        optionList={channelOptions}
+                        filter
+                        remote
+                        loading={channelSearching}
+                        onSearch={handleChannelSearch}
+                        autoClearSearchValue={false}
+                        searchPosition='dropdown'
+                        showClear
+                        emptyContent={t('未找到渠道。')}
+                        extraText={t(
+                          '启用绑定时必填。已禁用的渠道仍可被命中。',
+                        )}
+                        style={{ width: '100%' }}
+                        disabled={!channelRouteOn}
+                      />
+                    </Col>
+                  </Row>
+                </Card>
+              )}
             </div>
           )}
         </Form>
