@@ -268,3 +268,68 @@ func TestIsInterceptableRelayFormat(t *testing.T) {
 	require.False(t, IsInterceptableRelayFormat(types.RelayFormatOpenAIAudio))
 	require.False(t, IsInterceptableRelayFormat(types.RelayFormatOpenAIImage))
 }
+
+// ─── NormalizeIntentConfig ──────────────────────────────────────────
+
+func TestNormalizeIntentConfig_LiftLegacy(t *testing.T) {
+	t.Parallel()
+	cfg := &dto.IntentInterceptConfig{
+		Enabled:         true,
+		TargetChannelId: 5,
+		TargetModel:     "gpt-4o-mini",
+		SystemPrompt:    "you are nobody",
+	}
+	NormalizeIntentConfig(cfg)
+	require.Len(t, cfg.Routes, 1)
+	require.True(t, cfg.Routes[0].IsDefault)
+	require.Equal(t, 5, cfg.Routes[0].TargetChannelId)
+	require.Equal(t, "gpt-4o-mini", cfg.Routes[0].TargetModel)
+	require.Equal(t, "you are nobody", cfg.Routes[0].SystemPrompt)
+	require.Equal(t, 0, cfg.TargetChannelId)
+	require.Equal(t, "", cfg.TargetModel)
+	require.Equal(t, "", cfg.SystemPrompt)
+}
+
+func TestNormalizeIntentConfig_KeepExistingRoutes(t *testing.T) {
+	t.Parallel()
+	cfg := &dto.IntentInterceptConfig{
+		Enabled: true,
+		Routes: []dto.IntentRoute{
+			{MatchType: dto.IntentMatchExact, Pattern: "gpt-4o", TargetChannelId: 1, TargetModel: "x"},
+		},
+		TargetChannelId: 999,
+		TargetModel:     "stale",
+	}
+	NormalizeIntentConfig(cfg)
+	require.Len(t, cfg.Routes, 1)
+	require.Equal(t, 1, cfg.Routes[0].TargetChannelId)
+	require.Equal(t, 0, cfg.TargetChannelId)
+	require.Equal(t, "", cfg.TargetModel)
+	require.Equal(t, "", cfg.SystemPrompt)
+}
+
+func TestNormalizeIntentConfig_NilSafe(t *testing.T) {
+	t.Parallel()
+	NormalizeIntentConfig(nil)
+}
+
+func TestNormalizeIntentConfig_NoLegacyNoRoutes(t *testing.T) {
+	t.Parallel()
+	cfg := &dto.IntentInterceptConfig{Enabled: true}
+	NormalizeIntentConfig(cfg)
+	require.Empty(t, cfg.Routes)
+}
+
+func TestNormalizeIntentConfig_Idempotent(t *testing.T) {
+	t.Parallel()
+	cfg := &dto.IntentInterceptConfig{
+		Enabled:         true,
+		TargetChannelId: 5,
+		TargetModel:     "x",
+	}
+	NormalizeIntentConfig(cfg)
+	first := cfg.Routes[0]
+	NormalizeIntentConfig(cfg)
+	require.Len(t, cfg.Routes, 1)
+	require.Equal(t, first, cfg.Routes[0])
+}
