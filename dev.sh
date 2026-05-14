@@ -12,6 +12,13 @@ NC='\033[0m'
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+# 前端主题: default 或 classic，通过参数或环境变量指定
+THEME="${1:-${FRONTEND_THEME:-default}}"
+if [ "$THEME" != "default" ] && [ "$THEME" != "classic" ]; then
+    echo -e "${RED}✗ 无效主题: $THEME (可选: default, classic)${NC}"
+    exit 1
+fi
+
 PIDS=()
 
 # 清理函数：退出时杀掉所有子进程树
@@ -50,7 +57,7 @@ echo ""
 echo -e "${YELLOW}[2/7]${NC} 检查数据库连接..."
 
 # 检查 PostgreSQL
-if docker ps --filter "name=new-api-dev-pg" --format "{{.Names}}" | grep -q "new-api-dev-pg"; then
+if docker ps --filter "name=postgres" --format "{{.Names}}" | grep -q "postgres"; then
     echo -e "${GREEN}✓ PostgreSQL 容器运行中${NC}"
 else
     echo -e "${RED}✗ PostgreSQL 容器未运行${NC}"
@@ -59,7 +66,7 @@ else
 fi
 
 # 检查 Redis
-if docker ps --filter "name=new-api-dev-redis" --format "{{.Names}}" | grep -q "new-api-dev-redis"; then
+if docker ps --filter "name=redis" --format "{{.Names}}" | grep -q "redis"; then
     echo -e "${GREEN}✓ Redis 容器运行中${NC}"
 else
     echo -e "${RED}✗ Redis 容器未运行${NC}"
@@ -111,7 +118,7 @@ if ! command -v bun &> /dev/null; then
     echo -e "${RED}✗ 错误: 未找到 bun 命令${NC}"
     exit 1
 fi
-(cd web/default && bun run dev) &
+(cd "web/$THEME" && bun run dev) &
 FRONTEND_PID=$!
 PIDS+=($FRONTEND_PID)
 sleep 3
