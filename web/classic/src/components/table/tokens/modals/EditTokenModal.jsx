@@ -441,7 +441,6 @@ const EditTokenModal = (props) => {
       }
     }
     setLoading(false);
-    formApiRef.current?.setValues(getInitValues());
   };
 
   return (
