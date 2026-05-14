@@ -71,6 +71,26 @@ func defaultRoute(routes []dto.IntentRoute) *dto.IntentRoute {
 	return nil
 }
 
+// NormalizeIntentConfig 把老配置（target_channel_id/target_model/system_prompt）
+// lift 成一条 IsDefault=true 的 Route。无论是否触发 lift，均清空 legacy 字段以保证幂等。
+// 孤儿 SystemPrompt（仅有 SystemPrompt 而无 target）视为无效配置会被清空。
+func NormalizeIntentConfig(c *dto.IntentInterceptConfig) {
+	if c == nil {
+		return
+	}
+	if len(c.Routes) == 0 && (c.TargetChannelId > 0 || c.TargetModel != "") {
+		c.Routes = []dto.IntentRoute{{
+			IsDefault:       true,
+			TargetChannelId: c.TargetChannelId,
+			TargetModel:     c.TargetModel,
+			SystemPrompt:    c.SystemPrompt,
+		}}
+	}
+	c.TargetChannelId = 0
+	c.TargetModel = ""
+	c.SystemPrompt = ""
+}
+
 // compileGlob 把 shell-style glob 转 regex：* → .*，? → .，其余字符 regexp.QuoteMeta。
 func compileGlob(pattern string) (*regexp.Regexp, error) {
 	var b strings.Builder
