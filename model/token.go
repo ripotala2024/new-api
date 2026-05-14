@@ -31,7 +31,11 @@ type Token struct {
 	DeptId             int            `json:"dept_id" gorm:"type:int;default:0;index"`
 	DeptName           string         `json:"dept_name" gorm:"-"`
 	Remark             string         `json:"remark" gorm:"type:varchar(200);default:''"`
-	DeletedAt          gorm.DeletedAt `gorm:"index"`
+	// 管理员令牌策略字段（仅 RoleAdminUser 及以上可写；零值即未启用）
+	RPMLimit            int            `json:"rpm_limit" gorm:"default:0"`
+	ChannelRouteEnabled bool           `json:"channel_route_enabled" gorm:"default:false"`
+	ChannelRouteId      int            `json:"channel_route_id" gorm:"default:0"`
+	DeletedAt           gorm.DeletedAt `gorm:"index"`
 }
 
 func (token *Token) Clean() {
@@ -298,7 +302,8 @@ func (token *Token) Update() (err error) {
 		}
 	}()
 	err = DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
-		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "dept_id", "remark").Updates(token).Error
+		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "dept_id", "remark",
+		"rpm_limit", "channel_route_enabled", "channel_route_id").Updates(token).Error
 	return err
 }
 
