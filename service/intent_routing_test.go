@@ -3,6 +3,7 @@ package service
 import (
 	"testing"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/stretchr/testify/require"
 )
@@ -117,4 +118,122 @@ func TestMatchIntentRoute_ResultIsCopy(t *testing.T) {
 	got.SystemPrompt = "mutated-sp"
 	require.Equal(t, "orig", routes[0].TargetModel, "调用方不应能透过返回指针改写入参 slice")
 	require.Equal(t, "orig-sp", routes[0].SystemPrompt)
+}
+
+func TestValidateIntentRoutes_Disabled(t *testing.T) {
+	t.Parallel()
+	err := ValidateIntentRoutes(&dto.IntentInterceptConfig{Enabled: false}, ResolveIntentProtocolFamily(constant.ChannelTypeOpenAI), nil)
+	require.NoError(t, err)
+}
+
+func TestValidateIntentRoutes_EnabledButEmpty(t *testing.T) {
+	t.Parallel()
+	err := ValidateIntentRoutes(&dto.IntentInterceptConfig{Enabled: true}, ResolveIntentProtocolFamily(constant.ChannelTypeOpenAI), nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "至少配置一条路由")
+}
+
+func TestValidateIntentRoutes_MultipleDefaults(t *testing.T) {
+	t.Parallel()
+	cfg := &dto.IntentInterceptConfig{Enabled: true, Routes: []dto.IntentRoute{
+		{IsDefault: true, TargetChannelId: 1, TargetModel: "x"},
+		{IsDefault: true, TargetChannelId: 2, TargetModel: "y"},
+	}}
+	lookup := func(int) (int, bool) { return constant.ChannelTypeOpenAI, true }
+	err := ValidateIntentRoutes(cfg, ResolveIntentProtocolFamily(constant.ChannelTypeOpenAI), lookup)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "最多一条 default")
+}
+
+func TestValidateIntentRoutes_MissingPatternForNonDefault(t *testing.T) {
+	t.Parallel()
+	cfg := &dto.IntentInterceptConfig{Enabled: true, Routes: []dto.IntentRoute{
+		{MatchType: dto.IntentMatchExact, Pattern: "", TargetChannelId: 1, TargetModel: "x"},
+	}}
+	lookup := func(int) (int, bool) { return constant.ChannelTypeOpenAI, true }
+	err := ValidateIntentRoutes(cfg, ResolveIntentProtocolFamily(constant.ChannelTypeOpenAI), lookup)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "pattern")
+}
+
+func TestValidateIntentRoutes_MissingMatchType(t *testing.T) {
+	t.Parallel()
+	cfg := &dto.IntentInterceptConfig{Enabled: true, Routes: []dto.IntentRoute{
+		{Pattern: "gpt-*", TargetChannelId: 1, TargetModel: "x"},
+	}}
+	lookup := func(int) (int, bool) { return constant.ChannelTypeOpenAI, true }
+	err := ValidateIntentRoutes(cfg, ResolveIntentProtocolFamily(constant.ChannelTypeOpenAI), lookup)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "match_type")
+}
+
+func TestValidateIntentRoutes_BadRegex(t *testing.T) {
+	t.Parallel()
+	cfg := &dto.IntentInterceptConfig{Enabled: true, Routes: []dto.IntentRoute{
+		{MatchType: dto.IntentMatchRegex, Pattern: "(", TargetChannelId: 1, TargetModel: "x"},
+	}}
+	lookup := func(int) (int, bool) { return constant.ChannelTypeOpenAI, true }
+	err := ValidateIntentRoutes(cfg, ResolveIntentProtocolFamily(constant.ChannelTypeOpenAI), lookup)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "regex")
+}
+
+func TestValidateIntentRoutes_TargetMissing(t *testing.T) {
+	t.Parallel()
+	cfg := &dto.IntentInterceptConfig{Enabled: true, Routes: []dto.IntentRoute{
+		{IsDefault: true, TargetChannelId: 99, TargetModel: "x"},
+	}}
+	lookup := func(int) (int, bool) { return 0, false }
+	err := ValidateIntentRoutes(cfg, ResolveIntentProtocolFamily(constant.ChannelTypeOpenAI), lookup)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "目标渠道")
+}
+
+func TestValidateIntentRoutes_FamilyMismatch(t *testing.T) {
+	t.Parallel()
+	cfg := &dto.IntentInterceptConfig{Enabled: true, Routes: []dto.IntentRoute{
+		{IsDefault: true, TargetChannelId: 7, TargetModel: "x"},
+	}}
+	// Anthropic 解析为 claude 家族，与 sourceFamily=OpenAI 不一致
+	lookup := func(int) (int, bool) { return constant.ChannelTypeAnthropic, true }
+	err := ValidateIntentRoutes(cfg, ResolveIntentProtocolFamily(constant.ChannelTypeOpenAI), lookup)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "协议大类")
+}
+
+func TestValidateIntentRoutes_TargetModelEmpty(t *testing.T) {
+	t.Parallel()
+	cfg := &dto.IntentInterceptConfig{Enabled: true, Routes: []dto.IntentRoute{
+		{IsDefault: true, TargetChannelId: 1, TargetModel: ""},
+	}}
+	lookup := func(int) (int, bool) { return constant.ChannelTypeOpenAI, true }
+	err := ValidateIntentRoutes(cfg, ResolveIntentProtocolFamily(constant.ChannelTypeOpenAI), lookup)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "target_model")
+}
+
+func TestValidateIntentRoutes_HappyPath(t *testing.T) {
+	t.Parallel()
+	cfg := &dto.IntentInterceptConfig{Enabled: true, Routes: []dto.IntentRoute{
+		{MatchType: dto.IntentMatchExact, Pattern: "gpt-4o", TargetChannelId: 1, TargetModel: "gpt-3.5"},
+		{IsDefault: true, TargetChannelId: 1, TargetModel: "gpt-4o-mini"},
+	}}
+	lookup := func(int) (int, bool) { return constant.ChannelTypeOpenAI, true }
+	require.NoError(t, ValidateIntentRoutes(cfg, ResolveIntentProtocolFamily(constant.ChannelTypeOpenAI), lookup))
+}
+
+func TestValidateIntentRoutes_TargetChannelIdZero(t *testing.T) {
+	t.Parallel()
+	cfg := &dto.IntentInterceptConfig{Enabled: true, Routes: []dto.IntentRoute{
+		{IsDefault: true, TargetChannelId: 0, TargetModel: "x"},
+	}}
+	lookupCalls := 0
+	lookup := func(int) (int, bool) {
+		lookupCalls++
+		return 1, true
+	}
+	err := ValidateIntentRoutes(cfg, "openai", lookup)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "target_channel_id")
+	require.Equal(t, 0, lookupCalls, "TargetChannelId=0 应在调用 lookup 之前就拒绝")
 }
