@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { CHANNEL_STATUS, MODEL_FETCHABLE_TYPES } from '../constants'
 import type { Channel } from '../types'
+import { routesFromSettings, routesToSettings } from './intent-routing'
 
 // ============================================================================
 // Form Validation Schema
@@ -44,12 +45,21 @@ export const channelFormSchema = z.object({
   system_prompt: z.string().optional(),
   system_prompt_override: z.boolean().optional(),
   // Intent intercept (stored inside setting JSON as intent_intercept subobject)
-  intent_intercept_enabled: z.boolean().optional(),
-  intent_intercept_target_channel_id: z.number().nullable().optional(),
-  intent_intercept_target_model: z.string().optional(),
-  intent_intercept_system_prompt: z.string().optional(),
-  intent_intercept_use_builtin_keywords: z.boolean().optional(),
-  intent_intercept_custom_keywords: z.array(z.string()).optional(),
+  intent_intercept_enabled: z.boolean().default(false),
+  intent_intercept_use_builtin_keywords: z.boolean().default(true),
+  intent_intercept_custom_keywords: z.array(z.string()).default([]),
+  intent_intercept_routes: z
+    .array(
+      z.object({
+        match_type: z.enum(['exact', 'prefix', 'glob', 'regex']).optional(),
+        pattern: z.string().optional(),
+        target_channel_id: z.number().nullable().optional(),
+        target_model: z.string().optional(),
+        system_prompt: z.string().optional(),
+        is_default: z.boolean().optional(),
+      }),
+    )
+    .default([]),
   // Type-specific settings (stored in settings JSON)
   is_enterprise_account: z.boolean().optional(), // OpenRouter specific
   vertex_key_type: z.enum(['json', 'api_key']).optional(), // Vertex AI specific
@@ -109,11 +119,9 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   system_prompt: '',
   system_prompt_override: false,
   intent_intercept_enabled: false,
-  intent_intercept_target_channel_id: null,
-  intent_intercept_target_model: '',
-  intent_intercept_system_prompt: '',
   intent_intercept_use_builtin_keywords: true,
   intent_intercept_custom_keywords: [],
+  intent_intercept_routes: [],
   // Type-specific settings
   is_enterprise_account: false,
   vertex_key_type: 'json',
@@ -151,16 +159,15 @@ export function transformChannelToFormDefaults(
     system_prompt: '',
     system_prompt_override: false,
     intent_intercept_enabled: false,
-    intent_intercept_target_channel_id: null as number | null,
-    intent_intercept_target_model: '',
-    intent_intercept_system_prompt: '',
     intent_intercept_use_builtin_keywords: true,
     intent_intercept_custom_keywords: [] as string[],
+    intent_intercept_routes: [] as ChannelFormValues['intent_intercept_routes'],
   }
 
   if (channel.setting) {
     try {
       const parsed = JSON.parse(channel.setting)
+      const ic = parsed.intent_intercept || {}
       extraSettings = {
         force_format: parsed.force_format || false,
         thinking_to_content: parsed.thinking_to_content || false,
@@ -168,24 +175,13 @@ export function transformChannelToFormDefaults(
         pass_through_body_enabled: parsed.pass_through_body_enabled || false,
         system_prompt: parsed.system_prompt || '',
         system_prompt_override: parsed.system_prompt_override || false,
-        intent_intercept_enabled: false,
-        intent_intercept_target_channel_id: null as number | null,
-        intent_intercept_target_model: '',
-        intent_intercept_system_prompt: '',
-        intent_intercept_use_builtin_keywords: true,
-        intent_intercept_custom_keywords: [] as string[],
+        intent_intercept_enabled: ic.enabled === true,
+        intent_intercept_use_builtin_keywords: ic.use_builtin_keywords !== false,
+        intent_intercept_custom_keywords: Array.isArray(ic.custom_keywords)
+          ? ic.custom_keywords
+          : [],
+        intent_intercept_routes: routesFromSettings(ic),
       }
-      const ic = parsed.intent_intercept || {}
-      extraSettings.intent_intercept_enabled = ic.enabled === true
-      extraSettings.intent_intercept_target_channel_id =
-        typeof ic.target_channel_id === 'number' ? ic.target_channel_id : null
-      extraSettings.intent_intercept_target_model = ic.target_model || ''
-      extraSettings.intent_intercept_system_prompt = ic.system_prompt || ''
-      extraSettings.intent_intercept_use_builtin_keywords =
-        ic.use_builtin_keywords !== false
-      extraSettings.intent_intercept_custom_keywords = Array.isArray(ic.custom_keywords)
-        ? ic.custom_keywords
-        : []
     } catch (error) {
       // eslint-disable-next-line no-console
       console.error('Failed to parse channel setting:', error)
@@ -297,13 +293,12 @@ function buildSettingJSON(formData: ChannelFormValues): string {
   }
 
   if (formData.intent_intercept_enabled) {
+    const { routes } = routesToSettings(formData.intent_intercept_routes ?? [])
     settingObj.intent_intercept = {
       enabled: true,
-      target_channel_id: formData.intent_intercept_target_channel_id ?? 0,
-      target_model: formData.intent_intercept_target_model || '',
-      system_prompt: formData.intent_intercept_system_prompt || '',
       use_builtin_keywords: formData.intent_intercept_use_builtin_keywords !== false,
       custom_keywords: formData.intent_intercept_custom_keywords || [],
+      routes,
     }
   }
 

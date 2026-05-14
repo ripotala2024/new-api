@@ -6,8 +6,9 @@ import {
   useCallback,
   useRef,
 } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useFieldArray } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
+import { z } from 'zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowRight,
@@ -134,9 +135,14 @@ import {
   collectInvalidStatusCodeEntries,
   collectNewDisallowedStatusCodeRedirects,
 } from '../../lib/status-code-risk-guard'
+import { validateRoutePattern } from '../../lib/intent-routing'
 import type { Channel } from '../../types'
 import { useChannels } from '../channels-provider'
 import { CodexOAuthDialog } from '../dialogs/codex-oauth-dialog'
+import {
+  TargetChannelCombobox,
+  type TargetChannelOption,
+} from './target-channel-combobox'
 import { FetchModelsDialog } from '../dialogs/fetch-models-dialog'
 import {
   MissingModelsConfirmationDialog,
@@ -373,7 +379,11 @@ export function ChannelMutateDrawer({
     isEditing && channelData?.data?.channel_info?.is_multi_key === true
 
   // Form setup
-  const form = useForm<ChannelFormValues>({
+  const form = useForm<
+    z.input<typeof channelFormSchema>,
+    unknown,
+    ChannelFormValues
+  >({
     resolver: zodResolver(channelFormSchema),
     defaultValues: CHANNEL_FORM_DEFAULT_VALUES,
   })
@@ -393,14 +403,27 @@ export function ChannelMutateDrawer({
   )
   const currentSettings = form.watch('settings')
   const interceptEnabled = form.watch('intent_intercept_enabled')
+  const interceptRoutes = form.watch('intent_intercept_routes')
   const currentFamily = resolveIntentProtocolFamily(currentType ?? undefined)
-  const targetChannelOptions = useMemo(() => {
+  const targetChannelOptions = useMemo<TargetChannelOption[]>(() => {
     if (!currentFamily) return []
     return (allChannelsData?.data?.items ?? [])
       .filter((ch) => ch.id !== channelId)
       .filter((ch) => resolveIntentProtocolFamily(ch.type) === currentFamily)
-      .map((ch) => ({ value: ch.id, label: `${ch.name} (ID: ${ch.id})` }))
+      .map((ch) => ({ id: ch.id, name: ch.name }))
+      .sort((a, b) => a.id - b.id)
   }, [allChannelsData, currentFamily, channelId])
+  const {
+    fields: routeFields,
+    append: appendRoute,
+    remove: removeRoute,
+  } = useFieldArray({
+    control: form.control,
+    name: 'intent_intercept_routes',
+  })
+  const hasDefaultRoute = (interceptRoutes ?? []).some(
+    (r) => r?.is_default === true
+  )
 
   const {
     unlocked: doubaoApiEditUnlocked,
@@ -3270,47 +3293,248 @@ export function ChannelMutateDrawer({
                             <code>{currentFamily ?? t('unknown')}</code>
                           </div>
 
-                          <FormField
-                            control={form.control}
-                            name='intent_intercept_target_channel_id'
-                            render={({ field }) => (
-                              <FormItem>
-                                <FormLabel>{t('Target Channel')}</FormLabel>
-                                <FormControl>
-                                  <Select
-                                    value={field.value ? String(field.value) : ''}
-                                    onValueChange={(v) => field.onChange(v ? Number(v) : null)}
-                                  >
-                                    <SelectTrigger>
-                                      <SelectValue placeholder={t('Select target channel')} />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      {targetChannelOptions.map((opt) => (
-                                        <SelectItem key={opt.value} value={String(opt.value)}>
-                                          {opt.label}
-                                        </SelectItem>
-                                      ))}
-                                    </SelectContent>
-                                  </Select>
-                                </FormControl>
-                                <FormMessage />
-                              </FormItem>
-                            )}
-                          />
+                          <div className='space-y-2'>
+                            <div className='flex items-center justify-between'>
+                              <FormLabel>{t('Routes')}</FormLabel>
+                              <div className='flex gap-2'>
+                                <Button
+                                  type='button'
+                                  variant='outline'
+                                  size='sm'
+                                  onClick={() =>
+                                    appendRoute({
+                                      match_type: 'exact',
+                                      pattern: '',
+                                      target_channel_id: null,
+                                      target_model: '',
+                                      system_prompt: '',
+                                      is_default: false,
+                                    })
+                                  }
+                                >
+                                  <Plus className='mr-1 h-3.5 w-3.5' />
+                                  {t('Add Route')}
+                                </Button>
+                                <Button
+                                  type='button'
+                                  variant='outline'
+                                  size='sm'
+                                  disabled={hasDefaultRoute}
+                                  onClick={() =>
+                                    appendRoute({
+                                      target_channel_id: null,
+                                      target_model: '',
+                                      system_prompt: '',
+                                      is_default: true,
+                                    })
+                                  }
+                                >
+                                  <Plus className='mr-1 h-3.5 w-3.5' />
+                                  {t('Add Default Fallback')}
+                                </Button>
+                              </div>
+                            </div>
 
-                          <FormField
-                            control={form.control}
-                            name='intent_intercept_target_model'
-                            render={({ field }) => (
-                              <FormItem>
-                                <FormLabel>{t('Target Model')}</FormLabel>
-                                <FormControl>
-                                  <Input placeholder='gpt-4o-mini' {...field} />
-                                </FormControl>
-                                <FormMessage />
-                              </FormItem>
+                            {routeFields.length === 0 && (
+                              <div className='text-muted-foreground rounded-md border border-dashed p-4 text-center text-sm'>
+                                {t(
+                                  'No routes configured. Add at least one route or a default fallback.'
+                                )}
+                              </div>
                             )}
-                          />
+
+                            {routeFields.map((rf, idx) => {
+                              const isDefault =
+                                interceptRoutes?.[idx]?.is_default === true
+                              return (
+                                <div
+                                  key={rf.id}
+                                  className='grid grid-cols-12 gap-2 rounded-md border p-2'
+                                >
+                                  <div className='col-span-12 flex items-center justify-between text-xs'>
+                                    <span
+                                      className={
+                                        isDefault
+                                          ? 'text-primary font-medium'
+                                          : 'text-muted-foreground'
+                                      }
+                                    >
+                                      {isDefault
+                                        ? t('Default Fallback')
+                                        : `${t('Route')} #${idx + 1}`}
+                                    </span>
+                                    <Button
+                                      type='button'
+                                      variant='ghost'
+                                      size='sm'
+                                      onClick={() => removeRoute(idx)}
+                                    >
+                                      <Trash2 className='h-3.5 w-3.5' />
+                                    </Button>
+                                  </div>
+
+                                  {!isDefault && (
+                                    <>
+                                      <FormField
+                                        control={form.control}
+                                        name={
+                                          `intent_intercept_routes.${idx}.match_type` as const
+                                        }
+                                        render={({ field }) => (
+                                          <FormItem className='col-span-3'>
+                                            <FormLabel className='text-xs'>
+                                              {t('Match Type')}
+                                            </FormLabel>
+                                            <Select
+                                              value={field.value ?? 'exact'}
+                                              onValueChange={field.onChange}
+                                            >
+                                              <SelectTrigger>
+                                                <SelectValue />
+                                              </SelectTrigger>
+                                              <SelectContent>
+                                                <SelectItem value='exact'>
+                                                  {t('exact')}
+                                                </SelectItem>
+                                                <SelectItem value='prefix'>
+                                                  {t('prefix')}
+                                                </SelectItem>
+                                                <SelectItem value='glob'>
+                                                  {t('glob')}
+                                                </SelectItem>
+                                                <SelectItem value='regex'>
+                                                  {t('regex')}
+                                                </SelectItem>
+                                              </SelectContent>
+                                            </Select>
+                                            <FormMessage />
+                                          </FormItem>
+                                        )}
+                                      />
+                                      <FormField
+                                        control={form.control}
+                                        name={
+                                          `intent_intercept_routes.${idx}.pattern` as const
+                                        }
+                                        render={({ field }) => {
+                                          const matchType = (interceptRoutes?.[
+                                            idx
+                                          ]?.match_type ?? 'exact') as
+                                            | 'exact'
+                                            | 'prefix'
+                                            | 'glob'
+                                            | 'regex'
+                                          const inlineError = field.value
+                                            ? validateRoutePattern(
+                                                matchType,
+                                                field.value
+                                              )
+                                            : null
+                                          return (
+                                            <FormItem className='col-span-3'>
+                                              <FormLabel className='text-xs'>
+                                                {t('Pattern')}
+                                              </FormLabel>
+                                              <FormControl>
+                                                <Input
+                                                  placeholder='gpt-4o'
+                                                  {...field}
+                                                  value={field.value ?? ''}
+                                                />
+                                              </FormControl>
+                                              {inlineError && (
+                                                <p className='text-destructive text-xs'>
+                                                  {inlineError}
+                                                </p>
+                                              )}
+                                              <FormMessage />
+                                            </FormItem>
+                                          )
+                                        }}
+                                      />
+                                    </>
+                                  )}
+
+                                  <FormField
+                                    control={form.control}
+                                    name={
+                                      `intent_intercept_routes.${idx}.target_channel_id` as const
+                                    }
+                                    render={({ field }) => (
+                                      <FormItem
+                                        className={
+                                          isDefault ? 'col-span-6' : 'col-span-3'
+                                        }
+                                      >
+                                        <FormLabel className='text-xs'>
+                                          {t('Target Channel')}
+                                        </FormLabel>
+                                        <FormControl>
+                                          <TargetChannelCombobox
+                                            value={field.value ?? null}
+                                            onChange={(id) => field.onChange(id)}
+                                            options={targetChannelOptions}
+                                          />
+                                        </FormControl>
+                                        <FormMessage />
+                                      </FormItem>
+                                    )}
+                                  />
+
+                                  <FormField
+                                    control={form.control}
+                                    name={
+                                      `intent_intercept_routes.${idx}.target_model` as const
+                                    }
+                                    render={({ field }) => (
+                                      <FormItem
+                                        className={
+                                          isDefault ? 'col-span-6' : 'col-span-3'
+                                        }
+                                      >
+                                        <FormLabel className='text-xs'>
+                                          {t('Target Model')}
+                                        </FormLabel>
+                                        <FormControl>
+                                          <Input
+                                            placeholder='gpt-4o-mini'
+                                            {...field}
+                                            value={field.value ?? ''}
+                                          />
+                                        </FormControl>
+                                        <FormMessage />
+                                      </FormItem>
+                                    )}
+                                  />
+
+                                  <FormField
+                                    control={form.control}
+                                    name={
+                                      `intent_intercept_routes.${idx}.system_prompt` as const
+                                    }
+                                    render={({ field }) => (
+                                      <FormItem className='col-span-12'>
+                                        <FormLabel className='text-xs'>
+                                          {t('System Prompt Override')}
+                                        </FormLabel>
+                                        <FormControl>
+                                          <Textarea
+                                            rows={2}
+                                            placeholder={t(
+                                              'Leave empty to use target channel default'
+                                            )}
+                                            {...field}
+                                            value={field.value ?? ''}
+                                          />
+                                        </FormControl>
+                                        <FormMessage />
+                                      </FormItem>
+                                    )}
+                                  />
+                                </div>
+                              )
+                            })}
+                          </div>
 
                           <FormField
                             control={form.control}
@@ -3351,27 +3575,6 @@ export function ChannelMutateDrawer({
                                     }
                                   />
                                 </FormControl>
-                                <FormMessage />
-                              </FormItem>
-                            )}
-                          />
-
-                          <FormField
-                            control={form.control}
-                            name='intent_intercept_system_prompt'
-                            render={({ field }) => (
-                              <FormItem>
-                                <FormLabel>{t('Injected System Prompt')}</FormLabel>
-                                <FormControl>
-                                  <Textarea
-                                    rows={3}
-                                    placeholder={t('Optional override injected into target request')}
-                                    {...field}
-                                  />
-                                </FormControl>
-                                <FormDescription>
-                                  {t('Overrides target channel system prompt when non-empty')}
-                                </FormDescription>
                                 <FormMessage />
                               </FormItem>
                             )}

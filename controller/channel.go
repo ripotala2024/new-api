@@ -436,6 +436,11 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		return fmt.Errorf("渠道额外设置[channel setting] 格式错误：%s", err.Error())
 	}
 
+	// 校验 intent intercept 路由（含归一化）
+	if err := validateChannelIntentIntercept(channel); err != nil {
+		return err
+	}
+
 	// 如果是添加操作，检查 channel 和 key 是否为空
 	if isAdd {
 		if channel == nil || channel.Key == "" {
@@ -486,6 +491,39 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		}
 	}
 
+	return nil
+}
+
+// validateChannelIntentIntercept 在 channel 保存前归一化 intent intercept 配置并执行路由校验。
+// 仅当配置存在时执行；service 包不依赖 model 包，因此在 controller 层完成 lookup 注入。
+func validateChannelIntentIntercept(channel *model.Channel) error {
+	settings := channel.GetSetting()
+	if settings.IntentIntercept == nil {
+		return nil
+	}
+	service.NormalizeIntentConfig(settings.IntentIntercept)
+
+	sourceFamily := service.ResolveIntentProtocolFamily(channel.Type)
+	if settings.IntentIntercept.Enabled && sourceFamily == "" {
+		return fmt.Errorf("当前渠道类型不支持 intent intercept")
+	}
+
+	lookup := func(id int) (int, bool) {
+		target, err := model.GetChannelById(id, true)
+		if err != nil || target == nil {
+			return 0, false
+		}
+		if target.Status != common.ChannelStatusEnabled {
+			return 0, false
+		}
+		return target.Type, true
+	}
+	if err := service.ValidateIntentRoutes(settings.IntentIntercept, sourceFamily, lookup); err != nil {
+		return err
+	}
+
+	// 写回归一化后的 setting，确保 lift 后的 routes 落库
+	channel.SetSetting(settings)
 	return nil
 }
 

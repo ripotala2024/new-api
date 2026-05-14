@@ -683,8 +683,9 @@ func applyIntentIntercept(
 	if config == nil || !config.Enabled {
 		return
 	}
-	if config.TargetChannelId <= 0 || config.TargetModel == "" {
-		logger.LogWarn(c, "intent intercept: incomplete config, fallback")
+	service.NormalizeIntentConfig(config)
+	if len(config.Routes) == 0 {
+		logger.LogWarn(c, "intent intercept: no routes configured, fallback")
 		return
 	}
 	if len(userTexts) == 0 {
@@ -702,7 +703,17 @@ func applyIntentIntercept(
 		return
 	}
 
-	targetChannel, err := model.GetChannelById(config.TargetChannelId, true)
+	route := service.MatchIntentRoute(originalModel, config.Routes)
+	if route == nil {
+		logger.LogWarn(c, fmt.Sprintf("intent intercept: no route matches model=%s, fallback", originalModel))
+		return
+	}
+	if route.TargetChannelId <= 0 || route.TargetModel == "" {
+		logger.LogWarn(c, "intent intercept: matched route incomplete, fallback")
+		return
+	}
+
+	targetChannel, err := model.GetChannelById(route.TargetChannelId, true)
 	if err != nil || targetChannel == nil {
 		logger.LogWarn(c, "intent intercept: target channel not found, fallback")
 		return
@@ -722,7 +733,7 @@ func applyIntentIntercept(
 		return
 	}
 
-	if setupErr := middleware.SetupContextForSelectedChannel(c, targetChannel, config.TargetModel); setupErr != nil {
+	if setupErr := middleware.SetupContextForSelectedChannel(c, targetChannel, route.TargetModel); setupErr != nil {
 		logger.LogWarn(c, "intent intercept: failed to setup target channel context, fallback")
 		return
 	}
@@ -732,16 +743,16 @@ func applyIntentIntercept(
 	common.SetContextKey(c, constant.ContextKeyIntentIntercepted, true)
 
 	// system prompt 注入（复用 ChannelSettings.SystemPromptOverride 机制，三协议 + responses 均已支持）
-	if config.SystemPrompt != "" {
+	if route.SystemPrompt != "" {
 		targetSetting := targetChannel.GetSetting()
-		targetSetting.SystemPrompt = config.SystemPrompt
+		targetSetting.SystemPrompt = route.SystemPrompt
 		targetSetting.SystemPromptOverride = true
 		common.SetContextKey(c, constant.ContextKeyChannelSetting, targetSetting)
 		common.SetContextKey(c, constant.ContextKeySystemPromptOverride, true)
 	}
 
 	logger.LogInfo(c, fmt.Sprintf(
-		"intent intercept: source_format=%s target_channel=%d target_model=%s",
-		sourceFormat, config.TargetChannelId, config.TargetModel,
+		"intent intercept: source_format=%s source_model=%s target_channel=%d target_model=%s match_type=%s pattern=%s",
+		sourceFormat, originalModel, route.TargetChannelId, route.TargetModel, route.MatchType, route.Pattern,
 	))
 }
