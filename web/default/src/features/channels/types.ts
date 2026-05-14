@@ -61,13 +61,26 @@ export type Channel = z.infer<typeof channelSchema>
 // Channel Settings Types
 // ============================================================================
 
-export interface IntentInterceptConfig {
-  enabled?: boolean
+export type IntentMatchType = 'exact' | 'prefix' | 'glob' | 'regex'
+
+export interface IntentRoute {
+  match_type?: IntentMatchType
+  pattern?: string
   target_channel_id?: number | null
   target_model?: string
   system_prompt?: string
+  is_default?: boolean
+}
+
+export interface IntentInterceptConfig {
+  enabled?: boolean
   use_builtin_keywords?: boolean
   custom_keywords?: string[]
+  routes?: IntentRoute[]
+  // legacy (read-compat only)
+  target_channel_id?: number | null
+  target_model?: string
+  system_prompt?: string
 }
 
 export interface ChannelSettings {
