@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/gin-gonic/gin"
 )
 
@@ -202,4 +203,72 @@ func SearchRateLimit() func(c *gin.Context) {
 		return defNext
 	}
 	return userRateLimitFactory(common.SearchRateLimitNum, common.SearchRateLimitDuration, "SR")
+}
+
+// userRedisRateLimitCheck is a non-aborting variant of userRedisRateLimiter.
+// Returns (allowed, ok) where ok=false means infrastructure failure (caller decides fallback).
+// Caller is responsible for emitting the response on disallowed/error.
+func userRedisRateLimitCheck(ctx context.Context, key string, maxRequestNum int, duration int64) (allowed bool, ok bool) {
+	rdb := common.RDB
+	listLength, err := rdb.LLen(ctx, key).Result()
+	if err != nil {
+		return false, false
+	}
+	if listLength < int64(maxRequestNum) {
+		rdb.LPush(ctx, key, time.Now().Format(timeFormat))
+		rdb.Expire(ctx, key, common.RateLimitKeyExpirationDuration)
+		return true, true
+	}
+	oldTimeStr, _ := rdb.LIndex(ctx, key, -1).Result()
+	oldTime, err := time.Parse(timeFormat, oldTimeStr)
+	if err != nil {
+		return false, false
+	}
+	nowTime := time.Now()
+	if int64(nowTime.Sub(oldTime).Seconds()) < duration {
+		rdb.Expire(ctx, key, common.RateLimitKeyExpirationDuration)
+		return false, true
+	}
+	rdb.LPush(ctx, key, time.Now().Format(timeFormat))
+	rdb.LTrim(ctx, key, 0, int64(maxRequestNum-1))
+	rdb.Expire(ctx, key, common.RateLimitKeyExpirationDuration)
+	return true, true
+}
+
+// TokenRateLimit returns a per-token RPM limiter.
+// Reads token id and rpm limit from gin context (set by TokenAuth).
+// When rpm <= 0 (default), the middleware is a no-op.
+// Window is fixed 60s. Exceeding the limit aborts with 429.
+func TokenRateLimit() func(c *gin.Context) {
+	return func(c *gin.Context) {
+		tokenId := c.GetInt("token_id")
+		rpm := c.GetInt("token_rpm_limit")
+		if tokenId <= 0 || rpm <= 0 {
+			c.Next()
+			return
+		}
+		const window int64 = 60
+		if common.RedisEnabled {
+			key := fmt.Sprintf("rateLimit:TR:token:%d", tokenId)
+			allowed, ok := userRedisRateLimitCheck(context.Background(), key, rpm, window)
+			if !ok {
+				abortWithOpenAiMessage(c, http.StatusInternalServerError,
+					i18n.T(c, i18n.MsgRetryLater))
+				return
+			}
+			if !allowed {
+				abortWithOpenAiMessage(c, http.StatusTooManyRequests,
+					i18n.T(c, i18n.MsgTokenRPMLimitExceeded, map[string]any{"Max": rpm}))
+				return
+			}
+			return
+		}
+		inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
+		key := fmt.Sprintf("TR:token:%d", tokenId)
+		if !inMemoryRateLimiter.Request(key, rpm, window) {
+			abortWithOpenAiMessage(c, http.StatusTooManyRequests,
+				i18n.T(c, i18n.MsgTokenRPMLimitExceeded, map[string]any{"Max": rpm}))
+			return
+		}
+	}
 }
