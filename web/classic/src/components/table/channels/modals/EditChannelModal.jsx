@@ -102,6 +102,39 @@ function resolveProtocolFamily(channelType) {
   return null;
 }
 
+// 将 intent_intercept.routes 数组拍扁为 legacy 三件套（仅取第一条 default 路由）。
+// 返回 { defaultRoute, hasComplexRoutes }，hasComplexRoutes=true 时表示存在多条路由
+// 或非 default 路由，classic 端无法表达，应只读并提示用户切换到 default 主题编辑。
+function flattenIntentRoutes(ic) {
+  const result = {
+    target_channel_id: null,
+    target_model: '',
+    system_prompt: '',
+    has_complex_routes: false,
+  };
+  if (!ic) return result;
+  const routes = Array.isArray(ic.routes) ? ic.routes : [];
+  if (routes.length === 0) {
+    // 老配置 fallback
+    result.target_channel_id = ic.target_channel_id ?? null;
+    result.target_model = ic.target_model || '';
+    result.system_prompt = ic.system_prompt || '';
+    return result;
+  }
+  const defaultRoute = routes.find((r) => r && r.is_default) || null;
+  const nonDefaultCount = routes.filter((r) => !r || !r.is_default).length;
+  if (defaultRoute) {
+    result.target_channel_id = defaultRoute.target_channel_id ?? null;
+    result.target_model = defaultRoute.target_model || '';
+    result.system_prompt = defaultRoute.system_prompt || '';
+  }
+  // 多于一条路由（无论是否含 default）或存在非 default 路由都视为复杂
+  if (routes.length > 1 || nonDefaultCount > 0) {
+    result.has_complex_routes = true;
+  }
+  return result;
+}
+
 const { Text, Title } = Typography;
 
 const MODEL_MAPPING_EXAMPLE = {
@@ -217,6 +250,7 @@ const EditChannelModal = (props) => {
     intent_intercept_system_prompt: '',
     intent_intercept_use_builtin_keywords: true,
     intent_intercept_custom_keywords: [],
+    intent_intercept_has_complex_routes: false,
     settings: '',
     // 仅 Vertex: 密钥格式（存入 settings.vertex_key_type）
     vertex_key_type: 'json',
@@ -909,12 +943,16 @@ const EditChannelModal = (props) => {
             parsedSettings.system_prompt_override || false;
           if (parsedSettings.intent_intercept) {
             const ic = parsedSettings.intent_intercept;
+            const flat = flattenIntentRoutes(ic);
             data.intent_intercept_enabled = ic.enabled || false;
-            data.intent_intercept_target_channel_id = ic.target_channel_id || null;
-            data.intent_intercept_target_model = ic.target_model || '';
-            data.intent_intercept_system_prompt = ic.system_prompt || '';
+            data.intent_intercept_target_channel_id = flat.target_channel_id;
+            data.intent_intercept_target_model = flat.target_model;
+            data.intent_intercept_system_prompt = flat.system_prompt;
             data.intent_intercept_use_builtin_keywords = ic.use_builtin_keywords !== false;
             data.intent_intercept_custom_keywords = ic.custom_keywords || [];
+            data.intent_intercept_has_complex_routes = flat.has_complex_routes;
+            // 复杂路由场景下保留原始 routes，保存时原样写回，避免 classic 端把多路由配置压扁
+            data.intent_intercept_raw_routes = Array.isArray(ic.routes) ? ic.routes : null;
           }
         } catch (error) {
           console.error('解析渠道设置失败:', error);
@@ -1047,6 +1085,7 @@ const EditChannelModal = (props) => {
         intent_intercept_system_prompt: data.intent_intercept_system_prompt || '',
         intent_intercept_use_builtin_keywords: data.intent_intercept_use_builtin_keywords !== false,
         intent_intercept_custom_keywords: data.intent_intercept_custom_keywords || [],
+        intent_intercept_has_complex_routes: data.intent_intercept_has_complex_routes === true,
       });
       initialModelsRef.current = (data.models || [])
         .map((model) => (model || '').trim())
@@ -1442,6 +1481,7 @@ const EditChannelModal = (props) => {
       intent_intercept_system_prompt: '',
       intent_intercept_use_builtin_keywords: true,
       intent_intercept_custom_keywords: [],
+      intent_intercept_has_complex_routes: false,
     });
     // 重置密钥模式状态
     setKeyMode('append');
@@ -1603,6 +1643,10 @@ const EditChannelModal = (props) => {
     const formValues = formApiRef.current ? formApiRef.current.getValues() : {};
     let localInputs = { ...formValues };
     localInputs.param_override = inputs.param_override;
+    // 这两个字段没有对应的 Form.X 控件，从 inputs 拷贝以保留载入时的值
+    localInputs.intent_intercept_has_complex_routes =
+      inputs.intent_intercept_has_complex_routes === true;
+    localInputs.intent_intercept_raw_routes = inputs.intent_intercept_raw_routes ?? null;
 
     if (localInputs.type === 57) {
       if (batch) {
@@ -1814,13 +1858,26 @@ const EditChannelModal = (props) => {
       system_prompt_override: localInputs.system_prompt_override || false,
     };
     if (localInputs.intent_intercept_enabled) {
+      // classic 不支持多路由编辑，统一写入单条 default 路由；不写 legacy 顶层三件套。
+      // 若加载时检测到复杂路由（多条或非 default），保留原始 routes 不动。
+      const useExisting =
+        localInputs.intent_intercept_has_complex_routes === true &&
+        Array.isArray(localInputs.intent_intercept_raw_routes) &&
+        localInputs.intent_intercept_raw_routes.length > 0;
       channelExtraSettings.intent_intercept = {
         enabled: true,
-        target_channel_id: localInputs.intent_intercept_target_channel_id,
-        target_model: localInputs.intent_intercept_target_model,
-        system_prompt: localInputs.intent_intercept_system_prompt || '',
         use_builtin_keywords: localInputs.intent_intercept_use_builtin_keywords !== false,
         custom_keywords: localInputs.intent_intercept_custom_keywords || [],
+        routes: useExisting
+          ? localInputs.intent_intercept_raw_routes
+          : [
+              {
+                is_default: true,
+                target_channel_id: localInputs.intent_intercept_target_channel_id,
+                target_model: localInputs.intent_intercept_target_model,
+                system_prompt: localInputs.intent_intercept_system_prompt || '',
+              },
+            ],
       };
     }
     localInputs.setting = JSON.stringify(channelExtraSettings);
@@ -1909,6 +1966,8 @@ const EditChannelModal = (props) => {
     delete localInputs.intent_intercept_system_prompt;
     delete localInputs.intent_intercept_use_builtin_keywords;
     delete localInputs.intent_intercept_custom_keywords;
+    delete localInputs.intent_intercept_has_complex_routes;
+    delete localInputs.intent_intercept_raw_routes;
     delete localInputs.is_enterprise_account;
     // 顶层的 vertex_key_type 不应发送给后端
     delete localInputs.vertex_key_type;
@@ -2609,6 +2668,15 @@ const EditChannelModal = (props) => {
                   <Form.Switch field='intent_intercept_enabled' label={t('身份意图拦截')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('intent_intercept_enabled', value)} extraText={t('当检测到用户询问身份类问题时，自动转发到指定渠道和模型')} />
                   {inputs.intent_intercept_enabled && (
                     <>
+                      {inputs.intent_intercept_has_complex_routes && (
+                        <Banner
+                          type='warning'
+                          fullMode={false}
+                          closeIcon={null}
+                          style={{ marginBottom: 8 }}
+                          description={t('已在新版前端配置了多路由规则，请在 default 主题下编辑')}
+                        />
+                      )}
                       <div style={{ marginBottom: 8, color: 'var(--semi-color-text-2)', fontSize: 12 }}>
                         {t('仅可切换到同协议大类的渠道')}：
                         {resolveProtocolFamily(inputs.type) || t('未识别的协议')}
@@ -2617,17 +2685,27 @@ const EditChannelModal = (props) => {
                         field='intent_intercept_target_channel_id'
                         label={t('拦截目标渠道')}
                         placeholder={t('选择目标渠道')}
+                        showClear
+                        filter={(input, option) => {
+                          const q = String(input ?? '').toLowerCase();
+                          if (!q) return true;
+                          if (/^\d+$/.test(q) && String(option.value).startsWith(q)) return true;
+                          return String(option.label ?? '').toLowerCase().includes(q);
+                        }}
                         optionList={(() => {
                           const currentFamily = resolveProtocolFamily(inputs.type);
                           return allChannels
                             .filter((ch) => ch.id !== channelId)
                             .filter((ch) => currentFamily && resolveProtocolFamily(ch.type) === currentFamily)
+                            .slice()
+                            .sort((a, b) => a.id - b.id)
                             .map((ch) => ({
                               value: ch.id,
                               label: `${ch.name} (ID: ${ch.id})`,
                             }));
                         })()}
                         onChange={(value) => handleChannelSettingsChange('intent_intercept_target_channel_id', value)}
+                        disabled={inputs.intent_intercept_has_complex_routes === true}
                       />
                       <Form.Input
                         field='intent_intercept_target_model'
@@ -2635,6 +2713,7 @@ const EditChannelModal = (props) => {
                         placeholder={t('如 gpt-4o-mini')}
                         onChange={(value) => handleChannelSettingsChange('intent_intercept_target_model', value)}
                         showClear
+                        disabled={inputs.intent_intercept_has_complex_routes === true}
                       />
                       <Form.Switch
                         field='intent_intercept_use_builtin_keywords'
@@ -2660,6 +2739,7 @@ const EditChannelModal = (props) => {
                         autosize
                         showClear
                         extraText={t('可选，拦截时注入的系统提示词')}
+                        disabled={inputs.intent_intercept_has_complex_routes === true}
                       />
                     </>
                   )}

@@ -118,5 +118,15 @@
   "Injected System Prompt": "Injected System Prompt",
   "Optional override injected into target request": "Optional override injected into target request",
   "Overrides target channel system prompt when non-empty": "Overrides target channel system prompt when non-empty",
+  "Add Route": "Add Route",
+  "Add Default Fallback": "Add Default Fallback",
+  "Default Fallback": "Default Fallback",
+  "Routes": "Routes",
+  "Pattern": "Pattern",
+  "prefix": "prefix",
+  "No routes configured. Add at least one route or a default fallback.": "No routes configured. Add at least one route or a default fallback.",
+  "Leave empty to use target channel default": "Leave empty to use target channel default",
+  "Search by name or ID...": "Search by name or ID...",
+  "No channel found": "No channel found",
   "unknown": "unknown"
 }
