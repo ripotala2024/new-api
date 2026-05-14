@@ -62,6 +62,8 @@ token_dept.quota_exhausted: "令牌部門額度已用盡"
 token.quota_exceed_dept_limit: "令牌額度不能超過所屬部門的額度上限（{{.DeptLimit}}）"
 token.sum_exceed_dept_limit: "部門下所有令牌的額度總和將超過部門額度上限（{{.DeptLimit}}），當前已分配 {{.Allocated}}"
 token_dept.limit_below_allocated: "部門額度上限不能低於已分配給令牌的額度總和（{{.Allocated}}）"
+token.rpm_limit_exceeded: "令牌 RPM 已超限：最大 {{.Max}}/分鐘"
+token.channel_route_id_required: "啟用固定渠道時必須指定渠道 ID"
 
 # Redemption messages
 redemption.name_length: "兌換碼名稱長度必須在1-20之間"

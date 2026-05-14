@@ -71,6 +71,9 @@ const (
 	MsgTokenQuotaExceedDeptLimit   = "token.quota_exceed_dept_limit"
 	MsgTokenSumExceedDeptLimit     = "token.sum_exceed_dept_limit"
 	MsgTokenDeptLimitBelowAllocated = "token_dept.limit_below_allocated"
+	// 管理员令牌策略字段
+	MsgTokenRPMLimitExceeded       = "token.rpm_limit_exceeded"
+	MsgTokenChannelRouteIdRequired = "token.channel_route_id_required"
 )
 
 // Redemption related messages
