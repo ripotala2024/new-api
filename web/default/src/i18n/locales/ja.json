@@ -4427,6 +4427,17 @@
     "Leave empty to use target channel default": "Leave empty to use target channel default",
     "Search by name or ID...": "Search by name or ID...",
     "No channel found": "No channel found",
-    "unknown": "unknown"
+    "unknown": "unknown",
+    "Admin Policy": "管理者ポリシー",
+    "Admin-only: rate limit and channel binding for this key": "管理者専用：このキーのレート制限とチャネルバインド",
+    "RPM Limit (per token)": "RPM制限（キーごと）",
+    "0 disables rate limit. Counts only successful requests within a 60s sliding window.": "0で無効。60秒スライディングウィンドウ内の成功リクエストのみカウント。",
+    "Bind to a specific channel": "特定のチャネルにバインド",
+    "When enabled, this key only routes to the chosen channel and skips load balancing.": "有効化すると、このキーは選択したチャネルにのみルーティングされます。",
+    "Bound Channel": "バインドチャネル",
+    "Required when binding is enabled. Disabled channels still match.": "バインド有効時は必須。無効化チャネルもマッチします。",
+    "Select a channel": "チャネルを選択",
+    "Search channel by name or id...": "IDまたは名前で検索...",
+    "No channel found.": "チャネルが見つかりません。"
   }
 }
