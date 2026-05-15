@@ -18,6 +18,23 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// PG / 真实 DB 模式：当 SQL_DSN 已设置时，走 model.InitDB() 完整迁移流程。
+	// 集成测（如 group_rename PG 集成测）会用到 Option/Ability 等表，必须依赖完整 schema。
+	if os.Getenv("SQL_DSN") != "" {
+		common.IsMasterNode = true
+		if err := model.InitDB(); err != nil {
+			panic("InitDB failed: " + err.Error())
+		}
+		model.LOG_DB = model.DB
+		common.RedisEnabled = false
+		common.BatchUpdateEnabled = false
+		common.LogConsumeEnabled = true
+		exitCode := m.Run()
+		_ = model.CloseDB()
+		os.Exit(exitCode)
+	}
+
+	// 默认 SQLite 内存模式（task_billing 等单元测使用）
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		panic("failed to open test db: " + err.Error())
