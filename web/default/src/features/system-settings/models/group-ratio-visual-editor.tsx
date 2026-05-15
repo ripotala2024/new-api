@@ -1,5 +1,12 @@
 import { useState, useMemo, useEffect, useCallback, memo } from 'react'
-import { Pencil, Plus, Trash2, GripVertical, ChevronDown } from 'lucide-react'
+import {
+  Pencil,
+  PencilLine,
+  Plus,
+  Trash2,
+  GripVertical,
+  ChevronDown,
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import {
@@ -34,6 +41,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { safeJsonParse } from '../utils/json-parser'
+import { RenameGroupDialog } from './rename-group-dialog'
 
 type GroupRatioVisualEditorProps = {
   groupRatio: string
@@ -173,6 +181,9 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
 
   const [userGroupDialogOpen, setUserGroupDialogOpen] = useState(false)
   const [userGroupInput, setUserGroupInput] = useState('')
+
+  const [renameDialogOpen, setRenameDialogOpen] = useState(false)
+  const [renameOriginalName, setRenameOriginalName] = useState<string>('')
 
   // Parse topup group ratios
   const topupRatioList = useMemo(() => {
@@ -396,6 +407,10 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         groupRatio={groupRatio}
         userUsableGroups={userUsableGroups}
         onChange={onChange}
+        onRenameGroup={(name) => {
+          setRenameOriginalName(name)
+          setRenameDialogOpen(true)
+        }}
       />
 
       {/* Topup Group Ratios */}
@@ -728,6 +743,13 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         editData={groupOverrideEditData}
         userGroup={groupOverrideUserGroup}
       />
+
+      {/* Rename Group Dialog */}
+      <RenameGroupDialog
+        open={renameDialogOpen}
+        onOpenChange={setRenameDialogOpen}
+        originalName={renameOriginalName}
+      />
     </div>
   )
 })
@@ -736,12 +758,14 @@ type GroupPricingTableProps = {
   groupRatio: string
   userUsableGroups: string
   onChange: (field: string, value: string) => void
+  onRenameGroup: (originalName: string) => void
 }
 
 function GroupPricingTable({
   groupRatio,
   userUsableGroups,
   onChange,
+  onRenameGroup,
 }: GroupPricingTableProps) {
   const { t } = useTranslation()
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
@@ -928,14 +952,28 @@ function GroupPricingTable({
                         )}
                       </TableCell>
                       <TableCell className='text-right'>
-                        <Button
-                          variant='ghost'
-                          size='sm'
-                          onClick={() => removeRow(row._id)}
-                          aria-label={t('Delete')}
-                        >
-                          <Trash2 className='h-4 w-4' />
-                        </Button>
+                        <div className='flex justify-end gap-2'>
+                          <Button
+                            variant='ghost'
+                            size='sm'
+                            title={t('Rename group with cascade')}
+                            disabled={['default', 'auto'].includes(
+                              row.name.trim()
+                            )}
+                            onClick={() => onRenameGroup(row.name.trim())}
+                            aria-label={t('Rename group with cascade')}
+                          >
+                            <PencilLine className='h-4 w-4' />
+                          </Button>
+                          <Button
+                            variant='ghost'
+                            size='sm'
+                            onClick={() => removeRow(row._id)}
+                            aria-label={t('Delete')}
+                          >
+                            <Trash2 className='h-4 w-4' />
+                          </Button>
+                        </div>
                       </TableCell>
                     </TableRow>
                   ))
