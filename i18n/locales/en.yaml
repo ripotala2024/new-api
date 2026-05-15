@@ -61,6 +61,8 @@ token_dept.quota_exhausted: "Token department quota has been exhausted"
 token.quota_exceed_dept_limit: "Token quota cannot exceed department quota limit ({{.DeptLimit}})"
 token.sum_exceed_dept_limit: "Total token quota in department would exceed department limit ({{.DeptLimit}}), currently allocated {{.Allocated}}"
 token_dept.limit_below_allocated: "Department quota limit cannot be lower than total allocated token quota ({{.Allocated}})"
+token.rpm_limit_exceeded: "Token RPM limit exceeded: max {{.Max}}/min"
+token.channel_route_id_required: "channel_route_id is required when channel_route_enabled is true"
 
 # Redemption messages
 redemption.name_length: "Redemption code name length must be between 1-20"

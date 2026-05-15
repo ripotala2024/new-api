@@ -17,6 +17,10 @@ export const apiKeyFormSchema = z.object({
   group: z.string().optional(),
   cross_group_retry: z.boolean().optional(),
   tokenCount: z.number().min(1).optional(),
+  // ----- 管理员策略字段（仅管理员视角填写）-----
+  rpm_limit: z.number().int().min(0).optional(),
+  channel_route_enabled: z.boolean().optional(),
+  channel_route_id: z.number().int().min(0).optional(),
 })
 
 export type ApiKeyFormValues = z.infer<typeof apiKeyFormSchema>
@@ -35,6 +39,9 @@ export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
   group: DEFAULT_GROUP,
   cross_group_retry: true,
   tokenCount: 1,
+  rpm_limit: 0,
+  channel_route_enabled: false,
+  channel_route_id: 0,
 }
 
 export function getApiKeyFormDefaultValues(
@@ -71,6 +78,12 @@ export function transformFormDataToPayload(
     allow_ips: data.allow_ips || '',
     group: data.group || '',
     cross_group_retry: data.group === 'auto' ? !!data.cross_group_retry : false,
+    rpm_limit: Math.max(0, Math.floor(data.rpm_limit ?? 0)),
+    channel_route_enabled: !!data.channel_route_enabled,
+    // 当未启用绑定时强制 0，避免脏 ID 上送被后端拒绝
+    channel_route_id: data.channel_route_enabled
+      ? Math.max(0, Math.floor(data.channel_route_id ?? 0))
+      : 0,
   }
 }
 
@@ -95,5 +108,8 @@ export function transformApiKeyToFormDefaults(
     group: apiKey.group || DEFAULT_GROUP,
     cross_group_retry: !!apiKey.cross_group_retry,
     tokenCount: 1,
+    rpm_limit: apiKey.rpm_limit ?? 0,
+    channel_route_enabled: !!apiKey.channel_route_enabled,
+    channel_route_id: apiKey.channel_route_id ?? 0,
   }
 }

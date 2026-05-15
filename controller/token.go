@@ -233,22 +233,28 @@ func AddToken(c *gin.Context) {
 		common.SysLog("failed to generate token key: " + err.Error())
 		return
 	}
+	if !applyAdminTokenPolicy(c, &token) {
+		return
+	}
 	cleanToken := model.Token{
-		UserId:             c.GetInt("id"),
-		Name:               token.Name,
-		Key:                key,
-		CreatedTime:        common.GetTimestamp(),
-		AccessedTime:       common.GetTimestamp(),
-		ExpiredTime:        token.ExpiredTime,
-		RemainQuota:        token.RemainQuota,
-		UnlimitedQuota:     token.UnlimitedQuota,
-		ModelLimitsEnabled: token.ModelLimitsEnabled,
-		ModelLimits:        token.ModelLimits,
-		AllowIps:           token.AllowIps,
-		Group:              token.Group,
-		CrossGroupRetry:    token.CrossGroupRetry,
-		DeptId:             token.DeptId,
-		Remark:             token.Remark,
+		UserId:              c.GetInt("id"),
+		Name:                token.Name,
+		Key:                 key,
+		CreatedTime:         common.GetTimestamp(),
+		AccessedTime:        common.GetTimestamp(),
+		ExpiredTime:         token.ExpiredTime,
+		RemainQuota:         token.RemainQuota,
+		UnlimitedQuota:      token.UnlimitedQuota,
+		ModelLimitsEnabled:  token.ModelLimitsEnabled,
+		ModelLimits:         token.ModelLimits,
+		AllowIps:            token.AllowIps,
+		Group:               token.Group,
+		CrossGroupRetry:     token.CrossGroupRetry,
+		DeptId:              token.DeptId,
+		Remark:              token.Remark,
+		RPMLimit:            token.RPMLimit,
+		ChannelRouteEnabled: token.ChannelRouteEnabled,
+		ChannelRouteId:      token.ChannelRouteId,
 	}
 	err = cleanToken.Insert()
 	if err != nil {
@@ -317,6 +323,9 @@ func UpdateToken(c *gin.Context) {
 	if statusOnly != "" {
 		cleanToken.Status = token.Status
 	} else {
+		if !applyAdminTokenPolicy(c, &token) {
+			return
+		}
 		// 部门额度校验
 		deptId := token.DeptId
 		if deptId == 0 {
@@ -339,6 +348,9 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry
 		cleanToken.DeptId = token.DeptId
 		cleanToken.Remark = token.Remark
+		cleanToken.RPMLimit = token.RPMLimit
+		cleanToken.ChannelRouteEnabled = token.ChannelRouteEnabled
+		cleanToken.ChannelRouteId = token.ChannelRouteId
 	}
 	err = cleanToken.Update()
 	if err != nil {
@@ -431,4 +443,23 @@ func GetTokenKeysBatch(c *gin.Context) {
 		keysMap[t.Id] = t.GetFullKey()
 	}
 	common.ApiSuccess(c, gin.H{"keys": keysMap})
+}
+
+// applyAdminTokenPolicy 处理管理员级令牌策略字段（RPMLimit / ChannelRouteEnabled / ChannelRouteId）。
+// 非管理员请求会静默清零这些字段；任何角色都会执行字段间一致性校验。
+// 校验失败时已写 response，调用方应直接 return。
+func applyAdminTokenPolicy(c *gin.Context, token *model.Token) bool {
+	if c.GetInt("role") < common.RoleAdminUser {
+		token.RPMLimit = 0
+		token.ChannelRouteEnabled = false
+		token.ChannelRouteId = 0
+	}
+	if token.RPMLimit < 0 {
+		token.RPMLimit = 0
+	}
+	if token.ChannelRouteEnabled && token.ChannelRouteId <= 0 {
+		common.ApiErrorI18n(c, i18n.MsgTokenChannelRouteIdRequired)
+		return false
+	}
+	return true
 }
