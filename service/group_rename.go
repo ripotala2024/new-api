@@ -62,6 +62,23 @@ type RenameGroupAffected struct {
 	Options   []string `json:"options"`
 }
 
+// RenameGroupValidation 是预览阶段对参数与冲突的状态汇总。
+// 对应 spec §5.1 preview 返回结构中的 validation 子对象。
+type RenameGroupValidation struct {
+	OldExists       bool `json:"old_exists"`
+	NewConflict     bool `json:"new_conflict"`
+	IsReserved      bool `json:"is_reserved"`
+	NameFormatValid bool `json:"name_format_valid"`
+}
+
+// RenameGroupPreview 是 PreviewRenameGroup 的完整返回结构。
+type RenameGroupPreview struct {
+	OldName    string                `json:"old_name"`
+	NewName    string                `json:"new_name"`
+	Validation RenameGroupValidation `json:"validation"`
+	Affected   RenameGroupAffected   `json:"affected"`
+}
+
 // RenameGroupResult 是执行成功后的真实变更统计。
 type RenameGroupResult struct {
 	Tokens         int      `json:"tokens"`
@@ -281,4 +298,110 @@ func invalidateGroupCaches(oldName, newName string) {
 		}
 	}
 	model.InitChannelCache()
+}
+
+// PreviewRenameGroup 仅查询，不开事务，不改库。
+// 即使参数校验失败也尽量返回 validation 状态，让前端能展示各项检查结果；
+// 仅在不可恢复错误（DB 故障）时返回 error。
+func PreviewRenameGroup(oldName, newName string) (*RenameGroupPreview, error) {
+	oldName = strings.TrimSpace(oldName)
+	newName = strings.TrimSpace(newName)
+
+	preview := &RenameGroupPreview{
+		OldName: oldName,
+		NewName: newName,
+		Affected: RenameGroupAffected{
+			Options: make([]string, 0),
+		},
+	}
+
+	// validation: 名称格式 / 保留名 / 同名 等可在不查 DB 的情况下确定
+	_, oldReserved := reservedGroupNames[oldName]
+	_, newReserved := reservedGroupNames[newName]
+	preview.Validation.IsReserved = oldReserved
+	preview.Validation.NameFormatValid = newName != "" &&
+		oldName != "" &&
+		oldName != newName &&
+		!strings.Contains(newName, ",") &&
+		len(newName) <= maxGroupNameLen &&
+		!newReserved
+
+	// 受影响计数：始终计算，让前端在 validation 失败时也能看到 0/0/0。
+	// 当 oldName 为空时跳过 DB 查询（无意义），保留 affected 全 0。
+	groupCol := model.GetGroupCol()
+	keyCol := model.GetKeyCol()
+
+	if oldName != "" {
+		var n int64
+		if err := model.DB.Table("tokens").Where(groupCol+" = ?", oldName).Count(&n).Error; err != nil {
+			return nil, err
+		}
+		preview.Affected.Tokens = int(n)
+
+		if err := model.DB.Table("users").Where(groupCol+" = ?", oldName).Count(&n).Error; err != nil {
+			return nil, err
+		}
+		preview.Affected.Users = int(n)
+
+		if err := model.DB.Table("abilities").Where(groupCol+" = ?", oldName).Count(&n).Error; err != nil {
+			return nil, err
+		}
+		preview.Affected.Abilities = int(n)
+
+		// channels 多值，先 LIKE 拉回内存精确判断
+		var channels []model.Channel
+		if err := model.DB.Where(groupCol+" LIKE ?", "%"+oldName+"%").Find(&channels).Error; err != nil {
+			return nil, err
+		}
+		for _, ch := range channels {
+			for _, p := range strings.Split(ch.Group, ",") {
+				if strings.TrimSpace(p) == oldName {
+					preview.Affected.Channels++
+					break
+				}
+			}
+		}
+	}
+
+	// option 表：遍历 8 个 key，统计哪些会变更；并对 GroupRatio 检测 newName 冲突。
+	groupRatioConflict := false
+	for key, rewriter := range optionKeyRewriters() {
+		var opt model.Option
+		err := model.DB.Where(keyCol+" = ?", key).First(&opt).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if key == "GroupRatio" && newName != "" {
+			// 仅对 GroupRatio 顶层 key 检查 newName 是否已存在
+			var m map[string]any
+			if uerr := common.UnmarshalJsonStr(opt.Value, &m); uerr != nil {
+				// 解析失败：保守视为冲突，提示前端注意
+				common.SysError("group rename preview: unmarshal GroupRatio failed: " + uerr.Error())
+				groupRatioConflict = true
+			} else if _, exists := m[newName]; exists {
+				groupRatioConflict = true
+			}
+		}
+		_, changed, rerr := rewriter(opt.Value, oldName, newName)
+		if rerr != nil {
+			// 单个 option 损坏不应让 preview 整体失败，记日志后继续
+			common.SysError("group rename preview: rewrite option key=" + key + " failed: " + rerr.Error())
+			continue
+		}
+		if changed {
+			preview.Affected.Options = append(preview.Affected.Options, key)
+		}
+	}
+
+	preview.Validation.NewConflict = groupRatioConflict
+	preview.Validation.OldExists = preview.Affected.Tokens > 0 ||
+		preview.Affected.Users > 0 ||
+		preview.Affected.Channels > 0 ||
+		preview.Affected.Abilities > 0 ||
+		len(preview.Affected.Options) > 0
+
+	return preview, nil
 }
