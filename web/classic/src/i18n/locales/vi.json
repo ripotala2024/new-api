@@ -1,5 +1,17 @@
 {
   "translation": {
+    "管理员策略": "Admin Policy",
+    "仅管理员可见：该密钥的速率限制与渠道绑定": "Admin-only: rate limit and channel binding for this key",
+    "RPM 限制（每个密钥）": "RPM Limit (per token)",
+    "0 表示不限速": "0 disables rate limit",
+    "0 表示不限速。仅统计 60 秒滑动窗口内的成功请求。": "0 disables rate limit. Counts only successful requests within a 60s sliding window.",
+    "绑定到指定渠道": "Bind to a specific channel",
+    "启用后，该密钥仅路由到所选渠道，并跳过负载均衡。": "When enabled, this key only routes to the chosen channel and skips load balancing.",
+    "绑定渠道": "Bound Channel",
+    "按 ID 或名称搜索...": "Search by ID or name...",
+    "未找到渠道。": "No channel found.",
+    "启用绑定时必填。已禁用的渠道仍可被命中。": "Required when binding is enabled. Disabled channels still match.",
+    "请选择要绑定的渠道": "Please select a channel to bind",
     " + Web搜索 {{count}}次 / 1K 次 * {{symbol}}{{price}} * {{ratioType}} {{ratio}}_one": " + Tìm kiếm Web {{count}} lần / 1K lần * {{symbol}}{{price}} * {{ratioType}} {{ratio}}",
     " + Web搜索 {{count}}次 / 1K 次 * {{symbol}}{{price}} * {{ratioType}} {{ratio}}_other": " + Tìm kiếm Web {{count}} lần / 1K lần * {{symbol}}{{price}} * {{ratioType}} {{ratio}}",
     " + 图片生成调用 {{symbol}}{{price}} / 1次 * {{ratioType}} {{ratio}}": " + Gọi tạo hình ảnh {{symbol}}{{price}} / 1 lần * {{ratioType}} {{ratio}}",

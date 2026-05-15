@@ -6,6 +6,7 @@ import {
   ChevronDown,
   KeyRound,
   Settings2,
+  ShieldCheck,
   WalletCards,
   type LucideIcon,
 } from 'lucide-react'
@@ -15,6 +16,7 @@ import { getUserModels, getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { cn } from '@/lib/utils'
 import { useStatus } from '@/hooks/use-status'
+import { useAuthStore } from '@/stores/auth-store'
 import { Button } from '@/components/ui/button'
 import {
   Collapsible,
@@ -58,6 +60,7 @@ import {
   ApiKeyGroupCombobox,
   type ApiKeyGroupOption,
 } from './api-key-group-combobox'
+import { TokenChannelCombobox } from './token-channel-combobox'
 import { useApiKeys } from './api-keys-provider'
 
 type ApiKeyMutateDrawerProps = {
@@ -105,8 +108,11 @@ export function ApiKeysMutateDrawer({
   const isUpdate = !!currentRow
   const { triggerRefresh } = useApiKeys()
   const { status } = useStatus()
+  const userRole = useAuthStore((s) => s.auth.user?.role)
+  const isAdmin = !!userRole && userRole >= 10
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [adminPolicyOpen, setAdminPolicyOpen] = useState(false)
   const defaultUseAutoGroup = status?.default_use_auto_group === true
 
   // Fetch models
@@ -486,6 +492,138 @@ export function ApiKeysMutateDrawer({
                 )}
               />
             </ApiKeyFormSection>
+
+            {isAdmin && (
+              <Collapsible
+                open={adminPolicyOpen}
+                onOpenChange={setAdminPolicyOpen}
+              >
+                <section className='bg-card rounded-lg border'>
+                  <CollapsibleTrigger
+                    render={
+                      <button
+                        type='button'
+                        className='hover:bg-muted/50 flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition-colors sm:gap-3 sm:px-4 sm:py-3'
+                      />
+                    }
+                  >
+                    <div className='bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 flex size-8 shrink-0 items-center justify-center rounded-lg border border-amber-200 dark:border-amber-900/60 sm:size-10'>
+                      <ShieldCheck className='size-4 sm:size-5' />
+                    </div>
+                    <div className='min-w-0 flex-1'>
+                      <h3 className='text-sm leading-none font-medium'>
+                        {t('Admin Policy')}
+                      </h3>
+                      <p className='text-muted-foreground mt-1 text-xs'>
+                        {t(
+                          'Admin-only: rate limit and channel binding for this key'
+                        )}
+                      </p>
+                    </div>
+                    <ChevronDown
+                      className={cn(
+                        'text-muted-foreground size-4 shrink-0 transition-transform',
+                        adminPolicyOpen && 'rotate-180'
+                      )}
+                    />
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                    <div className='space-y-3 border-t p-3 sm:space-y-4 sm:p-4'>
+                      <FormField
+                        control={form.control}
+                        name='rpm_limit'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>
+                              {t('RPM Limit (per token)')}
+                            </FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                type='number'
+                                min={0}
+                                step={1}
+                                value={field.value ?? 0}
+                                onChange={(e) =>
+                                  field.onChange(
+                                    Math.max(
+                                      0,
+                                      parseInt(e.target.value, 10) || 0
+                                    )
+                                  )
+                                }
+                              />
+                            </FormControl>
+                            <FormDescription>
+                              {t(
+                                '0 disables rate limit. Counts only successful requests within a 60s sliding window.'
+                              )}
+                            </FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+
+                      <FormField
+                        control={form.control}
+                        name='channel_route_enabled'
+                        render={({ field }) => (
+                          <FormItem className='flex min-h-16 flex-row items-center justify-between gap-3 rounded-lg border px-3 py-2.5 sm:min-h-20 sm:gap-4 sm:px-4 sm:py-3'>
+                            <div className='space-y-0.5'>
+                              <FormLabel className='text-sm'>
+                                {t('Bind to a specific channel')}
+                              </FormLabel>
+                              <FormDescription className='text-xs'>
+                                {t(
+                                  'When enabled, this key only routes to the chosen channel and skips load balancing.'
+                                )}
+                              </FormDescription>
+                            </div>
+                            <FormControl>
+                              <Switch
+                                checked={!!field.value}
+                                onCheckedChange={(v) => {
+                                  field.onChange(v)
+                                  if (!v) {
+                                    form.setValue('channel_route_id', 0, {
+                                      shouldDirty: true,
+                                    })
+                                  }
+                                }}
+                              />
+                            </FormControl>
+                          </FormItem>
+                        )}
+                      />
+
+                      {form.watch('channel_route_enabled') && (
+                        <FormField
+                          control={form.control}
+                          name='channel_route_id'
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>{t('Bound Channel')}</FormLabel>
+                              <FormControl>
+                                <TokenChannelCombobox
+                                  value={field.value ?? 0}
+                                  onValueChange={(id) => field.onChange(id)}
+                                />
+                              </FormControl>
+                              <FormDescription>
+                                {t(
+                                  'Required when binding is enabled. Disabled channels still match.'
+                                )}
+                              </FormDescription>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                      )}
+                    </div>
+                  </CollapsibleContent>
+                </section>
+              </Collapsible>
+            )}
 
             <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
               <section className='bg-card rounded-lg border'>

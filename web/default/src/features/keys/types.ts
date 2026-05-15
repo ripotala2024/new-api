@@ -27,6 +27,10 @@ export const apiKeySchema = z.object({
   model_limits_enabled: z.boolean(),
   model_limits: z.string().nullish().default(''),
   allow_ips: z.string().nullish().default(''),
+  // ----- 管理员策略字段（仅管理员可见/可改） -----
+  rpm_limit: z.number().int().nonnegative().optional().default(0),
+  channel_route_enabled: z.boolean().optional().default(false),
+  channel_route_id: z.number().int().nonnegative().optional().default(0),
 })
 
 export type ApiKey = z.infer<typeof apiKeySchema>
@@ -74,6 +78,10 @@ export interface ApiKeyFormData {
   allow_ips: string
   group: string
   cross_group_retry: boolean
+  // 管理员策略字段（普通用户提交时这些字段会被后端清零，前端只在管理员视角下展示/写入）
+  rpm_limit?: number
+  channel_route_enabled?: boolean
+  channel_route_id?: number
 }
 
 // ============================================================================

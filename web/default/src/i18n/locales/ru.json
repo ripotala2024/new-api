@@ -4427,6 +4427,17 @@
     "Leave empty to use target channel default": "Leave empty to use target channel default",
     "Search by name or ID...": "Search by name or ID...",
     "No channel found": "No channel found",
-    "unknown": "unknown"
+    "unknown": "unknown",
+    "Admin Policy": "Admin Policy",
+    "Admin-only: rate limit and channel binding for this key": "Admin-only: rate limit and channel binding for this key",
+    "RPM Limit (per token)": "RPM Limit (per token)",
+    "0 disables rate limit. Counts only successful requests within a 60s sliding window.": "0 disables rate limit. Counts only successful requests within a 60s sliding window.",
+    "Bind to a specific channel": "Bind to a specific channel",
+    "When enabled, this key only routes to the chosen channel and skips load balancing.": "When enabled, this key only routes to the chosen channel and skips load balancing.",
+    "Bound Channel": "Bound Channel",
+    "Required when binding is enabled. Disabled channels still match.": "Required when binding is enabled. Disabled channels still match.",
+    "Select a channel": "Select a channel",
+    "Search channel by name or id...": "Search channel by name or id...",
+    "No channel found.": "No channel found."
   }
 }
