@@ -20,6 +20,19 @@ if [ "$THEME" != "default" ] && [ "$THEME" != "classic" ]; then
 fi
 
 PIDS=()
+DEV_PORTS=(3000 3001 5173)
+
+# 杀死占用指定端口的进程
+kill_port() {
+    local port="$1"
+    local pids
+    pids=$(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)
+    if [ -n "$pids" ]; then
+        echo -e "${YELLOW}  端口 $port 被占用 (PID: $pids)，正在清理...${NC}"
+        echo "$pids" | xargs kill -9 2>/dev/null || true
+        sleep 1
+    fi
+}
 
 # 清理函数：退出时杀掉所有子进程树
 cleanup() {
@@ -42,6 +55,14 @@ trap cleanup SIGINT SIGTERM
 echo -e "${BLUE}========================================${NC}"
 echo -e "${BLUE}  New-API 开发模式快速启动${NC}"
 echo -e "${BLUE}========================================${NC}"
+echo ""
+
+# 0. 释放开发端口
+echo -e "${YELLOW}[0]${NC} 释放开发端口 (${DEV_PORTS[*]})..."
+for port in "${DEV_PORTS[@]}"; do
+    kill_port "$port"
+done
+echo -e "${GREEN}✓ 端口已就绪${NC}"
 echo ""
 
 # 1. 检查 Go 环境
