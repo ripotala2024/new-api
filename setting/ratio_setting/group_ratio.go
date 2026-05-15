@@ -171,6 +171,16 @@ func UpdateGroupGroupRatioByJSONString(jsonStr string) error {
 	return types.LoadFromJsonString(groupGroupRatioMap, jsonStr)
 }
 
+// UpdateGroupSpecialUsableGroupByJSONString 用 JSON 字符串覆盖 GroupSpecialUsableGroup 内存配置。
+// 与 UpdateGroupRatioByJSONString 同语义：仅刷新内存，不持久化到 DB。
+// 用于分组改名级联更新后回写内存配置。
+func UpdateGroupSpecialUsableGroupByJSONString(jsonStr string) error {
+	if groupRatioSetting.GroupSpecialUsableGroup == nil {
+		groupRatioSetting.GroupSpecialUsableGroup = types.NewRWMap[string, map[string]string]()
+	}
+	return types.LoadFromJsonString(groupRatioSetting.GroupSpecialUsableGroup, jsonStr)
+}
+
 func CheckGroupRatio(jsonStr string) error {
 	checkGroupRatio := make(map[string]float64)
 	err := json.Unmarshal([]byte(jsonStr), &checkGroupRatio)

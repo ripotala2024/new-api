@@ -6,10 +6,12 @@ import {
   Checkbox,
   Typography,
   Popconfirm,
+  Tooltip,
 } from '@douyinfe/semi-ui';
-import { IconPlus, IconDelete } from '@douyinfe/semi-icons';
+import { IconPlus, IconDelete, IconEdit } from '@douyinfe/semi-icons';
 import { useTranslation } from 'react-i18next';
 import CardTable from '../../../../components/common/ui/CardTable';
+import RenameGroupModal from './RenameGroupModal';
 
 const { Text } = Typography;
 
@@ -61,12 +63,20 @@ export function serializeGroupTable(rows) {
   };
 }
 
-export default function GroupTable({ groupRatio, userUsableGroups, onChange }) {
+export default function GroupTable({
+  groupRatio,
+  userUsableGroups,
+  onChange,
+  onRenamed,
+}) {
   const { t } = useTranslation();
 
   const [rows, setRows] = useState(() =>
     buildRows(groupRatio, userUsableGroups),
   );
+
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameOriginal, setRenameOriginal] = useState('');
 
   // Use functional setRows to keep updateRow/addRow/removeRow referentially
   // stable, preventing columns useMemo from rebuilding on every keystroke
@@ -143,14 +153,21 @@ export default function GroupTable({ groupRatio, userUsableGroups, onChange }) {
         key: 'name',
         width: 180,
         render: (_, record) => (
-          <Input
-            size='small'
-            value={record.name}
-            status={
-              duplicateNamesRef.current.has(record.name) ? 'warning' : undefined
-            }
-            onChange={(v) => updateRow(record._id, 'name', v)}
-          />
+          <Tooltip
+            content={t(
+              'Use rename button for cascading group rename',
+            )}
+            position='top'
+          >
+            <Input
+              size='small'
+              value={record.name}
+              disabled
+              status={
+                duplicateNamesRef.current.has(record.name) ? 'warning' : undefined
+              }
+            />
+          </Tooltip>
         ),
       },
       {
@@ -205,21 +222,46 @@ export default function GroupTable({ groupRatio, userUsableGroups, onChange }) {
       {
         title: '',
         key: 'actions',
-        width: 50,
-        render: (_, record) => (
-          <Popconfirm
-            title={t('确认删除该分组？')}
-            onConfirm={() => removeRow(record._id)}
-            position='left'
-          >
-            <Button
-              icon={<IconDelete />}
-              type='danger'
-              theme='borderless'
-              size='small'
-            />
-          </Popconfirm>
-        ),
+        width: 90,
+        render: (_, record) => {
+          const reserved = ['default', 'auto'].includes(record.name);
+          return (
+            <div style={{ display: 'flex', gap: 4, justifyContent: 'flex-end' }}>
+              <Tooltip
+                content={
+                  reserved
+                    ? t('Cannot rename reserved group')
+                    : t('Rename group with cascade')
+                }
+                position='top'
+              >
+                <Button
+                  icon={<IconEdit />}
+                  type='primary'
+                  theme='borderless'
+                  size='small'
+                  disabled={reserved || !record.name}
+                  onClick={() => {
+                    setRenameOriginal(record.name);
+                    setRenameOpen(true);
+                  }}
+                />
+              </Tooltip>
+              <Popconfirm
+                title={t('确认删除该分组？')}
+                onConfirm={() => removeRow(record._id)}
+                position='left'
+              >
+                <Button
+                  icon={<IconDelete />}
+                  type='danger'
+                  theme='borderless'
+                  size='small'
+                />
+              </Popconfirm>
+            </div>
+          );
+        },
       },
     ],
     [t, updateRow, removeRow],
@@ -246,6 +288,16 @@ export default function GroupTable({ groupRatio, userUsableGroups, onChange }) {
           {Array.from(duplicateNames).join(', ')}
         </Text>
       )}
+      <RenameGroupModal
+        visible={renameOpen}
+        originalName={renameOriginal}
+        onClose={() => setRenameOpen(false)}
+        onSuccess={() => {
+          if (typeof onRenamed === 'function') {
+            onRenamed();
+          }
+        }}
+      />
     </div>
   );
 }

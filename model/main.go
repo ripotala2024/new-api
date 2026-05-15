@@ -714,3 +714,15 @@ func PingDB() error {
 	common.SysLog("Database pinged successfully")
 	return nil
 }
+
+// GetGroupCol 返回当前数据库下用于 "group" 列的安全引用形式（PG: "group"，MySQL/SQLite: `group`）。
+// 服务层在写涉及 group 列的 raw SQL 或 GORM Where 表达式时使用。
+func GetGroupCol() string {
+	return commonGroupCol
+}
+
+// GetKeyCol 返回当前数据库下用于 "key" 列的安全引用形式（PG: "key"，MySQL/SQLite: `key`）。
+// 服务层在写涉及 key 列的 raw SQL 或 GORM Where 表达式时使用。
+func GetKeyCol() string {
+	return commonKeyCol
+}
