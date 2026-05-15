@@ -73,7 +73,7 @@ const EditTokenModal = (props) => {
   const [showQuotaInput, setShowQuotaInput] = useState(false);
   const isEdit = props.editingToken.id !== undefined;
   const isAdminUser = isAdmin();
-  const [channelOptions, setChannelOptions] = useState([]);
+  const [channels, setChannels] = useState([]);
   const [channelSearching, setChannelSearching] = useState(false);
   const [channelRouteOn, setChannelRouteOn] = useState(false);
   const channelSearchTimerRef = useRef(null);
@@ -122,18 +122,31 @@ const EditTokenModal = (props) => {
     setChannelSearching(true);
     try {
       const url = keyword
-        ? `/api/channel/search?keyword=${encodeURIComponent(keyword)}&p=1&page_size=50`
-        : `/api/channel/?p=1&page_size=50`;
+        ? `/api/channel/search?keyword=${encodeURIComponent(keyword)}&p=1&page_size=100`
+        : `/api/channel/?p=1&page_size=100`;
       const res = await API.get(url);
       const { success, data } = res.data;
       if (success) {
         const items = data?.items || [];
-        setChannelOptions(
-          items.map((c) => ({
-            label: `#${c.id} ${c.name}${c.status === 1 ? '' : ` (${t('已禁用')})`}`,
-            value: c.id,
-          })),
-        );
+        const sorted = [...items].sort((a, b) => {
+          const aEnabled = a.status === 1 ? 0 : 1;
+          const bEnabled = b.status === 1 ? 0 : 1;
+          if (aEnabled !== bEnabled) return aEnabled - bEnabled;
+          return (a.id || 0) - (b.id || 0);
+        });
+        setChannels((prev) => {
+          const map = new Map();
+          for (const c of sorted) map.set(c.id, c);
+          for (const c of prev) {
+            if (!map.has(c.id)) map.set(c.id, c);
+          }
+          return Array.from(map.values()).sort((a, b) => {
+            const aEnabled = a.status === 1 ? 0 : 1;
+            const bEnabled = b.status === 1 ? 0 : 1;
+            if (aEnabled !== bEnabled) return aEnabled - bEnabled;
+            return (a.id || 0) - (b.id || 0);
+          });
+        });
       }
     } catch (_) {
       // ignore
@@ -153,20 +166,19 @@ const EditTokenModal = (props) => {
 
   const ensureChannelOption = async (id) => {
     if (!isAdminUser || !id) return;
-    if (channelOptions.some((o) => o.value === id)) return;
+    if (channels.some((c) => c.id === id)) return;
     try {
       const res = await API.get(`/api/channel/${id}`);
       const { success, data } = res.data;
       if (success && data) {
-        setChannelOptions((prev) => {
-          if (prev.some((o) => o.value === data.id)) return prev;
-          return [
-            ...prev,
-            {
-              label: `#${data.id} ${data.name}${data.status === 1 ? '' : ` (${t('已禁用')})`}`,
-              value: data.id,
-            },
-          ];
+        setChannels((prev) => {
+          if (prev.some((c) => c.id === data.id)) return prev;
+          return [...prev, data].sort((a, b) => {
+            const aEnabled = a.status === 1 ? 0 : 1;
+            const bEnabled = b.status === 1 ? 0 : 1;
+            if (aEnabled !== bEnabled) return aEnabled - bEnabled;
+            return (a.id || 0) - (b.id || 0);
+          });
         });
       }
     } catch (_) {
@@ -308,7 +320,7 @@ const EditTokenModal = (props) => {
         formApiRef.current?.setValues(getInitValues());
         setChannelRouteOn(false);
       }
-      if (isAdminUser && channelOptions.length === 0) {
+      if (isAdminUser && channels.length === 0) {
         loadChannels('');
       }
     } else {
@@ -868,7 +880,11 @@ const EditTokenModal = (props) => {
                         field='channel_route_id'
                         label={t('绑定渠道')}
                         placeholder={t('按 ID 或名称搜索...')}
-                        optionList={channelOptions}
+                        optionList={channels.map((c) => ({
+                          value: c.id,
+                          label: `#${c.id} ${c.name}`,
+                          channel: c,
+                        }))}
                         filter
                         remote
                         loading={channelSearching}
@@ -880,6 +896,79 @@ const EditTokenModal = (props) => {
                         extraText={t(
                           '启用绑定时必填。已禁用的渠道仍可被命中。',
                         )}
+                        dropdownStyle={{ maxHeight: 360, overflowY: 'auto' }}
+                        renderSelectedItem={(option) => {
+                          const c = option?.channel;
+                          if (!c) return option?.label || '';
+                          return (
+                            <span className='inline-flex items-center gap-2'>
+                              <span>#{c.id} {c.name}</span>
+                              <Tag
+                                size='small'
+                                color={c.status === 1 ? 'green' : 'red'}
+                                shape='circle'
+                              >
+                                {c.status === 1 ? t('已启用') : t('已禁用')}
+                              </Tag>
+                            </span>
+                          );
+                        }}
+                        renderOptionItem={(renderProps) => {
+                          const {
+                            disabled,
+                            selected,
+                            focused,
+                            className,
+                            style,
+                            onMouseEnter,
+                            onClick,
+                            channel: c,
+                            label,
+                          } = renderProps;
+                          const optionClassName = [
+                            'flex items-center gap-3 px-3 py-2 transition-all duration-150 rounded-lg mx-2 my-1',
+                            focused && 'bg-blue-50',
+                            selected && 'bg-blue-100 text-blue-700',
+                            disabled && 'opacity-50 cursor-not-allowed',
+                            !disabled && 'hover:bg-gray-50 cursor-pointer',
+                            className,
+                          ]
+                            .filter(Boolean)
+                            .join(' ');
+                          return (
+                            <div
+                              style={style}
+                              className={optionClassName}
+                              onClick={() => !disabled && onClick && onClick()}
+                              onMouseEnter={() =>
+                                onMouseEnter && onMouseEnter()
+                              }
+                            >
+                              <div className='flex-1 min-w-0'>
+                                <div className='text-sm font-medium truncate'>
+                                  {c ? `#${c.id} ${c.name}` : label}
+                                </div>
+                                {c?.tag ? (
+                                  <div className='text-xs text-gray-500 truncate'>
+                                    {c.tag}
+                                  </div>
+                                ) : null}
+                              </div>
+                              {c ? (
+                                <Tag
+                                  size='small'
+                                  color={c.status === 1 ? 'green' : 'red'}
+                                  shape='circle'
+                                  className='flex-shrink-0'
+                                >
+                                  {c.status === 1
+                                    ? t('已启用')
+                                    : t('已禁用')}
+                                </Tag>
+                              ) : null}
+                            </div>
+                          );
+                        }}
                         style={{ width: '100%' }}
                         disabled={!channelRouteOn}
                       />
