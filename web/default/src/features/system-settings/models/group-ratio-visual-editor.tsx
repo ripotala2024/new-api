@@ -63,6 +63,13 @@ type GroupPricingRow = {
   ratio: number
   selectable: boolean
   description: string
+  // persistedName: the row name as last seen from props (i.e. the value that
+  // currently exists on the backend / form-defaults). Empty string means the
+  // row was added locally and has not been saved yet. The rename-cascade
+  // dialog must use this value as the originalName, otherwise an unsaved name
+  // edit in the row input would cause the backend to look up a non-existent
+  // group and report 0 affected rows.
+  persistedName: string
 }
 
 type GroupOverride = {
@@ -105,6 +112,7 @@ function buildGroupPricingRows(
     ratio: normalizeRatio(ratioMap[name]),
     selectable: Object.prototype.hasOwnProperty.call(usableMap, name),
     description: String(usableMap[name] ?? ''),
+    persistedName: name,
   }))
 }
 
@@ -824,6 +832,7 @@ function GroupPricingTable({
         ratio: 1,
         selectable: true,
         description: '',
+        persistedName: '',
       },
     ])
   }, [emitRows, rows])
@@ -953,18 +962,35 @@ function GroupPricingTable({
                       </TableCell>
                       <TableCell className='text-right'>
                         <div className='flex justify-end gap-2'>
-                          <Button
-                            variant='ghost'
-                            size='sm'
-                            title={t('Rename group with cascade')}
-                            disabled={['default', 'auto'].includes(
-                              row.name.trim()
-                            )}
-                            onClick={() => onRenameGroup(row.name.trim())}
-                            aria-label={t('Rename group with cascade')}
-                          >
-                            <PencilLine className='h-4 w-4' />
-                          </Button>
+                          {(() => {
+                            const persisted = row.persistedName.trim()
+                            const current = row.name.trim()
+                            const isReserved = ['default', 'auto'].includes(
+                              persisted || current
+                            )
+                            const isUnsaved = persisted === ''
+                            const isDirty =
+                              persisted !== '' && persisted !== current
+                            const renameDisabled =
+                              isReserved || isUnsaved || isDirty
+                            const renameTitle = isDirty
+                              ? t('Save row name change first')
+                              : isUnsaved
+                                ? t('Save row name change first')
+                                : t('Rename group with cascade')
+                            return (
+                              <Button
+                                variant='ghost'
+                                size='sm'
+                                title={renameTitle}
+                                disabled={renameDisabled}
+                                onClick={() => onRenameGroup(persisted)}
+                                aria-label={t('Rename group with cascade')}
+                              >
+                                <PencilLine className='h-4 w-4' />
+                              </Button>
+                            )
+                          })()}
                           <Button
                             variant='ghost'
                             size='sm'
