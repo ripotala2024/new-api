@@ -4,6 +4,13 @@ import (
 	"errors"
 	"strings"
 	"sync"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+
+	"gorm.io/gorm"
 )
 
 // reservedGroupNames 不可作为 old 或 new 的分组名
@@ -44,4 +51,234 @@ func validateRename(oldName, newName string) error {
 		return errors.New("新分组名长度超过限制（最多 64 字符）")
 	}
 	return nil
+}
+
+// RenameGroupAffected 是 dry-run / 预检阶段返回的受影响数量统计。
+type RenameGroupAffected struct {
+	Tokens    int      `json:"tokens"`
+	Users     int      `json:"users"`
+	Channels  int      `json:"channels"`
+	Abilities int      `json:"abilities"`
+	Options   []string `json:"options"`
+}
+
+// RenameGroupResult 是执行成功后的真实变更统计。
+type RenameGroupResult struct {
+	Tokens         int      `json:"tokens"`
+	Users          int      `json:"users"`
+	Channels       int      `json:"channels"`
+	Abilities      int      `json:"abilities"`
+	OptionsUpdated []string `json:"options_updated"`
+}
+
+// errDryRunRollback 用于 dry_run 模式触发事务回滚的哨兵错误（不是真正的失败）。
+var errDryRunRollback = errors.New("__dry_run_rollback__")
+
+// optionRewriter 是一个 option JSON 的改写函数签名。
+type optionRewriter func(rawJSON, oldName, newName string) (string, bool, error)
+
+// optionKeyRewriters 返回所有可能引用分组名的 option key 与对应改写函数。
+// option key 与 model.Option.Key 列存储的字符串完全一致。
+func optionKeyRewriters() map[string]optionRewriter {
+	return map[string]optionRewriter{
+		"GroupRatio":                 renameTopLevelKey,
+		"TopupGroupRatio":            renameTopLevelKey,
+		"UserUsableGroups":           renameTopLevelKey,
+		"ModelRequestRateLimitGroup": renameTopLevelKey,
+		"GroupGroupRatio":            renameNestedKey,
+		"TagUsableGroups":            renameNestedKey,
+		"AutoGroups":                 renameInArray,
+		"group_ratio_setting.group_special_usable_group": renameSpecialUsableKey,
+	}
+}
+
+// optionPatch 是事务结束后需要回写到内存配置的待提交项。
+type optionPatch struct {
+	Key      string
+	NewValue string
+}
+
+// renameSingleValueColumn 适用 tokens.group / users.group / abilities.group 等单值精确匹配场景。
+// 返回受影响行数。注：WHERE 子句使用 model.GetGroupCol() 拼接以避免 PG 中 group 是保留字的问题；
+// Update 第一个参数是字段名，GORM 内部会自动加引号，所以传 "group" 字符串字面量是安全的。
+func renameSingleValueColumn(tx *gorm.DB, table, oldName, newName string) (int64, error) {
+	col := model.GetGroupCol()
+	res := tx.Table(table).Where(col+" = ?", oldName).Update("group", newName)
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	return res.RowsAffected, nil
+}
+
+// renameChannelGroup 处理 channels.group 的逗号分隔多值，逐行 SELECT-UPDATE。
+// 返回受影响（值真正变更）的渠道行数。
+func renameChannelGroup(tx *gorm.DB, oldName, newName string) (int64, error) {
+	col := model.GetGroupCol()
+	var channels []model.Channel
+	if err := tx.Where(col+" LIKE ?", "%"+oldName+"%").Find(&channels).Error; err != nil {
+		return 0, err
+	}
+	var affected int64
+	for _, ch := range channels {
+		parts := strings.Split(ch.Group, ",")
+		changed := false
+		for i, p := range parts {
+			if strings.TrimSpace(p) == oldName {
+				parts[i] = newName
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		newGroup := strings.Join(parts, ",")
+		if err := tx.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("group", newGroup).Error; err != nil {
+			return affected, err
+		}
+		affected++
+	}
+	return affected, nil
+}
+
+// renameOptionGroups 遍历所有 option key rewriter，按需改写并 UPDATE option 表。
+// 返回 (实际更新的 option key 列表, 同步用于内存回写的 patch 列表, 错误)。
+// 单个 option 改写函数失败仅记日志、跳过；DB 写入失败则中断并回滚。
+func renameOptionGroups(tx *gorm.DB, oldName, newName string) ([]string, []optionPatch, error) {
+	updated := make([]string, 0)
+	patches := make([]optionPatch, 0)
+	keyCol := model.GetKeyCol()
+
+	for key, rewriter := range optionKeyRewriters() {
+		var opt model.Option
+		err := tx.Where(keyCol+" = ?", key).First(&opt).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		newVal, changed, rerr := rewriter(opt.Value, oldName, newName)
+		if rerr != nil {
+			common.SysLog("group rename: option " + key + " rewrite failed: " + rerr.Error())
+			continue
+		}
+		if !changed {
+			continue
+		}
+		if err := tx.Model(&model.Option{}).Where(keyCol+" = ?", key).Update("value", newVal).Error; err != nil {
+			return nil, nil, err
+		}
+		updated = append(updated, key)
+		patches = append(patches, optionPatch{Key: key, NewValue: newVal})
+	}
+	return updated, patches, nil
+}
+
+// RenameGroup 全量级联重命名分组：DB 事务内更新 tokens / users / channels / abilities / options，
+// dryRun=true 时事务最终强制回滚（用于预检），返回真实的受影响计数。
+// 事务提交后才回写内存配置与失效缓存；失败时 DB 完全回滚。
+func RenameGroup(oldName, newName string, dryRun bool) (*RenameGroupResult, error) {
+	if err := validateRename(oldName, newName); err != nil {
+		return nil, err
+	}
+
+	renameMutex.Lock()
+	defer renameMutex.Unlock()
+
+	var result RenameGroupResult
+	var optionPatches []optionPatch
+
+	txErr := model.DB.Transaction(func(tx *gorm.DB) error {
+		n1, err := renameSingleValueColumn(tx, "tokens", oldName, newName)
+		if err != nil {
+			return err
+		}
+		result.Tokens = int(n1)
+
+		n2, err := renameSingleValueColumn(tx, "users", oldName, newName)
+		if err != nil {
+			return err
+		}
+		result.Users = int(n2)
+
+		n3, err := renameChannelGroup(tx, oldName, newName)
+		if err != nil {
+			return err
+		}
+		result.Channels = int(n3)
+
+		n4, err := renameSingleValueColumn(tx, "abilities", oldName, newName)
+		if err != nil {
+			return err
+		}
+		result.Abilities = int(n4)
+
+		opts, patches, err := renameOptionGroups(tx, oldName, newName)
+		if err != nil {
+			return err
+		}
+		result.OptionsUpdated = opts
+		optionPatches = patches
+
+		if dryRun {
+			return errDryRunRollback
+		}
+		return nil
+	})
+
+	if txErr != nil && !errors.Is(txErr, errDryRunRollback) {
+		return nil, txErr
+	}
+
+	if !dryRun {
+		applyOptionPatchesInMemory(optionPatches)
+		invalidateGroupCaches(oldName, newName)
+	}
+
+	return &result, nil
+}
+
+// applyOptionPatchesInMemory 事务提交后回写到对应内存配置。这些刷新函数自带锁，幂等且独立。
+// 失败仅记日志，不影响其他 patch。
+func applyOptionPatchesInMemory(patches []optionPatch) {
+	for _, p := range patches {
+		var err error
+		switch p.Key {
+		case "GroupRatio":
+			err = ratio_setting.UpdateGroupRatioByJSONString(p.NewValue)
+		case "TopupGroupRatio":
+			err = common.UpdateTopupGroupRatioByJSONString(p.NewValue)
+		case "GroupGroupRatio":
+			err = ratio_setting.UpdateGroupGroupRatioByJSONString(p.NewValue)
+		case "UserUsableGroups":
+			err = setting.UpdateUserUsableGroupsByJSONString(p.NewValue)
+		case "TagUsableGroups":
+			err = setting.UpdateTagUsableGroupsByJSONString(p.NewValue)
+		case "AutoGroups":
+			err = setting.UpdateAutoGroupsByJsonString(p.NewValue)
+		case "ModelRequestRateLimitGroup":
+			err = setting.UpdateModelRequestRateLimitGroupByJSONString(p.NewValue)
+		case "group_ratio_setting.group_special_usable_group":
+			err = ratio_setting.UpdateGroupSpecialUsableGroupByJSONString(p.NewValue)
+		}
+		if err != nil {
+			common.SysLog("group rename: apply option patch in-memory failed key=" + p.Key + " err=" + err.Error())
+		}
+	}
+}
+
+// invalidateGroupCaches 改名后失效相关缓存（失败仅记日志，不阻塞主流程）。
+// 粗粒度做法：清空整组 token / user_group 缓存，让下次访问时重建；channel 缓存直接重建。
+func invalidateGroupCaches(oldName, newName string) {
+	_ = oldName
+	_ = newName
+	if common.RedisEnabled {
+		if err := common.RedisDelKeysByPattern("token:*"); err != nil {
+			common.SysLog("group rename: invalidate token cache failed: " + err.Error())
+		}
+		if err := common.RedisDelKeysByPattern("user_group:*"); err != nil {
+			common.SysLog("group rename: invalidate user_group cache failed: " + err.Error())
+		}
+	}
+	model.InitChannelCache()
 }

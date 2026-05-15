@@ -325,3 +325,33 @@ func RedisHSetField(key, field string, value interface{}) error {
 	}
 	return nil
 }
+
+// RedisDelKeysByPattern 删除所有匹配指定模式的 key（基于 SCAN+DEL 安全实现）。
+// 用于粗粒度缓存失效场景（如分组改名后清理整组 token / user_group 缓存）。
+// Redis 未启用时直接返回 nil；大量 key 时可能阻塞，调用方应避免在高频路径调用。
+func RedisDelKeysByPattern(pattern string) error {
+	if !RedisEnabled || RDB == nil {
+		return nil
+	}
+	ctx := context.Background()
+	iter := RDB.Scan(ctx, 0, pattern, 100).Iterator()
+	keys := make([]string, 0, 1024)
+	for iter.Next(ctx) {
+		keys = append(keys, iter.Val())
+		if len(keys) >= 1000 {
+			if err := RDB.Del(ctx, keys...).Err(); err != nil {
+				return err
+			}
+			keys = keys[:0]
+		}
+	}
+	if err := iter.Err(); err != nil {
+		return err
+	}
+	if len(keys) > 0 {
+		if err := RDB.Del(ctx, keys...).Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
