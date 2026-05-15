@@ -1,5 +1,12 @@
 import { useState, useMemo, useEffect, useCallback, memo } from 'react'
-import { Pencil, Plus, Trash2, GripVertical, ChevronDown } from 'lucide-react'
+import {
+  Pencil,
+  PencilLine,
+  Plus,
+  Trash2,
+  GripVertical,
+  ChevronDown,
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import {
@@ -34,6 +41,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { safeJsonParse } from '../utils/json-parser'
+import { RenameGroupDialog } from './rename-group-dialog'
 
 type GroupRatioVisualEditorProps = {
   groupRatio: string
@@ -55,6 +63,13 @@ type GroupPricingRow = {
   ratio: number
   selectable: boolean
   description: string
+  // persistedName: the row name as last seen from props (i.e. the value that
+  // currently exists on the backend / form-defaults). Empty string means the
+  // row was added locally and has not been saved yet. The rename-cascade
+  // dialog must use this value as the originalName, otherwise an unsaved name
+  // edit in the row input would cause the backend to look up a non-existent
+  // group and report 0 affected rows.
+  persistedName: string
 }
 
 type GroupOverride = {
@@ -97,6 +112,7 @@ function buildGroupPricingRows(
     ratio: normalizeRatio(ratioMap[name]),
     selectable: Object.prototype.hasOwnProperty.call(usableMap, name),
     description: String(usableMap[name] ?? ''),
+    persistedName: name,
   }))
 }
 
@@ -173,6 +189,9 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
 
   const [userGroupDialogOpen, setUserGroupDialogOpen] = useState(false)
   const [userGroupInput, setUserGroupInput] = useState('')
+
+  const [renameDialogOpen, setRenameDialogOpen] = useState(false)
+  const [renameOriginalName, setRenameOriginalName] = useState<string>('')
 
   // Parse topup group ratios
   const topupRatioList = useMemo(() => {
@@ -396,6 +415,10 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         groupRatio={groupRatio}
         userUsableGroups={userUsableGroups}
         onChange={onChange}
+        onRenameGroup={(name) => {
+          setRenameOriginalName(name)
+          setRenameDialogOpen(true)
+        }}
       />
 
       {/* Topup Group Ratios */}
@@ -728,6 +751,13 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         editData={groupOverrideEditData}
         userGroup={groupOverrideUserGroup}
       />
+
+      {/* Rename Group Dialog */}
+      <RenameGroupDialog
+        open={renameDialogOpen}
+        onOpenChange={setRenameDialogOpen}
+        originalName={renameOriginalName}
+      />
     </div>
   )
 })
@@ -736,12 +766,14 @@ type GroupPricingTableProps = {
   groupRatio: string
   userUsableGroups: string
   onChange: (field: string, value: string) => void
+  onRenameGroup: (originalName: string) => void
 }
 
 function GroupPricingTable({
   groupRatio,
   userUsableGroups,
   onChange,
+  onRenameGroup,
 }: GroupPricingTableProps) {
   const { t } = useTranslation()
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
@@ -800,6 +832,7 @@ function GroupPricingTable({
         ratio: 1,
         selectable: true,
         description: '',
+        persistedName: '',
       },
     ])
   }, [emitRows, rows])
@@ -928,14 +961,45 @@ function GroupPricingTable({
                         )}
                       </TableCell>
                       <TableCell className='text-right'>
-                        <Button
-                          variant='ghost'
-                          size='sm'
-                          onClick={() => removeRow(row._id)}
-                          aria-label={t('Delete')}
-                        >
-                          <Trash2 className='h-4 w-4' />
-                        </Button>
+                        <div className='flex justify-end gap-2'>
+                          {(() => {
+                            const persisted = row.persistedName.trim()
+                            const current = row.name.trim()
+                            const isReserved = ['default', 'auto'].includes(
+                              persisted || current
+                            )
+                            const isUnsaved = persisted === ''
+                            const isDirty =
+                              persisted !== '' && persisted !== current
+                            const renameDisabled =
+                              isReserved || isUnsaved || isDirty
+                            const renameTitle = isDirty
+                              ? t('Save row name change first')
+                              : isUnsaved
+                                ? t('Save row name change first')
+                                : t('Rename group with cascade')
+                            return (
+                              <Button
+                                variant='ghost'
+                                size='sm'
+                                title={renameTitle}
+                                disabled={renameDisabled}
+                                onClick={() => onRenameGroup(persisted)}
+                                aria-label={t('Rename group with cascade')}
+                              >
+                                <PencilLine className='h-4 w-4' />
+                              </Button>
+                            )
+                          })()}
+                          <Button
+                            variant='ghost'
+                            size='sm'
+                            onClick={() => removeRow(row._id)}
+                            aria-label={t('Delete')}
+                          >
+                            <Trash2 className='h-4 w-4' />
+                          </Button>
+                        </div>
                       </TableCell>
                     </TableRow>
                   ))

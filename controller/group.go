@@ -74,3 +74,57 @@ func GetTagList(c *gin.Context) {
 		"data":    tags,
 	})
 }
+
+// PreviewRenameGroup GET /api/group/rename/preview?old_name=&new_name=
+func PreviewRenameGroup(c *gin.Context) {
+	oldName := c.Query("old_name")
+	newName := c.Query("new_name")
+	if oldName == "" || newName == "" {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "old_name 与 new_name 必填",
+		})
+		return
+	}
+	preview, err := service.PreviewRenameGroup(oldName, newName)
+	if err != nil {
+		// service 仅在 DB 故障时返回 error；其余校验状态在 preview.Validation 中体现
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": err.Error(),
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    preview,
+	})
+}
+
+// RenameGroup POST /api/group/rename  Body: {old_name, new_name, dry_run?}
+func RenameGroup(c *gin.Context) {
+	var req struct {
+		OldName string `json:"old_name"`
+		NewName string `json:"new_name"`
+		DryRun  bool   `json:"dry_run"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "参数解析失败：" + err.Error(),
+		})
+		return
+	}
+	res, err := service.RenameGroup(req.OldName, req.NewName, req.DryRun)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": err.Error(),
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    res,
+	})
+}
