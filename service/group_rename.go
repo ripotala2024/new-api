@@ -257,7 +257,18 @@ func RenameGroup(oldName, newName string, dryRun bool) (*RenameGroupResult, erro
 
 // applyOptionPatchesInMemory 事务提交后回写到对应内存配置。这些刷新函数自带锁，幂等且独立。
 // 失败仅记日志，不影响其他 patch。
+//
+// Why: common.OptionMap 是 GET /api/option/ 直接读取的内存快照；若仅刷新业务模块内存
+// （ratio_setting / setting），common.OptionMap 仍保留旧 JSON，前端会显示旧分组名，
+// 直到 model.SyncOptions 周期任务（默认 60s）从 DB 回灌才会生效——表现为"过段时间又生效"。
 func applyOptionPatchesInMemory(patches []optionPatch) {
+	if len(patches) > 0 {
+		common.OptionMapRWMutex.Lock()
+		for _, p := range patches {
+			common.OptionMap[p.Key] = p.NewValue
+		}
+		common.OptionMapRWMutex.Unlock()
+	}
 	for _, p := range patches {
 		var err error
 		switch p.Key {
