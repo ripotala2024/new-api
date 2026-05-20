@@ -128,25 +128,38 @@ const EditTokenModal = (props) => {
       const { success, data } = res.data;
       if (success) {
         const items = data?.items || [];
-        const sorted = [...items].sort((a, b) => {
+        const sortFn = (a, b) => {
           const aEnabled = a.status === 1 ? 0 : 1;
           const bEnabled = b.status === 1 ? 0 : 1;
           if (aEnabled !== bEnabled) return aEnabled - bEnabled;
           return (a.id || 0) - (b.id || 0);
-        });
-        setChannels((prev) => {
-          const map = new Map();
-          for (const c of sorted) map.set(c.id, c);
-          for (const c of prev) {
-            if (!map.has(c.id)) map.set(c.id, c);
-          }
-          return Array.from(map.values()).sort((a, b) => {
-            const aEnabled = a.status === 1 ? 0 : 1;
-            const bEnabled = b.status === 1 ? 0 : 1;
-            if (aEnabled !== bEnabled) return aEnabled - bEnabled;
-            return (a.id || 0) - (b.id || 0);
+        };
+        const sorted = [...items].sort(sortFn);
+        if (keyword) {
+          // 搜索时替换列表，但保留当前已选中的渠道（避免选中项消失）
+          const selectedId = Number(
+            formApiRef.current?.getValue('channel_route_id') || 0,
+          );
+          setChannels((prev) => {
+            const map = new Map();
+            for (const c of sorted) map.set(c.id, c);
+            if (selectedId && !map.has(selectedId)) {
+              const existing = prev.find((c) => c.id === selectedId);
+              if (existing) map.set(selectedId, existing);
+            }
+            return Array.from(map.values()).sort(sortFn);
           });
-        });
+        } else {
+          setChannels((prev) => {
+            const map = new Map();
+            for (const c of sorted) map.set(c.id, c);
+            // 初始加载时保留已通过 ensureChannelOption 加入的选中渠道
+            for (const c of prev) {
+              if (!map.has(c.id)) map.set(c.id, c);
+            }
+            return Array.from(map.values()).sort(sortFn);
+          });
+        }
       }
     } catch (_) {
       // ignore
