@@ -151,35 +151,29 @@ func diagnose(text string, cfg *dto.IntentInterceptConfig) []matchHit {
 	return hits
 }
 
-// 跑这条命令查看完整诊断报告：
-//
-//	go test -v ./service -run TestIntent_FalsePositive_Report
-//
-// 用例不会 fail，只输出每条样本的命中层与命中关键词，方便人眼判断。
-func TestIntent_FalsePositive_Report(t *testing.T) {
+// TestIntent_FalsePositive_AllRejected 锁定 11 条工程类长 prompt 不应被识别为身份意图。
+// 此测试在修复前会失败（11 条全中），是本次改动的回归基线。
+func TestIntent_FalsePositive_AllRejected(t *testing.T) {
 	cfg := &dto.IntentInterceptConfig{
 		Enabled:            true,
 		UseBuiltinKeywords: boolPtr(true),
 	}
 
-	intercepted := 0
 	for _, s := range falsePositiveSamples {
-		hit := CheckIdentityIntent(s.text, cfg)
-		if hit {
-			intercepted++
-		}
-		hits := diagnose(s.text, cfg)
-
-		t.Logf("\n┌─ %s\n│ intercepted = %v\n│ text(first 80) = %q\n│ hits:", s.name, hit, firstN(s.text, 80))
-		if len(hits) == 0 {
-			t.Logf("│   (none)")
-		}
-		for _, h := range hits {
-			t.Logf("│   %-12s  %s", h.layer, h.detail)
-		}
-		t.Logf("└─")
+		s := s
+		t.Run(s.name, func(t *testing.T) {
+			hit := CheckIdentityIntent(s.text, cfg)
+			if hit {
+				hits := diagnose(s.text, cfg)
+				var detail []string
+				for _, h := range hits {
+					detail = append(detail, h.layer+":"+h.detail)
+				}
+				t.Fatalf("false positive on %s\n  text(first 80) = %q\n  hits = %v",
+					s.name, firstN(s.text, 80), detail)
+			}
+		})
 	}
-	t.Logf("\n==== Summary: %d / %d samples were intercepted ====", intercepted, len(falsePositiveSamples))
 }
 
 func firstN(s string, n int) string {
