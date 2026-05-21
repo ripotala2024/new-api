@@ -24,7 +24,10 @@ tiktoken_cache
 .cache
 web/bun.lock
 
-.claude
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/new-api-pricing-migrate/
 .cursor
 
 electron/node_modules
