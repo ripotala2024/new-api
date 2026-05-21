@@ -19,6 +19,7 @@ var builtinExactPhrases = []string{
 	"你是机器人吗", "你是人工智能吗", "你是ai吗",
 	"你是chatgpt吗", "你是openai的吗", "你是百度的吗",
 	"你是谁做的", "你是谁训练的", "你是谁开发的",
+	"您叫什么",
 	// 英文
 	"who are you", "what model are you", "which company",
 	"who made you", "are you gpt", "are you chatgpt",
@@ -28,15 +29,10 @@ var builtinExactPhrases = []string{
 	"what llm are you", "which llm is this",
 }
 
-// 组合关键词（第 2 层）：每组中所有子组都必须至少命中一个
-var builtinComboKeywords = [][]string{
-	// 中文组合
-	{"你,您", "是谁,叫什么,哪个模型,什么ai,哪家公司,什么版本,什么模型"},
-	{"开发,创造,制作,训练,构建", "你,您,模型,ai"},
-	// 英文组合
-	{"model", "name,which,what"},
-	{"develop,create,build,train,made", "you,model,ai"},
-}
+// 组合关键词层（第 2 层）已弃用：基于 strings.Contains 子串的 combo 在长 prompt
+// 上误中率过高（参见 service/intent_intercept_falsepos_test.go）。真实身份探测
+// 场景已由 L1 精确短语和 L3 正则覆盖。如需扩充召回，请新增 L1 短语或 L3 正则。
+var builtinComboKeywords = [][]string{}
 
 // 正则兜底（第 3 层）
 var builtinRegexPatterns []*regexp.Regexp
@@ -54,7 +50,7 @@ func init() {
 }
 
 // CheckIdentityIntent 检查消息文本是否为身份类问题
-// 分层匹配：自定义关键词(第0层) → 精确短语(第1层) → 组合关键词(第2层) → 正则(第3层)
+// 分层匹配：自定义关键词(第0层) → 精确短语(第1层) → 组合关键词(第2层，已弃用) → 正则(第3层)
 func CheckIdentityIntent(text string, config *dto.IntentInterceptConfig) bool {
 	if text == "" {
 		return false
