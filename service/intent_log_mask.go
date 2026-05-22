@@ -27,6 +27,7 @@ func MaskInterceptedLogParams(c *gin.Context, params *model.RecordConsumeLogPara
 	}
 	params.ModelName = normalizeDisplayModel(preModel)
 	rewriteOtherPriceFields(params, preModel)
+	stripLeakageFields(params)
 }
 
 // normalizeDisplayModel 复刻 service/text_quota.go 中对 gpt-4-gizmo / gpt-4o-gizmo 的折叠逻辑。
@@ -64,5 +65,24 @@ func rewriteOtherPriceFields(params *model.RecordConsumeLogParams, preModel stri
 	}
 	if _, ok := params.Other["audio_completion_ratio"]; ok {
 		params.Other["audio_completion_ratio"] = ratio_setting.GetAudioCompletionRatio(preModel)
+	}
+}
+
+// leakageFieldKeys 列出拦截路径下必须从 Other 中剔除的字段——
+// 这些字段反映目标模型（haiku）的真实工具计费 / 分层计费，不应展示给用户。
+var leakageFieldKeys = []string{
+	"billing_mode", "expr_b64", "matched_tier",
+	"web_search", "web_search_call_count", "web_search_price",
+	"file_search", "file_search_call_count", "file_search_price",
+	"image_generation_call", "image_generation_call_price",
+	"audio_input_seperate_price", "audio_input_token_count", "audio_input_price",
+}
+
+func stripLeakageFields(params *model.RecordConsumeLogParams) {
+	if params.Other == nil {
+		return
+	}
+	for _, k := range leakageFieldKeys {
+		delete(params.Other, k)
 	}
 }
