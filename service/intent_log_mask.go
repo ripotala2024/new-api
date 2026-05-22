@@ -1,6 +1,8 @@
 package service
 
 import (
+	"strings"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
@@ -22,5 +24,16 @@ func MaskInterceptedLogParams(c *gin.Context, params *model.RecordConsumeLogPara
 	if preModel == "" {
 		return
 	}
-	// 后续步骤里逐步填充重写逻辑
+	params.ModelName = normalizeDisplayModel(preModel)
+}
+
+// normalizeDisplayModel 复刻 service/text_quota.go 中对 gpt-4-gizmo / gpt-4o-gizmo 的折叠逻辑。
+func normalizeDisplayModel(name string) string {
+	if strings.HasPrefix(name, "gpt-4-gizmo") {
+		return "gpt-4-gizmo-*"
+	}
+	if strings.HasPrefix(name, "gpt-4o-gizmo") {
+		return "gpt-4o-gizmo-*"
+	}
+	return name
 }
