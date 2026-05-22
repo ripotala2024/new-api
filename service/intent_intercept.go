@@ -42,7 +42,7 @@ func init() {
 		`(?i)(what|which)\s+(ai|model|llm|assistant)\s+(are you|is this)`,
 		`(你|您)(是|属于).{0,10}(模型|ai|助手|公司|团队|机构)`,
 		`(?i)are\s+you\s+(a\s+)?(gpt|claude|gemini|llama|openai|anthropic|google)`,
-		`(谁|哪).{0,5}(开发|创造|制作|训练|构建).{0,5}(你|您|的)`,
+		`(谁|哪个|哪家|哪些).{0,2}(开发|创造|制作|训练|构建)(了|过)?(你|您)`,
 	}
 	for _, p := range patterns {
 		builtinRegexPatterns = append(builtinRegexPatterns, regexp.MustCompile(p))

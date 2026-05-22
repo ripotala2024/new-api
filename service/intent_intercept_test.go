@@ -103,6 +103,10 @@ func TestCheckIdentityIntent_RegexFallback(t *testing.T) {
 		{"中文正则", "你属于哪个公司的ai", true},
 		{"are you gemini", "are you gemini", true},
 		{"不匹配", "please help me debug this code", false},
+		{"中文正则-紧凑命中", "谁开发了你", true},
+		{"中文正则-哪家训练你", "哪家公司训练了你", true},
+		{"中文正则-工程对话不命中", "我接手了一个老项目，需要查清楚这个推荐算法是哪个团队开发的", false},
+		{"中文正则-训练数据不命中", "我们用哪些数据训练的模型", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
