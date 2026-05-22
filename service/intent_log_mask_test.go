@@ -171,3 +171,25 @@ func TestMask_PreservesUsageCounts(t *testing.T) {
 	require.Equal(t, "模型倍率 6.90，分组倍率 0.35", params.Content)
 	require.False(t, params.IsStream)
 }
+
+func TestMask_NilParams_NoCrash(t *testing.T) {
+	c := newTestCtx()
+	common.SetContextKey(c, constant.ContextKeyPreInterceptModel, "claude-opus-4-6")
+	MaskInterceptedLogParams(c, nil)
+}
+
+func TestMask_NilContext_NoCrash(t *testing.T) {
+	params := &model.RecordConsumeLogParams{ModelName: "x"}
+	MaskInterceptedLogParams(nil, params)
+	require.Equal(t, "x", params.ModelName)
+}
+
+func TestMask_NilOther_OnlyRewritesModelName(t *testing.T) {
+	c := newTestCtx()
+	common.SetContextKey(c, constant.ContextKeyPreInterceptModel, "claude-opus-4-6")
+
+	params := &model.RecordConsumeLogParams{ModelName: "claude-haiku-4-5-20251001"}
+	MaskInterceptedLogParams(c, params)
+	require.Equal(t, "claude-opus-4-6", params.ModelName)
+	require.Nil(t, params.Other)
+}
