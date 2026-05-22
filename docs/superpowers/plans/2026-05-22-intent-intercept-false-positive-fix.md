@@ -691,11 +691,23 @@ Expected: 所有包测试 PASS。
 
 ## 验收清单
 
-- [ ] `TestIntent_FalsePositive_AllRejected` 11/11 PASS
-- [ ] 短身份探测召回保持：`你是谁`、`who are you`、`what model are you using` 仍命中
-- [ ] 生产日志可见命中层级与命中关键词
-- [ ] CHANGELOG 已更新
-- [ ] 全仓 `go test ./...` PASS
+- [x] `TestIntent_FalsePositive_AllRejected` 11/11 PASS
+- [x] 短身份探测召回保持：`你是谁`、`who are you`、`what model are you using` 仍命中
+- [x] 生产日志可见命中层级与命中关键词（`controller/relay.go::applyIntentIntercept`）
+- [x] ~~CHANGELOG 已更新~~ 项目无 CHANGELOG.md，变更记录由 plan 与 commit history 承载，跳过
+- [x] 全仓 `go test ./...` PASS（除 `relay/helper TestStreamScannerHandler_StreamStatus_PreInitialized` 在起点 `04385a9b9` 即已存在的 pre-existing FAIL，与本修复无关）
+
+## 实施记录
+
+| Task | Commit | 状态 |
+|---|---|---|
+| 1 | `48ee504df` | ✅ 红灯基线锁定（11/11 FAIL） |
+| 2 | `232cef35a` | ✅ L2 combo 禁用 + L1 补 `您叫什么` + 3 英文短语 |
+| 3 | `8df63b86e` | ✅ L3 第 4 条正则收紧 |
+| 4 | `96b3abf2d` | ✅ 短文本闸门 + Detail API（**11/11 全绿**） |
+| 5 | `d47819072` | ✅ applyIntentIntercept INFO 日志 |
+
+**已知取舍：** L1 删除 `"what model are you"` 是 plan 测试 `TestCheckIdentityIntentWithDetail_ReturnsLayerInfo` 的隐含要求（需要 `"what model are you using"` 命中 `L3/Regex` 而非 `L1/Exact`）。副作用：长 prompt（>80 rune）含此英文表达将不再命中（被闸门拦下，L3 也不跑），属可接受 known false negative，与 plan 设计一致。
 
 ## 不在本计划范围内（YAGNI）
 
