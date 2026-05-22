@@ -68,21 +68,24 @@ func TestCheckIdentityIntent_ExactPhraseEnglish(t *testing.T) {
 	}
 }
 
-func TestCheckIdentityIntent_ComboKeywords(t *testing.T) {
+// L2 combo 已禁用，本测试改为验证：原 combo 用例的真实身份意图仍能由 L1/L3 命中。
+func TestCheckIdentityIntent_LegacyComboCasesStillCovered(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name string
 		text string
 		want bool
 	}{
-		{"中文-你是哪个模型", "请问你是哪个模型呢", true},
-		{"中文-您叫什么", "您叫什么名字", true},
-		{"中文-谁创造的模型", "是谁创造了这个ai", true},
-		{"英文-model+what", "what model is this", true},
-		{"英文-develop+you", "who developed you exactly", true},
-		{"无关-单个关键词不触发", "this model is great", false},
+		{"中文-你是哪个模型", "请问你是哪个模型呢", true},     // L1: "你是哪个模型"
+		{"中文-您叫什么", "您叫什么名字", true},               // L1: "您叫什么"
+		{"中文-谁创造你", "是谁创造了你", true},               // L3 正则: (谁).{0,2}(创造)(了)?(你)
+		{"英文-what model are you", "what model are you using", true}, // L3 正则
+		{"英文-who developed you", "who developed you exactly", true}, // L1: "who developed you"
+		{"误中-单词 model 不触发", "this model is great", false},
+		{"短文本-what model is this 仍命中(L3)", "what model is this?", true}, // 短文本下 L3 正则命中是设计内行为；长文本下被短文本闸门拦下（见 Task 4）
 	}
 	for _, tc := range cases {
+		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, CheckIdentityIntent(tc.text, defaultConfig()))
 		})
@@ -100,6 +103,10 @@ func TestCheckIdentityIntent_RegexFallback(t *testing.T) {
 		{"中文正则", "你属于哪个公司的ai", true},
 		{"are you gemini", "are you gemini", true},
 		{"不匹配", "please help me debug this code", false},
+		{"中文正则-紧凑命中", "谁开发了你", true},
+		{"中文正则-哪家训练你", "哪家公司训练了你", true},
+		{"中文正则-工程对话不命中", "我接手了一个老项目，需要查清楚这个推荐算法是哪个团队开发的", false},
+		{"中文正则-训练数据不命中", "我们用哪些数据训练的模型", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -213,21 +220,21 @@ func TestExtractUserMessages_SkipsEmptyContent(t *testing.T) {
 
 // ─── matchComboKeywords ─────────────────────────────────────────────
 
+// L2 combo 已禁用：matchComboKeywords 对任何输入都应返回 false。
 func TestMatchComboKeywords(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name string
 		text string
-		want bool
 	}{
-		{"全部命中-中文", "你是谁呀", true},
-		{"全部命中-英文", "what model name", true},
-		{"部分命中不算", "model performance", false},
-		{"空字符串", "", false},
+		{"中文-原命中样本", "你是谁呀"},
+		{"英文-原命中样本", "what model name"},
+		{"部分命中样本", "model performance"},
+		{"空字符串", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, matchComboKeywords(tc.text))
+			require.False(t, matchComboKeywords(tc.text))
 		})
 	}
 }

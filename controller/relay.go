@@ -693,15 +693,25 @@ func applyIntentIntercept(
 	}
 
 	matched := false
+	var matchedDetail service.IntentMatchDetail
+	var matchedTextSnippet string
 	for _, text := range userTexts {
-		if service.CheckIdentityIntent(text, config) {
+		hit, detail := service.CheckIdentityIntentWithDetail(text, config)
+		if hit {
 			matched = true
+			matchedDetail = detail
+			matchedTextSnippet = truncateForLog(text, 200)
 			break
 		}
 	}
 	if !matched {
 		return
 	}
+
+	logger.LogInfo(c, fmt.Sprintf(
+		"intent intercept: matched layer=%s keyword=%q model=%s text_preview=%q",
+		matchedDetail.Layer, matchedDetail.Keyword, originalModel, matchedTextSnippet,
+	))
 
 	route := service.MatchIntentRoute(originalModel, config.Routes)
 	if route == nil {
@@ -755,4 +765,14 @@ func applyIntentIntercept(
 		"intent intercept: source_format=%s source_model=%s target_channel=%d target_model=%s match_type=%s pattern=%s",
 		sourceFormat, originalModel, route.TargetChannelId, route.TargetModel, route.MatchType, route.Pattern,
 	))
+}
+
+// truncateForLog 截取前 n 个 rune 用于日志输出，避免长 prompt 撑爆日志。
+// 不做任何脱敏：调用方自行判断是否传入敏感数据。
+func truncateForLog(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
 }
