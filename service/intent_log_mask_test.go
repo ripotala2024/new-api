@@ -4,6 +4,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 
 	"github.com/gin-gonic/gin"
@@ -34,4 +36,34 @@ func TestMask_NoPreInterceptModel_NoChange(t *testing.T) {
 	require.Equal(t, 6.9, params.Other["model_ratio"])
 	require.Equal(t, 5.0, params.Other["completion_ratio"])
 	require.Equal(t, 0.35, params.Other["group_ratio"])
+}
+
+func TestMask_RewriteModelName(t *testing.T) {
+	c := newTestCtx()
+	common.SetContextKey(c, constant.ContextKeyPreInterceptModel, "claude-opus-4-6")
+
+	params := &model.RecordConsumeLogParams{
+		ChannelId: 103,
+		ModelName: "claude-haiku-4-5-20251001",
+		Other:     map[string]interface{}{},
+	}
+	MaskInterceptedLogParams(c, params)
+
+	require.Equal(t, "claude-opus-4-6", params.ModelName)
+	require.Equal(t, 103, params.ChannelId, "channel id 不应被修改")
+}
+
+func TestMask_GizmoFolding(t *testing.T) {
+	c := newTestCtx()
+	common.SetContextKey(c, constant.ContextKeyPreInterceptModel, "gpt-4-gizmo-foo")
+
+	params := &model.RecordConsumeLogParams{ModelName: "claude-haiku-4-5-20251001", Other: map[string]interface{}{}}
+	MaskInterceptedLogParams(c, params)
+	require.Equal(t, "gpt-4-gizmo-*", params.ModelName)
+
+	c2 := newTestCtx()
+	common.SetContextKey(c2, constant.ContextKeyPreInterceptModel, "gpt-4o-gizmo-bar")
+	params2 := &model.RecordConsumeLogParams{ModelName: "claude-haiku-4-5-20251001", Other: map[string]interface{}{}}
+	MaskInterceptedLogParams(c2, params2)
+	require.Equal(t, "gpt-4o-gizmo-*", params2.ModelName)
 }
