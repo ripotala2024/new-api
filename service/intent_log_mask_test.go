@@ -98,3 +98,50 @@ func TestMask_RewriteOtherPriceFields_RatioMode(t *testing.T) {
 	require.Equal(t, 0.35, params.Other["group_ratio"], "group_ratio 不应被改写")
 	require.Equal(t, 0.35, params.Other["user_group_ratio"], "user_group_ratio 不应被改写")
 }
+
+func TestMask_DeletesLeakageFields(t *testing.T) {
+	c := newTestCtx()
+	common.SetContextKey(c, constant.ContextKeyPreInterceptModel, "claude-opus-4-6")
+
+	params := &model.RecordConsumeLogParams{
+		ModelName: "claude-haiku-4-5-20251001",
+		Other: map[string]interface{}{
+			"billing_mode":                "tiered_expr",
+			"expr_b64":                    "ZXhwcg==",
+			"matched_tier":                1,
+			"web_search":                  true,
+			"web_search_call_count":       2,
+			"web_search_price":            0.04,
+			"file_search":                 true,
+			"file_search_call_count":      1,
+			"file_search_price":           0.02,
+			"image_generation_call":       true,
+			"image_generation_call_price": 0.01,
+			"audio_input_seperate_price":  true,
+			"audio_input_token_count":     100,
+			"audio_input_price":           0.05,
+			"cache_creation_tokens":       200,
+			"cache_creation_tokens_5m":    100,
+			"cache_creation_tokens_1h":    100,
+			"cache_write_tokens":          200,
+			"input_tokens_total":          500,
+			"group_ratio":                 0.35,
+		},
+	}
+	MaskInterceptedLogParams(c, params)
+
+	for _, k := range []string{
+		"billing_mode", "expr_b64", "matched_tier",
+		"web_search", "web_search_call_count", "web_search_price",
+		"file_search", "file_search_call_count", "file_search_price",
+		"image_generation_call", "image_generation_call_price",
+		"audio_input_seperate_price", "audio_input_token_count", "audio_input_price",
+	} {
+		_, exists := params.Other[k]
+		require.False(t, exists, "字段 %s 应被剔除", k)
+	}
+	require.Equal(t, 200, params.Other["cache_creation_tokens"], "token 数量字段应保留")
+	require.Equal(t, 200, params.Other["cache_write_tokens"], "token 数量字段应保留")
+	require.Equal(t, 500, params.Other["input_tokens_total"], "token 数量字段应保留")
+	require.Equal(t, 0.35, params.Other["group_ratio"])
+}
