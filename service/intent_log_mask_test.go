@@ -145,3 +145,29 @@ func TestMask_DeletesLeakageFields(t *testing.T) {
 	require.Equal(t, 500, params.Other["input_tokens_total"], "token 数量字段应保留")
 	require.Equal(t, 0.35, params.Other["group_ratio"])
 }
+
+func TestMask_PreservesUsageCounts(t *testing.T) {
+	c := newTestCtx()
+	common.SetContextKey(c, constant.ContextKeyPreInterceptModel, "claude-opus-4-6")
+
+	params := &model.RecordConsumeLogParams{
+		ChannelId:        103,
+		PromptTokens:     7,
+		CompletionTokens: 57,
+		Quota:            42,
+		ModelName:        "claude-haiku-4-5-20251001",
+		Group:            "1-CC专属3-单独通道",
+		Content:          "模型倍率 6.90，分组倍率 0.35",
+		IsStream:         false,
+		Other:            map[string]interface{}{},
+	}
+	MaskInterceptedLogParams(c, params)
+
+	require.Equal(t, 103, params.ChannelId)
+	require.Equal(t, 7, params.PromptTokens)
+	require.Equal(t, 57, params.CompletionTokens)
+	require.Equal(t, 42, params.Quota)
+	require.Equal(t, "1-CC专属3-单独通道", params.Group)
+	require.Equal(t, "模型倍率 6.90，分组倍率 0.35", params.Content)
+	require.False(t, params.IsStream)
+}
