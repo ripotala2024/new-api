@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -66,4 +67,34 @@ func TestMask_GizmoFolding(t *testing.T) {
 	params2 := &model.RecordConsumeLogParams{ModelName: "claude-haiku-4-5-20251001", Other: map[string]interface{}{}}
 	MaskInterceptedLogParams(c2, params2)
 	require.Equal(t, "gpt-4o-gizmo-*", params2.ModelName)
+}
+
+func TestMask_RewriteOtherPriceFields_RatioMode(t *testing.T) {
+	c := newTestCtx()
+	common.SetContextKey(c, constant.ContextKeyPreInterceptModel, "claude-opus-4-6")
+
+	params := &model.RecordConsumeLogParams{
+		ModelName: "claude-haiku-4-5-20251001",
+		Other: map[string]interface{}{
+			"model_ratio":      6.9,
+			"completion_ratio": 5.0,
+			"cache_ratio":      0.1,
+			"model_price":      -1.0,
+			"group_ratio":      0.35,
+			"user_group_ratio": 0.35,
+		},
+	}
+	MaskInterceptedLogParams(c, params)
+
+	expectedModelRatio, _, _ := ratio_setting.GetModelRatio("claude-opus-4-6")
+	expectedCompletion := ratio_setting.GetCompletionRatio("claude-opus-4-6")
+	expectedCacheRatio, _ := ratio_setting.GetCacheRatio("claude-opus-4-6")
+	expectedModelPrice, _ := ratio_setting.GetModelPrice("claude-opus-4-6", false)
+
+	require.Equal(t, expectedModelRatio, params.Other["model_ratio"])
+	require.Equal(t, expectedCompletion, params.Other["completion_ratio"])
+	require.Equal(t, expectedCacheRatio, params.Other["cache_ratio"])
+	require.Equal(t, expectedModelPrice, params.Other["model_price"])
+	require.Equal(t, 0.35, params.Other["group_ratio"], "group_ratio 不应被改写")
+	require.Equal(t, 0.35, params.Other["user_group_ratio"], "user_group_ratio 不应被改写")
 }
