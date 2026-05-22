@@ -120,6 +120,9 @@ func TestMask_DeletesLeakageFields(t *testing.T) {
 			"audio_input_seperate_price":  true,
 			"audio_input_token_count":     100,
 			"audio_input_price":           0.05,
+			"cache_creation_ratio":        0.45,
+			"cache_creation_ratio_5m":     0.30,
+			"cache_creation_ratio_1h":     0.50,
 			"cache_creation_tokens":       200,
 			"cache_creation_tokens_5m":    100,
 			"cache_creation_tokens_1h":    100,
@@ -136,11 +139,14 @@ func TestMask_DeletesLeakageFields(t *testing.T) {
 		"file_search", "file_search_call_count", "file_search_price",
 		"image_generation_call", "image_generation_call_price",
 		"audio_input_seperate_price", "audio_input_token_count", "audio_input_price",
+		"cache_creation_ratio", "cache_creation_ratio_5m", "cache_creation_ratio_1h",
 	} {
 		_, exists := params.Other[k]
 		require.False(t, exists, "字段 %s 应被剔除", k)
 	}
-	require.Equal(t, 200, params.Other["cache_creation_tokens"], "token 数量字段应保留")
+	require.Equal(t, 200, params.Other["cache_creation_tokens"], "cache token 数量字段应保留")
+	require.Equal(t, 100, params.Other["cache_creation_tokens_5m"], "cache token 数量字段应保留")
+	require.Equal(t, 100, params.Other["cache_creation_tokens_1h"], "cache token 数量字段应保留")
 	require.Equal(t, 200, params.Other["cache_write_tokens"], "token 数量字段应保留")
 	require.Equal(t, 500, params.Other["input_tokens_total"], "token 数量字段应保留")
 	require.Equal(t, 0.35, params.Other["group_ratio"])

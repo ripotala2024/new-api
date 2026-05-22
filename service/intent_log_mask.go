@@ -76,6 +76,8 @@ var leakageFieldKeys = []string{
 	"file_search", "file_search_call_count", "file_search_price",
 	"image_generation_call", "image_generation_call_price",
 	"audio_input_seperate_price", "audio_input_token_count", "audio_input_price",
+	// cache creation ratios（原始模型未实际发生 cache 创建，仅 token 数量保留）
+	"cache_creation_ratio", "cache_creation_ratio_5m", "cache_creation_ratio_1h",
 }
 
 func stripLeakageFields(params *model.RecordConsumeLogParams) {
