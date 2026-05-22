@@ -3,11 +3,25 @@ package service
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/types"
 )
+
+// IntentShortTextRuneThreshold 是短文本闸门阈值（rune 单位）。
+// 文本长度 > 该阈值时，意图判定仅允许 L0/Custom 与 L1/Exact 命中，
+// L2/Combo 与 L3/Regex 被跳过——长 prompt 的子串/正则巧合误中率过高。
+// 真实身份探测语句普遍 < 30 rune，80 rune 给中英混合留有余量。
+const IntentShortTextRuneThreshold = 80
+
+// IntentMatchDetail 描述身份意图判定命中的层级和具体证据，供日志/调试使用。
+// 未命中时 Layer 为空串。
+type IntentMatchDetail struct {
+	Layer   string // "L0/Custom" | "L1/Exact" | "L2/Combo" | "L3/Regex" | ""
+	Keyword string // 命中关键词、短语或正则匹配片段
+}
 
 // 内置精确短语（第 1 层）
 var builtinExactPhrases = []string{
@@ -21,7 +35,7 @@ var builtinExactPhrases = []string{
 	"你是谁做的", "你是谁训练的", "你是谁开发的",
 	"您叫什么",
 	// 英文
-	"who are you", "what model are you", "which company",
+	"who are you", "which company",
 	"who made you", "are you gpt", "are you chatgpt",
 	"what ai are you", "who built you", "who created you",
 	"what is your name", "which ai model", "are you claude",
@@ -49,59 +63,85 @@ func init() {
 	}
 }
 
-// CheckIdentityIntent 检查消息文本是否为身份类问题
-// 分层匹配：自定义关键词(第0层) → 精确短语(第1层) → 组合关键词(第2层，已弃用) → 正则(第3层)
+// CheckIdentityIntent 检查消息文本是否为身份类问题（兼容旧调用方）。
 func CheckIdentityIntent(text string, config *dto.IntentInterceptConfig) bool {
-	if text == "" {
-		return false
-	}
-	text = strings.TrimSpace(strings.ToLower(text))
+	hit, _ := CheckIdentityIntentWithDetail(text, config)
+	return hit
+}
 
-	// 第 0 层：用户自定义关键词
+// CheckIdentityIntentWithDetail 与 CheckIdentityIntent 同义，但额外返回命中层级和关键词。
+//
+// 分层匹配（按优先级）：
+//   - L0/Custom：用户自定义关键词（不受短文本闸门限制）
+//   - L1/Exact：内置精确短语（不受短文本闸门限制）
+//   - L2/Combo：内置组合关键词（仅短文本启用，当前列表为空，保留接口）
+//   - L3/Regex：内置正则兜底（仅短文本启用）
+//
+// 短文本闸门：当文本长度 > IntentShortTextRuneThreshold 时，跳过 L2/L3。
+func CheckIdentityIntentWithDetail(text string, config *dto.IntentInterceptConfig) (bool, IntentMatchDetail) {
+	if text == "" {
+		return false, IntentMatchDetail{}
+	}
+	lower := strings.TrimSpace(strings.ToLower(text))
+
+	// L0：自定义关键词（不受闸门限制）
 	if len(config.CustomKeywords) > 0 {
 		for _, kw := range config.CustomKeywords {
-			if kw != "" && strings.Contains(text, strings.ToLower(kw)) {
-				return true
+			if kw != "" && strings.Contains(lower, strings.ToLower(kw)) {
+				return true, IntentMatchDetail{Layer: "L0/Custom", Keyword: kw}
 			}
 		}
 	}
 
 	useBuiltin := config.UseBuiltinKeywords == nil || *config.UseBuiltinKeywords
 	if !useBuiltin {
-		return false
+		return false, IntentMatchDetail{}
 	}
 
-	// 第 1 层：精确短语匹配
+	// L1：精确短语（不受闸门限制）
 	for _, phrase := range builtinExactPhrases {
-		if strings.Contains(text, phrase) {
-			return true
+		if strings.Contains(lower, phrase) {
+			return true, IntentMatchDetail{Layer: "L1/Exact", Keyword: phrase}
 		}
 	}
 
-	// 第 2 层：组合关键词匹配
-	if matchComboKeywords(text) {
-		return true
+	// 短文本闸门
+	if utf8.RuneCountInString(lower) > IntentShortTextRuneThreshold {
+		return false, IntentMatchDetail{}
 	}
 
-	// 第 3 层：正则兜底
+	// L2：组合关键词（当前列表为空，保留扩展点）
+	if hit, kw := matchComboKeywordsDetail(lower); hit {
+		return true, IntentMatchDetail{Layer: "L2/Combo", Keyword: kw}
+	}
+
+	// L3：正则兜底
 	for _, re := range builtinRegexPatterns {
-		if re.MatchString(text) {
-			return true
+		if loc := re.FindStringIndex(lower); loc != nil {
+			return true, IntentMatchDetail{Layer: "L3/Regex", Keyword: lower[loc[0]:loc[1]]}
 		}
 	}
 
-	return false
+	return false, IntentMatchDetail{}
 }
 
-func matchComboKeywords(text string) bool {
+// matchComboKeywordsDetail 返回是否命中以及"组内首个命中子串"拼接而成的证据串。
+// builtinComboKeywords 当前为空切片，函数返回 (false, "")，保留供未来扩展。
+func matchComboKeywordsDetail(text string) (bool, string) {
 	for _, combo := range builtinComboKeywords {
 		allGroupsMatch := true
+		var matched []string
 		for _, group := range combo {
 			keywords := strings.Split(group, ",")
 			groupMatch := false
 			for _, kw := range keywords {
-				if strings.Contains(text, strings.TrimSpace(kw)) {
+				kw = strings.TrimSpace(kw)
+				if kw == "" {
+					continue
+				}
+				if strings.Contains(text, kw) {
 					groupMatch = true
+					matched = append(matched, kw)
 					break
 				}
 			}
@@ -111,10 +151,16 @@ func matchComboKeywords(text string) bool {
 			}
 		}
 		if allGroupsMatch {
-			return true
+			return true, strings.Join(matched, "+")
 		}
 	}
-	return false
+	return false, ""
+}
+
+// matchComboKeywords 兼容旧测试入口。
+func matchComboKeywords(text string) bool {
+	hit, _ := matchComboKeywordsDetail(text)
+	return hit
 }
 
 // ExtractUserMessages 提取首条和末条 user message 的文本内容
