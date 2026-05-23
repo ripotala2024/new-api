@@ -9,33 +9,33 @@
     },
     "fr": {
       "file": "fr.json",
-      "missingCount": 13,
+      "missingCount": 71,
       "extrasCount": 0,
-      "untranslatedCount": 6
+      "untranslatedCount": 55
     },
     "ja": {
       "file": "ja.json",
-      "missingCount": 13,
+      "missingCount": 71,
       "extrasCount": 0,
-      "untranslatedCount": 115
+      "untranslatedCount": 215
     },
     "ru": {
       "file": "ru.json",
-      "missingCount": 13,
+      "missingCount": 71,
       "extrasCount": 0,
-      "untranslatedCount": 130
+      "untranslatedCount": 241
     },
     "vi": {
       "file": "vi.json",
-      "missingCount": 13,
+      "missingCount": 71,
       "extrasCount": 0,
-      "untranslatedCount": 8
+      "untranslatedCount": 57
     },
     "zh": {
       "file": "zh.json",
       "missingCount": 0,
       "extrasCount": 0,
-      "untranslatedCount": 99
+      "untranslatedCount": 101
     }
   }
 }
