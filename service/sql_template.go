@@ -1,0 +1,132 @@
+package service
+
+import (
+	"errors"
+	"strconv"
+	"sync"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/sqltpl"
+)
+
+// templateCache 进程内 SQL 模板缓存，受 RWMutex 保护。
+// disabled 的模板也存在 map 中（便于 ReloadByName 增量更新），但 get() 会过滤。
+type templateCache struct {
+	mu    sync.RWMutex
+	items map[string]*sqltpl.Template
+}
+
+func newTemplateCache() *templateCache {
+	return &templateCache{items: make(map[string]*sqltpl.Template)}
+}
+
+func (c *templateCache) get(name string) (*sqltpl.Template, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, ok := c.items[name]
+	if !ok || !t.Enabled {
+		return nil, false
+	}
+	return t, true
+}
+
+func (c *templateCache) set(t *sqltpl.Template) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.items[t.Name] = t
+}
+
+func (c *templateCache) delete(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.items, name)
+}
+
+func (c *templateCache) replaceAll(list []*sqltpl.Template) {
+	m := make(map[string]*sqltpl.Template, len(list))
+	for _, t := range list {
+		m[t.Name] = t
+	}
+	c.mu.Lock()
+	c.items = m
+	c.mu.Unlock()
+}
+
+// 全局缓存（包级）
+var globalTemplateCache = newTemplateCache()
+
+// GetTemplate 对外暴露的“按 name 取启用模板”接口
+func GetTemplate(name string) (*sqltpl.Template, bool) {
+	return globalTemplateCache.get(name)
+}
+
+// modelToInMemory 把 GORM 模型转成内存结构（解析 JSON 字段）
+func modelToInMemory(m *model.SqlTemplate) (*sqltpl.Template, error) {
+	if m == nil {
+		return nil, errors.New("nil template")
+	}
+	var params []sqltpl.ParamSpec
+	if m.ParamsSchema != "" {
+		if err := common.UnmarshalJsonStr(m.ParamsSchema, &params); err != nil {
+			return nil, err
+		}
+	}
+	var ips []string
+	if m.AllowedIPs != "" {
+		if err := common.UnmarshalJsonStr(m.AllowedIPs, &ips); err != nil {
+			return nil, err
+		}
+	}
+	return &sqltpl.Template{
+		Name:        m.Name,
+		DbOp:        sqltpl.DbOp(m.DbOp),
+		SQLText:     m.SqlText,
+		Params:      params,
+		Description: m.Description,
+		MinRole:     m.MinRole,
+		AllowedIPs:  ips,
+		Enabled:     m.Enabled,
+		MaxRows:     m.MaxRows,
+		TimeoutMs:   m.TimeoutMs,
+	}, nil
+}
+
+// LoadAllTemplatesFromDB 启动时全量加载
+func LoadAllTemplatesFromDB() error {
+	rows, err := model.GetAllSqlTemplates()
+	if err != nil {
+		return err
+	}
+	list := make([]*sqltpl.Template, 0, len(rows))
+	for _, r := range rows {
+		t, err := modelToInMemory(r)
+		if err != nil {
+			common.SysLog("sql_template: skip invalid template " + r.Name + ": " + err.Error())
+			continue
+		}
+		list = append(list, t)
+	}
+	globalTemplateCache.replaceAll(list)
+	common.SysLog("sql_template: loaded " + strconv.Itoa(len(list)) + " templates")
+	return nil
+}
+
+// ReloadTemplateByName 按 name 从 DB 拉一次刷新缓存
+func ReloadTemplateByName(name string) error {
+	row, err := model.GetSqlTemplateByName(name)
+	if err != nil {
+		return err
+	}
+	t, err := modelToInMemory(row)
+	if err != nil {
+		return err
+	}
+	globalTemplateCache.set(t)
+	return nil
+}
+
+// EvictTemplateByName 从缓存删除（DB 里也已经删了）
+func EvictTemplateByName(name string) {
+	globalTemplateCache.delete(name)
+}
