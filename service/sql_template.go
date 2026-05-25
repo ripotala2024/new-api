@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -129,4 +131,85 @@ func ReloadTemplateByName(name string) error {
 // EvictTemplateByName 从缓存删除（DB 里也已经删了）
 func EvictTemplateByName(name string) {
 	globalTemplateCache.delete(name)
+}
+
+const (
+	sqlTemplateInvalidateChannel = "new-api:sql_templates:invalidate"
+	sqlTemplateReloadInterval    = 60 * time.Second
+)
+
+type invalidateMsg struct {
+	Name   string `json:"name"`
+	Action string `json:"action"` // "upsert" | "delete"
+}
+
+// PublishTemplateInvalidation 推送一条失效消息到 Redis；无 Redis 时是 no-op。
+// 调用方在 DB 写成功后立即调用。
+func PublishTemplateInvalidation(name, action string) {
+	if !common.RedisEnabled || common.RDB == nil {
+		return
+	}
+	payload, err := common.Marshal(&invalidateMsg{Name: name, Action: action})
+	if err != nil {
+		common.SysLog("sql_template: publish marshal failed: " + err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := common.RDB.Publish(ctx, sqlTemplateInvalidateChannel, payload).Err(); err != nil {
+		common.SysLog("sql_template: publish failed: " + err.Error())
+	}
+}
+
+// StartTemplateInvalidationSubscriber 启动后台订阅 + 兜底 reload goroutine。
+// 在 main.go 启动流程中调用一次（在 LoadAllTemplatesFromDB 之后）。
+func StartTemplateInvalidationSubscriber() {
+	// 兜底 60s 全量 reload（无 Redis 也跑）
+	go func() {
+		ticker := time.NewTicker(sqlTemplateReloadInterval)
+		defer ticker.Stop()
+		var lastSeenMax int64
+		for range ticker.C {
+			cur, err := model.GetMaxSqlTemplateUpdatedAt()
+			if err != nil {
+				common.SysLog("sql_template: max(updated_at) check failed: " + err.Error())
+				continue
+			}
+			if cur != lastSeenMax {
+				if err := LoadAllTemplatesFromDB(); err != nil {
+					common.SysLog("sql_template: fallback reload failed: " + err.Error())
+				}
+				lastSeenMax = cur
+			}
+		}
+	}()
+
+	// Redis 订阅
+	if !common.RedisEnabled || common.RDB == nil {
+		common.SysLog("sql_template: redis disabled, fallback reload only")
+		return
+	}
+	go func() {
+		ctx := context.Background()
+		pubsub := common.RDB.Subscribe(ctx, sqlTemplateInvalidateChannel)
+		defer pubsub.Close()
+		ch := pubsub.Channel()
+		for msg := range ch {
+			var m invalidateMsg
+			if err := common.UnmarshalJsonStr(msg.Payload, &m); err != nil {
+				common.SysLog("sql_template: invalidation unmarshal failed: " + err.Error())
+				continue
+			}
+			switch m.Action {
+			case "delete":
+				EvictTemplateByName(m.Name)
+			case "upsert":
+				if err := ReloadTemplateByName(m.Name); err != nil {
+					common.SysLog("sql_template: reload after invalidation failed: " + err.Error())
+				}
+			default:
+				common.SysLog("sql_template: unknown invalidation action: " + m.Action)
+			}
+		}
+	}()
 }

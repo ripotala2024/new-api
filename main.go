@@ -307,6 +307,12 @@ func InitResources() error {
 		return err
 	}
 
+	// SQL 模板缓存初始化
+	if err := service.LoadAllTemplatesFromDB(); err != nil {
+		common.SysLog("sql_template: initial load failed: " + err.Error())
+	}
+	service.StartTemplateInvalidationSubscriber()
+
 	perfmetrics.Init()
 
 	// 启动系统监控
