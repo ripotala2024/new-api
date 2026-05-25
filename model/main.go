@@ -291,6 +291,7 @@ func migrateDB() error {
 		&TokenDept{},
 		&PerfMetric{},
 		&SqlTemplate{},
+		&SqlExecLog{},
 	)
 	if err != nil {
 		return err
