@@ -290,6 +290,7 @@ func migrateDB() error {
 		&UserOAuthBinding{},
 		&TokenDept{},
 		&PerfMetric{},
+		&SqlTemplate{},
 	)
 	if err != nil {
 		return err
