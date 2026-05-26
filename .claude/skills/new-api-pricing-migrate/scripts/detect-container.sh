@@ -6,10 +6,11 @@
 
 set -eu
 
-log() { printf '%s\n' "$*" >&2; }
-die() { log "ERROR: $*"; exit 1; }
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_lib.sh
+. "$SCRIPT_DIR/_lib.sh"
 
-command -v docker >/dev/null 2>&1 || die "docker not found in PATH"
+require_cmd docker
 
 # Find candidates: container name OR image name contains 'postgres' (case-insensitive).
 names_str=$(
@@ -39,11 +40,9 @@ done <<EOF
 $names_str
 EOF
 
-if [ -t 0 ] || [ -e /dev/tty ]; then
-  printf 'select [1-%d]: ' "$n" >&2
-  read -r choice </dev/tty
-else
-  die "non-interactive shell; pass --container <name> explicitly"
+printf 'select [1-%d]: ' "$n" >&2
+if ! try_read_tty choice; then
+  die "non-interactive shell (cannot read /dev/tty); pass --container <name> explicitly"
 fi
 
 case "$choice" in

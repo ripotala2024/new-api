@@ -9,10 +9,13 @@ set -eu
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KEYS_FILE="$SCRIPT_DIR/keys.txt"
 DETECT="$SCRIPT_DIR/detect-container.sh"
+# shellcheck source=_lib.sh
+. "$SCRIPT_DIR/_lib.sh"
 
 container=""
 db="new-api"
 user="postgres"
+user_explicit=0
 assume_yes=0
 input=""
 
@@ -27,7 +30,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --container) container="$2"; shift 2 ;;
     --db)        db="$2"; shift 2 ;;
-    --user)      user="$2"; shift 2 ;;
+    --user)      user="$2"; user_explicit=1; shift 2 ;;
     --yes)       assume_yes=1; shift ;;
     -h|--help)   usage ;;
     -*)          echo "unknown flag: $1" >&2; usage ;;
@@ -36,14 +39,26 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$input" ] && [ -f "$input" ] || { echo "missing or invalid <json-file>" >&2; usage; }
-[ -f "$KEYS_FILE" ] || { echo "missing $KEYS_FILE" >&2; exit 1; }
-command -v jq     >/dev/null 2>&1 || { echo "jq required" >&2; exit 1; }
-command -v docker >/dev/null 2>&1 || { echo "docker required" >&2; exit 1; }
+[ -f "$KEYS_FILE" ] || die "missing $KEYS_FILE"
+require_cmd jq
+require_cmd docker
+require_cmd awk
 
 jq -e 'has("options") and (.options|type=="array")' "$input" >/dev/null \
-  || { echo "input JSON malformed: missing .options[]" >&2; exit 1; }
+  || die "input JSON malformed: missing .options[]"
 
 [ -z "$container" ] && container=$(bash "$DETECT")
+
+# Auto-detect postgres user from container env if not explicitly set.
+if [ "$user_explicit" -eq 0 ]; then
+  detected=$(detect_pg_user "$container")
+  if [ -n "$detected" ] && [ "$detected" != "$user" ]; then
+    log "using postgres user: $detected (auto-detected from container POSTGRES_USER)"
+    user="$detected"
+  fi
+fi
+
+preflight "$container" "$db" "$user"
 
 input_dir=$(cd "$(dirname "$input")" && pwd)
 ts=$(date +%Y%m%d-%H%M%S)
@@ -114,12 +129,13 @@ printf 'summary: %d add, %d update, %d unchanged\n' "$add" "$upd" "$same" >&2
 printf 'backup : %s\n' "$backup_file" >&2
 
 if [ "$assume_yes" -ne 1 ]; then
-  if [ -e /dev/tty ]; then
-    printf 'apply? [y/N]: ' >&2
-    read -r ans </dev/tty
+  printf 'apply? [y/N]: ' >&2
+  if try_read_tty ans; then
     case "$ans" in y|Y|yes|YES) ;; *) echo "aborted." >&2; exit 1 ;; esac
   else
-    echo "non-interactive; pass --yes to apply" >&2
+    echo "" >&2
+    echo "non-interactive shell detected (cannot read /dev/tty)." >&2
+    echo "re-run with --yes to apply, or run from a real terminal." >&2
     exit 1
   fi
 fi
