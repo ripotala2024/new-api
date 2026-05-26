@@ -305,6 +305,10 @@ func migrateDB() error {
 			return err
 		}
 	}
+	// 首发 SQL 模板预置（OnConflict DoNothing，不覆盖手改）
+	if err := SeedSqlTemplates(); err != nil {
+		common.SysLog("sql_template seed failed: " + err.Error())
+	}
 	return nil
 }
 
