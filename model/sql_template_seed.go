@@ -1,0 +1,124 @@
+package model
+
+import (
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm/clause"
+)
+
+// sqlTemplateSeedItems 首发预置 SQL 模板。
+func sqlTemplateSeedItems() []SqlTemplate {
+	return []SqlTemplate{
+		// ========== Query：报表（5 条）==========
+		{
+			Name: "report.consume_by_user_top_n",
+			DbOp: "query",
+			SqlText: "SELECT user_id, username, SUM(quota) AS total_quota, COUNT(*) AS request_count " +
+				"FROM logs WHERE type = 2 AND created_at >= @cutoff_ms GROUP BY user_id, username " +
+				"ORDER BY total_quota DESC LIMIT @n",
+			ParamsSchema: `[
+				{"name":"cutoff_ms","type":"int64","required":true},
+				{"name":"n","type":"int","required":false,"default":20,"min":1,"max":1000}
+			]`,
+			Description: "最近的消费 Top N 用户（cutoff_ms 由调用方传毫秒时间戳，便于跨库统一）",
+			MinRole:     10,
+			Enabled:     true,
+			MaxRows:     1000,
+			TimeoutMs:   5000,
+		},
+		{
+			Name: "report.consume_by_dept_daily",
+			DbOp: "query",
+			SqlText: "SELECT t.dept_id, l.created_at / 86400000 AS day_ms_bucket, " +
+				"SUM(l.quota) AS total_quota, COUNT(*) AS request_count " +
+				"FROM logs l JOIN tokens t ON t.id = l.token_id " +
+				"WHERE l.type = 2 AND l.created_at >= @cutoff_ms " +
+				"GROUP BY t.dept_id, day_ms_bucket ORDER BY day_ms_bucket DESC, total_quota DESC",
+			ParamsSchema: `[{"name":"cutoff_ms","type":"int64","required":true}]`,
+			Description:  "按部门 + 天聚合（day_ms_bucket = epoch_ms / 86400000）",
+			MinRole:      10,
+			Enabled:      true,
+			MaxRows:      5000,
+			TimeoutMs:    5000,
+		},
+		{
+			Name: "report.consume_by_model_daily",
+			DbOp: "query",
+			SqlText: "SELECT model_name, created_at / 86400000 AS day_ms_bucket, " +
+				"SUM(quota) AS total_quota, COUNT(*) AS request_count " +
+				"FROM logs WHERE type = 2 AND created_at >= @cutoff_ms " +
+				"AND (@model_filter = '' OR model_name LIKE @model_filter) " +
+				"GROUP BY model_name, day_ms_bucket ORDER BY day_ms_bucket DESC, total_quota DESC",
+			ParamsSchema: `[
+				{"name":"cutoff_ms","type":"int64","required":true},
+				{"name":"model_filter","type":"string","required":false,"default":"","max_length":128}
+			]`,
+			Description: "按模型 + 天聚合，model_filter 留空 = 全部",
+			MinRole:     10,
+			Enabled:     true,
+			MaxRows:     5000,
+			TimeoutMs:   5000,
+		},
+		{
+			Name: "report.token_usage_distribution",
+			DbOp: "query",
+			SqlText: "SELECT id AS dept_id, name AS dept_name, total_quota, used_quota " +
+				"FROM token_depts ORDER BY used_quota DESC LIMIT @n",
+			ParamsSchema: `[{"name":"n","type":"int","required":false,"default":50,"min":1,"max":500}]`,
+			Description:  "部门 token 使用率分布（used/total）",
+			MinRole:      10,
+			Enabled:      true,
+			MaxRows:      500,
+			TimeoutMs:    3000,
+		},
+		{
+			Name: "report.error_logs_recent",
+			DbOp: "query",
+			SqlText: "SELECT id, created_at, user_id, username, channel_id, channel_name, model_name, content " +
+				"FROM logs WHERE type = 5 AND created_at >= @cutoff_ms " +
+				"ORDER BY created_at DESC LIMIT @n",
+			ParamsSchema: `[
+				{"name":"cutoff_ms","type":"int64","required":true},
+				{"name":"n","type":"int","required":false,"default":100,"min":1,"max":1000}
+			]`,
+			Description: "最近错误日志（type=5）",
+			MinRole:     10,
+			Enabled:     true,
+			MaxRows:     1000,
+			TimeoutMs:   3000,
+		},
+
+		// ========== Exec：维护（2 条）==========
+		{
+			Name:         "maintenance.purge_old_logs",
+			DbOp:         "exec",
+			SqlText:      "DELETE FROM logs WHERE created_at < @cutoff_ms",
+			ParamsSchema: `[{"name":"cutoff_ms","type":"int64","required":true}]`,
+			Description:  "删除 cutoff_ms 之前的 logs（cutoff_ms 是毫秒）",
+			MinRole:      100,
+			Enabled:      true,
+			TimeoutMs:    30000,
+		},
+		{
+			Name:         "maintenance.purge_old_quota_data",
+			DbOp:         "exec",
+			SqlText:      "DELETE FROM quota_data WHERE created_at < @cutoff",
+			ParamsSchema: `[{"name":"cutoff","type":"int","required":true}]`,
+			Description:  "删除 quota_data（created_at 是秒级 unix）",
+			MinRole:      100,
+			Enabled:      true,
+			TimeoutMs:    30000,
+		},
+	}
+}
+
+// SeedSqlTemplates 首发预置模板。仅当 name 不存在时创建（不覆盖手改）。
+func SeedSqlTemplates() error {
+	seeds := sqlTemplateSeedItems()
+	for i := range seeds {
+		s := seeds[i]
+		if err := DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&s).Error; err != nil {
+			common.SysLog("sql_template seed: " + s.Name + ": " + err.Error())
+		}
+	}
+	return nil
+}
