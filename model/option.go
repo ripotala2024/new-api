@@ -176,6 +176,12 @@ func InitOptionMap() {
 	common.OptionMap["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
 	common.OptionMap["ExposeRatioEnabled"] = strconv.FormatBool(ratio_setting.IsExposeRatioEnabled())
 
+	// SQL 模板执行接口（参见 docs/superpowers/specs/2026-05-25-admin-sql-template-executor-design.md）
+	common.OptionMap["SqlExecEnabled"] = strconv.FormatBool(system_setting.SqlExecEnabled)
+	common.OptionMap["SqlExecGlobalAllowedIPs"] = strings.Join(system_setting.SqlExecGlobalAllowedIPs, ",")
+	common.OptionMap["SqlExecMaxRowsHardLimit"] = strconv.Itoa(system_setting.SqlExecMaxRowsHardLimit)
+	common.OptionMap["SqlExecLogRetentionDays"] = strconv.Itoa(system_setting.SqlExecLogRetentionDays)
+
 	// 自动添加所有注册的模型配置
 	modelConfigs := config.GlobalConfig.ExportAllConfigs()
 	for k, v := range modelConfigs {
@@ -360,6 +366,8 @@ func updateOptionMap(key string, value string) (err error) {
 			setting.DefaultUseAutoGroup = boolValue
 		case "ExposeRatioEnabled":
 			ratio_setting.SetExposeRatioEnabled(boolValue)
+		case "SqlExecEnabled":
+			system_setting.SyncSqlExecEnabled(value)
 		}
 	}
 	switch key {
@@ -572,6 +580,12 @@ func updateOptionMap(key string, value string) (err error) {
 		// WaffoPayMethods is read directly from OptionMap via setting.GetWaffoPayMethods().
 		// The value is already stored in OptionMap at the top of this function (line: common.OptionMap[key] = value).
 		// No additional in-memory variable to update.
+	case "SqlExecGlobalAllowedIPs":
+		system_setting.SyncSqlExecGlobalAllowedIPs(value)
+	case "SqlExecMaxRowsHardLimit":
+		system_setting.SyncSqlExecMaxRowsHardLimit(value)
+	case "SqlExecLogRetentionDays":
+		system_setting.SyncSqlExecLogRetentionDays(value)
 	}
 	return err
 }
