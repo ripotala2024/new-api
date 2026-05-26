@@ -130,11 +130,17 @@ ops_import_db_zip() {
     fi
 
     # 删除并重建目标数据库
+    # 使用 --template=template0 绕过 template1 的 collation 版本检查
+    # （Alpine/musl 镜像升级后常见：pg_database.datcollversion 与运行时 libc 失配）
     print_step "正在重建数据库 ${pg_db}..."
     docker exec "${pg_container}" psql -U "$pg_user" -d postgres \
         -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='${pg_db}' AND pid <> pg_backend_pid();" --quiet 2>/dev/null
+    # 兜底：尝试刷新内置库的 collation 版本元数据，失败可忽略
+    docker exec "${pg_container}" psql -U "$pg_user" -d postgres --quiet -v ON_ERROR_STOP=0 \
+        -c "ALTER DATABASE template1 REFRESH COLLATION VERSION;" \
+        -c "ALTER DATABASE postgres REFRESH COLLATION VERSION;" >/dev/null 2>&1 || true
     docker exec "${pg_container}" dropdb -U "$pg_user" --if-exists "$pg_db"
-    docker exec "${pg_container}" createdb -U "$pg_user" "$pg_db"
+    docker exec "${pg_container}" createdb -U "$pg_user" --template=template0 "$pg_db"
 
     # 解压到临时目录
     local tmp_dir

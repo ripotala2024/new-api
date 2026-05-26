@@ -55,62 +55,34 @@ keys_csv=$(awk 'NF && $0 !~ /^#/ {
   printf "%s'\''%s'\''", (NR>1?",":""), $0
 }' "$KEYS_FILE")
 
-# Run query via docker exec psql; tab-separated, no header, raw values.
-# Use \copy-style behavior via -A -t -F$'\t' to keep values intact.
-# We can't use \copy because values contain newlines; use COPY TO STDOUT with CSV instead.
-raw_csv=$(docker exec -i "$container" psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 \
-  -At -F $'\t' \
-  -c "COPY (SELECT \"key\", value FROM options WHERE \"key\" IN ($keys_csv) ORDER BY \"key\") TO STDOUT WITH (FORMAT csv, FORCE_QUOTE *)")
+# Pull rows as a single JSON array via PG's json_agg.
+# This avoids ad-hoc CSV parsing — values may contain newlines, quotes, tabs, etc.
+options_json=$(docker exec -i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 <<SQL
+SELECT COALESCE(
+  json_agg(json_build_object('key', "key", 'value', value) ORDER BY "key"),
+  '[]'::json
+)::text
+FROM options
+WHERE "key" IN ($keys_csv);
+SQL
+)
 
-# Convert PG-CSV (RFC 4180-ish, double-quoted, doubled inner quotes) → JSON array.
-# We do it in awk to avoid Python dependency.
-json_body=$(printf '%s\n' "$raw_csv" | awk '
-  BEGIN { first=1; printf "" }
-  {
-    line = $0
-    while (line != "") {
-      # parse one CSV field
-      if (substr(line,1,1) != "\"") { exit 1 }   # all values are quoted
-      f = ""; i = 2
-      while (i <= length(line)) {
-        c = substr(line,i,1)
-        if (c == "\"") {
-          if (substr(line,i+1,1) == "\"") { f = f "\""; i += 2; continue }
-          i += 1; break
-        }
-        f = f c; i += 1
-      }
-      # JSON-escape f
-      gsub(/\\/, "\\\\", f)
-      gsub(/"/,  "\\\"", f)
-      gsub(/\r/, "\\r",  f)
-      gsub(/\n/, "\\n",  f)
-      gsub(/\t/, "\\t",  f)
+count=$(printf '%s' "$options_json" | jq 'length')
 
-      if (col == 0) { key = f; col = 1 } else { val = f; col = 0;
-        if (!first) printf ",\n"; first = 0
-        printf "    {\"key\": \"%s\", \"value\": \"%s\"}", key, val
-      }
-      # consume optional separator
-      if (substr(line,i,1) == ",") { line = substr(line,i+1) }
-      else { line = "" }
-    }
-  }
-')
-
-count=$(printf '%s\n' "$raw_csv" | awk 'NF{c++} END{print c+0}')
-
-# Write JSON.
-{
-  printf '{\n'
-  printf '  "exported_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  printf '  "source": {"container": "%s", "db": "%s", "user": "%s"},\n' "$container" "$db" "$user"
-  printf '  "count": %s,\n' "$count"
-  printf '  "options": [\n'
-  printf '%s\n' "$json_body"
-  printf '  ]\n'
-  printf '}\n'
-} > "$json_file"
+# Write JSON envelope around PG's json_agg output.
+jq -n \
+  --arg exported_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --arg container "$container" \
+  --arg db "$db" \
+  --arg user "$user" \
+  --argjson count "$count" \
+  --argjson options "$options_json" \
+  '{
+    exported_at: $exported_at,
+    source: { container: $container, db: $db, user: $user },
+    count: $count,
+    options: $options
+  }' > "$json_file"
 
 # Write SQL fallback. Each row: INSERT ... ON CONFLICT DO UPDATE.
 # Use dollar-quoted strings ($pricing$...$pricing$) to safely embed any JSON value.
