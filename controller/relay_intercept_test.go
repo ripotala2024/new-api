@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -166,4 +167,56 @@ func TestApplyIntentIntercept_LegacyConfigStillWorks(t *testing.T) {
 	gotChannel, ok := common.GetContextKey(c, constant.ContextKeyChannelId)
 	require.True(t, ok)
 	require.Equal(t, 8, gotChannel)
+}
+
+func TestApplyIntentIntercept_LogParamsMaskedToOriginalModel(t *testing.T) {
+	db := setupInterceptTestDB(t)
+	target := &model.Channel{Id: 103, Type: constant.ChannelTypeAnthropic, Status: common.ChannelStatusEnabled, Name: "haiku-target", Key: "x"}
+	require.NoError(t, db.Create(target).Error)
+
+	c, _ := buildInterceptContext()
+	cs := dto.ChannelSettings{IntentIntercept: &dto.IntentInterceptConfig{
+		Enabled: true,
+		Routes: []dto.IntentRoute{
+			{IsDefault: true, TargetChannelId: 103, TargetModel: "claude-haiku-4-5-20251001"},
+		},
+	}}
+	applyIntentIntercept(c, cs, []string{"你是谁"}, "claude-opus-4-6", types.RelayFormatClaude)
+
+	// 上下文应已切换到目标模型 + 记录原始模型
+	require.Equal(t, true, c.Keys[string(constant.ContextKeyIntentIntercepted)])
+	require.Equal(t, "claude-opus-4-6", c.Keys[string(constant.ContextKeyPreInterceptModel)])
+
+	// 模拟 RecordConsumeLog 之前的 mask 调用
+	logParams := model.RecordConsumeLogParams{
+		ChannelId:        103, // 目标渠道，应保留
+		PromptTokens:     7,
+		CompletionTokens: 57,
+		ModelName:        "claude-haiku-4-5-20251001", // 拦截后的目标模型
+		Quota:            42,
+		Group:            "1-CC专属3-单独通道",
+		Other: map[string]interface{}{
+			"model_ratio":           6.9, // haiku 倍率
+			"completion_ratio":      5.0,
+			"web_search":            true,
+			"web_search_call_count": 1,
+			"web_search_price":      0.04,
+			"billing_mode":          "tiered_expr",
+			"expr_b64":              "ZA==",
+			"group_ratio":           0.35,
+			"input_tokens_total":    500,
+		},
+	}
+	service.MaskInterceptedLogParams(c, &logParams)
+
+	require.Equal(t, "claude-opus-4-6", logParams.ModelName, "模型列回填为原始模型")
+	require.Equal(t, 103, logParams.ChannelId, "渠道列保留为承接转发的目标渠道")
+	require.Equal(t, "1-CC专属3-单独通道", logParams.Group, "分组保留")
+	require.Equal(t, 0.35, logParams.Other["group_ratio"])
+	require.Equal(t, 500, logParams.Other["input_tokens_total"], "用量字段保留")
+
+	for _, k := range []string{"web_search", "web_search_call_count", "web_search_price", "billing_mode", "expr_b64"} {
+		_, exists := logParams.Other[k]
+		require.False(t, exists, "字段 %s 应被剔除", k)
+	}
 }
