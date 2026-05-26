@@ -447,6 +447,84 @@ Welcome all forms of contribution!
 
 ---
 
+## 管理 SQL 模板执行接口
+
+> 设计文档：`docs/superpowers/specs/2026-05-25-admin-sql-template-executor-design.md`
+
+允许管理员（admin/root）在 IP 白名单 + 命名 SQL 模板 + 命名参数 (`@name`) 的强约束下执行报表查询和受控写操作，模板支持热更新（Redis pub/sub 广播 + 60 秒兜底 reload）。
+
+### 启用步骤
+
+1. 以 root 身份登录，获取 access token。
+2. 在系统设置中开启总开关并配置全局 IP 白名单（CIDR 列表，逗号分隔）：
+   - `SqlExecEnabled = true`
+   - `SqlExecGlobalAllowedIPs = 10.0.0.0/8,192.168.1.0/24`
+3. 默认值 `SqlExecMaxRowsHardLimit=10000`、`SqlExecLogRetentionDays=90` 可按需调整。
+
+### 调用执行接口
+
+```bash
+curl -X POST https://your-host/api/sql/exec \
+  -H "Authorization: <admin-access-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"report.consume_by_user_top_n","params":{"cutoff_ms":1716595200000,"n":10}}'
+```
+
+### 模板管理（admin 限定）
+
+```bash
+# 新增模板
+curl -X POST https://your-host/api/sql/templates \
+  -H "Authorization: <admin-access-token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name":"my.template",
+    "db_op":"query",
+    "sql_text":"SELECT @x AS v",
+    "params":[{"name":"x","type":"int","required":true}],
+    "min_role":10,
+    "enabled":true,
+    "max_rows":100,
+    "timeout_ms":5000
+  }'
+
+# 列出所有模板
+curl https://your-host/api/sql/templates -H "Authorization: <admin-access-token>"
+
+# 启停
+curl -X PATCH https://your-host/api/sql/templates/my.template/toggle \
+  -H "Authorization: <admin-access-token>" \
+  -d '{"enabled":false}'
+
+# 删除
+curl -X DELETE https://your-host/api/sql/templates/my.template \
+  -H "Authorization: <admin-access-token>"
+```
+
+### 安全约束
+
+- `query` 模板必须以 `SELECT` / `WITH` 开头；`exec` 模板必须以 `INSERT` / `UPDATE` / `DELETE` 开头。
+- 永久禁用 `DROP` / `TRUNCATE` / `ALTER` / `CREATE` / `GRANT` / `REVOKE` / `LOAD_FILE` 等 DDL/DCL/文件 IO 关键字。
+- 不允许多语句、不允许 SQL 注释（`--` / `/* */`）。
+- 所有参数走 `@name` 命名占位符 + GORM `sql.Named()`，不支持字符串拼接。
+- 全程审计：每次调用（包括失败）都写 `sql_exec_logs` 表，敏感参数自动脱敏。
+
+### 首发预置模板
+
+启动后自动 seed 7 条模板（仅当 name 不存在时插入，不覆盖手改）：
+
+| name | db_op | 用途 |
+|---|---|---|
+| `report.consume_by_user_top_n` | query | 消费 Top N 用户 |
+| `report.consume_by_dept_daily` | query | 部门 + 天聚合消费 |
+| `report.consume_by_model_daily` | query | 模型 + 天聚合消费 |
+| `report.token_usage_distribution` | query | 部门 token 使用率分布 |
+| `report.error_logs_recent` | query | 最近错误日志 |
+| `maintenance.purge_old_logs` | exec | 清理过期 logs（root 限定） |
+| `maintenance.purge_old_quota_data` | exec | 清理过期 quota_data（root 限定） |
+
+---
+
 ## 📜 License
 
 This project is licensed under the [GNU Affero General Public License v3.0 (AGPLv3)](./LICENSE).

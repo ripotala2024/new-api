@@ -426,5 +426,23 @@ func SetApiRouter(router *gin.Engine) {
 			deploymentsRoute.POST("/:id/extend", controller.ExtendDeployment)
 			deploymentsRoute.DELETE("/:id", controller.DeleteDeployment)
 		}
+
+		sqlRoute := apiRouter.Group("/sql")
+		sqlRoute.Use(middleware.AdminAuth(), middleware.SqlIPWhitelist())
+		{
+			// 模板 CRUD
+			sqlRoute.GET("/templates", controller.ListSqlTemplates)
+			sqlRoute.GET("/templates/:name", controller.GetSqlTemplate)
+			sqlRoute.POST("/templates", controller.CreateSqlTemplate)
+			sqlRoute.PUT("/templates/:name", controller.UpdateSqlTemplate)
+			sqlRoute.DELETE("/templates/:name", controller.DeleteSqlTemplate)
+			sqlRoute.PATCH("/templates/:name/toggle", controller.ToggleSqlTemplate)
+
+			// 执行
+			sqlRoute.POST("/exec", controller.ExecuteSQL)
+
+			// 审计日志
+			sqlRoute.GET("/exec_logs", controller.ListSqlExecLogs)
+		}
 	}
 }
