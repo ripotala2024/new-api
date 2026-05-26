@@ -8,10 +8,13 @@ set -eu
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KEYS_FILE="$SCRIPT_DIR/keys.txt"
 DETECT="$SCRIPT_DIR/detect-container.sh"
+# shellcheck source=_lib.sh
+. "$SCRIPT_DIR/_lib.sh"
 
 container=""
 db="new-api"
 user="postgres"
+user_explicit=0
 out_dir="./out"
 
 usage() {
@@ -20,7 +23,7 @@ Usage: $0 [--container <name>] [--db <db>] [--user <user>] [--out <dir>]
 
   --container   docker container running postgres; auto-detected if omitted
   --db          database name (default: new-api)
-  --user        postgres user (default: postgres)
+  --user        postgres user (default: auto-detect from container POSTGRES_USER, fallback 'postgres')
   --out         output directory (default: ./out)
 EOF
   exit 2
@@ -30,18 +33,32 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --container) container="$2"; shift 2 ;;
     --db)        db="$2"; shift 2 ;;
-    --user)      user="$2"; shift 2 ;;
+    --user)      user="$2"; user_explicit=1; shift 2 ;;
     --out)       out_dir="$2"; shift 2 ;;
     -h|--help)   usage ;;
     *) printf 'unknown arg: %s\n' "$1" >&2; usage ;;
   esac
 done
 
-[ -f "$KEYS_FILE" ] || { echo "missing $KEYS_FILE" >&2; exit 1; }
+[ -f "$KEYS_FILE" ] || die "missing $KEYS_FILE"
+require_cmd docker
+require_cmd jq
+require_cmd awk
 
 if [ -z "$container" ]; then
   container=$(bash "$DETECT")
 fi
+
+# Auto-detect postgres user from container env if not explicitly set.
+if [ "$user_explicit" -eq 0 ]; then
+  detected=$(detect_pg_user "$container")
+  if [ -n "$detected" ] && [ "$detected" != "$user" ]; then
+    log "using postgres user: $detected (auto-detected from container POSTGRES_USER)"
+    user="$detected"
+  fi
+fi
+
+preflight "$container" "$db" "$user"
 
 mkdir -p "$out_dir"
 ts=$(date +%Y%m%d-%H%M%S)
