@@ -95,6 +95,9 @@ ssl/
 # 迁移状态文件
 .migrate-state.json
 
+# new-api-pricing-migrate 导出产物（pricing-*.json/sql/summary）
+/out/
+
 # 测试生成的图片
 tests/**/*.jpg
 .test
