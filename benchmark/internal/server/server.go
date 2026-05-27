@@ -93,14 +93,20 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 		Temperature        float64  `json:"temperature"`
 		Categories         []string `json:"categories"`
 	}
-	mv := make([]modelView, 0, len(s.cfg.Models))
-	for _, m := range s.cfg.Models {
-		mv = append(mv, modelView{m.Name, m.Workers, m.QPS, m.Stream, m.PromptTargetTokens, m.MaxTokens, m.Temperature, m.Categories})
+	mv := []modelView{}
+	if s.cfg != nil {
+		for _, m := range s.cfg.Models {
+			mv = append(mv, modelView{m.Name, m.Workers, m.QPS, m.Stream, m.PromptTargetTokens, m.MaxTokens, m.Temperature, m.Categories})
+		}
 	}
-	writeJSON(w, 200, map[string]any{"models": mv, "run_id": s.runID})
+	writeJSON(w, 200, map[string]any{"models": mv, "run_id": s.runID, "readonly": s.cfg == nil})
 }
 
 func (s *Server) groups(w http.ResponseWriter, r *http.Request) {
+	if s.sched == nil {
+		writeJSON(w, 200, []any{})
+		return
+	}
 	writeJSON(w, 200, s.sched.Info())
 }
 
@@ -111,6 +117,10 @@ type groupReq struct {
 func (s *Server) startGroup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, 405, "method not allowed")
+		return
+	}
+	if s.sched == nil {
+		writeErr(w, 403, "readonly mode")
 		return
 	}
 	var req groupReq
@@ -137,6 +147,10 @@ func (s *Server) stopGroup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 405, "method not allowed")
 		return
 	}
+	if s.sched == nil {
+		writeErr(w, 403, "readonly mode")
+		return
+	}
 	var req groupReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "invalid json")
@@ -147,6 +161,10 @@ func (s *Server) stopGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) metricsHandler(w http.ResponseWriter, r *http.Request) {
+	if s.agg == nil {
+		writeJSON(w, 200, map[string]any{"models": map[string]any{}, "recorder_queue": 0, "recorder_drops": 0})
+		return
+	}
 	snap := s.agg.Snapshot()
 	writeJSON(w, 200, map[string]any{
 		"models":         snap,
@@ -159,6 +177,10 @@ func (s *Server) timeseries(w http.ResponseWriter, r *http.Request) {
 	model := r.URL.Query().Get("model")
 	if model == "" {
 		writeErr(w, 400, "model required")
+		return
+	}
+	if s.agg == nil {
+		writeJSON(w, 200, map[string]any{"model": model, "points": []any{}})
 		return
 	}
 	pts := s.agg.Timeseries(model, time.Now().Add(-5*time.Minute).Unix())
