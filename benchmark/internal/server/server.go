@@ -1,0 +1,185 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/QuantumNous/new-api/benchmark/internal/client"
+	"github.com/QuantumNous/new-api/benchmark/internal/config"
+	"github.com/QuantumNous/new-api/benchmark/internal/metrics"
+	"github.com/QuantumNous/new-api/benchmark/internal/prompts"
+	"github.com/QuantumNous/new-api/benchmark/internal/recorder"
+	"github.com/QuantumNous/new-api/benchmark/internal/store"
+	"github.com/QuantumNous/new-api/benchmark/internal/worker"
+)
+
+type Server struct {
+	cfg      *config.Config
+	st       *store.Store
+	rec      *recorder.Recorder
+	agg      *metrics.Aggregator
+	sched    *worker.Scheduler
+	library  *prompts.Library
+	corpus   *prompts.Corpus
+	clients  map[string]*client.Client
+	runID    string
+	mu       sync.Mutex
+	uiAssets http.Handler
+}
+
+type Options struct {
+	Cfg      *config.Config
+	Store    *store.Store
+	Rec      *recorder.Recorder
+	Agg      *metrics.Aggregator
+	Sched    *worker.Scheduler
+	Library  *prompts.Library
+	Corpus   *prompts.Corpus
+	Clients  map[string]*client.Client
+	RunID    string
+	UIAssets http.Handler
+}
+
+func New(o Options) *Server {
+	return &Server{
+		cfg: o.Cfg, st: o.Store, rec: o.Rec, agg: o.Agg, sched: o.Sched,
+		library: o.Library, corpus: o.Corpus, clients: o.Clients, runID: o.RunID,
+		uiAssets: o.UIAssets,
+	}
+}
+
+func (s *Server) Routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", s.health)
+	mux.HandleFunc("/api/config", s.getConfig)
+	mux.HandleFunc("/api/groups", s.groups)
+	mux.HandleFunc("/api/groups/start", s.startGroup)
+	mux.HandleFunc("/api/groups/stop", s.stopGroup)
+	mux.HandleFunc("/api/metrics", s.metricsHandler)
+	mux.HandleFunc("/api/timeseries", s.timeseries)
+	mux.HandleFunc("/api/recent", s.recent)
+	if s.uiAssets != nil {
+		mux.Handle("/", s.uiAssets)
+	}
+	return mux
+}
+
+func writeJSON(w http.ResponseWriter, code int, body interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func writeErr(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"ok": true, "run_id": s.runID, "now": time.Now().UnixMilli()})
+}
+
+func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
+	type modelView struct {
+		Name               string   `json:"name"`
+		Workers            int      `json:"workers"`
+		QPS                float64  `json:"qps"`
+		Stream             bool     `json:"stream"`
+		PromptTargetTokens int      `json:"prompt_target_tokens"`
+		MaxTokens          int      `json:"max_tokens"`
+		Temperature        float64  `json:"temperature"`
+		Categories         []string `json:"categories"`
+	}
+	mv := make([]modelView, 0, len(s.cfg.Models))
+	for _, m := range s.cfg.Models {
+		mv = append(mv, modelView{m.Name, m.Workers, m.QPS, m.Stream, m.PromptTargetTokens, m.MaxTokens, m.Temperature, m.Categories})
+	}
+	writeJSON(w, 200, map[string]any{"models": mv, "run_id": s.runID})
+}
+
+func (s *Server) groups(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, s.sched.Info())
+}
+
+type groupReq struct {
+	Model string `json:"model"`
+}
+
+func (s *Server) startGroup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+	var req groupReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	m, err := s.findModel(req.Model)
+	if err != nil {
+		writeErr(w, 404, err.Error())
+		return
+	}
+	c, ok := s.clients[m.Name]
+	if !ok {
+		writeErr(w, 500, "client missing")
+		return
+	}
+	s.sched.Start(context.Background(), *m, c)
+	writeJSON(w, 200, map[string]any{"ok": true, "model": m.Name})
+}
+
+func (s *Server) stopGroup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+	var req groupReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "invalid json")
+		return
+	}
+	stopped := s.sched.Stop(req.Model)
+	writeJSON(w, 200, map[string]any{"ok": true, "stopped": stopped, "model": req.Model})
+}
+
+func (s *Server) metricsHandler(w http.ResponseWriter, r *http.Request) {
+	snap := s.agg.Snapshot()
+	writeJSON(w, 200, map[string]any{
+		"models":         snap,
+		"recorder_queue": s.rec.QueueLen(),
+		"recorder_drops": s.rec.DropTotal(),
+	})
+}
+
+func (s *Server) timeseries(w http.ResponseWriter, r *http.Request) {
+	model := r.URL.Query().Get("model")
+	if model == "" {
+		writeErr(w, 400, "model required")
+		return
+	}
+	pts := s.agg.Timeseries(model, time.Now().Add(-5*time.Minute).Unix())
+	writeJSON(w, 200, map[string]any{"model": model, "points": pts})
+}
+
+func (s *Server) recent(w http.ResponseWriter, r *http.Request) {
+	model := r.URL.Query().Get("model")
+	rs, err := s.st.Recent(50, model)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"requests": rs})
+}
+
+func (s *Server) findModel(name string) (*config.Model, error) {
+	for i := range s.cfg.Models {
+		if s.cfg.Models[i].Name == name {
+			return &s.cfg.Models[i], nil
+		}
+	}
+	return nil, errors.New("model not found")
+}
