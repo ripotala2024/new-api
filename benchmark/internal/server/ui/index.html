@@ -95,11 +95,11 @@ async function refresh() {
         <button class="danger" data-act="stop" data-model="${m.name}" ${running ? '' : 'disabled'}>停止</button>
       </div>
       <dl class="kvs">
-        <dt>请求数</dt><dd>${fmt(ms.Total || 0)}</dd>
-        <dt>成功率</dt><dd>${pct(ms.Success || 0, ms.Total || 0)}</dd>
-        <dt>tokens</dt><dd>${fmt(ms.TotalTokens || 0)} (in ${fmt(ms.PromptTokens || 0)} / out ${fmt(ms.CompletionTokens || 0)})</dd>
-        <dt>p50/p95/p99</dt><dd>${ms.P50LatencyMs || 0} / ${ms.P95LatencyMs || 0} / ${ms.P99LatencyMs || 0} ms</dd>
-        <dt>inflight</dt><dd>${(groupMap[m.name] || {}).Inflight || 0}</dd>
+        <dt>请求数</dt><dd>${fmt(ms.total || 0)}</dd>
+        <dt>成功率</dt><dd>${pct(ms.success || 0, ms.total || 0)}</dd>
+        <dt>tokens</dt><dd>${fmt(ms.total_tokens || 0)} (in ${fmt(ms.prompt_tokens || 0)} / out ${fmt(ms.completion_tokens || 0)})</dd>
+        <dt>p50/p95/p99</dt><dd>${ms.p50_latency_ms || 0} / ${ms.p95_latency_ms || 0} / ${ms.p99_latency_ms || 0} ms</dd>
+        <dt>inflight</dt><dd>${(groupMap[m.name] || {}).inflight || 0}</dd>
       </dl>
       <div class="muted" style="margin-top: 8px">最近 5 分钟 tokens/s</div>
       <canvas id="ts-${m.name.replace(/[^a-z0-9]/gi,'_')}"></canvas>
@@ -112,7 +112,7 @@ async function refresh() {
       if (cv) drawSpark(cv, ts.points || [], 'tokens');
     });
     const errDiv = card.querySelector('.err-list');
-    const ek = ms.ErrorByKind || {};
+    const ek = ms.error_by_kind || {};
     const errs = Object.entries(ek);
     if (errs.length) {
       errDiv.textContent = '错误：' + errs.map(([k,v]) => k + '=' + v).join(' · ');

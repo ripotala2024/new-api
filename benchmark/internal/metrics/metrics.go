@@ -122,17 +122,17 @@ func (a *Aggregator) Snapshot() map[string]ModelSnapshot {
 }
 
 type ModelSnapshot struct {
-	Total            int64
-	Success          int64
-	Failed           int64
-	StreamReqs       int64
-	PromptTokens     int64
-	CompletionTokens int64
-	TotalTokens      int64
-	P50LatencyMs     int64
-	P95LatencyMs     int64
-	P99LatencyMs     int64
-	ErrorByKind      map[string]int64
+	Total            int64            `json:"total"`
+	Success          int64            `json:"success"`
+	Failed           int64            `json:"failed"`
+	StreamReqs       int64            `json:"stream_reqs"`
+	PromptTokens     int64            `json:"prompt_tokens"`
+	CompletionTokens int64            `json:"completion_tokens"`
+	TotalTokens      int64            `json:"total_tokens"`
+	P50LatencyMs     int64            `json:"p50_latency_ms"`
+	P95LatencyMs     int64            `json:"p95_latency_ms"`
+	P99LatencyMs     int64            `json:"p99_latency_ms"`
+	ErrorByKind      map[string]int64 `json:"error_by_kind"`
 }
 
 type TimeseriesPoint struct {

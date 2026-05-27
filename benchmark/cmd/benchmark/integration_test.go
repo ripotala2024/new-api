@@ -155,8 +155,10 @@ func TestIntegration_FullLoop(t *testing.T) {
 	rr := get(mux, "/api/metrics")
 	var mResp struct {
 		Models map[string]struct {
-			Total, Success, TotalTokens int64
-			ErrorByKind                 map[string]int64
+			Total       int64            `json:"total"`
+			Success     int64            `json:"success"`
+			TotalTokens int64            `json:"total_tokens"`
+			ErrorByKind map[string]int64 `json:"error_by_kind"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &mResp); err != nil {
