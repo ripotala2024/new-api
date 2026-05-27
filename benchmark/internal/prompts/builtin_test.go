@@ -11,13 +11,13 @@ func TestBuiltinLibrary_LoadsAndRenders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	expected := []string{"article", "qa", "code", "dialog"}
+	expected := []string{"article", "novel", "paper", "code", "translate", "qa", "dialog"}
 	for _, c := range expected {
 		if _, ok := lib.ByCategory[c]; !ok {
 			t.Errorf("missing category %q", c)
 		}
 	}
-	corpus, err := LoadCorpus("../../prompts/chunks.txt")
+	corpus, err := LoadCorpus("../../corpus/chunks.txt")
 	if err != nil {
 		t.Fatalf("corpus: %v", err)
 	}

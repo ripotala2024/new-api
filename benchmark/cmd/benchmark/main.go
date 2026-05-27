@@ -58,7 +58,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cfgPath, "config", "./benchmark/config.yaml", "配置文件路径")
 	cmd.Flags().StringVar(&envPath, "env", "./benchmark/.env", ".env 路径")
 	cmd.Flags().StringVar(&promptsDir, "prompts", "./benchmark/prompts", "题库目录")
-	cmd.Flags().StringVar(&corpusPath, "corpus", "./benchmark/prompts/chunks.txt", "上下文填充语料")
+	cmd.Flags().StringVar(&corpusPath, "corpus", "./benchmark/corpus/chunks.txt", "上下文填充语料")
 	cmd.Flags().BoolVar(&autoStart, "auto-start", false, "启动后自动开始所有 model groups")
 	return cmd
 }
