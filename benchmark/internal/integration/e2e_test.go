@@ -56,7 +56,8 @@ func TestEndToEnd_StartStopAndRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	corpus, err := prompts.LoadCorpus(filepath.Join(libDir, "chunks.txt"))
+	corpusPath, _ := filepath.Abs(filepath.Join("..", "..", "corpus", "chunks.txt"))
+	corpus, err := prompts.LoadCorpus(corpusPath)
 	if err != nil {
 		t.Fatal(err)
 	}
