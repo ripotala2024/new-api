@@ -18,52 +18,39 @@
 # 1. 编译
 go build -o benchmark ./benchmark/cmd/benchmark
 
-# 2. 准备配置
-cp benchmark/config.example.yaml benchmark/config.yaml
+# 2. 准备 .env（4 个内置模型共享同一个 SK）
 cp benchmark/.env.example benchmark/.env
 # 编辑 benchmark/.env 填入 BENCHMARK_API_KEY=sk-xxx
 
 # 3. 启动
-./benchmark run --config ./benchmark/config.yaml
+./benchmark run
 # 浏览器打开 http://localhost:8765
 ```
 
 UI 上点「启动」开始压测，「停止」立即停止该模型的所有 worker。
 
-## 配置要点
+## 内置配置
 
-```yaml
-http:
-  addr: ":8765"          # UI + API 监听
-defaults:                # 模型缺省，可被 model 段覆盖
-  base_url: "http://localhost:3000/v1"
-  timeout: "120s"
-  prompt_target_tokens: 8000
-  max_tokens: 8000
-  categories: ["article", "qa", "code", "dialog"]
-models:
-  - name: "gpt-4o-mini"
-    workers: 4           # 并发数
-    qps: 2.0             # 单模型 QPS 上限，0 表示不限速
-  - name: "claude-3-5-sonnet"
-    workers: 2
-    stream: true         # 走 SSE，usage 仍由后端在 done 帧给出
-    prompt_target_tokens: 12000
-storage:
-  sqlite_path: "./benchmark/data/bench.sqlite"
-  retain_days: 7         # 自动清理 N 天前的请求记录
-```
+仓库不再提供可编辑的 `config.yaml`。默认配置以 `go:embed` 形式烧进二进制，
+固定 4 个模型，全部共用 `BENCHMARK_API_KEY`：
 
-API key 解析顺序：
-1. `BENCHMARK_API_KEY_<UPPER_NAME>`（特殊字符替换为 `_`）
-2. `BENCHMARK_API_KEY`
+| name | workers | qps | stream | prompt_target_tokens |
+| --- | ---: | ---: | :---: | ---: |
+| `glm-5.1` | 4 | 2.0 | ✓ | 8000 |
+| `kimi-k2.6` | 4 | 2.0 | ✓ | 8000 |
+| `deepseek-v4-pro` | 4 | 2.0 | ✓ | 8000 |
+| `MiniMax-M2.5` | 4 | 2.0 | ✓ | 8000 |
+
+defaults：`base_url=http://localhost:3000/v1`，timeout=120s，max_tokens=8000，
+categories 覆盖全部 7 类题库（article / novel / paper / code / translate / qa / dialog）。
+
+如需临时改 base_url / 模型清单等，可写一份 yaml 通过 `--config` 覆盖（运行时仍使用 `BENCHMARK_API_KEY` 作为共享 SK）。
 
 ## 命令行
 
 ```bash
 # 启动压测服务（API + UI）
 benchmark run [flags]
-  --config string       配置文件路径 (default "./benchmark/config.yaml")
   --env string          .env 路径 (default "./benchmark/.env")
   --prompts string      题库目录 (default "./benchmark/prompts")
   --corpus string       上下文填充语料 (default "./benchmark/corpus/chunks.txt")

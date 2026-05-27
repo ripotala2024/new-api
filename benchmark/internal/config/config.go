@@ -1,15 +1,17 @@
 package config
 
 import (
+	_ "embed"
 	"fmt"
 	"os"
-	"regexp"
-	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
 	"gopkg.in/yaml.v3"
 )
+
+//go:embed default.yaml
+var defaultYAML []byte
 
 type Config struct {
 	HTTP     HTTP     `yaml:"http"`
@@ -58,9 +60,19 @@ func Load(path, envPath string) (*Config, error) {
 	}
 	_ = godotenv.Load(envPath)
 
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read config: %w", err)
+	var raw []byte
+	if path == "" {
+		raw = defaultYAML
+	} else {
+		var err error
+		raw, err = os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				raw = defaultYAML
+			} else {
+				return nil, fmt.Errorf("read config: %w", err)
+			}
+		}
 	}
 	var cfg Config
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
@@ -69,11 +81,13 @@ func Load(path, envPath string) (*Config, error) {
 	if cfg.HTTP.Addr == "" {
 		cfg.HTTP.Addr = ":8765"
 	}
+	apiKey := os.Getenv("BENCHMARK_API_KEY")
+	if apiKey == "" {
+		return nil, fmt.Errorf("BENCHMARK_API_KEY not set; put it in %s", envPath)
+	}
 	for i := range cfg.Models {
 		mergeDefaults(&cfg.Models[i], cfg.Defaults)
-		if err := resolveAPIKey(&cfg.Models[i]); err != nil {
-			return nil, err
-		}
+		cfg.Models[i].APIKey = apiKey
 	}
 	if err := validate(&cfg); err != nil {
 		return nil, err
@@ -104,21 +118,6 @@ func mergeDefaults(m *Model, d Defaults) {
 	if !m.Stream {
 		m.Stream = d.Stream
 	}
-}
-
-var nonAlnum = regexp.MustCompile(`[^A-Za-z0-9]+`)
-
-func resolveAPIKey(m *Model) error {
-	suffix := strings.ToUpper(nonAlnum.ReplaceAllString(m.Name, "_"))
-	if v := os.Getenv("BENCHMARK_API_KEY_" + suffix); v != "" {
-		m.APIKey = v
-		return nil
-	}
-	if v := os.Getenv("BENCHMARK_API_KEY"); v != "" {
-		m.APIKey = v
-		return nil
-	}
-	return fmt.Errorf("api key not found for model %q (set BENCHMARK_API_KEY or BENCHMARK_API_KEY_%s)", m.Name, suffix)
 }
 
 func validate(c *Config) error {
