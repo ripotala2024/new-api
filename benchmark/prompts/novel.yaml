@@ -1,0 +1,22 @@
+category: novel
+description: 长篇小说续写
+templates:
+  - id: novel-continue-01
+    system: "你是一位擅长{{.style}}的小说家。"
+    user: |
+      请续写一段不少于 {{.target_words}} 字的小说：
+
+      【世界观】{{.worldview}}
+      【主角】{{.protagonist}}
+      【冲突】{{.conflict}}
+
+      【前文素材】
+      {{.context_filler}}
+
+      请直接输出小说正文，注意细节描写与心理刻画。
+    variables:
+      style: ["科幻", "奇幻", "悬疑", "历史", "都市"]
+      target_words: ["3000", "5000", "8000"]
+      worldview: ["近未来火星殖民地", "蒸汽朋克伦敦", "明朝锦衣卫体系", "赛博东京 2089", "银河商盟联邦"]
+      protagonist: ["失忆的机械师", "退役的特工", "天才数学家", "流亡的王族", "底层的程序员"]
+      conflict: ["与组织决裂", "亲人被绑架", "时间循环", "身份被冒用", "技术失控"]

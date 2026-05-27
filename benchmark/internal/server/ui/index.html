@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>LM/BENCH · token stress console</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700;800&family=VT323&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/console.css">
+</head>
+<body>
+
+<header class="bar">
+  <div class="brand">
+    <span class="mark">LM/BENCH</span>
+    <span class="sub">// token stress console</span>
+  </div>
+  <div class="meta">
+    run · <b id="run-id">–</b>
+    &nbsp;&nbsp;|&nbsp;&nbsp;
+    models · <b id="model-count">–</b>
+    &nbsp;&nbsp;|&nbsp;&nbsp;
+    mode · <b id="mode">–</b>
+  </div>
+  <div class="queue">
+    <span>queue · <b id="queue-len">0</b></span>
+    <span>drops · <b id="queue-drops">0</b></span>
+  </div>
+  <div class="clock">
+    <span class="live"></span>
+    <span id="clock-time">--:--:--</span>
+  </div>
+</header>
+
+<main class="frame">
+  <div class="section-tag">
+    <span>§ 01</span>
+    <b>channel strip</b>
+    <span>· token throughput / latency / fault</span>
+  </div>
+  <div class="channels" id="root"></div>
+
+  <div class="ticker">
+    <span>running · <b id="tick-running">0</b></span>
+    <span>total req · <b id="tick-req">0</b></span>
+    <span>total tokens · <b id="tick-tok">0</b></span>
+    <span>failed · <b id="tick-fail">0</b></span>
+    <span>poll · <b>1.5s</b></span>
+    <span>// pull only · no commands queued</span>
+  </div>
+</main>
+
+<div id="err-banner"></div>
+
+<script src="/console.js"></script>
+</body>
+</html>
