@@ -28,6 +28,9 @@ web/bun.lock
 !.claude/skills/
 .claude/skills/*
 !.claude/skills/new-api-pricing-migrate/
+
+benchmark/bin/
+benchmark/data/
 .cursor
 
 electron/node_modules
