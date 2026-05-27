@@ -104,49 +104,49 @@ function buildSkeleton(cfg) {
       <div class="head">
         <span class="id">CH/${String(i + 1).padStart(2, '0')}</span>
         <span class="name">${m.name}</span>
-        <span class="state idle" data-state>OFFLINE</span>
+        <span class="state idle" data-state>未运行</span>
       </div>
       <div class="conf">
-        <span>workers <b>${m.workers}</b></span>
-        <span>qps <b>${m.qps || '∞'}</b></span>
-        <span>${m.stream ? 'stream' : 'json'}</span>
-        <span>max <b>${m.max_tokens || '–'}</b></span>
-        <span>cats <b>${(m.categories || []).length}</b></span>
+        <span>并发 <b>${m.workers}</b></span>
+        <span>QPS <b>${m.qps || '∞'}</b></span>
+        <span>${m.stream ? '流式' : '非流式'}</span>
+        <span>最大 Token <b>${m.max_tokens || '–'}</b></span>
+        <span>题库类目 <b>${(m.categories || []).length}</b></span>
       </div>
       <div class="hero" data-hero>
         <div class="tps">
-          <span class="lbl">tokens / sec · 60s avg</span>
+          <span class="lbl">Token/秒 · 60s 平均</span>
           <span class="val" data-tps>0</span>
-          <span class="unit">∼ ${m.stream ? 'streamed' : 'batched'}</span>
+          <span class="unit">∼ ${m.stream ? '流式输出' : '一次性返回'}</span>
         </div>
         <div class="inflight zero" data-inflight-wrap>
-          <span class="lbl">inflight</span>
+          <span class="lbl">在途</span>
           <span class="val" data-inflight>0</span>
         </div>
       </div>
       <div class="spark-wrap">
         <canvas id="spark-${safe}"></canvas>
-        <div class="spark-axis"><span>−5m</span><span>now</span></div>
+        <div class="spark-axis"><span>−5 分钟</span><span>当前</span></div>
       </div>
       <div class="ladder">
-        <div class="cell"><span class="k">p50</span><span class="v" data-p50>–</span></div>
-        <div class="cell"><span class="k">p95</span><span class="v" data-p95>–</span></div>
-        <div class="cell"><span class="k">p99</span><span class="v" data-p99>–</span></div>
+        <div class="cell"><span class="k">P50 延迟</span><span class="v" data-p50>–</span></div>
+        <div class="cell"><span class="k">P95 延迟</span><span class="v" data-p95>–</span></div>
+        <div class="cell"><span class="k">P99 延迟</span><span class="v" data-p99>–</span></div>
       </div>
       <div class="tokens-row">
-        <div class="seg"><span class="k">prompt in</span><span class="v" data-pin>0</span></div>
+        <div class="seg"><span class="k">输入 Token</span><span class="v" data-pin>0</span></div>
         <div class="arrow">→</div>
-        <div class="seg right"><span class="k">completion out</span><span class="v" data-pout>0</span></div>
+        <div class="seg right"><span class="k">输出 Token</span><span class="v" data-pout>0</span></div>
       </div>
       <div class="ladder">
-        <div class="cell"><span class="k">requests</span><span class="v" data-req>0</span></div>
-        <div class="cell"><span class="k">success</span><span class="v" data-succ>–</span></div>
-        <div class="cell"><span class="k">stream</span><span class="v" data-streamn>0</span></div>
+        <div class="cell"><span class="k">请求数</span><span class="v" data-req>0</span></div>
+        <div class="cell"><span class="k">成功率</span><span class="v" data-succ>–</span></div>
+        <div class="cell"><span class="k">流式数</span><span class="v" data-streamn>0</span></div>
       </div>
-      <div class="errs" data-errs><span class="pill empty">no errors</span></div>
+      <div class="errs" data-errs><span class="pill empty">无错误</span></div>
       <div class="ctrl">
-        <button class="btn go" data-act="start" data-model="${m.name}"><span class="label">arm</span></button>
-        <button class="btn stop" data-act="stop" data-model="${m.name}" disabled><span class="label">halt</span></button>
+        <button class="btn go" data-act="start" data-model="${m.name}"><span class="label">启动</span></button>
+        <button class="btn stop" data-act="stop" data-model="${m.name}" disabled><span class="label">停止</span></button>
       </div>
     `;
     root.appendChild(card);
@@ -175,7 +175,7 @@ function buildSkeleton(cfg) {
 function updateCard(card, group, mstats, points) {
   const running = !!group;
   const state = card.querySelector('[data-state]');
-  state.textContent = running ? 'LIVE' : 'OFFLINE';
+  state.textContent = running ? '运行中' : '未运行';
   state.className = 'state ' + (running ? 'live' : 'idle');
 
   const inflight = group?.inflight ?? 0;
@@ -202,13 +202,13 @@ function updateCard(card, group, mstats, points) {
   card.querySelector('[data-pout]').textContent = fmt(s.completion_tokens || 0);
   card.querySelector('[data-req]').textContent  = fmt(s.total || 0);
   card.querySelector('[data-succ]').innerHTML   = pct(s.success || 0, s.total || 0)
-      + (s.failed ? ` <small>−${s.failed} fail</small>` : '');
+      + (s.failed ? ` <small>−${s.failed} 失败</small>` : '');
   card.querySelector('[data-streamn]').textContent = fmt(s.stream_reqs || 0);
 
   const errs = Object.entries(s.error_by_kind || {});
   const errBox = card.querySelector('[data-errs]');
   if (errs.length === 0) {
-    errBox.innerHTML = '<span class="pill empty">no errors</span>';
+    errBox.innerHTML = '<span class="pill empty">无错误</span>';
   } else {
     errBox.innerHTML = errs.map(([k, v]) => `<span class="pill">${k} ${v}</span>`).join('');
   }
@@ -220,6 +220,44 @@ function updateCard(card, group, mstats, points) {
   stopBtn.disabled = !running;
 
   drawSpark(card.querySelector('canvas'), points || []);
+}
+
+// ---------- overview (§ 00) ----------
+function renderOverview(cfg, modelStats, runningSet, totals) {
+  const body = $('#ov-body');
+  if (!body) return;
+  const escape = (s) => String(s).replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+  const rows = cfg.models.map(m => {
+    const s = modelStats[m.name] || {};
+    const live = runningSet.has(m.name);
+    const pin  = s.prompt_tokens || 0;
+    const pout = s.completion_tokens || 0;
+    const tot  = (s.total_tokens != null) ? s.total_tokens : pin + pout;
+    const req  = s.total || 0;
+    const succPct = req ? ((s.success || 0) / req * 100).toFixed(1) + '%' : '–';
+    const failPart = s.failed ? ` <small>−${s.failed} 失败</small>` : '';
+    return `
+      <div class="ov-row${live ? ' live' : ''}">
+        <span>${escape(m.name)}</span>
+        <span>${fmt(pin)}</span>
+        <span>${fmt(pout)}</span>
+        <span>${fmt(tot)}</span>
+        <span>${fmt(req)}</span>
+        <span>${succPct}${failPart}</span>
+      </div>
+    `;
+  }).join('');
+  body.innerHTML = rows;
+
+  $('[data-ov-pin]').textContent  = fmt(totals.pin);
+  $('[data-ov-pout]').textContent = fmt(totals.pout);
+  $('[data-ov-ptot]').textContent = fmt(totals.tot);
+  $('[data-ov-req]').textContent  = fmt(totals.req);
+  $('[data-ov-succ]').textContent = totals.req
+    ? (totals.succ / totals.req * 100).toFixed(1) + '%'
+    : '–';
 }
 
 let banner = null;
@@ -246,29 +284,41 @@ async function refresh() {
     ]);
     clearError();
   } catch (e) {
-    showError('feed lost · ' + e.message);
+    showError('连接中断 · ' + e.message);
     return;
   }
 
   // header
   $('#run-id').textContent = (cfg.run_id || '–').slice(0, 8);
   $('#model-count').textContent = cfg.models.length;
-  $('#mode').textContent = cfg.readonly ? 'READONLY' : 'LIVE';
+  $('#mode').textContent = cfg.readonly ? '只读' : '实时';
   $('#queue-len').textContent = metrics.recorder_queue ?? 0;
   $('#queue-drops').textContent = metrics.recorder_drops ?? 0;
 
   // running tally
   const running = groups.length;
+  const runningSet = new Set(groups.map(g => g.model));
   let totalReq = 0, totalTok = 0, totalFail = 0;
+  let totalPin = 0, totalPout = 0, totalSucc = 0;
   Object.values(metrics.models || {}).forEach(s => {
     totalReq += s.total || 0;
     totalTok += s.total_tokens || 0;
     totalFail += s.failed || 0;
+    totalPin  += s.prompt_tokens || 0;
+    totalPout += s.completion_tokens || 0;
+    totalSucc += s.success || 0;
   });
   $('#tick-running').textContent = running;
   $('#tick-req').textContent = fmt(totalReq);
   $('#tick-tok').textContent = fmt(totalTok);
   $('#tick-fail').textContent = fmt(totalFail);
+
+  // overview (§ 00)
+  renderOverview(cfg, metrics.models || {}, runningSet, {
+    pin: totalPin, pout: totalPout,
+    tot: totalPin + totalPout,
+    req: totalReq, succ: totalSucc,
+  });
 
   // (re)build skeleton if model list changed
   const sig = cfg.models.map(m => m.name).join('|');
