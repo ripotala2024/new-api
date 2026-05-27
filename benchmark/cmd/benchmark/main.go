@@ -46,17 +46,16 @@ func newVersionCmd() *cobra.Command {
 }
 
 func newRunCmd() *cobra.Command {
-	var cfgPath, envPath, promptsDir, corpusPath string
+	var envPath, promptsDir, corpusPath string
 	var autoStart bool
 	cmd := &cobra.Command{
 		Use:   "run",
 		Short: "启动 benchmark 服务（API + UI）",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runServer(cfgPath, envPath, promptsDir, corpusPath, autoStart)
+			return runServer("", envPath, promptsDir, corpusPath, autoStart)
 		},
 	}
-	cmd.Flags().StringVar(&cfgPath, "config", "./benchmark/config.yaml", "配置文件路径")
-	cmd.Flags().StringVar(&envPath, "env", "./benchmark/.env", ".env 路径")
+	cmd.Flags().StringVar(&envPath, "env", "./benchmark/.env", ".env 路径（包含 BENCHMARK_API_KEY）")
 	cmd.Flags().StringVar(&promptsDir, "prompts", "./benchmark/prompts", "题库目录")
 	cmd.Flags().StringVar(&corpusPath, "corpus", "./benchmark/corpus/chunks.txt", "上下文填充语料")
 	cmd.Flags().BoolVar(&autoStart, "auto-start", false, "启动后自动开始所有 model groups")
