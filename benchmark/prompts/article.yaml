@@ -1,0 +1,27 @@
+category: article
+description: 长文写作类 prompt（中英文混合）
+templates:
+  - id: art-feature
+    system: "你是 {{.role}}，擅长写作长篇分析文章。"
+    user: |
+      请就「{{.topic}}」写一篇 {{.tone}} 风格的深度分析文章。
+      要求：观点明确，论据充分，结构清晰；不少于 800 字。
+
+      参考资料：
+      {{.context_filler}}
+    variables:
+      role: ["资深科技记者", "专栏作家", "学术研究者"]
+      topic: ["AI 安全与对齐", "大模型推理成本演进", "开源生态与商业化平衡", "云原生架构十年", "数据隐私监管走向"]
+      tone: ["客观克制", "锐利批判", "趋势展望"]
+
+  - id: art-narrative
+    system: "你是文学编辑，注重叙事节奏与情感张力。"
+    user: |
+      请以「{{.theme}}」为题写一篇散文，{{.length}} 字左右，{{.mood}}。
+
+      可参考的素材片段：
+      {{.context_filler}}
+    variables:
+      theme: ["一封迟到的信", "夜行列车", "老城的早晨", "异乡人的春天"]
+      length: ["600", "1000", "1500"]
+      mood: ["温柔克制", "冷峻深沉", "明亮清澈"]
