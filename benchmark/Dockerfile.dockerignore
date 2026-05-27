@@ -1,0 +1,61 @@
+# 这个 .dockerignore 仅作用于 benchmark/Dockerfile，build context = 仓库 root。
+# 目的：把主项目里和 benchmark 编译无关的东西（前端、relay、controller 等）排掉，
+# 既减小上下文体积，又避免缓存被无关改动击穿。
+
+# ---------- 顶层无关目录 ----------
+.git/
+.github/
+.gitea/
+.idea/
+.vscode/
+docs/
+web/
+classic/
+relay/
+controller/
+service/
+model/
+middleware/
+setting/
+common/
+dto/
+constant/
+types/
+i18n/
+oauth/
+pkg/
+router/
+
+# ---------- 顶层无关文件 ----------
+*.md
+README*
+CHANGELOG*
+LICENSE*
+Makefile
+Dockerfile
+docker-compose*.yml
+docker-compose*.yaml
+.env
+.env.*
+!benchmark/.env.docker.example
+
+# ---------- 各处构建/运行时产物 ----------
+**/node_modules/
+**/dist/
+**/build/
+**/__pycache__/
+**/*.log
+**/coverage/
+**/*.test
+**/*.out
+
+# ---------- benchmark 自身的运行时产物（不要污染镜像）----------
+benchmark/bin/
+benchmark/data/
+benchmark/.env
+!benchmark/.env.docker.example
+benchmark/config.local.yaml
+
+# ---------- macOS / Windows 元数据 ----------
+.DS_Store
+Thumbs.db
