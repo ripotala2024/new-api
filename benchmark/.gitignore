@@ -1,0 +1,9 @@
+# 运行时产物
+data/*.sqlite
+data/*.sqlite-shm
+data/*.sqlite-wal
+*.log
+
+# 私密配置（提供 .env.example）
+.env
+config.local.yaml

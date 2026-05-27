@@ -9,7 +9,7 @@ DEV_POSTGRES_DB = new-api
 DEV_POSTGRES_USER = root
 DEV_SQLITE_PATH ?= one-api.db
 
-.PHONY: all build-frontend build-frontend-classic build-all-frontends build-docs start-backend dev dev-api dev-api-rebuild dev-web dev-web-classic reset-setup
+.PHONY: all build-frontend build-frontend-classic build-all-frontends build-docs start-backend dev dev-api dev-api-rebuild dev-web dev-web-classic reset-setup benchmark-build benchmark-test benchmark-it benchmark-lint
 
 all: build-all-frontends build-docs start-backend
 
@@ -72,3 +72,21 @@ reset-setup:
 		echo "Start the dev stack with 'make dev-api', or set SQLITE_PATH/DEV_SQLITE_PATH to your local SQLite database."; \
 		exit 1; \
 	fi
+
+# === benchmark token 压测小应用 ===
+BENCH_BIN ?= ./benchmark/bin/benchmark
+
+benchmark-build:
+	@mkdir -p $(dir $(BENCH_BIN))
+	@go build -o $(BENCH_BIN) ./benchmark/cmd/benchmark
+	@echo "built $(BENCH_BIN)"
+
+benchmark-test:
+	@go test ./benchmark/...
+
+benchmark-it:
+	@go test -tags=integration ./benchmark/cmd/benchmark/...
+
+benchmark-lint:
+	@go build -o /tmp/benchmark-lint ./benchmark/cmd/benchmark
+	@/tmp/benchmark-lint prompts lint --dir ./benchmark/prompts --corpus ./benchmark/corpus/chunks.txt
