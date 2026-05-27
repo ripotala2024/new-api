@@ -6,7 +6,7 @@
 ## 特性
 
 - 多模型并行：每个模型独立 worker 池 + QPS 限速 + 启停。
-- 真实大 prompt：从内置题库（article / qa / code / dialog）随机抽题，并用语料填充到目标 token 数（默认 1.5k+，单次可推到 10k）。
+- 真实大 prompt：从内置题库（article / novel / paper / code / translate / qa / dialog）随机抽题，并用语料填充到目标 token 数（默认 1.5k+，单次可推到 10k）。
 - 兼容流式与非流式：`stream: true` 走 SSE，自动解析 `data:` 帧；非流式直接拿 `usage`。
 - 指标完整：成功率、p50/p95/p99 延迟、prompt/completion/total tokens、按错误类型计数、最近 5 分钟时序。
 - 持久化：SQLite（WAL 模式）批量入库；按天数自动清理。
@@ -61,14 +61,37 @@ API key 解析顺序：
 ## 命令行
 
 ```bash
+# 启动压测服务（API + UI）
 benchmark run [flags]
   --config string       配置文件路径 (default "./benchmark/config.yaml")
   --env string          .env 路径 (default "./benchmark/.env")
   --prompts string      题库目录 (default "./benchmark/prompts")
-  --corpus string       上下文填充语料 (default "./benchmark/prompts/chunks.txt")
+  --corpus string       上下文填充语料 (default "./benchmark/corpus/chunks.txt")
   --auto-start          启动后自动开跑所有模型
+
+# 只读模式：查看历史 SQLite（/api/recent + UI 历史视图，禁止 start/stop）
+benchmark view [flags]
+  --db string           SQLite 路径 (default "./benchmark/data/bench.sqlite")
+  --http-addr string    HTTP 监听地址 (default ":8765")
+
+# 校验题库：加载 + 渲染所有 category，输出每条模板 token 估值
+benchmark prompts lint [flags]
+  --dir string          题库目录 (default "./benchmark/prompts")
+  --corpus string       语料文件 (default "./benchmark/corpus/chunks.txt")
+  --fill-tokens int     context_filler 目标 token 数 (default 5000)
+
+# 版本号
 benchmark version
 ```
+
+仓库 root 的 `Makefile` 提供快捷入口：
+
+| target | 作用 |
+| --- | --- |
+| `make benchmark-build` | 编译到 `./bin/benchmark` |
+| `make benchmark-test` | 运行 benchmark 子模块全部单测 |
+| `make benchmark-it` | 运行 build tag `integration` 集成测试（mock OpenAI 端到端） |
+| `make benchmark-lint` | 编译并执行 `prompts lint`，校验所有题库 |
 
 ## HTTP API
 
