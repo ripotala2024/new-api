@@ -10,6 +10,7 @@
   - 实时指标：成功率、p50/p95/p99 延迟（tdigest）、token 累计、错误分类、5 分钟时序
   - SQLite (WAL) 持久化 + 批量入库 + 按天清理
   - 单文件嵌入式 Web UI，`benchmark run --auto-start` 一键开跑
+- 提供 `benchmark/benchmark.sh` 启停脚本（start/stop/restart/status/logs/build），自动 build + 后台运行 + 健康检查 + 端口冲突自检
   - 独立 `cobra` CLI（`./benchmark/cmd/benchmark`），与主进程完全解耦
 - 新增管理 SQL 模板执行接口（`POST /api/sql/exec`、`/api/sql/templates/*`、`/api/sql/exec_logs`）
   - 命名 SQL 模板 + 命名参数 (`@name`) + GORM `sql.Named()`，三库（SQLite/MySQL/PostgreSQL）兼容

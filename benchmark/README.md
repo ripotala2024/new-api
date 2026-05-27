@@ -15,16 +15,38 @@
 ## 快速开始
 
 ```bash
-# 1. 编译
-go build -o benchmark ./benchmark/cmd/benchmark
-
-# 2. 准备 .env（4 个内置模型共享同一个 SK）
+# 1. 准备 .env（4 个内置模型共享同一个 SK）
 cp benchmark/.env.example benchmark/.env
 # 编辑 benchmark/.env 填入 BENCHMARK_API_KEY=sk-xxx
 
-# 3. 启动
-./benchmark run
-# 浏览器打开 http://localhost:8765
+# 2. 用脚本启停（自动 build / 后台运行 / pid+log 落 benchmark/data/）
+./benchmark/benchmark.sh start          # 后台起服务，UI: http://localhost:8765
+./benchmark/benchmark.sh status         # 进程 + /api/config 健康检查
+./benchmark/benchmark.sh logs           # tail -f 日志
+./benchmark/benchmark.sh stop           # SIGTERM 优雅停，5s 兜底 SIGKILL
+./benchmark/benchmark.sh restart        # = stop && start
+
+# 想启动后立刻自动开跑所有模型：
+BENCH_AUTOSTART=1 ./benchmark/benchmark.sh start
+# 或：./benchmark/benchmark.sh start --auto-start
+```
+
+脚本环境变量（可选覆盖）：
+
+| 变量 | 默认值 | 作用 |
+| --- | --- | --- |
+| `BENCH_BIN` | `./benchmark/bin/benchmark` | 二进制路径 |
+| `BENCH_ENV` | `./benchmark/.env` | .env 路径 |
+| `BENCH_PORT` | `8765` | 端口（status/端口冲突探测用） |
+| `BENCH_PID_FILE` | `./benchmark/data/benchmark.pid` | pid 文件 |
+| `BENCH_LOG_FILE` | `./benchmark/data/benchmark.log` | 日志文件 |
+| `BENCH_AUTOSTART` | `0` | 设 `1` 时 start 等价加 `--auto-start` |
+
+不想用脚本时也可以直接跑：
+
+```bash
+go build -o ./benchmark/bin/benchmark ./benchmark/cmd/benchmark
+BENCHMARK_API_KEY=sk-xxx ./benchmark/bin/benchmark run
 ```
 
 UI 上点「启动」开始压测，「停止」立即停止该模型的所有 worker。
