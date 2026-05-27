@@ -1,0 +1,303 @@
+// LM/BENCH console — token stress UI
+// Lean state, no framework. Polls 4 endpoints, redraws sparkline each tick.
+
+const $  = (s, r=document) => r.querySelector(s);
+const $$ = (s, r=document) => Array.from(r.querySelectorAll(s));
+
+const POLL_MS = 1500;
+
+// ---------- formatters ----------
+const fmt = (n) => {
+  if (n == null || isNaN(n)) return '–';
+  const a = Math.abs(n);
+  if (a >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+  if (a >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+  if (a >= 1e3) return (n / 1e3).toFixed(2) + 'k';
+  return String(n);
+};
+const pct = (n, d) => d ? ((n / d) * 100).toFixed(1) + '%' : '–';
+const ms  = (v) => (v == null ? '–' : v + 'ms');
+
+const slug = (s) => s.replace(/[^a-z0-9]/gi, '_');
+
+const api = async (path, opts) => {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+};
+
+// ---------- hero clock ----------
+function tickClock() {
+  const d = new Date();
+  const pad = (x) => String(x).padStart(2, '0');
+  $('#clock-time').textContent =
+    pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+}
+setInterval(tickClock, 1000); tickClock();
+
+// ---------- tokens-per-second sparkline (60 buckets, ~5min) ----------
+function drawSpark(canvas, points) {
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = canvas.clientWidth;
+  const cssH = 76;
+  canvas.width  = Math.max(1, cssW * dpr);
+  canvas.height = cssH * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  // baseline
+  ctx.strokeStyle = 'rgba(74,70,60,0.5)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, cssH - 0.5); ctx.lineTo(cssW, cssH - 0.5); ctx.stroke();
+
+  if (!points || points.length === 0) return;
+
+  // points: [{ts, req, tokens}] — 取 tokens
+  const max = Math.max(1, ...points.map(p => p.tokens || 0));
+  const slots = 60;
+  const slotW = cssW / slots;
+  const padBottom = 1;
+  const padTop = 6;
+
+  // recent first → align right
+  const tail = points.slice(-slots);
+  const offset = slots - tail.length;
+
+  // bars
+  for (let i = 0; i < tail.length; i++) {
+    const v = tail[i].tokens || 0;
+    const h = (v / max) * (cssH - padTop - padBottom);
+    const x = (offset + i) * slotW;
+    ctx.fillStyle = i === tail.length - 1 ? '#d6ff5b' : 'rgba(214,255,91,0.55)';
+    ctx.fillRect(x + 0.5, cssH - padBottom - h, Math.max(1, slotW - 1.5), h);
+  }
+
+  // glow on latest bar
+  if (tail.length) {
+    const last = tail[tail.length - 1];
+    const v = last.tokens || 0;
+    const h = (v / max) * (cssH - padTop - padBottom);
+    const x = (slots - 1) * slotW;
+    ctx.shadowColor = 'rgba(214,255,91,0.45)';
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = '#d6ff5b';
+    ctx.fillRect(x + 0.5, cssH - padBottom - h, Math.max(1, slotW - 1.5), h);
+    ctx.shadowBlur = 0;
+  }
+}
+
+// ---------- main render ----------
+const cache = { models: null, root: null, started: false };
+
+function buildSkeleton(cfg) {
+  const root = $('#root');
+  root.innerHTML = '';
+  cfg.models.forEach((m, i) => {
+    const safe = slug(m.name);
+    const card = document.createElement('section');
+    card.className = 'ch';
+    card.dataset.model = m.name;
+    card.innerHTML = `
+      <div class="head">
+        <span class="id">CH/${String(i + 1).padStart(2, '0')}</span>
+        <span class="name">${m.name}</span>
+        <span class="state idle" data-state>OFFLINE</span>
+      </div>
+      <div class="conf">
+        <span>workers <b>${m.workers}</b></span>
+        <span>qps <b>${m.qps || '∞'}</b></span>
+        <span>${m.stream ? 'stream' : 'json'}</span>
+        <span>max <b>${m.max_tokens || '–'}</b></span>
+        <span>cats <b>${(m.categories || []).length}</b></span>
+      </div>
+      <div class="hero" data-hero>
+        <div class="tps">
+          <span class="lbl">tokens / sec · 60s avg</span>
+          <span class="val" data-tps>0</span>
+          <span class="unit">∼ ${m.stream ? 'streamed' : 'batched'}</span>
+        </div>
+        <div class="inflight zero" data-inflight-wrap>
+          <span class="lbl">inflight</span>
+          <span class="val" data-inflight>0</span>
+        </div>
+      </div>
+      <div class="spark-wrap">
+        <canvas id="spark-${safe}"></canvas>
+        <div class="spark-axis"><span>−5m</span><span>now</span></div>
+      </div>
+      <div class="ladder">
+        <div class="cell"><span class="k">p50</span><span class="v" data-p50>–</span></div>
+        <div class="cell"><span class="k">p95</span><span class="v" data-p95>–</span></div>
+        <div class="cell"><span class="k">p99</span><span class="v" data-p99>–</span></div>
+      </div>
+      <div class="tokens-row">
+        <div class="seg"><span class="k">prompt in</span><span class="v" data-pin>0</span></div>
+        <div class="arrow">→</div>
+        <div class="seg right"><span class="k">completion out</span><span class="v" data-pout>0</span></div>
+      </div>
+      <div class="ladder">
+        <div class="cell"><span class="k">requests</span><span class="v" data-req>0</span></div>
+        <div class="cell"><span class="k">success</span><span class="v" data-succ>–</span></div>
+        <div class="cell"><span class="k">stream</span><span class="v" data-streamn>0</span></div>
+      </div>
+      <div class="errs" data-errs><span class="pill empty">no errors</span></div>
+      <div class="ctrl">
+        <button class="btn go" data-act="start" data-model="${m.name}"><span class="label">arm</span></button>
+        <button class="btn stop" data-act="stop" data-model="${m.name}" disabled><span class="label">halt</span></button>
+      </div>
+    `;
+    root.appendChild(card);
+  });
+
+  $$('button[data-act]', root).forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const act = btn.dataset.act;
+      const model = btn.dataset.model;
+      btn.disabled = true;
+      try {
+        await api('/api/groups/' + act, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model })
+        });
+        await refresh();
+      } catch (e) {
+        showError(`${act} ${model}: ${e.message}`);
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
+function updateCard(card, group, mstats, points) {
+  const running = !!group;
+  const state = card.querySelector('[data-state]');
+  state.textContent = running ? 'LIVE' : 'OFFLINE';
+  state.className = 'state ' + (running ? 'live' : 'idle');
+
+  const inflight = group?.inflight ?? 0;
+  card.querySelector('[data-inflight]').textContent = inflight;
+  card.querySelector('[data-inflight-wrap]').classList.toggle('zero', inflight === 0);
+
+  // tokens/s — sum tokens of last 60 buckets / window
+  let tps = 0;
+  if (points && points.length) {
+    const window = Math.min(60, points.length);
+    const recent = points.slice(-window);
+    const totalTok = recent.reduce((a, p) => a + (p.tokens || 0), 0);
+    const span = Math.max(1, recent[recent.length - 1].ts - recent[0].ts + 1);
+    tps = totalTok / span;
+  }
+  card.querySelector('[data-tps]').textContent = fmt(Math.round(tps));
+  card.querySelector('[data-hero]').classList.toggle('live', running || tps > 0);
+
+  const s = mstats || {};
+  card.querySelector('[data-p50]').textContent = ms(s.p50_latency_ms);
+  card.querySelector('[data-p95]').textContent = ms(s.p95_latency_ms);
+  card.querySelector('[data-p99]').textContent = ms(s.p99_latency_ms);
+  card.querySelector('[data-pin]').textContent  = fmt(s.prompt_tokens || 0);
+  card.querySelector('[data-pout]').textContent = fmt(s.completion_tokens || 0);
+  card.querySelector('[data-req]').textContent  = fmt(s.total || 0);
+  card.querySelector('[data-succ]').innerHTML   = pct(s.success || 0, s.total || 0)
+      + (s.failed ? ` <small>−${s.failed} fail</small>` : '');
+  card.querySelector('[data-streamn]').textContent = fmt(s.stream_reqs || 0);
+
+  const errs = Object.entries(s.error_by_kind || {});
+  const errBox = card.querySelector('[data-errs]');
+  if (errs.length === 0) {
+    errBox.innerHTML = '<span class="pill empty">no errors</span>';
+  } else {
+    errBox.innerHTML = errs.map(([k, v]) => `<span class="pill">${k} ${v}</span>`).join('');
+  }
+
+  // buttons
+  const goBtn = card.querySelector('button[data-act="start"]');
+  const stopBtn = card.querySelector('button[data-act="stop"]');
+  goBtn.disabled = running;
+  stopBtn.disabled = !running;
+
+  drawSpark(card.querySelector('canvas'), points || []);
+}
+
+let banner = null;
+function showError(msg) {
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'err-banner';
+    document.body.appendChild(banner);
+  }
+  banner.textContent = '! ' + msg;
+  banner.style.display = 'block';
+  clearTimeout(showError._t);
+  showError._t = setTimeout(() => banner.style.display = 'none', 4500);
+}
+function clearError() { if (banner) banner.style.display = 'none'; }
+
+async function refresh() {
+  let cfg, groups, metrics;
+  try {
+    [cfg, groups, metrics] = await Promise.all([
+      api('/api/config'),
+      api('/api/groups'),
+      api('/api/metrics'),
+    ]);
+    clearError();
+  } catch (e) {
+    showError('feed lost · ' + e.message);
+    return;
+  }
+
+  // header
+  $('#run-id').textContent = (cfg.run_id || '–').slice(0, 8);
+  $('#model-count').textContent = cfg.models.length;
+  $('#mode').textContent = cfg.readonly ? 'READONLY' : 'LIVE';
+  $('#queue-len').textContent = metrics.recorder_queue ?? 0;
+  $('#queue-drops').textContent = metrics.recorder_drops ?? 0;
+
+  // running tally
+  const running = groups.length;
+  let totalReq = 0, totalTok = 0, totalFail = 0;
+  Object.values(metrics.models || {}).forEach(s => {
+    totalReq += s.total || 0;
+    totalTok += s.total_tokens || 0;
+    totalFail += s.failed || 0;
+  });
+  $('#tick-running').textContent = running;
+  $('#tick-req').textContent = fmt(totalReq);
+  $('#tick-tok').textContent = fmt(totalTok);
+  $('#tick-fail').textContent = fmt(totalFail);
+
+  // (re)build skeleton if model list changed
+  const sig = cfg.models.map(m => m.name).join('|');
+  if (sig !== cache.sig) {
+    buildSkeleton(cfg);
+    cache.sig = sig;
+  }
+
+  const groupMap = Object.fromEntries(groups.map(g => [g.model, g]));
+
+  // fetch timeseries in parallel; each card has its own
+  await Promise.all(cfg.models.map(async (m) => {
+    let pts = [];
+    try {
+      const ts = await api('/api/timeseries?model=' + encodeURIComponent(m.name));
+      pts = ts.points || [];
+    } catch {}
+    const card = $(`.ch[data-model="${CSS.escape(m.name)}"]`);
+    if (card) updateCard(card, groupMap[m.name], (metrics.models || {})[m.name], pts);
+  }));
+}
+
+// kick off
+refresh();
+setInterval(refresh, POLL_MS);
+
+// resize redraws sparklines on next tick (debounced)
+let rt = 0;
+window.addEventListener('resize', () => {
+  clearTimeout(rt);
+  rt = setTimeout(refresh, 200);
+});

@@ -2,137 +2,57 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>benchmark · token 压测</title>
+<title>LM/BENCH · token stress console</title>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<style>
-* { box-sizing: border-box }
-body { margin: 0; padding: 16px; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; background: #fafafa; color: #222 }
-h1 { margin: 0 0 12px; font-size: 20px }
-.row { display: flex; gap: 12px; flex-wrap: wrap }
-.card { background: #fff; border: 1px solid #eee; border-radius: 8px; padding: 12px; flex: 1 1 320px; min-width: 280px }
-.card h2 { margin: 0 0 8px; font-size: 14px; color: #555; font-weight: 600 }
-button { cursor: pointer; padding: 6px 12px; border: 1px solid #ccc; border-radius: 6px; background: #fff }
-button:hover { background: #f3f3f3 }
-button.primary { background: #1f6feb; color: #fff; border-color: #1f6feb }
-button.danger { background: #d9534f; color: #fff; border-color: #d9534f }
-table { width: 100%; border-collapse: collapse; font-size: 13px }
-table th, table td { text-align: left; padding: 6px 4px; border-bottom: 1px solid #eee }
-table th { color: #666; font-weight: 500 }
-.status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle }
-.status-on { background: #2ecc71 } .status-off { background: #bbb }
-.muted { color: #888; font-size: 12px }
-.kvs { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px }
-.kvs dt { color: #666 } .kvs dd { margin: 0; font-variant-numeric: tabular-nums }
-canvas { width: 100%; height: 120px; background: #fbfbfb; border-radius: 4px }
-.err-list { font-size: 12px; color: #b94a48 }
-.bar { display: inline-block; height: 10px; background: #1f6feb; border-radius: 2px; margin-right: 4px; vertical-align: middle }
-</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700;800&family=VT323&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/console.css">
 </head>
 <body>
-<h1>benchmark · token 压测</h1>
-<div class="muted" id="run-info">loading…</div>
-<div id="root" class="row" style="margin-top: 12px"></div>
 
-<script>
-const $ = (sel) => document.querySelector(sel);
-async function api(path, opts) {
-  const r = await fetch(path, opts);
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  return r.json();
-}
-function fmt(n) {
-  if (n == null) return '–';
-  if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
-  if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
-  if (n >= 1e3) return (n / 1e3).toFixed(2) + 'k';
-  return String(n);
-}
-function pct(num, den) {
-  if (!den) return '–';
-  return ((num / den) * 100).toFixed(1) + '%';
-}
+<header class="bar">
+  <div class="brand">
+    <span class="mark">LM/BENCH</span>
+    <span class="sub">// token stress console</span>
+  </div>
+  <div class="meta">
+    run · <b id="run-id">–</b>
+    &nbsp;&nbsp;|&nbsp;&nbsp;
+    models · <b id="model-count">–</b>
+    &nbsp;&nbsp;|&nbsp;&nbsp;
+    mode · <b id="mode">–</b>
+  </div>
+  <div class="queue">
+    <span>queue · <b id="queue-len">0</b></span>
+    <span>drops · <b id="queue-drops">0</b></span>
+  </div>
+  <div class="clock">
+    <span class="live"></span>
+    <span id="clock-time">--:--:--</span>
+  </div>
+</header>
 
-let lastTs = {}; // model -> [{ts, tokens}] for tps calc
+<main class="frame">
+  <div class="section-tag">
+    <span>§ 01</span>
+    <b>channel strip</b>
+    <span>· token throughput / latency / fault</span>
+  </div>
+  <div class="channels" id="root"></div>
 
-function drawSpark(canvas, points, key) {
-  const ctx = canvas.getContext('2d');
-  const w = canvas.width = canvas.clientWidth * window.devicePixelRatio;
-  const h = canvas.height = 120 * window.devicePixelRatio;
-  ctx.clearRect(0, 0, w, h);
-  if (!points.length) return;
-  const max = Math.max(1, ...points.map(p => p[key]));
-  ctx.fillStyle = '#1f6feb';
-  const bw = w / Math.max(60, points.length);
-  for (let i = 0; i < points.length; i++) {
-    const v = points[i][key];
-    const bh = (v / max) * (h - 4);
-    ctx.fillRect(i * bw, h - bh, bw - 1, bh);
-  }
-  ctx.fillStyle = '#888';
-  ctx.font = (10 * window.devicePixelRatio) + 'px sans-serif';
-  ctx.fillText('max ' + fmt(max), 4, 12 * window.devicePixelRatio);
-}
+  <div class="ticker">
+    <span>running · <b id="tick-running">0</b></span>
+    <span>total req · <b id="tick-req">0</b></span>
+    <span>total tokens · <b id="tick-tok">0</b></span>
+    <span>failed · <b id="tick-fail">0</b></span>
+    <span>poll · <b>1.5s</b></span>
+    <span>// pull only · no commands queued</span>
+  </div>
+</main>
 
-async function refresh() {
-  const cfg = await api('/api/config');
-  $('#run-info').textContent = 'run=' + cfg.run_id + ' · models=' + cfg.models.length;
-  const groups = await api('/api/groups');
-  const groupMap = Object.fromEntries(groups.map(g => [g.model, g]));
-  const metrics = await api('/api/metrics');
+<div id="err-banner"></div>
 
-  const root = $('#root');
-  root.innerHTML = '';
-  for (const m of cfg.models) {
-    const running = !!groupMap[m.name];
-    const ms = (metrics.models || {})[m.name] || {};
-    const card = document.createElement('div');
-    card.className = 'card';
-    card.innerHTML = `
-      <h2><span class="status-dot ${running ? 'status-on' : 'status-off'}"></span>${m.name}</h2>
-      <div class="muted">workers=${m.workers} · qps=${m.qps || '∞'} · ${m.stream ? 'stream' : 'json'}</div>
-      <div style="margin: 8px 0">
-        <button class="primary" data-act="start" data-model="${m.name}" ${running ? 'disabled' : ''}>启动</button>
-        <button class="danger" data-act="stop" data-model="${m.name}" ${running ? '' : 'disabled'}>停止</button>
-      </div>
-      <dl class="kvs">
-        <dt>请求数</dt><dd>${fmt(ms.total || 0)}</dd>
-        <dt>成功率</dt><dd>${pct(ms.success || 0, ms.total || 0)}</dd>
-        <dt>tokens</dt><dd>${fmt(ms.total_tokens || 0)} (in ${fmt(ms.prompt_tokens || 0)} / out ${fmt(ms.completion_tokens || 0)})</dd>
-        <dt>p50/p95/p99</dt><dd>${ms.p50_latency_ms || 0} / ${ms.p95_latency_ms || 0} / ${ms.p99_latency_ms || 0} ms</dd>
-        <dt>inflight</dt><dd>${(groupMap[m.name] || {}).inflight || 0}</dd>
-      </dl>
-      <div class="muted" style="margin-top: 8px">最近 5 分钟 tokens/s</div>
-      <canvas id="ts-${m.name.replace(/[^a-z0-9]/gi,'_')}"></canvas>
-      <div class="err-list" id="err-${m.name.replace(/[^a-z0-9]/gi,'_')}"></div>
-    `;
-    root.appendChild(card);
-
-    api('/api/timeseries?model=' + encodeURIComponent(m.name)).then(ts => {
-      const cv = card.querySelector('canvas');
-      if (cv) drawSpark(cv, ts.points || [], 'tokens');
-    });
-    const errDiv = card.querySelector('.err-list');
-    const ek = ms.error_by_kind || {};
-    const errs = Object.entries(ek);
-    if (errs.length) {
-      errDiv.textContent = '错误：' + errs.map(([k,v]) => k + '=' + v).join(' · ');
-    }
-  }
-
-  for (const btn of root.querySelectorAll('button[data-act]')) {
-    btn.addEventListener('click', async () => {
-      const act = btn.dataset.act;
-      await api('/api/groups/' + act, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: btn.dataset.model }),
-      });
-      refresh();
-    });
-  }
-}
-
-refresh().catch(err => { $('#run-info').textContent = '加载失败：' + err.message });
-setInterval(() => refresh().catch(() => {}), 2000);
-</script>
+<script src="/console.js"></script>
 </body>
 </html>
