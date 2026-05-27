@@ -1,0 +1,63 @@
+It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife. However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families.
+
+Call me Ishmael. Some years ago—never mind how long precisely—having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world.
+
+人工智能（Artificial Intelligence，缩写为 AI）是计算机科学的一个分支，它企图了解智能的实质，并生产出一种新的能以人类智能相似的方式做出反应的智能机器。该领域的研究包括机器人、语言识别、图像识别等。
+
+夏目漱石的《我是猫》以一只无名猫的视角，幽默地剖析了明治时期日本知识分子的生活。这部小说运用拟人化手法，将人类社会的种种荒谬展现得淋漓尽致。
+
+In the beginning was the Word, and the Word was with God, and the Word was God. The same was in the beginning with God. All things were made by him; and without him was not any thing made that was made.
+
+落霞与孤鹜齐飞，秋水共长天一色。渔舟唱晚，响穷彭蠡之滨；雁阵惊寒，声断衡阳之浦。遥襟甫畅，逸兴遄飞。爽籁发而清风生，纤歌凝而白云遏。
+
+The Gettysburg Address: Four score and seven years ago our fathers brought forth on this continent, a new nation, conceived in Liberty, and dedicated to the proposition that all men are created equal.
+
+香农信息论奠定了现代通信的数学基础。其核心思想是用比特度量信息，给定信源的熵决定了无损压缩的极限，而信道容量决定了可靠传输的速率上限。
+
+The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. How vexingly quick daft zebras jump. The five boxing wizards jump quickly. Sphinx of black quartz, judge my vow.
+
+爱因斯坦的相对论彻底改变了人类对时空的理解。狭义相对论提出光速不变原理，时间和空间不再是绝对的。广义相对论进一步将引力解释为时空的弯曲。
+
+Once upon a midnight dreary, while I pondered, weak and weary, over many a quaint and curious volume of forgotten lore. While I nodded, nearly napping, suddenly there came a tapping, as of some one gently rapping, rapping at my chamber door.
+
+红楼梦开篇即写道：列位看官，你道此书从何而来？说起根由，虽近荒唐，细按则深有趣味。后来又见空空道人远远而来，特将石上所抄录的奇缘奇事抄入册中。
+
+The mitochondrion is a double-membrane-bound organelle found in most eukaryotic organisms. Mitochondria use aerobic respiration to generate most of the cell's supply of adenosine triphosphate, used as a source of chemical energy.
+
+道德经第一章：道可道，非常道。名可名，非常名。无名天地之始，有名万物之母。故常无欲以观其妙，常有欲以观其徼。此两者同出而异名。
+
+The Internet is the global system of interconnected computer networks that uses the Internet protocol suite (TCP/IP) to communicate between networks and devices. It carries a vast range of information resources and services.
+
+孔子曰：学而时习之，不亦说乎？有朋自远方来，不亦乐乎？人不知而不愠，不亦君子乎？这是论语开篇，道出了治学、交友、修身的根本。
+
+A photon is an elementary particle that is the quantum of the electromagnetic field. Photons are massless particles that always move at the speed of light in vacuum and they exhibit wave-particle duality.
+
+王羲之兰亭序写道：永和九年，岁在癸丑，暮春之初，会于会稽山阴之兰亭，修禊事也。群贤毕至，少长咸集。此地有崇山峻岭，茂林修竹。
+
+Quantum entanglement is a physical phenomenon that occurs when a group of particles are generated, interact, or share spatial proximity in such a way that the quantum state of each particle cannot be described independently.
+
+李白将进酒：君不见黄河之水天上来，奔流到海不复回。君不见高堂明镜悲白发，朝如青丝暮成雪。人生得意须尽欢，莫使金樽空对月。
+
+Distributed systems are collections of autonomous computing elements that appears to its users as a single coherent system. The components communicate by passing messages across an unreliable network.
+
+苏轼水调歌头：明月几时有，把酒问青天。不知天上宫阙，今夕是何年。我欲乘风归去，又恐琼楼玉宇，高处不胜寒。起舞弄清影，何似在人间。
+
+The Roman Empire was the post-Republican period of ancient Rome. As a polity, it included large territorial holdings around the Mediterranean Sea in Europe, North Africa, and Western Asia, ruled by emperors.
+
+司马迁史记报任安书：人固有一死，或重于泰山，或轻于鸿毛，用之所趋异也。所谓鞠躬尽瘁，死而后已，亦在此意之中。
+
+Photosynthesis is a process used by plants and other organisms to convert light energy into chemical energy that, through cellular respiration, can later be released to fuel the organism's activities.
+
+岳阳楼记：先天下之忧而忧，后天下之乐而乐。微斯人，吾谁与归？此乃范仲淹千古名句，体现了士大夫的家国情怀。
+
+The Renaissance was a period in European history marking the transition from the Middle Ages to modernity and covering the 15th and 16th centuries. It was characterized by an effort to revive and surpass ideas of classical antiquity.
+
+陶渊明桃花源记：晋太元中，武陵人捕鱼为业。缘溪行，忘路之远近。忽逢桃花林，夹岸数百步，中无杂树，芳草鲜美，落英缤纷。
+
+Machine learning is the study of computer algorithms that improve automatically through experience and the use of data. It is a branch of artificial intelligence based on the idea that systems can learn from data.
+
+诸葛亮出师表：臣本布衣，躬耕于南阳，苟全性命于乱世，不求闻达于诸侯。先帝不以臣卑鄙，猥自枉屈，三顾臣于草庐之中。
+
+A black hole is a region of spacetime where gravity is so strong that nothing—no particles or even electromagnetic radiation such as light—can escape from it. The theory of general relativity predicts their existence.
+
+杜甫春望：国破山河在，城春草木深。感时花溅泪，恨别鸟惊心。烽火连三月，家书抵万金。白头搔更短，浑欲不胜簪。
