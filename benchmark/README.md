@@ -37,6 +37,7 @@ BENCH_AUTOSTART=1 ./benchmark/benchmark.sh start
 | --- | --- | --- |
 | `BENCH_BIN` | `./benchmark/bin/benchmark` | 二进制路径 |
 | `BENCH_ENV` | `./benchmark/.env` | .env 路径 |
+| `BENCH_CFG` | `./benchmark/config.yaml` | config.yaml 路径 |
 | `BENCH_PORT` | `8765` | 端口（status/端口冲突探测用） |
 | `BENCH_PID_FILE` | `./benchmark/data/benchmark.pid` | pid 文件 |
 | `BENCH_LOG_FILE` | `./benchmark/data/benchmark.log` | 日志文件 |
@@ -46,15 +47,15 @@ BENCH_AUTOSTART=1 ./benchmark/benchmark.sh start
 
 ```bash
 go build -o ./benchmark/bin/benchmark ./benchmark/cmd/benchmark
-BENCHMARK_API_KEY=sk-xxx ./benchmark/bin/benchmark run
+BENCHMARK_API_KEY=sk-xxx ./benchmark/bin/benchmark run --config ./benchmark/config.yaml
 ```
 
 UI 上点「启动」开始压测，「停止」立即停止该模型的所有 worker。
 
 ## 内置配置
 
-仓库不再提供可编辑的 `config.yaml`。默认配置以 `go:embed` 形式烧进二进制，
-固定 4 个模型，全部共用 `BENCHMARK_API_KEY`：
+`benchmark/config.yaml` 是真实生效的配置文件，跟随仓库提交。
+默认包含 4 个固定模型，全部共用 `BENCHMARK_API_KEY`：
 
 | name | workers | qps | stream | prompt_target_tokens |
 | --- | ---: | ---: | :---: | ---: |
@@ -66,7 +67,9 @@ UI 上点「启动」开始压测，「停止」立即停止该模型的所有 w
 defaults：`base_url=http://localhost:3000/v1`，timeout=120s，max_tokens=8000，
 categories 覆盖全部 7 类题库（article / novel / paper / code / translate / qa / dialog）。
 
-如需临时改 base_url / 模型清单等，可写一份 yaml 通过 `--config` 覆盖（运行时仍使用 `BENCHMARK_API_KEY` 作为共享 SK）。
+直接编辑 `benchmark/config.yaml` 即可改 base_url / 模型清单 / 并发等；
+不想动跟随仓库版可以另存为 `benchmark/config.local.yaml`（已 gitignore），
+启动时通过 `BENCH_CFG=./benchmark/config.local.yaml ./benchmark/benchmark.sh start` 切换。
 
 ## 命令行
 

@@ -1,7 +1,6 @@
 package config
 
 import (
-	_ "embed"
 	"fmt"
 	"os"
 	"time"
@@ -9,9 +8,6 @@ import (
 	"github.com/joho/godotenv"
 	"gopkg.in/yaml.v3"
 )
-
-//go:embed default.yaml
-var defaultYAML []byte
 
 type Config struct {
 	HTTP     HTTP     `yaml:"http"`
@@ -60,19 +56,12 @@ func Load(path, envPath string) (*Config, error) {
 	}
 	_ = godotenv.Load(envPath)
 
-	var raw []byte
 	if path == "" {
-		raw = defaultYAML
-	} else {
-		var err error
-		raw, err = os.ReadFile(path)
-		if err != nil {
-			if os.IsNotExist(err) {
-				raw = defaultYAML
-			} else {
-				return nil, fmt.Errorf("read config: %w", err)
-			}
-		}
+		return nil, fmt.Errorf("config path required")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
 	var cfg Config
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {

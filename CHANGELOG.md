@@ -11,6 +11,7 @@
   - SQLite (WAL) 持久化 + 批量入库 + 按天清理
   - 单文件嵌入式 Web UI，`benchmark run --auto-start` 一键开跑
 - 提供 `benchmark/benchmark.sh` 启停脚本（start/stop/restart/status/logs/build），自动 build + 后台运行 + 健康检查 + 端口冲突自检
+- 配置文件 `benchmark/config.yaml` 跟随仓库提交，`benchmark run --config` 支持指向其他路径覆盖默认
   - 独立 `cobra` CLI（`./benchmark/cmd/benchmark`），与主进程完全解耦
 - 新增管理 SQL 模板执行接口（`POST /api/sql/exec`、`/api/sql/templates/*`、`/api/sql/exec_logs`）
   - 命名 SQL 模板 + 命名参数 (`@name`) + GORM `sql.Named()`，三库（SQLite/MySQL/PostgreSQL）兼容

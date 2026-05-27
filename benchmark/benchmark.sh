@@ -5,6 +5,7 @@
 # 环境变量（可选覆盖）：
 #   BENCH_BIN       二进制路径，默认 ./benchmark/bin/benchmark
 #   BENCH_ENV       .env 路径，默认 ./benchmark/.env
+#   BENCH_CFG       config.yaml 路径，默认 ./benchmark/config.yaml
 #   BENCH_PORT      监听端口，默认 8765（仅 status / 端口探活用）
 #   BENCH_PID_FILE  pid 文件，默认 ./benchmark/data/benchmark.pid
 #   BENCH_LOG_FILE  日志文件，默认 ./benchmark/data/benchmark.log
@@ -19,6 +20,7 @@ cd "$ROOT_DIR"
 
 BENCH_BIN="${BENCH_BIN:-./benchmark/bin/benchmark}"
 BENCH_ENV="${BENCH_ENV:-./benchmark/.env}"
+BENCH_CFG="${BENCH_CFG:-./benchmark/config.yaml}"
 BENCH_PORT="${BENCH_PORT:-8765}"
 BENCH_PID_FILE="${BENCH_PID_FILE:-./benchmark/data/benchmark.pid}"
 BENCH_LOG_FILE="${BENCH_LOG_FILE:-./benchmark/data/benchmark.log}"
@@ -37,6 +39,10 @@ ensure_env() {
   if ! grep -qE '^BENCHMARK_API_KEY=' "$BENCH_ENV"; then
     die "$BENCH_ENV 里未设置 BENCHMARK_API_KEY"
   fi
+}
+
+ensure_config() {
+  [[ -f "$BENCH_CFG" ]] || die "config 不存在: $BENCH_CFG (从仓库默认 benchmark/config.yaml 复制并按需修改)"
 }
 
 ensure_bin() {
@@ -73,6 +79,7 @@ port_in_use() {
 do_start() {
   ensure_data_dir
   ensure_env
+  ensure_config
   ensure_bin
 
   if pid="$(read_pid)"; then
@@ -85,7 +92,7 @@ do_start() {
     die "端口 :$BENCH_PORT 已被占用，先停掉或改 BENCH_PORT"
   fi
 
-  local args=(run --env "$BENCH_ENV")
+  local args=(run --config "$BENCH_CFG" --env "$BENCH_ENV")
   if [[ "$BENCH_AUTOSTART" == "1" ]]; then args+=(--auto-start); fi
   args+=("$@")
 
