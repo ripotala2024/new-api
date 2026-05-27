@@ -15,7 +15,7 @@ func TestUIAssets_ServesIndex(t *testing.T) {
 	if rr.Code != 200 {
 		t.Fatalf("code = %d", rr.Code)
 	}
-	if !strings.Contains(rr.Body.String(), "token stress") {
+	if !strings.Contains(rr.Body.String(), "Token 压测控制台") {
 		t.Errorf("body missing title")
 	}
 	if !strings.Contains(rr.Header().Get("Content-Type"), "html") {
