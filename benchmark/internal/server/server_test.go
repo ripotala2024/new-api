@@ -69,6 +69,16 @@ func TestServer_Endpoints(t *testing.T) {
 	if rr.Code != 400 {
 		t.Errorf("ts no model %d", rr.Code)
 	}
+	// /api/timeseries 未知 model → 404（ISSUE-002）
+	rr = do(mux, "GET", "/api/timeseries?model=does-not-exist", nil)
+	if rr.Code != 404 {
+		t.Errorf("ts unknown model %d body=%s", rr.Code, rr.Body.String())
+	}
+	// /api/timeseries 已知 model → 200
+	rr = do(mux, "GET", "/api/timeseries?model=fake", nil)
+	if rr.Code != 200 {
+		t.Errorf("ts known model %d body=%s", rr.Code, rr.Body.String())
+	}
 	// /api/recent
 	rr = do(mux, "GET", "/api/recent", nil)
 	if rr.Code != 200 {
