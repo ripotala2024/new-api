@@ -96,10 +96,10 @@ func (s *Scheduler) StopAll() {
 }
 
 type GroupInfo struct {
-	Model    string
-	Workers  int
-	QPS      float64
-	Inflight int32
+	Model    string  `json:"model"`
+	Workers  int     `json:"workers"`
+	QPS      float64 `json:"qps"`
+	Inflight int32   `json:"inflight"`
 }
 
 func (s *Scheduler) Info() []GroupInfo {

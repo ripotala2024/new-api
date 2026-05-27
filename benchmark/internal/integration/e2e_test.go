@@ -113,7 +113,9 @@ func TestEndToEnd_StartStopAndRecord(t *testing.T) {
 	rr = get(mux, "/api/metrics")
 	var mResp struct {
 		Models map[string]struct {
-			Total, Success, TotalTokens int64
+			Total       int64 `json:"total"`
+			Success     int64 `json:"success"`
+			TotalTokens int64 `json:"total_tokens"`
 		} `json:"models"`
 	}
 	json.Unmarshal(rr.Body.Bytes(), &mResp)
