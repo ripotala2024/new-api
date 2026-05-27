@@ -179,6 +179,12 @@ func (s *Server) timeseries(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "model required")
 		return
 	}
+	if s.cfg != nil {
+		if _, err := s.findModel(model); err != nil {
+			writeErr(w, 404, "unknown model")
+			return
+		}
+	}
 	if s.agg == nil {
 		writeJSON(w, 200, map[string]any{"model": model, "points": []any{}})
 		return
