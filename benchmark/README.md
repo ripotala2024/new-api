@@ -52,6 +52,67 @@ BENCHMARK_API_KEY=sk-xxx ./benchmark/bin/benchmark run --config ./benchmark/conf
 
 UI 上点「启动」开始压测，「停止」立即停止该模型的所有 worker。
 
+## Docker 部署（服务器侧推荐）
+
+仓库内已自带 `benchmark/Dockerfile` + `benchmark/docker-compose.yml`，与主项目 docker-compose 解耦，独立部署。
+
+```bash
+# 1. clone 完整仓库到服务器（Dockerfile 需要 go.mod 在仓库 root）
+git clone <repo-url>
+cd <repo>/benchmark
+
+# 2. 准备 .env
+cp .env.docker.example .env
+# 编辑 .env：填入 BENCHMARK_API_KEY=sk-xxx
+
+# 3. 构建并启动
+docker compose up -d --build
+
+# 4. 查看
+docker compose logs -f             # 跟日志
+curl -s localhost:8765/api/health  # 健康检查
+# 浏览器打开 http://<server>:8765 → 点「启动」开跑
+
+# 5. 关停
+docker compose down                # 保留数据卷
+docker compose down -v             # 连数据一起删
+```
+
+镜像规格：
+
+| 项 | 值 |
+| --- | --- |
+| 基础镜像 | `golang:1.22-alpine`（构建）→ `alpine:3.20`（运行） |
+| CGO | 关（`glebarez/go-sqlite` 是纯 Go SQLite 驱动） |
+| 体积 | ~30MB（runtime）|
+| 端口 | 8765（宿主机端口可用 `BENCH_HOST_PORT` 覆盖） |
+| 持久化 | named volume `lm-benchmark-data` → `/app/data`（SQLite + WAL） |
+| 用户 | `bench` 非 root |
+| 健康检查 | `wget /api/health`，30s 一次 |
+| 时区 | `Asia/Shanghai`（可通过 `TZ` env 覆盖） |
+
+常见操作：
+
+```bash
+# 自动启动所有模型组（避免手动点 UI）：编辑 docker-compose.yml 把 command 行打开
+# 或临时跑一次：
+docker compose run --rm benchmark run \
+    --config /app/config.yaml \
+    --prompts /app/prompts \
+    --corpus /app/corpus/chunks.txt \
+    --auto-start
+
+# 自定义模型清单 / base_url：在 benchmark/ 下放一份 config.yaml，
+# 打开 docker-compose.yml 里的 ./config.yaml:/app/config.yaml:ro 挂载即可
+
+# 拉历史 SQLite 出来看
+docker cp lm-benchmark:/app/data/bench.sqlite ./bench.sqlite
+```
+
+> 备注：`docker-compose.yml` 的 `build.context` 设为 `..`，是因为 Go module root 在仓库根目录，
+> 编译需要看到 `go.mod`/`go.sum`。BuildKit 通过 `Dockerfile.dockerignore` 把主项目无关目录排除掉，
+> 上下文体积可控。
+
 ## 内置配置
 
 `benchmark/config.yaml` 是真实生效的配置文件，跟随仓库提交。
