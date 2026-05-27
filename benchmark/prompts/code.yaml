@@ -1,0 +1,32 @@
+category: code
+description: 编程类 prompt（语言/任务多样）
+templates:
+  - id: code-implement
+    system: "你是资深 {{.lang}} 工程师，写代码必须考虑边界条件与并发安全。"
+    user: |
+      请用 {{.lang}} 实现：{{.task}}
+      要求：附带单元测试、关键设计权衡说明，避免过度抽象。
+
+      参考已有代码片段或文档：
+      {{.context_filler}}
+    variables:
+      lang: ["Go", "Python", "TypeScript", "Rust"]
+      task:
+        - "一个支持 TTL 的并发安全 LRU 缓存"
+        - "把任意 JSON Schema 编译成 Go struct（含 omitempty 处理）"
+        - "实现 token bucket 限流器，支持动态调整速率"
+        - "解析 SSE 流，遇到无效帧不中断后续读取"
+        - "写一个最小可用的 raft leader 选举 loop"
+
+  - id: code-review
+    system: "你是 code reviewer，关注正确性 > 可读性 > 性能。"
+    user: |
+      请审查以下代码，列出问题并给出 patch 建议（格式：unified diff）。
+      关注点：{{.focus}}
+
+      代码（可能含上下文片段）：
+      ```
+      {{.context_filler}}
+      ```
+    variables:
+      focus: ["并发竞态", "错误处理与日志", "API 边界与输入校验", "可测性"]
