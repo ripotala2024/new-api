@@ -29,7 +29,7 @@ const Version = "0.1.0-dev"
 
 func main() {
 	root := &cobra.Command{Use: "benchmark", Short: "OpenAI 压测小应用"}
-	root.AddCommand(newRunCmd(), newVersionCmd())
+	root.AddCommand(newRunCmd(), newViewCmd(), newPromptsCmd(), newVersionCmd())
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
