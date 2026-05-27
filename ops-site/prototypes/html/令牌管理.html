@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang='zh-CN'>
+<head>
+<meta charset='UTF-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1.0'>
+<title>令牌管理 - 运维管理平台</title>
+<link href='https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;600;700&display=swap' rel='stylesheet'>
+<style>*{margin:0;padding:0;box-sizing:border-box;}body{font-family:"Noto Sans SC",sans-serif;background:#f0f4f8;color:#1e293b;min-height:100vh;display:flex;}.sidebar{width:240px;min-height:100vh;background:#ffffff;border-right:1px solid #e2e8f0;position:fixed;left:0;top:0;bottom:0;z-index:100;display:flex;flex-direction:column;}.sidebar-logo{padding:20px 24px;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:12px;}.logo-icon{width:36px;height:36px;background:linear-gradient(135deg,#2563eb,#1d4ed8);border-radius:8px;display:flex;align-items:center;justify-content:center;}.logo-text{font-size:15px;font-weight:600;color:#1e293b;}.logo-sub{font-size:11px;color:#64748b;margin-top:2px;}.nav-section{padding:16px 0;flex:1;}.nav-item{display:flex;align-items:center;gap:12px;padding:12px 24px;cursor:pointer;transition:all 0.2s;color:#64748b;font-size:14px;font-weight:500;text-decoration:none;position:relative;}.nav-item:hover{background:rgba(37,99,235,0.1);color:#1e293b;}.nav-item.active{background:rgba(37,99,235,0.1);color:#2563eb;}.nav-item.active::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:#2563eb;border-radius:0 2px 2px 0;}.nav-icon{width:20px;height:20px;flex-shrink:0;}.topbar{position:fixed;top:0;left:240px;right:0;height:60px;background:#ffffff;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;padding:0 24px;z-index:99;}.topbar-title{font-size:16px;font-weight:600;color:#1e293b;}.topbar-right{display:flex;align-items:center;gap:16px;}.topbar-time{font-size:13px;color:#64748b;}.avatar{width:32px;height:32px;background:linear-gradient(135deg,#2563eb,#7c3aed);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600;color:#fff;}.main{margin-left:240px;margin-top:60px;padding:24px;min-height:calc(100vh - 60px);background:#f0f4f8;width:calc(100% - 240px);}.page-header{margin-bottom:20px;}.page-title{font-size:20px;font-weight:700;color:#0f172a;margin-bottom:4px;}.page-sub{font-size:13px;color:#64748b;}.card{background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;}.filter-card{padding:16px 20px;margin-bottom:20px;}.filter-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}.filter-label{font-size:12px;color:#64748b;white-space:nowrap;min-width:56px;}.search-input{background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:6px 12px;color:#1e293b;font-size:13px;font-family:inherit;outline:none;transition:border-color 0.2s;width:160px;}.search-input:focus{border-color:#3b82f6;}.search-input::placeholder{color:#64748b;}.btn-group{display:flex;gap:4px;}.btn-tab{padding:5px 13px;border-radius:6px;border:1px solid #e2e8f0;background:transparent;color:#64748b;font-size:13px;cursor:pointer;transition:all 0.2s;font-family:inherit;}.btn-tab:hover{border-color:#3b82f6;color:#1e293b;}.btn-tab.active{background:#2563eb;border-color:#2563eb;color:#fff;}.table-card{margin-bottom:20px;overflow:hidden;}.table-header{padding:14px 20px;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;}.table-title{font-size:14px;font-weight:600;color:#1e293b;}.table-count{font-size:12px;color:#64748b;}table{width:100%;border-collapse:collapse;}th{padding:11px 16px;text-align:left;font-size:12px;color:#64748b;font-weight:500;border-bottom:1px solid #e2e8f0;background:#ffffff;white-space:nowrap;}td{padding:12px 16px;font-size:13px;color:#1e293b;border-bottom:1px solid rgba(30,58,95,0.5);}tr:last-child td{border-bottom:none;}tr:hover td{background:#f0f7ff;}.badge{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:20px;font-size:12px;font-weight:500;}.badge-dot{width:6px;height:6px;border-radius:50%;}.badge.green{background:rgba(34,197,94,0.12);color:#4ade80;border:1px solid rgba(34,197,94,0.25);}.badge.red{background:rgba(239,68,68,0.12);color:#f87171;border:1px solid rgba(239,68,68,0.25);}.badge.orange{background:rgba(249,115,22,0.12);color:#fb923c;border:1px solid rgba(249,115,22,0.25);}.badge.gray{background:rgba(148,163,184,0.1);color:#64748b;border:1px solid rgba(148,163,184,0.2);}.badge.blue{background:rgba(37,99,235,0.12);color:#60a5fa;border:1px solid rgba(37,99,235,0.25);}.btn-sm{padding:4px 10px;border-radius:5px;border:1px solid;font-size:12px;cursor:pointer;font-family:inherit;transition:all 0.2s;margin-right:4px;}.btn-enable{border-color:rgba(34,197,94,0.3);color:#4ade80;background:rgba(34,197,94,0.08);}.btn-enable:hover{background:rgba(34,197,94,0.15);}.btn-disable{border-color:rgba(239,68,68,0.3);color:#f87171;background:rgba(239,68,68,0.08);}.btn-disable:hover{background:rgba(239,68,68,0.15);}.btn-log{border-color:rgba(148,163,184,0.3);color:#64748b;background:transparent;}.btn-log:hover{border-color:#3b82f6;color:#60a5fa;}.sidebar-footer{padding:16px 24px;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;}.batch-bar{display:flex;align-items:center;gap:8px;margin-bottom:16px;}.batch-btn{padding:6px 14px;border-radius:6px;border:1px solid;font-size:13px;cursor:pointer;font-family:inherit;transition:all 0.2s;opacity:0.4;pointer-events:none;}.batch-btn.active{opacity:1;pointer-events:auto;}.batch-enable{border-color:rgba(34,197,94,0.3);color:#4ade80;background:rgba(34,197,94,0.08);}.batch-disable{border-color:rgba(239,68,68,0.3);color:#f87171;background:rgba(239,68,68,0.08);}input[type=checkbox]{width:14px;height:14px;cursor:pointer;accent-color:#2563eb;}/* 确认弹窗 */
+.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:1000;display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none;transition:opacity 0.2s;}
+.modal-overlay.show{opacity:1;pointer-events:all;}
+.modal-box{background:#fff;border-radius:12px;padding:28px 32px;width:360px;box-shadow:0 20px 60px rgba(0,0,0,0.2);transform:scale(0.95);transition:transform 0.2s;}
+.modal-overlay.show .modal-box{transform:scale(1);}
+.modal-icon{width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;}
+.modal-icon.warn{background:rgba(34,197,94,0.1);}
+.modal-icon.danger{background:rgba(239,68,68,0.1);}
+.modal-title{font-size:16px;font-weight:600;color:#0f172a;text-align:center;margin-bottom:8px;}
+.modal-desc{font-size:13px;color:#64748b;text-align:center;line-height:1.6;margin-bottom:24px;}
+.modal-desc strong{color:#1e293b;}
+.modal-actions{display:flex;gap:10px;justify-content:center;}
+.modal-btn{padding:8px 24px;border-radius:7px;font-size:13px;font-family:inherit;cursor:pointer;border:1px solid;transition:all 0.2s;font-weight:500;}
+.modal-btn-cancel{background:#fff;border-color:#e2e8f0;color:#64748b;}
+.modal-btn-cancel:hover{background:#f8fafc;border-color:#cbd5e1;}
+.modal-btn-confirm-enable{background:#22c55e;border-color:#22c55e;color:#fff;}
+.modal-btn-confirm-enable:hover{background:#16a34a;border-color:#16a34a;}
+.modal-btn-confirm-disable{background:#ef4444;border-color:#ef4444;color:#fff;}
+.modal-btn-confirm-disable:hover{background:#dc2626;border-color:#dc2626;}
+/* 详情抽屉 */
+.drawer-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.3);z-index:1000;opacity:0;pointer-events:none;transition:opacity 0.25s;}
+.drawer-overlay.show{opacity:1;pointer-events:all;}
+.drawer{position:fixed;top:0;right:-480px;width:460px;height:100vh;background:#fff;z-index:1001;box-shadow:-8px 0 40px rgba(0,0,0,0.12);transition:right 0.3s cubic-bezier(0.4,0,0.2,1);display:flex;flex-direction:column;}
+.drawer.show{right:0;}
+.drawer-header{padding:20px 24px;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;flex-shrink:0;}
+.drawer-title{font-size:16px;font-weight:600;color:#0f172a;}
+.drawer-close{width:32px;height:32px;border-radius:6px;border:1px solid #e2e8f0;background:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;color:#64748b;font-size:18px;transition:all 0.2s;line-height:1;}
+.drawer-close:hover{background:#f1f5f9;color:#1e293b;}
+.drawer-body{flex:1;overflow-y:auto;padding:24px;}
+.drawer-section{margin-bottom:24px;}
+.drawer-section-title{font-size:11px;font-weight:600;color:#94a3b8;text-transform:uppercase;letter-spacing:0.08em;margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid #f1f5f9;}
+.drawer-field{display:flex;align-items:flex-start;margin-bottom:12px;}
+.drawer-field-label{font-size:12px;color:#94a3b8;width:80px;flex-shrink:0;padding-top:2px;}
+.drawer-field-value{font-size:13px;color:#1e293b;flex:1;word-break:break-all;}
+.drawer-field-value.mono{font-family:monospace;color:#60a5fa;font-size:12px;}
+.drawer-footer{padding:16px 24px;border-top:1px solid #e2e8f0;display:flex;gap:10px;flex-shrink:0;}
+.drawer-btn{flex:1;padding:9px 0;border-radius:7px;font-size:13px;font-family:inherit;cursor:pointer;border:1px solid;transition:all 0.2s;font-weight:500;text-align:center;}
+.drawer-btn-enable{background:#22c55e;border-color:#22c55e;color:#fff;}
+.drawer-btn-enable:hover{background:#16a34a;}
+.drawer-btn-disable{background:#ef4444;border-color:#ef4444;color:#fff;}
+.drawer-btn-disable:hover{background:#dc2626;}
+.drawer-btn-secondary{background:#fff;border-color:#e2e8f0;color:#64748b;}
+.drawer-btn-secondary:hover{background:#f8fafc;}
+/* toast */
+.toast{position:fixed;bottom:32px;left:50%;transform:translateX(-50%) translateY(20px);background:#1e293b;color:#fff;padding:10px 20px;border-radius:8px;font-size:13px;z-index:2000;opacity:0;transition:all 0.3s;pointer-events:none;}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+.toast.success{background:#16a34a;}
+.toast.warning{background:#d97706;}
+</style>
+</head>
+<body>
+<div class='sidebar'><div class='sidebar-logo'><div class='logo-icon'><svg width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2'><path d='M12 2L2 7l10 5 10-5-10-5z'/><path d='M2 17l10 5 10-5'/><path d='M2 12l10 5 10-5'/></svg></div><div><div class='logo-text'>运维管理平台</div><div class='logo-sub'>OPS Dashboard</div></div></div><nav class='nav-section'><a href='报错大屏.html' class='nav-item'><span class='nav-icon'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><rect x='2' y='3' width='6' height='6' rx='1'/><rect x='9' y='3' width='13' height='6' rx='1'/><rect x='2' y='12' width='13' height='6' rx='1'/><rect x='18' y='12' width='4' height='6' rx='1'/></svg></span>渠道报错大屏</a><a href='渠道余额监控.html' class='nav-item'><span class='nav-icon'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><line x1='12' y1='1' x2='12' y2='23'/><path d='M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6'/></svg></span>渠道余额监控</a><a href='渠道管理.html' class='nav-item'><span class='nav-icon'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><path d='M12 2L2 7l10 5 10-5-10-5z'/><path d='M2 17l10 5 10-5'/><path d='M2 12l10 5 10-5'/></svg></span>渠道管理</a><a href='令牌管理.html' class='nav-item active'><span class='nav-icon'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><rect x='3' y='11' width='18' height='11' rx='2'/><path d='M7 11V7a5 5 0 0 1 10 0v4'/></svg></span>令牌管理</a><a href='号池入口.html' class='nav-item'><span class='nav-icon'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><circle cx='12' cy='12' r='10'/><circle cx='12' cy='12' r='4'/></svg></span>号池入口</a><a href='模型测试.html' class='nav-item'><span class='nav-icon'><svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'><polyline points='22 12 18 12 15 21 9 3 6 12 2 12'/></svg></span>模型测试</a></nav><div class='sidebar-footer'>v1.0.0 &nbsp;|&nbsp; 运维中心</div></div>
+<div class='topbar'><div class='topbar-title'>令牌管理</div><div class='topbar-right'><span class='topbar-time' id='clock'></span><div class='avatar'>管</div></div></div>
+<div class='main'><div class='page-header'><div class='page-title'>令牌管理</div><div class='page-sub'>管理所有用户的API令牌，支持批量启用/禁用操作</div></div><div class='card filter-card'><div class='filter-row'><span class='filter-label'>用户名</span><input class='search-input' placeholder='搜索用户名...'><span class='filter-label' style='margin-left:8px'>状态</span><div class='btn-group'><button class='btn-tab active' onclick='setTab(this)'>全部</button><button class='btn-tab' onclick='setTab(this)'>启用</button><button class='btn-tab' onclick='setTab(this)'>禁用</button></div><span class='filter-label' style='margin-left:8px'>余额</span><div class='btn-group'><button class='btn-tab active' onclick='setTab(this)'>全部</button><button class='btn-tab' onclick='setTab(this)'>充足</button><button class='btn-tab' onclick='setTab(this)'>不足</button><button class='btn-tab' onclick='setTab(this)'>耗尽</button></div></div></div><div class='batch-bar'><input type='checkbox' id='selectAll' onchange='toggleAll(this)'><span style='font-size:13px;color:#64748b;margin-left:4px'>全选</span><button class='batch-btn batch-enable' id='batchEnable'>批量启用</button><button class='batch-btn batch-disable' id='batchDisable'>批量禁用</button><span id='selectedCount' style='font-size:12px;color:#64748b'></span></div><div class='card table-card'><div class='table-header'><span class='table-title'>令牌列表</span><span class='table-count'>共 15 条</span></div><table><thead><tr><th>名称</th><th>所属用户</th><th>余额</th><th>状态</th><th>分组</th><th>所属部门</th><th>密钥</th><th>可用模型</th><th>IP限制</th><th>创建时间</th><th>最后使用时间</th><th>过期时间</th><th>操作</th></tr></thead><tbody><tr><td><strong style="font-size:13px;color:#1e293b">管理员主令牌</strong></td><td style="color:#374151">admin</td><td style="font-size:13px;font-weight:600;color:#16a34a">¥ 12,500</td><td><span class='badge green'><span class='badge-dot' style='background:#4ade80'></span>启用</span></td><td style="font-size:12px;color:#64748b">管理组</td><td style="font-size:12px;color:#64748b">技术部</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****a1b2</td><td style="font-size:12px;color:#64748b">GPT-4, Claude</td><td style="font-size:12px;color:#64748b">不限制</td><td style="color:#64748b;font-size:12px">2024-01-01</td><td style="color:#64748b;font-size:12px">2024-05-20 09:12</td><td style="color:#64748b;font-size:12px">2025-01-01</td><td><button class="btn-sm btn-disable" data-token="sk-****a1b2" data-user="admin" data-status="启用" data-create="2024-01-01" data-expire="2025-01-01" onclick="showDisableConfirm(this)">禁用</button><button class="btn-sm btn-log" data-token="sk-****a1b2" data-user="admin" data-status="启用" data-create="2024-01-01" data-expire="2025-01-01" onclick="showDetail(this)">详情</button></td></tr><tr><td><strong style="font-size:13px;color:#1e293b">张三工作令牌</strong></td><td style="color:#374151">zhangsan</td><td style="font-size:13px;font-weight:600;color:#16a34a">¥ 3,200</td><td><span class='badge green'><span class='badge-dot' style='background:#4ade80'></span>启用</span></td><td style="font-size:12px;color:#64748b">开发组</td><td style="font-size:12px;color:#64748b">研发部</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****c3d4</td><td style="font-size:12px;color:#64748b">GPT-3.5</td><td style="font-size:12px;color:#64748b">192.168.1.0/24</td><td style="color:#64748b;font-size:12px">2024-01-05</td><td style="color:#64748b;font-size:12px">2024-05-19 17:45</td><td style="color:#64748b;font-size:12px">2025-01-05</td><td><button class="btn-sm btn-disable" data-token="sk-****c3d4" data-user="zhangsan" data-status="启用" data-create="2024-01-05" data-expire="2025-01-05" onclick="showDisableConfirm(this)">禁用</button><button class="btn-sm btn-log" data-token="sk-****c3d4" data-user="zhangsan" data-status="启用" data-create="2024-01-05" data-expire="2025-01-05" onclick="showDetail(this)">详情</button></td></tr><tr><td><strong style="font-size:13px;color:#1e293b">李四测试令牌</strong></td><td style="color:#374151">lisi</td><td style="font-size:13px;font-weight:600;color:#f87171">¥ 0</td><td><span class='badge red'><span class='badge-dot' style='background:#f87171'></span>禁用</span></td><td style="font-size:12px;color:#64748b">测试组</td><td style="font-size:12px;color:#64748b">测试部</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****e5f6</td><td style="font-size:12px;color:#64748b">GPT-3.5, Gemini</td><td style="font-size:12px;color:#64748b">10.0.0.1</td><td style="color:#64748b;font-size:12px">2024-01-08</td><td style="color:#64748b;font-size:12px">2024-04-30 11:20</td><td style="color:#64748b;font-size:12px">2024-12-31</td><td><button class="btn-sm btn-enable" data-token="sk-****e5f6" data-user="lisi" data-status="禁用" data-create="2024-01-08" data-expire="2024-12-31" onclick="showEnableConfirm(this)">启用</button><button class="btn-sm btn-log" data-token="sk-****e5f6" data-user="lisi" data-status="禁用" data-create="2024-01-08" data-expire="2024-12-31" onclick="showDetail(this)">详情</button></td></tr><tr><td><strong style="font-size:13px;color:#1e293b">王五运营令牌</strong></td><td style="color:#374151">wangwu</td><td style="font-size:13px;font-weight:600;color:#16a34a">¥ 8,900</td><td><span class='badge green'><span class='badge-dot' style='background:#4ade80'></span>启用</span></td><td style="font-size:12px;color:#64748b">运营组</td><td style="font-size:12px;color:#64748b">运营部</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****g7h8</td><td style="font-size:12px;color:#64748b">Claude, Gemini</td><td style="font-size:12px;color:#64748b">不限制</td><td style="color:#64748b;font-size:12px">2024-01-10</td><td style="color:#64748b;font-size:12px">2024-05-20 14:33</td><td style="color:#64748b;font-size:12px">2025-01-10</td><td><button class="btn-sm btn-disable" data-token="sk-****g7h8" data-user="wangwu" data-status="启用" data-create="2024-01-10" data-expire="2025-01-10" onclick="showDisableConfirm(this)">禁用</button><button class="btn-sm btn-log" data-token="sk-****g7h8" data-user="wangwu" data-status="启用" data-create="2024-01-10" data-expire="2025-01-10" onclick="showDetail(this)">详情</button></td></tr><tr><td><strong style="font-size:13px;color:#1e293b">赵六备用令牌</strong></td><td style="color:#374151">zhaoliu</td><td style="font-size:13px;font-weight:600;color:#fb923c">¥ 450</td><td><span class='badge orange'><span class='badge-dot' style='background:#fb923c'></span>不足</span></td><td style="font-size:12px;color:#64748b">开发组</td><td style="font-size:12px;color:#64748b">研发部</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****i9j0</td><td style="font-size:12px;color:#64748b">GPT-4</td><td style="font-size:12px;color:#64748b">172.16.0.0/16</td><td style="color:#64748b;font-size:12px">2024-01-12</td><td style="color:#64748b;font-size:12px">—</td><td style="color:#64748b;font-size:12px">2025-01-12</td><td><button class="btn-sm btn-enable" data-token="sk-****i9j0" data-user="zhaoliu" data-status="不足" data-create="2024-01-12" data-expire="2025-01-12" onclick="showEnableConfirm(this)">启用</button><button class="btn-sm btn-log" data-token="sk-****i9j0" data-user="zhaoliu" data-status="不足" data-create="2024-01-12" data-expire="2025-01-12" onclick="showDetail(this)">详情</button></td></tr><tr><td><strong style="font-size:13px;color:#1e293b">代理渠道令牌A</strong></td><td style="color:#374151">qianqi</td><td style="font-size:13px;font-weight:600;color:#16a34a">¥ 15,000</td><td><span class='badge green'><span class='badge-dot' style='background:#4ade80'></span>启用</span></td><td style="font-size:12px;color:#64748b">渠道组</td><td style="font-size:12px;color:#64748b">基础设施</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****k1l2</td><td style="font-size:12px;color:#64748b">GPT-3.5</td><td style="font-size:12px;color:#64748b">不限制</td><td style="color:#64748b;font-size:12px">2024-01-13</td><td style="color:#64748b;font-size:12px">2024-05-20 08:55</td><td style="color:#64748b;font-size:12px">2025-01-13</td><td><button class="btn-sm btn-disable" data-token="sk-****k1l2" data-user="qianqi" data-status="启用" data-create="2024-01-13" data-expire="2025-01-13" onclick="showDisableConfirm(this)">禁用</button><button class="btn-sm btn-log" data-token="sk-****k1l2" data-user="qianqi" data-status="启用" data-create="2024-01-13" data-expire="2025-01-13" onclick="showDetail(this)">详情</button></td></tr><tr><td><strong style="font-size:13px;color:#1e293b">Azure专用令牌</strong></td><td style="color:#374151">sunba</td><td style="font-size:13px;font-weight:600;color:#16a34a">¥ 6,700</td><td><span class='badge red'><span class='badge-dot' style='background:#f87171'></span>禁用</span></td><td style="font-size:12px;color:#64748b">云服务组</td><td style="font-size:12px;color:#64748b">技术部</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****m3n4</td><td style="font-size:12px;color:#64748b">GPT-4, GPT-3.5</td><td style="font-size:12px;color:#64748b">10.10.0.0/24</td><td style="color:#64748b;font-size:12px">2024-01-14</td><td style="color:#64748b;font-size:12px">2024-05-20 13:01</td><td style="color:#64748b;font-size:12px">2025-01-14</td><td><button class="btn-sm btn-enable" data-token="sk-****m3n4" data-user="sunba" data-status="禁用" data-create="2024-01-14" data-expire="2025-01-14" onclick="showEnableConfirm(this)">启用</button><button class="btn-sm btn-log" data-token="sk-****m3n4" data-user="sunba" data-status="禁用" data-create="2024-01-14" data-expire="2025-01-14" onclick="showDetail(this)">详情</button></td></tr><tr><td><strong style="font-size:13px;color:#1e293b">GPT4专用令牌</strong></td><td style="color:#374151">zhoujiu</td><td style="font-size:13px;font-weight:600;color:#16a34a">¥ 22,300</td><td><span class='badge green'><span class='badge-dot' style='background:#4ade80'></span>启用</span></td><td style="font-size:12px;color:#64748b">高级组</td><td style="font-size:12px;color:#64748b">研发部</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****o5p6</td><td style="font-size:12px;color:#64748b">GPT-4</td><td style="font-size:12px;color:#64748b">不限制</td><td style="color:#64748b;font-size:12px">2024-01-14</td><td style="color:#64748b;font-size:12px">2024-05-20 15:22</td><td style="color:#64748b;font-size:12px">2025-01-14</td><td><button class="btn-sm btn-disable" data-token="sk-****o5p6" data-user="zhoujiu" data-status="启用" data-create="2024-01-14" data-expire="2025-01-14" onclick="showDisableConfirm(this)">禁用</button><button class="btn-sm btn-log" data-token="sk-****o5p6" data-user="zhoujiu" data-status="启用" data-create="2024-01-14" data-expire="2025-01-14" onclick="showDetail(this)">详情</button></td></tr><tr><td><strong style="font-size:13px;color:#1e293b">孙七分析令牌</strong></td><td style="color:#374151">wushi</td><td style="font-size:13px;font-weight:600;color:#16a34a">¥ 1,100</td><td><span class='badge orange'><span class='badge-dot' style='background:#fb923c'></span>不足</span></td><td style="font-size:12px;color:#64748b">数据组</td><td style="font-size:12px;color:#64748b">数据部</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****q7r8</td><td style="font-size:12px;color:#64748b">Claude, GPT-3.5</td><td style="font-size:12px;color:#64748b">192.168.2.0/24</td><td style="color:#64748b;font-size:12px">2024-01-15</td><td style="color:#64748b;font-size:12px">2024-05-18 10:44</td><td style="color:#64748b;font-size:12px">2025-01-15</td><td><button class="btn-sm btn-enable" data-token="sk-****q7r8" data-user="wushi" data-status="不足" data-create="2024-01-15" data-expire="2025-01-15" onclick="showEnableConfirm(this)">启用</button><button class="btn-sm btn-log" data-token="sk-****q7r8" data-user="wushi" data-status="不足" data-create="2024-01-15" data-expire="2025-01-15" onclick="showDetail(this)">详情</button></td></tr><tr><td><strong style="font-size:13px;color:#1e293b">周八禁用令牌</strong></td><td style="color:#374151">zhengyi</td><td style="font-size:13px;font-weight:600;color:#f87171">¥ 0</td><td><span class='badge green'><span class='badge-dot' style='background:#4ade80'></span>启用</span></td><td style="font-size:12px;color:#64748b">测试组</td><td style="font-size:12px;color:#64748b">测试部</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****s9t0</td><td style="font-size:12px;color:#64748b">GPT-3.5</td><td style="font-size:12px;color:#64748b">不限制</td><td style="color:#64748b;font-size:12px">2024-01-15</td><td style="color:#64748b;font-size:12px">—</td><td style="color:#64748b;font-size:12px">2025-01-15</td><td><button class="btn-sm btn-disable" data-token="sk-****s9t0" data-user="zhengyi" data-status="启用" data-create="2024-01-15" data-expire="2025-01-15" onclick="showDisableConfirm(this)">禁用</button><button class="btn-sm btn-log" data-token="sk-****s9t0" data-user="zhengyi" data-status="启用" data-create="2024-01-15" data-expire="2025-01-15" onclick="showDetail(this)">详情</button></td></tr><tr><td><strong style="font-size:13px;color:#1e293b">吴二备用令牌</strong></td><td style="color:#374151">wanger</td><td style="font-size:13px;font-weight:600;color:#16a34a">¥ 5,600</td><td><span class='badge red'><span class='badge-dot' style='background:#f87171'></span>禁用</span></td><td style="font-size:12px;color:#64748b">运营组</td><td style="font-size:12px;color:#64748b">运营部</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****u1v2</td><td style="font-size:12px;color:#64748b">Gemini</td><td style="font-size:12px;color:#64748b">不限制</td><td style="color:#64748b;font-size:12px">2024-01-15</td><td style="color:#64748b;font-size:12px">2024-05-17 16:30</td><td style="color:#64748b;font-size:12px">2025-01-15</td><td><button class="btn-sm btn-enable" data-token="sk-****u1v2" data-user="wanger" data-status="禁用" data-create="2024-01-15" data-expire="2025-01-15" onclick="showEnableConfirm(this)">启用</button><button class="btn-sm btn-log" data-token="sk-****u1v2" data-user="wanger" data-status="禁用" data-create="2024-01-15" data-expire="2025-01-15" onclick="showDetail(this)">详情</button></td></tr><tr><td><strong style="font-size:13px;color:#1e293b">冯三主令牌</strong></td><td style="color:#374151">fengsan</td><td style="font-size:13px;font-weight:600;color:#16a34a">¥ 9,800</td><td><span class='badge green'><span class='badge-dot' style='background:#4ade80'></span>启用</span></td><td style="font-size:12px;color:#64748b">开发组</td><td style="font-size:12px;color:#64748b">研发部</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****w3x4</td><td style="font-size:12px;color:#64748b">GPT-4, Claude</td><td style="font-size:12px;color:#64748b">10.0.1.0/24</td><td style="color:#64748b;font-size:12px">2024-01-15</td><td style="color:#64748b;font-size:12px">2024-05-20 11:15</td><td style="color:#64748b;font-size:12px">2025-01-15</td><td><button class="btn-sm btn-disable" data-token="sk-****w3x4" data-user="fengsan" data-status="启用" data-create="2024-01-15" data-expire="2025-01-15" onclick="showDisableConfirm(this)">禁用</button><button class="btn-sm btn-log" data-token="sk-****w3x4" data-user="fengsan" data-status="启用" data-create="2024-01-15" data-expire="2025-01-15" onclick="showDetail(this)">详情</button></td></tr><tr><td><strong style="font-size:13px;color:#1e293b">储四工作令牌</strong></td><td style="color:#374151">chusi</td><td style="font-size:13px;font-weight:600;color:#16a34a">¥ 4,300</td><td><span class='badge green'><span class='badge-dot' style='background:#4ade80'></span>启用</span></td><td style="font-size:12px;color:#64748b">数据组</td><td style="font-size:12px;color:#64748b">数据部</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****y5z6</td><td style="font-size:12px;color:#64748b">GPT-3.5, Gemini</td><td style="font-size:12px;color:#64748b">不限制</td><td style="color:#64748b;font-size:12px">2024-01-15</td><td style="color:#64748b;font-size:12px">2024-05-19 09:50</td><td style="color:#64748b;font-size:12px">2025-01-15</td><td><button class="btn-sm btn-disable" data-token="sk-****y5z6" data-user="chusi" data-status="启用" data-create="2024-01-15" data-expire="2025-01-15" onclick="showDisableConfirm(this)">禁用</button><button class="btn-sm btn-log" data-token="sk-****y5z6" data-user="chusi" data-status="启用" data-create="2024-01-15" data-expire="2025-01-15" onclick="showDetail(this)">详情</button></td></tr><tr><td><strong style="font-size:13px;color:#1e293b">刘五分析令牌</strong></td><td style="color:#374151">liuwu</td><td style="font-size:13px;font-weight:600;color:#fb923c">¥ 780</td><td><span class='badge orange'><span class='badge-dot' style='background:#fb923c'></span>不足</span></td><td style="font-size:12px;color:#64748b">高级组</td><td style="font-size:12px;color:#64748b">技术部</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****a7b8</td><td style="font-size:12px;color:#64748b">Claude</td><td style="font-size:12px;color:#64748b">172.16.1.0/24</td><td style="color:#64748b;font-size:12px">2024-01-15</td><td style="color:#64748b;font-size:12px">2024-05-16 14:20</td><td style="color:#64748b;font-size:12px">2025-01-15</td><td><button class="btn-sm btn-enable" data-token="sk-****a7b8" data-user="liuwu" data-status="不足" data-create="2024-01-15" data-expire="2025-01-15" onclick="showEnableConfirm(this)">启用</button><button class="btn-sm btn-log" data-token="sk-****a7b8" data-user="liuwu" data-status="不足" data-create="2024-01-15" data-expire="2025-01-15" onclick="showDetail(this)">详情</button></td></tr><tr><td><strong style="font-size:13px;color:#1e293b">杨六主令牌</strong></td><td style="color:#374151">yangliu</td><td style="font-size:13px;font-weight:600;color:#16a34a">¥ 18,200</td><td><span class='badge green'><span class='badge-dot' style='background:#4ade80'></span>启用</span></td><td style="font-size:12px;color:#64748b">管理组</td><td style="font-size:12px;color:#64748b">技术部</td><td style="font-family:monospace;font-size:12px;color:#60a5fa">sk-****c9d0</td><td style="font-size:12px;color:#64748b">GPT-4, Claude, Gemini</td><td style="font-size:12px;color:#64748b">不限制</td><td style="color:#64748b;font-size:12px">2024-01-15</td><td style="color:#64748b;font-size:12px">2024-05-20 16:05</td><td style="color:#64748b;font-size:12px">2025-01-15</td><td><button class="btn-sm btn-disable" data-token="sk-****c9d0" data-user="yangliu" data-status="启用" data-create="2024-01-15" data-expire="2025-01-15" onclick="showDisableConfirm(this)">禁用</button><button class="btn-sm btn-log" data-token="sk-****c9d0" data-user="yangliu" data-status="启用" data-create="2024-01-15" data-expire="2025-01-15" onclick="showDetail(this)">详情</button></td></tr></tbody></table></div></div>
+<script>
+function updateClock(){var n=new Date();document.getElementById('clock').textContent=n.toLocaleString('zh-CN');}
+setInterval(updateClock,1000);updateClock();
+function setTab(el){el.closest('.btn-group').querySelectorAll('.btn-tab').forEach(b=>b.classList.remove('active'));el.classList.add('active');}function toggleAll(cb){document.querySelectorAll('.row-cb').forEach(c=>c.checked=cb.checked);updateBatch();}function updateBatch(){var n=document.querySelectorAll('.row-cb:checked').length;var be=document.getElementById('batchEnable'),bd=document.getElementById('batchDisable'),sc=document.getElementById('selectedCount');if(n>0){be.classList.add('active');bd.classList.add('active');sc.textContent='已选 '+n+' 条';}else{be.classList.remove('active');bd.classList.remove('active');sc.textContent='';}}
+
+// 弹窗状态
+var _modalAction = null;
+var _modalTarget = null;
+
+function showEnableConfirm(btn) {
+  _modalTarget = btn;
+  _modalAction = 'enable';
+  var token = btn.getAttribute('data-token');
+  var user = btn.getAttribute('data-user');
+  document.getElementById('modalIcon').className = 'modal-icon warn';
+  document.getElementById('modalIcon').style.color = '#22c55e';
+  document.getElementById('modalIconSvg').innerHTML = '<circle cx="12" cy="12" r="10"/><polyline points="9 12 11 14 15 10"/>';
+  document.getElementById('modalTitle').textContent = '确认启用令牌';
+  document.getElementById('modalDesc').innerHTML = '确定要启用令牌 <strong>' + token + '</strong> 吗？<br>启用后该用户 <strong>' + user + '</strong> 将可正常使用此令牌。';
+  var cb = document.getElementById('modalConfirmBtn');
+  cb.className = 'modal-btn modal-btn-confirm-enable';
+  cb.textContent = '确认启用';
+  document.getElementById('confirmModal').classList.add('show');
+}
+
+function showDisableConfirm(btn) {
+  _modalTarget = btn;
+  _modalAction = 'disable';
+  var token = btn.getAttribute('data-token');
+  var user = btn.getAttribute('data-user');
+  document.getElementById('modalIcon').className = 'modal-icon danger';
+  document.getElementById('modalIcon').style.color = '#ef4444';
+  document.getElementById('modalIconSvg').innerHTML = '<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>';
+  document.getElementById('modalTitle').textContent = '确认禁用令牌';
+  document.getElementById('modalDesc').innerHTML = '确定要禁用令牌 <strong>' + token + '</strong> 吗？<br>禁用后用户 <strong>' + user + '</strong> 将无法使用此令牌。';
+  var cb = document.getElementById('modalConfirmBtn');
+  cb.className = 'modal-btn modal-btn-confirm-disable';
+  cb.textContent = '确认禁用';
+  document.getElementById('confirmModal').classList.add('show');
+}
+
+function closeModal() {
+  document.getElementById('confirmModal').classList.remove('show');
+  _modalTarget = null;
+  _modalAction = null;
+}
+
+function handleModalOverlayClick(e) {
+  if (e.target === document.getElementById('confirmModal')) closeModal();
+}
+
+function confirmAction() {
+  if (!_modalTarget || !_modalAction) return;
+  var btn = _modalTarget;
+  var tr = btn.closest('tr');
+  var token = btn.getAttribute('data-token');
+  var user = btn.getAttribute('data-user');
+  var create = btn.getAttribute('data-create');
+  var expire = btn.getAttribute('data-expire');
+
+  if (_modalAction === 'enable') {
+    // 更新状态 badge
+    var statusTd = tr.querySelector('td:nth-child(4)');
+    statusTd.innerHTML = "<span class='badge green'><span class='badge-dot' style='background:#4ade80'></span>启用</span>";
+    // 替换操作按钮
+    var d = 'data-token="' + token + '" data-user="' + user + '" data-status="启用" data-create="' + create + '" data-expire="' + expire + '"';
+    tr.querySelector('td:last-child').innerHTML =
+      '<button class="btn-sm btn-disable" ' + d + ' onclick="showDisableConfirm(this)">禁用</button>' +
+      '<button class="btn-sm btn-log" ' + d + ' onclick="showDetail(this)">详情</button>';
+    showToast('令牌 ' + token + ' 已启用', 'success');
+  } else {
+    var statusTd = tr.querySelector('td:nth-child(4)');
+    statusTd.innerHTML = "<span class='badge red'><span class='badge-dot' style='background:#f87171'></span>禁用</span>";
+    var d = 'data-token="' + token + '" data-user="' + user + '" data-status="禁用" data-create="' + create + '" data-expire="' + expire + '"';
+    tr.querySelector('td:last-child').innerHTML =
+      '<button class="btn-sm btn-enable" ' + d + ' onclick="showEnableConfirm(this)">启用</button>' +
+      '<button class="btn-sm btn-log" ' + d + ' onclick="showDetail(this)">详情</button>';
+    showToast('令牌 ' + token + ' 已禁用', 'warning');
+  }
+  closeModal();
+}
+
+function showDetail(btn) {
+  var token    = btn.getAttribute('data-token');
+  var user     = btn.getAttribute('data-user');
+  var status   = btn.getAttribute('data-status');
+  var create   = btn.getAttribute('data-create');
+  var expire   = btn.getAttribute('data-expire');
+  // 从行内读取额外字段
+  var tr = btn.closest('tr');
+  var name     = tr.querySelector('td:nth-child(1) strong') ? tr.querySelector('td:nth-child(1) strong').textContent : '';
+  var group    = tr.querySelector('td:nth-child(5)') ? tr.querySelector('td:nth-child(5)').textContent : '';
+  var dept     = tr.querySelector('td:nth-child(6)') ? tr.querySelector('td:nth-child(6)').textContent : '';
+  var models   = tr.querySelector('td:nth-child(8)') ? tr.querySelector('td:nth-child(8)').textContent : '';
+  var ip       = tr.querySelector('td:nth-child(9)') ? tr.querySelector('td:nth-child(9)').textContent : '';
+  var lastUsed = tr.querySelector('td:nth-child(11)') ? tr.querySelector('td:nth-child(11)').textContent : '';
+
+  document.getElementById('dName').textContent     = name;
+  document.getElementById('dTokenId').textContent  = token;
+  document.getElementById('dUser').textContent     = user;
+  document.getElementById('dGroup').textContent    = group;
+  document.getElementById('dDept').textContent     = dept;
+  document.getElementById('dModels').textContent   = models;
+  document.getElementById('dIp').textContent       = ip;
+  document.getElementById('dCreate').textContent   = create;
+  document.getElementById('dLastUsed').textContent = lastUsed;
+  document.getElementById('dExpire').textContent   = expire;
+
+  var statusEl = document.getElementById('dStatus');
+  var actionBtn = document.getElementById('drawerActionBtn');
+  if (status === '启用') {
+    statusEl.innerHTML = "<span class='badge green'><span class='badge-dot' style='background:#4ade80'></span>启用</span>";
+    actionBtn.className = 'drawer-btn drawer-btn-disable';
+    actionBtn.textContent = '禁用此令牌';
+    actionBtn.setAttribute('data-action', 'disable');
+  } else {
+    statusEl.innerHTML = "<span class='badge red'><span class='badge-dot' style='background:#f87171'></span>禁用</span>";
+    actionBtn.className = 'drawer-btn drawer-btn-enable';
+    actionBtn.textContent = '启用此令牌';
+    actionBtn.setAttribute('data-action', 'enable');
+  }
+  // 存储当前令牌信息供抽屉操作使用
+  actionBtn.setAttribute('data-token', token);
+  actionBtn.setAttribute('data-user', user);
+  actionBtn.setAttribute('data-create', create);
+  actionBtn.setAttribute('data-expire', expire);
+
+  document.getElementById('drawerOverlay').classList.add('show');
+  document.getElementById('detailDrawer').classList.add('show');
+}
+
+function closeDrawer() {
+  document.getElementById('drawerOverlay').classList.remove('show');
+  document.getElementById('detailDrawer').classList.remove('show');
+}
+
+function drawerToggleStatus() {
+  var actionBtn = document.getElementById('drawerActionBtn');
+  var action = actionBtn.getAttribute('data-action');
+  var token = actionBtn.getAttribute('data-token');
+  var user = actionBtn.getAttribute('data-user');
+  var create = actionBtn.getAttribute('data-create');
+  var expire = actionBtn.getAttribute('data-expire');
+
+  // 找到对应的表格行
+  var tr = null;
+  document.querySelectorAll('tbody tr').forEach(function(row) {
+    var btn = row.querySelector('[data-token]');
+    if (btn && btn.getAttribute('data-token') === token) tr = row;
+  });
+
+  if (action === 'enable') {
+    if (tr) {
+      var statusTd = tr.querySelector('td:nth-child(4)');
+      statusTd.innerHTML = "<span class='badge green'><span class='badge-dot' style='background:#4ade80'></span>启用</span>";
+      var d = 'data-token="' + token + '" data-user="' + user + '" data-status="启用" data-create="' + create + '" data-expire="' + expire + '"';
+      tr.querySelector('td:last-child').innerHTML =
+        '<button class="btn-sm btn-disable" ' + d + ' onclick="showDisableConfirm(this)">禁用</button>' +
+        '<button class="btn-sm btn-log" ' + d + ' onclick="showDetail(this)">详情</button>';
+    }
+    document.getElementById('dStatus').innerHTML = "<span class='badge green'><span class='badge-dot' style='background:#4ade80'></span>启用</span>";
+    actionBtn.className = 'drawer-btn drawer-btn-disable';
+    actionBtn.textContent = '禁用此令牌';
+    actionBtn.setAttribute('data-action', 'disable');
+    showToast('令牌 ' + token + ' 已启用', 'success');
+  } else {
+    if (tr) {
+      var statusTd = tr.querySelector('td:nth-child(4)');
+      statusTd.innerHTML = "<span class='badge red'><span class='badge-dot' style='background:#f87171'></span>禁用</span>";
+      var d = 'data-token="' + token + '" data-user="' + user + '" data-status="禁用" data-create="' + create + '" data-expire="' + expire + '"';
+      tr.querySelector('td:last-child').innerHTML =
+        '<button class="btn-sm btn-enable" ' + d + ' onclick="showEnableConfirm(this)">启用</button>' +
+        '<button class="btn-sm btn-log" ' + d + ' onclick="showDetail(this)">详情</button>';
+    }
+    document.getElementById('dStatus').innerHTML = "<span class='badge red'><span class='badge-dot' style='background:#f87171'></span>禁用</span>";
+    actionBtn.className = 'drawer-btn drawer-btn-enable';
+    actionBtn.textContent = '启用此令牌';
+    actionBtn.setAttribute('data-action', 'enable');
+    showToast('令牌 ' + token + ' 已禁用', 'warning');
+  }
+}
+
+function showToast(msg, type) {
+  var t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'toast ' + (type || '');
+  t.classList.add('show');
+  setTimeout(function() { t.classList.remove('show'); }, 2500);
+}
+
+</script>
+
+<!-- 确认弹窗 -->
+<div class="modal-overlay" id="confirmModal" onclick="handleModalOverlayClick(event)">
+  <div class="modal-box">
+    <div class="modal-icon" id="modalIcon">
+      <svg id="modalIconSvg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></svg>
+    </div>
+    <div class="modal-title" id="modalTitle"></div>
+    <div class="modal-desc" id="modalDesc"></div>
+    <div class="modal-actions">
+      <button class="modal-btn modal-btn-cancel" onclick="closeModal()">取消</button>
+      <button class="modal-btn" id="modalConfirmBtn" onclick="confirmAction()">确认</button>
+    </div>
+  </div>
+</div>
+
+<!-- 详情抽屉遮罩 -->
+<div class="drawer-overlay" id="drawerOverlay" onclick="closeDrawer()"></div>
+
+<!-- 详情抽屉 -->
+<div class="drawer" id="detailDrawer">
+  <div class="drawer-header">
+    <span class="drawer-title">令牌详情</span>
+    <button class="drawer-close" onclick="closeDrawer()">&#x2715;</button>
+  </div>
+  <div class="drawer-body">
+    <div class="drawer-section">
+      <div class="drawer-section-title">基本信息</div>
+      <div class="drawer-field">
+        <span class="drawer-field-label">名称</span>
+        <span class="drawer-field-value" id="dName"></span>
+      </div>
+      <div class="drawer-field">
+        <span class="drawer-field-label">所属用户</span>
+        <span class="drawer-field-value" id="dUser"></span>
+      </div>
+      <div class="drawer-field">
+        <span class="drawer-field-label">当前状态</span>
+        <span class="drawer-field-value" id="dStatus"></span>
+      </div>
+      <div class="drawer-field">
+        <span class="drawer-field-label">分组</span>
+        <span class="drawer-field-value" id="dGroup"></span>
+      </div>
+      <div class="drawer-field">
+        <span class="drawer-field-label">所属部门</span>
+        <span class="drawer-field-value" id="dDept"></span>
+      </div>
+    </div>
+    <div class="drawer-section">
+      <div class="drawer-section-title">密钥与权限</div>
+      <div class="drawer-field">
+        <span class="drawer-field-label">密钥</span>
+        <span class="drawer-field-value mono" id="dTokenId"></span>
+      </div>
+      <div class="drawer-field">
+        <span class="drawer-field-label">可用模型</span>
+        <span class="drawer-field-value" id="dModels"></span>
+      </div>
+      <div class="drawer-field">
+        <span class="drawer-field-label">IP 限制</span>
+        <span class="drawer-field-value" id="dIp"></span>
+      </div>
+    </div>
+    <div class="drawer-section">
+      <div class="drawer-section-title">时间信息</div>
+      <div class="drawer-field">
+        <span class="drawer-field-label">创建时间</span>
+        <span class="drawer-field-value" id="dCreate"></span>
+      </div>
+      <div class="drawer-field">
+        <span class="drawer-field-label">最后使用时间</span>
+        <span class="drawer-field-value" id="dLastUsed"></span>
+      </div>
+      <div class="drawer-field">
+        <span class="drawer-field-label">过期时间</span>
+        <span class="drawer-field-value" id="dExpire"></span>
+      </div>
+    </div>
+  </div>
+  <div class="drawer-footer">
+    <button class="drawer-btn drawer-btn-secondary" onclick="closeDrawer()">关闭</button>
+    <button class="drawer-btn" id="drawerActionBtn" onclick="drawerToggleStatus()"></button>
+  </div>
+</div>
+
+<!-- Toast 提示 -->
+<div class="toast" id="toast"></div>
+
+</body>
+</html>
