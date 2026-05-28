@@ -23,6 +23,21 @@ const sec = (v) => (v == null ? '–' : (v / 1000).toFixed(2) + 's');
 
 const slug = (s) => s.replace(/[^a-z0-9]/gi, '_');
 
+// 错误分类中文化（与 internal/client/types.go 中的 ErrorKind 对应）
+const ERROR_LABEL = {
+  ok:         '正常',
+  timeout:    '超时',
+  rate_limit: '限流',
+  auth:       '鉴权失败',
+  '4xx':      '请求错误',
+  '5xx':      '上游错误',
+  network:    '网络异常',
+  parse:      '响应解析失败',
+  prepare:    'Prompt 准备失败',
+  canceled:   '已取消',
+  unknown:    '其他',
+};
+
 const api = async (path, opts) => {
   const r = await fetch(path, opts);
   if (!r.ok) {
@@ -320,12 +335,18 @@ function updateCard(card, group, mstats, points) {
   card.querySelector('[data-streamn]').textContent = fmt(s.stream_reqs || 0);
 
   const errs = Object.entries(s.error_by_kind || {});
+  const canceled = s.canceled || 0;
   const errBox = card.querySelector('[data-errs]');
-  if (errs.length === 0) {
-    errBox.innerHTML = '<span class="pill empty">无错误</span>';
-  } else {
-    errBox.innerHTML = errs.map(([k, v]) => `<span class="pill">${k} ${v}</span>`).join('');
+  const parts = [];
+  for (const [k, v] of errs) {
+    parts.push(`<span class="pill">${ERROR_LABEL[k] || k} ${v}</span>`);
   }
+  if (canceled > 0) {
+    parts.push(`<span class="pill muted">已取消 ${canceled}</span>`);
+  }
+  errBox.innerHTML = parts.length === 0
+    ? '<span class="pill empty">无错误</span>'
+    : parts.join('');
 
   // buttons
   const goBtn = card.querySelector('button[data-act="start"]');

@@ -61,3 +61,44 @@ func TestStore_PruneBefore(t *testing.T) {
 		t.Errorf("after prune len = %d", len(got))
 	}
 }
+
+// IterateRun 只回放指定 run 的行，且按写入顺序（id ASC）输出。
+// 这是重启回灌 Aggregator 的基础：跨重启延续累计。
+func TestStore_IterateRun(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(filepath.Join(dir, "b.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	for _, id := range []string{"r1", "r2"} {
+		if err := s.UpsertRun(Run{ID: id, StartedAt: time.Now().UnixMilli(), ConfigJSON: "{}"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UnixMilli()
+	batch := []Request{
+		{RunID: "r1", Model: "m", Success: true, TotalTokens: 10, CreatedAt: now},
+		{RunID: "r2", Model: "m", Success: true, TotalTokens: 99, CreatedAt: now},
+		{RunID: "r1", Model: "m", Success: false, ErrorKind: "5xx", CreatedAt: now + 1000},
+		{RunID: "r1", Model: "m", Success: false, ErrorKind: "canceled", CreatedAt: now + 2000},
+	}
+	if err := s.InsertBatch(batch); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []Request
+	if err := s.IterateRun("r1", func(r Request) error {
+		got = append(got, r)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("len = %d, want 3 (r2 must be excluded)", len(got))
+	}
+	if got[0].TotalTokens != 10 || got[1].ErrorKind != "5xx" || got[2].ErrorKind != "canceled" {
+		t.Errorf("order or content mismatch: %+v", got)
+	}
+}
