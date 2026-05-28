@@ -357,3 +357,75 @@ body::after {
 .ov-foot > .ov-tot-label {
   color: var(--ink-dim); text-shadow: none; font-size: 12px; font-weight: 700; letter-spacing: 0.04em;
 }
+
+/* ============ TUNING (per-card) ============ */
+.tune {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 10px;
+  align-items: end;
+  padding: 10px 0 4px;
+  border-top: 1px dashed var(--rule);
+}
+.tune label {
+  display: flex; flex-direction: column; gap: 4px;
+  font-size: 10px; color: var(--ink-dim); letter-spacing: 0.08em;
+}
+.tune input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+  background: var(--void-card);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  padding: 6px 8px;
+  font-family: 'JetBrains Mono', 'Noto Sans SC', monospace;
+  font-size: 14px; font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+.tune input[type="number"]::-webkit-outer-spin-button,
+.tune input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none; margin: 0;
+}
+.tune input[type="number"]:focus { border-color: var(--cool); }
+.tune input[type="number"]:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.btn.apply {
+  background: transparent; color: var(--cool);
+  border-color: var(--cool);
+  padding: 7px 14px; align-self: end; min-width: 90px;
+}
+.btn.apply:hover:not(:disabled) {
+  background: rgba(109, 211, 255, 0.08);
+}
+.btn.apply:disabled { color: var(--ink-mute); border-color: var(--rule); }
+
+.tune-warn, .tune-toast {
+  margin-top: 8px;
+  padding: 8px 10px;
+  font-size: 11px; line-height: 1.5;
+  letter-spacing: 0.04em;
+  border-radius: 1px;
+}
+.tune-warn {
+  background: rgba(255, 181, 71, 0.08);
+  border: 1px solid var(--amber);
+  color: var(--amber);
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+}
+.tune-warn .msg { flex: 1; min-width: 200px; }
+.tune-warn .btn {
+  flex: 0 0 auto; padding: 4px 10px; font-size: 10px;
+}
+.tune-warn .btn.confirm { color: var(--amber); border-color: var(--amber); }
+.tune-warn .btn.cancel { color: var(--ink-dim); border-color: var(--rule); }
+
+.tune-toast {
+  background: rgba(214, 255, 91, 0.06);
+  border: 1px solid var(--hot);
+  color: var(--hot);
+  opacity: 1;
+  transition: opacity 0.5s ease;
+}
+.tune-toast.fade { opacity: 0; }
