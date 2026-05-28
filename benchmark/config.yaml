@@ -23,6 +23,18 @@ models:
   - name: "MiniMax-M2.5"
     workers: 8
     qps: 16.0
+  - name: "qwen3.7-max"
+    workers: 8
+    qps: 16.0
+  - name: "qwen3.6-plus"
+    workers: 8
+    qps: 16.0
+  - name: "glm-5"
+    workers: 8
+    qps: 16.0
+  - name: "kimi-k2.5"
+    workers: 8
+    qps: 16.0
 
 storage:
   sqlite_path: "./benchmark/data/bench.sqlite"
