@@ -48,13 +48,39 @@ body::after {
 /* ============ HEADER BAR ============ */
 .bar {
   position: sticky; top: 0; z-index: 10;
-  display: grid; grid-template-columns: auto 1fr auto auto auto; gap: 24px;
-  align-items: center;
-  padding: 14px 24px;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px 24px 10px;
   background: linear-gradient(to bottom, rgba(10,11,13,0.94), rgba(10,11,13,0.78));
   backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--rule);
   font-size: 12px; text-transform: none; letter-spacing: 0.08em;
+}
+.bar-row {
+  display: flex; align-items: center; gap: 24px;
+  min-width: 0;
+}
+.bar-row-main {
+  align-items: center;
+}
+.bar-row-main .meta { flex: 1; min-width: 0; }
+.bar-row-stats {
+  flex-wrap: wrap;
+  gap: 18px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--rule);
+  font-size: 11px; color: var(--ink-dim);
+}
+.bar-row-stats > span {
+  white-space: nowrap;
+}
+.bar-row-stats b {
+  color: var(--ink); font-weight: 700;
+  font-variant-numeric: tabular-nums; letter-spacing: 0;
+}
+.bar-row-spacer { flex: 1; }
+.bar-row-stats .bar-meta-end {
+  color: var(--ink-mute);
+  font-size: 10.5px;
 }
 .brand { display: flex; align-items: baseline; gap: 14px; font-weight: 700; }
 .brand .mark {
@@ -76,11 +102,6 @@ body::after {
   animation: pulse 1.6s ease-in-out infinite;
 }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.32; } }
-
-.queue {
-  display: flex; gap: 18px; color: var(--ink-dim); font-size: 11px;
-}
-.queue b { color: var(--ink); font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: 0; }
 
 /* ============ FRAME ============ */
 .frame {
@@ -347,17 +368,14 @@ body::after {
 
 /* footer ticker */
 .ticker {
-  margin-top: 36px;
-  border-top: 1px solid var(--rule);
-  padding: 12px 0 0;
-  display: flex; gap: 24px; flex-wrap: wrap;
-  font-size: 11px; color: var(--ink-dim);
-  letter-spacing: 0.08em; text-transform: none;
+  /* 旧 footer ticker 已并入 header .bar-row-stats；保留类名占位以便未来新 ticker 使用 */
+  display: none;
 }
-.ticker span b { color: var(--ink); font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: 0; }
 
 @media (max-width: 720px) {
-  .bar { grid-template-columns: 1fr; gap: 10px; padding: 12px 16px; }
+  .bar { padding: 10px 16px 8px; gap: 6px; }
+  .bar-row { flex-wrap: wrap; gap: 12px; }
+  .bar-row-stats { gap: 12px; font-size: 10.5px; }
   .frame { padding: 24px 16px 60px; }
   .hero .tps .val { font-size: 44px; }
   .ov-grid .ov-head, .ov-row, .ov-foot { grid-template-columns: 1.4fr repeat(5, 1fr); font-size: 11px; }

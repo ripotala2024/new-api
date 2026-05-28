@@ -13,28 +13,38 @@
 <body>
 
 <header class="bar">
-  <div class="brand">
-    <span class="mark">LM/BENCH</span>
-    <span class="sub">// Token 压测控制台</span>
+  <div class="bar-row bar-row-main">
+    <div class="brand">
+      <span class="mark">LM/BENCH</span>
+      <span class="sub">// Token 压测控制台</span>
+    </div>
+    <div class="meta">
+      运行 ID · <b id="run-id">–</b>
+      &nbsp;&nbsp;|&nbsp;&nbsp;
+      模型数 · <b id="model-count">–</b>
+      &nbsp;&nbsp;|&nbsp;&nbsp;
+      模式 · <b id="mode">–</b>
+    </div>
+    <div class="bulk-ctrl">
+      <button id="bulk-start" class="btn go" type="button">▶ 全部启动</button>
+      <button id="bulk-stop" class="btn stop" type="button" disabled>■ 全部停止</button>
+    </div>
+    <div class="clock">
+      <span class="live"></span>
+      <span id="clock-time">--:--:--</span>
+    </div>
   </div>
-  <div class="meta">
-    运行 ID · <b id="run-id">–</b>
-    &nbsp;&nbsp;|&nbsp;&nbsp;
-    模型数 · <b id="model-count">–</b>
-    &nbsp;&nbsp;|&nbsp;&nbsp;
-    模式 · <b id="mode">–</b>
-  </div>
-  <div class="queue">
+  <div class="bar-row bar-row-stats" id="ticker">
+    <span>运行中模型 · <b id="tick-running">0</b></span>
+    <span>In-flight · <b id="tick-inflight">0</b> / <b id="tick-workers">0</b></span>
+    <span>总请求 · <b id="tick-req">0</b></span>
+    <span>总 Token · <b id="tick-tok">0</b></span>
+    <span>失败 · <b id="tick-fail">0</b></span>
     <span>队列 · <b id="queue-len">0</b></span>
     <span>丢弃 · <b id="queue-drops">0</b></span>
-  </div>
-  <div class="bulk-ctrl">
-    <button id="bulk-start" class="btn go" type="button">▶ 全部启动</button>
-    <button id="bulk-stop" class="btn stop" type="button" disabled>■ 全部停止</button>
-  </div>
-  <div class="clock">
-    <span class="live"></span>
-    <span id="clock-time">--:--:--</span>
+    <span class="bar-row-spacer"></span>
+    <span class="bar-meta-end">轮询 · <b>1.5s</b></span>
+    <span class="bar-meta-end">// 仅拉取 · 无指令队列</span>
   </div>
 </header>
 
@@ -65,16 +75,6 @@
       </div>
     </div>
   </section>
-
-  <div class="ticker">
-    <span>运行中模型 · <b id="tick-running">0</b></span>
-    <span>In-flight · <b id="tick-inflight">0</b> / <b id="tick-workers">0</b></span>
-    <span>总请求 · <b id="tick-req">0</b></span>
-    <span>总 Token · <b id="tick-tok">0</b></span>
-    <span>失败 · <b id="tick-fail">0</b></span>
-    <span>轮询 · <b>1.5s</b></span>
-    <span>// 仅拉取 · 无指令队列</span>
-  </div>
 
   <div class="section-tag">
     <span>§ 01</span>
