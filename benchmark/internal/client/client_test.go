@@ -96,3 +96,32 @@ func TestChat_Stream_NoUsage_MarksEstimated(t *testing.T) {
 		t.Fatalf("expected ok+estimated, got kind=%s estimated=%v", res.ErrorKind, res.Estimated)
 	}
 }
+
+// 回归：ctx 被主动 cancel 应分类为 KindCanceled，而不是 KindUnknown。
+// 这是 start-all UI bug 的"分类失真"侧——用户取消 ≠ 未知错误。
+func TestChat_ContextCanceled_ClassifiedAsCanceled(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 慢响应给 client cancel 机会，但 500ms 兜底，避免 server 拖累测试时长
+		select {
+		case <-r.Context().Done():
+		case <-time.After(500 * time.Millisecond):
+		}
+	}))
+	defer srv.Close()
+	c := New(Config{BaseURL: srv.URL, APIKey: "k", Timeout: 10 * time.Second})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan Result, 1)
+	go func() {
+		done <- c.Chat(ctx, ChatRequest{Model: "m", User: "hi", MaxTokens: 50})
+	}()
+	time.Sleep(80 * time.Millisecond)
+	cancel()
+	select {
+	case res := <-done:
+		if res.ErrorKind != KindCanceled {
+			t.Fatalf("ctx canceled should be KindCanceled, got %s msg=%s", res.ErrorKind, res.ErrorMsg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Chat did not return after ctx cancel")
+	}
+}

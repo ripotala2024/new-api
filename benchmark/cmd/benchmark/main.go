@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -90,13 +91,27 @@ func runServer(cfgPath, envPath, promptsDir, corpusPath string, autoStart bool) 
 		return fmt.Errorf("corpus: %w", err)
 	}
 
-	runID := uuid.NewString()
+	runID, runIsNew, err := loadOrCreateRunID(filepath.Join(filepath.Dir(cfg.Storage.SQLitePath), ".run-id"))
+	if err != nil {
+		return fmt.Errorf("run id: %w", err)
+	}
 	cfgJSON, _ := json.Marshal(cfg)
-	if err := st.UpsertRun(store.Run{ID: runID, StartedAt: time.Now().UnixMilli(), ConfigJSON: string(cfgJSON)}); err != nil {
-		return fmt.Errorf("upsert run: %w", err)
+	if runIsNew {
+		if err := st.UpsertRun(store.Run{ID: runID, StartedAt: time.Now().UnixMilli(), ConfigJSON: string(cfgJSON)}); err != nil {
+			return fmt.Errorf("upsert run: %w", err)
+		}
 	}
 
 	agg := metrics.NewAggregator(time.Now)
+	if !runIsNew {
+		// 同一个会话跨重启延续：把上次的累计回灌到内存聚合器
+		t0 := time.Now()
+		n, err := agg.Rehydrate(st, runID)
+		if err != nil {
+			return fmt.Errorf("rehydrate aggregator: %w", err)
+		}
+		slog.Info("benchmark rehydrated", "run_id", runID, "events", n, "took", time.Since(t0))
+	}
 	rec := recorder.New(recorder.Options{
 		Store: st, Agg: agg,
 		BatchSize: 50, FlushEvery: 200 * time.Millisecond, QueueSize: 4096,
@@ -152,6 +167,25 @@ func runServer(cfgPath, envPath, promptsDir, corpusPath string, autoStart bool) 
 	stopped := time.Now().UnixMilli()
 	_ = st.UpsertRun(store.Run{ID: runID, StartedAt: time.Now().UnixMilli(), StoppedAt: &stopped, ConfigJSON: string(cfgJSON)})
 	return nil
+}
+
+// loadOrCreateRunID 从 path 加载 run_id；不存在则生成一个新的并写入。
+// 返回 (id, isNew, err)：isNew=true 表示这是首次运行（需要 UpsertRun 起始记录）；
+// false 表示沿用上次会话，调用方应回灌历史累计。
+func loadOrCreateRunID(path string) (string, bool, error) {
+	if data, err := os.ReadFile(path); err == nil {
+		id := string(bytes.TrimSpace(data))
+		if id != "" {
+			return id, false, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", false, fmt.Errorf("read %s: %w", path, err)
+	}
+	id := uuid.NewString()
+	if err := os.WriteFile(path, []byte(id+"\n"), 0o644); err != nil {
+		return "", false, fmt.Errorf("write %s: %w", path, err)
+	}
+	return id, true, nil
 }
 
 func pruneLoop(ctx context.Context, st *store.Store, retainDays int) {

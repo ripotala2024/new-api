@@ -89,8 +89,15 @@ body::after {
   letter-spacing: 0.04em; font-weight: 400; transform: translateY(2px);
 }
 .brand .sub { color: var(--ink-dim); font-weight: 400; letter-spacing: 0.08em; }
-.bar .meta { color: var(--ink-dim); font-size: 11px; }
+.bar .meta {
+  color: var(--ink-dim); font-size: 11px;
+  display: flex; align-items: baseline; flex-wrap: wrap;
+  gap: 4px 14px;
+  min-width: 0;
+}
 .bar .meta b { color: var(--ink); font-weight: 700; }
+.bar .meta .meta-item { white-space: nowrap; }
+.bar .meta .meta-sep { color: var(--ink-mute); }
 .clock {
   font-family: 'VT323', monospace; font-size: 24px; line-height: 1;
   color: var(--ink); letter-spacing: 0.06em;
@@ -298,11 +305,14 @@ body::after {
 }
 .errs .pill {
   border: 1px solid var(--warn); color: var(--warn);
-  padding: 2px 8px; letter-spacing: 0.1em; text-transform: uppercase;
+  padding: 2px 8px; letter-spacing: 0.04em; text-transform: none;
   font-variant-numeric: tabular-nums;
 }
 .errs .pill.empty {
   border-color: var(--rule); color: var(--ink-mute);
+}
+.errs .pill.muted {
+  border-color: var(--ink-mute); color: var(--ink-dim);
 }
 
 /* controls */
@@ -378,7 +388,73 @@ body::after {
   .bar-row-stats { gap: 12px; font-size: 10.5px; }
   .frame { padding: 24px 16px 60px; }
   .hero .tps .val { font-size: 44px; }
-  .ov-grid .ov-head, .ov-row, .ov-foot { grid-template-columns: 1.4fr repeat(5, 1fr); font-size: 11px; }
+  .ov-head, .ov-row, .ov-foot { grid-template-columns: 1.4fr repeat(5, 1fr); font-size: 11px; }
+  .ov-head > span, .ov-row > span, .ov-foot > span { padding: 10px 8px; }
+  .channels { grid-template-columns: 1fr; }
+  .ch { padding: 18px 16px 20px; }
+  .ladder .cell { padding: 8px 10px; }
+  .ladder .cell .v { font-size: 15px; }
+  .brand .mark { font-size: 26px; }
+  .clock { font-size: 20px; }
+}
+
+/* ============ 移动端窄屏：隐藏次要数据，避免拥挤 ============ */
+@media (max-width: 480px) {
+  .frame { padding: 18px 12px 48px; }
+  .bar { padding: 8px 12px 6px; }
+  .bar-row { gap: 10px; }
+  .bar-row-main { flex-wrap: wrap; }
+  .brand { gap: 10px; }
+  .brand .mark { font-size: 22px; }
+  .brand .sub { font-size: 10.5px; }
+  .clock { font-size: 17px; gap: 6px; }
+
+  /* 顶栏统计：保留 运行中(1) / In-flight(2) / 失败(5)；
+     隐藏 总请求(3) / 总Token(4) / 队列(6) / 丢弃(7) */
+  .bar-row-stats { gap: 10px; font-size: 10px; }
+  .bar-row-stats > span:nth-child(3),
+  .bar-row-stats > span:nth-child(4),
+  .bar-row-stats > span:nth-child(6),
+  .bar-row-stats > span:nth-child(7) { display: none; }
+
+  /* 顶栏 .meta：窄屏隐藏分隔符，分行密度更高 */
+  .bar .meta { gap: 2px 10px; font-size: 10.5px; }
+  .bar .meta .meta-sep { display: none; }
+
+  /* § 00 矩阵：6 列 → 3 列（模型 / 请求数 / 成功率）
+     隐藏 输入Token(2) / 输出Token(3) / 合计Token(4) */
+  .ov-head, .ov-row, .ov-foot { grid-template-columns: 1.4fr 1fr 1fr; font-size: 10.5px; }
+  .ov-head > span:nth-child(2),
+  .ov-head > span:nth-child(3),
+  .ov-head > span:nth-child(4),
+  .ov-row > span:nth-child(2),
+  .ov-row > span:nth-child(3),
+  .ov-row > span:nth-child(4),
+  .ov-foot > span:nth-child(2),
+  .ov-foot > span:nth-child(3),
+  .ov-foot > span:nth-child(4) { display: none; }
+  .ov-head > span, .ov-row > span, .ov-foot > span { padding: 9px 6px; }
+  .section-tag { font-size: 11px; gap: 8px; }
+  .section-tag b { font-size: 13px; }
+
+  /* 卡片大字号继续降一档 */
+  .hero { gap: 14px; }
+  .hero .tps .val { font-size: 32px; }
+  .inflight .val { font-size: 28px; }
+  .ladder .cell .v { font-size: 14px; }
+
+  /* q-tip 气泡靠右触发时易溢出右边界，改为相对触发器右对齐 */
+  .q-tip::after {
+    right: 0; left: auto; transform: none;
+    max-width: min(80vw, 240px);
+  }
+
+  /* 调档行字号兜底，避免 iOS 自动放大输入框页面 */
+  .tune input[type="number"] { font-size: 16px; padding: 5px 7px; }
+
+  /* 警告条按钮换行更稳 */
+  .tune-warn { gap: 6px; }
+  .tune-warn .msg { min-width: 100%; }
 }
 
 /* ============ OVERVIEW (§ 00) ============ */

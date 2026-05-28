@@ -144,7 +144,7 @@ func classifyTransport(err error) Result {
 		return Result{ErrorKind: KindTimeout, ErrorMsg: err.Error()}
 	}
 	if errors.Is(err, context.Canceled) {
-		return Result{ErrorKind: KindUnknown, ErrorMsg: "canceled"}
+		return Result{ErrorKind: KindCanceled, ErrorMsg: "canceled"}
 	}
 	return Result{ErrorKind: KindNetwork, ErrorMsg: err.Error()}
 }

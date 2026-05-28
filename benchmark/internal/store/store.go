@@ -167,4 +167,33 @@ func (s *Store) PruneBefore(tsMillis int64) error {
 	return err
 }
 
+// IterateRun 按 created_at 升序流式回放某个 run 的全部 requests。
+// 用途：进程启动时回灌 Aggregator，重启不丢累计。
+func (s *Store) IterateRun(runID string, fn func(Request) error) error {
+	rows, err := s.db.Query(`SELECT id, run_id, model, category, template_id, stream, status_code, success, error_kind, error_msg,
+	  latency_ms, prompt_tokens, completion_tokens, cache_read_tokens, cache_creation_tokens, reasoning_tokens,
+	  total_tokens, usage_estimated, created_at FROM requests WHERE run_id = ? ORDER BY id ASC`, runID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r Request
+		var stream, success, est int
+		if err := rows.Scan(&r.ID, &r.RunID, &r.Model, &r.Category, &r.TemplateID,
+			&stream, &r.StatusCode, &success, &r.ErrorKind, &r.ErrorMsg,
+			&r.LatencyMs, &r.PromptTokens, &r.CompletionTokens, &r.CacheReadTokens,
+			&r.CacheCreationTokens, &r.ReasoningTokens, &r.TotalTokens, &est, &r.CreatedAt); err != nil {
+			return err
+		}
+		r.Stream = stream != 0
+		r.Success = success != 0
+		r.UsageEstimated = est != 0
+		if err := fn(r); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 func boolInt(b bool) int { if b { return 1 }; return 0 }

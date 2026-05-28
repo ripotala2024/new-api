@@ -20,6 +20,7 @@ const (
 	Kind5xx       ErrorKind = "5xx"
 	KindNetwork   ErrorKind = "network"
 	KindParse     ErrorKind = "parse"
+	KindCanceled  ErrorKind = "canceled" // ctx 被主动取消（用户停止 / 调度回收），不计为失败
 	KindUnknown   ErrorKind = "unknown"
 )
 
