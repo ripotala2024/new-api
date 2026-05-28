@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -217,5 +218,93 @@ func (s *Server) findModel(name string) (*config.Model, error) {
 }
 
 func (s *Server) patchModel(w http.ResponseWriter, r *http.Request) {
-	writeErr(w, http.StatusNotImplemented, "not implemented")
+	if r.Method != http.MethodPatch {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	name := strings.TrimPrefix(r.URL.Path, "/api/models/")
+	if name == "" || strings.Contains(name, "/") {
+		writeErr(w, http.StatusNotFound, "model not found")
+		return
+	}
+	if s.cfg == nil {
+		writeErr(w, http.StatusForbidden, "readonly mode")
+		return
+	}
+
+	var req struct {
+		Workers int     `json:"workers"`
+		QPS     float64 `json:"qps"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if req.Workers < 1 {
+		writeErr(w, http.StatusBadRequest, "workers must be >= 1")
+		return
+	}
+	if req.QPS < 0 {
+		writeErr(w, http.StatusBadRequest, "qps must be >= 0")
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := -1
+	for i := range s.cfg.Models {
+		if s.cfg.Models[i].Name == name {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		writeErr(w, http.StatusNotFound, "model not found")
+		return
+	}
+
+	// 1) 准备目标 cfg 副本用于持久化（写盘失败时内存零成本回滚）
+	staged := *s.cfg
+	stagedModels := make([]config.Model, len(s.cfg.Models))
+	copy(stagedModels, s.cfg.Models)
+	stagedModels[idx].Workers = req.Workers
+	stagedModels[idx].QPS = req.QPS
+	staged.Models = stagedModels
+
+	// 2) 写盘
+	if err := config.Persist(s.cfgPath, &staged); err != nil {
+		writeErr(w, http.StatusInternalServerError, "persist config: "+err.Error())
+		return
+	}
+
+	// 3) 改内存
+	s.cfg.Models[idx].Workers = req.Workers
+	s.cfg.Models[idx].QPS = req.QPS
+
+	// 4) 在跑则重启
+	restarted := false
+	for _, g := range s.sched.Info() {
+		if g.Model == name {
+			restarted = true
+			break
+		}
+	}
+	if restarted {
+		s.sched.Stop(name)
+		c, ok := s.clients[name]
+		if !ok {
+			writeErr(w, http.StatusInternalServerError, "restart group: client missing")
+			return
+		}
+		s.sched.Start(context.Background(), s.cfg.Models[idx], c)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"model":     name,
+		"workers":   req.Workers,
+		"qps":       req.QPS,
+		"restarted": restarted,
+	})
 }
