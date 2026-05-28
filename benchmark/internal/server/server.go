@@ -27,6 +27,7 @@ type Server struct {
 	corpus   *prompts.Corpus
 	clients  map[string]*client.Client
 	runID    string
+	cfgPath  string
 	mu       sync.Mutex
 	uiAssets http.Handler
 }
@@ -41,6 +42,7 @@ type Options struct {
 	Corpus   *prompts.Corpus
 	Clients  map[string]*client.Client
 	RunID    string
+	CfgPath  string
 	UIAssets http.Handler
 }
 
@@ -48,6 +50,7 @@ func New(o Options) *Server {
 	return &Server{
 		cfg: o.Cfg, st: o.Store, rec: o.Rec, agg: o.Agg, sched: o.Sched,
 		library: o.Library, corpus: o.Corpus, clients: o.Clients, runID: o.RunID,
+		cfgPath:  o.CfgPath,
 		uiAssets: o.UIAssets,
 	}
 }
@@ -59,6 +62,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/groups", s.groups)
 	mux.HandleFunc("/api/groups/start", s.startGroup)
 	mux.HandleFunc("/api/groups/stop", s.stopGroup)
+	mux.HandleFunc("/api/models/", s.patchModel)
 	mux.HandleFunc("/api/metrics", s.metricsHandler)
 	mux.HandleFunc("/api/timeseries", s.timeseries)
 	mux.HandleFunc("/api/recent", s.recent)
@@ -210,4 +214,8 @@ func (s *Server) findModel(name string) (*config.Model, error) {
 		}
 	}
 	return nil, errors.New("model not found")
+}
+
+func (s *Server) patchModel(w http.ResponseWriter, r *http.Request) {
+	writeErr(w, http.StatusNotImplemented, "not implemented")
 }
