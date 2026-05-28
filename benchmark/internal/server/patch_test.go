@@ -186,7 +186,7 @@ func TestPatchModel_Readonly(t *testing.T) {
 func TestPatchModel_RestartWhenRunning(t *testing.T) {
 	srv, _ := newPatchTestServer(t)
 	srv.sched.Start(context.Background(), srv.cfg.Models[0], srv.clients["fake"])
-	t.Cleanup(srv.sched.StopAll)
+	t.Cleanup(func() { srv.sched.StopAll() })
 
 	if got := srv.sched.Info(); len(got) != 1 || got[0].Workers != 4 {
 		t.Fatalf("pre-condition: %+v", got)
@@ -219,5 +219,33 @@ func TestPatchModel_PersistFailure(t *testing.T) {
 	}
 	if srv.cfg.Models[0].Workers != 4 {
 		t.Errorf("memory mutated despite persist failure: %+v", srv.cfg.Models[0])
+	}
+}
+
+// 回归：start-all 必须用调度根 ctx，不能用 r.Context()。
+// 之前误传 r.Context() 导致 handler return 后 worker 立刻收到 context.Canceled，
+// 在 UI 上表现为 4 张卡同时"运行中" + 全失败 UNKNOWN 8。
+func TestStartAllGroups_OutlivesRequest(t *testing.T) {
+	srv, _ := newPatchTestServer(t)
+	t.Cleanup(func() { srv.sched.StopAll() })
+
+	rr := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/groups/start-all", nil)
+	srv.Routes().ServeHTTP(rr, r)
+
+	if rr.Code != 200 {
+		t.Fatalf("start-all code=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	// handler 已返回 → 如果用了 r.Context()，此时调度 ctx 已 cancel。
+	// 给一点时间让 cancel 传播到 worker（如果发生的话）。
+	time.Sleep(50 * time.Millisecond)
+
+	got := srv.sched.Info()
+	if len(got) != 1 {
+		t.Fatalf("expected 1 group still running, got %d: %+v", len(got), got)
+	}
+	if got[0].Workers != 4 {
+		t.Errorf("workers=%d, want 4 (group should not be torn down)", got[0].Workers)
 	}
 }

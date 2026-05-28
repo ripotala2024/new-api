@@ -19,6 +19,7 @@ const fmt = (n) => {
 };
 const pct = (n, d) => d ? ((n / d) * 100).toFixed(1) + '%' : '–';
 const ms  = (v) => (v == null ? '–' : v + 'ms');
+const sec = (v) => (v == null ? '–' : (v / 1000).toFixed(2) + 's');
 
 const slug = (s) => s.replace(/[^a-z0-9]/gi, '_');
 
@@ -135,9 +136,9 @@ function buildSkeleton(cfg) {
         <div class="spark-axis"><span>−5 分钟</span><span>当前</span></div>
       </div>
       <div class="ladder">
-        <div class="cell"><span class="k">P50 延迟</span><span class="v" data-p50>–</span></div>
-        <div class="cell"><span class="k">P95 延迟</span><span class="v" data-p95>–</span></div>
-        <div class="cell"><span class="k">P99 延迟</span><span class="v" data-p99>–</span></div>
+        <div class="cell"><span class="k">P50 延迟<span class="q-tip" tabindex="0" data-tip="从发送请求到收到完整响应的耗时。\nP50 = 中位数：一半请求快于此值，一半慢于此值。\n反映典型用户感受到的延迟。">?</span></span><span class="v" data-p50>–</span></div>
+        <div class="cell"><span class="k">P95 延迟<span class="q-tip" tabindex="0" data-tip="95% 的请求耗时不超过此值。\n用来度量长尾：值越接近 P50，体验越稳定；\n显著大于 P50 说明少量请求很慢，需要关注。">?</span></span><span class="v" data-p95>–</span></div>
+        <div class="cell"><span class="k">P99 延迟<span class="q-tip" tabindex="0" data-tip="99% 的请求耗时不超过此值。\n极端长尾，反映最慢 1% 的请求；\n用于发现偶发卡顿、超时风险。">?</span></span><span class="v" data-p99>–</span></div>
       </div>
       <div class="tokens-row">
         <div class="seg"><span class="k">输入 Token</span><span class="v" data-pin>0</span></div>
@@ -308,14 +309,14 @@ function updateCard(card, group, mstats, points) {
   card.querySelector('[data-hero]').classList.toggle('live', running || tps > 0);
 
   const s = mstats || {};
-  card.querySelector('[data-p50]').textContent = ms(s.p50_latency_ms);
-  card.querySelector('[data-p95]').textContent = ms(s.p95_latency_ms);
-  card.querySelector('[data-p99]').textContent = ms(s.p99_latency_ms);
+  card.querySelector('[data-p50]').textContent = sec(s.p50_latency_ms);
+  card.querySelector('[data-p95]').textContent = sec(s.p95_latency_ms);
+  card.querySelector('[data-p99]').textContent = sec(s.p99_latency_ms);
   card.querySelector('[data-pin]').textContent  = fmt(s.prompt_tokens || 0);
   card.querySelector('[data-pout]').textContent = fmt(s.completion_tokens || 0);
   card.querySelector('[data-req]').textContent  = fmt(s.total || 0);
   card.querySelector('[data-succ]').innerHTML   = pct(s.success || 0, s.total || 0)
-      + (s.failed ? ` <small>−${s.failed} 失败</small>` : '');
+      + (s.failed ? `<small class="fail-line">−${s.failed} 失败</small>` : '');
   card.querySelector('[data-streamn]').textContent = fmt(s.stream_reqs || 0);
 
   const errs = Object.entries(s.error_by_kind || {});
@@ -425,6 +426,7 @@ async function refresh() {
   });
   $('#tick-running').textContent = running;
   $('#tick-inflight').textContent = totalInflight;
+  syncBulkButtons(running, cfg.models?.length || 0);
   $('#tick-workers').textContent = totalWorkers;
   $('#tick-req').textContent = fmt(totalReq);
   $('#tick-tok').textContent = fmt(totalTok);
@@ -481,7 +483,43 @@ function syncTune(card, m, running) {
   apply.textContent = running ? '应用并重启' : '应用';
 }
 
+// 顶部"全部启动 / 全部停止"按钮：根据 running 数量切换 disabled 态
+function syncBulkButtons(running, total) {
+  const startBtn = document.getElementById('bulk-start');
+  const stopBtn = document.getElementById('bulk-stop');
+  if (!startBtn || !stopBtn) return;
+  if (startBtn.dataset.busy === '1' || stopBtn.dataset.busy === '1') return;
+  startBtn.disabled = total === 0 || running >= total;
+  stopBtn.disabled = running === 0;
+}
+
+function bindBulkButtons() {
+  const startBtn = document.getElementById('bulk-start');
+  const stopBtn = document.getElementById('bulk-stop');
+  if (!startBtn || !stopBtn) return;
+
+  const run = async (btn, path, label) => {
+    btn.dataset.busy = '1';
+    btn.disabled = true;
+    const original = btn.textContent;
+    btn.textContent = label + '…';
+    try {
+      await api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+      await refresh();
+    } catch (e) {
+      showError(`${label}: ${e.message}`);
+    } finally {
+      btn.textContent = original;
+      btn.dataset.busy = '0';
+    }
+  };
+
+  startBtn.addEventListener('click', () => run(startBtn, '/api/groups/start-all', '全部启动'));
+  stopBtn.addEventListener('click', () => run(stopBtn, '/api/groups/stop-all', '全部停止'));
+}
+
 // kick off
+bindBulkButtons();
 refresh();
 setInterval(refresh, POLL_MS);
 

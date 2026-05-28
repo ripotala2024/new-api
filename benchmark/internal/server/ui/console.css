@@ -48,7 +48,7 @@ body::after {
 /* ============ HEADER BAR ============ */
 .bar {
   position: sticky; top: 0; z-index: 10;
-  display: grid; grid-template-columns: auto 1fr auto auto; gap: 32px;
+  display: grid; grid-template-columns: auto 1fr auto auto auto; gap: 24px;
   align-items: center;
   padding: 14px 24px;
   background: linear-gradient(to bottom, rgba(10,11,13,0.94), rgba(10,11,13,0.78));
@@ -215,6 +215,46 @@ body::after {
 .ladder .cell .k { font-size: 10px; letter-spacing: 0.12em; color: var(--ink-dim); text-transform: none; }
 .ladder .cell .v { font-size: 17px; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }
 .ladder .cell .v small { font-size: 10px; color: var(--ink-dim); font-weight: 500; margin-left: 2px; }
+.ladder .cell .v small.fail-line {
+  display: block; margin-left: 0; margin-top: 2px;
+  color: var(--warn); letter-spacing: 0.04em;
+}
+
+/* 问号提示：触发器 + 悬浮气泡 */
+.q-tip {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 14px; height: 14px; margin-left: 5px;
+  border-radius: 50%; border: 1px solid var(--ink-mute);
+  color: var(--ink-dim); font-size: 9px; font-weight: 700; line-height: 1;
+  cursor: help; user-select: none;
+  vertical-align: text-top;
+  position: relative;
+  transition: color 0.15s, border-color 0.15s;
+}
+.q-tip:hover, .q-tip:focus-visible {
+  color: var(--cool); border-color: var(--cool); outline: none;
+}
+.q-tip::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%; top: calc(100% + 8px);
+  transform: translateX(-50%);
+  white-space: pre-line;
+  width: max-content; max-width: 260px;
+  padding: 8px 10px;
+  background: var(--void-soft);
+  border: 1px solid var(--rule);
+  color: var(--ink);
+  font-size: 11px; font-weight: 400; line-height: 1.5;
+  letter-spacing: 0.02em; text-transform: none;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.4);
+  opacity: 0; pointer-events: none;
+  transition: opacity 0.18s ease;
+  z-index: 30;
+}
+.q-tip:hover::after, .q-tip:focus-visible::after {
+  opacity: 1;
+}
 
 /* token row */
 .tokens-row {
@@ -278,6 +318,20 @@ body::after {
   cursor: not-allowed; opacity: 0.6;
 }
 .btn:disabled::before { opacity: 0.2; }
+
+/* header 内的批量启停按钮 — 紧凑变体，覆盖卡片里 .btn 的 flex:1 */
+.bulk-ctrl {
+  display: flex; gap: 8px; align-items: center;
+}
+.bulk-ctrl .btn {
+  flex: 0 0 auto;
+  padding: 7px 12px 7px 22px;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+.bulk-ctrl .btn::before {
+  left: 9px; width: 5px; height: 5px;
+}
 
 /* failure overlay */
 #err-banner {
