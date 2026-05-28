@@ -113,6 +113,22 @@ docker cp lm-benchmark:/app/data/bench.sqlite ./bench.sqlite
 > 编译需要看到 `go.mod`/`go.sum`。BuildKit 通过 `Dockerfile.dockerignore` 把主项目无关目录排除掉，
 > 上下文体积可控。
 
+### UI 调档持久化（Docker 用户）
+
+UI 上改 Workers / QPS 会写回 `/app/config.yaml`。默认部署里这个文件是镜像内基线（容器重建即丢失）。
+要让调档跨重启保留，把宿主 `config.yaml` 挂成可写：
+
+```yaml
+# docker-compose.yml
+services:
+  benchmark:
+    volumes:
+      - bench-data:/app/data
+      - ./config.yaml:/app/config.yaml      # 注意：不要加 :ro
+```
+
+挂成 `:ro` 时 PATCH 会返回 500 `persist config: ... read-only file system`，这是预期行为。
+
 ## 内置配置
 
 `benchmark/config.yaml` 是真实生效的配置文件，跟随仓库提交。
