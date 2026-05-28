@@ -189,7 +189,9 @@ func (s *Server) startAllGroups(w http.ResponseWriter, r *http.Request) {
 			skipped = append(skipped, map[string]any{"model": m.Name, "reason": "client missing"})
 			continue
 		}
-		s.sched.Start(r.Context(), m, c)
+		// 调度生命周期独立于 HTTP 请求；用 r.Context() 会在 handler return 时被 cancel，
+		// 导致刚起的 worker 立刻收到 context.Canceled。与 startGroup 保持一致。
+		s.sched.Start(context.Background(), m, c)
 		started = append(started, m.Name)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "started": started, "skipped": skipped})

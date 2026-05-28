@@ -28,6 +28,10 @@
     <span>队列 · <b id="queue-len">0</b></span>
     <span>丢弃 · <b id="queue-drops">0</b></span>
   </div>
+  <div class="bulk-ctrl">
+    <button id="bulk-start" class="btn go" type="button">▶ 全部启动</button>
+    <button id="bulk-stop" class="btn stop" type="button" disabled>■ 全部停止</button>
+  </div>
   <div class="clock">
     <span class="live"></span>
     <span id="clock-time">--:--:--</span>
@@ -62,13 +66,6 @@
     </div>
   </section>
 
-  <div class="section-tag">
-    <span>§ 01</span>
-    <b>通道面板</b>
-    <span>· Token 吞吐 / 延迟 / 异常</span>
-  </div>
-  <div class="channels" id="root"></div>
-
   <div class="ticker">
     <span>运行中模型 · <b id="tick-running">0</b></span>
     <span>In-flight · <b id="tick-inflight">0</b> / <b id="tick-workers">0</b></span>
@@ -78,6 +75,13 @@
     <span>轮询 · <b>1.5s</b></span>
     <span>// 仅拉取 · 无指令队列</span>
   </div>
+
+  <div class="section-tag">
+    <span>§ 01</span>
+    <b>通道面板</b>
+    <span>· Token 吞吐 / 延迟 / 异常</span>
+  </div>
+  <div class="channels" id="root"></div>
 </main>
 
 <div id="err-banner"></div>

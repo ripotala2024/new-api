@@ -79,11 +79,13 @@ func (s *Scheduler) Stop(name string) bool {
 	return true
 }
 
-func (s *Scheduler) StopAll() {
+func (s *Scheduler) StopAll() []string {
 	s.mu.Lock()
 	all := make([]*group, 0, len(s.groups))
-	for _, g := range s.groups {
+	names := make([]string, 0, len(s.groups))
+	for name, g := range s.groups {
 		all = append(all, g)
+		names = append(names, name)
 	}
 	s.groups = map[string]*group{}
 	s.mu.Unlock()
@@ -93,6 +95,7 @@ func (s *Scheduler) StopAll() {
 	for _, g := range all {
 		g.wg.Wait()
 	}
+	return names
 }
 
 type GroupInfo struct {
