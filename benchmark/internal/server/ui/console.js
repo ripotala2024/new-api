@@ -411,6 +411,8 @@ async function refresh() {
   // running tally
   const running = groups.length;
   const runningSet = new Set(groups.map(g => g.model));
+  const totalInflight = groups.reduce((s, g) => s + (g.inflight || 0), 0);
+  const totalWorkers = (cfg.models || []).reduce((s, m) => s + (m.workers || 0), 0);
   let totalReq = 0, totalTok = 0, totalFail = 0;
   let totalPin = 0, totalPout = 0, totalSucc = 0;
   Object.values(metrics.models || {}).forEach(s => {
@@ -422,6 +424,8 @@ async function refresh() {
     totalSucc += s.success || 0;
   });
   $('#tick-running').textContent = running;
+  $('#tick-inflight').textContent = totalInflight;
+  $('#tick-workers').textContent = totalWorkers;
   $('#tick-req').textContent = fmt(totalReq);
   $('#tick-tok').textContent = fmt(totalTok);
   $('#tick-fail').textContent = fmt(totalFail);

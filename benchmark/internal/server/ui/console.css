@@ -109,15 +109,18 @@ body::after {
 
 /* ============ CHANNELS GRID ============ */
 .channels {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
-  gap: 1px;
-  background: var(--rule);
-  border: 1px solid var(--rule);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 16px;
+}
+@media (min-width: 1600px) {
+  .channels { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
 .ch {
   position: relative;
   background: var(--void-card);
+  border: 1px solid var(--rule);
   padding: 24px 22px 26px;
   display: flex; flex-direction: column; gap: 16px;
   opacity: 0; transform: translateY(8px);
@@ -361,19 +364,21 @@ body::after {
 /* ============ TUNING (per-card) ============ */
 .tune {
   display: grid;
-  grid-template-columns: 1fr 1fr auto;
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
   align-items: end;
   padding: 10px 0 4px;
   border-top: 1px dashed var(--rule);
 }
 .tune label {
   display: flex; flex-direction: column; gap: 4px;
+  min-width: 0;
   font-size: 10px; color: var(--ink-dim); letter-spacing: 0.08em;
 }
 .tune input[type="number"] {
   appearance: textfield;
   -moz-appearance: textfield;
+  width: 100%; min-width: 0; box-sizing: border-box;
   background: var(--void-card);
   color: var(--ink);
   border: 1px solid var(--rule);
@@ -394,7 +399,8 @@ body::after {
 .btn.apply {
   background: transparent; color: var(--cool);
   border-color: var(--cool);
-  padding: 7px 14px; align-self: end; min-width: 90px;
+  padding: 7px 10px; align-self: end;
+  min-width: 64px; flex: 0 0 auto;
 }
 .btn.apply:hover:not(:disabled) {
   background: rgba(109, 211, 255, 0.08);
@@ -412,6 +418,8 @@ body::after {
   background: rgba(255, 181, 71, 0.08);
   border: 1px solid var(--amber);
   color: var(--amber);
+}
+.tune-warn:not([hidden]) {
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
 }
 .tune-warn .msg { flex: 1; min-width: 200px; }
