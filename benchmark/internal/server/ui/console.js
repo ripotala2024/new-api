@@ -5,6 +5,8 @@ const $  = (s, r=document) => r.querySelector(s);
 const $$ = (s, r=document) => Array.from(r.querySelectorAll(s));
 
 const POLL_MS = 1500;
+const SOFT_W = 32;
+const SOFT_Q = 100;
 
 // ---------- formatters ----------
 const fmt = (n) => {
@@ -22,7 +24,11 @@ const slug = (s) => s.replace(/[^a-z0-9]/gi, '_');
 
 const api = async (path, opts) => {
   const r = await fetch(path, opts);
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  if (!r.ok) {
+    let detail = '';
+    try { const j = await r.json(); if (j && j.error) detail = ' ' + j.error; } catch (_) {}
+    throw new Error(`HTTP ${r.status}${detail}`);
+  }
   return r.json();
 };
 
@@ -144,6 +150,13 @@ function buildSkeleton(cfg) {
         <div class="cell"><span class="k">流式数</span><span class="v" data-streamn>0</span></div>
       </div>
       <div class="errs" data-errs><span class="pill empty">无错误</span></div>
+      <div class="tune">
+        <label>Workers <input type="number" min="1" step="1" data-tune-w></label>
+        <label>QPS <input type="number" min="0" step="0.5" data-tune-q></label>
+        <button class="btn apply" data-act="apply" data-model="${m.name}" disabled>应用</button>
+      </div>
+      <div class="tune-warn" data-tune-warn hidden></div>
+      <div class="tune-toast" data-tune-toast hidden></div>
       <div class="ctrl">
         <button class="btn go" data-act="start" data-model="${m.name}"><span class="label">启动</span></button>
         <button class="btn stop" data-act="stop" data-model="${m.name}" disabled><span class="label">停止</span></button>
@@ -156,6 +169,7 @@ function buildSkeleton(cfg) {
     btn.addEventListener('click', async () => {
       const act = btn.dataset.act;
       const model = btn.dataset.model;
+      if (act === 'apply') return; // apply 走 onTuneApply，下面统一委托
       btn.disabled = true;
       try {
         await api('/api/groups/' + act, {
@@ -170,6 +184,105 @@ function buildSkeleton(cfg) {
       }
     });
   });
+
+  // 调档输入框：实时根据 diff 控制按钮 enable + 关闭警告条
+  $$('[data-tune-w], [data-tune-q]', root).forEach(el => {
+    el.addEventListener('input', () => {
+      const card = el.closest('.ch');
+      const apply = card.querySelector('[data-act="apply"]');
+      const w = +card.querySelector('[data-tune-w]').value;
+      const q = +card.querySelector('[data-tune-q]').value;
+      const w0 = +(card.dataset.cfgW || 0);
+      const q0 = +(card.dataset.cfgQ || 0);
+      apply.disabled = (w === w0 && q === q0);
+      const warn = card.querySelector('[data-tune-warn]');
+      warn.hidden = true;
+      warn.dataset.armed = '0';
+    });
+  });
+
+  // 应用 / 警告条按钮：用事件委托
+  root.addEventListener('click', (ev) => {
+    const t = ev.target.closest('[data-act="apply"], [data-warn-cancel], [data-warn-confirm]');
+    if (!t) return;
+    const card = t.closest('.ch');
+    if (t.matches('[data-warn-cancel]')) {
+      const warn = card.querySelector('[data-tune-warn]');
+      warn.hidden = true; warn.dataset.armed = '0';
+      return;
+    }
+    if (t.matches('[data-warn-confirm]')) {
+      const warn = card.querySelector('[data-tune-warn]');
+      warn.hidden = true; warn.dataset.armed = '0';
+      onTuneApply(card, /*confirmed=*/true);
+      return;
+    }
+    onTuneApply(card, /*confirmed=*/false);
+  });
+}
+
+function onTuneApply(card, confirmed) {
+  const apply = card.querySelector('[data-act="apply"]');
+  const model = apply.dataset.model;
+  const w = +card.querySelector('[data-tune-w]').value;
+  const q = +card.querySelector('[data-tune-q]').value;
+  if (!Number.isFinite(w) || w < 1) return;
+  if (!Number.isFinite(q) || q < 0) return;
+
+  const warn = card.querySelector('[data-tune-warn]');
+  if (!confirmed && (w > SOFT_W || q > SOFT_Q)) {
+    warn.hidden = false;
+    warn.innerHTML =
+      `<span class="msg">⚠ Workers=${w} / QPS=${q} 是高负载档位</span>` +
+      `<button class="btn cancel" data-warn-cancel>取消</button>` +
+      `<button class="btn confirm" data-warn-confirm>确认应用</button>`;
+    warn.dataset.armed = '1';
+    return;
+  }
+  applyTune(card, model, w, q);
+}
+
+async function applyTune(card, model, workers, qps) {
+  const apply = card.querySelector('[data-act="apply"]');
+  const start = card.querySelector('[data-act="start"]');
+  const stop  = card.querySelector('[data-act="stop"]');
+  const toast = card.querySelector('[data-tune-toast]');
+  const tw = card.querySelector('[data-tune-w]');
+  const tq = card.querySelector('[data-tune-q]');
+
+  apply.disabled = true; start.disabled = true; stop.disabled = true;
+  tw.disabled = true; tq.disabled = true;
+  const oldLabel = apply.textContent;
+  apply.textContent = '应用中…';
+
+  const fromW = +card.dataset.cfgW;
+  const fromQ = +card.dataset.cfgQ;
+
+  let ok = false;
+  try {
+    const res = await api('/api/models/' + encodeURIComponent(model), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workers, qps }),
+    });
+    toast.hidden = false;
+    toast.classList.remove('fade');
+    toast.textContent =
+      `✓ 已应用：Workers ${fromW}→${workers}，QPS ${fromQ}→${qps}` +
+      (res.restarted ? '（已重启）' : '');
+    setTimeout(() => toast.classList.add('fade'), 1500);
+    setTimeout(() => { toast.hidden = true; toast.classList.remove('fade'); }, 2200);
+    card.dataset.cfgW = workers;
+    card.dataset.cfgQ = qps;
+    ok = true;
+  } catch (e) {
+    showError(`调档失败 · ${e.message}`);
+  } finally {
+    apply.textContent = oldLabel;
+    apply.disabled = ok; // 成功 → disable（输入与新 cfg 相同），失败 → 允许重试
+    start.disabled = false; stop.disabled = false;
+    tw.disabled = false; tq.disabled = false;
+  }
 }
 
 function updateCard(card, group, mstats, points) {
@@ -337,8 +450,31 @@ async function refresh() {
       pts = ts.points || [];
     } catch {}
     const card = $(`.ch[data-model="${CSS.escape(m.name)}"]`);
-    if (card) updateCard(card, groupMap[m.name], (metrics.models || {})[m.name], pts);
+    if (card) {
+      updateCard(card, groupMap[m.name], (metrics.models || {})[m.name], pts);
+      syncTune(card, m, !!groupMap[m.name]);
+    }
   }));
+}
+
+// 把最新 cfg 同步到调档行。仅在用户未在编辑相应输入框时覆写值。
+function syncTune(card, m, running) {
+  const tw = card.querySelector('[data-tune-w]');
+  const tq = card.querySelector('[data-tune-q]');
+  const apply = card.querySelector('[data-act="apply"]');
+  if (!tw || !tq || !apply) return;
+
+  const editing = document.activeElement === tw || document.activeElement === tq;
+  if (!editing) {
+    tw.value = m.workers;
+    tq.value = m.qps;
+  }
+  card.dataset.cfgW = m.workers;
+  card.dataset.cfgQ = m.qps;
+
+  const dirty = (+tw.value !== m.workers) || (+tq.value !== m.qps);
+  apply.disabled = !dirty;
+  apply.textContent = running ? '应用并重启' : '应用';
 }
 
 // kick off
