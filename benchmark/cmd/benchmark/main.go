@@ -115,9 +115,14 @@ func runServer(cfgPath, envPath, promptsDir, corpusPath string, autoStart bool) 
 	go rec.Run(rootCtx)
 	go pruneLoop(rootCtx, st, cfg.Storage.RetainDays)
 
+	absCfgPath, err := filepath.Abs(cfgPath)
+	if err != nil {
+		return fmt.Errorf("resolve config path: %w", err)
+	}
 	srv := server.New(server.Options{
 		Cfg: cfg, Store: st, Rec: rec, Agg: agg, Sched: sched,
 		Library: lib, Corpus: corpus, Clients: clients, RunID: runID,
+		CfgPath:  absCfgPath,
 		UIAssets: server.UIAssets(),
 	})
 	httpSrv := &http.Server{Addr: cfg.HTTP.Addr, Handler: srv.Routes()}
