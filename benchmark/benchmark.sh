@@ -10,6 +10,7 @@
 #   BENCH_PID_FILE  pid 文件，默认 ./benchmark/data/benchmark.pid
 #   BENCH_LOG_FILE  日志文件，默认 ./benchmark/data/benchmark.log
 #   BENCH_AUTOSTART 设 1 时 start 自动跑所有 model groups（等价 --auto-start）
+#   BENCH_SKIP_BUILD 设 1 时 start/restart 跳过自动 rebuild（默认每次都 rebuild）
 
 set -eo pipefail
 
@@ -25,6 +26,7 @@ BENCH_PORT="${BENCH_PORT:-8765}"
 BENCH_PID_FILE="${BENCH_PID_FILE:-./benchmark/data/benchmark.pid}"
 BENCH_LOG_FILE="${BENCH_LOG_FILE:-./benchmark/data/benchmark.log}"
 BENCH_AUTOSTART="${BENCH_AUTOSTART:-0}"
+BENCH_SKIP_BUILD="${BENCH_SKIP_BUILD:-0}"
 
 c_red()   { printf '\033[31m%s\033[0m' "$*"; }
 c_green() { printf '\033[32m%s\033[0m' "$*"; }
@@ -80,7 +82,15 @@ do_start() {
   ensure_data_dir
   ensure_env
   ensure_config
-  ensure_bin
+
+  # 默认每次启动都重新编译，确保 embed 资源（HTML/CSS/JS）是最新的；
+  # 如需跳过（紧急排障 / 二进制是别处构建的），用 BENCH_SKIP_BUILD=1。
+  if [[ "$BENCH_SKIP_BUILD" == "1" ]]; then
+    ensure_bin
+    log "$(c_yel SKIP) BENCH_SKIP_BUILD=1，跳过 rebuild"
+  else
+    do_build
+  fi
 
   if pid="$(read_pid)"; then
     log "$(c_yel WARN) 已在运行，pid=$pid (file: $BENCH_PID_FILE)"
@@ -167,14 +177,16 @@ usage() {
 用法: $0 <command> [extra args]
 
 命令:
-  start [args...]   后台启动；extra args 会原样传给 benchmark run
+  start [args...]   后台启动（默认每次先 go build 一次，保证 embed 资源最新）；
+                    extra args 会原样传给 benchmark run
                     例: $0 start --auto-start
                         BENCH_AUTOSTART=1 $0 start
+                        BENCH_SKIP_BUILD=1 $0 start   # 跳过 rebuild
   stop              SIGTERM 优雅停止，5s 超时后 SIGKILL
-  restart [args...] = stop && start
+  restart [args...] = stop && start（同样会 rebuild）
   status            显示进程 + 健康检查（curl /api/config）
   logs              tail -f 日志
-  build             重新编译二进制
+  build             仅重新编译二进制（不启动）
   help              本帮助
 
 环境变量见脚本头注释。
