@@ -63,6 +63,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/groups", s.groups)
 	mux.HandleFunc("/api/groups/start", s.startGroup)
 	mux.HandleFunc("/api/groups/stop", s.stopGroup)
+	mux.HandleFunc("/api/groups/start-all", s.startAllGroups)
+	mux.HandleFunc("/api/groups/stop-all", s.stopAllGroups)
 	mux.HandleFunc("/api/models/", s.patchModel)
 	mux.HandleFunc("/api/metrics", s.metricsHandler)
 	mux.HandleFunc("/api/timeseries", s.timeseries)
@@ -163,6 +165,47 @@ func (s *Server) stopGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	stopped := s.sched.Stop(req.Model)
 	writeJSON(w, 200, map[string]any{"ok": true, "stopped": stopped, "model": req.Model})
+}
+
+func (s *Server) startAllGroups(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+	if s.sched == nil {
+		writeErr(w, 403, "readonly mode")
+		return
+	}
+	if s.cfg == nil {
+		writeJSON(w, 200, map[string]any{"ok": true, "started": []string{}})
+		return
+	}
+	started := make([]string, 0, len(s.cfg.Models))
+	skipped := make([]map[string]any, 0)
+	for i := range s.cfg.Models {
+		m := s.cfg.Models[i]
+		c, ok := s.clients[m.Name]
+		if !ok {
+			skipped = append(skipped, map[string]any{"model": m.Name, "reason": "client missing"})
+			continue
+		}
+		s.sched.Start(r.Context(), m, c)
+		started = append(started, m.Name)
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "started": started, "skipped": skipped})
+}
+
+func (s *Server) stopAllGroups(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+	if s.sched == nil {
+		writeErr(w, 403, "readonly mode")
+		return
+	}
+	stopped := s.sched.StopAll()
+	writeJSON(w, 200, map[string]any{"ok": true, "stopped": stopped})
 }
 
 func (s *Server) metricsHandler(w http.ResponseWriter, r *http.Request) {
