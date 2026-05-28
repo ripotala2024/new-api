@@ -7,7 +7,7 @@
 #   docker compose logs -f
 #
 # 卷说明：
-#   bench-data       → /app/data       SQLite 数据持久化（删了就清零）
+#   ./data           → /app/data       SQLite 数据持久化（bind mount 到本目录 data/）
 #   ./config.yaml    → /app/config.yaml 想自定义模型清单时取消注释
 #
 # build context = .. 是因为 Go module root 在仓库 root（go.mod 在那），
@@ -29,7 +29,7 @@ services:
     # 想自动启动所有模型组：把下面这行打开（等价于命令行 --auto-start）
     # command: ["run", "--config", "/app/config.yaml", "--prompts", "/app/prompts", "--corpus", "/app/corpus/chunks.txt", "--auto-start"]
     volumes:
-      - bench-data:/app/data
+      - ./data:/app/data
       # 想覆盖默认模型清单 / base_url：放一份 ./config.yaml 在 benchmark/ 下并打开下行
       # - ./config.yaml:/app/config.yaml:ro
     healthcheck:
@@ -43,7 +43,3 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
-
-volumes:
-  bench-data:
-    name: lm-benchmark-data
