@@ -237,6 +237,25 @@ func ProcessAliOtherRatios(aliReq *AliVideoRequest) (map[string]float64, error) 
 			"480P": 1,
 			"720P": 0.9 / 0.5,
 		},
+		// Happy Horse 1.0 系列：阿里百炼官方按秒计费
+		// 官方公布 t2v：720P ¥0.9/秒，1080P ¥1.6/秒（基准 720P=1，1080P=1.6/0.9≈1.778）
+		// i2v / r2v / video-edit 暂沿用同档差，待官方披露后调整
+		"happyhorse-1.0-t2v": {
+			"720P":  1,
+			"1080P": 1.6 / 0.9,
+		},
+		"happyhorse-1.0-i2v": {
+			"720P":  1,
+			"1080P": 1.6 / 0.9,
+		},
+		"happyhorse-1.0-r2v": {
+			"720P":  1,
+			"1080P": 1.6 / 0.9,
+		},
+		"happyhorse-1.0-video-edit": {
+			"720P":  1,
+			"1080P": 1.6 / 0.9,
+		},
 	}
 	var resolution string
 
