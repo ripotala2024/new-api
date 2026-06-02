@@ -86,6 +86,49 @@ frontend/src/
 
 ---
 
+## W0 PoC 验证（Story 0.3）
+
+### 冒烟测试
+
+```bash
+# 前置条件：
+#   1. ops-site 服务已启动（默认 http://localhost:3001）
+#   2. main station 已启动并配置 OPS_SITE_MAIN_STATION_URL
+#   3. 设置环境变量 ADMIN_TOKEN（从 .env 的 OPS_SITE_ADMIN_TOKEN_BOOTSTRAP）
+
+export ADMIN_TOKEN=your_mainstation_admin_token_here
+./scripts/w0-smoke-test.sh
+```
+
+冒烟脚本覆盖：
+- `bootstrap-sql-templates` 输出验证（6 个只读模板）
+- `GET /api/sql-templates` 路由 + 认证
+- `POST /api/sql-exec` 执行 `list_channels` 模板
+- `GET /healthz/schema-assert` 验证 schemaassert 集成
+
+### SqlExec 客户端配置
+
+```bash
+# .env 配置项（Story 0.3 新增）
+OPS_SITE_SQLEXEC_MAX_CONCURRENCY=4    # 并发上限（NFR-1）
+OPS_SITE_SQLEXEC_TIMEOUT_MS=5000      # 单次执行超时
+```
+
+### 支持的只读模板
+
+| ID | 描述 | 参数 |
+|----|------|------|
+| `list_channels` | 查询 channels 表 | `limit` (默认 100) |
+| `list_users` | 查询 users 表 | `limit` (默认 100) |
+| `list_tokens` | 查询 tokens 表 | `limit` (默认 100) |
+| `list_redemptions` | 查询 redemptions 表 | `limit` (默认 100) |
+| `get_channel_by_id` | 按 ID 查单条 channel | `id` (必填) |
+| `get_user_by_id` | 按 ID 查单条 user | `id` (必填) |
+
+查看全部模板：`./bin/ops-site bootstrap-sql-templates | jq`
+
+---
+
 ## 自有库与 schema 断言（Story 0.2）
 
 ### 启动期 4 行日志
