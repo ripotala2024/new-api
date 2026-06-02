@@ -107,3 +107,11 @@ tests/**/*.jpg
 token_estimator_test.go
 skills-lock.json
 .gstack/
+node_modules
+
+# ops-site 专用规则
+ops-site/data/
+ops-site/bin/
+ops-site/web/dist/
+ops-site/internal/server/web_dist/
+ops-site/.env
