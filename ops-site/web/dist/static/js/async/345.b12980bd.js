@@ -1,0 +1,1 @@
+"use strict";(self.webpackChunk_new_api_ops_site_web=self.webpackChunk_new_api_ops_site_web||[]).push([["345"],{7184(e,s,n){n.r(s),n.d(s,{component:()=>_});var t=n(2361);function _(){return(0,t.jsx)("h1",{className:"text-2xl font-bold",children:"渠道管理 (placeholder)"})}}}]);
