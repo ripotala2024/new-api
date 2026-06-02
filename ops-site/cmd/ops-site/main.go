@@ -6,10 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
+	"github.com/QuantumNous/new-api/ops-site/internal/cron"
+	"github.com/QuantumNous/new-api/ops-site/internal/cron/jobs/dummytick"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/schemaassert"
 	"github.com/QuantumNous/new-api/ops-site/internal/server"
@@ -85,16 +91,59 @@ var serveCmd = &cobra.Command{
 			return fmt.Errorf("%d drifts detected (fail-fast)", len(diffs))
 		}
 
+		// 3b. 初始化 alert stub（Story 0.7 接入时替换实现）
+		alerter := alert.New()
+
+		// 3c. 初始化 cron 调度器
+		cron.Init(db, alerter, cfg)
+
+		// 注册 W0 PoC dummy_tick job
+		if err := cron.RegisterJob(cron.JobSpec{
+			Name:     "dummy_tick",
+			Schedule: "*/1 * * * *",
+			Run:      dummytick.Run,
+			OnError:  cron.AlertOnConsecutiveFailures(cfg.CronFailThreshold),
+		}); err != nil {
+			return fmt.Errorf("register dummy_tick: %w", err)
+		}
+
+		// 启动调度器
+		startCtx, startCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := cron.Start(startCtx); err != nil {
+			startCancel()
+			return fmt.Errorf("cron start: %w", err)
+		}
+		startCancel()
+
 		// 4. router 装配
 		router := server.NewRouter(cfg)
 		log.Printf("[ops-site] router ready")
 
-		// 5. 监听
+		// 5. 监听（带 graceful shutdown）
 		addr := fmt.Sprintf(":%d", cfg.Port)
 		log.Printf("[ops-site] listening on %s", addr)
-		if err := router.Run(addr); err != nil {
-			return fmt.Errorf("failed to start server: %w", err)
-		}
+
+		srv := &http.Server{Addr: addr, Handler: router}
+		quit := make(chan os.Signal, 1)
+		signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+
+		go func() {
+			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("[ops-site] server error: %v", err)
+			}
+		}()
+
+		<-quit
+		log.Println("[ops-site] shutting down...")
+
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(),
+			time.Duration(cfg.CronShutdownGraceSec)*time.Second+5*time.Second)
+		defer shutdownCancel()
+
+		// 顺序：HTTP → cron（见 Story 0.5 设计）
+		_ = srv.Shutdown(shutdownCtx)
+		_ = cron.Shutdown(shutdownCtx)
+		log.Println("[ops-site] shutdown complete")
 		return nil
 	},
 }
