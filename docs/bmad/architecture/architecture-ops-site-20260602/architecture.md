@@ -208,8 +208,8 @@ ops-site/
 │   │   ├── alerter/                # 告警分发器 (FR-22)
 │   │   └── auditor/                # 审计写入 (FR-21)
 │   ├── repo/
-│   │   ├── opsdb/                  # ops-site 自有 SQLite GORM model + queries
-│   │   └── mainstation/            # 主站 GORM model 包装（read-only enforcer）
+│   │   └── opsdb/                  # ops-site 自有 SQLite GORM model + queries
+│   │                               # （原 mainstation/ 已废弃 → spec 归入 internal/schemaassert/mainstation_spec.go，Story 0.2）
 │   ├── upstream/
 │   │   ├── adminclient/            # 主站 admin API client (写动作)
 │   │   ├── sqlexecclient/          # 主站 SqlExecAPI client (只读路径 wrapper)
@@ -227,7 +227,7 @@ ops-site/
 **初始化命令（W0 第 1 天执行）：**
 
 ```bash
-mkdir -p ops-site/{cmd/ops-site,internal/{server,handler,service,repo/{opsdb,mainstation},upstream,cron,secret,schemaassert,config},migrations,web}
+mkdir -p ops-site/{cmd/ops-site,internal/{server,handler,service,repo/opsdb,upstream,cron,secret,schemaassert,config},migrations,web}
 cd ops-site
 go mod init github.com/QuantumNous/new-api/ops-site
 go mod edit -replace github.com/QuantumNous/new-api=../
@@ -428,7 +428,7 @@ W0 PoC 第 1 天的产出 = 上述两条初始化命令执行完成 + 一个 `/h
 **D3.5 [Critical] 主站访问模式 — HTTP-only**
 > ⚠️ 强制澄清 PRD §11.2 用语：所有主站访问走 HTTP（SqlExecAPI 读 + admin API 写），主站 DB 端口**不**对 ops-site 暴露。
 - 理由：CC-1 契约稳定 + 主站 DB 端口收敛 + SqlExecAPI 自带行数上限/超时/审计
-- **复用 model 类型 ≠ 复用 DB 连接**（澄清 NFR-4）：ops-site `repo/mainstation/` 仅 import 主站 GORM model **类型定义**（用于 `schemaassert` + JSON DTO 反序列化），不持有主站 `*gorm.DB` 实例；运行时所有读取走 `sqlexecclient` HTTP，`schemaassert` 启动期亦通过 `sqlexecclient` 拉 `information_schema` 比对
+- **复用 model 类型 ≠ 复用 DB 连接**（澄清 NFR-4）：ops-site 仅 import 主站 GORM model **类型定义**（用于 `schemaassert` + JSON DTO 反序列化），不持有主站 `*gorm.DB` 实例；运行时所有读取走 `internal/upstream/sqlexecclient/` HTTP，`schemaassert` 启动期亦通过 `sqlexecclient` 拉 `information_schema` 比对（spec 反射快照见 `internal/schemaassert/mainstation_spec.go`，Story 0.2 落地）
 
 ### Frontend Architecture
 
@@ -556,8 +556,8 @@ OPS_SITE_RATE_LIMIT_PER_IP=60
 ```
 
 **强制路径：**
-- 任何 ops-site 自身的持久化数据（包括但不限于 12 张主表）**必须**通过 `internal/repo/opsdb/` GORM 实例写入；**禁止**写主站 `repo/mainstation/`
-- `repo/mainstation/` 是 read-only 包，只暴露 Query 接口，无 Save/Update/Delete 方法（编译期保证）
+- 任何 ops-site 自身的持久化数据（包括但不限于 12 张主表）**必须**通过 `internal/repo/opsdb/` GORM 实例写入；**禁止**写主站 PG/MySQL
+- 主站读取 100% 走 `internal/upstream/sqlexecclient/` HTTP（read-only enforcer 由 sqlexec API 在主站侧保证）；ops-site 进程内**不持有**主站 `*gorm.DB` 实例
 - 配置加载入口 `internal/config/config.go`：`.env` 项严格 typed struct + 启动期校验；`system_config` 项通过 `service/config_service` 运行时读写并加 60s 内存缓存（D1.4）
 
 **理由：**
@@ -656,7 +656,7 @@ OPS_SITE_RATE_LIMIT_PER_IP=60
 - `cmd/ops-site/` 启动入口；`main.go` 仅 wire + run
 - `internal/handler/<domain>/` 每域一包，每域 ≤ 5 handler（超出拆 sub-package）
 - `internal/service/<domain>/` 业务服务；service 层是事务边界
-- `internal/repo/{opsdb,mainstation}/` 数据访问；repo 不依赖 service
+- `internal/repo/opsdb/` 自有 SQLite 数据访问（仅此一个 repo 子包，主站读取见 upstream/sqlexecclient）；repo 不依赖 service
 - `internal/upstream/{adminclient,sqlexecclient,providerclient}/` 跨进程调用
 - `internal/cron/` 调度器封装；任何 cron job 必须 `RegisterJob`
 - 测试：`<file>_test.go` 同包 (S)；集成测试 `_integration_test.go` 后缀 + build tag
@@ -870,7 +870,7 @@ auditor.Write(ctx, audit.Entry{
 7. 任何新表/新列 必走 `migrations/` 目录，禁 GORM AutoMigrate
 8. 任何前端反馈 必走 `lib/notify.ts` / `lib/confirm.ts`，禁用 `window.alert/confirm/prompt` 与第三方库直接 import（UI 铁律）
 9. `OPS_SITE_MODE=prod` 时 主站 URL/DB URL 必须落在 RFC1918 / 白名单 CIDR；启动期 fail-fast（dev/prod 网络边界铁律）
-10. ops-site 自身配置/数据 只能落 `.env` 或自有 SQLite；**禁止**写入主站 PG/MySQL；`repo/mainstation/` 编译期不暴露写方法（C4 / 配置分层铁律）
+10. ops-site 自身配置/数据 只能落 `.env` 或自有 SQLite；**禁止**写入主站 PG/MySQL；主站读取一律通过 `internal/upstream/sqlexecclient/` HTTP（read-only 由 sqlexec API 端保证），ops-site 进程内不持有主站 `*gorm.DB` 实例（C4 / 配置分层铁律）
 
 **Pattern Enforcement：**
 - Lint：后端 `golangci-lint`（自定义规则禁 `time.NewTicker` 在 `internal/service/` 出现）
@@ -1069,12 +1069,9 @@ new-api/                                 # 主站 monorepo 根
 │   │   │   │   ├── audit_log.go
 │   │   │   │   ├── secret_store.go
 │   │   │   │   └── system_config.go
-│   │   │   └── mainstation/             # 主站 model 只读 wrapper
-│   │   │       ├── conn.go              # 通过 sqlexecclient HTTP 间接访问
-│   │   │       ├── channel.go           # 复用主站 model.Channel 类型
-│   │   │       ├── token.go
-│   │   │       ├── user.go
-│   │   │       └── log.go
+│   │   │                                  # 注：原 mainstation/ 子目录已废弃 (Story 0.2 修订) —
+│   │   │                                  # 主站读取统一走 internal/upstream/sqlexecclient/ HTTP，
+│   │   │                                  # spec 反射快照归入 internal/schemaassert/mainstation_spec.go
 │   │   │
 │   │   ├── upstream/                    # 跨进程客户端
 │   │   │   ├── adminclient/
@@ -1279,6 +1276,13 @@ new-api/                                 # 主站 monorepo 根
 │
 └── （主站既有目录不变 — model/, controller/, router/, web/default/, ...）
 ```
+
+> **修订（Story 0.2，2026-06-02）**：原方案在 `internal/repo/mainstation/` 下放主站只读 spec 文件，
+> 但 repo 包惯例语义是"持有 DB 连接 + CRUD"，与铁律 10「主站读取一律 HTTP 不直连」语义冲突；
+> 留空壳目录（永远不持 DB）是反模式。
+>
+> 现行做法：spec 反射快照归入 `internal/schemaassert/mainstation_spec.go` 单文件聚拢；
+> Story 0.3 接入 sqlexecclient 后，主站 row → DTO 反序列化结构定义另放 `internal/upstream/sqlexecclient/dto/`。
 
 ### Architectural Boundaries
 
