@@ -30,7 +30,7 @@
 ### 边界
 
 9. **prod 模式网络白名单**：`OPS_SITE_MODE=prod` 时 `OPS_SITE_MAIN_STATION_URL` 等出站目标 IP 必须落在 RFC1918 私网或 `OPS_SITE_PROD_ALLOWED_CIDRS`；启动期 fail-fast。dev 模式允许公网（远程联调）
-10. **不写主站库**：ops-site 自身配置/数据 只能落 `.env` 或 ops-site 自有 SQLite（`OPS_SITE_DB_PATH`，默认 `./data/ops-site.db`）；禁止写主站 PG/MySQL；`repo/mainstation/` 编译期不暴露 `Save/Update/Delete`，只读
+10. **不写主站库**：ops-site 自身配置/数据 只能落 `.env` 或 ops-site 自有 SQLite（`OPS_SITE_DB_PATH`，默认 `./data/ops-site.db`）；禁止写主站 PG/MySQL；主站只读访问统一走 `internal/upstream/sqlexecclient/`（HTTP），spec 反射快照置于 `internal/schemaassert/mainstation_spec.go`
 
 ## 配置分层速查（D5.2.2）
 
@@ -76,7 +76,9 @@ ops-site/
 │   ├── server/                     # gin engine + middleware
 │   ├── handler/<domain>/           # HTTP handler，每域一包
 │   ├── service/<domain>/           # 业务服务，事务边界
-│   ├── repo/{opsdb,mainstation}/   # opsdb=自有，mainstation=只读
+│   ├── repo/opsdb/                 # 自有 SQLite (12 张表 + migrations + GORM model)
+│   │                               # 注：原 repo/mainstation/ 已废弃 — 主站读取走 sqlexecclient HTTP，
+│   │                               # spec 反射快照归入 internal/schemaassert/mainstation_spec.go
 │   ├── upstream/{adminclient,sqlexecclient,providerclient}/
 │   ├── cron/                       # CC-2 统一调度
 │   ├── alert/                      # CC-4 告警分发
