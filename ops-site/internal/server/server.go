@@ -5,11 +5,14 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
+	cronhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/cron"
 )
 
 // NewRouter 创建并配置 Gin 路由
-func NewRouter(cfg *config.Config) *gin.Engine {
+func NewRouter(cfg *config.Config, db *gorm.DB) *gin.Engine {
 	// 根据配置设置 Gin 模式
 	if cfg.Mode == "release" {
 		gin.SetMode(gin.ReleaseMode)
@@ -49,14 +52,11 @@ func NewRouter(cfg *config.Config) *gin.Engine {
 		c.Data(http.StatusOK, "text/html; charset=utf-8", data)
 	})
 
-	// TODO: Story 0.5+ 路由组
-	// - /api/cron/* (定时任务管理)
-	// - /api/audit/* (审计日志查询)
-	// - /api/alert/* (告警配置)
-
-	// TODO: Story 0.8 认证中间件
-	// api := router.Group("/api")
-	// api.Use(AuthMiddleware(cfg))
+	// API 路由组（Story 0.8 接入 AuthRequired 中间件后在此处 Use）
+	api := router.Group("/api")
+	cronH := cronhandler.New(db)
+	api.GET("/cron-runs", cronH.GetRuns)
+	api.GET("/cron-jobs", cronH.GetJobs)
 
 	return router
 }
