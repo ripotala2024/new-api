@@ -115,3 +115,5 @@ ops-site/bin/
 ops-site/web/dist/
 ops-site/internal/server/web_dist/
 ops-site/.env
+ops-site/coverage.out
+ops-site/ops-site
