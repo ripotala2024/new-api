@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -89,10 +90,18 @@ func Start(ctx context.Context) error {
 	mu.Lock()
 	for _, spec := range pendingSpecs {
 		wrapped := wrappedRun(deps.db, spec, defaultTimeout)
-		_, jobErr := sched.NewJob(
-			gocron.CronJob(spec.Schedule, false),
-			gocron.NewTask(wrapped),
-		)
+		var jobDef gocron.JobDefinition
+		if strings.HasPrefix(spec.Schedule, "@every ") {
+			dur, parseErr := time.ParseDuration(strings.TrimPrefix(spec.Schedule, "@every "))
+			if parseErr != nil {
+				mu.Unlock()
+				return fmt.Errorf("register job %s: %w", spec.Name, ErrJobScheduleInvalid)
+			}
+			jobDef = gocron.DurationJob(dur)
+		} else {
+			jobDef = gocron.CronJob(spec.Schedule, false)
+		}
+		_, jobErr := sched.NewJob(jobDef, gocron.NewTask(wrapped))
 		if jobErr != nil {
 			mu.Unlock()
 			return fmt.Errorf("register job %s: %w", spec.Name, ErrJobScheduleInvalid)
