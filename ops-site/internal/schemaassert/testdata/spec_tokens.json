@@ -1,0 +1,99 @@
+{
+  "TableName": "tokens",
+  "Columns": [
+    {
+      "Name": "id",
+      "SQLType": "bigint"
+    },
+    {
+      "Name": "user_id",
+      "SQLType": "bigint"
+    },
+    {
+      "Name": "key",
+      "SQLType": "character varying"
+    },
+    {
+      "Name": "status",
+      "SQLType": "bigint"
+    },
+    {
+      "Name": "name",
+      "SQLType": "text"
+    },
+    {
+      "Name": "created_time",
+      "SQLType": "bigint"
+    },
+    {
+      "Name": "accessed_time",
+      "SQLType": "bigint"
+    },
+    {
+      "Name": "expired_time",
+      "SQLType": "bigint"
+    },
+    {
+      "Name": "remain_quota",
+      "SQLType": "bigint"
+    },
+    {
+      "Name": "unlimited_quota",
+      "SQLType": "boolean"
+    },
+    {
+      "Name": "model_limits_enabled",
+      "SQLType": "boolean"
+    },
+    {
+      "Name": "model_limits",
+      "SQLType": "text"
+    },
+    {
+      "Name": "allow_ips",
+      "SQLType": "text"
+    },
+    {
+      "Name": "used_quota",
+      "SQLType": "bigint"
+    },
+    {
+      "Name": "group",
+      "SQLType": "text"
+    },
+    {
+      "Name": "cross_group_retry",
+      "SQLType": "boolean"
+    },
+    {
+      "Name": "dept_id",
+      "SQLType": "integer"
+    },
+    {
+      "Name": "remark",
+      "SQLType": "character varying"
+    },
+    {
+      "Name": "rpm_limit",
+      "SQLType": "bigint"
+    },
+    {
+      "Name": "channel_route_enabled",
+      "SQLType": "boolean"
+    },
+    {
+      "Name": "channel_route_id",
+      "SQLType": "bigint"
+    },
+    {
+      "Name": "deleted_at",
+      "SQLType": "text"
+    }
+  ],
+  "PKFields": null,
+  "Uniques": [
+    [
+      "key"
+    ]
+  ]
+}
