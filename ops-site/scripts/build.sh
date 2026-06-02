@@ -3,6 +3,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# 铁律 3 静态扫描：禁止在 cron 包外使用 time.NewTicker / time.Tick（Story 0.5）
+bash ./scripts/check_no_ticker.sh
 # 铁律 7 静态扫描：禁 AutoMigrate
 bash ./scripts/check_no_automigrate.sh
 # 铁律 5 静态扫描：业务 secret 不准从 env 直读（Story 0.4）

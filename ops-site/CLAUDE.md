@@ -66,6 +66,10 @@ OPS_SITE_SQLEXEC_TIMEOUT_MS=5000            # 单次 SQL 执行超时（Story 0.
 OPS_SITE_LOG_LEVEL=info
 OPS_SITE_HTTP_TIMEOUT_MS=5000
 OPS_SITE_RATE_LIMIT_PER_IP=60
+OPS_SITE_CRON_FAIL_THRESHOLD=3              # 连续失败告警阈值（Story 0.5）
+OPS_SITE_CRON_STRICT_THRESHOLD=false        # 严格阈值模式（Story 0.5）
+OPS_SITE_CRON_JOB_DEFAULT_TIMEOUT_SEC=60   # job 超时秒数（Story 0.5）
+OPS_SITE_CRON_SHUTDOWN_GRACE_SEC=30        # shutdown 等待（Story 0.5）
 ```
 
 ## 项目骨架速查
