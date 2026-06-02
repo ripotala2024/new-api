@@ -5,6 +5,10 @@ cd "$(dirname "$0")/.."
 
 # 铁律 7 静态扫描：禁 AutoMigrate
 bash ./scripts/check_no_automigrate.sh
+# 铁律 5 静态扫描：业务 secret 不准从 env 直读（Story 0.4）
+bash ./scripts/check_no_secret_env_read.sh
+# 铁律 4 静态扫描：写主站必经 writeWithAudit（Story 0.4）
+bash ./scripts/check_audit_before_write.sh
 
 echo "==> Building frontend..."
 cd web
