@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -20,6 +21,10 @@ type Config struct {
 	AdminTokenBootstrap   string
 	SqlExecMaxConcurrency int
 	SqlExecTimeoutMs      int
+	// adminclient (Story 0.4)
+	AdminAPITimeoutMs    int    // OPS_SITE_ADMIN_API_TIMEOUT_MS, 默认 5000，硬上限 5000
+	AdminAPIBackoffMs    string // OPS_SITE_ADMIN_API_BACKOFF_MS, 逗号分隔，默认 "100,500,2000"
+	AdminUserIdBootstrap string // OPS_SITE_ADMIN_USER_ID, 仅 bootstrap-secret-store 子命令使用
 }
 
 func Load() (*Config, error) {
@@ -36,6 +41,9 @@ func Load() (*Config, error) {
 		AdminTokenBootstrap:   getEnv("OPS_SITE_ADMIN_TOKEN_BOOTSTRAP", ""),
 		SqlExecMaxConcurrency: getEnvInt("OPS_SITE_SQLEXEC_MAX_CONCURRENCY", 4),
 		SqlExecTimeoutMs:      getEnvInt("OPS_SITE_SQLEXEC_TIMEOUT_MS", 5000),
+		AdminAPITimeoutMs:     getEnvInt("OPS_SITE_ADMIN_API_TIMEOUT_MS", 5000),
+		AdminAPIBackoffMs:     getEnv("OPS_SITE_ADMIN_API_BACKOFF_MS", "100,500,2000"),
+		AdminUserIdBootstrap:  getEnv("OPS_SITE_ADMIN_USER_ID", ""),
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -60,6 +68,24 @@ func (c *Config) validate() error {
 
 	if c.Mode == "dev" && c.SecretKey == "" {
 		fmt.Fprintln(os.Stderr, "WARNING: SECRET_KEY not set in dev mode; sessions will not persist across restarts")
+	}
+
+	// AdminAPITimeoutMs 硬上限 5000ms（架构 NFR-1）
+	if c.AdminAPITimeoutMs <= 0 || c.AdminAPITimeoutMs > 5000 {
+		return fmt.Errorf("OPS_SITE_ADMIN_API_TIMEOUT_MS must be in (0,5000], got %d", c.AdminAPITimeoutMs)
+	}
+	// 解析 backoff，确保总和 <= timeout（避免重试本身超时）
+	parts := strings.Split(c.AdminAPIBackoffMs, ",")
+	sum := 0
+	for _, p := range parts {
+		v, err := strconv.Atoi(strings.TrimSpace(p))
+		if err != nil || v < 0 {
+			return fmt.Errorf("OPS_SITE_ADMIN_API_BACKOFF_MS invalid: %q", c.AdminAPIBackoffMs)
+		}
+		sum += v
+	}
+	if sum > c.AdminAPITimeoutMs {
+		return fmt.Errorf("OPS_SITE_ADMIN_API_BACKOFF_MS total (%d) exceeds timeout (%d)", sum, c.AdminAPITimeoutMs)
 	}
 
 	return nil
