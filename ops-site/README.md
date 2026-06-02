@@ -86,4 +86,43 @@ frontend/src/
 
 ---
 
+## 自有库与 schema 断言（Story 0.2）
+
+### 启动期 4 行日志
+
+ops-site 启动期会按顺序打 4 行（dev 模式样例）：
+
+```
+[ops-site] config loaded (mode=dev, port=3001)
+[ops-site] opsdb opened (path=./data/ops-site.db, applied=1)
+[ops-site] [schema-assert] skipped: sql_executor not yet available (story 0.3)
+[ops-site] router ready
+[ops-site] listening on :3001
+```
+
+prod 模式下 `executor==nil` 直接 fail-fast（避免 Story 0.3 没接入就上生产）。
+
+### 自有 SQLite 12 张表
+
+`OPS_SITE_DB_PATH`（默认 `./data/ops-site.db`）下 12 张表 + `schema_migrations` 元表。
+12 张表清单见 `docs/bmad/architecture/architecture-ops-site-20260602/architecture.md#Data-Architecture`。
+
+### 添加新迁移
+
+在 `internal/repo/opsdb/migrations/` 下新增 `<UTC-timestamp>_<purpose>.sql`，文件名升序自动执行；不回滚不修改既有 baseline。
+顶层 `ops-site/migrations/` 仅是索引（go:embed 边界要求真实文件位于声明所在 Go 包目录或子目录内）。
+
+### 主站 schema 漂移触发后的处置
+
+当看到 `[schema-drift] table=... kind=... field=...` 行：
+
+1. 判断是 ops-site 落后还是主站打穿：检查近期主站 PR 是否有 `model/<table>.go` 字段变更或迁移
+2. 如主站升级合理 → 走 D7 主站升级灰度流程，ops-site 同步更新 reflect golden（`go test ./internal/schemaassert/ -update`）后重新部署
+3. 如疑似主站误改 → 通报主站团队回滚
+
+> 漂移行数过多时 stdout 仅打前 50 条，全量在 `/tmp/ops-site-schema-drift-<UTC>.txt`。
+> 阈值可通过 `OPS_SITE_SCHEMA_ASSERT_DIFF_PAGE_SIZE` env 调整。
+
+---
+
 **License**: 遵循 new-api 主项目许可证（MIT）。
