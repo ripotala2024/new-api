@@ -66,7 +66,12 @@ var serveCmd = &cobra.Command{
 		}
 
 		// 3. 执行 schema 断言
-		var executor schemaassert.SqlExecutor = client
+		// 注意：不能直接 `var executor SqlExecutor = client`，
+		// 当 client==nil(*Client) 时会生成非 nil interface 导致 Assert 内部 panic
+		var executor schemaassert.SqlExecutor
+		if client != nil {
+			executor = client
+		}
 		if cfg.Mode == "prod" && executor == nil {
 			return fmt.Errorf("sql_executor must be wired in prod mode")
 		}
