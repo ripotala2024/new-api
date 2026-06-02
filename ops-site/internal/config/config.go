@@ -16,19 +16,26 @@ type Config struct {
 	SecretKey      string
 	MainStationURL string
 	LogLevel       string
+	// SqlExec readonly client (Story 0.3)
+	AdminTokenBootstrap   string
+	SqlExecMaxConcurrency int
+	SqlExecTimeoutMs      int
 }
 
 func Load() (*Config, error) {
 	_ = godotenv.Load()
 
 	cfg := &Config{
-		Mode:           getEnv("OPS_SITE_MODE", "prod"),
-		Port:           getEnvInt("OPS_SITE_PORT", 3001),
-		DBPath:         getEnv("OPS_SITE_DB_PATH", "./data/ops.db"),
-		ArchiveDir:     getEnv("OPS_SITE_ARCHIVE_DIR", "./data/archives"),
-		SecretKey:      getEnv("OPS_SITE_SECRET_KEY", ""),
-		MainStationURL: getEnv("OPS_SITE_MAIN_STATION_URL", "http://localhost:3000"),
-		LogLevel:       getEnv("OPS_SITE_LOG_LEVEL", "info"),
+		Mode:                  getEnv("OPS_SITE_MODE", "prod"),
+		Port:                  getEnvInt("OPS_SITE_PORT", 3001),
+		DBPath:                getEnv("OPS_SITE_DB_PATH", "./data/ops.db"),
+		ArchiveDir:            getEnv("OPS_SITE_ARCHIVE_DIR", "./data/archives"),
+		SecretKey:             getEnv("OPS_SITE_SECRET_KEY", ""),
+		MainStationURL:        getEnv("OPS_SITE_MAIN_STATION_URL", "http://localhost:3000"),
+		LogLevel:              getEnv("OPS_SITE_LOG_LEVEL", "info"),
+		AdminTokenBootstrap:   getEnv("OPS_SITE_ADMIN_TOKEN_BOOTSTRAP", ""),
+		SqlExecMaxConcurrency: getEnvInt("OPS_SITE_SQLEXEC_MAX_CONCURRENCY", 4),
+		SqlExecTimeoutMs:      getEnvInt("OPS_SITE_SQLEXEC_TIMEOUT_MS", 5000),
 	}
 
 	if err := cfg.validate(); err != nil {
