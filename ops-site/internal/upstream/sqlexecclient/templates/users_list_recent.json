@@ -1,0 +1,19 @@
+{
+  "name": "users_list_recent",
+  "db_op": "query",
+  "sql_text": "SELECT id, username, display_name, role, status, created_time FROM users ORDER BY created_time DESC LIMIT ?",
+  "params": [
+    {
+      "name": "limit",
+      "type": "int",
+      "required": true,
+      "max": 1000,
+      "default": 50
+    }
+  ],
+  "description": "List recent users for W0 PoC",
+  "min_role": "admin",
+  "max_rows": 1000,
+  "timeout_ms": 5000,
+  "enabled": true
+}

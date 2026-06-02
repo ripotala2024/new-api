@@ -1,0 +1,25 @@
+{
+  "name": "channels_list_enabled",
+  "db_op": "query",
+  "sql_text": "SELECT id, name, type, status, base_url, models, \"group\" FROM channels WHERE status = ? ORDER BY id LIMIT ?",
+  "params": [
+    {
+      "name": "status",
+      "type": "int",
+      "required": true,
+      "default": 1
+    },
+    {
+      "name": "limit",
+      "type": "int",
+      "required": true,
+      "max": 1000,
+      "default": 100
+    }
+  ],
+  "description": "List enabled channels for W0 PoC",
+  "min_role": "admin",
+  "max_rows": 1000,
+  "timeout_ms": 5000,
+  "enabled": true
+}

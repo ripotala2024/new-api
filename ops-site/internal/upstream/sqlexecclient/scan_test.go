@@ -104,12 +104,12 @@ func TestScanRows_TimeField(t *testing.T) {
 	}
 }
 
-// func TestLoadTemplates(t *testing.T) {
-// 	templates, err := LoadTemplates()
-// 	if err != nil {
-// 		t.Fatalf("LoadTemplates failed: %v", err)
-// 	}
-// 	if len(templates) != 6 {
-// 		t.Errorf("expected 6 templates, got %d", len(templates))
-// 	}
-// }
+func TestLoadTemplates(t *testing.T) {
+	templates, err := LoadTemplates()
+	if err != nil {
+		t.Fatalf("LoadTemplates failed: %v", err)
+	}
+	if len(templates) != 6 {
+		t.Errorf("expected 6 templates, got %d", len(templates))
+	}
+}

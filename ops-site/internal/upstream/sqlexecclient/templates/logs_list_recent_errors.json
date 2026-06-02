@@ -1,0 +1,32 @@
+{
+  "name": "logs_list_recent_errors",
+  "db_op": "query",
+  "sql_text": "SELECT id, user_id, channel_id, model_name, type, content, created_at FROM logs WHERE type = ? AND created_at > ? ORDER BY created_at DESC LIMIT ?",
+  "params": [
+    {
+      "name": "type",
+      "type": "int",
+      "required": true,
+      "default": 2,
+      "description": "log type (2=error)"
+    },
+    {
+      "name": "since",
+      "type": "string",
+      "required": true,
+      "description": "timestamp filter (e.g. 2026-06-01 00:00:00)"
+    },
+    {
+      "name": "limit",
+      "type": "int",
+      "required": true,
+      "max": 1000,
+      "default": 200
+    }
+  ],
+  "description": "List recent error logs for W0 PoC",
+  "min_role": "admin",
+  "max_rows": 1000,
+  "timeout_ms": 5000,
+  "enabled": true
+}

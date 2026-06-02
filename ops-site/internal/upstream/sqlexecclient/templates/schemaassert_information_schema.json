@@ -1,0 +1,18 @@
+{
+  "name": "schemaassert_information_schema",
+  "db_op": "query",
+  "sql_text": "SELECT column_name, data_type, is_nullable, character_maximum_length FROM information_schema.columns WHERE table_name = ? ORDER BY ordinal_position",
+  "params": [
+    {
+      "name": "table_name",
+      "type": "string",
+      "required": true,
+      "max_length": 64
+    }
+  ],
+  "description": "Query PG information_schema for schema assertion",
+  "min_role": "admin",
+  "max_rows": 200,
+  "timeout_ms": 5000,
+  "enabled": true
+}
