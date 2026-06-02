@@ -107,3 +107,4 @@ tests/**/*.jpg
 token_estimator_test.go
 skills-lock.json
 .gstack/
+node_modules
