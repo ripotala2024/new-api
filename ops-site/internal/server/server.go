@@ -1,6 +1,9 @@
 package server
 
 import (
+	"io/fs"
+	"net/http"
+
 	"github.com/gin-gonic/gin"
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
 )
@@ -28,6 +31,22 @@ func NewRouter(cfg *config.Config) *gin.Engine {
 				"mode":    cfg.Mode,
 			},
 		})
+	})
+
+	// 静态资源：/assets/* → embed://web_dist/assets/*
+	sub, err := fs.Sub(WebDist, "web_dist")
+	if err == nil {
+		router.StaticFS("/assets", http.FS(sub))
+	}
+
+	// SPA fallback：所有未匹配路径返回 index.html
+	router.NoRoute(func(c *gin.Context) {
+		data, err := WebDist.ReadFile("web_dist/index.html")
+		if err != nil {
+			c.String(http.StatusNotFound, "index.html not found")
+			return
+		}
+		c.Data(http.StatusOK, "text/html; charset=utf-8", data)
 	})
 
 	// TODO: Story 0.5+ 路由组
