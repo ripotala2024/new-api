@@ -336,16 +336,72 @@ RegisterJob → Start
 
 ### Agent Model Used
 
-（dev-story 阶段填入：模型 ID + 版本）
+Claude Opus 4.7 (claude-opus-4-8[1m]) + Claude Sonnet 4.6（子代理）
 
 ### Debug Log References
 
-（dev-story 阶段填入）
+- `/tmp/ops-smoke.log` — W0 PoC K4 冒烟运行日志
 
 ### Completion Notes List
 
-（dev-story 阶段填入：实现差异 / 决策 / 后续 story 应注意的事项；含 W0 PoC K4 5 分钟集成冒烟实测结果）
+**实现差异与决策：**
+
+1. **gocron `@every` 语法支持**：计划中 scheduler 只处理标准 5 字段 cron，但单测需要 `@every 100ms` 才能在毫秒级验证。在 `scheduler.go` 中增加了前缀检测，`@every Xs` 路由到 `gocron.DurationJob`，标准表达式走 `gocron.CronJob`。这使得 `JobSpec.Schedule` 同时支持两种格式。
+
+2. **nil interface panic 修复**：原 `main.go` 将 nil `*sqlexecclient.Client` 直接赋给 `schemaassert.SqlExecutor` 接口，产生非 nil interface 包裹 nil 指针，导致 dev 模式启动 panic。修复为显式 nil 检查后再赋值（`fix(0.5): fix nil interface panic in schemaassert when no admin token`）。这是 Go 经典 nil interface 陷阱，后续 story 如有类似模式需注意。
+
+3. **common.Marshal 替换 encoding/json**：hooks.go 中按主站 CLAUDE.md Rule 1，JSON marshal 调用换为 `common.Marshal`（`github.com/QuantumNous/new-api/common`）。
+
+4. **SQLite in-memory 测试配置**：单测改用 `file::memory:?cache=shared` 替代 `:memory:`，保证多 goroutine（wrappedRun 异步写入）共享同一 DB 连接，避免竞态。
+
+5. **前端路由 routeTree.gen.ts**：TanStack Router 文件系统路由在 `_admin/cron-status.tsx` 创建后需要更新 `routeTree.gen.ts` 才能让 `createFileRoute('/_admin/cron-status')` 通过 TS 类型检查。已手动补入路由映射。
+
+**后续 story 注意事项：**
+- Story 0.7 接入告警：仅替换 `internal/alert/stub.go` 中 `New()` 函数的实现，`Alerter` 接口签名不变
+- 新业务 job（probe/balance 等）：只需 `cron.RegisterJob` 一行，不需要修改调度器本身
+- `/cron-status` 页的 sidebar 入口：由后续 dashboard story 统一规划，本 story 已预留 URL 直达
+
+**W0 PoC K4 集成冒烟（2026-06-03 07:32~07:38 UTC+8）：**
+
+| 判据 | 验证命令 | 实测结果 |
+|---|---|---|
+| dummy_tick 每分钟跑 1 次 | `SELECT count(*) FROM cron_run_history WHERE job_id='dummy_tick'` | **6**（5 分钟内 ✅）|
+| 全部成功 | `SELECT status, count(*) ... GROUP BY status` | **success \| 6 ✅** |
+| OnError 未误触发 | `grep '[alert-stub]' /tmp/ops-smoke.log` | **0 行 ✅** |
+| Reconcile 兜底 | 重启后 `WHERE status='running'` | **0 行 ✅**（reconciled=0 启动日志）|
+
+**K4: PASS** — 2026-06-03
 
 ### File List
 
-（dev-story 阶段填入：本 story 创建/修改的文件清单）
+**新建文件：**
+- `ops-site/internal/alert/types.go`
+- `ops-site/internal/alert/stub.go`
+- `ops-site/internal/cron/types.go`
+- `ops-site/internal/cron/errors.go`
+- `ops-site/internal/cron/runner.go`
+- `ops-site/internal/cron/scheduler.go`
+- `ops-site/internal/cron/hooks.go`
+- `ops-site/internal/cron/jobs/dummytick/runner.go`
+- `ops-site/internal/cron/scheduler_test.go`
+- `ops-site/internal/cron/runner_test.go`
+- `ops-site/internal/repo/opsdb/cron_repo.go`
+- `ops-site/internal/service/cron/runs.go`
+- `ops-site/internal/handler/cron/runs.go`
+- `ops-site/scripts/check_no_ticker.sh`
+- `ops-site/web/src/features/cron/types.ts`
+- `ops-site/web/src/features/cron/api.ts`
+- `ops-site/web/src/features/cron/components/JobsTable.tsx`
+- `ops-site/web/src/features/cron/components/RunsRow.tsx`
+- `ops-site/web/src/lib/notify.ts`
+- `ops-site/web/src/routes/_admin/cron-status.tsx`
+
+**修改文件：**
+- `ops-site/go.mod` / `go.sum`（引入 gocron v2）
+- `ops-site/internal/config/config.go`（4 个 cron 字段）
+- `ops-site/internal/server/server.go`（NewRouter 接收 db，注册 /api/cron-* 路由）
+- `ops-site/cmd/ops-site/main.go`（接入 alert+cron，graceful shutdown，nil interface 修复）
+- `ops-site/.env.example`（4 行 cron 注释）
+- `ops-site/CLAUDE.md`（关键 env 变量同步）
+- `ops-site/scripts/build.sh`（接入 check_no_ticker.sh）
+- `ops-site/web/src/routeTree.gen.ts`（补入 _admin/cron-status 路由映射）
