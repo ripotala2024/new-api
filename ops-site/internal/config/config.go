@@ -25,25 +25,34 @@ type Config struct {
 	AdminAPITimeoutMs    int    // OPS_SITE_ADMIN_API_TIMEOUT_MS, 默认 5000，硬上限 5000
 	AdminAPIBackoffMs    string // OPS_SITE_ADMIN_API_BACKOFF_MS, 逗号分隔，默认 "100,500,2000"
 	AdminUserIdBootstrap string // OPS_SITE_ADMIN_USER_ID, 仅 bootstrap-secret-store 子命令使用
+	// cron scheduler (Story 0.5)
+	CronFailThreshold        int  // OPS_SITE_CRON_FAIL_THRESHOLD, 默认 3
+	CronStrictThreshold      bool // OPS_SITE_CRON_STRICT_THRESHOLD, 默认 false（宽松模式）
+	CronJobDefaultTimeoutSec int  // OPS_SITE_CRON_JOB_DEFAULT_TIMEOUT_SEC, 默认 60
+	CronShutdownGraceSec     int  // OPS_SITE_CRON_SHUTDOWN_GRACE_SEC, 默认 30
 }
 
 func Load() (*Config, error) {
 	_ = godotenv.Load()
 
 	cfg := &Config{
-		Mode:                  getEnv("OPS_SITE_MODE", "prod"),
-		Port:                  getEnvInt("OPS_SITE_PORT", 3001),
-		DBPath:                getEnv("OPS_SITE_DB_PATH", "./data/ops.db"),
-		ArchiveDir:            getEnv("OPS_SITE_ARCHIVE_DIR", "./data/archives"),
-		SecretKey:             getEnv("OPS_SITE_SECRET_KEY", ""),
-		MainStationURL:        getEnv("OPS_SITE_MAIN_STATION_URL", "http://localhost:3000"),
-		LogLevel:              getEnv("OPS_SITE_LOG_LEVEL", "info"),
-		AdminTokenBootstrap:   getEnv("OPS_SITE_ADMIN_TOKEN_BOOTSTRAP", ""),
-		SqlExecMaxConcurrency: getEnvInt("OPS_SITE_SQLEXEC_MAX_CONCURRENCY", 4),
-		SqlExecTimeoutMs:      getEnvInt("OPS_SITE_SQLEXEC_TIMEOUT_MS", 5000),
-		AdminAPITimeoutMs:     getEnvInt("OPS_SITE_ADMIN_API_TIMEOUT_MS", 5000),
-		AdminAPIBackoffMs:     getEnv("OPS_SITE_ADMIN_API_BACKOFF_MS", "100,500,2000"),
-		AdminUserIdBootstrap:  getEnv("OPS_SITE_ADMIN_USER_ID", ""),
+		Mode:                     getEnv("OPS_SITE_MODE", "prod"),
+		Port:                     getEnvInt("OPS_SITE_PORT", 3001),
+		DBPath:                   getEnv("OPS_SITE_DB_PATH", "./data/ops.db"),
+		ArchiveDir:               getEnv("OPS_SITE_ARCHIVE_DIR", "./data/archives"),
+		SecretKey:                getEnv("OPS_SITE_SECRET_KEY", ""),
+		MainStationURL:           getEnv("OPS_SITE_MAIN_STATION_URL", "http://localhost:3000"),
+		LogLevel:                 getEnv("OPS_SITE_LOG_LEVEL", "info"),
+		AdminTokenBootstrap:      getEnv("OPS_SITE_ADMIN_TOKEN_BOOTSTRAP", ""),
+		SqlExecMaxConcurrency:    getEnvInt("OPS_SITE_SQLEXEC_MAX_CONCURRENCY", 4),
+		SqlExecTimeoutMs:         getEnvInt("OPS_SITE_SQLEXEC_TIMEOUT_MS", 5000),
+		AdminAPITimeoutMs:        getEnvInt("OPS_SITE_ADMIN_API_TIMEOUT_MS", 5000),
+		AdminAPIBackoffMs:        getEnv("OPS_SITE_ADMIN_API_BACKOFF_MS", "100,500,2000"),
+		AdminUserIdBootstrap:     getEnv("OPS_SITE_ADMIN_USER_ID", ""),
+		CronFailThreshold:        getEnvInt("OPS_SITE_CRON_FAIL_THRESHOLD", 3),
+		CronStrictThreshold:      getEnvBool("OPS_SITE_CRON_STRICT_THRESHOLD", false),
+		CronJobDefaultTimeoutSec: getEnvInt("OPS_SITE_CRON_JOB_DEFAULT_TIMEOUT_SEC", 60),
+		CronShutdownGraceSec:     getEnvInt("OPS_SITE_CRON_SHUTDOWN_GRACE_SEC", 30),
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -109,4 +118,12 @@ func getEnvInt(key string, fallback int) int {
 		}
 	}
 	return fallback
+}
+
+func getEnvBool(key string, fallback bool) bool {
+	val := os.Getenv(key)
+	if val == "" {
+		return fallback
+	}
+	return val == "true" || val == "1" || val == "yes"
 }
