@@ -2,6 +2,7 @@ package opsdb
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
@@ -17,6 +18,11 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 		return nil, fmt.Errorf("opsdb: cfg.DBPath is empty")
 	}
 	dsn := filepath.Clean(cfg.DBPath)
+	if dir := filepath.Dir(dsn); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("opsdb: create parent dir %s: %w", dir, err)
+		}
+	}
 	logLevel := logger.Warn
 	if cfg.Mode == "dev" {
 		logLevel = logger.Info
