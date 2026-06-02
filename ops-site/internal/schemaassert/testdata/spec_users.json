@@ -1,0 +1,140 @@
+{
+  "TableName": "users",
+  "Columns": [
+    {
+      "Name": "id",
+      "SQLType": "bigint"
+    },
+    {
+      "Name": "username",
+      "SQLType": "text"
+    },
+    {
+      "Name": "password",
+      "SQLType": "text"
+    },
+    {
+      "Name": "original_password",
+      "SQLType": "text"
+    },
+    {
+      "Name": "display_name",
+      "SQLType": "text"
+    },
+    {
+      "Name": "role",
+      "SQLType": "integer"
+    },
+    {
+      "Name": "status",
+      "SQLType": "integer"
+    },
+    {
+      "Name": "email",
+      "SQLType": "text"
+    },
+    {
+      "Name": "github_id",
+      "SQLType": "text"
+    },
+    {
+      "Name": "discord_id",
+      "SQLType": "text"
+    },
+    {
+      "Name": "oidc_id",
+      "SQLType": "text"
+    },
+    {
+      "Name": "wechat_id",
+      "SQLType": "text"
+    },
+    {
+      "Name": "telegram_id",
+      "SQLType": "text"
+    },
+    {
+      "Name": "verification_code",
+      "SQLType": "text"
+    },
+    {
+      "Name": "access_token",
+      "SQLType": "character"
+    },
+    {
+      "Name": "quota",
+      "SQLType": "integer"
+    },
+    {
+      "Name": "used_quota",
+      "SQLType": "integer"
+    },
+    {
+      "Name": "request_count",
+      "SQLType": "integer"
+    },
+    {
+      "Name": "group",
+      "SQLType": "character varying"
+    },
+    {
+      "Name": "tag",
+      "SQLType": "character varying"
+    },
+    {
+      "Name": "aff_code",
+      "SQLType": "character varying"
+    },
+    {
+      "Name": "aff_count",
+      "SQLType": "integer"
+    },
+    {
+      "Name": "aff_quota",
+      "SQLType": "integer"
+    },
+    {
+      "Name": "aff_history",
+      "SQLType": "integer"
+    },
+    {
+      "Name": "inviter_id",
+      "SQLType": "integer"
+    },
+    {
+      "Name": "deleted_at",
+      "SQLType": "text"
+    },
+    {
+      "Name": "linux_do_id",
+      "SQLType": "text"
+    },
+    {
+      "Name": "setting",
+      "SQLType": "text"
+    },
+    {
+      "Name": "remark",
+      "SQLType": "character varying"
+    },
+    {
+      "Name": "stripe_customer",
+      "SQLType": "character varying"
+    },
+    {
+      "Name": "created_at",
+      "SQLType": "bigint"
+    },
+    {
+      "Name": "last_login_at",
+      "SQLType": "bigint"
+    }
+  ],
+  "PKFields": null,
+  "Uniques": [
+    [
+      "access_token",
+      "aff_code"
+    ]
+  ]
+}
