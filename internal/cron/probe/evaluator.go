@@ -77,7 +77,9 @@ func (e *Evaluator) EvaluateAll(ctx context.Context, channelIDs []int64) ([]Rule
 			}
 			hit, err := e.evaluateRule(ctx, rule, channelID)
 			if err != nil {
-				// 单个规则评估失败不中断整体评估
+				// 记录错误但继续评估（故障隔离）
+				// TODO: 添加日志框架后记录
+				// logger.Errorf("evaluate rule %d (%s) for channel %d: %v", rule.ID, rule.Name, channelID, err)
 				continue
 			}
 			if hit != nil {
