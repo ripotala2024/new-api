@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/QuantumNous/new-api/ops-site/internal/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/audit"
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron"
@@ -100,11 +99,8 @@ var serveCmd = &cobra.Command{
 			return fmt.Errorf("%d drifts detected (fail-fast)", len(diffs))
 		}
 
-		// 3b. 初始化 alert stub（Story 0.7 接入时替换实现）
-		alerter := alert.New()
-
-		// 3c. 初始化 cron 调度器
-		cron.Init(db, alerter, cfg)
+		// 3b. 初始化 cron 调度器（alert.Init 在 Task 5 接入）
+		cron.Init(db, cfg)
 
 		// 注册 W0 PoC dummy_tick job
 		if err := cron.RegisterJob(cron.JobSpec{
