@@ -16,6 +16,7 @@ import { Route as ModeltestIndexRouteImport } from './routes/modeltest/index'
 import { Route as DashboardIndexRouteImport } from './routes/dashboard/index'
 import { Route as ChannelIndexRouteImport } from './routes/channel/index'
 import { Route as BalanceIndexRouteImport } from './routes/balance/index'
+import { Route as AuditIndexRouteImport } from './routes/audit/index'
 import { Route as AdminCronStatusRouteImport } from './routes/_admin/cron-status'
 
 const IndexRoute = IndexRouteImport.update({
@@ -53,6 +54,11 @@ const BalanceIndexRoute = BalanceIndexRouteImport.update({
   path: '/balance/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuditIndexRoute = AuditIndexRouteImport.update({
+  id: '/audit/',
+  path: '/audit/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AdminCronStatusRoute = AdminCronStatusRouteImport.update({
   id: '/_admin/cron-status',
   path: '/cron-status',
@@ -62,6 +68,7 @@ const AdminCronStatusRoute = AdminCronStatusRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/cron-status': typeof AdminCronStatusRoute
+  '/audit/': typeof AuditIndexRoute
   '/balance/': typeof BalanceIndexRoute
   '/channel/': typeof ChannelIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
@@ -72,6 +79,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/cron-status': typeof AdminCronStatusRoute
+  '/audit': typeof AuditIndexRoute
   '/balance': typeof BalanceIndexRoute
   '/channel': typeof ChannelIndexRoute
   '/dashboard': typeof DashboardIndexRoute
@@ -83,6 +91,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/_admin/cron-status': typeof AdminCronStatusRoute
+  '/audit/': typeof AuditIndexRoute
   '/balance/': typeof BalanceIndexRoute
   '/channel/': typeof ChannelIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
@@ -95,6 +104,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/cron-status'
+    | '/audit/'
     | '/balance/'
     | '/channel/'
     | '/dashboard/'
@@ -105,6 +115,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/cron-status'
+    | '/audit'
     | '/balance'
     | '/channel'
     | '/dashboard'
@@ -115,6 +126,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/_admin/cron-status'
+    | '/audit/'
     | '/balance/'
     | '/channel/'
     | '/dashboard/'
@@ -126,6 +138,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AdminCronStatusRoute: typeof AdminCronStatusRoute
+  AuditIndexRoute: typeof AuditIndexRoute
   BalanceIndexRoute: typeof BalanceIndexRoute
   ChannelIndexRoute: typeof ChannelIndexRoute
   DashboardIndexRoute: typeof DashboardIndexRoute
@@ -185,6 +198,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof BalanceIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/audit/': {
+      id: '/audit/'
+      path: '/audit'
+      fullPath: '/audit/'
+      preLoaderRoute: typeof AuditIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_admin/cron-status': {
       id: '/_admin/cron-status'
       path: '/cron-status'
@@ -198,6 +218,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdminCronStatusRoute: AdminCronStatusRoute,
+  AuditIndexRoute: AuditIndexRoute,
   BalanceIndexRoute: BalanceIndexRoute,
   ChannelIndexRoute: ChannelIndexRoute,
   DashboardIndexRoute: DashboardIndexRoute,

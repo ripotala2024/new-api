@@ -30,6 +30,8 @@ type Config struct {
 	CronStrictThreshold      bool // OPS_SITE_CRON_STRICT_THRESHOLD, 默认 false（宽松模式）
 	CronJobDefaultTimeoutSec int  // OPS_SITE_CRON_JOB_DEFAULT_TIMEOUT_SEC, 默认 60
 	CronShutdownGraceSec     int  // OPS_SITE_CRON_SHUTDOWN_GRACE_SEC, 默认 30
+	// audit list (Story 0.6)
+	AuditListPageSizeMax int // OPS_SITE_AUDIT_LIST_PAGE_SIZE_MAX, 默认 50，硬上限 50
 }
 
 func Load() (*Config, error) {
@@ -53,6 +55,13 @@ func Load() (*Config, error) {
 		CronStrictThreshold:      getEnvBool("OPS_SITE_CRON_STRICT_THRESHOLD", false),
 		CronJobDefaultTimeoutSec: getEnvInt("OPS_SITE_CRON_JOB_DEFAULT_TIMEOUT_SEC", 60),
 		CronShutdownGraceSec:     getEnvInt("OPS_SITE_CRON_SHUTDOWN_GRACE_SEC", 30),
+		AuditListPageSizeMax: func() int {
+			v := getEnvInt("OPS_SITE_AUDIT_LIST_PAGE_SIZE_MAX", 50)
+			if v > 50 {
+				return 50
+			}
+			return v
+		}(),
 	}
 
 	if err := cfg.validate(); err != nil {
