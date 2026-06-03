@@ -28,28 +28,15 @@ type cacheEntry struct {
 }
 
 // authCache 全局 cache 实例
-var (
-	authCache     sync.Map
-	cleanerOnce   sync.Once
-	cleanerTicker *time.Ticker
-)
+var authCache sync.Map
 
 // MainStationAuth 主站鉴权 middleware
 // 落地路径：D2.1 复用主站 admin 登录；不引入二套登录系统；缓存防雪崩 60s
 func MainStationAuth(cfg *config.Config) gin.HandlerFunc {
-	// 启动后台清理 goroutine（仅一次）
-	if cfg.AuthCacheTTLSec > 0 {
-		cleanerOnce.Do(func() {
-			cleanerTicker = time.NewTicker(30 * time.Second)
-			go cleanAuthCache(cleanerTicker)
-		})
-	}
-
 	return func(c *gin.Context) {
 		// Step 1: 提取凭据
 		token := c.GetHeader("Authorization")
 		if token != "" {
-			// 去掉 "Bearer " 前缀
 			if len(token) > 7 && token[:7] == "Bearer " {
 				token = token[7:]
 			}
@@ -57,7 +44,6 @@ func MainStationAuth(cfg *config.Config) gin.HandlerFunc {
 		userIDHeader := c.GetHeader("New-Api-User")
 		cookie := c.GetHeader("Cookie")
 
-		// 生成 cache key（hash 凭据）
 		cacheKey := generateCacheKey(token, userIDHeader, cookie)
 
 		// Step 2: cache 命中检查
@@ -65,16 +51,16 @@ func MainStationAuth(cfg *config.Config) gin.HandlerFunc {
 			if cached, ok := authCache.Load(cacheKey); ok {
 				entry := cached.(cacheEntry)
 				if time.Now().Before(entry.ExpireAt) {
-					// cache hit
 					c.Set("id", entry.User.ID)
 					c.Set("username", entry.User.Username)
 					c.Set("role", entry.User.Role)
 					c.Next()
 					return
 				}
-				// 过期则删除
 				authCache.Delete(cacheKey)
 			}
+			// 懒清理：cache miss 时顺带扫一遍过期项，防内存泄漏
+			evictExpired()
 		}
 
 		// Step 3: cache 穿透，调主站 /api/user/self
@@ -113,6 +99,17 @@ func MainStationAuth(cfg *config.Config) gin.HandlerFunc {
 		c.Set("role", user.Role)
 		c.Next()
 	}
+}
+
+// evictExpired 懒清理过期 cache 项
+func evictExpired() {
+	now := time.Now()
+	authCache.Range(func(key, value interface{}) bool {
+		if now.After(value.(cacheEntry).ExpireAt) {
+			authCache.Delete(key)
+		}
+		return true
+	})
 }
 
 // callMainStationAuth 调用主站 /api/user/self
@@ -177,20 +174,6 @@ func generateCacheKey(token, userIDHeader, cookie string) string {
 	h.Write([]byte(userIDHeader))
 	h.Write([]byte(cookie))
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-// cleanAuthCache 后台清理过期 cache
-func cleanAuthCache(ticker *time.Ticker) {
-	for range ticker.C {
-		now := time.Now()
-		authCache.Range(func(key, value interface{}) bool {
-			entry := value.(cacheEntry)
-			if now.After(entry.ExpireAt) {
-				authCache.Delete(key)
-			}
-			return true
-		})
-	}
 }
 
 // resolveHTTPStatus 根据 errCode 返回 HTTP 状态码
