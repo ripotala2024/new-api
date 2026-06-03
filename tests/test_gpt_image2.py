@@ -74,3 +74,33 @@ def load_config(args: argparse.Namespace) -> dict:
         "max_retries": max_retries,
         "output_dir": output_dir,
     }
+
+
+def load_prompts(args: argparse.Namespace) -> List[str]:
+    """
+    从命令行参数或文件加载 prompts 列表
+    - 单个 prompt：从 args.prompt
+    - 批量 prompts：从 args.prompts_file（每行一个，跳过空行和 # 开头的行）
+    """
+    if args.prompt:
+        return [args.prompt]
+
+    if args.prompts_file:
+        if not os.path.exists(args.prompts_file):
+            raise FileNotFoundError(f"Prompts 文件不存在: {args.prompts_file}")
+
+        prompts = []
+        with open(args.prompts_file, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                # 跳过空行和注释
+                if line and not line.startswith("#"):
+                    prompts.append(line)
+
+        if not prompts:
+            raise ValueError(f"Prompts 文件为空或只有注释: {args.prompts_file}")
+
+        return prompts
+
+    # 不应该到达这里（argparse 会在 main() 中验证）
+    raise ValueError("必须提供 prompt 或 --prompts-file 之一")
