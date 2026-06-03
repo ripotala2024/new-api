@@ -1,0 +1,94 @@
+// ops-site/internal/repo/mainstation/channelcache/cache.go
+package channelcache
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/cron/probe"
+	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
+)
+
+// SQLExecClient 接口抽象（方便测试）
+type SQLExecClient interface {
+	Exec(ctx context.Context, name string, params map[string]any) (*sqlexecclient.QueryResult, error)
+}
+
+// ChannelCache 渠道列表缓存
+type ChannelCache struct {
+	mu         sync.RWMutex
+	client     SQLExecClient
+	channels   []*probe.Channel
+	lastUpdate time.Time
+	ttl        time.Duration
+}
+
+// NewChannelCache 创建缓存实例
+func NewChannelCache(client SQLExecClient, ttl time.Duration) *ChannelCache {
+	if ttl == 0 {
+		ttl = 60 * time.Second // 默认 60s
+	}
+	return &ChannelCache{
+		client: client,
+		ttl:    ttl,
+	}
+}
+
+// GetEnabled 获取 enabled 渠道列表（带 TTL 缓存）
+func (c *ChannelCache) GetEnabled(ctx context.Context) ([]*probe.Channel, error) {
+	c.mu.RLock()
+	if time.Since(c.lastUpdate) < c.ttl && c.channels != nil {
+		channels := c.channels
+		c.mu.RUnlock()
+		return channels, nil
+	}
+	c.mu.RUnlock()
+
+	// 缓存过期，重新获取
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// Double-check: 可能其他 goroutine 已更新
+	if time.Since(c.lastUpdate) < c.ttl && c.channels != nil {
+		return c.channels, nil
+	}
+
+	// 通过 sqlexecclient 查询
+	result, err := c.client.Exec(ctx, "tpl.channels.list_enabled", map[string]any{
+		"status": 1,
+		"limit":  1000,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// 解析为 Channel 列表（ScanRows 需要非指针类型）
+	var channelValues []probe.Channel
+	truncated, err := sqlexecclient.ScanRows(result, &channelValues)
+	if err != nil {
+		return nil, err
+	}
+
+	// Truncated 时记录警告但继续使用（1000 渠道已经很多）
+	if truncated {
+		// log.Printf("[channelcache] WARNING: channel list truncated at 1000")
+	}
+
+	// 转换为指针切片
+	channels := make([]*probe.Channel, len(channelValues))
+	for i := range channelValues {
+		channels[i] = &channelValues[i]
+	}
+
+	c.channels = channels
+	c.lastUpdate = time.Now()
+	return channels, nil
+}
+
+// Invalidate 立即失效缓存（供 Story 1.3/1.5 写动作后调用）
+func (c *ChannelCache) Invalidate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastUpdate = time.Time{} // 设为零值，下次必定过期
+}
