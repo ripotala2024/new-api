@@ -37,10 +37,13 @@ func NewRouter(cfg *config.Config, db *gorm.DB) *gin.Engine {
 		})
 	})
 
-	// 静态资源：/assets/* → embed://web_dist/assets/*
+	// 静态资源：直接挂根路径，让 embed FS 按原始路径提供
 	sub, err := fs.Sub(WebDist, "web_dist")
 	if err == nil {
-		router.StaticFS("/assets", http.FS(sub))
+		fileServer := http.FileServer(http.FS(sub))
+		router.GET("/static/*filepath", func(c *gin.Context) {
+			fileServer.ServeHTTP(c.Writer, c.Request)
+		})
 	}
 
 	// SPA fallback：所有未匹配路径返回 index.html
