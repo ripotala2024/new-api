@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/alert"
+	"github.com/QuantumNous/new-api/ops-site/internal/audit"
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron/jobs/dummytick"
@@ -48,6 +49,9 @@ var serveCmd = &cobra.Command{
 			return fmt.Errorf("opsdb migrate failed: %w", err)
 		}
 		log.Printf("[ops-site] opsdb opened (path=%s, applied=%d)", cfg.DBPath, applied)
+
+		// 初始化 audit 包级全局 db（供 audit.Write 使用）
+		audit.Init(db)
 
 		// 2. 创建 sqlexecclient（用于 schema 断言）
 		client, err := sqlexecclient.New(&sqlexecclient.Config{

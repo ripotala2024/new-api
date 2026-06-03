@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
+	audithandler "github.com/QuantumNous/new-api/ops-site/internal/handler/audit"
 	cronhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/cron"
 )
 
@@ -58,5 +59,18 @@ func NewRouter(cfg *config.Config, db *gorm.DB) *gin.Engine {
 	api.GET("/cron-runs", cronH.GetRuns)
 	api.GET("/cron-jobs", cronH.GetJobs)
 
+	// audit-logs（Story 0.8 接入真实 AdminAuth 时替换此 stub）
+	auditH := audithandler.New(db)
+	api.GET("/audit-logs", stubAdminAuth(), auditH.List)
+
 	return router
+}
+
+// stubAdminAuth 是 Story 0.8 真实鉴权的占位；透传所有请求并注入管理员 role。
+func stubAdminAuth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Set("id", 0)
+		c.Set("role", "admin")
+		c.Next()
+	}
 }

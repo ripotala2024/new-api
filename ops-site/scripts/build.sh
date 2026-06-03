@@ -11,6 +11,8 @@ bash ./scripts/check_no_automigrate.sh
 bash ./scripts/check_no_secret_env_read.sh
 # 铁律 4 静态扫描：写主站必经 writeWithAudit（Story 0.4）
 bash ./scripts/check_audit_before_write.sh
+# 铁律 §11.1 静态扫描：adminclient 写动作前必有 audit.Write（Story 0.6）
+bash ./scripts/check_audit_not_bypassed.sh
 
 echo "==> Building frontend..."
 cd web
