@@ -34,6 +34,9 @@ type Config struct {
 	AuditListPageSizeMax int // OPS_SITE_AUDIT_LIST_PAGE_SIZE_MAX, 默认 50，硬上限 50
 	// alert dispatcher (Story 0.7)
 	Alert AlertConfig
+	// auth (Story 0.8)
+	AuthCacheTTLSec         int    // OPS_SITE_AUTH_CACHE_TTL_SEC, 默认 60，下限 0 上限 300
+	MainStationAuthEndpoint string // OPS_SITE_MAIN_STATION_AUTH_ENDPOINT, 默认 /api/user/self
 }
 
 type AlertConfig struct {
@@ -81,6 +84,17 @@ func Load() (*Config, error) {
 			FallbackSMTPPort: getEnv("OPS_SITE_ALERT_FALLBACK_SMTP_PORT", "587"),
 			FallbackSMTPUser: getEnv("OPS_SITE_ALERT_FALLBACK_SMTP_USER", ""),
 		},
+		AuthCacheTTLSec: func() int {
+			v := getEnvInt("OPS_SITE_AUTH_CACHE_TTL_SEC", 60)
+			if v < 0 {
+				return 0
+			}
+			if v > 300 {
+				return 300
+			}
+			return v
+		}(),
+		MainStationAuthEndpoint: getEnv("OPS_SITE_MAIN_STATION_AUTH_ENDPOINT", "/api/user/self"),
 	}
 
 	if err := cfg.validate(); err != nil {

@@ -11,6 +11,7 @@ import (
 	alertrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/alert_rule"
 	audithandler "github.com/QuantumNous/new-api/ops-site/internal/handler/audit"
 	cronhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/cron"
+	"github.com/QuantumNous/new-api/ops-site/internal/server/middleware"
 )
 
 // NewRouter 创建并配置 Gin 路由
@@ -57,31 +58,31 @@ func NewRouter(cfg *config.Config, db *gorm.DB) *gin.Engine {
 		c.Data(http.StatusOK, "text/html; charset=utf-8", data)
 	})
 
-	// API 路由组（Story 0.8 接入 AuthRequired 中间件后在此处 Use）
-	api := router.Group("/api")
+	// API 路由组 — 接入 MainStationAuth 中间件（Story 0.8）
+	apiV1 := router.Group("/api/v1")
+	apiV1.Use(middleware.MainStationAuth(cfg))
+
+	// 临时占位 endpoint（W0 PoC K6 冒烟用）
+	apiV1.GET("/portal-links", func(c *gin.Context) {
+		c.JSON(200, gin.H{
+			"success": true,
+			"data":    []interface{}{},
+		})
+	})
+
+	// 已有 API（移到 apiV1 下）
 	cronH := cronhandler.New(db)
-	api.GET("/cron-runs", cronH.GetRuns)
-	api.GET("/cron-jobs", cronH.GetJobs)
+	apiV1.GET("/cron-runs", cronH.GetRuns)
+	apiV1.GET("/cron-jobs", cronH.GetJobs)
 
-	// audit-logs
 	auditH := audithandler.New(db)
-	api.GET("/audit-logs", stubAdminAuth(), auditH.List)
+	apiV1.GET("/audit-logs", auditH.List)
 
-	// alert-rules CRUD
 	alertRuleH := alertrulehandler.New(db)
-	api.GET("/alert-rules", stubAdminAuth(), alertRuleH.List)
-	api.POST("/alert-rules", stubAdminAuth(), alertRuleH.Create)
-	api.PUT("/alert-rules/:id", stubAdminAuth(), alertRuleH.Update)
-	api.DELETE("/alert-rules/:id", stubAdminAuth(), alertRuleH.Delete)
+	apiV1.GET("/alert-rules", alertRuleH.List)
+	apiV1.POST("/alert-rules", alertRuleH.Create)
+	apiV1.PUT("/alert-rules/:id", alertRuleH.Update)
+	apiV1.DELETE("/alert-rules/:id", alertRuleH.Delete)
 
 	return router
-}
-
-// stubAdminAuth 是 Story 0.8 真实鉴权的占位；透传所有请求并注入管理员 role。
-func stubAdminAuth() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		c.Set("id", 0)
-		c.Set("role", "admin")
-		c.Next()
-	}
 }
