@@ -7,16 +7,9 @@ import (
 	"io"
 	"net/http"
 	"time"
-)
 
-// Channel 精简的渠道结构（从 sqlexecclient 获取）
-type Channel struct {
-	ID      int    `json:"id"`
-	Type    int    `json:"type"`
-	Key     string `json:"key"`
-	BaseURL string `json:"base_url"`
-	Models  string `json:"models"`
-}
+	"github.com/QuantumNous/new-api/ops-site/internal/repo/mainstation/channelcache"
+)
 
 // ProbeResult 单次探活结果
 type ProbeResult struct {
@@ -29,7 +22,7 @@ type ProbeResult struct {
 
 // Prober 探活接口
 type Prober interface {
-	Probe(ctx context.Context, channel *Channel) ProbeResult
+	Probe(ctx context.Context, channel *channelcache.Channel) ProbeResult
 }
 
 // DefaultProber 默认探活器实现
@@ -50,7 +43,7 @@ func NewDefaultProber() *DefaultProber {
 }
 
 // Probe 执行探活（OpenAI 兼容上游）
-func (p *DefaultProber) Probe(ctx context.Context, channel *Channel) ProbeResult {
+func (p *DefaultProber) Probe(ctx context.Context, channel *channelcache.Channel) ProbeResult {
 	start := time.Now()
 	result := ProbeResult{}
 

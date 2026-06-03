@@ -6,9 +6,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/QuantumNous/new-api/ops-site/internal/cron/probe"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 )
+
+// Channel 精简的渠道结构（从 sqlexecclient 获取）
+type Channel struct {
+	ID      int    `json:"id"`
+	Type    int    `json:"type"`
+	Key     string `json:"key"`
+	BaseURL string `json:"base_url"`
+	Models  string `json:"models"`
+}
 
 // SQLExecClient 接口抽象（方便测试）
 type SQLExecClient interface {
@@ -19,7 +27,7 @@ type SQLExecClient interface {
 type ChannelCache struct {
 	mu         sync.RWMutex
 	client     SQLExecClient
-	channels   []*probe.Channel
+	channels   []*Channel
 	lastUpdate time.Time
 	ttl        time.Duration
 }
@@ -36,11 +44,11 @@ func NewChannelCache(client SQLExecClient, ttl time.Duration) *ChannelCache {
 }
 
 // GetEnabled 获取 enabled 渠道列表（带 TTL 缓存）
-func (c *ChannelCache) GetEnabled(ctx context.Context) ([]*probe.Channel, error) {
+func (c *ChannelCache) GetEnabled(ctx context.Context) ([]*Channel, error) {
 	c.mu.RLock()
 	if time.Since(c.lastUpdate) < c.ttl && c.channels != nil {
 		// 深拷贝避免调用方修改
-		copied := make([]*probe.Channel, len(c.channels))
+		copied := make([]*Channel, len(c.channels))
 		copy(copied, c.channels)
 		c.mu.RUnlock()
 		return copied, nil
@@ -53,7 +61,7 @@ func (c *ChannelCache) GetEnabled(ctx context.Context) ([]*probe.Channel, error)
 
 	// Double-check: 可能其他 goroutine 已更新
 	if time.Since(c.lastUpdate) < c.ttl && c.channels != nil {
-		copied := make([]*probe.Channel, len(c.channels))
+		copied := make([]*Channel, len(c.channels))
 		copy(copied, c.channels)
 		return copied, nil
 	}
@@ -68,7 +76,7 @@ func (c *ChannelCache) GetEnabled(ctx context.Context) ([]*probe.Channel, error)
 	}
 
 	// 解析为 Channel 列表（ScanRows 需要非指针类型）
-	var channelValues []probe.Channel
+	var channelValues []Channel
 	truncated, err := sqlexecclient.ScanRows(result, &channelValues)
 	if err != nil {
 		return nil, err
@@ -80,7 +88,7 @@ func (c *ChannelCache) GetEnabled(ctx context.Context) ([]*probe.Channel, error)
 	}
 
 	// 转换为指针切片
-	channels := make([]*probe.Channel, len(channelValues))
+	channels := make([]*Channel, len(channelValues))
 	for i := range channelValues {
 		channels[i] = &channelValues[i]
 	}

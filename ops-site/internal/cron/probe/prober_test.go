@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/repo/mainstation/channelcache"
 )
 
 func TestDefaultProber_Probe_Success(t *testing.T) {
@@ -24,7 +26,7 @@ func TestDefaultProber_Probe_Success(t *testing.T) {
 	defer server.Close()
 
 	prober := NewDefaultProber()
-	channel := &Channel{
+	channel := &channelcache.Channel{
 		ID:      1,
 		Type:    1, // OpenAI
 		Key:     "test-key",
@@ -58,7 +60,7 @@ func TestDefaultProber_Probe_HTTPError(t *testing.T) {
 	defer server.Close()
 
 	prober := NewDefaultProber()
-	channel := &Channel{
+	channel := &channelcache.Channel{
 		ID:      1,
 		Key:     "bad-key",
 		BaseURL: server.URL,
@@ -81,7 +83,7 @@ func TestDefaultProber_Probe_Timeout(t *testing.T) {
 	defer server.Close()
 
 	prober := NewDefaultProber()
-	channel := &Channel{
+	channel := &channelcache.Channel{
 		ID:      1,
 		Key:     "test-key",
 		BaseURL: server.URL,
