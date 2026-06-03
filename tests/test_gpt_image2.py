@@ -305,3 +305,100 @@ def generate_image(
 
     print("  ❌ 失败: 重试次数用尽")
     return 0, None
+
+
+def main():
+    """解析参数 → 加载配置 → 循环生成 → 输出统计"""
+    parser = argparse.ArgumentParser(
+        description="GPT Image 2 高分辨率图像生成测试"
+    )
+    parser.add_argument(
+        "prompt",
+        nargs="?",
+        help="单个图像生成提示词"
+    )
+    parser.add_argument(
+        "--prompts-file",
+        help="包含多个提示词的文本文件路径（每行一个）"
+    )
+    parser.add_argument(
+        "--size",
+        type=int,
+        help="图像尺寸（正方形边长，如 2048、3072、4096）"
+    )
+    parser.add_argument(
+        "--quality",
+        choices=["standard", "high"],
+        help="图像质量（默认 high）"
+    )
+    parser.add_argument(
+        "--output-dir",
+        help="输出目录名（相对于 tests/）"
+    )
+    parser.add_argument(
+        "--model",
+        help="模型名称（默认 gpt-image-2）"
+    )
+    parser.add_argument(
+        "--max-retries",
+        type=int,
+        help="最大重试次数（默认 3）"
+    )
+
+    args = parser.parse_args()
+
+    # 验证：必须提供 prompt 或 prompts-file 之一
+    if not args.prompt and not args.prompts_file:
+        parser.error("必须提供 prompt 或 --prompts-file 之一")
+
+    # 加载配置
+    try:
+        config = load_config(args)
+    except ValueError as e:
+        print(str(e))
+        return
+
+    # 加载 prompts
+    try:
+        prompts = load_prompts(args)
+    except (FileNotFoundError, ValueError) as e:
+        print(f"错误: {e}")
+        return
+
+    total = len(prompts)
+    print(f"=== GPT Image 2 生成测试 ===")
+    print(f"API: {config['base_url']}")
+    print(f"模型: {config['model']}")
+    print(f"分辨率: {config['size']}x{config['size']}")
+    print(f"质量: {config['quality']}")
+    print(f"共 {total} 条提示词，图片保存到 {config['output_dir']}")
+
+    # 生成循环
+    start_time = time.time()
+    success_count = 0
+    fail_count = 0
+    chat_success = 0
+    images_success = 0
+
+    for i, prompt in enumerate(prompts, 1):
+        count, endpoint_type = generate_image(prompt, i, total, config)
+
+        if count > 0:
+            success_count += 1
+            if endpoint_type == 'chat':
+                chat_success += 1
+            elif endpoint_type == 'images':
+                images_success += 1
+        else:
+            fail_count += 1
+
+    # 输出统计
+    elapsed = time.time() - start_time
+    print(f"\n=== 测试完成 ===")
+    print(f"成功: {success_count} | 失败: {fail_count} | 总计: {total}")
+    print(f"主端点成功: {chat_success} | 降级成功: {images_success}")
+    print(f"总耗时: {elapsed:.1f}s")
+
+
+if __name__ == "__main__":
+    main()
