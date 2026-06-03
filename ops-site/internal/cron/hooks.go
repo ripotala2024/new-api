@@ -42,7 +42,7 @@ func AlertOnConsecutiveFailures(threshold int) JobErrorHandler {
 		})
 		dedupKey := fmt.Sprintf("cron-fail:%s", jobName)
 
-		if sendErr := deps.alerter.Send(ctx, alert.DefaultChannels(), string(payload), dedupKey); sendErr != nil {
+		if sendErr := alert.SendLegacy(ctx, alert.DefaultChannels(), string(payload), dedupKey); sendErr != nil {
 			log.Printf("[cron] alert.Send failed for job=%s: %v", jobName, sendErr)
 		}
 	}

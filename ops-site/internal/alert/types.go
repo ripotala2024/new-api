@@ -1,15 +1,44 @@
 package alert
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
-// Alerter 是告警发送接口；Story 0.7 接入时替换 stubAlerter 实现，签名不变
-type Alerter interface {
-	Send(ctx context.Context, channels []string, payload, dedupKey string) error
+type Severity string
+
+const (
+	SeverityInfo  Severity = "info"
+	SeverityWarn  Severity = "warn"
+	SeverityError Severity = "error"
+)
+
+type Event struct {
+	RuleID   string
+	DedupKey string
+	Severity Severity
+	Channels []string
+	Title    string
+	Body     string
 }
 
-// Payload 告警内容结构
+type Channel interface {
+	Send(ctx context.Context, event Event) error
+	Name() string
+}
+
+// Payload 保留 — cron/hooks.go 仍在用 alert.Payload
 type Payload struct {
 	JobName   string `json:"job_name"`
 	LastErr   string `json:"last_err"`
 	FailCount int    `json:"fail_count"`
 }
+
+var (
+	ErrEventTitleRequired = errors.New("alert: event title required")
+	ErrEventBodyRequired  = errors.New("alert: event body required")
+	ErrChannelsEmpty      = errors.New("alert: channels list empty")
+	ErrChannelNotFound    = errors.New("alert: channel not registered")
+	ErrPartialFailure     = errors.New("alert: partial channel failure")
+	ErrAllChannelsFailed  = errors.New("alert: all channels failed")
+)
