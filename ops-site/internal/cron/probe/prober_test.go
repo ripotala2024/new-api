@@ -76,7 +76,7 @@ func TestDefaultProber_Probe_HTTPError(t *testing.T) {
 
 func TestDefaultProber_Probe_Timeout(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(7 * time.Second) // 超过 5s timeout
+		time.Sleep(7 * time.Second) // 触发 context 超时
 	}))
 	defer server.Close()
 
