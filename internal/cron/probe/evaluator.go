@@ -133,9 +133,44 @@ func (e *Evaluator) writeAuditLog(ctx context.Context, hit RuleHit) error {
 	return nil
 }
 
-// evaluateConsecutiveFail 占位实现（Task 7）
+// evaluateConsecutiveFail 评估连续失败规则
 func (e *Evaluator) evaluateConsecutiveFail(ctx context.Context, rule models.DegradationRule, channelID int64) (*RuleHit, error) {
-	// TODO: Task 7 实现
+	if rule.FailCount == nil || *rule.FailCount <= 0 {
+		return nil, fmt.Errorf("invalid fail_count for consecutive_fail rule")
+	}
+
+	failCount := *rule.FailCount
+	probes, err := e.probeRepo.GetLatestN(ctx, channelID, int(failCount))
+	if err != nil {
+		return nil, fmt.Errorf("get latest %d probes: %w", failCount, err)
+	}
+
+	if len(probes) < int(failCount) {
+		return nil, nil // 记录不足，不触发
+	}
+
+	// 检查是否全部失败
+	var failedProbeIDs []int64
+	for _, p := range probes {
+		if !p.Success {
+			failedProbeIDs = append(failedProbeIDs, p.ID)
+		}
+	}
+
+	if len(failedProbeIDs) == int(failCount) {
+		return &RuleHit{
+			RuleID:    rule.ID,
+			RuleName:  rule.Name,
+			ChannelID: channelID,
+			Action:    rule.Action,
+			Detail: RuleHitDetail{
+				Threshold:   int(failCount),
+				ActualValue: len(failedProbeIDs),
+				ProbeIDs:    failedProbeIDs,
+			},
+		}, nil
+	}
+
 	return nil, nil
 }
 
