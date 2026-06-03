@@ -41,7 +41,6 @@ type DefaultProber struct {
 func NewDefaultProber() *DefaultProber {
 	return &DefaultProber{
 		client: &http.Client{
-			Timeout: 5 * time.Second,
 			Transport: &http.Transport{
 				MaxIdleConnsPerHost: 4,
 				IdleConnTimeout:     30 * time.Second,
@@ -101,8 +100,9 @@ func (p *DefaultProber) Probe(ctx context.Context, channel *Channel) ProbeResult
 
 // truncateError 截断错误信息到指定长度
 func truncateError(msg string, maxLen int) string {
-	if len(msg) > maxLen {
-		return msg[:maxLen]
+	runes := []rune(msg)
+	if len(runes) > maxLen {
+		return string(runes[:maxLen])
 	}
 	return msg
 }
