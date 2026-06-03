@@ -225,6 +225,7 @@ var bootstrapCmd = &cobra.Command{
 func init() {
 	rootCmd.AddCommand(serveCmd)
 	rootCmd.AddCommand(bootstrapCmd)
+	rootCmd.AddCommand(bootstrapAlertSecretsCmd)
 }
 
 func main() {
