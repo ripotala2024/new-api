@@ -1,4 +1,4 @@
-package opsdb
+package models
 
 import "time"
 
@@ -17,4 +17,7 @@ type ProbeHistory struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
-func (ProbeHistory) TableName() string { return "probe_history" }
+// TableName 返回表名（Story 0.2 baseline 已建表）
+func (ProbeHistory) TableName() string {
+	return "probe_history"
+}
