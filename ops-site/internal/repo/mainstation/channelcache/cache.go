@@ -39,9 +39,11 @@ func NewChannelCache(client SQLExecClient, ttl time.Duration) *ChannelCache {
 func (c *ChannelCache) GetEnabled(ctx context.Context) ([]*probe.Channel, error) {
 	c.mu.RLock()
 	if time.Since(c.lastUpdate) < c.ttl && c.channels != nil {
-		channels := c.channels
+		// 深拷贝避免调用方修改
+		copied := make([]*probe.Channel, len(c.channels))
+		copy(copied, c.channels)
 		c.mu.RUnlock()
-		return channels, nil
+		return copied, nil
 	}
 	c.mu.RUnlock()
 
@@ -51,7 +53,9 @@ func (c *ChannelCache) GetEnabled(ctx context.Context) ([]*probe.Channel, error)
 
 	// Double-check: 可能其他 goroutine 已更新
 	if time.Since(c.lastUpdate) < c.ttl && c.channels != nil {
-		return c.channels, nil
+		copied := make([]*probe.Channel, len(c.channels))
+		copy(copied, c.channels)
+		return copied, nil
 	}
 
 	// 通过 sqlexecclient 查询
