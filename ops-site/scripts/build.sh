@@ -3,6 +3,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# 铁律 6 静态扫描：告警必经 dispatcher（Story 0.7）
+bash ./scripts/check_alert_dispatcher_only.sh
 # 铁律 3 静态扫描：禁止在 cron 包外使用 time.NewTicker / time.Tick（Story 0.5）
 bash ./scripts/check_no_ticker.sh
 # 铁律 7 静态扫描：禁 AutoMigrate

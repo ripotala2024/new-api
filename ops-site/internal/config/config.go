@@ -32,6 +32,17 @@ type Config struct {
 	CronShutdownGraceSec     int  // OPS_SITE_CRON_SHUTDOWN_GRACE_SEC, 默认 30
 	// audit list (Story 0.6)
 	AuditListPageSizeMax int // OPS_SITE_AUDIT_LIST_PAGE_SIZE_MAX, 默认 50，硬上限 50
+	// alert dispatcher (Story 0.7)
+	Alert AlertConfig
+}
+
+type AlertConfig struct {
+	DefaultChannels  []string // OPS_SITE_ALERT_DEFAULT_CHANNELS, CSV
+	DedupWindowSec   int      // OPS_SITE_ALERT_DEDUP_WINDOW_SEC, 默认 900
+	TimeoutSec       int      // OPS_SITE_ALERT_TIMEOUT_SEC, 默认 5
+	FallbackSMTPHost string   // OPS_SITE_ALERT_FALLBACK_SMTP_HOST
+	FallbackSMTPPort string   // OPS_SITE_ALERT_FALLBACK_SMTP_PORT
+	FallbackSMTPUser string   // OPS_SITE_ALERT_FALLBACK_SMTP_USER
 }
 
 func Load() (*Config, error) {
@@ -62,6 +73,14 @@ func Load() (*Config, error) {
 			}
 			return v
 		}(),
+		Alert: AlertConfig{
+			DefaultChannels:  strings.Split(getEnv("OPS_SITE_ALERT_DEFAULT_CHANNELS", "dingtalk"), ","),
+			DedupWindowSec:   getEnvInt("OPS_SITE_ALERT_DEDUP_WINDOW_SEC", 900),
+			TimeoutSec:       getEnvInt("OPS_SITE_ALERT_TIMEOUT_SEC", 5),
+			FallbackSMTPHost: getEnv("OPS_SITE_ALERT_FALLBACK_SMTP_HOST", ""),
+			FallbackSMTPPort: getEnv("OPS_SITE_ALERT_FALLBACK_SMTP_PORT", "587"),
+			FallbackSMTPUser: getEnv("OPS_SITE_ALERT_FALLBACK_SMTP_USER", ""),
+		},
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -104,6 +123,16 @@ func (c *Config) validate() error {
 	}
 	if sum > c.AdminAPITimeoutMs {
 		return fmt.Errorf("OPS_SITE_ADMIN_API_BACKOFF_MS total (%d) exceeds timeout (%d)", sum, c.AdminAPITimeoutMs)
+	}
+
+	if c.Alert.DedupWindowSec <= 0 {
+		return fmt.Errorf("OPS_SITE_ALERT_DEDUP_WINDOW_SEC must be > 0")
+	}
+	if c.Alert.TimeoutSec <= 0 {
+		return fmt.Errorf("OPS_SITE_ALERT_TIMEOUT_SEC must be > 0")
+	}
+	if c.Mode == "prod" && c.Alert.FallbackSMTPHost == "" {
+		fmt.Fprintln(os.Stderr, "WARNING: OPS_SITE_ALERT_FALLBACK_SMTP_HOST not set in prod mode (R5 safeguard may fail)")
 	}
 
 	return nil

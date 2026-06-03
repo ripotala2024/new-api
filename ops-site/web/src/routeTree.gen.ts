@@ -18,6 +18,7 @@ import { Route as ChannelIndexRouteImport } from './routes/channel/index'
 import { Route as BalanceIndexRouteImport } from './routes/balance/index'
 import { Route as AuditIndexRouteImport } from './routes/audit/index'
 import { Route as AdminCronStatusRouteImport } from './routes/_admin/cron-status'
+import { Route as AdminAlertConfigIndexRouteImport } from './routes/_admin/alert-config/index'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -64,6 +65,11 @@ const AdminCronStatusRoute = AdminCronStatusRouteImport.update({
   path: '/cron-status',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AdminAlertConfigIndexRoute = AdminAlertConfigIndexRouteImport.update({
+  id: '/_admin/alert-config/',
+  path: '/alert-config/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -75,6 +81,7 @@ export interface FileRoutesByFullPath {
   '/modeltest/': typeof ModeltestIndexRoute
   '/portal/': typeof PortalIndexRoute
   '/token/': typeof TokenIndexRoute
+  '/alert-config/': typeof AdminAlertConfigIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -86,6 +93,7 @@ export interface FileRoutesByTo {
   '/modeltest': typeof ModeltestIndexRoute
   '/portal': typeof PortalIndexRoute
   '/token': typeof TokenIndexRoute
+  '/alert-config': typeof AdminAlertConfigIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -98,6 +106,7 @@ export interface FileRoutesById {
   '/modeltest/': typeof ModeltestIndexRoute
   '/portal/': typeof PortalIndexRoute
   '/token/': typeof TokenIndexRoute
+  '/_admin/alert-config/': typeof AdminAlertConfigIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -111,6 +120,7 @@ export interface FileRouteTypes {
     | '/modeltest/'
     | '/portal/'
     | '/token/'
+    | '/alert-config/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -122,6 +132,7 @@ export interface FileRouteTypes {
     | '/modeltest'
     | '/portal'
     | '/token'
+    | '/alert-config'
   id:
     | '__root__'
     | '/'
@@ -133,6 +144,7 @@ export interface FileRouteTypes {
     | '/modeltest/'
     | '/portal/'
     | '/token/'
+    | '/_admin/alert-config/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -145,6 +157,7 @@ export interface RootRouteChildren {
   ModeltestIndexRoute: typeof ModeltestIndexRoute
   PortalIndexRoute: typeof PortalIndexRoute
   TokenIndexRoute: typeof TokenIndexRoute
+  AdminAlertConfigIndexRoute: typeof AdminAlertConfigIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -212,6 +225,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminCronStatusRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_admin/alert-config/': {
+      id: '/_admin/alert-config/'
+      path: '/alert-config'
+      fullPath: '/alert-config/'
+      preLoaderRoute: typeof AdminAlertConfigIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -225,6 +245,7 @@ const rootRouteChildren: RootRouteChildren = {
   ModeltestIndexRoute: ModeltestIndexRoute,
   PortalIndexRoute: PortalIndexRoute,
   TokenIndexRoute: TokenIndexRoute,
+  AdminAlertConfigIndexRoute: AdminAlertConfigIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

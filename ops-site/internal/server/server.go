@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
+	alertrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/alert_rule"
 	audithandler "github.com/QuantumNous/new-api/ops-site/internal/handler/audit"
 	cronhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/cron"
 )
@@ -62,9 +63,16 @@ func NewRouter(cfg *config.Config, db *gorm.DB) *gin.Engine {
 	api.GET("/cron-runs", cronH.GetRuns)
 	api.GET("/cron-jobs", cronH.GetJobs)
 
-	// audit-logs（Story 0.8 接入真实 AdminAuth 时替换此 stub）
+	// audit-logs
 	auditH := audithandler.New(db)
 	api.GET("/audit-logs", stubAdminAuth(), auditH.List)
+
+	// alert-rules CRUD
+	alertRuleH := alertrulehandler.New(db)
+	api.GET("/alert-rules", stubAdminAuth(), alertRuleH.List)
+	api.POST("/alert-rules", stubAdminAuth(), alertRuleH.Create)
+	api.PUT("/alert-rules/:id", stubAdminAuth(), alertRuleH.Update)
+	api.DELETE("/alert-rules/:id", stubAdminAuth(), alertRuleH.Delete)
 
 	return router
 }

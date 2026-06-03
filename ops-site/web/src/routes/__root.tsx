@@ -8,6 +8,8 @@ import {
   Key,
   FlaskConical,
   ScrollText,
+  Activity,
+  Bell,
 } from 'lucide-react'
 import '../styles/global.css'
 
@@ -19,9 +21,8 @@ const navItems = [
   { to: '/token', label: '令牌管理', icon: Key },
   { to: '/modeltest', label: '模型测试', icon: FlaskConical },
   { to: '/audit', label: '审计', icon: ScrollText },
-  // TODO(Story 0.5/0.7): enable when route lands
-  // { to: '/cron-status', label: 'Cron 状态', disabled: true },
-  // { to: '/alert-config', label: '告警配置', disabled: true },
+  { to: '/_admin/cron-status', label: 'Cron 状态', icon: Activity },
+  { to: '/_admin/alert-config', label: '告警配置', icon: Bell },
 ]
 
 export const Route = createRootRoute({
