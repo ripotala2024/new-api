@@ -2,6 +2,7 @@ package opsdb
 
 import (
 	"context"
+	"errors"
 
 	"github.com/QuantumNous/new-api/internal/repo/opsdb/models"
 	"gorm.io/gorm"
@@ -30,6 +31,9 @@ func (r *DegradationRuleRepo) GetByID(ctx context.Context, id int64) (*models.De
 	var rule models.DegradationRule
 	err := r.db.WithContext(ctx).First(&rule, id).Error
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	return &rule, nil
