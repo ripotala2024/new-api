@@ -15,6 +15,8 @@ bash ./scripts/check_no_secret_env_read.sh
 bash ./scripts/check_audit_before_write.sh
 # 铁律 §11.1 静态扫描：adminclient 写动作前必有 audit.Write（Story 0.6）
 bash ./scripts/check_audit_not_bypassed.sh
+# 铁律 8 静态扫描：auth middleware 不可绕过（Story 0.8）
+bash ./scripts/check_auth_middleware.sh
 
 echo "==> Building frontend..."
 cd web

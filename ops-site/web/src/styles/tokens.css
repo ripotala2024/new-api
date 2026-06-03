@@ -24,6 +24,15 @@
   --color-badge-purple: #8b5cf6;
   --color-badge-teal: #14b8a6;
 
+  /* ops-site 7-color badge system (Story 0.8 AC-3) */
+  --ops-color-badge-degradation: #ef4444;
+  --ops-color-badge-warn: #f97316;
+  --ops-color-badge-ok: #22c55e;
+  --ops-color-badge-info: #3b82f6;
+  --ops-color-badge-muted: #94a3b8;
+  --ops-color-badge-accent: #a855f7;
+  --ops-color-badge-brand: #6366f1;
+
   /* Border radius */
   --radius-sm: 0.25rem;
   --radius-md: 0.375rem;
