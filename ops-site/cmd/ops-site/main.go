@@ -18,6 +18,8 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron/jobs/dummytick"
+	"github.com/QuantumNous/new-api/ops-site/internal/cron/probe"
+	"github.com/QuantumNous/new-api/ops-site/internal/repo/mainstation/channelcache"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/schemaassert"
 	"github.com/QuantumNous/new-api/ops-site/internal/server"
@@ -119,6 +121,22 @@ var serveCmd = &cobra.Command{
 			OnError:  cron.AlertOnConsecutiveFailures(cfg.CronFailThreshold),
 		}); err != nil {
 			return fmt.Errorf("register dummy_tick: %w", err)
+		}
+
+		// 注册 probe_tick job (Story 1.1)
+		channelCache := channelcache.NewChannelCache(client, 60*time.Second)
+		prober := probe.NewDefaultProber()
+		probeRepo := opsdb.NewProbeRepo(db)
+		probeJob := probe.NewProbeJob(channelCache, prober, probeRepo, cfg.ProbeConcurrency)
+
+		if err := cron.RegisterJob(cron.JobSpec{
+			Name:     "probe_tick",
+			Schedule: cfg.ProbeInterval,
+			Run:      probeJob.Tick,
+			OnError:  cron.AlertOnConsecutiveFailures(cfg.CronFailThreshold),
+			Timeout:  120 * time.Second, // 2分钟超时
+		}); err != nil {
+			return fmt.Errorf("register probe_tick: %w", err)
 		}
 
 		// 启动调度器

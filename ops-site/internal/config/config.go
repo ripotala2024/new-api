@@ -37,6 +37,9 @@ type Config struct {
 	// auth (Story 0.8)
 	AuthCacheTTLSec         int    // OPS_SITE_AUTH_CACHE_TTL_SEC, 默认 60，下限 0 上限 300
 	MainStationAuthEndpoint string // OPS_SITE_MAIN_STATION_AUTH_ENDPOINT, 默认 /api/user/self
+	// probe (Story 1.1)
+	ProbeConcurrency int    // OPS_SITE_PROBE_CONCURRENCY, 默认 32
+	ProbeInterval    string // OPS_SITE_PROBE_INTERVAL, 默认 "*/1 * * * *"
 }
 
 type AlertConfig struct {
@@ -95,6 +98,8 @@ func Load() (*Config, error) {
 			return v
 		}(),
 		MainStationAuthEndpoint: getEnv("OPS_SITE_MAIN_STATION_AUTH_ENDPOINT", "/api/user/self"),
+		ProbeConcurrency:        getEnvInt("OPS_SITE_PROBE_CONCURRENCY", 32),
+		ProbeInterval:           getEnv("OPS_SITE_PROBE_INTERVAL", "*/1 * * * *"),
 	}
 
 	if err := cfg.validate(); err != nil {
