@@ -2,17 +2,19 @@ package opsdb
 
 import "time"
 
+// ProbeHistory 探活历史记录
 type ProbeHistory struct {
-	Id         int64     `json:"id" gorm:"primaryKey;autoIncrement"`
-	ChannelId  int64     `json:"channel_id" gorm:"not null"`
-	Endpoint   string    `json:"endpoint"`
-	HTTPStatus int       `json:"http_status"`
-	ErrMsg     string    `json:"err_msg"`
-	LatencyMs  int       `json:"latency_ms"`
-	Source     string    `json:"source" gorm:"not null;default:'cron'"` // cron | manual
-	Ts         time.Time `json:"ts" gorm:"not null;index"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	ID           int64     `json:"id" gorm:"primaryKey;autoIncrement"`
+	ChannelID    int       `json:"channel_id" gorm:"not null;index:idx_probe_history_channel_ts"`
+	Endpoint     string    `json:"endpoint" gorm:"type:text"`
+	HTTPStatus   int       `json:"http_status"`
+	ErrorMsg     string    `json:"error_msg" gorm:"type:text"`
+	DurationMs   int       `json:"duration_ms"`
+	TS           time.Time `json:"ts" gorm:"not null;index:idx_probe_history_ts;index:idx_probe_history_channel_ts"`
+	Source       string    `json:"source" gorm:"type:text;not null;default:'auto'"` // auto | manual
+	MetadataJSON string    `json:"metadata_json" gorm:"type:text"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 func (ProbeHistory) TableName() string { return "probe_history" }
