@@ -3,7 +3,9 @@ package alert
 import (
 	"context"
 	"log"
+	"net/http"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 )
@@ -16,9 +18,10 @@ func Init(db *gorm.DB, secrets secretGetter, defaultChannels []string, dedupWind
 		timeoutSec:      timeoutSec,
 		defaultChannels: defaultChannels,
 	}
-	Register("dingtalk", &dingtalkChannel{secrets: secrets})
+	hc := &http.Client{Timeout: time.Duration(timeoutSec) * time.Second}
+	Register("dingtalk", &dingtalkChannel{secrets: secrets, client: hc})
 	Register("email", &emailChannel{fallback: false, secrets: secrets})
-	Register("webhook", &webhookChannel{secrets: secrets})
+	Register("webhook", &webhookChannel{secrets: secrets, client: hc})
 	Register("fallback_email", &emailChannel{fallback: true, secrets: secrets})
 }
 
