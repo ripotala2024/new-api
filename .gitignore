@@ -119,3 +119,7 @@ ops-site/internal/server/web_dist/
 ops-site/.env
 ops-site/coverage.out
 ops-site/ops-site
+
+# Python 编译文件
+*.pyc
+__pycache__/
