@@ -17,15 +17,28 @@ cmd_start() {
   if _running; then
     echo "[ops-dev] already running (pid=$(_pid))"; return
   fi
+  # 杀掉占用端口的进程
+  local port; port=$(grep OPS_SITE_PORT .env 2>/dev/null | cut -d= -f2 | tr -d ' ')
+  port="${port:-3001}"
+  local occupying; occupying=$(lsof -ti ":$port" 2>/dev/null || true)
+  if [ -n "$occupying" ]; then
+    echo "[ops-dev] killing process(es) on port $port: $occupying"
+    echo "$occupying" | xargs kill -9 2>/dev/null || true
+    sleep 1
+  fi
   _build_go
-  echo "[ops-dev] starting ops-site..."
+  _build_fe
+  _sync_dist
+  echo "[ops-dev] starting ops-site (backend + embedded frontend)..."
   nohup "$BINARY" serve >> "$LOG_FILE" 2>&1 &
   echo $! > "$PID_FILE"
   sleep 1
   if _running; then
-    echo "[ops-dev] started (pid=$(cat "$PID_FILE")), log: $LOG_FILE"
+    echo "[ops-dev] started (pid=$(cat "$PID_FILE"))"
+    echo "[ops-dev] backend: http://localhost:3001"
+    echo "[ops-dev] log: $LOG_FILE"
   else
-    echo "[ops-dev] FAILED to start, check $LOG_FILE"; cat "$LOG_FILE" | tail -20; exit 1
+    echo "[ops-dev] FAILED to start, check $LOG_FILE"; tail -20 "$LOG_FILE"; exit 1
   fi
 }
 
