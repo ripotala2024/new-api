@@ -17,6 +17,7 @@ import { Route as DashboardIndexRouteImport } from './routes/dashboard/index'
 import { Route as ChannelIndexRouteImport } from './routes/channel/index'
 import { Route as BalanceIndexRouteImport } from './routes/balance/index'
 import { Route as AuditIndexRouteImport } from './routes/audit/index'
+import { Route as AuthForbiddenRouteImport } from './routes/auth/forbidden'
 import { Route as AdminCronStatusRouteImport } from './routes/_admin/cron-status'
 import { Route as AdminAlertConfigIndexRouteImport } from './routes/_admin/alert-config/index'
 
@@ -60,6 +61,11 @@ const AuditIndexRoute = AuditIndexRouteImport.update({
   path: '/audit/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthForbiddenRoute = AuthForbiddenRouteImport.update({
+  id: '/auth/forbidden',
+  path: '/auth/forbidden',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AdminCronStatusRoute = AdminCronStatusRouteImport.update({
   id: '/_admin/cron-status',
   path: '/cron-status',
@@ -74,6 +80,7 @@ const AdminAlertConfigIndexRoute = AdminAlertConfigIndexRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/cron-status': typeof AdminCronStatusRoute
+  '/auth/forbidden': typeof AuthForbiddenRoute
   '/audit/': typeof AuditIndexRoute
   '/balance/': typeof BalanceIndexRoute
   '/channel/': typeof ChannelIndexRoute
@@ -86,6 +93,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/cron-status': typeof AdminCronStatusRoute
+  '/auth/forbidden': typeof AuthForbiddenRoute
   '/audit': typeof AuditIndexRoute
   '/balance': typeof BalanceIndexRoute
   '/channel': typeof ChannelIndexRoute
@@ -99,6 +107,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/_admin/cron-status': typeof AdminCronStatusRoute
+  '/auth/forbidden': typeof AuthForbiddenRoute
   '/audit/': typeof AuditIndexRoute
   '/balance/': typeof BalanceIndexRoute
   '/channel/': typeof ChannelIndexRoute
@@ -113,6 +122,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/cron-status'
+    | '/auth/forbidden'
     | '/audit/'
     | '/balance/'
     | '/channel/'
@@ -125,6 +135,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/cron-status'
+    | '/auth/forbidden'
     | '/audit'
     | '/balance'
     | '/channel'
@@ -137,6 +148,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/_admin/cron-status'
+    | '/auth/forbidden'
     | '/audit/'
     | '/balance/'
     | '/channel/'
@@ -150,6 +162,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AdminCronStatusRoute: typeof AdminCronStatusRoute
+  AuthForbiddenRoute: typeof AuthForbiddenRoute
   AuditIndexRoute: typeof AuditIndexRoute
   BalanceIndexRoute: typeof BalanceIndexRoute
   ChannelIndexRoute: typeof ChannelIndexRoute
@@ -218,6 +231,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuditIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/auth/forbidden': {
+      id: '/auth/forbidden'
+      path: '/auth/forbidden'
+      fullPath: '/auth/forbidden'
+      preLoaderRoute: typeof AuthForbiddenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_admin/cron-status': {
       id: '/_admin/cron-status'
       path: '/cron-status'
@@ -238,6 +258,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdminCronStatusRoute: AdminCronStatusRoute,
+  AuthForbiddenRoute: AuthForbiddenRoute,
   AuditIndexRoute: AuditIndexRoute,
   BalanceIndexRoute: BalanceIndexRoute,
   ChannelIndexRoute: ChannelIndexRoute,
