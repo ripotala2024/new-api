@@ -12,7 +12,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/audit"
+	"github.com/QuantumNous/new-api/ops-site/internal/secret"
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron/jobs/dummytick"
@@ -99,7 +101,14 @@ var serveCmd = &cobra.Command{
 			return fmt.Errorf("%d drifts detected (fail-fast)", len(diffs))
 		}
 
-		// 3b. 初始化 cron 调度器（alert.Init 在 Task 5 接入）
+		// 3b. 初始化 secret manager + alert dispatcher（必须在 cron 之前）
+		secretMgr := secret.New(db, []byte(cfg.SecretKey))
+		alert.Init(db, secretMgr, cfg.Alert.DefaultChannels, cfg.Alert.DedupWindowSec, cfg.Alert.TimeoutSec)
+		log.Printf("[alert] dispatcher ready (default_channels=%v, dedup_window=%ds, fallback_smtp=%s)",
+			cfg.Alert.DefaultChannels, cfg.Alert.DedupWindowSec, cfg.Alert.FallbackSMTPHost)
+		alert.ScanAlertRuleParamsAtStartup(context.Background(), db)
+
+		// 3c. 初始化 cron 调度器
 		cron.Init(db, cfg)
 
 		// 注册 W0 PoC dummy_tick job
