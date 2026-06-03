@@ -1,8 +1,13 @@
+import { createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { JsonView, allExpanded, defaultStyles } from 'react-json-view-lite'
 import 'react-json-view-lite/dist/index.css'
 import { useAuditLogs, type AuditLogItem, type ListAuditLogsRequest } from '../../api/audit'
+
+export const Route = createFileRoute('/audit/')({
+  component: AuditPage,
+})
 
 const PAGE_SIZE = 50
 
@@ -16,8 +21,6 @@ function parseJSON(s: string): object | null {
   if (!s) return null
   try { return JSON.parse(s) } catch { return null }
 }
-
-export const Route = undefined // TanStack Router file-based routing
 
 export default function AuditPage() {
   const { register, handleSubmit, reset } = useForm<ListAuditLogsRequest>()
