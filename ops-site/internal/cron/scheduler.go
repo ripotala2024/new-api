@@ -12,7 +12,6 @@ import (
 	gocron "github.com/go-co-op/gocron/v2"
 	"gorm.io/gorm"
 
-	"github.com/QuantumNous/new-api/ops-site/internal/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 )
@@ -27,16 +26,15 @@ var (
 )
 
 type dependencies struct {
-	db      *gorm.DB
-	alerter alert.Alerter
-	cfg     *config.Config
+	db  *gorm.DB
+	cfg *config.Config
 }
 
 // Init 装配调度器依赖，必须在 RegisterJob 之前调用。
-func Init(db *gorm.DB, alerter alert.Alerter, cfg *config.Config) {
+func Init(db *gorm.DB, cfg *config.Config) {
 	mu.Lock()
 	defer mu.Unlock()
-	deps = dependencies{db: db, alerter: alerter, cfg: cfg}
+	deps = dependencies{db: db, cfg: cfg}
 	// 重置全局状态（便于测试）
 	pendingSpecs = nil
 	records = nil
