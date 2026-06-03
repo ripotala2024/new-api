@@ -168,4 +168,48 @@ prod 模式下 `executor==nil` 直接 fail-fast（避免 Story 0.3 没接入就�
 
 ---
 
+## Probe Cron
+
+ops-site 每分钟对全部 enabled 渠道执行探活，替代主站的探活负载。
+
+### 配置
+
+- `OPS_SITE_PROBE_CONCURRENCY`: 并发探测数，默认 32
+- `OPS_SITE_PROBE_INTERVAL`: cron 表达式，默认 `*/1 * * * *` (每分钟)
+
+### 关闭主站探活
+
+在主站配置中设置：
+
+```bash
+SYSTEM_PROBE_CHANNEL_ENABLED=false
+```
+
+这样主站不再执行探活，由 ops-site 统一负责。
+
+### 查看探活历史
+
+```sql
+-- 最近 10 次探活记录
+SELECT channel_id, endpoint, http_status, duration_ms, ts 
+FROM probe_history 
+ORDER BY ts DESC 
+LIMIT 10;
+
+-- 各渠道成功率统计
+SELECT 
+  channel_id,
+  COUNT(*) as total,
+  SUM(CASE WHEN http_status >= 200 AND http_status < 300 THEN 1 ELSE 0 END) as success,
+  ROUND(100.0 * SUM(CASE WHEN http_status >= 200 AND http_status < 300 THEN 1 ELSE 0 END) / COUNT(*), 2) as success_rate
+FROM probe_history
+GROUP BY channel_id;
+```
+
+### 数据保留
+
+probe_history 表遵循 90 天滚动归档策略（Story 7.1 实施）。
+
+---
+
 **License**: 遵循 new-api 主项目许可证（MIT）。
