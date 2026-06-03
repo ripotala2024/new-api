@@ -41,3 +41,36 @@ def _should_fallback(status_code: int, response_text: str) -> bool:
 
     fallback_keywords = ["not supported", "invalid endpoint", "unknown endpoint"]
     return any(keyword in response_text.lower() for keyword in fallback_keywords)
+
+
+def load_config(args: argparse.Namespace) -> dict:
+    """
+    合并 .env 和命令行参数，返回最终配置字典
+    优先级：命令行参数 > .env > 硬编码默认值
+    """
+    # 必填项（仅从 .env）
+    api_key = os.getenv("API_KEY")
+    base_url = os.getenv("BASE_URL")
+
+    if not api_key or not base_url:
+        raise ValueError("错误: 请在 tests/.env 中配置 API_KEY 和 BASE_URL")
+
+    # 可选项（命令行 > .env > 默认值）
+    model = args.model or os.getenv("MODEL", "gpt-image-2")
+    size = args.size or int(os.getenv("IMAGE_SIZE", "2048"))
+    quality = args.quality or os.getenv("IMAGE_QUALITY", "high")
+    max_retries = args.max_retries if args.max_retries is not None else int(os.getenv("MAX_RETRIES", "3"))
+
+    # 输出目录（命令行 > CHANNEL_NAME > "default"）
+    output_dir_name = args.output_dir or os.getenv("CHANNEL_NAME", "default")
+    output_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), output_dir_name)
+
+    return {
+        "api_key": api_key,
+        "base_url": base_url,
+        "model": model,
+        "size": size,
+        "quality": quality,
+        "max_retries": max_retries,
+        "output_dir": output_dir,
+    }
