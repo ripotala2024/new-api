@@ -1,0 +1,35 @@
+package opsdb
+
+import (
+	"context"
+
+	"gorm.io/gorm"
+)
+
+// ProbeRepo probe_history 仓储层
+type ProbeRepo struct {
+	db *gorm.DB
+}
+
+// NewProbeRepo 创建 repo 实例
+func NewProbeRepo(db *gorm.DB) *ProbeRepo {
+	return &ProbeRepo{db: db}
+}
+
+// Insert 插入一条探活记录
+func (r *ProbeRepo) Insert(ctx context.Context, p *ProbeHistory) error {
+	return r.db.WithContext(ctx).Create(p).Error
+}
+
+// LatestSuccessByChannel 获取某渠道最近一次成功的探活记录（供 Story 1.4 复用）
+func (r *ProbeRepo) LatestSuccessByChannel(ctx context.Context, channelID int) (*ProbeHistory, error) {
+	var p ProbeHistory
+	err := r.db.WithContext(ctx).
+		Where("channel_id = ? AND http_status >= 200 AND http_status < 300", channelID).
+		Order("ts DESC").
+		First(&p).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	return &p, err
+}
