@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# ops-dev.sh — ops-site 开发环境管理脚本
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PID_FILE="$SCRIPT_DIR/.ops-site.pid"
+LOG_FILE="$SCRIPT_DIR/.ops-site.log"
+BINARY="$SCRIPT_DIR/bin/ops-site"
+WEB_DIR="$SCRIPT_DIR/web"
+
+cd "$SCRIPT_DIR"
+
+_pid() { [ -f "$PID_FILE" ] && cat "$PID_FILE" || echo ""; }
+_running() { local p; p=$(_pid); [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+
+cmd_start() {
+  if _running; then
+    echo "[ops-dev] already running (pid=$(_pid))"; return
+  fi
+  _build_go
+  echo "[ops-dev] starting ops-site..."
+  nohup "$BINARY" serve >> "$LOG_FILE" 2>&1 &
+  echo $! > "$PID_FILE"
+  sleep 1
+  if _running; then
+    echo "[ops-dev] started (pid=$(cat "$PID_FILE")), log: $LOG_FILE"
+  else
+    echo "[ops-dev] FAILED to start, check $LOG_FILE"; cat "$LOG_FILE" | tail -20; exit 1
+  fi
+}
+
+cmd_stop() {
+  local p; p=$(_pid)
+  if [ -z "$p" ] || ! kill -0 "$p" 2>/dev/null; then
+    echo "[ops-dev] not running"; rm -f "$PID_FILE"; return
+  fi
+  kill "$p" && rm -f "$PID_FILE"
+  echo "[ops-dev] stopped (pid=$p)"
+}
+
+cmd_restart() { cmd_stop; sleep 1; cmd_start; }
+
+cmd_status() {
+  if _running; then
+    echo "[ops-dev] running (pid=$(_pid))"
+    curl -sf http://localhost:3001/health | python3 -m json.tool 2>/dev/null || true
+  else
+    echo "[ops-dev] stopped"
+  fi
+}
+
+cmd_log() { tail -f "$LOG_FILE"; }
+
+cmd_build() {
+  _build_go
+  _build_fe
+  echo "[ops-dev] build complete → $BINARY"
+}
+
+cmd_dev() {
+  # 后端热重载（需 air）+ 前端 dev server 并行
+  if command -v air &>/dev/null; then
+    echo "[ops-dev] starting backend with air (hot reload)..."
+    (cd "$SCRIPT_DIR" && air -c .air.toml 2>/dev/null || air) &
+  else
+    echo "[ops-dev] air not found, using go run..."
+    (cd "$SCRIPT_DIR" && go run ./cmd/ops-site serve) &
+  fi
+  echo "[ops-dev] starting frontend dev server..."
+  (cd "$WEB_DIR" && bun run dev)
+}
+
+cmd_fe() {
+  echo "[ops-dev] starting frontend dev server only..."
+  cd "$WEB_DIR" && bun run dev
+}
+
+cmd_build_fe() {
+  _build_fe
+  _sync_dist
+}
+
+cmd_db() {
+  local db; db=$(grep OPS_SITE_DB_PATH .env 2>/dev/null | cut -d= -f2 | tr -d ' ' || echo "./data/ops.db")
+  [ -z "$db" ] && db="./data/ops.db"
+  echo "[ops-dev] opening $db"
+  sqlite3 "$db" "${@:-.tables}"
+}
+
+cmd_smoke() {
+  echo "[ops-dev] running smoke tests..."
+  bash scripts/w0-smoke-test.sh
+}
+
+_build_go() {
+  echo "[ops-dev] building Go binary..."
+  mkdir -p bin
+  go build -o "$BINARY" ./cmd/ops-site
+}
+
+_build_fe() {
+  echo "[ops-dev] building frontend..."
+  cd "$WEB_DIR" && bun run build
+  cd "$SCRIPT_DIR"
+}
+
+_sync_dist() {
+  echo "[ops-dev] syncing dist → internal/server/web_dist/..."
+  rm -rf internal/server/web_dist/*
+  cp -r web/dist/* internal/server/web_dist/
+  touch internal/server/web_dist/.gitkeep
+}
+
+_usage() {
+  cat <<EOF
+用法: ops-dev.sh <command>
+
+命令:
+  start       编译并后台启动 ops-site（输出到 .ops-site.log）
+  stop        停止后台进程
+  restart     重启
+  status      查看运行状态 + /health
+  log         实时查看日志（tail -f）
+  build       编译 Go 二进制 + 前端
+  build-fe    仅编译前端并同步到 web_dist/
+  dev         后端（air 热重载 或 go run）+ 前端 dev server 并行
+  fe          仅启动前端 dev server
+  db [SQL]    打开 SQLite，可接 SQL 语句（默认 .tables）
+  smoke       运行 W0 冒烟测试
+EOF
+}
+
+case "${1:-}" in
+  start)    cmd_start ;;
+  stop)     cmd_stop ;;
+  restart)  cmd_restart ;;
+  status)   cmd_status ;;
+  log)      cmd_log ;;
+  build)    cmd_build ;;
+  build-fe) cmd_build_fe ;;
+  dev)      cmd_dev ;;
+  fe)       cmd_fe ;;
+  db)       shift; cmd_db "$@" ;;
+  smoke)    cmd_smoke ;;
+  *)        _usage ;;
+esac
