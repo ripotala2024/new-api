@@ -104,3 +104,204 @@ def load_prompts(args: argparse.Namespace) -> List[str]:
 
     # 不应该到达这里（argparse 会在 main() 中验证）
     raise ValueError("必须提供 prompt 或 --prompts-file 之一")
+
+
+def generate_via_chat_completions(
+    prompt: str,
+    config: dict
+) -> Tuple[bool, Optional[List[bytes]], Optional[int], Optional[str]]:
+    """
+    通过 /chat/completions 生成图像（流式 SSE）
+    返回: (成功标志, 图片字节数组列表 or None, 状态码 or None, 响应文本 or None)
+    """
+    try:
+        resp = requests.post(
+            f"{config['base_url']}/chat/completions",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {config['api_key']}",
+            },
+            json={
+                "model": config['model'],
+                "messages": [{"role": "user", "content": prompt}],
+                "response_modalities": ["image"],
+                "stream": True,
+                "max_tokens": 16384,
+            },
+            stream=True,
+            timeout=TIMEOUT,
+        )
+
+        status_code = resp.status_code
+
+        if status_code != 200:
+            response_text = resp.text[:200]
+            print(f"  [主端点] HTTP {status_code}: {response_text}")
+            return False, None, status_code, resp.text
+
+        # 解析 SSE 流
+        content = ""
+        for line in resp.iter_lines(decode_unicode=True):
+            if not line or not line.startswith("data: "):
+                continue
+            data_str = line[6:]
+            if data_str == "[DONE]":
+                break
+
+            try:
+                chunk = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+
+            choices = chunk.get("choices", [])
+            if choices:
+                delta = choices[0].get("delta", {})
+                if delta.get("content"):
+                    content += delta["content"]
+
+        # 提取 base64 图片
+        images_b64 = _extract_base64_images(content)
+        if not images_b64:
+            print(f"  未返回图片，回复: {content[:100]}")
+            return False, None, status_code, content
+
+        # 解码为字节数组
+        images_bytes = []
+        for img_data_url in images_b64:
+            _, b64data = img_data_url.split(",", 1)
+            images_bytes.append(base64.b64decode(b64data))
+
+        return True, images_bytes, status_code, content
+
+    except requests.RequestException as e:
+        print(f"  请求异常: {e}")
+        return False, None, None, str(e)
+
+
+def generate_via_images_api(
+    prompt: str,
+    config: dict
+) -> Tuple[bool, Optional[List[bytes]]]:
+    """
+    通过 /images/generations 生成图像（标准 JSON）
+    返回: (成功标志, 图片字节数组列表 or None)
+    """
+    try:
+        resp = requests.post(
+            f"{config['base_url']}/images/generations",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {config['api_key']}",
+            },
+            json={
+                "model": config['model'],
+                "prompt": prompt,
+                "size": f"{config['size']}x{config['size']}",
+                "quality": config['quality'],
+                "n": 1,
+                "response_format": "b64_json",
+            },
+            timeout=TIMEOUT,
+        )
+
+        if resp.status_code != 200:
+            print(f"  [降级] HTTP {resp.status_code}: {resp.text[:200]}")
+            return False, None
+
+        data = resp.json()
+        images_b64 = [item['b64_json'] for item in data.get('data', [])]
+        if not images_b64:
+            print(f"  [降级] 响应中无图片数据")
+            return False, None
+
+        images_bytes = [base64.b64decode(img) for img in images_b64]
+        return True, images_bytes
+
+    except requests.RequestException as e:
+        print(f"  [降级] 请求异常: {e}")
+        return False, None
+    except (json.JSONDecodeError, KeyError) as e:
+        print(f"  [降级] 响应解析错误: {e}")
+        return False, None
+
+
+def save_images(
+    image_bytes_list: List[bytes],
+    index: int,
+    output_dir: str
+) -> int:
+    """
+    保存图片到文件，返回保存的文件数
+    文件名格式：output_{索引:03d}[_{子索引}].jpg
+    """
+    os.makedirs(output_dir, exist_ok=True)
+
+    saved_count = 0
+    for i, img_bytes in enumerate(image_bytes_list):
+        # 单图无子索引，多图添加子索引 _0, _1, _2...
+        suffix = f"_{i}" if len(image_bytes_list) > 1 else ""
+        filename = f"output_{index:03d}{suffix}.jpg"
+        filepath = os.path.join(output_dir, filename)
+
+        with open(filepath, "wb") as f:
+            f.write(img_bytes)
+
+        size_mb = len(img_bytes) / (1024 * 1024)
+        print(f"  已保存: {filepath} ({size_mb:.1f} MB)")
+        saved_count += 1
+
+    return saved_count
+
+
+def generate_image(
+    prompt: str,
+    index: int,
+    total: int,
+    config: dict
+) -> Tuple[int, Optional[str]]:
+    """
+    尝试生成单张图片，自动重试和降级
+    返回: (保存的图片数量, 使用的端点类型 'chat'|'images'|None)
+    """
+    print(f"\n[{index}/{total}] {prompt}")
+
+    use_fallback = False
+    last_status_code = None
+    last_response_text = None
+
+    for attempt in range(1, config['max_retries'] + 1):
+        # 等待重试
+        if attempt > 1:
+            wait = RETRY_BACKOFF * (2 ** (attempt - 2))
+            print(f"  第 {attempt}/{config['max_retries']} 次重试，等待 {wait}s...")
+            time.sleep(wait)
+
+        # 选择端点
+        if not use_fallback:
+            print("  [主端点] 请求中...")
+            success, images, status_code, response_text = generate_via_chat_completions(prompt, config)
+            last_status_code = status_code
+            last_response_text = response_text
+
+            # 检查是否需要降级
+            if not success and status_code and response_text:
+                if _should_fallback(status_code, response_text):
+                    print("  [降级] 使用 /images/generations...")
+                    use_fallback = True
+                    continue
+        else:
+            print("  [降级] 请求中...")
+            success, images = generate_via_images_api(prompt, config)
+
+        # 成功则保存
+        if success and images:
+            count = save_images(images, index, config['output_dir'])
+            endpoint_type = 'images' if use_fallback else 'chat'
+            return count, endpoint_type
+
+        # 失败且不可重试，直接退出
+        if not success and last_status_code and not _is_retryable(last_status_code):
+            break
+
+    print("  ❌ 失败: 重试次数用尽")
+    return 0, None
