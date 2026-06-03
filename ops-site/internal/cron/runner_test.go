@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/ops-site/internal/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 )
@@ -13,7 +12,7 @@ import (
 // 超时路径测试
 func TestRunner_Timeout(t *testing.T) {
 	db := setupTestDB(t)
-	cron.Init(db, alert.New(), testCfg())
+	cron.Init(db, testCfg())
 
 	if err := cron.RegisterJob(cron.JobSpec{
 		Name:     "slow-job",
