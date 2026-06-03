@@ -61,3 +61,86 @@ func (e *Evaluator) loadRules(ctx context.Context) ([]models.DegradationRule, er
 
 	return rules, nil
 }
+
+// EvaluateAll 评估所有渠道，返回命中结果
+func (e *Evaluator) EvaluateAll(ctx context.Context, channelIDs []int64) ([]RuleHit, error) {
+	rules, err := e.loadRules(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load rules: %w", err)
+	}
+
+	var hits []RuleHit
+	for _, channelID := range channelIDs {
+		for _, rule := range rules {
+			if !rule.Enabled {
+				continue
+			}
+			hit, err := e.evaluateRule(ctx, rule, channelID)
+			if err != nil {
+				// 单个规则评估失败不中断整体评估
+				continue
+			}
+			if hit != nil {
+				hits = append(hits, *hit)
+			}
+		}
+	}
+
+	// 批量写 audit_log
+	for _, hit := range hits {
+		if err := e.writeAuditLog(ctx, hit); err != nil {
+			return nil, fmt.Errorf("write audit log: %w", err) // audit-first 原则
+		}
+	}
+
+	return hits, nil
+}
+
+// evaluateRule 单个规则评估单个渠道
+func (e *Evaluator) evaluateRule(ctx context.Context, rule models.DegradationRule, channelID int64) (*RuleHit, error) {
+	switch rule.Type {
+	case "consecutive_fail":
+		return e.evaluateConsecutiveFail(ctx, rule, channelID)
+	case "window_fail_count":
+		return e.evaluateWindowFailCount(ctx, rule, channelID)
+	default:
+		return nil, fmt.Errorf("unknown rule type: %s", rule.Type)
+	}
+}
+
+// writeAuditLog 写入 audit_log（占位实现，等待 internal/audit 包）
+func (e *Evaluator) writeAuditLog(ctx context.Context, hit RuleHit) error {
+	// TODO: 恢复以下实现
+	// contextJSON, _ := json.Marshal(map[string]interface{}{
+	// 	"rule_id":      hit.RuleID,
+	// 	"rule_name":    hit.RuleName,
+	// 	"threshold":    hit.Detail.Threshold,
+	// 	"actual_value": hit.Detail.ActualValue,
+	// 	"probe_ids":    hit.Detail.ProbeIDs,
+	// 	"window_start": hit.Detail.WindowStart,
+	// })
+	//
+	// entry := audit.Entry{
+	// 	Actor:      audit.AutoActor(fmt.Sprintf("R%d", hit.RuleID)),
+	// 	Action:     "degradation_rule_hit",
+	// 	ObjectType: "channel",
+	// 	ObjectID:   fmt.Sprintf("%d", hit.ChannelID),
+	// 	Context:    contextJSON,
+	// }
+	//
+	// _, err := e.auditClient.Write(ctx, entry)
+	// return err
+	return nil
+}
+
+// evaluateConsecutiveFail 占位实现（Task 7）
+func (e *Evaluator) evaluateConsecutiveFail(ctx context.Context, rule models.DegradationRule, channelID int64) (*RuleHit, error) {
+	// TODO: Task 7 实现
+	return nil, nil
+}
+
+// evaluateWindowFailCount 占位实现（Task 8）
+func (e *Evaluator) evaluateWindowFailCount(ctx context.Context, rule models.DegradationRule, channelID int64) (*RuleHit, error) {
+	// TODO: Task 8 实现
+	return nil, nil
+}
