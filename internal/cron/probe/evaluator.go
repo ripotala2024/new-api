@@ -174,8 +174,43 @@ func (e *Evaluator) evaluateConsecutiveFail(ctx context.Context, rule models.Deg
 	return nil, nil
 }
 
-// evaluateWindowFailCount 占位实现（Task 8）
+// evaluateWindowFailCount 评估窗口失败数规则
 func (e *Evaluator) evaluateWindowFailCount(ctx context.Context, rule models.DegradationRule, channelID int64) (*RuleHit, error) {
-	// TODO: Task 8 实现
+	if rule.WindowSec == nil || *rule.WindowSec <= 0 || rule.WindowCount == nil || *rule.WindowCount <= 0 {
+		return nil, fmt.Errorf("invalid window_sec or window_count for window_fail_count rule")
+	}
+
+	windowSec := *rule.WindowSec
+	windowCount := *rule.WindowCount
+	windowStart := time.Now().Add(-time.Duration(windowSec) * time.Second)
+
+	probes, err := e.probeRepo.GetSince(ctx, channelID, windowStart)
+	if err != nil {
+		return nil, fmt.Errorf("get probes since %v: %w", windowStart, err)
+	}
+
+	// 统计失败数
+	var failedProbeIDs []int64
+	for _, p := range probes {
+		if !p.Success {
+			failedProbeIDs = append(failedProbeIDs, p.ID)
+		}
+	}
+
+	if len(failedProbeIDs) >= int(windowCount) {
+		return &RuleHit{
+			RuleID:    rule.ID,
+			RuleName:  rule.Name,
+			ChannelID: channelID,
+			Action:    rule.Action,
+			Detail: RuleHitDetail{
+				Threshold:   int(windowCount),
+				ActualValue: len(failedProbeIDs),
+				ProbeIDs:    failedProbeIDs,
+				WindowStart: &windowStart,
+			},
+		}, nil
+	}
+
 	return nil, nil
 }
