@@ -29,17 +29,21 @@ type ProbeJob struct {
 	concurrency int64
 }
 
-// NewProbeJob 创建探活任务（默认并发 32）
+// NewProbeJob 创建探活任务（concurrency <= 0 时默认为 32）
 func NewProbeJob(
 	cache ChannelCache,
 	prober Prober,
 	probeRepo ProbeRepo,
+	concurrency int,
 ) *ProbeJob {
+	if concurrency <= 0 {
+		concurrency = 32 // 默认值
+	}
 	return &ProbeJob{
 		cache:       cache,
 		prober:      prober,
 		probeRepo:   probeRepo,
-		concurrency: 32,
+		concurrency: int64(concurrency),
 	}
 }
 
