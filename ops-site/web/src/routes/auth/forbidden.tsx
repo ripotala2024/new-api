@@ -6,7 +6,7 @@ export const Route = createFileRoute('/auth/forbidden')({
 })
 
 function ForbiddenPage() {
-  const mainStationURL = (import.meta as any).env?.VITE_MAIN_STATION_URL || 'http://localhost:3000'
+  const mainStationURL = import.meta.env.VITE_MAIN_STATION_URL || 'http://localhost:3000'
 
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">

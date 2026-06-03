@@ -1,7 +1,7 @@
 import axios, { type AxiosError } from 'axios'
 import { notify } from './notify'
 
-const MAIN_STATION_URL = (import.meta as any).env?.VITE_MAIN_STATION_URL || 'http://localhost:3000'
+const MAIN_STATION_URL = import.meta.env.VITE_MAIN_STATION_URL || 'http://localhost:3000'
 
 export const http = axios.create({
   baseURL: '/api/v1',
@@ -35,7 +35,7 @@ http.interceptors.response.use(
     } else if (status === 403) {
       window.location.href = '/auth/forbidden'
     } else if (status && status >= 500) {
-      const msg = (error.response?.data as any)?.message || '服务器错误'
+      const msg = (error.response?.data as { message?: string })?.message || '服务器错误'
       notify.error(`服务器错误: ${msg}`)
     }
 
