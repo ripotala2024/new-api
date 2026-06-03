@@ -86,6 +86,8 @@ pgvector_data/
 # Git Worktrees 隔离工作区
 .worktrees/
 new-api.pid
+ops-site/.ops-site.pid
+ops-site/.ops-site.log
 1ms-helper
 .manage-mode
 
