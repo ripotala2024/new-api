@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"gorm.io/gorm"
 )
 

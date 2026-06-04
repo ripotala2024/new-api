@@ -39,7 +39,7 @@ func (s *ProbeErrorSource) FetchSince(ctx context.Context, since, until time.Tim
 		errorCode := s.errParser.ParseErrorCode(history.ErrorMsg, "")
 
 		rawErr := RawError{
-			ChannelID: history.ChannelID,
+			ChannelID: int64(history.ChannelID),
 			ErrorCode: errorCode,
 			Timestamp: history.TS,
 			Sample:    history.ErrorMsg,

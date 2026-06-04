@@ -26,7 +26,7 @@ type ErrorSource interface {
 type Dependencies struct {
 	DB            *gorm.DB
 	Source        ErrorSource
-	// Aggregator    *Aggregator // TODO: uncomment when Aggregator is implemented
+	WindowMinutes int // 时间窗口分钟数（用于聚合）
 	WatermarkRepo *opsdb.CronWatermarkRepo
-	// ErrorRepo     *opsdb.ErrorAggregationRepo // TODO: uncomment when ErrorAggregationRepo is implemented
+	ErrorRepo     *opsdb.ErrorAggregationRepo
 }
