@@ -52,3 +52,46 @@ FROM tokens t WHERE t.id = $id;
 
 - `CREATE INDEX IF NOT EXISTS tokens_user_status_idx ON tokens(user_id, status);`
 - `CREATE INDEX IF NOT EXISTS tokens_created_time_idx ON tokens(created_time DESC);`
+
+## 索引验证 (C6 follow-up)
+
+list_tokens / count_tokens 模板的 WHERE 子句使用以下列：
+- `t.user_id` (用户过滤)
+- `t.status` (状态过滤)
+- `t.created_time DESC` (排序)
+- `t.quota` (额度区间)
+- `u.username LIKE '%xx%'` (LEFT JOIN users，可能模糊查询)
+
+### 部署前检查清单
+
+主站 DBA 必须在生产环境验证以下索引存在；缺失任一会导致万级数据全表扫描：
+
+```sql
+-- 必需索引
+SELECT indexname, indexdef FROM pg_indexes
+WHERE tablename = 'tokens'
+  AND (indexdef LIKE '%user_id%' OR indexdef LIKE '%status%' OR indexdef LIKE '%created_time%');
+
+SELECT indexname, indexdef FROM pg_indexes
+WHERE tablename = 'users' AND indexdef LIKE '%(id)%'; -- JOIN 主键
+```
+
+期望命中：
+- `tokens(user_id, status)` 复合索引（覆盖 90% 过滤场景）
+- `tokens(created_time DESC)` 排序索引
+- `users(id)` PRIMARY KEY（JOIN 主键，默认存在）
+
+### 可选优化
+
+如果运维频繁用 username 模糊查询，建议建 GIN trigram 索引：
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX idx_users_username_trgm ON users USING gin (username gin_trgm_ops);
+```
+
+### 验证记录
+
+- 部署日期：__待填__
+- 验证人：__待填__
+- 截图/输出：__附 pg_indexes 查询结果__
