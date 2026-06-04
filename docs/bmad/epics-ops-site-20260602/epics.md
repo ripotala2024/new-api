@@ -672,6 +672,9 @@ So that 闭环到充值或停用决策（FR-12 + UJ-3）。
 
 ### Story 4.1: 令牌跨用户查询页
 
+**Status:** completed
+**Commits:** fc77657b5..424edb920 (service ListTokens / SQL templates / GET handler+wire / 前端 hooks+FilterBar+TokenTable+TokenPage)
+
 As a 运维成员，
 I want 在 `/token` 页面按用户 / 状态 / 额度区间 / 创建时间窗过滤主站全部令牌，
 So that 跨用户视角排查异常额度（FR-15 + UJ-4）。
@@ -692,6 +695,9 @@ So that 跨用户视角排查异常额度（FR-15 + UJ-4）。
 **Then** 滚动流畅，首屏 ≤ 2s
 
 ### Story 4.2: 令牌稽核动作（禁用 / 改额度 + 审计）
+
+**Status:** completed
+**Commits:** 050ad76bc..02f6aba23 (admin client snapshot+update / service 层写动作+快照 / handler disable/enable/update-quota / 前端 TokenActionsForm+TokenDrawer+wire)
 
 As a 运维成员，
 I want 在令牌列表对某令牌做禁用 / 改额度等写动作 + 留审计，
