@@ -1,4 +1,3 @@
-import { Link } from '@tanstack/react-router';
 import { useChannelList, useManualProbe, useRestoreChannel } from '@/api/channel';
 import { ProbeStatusBadge, type ProbeStatus } from './ProbeStatusBadge';
 
@@ -77,13 +76,12 @@ export function ChannelListTable() {
                   {channel.id}
                 </td>
                 <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                  <Link
-                    to="/channel/$id"
-                    params={{ id: String(channel.id) }}
+                  <a
+                    href={`/channel/${channel.id}`}
                     className="text-blue-600 hover:text-blue-800 hover:underline"
                   >
                     {channel.name}
-                  </Link>
+                  </a>
                 </td>
                 <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                   {channel.type}
