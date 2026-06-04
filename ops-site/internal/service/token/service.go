@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 
 	tokenhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/token"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
@@ -26,11 +27,24 @@ type AdminWriter interface {
 type Service struct {
 	sqlexec SqlExecutor
 	admin   AdminWriter
+	// C4: per-tokenID 单实例串行化锁，防止同实例内并发写动作让 before 快照失真。
+	// 注意：多实例部署下 in-process mutex 无效，需主站层乐观锁兜底（follow-up Story 4.3）。
+	locks sync.Map // key: int (tokenID), value: *sync.Mutex
 }
 
 // NewService 构造 Service。admin 在仅查询场景可为 nil。
 func NewService(sqlexec SqlExecutor, admin AdminWriter) *Service {
 	return &Service{sqlexec: sqlexec, admin: admin}
+}
+
+// lockToken 取得指定 tokenID 的进程内互斥锁，返回 unlock 闭包。
+// 调用者应该 `defer unlock()` 以确保释放。
+// 局限：仅在单实例进程内生效；多实例并发写需主站乐观锁兜底。
+func (s *Service) lockToken(tokenID int) func() {
+	raw, _ := s.locks.LoadOrStore(tokenID, &sync.Mutex{})
+	mu := raw.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // ListTokens 查询令牌列表 + 总数（顺序执行，避免 sqlexecclient semaphore 自死锁）。
@@ -122,6 +136,8 @@ func asString(v any) string {
 // DisableToken 禁用令牌：先取 before 快照（含脱敏 key），再调 adminclient
 // after 传空串，由 adminclient 内部 writeWithAudit 三联机制记录 success/failure。
 func (s *Service) DisableToken(ctx context.Context, tokenID int) error {
+	unlock := s.lockToken(tokenID)
+	defer unlock()
 	before, err := s.snapshotToken(ctx, tokenID)
 	if err != nil {
 		return err
@@ -136,6 +152,8 @@ func (s *Service) DisableToken(ctx context.Context, tokenID int) error {
 // C5: 仅允许 2→1（disabled→enabled）；status=3 (expired) / 4 (exhausted)
 // 由主站基于业务规则恢复（重置过期/补额度），ops-site 不直接覆盖。
 func (s *Service) EnableToken(ctx context.Context, tokenID int) error {
+	unlock := s.lockToken(tokenID)
+	defer unlock()
 	before, err := s.snapshotToken(ctx, tokenID)
 	if err != nil {
 		return err
@@ -161,6 +179,8 @@ func (s *Service) EnableToken(ctx context.Context, tokenID int) error {
 
 // UpdateQuota 修改令牌额度。
 func (s *Service) UpdateQuota(ctx context.Context, tokenID int, newQuota int) error {
+	unlock := s.lockToken(tokenID)
+	defer unlock()
 	before, err := s.snapshotToken(ctx, tokenID)
 	if err != nil {
 		return err
