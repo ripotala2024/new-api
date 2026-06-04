@@ -16,7 +16,6 @@ import (
 
 	"github.com/QuantumNous/new-api/ops-site/internal/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/audit"
-	"github.com/QuantumNous/new-api/ops-site/internal/secret"
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron/jobs/dummytick"
@@ -25,7 +24,9 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/mainstation/channelcache"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/schemaassert"
+	"github.com/QuantumNous/new-api/ops-site/internal/secret"
 	"github.com/QuantumNous/new-api/ops-site/internal/server"
+	"github.com/QuantumNous/new-api/ops-site/internal/service/archive"
 	"github.com/QuantumNous/new-api/ops-site/internal/service/balancepoll"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/adminclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/providerclient"
@@ -260,6 +261,20 @@ var serveCmd = &cobra.Command{
 			Timeout:  5 * time.Minute,
 		}); err != nil {
 			return fmt.Errorf("register balance_persistent_check: %w", err)
+		}
+
+		// 注册 archive_rotate job（Epic 7，月初 00:00 UTC 滚动归档）
+		archiver := archive.NewArchiver(db, cfg.ArchiveDir, cfg.ArchiveDays)
+		if err := cron.RegisterJob(cron.JobSpec{
+			Name:     "archive_rotate",
+			Schedule: "0 0 1 * *",
+			Run: func(ctx context.Context) error {
+				return archiver.Run(ctx, time.Now().UTC())
+			},
+			OnError: cron.AlertOnConsecutiveFailures(cfg.CronFailThreshold),
+			Timeout: 10 * time.Minute,
+		}); err != nil {
+			return fmt.Errorf("register archive_rotate: %w", err)
 		}
 
 		// 启动调度器
