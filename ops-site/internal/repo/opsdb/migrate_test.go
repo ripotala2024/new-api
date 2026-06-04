@@ -30,15 +30,18 @@ func TestMigrate_FirstRun_AppliesAllBaseline(t *testing.T) {
 	if applied < 1 {
 		t.Fatalf("expect applied >= 1, got %d", applied)
 	}
-	// 12 张业务表 + cron_watermark + schema_migrations
+	// origin baseline (12 业务表 + cron_watermark + schema_migrations = 14)
+	// + Epic 3 migration: 重命名旧 balance_threshold/balance_history 为 _pre_epic3 备份（+2）
+	//                     + 新建 balance_threshold/balance_history/upstream_station（+3）
+	// = 18 张表
 	var n int64
 	if err := db.Raw(
 		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`,
 	).Scan(&n).Error; err != nil {
 		t.Fatalf("count tables: %v", err)
 	}
-	if n != 14 {
-		t.Fatalf("expect 14 tables (12 business + cron_watermark + schema_migrations), got %d", n)
+	if n != 18 {
+		t.Fatalf("expect 18 tables (12 baseline + 2 backup + 3 epic3 + cron_watermark + schema_migrations), got %d", n)
 	}
 }
 
