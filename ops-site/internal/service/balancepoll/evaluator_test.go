@@ -15,11 +15,9 @@ func TestEvaluateStatus_Sufficient(t *testing.T) {
 	db.AutoMigrate(&opsdb.BalanceThreshold{})
 
 	threshold := &opsdb.BalanceThreshold{
-		ChannelId:   1,
-		EnoughAbove: 100.0,
-		WarnBelow:   50.0,
-		LowBelow:    10.0,
-		Unit:        "USD",
+		StationID:     1,
+		SufficientMin: 100.0,
+		WarningMin:    50.0,
 	}
 	db.Create(threshold)
 
@@ -34,11 +32,9 @@ func TestEvaluateStatus_Warning(t *testing.T) {
 	db.AutoMigrate(&opsdb.BalanceThreshold{})
 
 	threshold := &opsdb.BalanceThreshold{
-		ChannelId:   1,
-		EnoughAbove: 100.0,
-		WarnBelow:   50.0,
-		LowBelow:    10.0,
-		Unit:        "USD",
+		StationID:     1,
+		SufficientMin: 100.0,
+		WarningMin:    50.0,
 	}
 	db.Create(threshold)
 
@@ -53,11 +49,9 @@ func TestEvaluateStatus_Insufficient(t *testing.T) {
 	db.AutoMigrate(&opsdb.BalanceThreshold{})
 
 	threshold := &opsdb.BalanceThreshold{
-		ChannelId:   1,
-		EnoughAbove: 100.0,
-		WarnBelow:   50.0,
-		LowBelow:    10.0,
-		Unit:        "USD",
+		StationID:     1,
+		SufficientMin: 100.0,
+		WarningMin:    50.0,
 	}
 	db.Create(threshold)
 
