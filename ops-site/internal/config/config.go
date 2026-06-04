@@ -45,6 +45,9 @@ type Config struct {
 	DefaultWindowFailCount      int // OPS_SITE_DEFAULT_WINDOW_FAIL_COUNT, 默认 10
 	DefaultWindowSec            int // OPS_SITE_DEFAULT_WINDOW_SEC, 默认 300
 	RuleCacheTTLSec             int // OPS_SITE_RULE_CACHE_TTL_SEC, 默认 5
+	// disabler (Story 1.3)
+	DisablerWorkers   int // OPS_SITE_DISABLER_WORKERS, 默认 4
+	DisablerQueueSize int // OPS_SITE_DISABLER_QUEUE_SIZE, 默认 100
 }
 
 type AlertConfig struct {
@@ -109,6 +112,8 @@ func Load() (*Config, error) {
 		DefaultWindowFailCount:      getEnvInt("OPS_SITE_DEFAULT_WINDOW_FAIL_COUNT", 10),
 		DefaultWindowSec:            getEnvInt("OPS_SITE_DEFAULT_WINDOW_SEC", 300),
 		RuleCacheTTLSec:             getEnvInt("OPS_SITE_RULE_CACHE_TTL_SEC", 5),
+		DisablerWorkers:             getEnvInt("OPS_SITE_DISABLER_WORKERS", 4),
+		DisablerQueueSize:           getEnvInt("OPS_SITE_DISABLER_QUEUE_SIZE", 100),
 	}
 
 	if err := cfg.validate(); err != nil {
