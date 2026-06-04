@@ -11,7 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/ops-site/internal/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/audit"
-	"github.com/QuantumNous/new-api/ops-site/internal/upstream/adminclient"
 )
 
 var (
@@ -19,13 +18,18 @@ var (
 	ErrQueueFull        = errors.New("disabler queue is full")
 )
 
+// AdminClient 接口抽象（方便测试）
+type AdminClient interface {
+	DisableChannel(ctx context.Context, channelID int, reason string) error
+}
+
 type disableJob struct {
 	channelID int
 	hit       RuleHit
 }
 
 type Disabler struct {
-	adminClient *adminclient.Client
+	adminClient AdminClient
 	cache       ChannelCache
 	auditor     audit.Auditor
 	alerter     alert.Dispatcher
@@ -38,7 +42,7 @@ type Disabler struct {
 }
 
 func NewDisabler(
-	adminClient *adminclient.Client,
+	adminClient AdminClient,
 	cache ChannelCache,
 	auditor audit.Auditor,
 	alerter alert.Dispatcher,
@@ -112,7 +116,8 @@ func (d *Disabler) retryWithBackoff(ctx context.Context, operation func() error)
 	exponentialBackoff.MaxInterval = 4 * time.Second
 	exponentialBackoff.MaxElapsedTime = 0 // 由 WithMaxRetries 控制
 
-	retryBackoff := backoff.WithMaxRetries(exponentialBackoff, 3)
+	// 最多重试 2 次（加上首次调用共 3 次尝试）
+	retryBackoff := backoff.WithMaxRetries(exponentialBackoff, 2)
 	retryBackoff = backoff.WithContext(retryBackoff, ctx)
 
 	return backoff.Retry(operation, retryBackoff)
