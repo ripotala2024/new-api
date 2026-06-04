@@ -34,18 +34,14 @@ func (h *Handler) Register(g *gin.RouterGroup) {
 	g.PUT("/questions", h.UpdateQuestions)
 }
 
-// ---- D2 stub 实现，D3/D4/D5 会删除并替换为真实现 ----
+// ---- D2 stub 实现，D5 会删除并替换为真实现 ----
 
 func (h *Handler) notImpl(c *gin.Context) {
 	c.JSON(http.StatusNotImplemented, gin.H{
 		"code":    "not_implemented",
-		"message": "endpoint will be implemented by D3/D4/D5",
+		"message": "endpoint will be implemented by D5",
 	})
 }
 
-func (h *Handler) RunLLM(c *gin.Context)           { h.notImpl(c) }
-func (h *Handler) UpdateStepResult(c *gin.Context) { h.notImpl(c) }
-func (h *Handler) Finalize(c *gin.Context)         { h.notImpl(c) }
-func (h *Handler) UpdateJudgement(c *gin.Context)  { h.notImpl(c) }
-func (h *Handler) GetQuestions(c *gin.Context)     { h.notImpl(c) }
-func (h *Handler) UpdateQuestions(c *gin.Context)  { h.notImpl(c) }
+func (h *Handler) GetQuestions(c *gin.Context)    { h.notImpl(c) }
+func (h *Handler) UpdateQuestions(c *gin.Context) { h.notImpl(c) }
