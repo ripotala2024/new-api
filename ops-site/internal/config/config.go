@@ -48,6 +48,11 @@ type Config struct {
 	// disabler (Story 1.3)
 	DisablerWorkers   int // OPS_SITE_DISABLER_WORKERS, 默认 4
 	DisablerQueueSize int // OPS_SITE_DISABLER_QUEUE_SIZE, 默认 100
+	// error aggregation (Story 2.1-2.3)
+	// MainStationDSN: 主站 PG 直连 DSN，为空时跳过 mainstation_error_aggregation job
+	MainStationDSN          string // OPS_SITE_MAIN_STATION_DSN, 可选
+	ErrorAggWindowMinutes   int    // OPS_SITE_ERROR_AGG_WINDOW_MINUTES, 默认 5
+	ErrorAggInterval        string // OPS_SITE_ERROR_AGG_INTERVAL, 默认 "*/5 * * * *"
 }
 
 type AlertConfig struct {
@@ -114,6 +119,9 @@ func Load() (*Config, error) {
 		RuleCacheTTLSec:             getEnvInt("OPS_SITE_RULE_CACHE_TTL_SEC", 5),
 		DisablerWorkers:             getEnvInt("OPS_SITE_DISABLER_WORKERS", 4),
 		DisablerQueueSize:           getEnvInt("OPS_SITE_DISABLER_QUEUE_SIZE", 100),
+		MainStationDSN:              getEnv("OPS_SITE_MAIN_STATION_DSN", ""),
+		ErrorAggWindowMinutes:       getEnvInt("OPS_SITE_ERROR_AGG_WINDOW_MINUTES", 5),
+		ErrorAggInterval:            getEnv("OPS_SITE_ERROR_AGG_INTERVAL", "*/5 * * * *"),
 	}
 
 	if err := cfg.validate(); err != nil {

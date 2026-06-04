@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/cron"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron/jobs/dummytick"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron/probe"
+	"github.com/QuantumNous/new-api/ops-site/internal/job/erroraggr"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/mainstation/channelcache"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/schemaassert"
@@ -28,6 +29,8 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/adminclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 	"github.com/spf13/cobra"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 var rootCmd = &cobra.Command{
@@ -176,6 +179,63 @@ var serveCmd = &cobra.Command{
 			return fmt.Errorf("register probe_tick: %w", err)
 		}
 
+		// 注册 error aggregation jobs（Story 2.1-2.3）
+		watermarkRepo := opsdb.NewCronWatermarkRepo(db)
+		errorRepo := opsdb.NewErrorAggregationRepo(db)
+
+		// probe 错误聚合（始终注册）
+		probeErrorSource := erroraggr.NewProbeErrorSource(probeHistoryRepo)
+		probeErrAggJob := erroraggr.NewProbeJob(erroraggr.Dependencies{
+			DB:            db,
+			Source:        probeErrorSource,
+			WindowMinutes: cfg.ErrorAggWindowMinutes,
+			WatermarkRepo: watermarkRepo,
+			ErrorRepo:     errorRepo,
+		})
+		if err := cron.RegisterJob(cron.JobSpec{
+			Name:     "probe_error_aggregation",
+			Schedule: cfg.ErrorAggInterval,
+			Run:      probeErrAggJob.Run,
+			OnError:  cron.AlertOnConsecutiveFailures(cfg.CronFailThreshold),
+			Timeout:  60 * time.Second,
+		}); err != nil {
+			return fmt.Errorf("register probe_error_aggregation: %w", err)
+		}
+
+		// 主站错误聚合（仅在 MainStationDSN 配置时注册）
+		if cfg.MainStationDSN != "" {
+			mainDB, err := gorm.Open(postgres.Open(cfg.MainStationDSN), &gorm.Config{})
+			if err != nil {
+				return fmt.Errorf("open mainstation db: %w", err)
+			}
+			// 限制主站 PG 连接池，避免多 ops-site 实例耗尽主站连接
+			if sqlDB, err := mainDB.DB(); err == nil {
+				sqlDB.SetMaxOpenConns(2)
+				sqlDB.SetMaxIdleConns(1)
+				sqlDB.SetConnMaxLifetime(5 * time.Minute)
+			}
+			mainStationSource := erroraggr.NewMainStationSource(mainDB)
+			mainErrAggJob := erroraggr.NewMainStationJob(erroraggr.Dependencies{
+				DB:            db,
+				Source:        mainStationSource,
+				WindowMinutes: cfg.ErrorAggWindowMinutes,
+				WatermarkRepo: watermarkRepo,
+				ErrorRepo:     errorRepo,
+			})
+			if err := cron.RegisterJob(cron.JobSpec{
+				Name:     "mainstation_error_aggregation",
+				Schedule: cfg.ErrorAggInterval,
+				Run:      mainErrAggJob.Run,
+				OnError:  cron.AlertOnConsecutiveFailures(cfg.CronFailThreshold),
+				Timeout:  5 * time.Minute,
+			}); err != nil {
+				return fmt.Errorf("register mainstation_error_aggregation: %w", err)
+			}
+			log.Printf("[ops-site] mainstation_error_aggregation job registered (dsn configured)")
+		} else {
+			log.Printf("[ops-site] mainstation_error_aggregation skipped (OPS_SITE_MAIN_STATION_DSN not set)")
+		}
+
 		// 启动调度器
 		startCtx, startCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		if err := cron.Start(startCtx); err != nil {
@@ -287,7 +347,6 @@ var bootstrapCmd = &cobra.Command{
 func init() {
 	rootCmd.AddCommand(serveCmd)
 	rootCmd.AddCommand(bootstrapCmd)
-	rootCmd.AddCommand(bootstrapAlertSecretsCmd)
 }
 
 // alertDispatcherAdapter 适配器：将包级 alert.Send 包装为 alert.Dispatcher 接口
