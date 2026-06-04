@@ -27,6 +27,11 @@ type Channel interface {
 	Name() string
 }
 
+// Dispatcher 告警分发接口
+type Dispatcher interface {
+	Send(ctx context.Context, event Event) error
+}
+
 // Payload 保留 — cron/hooks.go 仍在用 alert.Payload
 type Payload struct {
 	JobName   string `json:"job_name"`
