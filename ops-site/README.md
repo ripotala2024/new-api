@@ -168,6 +168,80 @@ prod 模式下 `executor==nil` 直接 fail-fast（避免 Story 0.3 没接入就�
 
 ---
 
+## 渠道元数据对比（Story 1.4）
+
+### 功能概述
+
+渠道详情页面提供系统侧（主站数据库）与上游侧（探活获取的元数据）的双栏对比视图，帮助运维人员快速发现配置差异。
+
+### API 端点
+
+```
+GET /api/channels/:id/detail
+```
+
+**响应示例**：
+
+```json
+{
+  "success": true,
+  "data": {
+    "system": {
+      "id": 42,
+      "name": "OpenAI GPT-4",
+      "type": 1,
+      "base_url": "https://api.openai.com/v1",
+      "models": ["gpt-4", "gpt-3.5-turbo"],
+      "group": "default",
+      "priority": 10,
+      "weight": 100
+    },
+    "upstream": {
+      "models": ["gpt-4", "gpt-3.5-turbo", "gpt-4-turbo"],
+      "region": "us-east-1",
+      "rate_limit": {
+        "rpm": 60,
+        "tpm": 10000,
+        "concurrent": 5
+      }
+    },
+    "last_probe_ts": "2026-06-04T14:30:00Z"
+  }
+}
+```
+
+### 前端路由
+
+```
+/channel/:id
+```
+
+### 差异类型
+
+- **equal**: 系统侧与上游侧值相同（绿色）
+- **conflict**: 值不一致（红色 + 警告图标）
+- **system-only**: 仅系统侧有值（黄色 badge）
+- **upstream-only**: 仅上游侧有值（黄色 badge）
+- **unavailable**: 上游未返回该字段（灰色 + tooltip）
+
+### 模型列表分类
+
+- **共有模型**: 双侧都存在（默认折叠，超过 10 个支持展开/收起）
+- **系统侧独有**: 主站配置了但上游不支持（黄色标记）
+- **上游侧独有**: 上游支持但主站未配置（黄色标记）
+
+### 测试
+
+```bash
+# 后端单元测试
+cd ops-site && go test ./internal/handler/channel_detail/...
+
+# E2E 测试
+cd ops-site && go test ./internal/handler/channel_detail -v -run TestE2E
+```
+
+---
+
 ## Probe Cron
 
 ops-site 每分钟对全部 enabled 渠道执行探活，替代主站的探活负载。
