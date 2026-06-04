@@ -222,6 +222,18 @@ docker run --name new-api -d --restart always \
 - 🔄 Automatic retry on failure
 - 🚦 User-level model rate limiting
 
+**Degradation Rules (Auto Channel Health Management):**
+- 🏥 Automatic channel health monitoring and degradation
+- 📊 Two rule types:
+  - `consecutive_fail`: Trigger action after N consecutive probe failures
+  - `window_fail_count`: Trigger action after M failures within time window
+- ⚙️ Configurable actions: `disable` (auto-disable channel) or `alert` (send notification only)
+- 🔧 Management:
+  - API: `/api/v1/degradation-rules` (CRUD operations)
+  - Web UI: `/degradation-rules` (admin only)
+  - Configuration: Environment variables `OPS_SITE_PROBE_*` and `OPS_SITE_CRON_*`
+- 📝 Full audit trail in `audit_log` table for all rule hits
+
 **Format Conversion:**
 - 🔄 **OpenAI Compatible ⇄ Claude Messages**
 - 🔄 **OpenAI Compatible → Google Gemini**

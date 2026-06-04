@@ -11,6 +11,7 @@ import (
 	alertrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/alert_rule"
 	audithandler "github.com/QuantumNous/new-api/ops-site/internal/handler/audit"
 	cronhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/cron"
+	degradationrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/degradation_rule"
 	"github.com/QuantumNous/new-api/ops-site/internal/server/middleware"
 )
 
@@ -83,6 +84,14 @@ func NewRouter(cfg *config.Config, db *gorm.DB) *gin.Engine {
 	apiV1.POST("/alert-rules", alertRuleH.Create)
 	apiV1.PUT("/alert-rules/:id", alertRuleH.Update)
 	apiV1.DELETE("/alert-rules/:id", alertRuleH.Delete)
+
+	// 降级规则 API（Story 1.2）
+	degradationRuleH := degradationrulehandler.New(db)
+	apiV1.GET("/degradation-rules", degradationRuleH.List)
+	apiV1.GET("/degradation-rules/:id", degradationRuleH.Get)
+	apiV1.POST("/degradation-rules", degradationRuleH.Create)
+	apiV1.PUT("/degradation-rules/:id", degradationRuleH.Update)
+	apiV1.DELETE("/degradation-rules/:id", degradationRuleH.Delete)
 
 	return router
 }

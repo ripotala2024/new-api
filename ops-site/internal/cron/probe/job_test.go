@@ -79,7 +79,7 @@ func TestProbeJob_Tick_100Channels_WithinOneMinute(t *testing.T) {
 	prober := &mockProber{delay: 100 * time.Millisecond} // 每次探活 100ms
 	repo := &mockProbeRepo{}
 
-	job := NewProbeJob(cache, prober, repo, 32)
+	job := NewProbeJob(cache, prober, repo, 32, nil) // nil evaluator (测试不关心规则评估)
 
 	// 执行探活
 	start := time.Now()
@@ -118,7 +118,7 @@ func TestProbeJob_Tick_EmptyChannels(t *testing.T) {
 	prober := &mockProber{delay: 100 * time.Millisecond}
 	repo := &mockProbeRepo{}
 
-	job := NewProbeJob(cache, prober, repo, 32)
+	job := NewProbeJob(cache, prober, repo, 32, nil) // nil evaluator (测试不关心规则评估)
 
 	err := job.Tick(context.Background())
 	if err != nil {
