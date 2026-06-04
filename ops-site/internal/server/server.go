@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"io/fs"
 	"net/http"
 
@@ -16,13 +17,22 @@ import (
 	cronhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/cron"
 	degradationrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/degradation_rule"
 	errorhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/errors"
+	tokenhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/token"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/mainstation/channelcache"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/server/middleware"
 	errorservice "github.com/QuantumNous/new-api/ops-site/internal/service/errors"
+	tokenservice "github.com/QuantumNous/new-api/ops-site/internal/service/token"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/adminclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 )
+
+// tokenSvcAdapter 补全写动作 stub，供 Task 13 替换为真实实现。
+type tokenSvcAdapter struct{ *tokenservice.Service }
+
+func (tokenSvcAdapter) DisableToken(context.Context, int) error     { return nil }
+func (tokenSvcAdapter) EnableToken(context.Context, int) error      { return nil }
+func (tokenSvcAdapter) UpdateQuota(context.Context, int, int) error { return nil }
 
 // NewRouter 创建并配置 Gin 路由
 func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Client, probeRepo *opsdb.ProbeRepo, prober *probe.DefaultProber, probeHistoryRepo *opsdb.ProbeHistoryRepo, adminClient *adminclient.Client, channelCache *channelcache.ChannelCache) *gin.Engine {
@@ -121,6 +131,11 @@ func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Cli
 		balanceRoute.GET("/stations", balanceH.ListUpstreamStations)
 		balanceRoute.PUT("/threshold/:id", balanceH.UpdateBalanceThreshold)
 	}
+
+	// 令牌稽核 API（Story 4.1）— 仅 GET；Disable/Enable/UpdateQuota 推迟到 Task 13
+	tokenSvc := tokenservice.NewService(sqlexecClient, nil)
+	tokenH := tokenhandler.New(tokenSvcAdapter{tokenSvc})
+	apiV1.GET("/tokens", tokenH.List)
 
 	return router
 }
