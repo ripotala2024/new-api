@@ -24,11 +24,15 @@ type fakeModelTestService struct {
 	cloneActor  audit.Actor
 	revealActor audit.Actor
 
-	createSession func(context.Context, modeltestsvc.CreateSessionInput) (*models.ModelTestSession, error)
-	getSession    func(context.Context, int64) (*modeltestsvc.SessionDetail, error)
-	listSessions  func(context.Context, opsdb.ModelTestSessionFilter) ([]models.ModelTestSession, int64, error)
-	cloneSession  func(context.Context, int64, audit.Actor) (*models.ModelTestSession, error)
-	revealAPIKey  func(context.Context, int64, audit.Actor) (string, time.Time, error)
+	createSession       func(context.Context, modeltestsvc.CreateSessionInput) (*models.ModelTestSession, error)
+	getSession          func(context.Context, int64) (*modeltestsvc.SessionDetail, error)
+	listSessions        func(context.Context, opsdb.ModelTestSessionFilter) ([]models.ModelTestSession, int64, error)
+	cloneSession        func(context.Context, int64, audit.Actor) (*models.ModelTestSession, error)
+	revealAPIKey        func(context.Context, int64, audit.Actor) (string, time.Time, error)
+	runLLM              func(context.Context, modeltestsvc.RunLLMInput) (*models.ModelTestStep, error)
+	updateStepJudgement func(context.Context, int64, string, string) error
+	updateStepResult    func(context.Context, int64, int, string, string) error
+	finalize            func(context.Context, modeltestsvc.FinalizeInput) (*models.ModelTestSession, error)
 }
 
 func (f *fakeModelTestService) CreateSession(ctx context.Context, in modeltestsvc.CreateSessionInput) (*models.ModelTestSession, error) {
@@ -55,19 +59,31 @@ func (f *fakeModelTestService) RevealAPIKey(ctx context.Context, id int64, actor
 	return f.revealAPIKey(ctx, id, actor)
 }
 
-func (f *fakeModelTestService) RunLLM(context.Context, modeltestsvc.RunLLMInput) (*models.ModelTestStep, error) {
+func (f *fakeModelTestService) RunLLM(ctx context.Context, in modeltestsvc.RunLLMInput) (*models.ModelTestStep, error) {
+	if f.runLLM != nil {
+		return f.runLLM(ctx, in)
+	}
 	return nil, nil
 }
 
-func (f *fakeModelTestService) UpdateStepJudgement(context.Context, int64, string, string) error {
+func (f *fakeModelTestService) UpdateStepJudgement(ctx context.Context, stepID int64, judgement, note string) error {
+	if f.updateStepJudgement != nil {
+		return f.updateStepJudgement(ctx, stepID, judgement, note)
+	}
 	return nil
 }
 
-func (f *fakeModelTestService) UpdateStepResult(context.Context, int64, int, string, string) error {
+func (f *fakeModelTestService) UpdateStepResult(ctx context.Context, sessionID int64, stepNo int, result, note string) error {
+	if f.updateStepResult != nil {
+		return f.updateStepResult(ctx, sessionID, stepNo, result, note)
+	}
 	return nil
 }
 
-func (f *fakeModelTestService) Finalize(context.Context, modeltestsvc.FinalizeInput) (*models.ModelTestSession, error) {
+func (f *fakeModelTestService) Finalize(ctx context.Context, in modeltestsvc.FinalizeInput) (*models.ModelTestSession, error) {
+	if f.finalize != nil {
+		return f.finalize(ctx, in)
+	}
 	return nil, nil
 }
 
