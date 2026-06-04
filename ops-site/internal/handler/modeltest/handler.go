@@ -1,8 +1,6 @@
 package modeltest
 
 import (
-	"net/http"
-
 	modeltestsvc "github.com/QuantumNous/new-api/ops-site/internal/service/modeltest"
 	"github.com/gin-gonic/gin"
 )
@@ -33,15 +31,3 @@ func (h *Handler) Register(g *gin.RouterGroup) {
 	g.GET("/questions", h.GetQuestions)
 	g.PUT("/questions", h.UpdateQuestions)
 }
-
-// ---- D2 stub 实现，D5 会删除并替换为真实现 ----
-
-func (h *Handler) notImpl(c *gin.Context) {
-	c.JSON(http.StatusNotImplemented, gin.H{
-		"code":    "not_implemented",
-		"message": "endpoint will be implemented by D5",
-	})
-}
-
-func (h *Handler) GetQuestions(c *gin.Context)    { h.notImpl(c) }
-func (h *Handler) UpdateQuestions(c *gin.Context) { h.notImpl(c) }

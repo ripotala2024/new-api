@@ -117,6 +117,24 @@ type StepResponse struct {
 	CreatedAt    string `json:"created_at"`
 }
 
+type QuestionBankResponse struct {
+	Step1Identity      []QuestionItem `json:"step1_identity"`
+	Step2Intelligence  []QuestionItem `json:"step2_intelligence"`
+	Step3OutputControl []QuestionItem `json:"step3_output_control"`
+}
+
+type QuestionItem struct {
+	ID       string `json:"id"`
+	Category string `json:"category,omitempty"`
+	Prompt   string `json:"prompt"`
+}
+
+type UpdateQuestionsRequest struct {
+	Step1Identity      []QuestionItem `json:"step1_identity"`
+	Step2Intelligence  []QuestionItem `json:"step2_intelligence"`
+	Step3OutputControl []QuestionItem `json:"step3_output_control"`
+}
+
 type ErrorResponse struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`

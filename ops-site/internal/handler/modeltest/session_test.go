@@ -33,6 +33,8 @@ type fakeModelTestService struct {
 	updateStepJudgement func(context.Context, int64, string, string) error
 	updateStepResult    func(context.Context, int64, int, string, string) error
 	finalize            func(context.Context, modeltestsvc.FinalizeInput) (*models.ModelTestSession, error)
+	getQuestions        func(context.Context) (*modeltestsvc.QuestionBank, error)
+	updateQuestions     func(context.Context, modeltestsvc.QuestionBank, audit.Actor) error
 }
 
 func (f *fakeModelTestService) CreateSession(ctx context.Context, in modeltestsvc.CreateSessionInput) (*models.ModelTestSession, error) {
@@ -87,11 +89,17 @@ func (f *fakeModelTestService) Finalize(ctx context.Context, in modeltestsvc.Fin
 	return nil, nil
 }
 
-func (f *fakeModelTestService) GetQuestions(context.Context) (*modeltestsvc.QuestionBank, error) {
+func (f *fakeModelTestService) GetQuestions(ctx context.Context) (*modeltestsvc.QuestionBank, error) {
+	if f.getQuestions != nil {
+		return f.getQuestions(ctx)
+	}
 	return nil, nil
 }
 
-func (f *fakeModelTestService) UpdateQuestions(context.Context, modeltestsvc.QuestionBank, audit.Actor) error {
+func (f *fakeModelTestService) UpdateQuestions(ctx context.Context, qb modeltestsvc.QuestionBank, actor audit.Actor) error {
+	if f.updateQuestions != nil {
+		return f.updateQuestions(ctx, qb, actor)
+	}
 	return nil
 }
 
