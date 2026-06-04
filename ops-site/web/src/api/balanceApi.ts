@@ -11,9 +11,9 @@ export interface UpstreamStation {
 }
 
 export interface BalanceHistoryDetail {
-  balance: number;
-  quota: number;
-  used_quota: number;
+  balance: number | null;
+  quota: number | null;
+  used_quota: number | null;
   currency: string;
   status: 'sufficient' | 'warning' | 'insufficient' | 'unknown';
   ts: string;
