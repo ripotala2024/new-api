@@ -14,6 +14,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as TokenIndexRouteImport } from './routes/token/index'
 import { Route as PortalIndexRouteImport } from './routes/portal/index'
 import { Route as ModeltestIndexRouteImport } from './routes/modeltest/index'
+import { Route as ModeltestHistoryRouteImport } from './routes/modeltest/history'
 import { Route as DashboardIndexRouteImport } from './routes/dashboard/index'
 import { Route as ChannelIndexRouteImport } from './routes/channel/index'
 import { Route as BalanceIndexRouteImport } from './routes/balance/index'
@@ -46,6 +47,11 @@ const PortalIndexRoute = PortalIndexRouteImport.update({
 const ModeltestIndexRoute = ModeltestIndexRouteImport.update({
   id: '/modeltest/',
   path: '/modeltest/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ModeltestHistoryRoute = ModeltestHistoryRouteImport.update({
+  id: '/modeltest/history',
+  path: '/modeltest/history',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DashboardIndexRoute = DashboardIndexRouteImport.update({
@@ -105,6 +111,7 @@ export interface FileRoutesByFullPath {
   '/channel/': typeof ChannelIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
   '/modeltest/': typeof ModeltestIndexRoute
+  '/modeltest/history': typeof ModeltestHistoryRoute
   '/portal/': typeof PortalIndexRoute
   '/token/': typeof TokenIndexRoute
   '/alert-config/': typeof AdminAlertConfigIndexRoute
@@ -119,6 +126,7 @@ export interface FileRoutesByTo {
   '/channel': typeof ChannelIndexRoute
   '/dashboard': typeof DashboardIndexRoute
   '/modeltest': typeof ModeltestIndexRoute
+  '/modeltest/history': typeof ModeltestHistoryRoute
   '/portal': typeof PortalIndexRoute
   '/token': typeof TokenIndexRoute
   '/alert-config': typeof AdminAlertConfigIndexRoute
@@ -136,6 +144,7 @@ export interface FileRoutesById {
   '/channel/': typeof ChannelIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
   '/modeltest/': typeof ModeltestIndexRoute
+  '/modeltest/history': typeof ModeltestHistoryRoute
   '/portal/': typeof PortalIndexRoute
   '/token/': typeof TokenIndexRoute
   '/_admin/alert-config/': typeof AdminAlertConfigIndexRoute
@@ -153,6 +162,7 @@ export interface FileRouteTypes {
     | '/channel/'
     | '/dashboard/'
     | '/modeltest/'
+    | '/modeltest/history'
     | '/portal/'
     | '/token/'
     | '/alert-config/'
@@ -167,6 +177,7 @@ export interface FileRouteTypes {
     | '/channel'
     | '/dashboard'
     | '/modeltest'
+    | '/modeltest/history'
     | '/portal'
     | '/token'
     | '/alert-config'
@@ -183,6 +194,7 @@ export interface FileRouteTypes {
     | '/channel/'
     | '/dashboard/'
     | '/modeltest/'
+    | '/modeltest/history'
     | '/portal/'
     | '/token/'
     | '/_admin/alert-config/'
@@ -197,6 +209,7 @@ export interface RootRouteChildren {
   ChannelIndexRoute: typeof ChannelIndexRoute
   DashboardIndexRoute: typeof DashboardIndexRoute
   ModeltestIndexRoute: typeof ModeltestIndexRoute
+  ModeltestHistoryRoute: typeof ModeltestHistoryRoute
   PortalIndexRoute: typeof PortalIndexRoute
   TokenIndexRoute: typeof TokenIndexRoute
 }
@@ -236,6 +249,13 @@ declare module '@tanstack/react-router' {
       path: '/modeltest'
       fullPath: '/modeltest/'
       preLoaderRoute: typeof ModeltestIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/modeltest/history': {
+      id: '/modeltest/history'
+      path: '/modeltest/history'
+      fullPath: '/modeltest/history'
+      preLoaderRoute: typeof ModeltestHistoryRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/dashboard/': {
@@ -329,6 +349,7 @@ const rootRouteChildren: RootRouteChildren = {
   ChannelIndexRoute: ChannelIndexRoute,
   DashboardIndexRoute: DashboardIndexRoute,
   ModeltestIndexRoute: ModeltestIndexRoute,
+  ModeltestHistoryRoute: ModeltestHistoryRoute,
   PortalIndexRoute: PortalIndexRoute,
   TokenIndexRoute: TokenIndexRoute,
 }

@@ -123,8 +123,7 @@ export function ModelTestPage() {
 
   /** FinalForm 完成后跳到历史列表 */
   const handleFinalized = (_result: FinalResult) => {
-    // TODO(E7): 等 /modeltest/history 路由建立后移除 as never
-    nav({ to: '/modeltest/history' as never });
+    nav({ to: '/modeltest/history' });
   };
 
   /** 重置到 ParamForm 状态，重新开始 */
@@ -140,8 +139,7 @@ export function ModelTestPage() {
         <button
           type="button"
           className="text-sm text-blue-600 hover:underline"
-          // TODO(E7): 等 /modeltest/history 路由建立后移除 as never
-          onClick={() => nav({ to: '/modeltest/history' as never })}
+          onClick={() => nav({ to: '/modeltest/history' })}
         >
           查看历史
         </button>
