@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added (Story 7.1)
+- 90 天滚动归档 cron `archive_rotate`：每月 1 日 00:00 UTC 触发，把 5 张历史表
+  （`probe_history` / `error_aggregation` / `balance_history` / `alert_history` /
+  `cron_run_history`）90 天前数据滚到 `ops-site-archive-YYYYMM.db`，主库随之清理。
+- `audit_log` / `secret_store` 永不归档（C5 强约束）。
+- 幂等保证：`INSERT OR IGNORE` + 5 表 `id` 主键去重，崩溃后下月重跑安全。
+- 新增 `OPS_SITE_ARCHIVE_DAYS` 配置（默认 90）。
+- 新增 `internal/repo/opsdb/migrations/archive_schema.go` 共享 schema 常量，
+  与 baseline.sql 一致性由 archive_schema_test.go 锁定。
+
 ### Added
 - 新增 `benchmark/` 独立子模块：OpenAI Chat Completions 兼容后端的 token 压测工具
   - 多模型并行 worker pool + 单模型 QPS 限速 + UI 启停
