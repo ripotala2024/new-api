@@ -17,6 +17,11 @@ type ProbeHistory struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
+// Success 返回探活是否成功（HTTPStatus 2xx 视为成功）
+func (p *ProbeHistory) Success() bool {
+	return p.HTTPStatus >= 200 && p.HTTPStatus < 300
+}
+
 // TableName 返回表名（Story 0.2 baseline 已建表）
 func (ProbeHistory) TableName() string {
 	return "probe_history"

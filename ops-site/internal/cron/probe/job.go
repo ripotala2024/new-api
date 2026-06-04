@@ -21,12 +21,14 @@ type ProbeRepo interface {
 	Insert(ctx context.Context, p *models.ProbeHistory) error
 }
 
-// ProbeJob 探活 cron 任务（Story 1.1）
+// ProbeJob 探活 cron 任务（Story 1.1 + 1.2）
 type ProbeJob struct {
 	cache       ChannelCache
 	prober      Prober
 	probeRepo   ProbeRepo
 	concurrency int64
+	evaluator   *Evaluator
+	lastRuleHits []RuleHit
 }
 
 // NewProbeJob 创建探活任务（concurrency <= 0 时默认为 32）
@@ -35,6 +37,7 @@ func NewProbeJob(
 	prober Prober,
 	probeRepo ProbeRepo,
 	concurrency int,
+	evaluator *Evaluator,
 ) *ProbeJob {
 	if concurrency <= 0 {
 		concurrency = 32 // 默认值
@@ -44,6 +47,7 @@ func NewProbeJob(
 		prober:      prober,
 		probeRepo:   probeRepo,
 		concurrency: int64(concurrency),
+		evaluator:   evaluator,
 	}
 }
 
@@ -65,6 +69,12 @@ func (j *ProbeJob) Tick(ctx context.Context) error {
 
 	// 创建结果 channel（有缓冲避免阻塞）
 	resultsCh := make(chan *models.ProbeHistory, len(channels))
+
+	// 收集 channelIDs 用于后续评估
+	channelIDs := make([]int64, 0, len(channels))
+	for _, ch := range channels {
+		channelIDs = append(channelIDs, int64(ch.ID))
+	}
 
 	for _, ch := range channels {
 		ch := ch // 捕获循环变量
@@ -114,6 +124,18 @@ func (j *ProbeJob) Tick(ctx context.Context) error {
 			// 单条失败不阻塞其他记录（continue 而非 return）
 			// 可以在此记录 log，但不影响整体流程
 			continue
+		}
+	}
+
+	// 4. 探活完成后评估规则（Story 1.2）
+	if j.evaluator != nil {
+		hits, err := j.evaluator.EvaluateAll(ctx, channelIDs)
+		if err != nil {
+			// 评估失败不阻塞探活流程（故障隔离）
+			// TODO: 添加日志框架后记录
+			// log.Error("evaluate rules failed", "error", err)
+		} else {
+			j.lastRuleHits = hits
 		}
 	}
 

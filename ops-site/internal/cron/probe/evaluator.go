@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/QuantumNous/new-api/internal/repo/opsdb"
-	"github.com/QuantumNous/new-api/internal/repo/opsdb/models"
+	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
+	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb/models"
 )
 
 // Evaluator 规则评估器
@@ -154,7 +154,7 @@ func (e *Evaluator) evaluateConsecutiveFail(ctx context.Context, rule models.Deg
 	// 检查是否全部失败
 	var failedProbeIDs []int64
 	for _, p := range probes {
-		if !p.Success {
+		if !p.Success() {
 			failedProbeIDs = append(failedProbeIDs, p.ID)
 		}
 	}
@@ -194,7 +194,7 @@ func (e *Evaluator) evaluateWindowFailCount(ctx context.Context, rule models.Deg
 	// 统计失败数
 	var failedProbeIDs []int64
 	for _, p := range probes {
-		if !p.Success {
+		if !p.Success() {
 			failedProbeIDs = append(failedProbeIDs, p.ID)
 		}
 	}

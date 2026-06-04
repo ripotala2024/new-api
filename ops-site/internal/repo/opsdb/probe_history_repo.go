@@ -1,0 +1,43 @@
+package opsdb
+
+import (
+	"context"
+	"time"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb/models"
+	"gorm.io/gorm"
+)
+
+type ProbeHistoryRepo struct {
+	db *gorm.DB
+}
+
+func NewProbeHistoryRepo(db *gorm.DB) *ProbeHistoryRepo {
+	return &ProbeHistoryRepo{db: db}
+}
+
+// GetLatestN 获取指定渠道最近 N 条探活记录（按时间降序）
+func (r *ProbeHistoryRepo) GetLatestN(ctx context.Context, channelID int64, limit int) ([]models.ProbeHistory, error) {
+	var probes []models.ProbeHistory
+	err := r.db.WithContext(ctx).
+		Where("channel_id = ?", int(channelID)).
+		Order("ts DESC").
+		Limit(limit).
+		Find(&probes).Error
+	return probes, err
+}
+
+// GetSince 获取指定渠道从某时间点后的所有探活记录
+func (r *ProbeHistoryRepo) GetSince(ctx context.Context, channelID int64, since time.Time) ([]models.ProbeHistory, error) {
+	var probes []models.ProbeHistory
+	err := r.db.WithContext(ctx).
+		Where("channel_id = ? AND ts >= ?", int(channelID), since).
+		Order("ts DESC").
+		Find(&probes).Error
+	return probes, err
+}
+
+// Insert 插入探活记录
+func (r *ProbeHistoryRepo) Insert(ctx context.Context, probe *models.ProbeHistory) error {
+	return r.db.WithContext(ctx).Create(probe).Error
+}
