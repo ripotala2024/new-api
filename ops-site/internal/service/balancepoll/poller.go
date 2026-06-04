@@ -54,6 +54,10 @@ func (p *Poller) PollAll() error {
 			history.UsedQuota = sql.NullFloat64{Float64: result.UsedQuota, Valid: true}
 			history.Balance = sql.NullFloat64{Float64: result.Balance, Valid: true}
 			history.Currency = sql.NullString{String: result.Currency, Valid: true}
+
+			// 评估状态
+			status := p.evaluateStatus(station.ID, result.Balance)
+			history.Status = sql.NullString{String: status, Valid: true}
 		}
 
 		p.db.Create(history)
