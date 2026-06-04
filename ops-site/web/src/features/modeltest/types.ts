@@ -3,7 +3,7 @@
 
 export type ProviderType = 'openai' | 'openai-compatible' | 'claude' | 'gemini';
 export type StepResult = 'pending' | 'pass' | 'fail' | 'skip';
-export type FinalResult = 'pending' | 'pass' | 'fail';
+export type FinalResult = 'pending' | 'pass' | 'fail' | 'skip';
 export type FinalMode = 'auto' | 'manual';
 export type Judgement = 'pending' | 'pass' | 'fail';
 
@@ -106,7 +106,7 @@ export interface UpdateStepResultPayload {
 
 export interface FinalizePayload {
   final_mode: FinalMode;
-  final_result?: 'pass' | 'fail';
+  final_result?: 'pass' | 'fail' | 'skip';
   final_note?: string;
 }
 
