@@ -21,14 +21,15 @@ type ProbeRepo interface {
 	Insert(ctx context.Context, p *models.ProbeHistory) error
 }
 
-// ProbeJob 探活 cron 任务（Story 1.1 + 1.2）
+// ProbeJob 探活 cron 任务（Story 1.1 + 1.2 + 1.3）
 type ProbeJob struct {
-	cache       ChannelCache
-	prober      Prober
-	probeRepo   ProbeRepo
-	concurrency int64
-	evaluator   *Evaluator
+	cache        ChannelCache
+	prober       Prober
+	probeRepo    ProbeRepo
+	concurrency  int64
+	evaluator    *Evaluator
 	lastRuleHits []RuleHit
+	disabler     *Disabler
 }
 
 // NewProbeJob 创建探活任务（concurrency <= 0 时默认为 32）
@@ -38,6 +39,7 @@ func NewProbeJob(
 	probeRepo ProbeRepo,
 	concurrency int,
 	evaluator *Evaluator,
+	disabler *Disabler,
 ) *ProbeJob {
 	if concurrency <= 0 {
 		concurrency = 32 // 默认值
@@ -48,6 +50,7 @@ func NewProbeJob(
 		probeRepo:   probeRepo,
 		concurrency: int64(concurrency),
 		evaluator:   evaluator,
+		disabler:    disabler,
 	}
 }
 
@@ -136,8 +139,26 @@ func (j *ProbeJob) Tick(ctx context.Context) error {
 			// log.Error("evaluate rules failed", "error", err)
 		} else {
 			j.lastRuleHits = hits
+			// 5. 提交禁用任务到 Disabler（Story 1.3）
+			if j.disabler != nil {
+				for _, hit := range hits {
+					if hit.Action == "disable" {
+						if err := j.disabler.Submit(int(hit.ChannelID), hit); err != nil {
+							// 队列满或已关闭，记录但不中断 Tick
+							// TODO: 添加日志框架后记录
+							// log.Warn("disabler submit failed", "channelID", hit.ChannelID, "error", err)
+							_ = err
+						}
+					}
+				}
+			}
 		}
 	}
 
 	return nil
+}
+
+// Disabler 返回 disabler 实例，用于 main.go 优雅关闭
+func (j *ProbeJob) Disabler() *Disabler {
+	return j.disabler
 }
