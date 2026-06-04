@@ -41,3 +41,18 @@ func (r *ProbeHistoryRepo) GetSince(ctx context.Context, channelID int64, since 
 func (r *ProbeHistoryRepo) Insert(ctx context.Context, probe *models.ProbeHistory) error {
 	return r.db.WithContext(ctx).Create(probe).Error
 }
+
+// LatestSuccessByChannel 查询指定渠道最近一次成功探活记录（HTTP 2xx）
+// 按时间戳降序排列，返回第一条记录
+// 如果无成功记录，返回 gorm.ErrRecordNotFound
+func (r *ProbeHistoryRepo) LatestSuccessByChannel(ctx context.Context, channelID int64) (*models.ProbeHistory, error) {
+	var probe models.ProbeHistory
+	err := r.db.WithContext(ctx).
+		Where("channel_id = ? AND http_status >= 200 AND http_status < 300", int(channelID)).
+		Order("ts DESC").
+		First(&probe).Error
+	if err != nil {
+		return nil, err
+	}
+	return &probe, nil
+}
