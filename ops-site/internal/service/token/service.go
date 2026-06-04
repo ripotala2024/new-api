@@ -3,6 +3,7 @@ package token
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	tokenhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/token"
@@ -132,11 +133,26 @@ func (s *Service) DisableToken(ctx context.Context, tokenID int) error {
 }
 
 // EnableToken 启用令牌（status=1）。
+// C5: 仅允许 2→1（disabled→enabled）；status=3 (expired) / 4 (exhausted)
+// 由主站基于业务规则恢复（重置过期/补额度），ops-site 不直接覆盖。
 func (s *Service) EnableToken(ctx context.Context, tokenID int) error {
 	before, err := s.snapshotToken(ctx, tokenID)
 	if err != nil {
 		return err
 	}
+
+	var snap map[string]any
+	if err := json.Unmarshal([]byte(before), &snap); err == nil {
+		if status, ok := snap["status"].(float64); ok {
+			switch int(status) {
+			case 3:
+				return fmt.Errorf("cannot enable expired token %d (status=3); reset expiry first", tokenID)
+			case 4:
+				return fmt.Errorf("cannot enable exhausted token %d (status=4); update quota first", tokenID)
+			}
+		}
+	}
+
 	if err := s.admin.EnableTokenWithSnapshot(ctx, tokenID, before, "", "manual enable"); err != nil {
 		return fmt.Errorf("admin enable: %w", err)
 	}
