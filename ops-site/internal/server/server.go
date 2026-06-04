@@ -3,10 +3,12 @@ package server
 import (
 	"io/fs"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/audit"
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron/probe"
 	alertrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/alert_rule"
@@ -14,10 +16,13 @@ import (
 	channeldetailhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/channel_detail"
 	cronhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/cron"
 	degradationrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/degradation_rule"
+	modeltesthandler "github.com/QuantumNous/new-api/ops-site/internal/handler/modeltest"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/mainstation/channelcache"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/server/middleware"
+	modeltestsvc "github.com/QuantumNous/new-api/ops-site/internal/service/modeltest"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/adminclient"
+	"github.com/QuantumNous/new-api/ops-site/internal/upstream/modeltestclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 )
 
@@ -104,6 +109,20 @@ func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Cli
 	apiV1.GET("/channels/:id/detail", channelDetailH.GetDetail)
 	apiV1.POST("/channels/:id/probe", channelDetailH.ManualProbe)
 	apiV1.POST("/channels/:id/restore", channelDetailH.RestoreChannel)
+
+	// 模型测试 API（Story 5.1）
+	mtSvc := modeltestsvc.New(modeltestsvc.Deps{
+		SessionRepo: opsdb.NewModelTestSessionRepo(db),
+		StepRepo:    opsdb.NewModelTestStepRepo(db),
+		ConfigRepo:  opsdb.NewSystemConfigRepo(db),
+		Auditor:     audit.New(db),
+		Client:      modeltestclient.New(),
+		MasterKey:   []byte(cfg.SecretKey),
+		Timeout:     time.Duration(cfg.ModelTestTimeoutMs) * time.Millisecond,
+		Concurrency: cfg.ModelTestConcurrency,
+	})
+	mtH := modeltesthandler.NewHandler(mtSvc)
+	mtH.Register(apiV1.Group("/modeltest"))
 
 	return router
 }
