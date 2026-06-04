@@ -8,11 +8,11 @@ type ProbeHistory struct {
 	ChannelID    int       `json:"channel_id" gorm:"not null;index:idx_probe_history_channel_ts"`
 	Endpoint     string    `json:"endpoint" gorm:"type:text"`
 	HTTPStatus   int       `json:"http_status"`
-	ErrorMsg     string    `json:"error_msg" gorm:"type:text"`
-	DurationMs   int       `json:"duration_ms"`
+	ErrorMsg     string    `json:"err_msg" gorm:"column:err_msg;type:text"` // baseline 列名是 err_msg
+	DurationMs   int       `json:"latency_ms" gorm:"column:latency_ms"`      // baseline 列名是 latency_ms
+	MetadataJSON string    `json:"metadata_json" gorm:"type:text"`           // Story 1.4: 上游元数据 JSON（models 列表等）
+	Source       string    `json:"source" gorm:"type:text;not null;default:'cron'"`
 	TS           time.Time `json:"ts" gorm:"not null;index:idx_probe_history_ts;index:idx_probe_history_channel_ts"`
-	Source       string    `json:"source" gorm:"type:text;not null;default:'auto'"` // auto | manual
-	MetadataJSON string    `json:"metadata_json" gorm:"type:text"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
