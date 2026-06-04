@@ -1,9 +1,14 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import type { ErrorAggregation } from '../types';
 
 interface Props {
   data: ErrorAggregation[];
 }
+
+const SOURCE_LABEL: Record<string, { text: string; cls: string }> = {
+  mainstation: { text: '用户请求', cls: 'bg-blue-100 text-blue-800' },
+  probe: { text: '探活', cls: 'bg-purple-100 text-purple-800' },
+};
 
 export function ErrorListTable({ data }: Props) {
   const [expanded, setExpanded] = useState<number | null>(null);
@@ -25,23 +30,21 @@ export function ErrorListTable({ data }: Props) {
       </thead>
       <tbody>
         {data.map((item) => (
-          <>
+          <Fragment key={item.id}>
             <tr
-              key={item.id}
               className="border-b cursor-pointer hover:bg-gray-50"
               onClick={() => setExpanded(expanded === item.id ? null : item.id)}
             >
               <td className="px-3 py-2 font-mono">{item.error_code}</td>
               <td className="px-3 py-2">
-                <span
-                  className={`px-2 py-1 rounded text-xs ${
-                    item.source === 'mainstation'
-                      ? 'bg-blue-100 text-blue-800'
-                      : 'bg-purple-100 text-purple-800'
-                  }`}
-                >
-                  {item.source === 'mainstation' ? '用户请求' : '探活'}
-                </span>
+                {(() => {
+                  const meta = SOURCE_LABEL[item.source] ?? { text: item.source, cls: 'bg-gray-100 text-gray-800' };
+                  return (
+                    <span className={`px-2 py-1 rounded text-xs ${meta.cls}`}>
+                      {meta.text}
+                    </span>
+                  );
+                })()}
               </td>
               <td className="px-3 py-2 text-right font-semibold">{item.count}</td>
               <td className="px-3 py-2 text-xs text-gray-600">
@@ -50,13 +53,13 @@ export function ErrorListTable({ data }: Props) {
               <td className="px-3 py-2 truncate max-w-md">{item.sample}</td>
             </tr>
             {expanded === item.id && (
-              <tr key={`${item.id}-expanded`}>
+              <tr>
                 <td colSpan={5} className="px-3 py-3 bg-gray-50 text-xs">
                   <pre className="whitespace-pre-wrap break-all">{item.sample}</pre>
                 </td>
               </tr>
             )}
-          </>
+          </Fragment>
         ))}
       </tbody>
     </table>

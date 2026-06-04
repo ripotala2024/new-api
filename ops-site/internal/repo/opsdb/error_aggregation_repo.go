@@ -10,13 +10,13 @@ import (
 
 type ErrorAggregation struct {
 	ID          int       `gorm:"primaryKey;autoIncrement"`
-	ChannelID   int       `gorm:"not null;index:idx_error_aggr_channel_window,priority:1"`
+	ChannelID   int       `gorm:"not null"`
 	ErrorCode   string    `gorm:"type:text;not null"`
-	WindowStart time.Time `gorm:"not null;index:idx_error_aggr_channel_window,priority:2,sort:desc"`
+	WindowStart time.Time `gorm:"not null"`
 	WindowEnd   time.Time `gorm:"not null"`
 	Count       int       `gorm:"not null"`
 	Sample      string    `gorm:"type:text"`
-	Source      string    `gorm:"type:text;not null;default:''"`
+	Source      string    `gorm:"type:text;not null"`
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }

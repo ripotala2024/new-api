@@ -31,6 +31,7 @@ export function ErrorPanel({ channelId }: Props) {
   useEffect(() => {
     const now = Math.floor(Date.now() / 1000);
     const start = now - TIME_RANGES[timeRange];
+    let cancelled = false;
 
     setLoading(true);
     setError(null);
@@ -42,9 +43,19 @@ export function ErrorPanel({ channelId }: Props) {
       end_time: now,
       page_size: 100,
     })
-      .then((res) => setData(res.items ?? []))
-      .catch((err: Error) => setError(err.message))
-      .finally(() => setLoading(false));
+      .then((res) => {
+        if (!cancelled) setData(res.items ?? []);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setError(err.message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [channelId, timeRange, source]);
 
   return (
