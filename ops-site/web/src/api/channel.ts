@@ -43,6 +43,15 @@ export interface ManualProbeResult {
   probed_at: string
 }
 
+export interface ChannelListItem {
+  id: number
+  name: string
+  type: string
+  status: string
+  last_probe_status?: string
+  last_probe_ts?: string
+}
+
 // ============================================================================
 // API Functions
 // ============================================================================
@@ -76,6 +85,14 @@ async function restoreChannel(channelId: number): Promise<void> {
   if (!json.success) throw new Error(json.error || 'Failed to restore channel')
 }
 
+async function fetchChannelList(): Promise<ChannelListItem[]> {
+  const res = await fetch(`${API_BASE}/channels`)
+  if (!res.ok) throw new Error(`channel list fetch failed: ${res.status}`)
+  const json = await res.json()
+  if (!json.success) throw new Error(json.error || 'Failed to fetch channel list')
+  return json.data as ChannelListItem[]
+}
+
 // ============================================================================
 // React Query Hooks
 // ============================================================================
@@ -94,6 +111,8 @@ export function useManualProbe() {
     onSuccess: (_, channelId) => {
       // Invalidate channel detail to refresh probe history
       queryClient.invalidateQueries({ queryKey: ['channel', 'detail', channelId] })
+      // Invalidate list to refresh table
+      queryClient.invalidateQueries({ queryKey: ['channel', 'list'] })
     },
   })
 }
@@ -105,6 +124,15 @@ export function useRestoreChannel() {
     onSuccess: (_, channelId) => {
       // Invalidate channel detail to refresh status
       queryClient.invalidateQueries({ queryKey: ['channel', 'detail', channelId] })
+      // Invalidate list to refresh table
+      queryClient.invalidateQueries({ queryKey: ['channel', 'list'] })
     },
+  })
+}
+
+export function useChannelList() {
+  return useQuery({
+    queryKey: ['channel', 'list'],
+    queryFn: fetchChannelList,
   })
 }
