@@ -117,3 +117,40 @@ func asString(v any) string {
 	}
 	return ""
 }
+
+// DisableToken 禁用令牌：先取 before 快照（含脱敏 key），再调 adminclient
+// after 传空串，由 adminclient 内部 writeWithAudit 三联机制记录 success/failure。
+func (s *Service) DisableToken(ctx context.Context, tokenID int) error {
+	before, err := s.snapshotToken(ctx, tokenID)
+	if err != nil {
+		return err
+	}
+	if err := s.admin.DisableTokenWithSnapshot(ctx, tokenID, before, "", "manual disable"); err != nil {
+		return fmt.Errorf("admin disable: %w", err)
+	}
+	return nil
+}
+
+// EnableToken 启用令牌（status=1）。
+func (s *Service) EnableToken(ctx context.Context, tokenID int) error {
+	before, err := s.snapshotToken(ctx, tokenID)
+	if err != nil {
+		return err
+	}
+	if err := s.admin.EnableTokenWithSnapshot(ctx, tokenID, before, "", "manual enable"); err != nil {
+		return fmt.Errorf("admin enable: %w", err)
+	}
+	return nil
+}
+
+// UpdateQuota 修改令牌额度。
+func (s *Service) UpdateQuota(ctx context.Context, tokenID int, newQuota int) error {
+	before, err := s.snapshotToken(ctx, tokenID)
+	if err != nil {
+		return err
+	}
+	if err := s.admin.UpdateTokenQuotaWithSnapshot(ctx, tokenID, newQuota, before, ""); err != nil {
+		return fmt.Errorf("admin update quota: %w", err)
+	}
+	return nil
+}
