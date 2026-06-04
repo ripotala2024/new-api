@@ -10,13 +10,16 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
 	alertrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/alert_rule"
 	audithandler "github.com/QuantumNous/new-api/ops-site/internal/handler/audit"
+	channeldetailhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/channel_detail"
 	cronhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/cron"
 	degradationrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/degradation_rule"
+	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/server/middleware"
+	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 )
 
 // NewRouter 创建并配置 Gin 路由
-func NewRouter(cfg *config.Config, db *gorm.DB) *gin.Engine {
+func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Client, probeRepo *opsdb.ProbeRepo) *gin.Engine {
 	// 根据配置设置 Gin 模式
 	if cfg.Mode == "release" {
 		gin.SetMode(gin.ReleaseMode)
@@ -92,6 +95,10 @@ func NewRouter(cfg *config.Config, db *gorm.DB) *gin.Engine {
 	apiV1.POST("/degradation-rules", degradationRuleH.Create)
 	apiV1.PUT("/degradation-rules/:id", degradationRuleH.Update)
 	apiV1.DELETE("/degradation-rules/:id", degradationRuleH.Delete)
+
+	// 渠道详情 API（Story 1.4）
+	channelDetailH := channeldetailhandler.New(sqlexecClient, probeRepo)
+	apiV1.GET("/channels/:id/detail", channelDetailH.GetDetail)
 
 	return router
 }
