@@ -12,6 +12,16 @@
 - 新增 `internal/repo/opsdb/migrations/archive_schema.go` 共享 schema 常量，
   与 baseline.sql 一致性由 archive_schema_test.go 锁定。
 
+### Added (Story 7.2)
+- R5 月度自检 cron `selfcheck`：每月 1 日 01:00 UTC 触发（避开 `archive_rotate`），
+  验证 4 项关键路径：主站 PG 连通 / admin API 连通 / 告警通道连通 / 归档完整性。
+- 三态分级：healthy（全 OK）/ degraded（部分 channel 失败，audit_log 记录）/
+  critical（PG/AdminAPI/Archive 任一失败 OR 全 channel 失败，触发兜底邮件）。
+- 兜底邮件独立 SMTP 配置（`OPS_SITE_FALLBACK_SMTP_*`），启动期缺失仅告警不阻断；
+  月度自检 critical 失败时降级到通用 alert dispatcher（单一例外路径）。
+- 新增 `internal/alert/fallbackmail` 包：net/smtp 标准库，自动识别 SSL(465) / STARTTLS(587/25)。
+- 新增 `internal/service/selfcheck` 包：4 个独立 Check 函数 + Runner 编排。
+
 ### Added
 - 新增 `benchmark/` 独立子模块：OpenAI Chat Completions 兼容后端的 token 压测工具
   - 多模型并行 worker pool + 单模型 QPS 限速 + UI 启停
