@@ -40,6 +40,11 @@ type Config struct {
 	// probe (Story 1.1)
 	ProbeConcurrency int    // OPS_SITE_PROBE_CONCURRENCY, 默认 32
 	ProbeInterval    string // OPS_SITE_PROBE_INTERVAL, 默认 "*/1 * * * *"
+	// degradation rule (Story 1.2)
+	DefaultConsecutiveFailCount int // OPS_SITE_DEFAULT_CONSECUTIVE_FAIL_COUNT, 默认 5
+	DefaultWindowFailCount      int // OPS_SITE_DEFAULT_WINDOW_FAIL_COUNT, 默认 10
+	DefaultWindowSec            int // OPS_SITE_DEFAULT_WINDOW_SEC, 默认 300
+	RuleCacheTTLSec             int // OPS_SITE_RULE_CACHE_TTL_SEC, 默认 5
 }
 
 type AlertConfig struct {
@@ -97,9 +102,13 @@ func Load() (*Config, error) {
 			}
 			return v
 		}(),
-		MainStationAuthEndpoint: getEnv("OPS_SITE_MAIN_STATION_AUTH_ENDPOINT", "/api/user/self"),
-		ProbeConcurrency:        getEnvInt("OPS_SITE_PROBE_CONCURRENCY", 32),
-		ProbeInterval:           getEnv("OPS_SITE_PROBE_INTERVAL", "*/1 * * * *"),
+		MainStationAuthEndpoint:     getEnv("OPS_SITE_MAIN_STATION_AUTH_ENDPOINT", "/api/user/self"),
+		ProbeConcurrency:            getEnvInt("OPS_SITE_PROBE_CONCURRENCY", 32),
+		ProbeInterval:               getEnv("OPS_SITE_PROBE_INTERVAL", "*/1 * * * *"),
+		DefaultConsecutiveFailCount: getEnvInt("OPS_SITE_DEFAULT_CONSECUTIVE_FAIL_COUNT", 5),
+		DefaultWindowFailCount:      getEnvInt("OPS_SITE_DEFAULT_WINDOW_FAIL_COUNT", 10),
+		DefaultWindowSec:            getEnvInt("OPS_SITE_DEFAULT_WINDOW_SEC", 300),
+		RuleCacheTTLSec:             getEnvInt("OPS_SITE_RULE_CACHE_TTL_SEC", 5),
 	}
 
 	if err := cfg.validate(); err != nil {
