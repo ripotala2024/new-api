@@ -23,7 +23,7 @@ func (r *ProbeRepo) Insert(ctx context.Context, p *models.ProbeHistory) error {
 }
 
 // LatestSuccessByChannel 获取某渠道最近一次成功的探活记录（供 Story 1.4 复用）
-func (r *ProbeRepo) LatestSuccessByChannel(ctx context.Context, channelID int) (*models.ProbeHistory, error) {
+func (r *ProbeRepo) LatestSuccessByChannel(ctx context.Context, channelID int64) (*models.ProbeHistory, error) {
 	var p models.ProbeHistory
 	err := r.db.WithContext(ctx).
 		Where("channel_id = ? AND http_status >= 200 AND http_status < 300", channelID).
