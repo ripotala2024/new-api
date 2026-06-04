@@ -2,18 +2,22 @@ package erroraggr
 
 import (
 	"context"
+	"log"
 	"time"
 
 	"gorm.io/gorm"
 )
 
-// MainStationSource 主站日志错误源
+const (
+	mainStationFetchLimit = 10000
+	sampleMaxBytes        = 500
+)
+
 type MainStationSource struct {
 	db     *gorm.DB
 	parser *ErrorParser
 }
 
-// NewMainStationSource 创建主站日志错误源
 func NewMainStationSource(db *gorm.DB) *MainStationSource {
 	return &MainStationSource{
 		db:     db,
@@ -21,12 +25,8 @@ func NewMainStationSource(db *gorm.DB) *MainStationSource {
 	}
 }
 
-// FetchSince 查询指定时间范围内的主站错误日志 (type=5)
+// FetchSince 查询主站错误日志 (type=5)，时间区间为 (since, until]
 func (m *MainStationSource) FetchSince(ctx context.Context, since, until time.Time) ([]RawError, error) {
-	// 获取主站 DB 实例（从 opsdb 的数据源获取）
-	// 注：这里假设主站 DB 可通过 opsdb 获取，或通过 deps 注入
-	// 暂时通过 GORM 连接查询主站 logs 表
-
 	var logs []struct {
 		Id        int64
 		ChannelId int
@@ -35,31 +35,38 @@ func (m *MainStationSource) FetchSince(ctx context.Context, since, until time.Ti
 		CreatedAt int64
 	}
 
-	// 时间戳转换：time.Time -> Unix 秒
 	sinceSec := since.Unix()
 	untilSec := until.Unix()
 
-	// 查询主站 logs 表，type=5 为错误日志
-	result := m.db.Table("logs").
-		Where("type = ? AND created_at >= ? AND created_at < ?", 5, sinceSec, untilSec).
+	result := m.db.WithContext(ctx).Table("logs").
+		Where("type = ? AND created_at > ? AND created_at <= ?", 5, sinceSec, untilSec).
 		Select("id, channel_id, content, other, created_at").
+		Order("created_at ASC").
+		Limit(mainStationFetchLimit).
 		Find(&logs)
 
 	if result.Error != nil {
 		return nil, result.Error
 	}
 
-	// 转换为 RawError 切片
+	if len(logs) >= mainStationFetchLimit {
+		log.Printf("[erroraggr] mainstation FetchSince hit limit %d, range (%s, %s] — remaining errors deferred to next tick",
+			mainStationFetchLimit, since.Format(time.RFC3339), until.Format(time.RFC3339))
+	}
+
 	rawErrors := make([]RawError, len(logs))
-	for i, log := range logs {
-		// 使用 parser 的三层降级提取错误码
-		errorCode := m.parser.ParseErrorCode(log.Content, log.Other)
+	for i, lg := range logs {
+		errorCode := m.parser.ParseErrorCode(lg.Content, lg.Other)
+		sample := lg.Content
+		if len(sample) > sampleMaxBytes {
+			sample = sample[:sampleMaxBytes]
+		}
 
 		rawErrors[i] = RawError{
-			ChannelID: int64(log.ChannelId),
+			ChannelID: int64(lg.ChannelId),
 			ErrorCode: errorCode,
-			Timestamp: time.Unix(log.CreatedAt, 0),
-			Sample:    log.Content,
+			Timestamp: time.Unix(lg.CreatedAt, 0),
+			Sample:    sample,
 			Source:    "mainstation",
 		}
 	}

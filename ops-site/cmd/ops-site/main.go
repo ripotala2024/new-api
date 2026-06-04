@@ -208,6 +208,12 @@ var serveCmd = &cobra.Command{
 			if err != nil {
 				return fmt.Errorf("open mainstation db: %w", err)
 			}
+			// 限制主站 PG 连接池，避免多 ops-site 实例耗尽主站连接
+			if sqlDB, err := mainDB.DB(); err == nil {
+				sqlDB.SetMaxOpenConns(2)
+				sqlDB.SetMaxIdleConns(1)
+				sqlDB.SetConnMaxLifetime(5 * time.Minute)
+			}
 			mainStationSource := erroraggr.NewMainStationSource(mainDB)
 			mainErrAggJob := erroraggr.NewMainStationJob(erroraggr.Dependencies{
 				DB:            db,
@@ -221,7 +227,7 @@ var serveCmd = &cobra.Command{
 				Schedule: cfg.ErrorAggInterval,
 				Run:      mainErrAggJob.Run,
 				OnError:  cron.AlertOnConsecutiveFailures(cfg.CronFailThreshold),
-				Timeout:  60 * time.Second,
+				Timeout:  5 * time.Minute,
 			}); err != nil {
 				return fmt.Errorf("register mainstation_error_aggregation: %w", err)
 			}

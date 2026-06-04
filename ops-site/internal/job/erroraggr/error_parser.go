@@ -5,37 +5,39 @@ import (
 	"regexp"
 )
 
-type ErrorParser struct {
-	patterns map[string]*regexp.Regexp
+// patternEntry 错误码模式条目，按优先级排序
+type patternEntry struct {
+	code    string
+	pattern *regexp.Regexp
 }
 
+type ErrorParser struct {
+	patterns []patternEntry
+}
+
+// NewErrorParser 模式按特异性优先级排序：更具体的模式（4xx/5xx 状态码、特定关键词）先于通用模式
 func NewErrorParser() *ErrorParser {
 	return &ErrorParser{
-		patterns: map[string]*regexp.Regexp{
-			"timeout":            regexp.MustCompile(`(?i)timeout|timed out|504`),
-			"rate_limit":         regexp.MustCompile(`(?i)rate.?limit|too many requests`),
-			"invalid_api_key":    regexp.MustCompile(`(?i)invalid.?api.?key|unauthorized|401`),
-			"insufficient_quota": regexp.MustCompile(`(?i)insufficient.?quota|quota exceeded`),
-			"model_not_found":    regexp.MustCompile(`(?i)model.*not\s+found|404`),
-			"bad_request":        regexp.MustCompile(`(?i)bad.?request|400`),
-			"server_error":       regexp.MustCompile(`(?i)500|internal.?server`),
+		patterns: []patternEntry{
+			{"invalid_api_key", regexp.MustCompile(`(?i)invalid.?api.?key|unauthorized|\b401\b`)},
+			{"insufficient_quota", regexp.MustCompile(`(?i)insufficient.?quota|quota exceeded`)},
+			{"rate_limit", regexp.MustCompile(`(?i)rate.?limit|too many requests|\b429\b`)},
+			{"model_not_found", regexp.MustCompile(`(?i)model.*not\s+found|\b404\b`)},
+			{"timeout", regexp.MustCompile(`(?i)timeout|timed out|\b504\b`)},
+			{"bad_request", regexp.MustCompile(`(?i)bad.?request|\b400\b`)},
+			{"server_error", regexp.MustCompile(`(?i)internal.?server|\b500\b|\b502\b|\b503\b`)},
 		},
 	}
 }
 
 // ParseErrorCode 三层降级提取错误码
 func (p *ErrorParser) ParseErrorCode(content string, otherJSON string) string {
-	// 第一层：从 other JSON 提取
 	if code := p.extractFromJSON(otherJSON); code != "" {
 		return code
 	}
-
-	// 第二层：正则匹配 content
 	if code := p.extractFromContent(content); code != "" {
 		return code
 	}
-
-	// 第三层：兜底
 	return "unknown"
 }
 
@@ -54,9 +56,9 @@ func (p *ErrorParser) extractFromJSON(otherJSON string) string {
 }
 
 func (p *ErrorParser) extractFromContent(content string) string {
-	for code, pattern := range p.patterns {
-		if pattern.MatchString(content) {
-			return code
+	for _, entry := range p.patterns {
+		if entry.pattern.MatchString(content) {
+			return entry.code
 		}
 	}
 	return ""

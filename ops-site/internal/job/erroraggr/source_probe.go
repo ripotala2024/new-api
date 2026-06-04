@@ -20,9 +20,8 @@ func NewProbeErrorSource(probeRepo *opsdb.ProbeHistoryRepo) *ProbeErrorSource {
 	}
 }
 
-// FetchSince 获取指定时间范围内的失败探活记录，转换为 RawError
+// FetchSince 获取指定时间范围内的失败探活记录，时间区间为 (since, until]
 func (s *ProbeErrorSource) FetchSince(ctx context.Context, since, until time.Time) ([]RawError, error) {
-	// 查询失败的探活记录
 	histories, err := s.probeRepo.GetFailedSince(ctx, since, until)
 	if err != nil {
 		return nil, err
@@ -32,17 +31,19 @@ func (s *ProbeErrorSource) FetchSince(ctx context.Context, since, until time.Tim
 		return []RawError{}, nil
 	}
 
-	// 转换为 RawError 切片
 	result := make([]RawError, 0, len(histories))
 	for _, history := range histories {
-		// 探活没有 other JSON，直接用 err_msg 解析
 		errorCode := s.errParser.ParseErrorCode(history.ErrorMsg, "")
+		sample := history.ErrorMsg
+		if len(sample) > sampleMaxBytes {
+			sample = sample[:sampleMaxBytes]
+		}
 
 		rawErr := RawError{
 			ChannelID: int64(history.ChannelID),
 			ErrorCode: errorCode,
 			Timestamp: history.TS,
-			Sample:    history.ErrorMsg,
+			Sample:    sample,
 			Source:    "probe",
 		}
 		result = append(result, rawErr)
