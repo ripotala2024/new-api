@@ -2,7 +2,6 @@ package channeldetail
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,8 +9,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb/models"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 )
@@ -76,16 +77,26 @@ func TestGetDetail_Success(t *testing.T) {
 	// 断言响应
 	assert.Equal(t, http.StatusOK, w.Code)
 	var resp map[string]interface{}
-	json.Unmarshal(w.Body.Bytes(), &resp)
-	assert.True(t, resp["success"].(bool))
+	err := common.Unmarshal(w.Body.Bytes(), &resp)
+	require.NoError(t, err)
 
-	data := resp["data"].(map[string]interface{})
-	system := data["system"].(map[string]interface{})
+	success, ok := resp["success"].(bool)
+	require.True(t, ok, "success field must be bool")
+	assert.True(t, success)
+
+	data, ok := resp["data"].(map[string]interface{})
+	require.True(t, ok, "data field must be map")
+
+	system, ok := data["system"].(map[string]interface{})
+	require.True(t, ok, "system field must be map")
 	assert.Equal(t, float64(123), system["id"])
 	assert.Equal(t, "OpenAI Official", system["name"])
 
-	upstream := data["upstream"].(map[string]interface{})
-	models := upstream["models"].([]interface{})
+	upstream, ok := data["upstream"].(map[string]interface{})
+	require.True(t, ok, "upstream field must be map")
+
+	models, ok := upstream["models"].([]interface{})
+	require.True(t, ok, "models field must be array")
 	assert.Equal(t, 3, len(models))
 }
 
@@ -119,10 +130,15 @@ func TestGetDetail_NoProbeHistory(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	var resp map[string]interface{}
-	json.Unmarshal(w.Body.Bytes(), &resp)
-	assert.True(t, resp["success"].(bool))
+	err := common.Unmarshal(w.Body.Bytes(), &resp)
+	require.NoError(t, err)
 
-	data := resp["data"].(map[string]interface{})
+	success, ok := resp["success"].(bool)
+	require.True(t, ok, "success field must be bool")
+	assert.True(t, success)
+
+	data, ok := resp["data"].(map[string]interface{})
+	require.True(t, ok, "data field must be map")
 	assert.Nil(t, data["upstream"])
 	assert.Nil(t, data["last_probe_ts"])
 }
@@ -153,7 +169,14 @@ func TestGetDetail_ChannelNotFound(t *testing.T) {
 
 	assert.Equal(t, http.StatusNotFound, w.Code)
 	var resp map[string]interface{}
-	json.Unmarshal(w.Body.Bytes(), &resp)
-	assert.False(t, resp["success"].(bool))
-	assert.Equal(t, "channel not found", resp["error"])
+	err := common.Unmarshal(w.Body.Bytes(), &resp)
+	require.NoError(t, err)
+
+	success, ok := resp["success"].(bool)
+	require.True(t, ok, "success field must be bool")
+	assert.False(t, success)
+
+	errMsg, ok := resp["error"].(string)
+	require.True(t, ok, "error field must be string")
+	assert.Equal(t, "channel not found", errMsg)
 }
