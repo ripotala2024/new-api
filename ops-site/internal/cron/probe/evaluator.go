@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/audit"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb/models"
 )
@@ -14,8 +15,6 @@ import (
 type Evaluator struct {
 	ruleRepo  *opsdb.DegradationRuleRepo
 	probeRepo *opsdb.ProbeHistoryRepo
-	// TODO: 添加 audit.Auditor 依赖（internal/audit 包暂未实现）
-	// auditClient audit.Auditor
 
 	// 规则缓存（5s TTL）
 	cacheMu       sync.RWMutex
@@ -27,14 +26,12 @@ type Evaluator struct {
 func NewEvaluator(
 	ruleRepo *opsdb.DegradationRuleRepo,
 	probeRepo *opsdb.ProbeHistoryRepo,
-	// auditClient audit.Auditor, // TODO: 恢复此参数
 	cacheTTL time.Duration,
 ) *Evaluator {
 	return &Evaluator{
 		ruleRepo:  ruleRepo,
 		probeRepo: probeRepo,
-		// auditClient: auditClient, // TODO: 恢复此赋值
-		cacheTTL: cacheTTL,
+		cacheTTL:  cacheTTL,
 	}
 }
 
@@ -110,29 +107,29 @@ func (e *Evaluator) evaluateRule(ctx context.Context, rule models.DegradationRul
 	}
 }
 
-// writeAuditLog 写入 audit_log（占位实现，等待 internal/audit 包）
+// writeAuditLog 写入 audit_log
 func (e *Evaluator) writeAuditLog(ctx context.Context, hit RuleHit) error {
-	// TODO: 恢复以下实现
-	// contextJSON, _ := json.Marshal(map[string]interface{}{
-	// 	"rule_id":      hit.RuleID,
-	// 	"rule_name":    hit.RuleName,
-	// 	"threshold":    hit.Detail.Threshold,
-	// 	"actual_value": hit.Detail.ActualValue,
-	// 	"probe_ids":    hit.Detail.ProbeIDs,
-	// 	"window_start": hit.Detail.WindowStart,
-	// })
-	//
-	// entry := audit.Entry{
-	// 	Actor:      audit.AutoActor(fmt.Sprintf("R%d", hit.RuleID)),
-	// 	Action:     "degradation_rule_hit",
-	// 	ObjectType: "channel",
-	// 	ObjectID:   fmt.Sprintf("%d", hit.ChannelID),
-	// 	Context:    contextJSON,
-	// }
-	//
-	// _, err := e.auditClient.Write(ctx, entry)
-	// return err
-	return nil
+	contextData := map[string]any{
+		"rule_id":      hit.RuleID,
+		"rule_name":    hit.RuleName,
+		"threshold":    hit.Detail.Threshold,
+		"actual_value": hit.Detail.ActualValue,
+		"probe_ids":    hit.Detail.ProbeIDs,
+	}
+	if hit.Detail.WindowStart != nil {
+		contextData["window_start"] = hit.Detail.WindowStart.Format(time.RFC3339)
+	}
+
+	entry := audit.Entry{
+		Actor:      audit.AutoActor(fmt.Sprintf("R%d", hit.RuleID)),
+		Action:     "degradation_rule.hit",
+		ObjectType: "channel",
+		ObjectID:   fmt.Sprintf("%d", hit.ChannelID),
+		Context:    contextData,
+	}
+
+	_, err := audit.Write(ctx, entry)
+	return err
 }
 
 // evaluateConsecutiveFail 评估连续失败规则
