@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -69,6 +70,40 @@ func TestListHandler_BadParams(t *testing.T) {
 
 	// page_size 超过 200
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/tokens?page=1&page_size=500", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("expected 400, got %d", w.Code)
+	}
+}
+
+func TestDisableHandler_OK(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &fakeService{}
+	h := tokenhandler.New(svc)
+	r := gin.New()
+	r.POST("/api/v1/tokens/:id/disable", h.Disable)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tokens/7/disable", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestUpdateQuotaHandler_BadBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &fakeService{}
+	h := tokenhandler.New(svc)
+	r := gin.New()
+	r.PUT("/api/v1/tokens/:id/quota", h.UpdateQuota)
+
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/tokens/7/quota",
+		strings.NewReader(`{"quota": -10}`))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
