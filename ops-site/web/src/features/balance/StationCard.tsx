@@ -1,4 +1,3 @@
-import React from 'react';
 import { UpstreamStation } from '../../api/balanceApi';
 import './balance.css';
 

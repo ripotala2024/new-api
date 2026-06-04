@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { UpstreamStation, balanceApi } from '../../api/balanceApi';
 
@@ -47,7 +47,7 @@ export function ThresholdEditModal({ station, onClose }: ThresholdEditModalProps
     },
   });
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = (e: React.SyntheticEvent) => {
     e.preventDefault();
     setError('');
 
