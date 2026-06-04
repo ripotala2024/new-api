@@ -56,17 +56,7 @@ func New(d Deps) Service {
 	return &serviceImpl{d: d}
 }
 
-// ---- 占位类型，C3/C4/C5 会重新声明并扩展 ----
-
-// RunLLMInput C3 会扩展
-type RunLLMInput struct {
-	SessionID  int64
-	StepNo     int
-	Seq        int
-	QuestionID string
-	Prompt     string
-	Actor      audit.Actor
-}
+// ---- 占位类型，C4/C5 会重新声明并扩展 ----
 
 // FinalizeInput C4 会扩展
 type FinalizeInput struct {
@@ -94,12 +84,6 @@ type QuestionItem struct {
 
 var errNotImpl = errors.New("not implemented (C1 stub)")
 
-func (s *serviceImpl) RunLLM(ctx context.Context, in RunLLMInput) (*models.ModelTestStep, error) {
-	return nil, errNotImpl
-}
-func (s *serviceImpl) UpdateStepJudgement(ctx context.Context, stepID int64, judgement, note string) error {
-	return errNotImpl
-}
 func (s *serviceImpl) UpdateStepResult(ctx context.Context, sessionID int64, stepNo int, result, note string) error {
 	return errNotImpl
 }
