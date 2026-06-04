@@ -58,6 +58,7 @@ func (h *Handler) List(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"categories": groups}})
 }
 
+// TODO(after Story 0.8 admin role middleware): require admin role here.
 func (h *Handler) Create(c *gin.Context) {
 	var r createReq
 	if err := c.ShouldBindJSON(&r); err != nil {
@@ -96,6 +97,7 @@ func (h *Handler) Create(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": created})
 }
 
+// TODO(after Story 0.8 admin role middleware): require admin role here.
 func (h *Handler) Update(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
@@ -148,6 +150,7 @@ func (h *Handler) Update(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": updated})
 }
 
+// TODO(after Story 0.8 admin role middleware): require admin role here.
 func (h *Handler) Delete(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
