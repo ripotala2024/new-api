@@ -26,7 +26,9 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/schemaassert"
 	"github.com/QuantumNous/new-api/ops-site/internal/server"
+	"github.com/QuantumNous/new-api/ops-site/internal/service/balancepoll"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/adminclient"
+	"github.com/QuantumNous/new-api/ops-site/internal/upstream/providerclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 	"github.com/spf13/cobra"
 	"gorm.io/driver/postgres"
@@ -236,6 +238,30 @@ var serveCmd = &cobra.Command{
 			log.Printf("[ops-site] mainstation_error_aggregation skipped (OPS_SITE_MAIN_STATION_DSN not set)")
 		}
 
+		// 注册 balance_poll 任务 (Story 3.1 + 3.3)
+		providerClient := providerclient.NewProviderClient(&secretStoreAdapter{mgr: secretMgr})
+		balancePoller := balancepoll.NewPoller(db, providerClient, &balanceAlerterAdapter{dispatcher: alertDispatcher})
+
+		if err := cron.RegisterJob(cron.JobSpec{
+			Name:     "balance_poll",
+			Schedule: "0 * * * *", // 每小时整点
+			Run:      func(ctx context.Context) error { return balancePoller.PollAll() },
+			OnError:  cron.AlertOnConsecutiveFailures(cfg.CronFailThreshold),
+			Timeout:  10 * time.Minute, // 余额查询可能较慢
+		}); err != nil {
+			return fmt.Errorf("register balance_poll: %w", err)
+		}
+
+		if err := cron.RegisterJob(cron.JobSpec{
+			Name:     "balance_persistent_check",
+			Schedule: "0 */6 * * *", // 每 6 小时
+			Run:      func(ctx context.Context) error { return balancePoller.CheckPersistentInsufficient() },
+			OnError:  cron.AlertOnConsecutiveFailures(cfg.CronFailThreshold),
+			Timeout:  5 * time.Minute,
+		}); err != nil {
+			return fmt.Errorf("register balance_persistent_check: %w", err)
+		}
+
 		// 启动调度器
 		startCtx, startCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		if err := cron.Start(startCtx); err != nil {
@@ -354,6 +380,42 @@ type alertDispatcherAdapter struct{}
 
 func (a *alertDispatcherAdapter) Send(ctx context.Context, event alert.Event) error {
 	return alert.Send(ctx, event)
+}
+
+// balanceAlerterAdapter 适配器：将 alert.Dispatcher 包装为 balancepoll.Alerter 接口
+// balancepoll.Alerter.Send(alert interface{}) error → 转换为 alert.Event 发送
+type balanceAlerterAdapter struct {
+	dispatcher alert.Dispatcher
+}
+
+func (a *balanceAlerterAdapter) Send(evt interface{}) error {
+	var alertEvent alert.Event
+	alertEvent.RuleID = "balance_monitor"
+
+	// balancepoll.Alert 是 struct，直接断言提取字段
+	if ba, ok := evt.(balancepoll.Alert); ok {
+		alertEvent.DedupKey = ba.DedupKey
+		alertEvent.Title = ba.Title
+		alertEvent.Body = ba.Message
+		alertEvent.Severity = alert.SeverityError
+	} else {
+		// fallback：格式化为 Body
+		alertEvent.Title = "余额告警"
+		alertEvent.Body = fmt.Sprintf("%+v", evt)
+		alertEvent.Severity = alert.SeverityError
+	}
+
+	return a.dispatcher.Send(context.Background(), alertEvent)
+}
+
+// secretStoreAdapter 适配器：将 secret.Manager 包装为 providerclient.SecretStore 接口
+// secret.Manager.Get(ctx, name) → SecretStore.Get(key)
+type secretStoreAdapter struct {
+	mgr secret.Manager
+}
+
+func (s *secretStoreAdapter) Get(key string) (string, error) {
+	return s.mgr.Get(context.Background(), key)
 }
 
 // parseBackoffMs 解析逗号分隔的 backoff 毫秒数字符串
