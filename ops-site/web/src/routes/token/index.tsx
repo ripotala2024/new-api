@@ -1,9 +1,12 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useState } from 'react';
-import { useTokenList } from '@/features/token/api';
+import { useTokenList, useDisableToken, useEnableToken } from '@/features/token/api';
 import { TokenFilterBar } from '@/features/token/components/TokenFilterBar';
 import { TokenTable } from '@/features/token/components/TokenTable';
 import { Pagination } from '@/features/token/components/Pagination';
+import { TokenDrawer } from '@/features/token/components/TokenDrawer';
+import { confirm } from '@/lib/confirm';
+import { notify } from '@/lib/notify';
 import type { TokenDTO, TokenQueryParams } from '@/features/token/types';
 
 interface SearchSchema extends Partial<TokenQueryParams> {}
@@ -39,9 +42,37 @@ function TokenPage() {
   };
   const { data, isLoading, error } = useTokenList(params);
   const [selected, setSelected] = useState<TokenDTO | null>(null);
+  const disable = useDisableToken();
+  const enable = useEnableToken();
 
   const updateSearch = (next: Partial<TokenQueryParams>) => {
     navigate({ search: { ...search, ...next } as SearchSchema });
+  };
+
+  const handleInlineDisable = async (t: TokenDTO) => {
+    const ok = await confirm({
+      title: '禁用令牌',
+      message: `确定禁用 ${t.key}？`,
+      confirmText: '禁用',
+    });
+    if (!ok) return;
+    try {
+      await disable.mutateAsync(t.id);
+      notify.success('已禁用');
+    } catch (e) {
+      notify.error(`禁用失败：${(e as Error).message}`);
+    }
+  };
+
+  const handleInlineEnable = async (t: TokenDTO) => {
+    const ok = await confirm({ title: '启用令牌', message: `确定启用 ${t.key}？`, confirmText: '启用' });
+    if (!ok) return;
+    try {
+      await enable.mutateAsync(t.id);
+      notify.success('已启用');
+    } catch (e) {
+      notify.error(`启用失败：${(e as Error).message}`);
+    }
   };
 
   return (
@@ -61,8 +92,8 @@ function TokenPage() {
         <>
           <TokenTable
             rows={data?.data ?? []}
-            onDisable={(t) => { /* Story 4.2 接入 */ setSelected(t); }}
-            onEnable={(t) => { setSelected(t); }}
+            onDisable={handleInlineDisable}
+            onEnable={handleInlineEnable}
             onOpenDetail={(t) => setSelected(t)}
           />
           <Pagination
@@ -73,7 +104,11 @@ function TokenPage() {
           />
         </>
       )}
-      {/* TokenDrawer 在 Story 4.2 接入 */}
+      <TokenDrawer
+        token={selected}
+        onClose={() => setSelected(null)}
+        onActionDone={() => { setSelected(null); }}
+      />
     </div>
   );
 }
