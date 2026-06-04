@@ -3,6 +3,7 @@ import { AlertCircle } from 'lucide-react';
 import { getChannelDetail } from '../api';
 import { DiffField } from './DiffField';
 import { ModelsDiff } from './ModelsDiff';
+import { ErrorPanel } from '@/features/channel-errors/components/ErrorPanel';
 
 interface ChannelDetailPageProps {
   channelId: number;
@@ -91,6 +92,12 @@ export function ChannelDetailPage({ channelId }: ChannelDetailPageProps) {
             </div>
           )}
         </div>
+      </div>
+
+      {/* 错误统计面板 */}
+      <div className="mt-8">
+        <h2 className="text-xl font-semibold mb-4">错误统计</h2>
+        <ErrorPanel channelId={channelId} />
       </div>
     </div>
   );
