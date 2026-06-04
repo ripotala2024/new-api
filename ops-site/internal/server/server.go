@@ -118,6 +118,7 @@ func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Cli
 	balanceH := balancehandler.NewHandler(db)
 	balanceRoute := apiV1.Group("/balance")
 	{
+		balanceRoute.GET("/stations", balanceH.ListUpstreamStations)
 		balanceRoute.PUT("/threshold/:id", balanceH.UpdateBalanceThreshold)
 	}
 
