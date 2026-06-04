@@ -56,16 +56,7 @@ func New(d Deps) Service {
 	return &serviceImpl{d: d}
 }
 
-// ---- 占位类型，C4/C5 会重新声明并扩展 ----
-
-// FinalizeInput C4 会扩展
-type FinalizeInput struct {
-	SessionID   int64
-	FinalMode   string
-	FinalResult string
-	FinalNote   string
-	Actor       audit.Actor
-}
+// ---- 占位类型，C5 会重新声明并扩展 ----
 
 // QuestionBank C5 会扩展
 type QuestionBank struct {
@@ -79,17 +70,11 @@ type QuestionItem struct {
 	Prompt string
 }
 
-// ---- C1 占位实现（C2/C3/C4/C5 会替换）----
+// ---- C1 占位实现（C5 会替换）----
 // 这些占位让 service.go commit 可独立编译，避免半成品。
 
 var errNotImpl = errors.New("not implemented (C1 stub)")
 
-func (s *serviceImpl) UpdateStepResult(ctx context.Context, sessionID int64, stepNo int, result, note string) error {
-	return errNotImpl
-}
-func (s *serviceImpl) Finalize(ctx context.Context, in FinalizeInput) (*models.ModelTestSession, error) {
-	return nil, errNotImpl
-}
 func (s *serviceImpl) GetQuestions(ctx context.Context) (*QuestionBank, error) {
 	return nil, errNotImpl
 }
