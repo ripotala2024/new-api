@@ -37,8 +37,9 @@ type TokenQueryParams struct {
 }
 
 // UpdateQuotaRequest 是 PUT /api/v1/tokens/:id/quota 的请求体。
+// Quota 为指针：允许显式 0，但不允许字段缺失（binding required 校验非 nil）。
 type UpdateQuotaRequest struct {
-	Quota int `json:"quota" binding:"required,min=0"`
+	Quota *int `json:"quota" binding:"required,min=0"`
 }
 
 // SimpleResponse 是 disable / enable / quota 写动作的统一响应体。

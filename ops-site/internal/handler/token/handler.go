@@ -2,6 +2,7 @@ package token
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -50,7 +51,11 @@ func (h *Handler) Disable(c *gin.Context) {
 		return
 	}
 	if err := h.svc.DisableToken(c.Request.Context(), id); err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": err.Error()})
+		status := http.StatusBadGateway
+		if errors.Is(err, ErrTokenNotFound) {
+			status = http.StatusNotFound
+		}
+		c.JSON(status, gin.H{"success": false, "message": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, SimpleResponse{Success: true, Message: "Token disabled"})
@@ -64,7 +69,11 @@ func (h *Handler) Enable(c *gin.Context) {
 		return
 	}
 	if err := h.svc.EnableToken(c.Request.Context(), id); err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": err.Error()})
+		status := http.StatusBadGateway
+		if errors.Is(err, ErrTokenNotFound) {
+			status = http.StatusNotFound
+		}
+		c.JSON(status, gin.H{"success": false, "message": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, SimpleResponse{Success: true, Message: "Token enabled"})
@@ -82,8 +91,12 @@ func (h *Handler) UpdateQuota(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
 		return
 	}
-	if err := h.svc.UpdateQuota(c.Request.Context(), id, req.Quota); err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": err.Error()})
+	if err := h.svc.UpdateQuota(c.Request.Context(), id, *req.Quota); err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, ErrTokenNotFound) {
+			status = http.StatusNotFound
+		}
+		c.JSON(status, gin.H{"success": false, "message": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, SimpleResponse{Success: true, Message: "Token quota updated"})
