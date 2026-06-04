@@ -51,3 +51,15 @@ func decrypt(key []byte, cipherB64 string) (string, error) {
 	}
 	return string(plain), nil
 }
+
+// EncryptWithMaster 用 master key 加密单字段，返回 base64 编码的密文。
+// 与 secret.Manager 共享 AES-256-GCM 算法，但调用方自己负责存储。
+func EncryptWithMaster(masterKey []byte, plaintext string) (string, error) {
+	cipherB64, _, err := encrypt(masterKey, plaintext)
+	return cipherB64, err
+}
+
+// DecryptWithMaster 解密 EncryptWithMaster 产生的 base64 密文。
+func DecryptWithMaster(masterKey []byte, cipherB64 string) (string, error) {
+	return decrypt(masterKey, cipherB64)
+}
