@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"io/fs"
 	"net/http"
 
@@ -26,13 +25,6 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/adminclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 )
-
-// tokenSvcAdapter 补全写动作 stub，供 Task 13 替换为真实实现。
-type tokenSvcAdapter struct{ *tokenservice.Service }
-
-func (tokenSvcAdapter) DisableToken(context.Context, int) error     { return nil }
-func (tokenSvcAdapter) EnableToken(context.Context, int) error      { return nil }
-func (tokenSvcAdapter) UpdateQuota(context.Context, int, int) error { return nil }
 
 // NewRouter 创建并配置 Gin 路由
 func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Client, probeRepo *opsdb.ProbeRepo, prober *probe.DefaultProber, probeHistoryRepo *opsdb.ProbeHistoryRepo, adminClient *adminclient.Client, channelCache *channelcache.ChannelCache) *gin.Engine {
@@ -132,10 +124,13 @@ func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Cli
 		balanceRoute.PUT("/threshold/:id", balanceH.UpdateBalanceThreshold)
 	}
 
-	// 令牌稽核 API（Story 4.1）— 仅 GET；Disable/Enable/UpdateQuota 推迟到 Task 13
-	tokenSvc := tokenservice.NewService(sqlexecClient, nil)
-	tokenH := tokenhandler.New(tokenSvcAdapter{tokenSvc})
+	// 令牌稽核 API（Story 4.1 + 4.2）
+	tokenSvc := tokenservice.NewService(sqlexecClient, adminClient)
+	tokenH := tokenhandler.New(tokenSvc)
 	apiV1.GET("/tokens", tokenH.List)
+	apiV1.POST("/tokens/:id/disable", tokenH.Disable)
+	apiV1.POST("/tokens/:id/enable", tokenH.Enable)
+	apiV1.PUT("/tokens/:id/quota", tokenH.UpdateQuota)
 
 	return router
 }

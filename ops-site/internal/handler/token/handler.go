@@ -2,7 +2,9 @@ package token
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 )
@@ -38,4 +40,61 @@ func (h *Handler) List(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+// Disable 处理 POST /api/v1/tokens/:id/disable
+func (h *Handler) Disable(c *gin.Context) {
+	id, err := parseIDParam(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	if err := h.svc.DisableToken(c.Request.Context(), id); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, SimpleResponse{Success: true, Message: "Token disabled"})
+}
+
+// Enable 处理 POST /api/v1/tokens/:id/enable
+func (h *Handler) Enable(c *gin.Context) {
+	id, err := parseIDParam(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	if err := h.svc.EnableToken(c.Request.Context(), id); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, SimpleResponse{Success: true, Message: "Token enabled"})
+}
+
+// UpdateQuota 处理 PUT /api/v1/tokens/:id/quota
+func (h *Handler) UpdateQuota(c *gin.Context) {
+	id, err := parseIDParam(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	var req UpdateQuotaRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	if err := h.svc.UpdateQuota(c.Request.Context(), id, req.Quota); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, SimpleResponse{Success: true, Message: "Token quota updated"})
+}
+
+// parseIDParam 解析 :id 路径参数为正整数。
+func parseIDParam(c *gin.Context) (int, error) {
+	idStr := c.Param("id")
+	id, err := strconv.Atoi(idStr)
+	if err != nil || id <= 0 {
+		return 0, fmt.Errorf("invalid id: %s", idStr)
+	}
+	return id, nil
 }
