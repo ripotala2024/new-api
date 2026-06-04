@@ -56,6 +56,8 @@ type Config struct {
 	// modeltest (Story 5.1)
 	ModelTestTimeoutMs   int // OPS_SITE_MODELTEST_TIMEOUT_MS, 默认 30000
 	ModelTestConcurrency int // OPS_SITE_MODELTEST_CONCURRENCY, 默认 2
+	// archive rotate (Epic 7 / Story 7.1)
+	ArchiveDays int // OPS_SITE_ARCHIVE_DAYS, 默认 90
 }
 
 type AlertConfig struct {
@@ -127,6 +129,7 @@ func Load() (*Config, error) {
 		ErrorAggInterval:            getEnv("OPS_SITE_ERROR_AGG_INTERVAL", "*/5 * * * *"),
 		ModelTestTimeoutMs:          getEnvInt("OPS_SITE_MODELTEST_TIMEOUT_MS", 30000),
 		ModelTestConcurrency:        getEnvInt("OPS_SITE_MODELTEST_CONCURRENCY", 2),
+		ArchiveDays:                 getEnvInt("OPS_SITE_ARCHIVE_DAYS", 90),
 	}
 
 	if err := cfg.validate(); err != nil {
