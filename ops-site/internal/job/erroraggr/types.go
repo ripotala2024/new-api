@@ -26,7 +26,7 @@ type ErrorSource interface {
 type Dependencies struct {
 	DB            *gorm.DB
 	Source        ErrorSource
-	Aggregator    *Aggregator
+	// Aggregator    *Aggregator // TODO: uncomment when Aggregator is implemented
 	WatermarkRepo *opsdb.CronWatermarkRepo
-	ErrorRepo     *opsdb.ErrorAggregationRepo
+	// ErrorRepo     *opsdb.ErrorAggregationRepo // TODO: uncomment when ErrorAggregationRepo is implemented
 }
