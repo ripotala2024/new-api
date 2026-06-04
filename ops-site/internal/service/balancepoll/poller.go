@@ -58,6 +58,9 @@ func (p *Poller) PollAll() error {
 			// 评估状态
 			status := p.evaluateStatus(station.ID, result.Balance)
 			history.Status = sql.NullString{String: status, Valid: true}
+
+			// 检查状态跳变并触发告警
+			p.checkAndAlert(station.ID, station.Name, result.Balance, status)
 		}
 
 		p.db.Create(history)

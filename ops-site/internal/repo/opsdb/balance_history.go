@@ -1,16 +1,22 @@
 package opsdb
 
-import "time"
+import (
+	"database/sql"
+	"time"
+)
 
 type BalanceHistory struct {
-	Id          int64     `json:"id" gorm:"primaryKey;autoIncrement"`
-	ChannelId   int64     `json:"channel_id" gorm:"not null"`
-	Balance     float64   `json:"balance"`
-	Unit        string    `json:"unit"`
-	Unsupported bool      `json:"unsupported" gorm:"not null;default:false"`
-	Ts          time.Time `json:"ts" gorm:"not null;index"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID        int64           `json:"id" gorm:"primaryKey;autoIncrement"`
+	StationID int64           `json:"station_id" gorm:"not null;index:idx_balance_history_station_ts"`
+	Ts        time.Time       `json:"ts" gorm:"not null;index:idx_balance_history_station_ts"`
+	Quota     sql.NullFloat64 `json:"quota"`
+	UsedQuota sql.NullFloat64 `json:"used_quota"`
+	Balance   sql.NullFloat64 `json:"balance"`
+	Currency  sql.NullString  `json:"currency"`
+	Status    sql.NullString  `json:"status"` // sufficient | warning | insufficient
+	Source    string          `json:"source" gorm:"not null"` // cron | manual
+	ErrorMsg  sql.NullString  `json:"error_msg"`
+	CreatedAt time.Time       `json:"created_at" gorm:"not null;autoCreateTime"`
 }
 
 func (BalanceHistory) TableName() string { return "balance_history" }
