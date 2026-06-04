@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 )
 
@@ -73,29 +72,15 @@ func (r *ErrorAggregationRepo) List(ctx context.Context, filter ListErrorAggrega
 }
 
 // UpsertInTx 在事务中执行 UPSERT 操作，幂等累加 count
+// ops-site opsdb 仅使用 SQLite，因此只生成 ON CONFLICT 语法
 func (r *ErrorAggregationRepo) UpsertInTx(tx *gorm.DB, record *ErrorAggregation) error {
-	var sql string
-	if common.UsingMySQL {
-		// MySQL: ON DUPLICATE KEY UPDATE
-		sql = `
-			INSERT INTO error_aggregation (channel_id, error_code, window_start, window_end, count, sample, source, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-			ON DUPLICATE KEY UPDATE
-				count = count + VALUES(count),
-				sample = VALUES(sample),
-				updated_at = CURRENT_TIMESTAMP
-		`
-	} else {
-		// SQLite/PostgreSQL: ON CONFLICT DO UPDATE
-		sql = `
-			INSERT INTO error_aggregation (channel_id, error_code, window_start, window_end, count, sample, source, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-			ON CONFLICT(channel_id, error_code, window_start, source) DO UPDATE SET
-				count = error_aggregation.count + EXCLUDED.count,
-				sample = EXCLUDED.sample,
-				updated_at = CURRENT_TIMESTAMP
-		`
-	}
-
+	const sql = `
+		INSERT INTO error_aggregation (channel_id, error_code, window_start, window_end, count, sample, source, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+		ON CONFLICT(channel_id, error_code, window_start, source) DO UPDATE SET
+			count = error_aggregation.count + EXCLUDED.count,
+			sample = EXCLUDED.sample,
+			updated_at = CURRENT_TIMESTAMP
+	`
 	return tx.Exec(sql, record.ChannelID, record.ErrorCode, record.WindowStart, record.WindowEnd, record.Count, record.Sample, record.Source).Error
 }

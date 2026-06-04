@@ -6,12 +6,13 @@ import (
 
 // AggregatedError 聚合后的错误统计
 type AggregatedError struct {
-	ChannelID    int64
-	ErrorCode    string
-	WindowStart  time.Time
-	Count        int
-	LatestSample string
-	Source       string
+	ChannelID       int64
+	ErrorCode       string
+	WindowStart     time.Time
+	Count           int
+	LatestSample    string
+	LatestTimestamp time.Time
+	Source          string
 }
 
 // AlignToWindow 将时间对齐到指定分钟数的时间窗起点
@@ -26,7 +27,6 @@ func Aggregate(rawErrors []RawError, windowMinutes int) []AggregatedError {
 		return []AggregatedError{}
 	}
 
-	// 使用 map 按 (channel_id, error_code, window_start, source) 四元组分组
 	type groupKey struct {
 		channelID   int64
 		errorCode   string
@@ -46,26 +46,24 @@ func Aggregate(rawErrors []RawError, windowMinutes int) []AggregatedError {
 		}
 
 		if agg, exists := groups[key]; exists {
-			// 累加计数
 			agg.Count++
-			// 更新为最新的 sample（假设 rawErrors 按时间排序，或者比较时间戳）
-			if raw.Timestamp.After(groups[key].WindowStart) || agg.LatestSample == "" {
+			if raw.Timestamp.After(agg.LatestTimestamp) {
 				agg.LatestSample = raw.Sample
+				agg.LatestTimestamp = raw.Timestamp
 			}
 		} else {
-			// 创建新分组
 			groups[key] = &AggregatedError{
-				ChannelID:    raw.ChannelID,
-				ErrorCode:    raw.ErrorCode,
-				WindowStart:  windowStart,
-				Count:        1,
-				LatestSample: raw.Sample,
-				Source:       raw.Source,
+				ChannelID:       raw.ChannelID,
+				ErrorCode:       raw.ErrorCode,
+				WindowStart:     windowStart,
+				Count:           1,
+				LatestSample:    raw.Sample,
+				LatestTimestamp: raw.Timestamp,
+				Source:          raw.Source,
 			}
 		}
 	}
 
-	// 转换 map 为 slice
 	result := make([]AggregatedError, 0, len(groups))
 	for _, agg := range groups {
 		result = append(result, *agg)
