@@ -185,7 +185,7 @@ var serveCmd = &cobra.Command{
 		startCancel()
 
 		// 4. router 装配
-		router := server.NewRouter(cfg, db, client, probeRepo)
+		router := server.NewRouter(cfg, db, client, probeRepo, prober, probeHistoryRepo)
 		log.Printf("[ops-site] router ready")
 
 		// 5. 监听（带 graceful shutdown）

@@ -12,14 +12,18 @@ import (
 	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/cron/probe"
+	"github.com/QuantumNous/new-api/ops-site/internal/repo/mainstation/channelcache"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb/models"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 )
 
 // Handler 渠道详情 handler
 type Handler struct {
-	sqlexec   SqlExecClient
-	probeRepo ProbeRepo
+	sqlexec          SqlExecClient
+	probeRepo        ProbeRepo
+	prober           Prober
+	probeHistoryRepo ProbeHistoryRepo
 }
 
 // SqlExecClient sqlexecclient 接口（便于 mock）
@@ -32,11 +36,23 @@ type ProbeRepo interface {
 	LatestSuccessByChannel(ctx context.Context, channelID int64) (*models.ProbeHistory, error)
 }
 
+// Prober 探活器接口
+type Prober interface {
+	Probe(ctx context.Context, channel *channelcache.Channel) probe.ProbeResult
+}
+
+// ProbeHistoryRepo probe_history 完整仓储接口
+type ProbeHistoryRepo interface {
+	Insert(ctx context.Context, probe *models.ProbeHistory) error
+}
+
 // New 创建 Handler
-func New(sqlexec SqlExecClient, probeRepo ProbeRepo) *Handler {
+func New(sqlexec SqlExecClient, probeRepo ProbeRepo, prober Prober, probeHistoryRepo ProbeHistoryRepo) *Handler {
 	return &Handler{
-		sqlexec:   sqlexec,
-		probeRepo: probeRepo,
+		sqlexec:          sqlexec,
+		probeRepo:        probeRepo,
+		prober:           prober,
+		probeHistoryRepo: probeHistoryRepo,
 	}
 }
 
