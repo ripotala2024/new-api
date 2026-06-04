@@ -1,6 +1,9 @@
 package providerclient
 
 import (
+	"net/http"
+	"time"
+
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 )
 
@@ -12,12 +15,21 @@ type SecretStore interface {
 // ProviderClient 余额查询客户端
 type ProviderClient struct {
 	secretStore SecretStore
+	httpClient  *http.Client // 复用连接，避免每次请求重建 Transport
 }
 
 // NewProviderClient 创建新的 ProviderClient
 func NewProviderClient(secretStore SecretStore) *ProviderClient {
 	return &ProviderClient{
 		secretStore: secretStore,
+		httpClient: &http.Client{
+			Timeout: 10 * time.Second,
+			Transport: &http.Transport{
+				MaxIdleConns:        100,
+				MaxIdleConnsPerHost: 10,
+				IdleConnTimeout:     90 * time.Second,
+			},
+		},
 	}
 }
 

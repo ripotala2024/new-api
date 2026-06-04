@@ -36,12 +36,22 @@ func TestMigrate_FirstRun_AppliesAllBaseline(t *testing.T) {
 	// = 18 张表
 	var n int64
 	if err := db.Raw(
-		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_pre_epic3'`,
 	).Scan(&n).Error; err != nil {
 		t.Fatalf("count tables: %v", err)
 	}
 	if n != 18 {
 		t.Fatalf("expect 18 tables (12 baseline + 2 backup + 3 epic3 + cron_watermark + schema_migrations), got %d", n)
+	}
+
+	var backupCount int64
+	if err := db.Raw(
+		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('balance_threshold_pre_epic3', 'balance_history_pre_epic3')`,
+	).Scan(&backupCount).Error; err != nil {
+		t.Fatalf("count backup tables: %v", err)
+	}
+	if backupCount != 2 {
+		t.Fatalf("expect 2 Epic 3 backup tables, got %d", backupCount)
 	}
 }
 

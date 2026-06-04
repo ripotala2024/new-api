@@ -34,6 +34,15 @@ func (h *Handler) UpdateBalanceThreshold(c *gin.Context) {
 		return
 	}
 
+	// C3: 阈值非负校验（sufficient_min > 0，warning_min >= 0）
+	if req.SufficientMin <= 0 || req.WarningMin < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "阈值必须为非负数，sufficient_min 必须大于 0",
+		})
+		return
+	}
+
 	// 校验阈值合理性
 	if req.WarningMin >= req.SufficientMin {
 		c.JSON(http.StatusBadRequest, gin.H{
