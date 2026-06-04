@@ -17,6 +17,10 @@ const STATUS_CONFIG = {
 export function StationCard({ station, onConfigureThreshold }: StationCardProps) {
   const status = station.latest_balance?.status || 'unknown';
   const config = STATUS_CONFIG[status];
+  const latestBalance = station.latest_balance;
+  const balance = latestBalance?.balance;
+  const quota = latestBalance?.quota;
+  const usedQuota = latestBalance?.used_quota;
 
   const formatRelativeTime = (ts: string) => {
     const date = new Date(ts);
@@ -41,18 +45,18 @@ export function StationCard({ station, onConfigureThreshold }: StationCardProps)
       </div>
 
       <div className="card-body">
-        {station.latest_balance?.error_msg ? (
+        {latestBalance?.error_msg ? (
           <div className="error-message">
-            查询失败: {station.latest_balance.error_msg}
+            查询失败: {latestBalance.error_msg}
           </div>
-        ) : station.latest_balance ? (
+        ) : latestBalance ? (
           <>
             <div className="balance-value">
-              余额: ${station.latest_balance.balance.toFixed(2)}
+              余额: {balance != null ? `$${balance.toFixed(2)}` : '-'}
             </div>
             <div className="quota-detail">
-              配额: ${station.latest_balance.quota.toFixed(2)} /
-              已用: ${station.latest_balance.used_quota.toFixed(2)}
+              配额: {quota != null ? `$${quota.toFixed(2)}` : '-'} /
+              已用: {usedQuota != null ? `$${usedQuota.toFixed(2)}` : '-'}
             </div>
             <div className="threshold-info">
               {station.threshold ? (
@@ -65,7 +69,7 @@ export function StationCard({ station, onConfigureThreshold }: StationCardProps)
               )}
             </div>
             <div className="timestamp">
-              上次更新: {formatRelativeTime(station.latest_balance.ts)}
+              上次更新: {formatRelativeTime(latestBalance.ts)}
             </div>
           </>
         ) : (

@@ -8,10 +8,12 @@ import './balance.css';
 export function BalancePage() {
   const [editingStation, setEditingStation] = useState<UpstreamStation | null>(null);
 
-  const { data, isLoading, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['balance-stations'],
     queryFn: balanceApi.fetchStations,
-    refetchInterval: 60000, // 每分钟自动刷新
+    refetchInterval: 60_000,       // 每分钟自动刷新
+    staleTime: 55_000,             // 略小于轮询间隔，避免 refetchOnWindowFocus 叠加请求
+    refetchOnWindowFocus: false,   // 轮询场景下不需要聚焦时额外请求
   });
 
   const sortedStations = useMemo(() => {
@@ -33,6 +35,15 @@ export function BalancePage() {
 
   if (isLoading) {
     return <div className="loading">加载中...</div>;
+  }
+
+  if (isError) {
+    return (
+      <div className="error-state">
+        <p>加载失败：{error instanceof Error ? error.message : '未知错误'}</p>
+        <button className="btn btn-secondary" onClick={() => refetch()}>重试</button>
+      </div>
+    );
   }
 
   return (

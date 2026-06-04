@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { UpstreamStation, balanceApi } from '../../api/balanceApi';
 
@@ -17,6 +17,21 @@ export function ThresholdEditModal({ station, onClose }: ThresholdEditModalProps
   const [error, setError] = useState('');
 
   const queryClient = useQueryClient();
+  const currentBalance = station.latest_balance?.balance;
+
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [onClose]);
+
+  useEffect(() => {
+    const previousFocus = document.activeElement as HTMLElement | null;
+    return () => previousFocus?.focus();
+  }, []);
 
   const mutation = useMutation({
     mutationFn: () => balanceApi.updateThreshold(station.id, {
@@ -27,7 +42,7 @@ export function ThresholdEditModal({ station, onClose }: ThresholdEditModalProps
       queryClient.invalidateQueries({ queryKey: ['balance-stations'] });
       onClose();
     },
-    onError: (err: any) => {
+    onError: (err: Error) => {
       setError(err.message || '更新失败');
     },
   });
@@ -52,9 +67,15 @@ export function ThresholdEditModal({ station, onClose }: ThresholdEditModalProps
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-content"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="threshold-modal-title"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-header">
-          <h2>配置阈值 - {station.name}</h2>
+          <h2 id="threshold-modal-title">配置阈值 - {station.name}</h2>
           <button className="modal-close" onClick={onClose}>✕</button>
         </div>
 
@@ -86,12 +107,12 @@ export function ThresholdEditModal({ station, onClose }: ThresholdEditModalProps
               </small>
             </div>
 
-            {station.latest_balance?.balance !== undefined && (
+            {currentBalance != null && (
               <div className="info-box">
-                <strong>当前余额:</strong> ${station.latest_balance.balance.toFixed(2)}
+                <strong>当前余额:</strong> ${currentBalance.toFixed(2)}
                 <br />
                 <strong>新状态预览:</strong>{' '}
-                {previewStatus(station.latest_balance.balance)}
+                {previewStatus(currentBalance)}
               </div>
             )}
 
