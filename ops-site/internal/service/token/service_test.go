@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	tokenhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/token"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
@@ -229,5 +230,26 @@ func TestUpdateQuota_NewQuotaPropagated(t *testing.T) {
 	}
 	if admin.lastNewQuota != 500 {
 		t.Errorf("expected newQuota=500, got %d", admin.lastNewQuota)
+	}
+}
+
+// C4: 不同 tokenID 的并发 lockToken 不应互相阻塞（per-ID 互斥而非全局互斥）。
+func TestLockToken_DifferentIDsIndependent(t *testing.T) {
+	svc := NewService(&snapshotExec{}, &fakeAdmin{})
+	unlock1 := svc.lockToken(7)
+	defer unlock1()
+
+	done := make(chan struct{})
+	go func() {
+		unlock2 := svc.lockToken(8)
+		unlock2()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		// 不同 ID 可并发拿锁，OK
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("different tokenIDs blocked each other; lockToken must be per-ID")
 	}
 }
