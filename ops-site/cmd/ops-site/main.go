@@ -287,7 +287,6 @@ var bootstrapCmd = &cobra.Command{
 func init() {
 	rootCmd.AddCommand(serveCmd)
 	rootCmd.AddCommand(bootstrapCmd)
-	rootCmd.AddCommand(bootstrapAlertSecretsCmd)
 }
 
 // alertDispatcherAdapter 适配器：将包级 alert.Send 包装为 alert.Dispatcher 接口
