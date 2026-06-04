@@ -18,7 +18,7 @@ func (s *Service) snapshotToken(ctx context.Context, tokenID int) (string, error
 		return "", fmt.Errorf("snapshot exec: %w", err)
 	}
 	if res == nil || len(res.Rows) == 0 {
-		return "", fmt.Errorf("snapshot: token %d not found", tokenID)
+		return "", fmt.Errorf("snapshot: %w: id=%d", tokenhandler.ErrTokenNotFound, tokenID)
 	}
 	row := rowToMap(res.Columns, res.Rows[0])
 	if k, ok := row["key"].(string); ok {
