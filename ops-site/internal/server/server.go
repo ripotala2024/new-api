@@ -14,9 +14,11 @@ import (
 	channeldetailhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/channel_detail"
 	cronhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/cron"
 	degradationrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/degradation_rule"
+	errorhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/errors"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/mainstation/channelcache"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/server/middleware"
+	errorservice "github.com/QuantumNous/new-api/ops-site/internal/service/errors"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/adminclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 )
@@ -104,6 +106,12 @@ func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Cli
 	apiV1.GET("/channels/:id/detail", channelDetailH.GetDetail)
 	apiV1.POST("/channels/:id/probe", channelDetailH.ManualProbe)
 	apiV1.POST("/channels/:id/restore", channelDetailH.RestoreChannel)
+
+	// 错误聚合 API（Story 2.1-2.3）
+	errorRepo := opsdb.NewErrorAggregationRepo(db)
+	errorSvc := errorservice.New(errorRepo)
+	errorH := errorhandler.New(errorSvc)
+	apiV1.GET("/errors", errorH.ListErrors)
 
 	return router
 }
