@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/alert/fallbackmail"
 	"github.com/joho/godotenv"
 )
 
@@ -58,6 +59,8 @@ type Config struct {
 	ModelTestConcurrency int // OPS_SITE_MODELTEST_CONCURRENCY, 默认 2
 	// archive rotate (Epic 7 / Story 7.1)
 	ArchiveDays int // OPS_SITE_ARCHIVE_DAYS, 默认 90
+	// selfcheck (Story 7.2)
+	FallbackSMTP fallbackmail.Config // OPS_SITE_FALLBACK_SMTP_*
 }
 
 type AlertConfig struct {
@@ -130,6 +133,14 @@ func Load() (*Config, error) {
 		ModelTestTimeoutMs:          getEnvInt("OPS_SITE_MODELTEST_TIMEOUT_MS", 30000),
 		ModelTestConcurrency:        getEnvInt("OPS_SITE_MODELTEST_CONCURRENCY", 2),
 		ArchiveDays:                 getEnvInt("OPS_SITE_ARCHIVE_DAYS", 90),
+		FallbackSMTP: fallbackmail.Config{
+			Host: os.Getenv("OPS_SITE_FALLBACK_SMTP_HOST"),
+			Port: getEnvInt("OPS_SITE_FALLBACK_SMTP_PORT", 587),
+			User: os.Getenv("OPS_SITE_FALLBACK_SMTP_USER"),
+			Pass: os.Getenv("OPS_SITE_FALLBACK_SMTP_PASS"),
+			From: os.Getenv("OPS_SITE_FALLBACK_SMTP_FROM"),
+			To:   os.Getenv("OPS_SITE_FALLBACK_SMTP_TO"),
+		},
 	}
 
 	if err := cfg.validate(); err != nil {
