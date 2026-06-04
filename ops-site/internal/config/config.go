@@ -48,6 +48,9 @@ type Config struct {
 	// disabler (Story 1.3)
 	DisablerWorkers   int // OPS_SITE_DISABLER_WORKERS, 默认 4
 	DisablerQueueSize int // OPS_SITE_DISABLER_QUEUE_SIZE, 默认 100
+	// modeltest (Story 5.1)
+	ModelTestTimeoutMs   int // OPS_SITE_MODELTEST_TIMEOUT_MS, 默认 30000
+	ModelTestConcurrency int // OPS_SITE_MODELTEST_CONCURRENCY, 默认 2
 }
 
 type AlertConfig struct {
@@ -114,6 +117,8 @@ func Load() (*Config, error) {
 		RuleCacheTTLSec:             getEnvInt("OPS_SITE_RULE_CACHE_TTL_SEC", 5),
 		DisablerWorkers:             getEnvInt("OPS_SITE_DISABLER_WORKERS", 4),
 		DisablerQueueSize:           getEnvInt("OPS_SITE_DISABLER_QUEUE_SIZE", 100),
+		ModelTestTimeoutMs:          getEnvInt("OPS_SITE_MODELTEST_TIMEOUT_MS", 30000),
+		ModelTestConcurrency:        getEnvInt("OPS_SITE_MODELTEST_CONCURRENCY", 2),
 	}
 
 	if err := cfg.validate(); err != nil {
