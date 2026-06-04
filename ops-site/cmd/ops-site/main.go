@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/schemaassert"
 	"github.com/QuantumNous/new-api/ops-site/internal/server"
+	"github.com/QuantumNous/new-api/ops-site/internal/upstream/adminclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 	"github.com/spf13/cobra"
 )
@@ -123,11 +126,45 @@ var serveCmd = &cobra.Command{
 			return fmt.Errorf("register dummy_tick: %w", err)
 		}
 
-		// 注册 probe_tick job (Story 1.1)
+		// 注册 probe_tick job (Story 1.1 + 1.2 + 1.3)
 		channelCache := channelcache.NewChannelCache(client, 60*time.Second)
 		prober := probe.NewDefaultProber()
 		probeRepo := opsdb.NewProbeRepo(db)
-		probeJob := probe.NewProbeJob(channelCache, prober, probeRepo, cfg.ProbeConcurrency)
+
+		// 初始化 adminclient（Story 1.3，用于 disabler 调用主站 API）
+		auditor := audit.New(db)
+		adminClient, err := adminclient.New(
+			adminclient.Config{
+				MainStationURL:    cfg.MainStationURL,
+				AdminAPITimeoutMs: cfg.AdminAPITimeoutMs,
+				BackoffMs:         parseBackoffMs(cfg.AdminAPIBackoffMs),
+			},
+			secretMgr,
+			auditor,
+		)
+		if err != nil {
+			return fmt.Errorf("create adminclient: %w", err)
+		}
+
+		// 初始化 evaluator（Story 1.2）
+		ruleRepo := opsdb.NewDegradationRuleRepo(db)
+		probeHistoryRepo := opsdb.NewProbeHistoryRepo(db)
+		evaluator := probe.NewEvaluator(ruleRepo, probeHistoryRepo, time.Duration(cfg.RuleCacheTTLSec)*time.Second)
+
+		// 初始化 disabler 并启动 worker pool（Story 1.3）
+		// alertDispatcher 适配器：使用包级 alert.Send 函数
+		alertDispatcher := &alertDispatcherAdapter{}
+		disabler := probe.NewDisabler(
+			adminClient,
+			channelCache,
+			auditor,
+			alertDispatcher,
+			cfg.DisablerWorkers,
+			cfg.DisablerQueueSize,
+		)
+		disabler.Start()
+
+		probeJob := probe.NewProbeJob(channelCache, prober, probeRepo, cfg.ProbeConcurrency, evaluator, disabler)
 
 		if err := cron.RegisterJob(cron.JobSpec{
 			Name:     "probe_tick",
@@ -172,8 +209,15 @@ var serveCmd = &cobra.Command{
 			time.Duration(cfg.CronShutdownGraceSec)*time.Second+5*time.Second)
 		defer shutdownCancel()
 
-		// 顺序：HTTP → cron（见 Story 0.5 设计）
+		// 顺序：HTTP → disabler → cron（见 Story 0.5 + 1.3 设计）
 		_ = srv.Shutdown(shutdownCtx)
+
+		// 等待 disabler 队列清空（Story 1.3）
+		log.Println("[ops-site] waiting for disabler to drain queue...")
+		if err := probeJob.Disabler().Shutdown(30 * time.Second); err != nil {
+			log.Printf("[ops-site] disabler shutdown timeout: %v", err)
+		}
+
 		_ = cron.Shutdown(shutdownCtx)
 		log.Println("[ops-site] shutdown complete")
 		return nil
@@ -244,6 +288,25 @@ func init() {
 	rootCmd.AddCommand(serveCmd)
 	rootCmd.AddCommand(bootstrapCmd)
 	rootCmd.AddCommand(bootstrapAlertSecretsCmd)
+}
+
+// alertDispatcherAdapter 适配器：将包级 alert.Send 包装为 alert.Dispatcher 接口
+type alertDispatcherAdapter struct{}
+
+func (a *alertDispatcherAdapter) Send(ctx context.Context, event alert.Event) error {
+	return alert.Send(ctx, event)
+}
+
+// parseBackoffMs 解析逗号分隔的 backoff 毫秒数字符串
+func parseBackoffMs(s string) []int {
+	parts := strings.Split(s, ",")
+	result := make([]int, 0, len(parts))
+	for _, p := range parts {
+		if v, err := strconv.Atoi(strings.TrimSpace(p)); err == nil && v > 0 {
+			result = append(result, v)
+		}
+	}
+	return result
 }
 
 func main() {
