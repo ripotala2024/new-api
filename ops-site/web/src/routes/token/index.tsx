@@ -1,9 +1,79 @@
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from '@tanstack/react-router';
+import { useState } from 'react';
+import { useTokenList } from '@/features/token/api';
+import { TokenFilterBar } from '@/features/token/components/TokenFilterBar';
+import { TokenTable } from '@/features/token/components/TokenTable';
+import { Pagination } from '@/features/token/components/Pagination';
+import type { TokenDTO, TokenQueryParams } from '@/features/token/types';
+
+interface SearchSchema extends Partial<TokenQueryParams> {}
 
 export const Route = createFileRoute('/token/')({
+  validateSearch: (s: Record<string, unknown>): SearchSchema => ({
+    user_id: s.user_id ? Number(s.user_id) : undefined,
+    username: typeof s.username === 'string' ? s.username : undefined,
+    status: s.status ? Number(s.status) : undefined,
+    quota_min: s.quota_min ? Number(s.quota_min) : undefined,
+    quota_max: s.quota_max ? Number(s.quota_max) : undefined,
+    created_after: s.created_after ? Number(s.created_after) : undefined,
+    created_before: s.created_before ? Number(s.created_before) : undefined,
+    page: s.page ? Number(s.page) : 1,
+    page_size: s.page_size ? Number(s.page_size) : 50,
+  }),
   component: TokenPage,
-})
+});
 
 function TokenPage() {
-  return <h1 className="text-2xl font-bold">令牌管理 (placeholder)</h1>
+  const search = Route.useSearch();
+  const navigate = useNavigate({ from: Route.fullPath });
+  const params: TokenQueryParams = {
+    page: search.page ?? 1,
+    page_size: search.page_size ?? 50,
+    user_id: search.user_id,
+    username: search.username,
+    status: search.status,
+    quota_min: search.quota_min,
+    quota_max: search.quota_max,
+    created_after: search.created_after,
+    created_before: search.created_before,
+  };
+  const { data, isLoading, error } = useTokenList(params);
+  const [selected, setSelected] = useState<TokenDTO | null>(null);
+
+  const updateSearch = (next: Partial<TokenQueryParams>) => {
+    navigate({ search: { ...search, ...next } as SearchSchema });
+  };
+
+  return (
+    <div className="flex flex-col gap-3 p-4">
+      <h1 className="text-xl font-semibold">令牌稽核</h1>
+      <TokenFilterBar
+        initial={params}
+        totalCount={data?.total ?? 0}
+        onSubmit={(next) => updateSearch(next)}
+      />
+      {error && <div className="rounded bg-red-50 p-2 text-sm text-red-700">加载失败：{(error as Error).message}</div>}
+      {isLoading ? (
+        <div className="text-sm text-gray-500">加载中...</div>
+      ) : data && data.total > 5000 ? (
+        <div className="rounded bg-yellow-50 p-2 text-sm text-yellow-800">结果过多（{data.total} 条），请缩小查询范围</div>
+      ) : (
+        <>
+          <TokenTable
+            rows={data?.data ?? []}
+            onDisable={(t) => { /* Story 4.2 接入 */ setSelected(t); }}
+            onEnable={(t) => { setSelected(t); }}
+            onOpenDetail={(t) => setSelected(t)}
+          />
+          <Pagination
+            page={params.page}
+            pageSize={params.page_size}
+            total={data?.total ?? 0}
+            onChange={(p) => updateSearch({ page: p })}
+          />
+        </>
+      )}
+      {/* TokenDrawer 在 Story 4.2 接入 */}
+    </div>
+  );
 }
