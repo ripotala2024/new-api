@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/cron/probe"
 	alertrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/alert_rule"
 	audithandler "github.com/QuantumNous/new-api/ops-site/internal/handler/audit"
+	balancehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/balance"
 	channeldetailhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/channel_detail"
 	cronhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/cron"
 	degradationrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/degradation_rule"
@@ -112,6 +113,14 @@ func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Cli
 	errorSvc := errorservice.New(errorRepo)
 	errorH := errorhandler.New(errorSvc)
 	apiV1.GET("/errors", errorH.ListErrors)
+
+	// 余额监控 API（Story 3.2）
+	balanceH := balancehandler.NewHandler(db)
+	balanceRoute := apiV1.Group("/balance")
+	{
+		balanceRoute.GET("/stations", balanceH.ListUpstreamStations)
+		balanceRoute.PUT("/threshold/:id", balanceH.UpdateBalanceThreshold)
+	}
 
 	return router
 }

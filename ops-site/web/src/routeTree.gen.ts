@@ -9,6 +9,7 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as BalanceRouteImport } from './routes/balance'
 import { Route as AdminRouteImport } from './routes/_admin'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as TokenIndexRouteImport } from './routes/token/index'
@@ -16,14 +17,19 @@ import { Route as PortalIndexRouteImport } from './routes/portal/index'
 import { Route as ModeltestIndexRouteImport } from './routes/modeltest/index'
 import { Route as DashboardIndexRouteImport } from './routes/dashboard/index'
 import { Route as ChannelIndexRouteImport } from './routes/channel/index'
-import { Route as BalanceIndexRouteImport } from './routes/balance/index'
 import { Route as AuditIndexRouteImport } from './routes/audit/index'
+import { Route as ChannelIdRouteImport } from './routes/channel/$id'
 import { Route as AuthForbiddenRouteImport } from './routes/auth/forbidden'
 import { Route as AdminSqlTemplatesRouteImport } from './routes/_admin/sql-templates'
 import { Route as AdminCronStatusRouteImport } from './routes/_admin/cron-status'
 import { Route as AdminAuditRouteImport } from './routes/_admin/audit'
 import { Route as AdminAlertConfigIndexRouteImport } from './routes/_admin/alert-config/index'
 
+const BalanceRoute = BalanceRouteImport.update({
+  id: '/balance',
+  path: '/balance',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AdminRoute = AdminRouteImport.update({
   id: '/_admin',
   getParentRoute: () => rootRouteImport,
@@ -58,14 +64,14 @@ const ChannelIndexRoute = ChannelIndexRouteImport.update({
   path: '/channel/',
   getParentRoute: () => rootRouteImport,
 } as any)
-const BalanceIndexRoute = BalanceIndexRouteImport.update({
-  id: '/balance/',
-  path: '/balance/',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const AuditIndexRoute = AuditIndexRouteImport.update({
   id: '/audit/',
   path: '/audit/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ChannelIdRoute = ChannelIdRouteImport.update({
+  id: '/channel/$id',
+  path: '/channel/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthForbiddenRoute = AuthForbiddenRouteImport.update({
@@ -96,12 +102,13 @@ const AdminAlertConfigIndexRoute = AdminAlertConfigIndexRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/balance': typeof BalanceRoute
   '/audit': typeof AdminAuditRoute
   '/cron-status': typeof AdminCronStatusRoute
   '/sql-templates': typeof AdminSqlTemplatesRoute
   '/auth/forbidden': typeof AuthForbiddenRoute
+  '/channel/$id': typeof ChannelIdRoute
   '/audit/': typeof AuditIndexRoute
-  '/balance/': typeof BalanceIndexRoute
   '/channel/': typeof ChannelIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
   '/modeltest/': typeof ModeltestIndexRoute
@@ -111,11 +118,12 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/balance': typeof BalanceRoute
   '/audit': typeof AuditIndexRoute
   '/cron-status': typeof AdminCronStatusRoute
   '/sql-templates': typeof AdminSqlTemplatesRoute
   '/auth/forbidden': typeof AuthForbiddenRoute
-  '/balance': typeof BalanceIndexRoute
+  '/channel/$id': typeof ChannelIdRoute
   '/channel': typeof ChannelIndexRoute
   '/dashboard': typeof DashboardIndexRoute
   '/modeltest': typeof ModeltestIndexRoute
@@ -127,12 +135,13 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/_admin': typeof AdminRouteWithChildren
+  '/balance': typeof BalanceRoute
   '/_admin/audit': typeof AdminAuditRoute
   '/_admin/cron-status': typeof AdminCronStatusRoute
   '/_admin/sql-templates': typeof AdminSqlTemplatesRoute
   '/auth/forbidden': typeof AuthForbiddenRoute
+  '/channel/$id': typeof ChannelIdRoute
   '/audit/': typeof AuditIndexRoute
-  '/balance/': typeof BalanceIndexRoute
   '/channel/': typeof ChannelIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
   '/modeltest/': typeof ModeltestIndexRoute
@@ -144,12 +153,13 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/balance'
     | '/audit'
     | '/cron-status'
     | '/sql-templates'
     | '/auth/forbidden'
+    | '/channel/$id'
     | '/audit/'
-    | '/balance/'
     | '/channel/'
     | '/dashboard/'
     | '/modeltest/'
@@ -159,11 +169,12 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/balance'
     | '/audit'
     | '/cron-status'
     | '/sql-templates'
     | '/auth/forbidden'
-    | '/balance'
+    | '/channel/$id'
     | '/channel'
     | '/dashboard'
     | '/modeltest'
@@ -174,12 +185,13 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/_admin'
+    | '/balance'
     | '/_admin/audit'
     | '/_admin/cron-status'
     | '/_admin/sql-templates'
     | '/auth/forbidden'
+    | '/channel/$id'
     | '/audit/'
-    | '/balance/'
     | '/channel/'
     | '/dashboard/'
     | '/modeltest/'
@@ -191,9 +203,10 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AdminRoute: typeof AdminRouteWithChildren
+  BalanceRoute: typeof BalanceRoute
   AuthForbiddenRoute: typeof AuthForbiddenRoute
+  ChannelIdRoute: typeof ChannelIdRoute
   AuditIndexRoute: typeof AuditIndexRoute
-  BalanceIndexRoute: typeof BalanceIndexRoute
   ChannelIndexRoute: typeof ChannelIndexRoute
   DashboardIndexRoute: typeof DashboardIndexRoute
   ModeltestIndexRoute: typeof ModeltestIndexRoute
@@ -203,6 +216,13 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/balance': {
+      id: '/balance'
+      path: '/balance'
+      fullPath: '/balance'
+      preLoaderRoute: typeof BalanceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_admin': {
       id: '/_admin'
       path: ''
@@ -252,18 +272,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChannelIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/balance/': {
-      id: '/balance/'
-      path: '/balance'
-      fullPath: '/balance/'
-      preLoaderRoute: typeof BalanceIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/audit/': {
       id: '/audit/'
       path: '/audit'
       fullPath: '/audit/'
       preLoaderRoute: typeof AuditIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/channel/$id': {
+      id: '/channel/$id'
+      path: '/channel/$id'
+      fullPath: '/channel/$id'
+      preLoaderRoute: typeof ChannelIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/auth/forbidden': {
@@ -323,9 +343,10 @@ const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdminRoute: AdminRouteWithChildren,
+  BalanceRoute: BalanceRoute,
   AuthForbiddenRoute: AuthForbiddenRoute,
+  ChannelIdRoute: ChannelIdRoute,
   AuditIndexRoute: AuditIndexRoute,
-  BalanceIndexRoute: BalanceIndexRoute,
   ChannelIndexRoute: ChannelIndexRoute,
   DashboardIndexRoute: DashboardIndexRoute,
   ModeltestIndexRoute: ModeltestIndexRoute,
