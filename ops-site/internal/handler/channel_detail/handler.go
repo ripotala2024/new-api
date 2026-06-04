@@ -24,6 +24,8 @@ type Handler struct {
 	probeRepo        ProbeRepo
 	prober           Prober
 	probeHistoryRepo ProbeHistoryRepo
+	adminClient      AdminClient      // Story 1.5: 用于恢复渠道
+	channelCache     ChannelCache     // Story 1.5: 用于失效缓存
 }
 
 // SqlExecClient sqlexecclient 接口（便于 mock）
@@ -46,13 +48,25 @@ type ProbeHistoryRepo interface {
 	Insert(ctx context.Context, probe *models.ProbeHistory) error
 }
 
+// AdminClient adminclient 接口（便于 mock）
+type AdminClient interface {
+	RestoreChannel(ctx context.Context, channelId int, reason string) error
+}
+
+// ChannelCache channelcache 接口（便于 mock）
+type ChannelCache interface {
+	Invalidate()
+}
+
 // New 创建 Handler
-func New(sqlexec SqlExecClient, probeRepo ProbeRepo, prober Prober, probeHistoryRepo ProbeHistoryRepo) *Handler {
+func New(sqlexec SqlExecClient, probeRepo ProbeRepo, prober Prober, probeHistoryRepo ProbeHistoryRepo, adminClient AdminClient, channelCache ChannelCache) *Handler {
 	return &Handler{
 		sqlexec:          sqlexec,
 		probeRepo:        probeRepo,
 		prober:           prober,
 		probeHistoryRepo: probeHistoryRepo,
+		adminClient:      adminClient,
+		channelCache:     channelCache,
 	}
 }
 
