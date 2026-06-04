@@ -2,7 +2,6 @@ package modeltest
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"time"
 
@@ -56,28 +55,3 @@ func New(d Deps) Service {
 	return &serviceImpl{d: d}
 }
 
-// ---- 占位类型，C5 会重新声明并扩展 ----
-
-// QuestionBank C5 会扩展
-type QuestionBank struct {
-	Items []QuestionItem
-}
-
-// QuestionItem C5 会扩展
-type QuestionItem struct {
-	ID     string
-	Step   int
-	Prompt string
-}
-
-// ---- C1 占位实现（C5 会替换）----
-// 这些占位让 service.go commit 可独立编译，避免半成品。
-
-var errNotImpl = errors.New("not implemented (C1 stub)")
-
-func (s *serviceImpl) GetQuestions(ctx context.Context) (*QuestionBank, error) {
-	return nil, errNotImpl
-}
-func (s *serviceImpl) UpdateQuestions(ctx context.Context, qb QuestionBank, actor audit.Actor) error {
-	return errNotImpl
-}
