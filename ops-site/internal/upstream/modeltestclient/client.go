@@ -55,13 +55,8 @@ func truncate(s string, max int) string {
 	return s[:max] + "...[truncated]"
 }
 
-// 以下两个方法是 B2 期临时占位，将在 B4/B5 中被对应 provider 文件的实现替换。
-// 临时实现仅返回错误，使 B2 commit 自身可编译。
-
-func (c *clientImpl) testClaude(ctx context.Context, req TestRequest) TestResult {
-	return TestResult{ErrorMessage: "claude provider not implemented (B4 pending)", OccurredAt: time.Now().UTC()}
-}
-
+// testGemini 是 B2 期临时占位，将在 B5 中被 provider 文件的实现替换。
+// 临时实现仅返回错误，使当前 commit 自身可编译。
 func (c *clientImpl) testGemini(ctx context.Context, req TestRequest) TestResult {
 	return TestResult{ErrorMessage: "gemini provider not implemented (B5 pending)", OccurredAt: time.Now().UTC()}
 }
