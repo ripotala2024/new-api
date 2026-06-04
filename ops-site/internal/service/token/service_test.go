@@ -3,6 +3,7 @@ package token
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -73,6 +74,7 @@ type fakeAdmin struct {
 	quotaCalls    int
 	beforeCapture string
 	afterCapture  string
+	lastNewQuota  int
 	err           error
 }
 
@@ -88,8 +90,9 @@ func (f *fakeAdmin) EnableTokenWithSnapshot(_ context.Context, _ int, before, af
 	f.afterCapture = after
 	return f.err
 }
-func (f *fakeAdmin) UpdateTokenQuotaWithSnapshot(_ context.Context, _ int, _ int, before, after string) error {
+func (f *fakeAdmin) UpdateTokenQuotaWithSnapshot(_ context.Context, _ int, newQuota int, before, after string) error {
 	f.quotaCalls++
+	f.lastNewQuota = newQuota
 	f.beforeCapture = before
 	f.afterCapture = after
 	return f.err
@@ -126,5 +129,105 @@ func TestDisableToken_BeforeContainsMaskedKey(t *testing.T) {
 	}
 	if !strings.Contains(admin.beforeCapture, `"key":"sk-a***5678"`) {
 		t.Errorf("before missing masked key: %s", admin.beforeCapture)
+	}
+}
+
+// C11: snapshot 失败时不调上游
+func TestDisableToken_SnapshotMissing_SkipsAdmin(t *testing.T) {
+	exec := &snapshotExec{seq: []*sqlexecclient.QueryResult{
+		{Columns: []string{"id"}, Rows: nil}, // 空结果
+	}}
+	admin := &fakeAdmin{}
+	svc := NewService(exec, admin)
+
+	err := svc.DisableToken(context.Background(), 9999)
+	if err == nil {
+		t.Fatal("expected ErrTokenNotFound, got nil")
+	}
+	if !errors.Is(err, tokenhandler.ErrTokenNotFound) {
+		t.Errorf("expected ErrTokenNotFound, got %v", err)
+	}
+	if admin.disableCalls != 0 {
+		t.Errorf("admin must NOT be called when snapshot fails, got %d calls", admin.disableCalls)
+	}
+}
+
+// C12: EnableToken before snapshot 含脱敏 key
+func TestEnableToken_BeforeContainsMaskedKey(t *testing.T) {
+	cols := []string{"id", "key", "status", "user_id"}
+	row := []interface{}{float64(7), "sk-aaaaaaaaaa5678", float64(2), float64(42)}
+	exec := &snapshotExec{seq: []*sqlexecclient.QueryResult{
+		{Columns: cols, Rows: [][]interface{}{row}},
+	}}
+	admin := &fakeAdmin{}
+	svc := NewService(exec, admin)
+
+	if err := svc.EnableToken(context.Background(), 7); err != nil {
+		t.Fatalf("EnableToken err=%v", err)
+	}
+	if admin.enableCalls != 1 {
+		t.Errorf("expected 1 enable call, got %d", admin.enableCalls)
+	}
+	if !strings.Contains(admin.beforeCapture, `"key":"sk-a***5678"`) {
+		t.Errorf("before should contain masked key; got %s", admin.beforeCapture)
+	}
+}
+
+// C5 回归: EnableToken 拒绝 status=3 (Expired)
+func TestEnableToken_RejectsExpiredStatus(t *testing.T) {
+	cols := []string{"id", "key", "status"}
+	row := []interface{}{float64(7), "sk-aaaaaaaaaa5678", float64(3)}
+	exec := &snapshotExec{seq: []*sqlexecclient.QueryResult{
+		{Columns: cols, Rows: [][]interface{}{row}},
+	}}
+	admin := &fakeAdmin{}
+	svc := NewService(exec, admin)
+
+	err := svc.EnableToken(context.Background(), 7)
+	if err == nil {
+		t.Fatal("expected error for expired token, got nil")
+	}
+	if admin.enableCalls != 0 {
+		t.Errorf("admin must NOT be called for expired token; got %d", admin.enableCalls)
+	}
+}
+
+// C5 回归: EnableToken 拒绝 status=4 (Exhausted)
+func TestEnableToken_RejectsExhaustedStatus(t *testing.T) {
+	cols := []string{"id", "key", "status"}
+	row := []interface{}{float64(7), "sk-aaaaaaaaaa5678", float64(4)}
+	exec := &snapshotExec{seq: []*sqlexecclient.QueryResult{
+		{Columns: cols, Rows: [][]interface{}{row}},
+	}}
+	admin := &fakeAdmin{}
+	svc := NewService(exec, admin)
+
+	err := svc.EnableToken(context.Background(), 7)
+	if err == nil {
+		t.Fatal("expected error for exhausted token, got nil")
+	}
+	if admin.enableCalls != 0 {
+		t.Errorf("admin must NOT be called for exhausted token; got %d", admin.enableCalls)
+	}
+}
+
+// C12b: UpdateQuota newQuota 透传
+func TestUpdateQuota_NewQuotaPropagated(t *testing.T) {
+	cols := []string{"id", "key", "quota"}
+	row := []interface{}{float64(7), "sk-aaaaaaaaaa5678", float64(100)}
+	exec := &snapshotExec{seq: []*sqlexecclient.QueryResult{
+		{Columns: cols, Rows: [][]interface{}{row}},
+	}}
+	admin := &fakeAdmin{}
+	svc := NewService(exec, admin)
+
+	if err := svc.UpdateQuota(context.Background(), 7, 500); err != nil {
+		t.Fatalf("UpdateQuota err=%v", err)
+	}
+	if admin.quotaCalls != 1 {
+		t.Errorf("expected 1 quota call, got %d", admin.quotaCalls)
+	}
+	if admin.lastNewQuota != 500 {
+		t.Errorf("expected newQuota=500, got %d", admin.lastNewQuota)
 	}
 }

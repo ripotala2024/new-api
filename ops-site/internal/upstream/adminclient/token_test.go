@@ -1,9 +1,11 @@
 package adminclient
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -101,5 +103,61 @@ func TestUpdateTokenQuotaWithSnapshot_BodyContainsQuota(t *testing.T) {
 	entries := aud.snapshot()
 	if len(entries) < 2 || !strings.HasPrefix(entries[0].Action, "update_token_quota.") {
 		t.Errorf("expected update_token_quota.* action, got: %+v", entries)
+	}
+}
+
+// C13: writeWithAudit pending 失败 → 不调上游 → audit 只剩失败的 pending 一条
+func TestDisableTokenWithSnapshot_PendingFails_SkipsUpstream(t *testing.T) {
+	var upstreamCalls int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&upstreamCalls, 1)
+		_, _ = w.Write([]byte(`{"success":true}`))
+	}))
+	defer ts.Close()
+
+	aud := &fakeAuditor{
+		failOn: ".pending",
+		err:    errors.New("audit pending DB down"),
+	}
+	c := newClient(t, ts, newFakeSecret("tok", "1"), aud, nil)
+
+	err := c.DisableTokenWithSnapshot(ctxWithActor("ops-site:user:42"), 7,
+		`{"k":"v"}`, "", "test")
+	if err == nil {
+		t.Fatal("expected pending failure, got nil")
+	}
+	if got := atomic.LoadInt32(&upstreamCalls); got != 0 {
+		t.Errorf("upstream MUST NOT be called when pending fails, got %d calls", got)
+	}
+}
+
+// C13b: 上游 5xx → audit 写 failure（pending 在前，failure 在后）
+func TestDisableTokenWithSnapshot_5xx_WritesAuditFailure(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(500)
+		_, _ = w.Write([]byte(`{"success":false}`))
+	}))
+	defer ts.Close()
+
+	aud := &fakeAuditor{}
+	c := newClient(t, ts, newFakeSecret("tok", "1"), aud, nil)
+
+	err := c.DisableTokenWithSnapshot(ctxWithActor("ops-site:user:42"), 7,
+		`{"k":"v"}`, "", "test")
+	if err == nil {
+		t.Fatal("expected upstream 500 error, got nil")
+	}
+
+	entries := aud.snapshot()
+	if len(entries) < 2 {
+		t.Fatalf("expected ≥ 2 audit entries, got %d", len(entries))
+	}
+	first := entries[0].Action
+	last := entries[len(entries)-1].Action
+	if !strings.HasSuffix(first, ".pending") {
+		t.Errorf("first action want .pending, got %q", first)
+	}
+	if !strings.HasSuffix(last, ".failure") {
+		t.Errorf("last action want .failure, got %q", last)
 	}
 }
