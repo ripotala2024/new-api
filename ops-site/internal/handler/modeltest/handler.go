@@ -43,14 +43,9 @@ func (h *Handler) notImpl(c *gin.Context) {
 	})
 }
 
-func (h *Handler) CreateSession(c *gin.Context)    { h.notImpl(c) }
-func (h *Handler) ListSessions(c *gin.Context)     { h.notImpl(c) }
-func (h *Handler) GetSession(c *gin.Context)       { h.notImpl(c) }
 func (h *Handler) RunLLM(c *gin.Context)           { h.notImpl(c) }
 func (h *Handler) UpdateStepResult(c *gin.Context) { h.notImpl(c) }
 func (h *Handler) Finalize(c *gin.Context)         { h.notImpl(c) }
-func (h *Handler) CloneSession(c *gin.Context)     { h.notImpl(c) }
-func (h *Handler) RevealAPIKey(c *gin.Context)     { h.notImpl(c) }
 func (h *Handler) UpdateJudgement(c *gin.Context)  { h.notImpl(c) }
 func (h *Handler) GetQuestions(c *gin.Context)     { h.notImpl(c) }
 func (h *Handler) UpdateQuestions(c *gin.Context)  { h.notImpl(c) }

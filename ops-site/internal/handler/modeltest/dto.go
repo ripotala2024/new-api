@@ -74,6 +74,49 @@ type RevealKeyResponse struct {
 	ValidUntil string `json:"valid_until"`
 }
 
+type SessionDetailResponse struct {
+	Session SessionResponse `json:"session"`
+	Steps   []StepResponse  `json:"steps"`
+}
+
+type SessionResponse struct {
+	ID            int64  `json:"id"`
+	ProviderType  string `json:"provider_type"`
+	BaseURL       string `json:"base_url"`
+	APIKeyMasked  string `json:"api_key_masked"`
+	Model         string `json:"model"`
+	Label         string `json:"label"`
+	Step1Result   string `json:"step1_result"`
+	Step2Result   string `json:"step2_result"`
+	Step3Result   string `json:"step3_result"`
+	Step3Note     string `json:"step3_note,omitempty"`
+	FinalResult   string `json:"final_result"`
+	FinalMode     string `json:"final_mode,omitempty"`
+	FinalNote     string `json:"final_note,omitempty"`
+	FinalizedAt   string `json:"finalized_at,omitempty"`
+	CreatedBy     int64  `json:"created_by"`
+	CreatedByName string `json:"created_by_name"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
+}
+
+type StepResponse struct {
+	ID           int64  `json:"id"`
+	SessionID    int64  `json:"session_id"`
+	StepNo       int    `json:"step_no"`
+	Seq          int    `json:"seq"`
+	QuestionID   string `json:"question_id,omitempty"`
+	Prompt       string `json:"prompt"`
+	Response     string `json:"response,omitempty"`
+	RawBody      string `json:"raw_body,omitempty"`
+	StatusCode   int    `json:"status_code"`
+	LatencyMs    int64  `json:"latency_ms"`
+	ErrorMessage string `json:"error_message,omitempty"`
+	Judgement    string `json:"judgement"`
+	JudgeNote    string `json:"judge_note,omitempty"`
+	CreatedAt    string `json:"created_at"`
+}
+
 type ErrorResponse struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
