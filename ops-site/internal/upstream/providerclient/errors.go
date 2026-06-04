@@ -11,6 +11,8 @@ const (
 	ErrorTypeServer      ErrorType = "server"      // 服务器错误
 	ErrorTypeTimeout     ErrorType = "timeout"     // 超时错误
 	ErrorTypeUnsupported ErrorType = "unsupported" // 不支持的操作
+	ErrorTypeNotFound    ErrorType = "not_found"   // 资源不存在 (HTTP 404)
+	ErrorTypeRateLimit   ErrorType = "rate_limit"  // 请求限流 (HTTP 429)
 )
 
 // BalanceError 余额查询错误
