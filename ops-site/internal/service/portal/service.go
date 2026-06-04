@@ -3,6 +3,7 @@ package portal
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"gorm.io/gorm"
@@ -10,6 +11,10 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/service/urlvalidator"
 )
+
+// ErrInvalidInput 标识 Create/Update 的输入校验类错误（URL 非法 / 必填缺失），
+// handler 据此映射 400；其它错误（DB 等）默认映射 500。
+var ErrInvalidInput = errors.New("invalid input")
 
 type Service struct{ db *gorm.DB }
 
@@ -71,10 +76,10 @@ func (s *Service) Get(ctx context.Context, id int64) (*opsdb.PortalLink, error) 
 
 func (s *Service) Create(ctx context.Context, in CreateInput) (*opsdb.PortalLink, error) {
 	if err := urlvalidator.Validate(in.URL); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 	if in.Name == "" || in.Category == "" {
-		return nil, errors.New("name and category are required")
+		return nil, fmt.Errorf("%w: name and category are required", ErrInvalidInput)
 	}
 	openMode := in.OpenMode
 	if openMode == "" {
@@ -103,7 +108,7 @@ func (s *Service) Update(ctx context.Context, id int64, in UpdateInput) (*opsdb.
 	}
 	if in.URL != nil {
 		if err := urlvalidator.Validate(*in.URL); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 		}
 		fields["url"] = *in.URL
 	}
