@@ -1,0 +1,81 @@
+package modeltest
+
+type CreateSessionRequest struct {
+	ProviderType string `json:"provider_type"`
+	BaseURL      string `json:"base_url"`
+	APIKey       string `json:"api_key"`
+	Model        string `json:"model"`
+	Label        string `json:"label,omitempty"`
+}
+
+type CreateSessionResponse struct {
+	SessionID    int64  `json:"session_id"`
+	APIKeyMasked string `json:"api_key_masked"`
+	CreatedAt    string `json:"created_at"`
+}
+
+type RunLLMRequest struct {
+	StepNo     int    `json:"step_no"`
+	Seq        int    `json:"seq"`
+	QuestionID string `json:"question_id,omitempty"`
+	Prompt     string `json:"prompt"`
+}
+
+type RunLLMResponse struct {
+	StepID       int64  `json:"step_id"`
+	StatusCode   int    `json:"status_code"`
+	LatencyMs    int64  `json:"latency_ms"`
+	Response     string `json:"response,omitempty"`
+	ErrorMessage string `json:"error_message,omitempty"`
+}
+
+type UpdateJudgementRequest struct {
+	Judgement string `json:"judgement"`
+	JudgeNote string `json:"judge_note,omitempty"`
+}
+
+type UpdateStepResultRequest struct {
+	StepNo int    `json:"step_no"`
+	Result string `json:"result"`
+	Note   string `json:"note,omitempty"`
+}
+
+type FinalizeRequest struct {
+	FinalMode   string `json:"final_mode"`
+	FinalResult string `json:"final_result,omitempty"`
+	FinalNote   string `json:"final_note,omitempty"`
+}
+
+type ListSessionsResponse struct {
+	Total int64             `json:"total"`
+	Page  int               `json:"page"`
+	Size  int               `json:"size"`
+	Items []ListSessionItem `json:"items"`
+}
+
+type ListSessionItem struct {
+	ID            int64  `json:"id"`
+	ProviderType  string `json:"provider_type"`
+	BaseURL       string `json:"base_url"`
+	APIKeyMasked  string `json:"api_key_masked"`
+	Model         string `json:"model"`
+	Label         string `json:"label"`
+	Step1Result   string `json:"step1_result"`
+	Step2Result   string `json:"step2_result"`
+	Step3Result   string `json:"step3_result"`
+	FinalResult   string `json:"final_result"`
+	CreatedByName string `json:"created_by_name"`
+	CreatedAt     string `json:"created_at"`
+	FinalizedAt   string `json:"finalized_at,omitempty"`
+}
+
+type RevealKeyResponse struct {
+	APIKey     string `json:"api_key"`
+	ValidUntil string `json:"valid_until"`
+}
+
+type ErrorResponse struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Details any    `json:"details,omitempty"`
+}
