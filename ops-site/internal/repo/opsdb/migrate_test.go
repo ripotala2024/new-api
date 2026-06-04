@@ -30,15 +30,15 @@ func TestMigrate_FirstRun_AppliesAllBaseline(t *testing.T) {
 	if applied < 1 {
 		t.Fatalf("expect applied >= 1, got %d", applied)
 	}
-	// 12 张业务表 + schema_migrations
+	// 14 张业务表 + schema_migrations（含 Story 5.1 model_test_session + model_test_step）
 	var n int64
 	if err := db.Raw(
 		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`,
 	).Scan(&n).Error; err != nil {
 		t.Fatalf("count tables: %v", err)
 	}
-	if n != 13 {
-		t.Fatalf("expect 13 tables (12 business + schema_migrations), got %d", n)
+	if n != 15 {
+		t.Fatalf("expect 15 tables (14 business + schema_migrations), got %d", n)
 	}
 }
 
