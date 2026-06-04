@@ -1,0 +1,97 @@
+import { useQuery } from '@tanstack/react-query';
+import { AlertCircle } from 'lucide-react';
+import { getChannelDetail } from '../api';
+import { DiffField } from './DiffField';
+import { ModelsDiff } from './ModelsDiff';
+
+interface ChannelDetailPageProps {
+  channelId: number;
+}
+
+export function ChannelDetailPage({ channelId }: ChannelDetailPageProps) {
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['channelDetail', channelId],
+    queryFn: () => getChannelDetail(channelId),
+  });
+
+  if (isLoading) {
+    return <div className="p-6 text-center">加载中...</div>;
+  }
+
+  if (error) {
+    return (
+      <div className="p-6 text-center text-red-600">
+        <AlertCircle className="inline w-5 h-5 mr-2" />
+        加载失败：{(error as Error).message}
+      </div>
+    );
+  }
+
+  if (!data || !data.system) {
+    return <div className="p-6 text-center">渠道不存在</div>;
+  }
+
+  const { system, upstream, last_probe_ts } = data;
+
+  return (
+    <div className="p-6">
+      {/* 标题 */}
+      <h1 className="text-2xl font-bold mb-6">
+        渠道详情：{system.name}
+      </h1>
+
+      {/* 双栏布局 */}
+      <div className="grid grid-cols-2 gap-6">
+        {/* 左栏：系统侧 */}
+        <div className="bg-white rounded-lg shadow p-6">
+          <h2 className="text-lg font-semibold mb-4">系统侧（主站）</h2>
+
+          <DiffField label="ID" systemValue={system.id} upstreamValue={null} />
+          <DiffField label="名称" systemValue={system.name} upstreamValue={null} />
+          <DiffField label="类型" systemValue={system.type} upstreamValue={null} />
+          <DiffField label="Base URL" systemValue={system.base_url} upstreamValue={null} />
+          <DiffField label="分组" systemValue={system.group} upstreamValue={null} />
+          <DiffField label="优先级" systemValue={system.priority} upstreamValue={null} />
+          <DiffField label="权重" systemValue={system.weight} upstreamValue={null} />
+
+          <div className="py-3">
+            <div className="text-sm font-medium text-gray-700 mb-2">模型列表</div>
+            <ModelsDiff systemModels={system.models} upstreamModels={upstream?.models ?? null} />
+          </div>
+        </div>
+
+        {/* 右栏：上游侧 */}
+        <div className="bg-white rounded-lg shadow p-6">
+          <h2 className="text-lg font-semibold mb-4">
+            上游侧
+            {last_probe_ts && (
+              <span className="text-sm text-gray-500 ml-2">
+                最近探活：{new Date(last_probe_ts).toLocaleString('zh-CN')}
+              </span>
+            )}
+          </h2>
+
+          {upstream ? (
+            <>
+              <DiffField label="Region" systemValue={null} upstreamValue={upstream.region || null} />
+
+              {upstream.rate_limit && (
+                <>
+                  <DiffField label="RPM 限制" systemValue={null} upstreamValue={upstream.rate_limit.rpm} />
+                  <DiffField label="TPM 限制" systemValue={null} upstreamValue={upstream.rate_limit.tpm} />
+                  <DiffField label="并发限制" systemValue={null} upstreamValue={upstream.rate_limit.concurrent} />
+                </>
+              )}
+            </>
+          ) : (
+            <div className="flex flex-col items-center justify-center h-64 text-gray-500">
+              <AlertCircle className="w-12 h-12 mb-4" />
+              <p className="text-lg font-medium">暂无探活数据</p>
+              <p className="text-sm">请等待自动探活或手动触发探活</p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
