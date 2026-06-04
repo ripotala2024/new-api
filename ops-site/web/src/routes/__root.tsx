@@ -9,6 +9,7 @@ import {
   FlaskConical,
   ScrollText,
   Activity,
+  Link2,
 } from 'lucide-react'
 import '../styles/global.css'
 
@@ -24,6 +25,7 @@ const businessNavItems = [
 const opsNavItems = [
   { to: '/cron-status', label: 'Cron 状态', icon: Activity },
   { to: '/audit', label: '审计日志', icon: ScrollText },
+  { to: '/portal-links', label: 'Portal 管理', icon: Link2 },
 ] as const
 
 const navLinkCls =
