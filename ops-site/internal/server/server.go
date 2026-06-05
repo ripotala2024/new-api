@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/cron/probe"
 	alertrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/alert_rule"
 	audithandler "github.com/QuantumNous/new-api/ops-site/internal/handler/audit"
+	portalhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/portal"
 	balancehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/balance"
 	channeldetailhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/channel_detail"
 	cronhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/cron"
@@ -79,13 +80,11 @@ func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Cli
 	apiV1 := router.Group("/api/v1")
 	apiV1.Use(middleware.MainStationAuth(cfg))
 
-	// 临时占位 endpoint（W0 PoC K6 冒烟用）
-	apiV1.GET("/portal-links", func(c *gin.Context) {
-		c.JSON(200, gin.H{
-			"success": true,
-			"data":    []interface{}{},
-		})
-	})
+	portalH := portalhandler.New(db)
+	apiV1.GET("/portal-links", portalH.List)
+	apiV1.POST("/portal-links", portalH.Create)
+	apiV1.PUT("/portal-links/:id", portalH.Update)
+	apiV1.DELETE("/portal-links/:id", portalH.Delete)
 
 	// 已有 API（移到 apiV1 下）
 	cronH := cronhandler.New(db)

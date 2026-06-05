@@ -97,6 +97,10 @@ var serveCmd = &cobra.Command{
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
+		if err := bootstrapPortalLinks(ctx, db); err != nil {
+			return fmt.Errorf("bootstrap portal_links: %w", err)
+		}
+
 		diffs, err := schemaassert.Assert(ctx, executor, schemaassert.MainstationSpecs)
 		switch {
 		case err != nil:
