@@ -1,7 +1,7 @@
 {
   "name": "tokens_list_by_user",
   "db_op": "query",
-  "sql_text": "SELECT id, user_id, name, status, remain_quota, used_quota, created_time FROM tokens WHERE user_id = ? ORDER BY id LIMIT ?",
+  "sql_text": "SELECT id, user_id, name, status, remain_quota, used_quota, created_time FROM tokens WHERE user_id = @user_id ORDER BY id LIMIT @limit",
   "params": [
     {
       "name": "user_id",
@@ -17,7 +17,7 @@
     }
   ],
   "description": "List tokens by user_id for W0 PoC",
-  "min_role": "admin",
+  "min_role": 10,
   "max_rows": 1000,
   "timeout_ms": 5000,
   "enabled": true

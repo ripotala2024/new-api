@@ -67,13 +67,17 @@ var serveCmd = &cobra.Command{
 		// 初始化 audit 包级全局 db（供 audit.Write 使用）
 		audit.Init(db)
 
+		// 初始化 secret manager（必须先于 sqlexecclient.New，让 admin token 走 secret store）
+		secretMgr := secret.New(db, []byte(cfg.SecretKey))
+
 		// 2. 创建 sqlexecclient（用于 schema 断言）
 		client, err := sqlexecclient.New(&sqlexecclient.Config{
 			MainStationURL:        cfg.MainStationURL,
 			AdminToken:            cfg.AdminTokenBootstrap,
+			AdminUserId:           cfg.AdminUserIdBootstrap,
 			SqlExecMaxConcurrency: cfg.SqlExecMaxConcurrency,
 			SqlExecTimeoutMs:      cfg.SqlExecTimeoutMs,
-		})
+		}, secretMgr)
 		if err != nil {
 			// admin token 缺失时跳过 schema 断言
 			if errors.Is(err, sqlexecclient.ErrNoAdminToken) {
@@ -118,8 +122,7 @@ var serveCmd = &cobra.Command{
 			return fmt.Errorf("%d drifts detected (fail-fast)", len(diffs))
 		}
 
-		// 3b. 初始化 secret manager + alert dispatcher（必须在 cron 之前）
-		secretMgr := secret.New(db, []byte(cfg.SecretKey))
+		// 3b. 初始化 alert dispatcher（必须在 cron 之前；secretMgr 已在 sqlexecclient.New 之前初始化）
 		alert.Init(db, secretMgr, cfg.Alert.DefaultChannels, cfg.Alert.DedupWindowSec, cfg.Alert.TimeoutSec)
 		log.Printf("[alert] dispatcher ready (default_channels=%v, dedup_window=%ds, fallback_smtp=%s)",
 			cfg.Alert.DefaultChannels, cfg.Alert.DedupWindowSec, cfg.Alert.FallbackSMTPHost)
@@ -396,12 +399,20 @@ var bootstrapCmd = &cobra.Command{
 			return fmt.Errorf("load config: %w", err)
 		}
 
+		// 开 opsdb + secret manager（admin token 经 secret store 取）
+		db, err := opsdb.Open(cfg)
+		if err != nil {
+			return fmt.Errorf("opsdb open: %w", err)
+		}
+		secretMgr := secret.New(db, []byte(cfg.SecretKey))
+
 		client, err := sqlexecclient.New(&sqlexecclient.Config{
 			MainStationURL:        cfg.MainStationURL,
 			AdminToken:            cfg.AdminTokenBootstrap,
+			AdminUserId:           cfg.AdminUserIdBootstrap,
 			SqlExecMaxConcurrency: cfg.SqlExecMaxConcurrency,
 			SqlExecTimeoutMs:      cfg.SqlExecTimeoutMs,
-		})
+		}, secretMgr)
 		if err != nil {
 			return fmt.Errorf("create client: %w", err)
 		}

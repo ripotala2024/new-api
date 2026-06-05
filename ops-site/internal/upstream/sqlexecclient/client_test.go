@@ -47,7 +47,7 @@ func TestExec_HappyPath(t *testing.T) {
 		AdminToken:            "test-token",
 		SqlExecMaxConcurrency: 4,
 		SqlExecTimeoutMs:      5000,
-	})
+	}, newFakeSecretMgrWithToken("test-token"))
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestExec_ErrorCodeMapping(t *testing.T) {
 			client, _ := New(&Config{
 				MainStationURL: server.URL,
 				AdminToken:     "test-token",
-			})
+			}, newFakeSecretMgrWithToken("test-token"))
 
 			_, err := client.Exec(context.Background(), "test", nil)
 			if !errors.Is(err, tc.expectedErr) {
@@ -129,7 +129,7 @@ func TestExec_TruncatedTrue(t *testing.T) {
 	client, _ := New(&Config{
 		MainStationURL: server.URL,
 		AdminToken:     "test-token",
-	})
+	}, newFakeSecretMgrWithToken("test-token"))
 
 	result, err := client.Exec(context.Background(), "test", nil)
 	if err != nil {
@@ -151,7 +151,7 @@ func TestExec_Timeout(t *testing.T) {
 		MainStationURL:   server.URL,
 		AdminToken:       "test-token",
 		SqlExecTimeoutMs: 500, // 500ms 超时
-	})
+	}, newFakeSecretMgrWithToken("test-token"))
 
 	ctx := context.Background()
 	_, err := client.Exec(ctx, "test", nil)
@@ -205,7 +205,7 @@ func TestExec_ConcurrencyCap(t *testing.T) {
 		AdminToken:            "test-token",
 		SqlExecMaxConcurrency: 4,
 		SqlExecTimeoutMs:      10000,
-	})
+	}, newFakeSecretMgrWithToken("test-token"))
 
 	// 起 8 个 goroutine 并发调用
 	var wg sync.WaitGroup
@@ -232,7 +232,7 @@ func TestClient_ImplementsSqlExecutor(t *testing.T) {
 	client, err := New(&Config{
 		MainStationURL: "http://localhost",
 		AdminToken:     "test",
-	})
+	}, newFakeSecretMgrWithToken("test"))
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
 	}
@@ -258,12 +258,90 @@ func TestNew_NoTokenReturnsNilClient(t *testing.T) {
 	client, err := New(&Config{
 		MainStationURL: "http://localhost",
 		AdminToken:     "", // 显式留空
-	})
+	}, newFakeSecretMgr()) // secret store 也为空
 
 	if !errors.Is(err, ErrNoAdminToken) {
 		t.Fatalf("expected ErrNoAdminToken, got: %v", err)
 	}
 	if client != nil {
 		t.Fatalf("expected nil client when token absent, got: %#v", client)
+	}
+}
+
+// TestExec_SecretStoreOverridesBootstrap：当 secret store 中存在 mainstation_admin_token
+// 时，每次 Exec 都应优先使用 secret store 的值，而不是 cfg.AdminToken（铁律 5：每次取，
+// 旋转后立即生效）。这是 Story 0.4 AC-7 "启动期 [sqlexecclient] WARNING 消失" 的契约。
+func TestExec_SecretStoreOverridesBootstrap(t *testing.T) {
+	t.Setenv("OPS_SITE_ADMIN_TOKEN_BOOTSTRAP", "")
+
+	var seen string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Get("Authorization")
+		json.NewEncoder(w).Encode(Response{
+			Success: true,
+			Data:    json.RawMessage(`{"columns":[],"rows":[],"row_count":0,"duration_ms":0,"truncated":false}`),
+		})
+	}))
+	defer server.Close()
+
+	mgr := newFakeSecretMgrWithToken("from-secret-store")
+
+	client, err := New(&Config{
+		MainStationURL: server.URL,
+		AdminToken:     "from-bootstrap-cfg", // 故意不同，验证 secret store 胜出
+	}, mgr)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := client.Exec(context.Background(), "test", nil); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if seen != "Bearer from-secret-store" {
+		t.Fatalf("expected secret-store token, got %q", seen)
+	}
+
+	// 旋转：覆盖 secret store 中的 token，下一次 Exec 立即生效
+	_ = mgr.Set(context.Background(), "mainstation_admin_token", "rotated-token")
+	if _, err := client.Exec(context.Background(), "test", nil); err != nil {
+		t.Fatalf("Exec after rotate: %v", err)
+	}
+	if seen != "Bearer rotated-token" {
+		t.Fatalf("expected rotated token, got %q", seen)
+	}
+}
+
+// TestExec_BootstrapFallbackWhenSecretEmpty：secret store 未命中且 cfg.AdminToken / cfg.AdminUserId 提供时，
+// New 仍可成功（dev/首次部署兜底），且 Exec 携带 bootstrap token + New-Api-User。
+func TestExec_BootstrapFallbackWhenSecretEmpty(t *testing.T) {
+	t.Setenv("OPS_SITE_ADMIN_TOKEN_BOOTSTRAP", "")
+	t.Setenv("OPS_SITE_ADMIN_USER_ID", "")
+
+	var seenAuth, seenUser string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		seenUser = r.Header.Get("New-Api-User")
+		json.NewEncoder(w).Encode(Response{
+			Success: true,
+			Data:    json.RawMessage(`{"columns":[],"rows":[],"row_count":0,"duration_ms":0,"truncated":false}`),
+		})
+	}))
+	defer server.Close()
+
+	client, err := New(&Config{
+		MainStationURL: server.URL,
+		AdminToken:     "bootstrap-token",
+		AdminUserId:    "42",
+	}, newFakeSecretMgr())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := client.Exec(context.Background(), "test", nil); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if seenAuth != "Bearer bootstrap-token" {
+		t.Fatalf("expected bootstrap token, got %q", seenAuth)
+	}
+	if seenUser != "42" {
+		t.Fatalf("expected New-Api-User=42, got %q", seenUser)
 	}
 }

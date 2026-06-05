@@ -1,7 +1,7 @@
 {
   "name": "schemaassert_constraints",
   "db_op": "query",
-  "sql_text": "SELECT tc.constraint_type, kcu.column_name FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_name = kcu.table_name WHERE tc.table_name = ? AND tc.constraint_type IN ('PRIMARY KEY','UNIQUE')",
+  "sql_text": "SELECT tc.constraint_type, kcu.column_name FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_name = kcu.table_name WHERE tc.table_name = @table_name AND tc.constraint_type IN ('PRIMARY KEY','UNIQUE')",
   "params": [
     {
       "name": "table_name",
@@ -11,7 +11,7 @@
     }
   ],
   "description": "Query PG constraints (PK/UNIQUE) for schema assertion",
-  "min_role": "admin",
+  "min_role": 10,
   "max_rows": 100,
   "timeout_ms": 5000,
   "enabled": true

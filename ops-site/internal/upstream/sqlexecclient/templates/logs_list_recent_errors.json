@@ -1,7 +1,7 @@
 {
   "name": "logs_list_recent_errors",
   "db_op": "query",
-  "sql_text": "SELECT id, channel_id, content, other, created_at FROM logs WHERE type = ? AND created_at > ? AND created_at <= ? ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?",
+  "sql_text": "SELECT id, channel_id, content, other, created_at FROM logs WHERE type = @type AND created_at > @since_sec AND created_at <= @until_sec ORDER BY created_at ASC, id ASC LIMIT @limit OFFSET @offset",
   "params": [
     {
       "name": "type",
@@ -37,7 +37,7 @@
     }
   ],
   "description": "Pull main-station error logs (type=5) within window (since_sec, until_sec], paginated for ops-site erroraggr",
-  "min_role": "admin",
+  "min_role": 10,
   "max_rows": 1000,
   "timeout_ms": 5000,
   "enabled": true
