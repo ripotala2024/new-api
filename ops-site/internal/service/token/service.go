@@ -50,13 +50,23 @@ func (s *Service) lockToken(tokenID int) func() {
 
 // ListTokens 查询令牌列表 + 总数（顺序执行，避免 sqlexecclient semaphore 自死锁）。
 func (s *Service) ListTokens(ctx context.Context, q tokenhandler.TokenQueryParams) (*tokenhandler.TokenListResponse, error) {
-	params := BuildSqlParams(q)
+	listParams := BuildSqlParams(q)
 
-	listRes, err := s.sqlexec.Exec(ctx, "list_tokens", params)
+	// count_tokens 模板不接受 limit/offset：分页只属于 list。
+	// 拷贝 listParams 后删除分页字段，避免 binder 报 "unknown parameter"。
+	countParams := make(map[string]any, len(listParams))
+	for k, v := range listParams {
+		if k == "limit" || k == "offset" {
+			continue
+		}
+		countParams[k] = v
+	}
+
+	listRes, err := s.sqlexec.Exec(ctx, "list_tokens", listParams)
 	if err != nil {
 		return nil, fmt.Errorf("list_tokens: %w", err)
 	}
-	countRes, err := s.sqlexec.Exec(ctx, "count_tokens", params)
+	countRes, err := s.sqlexec.Exec(ctx, "count_tokens", countParams)
 	if err != nil {
 		return nil, fmt.Errorf("count_tokens: %w", err)
 	}
