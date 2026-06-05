@@ -1,17 +1,15 @@
 # ops-site QA TODOs — 2026-06-06
 
-## P2
+## 已修复
 
-### `scripts/check_no_automigrate.sh` 误伤测试文件
-- **修复点**：把 grep 改成只扫生产代码
-- **建议 patch**：
-  ```sh
-  HITS="$(grep -rEn 'AutoMigrate\(' \
-    --include='*.go' \
-    --exclude='*_test.go' \
-    "$ROOT/cmd" "$ROOT/internal" || true)"
-  ```
-- **验证**：`bash scripts/build.sh` 应跑完所有铁律检查 + 前端 build + go build
+### ✅ `scripts/check_no_automigrate.sh` 误伤测试文件 (P2)
+- 已修复：`grep --exclude='*_test.go'`
+- 验证：`bash scripts/build.sh` 全流程通过
+
+### ✅ `scripts/check_audit_before_write.sh` over-aggressive (P2)
+- 原实现按 `/(adminclient|sqlexecclient|providerclient)/` 字符串匹配，把所有合法的非主站 net/http 用法（modeltestclient/alert channels/cron probe/auth middleware）都标违规
+- 已重写为**结构化白名单**：列举所有合法目录路径并附意图说明，新增 net/http 用法须先扩白名单
+- 验证：`bash scripts/build.sh` 全流程通过，仍能拦截 adminclient 之外的违规写主站
 
 ## P3
 
