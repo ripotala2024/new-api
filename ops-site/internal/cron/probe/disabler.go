@@ -134,6 +134,9 @@ func (d *Disabler) handleJob(ctx context.Context, job disableJob) {
 
 	if err == nil {
 		// 成功路径
+		// C4 修复：立即失效缓存，防下一轮 probe tick 继续读到旧"启用"状态
+		d.cache.Invalidate()
+
 		// 序列化 context（使用 common.Marshal 避免 JSON 注入）
 		contextData := map[string]interface{}{
 			"rule_id":   job.hit.RuleID,

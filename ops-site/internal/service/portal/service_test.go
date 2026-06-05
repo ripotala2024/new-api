@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
+	"github.com/QuantumNous/new-api/ops-site/internal/service/urlvalidator"
 )
 
 func newTestDB(t *testing.T) *gorm.DB {
@@ -25,7 +26,7 @@ func newTestDB(t *testing.T) *gorm.DB {
 func TestListGrouped_FiltersDisabledAndGroupsByCategory(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
-	svc := New(db)
+	svc := New(db, urlvalidator.ModeDev)
 
 	// 准备：tools 2 条，pool 1 条 disabled
 	must := func(err error) { t.Helper(); if err != nil { t.Fatal(err) } }
@@ -50,7 +51,7 @@ func TestListGrouped_FiltersDisabledAndGroupsByCategory(t *testing.T) {
 
 func TestCreate_ValidatesURL(t *testing.T) {
 	db := newTestDB(t)
-	svc := New(db)
+	svc := New(db, urlvalidator.ModeDev)
 	_, err := svc.Create(context.Background(), CreateInput{Name: "X", URL: "ftp://x", Category: "x"})
 	if err == nil {
 		t.Fatal("expect URL validation error")
@@ -59,7 +60,7 @@ func TestCreate_ValidatesURL(t *testing.T) {
 
 func TestCreate_DefaultEnabledTrue(t *testing.T) {
 	db := newTestDB(t)
-	svc := New(db)
+	svc := New(db, urlvalidator.ModeDev)
 	got, err := svc.Create(context.Background(), CreateInput{Name: "X", URL: "https://x.test", Category: "x"})
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +73,7 @@ func TestCreate_DefaultEnabledTrue(t *testing.T) {
 func TestUpdate_PatchSemantics_RetainsZeroValues(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
-	svc := New(db)
+	svc := New(db, urlvalidator.ModeDev)
 	created, _ := svc.Create(ctx, CreateInput{Name: "X", URL: "https://x.test", Category: "x", DisplayOrder: 5})
 
 	// 显式把 display_order 改为 0（验证 pointer 语义保留显式零值）
@@ -89,7 +90,7 @@ func TestUpdate_PatchSemantics_RetainsZeroValues(t *testing.T) {
 func TestSoftDelete_SetsEnabledFalse(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
-	svc := New(db)
+	svc := New(db, urlvalidator.ModeDev)
 	created, _ := svc.Create(ctx, CreateInput{Name: "X", URL: "https://x.test", Category: "x"})
 	if err := svc.SoftDelete(ctx, created.Id); err != nil {
 		t.Fatal(err)

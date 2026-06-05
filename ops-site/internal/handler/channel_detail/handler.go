@@ -103,13 +103,9 @@ func (h *Handler) GetDetail(c *gin.Context) {
 		if result.RowCount == 0 {
 			return sqlexecclient.ErrTemplateNotFound // 渠道不存在
 		}
-		// 解析第一行
-		row := make(map[string]interface{})
-		for i, col := range result.Columns {
-			row[col] = result.Rows[0][i]
-		}
-		systemData = parseSystemMetadata(row)
-		return nil
+		// C2 修复：用 ScanRows 避免裸类型断言 panic
+		systemData, err = parseSystemMetadata(result)
+		return err
 	})
 
 	// 查询探活历史

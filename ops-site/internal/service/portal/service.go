@@ -21,9 +21,15 @@ var ErrInvalidInput = errors.New("invalid input")
 // 防止 audit.Write 失败后前端重试造成的重复落库（review finding #1）。
 var ErrDuplicate = errors.New("portal_link with same name and url already exists")
 
-type Service struct{ db *gorm.DB }
+type Service struct {
+	db   *gorm.DB
+	mode urlvalidator.Mode
+}
 
-func New(db *gorm.DB) *Service { return &Service{db: db} }
+// New 构造 Service。mode 决定 URL SSRF 校验严格度（与 ops-site CLAUDE.md 铁律 #9 同源）。
+func New(db *gorm.DB, mode urlvalidator.Mode) *Service {
+	return &Service{db: db, mode: mode}
+}
 
 type CreateInput struct {
 	Name         string
@@ -80,7 +86,7 @@ func (s *Service) Get(ctx context.Context, id int64) (*opsdb.PortalLink, error) 
 }
 
 func (s *Service) Create(ctx context.Context, in CreateInput) (*opsdb.PortalLink, error) {
-	if err := urlvalidator.Validate(in.URL); err != nil {
+	if err := urlvalidator.Validate(ctx, in.URL, s.mode); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 	if in.Name == "" || in.Category == "" {
@@ -115,7 +121,7 @@ func (s *Service) Update(ctx context.Context, id int64, in UpdateInput) (*opsdb.
 		fields["name"] = *in.Name
 	}
 	if in.URL != nil {
-		if err := urlvalidator.Validate(*in.URL); err != nil {
+		if err := urlvalidator.Validate(ctx, *in.URL, s.mode); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 		}
 		fields["url"] = *in.URL
