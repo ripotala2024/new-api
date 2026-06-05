@@ -1,0 +1,21 @@
+{
+  "name": "list_tokens",
+  "db_op": "query",
+  "sql_text": "SELECT t.id, t.key, t.user_id, COALESCE(u.username, '') AS username, t.status, t.remain_quota AS quota, t.used_quota, t.created_time, t.expired_time FROM tokens t LEFT JOIN users u ON u.id = t.user_id WHERE (CAST(@user_id AS bigint) IS NULL OR t.user_id = @user_id) AND (CAST(@username AS text) IS NULL OR u.username = @username) AND (CAST(@status AS int) IS NULL OR t.status = @status) AND (CAST(@quota_min AS bigint) IS NULL OR t.remain_quota >= @quota_min) AND (CAST(@quota_max AS bigint) IS NULL OR t.remain_quota <= @quota_max) AND (CAST(@created_after AS bigint) IS NULL OR t.created_time >= @created_after) AND (CAST(@created_before AS bigint) IS NULL OR t.created_time <= @created_before) ORDER BY t.id DESC LIMIT @limit OFFSET @offset",
+  "params": [
+    {"name": "user_id",        "type": "int",    "required": false},
+    {"name": "username",       "type": "string", "required": false, "max_length": 64},
+    {"name": "status",         "type": "int",    "required": false},
+    {"name": "quota_min",      "type": "int",    "required": false},
+    {"name": "quota_max",      "type": "int",    "required": false},
+    {"name": "created_after",  "type": "int64",  "required": false},
+    {"name": "created_before", "type": "int64",  "required": false},
+    {"name": "limit",          "type": "int",    "required": true,  "min": 1, "max": 200},
+    {"name": "offset",         "type": "int",    "required": true,  "min": 0}
+  ],
+  "description": "List tokens with optional filters + pagination, joins users for username display",
+  "min_role": 10,
+  "max_rows": 200,
+  "timeout_ms": 5000,
+  "enabled": true
+}

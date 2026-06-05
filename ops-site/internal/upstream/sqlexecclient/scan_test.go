@@ -109,7 +109,7 @@ func TestLoadTemplates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadTemplates failed: %v", err)
 	}
-	if len(templates) != 7 {
-		t.Errorf("expected 7 templates, got %d", len(templates))
+	if len(templates) != 10 {
+		t.Errorf("expected 10 templates, got %d", len(templates))
 	}
 }

@@ -1,0 +1,13 @@
+{
+  "name": "get_token_by_id",
+  "db_op": "query",
+  "sql_text": "SELECT id, user_id, key, status, name, created_time, accessed_time, expired_time, remain_quota, used_quota, unlimited_quota, model_limits_enabled, model_limits, allow_ips, \"group\", remark FROM tokens WHERE id = @id LIMIT 1",
+  "params": [
+    {"name": "id", "type": "int", "required": true, "min": 1}
+  ],
+  "description": "Snapshot one token row by id for audit/before-image; key not masked at SQL layer (service masks)",
+  "min_role": 10,
+  "max_rows": 1,
+  "timeout_ms": 3000,
+  "enabled": true
+}
