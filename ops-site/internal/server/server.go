@@ -3,6 +3,7 @@ package server
 import (
 	"io/fs"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -68,8 +69,17 @@ func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Cli
 		})
 	}
 
-	// SPA fallback：所有未匹配路径返回 index.html
+	// SPA fallback：未匹配路径返回 index.html。
+	// 但 /api/* 不应吃 HTML 兜底，否则前端 / e2e 探针会把"路由未注册"误读为 200 成功。
 	router.NoRoute(func(c *gin.Context) {
+		if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+			c.JSON(http.StatusNotFound, gin.H{
+				"success": false,
+				"code":    "route_not_found",
+				"message": "no route: " + c.Request.Method + " " + c.Request.URL.Path,
+			})
+			return
+		}
 		data, err := WebDist.ReadFile("web_dist/index.html")
 		if err != nil {
 			c.String(http.StatusNotFound, "index.html not found")
