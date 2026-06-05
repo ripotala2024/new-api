@@ -19,11 +19,13 @@ import (
 	degradationrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/degradation_rule"
 	errorhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/errors"
 	modeltesthandler "github.com/QuantumNous/new-api/ops-site/internal/handler/modeltest"
+	tokenhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/token"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/mainstation/channelcache"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/server/middleware"
 	errorservice "github.com/QuantumNous/new-api/ops-site/internal/service/errors"
 	modeltestsvc "github.com/QuantumNous/new-api/ops-site/internal/service/modeltest"
+	tokenservice "github.com/QuantumNous/new-api/ops-site/internal/service/token"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/adminclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/modeltestclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
@@ -140,6 +142,14 @@ func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Cli
 		balanceRoute.GET("/stations", balanceH.ListUpstreamStations)
 		balanceRoute.PUT("/threshold/:id", balanceH.UpdateBalanceThreshold)
 	}
+
+	// 令牌稽核 API（Story 4.1 + 4.2）
+	tokenSvc := tokenservice.NewService(sqlexecClient, adminClient)
+	tokenH := tokenhandler.New(tokenSvc)
+	apiV1.GET("/tokens", tokenH.List)
+	apiV1.POST("/tokens/:id/disable", tokenH.Disable)
+	apiV1.POST("/tokens/:id/enable", tokenH.Enable)
+	apiV1.PUT("/tokens/:id/quota", tokenH.UpdateQuota)
 
 	return router
 }
