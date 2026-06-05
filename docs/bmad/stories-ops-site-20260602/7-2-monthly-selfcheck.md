@@ -3,7 +3,7 @@ storyKey: 7-2-monthly-selfcheck
 epic: 7
 story: 2
 title: R5 月度自检 cron + 兜底邮件
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -19,7 +19,7 @@ inputs:
 
 # Story 7.2: R5 月度自检 cron + 兜底邮件
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

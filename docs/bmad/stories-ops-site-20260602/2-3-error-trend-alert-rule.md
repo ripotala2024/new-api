@@ -3,7 +3,7 @@ storyKey: 2-3-error-trend-alert-rule
 epic: 2
 story: 3
 title: 错误趋势告警阈值规则
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -17,7 +17,7 @@ inputs:
 
 # Story 2.3: 错误趋势告警阈值规则
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

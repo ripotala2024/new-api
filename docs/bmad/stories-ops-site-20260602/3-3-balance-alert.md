@@ -3,7 +3,7 @@ storyKey: 3-3-balance-alert
 epic: 3
 story: 3
 title: 余额预警告警（跳变即时 + 长期停留重提醒）
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -17,7 +17,7 @@ inputs:
 
 # Story 3.3: 余额预警告警（跳变即时 + 长期停留重提醒）
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

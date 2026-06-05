@@ -3,7 +3,7 @@ storyKey: 5-1-manual-model-test
 epic: 5
 story: 1
 title: 单次模型测试触发与结果展示
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -16,7 +16,7 @@ inputs:
 
 # Story 5.1: 单次模型测试触发与结果展示
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

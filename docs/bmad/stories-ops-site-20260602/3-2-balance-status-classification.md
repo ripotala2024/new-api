@@ -3,7 +3,7 @@ storyKey: 3-2-balance-status-classification
 epic: 3
 story: 2
 title: 余额状态分类 + balance_threshold 编辑
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -17,7 +17,7 @@ inputs:
 
 # Story 3.2: 余额状态分类 + balance_threshold 编辑
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

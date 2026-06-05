@@ -3,7 +3,7 @@ storyKey: 0-5-cron-scheduler-and-runs-view
 epic: 0
 story: 5
 title: cron 调度框架与运行状态视图
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -22,7 +22,7 @@ inputs:
 
 # Story 0.5: cron 调度框架与运行状态视图
 
-Status: ready-for-dev
+Status: done
 
 <!-- Validation 可选；建议进 dev-story 前用 validate-create-story 跑一遍质量检查。 -->
 

@@ -3,7 +3,7 @@ storyKey: 4-1-token-cross-user-query
 epic: 4
 story: 1
 title: 令牌跨用户查询页
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -16,7 +16,7 @@ inputs:
 
 # Story 4.1: 令牌跨用户查询页
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

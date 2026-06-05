@@ -3,7 +3,7 @@ storyKey: 1-5-manual-probe-and-restore
 epic: 1
 story: 5
 title: 手动触发探活与撤销自动禁用
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -18,7 +18,7 @@ inputs:
 
 # Story 1.5: 手动触发探活与撤销自动禁用
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

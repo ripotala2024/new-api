@@ -3,7 +3,7 @@ storyKey: 0-4-adminclient-and-secret-store
 epic: 0
 story: 4
 title: 主站 admin API 客户端 + secret store
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -26,7 +26,7 @@ inputs:
 
 # Story 0.4: 主站 admin API 客户端 + secret store
 
-Status: ready-for-dev
+Status: done
 
 <!-- Validation 可选；建议进 dev-story 前用 validate-create-story 跑一遍质量检查。 -->
 

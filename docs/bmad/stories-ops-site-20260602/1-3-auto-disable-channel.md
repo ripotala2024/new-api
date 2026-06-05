@@ -3,7 +3,7 @@ storyKey: 1-3-auto-disable-channel
 epic: 1
 story: 3
 title: 自动禁用渠道 + 重试 + 告警
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -19,7 +19,7 @@ inputs:
 
 # Story 1.3: 自动禁用渠道 + 重试 + 告警
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

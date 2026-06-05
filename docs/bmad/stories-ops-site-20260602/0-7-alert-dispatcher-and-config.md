@@ -3,7 +3,7 @@ storyKey: 0-7-alert-dispatcher-and-config
 epic: 0
 story: 7
 title: 告警通道分发器与告警配置页
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -21,7 +21,7 @@ inputs:
 
 # Story 0.7: 告警通道分发器与告警配置页
 
-Status: ready-for-dev
+Status: done
 
 <!-- Validation 可选；建议进 dev-story 前用 validate-create-story 跑一遍质量检查。 -->
 

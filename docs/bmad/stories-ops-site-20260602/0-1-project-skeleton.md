@@ -3,7 +3,7 @@ storyKey: 0-1-project-skeleton
 epic: 0
 story: 1
 title: 项目骨架与开发环境
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -19,7 +19,7 @@ inputs:
 
 # Story 0.1: 项目骨架与开发环境
 
-Status: ready-for-dev
+Status: done
 
 <!-- Validation 可选；建议进 dev-story 之前先用 validate-create-story 跑一遍 quality check。 -->
 

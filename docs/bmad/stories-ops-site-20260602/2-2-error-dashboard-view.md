@@ -3,7 +3,7 @@ storyKey: 2-2-error-dashboard-view
 epic: 2
 story: 2
 title: 报错大屏视图（趋势图 + Top-N + 下钻）
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -16,7 +16,7 @@ inputs:
 
 # Story 2.2: 报错大屏视图（趋势图 + Top-N + 下钻）
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

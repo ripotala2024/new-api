@@ -3,7 +3,7 @@ storyKey: 3-1-balance-polling-cron
 epic: 3
 story: 1
 title: 余额轮询 cron 与 providerclient
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -17,7 +17,7 @@ inputs:
 
 # Story 3.1: 余额轮询 cron 与 providerclient
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

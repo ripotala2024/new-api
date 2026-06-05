@@ -3,7 +3,7 @@ storyKey: 4-2-token-audit-actions
 epic: 4
 story: 2
 title: 令牌稽核动作（禁用 / 改额度 + 审计）
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -18,7 +18,7 @@ inputs:
 
 # Story 4.2: 令牌稽核动作（禁用 / 改额度 + 审计）
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 
