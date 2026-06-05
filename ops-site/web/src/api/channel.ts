@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { apiFetch } from '@/lib/apiFetch'
 
 // ============================================================================
 // Type Definitions (Story 1.4 + 1.5)
@@ -59,7 +60,7 @@ export interface ChannelListItem {
 const API_BASE = '/api/v1'
 
 async function fetchChannelDetail(channelId: number): Promise<ChannelDetail> {
-  const res = await fetch(`${API_BASE}/channels/${channelId}/detail`)
+  const res = await apiFetch(`${API_BASE}/channels/${channelId}/detail`)
   if (!res.ok) throw new Error(`channel detail fetch failed: ${res.status}`)
   const json = await res.json()
   if (!json.success) throw new Error(json.error || 'Failed to fetch channel detail')
@@ -67,7 +68,7 @@ async function fetchChannelDetail(channelId: number): Promise<ChannelDetail> {
 }
 
 async function manualProbeChannel(channelId: number): Promise<ManualProbeResult> {
-  const res = await fetch(`${API_BASE}/channels/${channelId}/probe`, {
+  const res = await apiFetch(`${API_BASE}/channels/${channelId}/probe`, {
     method: 'POST',
   })
   if (!res.ok) throw new Error(`manual probe failed: ${res.status}`)
@@ -77,7 +78,7 @@ async function manualProbeChannel(channelId: number): Promise<ManualProbeResult>
 }
 
 async function restoreChannel(channelId: number): Promise<void> {
-  const res = await fetch(`${API_BASE}/channels/${channelId}/restore`, {
+  const res = await apiFetch(`${API_BASE}/channels/${channelId}/restore`, {
     method: 'POST',
   })
   if (!res.ok) throw new Error(`restore channel failed: ${res.status}`)
@@ -86,7 +87,7 @@ async function restoreChannel(channelId: number): Promise<void> {
 }
 
 async function fetchChannelList(): Promise<ChannelListItem[]> {
-  const res = await fetch(`${API_BASE}/channels`)
+  const res = await apiFetch(`${API_BASE}/channels`)
   if (!res.ok) throw new Error(`channel list fetch failed: ${res.status}`)
   const json = await res.json()
   if (!json.success) throw new Error(json.error || 'Failed to fetch channel list')

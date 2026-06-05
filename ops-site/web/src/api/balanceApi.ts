@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { http } from '@/lib/http';
 
 export interface UpstreamStation {
   id: number;
@@ -30,11 +30,11 @@ export interface UpdateThresholdRequest {
   warning_min: number;
 }
 
-const API_BASE = '/api/v1/balance';
+const API_BASE = '/balance';
 
 export const balanceApi = {
   async fetchStations(): Promise<UpstreamStation[]> {
-    const response = await axios.get(`${API_BASE}/stations`);
+    const response = await http.get(`${API_BASE}/stations`);
     if (!response.data.success) {
       throw new Error(response.data.message || 'Failed to fetch stations');
     }
@@ -42,7 +42,7 @@ export const balanceApi = {
   },
 
   async updateThreshold(stationId: number, data: UpdateThresholdRequest): Promise<void> {
-    const response = await axios.put(`${API_BASE}/threshold/${stationId}`, data);
+    const response = await http.put(`${API_BASE}/threshold/${stationId}`, data);
     if (!response.data.success) {
       throw new Error(response.data.message || 'Failed to update threshold');
     }

@@ -1,3 +1,5 @@
+import { apiFetch } from '@/lib/apiFetch'
+
 export interface AlertRule {
   id: number
   name: string
@@ -22,7 +24,7 @@ export interface AlertRuleInput {
 const BASE = '/api/v1/alert-rules'
 
 async function req<T>(url: string, opts?: RequestInit): Promise<T> {
-  const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts })
+  const res = await apiFetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts })
   const json = await res.json()
   if (!json.success) throw new Error(json.message ?? 'request failed')
   return json.data as T

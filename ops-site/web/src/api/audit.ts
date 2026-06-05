@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { apiFetch } from '@/lib/apiFetch'
 
 export interface AuditLogItem {
   id: number
@@ -36,7 +37,7 @@ async function fetchAuditLogs(req: ListAuditLogsRequest): Promise<AuditLogsData>
   Object.entries(req).forEach(([k, v]) => {
     if (v !== undefined && v !== '') params.set(k, String(v))
   })
-  const res = await fetch(`/api/v1/audit-logs?${params}`)
+  const res = await apiFetch(`/api/v1/audit-logs?${params}`)
   if (!res.ok) throw new Error(`audit-logs fetch failed: ${res.status}`)
   const json = await res.json()
   return json.data as AuditLogsData

@@ -15,6 +15,12 @@ http.interceptors.request.use(
     if (token) {
       config.headers.Authorization = `Bearer ${token}`
     }
+    // 主站 /api/user/self 强制要求 New-Api-User 头识别身份（K6 鉴权链路）。
+    // 缺它即使带 Bearer 也会 401，所有透传到主站的请求都失败。
+    const uid = localStorage.getItem('uid')
+    if (uid) {
+      config.headers['New-Api-User'] = uid
+    }
     return config
   },
   (error) => Promise.reject(error),

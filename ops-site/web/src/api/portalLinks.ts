@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { apiFetch } from '@/lib/apiFetch'
 
 // ============================================================================
 // Type Definitions (Story 6.1 + 6.2)
@@ -43,7 +44,7 @@ export type UpdatePortalLinkInput = Partial<CreatePortalLinkInput>
 const API_BASE = '/api/v1'
 
 async function fetchPortalLinksGrouped(): Promise<CategoryGroup[]> {
-  const res = await fetch(`${API_BASE}/portal-links`)
+  const res = await apiFetch(`${API_BASE}/portal-links`)
   if (!res.ok) throw new Error(`portal-links fetch failed: ${res.status}`)
   const json = await res.json()
   if (!json.success) throw new Error(json.message || 'Failed to fetch portal links')
@@ -51,7 +52,7 @@ async function fetchPortalLinksGrouped(): Promise<CategoryGroup[]> {
 }
 
 async function fetchPortalLinksAdmin(): Promise<PortalLink[]> {
-  const res = await fetch(`${API_BASE}/portal-links?include_disabled=1`)
+  const res = await apiFetch(`${API_BASE}/portal-links?include_disabled=1`)
   if (!res.ok) throw new Error(`portal-links admin fetch failed: ${res.status}`)
   const json = await res.json()
   if (!json.success) throw new Error(json.message || 'Failed to fetch portal links (admin)')
@@ -59,7 +60,7 @@ async function fetchPortalLinksAdmin(): Promise<PortalLink[]> {
 }
 
 async function createPortalLink(input: CreatePortalLinkInput): Promise<PortalLink> {
-  const res = await fetch(`${API_BASE}/portal-links`, {
+  const res = await apiFetch(`${API_BASE}/portal-links`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
@@ -71,7 +72,7 @@ async function createPortalLink(input: CreatePortalLinkInput): Promise<PortalLin
 }
 
 async function updatePortalLink(id: number, input: UpdatePortalLinkInput): Promise<PortalLink> {
-  const res = await fetch(`${API_BASE}/portal-links/${id}`, {
+  const res = await apiFetch(`${API_BASE}/portal-links/${id}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
@@ -83,7 +84,7 @@ async function updatePortalLink(id: number, input: UpdatePortalLinkInput): Promi
 }
 
 async function deletePortalLink(id: number): Promise<void> {
-  const res = await fetch(`${API_BASE}/portal-links/${id}`, { method: 'DELETE' })
+  const res = await apiFetch(`${API_BASE}/portal-links/${id}`, { method: 'DELETE' })
   if (!res.ok) throw new Error(`delete portal-link failed: ${res.status}`)
   const json = await res.json()
   if (!json.success) throw new Error(json.message || 'Failed to delete portal link')

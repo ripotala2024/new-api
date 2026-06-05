@@ -1,5 +1,6 @@
 // ops-site/web/src/features/token/api.ts
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { apiFetch } from '@/lib/apiFetch';
 import type { TokenDTO, TokenListResponse, TokenQueryParams, WriteResponse } from './types';
 
 const TOKENS_KEY = ['tokens'] as const;
@@ -9,7 +10,7 @@ async function fetchTokens(params: TokenQueryParams): Promise<TokenListResponse>
   Object.entries(params).forEach(([k, v]) => {
     if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
   });
-  const res = await fetch(`/api/v1/tokens?${qs.toString()}`, { credentials: 'include' });
+  const res = await apiFetch(`/api/v1/tokens?${qs.toString()}`);
   if (!res.ok) throw new Error(`tokens list ${res.status}`);
   return res.json();
 }
@@ -37,9 +38,8 @@ async function parseWriteResponse(res: Response, action: string): Promise<WriteR
 }
 
 async function postAction(id: number, action: 'disable' | 'enable'): Promise<WriteResponse> {
-  const res = await fetch(`/api/v1/tokens/${id}/${action}`, {
+  const res = await apiFetch(`/api/v1/tokens/${id}/${action}`, {
     method: 'POST',
-    credentials: 'include',
   });
   return parseWriteResponse(res, action);
 }
@@ -93,9 +93,8 @@ export function useUpdateQuota() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async ({ id, quota }: { id: number; quota: number }): Promise<WriteResponse> => {
-      const res = await fetch(`/api/v1/tokens/${id}/quota`, {
+      const res = await apiFetch(`/api/v1/tokens/${id}/quota`, {
         method: 'PUT',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ quota }),
       });
