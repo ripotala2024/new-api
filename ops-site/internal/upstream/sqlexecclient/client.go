@@ -56,6 +56,12 @@ func New(cfg *Config, opts ...Option) (*Client, error) {
 
 // Exec 执行 SQL 模板
 func (c *Client) Exec(ctx context.Context, name string, params map[string]interface{}) (*QueryResult, error) {
+	// receiver 守护：dev 模式下 admin token 缺失时 New 返回 nil，调用方若忘记守护
+	// 直接调 Exec 会在 semaphore 通道操作上 nil deref。这里返回类型化错误，
+	// 由 handler 层映射到 503 友好响应（参考 cmd/ops-site/main.go 中 probe_tick 的守护）。
+	if c == nil {
+		return nil, ErrClientUnavailable
+	}
 	// 1. semaphore 排队
 	select {
 	case c.semaphore <- struct{}{}:
