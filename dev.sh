@@ -78,7 +78,7 @@ echo ""
 echo -e "${YELLOW}[2/7]${NC} 检查数据库连接..."
 
 # 检查 PostgreSQL
-if docker ps --filter "name=postgres" --format "{{.Names}}" | grep -q "postgres"; then
+if docker ps --filter "name=pg" --format "{{.Names}}" | grep -qE "(postgres|pg)"; then
     echo -e "${GREEN}✓ PostgreSQL 容器运行中${NC}"
 else
     echo -e "${RED}✗ PostgreSQL 容器未运行${NC}"
