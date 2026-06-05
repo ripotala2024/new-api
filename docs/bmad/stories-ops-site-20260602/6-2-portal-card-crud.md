@@ -3,7 +3,7 @@ storyKey: 6-2-portal-card-crud
 epic: 6
 story: 2
 title: Portal 卡片管理（CRUD + 校验 + 审计）
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -17,7 +17,7 @@ inputs:
 
 # Story 6.2: Portal 卡片管理（CRUD + 校验 + 审计）
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

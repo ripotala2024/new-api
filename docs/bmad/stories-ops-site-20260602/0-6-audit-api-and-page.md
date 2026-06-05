@@ -3,7 +3,7 @@ storyKey: 0-6-audit-api-and-page
 epic: 0
 story: 6
 title: 全局审计日志（audit API + 审计页）
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -22,7 +22,7 @@ inputs:
 
 # Story 0.6: 全局审计日志（audit API + 审计页）
 
-Status: ready-for-dev
+Status: done
 
 <!-- Validation 可选；建议进 dev-story 前用 validate-create-story 跑一遍质量检查。 -->
 

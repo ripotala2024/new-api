@@ -3,7 +3,7 @@ storyKey: 1-4-channel-metadata-diff
 epic: 1
 story: 4
 title: 渠道详情：系统侧 vs 上游侧元数据比对
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -17,7 +17,7 @@ inputs:
 
 # Story 1.4: 渠道详情：系统侧 vs 上游侧元数据比对
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

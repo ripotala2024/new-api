@@ -3,7 +3,7 @@ storyKey: 1-2-degradation-rule-engine
 epic: 1
 story: 2
 title: degradation rule 引擎与编辑
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -16,7 +16,7 @@ inputs:
 
 # Story 1.2: degradation rule 引擎与编辑
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

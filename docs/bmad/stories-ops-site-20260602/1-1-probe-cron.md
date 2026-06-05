@@ -3,7 +3,7 @@ storyKey: 1-1-probe-cron
 epic: 1
 story: 1
 title: 周期探活 cron 与 probe_history
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -17,7 +17,7 @@ inputs:
 
 # Story 1.1: 周期探活 cron 与 probe_history
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

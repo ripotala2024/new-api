@@ -3,7 +3,7 @@ storyKey: 2-1-error-aggregation-cron
 epic: 2
 story: 1
 title: 错误聚合 cron 与 error_aggregation 表
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -18,7 +18,7 @@ inputs:
 
 # Story 2.1: 错误聚合 cron 与 error_aggregation 表
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

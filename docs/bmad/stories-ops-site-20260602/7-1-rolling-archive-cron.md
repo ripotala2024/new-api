@@ -3,7 +3,7 @@ storyKey: 7-1-rolling-archive-cron
 epic: 7
 story: 1
 title: 90 天滚动归档 cron
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -16,7 +16,7 @@ inputs:
 
 # Story 7.1: 90 天滚动归档 cron
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

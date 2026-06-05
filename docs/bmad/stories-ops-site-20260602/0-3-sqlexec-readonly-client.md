@@ -3,7 +3,7 @@ storyKey: 0-3-sqlexec-readonly-client
 epic: 0
 story: 3
 title: SqlExecAPI 只读客户端
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -30,7 +30,7 @@ inputs:
 
 # Story 0.3: SqlExecAPI 只读客户端
 
-Status: ready-for-dev
+Status: done
 
 <!-- Validation 可选；建议进 dev-story 前用 validate-create-story 跑一遍质量检查。 -->
 

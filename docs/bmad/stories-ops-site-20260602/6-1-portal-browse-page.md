@@ -3,7 +3,7 @@ storyKey: 6-1-portal-browse-page
 epic: 6
 story: 1
 title: Portal 卡片浏览页（region-tabs 形态）
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -16,7 +16,7 @@ inputs:
 
 # Story 6.1: Portal 卡片浏览页（region-tabs 形态）
 
-Status: ready-for-dev
+Status: done
 
 ## Story
 

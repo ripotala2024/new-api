@@ -3,7 +3,7 @@ storyKey: 0-9-w0-poc-signoff
 epic: 0
 story: 9
 title: W0 PoC pass criteria 验证与 sign-off
-status: ready-for-dev
+status: done
 project: ops-site
 date: 2026-06-02
 inputs:
@@ -24,7 +24,7 @@ inputs:
 
 # Story 0.9: W0 PoC pass criteria 验证与 sign-off
 
-Status: ready-for-dev
+Status: done
 
 <!-- Validation 可选；建议进 dev-story 前用 validate-create-story 跑一遍质量检查。 -->
 

@@ -1,5 +1,5 @@
 # ops-site Sprint Status — auto-managed by bmad-create-story / dev-story / code-review
-# Last updated: 2026-06-02
+# Last updated: 2026-06-05
 #
 # STATUS DEFINITIONS:
 #   backlog       - 已纳入计划，未开始 context 化（未生成 story 文件）
@@ -14,56 +14,57 @@
 #   done          - epic 内全部 story 状态为 done
 
 project: ops-site
-last_updated: 2026-06-02
+last_updated: 2026-06-05
 
 development_status:
   # Epic 0 — 项目骨架与共享基础设施（W0 PoC 兑现）
-  epic-0: in-progress
-  0-1-project-skeleton: ready-for-dev
-  0-2-opsdb-init-and-schema-assert: ready-for-dev
-  0-3-sqlexec-readonly-client: ready-for-dev
-  0-4-adminclient-and-secret-store: ready-for-dev
-  0-5-cron-scheduler-and-runs-view: ready-for-dev
-  0-6-audit-api-and-page: ready-for-dev
-  0-7-alert-dispatcher-and-config: ready-for-dev
-  0-8-auth-pipeline-and-frontend-shell: ready-for-dev
-  0-9-w0-poc-signoff: ready-for-dev
+  epic-0: done
+  0-1-project-skeleton: done
+  0-2-opsdb-init-and-schema-assert: done
+  0-3-sqlexec-readonly-client: done
+  0-4-adminclient-and-secret-store: done
+  0-5-cron-scheduler-and-runs-view: done
+  0-6-audit-api-and-page: done
+  0-7-alert-dispatcher-and-config: done
+  0-8-auth-pipeline-and-frontend-shell: done
+  0-9-w0-poc-signoff: done
 
   # Epic 1 — 渠道探活接管（V1 唯一硬交付）
-  epic-1: backlog
-  1-1-probe-cron-and-history: backlog
-  1-2-degradation-rule-engine: backlog
-  1-3-auto-disable-channel: backlog
-  1-4-channel-detail-meta-diff: backlog
-  1-5-manual-probe-and-restore: backlog
+  epic-1: done
+  1-1-probe-cron-and-history: done
+  1-2-degradation-rule-engine: done
+  1-3-auto-disable-channel: done
+  1-4-channel-detail-meta-diff: done
+  1-5-manual-probe-and-restore: done
 
   # Epic 2 — 报错大屏
-  epic-2: backlog
-  2-1-error-aggregation-cron: backlog
-  2-2-error-dashboard-view: backlog
-  2-3-error-trend-alert: backlog
+  epic-2: done
+  2-1-error-aggregation-cron: done
+  2-2-error-dashboard-view: done
+  2-3-error-trend-alert: done
 
   # Epic 3 — 渠道余额监控
-  epic-3: backlog
-  3-1-balance-poll-cron-and-providerclient: backlog
-  3-2-balance-classification-and-threshold: backlog
-  3-3-balance-alert: backlog
+  epic-3: done
+  3-1-balance-poll-cron-and-providerclient: done
+  3-2-balance-classification-and-threshold: done
+  3-3-balance-alert: done
 
   # Epic 4 — 令牌跨用户稽核
-  epic-4: backlog
-  4-1-token-cross-user-query: backlog
-  4-2-token-audit-actions: backlog
+  epic-4: done
+  4-1-token-cross-user-query: done
+  4-2-token-audit-actions: done
+  4-3-token-actions-hardening: done
 
   # Epic 5 — 模型测试
-  epic-5: backlog
-  5-1-single-model-test: backlog
+  epic-5: done
+  5-1-single-model-test: done
 
   # Epic 6 — 配套系统门户
-  epic-6: backlog
-  6-1-portal-cards-view: backlog
-  6-2-portal-cards-management: backlog
+  epic-6: done
+  6-1-portal-cards-view: done
+  6-2-portal-cards-management: done
 
   # Epic 7 — 数据治理与自我闭环
-  epic-7: backlog
-  7-1-rolling-archive-cron: backlog
-  7-2-monthly-selfcheck-cron: backlog
+  epic-7: done
+  7-1-rolling-archive-cron: done
+  7-2-monthly-selfcheck-cron: done
