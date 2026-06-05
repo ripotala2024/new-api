@@ -17,6 +17,9 @@ var (
 	ErrSQLTimeout       = errors.New("sqlexec: sql timeout")
 	ErrSQLExec          = errors.New("sqlexec: sql exec error")
 	ErrNoAdminToken     = errors.New("sqlexec: no admin token")
+	// ErrClientUnavailable: 上游客户端未就绪（dev 模式下 admin token 缺失等场景），
+	// caller 应映射到 503 Service Unavailable 而非 500，避免误导排查方向。
+	ErrClientUnavailable = errors.New("sqlexec: client unavailable (admin token missing?)")
 )
 
 // mapCode 将主站错误码映射到类型化错误

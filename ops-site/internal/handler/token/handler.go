@@ -8,6 +8,8 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 )
 
 // Service 是 handler 依赖的业务服务接口（同包外定义实现）。
@@ -37,6 +39,15 @@ func (h *Handler) List(c *gin.Context) {
 	}
 	resp, err := h.svc.ListTokens(c.Request.Context(), q)
 	if err != nil {
+		// 上游 sqlexec 不可用（dev 缺 admin token）：503 友好响应
+		if errors.Is(err, sqlexecclient.ErrClientUnavailable) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"success": false,
+				"code":    "upstream_unavailable",
+				"message": "令牌查询服务未就绪：缺少主站 admin token，dev 模式下属预期。完成 Story 0.4 admin token 注入后恢复。",
+			})
+			return
+		}
 		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": err.Error()})
 		return
 	}
