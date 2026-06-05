@@ -35,7 +35,7 @@ func TestPortalLinkRepo(t *testing.T) {
 		}
 	}
 
-	// FindEnabled — c 不应出现；同 category 内按 display_order
+	// FindEnabled — c 应被过滤（review #2 修复后 enabled=false 会被正确写入）
 	enabled, err := FindEnabledPortalLinks(ctx, db)
 	if err != nil {
 		t.Fatal(err)

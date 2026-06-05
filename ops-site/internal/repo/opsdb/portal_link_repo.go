@@ -6,20 +6,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// CreatePortalLink 用二段写入处理 PortalLink.Enabled 的 GORM `default:true` 约束：
-// GORM v2 对带 default tag 的字段，若值为 Go zero value（bool false），插入时会被
-// 强制替换为 default 值；Select 列表也无效。所以先 Create 拿 ID，若调用方显式传入
-// enabled=false，再单独 Update 修正。
+// CreatePortalLink 创建 portal_link 行。
+// 移除 Enabled 字段的 `default:true` tag 后，GORM 会正常写入 false（review finding #2）。
 func CreatePortalLink(ctx context.Context, db *gorm.DB, pl *PortalLink) error {
-	requestedEnabled := pl.Enabled
-	db = db.WithContext(ctx)
-	if err := db.Create(pl).Error; err != nil {
-		return err
-	}
-	if !requestedEnabled {
-		return db.Model(&PortalLink{}).Where("id = ?", pl.Id).Update("enabled", false).Error
-	}
-	return nil
+	return db.WithContext(ctx).Create(pl).Error
 }
 
 func FindEnabledPortalLinks(ctx context.Context, db *gorm.DB) ([]PortalLink, error) {
