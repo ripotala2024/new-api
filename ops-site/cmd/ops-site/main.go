@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/alert"
+	"github.com/QuantumNous/new-api/ops-site/internal/alert/fallbackmail"
 	"github.com/QuantumNous/new-api/ops-site/internal/audit"
-	"github.com/QuantumNous/new-api/ops-site/internal/secret"
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron/jobs/dummytick"
@@ -25,8 +25,11 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/mainstation/channelcache"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/schemaassert"
+	"github.com/QuantumNous/new-api/ops-site/internal/secret"
 	"github.com/QuantumNous/new-api/ops-site/internal/server"
+	"github.com/QuantumNous/new-api/ops-site/internal/service/archive"
 	"github.com/QuantumNous/new-api/ops-site/internal/service/balancepoll"
+	"github.com/QuantumNous/new-api/ops-site/internal/service/selfcheck"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/adminclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/providerclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
@@ -260,6 +263,51 @@ var serveCmd = &cobra.Command{
 			Timeout:  5 * time.Minute,
 		}); err != nil {
 			return fmt.Errorf("register balance_persistent_check: %w", err)
+		}
+
+		// 注册 archive_rotate job（Epic 7，月初 00:00 UTC 滚动归档）
+		archiver := archive.NewArchiver(db, cfg.ArchiveDir, cfg.ArchiveDays)
+		if err := cron.RegisterJob(cron.JobSpec{
+			Name:     "archive_rotate",
+			Schedule: "0 0 1 * *",
+			Run: func(ctx context.Context) error {
+				return archiver.Run(ctx, time.Now().UTC())
+			},
+			OnError: cron.AlertOnConsecutiveFailures(cfg.CronFailThreshold),
+			Timeout: 10 * time.Minute,
+		}); err != nil {
+			return fmt.Errorf("register archive_rotate: %w", err)
+		}
+
+		// === Story 7.2: selfcheck ===
+		// 启动期校验兜底 SMTP（缺失 → 仅日志告警，不阻断启动）
+		if err := cfg.FallbackSMTP.Validate(); err != nil {
+			log.Printf("[selfcheck] WARN: fallback SMTP not configured (%v), critical failures will fall back to generic dispatcher", err)
+		}
+
+		if client == nil {
+			// admin token 未配置时跳过 selfcheck（无法执行 mainstation PG 检查）
+			log.Println("[selfcheck] skipped (no admin token / sqlexec client unavailable)")
+		} else {
+			fallbackSender := fallbackmail.NewSender(cfg.FallbackSMTP)
+			selfcheckRunner := selfcheck.NewRunner(
+				db, client, adminClient, fallbackSender,
+				nil,         // channels nil → 跳过渠道可用性检查（渠道状态由 alert dispatcher 自管）
+				cfg.ArchiveDir,
+			)
+
+			if err := cron.RegisterJob(cron.JobSpec{
+				Name:     "selfcheck",
+				Schedule: "0 1 1 * *", // 月初 01:00 UTC，避开 archive_rotate 的 00:00
+				Run: func(ctx context.Context) error {
+					_, err := selfcheckRunner.Run(ctx, time.Now().UTC())
+					return err
+				},
+				OnError: nil, // selfcheck 是兜底机制，不串联连续失败告警
+				Timeout: 10 * time.Minute,
+			}); err != nil {
+				return fmt.Errorf("register selfcheck: %w", err)
+			}
 		}
 
 		// 启动调度器
