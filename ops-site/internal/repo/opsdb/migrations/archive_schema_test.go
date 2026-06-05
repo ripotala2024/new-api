@@ -1,39 +1,109 @@
 package migrations
 
 import (
-	_ "embed"
+	"database/sql"
+	"embed"
+	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
+
+	_ "modernc.org/sqlite"
 )
 
-//go:embed 20260602T000000_init_baseline.sql
-var baselineSQL string
+//go:embed *.sql
+var allMigrationsFS embed.FS
 
-// TestArchiveSchemaSQL_MatchesBaseline 锁定单一真理源：
-// ArchiveTablesSchemaSQL 中每条 CREATE TABLE / CREATE INDEX 语句必须
-// 在 baseline.sql 中以 byte-exact 子串形式存在。任一漂移 → 测试失败。
-func TestArchiveSchemaSQL_MatchesBaseline(t *testing.T) {
-	stmts := splitSQLStatements(ArchiveTablesSchemaSQL)
-	if len(stmts) == 0 {
-		t.Fatal("ArchiveTablesSchemaSQL is empty")
+// TestArchiveSchemaSQL_MatchesMigrations 锁定单一真理源：
+// 把 ArchiveTablesSchemaSQL 应用到一个空 SQLite，把 baseline + alter migrations
+// 应用到另一个 SQLite，比对 5 张归档表的最终 schema 必须一致（列名 + 列类型）。
+// 防止 archive_schema.go 与 migrations 漂移。
+func TestArchiveSchemaSQL_MatchesMigrations(t *testing.T) {
+	archiveTables := []string{
+		"probe_history",
+		"error_aggregation",
+		"balance_history",
+		"alert_history",
+		"cron_run_history",
 	}
-	for _, s := range stmts {
-		s = strings.TrimSpace(s)
-		if s == "" {
+
+	// 1. 从 archive schema 建一个 db
+	archiveDB := openMemDB(t)
+	defer archiveDB.Close()
+	if _, err := archiveDB.Exec(ArchiveTablesSchemaSQL); err != nil {
+		t.Fatalf("apply ArchiveTablesSchemaSQL: %v", err)
+	}
+
+	// 2. 跑全部 migrations 建另一个 db
+	migDB := openMemDB(t)
+	defer migDB.Close()
+	entries, err := allMigrationsFS.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read migrations dir: %v", err)
+	}
+	files := []string{}
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) == ".sql" {
+			files = append(files, e.Name())
+		}
+	}
+	sort.Strings(files)
+	for _, fname := range files {
+		data, err := allMigrationsFS.ReadFile(fname)
+		if err != nil {
+			t.Fatalf("read %s: %v", fname, err)
+		}
+		if _, err := migDB.Exec(string(data)); err != nil {
+			t.Fatalf("apply %s: %v", fname, err)
+		}
+	}
+
+	// 3. 对每张归档表比对列定义
+	for _, tbl := range archiveTables {
+		archiveCols := tableColumns(t, archiveDB, tbl)
+		migCols := tableColumns(t, migDB, tbl)
+		if len(archiveCols) == 0 {
+			t.Errorf("archive db: table %s missing", tbl)
 			continue
 		}
-		if !strings.Contains(baselineSQL, s) {
-			t.Errorf("statement not found in baseline.sql:\n%s", s)
+		if len(migCols) == 0 {
+			t.Errorf("migrations db: table %s missing", tbl)
+			continue
+		}
+		if archiveCols != migCols {
+			t.Errorf("table %s schema drift:\n  archive: %s\n  migrations: %s",
+				tbl, archiveCols, migCols)
 		}
 	}
 }
 
-func splitSQLStatements(sql string) []string {
-	var out []string
-	for _, raw := range strings.Split(sql, ";") {
-		if strings.TrimSpace(raw) != "" {
-			out = append(out, raw+";")
-		}
+func openMemDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
 	}
-	return out
+	return db
+}
+
+// tableColumns 返回 "name1:type1|name2:type2|..." 形式的归一化列签名。
+func tableColumns(t *testing.T, db *sql.DB, tbl string) string {
+	t.Helper()
+	rows, err := db.Query("PRAGMA table_info(" + tbl + ")")
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(%s): %v", tbl, err)
+	}
+	defer rows.Close()
+	var cols []string
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dfltValue sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dfltValue, &pk); err != nil {
+			t.Fatalf("scan PRAGMA: %v", err)
+		}
+		cols = append(cols, name+":"+strings.ToUpper(ctype))
+	}
+	return strings.Join(cols, "|")
 }

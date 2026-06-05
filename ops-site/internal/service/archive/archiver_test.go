@@ -70,10 +70,10 @@ func insertBalanceHistory(t *testing.T, db *gorm.DB, n int, tsFunc func(i int) t
 
 	for i := 0; i < n; i++ {
 		if err := db.Exec(
-			"INSERT INTO balance_history(channel_id, balance, unit, ts) VALUES (?, ?, 'USD', ?)",
+			"INSERT INTO balance_history(station_id, ts, balance, currency, source) VALUES (?, ?, ?, 'USD', 'probe')",
 			i+1,
-			float64(i),
 			tsFunc(i),
+			float64(i),
 		).Error; err != nil {
 			t.Fatalf("insert balance_history[%d]: %v", i, err)
 		}
