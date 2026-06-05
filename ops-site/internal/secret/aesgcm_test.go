@@ -1,6 +1,7 @@
 package secret
 
 import (
+	"bytes"
 	"crypto/rand"
 	"errors"
 	"testing"
@@ -31,6 +32,39 @@ func TestEncryptDecrypt_RoundTrip(t *testing.T) {
 	}
 	if got != plain {
 		t.Fatalf("plaintext mismatch: got=%q want=%q", got, plain)
+	}
+}
+
+func TestEncryptDecryptWithMaster_Roundtrip(t *testing.T) {
+	key := bytes.Repeat([]byte{0xAB}, 32)
+	plain := "sk-test-1234567890"
+	cipher, err := EncryptWithMaster(key, plain)
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	if cipher == "" || cipher == plain {
+		t.Fatalf("cipher should be non-empty and different from plain")
+	}
+	got, err := DecryptWithMaster(key, cipher)
+	if err != nil {
+		t.Fatalf("decrypt: %v", err)
+	}
+	if got != plain {
+		t.Fatalf("roundtrip mismatch: got=%q want=%q", got, plain)
+	}
+}
+
+func TestDecryptWithMaster_TamperedCipherFails(t *testing.T) {
+	key := bytes.Repeat([]byte{0xAB}, 32)
+	cipher, _ := EncryptWithMaster(key, "hello")
+	last := cipher[len(cipher)-1]
+	replacement := byte('A')
+	if last == 'A' {
+		replacement = 'B'
+	}
+	tampered := cipher[:len(cipher)-1] + string(replacement)
+	if _, err := DecryptWithMaster(key, tampered); err == nil {
+		t.Fatalf("expected error for tampered cipher, got nil")
 	}
 }
 
