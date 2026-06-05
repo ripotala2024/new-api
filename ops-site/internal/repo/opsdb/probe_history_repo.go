@@ -56,3 +56,14 @@ func (r *ProbeHistoryRepo) LatestSuccessByChannel(ctx context.Context, channelID
 	}
 	return &probe, nil
 }
+
+// GetFailedSince 获取指定时间范围内的失败探活记录
+func (r *ProbeHistoryRepo) GetFailedSince(ctx context.Context, since, until time.Time) ([]models.ProbeHistory, error) {
+	var histories []models.ProbeHistory
+	err := r.db.WithContext(ctx).
+		Where("ts > ? AND ts <= ?", since, until).
+		Where("http_status < 200 OR http_status >= 300").
+		Order("ts ASC").
+		Find(&histories).Error
+	return histories, err
+}

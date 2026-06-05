@@ -13,13 +13,16 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/cron/probe"
 	alertrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/alert_rule"
 	audithandler "github.com/QuantumNous/new-api/ops-site/internal/handler/audit"
+	balancehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/balance"
 	channeldetailhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/channel_detail"
 	cronhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/cron"
 	degradationrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/degradation_rule"
+	errorhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/errors"
 	modeltesthandler "github.com/QuantumNous/new-api/ops-site/internal/handler/modeltest"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/mainstation/channelcache"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 	"github.com/QuantumNous/new-api/ops-site/internal/server/middleware"
+	errorservice "github.com/QuantumNous/new-api/ops-site/internal/service/errors"
 	modeltestsvc "github.com/QuantumNous/new-api/ops-site/internal/service/modeltest"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/adminclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/modeltestclient"
@@ -123,6 +126,20 @@ func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Cli
 	})
 	mtH := modeltesthandler.NewHandler(mtSvc)
 	mtH.Register(apiV1.Group("/modeltest"))
+
+	// 错误聚合 API（Story 2.1-2.3）
+	errorRepo := opsdb.NewErrorAggregationRepo(db)
+	errorSvc := errorservice.New(errorRepo)
+	errorH := errorhandler.New(errorSvc)
+	apiV1.GET("/errors", errorH.ListErrors)
+
+	// 余额监控 API（Story 3.2）
+	balanceH := balancehandler.NewHandler(db)
+	balanceRoute := apiV1.Group("/balance")
+	{
+		balanceRoute.GET("/stations", balanceH.ListUpstreamStations)
+		balanceRoute.PUT("/threshold/:id", balanceH.UpdateBalanceThreshold)
+	}
 
 	return router
 }
