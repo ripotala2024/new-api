@@ -64,7 +64,7 @@ func TestGetDetail_Success(t *testing.T) {
 		},
 	}
 
-	handler := New(mockSqlExec, mockProbe)
+	handler := New(mockSqlExec, mockProbe, nil, nil, nil, nil)
 
 	// 发送请求
 	w := httptest.NewRecorder()
@@ -119,7 +119,7 @@ func TestGetDetail_NoProbeHistory(t *testing.T) {
 		},
 	}
 
-	handler := New(mockSqlExec, mockProbe)
+	handler := New(mockSqlExec, mockProbe, nil, nil, nil, nil)
 
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -158,7 +158,7 @@ func TestGetDetail_ChannelNotFound(t *testing.T) {
 		},
 	}
 
-	handler := New(mockSqlExec, mockProbe)
+	handler := New(mockSqlExec, mockProbe, nil, nil, nil, nil)
 
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)

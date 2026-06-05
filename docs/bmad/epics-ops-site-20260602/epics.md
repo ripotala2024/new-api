@@ -672,6 +672,9 @@ So that 闭环到充值或停用决策（FR-12 + UJ-3）。
 
 ### Story 4.1: 令牌跨用户查询页
 
+**Status:** completed
+**Commits:** fc77657b5..424edb920 (service ListTokens / SQL templates / GET handler+wire / 前端 hooks+FilterBar+TokenTable+TokenPage)
+
 As a 运维成员，
 I want 在 `/token` 页面按用户 / 状态 / 额度区间 / 创建时间窗过滤主站全部令牌，
 So that 跨用户视角排查异常额度（FR-15 + UJ-4）。
@@ -693,6 +696,9 @@ So that 跨用户视角排查异常额度（FR-15 + UJ-4）。
 
 ### Story 4.2: 令牌稽核动作（禁用 / 改额度 + 审计）
 
+**Status:** completed
+**Commits:** 050ad76bc..02f6aba23 (admin client snapshot+update / service 层写动作+快照 / handler disable/enable/update-quota / 前端 TokenActionsForm+TokenDrawer+wire)
+
 As a 运维成员，
 I want 在令牌列表对某令牌做禁用 / 改额度等写动作 + 留审计，
 So that 写动作走主站 admin API、ops-site 不直接写主站表（FR-16）。
@@ -710,6 +716,95 @@ So that 写动作走主站 admin API、ops-site 不直接写主站表（FR-16）
 **Given** admin API 调用失败
 **When** 失败原因为 5xx 或超时
 **Then** 指数退避重试最多 3 次；最终失败写 audit_log + 触发告警（dedup_key=`token:<id>:write-failed`）
+
+### Story 4.3: 令牌稽核 hardening（review follow-up）
+
+**Status:** pending
+**Source:** Epic 4 代码审查（5 specialist + adversarial pass）发现的剩余问题
+
+As a 运维成员/平台开发者，
+I want Story 4.1/4.2 的剩余 hardening 项落地，
+So that 多实例部署、API 一致性、可维护性达到生产标准。
+
+**已修复（在 Story 4.1/4.2 范围内补丁，commits 54b5eb5..4ab20a3）：**
+
+- C1: `UpdateQuotaRequest.Quota` 改 `*int`，允许合法 quota=0
+- C2: `ErrTokenNotFound` 哨兵 + handler `errors.Is` 区分 404/502
+- C3: `writeWithAudit` success/failure 用 `context.WithoutCancel`，防孤儿 audit pending 行
+- C4: per-tokenID 进程内 `sync.Map` 串行化锁（**单实例 best-effort**）
+- C5: `EnableToken` 拒绝 status ∈ {3 expired, 4 exhausted}，防 enable→expire 噪音
+- C6: 主站索引验证清单 + GIN trigram 文档化
+- C7-C13: handler/service/adminclient +13 测试用例（铁律 #4 关键保证有回归保护）
+
+**Story 4.3 范围（剩余 follow-up）：**
+
+#### P1 - 多实例并发安全（C4 完整解）
+
+**Given** ops-site 多实例部署
+**When** 不同实例并发调用同一 tokenID 的写动作
+**Then** in-process mutex 失效，需主站层乐观锁（version/etag 列）保证 audit before 快照真实
+
+**Acceptance:**
+- 主站 tokens 表加 `version BIGINT NOT NULL DEFAULT 0` 列（DBA 协调）
+- snapshot 时取 version；admin PUT 带 `If-Match: <version>`；主站 mismatch 返回 409
+- ops-site service 层捕获 409 → 重试一次（重新 snapshot）；二次 mismatch 返回错误
+- 测试：双实例同时改同一 tokenID，断言 audit_log 有清晰的 v1→v2 链
+
+#### P2 - API 响应一致性（API contract findings）
+
+**Given** ops-site 各 handler 包
+**When** 返回 List/Write 响应
+**Then** 全部对齐统一格式：
+- List: `{success, data: {items: [], total, page, page_size}}`（与 alert_rule 对齐）
+- Write: `{success, data: {token_id, status, quota}}`（前端无需再 GET 拿新状态）
+- 错误：`{success: false, code: stable_code, message: i18n_key}`，不泄露内部包路径
+
+**Acceptance:**
+- token / channel / alert_rule / degradation_rule 4 个 handler 包响应格式一致
+- 前端 `TokenActionsForm` 改用响应中的 `data.status` 直接更新 UI，去掉手动 invalidate
+
+#### P3 - 重复代码抽象（Maintainability findings）
+
+**Given** Disable/Enable/UpdateQuota 三方法在 handler/service/adminclient 三层各重复一次
+**When** 引入新的写动作（如 SetExpiry）
+**Then** 应能复用同一模板函数，新增一个写动作只需 ~20 行
+
+**Acceptance:**
+- adminclient 抽 `tokenWriteAction[T any](ctx, id, body T, action, path, before, after, contextJSON)`
+- service 抽 `(s *Service) writeAction(ctx, tokenID, action, adminCall)`
+- handler 抽 `writeActionHandler(c *gin.Context, action string, fn func(ctx, id) error)`
+
+#### P4 - 数据健壮性（Red team findings）
+
+**Given** sqlexec 返回的 row 含 NaN/Inf 浮点列
+**When** snapshotToken 调用 json.Marshal
+**Then** 不应整个写动作被静默阻断为 502，而是把 NaN/Inf 转 null 或 string
+
+**Acceptance:**
+- `audit.go snapshotToken` 加 NaN/Inf 防御（用 `math.IsNaN/IsInf` 检测）
+- 测试：传入 NaN 列的 fake row，断言 snapshot 成功且 admin 被调用
+
+#### P5 - 跨前后端 token status 常量
+
+**Given** Token status 1/2/3/4 在 adminclient.token.go / service.go / TokenTable.tsx / TokenFilterBar.tsx 共 4 处硬编码
+**When** 引入新状态（如 5=Quarantined）
+**Then** 应一处修改、全栈生效
+
+**Acceptance:**
+- ops-site/internal/constant 加 TokenStatus 枚举
+- web 通过 OpenAPI 类型生成或共享 .ts 常量文件复用
+- 前端 grep `status === [1-4]` 应仅命中常量定义处
+
+#### P6 - 前端测试设施
+
+**Given** ops-site/web 有 5 个 Token 组件 + 3 个 API hook，0 测试覆盖
+**When** 引入回归（误改 confirm 文案、TanStack Query key 变化）
+**Then** 应有 vitest + msw 至少覆盖 TokenActionsForm 的二次确认流程 + invalidate 路径
+
+**Acceptance:**
+- ops-site/web 引入 vitest + msw
+- TokenActionsForm 至少 3 用例：禁用确认 / 改额度二次确认 / 错误 toast
+- CI 跑前端测试
 
 ---
 
