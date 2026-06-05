@@ -5,9 +5,14 @@ import (
 )
 
 // Config 客户端配置
+//
+// AdminToken 仅作为 dev/bootstrap 阶段的 fallback：当 secret store 中未灌入
+// mainstation_admin_token 时启用。生产路径应让 secret store 命中（Story 0.4
+// AC-7 "启动期 [sqlexecclient] WARNING 消失"）。
 type Config struct {
 	MainStationURL        string
 	AdminToken            string
+	AdminUserId           string
 	SqlExecMaxConcurrency int
 	SqlExecTimeoutMs      int
 }

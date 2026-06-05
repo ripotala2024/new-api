@@ -4,30 +4,75 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"sync"
 	"time"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/secret"
 )
 
 // Client SqlExec HTTP 客户端
 type Client struct {
 	baseURL    string
-	adminToken string
 	httpClient *http.Client
 	semaphore  chan struct{} // 并发控制
+
+	// secret store + bootstrap fallback
+	//
+	// 铁律 5：admin token / user_id 必经 secret.Get；secretMgr 在 New 内必须非 nil。
+	// bootstrapToken / bootstrapUserId 仅在 secret store 未命中（dev/首次部署）时兜底，
+	// 并打 WARNING。
+	secretMgr        secret.Manager
+	bootstrapToken   string
+	bootstrapUserId  string
+
+	envWarnOnce sync.Once
 }
 
 // New 创建客户端实例
-// adminToken 优先从参数获取，为空则尝试 env fallback OPS_SITE_ADMIN_TOKEN_BOOTSTRAP
-func New(cfg *Config, opts ...Option) (*Client, error) {
-	token := cfg.AdminToken
-	if token == "" {
-		token = os.Getenv("OPS_SITE_ADMIN_TOKEN_BOOTSTRAP")
-		if token == "" {
-			return nil, ErrNoAdminToken
-		}
-		fmt.Println("[sqlexecclient] WARNING: admin_token from env fallback (story 0.4 not yet wired)")
+//
+// secretMgr 必传：admin token 优先经 `secret.Manager.Get(ctx,"mainstation_admin_token")` 取。
+// 当 secret store 未命中且 cfg.AdminToken/env OPS_SITE_ADMIN_TOKEN_BOOTSTRAP 提供时，
+// 走 bootstrap fallback 并在每个 Exec 打一次 WARNING（dev 临时方案）。
+// 三处皆空 → 返回 ErrNoAdminToken，调用方应让 client = nil 并在调用点做 nil 守护
+// （由 handler 层映射到 503 + upstream_unavailable）。
+func New(cfg *Config, secretMgr secret.Manager, opts ...Option) (*Client, error) {
+	if secretMgr == nil {
+		return nil, fmt.Errorf("sqlexecclient: secret manager is required")
+	}
+
+	bootstrap := cfg.AdminToken
+	if bootstrap == "" {
+		bootstrap = os.Getenv("OPS_SITE_ADMIN_TOKEN_BOOTSTRAP")
+	}
+	bootstrapUid := cfg.AdminUserId
+	if bootstrapUid == "" {
+		bootstrapUid = os.Getenv("OPS_SITE_ADMIN_USER_ID")
+	}
+
+	// 启动期探一次 secret store；若未命中且无 bootstrap → 视为未就绪
+	probeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, secretErr := secretMgr.Get(probeCtx, "mainstation_admin_token")
+	hasSecret := secretErr == nil
+	if !hasSecret && !errors.Is(secretErr, secret.ErrSecretNotFound) {
+		// 解密失败 / DB 异常等真实错误，不该被静默成 fallback
+		return nil, fmt.Errorf("sqlexecclient: probe secret store: %w", secretErr)
+	}
+	if !hasSecret && bootstrap == "" {
+		return nil, ErrNoAdminToken
+	}
+	// user id 同步探：secret store 命中即可；未命中也容忍 bootstrap fallback
+	_, uidErr := secretMgr.Get(probeCtx, "mainstation_admin_user_id")
+	hasUidSecret := uidErr == nil
+	if !hasUidSecret && !errors.Is(uidErr, secret.ErrSecretNotFound) {
+		return nil, fmt.Errorf("sqlexecclient: probe user id: %w", uidErr)
+	}
+	if !hasUidSecret && bootstrapUid == "" {
+		return nil, ErrNoAdminToken
 	}
 
 	timeout := time.Duration(cfg.SqlExecTimeoutMs) * time.Millisecond
@@ -41,10 +86,12 @@ func New(cfg *Config, opts ...Option) (*Client, error) {
 	}
 
 	c := &Client{
-		baseURL:    cfg.MainStationURL,
-		adminToken: token,
-		httpClient: &http.Client{Timeout: timeout},
-		semaphore:  make(chan struct{}, maxConcurrency),
+		baseURL:         cfg.MainStationURL,
+		httpClient:      &http.Client{Timeout: timeout},
+		semaphore:       make(chan struct{}, maxConcurrency),
+		secretMgr:       secretMgr,
+		bootstrapToken:  bootstrap,
+		bootstrapUserId: bootstrapUid,
 	}
 
 	for _, opt := range opts {
@@ -52,6 +99,40 @@ func New(cfg *Config, opts ...Option) (*Client, error) {
 	}
 
 	return c, nil
+}
+
+// resolveAuth 取 admin token + user id：secret store 优先，未命中时回退到 bootstrap（带 WARNING once）
+func (c *Client) resolveAuth(ctx context.Context) (token, userId string, err error) {
+	tok, tokErr := c.secretMgr.Get(ctx, "mainstation_admin_token")
+	if tokErr != nil {
+		if !errors.Is(tokErr, secret.ErrSecretNotFound) {
+			return "", "", fmt.Errorf("sqlexecclient: secret.Get token: %w", tokErr)
+		}
+		if c.bootstrapToken == "" {
+			return "", "", ErrNoAdminToken
+		}
+		tok = c.bootstrapToken
+		c.warnBootstrapOnce()
+	}
+
+	uid, uidErr := c.secretMgr.Get(ctx, "mainstation_admin_user_id")
+	if uidErr != nil {
+		if !errors.Is(uidErr, secret.ErrSecretNotFound) {
+			return "", "", fmt.Errorf("sqlexecclient: secret.Get user id: %w", uidErr)
+		}
+		if c.bootstrapUserId == "" {
+			return "", "", ErrNoAdminToken
+		}
+		uid = c.bootstrapUserId
+		c.warnBootstrapOnce()
+	}
+	return tok, uid, nil
+}
+
+func (c *Client) warnBootstrapOnce() {
+	c.envWarnOnce.Do(func() {
+		fmt.Println("[sqlexecclient] WARNING: admin auth from bootstrap fallback; run `ops-site bootstrap-secret-store` to wire secret store")
+	})
 }
 
 // Exec 执行 SQL 模板
@@ -70,7 +151,13 @@ func (c *Client) Exec(ctx context.Context, name string, params map[string]interf
 		return nil, ctx.Err()
 	}
 
-	// 2. 构造请求
+	// 2. 取 token + user id（铁律 5：每次都过 secret.Get；旋转后立即生效）
+	token, userId, err := c.resolveAuth(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// 3. 构造请求
 	reqBody := Request{
 		Name:   name,
 		Params: params,
@@ -85,27 +172,28 @@ func (c *Client) Exec(ctx context.Context, name string, params map[string]interf
 		return nil, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.adminToken)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("New-Api-User", userId)
 
-	// 3. 发送请求
+	// 4. 发送请求
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("http request: %w", err)
 	}
 	defer resp.Body.Close()
 
-	// 4. 解析响应
+	// 5. 解析响应
 	var apiResp Response
 	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
 
-	// 5. 错误码映射
+	// 6. 错误码映射
 	if !apiResp.Success {
 		return nil, mapCode(apiResp.Code)
 	}
 
-	// 6. 解析 data 为 QueryResult
+	// 7. 解析 data 为 QueryResult
 	var result QueryResult
 	if err := json.Unmarshal(apiResp.Data, &result); err != nil {
 		return nil, fmt.Errorf("unmarshal query result: %w", err)
