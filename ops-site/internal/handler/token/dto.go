@@ -43,7 +43,24 @@ type UpdateQuotaRequest struct {
 }
 
 // SimpleResponse 是 disable / enable / quota 写动作的统一响应体。
+// 保留旧形态供错误响应使用（错误时只回 success=false + message）。
 type SimpleResponse struct {
 	Success bool   `json:"success"`
 	Message string `json:"message,omitempty"`
+}
+
+// WriteResponse 是 disable / enable / update_quota 成功响应体（P2: 与 alert_rule 风格对齐）。
+// data 字段携带新状态/额度，前端可直接 setQueryData 替换缓存，无需再 GET。
+type WriteResponse struct {
+	Success bool              `json:"success"`
+	Data    WriteResponseData `json:"data"`
+}
+
+// WriteResponseData 写动作的新状态。
+// Status 仅 disable/enable 设置（update_quota 不改 status，故为 nil 不输出）；
+// Quota 仅 update_quota 设置（disable/enable 不改 quota，故为 nil 不输出）。
+type WriteResponseData struct {
+	TokenID int  `json:"token_id"`
+	Status  *int `json:"status,omitempty"`
+	Quota   *int `json:"quota,omitempty"`
 }

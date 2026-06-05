@@ -33,15 +33,17 @@ func (f *fakeService) ListTokens(ctx context.Context, q tokenhandler.TokenQueryP
 	return f.listResp, f.listErr
 }
 
-func (f *fakeService) DisableToken(context.Context, int) error { return f.disableErr }
-func (f *fakeService) EnableToken(context.Context, int) error {
-	f.enableCalls++
-	return f.enableErr
+func (f *fakeService) DisableToken(context.Context, int) (int, error) {
+	return 2, f.disableErr
 }
-func (f *fakeService) UpdateQuota(_ context.Context, _ int, q int) error {
+func (f *fakeService) EnableToken(context.Context, int) (int, error) {
+	f.enableCalls++
+	return 1, f.enableErr
+}
+func (f *fakeService) UpdateQuota(_ context.Context, _ int, q int) (int, error) {
 	f.quotaCalls++
 	f.lastQuota = q
-	return f.quotaErr
+	return q, f.quotaErr
 }
 
 func TestListHandler_OK(t *testing.T) {
@@ -143,6 +145,20 @@ func TestEnableHandler_OK(t *testing.T) {
 	if svc.enableCalls != 1 {
 		t.Errorf("expected 1 enable call, got %d", svc.enableCalls)
 	}
+	// P2: 验证 WriteResponse 结构 + data.status
+	var resp tokenhandler.WriteResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !resp.Success {
+		t.Errorf("expected success=true")
+	}
+	if resp.Data.TokenID != 7 {
+		t.Errorf("expected token_id=7, got %d", resp.Data.TokenID)
+	}
+	if resp.Data.Status == nil || *resp.Data.Status != 1 {
+		t.Errorf("expected status=1, got %v", resp.Data.Status)
+	}
 }
 
 func TestEnableHandler_BadID(t *testing.T) {
@@ -196,6 +212,20 @@ func TestUpdateQuotaHandler_OK(t *testing.T) {
 	}
 	if svc.quotaCalls != 1 || svc.lastQuota != 500 {
 		t.Errorf("expected quota=500 once, got calls=%d quota=%d", svc.quotaCalls, svc.lastQuota)
+	}
+	// P2: 验证 WriteResponse 结构 + data.quota（status 不应出现）
+	var resp tokenhandler.WriteResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !resp.Success {
+		t.Errorf("expected success=true")
+	}
+	if resp.Data.Quota == nil || *resp.Data.Quota != 500 {
+		t.Errorf("expected quota=500, got %v", resp.Data.Quota)
+	}
+	if resp.Data.Status != nil {
+		t.Errorf("status must be omitted for update_quota, got %v", *resp.Data.Status)
 	}
 }
 

@@ -154,19 +154,25 @@ func (s *Service) writeAction(ctx context.Context, tokenID int, preflight func(b
 
 // DisableToken 禁用令牌：先取 before 快照（含脱敏 key），再调 adminclient
 // after 传空串，由 adminclient 内部 writeWithAudit 三联机制记录 success/failure。
-func (s *Service) DisableToken(ctx context.Context, tokenID int) error {
-	return s.writeAction(ctx, tokenID, nil, func(before string) error {
+// 返回新 status（动作意图，实际为 TokenStatusDisabled）。
+func (s *Service) DisableToken(ctx context.Context, tokenID int) (int, error) {
+	err := s.writeAction(ctx, tokenID, nil, func(before string) error {
 		if err := s.admin.DisableTokenWithSnapshot(ctx, tokenID, before, "", "manual disable"); err != nil {
 			return fmt.Errorf("admin disable: %w", err)
 		}
 		return nil
 	})
+	if err != nil {
+		return 0, err
+	}
+	return constant.TokenStatusDisabled, nil
 }
 
 // EnableToken 启用令牌（status=1）。
 // C5: 仅允许 2→1（disabled→enabled）；status=3 (expired) / 4 (exhausted)
 // 由主站基于业务规则恢复（重置过期/补额度），ops-site 不直接覆盖。
-func (s *Service) EnableToken(ctx context.Context, tokenID int) error {
+// 返回新 status（动作意图，实际为 TokenStatusEnabled）。
+func (s *Service) EnableToken(ctx context.Context, tokenID int) (int, error) {
 	preflight := func(before string) error {
 		var snap map[string]any
 		if err := json.Unmarshal([]byte(before), &snap); err != nil {
@@ -184,20 +190,28 @@ func (s *Service) EnableToken(ctx context.Context, tokenID int) error {
 		}
 		return nil
 	}
-	return s.writeAction(ctx, tokenID, preflight, func(before string) error {
+	err := s.writeAction(ctx, tokenID, preflight, func(before string) error {
 		if err := s.admin.EnableTokenWithSnapshot(ctx, tokenID, before, "", "manual enable"); err != nil {
 			return fmt.Errorf("admin enable: %w", err)
 		}
 		return nil
 	})
+	if err != nil {
+		return 0, err
+	}
+	return constant.TokenStatusEnabled, nil
 }
 
-// UpdateQuota 修改令牌额度。
-func (s *Service) UpdateQuota(ctx context.Context, tokenID int, newQuota int) error {
-	return s.writeAction(ctx, tokenID, nil, func(before string) error {
+// UpdateQuota 修改令牌额度。返回新 quota（与入参 newQuota 相同）。
+func (s *Service) UpdateQuota(ctx context.Context, tokenID int, newQuota int) (int, error) {
+	err := s.writeAction(ctx, tokenID, nil, func(before string) error {
 		if err := s.admin.UpdateTokenQuotaWithSnapshot(ctx, tokenID, newQuota, before, ""); err != nil {
 			return fmt.Errorf("admin update quota: %w", err)
 		}
 		return nil
 	})
+	if err != nil {
+		return 0, err
+	}
+	return newQuota, nil
 }
