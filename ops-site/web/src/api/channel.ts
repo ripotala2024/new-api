@@ -59,7 +59,7 @@ export interface ChannelListItem {
 const API_BASE = '/api/v1'
 
 async function fetchChannelDetail(channelId: number): Promise<ChannelDetail> {
-  const res = await fetch(`${API_BASE}/channels/${channelId}`)
+  const res = await fetch(`${API_BASE}/channels/${channelId}/detail`)
   if (!res.ok) throw new Error(`channel detail fetch failed: ${res.status}`)
   const json = await res.json()
   if (!json.success) throw new Error(json.error || 'Failed to fetch channel detail')

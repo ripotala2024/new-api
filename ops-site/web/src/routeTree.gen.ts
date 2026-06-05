@@ -23,6 +23,7 @@ import { Route as ModeltestHistoryRouteImport } from './routes/modeltest/history
 import { Route as ChannelIdRouteImport } from './routes/channel/$id'
 import { Route as AuthForbiddenRouteImport } from './routes/auth/forbidden'
 import { Route as AdminSqlTemplatesRouteImport } from './routes/_admin/sql-templates'
+import { Route as AdminPortalLinksRouteImport } from './routes/_admin/portal-links'
 import { Route as AdminCronStatusRouteImport } from './routes/_admin/cron-status'
 import { Route as AdminAuditRouteImport } from './routes/_admin/audit'
 import { Route as AdminAlertConfigIndexRouteImport } from './routes/_admin/alert-config/index'
@@ -97,6 +98,11 @@ const AdminSqlTemplatesRoute = AdminSqlTemplatesRouteImport.update({
   path: '/sql-templates',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminPortalLinksRoute = AdminPortalLinksRouteImport.update({
+  id: '/portal-links',
+  path: '/portal-links',
+  getParentRoute: () => AdminRoute,
+} as any)
 const AdminCronStatusRoute = AdminCronStatusRouteImport.update({
   id: '/cron-status',
   path: '/cron-status',
@@ -124,6 +130,7 @@ export interface FileRoutesByFullPath {
   '/balance': typeof BalanceRoute
   '/audit': typeof AdminAuditRoute
   '/cron-status': typeof AdminCronStatusRoute
+  '/portal-links': typeof AdminPortalLinksRoute
   '/sql-templates': typeof AdminSqlTemplatesRoute
   '/auth/forbidden': typeof AuthForbiddenRoute
   '/channel/$id': typeof ChannelIdRoute
@@ -143,6 +150,7 @@ export interface FileRoutesByTo {
   '/balance': typeof BalanceRoute
   '/audit': typeof AuditIndexRoute
   '/cron-status': typeof AdminCronStatusRoute
+  '/portal-links': typeof AdminPortalLinksRoute
   '/sql-templates': typeof AdminSqlTemplatesRoute
   '/auth/forbidden': typeof AuthForbiddenRoute
   '/channel/$id': typeof ChannelIdRoute
@@ -163,6 +171,7 @@ export interface FileRoutesById {
   '/balance': typeof BalanceRoute
   '/_admin/audit': typeof AdminAuditRoute
   '/_admin/cron-status': typeof AdminCronStatusRoute
+  '/_admin/portal-links': typeof AdminPortalLinksRoute
   '/_admin/sql-templates': typeof AdminSqlTemplatesRoute
   '/auth/forbidden': typeof AuthForbiddenRoute
   '/channel/$id': typeof ChannelIdRoute
@@ -184,6 +193,7 @@ export interface FileRouteTypes {
     | '/balance'
     | '/audit'
     | '/cron-status'
+    | '/portal-links'
     | '/sql-templates'
     | '/auth/forbidden'
     | '/channel/$id'
@@ -203,6 +213,7 @@ export interface FileRouteTypes {
     | '/balance'
     | '/audit'
     | '/cron-status'
+    | '/portal-links'
     | '/sql-templates'
     | '/auth/forbidden'
     | '/channel/$id'
@@ -222,6 +233,7 @@ export interface FileRouteTypes {
     | '/balance'
     | '/_admin/audit'
     | '/_admin/cron-status'
+    | '/_admin/portal-links'
     | '/_admin/sql-templates'
     | '/auth/forbidden'
     | '/channel/$id'
@@ -354,6 +366,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminSqlTemplatesRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/_admin/portal-links': {
+      id: '/_admin/portal-links'
+      path: '/portal-links'
+      fullPath: '/portal-links'
+      preLoaderRoute: typeof AdminPortalLinksRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/_admin/cron-status': {
       id: '/_admin/cron-status'
       path: '/cron-status'
@@ -388,6 +407,7 @@ declare module '@tanstack/react-router' {
 interface AdminRouteChildren {
   AdminAuditRoute: typeof AdminAuditRoute
   AdminCronStatusRoute: typeof AdminCronStatusRoute
+  AdminPortalLinksRoute: typeof AdminPortalLinksRoute
   AdminSqlTemplatesRoute: typeof AdminSqlTemplatesRoute
   AdminAlertConfigIndexRoute: typeof AdminAlertConfigIndexRoute
 }
@@ -395,6 +415,7 @@ interface AdminRouteChildren {
 const AdminRouteChildren: AdminRouteChildren = {
   AdminAuditRoute: AdminAuditRoute,
   AdminCronStatusRoute: AdminCronStatusRoute,
+  AdminPortalLinksRoute: AdminPortalLinksRoute,
   AdminSqlTemplatesRoute: AdminSqlTemplatesRoute,
   AdminAlertConfigIndexRoute: AdminAlertConfigIndexRoute,
 }

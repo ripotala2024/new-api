@@ -19,7 +19,7 @@ export interface AlertRuleInput {
   enabled: boolean
 }
 
-const BASE = '/api/alert-rules'
+const BASE = '/api/v1/alert-rules'
 
 async function req<T>(url: string, opts?: RequestInit): Promise<T> {
   const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts })
