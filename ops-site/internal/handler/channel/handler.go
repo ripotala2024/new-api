@@ -1,0 +1,120 @@
+// Package channellist 提供 GET /api/v1/channels（列表）端点。
+//
+// 数据来源：
+//  1. sqlexec 模板 channels_list_all（含禁用渠道，Story 1.1 baseline）。
+//  2. 探活元数据：probe_history 表 LatestSuccessByChannel(channelID) 取最近一次 2xx 记录的 ts/status。
+//
+// 返回结构与前端 ChannelListItem 类型对齐：id/name/type/status/last_probe_status/last_probe_ts。
+//
+// 上游不可用（dev 模式缺 admin token）时返回 503 + code=upstream_unavailable，
+// 与 token list（C12-001）保持一致语义，前端 react-query 默认会展示降级文案。
+package channellist
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb/models"
+	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
+)
+
+type SqlExecClient interface {
+	Exec(ctx context.Context, name string, params map[string]any) (*sqlexecclient.QueryResult, error)
+}
+
+type ProbeRepo interface {
+	LatestSuccessByChannel(ctx context.Context, channelID int64) (*models.ProbeHistory, error)
+}
+
+type Handler struct {
+	sqlexec   SqlExecClient
+	probeRepo ProbeRepo
+}
+
+func New(sqlexec SqlExecClient, probeRepo ProbeRepo) *Handler {
+	return &Handler{sqlexec: sqlexec, probeRepo: probeRepo}
+}
+
+type channelRow struct {
+	ID      int    `json:"id"`
+	Name    string `json:"name"`
+	Type    int    `json:"type"`
+	Status  int    `json:"status"`
+	BaseURL string `json:"base_url"`
+	Models  string `json:"models"`
+}
+
+type listItem struct {
+	ID              int        `json:"id"`
+	Name            string     `json:"name"`
+	Type            string     `json:"type"`
+	Status          string     `json:"status"`
+	LastProbeStatus string     `json:"last_probe_status,omitempty"`
+	LastProbeTS     *time.Time `json:"last_probe_ts,omitempty"`
+}
+
+// List 处理 GET /api/v1/channels
+func (h *Handler) List(c *gin.Context) {
+	ctx := c.Request.Context()
+
+	result, err := h.sqlexec.Exec(ctx, "channels_list_all", map[string]any{"limit": 1000})
+	if err != nil {
+		if errors.Is(err, sqlexecclient.ErrClientUnavailable) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"success": false,
+				"code":    "upstream_unavailable",
+				"message": "渠道查询服务未就绪：缺少主站 admin token，dev 模式下属预期。完成 Story 0.4 admin token 注入后恢复。",
+			})
+			return
+		}
+		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+
+	var rows []channelRow
+	if _, err := sqlexecclient.ScanRows(result, &rows); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+
+	items := make([]listItem, len(rows))
+	for i, r := range rows {
+		items[i] = listItem{
+			ID:     r.ID,
+			Name:   r.Name,
+			Type:   strconv.Itoa(r.Type),
+			Status: statusLabel(r.Status),
+		}
+		probe, perr := h.probeRepo.LatestSuccessByChannel(ctx, int64(r.ID))
+		if perr == nil && probe != nil {
+			items[i].LastProbeStatus = "success"
+			ts := probe.TS
+			items[i].LastProbeTS = &ts
+		} else if perr != nil && !errors.Is(perr, gorm.ErrRecordNotFound) {
+			// 单条 probe 查询失败不阻塞整体列表，记录后继续
+			items[i].LastProbeStatus = "unknown"
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": items})
+}
+
+// statusLabel 主站 channel.status 枚举：1=enabled, 2=manually_disabled, 3=auto_disabled
+func statusLabel(s int) string {
+	switch s {
+	case 1:
+		return "enabled"
+	case 2:
+		return "manually_disabled"
+	case 3:
+		return "auto_disabled"
+	default:
+		return "unknown"
+	}
+}

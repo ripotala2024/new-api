@@ -1,0 +1,19 @@
+{
+  "name": "channels_list_all",
+  "db_op": "query",
+  "sql_text": "SELECT id, name, type, status, base_url, models FROM channels ORDER BY id LIMIT @limit",
+  "params": [
+    {
+      "name": "limit",
+      "type": "int",
+      "required": false,
+      "max": 2000,
+      "default": 1000
+    }
+  ],
+  "description": "ops-site 列出全部渠道（含禁用），用于 /channel 页",
+  "min_role": 10,
+  "max_rows": 2000,
+  "timeout_ms": 5000,
+  "enabled": true
+}

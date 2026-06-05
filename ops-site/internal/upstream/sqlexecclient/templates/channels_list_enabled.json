@@ -1,25 +1,25 @@
 {
   "name": "channels_list_enabled",
   "db_op": "query",
-  "sql_text": "SELECT id, name, type, status, base_url, models, \"group\" FROM channels WHERE status = ? ORDER BY id LIMIT ?",
+  "sql_text": "SELECT id, name, type, status, base_url, models FROM channels WHERE status = @status ORDER BY id LIMIT @limit",
   "params": [
     {
       "name": "status",
       "type": "int",
-      "required": true,
+      "required": false,
       "default": 1
     },
     {
       "name": "limit",
       "type": "int",
-      "required": true,
-      "max": 1000,
-      "default": 100
+      "required": false,
+      "max": 2000,
+      "default": 1000
     }
   ],
-  "description": "List enabled channels for W0 PoC",
-  "min_role": "admin",
-  "max_rows": 1000,
+  "description": "ops-site channelcache 列出指定 status 渠道（默认 enabled）",
+  "min_role": 10,
+  "max_rows": 2000,
   "timeout_ms": 5000,
   "enabled": true
 }

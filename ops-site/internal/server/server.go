@@ -15,6 +15,7 @@ import (
 	audithandler "github.com/QuantumNous/new-api/ops-site/internal/handler/audit"
 	portalhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/portal"
 	balancehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/balance"
+	channelhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/channel"
 	channeldetailhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/channel_detail"
 	cronhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/cron"
 	degradationrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/degradation_rule"
@@ -114,6 +115,10 @@ func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Cli
 	apiV1.GET("/channels/:id/detail", channelDetailH.GetDetail)
 	apiV1.POST("/channels/:id/probe", channelDetailH.ManualProbe)
 	apiV1.POST("/channels/:id/restore", channelDetailH.RestoreChannel)
+
+	// 渠道列表 API（C12 follow-up）
+	channelListH := channelhandler.New(sqlexecClient, probeRepo)
+	apiV1.GET("/channels", channelListH.List)
 
 	// 模型测试 API（Story 5.1）
 	mtSvc := modeltestsvc.New(modeltestsvc.Deps{

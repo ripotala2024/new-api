@@ -12,7 +12,9 @@ import (
 // Channel 精简的渠道结构（从 sqlexecclient 获取）
 type Channel struct {
 	ID      int    `json:"id"`
+	Name    string `json:"name"`
 	Type    int    `json:"type"`
+	Status  int    `json:"status"`
 	Key     string `json:"key"`
 	BaseURL string `json:"base_url"`
 	Models  string `json:"models"`
@@ -67,7 +69,7 @@ func (c *ChannelCache) GetEnabled(ctx context.Context) ([]*Channel, error) {
 	}
 
 	// 通过 sqlexecclient 查询
-	result, err := c.client.Exec(ctx, "tpl.channels.list_enabled", map[string]any{
+	result, err := c.client.Exec(ctx, "channels_list_enabled", map[string]any{
 		"status": 1,
 		"limit":  1000,
 	})
