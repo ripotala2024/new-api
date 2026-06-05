@@ -55,7 +55,7 @@
     },
     {
       "Name": "balance",
-      "SQLType": "double precision"
+      "SQLType": "numeric"
     },
     {
       "Name": "balance_updated_time",

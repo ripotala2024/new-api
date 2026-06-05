@@ -67,7 +67,7 @@
     },
     {
       "Name": "dept_id",
-      "SQLType": "integer"
+      "SQLType": "bigint"
     },
     {
       "Name": "remark",
@@ -87,7 +87,7 @@
     },
     {
       "Name": "deleted_at",
-      "SQLType": "text"
+      "SQLType": "timestamp with time zone"
     }
   ],
   "PKFields": null,
