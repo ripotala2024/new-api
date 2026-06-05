@@ -36,5 +36,7 @@ func bootstrapPortalLinks(ctx context.Context, db *gorm.DB) error {
 		}
 	}
 	log.Printf("[bootstrap] seeded %d portal_link starter rows", len(starters))
+	log.Printf("[bootstrap] NOTE: starter URLs use .invalid TLD (RFC 6761 placeholder, will not resolve). " +
+		"Visit /_admin/portal-links to replace with real URLs.")
 	return nil
 }

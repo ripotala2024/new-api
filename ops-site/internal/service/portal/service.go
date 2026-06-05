@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -15,6 +16,10 @@ import (
 // ErrInvalidInput 标识 Create/Update 的输入校验类错误（URL 非法 / 必填缺失），
 // handler 据此映射 400；其它错误（DB 等）默认映射 500。
 var ErrInvalidInput = errors.New("invalid input")
+
+// ErrDuplicate 标识 (name, url) 唯一约束冲突，handler 据此映射 409。
+// 防止 audit.Write 失败后前端重试造成的重复落库（review finding #1）。
+var ErrDuplicate = errors.New("portal_link with same name and url already exists")
 
 type Service struct{ db *gorm.DB }
 
@@ -96,6 +101,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*opsdb.PortalLink
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := opsdb.CreatePortalLink(ctx, s.db, pl); err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrDuplicate
+		}
 		return nil, err
 	}
 	return pl, nil
@@ -131,6 +139,9 @@ func (s *Service) Update(ctx context.Context, id int64, in UpdateInput) (*opsdb.
 		fields["enabled"] = *in.Enabled
 	}
 	if err := opsdb.UpdatePortalLink(ctx, s.db, id, fields); err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrDuplicate
+		}
 		return nil, err
 	}
 	return opsdb.FindPortalLinkByID(ctx, s.db, id)
@@ -138,4 +149,14 @@ func (s *Service) Update(ctx context.Context, id int64, in UpdateInput) (*opsdb.
 
 func (s *Service) SoftDelete(ctx context.Context, id int64) error {
 	return opsdb.SetPortalLinkEnabled(ctx, s.db, id, false)
+}
+
+// isUniqueViolation 检测 SQLite UNIQUE 约束冲突。
+// SQLite 错误信息格式："UNIQUE constraint failed: portal_link.name, portal_link.url"
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique") || strings.Contains(msg, "duplicate")
 }
