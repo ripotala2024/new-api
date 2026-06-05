@@ -139,53 +139,74 @@ var serveCmd = &cobra.Command{
 		}
 
 		// 注册 probe_tick job (Story 1.1 + 1.2 + 1.3)
-		channelCache := channelcache.NewChannelCache(client, 60*time.Second)
-		prober := probe.NewDefaultProber()
-		probeRepo := opsdb.NewProbeRepo(db)
-
-		// 初始化 adminclient（Story 1.3，用于 disabler 调用主站 API）
-		auditor := audit.New(db)
-		adminClient, err := adminclient.New(
-			adminclient.Config{
-				MainStationURL:    cfg.MainStationURL,
-				AdminAPITimeoutMs: cfg.AdminAPITimeoutMs,
-				BackoffMs:         parseBackoffMs(cfg.AdminAPIBackoffMs),
-			},
-			secretMgr,
-			auditor,
-		)
-		if err != nil {
-			return fmt.Errorf("create adminclient: %w", err)
-		}
-
-		// 初始化 evaluator（Story 1.2）
-		ruleRepo := opsdb.NewDegradationRuleRepo(db)
-		probeHistoryRepo := opsdb.NewProbeHistoryRepo(db)
-		evaluator := probe.NewEvaluator(ruleRepo, probeHistoryRepo, time.Duration(cfg.RuleCacheTTLSec)*time.Second)
-
-		// 初始化 disabler 并启动 worker pool（Story 1.3）
 		// alertDispatcher 适配器：使用包级 alert.Send 函数
 		alertDispatcher := &alertDispatcherAdapter{}
-		disabler := probe.NewDisabler(
-			adminClient,
-			channelCache,
-			auditor,
-			alertDispatcher,
-			cfg.DisablerWorkers,
-			cfg.DisablerQueueSize,
+		auditor := audit.New(db)
+		probeHistoryRepo := opsdb.NewProbeHistoryRepo(db)
+
+		// 主站只读探活走 sqlexecclient HTTP，依赖 admin token；缺失时 client==nil。
+		// 此时 probe_tick 链路（channelCache.GetEnabled → probe → disabler）全部不可用，
+		// 整体跳过注册，避免 *sqlexecclient.Client(nil).Exec 触发 nil pointer panic。
+		// 与下方 mainstation_error_aggregation 的兜底语义保持一致。
+		// 注意：channelCache / probeRepo / prober / adminClient / probeJob 在
+		// 后续 server.NewRouter / shutdown 路径中复用，无 token 时这些变量保持 nil，
+		// 调用方需自行承担 nil 守护（router 已具备）。
+		var (
+			channelCache *channelcache.ChannelCache
+			probeRepo    *opsdb.ProbeRepo
+			prober       *probe.DefaultProber
+			adminClient  *adminclient.Client
+			probeJob     *probe.ProbeJob
 		)
-		disabler.Start()
+		if client != nil {
+			channelCache = channelcache.NewChannelCache(client, 60*time.Second)
+			prober = probe.NewDefaultProber()
+			probeRepo = opsdb.NewProbeRepo(db)
 
-		probeJob := probe.NewProbeJob(channelCache, prober, probeRepo, cfg.ProbeConcurrency, evaluator, disabler)
+			// 初始化 adminclient（Story 1.3，用于 disabler 调用主站 API）
+			ac, err := adminclient.New(
+				adminclient.Config{
+					MainStationURL:    cfg.MainStationURL,
+					AdminAPITimeoutMs: cfg.AdminAPITimeoutMs,
+					BackoffMs:         parseBackoffMs(cfg.AdminAPIBackoffMs),
+				},
+				secretMgr,
+				auditor,
+			)
+			if err != nil {
+				return fmt.Errorf("create adminclient: %w", err)
+			}
+			adminClient = ac
 
-		if err := cron.RegisterJob(cron.JobSpec{
-			Name:     "probe_tick",
-			Schedule: cfg.ProbeInterval,
-			Run:      probeJob.Tick,
-			OnError:  cron.AlertOnConsecutiveFailures(cfg.CronFailThreshold),
-			Timeout:  120 * time.Second, // 2分钟超时
-		}); err != nil {
-			return fmt.Errorf("register probe_tick: %w", err)
+			// 初始化 evaluator（Story 1.2）
+			ruleRepo := opsdb.NewDegradationRuleRepo(db)
+			evaluator := probe.NewEvaluator(ruleRepo, probeHistoryRepo, time.Duration(cfg.RuleCacheTTLSec)*time.Second)
+
+			// 初始化 disabler 并启动 worker pool（Story 1.3）
+			disabler := probe.NewDisabler(
+				adminClient,
+				channelCache,
+				auditor,
+				alertDispatcher,
+				cfg.DisablerWorkers,
+				cfg.DisablerQueueSize,
+			)
+			disabler.Start()
+
+			probeJob = probe.NewProbeJob(channelCache, prober, probeRepo, cfg.ProbeConcurrency, evaluator, disabler)
+
+			if err := cron.RegisterJob(cron.JobSpec{
+				Name:     "probe_tick",
+				Schedule: cfg.ProbeInterval,
+				Run:      probeJob.Tick,
+				OnError:  cron.AlertOnConsecutiveFailures(cfg.CronFailThreshold),
+				Timeout:  120 * time.Second, // 2分钟超时
+			}); err != nil {
+				return fmt.Errorf("register probe_tick: %w", err)
+			}
+			log.Printf("[ops-site] probe_tick job registered")
+		} else {
+			log.Printf("[ops-site] probe_tick skipped (no admin token)")
 		}
 
 		// 注册 error aggregation jobs（Story 2.1-2.3）
@@ -352,9 +373,12 @@ var serveCmd = &cobra.Command{
 		_ = srv.Shutdown(shutdownCtx)
 
 		// 等待 disabler 队列清空（Story 1.3）
-		log.Println("[ops-site] waiting for disabler to drain queue...")
-		if err := probeJob.Disabler().Shutdown(30 * time.Second); err != nil {
-			log.Printf("[ops-site] disabler shutdown timeout: %v", err)
+		// probeJob 在无 admin token 时未注册（client==nil），跳过 disabler shutdown
+		if probeJob != nil {
+			log.Println("[ops-site] waiting for disabler to drain queue...")
+			if err := probeJob.Disabler().Shutdown(30 * time.Second); err != nil {
+				log.Printf("[ops-site] disabler shutdown timeout: %v", err)
+			}
 		}
 
 		_ = cron.Shutdown(shutdownCtx)

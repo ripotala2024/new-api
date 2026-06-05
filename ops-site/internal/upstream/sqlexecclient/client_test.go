@@ -241,3 +241,29 @@ func TestClient_ImplementsSqlExecutor(t *testing.T) {
 	}
 	t.Log("Client implements SqlExecutor interface (verified at compile time)")
 }
+
+// Regression: probe_tick nil pointer panic when admin token absent
+// Found by /qa on 2026-06-05
+// Report: ops-site/.gstack/qa-reports/qa-report-localhost-3002-2026-06-05.md
+//
+// 当 OPS_SITE_ADMIN_TOKEN_BOOTSTRAP 缺失且 env fallback 也为空时，
+// New 必须返回 (nil, ErrNoAdminToken)。cmd/ops-site/main.go 的 nil 守护
+// 依赖此契约：client==nil → 跳过 probe_tick / disabler / selfcheck 注册。
+// 若 New 误返回非 nil client，下游 channelcache.GetEnabled 会触发
+// (*Client)(nil).Exec → nil pointer dereference panic（每分钟一次）。
+func TestNew_NoTokenReturnsNilClient(t *testing.T) {
+	// 确保 env fallback 也为空，避免 CI 环境污染
+	t.Setenv("OPS_SITE_ADMIN_TOKEN_BOOTSTRAP", "")
+
+	client, err := New(&Config{
+		MainStationURL: "http://localhost",
+		AdminToken:     "", // 显式留空
+	})
+
+	if !errors.Is(err, ErrNoAdminToken) {
+		t.Fatalf("expected ErrNoAdminToken, got: %v", err)
+	}
+	if client != nil {
+		t.Fatalf("expected nil client when token absent, got: %#v", client)
+	}
+}
