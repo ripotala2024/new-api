@@ -2,7 +2,9 @@
 id: ops-site-followup-c2-parser-panic
 priority: P1
 epic: 1 (渠道探活)
-status: backlog
+status: done
+closed: 2026-06-05
+closed_by: Claude (worktree fix-ops-site-followups-20260605)
 opened: 2026-06-05
 opened_by: Claude × Codex review
 related_finding: docs/superpowers/reviews/2026-06-05-ops-site-full-review.md#C2
