@@ -74,7 +74,7 @@ function RootLayout() {
         </main>
       </div>
 
-      <TanStackRouterDevtools />
+      {import.meta.env.DEV && <TanStackRouterDevtools />}
     </div>
   )
 }
