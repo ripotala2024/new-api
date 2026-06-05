@@ -1,3 +1,4 @@
+import { TokenStatus } from '../constants';
 import type { TokenDTO } from '../types';
 import { TokenActionsForm } from './TokenActionsForm';
 
@@ -27,7 +28,7 @@ export function TokenDrawer({ token, onClose, onActionDone }: Props) {
               <dt className="text-gray-500">Token</dt><dd className="font-mono">{token.key}</dd>
               <dt className="text-gray-500">用户</dt><dd>{token.username} (#{token.user_id})</dd>
               <dt className="text-gray-500">状态</dt>
-              <dd>{token.status === 1 ? '启用' : '禁用'}</dd>
+              <dd>{token.status === TokenStatus.Enabled ? '启用' : '禁用'}</dd>
               <dt className="text-gray-500">创建时间</dt>
               <dd>{new Date(token.created_time * 1000).toLocaleString('zh-CN')}</dd>
               <dt className="text-gray-500">过期时间</dt>

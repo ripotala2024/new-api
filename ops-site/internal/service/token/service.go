@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	tokenhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/token"
+	"github.com/QuantumNous/new-api/ops-site/internal/constant"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 )
 
@@ -163,10 +164,10 @@ func (s *Service) EnableToken(ctx context.Context, tokenID int) error {
 	if err := json.Unmarshal([]byte(before), &snap); err == nil {
 		if status, ok := snap["status"].(float64); ok {
 			switch int(status) {
-			case 3:
-				return fmt.Errorf("cannot enable expired token %d (status=3); reset expiry first", tokenID)
-			case 4:
-				return fmt.Errorf("cannot enable exhausted token %d (status=4); update quota first", tokenID)
+			case constant.TokenStatusExpired:
+				return fmt.Errorf("cannot enable expired token %d (status=%d); reset expiry first", tokenID, constant.TokenStatusExpired)
+			case constant.TokenStatusExhausted:
+				return fmt.Errorf("cannot enable exhausted token %d (status=%d); update quota first", tokenID, constant.TokenStatusExhausted)
 			}
 		}
 	}

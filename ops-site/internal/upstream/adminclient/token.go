@@ -3,11 +3,8 @@ package adminclient
 import (
 	"context"
 	"fmt"
-)
 
-const (
-	tokenStatusEnabled  = 1
-	tokenStatusDisabled = 2
+	"github.com/QuantumNous/new-api/ops-site/internal/constant"
 )
 
 type tokenUpdateBody struct {
@@ -27,14 +24,14 @@ type tokenQuotaUpdateBody struct {
 func (c *Client) DisableToken(ctx context.Context, tokenId int, reason string) error {
 	return c.DisableTokenWithSnapshot(ctx, tokenId,
 		`{"status":"unknown"}`,
-		fmt.Sprintf(`{"status":%d}`, tokenStatusDisabled),
+		fmt.Sprintf(`{"status":%d}`, constant.TokenStatusDisabled),
 		reason)
 }
 
 // DisableTokenWithSnapshot 把令牌置为 disabled，调用方提供已脱敏的 before/after JSON 快照。
 // 路径：PUT /api/token/?status_only=true，body 仅 {id,status}。
 func (c *Client) DisableTokenWithSnapshot(ctx context.Context, tokenId int, beforeJSON, afterJSON, reason string) error {
-	body := tokenUpdateBody{Id: tokenId, Status: tokenStatusDisabled}
+	body := tokenUpdateBody{Id: tokenId, Status: constant.TokenStatusDisabled}
 	contextJSON := mustJSON(map[string]any{"reason": reason})
 	return c.writeWithAudit(ctx,
 		"token", fmt.Sprintf("%d", tokenId), "disable_token",
@@ -44,7 +41,7 @@ func (c *Client) DisableTokenWithSnapshot(ctx context.Context, tokenId int, befo
 
 // EnableTokenWithSnapshot 把令牌置为 enabled，调用方提供已脱敏的 before/after JSON 快照。
 func (c *Client) EnableTokenWithSnapshot(ctx context.Context, tokenId int, beforeJSON, afterJSON, reason string) error {
-	body := tokenUpdateBody{Id: tokenId, Status: tokenStatusEnabled}
+	body := tokenUpdateBody{Id: tokenId, Status: constant.TokenStatusEnabled}
 	contextJSON := mustJSON(map[string]any{"reason": reason})
 	return c.writeWithAudit(ctx,
 		"token", fmt.Sprintf("%d", tokenId), "enable_token",

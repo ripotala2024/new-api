@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { confirm } from '@/lib/confirm';
 import { notify } from '@/lib/notify';
 import { useDisableToken, useEnableToken, useUpdateQuota } from '../api';
+import { TokenStatus } from '../constants';
 import type { TokenDTO } from '../types';
 
 interface Props {
@@ -76,7 +77,7 @@ export function TokenActionsForm({ token, onDone }: Props) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex gap-2">
-        {token.status === 1 ? (
+        {token.status === TokenStatus.Enabled ? (
           <button
             className="rounded bg-red-600 px-4 py-2 text-white"
             onClick={handleDisable}

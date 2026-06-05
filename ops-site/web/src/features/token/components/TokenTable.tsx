@@ -1,6 +1,7 @@
 // ops-site/web/src/features/token/components/TokenTable.tsx
 import { useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { TokenStatus } from '../constants';
 import type { TokenDTO } from '../types';
 
 interface Props {
@@ -54,7 +55,7 @@ export function TokenTable({ rows, onDisable, onEnable, onOpenDetail }: Props) {
                   {t.username} <span className="text-gray-400">(#{t.user_id})</span>
                 </div>
                 <div>
-                  {t.status === 1 ? (
+                  {t.status === TokenStatus.Enabled ? (
                     <span className="rounded bg-green-100 px-2 py-0.5 text-xs text-green-700">启用</span>
                   ) : (
                     <span className="rounded bg-gray-200 px-2 py-0.5 text-xs text-gray-600">禁用</span>
@@ -65,7 +66,7 @@ export function TokenTable({ rows, onDisable, onEnable, onOpenDetail }: Props) {
                 </div>
                 <div className="text-gray-500">{new Date(t.created_time * 1000).toLocaleString('zh-CN')}</div>
                 <div className="flex gap-1">
-                  {t.status === 1 ? (
+                  {t.status === TokenStatus.Enabled ? (
                     <button className="rounded border px-2 py-0.5 text-xs text-red-600" onClick={() => onDisable(t)}>禁用</button>
                   ) : (
                     <button className="rounded border px-2 py-0.5 text-xs text-green-700" onClick={() => onEnable(t)}>启用</button>
