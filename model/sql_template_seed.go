@@ -108,6 +108,35 @@ func sqlTemplateSeedItems() []SqlTemplate {
 			Enabled:      true,
 			TimeoutMs:    30000,
 		},
+
+		// ========== Query：ops-site 内部用（C12 follow-up）==========
+		{
+			Name: "channels_list_all",
+			DbOp: "query",
+			SqlText: "SELECT id, name, type, status, base_url, models " +
+				"FROM channels ORDER BY id LIMIT @limit",
+			ParamsSchema: `[{"name":"limit","type":"int","required":false,"default":1000,"min":1,"max":2000}]`,
+			Description:  "ops-site 列出全部渠道（含禁用），用于 /channel 页",
+			MinRole:      10,
+			Enabled:      true,
+			MaxRows:      2000,
+			TimeoutMs:    5000,
+		},
+		{
+			Name: "channels_list_enabled",
+			DbOp: "query",
+			SqlText: "SELECT id, name, type, status, base_url, models " +
+				"FROM channels WHERE status = @status ORDER BY id LIMIT @limit",
+			ParamsSchema: `[
+				{"name":"status","type":"int","required":false,"default":1},
+				{"name":"limit","type":"int","required":false,"default":1000,"min":1,"max":2000}
+			]`,
+			Description: "ops-site 列出指定 status 渠道（默认 enabled），channelcache 使用",
+			MinRole:     10,
+			Enabled:     true,
+			MaxRows:     2000,
+			TimeoutMs:   5000,
+		},
 	}
 }
 
