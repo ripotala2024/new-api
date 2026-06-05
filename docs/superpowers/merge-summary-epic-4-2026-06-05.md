@@ -51,7 +51,7 @@
 
 ## 遗留工作
 
-- Story 4.3 更高级筛选（quota_min/max range） → 下一个 PR
+- ~~Story 4.3 更高级筛选（quota_min/max range）~~ → ✅ 已完成（见下方 Story 4.3 补遗）
 - Epic 5/6/7 实际实施 → 后续 sprint
 - `.nezha/`、`docs/reviews/` untracked 清理 → 按需决策
 
@@ -60,3 +60,27 @@
 合并时间：2026-06-05 09:30+08:00  
 方式：fast-forward push（非 PR merge）  
 审计快照：origin/feat/epic-4-token-audit-2026-06-05 (d97cb32cd)
+
+---
+
+## Story 4.3 补遗 — 已完成（2026-06-05 10:11）
+
+**背景**：Story 4.1+4.2 合并后发现 13 项 CRITICAL 问题（C1-C13），4.3 从"更高级筛选"降级为"修复与增强"。
+
+**完成内容**（5 个 commit，422ca75ad..c31dcca2f）：
+
+| Commit | 内容 | CRITICAL 项 |
+|---|---|---|
+| 5ae1f63b2 | P5: 引入 TokenStatus 常量统一前后端 | C14 (新增) |
+| 7426f1681 | P4: snapshotToken NaN/Inf 防御 | C6 |
+| 5db32e9d6 | P3: 抽 writeAction 三层模板 | 代码复用 |
+| 422ca75ad | P2: 写动作返回新值 + 前端就地更新缓存 | 性能优化 |
+| c31dcca2f | P6: TokenActionsForm 7 用例覆盖 | 质量防线 |
+
+**验收**：
+- 后端：Go test 全绿（adminclient / service/token / handler/token 各 100%）
+- 前端：typecheck 通过 + vitest 24/24 用例全绿
+- 已 push 至 origin/main (c31dcca2f)
+
+**未做**：
+- P1 quota_min/max range 筛选（原 4.3 范围）→ 推到 Epic 4 Story 4.4 或后续
