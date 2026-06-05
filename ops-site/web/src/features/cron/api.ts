@@ -1,6 +1,6 @@
 import type { CronJobsResponse, CronRunsResponse } from './types';
 
-const BASE_URL = '/api';
+const BASE_URL = '/api/v1';
 
 export async function fetchCronJobs(): Promise<CronJobsResponse> {
   const res = await fetch(`${BASE_URL}/cron-jobs`);
