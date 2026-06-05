@@ -37,6 +37,19 @@ func BindParams(specs []ParamSpec, raw map[string]interface{}) ([]sql.NamedArg, 
 			v = s.Default
 		}
 
+		// nil 值（caller 显式传 nil 表示"不过滤"）：
+		// - required 参数禁止 nil
+		// - 非 required 参数：bind 成 SQL NULL，模板 WHERE 用
+		//   `(@x IS NULL OR col = @x)` 短路实现可选过滤
+		if v == nil {
+			if s.Required {
+				return nil, nil, fmt.Errorf("missing required parameter: %s", s.Name)
+			}
+			args = append(args, sql.Named(s.Name, nil))
+			redacted[s.Name] = nil
+			continue
+		}
+
 		converted, err := coerceValue(s, v)
 		if err != nil {
 			return nil, nil, fmt.Errorf("param %q: %v", s.Name, err)

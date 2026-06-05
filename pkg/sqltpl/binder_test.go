@@ -103,3 +103,42 @@ func TestBindParams_TimestampType(t *testing.T) {
 		t.Fatalf("expected ISO8601 to parse: %v", err)
 	}
 }
+
+// 非 required 参数显式传 nil → bind 为 SQL NULL，让模板 WHERE 用
+// (@x IS NULL OR col = @x) 短路实现可选过滤。Required 参数禁止 nil。
+func TestBindParams_NilOptionalAsSQLNull(t *testing.T) {
+	specs := []ParamSpec{
+		{Name: "user_id", Type: "int", Required: false},
+		{Name: "limit", Type: "int", Required: true},
+	}
+	args, redacted, err := BindParams(specs, map[string]interface{}{
+		"user_id": nil,
+		"limit":   10,
+	})
+	if err != nil {
+		t.Fatalf("nil on optional should not error: %v", err)
+	}
+	if len(args) != 2 {
+		t.Fatalf("want 2 args, got %d", len(args))
+	}
+	got := map[string]interface{}{}
+	for _, a := range args {
+		got[a.Name] = a.Value
+	}
+	if got["user_id"] != nil {
+		t.Fatalf("user_id should be nil, got %v", got["user_id"])
+	}
+	if got["limit"].(int64) != 10 {
+		t.Fatalf("limit want 10, got %v", got["limit"])
+	}
+	if redacted["user_id"] != nil {
+		t.Fatalf("redacted user_id should be nil, got %v", redacted["user_id"])
+	}
+}
+
+func TestBindParams_NilRequiredRejected(t *testing.T) {
+	specs := []ParamSpec{{Name: "id", Type: "int", Required: true}}
+	if _, _, err := BindParams(specs, map[string]interface{}{"id": nil}); err == nil {
+		t.Fatalf("nil on required should error")
+	}
+}
