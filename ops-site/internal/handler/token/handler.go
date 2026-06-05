@@ -13,9 +13,9 @@ import (
 // Service 是 handler 依赖的业务服务接口（同包外定义实现）。
 type Service interface {
 	ListTokens(ctx context.Context, q TokenQueryParams) (*TokenListResponse, error)
-	DisableToken(ctx context.Context, tokenID int) error
-	EnableToken(ctx context.Context, tokenID int) error
-	UpdateQuota(ctx context.Context, tokenID, newQuota int) error
+	DisableToken(ctx context.Context, tokenID int) (int, error)
+	EnableToken(ctx context.Context, tokenID int) (int, error)
+	UpdateQuota(ctx context.Context, tokenID, newQuota int) (int, error)
 }
 
 // Handler 暴露 4 个 HTTP endpoint。
@@ -44,14 +44,15 @@ func (h *Handler) List(c *gin.Context) {
 }
 
 // writeActionHandler 是 Disable/Enable 共享的处理流程：parseID → svc 调用 → 错误映射 → 成功响应。
-// successMsg 用于 SimpleResponse.Message 文案。
-func (h *Handler) writeActionHandler(c *gin.Context, successMsg string, fn func(ctx context.Context, id int) error) {
+// fn 返回新 status；handler 把它放入 WriteResponse.Data.Status。
+func (h *Handler) writeActionHandler(c *gin.Context, fn func(ctx context.Context, id int) (int, error)) {
 	id, err := parseIDParam(c)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
 		return
 	}
-	if err := fn(c.Request.Context(), id); err != nil {
+	newStatus, err := fn(c.Request.Context(), id)
+	if err != nil {
 		status := http.StatusBadGateway
 		if errors.Is(err, ErrTokenNotFound) {
 			status = http.StatusNotFound
@@ -59,17 +60,20 @@ func (h *Handler) writeActionHandler(c *gin.Context, successMsg string, fn func(
 		c.JSON(status, gin.H{"success": false, "message": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, SimpleResponse{Success: true, Message: successMsg})
+	c.JSON(http.StatusOK, WriteResponse{
+		Success: true,
+		Data:    WriteResponseData{TokenID: id, Status: &newStatus},
+	})
 }
 
 // Disable 处理 POST /api/v1/tokens/:id/disable
 func (h *Handler) Disable(c *gin.Context) {
-	h.writeActionHandler(c, "Token disabled", h.svc.DisableToken)
+	h.writeActionHandler(c, h.svc.DisableToken)
 }
 
 // Enable 处理 POST /api/v1/tokens/:id/enable
 func (h *Handler) Enable(c *gin.Context) {
-	h.writeActionHandler(c, "Token enabled", h.svc.EnableToken)
+	h.writeActionHandler(c, h.svc.EnableToken)
 }
 
 // UpdateQuota 处理 PUT /api/v1/tokens/:id/quota
@@ -84,7 +88,8 @@ func (h *Handler) UpdateQuota(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
 		return
 	}
-	if err := h.svc.UpdateQuota(c.Request.Context(), id, *req.Quota); err != nil {
+	newQuota, err := h.svc.UpdateQuota(c.Request.Context(), id, *req.Quota)
+	if err != nil {
 		status := http.StatusBadGateway
 		if errors.Is(err, ErrTokenNotFound) {
 			status = http.StatusNotFound
@@ -92,7 +97,10 @@ func (h *Handler) UpdateQuota(c *gin.Context) {
 		c.JSON(status, gin.H{"success": false, "message": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, SimpleResponse{Success: true, Message: "Token quota updated"})
+	c.JSON(http.StatusOK, WriteResponse{
+		Success: true,
+		Data:    WriteResponseData{TokenID: id, Quota: &newQuota},
+	})
 }
 
 // parseIDParam 解析 :id 路径参数为正整数。

@@ -122,8 +122,10 @@ func TestDisableToken_BeforeContainsMaskedKey(t *testing.T) {
 	}}
 	admin := &fakeAdmin{}
 	svc := NewService(exec, admin)
-	if err := svc.DisableToken(context.Background(), 7); err != nil {
+	if status, err := svc.DisableToken(context.Background(), 7); err != nil {
 		t.Fatalf("unexpected: %v", err)
+	} else if status != 2 {
+		t.Errorf("expected new status=2, got %d", status)
 	}
 	if admin.disableCalls != 1 {
 		t.Fatalf("expected 1 admin call, got %d", admin.disableCalls)
@@ -141,7 +143,7 @@ func TestDisableToken_SnapshotMissing_SkipsAdmin(t *testing.T) {
 	admin := &fakeAdmin{}
 	svc := NewService(exec, admin)
 
-	err := svc.DisableToken(context.Background(), 9999)
+	_, err := svc.DisableToken(context.Background(), 9999)
 	if err == nil {
 		t.Fatal("expected ErrTokenNotFound, got nil")
 	}
@@ -163,8 +165,10 @@ func TestEnableToken_BeforeContainsMaskedKey(t *testing.T) {
 	admin := &fakeAdmin{}
 	svc := NewService(exec, admin)
 
-	if err := svc.EnableToken(context.Background(), 7); err != nil {
+	if status, err := svc.EnableToken(context.Background(), 7); err != nil {
 		t.Fatalf("EnableToken err=%v", err)
+	} else if status != 1 {
+		t.Errorf("expected new status=1, got %d", status)
 	}
 	if admin.enableCalls != 1 {
 		t.Errorf("expected 1 enable call, got %d", admin.enableCalls)
@@ -184,7 +188,7 @@ func TestEnableToken_RejectsExpiredStatus(t *testing.T) {
 	admin := &fakeAdmin{}
 	svc := NewService(exec, admin)
 
-	err := svc.EnableToken(context.Background(), 7)
+	_, err := svc.EnableToken(context.Background(), 7)
 	if err == nil {
 		t.Fatal("expected error for expired token, got nil")
 	}
@@ -203,7 +207,7 @@ func TestEnableToken_RejectsExhaustedStatus(t *testing.T) {
 	admin := &fakeAdmin{}
 	svc := NewService(exec, admin)
 
-	err := svc.EnableToken(context.Background(), 7)
+	_, err := svc.EnableToken(context.Background(), 7)
 	if err == nil {
 		t.Fatal("expected error for exhausted token, got nil")
 	}
@@ -222,8 +226,10 @@ func TestUpdateQuota_NewQuotaPropagated(t *testing.T) {
 	admin := &fakeAdmin{}
 	svc := NewService(exec, admin)
 
-	if err := svc.UpdateQuota(context.Background(), 7, 500); err != nil {
+	if newQ, err := svc.UpdateQuota(context.Background(), 7, 500); err != nil {
 		t.Fatalf("UpdateQuota err=%v", err)
+	} else if newQ != 500 {
+		t.Errorf("expected returned quota=500, got %d", newQ)
 	}
 	if admin.quotaCalls != 1 {
 		t.Errorf("expected 1 quota call, got %d", admin.quotaCalls)

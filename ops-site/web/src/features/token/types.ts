@@ -34,3 +34,12 @@ export interface TokenQueryParams {
 export interface UpdateQuotaRequest {
   quota: number;
 }
+
+export interface WriteResponse {
+  success: boolean;
+  data: {
+    token_id: number;
+    status?: number;
+    quota?: number;
+  };
+}
