@@ -203,8 +203,8 @@ export function HistoryPage() {
                         className="text-xs text-blue-600 hover:underline"
                         onClick={() =>
                           nav({
-                            to: '/modeltest/sessions/$sessionId' as never,
-                            params: { sessionId: String(r.id) } as never,
+                            to: '/modeltest/sessions/$sessionId',
+                            params: { sessionId: String(r.id) },
                           })
                         }
                       >
