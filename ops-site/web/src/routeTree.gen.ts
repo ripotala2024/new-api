@@ -19,6 +19,7 @@ import { Route as ChannelIndexRouteImport } from './routes/channel/index'
 import { Route as BalanceIndexRouteImport } from './routes/balance/index'
 import { Route as AuditIndexRouteImport } from './routes/audit/index'
 import { Route as ModeltestHistoryRouteImport } from './routes/modeltest/history'
+import { Route as ModeltestQuestionsRouteImport } from './routes/modeltest/questions'
 import { Route as ChannelIdRouteImport } from './routes/channel/$id'
 import { Route as AuthForbiddenRouteImport } from './routes/auth/forbidden'
 import { Route as AdminSqlTemplatesRouteImport } from './routes/_admin/sql-templates'
@@ -76,6 +77,11 @@ const ModeltestHistoryRoute = ModeltestHistoryRouteImport.update({
   path: '/modeltest/history',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ModeltestQuestionsRoute = ModeltestQuestionsRouteImport.update({
+  id: '/modeltest/questions',
+  path: '/modeltest/questions',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ChannelIdRoute = ChannelIdRouteImport.update({
   id: '/channel/$id',
   path: '/channel/$id',
@@ -121,6 +127,7 @@ export interface FileRoutesByFullPath {
   '/auth/forbidden': typeof AuthForbiddenRoute
   '/channel/$id': typeof ChannelIdRoute
   '/modeltest/history': typeof ModeltestHistoryRoute
+  '/modeltest/questions': typeof ModeltestQuestionsRoute
   '/audit/': typeof AuditIndexRoute
   '/balance/': typeof BalanceIndexRoute
   '/channel/': typeof ChannelIndexRoute
@@ -139,6 +146,7 @@ export interface FileRoutesByTo {
   '/auth/forbidden': typeof AuthForbiddenRoute
   '/channel/$id': typeof ChannelIdRoute
   '/modeltest/history': typeof ModeltestHistoryRoute
+  '/modeltest/questions': typeof ModeltestQuestionsRoute
   '/balance': typeof BalanceIndexRoute
   '/channel': typeof ChannelIndexRoute
   '/dashboard': typeof DashboardIndexRoute
@@ -158,6 +166,7 @@ export interface FileRoutesById {
   '/auth/forbidden': typeof AuthForbiddenRoute
   '/channel/$id': typeof ChannelIdRoute
   '/modeltest/history': typeof ModeltestHistoryRoute
+  '/modeltest/questions': typeof ModeltestQuestionsRoute
   '/audit/': typeof AuditIndexRoute
   '/balance/': typeof BalanceIndexRoute
   '/channel/': typeof ChannelIndexRoute
@@ -178,6 +187,7 @@ export interface FileRouteTypes {
     | '/auth/forbidden'
     | '/channel/$id'
     | '/modeltest/history'
+    | '/modeltest/questions'
     | '/audit/'
     | '/balance/'
     | '/channel/'
@@ -196,6 +206,7 @@ export interface FileRouteTypes {
     | '/auth/forbidden'
     | '/channel/$id'
     | '/modeltest/history'
+    | '/modeltest/questions'
     | '/balance'
     | '/channel'
     | '/dashboard'
@@ -214,6 +225,7 @@ export interface FileRouteTypes {
     | '/auth/forbidden'
     | '/channel/$id'
     | '/modeltest/history'
+    | '/modeltest/questions'
     | '/audit/'
     | '/balance/'
     | '/channel/'
@@ -231,6 +243,7 @@ export interface RootRouteChildren {
   AuthForbiddenRoute: typeof AuthForbiddenRoute
   ChannelIdRoute: typeof ChannelIdRoute
   ModeltestHistoryRoute: typeof ModeltestHistoryRoute
+  ModeltestQuestionsRoute: typeof ModeltestQuestionsRoute
   AuditIndexRoute: typeof AuditIndexRoute
   BalanceIndexRoute: typeof BalanceIndexRoute
   ChannelIndexRoute: typeof ChannelIndexRoute
@@ -313,6 +326,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ModeltestHistoryRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/modeltest/questions': {
+      id: '/modeltest/questions'
+      path: '/modeltest/questions'
+      fullPath: '/modeltest/questions'
+      preLoaderRoute: typeof ModeltestQuestionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/channel/$id': {
       id: '/channel/$id'
       path: '/channel/$id'
@@ -387,6 +407,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthForbiddenRoute: AuthForbiddenRoute,
   ChannelIdRoute: ChannelIdRoute,
   ModeltestHistoryRoute: ModeltestHistoryRoute,
+  ModeltestQuestionsRoute: ModeltestQuestionsRoute,
   AuditIndexRoute: AuditIndexRoute,
   BalanceIndexRoute: BalanceIndexRoute,
   ChannelIndexRoute: ChannelIndexRoute,
