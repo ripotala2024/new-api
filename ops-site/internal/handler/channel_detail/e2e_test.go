@@ -60,7 +60,7 @@ func TestE2E_ChannelDetailFlow(t *testing.T) {
 
 	// 4. 创建 handler
 	probeRepo := opsdb.NewProbeHistoryRepo(db)
-	handler := channeldetail.New(mockClient, probeRepo)
+	handler := channeldetail.New(mockClient, probeRepo, nil, nil, nil, nil)
 
 	// 5. 创建 HTTP 请求
 	gin.SetMode(gin.TestMode)
