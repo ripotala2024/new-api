@@ -3,6 +3,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+MAIN_DIR="$SCRIPT_DIR/.."
 PID_FILE="$SCRIPT_DIR/.ops-site.pid"
 LOG_FILE="$SCRIPT_DIR/.ops-site.log"
 BINARY="$SCRIPT_DIR/bin/ops-site"
@@ -17,25 +18,55 @@ cmd_start() {
   if _running; then
     echo "[ops-dev] already running (pid=$(_pid))"; return
   fi
+
+  # 启动基础设施（PG + Redis）
+  echo "[ops-dev] starting infrastructure (PG + Redis)..."
+  docker compose -f "$MAIN_DIR/docker-compose.infra.yml" up -d
+
+  # 等待 PostgreSQL 就绪（最多 60s）
+  echo "[ops-dev] waiting for PostgreSQL..."
+  local i=0
+  until docker compose -f "$MAIN_DIR/docker-compose.infra.yml" exec -T postgres pg_isready -q 2>/dev/null; do
+    i=$((i+1)); [ $i -ge 60 ] && echo "[ops-dev] PostgreSQL timeout" && exit 1
+    sleep 1
+  done
+
+  # 检查主站是否运行，未运行则启动
+  if ! curl -sf http://localhost:3000/api/status 2>/dev/null | grep -q '"success":true'; then
+    echo "[ops-dev] starting main-station (new-api)..."
+    (cd "$MAIN_DIR" && bash ./dev.sh) &
+  else
+    echo "[ops-dev] main-station already running"
+  fi
+
+  # 等待主站就绪（最多 60s）
+  echo "[ops-dev] waiting for main-station..."
+  i=0
+  until curl -sf http://localhost:3000/api/status 2>/dev/null | grep -q '"success":true'; do
+    i=$((i+1)); [ $i -ge 60 ] && echo "[ops-dev] main-station timeout" && exit 1
+    sleep 1
+  done
+
   # 杀掉占用端口的进程
   local port; port=$(grep OPS_SITE_PORT .env 2>/dev/null | cut -d= -f2 | tr -d ' ')
-  port="${port:-3001}"
+  port="${port:-3002}"
   local occupying; occupying=$(lsof -ti ":$port" 2>/dev/null || true)
   if [ -n "$occupying" ]; then
     echo "[ops-dev] killing process(es) on port $port: $occupying"
     echo "$occupying" | xargs kill -9 2>/dev/null || true
     sleep 1
   fi
-  _build_go
+
   _build_fe
   _sync_dist
+  _build_go
   echo "[ops-dev] starting ops-site (backend + embedded frontend)..."
   nohup "$BINARY" serve >> "$LOG_FILE" 2>&1 &
   echo $! > "$PID_FILE"
   sleep 1
   if _running; then
     echo "[ops-dev] started (pid=$(cat "$PID_FILE"))"
-    echo "[ops-dev] backend: http://localhost:3001"
+    echo "[ops-dev] backend: http://localhost:3002"
     echo "[ops-dev] log: $LOG_FILE"
   else
     echo "[ops-dev] FAILED to start, check $LOG_FILE"; tail -20 "$LOG_FILE"; exit 1
@@ -56,7 +87,7 @@ cmd_restart() { cmd_stop; sleep 1; cmd_start; }
 cmd_status() {
   if _running; then
     echo "[ops-dev] running (pid=$(_pid))"
-    curl -sf http://localhost:3001/health | python3 -m json.tool 2>/dev/null || true
+    curl -sf http://localhost:3002/health | python3 -m json.tool 2>/dev/null || true
   else
     echo "[ops-dev] stopped"
   fi
@@ -65,8 +96,9 @@ cmd_status() {
 cmd_log() { tail -f "$LOG_FILE"; }
 
 cmd_build() {
-  _build_go
   _build_fe
+  _sync_dist
+  _build_go
   echo "[ops-dev] build complete → $BINARY"
 }
 
