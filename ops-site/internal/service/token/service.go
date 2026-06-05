@@ -134,60 +134,70 @@ func asString(v any) string {
 	return ""
 }
 
-// DisableToken 禁用令牌：先取 before 快照（含脱敏 key），再调 adminclient
-// after 传空串，由 adminclient 内部 writeWithAudit 三联机制记录 success/failure。
-func (s *Service) DisableToken(ctx context.Context, tokenID int) error {
+// writeAction 是写动作的统一模板：lock → snapshot → 调用 admin。
+// preflight 在 snapshot 之后、admin 调用之前执行（如 EnableToken 的 status 校验）；返回 error 中止流程。
+// adminCall 接收已序列化的 before JSON，自行决定调哪个 admin API。
+func (s *Service) writeAction(ctx context.Context, tokenID int, preflight func(beforeJSON string) error, adminCall func(beforeJSON string) error) error {
 	unlock := s.lockToken(tokenID)
 	defer unlock()
 	before, err := s.snapshotToken(ctx, tokenID)
 	if err != nil {
 		return err
 	}
-	if err := s.admin.DisableTokenWithSnapshot(ctx, tokenID, before, "", "manual disable"); err != nil {
-		return fmt.Errorf("admin disable: %w", err)
+	if preflight != nil {
+		if err := preflight(before); err != nil {
+			return err
+		}
 	}
-	return nil
+	return adminCall(before)
+}
+
+// DisableToken 禁用令牌：先取 before 快照（含脱敏 key），再调 adminclient
+// after 传空串，由 adminclient 内部 writeWithAudit 三联机制记录 success/failure。
+func (s *Service) DisableToken(ctx context.Context, tokenID int) error {
+	return s.writeAction(ctx, tokenID, nil, func(before string) error {
+		if err := s.admin.DisableTokenWithSnapshot(ctx, tokenID, before, "", "manual disable"); err != nil {
+			return fmt.Errorf("admin disable: %w", err)
+		}
+		return nil
+	})
 }
 
 // EnableToken 启用令牌（status=1）。
 // C5: 仅允许 2→1（disabled→enabled）；status=3 (expired) / 4 (exhausted)
 // 由主站基于业务规则恢复（重置过期/补额度），ops-site 不直接覆盖。
 func (s *Service) EnableToken(ctx context.Context, tokenID int) error {
-	unlock := s.lockToken(tokenID)
-	defer unlock()
-	before, err := s.snapshotToken(ctx, tokenID)
-	if err != nil {
-		return err
-	}
-
-	var snap map[string]any
-	if err := json.Unmarshal([]byte(before), &snap); err == nil {
-		if status, ok := snap["status"].(float64); ok {
-			switch int(status) {
-			case constant.TokenStatusExpired:
-				return fmt.Errorf("cannot enable expired token %d (status=%d); reset expiry first", tokenID, constant.TokenStatusExpired)
-			case constant.TokenStatusExhausted:
-				return fmt.Errorf("cannot enable exhausted token %d (status=%d); update quota first", tokenID, constant.TokenStatusExhausted)
-			}
+	preflight := func(before string) error {
+		var snap map[string]any
+		if err := json.Unmarshal([]byte(before), &snap); err != nil {
+			return nil
 		}
+		status, ok := snap["status"].(float64)
+		if !ok {
+			return nil
+		}
+		switch int(status) {
+		case constant.TokenStatusExpired:
+			return fmt.Errorf("cannot enable expired token %d (status=%d); reset expiry first", tokenID, constant.TokenStatusExpired)
+		case constant.TokenStatusExhausted:
+			return fmt.Errorf("cannot enable exhausted token %d (status=%d); update quota first", tokenID, constant.TokenStatusExhausted)
+		}
+		return nil
 	}
-
-	if err := s.admin.EnableTokenWithSnapshot(ctx, tokenID, before, "", "manual enable"); err != nil {
-		return fmt.Errorf("admin enable: %w", err)
-	}
-	return nil
+	return s.writeAction(ctx, tokenID, preflight, func(before string) error {
+		if err := s.admin.EnableTokenWithSnapshot(ctx, tokenID, before, "", "manual enable"); err != nil {
+			return fmt.Errorf("admin enable: %w", err)
+		}
+		return nil
+	})
 }
 
 // UpdateQuota 修改令牌额度。
 func (s *Service) UpdateQuota(ctx context.Context, tokenID int, newQuota int) error {
-	unlock := s.lockToken(tokenID)
-	defer unlock()
-	before, err := s.snapshotToken(ctx, tokenID)
-	if err != nil {
-		return err
-	}
-	if err := s.admin.UpdateTokenQuotaWithSnapshot(ctx, tokenID, newQuota, before, ""); err != nil {
-		return fmt.Errorf("admin update quota: %w", err)
-	}
-	return nil
+	return s.writeAction(ctx, tokenID, nil, func(before string) error {
+		if err := s.admin.UpdateTokenQuotaWithSnapshot(ctx, tokenID, newQuota, before, ""); err != nil {
+			return fmt.Errorf("admin update quota: %w", err)
+		}
+		return nil
+	})
 }
