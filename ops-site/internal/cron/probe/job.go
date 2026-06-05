@@ -14,6 +14,8 @@ import (
 // ChannelCache 渠道缓存接口
 type ChannelCache interface {
 	GetEnabled(ctx context.Context) ([]*channelcache.Channel, error)
+	// Invalidate 立即清空缓存，下次读取时强制回源（disabler/restore 写动作后调用）。
+	Invalidate()
 }
 
 // ProbeRepo 探活仓储接口

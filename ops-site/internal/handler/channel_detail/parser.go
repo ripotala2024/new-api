@@ -2,30 +2,56 @@
 package channeldetail
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/cron/probe"
+	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 )
 
-// parseSystemMetadata 从 sqlexecclient 查询结果解析系统侧元数据
-// 输入：map[string]interface{} from sqlexecclient QueryResult
-func parseSystemMetadata(row map[string]interface{}) *SystemMetadata {
+// channelRow 与 channels_get_by_id 模板的 SELECT 列严格对齐（用于 ScanRows）。
+type channelRow struct {
+	ID       int64  `gorm:"column:id"`
+	Name     string `gorm:"column:name"`
+	Type     int64  `gorm:"column:type"`
+	BaseURL  string `gorm:"column:base_url"`
+	Group    string `gorm:"column:group"`
+	Models   string `gorm:"column:models"`
+	Priority int64  `gorm:"column:priority"`
+	Weight   int64  `gorm:"column:weight"`
+}
+
+// parseSystemMetadata 从 sqlexecclient QueryResult 安全解析系统侧元数据。
+// 使用 ScanRows 避免裸类型断言 panic（C2 修复）。
+func parseSystemMetadata(result *sqlexecclient.QueryResult) (*SystemMetadata, error) {
+	if result == nil {
+		return nil, fmt.Errorf("result is nil")
+	}
+	var rows []channelRow
+	if _, err := sqlexecclient.ScanRows(result, &rows); err != nil {
+		return nil, fmt.Errorf("scan channel row: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("no rows returned")
+	}
+
+	r := rows[0]
 	meta := &SystemMetadata{
-		ID:       int(row["id"].(float64)),
-		Name:     row["name"].(string),
-		Type:     int(row["type"].(float64)),
-		BaseURL:  row["base_url"].(string),
-		Group:    row["group"].(string),
-		Priority: int(row["priority"].(float64)),
-		Weight:   int(row["weight"].(float64)),
+		ID:       int(r.ID),
+		Name:     r.Name,
+		Type:     int(r.Type),
+		BaseURL:  r.BaseURL,
+		Group:    r.Group,
+		Priority: int(r.Priority),
+		Weight:   int(r.Weight),
 	}
 
 	// 解析 models 字段（逗号分隔字符串 → []string）
-	if modelsStr, ok := row["models"].(string); ok && modelsStr != "" {
-		meta.Models = strings.Split(modelsStr, ",")
+	if r.Models != "" {
+		meta.Models = strings.Split(r.Models, ",")
 	}
 
-	return meta
+	return meta, nil
 }
 
 // parseUpstreamMetadata 从 probe_history.metadata_json 解析上游侧元数据
