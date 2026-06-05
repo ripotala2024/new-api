@@ -35,6 +35,8 @@ func (m *mockChannelCache) GetEnabled(ctx context.Context) ([]*channelcache.Chan
 	return m.channels, nil
 }
 
+func (m *mockChannelCache) Invalidate() {}
+
 // mockProbeRepo 模拟探活仓储（内存存储）
 type mockProbeRepo struct {
 	mu      sync.Mutex

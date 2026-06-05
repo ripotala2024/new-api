@@ -10,13 +10,16 @@ import (
 
 	"github.com/QuantumNous/new-api/ops-site/internal/audit"
 	svc "github.com/QuantumNous/new-api/ops-site/internal/service/portal"
+	"github.com/QuantumNous/new-api/ops-site/internal/service/urlvalidator"
 )
 
 type Handler struct {
 	svc *svc.Service
 }
 
-func New(db *gorm.DB) *Handler { return &Handler{svc: svc.New(db)} }
+func New(db *gorm.DB, mode urlvalidator.Mode) *Handler {
+	return &Handler{svc: svc.New(db, mode)}
+}
 
 type createReq struct {
 	Name         string `json:"name"          binding:"required,min=1,max=64"`

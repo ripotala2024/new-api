@@ -29,13 +29,13 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/server"
 	"github.com/QuantumNous/new-api/ops-site/internal/service/archive"
 	"github.com/QuantumNous/new-api/ops-site/internal/service/balancepoll"
+	portalsvc "github.com/QuantumNous/new-api/ops-site/internal/service/portal"
 	"github.com/QuantumNous/new-api/ops-site/internal/service/selfcheck"
+	"github.com/QuantumNous/new-api/ops-site/internal/service/urlvalidator"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/adminclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/providerclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 	"github.com/spf13/cobra"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
 )
 
 var rootCmd = &cobra.Command{
@@ -211,19 +211,10 @@ var serveCmd = &cobra.Command{
 			return fmt.Errorf("register probe_error_aggregation: %w", err)
 		}
 
-		// 主站错误聚合（仅在 MainStationDSN 配置时注册）
-		if cfg.MainStationDSN != "" {
-			mainDB, err := gorm.Open(postgres.Open(cfg.MainStationDSN), &gorm.Config{})
-			if err != nil {
-				return fmt.Errorf("open mainstation db: %w", err)
-			}
-			// 限制主站 PG 连接池，避免多 ops-site 实例耗尽主站连接
-			if sqlDB, err := mainDB.DB(); err == nil {
-				sqlDB.SetMaxOpenConns(2)
-				sqlDB.SetMaxIdleConns(1)
-				sqlDB.SetConnMaxLifetime(5 * time.Minute)
-			}
-			mainStationSource := erroraggr.NewMainStationSource(mainDB)
+		// 主站错误聚合（走 sqlexecclient HTTP，不再直连 PG）。
+		// 无 admin token 时 client==nil，跳过注册（与 schema-assert 的兜底语义一致）。
+		if client != nil {
+			mainStationSource := erroraggr.NewMainStationSource(client)
 			mainErrAggJob := erroraggr.NewMainStationJob(erroraggr.Dependencies{
 				DB:            db,
 				Source:        mainStationSource,
@@ -240,9 +231,9 @@ var serveCmd = &cobra.Command{
 			}); err != nil {
 				return fmt.Errorf("register mainstation_error_aggregation: %w", err)
 			}
-			log.Printf("[ops-site] mainstation_error_aggregation job registered (dsn configured)")
+			log.Printf("[ops-site] mainstation_error_aggregation job registered (sqlexecclient)")
 		} else {
-			log.Printf("[ops-site] mainstation_error_aggregation skipped (OPS_SITE_MAIN_STATION_DSN not set)")
+			log.Printf("[ops-site] mainstation_error_aggregation skipped (no admin token)")
 		}
 
 		// 注册 balance_poll 任务 (Story 3.1 + 3.3)
@@ -325,6 +316,16 @@ var serveCmd = &cobra.Command{
 		// 4. router 装配
 		router := server.NewRouter(cfg, db, client, probeRepo, prober, probeHistoryRepo, adminClient, channelCache)
 		log.Printf("[ops-site] router ready")
+
+		// 4.1 启动期 portal_link 数据扫描：把违反新 SSRF 规则的旧链接禁用并写审计（C11 follow-up）
+		rescanCtx, rescanCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		rescanRes := portalsvc.RescanAndDisableInvalid(rescanCtx, db, portalValidatorMode(cfg))
+		rescanCancel()
+		log.Printf("[ops-site] portal_link rescan: scanned=%d disabled=%d errors=%d",
+			rescanRes.Scanned, rescanRes.Disabled, len(rescanRes.Errors))
+		for _, e := range rescanRes.Errors {
+			log.Printf("[ops-site] portal_link rescan error: %v", e)
+		}
 
 		// 5. 监听（带 graceful shutdown）
 		addr := fmt.Sprintf(":%d", cfg.Port)
@@ -480,6 +481,14 @@ func parseBackoffMs(s string) []int {
 		}
 	}
 	return result
+}
+
+// portalValidatorMode 与 server.urlValidatorMode 同源；这里复制一份避免循环依赖。
+func portalValidatorMode(cfg *config.Config) urlvalidator.Mode {
+	if cfg.IsDev() {
+		return urlvalidator.ModeDev
+	}
+	return urlvalidator.ModeProd
 }
 
 func main() {

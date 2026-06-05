@@ -27,6 +27,7 @@ import (
 	errorservice "github.com/QuantumNous/new-api/ops-site/internal/service/errors"
 	modeltestsvc "github.com/QuantumNous/new-api/ops-site/internal/service/modeltest"
 	tokenservice "github.com/QuantumNous/new-api/ops-site/internal/service/token"
+	"github.com/QuantumNous/new-api/ops-site/internal/service/urlvalidator"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/adminclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/modeltestclient"
 	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
@@ -80,7 +81,7 @@ func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Cli
 	apiV1 := router.Group("/api/v1")
 	apiV1.Use(middleware.MainStationAuth(cfg))
 
-	portalH := portalhandler.New(db)
+	portalH := portalhandler.New(db, urlValidatorMode(cfg))
 	apiV1.GET("/portal-links", portalH.List)
 	apiV1.POST("/portal-links", portalH.Create)
 	apiV1.PUT("/portal-links/:id", portalH.Update)
@@ -151,4 +152,13 @@ func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Cli
 	apiV1.PUT("/tokens/:id/quota", tokenH.UpdateQuota)
 
 	return router
+}
+
+// urlValidatorMode 把 ops-site mode 映射为 urlvalidator.Mode。
+// 对应 ops-site CLAUDE.md 铁律 #9：prod 严格私网/loopback 拒绝，dev 仅拒云元数据。
+func urlValidatorMode(cfg *config.Config) urlvalidator.Mode {
+	if cfg.IsDev() {
+		return urlvalidator.ModeDev
+	}
+	return urlvalidator.ModeProd
 }

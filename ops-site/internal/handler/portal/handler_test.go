@@ -14,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/ops-site/internal/audit"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
+	"github.com/QuantumNous/new-api/ops-site/internal/service/urlvalidator"
 )
 
 func setup(t *testing.T) (*gin.Engine, *gorm.DB) {
@@ -29,7 +30,7 @@ func setup(t *testing.T) (*gin.Engine, *gorm.DB) {
 	// audit.Write 使用全局 db，测试中必须注入
 	audit.Init(db)
 	r := gin.New()
-	h := New(db)
+	h := New(db, urlvalidator.ModeDev)
 	r.GET("/api/v1/portal-links", h.List)
 	r.POST("/api/v1/portal-links", h.Create)
 	r.PUT("/api/v1/portal-links/:id", h.Update)

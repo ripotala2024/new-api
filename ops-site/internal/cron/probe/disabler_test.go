@@ -29,10 +29,19 @@ func (m *mockAdminClientForDisabler) DisableChannel(ctx context.Context, channel
 }
 
 // Mock ChannelCache (for Disabler tests)
-type mockDisablerChannelCache struct{}
+type mockDisablerChannelCache struct {
+	invalidateCalls int
+	mu              sync.Mutex
+}
 
 func (m *mockDisablerChannelCache) GetEnabled(ctx context.Context) ([]*channelcache.Channel, error) {
 	return nil, nil
+}
+
+func (m *mockDisablerChannelCache) Invalidate() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.invalidateCalls++
 }
 
 // Mock Auditor
@@ -116,9 +125,14 @@ func TestDisablerSuccess(t *testing.T) {
 		t.Errorf("Expected 1 alert, got %d", len(mockAlert.alerts))
 	}
 	mockAlert.mu.Unlock()
-}
 
-// TestDisablerRetrySuccess 测试第二次重试成功
+	// C4: 成功路径必须失效一次缓存
+	mockCache.mu.Lock()
+	if mockCache.invalidateCalls != 1 {
+		t.Errorf("Expected 1 cache.Invalidate call on success, got %d", mockCache.invalidateCalls)
+	}
+	mockCache.mu.Unlock()
+}
 func TestDisablerRetrySuccess(t *testing.T) {
 	attempts := 0
 	mockClient := &mockAdminClientForDisabler{
@@ -160,9 +174,14 @@ func TestDisablerRetrySuccess(t *testing.T) {
 		t.Errorf("Expected audit action=disable (not disable_failed), got %v", mockAud.logs)
 	}
 	mockAud.mu.Unlock()
-}
 
-// TestDisablerAllRetryFailed 测试 3 次全失败
+	// C4: 重试最终成功也只 invalidate 一次（不在每次重试都失效）
+	mockCache.mu.Lock()
+	if mockCache.invalidateCalls != 1 {
+		t.Errorf("Expected exactly 1 cache.Invalidate after retry-then-success, got %d", mockCache.invalidateCalls)
+	}
+	mockCache.mu.Unlock()
+}
 func TestDisablerAllRetryFailed(t *testing.T) {
 	mockClient := &mockAdminClientForDisabler{
 		disableFunc: func(ctx context.Context, channelID int, reason string) error {
@@ -208,6 +227,13 @@ func TestDisablerAllRetryFailed(t *testing.T) {
 		t.Errorf("Expected alert severity=error, got %s", mockAlert.alerts[0].Severity)
 	}
 	mockAlert.mu.Unlock()
+
+	// C4: 全部重试失败时不应失效缓存（不污染缓存状态）
+	mockCache.mu.Lock()
+	if mockCache.invalidateCalls != 0 {
+		t.Errorf("Expected 0 cache.Invalidate call on all-failed, got %d", mockCache.invalidateCalls)
+	}
+	mockCache.mu.Unlock()
 }
 
 // TestDisablerQueueFull 测试队列满处理
