@@ -14,20 +14,16 @@
       "SQLType": "text"
     },
     {
-      "Name": "original_password",
-      "SQLType": "text"
-    },
-    {
       "Name": "display_name",
       "SQLType": "text"
     },
     {
       "Name": "role",
-      "SQLType": "integer"
+      "SQLType": "bigint"
     },
     {
       "Name": "status",
-      "SQLType": "integer"
+      "SQLType": "bigint"
     },
     {
       "Name": "email",
@@ -54,24 +50,20 @@
       "SQLType": "text"
     },
     {
-      "Name": "verification_code",
-      "SQLType": "text"
-    },
-    {
       "Name": "access_token",
       "SQLType": "character"
     },
     {
       "Name": "quota",
-      "SQLType": "integer"
+      "SQLType": "bigint"
     },
     {
       "Name": "used_quota",
-      "SQLType": "integer"
+      "SQLType": "bigint"
     },
     {
       "Name": "request_count",
-      "SQLType": "integer"
+      "SQLType": "bigint"
     },
     {
       "Name": "group",
@@ -87,23 +79,23 @@
     },
     {
       "Name": "aff_count",
-      "SQLType": "integer"
+      "SQLType": "bigint"
     },
     {
       "Name": "aff_quota",
-      "SQLType": "integer"
+      "SQLType": "bigint"
     },
     {
       "Name": "aff_history",
-      "SQLType": "integer"
+      "SQLType": "bigint"
     },
     {
       "Name": "inviter_id",
-      "SQLType": "integer"
+      "SQLType": "bigint"
     },
     {
       "Name": "deleted_at",
-      "SQLType": "text"
+      "SQLType": "timestamp with time zone"
     },
     {
       "Name": "linux_do_id",

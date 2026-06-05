@@ -21,12 +21,11 @@ var ns = gormschema.NamingStrategy{}
 //   - string  (无 type tag)                                                  → text
 //   - string  (gorm:"type:varchar(N)")                                       → character varying
 //   - bool                                                                   → boolean
-//   - float32                                                                → real
-//   - float64                                                                → double precision
-//   - time.Time / *time.Time                                                 → timestamp without time zone
+//   - float32 / float64                                                      → numeric (GORM PG 实测)
+//   - time.Time / *time.Time / gorm.DeletedAt                                → timestamp with time zone
 //   - []byte  / []uint8                                                      → bytea
 //
-// 不映射 integer（PG 4 字节）— 主站 4 表内不出现该类型。
+// 不映射 integer（PG 4 字节）— 主站 4 表内不出现该类型；写了 gorm:"type:int" 也是 bigint。
 func SpecFromGormModel(model interface{}) TableSpec {
 	rt := reflect.TypeOf(model)
 	if rt.Kind() == reflect.Ptr {
@@ -99,7 +98,7 @@ func parseGormTag(raw string) gormTag {
 	for _, part := range strings.Split(raw, ";") {
 		p := strings.TrimSpace(part)
 		switch {
-		case p == "-":
+		case p == "-", p == "-:all", p == "-:migration":
 			t.ignore = true
 		case p == "->":
 			t.readOnly = true
@@ -135,9 +134,12 @@ func mapGoTypeToPG(rt reflect.Type, tag gormTag) string {
 		rt = rt.Elem()
 	}
 
-	// time.Time / *time.Time 单独处理
+	// time.Time / *time.Time / gorm.DeletedAt 单独处理（PG GORM 默认 timestamptz）
 	if rt == reflect.TypeOf(time.Time{}) {
-		return "timestamp without time zone"
+		return "timestamp with time zone"
+	}
+	if rt.PkgPath() == "gorm.io/gorm" && rt.Name() == "DeletedAt" {
+		return "timestamp with time zone"
 	}
 
 	switch rt.Kind() {
@@ -146,10 +148,9 @@ func mapGoTypeToPG(rt reflect.Type, tag gormTag) string {
 		return "bigint"
 	case reflect.Bool:
 		return "boolean"
-	case reflect.Float32:
-		return "real"
-	case reflect.Float64:
-		return "double precision"
+	case reflect.Float32, reflect.Float64:
+		// GORM PG dialect 把 float64 / float32 默认建为 numeric（实测 channels.balance）
+		return "numeric"
 	case reflect.String:
 		return "text"
 	case reflect.Slice:
@@ -165,6 +166,10 @@ func mapGoTypeToPG(rt reflect.Type, tag gormTag) string {
 }
 
 // normalizePGType 把 gorm tag 里写的类型片段归一化成 information_schema.data_type 风格。
+//
+// 注意：GORM PG dialect 把 Go int + `gorm:"type:int"` 也建成 bigint（PG 实测）。
+// 这里把 `type:int` / `type:int4` / `type:integer` 统一归一为 bigint，避免误报漂移。
+// 真正想要 PG `integer`（4字节）的代码必须显式写 `gorm:"type:int4"` —— 主站 4 表无此用法。
 func normalizePGType(custom string) string {
 	c := strings.ToLower(strings.TrimSpace(custom))
 	switch {
@@ -174,18 +179,23 @@ func normalizePGType(custom string) string {
 		return "character"
 	case c == "text":
 		return "text"
-	case c == "bigint", c == "int8":
+	case c == "bigint", c == "int8", c == "integer", c == "int", c == "int4":
 		return "bigint"
-	case c == "integer", c == "int4", c == "int":
-		return "integer"
+	case c == "smallint", c == "int2":
+		return "smallint"
 	case c == "boolean", c == "bool":
 		return "boolean"
-	case c == "double precision", c == "float8":
-		return "double precision"
+	case c == "double precision", c == "float8", c == "float", c == "float64":
+		// GORM PG dialect 默认 float64 → numeric；详见 mapGoTypeToPG
+		return "numeric"
 	case c == "real", c == "float4":
 		return "real"
+	case c == "numeric", strings.HasPrefix(c, "numeric"), strings.HasPrefix(c, "decimal"):
+		return "numeric"
 	case c == "bytea":
 		return "bytea"
+	case strings.HasPrefix(c, "timestamptz"), strings.HasPrefix(c, "timestamp with time zone"):
+		return "timestamp with time zone"
 	case strings.HasPrefix(c, "timestamp"):
 		return "timestamp without time zone"
 	}
