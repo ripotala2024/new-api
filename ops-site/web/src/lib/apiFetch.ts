@@ -1,6 +1,5 @@
 import { notify } from './notify'
-
-const MAIN_STATION_URL = import.meta.env.VITE_MAIN_STATION_URL || 'http://localhost:3000'
+import { MAIN_STATION_URL } from './env'
 
 // apiFetch 是带主站凭据透传的 fetch 包装。签名与原生 fetch 一致，
 // 替换裸 fetch 调用即可。统一注入 Authorization + New-Api-User，

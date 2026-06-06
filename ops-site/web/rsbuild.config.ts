@@ -13,6 +13,15 @@ export default defineConfig(({ envMode }) => {
     env.rawPublicVars.VITE_REACT_APP_SERVER_URL ||
     'http://localhost:3000'
 
+  // 主站登录页地址（浏览器侧 401/403 跳转目标）。
+  // dev: 主站前端在 5173；prod: 单端口 (3000/3001)，由 .env 覆盖。
+  // 注：rsbuild 默认只把 PUBLIC_ 前缀变量注入 client，VITE_ 不会自动进 import.meta.env，
+  // 必须经下方 source.define 显式注入，否则前端永远拿不到。
+  const mainStationUrl =
+    process.env.VITE_MAIN_STATION_URL ||
+    env.rawPublicVars.VITE_MAIN_STATION_URL ||
+    'http://localhost:5173'
+
   const isProd = envMode === 'production'
   const devProxy = Object.fromEntries(
     (['/api', '/mj', '/pg'] as const).map((key) => [
@@ -53,6 +62,11 @@ export default defineConfig(({ envMode }) => {
     source: {
       entry: {
         index: './src/main.tsx',
+      },
+      // rsbuild 默认仅注入 PUBLIC_ 前缀到 client；这里手动把主站地址注入
+      // import.meta.env.VITE_MAIN_STATION_URL，供 lib/env.ts 读取。
+      define: {
+        'import.meta.env.VITE_MAIN_STATION_URL': JSON.stringify(mainStationUrl),
       },
     },
     resolve: {
