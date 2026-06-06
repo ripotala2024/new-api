@@ -1,13 +1,12 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { ShieldAlert } from 'lucide-react'
+import { MAIN_STATION_URL } from '@/lib/env'
 
 export const Route = createFileRoute('/auth/forbidden')({
   component: ForbiddenPage,
 })
 
 function ForbiddenPage() {
-  const mainStationURL = import.meta.env.VITE_MAIN_STATION_URL || 'http://localhost:3000'
-
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
       <div className="max-w-md w-full bg-white rounded-lg shadow-lg p-8 text-center">
@@ -19,7 +18,7 @@ function ForbiddenPage() {
           请联系系统管理员升级权限。
         </p>
         <a
-          href={`${mainStationURL}/user/profile`}
+          href={`${MAIN_STATION_URL}/user/profile`}
           className="inline-block px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
         >
           前往个人中心

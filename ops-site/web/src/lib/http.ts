@@ -1,7 +1,6 @@
 import axios, { type AxiosError } from 'axios'
 import { notify } from './notify'
-
-const MAIN_STATION_URL = import.meta.env.VITE_MAIN_STATION_URL || 'http://localhost:3000'
+import { MAIN_STATION_URL } from './env'
 
 export const http = axios.create({
   baseURL: '/api/v1',
