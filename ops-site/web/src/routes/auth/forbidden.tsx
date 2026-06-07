@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { ShieldAlert } from 'lucide-react'
-import { MAIN_STATION_URL } from '@/lib/env'
+import { BASE_PATH } from '@/lib/env'
 
 export const Route = createFileRoute('/auth/forbidden')({
   component: ForbiddenPage,
@@ -15,13 +15,13 @@ function ForbiddenPage() {
         <p className="text-slate-600 mb-6">
           您需要管理员角色才能访问 ops-site。
           <br />
-          请联系系统管理员升级权限。
+          请使用管理员账号的令牌登录，或联系系统管理员升级权限。
         </p>
         <a
-          href={`${MAIN_STATION_URL}/user/profile`}
+          href={`${BASE_PATH}/auth/login`}
           className="inline-block px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
         >
-          前往个人中心
+          返回登录页
         </a>
       </div>
     </div>

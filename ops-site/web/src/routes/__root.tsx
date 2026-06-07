@@ -1,4 +1,4 @@
-import { createRootRoute, Link, Outlet } from '@tanstack/react-router'
+import { createRootRoute, Link, Outlet, useNavigate } from '@tanstack/react-router'
 import { TanStackRouterDevtools } from '@tanstack/router-devtools'
 import {
   LayoutDashboard,
@@ -10,7 +10,9 @@ import {
   ScrollText,
   Activity,
   Link2,
+  LogOut,
 } from 'lucide-react'
+import { clearCredentials } from '@/lib/auth'
 import '../styles/global.css'
 
 const businessNavItems = [
@@ -36,6 +38,13 @@ export const Route = createRootRoute({
 })
 
 function RootLayout() {
+  const navigate = useNavigate()
+
+  function handleLogout() {
+    clearCredentials()
+    navigate({ to: '/auth/login' })
+  }
+
   return (
     <div className="flex h-screen bg-slate-50">
       <aside className="w-64 bg-white border-r border-slate-200 flex flex-col">
@@ -66,8 +75,16 @@ function RootLayout() {
       </aside>
 
       <div className="flex-1 flex flex-col overflow-hidden">
-        <header className="h-14 bg-white border-b border-slate-200 flex items-center px-6">
+        <header className="h-14 bg-white border-b border-slate-200 flex items-center justify-between px-6">
           <span className="text-sm text-slate-600">ops-site V1 开发环境</span>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-red-600 transition-colors"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>退出</span>
+          </button>
         </header>
         <main className="flex-1 overflow-auto p-6">
           <Outlet />

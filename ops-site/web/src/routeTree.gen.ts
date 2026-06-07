@@ -21,6 +21,7 @@ import { Route as AuditIndexRouteImport } from './routes/audit/index'
 import { Route as ModeltestQuestionsRouteImport } from './routes/modeltest/questions'
 import { Route as ModeltestHistoryRouteImport } from './routes/modeltest/history'
 import { Route as ChannelIdRouteImport } from './routes/channel/$id'
+import { Route as AuthLoginRouteImport } from './routes/auth/login'
 import { Route as AuthForbiddenRouteImport } from './routes/auth/forbidden'
 import { Route as AdminSqlTemplatesRouteImport } from './routes/_admin/sql-templates'
 import { Route as AdminPortalLinksRouteImport } from './routes/_admin/portal-links'
@@ -88,6 +89,11 @@ const ChannelIdRoute = ChannelIdRouteImport.update({
   path: '/channel/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthLoginRoute = AuthLoginRouteImport.update({
+  id: '/auth/login',
+  path: '/auth/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthForbiddenRoute = AuthForbiddenRouteImport.update({
   id: '/auth/forbidden',
   path: '/auth/forbidden',
@@ -133,6 +139,7 @@ export interface FileRoutesByFullPath {
   '/portal-links': typeof AdminPortalLinksRoute
   '/sql-templates': typeof AdminSqlTemplatesRoute
   '/auth/forbidden': typeof AuthForbiddenRoute
+  '/auth/login': typeof AuthLoginRoute
   '/channel/$id': typeof ChannelIdRoute
   '/modeltest/history': typeof ModeltestHistoryRoute
   '/modeltest/questions': typeof ModeltestQuestionsRoute
@@ -153,6 +160,7 @@ export interface FileRoutesByTo {
   '/portal-links': typeof AdminPortalLinksRoute
   '/sql-templates': typeof AdminSqlTemplatesRoute
   '/auth/forbidden': typeof AuthForbiddenRoute
+  '/auth/login': typeof AuthLoginRoute
   '/channel/$id': typeof ChannelIdRoute
   '/modeltest/history': typeof ModeltestHistoryRoute
   '/modeltest/questions': typeof ModeltestQuestionsRoute
@@ -174,6 +182,7 @@ export interface FileRoutesById {
   '/_admin/portal-links': typeof AdminPortalLinksRoute
   '/_admin/sql-templates': typeof AdminSqlTemplatesRoute
   '/auth/forbidden': typeof AuthForbiddenRoute
+  '/auth/login': typeof AuthLoginRoute
   '/channel/$id': typeof ChannelIdRoute
   '/modeltest/history': typeof ModeltestHistoryRoute
   '/modeltest/questions': typeof ModeltestQuestionsRoute
@@ -196,6 +205,7 @@ export interface FileRouteTypes {
     | '/portal-links'
     | '/sql-templates'
     | '/auth/forbidden'
+    | '/auth/login'
     | '/channel/$id'
     | '/modeltest/history'
     | '/modeltest/questions'
@@ -216,6 +226,7 @@ export interface FileRouteTypes {
     | '/portal-links'
     | '/sql-templates'
     | '/auth/forbidden'
+    | '/auth/login'
     | '/channel/$id'
     | '/modeltest/history'
     | '/modeltest/questions'
@@ -236,6 +247,7 @@ export interface FileRouteTypes {
     | '/_admin/portal-links'
     | '/_admin/sql-templates'
     | '/auth/forbidden'
+    | '/auth/login'
     | '/channel/$id'
     | '/modeltest/history'
     | '/modeltest/questions'
@@ -254,6 +266,7 @@ export interface RootRouteChildren {
   AdminRoute: typeof AdminRouteWithChildren
   BalanceRoute: typeof BalanceRoute
   AuthForbiddenRoute: typeof AuthForbiddenRoute
+  AuthLoginRoute: typeof AuthLoginRoute
   ChannelIdRoute: typeof ChannelIdRoute
   ModeltestHistoryRoute: typeof ModeltestHistoryRoute
   ModeltestQuestionsRoute: typeof ModeltestQuestionsRoute
@@ -352,6 +365,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChannelIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/auth/login': {
+      id: '/auth/login'
+      path: '/auth/login'
+      fullPath: '/auth/login'
+      preLoaderRoute: typeof AuthLoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/auth/forbidden': {
       id: '/auth/forbidden'
       path: '/auth/forbidden'
@@ -427,6 +447,7 @@ const rootRouteChildren: RootRouteChildren = {
   AdminRoute: AdminRouteWithChildren,
   BalanceRoute: BalanceRoute,
   AuthForbiddenRoute: AuthForbiddenRoute,
+  AuthLoginRoute: AuthLoginRoute,
   ChannelIdRoute: ChannelIdRoute,
   ModeltestHistoryRoute: ModeltestHistoryRoute,
   ModeltestQuestionsRoute: ModeltestQuestionsRoute,
