@@ -1,0 +1,161 @@
+import { useState } from 'react'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { KeyRound, User, Globe, LogIn } from 'lucide-react'
+import { http } from '@/lib/http'
+import { notify } from '@/lib/notify'
+import { saveCredentials, clearCredentials } from '@/lib/auth'
+
+export const Route = createFileRoute('/auth/login')({
+  component: LoginPage,
+  validateSearch: (search: Record<string, unknown>): { redirect?: string } => ({
+    redirect: typeof search.redirect === 'string' ? search.redirect : undefined,
+  }),
+})
+
+// 轻量探活：命中 MainStationAuth，验证凭据有效且 role>=10。
+// cron-jobs 是只读 GET，无副作用，适合做鉴权探针。
+const PROBE_PATH = '/cron-jobs'
+
+function LoginPage() {
+  const navigate = useNavigate()
+  const { redirect } = Route.useSearch()
+  const target = redirect || '/dashboard'
+
+  const [token, setToken] = useState('')
+  const [uid, setUid] = useState('')
+  const [mainStationURL, setMainStationURL] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [probing, setProbing] = useState(false)
+
+  // 令牌登录：写凭据 → 探活 → 成功跳转 / 失败回滚。
+  async function handleTokenLogin(e: React.FormEvent) {
+    e.preventDefault()
+    if (!token.trim() || !uid.trim()) {
+      notify.error('请填写管理员令牌和用户 ID')
+      return
+    }
+    setSubmitting(true)
+    saveCredentials(token.trim(), uid.trim(), mainStationURL.trim() || undefined)
+    try {
+      await http.get(PROBE_PATH)
+      notify.success('登录成功')
+      navigate({ to: target })
+    } catch (err) {
+      // 登录页内拦截器对 401/403 静默返回（不跳转、不弹 notify），由这里统一处理：
+      // 回滚刚写入的凭据并给出针对性提示。
+      clearCredentials()
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 403) {
+        notify.error('该令牌对应账号不是管理员（需 role>=10）')
+      } else if (status === 401) {
+        notify.error('令牌无效或用户 ID 不匹配，请检查后重试')
+      } else {
+        notify.error('登录校验失败，请稍后重试')
+      }
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  // cookie 回退：不写令牌，直接探活。若浏览器已带主站 cookie，MainStationAuth 放行。
+  async function handleCookieLogin() {
+    setProbing(true)
+    clearCredentials()
+    try {
+      await http.get(PROBE_PATH)
+      notify.success('已通过主站会话登录')
+      navigate({ to: target })
+    } catch {
+      // 拦截器已处理 401 提示
+    } finally {
+      setProbing(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-50 flex items-center justify-center p-6">
+      <div className="w-full max-w-md bg-white rounded-xl shadow-lg p-8">
+        <div className="text-center mb-6">
+          <div className="w-14 h-14 rounded-full bg-blue-50 flex items-center justify-center mx-auto mb-3">
+            <LogIn className="w-7 h-7 text-blue-600" />
+          </div>
+          <h1 className="text-2xl font-bold text-slate-900">ops-site 登录</h1>
+          <p className="text-sm text-slate-500 mt-1">
+            粘贴主站管理员令牌进入运维门户
+          </p>
+        </div>
+
+        <form onSubmit={handleTokenLogin} className="space-y-4">
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">
+              管理员令牌
+            </label>
+            <div className="relative">
+              <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <input
+                type="password"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                autoComplete="off"
+                placeholder="主站 个人中心 → 安全设置 → 系统访问令牌"
+                className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-sm"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">
+              用户 ID
+            </label>
+            <div className="relative">
+              <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <input
+                type="text"
+                inputMode="numeric"
+                value={uid}
+                onChange={(e) => setUid(e.target.value)}
+                placeholder="主站个人中心可见的用户 ID"
+                className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-sm"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">
+              主站地址 <span className="text-slate-400 font-normal">（选填，仅独立调试）</span>
+            </label>
+            <div className="relative">
+              <Globe className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <input
+                type="text"
+                value={mainStationURL}
+                onChange={(e) => setMainStationURL(e.target.value)}
+                placeholder="留空走同域反代"
+                className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-sm"
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed text-sm font-medium"
+          >
+            {submitting ? '校验中...' : '登录'}
+          </button>
+        </form>
+
+        <div className="mt-4 pt-4 border-t border-slate-100 text-center">
+          <button
+            type="button"
+            onClick={handleCookieLogin}
+            disabled={probing}
+            className="text-sm text-slate-500 hover:text-blue-600 transition-colors disabled:opacity-60"
+          >
+            {probing ? '检测中...' : '我已登录主站，直接进入'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
