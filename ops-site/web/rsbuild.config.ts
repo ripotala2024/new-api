@@ -22,6 +22,13 @@ export default defineConfig(({ envMode }) => {
     env.rawPublicVars.VITE_MAIN_STATION_URL ||
     'http://localhost:5173'
 
+  // ops-site 在主站域名下的挂载子路径（同域反代）。资源/路由/API 全部带此前缀，
+  // 避免与主站 /static、/api 撞车。须与 nginx location 一致。
+  const basePath =
+    process.env.VITE_BASE_PATH ||
+    env.rawPublicVars.VITE_BASE_PATH ||
+    '/ops'
+
   const isProd = envMode === 'production'
   const devProxy = Object.fromEntries(
     (['/api', '/mj', '/pg'] as const).map((key) => [
@@ -63,10 +70,11 @@ export default defineConfig(({ envMode }) => {
       entry: {
         index: './src/main.tsx',
       },
-      // rsbuild 默认仅注入 PUBLIC_ 前缀到 client；这里手动把主站地址注入
-      // import.meta.env.VITE_MAIN_STATION_URL，供 lib/env.ts 读取。
+      // rsbuild 默认仅注入 PUBLIC_ 前缀到 client；这里手动把主站地址 / 挂载子路径
+      // 注入 import.meta.env.*，供 lib/env.ts 读取。
       define: {
         'import.meta.env.VITE_MAIN_STATION_URL': JSON.stringify(mainStationUrl),
+        'import.meta.env.VITE_BASE_PATH': JSON.stringify(basePath),
       },
     },
     resolve: {
@@ -86,6 +94,9 @@ export default defineConfig(({ envMode }) => {
       // Production optimizations
       minify: isProd,
       target: 'web',
+      // 资源 URL 前缀，与 basePath 一致：产物引用变成 /ops/static/...，
+      // nginx 剥掉 /ops 前缀后转给 ops-site 后端（后端仍认 /static）。
+      assetPrefix: basePath,
       distPath: {
         root: 'dist',
       },

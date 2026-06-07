@@ -10,3 +10,8 @@
 // fallback 默认 5173 对齐本地开发，未配 .env 时仍可跳转。
 export const MAIN_STATION_URL =
   import.meta.env.VITE_MAIN_STATION_URL || 'http://localhost:5173'
+
+// ops-site 在主站域名下的挂载子路径（同域反代）。
+// 资源/路由/API 全部带此前缀，避免与主站 /static、/api 撞车。须与 nginx location 一致。
+// 取值来源同上，经 rsbuild source.define 注入。
+export const BASE_PATH = import.meta.env.VITE_BASE_PATH || '/ops'
