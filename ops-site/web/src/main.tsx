@@ -6,9 +6,10 @@ import { Toaster } from 'sonner'
 
 // Import the generated route tree
 import { routeTree } from './routeTree.gen'
+import { BASE_PATH } from './lib/env'
 
 // Create a new router instance
-const router = createRouter({ routeTree })
+const router = createRouter({ routeTree, basepath: BASE_PATH })
 
 // Register the router instance for type safety
 declare module '@tanstack/react-router' {
