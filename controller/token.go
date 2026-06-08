@@ -463,3 +463,225 @@ func applyAdminTokenPolicy(c *gin.Context, token *model.Token) bool {
 	}
 	return true
 }
+
+// buildMaskedTokenResponsesForAdmin 管理员视图：复用 buildMaskedTokenResponses + 批量填充 username
+func buildMaskedTokenResponsesForAdmin(tokens []*model.Token) []*model.Token {
+	if len(tokens) == 0 {
+		return []*model.Token{}
+	}
+
+	// 复用现有逻辑：填充 dept_name + 掩码 key
+	maskedTokens := buildMaskedTokenResponses(tokens)
+
+	// 收集 userId 去重
+	userIdMap := make(map[int]bool)
+	for _, token := range maskedTokens {
+		if token.UserId > 0 {
+			userIdMap[token.UserId] = true
+		}
+	}
+
+	userIds := make([]int, 0, len(userIdMap))
+	for id := range userIdMap {
+		userIds = append(userIds, id)
+	}
+
+	// 批量查 username（避免 N+1）
+	idToName, err := model.GetUsernamesByIds(userIds)
+	if err != nil {
+		common.SysLog("failed to get usernames: " + err.Error())
+		idToName = make(map[int]string)
+	}
+
+	// 填充 username
+	for _, token := range maskedTokens {
+		if name, ok := idToName[token.UserId]; ok {
+			token.Username = name
+		}
+	}
+
+	return maskedTokens
+}
+
+// requireAdmin 显式校验管理员角色（路由层 AdminAuth 已校验，此处双重确认）
+func requireAdmin(c *gin.Context) bool {
+	if c.GetInt("role") < common.RoleAdminUser {
+		common.ApiErrorI18n(c, i18n.MsgUnauthorized)
+		return false
+	}
+	return true
+}
+
+// GetAllTokensAdmin 管理员查询所有用户的令牌列表（分页）
+func GetAllTokensAdmin(c *gin.Context) {
+	if !requireAdmin(c) {
+		return
+	}
+
+	pageInfo := common.GetPageQuery(c)
+	tokens, err := model.GetAllTokensForAdmin(pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	total, _ := model.CountAllTokens()
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(buildMaskedTokenResponsesForAdmin(tokens))
+	common.ApiSuccess(c, pageInfo)
+}
+
+// SearchAllTokensAdmin 管理员多维搜索所有用户令牌
+func SearchAllTokensAdmin(c *gin.Context) {
+	if !requireAdmin(c) {
+		return
+	}
+
+	keyword := c.Query("keyword")
+	tokenQ := c.Query("token")
+	username := c.Query("username")
+	group := c.Query("group")
+
+	var status *int
+	if statusStr := c.Query("status"); statusStr != "" {
+		if s, err := strconv.Atoi(statusStr); err == nil {
+			status = &s
+		}
+	}
+
+	pageInfo := common.GetPageQuery(c)
+
+	params := model.AdminTokenSearchParams{
+		Keyword:  keyword,
+		Token:    tokenQ,
+		Username: username,
+		Status:   status,
+		Group:    group,
+	}
+
+	tokens, total, err := model.SearchAllTokensForAdmin(params, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(buildMaskedTokenResponsesForAdmin(tokens))
+	common.ApiSuccess(c, pageInfo)
+}
+
+// UpdateTokenAdmin 管理员跨用户更新令牌（不校验 userId 匹配）
+func UpdateTokenAdmin(c *gin.Context) {
+	if !requireAdmin(c) {
+		return
+	}
+
+	statusOnly := c.Query("status_only")
+	token := model.Token{}
+	if err := c.ShouldBindJSON(&token); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	if len(token.Name) > 50 {
+		common.ApiErrorI18n(c, i18n.MsgTokenNameTooLong)
+		return
+	}
+
+	if !token.UnlimitedQuota {
+		if token.RemainQuota < 0 {
+			common.ApiErrorI18n(c, i18n.MsgTokenQuotaNegative)
+			return
+		}
+		maxQuotaValue := int((1000000000 * common.QuotaPerUnit))
+		if token.RemainQuota > maxQuotaValue {
+			common.ApiErrorI18n(c, i18n.MsgTokenQuotaExceedMax, map[string]any{"Max": maxQuotaValue})
+			return
+		}
+	}
+
+	// 跨用户读取（不带 userId 约束）
+	cleanToken, err := model.GetTokenById(token.Id)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	if token.Status == common.TokenStatusEnabled {
+		if cleanToken.Status == common.TokenStatusExpired && cleanToken.ExpiredTime <= common.GetTimestamp() && cleanToken.ExpiredTime != -1 {
+			common.ApiErrorI18n(c, i18n.MsgTokenExpiredCannotEnable)
+			return
+		}
+		if cleanToken.Status == common.TokenStatusExhausted && cleanToken.RemainQuota <= 0 && !cleanToken.UnlimitedQuota {
+			common.ApiErrorI18n(c, i18n.MsgTokenExhaustedCannotEable)
+			return
+		}
+	}
+
+	if statusOnly != "" {
+		cleanToken.Status = token.Status
+	} else {
+		// 管理员策略字段（管理员调用必通过）
+		if !applyAdminTokenPolicy(c, &token) {
+			return
+		}
+		// 部门额度校验
+		deptId := token.DeptId
+		if deptId == 0 {
+			deptId = cleanToken.DeptId
+		}
+		if deptId > 0 && !token.UnlimitedQuota && token.RemainQuota > 0 {
+			if err := validateTokenQuotaAgainstDept(c, deptId, cleanToken.Id, token.RemainQuota); err != nil {
+				return
+			}
+		}
+		cleanToken.Name = token.Name
+		cleanToken.ExpiredTime = token.ExpiredTime
+		cleanToken.RemainQuota = token.RemainQuota
+		cleanToken.UnlimitedQuota = token.UnlimitedQuota
+		cleanToken.ModelLimitsEnabled = token.ModelLimitsEnabled
+		cleanToken.ModelLimits = token.ModelLimits
+		cleanToken.AllowIps = token.AllowIps
+		cleanToken.Group = token.Group
+		cleanToken.CrossGroupRetry = token.CrossGroupRetry
+		cleanToken.DeptId = token.DeptId
+		cleanToken.Remark = token.Remark
+		cleanToken.RPMLimit = token.RPMLimit
+		cleanToken.ChannelRouteEnabled = token.ChannelRouteEnabled
+		cleanToken.ChannelRouteId = token.ChannelRouteId
+	}
+
+	if err := cleanToken.Update(); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    buildMaskedTokenResponse(cleanToken),
+	})
+}
+
+// DeleteTokenAdmin 管理员跨用户删除令牌
+func DeleteTokenAdmin(c *gin.Context) {
+	if !requireAdmin(c) {
+		return
+	}
+
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	if err := model.DeleteTokenByIdForAdmin(id); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+	})
+}
