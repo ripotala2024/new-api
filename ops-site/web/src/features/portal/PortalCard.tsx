@@ -3,7 +3,8 @@ import { Globe } from 'lucide-react';
 import type { PortalLink } from '@/api/portalLinks';
 
 export function PortalCard({ link }: { link: PortalLink }) {
-  const Icon = (Icons as any)[link.icon || ''] ?? Globe;
+  const iconMap = Icons as unknown as Record<string, React.ComponentType<{ className?: string }>>;
+  const Icon = iconMap[link.icon || ''] ?? Globe;
   const target = link.open_mode === 'same_tab' ? '_self' : '_blank';
   const rel = target === '_blank' ? 'noopener noreferrer' : undefined;
   return (

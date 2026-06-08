@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { UpstreamStation, balanceApi } from '../../api/balanceApi';
+import { type UpstreamStation, balanceApi } from '../../api/balanceApi';
 
 interface ThresholdEditModalProps {
   station: UpstreamStation;

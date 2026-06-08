@@ -44,7 +44,7 @@ function SessionDetailPage() {
     modeltestApi
       .getSession(Number(sessionId))
       .then((r) => setDet(r.data))
-      .catch((e: any) => setLoadError(e?.message ?? '加载失败'));
+      .catch((e: unknown) => setLoadError((e as Error)?.message ?? '加载失败'));
   }, [sessionId]);
 
   // 克隆会话并导航到新会话详情
@@ -62,8 +62,8 @@ function SessionDetailPage() {
         to: '/modeltest/sessions/$sessionId',
         params: { sessionId: String(r.data.session_id) },
       });
-    } catch (e: any) {
-      notify.error(e?.message ?? '克隆失败');
+    } catch (e: unknown) {
+      notify.error((e as Error)?.message ?? '克隆失败');
     }
   };
 
@@ -73,8 +73,8 @@ function SessionDetailPage() {
     try {
       const r = await modeltestApi.revealKey(det.session.id);
       notify.success(`API Key: ${r.data.api_key}（有效期至 ${r.data.valid_until}）`);
-    } catch (e: any) {
-      notify.error(e?.message ?? '获取明文 Key 失败');
+    } catch (e: unknown) {
+      notify.error((e as Error)?.message ?? '获取明文 Key 失败');
     }
   };
 

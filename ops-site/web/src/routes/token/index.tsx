@@ -9,7 +9,7 @@ import { confirm } from '@/lib/confirm';
 import { notify } from '@/lib/notify';
 import type { TokenDTO, TokenQueryParams } from '@/features/token/types';
 
-interface SearchSchema extends Partial<TokenQueryParams> {}
+type SearchSchema = Partial<TokenQueryParams>;
 
 export const Route = createFileRoute('/token/')({
   validateSearch: (s: Record<string, unknown>): SearchSchema => ({

@@ -1,4 +1,4 @@
-import { UpstreamStation } from '../../api/balanceApi';
+import { type UpstreamStation } from '../../api/balanceApi';
 import './balance.css';
 
 interface StationCardProps {

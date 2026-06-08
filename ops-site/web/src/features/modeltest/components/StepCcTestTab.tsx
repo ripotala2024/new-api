@@ -64,7 +64,7 @@ export function StepCcTestTab({
     try {
       await navigator.clipboard.writeText(text);
       notify.success(`${label} 已复制`);
-    } catch (e: unknown) {
+    } catch {
       notify.error('复制失败，请手动复制');
     }
   };
