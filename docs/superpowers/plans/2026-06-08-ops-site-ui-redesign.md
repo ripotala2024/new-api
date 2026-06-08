@@ -1301,4 +1301,116 @@ git add ops-site/web/src/features/channel
 git commit -m "feat(ops-site): 渠道管理页改用统一组件（StatCard/FilterBar/DataTable/分页）"
 ```
 
-<!-- CHUNK_10_END_CONTINUE_BELOW -->
+## Task 13: 令牌管理页改用新组件
+
+**Files:**
+- Modify: `ops-site/web/src/features/token/components/TokenTable.tsx`
+- Modify: `ops-site/web/src/features/token/components/TokenFilterBar.tsx`
+- Modify: `ops-site/web/src/routes/token/index.tsx`
+- Delete: `ops-site/web/src/features/token/components/Pagination.tsx`（被通用 Pagination 替代）
+
+**现状:** 令牌页后端已分页（`page`/`page_size` 在 URL search），用虚拟 grid `TokenTable`、专属 `Pagination`、专属 `TokenFilterBar`。`TokenDrawer` 已存在保留。改造目标：FilterBar 统一化、TokenTable 换 DataTable（前端对当前页排序）、Pagination 换通用版、新增 StatCardGroup（按状态：全部/启用/禁用，点击设 `status` search 参数）。`confirm`/`notify` 调用与 `useDisableToken`/`useEnableToken` 保留。
+
+**关键:** 令牌可能上万条，DataTable 在令牌页传当前页数据（≤page_size，默认 50），无需虚拟滚动；删除 `react-virtual` 用法。排序仅对当前页（设计已确认）。
+
+- [ ] **Step 1: 改 TokenTable 为基于 DataTable 的列定义**
+
+```tsx
+// src/features/token/components/TokenTable.tsx
+import type { ColumnDef, SortingState } from '@tanstack/react-table';
+import { DataTable } from '@/components/composite/DataTable';
+import { TokenStatus } from '../constants';
+import type { TokenDTO } from '../types';
+
+interface Props {
+  rows: TokenDTO[];
+  loading?: boolean;
+  sorting: SortingState;
+  onSortingChange: (s: SortingState) => void;
+  onDisable: (t: TokenDTO) => void;
+  onEnable: (t: TokenDTO) => void;
+  onOpenDetail: (t: TokenDTO) => void;
+}
+
+export function TokenTable({ rows, loading, sorting, onSortingChange, onDisable, onEnable, onOpenDetail }: Props) {
+  const columns: ColumnDef<TokenDTO>[] = [
+    { accessorKey: 'key', header: 'Token', cell: ({ row }) => <span className="font-mono text-xs">{row.original.key}</span> },
+    { accessorKey: 'username', header: '用户',
+      cell: ({ row }) => <span>{row.original.username} <span className="text-slate-400">(#{row.original.user_id})</span></span> },
+    { accessorKey: 'status', header: '状态', enableSorting: true,
+      cell: ({ row }) => row.original.status === TokenStatus.Enabled
+        ? <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs text-green-700">启用</span>
+        : <span className="rounded-full bg-slate-200 px-2 py-0.5 text-xs text-slate-600">禁用</span> },
+    { accessorKey: 'quota', header: '额度', enableSorting: true,
+      cell: ({ row }) => <span>{row.original.used_quota.toLocaleString()} / {row.original.quota.toLocaleString()}</span> },
+    { accessorKey: 'created_time', header: '创建时间', enableSorting: true,
+      cell: ({ row }) => <span className="text-slate-500">{new Date(row.original.created_time * 1000).toLocaleString('zh-CN')}</span> },
+    { id: 'actions', header: '操作', enableSorting: false,
+      cell: ({ row }) => (
+        <div className="flex gap-1">
+          {row.original.status === TokenStatus.Enabled
+            ? <button className="rounded border px-2 py-0.5 text-xs text-red-600" onClick={() => onDisable(row.original)}>禁用</button>
+            : <button className="rounded border px-2 py-0.5 text-xs text-green-700" onClick={() => onEnable(row.original)}>启用</button>}
+          <button className="rounded border px-2 py-0.5 text-xs" onClick={() => onOpenDetail(row.original)}>详情</button>
+        </div>
+      ) },
+  ];
+  return (
+    <DataTable
+      columns={columns} data={rows} rowKey={(t) => t.id}
+      sorting={sorting} onSortingChange={onSortingChange}
+      loading={loading} emptyMessage="无令牌记录"
+    />
+  );
+}
+```
+
+- [ ] **Step 2: 改 TokenFilterBar 用通用 FilterBar**
+
+把现有 `TokenFilterBar` 内部布局替换为 `<FilterBar search={...} selects={...}>`，对外 `onSubmit` 接口保持不变（`token/index.tsx` 调用点不改）。状态下拉用 selects：全部/启用(1)/禁用(2)。
+
+- [ ] **Step 3: 改 token/index.tsx 装配**
+
+- 加 `const [sorting, setSorting] = useState<SortingState>([])` 传给 TokenTable
+- `import { Pagination } from '@/components/composite/Pagination'`（替换原 token 专属版 import）
+- 加 StatCardGroup：全部/启用/禁用，点击 `updateSearch({ status })`
+- 删除 `data.total > 5000` 黄条改为 DataTable 上方提示条（保留阈值逻辑）
+
+- [ ] **Step 4: 删除专属 Pagination 并改回归测试**
+
+删除 `features/token/components/Pagination.tsx`。若有引用它的测试，改指向通用组件。
+
+- [ ] **Step 5: 运行令牌相关测试**
+
+Run: `bun run test -- src/features/token`
+Expected: PASS（`TokenActionsForm.test` 等保持绿；如断言依赖旧 DOM 结构则同步更新）。
+
+- [ ] **Step 6: dev 自查对照原型**
+
+Run: `bun run dev`，打开令牌管理页对照 `prototypes/html/令牌管理.html`：StatCard、搜索、当前页排序、分页、禁用→真模态确认（非 window.confirm）→Toast、详情抽屉。确认后停 dev。
+
+- [ ] **Step 7: 提交**
+
+```bash
+git add -A ops-site/web/src/features/token ops-site/web/src/routes/token
+git commit -m "feat(ops-site): 令牌管理页改用统一组件 + 真模态确认"
+```
+
+## Task 14: 阶段 2 收尾 gate
+
+- [ ] **Step 1: typecheck + lint + test 全量**
+
+Run: `bun run typecheck && bun run lint && bun run test`
+Expected: 全 PASS。
+
+- [ ] **Step 2: dev 双页交叉核对**
+
+Run: `bun run dev`，渠道页与令牌页并排对照原型，确认两页风格统一、五分区结构齐备、所有缺失功能（搜索/排序/分页/模态/抽屉/Toast）均工作。
+
+- [ ] **Step 3: 提交（若有修复）**
+
+```bash
+git add -A ops-site/web && git commit -m "chore(ops-site): 阶段 2 样板页收尾 gate"
+```
+
+<!-- CHUNK_11_END_CONTINUE_BELOW -->
