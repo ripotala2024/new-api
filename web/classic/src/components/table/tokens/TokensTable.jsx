@@ -50,8 +50,11 @@ const TokensTable = (tokensData) => {
     setShowEdit,
     refresh,
     groupRatios,
+    view,
     t,
   } = tokensData;
+
+  const showOwner = view === 'all';
 
   // Get all columns
   const columns = useMemo(() => {
@@ -69,6 +72,7 @@ const TokensTable = (tokensData) => {
       setShowEdit,
       refresh,
       groupRatios,
+      showOwner,
     });
   }, [
     t,
@@ -84,6 +88,7 @@ const TokensTable = (tokensData) => {
     setShowEdit,
     refresh,
     groupRatios,
+    showOwner,
   ]);
 
   // Handle compact mode by removing fixed positioning

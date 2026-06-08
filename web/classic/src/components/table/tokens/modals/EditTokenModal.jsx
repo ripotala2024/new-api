@@ -73,6 +73,7 @@ const EditTokenModal = (props) => {
   const [showQuotaInput, setShowQuotaInput] = useState(false);
   const isEdit = props.editingToken.id !== undefined;
   const isAdminUser = isAdmin();
+  const adminView = !!props.adminView && isAdminUser;
   const [channels, setChannels] = useState([]);
   const [channelSearching, setChannelSearching] = useState(false);
   const [channelRouteOn, setChannelRouteOn] = useState(false);
@@ -282,34 +283,45 @@ const EditTokenModal = (props) => {
 
   const loadToken = async () => {
     setLoading(true);
-    let res = await API.get(`/api/token/${props.editingToken.id}`);
-    const { success, message, data } = res.data;
-    if (success) {
-      if (data.expired_time !== -1) {
-        data.expired_time = timestamp2string(data.expired_time);
-      }
-      if (data.model_limits !== '') {
-        data.model_limits = data.model_limits.split(',');
-      } else {
-        data.model_limits = [];
-      }
-      data.remain_amount = Number(
-        quotaToDisplayAmount(data.remain_quota || 0).toFixed(6),
-      );
-      // Admin policy normalization
-      data.rpm_limit = Number(data.rpm_limit || 0);
-      data.channel_route_id = Number(data.channel_route_id || 0);
-      data.channel_route_enabled =
-        Boolean(data.channel_route_enabled) || data.channel_route_id > 0;
-      if (formApiRef.current) {
-        formApiRef.current.setValues({ ...getInitValues(), ...data });
-      }
-      setChannelRouteOn(!!data.channel_route_enabled);
-      if (isAdminUser && data.channel_route_id > 0) {
-        ensureChannelOption(data.channel_route_id);
-      }
+    let data;
+    if (adminView) {
+      // 管理员视图：后端无单条跨用户 GET，直接用列表行数据回填
+      data = { ...props.editingToken };
     } else {
-      showError(message);
+      let res = await API.get(`/api/token/${props.editingToken.id}`);
+      const { success, message, data: resData } = res.data;
+      if (!success) {
+        showError(message);
+        setLoading(false);
+        return;
+      }
+      data = resData;
+    }
+    if (data.expired_time !== -1) {
+      data.expired_time = timestamp2string(data.expired_time);
+    }
+    if (data.model_limits !== '' && data.model_limits != null) {
+      data.model_limits =
+        typeof data.model_limits === 'string'
+          ? data.model_limits.split(',')
+          : data.model_limits;
+    } else {
+      data.model_limits = [];
+    }
+    data.remain_amount = Number(
+      quotaToDisplayAmount(data.remain_quota || 0).toFixed(6),
+    );
+    // Admin policy normalization
+    data.rpm_limit = Number(data.rpm_limit || 0);
+    data.channel_route_id = Number(data.channel_route_id || 0);
+    data.channel_route_enabled =
+      Boolean(data.channel_route_enabled) || data.channel_route_id > 0;
+    if (formApiRef.current) {
+      formApiRef.current.setValues({ ...getInitValues(), ...data });
+    }
+    setChannelRouteOn(!!data.channel_route_enabled);
+    if (isAdminUser && data.channel_route_id > 0) {
+      ensureChannelOption(data.channel_route_id);
     }
     setLoading(false);
   };
@@ -392,7 +404,7 @@ const EditTokenModal = (props) => {
           return;
         }
       }
-      let res = await API.put(`/api/token/`, {
+      let res = await API.put(adminView ? `/api/token/all` : `/api/token/`, {
         ...localInputs,
         id: parseInt(props.editingToken.id),
       });

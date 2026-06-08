@@ -26,6 +26,7 @@ import {
   showError,
   showSuccess,
   encodeToBase64,
+  isAdmin,
 } from '../../helpers';
 import { ITEMS_PER_PAGE } from '../../constants';
 import { useTableCompactMode } from '../common/useTableCompactMode';
@@ -49,6 +50,14 @@ export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
   const [searching, setSearching] = useState(false);
   const [searchMode, setSearchMode] = useState(false); // 是否处于搜索结果视图
 
+  // 视图: 'my' = 当前用户的令牌; 'all' = 管理员视图全平台令牌
+  const userIsAdmin = isAdmin();
+  const [view, setViewState] = useState('my');
+  const setView = (next) => {
+    if (!userIsAdmin && next === 'all') return;
+    setViewState(next);
+  };
+
   // Selection state
   const [selectedKeys, setSelectedKeys] = useState([]);
 
@@ -70,6 +79,8 @@ export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
   const formInitValues = {
     searchKeyword: '',
     searchToken: '',
+    searchUsername: '',
+    searchGroup: '',
   };
 
   // Get form values helper function
@@ -78,6 +89,8 @@ export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
     return {
       searchKeyword: formValues.searchKeyword || '',
       searchToken: formValues.searchToken || '',
+      searchUsername: formValues.searchUsername || '',
+      searchGroup: formValues.searchGroup || '',
     };
   };
 
@@ -104,7 +117,11 @@ export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
   const loadTokens = async (page = 1, size = pageSize) => {
     setLoading(true);
     setSearchMode(false);
-    const res = await API.get(`/api/token/?p=${page}&size=${size}`);
+    const url =
+      view === 'all'
+        ? `/api/token/all?p=${page}&size=${size}`
+        : `/api/token/?p=${page}&size=${size}`;
+    const res = await API.get(url);
     const { success, message, data } = res.data;
     if (success) {
       syncPageData(data);
@@ -275,17 +292,30 @@ export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
     setLoading(true);
     let data = { id };
     let res;
+    const adminView = view === 'all';
     switch (action) {
       case 'delete':
-        res = await API.delete(`/api/token/${id}/`);
+        res = await API.delete(
+          adminView ? `/api/token/all/${id}` : `/api/token/${id}/`,
+        );
         break;
       case 'enable':
         data.status = 1;
-        res = await API.put('/api/token/?status_only=true', data);
+        res = await API.put(
+          adminView
+            ? '/api/token/all?status_only=true'
+            : '/api/token/?status_only=true',
+          data,
+        );
         break;
       case 'disable':
         data.status = 2;
-        res = await API.put('/api/token/?status_only=true', data);
+        res = await API.put(
+          adminView
+            ? '/api/token/all?status_only=true'
+            : '/api/token/?status_only=true',
+          data,
+        );
         break;
     }
     const { success, message } = res.data;
@@ -309,7 +339,35 @@ export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
     const normalizedSize =
       Number.isInteger(size) && size > 0 ? size : pageSize;
 
-    const { searchKeyword, searchToken } = getFormValues();
+    const { searchKeyword, searchToken, searchUsername, searchGroup } =
+      getFormValues();
+
+    if (view === 'all') {
+      const noFilter =
+        searchKeyword === '' &&
+        searchToken === '' &&
+        searchUsername === '' &&
+        searchGroup === '';
+      if (noFilter) {
+        setSearchMode(false);
+        await loadTokens(1);
+        return;
+      }
+      setSearching(true);
+      const res = await API.get(
+        `/api/token/all/search?keyword=${encodeURIComponent(searchKeyword)}&token=${encodeURIComponent(searchToken)}&username=${encodeURIComponent(searchUsername)}&group=${encodeURIComponent(searchGroup)}&p=${normalizedPage}&size=${normalizedSize}`,
+      );
+      const { success, message, data } = res.data;
+      if (success) {
+        setSearchMode(true);
+        syncPageData(data);
+      } else {
+        showError(message);
+      }
+      setSearching(false);
+      return;
+    }
+
     if (searchKeyword === '' && searchToken === '') {
       setSearchMode(false);
       await loadTokens(1);
@@ -443,6 +501,10 @@ export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
 
   // Initialize data
   useEffect(() => {
+    setSelectedKeys([]);
+    if (formApi) {
+      formApi.reset();
+    }
     loadTokens(1)
       .then()
       .catch((reason) => {
@@ -459,7 +521,7 @@ export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
         }
       })
       .catch(() => {});
-  }, [pageSize]);
+  }, [pageSize, view]);
 
   return {
     // Basic state
@@ -470,6 +532,11 @@ export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
     pageSize,
     searching,
     groupRatios,
+
+    // View state
+    view,
+    setView,
+    userIsAdmin,
 
     // Selection state
     selectedKeys,

@@ -27,6 +27,7 @@ const TokensFilters = ({
   searchTokens,
   loading,
   searching,
+  showAdminFilters = false,
   t,
 }) => {
   // Handle form reset and immediate search
@@ -77,6 +78,32 @@ const TokensFilters = ({
             size='small'
           />
         </div>
+
+        {showAdminFilters && (
+          <>
+            <div className='relative w-full md:w-56'>
+              <Form.Input
+                field='searchUsername'
+                prefix={<IconSearch />}
+                placeholder={t('用户名')}
+                showClear
+                pure
+                size='small'
+              />
+            </div>
+
+            <div className='relative w-full md:w-56'>
+              <Form.Input
+                field='searchGroup'
+                prefix={<IconSearch />}
+                placeholder={t('分组')}
+                showClear
+                pure
+                size='small'
+              />
+            </div>
+          </>
+        )}
 
         <div className='flex gap-2 w-full md:w-auto'>
           <Button
