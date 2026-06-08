@@ -64,7 +64,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { DateTimePicker } from '@/components/datetime-picker'
 import { MultiSelect } from '@/components/multi-select'
-import { createApiKey, updateApiKey, getApiKey } from '../api'
+import { createApiKey, updateApiKey, updateApiKeyAdmin, getApiKey } from '../api'
 import { ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import {
   getApiKeyFormSchema,
@@ -124,10 +124,11 @@ export function ApiKeysMutateDrawer({
 }: ApiKeyMutateDrawerProps) {
   const { t } = useTranslation()
   const isUpdate = !!currentRow
-  const { triggerRefresh } = useApiKeys()
+  const { triggerRefresh, view } = useApiKeys()
   const { status } = useStatus()
   const userRole = useAuthStore((s) => s.auth.user?.role)
   const isAdmin = !!userRole && userRole >= 10
+  const useAdminEndpoint = view === 'all' && isAdmin
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [adminPolicyOpen, setAdminPolicyOpen] = useState(false)
@@ -197,10 +198,15 @@ export function ApiKeysMutateDrawer({
       const basePayload = transformFormDataToPayload(data)
 
       if (isUpdate && currentRow) {
-        const result = await updateApiKey({
-          ...basePayload,
-          id: currentRow.id,
-        })
+        const result = useAdminEndpoint
+          ? await updateApiKeyAdmin({
+              ...basePayload,
+              id: currentRow.id,
+            })
+          : await updateApiKey({
+              ...basePayload,
+              id: currentRow.id,
+            })
         if (result.success) {
           toast.success(t(SUCCESS_MESSAGES.API_KEY_UPDATED))
           onOpenChange(false)
