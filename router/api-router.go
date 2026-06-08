@@ -280,6 +280,16 @@ func SetApiRouter(router *gin.Engine) {
 			tokenRoute.POST("/batch/keys", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.GetTokenKeysBatch)
 		}
 
+		// 管理员专用：全局 Token 管理（跨用户查询/编辑/删除）
+		tokenAdminRoute := apiRouter.Group("/token")
+		tokenAdminRoute.Use(middleware.AdminAuth())
+		{
+			tokenAdminRoute.GET("/all", controller.GetAllTokensAdmin)
+			tokenAdminRoute.GET("/all/search", middleware.SearchRateLimit(), controller.SearchAllTokensAdmin)
+			tokenAdminRoute.PUT("/all", controller.UpdateTokenAdmin)
+			tokenAdminRoute.DELETE("/all/:id", controller.DeleteTokenAdmin)
+		}
+
 		tokenDeptRoute := apiRouter.Group("/token-dept")
 		tokenDeptRoute.Use(middleware.UserAuth())
 		{
