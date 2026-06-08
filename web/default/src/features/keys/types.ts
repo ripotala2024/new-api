@@ -49,6 +49,9 @@ export const apiKeySchema = z.object({
   rpm_limit: z.number().int().nonnegative().optional().default(0),
   channel_route_enabled: z.boolean().optional().default(false),
   channel_route_id: z.number().int().nonnegative().optional().default(0),
+  // ----- 管理员"所有令牌"视图字段（后端在 admin 接口下才填充） -----
+  user_id: z.number().int().optional().default(0),
+  username: z.string().nullish().default(''),
 })
 
 export type ApiKey = z.infer<typeof apiKeySchema>
