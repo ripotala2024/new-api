@@ -1,3 +1,4 @@
+import { Fragment, type ReactNode } from 'react';
 import {
   flexRender, getCoreRowModel, getSortedRowModel,
   useReactTable, type ColumnDef, type SortingState,
@@ -16,11 +17,16 @@ interface DataTableProps<T> {
   emptyMessage?: string;
   onRetry?: () => void;
   error?: boolean;
+  // 受控展开行：调用方决定哪一行展开并提供子行内容。
+  // 触发 UI 由调用方在列定义里自行放置（按钮/整行点击均可）。
+  expandedKey?: string | number | null;
+  renderSubRow?: (row: T) => ReactNode;
 }
 
 export function DataTable<T>({
   columns, data, rowKey, sorting, onSortingChange,
   loading, emptyMessage = '暂无数据', onRetry, error,
+  expandedKey, renderSubRow,
 }: DataTableProps<T>) {
   const table = useReactTable({
     data,
@@ -71,15 +77,28 @@ export function DataTable<T>({
         ))}
       </thead>
       <tbody>
-        {table.getRowModel().rows.map((row) => (
-          <tr key={rowKey(row.original)} className="hover:bg-slate-50">
-            {row.getVisibleCells().map((cell) => (
-              <td key={cell.id} className="border-b border-slate-100 px-4 py-3 text-sm text-slate-900">
-                {flexRender(cell.column.columnDef.cell, cell.getContext())}
-              </td>
-            ))}
-          </tr>
-        ))}
+        {table.getRowModel().rows.map((row) => {
+          const key = rowKey(row.original);
+          const sub = renderSubRow && expandedKey === key ? renderSubRow(row.original) : null;
+          return (
+            <Fragment key={key}>
+              <tr className="hover:bg-slate-50">
+                {row.getVisibleCells().map((cell) => (
+                  <td key={cell.id} className="border-b border-slate-100 px-4 py-3 text-sm text-slate-900">
+                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                  </td>
+                ))}
+              </tr>
+              {sub && (
+                <tr>
+                  <td colSpan={row.getVisibleCells().length} className="border-b border-slate-100 bg-slate-50 p-0">
+                    {sub}
+                  </td>
+                </tr>
+              )}
+            </Fragment>
+          );
+        })}
       </tbody>
     </table>
   );

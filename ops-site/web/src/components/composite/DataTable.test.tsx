@@ -42,4 +42,29 @@ describe('DataTable', () => {
     render(<DataTable columns={columns} data={[]} rowKey={(r) => r.id} emptyMessage="无渠道" />);
     expect(screen.getByText('无渠道')).toBeInTheDocument();
   });
+
+  it('renders sub row only for the expanded key', () => {
+    const { rerender } = render(
+      <DataTable
+        columns={columns}
+        data={data}
+        rowKey={(r) => r.id}
+        expandedKey={null}
+        renderSubRow={(r) => <div>详情-{r.name}</div>}
+      />,
+    );
+    expect(screen.queryByText('详情-A')).not.toBeInTheDocument();
+
+    rerender(
+      <DataTable
+        columns={columns}
+        data={data}
+        rowKey={(r) => r.id}
+        expandedKey={1}
+        renderSubRow={(r) => <div>详情-{r.name}</div>}
+      />,
+    );
+    expect(screen.getByText('详情-A')).toBeInTheDocument();
+    expect(screen.queryByText('详情-B')).not.toBeInTheDocument();
+  });
 });
