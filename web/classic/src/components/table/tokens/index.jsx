@@ -25,6 +25,8 @@ import {
   Toast,
   Typography,
   Select,
+  Tabs,
+  TabPane,
 } from '@douyinfe/semi-ui';
 import {
   API,
@@ -371,6 +373,11 @@ function TokensPage() {
     compactMode,
     setCompactMode,
 
+    // View state
+    view,
+    setView,
+    userIsAdmin,
+
     // Translation
     t,
   } = tokensData;
@@ -382,6 +389,7 @@ function TokensPage() {
         editingToken={editingToken}
         visiable={showEdit}
         handleClose={closeEdit}
+        adminView={view === 'all'}
       />
 
       <CCSwitchModal
@@ -390,6 +398,18 @@ function TokensPage() {
         tokenKey={ccSwitchKey}
         modelOptions={modelOptions}
       />
+
+      {userIsAdmin && (
+        <Tabs
+          type='line'
+          activeKey={view}
+          onChange={(key) => setView(key)}
+          className='mb-2'
+        >
+          <TabPane tab={t('我的令牌')} itemKey='my' />
+          <TabPane tab={t('所有令牌')} itemKey='all' />
+        </Tabs>
+      )}
 
       <CardPro
         type='type1'
@@ -418,6 +438,7 @@ function TokensPage() {
                 searchTokens={searchTokens}
                 loading={loading}
                 searching={searching}
+                showAdminFilters={view === 'all'}
                 t={t}
               />
             </div>

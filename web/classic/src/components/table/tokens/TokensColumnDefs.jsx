@@ -480,12 +480,26 @@ export const getTokensColumns = ({
   setShowEdit,
   refresh,
   groupRatios = {},
+  showOwner = false,
 }) => {
   return [
     {
       title: t('名称'),
       dataIndex: 'name',
     },
+    ...(showOwner
+      ? [
+          {
+            title: t('所有者'),
+            dataIndex: 'username',
+            key: 'username',
+            render: (text) => {
+              if (!text) return <Tag color='grey' shape='circle'>-</Tag>;
+              return <Tag color='violet' shape='circle'>{text}</Tag>;
+            },
+          },
+        ]
+      : []),
     {
       title: t('备注'),
       dataIndex: 'remark',
