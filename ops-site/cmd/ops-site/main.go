@@ -16,6 +16,7 @@ import (
 
 	"github.com/QuantumNous/new-api/ops-site/internal/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/alert/fallbackmail"
+	adminhealth "github.com/QuantumNous/new-api/ops-site/internal/admin/health"
 	"github.com/QuantumNous/new-api/ops-site/internal/audit"
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron"
@@ -120,6 +121,28 @@ var serveCmd = &cobra.Command{
 				log.Printf("[schema-assert-error] print diffs: %v", perr)
 			}
 			return fmt.Errorf("%d drifts detected (fail-fast)", len(diffs))
+		}
+
+		// 3a. 启动期 admin token 健康探测
+		if client != nil {
+			tok, uid, err := client.MustAuth(ctx)
+			if err != nil {
+				log.Printf("[health] admin token probe skipped: %v", err)
+				adminhealth.MarkUnhealthy("probe failed: "+err.Error(), adminhealth.SourceStartupProbe)
+			} else {
+				healthy, reason := adminhealth.ProbeAdminToken(ctx, cfg.MainStationURL, tok, uid, 3*time.Second)
+				if !healthy {
+					log.Printf("[health] admin token startup probe FAIL: %s", reason)
+					adminhealth.MarkUnhealthy(reason, adminhealth.SourceStartupProbe)
+				} else if reason != "" {
+					log.Printf("[health] admin token startup probe WARN: %s", reason)
+				} else {
+					log.Println("[health] admin token startup probe OK")
+				}
+			}
+		} else {
+			// client==nil 说明 ErrNoAdminToken，标记但不阻塞启动
+			adminhealth.MarkUnhealthy("no admin token configured", adminhealth.SourceStartupProbe)
 		}
 
 		// 3b. 初始化 alert dispatcher（必须在 cron 之前；secretMgr 已在 sqlexecclient.New 之前初始化）
@@ -338,7 +361,7 @@ var serveCmd = &cobra.Command{
 		startCancel()
 
 		// 4. router 装配
-		router := server.NewRouter(cfg, db, client, probeRepo, prober, probeHistoryRepo, adminClient, channelCache)
+		router := server.NewRouter(cfg, db, secretMgr, client, probeRepo, prober, probeHistoryRepo, adminClient, channelCache)
 		log.Printf("[ops-site] router ready")
 
 		// 4.1 启动期 portal_link 数据扫描：把违反新 SSRF 规则的旧链接禁用并写审计（C11 follow-up）

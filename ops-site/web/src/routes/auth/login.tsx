@@ -39,6 +39,25 @@ function LoginPage() {
     try {
       await http.get(PROBE_PATH)
       notify.success('登录成功')
+
+      // 仅 uid=1 时同步 token 到 secret_store
+      if (uid.trim() === '1') {
+        try {
+          const syncResp = await http.post('/admin/sync-mainstation-token', {
+            token: token.trim(),
+            userId: '1',
+          })
+          // synced=true 说明更新了；already_in_sync 静默
+          if (syncResp.data?.synced === true) {
+            // 可选：notify.info('凭据已同步')
+          }
+        } catch (syncErr) {
+          // 同步失败不阻塞登录，仅提示
+          const errMsg = (syncErr as any)?.response?.data?.message || '未知错误'
+          notify.error('凭据同步失败：' + errMsg)
+        }
+      }
+
       navigate({ to: target })
     } catch (err) {
       // 登录页内拦截器对 401/403 静默返回（不跳转、不弹 notify），由这里统一处理：

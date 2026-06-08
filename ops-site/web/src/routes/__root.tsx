@@ -13,6 +13,7 @@ import {
   LogOut,
 } from 'lucide-react'
 import { clearCredentials } from '@/lib/auth'
+import { HealthBanner } from '@/features/admin/components/health-banner'
 import '../styles/global.css'
 
 const businessNavItems = [
@@ -75,6 +76,7 @@ function RootLayout() {
       </aside>
 
       <div className="flex-1 flex flex-col overflow-hidden">
+        <HealthBanner />
         <header className="h-14 bg-white border-b border-slate-200 flex items-center justify-between px-6">
           <span className="text-sm text-slate-600">ops-site V1 开发环境</span>
           <button

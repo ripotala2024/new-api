@@ -201,3 +201,8 @@ func (c *Client) Exec(ctx context.Context, name string, params map[string]interf
 
 	return &result, nil
 }
+
+// MustAuth 公开方法，返回当前 admin token + user id（从 secret store 或 bootstrap）
+func (c *Client) MustAuth(ctx context.Context) (token, userId string, err error) {
+	return c.resolveAuth(ctx)
+}
