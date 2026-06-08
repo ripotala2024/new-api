@@ -13,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 # 前端主题: default 或 classic，通过参数或环境变量指定
-THEME="${1:-${FRONTEND_THEME:-default}}"
+THEME="${1:-${FRONTEND_THEME:-classic}}"
 if [ "$THEME" != "default" ] && [ "$THEME" != "classic" ]; then
     echo -e "${RED}✗ 无效主题: $THEME (可选: default, classic)${NC}"
     exit 1
