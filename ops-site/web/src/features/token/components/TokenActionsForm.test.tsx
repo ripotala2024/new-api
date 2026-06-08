@@ -45,10 +45,10 @@ const enabledToken: TokenDTO = {
 const disabledToken: TokenDTO = { ...enabledToken, status: TokenStatus.Disabled };
 
 describe('TokenActionsForm', () => {
-  let mockDisable: any;
-  let mockEnable: any;
-  let mockUpdate: any;
-  let mockOnDone: any;
+  let mockDisable: { mutateAsync: ReturnType<typeof vi.fn>; isPending: boolean };
+  let mockEnable: { mutateAsync: ReturnType<typeof vi.fn>; isPending: boolean };
+  let mockUpdate: { mutateAsync: ReturnType<typeof vi.fn>; isPending: boolean };
+  let mockOnDone: ReturnType<typeof vi.fn<() => void>>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -56,11 +56,11 @@ describe('TokenActionsForm', () => {
     mockDisable = { mutateAsync: vi.fn().mockResolvedValue({}), isPending: false };
     mockEnable = { mutateAsync: vi.fn().mockResolvedValue({}), isPending: false };
     mockUpdate = { mutateAsync: vi.fn().mockResolvedValue({}), isPending: false };
-    mockOnDone = vi.fn();
+    mockOnDone = vi.fn<() => void>();
 
-    vi.mocked(useDisableToken).mockReturnValue(mockDisable);
-    vi.mocked(useEnableToken).mockReturnValue(mockEnable);
-    vi.mocked(useUpdateQuota).mockReturnValue(mockUpdate);
+    vi.mocked(useDisableToken).mockReturnValue(mockDisable as unknown as ReturnType<typeof useDisableToken>);
+    vi.mocked(useEnableToken).mockReturnValue(mockEnable as unknown as ReturnType<typeof useEnableToken>);
+    vi.mocked(useUpdateQuota).mockReturnValue(mockUpdate as unknown as ReturnType<typeof useUpdateQuota>);
   });
 
   it('1. 正常状态禁用 — 确认后调用 disable + toast + onDone', async () => {

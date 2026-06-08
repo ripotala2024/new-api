@@ -29,6 +29,9 @@ vi.mock('@/lib/notify', () => ({
 const { modeltestApi } = modeltestApiModule;
 const { notify } = notifyModule;
 
+// axios 响应壳：测试只关心 data，其余字段补默认值避免 any 断言
+const axiosOk = <T,>(data: T) => ({ data, status: 200, statusText: 'OK', headers: {}, config: {} }) as unknown as Awaited<ReturnType<typeof modeltestApi.getQuestions>>;
+
 const defaultBank: QuestionBankResponse = {
   step1_identity: [{ id: 'q1', prompt: '你是谁？' }],
   step2_intelligence: [{ id: 'q2', category: 'math', prompt: '1+1=?' }],
@@ -47,7 +50,7 @@ describe('QuestionEditor', () => {
   });
 
   it('renders all three groups after load', async () => {
-    vi.mocked(modeltestApi.getQuestions).mockResolvedValue({ data: defaultBank } as any);
+    vi.mocked(modeltestApi.getQuestions).mockResolvedValue(axiosOk(defaultBank));
     render(<QuestionEditor />);
     await waitFor(() => expect(screen.getByText('Step 1: 身份认知')).toBeInTheDocument());
     expect(screen.getByText('Step 2: 智力测试')).toBeInTheDocument();
@@ -58,14 +61,14 @@ describe('QuestionEditor', () => {
   });
 
   it('save button is disabled when no changes', async () => {
-    vi.mocked(modeltestApi.getQuestions).mockResolvedValue({ data: defaultBank } as any);
+    vi.mocked(modeltestApi.getQuestions).mockResolvedValue(axiosOk(defaultBank));
     render(<QuestionEditor />);
     await waitFor(() => screen.getByText('Step 1: 身份认知'));
     expect(screen.getByRole('button', { name: '保存修改' })).toBeDisabled();
   });
 
   it('save button enables after editing a prompt', async () => {
-    vi.mocked(modeltestApi.getQuestions).mockResolvedValue({ data: defaultBank } as any);
+    vi.mocked(modeltestApi.getQuestions).mockResolvedValue(axiosOk(defaultBank));
     render(<QuestionEditor />);
     await waitFor(() => screen.getByText('Step 1: 身份认知'));
     fireEvent.change(screen.getByDisplayValue('你是谁？'), { target: { value: '你是哪位？' } });
@@ -73,8 +76,8 @@ describe('QuestionEditor', () => {
   });
 
   it('calls updateQuestions and shows success on save', async () => {
-    vi.mocked(modeltestApi.getQuestions).mockResolvedValue({ data: defaultBank } as any);
-    vi.mocked(modeltestApi.updateQuestions).mockResolvedValue(undefined as any);
+    vi.mocked(modeltestApi.getQuestions).mockResolvedValue(axiosOk(defaultBank));
+    vi.mocked(modeltestApi.updateQuestions).mockResolvedValue(axiosOk(undefined));
     render(<QuestionEditor />);
     await waitFor(() => screen.getByText('Step 1: 身份认知'));
     fireEvent.change(screen.getByDisplayValue('你是谁？'), { target: { value: '请自我介绍' } });
@@ -89,7 +92,7 @@ describe('QuestionEditor', () => {
       step2_intelligence: [],
       step3_output_control: [],
     };
-    vi.mocked(modeltestApi.getQuestions).mockResolvedValue({ data: bankWithId } as any);
+    vi.mocked(modeltestApi.getQuestions).mockResolvedValue(axiosOk(bankWithId));
     render(<QuestionEditor />);
     await waitFor(() => screen.getByText('Step 1: 身份认知'));
     fireEvent.change(screen.getByDisplayValue('初始'), { target: { value: '已改' } });
@@ -102,7 +105,7 @@ describe('QuestionEditor', () => {
   });
 
   it('adds a new question when clicking + 新增', async () => {
-    vi.mocked(modeltestApi.getQuestions).mockResolvedValue({ data: defaultBank } as any);
+    vi.mocked(modeltestApi.getQuestions).mockResolvedValue(axiosOk(defaultBank));
     render(<QuestionEditor />);
     await waitFor(() => screen.getByText('Step 1: 身份认知'));
     const addBtns = screen.getAllByRole('button', { name: '+ 新增' });
@@ -112,7 +115,7 @@ describe('QuestionEditor', () => {
   });
 
   it('deletes a question when clicking 删除', async () => {
-    vi.mocked(modeltestApi.getQuestions).mockResolvedValue({ data: defaultBank } as any);
+    vi.mocked(modeltestApi.getQuestions).mockResolvedValue(axiosOk(defaultBank));
     render(<QuestionEditor />);
     await waitFor(() => screen.getByText('Step 1: 身份认知'));
     expect(screen.getByDisplayValue('你是谁？')).toBeInTheDocument();
@@ -131,8 +134,8 @@ describe('QuestionEditor', () => {
       step2_intelligence: [],
       step3_output_control: [],
     };
-    vi.mocked(modeltestApi.getQuestions).mockResolvedValue({ data: bank } as any);
-    vi.mocked(modeltestApi.updateQuestions).mockResolvedValue(undefined as any);
+    vi.mocked(modeltestApi.getQuestions).mockResolvedValue(axiosOk(bank));
+    vi.mocked(modeltestApi.updateQuestions).mockResolvedValue(axiosOk(undefined));
 
     render(<QuestionEditor />);
     await waitFor(() => screen.getByDisplayValue('问题A'));
@@ -164,8 +167,8 @@ describe('QuestionEditor', () => {
       step2_intelligence: [{ id: 'q2', category: 'math', prompt: '1+1=?' }],
       step3_output_control: [],
     };
-    vi.mocked(modeltestApi.getQuestions).mockResolvedValue({ data: bank } as any);
-    vi.mocked(modeltestApi.updateQuestions).mockResolvedValue(undefined as any);
+    vi.mocked(modeltestApi.getQuestions).mockResolvedValue(axiosOk(bank));
+    vi.mocked(modeltestApi.updateQuestions).mockResolvedValue(axiosOk(undefined));
 
     render(<QuestionEditor />);
     await waitFor(() => screen.getByText('Step 2: 智力测试'));

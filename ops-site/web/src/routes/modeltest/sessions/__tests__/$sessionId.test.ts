@@ -1,7 +1,11 @@
 // Story 5.1 — SessionDetailPage 单元测试
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render } from '@testing-library/react';
 import type { SessionDetail } from '@/features/modeltest/types';
+import type { AxiosResponse } from 'axios';
+
+const axiosOk = <T,>(data: T) =>
+  ({ data, status: 200, statusText: 'OK', headers: {}, config: {} }) as AxiosResponse<T>;
 
 // ── Mock 依赖 ──────────────────────────────────────────────────────────────
 
@@ -23,7 +27,7 @@ vi.mock('@/lib/confirm', () => ({
 
 // TanStack Router mock：Route.useParams 返回固定 sessionId
 vi.mock('@tanstack/react-router', () => ({
-  createFileRoute: () => ({ component: (fn: any) => fn }),
+  createFileRoute: () => ({ component: (fn: unknown) => fn }),
   useNavigate: () => vi.fn(),
 }));
 
@@ -75,14 +79,6 @@ const makeDetail = (): SessionDetail => ({
   ],
 });
 
-// ── 辅助：动态 import 组件（在 mock 注册后） ──────────────────────────────
-
-async function importPage() {
-  const mod = await import('../$sessionId');
-  // createFileRoute 被 mock 为透传，component 就是 SessionDetailPage
-  return mod.Route.component;
-}
-
 // ── 测试套件 ─────────────────────────────────────────────────────────────
 
 describe('SessionDetailPage', () => {
@@ -111,7 +107,7 @@ describe('SessionDetailPage', () => {
   it('加载完成后显示会话参数', async () => {
     const { modeltestApi } = await import('@/features/modeltest/api');
     const detail = makeDetail();
-    vi.mocked(modeltestApi.getSession).mockResolvedValue({ data: detail } as any);
+    vi.mocked(modeltestApi.getSession).mockResolvedValue(axiosOk(detail));
 
     // 验证数据映射逻辑：provider_type、model、api_key_masked 均来自 session 字段
     expect(detail.session.provider_type).toBe('openai');
@@ -146,9 +142,9 @@ describe('SessionDetailPage', () => {
   it('cloneSession 被调用并传入正确 session id', async () => {
     const { modeltestApi } = await import('@/features/modeltest/api');
     const detail = makeDetail();
-    vi.mocked(modeltestApi.cloneSession).mockResolvedValue({
-      data: { session_id: 99, created_at: '2026-06-01T11:00:00Z' },
-    } as any);
+    vi.mocked(modeltestApi.cloneSession).mockResolvedValue(
+      axiosOk({ session_id: 99, created_at: '2026-06-01T11:00:00Z' }),
+    );
 
     await modeltestApi.cloneSession(detail.session.id);
     expect(modeltestApi.cloneSession).toHaveBeenCalledWith(42);
@@ -157,9 +153,9 @@ describe('SessionDetailPage', () => {
   it('revealKey 被调用并传入正确 session id', async () => {
     const { modeltestApi } = await import('@/features/modeltest/api');
     const detail = makeDetail();
-    vi.mocked(modeltestApi.revealKey).mockResolvedValue({
-      data: { api_key: 'sk-plaintext', valid_until: '2026-06-01T12:00:00Z' },
-    } as any);
+    vi.mocked(modeltestApi.revealKey).mockResolvedValue(
+      axiosOk({ api_key: 'sk-plaintext', valid_until: '2026-06-01T12:00:00Z' }),
+    );
 
     await modeltestApi.revealKey(detail.session.id);
     expect(modeltestApi.revealKey).toHaveBeenCalledWith(42);

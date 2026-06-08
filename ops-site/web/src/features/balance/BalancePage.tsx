@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { balanceApi, UpstreamStation } from '../../api/balanceApi';
+import { balanceApi, type UpstreamStation } from '../../api/balanceApi';
 import { StationCard } from './StationCard';
 import { ThresholdEditModal } from './ThresholdEditModal';
 import './balance.css';
