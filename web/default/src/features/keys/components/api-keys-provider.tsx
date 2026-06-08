@@ -18,11 +18,16 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import React, { useState, useCallback, useRef, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
+import { getRouteApi } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import useDialogState from '@/hooks/use-dialog'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 import { fetchTokenKey, fetchTokenKeysBatch } from '../api'
 import { ERROR_MESSAGES } from '../constants'
 import { type ApiKey, type ApiKeysDialogType } from '../types'
+
+const route = getRouteApi('/_authenticated/keys/')
 
 type ApiKeysContextType = {
   open: ApiKeysDialogType | null
@@ -39,6 +44,8 @@ type ApiKeysContextType = {
   loadingKeys: Record<number, boolean>
   copiedKeyId: number | null
   markKeyCopied: (id: number) => void
+  view: 'my' | 'all'
+  isAdmin: boolean
 }
 
 const ApiKeysContext = React.createContext<ApiKeysContextType | null>(null)
@@ -49,6 +56,13 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
   const [currentRow, setCurrentRow] = useState<ApiKey | null>(null)
   const [refreshTrigger, setRefreshTrigger] = useState(0)
   const [resolvedKey, setResolvedKey] = useState('')
+
+  // 角色与视图模式
+  const userRole = useAuthStore((state) => state.auth.user?.role)
+  const isAdmin = Boolean(userRole && userRole >= ROLE.ADMIN)
+  const search = route.useSearch()
+  // 非管理员强制 my，杜绝 URL 篡改
+  const view: 'my' | 'all' = isAdmin ? (search.view ?? 'my') : 'my'
 
   const [resolvedKeys, setResolvedKeys] = useState<Record<number, string>>({})
   const [loadingKeys, setLoadingKeys] = useState<Record<number, boolean>>({})
@@ -169,6 +183,8 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
         loadingKeys,
         copiedKeyId,
         markKeyCopied,
+        view,
+        isAdmin,
       }}
     >
       {children}
