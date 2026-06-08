@@ -43,14 +43,21 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
+import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   DISABLED_ROW_DESKTOP,
   DISABLED_ROW_MOBILE,
   DataTablePage,
 } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
-import { getApiKeys, searchApiKeys } from '../api'
+import {
+  getAllApiKeysAdmin,
+  getApiKeys,
+  searchAllApiKeysAdmin,
+  searchApiKeys,
+} from '../api'
 import {
   API_KEY_STATUS,
   API_KEY_STATUS_OPTIONS,
@@ -189,8 +196,10 @@ function ApiKeysMobileList({
 
 export function ApiKeysTable() {
   const { t } = useTranslation()
-  const { refreshTrigger } = useApiKeys()
-  const columns = useApiKeysColumns()
+  const { refreshTrigger, view, isAdmin } = useApiKeys()
+  const search = route.useSearch()
+  const navigate = route.useNavigate()
+  const columns = useApiKeysColumns({ view, isAdmin })
   const [rowSelection, setRowSelection] = useState({})
   const [sorting, setSorting] = useState<SortingState>([])
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
@@ -204,27 +213,78 @@ export function ApiKeysTable() {
     onPaginationChange,
     ensurePageInRange,
   } = useTableUrlState({
-    search: route.useSearch(),
-    navigate: route.useNavigate(),
+    search,
+    navigate,
     pagination: { defaultPage: 1, defaultPageSize: 20 },
     globalFilter: { enabled: true, key: 'filter' },
     columnFilters: [{ columnId: 'status', searchKey: 'status', type: 'array' }],
   })
+
+  const adminUsername = (search.username ?? '').trim()
+  const adminGroup = (search.group ?? '').trim()
+  const statusFilter = search.status?.[0]
 
   // Fetch data with React Query
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
   const { data, isLoading, isFetching } = useQuery({
     queryKey: [
       'keys',
+      view,
       pagination.pageIndex + 1,
       pagination.pageSize,
       globalFilter,
+      adminUsername,
+      adminGroup,
+      statusFilter,
       refreshTrigger,
     ],
     queryFn: async () => {
-      // If there's a global filter, use search
-      const hasFilter = globalFilter?.trim()
+      const hasFilter = (globalFilter ?? '').trim().length > 0
 
+      // 管理员"所有令牌"视图
+      if (view === 'all' && isAdmin) {
+        const hasAdminFilter =
+          hasFilter ||
+          adminUsername.length > 0 ||
+          adminGroup.length > 0 ||
+          statusFilter !== undefined
+
+        if (hasAdminFilter) {
+          const result = await searchAllApiKeysAdmin({
+            keyword: hasFilter ? globalFilter : '',
+            username: adminUsername || undefined,
+            group: adminGroup || undefined,
+            status: statusFilter !== undefined ? Number(statusFilter) : undefined,
+            p: pagination.pageIndex + 1,
+            size: pagination.pageSize,
+          })
+          if (!result.success) {
+            toast.error(result.message || t(ERROR_MESSAGES.SEARCH_FAILED))
+            return { items: [], total: 0 }
+          }
+          // 复用现有 search 响应结构（data 直接为数组），保持与 my 视图一致
+          const items = (result.data as unknown as { items?: ApiKey[]; total?: number })?.items
+            ?? (Array.isArray(result.data) ? (result.data as ApiKey[]) : [])
+          const total = (result.data as unknown as { total?: number })?.total
+            ?? (Array.isArray(result.data) ? result.data.length : 0)
+          return { items, total }
+        }
+
+        const result = await getAllApiKeysAdmin({
+          p: pagination.pageIndex + 1,
+          size: pagination.pageSize,
+        })
+        if (!result.success) {
+          toast.error(result.message || t(ERROR_MESSAGES.LOAD_FAILED))
+          return { items: [], total: 0 }
+        }
+        return {
+          items: result.data?.items || [],
+          total: result.data?.total || 0,
+        }
+      }
+
+      // "我的令牌" 视图（保持原逻辑）
       if (hasFilter) {
         const result = await searchApiKeys({ keyword: globalFilter })
         if (!result.success) {
@@ -237,7 +297,6 @@ export function ApiKeysTable() {
         }
       }
 
-      // Otherwise use pagination
       const result = await getApiKeys({
         p: pagination.pageIndex + 1,
         size: pagination.pageSize,
@@ -257,6 +316,20 @@ export function ApiKeysTable() {
   })
 
   const apiKeys = data?.items || []
+
+  const handleViewChange = (newView: string) => {
+    navigate({
+      search: (prev) => ({
+        ...prev,
+        view: newView as 'my' | 'all',
+        page: 1,
+        filter: '',
+        username: '',
+        group: '',
+        status: [],
+      }),
+    })
+  }
 
   const table = useReactTable({
     data: apiKeys,
@@ -300,7 +373,7 @@ export function ApiKeysTable() {
     ensurePageInRange(pageCount)
   }, [pageCount, ensurePageInRange])
 
-  return (
+  const tableNode = (
     <DataTablePage
       table={table}
       columns={columns}
@@ -328,5 +401,55 @@ export function ApiKeysTable() {
       }
       bulkActions={<DataTableBulkActions table={table} />}
     />
+  )
+
+  if (!isAdmin) {
+    return tableNode
+  }
+
+  return (
+    <div className='flex flex-col gap-3'>
+      <div className='flex flex-wrap items-center gap-3'>
+        <Tabs value={view} onValueChange={handleViewChange}>
+          <TabsList>
+            <TabsTrigger value='my'>{t('My Tokens')}</TabsTrigger>
+            <TabsTrigger value='all'>{t('All Tokens')}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        {view === 'all' && (
+          <div className='flex flex-wrap items-center gap-2'>
+            <Input
+              placeholder={t('Filter by username')}
+              value={search.username ?? ''}
+              onChange={(e) =>
+                navigate({
+                  search: (prev) => ({
+                    ...prev,
+                    username: e.target.value,
+                    page: 1,
+                  }),
+                })
+              }
+              className='h-9 w-44'
+            />
+            <Input
+              placeholder={t('Filter by group')}
+              value={search.group ?? ''}
+              onChange={(e) =>
+                navigate({
+                  search: (prev) => ({
+                    ...prev,
+                    group: e.target.value,
+                    page: 1,
+                  }),
+                })
+              }
+              className='h-9 w-44'
+            />
+          </div>
+        )}
+      </div>
+      {tableNode}
+    </div>
   )
 }
