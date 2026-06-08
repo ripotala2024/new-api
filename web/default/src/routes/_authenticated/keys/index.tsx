@@ -29,6 +29,9 @@ const apiKeySearchSchema = z.object({
     .optional()
     .catch([]),
   filter: z.string().optional().catch(''),
+  view: z.enum(['my', 'all']).optional().catch('my'),
+  username: z.string().optional().catch(''),
+  group: z.string().optional().catch(''),
 })
 
 export const Route = createFileRoute('/_authenticated/keys/')({
