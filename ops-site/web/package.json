@@ -16,6 +16,9 @@
     "knip": "knip"
   },
   "dependencies": {
+    "@radix-ui/react-dialog": "^1.1.16",
+    "@radix-ui/react-select": "^2.3.0",
+    "@radix-ui/react-slot": "^1.2.5",
     "@tanstack/react-query": "^5.62.8",
     "@tanstack/react-router": "^1.97.2",
     "@tanstack/react-table": "^8.21.3",
