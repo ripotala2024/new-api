@@ -1413,4 +1413,126 @@ Run: `bun run dev`，渠道页与令牌页并排对照原型，确认两页风�
 git add -A ops-site/web && git commit -m "chore(ops-site): 阶段 2 样板页收尾 gate"
 ```
 
-<!-- CHUNK_11_END_CONTINUE_BELOW -->
+---
+
+# 阶段 3 — 全站铺开
+
+**统一改造配方（每页通用，下面各 Task 引用此配方）:**
+
+1. 页头：标题 + 副标题 + 右上主操作（若有）。用 `<div>` + 既有 Tailwind，不新建组件。
+2. 列表型页面：套 `StatCardGroup` + `FilterBar` + `DataTable` + `Pagination`；非列表型（仪表盘/向导）只统一卡片样式与配色，不强套表格。
+3. 所有 `window.confirm`/`alert` → `confirm()`；所有直接 `import { toast } from 'sonner'` → `notify`。
+4. 加载/失败/空 → `DataTable` 内建三态或 `EmptyState`。
+5. 每页 dev 自查；列表页若有原型图则对照，运维页以"复用同套组件 + 基线结构"为口径。
+6. 每页独立提交。
+
+每个 Task 完成判据：`bun run typecheck` 通过 + 该页 dev 渲染正常 + 无铁律 8 残留。
+
+## Task 15: 报错大屏页
+
+**Files:** `ops-site/web/src/features/channel-errors/components/{ErrorPanel,ErrorListTable}.tsx`
+原型：`prototypes/html/报错大屏.html`。`ErrorTrendChart` 走图表包装层（铁律 6），本任务不碰图表内部，仅统一其外层卡片样式。
+
+- [ ] **Step 1:** 按配方 1-4 改造 ErrorPanel 布局 + ErrorListTable 换 DataTable（错误聚合列表，列：渠道/错误类型/次数/最近时间，次数可排序）。
+- [ ] **Step 2:** `bun run typecheck`，期望 PASS。
+- [ ] **Step 3:** `bun run dev` 对照报错大屏原型自查（StatCard 错误分级、趋势图卡片、错误列表）。
+- [ ] **Step 4:** 提交 `git add -A ops-site/web/src/features/channel-errors && git commit -m "feat(ops-site): 报错大屏页统一改造"`
+
+## Task 16: 渠道余额监控页
+
+**Files:** `ops-site/web/src/features/balance/BalancePage.tsx`
+原型：`prototypes/html/渠道余额监控.html`。
+
+- [ ] **Step 1:** 按配方改造：StatCardGroup（余额阈值分级）+ FilterBar + DataTable（渠道/余额/阈值/状态，余额可排序）+ Pagination。
+- [ ] **Step 2:** `bun run typecheck`，期望 PASS。
+- [ ] **Step 3:** `bun run dev` 对照余额监控原型自查。
+- [ ] **Step 4:** 提交 `git add -A ops-site/web/src/features/balance && git commit -m "feat(ops-site): 余额监控页统一改造"`
+
+## Task 17: 号池入口页（管理门户 portal）
+
+**Files:** `ops-site/web/src/features/portal/BrowsePage.tsx`
+原型：`prototypes/html/号池入口.html`。此页偏入口卡片导航，按配方第 2 条"非列表型只统一卡片样式与配色"。
+
+- [ ] **Step 1:** 统一页头 + 卡片网格用 `ui/card` + 原型配色；若有列表区则套 DataTable。
+- [ ] **Step 2:** `bun run typecheck`，期望 PASS。
+- [ ] **Step 3:** `bun run dev` 对照号池入口原型自查。
+- [ ] **Step 4:** 提交 `git add -A ops-site/web/src/features/portal && git commit -m "feat(ops-site): 号池入口页统一改造"`
+
+## Task 18: 模型测试页
+
+**Files:** `ops-site/web/src/routes/modeltest/index.tsx` + `ops-site/web/src/features/modeltest/components/*`
+原型：`prototypes/html/模型测试.html`。此页是三步向导（step1/2/3 + SimpleTabs），按配方第 2 条非列表型处理：统一页头、Tab 样式、表单卡片配色与按钮（用 `ui/button`），历史记录列表（`modeltest/history.tsx`）套 DataTable。
+
+- [ ] **Step 1:** 统一向导页头 + SimpleTabs 改用原型 tab 样式；表单按钮换 `ui/button`；`history.tsx` 列表换 DataTable。
+- [ ] **Step 2:** `bun run typecheck`，期望 PASS。
+- [ ] **Step 3:** `bun run test -- src/routes/modeltest`，期望现有 `ModelTestPage.test`/`HistoryPage.test` PASS（如断言依赖旧 DOM 则同步更新）。
+- [ ] **Step 4:** `bun run dev` 对照模型测试原型自查向导流程。
+- [ ] **Step 5:** 提交 `git add -A ops-site/web/src/features/modeltest ops-site/web/src/routes/modeltest && git commit -m "feat(ops-site): 模型测试页统一改造"`
+
+## Task 19: 数据看板页（dashboard）
+
+**Files:** `ops-site/web/src/routes/dashboard/index.tsx`
+无对应原型图（运维页口径）。当前页内有内联 `StatCard`/`CronCard` 等局部组件，改用统一 `StatCardGroup` + `ui/card`，删除页内重复的局部 StatCard 定义。
+
+- [ ] **Step 1:** 删除 `dashboard/index.tsx` 内联 `StatCard`，改 import `@/components/composite/StatCard`；卡片统一 `ui/card`。
+- [ ] **Step 2:** `bun run typecheck`，期望 PASS。
+- [ ] **Step 3:** `bun run dev` 自查看板渲染、卡片配色对齐其他页。
+- [ ] **Step 4:** 提交 `git add -A ops-site/web/src/routes/dashboard && git commit -m "feat(ops-site): 数据看板页统一组件"`
+
+## Task 20: 运维页统一（Cron / 审计 / Portal 管理 / 告警配置 / SQL 模板）
+
+**Files:**
+- `ops-site/web/src/routes/_admin/{audit,cron-status,portal-links,sql-templates}.tsx`
+- `ops-site/web/src/routes/_admin/alert-config/index.tsx`
+- `ops-site/web/src/features/cron/components/{JobsTable,RunsRow}.tsx`
+- `ops-site/web/src/routes/audit/index.tsx`
+
+无对应原型图（运维页口径）。5 页均为列表/表格型，逐页套配方。每页独立小提交。
+
+- [ ] **Step 1: Cron 状态** — `JobsTable` 换 DataTable（job/状态/最近运行/耗时，可排序）；`RunsRow` 行展开保留。typecheck → dev 自查 → 提交 `feat(ops-site): Cron 状态页统一改造`。
+- [ ] **Step 2: 审计日志** — `audit/index.tsx` + `_admin/audit.tsx` 套 FilterBar（actor/动作/时间）+ DataTable + Pagination。typecheck → dev 自查 → 提交 `feat(ops-site): 审计日志页统一改造`。
+- [ ] **Step 3: Portal 管理** — `_admin/portal-links.tsx` 套 DataTable（链接 CRUD，编辑/删除走 confirm 真模态）。typecheck → dev 自查 → 提交 `feat(ops-site): Portal 管理页统一改造`。
+- [ ] **Step 4: 告警配置** — `_admin/alert-config/index.tsx` 统一表单卡片 + DataTable（规则列表）。typecheck → dev 自查 → 提交 `feat(ops-site): 告警配置页统一改造`。
+- [ ] **Step 5: SQL 模板** — `_admin/sql-templates.tsx` 套 DataTable（模板列表）+ 执行操作 confirm 真模态。typecheck → dev 自查 → 提交 `feat(ops-site): SQL 模板页统一改造`。
+
+## Task 21: 首页与登录页收口
+
+**Files:** `ops-site/web/src/routes/index.tsx`、`ops-site/web/src/routes/auth/{login,forbidden}.tsx`
+
+- [ ] **Step 1:** 首页 `index.tsx` 套统一页头样式（占位欢迎页，配色对齐）。登录/forbidden 页确认在 AppShell 下渲染合理（如不希望登录页带 sidebar，在此 Task 评估是否给 auth 路由单独布局——若现状可接受则不改，仅记录）。
+- [ ] **Step 2:** `bun run typecheck`，期望 PASS。
+- [ ] **Step 3:** 提交 `git add -A ops-site/web/src/routes/index.tsx ops-site/web/src/routes/auth && git commit -m "feat(ops-site): 首页/登录页收口"`
+
+## Task 22: 全站终验 gate
+
+- [ ] **Step 1: 全量质量门**
+
+Run: `bun run typecheck && bun run lint && bun run test`
+Expected: 全 PASS。
+
+- [ ] **Step 2: 铁律 8 全站扫描**
+
+Run: `grep -rnE "window\.(confirm|alert|prompt)" ops-site/web/src`（无业务命中）
+Run: `grep -rn "from 'sonner'" ops-site/web/src/features ops-site/web/src/routes`（无命中，仅 lib/notify + main.tsx 允许）
+Expected: 均无违规。
+
+- [ ] **Step 3: 全站 dev 巡检**
+
+Run: `bun run dev`，逐页点过 11 页，确认风格统一、五分区基线齐备、交互闭环。对照 6 张原型图核对业务页。
+
+- [ ] **Step 4: 收尾提交**
+
+```bash
+git add -A ops-site/web && git commit -m "chore(ops-site): 全站 UI 统一改造终验"
+```
+
+---
+
+## 完成判据汇总
+
+- 全 11 页套用统一基线结构，业务 6 页配色/间距对齐原型
+- 渠道页：搜索 + 前端排序 + 前端分页；令牌页：搜索 + 当前页排序 + 后端分页
+- 全站无 `window.confirm`/`alert`/`prompt`；features/routes 无直接 import sonner
+- 列表页加载/失败/空/结果过多四态统一
+- 新增组件单测全绿 + 现有回归全绿
+- `bun run typecheck` + `bun run lint` + `bun run test` 全 PASS
