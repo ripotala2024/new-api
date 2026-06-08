@@ -30,6 +30,7 @@ type Token struct {
 	CrossGroupRetry    bool           `json:"cross_group_retry"` // 跨分组重试，仅auto分组有效
 	DeptId             int            `json:"dept_id" gorm:"type:int;default:0;index"`
 	DeptName           string         `json:"dept_name" gorm:"-"`
+	Username           string         `json:"username" gorm:"-"`
 	Remark             string         `json:"remark" gorm:"type:varchar(200);default:''"`
 	// 管理员令牌策略字段（仅 RoleAdminUser 及以上可写；零值即未启用）
 	RPMLimit            int            `json:"rpm_limit" gorm:"default:0"`
