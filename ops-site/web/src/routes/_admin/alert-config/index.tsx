@@ -1,9 +1,14 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
+import { type ColumnDef } from '@tanstack/react-table'
 import { alertApi, type AlertRule, type AlertRuleInput } from '../../../features/alert/api'
 import { notify } from '../../../lib/notify'
+import { confirm } from '@/lib/confirm'
+import { DataTable } from '@/components/composite/DataTable'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 
 export const Route = createFileRoute('/_admin/alert-config/')({
   component: AlertConfigPage,
@@ -13,7 +18,7 @@ const CHANNELS = ['dingtalk', 'email', 'webhook', 'fallback_email'] as const
 
 function AlertConfigPage() {
   const qc = useQueryClient()
-  const { data, isLoading } = useQuery({ queryKey: ['alert-rules'], queryFn: alertApi.list })
+  const { data, isLoading, error } = useQuery({ queryKey: ['alert-rules'], queryFn: alertApi.list })
   const [editing, setEditing] = useState<AlertRule | null | 'new'>(null)
 
   const createMut = useMutation({
@@ -32,54 +37,93 @@ function AlertConfigPage() {
     onError: (e: Error) => notify.error(e.message),
   })
 
+  const handleDelete = async (rule: AlertRule) => {
+    const ok = await confirm({
+      title: '删除规则',
+      message: `确定删除告警规则 "${rule.name}"？`,
+      confirmText: '删除',
+    })
+    if (ok) deleteMut.mutate(rule.id)
+  }
+
   const items = data?.items ?? []
+
+  const columns = useMemo<ColumnDef<AlertRule>[]>(
+    () => [
+      {
+        accessorKey: 'name',
+        header: '名称',
+        enableSorting: false,
+        cell: ({ row }) => <span className="font-mono text-xs">{row.original.name}</span>,
+      },
+      {
+        accessorKey: 'enabled',
+        header: '启用',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <Badge variant={row.original.enabled ? 'success' : 'secondary'}>
+            {row.original.enabled ? '启用' : '禁用'}
+          </Badge>
+        ),
+      },
+      {
+        accessorKey: 'kind',
+        header: '类型',
+        enableSorting: false,
+        cell: ({ row }) => <span className="text-slate-600">{row.original.kind}</span>,
+      },
+      {
+        id: 'channels',
+        header: '通道',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <div className="flex flex-wrap gap-1">
+            {(row.original.channels ?? []).map((ch) => (
+              <Badge key={ch} variant="default">{ch}</Badge>
+            ))}
+          </div>
+        ),
+      },
+      {
+        accessorKey: 'dedup_window_sec',
+        header: '去重窗口(s)',
+        enableSorting: false,
+        cell: ({ row }) => <span className="text-slate-600">{row.original.dedup_window_sec}</span>,
+      },
+      {
+        id: 'actions',
+        header: '操作',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <div className="flex gap-2">
+            <Button variant="link" size="sm" onClick={() => setEditing(row.original)}>编辑</Button>
+            <Button variant="link" size="sm" className="text-red-500" onClick={() => handleDelete(row.original)}>删除</Button>
+          </div>
+        ),
+      },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
 
   return (
     <div className="min-h-screen bg-slate-50 p-8">
       <div className="max-w-5xl mx-auto">
         <div className="flex justify-between items-center mb-6">
           <h1 className="text-2xl font-bold text-slate-900">告警配置</h1>
-          <button onClick={() => setEditing('new')} className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm hover:bg-blue-700">
-            新增规则
-          </button>
+          <Button onClick={() => setEditing('new')}>新增规则</Button>
         </div>
 
-        {isLoading ? <p className="text-slate-500">加载中...</p> : (
-          <table className="w-full bg-white rounded-lg shadow-sm border border-slate-200 text-sm">
-            <thead className="bg-slate-50 text-slate-600">
-              <tr>
-                {['名称', '启用', '类型', '通道', '去重窗口(s)', '操作'].map(h => (
-                  <th key={h} className="text-left px-4 py-3 font-medium">{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {items.map(rule => (
-                <tr key={rule.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-3 font-mono text-xs">{rule.name}</td>
-                  <td className="px-4 py-3">
-                    <span className={`px-2 py-0.5 rounded text-xs ${rule.enabled ? 'bg-green-100 text-green-700' : 'bg-slate-100 text-slate-500'}`}>
-                      {rule.enabled ? '启用' : '禁用'}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-slate-600">{rule.kind}</td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap gap-1">
-                      {(rule.channels ?? []).map(ch => (
-                        <span key={ch} className="px-1.5 py-0.5 bg-blue-100 text-blue-700 rounded text-xs">{ch}</span>
-                      ))}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-slate-600">{rule.dedup_window_sec}</td>
-                  <td className="px-4 py-3 space-x-2">
-                    <button onClick={() => setEditing(rule)} className="text-blue-600 hover:underline text-xs">编辑</button>
-                    <button onClick={() => deleteMut.mutate(rule.id)} className="text-red-500 hover:underline text-xs">删除</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+        <div className="bg-white rounded-lg shadow-sm border border-slate-200 overflow-hidden">
+          <DataTable
+            columns={columns}
+            data={items}
+            rowKey={(r) => r.id}
+            loading={isLoading}
+            error={!!error}
+            emptyMessage={error ? '加载失败' : '暂无告警规则'}
+          />
+        </div>
 
         {editing !== null && (
           <Drawer
