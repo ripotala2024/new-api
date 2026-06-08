@@ -1,6 +1,8 @@
 package channeldetail
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -9,7 +11,19 @@ import (
 
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/mainstation/channelcache"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb/models"
+	"github.com/QuantumNous/new-api/ops-site/internal/upstream/sqlexecclient"
 )
+
+// channelProbeRow 与 channels_get_by_id_with_key 模板 SELECT 列严格对齐
+type channelProbeRow struct {
+	ID      int64  `gorm:"column:id"`
+	Name    string `gorm:"column:name"`
+	Type    int64  `gorm:"column:type"`
+	Status  int64  `gorm:"column:status"`
+	BaseURL string `gorm:"column:base_url"`
+	Models  string `gorm:"column:models"`
+	Key     string `gorm:"column:key"`
+}
 
 // ProbeResponse 手动探活响应
 type ProbeResponse struct {
@@ -37,27 +51,44 @@ func (h *Handler) ManualProbe(c *gin.Context) {
 		return
 	}
 
-	ctx := c.Request.Context()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
+	defer cancel()
 
-	// 2. 构造渠道对象（TODO: 从 sqlexecclient 拉取完整渠道信息）
-	// 当前使用占位符数据，后续可从 sqlexecclient 查询 channels 表
+	// 2. 查询渠道真实信息（含 key）
+	queryResult, err := h.sqlexec.Exec(ctx, "channels_get_by_id_with_key", map[string]interface{}{
+		"id": channelID,
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": fmt.Sprintf("query channel failed: %v", err)})
+		return
+	}
+	var rows []channelProbeRow
+	if _, err := sqlexecclient.ScanRows(queryResult, &rows); err != nil || len(rows) == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "channel not found"})
+		return
+	}
+	r := rows[0]
 	channel := &channelcache.Channel{
-		ID:      int(channelID),
-		BaseURL: "", // 占位符：实际应从主站查询
-		Key:     "", // 占位符：实际应从主站查询
+		ID:      int(r.ID),
+		Name:    r.Name,
+		Type:    int(r.Type),
+		Status:  int(r.Status),
+		Key:     r.Key,
+		BaseURL: r.BaseURL,
+		Models:  r.Models,
 	}
 
 	// 3. 执行探活
-	result := h.prober.Probe(ctx, channel)
+	probeResult := h.prober.Probe(ctx, channel)
 
 	// 4. 写入 probe_history（source=manual）
 	probeRecord := &models.ProbeHistory{
 		ChannelID:    int(channelID),
-		Endpoint:     result.Endpoint,
-		HTTPStatus:   result.HTTPStatus,
-		ErrorMsg:     result.ErrorMsg,
-		DurationMs:   result.DurationMs,
-		MetadataJSON: result.MetadataJSON,
+		Endpoint:     probeResult.Endpoint,
+		HTTPStatus:   probeResult.HTTPStatus,
+		ErrorMsg:     probeResult.ErrorMsg,
+		DurationMs:   probeResult.DurationMs,
+		MetadataJSON: probeResult.MetadataJSON,
 		Source:       "manual",
 		TS:           time.Now(),
 	}
@@ -75,12 +106,12 @@ func (h *Handler) ManualProbe(c *gin.Context) {
 		"success": true,
 		"data": ProbeResponse{
 			ChannelID:    int(channelID),
-			Endpoint:     result.Endpoint,
-			HTTPStatus:   result.HTTPStatus,
-			Success:      result.HTTPStatus >= 200 && result.HTTPStatus < 300,
-			ErrorMsg:     result.ErrorMsg,
-			DurationMs:   result.DurationMs,
-			MetadataJSON: result.MetadataJSON,
+			Endpoint:     probeResult.Endpoint,
+			HTTPStatus:   probeResult.HTTPStatus,
+			Success:      probeResult.HTTPStatus >= 200 && probeResult.HTTPStatus < 300,
+			ErrorMsg:     probeResult.ErrorMsg,
+			DurationMs:   probeResult.DurationMs,
+			MetadataJSON: probeResult.MetadataJSON,
 			TS:           probeRecord.TS,
 		},
 	})

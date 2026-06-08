@@ -1,0 +1,17 @@
+{
+  "name": "channels_get_by_id_with_key",
+  "db_op": "query",
+  "sql_text": "SELECT id, name, type, status, base_url, models, key FROM channels WHERE id = @id LIMIT 1",
+  "params": [
+    {
+      "name": "id",
+      "type": "int",
+      "required": true
+    }
+  ],
+  "description": "ops-site 手动探活用：按 ID 查单渠道含 key，供 probe 时构造真实 Authorization header",
+  "min_role": 10,
+  "max_rows": 1,
+  "timeout_ms": 3000,
+  "enabled": true
+}

@@ -34,6 +34,7 @@ type DefaultProber struct {
 func NewDefaultProber() *DefaultProber {
 	return &DefaultProber{
 		client: &http.Client{
+			Timeout: 10 * time.Second,
 			Transport: &http.Transport{
 				MaxIdleConnsPerHost: 4,
 				IdleConnTimeout:     30 * time.Second,

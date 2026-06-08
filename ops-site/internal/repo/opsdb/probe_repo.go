@@ -34,3 +34,16 @@ func (r *ProbeRepo) LatestSuccessByChannel(ctx context.Context, channelID int64)
 	}
 	return &p, err
 }
+
+// LatestByChannel 获取某渠道最近一次探活记录（不限成功/失败）
+func (r *ProbeRepo) LatestByChannel(ctx context.Context, channelID int64) (*models.ProbeHistory, error) {
+	var p models.ProbeHistory
+	err := r.db.WithContext(ctx).
+		Where("channel_id = ?", channelID).
+		Order("ts DESC").
+		First(&p).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	return &p, err
+}
