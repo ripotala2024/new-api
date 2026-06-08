@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { HistoryPage } from '../history';
 import { modeltestApi } from '@/features/modeltest/api';
 import type { ListSessionsResponse } from '@/features/modeltest/types';
+import type { AxiosResponse } from 'axios';
 
 // ---------- Mock 路由 ----------
 const mockNav = vi.fn();
@@ -23,6 +24,9 @@ vi.mock('@/lib/notify', () => ({
 }));
 
 const mockedApi = vi.mocked(modeltestApi);
+
+const axiosOk = <T,>(data: T) =>
+  ({ data, status: 200, statusText: 'OK', headers: {}, config: {} }) as AxiosResponse<T>;
 
 const emptyResp: ListSessionsResponse = { total: 0, page: 1, size: 20, items: [] };
 
@@ -69,7 +73,7 @@ describe('HistoryPage', () => {
   });
 
   it('加载时调用 listSessions，显示结果', async () => {
-    mockedApi.listSessions.mockResolvedValue({ data: sessionItems } as ReturnType<typeof mockedApi.listSessions> extends Promise<infer T> ? { data: ListSessionsResponse } : never as any);
+    mockedApi.listSessions.mockResolvedValue(axiosOk(sessionItems));
     render(<HistoryPage />);
     await waitFor(() => {
       expect(screen.getByText('gpt-4o')).toBeDefined();
@@ -85,7 +89,7 @@ describe('HistoryPage', () => {
   });
 
   it('无数据时显示"暂无数据"', async () => {
-    mockedApi.listSessions.mockResolvedValue({ data: emptyResp } as any);
+    mockedApi.listSessions.mockResolvedValue(axiosOk(emptyResp));
     render(<HistoryPage />);
     await waitFor(() => {
       expect(screen.getByText('暂无数据')).toBeDefined();
@@ -93,7 +97,7 @@ describe('HistoryPage', () => {
   });
 
   it('共 N 条统计正确', async () => {
-    mockedApi.listSessions.mockResolvedValue({ data: sessionItems } as any);
+    mockedApi.listSessions.mockResolvedValue(axiosOk(sessionItems));
     render(<HistoryPage />);
     await waitFor(() => {
       expect(screen.getByText('共 2 条')).toBeDefined();
@@ -101,7 +105,7 @@ describe('HistoryPage', () => {
   });
 
   it('点击"返回测试"跳转 /modeltest/', async () => {
-    mockedApi.listSessions.mockResolvedValue({ data: emptyResp } as any);
+    mockedApi.listSessions.mockResolvedValue(axiosOk(emptyResp));
     render(<HistoryPage />);
     await waitFor(() => screen.getByText('返回测试'));
     fireEvent.click(screen.getByText('返回测试'));
@@ -109,7 +113,7 @@ describe('HistoryPage', () => {
   });
 
   it('点击"搜索"携带过滤参数重新请求', async () => {
-    mockedApi.listSessions.mockResolvedValue({ data: emptyResp } as any);
+    mockedApi.listSessions.mockResolvedValue(axiosOk(emptyResp));
     render(<HistoryPage />);
     await waitFor(() => screen.getByPlaceholderText('模型 / 标签 / BaseURL'));
     fireEvent.change(screen.getByPlaceholderText('模型 / 标签 / BaseURL'), {
@@ -124,8 +128,8 @@ describe('HistoryPage', () => {
   });
 
   it('克隆成功后跳转 /modeltest/', async () => {
-    mockedApi.listSessions.mockResolvedValue({ data: sessionItems } as any);
-    mockedApi.cloneSession.mockResolvedValue({ data: { session_id: 99, created_at: '' } } as any);
+    mockedApi.listSessions.mockResolvedValue(axiosOk(sessionItems));
+    mockedApi.cloneSession.mockResolvedValue(axiosOk({ session_id: 99, created_at: '' }));
     render(<HistoryPage />);
     await waitFor(() => screen.getAllByText('克隆重测'));
     fireEvent.click(screen.getAllByText('克隆重测')[0]);

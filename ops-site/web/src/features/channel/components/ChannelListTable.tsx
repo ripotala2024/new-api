@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { type ColumnDef, type SortingState } from '@tanstack/react-table';
 import {
   useChannelList,
   useManualProbe,
@@ -8,7 +9,12 @@ import {
 } from '@/api/channel';
 import { ProbeStatusBadge, type ProbeStatus } from './ProbeStatusBadge';
 import { notify } from '@/lib/notify';
+import { confirm } from '@/lib/confirm';
 import { channelTypeName } from '@/lib/channelType';
+import { DataTable } from '@/components/composite/DataTable';
+import { FilterBar } from '@/components/composite/FilterBar';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 
 type StatusFilter = 'enabled' | 'disabled' | 'all';
 
@@ -21,7 +27,7 @@ function splitGroups(group: string | undefined): string[] {
 }
 
 export function ChannelListTable() {
-  const { data: channels, isLoading, error } = useChannelList();
+  const { data: channels, isLoading, error, refetch } = useChannelList();
   const manualProbe = useManualProbe();
   const restoreChannel = useRestoreChannel();
   const batchProbe = useBatchProbe();
@@ -30,6 +36,7 @@ export function ChannelListTable() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('enabled');
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [groupFilter, setGroupFilter] = useState<string>('all');
+  const [sorting, setSorting] = useState<SortingState>([]);
 
   const allTypes = useMemo(() => {
     if (!channels) return [];
@@ -61,24 +68,29 @@ export function ChannelListTable() {
     });
   }, [channels, keyword, statusFilter, typeFilter, groupFilter]);
 
+  const enabledCount = useMemo(
+    () => filtered.filter((c) => c.status_raw === 1).length,
+    [filtered],
+  );
+
   const handleProbe = (channelId: number) => {
     manualProbe.mutate(channelId, {
       onSuccess: (data) => {
         if (data.success) {
           notify.success(
-            `渠道 ${data.channel_id} 探活成功：HTTP ${data.http_status}，耗时 ${data.duration_ms}ms`
+            `渠道 ${data.channel_id} 探活成功：HTTP ${data.http_status}，耗时 ${data.duration_ms}ms`,
           );
         } else {
           notify.error(
             `渠道 ${data.channel_id} 探活失败：HTTP ${data.http_status}${
               data.error_msg ? ' · ' + data.error_msg.slice(0, 120) : ''
-            }`
+            }`,
           );
         }
       },
       onError: (err) => {
         notify.error(
-          `渠道 ${channelId} 探活请求失败：${err instanceof Error ? err.message : '未知错误'}`
+          `渠道 ${channelId} 探活请求失败：${err instanceof Error ? err.message : '未知错误'}`,
         );
       },
     });
@@ -91,13 +103,13 @@ export function ChannelListTable() {
       },
       onError: (err) => {
         notify.error(
-          `渠道 ${channelId} 恢复失败：${err instanceof Error ? err.message : '未知错误'}`
+          `渠道 ${channelId} 恢复失败：${err instanceof Error ? err.message : '未知错误'}`,
         );
       },
     });
   };
 
-  const handleBatchProbe = () => {
+  const handleBatchProbe = async () => {
     const ids = filtered.filter((c) => c.status_raw === 1).map((c) => c.id);
     if (ids.length === 0) {
       notify.error('当前筛选下没有启用的渠道可探活');
@@ -107,15 +119,18 @@ export function ChannelListTable() {
       notify.error(`筛选结果 ${ids.length} 个，超过单次上限 200，请缩小范围`);
       return;
     }
-    if (!window.confirm(`即将对 ${ids.length} 个启用渠道并发探活（最大并发 8），确认继续？`)) {
-      return;
-    }
+    const ok = await confirm({
+      title: '批量探活',
+      message: `即将对 ${ids.length} 个启用渠道并发探活（最大并发 8），确认继续？`,
+      confirmText: '开始探活',
+    });
+    if (!ok) return;
     batchProbe.mutate(ids, {
       onSuccess: (results) => {
-        const ok = results.filter((r) => r.success).length;
+        const succeeded = results.filter((r) => r.success).length;
         const fail = results.filter((r) => !r.skipped && !r.success).length;
         const skip = results.filter((r) => r.skipped).length;
-        notify.success(`批量探活完成：成功 ${ok} · 失败 ${fail} · 跳过 ${skip}`);
+        notify.success(`批量探活完成：成功 ${succeeded} · 失败 ${fail} · 跳过 ${skip}`);
       },
       onError: (err) => {
         notify.error(`批量探活失败：${err instanceof Error ? err.message : '未知错误'}`);
@@ -123,202 +138,182 @@ export function ChannelListTable() {
     });
   };
 
-  if (isLoading) {
-    return <div className="p-6 text-center">加载中...</div>;
-  }
-
-  if (error) {
-    return (
-      <div className="p-6 text-center text-red-600">
-        加载失败: {error instanceof Error ? error.message : '未知错误'}
-      </div>
-    );
-  }
-
-  if (!channels || channels.length === 0) {
-    return <div className="p-6 text-center text-gray-500">暂无渠道数据</div>;
-  }
-
-  const inputCls =
-    'h-9 px-3 rounded border border-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500';
+  const columns = useMemo<ColumnDef<ChannelListItem>[]>(
+    () => [
+      {
+        accessorKey: 'id',
+        header: 'ID',
+        cell: ({ row }) => <span className="text-slate-900">{row.original.id}</span>,
+      },
+      {
+        accessorKey: 'name',
+        header: '名称',
+        cell: ({ row }) => (
+          <a
+            href={`/channel/${row.original.id}`}
+            className="font-medium text-blue-600 hover:text-blue-800 hover:underline"
+          >
+            {row.original.name}
+          </a>
+        ),
+      },
+      {
+        accessorKey: 'type_raw',
+        header: '类型',
+        cell: ({ row }) => (
+          <span className="text-slate-700">{channelTypeName(row.original.type_raw)}</span>
+        ),
+      },
+      {
+        id: 'group',
+        header: '分组',
+        enableSorting: false,
+        cell: ({ row }) => {
+          const groups = splitGroups(row.original.group);
+          return (
+            <div className="flex max-w-xs flex-wrap gap-1">
+              {groups.length === 0 ? (
+                <span className="text-slate-400">-</span>
+              ) : (
+                groups.map((g) => (
+                  <Badge key={g} variant="secondary">
+                    {g}
+                  </Badge>
+                ))
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: 'status_raw',
+        header: '状态',
+        cell: ({ row }) => {
+          const isDisabled = row.original.status_raw !== 1;
+          return (
+            <Badge variant={isDisabled ? 'secondary' : 'success'}>
+              {isDisabled ? '已禁用' : '正常'}
+            </Badge>
+          );
+        },
+      },
+      {
+        id: 'probe_status',
+        header: '探活状态',
+        enableSorting: false,
+        cell: ({ row }) =>
+          row.original.last_probe_status ? (
+            <ProbeStatusBadge status={row.original.last_probe_status as ProbeStatus} />
+          ) : (
+            <span className="text-slate-400">未探活</span>
+          ),
+      },
+      {
+        accessorKey: 'last_probe_ts',
+        header: '最后探活时间',
+        cell: ({ row }) => (
+          <span className="text-slate-500">
+            {row.original.last_probe_ts
+              ? new Date(row.original.last_probe_ts).toLocaleString('zh-CN')
+              : '-'}
+          </span>
+        ),
+      },
+      {
+        id: 'actions',
+        header: () => <span className="block text-right">操作</span>,
+        enableSorting: false,
+        cell: ({ row }) => {
+          const channel = row.original;
+          const isDisabled = channel.status_raw !== 1;
+          const isProbePending =
+            manualProbe.isPending && manualProbe.variables === channel.id;
+          const isRestorePending =
+            restoreChannel.isPending && restoreChannel.variables === channel.id;
+          return (
+            <div className="flex justify-end gap-1">
+              <Button
+                variant="link"
+                size="sm"
+                onClick={() => handleProbe(channel.id)}
+                disabled={isProbePending || isDisabled}
+              >
+                {isProbePending ? '探活中...' : '探活'}
+              </Button>
+              {isDisabled && (
+                <Button
+                  variant="link"
+                  size="sm"
+                  className="text-green-600 hover:text-green-800"
+                  onClick={() => handleRestore(channel.id)}
+                  disabled={isRestorePending}
+                >
+                  {isRestorePending ? '恢复中...' : '恢复'}
+                </Button>
+              )}
+            </div>
+          );
+        },
+      },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [manualProbe.isPending, manualProbe.variables, restoreChannel.isPending, restoreChannel.variables],
+  );
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2 px-2">
-        <input
-          type="text"
-          value={keyword}
-          onChange={(e) => setKeyword(e.target.value)}
-          placeholder="搜索 名称 / ID"
-          className={`${inputCls} w-56`}
-        />
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-          className={inputCls}
-        >
-          <option value="enabled">仅启用</option>
-          <option value="disabled">仅禁用</option>
-          <option value="all">全部</option>
-        </select>
-        <select
-          value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value)}
-          className={inputCls}
-        >
-          <option value="all">全部类型</option>
-          {allTypes.map(([t, count]) => (
-            <option key={t} value={String(t)}>
-              {channelTypeName(t)} ({count})
-            </option>
-          ))}
-        </select>
-        <select
-          value={groupFilter}
-          onChange={(e) => setGroupFilter(e.target.value)}
-          className={inputCls}
-        >
-          <option value="all">全部分组</option>
-          {allGroups.map((g) => (
-            <option key={g} value={g}>
-              {g}
-            </option>
-          ))}
-        </select>
-        <span className="text-sm text-gray-500">
-          {filtered.length} / {channels.length}
+      <FilterBar
+        search={{ value: keyword, onChange: setKeyword, placeholder: '搜索 名称 / ID' }}
+        tabs={[
+          {
+            value: statusFilter,
+            onChange: (v) => setStatusFilter(v as StatusFilter),
+            options: [
+              { label: '仅启用', value: 'enabled' },
+              { label: '仅禁用', value: 'disabled' },
+              { label: '全部', value: 'all' },
+            ],
+          },
+        ]}
+        selects={[
+          {
+            value: typeFilter === 'all' ? '' : typeFilter,
+            onChange: (v) => setTypeFilter(v || 'all'),
+            placeholder: '全部类型',
+            options: allTypes.map(([t, count]) => ({
+              label: `${channelTypeName(t)} (${count})`,
+              value: String(t),
+            })),
+          },
+          {
+            value: groupFilter === 'all' ? '' : groupFilter,
+            onChange: (v) => setGroupFilter(v || 'all'),
+            placeholder: '全部分组',
+            options: allGroups.map((g) => ({ label: g, value: g })),
+          },
+        ]}
+      >
+        <span className="text-sm text-slate-500">
+          {filtered.length} / {channels?.length ?? 0}
         </span>
         <div className="flex-1" />
-        <button
-          onClick={handleBatchProbe}
-          disabled={batchProbe.isPending}
-          className="h-9 px-4 rounded bg-blue-600 text-white text-sm hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed"
-        >
-          {batchProbe.isPending ? '探活中...' : `批量探活筛选结果（${filtered.filter((c) => c.status_raw === 1).length}）`}
-        </button>
-      </div>
+        <Button onClick={handleBatchProbe} disabled={batchProbe.isPending}>
+          {batchProbe.isPending ? '探活中...' : `批量探活筛选结果（${enabledCount}）`}
+        </Button>
+      </FilterBar>
 
-      <div className="overflow-x-auto">
-        <table className="min-w-full divide-y divide-gray-200">
-          <thead className="bg-gray-50">
-            <tr>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                ID
-              </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                名称
-              </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                类型
-              </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                分组
-              </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                状态
-              </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                探活状态
-              </th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                最后探活时间
-              </th>
-              <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
-                操作
-              </th>
-            </tr>
-          </thead>
-          <tbody className="bg-white divide-y divide-gray-200">
-            {filtered.map((channel) => {
-              const isDisabled = channel.status_raw !== 1;
-              const isProbePending =
-                manualProbe.isPending && manualProbe.variables === channel.id;
-              const isRestorePending =
-                restoreChannel.isPending && restoreChannel.variables === channel.id;
-              const groups = splitGroups(channel.group);
-
-              return (
-                <tr key={channel.id} className="hover:bg-gray-50">
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
-                    {channel.id}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                    <a
-                      href={`/channel/${channel.id}`}
-                      className="text-blue-600 hover:text-blue-800 hover:underline"
-                    >
-                      {channel.name}
-                    </a>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">
-                    {channelTypeName(channel.type_raw)}
-                  </td>
-                  <td className="px-6 py-4 text-sm text-gray-600">
-                    <div className="flex flex-wrap gap-1 max-w-xs">
-                      {groups.length === 0 ? (
-                        <span className="text-gray-400">-</span>
-                      ) : (
-                        groups.map((g) => (
-                          <span
-                            key={g}
-                            className="inline-block px-2 py-0.5 rounded bg-gray-100 text-gray-700 text-xs"
-                          >
-                            {g}
-                          </span>
-                        ))
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm">
-                    <span
-                      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                        isDisabled
-                          ? 'bg-gray-100 text-gray-800'
-                          : 'bg-green-100 text-green-800'
-                      }`}
-                    >
-                      {isDisabled ? '已禁用' : '正常'}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm">
-                    {channel.last_probe_status ? (
-                      <ProbeStatusBadge
-                        status={channel.last_probe_status as ProbeStatus}
-                      />
-                    ) : (
-                      <span className="text-gray-400">未探活</span>
-                    )}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                    {channel.last_probe_ts
-                      ? new Date(channel.last_probe_ts).toLocaleString('zh-CN')
-                      : '-'}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                    <div className="flex justify-end gap-2">
-                      <button
-                        onClick={() => handleProbe(channel.id)}
-                        disabled={isProbePending || isDisabled}
-                        className="text-blue-600 hover:text-blue-800 disabled:text-gray-400 disabled:cursor-not-allowed"
-                      >
-                        {isProbePending ? '探活中...' : '探活'}
-                      </button>
-                      {isDisabled && (
-                        <button
-                          onClick={() => handleRestore(channel.id)}
-                          disabled={isRestorePending}
-                          className="text-green-600 hover:text-green-800 disabled:text-gray-400 disabled:cursor-not-allowed"
-                        >
-                          {isRestorePending ? '恢复中...' : '恢复'}
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <DataTable
+          columns={columns}
+          data={filtered}
+          rowKey={(c) => c.id}
+          sorting={sorting}
+          onSortingChange={setSorting}
+          loading={isLoading}
+          error={!!error}
+          emptyMessage={error ? '加载失败' : '暂无渠道数据'}
+          onRetry={() => refetch()}
+        />
       </div>
     </div>
   );

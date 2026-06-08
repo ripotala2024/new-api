@@ -37,7 +37,7 @@ export function HealthBanner() {
             }
           }
         }
-      } catch (err) {
+      } catch {
         // 静默失败（可能未登录 / 网络错误）
       }
     }

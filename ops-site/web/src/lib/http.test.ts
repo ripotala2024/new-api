@@ -21,7 +21,7 @@ async function runInterceptor(status: number, data?: unknown) {
 
   const { http } = await import('./http')
   // 直接调用 response interceptor 的 onRejected handler
-  const interceptors = (http.interceptors.response as any).handlers
+  const interceptors = (http.interceptors.response as unknown as { handlers: { rejected?: (e: unknown) => Promise<unknown> }[] }).handlers
   const handler = interceptors[interceptors.length - 1]
   await handler.rejected?.(axiosError).catch(() => {})
   vi.runAllTimers()

@@ -1,67 +1,91 @@
-import { Fragment, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { type ColumnDef } from '@tanstack/react-table';
 import type { ErrorAggregation } from '../types';
+import { DataTable } from '@/components/composite/DataTable';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 
 interface Props {
   data: ErrorAggregation[];
 }
 
-const SOURCE_LABEL: Record<string, { text: string; cls: string }> = {
-  mainstation: { text: '用户请求', cls: 'bg-blue-100 text-blue-800' },
-  probe: { text: '探活', cls: 'bg-purple-100 text-purple-800' },
+const SOURCE_META: Record<string, { text: string; variant: 'default' | 'secondary' | 'success' | 'warning' }> = {
+  mainstation: { text: '用户请求', variant: 'default' },
+  probe: { text: '探活', variant: 'warning' },
 };
 
 export function ErrorListTable({ data }: Props) {
-  const [expanded, setExpanded] = useState<number | null>(null);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
 
-  if (data.length === 0) {
-    return <div className="text-center text-gray-500 py-4">暂无错误记录</div>;
-  }
+  const columns = useMemo<ColumnDef<ErrorAggregation>[]>(
+    () => [
+      {
+        accessorKey: 'error_code',
+        header: '错误码',
+        enableSorting: false,
+        cell: ({ row }) => <span className="font-mono">{row.original.error_code}</span>,
+      },
+      {
+        accessorKey: 'source',
+        header: '来源',
+        enableSorting: false,
+        cell: ({ row }) => {
+          const meta = SOURCE_META[row.original.source] ?? { text: row.original.source, variant: 'secondary' as const };
+          return <Badge variant={meta.variant}>{meta.text}</Badge>;
+        },
+      },
+      {
+        accessorKey: 'count',
+        header: '次数',
+        enableSorting: false,
+        cell: ({ row }) => <span className="font-semibold">{row.original.count}</span>,
+      },
+      {
+        accessorKey: 'window_start',
+        header: '时间窗',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <span className="text-xs text-slate-600">
+            {new Date(row.original.window_start).toLocaleString('zh-CN')}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'sample',
+        header: '样例',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <span className="block max-w-md truncate">{row.original.sample}</span>
+        ),
+      },
+      {
+        id: 'expand',
+        header: '',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <Button
+            variant="link"
+            size="sm"
+            onClick={() => setExpandedId((cur) => (cur === row.original.id ? null : row.original.id))}
+          >
+            {expandedId === row.original.id ? '收起' : '展开'}
+          </Button>
+        ),
+      },
+    ],
+    [expandedId],
+  );
 
   return (
-    <table className="w-full text-sm">
-      <thead className="bg-gray-50">
-        <tr>
-          <th className="px-3 py-2 text-left">错误码</th>
-          <th className="px-3 py-2 text-left">来源</th>
-          <th className="px-3 py-2 text-right">次数</th>
-          <th className="px-3 py-2 text-left">时间窗</th>
-          <th className="px-3 py-2 text-left">样例</th>
-        </tr>
-      </thead>
-      <tbody>
-        {data.map((item) => (
-          <Fragment key={item.id}>
-            <tr
-              className="border-b cursor-pointer hover:bg-gray-50"
-              onClick={() => setExpanded(expanded === item.id ? null : item.id)}
-            >
-              <td className="px-3 py-2 font-mono">{item.error_code}</td>
-              <td className="px-3 py-2">
-                {(() => {
-                  const meta = SOURCE_LABEL[item.source] ?? { text: item.source, cls: 'bg-gray-100 text-gray-800' };
-                  return (
-                    <span className={`px-2 py-1 rounded text-xs ${meta.cls}`}>
-                      {meta.text}
-                    </span>
-                  );
-                })()}
-              </td>
-              <td className="px-3 py-2 text-right font-semibold">{item.count}</td>
-              <td className="px-3 py-2 text-xs text-gray-600">
-                {new Date(item.window_start).toLocaleString('zh-CN')}
-              </td>
-              <td className="px-3 py-2 truncate max-w-md">{item.sample}</td>
-            </tr>
-            {expanded === item.id && (
-              <tr>
-                <td colSpan={5} className="px-3 py-3 bg-gray-50 text-xs">
-                  <pre className="whitespace-pre-wrap break-all">{item.sample}</pre>
-                </td>
-              </tr>
-            )}
-          </Fragment>
-        ))}
-      </tbody>
-    </table>
+    <DataTable
+      columns={columns}
+      data={data}
+      rowKey={(r) => r.id}
+      emptyMessage="暂无错误记录"
+      expandedKey={expandedId}
+      renderSubRow={(r) => (
+        <pre className="whitespace-pre-wrap break-all px-3 py-3 text-xs">{r.sample}</pre>
+      )}
+    />
   );
 }
