@@ -1,9 +1,14 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
+import { type ColumnDef } from '@tanstack/react-table'
 import { JsonView, allExpanded, defaultStyles } from 'react-json-view-lite'
 import 'react-json-view-lite/dist/index.css'
 import { useAuditLogs, type AuditLogItem, type ListAuditLogsRequest } from '../../api/audit'
+import { DataTable } from '@/components/composite/DataTable'
+import { Pagination } from '@/components/composite/Pagination'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 
 export const Route = createFileRoute('/audit/')({
   component: AuditPage,
@@ -11,10 +16,10 @@ export const Route = createFileRoute('/audit/')({
 
 const PAGE_SIZE = 50
 
-const KIND_COLORS: Record<string, string> = {
-  user: 'bg-blue-100 text-blue-800',
-  auto: 'bg-yellow-100 text-yellow-800',
-  system: 'bg-gray-100 text-gray-700',
+const KIND_VARIANT: Record<string, 'default' | 'warning' | 'secondary'> = {
+  user: 'default',
+  auto: 'warning',
+  system: 'secondary',
 }
 
 function parseJSON(s: string): object | null {
@@ -37,8 +42,64 @@ export default function AuditPage() {
 
   const doReset = () => { reset(); setFilter({ limit: PAGE_SIZE, offset: 0 }); setOffset(0) }
 
-  const totalPages = data ? Math.ceil(data.total / PAGE_SIZE) : 0
+  const total = data?.total ?? 0
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1
+
+  const columns = useMemo<ColumnDef<AuditLogItem>[]>(
+    () => [
+      {
+        accessorKey: 'ts',
+        header: '时间',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-slate-500">{new Date(row.original.ts).toLocaleString()}</span>
+        ),
+      },
+      {
+        accessorKey: 'actor',
+        header: 'Actor',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <span className="flex items-center gap-1">
+            <Badge variant={KIND_VARIANT[row.original.actor_kind] ?? 'secondary'}>
+              {row.original.actor_kind}
+            </Badge>
+            <span className="font-mono text-xs">{row.original.actor}</span>
+          </span>
+        ),
+      },
+      {
+        id: 'object',
+        header: '对象',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs">{row.original.object_type}:{row.original.object_id}</span>
+        ),
+      },
+      {
+        accessorKey: 'action',
+        header: '动作',
+        enableSorting: false,
+        cell: ({ row }) => <span className="font-mono text-xs">{row.original.action}</span>,
+      },
+      {
+        id: 'detail',
+        header: '详情',
+        enableSorting: false,
+        cell: ({ row }) =>
+          (row.original.before_json || row.original.after_json) ? (
+            <Button
+              variant="link"
+              size="sm"
+              onClick={() => setExpandedId((cur) => (cur === row.original.id ? null : row.original.id))}
+            >
+              {expandedId === row.original.id ? '收起' : '展开'}
+            </Button>
+          ) : null,
+      },
+    ],
+    [expandedId],
+  )
 
   return (
     <div className="p-8 max-w-7xl mx-auto">
@@ -56,87 +117,45 @@ export default function AuditPage() {
         <input {...register('action')} placeholder="Action" className="border rounded px-3 py-1.5 text-sm w-40" />
         <input {...register('from')} type="datetime-local" className="border rounded px-3 py-1.5 text-sm" />
         <input {...register('to')} type="datetime-local" className="border rounded px-3 py-1.5 text-sm" />
-        <button type="submit" className="px-4 py-1.5 bg-blue-600 text-white rounded text-sm hover:bg-blue-700">查询</button>
-        <button type="button" onClick={doReset} className="px-4 py-1.5 bg-slate-100 text-slate-700 rounded text-sm hover:bg-slate-200">重置</button>
+        <Button type="submit">查询</Button>
+        <Button type="button" variant="secondary" onClick={doReset}>重置</Button>
       </form>
 
       <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
-        {isLoading && <div className="p-8 text-center text-slate-500">加载中...</div>}
-        {error && <div className="p-8 text-center text-red-500">加载失败</div>}
-        {!isLoading && data?.items.length === 0 && (
-          <div className="p-12 text-center text-slate-500">
-            <p className="mb-3">暂无审计记录，调整筛选条件试试</p>
-            <button onClick={doReset} className="px-4 py-1.5 bg-slate-100 rounded text-sm">重置</button>
-          </div>
-        )}
-        {data && data.items.length > 0 && (
-          <table className="w-full">
-            <thead className="bg-slate-50 text-left text-xs text-slate-500 uppercase">
-              <tr>
-                <th className="px-4 py-3">时间</th>
-                <th className="px-4 py-3">Actor</th>
-                <th className="px-4 py-3">对象</th>
-                <th className="px-4 py-3">动作</th>
-                <th className="px-4 py-3 w-20">详情</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.items.map((item: AuditLogItem) => [
-                <tr key={item.id} className="border-t border-slate-100 hover:bg-slate-50 text-sm">
-                  <td className="px-4 py-3 font-mono text-xs text-slate-500">{new Date(item.ts).toLocaleString()}</td>
-                  <td className="px-4 py-3">
-                    <span className={`inline-block px-2 py-0.5 rounded text-xs font-medium mr-1 ${KIND_COLORS[item.actor_kind] ?? 'bg-gray-100'}`}>
-                      {item.actor_kind}
-                    </span>
-                    <span className="font-mono text-xs">{item.actor}</span>
-                  </td>
-                  <td className="px-4 py-3 font-mono text-xs">{item.object_type}:{item.object_id}</td>
-                  <td className="px-4 py-3 font-mono text-xs">{item.action}</td>
-                  <td className="px-4 py-3">
-                    {(item.before_json || item.after_json) && (
-                      <button onClick={() => setExpandedId(expandedId === item.id ? null : item.id)}
-                        className="text-blue-600 hover:underline text-xs">
-                        {expandedId === item.id ? '收起' : '展开'}
-                      </button>
-                    )}
-                  </td>
-                </tr>,
-                expandedId === item.id && (
-                  <tr key={`${item.id}-detail`} className="bg-slate-50">
-                    <td colSpan={5} className="px-4 py-4">
-                      <div className="grid grid-cols-2 gap-4">
-                        <div>
-                          <p className="text-xs font-semibold text-slate-500 mb-2">Before</p>
-                          {parseJSON(item.before_json)
-                            ? <JsonView data={parseJSON(item.before_json)!} shouldExpandNode={allExpanded} style={defaultStyles} />
-                            : <span className="text-xs text-slate-400">（无）</span>}
-                        </div>
-                        <div>
-                          <p className="text-xs font-semibold text-slate-500 mb-2">After</p>
-                          {parseJSON(item.after_json)
-                            ? <JsonView data={parseJSON(item.after_json)!} shouldExpandNode={allExpanded} style={defaultStyles} />
-                            : <span className="text-xs text-slate-400">（无）</span>}
-                        </div>
-                      </div>
-                    </td>
-                  </tr>
-                )
-              ])}
-            </tbody>
-          </table>
-        )}
+        <DataTable
+          columns={columns}
+          data={data?.items ?? []}
+          rowKey={(r) => r.id}
+          loading={isLoading}
+          error={!!error}
+          emptyMessage={error ? '加载失败' : '暂无审计记录，调整筛选条件试试'}
+          expandedKey={expandedId}
+          renderSubRow={(item) => (
+            <div className="grid grid-cols-2 gap-4 px-4 py-4">
+              <div>
+                <p className="text-xs font-semibold text-slate-500 mb-2">Before</p>
+                {parseJSON(item.before_json)
+                  ? <JsonView data={parseJSON(item.before_json)!} shouldExpandNode={allExpanded} style={defaultStyles} />
+                  : <span className="text-xs text-slate-400">（无）</span>}
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-slate-500 mb-2">After</p>
+                {parseJSON(item.after_json)
+                  ? <JsonView data={parseJSON(item.after_json)!} shouldExpandNode={allExpanded} style={defaultStyles} />
+                  : <span className="text-xs text-slate-400">（无）</span>}
+              </div>
+            </div>
+          )}
+        />
       </div>
 
-      {data && data.total > 0 && (
-        <div className="flex items-center justify-between mt-4 text-sm text-slate-600">
-          <span>共 {data.total} 条 / 第 {currentPage} / {totalPages} 页</span>
-          <div className="flex gap-2">
-            <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
-              className="px-3 py-1 border rounded disabled:opacity-40 hover:bg-slate-50">上一页</button>
-            <button disabled={currentPage >= totalPages} onClick={() => setOffset(offset + PAGE_SIZE)}
-              className="px-3 py-1 border rounded disabled:opacity-40 hover:bg-slate-50">下一页</button>
-          </div>
-        </div>
+      {total > 0 && (
+        <Pagination
+          page={currentPage}
+          pageSize={PAGE_SIZE}
+          total={total}
+          onChange={(p) => setOffset((p - 1) * PAGE_SIZE)}
+        />
       )}
     </div>
   )
