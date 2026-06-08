@@ -39,6 +39,8 @@ import {
   renderQuota,
   getModelCategories,
   showError,
+  copy,
+  showSuccess,
 } from '../../../helpers';
 import {
   IconTreeTriangleDown,
@@ -358,6 +360,7 @@ const renderOperations = (
   manageToken,
   refresh,
   t,
+  showOwner = false,
 ) => {
   let chatsArray = [];
   try {
@@ -383,55 +386,58 @@ const renderOperations = (
 
   return (
     <Space wrap>
-      <SplitButtonGroup
-        className='overflow-hidden'
-        aria-label={t('项目操作按钮组')}
-      >
-        <Button
-          size='small'
-          type='tertiary'
-          onClick={() => {
-            if (chatsArray.length === 0) {
-              showError(t('请联系管理员配置聊天链接'));
-            } else {
-              const first = chatsArray[0];
-              onOpenLink(first.name, first.value, record);
-            }
-          }}
+      {!showOwner && (
+        <SplitButtonGroup
+          className='overflow-hidden'
+          aria-label={t('项目操作按钮组')}
         >
-          {t('聊天')}
-        </Button>
-        <Dropdown trigger='click' position='bottomRight' menu={chatsArray}>
           <Button
-            type='tertiary'
-            icon={<IconTreeTriangleDown />}
             size='small'
-          ></Button>
-        </Dropdown>
-      </SplitButtonGroup>
-
-      {record.status === 1 ? (
-        <Button
-          type='danger'
-          size='small'
-          onClick={async () => {
-            await manageToken(record.id, 'disable', record);
-            await refresh();
-          }}
-        >
-          {t('禁用')}
-        </Button>
-      ) : (
-        <Button
-          size='small'
-          onClick={async () => {
-            await manageToken(record.id, 'enable', record);
-            await refresh();
-          }}
-        >
-          {t('启用')}
-        </Button>
+            type='tertiary'
+            onClick={() => {
+              if (chatsArray.length === 0) {
+                showError(t('请联系管理员配置聊天链接'));
+              } else {
+                const first = chatsArray[0];
+                onOpenLink(first.name, first.value, record);
+              }
+            }}
+          >
+            {t('聊天')}
+          </Button>
+          <Dropdown trigger='click' position='bottomRight' menu={chatsArray}>
+            <Button
+              type='tertiary'
+              icon={<IconTreeTriangleDown />}
+              size='small'
+            ></Button>
+          </Dropdown>
+        </SplitButtonGroup>
       )}
+
+      {!showOwner &&
+        (record.status === 1 ? (
+          <Button
+            type='danger'
+            size='small'
+            onClick={async () => {
+              await manageToken(record.id, 'disable', record);
+              await refresh();
+            }}
+          >
+            {t('禁用')}
+          </Button>
+        ) : (
+          <Button
+            size='small'
+            onClick={async () => {
+              await manageToken(record.id, 'enable', record);
+              await refresh();
+            }}
+          >
+            {t('启用')}
+          </Button>
+        ))}
 
       <Button
         type='tertiary'
@@ -444,24 +450,26 @@ const renderOperations = (
         {t('编辑')}
       </Button>
 
-      <Button
-        type='danger'
-        size='small'
-        onClick={() => {
-          Modal.confirm({
-            title: t('确定是否要删除此令牌？'),
-            content: t('此修改将不可逆'),
-            onOk: () => {
-              (async () => {
-                await manageToken(record.id, 'delete', record);
-                await refresh();
-              })();
-            },
-          });
-        }}
-      >
-        {t('删除')}
-      </Button>
+      {!showOwner && (
+        <Button
+          type='danger'
+          size='small'
+          onClick={() => {
+            Modal.confirm({
+              title: t('确定是否要删除此令牌？'),
+              content: t('此修改将不可逆'),
+              onOk: () => {
+                (async () => {
+                  await manageToken(record.id, 'delete', record);
+                  await refresh();
+                })();
+              },
+            });
+          }}
+        >
+          {t('删除')}
+        </Button>
+      )}
     </Space>
   );
 };
@@ -486,6 +494,25 @@ export const getTokensColumns = ({
     {
       title: t('名称'),
       dataIndex: 'name',
+      render: (text) => {
+        if (!showOwner) return text;
+        if (!text) return '-';
+        return (
+          <Typography.Text
+            link
+            onClick={async (e) => {
+              e.stopPropagation();
+              if (await copy(text)) {
+                showSuccess(t('已复制到剪贴板'));
+              } else {
+                showError(t('复制失败'));
+              }
+            }}
+          >
+            {text}
+          </Typography.Text>
+        );
+      },
     },
     ...(showOwner
       ? [
@@ -495,7 +522,23 @@ export const getTokensColumns = ({
             key: 'username',
             render: (text) => {
               if (!text) return <Tag color='grey' shape='circle'>-</Tag>;
-              return <Tag color='violet' shape='circle'>{text}</Tag>;
+              return (
+                <Tag
+                  color='violet'
+                  shape='circle'
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    if (await copy(text)) {
+                      showSuccess(t('已复制到剪贴板'));
+                    } else {
+                      showError(t('复制失败'));
+                    }
+                  }}
+                  style={{ cursor: 'pointer' }}
+                >
+                  {text}
+                </Tag>
+              );
             },
           },
         ]
@@ -607,6 +650,7 @@ export const getTokensColumns = ({
           manageToken,
           refresh,
           t,
+          showOwner,
         ),
     },
   ];
