@@ -112,7 +112,8 @@ export function AdminPage() {
                       <div className="flex items-center gap-2">
                         {pl.icon && (() => {
                           // 与 PortalCard 渲染逻辑保持一致：用 lucide-react 图标名查找；找不到 fallback 到 Globe（review #3）
-                          const IconComponent = ((Icons as any)[pl.icon] as React.ComponentType<{ className?: string }>) ?? Globe
+                          const iconMap = Icons as unknown as Record<string, React.ComponentType<{ className?: string }>>
+                          const IconComponent = iconMap[pl.icon] ?? Globe
                           return <IconComponent className="w-4 h-4 text-slate-500" />
                         })()}
                         {pl.name}

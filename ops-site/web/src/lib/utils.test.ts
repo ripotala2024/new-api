@@ -9,6 +9,7 @@ describe('cn', () => {
     expect(cn('px-2', 'px-4')).toBe('px-4');
   });
   it('drops falsy values', () => {
-    expect(cn('a', false && 'b', undefined, 'c')).toBe('a c');
+    const maybe = '' as string;
+    expect(cn('a', maybe && 'b', undefined, 'c')).toBe('a c');
   });
 });

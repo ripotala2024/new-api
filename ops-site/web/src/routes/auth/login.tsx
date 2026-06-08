@@ -53,7 +53,7 @@ function LoginPage() {
           }
         } catch (syncErr) {
           // 同步失败不阻塞登录，仅提示
-          const errMsg = (syncErr as any)?.response?.data?.message || '未知错误'
+          const errMsg = (syncErr as { response?: { data?: { message?: string } } })?.response?.data?.message || '未知错误'
           notify.error('凭据同步失败：' + errMsg)
         }
       }

@@ -130,7 +130,6 @@ describe('StepCcTestTab', () => {
   // ---- Copy API Key (reveal) ----
 
   it('calls revealKey and copies api_key when clicking API Key copy button', async () => {
-    const user = userEvent.setup();
     vi.mocked(modeltestApi.revealKey).mockImplementation(async () => ({
       data: {
         api_key: 'sk-plaintext-key',
@@ -148,7 +147,6 @@ describe('StepCcTestTab', () => {
   });
 
   it('shows error when revealKey fails', async () => {
-    const user = userEvent.setup();
     vi.mocked(modeltestApi.revealKey).mockRejectedValue(new Error('权限不足'));
     renderTab();
     fireEvent.click(screen.getByRole('button', { name: '复制 API Key' }));
