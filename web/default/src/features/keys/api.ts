@@ -115,3 +115,68 @@ export async function fetchTokenKeysBatch(ids: number[]): Promise<{
   const res = await api.post('/api/token/batch/keys', { ids })
   return res.data
 }
+
+// ============================================================================
+// Admin API Key Management（仅 role >= 10 可调用）
+// ============================================================================
+
+// 管理员：分页查询所有用户令牌
+export async function getAllApiKeysAdmin(
+  params: GetApiKeysParams = {}
+): Promise<GetApiKeysResponse> {
+  const { p = 1, size = 10 } = params
+  const res = await api.get(`/api/token/all?p=${p}&page_size=${size}`)
+  return res.data
+}
+
+// 管理员：多维搜索所有用户令牌
+export async function searchAllApiKeysAdmin(
+  params: SearchApiKeysParams & {
+    username?: string
+    group?: string
+    status?: number
+  }
+): Promise<{ success: boolean; message?: string; data?: ApiKey[] }> {
+  const {
+    keyword = '',
+    token = '',
+    username = '',
+    group = '',
+    status,
+    p,
+    size,
+  } = params
+  const queryParams = new URLSearchParams()
+  if (keyword) queryParams.set('keyword', keyword)
+  if (token) queryParams.set('token', token)
+  if (username) queryParams.set('username', username)
+  if (group) queryParams.set('group', group)
+  if (status !== undefined) queryParams.set('status', String(status))
+  if (p != null) queryParams.set('p', String(p))
+  if (size != null) queryParams.set('page_size', String(size))
+  const res = await api.get(`/api/token/all/search?${queryParams.toString()}`)
+  return res.data
+}
+
+// 管理员：跨用户更新令牌
+export async function updateApiKeyAdmin(
+  data: ApiKeyFormData & { id: number }
+): Promise<ApiResponse<ApiKey>> {
+  const res = await api.put('/api/token/all', data)
+  return res.data
+}
+
+// 管理员：跨用户更新令牌状态
+export async function updateApiKeyStatusAdmin(
+  id: number,
+  status: number
+): Promise<ApiResponse<ApiKey>> {
+  const res = await api.put('/api/token/all?status_only=true', { id, status })
+  return res.data
+}
+
+// 管理员：跨用户删除令牌
+export async function deleteApiKeyAdmin(id: number): Promise<ApiResponse> {
+  const res = await api.delete(`/api/token/all/${id}`)
+  return res.data
+}
