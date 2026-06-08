@@ -132,6 +132,86 @@ cmd_db() {
   sqlite3 "$db" "${@:-.tables}"
 }
 
+_pg_exec() {
+  docker exec -i new-api-dev-pg psql -U root -d new-api -tA -c "$1"
+}
+
+cmd_refresh_token() {
+  echo "[refresh-token] step 1/4: reading admin token from PG..."
+  local token
+  token=$(_pg_exec "SELECT access_token FROM users WHERE id=1;")
+  if [ -z "$token" ]; then
+    echo "[refresh-token] ERROR: no admin token in PG users.id=1"
+    exit 1
+  fi
+  echo "[refresh-token] got token (len=${#token})"
+
+  echo "[refresh-token] step 2/4: updating .env..."
+  local ts; ts=$(date +%s)
+  cp .env ".env.bak.$ts"
+  perl -i -pe "s|^OPS_SITE_ADMIN_TOKEN_BOOTSTRAP=.*|OPS_SITE_ADMIN_TOKEN_BOOTSTRAP=$token|" .env
+  # 确保 uid 在场
+  if ! grep -q "^OPS_SITE_ADMIN_USER_ID=" .env; then
+    echo "OPS_SITE_ADMIN_USER_ID=1" >> .env
+  fi
+
+  echo "[refresh-token] step 3/4: running bootstrap-secret-store..."
+  [ ! -x "$BINARY" ] && _build_go
+  "$BINARY" bootstrap-secret-store
+
+  echo "[refresh-token] step 4/4: restarting ops-site..."
+  cmd_restart
+
+  echo "[refresh-token] done. backup at .env.bak.$ts"
+}
+
+cmd_refresh_token_rotate() {
+  echo "[refresh-token-rotate] WARNING: will ROTATE main station admin access_token"
+  echo "[refresh-token-rotate] downstream sessions (browser/scripts) will break!"
+  echo "[refresh-token-rotate] press Ctrl+C to cancel, or wait 3s to continue..."
+  sleep 3
+
+  echo "[refresh-token-rotate] step 1/5: reading current token from .env..."
+  local old_tok; old_tok=$(grep "^OPS_SITE_ADMIN_TOKEN_BOOTSTRAP=" .env | cut -d= -f2)
+  local uid; uid=$(grep "^OPS_SITE_ADMIN_USER_ID=" .env | cut -d= -f2)
+  if [ -z "$old_tok" ] || [ -z "$uid" ]; then
+    echo "[refresh-token-rotate] ERROR: .env missing admin credentials"
+    exit 1
+  fi
+
+  echo "[refresh-token-rotate] step 2/5: calling main station GET /api/user/token..."
+  local resp
+  resp=$(curl -fsS -H "Authorization: Bearer $old_tok" -H "New-Api-User: $uid" \
+    http://localhost:3000/api/user/token 2>&1)
+  if [ $? -ne 0 ]; then
+    echo "[refresh-token-rotate] ERROR: curl failed: $resp"
+    exit 1
+  fi
+
+  local new_tok
+  new_tok=$(echo "$resp" | grep -o '"data":"[^"]*"' | cut -d'"' -f4)
+  if [ -z "$new_tok" ]; then
+    echo "[refresh-token-rotate] ERROR: cannot parse new token from response"
+    exit 1
+  fi
+  echo "[refresh-token-rotate] got new token (len=${#new_tok})"
+
+  echo "[refresh-token-rotate] step 3/5: updating .env..."
+  local ts; ts=$(date +%s)
+  cp .env ".env.bak.$ts"
+  perl -i -pe "s|^OPS_SITE_ADMIN_TOKEN_BOOTSTRAP=.*|OPS_SITE_ADMIN_TOKEN_BOOTSTRAP=$new_tok|" .env
+
+  echo "[refresh-token-rotate] step 4/5: running bootstrap-secret-store..."
+  [ ! -x "$BINARY" ] && _build_go
+  "$BINARY" bootstrap-secret-store
+
+  echo "[refresh-token-rotate] step 5/5: restarting ops-site..."
+  cmd_restart
+
+  echo "[refresh-token-rotate] done. backup at .env.bak.$ts"
+  echo "[refresh-token-rotate] NOTE: old browser sessions are now INVALID"
+}
+
 cmd_smoke() {
   echo "[ops-dev] running smoke tests..."
   bash scripts/w0-smoke-test.sh
@@ -172,6 +252,8 @@ _usage() {
   fe          仅启动前端 dev server
   db [SQL]    打开 SQLite，可接 SQL 语句（默认 .tables）
   smoke       运行 W0 冒烟测试
+  refresh-token            从 PG 读 admin token 并同步到 secret_store（不轮换）
+  refresh-token-rotate     主站生成新 token 并同步到 secret_store（会轮换）
 EOF
 }
 
@@ -187,5 +269,7 @@ case "${1:-}" in
   fe)       cmd_fe ;;
   db)       shift; cmd_db "$@" ;;
   smoke)    cmd_smoke ;;
+  refresh-token)        cmd_refresh_token ;;
+  refresh-token-rotate) cmd_refresh_token_rotate ;;
   *)        _usage ;;
 esac

@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/audit"
 	"github.com/QuantumNous/new-api/ops-site/internal/config"
 	"github.com/QuantumNous/new-api/ops-site/internal/cron/probe"
+	adminhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/admin"
 	alertrulehandler "github.com/QuantumNous/new-api/ops-site/internal/handler/alert_rule"
 	audithandler "github.com/QuantumNous/new-api/ops-site/internal/handler/audit"
 	portalhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/portal"
@@ -25,6 +26,7 @@ import (
 	tokenhandler "github.com/QuantumNous/new-api/ops-site/internal/handler/token"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/mainstation/channelcache"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
+	"github.com/QuantumNous/new-api/ops-site/internal/secret"
 	"github.com/QuantumNous/new-api/ops-site/internal/server/middleware"
 	errorservice "github.com/QuantumNous/new-api/ops-site/internal/service/errors"
 	modeltestsvc "github.com/QuantumNous/new-api/ops-site/internal/service/modeltest"
@@ -36,7 +38,7 @@ import (
 )
 
 // NewRouter 创建并配置 Gin 路由
-func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Client, probeRepo *opsdb.ProbeRepo, prober *probe.DefaultProber, probeHistoryRepo *opsdb.ProbeHistoryRepo, adminClient *adminclient.Client, channelCache *channelcache.ChannelCache) *gin.Engine {
+func NewRouter(cfg *config.Config, db *gorm.DB, secretMgr secret.Manager, sqlexecClient *sqlexecclient.Client, probeRepo *opsdb.ProbeRepo, prober *probe.DefaultProber, probeHistoryRepo *opsdb.ProbeHistoryRepo, adminClient *adminclient.Client, channelCache *channelcache.ChannelCache) *gin.Engine {
 	// 根据配置设置 Gin 模式
 	if cfg.Mode == "release" {
 		gin.SetMode(gin.ReleaseMode)
@@ -165,6 +167,11 @@ func NewRouter(cfg *config.Config, db *gorm.DB, sqlexecClient *sqlexecclient.Cli
 	apiV1.POST("/tokens/:id/disable", tokenH.Disable)
 	apiV1.POST("/tokens/:id/enable", tokenH.Enable)
 	apiV1.PUT("/tokens/:id/quota", tokenH.UpdateQuota)
+
+	// Admin 健康 + token 同步 API
+	adminH := adminhandler.New(db, secretMgr, cfg)
+	apiV1.POST("/admin/sync-mainstation-token", adminH.SyncMainStationToken)
+	apiV1.GET("/admin/health", adminH.Health)
 
 	return router
 }
