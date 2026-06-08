@@ -1064,3 +1064,27 @@ func RootUserExists() bool {
 	}
 	return true
 }
+
+// GetUsernamesByIds 批量查询用户 ID 到用户名的映射，避免 N+1 查询
+// 返回 map[userId]username，不存在的 ID 不包含在 map 中
+func GetUsernamesByIds(userIds []int) (map[int]string, error) {
+	if len(userIds) == 0 {
+		return make(map[int]string), nil
+	}
+
+	var users []struct {
+		Id       int    `gorm:"column:id"`
+		Username string `gorm:"column:username"`
+	}
+
+	err := DB.Table("users").Select("id, username").Where("id IN ?", userIds).Find(&users).Error
+	if err != nil {
+		return nil, err
+	}
+
+	result := make(map[int]string, len(users))
+	for _, u := range users {
+		result[u.Id] = u.Username
+	}
+	return result, nil
+}
