@@ -539,3 +539,119 @@ func InvalidateUserTokensCache(userId int) error {
 	}
 	return firstErr
 }
+
+// AdminTokenSearchParams 管理员全局搜索令牌的参数
+type AdminTokenSearchParams struct {
+	Keyword  string // 令牌名 LIKE（复用 sanitizeLikePattern）
+	Token    string // 密钥精确/前缀
+	Username string // 用户名 LIKE（join users 表）
+	Status   *int   // nil=不过滤，非 nil 按状态筛选
+	Group    string // 分组精确匹配
+}
+
+// GetAllTokensForAdmin 查询所有用户的令牌，不带 userId 过滤，按 id desc
+func GetAllTokensForAdmin(startIdx int, num int) ([]*Token, error) {
+	var tokens []*Token
+	err := DB.Order("id desc").Limit(num).Offset(startIdx).Find(&tokens).Error
+	return tokens, err
+}
+
+// CountAllTokens 统计所有令牌总数
+func CountAllTokens() (int64, error) {
+	var count int64
+	err := DB.Model(&Token{}).Count(&count).Error
+	return count, err
+}
+
+// SearchAllTokensForAdmin 管理员多维搜索所有用户令牌
+// 支持按 keyword(令牌名) / token(密钥) / username(用户名) / status / group 搜索
+func SearchAllTokensForAdmin(params AdminTokenSearchParams, offset int, limit int) ([]*Token, int64, error) {
+	if limit <= 0 || limit > searchHardLimit {
+		limit = searchHardLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	if params.Token != "" {
+		params.Token = strings.TrimPrefix(params.Token, "sk-")
+	}
+
+	baseQuery := DB.Model(&Token{})
+
+	// 按用户名搜索：先查 users 表得到 userId 列表，再 WHERE user_id IN (...)
+	if params.Username != "" {
+		usernamePattern, err := sanitizeLikePattern(params.Username)
+		if err != nil {
+			return nil, 0, err
+		}
+		var userIds []int
+		err = DB.Table("users").Where("username LIKE ? ESCAPE '!'", usernamePattern).Pluck("id", &userIds).Error
+		if err != nil {
+			common.SysLog("failed to search users by username: " + err.Error())
+			return nil, 0, errors.New("查询用户失败")
+		}
+		if len(userIds) == 0 {
+			return []*Token{}, 0, nil
+		}
+		baseQuery = baseQuery.Where("user_id IN ?", userIds)
+	}
+
+	// 令牌名 LIKE
+	if params.Keyword != "" {
+		keywordPattern, err := sanitizeLikePattern(params.Keyword)
+		if err != nil {
+			return nil, 0, err
+		}
+		baseQuery = baseQuery.Where("name LIKE ? ESCAPE '!'", keywordPattern)
+	}
+
+	// 密钥 LIKE（复用现有 SearchUserTokens 的逻辑）
+	if params.Token != "" {
+		tokenPattern, err := sanitizeLikePattern(params.Token)
+		if err != nil {
+			return nil, 0, err
+		}
+		baseQuery = baseQuery.Where(commonKeyCol+" LIKE ? ESCAPE '!'", tokenPattern)
+	}
+
+	// 状态过滤
+	if params.Status != nil {
+		baseQuery = baseQuery.Where("status = ?", *params.Status)
+	}
+
+	// 分组精确匹配（group 是保留字，使用 commonGroupCol）
+	if params.Group != "" {
+		baseQuery = baseQuery.Where(commonGroupCol+" = ?", params.Group)
+	}
+
+	// 统计总数
+	var total int64
+	if err := baseQuery.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	// 分页查询
+	var tokens []*Token
+	err := baseQuery.Order("id desc").Limit(limit).Offset(offset).Find(&tokens).Error
+	return tokens, total, err
+}
+
+// DeleteTokenByIdForAdmin 管理员跨用户删除令牌（不带 userId 约束）
+func DeleteTokenByIdForAdmin(id int) error {
+	if id == 0 {
+		return errors.New("id 为空！")
+	}
+	// 先取出 token 以便清理缓存
+	token, err := GetTokenById(id)
+	if err != nil {
+		return err
+	}
+	if err := DB.Delete(&Token{}, id).Error; err != nil {
+		return err
+	}
+	if token.Key != "" {
+		_ = cacheDeleteToken(token.Key)
+	}
+	return nil
+}
