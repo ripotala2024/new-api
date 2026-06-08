@@ -126,3 +126,6 @@ ops-site/ops-site
 # Python 编译文件
 *.pyc
 __pycache__/
+
+# brainstorming visual companion
+.superpowers/
