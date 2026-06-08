@@ -67,9 +67,13 @@ function useGroupRatios(): Record<string, number> {
   return data ?? {}
 }
 
-export function useApiKeysColumns(): ColumnDef<ApiKey>[] {
+export function useApiKeysColumns(opts?: {
+  view?: 'my' | 'all'
+  isAdmin?: boolean
+}): ColumnDef<ApiKey>[] {
   const { t } = useTranslation()
   const groupRatios = useGroupRatios()
+  const showOwner = opts?.view === 'all' && opts?.isAdmin === true
   return [
     {
       id: 'select',
@@ -106,6 +110,24 @@ export function useApiKeysColumns(): ColumnDef<ApiKey>[] {
       ),
       meta: { label: t('Name'), mobileTitle: true },
     },
+    ...(showOwner
+      ? [
+          {
+            accessorKey: 'username',
+            header: ({ column }: { column: any }) => (
+              <DataTableColumnHeader column={column} title={t('Owner')} />
+            ),
+            cell: ({ row }: { row: any }) => {
+              const username = row.original.username as string | undefined
+              return (
+                <span className='font-mono text-xs'>{username || '-'}</span>
+              )
+            },
+            enableSorting: false,
+            meta: { label: t('Owner') },
+          } as ColumnDef<ApiKey>,
+        ]
+      : []),
     {
       accessorKey: 'status',
       header: ({ column }) => (
