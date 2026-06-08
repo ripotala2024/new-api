@@ -66,6 +66,8 @@ func NewRouter(cfg *config.Config, db *gorm.DB, secretMgr secret.Manager, sqlexe
 	sub, err := fs.Sub(WebDist, "web_dist")
 	if err == nil {
 		fileServer := http.FileServer(http.FS(sub))
+		// basePath="/ops" 的剥离由最外层 server.StripBasePath 统一处理，
+		// 浏览器请求 /ops/static/js/xxx → StripBasePath 剥成 /static/js/xxx → 这里匹配
 		router.GET("/static/*filepath", func(c *gin.Context) {
 			fileServer.ServeHTTP(c.Writer, c.Request)
 		})
@@ -127,6 +129,7 @@ func NewRouter(cfg *config.Config, db *gorm.DB, secretMgr secret.Manager, sqlexe
 	apiV1.GET("/channels/:id/detail", channelDetailH.GetDetail)
 	apiV1.POST("/channels/:id/probe", channelDetailH.ManualProbe)
 	apiV1.POST("/channels/:id/restore", channelDetailH.RestoreChannel)
+	apiV1.POST("/channels/probe-batch", channelDetailH.BatchProbe)
 
 	// 渠道列表 API（C12 follow-up）
 	channelListH := channelhandler.New(sqlexecClient, probeRepo)

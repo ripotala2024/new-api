@@ -2,9 +2,9 @@
 //
 // 数据来源：
 //  1. sqlexec 模板 channels_list_all（含禁用渠道，Story 1.1 baseline）。
-//  2. 探活元数据：probe_history 表 LatestSuccessByChannel(channelID) 取最近一次 2xx 记录的 ts/status。
+//  2. 探活元数据：probe_history 表 LatestByChannel(channelID) 取最近一次记录（成功/失败均显示）。
 //
-// 返回结构与前端 ChannelListItem 类型对齐：id/name/type/status/last_probe_status/last_probe_ts。
+// 返回结构与前端 ChannelListItem 类型对齐：id/name/type/status/last_probe_status/last_probe_ts/last_probe_error_msg/last_probe_http_status。
 //
 // 上游不可用（dev 模式缺 admin token）时返回 503 + code=upstream_unavailable，
 // 与 token list（C12-001）保持一致语义，前端 react-query 默认会展示降级文案。
@@ -29,7 +29,7 @@ type SqlExecClient interface {
 }
 
 type ProbeRepo interface {
-	LatestSuccessByChannel(ctx context.Context, channelID int64) (*models.ProbeHistory, error)
+	LatestByChannel(ctx context.Context, channelID int64) (*models.ProbeHistory, error)
 }
 
 type Handler struct {
@@ -48,15 +48,23 @@ type channelRow struct {
 	Status  int    `json:"status"`
 	BaseURL string `json:"base_url"`
 	Models  string `json:"models"`
+	Group   string `json:"group"`
+	Tag     string `json:"tag"`
 }
 
 type listItem struct {
-	ID              int        `json:"id"`
-	Name            string     `json:"name"`
-	Type            string     `json:"type"`
-	Status          string     `json:"status"`
-	LastProbeStatus string     `json:"last_probe_status,omitempty"`
-	LastProbeTS     *time.Time `json:"last_probe_ts,omitempty"`
+	ID                  int        `json:"id"`
+	Name                string     `json:"name"`
+	Type                string     `json:"type"`
+	TypeRaw             int        `json:"type_raw"`
+	Status              string     `json:"status"`
+	StatusRaw           int        `json:"status_raw"`
+	Group               string     `json:"group,omitempty"`
+	Tag                 string     `json:"tag,omitempty"`
+	LastProbeStatus     string     `json:"last_probe_status,omitempty"`
+	LastProbeTS         *time.Time `json:"last_probe_ts,omitempty"`
+	LastProbeHTTPStatus int        `json:"last_probe_http_status,omitempty"`
+	LastProbeErrorMsg   string     `json:"last_probe_error_msg,omitempty"`
 }
 
 // List 处理 GET /api/v1/channels
@@ -86,18 +94,38 @@ func (h *Handler) List(c *gin.Context) {
 	items := make([]listItem, len(rows))
 	for i, r := range rows {
 		items[i] = listItem{
-			ID:     r.ID,
-			Name:   r.Name,
-			Type:   strconv.Itoa(r.Type),
-			Status: statusLabel(r.Status),
+			ID:        r.ID,
+			Name:      r.Name,
+			Type:      strconv.Itoa(r.Type),
+			TypeRaw:   r.Type,
+			Status:    statusLabel(r.Status),
+			StatusRaw: r.Status,
+			Group:     r.Group,
+			Tag:       r.Tag,
 		}
-		probe, perr := h.probeRepo.LatestSuccessByChannel(ctx, int64(r.ID))
+		probe, perr := h.probeRepo.LatestByChannel(ctx, int64(r.ID))
 		if perr == nil && probe != nil {
-			items[i].LastProbeStatus = "success"
 			ts := probe.TS
 			items[i].LastProbeTS = &ts
+			items[i].LastProbeHTTPStatus = probe.HTTPStatus
+			switch {
+			case probe.HTTPStatus >= 200 && probe.HTTPStatus < 300:
+				items[i].LastProbeStatus = "success"
+			case probe.HTTPStatus == 401 || probe.HTTPStatus == 403:
+				items[i].LastProbeStatus = "auth_failed"
+				items[i].LastProbeErrorMsg = probe.ErrorMsg
+			case probe.HTTPStatus == 429:
+				items[i].LastProbeStatus = "rate_limited"
+				items[i].LastProbeErrorMsg = probe.ErrorMsg
+			case probe.HTTPStatus >= 500:
+				items[i].LastProbeStatus = "upstream_error"
+				items[i].LastProbeErrorMsg = probe.ErrorMsg
+			default:
+				// HTTPStatus == 0（连接失败/超时）或其它 4xx
+				items[i].LastProbeStatus = "network_error"
+				items[i].LastProbeErrorMsg = probe.ErrorMsg
+			}
 		} else if perr != nil && !errors.Is(perr, gorm.ErrRecordNotFound) {
-			// 单条 probe 查询失败不阻塞整体列表，记录后继续
 			items[i].LastProbeStatus = "unknown"
 		}
 	}

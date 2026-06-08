@@ -1,7 +1,7 @@
 {
   "name": "channels_list_all",
   "db_op": "query",
-  "sql_text": "SELECT id, name, type, status, base_url, models FROM channels ORDER BY id LIMIT @limit",
+  "sql_text": "SELECT id, name, type, status, base_url, models, \"group\", tag FROM channels ORDER BY id LIMIT @limit",
   "params": [
     {
       "name": "limit",

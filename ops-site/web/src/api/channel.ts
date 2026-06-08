@@ -37,20 +37,38 @@ export interface ChannelDetail {
 
 export interface ManualProbeResult {
   channel_id: number
-  status_code: number
-  error_category: string
-  latency_ms: number
-  metadata: unknown
-  probed_at: string
+  endpoint: string
+  http_status: number
+  success: boolean
+  error_msg?: string
+  duration_ms: number
+  metadata_json?: string
+  ts: string
 }
 
 export interface ChannelListItem {
   id: number
   name: string
   type: string
+  type_raw: number
   status: string
+  status_raw: number
+  group?: string
+  tag?: string
   last_probe_status?: string
   last_probe_ts?: string
+  last_probe_http_status?: number
+  last_probe_error_msg?: string
+}
+
+export interface BatchProbeResultItem {
+  channel_id: number
+  http_status: number
+  success: boolean
+  error_msg?: string
+  duration_ms: number
+  skipped?: boolean
+  skip_reason?: string
 }
 
 // ============================================================================
@@ -94,6 +112,18 @@ async function fetchChannelList(): Promise<ChannelListItem[]> {
   return json.data as ChannelListItem[]
 }
 
+async function batchProbeChannels(channelIds: number[]): Promise<BatchProbeResultItem[]> {
+  const res = await apiFetch(`${API_BASE}/channels/probe-batch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel_ids: channelIds }),
+  })
+  if (!res.ok) throw new Error(`batch probe failed: ${res.status}`)
+  const json = await res.json()
+  if (!json.success) throw new Error(json.error || 'Failed to batch probe')
+  return json.data as BatchProbeResultItem[]
+}
+
 // ============================================================================
 // React Query Hooks
 // ============================================================================
@@ -135,5 +165,15 @@ export function useChannelList() {
   return useQuery({
     queryKey: ['channel', 'list'],
     queryFn: fetchChannelList,
+  })
+}
+
+export function useBatchProbe() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (channelIds: number[]) => batchProbeChannels(channelIds),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['channel', 'list'] })
+    },
   })
 }
