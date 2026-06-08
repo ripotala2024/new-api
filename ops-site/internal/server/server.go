@@ -62,6 +62,11 @@ func NewRouter(cfg *config.Config, db *gorm.DB, secretMgr secret.Manager, sqlexe
 		})
 	})
 
+	// dev-only：登录页默认值预填。仅 dev 模式回传 .env 里的 bootstrap 凭据，
+	// 省去本地反复手输。非 dev 一律返回空对象，admin 令牌绝不出后端。
+	// 注册在 apiV1 鉴权组之前，故为 public（登录页此时尚无凭据）。
+	router.GET("/api/v1/dev/login-defaults", loginDefaultsHandler(cfg))
+
 	// 静态资源：直接挂根路径，让 embed FS 按原始路径提供
 	sub, err := fs.Sub(WebDist, "web_dist")
 	if err == nil {
@@ -186,4 +191,26 @@ func urlValidatorMode(cfg *config.Config) urlvalidator.Mode {
 		return urlvalidator.ModeDev
 	}
 	return urlvalidator.ModeProd
+}
+
+// loginDefaultsHandler 返回登录页预填默认值。
+// 安全白名单：仅 dev 模式回传 .env bootstrap 凭据（含 admin 令牌），
+// 任何非 dev 模式返回空字段，确保令牌绝不在 prod/release 下离开后端。
+func loginDefaultsHandler(cfg *config.Config) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var token, uid, url string
+		if cfg.IsDev() {
+			token = cfg.AdminTokenBootstrap
+			uid = cfg.AdminUserIdBootstrap
+			url = cfg.MainStationURL
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"data": gin.H{
+				"token":          token,
+				"uid":            uid,
+				"mainStationURL": url,
+			},
+		})
+	}
 }
