@@ -17,7 +17,11 @@ type Config struct {
 	ArchiveDir     string
 	SecretKey      string
 	MainStationURL string
-	LogLevel       string
+	// BasePath 同域反代挂载子路径（默认 /ops）。前端 assetPrefix / 路由 basepath / API
+	// baseURL 都带此前缀；线上 nginx 剥掉前缀后转给后端，本地 dev 直连无 nginx 时
+	// 由 server.StripBasePath 在入口剥一次。空串或 "/" 表示挂在根路径，不带前缀。
+	BasePath string
+	LogLevel string
 	// SqlExec readonly client (Story 0.3)
 	AdminTokenBootstrap   string
 	SqlExecMaxConcurrency int
@@ -81,6 +85,7 @@ func Load() (*Config, error) {
 		ArchiveDir:               getEnv("OPS_SITE_ARCHIVE_DIR", "./data/archives"),
 		SecretKey:                getEnv("OPS_SITE_SECRET_KEY", ""),
 		MainStationURL:           getEnv("OPS_SITE_MAIN_STATION_URL", "http://localhost:3000"),
+		BasePath:                 normalizeBasePath(getEnv("OPS_SITE_BASE_PATH", "/ops")),
 		LogLevel:                 getEnv("OPS_SITE_LOG_LEVEL", "info"),
 		AdminTokenBootstrap:      getEnv("OPS_SITE_ADMIN_TOKEN_BOOTSTRAP", ""),
 		SqlExecMaxConcurrency:    getEnvInt("OPS_SITE_SQLEXEC_MAX_CONCURRENCY", 4),
@@ -222,4 +227,21 @@ func getEnvBool(key string, fallback bool) bool {
 		return fallback
 	}
 	return val == "true" || val == "1" || val == "yes"
+}
+
+// normalizeBasePath 规范化 basePath：
+//   - 空 / "/" → ""（挂根路径）
+//   - 缺前导 "/" 自动补
+//   - 去掉尾部 "/"
+// 这样下游 StripBasePath / 前端配置都能拿到一致形态。
+func normalizeBasePath(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimRight(s, "/")
+	if s == "" {
+		return ""
+	}
+	if !strings.HasPrefix(s, "/") {
+		s = "/" + s
+	}
+	return s
 }

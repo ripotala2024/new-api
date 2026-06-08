@@ -355,7 +355,7 @@ var serveCmd = &cobra.Command{
 		addr := fmt.Sprintf(":%d", cfg.Port)
 		log.Printf("[ops-site] listening on %s", addr)
 
-		srv := &http.Server{Addr: addr, Handler: router}
+		srv := &http.Server{Addr: addr, Handler: server.StripBasePath(router, cfg.BasePath)}
 		quit := make(chan os.Signal, 1)
 		signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
