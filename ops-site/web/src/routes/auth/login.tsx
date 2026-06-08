@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { KeyRound, User, Globe, LogIn } from 'lucide-react'
+import { KeyRound, User, Globe, LogIn, Eye, EyeOff } from 'lucide-react'
 import { http } from '@/lib/http'
 import { notify } from '@/lib/notify'
 import { saveCredentials, clearCredentials } from '@/lib/auth'
@@ -24,8 +24,31 @@ function LoginPage() {
   const [token, setToken] = useState('')
   const [uid, setUid] = useState('')
   const [mainStationURL, setMainStationURL] = useState('')
+  const [showToken, setShowToken] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [probing, setProbing] = useState(false)
+
+  // dev 模式预填：拉取后端 /dev/login-defaults，省去本地反复手输。
+  // 非 dev 后端返回空字段，不覆盖。已手输的字段不被覆盖（仅填空白项）。
+  useEffect(() => {
+    let cancelled = false
+    http
+      .get('/dev/login-defaults')
+      .then((resp) => {
+        if (cancelled) return
+        const d = resp.data?.data
+        if (!d) return
+        if (d.token) setToken((prev) => prev || d.token)
+        if (d.uid) setUid((prev) => prev || d.uid)
+        if (d.mainStationURL) setMainStationURL((prev) => prev || d.mainStationURL)
+      })
+      .catch(() => {
+        // 端点不可用（非 dev / 老后端）静默忽略，登录页正常空白显示。
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // 令牌登录：写凭据 → 探活 → 成功跳转 / 失败回滚。
   async function handleTokenLogin(e: React.FormEvent) {
@@ -112,13 +135,21 @@ function LoginPage() {
             <div className="relative">
               <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
               <input
-                type="password"
+                type={showToken ? 'text' : 'password'}
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 autoComplete="off"
                 placeholder="主站 个人中心 → 安全设置 → 系统访问令牌"
-                className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-sm"
+                className="w-full pl-9 pr-10 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-sm"
               />
+              <button
+                type="button"
+                onClick={() => setShowToken((v) => !v)}
+                aria-label={showToken ? '隐藏令牌' : '显示令牌'}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 focus:outline-none"
+              >
+                {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
             </div>
           </div>
 
