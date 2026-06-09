@@ -1,6 +1,6 @@
-#!/bin/bash
-
-set -e
+#!/usr/bin/env bash
+# dev.sh — New-API 开发环境管理脚本（前后端后台化）
+set -uo pipefail
 
 # 颜色定义
 RED='\033[0;31m'
@@ -12,20 +12,19 @@ NC='\033[0m'
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# 前端主题: default 或 classic，通过参数或环境变量指定
-THEME="${1:-${FRONTEND_THEME:-classic}}"
-if [ "$THEME" != "default" ] && [ "$THEME" != "classic" ]; then
-    echo -e "${RED}✗ 无效主题: $THEME (可选: default, classic)${NC}"
-    exit 1
-fi
-
-PIDS=()
+BACKEND_PID_FILE="$SCRIPT_DIR/.dev-backend.pid"
+FRONTEND_PID_FILE="$SCRIPT_DIR/.dev-frontend.pid"
+BACKEND_LOG="$SCRIPT_DIR/.dev-backend.log"
+FRONTEND_LOG="$SCRIPT_DIR/.dev-frontend.log"
 DEV_PORTS=(3000 3001 5173)
+
+# ---- PID 工具 ----
+_pid() { [ -f "$1" ] && cat "$1" || echo ""; }
+_running() { local p; p=$(_pid "$1"); [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
 
 # 杀死占用指定端口的进程
 kill_port() {
-    local port="$1"
-    local pids
+    local port="$1" pids
     pids=$(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)
     if [ -n "$pids" ]; then
         echo -e "${YELLOW}  端口 $port 被占用 (PID: $pids)，正在清理...${NC}"
@@ -34,143 +33,141 @@ kill_port() {
     fi
 }
 
-# 清理函数：退出时杀掉所有子进程树
-cleanup() {
-    echo ""
-    echo -e "${YELLOW}正在停止所有服务...${NC}"
-    for pid in "${PIDS[@]}"; do
-        if kill -0 "$pid" 2>/dev/null; then
-            # 杀掉进程及其子进程
-            pkill -P "$pid" 2>/dev/null
-            kill "$pid" 2>/dev/null
-        fi
-    done
-    wait 2>/dev/null
-    echo -e "${GREEN}所有服务已停止${NC}"
-    exit 0
+# ---- 环境检查与准备（start 复用）----
+_check_env() {
+    # Go
+    command -v go &>/dev/null || { echo -e "${RED}✗ 未找到 go 命令${NC}"; exit 1; }
+    command -v bun &>/dev/null || { echo -e "${RED}✗ 未找到 bun 命令${NC}"; exit 1; }
+
+    # 数据库容器
+    docker ps --filter "name=pg" --format "{{.Names}}" | grep -qE "(postgres|pg)" \
+        || { echo -e "${RED}✗ PostgreSQL 容器未运行${NC} (docker compose -f docker-compose.infra.yml up -d postgres)"; exit 1; }
+    docker ps --filter "name=redis" --format "{{.Names}}" | grep -q "redis" \
+        || { echo -e "${RED}✗ Redis 容器未运行${NC} (docker compose -f docker-compose.infra.yml up -d redis)"; exit 1; }
+
+    # 环境变量
+    if [ -f ".env.local" ]; then
+        set -a; source <(grep -v '^#' .env.local | grep '='); set +a
+    else
+        export SQL_DSN="postgresql://root:123456@localhost:5432/new-api"
+        export REDIS_CONN_STRING="redis://:@localhost:6379"
+        export SESSION_SECRET="local-dev-secret"
+        export TZ="Asia/Shanghai"
+    fi
+
+    # 前端占位文件
+    mkdir -p web/default/dist web/classic/dist
+    [ -f "web/default/dist/index.html" ] || echo '<!doctype html><title>dev</title>use frontend dev server' > web/default/dist/index.html
+    [ -f "web/classic/dist/index.html" ] || echo '<!doctype html><title>dev</title>use frontend dev server' > web/classic/dist/index.html
 }
 
-trap cleanup SIGINT SIGTERM
+cmd_start() {
+    local theme="${1:-${FRONTEND_THEME:-classic}}"
+    if [ "$theme" != "default" ] && [ "$theme" != "classic" ]; then
+        echo -e "${RED}✗ 无效主题: $theme (可选: default, classic)${NC}"; exit 1
+    fi
 
-echo -e "${BLUE}========================================${NC}"
-echo -e "${BLUE}  New-API 开发模式快速启动${NC}"
-echo -e "${BLUE}========================================${NC}"
-echo ""
+    if _running "$BACKEND_PID_FILE" && _running "$FRONTEND_PID_FILE"; then
+        echo -e "${YELLOW}[dev] 已在运行 (backend=$(_pid "$BACKEND_PID_FILE"), frontend=$(_pid "$FRONTEND_PID_FILE"))${NC}"
+        return
+    fi
 
-# 0. 释放开发端口
-echo -e "${YELLOW}[0]${NC} 释放开发端口 (${DEV_PORTS[*]})..."
-for port in "${DEV_PORTS[@]}"; do
-    kill_port "$port"
-done
-echo -e "${GREEN}✓ 端口已就绪${NC}"
-echo ""
+    echo -e "${BLUE}== New-API 开发环境启动 (主题: $theme) ==${NC}"
 
-# 1. 检查 Go 环境
-echo -e "${YELLOW}[1/7]${NC} 检查 Go 环境..."
-if ! command -v go &> /dev/null; then
-    echo -e "${RED}✗ 错误: 未找到 go 命令${NC}"
-    exit 1
-fi
-echo -e "${GREEN}✓ Go 版本: $(go version | awk '{print $3}')${NC}"
-echo ""
+    echo -e "${YELLOW}[1/5]${NC} 释放端口 ${DEV_PORTS[*]}..."
+    for port in "${DEV_PORTS[@]}"; do kill_port "$port"; done
 
-# 2. 检查数据库连接
-echo -e "${YELLOW}[2/7]${NC} 检查数据库连接..."
+    echo -e "${YELLOW}[2/5]${NC} 环境检查..."
+    _check_env
 
-# 检查 PostgreSQL
-if docker ps --filter "name=pg" --format "{{.Names}}" | grep -qE "(postgres|pg)"; then
-    echo -e "${GREEN}✓ PostgreSQL 容器运行中${NC}"
-else
-    echo -e "${RED}✗ PostgreSQL 容器未运行${NC}"
-    echo -e "${YELLOW}提示: 运行 'docker compose -f docker-compose.infra.yml up -d postgres' 启动${NC}"
-    exit 1
-fi
+    echo -e "${YELLOW}[3/5]${NC} 编译后端..."
+    if [ ! -f "new-api" ] || [ "main.go" -nt "new-api" ]; then
+        go build -o new-api . || { echo -e "${RED}✗ 后端编译失败${NC}"; exit 1; }
+    fi
 
-# 检查 Redis
-if docker ps --filter "name=redis" --format "{{.Names}}" | grep -q "redis"; then
-    echo -e "${GREEN}✓ Redis 容器运行中${NC}"
-else
-    echo -e "${RED}✗ Redis 容器未运行${NC}"
-    echo -e "${YELLOW}提示: 运行 'docker compose -f docker-compose.infra.yml up -d redis' 启动${NC}"
-    exit 1
-fi
-echo ""
+    echo -e "${YELLOW}[4/5]${NC} 启动前端 ($theme)..."
+    nohup bash -c "cd 'web/$theme' && exec bun run dev" >"$FRONTEND_LOG" 2>&1 &
+    echo $! > "$FRONTEND_PID_FILE"
+    sleep 3
+    if ! _running "$FRONTEND_PID_FILE"; then
+        echo -e "${RED}✗ 前端启动失败，查看 $FRONTEND_LOG${NC}"; tail -20 "$FRONTEND_LOG"; exit 1
+    fi
 
-# 3. 加载环境变量
-echo -e "${YELLOW}[3/7]${NC} 加载环境变量..."
-if [ -f ".env.local" ]; then
-    export $(grep -v '^#' .env.local | xargs)
-    echo -e "${GREEN}✓ 已加载 .env.local${NC}"
-else
-    echo -e "${YELLOW}⚠ .env.local 不存在，使用默认配置${NC}"
-    export SQL_DSN="postgresql://root:123456@localhost:5432/new-api"
-    export REDIS_CONN_STRING="redis://:@localhost:6379"
-    export SESSION_SECRET="local-dev-secret"
-    export TZ="Asia/Shanghai"
-fi
-echo ""
+    echo -e "${YELLOW}[5/5]${NC} 启动后端..."
+    nohup ./new-api >"$BACKEND_LOG" 2>&1 &
+    echo $! > "$BACKEND_PID_FILE"
 
-# 4. 准备前端占位文件（开发模式）
-echo -e "${YELLOW}[4/7]${NC} 准备前端占位文件..."
-mkdir -p web/default/dist web/classic/dist
-if [ ! -f "web/default/dist/index.html" ]; then
-    echo '<!doctype html><html><head><title>dev</title></head><body>use frontend dev server</body></html>' > web/default/dist/index.html
-fi
-if [ ! -f "web/classic/dist/index.html" ]; then
-    echo '<!doctype html><html><head><title>dev</title></head><body>use frontend dev server</body></html>' > web/classic/dist/index.html
-fi
-echo -e "${GREEN}✓ 前端占位文件已就绪${NC}"
-echo ""
+    # 等待后端就绪（最多 30s）
+    local i=0
+    until curl -sf http://localhost:3000/api/status 2>/dev/null | grep -q '"success":true'; do
+        i=$((i+1)); [ $i -ge 30 ] && { echo -e "${RED}✗ 后端启动超时，查看 $BACKEND_LOG${NC}"; tail -20 "$BACKEND_LOG"; exit 1; }
+        sleep 1
+    done
 
-# 5. 编译后端
-echo -e "${YELLOW}[5/7]${NC} 编译后端..."
-if [ ! -f "new-api" ] || [ "main.go" -nt "new-api" ]; then
-    echo -e "${BLUE}正在编译...${NC}"
-    go build -o new-api .
-    echo -e "${GREEN}✓ 编译完成${NC}"
-else
-    echo -e "${GREEN}✓ 二进制文件已是最新${NC}"
-fi
-echo ""
+    echo ""
+    echo -e "${GREEN}✓ 全部启动完成${NC}"
+    cmd_status
+}
 
-# 6. 启动前端开发服务器
-echo -e "${YELLOW}[6/7]${NC} 启动前端开发服务器..."
-if ! command -v bun &> /dev/null; then
-    echo -e "${RED}✗ 错误: 未找到 bun 命令${NC}"
-    exit 1
-fi
-(cd "web/$THEME" && bun run dev) &
-FRONTEND_PID=$!
-PIDS+=($FRONTEND_PID)
-sleep 3
-if kill -0 "$FRONTEND_PID" 2>/dev/null; then
-    echo -e "${GREEN}✓ 前端服务已启动 (PID: $FRONTEND_PID, 端口: 3001)${NC}"
-else
-    echo -e "${RED}✗ 前端服务启动失败${NC}"
-    exit 1
-fi
-echo ""
+cmd_stop() {
+    local stopped=0
+    for f in "$BACKEND_PID_FILE" "$FRONTEND_PID_FILE"; do
+        local p; p=$(_pid "$f")
+        if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+            pkill -P "$p" 2>/dev/null || true
+            kill "$p" 2>/dev/null || true
+            stopped=1
+        fi
+        rm -f "$f"
+    done
+    # 兜底：清理可能残留的端口占用
+    for port in "${DEV_PORTS[@]}"; do kill_port "$port"; done
+    [ "$stopped" -eq 1 ] && echo -e "${GREEN}✓ 服务已停止${NC}" || echo -e "${YELLOW}[dev] 未在运行${NC}"
+}
 
-# 7. 启动后端服务
-echo -e "${YELLOW}[7/7]${NC} 启动后端服务..."
-echo -e "${BLUE}----------------------------------------${NC}"
-echo -e "${GREEN}环境配置:${NC}"
-echo -e "  后端:   ${BLUE}http://localhost:3000${NC}"
-echo -e "  前端:   ${BLUE}http://localhost:3001${NC}"
-echo -e "  数据库: ${BLUE}${SQL_DSN}${NC}"
-echo -e "  Redis:  ${BLUE}${REDIS_CONN_STRING}${NC}"
-echo -e "${BLUE}----------------------------------------${NC}"
-echo ""
-echo -e "${GREEN}服务启动中...${NC}"
-echo -e "${YELLOW}按 Ctrl+C 停止所有服务${NC}"
-echo ""
+cmd_restart() { cmd_stop; sleep 1; cmd_start "$@"; }
 
-# 启动后端
-./new-api &
-BACKEND_PID=$!
-PIDS+=($BACKEND_PID)
+cmd_status() {
+    local be="停止" fe="停止"
+    _running "$BACKEND_PID_FILE"  && be="运行中 (pid=$(_pid "$BACKEND_PID_FILE"))"
+    _running "$FRONTEND_PID_FILE" && fe="运行中 (pid=$(_pid "$FRONTEND_PID_FILE"))"
+    echo -e "${BLUE}----------------------------------------${NC}"
+    echo -e "  后端:   ${BLUE}http://localhost:3000${NC}  [$be]"
+    echo -e "  前端:   ${BLUE}http://localhost:5173${NC}  (classic) / ${BLUE}:3001${NC} (default)  [$fe]"
+    echo -e "  日志:   后端 $BACKEND_LOG | 前端 $FRONTEND_LOG"
+    echo -e "${BLUE}----------------------------------------${NC}"
+}
 
-# 等待所有子进程，Ctrl+C 触发 cleanup
-set +e
-wait
-cleanup
+cmd_log() {
+    case "${1:-all}" in
+        be|backend)  tail -f "$BACKEND_LOG" ;;
+        fe|frontend) tail -f "$FRONTEND_LOG" ;;
+        *)           tail -f "$BACKEND_LOG" "$FRONTEND_LOG" ;;
+    esac
+}
+
+_usage() {
+    cat <<EOF
+用法: dev.sh <command> [theme]
+
+命令:
+  start [theme]    后台启动前后端（theme: classic[默认] | default），打印状态即返回
+  stop             停止前后端
+  restart [theme]  重启
+  status           查看运行状态
+  log [be|fe]      实时查看日志（默认前后端都看）
+
+也可用环境变量 FRONTEND_THEME 指定主题。
+EOF
+}
+
+case "${1:-}" in
+    start)   shift; cmd_start "$@" ;;
+    stop)    cmd_stop ;;
+    restart) shift; cmd_restart "$@" ;;
+    status)  cmd_status ;;
+    log)     shift; cmd_log "$@" ;;
+    classic|default)  cmd_start "$1" ;;   # 兼容旧用法 ./dev.sh classic
+    "")      cmd_start ;;                  # 无参数默认 start
+    *)       _usage ;;
+esac
