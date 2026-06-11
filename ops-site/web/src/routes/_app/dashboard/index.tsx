@@ -6,7 +6,7 @@ import { usePortalLinksAdmin } from '@/api/portalLinks'
 import { alertApi } from '@/features/alert/api'
 import { BASE_PATH } from '@/lib/env'
 
-export const Route = createFileRoute('/dashboard/')({
+export const Route = createFileRoute('/_app/dashboard/')({
   component: DashboardPage,
 })
 

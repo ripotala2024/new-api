@@ -1,6 +1,7 @@
 import { notify } from './notify'
 import { BASE_PATH } from './env'
 import { resolveUid } from './auth'
+import { redirectToLogin, redirectToForbidden } from './session'
 
 // apiFetch 是带主站凭据透传的 fetch 包装。签名与原生 fetch 一致，
 // 替换裸 fetch 调用即可。统一注入 Authorization + New-Api-User，
@@ -35,22 +36,11 @@ export async function apiFetch(
     headers,
   })
 
-  // 已在登录页时不自动跳转：登录页自己处理探活请求的 401/403。
-  const onLoginPage = window.location.pathname.startsWith(`${BASE_PATH}/auth/login`)
-
   if (res.status === 401) {
-    if (onLoginPage) return res
-    notify.error('登录已失效，正在跳转登录页...')
-    setTimeout(() => {
-      // 跳 ops-site 自有登录页（粘贴令牌）。登录页也支持 cookie 回退。
-      const redirect = encodeURIComponent(
-        window.location.pathname + window.location.search,
-      )
-      window.location.href = `${BASE_PATH}/auth/login?redirect=${redirect}`
-    }, 1500)
+    // 与 http.ts 同一套统一跳转：SPA 导航 + 去重 + 登录页内不跳转。
+    redirectToLogin('expired')
   } else if (res.status === 403) {
-    if (onLoginPage) return res
-    window.location.href = `${BASE_PATH}/auth/forbidden`
+    redirectToForbidden()
   } else if (res.status >= 500) {
     let msg = '服务器错误'
     try {

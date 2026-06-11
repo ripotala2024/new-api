@@ -7,7 +7,7 @@ import { notify } from '@/lib/notify';
 import { modeltestApi } from '@/features/modeltest/api';
 import type { SessionDetail } from '@/features/modeltest/types';
 
-export const Route = createFileRoute('/modeltest/sessions/$sessionId')({
+export const Route = createFileRoute('/_app/modeltest/sessions/$sessionId')({
   component: SessionDetailPage,
 });
 
