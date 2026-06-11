@@ -59,3 +59,24 @@ export function resolveAuthSource(): AuthSource {
   const token = localStorage.getItem(TOKEN_KEY);
   return token ? 'token' : 'cookie';
 }
+
+export interface AuthState {
+  uid: string | null;
+  source: AuthSource | null;
+}
+
+/**
+ * 一次性解析"谁登录 + 怎么登录"。
+ *
+ * - 已登录令牌：{ uid: 'X', source: 'token' }
+ * - 已登录 cookie 会话：{ uid: 'X', source: 'cookie' }
+ * - 未登录（uid 与 token 都没）：{ uid: null, source: null }
+ *
+ * 与单独的 resolveAuthSource() 区别：未登录时显式返回 source=null，
+ * 而非 cookie 兜底。供 _app guard 与 router context 使用。
+ */
+export function resolveAuthState(): AuthState {
+  const uid = resolveUid();
+  if (!uid) return { uid: null, source: null };
+  return { uid, source: resolveAuthSource() };
+}

@@ -7,9 +7,18 @@ import { Toaster } from 'sonner'
 // Import the generated route tree
 import { routeTree } from './routeTree.gen'
 import { BASE_PATH } from './lib/env'
+import { resolveAuthState } from './lib/auth'
+import { routerRef } from './lib/router'
 
 // Create a new router instance
-const router = createRouter({ routeTree, basepath: BASE_PATH })
+const router = createRouter({
+  routeTree,
+  basepath: BASE_PATH,
+  context: { auth: resolveAuthState() },
+})
+
+// 把 router 暴露给 lib/http.ts 等无 React hook 上下文的模块（401/403 拦截）
+routerRef.current = router
 
 // Register the router instance for type safety
 declare module '@tanstack/react-router' {

@@ -9,6 +9,7 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as AppRouteImport } from './routes/_app'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AuthLoginRouteImport } from './routes/auth/login'
 import { Route as AuthForbiddenRouteImport } from './routes/auth/forbidden'
@@ -29,10 +30,14 @@ import { Route as AppAdminCronStatusRouteImport } from './routes/_app/_admin/cro
 import { Route as AppAdminAlertConfigIndexRouteImport } from './routes/_app/_admin/alert-config/index'
 import { Route as AppModeltestSessionsSessionIdRouteImport } from './routes/_app/modeltest/sessions/$sessionId'
 
-const AppIndexRoute = AppIndexRouteImport.update({
-  id: '/_app/',
-  path: '/',
+const AppRoute = AppRouteImport.update({
+  id: '/_app',
   getParentRoute: () => rootRouteImport,
+} as any)
+const AppIndexRoute = AppIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppRoute,
 } as any)
 const AuthLoginRoute = AuthLoginRouteImport.update({
   id: '/auth/login',
@@ -45,58 +50,58 @@ const AuthForbiddenRoute = AuthForbiddenRouteImport.update({
   getParentRoute: () => rootRouteImport,
 } as any)
 const AppBalanceRoute = AppBalanceRouteImport.update({
-  id: '/_app/balance',
+  id: '/balance',
   path: '/balance',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => AppRoute,
 } as any)
 const AppAdminRoute = AppAdminRouteImport.update({
-  id: '/_app/_admin',
-  getParentRoute: () => rootRouteImport,
+  id: '/_admin',
+  getParentRoute: () => AppRoute,
 } as any)
 const AppTokenIndexRoute = AppTokenIndexRouteImport.update({
-  id: '/_app/token/',
+  id: '/token/',
   path: '/token/',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => AppRoute,
 } as any)
 const AppPortalIndexRoute = AppPortalIndexRouteImport.update({
-  id: '/_app/portal/',
+  id: '/portal/',
   path: '/portal/',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => AppRoute,
 } as any)
 const AppModeltestIndexRoute = AppModeltestIndexRouteImport.update({
-  id: '/_app/modeltest/',
+  id: '/modeltest/',
   path: '/modeltest/',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => AppRoute,
 } as any)
 const AppDashboardIndexRoute = AppDashboardIndexRouteImport.update({
-  id: '/_app/dashboard/',
+  id: '/dashboard/',
   path: '/dashboard/',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => AppRoute,
 } as any)
 const AppChannelIndexRoute = AppChannelIndexRouteImport.update({
-  id: '/_app/channel/',
+  id: '/channel/',
   path: '/channel/',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => AppRoute,
 } as any)
 const AppAuditIndexRoute = AppAuditIndexRouteImport.update({
-  id: '/_app/audit/',
+  id: '/audit/',
   path: '/audit/',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => AppRoute,
 } as any)
 const AppModeltestQuestionsRoute = AppModeltestQuestionsRouteImport.update({
-  id: '/_app/modeltest/questions',
+  id: '/modeltest/questions',
   path: '/modeltest/questions',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => AppRoute,
 } as any)
 const AppModeltestHistoryRoute = AppModeltestHistoryRouteImport.update({
-  id: '/_app/modeltest/history',
+  id: '/modeltest/history',
   path: '/modeltest/history',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => AppRoute,
 } as any)
 const AppChannelIdRoute = AppChannelIdRouteImport.update({
-  id: '/_app/channel/$id',
+  id: '/channel/$id',
   path: '/channel/$id',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => AppRoute,
 } as any)
 const AppAdminSqlTemplatesRoute = AppAdminSqlTemplatesRouteImport.update({
   id: '/sql-templates',
@@ -121,9 +126,9 @@ const AppAdminAlertConfigIndexRoute =
   } as any)
 const AppModeltestSessionsSessionIdRoute =
   AppModeltestSessionsSessionIdRouteImport.update({
-    id: '/_app/modeltest/sessions/$sessionId',
+    id: '/modeltest/sessions/$sessionId',
     path: '/modeltest/sessions/$sessionId',
-    getParentRoute: () => rootRouteImport,
+    getParentRoute: () => AppRoute,
   } as any)
 
 export interface FileRoutesByFullPath {
@@ -168,6 +173,7 @@ export interface FileRoutesByTo {
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
+  '/_app': typeof AppRouteWithChildren
   '/_app/_admin': typeof AppAdminRouteWithChildren
   '/_app/balance': typeof AppBalanceRoute
   '/auth/forbidden': typeof AuthForbiddenRoute
@@ -231,6 +237,7 @@ export interface FileRouteTypes {
     | '/alert-config'
   id:
     | '__root__'
+    | '/_app'
     | '/_app/_admin'
     | '/_app/balance'
     | '/auth/forbidden'
@@ -253,31 +260,26 @@ export interface FileRouteTypes {
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  AppAdminRoute: typeof AppAdminRouteWithChildren
-  AppBalanceRoute: typeof AppBalanceRoute
+  AppRoute: typeof AppRouteWithChildren
   AuthForbiddenRoute: typeof AuthForbiddenRoute
   AuthLoginRoute: typeof AuthLoginRoute
-  AppIndexRoute: typeof AppIndexRoute
-  AppChannelIdRoute: typeof AppChannelIdRoute
-  AppModeltestHistoryRoute: typeof AppModeltestHistoryRoute
-  AppModeltestQuestionsRoute: typeof AppModeltestQuestionsRoute
-  AppAuditIndexRoute: typeof AppAuditIndexRoute
-  AppChannelIndexRoute: typeof AppChannelIndexRoute
-  AppDashboardIndexRoute: typeof AppDashboardIndexRoute
-  AppModeltestIndexRoute: typeof AppModeltestIndexRoute
-  AppPortalIndexRoute: typeof AppPortalIndexRoute
-  AppTokenIndexRoute: typeof AppTokenIndexRoute
-  AppModeltestSessionsSessionIdRoute: typeof AppModeltestSessionsSessionIdRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/_app': {
+      id: '/_app'
+      path: ''
+      fullPath: '/'
+      preLoaderRoute: typeof AppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_app/': {
       id: '/_app/'
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof AppIndexRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof AppRoute
     }
     '/auth/login': {
       id: '/auth/login'
@@ -298,77 +300,77 @@ declare module '@tanstack/react-router' {
       path: '/balance'
       fullPath: '/balance'
       preLoaderRoute: typeof AppBalanceRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof AppRoute
     }
     '/_app/_admin': {
       id: '/_app/_admin'
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AppAdminRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof AppRoute
     }
     '/_app/token/': {
       id: '/_app/token/'
       path: '/token'
       fullPath: '/token/'
       preLoaderRoute: typeof AppTokenIndexRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof AppRoute
     }
     '/_app/portal/': {
       id: '/_app/portal/'
       path: '/portal'
       fullPath: '/portal/'
       preLoaderRoute: typeof AppPortalIndexRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof AppRoute
     }
     '/_app/modeltest/': {
       id: '/_app/modeltest/'
       path: '/modeltest'
       fullPath: '/modeltest/'
       preLoaderRoute: typeof AppModeltestIndexRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof AppRoute
     }
     '/_app/dashboard/': {
       id: '/_app/dashboard/'
       path: '/dashboard'
       fullPath: '/dashboard/'
       preLoaderRoute: typeof AppDashboardIndexRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof AppRoute
     }
     '/_app/channel/': {
       id: '/_app/channel/'
       path: '/channel'
       fullPath: '/channel/'
       preLoaderRoute: typeof AppChannelIndexRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof AppRoute
     }
     '/_app/audit/': {
       id: '/_app/audit/'
       path: '/audit'
       fullPath: '/audit/'
       preLoaderRoute: typeof AppAuditIndexRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof AppRoute
     }
     '/_app/modeltest/questions': {
       id: '/_app/modeltest/questions'
       path: '/modeltest/questions'
       fullPath: '/modeltest/questions'
       preLoaderRoute: typeof AppModeltestQuestionsRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof AppRoute
     }
     '/_app/modeltest/history': {
       id: '/_app/modeltest/history'
       path: '/modeltest/history'
       fullPath: '/modeltest/history'
       preLoaderRoute: typeof AppModeltestHistoryRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof AppRoute
     }
     '/_app/channel/$id': {
       id: '/_app/channel/$id'
       path: '/channel/$id'
       fullPath: '/channel/$id'
       preLoaderRoute: typeof AppChannelIdRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof AppRoute
     }
     '/_app/_admin/sql-templates': {
       id: '/_app/_admin/sql-templates'
@@ -403,7 +405,7 @@ declare module '@tanstack/react-router' {
       path: '/modeltest/sessions/$sessionId'
       fullPath: '/modeltest/sessions/$sessionId'
       preLoaderRoute: typeof AppModeltestSessionsSessionIdRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof AppRoute
     }
   }
 }
@@ -426,11 +428,25 @@ const AppAdminRouteWithChildren = AppAdminRoute._addFileChildren(
   AppAdminRouteChildren,
 )
 
-const rootRouteChildren: RootRouteChildren = {
+interface AppRouteChildren {
+  AppAdminRoute: typeof AppAdminRouteWithChildren
+  AppBalanceRoute: typeof AppBalanceRoute
+  AppIndexRoute: typeof AppIndexRoute
+  AppChannelIdRoute: typeof AppChannelIdRoute
+  AppModeltestHistoryRoute: typeof AppModeltestHistoryRoute
+  AppModeltestQuestionsRoute: typeof AppModeltestQuestionsRoute
+  AppAuditIndexRoute: typeof AppAuditIndexRoute
+  AppChannelIndexRoute: typeof AppChannelIndexRoute
+  AppDashboardIndexRoute: typeof AppDashboardIndexRoute
+  AppModeltestIndexRoute: typeof AppModeltestIndexRoute
+  AppPortalIndexRoute: typeof AppPortalIndexRoute
+  AppTokenIndexRoute: typeof AppTokenIndexRoute
+  AppModeltestSessionsSessionIdRoute: typeof AppModeltestSessionsSessionIdRoute
+}
+
+const AppRouteChildren: AppRouteChildren = {
   AppAdminRoute: AppAdminRouteWithChildren,
   AppBalanceRoute: AppBalanceRoute,
-  AuthForbiddenRoute: AuthForbiddenRoute,
-  AuthLoginRoute: AuthLoginRoute,
   AppIndexRoute: AppIndexRoute,
   AppChannelIdRoute: AppChannelIdRoute,
   AppModeltestHistoryRoute: AppModeltestHistoryRoute,
@@ -442,6 +458,14 @@ const rootRouteChildren: RootRouteChildren = {
   AppPortalIndexRoute: AppPortalIndexRoute,
   AppTokenIndexRoute: AppTokenIndexRoute,
   AppModeltestSessionsSessionIdRoute: AppModeltestSessionsSessionIdRoute,
+}
+
+const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
+
+const rootRouteChildren: RootRouteChildren = {
+  AppRoute: AppRouteWithChildren,
+  AuthForbiddenRoute: AuthForbiddenRoute,
+  AuthLoginRoute: AuthLoginRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

@@ -1,21 +1,11 @@
-import { createRootRoute, Outlet, useNavigate } from '@tanstack/react-router';
-import { TanStackRouterDevtools } from '@tanstack/router-devtools';
-import { clearCredentials } from '@/lib/auth';
-import { AppShell } from '@/components/layout/AppShell';
+import { createRootRouteWithContext, Outlet } from '@tanstack/react-router';
+import type { AuthState } from '@/lib/auth';
 import '../styles/global.css';
 
-export const Route = createRootRoute({ component: RootLayout });
-
-function RootLayout() {
-  const navigate = useNavigate();
-  function handleLogout() {
-    clearCredentials();
-    navigate({ to: '/auth/login' });
-  }
-  return (
-    <AppShell onLogout={handleLogout}>
-      <Outlet />
-      {import.meta.env.DEV && <TanStackRouterDevtools />}
-    </AppShell>
-  );
+interface RouterContext {
+  auth: AuthState;
 }
+
+export const Route = createRootRouteWithContext<RouterContext>()({
+  component: () => <Outlet />,
+});
