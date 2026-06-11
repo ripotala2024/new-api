@@ -4,6 +4,7 @@ import { Activity, Link2, Bell, ShieldCheck } from 'lucide-react'
 import { fetchCronRuns } from '@/features/cron/api'
 import { usePortalLinksAdmin } from '@/api/portalLinks'
 import { alertApi } from '@/features/alert/api'
+import { getOpsHealth } from '@/lib/health'
 
 export const Route = createFileRoute('/dashboard/')({
   component: DashboardPage,
@@ -120,10 +121,7 @@ function AlertRulesCard() {
 function HealthCard() {
   const { data, isLoading } = useQuery({
     queryKey: ['dashboard', 'health'],
-    queryFn: async () => {
-      const r = await fetch('/health')
-      return r.ok ? (r.json() as Promise<{ data: { mode: string; version: string } }>) : null
-    },
+    queryFn: getOpsHealth,
     refetchInterval: 30_000,
   })
   if (isLoading) return <StatCard icon={ShieldCheck} label="服务状态" value="…" />
