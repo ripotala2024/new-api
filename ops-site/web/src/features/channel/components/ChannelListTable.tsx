@@ -17,11 +17,18 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { BASE_PATH } from '@/lib/env';
 
-type StatusFilter = 'enabled' | 'disabled' | 'all';
+import {
+  DEFAULT_CHANNEL_FILTERS,
+  type ChannelFilters,
+  type StatusFilter,
+} from '../filters';
 
 interface ChannelListTableProps {
   // 路由层注入 SPA 导航；未注入时回退为带 BASE_PATH 的整页跳转（独立渲染/测试场景）。
   onOpenDetail?: (id: number) => void;
+  // 受控筛选（路由层把状态放进 URL search params）；不传则组件内部自管。
+  filters?: ChannelFilters;
+  onFiltersChange?: (next: ChannelFilters) => void;
 }
 
 function splitGroups(group: string | undefined): string[] {
@@ -32,16 +39,19 @@ function splitGroups(group: string | undefined): string[] {
     .filter(Boolean);
 }
 
-export function ChannelListTable({ onOpenDetail }: ChannelListTableProps = {}) {
+export function ChannelListTable({ onOpenDetail, filters, onFiltersChange }: ChannelListTableProps = {}) {
   const { data: channels, isLoading, error, refetch } = useChannelList();
   const manualProbe = useManualProbe();
   const restoreChannel = useRestoreChannel();
   const batchProbe = useBatchProbe();
 
-  const [keyword, setKeyword] = useState('');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('enabled');
-  const [typeFilter, setTypeFilter] = useState<string>('all');
-  const [groupFilter, setGroupFilter] = useState<string>('all');
+  const [internalFilters, setInternalFilters] = useState<ChannelFilters>(DEFAULT_CHANNEL_FILTERS);
+  const { keyword, status: statusFilter, type: typeFilter, group: groupFilter } = filters ?? internalFilters;
+  const updateFilters = (patch: Partial<ChannelFilters>) => {
+    const next = { ...(filters ?? internalFilters), ...patch };
+    if (onFiltersChange) onFiltersChange(next);
+    else setInternalFilters(next);
+  };
   const [sorting, setSorting] = useState<SortingState>([]);
 
   const allTypes = useMemo(() => {
@@ -102,7 +112,14 @@ export function ChannelListTable({ onOpenDetail }: ChannelListTableProps = {}) {
     });
   };
 
-  const handleRestore = (channelId: number) => {
+  const handleRestore = async (channelId: number) => {
+    // 恢复是写主站的操作（走 admin API + 审计），与令牌禁用/启用同标准：必确认
+    const ok = await confirm({
+      title: '恢复渠道',
+      message: `确定恢复渠道 ${channelId}？恢复后将重新进入调度。`,
+      confirmText: '恢复',
+    });
+    if (!ok) return;
     restoreChannel.mutate(channelId, {
       onSuccess: () => {
         notify.success(`渠道 ${channelId} 已恢复`);
@@ -275,11 +292,11 @@ export function ChannelListTable({ onOpenDetail }: ChannelListTableProps = {}) {
   return (
     <div className="space-y-3">
       <FilterBar
-        search={{ value: keyword, onChange: setKeyword, placeholder: '搜索 名称 / ID' }}
+        search={{ value: keyword, onChange: (v) => updateFilters({ keyword: v }), placeholder: '搜索 名称 / ID' }}
         tabs={[
           {
             value: statusFilter,
-            onChange: (v) => setStatusFilter(v as StatusFilter),
+            onChange: (v) => updateFilters({ status: v as StatusFilter }),
             options: [
               { label: '仅启用', value: 'enabled' },
               { label: '仅禁用', value: 'disabled' },
@@ -290,7 +307,7 @@ export function ChannelListTable({ onOpenDetail }: ChannelListTableProps = {}) {
         selects={[
           {
             value: typeFilter === 'all' ? '' : typeFilter,
-            onChange: (v) => setTypeFilter(v || 'all'),
+            onChange: (v) => updateFilters({ type: v || 'all' }),
             placeholder: '全部类型',
             options: allTypes.map(([t, count]) => ({
               label: `${channelTypeName(t)} (${count})`,
@@ -299,7 +316,7 @@ export function ChannelListTable({ onOpenDetail }: ChannelListTableProps = {}) {
           },
           {
             value: groupFilter === 'all' ? '' : groupFilter,
-            onChange: (v) => setGroupFilter(v || 'all'),
+            onChange: (v) => updateFilters({ group: v || 'all' }),
             placeholder: '全部分组',
             options: allGroups.map((g) => ({ label: g, value: g })),
           },

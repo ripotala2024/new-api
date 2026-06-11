@@ -1,5 +1,5 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { useMemo, useState } from 'react'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { useEffect, useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { type ColumnDef } from '@tanstack/react-table'
 import { JsonView, allExpanded, defaultStyles } from 'react-json-view-lite'
@@ -10,7 +10,31 @@ import { Pagination } from '@/components/composite/Pagination'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 
+// 筛选与分页全部进 URL：审计场景「把这条查询发给同事」是高频动作，
+// 链接即查询；刷新/前进后退均不丢状态。
+type AuditSearch = {
+  actor?: string
+  actor_kind?: string
+  object_type?: string
+  action?: string
+  from?: string
+  to?: string
+  page?: number
+}
+
+const str = (v: unknown): string | undefined =>
+  typeof v === 'string' && v ? v : undefined
+
 export const Route = createFileRoute('/_app/audit/')({
+  validateSearch: (s: Record<string, unknown>): AuditSearch => ({
+    actor: str(s.actor),
+    actor_kind: str(s.actor_kind),
+    object_type: str(s.object_type),
+    action: str(s.action),
+    from: str(s.from),
+    to: str(s.to),
+    page: s.page ? Number(s.page) : undefined,
+  }),
   component: AuditPage,
 })
 
@@ -28,22 +52,63 @@ function parseJSON(s: string): object | null {
 }
 
 export default function AuditPage() {
-  const { register, handleSubmit, reset } = useForm<ListAuditLogsRequest>()
-  const [filter, setFilter] = useState<ListAuditLogsRequest>({ limit: PAGE_SIZE, offset: 0 })
-  const [offset, setOffset] = useState(0)
+  const search = Route.useSearch()
+  const navigate = useNavigate({ from: Route.fullPath })
+  const { register, handleSubmit, reset } = useForm<ListAuditLogsRequest>({
+    defaultValues: {
+      actor: search.actor ?? '',
+      actor_kind: search.actor_kind ?? '',
+      object_type: search.object_type ?? '',
+      action: search.action ?? '',
+      from: search.from ?? '',
+      to: search.to ?? '',
+    },
+  })
   const [expandedId, setExpandedId] = useState<number | null>(null)
 
-  const { data, isLoading, error } = useAuditLogs({ ...filter, offset, limit: PAGE_SIZE })
+  // 前进/后退切换 URL 时同步表单输入
+  useEffect(() => {
+    reset({
+      actor: search.actor ?? '',
+      actor_kind: search.actor_kind ?? '',
+      object_type: search.object_type ?? '',
+      action: search.action ?? '',
+      from: search.from ?? '',
+      to: search.to ?? '',
+    })
+  }, [search.actor, search.actor_kind, search.object_type, search.action, search.from, search.to, reset])
+
+  const currentPage = search.page ?? 1
+  const offset = (currentPage - 1) * PAGE_SIZE
+
+  const { data, isLoading, error } = useAuditLogs({
+    actor: search.actor,
+    actor_kind: search.actor_kind,
+    object_type: search.object_type,
+    action: search.action,
+    from: search.from,
+    to: search.to,
+    offset,
+    limit: PAGE_SIZE,
+  })
 
   const onSubmit = (values: ListAuditLogsRequest) => {
-    setOffset(0)
-    setFilter({ ...values, limit: PAGE_SIZE, offset: 0 })
+    navigate({
+      search: {
+        actor: values.actor || undefined,
+        actor_kind: values.actor_kind || undefined,
+        object_type: values.object_type || undefined,
+        action: values.action || undefined,
+        from: values.from || undefined,
+        to: values.to || undefined,
+        page: undefined,
+      },
+    })
   }
 
-  const doReset = () => { reset(); setFilter({ limit: PAGE_SIZE, offset: 0 }); setOffset(0) }
+  const doReset = () => { reset({ actor: '', actor_kind: '', object_type: '', action: '', from: '', to: '' }); navigate({ search: {} }) }
 
   const total = data?.total ?? 0
-  const currentPage = Math.floor(offset / PAGE_SIZE) + 1
 
   const columns = useMemo<ColumnDef<AuditLogItem>[]>(
     () => [
@@ -154,7 +219,7 @@ export default function AuditPage() {
           page={currentPage}
           pageSize={PAGE_SIZE}
           total={total}
-          onChange={(p) => setOffset((p - 1) * PAGE_SIZE)}
+          onChange={(p) => navigate({ search: { ...search, page: p === 1 ? undefined : p } })}
         />
       )}
     </div>

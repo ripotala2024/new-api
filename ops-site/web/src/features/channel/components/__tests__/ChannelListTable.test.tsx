@@ -152,12 +152,24 @@ describe('ChannelListTable', () => {
     expect(notify.error).toHaveBeenCalledWith(expect.stringContaining('探活失败'));
   });
 
-  it('禁用渠道显示恢复按钮并调用 restore', () => {
+  it('禁用渠道显示恢复按钮，confirm 通过后调用 restore', async () => {
+    vi.mocked(confirm).mockResolvedValue(true);
     render(<ChannelListTable />);
     fireEvent.click(screen.getByRole('button', { name: '全部' }));
     const row = screen.getByText('Anthropic 备用').closest('tr')!;
     fireEvent.click(within(row).getByRole('button', { name: '恢复' }));
-    expect(restoreChannel.mutate).toHaveBeenCalledWith(2, expect.any(Object));
+    await waitFor(() => expect(confirm).toHaveBeenCalled());
+    await waitFor(() => expect(restoreChannel.mutate).toHaveBeenCalledWith(2, expect.any(Object)));
+  });
+
+  it('恢复操作 confirm 取消则不调用 restore', async () => {
+    vi.mocked(confirm).mockResolvedValue(false);
+    render(<ChannelListTable />);
+    fireEvent.click(screen.getByRole('button', { name: '全部' }));
+    const row = screen.getByText('Anthropic 备用').closest('tr')!;
+    fireEvent.click(within(row).getByRole('button', { name: '恢复' }));
+    await waitFor(() => expect(confirm).toHaveBeenCalled());
+    expect(restoreChannel.mutate).not.toHaveBeenCalled();
   });
 
   it('批量探活：confirm 通过后触发 mutate', async () => {

@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from '@tanstack/react-router';
+import { createFileRoute, useNavigate, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { type ColumnDef } from '@tanstack/react-table';
 import { notify } from '@/lib/notify';
@@ -10,7 +10,22 @@ import { Pagination } from '@/components/composite/Pagination';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 
+// URL 持久化筛选/分页：刷新不丢、可分享。
+// 组件内仍以本地 state 驱动请求（写穿 URL），与现有测试的 router mock 兼容。
+type HistorySearch = {
+  page?: number;
+  provider?: ProviderType;
+  result?: FinalResult;
+  kw?: string;
+};
+
 export const Route = createFileRoute('/_app/modeltest/history')({
+  validateSearch: (s: Record<string, unknown>): HistorySearch => ({
+    page: s.page ? Number(s.page) : undefined,
+    provider: typeof s.provider === 'string' && s.provider ? (s.provider as ProviderType) : undefined,
+    result: typeof s.result === 'string' && s.result ? (s.result as FinalResult) : undefined,
+    kw: typeof s.kw === 'string' && s.kw ? s.kw : undefined,
+  }),
   component: HistoryPage,
 });
 
@@ -28,18 +43,34 @@ function ResultBadge({ value }: { value: string }) {
 // 导出供测试直接引用
 export function HistoryPage() {
   const nav = useNavigate();
+  // strict:false 便于测试 mock；运行时即当前路由的 search params
+  const urlSearch = (useSearch({ strict: false }) ?? {}) as HistorySearch;
 
   const [rows, setRows] = useState<SessionRow[]>([]);
   const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(urlSearch.page ?? 1);
   const size = 20;
 
-  const [filterProvider, setFilterProvider] = useState<ProviderType | ''>('');
-  const [filterFinal, setFilterFinal] = useState<FinalResult | ''>('');
-  const [keyword, setKeyword] = useState('');
+  const [filterProvider, setFilterProvider] = useState<ProviderType | ''>(urlSearch.provider ?? '');
+  const [filterFinal, setFilterFinal] = useState<FinalResult | ''>(urlSearch.result ?? '');
+  const [keyword, setKeyword] = useState(urlSearch.kw ?? '');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const [cloning, setCloning] = useState<number | null>(null);
+
+  // 写穿 URL（replace 避免污染后退栈）；默认值不写入保持地址干净
+  const syncUrl = (p: number, provider: string, final: string, kw: string) => {
+    nav({
+      to: '/modeltest/history',
+      search: {
+        page: p === 1 ? undefined : p,
+        provider: provider || undefined,
+        result: final || undefined,
+        kw: kw || undefined,
+      },
+      replace: true,
+    });
+  };
 
   const reload = async (p = page) => {
     setLoading(true);
@@ -56,6 +87,7 @@ export function HistoryPage() {
       setRows(data.items ?? []);
       setTotal(data.total ?? 0);
       setPage(p);
+      syncUrl(p, filterProvider, filterFinal, keyword);
     } catch (e: unknown) {
       setError(true);
       notify.error((e as Error)?.message ?? '获取历史列表失败');
@@ -64,9 +96,9 @@ export function HistoryPage() {
     }
   };
 
-  // 初始加载
+  // 初始加载（URL 中带 page 时从该页开始）
   useEffect(() => {
-    reload(1);
+    reload(urlSearch.page ?? 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

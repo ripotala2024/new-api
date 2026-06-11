@@ -10,6 +10,7 @@ const mockNav = vi.fn();
 vi.mock('@tanstack/react-router', () => ({
   createFileRoute: () => (opts: { component: unknown }) => opts,
   useNavigate: () => mockNav,
+  useSearch: () => ({}),
 }));
 
 // ---------- Mock API ----------
