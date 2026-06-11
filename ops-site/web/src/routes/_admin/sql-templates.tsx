@@ -1,5 +1,15 @@
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute } from '@tanstack/react-router';
+import { EmptyState } from '@/components/composite/EmptyState';
 
 export const Route = createFileRoute('/_admin/sql-templates')({
-  component: () => <h1 className="text-2xl font-bold text-slate-900">SQL 模板 (placeholder)</h1>,
-})
+  component: SqlTemplatesPage,
+});
+
+function SqlTemplatesPage() {
+  return (
+    <EmptyState
+      variant="empty"
+      message="SQL 模板（建设中）：只读 SQL 模板浏览，W1 范围交付"
+    />
+  );
+}
