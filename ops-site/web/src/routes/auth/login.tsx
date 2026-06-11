@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react'
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, useRouter } from '@tanstack/react-router'
 import { KeyRound, User, Globe, LogIn, Eye, EyeOff, ArrowRight, TriangleAlert } from 'lucide-react'
 import { http } from '@/lib/http'
 import { notify } from '@/lib/notify'
+import { BASE_PATH } from '@/lib/env'
 import { saveCredentials, clearCredentials, resolveUid } from '@/lib/auth'
 
 export const Route = createFileRoute('/auth/login')({
@@ -18,9 +19,17 @@ export const Route = createFileRoute('/auth/login')({
 const PROBE_PATH = '/cron-jobs'
 
 function LoginPage() {
-  const navigate = useNavigate()
+  const router = useRouter()
   const { redirect, reason } = Route.useSearch()
   const target = redirect || '/dashboard'
+
+  // 回跳地址可能携带查询串（筛选已进 URL，如 /channel?status=all）。
+  // navigate({to}) 不解析内嵌查询串，统一走 history 层由 router 解析；
+  // 强制补 BASE_PATH 前缀也顺带封死了外站 open-redirect。
+  const enterApp = () => {
+    const path = target.startsWith('/') ? target : `/${target}`
+    router.history.push(`${BASE_PATH}${path}`)
+  }
 
   const [token, setToken] = useState('')
   const [uid, setUid] = useState('')
@@ -111,7 +120,7 @@ function LoginPage() {
         }
       }
 
-      navigate({ to: target })
+      enterApp()
     } catch (err) {
       // 登录页内拦截器对 401/403 静默返回（不跳转、不弹 notify），由这里统一处理：
       // 回滚刚写入的凭据并给出针对性提示。
@@ -137,7 +146,7 @@ function LoginPage() {
     try {
       await http.get(PROBE_PATH)
       notify.success('已通过主站会话登录')
-      navigate({ to: target })
+      enterApp()
     } catch {
       // 拦截器已处理 401 提示
     } finally {
@@ -168,7 +177,7 @@ function LoginPage() {
         {sessionReady && (
           <button
             type="button"
-            onClick={() => navigate({ to: target })}
+            onClick={() => enterApp()}
             className="mb-4 flex w-full items-center justify-between rounded-lg border border-green-200 bg-green-50 px-3 py-2.5 text-sm text-green-800 transition-colors hover:border-green-400"
           >
             <span>检测到有效会话{resolveUid() ? `（UID ${resolveUid()}）` : ''}，可直接进入</span>
