@@ -44,3 +44,18 @@ export function clearCredentials(): void {
   localStorage.removeItem(UID_KEY)
   localStorage.removeItem(MAIN_STATION_URL_KEY)
 }
+
+export type AuthSource = 'token' | 'cookie';
+
+/**
+ * 判定当前登录来源。
+ *
+ * - 'token'：通过 ops-site 自有登录页粘贴主站令牌登录（localStorage['access_token'] 有值）
+ * - 'cookie'：直接复用主站同域 cookie 会话（无 access_token，由主站 web 写的 'user' 镜像）
+ *
+ * Topbar 用此判定显示身份徽章颜色与退出文案。
+ */
+export function resolveAuthSource(): AuthSource {
+  const token = localStorage.getItem(TOKEN_KEY);
+  return token ? 'token' : 'cookie';
+}
