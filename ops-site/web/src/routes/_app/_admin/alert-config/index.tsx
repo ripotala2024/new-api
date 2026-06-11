@@ -7,6 +7,7 @@ import { alertApi, type AlertRule, type AlertRuleInput } from '@/features/alert/
 import { notify } from '@/lib/notify'
 import { confirm } from '@/lib/confirm'
 import { DataTable } from '@/components/composite/DataTable'
+import { Drawer } from '@/components/composite/Drawer'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 
@@ -125,19 +126,27 @@ function AlertConfigPage() {
           />
         </div>
 
-        {editing !== null && (
-          <Drawer
-            rule={editing === 'new' ? null : editing}
-            onSave={d => { if (editing === 'new') createMut.mutate(d); else updateMut.mutate({ id: editing.id, d }) }}
-            onClose={() => setEditing(null)}
-          />
-        )}
+        <Drawer
+          open={editing !== null}
+          title={editing === 'new' ? '新增规则' : '编辑规则'}
+          onClose={() => setEditing(null)}
+          width={384}
+        >
+          {editing !== null && (
+            <RuleForm
+              key={editing === 'new' ? 'new' : editing.id}
+              rule={editing === 'new' ? null : editing}
+              onSave={d => { if (editing === 'new') createMut.mutate(d); else updateMut.mutate({ id: editing.id, d }) }}
+              onClose={() => setEditing(null)}
+            />
+          )}
+        </Drawer>
       </div>
     </div>
   )
 }
 
-function Drawer({ rule, onSave, onClose }: { rule: AlertRule | null; onSave: (d: AlertRuleInput) => void; onClose: () => void }) {
+function RuleForm({ rule, onSave, onClose }: { rule: AlertRule | null; onSave: (d: AlertRuleInput) => void; onClose: () => void }) {
   const { register, handleSubmit, watch, setValue } = useForm<AlertRuleInput>({
     defaultValues: rule ?? { name: '', kind: '', params: '{}', channels: ['dingtalk'], dedup_window_sec: 900, enabled: true },
   })
@@ -147,50 +156,45 @@ function Drawer({ rule, onSave, onClose }: { rule: AlertRule | null; onSave: (d:
     selected.includes(ch) ? selected.filter(c => c !== ch) : [...selected, ch])
 
   return (
-    <div className="fixed inset-0 bg-black/30 flex justify-end z-50">
-      <div className="w-96 bg-white h-full shadow-xl p-6 overflow-y-auto">
-        <h2 className="text-lg font-semibold mb-4">{rule ? '编辑规则' : '新增规则'}</h2>
-        <form onSubmit={handleSubmit(onSave)} className="space-y-4">
-          <div>
-            <label className="block text-sm text-slate-600 mb-1">规则名</label>
-            <input {...register('name', { required: true })} className="w-full border rounded px-3 py-2 text-sm" />
-          </div>
-          <div>
-            <label className="block text-sm text-slate-600 mb-1">类型</label>
-            <input {...register('kind', { required: true })} className="w-full border rounded px-3 py-2 text-sm" />
-          </div>
-          <div>
-            <label className="block text-sm text-slate-600 mb-1">通道</label>
-            <div className="flex flex-wrap gap-2">
-              {CHANNELS.map(ch => (
-                <label key={ch} className="flex items-center gap-1 text-sm">
-                  <input type="checkbox" checked={selected.includes(ch)} onChange={() => toggle(ch)} />
-                  {ch}
-                </label>
-              ))}
-            </div>
-          </div>
-          <div>
-            <label className="block text-sm text-slate-600 mb-1">去重窗口（秒）</label>
-            <input type="number" {...register('dedup_window_sec', { valueAsNumber: true })} className="w-full border rounded px-3 py-2 text-sm" />
-          </div>
-          <div>
-            <label className="block text-sm text-slate-600 mb-1">参数（JSON，不含 secret）</label>
-            <textarea {...register('params')} rows={3} className="w-full border rounded px-3 py-2 text-sm font-mono" />
-          </div>
-          <div className="p-3 bg-amber-50 rounded text-xs text-amber-700">
-            钉钉 webhook secret / SMTP 密码等凭据由运维通过 secret-store 注入（暂无管理页面）。
-          </div>
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" {...register('enabled')} />
-            启用
-          </label>
-          <div className="flex gap-2 pt-2">
-            <button type="submit" className="flex-1 bg-blue-600 text-white py-2 rounded text-sm hover:bg-blue-700">保存</button>
-            <button type="button" onClick={onClose} className="flex-1 border py-2 rounded text-sm hover:bg-slate-50">取消</button>
-          </div>
-        </form>
+    <form onSubmit={handleSubmit(onSave)} className="space-y-4">
+      <div>
+        <label className="block text-sm text-slate-600 mb-1">规则名</label>
+        <input {...register('name', { required: true })} className="w-full border rounded px-3 py-2 text-sm" />
       </div>
-    </div>
+      <div>
+        <label className="block text-sm text-slate-600 mb-1">类型</label>
+        <input {...register('kind', { required: true })} className="w-full border rounded px-3 py-2 text-sm" />
+      </div>
+      <div>
+        <label className="block text-sm text-slate-600 mb-1">通道</label>
+        <div className="flex flex-wrap gap-2">
+          {CHANNELS.map(ch => (
+            <label key={ch} className="flex items-center gap-1 text-sm">
+              <input type="checkbox" checked={selected.includes(ch)} onChange={() => toggle(ch)} />
+              {ch}
+            </label>
+          ))}
+        </div>
+      </div>
+      <div>
+        <label className="block text-sm text-slate-600 mb-1">去重窗口（秒）</label>
+        <input type="number" {...register('dedup_window_sec', { valueAsNumber: true })} className="w-full border rounded px-3 py-2 text-sm" />
+      </div>
+      <div>
+        <label className="block text-sm text-slate-600 mb-1">参数（JSON，不含 secret）</label>
+        <textarea {...register('params')} rows={3} className="w-full border rounded px-3 py-2 text-sm font-mono" />
+      </div>
+      <div className="p-3 bg-amber-50 rounded text-xs text-amber-700">
+        钉钉 webhook secret / SMTP 密码等凭据由运维通过 secret-store 注入（暂无管理页面）。
+      </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" {...register('enabled')} />
+        启用
+      </label>
+      <div className="flex gap-2 pt-2">
+        <button type="submit" className="flex-1 bg-blue-600 text-white py-2 rounded text-sm hover:bg-blue-700">保存</button>
+        <button type="button" onClick={onClose} className="flex-1 border py-2 rounded text-sm hover:bg-slate-50">取消</button>
+      </div>
+    </form>
   )
 }

@@ -5,32 +5,55 @@ import { DiffField } from './DiffField';
 import { ModelsDiff } from './ModelsDiff';
 import { ErrorPanel } from '@/features/channel-errors/components/ErrorPanel';
 import { PageHeader } from '@/components/composite/PageHeader';
+import { EmptyState } from '@/components/composite/EmptyState';
+import { Skeleton } from '@/components/ui/skeleton';
 
 interface ChannelDetailPageProps {
   channelId: number;
 }
 
 export function ChannelDetailPage({ channelId }: ChannelDetailPageProps) {
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['channelDetail', channelId],
     queryFn: () => getChannelDetail(channelId),
   });
 
   if (isLoading) {
-    return <div className="p-6 text-center">加载中...</div>;
+    return (
+      <div className="space-y-4 p-6">
+        <Skeleton className="h-9 w-72" />
+        <div className="grid grid-cols-2 gap-6">
+          <Skeleton className="h-80 w-full rounded-xl" />
+          <Skeleton className="h-80 w-full rounded-xl" />
+        </div>
+      </div>
+    );
   }
 
   if (error) {
     return (
-      <div className="p-6 text-center text-red-600">
-        <AlertCircle className="inline w-5 h-5 mr-2" />
-        加载失败：{(error as Error).message}
+      <div className="p-6">
+        <PageHeader backTo="/channel" backLabel="返回渠道列表" title="渠道详情" />
+        <div className="rounded-xl border border-slate-200 bg-white">
+          <EmptyState
+            variant="error"
+            message={`加载失败：${(error as Error).message}`}
+            onRetry={() => refetch()}
+          />
+        </div>
       </div>
     );
   }
 
   if (!data || !data.system) {
-    return <div className="p-6 text-center">渠道不存在</div>;
+    return (
+      <div className="p-6">
+        <PageHeader backTo="/channel" backLabel="返回渠道列表" title="渠道详情" />
+        <div className="rounded-xl border border-slate-200 bg-white">
+          <EmptyState message="渠道不存在" />
+        </div>
+      </div>
+    );
   }
 
   const { system, upstream, last_probe_ts } = data;

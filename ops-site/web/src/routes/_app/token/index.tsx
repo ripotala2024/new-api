@@ -3,8 +3,9 @@ import { useState } from 'react';
 import { useTokenList, useDisableToken, useEnableToken } from '@/features/token/api';
 import { TokenFilterBar } from '@/features/token/components/TokenFilterBar';
 import { TokenTable } from '@/features/token/components/TokenTable';
-import { Pagination } from '@/features/token/components/Pagination';
+import { Pagination } from '@/components/composite/Pagination';
 import { TokenDrawer } from '@/features/token/components/TokenDrawer';
+import { Skeleton } from '@/components/ui/skeleton';
 import { confirm } from '@/lib/confirm';
 import { notify } from '@/lib/notify';
 import type { TokenDTO, TokenQueryParams } from '@/features/token/types';
@@ -85,7 +86,9 @@ function TokenPage() {
       />
       {error && <div className="rounded bg-red-50 p-2 text-sm text-red-700">加载失败：{(error as Error).message}</div>}
       {isLoading ? (
-        <div className="text-sm text-gray-500">加载中...</div>
+        <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-4">
+          {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-10 w-full" />)}
+        </div>
       ) : data && data.total > 5000 ? (
         <div className="rounded bg-yellow-50 p-2 text-sm text-yellow-800">结果过多（{data.total} 条），请缩小查询范围</div>
       ) : (
