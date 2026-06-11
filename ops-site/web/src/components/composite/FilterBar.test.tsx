@@ -23,4 +23,27 @@ describe('FilterBar', () => {
     render(<FilterBar><span>自定义</span></FilterBar>);
     expect(screen.getByText('自定义')).toBeInTheDocument();
   });
+
+  it('numberRanges fires onChange with from/to', () => {
+    const onChange = vi.fn();
+    render(
+      <FilterBar numberRanges={[{ label: '额度', value: { from: '', to: '' }, onChange }]} />,
+    );
+    expect(screen.getByText('额度')).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText('最小'), { target: { value: '10' } });
+    expect(onChange).toHaveBeenCalledWith({ from: '10', to: '' });
+    fireEvent.change(screen.getByPlaceholderText('最大'), { target: { value: '99' } });
+    expect(onChange).toHaveBeenCalledWith({ from: '', to: '99' });
+  });
+
+  it('dateRanges renders date inputs and fires onChange', () => {
+    const onChange = vi.fn();
+    const { container } = render(
+      <FilterBar dateRanges={[{ label: '创建', value: { from: '', to: '' }, onChange }]} />,
+    );
+    const dates = container.querySelectorAll('input[type="date"]');
+    expect(dates).toHaveLength(2);
+    fireEvent.change(dates[0], { target: { value: '2026-06-01' } });
+    expect(onChange).toHaveBeenCalledWith({ from: '2026-06-01', to: '' });
+  });
 });

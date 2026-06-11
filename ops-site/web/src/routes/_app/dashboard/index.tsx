@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, useNavigate, useSearch } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
 import { fetchErrorSummary } from '@/features/channel-errors/api'
@@ -43,14 +43,16 @@ export const Route = createFileRoute('/_app/dashboard/')({
   component: ErrorDashboardPage,
 })
 
-function ErrorDashboardPage() {
-  const navigate = useNavigate({ from: Route.fullPath })
-  const search = Route.useSearch()
+// 导出供测试直接引用（strict:false 的 useSearch 便于 router mock）
+export function ErrorDashboardPage() {
+  const navigate = useNavigate()
+  const search = (useSearch({ strict: false }) ?? {}) as DashboardSearch
   const range: TimeRange = search.range ?? '24h'
   const source: SourceFilter = search.source ?? ''
 
   const setFilters = (next: { range?: TimeRange; source?: SourceFilter }) => {
     navigate({
+      to: '/dashboard',
       search: {
         range: (next.range ?? range) === '24h' ? undefined : (next.range ?? range),
         source: (next.source ?? source) || undefined,
