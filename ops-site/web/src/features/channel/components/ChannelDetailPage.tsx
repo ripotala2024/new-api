@@ -4,6 +4,7 @@ import { getChannelDetail } from '../api';
 import { DiffField } from './DiffField';
 import { ModelsDiff } from './ModelsDiff';
 import { ErrorPanel } from '@/features/channel-errors/components/ErrorPanel';
+import { PageHeader } from '@/components/composite/PageHeader';
 
 interface ChannelDetailPageProps {
   channelId: number;
@@ -36,10 +37,12 @@ export function ChannelDetailPage({ channelId }: ChannelDetailPageProps) {
 
   return (
     <div className="p-6">
-      {/* 标题 */}
-      <h1 className="text-2xl font-bold mb-6">
-        渠道详情：{system.name}
-      </h1>
+      <PageHeader
+        backTo="/channel"
+        backLabel="返回渠道列表"
+        title={`渠道详情：${system.name}`}
+        subtitle={`渠道 ID ${system.id}`}
+      />
 
       {/* 双栏布局 */}
       <div className="grid grid-cols-2 gap-6">

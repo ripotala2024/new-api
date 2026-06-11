@@ -4,6 +4,7 @@ import { Activity, Link2, Bell, ShieldCheck } from 'lucide-react'
 import { fetchCronRuns } from '@/features/cron/api'
 import { usePortalLinksAdmin } from '@/api/portalLinks'
 import { alertApi } from '@/features/alert/api'
+import { BASE_PATH } from '@/lib/env'
 
 export const Route = createFileRoute('/dashboard/')({
   component: DashboardPage,
@@ -121,7 +122,9 @@ function HealthCard() {
   const { data, isLoading } = useQuery({
     queryKey: ['dashboard', 'health'],
     queryFn: async () => {
-      const r = await fetch('/health')
+      // /health 挂在 ops-site 根（/api/v1 之外），同域反代下必须带 BASE_PATH，
+      // 否则裸 /health 会被 nginx 路由到主站。
+      const r = await fetch(`${BASE_PATH}/health`)
       return r.ok ? (r.json() as Promise<{ data: { mode: string; version: string } }>) : null
     },
     refetchInterval: 30_000,
