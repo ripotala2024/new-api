@@ -1,9 +1,13 @@
 import { useState, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { RefreshCw } from 'lucide-react';
 import { balanceApi, type UpstreamStation } from '../../api/balanceApi';
 import { StationCard } from './StationCard';
 import { ThresholdEditModal } from './ThresholdEditModal';
-import './balance.css';
+import { PageHeader } from '@/components/composite/PageHeader';
+import { EmptyState } from '@/components/composite/EmptyState';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Button } from '@/components/ui/button';
 
 export function BalancePage() {
   const [editingStation, setEditingStation] = useState<UpstreamStation | null>(null);
@@ -33,43 +37,47 @@ export function BalancePage() {
     });
   }, [data]);
 
-  if (isLoading) {
-    return <div className="loading">加载中...</div>;
-  }
-
-  if (isError) {
-    return (
-      <div className="error-state">
-        <p>加载失败：{error instanceof Error ? error.message : '未知错误'}</p>
-        <button className="btn btn-secondary" onClick={() => refetch()}>重试</button>
-      </div>
-    );
-  }
-
   return (
-    <div className="balance-page">
-      <div className="page-header">
-        <h1>余额监控</h1>
-        <button className="btn btn-secondary" onClick={() => refetch()}>
-          刷新
-        </button>
-      </div>
+    <div className="mx-auto max-w-5xl">
+      <PageHeader
+        title="余额监控"
+        subtitle="上游站点余额与阈值状态（每分钟自动刷新，按紧急程度排序）"
+        actions={
+          <Button variant="secondary" onClick={() => refetch()}>
+            <RefreshCw className="h-4 w-4" />刷新
+          </Button>
+        }
+      />
 
-      <div className="station-list">
-        {sortedStations.length === 0 ? (
-          <div className="empty-state">
-            暂无站点数据
-          </div>
-        ) : (
-          sortedStations.map((station) => (
+      {isLoading ? (
+        <div className="space-y-3">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Skeleton key={i} className="h-40 w-full rounded-xl" />
+          ))}
+        </div>
+      ) : isError ? (
+        <div className="rounded-xl border border-slate-200 bg-white">
+          <EmptyState
+            variant="error"
+            message={`加载失败：${error instanceof Error ? error.message : '未知错误'}`}
+            onRetry={() => refetch()}
+          />
+        </div>
+      ) : sortedStations.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 bg-white">
+          <EmptyState message="暂无站点数据。上游站点（upstream_station）及其访问凭据由运维在后端配置，参见 ops-site/docs/balance-monitoring.md。" />
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {sortedStations.map((station) => (
             <StationCard
               key={station.id}
               station={station}
               onConfigureThreshold={setEditingStation}
             />
-          ))
-        )}
-      </div>
+          ))}
+        </div>
+      )}
 
       {editingStation && (
         <ThresholdEditModal
