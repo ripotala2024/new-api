@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { confirm } from '@/lib/confirm';
 import { notify } from '@/lib/notify';
 import { modeltestApi } from '@/features/modeltest/api';
+import { RevealKeyDialog } from '@/features/modeltest/components/RevealKeyDialog';
 import type { SessionDetail } from '@/features/modeltest/types';
 
 export const Route = createFileRoute('/_app/modeltest/sessions/$sessionId')({
@@ -38,6 +39,7 @@ function SessionDetailPage() {
   const nav = useNavigate();
   const [det, setDet] = useState<SessionDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [keyDialogOpen, setKeyDialogOpen] = useState(false);
 
   useEffect(() => {
     setLoadError(null);
@@ -67,15 +69,10 @@ function SessionDetailPage() {
     }
   };
 
-  // 获取明文 API Key（用 notify 展示，禁止 window.alert）
-  const handleRevealKey = async () => {
+  // 明文 API Key 在安全弹窗内展示（默认打码 + 复制），不走 toast 防止泄露
+  const handleRevealKey = () => {
     if (!det) return;
-    try {
-      const r = await modeltestApi.revealKey(det.session.id);
-      notify.success(`API Key: ${r.data.api_key}（有效期至 ${r.data.valid_until}）`);
-    } catch (e: unknown) {
-      notify.error((e as Error)?.message ?? '获取明文 Key 失败');
-    }
+    setKeyDialogOpen(true);
   };
 
   if (loadError) {
@@ -90,6 +87,11 @@ function SessionDetailPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-4 p-6">
+      <RevealKeyDialog
+        sessionId={s.id}
+        open={keyDialogOpen}
+        onClose={() => setKeyDialogOpen(false)}
+      />
       {/* 顶部：标题 + 操作按钮 */}
       <header className="flex items-center justify-between">
         <h1 className="text-xl font-semibold">会话 #{s.id}（只读）</h1>

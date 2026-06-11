@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { notify } from '@/lib/notify';
+import { Tabs } from '@/components/composite/Tabs';
 import { ParamForm } from '@/features/modeltest/components/ParamForm';
 import { StepLLMTab } from '@/features/modeltest/components/StepLLMTab';
 import { StepCcTestTab } from '@/features/modeltest/components/StepCcTestTab';
@@ -17,50 +18,15 @@ export const Route = createFileRoute('/_app/modeltest/')({
   component: ModelTestPage,
 });
 
-// ---------- 简易 Tabs（无外部 UI 库依赖）----------
+// ---------- 三步页签定义（渲染走 composite Tabs）----------
 
 type TabId = 'step1' | 'step2' | 'step3';
 
-const TAB_LABELS: Record<TabId, string> = {
-  step1: '身份认知',
-  step2: '智能测试',
-  step3: '输出控制',
-};
-
-interface SimpleTabsProps {
-  active: TabId;
-  onChange: (id: TabId) => void;
-  children: React.ReactNode;
-}
-
-function SimpleTabs({ active, onChange, children }: SimpleTabsProps) {
-  return (
-    <div>
-      <div className="flex gap-1 border-b" role="tablist">
-        {(Object.keys(TAB_LABELS) as TabId[]).map((id) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={active === id}
-            aria-controls={`tabpanel-${id}`}
-            id={`tab-${id}`}
-            className={[
-              'px-4 py-2 text-sm font-medium transition-colors',
-              active === id
-                ? 'border-b-2 border-blue-500 text-blue-600'
-                : 'text-gray-500 hover:text-gray-700',
-            ].join(' ')}
-            onClick={() => onChange(id)}
-          >
-            {TAB_LABELS[id]}
-          </button>
-        ))}
-      </div>
-      <div className="pt-4">{children}</div>
-    </div>
-  );
-}
+const TAB_ITEMS = [
+  { id: 'step1', label: '身份认知' },
+  { id: 'step2', label: '智能测试' },
+  { id: 'step3', label: '输出控制' },
+] as const satisfies readonly { id: TabId; label: string }[];
 
 // ---------- 主页面 ----------
 
@@ -169,7 +135,7 @@ export function ModelTestPage() {
           </div>
 
           {/* 三步 Tab 视图 */}
-          <SimpleTabs active={activeTab} onChange={setActiveTab}>
+          <Tabs items={TAB_ITEMS} active={activeTab} onChange={setActiveTab}>
             {activeTab === 'step1' && (
               <div
                 role="tabpanel"
@@ -221,7 +187,7 @@ export function ModelTestPage() {
                 />
               </div>
             )}
-          </SimpleTabs>
+          </Tabs>
 
           {/* 综合结论（位于 Tabs 下方，三步完成后可用）*/}
           <FinalForm session={detail.session} onFinalized={handleFinalized} />
