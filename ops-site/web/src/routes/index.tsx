@@ -1,14 +1,9 @@
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
+// 根路径无独立内容，统一落到系统状态页（与登录成功默认落点一致）。
 export const Route = createFileRoute('/')({
-  component: Home,
+  beforeLoad: () => {
+    throw redirect({ to: '/dashboard' })
+  },
+  component: () => null,
 })
-
-function Home() {
-  return (
-    <div>
-      <h1 className="text-3xl font-bold text-slate-900 mb-4">ops-site V1 dev mode</h1>
-      <p className="text-slate-600">环境就绪</p>
-    </div>
-  )
-}

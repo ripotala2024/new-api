@@ -1,13 +1,15 @@
 import { Link } from '@tanstack/react-router';
 import {
   LayoutDashboard, Radio, LineChart, Wallet, Key, FlaskConical,
-  ScrollText, Activity, Link2,
+  ScrollText, Activity, Link2, Bell,
 } from 'lucide-react';
 
 const businessNavItems = [
   { to: '/portal', label: '管理门户', icon: LayoutDashboard },
   { to: '/channel', label: '渠道管理', icon: Radio },
-  { to: '/dashboard', label: '数据看板', icon: LineChart },
+  // /dashboard 当前是 ops-site 自身健康概览，按内容命名为「系统状态」；
+  // 若后续改造为全局报错大屏（FR-8），再随之更名。
+  { to: '/dashboard', label: '系统状态', icon: LineChart },
   { to: '/balance', label: '余额管理', icon: Wallet },
   { to: '/token', label: '令牌管理', icon: Key },
   { to: '/modeltest', label: '模型测试', icon: FlaskConical },
@@ -16,6 +18,7 @@ const businessNavItems = [
 const opsNavItems = [
   { to: '/cron-status', label: 'Cron 状态', icon: Activity },
   { to: '/audit', label: '审计日志', icon: ScrollText },
+  { to: '/alert-config', label: '告警配置', icon: Bell },
   { to: '/portal-links', label: 'Portal 管理', icon: Link2 },
 ] as const;
 

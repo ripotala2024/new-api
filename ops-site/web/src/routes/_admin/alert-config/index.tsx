@@ -179,8 +179,7 @@ function Drawer({ rule, onSave, onClose }: { rule: AlertRule | null; onSave: (d:
             <textarea {...register('params')} rows={3} className="w-full border rounded px-3 py-2 text-sm font-mono" />
           </div>
           <div className="p-3 bg-amber-50 rounded text-xs text-amber-700">
-            钉钉 webhook secret / SMTP 密码等凭据在{' '}
-            <a href="/_admin/secret-store" className="underline">secret-store 管理页</a> 配置。
+            钉钉 webhook secret / SMTP 密码等凭据由运维通过 secret-store 注入（暂无管理页面）。
           </div>
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" {...register('enabled')} />
