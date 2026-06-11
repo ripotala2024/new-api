@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/audit"
 	"github.com/QuantumNous/new-api/ops-site/internal/repo/opsdb"
 )
 
@@ -73,6 +74,13 @@ func (h *Handler) UpdateBalanceThreshold(c *gin.Context) {
 	var threshold opsdb.BalanceThreshold
 	err = h.db.Where("station_id = ?", stationID).First(&threshold).Error
 
+	// 审计 before 快照（不存在时为 nil）
+	var before *opsdb.BalanceThreshold
+	if err == nil {
+		cp := threshold
+		before = &cp
+	}
+
 	if err == gorm.ErrRecordNotFound {
 		// 不存在，创建新记录
 		threshold = opsdb.BalanceThreshold{
@@ -106,6 +114,28 @@ func (h *Handler) UpdateBalanceThreshold(c *gin.Context) {
 			})
 			return
 		}
+	}
+
+	// 阈值属业务配置，变更必审计（FR-21，与 portal_link / upstream_station CRUD 同模式）
+	after := opsdb.BalanceThreshold{
+		ID:            threshold.ID,
+		StationID:     stationID,
+		SufficientMin: req.SufficientMin,
+		WarningMin:    req.WarningMin,
+	}
+	if _, err := audit.Write(c.Request.Context(), audit.Entry{
+		Actor:      audit.UserActor(currentUserID(c)),
+		Action:     "balance_threshold.update",
+		ObjectType: "balance_threshold",
+		ObjectID:   strconv.FormatInt(stationID, 10),
+		Before:     before,
+		After:      &after,
+	}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": "audit failed: " + err.Error(),
+		})
+		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{

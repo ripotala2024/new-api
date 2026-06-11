@@ -360,8 +360,8 @@ var serveCmd = &cobra.Command{
 		}
 		startCancel()
 
-		// 4. router 装配
-		router := server.NewRouter(cfg, db, secretMgr, client, probeRepo, prober, probeHistoryRepo, adminClient, channelCache)
+		// 4. router 装配（balancePoller 供 /balance/stations/:id/poll 手动查询复用）
+		router := server.NewRouter(cfg, db, secretMgr, client, probeRepo, prober, probeHistoryRepo, adminClient, channelCache, balancePoller)
 		log.Printf("[ops-site] router ready")
 
 		// 4.1 启动期 portal_link 数据扫描：把违反新 SSRF 规则的旧链接禁用并写审计（C11 follow-up）
