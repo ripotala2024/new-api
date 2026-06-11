@@ -146,8 +146,13 @@ function AlertConfigPage() {
   )
 }
 
-function RuleForm({ rule, onSave, onClose }: { rule: AlertRule | null; onSave: (d: AlertRuleInput) => void; onClose: () => void }) {
-  const { register, handleSubmit, watch, setValue } = useForm<AlertRuleInput>({
+// 系统内约定俗成的规则分类（后端不强约束 kind，仅作筛选标签；
+// 用 datalist 给建议防拼写漂移，同时保留自定义空间）
+const KIND_SUGGESTIONS = ['error_trend', 'balance', 'cron', 'probe', 'selfcheck']
+
+// 导出供测试直接引用
+export function RuleForm({ rule, onSave, onClose }: { rule: AlertRule | null; onSave: (d: AlertRuleInput) => void; onClose: () => void }) {
+  const { register, handleSubmit, watch, setValue, formState: { errors } } = useForm<AlertRuleInput>({
     defaultValues: rule ?? { name: '', kind: '', params: '{}', channels: ['dingtalk'], dedup_window_sec: 900, enabled: true },
   })
   const selected = watch('channels') ?? []
@@ -159,11 +164,22 @@ function RuleForm({ rule, onSave, onClose }: { rule: AlertRule | null; onSave: (
     <form onSubmit={handleSubmit(onSave)} className="space-y-4">
       <div>
         <label className="block text-sm text-slate-600 mb-1">规则名</label>
-        <input {...register('name', { required: true })} className="w-full border rounded px-3 py-2 text-sm" />
+        <input {...register('name', { required: '规则名必填' })} className="w-full border rounded px-3 py-2 text-sm" />
+        {errors.name && <p className="mt-1 text-xs text-red-600">{errors.name.message}</p>}
       </div>
       <div>
         <label className="block text-sm text-slate-600 mb-1">类型</label>
-        <input {...register('kind', { required: true })} className="w-full border rounded px-3 py-2 text-sm" />
+        <input
+          {...register('kind', { required: '类型必填' })}
+          list="alert-kind-suggestions"
+          placeholder="如 error_trend / balance / cron"
+          className="w-full border rounded px-3 py-2 text-sm"
+        />
+        <datalist id="alert-kind-suggestions">
+          {KIND_SUGGESTIONS.map((k) => <option key={k} value={k} />)}
+        </datalist>
+        <p className="mt-1 text-xs text-slate-400">分类标签，用于列表筛选与识别；建议从下拉建议中选择，避免拼写漂移。</p>
+        {errors.kind && <p className="mt-1 text-xs text-red-600">{errors.kind.message}</p>}
       </div>
       <div>
         <label className="block text-sm text-slate-600 mb-1">通道</label>
@@ -182,7 +198,22 @@ function RuleForm({ rule, onSave, onClose }: { rule: AlertRule | null; onSave: (
       </div>
       <div>
         <label className="block text-sm text-slate-600 mb-1">参数（JSON，不含 secret）</label>
-        <textarea {...register('params')} rows={3} className="w-full border rounded px-3 py-2 text-sm font-mono" />
+        <textarea
+          {...register('params', {
+            validate: (v) => {
+              if (!v || !v.trim()) return true
+              try {
+                JSON.parse(v)
+                return true
+              } catch {
+                return '参数不是合法的 JSON'
+              }
+            },
+          })}
+          rows={3}
+          className="w-full border rounded px-3 py-2 text-sm font-mono"
+        />
+        {errors.params && <p className="mt-1 text-xs text-red-600">{errors.params.message}</p>}
       </div>
       <div className="p-3 bg-amber-50 rounded text-xs text-amber-700">
         钉钉 webhook secret / SMTP 密码等凭据由运维通过 secret-store 注入（暂无管理页面）。
