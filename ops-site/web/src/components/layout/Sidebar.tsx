@@ -7,9 +7,7 @@ import {
 const businessNavItems = [
   { to: '/portal', label: '管理门户', icon: LayoutDashboard },
   { to: '/channel', label: '渠道管理', icon: Radio },
-  // /dashboard 当前是 ops-site 自身健康概览，按内容命名为「系统状态」；
-  // 若后续改造为全局报错大屏（FR-8），再随之更名。
-  { to: '/dashboard', label: '系统状态', icon: LineChart },
+  { to: '/dashboard', label: '报错大屏', icon: LineChart },
   { to: '/balance', label: '余额管理', icon: Wallet },
   { to: '/token', label: '令牌管理', icon: Key },
   { to: '/modeltest', label: '模型测试', icon: FlaskConical },

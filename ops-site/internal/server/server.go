@@ -159,6 +159,8 @@ func NewRouter(cfg *config.Config, db *gorm.DB, secretMgr secret.Manager, sqlexe
 	errorSvc := errorservice.New(errorRepo)
 	errorH := errorhandler.New(errorSvc)
 	apiV1.GET("/errors", errorH.ListErrors)
+	// 报错大屏全局概览（FR-8）：总数 + Top-N 渠道/错误码 + 分桶趋势
+	apiV1.GET("/errors/summary", errorH.Summary)
 
 	// 余额监控 API（Story 3.2）
 	balanceH := balancehandler.NewHandler(db)
