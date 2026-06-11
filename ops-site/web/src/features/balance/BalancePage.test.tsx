@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { UpstreamStation } from '../../api/balanceApi';
 
 vi.mock('../../api/balanceApi', () => ({
   balanceApi: {
@@ -20,7 +19,7 @@ vi.mock('@/lib/confirm', () => ({
   confirm: vi.fn(),
 }));
 
-import { balanceApi } from '../../api/balanceApi';
+import { balanceApi, type UpstreamStation } from '../../api/balanceApi';
 import { confirm } from '@/lib/confirm';
 import { BalancePage } from './BalancePage';
 
