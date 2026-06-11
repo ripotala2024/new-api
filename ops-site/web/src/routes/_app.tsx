@@ -10,12 +10,10 @@ export const Route = createFileRoute('/_app')({
     if (!auth.uid && !hasCookieHint) {
       throw redirect({
         to: '/auth/login',
-        // search.reason 类型在 Task 5 扩 login.tsx validateSearch 后正式收敛；
-        // 此处用 `as never` 绕过 search 类型严格校验，behavior 不变。
         search: {
           redirect: location.href,
           reason: 'unauthenticated',
-        } as never,
+        },
       });
     }
     return { auth };

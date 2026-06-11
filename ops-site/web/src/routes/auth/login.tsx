@@ -4,11 +4,18 @@ import { KeyRound, User, Globe, LogIn, Eye, EyeOff } from 'lucide-react'
 import { http } from '@/lib/http'
 import { notify } from '@/lib/notify'
 import { saveCredentials, clearCredentials } from '@/lib/auth'
+import { cn } from '@/lib/utils'
 
 export const Route = createFileRoute('/auth/login')({
   component: LoginPage,
-  validateSearch: (search: Record<string, unknown>): { redirect?: string } => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { redirect?: string; reason?: 'unauthenticated' | 'expired' } => ({
     redirect: typeof search.redirect === 'string' ? search.redirect : undefined,
+    reason:
+      search.reason === 'unauthenticated' || search.reason === 'expired'
+        ? search.reason
+        : undefined,
   }),
 })
 
@@ -16,9 +23,9 @@ export const Route = createFileRoute('/auth/login')({
 // cron-jobs 是只读 GET，无副作用，适合做鉴权探针。
 const PROBE_PATH = '/cron-jobs'
 
-function LoginPage() {
+export function LoginPage() {
   const navigate = useNavigate()
-  const { redirect } = Route.useSearch()
+  const { redirect, reason } = Route.useSearch()
   const target = redirect || '/dashboard'
 
   const [token, setToken] = useState('')
@@ -27,6 +34,27 @@ function LoginPage() {
   const [showToken, setShowToken] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [probing, setProbing] = useState(false)
+  const [cookieSessionAvailable, setCookieSessionAvailable] = useState(false)
+
+  // 静默 cookie 探活：进页即试 GET /user/self；命中显示绿色一键进入按钮。
+  // 失败静默：登录页就当 cookie 不可用，不弹任何提示。
+  useEffect(() => {
+    let cancelled = false
+    http
+      .get('/user/self')
+      .then((resp) => {
+        if (cancelled) return
+        if (resp?.data?.data?.id != null) {
+          setCookieSessionAvailable(true)
+        }
+      })
+      .catch(() => {
+        // 静默失败
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // dev 模式预填：拉取后端 /dev/login-defaults，省去本地反复手输。
   // 非 dev 后端返回空字段，不覆盖。已手输的字段不被覆盖（仅填空白项）。
@@ -126,6 +154,29 @@ function LoginPage() {
             粘贴主站管理员令牌进入运维门户
           </p>
         </div>
+
+        {reason && (
+          <div
+            className={cn(
+              'mb-4 rounded-md border px-3 py-2 text-sm',
+              reason === 'expired'
+                ? 'border-amber-200 bg-amber-50 text-amber-800'
+                : 'border-blue-200 bg-blue-50 text-blue-800',
+            )}
+          >
+            {reason === 'expired' ? '会话已过期，请重新登录。' : '未登录或会话不存在。'}
+          </div>
+        )}
+
+        {cookieSessionAvailable && (
+          <button
+            type="button"
+            onClick={() => navigate({ to: redirect || '/dashboard' })}
+            className="mb-4 w-full rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 transition-colors hover:bg-emerald-100"
+          >
+            检测到主站会话，一键进入
+          </button>
+        )}
 
         <form onSubmit={handleTokenLogin} className="space-y-4">
           <div>
