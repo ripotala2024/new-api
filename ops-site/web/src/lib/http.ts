@@ -2,6 +2,7 @@ import axios, { type AxiosError } from 'axios'
 import { notify } from './notify'
 import { BASE_PATH } from './env'
 import { resolveUid } from './auth'
+import { routerRef } from './router'
 
 export const http = axios.create({
   baseURL: `${BASE_PATH}/api/v1`,
@@ -26,6 +27,11 @@ http.interceptors.request.use(
   (error) => Promise.reject(error),
 )
 
+// 单飞锁：连续多个 401/403 只触发一次跳转，避免 router 被刷屏。
+// 401/403 分两个变量：互不污染（403 forbidden 重定向不应被 401 锁住）。
+let navigatingFor401 = false
+let navigatingFor403 = false
+
 http.interceptors.response.use(
   (response) => response,
   (error: AxiosError) => {
@@ -36,19 +42,30 @@ http.interceptors.response.use(
 
     if (status === 401) {
       if (onLoginPage) return Promise.reject(error)
-      // 延迟 1.5s 跳转，给 notify 留时间显示
-      notify.error('登录已失效，正在跳转登录页...')
-      setTimeout(() => {
-        // 跳 ops-site 自有登录页（粘贴令牌）。登录页也支持 cookie 回退，
-        // 故已登主站的用户仍可一键进入。
-        const redirect = encodeURIComponent(
-          window.location.pathname + window.location.search,
-        )
-        window.location.href = `${BASE_PATH}/auth/login?redirect=${redirect}`
-      }, 1500)
+      if (!navigatingFor401) {
+        navigatingFor401 = true
+        // SPA 内导航（router.navigate）无白屏，登录页用 reason=expired 自渲染横幅。
+        // 删除 notify.error + setTimeout 1.5s：跳转后无空窗期，无需缓冲提示。
+        const redirect = window.location.pathname + window.location.search
+        routerRef.current
+          ?.navigate({
+            to: '/auth/login',
+            search: { redirect, reason: 'expired' as const },
+          } as never)
+          .finally(() => {
+            navigatingFor401 = false
+          })
+      }
     } else if (status === 403) {
       if (onLoginPage) return Promise.reject(error)
-      window.location.href = `${BASE_PATH}/auth/forbidden`
+      if (!navigatingFor403) {
+        navigatingFor403 = true
+        routerRef.current
+          ?.navigate({ to: '/auth/forbidden' })
+          .finally(() => {
+            navigatingFor403 = false
+          })
+      }
     } else if (status && status >= 500) {
       const msg = (error.response?.data as { message?: string })?.message || '服务器错误'
       notify.error(`服务器错误: ${msg}`)
