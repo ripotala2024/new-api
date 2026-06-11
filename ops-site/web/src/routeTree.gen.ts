@@ -26,7 +26,6 @@ import { Route as AuthForbiddenRouteImport } from './routes/auth/forbidden'
 import { Route as AdminSqlTemplatesRouteImport } from './routes/_admin/sql-templates'
 import { Route as AdminPortalLinksRouteImport } from './routes/_admin/portal-links'
 import { Route as AdminCronStatusRouteImport } from './routes/_admin/cron-status'
-import { Route as AdminAuditRouteImport } from './routes/_admin/audit'
 import { Route as AdminAlertConfigIndexRouteImport } from './routes/_admin/alert-config/index'
 import { Route as ModeltestSessionsSessionIdRouteImport } from './routes/modeltest/sessions/$sessionId'
 
@@ -114,11 +113,6 @@ const AdminCronStatusRoute = AdminCronStatusRouteImport.update({
   path: '/cron-status',
   getParentRoute: () => AdminRoute,
 } as any)
-const AdminAuditRoute = AdminAuditRouteImport.update({
-  id: '/audit',
-  path: '/audit',
-  getParentRoute: () => AdminRoute,
-} as any)
 const AdminAlertConfigIndexRoute = AdminAlertConfigIndexRouteImport.update({
   id: '/alert-config/',
   path: '/alert-config/',
@@ -134,7 +128,6 @@ const ModeltestSessionsSessionIdRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/balance': typeof BalanceRoute
-  '/audit': typeof AdminAuditRoute
   '/cron-status': typeof AdminCronStatusRoute
   '/portal-links': typeof AdminPortalLinksRoute
   '/sql-templates': typeof AdminSqlTemplatesRoute
@@ -155,7 +148,6 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/balance': typeof BalanceRoute
-  '/audit': typeof AuditIndexRoute
   '/cron-status': typeof AdminCronStatusRoute
   '/portal-links': typeof AdminPortalLinksRoute
   '/sql-templates': typeof AdminSqlTemplatesRoute
@@ -164,6 +156,7 @@ export interface FileRoutesByTo {
   '/channel/$id': typeof ChannelIdRoute
   '/modeltest/history': typeof ModeltestHistoryRoute
   '/modeltest/questions': typeof ModeltestQuestionsRoute
+  '/audit': typeof AuditIndexRoute
   '/channel': typeof ChannelIndexRoute
   '/dashboard': typeof DashboardIndexRoute
   '/modeltest': typeof ModeltestIndexRoute
@@ -177,7 +170,6 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/_admin': typeof AdminRouteWithChildren
   '/balance': typeof BalanceRoute
-  '/_admin/audit': typeof AdminAuditRoute
   '/_admin/cron-status': typeof AdminCronStatusRoute
   '/_admin/portal-links': typeof AdminPortalLinksRoute
   '/_admin/sql-templates': typeof AdminSqlTemplatesRoute
@@ -200,7 +192,6 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/balance'
-    | '/audit'
     | '/cron-status'
     | '/portal-links'
     | '/sql-templates'
@@ -221,7 +212,6 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/balance'
-    | '/audit'
     | '/cron-status'
     | '/portal-links'
     | '/sql-templates'
@@ -230,6 +220,7 @@ export interface FileRouteTypes {
     | '/channel/$id'
     | '/modeltest/history'
     | '/modeltest/questions'
+    | '/audit'
     | '/channel'
     | '/dashboard'
     | '/modeltest'
@@ -242,7 +233,6 @@ export interface FileRouteTypes {
     | '/'
     | '/_admin'
     | '/balance'
-    | '/_admin/audit'
     | '/_admin/cron-status'
     | '/_admin/portal-links'
     | '/_admin/sql-templates'
@@ -400,13 +390,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminCronStatusRouteImport
       parentRoute: typeof AdminRoute
     }
-    '/_admin/audit': {
-      id: '/_admin/audit'
-      path: '/audit'
-      fullPath: '/audit'
-      preLoaderRoute: typeof AdminAuditRouteImport
-      parentRoute: typeof AdminRoute
-    }
     '/_admin/alert-config/': {
       id: '/_admin/alert-config/'
       path: '/alert-config'
@@ -425,7 +408,6 @@ declare module '@tanstack/react-router' {
 }
 
 interface AdminRouteChildren {
-  AdminAuditRoute: typeof AdminAuditRoute
   AdminCronStatusRoute: typeof AdminCronStatusRoute
   AdminPortalLinksRoute: typeof AdminPortalLinksRoute
   AdminSqlTemplatesRoute: typeof AdminSqlTemplatesRoute
@@ -433,7 +415,6 @@ interface AdminRouteChildren {
 }
 
 const AdminRouteChildren: AdminRouteChildren = {
-  AdminAuditRoute: AdminAuditRoute,
   AdminCronStatusRoute: AdminCronStatusRoute,
   AdminPortalLinksRoute: AdminPortalLinksRoute,
   AdminSqlTemplatesRoute: AdminSqlTemplatesRoute,
