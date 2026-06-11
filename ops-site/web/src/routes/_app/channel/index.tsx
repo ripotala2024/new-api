@@ -2,7 +2,7 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ChannelListTable } from '@/features/channel/components/ChannelListTable'
 import { PageHeader } from '@/components/composite/PageHeader'
 
-export const Route = createFileRoute('/channel/')({
+export const Route = createFileRoute('/_app/channel/')({
   component: ChannelPage,
 })
 

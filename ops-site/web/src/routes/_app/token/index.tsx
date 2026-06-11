@@ -11,7 +11,7 @@ import type { TokenDTO, TokenQueryParams } from '@/features/token/types';
 
 type SearchSchema = Partial<TokenQueryParams>;
 
-export const Route = createFileRoute('/token/')({
+export const Route = createFileRoute('/_app/token/')({
   validateSearch: (s: Record<string, unknown>): SearchSchema => ({
     user_id: s.user_id ? Number(s.user_id) : undefined,
     username: typeof s.username === 'string' ? s.username : undefined,

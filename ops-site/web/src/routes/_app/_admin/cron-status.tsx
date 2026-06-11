@@ -1,10 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
-import { fetchCronJobs } from '../../features/cron/api';
-import { JobsTable } from '../../features/cron/components/JobsTable';
-import { notify } from '../../lib/notify';
+import { fetchCronJobs } from '@/features/cron/api';
+import { JobsTable } from '@/features/cron/components/JobsTable';
+import { notify } from '@/lib/notify';
 
-export const Route = createFileRoute('/_admin/cron-status')({
+export const Route = createFileRoute('/_app/_admin/cron-status')({
   component: CronStatusPage,
 });
 

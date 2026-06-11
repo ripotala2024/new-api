@@ -1,14 +1,15 @@
 import { useState, useEffect } from 'react'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { KeyRound, User, Globe, LogIn, Eye, EyeOff } from 'lucide-react'
+import { KeyRound, User, Globe, LogIn, Eye, EyeOff, ArrowRight, TriangleAlert } from 'lucide-react'
 import { http } from '@/lib/http'
 import { notify } from '@/lib/notify'
-import { saveCredentials, clearCredentials } from '@/lib/auth'
+import { saveCredentials, clearCredentials, resolveUid } from '@/lib/auth'
 
 export const Route = createFileRoute('/auth/login')({
   component: LoginPage,
-  validateSearch: (search: Record<string, unknown>): { redirect?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { redirect?: string; reason?: string } => ({
     redirect: typeof search.redirect === 'string' ? search.redirect : undefined,
+    reason: typeof search.reason === 'string' ? search.reason : undefined,
   }),
 })
 
@@ -18,7 +19,7 @@ const PROBE_PATH = '/cron-jobs'
 
 function LoginPage() {
   const navigate = useNavigate()
-  const { redirect } = Route.useSearch()
+  const { redirect, reason } = Route.useSearch()
   const target = redirect || '/dashboard'
 
   const [token, setToken] = useState('')
@@ -27,6 +28,8 @@ function LoginPage() {
   const [showToken, setShowToken] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [probing, setProbing] = useState(false)
+  // 静默探测结果：当前浏览器是否已有可用会话（已存令牌仍有效 / 主站 cookie）
+  const [sessionReady, setSessionReady] = useState(false)
 
   // dev 模式预填：拉取后端 /dev/login-defaults，省去本地反复手输。
   // 非 dev 后端返回空字段，不覆盖。已手输的字段不被覆盖（仅填空白项）。
@@ -49,6 +52,32 @@ function LoginPage() {
       cancelled = true
     }
   }, [])
+
+  // uid 预填：主站 web 在同域写过 localStorage['user']（cookie 会话镜像），
+  // 或上次令牌登录留下的 uid。仅填空白项，不覆盖手输。
+  useEffect(() => {
+    setUid((prev) => prev || resolveUid() || '')
+  }, [])
+
+  // 静默会话探测：带现有凭据（已存令牌或主站 cookie）探活一次，
+  // 命中则在表单上方给「一键进入」横幅。未命中不展示任何东西，
+  // 令牌表单始终常驻主位（本地调试连生产/预发主站依赖手输令牌）。
+  // 会话过期跳回登录页（reason=expired）时不探测——刚被判失效，没必要再打一次。
+  useEffect(() => {
+    if (reason === 'expired') return
+    let cancelled = false
+    http
+      .get(PROBE_PATH)
+      .then(() => {
+        if (!cancelled) setSessionReady(true)
+      })
+      .catch(() => {
+        // 401/403/网络错误均静默：登录页拦截器不跳转，由用户走表单登录。
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [reason])
 
   // 令牌登录：写凭据 → 探活 → 成功跳转 / 失败回滚。
   async function handleTokenLogin(e: React.FormEvent) {
@@ -75,9 +104,10 @@ function LoginPage() {
             // 可选：notify.info('凭据已同步')
           }
         } catch (syncErr) {
-          // 同步失败不阻塞登录，仅提示
+          // 同步失败不阻塞登录。说明影响：secret_store 未更新，
+          // ops-site 重启后回落 .env 引导令牌，自动任务可能用旧凭据。
           const errMsg = (syncErr as { response?: { data?: { message?: string } } })?.response?.data?.message || '未知错误'
-          notify.error('凭据同步失败：' + errMsg)
+          notify.error(`凭据同步到 secret-store 失败（不影响本次登录，重启后自动任务可能仍用旧令牌）：${errMsg}`)
         }
       }
 
@@ -99,7 +129,8 @@ function LoginPage() {
     }
   }
 
-  // cookie 回退：不写令牌，直接探活。若浏览器已带主站 cookie，MainStationAuth 放行。
+  // cookie 回退：清掉本地令牌后直接探活。若浏览器已带主站 cookie，MainStationAuth 放行。
+  // 适用于「本地存的令牌已失效但主站会话还在」的场景。
   async function handleCookieLogin() {
     setProbing(true)
     clearCredentials()
@@ -115,7 +146,7 @@ function LoginPage() {
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-50 flex items-center justify-center p-6">
+    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
       <div className="w-full max-w-md bg-white rounded-xl shadow-lg p-8">
         <div className="text-center mb-6">
           <div className="w-14 h-14 rounded-full bg-blue-50 flex items-center justify-center mx-auto mb-3">
@@ -126,6 +157,24 @@ function LoginPage() {
             粘贴主站管理员令牌进入运维门户
           </p>
         </div>
+
+        {reason === 'expired' && (
+          <div className="mb-4 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-800">
+            <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>登录已失效，请重新登录。成功后将回到原页面。</span>
+          </div>
+        )}
+
+        {sessionReady && (
+          <button
+            type="button"
+            onClick={() => navigate({ to: target })}
+            className="mb-4 flex w-full items-center justify-between rounded-lg border border-green-200 bg-green-50 px-3 py-2.5 text-sm text-green-800 transition-colors hover:border-green-400"
+          >
+            <span>检测到有效会话{resolveUid() ? `（UID ${resolveUid()}）` : ''}，可直接进入</span>
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        )}
 
         <form onSubmit={handleTokenLogin} className="space-y-4">
           <div>

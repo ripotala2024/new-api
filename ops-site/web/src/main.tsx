@@ -1,22 +1,11 @@
 import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
-import { RouterProvider, createRouter } from '@tanstack/react-router'
+import { RouterProvider } from '@tanstack/react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Toaster } from 'sonner'
 
-// Import the generated route tree
-import { routeTree } from './routeTree.gen'
-import { BASE_PATH } from './lib/env'
-
-// Create a new router instance
-const router = createRouter({ routeTree, basepath: BASE_PATH })
-
-// Register the router instance for type safety
-declare module '@tanstack/react-router' {
-  interface Register {
-    router: typeof router
-  }
-}
+// router 单例在 ./router 中创建（lib/session.ts 的 401/403 跳转共用同一实例）
+import { router } from './router'
 
 // Create a client
 const queryClient = new QueryClient({

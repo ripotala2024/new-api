@@ -13,7 +13,7 @@ import type {
   SessionDetail,
 } from '@/features/modeltest/types';
 
-export const Route = createFileRoute('/modeltest/')({
+export const Route = createFileRoute('/_app/modeltest/')({
   component: ModelTestPage,
 });
 
