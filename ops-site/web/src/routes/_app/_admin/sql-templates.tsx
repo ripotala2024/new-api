@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { EmptyState } from '@/components/composite/EmptyState';
 
-export const Route = createFileRoute('/_admin/sql-templates')({
+export const Route = createFileRoute('/_app/_admin/sql-templates')({
   component: SqlTemplatesPage,
 });
 

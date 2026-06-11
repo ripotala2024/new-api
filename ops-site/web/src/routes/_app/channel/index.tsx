@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { ChannelListTable } from '@/features/channel/components/ChannelListTable'
 
-export const Route = createFileRoute('/channel/')({
+export const Route = createFileRoute('/_app/channel/')({
   component: ChannelPage,
 })
 

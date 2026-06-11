@@ -6,7 +6,7 @@ import { usePortalLinksAdmin } from '@/api/portalLinks'
 import { alertApi } from '@/features/alert/api'
 import { getOpsHealth } from '@/lib/health'
 
-export const Route = createFileRoute('/dashboard/')({
+export const Route = createFileRoute('/_app/dashboard/')({
   component: DashboardPage,
 })
 

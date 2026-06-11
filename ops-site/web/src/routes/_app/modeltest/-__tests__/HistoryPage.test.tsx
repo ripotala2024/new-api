@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { HistoryPage } from '../history';
+import { HistoryPage } from '@/routes/_app/modeltest/history';
 import { modeltestApi } from '@/features/modeltest/api';
 import type { ListSessionsResponse } from '@/features/modeltest/types';
 import type { AxiosResponse } from 'axios';

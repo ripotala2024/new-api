@@ -10,7 +10,7 @@ import { Pagination } from '@/components/composite/Pagination';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 
-export const Route = createFileRoute('/modeltest/history')({
+export const Route = createFileRoute('/_app/modeltest/history')({
   component: HistoryPage,
 });
 

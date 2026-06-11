@@ -88,7 +88,7 @@ vi.mock('@/features/modeltest/components/FinalForm', () => ({
 // ---------- 延迟 import（必须在 vi.mock 之后）----------
 
 import { modeltestApi } from '@/features/modeltest/api';
-import { ModelTestPage } from '../index';
+import { ModelTestPage } from '@/routes/_app/modeltest/index';
 
 // ---------- Fixtures ----------
 

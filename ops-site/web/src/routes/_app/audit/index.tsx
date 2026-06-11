@@ -4,13 +4,13 @@ import { useForm } from 'react-hook-form'
 import { type ColumnDef } from '@tanstack/react-table'
 import { JsonView, allExpanded, defaultStyles } from 'react-json-view-lite'
 import 'react-json-view-lite/dist/index.css'
-import { useAuditLogs, type AuditLogItem, type ListAuditLogsRequest } from '../../api/audit'
+import { useAuditLogs, type AuditLogItem, type ListAuditLogsRequest } from '@/api/audit'
 import { DataTable } from '@/components/composite/DataTable'
 import { Pagination } from '@/components/composite/Pagination'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 
-export const Route = createFileRoute('/audit/')({
+export const Route = createFileRoute('/_app/audit/')({
   component: AuditPage,
 })
 

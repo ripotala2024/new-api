@@ -9,83 +9,29 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as BalanceRouteImport } from './routes/balance'
-import { Route as AdminRouteImport } from './routes/_admin'
-import { Route as IndexRouteImport } from './routes/index'
-import { Route as TokenIndexRouteImport } from './routes/token/index'
-import { Route as PortalIndexRouteImport } from './routes/portal/index'
-import { Route as ModeltestIndexRouteImport } from './routes/modeltest/index'
-import { Route as DashboardIndexRouteImport } from './routes/dashboard/index'
-import { Route as ChannelIndexRouteImport } from './routes/channel/index'
-import { Route as AuditIndexRouteImport } from './routes/audit/index'
-import { Route as ModeltestQuestionsRouteImport } from './routes/modeltest/questions'
-import { Route as ModeltestHistoryRouteImport } from './routes/modeltest/history'
-import { Route as ChannelIdRouteImport } from './routes/channel/$id'
+import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AuthLoginRouteImport } from './routes/auth/login'
 import { Route as AuthForbiddenRouteImport } from './routes/auth/forbidden'
-import { Route as AdminSqlTemplatesRouteImport } from './routes/_admin/sql-templates'
-import { Route as AdminPortalLinksRouteImport } from './routes/_admin/portal-links'
-import { Route as AdminCronStatusRouteImport } from './routes/_admin/cron-status'
-import { Route as AdminAlertConfigIndexRouteImport } from './routes/_admin/alert-config/index'
-import { Route as ModeltestSessionsSessionIdRouteImport } from './routes/modeltest/sessions/$sessionId'
+import { Route as AppBalanceRouteImport } from './routes/_app/balance'
+import { Route as AppAdminRouteImport } from './routes/_app/_admin'
+import { Route as AppTokenIndexRouteImport } from './routes/_app/token/index'
+import { Route as AppPortalIndexRouteImport } from './routes/_app/portal/index'
+import { Route as AppModeltestIndexRouteImport } from './routes/_app/modeltest/index'
+import { Route as AppDashboardIndexRouteImport } from './routes/_app/dashboard/index'
+import { Route as AppChannelIndexRouteImport } from './routes/_app/channel/index'
+import { Route as AppAuditIndexRouteImport } from './routes/_app/audit/index'
+import { Route as AppModeltestQuestionsRouteImport } from './routes/_app/modeltest/questions'
+import { Route as AppModeltestHistoryRouteImport } from './routes/_app/modeltest/history'
+import { Route as AppChannelIdRouteImport } from './routes/_app/channel/$id'
+import { Route as AppAdminSqlTemplatesRouteImport } from './routes/_app/_admin/sql-templates'
+import { Route as AppAdminPortalLinksRouteImport } from './routes/_app/_admin/portal-links'
+import { Route as AppAdminCronStatusRouteImport } from './routes/_app/_admin/cron-status'
+import { Route as AppAdminAlertConfigIndexRouteImport } from './routes/_app/_admin/alert-config/index'
+import { Route as AppModeltestSessionsSessionIdRouteImport } from './routes/_app/modeltest/sessions/$sessionId'
 
-const BalanceRoute = BalanceRouteImport.update({
-  id: '/balance',
-  path: '/balance',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const AdminRoute = AdminRouteImport.update({
-  id: '/_admin',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
+const AppIndexRoute = AppIndexRouteImport.update({
+  id: '/_app/',
   path: '/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const TokenIndexRoute = TokenIndexRouteImport.update({
-  id: '/token/',
-  path: '/token/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const PortalIndexRoute = PortalIndexRouteImport.update({
-  id: '/portal/',
-  path: '/portal/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ModeltestIndexRoute = ModeltestIndexRouteImport.update({
-  id: '/modeltest/',
-  path: '/modeltest/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DashboardIndexRoute = DashboardIndexRouteImport.update({
-  id: '/dashboard/',
-  path: '/dashboard/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ChannelIndexRoute = ChannelIndexRouteImport.update({
-  id: '/channel/',
-  path: '/channel/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const AuditIndexRoute = AuditIndexRouteImport.update({
-  id: '/audit/',
-  path: '/audit/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ModeltestQuestionsRoute = ModeltestQuestionsRouteImport.update({
-  id: '/modeltest/questions',
-  path: '/modeltest/questions',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ModeltestHistoryRoute = ModeltestHistoryRouteImport.update({
-  id: '/modeltest/history',
-  path: '/modeltest/history',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ChannelIdRoute = ChannelIdRouteImport.update({
-  id: '/channel/$id',
-  path: '/channel/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthLoginRoute = AuthLoginRouteImport.update({
@@ -98,105 +44,160 @@ const AuthForbiddenRoute = AuthForbiddenRouteImport.update({
   path: '/auth/forbidden',
   getParentRoute: () => rootRouteImport,
 } as any)
-const AdminSqlTemplatesRoute = AdminSqlTemplatesRouteImport.update({
+const AppBalanceRoute = AppBalanceRouteImport.update({
+  id: '/_app/balance',
+  path: '/balance',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppAdminRoute = AppAdminRouteImport.update({
+  id: '/_app/_admin',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppTokenIndexRoute = AppTokenIndexRouteImport.update({
+  id: '/_app/token/',
+  path: '/token/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppPortalIndexRoute = AppPortalIndexRouteImport.update({
+  id: '/_app/portal/',
+  path: '/portal/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppModeltestIndexRoute = AppModeltestIndexRouteImport.update({
+  id: '/_app/modeltest/',
+  path: '/modeltest/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppDashboardIndexRoute = AppDashboardIndexRouteImport.update({
+  id: '/_app/dashboard/',
+  path: '/dashboard/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppChannelIndexRoute = AppChannelIndexRouteImport.update({
+  id: '/_app/channel/',
+  path: '/channel/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppAuditIndexRoute = AppAuditIndexRouteImport.update({
+  id: '/_app/audit/',
+  path: '/audit/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppModeltestQuestionsRoute = AppModeltestQuestionsRouteImport.update({
+  id: '/_app/modeltest/questions',
+  path: '/modeltest/questions',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppModeltestHistoryRoute = AppModeltestHistoryRouteImport.update({
+  id: '/_app/modeltest/history',
+  path: '/modeltest/history',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppChannelIdRoute = AppChannelIdRouteImport.update({
+  id: '/_app/channel/$id',
+  path: '/channel/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppAdminSqlTemplatesRoute = AppAdminSqlTemplatesRouteImport.update({
   id: '/sql-templates',
   path: '/sql-templates',
-  getParentRoute: () => AdminRoute,
+  getParentRoute: () => AppAdminRoute,
 } as any)
-const AdminPortalLinksRoute = AdminPortalLinksRouteImport.update({
+const AppAdminPortalLinksRoute = AppAdminPortalLinksRouteImport.update({
   id: '/portal-links',
   path: '/portal-links',
-  getParentRoute: () => AdminRoute,
+  getParentRoute: () => AppAdminRoute,
 } as any)
-const AdminCronStatusRoute = AdminCronStatusRouteImport.update({
+const AppAdminCronStatusRoute = AppAdminCronStatusRouteImport.update({
   id: '/cron-status',
   path: '/cron-status',
-  getParentRoute: () => AdminRoute,
+  getParentRoute: () => AppAdminRoute,
 } as any)
-const AdminAlertConfigIndexRoute = AdminAlertConfigIndexRouteImport.update({
-  id: '/alert-config/',
-  path: '/alert-config/',
-  getParentRoute: () => AdminRoute,
-} as any)
-const ModeltestSessionsSessionIdRoute =
-  ModeltestSessionsSessionIdRouteImport.update({
-    id: '/modeltest/sessions/$sessionId',
+const AppAdminAlertConfigIndexRoute =
+  AppAdminAlertConfigIndexRouteImport.update({
+    id: '/alert-config/',
+    path: '/alert-config/',
+    getParentRoute: () => AppAdminRoute,
+  } as any)
+const AppModeltestSessionsSessionIdRoute =
+  AppModeltestSessionsSessionIdRouteImport.update({
+    id: '/_app/modeltest/sessions/$sessionId',
     path: '/modeltest/sessions/$sessionId',
     getParentRoute: () => rootRouteImport,
   } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof IndexRoute
-  '/balance': typeof BalanceRoute
-  '/cron-status': typeof AdminCronStatusRoute
-  '/portal-links': typeof AdminPortalLinksRoute
-  '/sql-templates': typeof AdminSqlTemplatesRoute
+  '/': typeof AppIndexRoute
+  '/balance': typeof AppBalanceRoute
   '/auth/forbidden': typeof AuthForbiddenRoute
   '/auth/login': typeof AuthLoginRoute
-  '/channel/$id': typeof ChannelIdRoute
-  '/modeltest/history': typeof ModeltestHistoryRoute
-  '/modeltest/questions': typeof ModeltestQuestionsRoute
-  '/audit/': typeof AuditIndexRoute
-  '/channel/': typeof ChannelIndexRoute
-  '/dashboard/': typeof DashboardIndexRoute
-  '/modeltest/': typeof ModeltestIndexRoute
-  '/portal/': typeof PortalIndexRoute
-  '/token/': typeof TokenIndexRoute
-  '/modeltest/sessions/$sessionId': typeof ModeltestSessionsSessionIdRoute
-  '/alert-config/': typeof AdminAlertConfigIndexRoute
+  '/cron-status': typeof AppAdminCronStatusRoute
+  '/portal-links': typeof AppAdminPortalLinksRoute
+  '/sql-templates': typeof AppAdminSqlTemplatesRoute
+  '/channel/$id': typeof AppChannelIdRoute
+  '/modeltest/history': typeof AppModeltestHistoryRoute
+  '/modeltest/questions': typeof AppModeltestQuestionsRoute
+  '/audit/': typeof AppAuditIndexRoute
+  '/channel/': typeof AppChannelIndexRoute
+  '/dashboard/': typeof AppDashboardIndexRoute
+  '/modeltest/': typeof AppModeltestIndexRoute
+  '/portal/': typeof AppPortalIndexRoute
+  '/token/': typeof AppTokenIndexRoute
+  '/modeltest/sessions/$sessionId': typeof AppModeltestSessionsSessionIdRoute
+  '/alert-config/': typeof AppAdminAlertConfigIndexRoute
 }
 export interface FileRoutesByTo {
-  '/': typeof IndexRoute
-  '/balance': typeof BalanceRoute
-  '/cron-status': typeof AdminCronStatusRoute
-  '/portal-links': typeof AdminPortalLinksRoute
-  '/sql-templates': typeof AdminSqlTemplatesRoute
+  '/': typeof AppIndexRoute
+  '/balance': typeof AppBalanceRoute
   '/auth/forbidden': typeof AuthForbiddenRoute
   '/auth/login': typeof AuthLoginRoute
-  '/channel/$id': typeof ChannelIdRoute
-  '/modeltest/history': typeof ModeltestHistoryRoute
-  '/modeltest/questions': typeof ModeltestQuestionsRoute
-  '/audit': typeof AuditIndexRoute
-  '/channel': typeof ChannelIndexRoute
-  '/dashboard': typeof DashboardIndexRoute
-  '/modeltest': typeof ModeltestIndexRoute
-  '/portal': typeof PortalIndexRoute
-  '/token': typeof TokenIndexRoute
-  '/modeltest/sessions/$sessionId': typeof ModeltestSessionsSessionIdRoute
-  '/alert-config': typeof AdminAlertConfigIndexRoute
+  '/cron-status': typeof AppAdminCronStatusRoute
+  '/portal-links': typeof AppAdminPortalLinksRoute
+  '/sql-templates': typeof AppAdminSqlTemplatesRoute
+  '/channel/$id': typeof AppChannelIdRoute
+  '/modeltest/history': typeof AppModeltestHistoryRoute
+  '/modeltest/questions': typeof AppModeltestQuestionsRoute
+  '/audit': typeof AppAuditIndexRoute
+  '/channel': typeof AppChannelIndexRoute
+  '/dashboard': typeof AppDashboardIndexRoute
+  '/modeltest': typeof AppModeltestIndexRoute
+  '/portal': typeof AppPortalIndexRoute
+  '/token': typeof AppTokenIndexRoute
+  '/modeltest/sessions/$sessionId': typeof AppModeltestSessionsSessionIdRoute
+  '/alert-config': typeof AppAdminAlertConfigIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
-  '/': typeof IndexRoute
-  '/_admin': typeof AdminRouteWithChildren
-  '/balance': typeof BalanceRoute
-  '/_admin/cron-status': typeof AdminCronStatusRoute
-  '/_admin/portal-links': typeof AdminPortalLinksRoute
-  '/_admin/sql-templates': typeof AdminSqlTemplatesRoute
+  '/_app/_admin': typeof AppAdminRouteWithChildren
+  '/_app/balance': typeof AppBalanceRoute
   '/auth/forbidden': typeof AuthForbiddenRoute
   '/auth/login': typeof AuthLoginRoute
-  '/channel/$id': typeof ChannelIdRoute
-  '/modeltest/history': typeof ModeltestHistoryRoute
-  '/modeltest/questions': typeof ModeltestQuestionsRoute
-  '/audit/': typeof AuditIndexRoute
-  '/channel/': typeof ChannelIndexRoute
-  '/dashboard/': typeof DashboardIndexRoute
-  '/modeltest/': typeof ModeltestIndexRoute
-  '/portal/': typeof PortalIndexRoute
-  '/token/': typeof TokenIndexRoute
-  '/modeltest/sessions/$sessionId': typeof ModeltestSessionsSessionIdRoute
-  '/_admin/alert-config/': typeof AdminAlertConfigIndexRoute
+  '/_app/': typeof AppIndexRoute
+  '/_app/_admin/cron-status': typeof AppAdminCronStatusRoute
+  '/_app/_admin/portal-links': typeof AppAdminPortalLinksRoute
+  '/_app/_admin/sql-templates': typeof AppAdminSqlTemplatesRoute
+  '/_app/channel/$id': typeof AppChannelIdRoute
+  '/_app/modeltest/history': typeof AppModeltestHistoryRoute
+  '/_app/modeltest/questions': typeof AppModeltestQuestionsRoute
+  '/_app/audit/': typeof AppAuditIndexRoute
+  '/_app/channel/': typeof AppChannelIndexRoute
+  '/_app/dashboard/': typeof AppDashboardIndexRoute
+  '/_app/modeltest/': typeof AppModeltestIndexRoute
+  '/_app/portal/': typeof AppPortalIndexRoute
+  '/_app/token/': typeof AppTokenIndexRoute
+  '/_app/modeltest/sessions/$sessionId': typeof AppModeltestSessionsSessionIdRoute
+  '/_app/_admin/alert-config/': typeof AppAdminAlertConfigIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
     | '/balance'
+    | '/auth/forbidden'
+    | '/auth/login'
     | '/cron-status'
     | '/portal-links'
     | '/sql-templates'
-    | '/auth/forbidden'
-    | '/auth/login'
     | '/channel/$id'
     | '/modeltest/history'
     | '/modeltest/questions'
@@ -212,11 +213,11 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/balance'
+    | '/auth/forbidden'
+    | '/auth/login'
     | '/cron-status'
     | '/portal-links'
     | '/sql-templates'
-    | '/auth/forbidden'
-    | '/auth/login'
     | '/channel/$id'
     | '/modeltest/history'
     | '/modeltest/questions'
@@ -230,129 +231,52 @@ export interface FileRouteTypes {
     | '/alert-config'
   id:
     | '__root__'
-    | '/'
-    | '/_admin'
-    | '/balance'
-    | '/_admin/cron-status'
-    | '/_admin/portal-links'
-    | '/_admin/sql-templates'
+    | '/_app/_admin'
+    | '/_app/balance'
     | '/auth/forbidden'
     | '/auth/login'
-    | '/channel/$id'
-    | '/modeltest/history'
-    | '/modeltest/questions'
-    | '/audit/'
-    | '/channel/'
-    | '/dashboard/'
-    | '/modeltest/'
-    | '/portal/'
-    | '/token/'
-    | '/modeltest/sessions/$sessionId'
-    | '/_admin/alert-config/'
+    | '/_app/'
+    | '/_app/_admin/cron-status'
+    | '/_app/_admin/portal-links'
+    | '/_app/_admin/sql-templates'
+    | '/_app/channel/$id'
+    | '/_app/modeltest/history'
+    | '/_app/modeltest/questions'
+    | '/_app/audit/'
+    | '/_app/channel/'
+    | '/_app/dashboard/'
+    | '/_app/modeltest/'
+    | '/_app/portal/'
+    | '/_app/token/'
+    | '/_app/modeltest/sessions/$sessionId'
+    | '/_app/_admin/alert-config/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  IndexRoute: typeof IndexRoute
-  AdminRoute: typeof AdminRouteWithChildren
-  BalanceRoute: typeof BalanceRoute
+  AppAdminRoute: typeof AppAdminRouteWithChildren
+  AppBalanceRoute: typeof AppBalanceRoute
   AuthForbiddenRoute: typeof AuthForbiddenRoute
   AuthLoginRoute: typeof AuthLoginRoute
-  ChannelIdRoute: typeof ChannelIdRoute
-  ModeltestHistoryRoute: typeof ModeltestHistoryRoute
-  ModeltestQuestionsRoute: typeof ModeltestQuestionsRoute
-  AuditIndexRoute: typeof AuditIndexRoute
-  ChannelIndexRoute: typeof ChannelIndexRoute
-  DashboardIndexRoute: typeof DashboardIndexRoute
-  ModeltestIndexRoute: typeof ModeltestIndexRoute
-  PortalIndexRoute: typeof PortalIndexRoute
-  TokenIndexRoute: typeof TokenIndexRoute
-  ModeltestSessionsSessionIdRoute: typeof ModeltestSessionsSessionIdRoute
+  AppIndexRoute: typeof AppIndexRoute
+  AppChannelIdRoute: typeof AppChannelIdRoute
+  AppModeltestHistoryRoute: typeof AppModeltestHistoryRoute
+  AppModeltestQuestionsRoute: typeof AppModeltestQuestionsRoute
+  AppAuditIndexRoute: typeof AppAuditIndexRoute
+  AppChannelIndexRoute: typeof AppChannelIndexRoute
+  AppDashboardIndexRoute: typeof AppDashboardIndexRoute
+  AppModeltestIndexRoute: typeof AppModeltestIndexRoute
+  AppPortalIndexRoute: typeof AppPortalIndexRoute
+  AppTokenIndexRoute: typeof AppTokenIndexRoute
+  AppModeltestSessionsSessionIdRoute: typeof AppModeltestSessionsSessionIdRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/balance': {
-      id: '/balance'
-      path: '/balance'
-      fullPath: '/balance'
-      preLoaderRoute: typeof BalanceRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/_admin': {
-      id: '/_admin'
-      path: ''
-      fullPath: '/'
-      preLoaderRoute: typeof AdminRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/': {
-      id: '/'
+    '/_app/': {
+      id: '/_app/'
       path: '/'
       fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/token/': {
-      id: '/token/'
-      path: '/token'
-      fullPath: '/token/'
-      preLoaderRoute: typeof TokenIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/portal/': {
-      id: '/portal/'
-      path: '/portal'
-      fullPath: '/portal/'
-      preLoaderRoute: typeof PortalIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/modeltest/': {
-      id: '/modeltest/'
-      path: '/modeltest'
-      fullPath: '/modeltest/'
-      preLoaderRoute: typeof ModeltestIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/dashboard/': {
-      id: '/dashboard/'
-      path: '/dashboard'
-      fullPath: '/dashboard/'
-      preLoaderRoute: typeof DashboardIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/channel/': {
-      id: '/channel/'
-      path: '/channel'
-      fullPath: '/channel/'
-      preLoaderRoute: typeof ChannelIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/audit/': {
-      id: '/audit/'
-      path: '/audit'
-      fullPath: '/audit/'
-      preLoaderRoute: typeof AuditIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/modeltest/questions': {
-      id: '/modeltest/questions'
-      path: '/modeltest/questions'
-      fullPath: '/modeltest/questions'
-      preLoaderRoute: typeof ModeltestQuestionsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/modeltest/history': {
-      id: '/modeltest/history'
-      path: '/modeltest/history'
-      fullPath: '/modeltest/history'
-      preLoaderRoute: typeof ModeltestHistoryRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/channel/$id': {
-      id: '/channel/$id'
-      path: '/channel/$id'
-      fullPath: '/channel/$id'
-      preLoaderRoute: typeof ChannelIdRouteImport
+      preLoaderRoute: typeof AppIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/auth/login': {
@@ -369,76 +293,155 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthForbiddenRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/_admin/sql-templates': {
-      id: '/_admin/sql-templates'
+    '/_app/balance': {
+      id: '/_app/balance'
+      path: '/balance'
+      fullPath: '/balance'
+      preLoaderRoute: typeof AppBalanceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_app/_admin': {
+      id: '/_app/_admin'
+      path: ''
+      fullPath: '/'
+      preLoaderRoute: typeof AppAdminRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_app/token/': {
+      id: '/_app/token/'
+      path: '/token'
+      fullPath: '/token/'
+      preLoaderRoute: typeof AppTokenIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_app/portal/': {
+      id: '/_app/portal/'
+      path: '/portal'
+      fullPath: '/portal/'
+      preLoaderRoute: typeof AppPortalIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_app/modeltest/': {
+      id: '/_app/modeltest/'
+      path: '/modeltest'
+      fullPath: '/modeltest/'
+      preLoaderRoute: typeof AppModeltestIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_app/dashboard/': {
+      id: '/_app/dashboard/'
+      path: '/dashboard'
+      fullPath: '/dashboard/'
+      preLoaderRoute: typeof AppDashboardIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_app/channel/': {
+      id: '/_app/channel/'
+      path: '/channel'
+      fullPath: '/channel/'
+      preLoaderRoute: typeof AppChannelIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_app/audit/': {
+      id: '/_app/audit/'
+      path: '/audit'
+      fullPath: '/audit/'
+      preLoaderRoute: typeof AppAuditIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_app/modeltest/questions': {
+      id: '/_app/modeltest/questions'
+      path: '/modeltest/questions'
+      fullPath: '/modeltest/questions'
+      preLoaderRoute: typeof AppModeltestQuestionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_app/modeltest/history': {
+      id: '/_app/modeltest/history'
+      path: '/modeltest/history'
+      fullPath: '/modeltest/history'
+      preLoaderRoute: typeof AppModeltestHistoryRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_app/channel/$id': {
+      id: '/_app/channel/$id'
+      path: '/channel/$id'
+      fullPath: '/channel/$id'
+      preLoaderRoute: typeof AppChannelIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_app/_admin/sql-templates': {
+      id: '/_app/_admin/sql-templates'
       path: '/sql-templates'
       fullPath: '/sql-templates'
-      preLoaderRoute: typeof AdminSqlTemplatesRouteImport
-      parentRoute: typeof AdminRoute
+      preLoaderRoute: typeof AppAdminSqlTemplatesRouteImport
+      parentRoute: typeof AppAdminRoute
     }
-    '/_admin/portal-links': {
-      id: '/_admin/portal-links'
+    '/_app/_admin/portal-links': {
+      id: '/_app/_admin/portal-links'
       path: '/portal-links'
       fullPath: '/portal-links'
-      preLoaderRoute: typeof AdminPortalLinksRouteImport
-      parentRoute: typeof AdminRoute
+      preLoaderRoute: typeof AppAdminPortalLinksRouteImport
+      parentRoute: typeof AppAdminRoute
     }
-    '/_admin/cron-status': {
-      id: '/_admin/cron-status'
+    '/_app/_admin/cron-status': {
+      id: '/_app/_admin/cron-status'
       path: '/cron-status'
       fullPath: '/cron-status'
-      preLoaderRoute: typeof AdminCronStatusRouteImport
-      parentRoute: typeof AdminRoute
+      preLoaderRoute: typeof AppAdminCronStatusRouteImport
+      parentRoute: typeof AppAdminRoute
     }
-    '/_admin/alert-config/': {
-      id: '/_admin/alert-config/'
+    '/_app/_admin/alert-config/': {
+      id: '/_app/_admin/alert-config/'
       path: '/alert-config'
       fullPath: '/alert-config/'
-      preLoaderRoute: typeof AdminAlertConfigIndexRouteImport
-      parentRoute: typeof AdminRoute
+      preLoaderRoute: typeof AppAdminAlertConfigIndexRouteImport
+      parentRoute: typeof AppAdminRoute
     }
-    '/modeltest/sessions/$sessionId': {
-      id: '/modeltest/sessions/$sessionId'
+    '/_app/modeltest/sessions/$sessionId': {
+      id: '/_app/modeltest/sessions/$sessionId'
       path: '/modeltest/sessions/$sessionId'
       fullPath: '/modeltest/sessions/$sessionId'
-      preLoaderRoute: typeof ModeltestSessionsSessionIdRouteImport
+      preLoaderRoute: typeof AppModeltestSessionsSessionIdRouteImport
       parentRoute: typeof rootRouteImport
     }
   }
 }
 
-interface AdminRouteChildren {
-  AdminCronStatusRoute: typeof AdminCronStatusRoute
-  AdminPortalLinksRoute: typeof AdminPortalLinksRoute
-  AdminSqlTemplatesRoute: typeof AdminSqlTemplatesRoute
-  AdminAlertConfigIndexRoute: typeof AdminAlertConfigIndexRoute
+interface AppAdminRouteChildren {
+  AppAdminCronStatusRoute: typeof AppAdminCronStatusRoute
+  AppAdminPortalLinksRoute: typeof AppAdminPortalLinksRoute
+  AppAdminSqlTemplatesRoute: typeof AppAdminSqlTemplatesRoute
+  AppAdminAlertConfigIndexRoute: typeof AppAdminAlertConfigIndexRoute
 }
 
-const AdminRouteChildren: AdminRouteChildren = {
-  AdminCronStatusRoute: AdminCronStatusRoute,
-  AdminPortalLinksRoute: AdminPortalLinksRoute,
-  AdminSqlTemplatesRoute: AdminSqlTemplatesRoute,
-  AdminAlertConfigIndexRoute: AdminAlertConfigIndexRoute,
+const AppAdminRouteChildren: AppAdminRouteChildren = {
+  AppAdminCronStatusRoute: AppAdminCronStatusRoute,
+  AppAdminPortalLinksRoute: AppAdminPortalLinksRoute,
+  AppAdminSqlTemplatesRoute: AppAdminSqlTemplatesRoute,
+  AppAdminAlertConfigIndexRoute: AppAdminAlertConfigIndexRoute,
 }
 
-const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
+const AppAdminRouteWithChildren = AppAdminRoute._addFileChildren(
+  AppAdminRouteChildren,
+)
 
 const rootRouteChildren: RootRouteChildren = {
-  IndexRoute: IndexRoute,
-  AdminRoute: AdminRouteWithChildren,
-  BalanceRoute: BalanceRoute,
+  AppAdminRoute: AppAdminRouteWithChildren,
+  AppBalanceRoute: AppBalanceRoute,
   AuthForbiddenRoute: AuthForbiddenRoute,
   AuthLoginRoute: AuthLoginRoute,
-  ChannelIdRoute: ChannelIdRoute,
-  ModeltestHistoryRoute: ModeltestHistoryRoute,
-  ModeltestQuestionsRoute: ModeltestQuestionsRoute,
-  AuditIndexRoute: AuditIndexRoute,
-  ChannelIndexRoute: ChannelIndexRoute,
-  DashboardIndexRoute: DashboardIndexRoute,
-  ModeltestIndexRoute: ModeltestIndexRoute,
-  PortalIndexRoute: PortalIndexRoute,
-  TokenIndexRoute: TokenIndexRoute,
-  ModeltestSessionsSessionIdRoute: ModeltestSessionsSessionIdRoute,
+  AppIndexRoute: AppIndexRoute,
+  AppChannelIdRoute: AppChannelIdRoute,
+  AppModeltestHistoryRoute: AppModeltestHistoryRoute,
+  AppModeltestQuestionsRoute: AppModeltestQuestionsRoute,
+  AppAuditIndexRoute: AppAuditIndexRoute,
+  AppChannelIndexRoute: AppChannelIndexRoute,
+  AppDashboardIndexRoute: AppDashboardIndexRoute,
+  AppModeltestIndexRoute: AppModeltestIndexRoute,
+  AppPortalIndexRoute: AppPortalIndexRoute,
+  AppTokenIndexRoute: AppTokenIndexRoute,
+  AppModeltestSessionsSessionIdRoute: AppModeltestSessionsSessionIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

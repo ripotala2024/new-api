@@ -3,14 +3,14 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { type ColumnDef } from '@tanstack/react-table'
-import { alertApi, type AlertRule, type AlertRuleInput } from '../../../features/alert/api'
-import { notify } from '../../../lib/notify'
+import { alertApi, type AlertRule, type AlertRuleInput } from '@/features/alert/api'
+import { notify } from '@/lib/notify'
 import { confirm } from '@/lib/confirm'
 import { DataTable } from '@/components/composite/DataTable'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 
-export const Route = createFileRoute('/_admin/alert-config/')({
+export const Route = createFileRoute('/_app/_admin/alert-config/')({
   component: AlertConfigPage,
 })
 
