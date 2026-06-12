@@ -511,6 +511,16 @@ func GetTokenKeysByIds(ids []int, userId int) ([]Token, error) {
 	return tokens, err
 }
 
+// GetTokenKeysByIdsForAdmin 管理员跨用户批量获取令牌密钥（不带 userId 约束）。
+// Reason: "所有令牌"页面的复制场景需要绕过归属校验；同时返回 user_id/name 以便审计日志记录归属人。
+func GetTokenKeysByIdsForAdmin(ids []int) ([]Token, error) {
+	var tokens []Token
+	err := DB.Select("id", commonKeyCol, "user_id", "name").
+		Where("id IN (?)", ids).
+		Find(&tokens).Error
+	return tokens, err
+}
+
 // InvalidateUserTokensCache 清理指定用户所有令牌在 Redis 中的缓存，
 // 配合 InvalidateUserCache 使用，可在用户被禁用/删除时立即阻断其令牌的请求。
 // 下一次请求将从数据库重新加载令牌及用户状态，从而立即识别出被禁用的用户。
