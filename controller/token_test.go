@@ -539,3 +539,130 @@ func TestGetTokenKeyRequiresOwnershipAndReturnsFullKey(t *testing.T) {
 		t.Fatalf("unauthorized key response leaked raw token key: %s", unauthorizedRecorder.Body.String())
 	}
 }
+
+// migrateLogTableForTokenTest 让审计日志能够写入内存 SQLite。
+// Reason: 同时调用 model.InitCol() 以填充 commonKeyCol 等列引用，否则 GetTokenKeysByIdsForAdmin 的 SELECT 会拼出空列。
+func migrateLogTableForTokenTest(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	model.InitCol()
+	if err := db.AutoMigrate(&model.Log{}); err != nil {
+		t.Fatalf("failed to migrate log table: %v", err)
+	}
+}
+
+func newAdminContext(t *testing.T, method string, target string, body any, adminID int) (*gin.Context, *httptest.ResponseRecorder) {
+	t.Helper()
+	ctx, recorder := newAuthenticatedContext(t, method, target, body, adminID)
+	ctx.Set("role", common.RoleAdminUser)
+	ctx.Set("username", fmt.Sprintf("admin-%d", adminID))
+	return ctx, recorder
+}
+
+func TestGetTokenKeyAdminAllowsCrossUserAccess(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	migrateLogTableForTokenTest(t, db)
+	// 令牌归属用户 2，管理员是用户 1
+	token := seedToken(t, db, 2, "owned-by-other", "alpha1234beta5678")
+
+	ctx, recorder := newAdminContext(t, http.MethodPost, "/api/token/all/"+strconv.Itoa(token.Id)+"/key", nil, 1)
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(token.Id)}}
+	GetTokenKeyAdmin(ctx)
+
+	resp := decodeAPIResponse(t, recorder)
+	if !resp.Success {
+		t.Fatalf("expected admin cross-user key fetch to succeed, got: %s", resp.Message)
+	}
+	var keyData tokenKeyResponse
+	if err := common.Unmarshal(resp.Data, &keyData); err != nil {
+		t.Fatalf("failed to decode token key response: %v", err)
+	}
+	if keyData.Key != token.GetFullKey() {
+		t.Fatalf("expected full key %q, got %q", token.GetFullKey(), keyData.Key)
+	}
+}
+
+func TestGetTokenKeyAdminRejectsNonAdmin(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	migrateLogTableForTokenTest(t, db)
+	token := seedToken(t, db, 2, "owned-by-other", "gamma1234delta5678")
+
+	// 普通用户角色：role 默认 0，不会通过 requireAdmin
+	ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/token/all/"+strconv.Itoa(token.Id)+"/key", nil, 1)
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(token.Id)}}
+	GetTokenKeyAdmin(ctx)
+
+	resp := decodeAPIResponse(t, recorder)
+	if resp.Success {
+		t.Fatalf("expected non-admin call to be rejected")
+	}
+	if strings.Contains(recorder.Body.String(), token.Key) {
+		t.Fatalf("non-admin response leaked raw token key: %s", recorder.Body.String())
+	}
+}
+
+func TestGetTokenKeysBatchAdminAllowsCrossUserAccess(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	migrateLogTableForTokenTest(t, db)
+	tokenA := seedToken(t, db, 2, "user2-token", "epsilon1234zeta56")
+	tokenB := seedToken(t, db, 3, "user3-token", "eta1234theta5678")
+
+	body := TokenBatch{Ids: []int{tokenA.Id, tokenB.Id}}
+	ctx, recorder := newAdminContext(t, http.MethodPost, "/api/token/all/batch/keys", body, 1)
+	GetTokenKeysBatchAdmin(ctx)
+
+	resp := decodeAPIResponse(t, recorder)
+	if !resp.Success {
+		t.Fatalf("expected admin batch fetch to succeed, got: %s", resp.Message)
+	}
+	var payload struct {
+		Keys map[string]string `json:"keys"`
+	}
+	if err := common.Unmarshal(resp.Data, &payload); err != nil {
+		t.Fatalf("failed to decode batch keys: %v", err)
+	}
+	if got := payload.Keys[strconv.Itoa(tokenA.Id)]; got != tokenA.GetFullKey() {
+		t.Fatalf("token A: expected %q, got %q", tokenA.GetFullKey(), got)
+	}
+	if got := payload.Keys[strconv.Itoa(tokenB.Id)]; got != tokenB.GetFullKey() {
+		t.Fatalf("token B: expected %q, got %q", tokenB.GetFullKey(), got)
+	}
+}
+
+func TestGetTokenKeyAdminWritesAuditLog(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	migrateLogTableForTokenTest(t, db)
+
+	// 1) 跨用户访问：应写审计日志，归属用户为令牌持有人
+	other := seedToken(t, db, 2, "audit-target", "iota1234kappa5678")
+	ctx, _ := newAdminContext(t, http.MethodPost, "/api/token/all/"+strconv.Itoa(other.Id)+"/key", nil, 1)
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(other.Id)}}
+	GetTokenKeyAdmin(ctx)
+
+	var logs []model.Log
+	if err := db.Where("type = ? AND user_id = ?", model.LogTypeManage, other.UserId).Find(&logs).Error; err != nil {
+		t.Fatalf("query logs failed: %v", err)
+	}
+	if len(logs) != 1 {
+		t.Fatalf("expected 1 audit log for cross-user access, got %d", len(logs))
+	}
+	if !strings.Contains(logs[0].Content, "管理员") || !strings.Contains(logs[0].Content, "明文密钥") {
+		t.Fatalf("audit log content unexpected: %s", logs[0].Content)
+	}
+	if !strings.Contains(logs[0].Other, "view_token_key") {
+		t.Fatalf("audit log Other should contain action view_token_key: %s", logs[0].Other)
+	}
+
+	// 2) 管理员访问自己的令牌：不写审计日志（避免噪音）
+	own := seedToken(t, db, 1, "self-token", "lambda1234mu5678")
+	ctx2, _ := newAdminContext(t, http.MethodPost, "/api/token/all/"+strconv.Itoa(own.Id)+"/key", nil, 1)
+	ctx2.Params = gin.Params{{Key: "id", Value: strconv.Itoa(own.Id)}}
+	GetTokenKeyAdmin(ctx2)
+
+	var selfLogs []model.Log
+	if err := db.Where("type = ? AND user_id = ?", model.LogTypeManage, 1).Find(&selfLogs).Error; err != nil {
+		t.Fatalf("query self logs failed: %v", err)
+	}
+	if len(selfLogs) != 0 {
+		t.Fatalf("expected no audit log when admin fetches own key, got %d", len(selfLogs))
+	}
+}
