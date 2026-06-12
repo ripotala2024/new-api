@@ -34,12 +34,40 @@ export async function fetchTokenKey(tokenId) {
 }
 
 /**
+ * 管理员跨用户获取单个令牌的真实 key（在"所有令牌"视图调用）
+ * @param {number|string} tokenId
+ * @returns {Promise<string>}
+ */
+export async function fetchTokenKeyAdmin(tokenId) {
+  const response = await API.post(`/api/token/all/${tokenId}/key`);
+  const { success, data, message } = response.data || {};
+  if (!success || !data?.key) {
+    throw new Error(message || 'Failed to fetch token key');
+  }
+  return data.key;
+}
+
+/**
  * 批量获取多个令牌的真实 key
  * @param {number[]} tokenIds
  * @returns {Promise<Record<number, string>>} 返回 {id: key} map，key 不带 sk- 前缀
  */
 export async function fetchTokenKeysBatch(tokenIds) {
   const response = await API.post('/api/token/batch/keys', { ids: tokenIds });
+  const { success, data, message } = response.data || {};
+  if (!success || !data?.keys) {
+    throw new Error(message || 'Failed to fetch token keys');
+  }
+  return data.keys;
+}
+
+/**
+ * 管理员跨用户批量获取令牌的真实 key（在"所有令牌"视图调用）
+ * @param {number[]} tokenIds
+ * @returns {Promise<Record<number, string>>}
+ */
+export async function fetchTokenKeysBatchAdmin(tokenIds) {
+  const response = await API.post('/api/token/all/batch/keys', { ids: tokenIds });
   const { success, data, message } = response.data || {};
   if (!success || !data?.keys) {
     throw new Error(message || 'Failed to fetch token keys');

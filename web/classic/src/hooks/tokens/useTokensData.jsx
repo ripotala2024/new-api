@@ -32,7 +32,9 @@ import { ITEMS_PER_PAGE } from '../../constants';
 import { useTableCompactMode } from '../common/useTableCompactMode';
 import {
   fetchTokenKey as fetchTokenKeyById,
+  fetchTokenKeyAdmin as fetchTokenKeyByIdAdmin,
   fetchTokenKeysBatch,
+  fetchTokenKeysBatchAdmin,
   getServerAddress,
   encodeChannelConnectionString,
 } from '../../helpers/token';
@@ -174,7 +176,11 @@ export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
     const request = (async () => {
       setLoadingTokenKeys((prev) => ({ ...prev, [tokenId]: true }));
       try {
-        const fullKey = await fetchTokenKeyById(tokenId);
+        // "所有令牌"视图下管理员需要走 admin 端点以跨用户读取明文密钥
+        const useAdminEndpoint = view === 'all' && userIsAdmin;
+        const fullKey = useAdminEndpoint
+          ? await fetchTokenKeyByIdAdmin(tokenId)
+          : await fetchTokenKeyById(tokenId);
         setResolvedTokenKeys((prev) => ({ ...prev, [tokenId]: fullKey }));
         return fullKey;
       } catch (error) {
@@ -479,7 +485,10 @@ export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
     }
     try {
       const ids = selectedKeys.map((token) => token.id);
-      const keysMap = await fetchTokenKeysBatch(ids);
+      const useAdminEndpoint = view === 'all' && userIsAdmin;
+      const keysMap = useAdminEndpoint
+        ? await fetchTokenKeysBatchAdmin(ids)
+        : await fetchTokenKeysBatch(ids);
 
       setResolvedTokenKeys((prev) => ({ ...prev, ...keysMap }));
 
