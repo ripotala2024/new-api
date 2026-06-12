@@ -180,3 +180,21 @@ export async function deleteApiKeyAdmin(id: number): Promise<ApiResponse> {
   const res = await api.delete(`/api/token/all/${id}`)
   return res.data
 }
+
+// 管理员：跨用户获取单个令牌的明文密钥
+export async function fetchTokenKeyAdmin(
+  id: number
+): Promise<{ success: boolean; message?: string; data?: { key: string } }> {
+  const res = await api.post(`/api/token/all/${id}/key`)
+  return res.data
+}
+
+// 管理员：跨用户批量获取令牌的明文密钥
+export async function fetchTokenKeysBatchAdmin(ids: number[]): Promise<{
+  success: boolean
+  message?: string
+  data?: { keys: Record<number, string> }
+}> {
+  const res = await api.post('/api/token/all/batch/keys', { ids })
+  return res.data
+}

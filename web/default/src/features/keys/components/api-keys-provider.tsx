@@ -23,7 +23,7 @@ import { toast } from 'sonner'
 import useDialogState from '@/hooks/use-dialog'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
-import { fetchTokenKey, fetchTokenKeysBatch } from '../api'
+import { fetchTokenKey, fetchTokenKeyAdmin, fetchTokenKeysBatch, fetchTokenKeysBatchAdmin } from '../api'
 import { ERROR_MESSAGES } from '../constants'
 import { type ApiKey, type ApiKeysDialogType } from '../types'
 
@@ -63,6 +63,8 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
   const search = route.useSearch()
   // 非管理员强制 my，杜绝 URL 篡改
   const view: 'my' | 'all' = isAdmin ? (search.view ?? 'my') : 'my'
+  // "所有令牌"视图下，管理员需走 admin 端点以跨用户读取明文密钥
+  const useAdminEndpoint = view === 'all' && isAdmin
 
   const [resolvedKeys, setResolvedKeys] = useState<Record<number, string>>({})
   const [loadingKeys, setLoadingKeys] = useState<Record<number, boolean>>({})
@@ -93,7 +95,9 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
       const request = (async () => {
         setLoadingKeys((prev) => ({ ...prev, [id]: true }))
         try {
-          const res = await fetchTokenKey(id)
+          const res = useAdminEndpoint
+            ? await fetchTokenKeyAdmin(id)
+            : await fetchTokenKey(id)
           if (res.success && res.data?.key) {
             const fullKey = `sk-${res.data.key}`
             setResolvedKeys((prev) => ({ ...prev, [id]: fullKey }))
@@ -117,7 +121,7 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
       pendingRequests.current[id] = request
       return request
     },
-    [resolvedKeys, t]
+    [resolvedKeys, t, useAdminEndpoint]
   )
 
   const resolveRealKeysBatch = useCallback(
@@ -134,7 +138,9 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
       }
 
       try {
-        const res = await fetchTokenKeysBatch(uncachedIds)
+        const res = useAdminEndpoint
+          ? await fetchTokenKeysBatchAdmin(uncachedIds)
+          : await fetchTokenKeysBatch(uncachedIds)
         if (res.success && res.data?.keys) {
           const newKeys: Record<number, string> = {}
           for (const [idStr, key] of Object.entries(res.data.keys)) {
@@ -163,7 +169,7 @@ export function ApiKeysProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [resolvedKeys, t]
+    [resolvedKeys, t, useAdminEndpoint]
   )
 
   return (
