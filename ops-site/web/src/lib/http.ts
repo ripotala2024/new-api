@@ -44,14 +44,12 @@ http.interceptors.response.use(
       if (onLoginPage) return Promise.reject(error)
       if (!navigatingFor401) {
         navigatingFor401 = true
-        // SPA 内导航（router.navigate）无白屏，登录页用 reason=expired 自渲染横幅。
-        // 删除 notify.error + setTimeout 1.5s：跳转后无空窗期，无需缓冲提示。
         const redirect = window.location.pathname + window.location.search
         routerRef.current
           ?.navigate({
             to: '/auth/login',
             search: { redirect, reason: 'expired' as const },
-          } as never)
+          })
           .finally(() => {
             navigatingFor401 = false
           })
