@@ -71,6 +71,108 @@ func (r *ErrorAggregationRepo) List(ctx context.Context, filter ListErrorAggrega
 	return records, total, err
 }
 
+// SummaryFilter 全局聚合查询过滤条件（报错大屏）
+type SummaryFilter struct {
+	Source      string
+	WindowStart *time.Time
+	WindowEnd   *time.Time
+	TopN        int
+}
+
+// ChannelErrorCount 按渠道聚合的错误计数
+type ChannelErrorCount struct {
+	ChannelID int `json:"channel_id"`
+	Count     int `json:"count"`
+}
+
+// CodeErrorCount 按错误码聚合的计数
+type CodeErrorCount struct {
+	ErrorCode string `json:"error_code"`
+	Count     int    `json:"count"`
+}
+
+// WindowErrorCount 按 (窗口, 错误码) 聚合的计数，供 service 层在 Go 侧按桶归并
+// （不在 SQL 里做时间分桶：opsdb 的 DATETIME 文本格式依赖驱动实现，strftime 解析有坑）
+type WindowErrorCount struct {
+	WindowStart time.Time `json:"window_start"`
+	ErrorCode   string    `json:"error_code"`
+	Count       int       `json:"count"`
+}
+
+func (r *ErrorAggregationRepo) summaryBase(ctx context.Context, f SummaryFilter) *gorm.DB {
+	q := r.db.WithContext(ctx).Model(&ErrorAggregation{})
+	if f.Source != "" {
+		q = q.Where("source = ?", f.Source)
+	}
+	if f.WindowStart != nil {
+		q = q.Where("window_start >= ?", *f.WindowStart)
+	}
+	if f.WindowEnd != nil {
+		q = q.Where("window_end <= ?", *f.WindowEnd)
+	}
+	return q
+}
+
+// SummaryTotal 时间窗内错误总次数
+func (r *ErrorAggregationRepo) SummaryTotal(ctx context.Context, f SummaryFilter) (int64, error) {
+	var total *int64
+	err := r.summaryBase(ctx, f).Select("SUM(count)").Scan(&total).Error
+	if err != nil || total == nil {
+		return 0, err
+	}
+	return *total, nil
+}
+
+// SummaryDistinct 时间窗内涉及的渠道数与错误码种类（Top-N 列表被截断，统计卡需要全量 distinct）
+type SummaryDistinct struct {
+	Channels int `json:"channels"`
+	Codes    int `json:"codes"`
+}
+
+func (r *ErrorAggregationRepo) SummaryDistinctCounts(ctx context.Context, f SummaryFilter) (SummaryDistinct, error) {
+	var d SummaryDistinct
+	err := r.summaryBase(ctx, f).
+		Select("COUNT(DISTINCT channel_id) AS channels, COUNT(DISTINCT error_code) AS codes").
+		Scan(&d).Error
+	return d, err
+}
+
+// SummaryByChannel Top-N 渠道（按错误次数降序）
+func (r *ErrorAggregationRepo) SummaryByChannel(ctx context.Context, f SummaryFilter) ([]ChannelErrorCount, error) {
+	var rows []ChannelErrorCount
+	err := r.summaryBase(ctx, f).
+		Select("channel_id, SUM(count) AS count").
+		Group("channel_id").
+		Order("count DESC").
+		Limit(f.TopN).
+		Scan(&rows).Error
+	return rows, err
+}
+
+// SummaryByCode Top-N 错误码（按次数降序）
+func (r *ErrorAggregationRepo) SummaryByCode(ctx context.Context, f SummaryFilter) ([]CodeErrorCount, error) {
+	var rows []CodeErrorCount
+	err := r.summaryBase(ctx, f).
+		Select("error_code, SUM(count) AS count").
+		Group("error_code").
+		Order("count DESC").
+		Limit(f.TopN).
+		Scan(&rows).Error
+	return rows, err
+}
+
+// SummaryWindows 按 (window_start, error_code) 聚合全量窗口（用于趋势图分桶）。
+// 行数上界 ≈ 窗口数 × 错误码种类（7d/5min ≈ 2016 窗），Go 侧归并代价可忽略。
+func (r *ErrorAggregationRepo) SummaryWindows(ctx context.Context, f SummaryFilter) ([]WindowErrorCount, error) {
+	var rows []WindowErrorCount
+	err := r.summaryBase(ctx, f).
+		Select("window_start, error_code, SUM(count) AS count").
+		Group("window_start, error_code").
+		Order("window_start ASC").
+		Scan(&rows).Error
+	return rows, err
+}
+
 // UpsertInTx 在事务中执行 UPSERT 操作，幂等累加 count
 // ops-site opsdb 仅使用 SQLite，因此只生成 ON CONFLICT 语法
 func (r *ErrorAggregationRepo) UpsertInTx(tx *gorm.DB, record *ErrorAggregation) error {

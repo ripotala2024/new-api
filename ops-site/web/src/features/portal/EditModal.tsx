@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import type { PortalLink, CreatePortalLinkInput } from '@/api/portalLinks'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 
 type Props = {
   open: boolean
@@ -65,22 +66,12 @@ export function EditModal({ open, initial, onClose, onSubmit }: Props) {
     }
   }
 
-  if (!open) return null
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="edit-modal-title"
-        className="bg-white rounded-lg shadow-xl w-full max-w-lg mx-4 p-6"
-      >
-        <h2 id="edit-modal-title" className="text-lg font-semibold text-slate-900 mb-5">
-          {initial ? '编辑 Portal 链接' : '新增 Portal 链接'}
-        </h2>
+    <Dialog open={open} onOpenChange={(o) => { if (!o) onClose() }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{initial ? '编辑 Portal 链接' : '新增 Portal 链接'}</DialogTitle>
+        </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
@@ -188,7 +179,7 @@ export function EditModal({ open, initial, onClose, onSubmit }: Props) {
             </button>
           </div>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

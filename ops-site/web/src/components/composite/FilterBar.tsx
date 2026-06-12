@@ -5,14 +5,30 @@ interface Opt { label: string; value: string; }
 interface TabGroup { options: Opt[]; value: string; onChange: (v: string) => void; }
 interface SelectGroup { options: Opt[]; value: string; onChange: (v: string) => void; placeholder?: string; }
 
+// 区间值（from/to 任一可为空串 = 不限）
+export interface RangeValue { from: string; to: string }
+interface RangeGroup {
+  label?: string;
+  value: RangeValue;
+  onChange: (v: RangeValue) => void;
+  // 仅 numberRanges 用：min/max 输入框占位符
+  placeholders?: [string, string];
+}
+
 interface FilterBarProps {
   search?: { value: string; onChange: (v: string) => void; placeholder?: string };
   tabs?: TabGroup[];
   selects?: SelectGroup[];
+  // 数值区间（如额度上下限）与日期区间（如创建时间），TokenFilterBar 等复杂筛选用
+  numberRanges?: RangeGroup[];
+  dateRanges?: RangeGroup[];
   children?: ReactNode;
 }
 
-export function FilterBar({ search, tabs, selects, children }: FilterBarProps) {
+const rangeInputCls =
+  'w-28 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-sm outline-none focus:border-blue-500';
+
+export function FilterBar({ search, tabs, selects, numberRanges, dateRanges, children }: FilterBarProps) {
   return (
     <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3.5">
       {search && (
@@ -51,6 +67,44 @@ export function FilterBar({ search, tabs, selects, children }: FilterBarProps) {
           {s.placeholder && <option value="">{s.placeholder}</option>}
           {s.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
         </select>
+      ))}
+      {numberRanges?.map((r, ri) => (
+        <div key={ri} className="flex items-center gap-1.5">
+          {r.label && <span className="text-sm text-slate-500">{r.label}</span>}
+          <input
+            type="number"
+            value={r.value.from}
+            onChange={(e) => r.onChange({ ...r.value, from: e.target.value })}
+            placeholder={r.placeholders?.[0] ?? '最小'}
+            className={rangeInputCls}
+          />
+          <span className="text-slate-400">–</span>
+          <input
+            type="number"
+            value={r.value.to}
+            onChange={(e) => r.onChange({ ...r.value, to: e.target.value })}
+            placeholder={r.placeholders?.[1] ?? '最大'}
+            className={rangeInputCls}
+          />
+        </div>
+      ))}
+      {dateRanges?.map((r, ri) => (
+        <div key={ri} className="flex items-center gap-1.5">
+          {r.label && <span className="text-sm text-slate-500">{r.label}</span>}
+          <input
+            type="date"
+            value={r.value.from}
+            onChange={(e) => r.onChange({ ...r.value, from: e.target.value })}
+            className={cn(rangeInputCls, 'w-36')}
+          />
+          <span className="text-slate-400">–</span>
+          <input
+            type="date"
+            value={r.value.to}
+            onChange={(e) => r.onChange({ ...r.value, to: e.target.value })}
+            className={cn(rangeInputCls, 'w-36')}
+          />
+        </div>
       ))}
       {children}
     </div>
