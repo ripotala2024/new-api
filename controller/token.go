@@ -685,3 +685,73 @@ func DeleteTokenAdmin(c *gin.Context) {
 		"message": "",
 	})
 }
+
+// recordAdminTokenKeyAccess 记录管理员跨用户读取令牌明文密钥的审计日志。
+// Reason: 管理员可在"所有令牌"页查看任意用户的明文密钥，属于敏感操作；
+// 日志归属为令牌持有人，使其在自己的日志页可见，便于安全审计与追责。
+func recordAdminTokenKeyAccess(c *gin.Context, action string, ownerId int, tokenId int, tokenName string) {
+	adminId := c.GetInt("id")
+	if ownerId == adminId {
+		return // 自己访问自己的令牌不记录，避免噪音
+	}
+	adminName := c.GetString("username")
+	model.RecordLogWithAdminInfo(ownerId, model.LogTypeManage,
+		fmt.Sprintf("管理员 %s(ID:%d) 查看了令牌 %s(ID:%d) 的明文密钥",
+			adminName, adminId, tokenName, tokenId),
+		map[string]interface{}{
+			"admin_id":   adminId,
+			"admin_name": adminName,
+			"action":     action,
+			"token_id":   tokenId,
+			"token_name": tokenName,
+			"ip":         c.ClientIP(),
+		})
+}
+
+// GetTokenKeyAdmin 管理员跨用户获取单个令牌的明文密钥
+func GetTokenKeyAdmin(c *gin.Context) {
+	if !requireAdmin(c) {
+		return
+	}
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	token, err := model.GetTokenById(id)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	recordAdminTokenKeyAccess(c, "view_token_key", token.UserId, token.Id, token.Name)
+	common.ApiSuccess(c, gin.H{
+		"key": token.GetFullKey(),
+	})
+}
+
+// GetTokenKeysBatchAdmin 管理员跨用户批量获取令牌的明文密钥
+func GetTokenKeysBatchAdmin(c *gin.Context) {
+	if !requireAdmin(c) {
+		return
+	}
+	tokenBatch := TokenBatch{}
+	if err := c.ShouldBindJSON(&tokenBatch); err != nil || len(tokenBatch.Ids) == 0 {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	if len(tokenBatch.Ids) > 100 {
+		common.ApiErrorI18n(c, i18n.MsgBatchTooMany, map[string]any{"Max": 100})
+		return
+	}
+	tokens, err := model.GetTokenKeysByIdsForAdmin(tokenBatch.Ids)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	keysMap := make(map[int]string, len(tokens))
+	for _, t := range tokens {
+		keysMap[t.Id] = t.GetFullKey()
+		recordAdminTokenKeyAccess(c, "view_token_key_batch", t.UserId, t.Id, t.Name)
+	}
+	common.ApiSuccess(c, gin.H{"keys": keysMap})
+}
