@@ -44,3 +44,13 @@ export function clearCredentials(): void {
   localStorage.removeItem(UID_KEY)
   localStorage.removeItem(MAIN_STATION_URL_KEY)
 }
+
+// 是否存在任何凭据痕迹：自存令牌，或主站 web 写入的 user 镜像（cookie 会话场景）。
+// 仅供路由级预检判断「要不要先去登录页」，真实有效性由后端逐请求校验。
+export function hasAnyCredentialHint(): boolean {
+  return (
+    !!localStorage.getItem(TOKEN_KEY) ||
+    !!localStorage.getItem(UID_KEY) ||
+    !!localStorage.getItem('user')
+  )
+}

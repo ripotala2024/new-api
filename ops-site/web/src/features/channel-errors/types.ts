@@ -29,3 +29,38 @@ export interface ErrorListParams {
 
 export type TimeRange = '1h' | '6h' | '24h' | '7d';
 export type SourceFilter = '' | 'mainstation' | 'probe';
+
+// ---- 全局报错大屏（GET /errors/summary）----
+
+export interface ErrorSummaryParams {
+  source?: SourceFilter;
+  start_time?: number; // epoch 秒
+  end_time?: number;
+  bucket_sec?: number;
+  top_n?: number;
+}
+
+export interface ChannelErrorCount {
+  channel_id: number;
+  count: number;
+}
+
+export interface CodeErrorCount {
+  error_code: string;
+  count: number;
+}
+
+export interface TrendPoint {
+  bucket_start: string;
+  error_code: string;
+  count: number;
+}
+
+export interface ErrorSummary {
+  total: number;
+  distinct_channels: number;
+  distinct_codes: number;
+  channels: ChannelErrorCount[];
+  codes: CodeErrorCount[];
+  trend: TrendPoint[];
+}

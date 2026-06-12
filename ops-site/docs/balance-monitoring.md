@@ -12,35 +12,41 @@ ops-site 站点对上游 new-api 站点的用户配额进行轮询监控，三�
 
 ## 使用步骤
 
-### 1. 添加上游站点
+推荐全程在前端 `/balance` 页面操作：
 
-在 SQLite 直接插入或通过 admin UI：
+1. **添加上游站点**：「新增站点」按钮 → 填写名称 / 类型（new-api、sub2api、custom）/
+   Base URL / 访问 token。token 明文仅在提交时传输，后端加密存入 secret_store
+   （引用名 `upstream_station_token_<id>`），此后不再回显。
+2. **验证 token**：站点行内「查询」按钮手动轮询一次（source=manual），无需等小时级 cron。
+3. **配置阈值**：站点行内「阈值」按钮设置 sufficient_min / warning_min。
+
+所有站点/阈值变更都会写入 audit_log（actor / before / after）。
+
+<details>
+<summary>兼容路径：SQLite 直接插入（不推荐，留作排障参考）</summary>
 
 ```sql
 INSERT INTO upstream_station (name, type, base_url, user_token_ref, enabled)
 VALUES ('华东节点', 'new-api', 'https://api-east.example.com', 'east-token', 1);
-```
 
-### 2. 在 secret_store 注入 token
-
-```sql
 INSERT INTO secret_store (name, value)
 VALUES ('east-token', '<encrypted-token>');
-```
 
-### 3. 配置阈值
-
-```sql
 INSERT INTO balance_threshold (station_id, sufficient_min, warning_min)
 VALUES (1, 100.0, 50.0);
 ```
 
-或前端 /balance 页面配置。
+注意：secret_store.value 必须是主密钥加密后的密文，手工插入需配合 bootstrap 工具。
+</details>
 
 ## API 端点
 
 - `GET /api/v1/balance/stations` — 获取站点列表（含最新余额快照）
-- `PUT /api/v1/balance/threshold/:id` — 更新阈值
+- `POST /api/v1/balance/stations` — 新建站点（token 入 secret_store，写审计）
+- `PUT /api/v1/balance/stations/:id` — 更新站点（token 留空不更换，写审计）
+- `DELETE /api/v1/balance/stations/:id` — 删除站点（级联清理阈值与 secret，写审计）
+- `POST /api/v1/balance/stations/:id/poll` — 手动单站余额查询（source=manual）
+- `PUT /api/v1/balance/threshold/:id` — 更新阈值（写审计）
 
 ## 前端路由
 

@@ -1,13 +1,13 @@
 import { Link } from '@tanstack/react-router';
 import {
   LayoutDashboard, Radio, LineChart, Wallet, Key, FlaskConical,
-  ScrollText, Activity, Link2,
+  ScrollText, Activity, Link2, Bell,
 } from 'lucide-react';
 
 const businessNavItems = [
   { to: '/portal', label: '管理门户', icon: LayoutDashboard },
   { to: '/channel', label: '渠道管理', icon: Radio },
-  { to: '/dashboard', label: '数据看板', icon: LineChart },
+  { to: '/dashboard', label: '报错大屏', icon: LineChart },
   { to: '/balance', label: '余额管理', icon: Wallet },
   { to: '/token', label: '令牌管理', icon: Key },
   { to: '/modeltest', label: '模型测试', icon: FlaskConical },
@@ -16,6 +16,7 @@ const businessNavItems = [
 const opsNavItems = [
   { to: '/cron-status', label: 'Cron 状态', icon: Activity },
   { to: '/audit', label: '审计日志', icon: ScrollText },
+  { to: '/alert-config', label: '告警配置', icon: Bell },
   { to: '/portal-links', label: 'Portal 管理', icon: Link2 },
 ] as const;
 

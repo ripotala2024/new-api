@@ -8,10 +8,15 @@ import {
   Legend,
   ResponsiveContainer,
 } from 'recharts';
-import type { ErrorAggregation } from '../types';
+// 结构性子集：渠道详情的 ErrorAggregation 与大屏的归一化趋势点均满足
+export interface TrendDatum {
+  window_start: string;
+  error_code: string;
+  count: number;
+}
 
 interface Props {
-  data: ErrorAggregation[];
+  data: TrendDatum[];
 }
 
 const COLORS = [
@@ -25,6 +30,20 @@ const COLORS = [
 ];
 
 export function ErrorTrendChart({ data }: Props) {
+  // 数据跨度超过 24h 时 X 轴带月日，否则只显示时分
+  let minTs = Infinity;
+  let maxTs = -Infinity;
+  for (const item of data) {
+    const ts = new Date(item.window_start).getTime();
+    if (ts < minTs) minTs = ts;
+    if (ts > maxTs) maxTs = ts;
+  }
+  const spansDays = maxTs - minTs > 24 * 3600 * 1000;
+  const fmtLabel = (iso: string) =>
+    spansDays
+      ? new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit' })
+      : new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+
   // 按 window_start 分组，按 error_code 列展开
   const grouped = new Map<string, Record<string, number | string>>();
   const errorCodes = new Set<string>();
@@ -33,10 +52,7 @@ export function ErrorTrendChart({ data }: Props) {
     const key = item.window_start;
     if (!grouped.has(key)) {
       grouped.set(key, {
-        time: new Date(item.window_start).toLocaleTimeString('zh-CN', {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
+        time: fmtLabel(item.window_start),
         // 保留原始时间用于排序
         _raw: item.window_start,
       });

@@ -1,21 +1,16 @@
-import { createRootRoute, Outlet, useNavigate } from '@tanstack/react-router';
+import { createRootRoute, Outlet } from '@tanstack/react-router';
 import { TanStackRouterDevtools } from '@tanstack/router-devtools';
-import { clearCredentials } from '@/lib/auth';
-import { AppShell } from '@/components/layout/AppShell';
 import '../styles/global.css';
 
+// 根布局只负责全局样式与 devtools。
+// 业务区壳层（侧栏/顶栏/凭据预检）在 routes/_app.tsx；auth 页面不套壳。
 export const Route = createRootRoute({ component: RootLayout });
 
 function RootLayout() {
-  const navigate = useNavigate();
-  function handleLogout() {
-    clearCredentials();
-    navigate({ to: '/auth/login' });
-  }
   return (
-    <AppShell onLogout={handleLogout}>
+    <>
       <Outlet />
       {import.meta.env.DEV && <TanStackRouterDevtools />}
-    </AppShell>
+    </>
   );
 }

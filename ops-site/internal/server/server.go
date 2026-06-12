@@ -38,7 +38,7 @@ import (
 )
 
 // NewRouter 创建并配置 Gin 路由
-func NewRouter(cfg *config.Config, db *gorm.DB, secretMgr secret.Manager, sqlexecClient *sqlexecclient.Client, probeRepo *opsdb.ProbeRepo, prober *probe.DefaultProber, probeHistoryRepo *opsdb.ProbeHistoryRepo, adminClient *adminclient.Client, channelCache *channelcache.ChannelCache) *gin.Engine {
+func NewRouter(cfg *config.Config, db *gorm.DB, secretMgr secret.Manager, sqlexecClient *sqlexecclient.Client, probeRepo *opsdb.ProbeRepo, prober *probe.DefaultProber, probeHistoryRepo *opsdb.ProbeHistoryRepo, adminClient *adminclient.Client, channelCache *channelcache.ChannelCache, stationPoller balancehandler.StationPoller) *gin.Engine {
 	// 根据配置设置 Gin 模式
 	if cfg.Mode == "release" {
 		gin.SetMode(gin.ReleaseMode)
@@ -159,12 +159,18 @@ func NewRouter(cfg *config.Config, db *gorm.DB, secretMgr secret.Manager, sqlexe
 	errorSvc := errorservice.New(errorRepo)
 	errorH := errorhandler.New(errorSvc)
 	apiV1.GET("/errors", errorH.ListErrors)
+	// 报错大屏全局概览（FR-8）：总数 + Top-N 渠道/错误码 + 分桶趋势
+	apiV1.GET("/errors/summary", errorH.Summary)
 
-	// 余额监控 API（Story 3.2）
-	balanceH := balancehandler.NewHandler(db)
+	// 余额监控 API（Story 3.2 + 站点管理）
+	balanceH := balancehandler.NewHandler(db, secretMgr, urlValidatorMode(cfg), stationPoller)
 	balanceRoute := apiV1.Group("/balance")
 	{
 		balanceRoute.GET("/stations", balanceH.ListUpstreamStations)
+		balanceRoute.POST("/stations", balanceH.CreateStation)
+		balanceRoute.PUT("/stations/:id", balanceH.UpdateStation)
+		balanceRoute.DELETE("/stations/:id", balanceH.DeleteStation)
+		balanceRoute.POST("/stations/:id/poll", balanceH.PollStationNow)
 		balanceRoute.PUT("/threshold/:id", balanceH.UpdateBalanceThreshold)
 	}
 
