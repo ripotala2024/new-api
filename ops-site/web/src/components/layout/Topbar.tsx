@@ -1,13 +1,14 @@
 import { LogOut, User } from 'lucide-react';
+import { useRouteContext } from '@tanstack/react-router';
 import { cn } from '@/lib/utils';
-import { resolveAuthSource, resolveUid } from '@/lib/auth';
 import { notify } from '@/lib/notify';
 
 interface TopbarProps { onLogout: () => void; }
 
 export function Topbar({ onLogout }: TopbarProps) {
-  const uid = resolveUid();
-  const source = resolveAuthSource();
+  const { auth } = useRouteContext({ from: '/_app' });
+  const uid = auth.uid;
+  const source = auth.source;
 
   const handleLogout = () => {
     if (source === 'cookie') {
@@ -19,7 +20,7 @@ export function Topbar({ onLogout }: TopbarProps) {
   return (
     <header className="flex h-14 items-center justify-between border-b border-slate-200 bg-white px-6">
       <div className="flex items-center gap-3">
-        {uid != null ? (
+        {uid != null && source != null ? (
           <span
             className={cn(
               'inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium',
