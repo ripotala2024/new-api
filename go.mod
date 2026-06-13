@@ -63,6 +63,7 @@ require (
 require github.com/waffo-com/waffo-pancake-sdk-go v0.2.0
 
 require (
+	github.com/alicebob/miniredis/v2 v2.31.0
 	github.com/influxdata/tdigest v0.0.1
 	github.com/spf13/cobra v1.8.1
 	golang.org/x/time v0.15.0
@@ -70,7 +71,6 @@ require (
 
 require (
 	github.com/alicebob/gopher-json v0.0.0-20200520072559-a9ecdc9d1d3a // indirect
-	github.com/alicebob/miniredis/v2 v2.31.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/spf13/pflag v1.0.5 // indirect
 	github.com/yuin/gopher-lua v1.1.0 // indirect
