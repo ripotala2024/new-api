@@ -96,7 +96,7 @@ ops-site/
 │   │   ├── localstore/         # 每功能命名空间小 SQLite + 建表
 │   │   └── server/             # net/http mux + 模块挂载 + 静态资源 + shell.css
 │   └── feature/
-│       ├── channel/ report/ sqltpl/ maintenance/ modeltest/   # 薄客户端
+│       ├── channel/ report/ sqltpl/ maintenance/ modeltest/ portal/   # 薄客户端
 │       └── balance/ logdegrade/ alert/                        # 有状态
 └── 废弃：web/(React SPA)
 ```
@@ -229,6 +229,7 @@ type Job struct {
 | **logdegrade** 日志驱动降级 | 有状态 | **新（原 probe+degradation 改造）** | 见 §7.4 |
 | **alert** 钉钉告警 | 有状态/横切 | **改造（SMTP→钉钉）** | webhook 推钉钉群，作为外壳共享 notify 组件 |
 | **dashboard** | 薄客户端 | 改造 | → **渠道健康总览**：被禁渠道列表 + 错误率概览 + 最近降级事件，运维首页 |
+| **portal** 号池入口 | 薄客户端(简) | 保留(简化) | yaml 配站点列表，页面 iframe 内嵌各内部站点。无本地库、无 SK，见 §7.5 |
 
 ### 7.2 删除 / 降级的功能
 
@@ -236,7 +237,6 @@ type Job struct {
 |---|---|---|
 | **token** 令牌管理 | **删** | 不传令牌，避免 SK/token 反复传递 |
 | **probe** 主动探活 | **删** | 需 relay/真实调用，交还主站（主站持渠道密钥自己探） |
-| **portal** 号池入口 | **降级** | 偏静态，降为 .env/yaml 配置 |
 | **audit** 审计页 | **删** | SQL 写已由主站 sql_exec_logs 审计 |
 | **cron-status** 任务状态 | **删** | jobs 砍掉 cron_run_history |
 | `internal/secret` secret_store | **删** | 主站 SK 入 .env；余额 SK 本地明文，不重建 AES |
@@ -272,6 +272,15 @@ balance_history -- 历史
 
 > 此改造同时实现安全主线：日志降级只需 query 权限，彻底去掉 relay 需求。
 
+### 7.5 portal 号池入口（简化保留）
+
+把各内部站点地址 iframe 聚合到一个页面，做导航入口用。极简：
+
+- 站点列表直接配在 `stations.yaml`（或独立 `portal.yaml`）：`[{name, url}]`。
+- 页面读配置渲染入口（卡片/侧栏），点击在 iframe 内嵌打开对应站点。
+- **无本地库、无 SK、无后台 job**——纯静态配置 + iframe 容器。改站点改 yaml 即可。
+- 注意：iframe 内嵌依赖目标站点未禁止被嵌（X-Frame-Options/CSP frame-ancestors）；若某站禁嵌，降级为新标签页打开链接。
+
 ---
 
 ## 8. 本地存储
@@ -284,7 +293,7 @@ balance_history -- 历史
 | logdegrade | logdegrade | `degradation_rule` / `degradation_event` | 改造自 legacy degradation_rule + probe_history |
 | modeltest | （无持久化 SK） | 会话/步骤历史（可选，不存 SK） | benchmark store 同构 |
 
-被删 legacy 表：`error_aggregation`(并入 BI 报表)、`cron_run_history`(jobs 砍)、`audit_log`(主站审计)、`secret_store`(SK 入 env/本地明文)、`portal_link`(降级 .env)、`system_config`(降级 .env)、`balance_threshold`+`balance_history` 旧形态(重建)、`alert_*`(钉钉化重建)、`probe_history`(并入 degradation_event)。
+被删 legacy 表：`error_aggregation`(并入 BI 报表)、`cron_run_history`(jobs 砍)、`audit_log`(主站审计)、`secret_store`(SK 入 env/本地明文)、`portal_link`(改 yaml 配置)、`system_config`(降级 .env)、`balance_threshold`+`balance_history` 旧形态(重建)、`alert_*`(钉钉化重建)、`probe_history`(并入 degradation_event)。
 
 ---
 
@@ -317,7 +326,7 @@ balance_history -- 历史
 | **P1 渠道试点** | 渠道列表走 `channels_list_all`、禁用/恢复走 adminREST，全链路打通；station 下拉切换生效；复用 prototypes 视觉层；mock 主站单测绿。**这是"注册表+SK+薄客户端+vanilla UI"范式样板** |
 | **P2 薄客户端复制** | report/BI（含报错大屏并入）、sql-templates、maintenance、modeltest（极简零持久化）按 P1 范式落地；各自 mock 单测绿 |
 | **P3 有状态迁移** | balance（登记表+查余额 job+钉钉告警）→ logdegrade（读日志+规则引擎+自动禁用+钉钉，只禁不恢复）→ alert(钉钉共享组件)；**logdegrade 窗口判定 + balance 阈值去重 行为与 _legacy 一致（强制）**；本地库分库；jobs 注册生效；dashboard→渠道健康总览 |
-| **P4 收尾** | `rm -rf internal/_legacy web/`；portal 降级 .env/yaml；重写 `ops-site/CLAUDE.md` 10 铁律（**`new-api`/`QuantumNous` 品牌标识按 Rule 5 原样保留**）；更新 CHANGELOG；全量编译+测试绿 |
+| **P4 收尾** | `rm -rf internal/_legacy web/`；portal yaml 配置 + iframe 页（P2 随薄客户端落地）；重写 `ops-site/CLAUDE.md` 10 铁律（**`new-api`/`QuantumNous` 品牌标识按 Rule 5 原样保留**）；更新 CHANGELOG；全量编译+测试绿 |
 
 ---
 
