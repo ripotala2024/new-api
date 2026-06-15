@@ -118,3 +118,39 @@ func writeUpstreamErr(w http.ResponseWriter, err error) {
 	}
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 }
+
+// idReq 是禁用/恢复请求体。
+type idReq struct {
+	ID int `json:"id"`
+}
+
+// Disable POST /f/channel/api/disable?station=cn  body {id}
+func (h *Handler) Disable(w http.ResponseWriter, r *http.Request) {
+	h.setStatus(w, r, false)
+}
+
+// Enable POST /f/channel/api/enable?station=cn  body {id}
+func (h *Handler) Enable(w http.ResponseWriter, r *http.Request) {
+	h.setStatus(w, r, true)
+}
+
+// setStatus 经 adminREST 切换渠道启用状态：enable→status=1，disable→status=2。
+func (h *Handler) setStatus(w http.ResponseWriter, r *http.Request, enable bool) {
+	var body idReq
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ID == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+		return
+	}
+	up := h.upstream(r.URL.Query().Get("station"))
+	var err error
+	if enable {
+		err = up.EnableChannel(r.Context(), body.ID)
+	} else {
+		err = up.DisableChannel(r.Context(), body.ID)
+	}
+	if err != nil {
+		writeUpstreamErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": body.ID})
+}
