@@ -1,0 +1,56 @@
+// Package localstore 按命名空间分库管理本地 SQLite，删功能即删文件。
+package localstore
+
+import (
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"sync"
+
+	_ "github.com/glebarez/go-sqlite" // 注册纯 Go sqlite driver（名为 "sqlite"）
+)
+
+// Store 管理多命名空间的 SQLite 句柄，按 ns 分库。
+type Store struct {
+	dir string
+	mu  sync.Mutex
+	dbs map[string]*sql.DB
+}
+
+// New 用数据目录构造 Store。
+func New(dir string) *Store {
+	return &Store{dir: dir, dbs: map[string]*sql.DB{}}
+}
+
+// DB 取（或首次打开）命名空间 ns 的库句柄，并执行 migrations（幂等 DDL）。
+// 同 ns 复用同一 *sql.DB；migrations 仅在该 ns 首次打开时执行。
+func (s *Store) DB(ns string, migrations []string) (*sql.DB, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if db, ok := s.dbs[ns]; ok {
+		return db, nil
+	}
+	path := filepath.Join(s.dir, ns+".db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	for _, ddl := range migrations {
+		if _, err := db.Exec(ddl); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("migrate ns %q: %w", ns, err)
+		}
+	}
+	s.dbs[ns] = db
+	return db, nil
+}
+
+// Close 关闭所有命名空间的库句柄。
+func (s *Store) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, db := range s.dbs {
+		_ = db.Close()
+	}
+	s.dbs = map[string]*sql.DB{}
+}
