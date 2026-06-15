@@ -13,6 +13,11 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/channel"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/maintenance"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/modeltest"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/portal"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/report"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/sqltpl"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/config"
@@ -28,7 +33,11 @@ import (
 func allFeatures() []shell.Feature {
 	return []shell.Feature{
 		channel.NewFeature(),
-		// P2 续加 report/sqltpl/maintenance/modeltest/portal
+		report.NewFeature(),
+		sqltpl.NewFeature(),
+		maintenance.NewFeature(),
+		modeltest.NewFeature(),
+		portal.NewFeature(),
 		// P3 续加 balance/logdegrade/alert/dashboard
 	}
 }

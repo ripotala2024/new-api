@@ -14,3 +14,28 @@ func TestAllFeaturesIncludesChannel(t *testing.T) {
 		t.Fatal("allFeatures() 缺少 channel feature")
 	}
 }
+
+// TestAllFeaturesIncludesP2 验证五个 P2 薄客户端均已登记，且 id 唯一。
+func TestAllFeaturesIncludesP2(t *testing.T) {
+	want := map[string]bool{
+		"channel": false, "report": false, "sqltpl": false,
+		"maintenance": false, "modeltest": false, "portal": false,
+	}
+	seen := map[string]int{}
+	for _, f := range allFeatures() {
+		seen[f.ID()]++
+		if _, ok := want[f.ID()]; ok {
+			want[f.ID()] = true
+		}
+	}
+	for id, ok := range want {
+		if !ok {
+			t.Errorf("allFeatures() 缺少 %q feature", id)
+		}
+	}
+	for id, n := range seen {
+		if n > 1 {
+			t.Errorf("feature id %q 重复登记 %d 次", id, n)
+		}
+	}
+}
