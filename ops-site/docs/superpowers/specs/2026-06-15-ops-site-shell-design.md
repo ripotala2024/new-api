@@ -224,7 +224,7 @@ type Job struct {
 | **report/BI** 报表 | 薄客户端 | 保留+强化 | 渠道日志统计分析（消费 TopN/错误率/按模型按渠道）。**报错大屏并入此处**，走 `report.*` 模板 |
 | **maintenance** 维护 | 薄客户端 | 保留 | 清理旧 logs/quota，走 `maintenance.*` |
 | **sql-templates** 模板 | 薄客户端 | 保留 | 浏览/管理 SQL 模板 |
-| **modeltest** 模型测试 | 薄客户端 | 保留(极简版) | **用户手动输 url+sk，测完即丢，零持久化**。不入库任何 SK |
+| **modeltest** 模型测试 | 薄客户端 | 保留(极简版) | **用户手动输 url+sk，测完即丢，零持久化**。不入库任何 SK。**模型分类(GPT/Claude/Gemini/画图)+提示词模板库(身份识别/智力题/探测/画图/自定义)，见 §7.7** |
 | **balance** 余额监控 | 有状态 | 保留+改造 | 见 §7.3 |
 | **logdegrade** 日志驱动降级 | 有状态 | **新（原 probe+degradation 改造）** | 见 §7.4 |
 | **alert** 钉钉告警 | 有状态/横切 | **改造（SMTP→钉钉）** | webhook 推钉钉群，作为外壳共享 notify 组件 |
@@ -247,18 +247,30 @@ type Job struct {
 
 监控对象是一批**被监控的 newapi 站点**（数量多、动态增删），与"主站 station"是不同概念。
 
-本地两张表（命名空间 `balance`）：
+本地三张表（命名空间 `balance`）：
 
 ```sql
 balance_target  -- 登记表，页面可增删改
   id / name / base_url / sk(明文) / threshold(低于此值告警) / enabled / created_at
-balance_history -- 历史
+balance_history -- 原始采集点（5分钟/次），保留 7 天滚动清理
   id / target_id / balance / checked_at
+balance_daily   -- 日聚合，永久存
+  id / target_id / date / open_balance / close_balance / consumed / recharged / min_balance
 ```
 
-- interval job：遍历 `balance_target`(enabled) → 各自 SK 查该 newapi 余额 → 写 history → 低于 threshold → `Deps.Notify` 推钉钉。
-- 监控页：表格显示各站点 name / 当前余额 / 阈值 / 最近检查时间；阈值页面可设；支持增删站点。
+- 采集 job：**固定每 5 分钟**遍历 `balance_target`(enabled) → 各自 SK 查该 newapi 余额 → 写 history → 低于 threshold → `Deps.Notify` 推钉钉。
+- 日聚合 job：每日滚动把当日原始点聚合进 `balance_daily`，原始点过期(7天)清理。
+- **消耗计算必须处理充值跳变**：消耗 = 余额下降量；检测正向跳变 = 充值事件，分段累加（只计下降段），充值不计入消耗。日聚合记录当日 consumed/recharged 分离。
+- 监控页（mockup 已确认）：
+  - 列表显示 name / 当前余额 / 阈值 / 今日消耗 / 近7次趋势 / 最近检查 / 状态 / 启用开关。
+  - **表头点击排序**（站点名/余额/阈值/今日消耗/最近检查，升降序切换）。
+  - **点行展开消耗趋势**：KPI(今日消耗/日均/当前余额/预计可用天数) + 每日消耗柱图(充值日标绿不计消耗) + 余额曲线。
+  - 边界状态：余额跌破阈值飘红、查询失败/SK失效、已暂停灰显。
+  - 增删改站点弹窗，含 SK 明文输入(下方警告"只读余额权限，勿用 relay SK")+ 测试连接。
 - 查余额 SK 只读最低权限，本地明文存（够用、最简，不重建加密）。
+- **待定细节**（实现期定）：采集间隔是否允许每站单独调（当前定固定 5 分钟）；预计可用天数派生指标保留；原始点保留天数(7天)可配。
+
+> mockup 已确认：`.superpowers/brainstorm/70772-1781526946/content/balance-v2.html`
 
 ### 7.4 日志驱动降级（原 probe+degradation 改造）
 
@@ -302,6 +314,38 @@ balance_history -- 历史
 - **联动**：切 station 或切时间窗 → 整页重查；错误总数卡片、表头窗口标注同步更新。
 
 > P1 验收纳入此特性。mockup 已确认：`.superpowers/brainstorm/44884-1781526225/content/channel-page-v2.html`。
+
+---
+
+
+## 7.7 模型测试页（极简零持久化，已 mockup 确认）
+
+手动输入任意 newapi 站点 url + SK，按分类选模型、套用提示词模板，发起一次性测试。**SK 零持久化是铁律**。
+
+**安全约束**：
+- URL 和 SK 仅用于本次请求，不写数据库、刷新页面即清空。页面三处显式提示该约束（顶部 banner / SK 输入框下 / 副标题）。
+- 提示词模板**不含 SK**，可持久化（本地库或 yaml），与 SK 解耦。
+
+**模型分类**（内置固定名单，可手输自定义补充）：
+- GPT 系：`gpt-5.5`、`gpt-5.4`
+- Claude 系：`claude-opus-4-8`、`claude-sonnet-4-6`
+- Gemini 系：`gemini-3.1-pro`、`gemini-3.0-flash`
+- 画图：`gpt-image-2`（结果区展示图片而非文本）
+
+> 注：`claude-opus-4-8`/`claude-sonnet-4-6`/`gpt-5.5`/`gpt-image-2` 为官方真实 ID；`gpt-5.4` 及 Gemini 简化名按部署渠道别名配置。官方 Gemini 现役 ID 实为 `gemini-3.1-pro-preview`/`gemini-3-flash-preview`，直连官方时需用全名，过中转站按站点别名。内置名单集中一处便于随官方更新维护。
+
+**提示词模板库**（5 分类）：
+- 🪪 身份识别：核验渠道名实相符（声称 A 实际是 B）。模板如模型自述/知识截止/厂商识别。
+- 🧩 智力题：**自带标准答案**，测试后自动比对（精确包含匹配，命中/未命中判定）。支持用户录入自己的题库。
+- 🔍 探测性：长上下文/拒答边界/多语言等能力探测。
+- 🎨 画图：图像生成测试，结果展示图片。
+- ✏️ 自定义：空白手输。
+
+**结果展示**：多模型逐个测，每个显示状态（请求中/成功/失败）、延迟、token 用量、返回内容；智力题附命中判定；画图附图片。顶部汇总成功率。
+
+**待定细节**（实现期定）：智力题判分是否需更宽松匹配（如模型辅助判分）；"拉取模型列表"（调目标站 /v1/models）本期暂不做，按固定内置名单。
+
+> mockup 已确认：`.superpowers/brainstorm/70772-1781526946/content/modeltest-v2.html`
 
 ---
 
