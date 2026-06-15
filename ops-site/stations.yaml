@@ -1,0 +1,5 @@
+# 主站注册表（进 git，sk_env 只是指针，真值在 .env）
+default_station: cn
+stations:
+  - { id: cn, name: 国内模型总站, base_url: https://cn.main.internal, sk_env: OPS_SK_CN, uid: 1 }
+  - { id: us, name: 国外模型总站, base_url: https://us.main.internal, sk_env: OPS_SK_US, uid: 1 }
