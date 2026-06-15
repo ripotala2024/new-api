@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/channel"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/config"
@@ -23,8 +24,14 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
 
-// allFeatures 返回所有可用功能模块。P0 骨架阶段为空，P1+ 在此登记。
-func allFeatures() []shell.Feature { return nil }
+// allFeatures 返回所有可用功能模块。P1 起在此登记。
+func allFeatures() []shell.Feature {
+	return []shell.Feature{
+		channel.NewFeature(),
+		// P2 续加 report/sqltpl/maintenance/modeltest/portal
+		// P3 续加 balance/logdegrade/alert/dashboard
+	}
+}
 
 // buildDeps 从 config 装配 shell.Deps + 本地存储。
 func buildDeps(cfg *config.Config) (shell.Deps, *localstore.Store, error) {
