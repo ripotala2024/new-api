@@ -277,12 +277,26 @@ balance_daily   -- 日聚合，永久存
 废弃主动探活，改为读主站错误日志驱动：
 
 - interval job：定时 `query` 主站错误日志（`report.error_logs_recent` 已 seed）。
-- 规则引擎：按错误码 + 内容匹配 + 窗口计数（保留 legacy 的窗口判定语义：连续失败数/窗口内失败数/窗口秒数三参数，迁移时对照 `internal/_legacy` 逐条搬，不可简化）。
-- 命中 → `DisableChannel`（adminREST）→ `Deps.Notify` 推钉钉群。
+- 规则引擎：保留 legacy 两种判定类型（**不可简化，迁移时对照现有 `degradation_rule` model + service 逐条搬**）：
+  - `consecutive_fail`：连续失败 N 次触发（参数 `FailCount`）。响应快，适合快速熔断。
+  - `window_fail_count`：X 秒内累计失败 Y 次触发（参数 `WindowSec`+`WindowCount`）。抗抖动，适合容忍波动。
+  - 动作 `Action`：disable（禁用渠道）/ alert（仅钉钉告警不禁用）/ noop（仅记录命中事件）。
+- **本期增强：错误码 / 内容匹配过滤**（缩小统计范围，避免误伤——偶发 500 与持续 429 限流区别对待）：
+  - 复用 model 已有 `ConfigJSON` 字段装，**不改表结构、不破坏 legacy 迁移**。
+  - 错误码匹配（如 `429,503`，留空=所有 type=5 错误）；内容关键词匹配（如 `rate_limit,timeout`，OR 关系，留空=不限）。
+  - job 判定时先按 ConfigJSON 过滤错误集，再走失败计数判定。
+- 命中 → 按 action 执行（disable 走 adminREST `DisableChannel`）→ `Deps.Notify` 推钉钉群。
 - **只自动禁用，不自动恢复**：禁用后无流量→无新日志→收不到恢复信号，是日志驱动固有盲区。恢复由人工在渠道页点"恢复"按钮决定。
-- 本地表（命名空间 `logdegrade`）：`degradation_rule`(错误码/内容/窗口阈值/目标动作) + `degradation_event`(命中历史，供总览页展示)。
+- 本地表（命名空间 `logdegrade`）：`degradation_rule`(name/type/fail_count/window_sec/window_count/action/enabled/config_json) + `degradation_event`(命中历史，供总览页和本页"最近命中事件"展示，删规则保留事件供审计)。
+- 规则页 UI（mockup 已确认）：
+  - 顶部机制说明 banner（强调 query-only、自动禁用不自动恢复）。
+  - 规则列表：规则名 / 判定类型 / 触发条件 / 命中动作 / 近24h命中数 / 启用开关 / 编辑删除。
+  - 新建/编辑弹窗：判定类型**卡片式二选一**（点击切换参数框）+ 参数填写 + 动作选择 + 错误码/内容过滤（可选折叠区）+ **实时规则解读**（把参数翻译成人话，解决窗口语义不直观）。
+  - "最近命中事件"表：时间/渠道/命中规则/动作/详情，供审计追溯。
 
 > 此改造同时实现安全主线：日志降级只需 query 权限，彻底去掉 relay 需求。
+
+> mockup 已确认：`.superpowers/brainstorm/78223-1781529902/content/logdegrade-page.html`
 
 ### 7.5 portal 号池入口（简化保留）
 
