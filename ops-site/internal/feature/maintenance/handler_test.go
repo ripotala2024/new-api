@@ -1,0 +1,125 @@
+package maintenance
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
+)
+
+// fakeUpstream 记录 SQLExec 调用次数与参数。
+type fakeUpstream struct {
+	calls      int
+	lastName   string
+	lastParams map[string]any
+	err        error
+}
+
+func (f *fakeUpstream) SQLExec(_ context.Context, name string, params map[string]any) (upstream.SQLResult, error) {
+	f.calls++
+	f.lastName = name
+	f.lastParams = params
+	if f.err != nil {
+		return upstream.SQLResult{}, f.err
+	}
+	return upstream.SQLResult{Columns: []string{"rows_affected"}, Rows: [][]any{{int64(123)}}}, nil
+}
+func (f *fakeUpstream) DisableChannel(context.Context, int) error { return nil }
+func (f *fakeUpstream) EnableChannel(context.Context, int) error  { return nil }
+func (f *fakeUpstream) ChannelList(context.Context) ([]upstream.ChannelRow, error) {
+	return nil, nil
+}
+
+func newHandler(fu *fakeUpstream) *Handler {
+	return New(func(string) upstream.Upstream { return fu }, "cn")
+}
+
+// TestPurgeLogsRequiresConfirm：无 confirm=PURGE → 400，且零上游调用（铁律：守门在调用前）。
+func TestPurgeLogsRequiresConfirm(t *testing.T) {
+	fu := &fakeUpstream{}
+	h := newHandler(fu)
+	rec := httptest.NewRecorder()
+	h.PurgeLogs(rec, httptest.NewRequest(http.MethodPost, "/api/purge-logs?station=cn&days=30", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code=%d, want 400", rec.Code)
+	}
+	if fu.calls != 0 {
+		t.Errorf("upstream called %d times, want 0 (守门必须在调用前拦截)", fu.calls)
+	}
+}
+
+// TestPurgeLogs：confirm=PURGE&days=30 → 模板 maintenance.purge_old_logs，cutoff_ms 为秒级 now-30d。
+func TestPurgeLogs(t *testing.T) {
+	fu := &fakeUpstream{}
+	h := newHandler(fu)
+	rec := httptest.NewRecorder()
+	h.PurgeLogs(rec, httptest.NewRequest(http.MethodPost, "/api/purge-logs?station=cn&days=30&confirm=PURGE", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if fu.lastName != "maintenance.purge_old_logs" {
+		t.Errorf("template=%q, want maintenance.purge_old_logs", fu.lastName)
+	}
+	cut, ok := fu.lastParams["cutoff_ms"].(int64)
+	if !ok {
+		t.Fatalf("cutoff_ms type=%T, want int64 (秒级)", fu.lastParams["cutoff_ms"])
+	}
+	want := time.Now().AddDate(0, 0, -30).Unix()
+	if cut < want-120 || cut > want+120 {
+		t.Errorf("cutoff_ms=%d not within 30d-ago seconds (~%d)", cut, want)
+	}
+	// 铁律：必须是秒级，毫秒级会大约 1000 倍
+	if cut > time.Now().Unix()*100 {
+		t.Fatalf("cutoff_ms=%d looks like millis — 会误删全部日志！必须秒级", cut)
+	}
+}
+
+// TestPurgeQuota：confirm=PURGE&days=90 → 模板 maintenance.purge_old_quota_data，参数 cutoff 秒级。
+func TestPurgeQuota(t *testing.T) {
+	fu := &fakeUpstream{}
+	h := newHandler(fu)
+	rec := httptest.NewRecorder()
+	h.PurgeQuota(rec, httptest.NewRequest(http.MethodPost, "/api/purge-quota?station=cn&days=90&confirm=PURGE", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if fu.lastName != "maintenance.purge_old_quota_data" {
+		t.Errorf("template=%q, want maintenance.purge_old_quota_data", fu.lastName)
+	}
+	cut, ok := fu.lastParams["cutoff"].(int)
+	if !ok {
+		t.Fatalf("cutoff type=%T, want int (秒级)", fu.lastParams["cutoff"])
+	}
+	want := int(time.Now().AddDate(0, 0, -90).Unix())
+	if cut < want-120 || cut > want+120 {
+		t.Errorf("cutoff=%d not within 90d-ago seconds (~%d)", cut, want)
+	}
+}
+
+// TestPurgeRejectsBadDays：days 非正整数 → 400，零上游调用。
+func TestPurgeRejectsBadDays(t *testing.T) {
+	fu := &fakeUpstream{}
+	h := newHandler(fu)
+	rec := httptest.NewRecorder()
+	h.PurgeLogs(rec, httptest.NewRequest(http.MethodPost, "/api/purge-logs?station=cn&days=0&confirm=PURGE", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code=%d, want 400", rec.Code)
+	}
+	if fu.calls != 0 {
+		t.Errorf("upstream called %d times, want 0", fu.calls)
+	}
+}
+
+// TestPurgeUpstreamError：上游失败 → 502 归一。
+func TestPurgeUpstreamError(t *testing.T) {
+	fu := &fakeUpstream{err: &upstream.UpstreamError{Station: "cn", Code: "network", Msg: "timeout"}}
+	h := newHandler(fu)
+	rec := httptest.NewRecorder()
+	h.PurgeLogs(rec, httptest.NewRequest(http.MethodPost, "/api/purge-logs?station=cn&days=30&confirm=PURGE", nil))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("code=%d, want 502", rec.Code)
+	}
+}
