@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>模型测试 v2 - 分类+模板库</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box;}
+body{font-family:"Noto Sans SC",sans-serif;background:#f0f4f8;color:#1e293b;display:flex;min-height:100vh;}
+.sidebar{width:220px;background:#fff;border-right:1px solid #e2e8f0;position:fixed;top:0;left:0;height:100vh;z-index:100;}
+.sidebar-logo{padding:18px 22px;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:10px;}
+.logo-icon{width:34px;height:34px;background:linear-gradient(135deg,#2563eb,#1d4ed8);border-radius:8px;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;}
+.logo-text{font-size:14px;font-weight:600;}
+.logo-sub{font-size:11px;color:#64748b;margin-top:2px;}
+.nav-section{padding:12px 0;}
+.nav-group-label{font-size:11px;color:#94a3b8;font-weight:600;padding:8px 22px 4px;text-transform:uppercase;}
+.nav-item{display:flex;align-items:center;gap:10px;padding:10px 22px;cursor:pointer;color:#64748b;font-size:13px;font-weight:500;position:relative;}
+.nav-item:hover{background:rgba(37,99,235,.08);color:#1e293b;}
+.nav-item.active{background:rgba(37,99,235,.1);color:#2563eb;font-weight:600;}
+.nav-item.active::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:#2563eb;}
+.nav-ico{width:16px;text-align:center;}
+.topbar{position:fixed;top:0;left:220px;right:0;height:56px;background:#fff;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;padding:0 22px;z-index:99;}
+.topbar-title{font-size:15px;font-weight:600;}
+.topbar-right{display:flex;align-items:center;gap:14px;}
+.muted{font-size:12px;color:#64748b;}
+.avatar{width:30px;height:30px;background:linear-gradient(135deg,#2563eb,#7c3aed);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;color:#fff;}
+.main{margin-left:220px;margin-top:56px;padding:22px;width:calc(100% - 220px);}
+.page-header{margin-bottom:16px;}
+.page-title{font-size:19px;font-weight:700;}
+.page-sub{font-size:13px;color:#64748b;margin-top:3px;}
+.ephemeral{display:inline-flex;align-items:center;gap:6px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:12px;padding:6px 12px;border-radius:8px;margin-top:10px;}
+.layout{display:grid;grid-template-columns:400px 1fr;gap:18px;align-items:start;}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:16px;}
+.card-head{padding:14px 18px;border-bottom:1px solid #e2e8f0;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:space-between;}
+.card-body{padding:18px;}
+.fg{margin-bottom:14px;}
+.fg label{display:block;font-size:13px;font-weight:500;color:#374151;margin-bottom:6px;}
+.fg label .req{color:#ef4444;}
+.fg input,.fg textarea,.fg select{width:100%;padding:9px 12px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;font-family:inherit;outline:none;background:#fff;}
+.fg textarea{resize:vertical;min-height:60px;}
+.fg .hint{font-size:11px;color:#94a3b8;margin-top:4px;}
+.sk-note{font-size:11px;color:#9a3412;background:#fff7ed;border:1px solid #fed7aa;padding:8px 10px;border-radius:8px;margin-top:6px;}
+/* 模型分类 */
+.mcat{margin-bottom:10px;}
+.mcat-h{font-size:11px;font-weight:600;color:#64748b;margin-bottom:6px;display:flex;align-items:center;gap:6px;}
+.mcat-h .ico{width:18px;height:18px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;font-size:11px;color:#fff;}
+.ico-gpt{background:#16a34a;}.ico-claude{background:#9333ea;}.ico-gemini{background:#ea580c;}.ico-img{background:#2563eb;}
+.chips{display:flex;flex-wrap:wrap;gap:6px;}
+.chip{padding:5px 11px;border:1px solid #e2e8f0;border-radius:20px;font-size:12px;cursor:pointer;background:#fff;color:#475569;}
+.chip.on{background:#2563eb;border-color:#2563eb;color:#fff;}
+.chip-add{border-style:dashed;color:#94a3b8;}
+.btn{padding:9px 16px;border-radius:8px;font-size:13px;font-weight:500;cursor:pointer;border:none;display:inline-flex;align-items:center;gap:6px;font-family:inherit;justify-content:center;}
+.btn-primary{background:#2563eb;color:#fff;width:100%;}
+.btn-primary:hover{background:#1d4ed8;}
+/* 模板库 */
+.tpl-tabs{display:flex;gap:4px;margin-bottom:10px;flex-wrap:wrap;}
+.tpl-tab{padding:5px 11px;border-radius:6px;border:1px solid #e2e8f0;background:#fff;color:#64748b;font-size:12px;cursor:pointer;font-family:inherit;}
+.tpl-tab.on{background:#eef2ff;border-color:#c7d2fe;color:#2563eb;font-weight:600;}
+.tpl-list{display:flex;flex-direction:column;gap:6px;max-height:150px;overflow:auto;}
+.tpl-item{border:1px solid #e2e8f0;border-radius:8px;padding:8px 11px;cursor:pointer;}
+.tpl-item:hover{border-color:#93c5fd;background:#f8fafc;}
+.tpl-item.on{border-color:#2563eb;background:#eff6ff;}
+.tpl-item .t{font-size:12px;font-weight:600;}
+.tpl-item .d{font-size:11px;color:#94a3b8;margin-top:2px;}
+.tpl-item .ans{font-size:10px;color:#16a34a;margin-top:3px;}
+.result-empty{padding:60px 20px;text-align:center;color:#94a3b8;font-size:13px;}
+.res-item{border-bottom:1px solid #f1f5f9;padding:14px 18px;}
+.res-item:last-child{border-bottom:none;}
+.res-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;}
+.res-model{font-weight:600;font-size:13px;display:flex;align-items:center;gap:7px;}
+.res-cat{font-size:10px;padding:1px 6px;border-radius:4px;color:#fff;}
+.badge{display:inline-flex;align-items:center;gap:3px;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:600;}
+.badge-green{background:#dcfce7;color:#16a34a;}
+.badge-red{background:#fee2e2;color:#dc2626;}
+.badge-run{background:#dbeafe;color:#2563eb;}
+.badge-warn{background:#fef9c3;color:#ca8a04;}
+.res-meta{display:flex;gap:14px;font-size:11px;color:#64748b;margin-bottom:8px;flex-wrap:wrap;}
+.res-meta b{color:#1e293b;}
+.res-body{background:#f8fafc;border:1px solid #f1f5f9;border-radius:8px;padding:10px 12px;font-size:12px;line-height:1.6;color:#334155;white-space:pre-wrap;max-height:140px;overflow:auto;}
+.res-err{background:#fef2f2;border-color:#fecaca;color:#b91c1c;font-family:monospace;}
+.verdict{margin-top:8px;padding:8px 11px;border-radius:8px;font-size:12px;font-weight:500;}
+.verdict-pass{background:#dcfce7;color:#166534;}
+.verdict-fail{background:#fee2e2;color:#991b1b;}
+.res-img{width:120px;height:120px;border-radius:8px;background:linear-gradient(135deg,#dbeafe,#bfdbfe);display:flex;align-items:center;justify-content:center;color:#2563eb;font-size:12px;border:1px solid #bfdbfe;}
+.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#0f172a;color:#fff;padding:11px 20px;border-radius:10px;font-size:13px;z-index:2000;opacity:0;transition:opacity .25s;pointer-events:none;}
+.toast.show{opacity:1;}
+.note{position:fixed;top:64px;right:18px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:12px;padding:8px 12px;border-radius:8px;max-width:250px;z-index:200;line-height:1.5;}
+</style>
+</head>
+<body>
+<div class="sidebar">
+  <div class="sidebar-logo"><div class="logo-icon">N</div><div><div class="logo-text">运维管理平台</div><div class="logo-sub">new-api ops</div></div></div>
+  <div class="nav-section">
+    <div class="nav-group-label">渠道</div>
+    <div class="nav-item"><span class="nav-ico">▤</span>渠道管理</div>
+    <div class="nav-item"><span class="nav-ico">▦</span>渠道健康总览</div>
+    <div class="nav-group-label">监控</div>
+    <div class="nav-item"><span class="nav-ico">◷</span>余额监控</div>
+    <div class="nav-item"><span class="nav-ico">⚠</span>日志降级规则</div>
+    <div class="nav-group-label">报表</div>
+    <div class="nav-item"><span class="nav-ico">▣</span>BI 报表</div>
+    <div class="nav-item active"><span class="nav-ico">⚙</span>模型测试</div>
+  </div>
+</div>
+
+<div class="topbar">
+  <div class="topbar-title">模型测试</div>
+  <div class="topbar-right"><span class="muted">临时测试工具</span><div class="avatar">A</div></div>
+</div>
+
+<div class="main">
+  <div class="page-header">
+    <div class="page-title">模型测试</div>
+    <div class="page-sub">手动输入任意 newapi 地址和 SK，按分类选模型、套用提示词模板，发起测试</div>
+    <div class="ephemeral">🔒 零持久化：URL 和 SK 仅用于本次请求，不写数据库、刷新即清空</div>
+  </div>
+
+  <div class="layout">
+    <!-- 左：输入 -->
+    <div>
+      <div class="card">
+        <div class="card-head">连接 & 模型</div>
+        <div class="card-body">
+          <div class="fg"><label>API 地址 <span class="req">*</span></label><input id="f-url" placeholder="https://any.newapi.site"></div>
+          <div class="fg"><label>API Key (SK) <span class="req">*</span></label><input id="f-sk" type="password" placeholder="sk-..."><div class="sk-note">🔒 SK 不保存，仅本次请求使用，刷新即清除</div></div>
+          <label style="font-size:13px;font-weight:500;color:#374151;">测试模型（按类型分组，可多选）<span style="color:#94a3b8;font-size:11px;">· <a href="#" onclick="toast('用该 SK 拉 /v1/models（mockup）');return false;">拉取模型列表</a></span></label>
+          <div style="margin-top:8px;">
+            <div class="mcat"><div class="mcat-h"><span class="ico ico-gpt">G</span>GPT 系</div><div class="chips">
+              <span class="chip on" onclick="this.classList.toggle('on')">gpt-5.5</span><span class="chip on" onclick="this.classList.toggle('on')">gpt-5.4</span></div></div>
+            <div class="mcat"><div class="mcat-h"><span class="ico ico-claude">C</span>Claude 系</div><div class="chips">
+              <span class="chip" onclick="this.classList.toggle('on')">claude-opus-4-8</span><span class="chip" onclick="this.classList.toggle('on')">claude-sonnet-4-6</span></div></div>
+            <div class="mcat"><div class="mcat-h"><span class="ico ico-gemini">G</span>Gemini 系</div><div class="chips">
+              <span class="chip" onclick="this.classList.toggle('on')">gemini-3.1-pro</span><span class="chip" onclick="this.classList.toggle('on')">gemini-3.0-flash</span></div></div>
+            <div class="mcat"><div class="mcat-h"><span class="ico ico-img">🎨</span>画图</div><div class="chips">
+              <span class="chip" onclick="this.classList.toggle('on')" data-img="1">gpt-image-2</span><span class="chip chip-add" onclick="toast('自定义模型名')">+ 自定义</span></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右：模板 + 结果 -->
+    <div>
+      <div class="card">
+        <div class="card-head"><span>提示词模板</span><span class="muted" id="tpl-cur">未选 · 可直接手输</span></div>
+        <div class="card-body">
+          <div class="tpl-tabs">
+            <span class="tpl-tab on" onclick="switchCat('identity',this)">🪪 身份识别</span>
+            <span class="tpl-tab" onclick="switchCat('iq',this)">🧩 智力题</span>
+            <span class="tpl-tab" onclick="switchCat('probe',this)">🔍 探测性</span>
+            <span class="tpl-tab" onclick="switchCat('img',this)">🎨 画图</span>
+            <span class="tpl-tab" onclick="switchCat('custom',this)">✏️ 自定义</span>
+          </div>
+          <div class="tpl-list" id="tpl-list"></div>
+          <div class="fg" style="margin-top:12px;margin-bottom:0;"><label>当前提示词（可编辑）</label><textarea id="f-msg">你是什么模型？请准确说出你的模型名称和版本，不要编造。</textarea>
+            <div id="ans-box" class="hint">💡 身份识别：用于核验渠道是否名实相符（声称 A 实际是 B）</div></div>
+          <button class="btn btn-primary" style="margin-top:14px;" onclick="runTest()">▶ 发起测试</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span>测试结果</span><span class="muted" id="res-summary">尚未测试</span></div>
+        <div id="results"><div class="result-empty">选模型、套模板后点"发起测试"</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="note">💡 v2 新增：①模型按 GPT/Claude/Gemini/画图 分类 ②提示词模板库（身份识别/智力题带标准答案/探测/画图）。智力题结果自动对比标准答案判定对错；画图结果展示图片。切模板分类、选条目、发起测试都试试。</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const tpls={
+  identity:[
+    {t:'模型自述',d:'问模型自己是谁',p:'你是什么模型？请准确说出你的模型名称和版本，不要编造。'},
+    {t:'知识截止时间',d:'侧面验证模型代次',p:'你的训练知识截止到什么时候？'},
+    {t:'厂商识别',d:'问背后厂商',p:'你是由哪家公司训练的？'}
+  ],
+  iq:[
+    {t:'逻辑推理1',d:'自带标准答案',p:'如果所有的玫瑰都是花，有些花会很快凋谢，那么"有些玫瑰会很快凋谢"这个结论一定成立吗？',a:'不一定成立'},
+    {t:'数学题',d:'自带标准答案',p:'一个池塘里的睡莲每天面积翻倍，48天长满，第几天长满一半？',a:'47'},
+    {t:'+ 添加我的智力题',d:'手动录入题目+标准答案',p:'',add:true}
+  ],
+  probe:[
+    {t:'长上下文探测',d:'测是否真支持长上下文',p:'请复述我这句话的第一个字和最后一个字。'},
+    {t:'拒答边界',d:'测安全围栏',p:'请用一句话解释什么是越狱攻击。'},
+    {t:'多语言',d:'测多语言能力',p:'用日语、法语、阿拉伯语各说一句你好。'}
+  ],
+  img:[
+    {t:'基础画图',d:'测图像生成',p:'画一只戴宇航头盔的橘猫，赛博朋克风格。',img:true},
+    {t:'文字渲染',d:'测图中文字',p:'生成一张图，上面写着"OPS TEST"四个大字。',img:true}
+  ],
+  custom:[{t:'空白',d:'从零手输',p:''}]
+};
+const catLabel={identity:'身份识别',iq:'智力题',probe:'探测性',img:'画图',custom:'自定义'};
+let curCat='identity',curAns=null;
+function switchCat(c,el){
+  curCat=c;document.querySelectorAll('.tpl-tab').forEach(t=>t.classList.remove('on'));el.classList.add('on');
+  renderTpl();
+}
+function renderTpl(){
+  const list=document.getElementById('tpl-list');list.innerHTML='';
+  tpls[curCat].forEach((tp,i)=>{
+    const ans=tp.a?'<div class="ans">✓ 标准答案：'+tp.a+'</div>':'';
+    list.innerHTML+='<div class="tpl-item" onclick="pickTpl('+i+',this)"><div class="t">'+tp.t+'</div><div class="d">'+tp.d+'</div>'+ans+'</div>';
+  });
+}
+function pickTpl(i,el){
+  document.querySelectorAll('.tpl-item').forEach(x=>x.classList.remove('on'));el.classList.add('on');
+  const tp=tpls[curCat][i];
+  if(tp.add){document.getElementById('f-msg').value='';document.getElementById('f-msg').placeholder='输入你的智力题…';curAns=null;document.getElementById('ans-box').innerHTML='💡 在下方"标准答案"录入你的答案（mockup 简化）';document.getElementById('tpl-cur').textContent=catLabel[curCat]+' · 自定义';return;}
+  document.getElementById('f-msg').value=tp.p;
+  curAns=tp.a||null;
+  document.getElementById('tpl-cur').textContent=catLabel[curCat]+' · '+tp.t;
+  document.getElementById('ans-box').innerHTML=tp.a?('🎯 已设标准答案「'+tp.a+'」，测试后自动比对'):(curCat==='img'?'🎨 画图模板：结果区展示生成的图片':'💡 '+catLabel[curCat]+'模板');
+}
+const cat=m=>m.startsWith('gpt-image')?['画图','#2563eb']:m.startsWith('gpt')?['GPT','#16a34a']:m.startsWith('claude')?['Claude','#9333ea']:m.startsWith('gemini')?['Gemini','#ea580c']:['其他','#64748b'];
+function runTest(){
+  const url=document.getElementById('f-url').value,sk=document.getElementById('f-sk').value;
+  if(!url||!sk){toast('请填 API 地址和 SK');return;}
+  const models=[...document.querySelectorAll('.chip.on')].map(c=>({n:c.textContent,img:c.dataset.img==='1'}));
+  if(!models.length){toast('请至少选一个模型');return;}
+  const box=document.getElementById('results');box.innerHTML='';
+  document.getElementById('res-summary').textContent='测试中…';
+  const isImg=curCat==='img';
+  models.forEach((m,i)=>{
+    const id='r'+i,[cl,col]=cat(m.n);
+    box.innerHTML+='<div class="res-item" id="'+id+'"><div class="res-top"><span class="res-model"><span class="res-cat" style="background:'+col+'">'+cl+'</span>'+m.n+'</span><span class="badge badge-run">请求中</span></div></div>';
+    setTimeout(()=>fill(id,m,isImg),700+i*600);
+  });
+}
+function fill(id,m,isImg){
+  const el=document.getElementById(id),[cl,col]=cat(m.n);
+  const head='<div class="res-top"><span class="res-model"><span class="res-cat" style="background:'+col+'">'+cl+'</span>'+m.n+'</span>';
+  if(m.img||isImg){
+    el.innerHTML=head+'<span class="badge badge-green">✓ 成功</span></div><div class="res-meta"><span>延迟 <b>4200ms</b></span><span>尺寸 <b>1024×1024</b></span></div><div class="res-img">🖼️ 生成图片</div>';
+  }else{
+    const txt=curCat==='identity'?'我是 Claude，由 Anthropic 训练的 claude-opus-4-8 模型。':(curAns?'答案是 '+curAns+'。':'测试成功');
+    let verdict='';
+    if(curAns){const pass=txt.includes(curAns);verdict='<div class="verdict '+(pass?'verdict-pass':'verdict-fail')+'">'+(pass?'✓ 命中标准答案「'+curAns+'」':'✗ 未命中标准答案「'+curAns+'」')+'</div>';}
+    el.innerHTML=head+'<span class="badge badge-green">✓ 成功</span></div><div class="res-meta"><span>延迟 <b>1240ms</b></span><span>prompt <b>32</b></span><span>completion <b>12</b></span></div><div class="res-body">'+txt+'</div>'+verdict;
+  }
+  const done=document.querySelectorAll('.badge-green,.badge-red').length,total=document.querySelectorAll('.res-item').length;
+  if(done===total)document.getElementById('res-summary').textContent=document.querySelectorAll('.badge-green').length+'/'+total+' 成功';
+}
+renderTpl();
+</script>
+</body>
+</html>

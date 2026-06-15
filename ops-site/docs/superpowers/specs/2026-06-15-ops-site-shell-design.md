@@ -31,7 +31,7 @@
 |---|---|---|
 | D1 | 拆分/部署粒度 | **单外壳 + 功能开关**：一个小二进制挂所有功能页，统一 .env 鉴权；支持"只开某功能 + 指定单主站"的单独部署。开发单进程全开，生产按站/按功能拆实例。 |
 | D2 | 有状态功能处置 | **保留为自包含小工具**：余额监控、日志降级、钉钉告警、模型测试等各带命名空间小 SQLite + interval 后台 job。 |
-| D3 | 跨站总览 | **每站独立、暂不做聚合**：每实例面向单站上下文，页面有 station 选择器但只切目标不跨站合并。 |
+| D3 | 跨站总览 | **每站独立、暂不做跨站聚合**：每实例面向单站上下文，页面有 station 选择器但只切目标不跨站合并。**注**：单站内的多维数据分析（渠道/用户/令牌/模型/时间）已纳入渠道健康总览（§7.8），D3 仅指"跨多个 station 实例合并"这一层暂不做。 |
 
 ### 本次新增/修订的拍板项
 
@@ -228,7 +228,7 @@ type Job struct {
 | **balance** 余额监控 | 有状态 | 保留+改造 | 见 §7.3 |
 | **logdegrade** 日志驱动降级 | 有状态 | **新（原 probe+degradation 改造）** | 见 §7.4 |
 | **alert** 钉钉告警 | 有状态/横切 | **改造（SMTP→钉钉）** | webhook 推钉钉群，作为外壳共享 notify 组件 |
-| **dashboard** | 薄客户端 | 改造 | → **渠道健康总览**：被禁渠道列表 + 错误率概览 + 最近降级事件，运维首页 |
+| **dashboard** | 薄客户端+轻状态 | 改造+扩展 | → **渠道健康总览（多维分析）**：健康摘要(被禁渠道+余额告警+降级事件) + 五维度分析(渠道/用户/令牌/模型/时间) × 多指标(消耗金额/调用数/Token/错误率)。参考主站分类统计，数据源主站 logs 表，**本地预聚合表**支撑。见 §7.8 |
 | **portal** 号池入口 | 薄客户端(简) | 保留(简化) | yaml 配站点列表，页面 iframe 内嵌各内部站点。无本地库、无 SK，见 §7.5 |
 
 ### 7.2 删除 / 降级的功能
@@ -270,7 +270,7 @@ balance_daily   -- 日聚合，永久存
 - 查余额 SK 只读最低权限，本地明文存（够用、最简，不重建加密）。
 - **待定细节**（实现期定）：采集间隔是否允许每站单独调（当前定固定 5 分钟）；预计可用天数派生指标保留；原始点保留天数(7天)可配。
 
-> mockup 已确认：`.superpowers/brainstorm/70772-1781526946/content/balance-v2.html`
+> mockup 已确认：`mockups/balance.html`
 
 ### 7.4 日志驱动降级（原 probe+degradation 改造）
 
@@ -296,7 +296,7 @@ balance_daily   -- 日聚合，永久存
 
 > 此改造同时实现安全主线：日志降级只需 query 权限，彻底去掉 relay 需求。
 
-> mockup 已确认：`.superpowers/brainstorm/78223-1781529902/content/logdegrade-page.html`
+> mockup 已确认：`mockups/logdegrade.html`
 
 ### 7.5 portal 号池入口（简化保留）
 
@@ -327,7 +327,7 @@ balance_daily   -- 日聚合，永久存
 - **明细**：复用现有 `report.error_logs_recent`，带 `channel_id` 过滤（注：现模板未含 channel_id 入参，需补一个可选 `channel_id` 参数，或新增带过滤的变体）。
 - **联动**：切 station 或切时间窗 → 整页重查；错误总数卡片、表头窗口标注同步更新。
 
-> P1 验收纳入此特性。mockup 已确认：`.superpowers/brainstorm/44884-1781526225/content/channel-page-v2.html`。
+> P1 验收纳入此特性。mockup 已确认：`mockups/channel.html`。
 
 ---
 
@@ -359,7 +359,53 @@ balance_daily   -- 日聚合，永久存
 
 **待定细节**（实现期定）：智力题判分是否需更宽松匹配（如模型辅助判分）；"拉取模型列表"（调目标站 /v1/models）本期暂不做，按固定内置名单。
 
-> mockup 已确认：`.superpowers/brainstorm/70772-1781526946/content/modeltest-v2.html`
+> mockup 已确认：`mockups/modeltest.html`
+
+---
+
+## 7.8 渠道健康总览（多维数据分析，已 mockup 确认）
+
+dashboard 从轻量健康页升级为**单站多维数据分析平台**，参考主站"分类统计"能力扩展。运维首页。
+
+> 范围说明：D3 决策维持"不做**跨 station 实例**聚合"。本节是**单站内**的多维分析，不冲突。
+
+### 数据源与口径
+
+- **唯一全维度数据源：主站 `logs` 表**（只此表同时含渠道+用户+令牌+模型维度）。只需 `query` 权限，守安全主线。
+- 维度字段：`channel_id`/`channel_name`、`user_id`/`username`、`token_id`/`token_name`、`model_name`、`group`、`created_at`。
+- 指标字段：`quota`、`prompt_tokens`、`completion_tokens`、`Other`(JSON) 内的缓存明细。
+- **金额口径**（与主站一致，强制）：消耗金额(USD) = `quota / 500000`（`common.QuotaPerUnit = 500000`，即 $0.002/1K tokens）。
+- **错误率口径**：错误数(type=5) / (消费成功 type=2 + 错误 type=5)。
+- **令牌 token 细分**（数据全部落在 `logs.Other` JSON，已确认持久化）：
+  - 缓存读 = `Other.cache_tokens`；缓存写 = `Other.cache_creation_tokens`（含 `_5m`/`_1h` 分档）。
+  - 总输入 = `prompt_tokens`；输出 = `completion_tokens`。
+  - 派生：纯新输入 = `prompt_tokens − cache_tokens − cache_creation_tokens`；缓存读写比 = `cache_tokens / cache_creation_tokens`；缓存命中率 = `cache_tokens / prompt_tokens`。
+
+### 本地预聚合（性能关键）
+
+直接扫主站大 `logs` 表做多维聚合在近30天范围会很慢。方案：
+
+- **interval job 按天增量 `query` 主站 logs**（只 query、不碰 relay、不写主站）→ 落本地**全维度组合聚合表** `analytics_daily`：
+  ```sql
+  analytics_daily  -- 命名空间 analytics
+    date / channel_id / user_id / token_id / model_name   -- 维度组合主键
+    count / quota / prompt_tokens / completion_tokens
+    cache_tokens / cache_creation_tokens / error_count     -- 指标累加
+  ```
+- 所有维度分析查**本地聚合表**，主站零压力。当天数据 = 本地聚合 + 当天增量 query 拼接保实时。
+- 全维度组合粒度：查询最灵活（任意维度交叉，如"某用户在某渠道用某模型的消耗"都能算）；行数 = 每天活跃的 渠道×用户×令牌×模型 组合数，远小于明细 logs；配保留期滚动清理。
+
+### 页面设计（mockup 已确认）
+
+- **顶部统一过滤**：站点 + 时间范围(今日/近7天/近30天/自定义) + 用户筛选，全局生效、各视图联动。
+- **概览 KPI**：总调用次数 / 总 Token / 总消耗金额 / 成功率 / 错误数，带环比。
+- **健康摘要**（合并原总览健康监控，三卡横排）：被禁渠道(⚡自动/👤人工区分 + 去恢复入口) / 余额告警 / 最近降级事件时间线。数据聚一屏，异常一眼可见。
+  - 数据源：被禁渠道走 `channels_list_all`；降级事件读 `degradation_event`(§7.4)；余额告警读 `balance`(§7.3)。
+- **五维度切换 tab**：渠道 / 用户 / 令牌 / 模型 / 时间趋势，一次查一维(性能可控且聚焦)。
+- **多指标切换**：消耗金额(默认) / 调用次数 / Token / 错误率，排行榜+条形图，异常值飘红。
+- **点行下钻**：展开该对象细分。令牌维度下钻显示 **token 构成**(总消耗/总Token/纯新输入/输出/缓存读/缓存写/缓存读写比/缓存命中率 + 输入构成拆解)；其他维度显示按模型分布/错误码分布。可继续跳 BI 报表深挖。
+
+> mockup 已确认：`mockups/dashboard.html`
 
 ---
 
@@ -372,6 +418,7 @@ balance_daily   -- 日聚合，永久存
 |---|---|---|---|
 | balance | balance | `balance_target` / `balance_history` | 改造（target 替代旧 upstream_station+threshold） |
 | logdegrade | logdegrade | `degradation_rule` / `degradation_event` | 改造自 legacy degradation_rule + probe_history |
+| dashboard | analytics | `analytics_daily`（全维度组合按天聚合） | 新（interval job 按天增量 query 主站 logs 聚合，见 §7.8） |
 | modeltest | （无持久化 SK） | 会话/步骤历史（可选，不存 SK） | benchmark store 同构 |
 
 被删 legacy 表：`error_aggregation`(并入 BI 报表)、`cron_run_history`(jobs 砍)、`audit_log`(主站审计)、`secret_store`(SK 入 env/本地明文)、`portal_link`(改 yaml 配置)、`system_config`(降级 .env)、`balance_threshold`+`balance_history` 旧形态(重建)、`alert_*`(钉钉化重建)、`probe_history`(并入 degradation_event)。
@@ -406,7 +453,7 @@ balance_daily   -- 日聚合，永久存
 | **P0 外壳骨架** | config 加载(.env+stations.yaml)、HMAC 登录、空 Feature 挂载、interval jobs 调度器、`Deps.LocalDB`、notify 钉钉组件、Dockerfile+启停脚本 跑通；`go build` + 外壳单测绿；旧 `internal/`→`_legacy/` 完成且新代码独立编译 |
 | **P1 渠道试点** | 渠道列表走 `channels_list_all`、禁用/恢复走 adminREST，全链路打通；station 下拉切换生效；**渠道列表内联错误数列 + 时间窗切换（新增 `report.error_count_by_channel` 模板已 seed）**；复用 prototypes 视觉层；mock 主站单测绿。**这是"注册表+SK+薄客户端+vanilla UI"范式样板** |
 | **P2 薄客户端复制** | report/BI（含报错大屏并入）、sql-templates、maintenance、modeltest（极简零持久化）按 P1 范式落地；各自 mock 单测绿 |
-| **P3 有状态迁移** | balance（登记表+查余额 job+钉钉告警）→ logdegrade（读日志+规则引擎+自动禁用+钉钉，只禁不恢复）→ alert(钉钉共享组件)；**logdegrade 窗口判定 + balance 阈值去重 行为与 _legacy 一致（强制）**；本地库分库；jobs 注册生效；dashboard→渠道健康总览 |
+| **P3 有状态迁移** | balance（登记表+查余额 job+钉钉告警）→ logdegrade（读日志+规则引擎+自动禁用+钉钉，只禁不恢复）→ alert(钉钉共享组件)；**logdegrade 窗口判定 + balance 阈值去重 行为与 _legacy 一致（强制）**；本地库分库；jobs 注册生效；dashboard→渠道健康总览（多维分析 + analytics_daily 预聚合 job，见 §7.8） |
 | **P4 收尾** | `rm -rf internal/_legacy web/`；portal yaml 配置 + iframe 页（P2 随薄客户端落地）；重写 `ops-site/CLAUDE.md` 10 铁律（**`new-api`/`QuantumNous` 品牌标识按 Rule 5 原样保留**）；更新 CHANGELOG；全量编译+测试绿 |
 
 ---

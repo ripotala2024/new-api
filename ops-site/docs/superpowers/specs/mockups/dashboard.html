@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>渠道健康总览 v2 - 多维分析</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box;}
+body{font-family:"Noto Sans SC",sans-serif;background:#f0f4f8;color:#1e293b;display:flex;min-height:100vh;}
+.sidebar{width:220px;background:#fff;border-right:1px solid #e2e8f0;position:fixed;top:0;left:0;height:100vh;z-index:100;}
+.sidebar-logo{padding:18px 22px;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:10px;}
+.logo-icon{width:34px;height:34px;background:linear-gradient(135deg,#2563eb,#1d4ed8);border-radius:8px;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;}
+.logo-text{font-size:14px;font-weight:600;}
+.logo-sub{font-size:11px;color:#64748b;margin-top:2px;}
+.nav-section{padding:12px 0;}
+.nav-group-label{font-size:11px;color:#94a3b8;font-weight:600;padding:8px 22px 4px;text-transform:uppercase;}
+.nav-item{display:flex;align-items:center;gap:10px;padding:10px 22px;cursor:pointer;color:#64748b;font-size:13px;font-weight:500;position:relative;}
+.nav-item:hover{background:rgba(37,99,235,.08);color:#1e293b;}
+.nav-item.active{background:rgba(37,99,235,.1);color:#2563eb;font-weight:600;}
+.nav-item.active::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:#2563eb;}
+.nav-ico{width:16px;text-align:center;}
+.topbar{position:fixed;top:0;left:220px;right:0;height:56px;background:#fff;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;padding:0 22px;z-index:99;}
+.topbar-title{font-size:15px;font-weight:600;}
+.topbar-right{display:flex;align-items:center;gap:14px;}
+.muted{font-size:12px;color:#64748b;}
+.avatar{width:30px;height:30px;background:linear-gradient(135deg,#2563eb,#7c3aed);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;color:#fff;}
+.main{margin-left:220px;margin-top:56px;padding:22px;width:calc(100% - 220px);}
+.page-header{margin-bottom:16px;}
+.page-title{font-size:19px;font-weight:700;}
+.page-sub{font-size:13px;color:#64748b;margin-top:3px;}
+/* 统一过滤栏 */
+.filter-bar{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 18px;margin-bottom:16px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;}
+.filter-item{display:flex;align-items:center;gap:7px;}
+.filter-item label{font-size:12px;color:#64748b;font-weight:500;white-space:nowrap;}
+.filter-item select,.filter-item input{padding:7px 11px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;font-family:inherit;background:#fff;outline:none;}
+.range-tabs{display:flex;gap:4px;}
+.range-tab{padding:6px 12px;border-radius:7px;font-size:12px;cursor:pointer;border:1px solid #e2e8f0;background:#fff;color:#64748b;font-family:inherit;}
+.range-tab.on{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600;}
+.filter-sp{flex:1;}
+/* KPI */
+.kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:16px;}
+.kpi{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;position:relative;overflow:hidden;}
+.kpi .label{font-size:12px;color:#64748b;margin-bottom:7px;}
+.kpi .value{font-size:23px;font-weight:700;line-height:1;}
+.kpi .sub{font-size:11px;margin-top:6px;color:#94a3b8;}
+.kpi .bar{position:absolute;left:0;bottom:0;height:3px;background:#2563eb;}
+.kpi.g .value{color:#16a34a;}.kpi.g .bar{background:#16a34a;}
+.kpi.r .value{color:#dc2626;}.kpi.r .bar{background:#dc2626;}
+.kpi.o .value{color:#ea580c;}.kpi.o .bar{background:#ea580c;}
+/* 维度 tab */
+.dim-tabs{display:flex;gap:6px;margin-bottom:14px;}
+.dim-tab{padding:9px 18px;border-radius:9px;font-size:13px;cursor:pointer;border:1px solid #e2e8f0;background:#fff;color:#475569;font-family:inherit;font-weight:500;display:flex;align-items:center;gap:7px;}
+.dim-tab.on{background:#1e293b;border-color:#1e293b;color:#fff;}
+.dim-tab .ic{font-size:14px;}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:16px;}
+.card-head{padding:13px 18px;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;}
+.card-title{font-size:14px;font-weight:600;}
+.metric-switch{display:flex;gap:3px;background:#f1f5f9;padding:3px;border-radius:8px;}
+.metric-opt{padding:5px 12px;font-size:12px;border-radius:6px;cursor:pointer;color:#64748b;}
+.metric-opt.on{background:#fff;color:#2563eb;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08);}
+/* 排行榜 */
+.rank{padding:8px 18px 14px;}
+.rank-row{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid #f6f8fa;cursor:pointer;}
+.rank-row:last-child{border-bottom:none;}
+.rank-row:hover{background:#f8fafc;}
+.rank-no{width:22px;height:22px;border-radius:6px;background:#f1f5f9;color:#64748b;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.rank-row:nth-child(1) .rank-no{background:#fef3c7;color:#b45309;}
+.rank-row:nth-child(2) .rank-no{background:#e0e7ff;color:#4f46e5;}
+.rank-row:nth-child(3) .rank-no{background:#fce7f3;color:#be185d;}
+.rank-name{width:160px;font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0;}
+.rank-name .badge{font-size:10px;color:#94a3b8;font-weight:400;}
+.rank-bar-wrap{flex:1;height:22px;background:#f8fafc;border-radius:5px;overflow:hidden;position:relative;}
+.rank-bar{height:100%;border-radius:5px;background:linear-gradient(90deg,#60a5fa,#2563eb);}
+.rank-val{position:absolute;right:8px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:600;color:#1e293b;}
+.rank-err{font-size:11px;width:70px;text-align:right;flex-shrink:0;}
+.drill-hint{font-size:11px;color:#94a3b8;float:right;}
+/* 趋势图 */
+.trend{padding:18px;}
+.trend-svg{width:100%;height:200px;}
+.legend{display:flex;gap:16px;font-size:12px;color:#64748b;margin-top:10px;padding-left:4px;}
+.legend i{display:inline-block;width:12px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle;}
+/* 下钻面板 */
+.drill{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;margin:0 18px 14px;padding:14px 16px;}
+.drill-head{font-size:13px;font-weight:600;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;}
+.drill-close{cursor:pointer;color:#94a3b8;font-size:16px;}
+.drill-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+.drill-sub{font-size:11px;color:#64748b;margin-bottom:6px;}
+.mini-row{display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12px;}
+.mini-bar-wrap{flex:1;height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden;}
+.mini-bar{height:100%;background:#2563eb;border-radius:3px;}
+.tok-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:6px;}
+.tok-kpi{background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:9px 11px;}
+.tk-label{font-size:11px;color:#94a3b8;margin-bottom:4px;}
+.tk-val{font-size:17px;font-weight:700;}
+.health-bar{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px;}
+.health-card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:13px 16px;border-left:3px solid #94a3b8;}
+.health-card.hc-danger{border-left-color:#dc2626;}
+.health-card.hc-warn{border-left-color:#ea580c;}
+.health-card.hc-info{border-left-color:#2563eb;}
+.hc-head{display:flex;align-items:center;gap:8px;margin-bottom:9px;}
+.hc-title{font-size:13px;font-weight:600;}
+.hc-cnt{background:#fee2e2;color:#dc2626;font-size:11px;font-weight:700;padding:1px 8px;border-radius:20px;}
+.hc-link{font-size:11px;color:#2563eb;cursor:pointer;margin-left:auto;}
+.hc-list{display:flex;flex-direction:column;gap:6px;}
+.hc-item{display:flex;align-items:center;justify-content:space-between;font-size:12px;gap:8px;}
+.hc-item>span:first-child{display:flex;align-items:center;gap:6px;}
+.hc-id{font-size:10px;color:#94a3b8;}
+.hc-reason{font-size:11px;color:#dc2626;white-space:nowrap;}
+.hc-time{font-size:11px;color:#94a3b8;white-space:nowrap;}
+.hc-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0;}
+.hc-empty{font-size:11px;color:#16a34a;}
+.note{position:fixed;top:64px;right:18px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:12px;padding:8px 12px;border-radius:8px;max-width:240px;z-index:200;line-height:1.5;}
+.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#0f172a;color:#fff;padding:11px 20px;border-radius:10px;font-size:13px;z-index:2000;opacity:0;transition:opacity .25s;pointer-events:none;}
+.toast.show{opacity:1;}
+</style>
+</head>
+<body>
+<div class="sidebar">
+  <div class="sidebar-logo"><div class="logo-icon">N</div><div><div class="logo-text">运维管理平台</div><div class="logo-sub">new-api ops</div></div></div>
+  <div class="nav-section">
+    <div class="nav-group-label">概览</div>
+    <div class="nav-item active"><span class="nav-ico">▦</span>渠道健康总览</div>
+    <div class="nav-group-label">渠道</div>
+    <div class="nav-item"><span class="nav-ico">▤</span>渠道管理</div>
+    <div class="nav-item"><span class="nav-ico">⚡</span>日志降级规则</div>
+    <div class="nav-group-label">监控</div>
+    <div class="nav-item"><span class="nav-ico">¥</span>余额监控</div>
+    <div class="nav-group-label">报表</div>
+    <div class="nav-item"><span class="nav-ico">▣</span>BI 报表</div>
+    <div class="nav-item"><span class="nav-ico">⚙</span>模型测试</div>
+  </div>
+</div>
+
+<div class="topbar">
+  <div class="topbar-title">渠道健康总览</div>
+  <div class="topbar-right"><span class="muted">数据源：主站 logs 表</span><div class="avatar">A</div></div>
+</div>
+
+<div class="main">
+  <div class="page-header">
+    <div class="page-title">渠道健康总览</div>
+    <div class="page-sub">多维数据分析 · 按渠道/用户/令牌/模型/时间分析调用量、消耗金额、错误率</div>
+  </div>
+
+  <!-- 统一过滤栏 -->
+  <div class="filter-bar">
+    <div class="filter-item"><label>站点</label><select><option>全部站点</option><option>国内总站</option><option>海外总站</option></select></div>
+    <div class="filter-item"><label>时间</label>
+      <div class="range-tabs">
+        <span class="range-tab" onclick="setRange(this,'今日')">今日</span>
+        <span class="range-tab on" onclick="setRange(this,'近7天')">近7天</span>
+        <span class="range-tab" onclick="setRange(this,'近30天')">近30天</span>
+        <span class="range-tab" onclick="setRange(this,'自定义')">自定义</span>
+      </div>
+    </div>
+    <div class="filter-item"><label>用户</label><select><option>全部用户</option><option>user_alice</option><option>user_bob</option></select></div>
+    <div class="filter-sp"></div>
+    <span class="muted" id="range-label">近7天 · 全部站点</span>
+  </div>
+
+  <!-- 概览 KPI -->
+  <div class="kpis">
+    <div class="kpi"><div class="label">总调用次数</div><div class="value">1.24M</div><div class="sub">↑ 8.3% vs 上周期</div><div class="bar" style="width:100%"></div></div>
+    <div class="kpi"><div class="label">总 Token</div><div class="value">3.8B</div><div class="sub">↑ 12% vs 上周期</div><div class="bar" style="width:88%"></div></div>
+    <div class="kpi"><div class="label">总消耗</div><div class="value">$12,480</div><div class="sub">↑ 6.1% vs 上周期</div><div class="bar" style="width:72%"></div></div>
+    <div class="kpi g"><div class="label">成功率</div><div class="value">97.2%</div><div class="sub">较上周期持平</div><div class="bar" style="width:97%"></div></div>
+    <div class="kpi r"><div class="label">错误数</div><div class="value">34.7K</div><div class="sub">↑ 高于均值</div><div class="bar" style="width:28%"></div></div>
+  </div>
+
+  <!-- 健康摘要（合并原总览：被禁渠道+余额告警） -->
+  <div class="health-bar">
+    <div class="health-card hc-danger">
+      <div class="hc-head"><span class="hc-title">⚠ 被禁渠道</span><span class="hc-cnt">3</span><span class="hc-link" onclick="toast('跳渠道管理')">去恢复 →</span></div>
+      <div class="hc-list">
+        <div class="hc-item"><span>Azure 东亚 <span class="hc-id">#31</span></span><span class="hc-reason">⚡连续失败5次</span></div>
+        <div class="hc-item"><span>OpenAI 备用 <span class="hc-id">#19</span></span><span class="hc-reason">⚡5分钟高频失败</span></div>
+        <div class="hc-item"><span>Claude 三方 <span class="hc-id">#27</span></span><span class="hc-reason">👤人工禁用</span></div>
+      </div>
+    </div>
+    <div class="health-card hc-warn">
+      <div class="hc-head"><span class="hc-title">💰 余额告警</span><span class="hc-cnt">1</span><span class="hc-link" onclick="toast('跳余额监控')">余额监控 →</span></div>
+      <div class="hc-list">
+        <div class="hc-item"><span>测试站-A</span><span class="hc-reason">¥45.20 / 阈值 ¥100</span></div>
+        <div class="hc-empty">其余站点余额正常 ✓</div>
+      </div>
+    </div>
+    <div class="health-card hc-info">
+      <div class="hc-head"><span class="hc-title">⏱ 最近降级事件</span><span class="hc-link" onclick="toast('跳日志降级')">全部 →</span></div>
+      <div class="hc-list">
+        <div class="hc-item"><span class="hc-dot" style="background:#dc2626"></span><span>Azure 东亚 自动禁用</span><span class="hc-time">03:12</span></div>
+        <div class="hc-item"><span class="hc-dot" style="background:#dc2626"></span><span>OpenAI 备用 自动禁用</span><span class="hc-time">02:48</span></div>
+        <div class="hc-item"><span class="hc-dot" style="background:#ca8a04"></span><span>Gemini 主力 告警</span><span class="hc-time">昨 21:30</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 维度切换 -->
+  <div class="dim-tabs">
+    <span class="dim-tab on" onclick="setDim('channel',this)"><span class="ic">▤</span>渠道维度</span>
+    <span class="dim-tab" onclick="setDim('user',this)"><span class="ic">◍</span>用户维度</span>
+    <span class="dim-tab" onclick="setDim('token',this)"><span class="ic">🔑</span>令牌维度</span>
+    <span class="dim-tab" onclick="setDim('model',this)"><span class="ic">◆</span>模型维度</span>
+    <span class="dim-tab" onclick="setDim('time',this)"><span class="ic">◔</span>时间趋势</span>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title" id="dim-title">渠道维度 · 排行</div>
+      <div class="metric-switch" id="metric-switch">
+        <span class="metric-opt on" onclick="setMetric('quota',this)">消耗金额</span>
+        <span class="metric-opt" onclick="setMetric('count',this)">调用次数</span>
+        <span class="metric-opt" onclick="setMetric('token',this)">Token</span>
+        <span class="metric-opt" onclick="setMetric('err',this)">错误率</span>
+      </div>
+    </div>
+    <div id="dim-content"></div>
+  </div>
+</div>
+
+<div class="note">💡 渠道健康总览 v2（多维分析）。①顶部统一过滤(时间/站点/用户全局生效) ②概览 KPI ③维度切换(渠道/用户/模型/时间) ④指标切换+排行榜，点任意行下钻看细分。切 tab、切指标、点行都试试。</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const data={
+  channel:[
+    {name:'OpenAI 主力',badge:'#15',count:'482K',token:'1.5B',quota:'$5,240',err:'2.1%',errBad:false,v:100},
+    {name:'Claude 主力',badge:'#22',count:'310K',token:'980M',quota:'$3,820',err:'1.8%',errBad:false,v:74},
+    {name:'Gemini 主力',badge:'#8',count:'198K',token:'620M',quota:'$1,540',err:'4.2%',errBad:false,v:48},
+    {name:'Azure 东亚',badge:'#31',count:'42K',token:'130M',quota:'$680',err:'88%',errBad:true,v:18},
+    {name:'OpenAI 备用',badge:'#19',count:'38K',token:'95M',quota:'$420',err:'64%',errBad:true,v:14}
+  ],
+  user:[
+    {name:'user_alice',badge:'',count:'520K',token:'1.6B',quota:'$5,800',err:'1.2%',errBad:false,v:100},
+    {name:'user_bob',badge:'',count:'310K',token:'920M',quota:'$3,100',err:'2.8%',errBad:false,v:62},
+    {name:'user_charlie',badge:'',count:'180K',token:'540M',quota:'$1,900',err:'3.1%',errBad:false,v:38},
+    {name:'user_dave',badge:'',count:'95K',token:'280M',quota:'$980',err:'5.4%',errBad:false,v:20},
+    {name:'user_eve',badge:'',count:'48K',token:'140M',quota:'$520',err:'1.9%',errBad:false,v:11}
+  ],
+  model:[
+    {name:'gpt-5.5',badge:'',count:'410K',token:'1.3B',quota:'$6,200',err:'1.5%',errBad:false,v:100},
+    {name:'claude-opus-4-8',badge:'',count:'285K',token:'910M',quota:'$4,100',err:'1.9%',errBad:false,v:72},
+    {name:'gemini-3.1-pro',badge:'',count:'190K',token:'580M',quota:'$1,400',err:'3.8%',errBad:false,v:46},
+    {name:'claude-sonnet-4-6',badge:'',count:'210K',token:'640M',quota:'$520',err:'1.1%',errBad:false,v:52},
+    {name:'gpt-image-2',badge:'',count:'85K',token:'12M',quota:'$260',err:'2.3%',errBad:false,v:22}
+  ],
+  token:[
+    {name:'生产-主令牌',badge:'sk-…a1b2',count:'680K',token:'2.1B',quota:'$7,800',err:'1.4%',errBad:false,v:100},
+    {name:'测试-令牌',badge:'sk-…c3d4',count:'210K',token:'640M',quota:'$2,400',err:'3.2%',errBad:false,v:31},
+    {name:'数据分析-令牌',badge:'sk-…e5f6',count:'150K',token:'480M',quota:'$1,500',err:'1.1%',errBad:false,v:19},
+    {name:'移动端-令牌',badge:'sk-…g7h8',count:'98K',token:'290M',quota:'$620',err:'2.6%',errBad:false,v:8},
+    {name:'临时-令牌',badge:'sk-…i9j0',count:'12K',token:'38M',quota:'$160',err:'8.4%',errBad:false,v:2}
+  ]
+};
+const metricLabel={count:'调用次数',token:'Token',quota:'消耗',err:'错误率'};
+let curDim='channel',curMetric='quota',drillItem=null;
+function setRange(el,r){document.querySelectorAll('.range-tab').forEach(t=>t.classList.remove('on'));el.classList.add('on');document.getElementById('range-label').textContent=r+' · 全部站点';toast('时间范围：'+r+'（全维度联动刷新）');render();}
+function setDim(d,el){curDim=d;document.querySelectorAll('.dim-tab').forEach(t=>t.classList.remove('on'));el.classList.add('on');drillItem=null;
+  const titles={channel:'渠道维度 · 排行',user:'用户维度 · 排行',token:'令牌维度 · 排行',model:'模型维度 · 排行',time:'时间趋势'};
+  document.getElementById('dim-title').textContent=titles[d];
+  document.getElementById('metric-switch').style.display=d==='time'?'flex':'flex';
+  render();}
+function setMetric(m,el){curMetric=m;document.querySelectorAll('.metric-opt').forEach(t=>t.classList.remove('on'));el.classList.add('on');render();}
+function render(){
+  const box=document.getElementById('dim-content');
+  if(curDim==='time'){box.innerHTML=renderTrend();return;}
+  const rows=data[curDim];
+  let h='<div class="rank">';
+  rows.forEach((r,i)=>{
+    const val=r[curMetric];
+    const isErr=curMetric==='err';
+    const barW=isErr?parseFloat(r.err):r.v;
+    const barColor=isErr&&r.errBad?'background:linear-gradient(90deg,#fca5a5,#dc2626)':'';
+    h+='<div class="rank-row" onclick="drill('+i+')"><div class="rank-no">'+(i+1)+'</div>'+
+      '<div class="rank-name">'+r.name+' <span class="badge">'+r.badge+'</span></div>'+
+      '<div class="rank-bar-wrap"><div class="rank-bar" style="width:'+barW+'%;'+barColor+'"></div><span class="rank-val">'+val+'</span></div>'+
+      '<div class="rank-err" style="color:'+(r.errBad?'#dc2626':'#94a3b8')+'">'+(isErr?'':('err '+r.err))+'</div></div>';
+    if(drillItem===i)h+=renderDrill(r);
+  });
+  h+='</div>';
+  box.innerHTML=h;
+}
+function renderDrill(r){
+  const head='<div class="drill"><div class="drill-head">下钻：'+r.name+' 的细分 <span class="drill-close" onclick="event.stopPropagation();drillItem=null;render();">✕</span></div>';
+  if(curDim==='token'){
+    // 令牌维度：展示 token 构成细分（数据源 logs.Other 缓存字段）
+    return head+'<div class="tok-kpis">'+
+      tokKpi('总消耗',r.quota,'#1e293b')+tokKpi('总 Token',r.token,'#2563eb')+
+      tokKpi('纯新输入','1.05B','#0891b2')+tokKpi('输出','520M','#7c3aed')+
+      tokKpi('缓存读','580M','#16a34a')+tokKpi('缓存写','62M','#ea580c')+
+      tokKpi('缓存读写比','9.4×','#16a34a')+tokKpi('缓存命中率','55%','#16a34a')+
+      '</div>'+
+      '<div class="drill-grid" style="margin-top:12px;">'+
+      '<div><div class="drill-sub">输入构成（prompt_tokens 拆解）</div>'+
+        miniBar('缓存读 cache_tokens',55)+miniBar('纯新输入',39)+miniBar('缓存写 cache_creation',6)+'</div>'+
+      '<div><div class="drill-sub">按模型分布</div>'+
+        miniBar('claude-opus-4-8',100)+miniBar('gpt-5.5',62)+miniBar('gemini-3.1-pro',30)+'</div>'+
+      '</div>'+
+      '<div class="drill-sub" style="margin-top:10px;">缓存读便宜、缓存写较贵——读写比越高越省钱。点细分可跳 BI 报表深挖 →</div></div>';
+  }
+  return head+
+    '<div class="drill-grid">'+
+    '<div><div class="drill-sub">按模型分布</div>'+
+      miniBar('gpt-5.5',100)+miniBar('claude-opus-4-8',68)+miniBar('gemini-3.1-pro',42)+'</div>'+
+    '<div><div class="drill-sub">错误码分布</div>'+
+      miniBar('200 成功',95)+miniBar('429 限流',3)+miniBar('503 不可用',2)+'</div>'+
+    '</div><div class="drill-sub" style="margin-top:10px;">点这些细分可继续跳 BI 报表深挖 →</div></div>';
+}
+function tokKpi(label,val,col){return '<div class="tok-kpi"><div class="tk-label">'+label+'</div><div class="tk-val" style="color:'+col+'">'+val+'</div></div>';}
+function miniBar(name,pct){return '<div class="mini-row"><span style="width:130px;">'+name+'</span><div class="mini-bar-wrap"><div class="mini-bar" style="width:'+pct+'%"></div></div><span style="width:38px;text-align:right;color:#64748b;">'+pct+'%</span></div>';}
+function drill(i){drillItem=drillItem===i?null:i;render();}
+function renderTrend(){
+  const pts1=[20,35,30,45,55,48,62],pts2=[5,8,6,12,9,7,4];
+  const w=700,h=180,max=70;
+  const line=(arr,col)=>{const step=w/(arr.length-1);return '<polyline fill="none" stroke="'+col+'" stroke-width="2.5" points="'+arr.map((v,i)=>(i*step)+','+(h-v/max*h)).join(' ')+'"/>'+arr.map((v,i)=>'<circle cx="'+(i*step)+'" cy="'+(h-v/max*h)+'" r="3" fill="'+col+'"/>').join('');};
+  const days=['周一','周二','周三','周四','周五','周六','今日'];
+  const step=w/6;
+  return '<div class="trend"><svg class="trend-svg" viewBox="0 0 '+w+' '+(h+24)+'" preserveAspectRatio="none">'+
+    line(pts1,'#2563eb')+line(pts2,'#dc2626')+
+    days.map((d,i)=>'<text x="'+(i*step)+'" y="'+(h+18)+'" font-size="11" fill="#94a3b8" text-anchor="middle">'+d+'</text>').join('')+
+    '</svg><div class="legend"><span><i style="background:#2563eb"></i>调用量(万次)</span><span><i style="background:#dc2626"></i>错误数(千次)</span></div></div>';
+}
+render();
+</script>
+</body>
+</html>
