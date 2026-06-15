@@ -1,0 +1,72 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>SQL 模板 - new-api ops</title>
+<link rel="stylesheet" href="/static/shell.css">
+<style>
+.toolbar{display:flex;gap:10px;margin-bottom:14px;align-items:center;}
+.toolbar select{padding:7px 10px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;}
+.toolbar button{padding:7px 14px;border-radius:8px;border:1px solid #2563eb;background:#2563eb;color:#fff;font-size:13px;cursor:pointer;}
+table{width:100%;border-collapse:collapse;font-size:13px;}
+th,td{padding:9px 12px;border-bottom:1px solid #f1f5f9;text-align:left;}
+th{color:#64748b;font-weight:600;}
+code{background:#f1f5f9;padding:1px 6px;border-radius:4px;font-size:12px;}
+.badge{padding:2px 9px;border-radius:20px;font-size:11px;font-weight:600;}
+.on{background:#dcfce7;color:#16a34a;}.off{background:#fee2e2;color:#dc2626;}
+.act{color:#2563eb;cursor:pointer;margin-right:10px;font-size:12px;}
+.drawer{position:fixed;top:0;right:-560px;width:560px;height:100vh;background:#fff;box-shadow:-2px 0 12px rgba(0,0,0,.1);transition:right .25s;padding:22px;overflow:auto;z-index:300;}
+.drawer.open{right:0;}
+.empty{padding:40px;text-align:center;color:#94a3b8;}
+</style></head><body>
+<div class="main">
+  <div class="page-header"><div class="page-title">SQL 模板</div>
+    <div class="page-sub">浏览/管理主站预置 SQL 模板（query/exec）</div></div>
+  <div class="toolbar"><select id="station"></select><button onclick="reload()">刷新</button></div>
+  <div class="card"><div class="card-body"><div id="grid"><div class="empty">加载中…</div></div></div></div>
+</div>
+<div class="drawer" id="drawer">
+  <h3 id="d-title">模板详情</h3>
+  <pre id="d-body" style="white-space:pre-wrap;font-size:12px;background:#f8fafc;padding:12px;border-radius:8px;"></pre>
+  <button class="act" onclick="closeDrawer()">关闭</button>
+</div>
+<script>
+async function loadStations(){
+  try{
+    const r=await fetch('/api/stations');const s=await r.json();
+    document.getElementById('station').innerHTML=(s.stations||[]).map(x=>`<option value="${x.id}">${x.name}</option>`).join('');
+  }catch(e){}
+  reload();
+}
+const st=()=>document.getElementById('station').value;
+function tprop(t,...keys){for(const k of keys){if(t[k]!==undefined)return t[k];}return '';}
+async function reload(){
+  const grid=document.getElementById('grid');grid.innerHTML='<div class="empty">加载中…</div>';
+  try{
+    const r=await fetch('/f/sqltpl/api/list?station='+st());const d=await r.json();
+    if(!r.ok){grid.innerHTML=`<div class="empty">${d.error||'加载失败'}（${d.station||''} ${d.code||''}）</div>`;return;}
+    const items=d.data||d.items||(Array.isArray(d)?d:[]);
+    if(!items.length){grid.innerHTML='<div class="empty">暂无模板</div>';return;}
+    grid.innerHTML=`<table><thead><tr><th>名称</th><th>类型</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody>${
+      items.map(t=>{const en=tprop(t,'enabled','Enabled');return `<tr>
+        <td><code>${tprop(t,'name','Name')}</code></td>
+        <td>${tprop(t,'db_op','DbOp')}</td>
+        <td>${tprop(t,'min_role','MinRole')}</td>
+        <td><span class="badge ${en?'on':'off'}">${en?'启用':'停用'}</span></td>
+        <td><span class="act" onclick="view('${tprop(t,'name','Name')}')">详情</span>
+            <span class="act" onclick="toggle('${tprop(t,'name','Name')}')">启停</span></td></tr>`;}).join('')}</tbody></table>`;
+  }catch(e){grid.innerHTML='<div class="empty">网络错误</div>';}
+}
+async function view(name){
+  const r=await fetch(`/f/sqltpl/api/get?station=${st()}&name=${encodeURIComponent(name)}`);const d=await r.json();
+  document.getElementById('d-title').textContent=name;
+  document.getElementById('d-body').textContent=JSON.stringify(d.data||d,null,2);
+  document.getElementById('drawer').classList.add('open');
+}
+function closeDrawer(){document.getElementById('drawer').classList.remove('open');}
+async function toggle(name){
+  if(!confirm(`确认切换模板 ${name} 的启停状态？`))return;
+  const r=await fetch(`/f/sqltpl/api/toggle?station=${st()}&name=${encodeURIComponent(name)}`,{method:'PATCH'});
+  if(!r.ok){const d=await r.json();alert(d.error||'操作失败');return;}
+  reload();
+}
+loadStations();
+</script></body></html>
