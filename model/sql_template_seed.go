@@ -137,6 +137,19 @@ func sqlTemplateSeedItems() []SqlTemplate {
 			MaxRows:     2000,
 			TimeoutMs:   5000,
 		},
+		{
+			Name: "report.error_count_by_channel",
+			DbOp: "query",
+			SqlText: "SELECT channel_id, COUNT(*) AS error_count " +
+				"FROM logs WHERE type = 5 AND created_at >= @from_sec " +
+				"GROUP BY channel_id ORDER BY error_count DESC LIMIT @limit",
+			ParamsSchema: `[{"name":"from_sec","type":"int64","required":true,"min":0},{"name":"limit","type":"int","required":false,"default":1000,"min":1,"max":2000}]`,
+			Description:  "ops-site 渠道页：按渠道统计指定时间窗(秒级 from_sec)内错误日志数",
+			MinRole:      10,
+			Enabled:      true,
+			MaxRows:      2000,
+			TimeoutMs:    5000,
+		},
 	}
 }
 
