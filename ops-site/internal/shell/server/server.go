@@ -34,6 +34,13 @@ type Server struct {
 	mux     *http.ServeMux
 	handler http.Handler
 	jobs    []jobs.Job
+	nav     []navItem // 已挂载 feature 的导航项（按挂载顺序）
+}
+
+// navItem 是侧栏/首页导航的一项。
+type navItem struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
 }
 
 // muxRouter 把 *http.ServeMux 适配成 shell.Router，按 feature 前缀挂载。
@@ -59,6 +66,8 @@ func New(opts Options) *Server {
 	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(mustStaticSub()))))
 	// 受保护的共享端点：站点下拉列表（仅 {id,name}，不含 SK），各 feature UI 复用。
 	s.mux.HandleFunc("GET /api/stations", s.stationsHandler)
+	// 受保护的共享端点：已启用功能导航（{id,title}），首页/侧栏据此渲染。
+	s.mux.HandleFunc("GET /api/features", s.featuresHandler)
 	// 按开关过滤挂载 Feature。
 	enabled := map[string]bool{}
 	for _, id := range opts.Features {
@@ -70,7 +79,10 @@ func New(opts Options) *Server {
 		}
 		f.Mount(muxRouter{mux: s.mux, prefix: "/f/" + f.ID()}, opts.Deps)
 		s.jobs = append(s.jobs, f.Jobs()...)
+		s.nav = append(s.nav, navItem{ID: f.ID(), Title: f.Title()})
 	}
+	// 首页：从已挂载 feature 自动生成导航。
+	s.mux.HandleFunc("GET /{$}", s.homeHandler)
 
 	s.handler = s.gate()
 	return s
@@ -105,6 +117,44 @@ func (s *Server) stationsHandler(w http.ResponseWriter, _ *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]any{"stations": out})
+}
+
+// featuresHandler 返回已启用功能导航 {id,title}。
+func (s *Server) featuresHandler(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"features": s.nav})
+}
+
+// homeHandler 渲染首页：从已挂载 feature 自动生成导航卡片。
+func (s *Server) homeHandler(w http.ResponseWriter, _ *http.Request) {
+	var sb strings.Builder
+	sb.WriteString(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">`)
+	sb.WriteString(`<meta name="viewport" content="width=device-width,initial-scale=1.0">`)
+	sb.WriteString(`<title>new-api 运维外壳</title><link rel="stylesheet" href="/static/shell.css">`)
+	sb.WriteString(`<style>.nav-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;padding:24px;}`)
+	sb.WriteString(`.nav-card{display:block;padding:20px;border:1px solid #e2e8f0;border-radius:12px;background:#fff;text-decoration:none;color:#1e293b;font-size:15px;font-weight:600;}`)
+	sb.WriteString(`.nav-card:hover{border-color:#2563eb;box-shadow:0 2px 8px rgba(37,99,235,.1);}`)
+	sb.WriteString(`.empty{padding:60px;text-align:center;color:#94a3b8;}</style></head><body>`)
+	sb.WriteString(`<div class="main"><div class="page-header"><div class="page-title">运维外壳</div>`)
+	sb.WriteString(`<div class="page-sub">多主站只读看板 + 受控操作</div></div>`)
+	if len(s.nav) == 0 {
+		sb.WriteString(`<div class="empty">未启用任何功能（设置 OPS_FEATURES）</div>`)
+	} else {
+		sb.WriteString(`<div class="nav-grid">`)
+		for _, n := range s.nav {
+			sb.WriteString(`<a class="nav-card" href="/f/` + n.ID + `/">` + htmlEscape(n.Title) + `</a>`)
+		}
+		sb.WriteString(`</div>`)
+	}
+	sb.WriteString(`</div></body></html>`)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(sb.String()))
+}
+
+// htmlEscape 转义导航标题，防注入。
+func htmlEscape(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+	return r.Replace(s)
 }
 
 // Jobs 返回所有已挂载 Feature 汇总的后台任务。

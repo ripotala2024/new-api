@@ -4,12 +4,12 @@ import "testing"
 
 func TestProviderOf(t *testing.T) {
 	cases := map[string]string{
-		"gpt-image-2":       "image",
-		"gpt-5.5":           "openai",
-		"claude-opus-4-8":   "claude",
-		"gemini-3.1-pro":    "gemini",
-		"custom-x":          "openai",
-		"deepseek-chat":     "openai",
+		"gpt-image-2":     "image",
+		"gpt-5.5":         "openai",
+		"claude-opus-4-8": "claude",
+		"gemini-3.1-pro":  "gemini",
+		"custom-x":        "openai",
+		"deepseek-chat":   "openai",
 	}
 	for model, want := range cases {
 		if got := providerOf(model); got != want {
