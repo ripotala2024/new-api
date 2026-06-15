@@ -1,0 +1,9 @@
+/* ops-site 全站设计语言基线，详见 mockups/_skeleton.html */
+:root { --bg: #0f1115; --fg: #e6e6e6; --accent: #4f8cff; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+a { color: var(--accent); text-decoration: none; }
+.ops-nav { display: flex; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #2a2e37; }
+.ops-main { padding: 16px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 8px 10px; border-bottom: 1px solid #2a2e37; text-align: left; }
