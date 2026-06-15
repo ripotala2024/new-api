@@ -1,0 +1,9 @@
+# 编译产物
+/bin/
+# 本地 SQLite 分库目录
+/data/
+# 运行期密钥与环境（真值不进 git）
+.env
+# 开发脚本运行期文件
+.ops-site.log
+.ops-site.pid
