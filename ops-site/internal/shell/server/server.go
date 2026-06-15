@@ -3,6 +3,7 @@ package server
 
 import (
 	"embed"
+	"encoding/json"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -33,6 +34,14 @@ type Server struct {
 	mux     *http.ServeMux
 	handler http.Handler
 	jobs    []jobs.Job
+	nav     []navItem // 已启用 feature 的导航项（保序）
+}
+
+// navItem 是侧栏导航项（暴露给 /api/nav）。
+type navItem struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Path  string `json:"path"`
 }
 
 // muxRouter 把 *http.ServeMux 适配成 shell.Router，按 feature 前缀挂载。
@@ -67,10 +76,51 @@ func New(opts Options) *Server {
 		}
 		f.Mount(muxRouter{mux: s.mux, prefix: "/f/" + f.ID()}, opts.Deps)
 		s.jobs = append(s.jobs, f.Jobs()...)
+		s.nav = append(s.nav, navItem{ID: f.ID(), Title: f.Title(), Path: "/f/" + f.ID() + "/"})
 	}
+
+	// 外壳级 API 与首页重定向（受 gate 保护）。
+	s.mux.HandleFunc("GET /api/nav", s.handleNav)
+	s.mux.HandleFunc("GET /api/stations", s.handleStations)
+	s.mux.HandleFunc("GET /{$}", s.handleRoot)
 
 	s.handler = s.gate()
 	return s
+}
+
+// handleNav 返回已启用 feature 的导航列表（保序）。
+func (s *Server) handleNav(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, s.nav)
+}
+
+// handleStations 返回站点注册表（id+name），供各 feature 的站点切换器复用。
+func (s *Server) handleStations(w http.ResponseWriter, _ *http.Request) {
+	type st struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	out := []st{}
+	if s.opts.Deps.Stations != nil {
+		for _, x := range s.opts.Deps.Stations.All() {
+			out = append(out, st{ID: x.ID, Name: x.Name})
+		}
+	}
+	writeJSON(w, out)
+}
+
+// handleRoot 把 / 重定向到首个启用的 feature；无 feature 时返回提示页。
+func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
+	if len(s.nav) > 0 {
+		http.Redirect(w, r, s.nav[0].Path, http.StatusFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(`<!doctype html><meta charset="utf-8"><p>未启用任何功能模块（OPS_FEATURES 为空）。</p>`))
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(v)
 }
 
 // gate 包一层中间件：/login 与 /static/ 放行，其余过 Auth.Require。
