@@ -3,6 +3,7 @@ package server
 
 import (
 	"embed"
+	"encoding/json"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -56,6 +57,8 @@ func New(opts Options) *Server {
 	// 公开路由：登录、静态资源。
 	s.mux.HandleFunc("/login", opts.Auth.LoginHandler(opts.AdminUser, opts.AdminPass))
 	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(mustStaticSub()))))
+	// 受保护的共享端点：站点下拉列表（仅 {id,name}，不含 SK），各 feature UI 复用。
+	s.mux.HandleFunc("GET /api/stations", s.stationsHandler)
 	// 按开关过滤挂载 Feature。
 	enabled := map[string]bool{}
 	for _, id := range opts.Features {
@@ -87,6 +90,22 @@ func (s *Server) gate() http.Handler {
 
 // Handler 返回装配好的顶层 http.Handler。
 func (s *Server) Handler() http.Handler { return s.handler }
+
+// stationsHandler 返回站点下拉列表 {id,name}，绝不泄露 SK/base_url。
+func (s *Server) stationsHandler(w http.ResponseWriter, _ *http.Request) {
+	type stationView struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	out := []stationView{}
+	if s.opts.Deps.Stations != nil {
+		for _, st := range s.opts.Deps.Stations.All() {
+			out = append(out, stationView{ID: st.ID, Name: st.Name})
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"stations": out})
+}
 
 // Jobs 返回所有已挂载 Feature 汇总的后台任务。
 func (s *Server) Jobs() []jobs.Job { return s.jobs }
