@@ -220,7 +220,7 @@ type Job struct {
 
 | 功能 | 类别 | 处置 | 说明 |
 |---|---|---|---|
-| **channel** 渠道 | 薄客户端 | 保留(P1 试点) | 列表/详情/diff 走 `channels_list_all`；禁用/恢复走 adminREST。**恢复 = 人工降级恢复入口，重要性上升** |
+| **channel** 渠道 | 薄客户端 | 保留(P1 试点) | 列表/详情/diff 走 `channels_list_all`；禁用/恢复走 adminREST。**恢复 = 人工降级恢复入口**。**列表内联"最近错误数"列 + 时间窗切换（1h/3h/12h/24h/自定义），见 §7.6** |
 | **report/BI** 报表 | 薄客户端 | 保留+强化 | 渠道日志统计分析（消费 TopN/错误率/按模型按渠道）。**报错大屏并入此处**，走 `report.*` 模板 |
 | **maintenance** 维护 | 薄客户端 | 保留 | 清理旧 logs/quota，走 `maintenance.*` |
 | **sql-templates** 模板 | 薄客户端 | 保留 | 浏览/管理 SQL 模板 |
@@ -281,7 +281,30 @@ balance_history -- 历史
 - **无本地库、无 SK、无后台 job**——纯静态配置 + iframe 容器。改站点改 yaml 即可。
 - 注意：iframe 内嵌依赖目标站点未禁止被嵌（X-Frame-Options/CSP frame-ancestors）；若某站禁嵌，降级为新标签页打开链接。
 
+### 7.6 渠道页错误数 + 时间窗（P1 范式，已 mockup 确认）
+
+渠道列表内联展示每渠道"最近错误数"，并支持时间窗切换。这是日志驱动降级（§7.4）的**前台可视化**，与后台 job 共用同一数据源。
+
+- **数据源**：主站 `logs` 表，`type = 5`(LogTypeError) + `channel_id`(索引) + `created_at`(毫秒，索引)。只需 query 权限，不需 relay。
+- **时间窗**：前端传 `cutoff_ms = now - Nh`(1/3/12/24h) 或自定义起点，重查即切窗口。
+- **聚合列**：渠道列表每行显示该窗口内错误 count，彩色分级（0 灰 / <10 黄 / <50 橙 / ≥50 红）。点 count 看明细。
+- **新增 SQL 模板**（需 seed 到主站 `model/sql_template_seed.go`）：
+
+  ```sql
+  -- report.error_count_by_channel（新增，query，MinRole 10）
+  SELECT channel_id, channel_name, COUNT(*) AS error_count
+  FROM logs WHERE type = 5 AND created_at >= @cutoff_ms
+  GROUP BY channel_id, channel_name ORDER BY error_count DESC
+  -- params: cutoff_ms int64 required
+  ```
+
+- **明细**：复用现有 `report.error_logs_recent`，带 `channel_id` 过滤（注：现模板未含 channel_id 入参，需补一个可选 `channel_id` 参数，或新增带过滤的变体）。
+- **联动**：切 station 或切时间窗 → 整页重查；错误总数卡片、表头窗口标注同步更新。
+
+> P1 验收纳入此特性。mockup 已确认：`.superpowers/brainstorm/44884-1781526225/content/channel-page-v2.html`。
+
 ---
+
 
 ## 8. 本地存储
 
@@ -323,7 +346,7 @@ balance_history -- 历史
 | 阶段 | 验收标准（达成才算完） |
 |---|---|
 | **P0 外壳骨架** | config 加载(.env+stations.yaml)、HMAC 登录、空 Feature 挂载、interval jobs 调度器、`Deps.LocalDB`、notify 钉钉组件、Dockerfile+启停脚本 跑通；`go build` + 外壳单测绿；旧 `internal/`→`_legacy/` 完成且新代码独立编译 |
-| **P1 渠道试点** | 渠道列表走 `channels_list_all`、禁用/恢复走 adminREST，全链路打通；station 下拉切换生效；复用 prototypes 视觉层；mock 主站单测绿。**这是"注册表+SK+薄客户端+vanilla UI"范式样板** |
+| **P1 渠道试点** | 渠道列表走 `channels_list_all`、禁用/恢复走 adminREST，全链路打通；station 下拉切换生效；**渠道列表内联错误数列 + 时间窗切换（新增 `report.error_count_by_channel` 模板已 seed）**；复用 prototypes 视觉层；mock 主站单测绿。**这是"注册表+SK+薄客户端+vanilla UI"范式样板** |
 | **P2 薄客户端复制** | report/BI（含报错大屏并入）、sql-templates、maintenance、modeltest（极简零持久化）按 P1 范式落地；各自 mock 单测绿 |
 | **P3 有状态迁移** | balance（登记表+查余额 job+钉钉告警）→ logdegrade（读日志+规则引擎+自动禁用+钉钉，只禁不恢复）→ alert(钉钉共享组件)；**logdegrade 窗口判定 + balance 阈值去重 行为与 _legacy 一致（强制）**；本地库分库；jobs 注册生效；dashboard→渠道健康总览 |
 | **P4 收尾** | `rm -rf internal/_legacy web/`；portal yaml 配置 + iframe 页（P2 随薄客户端落地）；重写 `ops-site/CLAUDE.md` 10 铁律（**`new-api`/`QuantumNous` 品牌标识按 Rule 5 原样保留**）；更新 CHANGELOG；全量编译+测试绿 |
