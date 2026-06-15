@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
@@ -74,5 +75,40 @@ func TestListMergesErrorCount(t *testing.T) {
 	}
 	if _, ok := p["from_sec"]; !ok {
 		t.Errorf("expected from_sec param, got %v", p)
+	}
+}
+
+func TestDisableEnableChannel(t *testing.T) {
+	fu := &fakeUpstream{}
+	h := New(func(string) upstream.Upstream { return fu })
+
+	// 禁用
+	req := httptest.NewRequest(http.MethodPost, "/f/channel/api/disable?station=cn", strings.NewReader(`{"id":7}`))
+	rec := httptest.NewRecorder()
+	h.Disable(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable code = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 恢复（= 人工降级恢复入口）
+	req2 := httptest.NewRequest(http.MethodPost, "/f/channel/api/enable?station=cn", strings.NewReader(`{"id":7}`))
+	rec2 := httptest.NewRecorder()
+	h.Enable(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("enable code = %d", rec2.Code)
+	}
+}
+
+func TestDisableUpstreamErrorPropagates(t *testing.T) {
+	fu := &fakeUpstream{disableErr: &upstream.UpstreamError{Station: "cn", Code: "401", Msg: "SK 失效"}}
+	h := New(func(string) upstream.Upstream { return fu })
+	req := httptest.NewRequest(http.MethodPost, "/f/channel/api/disable?station=cn", strings.NewReader(`{"id":7}`))
+	rec := httptest.NewRecorder()
+	h.Disable(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("code = %d, want 502", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "SK 失效") {
+		t.Errorf("body should surface upstream msg, got %s", rec.Body.String())
 	}
 }
