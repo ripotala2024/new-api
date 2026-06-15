@@ -1,23 +1,9 @@
 # ============================================================
-# Stage 1: 编译前端 (oven/bun)
+# Stage 1: 编译 Go 二进制 (golang:alpine + 中国镜像)
+# 纯 Go 外壳：静态资源走 embed，无前端构建阶段。
 # ============================================================
-FROM oven/bun:latest AS frontend-builder
+FROM golang:alpine AS builder
 
-WORKDIR /build
-
-# 拷贝前端源码
-COPY web/package.json web/bun.lock ./
-RUN bun install --frozen-lockfile
-
-COPY web/ ./
-RUN bun run build
-
-# ============================================================
-# Stage 2: 编译 Go 二进制 (golang:alpine + 中国镜像)
-# ============================================================
-FROM golang:alpine AS backend-builder
-
-# 配置中国镜像加速
 ENV GOPROXY=https://goproxy.cn,direct \
     GO111MODULE=on \
     CGO_ENABLED=0 \
@@ -26,37 +12,36 @@ ENV GOPROXY=https://goproxy.cn,direct \
 
 WORKDIR /build
 
-# 拷贝 Go 模块文件并下载依赖
+# 先拷模块文件下载依赖，利用 layer 缓存
 COPY go.mod go.sum ./
 RUN go mod download
 
-# 拷贝后端源码
+# 拷后端源码（static 经 //go:embed 打进二进制）
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 
-# 从前端构建阶段拷贝打包产物
-COPY --from=frontend-builder /build/dist ./internal/server/web_dist
-
-# 编译二进制（精简体积）
 RUN go build -ldflags "-s -w" -o ops-site ./cmd/ops-site
 
 # ============================================================
-# Stage 3: 运行时镜像 (debian:bookworm-slim)
+# Stage 2: 运行时镜像 (debian:bookworm-slim)
 # ============================================================
 FROM debian:bookworm-slim
 
-# 安装 CA 证书（支持 HTTPS）
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-# 拷贝编译好的二进制
-COPY --from=backend-builder /build/ops-site /ops-site
+# 二进制 + 主站注册表（SK 真值经环境变量注入，不进镜像）
+COPY --from=builder /build/ops-site /app/ops-site
+COPY stations.yaml /app/stations.yaml
 
-# 暴露端口
-EXPOSE 3001
+# 本地 SQLite 分库目录
+VOLUME ["/app/data"]
 
-# 启动入口
-ENTRYPOINT ["/ops-site"]
+EXPOSE 3002
+
+# 默认启动 serve；--env 缺省读进程环境变量
+ENTRYPOINT ["/app/ops-site"]
+CMD ["serve", "--stations", "/app/stations.yaml"]
