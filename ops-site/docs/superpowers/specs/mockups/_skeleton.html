@@ -1,0 +1,117 @@
+<h2>统一页面骨架（从 6 张原型提炼）</h2>
+<p class="subtitle">这是要作为全站基线的页面结构。看分区和顺序对不对。下方可点选。</p>
+
+<style>
+  .proto { font-family:'Noto Sans SC',sans-serif; }
+  .skel { display:flex; border:1px solid #e2e8f0; border-radius:12px; overflow:hidden; background:#f0f4f8; }
+  .sb { width:150px; background:#fff; border-right:1px solid #e2e8f0; padding:14px 0; }
+  .sb .logo { display:flex; gap:8px; align-items:center; padding:0 14px 12px; border-bottom:1px solid #e2e8f0; margin-bottom:10px;}
+  .sb .logo .ic { width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#2563eb,#1d4ed8);}
+  .sb .logo b { font-size:12px;color:#1e293b;}
+  .sb .ni { padding:8px 14px; font-size:12px; color:#64748b; }
+  .sb .ni.on { color:#2563eb; background:rgba(37,99,235,.1); border-left:3px solid #2563eb; font-weight:600;}
+  .col { flex:1; display:flex; flex-direction:column; }
+  .tb { height:44px; background:#fff; border-bottom:1px solid #e2e8f0; display:flex; align-items:center; justify-content:space-between; padding:0 16px;}
+  .tb b { font-size:13px; color:#1e293b;}
+  .tb .av { width:26px;height:26px;border-radius:50%;background:linear-gradient(135deg,#2563eb,#7c3aed);}
+  .body { padding:16px; display:flex; flex-direction:column; gap:12px; }
+  .ph { display:flex; justify-content:space-between; align-items:flex-start;}
+  .ph .t { font-size:16px; font-weight:700; color:#0f172a;}
+  .ph .s { font-size:11px; color:#64748b;}
+  .ph .btn { background:#2563eb;color:#fff;font-size:11px;padding:6px 12px;border-radius:7px;}
+  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:10px;}
+  .sc { background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px;}
+  .sc.act { border-color:#2563eb; box-shadow:0 0 0 3px rgba(37,99,235,.12);}
+  .sc .l { font-size:10px;color:#64748b;}
+  .sc .v { font-size:20px;font-weight:700;color:#1e293b;margin-top:4px;}
+  .fb { background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;display:flex;gap:8px;align-items:center;}
+  .fb .inp { background:#f8fafc;border:1px solid #e2e8f0;border-radius:7px;height:28px;width:160px;}
+  .fb .tab { font-size:11px;padding:5px 12px;border:1px solid #e2e8f0;border-radius:6px;color:#64748b;}
+  .fb .tab.on { background:#2563eb;color:#fff;border-color:#2563eb;}
+  .fb .sel { font-size:11px;padding:5px 12px;border:1px solid #e2e8f0;border-radius:7px;color:#374151;background:#fff;}
+  .tc { background:#fff;border:1px solid #e2e8f0;border-radius:10px;}
+  .tch { padding:10px 14px;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;}
+  .tch b { font-size:12px;color:#1e293b;}
+  .tch .cnt { font-size:11px;color:#64748b;}
+  .trh { display:flex; background:#f8fafc; padding:8px 14px; border-bottom:1px solid #e2e8f0; gap:10px;}
+  .trh span { font-size:10px;color:#64748b;flex:1;}
+  .trh span.sort::after { content:' ↕'; color:#94a3b8;}
+  .tr { display:flex; padding:10px 14px; border-bottom:1px solid #f1f5f9; gap:10px; align-items:center;}
+  .tr span { font-size:11px;color:#1e293b;flex:1;}
+  .bdg { font-size:10px;padding:2px 8px;border-radius:20px;background:#dcfce7;color:#16a34a;}
+  .pg { padding:10px 14px; display:flex; justify-content:space-between; align-items:center;}
+  .pg .info { font-size:11px;color:#64748b;}
+  .pg .pages { display:flex; gap:4px;}
+  .pg .pages i { width:24px;height:24px;border:1px solid #e2e8f0;border-radius:6px;font-size:10px;display:flex;align-items:center;justify-content:center;color:#64748b;font-style:normal;}
+  .pg .pages i.on { background:#2563eb;color:#fff;border-color:#2563eb;}
+  .tag { font-size:10px;padding:1px 6px;border-radius:5px;}
+  .anno { font-size:11px;color:#2563eb;font-weight:600;margin:2px 0 -4px;}
+</style>
+
+<div class="proto">
+<div class="skel">
+  <div class="sb">
+    <div class="logo"><div class="ic"></div><b>运管平台</b></div>
+    <div class="ni">渠道报错大屏</div>
+    <div class="ni">渠道余额监控</div>
+    <div class="ni on">渠道管理</div>
+    <div class="ni">号池入口</div>
+    <div class="ni">模型测试</div>
+    <div class="ni">令牌管理</div>
+  </div>
+  <div class="col">
+    <div class="tb"><b>渠道管理</b><div style="display:flex;gap:10px;align-items:center"><span style="font-size:11px;color:#64748b">2026-06-08 14:30</span><div class="av"></div></div></div>
+    <div class="body">
+      <div class="anno">① 页头：标题 + 副标题 + 主操作按钮</div>
+      <div class="ph">
+        <div><div class="t">渠道管理</div><div class="s">统一管理上游 AI 渠道</div></div>
+        <div class="btn">+ 新建渠道</div>
+      </div>
+      <div class="anno">② StatCard 行：点击即筛选（蓝框=选中态）</div>
+      <div class="stats">
+        <div class="sc act"><div class="l">全部渠道</div><div class="v">128</div></div>
+        <div class="sc"><div class="l">已启用</div><div class="v">96</div></div>
+        <div class="sc"><div class="l">已禁用</div><div class="v">28</div></div>
+        <div class="sc"><div class="l">异常</div><div class="v">4</div></div>
+      </div>
+      <div class="anno">③ FilterBar：搜索框 + Tab 切换 + 下拉筛选</div>
+      <div class="fb">
+        <div class="inp"></div>
+        <div class="tab on">全部</div><div class="tab">启用</div><div class="tab">禁用</div>
+        <div class="sel">类型 ▾</div><div class="sel">分组 ▾</div>
+      </div>
+      <div class="anno">④ 表格：表头可排序(↕) + 状态徽章 + 行操作</div>
+      <div class="tc">
+        <div class="tch"><b>渠道列表</b><span class="cnt">共 128 条</span></div>
+        <div class="trh"><span>名称</span><span class="sort">类型</span><span class="sort">状态</span><span class="sort">响应</span><span>操作</span></div>
+        <div class="tr"><span style="font-weight:600">OpenAI-主</span><span><i class="tag" style="background:#f0fdf4;color:#16a34a">OpenAI</i></span><span><i class="bdg">正常</i></span><span>312ms</span><span style="color:#2563eb">编辑·探活</span></div>
+        <div class="tr"><span style="font-weight:600">Claude-备</span><span><i class="tag" style="background:#fdf4ff;color:#9333ea">Claude</i></span><span><i class="bdg">正常</i></span><span>540ms</span><span style="color:#2563eb">编辑·探活</span></div>
+        <div class="tr"><span style="font-weight:600">Azure-东亚</span><span><i class="tag" style="background:#eff6ff;color:#2563eb">Azure</i></span><span><i class="bdg" style="background:#fee2e2;color:#dc2626">异常</i></span><span>—</span><span style="color:#2563eb">编辑·探活</span></div>
+        <div class="anno" style="padding:0 14px">⑤ 分页：左信息 + 右页码（替代当前的虚拟滚动）</div>
+        <div class="pg">
+          <div class="info">显示 1-50 / 共 128 条</div>
+          <div class="pages"><i>‹</i><i class="on">1</i><i>2</i><i>3</i><i>›</i></div>
+        </div>
+      </div>
+      <div class="anno">⑥ 全局：右上角 Toast（已有 sonner）+ 模态确认框 + 详情抽屉（点行名/操作弹出）</div>
+    </div>
+  </div>
+</div>
+</div>
+
+<div class="options">
+  <div class="option" data-choice="approve" onclick="toggleSelect(this)">
+    <div class="letter">A</div>
+    <div class="content">
+      <h3>这个骨架对，全站照此统一</h3>
+      <p>六个分区（页头→StatCard→FilterBar→可排序表格→分页→全局反馈）作为基线，各页按数据差异填充</p>
+    </div>
+  </div>
+  <div class="option" data-choice="adjust" onclick="toggleSelect(this)">
+    <div class="letter">B</div>
+    <div class="content">
+      <h3>大方向对，但有分区要调</h3>
+      <p>在终端告诉我哪一块要改（比如 StatCard 不要点击筛选、或分页要换成无限滚动）</p>
+    </div>
+  </div>
+</div>

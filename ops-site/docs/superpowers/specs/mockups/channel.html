@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>渠道页范式 v2 - 加错误数+时间窗</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box;}
+body{font-family:"Noto Sans SC",sans-serif;background:#f0f4f8;color:#1e293b;display:flex;min-height:100vh;}
+.sidebar{width:220px;background:#fff;border-right:1px solid #e2e8f0;display:flex;flex-direction:column;position:fixed;top:0;left:0;height:100vh;z-index:100;}
+.sidebar-logo{padding:18px 22px;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;gap:10px;}
+.logo-icon{width:34px;height:34px;background:linear-gradient(135deg,#2563eb,#1d4ed8);border-radius:8px;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:15px;}
+.logo-text{font-size:14px;font-weight:600;}
+.logo-sub{font-size:11px;color:#64748b;margin-top:2px;}
+.nav-section{padding:12px 0;flex:1;overflow-y:auto;}
+.nav-group-label{font-size:11px;color:#94a3b8;font-weight:600;padding:8px 22px 4px;text-transform:uppercase;letter-spacing:.5px;}
+.nav-item{display:flex;align-items:center;gap:10px;padding:10px 22px;cursor:pointer;color:#64748b;font-size:13px;font-weight:500;position:relative;}
+.nav-item:hover{background:rgba(37,99,235,.08);color:#1e293b;}
+.nav-item.active{background:rgba(37,99,235,.1);color:#2563eb;font-weight:600;}
+.nav-item.active::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:#2563eb;border-radius:0 2px 2px 0;}
+.nav-ico{width:16px;text-align:center;}
+.topbar{position:fixed;top:0;left:220px;right:0;height:56px;background:#fff;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;padding:0 22px;z-index:99;}
+.topbar-left{display:flex;align-items:center;gap:14px;}
+.topbar-title{font-size:15px;font-weight:600;}
+.station-switch{display:flex;align-items:center;gap:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:5px 8px 5px 12px;}
+.station-switch .dot{width:8px;height:8px;border-radius:50%;background:#16a34a;}
+.station-switch select{border:none;background:transparent;font-family:inherit;font-size:13px;font-weight:600;color:#1e293b;cursor:pointer;outline:none;padding-right:4px;}
+.station-tag{font-size:11px;color:#64748b;background:#eef2ff;padding:2px 7px;border-radius:5px;}
+.topbar-right{display:flex;align-items:center;gap:14px;}
+.avatar{width:30px;height:30px;background:linear-gradient(135deg,#2563eb,#7c3aed);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;color:#fff;}
+.main{margin-left:220px;margin-top:56px;padding:22px;width:calc(100% - 220px);}
+.page-header{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:18px;}
+.page-title{font-size:19px;font-weight:700;color:#0f172a;}
+.page-sub{font-size:13px;color:#64748b;margin-top:3px;}
+.btn{padding:8px 15px;border-radius:8px;font-size:13px;font-weight:500;cursor:pointer;border:none;display:inline-flex;align-items:center;gap:6px;font-family:inherit;}
+.btn-primary{background:#2563eb;color:#fff;}
+.btn-outline{background:#fff;color:#374151;border:1px solid #e2e8f0;}
+.stats-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:18px;}
+.stat-card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;cursor:pointer;}
+.stat-card.active{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.12);}
+.stat-label{font-size:12px;color:#64748b;margin-bottom:6px;}
+.stat-value{font-size:24px;font-weight:700;}
+.filter-bar{background:#fff;border-radius:12px;padding:12px 18px;border:1px solid #e2e8f0;margin-bottom:14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+.search-input{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:7px 12px;font-size:13px;font-family:inherit;outline:none;width:200px;}
+.btn-tab{padding:5px 13px;border-radius:6px;border:1px solid #e2e8f0;background:#fff;color:#64748b;font-size:13px;cursor:pointer;font-family:inherit;}
+.btn-tab.active{background:#2563eb;border-color:#2563eb;color:#fff;}
+/* —— 时间窗切换器（本次新增重点）—— */
+.win-bar{display:flex;align-items:center;gap:8px;margin-left:auto;}
+.win-label{font-size:12px;color:#64748b;}
+.win-group{display:flex;gap:3px;background:#f1f5f9;padding:3px;border-radius:8px;}
+.win-btn{padding:5px 12px;border-radius:6px;border:none;background:transparent;color:#64748b;font-size:12px;font-weight:500;cursor:pointer;font-family:inherit;}
+.win-btn.active{background:#fff;color:#2563eb;font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.08);}
+.win-custom{font-size:12px;color:#64748b;border:1px solid #e2e8f0;border-radius:6px;padding:5px 10px;cursor:pointer;background:#fff;font-family:inherit;}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;}
+.table-header{padding:13px 18px;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;}
+.table-title{font-size:14px;font-weight:600;}
+.table-count{font-size:12px;color:#64748b;}
+table{width:100%;border-collapse:collapse;}
+th{padding:10px 16px;text-align:left;font-size:12px;color:#64748b;font-weight:500;border-bottom:1px solid #e2e8f0;background:#f8fafc;white-space:nowrap;}
+td{padding:11px 16px;font-size:13px;border-bottom:1px solid #f1f5f9;}
+tr:last-child td{border-bottom:none;}
+tr:hover td{background:#f8fafc;}
+.ch-name{font-weight:600;cursor:pointer;}
+.ch-name:hover{color:#2563eb;}
+.type-tag{display:inline-flex;padding:3px 8px;border-radius:6px;font-size:11px;font-weight:600;}
+.type-openai{background:#f0fdf4;color:#16a34a;}
+.type-claude{background:#fdf4ff;color:#9333ea;}
+.type-azure{background:#eff6ff;color:#2563eb;}
+.status-dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:5px;}
+.badge{display:inline-flex;align-items:center;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:600;}
+.badge-green{background:#dcfce7;color:#16a34a;}
+.badge-red{background:#fee2e2;color:#dc2626;}
+/* —— 错误数 pill（本次新增重点）—— */
+.err-pill{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:20px;font-size:12px;font-weight:700;cursor:pointer;font-variant-numeric:tabular-nums;}
+.err-0{background:#f1f5f9;color:#94a3b8;font-weight:500;}
+.err-low{background:#fef9c3;color:#ca8a04;}
+.err-mid{background:#ffedd5;color:#ea580c;}
+.err-high{background:#fee2e2;color:#dc2626;}
+.err-pill:hover{filter:brightness(.95);}
+.btn-sm{padding:5px 10px;font-size:12px;border-radius:6px;cursor:pointer;border:none;font-family:inherit;margin-right:4px;}
+.btn-disable{background:#fee2e2;color:#dc2626;}
+.btn-enable{background:#dcfce7;color:#16a34a;}
+.btn-log{background:#f1f5f9;color:#64748b;}
+.auto-tag{font-size:10px;color:#ea580c;background:#fff7ed;padding:1px 6px;border-radius:4px;margin-left:6px;}
+.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:1000;display:none;align-items:center;justify-content:center;}
+.modal-overlay.show{display:flex;}
+.modal{background:#fff;border-radius:16px;width:100%;max-width:560px;box-shadow:0 20px 60px rgba(0,0,0,.15);}
+.modal-header{padding:18px 22px 14px;border-bottom:1px solid #e2e8f0;font-size:16px;font-weight:700;}
+.modal-body{padding:18px 22px;font-size:14px;color:#374151;line-height:1.6;}
+.modal-body .hl{font-weight:600;color:#0f172a;}
+.modal-body .warn{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:12px;padding:10px 12px;border-radius:8px;margin-top:12px;}
+.modal-footer{padding:14px 22px;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:10px;}
+.errlog-item{padding:8px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;}
+.errlog-item .t{color:#94a3b8;margin-right:8px;}
+.errlog-item .c{color:#dc2626;}
+.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#0f172a;color:#fff;padding:11px 20px;border-radius:10px;font-size:13px;z-index:2000;opacity:0;transition:opacity .25s;pointer-events:none;}
+.toast.show{opacity:1;}
+.note{position:fixed;top:64px;right:18px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:12px;padding:8px 12px;border-radius:8px;max-width:280px;z-index:200;line-height:1.5;}
+</style>
+</head>
+<body>
+<div class="sidebar">
+  <div class="sidebar-logo"><div class="logo-icon">N</div><div><div class="logo-text">运维管理平台</div><div class="logo-sub">new-api ops</div></div></div>
+  <div class="nav-section">
+    <div class="nav-group-label">渠道</div>
+    <div class="nav-item active"><span class="nav-ico">▤</span>渠道管理</div>
+    <div class="nav-item"><span class="nav-ico">▦</span>渠道健康总览</div>
+    <div class="nav-group-label">监控</div>
+    <div class="nav-item"><span class="nav-ico">◷</span>余额监控</div>
+    <div class="nav-item"><span class="nav-ico">⚠</span>日志降级规则</div>
+    <div class="nav-group-label">报表</div>
+    <div class="nav-item"><span class="nav-ico">▣</span>BI 报表</div>
+    <div class="nav-item"><span class="nav-ico">⚙</span>模型测试</div>
+  </div>
+</div>
+
+<div class="topbar">
+  <div class="topbar-left">
+    <div class="topbar-title">渠道管理</div>
+    <div class="station-switch">
+      <span class="dot"></span>
+      <select id="stationSel" onchange="switchStation()">
+        <option value="cn">国内模型总站</option>
+        <option value="us">国外模型总站</option>
+      </select>
+      <span class="station-tag" id="stationTag">cn</span>
+    </div>
+  </div>
+  <div class="topbar-right"><span style="font-size:12px;color:#64748b;">admin</span><div class="avatar">A</div></div>
+</div>
+
+<div class="main">
+  <div class="page-header">
+    <div>
+      <div class="page-title">渠道管理</div>
+      <div class="page-sub">当前主站：<span id="stationName" style="font-weight:600;color:#2563eb;">国内模型总站</span> · 错误数来自 <code>logs (type=5)</code> 按渠道聚合</div>
+    </div>
+    <button class="btn btn-outline" onclick="toast('已刷新（mockup）')">↻ 刷新</button>
+  </div>
+
+  <div class="stats-grid">
+    <div class="stat-card active"><div class="stat-label">渠道总数</div><div class="stat-value" id="s-total">48</div></div>
+    <div class="stat-card"><div class="stat-label">启用中</div><div class="stat-value" style="color:#16a34a;" id="s-on">42</div></div>
+    <div class="stat-card"><div class="stat-label">已禁用</div><div class="stat-value" style="color:#dc2626;" id="s-off">6</div></div>
+    <div class="stat-card"><div class="stat-label" id="s-err-label">错误总数（近1h）</div><div class="stat-value" style="color:#ea580c;" id="s-err">87</div></div>
+  </div>
+
+  <div class="filter-bar">
+    <input class="search-input" placeholder="搜索渠道名 / ID / 模型…">
+    <div style="display:flex;gap:4px;">
+      <button class="btn-tab active">全部</button>
+      <button class="btn-tab">启用</button>
+      <button class="btn-tab">已禁用</button>
+      <button class="btn-tab">有错误</button>
+    </div>
+    <!-- 时间窗切换器 -->
+    <div class="win-bar">
+      <span class="win-label">错误统计窗口</span>
+      <div class="win-group">
+        <button class="win-btn active" data-h="1" onclick="switchWin(this,1)">近1h</button>
+        <button class="win-btn" data-h="3" onclick="switchWin(this,3)">近3h</button>
+        <button class="win-btn" data-h="12" onclick="switchWin(this,12)">近12h</button>
+        <button class="win-btn" data-h="24" onclick="switchWin(this,24)">近24h</button>
+      </div>
+      <button class="win-custom" onclick="toast('自定义时间范围选择器（mockup）：传任意起止 cutoff_ms')">自定义…</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="table-header">
+      <div class="table-title">渠道列表</div>
+      <div class="table-count" id="rowcount">共 4 条（示例）</div>
+    </div>
+    <table>
+      <thead><tr>
+        <th>ID</th><th>渠道名</th><th>类型</th><th>状态</th>
+        <th>最近错误数 <span id="th-win" style="color:#ea580c;">(近1h)</span></th>
+        <th>优先级</th><th style="text-align:right;">操作</th>
+      </tr></thead>
+      <tbody id="tbody">
+        <tr data-name="OpenAI 主力" data-status="on" data-err="2,5,18,40">
+          <td>#12</td><td><span class="ch-name">OpenAI 主力</span></td>
+          <td><span class="type-tag type-openai">OpenAI</span></td>
+          <td><span class="status-dot" style="background:#16a34a;"></span><span class="badge badge-green">启用</span></td>
+          <td class="errcell"></td>
+          <td>100</td>
+          <td style="text-align:right;"><button class="btn-sm btn-log" onclick="toast('日志（mockup）')">日志</button><button class="btn-sm btn-disable" onclick="askDisable(this)">禁用</button></td>
+        </tr>
+        <tr data-name="Claude 备用" data-status="on" data-err="0,1,3,9">
+          <td>#27</td><td><span class="ch-name">Claude 备用</span></td>
+          <td><span class="type-tag type-claude">Claude</span></td>
+          <td><span class="status-dot" style="background:#16a34a;"></span><span class="badge badge-green">启用</span></td>
+          <td class="errcell"></td>
+          <td>80</td>
+          <td style="text-align:right;"><button class="btn-sm btn-log" onclick="toast('日志（mockup）')">日志</button><button class="btn-sm btn-disable" onclick="askDisable(this)">禁用</button></td>
+        </tr>
+        <tr data-name="Azure 东亚" data-status="off" data-err="64,120,180,220" data-auto="1">
+          <td>#31</td><td><span class="ch-name">Azure 东亚<span class="auto-tag">自动降级</span></span></td>
+          <td><span class="type-tag type-azure">Azure</span></td>
+          <td><span class="status-dot" style="background:#dc2626;"></span><span class="badge badge-red">已禁用</span></td>
+          <td class="errcell"></td>
+          <td>60</td>
+          <td style="text-align:right;"><button class="btn-sm btn-log" onclick="toast('日志（mockup）')">日志</button><button class="btn-sm btn-enable" onclick="askEnable(this)">恢复</button></td>
+        </tr>
+        <tr data-name="OpenAI 备用2" data-status="on" data-err="0,0,2,4">
+          <td>#45</td><td><span class="ch-name">OpenAI 备用2</span></td>
+          <td><span class="type-tag type-openai">OpenAI</span></td>
+          <td><span class="status-dot" style="background:#16a34a;"></span><span class="badge badge-green">启用</span></td>
+          <td class="errcell"></td>
+          <td>50</td>
+          <td style="text-align:right;"><button class="btn-sm btn-log" onclick="toast('日志（mockup）')">日志</button><button class="btn-sm btn-disable" onclick="askDisable(this)">禁用</button></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="note">💡 v2 新增：①filter-bar 右侧时间窗切换器 ②表格"最近错误数"列（按渠道聚合 count，彩色分级，点数字看明细）。切窗口/切 station 错误数都会联动。</div>
+
+<div class="modal-overlay" id="modal">
+  <div class="modal">
+    <div class="modal-header" id="m-title">禁用渠道</div>
+    <div class="modal-body" id="m-body"></div>
+    <div class="modal-footer"><button class="btn btn-outline" onclick="closeModal()">取消</button><button class="btn btn-primary" id="m-confirm">确认</button></div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+let curRow=null,curAct=null,winIdx=0; // winIdx: 0=1h,1=3h,2=12h,3=24h
+const winHours=[1,3,12,24];
+const stationNames={cn:'国内模型总站',us:'国外模型总站'};
+const stationData={cn:{total:48,on:42,off:6},us:{total:31,on:28,off:3}};
+function errClass(n){if(n===0)return'err-0';if(n<10)return'err-low';if(n<50)return'err-mid';return'err-high';}
+function renderErrCells(){
+  let totalErr=0;
+  document.querySelectorAll('#tbody tr').forEach(tr=>{
+    const arr=tr.dataset.err.split(',').map(Number);
+    const n=arr[winIdx]; totalErr+=n;
+    const cell=tr.querySelector('.errcell');
+    cell.innerHTML='<span class="err-pill '+errClass(n)+'" onclick="showErrLog(\''+tr.dataset.name+'\','+n+')">'+(n>0?'⚠ ':'')+n+'</span>';
+  });
+  document.getElementById('s-err').textContent=totalErr;
+  const lbl='近'+winHours[winIdx]+'h';
+  document.getElementById('s-err-label').textContent='错误总数（'+lbl+'）';
+  document.getElementById('th-win').textContent='('+lbl+')';
+}
+function switchWin(btn,h){
+  document.querySelectorAll('.win-btn').forEach(b=>b.classList.remove('active'));
+  btn.classList.add('active');
+  winIdx=winHours.indexOf(h);
+  renderErrCells();
+  toast('切到「近'+h+'h」，重查 logs type=5 (cutoff_ms = now - '+h+'h) 按渠道聚合');
+}
+function switchStation(){
+  const v=document.getElementById('stationSel').value;
+  document.getElementById('stationTag').textContent=v;
+  document.getElementById('stationName').textContent=stationNames[v];
+  const d=stationData[v];
+  document.getElementById('s-total').textContent=d.total;
+  document.getElementById('s-on').textContent=d.on;
+  document.getElementById('s-off').textContent=d.off;
+  renderErrCells();
+  toast('已切到「'+stationNames[v]+'」，整页重新拉取该主站数据');
+}
+function showErrLog(name,n){
+  if(n===0){toast('「'+name+'」近'+winHours[winIdx]+'h 无错误');return;}
+  document.getElementById('m-title').textContent='错误明细：'+name;
+  let html='<div style="font-size:12px;color:#64748b;margin-bottom:10px;">近'+winHours[winIdx]+'h 共 '+n+' 条错误（来自 report.error_logs_recent，带 channel_id 过滤）：</div>';
+  const samples=['429 rate_limit_exceeded','503 upstream timeout','500 internal error','401 invalid api key'];
+  for(let i=0;i<Math.min(5,n);i++){html+='<div class="errlog-item"><span class="t">'+(i*3+2)+'分钟前</span><span class="c">'+samples[i%4]+'</span></div>';}
+  if(n>5)html+='<div style="font-size:12px;color:#94a3b8;padding:8px 10px;">… 还有 '+(n-5)+' 条，点"查看全部"跳 BI 报表</div>';
+  document.getElementById('m-body').innerHTML=html;
+  document.getElementById('m-confirm').textContent='查看全部';
+  document.getElementById('m-confirm').onclick=function(){closeModal();toast('跳转 BI 报表（mockup）');};
+  showModal();
+}
+function askDisable(btn){
+  curRow=btn.closest('tr');curAct='disable';const name=curRow.dataset.name;
+  document.getElementById('m-title').textContent='禁用渠道';
+  document.getElementById('m-body').innerHTML='确认禁用渠道 <span class="hl">'+name+'</span>？<br>禁用后该渠道立即停止接收流量。<div class="warn">⚠️ 操作将写入主站审计日志（actor = ops 服务账号）</div>';
+  document.getElementById('m-confirm').textContent='确认禁用';
+  document.getElementById('m-confirm').onclick=doAction;showModal();
+}
+function askEnable(btn){
+  curRow=btn.closest('tr');curAct='enable';const name=curRow.dataset.name;
+  document.getElementById('m-title').textContent='恢复渠道';
+  document.getElementById('m-body').innerHTML='确认恢复渠道 <span class="hl">'+name+'</span>？<br>恢复后该渠道重新接收流量。<div class="warn">💡 日志驱动降级的人工恢复入口（系统只自动禁用、不自动恢复）</div>';
+  document.getElementById('m-confirm').textContent='确认恢复';
+  document.getElementById('m-confirm').onclick=doAction;showModal();
+}
+function doAction(){
+  const name=curRow.dataset.name;
+  if(curAct==='disable'){
+    curRow.dataset.status='off';
+    curRow.querySelector('td:nth-child(4)').innerHTML='<span class="status-dot" style="background:#dc2626;"></span><span class="badge badge-red">已禁用</span>';
+    curRow.querySelector('td:last-child').innerHTML='<button class="btn-sm btn-log" onclick="toast(\'日志（mockup）\')">日志</button><button class="btn-sm btn-enable" onclick="askEnable(this)">恢复</button>';
+    toast('已禁用「'+name+'」');
+  }else{
+    curRow.dataset.status='on';curRow.querySelector('.auto-tag')?.remove();
+    curRow.querySelector('td:nth-child(4)').innerHTML='<span class="status-dot" style="background:#16a34a;"></span><span class="badge badge-green">启用</span>';
+    curRow.querySelector('td:last-child').innerHTML='<button class="btn-sm btn-log" onclick="toast(\'日志（mockup）\')">日志</button><button class="btn-sm btn-disable" onclick="askDisable(this)">禁用</button>';
+    toast('已恢复「'+name+'」');
+  }
+  closeModal();
+}
+function showModal(){document.getElementById('modal').classList.add('show');}
+function closeModal(){document.getElementById('modal').classList.remove('show');}
+let tt;function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('show'),2400);}
+renderErrCells();
+</script>
+</body>
+</html>
