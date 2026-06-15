@@ -1,0 +1,97 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>模型测试 - new-api ops</title>
+<link rel="stylesheet" href="/static/shell.css">
+<style>
+.ephemeral{display:inline-flex;gap:6px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:12px;padding:6px 12px;border-radius:8px;margin-top:10px;}
+.layout{display:grid;grid-template-columns:400px 1fr;gap:18px;align-items:start;}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:16px;}
+.card-head{padding:12px 16px;border-bottom:1px solid #f1f5f9;font-size:14px;font-weight:600;display:flex;justify-content:space-between;}
+.card-body{padding:16px;}
+.muted{color:#94a3b8;font-size:12px;font-weight:400;}
+.fg{margin-bottom:14px;}.fg label{display:block;font-size:13px;font-weight:500;margin-bottom:6px;}
+.fg input,.fg textarea{width:100%;padding:9px 12px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;font-family:inherit;box-sizing:border-box;}
+.fg textarea{min-height:70px;}
+.sk-note{font-size:11px;color:#9a3412;background:#fff7ed;border:1px solid #fed7aa;padding:8px 10px;border-radius:8px;margin-top:6px;}
+.mcat{margin-bottom:10px;}.mcat-h{font-size:11px;font-weight:600;color:#64748b;margin-bottom:6px;}
+.chips{display:flex;flex-wrap:wrap;gap:6px;}
+.chip{padding:5px 11px;border:1px solid #e2e8f0;border-radius:20px;font-size:12px;cursor:pointer;background:#fff;color:#475569;}
+.chip.on{background:#2563eb;border-color:#2563eb;color:#fff;}
+.tpl-tabs{display:flex;gap:4px;margin-bottom:10px;flex-wrap:wrap;}
+.tpl-tab{padding:5px 11px;border-radius:6px;border:1px solid #e2e8f0;background:#fff;color:#64748b;font-size:12px;cursor:pointer;}
+.tpl-tab.on{background:#eef2ff;border-color:#c7d2fe;color:#2563eb;font-weight:600;}
+.tpl-item{border:1px solid #e2e8f0;border-radius:8px;padding:8px 11px;cursor:pointer;margin-bottom:6px;}
+.tpl-item:hover{border-color:#93c5fd;}
+.btn-primary{background:#2563eb;color:#fff;width:100%;padding:9px 16px;border:none;border-radius:8px;cursor:pointer;font-size:13px;margin-top:14px;}
+.res-item{border-bottom:1px solid #f1f5f9;padding:14px 0;}
+.verdict-pass{color:#166534;}.verdict-fail{color:#991b1b;}
+.res-img{width:120px;height:120px;border-radius:8px;border:1px solid #bfdbfe;margin-top:6px;}
+.empty{padding:60px;text-align:center;color:#94a3b8;}
+</style></head><body>
+<div class="main">
+  <div class="page-header"><div class="page-title">模型测试</div>
+    <div class="page-sub">手动输入任意 newapi 地址和 SK，按分类选模型、套用提示词模板，发起测试</div>
+    <div class="ephemeral">🔒 零持久化：URL 和 SK 仅用于本次请求，不写数据库、刷新即清空</div></div>
+  <div class="layout">
+    <div><div class="card"><div class="card-head">连接 &amp; 模型</div><div class="card-body">
+      <div class="fg"><label>API 地址 *</label><input id="f-url" placeholder="https://any.newapi.site"></div>
+      <div class="fg"><label>API Key (SK) *</label><input id="f-sk" type="password" placeholder="sk-...">
+        <div class="sk-note">🔒 SK 不保存，仅本次请求使用，刷新即清除</div></div>
+      <div id="cats"></div>
+    </div></div></div>
+    <div><div class="card"><div class="card-head"><span>提示词模板</span><span class="muted" id="tpl-cur">未选</span></div>
+      <div class="card-body">
+        <div class="tpl-tabs" id="tpl-tabs"></div>
+        <div id="tpl-list"></div>
+        <div class="fg" style="margin-top:12px;"><label>当前提示词（可编辑）</label><textarea id="f-msg"></textarea></div>
+        <button class="btn-primary" onclick="runTest()">▶ 发起测试</button>
+      </div></div>
+      <div class="card"><div class="card-head"><span>测试结果</span><span class="muted" id="res-summary">未测试</span></div>
+        <div class="card-body"><div id="results"><div class="empty">填写连接信息后发起测试</div></div></div></div>
+    </div>
+  </div>
+</div>
+<script>
+let catalog=[],prompts={},curCat='identity',curAnswer='';
+async function init(){
+  catalog=(await (await fetch('/f/modeltest/api/catalog')).json()).categories||[];
+  prompts=(await (await fetch('/f/modeltest/api/prompts')).json()).prompts||{};
+  renderCats();renderTabs();renderTpl();
+}
+function renderCats(){
+  document.getElementById('cats').innerHTML=catalog.map(c=>`<div class="mcat"><div class="mcat-h">${c.label}</div>
+    <div class="chips">${c.models.map(m=>`<span class="chip" data-img="${c.is_img?1:0}" onclick="this.classList.toggle('on')">${m}</span>`).join('')}</div></div>`).join('');
+}
+function renderTabs(){
+  const keys=Object.keys(prompts);
+  document.getElementById('tpl-tabs').innerHTML=keys.map((k,i)=>`<span class="tpl-tab ${i===0?'on':''}" onclick="switchCat('${k}',this)">${k}</span>`).join('');
+  if(keys.length)curCat=keys[0];
+}
+function switchCat(k,el){curCat=k;document.querySelectorAll('.tpl-tab').forEach(t=>t.classList.remove('on'));el.classList.add('on');renderTpl();}
+function renderTpl(){
+  const list=document.getElementById('tpl-list');
+  list.innerHTML=(prompts[curCat]||[]).map((t,i)=>`<div class="tpl-item" onclick="pick(${i})"><b>${t.title}</b><div class="muted">${t.desc}</div>${t.answer?`<div class="verdict-pass">✓ 标准答案：${t.answer}</div>`:''}</div>`).join('');
+}
+function pick(i){const t=prompts[curCat][i];document.getElementById('f-msg').value=t.prompt;curAnswer=t.answer||'';document.getElementById('tpl-cur').textContent=curCat+' · '+t.title;}
+async function runTest(){
+  const url=document.getElementById('f-url').value,sk=document.getElementById('f-sk').value;
+  if(!url||!sk){alert('请填 API 地址和 SK');return;}
+  const models=[...document.querySelectorAll('.chip.on')].map(c=>c.textContent);
+  if(!models.length){alert('请至少选一个模型');return;}
+  const box=document.getElementById('results');box.innerHTML='<div class="empty">测试中…</div>';
+  document.getElementById('res-summary').textContent='测试中…';
+  try{
+    const r=await fetch('/f/modeltest/api/run',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({url,sk,models,prompt:document.getElementById('f-msg').value,answer:curAnswer})});
+    const d=await r.json();
+    if(!r.ok){box.innerHTML=`<div class="empty">${d.error||'失败'}</div>`;document.getElementById('res-summary').textContent='失败';return;}
+    document.getElementById('res-summary').textContent=`成功 ${d.passed}/${d.total}`;
+    box.innerHTML=(d.results||[]).map(x=>`<div class="res-item"><b>${x.model}</b>
+      ${x.ok?'<span class="verdict-pass"> ✓ 成功</span>':'<span class="verdict-fail"> ✗ '+(x.err||'失败')+'</span>'}
+      <span class="muted"> · ${x.latency_ms}ms</span>
+      ${x.verdict?`<span class="${x.verdict==='pass'?'verdict-pass':'verdict-fail'}"> · 判定:${x.verdict}</span>`:''}
+      ${x.image_url?`<div><img class="res-img" src="${x.image_url}"></div>`:`<div style="white-space:pre-wrap;margin-top:6px;font-size:12px;">${(x.content||'').slice(0,800)}</div>`}</div>`).join('');
+  }catch(e){box.innerHTML='<div class="empty">网络错误</div>';}
+}
+init();
+</script></body></html>
