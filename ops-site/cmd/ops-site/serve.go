@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/balance"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/channel"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/maintenance"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/modeltest"
@@ -38,7 +39,8 @@ func allFeatures() []shell.Feature {
 		maintenance.NewFeature(),
 		modeltest.NewFeature(),
 		portal.NewFeature(),
-		// P3 续加 balance/logdegrade/alert/dashboard
+		balance.NewFeature(),
+		// P3 续加 logdegrade/alert/dashboard
 	}
 }
 
@@ -49,7 +51,8 @@ func allFeatures() []shell.Feature {
 // P3 各有状态 feature 在其 feature.go 落地后于此补一行。
 func featureMigrations() map[string][]string {
 	return map[string][]string{
-		// P3 续加：balance.NS / logdegrade.NS / dashboard.NS
+		balance.NS: balance.Migrations(),
+		// P3 续加：logdegrade.NS / dashboard.NS
 	}
 }
 
