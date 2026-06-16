@@ -24,12 +24,14 @@
 5. **功能页实现 `Feature` 接口**：每功能实现 `internal/shell/feature.go` 的 `Feature{ID/Title/Mount/Jobs/Migrations}`，路由前缀 `/f/<id>/`，UI 内嵌或经 `/static/`。新增功能 = 新增一个实现 `Feature` 的包并在外壳注册，不改外壳横切代码。
 6. **station 注册表是寻址单一来源**：目标主站只能来自 `stations.yaml` + `.env` 的 SK 引用，经 `Deps.Stations.Get(id)` 取 `{base_url, sk, uid}`；禁止在功能代码硬编码主站地址或 SK。页面顶部 station 下拉只切目标、不跨站合并（D3）。
 7. **SK 最小权限，禁 relay**：常规 station SK 只需「读日志(SQL query) + 管渠道(channel admin)」两种权限，**严禁请求或依赖 relay/真实调用权限**。降级判定走只读错误日志驱动，不做主动探活。
+   > 例外：benchmark feature 是 ops-site 中唯一依赖 relay 真实调用权限的功能，使用独立 `OPS_BENCH_SK`（绝不入 stations.yaml、不复用 station SK），仅用于压测。除此之外任何 feature 严禁依赖 relay 权限。
 
 ### 安全与边界
 
-8. **modeltest 零持久化**：模型测试用户临时输 url+sk，测完即丢，**禁止入库任何 SK / token**。不复用 station 注册表的 SK。
+8. **modeltest 凭证零持久化**：禁止入库任何 SK / token / url 等凭证（测完即丢），不复用 station 注册表的 SK。模板体（name/category/prompt/params/expect，不含任何凭证）可入 modeltest 本地库以支持编辑。
 9. **prod 网段白名单**：`OPS_SITE_MODE=prod` 时，所有出站目标（station base_url、被监控站点）IP 必须落 RFC1918 私网或 `OPS_SITE_PROD_ALLOWED_CIDRS`，启动期 fail-fast；dev 模式允许公网（远程联调）。
 10. **不写主站库**：ops-site 自身数据只能落 `.env` 或自有命名空间 SQLite（`data/<ns>.db`）；**禁止写主站 PG/MySQL**；主站只读访问统一经 `Deps.Upstream` 的 HTTP `SQLExec`（模板化 SQL），不直连主站数据库。
+    > 例外：query（只读）类可经主站 `POST /api/sql/query` 直发裸 SELECT（受 `SqlQueryPassthroughEnabled` 开关 + SELECT 护栏 + 行数上限 + `sql_exec_logs` 审计四重约束，prod 默认关）。exec（写）类仍强制走 `sql_template` 登记，不得直发。
 
 > 注：旧版铁律中的「auditor.Write 审计」「secret.Get secret store」「图表/反馈主题化包装」「单体 migrations/」已随架构演进废弃——写操作由主站 `sql_exec_logs` 审计（actor=SK 服务账号），SK 入 `.env`，前端改 vanilla 内嵌 UI 无 React。
 
@@ -52,6 +54,7 @@ OPS_SITE_SECRET_KEY=<≥32 byte>      # HMAC 签名 cookie 主密钥
 OPS_FEATURES=channel,report,...     # 按实例开启的功能页（按站/按功能拆实例）
 OPS_SK_CN=<station cn 的 SK>        # stations.yaml 经引用名取
 OPS_SK_US=<station us 的 SK>
+OPS_BENCH_SK=<benchmark 专用 relay SK，铁律7 例外，绝不入 stations.yaml>
 OPS_DINGTALK_WEBHOOK=<...>          # 钉钉共享通知
 OPS_SITE_PROD_ALLOWED_CIDRS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 ```
