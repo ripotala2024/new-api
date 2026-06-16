@@ -3,23 +3,27 @@ package modeltest
 import "testing"
 
 func TestLoadPrompts(t *testing.T) {
-	m, err := loadPrompts()
+	cats, err := loadPrompts()
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCats := []string{"identity", "iq", "probe", "img", "custom"}
-	if len(m) != len(wantCats) {
-		t.Fatalf("want %d categories, got %d", len(wantCats), len(m))
+	wantNames := []string{"身份核验", "智力测试", "能力探测", "画图", "自定义"}
+	if len(cats) != len(wantNames) {
+		t.Fatalf("want %d categories, got %d", len(wantNames), len(cats))
 	}
-	for _, c := range wantCats {
-		if _, ok := m[c]; !ok {
-			t.Errorf("missing category %q", c)
+	for i, want := range wantNames {
+		if cats[i].Name != want {
+			t.Errorf("cats[%d].Name=%q, want %q", i, cats[i].Name, want)
 		}
 	}
-	// iq 模板含非空标准答案
-	for _, tpl := range m["iq"] {
-		if tpl.Answer == "" {
-			t.Errorf("iq template %q missing answer", tpl.Title)
+	// 智力测试模板含非空标准答案
+	for _, cat := range cats {
+		if cat.Name == "智力测试" {
+			for _, tpl := range cat.Templates {
+				if tpl.Answer == "" {
+					t.Errorf("智力测试 template %q missing answer", tpl.Title)
+				}
+			}
 		}
 	}
 }

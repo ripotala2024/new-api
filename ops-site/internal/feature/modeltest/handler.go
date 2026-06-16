@@ -21,14 +21,14 @@ func (h *Handler) Catalog(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"categories": builtinCatalog()})
 }
 
-// Prompts GET /f/modeltest/api/prompts — 返回内嵌提示词模板库（不含 SK）。
+// Prompts GET /f/modeltest/api/prompts — 返回内置提示词分类列表（有序，不含 SK）。
 func (h *Handler) Prompts(w http.ResponseWriter, _ *http.Request) {
-	m, err := loadPrompts()
+	cats, err := loadPrompts()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "模板库加载失败"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"prompts": m})
+	writeJSON(w, http.StatusOK, map[string]any{"categories": cats})
 }
 
 type runReq struct {
