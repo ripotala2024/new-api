@@ -2,72 +2,124 @@
 <html lang="zh">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>渠道管理 · ops-site</title>
+<link rel="stylesheet" href="/static/shell.css">
 <style>
-body{font-family:system-ui,sans-serif;margin:0;background:#f8fafc;color:#1e293b}
-.bar{display:flex;gap:12px;align-items:center;padding:14px 18px;background:#fff;border-bottom:1px solid #e2e8f0}
-select{padding:6px 10px;border:1px solid #cbd5e1;border-radius:8px}
-table{width:100%;border-collapse:collapse;font-size:14px}
-th,td{padding:9px 14px;text-align:left;border-bottom:1px solid #eef2f7}
-th{color:#64748b;font-weight:600;font-size:12px}
-.err{color:#dc2626;font-weight:600}
-.badge{font-size:11px;padding:2px 8px;border-radius:20px}
-.b-enabled{background:#dcfce7;color:#16a34a}.b-manually_disabled{background:#fee2e2;color:#dc2626}.b-auto_disabled{background:#fef3c7;color:#ca8a04}
-button{padding:5px 12px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;cursor:pointer}
-button:hover{background:#f1f5f9}
+.status-dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:6px;vertical-align:middle}
+.dot-enabled{background:#16a34a}.dot-manually_disabled{background:#dc2626}.dot-auto_disabled{background:#ca8a04}
+.type-tag{display:inline-flex;padding:3px 9px;border-radius:6px;font-size:11px;font-weight:600;background:#f1f5f9;color:#475569}
 </style>
 </head>
-<body>
-<div class="bar">
-  <strong>渠道管理</strong>
-  <label>站点 <select id="station"></select></label>
-  <label>错误时间窗 <select id="window">
-    <option value="1h">近 1 小时</option><option value="3h" selected>近 3 小时</option>
-    <option value="12h">近 12 小时</option><option value="24h">近 24 小时</option>
-  </select></label>
-  <span id="msg" style="color:#64748b;font-size:12px"></span>
-</div>
-<table>
-  <thead><tr><th>ID</th><th>名称</th><th>类型</th><th>状态</th><th>错误数(error_count)</th><th>Base URL</th><th>操作</th></tr></thead>
-  <tbody id="rows"></tbody>
-</table>
+<body class="ops-shell">
+<main class="ops-main">
+  <div class="ops-page-title">渠道管理</div>
+  <div class="ops-page-sub">多主站渠道状态总览 · 按时间窗统计上游错误数</div>
+
+  <div class="ops-filter-bar">
+    <span class="ops-field-label">站点</span>
+    <select id="station"></select>
+    <span class="ops-field-label">错误时间窗</span>
+    <select id="window">
+      <option value="1h">近 1 小时</option>
+      <option value="3h" selected>近 3 小时</option>
+      <option value="12h">近 12 小时</option>
+      <option value="24h">近 24 小时</option>
+    </select>
+    <button class="ops-btn ops-btn-sm" id="refresh">刷新</button>
+    <span id="msg" style="margin-left:auto"></span>
+  </div>
+
+  <div class="ops-card">
+    <div class="ops-table-head">
+      <span class="ops-table-title">渠道列表</span>
+      <span class="ops-table-count" id="count"></span>
+    </div>
+    <table>
+      <thead><tr>
+        <th>ID</th><th>名称</th><th>类型</th><th>状态</th>
+        <th>错误数 (error_count)</th><th>Base URL</th><th>操作</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</main>
+
+<script src="/static/shell-nav.js"></script>
 <script>
-const $=s=>document.querySelector(s);
+window.OPS_ACTIVE = "channel";
+const $ = s => document.querySelector(s);
+const STATUS_LABEL = { enabled: "已启用", manually_disabled: "手动禁用", auto_disabled: "自动禁用" };
+const BADGE_CLASS = { enabled: "ops-badge-green", manually_disabled: "ops-badge-red", auto_disabled: "ops-badge-yellow" };
+
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+
 async function loadStations(){
-  // 站点列表由外壳注入：GET /api/stations -> {stations:[{id,name}]}
-  try{const r=await fetch('/api/stations');const j=await r.json();const arr=j.stations||[];
-    $('#station').innerHTML=arr.map(s=>`<option value="${s.id}">${s.name}</option>`).join('');}
-  catch(e){$('#station').innerHTML='<option value="cn">cn</option>';}
+  // 站点列表由外壳注入：GET /api/stations -> [{id,name}]
+  try{
+    const r = await fetch('/api/stations');
+    const arr = await r.json();
+    $('#station').innerHTML = arr.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+  }catch(e){ $('#station').innerHTML = '<option value="cn">cn</option>'; }
 }
+
+function setMsg(text, isErr){
+  const m = $('#msg');
+  m.className = isErr ? 'ops-err' : 'ops-table-count';
+  m.textContent = text || '';
+}
+
 async function load(){
-  const st=$('#station').value,win=$('#window').value;
-  $('#msg').textContent='加载中…';
+  const st = $('#station').value, win = $('#window').value;
+  setMsg('加载中…', false);
   try{
-    const r=await fetch(`/f/channel/api/list?station=${st}&window=${win}`);
-    if(!r.ok){const e=await r.json();throw new Error(e.error||'请求失败');}
-    const list=await r.json();
-    $('#rows').innerHTML=list.map(c=>`<tr>
-      <td>${c.id}</td><td>${c.name}</td><td>${c.type}</td>
-      <td><span class="badge b-${c.status}">${c.status}</span></td>
-      <td class="${c.error_count>0?'err':''}">${c.error_count}</td>
-      <td>${c.base_url||''}</td>
-      <td>${c.status_raw===1
-        ? `<button onclick="act('disable',${c.id})">禁用</button>`
-        : `<button onclick="act('enable',${c.id})">恢复</button>`}</td>
-    </tr>`).join('');
-    $('#msg').textContent='';
-  }catch(e){$('#msg').textContent='错误：'+e.message;}
+    const r = await fetch(`/f/channel/api/list?station=${st}&window=${win}`);
+    if(!r.ok){ const e = await r.json(); throw new Error(e.error || '请求失败'); }
+    const list = await r.json();
+    if(!list.length){
+      $('#rows').innerHTML = '<tr><td colspan="7"><div class="ops-empty">该站点暂无渠道数据</div></td></tr>';
+    }else{
+      $('#rows').innerHTML = list.map(c=>{
+        const badge = BADGE_CLASS[c.status] || 'ops-badge-gray';
+        const label = STATUS_LABEL[c.status] || c.status;
+        const op = c.status_raw === 1
+          ? `<button class="ops-btn-danger ops-btn-sm" onclick="act('disable',${c.id})">禁用</button>`
+          : `<button class="ops-btn-primary ops-btn-sm" onclick="act('enable',${c.id})">恢复</button>`;
+        return `<tr>
+          <td>${esc(c.id)}</td>
+          <td><strong>${esc(c.name)}</strong></td>
+          <td><span class="type-tag">${esc(c.type)}</span></td>
+          <td><span class="status-dot dot-${esc(c.status)}"></span><span class="ops-badge ${badge}">${esc(label)}</span></td>
+          <td class="${c.error_count>0?'ops-err':''}">${esc(c.error_count)}</td>
+          <td style="color:#64748b">${esc(c.base_url)}</td>
+          <td>${op}</td>
+        </tr>`;
+      }).join('');
+    }
+    $('#count').textContent = `共 ${list.length} 个渠道`;
+    setMsg('', false);
+  }catch(e){
+    $('#rows').innerHTML = '';
+    $('#count').textContent = '';
+    setMsg('错误：'+e.message, true);
+  }
 }
+
 async function act(kind,id){
-  const st=$('#station').value;
+  const st = $('#station').value;
   try{
-    const r=await fetch(`/f/channel/api/${kind}?station=${st}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
-    if(!r.ok){const e=await r.json();throw new Error(e.error||'操作失败');}
+    const r = await fetch(`/f/channel/api/${kind}?station=${st}`,{
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id})
+    });
+    if(!r.ok){ const e = await r.json(); throw new Error(e.error || '操作失败'); }
     load();
-  }catch(e){$('#msg').textContent='错误：'+e.message;}
+  }catch(e){ setMsg('错误：'+e.message, true); }
 }
-$('#station').onchange=load;$('#window').onchange=load;
-(async()=>{await loadStations();load();})();
+
+$('#station').onchange = load;
+$('#window').onchange = load;
+$('#refresh').onclick = load;
+(async()=>{ await loadStations(); load(); })();
 </script>
 </body>
 </html>
