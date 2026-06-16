@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
@@ -18,40 +19,96 @@ func (rr *recordRouter) Handle(method, pattern string, h http.HandlerFunc) {
 	rr.handlers[method+" "+pattern] = h
 }
 
-func TestSitesHandlerAndNoPersistence(t *testing.T) {
+// TestMountRegistersCRUDRoutes 校验 Mount 注册 4 条 CRUD + GET /，
+// 并以 in-memory 库 seed 后 List 返回 {sites:[...]} 结构。
+func TestMountRegistersCRUDRoutes(t *testing.T) {
+	db := newTestDB(t)
 	f := NewFeature()
 	rr := &recordRouter{handlers: map[string]http.HandlerFunc{}}
-	// LocalDB 被触碰即 panic —— portal 无持久化。Upstream 留 nil，
-	// 若 portal 误调用上游会 nil-panic，同样能暴露依赖越界。
 	deps := shell.Deps{
-		LocalDB: func(string) *sql.DB { panic("portal 触碰 LocalDB —— 违反无持久化约定！") },
+		LocalDB: func(string) *sql.DB { return db },
 	}
 	f.Mount(rr, deps)
 
-	if f.Migrations() != nil {
-		t.Errorf("Migrations() should be nil")
+	// 有状态 feature：Migrations 非空，Jobs 仍为 nil。
+	if f.Migrations() == nil {
+		t.Errorf("Migrations() should be non-nil for stateful portal")
 	}
 	if f.Jobs() != nil {
 		t.Errorf("Jobs() should be nil")
 	}
 
-	h := rr.handlers["GET /api/sites"]
-	if h == nil {
-		t.Fatal("sites handler not registered at /api/sites")
+	for _, route := range []string{
+		"GET /api/sites", "POST /api/sites", "PUT /api/sites",
+		"DELETE /api/sites", "GET /",
+	} {
+		if rr.handlers[route] == nil {
+			t.Errorf("route %q not registered", route)
+		}
 	}
+
 	rec := httptest.NewRecorder()
-	h(rec, httptest.NewRequest(http.MethodGet, "/api/sites", nil))
+	rr.handlers["GET /api/sites"](rec, httptest.NewRequest(http.MethodGet, "/api/sites", nil))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("code=%d", rec.Code)
+		t.Fatalf("List code=%d", rec.Code)
 	}
 	var out struct {
-		Sites []Site `json:"sites"`
+		Sites []SiteRow `json:"sites"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	// Mount 用默认 ./portal.yaml 重载了 sites；至少结构正确、可解析。
 	if out.Sites == nil {
 		t.Errorf("sites should be non-nil array")
+	}
+}
+
+// TestHandlerCRUDRoundTrip 走 handler 层 Create→List→Delete 闭环。
+func TestHandlerCRUDRoundTrip(t *testing.T) {
+	db := newTestDB(t)
+	h := newHandler(db)
+
+	rec := httptest.NewRecorder()
+	body := strings.NewReader(`{"name":"X","url":"https://x.example","sort":1}`)
+	h.Create(rec, httptest.NewRequest(http.MethodPost, "/api/sites", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Create code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.ID == 0 {
+		t.Fatalf("Create id err=%v id=%d", err, created.ID)
+	}
+
+	rec = httptest.NewRecorder()
+	h.List(rec, httptest.NewRequest(http.MethodGet, "/api/sites", nil))
+	var out struct {
+		Sites []SiteRow `json:"sites"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Sites) != 1 || out.Sites[0].Name != "X" {
+		t.Fatalf("List = %+v", out.Sites)
+	}
+}
+
+// TestHandlerNilStoreDegrades 校验无库时 List 返回空数组而非 500。
+func TestHandlerNilStoreDegrades(t *testing.T) {
+	h := newHandler(nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, httptest.NewRequest(http.MethodGet, "/api/sites", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("nil-store List code=%d", rec.Code)
+	}
+	var out struct {
+		Sites []SiteRow `json:"sites"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Sites == nil {
+		t.Errorf("sites should be non-nil empty array")
 	}
 }

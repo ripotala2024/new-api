@@ -14,6 +14,7 @@ var statefulFeatures = []struct {
 	ns    string
 	table string
 }{
+	{"portal", "portal_site"},
 	{"balance", "balance_target"},
 	{"logdegrade", "degradation_rule"},
 	{"dashboard", "health_snapshot"},
