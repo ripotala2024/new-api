@@ -48,11 +48,15 @@
       </div></div>
       <div class="card"><div class="card-head"><span>测试结果</span><span class="muted" id="res-summary">未测试</span></div>
         <div class="card-body"><div id="results"><div class="empty">填写连接信息后发起测试</div></div></div></div>
+      <div class="card"><div class="card-head"><span>测试模板</span>
+        <button class="ops-btn ops-btn-primary ops-btn-sm" id="tpl-add">新增模板</button></div>
+        <div class="card-body"><span id="tpl-msg" class="muted"></span><div id="tpl-mount"></div></div></div>
     </div>
   </div>
 </main>
 
 <script src="/static/shell-nav.js"></script>
+<script src="/static/shell-table.js"></script>
 <script>
 window.OPS_ACTIVE='modeltest';
 let catalog=[],prompts={},curCat='identity',curAnswer='';
@@ -96,5 +100,65 @@ async function runTest(){
       ${x.image_url?`<div><img class="res-img" src="${x.image_url}"></div>`:`<div style="white-space:pre-wrap;margin-top:6px;font-size:12px;">${(x.content||'').slice(0,800)}</div>`}</div>`).join('');
   }catch(e){box.innerHTML='<div class="empty">网络错误</div>';}
 }
+
+// ===== 测试模板管理（持久化，仅模板体，无凭证） =====
+const esc=OpsTable.esc;
+function tplMsg(t,err){const m=document.getElementById('tpl-msg');m.className=err?'ops-err':'muted';m.textContent=t||'';}
+async function loadTpl(){
+  tplMsg('加载中…',false);
+  try{
+    const r=await fetch('/f/modeltest/api/templates');
+    if(!r.ok){const e=await r.json();throw new Error(e.error||'请求失败');}
+    const {templates}=await r.json();
+    OpsTable.render('#tpl-mount',{
+      empty:'暂无模板，点「新增模板」',
+      columns:[
+        {key:'name',title:'名称'},
+        {key:'category',title:'分类'},
+        {key:'prompt',title:'提示词摘要',render:v=>esc((v||'').slice(0,40))},
+        {key:'sort',title:'排序'},
+        {key:'id',title:'操作',render:(id,row)=>
+          `<button class="ops-btn ops-btn-sm" onclick='useTpl(${JSON.stringify(row)})'>用此模板</button>`+
+          `<button class="ops-btn ops-btn-sm" onclick='editTpl(${JSON.stringify(row)})'>编辑</button>`+
+          `<button class="ops-btn-danger ops-btn-sm" onclick="delTpl(${id})">删除</button>`},
+      ],
+      rows:templates||[],
+    });
+    tplMsg('',false);
+  }catch(e){tplMsg('错误：'+e.message,true);}
+}
+async function saveTpl(row){
+  const method=row.id?'PUT':'POST';
+  try{
+    const r=await fetch('/f/modeltest/api/templates',{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(row)});
+    if(!r.ok){const e=await r.json();throw new Error(e.error||'保存失败');}
+    loadTpl();
+  }catch(e){tplMsg('错误：'+e.message,true);}
+}
+function editTpl(row){
+  const name=prompt('名称',row.name||'');if(name===null)return;
+  const category=prompt('分类（中文，如：对话/视觉/代码）',row.category||'')||'';
+  const p=prompt('提示词',row.prompt||'');if(p===null)return;
+  const params=prompt('参数(可空，JSON)',row.params||'')||'';
+  const expect=prompt('期望/标准答案(可空)',row.expect||'')||'';
+  const sort=parseInt(prompt('排序',row.sort||0)||'0',10);
+  saveTpl({id:row.id||0,name,category,prompt:p,params,expect,sort});
+}
+async function delTpl(id){
+  if(!confirm('确认删除该模板？'))return;
+  try{
+    const r=await fetch('/f/modeltest/api/templates?id='+id,{method:'DELETE'});
+    if(!r.ok){const e=await r.json();throw new Error(e.error||'删除失败');}
+    loadTpl();
+  }catch(e){tplMsg('错误：'+e.message,true);}
+}
+// 把模板的 prompt/params 填入测试表单。
+function useTpl(row){
+  document.getElementById('f-msg').value=row.prompt||'';
+  curAnswer=row.expect||'';
+  document.getElementById('tpl-cur').textContent='模板 · '+(row.name||'');
+}
+document.getElementById('tpl-add').onclick=()=>editTpl({});
 init();
+loadTpl();
 </script></body></html>

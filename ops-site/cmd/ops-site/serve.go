@@ -56,6 +56,7 @@ func allFeatures() []shell.Feature {
 func featureMigrations() map[string][]string {
 	return map[string][]string{
 		portal.NS:     portal.Migrations(),
+		modeltest.NS:  modeltest.Migrations(),
 		balance.NS:    balance.Migrations(),
 		logdegrade.NS: logdegrade.Migrations(),
 		dashboard.NS:  dashboard.Migrations(),
