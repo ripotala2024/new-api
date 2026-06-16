@@ -51,9 +51,8 @@ func allFeatures() []shell.Feature {
 
 // featureMigrations 返回各本地命名空间(ns) → 建表 DDL 的映射。
 // localstore 在某 ns 首次被 LocalDB(ns) 打开时执行对应 DDL（幂等 CREATE TABLE IF NOT EXISTS）。
-// 注意 ns 未必等于 feature.ID()（如 dashboard 的 ns 是 "analytics"），故在此显式登记。
+// 注意 ns 未必等于 feature.ID()，故在此显式登记每个有状态 feature 的 NS。
 // 薄客户端(无状态)的 ns 不出现在此 → store.DB(ns, nil)，行为同旧逻辑。
-// P3 各有状态 feature 在其 feature.go 落地后于此补一行。
 func featureMigrations() map[string][]string {
 	return map[string][]string{
 		balance.NS:    balance.Migrations(),
