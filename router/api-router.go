@@ -452,6 +452,8 @@ func SetApiRouter(router *gin.Engine) {
 
 			// 执行
 			sqlRoute.POST("/exec", controller.ExecuteSQL)
+			// 只读直发（受 SqlQueryPassthroughEnabled 开关 + SELECT 护栏约束）
+			sqlRoute.POST("/query", controller.ExecuteRawQuery)
 
 			// 审计日志
 			sqlRoute.GET("/exec_logs", controller.ListSqlExecLogs)
