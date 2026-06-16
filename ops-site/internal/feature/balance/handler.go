@@ -1,9 +1,11 @@
 package balance
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 // Handler 余额监控前台 API（只读本地库 + target CRUD + 测试连接）。
@@ -214,6 +216,146 @@ func (h *Handler) TestConn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSONBal(w, http.StatusOK, map[string]any{"ok": true, "balance": bal})
+}
+
+// maxUploadBytes 限制导入上传体积（10MB）。
+const maxUploadBytes = 10 << 20
+
+// ImportTemplate GET /f/balance/api/import/template?fmt=csv|xlsx 下载空模板。
+func (h *Handler) ImportTemplate(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Query().Get("fmt") {
+	case "xlsx":
+		buf, err := importTemplateXLSX()
+		if err != nil {
+			writeBalErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+		w.Header().Set("Content-Disposition", `attachment; filename="balance_import_template.xlsx"`)
+		_, _ = w.Write(buf)
+	default: // csv
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="balance_import_template.csv"`)
+		_, _ = w.Write(importTemplateCSV())
+	}
+}
+
+// parseUpload 从 multipart 表单解析上传文件，按后缀选 CSV/xlsx parser。
+func (h *Handler) parseUpload(r *http.Request) ([]ImportRow, []string, error) {
+	r.Body = http.MaxBytesReader(nil, r.Body, maxUploadBytes)
+	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+		return nil, nil, err
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer file.Close()
+	name := strings.ToLower(header.Filename)
+	if strings.HasSuffix(name, ".xlsx") {
+		rows, errs := parseImportXLSX(file)
+		return rows, errs, nil
+	}
+	rows, errs := parseImportCSV(file)
+	return rows, errs, nil
+}
+
+// importRowView 是预览/确认回显的单行（SK 已打码，绝不含明文）。
+type importRowView struct {
+	Name      string  `json:"name"`
+	BaseURL   string  `json:"base_url"`
+	SKMasked  string  `json:"sk_masked"`
+	Threshold float64 `json:"threshold"`
+	Enabled   bool    `json:"enabled"`
+	Action    string  `json:"action"` // insert | update
+}
+
+func (h *Handler) existingNames(ctx context.Context) (map[string]bool, error) {
+	targets, err := h.store.ListAllTargets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]bool, len(targets))
+	for _, t := range targets {
+		set[t.Name] = true
+	}
+	return set, nil
+}
+
+// ImportPreview POST /f/balance/api/import/preview 解析上传 → 统计 + 打码回显。
+func (h *Handler) ImportPreview(w http.ResponseWriter, r *http.Request) {
+	rows, parseErrs, err := h.parseUpload(r)
+	if err != nil {
+		writeBalErr(w, http.StatusBadRequest, err)
+		return
+	}
+	existing, err := h.existingNames(r.Context())
+	if err != nil {
+		writeBalErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	pre := diffPreview(rows, existing)
+	pre.Errors = append(pre.Errors, parseErrs...)
+	views := make([]importRowView, 0, len(rows))
+	for _, row := range rows {
+		action := "insert"
+		if existing[row.Name] {
+			action = "update"
+		}
+		views = append(views, importRowView{
+			Name: row.Name, BaseURL: row.BaseURL, SKMasked: maskSK(row.SK),
+			Threshold: row.Threshold, Enabled: row.Enabled, Action: action,
+		})
+	}
+	writeJSONBal(w, http.StatusOK, map[string]any{"preview": pre, "rows": views})
+}
+
+// ImportCommit POST /f/balance/api/import/commit 按 name upsert（逐行收集错误）。
+func (h *Handler) ImportCommit(w http.ResponseWriter, r *http.Request) {
+	rows, parseErrs, err := h.parseUpload(r)
+	if err != nil {
+		writeBalErr(w, http.StatusBadRequest, err)
+		return
+	}
+	ctx := r.Context()
+	targets, err := h.store.ListAllTargets(ctx)
+	if err != nil {
+		writeBalErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	nameToID := make(map[string]int64, len(targets))
+	for _, t := range targets {
+		nameToID[t.Name] = t.ID
+	}
+	var inserted, updated int
+	errs := append([]string(nil), parseErrs...)
+	for _, row := range rows {
+		if id, ok := nameToID[row.Name]; ok {
+			uerr := h.store.UpdateTarget(ctx, Target{
+				ID: id, Name: row.Name, BaseURL: row.BaseURL, SK: row.SK,
+				Threshold: row.Threshold, Enabled: row.Enabled,
+			})
+			if uerr != nil {
+				errs = append(errs, "更新「"+row.Name+"」失败: "+uerr.Error())
+				continue
+			}
+			updated++
+		} else {
+			newID, cerr := h.store.CreateTarget(ctx, Target{
+				Name: row.Name, BaseURL: row.BaseURL, SK: row.SK,
+				Threshold: row.Threshold, Enabled: row.Enabled,
+			})
+			if cerr != nil {
+				errs = append(errs, "新增「"+row.Name+"」失败: "+cerr.Error())
+				continue
+			}
+			nameToID[row.Name] = newID // 同批重名后续按 update 处理
+			inserted++
+		}
+	}
+	writeJSONBal(w, http.StatusOK, map[string]any{
+		"inserted": inserted, "updated": updated, "errors": errs,
+	})
 }
 
 func pathID(r *http.Request) (int64, error) {

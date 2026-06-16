@@ -49,6 +49,9 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodDelete, "/api/targets/{id}", h.Delete)
 	r.Handle(http.MethodGet, "/api/targets/{id}/trend", h.Trend)
 	r.Handle(http.MethodPost, "/api/test-connection", h.TestConn)
+	r.Handle(http.MethodGet, "/api/import/template", h.ImportTemplate)
+	r.Handle(http.MethodPost, "/api/import/preview", h.ImportPreview)
+	r.Handle(http.MethodPost, "/api/import/commit", h.ImportCommit)
 	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)
