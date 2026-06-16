@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
@@ -126,9 +127,31 @@ func (s *Server) featuresHandler(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, map[string]any{"features": s.nav})
 }
 
-// handleNav 返回已启用 feature 的导航列表（裸数组，保序），供 shell-nav.js 渲染侧栏。
+// navGroup 是一组同分组的导航项，供 shell-nav.js 渲染分组侧栏。
+type navGroup struct {
+	Group string    `json:"group"`
+	Order int       `json:"order"`
+	Items []navItem `json:"items"`
+}
+
+// handleNav 把已启用 feature 按分组聚合后返回（分组按 order 升序，组内保挂载序）。
 func (s *Server) handleNav(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, s.nav)
+	byGroup := map[string]*navGroup{}
+	for _, it := range s.nav {
+		g := groupOf(it.ID)
+		grp, ok := byGroup[g]
+		if !ok {
+			grp = &navGroup{Group: g, Order: groupOrder(g)}
+			byGroup[g] = grp
+		}
+		grp.Items = append(grp.Items, it)
+	}
+	out := make([]navGroup, 0, len(byGroup))
+	for _, g := range byGroup {
+		out = append(out, *g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Order < out[j].Order })
+	writeJSON(w, out)
 }
 
 // handleRoot 把 / 重定向到首个启用的 feature；无 feature 时返回提示页。
