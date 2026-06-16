@@ -4,6 +4,7 @@ package localstore
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 
@@ -29,6 +30,12 @@ func (s *Store) DB(ns string, migrations []string) (*sql.DB, error) {
 	defer s.mu.Unlock()
 	if db, ok := s.dbs[ns]; ok {
 		return db, nil
+	}
+	// 确保数据目录存在（首次部署目录可能不存在；纯 Go sqlite 不会自建父目录）。
+	if s.dir != "" {
+		if err := os.MkdirAll(s.dir, 0o755); err != nil {
+			return nil, fmt.Errorf("mkdir %s: %w", s.dir, err)
+		}
 	}
 	path := filepath.Join(s.dir, ns+".db")
 	db, err := sql.Open("sqlite", path)
