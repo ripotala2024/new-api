@@ -6,23 +6,33 @@
 
 ## Quick Start
 
-### 本地前端开发
+ops-site 是单体 Go 服务（`cmd/ops-site`，vanilla 内嵌 UI，无独立前端构建链）。
+本地开发用 `ops-dev.py` 统一启停（跨平台，Windows 同事可直接用）。
+
+依赖：Python 3 + [psutil](https://pypi.org/project/psutil/)（`pip install psutil`），以及 Go；
+若要同时起主站，还需主站的 Go + bun 环境。
 
 ```bash
-cd frontend
-bun install
-bun run dev   # http://localhost:5173
+# 只启动 ops-site（端口取 .env 的 OPS_SITE_PORT，默认 3002）
+python ops-site/ops-dev.py up ops
+
+# 同时启动主站前端(classic, :5173) + 后端(:3000)
+python ops-site/ops-dev.py up main
+
+# 启动全部
+python ops-site/ops-dev.py up
+
+# 停止 / 状态 / 重启 / 跟踪日志
+python ops-site/ops-dev.py down
+python ops-site/ops-dev.py status
+python ops-site/ops-dev.py restart ops
+python ops-site/ops-dev.py logs ops-site
 ```
 
-### 本地后端开发
+Mac/Linux 也可用瘦套壳 `./ops-dev.sh <命令>`（仅转发到 `ops-dev.py`，逻辑不重复）。
 
-```bash
-cd backend
-go mod download
-go run cmd/server/main.go   # 默认监听 :8080
-```
-
-前端开发服务器会自动代理 `/api` 请求到 `http://localhost:8080`（见 `frontend/vite.config.ts`）。
+> 首次 `go run` / `bun run dev` 编译较慢，端口未即时就绪属正常，稍后用 `status` 复查。
+> 运行期的 PID 与日志落在 `ops-site/.ops-dev/`（已 gitignore）。
 
 ---
 

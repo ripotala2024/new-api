@@ -8,6 +8,7 @@
 # 本地验证用 station 注册表（含真实 SK，绝不进 git）
 stations.local.yaml
 stations.*.local.yaml
-# 开发脚本运行期文件
+# 开发脚本运行期文件（ops-dev.py 的 PID/日志目录，及旧 .sh 残留）
+.ops-dev/
 .ops-site.log
 .ops-site.pid
