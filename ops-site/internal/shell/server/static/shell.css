@@ -90,3 +90,4 @@ tbody tr:hover td { background: #f8fafc; }
 .ops-login-field input { width: 100%; padding: 10px 13px; border: 1px solid var(--border); border-radius: 9px; font-size: 14px; font-family: inherit; outline: none; transition: border-color .15s; }
 .ops-login-field input:focus { border-color: var(--accent); }
 .ops-login-btn { width: 100%; justify-content: center; margin-top: 6px; padding: 10px; font-size: 14px; }
+.ops-login-error { margin-bottom: 14px; padding: 9px 12px; border-radius: 9px; font-size: 13px; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; }

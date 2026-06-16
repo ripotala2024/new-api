@@ -62,8 +62,25 @@ const loginHTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8">` 
 	`<div class="ops-login-logo">运</div>` +
 	`<div class="ops-login-title">运管平台</div>` +
 	`<div class="ops-login-sub">多主站只读看板 · 受控操作</div>` +
-	`<form method="post" action="/login">` +
+	`<form id="ops-login-form" method="post" action="/login">` +
 	`<div class="ops-login-field"><input name="user" placeholder="账号" autofocus></div>` +
 	`<div class="ops-login-field"><input name="password" type="password" placeholder="密码"></div>` +
+	`<div id="ops-login-error" class="ops-login-error" role="alert" hidden></div>` +
 	`<button type="submit" class="ops-btn-primary ops-login-btn">登录</button>` +
-	`</form></div></body></html>`
+	`</form></div>` +
+	`<script>(function(){` +
+	`var f=document.getElementById('ops-login-form');` +
+	`var box=document.getElementById('ops-login-error');` +
+	`var btn=f.querySelector('button[type=submit]');` +
+	`function showErr(msg){box.textContent=msg;box.hidden=false;}` +
+	`f.addEventListener('submit',function(e){` +
+	`e.preventDefault();box.hidden=true;btn.disabled=true;` +
+	`fetch('/login',{method:'POST',body:new URLSearchParams(new FormData(f)),` +
+	`headers:{'X-Requested-With':'fetch'},redirect:'follow'})` +
+	`.then(function(res){` +
+	`if(res.ok){window.location.assign('/');return;}` +
+	`btn.disabled=false;` +
+	`showErr(res.status===401?'账号或密码错误':'登录失败（'+res.status+'）');})` +
+	`.catch(function(){btn.disabled=false;showErr('网络异常，请重试');});` +
+	`});})();</script>` +
+	`</body></html>`
