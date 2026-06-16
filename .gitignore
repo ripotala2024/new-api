@@ -131,3 +131,6 @@ __pycache__/
 
 # brainstorming visual companion
 .superpowers/
+
+# lingmiao 本地附件/临时目录
+.lingmiao/
