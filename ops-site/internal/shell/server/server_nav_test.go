@@ -52,18 +52,17 @@ func TestFeaturesNavReflectsEnabled(t *testing.T) {
 	}
 }
 
-// TestHomePageRendersNav 验证首页渲染已启用 feature 链接。
-func TestHomePageRendersNav(t *testing.T) {
+// TestRootRedirectsWhenEnabled 验证 / 重定向到首个已启用 feature。
+func TestRootRedirectsWhenEnabled(t *testing.T) {
 	all := []shell.Feature{fakeFeature{id: "modeltest"}}
 	srv := newTestServer([]string{"modeltest"}, all)
 
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, authedReq(t, srv, "/"))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("home code=%d", rec.Code)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("/ code=%d, want 302", rec.Code)
 	}
-	body := rec.Body.String()
-	if !strings.Contains(body, `href="/f/modeltest/"`) {
-		t.Errorf("home page missing modeltest nav link; body=%s", body)
+	if loc := rec.Header().Get("Location"); loc != "/f/modeltest/" {
+		t.Errorf("/ redirect=%q, want /f/modeltest/", loc)
 	}
 }

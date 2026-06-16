@@ -4,6 +4,7 @@
 /data/
 # 运行期密钥与环境（真值不进 git）
 .env
+.env.*
 # 开发脚本运行期文件
 .ops-site.log
 .ops-site.pid

@@ -34,8 +34,8 @@ button:hover{background:#f1f5f9}
 <script>
 const $=s=>document.querySelector(s);
 async function loadStations(){
-  // 站点列表由外壳注入：GET /api/stations -> [{id,name}]
-  try{const r=await fetch('/api/stations');const arr=await r.json();
+  // 站点列表由外壳注入：GET /api/stations -> {stations:[{id,name}]}
+  try{const r=await fetch('/api/stations');const j=await r.json();const arr=j.stations||[];
     $('#station').innerHTML=arr.map(s=>`<option value="${s.id}">${s.name}</option>`).join('');}
   catch(e){$('#station').innerHTML='<option value="cn">cn</option>';}
 }
