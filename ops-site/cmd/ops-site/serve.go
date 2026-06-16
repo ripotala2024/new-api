@@ -14,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/balance"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/benchmark"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/channel"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/dashboard"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logdegrade"
@@ -46,6 +47,7 @@ func allFeatures() []shell.Feature {
 		logdegrade.NewFeature(),
 		alert.NewFeature(),
 		dashboard.NewFeature(),
+		benchmark.NewFeature(),
 	}
 }
 
@@ -60,6 +62,7 @@ func featureMigrations() map[string][]string {
 		balance.NS:    balance.Migrations(),
 		logdegrade.NS: logdegrade.Migrations(),
 		dashboard.NS:  dashboard.Migrations(),
+		benchmark.NS:  benchmark.Migrations(),
 	}
 }
 

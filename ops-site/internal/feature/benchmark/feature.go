@@ -1,0 +1,75 @@
+// Package benchmark 是 ops-site 的 token 压测 Feature（移植自独立 benchmark 工具）。
+//
+// 铁律7例外：本 Feature 是 ops-site 中唯一依赖 relay 真实调用权限的功能。
+// 它使用独立的 OPS_BENCH_SK（绝不入 stations.yaml，不复用 station SK），仅用于压测。
+// 其余任何 Feature 严禁依赖 relay 权限。
+package benchmark
+
+import (
+	"io/fs"
+	"net/http"
+	"os"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/shell"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
+)
+
+// Feature 实现 shell.Feature，Token 压测有状态模块挂到 /f/benchmark/。
+type Feature struct {
+	h       *Handler
+	jobList []jobs.Job
+}
+
+// NewFeature 构造 benchmark feature。
+func NewFeature() *Feature { return &Feature{} }
+
+func (f *Feature) ID() string    { return "benchmark" }
+func (f *Feature) Title() string { return "性能压测" }
+
+// Mount 拿本地库 + OPS_BENCH_SK 构造 handler/runner/jobs，挂 API + UI。
+func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
+	sk := os.Getenv("OPS_BENCH_SK") // relay 例外 SK
+	db := deps.LocalDB(NS)
+	if db == nil {
+		if deps.Logger != nil {
+			deps.Logger.Error("benchmark: local db unavailable, feature degraded")
+		}
+		r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "benchmark local db unavailable", http.StatusServiceUnavailable)
+		})
+		return
+	}
+
+	f.h = newHandler(db, sk, deps.Logger)
+
+	// 路由对齐原 benchmark server（去掉独立 /api 前缀，挂到 feature 前缀下）。
+	r.Handle(http.MethodGet, "/api/config", f.h.GetConfig)
+	r.Handle(http.MethodGet, "/api/groups", f.h.Groups)
+	r.Handle(http.MethodPost, "/api/groups/start", f.h.StartGroup)
+	r.Handle(http.MethodPost, "/api/groups/stop", f.h.StopGroup)
+	r.Handle(http.MethodPost, "/api/groups/start-all", f.h.StartAll)
+	r.Handle(http.MethodPost, "/api/groups/stop-all", f.h.StopAll)
+	r.Handle(http.MethodGet, "/api/metrics", f.h.Metrics)
+	r.Handle(http.MethodGet, "/api/timeseries", f.h.Timeseries)
+	r.Handle(http.MethodGet, "/api/recent", f.h.Recent)
+
+	// 静态 UI 资源（console.css / console.js）
+	uiSub, err := fs.Sub(uiFS, "ui")
+	if err == nil {
+		r.Handle(http.MethodGet, "/ui/", func(w http.ResponseWriter, req *http.Request) {
+			http.StripPrefix("/f/benchmark/ui/", http.FileServer(http.FS(uiSub))).ServeHTTP(w, req)
+		})
+	}
+
+	// 功能页首页
+	r.Handle(http.MethodGet, "/", f.h.ServeIndex)
+
+	// Jobs: 周期清理旧数据（interval-only, 铁律3）
+	f.jobList = f.h.Jobs()
+}
+
+// Jobs 返回按天清理旧压测数据的周期任务（interval-only，移植自原 prune 逻辑）。
+func (f *Feature) Jobs() []jobs.Job { return f.jobList }
+
+// Migrations 返回建表 DDL（外壳 LocalDB(NS) 首开时执行）。
+func (f *Feature) Migrations() []string { return Migrations() }

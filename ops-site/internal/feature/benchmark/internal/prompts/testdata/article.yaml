@@ -1,0 +1,11 @@
+category: article
+description: 测试文章
+templates:
+  - id: art-01
+    system: "你是 {{.role}}。"
+    user: |
+      请就 {{.topic}} 写一篇文章。
+      {{.context_filler}}
+    variables:
+      role: ["资深记者", "学者"]
+      topic: ["AI 安全", "气候变化"]
