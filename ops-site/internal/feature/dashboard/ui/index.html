@@ -1,0 +1,105 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>渠道健康总览 - new-api ops</title>
+<link rel="stylesheet" href="/static/shell.css">
+<style>
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:18px;}
+@media(max-width:760px){.cards{grid-template-columns:repeat(2,1fr);}}
+.metric{border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;background:#fff;}
+.metric .num{font-size:28px;font-weight:700;line-height:1.1;}
+.metric .lbl{font-size:12px;color:#64748b;margin-top:4px;}
+.metric.ok .num{color:#16a34a;}.metric.warn .num{color:#a16207;}.metric.bad .num{color:#dc2626;}.metric.err .num{color:#2563eb;}
+.sub{font-size:12px;color:#94a3b8;margin:-6px 0 16px;}
+.section-title{font-size:14px;font-weight:600;margin:18px 0 10px;}
+table{width:100%;border-collapse:collapse;font-size:13px;}
+th,td{padding:8px 12px;border-bottom:1px solid #f1f5f9;text-align:left;}
+th{color:#64748b;font-weight:600;}
+td.num{text-align:right;font-variant-numeric:tabular-nums;}
+.bar{display:inline-block;height:8px;background:#fca5a5;border-radius:4px;vertical-align:middle;margin-left:8px;}
+.empty{padding:30px;text-align:center;color:#94a3b8;}
+.trend{border:1px solid #e2e8f0;border-radius:12px;padding:14px;background:#fff;}
+.toolbar{display:flex;gap:10px;align-items:center;margin-bottom:14px;}
+.toolbar button{padding:7px 14px;border-radius:8px;border:1px solid #2563eb;background:#2563eb;color:#fff;font-size:13px;cursor:pointer;}
+.toolbar .when{font-size:12px;color:#94a3b8;margin-left:auto;}
+</style></head><body>
+<div class="main">
+  <div class="page-header"><div class="page-title">渠道健康总览</div>
+    <div class="page-sub">实时聚合渠道状态与近 3 小时错误分布；后台每 5 分钟落一次快照，下方趋势取历史快照</div></div>
+  <div class="toolbar">
+    <button onclick="loadAll()">刷新</button>
+    <span class="when" id="when"></span>
+  </div>
+  <div class="cards" id="cards"><div class="empty">加载中…</div></div>
+
+  <div class="section-title">错误最多的渠道（近 3h，Top 20）</div>
+  <div class="card"><div class="card-body"><div id="topErrors"><div class="empty">加载中…</div></div></div></div>
+
+  <div class="section-title">错误总数趋势（历史快照）</div>
+  <div class="trend"><div id="trend"><div class="empty">暂无历史快照（后台任务首次运行后出现）</div></div></div>
+</div>
+
+<script>
+const PREFIX='/f/dashboard';
+function loadAll(){loadCurrent();loadTrend();}
+
+async function loadCurrent(){
+  try{
+    const r=await fetch(PREFIX+'/api/current');
+    if(r.status===503){document.getElementById('cards').innerHTML='<div class="empty">上游不可用</div>';return;}
+    const s=await r.json();
+    renderCards(s);renderTop(s.top_errors||[]);
+    document.getElementById('when').textContent='更新于 '+fmtTime(s.ts);
+  }catch(e){document.getElementById('cards').innerHTML='<div class="empty">加载失败</div>';}
+}
+function renderCards(s){
+  const cards=[
+    {cls:'ok',num:s.enabled,lbl:'启用渠道'},
+    {cls:'warn',num:s.manually_disabled,lbl:'手动禁用'},
+    {cls:'bad',num:s.auto_disabled,lbl:'自动禁用'},
+    {cls:'err',num:s.total_errors,lbl:'近 3h 错误数'},
+  ];
+  document.getElementById('cards').innerHTML=cards.map(c=>
+    `<div class="metric ${c.cls}"><div class="num">${c.num}</div><div class="lbl">${c.lbl}</div></div>`).join('')
+    +`<div class="sub" style="grid-column:1/-1">渠道总数 ${s.total}</div>`;
+}
+function renderTop(top){
+  const el=document.getElementById('topErrors');
+  if(!top.length){el.innerHTML='<div class="empty">近 3 小时无错误日志</div>';return;}
+  const max=top[0].errors||1;
+  el.innerHTML=`<table><thead><tr><th>渠道</th><th>ID</th><th style="text-align:right">错误数</th></tr></thead><tbody>`+
+    top.map(c=>`<tr>
+      <td>${esc(c.name||'(未命名)')}</td>
+      <td>#${c.channel_id}</td>
+      <td class="num">${c.errors}<span class="bar" style="width:${Math.round(60*c.errors/max)}px"></span></td>
+    </tr>`).join('')+`</tbody></table>`;
+}
+async function loadTrend(){
+  try{
+    const r=await fetch(PREFIX+'/api/trend?limit=100');
+    const d=await r.json();renderTrend(d.snapshots||[]);
+  }catch(e){}
+}
+function renderTrend(snaps){
+  const el=document.getElementById('trend');
+  if(snaps.length<2){el.innerHTML='<div class="empty">历史快照不足（需后台任务累积≥2 条）</div>';return;}
+  const W=720,H=160,pad=28;
+  const xs=snaps.map(s=>s.ts),ys=snaps.map(s=>s.total_errors);
+  const minX=Math.min(...xs),maxX=Math.max(...xs),maxY=Math.max(...ys,1);
+  const px=t=>pad+(W-2*pad)*(maxX===minX?0.5:(t-minX)/(maxX-minX));
+  const py=v=>H-pad-(H-2*pad)*(v/maxY);
+  const pts=snaps.map(s=>`${px(s.ts).toFixed(1)},${py(s.total_errors).toFixed(1)}`).join(' ');
+  el.innerHTML=`<svg viewBox="0 0 ${W} ${H}" width="100%" preserveAspectRatio="xMidYMid meet">
+    <line x1="${pad}" y1="${H-pad}" x2="${W-pad}" y2="${H-pad}" stroke="#e2e8f0"/>
+    <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${H-pad}" stroke="#e2e8f0"/>
+    <text x="${pad}" y="${pad-8}" font-size="11" fill="#94a3b8">峰值 ${maxY}</text>
+    <polyline fill="none" stroke="#2563eb" stroke-width="2" points="${pts}"/>
+    ${snaps.map(s=>`<circle cx="${px(s.ts).toFixed(1)}" cy="${py(s.total_errors).toFixed(1)}" r="2.5" fill="#2563eb"/>`).join('')}
+    <text x="${pad}" y="${H-8}" font-size="11" fill="#94a3b8">${fmtShort(minX)}</text>
+    <text x="${W-pad}" y="${H-8}" font-size="11" fill="#94a3b8" text-anchor="end">${fmtShort(maxX)}</text>
+  </svg>`;
+}
+function fmtTime(sec){if(!sec)return '';return new Date(sec*1000).toLocaleString('zh-CN',{hour12:false});}
+function fmtShort(sec){if(!sec)return '';return new Date(sec*1000).toLocaleString('zh-CN',{hour12:false,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+loadAll();
+</script></body></html>
