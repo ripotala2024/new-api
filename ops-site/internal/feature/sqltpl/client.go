@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
@@ -33,6 +34,7 @@ func (c *templateAdminClient) do(ctx context.Context, method, path string, body 
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.st.SK)
+	req.Header.Set("New-Api-User", strconv.Itoa(c.st.UID))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.hc.Do(req)
 	if err != nil {
