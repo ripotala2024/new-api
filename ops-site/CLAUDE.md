@@ -1,129 +1,82 @@
 # ops-site — AI 实施铁律
 
-> 本文件仅作用于 `ops-site/` 子目录及其后代。在 `ops-site/` 下工作的任何 AI agent **必须**先读完本文 + `docs/bmad/architecture/architecture-ops-site-20260602/architecture.md` 再写代码。
-> 主站根 `CLAUDE.md` 仍然适用（前后端栈选型、commonGroupCol 等通用规则）；本文是 ops-site 子站的**叠加约束**。
+> 本文件仅作用于 `ops-site/` 子目录及其后代。在 `ops-site/` 下工作的任何 AI agent **必须**先读完本文 + 权威 spec 再写代码。
+> 主站根 `CLAUDE.md` 仍然适用（含 Rule 5 品牌保护、commonGroupCol 等通用规则）；本文是 ops-site 子站的**叠加约束**。
+> 架构形态：benchmark 式主站工具集——一个轻量 Go host（独立 module、`net/http.ServeMux`、vanilla 内嵌 UI、零前端构建链）挂一组自包含功能页，统一 `.env` 鉴权，按 station 切目标主站。
+> Go module 根：`github.com/QuantumNous/new-api/ops-site`（独立 module，代码 import 标识，品牌标识按根 `CLAUDE.md` Rule 5 原样保留）。
+> 仓库托管：`https://cnb.cool/lingmiaoai.com/CC/EXTENDS/new-api`（origin；module 路径与托管地址是两回事，互不影响）。
 
 ## 必读文档（按顺序）
 
-1. `docs/bmad/architecture/architecture-ops-site-20260602/architecture.md` — 架构权威单一来源（1300+ 行）
-2. `docs/bmad/prd/prd-ops-site-20260602/prd.md` + `addendum.md` + `.decision-log.md` — 产品需求 + 显式决策记录
-3. `docs/bmad/briefs/brief-ops-site-20260602/brief.md` — 项目背景与目标
-4. `ops-site/prototypes/html/*.html` — 6 张原型页面（视觉与交互**唯一**真值）
-5. 根 `CLAUDE.md` — 主站通用规则
+1. `docs/superpowers/specs/2026-06-15-ops-site-shell-design.md` — 架构权威单一来源
+2. `docs/superpowers/plans/_shared-contract.md` — 跨 P0-P4 共享接口/路径/命名契约
+3. `docs/superpowers/specs/mockups/*.html` — 各功能页视觉与交互真值（设计基线 `_skeleton.html`）
+4. 根 `CLAUDE.md` — 主站通用规则（含 Rule 5 品牌保护，强制遵守）
 
 ## 10 条铁律（违反 = PR 一票拒绝）
 
 ### 后端
 
-1. **先读架构再写代码**：先读上方 5 份必读文档，再动键盘
-2. **主站调用走 `internal/upstream/`**：禁止裸用 `net/http` 调主站；必经 `adminclient` / `sqlexecclient` / `providerclient` 三个包
-3. **周期任务走 `cron.RegisterJob`**：禁止 `time.NewTicker` / 自起 goroutine 跑周期；所有 cron 自动落 `cron_run_history`
-4. **写主站前必先 `auditor.Write`**：audit 失败 = 整体失败；顺序刚性，不许"先调主站再补审计"
-5. **secret 必经 `secret.Get(name)`**：禁从 env 直读业务 secret（仅主密钥 `OPS_SITE_SECRET_KEY` 例外）
-7. **表/列变更走 `migrations/`**：禁 GORM AutoMigrate 在生产；DDL 文件命名 `<UTC-timestamp>_<purpose>.sql`，顺序执行禁回退
+1. **先读 spec 再写代码**：先读上方必读文档（spec + `_shared-contract`），再动键盘。写 plan 前说不清"做完是什么样"就别写代码。
+2. **主站调用走 `Deps.Upstream(stationID)`**：禁止裸用 `net/http` 直连主站；一切主站读写经 `internal/shell/upstream`（`SQLExec` 模板化 SQL + adminREST 渠道操作）。功能模块从 `Deps` 取上游，不自持 SK、不自建 HTTP client。
+3. **周期任务走 `Feature.Jobs()`**：有状态功能用 `Jobs()` 返回 interval-only `jobs.Job`，由外壳 `internal/shell/jobs` 统一调度；禁止 `time.NewTicker` / 自起 goroutine 跑周期。job 出错只记 log + 跳过本轮，不中断调度，**不写 cron_run_history**（已砍）。
+4. **本地表 DDL 走 `Feature.Migrations()` + 命名空间分库**：有状态功能用 `Migrations()` 返回建表 DDL，经 `Deps.LocalDB(ns)` 取本功能独立 SQLite（`balance` / `logdegrade` / `analytics`）；禁止跨功能共库、禁止生产 GORM AutoMigrate。薄客户端不调 `LocalDB`、`Migrations()` 返回 nil。
+5. **功能页实现 `Feature` 接口**：每功能实现 `internal/shell/feature.go` 的 `Feature{ID/Title/Mount/Jobs/Migrations}`，路由前缀 `/f/<id>/`，UI 内嵌或经 `/static/`。新增功能 = 新增一个实现 `Feature` 的包并在外壳注册，不改外壳横切代码。
+6. **station 注册表是寻址单一来源**：目标主站只能来自 `stations.yaml` + `.env` 的 SK 引用，经 `Deps.Stations.Get(id)` 取 `{base_url, sk, uid}`；禁止在功能代码硬编码主站地址或 SK。页面顶部 station 下拉只切目标、不跨站合并（D3）。
+7. **SK 最小权限，禁 relay**：常规 station SK 只需「读日志(SQL query) + 管渠道(channel admin)」两种权限，**严禁请求或依赖 relay/真实调用权限**。降级判定走只读错误日志驱动，不做主动探活。
 
-### 前端
+### 安全与边界
 
-6. **图表走主题化包装**：禁止在 `pages/` / `features/` 直接 `import @visactor/*` / `echarts`；必经 `features/<domain>/components/charts/` 包装
-8. **反馈走自定义组件**：禁止 `window.alert` / `window.confirm` / `window.prompt`；必经 `lib/notify.ts`（Toast）/ `lib/confirm.ts`（确认框）；禁止在 `pages/` / `features/` 直接 `import { toast } from 'sonner'`
+8. **modeltest 零持久化**：模型测试用户临时输 url+sk，测完即丢，**禁止入库任何 SK / token**。不复用 station 注册表的 SK。
+9. **prod 网段白名单**：`OPS_SITE_MODE=prod` 时，所有出站目标（station base_url、被监控站点）IP 必须落 RFC1918 私网或 `OPS_SITE_PROD_ALLOWED_CIDRS`，启动期 fail-fast；dev 模式允许公网（远程联调）。
+10. **不写主站库**：ops-site 自身数据只能落 `.env` 或自有命名空间 SQLite（`data/<ns>.db`）；**禁止写主站 PG/MySQL**；主站只读访问统一经 `Deps.Upstream` 的 HTTP `SQLExec`（模板化 SQL），不直连主站数据库。
 
-### 边界
+> 注：旧版铁律中的「auditor.Write 审计」「secret.Get secret store」「图表/反馈主题化包装」「单体 migrations/」已随架构演进废弃——写操作由主站 `sql_exec_logs` 审计（actor=SK 服务账号），SK 入 `.env`，前端改 vanilla 内嵌 UI 无 React。
 
-9. **prod 模式网络白名单**：`OPS_SITE_MODE=prod` 时 `OPS_SITE_MAIN_STATION_URL` 等出站目标 IP 必须落在 RFC1918 私网或 `OPS_SITE_PROD_ALLOWED_CIDRS`；启动期 fail-fast。dev 模式允许公网（远程联调）
-10. **不写主站库**：ops-site 自身配置/数据 只能落 `.env` 或 ops-site 自有 SQLite（`OPS_SITE_DB_PATH`，默认 `./data/ops-site.db`）；禁止写主站 PG/MySQL；主站只读访问统一走 `internal/upstream/sqlexecclient/`（HTTP），spec 反射快照置于 `internal/schemaassert/mainstation_spec.go`
+## 配置分层速查
 
-## 配置分层速查（D5.2.2）
-
-| 维度 | 走 `.env` | 走自有 SQLite |
+| 维度 | 走 `.env` / `stations.yaml` | 走自有命名空间 SQLite |
 |---|---|---|
 | 修改频次 | 极少（重启生效） | 频繁（运行时立即生效） |
-| 修改人 | chb / 运维 | 操作员（Web 界面 + 审计） |
-| 内容 | 主密钥 / 寻址 / 模式开关 / 限速 | 业务规则 / 阈值 / 卡片 / 告警目标 / 文案 |
-| 进 git | `.env.example` 进，真实 `.env` 不进 | `./data/` 不进 git |
-
-新配置项决策树：
-```
-启动期就需要？
-├─ Yes → 运维机器层面？
-│   ├─ Yes → .env
-│   └─ No (业务级) → system_config
-└─ No (运行时可调) → system_config
-```
+| 内容 | admin 口令 / station 寻址 / SK 引用 / 功能开关 / 钉钉 webhook / 模式限速 | 业务规则 / 阈值 / 余额登记 / 降级规则 / 预聚合 |
+| 进 git | `.env.example`、`stations.yaml`（SK 只放 env 引用名）进；真实 `.env`、`data/` 不进 | `data/` 不进 git |
 
 ## 关键 env 变量
 
 ```env
-OPS_SITE_MODE=prod                          # dev | prod；缺省 prod
+OPS_SITE_MODE=prod                  # dev | prod；缺省 prod
 OPS_SITE_PORT=3001
-OPS_SITE_DB_PATH=./data/ops-site.db
-OPS_SITE_ARCHIVE_DIR=./data/archive
-OPS_SITE_SECRET_KEY=<≥32 byte>              # 业务 secret 加解密主密钥
-OPS_SITE_MAIN_STATION_URL=https://main.internal
+OPS_ADMIN_USER=admin                # 统一鉴权用户名
+OPS_ADMIN_PASSWORD=<...>            # 统一鉴权口令
+OPS_SITE_SECRET_KEY=<≥32 byte>      # HMAC 签名 cookie 主密钥
+OPS_FEATURES=channel,report,...     # 按实例开启的功能页（按站/按功能拆实例）
+OPS_SK_CN=<station cn 的 SK>        # stations.yaml 经引用名取
+OPS_SK_US=<station us 的 SK>
+OPS_DINGTALK_WEBHOOK=<...>          # 钉钉共享通知
 OPS_SITE_PROD_ALLOWED_CIDRS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
-OPS_SITE_ADMIN_TOKEN_BOOTSTRAP=<token>      # 仅首次启动 bootstrap
-OPS_SITE_SQLEXEC_MAX_CONCURRENCY=4          # SqlExec 客户端并发上限（Story 0.3）
-OPS_SITE_SQLEXEC_TIMEOUT_MS=5000            # 单次 SQL 执行超时（Story 0.3）
-OPS_SITE_LOG_LEVEL=info
-OPS_SITE_HTTP_TIMEOUT_MS=5000
-OPS_SITE_RATE_LIMIT_PER_IP=60
-OPS_SITE_CRON_FAIL_THRESHOLD=3              # 连续失败告警阈值（Story 0.5）
-OPS_SITE_CRON_STRICT_THRESHOLD=false        # 严格阈值模式（Story 0.5）
-OPS_SITE_CRON_JOB_DEFAULT_TIMEOUT_SEC=60   # job 超时秒数（Story 0.5）
-OPS_SITE_CRON_SHUTDOWN_GRACE_SEC=30        # shutdown 等待（Story 0.5）
 ```
 
 ## 项目骨架速查
 
 ```
 ops-site/
-├── cmd/ops-site/main.go            # 启动入口，仅 wire + run
+├── cmd/ops-site/main.go            # cobra: serve / templates-ensure / version
+├── stations.yaml                   # 主站注册表（SK 只放 env 引用名）
+├── .env.example
 ├── internal/
-│   ├── config/                     # .env 加载 + 网络边界守门 (D5.2.1)
-│   ├── server/                     # gin engine + middleware
-│   ├── handler/<domain>/           # HTTP handler，每域一包
-│   ├── service/<domain>/           # 业务服务，事务边界
-│   ├── repo/opsdb/                 # 自有 SQLite (12 张表 + migrations + GORM model)
-│   │                               # 注：原 repo/mainstation/ 已废弃 — 主站读取走 sqlexecclient HTTP，
-│   │                               # spec 反射快照归入 internal/schemaassert/mainstation_spec.go
-│   ├── upstream/{adminclient,sqlexecclient,providerclient}/
-│   ├── cron/                       # CC-2 统一调度
-│   ├── alert/                      # CC-4 告警分发
-│   ├── audit/                      # CC-3 审计
-│   ├── secret/                     # CC-5 secret 加密
-│   └── schemaassert/               # W0 PoC 兜底
-├── migrations/                     # 自有 SQLite DDL
-├── docs/openapi.yaml               # API 文档
-└── web/                            # 前端（复制主站 web/default 骨架）
+│   ├── shell/                      # 外壳 = 横切
+│   │   ├── config/ auth/ station/ upstream/ jobs/ notify/ localstore/ server/
+│   │   └── feature.go              # Feature 接口定义
+│   └── feature/
+│       ├── channel/ report/ sqltpl/ maintenance/ modeltest/ portal/   # 薄客户端
+│       └── balance/ logdegrade/ alert/                                # 有状态
+└── docs/superpowers/               # spec + plans + mockups
 ```
-
-## 12 张自有表（D1.1）
-
-`portal_link` / `degradation_rule` / `probe_history` / `error_aggregation` / `balance_threshold` / `balance_history` / `alert_rule` / `alert_history` / `cron_run_history` / `audit_log` / `secret_store` / `system_config`
-
-保留：90 天滚动（5 张历史表）+ `audit_log` / `secret_store` 永久。
-
-## W0 PoC 通过门槛
-
-任一项不达标 → W0 不算结束、W1 不允许启动：
-
-1. **K1 schema 漂移**：12 张主站表的 `schemaassert` 比对 = 0 项 diff
-2. **K2 admin API**：disable channel + 改 token 各成功一次，端到端 < 3s
-3. **K3 SqlExecAPI**：4 个 SQL 模板各一次成功，错误率 0
-4. **K4 cron 框架**：dummy job 跑 5 次全成功 + history 全部落库
-5. **K5 告警通道**：钉钉 / 邮件 / webhook 各一条 + dedup 生效
-6. **K6 鉴权**：主站登录 → ops-site → audit_log actor 落库正确
-
-## 实施顺序
-
-1. **W0 PoC** → chb sign-off → 进 W1
-2. **W1 共享基础设施**：cron / alerter / auditor / secret / 登录转发 / OpenAPI skeleton
-3. **W2-W6 六页 FR**：Portal → Channel → Dashboard → Balance → Token → ModelTest
-4. **W7 硬交付验证**：chb 关主站探活 + 1 周观察 → V1 GA
 
 ## 红线总结
 
 写代码前问自己 3 个问题：
 
-1. 我读架构文档了吗？
+1. 我读 spec + `_shared-contract` 了吗？
 2. 我违反 10 条铁律的哪一条？
-3. 我修改的内容在 22 FR 的哪一条上？写不出来 = 不要写代码
+3. 我动的是横切外壳还是单个 Feature？改外壳要有充分理由——多数需求只该新增/改一个 Feature。
