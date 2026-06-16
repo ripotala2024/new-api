@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/balance"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/channel"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logdegrade"
@@ -42,7 +43,8 @@ func allFeatures() []shell.Feature {
 		portal.NewFeature(),
 		balance.NewFeature(),
 		logdegrade.NewFeature(),
-		// P3 续加 alert/dashboard
+		alert.NewFeature(),
+		// P3 续加 dashboard
 	}
 }
 
