@@ -30,10 +30,10 @@ th{color:#64748b;font-weight:600;}
 .test-result{font-size:12px;margin-top:6px;min-height:16px;}
 .spark{display:inline-flex;align-items:flex-end;gap:1px;height:20px;}
 .spark i{width:3px;background:#93c5fd;display:inline-block;}
-</style></head><body>
-<div class="main">
-  <div class="page-header"><div class="page-title">余额监控</div>
-    <div class="page-sub">监控各 newapi 站点余额 · 5min 采集 · 跌破阈值钉钉告警 · 消耗趋势</div></div>
+</style></head><body class="ops-shell">
+<main class="ops-main">
+  <div class="ops-page-title">余额监控</div>
+    <div class="ops-page-sub">监控各 newapi 站点余额 · 5min 采集 · 跌破阈值钉钉告警 · 消耗趋势</div></div>
   <div class="toolbar">
     <button onclick="openModal()">+ 新增监控</button>
     <button class="ghost" onclick="load()">刷新</button>
@@ -57,9 +57,11 @@ th{color:#64748b;font-weight:600;}
       <button class="primary" onclick="save()">保存</button>
     </div>
   </div>
-</div>
+</main>
 
+<script src="/static/shell-nav.js"></script>
 <script>
+window.OPS_ACTIVE='balance';
 const PREFIX='/f/balance';
 async function load(){
   const grid=document.getElementById('grid');grid.innerHTML='<div class="empty">加载中…</div>';

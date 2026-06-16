@@ -16,10 +16,10 @@ code{background:#f1f5f9;padding:1px 6px;border-radius:4px;font-size:12px;}
 .drawer{position:fixed;top:0;right:-560px;width:560px;height:100vh;background:#fff;box-shadow:-2px 0 12px rgba(0,0,0,.1);transition:right .25s;padding:22px;overflow:auto;z-index:300;}
 .drawer.open{right:0;}
 .empty{padding:40px;text-align:center;color:#94a3b8;}
-</style></head><body>
-<div class="main">
-  <div class="page-header"><div class="page-title">SQL 模板</div>
-    <div class="page-sub">浏览/管理主站预置 SQL 模板（query/exec）</div></div>
+</style></head><body class="ops-shell">
+<main class="ops-main">
+  <div class="ops-page-title">SQL 模板</div>
+    <div class="ops-page-sub">浏览/管理主站预置 SQL 模板（query/exec）</div></div>
   <div class="toolbar"><select id="station"></select><button onclick="reload()">刷新</button></div>
   <div class="card"><div class="card-body"><div id="grid"><div class="empty">加载中…</div></div></div></div>
 </div>
@@ -27,8 +27,11 @@ code{background:#f1f5f9;padding:1px 6px;border-radius:4px;font-size:12px;}
   <h3 id="d-title">模板详情</h3>
   <pre id="d-body" style="white-space:pre-wrap;font-size:12px;background:#f8fafc;padding:12px;border-radius:8px;"></pre>
   <button class="act" onclick="closeDrawer()">关闭</button>
-</div>
+</main>
+
+<script src="/static/shell-nav.js"></script>
 <script>
+window.OPS_ACTIVE='sqltpl';
 async function loadStations(){
   try{
     const r=await fetch('/api/stations');const s=await r.json();

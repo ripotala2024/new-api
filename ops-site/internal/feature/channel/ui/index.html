@@ -55,10 +55,11 @@ const BADGE_CLASS = { enabled: "ops-badge-green", manually_disabled: "ops-badge-
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 
 async function loadStations(){
-  // 站点列表由外壳注入：GET /api/stations -> [{id,name}]
+  // 站点列表由外壳注入：GET /api/stations -> {stations:[{id,name}]}
   try{
     const r = await fetch('/api/stations');
-    const arr = await r.json();
+    const j = await r.json();
+    const arr = j.stations || [];
     $('#station').innerHTML = arr.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
   }catch(e){ $('#station').innerHTML = '<option value="cn">cn</option>'; }
 }

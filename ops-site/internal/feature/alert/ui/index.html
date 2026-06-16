@@ -21,10 +21,10 @@
 .toast{position:fixed;top:18px;right:18px;padding:11px 18px;border-radius:8px;font-size:13px;color:#fff;opacity:0;transition:opacity .25s;z-index:80;}
 .toast.ok{background:#16a34a;}.toast.err{background:#dc2626;}.toast.on{opacity:1;}
 .raw{font-size:11px;color:#94a3b8;white-space:pre-wrap;margin-top:12px;border-top:1px dashed #e2e8f0;padding-top:10px;}
-</style></head><body>
-<div class="main">
-  <div class="page-header"><div class="page-title">告警测试</div>
-    <div class="page-sub">预览各类钉钉告警 Markdown 并发送测试消息，验证 webhook 配置是否生效</div></div>
+</style></head><body class="ops-shell">
+<main class="ops-main">
+  <div class="ops-page-title">告警测试</div>
+    <div class="ops-page-sub">预览各类钉钉告警 Markdown 并发送测试消息，验证 webhook 配置是否生效</div></div>
   <div class="card"><div class="card-body"><div class="layout">
     <div>
       <div class="field"><label>告警类型</label>
@@ -70,10 +70,12 @@
       <div class="raw" id="raw"></div>
     </div>
   </div></div></div>
-</div>
+</main>
 <div class="toast" id="toast"></div>
 
+<script src="/static/shell-nav.js"></script>
 <script>
+window.OPS_ACTIVE='alert';
 const PREFIX='/f/alert';
 function onKind(){
   const k=document.getElementById('kind').value;
