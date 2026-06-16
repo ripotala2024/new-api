@@ -1,62 +1,92 @@
-<!DOCTYPE html><html lang="zh-CN"><head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>号池入口 - new-api ops</title>
 <link rel="stylesheet" href="/static/shell.css">
-<style>
-.portal{display:grid;grid-template-columns:220px 1fr;gap:16px;height:calc(100vh - 120px);}
-.site-list{display:flex;flex-direction:column;gap:8px;}
-.site{padding:12px 14px;border:1px solid #e2e8f0;border-radius:10px;cursor:pointer;background:#fff;}
-.site:hover{border-color:#93c5fd;}
-.site.on{border-color:#2563eb;background:#eff6ff;}
-.site .n{font-size:13px;font-weight:600;}
-.site .u{font-size:11px;color:#94a3b8;margin-top:2px;word-break:break-all;}
-.frame-wrap{border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;background:#fff;position:relative;}
-.frame-wrap iframe{width:100%;height:100%;border:none;}
-.fallback{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:#64748b;}
-.fallback.show{display:flex;}
-.fallback a{color:#2563eb;}
-.empty{padding:60px;text-align:center;color:#94a3b8;}
-</style></head><body class="ops-shell">
+</head>
+<body class="ops-shell">
 <main class="ops-main">
   <div class="ops-page-title">号池入口</div>
-    <div class="ops-page-sub">各内部站点导航，点击在下方内嵌打开（禁嵌站点降级为新标签页）</div></div>
-  <div class="portal">
-    <div class="site-list" id="sites"><div class="empty">加载中…</div></div>
-    <div class="frame-wrap" id="wrap">
-      <iframe id="frame" referrerpolicy="no-referrer"></iframe>
-      <div class="fallback" id="fallback">
-        <div>该站点禁止被内嵌（X-Frame-Options / CSP）</div>
-        <a id="fb-link" href="#" target="_blank" rel="noopener">在新标签页打开 ↗</a>
-      </div>
-    </div>
+  <div class="ops-page-sub">关联系统站点维护 · 新增 / 编辑 / 删除内部站点导航</div>
+
+  <div class="ops-filter-bar">
+    <button class="ops-btn ops-btn-primary ops-btn-sm" id="add">新增站点</button>
+    <span id="msg" style="margin-left:auto"></span>
   </div>
+
+  <div id="mount"></div>
 </main>
 
 <script src="/static/shell-nav.js"></script>
+<script src="/static/shell-table.js"></script>
 <script>
-window.OPS_ACTIVE='portal';
-let sites=[];
-async function init(){
-  try{
-    sites=(await (await fetch('/f/portal/api/sites')).json()).sites||[];
-  }catch(e){sites=[];}
-  const box=document.getElementById('sites');
-  if(!sites.length){box.innerHTML='<div class="empty">portal.yaml 未配置站点</div>';return;}
-  box.innerHTML=sites.map((s,i)=>`<div class="site" id="s${i}" onclick="open_(${i})"><div class="n">${s.name}</div><div class="u">${s.url}</div></div>`).join('');
-  open_(0);
+window.OPS_ACTIVE = "portal";
+const esc = OpsTable.esc;
+
+function setMsg(text, isErr){
+  const m = document.querySelector('#msg');
+  m.className = isErr ? 'ops-err' : 'ops-table-count';
+  m.textContent = text || '';
 }
-let probeTimer=null;
-function open_(i){
-  document.querySelectorAll('.site').forEach(e=>e.classList.remove('on'));
-  document.getElementById('s'+i).classList.add('on');
-  const s=sites[i],frame=document.getElementById('frame'),fb=document.getElementById('fallback');
-  fb.classList.remove('show');
-  document.getElementById('fb-link').href=s.url;
-  let loaded=false;
-  frame.onload=()=>{loaded=true;};
-  frame.src=s.url;
-  clearTimeout(probeTimer);
-  probeTimer=setTimeout(()=>{ if(!loaded){fb.classList.add('show');} },3500);
+
+async function load() {
+  setMsg('加载中…', false);
+  try {
+    const r = await fetch('/f/portal/api/sites');
+    if (!r.ok) { const e = await r.json(); throw new Error(e.error || '请求失败'); }
+    const { sites } = await r.json();
+    OpsTable.render('#mount', {
+      title: '关联系统站点',
+      empty: '暂无站点，点右上「新增站点」',
+      columns: [
+        { key: 'name', title: '名称' },
+        { key: 'url', title: 'URL', render: (v) => `<a href="${esc(v)}" target="_blank" rel="noopener">${esc(v)}</a>` },
+        { key: 'icon', title: '图标' },
+        { key: 'sort', title: '排序' },
+        { key: 'id', title: '操作', render: (id, row) =>
+          `<button class="ops-btn ops-btn-sm" onclick='edit(${JSON.stringify(row)})'>编辑</button>` +
+          `<button class="ops-btn-danger ops-btn-sm" onclick="del(${id})">删除</button>` },
+      ],
+      rows: sites || [],
+    });
+    setMsg('', false);
+  } catch (e) {
+    setMsg('错误：' + e.message, true);
+  }
 }
-init();
-</script></body></html>
+
+async function save(row) {
+  const method = row.id ? 'PUT' : 'POST';
+  try {
+    const r = await fetch('/f/portal/api/sites', {
+      method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(row),
+    });
+    if (!r.ok) { const e = await r.json(); throw new Error(e.error || '保存失败'); }
+    load();
+  } catch (e) { setMsg('错误：' + e.message, true); }
+}
+
+function edit(row) {
+  const name = prompt('名称', row.name || ''); if (name === null) return;
+  const url = prompt('URL', row.url || ''); if (url === null) return;
+  const icon = prompt('图标(可空)', row.icon || '') || '';
+  const sort = parseInt(prompt('排序', row.sort || 0) || '0', 10);
+  save({ id: row.id || 0, name, url, icon, sort });
+}
+
+async function del(id) {
+  if (!confirm('确认删除？')) return;
+  try {
+    const r = await fetch('/f/portal/api/sites?id=' + id, { method: 'DELETE' });
+    if (!r.ok) { const e = await r.json(); throw new Error(e.error || '删除失败'); }
+    load();
+  } catch (e) { setMsg('错误：' + e.message, true); }
+}
+
+document.querySelector('#add').onclick = () => edit({});
+load();
+</script>
+</body>
+</html>
