@@ -34,8 +34,6 @@
           <option value="custom">自定义 Markdown</option>
         </select></div>
 
-      <div class="field"><label>钉钉 webhook（override）</label><input id="webhook" placeholder="留空用默认"></div>
-
       <div class="type-fields on" id="tf_balance">
         <div class="field"><label>站点名称</label><input id="b_target" value="国内站" oninput="preview()"></div>
         <div class="field"><label>当前余额 (USD)</label><input id="b_balance" type="number" value="3.50" oninput="preview()"></div>
@@ -60,11 +58,19 @@
 这是一条来自 ops-site 的测试告警。</textarea></div>
       </div>
 
+      <div class="field">
+        <label>钉钉 Webhook（留空用 env 默认）</label>
+        <input id="webhook" type="url" placeholder="加载中…" value="https://oapi.dingtalk.com/robot/send?access_token=d21018a870839f3751ea5e1236c590ed50a8c97dac6c40f38f6977a2065e2059">
+      </div>
+      <div class="field">
+        <label>加签密钥 Secret（BOT 启用「加签」时必填，SEC 开头）</label>
+        <input id="secret" type="text" placeholder="留空表示 BOT 未启用加签" value="SECc70058f38275b7d67582a19c92017a1d31d383559cd6ced6d0964c7aca40428b">
+      </div>
       <div class="actions">
         <button onclick="send()">发送测试消息</button>
         <button class="ghost" onclick="preview()">刷新预览</button>
       </div>
-      <div class="note">发送将调用已配置的钉钉 webhook。未配置 webhook 时为 Noop（不报错但不实际投递）。</div>
+      <div class="note">留空 webhook 则用 env OPS_DINGTALK_WEBHOOK；仅允许 https://oapi.dingtalk.com 域。BOT 安全设置为「加签」时必须填 Secret，否则钉钉返回 310000。</div>
     </div>
     <div>
       <label style="font-size:12px;color:#64748b;display:block;margin-bottom:6px;">预览</label>
@@ -100,6 +106,15 @@ function payload(){
   }
   return p;
 }
+// sendPayload：在 preview payload 基础上附带 webhook（仅 send 用，preview 不需要）。
+function sendPayload(){
+  const p=payload();
+  const wh=document.getElementById('webhook').value.trim();
+  if(wh)p.webhook=wh;
+  const sec=document.getElementById('secret').value.trim();
+  if(sec)p.secret=sec;
+  return p;
+}
 let timer=null;
 function preview(){
   clearTimeout(timer);
@@ -114,23 +129,20 @@ function preview(){
 }
 async function send(){
   try{
-    const body=payload();
-    const wh=document.getElementById('webhook').value.trim();
-    if(wh)body.webhook=wh;
-    const r=await fetch(PREFIX+'/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const r=await fetch(PREFIX+'/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(sendPayload())});
     const d=await r.json();
     if(!r.ok){toast(d.error||'发送失败',false);return;}
     toast('已发送测试消息',true);
   }catch(e){toast('网络错误',false);}
 }
-// 加载 env 默认 webhook 的打码串填入 placeholder（留空则发送走默认）。
+// 加载 env webhook 打码提示填入 placeholder（不覆盖默认 value）。
 async function loadHint(){
   try{
     const r=await fetch(PREFIX+'/api/webhook-hint');
     const d=await r.json();
-    const inp=document.getElementById('webhook');
-    inp.placeholder=d.hint?('默认: '+d.hint+'（留空用默认）'):'留空用默认';
-  }catch(e){}
+    const el=document.getElementById('webhook');
+    el.placeholder=d.hint?('env 默认：'+d.hint):'未配置 env webhook，请填写';
+  }catch(e){document.getElementById('webhook').placeholder='钉钉 webhook（留空用默认）';}
 }
 function toast(msg,ok){
   const t=document.getElementById('toast');t.textContent=msg;t.className='toast on '+(ok?'ok':'err');

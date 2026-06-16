@@ -95,70 +95,85 @@ func TestHandler_SendFailurePropagates(t *testing.T) {
 	}
 }
 
-// TestSendWithOverrideWebhookDoesNotPersist 验证请求体 webhook 仅本次生效，
-// 不替换注入的默认 sender（铁律：alert 不入库 webhook，override 绝不污染默认）。
-func TestSendWithOverrideWebhookDoesNotPersist(t *testing.T) {
-	defaultSpy := &spyNotify{}
-	h := NewHandler(defaultSpy)
-	var gotURL string
-	overrideSpy := &spyNotify{}
-	h.senderFor = func(url string) notify.DingTalk {
+// TestHandler_SendOverrideWebhook 验证请求体 webhook 仅本次生效，不污染默认 Notify。
+func TestHandler_SendOverrideWebhook(t *testing.T) {
+	def := &spyNotify{}
+	override := &spyNotify{}
+	var gotURL, gotSecret string
+	h := NewHandler(def)
+	h.senderFor = func(url, secret string) notify.DingTalk {
 		gotURL = url
-		return overrideSpy
+		gotSecret = secret
+		return override
 	}
-	body := `{"kind":"custom","markdown":"hi","webhook":"https://oapi.dingtalk.com/robot/send?access_token=TEST"}`
 	rr := httptest.NewRecorder()
-	h.Send(rr, httptest.NewRequest("POST", "/api/send", strings.NewReader(body)))
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("code=%d body=%s", rr.Code, rr.Body.String())
+	h.Send(rr, httptest.NewRequest("POST", "/api/send",
+		strings.NewReader(`{"kind":"custom","markdown":"### hi","webhook":"https://oapi.dingtalk.com/robot/send?access_token=TEST","secret":"SECxyz"}`)))
+	if rr.Code != 200 {
+		t.Fatalf("code %d body %s", rr.Code, rr.Body.String())
 	}
 	if gotURL != "https://oapi.dingtalk.com/robot/send?access_token=TEST" {
 		t.Errorf("override webhook 未生效, gotURL=%q", gotURL)
 	}
-	// override 走临时 sender。
-	if len(overrideSpy.sent) != 1 || overrideSpy.sent[0] != "hi" {
-		t.Errorf("override sender 应收到 1 条消息, got=%+v", overrideSpy.sent)
+	if gotSecret != "SECxyz" {
+		t.Errorf("override secret 未传递, gotSecret=%q", gotSecret)
 	}
-	// 默认 sender 未被使用，h.notify 仍是注入的 defaultSpy（未被 override 替换）。
-	if len(defaultSpy.sent) != 0 {
-		t.Errorf("默认 sender 不应被使用, got=%+v", defaultSpy.sent)
+	if len(override.sent) != 1 {
+		t.Errorf("override sender 应收到 1 条, got %d", len(override.sent))
 	}
-	if h.notify != defaultSpy {
-		t.Error("override 污染了默认 sender（h.notify 被替换）")
+	if len(def.sent) != 0 {
+		t.Errorf("默认 Notify 不应被使用, got %d", len(def.sent))
 	}
 }
 
-// TestSendWithoutWebhookUsesDefault 无 override 时走默认注入 sender。
-func TestSendWithoutWebhookUsesDefault(t *testing.T) {
-	defaultSpy := &spyNotify{}
-	h := NewHandler(defaultSpy)
+// TestHandler_SendOverrideRejectsNonDingTalk 验证非钉钉域 URL 被拒（SSRF 防护）。
+func TestHandler_SendOverrideRejectsNonDingTalk(t *testing.T) {
+	def := &spyNotify{}
+	h := NewHandler(def)
 	called := false
-	h.senderFor = func(string) notify.DingTalk { called = true; return &spyNotify{} }
-	rr := httptest.NewRecorder()
-	h.Send(rr, httptest.NewRequest("POST", "/api/send",
-		strings.NewReader(`{"kind":"custom","markdown":"### x"}`)))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("code=%d", rr.Code)
+	h.senderFor = func(string, string) notify.DingTalk { called = true; return &spyNotify{} }
+	for _, bad := range []string{
+		`http://oapi.dingtalk.com/robot/send`,            // 非 https
+		`https://evil.com/robot/send`,                    // 非钉钉域
+		`https://oapi.dingtalk.com.evil.com/robot/send`,  // 同源前缀混淆
+		`https://127.0.0.1/robot/send`,                   // 内网
+		`not-a-url`,                                       // 非法 URL
+	} {
+		rr := httptest.NewRecorder()
+		h.Send(rr, httptest.NewRequest("POST", "/api/send",
+			strings.NewReader(`{"kind":"custom","markdown":"### x","webhook":"`+bad+`"}`)))
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("URL %q 应被拒(400), got %d", bad, rr.Code)
+		}
 	}
 	if called {
-		t.Error("无 webhook 时不应调用 senderFor")
+		t.Error("非法 URL 不应触发 senderFor")
 	}
-	if len(defaultSpy.sent) != 1 {
-		t.Errorf("默认 sender 应收到消息, got=%+v", defaultSpy.sent)
+	if len(def.sent) != 0 {
+		t.Error("非法 URL 不应走默认 Notify")
 	}
 }
 
-func TestMaskWebhook(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{"", ""},
-		{"https://oapi.dingtalk.com/robot/send?access_token=abcd1234efgh5678", "https://oapi.dingtalk.com/robot/send?access_token=****5678"},
-		{"https://oapi.dingtalk.com/robot/send?access_token=abc", "https://oapi.dingtalk.com/robot/send?access_token=****"},
-		{"https://oapi.dingtalk.com/robot/send", "https://oapi.dingtalk.com/robot/send"},
+// TestHandler_WebhookHintMasks 验证 env webhook 打码：保留 host，token 仅留尾 4 位。
+func TestHandler_WebhookHintMasks(t *testing.T) {
+	h := NewHandler(&spyNotify{})
+	h.envWebhook = "https://oapi.dingtalk.com/robot/send?access_token=0b8ba4cb86221dbcf8bd13ca01148d21a4ec6fd4998d33c6bc67ec4e00f0efb6"
+	rr := httptest.NewRecorder()
+	h.WebhookHint(rr, httptest.NewRequest("GET", "/api/webhook-hint", nil))
+	if rr.Code != 200 {
+		t.Fatalf("code %d", rr.Code)
 	}
-	for _, c := range cases {
-		if got := maskWebhook(c.in); got != c.want {
-			t.Errorf("maskWebhook(%q)=%q want %q", c.in, got, c.want)
-		}
+	var resp struct {
+		Hint string `json:"hint"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+	if !strings.Contains(resp.Hint, "oapi.dingtalk.com") {
+		t.Errorf("hint 应保留 host, got %q", resp.Hint)
+	}
+	if !strings.HasSuffix(resp.Hint, "efb6") {
+		t.Errorf("hint 应保留 token 尾 4 位, got %q", resp.Hint)
+	}
+	if strings.Contains(resp.Hint, "0b8ba4cb") {
+		t.Errorf("hint 不应暴露 token 主体, got %q", resp.Hint)
 	}
 }

@@ -43,6 +43,7 @@
 - 删除 `prototypes/`（旧视觉原型，含 gen1.py 深色早期迭代）；新架构视觉真值统一为 `docs/superpowers/specs/mockups/`。
 
 ### Fixed
+- 告警测试页 webhook 无法在线配置 + 加签 BOT 测不通：①UI 原本无 webhook 输入框，只能靠 `.env` 静态配置；现支持 webhook + 加签 Secret 在线临时 override（不持久化），并新增 `/api/webhook-hint` 带出 env 默认（打码）。②`notify.Webhook` 不支持加签，启用「加签」安全设置的 BOT 调用返回 `310000 签名不匹配`；新增 `NewWebhookWithSecret`（HMAC-SHA256 拼 `timestamp`+`sign`）+ env `OPS_DINGTALK_SECRET`。override URL 限定 `https://oapi.dingtalk.com` 域防 SSRF。
 - sqltpl 模板管理 client 补 `New-Api-User` header：自建 `templateAdminClient` 漏设该头导致主站 `/api/sql/templates` 返回 401、SQL 模板管理页整页不可用。
 - 渠道页错误数模板缺失时降级而非整页 502：`channels_list_all`（核心列表）与 `report.error_count_by_channel`（辅助错误数）合并查询时，辅助查询失败不再阻断列表返回；改为错误数归零 + 响应头 `X-Ops-Degraded=error_count` 供前端提示。
 
