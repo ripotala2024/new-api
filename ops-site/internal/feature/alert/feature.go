@@ -23,6 +23,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	f.h = NewHandler(deps.Notify)
 	r.Handle(http.MethodPost, "/api/preview", f.h.Preview)
 	r.Handle(http.MethodPost, "/api/send", f.h.Send)
+	r.Handle(http.MethodGet, "/api/webhook-hint", f.h.WebhookHint)
 	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)

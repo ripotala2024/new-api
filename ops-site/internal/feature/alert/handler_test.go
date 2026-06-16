@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/notify"
 )
 
 type spyNotify struct {
@@ -90,5 +92,73 @@ func TestHandler_SendFailurePropagates(t *testing.T) {
 		strings.NewReader(`{"kind":"custom","markdown":"### x"}`)))
 	if rr.Code != http.StatusBadGateway {
 		t.Fatalf("want 502, got %d", rr.Code)
+	}
+}
+
+// TestSendWithOverrideWebhookDoesNotPersist 验证请求体 webhook 仅本次生效，
+// 不替换注入的默认 sender（铁律：alert 不入库 webhook，override 绝不污染默认）。
+func TestSendWithOverrideWebhookDoesNotPersist(t *testing.T) {
+	defaultSpy := &spyNotify{}
+	h := NewHandler(defaultSpy)
+	var gotURL string
+	overrideSpy := &spyNotify{}
+	h.senderFor = func(url string) notify.DingTalk {
+		gotURL = url
+		return overrideSpy
+	}
+	body := `{"kind":"custom","markdown":"hi","webhook":"https://oapi.dingtalk.com/robot/send?access_token=TEST"}`
+	rr := httptest.NewRecorder()
+	h.Send(rr, httptest.NewRequest("POST", "/api/send", strings.NewReader(body)))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if gotURL != "https://oapi.dingtalk.com/robot/send?access_token=TEST" {
+		t.Errorf("override webhook 未生效, gotURL=%q", gotURL)
+	}
+	// override 走临时 sender。
+	if len(overrideSpy.sent) != 1 || overrideSpy.sent[0] != "hi" {
+		t.Errorf("override sender 应收到 1 条消息, got=%+v", overrideSpy.sent)
+	}
+	// 默认 sender 未被使用，h.notify 仍是注入的 defaultSpy（未被 override 替换）。
+	if len(defaultSpy.sent) != 0 {
+		t.Errorf("默认 sender 不应被使用, got=%+v", defaultSpy.sent)
+	}
+	if h.notify != defaultSpy {
+		t.Error("override 污染了默认 sender（h.notify 被替换）")
+	}
+}
+
+// TestSendWithoutWebhookUsesDefault 无 override 时走默认注入 sender。
+func TestSendWithoutWebhookUsesDefault(t *testing.T) {
+	defaultSpy := &spyNotify{}
+	h := NewHandler(defaultSpy)
+	called := false
+	h.senderFor = func(string) notify.DingTalk { called = true; return &spyNotify{} }
+	rr := httptest.NewRecorder()
+	h.Send(rr, httptest.NewRequest("POST", "/api/send",
+		strings.NewReader(`{"kind":"custom","markdown":"### x"}`)))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("code=%d", rr.Code)
+	}
+	if called {
+		t.Error("无 webhook 时不应调用 senderFor")
+	}
+	if len(defaultSpy.sent) != 1 {
+		t.Errorf("默认 sender 应收到消息, got=%+v", defaultSpy.sent)
+	}
+}
+
+func TestMaskWebhook(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"", ""},
+		{"https://oapi.dingtalk.com/robot/send?access_token=abcd1234efgh5678", "https://oapi.dingtalk.com/robot/send?access_token=****5678"},
+		{"https://oapi.dingtalk.com/robot/send?access_token=abc", "https://oapi.dingtalk.com/robot/send?access_token=****"},
+		{"https://oapi.dingtalk.com/robot/send", "https://oapi.dingtalk.com/robot/send"},
+	}
+	for _, c := range cases {
+		if got := maskWebhook(c.in); got != c.want {
+			t.Errorf("maskWebhook(%q)=%q want %q", c.in, got, c.want)
+		}
 	}
 }
