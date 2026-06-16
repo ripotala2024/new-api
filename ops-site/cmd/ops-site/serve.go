@@ -14,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/balance"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/channel"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/logdegrade"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/maintenance"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/modeltest"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/portal"
@@ -40,7 +41,8 @@ func allFeatures() []shell.Feature {
 		modeltest.NewFeature(),
 		portal.NewFeature(),
 		balance.NewFeature(),
-		// P3 续加 logdegrade/alert/dashboard
+		logdegrade.NewFeature(),
+		// P3 续加 alert/dashboard
 	}
 }
 
@@ -51,8 +53,9 @@ func allFeatures() []shell.Feature {
 // P3 各有状态 feature 在其 feature.go 落地后于此补一行。
 func featureMigrations() map[string][]string {
 	return map[string][]string{
-		balance.NS: balance.Migrations(),
-		// P3 续加：logdegrade.NS / dashboard.NS
+		balance.NS:    balance.Migrations(),
+		logdegrade.NS: logdegrade.Migrations(),
+		// P3 续加：dashboard.NS
 	}
 }
 
