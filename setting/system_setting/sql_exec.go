@@ -12,7 +12,14 @@ var (
 	SqlExecGlobalAllowedIPs = []string{} // CIDR 列表
 	SqlExecMaxRowsHardLimit = 10000
 	SqlExecLogRetentionDays = 90
+
+	SqlQueryPassthroughEnabled = false // 只读 SQL 直发端点开关，prod 默认关
 )
+
+// SyncSqlQueryPassthroughEnabled 由 model.updateOptionMap 调用。
+func SyncSqlQueryPassthroughEnabled(val string) {
+	SqlQueryPassthroughEnabled, _ = strconv.ParseBool(val)
+}
 
 // SyncSqlExecEnabled 由 model.updateOptionMap 调用
 func SyncSqlExecEnabled(val string) {
