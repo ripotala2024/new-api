@@ -181,6 +181,7 @@ func InitOptionMap() {
 	common.OptionMap["SqlExecGlobalAllowedIPs"] = strings.Join(system_setting.SqlExecGlobalAllowedIPs, ",")
 	common.OptionMap["SqlExecMaxRowsHardLimit"] = strconv.Itoa(system_setting.SqlExecMaxRowsHardLimit)
 	common.OptionMap["SqlExecLogRetentionDays"] = strconv.Itoa(system_setting.SqlExecLogRetentionDays)
+	common.OptionMap["SqlQueryPassthroughEnabled"] = strconv.FormatBool(system_setting.SqlQueryPassthroughEnabled)
 
 	// 自动添加所有注册的模型配置
 	modelConfigs := config.GlobalConfig.ExportAllConfigs()
@@ -368,6 +369,8 @@ func updateOptionMap(key string, value string) (err error) {
 			ratio_setting.SetExposeRatioEnabled(boolValue)
 		case "SqlExecEnabled":
 			system_setting.SyncSqlExecEnabled(value)
+		case "SqlQueryPassthroughEnabled":
+			system_setting.SyncSqlQueryPassthroughEnabled(value)
 		}
 	}
 	switch key {
