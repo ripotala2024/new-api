@@ -35,10 +35,10 @@ th{color:#64748b;font-weight:600;}
 .modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px;}
 .modal-actions button{padding:7px 16px;border-radius:8px;font-size:13px;cursor:pointer;border:1px solid #e2e8f0;background:#fff;}
 .modal-actions button.primary{background:#2563eb;border-color:#2563eb;color:#fff;}
-</style></head><body>
-<div class="main">
-  <div class="page-header"><div class="page-title">日志降级</div>
-    <div class="page-sub">基于主站错误日志(type=5) · 连续失败/窗口失败规则 · 命中自动禁用渠道或告警 · 5min 扫描</div></div>
+</style></head><body class="ops-shell">
+<main class="ops-main">
+  <div class="ops-page-title">日志降级</div>
+    <div class="ops-page-sub">基于主站错误日志(type=5) · 连续失败/窗口失败规则 · 命中自动禁用渠道或告警 · 5min 扫描</div></div>
   <div class="tabs">
     <span class="tab on" data-v="rules" onclick="pick(this)">规则</span>
     <span class="tab" data-v="events" onclick="pick(this)">命中事件</span>
@@ -82,9 +82,11 @@ th{color:#64748b;font-weight:600;}
       <button class="primary" onclick="save()">保存</button>
     </div>
   </div>
-</div>
+</main>
 
+<script src="/static/shell-nav.js"></script>
 <script>
+window.OPS_ACTIVE='logdegrade';
 const PREFIX='/f/logdegrade';
 let view='rules';
 function pick(el){document.querySelectorAll('.tabs .tab').forEach(t=>t.classList.remove('on'));el.classList.add('on');view=el.dataset.v;

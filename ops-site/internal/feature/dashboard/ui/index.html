@@ -21,10 +21,10 @@ td.num{text-align:right;font-variant-numeric:tabular-nums;}
 .toolbar{display:flex;gap:10px;align-items:center;margin-bottom:14px;}
 .toolbar button{padding:7px 14px;border-radius:8px;border:1px solid #2563eb;background:#2563eb;color:#fff;font-size:13px;cursor:pointer;}
 .toolbar .when{font-size:12px;color:#94a3b8;margin-left:auto;}
-</style></head><body>
-<div class="main">
-  <div class="page-header"><div class="page-title">渠道健康总览</div>
-    <div class="page-sub">实时聚合渠道状态与近 3 小时错误分布；后台每 5 分钟落一次快照，下方趋势取历史快照</div></div>
+</style></head><body class="ops-shell">
+<main class="ops-main">
+  <div class="ops-page-title">渠道健康总览</div>
+    <div class="ops-page-sub">实时聚合渠道状态与近 3 小时错误分布；后台每 5 分钟落一次快照，下方趋势取历史快照</div>
   <div class="toolbar">
     <button onclick="loadAll()">刷新</button>
     <span class="when" id="when"></span>
@@ -36,9 +36,11 @@ td.num{text-align:right;font-variant-numeric:tabular-nums;}
 
   <div class="section-title">错误总数趋势（历史快照）</div>
   <div class="trend"><div id="trend"><div class="empty">暂无历史快照（后台任务首次运行后出现）</div></div></div>
-</div>
+</main>
 
+<script src="/static/shell-nav.js"></script>
 <script>
+window.OPS_ACTIVE='dashboard';
 const PREFIX='/f/dashboard';
 function loadAll(){loadCurrent();loadTrend();}
 
