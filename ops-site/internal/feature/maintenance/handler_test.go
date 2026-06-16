@@ -27,6 +27,9 @@ func (f *fakeUpstream) SQLExec(_ context.Context, name string, params map[string
 	}
 	return upstream.SQLResult{Columns: []string{"rows_affected"}, Rows: [][]any{{int64(123)}}}, nil
 }
+func (f *fakeUpstream) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
+	return upstream.SQLResult{}, nil
+}
 func (f *fakeUpstream) DisableChannel(context.Context, int) error { return nil }
 func (f *fakeUpstream) EnableChannel(context.Context, int) error  { return nil }
 func (f *fakeUpstream) ChannelList(context.Context) ([]upstream.ChannelRow, error) {

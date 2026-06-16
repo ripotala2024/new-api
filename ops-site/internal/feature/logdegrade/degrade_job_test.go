@@ -25,6 +25,9 @@ func (f *fakeUpstream) SQLExec(_ context.Context, _ string, _ map[string]any) (u
 	}
 	return upstream.SQLResult{Columns: f.cols, Rows: f.rows}, nil
 }
+func (f *fakeUpstream) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
+	return upstream.SQLResult{}, nil
+}
 func (f *fakeUpstream) DisableChannel(_ context.Context, id int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -84,6 +84,20 @@ func (c *Client) SQLExec(ctx context.Context, name string, params map[string]any
 	return res, nil
 }
 
+// SQLQuery 执行只读裸 SQL（主站 /api/sql/query）。
+func (c *Client) SQLQuery(ctx context.Context, sql string, maxRows int) (SQLResult, error) {
+	data, err := c.do(ctx, http.MethodPost, "/api/sql/query",
+		map[string]any{"sql": sql, "max_rows": maxRows})
+	if err != nil {
+		return SQLResult{}, err
+	}
+	var res SQLResult
+	if err := json.Unmarshal(data, &res); err != nil {
+		return SQLResult{}, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
+	}
+	return res, nil
+}
+
 type channelUpdateBody struct {
 	ID     int `json:"id"`
 	Status int `json:"status"`
