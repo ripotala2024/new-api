@@ -40,7 +40,7 @@
 | go.mod | **保持 ops-site 独立 module**，与主站依赖解耦，改动最小 |
 | SK 粒度 | **按主站统一**：每 station 一把 SK，功能模块从 station 取、不自持。砍掉"每功能发 token" |
 | 审计 actor | **接受服务账号粒度**：主站 sql_exec_logs 的 actor = SK 服务账号，不留人维度 |
-| UI 策略 | **复用 prototypes 视觉层 + 自写数据层**：抽 7 个原型的 CSS/布局成共享 shell.css，各页只新写 fetch+渲染 JS |
+| UI 策略 | **复用 mockups 视觉层 + 自写数据层**：抽各 feature mockup 的 CSS/布局成共享 shell.css，各页只新写 fetch+渲染 JS |
 | jobs 调度 | **极简 interval-only**：只有间隔无 cron 表达式，砍连续失败告警/cron_run_history |
 | 迁移策略 | **legacy 隔离 + 新地基**：旧 internal/→internal/_legacy/(不编译可对照)，新代码写 shell/+feature/，P4 一次性删 |
 | 恢复机制 | **只自动禁用 + 钉钉 webhook 通知 + 人工恢复**：规避日志驱动盲区，无需 relay SK |
@@ -451,7 +451,7 @@ dashboard 从轻量健康页升级为**单站多维数据分析平台**，参考
 | 阶段 | 验收标准（达成才算完） |
 |---|---|
 | **P0 外壳骨架** | config 加载(.env+stations.yaml)、HMAC 登录、空 Feature 挂载、interval jobs 调度器、`Deps.LocalDB`、notify 钉钉组件、Dockerfile+启停脚本 跑通；`go build` + 外壳单测绿；旧 `internal/`→`_legacy/` 完成且新代码独立编译 |
-| **P1 渠道试点** | 渠道列表走 `channels_list_all`、禁用/恢复走 adminREST，全链路打通；station 下拉切换生效；**渠道列表内联错误数列 + 时间窗切换（新增 `report.error_count_by_channel` 模板已 seed）**；复用 prototypes 视觉层；mock 主站单测绿。**这是"注册表+SK+薄客户端+vanilla UI"范式样板** |
+| **P1 渠道试点** | 渠道列表走 `channels_list_all`、禁用/恢复走 adminREST，全链路打通；station 下拉切换生效；**渠道列表内联错误数列 + 时间窗切换（新增 `report.error_count_by_channel` 模板已 seed）**；复用 mockups 视觉层；mock 主站单测绿。**这是"注册表+SK+薄客户端+vanilla UI"范式样板** |
 | **P2 薄客户端复制** | report/BI（含报错大屏并入）、sql-templates、maintenance、modeltest（极简零持久化）按 P1 范式落地；各自 mock 单测绿 |
 | **P3 有状态迁移** | balance（登记表+查余额 job+钉钉告警）→ logdegrade（读日志+规则引擎+自动禁用+钉钉，只禁不恢复）→ alert(钉钉共享组件)；**logdegrade 窗口判定 + balance 阈值去重 行为与 _legacy 一致（强制）**；本地库分库；jobs 注册生效；dashboard→渠道健康总览（多维分析 + analytics_daily 预聚合 job，见 §7.8） |
 | **P4 收尾** | `rm -rf internal/_legacy web/`；portal yaml 配置 + iframe 页（P2 随薄客户端落地）；重写 `ops-site/CLAUDE.md` 10 铁律（**`new-api`/`QuantumNous` 品牌标识按 Rule 5 原样保留**）；更新 CHANGELOG；全量编译+测试绿 |
@@ -482,4 +482,4 @@ dashboard 从轻量健康页升级为**单站多维数据分析平台**，参考
 | 余额查询客户端（移入 balance） | `ops-site/internal/upstream/providerclient/` |
 | 现 legacy 功能（迁移对照） | `ops-site/internal/handler/`、`internal/service/` |
 | 现前端问题清单 | `ops-site/docs/design-review-20260611.md` |
-| 视觉原型素材（7 个） | `ops-site/prototypes/html/` |
+| 视觉 mockups 素材 | `ops-site/docs/superpowers/specs/mockups/` |

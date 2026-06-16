@@ -866,7 +866,7 @@ git commit -m "feat(ops-site): 注册 channel feature 到外壳，全链路打�
 | station 下拉切换生效 | Task 3（station 请求级参数→`h.upstream(station)`）+ Task 5 UI station 下拉 |
 | 内联错误数列 + 时间窗切换 | Task 1（模板）+ Task 3（合并+秒级 from_sec）+ Task 5 UI window 下拉 |
 | `report.error_count_by_channel` 模板已 seed | Task 1 |
-| 复用 prototypes 视觉层 | Task 5（参考 mockups/channel.html） |
+| 复用 mockups 视觉层 | Task 5（参考 mockups/channel.html） |
 | mock 主站单测绿 | Task 3/4 handler_test（httptest fakeUpstream）+ Task 7 集成 |
 | 范式样板（注册表+SK+薄客户端+vanilla UI） | 全部 Task；feature 目录结构 = P2 模板 |
 

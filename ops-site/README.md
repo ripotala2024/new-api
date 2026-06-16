@@ -81,7 +81,7 @@ frontend/src/
 - **PRD**：`/Volumes/DevSpace/codespace/lingmiao-cc/extends/new-api/docs/bmad/ops-site/product-brief.md`
 - **Architecture**：`/Volumes/DevSpace/codespace/lingmiao-cc/extends/new-api/docs/bmad/ops-site/architecture.md`
 - **Briefs**：`/Volumes/DevSpace/codespace/lingmiao-cc/extends/new-api/docs/bmad/ops-site/briefs/`
-- **原型 HTML**：`/Volumes/DevSpace/codespace/lingmiao-cc/extends/new-api/docs/bmad/ops-site/prototypes/`
+- **视觉 mockups**：`ops-site/docs/superpowers/specs/mockups/`（新架构各 feature 页视觉真值；旧 `prototypes/` 已于 P4 清理）
 - **铁律**（`CLAUDE.md` 集成点）：`/Volumes/DevSpace/codespace/lingmiao-cc/extends/new-api/CLAUDE.md`
 
 ---
@@ -152,8 +152,9 @@ prod 模式下 `executor==nil` 直接 fail-fast（避免 Story 0.3 没接入就�
 
 ### 添加新迁移
 
-在 `internal/repo/opsdb/migrations/` 下新增 `<UTC-timestamp>_<purpose>.sql`，文件名升序自动执行；不回滚不修改既有 baseline。
-顶层 `ops-site/migrations/` 仅是索引（go:embed 边界要求真实文件位于声明所在 Go 包目录或子目录内）。
+本地表 DDL 由各 feature 的 `Feature.Migrations() []string` 返回，按命名空间分库（`Deps.LocalDB(ns)`）。
+`cmd/ops-site/serve.go` 的 `featureMigrations()` 汇总各 ns 的 DDL，`localstore` 在该 ns 首次开库时幂等执行（不回滚、不改既有 baseline）。
+新增表/列：在对应 feature 的 `Migrations()` 返回值中追加 DDL 字符串即可，无独立 `.sql` 文件、无顶层 `migrations/` 目录。
 
 ### 主站 schema 漂移触发后的处置
 
