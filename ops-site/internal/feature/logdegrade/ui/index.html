@@ -1,169 +1,165 @@
-<!DOCTYPE html><html lang="zh-CN"><head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>日志降级 - new-api ops</title>
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>日志降级 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
 <style>
-.tabs{display:flex;gap:4px;margin-bottom:16px;}
-.tab{padding:7px 14px;border-radius:8px;border:1px solid #e2e8f0;background:#fff;color:#64748b;font-size:13px;cursor:pointer;}
-.tab.on{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600;}
-.toolbar{display:flex;gap:10px;margin-bottom:14px;}
-.toolbar button{padding:7px 14px;border-radius:8px;border:1px solid #2563eb;background:#2563eb;color:#fff;font-size:13px;cursor:pointer;}
-.toolbar button.ghost{background:#fff;color:#2563eb;}
-table{width:100%;border-collapse:collapse;font-size:13px;}
-th,td{padding:9px 12px;border-bottom:1px solid #f1f5f9;text-align:left;vertical-align:top;}
-th{color:#64748b;font-weight:600;}
-.explain{color:#475569;font-size:12px;}
-.pill{display:inline-block;padding:2px 8px;border-radius:6px;font-size:12px;}
-.pill.disable{background:#fee2e2;color:#dc2626;}
-.pill.alert{background:#fef9c3;color:#a16207;}
-.pill.noop{background:#f1f5f9;color:#64748b;}
-.pill.on{background:#dcfce7;color:#16a34a;}.pill.off{background:#f1f5f9;color:#94a3b8;}
-.empty{padding:40px;text-align:center;color:#94a3b8;}
-.row-actions button{padding:4px 9px;font-size:12px;margin-right:4px;border-radius:6px;border:1px solid #e2e8f0;background:#fff;cursor:pointer;}
-.modal-bg{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;align-items:center;justify-content:center;z-index:50;}
-.modal-bg.on{display:flex;}
-.modal{background:#fff;border-radius:12px;padding:22px;width:460px;max-width:92vw;}
-.modal h3{margin:0 0 16px;font-size:16px;}
-.field{margin-bottom:12px;}
-.field label{display:block;font-size:12px;color:#64748b;margin-bottom:4px;}
-.field input,.field select{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;}
-.field .inline{display:flex;align-items:center;gap:6px;}
-.field .inline input{width:auto;}
 .type-fields{display:none;}.type-fields.on{display:block;}
-.explain-box{font-size:12px;padding:8px 10px;background:#f8fafc;border-radius:8px;color:#475569;margin-top:6px;min-height:16px;}
+.explain-box{font-size:12px;padding:8px 10px;background:#f8fafc;border-radius:8px;color:#475569;margin-top:8px;min-height:16px;}
 .dry{font-size:12px;margin-top:6px;}.dry.hit{color:#dc2626;}.dry.miss{color:#16a34a;}
-.modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px;}
-.modal-actions button{padding:7px 16px;border-radius:8px;font-size:13px;cursor:pointer;border:1px solid #e2e8f0;background:#fff;}
-.modal-actions button.primary{background:#2563eb;border-color:#2563eb;color:#fff;}
-</style></head><body class="ops-shell">
+.fg{margin-bottom:12px;}.fg label{display:block;font-size:12px;color:#64748b;margin-bottom:4px;}
+.fg input,.fg select{width:100%;padding:8px 10px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;font-family:inherit;box-sizing:border-box;outline:none;}
+.fg input:focus,.fg select:focus{border-color:#2563eb;}
+.fg-inline{display:flex;align-items:center;gap:8px;}
+</style>
+</head>
+<body class="ops-shell">
 <main class="ops-main">
-  <div class="ops-page-title">日志降级</div>
-    <div class="ops-page-sub">基于主站错误日志(type=5) · 连续失败/窗口失败规则 · 命中自动禁用渠道或告警 · 5min 扫描</div></div>
-  <div class="tabs">
-    <span class="tab on" data-v="rules" onclick="pick(this)">规则</span>
-    <span class="tab" data-v="events" onclick="pick(this)">命中事件</span>
-  </div>
-  <div class="toolbar" id="rulesBar">
-    <button onclick="openModal()">+ 新增规则</button>
-    <button class="ghost" onclick="load()">刷新</button>
-  </div>
-  <div class="card"><div class="card-body"><div id="grid"><div class="empty">加载中…</div></div></div></div>
-</div>
+  <div class="ops-page-title">日志降级规则</div>
+  <div class="ops-page-sub">基于主站错误日志(type=5) · 连续失败/窗口失败规则 · 命中自动禁用渠道或告警 · 5min 扫描</div>
 
-<div class="modal-bg" id="modalBg">
-  <div class="modal">
-    <h3 id="modalTitle">新增规则</h3>
-    <input type="hidden" id="f_id">
-    <div class="field"><label>规则名称</label><input id="f_name" placeholder="如 渠道连续失败禁用"></div>
-    <div class="field"><label>类型</label>
-      <select id="f_type" onchange="onType();preview()">
-        <option value="consecutive_fail">连续失败 (consecutive_fail)</option>
-        <option value="window_fail_count">窗口失败数 (window_fail_count)</option>
-      </select></div>
-    <div class="field"><label>渠道 ID（0 = 所有渠道）</label><input id="f_channel" type="number" value="0" onchange="preview()"></div>
-    <div class="type-fields" id="tf_consecutive">
-      <div class="field"><label>连续失败次数</label><input id="f_failcount" type="number" value="3" onchange="preview()"></div>
-    </div>
-    <div class="type-fields" id="tf_window">
-      <div class="field"><label>窗口时长（秒）</label><input id="f_windowsec" type="number" value="600" onchange="preview()"></div>
-      <div class="field"><label>窗口内失败次数阈值</label><input id="f_windowcount" type="number" value="5" onchange="preview()"></div>
-    </div>
-    <div class="field"><label>命中动作</label>
-      <select id="f_action" onchange="preview()">
-        <option value="disable">自动禁用渠道 + 告警</option>
-        <option value="alert">仅告警</option>
-        <option value="noop">仅记录</option>
-      </select></div>
-    <div class="field"><div class="inline"><input type="checkbox" id="f_enabled" checked><label style="margin:0">启用规则</label></div></div>
-    <div class="explain-box" id="explainBox"></div>
-    <div class="dry" id="dryBox"></div>
-    <div class="modal-actions">
-      <button onclick="closeModal()">取消</button>
-      <button class="primary" onclick="save()">保存</button>
-    </div>
+  <div style="display:flex;gap:4px;margin-bottom:16px">
+    <span class="ops-tab active" data-v="rules" onclick="pick(this)">规则</span>
+    <span class="ops-tab" data-v="events" onclick="pick(this)">命中事件</span>
+  </div>
+
+  <div id="rulesBar" style="display:flex;gap:8px;margin-bottom:14px">
+    <button class="ops-btn ops-btn-primary" onclick="openModal()">+ 新增规则</button>
+    <button class="ops-btn" onclick="load()">↻ 刷新</button>
+  </div>
+
+  <div class="ops-card">
+    <div id="grid"><div class="ops-empty">加载中…</div></div>
   </div>
 </main>
 
+<div class="ops-modal-overlay" id="modalBg">
+  <div class="ops-modal" style="max-width:500px">
+    <div class="ops-modal-header" id="modalTitle">新增规则</div>
+    <div class="ops-modal-body">
+      <input type="hidden" id="f_id">
+      <div class="fg"><label>规则名称</label><input id="f_name" placeholder="如 渠道连续失败禁用"></div>
+      <div class="fg"><label>类型</label>
+        <select id="f_type" onchange="onType();preview()">
+          <option value="consecutive_fail">连续失败 (consecutive_fail)</option>
+          <option value="window_fail_count">窗口失败数 (window_fail_count)</option>
+        </select></div>
+      <div class="fg"><label>渠道 ID（0 = 所有渠道）</label><input id="f_channel" type="number" value="0" onchange="preview()"></div>
+      <div class="type-fields" id="tf_consecutive">
+        <div class="fg"><label>连续失败次数</label><input id="f_failcount" type="number" value="3" onchange="preview()"></div>
+      </div>
+      <div class="type-fields" id="tf_window">
+        <div class="fg"><label>窗口时长（秒）</label><input id="f_windowsec" type="number" value="600" onchange="preview()"></div>
+        <div class="fg"><label>窗口内失败次数阈值</label><input id="f_windowcount" type="number" value="5" onchange="preview()"></div>
+      </div>
+      <div class="fg"><label>命中动作</label>
+        <select id="f_action" onchange="preview()">
+          <option value="disable">自动禁用渠道 + 告警</option>
+          <option value="alert">仅告警</option>
+          <option value="noop">仅记录</option>
+        </select></div>
+      <div class="fg"><div class="fg-inline"><input type="checkbox" id="f_enabled" checked><label style="margin:0;font-size:13px">启用规则</label></div></div>
+      <div class="explain-box" id="explainBox"></div>
+      <div class="dry" id="dryBox"></div>
+    </div>
+    <div class="ops-modal-footer">
+      <button class="ops-btn" onclick="closeModal()">取消</button>
+      <button class="ops-btn ops-btn-primary" onclick="save()">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="ops-toast" id="toast"></div>
+
 <script src="/static/shell-nav.js"></script>
 <script>
-window.OPS_ACTIVE='logdegrade';
-const PREFIX='/f/logdegrade';
-let view='rules';
-function pick(el){document.querySelectorAll('.tabs .tab').forEach(t=>t.classList.remove('on'));el.classList.add('on');view=el.dataset.v;
-  document.getElementById('rulesBar').style.display=view==='rules'?'flex':'none';load();}
+window.OPS_ACTIVE = 'logdegrade';
+const P = '/f/logdegrade';
+const esc = s => String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let view = 'rules';
+
+function toast(msg){ const t=document.getElementById('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'),2200); }
+
+function pick(el){
+  document.querySelectorAll('.ops-tab').forEach(t=>{t.classList.remove('active');t.style.cssText='';});
+  el.classList.add('active');
+  view = el.dataset.v;
+  document.getElementById('rulesBar').style.display = view==='rules' ? 'flex' : 'none';
+  load();
+}
 
 async function load(){
-  const grid=document.getElementById('grid');grid.innerHTML='<div class="empty">加载中…</div>';
+  const g=document.getElementById('grid'); g.innerHTML='<div class="ops-empty">加载中…</div>';
   try{
     if(view==='rules'){
-      const r=await fetch(PREFIX+'/api/rules');const d=await r.json();renderRules(grid,d.rules||[]);
+      const r=await fetch(P+'/api/rules'); const d=await r.json(); renderRules(g, d.rules||[]);
     }else{
-      const r=await fetch(PREFIX+'/api/events?limit=100');const d=await r.json();renderEvents(grid,d.events||[]);
+      const r=await fetch(P+'/api/events?limit=100'); const d=await r.json(); renderEvents(g, d.events||[]);
     }
-  }catch(e){grid.innerHTML='<div class="empty">网络错误</div>';}
+  }catch(e){ g.innerHTML='<div class="ops-empty">网络错误</div>'; }
 }
-function renderRules(grid,rules){
-  if(!rules.length){grid.innerHTML='<div class="empty">暂无规则，点击「+ 新增规则」开始</div>';return;}
-  const body=rules.map(r=>`<tr>
-    <td>${esc(r.name)}</td>
+
+function actionBadge(a){
+  const map={disable:['ops-badge-red','禁用+告警'],alert:['ops-badge-yellow','仅告警'],noop:['ops-badge-gray','仅记录']};
+  const [cls,txt]=map[a]||['ops-badge-gray',a];
+  return `<span class="ops-badge ${cls}">${txt}</span>`;
+}
+function enabledBadge(on){ return on?'<span class="ops-badge ops-badge-green">启用</span>':'<span class="ops-badge ops-badge-gray">停用</span>'; }
+
+function renderRules(g, rules){
+  if(!rules.length){ g.innerHTML='<div class="ops-empty">暂无规则，点击「+ 新增规则」开始</div>'; return; }
+  const rows=rules.map(r=>`<tr>
+    <td style="font-weight:500">${esc(r.name)}</td>
     <td>${r.type==='consecutive_fail'?'连续失败':'窗口失败'}</td>
-    <td>${r.channel_id===0?'全部':('#'+r.channel_id)}</td>
-    <td><span class="pill ${r.action}">${actionText(r.action)}</span></td>
-    <td><span class="pill ${r.enabled?'on':'off'}">${r.enabled?'启用':'停用'}</span></td>
-    <td class="explain">${esc(r.explain||'')}</td>
-    <td class="row-actions">
-      <button onclick='edit(${JSON.stringify(r)})'>编辑</button>
-      <button onclick='del(${r.id},"${esc(r.name)}")'>删除</button>
+    <td>${r.channel_id===0?'全部':'#'+r.channel_id}</td>
+    <td>${actionBadge(r.action)}</td>
+    <td>${enabledBadge(r.enabled)}</td>
+    <td style="font-size:12px;color:#475569;max-width:260px">${esc(r.explain||'')}</td>
+    <td>
+      <button class="ops-btn ops-btn-sm" onclick='edit(${JSON.stringify(r)})'>编辑</button>
+      <button class="ops-btn ops-btn-sm ops-btn-danger" onclick='del(${r.id},"${esc(r.name)}")'>删除</button>
     </td></tr>`).join('');
-  grid.innerHTML=`<table><thead><tr>
+  g.innerHTML=`<table><thead><tr>
     <th>名称</th><th>类型</th><th>渠道</th><th>动作</th><th>状态</th><th>说明</th><th>操作</th>
-  </tr></thead><tbody>${body}</tbody></table>`;
+  </tr></thead><tbody>${rows}</tbody></table>`;
 }
-function renderEvents(grid,events){
-  if(!events.length){grid.innerHTML='<div class="empty">暂无命中事件</div>';return;}
-  const body=events.map(e=>`<tr>
-    <td>${fmtTime(e.CreatedAt||e.created_at)}</td>
-    <td>${esc(e.RuleName||e.rule_name)}</td>
+
+function renderEvents(g, events){
+  if(!events || !events.length){ g.innerHTML='<div class="ops-empty">暂无命中事件</div>'; return; }
+  const rows=events.map(e=>`<tr>
+    <td style="font-size:12px;color:#64748b">${fmtTime(e.CreatedAt||e.created_at)}</td>
+    <td>${esc(e.RuleName||e.rule_name||'—')}</td>
     <td>#${e.ChannelID!==undefined?e.ChannelID:e.channel_id}</td>
-    <td><span class="pill ${e.Action||e.action}">${actionText(e.Action||e.action)}</span></td>
-    <td>${e.ActualValue!==undefined?e.ActualValue:e.actual_value} / ${e.Threshold!==undefined?e.Threshold:e.threshold}</td>
+    <td>${actionBadge(e.Action||e.action)}</td>
+    <td style="font-variant-numeric:tabular-nums">${e.ActualValue!==undefined?e.ActualValue:e.actual_value} / ${e.Threshold!==undefined?e.Threshold:e.threshold}</td>
   </tr>`).join('');
-  grid.innerHTML=`<table><thead><tr>
-    <th>时间</th><th>规则</th><th>渠道</th><th>动作</th><th>实际/阈值</th>
-  </tr></thead><tbody>${body}</tbody></table>`;
+  g.innerHTML=`<table><thead><tr>
+    <th>时间</th><th>规则</th><th>渠道</th><th>动作</th><th>实际值 / 阈值</th>
+  </tr></thead><tbody>${rows}</tbody></table>`;
 }
-function actionText(a){return {disable:'禁用+告警',alert:'仅告警',noop:'仅记录'}[a]||a;}
+
+function fmtTime(sec){ if(!sec)return '—'; return new Date(sec*1000).toLocaleString('zh-CN',{hour12:false}); }
 function onType(){
   const t=document.getElementById('f_type').value;
-  document.getElementById('tf_consecutive').classList.toggle('on',t==='consecutive_fail');
-  document.getElementById('tf_window').classList.toggle('on',t==='window_fail_count');
+  document.getElementById('tf_consecutive').classList.toggle('on', t==='consecutive_fail');
+  document.getElementById('tf_window').classList.toggle('on', t==='window_fail_count');
 }
-function payload(){
-  return {
-    name:document.getElementById('f_name').value.trim(),
-    type:document.getElementById('f_type').value,
-    channel_id:parseInt(document.getElementById('f_channel').value)||0,
-    fail_count:parseInt(document.getElementById('f_failcount').value)||0,
-    window_sec:parseInt(document.getElementById('f_windowsec').value)||0,
-    window_count:parseInt(document.getElementById('f_windowcount').value)||0,
-    action:document.getElementById('f_action').value,
-    enabled:document.getElementById('f_enabled').checked,
-  };
-}
-let previewTimer=null;
+function payload(){ return {name:document.getElementById('f_name').value.trim(),type:document.getElementById('f_type').value,channel_id:parseInt(document.getElementById('f_channel').value)||0,fail_count:parseInt(document.getElementById('f_failcount').value)||0,window_sec:parseInt(document.getElementById('f_windowsec').value)||0,window_count:parseInt(document.getElementById('f_windowcount').value)||0,action:document.getElementById('f_action').value,enabled:document.getElementById('f_enabled').checked}; }
+let pt=null;
 function preview(){
-  clearTimeout(previewTimer);
-  previewTimer=setTimeout(async()=>{
+  clearTimeout(pt); pt=setTimeout(async()=>{
     try{
-      const r=await fetch(PREFIX+'/api/explain',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload())});
+      const r=await fetch(P+'/api/explain',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload())});
       const d=await r.json();
       document.getElementById('explainBox').textContent=d.explain||'';
-      const dry=document.getElementById('dryBox');
-      if(!d.valid){dry.className='dry hit';dry.textContent='⚠ '+(d.validation_error||'参数不合法');return;}
+      const db=document.getElementById('dryBox');
+      if(!d.valid){db.className='dry hit';db.textContent='⚠ '+(d.validation_error||'参数不合法');return;}
       if(d.dry_run){
-        if(d.dry_run.would_hit){dry.className='dry hit';dry.textContent=`按当前日志：会命中渠道 ${d.dry_run.hit_channels.join(', ')}（采样 ${d.dry_run.sampled_logs} 条）`;}
-        else{dry.className='dry miss';dry.textContent=`按当前日志：不会命中（采样 ${d.dry_run.sampled_logs} 条错误日志）`;}
-      }else{dry.className='dry';dry.textContent='';}
+        if(d.dry_run.would_hit){db.className='dry hit';db.textContent=`按当前日志：会命中渠道 ${d.dry_run.hit_channels.join(', ')}（采样 ${d.dry_run.sampled_logs} 条）`;}
+        else{db.className='dry miss';db.textContent=`按当前日志：不会命中（采样 ${d.dry_run.sampled_logs} 条错误日志）`;}
+      }else{db.className='dry';db.textContent='';}
     }catch(e){}
   },300);
 }
@@ -178,8 +174,8 @@ function openModal(){
   document.getElementById('f_windowcount').value='5';
   document.getElementById('f_action').value='disable';
   document.getElementById('f_enabled').checked=true;
-  onType();preview();
-  document.getElementById('modalBg').classList.add('on');
+  onType(); preview();
+  document.getElementById('modalBg').classList.add('show');
 }
 function edit(r){
   document.getElementById('modalTitle').textContent='编辑规则';
@@ -192,32 +188,30 @@ function edit(r){
   document.getElementById('f_windowcount').value=r.window_count||5;
   document.getElementById('f_action').value=r.action;
   document.getElementById('f_enabled').checked=!!r.enabled;
-  onType();preview();
-  document.getElementById('modalBg').classList.add('on');
+  onType(); preview();
+  document.getElementById('modalBg').classList.add('show');
 }
-function closeModal(){document.getElementById('modalBg').classList.remove('on');}
+function closeModal(){ document.getElementById('modalBg').classList.remove('show'); }
 async function save(){
-  const id=document.getElementById('f_id').value;
-  const p=payload();
-  if(!p.name){alert('规则名称必填');return;}
-  const url=id?`${PREFIX}/api/rules/${id}`:`${PREFIX}/api/rules`;
-  const method=id?'PUT':'POST';
+  const id=document.getElementById('f_id').value, p=payload();
+  if(!p.name){toast('规则名称必填');return;}
+  const url=id?`${P}/api/rules/${id}`:`${P}/api/rules`, method=id?'PUT':'POST';
   try{
     const r=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});
     const d=await r.json();
-    if(!r.ok){alert(d.error||'保存失败');return;}
-    closeModal();load();
-  }catch(e){alert('网络错误');}
+    if(!r.ok){toast(d.error||'保存失败');return;}
+    closeModal(); load(); toast('已保存');
+  }catch(e){toast('网络错误');}
 }
 async function del(id,name){
   if(!confirm(`删除规则「${name}」？`))return;
   try{
-    const r=await fetch(`${PREFIX}/api/rules/${id}`,{method:'DELETE'});
-    if(!r.ok){const d=await r.json();alert(d.error||'删除失败');return;}
-    load();
-  }catch(e){alert('网络错误');}
+    const r=await fetch(`${P}/api/rules/${id}`,{method:'DELETE'});
+    if(!r.ok){const d=await r.json();toast(d.error||'删除失败');return;}
+    load(); toast('已删除');
+  }catch(e){toast('网络错误');}
 }
-function fmtTime(sec){if(!sec)return '';const d=new Date(sec*1000);return d.toLocaleString('zh-CN',{hour12:false});}
-function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 load();
-</script></body></html>
+</script>
+</body>
+</html>
