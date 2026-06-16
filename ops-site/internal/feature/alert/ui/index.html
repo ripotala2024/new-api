@@ -34,6 +34,8 @@
           <option value="custom">自定义 Markdown</option>
         </select></div>
 
+      <div class="field"><label>钉钉 webhook（override）</label><input id="webhook" placeholder="留空用默认"></div>
+
       <div class="type-fields on" id="tf_balance">
         <div class="field"><label>站点名称</label><input id="b_target" value="国内站" oninput="preview()"></div>
         <div class="field"><label>当前余额 (USD)</label><input id="b_balance" type="number" value="3.50" oninput="preview()"></div>
@@ -112,11 +114,23 @@ function preview(){
 }
 async function send(){
   try{
-    const r=await fetch(PREFIX+'/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload())});
+    const body=payload();
+    const wh=document.getElementById('webhook').value.trim();
+    if(wh)body.webhook=wh;
+    const r=await fetch(PREFIX+'/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const d=await r.json();
     if(!r.ok){toast(d.error||'发送失败',false);return;}
     toast('已发送测试消息',true);
   }catch(e){toast('网络错误',false);}
+}
+// 加载 env 默认 webhook 的打码串填入 placeholder（留空则发送走默认）。
+async function loadHint(){
+  try{
+    const r=await fetch(PREFIX+'/api/webhook-hint');
+    const d=await r.json();
+    const inp=document.getElementById('webhook');
+    inp.placeholder=d.hint?('默认: '+d.hint+'（留空用默认）'):'留空用默认';
+  }catch(e){}
 }
 function toast(msg,ok){
   const t=document.getElementById('toast');t.textContent=msg;t.className='toast on '+(ok?'ok':'err');
@@ -140,5 +154,5 @@ function renderMd(md){
 function esc2(s){
   return s.replace(/<(?!\/?strong>)/g,'&lt;');
 }
-onKind();preview();
+onKind();preview();loadHint();
 </script></body></html>
