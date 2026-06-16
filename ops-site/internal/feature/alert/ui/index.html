@@ -1,0 +1,142 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>告警测试 - new-api ops</title>
+<link rel="stylesheet" href="/static/shell.css">
+<style>
+.layout{display:grid;grid-template-columns:1fr 1fr;gap:18px;}
+@media(max-width:860px){.layout{grid-template-columns:1fr;}}
+.field{margin-bottom:13px;}
+.field label{display:block;font-size:12px;color:#64748b;margin-bottom:4px;}
+.field input,.field select,.field textarea{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;font-family:inherit;}
+.field textarea{min-height:120px;resize:vertical;}
+.type-fields{display:none;}.type-fields.on{display:block;}
+.actions{display:flex;gap:10px;margin-top:8px;}
+.actions button{padding:9px 18px;border-radius:8px;font-size:13px;cursor:pointer;border:1px solid #2563eb;background:#2563eb;color:#fff;}
+.actions button.ghost{background:#fff;color:#2563eb;}
+.preview{border:1px solid #e2e8f0;border-radius:10px;padding:16px;background:#fafbfc;min-height:160px;font-size:14px;line-height:1.7;}
+.preview h3{margin:0 0 10px;font-size:15px;}
+.preview ul{margin:6px 0;padding-left:20px;}
+.preview blockquote{margin:8px 0;padding:6px 12px;border-left:3px solid #cbd5e1;color:#64748b;}
+.note{font-size:12px;color:#94a3b8;margin-top:8px;}
+.toast{position:fixed;top:18px;right:18px;padding:11px 18px;border-radius:8px;font-size:13px;color:#fff;opacity:0;transition:opacity .25s;z-index:80;}
+.toast.ok{background:#16a34a;}.toast.err{background:#dc2626;}.toast.on{opacity:1;}
+.raw{font-size:11px;color:#94a3b8;white-space:pre-wrap;margin-top:12px;border-top:1px dashed #e2e8f0;padding-top:10px;}
+</style></head><body>
+<div class="main">
+  <div class="page-header"><div class="page-title">告警测试</div>
+    <div class="page-sub">预览各类钉钉告警 Markdown 并发送测试消息，验证 webhook 配置是否生效</div></div>
+  <div class="card"><div class="card-body"><div class="layout">
+    <div>
+      <div class="field"><label>告警类型</label>
+        <select id="kind" onchange="onKind();preview()">
+          <option value="balance">余额不足告警</option>
+          <option value="degrade">渠道降级命中</option>
+          <option value="custom">自定义 Markdown</option>
+        </select></div>
+
+      <div class="type-fields on" id="tf_balance">
+        <div class="field"><label>站点名称</label><input id="b_target" value="国内站" oninput="preview()"></div>
+        <div class="field"><label>当前余额 (USD)</label><input id="b_balance" type="number" value="3.50" oninput="preview()"></div>
+        <div class="field"><label>告警阈值 (USD)</label><input id="b_threshold" type="number" value="10" oninput="preview()"></div>
+      </div>
+
+      <div class="type-fields" id="tf_degrade">
+        <div class="field"><label>规则名称</label><input id="d_rule" value="渠道连续失败" oninput="preview()"></div>
+        <div class="field"><label>渠道 ID</label><input id="d_channel" type="number" value="42" oninput="preview()"></div>
+        <div class="field"><label>失败计数</label><input id="d_actual" type="number" value="5" oninput="preview()"></div>
+        <div class="field"><label>处置动作</label>
+          <select id="d_action" onchange="preview()">
+            <option value="disable">自动禁用 + 告警</option>
+            <option value="alert">仅告警</option>
+            <option value="noop">仅记录</option>
+          </select></div>
+      </div>
+
+      <div class="type-fields" id="tf_custom">
+        <div class="field"><label>Markdown 内容</label><textarea id="c_md" oninput="preview()">### 测试消息
+
+这是一条来自 ops-site 的测试告警。</textarea></div>
+      </div>
+
+      <div class="actions">
+        <button onclick="send()">发送测试消息</button>
+        <button class="ghost" onclick="preview()">刷新预览</button>
+      </div>
+      <div class="note">发送将调用已配置的钉钉 webhook。未配置 webhook 时为 Noop（不报错但不实际投递）。</div>
+    </div>
+    <div>
+      <label style="font-size:12px;color:#64748b;display:block;margin-bottom:6px;">预览</label>
+      <div class="preview" id="preview">加载中…</div>
+      <div class="raw" id="raw"></div>
+    </div>
+  </div></div></div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const PREFIX='/f/alert';
+function onKind(){
+  const k=document.getElementById('kind').value;
+  ['balance','degrade','custom'].forEach(t=>document.getElementById('tf_'+t).classList.toggle('on',t===k));
+}
+function payload(){
+  const k=document.getElementById('kind').value;
+  const p={kind:k};
+  if(k==='balance'){
+    p.target=document.getElementById('b_target').value;
+    p.balance=parseFloat(document.getElementById('b_balance').value)||0;
+    p.threshold=parseFloat(document.getElementById('b_threshold').value)||0;
+  }else if(k==='degrade'){
+    p.rule_name=document.getElementById('d_rule').value;
+    p.channel_id=parseInt(document.getElementById('d_channel').value)||0;
+    p.actual=parseInt(document.getElementById('d_actual').value)||0;
+    p.action=document.getElementById('d_action').value;
+  }else{
+    p.markdown=document.getElementById('c_md').value;
+  }
+  return p;
+}
+let timer=null;
+function preview(){
+  clearTimeout(timer);
+  timer=setTimeout(async()=>{
+    try{
+      const r=await fetch(PREFIX+'/api/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload())});
+      const d=await r.json();
+      document.getElementById('preview').innerHTML=renderMd(d.markdown||'');
+      document.getElementById('raw').textContent=d.markdown||'';
+    }catch(e){document.getElementById('preview').textContent='预览失败';}
+  },200);
+}
+async function send(){
+  try{
+    const r=await fetch(PREFIX+'/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload())});
+    const d=await r.json();
+    if(!r.ok){toast(d.error||'发送失败',false);return;}
+    toast('已发送测试消息',true);
+  }catch(e){toast('网络错误',false);}
+}
+function toast(msg,ok){
+  const t=document.getElementById('toast');t.textContent=msg;t.className='toast on '+(ok?'ok':'err');
+  setTimeout(()=>t.classList.remove('on'),2200);
+}
+// 极简 markdown 渲染（仅支持本场景用到的 ### 标题/- 列表/> 引用/**加粗**）。
+function renderMd(md){
+  const lines=md.split('\n');let html='',inList=false;
+  for(let ln of lines){
+    ln=ln.replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>');
+    if(/^###\s+/.test(ln)){if(inList){html+='</ul>';inList=false;}html+='<h3>'+esc2(ln.replace(/^###\s+/,''))+'</h3>';}
+    else if(/^-\s+/.test(ln)){if(!inList){html+='<ul>';inList=true;}html+='<li>'+esc2(ln.replace(/^-\s+/,''))+'</li>';}
+    else if(/^>\s?/.test(ln)){if(inList){html+='</ul>';inList=false;}html+='<blockquote>'+esc2(ln.replace(/^>\s?/,''))+'</blockquote>';}
+    else if(ln.trim()===''){if(inList){html+='</ul>';inList=false;}}
+    else{if(inList){html+='</ul>';inList=false;}html+='<div>'+esc2(ln)+'</div>';}
+  }
+  if(inList)html+='</ul>';
+  return html;
+}
+// esc2：保留已生成的 <strong> 标签，转义其余尖括号。
+function esc2(s){
+  return s.replace(/<(?!\/?strong>)/g,'&lt;');
+}
+onKind();preview();
+</script></body></html>
