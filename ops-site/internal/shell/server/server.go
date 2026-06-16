@@ -72,6 +72,8 @@ func New(opts Options) *Server {
 	// /api/features 返回 {features:[{id,title,path}]}；/api/nav 返回裸数组，供 shell-nav.js 渲染侧栏。
 	s.mux.HandleFunc("GET /api/features", s.featuresHandler)
 	s.mux.HandleFunc("GET /api/nav", s.handleNav)
+	// 退出登录：清会话 cookie 后跳登录页（带合法 cookie 才能到达，符合登录态退出语义）。
+	s.mux.HandleFunc("POST /logout", s.handleLogout)
 	// 按开关过滤挂载 Feature。
 	enabled := map[string]bool{}
 	for _, id := range opts.Features {
@@ -152,6 +154,15 @@ func (s *Server) handleNav(w http.ResponseWriter, _ *http.Request) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Order < out[j].Order })
 	writeJSON(w, out)
+}
+
+// handleLogout 清除会话 cookie 并 302 跳 /login。
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name: auth.CookieName, Value: "", Path: "/",
+		MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	})
+	http.Redirect(w, r, "/login", http.StatusFound)
 }
 
 // handleRoot 把 / 重定向到首个启用的 feature；无 feature 时返回提示页。
