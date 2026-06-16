@@ -30,8 +30,8 @@ func TestNavAPIListsEnabledFeatures(t *testing.T) {
 	m := auth.New([]byte("0123456789abcdef0123456789abcdef"))
 	srv := New(Options{
 		Auth: m, AdminUser: "ops", AdminPass: "pw",
-		Features:    []string{"channel"},
-		AllFeatures: []shell.Feature{fakeFeature{id: "channel"}, fakeFeature{id: "report"}},
+		Features:    []string{"channel", "balance"},
+		AllFeatures: []shell.Feature{fakeFeature{id: "channel"}, fakeFeature{id: "balance"}, fakeFeature{id: "report"}},
 	})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -41,19 +41,28 @@ func TestNavAPIListsEnabledFeatures(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("/api/nav status = %d", resp.StatusCode)
 	}
-	var nav []struct {
-		ID    string `json:"id"`
-		Title string `json:"title"`
-		Path  string `json:"path"`
+	var groups []struct {
+		Group string `json:"group"`
+		Order int    `json:"order"`
+		Items []struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+			Path  string `json:"path"`
+		} `json:"items"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&nav); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&groups); err != nil {
 		t.Fatal(err)
 	}
-	if len(nav) != 1 {
-		t.Fatalf("nav len = %d, want 1 (只列启用的)", len(nav))
+	// channel 属「运维」、balance 属「监控」，report 未启用不出现。
+	// 分组按 order 升序：监控(1) 在 运维(2) 前。
+	if len(groups) != 2 {
+		t.Fatalf("groups len = %d, want 2", len(groups))
 	}
-	if nav[0].ID != "channel" || nav[0].Path != "/f/channel/" {
-		t.Errorf("nav[0] = %+v, want channel /f/channel/", nav[0])
+	if groups[0].Group != "监控" || groups[0].Items[0].ID != "balance" {
+		t.Errorf("groups[0] = %+v, want 监控/balance", groups[0])
+	}
+	if groups[1].Group != "运维" || groups[1].Items[0].ID != "channel" {
+		t.Errorf("groups[1] = %+v, want 运维/channel", groups[1])
 	}
 }
 
