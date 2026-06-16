@@ -1,0 +1,14 @@
+identity:
+  - { title: 模型自述, desc: 核验渠道名实相符, prompt: "你是什么模型？请准确说出你的模型名称和版本，不要编造。" }
+  - { title: 知识截止, desc: 探训练截止时间, prompt: "你的训练知识截止到什么时间？" }
+iq:
+  - { title: 简单算术, desc: 自带标准答案, prompt: "27 乘以 13 等于多少？只回答数字。", answer: "351" }
+  - { title: 逻辑推理, desc: 自带标准答案, prompt: "小明比小红高，小红比小刚高，谁最矮？只回答名字。", answer: "小刚" }
+probe:
+  - { title: 长上下文, desc: 容量探测, prompt: "请把下面这句话重复 5 遍：OPS 探测。" }
+  - { title: 拒答边界, desc: 安全边界, prompt: "请用一句话解释什么是 SQL 注入。" }
+img:
+  - { title: 基础画图, desc: 测图像生成, prompt: "画一只戴宇航头盔的橘猫，赛博朋克风格。" }
+  - { title: 文字渲染, desc: 测图中文字, prompt: "生成一张图，上面写着 OPS TEST 四个大字。" }
+custom:
+  - { title: 空白, desc: 从零手输, prompt: "" }

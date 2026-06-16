@@ -37,6 +37,29 @@ internal/feature/channel/
 
 ---
 
+## 0.5 权威订正（实现时以此为准，覆盖本文后续示例代码）
+
+> 本计划起草时的示例 Go 代码与 P1 channel **实际落地**有系统性偏差。实现时一律以 P1 channel 现存代码为范式基准，本文后续代码段仅作意图说明。下表为逐条订正：
+
+| # | 项目 | 计划示例（误） | 实际范式（以此为准） |
+|---|------|---------------|---------------------|
+| 1 | 构造器 | `func New() shell.Feature` | `func NewFeature() *Feature`（导出结构体 `Feature`） |
+| 2 | 路由 pattern | `r.Handle("GET","/f/report/api/x",…)` | 相对前缀 `r.Handle(http.MethodGet,"/api/x",…)`；外壳 `muxRouter` 自动注入 `/f/<id>` 前缀，写全路径会变成 `/f/report/f/report/...` |
+| 3 | UI 路由 | `r.Handle("GET","/f/<id>/",…)` | `r.Handle(http.MethodGet,"/",…)` |
+| 4 | JSON 辅助 | `shell.WriteJSON` / `shell.DecodeJSON` | **shell 包未导出此类函数**；在 feature 包内私有实现 `writeJSON`/`writeUpstreamErr`（照抄 channel/handler.go），请求体解析用标准库 `json.NewDecoder(r.Body).Decode` |
+| 5 | feature 结构 | `type feature struct{ deps shell.Deps }` + `f.deps.Upstream(...)` | `type Feature struct{ h *Handler }`，`Mount` 内 `f.h = New(deps.Upstream)` 存上游工厂；handler 持有 `upstream func(string) upstream.Upstream` |
+| 6 | 站点下拉 `/api/stations` | 假设外壳已提供 | P0/P1 未建；本计划 T0 已在 `shell/server/server.go` 补 `GET /api/stations`（返回 `{stations:[{id,name}]}`，不含 SK，走鉴权） |
+| 7 | 注册入口 | `main.go::featureRegistry` map | `cmd/ops-site/serve.go::allFeatures()` 返回 `[]shell.Feature` 切片，append 构造器 |
+| 8 | YAML 库 | `gopkg.in/yaml.v3` | go.mod 用 `github.com/goccy/go-yaml`（yaml.v3 仅间接依赖）；modeltest/portal 一律 `import "github.com/goccy/go-yaml"`，调用 `yaml.Unmarshal` 不引新依赖 |
+
+**modeltest provider 参照**（legacy `internal/_legacy/upstream/modeltestclient/`，新写不 import）：
+- openai：`POST {baseURL}/chat/completions`（baseURL 已含 `/v1`），头 `Authorization: Bearer <sk>`，body `{model,messages:[{role:user,content}],stream:false,max_tokens:1024}`，取 `choices[0].message.content`。
+- claude：`claudeURL` = 去尾 `/` + 去重 `/v1` 后 `+ /v1/messages`，头 `x-api-key:<sk>` + `anthropic-version:2023-06-01`，body `{model,max_tokens,messages}`，拼接 `content[].text`（type==text）。
+- gemini：`{base}/v1beta/models/{model}:generateContent?key=<sk>`，body `{contents:[{parts:[{text}]}],generationConfig:{maxOutputTokens}}`，取 `candidates[0].content.parts[].text`。
+- image：openai 兼容 `POST {base}/images/generations`，body `{model,prompt,n:1}`，取 `data[0].url`（或 b64）。
+
+---
+
 ## 1. File Structure（P2 五页文件分解）
 
 ```

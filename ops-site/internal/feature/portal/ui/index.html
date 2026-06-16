@@ -1,0 +1,59 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>号池入口 - new-api ops</title>
+<link rel="stylesheet" href="/static/shell.css">
+<style>
+.portal{display:grid;grid-template-columns:220px 1fr;gap:16px;height:calc(100vh - 120px);}
+.site-list{display:flex;flex-direction:column;gap:8px;}
+.site{padding:12px 14px;border:1px solid #e2e8f0;border-radius:10px;cursor:pointer;background:#fff;}
+.site:hover{border-color:#93c5fd;}
+.site.on{border-color:#2563eb;background:#eff6ff;}
+.site .n{font-size:13px;font-weight:600;}
+.site .u{font-size:11px;color:#94a3b8;margin-top:2px;word-break:break-all;}
+.frame-wrap{border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;background:#fff;position:relative;}
+.frame-wrap iframe{width:100%;height:100%;border:none;}
+.fallback{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:#64748b;}
+.fallback.show{display:flex;}
+.fallback a{color:#2563eb;}
+.empty{padding:60px;text-align:center;color:#94a3b8;}
+</style></head><body>
+<div class="main">
+  <div class="page-header"><div class="page-title">号池入口</div>
+    <div class="page-sub">各内部站点导航，点击在下方内嵌打开（禁嵌站点降级为新标签页）</div></div>
+  <div class="portal">
+    <div class="site-list" id="sites"><div class="empty">加载中…</div></div>
+    <div class="frame-wrap" id="wrap">
+      <iframe id="frame" referrerpolicy="no-referrer"></iframe>
+      <div class="fallback" id="fallback">
+        <div>该站点禁止被内嵌（X-Frame-Options / CSP）</div>
+        <a id="fb-link" href="#" target="_blank" rel="noopener">在新标签页打开 ↗</a>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+let sites=[];
+async function init(){
+  try{
+    sites=(await (await fetch('/f/portal/api/sites')).json()).sites||[];
+  }catch(e){sites=[];}
+  const box=document.getElementById('sites');
+  if(!sites.length){box.innerHTML='<div class="empty">portal.yaml 未配置站点</div>';return;}
+  box.innerHTML=sites.map((s,i)=>`<div class="site" id="s${i}" onclick="open_(${i})"><div class="n">${s.name}</div><div class="u">${s.url}</div></div>`).join('');
+  open_(0);
+}
+let probeTimer=null;
+function open_(i){
+  document.querySelectorAll('.site').forEach(e=>e.classList.remove('on'));
+  document.getElementById('s'+i).classList.add('on');
+  const s=sites[i],frame=document.getElementById('frame'),fb=document.getElementById('fallback');
+  fb.classList.remove('show');
+  document.getElementById('fb-link').href=s.url;
+  let loaded=false;
+  frame.onload=()=>{loaded=true;};
+  frame.src=s.url;
+  clearTimeout(probeTimer);
+  probeTimer=setTimeout(()=>{ if(!loaded){fb.classList.add('show');} },3500);
+}
+init();
+</script></body></html>
