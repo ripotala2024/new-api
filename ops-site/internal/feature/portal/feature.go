@@ -19,7 +19,7 @@ type Feature struct {
 func NewFeature() *Feature { return &Feature{} }
 
 func (f *Feature) ID() string    { return "portal" }
-func (f *Feature) Title() string { return "号池入口" }
+func (f *Feature) Title() string { return "关联系统" }
 
 // Mount 加载站点配置并挂载 API + UI。配置缺失则降级为空列表。
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
