@@ -55,6 +55,7 @@ func allFeatures() []shell.Feature {
 // 薄客户端(无状态)的 ns 不出现在此 → store.DB(ns, nil)，行为同旧逻辑。
 func featureMigrations() map[string][]string {
 	return map[string][]string{
+		portal.NS:     portal.Migrations(),
 		balance.NS:    balance.Migrations(),
 		logdegrade.NS: logdegrade.Migrations(),
 		dashboard.NS:  dashboard.Migrations(),
