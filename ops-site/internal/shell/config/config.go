@@ -16,6 +16,7 @@ type Config struct {
 	SessionKey     []byte
 	Features       []string
 	DingTalkURL    string
+	DingTalkSecret string
 	Mode           string // dev | prod
 	Port           string
 	DefaultStation string
@@ -50,6 +51,7 @@ func Load(stationsPath string) (*Config, error) {
 		AdminPassword: os.Getenv("OPS_ADMIN_PASSWORD"),
 		SessionKey:    []byte(os.Getenv("OPS_SESSION_KEY")),
 		DingTalkURL:   os.Getenv("OPS_DINGTALK_WEBHOOK"),
+		DingTalkSecret: os.Getenv("OPS_DINGTALK_SECRET"),
 		Mode:          envOr("OPS_SITE_MODE", "prod"),
 		Port:          envOr("OPS_SITE_PORT", "3002"),
 	}

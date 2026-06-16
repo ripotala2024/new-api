@@ -2,6 +2,9 @@ package notify
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -44,5 +47,49 @@ func TestWebhook_Send_ErrcodeNonZeroFails(t *testing.T) {
 func TestNoop_Send_NoError(t *testing.T) {
 	if err := (Noop{}).Send(context.Background(), "x"); err != nil {
 		t.Fatalf("Noop.Send: %v", err)
+	}
+}
+
+func TestWebhook_Send_WithSecretSignsURL(t *testing.T) {
+	const secret = "SECtest123"
+	var gotTimestamp, gotSign string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTimestamp = r.URL.Query().Get("timestamp")
+		gotSign = r.URL.Query().Get("sign")
+		_, _ = w.Write([]byte(`{"errcode":0}`))
+	}))
+	defer srv.Close()
+
+	d := NewWebhookWithSecret(srv.URL, secret, srv.Client())
+	if err := d.Send(context.Background(), "x"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if gotTimestamp == "" || gotSign == "" {
+		t.Fatalf("timestamp/sign 缺失: ts=%q sign=%q", gotTimestamp, gotSign)
+	}
+	// 用同一时间戳重算签名，验证一致。
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(gotTimestamp + "\n" + secret))
+	want := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	if gotSign != want {
+		t.Fatalf("sign 不匹配\n got=%q\nwant=%q", gotSign, want)
+	}
+}
+
+func TestWebhook_Send_NoSecretNoSignParams(t *testing.T) {
+	var hasTs, hasSign bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, hasTs = r.URL.Query()["timestamp"]
+		_, hasSign = r.URL.Query()["sign"]
+		_, _ = w.Write([]byte(`{"errcode":0}`))
+	}))
+	defer srv.Close()
+
+	d := NewWebhook(srv.URL, srv.Client())
+	if err := d.Send(context.Background(), "x"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if hasTs || hasSign {
+		t.Fatalf("无 secret 不应附加 timestamp/sign, ts=%v sign=%v", hasTs, hasSign)
 	}
 }
