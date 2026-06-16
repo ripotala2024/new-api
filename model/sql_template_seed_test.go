@@ -36,8 +36,8 @@ func TestErrorCountByChannelTemplateSeeded(t *testing.T) {
 
 func TestSqlTemplateSeedItems(t *testing.T) {
 	seeds := sqlTemplateSeedItems()
-	if len(seeds) != 10 {
-		t.Fatalf("expected 10 sql template seeds, got %d", len(seeds))
+	if len(seeds) != 19 {
+		t.Fatalf("expected 19 sql template seeds, got %d", len(seeds))
 	}
 
 	seen := make(map[string]struct{}, len(seeds))
@@ -68,6 +68,13 @@ func TestSqlTemplateSeedItems(t *testing.T) {
 		"channels_list_all",
 		"channels_list_enabled",
 		"report.error_count_by_channel",
+		"dashboard.kpi_summary",
+		"dashboard.rank_by_channel",
+		"dashboard.rank_by_user",
+		"dashboard.rank_by_token",
+		"dashboard.rank_by_model",
+		"dashboard.trend_daily",
+		"dashboard.user_list",
 	}
 	for _, name := range expected {
 		if _, ok := seen[name]; !ok {

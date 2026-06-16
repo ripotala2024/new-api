@@ -191,6 +191,159 @@ func sqlTemplateSeedItems() []SqlTemplate {
 			MaxRows:      2000,
 			TimeoutMs:    5000,
 		},
+
+		// ========== Query：ops-site dashboard v2 多维分析（秒级时间窗）==========
+		{
+			Name: "dashboard.kpi_summary",
+			DbOp: "query",
+			SqlText: "SELECT SUM(CASE WHEN type = 2 THEN 1 ELSE 0 END) AS calls, " +
+				"SUM(CASE WHEN type = 2 THEN quota ELSE 0 END) AS quota, " +
+				"SUM(CASE WHEN type = 2 THEN prompt_tokens ELSE 0 END) AS prompt_tokens, " +
+				"SUM(CASE WHEN type = 2 THEN completion_tokens ELSE 0 END) AS completion_tokens, " +
+				"SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END) AS errors " +
+				"FROM logs WHERE created_at >= @from_sec AND created_at < @to_sec AND type IN (2, 5) " +
+				"AND (@user_id = 0 OR user_id = @user_id)",
+			ParamsSchema: `[
+				{"name":"from_sec","type":"int64","required":true,"min":0},
+				{"name":"to_sec","type":"int64","required":true,"min":0},
+				{"name":"user_id","type":"int64","required":false,"default":0}
+			]`,
+			Description: "dashboard v2 概览 KPI：窗口内调用数/消耗/tokens/错误数（可选 user_id 过滤，0=全部）",
+			MinRole:     10,
+			Enabled:     true,
+			MaxRows:     10,
+			TimeoutMs:   8000,
+		},
+		{
+			Name: "dashboard.rank_by_channel",
+			DbOp: "query",
+			SqlText: "SELECT channel_id AS dim_id, '' AS dim_name, " +
+				"SUM(CASE WHEN type = 2 THEN 1 ELSE 0 END) AS calls, " +
+				"SUM(CASE WHEN type = 2 THEN quota ELSE 0 END) AS quota, " +
+				"SUM(CASE WHEN type = 2 THEN prompt_tokens + completion_tokens ELSE 0 END) AS tokens, " +
+				"SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END) AS errors " +
+				"FROM logs WHERE created_at >= @from_sec AND created_at < @to_sec AND type IN (2, 5) " +
+				"AND (@user_id = 0 OR user_id = @user_id) " +
+				"GROUP BY channel_id ORDER BY calls DESC LIMIT @n",
+			ParamsSchema: `[
+				{"name":"from_sec","type":"int64","required":true,"min":0},
+				{"name":"to_sec","type":"int64","required":true,"min":0},
+				{"name":"user_id","type":"int64","required":false,"default":0},
+				{"name":"n","type":"int","required":false,"default":50,"min":1,"max":100}
+			]`,
+			Description: "dashboard v2 渠道维度排行（四指标全列，dim_name 由调用方补名）",
+			MinRole:     10,
+			Enabled:     true,
+			MaxRows:     100,
+			TimeoutMs:   8000,
+		},
+		{
+			Name: "dashboard.rank_by_user",
+			DbOp: "query",
+			SqlText: "SELECT user_id AS dim_id, username AS dim_name, " +
+				"SUM(CASE WHEN type = 2 THEN 1 ELSE 0 END) AS calls, " +
+				"SUM(CASE WHEN type = 2 THEN quota ELSE 0 END) AS quota, " +
+				"SUM(CASE WHEN type = 2 THEN prompt_tokens + completion_tokens ELSE 0 END) AS tokens, " +
+				"SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END) AS errors " +
+				"FROM logs WHERE created_at >= @from_sec AND created_at < @to_sec AND type IN (2, 5) " +
+				"AND (@user_id = 0 OR user_id = @user_id) " +
+				"GROUP BY user_id, username ORDER BY calls DESC LIMIT @n",
+			ParamsSchema: `[
+				{"name":"from_sec","type":"int64","required":true,"min":0},
+				{"name":"to_sec","type":"int64","required":true,"min":0},
+				{"name":"user_id","type":"int64","required":false,"default":0},
+				{"name":"n","type":"int","required":false,"default":50,"min":1,"max":100}
+			]`,
+			Description: "dashboard v2 用户维度排行（四指标全列）",
+			MinRole:     10,
+			Enabled:     true,
+			MaxRows:     100,
+			TimeoutMs:   8000,
+		},
+		{
+			Name: "dashboard.rank_by_token",
+			DbOp: "query",
+			SqlText: "SELECT token_id AS dim_id, token_name AS dim_name, " +
+				"SUM(CASE WHEN type = 2 THEN 1 ELSE 0 END) AS calls, " +
+				"SUM(CASE WHEN type = 2 THEN quota ELSE 0 END) AS quota, " +
+				"SUM(CASE WHEN type = 2 THEN prompt_tokens + completion_tokens ELSE 0 END) AS tokens, " +
+				"SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END) AS errors " +
+				"FROM logs WHERE created_at >= @from_sec AND created_at < @to_sec AND type IN (2, 5) " +
+				"AND (@user_id = 0 OR user_id = @user_id) " +
+				"GROUP BY token_id, token_name ORDER BY calls DESC LIMIT @n",
+			ParamsSchema: `[
+				{"name":"from_sec","type":"int64","required":true,"min":0},
+				{"name":"to_sec","type":"int64","required":true,"min":0},
+				{"name":"user_id","type":"int64","required":false,"default":0},
+				{"name":"n","type":"int","required":false,"default":50,"min":1,"max":100}
+			]`,
+			Description: "dashboard v2 令牌维度排行（四指标全列）",
+			MinRole:     10,
+			Enabled:     true,
+			MaxRows:     100,
+			TimeoutMs:   8000,
+		},
+		{
+			Name: "dashboard.rank_by_model",
+			DbOp: "query",
+			SqlText: "SELECT model_name AS dim_id, model_name AS dim_name, " +
+				"SUM(CASE WHEN type = 2 THEN 1 ELSE 0 END) AS calls, " +
+				"SUM(CASE WHEN type = 2 THEN quota ELSE 0 END) AS quota, " +
+				"SUM(CASE WHEN type = 2 THEN prompt_tokens + completion_tokens ELSE 0 END) AS tokens, " +
+				"SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END) AS errors " +
+				"FROM logs WHERE created_at >= @from_sec AND created_at < @to_sec AND type IN (2, 5) " +
+				"AND (@user_id = 0 OR user_id = @user_id) " +
+				"GROUP BY model_name ORDER BY calls DESC LIMIT @n",
+			ParamsSchema: `[
+				{"name":"from_sec","type":"int64","required":true,"min":0},
+				{"name":"to_sec","type":"int64","required":true,"min":0},
+				{"name":"user_id","type":"int64","required":false,"default":0},
+				{"name":"n","type":"int","required":false,"default":50,"min":1,"max":100}
+			]`,
+			Description: "dashboard v2 模型维度排行（四指标全列）",
+			MinRole:     10,
+			Enabled:     true,
+			MaxRows:     100,
+			TimeoutMs:   8000,
+		},
+		{
+			Name: "dashboard.trend_daily",
+			DbOp: "query",
+			SqlText: "SELECT (created_at / 86400) AS day_bucket, " +
+				"SUM(CASE WHEN type = 2 THEN 1 ELSE 0 END) AS calls, " +
+				"SUM(CASE WHEN type = 2 THEN quota ELSE 0 END) AS quota, " +
+				"SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END) AS errors " +
+				"FROM logs WHERE created_at >= @from_sec AND created_at < @to_sec AND type IN (2, 5) " +
+				"AND (@user_id = 0 OR user_id = @user_id) " +
+				"GROUP BY day_bucket ORDER BY day_bucket ASC",
+			ParamsSchema: `[
+				{"name":"from_sec","type":"int64","required":true,"min":0},
+				{"name":"to_sec","type":"int64","required":true,"min":0},
+				{"name":"user_id","type":"int64","required":false,"default":0}
+			]`,
+			Description: "dashboard v2 时间趋势：按天(秒级 created_at/86400)聚合调用数/消耗/错误数",
+			MinRole:     10,
+			Enabled:     true,
+			MaxRows:     100,
+			TimeoutMs:   8000,
+		},
+		{
+			Name: "dashboard.user_list",
+			DbOp: "query",
+			SqlText: "SELECT user_id, username, SUM(CASE WHEN type = 2 THEN quota ELSE 0 END) AS quota " +
+				"FROM logs WHERE created_at >= @from_sec AND created_at < @to_sec AND type = 2 " +
+				"GROUP BY user_id, username ORDER BY quota DESC LIMIT @n",
+			ParamsSchema: `[
+				{"name":"from_sec","type":"int64","required":true,"min":0},
+				{"name":"to_sec","type":"int64","required":true,"min":0},
+				{"name":"n","type":"int","required":false,"default":200,"min":1,"max":1000}
+			]`,
+			Description: "dashboard v2 过滤栏用户下拉：窗口内有消费的用户（按消耗降序）",
+			MinRole:     10,
+			Enabled:     true,
+			MaxRows:     1000,
+			TimeoutMs:   8000,
+		},
 	}
 }
 
