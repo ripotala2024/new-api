@@ -1,6 +1,12 @@
 package logdegrade
 
-import "strconv"
+import (
+	"strconv"
+	"time"
+)
+
+// nowSecDefault 返回当前秒级 unix（job/handler 未注入 now 时的默认实现）。
+func nowSecDefault() int64 { return time.Now().Unix() }
 
 // columnIndex 把列名映射到列下标，便于按名取值（不依赖列顺序）。
 func columnIndex(cols []string) map[string]int {
