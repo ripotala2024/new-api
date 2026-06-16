@@ -23,17 +23,27 @@
   }
 
   async function render() {
-    const nav = (await fetchJSON("/api/nav")) || [];
+    const groups = (await fetchJSON("/api/nav")) || [];
     const active = window.OPS_ACTIVE || "";
-    const title = (nav.find((n) => n.id === active) || {}).title || "运管平台";
+    // 从分组里找当前页标题。
+    let title = "运管平台";
+    for (const g of groups) {
+      const hit = (g.items || []).find((n) => n.id === active);
+      if (hit) { title = hit.title; break; }
+    }
 
-    const links = nav
-      .map(
-        (n) =>
-          `<a href="${n.path}" class="${n.id === active ? "active" : ""}">${escapeHTML(
-            n.title
-          )}</a>`
-      )
+    const navHTML = groups
+      .map((g) => {
+        const links = (g.items || [])
+          .map(
+            (n) =>
+              `<a href="${n.path}" class="${n.id === active ? "active" : ""}">${escapeHTML(
+                n.title
+              )}</a>`
+          )
+          .join("");
+        return `<div class="ops-nav-group">${escapeHTML(g.group)}</div>${links}`;
+      })
       .join("");
 
     const sidebar = el(
@@ -43,7 +53,8 @@
           `<div><div class="ops-logo-text">运管平台</div>` +
           `<div class="ops-logo-sub">ops-site</div></div>` +
         `</div>` +
-        `<nav class="ops-nav">${links}</nav>` +
+        `<nav class="ops-nav">${navHTML}</nav>` +
+        `<div class="ops-logout"><button id="ops-logout-btn" type="button">退出登录</button></div>` +
       `</aside>`
     );
 
@@ -63,6 +74,14 @@
       const tick = () => (clock.textContent = new Date().toLocaleString("zh-CN"));
       tick();
       setInterval(tick, 1000);
+    }
+
+    const logoutBtn = document.getElementById("ops-logout-btn");
+    if (logoutBtn) {
+      logoutBtn.addEventListener("click", () => {
+        fetch("/logout", { method: "POST", credentials: "same-origin", redirect: "manual" })
+          .finally(() => window.location.assign("/login"));
+      });
     }
   }
 

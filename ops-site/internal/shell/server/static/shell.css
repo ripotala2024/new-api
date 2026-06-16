@@ -37,6 +37,11 @@ body {
 .ops-nav a:hover { background: var(--accent-soft); color: var(--fg-strong); }
 .ops-nav a.active { background: var(--accent-soft); color: var(--accent); }
 .ops-nav a.active::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); border-radius: 0 2px 2px 0; }
+.ops-nav-group { padding: 14px 22px 6px; font-size: 11px; font-weight: 600; color: var(--fg-faint); letter-spacing: .04em; }
+.ops-nav-group:first-child { padding-top: 4px; }
+.ops-logout { padding: 14px 18px; border-top: 1px solid var(--border); }
+.ops-logout button { width: 100%; justify-content: center; color: var(--fg-muted); }
+.ops-logout button:hover { background: #fee2e2; color: #dc2626; border-color: #fecaca; }
 .ops-topbar { position: fixed; top: 0; left: var(--sidebar-w); right: 0; height: var(--topbar-h); background: var(--surface); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 0 24px; z-index: 99; }
 .ops-topbar-title { font-size: 16px; font-weight: 600; color: var(--fg-strong); }
 .ops-topbar-right { display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--fg-muted); }
