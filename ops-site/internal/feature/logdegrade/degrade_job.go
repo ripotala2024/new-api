@@ -125,7 +125,12 @@ func (j *DegradeJob) handleHit(ctx context.Context, hit RuleHit, now int64) {
 
 // fetchErrorLogs 经 SQLExec 拉错误日志并解析为 []ErrorLog（保持模板的 created_at DESC 倒序）。
 func (j *DegradeJob) fetchErrorLogs(ctx context.Context, cutoff, channelID int64) ([]ErrorLog, error) {
-	res, err := j.up.SQLExec(ctx, errorLogsTemplate, map[string]any{
+	return FetchErrorLogs(ctx, j.up, cutoff, channelID)
+}
+
+// FetchErrorLogs 是 job 与 handler dry-run 共用的错误日志拉取+解析（经 SQLExec 模板）。
+func FetchErrorLogs(ctx context.Context, up upstream.Upstream, cutoff, channelID int64) ([]ErrorLog, error) {
+	res, err := up.SQLExec(ctx, errorLogsTemplate, map[string]any{
 		"cutoff_sec": cutoff, "channel_id": int(channelID), "n": fetchLimit,
 	})
 	if err != nil {

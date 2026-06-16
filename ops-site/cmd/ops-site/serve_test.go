@@ -15,7 +15,7 @@ func TestBuildDeps_WiresStationsAndUpstream(t *testing.T) {
 		},
 		DingTalkURL: "",
 	}
-	deps, store, err := buildDeps(cfg)
+	deps, store, err := buildDeps(cfg, nil)
 	if err != nil {
 		t.Fatalf("buildDeps: %v", err)
 	}
