@@ -3,10 +3,38 @@ package upstream
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
+
+// TestSQLQueryPostsRawSQL 验证 SQLQuery 把裸 SQL POST 到 /api/sql/query。
+func TestSQLQueryPostsRawSQL(t *testing.T) {
+	var gotPath, gotBody string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		_, _ = w.Write([]byte(`{"success":true,"data":{"columns":["id"],"rows":[[1]],"row_count":1}}`))
+	}))
+	defer ts.Close()
+	c := NewClient("cn", ts.URL, "sk-x", 1, ts.Client())
+	res, err := c.SQLQuery(context.Background(), "SELECT id FROM users", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/api/sql/query" {
+		t.Errorf("path=%q", gotPath)
+	}
+	if !strings.Contains(gotBody, `"sql"`) || !strings.Contains(gotBody, `"max_rows"`) {
+		t.Errorf("body=%q 缺 sql/max_rows", gotBody)
+	}
+	if res.RowCount != 1 {
+		t.Errorf("rowCount=%d", res.RowCount)
+	}
+}
 
 func TestClient_SQLExec_SendsAuthAndParsesResult(t *testing.T) {
 	var gotAuth, gotUID, gotName string

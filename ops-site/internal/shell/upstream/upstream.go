@@ -7,6 +7,8 @@ import "context"
 type Upstream interface {
 	// SQLExec 执行模板化 SQL：POST {base_url}/api/sql/exec body {name, params}。
 	SQLExec(ctx context.Context, name string, params map[string]any) (SQLResult, error)
+	// SQLQuery 执行只读裸 SQL（POST {base_url}/api/sql/query body {sql, max_rows}）。
+	SQLQuery(ctx context.Context, sql string, maxRows int) (SQLResult, error)
 	// DisableChannel 把渠道置为手动禁用（status=2）。
 	DisableChannel(ctx context.Context, channelID int) error
 	// EnableChannel 把渠道恢复为启用（status=1）。
@@ -17,8 +19,9 @@ type Upstream interface {
 
 // SQLResult 是模板 SQL 的列+行结果。
 type SQLResult struct {
-	Columns []string
-	Rows    [][]any
+	Columns  []string
+	Rows     [][]any
+	RowCount int `json:"row_count"`
 }
 
 // ChannelRow 是渠道列表的一行（P1 按需扩展字段）。

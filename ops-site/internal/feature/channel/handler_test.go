@@ -35,6 +35,9 @@ func (f *fakeUpstream) SQLExec(ctx context.Context, name string, params map[stri
 	}
 	return upstream.SQLResult{}, nil
 }
+func (f *fakeUpstream) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
+	return upstream.SQLResult{}, nil
+}
 func (f *fakeUpstream) DisableChannel(ctx context.Context, id int) error { return f.disableErr }
 func (f *fakeUpstream) EnableChannel(ctx context.Context, id int) error  { return f.disableErr }
 func (f *fakeUpstream) ChannelList(ctx context.Context) ([]upstream.ChannelRow, error) {
