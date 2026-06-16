@@ -2,6 +2,27 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
+## [Unreleased] — 9 项体验迭代（Plan A/B/C，2026-06-16）
+
+### Added
+- 菜单分组（Plan A）：左侧导航按「监控 / 运维 / 工具」分组，外壳统一注入。
+- 退出按钮：外壳顶部新增退出登录入口，清 HMAC cookie。
+- modeltest 模板可编辑：测试模板体（name/category/prompt/params/expect，不含凭证）入 modeltest 本地库，支持增改删。
+- modeltest 模板导入：批量导入测试模板。
+- alert webhook 调试：告警页新增 webhook 输入框 + 调试发送。
+- benchmark 集成：旧独立 benchmark 工具移植为 ops-site feature（`/f/benchmark/`），依赖独立 `OPS_BENCH_SK`（铁律7 例外）。
+- 共享表格组件 `shell-table.js`：以 channel 页为基线统一各页表格风格。
+- 主站只读 SQL 直发：sqltpl 页新增只读查询控制台，经 `Deps.Upstream(station).SQLQuery` 直发主站 `POST /api/sql/query`（受 `SqlQueryPassthroughEnabled` 开关 + SELECT 护栏 + 行数上限 + `sql_exec_logs` 审计四重约束，prod 默认关）；exec 类仍走 `sql_template` 登记。
+
+### Changed
+- 全量页面视觉纠偏：有 mockup 的页（balance/channel/dashboard/logdegrade/modeltest）对齐 `docs/superpowers/specs/mockups/`，无 mockup 的页统一向 channel + `shell-table.js` 基线看齐。
+
+### Removed
+- 删除仓库根旧 `benchmark/` 独立工具目录（57 文件），功能已集成为 ops-site feature。
+
+### Security
+- 主站新增受护栏约束的只读端点 `/api/sql/query`：强制单语句 SELECT、拒写关键字/多语句、行数上限、全量审计入 `sql_exec_logs`；独立开关 `SqlQueryPassthroughEnabled` prod 默认关。
+
 ## [Unreleased] — benchmark 式主站工具集重构（P0-P4，2026-06-16）
 
 ### Changed
