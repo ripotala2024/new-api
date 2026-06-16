@@ -74,17 +74,58 @@ func sqlTemplateSeedItems() []SqlTemplate {
 			Name: "report.error_logs_recent",
 			DbOp: "query",
 			SqlText: "SELECT id, created_at, user_id, username, channel_id, channel_name, model_name, content " +
-				"FROM logs WHERE type = 5 AND created_at >= @cutoff_ms " +
+				"FROM logs WHERE type = 5 AND created_at >= @cutoff_sec " +
+				"AND (@channel_id = 0 OR channel_id = @channel_id) " +
 				"ORDER BY created_at DESC LIMIT @n",
 			ParamsSchema: `[
-				{"name":"cutoff_ms","type":"int64","required":true},
+				{"name":"cutoff_sec","type":"int64","required":true},
+				{"name":"channel_id","type":"int","required":false,"default":0},
 				{"name":"n","type":"int","required":false,"default":100,"min":1,"max":1000}
 			]`,
-			Description: "最近错误日志（type=5）",
+			Description: "最近错误日志（type=5），channel_id=0 不过滤；cutoff_sec 为秒级 unix",
 			MinRole:     10,
 			Enabled:     true,
 			MaxRows:     1000,
 			TimeoutMs:   3000,
+		},
+
+		// ========== Query：P3 analytics 预聚合 ==========
+		{
+			Name: "analytics.logs_daily_agg",
+			DbOp: "query",
+			SqlText: "SELECT channel_id, channel_name, user_id, username, token_id, token_name, model_name, " +
+				"SUM(CASE WHEN type = 2 THEN quota ELSE 0 END) AS quota, " +
+				"SUM(CASE WHEN type = 2 THEN 1 ELSE 0 END) AS consume_count, " +
+				"SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END) AS error_count, " +
+				"SUM(CASE WHEN type = 2 THEN prompt_tokens ELSE 0 END) AS prompt_tokens, " +
+				"SUM(CASE WHEN type = 2 THEN completion_tokens ELSE 0 END) AS completion_tokens " +
+				"FROM logs WHERE created_at >= @from_sec AND created_at < @to_sec " +
+				"AND type IN (2, 5) " +
+				"GROUP BY channel_id, channel_name, user_id, username, token_id, token_name, model_name",
+			ParamsSchema: `[
+				{"name":"from_sec","type":"int64","required":true},
+				{"name":"to_sec","type":"int64","required":true}
+			]`,
+			Description: "按天增量拉 logs 全维度组合聚合（type 2消费/5错误），from/to 为秒级 unix 左闭右开",
+			MinRole:     10,
+			Enabled:     true,
+			MaxRows:     100000,
+			TimeoutMs:   30000,
+		},
+		{
+			Name: "analytics.cache_logs_daily",
+			DbOp: "query",
+			SqlText: "SELECT channel_id, channel_name, user_id, username, token_id, token_name, model_name, other " +
+				"FROM logs WHERE type = 2 AND created_at >= @from_sec AND created_at < @to_sec",
+			ParamsSchema: `[
+				{"name":"from_sec","type":"int64","required":true},
+				{"name":"to_sec","type":"int64","required":true}
+			]`,
+			Description: "按天拉 type=2 日志明细含 other（缓存 token 字段），ops-site agg_job Go 侧解析累加",
+			MinRole:     10,
+			Enabled:     true,
+			MaxRows:     200000,
+			TimeoutMs:   30000,
 		},
 
 		// ========== Exec：维护（2 条）==========
