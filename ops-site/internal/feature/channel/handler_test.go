@@ -13,11 +13,12 @@ import (
 
 // fakeUpstream 实现 upstream.Upstream，记录调用并返回预置数据。
 type fakeUpstream struct {
-	listRows   [][]any
-	errRows    [][]any
-	lastSQL    []string
-	lastParams []map[string]any
-	disableErr error
+	listRows    [][]any
+	errRows     [][]any
+	lastSQL     []string
+	lastParams  []map[string]any
+	disableErr  error
+	errCountErr error // 非 nil 时 report.error_count_by_channel 返回该错误（模拟模板缺失）
 }
 
 func (f *fakeUpstream) SQLExec(ctx context.Context, name string, params map[string]any) (upstream.SQLResult, error) {
@@ -27,6 +28,9 @@ func (f *fakeUpstream) SQLExec(ctx context.Context, name string, params map[stri
 	case "channels_list_all":
 		return upstream.SQLResult{Columns: []string{"id", "name", "type", "status", "base_url", "models"}, Rows: f.listRows}, nil
 	case "report.error_count_by_channel":
+		if f.errCountErr != nil {
+			return upstream.SQLResult{}, f.errCountErr
+		}
 		return upstream.SQLResult{Columns: []string{"channel_id", "error_count"}, Rows: f.errRows}, nil
 	}
 	return upstream.SQLResult{}, nil
@@ -75,6 +79,38 @@ func TestListMergesErrorCount(t *testing.T) {
 	}
 	if _, ok := p["from_sec"]; !ok {
 		t.Errorf("expected from_sec param, got %v", p)
+	}
+}
+
+// TestListDegradesWhenErrorCountFails 验证：错误数模板缺失/失败时，
+// 渠道列表仍正常返回（ErrorCount 归零），并通过 X-Ops-Degraded 头标记降级。
+func TestListDegradesWhenErrorCountFails(t *testing.T) {
+	fu := &fakeUpstream{
+		listRows: [][]any{{1, "cn-gpt", 1, 1, "https://a", "gpt-5.5"}, {2, "cn-claude", 14, 2, "https://b", "claude"}},
+		errCountErr: &upstream.UpstreamError{
+			Station: "local", Code: "template_missing", Msg: "template not found: report.error_count_by_channel",
+		},
+	}
+	h := New(func(string) upstream.Upstream { return fu })
+	req := httptest.NewRequest(http.MethodGet, "/f/channel/api/list?station=local&window=3h", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("辅助模板缺失不该让整页失败：code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var views []ChannelView
+	if err := json.Unmarshal(rec.Body.Bytes(), &views); err != nil {
+		t.Fatal(err)
+	}
+	if len(views) != 2 {
+		t.Fatalf("want 2 views（列表应正常返回）, got %d", len(views))
+	}
+	if views[0].ErrorCount != 0 || views[1].ErrorCount != 0 {
+		t.Errorf("降级时 ErrorCount 应为 0, got %d/%d", views[0].ErrorCount, views[1].ErrorCount)
+	}
+	if got := rec.Header().Get("X-Ops-Degraded"); got != "error_count" {
+		t.Errorf("X-Ops-Degraded = %q, want error_count", got)
 	}
 }
 

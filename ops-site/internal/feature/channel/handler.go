@@ -40,19 +40,22 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		secs = 10800 // 默认 3h
 	}
 	fromSec := time.Now().Unix() - secs
-	errRes, err := up.SQLExec(ctx, "report.error_count_by_channel", map[string]any{
+	errByChannel := map[int]int64{}
+	errDegraded := ""
+	errRes, errErr := up.SQLExec(ctx, "report.error_count_by_channel", map[string]any{
 		"from_sec": fromSec, "limit": 2000,
 	})
-	if err != nil {
-		writeUpstreamErr(w, err)
-		return
-	}
-	errByChannel := map[int]int64{}
-	for _, row := range errRes.Rows {
-		if len(row) < 2 {
-			continue
+	if errErr != nil {
+		// 错误数是辅助数据：查询失败不该让整个渠道列表打不开。
+		// 降级：错误数留空（0），通过响应头告知前端展示降级提示。
+		errDegraded = upstreamErrMsg(errErr)
+	} else {
+		for _, row := range errRes.Rows {
+			if len(row) < 2 {
+				continue
+			}
+			errByChannel[toInt(row[0])] = toInt64(row[1])
 		}
-		errByChannel[toInt(row[0])] = toInt64(row[1])
 	}
 
 	// 3) 合并
@@ -72,6 +75,9 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 			Models:     toStr(row[5]),
 			ErrorCount: errByChannel[id],
 		})
+	}
+	if errDegraded != "" {
+		w.Header().Set("X-Ops-Degraded", "error_count")
 	}
 	writeJSON(w, http.StatusOK, views)
 }
@@ -117,6 +123,14 @@ func writeUpstreamErr(w http.ResponseWriter, err error) {
 		return
 	}
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+}
+
+// upstreamErrMsg 提取上游错误的简短描述，用于降级日志/标记。
+func upstreamErrMsg(err error) string {
+	if ue, ok := err.(*upstream.UpstreamError); ok {
+		return ue.Code + ": " + ue.Msg
+	}
+	return err.Error()
 }
 
 // idReq 是禁用/恢复请求体。
