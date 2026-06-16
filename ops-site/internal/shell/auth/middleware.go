@@ -54,7 +54,16 @@ func (m *Manager) Require(next http.Handler) http.Handler {
 }
 
 const loginHTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8">` +
-	`<title>ops-site 登录</title></head><body>` +
+	`<meta name="viewport" content="width=device-width,initial-scale=1">` +
+	`<title>ops-site 登录</title>` +
+	`<link rel="stylesheet" href="/static/shell.css"></head>` +
+	`<body class="ops-login-body">` +
+	`<div class="ops-login-card">` +
+	`<div class="ops-login-logo">运</div>` +
+	`<div class="ops-login-title">运管平台</div>` +
+	`<div class="ops-login-sub">多主站只读看板 · 受控操作</div>` +
 	`<form method="post" action="/login">` +
-	`<input name="user" placeholder="账号"><input name="password" type="password" placeholder="密码">` +
-	`<button type="submit">登录</button></form></body></html>`
+	`<div class="ops-login-field"><input name="user" placeholder="账号" autofocus></div>` +
+	`<div class="ops-login-field"><input name="password" type="password" placeholder="密码"></div>` +
+	`<button type="submit" class="ops-btn-primary ops-login-btn">登录</button>` +
+	`</form></div></body></html>`
