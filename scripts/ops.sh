@@ -129,18 +129,24 @@ ops_import_db_zip() {
         return 0
     fi
 
-    # 删除并重建目标数据库
-    # 使用 --template=template0 绕过 template1 的 collation 版本检查
-    # （Alpine/musl 镜像升级后常见：pg_database.datcollversion 与运行时 libc 失配）
-    print_step "正在重建数据库 ${pg_db}..."
-    docker exec "${pg_container}" psql -U "$pg_user" -d postgres \
-        -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='${pg_db}' AND pid <> pg_backend_pid();" --quiet 2>/dev/null
+    # 导入策略：先灌入一个临时库，成功后再原子切换为目标库。
+    # 原因：导入期间主站进程仍可能连着目标库写入（dev 栈主站常跑在 host 上，
+    # 脚本无法假设能停它）。pg_dump 用 COPY 显式插入主键 id 但不同步 sequence，
+    # 主站此时的写入会从低位 id 重发，与 COPY 的历史 id 相撞，导致建主键唯一索引失败
+    # （现象：ERROR could not create unique index ... Key (id)=(N) is duplicated）。
+    # 灌临时库可让主站全程操作旧库、脏不到新库；只有最后 rename 瞬间断连重连。
+    local staging_db="${pg_db}_import_$$"
+
     # 兜底：尝试刷新内置库的 collation 版本元数据，失败可忽略
+    # （Alpine/musl 镜像升级后常见：pg_database.datcollversion 与运行时 libc 失配）
     docker exec "${pg_container}" psql -U "$pg_user" -d postgres --quiet -v ON_ERROR_STOP=0 \
         -c "ALTER DATABASE template1 REFRESH COLLATION VERSION;" \
         -c "ALTER DATABASE postgres REFRESH COLLATION VERSION;" >/dev/null 2>&1 || true
-    docker exec "${pg_container}" dropdb -U "$pg_user" --if-exists "$pg_db"
-    docker exec "${pg_container}" createdb -U "$pg_user" --template=template0 "$pg_db"
+
+    # 创建临时库（--template=template0 绕过 collation 版本检查）
+    print_step "正在创建临时库 ${staging_db}..."
+    docker exec "${pg_container}" dropdb -U "$pg_user" --if-exists "$staging_db"
+    docker exec "${pg_container}" createdb -U "$pg_user" --template=template0 "$staging_db"
 
     # 解压到临时目录
     local tmp_dir
@@ -154,6 +160,7 @@ ops_import_db_zip() {
     sql_file=$(find "$tmp_dir" -name '*.sql' -type f | head -1)
     if [[ -z "$sql_file" ]]; then
         print_error "zip 中未找到 .sql 文件"
+        docker exec "${pg_container}" dropdb -U "$pg_user" --if-exists "$staging_db"
         return 1
     fi
 
@@ -162,20 +169,34 @@ ops_import_db_zip() {
     print_step "正在拷贝 SQL 到容器..."
     docker cp "$sql_file" "${pg_container}:${container_sql}"
 
-    print_step "正在导入到 ${pg_db}..."
-    docker exec "${pg_container}" psql -U "$pg_user" -d "$pg_db" \
+    print_step "正在导入到临时库 ${staging_db}..."
+    docker exec "${pg_container}" psql -U "$pg_user" -d "$staging_db" \
         -f "$container_sql" --quiet --set ON_ERROR_STOP=1 2>&1 | tail -5
     local rc=${PIPESTATUS[0]}
 
     # 清理容器内临时文件
     docker exec "${pg_container}" rm -f "$container_sql" 2>/dev/null
 
-    if [[ $rc -eq 0 ]]; then
-        print_info "导入完成！"
-    else
-        print_error "导入过程中出现错误，请检查上方输出"
+    if [[ $rc -ne 0 ]]; then
+        print_error "导入过程中出现错误，已保留原库不变，临时库将被清理"
+        docker exec "${pg_container}" dropdb -U "$pg_user" --if-exists "$staging_db"
         return 1
     fi
+
+    # 原子切换：阻断旧库新连接 -> 踢掉活连接 -> 删旧库 -> 临时库改名为目标库
+    print_step "导入成功，正在切换 ${staging_db} -> ${pg_db}..."
+    docker exec "${pg_container}" psql -U "$pg_user" -d postgres --quiet -v ON_ERROR_STOP=0 \
+        -c "ALTER DATABASE \"${pg_db}\" WITH ALLOW_CONNECTIONS false;" >/dev/null 2>&1 || true
+    docker exec "${pg_container}" psql -U "$pg_user" -d postgres --quiet \
+        -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='${pg_db}' AND pid <> pg_backend_pid();" >/dev/null 2>&1 || true
+    docker exec "${pg_container}" dropdb -U "$pg_user" --if-exists "$pg_db"
+    if ! docker exec "${pg_container}" psql -U "$pg_user" -d postgres --quiet --set ON_ERROR_STOP=1 \
+        -c "ALTER DATABASE \"${staging_db}\" RENAME TO \"${pg_db}\";" 2>&1 | tail -3; then
+        print_error "切换失败：临时库 ${staging_db} 已就绪但改名失败，请手动 RENAME"
+        return 1
+    fi
+
+    print_info "导入完成！"
 }
 
 ops_backup_db() {
