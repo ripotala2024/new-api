@@ -81,7 +81,7 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 
 	var dt notify.DingTalk = notify.Noop{}
 	if cfg.DingTalkURL != "" {
-		dt = notify.NewWebhook(cfg.DingTalkURL, httpClient)
+		dt = notify.NewWebhookWithSecret(cfg.DingTalkURL, cfg.DingTalkSecret, httpClient)
 	}
 
 	store := localstore.New("data")
