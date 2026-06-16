@@ -30,12 +30,26 @@ th{color:#64748b;font-weight:600;}
 .test-result{font-size:12px;margin-top:6px;min-height:16px;}
 .spark{display:inline-flex;align-items:flex-end;gap:1px;height:20px;}
 .spark i{width:3px;background:#93c5fd;display:inline-block;}
+.modal.wide{width:680px;}
+.imp-step{margin-bottom:14px;}
+.imp-step h4{margin:0 0 6px;font-size:13px;color:#334155;}
+.imp-links a{display:inline-block;margin-right:12px;font-size:13px;color:#2563eb;text-decoration:none;}
+.imp-summary{font-size:13px;margin:8px 0;}
+.imp-summary .ins{color:#16a34a;font-weight:600;}
+.imp-summary .upd{color:#2563eb;font-weight:600;}
+.imp-summary .err{color:#dc2626;font-weight:600;}
+.imp-errors{font-size:12px;color:#dc2626;margin:6px 0;max-height:80px;overflow:auto;}
+.imp-table-wrap{max-height:240px;overflow:auto;border:1px solid #f1f5f9;border-radius:8px;}
+.imp-table{width:100%;border-collapse:collapse;font-size:12px;}
+.imp-table th,.imp-table td{padding:6px 8px;border-bottom:1px solid #f1f5f9;text-align:left;}
+.tag-ins{color:#16a34a;}.tag-upd{color:#2563eb;}
 </style></head><body class="ops-shell">
 <main class="ops-main">
   <div class="ops-page-title">余额监控</div>
     <div class="ops-page-sub">监控各 newapi 站点余额 · 5min 采集 · 跌破阈值钉钉告警 · 消耗趋势</div></div>
   <div class="toolbar">
     <button onclick="openModal()">+ 新增监控</button>
+    <button class="ghost" onclick="openImport()">批量导入</button>
     <button class="ghost" onclick="load()">刷新</button>
   </div>
   <div class="card"><div class="card-body"><div id="grid"><div class="empty">加载中…</div></div></div></div>
@@ -57,6 +71,40 @@ th{color:#64748b;font-weight:600;}
       <button class="primary" onclick="save()">保存</button>
     </div>
   </div>
+</div>
+
+<div class="modal-bg" id="importBg">
+  <div class="modal wide">
+    <h3>批量导入监控目标</h3>
+    <div class="imp-step">
+      <h4>① 下载模板</h4>
+      <div class="imp-links">
+        <a href="/f/balance/api/import/template?fmt=csv" download>下载 CSV 模板</a>
+        <a href="/f/balance/api/import/template?fmt=xlsx" download>下载 xlsx 模板</a>
+      </div>
+      <div style="font-size:12px;color:#94a3b8;margin-top:4px;">列：name / base_url / sk / threshold / enabled（唯一键 name；enabled 用 1/0）</div>
+    </div>
+    <div class="imp-step">
+      <h4>② 选择文件并预览</h4>
+      <input type="file" id="impFile" accept=".csv,.xlsx" onchange="doPreview()">
+      <div class="test-result" id="impMsg"></div>
+    </div>
+    <div class="imp-step" id="impResult" style="display:none;">
+      <div class="imp-summary">
+        新增 <span class="ins" id="impIns">0</span> ·
+        更新 <span class="upd" id="impUpd">0</span> ·
+        错误 <span class="err" id="impErrN">0</span>
+      </div>
+      <div class="imp-errors" id="impErrs"></div>
+      <div class="imp-table-wrap"><table class="imp-table" id="impTable"></table></div>
+      <div style="font-size:12px;color:#94a3b8;margin-top:4px;">SK 列已打码，仅展示尾 4 位。</div>
+    </div>
+    <div class="modal-actions">
+      <button onclick="closeImport()">取消</button>
+      <button class="primary" id="impCommitBtn" onclick="doCommit()" disabled>确认导入</button>
+    </div>
+  </div>
+</div>
 </main>
 
 <script src="/static/shell-nav.js"></script>
@@ -166,5 +214,71 @@ async function testConn(){
   }catch(e){res.innerHTML='<span class="below">网络错误</span>';}
 }
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+
+// ---- 批量导入 ----
+function openImport(){
+  document.getElementById('impFile').value='';
+  document.getElementById('impMsg').textContent='';
+  document.getElementById('impResult').style.display='none';
+  document.getElementById('impCommitBtn').disabled=true;
+  document.getElementById('importBg').classList.add('on');
+}
+function closeImport(){document.getElementById('importBg').classList.remove('on');}
+function impFormData(){
+  const f=document.getElementById('impFile').files[0];
+  if(!f)return null;
+  const fd=new FormData();fd.append('file',f);return fd;
+}
+async function doPreview(){
+  const msg=document.getElementById('impMsg');
+  const fd=impFormData();
+  if(!fd){msg.innerHTML='<span class="below">请先选择文件</span>';return;}
+  msg.innerHTML='<span class="unknown">解析中…</span>';
+  document.getElementById('impResult').style.display='none';
+  document.getElementById('impCommitBtn').disabled=true;
+  try{
+    const r=await fetch(`${PREFIX}/api/import/preview`,{method:'POST',body:fd});
+    const d=await r.json();
+    if(!r.ok){msg.innerHTML=`<span class="below">${esc(d.error||'解析失败')}</span>`;return;}
+    msg.textContent='';
+    renderPreview(d);
+  }catch(e){msg.innerHTML='<span class="below">网络错误</span>';}
+}
+function renderPreview(d){
+  const pre=d.preview||{},rows=d.rows||[];
+  document.getElementById('impIns').textContent=pre.insert||0;
+  document.getElementById('impUpd').textContent=pre.update||0;
+  const errs=pre.errors||[];
+  document.getElementById('impErrN').textContent=errs.length;
+  document.getElementById('impErrs').innerHTML=errs.map(e=>esc(e)).join('<br>');
+  const head='<thead><tr><th>动作</th><th>名称</th><th>Base URL</th><th>SK</th><th>阈值</th><th>监控</th></tr></thead>';
+  const body=rows.map(row=>{
+    const tag=row.action==='update'?'<span class="tag-upd">更新</span>':'<span class="tag-ins">新增</span>';
+    return `<tr><td>${tag}</td><td>${esc(row.name)}</td><td>${esc(row.base_url)}</td>`+
+      `<td>${esc(row.sk_masked)}</td><td>$${(row.threshold||0).toFixed(2)}</td>`+
+      `<td>${row.enabled?'启用':'停用'}</td></tr>`;
+  }).join('');
+  document.getElementById('impTable').innerHTML=head+'<tbody>'+body+'</tbody>';
+  document.getElementById('impResult').style.display='block';
+  // 有可导入行才允许确认（即便有部分错误也可导入正确行）
+  document.getElementById('impCommitBtn').disabled=rows.length===0;
+}
+async function doCommit(){
+  const btn=document.getElementById('impCommitBtn');
+  const fd=impFormData();
+  if(!fd){return;}
+  btn.disabled=true;btn.textContent='导入中…';
+  try{
+    const r=await fetch(`${PREFIX}/api/import/commit`,{method:'POST',body:fd});
+    const d=await r.json();
+    btn.textContent='确认导入';
+    if(!r.ok){alert(d.error||'导入失败');btn.disabled=false;return;}
+    const errs=(d.errors||[]);
+    let msg=`导入完成：新增 ${d.inserted||0}，更新 ${d.updated||0}`;
+    if(errs.length)msg+=`，${errs.length} 行失败：\n`+errs.join('\n');
+    alert(msg);
+    closeImport();load();
+  }catch(e){btn.textContent='确认导入';btn.disabled=false;alert('网络错误');}
+}
 load();
 </script></body></html>
