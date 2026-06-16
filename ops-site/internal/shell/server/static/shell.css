@@ -96,3 +96,55 @@ tbody tr:hover td { background: #f8fafc; }
 .ops-login-field input:focus { border-color: var(--accent); }
 .ops-login-btn { width: 100%; justify-content: center; margin-top: 6px; padding: 10px; font-size: 14px; }
 .ops-login-error { margin-bottom: 14px; padding: 9px 12px; border-radius: 9px; font-size: 13px; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; }
+
+/* ---- 统计卡 stat-card ---- */
+.ops-stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 18px; }
+.ops-stat-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
+.ops-stat-label { font-size: 12px; color: var(--fg-muted); margin-bottom: 6px; }
+.ops-stat-value { font-size: 24px; font-weight: 700; color: var(--fg-strong); font-variant-numeric: tabular-nums; }
+.ops-stat-value.is-green { color: #16a34a; }
+.ops-stat-value.is-red { color: #dc2626; }
+.ops-stat-value.is-orange { color: #ea580c; }
+
+/* ---- 搜索框 / 状态 tab ---- */
+.ops-search { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-size: 13px; font-family: inherit; outline: none; width: 220px; }
+.ops-search:focus { border-color: var(--accent); }
+.ops-tab { padding: 5px 13px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--fg-muted); font-size: 13px; cursor: pointer; font-family: inherit; }
+.ops-tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* ---- 时间窗分段按钮组 win-group ---- */
+.ops-win-bar { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.ops-win-group { display: flex; gap: 3px; background: #f1f5f9; padding: 3px; border-radius: 8px; }
+.ops-win-btn { padding: 5px 12px; border-radius: 6px; border: none; background: transparent; color: var(--fg-muted); font-size: 12px; font-weight: 500; cursor: pointer; font-family: inherit; }
+.ops-win-btn:hover { background: rgba(255,255,255,.6); }
+.ops-win-btn.active { background: var(--surface); color: var(--accent); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+
+/* ---- 错误数 pill 分级 ---- */
+.ops-err-pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 20px; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ops-err-0 { background: #f1f5f9; color: #94a3b8; font-weight: 500; }
+.ops-err-low { background: #fef9c3; color: #ca8a04; }
+.ops-err-mid { background: #ffedd5; color: #ea580c; }
+.ops-err-high { background: #fee2e2; color: #dc2626; }
+
+/* ---- 类型 tag 配色 ---- */
+.ops-type-tag { display: inline-flex; padding: 3px 9px; border-radius: 6px; font-size: 11px; font-weight: 600; background: #f1f5f9; color: #475569; }
+.ops-type-openai { background: #f0fdf4; color: #16a34a; }
+.ops-type-anthropic { background: #fdf4ff; color: #9333ea; }
+.ops-type-azure { background: #eff6ff; color: #2563eb; }
+.ops-type-gemini { background: #fff7ed; color: #ea580c; }
+.ops-type-aws { background: #fef3c7; color: #b45309; }
+.ops-auto-tag { font-size: 10px; color: #ea580c; background: #fff7ed; padding: 1px 6px; border-radius: 4px; margin-left: 6px; }
+
+/* ---- 确认 modal ---- */
+.ops-modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 1000; display: none; align-items: center; justify-content: center; }
+.ops-modal-overlay.show { display: flex; }
+.ops-modal { background: var(--surface); border-radius: 16px; width: 100%; max-width: 480px; box-shadow: 0 20px 60px rgba(0,0,0,.15); }
+.ops-modal-header { padding: 18px 22px 14px; border-bottom: 1px solid var(--border); font-size: 16px; font-weight: 700; color: var(--fg-strong); }
+.ops-modal-body { padding: 18px 22px; font-size: 14px; color: #374151; line-height: 1.6; }
+.ops-modal-body .hl { font-weight: 600; color: var(--fg-strong); }
+.ops-modal-body .warn { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; font-size: 12px; padding: 10px 12px; border-radius: 8px; margin-top: 12px; }
+.ops-modal-footer { padding: 14px 22px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 10px; }
+
+/* ---- toast ---- */
+.ops-toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--fg-strong); color: #fff; padding: 11px 20px; border-radius: 10px; font-size: 13px; z-index: 2000; opacity: 0; transition: opacity .25s; pointer-events: none; }
+.ops-toast.show { opacity: 1; }

@@ -10,17 +10,28 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
 
-// Handler dashboard 前台 API：当前健康(live 聚合) + 历史趋势(快照列表)。
+// Handler dashboard 前台 API：当前健康(live 聚合) + 历史趋势(快照列表) + v2 多维分析。
 type Handler struct {
 	store     *Store
 	up        upstream.Upstream
 	windowSec int
 	now       func() int64
+
+	// v2 多维分析按 station 取上游（支持过滤栏站点切换）；defaultSta 为缺省站。
+	upstreamOf func(stationID string) upstream.Upstream
+	defaultSta string
 }
 
 // NewHandler 构造 handler。up 可为 nil（无上游时 live 接口返回 503，trend 仍可读历史）。
 func NewHandler(store *Store, up upstream.Upstream, windowSec int, now func() int64) *Handler {
 	return &Handler{store: store, up: up, windowSec: windowSec, now: now}
+}
+
+// WithStations 注入 v2 多维分析所需的按 station 取上游工厂 + 缺省站 id。
+func (h *Handler) WithStations(upstreamOf func(stationID string) upstream.Upstream, defaultStation string) *Handler {
+	h.upstreamOf = upstreamOf
+	h.defaultSta = defaultStation
+	return h
 }
 
 func (h *Handler) nowSec() int64 {

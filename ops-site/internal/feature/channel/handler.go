@@ -65,16 +65,21 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		id := toInt(row[0])
-		views = append(views, ChannelView{
+		view := ChannelView{
 			ID:         id,
 			Name:       toStr(row[1]),
 			Type:       toInt(row[2]),
+			TypeName:   typeName(toInt(row[2])),
 			StatusRaw:  toInt(row[3]),
 			Status:     statusLabel(toInt(row[3])),
 			BaseURL:    toStr(row[4]),
 			Models:     toStr(row[5]),
 			ErrorCount: errByChannel[id],
-		})
+		}
+		if len(row) >= 7 {
+			view.Priority = toInt64(row[6])
+		}
+		views = append(views, view)
 	}
 	if errDegraded != "" {
 		w.Header().Set("X-Ops-Degraded", "error_count")

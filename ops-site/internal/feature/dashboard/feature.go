@@ -47,10 +47,18 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		up = deps.Upstream(deps.Stations.Default().ID)
 	}
 	h := NewHandler(store, up, defaultWindow, nil)
+	if deps.Upstream != nil && deps.Stations != nil {
+		h.WithStations(deps.Upstream, deps.Stations.Default().ID)
+	}
 
 	r.Handle(http.MethodGet, "/api/current", h.Current)
 	r.Handle(http.MethodGet, "/api/latest", h.Latest)
 	r.Handle(http.MethodGet, "/api/trend", h.Trend)
+	// v2 多维分析（避开旧 /api/trend）
+	r.Handle(http.MethodGet, "/api/kpi", h.KPIHandler)
+	r.Handle(http.MethodGet, "/api/rank", h.RankHandler)
+	r.Handle(http.MethodGet, "/api/series", h.SeriesHandler)
+	r.Handle(http.MethodGet, "/api/users", h.UsersHandler)
 	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)
