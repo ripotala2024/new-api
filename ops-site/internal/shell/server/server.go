@@ -24,7 +24,6 @@ type Options struct {
 	Auth        *auth.Manager
 	AdminUser   string
 	AdminPass   string
-	Features    []string        // OPS_FEATURES：本实例开启的功能 id
 	AllFeatures []shell.Feature // 所有可用功能（按 Features 过滤挂载）
 	Deps        shell.Deps
 }
@@ -74,15 +73,7 @@ func New(opts Options) *Server {
 	s.mux.HandleFunc("GET /api/nav", s.handleNav)
 	// 退出登录：清会话 cookie 后跳登录页（带合法 cookie 才能到达，符合登录态退出语义）。
 	s.mux.HandleFunc("POST /logout", s.handleLogout)
-	// 按开关过滤挂载 Feature。
-	enabled := map[string]bool{}
-	for _, id := range opts.Features {
-		enabled[id] = true
-	}
 	for _, f := range opts.AllFeatures {
-		if !enabled[f.ID()] {
-			continue
-		}
 		f.Mount(muxRouter{mux: s.mux, prefix: "/f/" + f.ID()}, opts.Deps)
 		s.jobs = append(s.jobs, f.Jobs()...)
 		s.nav = append(s.nav, navItem{ID: f.ID(), Title: f.Title(), Path: "/f/" + f.ID() + "/"})

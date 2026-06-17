@@ -55,7 +55,10 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
       <div class="ops-page-title">余额监控</div>
       <div class="ops-page-sub">5 分钟采集一次余额 · 低于阈值钉钉通知 · 点击行展开消耗趋势 · SK 只读余额权限</div>
     </div>
-    <button class="ops-btn ops-btn-primary" onclick="openAdd()">+ 添加监控站点</button>
+    <div style="display:flex;gap:8px">
+      <button class="ops-btn" onclick="openImport()">批量导入</button>
+      <button class="ops-btn ops-btn-primary" onclick="openAdd()">+ 添加监控站点</button>
+    </div>
   </div>
 
   <div class="ops-card">
@@ -117,7 +120,7 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
           <a href="/f/balance/api/import/template?fmt=csv" download>下载 CSV 模板</a>
           <a href="/f/balance/api/import/template?fmt=xlsx" download>下载 xlsx 模板</a>
         </div>
-        <div class="hint" style="margin-top:4px;">列：name / base_url / sk / threshold / enabled（唯一键 name；enabled 用 1/0）</div>
+        <div class="hint" style="margin-top:4px;">列：站点名称 / 接口地址 / SK密钥 / 预警阈值 / 启用（唯一键为站点名称；启用列填 TRUE/1 表示开启）</div>
       </div>
       <div class="imp-step"><h4>② 选择文件并预览</h4>
         <input type="file" id="impFile" accept=".csv,.xlsx" onchange="doPreview()">
@@ -200,7 +203,7 @@ function render(){
       <td><span class="ops-badge ${badge}">${badgeTxt}</span></td>
       <td><span class="toggle${t.enabled?' on':''}" onclick="event.stopPropagation();toggleEnabled(${t.id},this)"></span></td>
       <td style="text-align:right" onclick="event.stopPropagation()">
-        <button class="ops-btn ops-btn-sm" onclick="openEdit(${JSON.stringify(t)})">编辑</button>
+        <button class="ops-btn ops-btn-sm" onclick="openEdit(${t.id})">编辑</button>
         <button class="ops-btn ops-btn-sm ops-btn-danger" onclick="del(${t.id},'${esc(t.name)}')">删除</button>
       </td></tr>`;
     if(expanded===t.id) h += detailRow(t);
@@ -284,7 +287,9 @@ function openAdd(){
   $('#testResult').textContent='';
   $('#editModal').classList.add('show');
 }
-function openEdit(t){
+function openEdit(id){
+  const t = targets.find(x=>x.id===id);
+  if(!t){ toast('未找到该站点'); return; }
   $('#m-title').textContent='编辑：'+t.name;
   document.getElementById('f_id').value=t.id;
   document.getElementById('f_name').value=t.name;
