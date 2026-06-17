@@ -97,6 +97,11 @@ func parseRecords(recs [][]string) ([]ImportRow, []string) {
 			errs = append(errs, fmt.Sprintf("第 %d 行站点名称为空", i+2))
 			continue
 		}
+		baseURL := strings.TrimSpace(rec[1])
+		if baseURL == "" {
+			errs = append(errs, fmt.Sprintf("第 %d 行接口地址为空", i+2))
+			continue
+		}
 		th, _ := strconv.ParseFloat(strings.TrimSpace(rec[3]), 64)
 		en := strings.TrimSpace(rec[4]) == "1" || strings.EqualFold(strings.TrimSpace(rec[4]), "true")
 		uidStr := strings.TrimSpace(rec[5])
@@ -106,7 +111,7 @@ func parseRecords(recs [][]string) ([]ImportRow, []string) {
 			continue
 		}
 		rows = append(rows, ImportRow{
-			Name: name, BaseURL: strings.TrimSpace(rec[1]),
+			Name: name, BaseURL: baseURL,
 			SK: strings.TrimSpace(rec[2]), Threshold: th, Enabled: en,
 			UserID: uid, ContactType: strings.TrimSpace(rec[6]),
 			Contact: strings.TrimSpace(rec[7]), InvoiceType: strings.TrimSpace(rec[8]),
