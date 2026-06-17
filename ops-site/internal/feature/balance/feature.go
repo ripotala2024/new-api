@@ -63,6 +63,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	})
 
 	poll := &PollJob{store: store, notify: deps.Notify, queryFn: QueryBalance, logger: deps.Logger}
+	h.withPoll(poll)
 	daily := &DailyJob{store: store, logger: deps.Logger}
 	f.jobList = []jobs.Job{
 		{Name: "balance.poll", Interval: pollInterval, Run: func(ctx context.Context) error { return poll.runOnce(ctx) }},

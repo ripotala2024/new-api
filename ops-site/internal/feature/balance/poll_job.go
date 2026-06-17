@@ -29,41 +29,62 @@ func (j *PollJob) runOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	now := j.nowSec()
 	for _, t := range targets {
-		// 取上一条成功点的状态作为 prev（边沿检测，对照 legacy Offset(1)）。
-		var prevState string
-		if last, ok, e := j.store.LastSuccess(ctx, t.ID); e == nil && ok {
-			prevState = StateOf(last.Balance, t.Threshold)
-		}
-
-		bal, qErr := j.queryFn(ctx, t.BaseURL, t.SK, t.UserID)
-		if qErr != nil {
-			_ = j.store.InsertHistory(ctx, HistoryPoint{
-				TargetID: t.ID, Balance: 0, OK: false, ErrMsg: qErr.Error(), CheckedAt: now,
-			})
-			if j.logger != nil {
-				j.logger.Warn("balance query failed", "target", t.Name, "err", qErr)
-			}
-			continue
-		}
-		if err := j.store.InsertHistory(ctx, HistoryPoint{
-			TargetID: t.ID, Balance: bal, OK: true, CheckedAt: now,
-		}); err != nil {
-			if j.logger != nil {
-				j.logger.Warn("balance insert history failed", "target", t.Name, "err", err)
-			}
-			continue
-		}
-
-		cur := StateOf(bal, t.Threshold)
-		if ShouldAlert(prevState, cur) && j.notify != nil {
-			if err := j.notify.Send(ctx, alert.BalanceMarkdown(t.Name, bal, t.Threshold)); err != nil && j.logger != nil {
-				j.logger.Warn("balance alert send failed", "target", t.Name, "err", err)
-			}
-		}
+		j.pollTarget(ctx, t)
 	}
 	return nil
+}
+
+// PollByID 即时采集单个 target（供新增/导入后触发，避免干等一个轮询周期）。
+// 未启用或不存在则静默跳过。
+func (j *PollJob) PollByID(ctx context.Context, id int64) {
+	t, err := j.store.GetTarget(ctx, id)
+	if err != nil {
+		if j.logger != nil {
+			j.logger.Warn("balance poll-by-id: target not found", "id", id, "err", err)
+		}
+		return
+	}
+	if !t.Enabled {
+		return
+	}
+	j.pollTarget(ctx, t)
+}
+
+// pollTarget 采集单个 target：查余额 → 写 history → 状态边沿触发告警。
+func (j *PollJob) pollTarget(ctx context.Context, t Target) {
+	now := j.nowSec()
+	// 取上一条成功点的状态作为 prev（边沿检测，对照 legacy Offset(1)）。
+	var prevState string
+	if last, ok, e := j.store.LastSuccess(ctx, t.ID); e == nil && ok {
+		prevState = StateOf(last.Balance, t.Threshold)
+	}
+
+	bal, qErr := j.queryFn(ctx, t.BaseURL, t.SK, t.UserID)
+	if qErr != nil {
+		_ = j.store.InsertHistory(ctx, HistoryPoint{
+			TargetID: t.ID, Balance: 0, OK: false, ErrMsg: qErr.Error(), CheckedAt: now,
+		})
+		if j.logger != nil {
+			j.logger.Warn("balance query failed", "target", t.Name, "err", qErr)
+		}
+		return
+	}
+	if err := j.store.InsertHistory(ctx, HistoryPoint{
+		TargetID: t.ID, Balance: bal, OK: true, CheckedAt: now,
+	}); err != nil {
+		if j.logger != nil {
+			j.logger.Warn("balance insert history failed", "target", t.Name, "err", err)
+		}
+		return
+	}
+
+	cur := StateOf(bal, t.Threshold)
+	if ShouldAlert(prevState, cur) && j.notify != nil {
+		if err := j.notify.Send(ctx, alert.BalanceMarkdown(t.Name, bal, t.Threshold)); err != nil && j.logger != nil {
+			j.logger.Warn("balance alert send failed", "target", t.Name, "err", err)
+		}
+	}
 }
 
 func (j *PollJob) nowSec() int64 {
