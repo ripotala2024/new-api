@@ -7,6 +7,13 @@ var (
 	ErrDatabase = errors.New("database error")
 )
 
+// Quota errors
+var (
+	// ErrInsufficientQuota is returned by DecreaseUserQuotaAtomic when the user's
+	// remaining quota is less than the requested deduction amount.
+	ErrInsufficientQuota = errors.New("用户额度不足")
+)
+
 // User auth errors
 var (
 	ErrInvalidCredentials   = errors.New("invalid credentials")

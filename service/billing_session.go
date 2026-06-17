@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -241,6 +242,14 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 			}
 			s.tokenConsumed = 0
 		}
+		// ErrInsufficientQuota from DecreaseUserQuotaAtomic: the DB-level atomic check failed.
+		if errors.Is(err, model.ErrInsufficientQuota) {
+			return types.NewErrorWithStatusCode(
+				fmt.Errorf("用户额度不足 (原子扣减失败, userId=%d, need=%s)", s.relayInfo.UserId, logger.FormatQuota(effectiveQuota)),
+				types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
+				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog(),
+			)
+		}
 		// TODO: model 层应定义哨兵错误（如 ErrNoActiveSubscription），用 errors.Is 替代字符串匹配
 		errMsg := err.Error()
 		if strings.Contains(errMsg, "no active subscription") || strings.Contains(errMsg, "subscription quota insufficient") {
@@ -260,7 +269,15 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 func (s *BillingSession) reserveFunding(delta int) error {
 	switch funding := s.funding.(type) {
 	case *WalletFunding:
-		if err := model.DecreaseUserQuota(funding.userId, delta, false); err != nil {
+		// Use atomic CAS so a mid-stream reserve also cannot overdraft.
+		if err := model.DecreaseUserQuotaAtomic(funding.userId, delta); err != nil {
+			if errors.Is(err, model.ErrInsufficientQuota) {
+				return types.NewErrorWithStatusCode(
+					fmt.Errorf("用户额度不足 (流式追加预扣失败, userId=%d, need=%s)", funding.userId, logger.FormatQuota(delta)),
+					types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
+					types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog(),
+				)
+			}
 			return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 		}
 		funding.consumed += delta

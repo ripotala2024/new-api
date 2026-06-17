@@ -943,6 +943,39 @@ func decreaseUserQuota(id int, quota int) (err error) {
 	return err
 }
 
+// decreaseUserQuotaAtomic performs an atomic conditional deduction: only updates if quota >= amount.
+// Returns ErrInsufficientQuota if the row was not updated (balance too low).
+func decreaseUserQuotaAtomic(id int, quota int) error {
+	result := DB.Model(&User{}).
+		Where("id = ? AND quota >= ?", id, quota).
+		Update("quota", gorm.Expr("quota - ?", quota))
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrInsufficientQuota
+	}
+	return nil
+}
+
+// DecreaseUserQuotaAtomic atomically decreases quota only when the balance is sufficient,
+// preventing concurrent requests from overdrafting the account.
+// It always writes directly to the database (never batched) and syncs Redis asynchronously.
+func DecreaseUserQuotaAtomic(id int, quota int) error {
+	if quota <= 0 {
+		return nil
+	}
+	if err := decreaseUserQuotaAtomic(id, quota); err != nil {
+		return err
+	}
+	gopool.Go(func() {
+		if err := cacheDecrUserQuota(id, int64(quota)); err != nil {
+			common.SysLog("failed to sync user quota cache after atomic decrease: " + err.Error())
+		}
+	})
+	return nil
+}
+
 func DeltaUpdateUserQuota(id int, delta int) (err error) {
 	if delta == 0 {
 		return nil
