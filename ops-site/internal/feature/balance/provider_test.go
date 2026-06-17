@@ -9,19 +9,20 @@ import (
 
 func TestQueryBalance_OK(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer sk-x" {
+		// Authorization 无 Bearer 前缀；New-Api-User 传 userID
+		if r.Header.Get("Authorization") != "sk-x" || r.Header.Get("New-Api-User") != "7" {
 			w.WriteHeader(401)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"success":true,"data":{"quota":50000000,"used_quota":10000000}}`))
+		_, _ = w.Write([]byte(`{"success":true,"data":{"quota":40000000}}`))
 	}))
 	defer srv.Close()
-	bal, err := QueryBalance(context.Background(), srv.URL, "sk-x")
+	bal, err := QueryBalance(context.Background(), srv.URL, "sk-x", 7)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bal != 80 { // (50000000-10000000)/500000
+	if bal != 80 { // 40000000/500000
 		t.Fatalf("want 80 got %v", bal)
 	}
 }
@@ -31,7 +32,7 @@ func TestQueryBalance_AuthFail(t *testing.T) {
 		w.WriteHeader(401)
 	}))
 	defer srv.Close()
-	if _, err := QueryBalance(context.Background(), srv.URL, "bad"); err == nil {
+	if _, err := QueryBalance(context.Background(), srv.URL, "bad", 1); err == nil {
 		t.Fatal("want error on 401")
 	}
 }
@@ -41,7 +42,7 @@ func TestQueryBalance_SuccessFalse(t *testing.T) {
 		_, _ = w.Write([]byte(`{"success":false,"data":{}}`))
 	}))
 	defer srv.Close()
-	if _, err := QueryBalance(context.Background(), srv.URL, "sk"); err == nil {
+	if _, err := QueryBalance(context.Background(), srv.URL, "sk", 1); err == nil {
 		t.Fatal("want error on success=false")
 	}
 }
@@ -51,9 +52,8 @@ func TestQueryBalance_Validation(t *testing.T) {
 		name string
 		body string
 	}{
-		{"负值", `{"success":true,"data":{"quota":-1,"used_quota":0}}`},
-		{"used>quota", `{"success":true,"data":{"quota":100,"used_quota":200}}`},
-		{"超上限", `{"success":true,"data":{"quota":600000000000000,"used_quota":0}}`},
+		{"负值", `{"success":true,"data":{"quota":-1}}`},
+		{"超上限", `{"success":true,"data":{"quota":600000000000000}}`},
 		{"非法JSON", `{bad`},
 	}
 	for _, c := range cases {
@@ -62,7 +62,7 @@ func TestQueryBalance_Validation(t *testing.T) {
 				_, _ = w.Write([]byte(c.body))
 			}))
 			defer srv.Close()
-			if _, err := QueryBalance(context.Background(), srv.URL, "sk"); err == nil {
+			if _, err := QueryBalance(context.Background(), srv.URL, "sk", 1); err == nil {
 				t.Fatalf("want error for %s", c.name)
 			}
 		})

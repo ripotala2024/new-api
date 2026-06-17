@@ -41,6 +41,11 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		return
 	}
 	store := NewStore(db)
+	if err := ensureColumns(db); err != nil {
+		if deps.Logger != nil {
+			deps.Logger.Error("balance: ensureColumns failed", "err", err)
+		}
+	}
 	h := NewHandler(store, QueryBalance)
 
 	r.Handle(http.MethodGet, "/api/targets", h.List)

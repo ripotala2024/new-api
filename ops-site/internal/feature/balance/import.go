@@ -12,11 +12,15 @@ import (
 
 // ImportRow 是导入的一行（对齐 balance_target 列）。
 type ImportRow struct {
-	Name      string  `json:"name"`
-	BaseURL   string  `json:"base_url"`
-	SK        string  `json:"sk"`
-	Threshold float64 `json:"threshold"`
-	Enabled   bool    `json:"enabled"`
+	Name        string  `json:"name"`
+	BaseURL     string  `json:"base_url"`
+	SK          string  `json:"sk"`
+	Threshold   float64 `json:"threshold"`
+	Enabled     bool    `json:"enabled"`
+	UserID      int64   `json:"user_id"`
+	ContactType string  `json:"contact_type"`
+	Contact     string  `json:"contact"`
+	InvoiceType string  `json:"invoice_type"`
 }
 
 // Preview 是导入预览统计。
@@ -26,7 +30,7 @@ type Preview struct {
 	Errors []string `json:"errors"`
 }
 
-var importHeader = []string{"站点名称", "接口地址", "SK密钥", "预警阈值", "启用"}
+var importHeader = []string{"站点名称", "接口地址", "SK密钥", "预警阈值", "启用", "用户ID", "联系方式", "联系人", "开票方式"}
 
 // parseImportCSV 解析 CSV，校验表头与每行；返回行 + 错误清单。
 func parseImportCSV(r io.Reader) ([]ImportRow, []string) {
@@ -84,20 +88,28 @@ func parseRecords(recs [][]string) ([]ImportRow, []string) {
 	var rows []ImportRow
 	var errs []string
 	for i, rec := range recs {
-		if len(rec) < 5 {
-			errs = append(errs, fmt.Sprintf("第 %d 行列数不足", i+2))
+		if len(rec) < 9 {
+			errs = append(errs, fmt.Sprintf("第 %d 行列数不足（需9列）", i+2))
 			continue
 		}
-		th, _ := strconv.ParseFloat(strings.TrimSpace(rec[3]), 64)
-		en := strings.TrimSpace(rec[4]) == "1" || strings.EqualFold(strings.TrimSpace(rec[4]), "true")
 		name := strings.TrimSpace(rec[0])
 		if name == "" {
 			errs = append(errs, fmt.Sprintf("第 %d 行站点名称为空", i+2))
 			continue
 		}
+		th, _ := strconv.ParseFloat(strings.TrimSpace(rec[3]), 64)
+		en := strings.TrimSpace(rec[4]) == "1" || strings.EqualFold(strings.TrimSpace(rec[4]), "true")
+		uidStr := strings.TrimSpace(rec[5])
+		uid, err := strconv.ParseInt(uidStr, 10, 64)
+		if err != nil || uid <= 0 {
+			errs = append(errs, fmt.Sprintf("第 %d 行用户ID必须为正整数", i+2))
+			continue
+		}
 		rows = append(rows, ImportRow{
 			Name: name, BaseURL: strings.TrimSpace(rec[1]),
 			SK: strings.TrimSpace(rec[2]), Threshold: th, Enabled: en,
+			UserID: uid, ContactType: strings.TrimSpace(rec[6]),
+			Contact: strings.TrimSpace(rec[7]), InvoiceType: strings.TrimSpace(rec[8]),
 		})
 	}
 	return rows, errs
@@ -129,22 +141,27 @@ func maskSK(sk string) string {
 	return "****" + string(r[len(r)-4:])
 }
 
-// importTemplateCSV 返回空模板 CSV 内容（仅表头）。
+var importExample = []string{"示例站", "https://example.com/", "sk-xxx", "50", "TRUE", "1", "微信", "wxid_xxx", "在线"}
+
+// importTemplateCSV 返回模板 CSV（表头+示例行）。
 func importTemplateCSV() []byte {
-	return []byte(strings.Join(importHeader, ",") + "\n")
+	return []byte(strings.Join(importHeader, ",") + "\n" + strings.Join(importExample, ",") + "\n")
 }
 
-// importTemplateXLSX 返回空模板 xlsx 内容（首行表头）。
+// importTemplateXLSX 返回模板 xlsx（表头+示例行）。
 func importTemplateXLSX() ([]byte, error) {
 	f := excelize.NewFile()
 	defer f.Close()
 	sheet := f.GetSheetName(0)
 	for i, h := range importHeader {
-		cell, err := excelize.CoordinatesToCellName(i+1, 1)
-		if err != nil {
+		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
+		if err := f.SetCellValue(sheet, cell, h); err != nil {
 			return nil, err
 		}
-		if err := f.SetCellValue(sheet, cell, h); err != nil {
+	}
+	for i, v := range importExample {
+		cell, _ := excelize.CoordinatesToCellName(i+1, 2)
+		if err := f.SetCellValue(sheet, cell, v); err != nil {
 			return nil, err
 		}
 	}

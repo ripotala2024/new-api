@@ -9,13 +9,17 @@ const NS = "balance"
 func Migrations() []string {
 	return []string{
 		`CREATE TABLE IF NOT EXISTS balance_target (
-			id         INTEGER PRIMARY KEY AUTOINCREMENT,
-			name       TEXT    NOT NULL,
-			base_url   TEXT    NOT NULL,
-			sk         TEXT    NOT NULL,
-			threshold  REAL    NOT NULL DEFAULT 0,
-			enabled    INTEGER NOT NULL DEFAULT 1,
-			created_at INTEGER NOT NULL
+			id           INTEGER PRIMARY KEY AUTOINCREMENT,
+			name         TEXT    NOT NULL,
+			base_url     TEXT    NOT NULL,
+			sk           TEXT    NOT NULL,
+			threshold    REAL    NOT NULL DEFAULT 0,
+			enabled      INTEGER NOT NULL DEFAULT 1,
+			created_at   INTEGER NOT NULL,
+			user_id      INTEGER NOT NULL DEFAULT 0,
+			contact_type TEXT    NOT NULL DEFAULT '',
+			contact      TEXT    NOT NULL DEFAULT '',
+			invoice_type TEXT    NOT NULL DEFAULT ''
 		)`,
 		`CREATE TABLE IF NOT EXISTS balance_history (
 			id         INTEGER PRIMARY KEY AUTOINCREMENT,

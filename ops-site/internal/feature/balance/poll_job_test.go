@@ -38,7 +38,7 @@ func TestPollJob_AlertOnBreachEdges(t *testing.T) {
 	job := &PollJob{
 		store:  s,
 		notify: spy,
-		queryFn: func(_ context.Context, _, _ string) (float64, error) {
+		queryFn: func(_ context.Context, _, _ string, _ int64) (float64, error) {
 			v := seq[idx]
 			idx++
 			return v, nil
@@ -65,7 +65,7 @@ func TestPollJob_QueryFailIsolated(t *testing.T) {
 	job := &PollJob{
 		store:  s,
 		notify: &spyNotify{},
-		queryFn: func(_ context.Context, baseURL, _ string) (float64, error) {
+		queryFn: func(_ context.Context, baseURL, _ string, _ int64) (float64, error) {
 			if baseURL == "https://a" {
 				return 0, errors.New("unreachable")
 			}

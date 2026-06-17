@@ -93,6 +93,14 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
         <div class="sk-warn">⚠️ SK 明文存本地。请用只读余额权限 SK，勿用高权限 SK。</div></div>
       <div class="fg-row">
         <div class="fg"><label>告警阈值 <span class="req">*</span></label><input id="f_threshold" type="number" step="0.01" placeholder="0"><div class="hint">余额低于此值钉钉通知</div></div>
+        <div class="fg"><label>用户ID</label><input id="f_user_id" type="number" placeholder="主站用户ID"></div>
+      </div>
+      <div class="fg-row">
+        <div class="fg"><label>联系方式</label><input id="f_contact_type" placeholder="如：微信"></div>
+        <div class="fg"><label>联系人</label><input id="f_contact" placeholder="如：wxid_xxx"></div>
+      </div>
+      <div class="fg-row">
+        <div class="fg"><label>开票方式</label><input id="f_invoice_type" placeholder="如：在线"></div>
         <div class="fg"><label>启用监控</label>
           <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">
             <span class="toggle on" id="f_enabled_toggle" onclick="this.classList.toggle('on')"></span>
@@ -194,7 +202,7 @@ function render(){
     const todayFmt = t.today_consumed ? '$'+t.today_consumed.toFixed(2) : '—';
     const checkedFmt = t.last_checked ? relTime(t.last_checked) : '—';
     h += `<tr onclick="toggle(${t.id})" style="${t.enabled?'':'opacity:.55;'}">
-      <td><div class="site-name">${esc(t.name)}</div><div class="site-url">${esc(t.base_url)}</div></td>
+      <td><div class="site-name">${esc(t.name)}</div><div class="site-url">${esc(t.base_url_masked||'')}</div></td>
       <td><span class="${balCls}">${balFmt}</span></td>
       <td>$${t.threshold.toFixed(2)}</td>
       <td>${todayFmt}</td>
@@ -244,6 +252,11 @@ function detailRow(t){
       <div class="kpi-item"><div class="v">${bal?'$'+bal.toFixed(2):'—'}</div><div class="l">当前余额</div></div>
       <div class="kpi-item"><div class="v" style="color:${typeof days==='number'&&days<5?'#dc2626':'#16a34a'}">${days}${typeof days==='number'?' 天':''}</div><div class="l">预计可用</div></div>
     </div>
+    ${(t.contact||t.contact_type||t.invoice_type)?`<div style="font-size:12px;color:#475569;margin-bottom:10px;">
+      ${t.contact_type?`<span style="margin-right:12px;">联系方式：${esc(t.contact_type)}</span>`:''}
+      ${t.contact?`<span style="margin-right:12px;">联系人：${esc(t.contact)}</span>`:''}
+      ${t.invoice_type?`<span>开票方式：${esc(t.invoice_type)}</span>`:''}
+    </div>`:''}
     <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;">
       <div style="font-size:13px;font-weight:600;margin-bottom:4px;">余额趋势</div>
       <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">近 ${trendPts.length} 次采集点（5 分钟/次）</div>
@@ -259,7 +272,8 @@ async function toggleEnabled(id, el){
   const t = targets.find(x=>x.id===id); if(!t) return;
   try{
     const r = await fetch(`${P}/api/targets/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({name:t.name,base_url:t.base_url,sk:'',threshold:t.threshold,enabled:!nowOn})});
+      body:JSON.stringify({name:t.name,base_url:'',sk:'',threshold:t.threshold,enabled:!nowOn,
+        user_id:t.user_id||0,contact_type:t.contact_type||'',contact:t.contact||'',invoice_type:t.invoice_type||''})});
     if(!r.ok) throw new Error((await r.json()).error||'失败');
     t.enabled = !nowOn;
     el.classList.toggle('on', !nowOn);
@@ -281,7 +295,7 @@ async function load(){
 // —— 新增/编辑 modal ——
 function openAdd(){
   $('#m-title').textContent='添加监控站点';
-  ['f_id','f_name','f_url','f_sk'].forEach(id=>document.getElementById(id).value='');
+  ['f_id','f_name','f_url','f_sk','f_user_id','f_contact_type','f_contact','f_invoice_type'].forEach(id=>document.getElementById(id).value='');
   document.getElementById('f_threshold').value='0';
   document.getElementById('f_enabled_toggle').classList.add('on');
   $('#testResult').textContent='';
@@ -293,11 +307,16 @@ function openEdit(id){
   $('#m-title').textContent='编辑：'+t.name;
   document.getElementById('f_id').value=t.id;
   document.getElementById('f_name').value=t.name;
-  document.getElementById('f_url').value=t.base_url;
+  document.getElementById('f_url').value='';
+  document.getElementById('f_url').placeholder='不修改请留空（当前已加密存储）';
   document.getElementById('f_sk').value='';
   document.getElementById('f_sk').placeholder='不修改请留空';
   document.getElementById('f_threshold').value=t.threshold||0;
   document.getElementById('f_enabled_toggle').classList.toggle('on', !!t.enabled);
+  document.getElementById('f_user_id').value=t.user_id||'';
+  document.getElementById('f_contact_type').value=t.contact_type||'';
+  document.getElementById('f_contact').value=t.contact||'';
+  document.getElementById('f_invoice_type').value=t.invoice_type||'';
   $('#testResult').textContent='';
   $('#editModal').classList.add('show');
 }
@@ -309,11 +328,16 @@ function payload(){
     sk: document.getElementById('f_sk').value.trim(),
     threshold: parseFloat(document.getElementById('f_threshold').value)||0,
     enabled: document.getElementById('f_enabled_toggle').classList.contains('on'),
+    user_id: parseInt(document.getElementById('f_user_id').value)||0,
+    contact_type: document.getElementById('f_contact_type').value.trim(),
+    contact: document.getElementById('f_contact').value.trim(),
+    invoice_type: document.getElementById('f_invoice_type').value.trim(),
   };
 }
 async function save(){
   const id=document.getElementById('f_id').value, p=payload();
-  if(!p.name||!p.base_url){toast('名称与 Base URL 必填');return;}
+  if(!p.name){toast('名称必填');return;}
+  if(!id && !p.base_url){toast('新增时 Base URL 必填');return;}
   try{
     const r=await fetch(id?`${P}/api/targets/${id}`:`${P}/api/targets`,
       {method:id?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});
@@ -332,11 +356,13 @@ async function del(id,name){
 }
 async function testConn(){
   const res=$('#testResult'), p=payload();
-  if(!p.base_url){res.innerHTML='<span style="color:#dc2626">请先填 Base URL</span>';return;}
+  const id=document.getElementById('f_id').value;
   res.innerHTML='<span style="color:#94a3b8">测试中…</span>';
   try{
+    const body={base_url:p.base_url,sk:p.sk,user_id:p.user_id};
+    if(id) body.id=parseInt(id);
     const r=await fetch(`${P}/api/test-connection`,{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({base_url:p.base_url,sk:p.sk})});
+      body:JSON.stringify(body)});
     const d=await r.json();
     if(d.ok) res.innerHTML=`<span style="color:#16a34a">连接成功，余额 $${(d.balance||0).toFixed(2)}</span>`;
     else res.innerHTML=`<span style="color:#dc2626">失败：${esc(d.error||'未知')}</span>`;
