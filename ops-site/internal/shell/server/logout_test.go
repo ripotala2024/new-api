@@ -14,7 +14,6 @@ func TestLogoutClearsCookieAndRedirects(t *testing.T) {
 	m := auth.New([]byte("0123456789abcdef0123456789abcdef"))
 	srv := New(Options{
 		Auth: m, AdminUser: "ops", AdminPass: "pw",
-		Features:    []string{"channel"},
 		AllFeatures: []shell.Feature{fakeFeature{id: "channel"}},
 	})
 	rec := httptest.NewRecorder()
