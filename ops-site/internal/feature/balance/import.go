@@ -26,7 +26,7 @@ type Preview struct {
 	Errors []string `json:"errors"`
 }
 
-var importHeader = []string{"name", "base_url", "sk", "threshold", "enabled"}
+var importHeader = []string{"站点名称", "接口地址", "SK密钥", "预警阈值", "启用"}
 
 // parseImportCSV 解析 CSV，校验表头与每行；返回行 + 错误清单。
 func parseImportCSV(r io.Reader) ([]ImportRow, []string) {
@@ -73,7 +73,7 @@ func headerMatches(h []string) bool {
 		return false
 	}
 	for i, want := range importHeader {
-		if strings.TrimSpace(strings.ToLower(h[i])) != want {
+		if !strings.EqualFold(strings.TrimSpace(h[i]), want) {
 			return false
 		}
 	}
@@ -92,7 +92,7 @@ func parseRecords(recs [][]string) ([]ImportRow, []string) {
 		en := strings.TrimSpace(rec[4]) == "1" || strings.EqualFold(strings.TrimSpace(rec[4]), "true")
 		name := strings.TrimSpace(rec[0])
 		if name == "" {
-			errs = append(errs, fmt.Sprintf("第 %d 行 name 为空", i+2))
+			errs = append(errs, fmt.Sprintf("第 %d 行站点名称为空", i+2))
 			continue
 		}
 		rows = append(rows, ImportRow{

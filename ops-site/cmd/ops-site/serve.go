@@ -123,7 +123,6 @@ func runServe(cfg *config.Config) error {
 		Auth:        authMgr,
 		AdminUser:   cfg.AdminUser,
 		AdminPass:   cfg.AdminPassword,
-		Features:    cfg.Features,
 		AllFeatures: allFeatures(),
 		Deps:        deps,
 	})
@@ -143,7 +142,7 @@ func runServe(cfg *config.Config) error {
 		_ = httpServer.Shutdown(shutCtx)
 	}()
 
-	logger.Info("ops-site listening", "port", cfg.Port, "features", cfg.Features)
+	logger.Info("ops-site listening", "port", cfg.Port)
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("listen: %w", err)
 	}

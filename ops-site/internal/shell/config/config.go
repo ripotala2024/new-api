@@ -4,7 +4,6 @@ package config
 import (
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/goccy/go-yaml"
 )
@@ -14,7 +13,6 @@ type Config struct {
 	AdminUser      string
 	AdminPassword  string
 	SessionKey     []byte
-	Features       []string
 	DingTalkURL    string
 	DingTalkSecret string
 	Mode           string // dev | prod
@@ -61,7 +59,6 @@ func Load(stationsPath string) (*Config, error) {
 	if len(cfg.SessionKey) < 32 {
 		return nil, fmt.Errorf("OPS_SESSION_KEY must be >= 32 bytes, got %d", len(cfg.SessionKey))
 	}
-	cfg.Features = splitCSV(os.Getenv("OPS_FEATURES"))
 
 	raw, err := os.ReadFile(stationsPath)
 	if err != nil {
@@ -95,18 +92,4 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
-}
-
-func splitCSV(s string) []string {
-	if strings.TrimSpace(s) == "" {
-		return nil
-	}
-	parts := strings.Split(s, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if t := strings.TrimSpace(p); t != "" {
-			out = append(out, t)
-		}
-	}
-	return out
 }

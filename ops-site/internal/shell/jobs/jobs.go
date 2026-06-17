@@ -50,6 +50,10 @@ func (s *Scheduler) run(ctx context.Context, j Job) {
 	defer s.wg.Done()
 	ticker := time.NewTicker(j.Interval)
 	defer ticker.Stop()
+	// 启动后立即跑一次，避免新导入/重启后干等一个完整周期才有数据。
+	if err := j.Run(ctx); err != nil {
+		s.logger.Warn("job run failed", "job", j.Name, "err", err)
+	}
 	for {
 		select {
 		case <-ctx.Done():
