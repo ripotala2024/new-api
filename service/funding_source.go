@@ -37,7 +37,9 @@ func (w *WalletFunding) PreConsume(amount int) error {
 	if amount <= 0 {
 		return nil
 	}
-	if err := model.DecreaseUserQuota(w.userId, amount, false); err != nil {
+	// Use atomic CAS to prevent TOCTOU race: multiple concurrent requests reading the same
+	// cached balance and all passing the pre-check before any deduction is written.
+	if err := model.DecreaseUserQuotaAtomic(w.userId, amount); err != nil {
 		return err
 	}
 	w.consumed = amount
