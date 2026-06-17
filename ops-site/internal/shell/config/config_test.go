@@ -21,16 +21,12 @@ func TestLoad_ResolvesSKFromEnv(t *testing.T) {
 	t.Setenv("OPS_ADMIN_USER", "ops")
 	t.Setenv("OPS_ADMIN_PASSWORD", "pw")
 	t.Setenv("OPS_SESSION_KEY", "0123456789abcdef0123456789abcdef")
-	t.Setenv("OPS_FEATURES", "channel,report")
 	cfg, err := Load(writeYAML(t, yaml))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	if cfg.AdminUser != "ops" || cfg.AdminPassword != "pw" {
 		t.Fatalf("admin creds = %q/%q", cfg.AdminUser, cfg.AdminPassword)
-	}
-	if len(cfg.Features) != 2 || cfg.Features[0] != "channel" {
-		t.Fatalf("features = %v", cfg.Features)
 	}
 	if cfg.Stations[0].SK != "sk-cn-secret" {
 		t.Fatalf("sk not resolved: %q", cfg.Stations[0].SK)

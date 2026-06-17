@@ -32,28 +32,27 @@ func (f fakeFeature) Mount(r shell.Router, _ shell.Deps) {
 func (f fakeFeature) Jobs() []jobs.Job     { return nil }
 func (f fakeFeature) Migrations() []string { return nil }
 
-func newTestServer(features []string, all []shell.Feature) *Server {
+func newTestServer(all []shell.Feature) *Server {
 	m := auth.New([]byte("0123456789abcdef0123456789abcdef"))
 	return New(Options{
 		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Auth:        m,
 		AdminUser:   "ops",
 		AdminPass:   "pw",
-		Features:    features,
 		AllFeatures: all,
 		Deps:        shell.Deps{},
 	})
 }
 
-func TestServer_MountsOnlyEnabledFeatures(t *testing.T) {
+func TestServer_MountsAllFeatures(t *testing.T) {
 	chMounted, rpMounted := false, false
 	all := []shell.Feature{
 		fakeFeature{id: "channel", mounted: &chMounted},
 		fakeFeature{id: "report", mounted: &rpMounted},
 	}
-	srv := newTestServer([]string{"channel"}, all)
-	if !chMounted || rpMounted {
-		t.Fatalf("channel=%v report=%v, want true/false", chMounted, rpMounted)
+	srv := newTestServer(all)
+	if !chMounted || !rpMounted {
+		t.Fatalf("channel=%v report=%v, want both true", chMounted, rpMounted)
 	}
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/f/channel/ping", nil)
@@ -68,7 +67,7 @@ func TestServer_MountsOnlyEnabledFeatures(t *testing.T) {
 func TestServer_UnauthedFeatureRedirects(t *testing.T) {
 	chMounted := false
 	all := []shell.Feature{fakeFeature{id: "channel", mounted: &chMounted}}
-	srv := newTestServer([]string{"channel"}, all)
+	srv := newTestServer(all)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/channel/ping", nil))
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login" {
@@ -77,7 +76,7 @@ func TestServer_UnauthedFeatureRedirects(t *testing.T) {
 }
 
 func TestServer_LoginPageIsPublic(t *testing.T) {
-	srv := newTestServer(nil, nil)
+	srv := newTestServer(nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/login", nil))
 	if rec.Code != http.StatusOK {

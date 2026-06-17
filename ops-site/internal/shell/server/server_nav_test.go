@@ -20,14 +20,14 @@ func authedReq(t *testing.T, srv *Server, path string) *http.Request {
 	return req
 }
 
-// TestFeaturesNavReflectsEnabled 验证 /api/features 仅含已启用 feature 的 {id,title}。
-func TestFeaturesNavReflectsEnabled(t *testing.T) {
+// TestFeaturesNavReflectsMounted 验证 /api/features 含所有挂载 feature 的 {id,title}。
+func TestFeaturesNavReflectsMounted(t *testing.T) {
 	all := []shell.Feature{
 		fakeFeature{id: "channel"},
 		fakeFeature{id: "report"},
 		fakeFeature{id: "portal"},
 	}
-	srv := newTestServer([]string{"channel", "portal"}, all)
+	srv := newTestServer(all)
 
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, authedReq(t, srv, "/api/features"))
@@ -40,22 +40,19 @@ func TestFeaturesNavReflectsEnabled(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Features) != 2 {
-		t.Fatalf("want 2 nav items, got %d (%+v)", len(out.Features), out.Features)
+	if len(out.Features) != 3 {
+		t.Fatalf("want 3 nav items, got %d (%+v)", len(out.Features), out.Features)
 	}
-	ids := out.Features[0].ID + "," + out.Features[1].ID
-	if !strings.Contains(ids, "channel") || !strings.Contains(ids, "portal") {
-		t.Errorf("nav ids=%q, want channel+portal", ids)
-	}
-	if strings.Contains(ids, "report") {
-		t.Errorf("disabled report should not appear in nav")
+	ids := out.Features[0].ID + "," + out.Features[1].ID + "," + out.Features[2].ID
+	if !strings.Contains(ids, "channel") || !strings.Contains(ids, "portal") || !strings.Contains(ids, "report") {
+		t.Errorf("nav ids=%q, want channel+report+portal", ids)
 	}
 }
 
-// TestRootRedirectsWhenEnabled 验证 / 重定向到首个已启用 feature。
+// TestRootRedirectsWhenEnabled 验证 / 重定向到首个已挂载 feature。
 func TestRootRedirectsWhenEnabled(t *testing.T) {
 	all := []shell.Feature{fakeFeature{id: "modeltest"}}
-	srv := newTestServer([]string{"modeltest"}, all)
+	srv := newTestServer(all)
 
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, authedReq(t, srv, "/"))

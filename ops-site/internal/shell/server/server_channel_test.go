@@ -12,10 +12,10 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
 )
 
-// TestChannelFeatureMounted 验证 channel feature 在 OPS_FEATURES 含 channel 时
-// 被挂载、内嵌 UI 路由 /f/channel/ 可达（全链路：注册→外壳→Feature→内嵌 UI）。
+// TestChannelFeatureMounted 验证 channel feature 被挂载、内嵌 UI 路由 /f/channel/
+// 可达（全链路：注册→外壳→Feature→内嵌 UI）。
 func TestChannelFeatureMounted(t *testing.T) {
-	srv := newTestServer([]string{"channel"}, []shell.Feature{channel.NewFeature()})
+	srv := newTestServer([]shell.Feature{channel.NewFeature()})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 

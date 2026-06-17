@@ -26,11 +26,10 @@ func authedGet(t *testing.T, ts *httptest.Server, m *auth.Manager, path string) 
 	return resp
 }
 
-func TestNavAPIListsEnabledFeatures(t *testing.T) {
+func TestNavAPIGroupsFeatures(t *testing.T) {
 	m := auth.New([]byte("0123456789abcdef0123456789abcdef"))
 	srv := New(Options{
 		Auth: m, AdminUser: "ops", AdminPass: "pw",
-		Features:    []string{"channel", "balance"},
 		AllFeatures: []shell.Feature{fakeFeature{id: "channel"}, fakeFeature{id: "balance"}, fakeFeature{id: "report"}},
 	})
 	ts := httptest.NewServer(srv.Handler())
@@ -53,16 +52,18 @@ func TestNavAPIListsEnabledFeatures(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&groups); err != nil {
 		t.Fatal(err)
 	}
-	// channel 属「运维」、balance 属「监控」，report 未启用不出现。
-	// 分组按 order 升序：监控(1) 在 运维(2) 前。
-	if len(groups) != 2 {
-		t.Fatalf("groups len = %d, want 2", len(groups))
+	// channel→运维(2)、balance→监控(1)、report→入口(4)，按 order 升序：监控/运维/入口。
+	if len(groups) != 3 {
+		t.Fatalf("groups len = %d, want 3", len(groups))
 	}
 	if groups[0].Group != "监控" || groups[0].Items[0].ID != "balance" {
 		t.Errorf("groups[0] = %+v, want 监控/balance", groups[0])
 	}
 	if groups[1].Group != "运维" || groups[1].Items[0].ID != "channel" {
 		t.Errorf("groups[1] = %+v, want 运维/channel", groups[1])
+	}
+	if groups[2].Group != "入口" || groups[2].Items[0].ID != "report" {
+		t.Errorf("groups[2] = %+v, want 入口/report", groups[2])
 	}
 }
 
@@ -73,7 +74,6 @@ func TestStationsAPIListsStations(t *testing.T) {
 	}, "cn")
 	srv := New(Options{
 		Auth: m, AdminUser: "ops", AdminPass: "pw",
-		Features:    []string{"channel"},
 		AllFeatures: []shell.Feature{fakeFeature{id: "channel"}},
 		Deps:        shell.Deps{Stations: reg},
 	})
@@ -103,7 +103,6 @@ func TestRootRedirectsToFirstFeature(t *testing.T) {
 	m := auth.New([]byte("0123456789abcdef0123456789abcdef"))
 	srv := New(Options{
 		Auth: m, AdminUser: "ops", AdminPass: "pw",
-		Features:    []string{"channel"},
 		AllFeatures: []shell.Feature{fakeFeature{id: "channel"}},
 	})
 	ts := httptest.NewServer(srv.Handler())
