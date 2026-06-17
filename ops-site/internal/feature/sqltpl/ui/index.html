@@ -1,81 +1,88 @@
 <!DOCTYPE html><html lang="zh-CN"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>SQL 模板 - new-api ops</title>
+<title>SQL 模板 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
 <style>
-.toolbar{display:flex;gap:10px;margin-bottom:14px;align-items:center;}
-.toolbar select{padding:7px 10px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;}
-.toolbar button{padding:7px 14px;border-radius:8px;border:1px solid #2563eb;background:#2563eb;color:#fff;font-size:13px;cursor:pointer;}
-table{width:100%;border-collapse:collapse;font-size:13px;}
-th,td{padding:9px 12px;border-bottom:1px solid #f1f5f9;text-align:left;}
-th{color:#64748b;font-weight:600;}
-code{background:#f1f5f9;padding:1px 6px;border-radius:4px;font-size:12px;}
-.badge{padding:2px 9px;border-radius:20px;font-size:11px;font-weight:600;}
-.on{background:#dcfce7;color:#16a34a;}.off{background:#fee2e2;color:#dc2626;}
-.act{color:#2563eb;cursor:pointer;margin-right:10px;font-size:12px;}
+.qbox{display:flex;flex-direction:column;gap:10px;}
+.qbox textarea{width:100%;min-height:90px;font-family:ui-monospace,Menlo,monospace;font-size:13px;padding:10px;border:1px solid var(--border);border-radius:8px;resize:vertical;outline:none;box-sizing:border-box;}
+.qbox textarea:focus{border-color:var(--accent);}
+.qbox .row{display:flex;gap:10px;align-items:center;}
+.qbox input[type=number]{width:120px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;outline:none;}
+.qbox .hint{color:var(--fg-faint);font-size:12px;}
+.qresult{overflow:auto;max-height:360px;margin-top:4px;}
 .drawer{position:fixed;top:0;right:-560px;width:560px;height:100vh;background:#fff;box-shadow:-2px 0 12px rgba(0,0,0,.1);transition:right .25s;padding:22px;overflow:auto;z-index:300;}
 .drawer.open{right:0;}
-.empty{padding:40px;text-align:center;color:#94a3b8;}
-.qbox{display:flex;flex-direction:column;gap:8px;margin-bottom:14px;}
-.qbox textarea{width:100%;min-height:90px;font-family:ui-monospace,Menlo,monospace;font-size:13px;padding:10px;border:1px solid #e2e8f0;border-radius:8px;resize:vertical;}
-.qbox .row{display:flex;gap:10px;align-items:center;}
-.qbox input[type=number]{width:120px;padding:7px 10px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;}
-.qbox .hint{color:#94a3b8;font-size:12px;}
-.qresult{overflow:auto;max-height:360px;}
+.drawer h3{font-size:16px;font-weight:600;color:var(--fg-strong);margin-bottom:14px;}
+.drawer pre{white-space:pre-wrap;font-size:12px;background:#f8fafc;padding:12px;border-radius:8px;border:1px solid var(--border-soft);}
 </style></head><body class="ops-shell">
 <main class="ops-main">
   <div class="ops-page-title">SQL 模板</div>
-    <div class="ops-page-sub">浏览/管理主站预置 SQL 模板（query/exec）</div></div>
-  <div class="toolbar"><select id="station"></select><button onclick="reload()">刷新</button></div>
-  <div class="card" id="query-card"><div class="card-body">
+  <div class="ops-page-sub">浏览/管理主站预置 SQL 模板（query/exec）· 只读 SQL 控制台</div>
+
+  <div class="ops-filter-bar">
+    <span class="ops-field-label">站点</span>
+    <select id="station"></select>
+    <button class="ops-btn ops-btn-sm" onclick="reload()">↻ 刷新</button>
+  </div>
+
+  <div class="ops-card" style="padding:16px 20px;margin-bottom:16px;">
     <div class="qbox">
       <div class="hint">只读 SQL 控制台 — 仅允许单条 SELECT/WITH 查询，受主站护栏与开关约束。</div>
       <textarea id="q-sql" placeholder="SELECT id, username FROM users LIMIT 20"></textarea>
       <div class="row">
         <label class="hint">最大行数</label>
         <input type="number" id="q-max" value="100" min="1">
-        <button onclick="runQuery()">执行查询</button>
+        <button class="ops-btn ops-btn-primary ops-btn-sm" onclick="runQuery()">执行查询</button>
         <span class="hint" id="q-status"></span>
       </div>
       <div class="qresult" id="q-result"></div>
     </div>
-  </div></div>
-  <div class="card"><div class="card-body"><div id="grid"><div class="empty">加载中…</div></div></div></div>
-</div>
-<div class="drawer" id="drawer">
-  <h3 id="d-title">模板详情</h3>
-  <pre id="d-body" style="white-space:pre-wrap;font-size:12px;background:#f8fafc;padding:12px;border-radius:8px;"></pre>
-  <button class="act" onclick="closeDrawer()">关闭</button>
+  </div>
+
+  <div id="mount"><div class="ops-card"><div class="ops-empty">加载中…</div></div></div>
 </main>
 
+<div class="drawer" id="drawer">
+  <h3 id="d-title">模板详情</h3>
+  <pre id="d-body"></pre>
+  <button class="ops-btn ops-btn-sm" onclick="closeDrawer()">关闭</button>
+</div>
+<div class="ops-toast" id="toast"></div>
+
 <script src="/static/shell-nav.js"></script>
+<script src="/static/shell-table.js"></script>
 <script>
 window.OPS_ACTIVE='sqltpl';
+const esc=OpsTable.esc;
+const st=()=>document.getElementById('station').value;
+function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('show'),2200);}
+function tprop(t,...keys){for(const k of keys){if(t[k]!==undefined)return t[k];}return '';}
 async function loadStations(){
   try{
     const r=await fetch('/api/stations');const s=await r.json();
-    document.getElementById('station').innerHTML=(s.stations||[]).map(x=>`<option value="${x.id}">${x.name}</option>`).join('');
+    document.getElementById('station').innerHTML=(s.stations||[]).map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
   }catch(e){}
   reload();
 }
-const st=()=>document.getElementById('station').value;
-function tprop(t,...keys){for(const k of keys){if(t[k]!==undefined)return t[k];}return '';}
+function fail(msg){document.getElementById('mount').innerHTML=`<div class="ops-card"><div class="ops-empty ops-err">${esc(msg)}</div></div>`;}
 async function reload(){
-  const grid=document.getElementById('grid');grid.innerHTML='<div class="empty">加载中…</div>';
+  document.getElementById('mount').innerHTML='<div class="ops-card"><div class="ops-empty">加载中…</div></div>';
   try{
     const r=await fetch('/f/sqltpl/api/list?station='+st());const d=await r.json();
-    if(!r.ok){grid.innerHTML=`<div class="empty">${d.error||'加载失败'}（${d.station||''} ${d.code||''}）</div>`;return;}
+    if(!r.ok){fail(`${d.error||'加载失败'}（${d.station||''} ${d.code||''}）`);return;}
     const items=d.data||d.items||(Array.isArray(d)?d:[]);
-    if(!items.length){grid.innerHTML='<div class="empty">暂无模板</div>';return;}
-    grid.innerHTML=`<table><thead><tr><th>名称</th><th>类型</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody>${
-      items.map(t=>{const en=tprop(t,'enabled','Enabled');return `<tr>
-        <td><code>${tprop(t,'name','Name')}</code></td>
-        <td>${tprop(t,'db_op','DbOp')}</td>
-        <td>${tprop(t,'min_role','MinRole')}</td>
-        <td><span class="badge ${en?'on':'off'}">${en?'启用':'停用'}</span></td>
-        <td><span class="act" onclick="view('${tprop(t,'name','Name')}')">详情</span>
-            <span class="act" onclick="toggle('${tprop(t,'name','Name')}')">启停</span></td></tr>`;}).join('')}</tbody></table>`;
-  }catch(e){grid.innerHTML='<div class="empty">网络错误</div>';}
+    OpsTable.render('#mount',{
+      title:'SQL 模板',empty:'暂无模板',
+      columns:[
+        {key:'name',title:'名称',render:(v,t)=>`<code>${esc(tprop(t,'name','Name'))}</code>`},
+        {key:'db_op',title:'类型',render:(v,t)=>esc(tprop(t,'db_op','DbOp'))},
+        {key:'min_role',title:'角色',render:(v,t)=>esc(tprop(t,'min_role','MinRole'))},
+        {key:'enabled',title:'状态',render:(v,t)=>{const en=tprop(t,'enabled','Enabled');return en?'<span class="ops-badge ops-badge-green">启用</span>':'<span class="ops-badge ops-badge-gray">停用</span>';}},
+        {key:'name',title:'操作',render:(v,t)=>{const n=esc(tprop(t,'name','Name'));return `<button class="ops-btn ops-btn-sm" onclick="view('${n}')">详情</button> <button class="ops-btn ops-btn-sm" onclick="toggle('${n}')">启停</button>`;}},
+      ],
+      rows:items,
+    });
+  }catch(e){fail('网络错误');}
 }
 async function view(name){
   const r=await fetch(`/f/sqltpl/api/get?station=${st()}&name=${encodeURIComponent(name)}`);const d=await r.json();
@@ -84,7 +91,6 @@ async function view(name){
   document.getElementById('drawer').classList.add('open');
 }
 function closeDrawer(){document.getElementById('drawer').classList.remove('open');}
-function esc(v){return String(v==null?'':v).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
 async function runQuery(){
   const sql=document.getElementById('q-sql').value.trim();
   const status=document.getElementById('q-status');
@@ -96,19 +102,19 @@ async function runQuery(){
     const r=await fetch('/f/sqltpl/api/query',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({sql,station:st(),max_rows:maxRows})});
     const d=await r.json();
-    if(!r.ok){status.textContent='';out.innerHTML=`<div class="empty">${esc(d.error||'查询失败')}（${esc(d.station||'')} ${esc(d.code||'')}）</div>`;return;}
+    if(!r.ok){status.textContent='';out.innerHTML=`<div class="ops-empty">${esc(d.error||'查询失败')}（${esc(d.station||'')} ${esc(d.code||'')}）</div>`;return;}
     const cols=d.columns||[],rows=d.rows||[];
     status.textContent=`返回 ${d.row_count!=null?d.row_count:rows.length} 行`;
-    if(!rows.length){out.innerHTML='<div class="empty">无结果</div>';return;}
+    if(!rows.length){out.innerHTML='<div class="ops-empty">无结果</div>';return;}
     out.innerHTML=`<table><thead><tr>${cols.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${
       rows.map(row=>`<tr>${row.map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
-  }catch(e){status.textContent='';out.innerHTML='<div class="empty">网络错误</div>';}
+  }catch(e){status.textContent='';out.innerHTML='<div class="ops-empty">网络错误</div>';}
 }
 async function toggle(name){
   if(!confirm(`确认切换模板 ${name} 的启停状态？`))return;
   const r=await fetch(`/f/sqltpl/api/toggle?station=${st()}&name=${encodeURIComponent(name)}`,{method:'PATCH'});
-  if(!r.ok){const d=await r.json();alert(d.error||'操作失败');return;}
-  reload();
+  if(!r.ok){const d=await r.json();toast(d.error||'操作失败');return;}
+  toast('已切换');reload();
 }
 loadStations();
 </script></body></html>

@@ -1,75 +1,65 @@
 <!DOCTYPE html><html lang="zh-CN"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>BI 报表 - new-api ops</title>
+<title>BI 报表 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
 <style>
-.tabs{display:flex;gap:4px;margin-bottom:16px;flex-wrap:wrap;}
-.tab{padding:7px 14px;border-radius:8px;border:1px solid #e2e8f0;background:#fff;color:#64748b;font-size:13px;cursor:pointer;}
-.tab.on{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600;}
-.toolbar{display:flex;gap:10px;align-items:center;margin-bottom:14px;flex-wrap:wrap;}
-.toolbar select,.toolbar input{padding:7px 10px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;}
-.toolbar button{padding:7px 14px;border-radius:8px;border:1px solid #2563eb;background:#2563eb;color:#fff;font-size:13px;cursor:pointer;}
-table{width:100%;border-collapse:collapse;font-size:13px;}
-th,td{padding:9px 12px;border-bottom:1px solid #f1f5f9;text-align:left;}
-th{color:#64748b;font-weight:600;}
-.cost{color:#16a34a;font-weight:600;}
-.err{color:#dc2626;}
-.empty{padding:40px;text-align:center;color:#94a3b8;}
+.cost{color:#16a34a;font-weight:600;font-variant-numeric:tabular-nums;}
 </style></head><body class="ops-shell">
 <main class="ops-main">
   <div class="ops-page-title">BI 报表</div>
-    <div class="ops-page-sub">渠道日志统计分析 · 消费 / 按模型按部门 / Token 分布 · 报错大屏</div></div>
-  <div class="toolbar">
+  <div class="ops-page-sub">渠道日志统计分析 · 消费 / 按模型按部门 / Token 分布 · 报错大屏</div>
+
+  <div class="ops-filter-bar">
+    <span class="ops-field-label">站点</span>
     <select id="station"></select>
     <select id="hours"><option value="24">近 24h</option><option value="168">近 7 天</option><option value="720">近 30 天</option></select>
-    <input id="kw" placeholder="模型过滤(按模型 tab 生效)">
-    <button onclick="reload()">刷新</button>
+    <input class="ops-search" id="kw" placeholder="模型过滤（按模型 tab 生效）">
+    <button class="ops-btn ops-btn-sm" onclick="reload()">↻ 刷新</button>
+    <div style="display:flex;gap:4px;margin-left:auto">
+      <button class="ops-tab active" data-v="top-n" onclick="pick(this)">消费 TopN</button>
+      <button class="ops-tab" data-v="by-model" onclick="pick(this)">按模型</button>
+      <button class="ops-tab" data-v="by-dept" onclick="pick(this)">按部门</button>
+      <button class="ops-tab" data-v="token-dist" onclick="pick(this)">Token 分布</button>
+      <button class="ops-tab" data-v="errors" onclick="pick(this)">报错大屏</button>
+    </div>
   </div>
-  <div class="tabs">
-    <span class="tab on" data-v="top-n" onclick="pick(this)">消费 TopN</span>
-    <span class="tab" data-v="by-model" onclick="pick(this)">按模型</span>
-    <span class="tab" data-v="by-dept" onclick="pick(this)">按部门</span>
-    <span class="tab" data-v="token-dist" onclick="pick(this)">Token 分布</span>
-    <span class="tab" data-v="errors" onclick="pick(this)">报错大屏</span>
-  </div>
-  <div class="card"><div class="card-body"><div id="grid"><div class="empty">加载中…</div></div></div></div>
+
+  <div id="mount"><div class="ops-card"><div class="ops-empty">加载中…</div></div></div>
 </main>
 
 <script src="/static/shell-nav.js"></script>
+<script src="/static/shell-table.js"></script>
 <script>
 window.OPS_ACTIVE='report';
+const esc=OpsTable.esc;
 let view='top-n';
 const ep={'top-n':'consume-top-n','by-model':'by-model','by-dept':'by-dept','token-dist':'token-dist','errors':'errors'};
+const TITLE={'top-n':'消费 TopN','by-model':'按模型','by-dept':'按部门','token-dist':'Token 分布','errors':'报错大屏'};
 async function loadStations(){
   try{
     const r=await fetch('/api/stations');const s=await r.json();
-    document.getElementById('station').innerHTML=(s.stations||[]).map(x=>`<option value="${x.id}">${x.name}</option>`).join('');
+    document.getElementById('station').innerHTML=(s.stations||[]).map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
   }catch(e){}
   reload();
 }
-function pick(el){document.querySelectorAll('.tabs .tab').forEach(t=>t.classList.remove('on'));el.classList.add('on');view=el.dataset.v;reload();}
+function pick(el){document.querySelectorAll('.ops-tab').forEach(t=>t.classList.remove('active'));el.classList.add('active');view=el.dataset.v;reload();}
+function fail(msg){document.getElementById('mount').innerHTML=`<div class="ops-card"><div class="ops-empty ops-err">${esc(msg)}</div></div>`;}
 async function reload(){
   const st=document.getElementById('station').value,h=document.getElementById('hours').value,kw=document.getElementById('kw').value;
   const q=new URLSearchParams({station:st,hours:h});if(view==='by-model'&&kw)q.set('model','%'+kw+'%');
-  const grid=document.getElementById('grid');grid.innerHTML='<div class="empty">加载中…</div>';
+  document.getElementById('mount').innerHTML='<div class="ops-card"><div class="ops-empty">加载中…</div></div>';
   try{
     const r=await fetch(`/f/report/api/${ep[view]}?`+q);const d=await r.json();
-    if(!r.ok){grid.innerHTML=`<div class="empty err">${d.error||'加载失败'}（${d.station||''} ${d.code||''}）</div>`;return;}
-    render(grid,d);
-  }catch(e){grid.innerHTML='<div class="empty err">网络错误</div>';}
+    if(!r.ok){fail(`${d.error||'加载失败'}（${d.station||''} ${d.code||''}）`);return;}
+    render(d);
+  }catch(e){fail('网络错误');}
 }
-function render(grid,d){
-  const cols=d.columns||[];const rows=d.rows||[];
-  if(!rows.length){grid.innerHTML='<div class="empty">暂无数据</div>';return;}
-  const showCost=rows[0].cost_usd!==undefined;
-  const head=cols.map(c=>`<th>${c}</th>`).join('')+(showCost?'<th>消耗($)</th>':'');
-  const body=rows.map(row=>{
-    const tds=cols.map(c=>`<td>${fmt(row[c])}</td>`).join('');
-    const costTd=showCost?`<td class="cost">$${(row.cost_usd||0).toFixed(2)}</td>`:'';
-    return `<tr>${tds}${costTd}</tr>`;
-  }).join('');
-  grid.innerHTML=`<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+function render(d){
+  const cols=d.columns||[],rows=d.rows||[];
+  const showCost=rows.length&&rows[0].cost_usd!==undefined;
+  const columns=cols.map(c=>({key:c,title:c}));
+  if(showCost)columns.push({key:'cost_usd',title:'消耗($)',render:v=>`<span class="cost">$${(v||0).toFixed(2)}</span>`});
+  OpsTable.render('#mount',{title:TITLE[view],empty:'暂无数据',columns,rows});
 }
-function fmt(v){if(v===null||v===undefined)return '';return String(v);}
 loadStations();
 </script></body></html>

@@ -1,42 +1,45 @@
 <!DOCTYPE html><html lang="zh-CN"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>数据维护 - new-api ops</title>
+<title>数据维护 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
 <style>
-.danger{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:12px;padding:10px 14px;border-radius:8px;margin-bottom:16px;}
-.op{border:1px solid #fecaca;border-radius:12px;padding:18px;margin-bottom:16px;background:#fff;}
-.op h3{font-size:15px;color:#b91c1c;margin-bottom:6px;}
-.op .row{display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap;}
-.op input{padding:8px 12px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;}
-.btn-danger{background:#dc2626;color:#fff;border:none;padding:9px 18px;border-radius:8px;cursor:pointer;font-size:13px;}
-.btn-danger:hover{background:#b91c1c;}
+.op{border:1px solid #fecaca;border-radius:12px;padding:18px 20px;margin-bottom:16px;background:var(--surface);}
+.op h3{font-size:15px;font-weight:600;color:#b91c1c;margin-bottom:4px;}
+.op .desc{font-size:13px;color:var(--fg-muted);}
+.op .row{display:flex;gap:10px;align-items:center;margin-top:14px;flex-wrap:wrap;font-size:13px;color:var(--fg-muted);}
+.op input{padding:8px 12px;border:1px solid var(--border);border-radius:8px;font-size:13px;outline:none;font-family:inherit;}
+.op input:focus{border-color:var(--accent);}
 .out{margin-top:10px;font-size:13px;}.out.ok{color:#16a34a;}.out.err{color:#dc2626;}
-select{padding:8px 12px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;}
 </style></head><body class="ops-shell">
 <main class="ops-main">
   <div class="ops-page-title">数据维护</div>
-    <div class="ops-page-sub">清理主站旧日志 / 配额数据（破坏性，需输入确认词）</div>
-  <div class="danger">⚠ 以下为不可逆删除操作。执行前请确认目标 station 与保留天数，并手动输入确认词 <b>PURGE</b>。</div>
-  <div style="margin-bottom:14px;"><select id="station"></select></div>
+  <div class="ops-page-sub">清理主站旧日志 / 配额数据（破坏性，需输入确认词）</div>
+
+  <div class="ops-alert ops-alert-error">⚠ 以下为不可逆删除操作。执行前请确认目标 station 与保留天数，并手动输入确认词 <b>PURGE</b>。</div>
+
+  <div class="ops-filter-bar">
+    <span class="ops-field-label">站点</span>
+    <select id="station"></select>
+  </div>
 
   <div class="op">
     <h3>清理旧日志（logs）</h3>
-    <div class="page-sub">删除 N 天前的 logs 记录。</div>
+    <div class="desc">删除 N 天前的 logs 记录。</div>
     <div class="row">
       保留 <input id="log-days" type="number" value="30" style="width:80px;"> 天
       确认词 <input id="log-confirm" placeholder="输入 PURGE">
-      <button class="btn-danger" onclick="purge('logs')">执行清理</button>
+      <button class="ops-btn ops-btn-danger" onclick="purge('logs')">执行清理</button>
     </div>
     <div class="out" id="log-out"></div>
   </div>
 
   <div class="op">
     <h3>清理旧配额数据（quota_data）</h3>
-    <div class="page-sub">删除 N 天前的 quota_data 记录。</div>
+    <div class="desc">删除 N 天前的 quota_data 记录。</div>
     <div class="row">
       保留 <input id="quota-days" type="number" value="90" style="width:80px;"> 天
       确认词 <input id="quota-confirm" placeholder="输入 PURGE">
-      <button class="btn-danger" onclick="purge('quota')">执行清理</button>
+      <button class="ops-btn ops-btn-danger" onclick="purge('quota')">执行清理</button>
     </div>
     <div class="out" id="quota-out"></div>
   </div>

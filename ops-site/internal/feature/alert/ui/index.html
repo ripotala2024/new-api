@@ -1,31 +1,30 @@
 <!DOCTYPE html><html lang="zh-CN"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>告警测试 - new-api ops</title>
+<title>告警测试 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
 <style>
 .layout{display:grid;grid-template-columns:1fr 1fr;gap:18px;}
 @media(max-width:860px){.layout{grid-template-columns:1fr;}}
 .field{margin-bottom:13px;}
-.field label{display:block;font-size:12px;color:#64748b;margin-bottom:4px;}
-.field input,.field select,.field textarea{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;font-family:inherit;}
+.field label{display:block;font-size:12px;color:var(--fg-muted);margin-bottom:4px;}
+.field input,.field select,.field textarea{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;font-family:inherit;outline:none;}
+.field input:focus,.field select:focus,.field textarea:focus{border-color:var(--accent);}
 .field textarea{min-height:120px;resize:vertical;}
 .type-fields{display:none;}.type-fields.on{display:block;}
 .actions{display:flex;gap:10px;margin-top:8px;}
-.actions button{padding:9px 18px;border-radius:8px;font-size:13px;cursor:pointer;border:1px solid #2563eb;background:#2563eb;color:#fff;}
-.actions button.ghost{background:#fff;color:#2563eb;}
-.preview{border:1px solid #e2e8f0;border-radius:10px;padding:16px;background:#fafbfc;min-height:160px;font-size:14px;line-height:1.7;}
+.preview{border:1px solid var(--border);border-radius:10px;padding:16px;background:#fafbfc;min-height:160px;font-size:14px;line-height:1.7;}
 .preview h3{margin:0 0 10px;font-size:15px;}
 .preview ul{margin:6px 0;padding-left:20px;}
-.preview blockquote{margin:8px 0;padding:6px 12px;border-left:3px solid #cbd5e1;color:#64748b;}
-.note{font-size:12px;color:#94a3b8;margin-top:8px;}
-.toast{position:fixed;top:18px;right:18px;padding:11px 18px;border-radius:8px;font-size:13px;color:#fff;opacity:0;transition:opacity .25s;z-index:80;}
-.toast.ok{background:#16a34a;}.toast.err{background:#dc2626;}.toast.on{opacity:1;}
-.raw{font-size:11px;color:#94a3b8;white-space:pre-wrap;margin-top:12px;border-top:1px dashed #e2e8f0;padding-top:10px;}
+.preview blockquote{margin:8px 0;padding:6px 12px;border-left:3px solid #cbd5e1;color:var(--fg-muted);}
+.note{font-size:12px;color:var(--fg-faint);margin-top:8px;}
+.raw{font-size:11px;color:var(--fg-faint);white-space:pre-wrap;margin-top:12px;border-top:1px dashed var(--border);padding-top:10px;}
+.ops-toast.err{background:#dc2626;}
+.ops-toast.ok{background:#16a34a;}
 </style></head><body class="ops-shell">
 <main class="ops-main">
   <div class="ops-page-title">告警测试</div>
-    <div class="ops-page-sub">预览各类钉钉告警 Markdown 并发送测试消息，验证 webhook 配置是否生效</div></div>
-  <div class="card"><div class="card-body"><div class="layout">
+  <div class="ops-page-sub">预览各类钉钉告警 Markdown 并发送测试消息，验证 webhook 配置是否生效</div>
+  <div class="ops-card" style="padding:18px 20px;"><div class="layout">
     <div>
       <div class="field"><label>告警类型</label>
         <select id="kind" onchange="onKind();preview()">
@@ -67,19 +66,19 @@
         <input id="secret" type="text" placeholder="留空表示 BOT 未启用加签" value="SECc70058f38275b7d67582a19c92017a1d31d383559cd6ced6d0964c7aca40428b">
       </div>
       <div class="actions">
-        <button onclick="send()">发送测试消息</button>
-        <button class="ghost" onclick="preview()">刷新预览</button>
+        <button class="ops-btn ops-btn-primary" onclick="send()">发送测试消息</button>
+        <button class="ops-btn" onclick="preview()">刷新预览</button>
       </div>
       <div class="note">留空 webhook 则用 env OPS_DINGTALK_WEBHOOK；仅允许 https://oapi.dingtalk.com 域。BOT 安全设置为「加签」时必须填 Secret，否则钉钉返回 310000。</div>
     </div>
     <div>
-      <label style="font-size:12px;color:#64748b;display:block;margin-bottom:6px;">预览</label>
+      <label style="font-size:12px;color:var(--fg-muted);display:block;margin-bottom:6px;">预览</label>
       <div class="preview" id="preview">加载中…</div>
       <div class="raw" id="raw"></div>
     </div>
-  </div></div></div>
+  </div></div>
 </main>
-<div class="toast" id="toast"></div>
+<div class="ops-toast" id="toast"></div>
 
 <script src="/static/shell-nav.js"></script>
 <script>
@@ -106,7 +105,6 @@ function payload(){
   }
   return p;
 }
-// sendPayload：在 preview payload 基础上附带 webhook（仅 send 用，preview 不需要）。
 function sendPayload(){
   const p=payload();
   const wh=document.getElementById('webhook').value.trim();
@@ -135,7 +133,6 @@ async function send(){
     toast('已发送测试消息',true);
   }catch(e){toast('网络错误',false);}
 }
-// 加载 env webhook 打码提示填入 placeholder（不覆盖默认 value）。
 async function loadHint(){
   try{
     const r=await fetch(PREFIX+'/api/webhook-hint');
@@ -145,10 +142,9 @@ async function loadHint(){
   }catch(e){document.getElementById('webhook').placeholder='钉钉 webhook（留空用默认）';}
 }
 function toast(msg,ok){
-  const t=document.getElementById('toast');t.textContent=msg;t.className='toast on '+(ok?'ok':'err');
-  setTimeout(()=>t.classList.remove('on'),2200);
+  const t=document.getElementById('toast');t.textContent=msg;t.className='ops-toast show '+(ok?'ok':'err');
+  clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('show'),2200);
 }
-// 极简 markdown 渲染（仅支持本场景用到的 ### 标题/- 列表/> 引用/**加粗**）。
 function renderMd(md){
   const lines=md.split('\n');let html='',inList=false;
   for(let ln of lines){
@@ -162,7 +158,6 @@ function renderMd(md){
   if(inList)html+='</ul>';
   return html;
 }
-// esc2：保留已生成的 <strong> 标签，转义其余尖括号。
 function esc2(s){
   return s.replace(/<(?!\/?strong>)/g,'&lt;');
 }
