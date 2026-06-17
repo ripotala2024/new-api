@@ -13,12 +13,16 @@ import (
 type Handler struct {
 	store   *Store
 	queryFn queryFunc
+	poll    *PollJob // 可选，Create/ImportCommit 成功后触发即时采集
 }
 
 // NewHandler 构造 handler。
 func NewHandler(store *Store, queryFn queryFunc) *Handler {
 	return &Handler{store: store, queryFn: queryFn}
 }
+
+// withPoll 注入 PollJob（feature.go 在构造后调用）。
+func (h *Handler) withPoll(p *PollJob) { h.poll = p }
 
 // TargetView 是列表行视图。
 type TargetView struct {
@@ -130,6 +134,10 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSONBal(w, http.StatusOK, map[string]any{"id": id})
+	// 立即采集一次，不必等 5min 轮询才看到余额。
+	if h.poll != nil && req.Enabled {
+		go h.poll.PollByID(context.Background(), id)
+	}
 }
 
 // Update PUT /f/balance/api/targets/{id}
@@ -378,6 +386,7 @@ func (h *Handler) ImportCommit(w http.ResponseWriter, r *http.Request) {
 		nameToID[t.Name] = t.ID
 	}
 	var inserted, updated int
+	var touchedIDs []int64
 	errs := append([]string(nil), parseErrs...)
 	for _, row := range rows {
 		if id, ok := nameToID[row.Name]; ok {
@@ -391,6 +400,9 @@ func (h *Handler) ImportCommit(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			updated++
+			if row.Enabled {
+				touchedIDs = append(touchedIDs, id)
+			}
 		} else {
 			newID, cerr := h.store.CreateTarget(ctx, Target{
 				Name: row.Name, BaseURL: row.BaseURL, SK: row.SK,
@@ -401,13 +413,22 @@ func (h *Handler) ImportCommit(w http.ResponseWriter, r *http.Request) {
 				errs = append(errs, "新增「"+row.Name+"」失败: "+cerr.Error())
 				continue
 			}
-			nameToID[row.Name] = newID // 同批重名后续按 update 处理
+			nameToID[row.Name] = newID
 			inserted++
+			if row.Enabled {
+				touchedIDs = append(touchedIDs, newID)
+			}
 		}
 	}
 	writeJSONBal(w, http.StatusOK, map[string]any{
 		"inserted": inserted, "updated": updated, "errors": errs,
 	})
+	// 对本次新增/更新的启用站点立即采集一次，不必等轮询周期。
+	if h.poll != nil {
+		for _, id := range touchedIDs {
+			go h.poll.PollByID(context.Background(), id)
+		}
+	}
 }
 
 func pathID(r *http.Request) (int64, error) {
