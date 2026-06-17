@@ -3,17 +3,22 @@ package balance
 import (
 	"context"
 	"database/sql"
+	"fmt"
 )
 
-// Target 是被监控的 newapi 站点登记项（threshold 内联）。
+// Target 是被监控的 newapi 站点登记项。
 type Target struct {
-	ID        int64
-	Name      string
-	BaseURL   string
-	SK        string
-	Threshold float64
-	Enabled   bool
-	CreatedAt int64
+	ID          int64
+	Name        string
+	BaseURL     string
+	SK          string
+	Threshold   float64
+	Enabled     bool
+	CreatedAt   int64
+	UserID      int64
+	ContactType string
+	Contact     string
+	InvoiceType string
 }
 
 // HistoryPoint 是一次余额采集点（ok=false 表示查询失败）。
@@ -32,12 +37,50 @@ type Store struct{ db *sql.DB }
 // NewStore 构造 Store。
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 
+// ensureColumns 检查 balance_target 是否有新列，幂等 ALTER TABLE ADD COLUMN（存量库迁移）。
+func ensureColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(balance_target)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	existing := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	alters := []struct{ col, ddl string }{
+		{"user_id", `ALTER TABLE balance_target ADD COLUMN user_id INTEGER NOT NULL DEFAULT 0`},
+		{"contact_type", `ALTER TABLE balance_target ADD COLUMN contact_type TEXT NOT NULL DEFAULT ''`},
+		{"contact", `ALTER TABLE balance_target ADD COLUMN contact TEXT NOT NULL DEFAULT ''`},
+		{"invoice_type", `ALTER TABLE balance_target ADD COLUMN invoice_type TEXT NOT NULL DEFAULT ''`},
+	}
+	for _, a := range alters {
+		if !existing[a.col] {
+			if _, err := db.Exec(a.ddl); err != nil {
+				return fmt.Errorf("add column %s: %w", a.col, err)
+			}
+		}
+	}
+	return nil
+}
+
 // CreateTarget 新建监控站，created_at 用库端 strftime 秒级。
 func (s *Store) CreateTarget(ctx context.Context, t Target) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO balance_target(name, base_url, sk, threshold, enabled, created_at)
-		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'))`,
-		t.Name, t.BaseURL, t.SK, t.Threshold, boolToInt(t.Enabled))
+		`INSERT INTO balance_target(name, base_url, sk, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type)
+		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'), ?, ?, ?, ?)`,
+		t.Name, t.BaseURL, t.SK, t.Threshold, boolToInt(t.Enabled),
+		t.UserID, t.ContactType, t.Contact, t.InvoiceType)
 	if err != nil {
 		return 0, err
 	}
@@ -49,9 +92,10 @@ func (s *Store) GetTarget(ctx context.Context, id int64) (Target, error) {
 	var t Target
 	var enabled int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, base_url, sk, threshold, enabled, created_at
+		`SELECT id, name, base_url, sk, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type
 		 FROM balance_target WHERE id = ?`, id).
-		Scan(&t.ID, &t.Name, &t.BaseURL, &t.SK, &t.Threshold, &enabled, &t.CreatedAt)
+		Scan(&t.ID, &t.Name, &t.BaseURL, &t.SK, &t.Threshold, &enabled, &t.CreatedAt,
+			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType)
 	t.Enabled = enabled != 0
 	return t, err
 }
@@ -59,8 +103,10 @@ func (s *Store) GetTarget(ctx context.Context, id int64) (Target, error) {
 // UpdateTarget 更新监控站可变字段（不动 created_at）。
 func (s *Store) UpdateTarget(ctx context.Context, t Target) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE balance_target SET name=?, base_url=?, sk=?, threshold=?, enabled=? WHERE id=?`,
-		t.Name, t.BaseURL, t.SK, t.Threshold, boolToInt(t.Enabled), t.ID)
+		`UPDATE balance_target SET name=?, base_url=?, sk=?, threshold=?, enabled=?,
+		 user_id=?, contact_type=?, contact=?, invoice_type=? WHERE id=?`,
+		t.Name, t.BaseURL, t.SK, t.Threshold, boolToInt(t.Enabled),
+		t.UserID, t.ContactType, t.Contact, t.InvoiceType, t.ID)
 	return err
 }
 
@@ -72,13 +118,13 @@ func (s *Store) DeleteTarget(ctx context.Context, id int64) error {
 
 // ListEnabledTargets 列出启用的监控站（供 poll job）。
 func (s *Store) ListEnabledTargets(ctx context.Context) ([]Target, error) {
-	return s.queryTargets(ctx, `SELECT id, name, base_url, sk, threshold, enabled, created_at
+	return s.queryTargets(ctx, `SELECT id, name, base_url, sk, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type
 		FROM balance_target WHERE enabled = 1 ORDER BY id`)
 }
 
 // ListAllTargets 列出全部监控站（供前台列表）。
 func (s *Store) ListAllTargets(ctx context.Context) ([]Target, error) {
-	return s.queryTargets(ctx, `SELECT id, name, base_url, sk, threshold, enabled, created_at
+	return s.queryTargets(ctx, `SELECT id, name, base_url, sk, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type
 		FROM balance_target ORDER BY id`)
 }
 
@@ -92,7 +138,8 @@ func (s *Store) queryTargets(ctx context.Context, q string, args ...any) ([]Targ
 	for rows.Next() {
 		var t Target
 		var enabled int
-		if err := rows.Scan(&t.ID, &t.Name, &t.BaseURL, &t.SK, &t.Threshold, &enabled, &t.CreatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.BaseURL, &t.SK, &t.Threshold, &enabled, &t.CreatedAt,
+			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType); err != nil {
 			return nil, err
 		}
 		t.Enabled = enabled != 0

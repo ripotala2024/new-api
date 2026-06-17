@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -16,16 +17,16 @@ const (
 	balanceQueryEndpoint = "/api/user/self"
 )
 
-// QueryBalance 直连被监控站查余额（USD）。对照 _legacy providerclient.new_api：
-// GET {baseURL}/api/user/self, Bearer {sk}, data.quota/used_quota（内部单位），
-// 余额 = (quota - used_quota) / 500000。校验：success、负值、used>quota、超上限。
-func QueryBalance(ctx context.Context, baseURL, sk string) (float64, error) {
+// QueryBalance 直连被监控站查余额（USD）。
+// Authorization: {sk}（无 Bearer 前缀）；New-Api-User: {userID}；余额 = quota/500000。
+func QueryBalance(ctx context.Context, baseURL, sk string, userID int64) (float64, error) {
 	url := strings.TrimRight(baseURL, "/") + balanceQueryEndpoint
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return 0, fmt.Errorf("create request: %w", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+sk)
+	req.Header.Set("Authorization", sk)
+	req.Header.Set("New-Api-User", strconv.FormatInt(userID, 10))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("request: %w", err)
@@ -41,8 +42,7 @@ func QueryBalance(ctx context.Context, baseURL, sk string) (float64, error) {
 	var userResp struct {
 		Success bool `json:"success"`
 		Data    struct {
-			Quota     int64 `json:"quota"`
-			UsedQuota int64 `json:"used_quota"`
+			Quota int64 `json:"quota"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &userResp); err != nil {
@@ -51,15 +51,12 @@ func QueryBalance(ctx context.Context, baseURL, sk string) (float64, error) {
 	if !userResp.Success {
 		return 0, fmt.Errorf("upstream returned success=false")
 	}
-	rawQuota, rawUsed := userResp.Data.Quota, userResp.Data.UsedQuota
-	if rawQuota < 0 || rawUsed < 0 {
-		return 0, fmt.Errorf("invalid response: negative value (quota=%d, used=%d)", rawQuota, rawUsed)
-	}
-	if rawUsed > rawQuota {
-		return 0, fmt.Errorf("invalid response: used (%d) > quota (%d)", rawUsed, rawQuota)
+	rawQuota := userResp.Data.Quota
+	if rawQuota < 0 {
+		return 0, fmt.Errorf("invalid response: negative quota (%d)", rawQuota)
 	}
 	if float64(rawQuota) > maxRawQuota {
 		return 0, fmt.Errorf("invalid response: quota (%d) exceeds max", rawQuota)
 	}
-	return (float64(rawQuota) - float64(rawUsed)) / quotaPerUnit, nil
+	return float64(rawQuota) / quotaPerUnit, nil
 }

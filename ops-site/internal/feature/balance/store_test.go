@@ -26,7 +26,10 @@ func newTestDB(t *testing.T) *sql.DB {
 func TestStore_TargetCRUD(t *testing.T) {
 	s := NewStore(newTestDB(t))
 	ctx := context.Background()
-	id, err := s.CreateTarget(ctx, Target{Name: "站A", BaseURL: "https://a", SK: "sk-a", Threshold: 10, Enabled: true})
+	id, err := s.CreateTarget(ctx, Target{
+		Name: "站A", BaseURL: "https://a", SK: "sk-a", Threshold: 10, Enabled: true,
+		UserID: 9, ContactType: "微信", Contact: "张三", InvoiceType: "在线",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,14 +44,18 @@ func TestStore_TargetCRUD(t *testing.T) {
 	if got.Name != "站A" || got.Threshold != 10 || !got.Enabled {
 		t.Fatalf("roundtrip mismatch: %+v", got)
 	}
+	if got.UserID != 9 || got.ContactType != "微信" || got.Contact != "张三" || got.InvoiceType != "在线" {
+		t.Fatalf("新字段 roundtrip mismatch: %+v", got)
+	}
 
 	got.Threshold = 20
+	got.Contact = "李四"
 	if err := s.UpdateTarget(ctx, got); err != nil {
 		t.Fatal(err)
 	}
 	got2, _ := s.GetTarget(ctx, id)
-	if got2.Threshold != 20 {
-		t.Fatalf("update failed: %v", got2.Threshold)
+	if got2.Threshold != 20 || got2.Contact != "李四" {
+		t.Fatalf("update failed: %+v", got2)
 	}
 
 	list, _ := s.ListEnabledTargets(ctx)
@@ -110,5 +117,62 @@ func TestStore_UpsertDaily(t *testing.T) {
 	rows, _ := s.DailySince(ctx, 1, "2026-06-01")
 	if len(rows) != 1 || rows[0].Consumed != 70 || rows[0].Recharged != 20 {
 		t.Fatalf("upsert not idempotent-overwrite: %+v", rows)
+	}
+}
+
+// TestEnsureColumns_LegacyTable 验证旧表（无新列）能被 ensureColumns 幂等补列。
+func TestEnsureColumns_LegacyTable(t *testing.T) {
+	db, err := sql.Open("sqlite", "file::memory:?cache=shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	// 建只有旧列的表（模拟存量库）
+	_, err = db.Exec(`CREATE TABLE balance_target (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		base_url TEXT NOT NULL,
+		sk TEXT NOT NULL,
+		threshold REAL NOT NULL DEFAULT 0,
+		enabled INTEGER NOT NULL DEFAULT 1,
+		created_at INTEGER NOT NULL DEFAULT 0
+	)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 首次补列
+	if err := ensureColumns(db); err != nil {
+		t.Fatalf("ensureColumns first run: %v", err)
+	}
+	// 幂等：再跑一次不应报错
+	if err := ensureColumns(db); err != nil {
+		t.Fatalf("ensureColumns second run: %v", err)
+	}
+	// 补列后 store CRUD 能用新字段
+	s := NewStore(db)
+	ctx := context.Background()
+	id, err := s.CreateTarget(ctx, Target{Name: "迁移站", BaseURL: "https://m", SK: "sk", UserID: 5, Contact: "王五"})
+	if err != nil {
+		t.Fatalf("create after migrate: %v", err)
+	}
+	got, _ := s.GetTarget(ctx, id)
+	if got.UserID != 5 || got.Contact != "王五" {
+		t.Fatalf("migrated columns not usable: %+v", got)
+	}
+}
+
+// TestMaskBaseURL 验证主机打码：保留 scheme 与 TLD，其余替换为 ***（保密）。
+func TestMaskBaseURL(t *testing.T) {
+	cases := map[string]string{
+		"https://api.foo.example.com":      "https://***.com",
+		"https://www.remixcodes.com/":      "https://***.com",
+		"https://example.com":              "https://***.com",
+		"http://a.b.c.d.com:8080/x":        "http://***.com:8080",
+		"https://internal-site.corp.local": "https://***.local",
+	}
+	for in, want := range cases {
+		if got := maskBaseURL(in); got != want {
+			t.Errorf("maskBaseURL(%q)=%q, want %q", in, got, want)
+		}
 	}
 }

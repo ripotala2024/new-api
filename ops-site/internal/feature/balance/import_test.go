@@ -11,9 +11,9 @@ import (
 )
 
 func TestParseCSVRows(t *testing.T) {
-	csv := "name,base_url,sk,threshold,enabled\n" +
-		"主站A,https://a.example,sk-aaa,10,1\n" +
-		"主站B,https://b.example,sk-bbb,5,0\n"
+	csv := "站点名称,接口地址,SK密钥,预警阈值,启用,用户ID,联系方式,联系人,开票方式\n" +
+		"主站A,https://a.example,sk-aaa,10,1,1,微信,张三,在线\n" +
+		"主站B,https://b.example,sk-bbb,5,0,2,邮箱,李四,纸质\n"
 	rows, errs := parseImportCSV(strings.NewReader(csv))
 	if len(errs) != 0 {
 		t.Fatalf("errs=%v", errs)
@@ -21,16 +21,33 @@ func TestParseCSVRows(t *testing.T) {
 	if len(rows) != 2 || rows[0].Name != "主站A" || rows[0].Threshold != 10 || !rows[0].Enabled {
 		t.Fatalf("rows=%+v", rows)
 	}
+	if rows[0].UserID != 1 || rows[0].ContactType != "微信" || rows[0].Contact != "张三" || rows[0].InvoiceType != "在线" {
+		t.Fatalf("主站A 新字段未解析: %+v", rows[0])
+	}
 	if rows[1].Enabled {
 		t.Errorf("主站B enabled 应为 false")
 	}
 }
 
 func TestParseCSVMissingColumn(t *testing.T) {
-	csv := "name,base_url\n主站A,https://a.example\n"
+	csv := "站点名称,接口地址\n主站A,https://a.example\n"
 	_, errs := parseImportCSV(strings.NewReader(csv))
 	if len(errs) == 0 {
 		t.Error("缺列应报错")
+	}
+}
+
+// TestParseCSVInvalidUserID 验证用户ID非正整数时报错。
+func TestParseCSVInvalidUserID(t *testing.T) {
+	csv := "站点名称,接口地址,SK密钥,预警阈值,启用,用户ID,联系方式,联系人,开票方式\n" +
+		"主站A,https://a.example,sk-aaa,10,1,0,微信,张三,在线\n" +
+		"主站B,https://b.example,sk-bbb,5,1,abc,邮箱,李四,纸质\n"
+	rows, errs := parseImportCSV(strings.NewReader(csv))
+	if len(rows) != 0 {
+		t.Fatalf("非法用户ID不应产生行: %+v", rows)
+	}
+	if len(errs) != 2 {
+		t.Fatalf("want 2 errors, got %v", errs)
 	}
 }
 
@@ -85,14 +102,14 @@ func TestImportPreview_MasksSK(t *testing.T) {
 	if _, err := s.CreateTarget(ctx, Target{Name: "主站A", BaseURL: "https://old", SK: "old-sk", Threshold: 1, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(s, func(_ context.Context, _, _ string) (float64, error) { return 0, nil })
+	h := NewHandler(s, func(_ context.Context, _, _ string, _ int64) (float64, error) { return 0, nil })
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/import/preview", h.ImportPreview)
 
 	plaintext := "sk-supersecret-1234"
-	csv := "name,base_url,sk,threshold,enabled\n" +
-		"主站A,https://a.example," + plaintext + ",10,1\n" +
-		"主站C,https://c.example,sk-newsite-9999,5,0\n"
+	csv := "站点名称,接口地址,SK密钥,预警阈值,启用,用户ID,联系方式,联系人,开票方式\n" +
+		"主站A,https://a.example," + plaintext + ",10,1,1,微信,张三,在线\n" +
+		"主站C,https://c.example,sk-newsite-9999,5,0,2,邮箱,李四,纸质\n"
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, multipartUpload(t, "/api/import/preview", "x.csv", csv))
 	if rr.Code != 200 {
@@ -119,13 +136,13 @@ func TestImportCommit_Upsert(t *testing.T) {
 	if _, err := s.CreateTarget(ctx, Target{Name: "主站A", BaseURL: "https://old", SK: "old-sk", Threshold: 1, Enabled: false}); err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(s, func(_ context.Context, _, _ string) (float64, error) { return 0, nil })
+	h := NewHandler(s, func(_ context.Context, _, _ string, _ int64) (float64, error) { return 0, nil })
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/import/commit", h.ImportCommit)
 
-	csv := "name,base_url,sk,threshold,enabled\n" +
-		"主站A,https://new,sk-real-aaaa,10,1\n" +
-		"主站C,https://c,sk-real-cccc,5,1\n"
+	csv := "站点名称,接口地址,SK密钥,预警阈值,启用,用户ID,联系方式,联系人,开票方式\n" +
+		"主站A,https://new,sk-real-aaaa,10,1,1,微信,张三,在线\n" +
+		"主站C,https://c,sk-real-cccc,5,1,2,邮箱,李四,纸质\n"
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, multipartUpload(t, "/api/import/commit", "x.csv", csv))
 	if rr.Code != 200 {
@@ -144,5 +161,8 @@ func TestImportCommit_Upsert(t *testing.T) {
 	}
 	if a.BaseURL != "https://new" || a.SK != "sk-real-aaaa" || a.Threshold != 10 || !a.Enabled {
 		t.Fatalf("主站A upsert 未生效: %+v", a)
+	}
+	if a.UserID != 1 || a.ContactType != "微信" || a.Contact != "张三" || a.InvoiceType != "在线" {
+		t.Fatalf("主站A 新字段 upsert 未生效: %+v", a)
 	}
 }

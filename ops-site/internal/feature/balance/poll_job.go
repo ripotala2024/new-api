@@ -9,7 +9,7 @@ import (
 )
 
 // queryFunc 查余额函数签名（poll_job 注入，便于测试替换 QueryBalance）。
-type queryFunc func(ctx context.Context, baseURL, sk string) (float64, error)
+type queryFunc func(ctx context.Context, baseURL, sk string, userID int64) (float64, error)
 
 // nowFunc 取当前秒级时间（注入便于测试）。
 type nowFunc func() int64
@@ -37,7 +37,7 @@ func (j *PollJob) runOnce(ctx context.Context) error {
 			prevState = StateOf(last.Balance, t.Threshold)
 		}
 
-		bal, qErr := j.queryFn(ctx, t.BaseURL, t.SK)
+		bal, qErr := j.queryFn(ctx, t.BaseURL, t.SK, t.UserID)
 		if qErr != nil {
 			_ = j.store.InsertHistory(ctx, HistoryPoint{
 				TargetID: t.ID, Balance: 0, OK: false, ErrMsg: qErr.Error(), CheckedAt: now,

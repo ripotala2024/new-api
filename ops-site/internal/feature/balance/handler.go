@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -21,16 +22,39 @@ func NewHandler(store *Store, queryFn queryFunc) *Handler {
 
 // TargetView 是列表行视图。
 type TargetView struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	BaseURL     string    `json:"base_url"`
-	Threshold   float64   `json:"threshold"`
-	Enabled     bool      `json:"enabled"`
-	Balance     *float64  `json:"balance"`      // 最近成功余额；nil=无数据
-	State       string    `json:"state"`        // ok/below/unknown
-	TodayConsumed float64 `json:"today_consumed"`
-	Trend       []float64 `json:"trend"`        // 近 7 次成功余额
-	LastChecked int64     `json:"last_checked"` // 最近采集秒级 unix
+	ID             int64    `json:"id"`
+	Name           string   `json:"name"`
+	BaseURLMasked  string   `json:"base_url_masked"`
+	Threshold      float64  `json:"threshold"`
+	Enabled        bool     `json:"enabled"`
+	Balance        *float64 `json:"balance"`       // 最近成功余额；nil=无数据
+	State          string   `json:"state"`         // ok/below/unknown
+	TodayConsumed  float64  `json:"today_consumed"`
+	Trend          []float64 `json:"trend"`        // 近 7 次成功余额
+	LastChecked    int64    `json:"last_checked"`  // 最近采集秒级 unix
+	UserID         int64    `json:"user_id"`
+	ContactType    string   `json:"contact_type"`
+	Contact        string   `json:"contact"`
+	InvoiceType    string   `json:"invoice_type"`
+}
+
+// maskBaseURL 保留 scheme 与顶级域名(TLD)，其余主机部分替换为 ***，避免暴露站点身份。
+func maskBaseURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return rawURL
+	}
+	parts := strings.Split(u.Hostname(), ".")
+	var host string
+	if len(parts) <= 1 {
+		host = "***"
+	} else {
+		host = "***." + parts[len(parts)-1]
+	}
+	if u.Port() != "" {
+		host += ":" + u.Port()
+	}
+	return u.Scheme + "://" + host
 }
 
 // List GET /f/balance/api/targets
@@ -44,7 +68,11 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	today := dayString(nowSec())
 	views := make([]TargetView, 0, len(targets))
 	for _, t := range targets {
-		v := TargetView{ID: t.ID, Name: t.Name, BaseURL: t.BaseURL, Threshold: t.Threshold, Enabled: t.Enabled, State: "unknown"}
+		v := TargetView{
+			ID: t.ID, Name: t.Name, BaseURLMasked: maskBaseURL(t.BaseURL),
+			Threshold: t.Threshold, Enabled: t.Enabled, State: "unknown",
+			UserID: t.UserID, ContactType: t.ContactType, Contact: t.Contact, InvoiceType: t.InvoiceType,
+		}
 		if last, ok, _ := h.store.LastSuccess(ctx, t.ID); ok {
 			b := last.Balance
 			v.Balance = &b
@@ -71,11 +99,15 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 }
 
 type targetReq struct {
-	Name      string  `json:"name"`
-	BaseURL   string  `json:"base_url"`
-	SK        string  `json:"sk"`
-	Threshold float64 `json:"threshold"`
-	Enabled   bool    `json:"enabled"`
+	Name        string  `json:"name"`
+	BaseURL     string  `json:"base_url"`
+	SK          string  `json:"sk"`
+	Threshold   float64 `json:"threshold"`
+	Enabled     bool    `json:"enabled"`
+	UserID      int64   `json:"user_id"`
+	ContactType string  `json:"contact_type"`
+	Contact     string  `json:"contact"`
+	InvoiceType string  `json:"invoice_type"`
 }
 
 // Create POST /f/balance/api/targets
@@ -91,6 +123,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := h.store.CreateTarget(r.Context(), Target{
 		Name: req.Name, BaseURL: req.BaseURL, SK: req.SK, Threshold: req.Threshold, Enabled: req.Enabled,
+		UserID: req.UserID, ContactType: req.ContactType, Contact: req.Contact, InvoiceType: req.InvoiceType,
 	})
 	if err != nil {
 		writeBalErr(w, http.StatusInternalServerError, err)
@@ -117,6 +150,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cur.Name, cur.BaseURL, cur.Threshold, cur.Enabled = req.Name, req.BaseURL, req.Threshold, req.Enabled
+	cur.UserID, cur.ContactType, cur.Contact, cur.InvoiceType = req.UserID, req.ContactType, req.Contact, req.InvoiceType
 	if req.SK != "" { // 空 SK = 不改
 		cur.SK = req.SK
 	}
@@ -203,14 +237,30 @@ func (h *Handler) Trend(w http.ResponseWriter, r *http.Request) {
 // TestConn POST /f/balance/api/test-connection
 func (h *Handler) TestConn(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		ID      int64  `json:"id"`
 		BaseURL string `json:"base_url"`
 		SK      string `json:"sk"`
+		UserID  int64  `json:"user_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeBalErr(w, http.StatusBadRequest, err)
 		return
 	}
-	bal, err := h.queryFn(r.Context(), req.BaseURL, req.SK)
+	// 空字段从库补全
+	if req.ID > 0 && (req.BaseURL == "" || req.SK == "" || req.UserID == 0) {
+		if t, err := h.store.GetTarget(r.Context(), req.ID); err == nil {
+			if req.BaseURL == "" {
+				req.BaseURL = t.BaseURL
+			}
+			if req.SK == "" {
+				req.SK = t.SK
+			}
+			if req.UserID == 0 {
+				req.UserID = t.UserID
+			}
+		}
+	}
+	bal, err := h.queryFn(r.Context(), req.BaseURL, req.SK, req.UserID)
 	if err != nil {
 		writeJSONBal(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -334,6 +384,7 @@ func (h *Handler) ImportCommit(w http.ResponseWriter, r *http.Request) {
 			uerr := h.store.UpdateTarget(ctx, Target{
 				ID: id, Name: row.Name, BaseURL: row.BaseURL, SK: row.SK,
 				Threshold: row.Threshold, Enabled: row.Enabled,
+				UserID: row.UserID, ContactType: row.ContactType, Contact: row.Contact, InvoiceType: row.InvoiceType,
 			})
 			if uerr != nil {
 				errs = append(errs, "更新「"+row.Name+"」失败: "+uerr.Error())
@@ -344,6 +395,7 @@ func (h *Handler) ImportCommit(w http.ResponseWriter, r *http.Request) {
 			newID, cerr := h.store.CreateTarget(ctx, Target{
 				Name: row.Name, BaseURL: row.BaseURL, SK: row.SK,
 				Threshold: row.Threshold, Enabled: row.Enabled,
+				UserID: row.UserID, ContactType: row.ContactType, Contact: row.Contact, InvoiceType: row.InvoiceType,
 			})
 			if cerr != nil {
 				errs = append(errs, "新增「"+row.Name+"」失败: "+cerr.Error())
