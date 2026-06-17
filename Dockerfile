@@ -1,28 +1,30 @@
 FROM oven/bun:latest AS builder
 
-WORKDIR /build
-COPY web/default/package.json .
-COPY web/default/bun.lock* .
+WORKDIR /build/web
+COPY web/package.json web/bun.lock ./
+COPY web/default/package.json ./default/package.json
+COPY web/classic/package.json ./classic/package.json
 RUN echo '[install]' > bunfig.toml \
     && echo 'registry = "https://registry.npmmirror.com/"' >> bunfig.toml \
-    && bun install
-COPY ./web/default .
-COPY ./VERSION .
+    && bun install --frozen-lockfile
+COPY ./web/default ./default
+COPY ./VERSION /build/VERSION
 RUN --mount=type=cache,target=/root/.bun/install/cache \
     NODE_OPTIONS="--max-old-space-size=4096" \
-    DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$(cat VERSION) bun run build
+    cd default && DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$(cat /build/VERSION) bun run build
 
 FROM oven/bun:latest AS builder-classic
 
-WORKDIR /build
-COPY web/classic/package.json .
-COPY web/classic/bun.lock* .
+WORKDIR /build/web
+COPY web/package.json web/bun.lock ./
+COPY web/default/package.json ./default/package.json
+COPY web/classic/package.json ./classic/package.json
 RUN echo '[install]' > bunfig.toml \
     && echo 'registry = "https://registry.npmmirror.com/"' >> bunfig.toml \
-    && bun install
-COPY ./web/classic .
-COPY ./VERSION .
-RUN VITE_REACT_APP_VERSION=$(cat VERSION) bun run build
+    && bun install --frozen-lockfile
+COPY ./web/classic ./classic
+COPY ./VERSION /build/VERSION
+RUN cd classic && VITE_REACT_APP_VERSION=$(cat /build/VERSION) bun run build
 
 FROM library/golang:alpine AS builder2
 ENV GO111MODULE=on CGO_ENABLED=0 \
@@ -40,8 +42,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 
 COPY . .
-COPY --from=builder /build/dist ./web/default/dist
-COPY --from=builder-classic /build/dist ./web/classic/dist
+COPY --from=builder /build/web/default/dist ./web/default/dist
+COPY --from=builder-classic /build/web/classic/dist ./web/classic/dist
 RUN --mount=type=cache,target=/root/.cache/go-build \
     go build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(cat VERSION)'" -o new-api
 
