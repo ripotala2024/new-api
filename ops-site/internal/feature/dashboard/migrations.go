@@ -20,5 +20,22 @@ func Migrations() []string {
 			detail_json       TEXT    NOT NULL DEFAULT '' -- 渠道级错误明细(Top-N)序列化
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_health_snapshot_ts ON health_snapshot(ts)`,
+		// 渠道质量中心：按渠道时序计数双层快照（5min 留 14 天 / 天表留 180 天，清理由 rollup job 负责）。
+		`CREATE TABLE IF NOT EXISTS channel_snapshot_5min (
+			ts         INTEGER NOT NULL,
+			channel_id INTEGER NOT NULL,
+			calls      INTEGER NOT NULL DEFAULT 0,
+			errors     INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_channel_snapshot_5min_ch ON channel_snapshot_5min(channel_id, ts)`,
+		`CREATE INDEX IF NOT EXISTS idx_channel_snapshot_5min_ts ON channel_snapshot_5min(ts)`,
+		`CREATE TABLE IF NOT EXISTS channel_daily (
+			day        INTEGER NOT NULL,
+			channel_id INTEGER NOT NULL,
+			calls      INTEGER NOT NULL DEFAULT 0,
+			errors     INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_channel_daily_ch ON channel_daily(channel_id, day)`,
+		`CREATE INDEX IF NOT EXISTS idx_channel_daily_day ON channel_daily(day)`,
 	}
 }
