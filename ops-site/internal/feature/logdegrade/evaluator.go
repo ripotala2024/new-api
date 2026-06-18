@@ -51,3 +51,29 @@ func EvaluateWindowFailCount(rule Rule, channelID int64, windowProbes []Probe, w
 	}
 	return nil, nil
 }
+
+// EvaluateCodeRegexWindow 窗口内累计「错误码精确 ∧ content 正则」的日志数 >= WindowCount 即命中。
+// logs 为该渠道窗口内错误日志（调用方已按 channel + 时间窗筛好），直接吃 ErrorLog（含 StatusCode/Content）。
+func EvaluateCodeRegexWindow(rule Rule, channelID int64, logs []ErrorLog) (*RuleHit, error) {
+	if rule.WindowSec <= 0 || rule.WindowCount <= 0 {
+		return nil, fmt.Errorf("invalid window_sec or window_count for code_regex_window rule")
+	}
+	codes := parseStatusCodes(rule.StatusCodes)
+	re, err := compileRegex(rule.MessageRegex)
+	if err != nil {
+		return nil, fmt.Errorf("invalid message_regex: %w", err)
+	}
+	var ids []int64
+	for _, l := range logs {
+		if matchStatusCode(codes, l.StatusCode) && matchContent(re, l.Content) {
+			ids = append(ids, l.ID)
+		}
+	}
+	if len(ids) >= rule.WindowCount {
+		return &RuleHit{
+			RuleID: rule.ID, RuleName: rule.Name, ChannelID: channelID, Action: rule.Action,
+			Threshold: rule.WindowCount, ActualValue: len(ids), ProbeIDs: ids,
+		}, nil
+	}
+	return nil, nil
+}
