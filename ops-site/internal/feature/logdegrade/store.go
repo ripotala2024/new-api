@@ -14,9 +14,10 @@ func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 // CreateRule 新建规则。
 func (s *Store) CreateRule(ctx context.Context, r Rule) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO degradation_rule(name, type, channel_id, fail_count, window_sec, window_count, action, enabled, created_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, strftime('%s','now'))`,
-		r.Name, r.Type, r.ChannelID, r.FailCount, r.WindowSec, r.WindowCount, r.Action, boolToInt(r.Enabled))
+		`INSERT INTO degradation_rule(name, type, channel_id, fail_count, window_sec, window_count, action, enabled, status_codes, message_regex, priority, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s','now'))`,
+		r.Name, r.Type, r.ChannelID, r.FailCount, r.WindowSec, r.WindowCount, r.Action, boolToInt(r.Enabled),
+		r.StatusCodes, r.MessageRegex, r.Priority)
 	if err != nil {
 		return 0, err
 	}
@@ -28,9 +29,10 @@ func (s *Store) GetRule(ctx context.Context, id int64) (Rule, error) {
 	var r Rule
 	var enabled int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, type, channel_id, fail_count, window_sec, window_count, action, enabled, created_at
+		`SELECT id, name, type, channel_id, fail_count, window_sec, window_count, action, enabled, status_codes, message_regex, priority, created_at
 		 FROM degradation_rule WHERE id = ?`, id).
-		Scan(&r.ID, &r.Name, &r.Type, &r.ChannelID, &r.FailCount, &r.WindowSec, &r.WindowCount, &r.Action, &enabled, &r.CreatedAt)
+		Scan(&r.ID, &r.Name, &r.Type, &r.ChannelID, &r.FailCount, &r.WindowSec, &r.WindowCount, &r.Action, &enabled,
+			&r.StatusCodes, &r.MessageRegex, &r.Priority, &r.CreatedAt)
 	r.Enabled = enabled != 0
 	return r, err
 }
@@ -38,9 +40,10 @@ func (s *Store) GetRule(ctx context.Context, id int64) (Rule, error) {
 // UpdateRule 更新规则可变字段。
 func (s *Store) UpdateRule(ctx context.Context, r Rule) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE degradation_rule SET name=?, type=?, channel_id=?, fail_count=?, window_sec=?, window_count=?, action=?, enabled=?
+		`UPDATE degradation_rule SET name=?, type=?, channel_id=?, fail_count=?, window_sec=?, window_count=?, action=?, enabled=?, status_codes=?, message_regex=?, priority=?
 		 WHERE id=?`,
-		r.Name, r.Type, r.ChannelID, r.FailCount, r.WindowSec, r.WindowCount, r.Action, boolToInt(r.Enabled), r.ID)
+		r.Name, r.Type, r.ChannelID, r.FailCount, r.WindowSec, r.WindowCount, r.Action, boolToInt(r.Enabled),
+		r.StatusCodes, r.MessageRegex, r.Priority, r.ID)
 	return err
 }
 
@@ -50,16 +53,16 @@ func (s *Store) DeleteRule(ctx context.Context, id int64) error {
 	return err
 }
 
-// ListEnabledRules 列出启用规则（供 job 评估）。
+// ListEnabledRules 列出启用规则（供 job 评估）。按 priority 升序，先命中先执行。
 func (s *Store) ListEnabledRules(ctx context.Context) ([]Rule, error) {
-	return s.queryRules(ctx, `SELECT id, name, type, channel_id, fail_count, window_sec, window_count, action, enabled, created_at
-		FROM degradation_rule WHERE enabled = 1 ORDER BY id`)
+	return s.queryRules(ctx, `SELECT id, name, type, channel_id, fail_count, window_sec, window_count, action, enabled, status_codes, message_regex, priority, created_at
+		FROM degradation_rule WHERE enabled = 1 ORDER BY priority ASC, id ASC`)
 }
 
 // ListAllRules 列出全部规则（供前台）。
 func (s *Store) ListAllRules(ctx context.Context) ([]Rule, error) {
-	return s.queryRules(ctx, `SELECT id, name, type, channel_id, fail_count, window_sec, window_count, action, enabled, created_at
-		FROM degradation_rule ORDER BY id`)
+	return s.queryRules(ctx, `SELECT id, name, type, channel_id, fail_count, window_sec, window_count, action, enabled, status_codes, message_regex, priority, created_at
+		FROM degradation_rule ORDER BY priority ASC, id ASC`)
 }
 
 func (s *Store) queryRules(ctx context.Context, q string, args ...any) ([]Rule, error) {
@@ -72,7 +75,8 @@ func (s *Store) queryRules(ctx context.Context, q string, args ...any) ([]Rule, 
 	for rows.Next() {
 		var r Rule
 		var enabled int
-		if err := rows.Scan(&r.ID, &r.Name, &r.Type, &r.ChannelID, &r.FailCount, &r.WindowSec, &r.WindowCount, &r.Action, &enabled, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.Type, &r.ChannelID, &r.FailCount, &r.WindowSec, &r.WindowCount, &r.Action, &enabled,
+			&r.StatusCodes, &r.MessageRegex, &r.Priority, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		r.Enabled = enabled != 0
