@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/balance"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/benchmark"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/channel"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/chquality"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/dashboard"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logdegrade"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/maintenance"
@@ -48,6 +49,7 @@ func allFeatures() []shell.Feature {
 		alert.NewFeature(),
 		dashboard.NewFeature(),
 		benchmark.NewFeature(),
+		chquality.NewFeature(),
 	}
 }
 

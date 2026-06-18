@@ -2,6 +2,19 @@ package main
 
 import "testing"
 
+// TestAllFeaturesIncludesChquality 验证渠道质量中心已登记。
+func TestAllFeaturesIncludesChquality(t *testing.T) {
+	found := false
+	for _, f := range allFeatures() {
+		if f.ID() == "chquality" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("allFeatures() 缺少 chquality feature")
+	}
+}
+
 // TestAllFeaturesIncludesChannel 验证 channel 已登记到外壳的可用功能表。
 func TestAllFeaturesIncludesChannel(t *testing.T) {
 	found := false
