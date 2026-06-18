@@ -46,5 +46,25 @@ func (j *AggJob) runOnce(ctx context.Context) error {
 			j.logger.Warn("dashboard: prune failed", "err", err)
 		}
 	}
+	j.collectChannel5min(ctx, ts)
 	return nil
+}
+
+// channelAggIntervalSec 是按渠道采集的增量窗口（5min）：5min 点存"本周期增量"，
+// 使 RollupDaily 的 SUM 不会因窗口重叠翻倍。
+const channelAggIntervalSec = 300
+
+// collectChannel5min 按渠道拉 [ts-300, ts) 增量计数并写 5min 表。
+// 故障隔离：失败仅记日志，不影响主健康快照。
+func (j *AggJob) collectChannel5min(ctx context.Context, ts int64) {
+	counts, err := AggregateChannelCounts(ctx, j.up, ts-channelAggIntervalSec, ts)
+	if err != nil {
+		if j.logger != nil {
+			j.logger.Warn("dashboard: channel counts failed", "err", err)
+		}
+		return
+	}
+	if err := j.store.InsertChannel5min(ctx, ts, counts); err != nil && j.logger != nil {
+		j.logger.Warn("dashboard: insert 5min failed", "err", err)
+	}
 }
