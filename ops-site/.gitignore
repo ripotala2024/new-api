@@ -12,3 +12,5 @@ stations.*.local.yaml
 .ops-dev/
 .ops-site.log
 .ops-site.pid
+# superpowers brainstorm 原型目录（不入库）
+.superpowers/
