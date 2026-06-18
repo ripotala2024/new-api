@@ -33,5 +33,12 @@ func Migrations() []string {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_degrade_event_ts ON degrade_event(created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_degrade_event_channel ON degrade_event(channel_id, created_at)`,
+
+		// 增强规则字段（错误码精确匹配 + content 正则 + 优先级）。
+		// 三库兼容：均用 ADD COLUMN ... DEFAULT，不用 ALTER COLUMN；
+		// 旧库重复执行的 "duplicate column" 由 localstore 迁移执行器幂等容忍。
+		`ALTER TABLE degradation_rule ADD COLUMN status_codes  TEXT    NOT NULL DEFAULT ''`,
+		`ALTER TABLE degradation_rule ADD COLUMN message_regex TEXT    NOT NULL DEFAULT ''`,
+		`ALTER TABLE degradation_rule ADD COLUMN priority      INTEGER NOT NULL DEFAULT 100`,
 	}
 }
