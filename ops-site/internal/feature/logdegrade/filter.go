@@ -4,10 +4,12 @@ import "fmt"
 
 // ErrorLog 是从 report.error_logs_recent 拉来的一条错误日志（精简字段）。
 type ErrorLog struct {
-	ID        int64
-	CreatedAt int64 // 秒级 unix
-	ChannelID int64
-	Model     string
+	ID         int64
+	CreatedAt  int64 // 秒级 unix
+	ChannelID  int64
+	Model      string
+	StatusCode int    // 解析自 other.status_code（缺失=0）
+	Content    string // 脱敏错误文本，供正则匹配
 }
 
 // ErrorLogsToProbes 把错误日志序列映射为失败探测点（Success=false）。
