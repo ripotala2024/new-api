@@ -3,6 +3,8 @@ package dashboard
 import (
 	"context"
 	"net/http"
+	"os"
+	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
@@ -13,8 +15,22 @@ import (
 const (
 	aggInterval   = 5 * time.Minute // 聚合频率
 	defaultWindow = 10800           // 错误统计窗口(秒) = 3h，与 channel 页默认一致
-	retainSec     = 7 * 24 * 3600   // 快照保留 7 天
+	retainSec     = 7 * 24 * 3600   // 健康快照保留 7 天
+
+	rollupInterval                = 24 * time.Hour // 天级滚动频率
+	snapshot5minRetainDaysDefault = 14             // 5min 表保留天数
+	dailyRetainDaysDefault        = 180            // 天表保留天数
 )
+
+// envInt 读环境变量整数，缺失或非法回退 def。
+func envInt(key string, def int) int {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
+}
 
 // Feature 实现 shell.Feature，渠道健康总览有状态模块挂到 /f/dashboard/。
 type Feature struct {
@@ -67,8 +83,15 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	// 聚合任务仅在有上游时注册。
 	if up != nil {
 		job := &AggJob{store: store, up: up, windowSec: defaultWindow, retainSec: retainSec, logger: deps.Logger}
+		rollup := &RollupJob{
+			store:          store,
+			retain5minSec:  int64(envInt("OPS_CHQUALITY_SNAPSHOT_5MIN_DAYS", snapshot5minRetainDaysDefault)) * 86400,
+			retainDailySec: int64(envInt("OPS_CHQUALITY_DAILY_DAYS", dailyRetainDaysDefault)) * 86400,
+			logger:         deps.Logger,
+		}
 		f.jobList = []jobs.Job{
 			{Name: "dashboard.aggregate", Interval: aggInterval, Run: func(ctx context.Context) error { return job.runOnce(ctx) }},
+			{Name: "dashboard.rollup_daily", Interval: rollupInterval, Run: func(ctx context.Context) error { return rollup.runOnce(ctx) }},
 		}
 	}
 }
