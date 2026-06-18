@@ -10,6 +10,32 @@ import (
 // topErrorsLimit 是快照中保留的渠道错误明细条数（按错误数降序 Top-N）。
 const topErrorsLimit = 20
 
+// channelCountsTemplate 按渠道聚合 calls+errors 的主站模板。
+// 复用已存在的 dashboard.rank_by_channel（出参 dim_id/dim_name/calls/quota/tokens/errors），
+// 仅取 dim_id→channel_id、calls、errors 三列，避免新增模板。
+const channelCountsTemplate = "dashboard.rank_by_channel"
+
+// AggregateChannelCounts 拉 [fromSec,toSec) 窗口内按渠道的 calls+errors 计数。
+// 成功调用只取聚合计数（不拉明细），用于渠道质量中心采集。
+func AggregateChannelCounts(ctx context.Context, up upstream.Upstream, fromSec, toSec int64) ([]ChannelCount, error) {
+	res, err := up.SQLExec(ctx, channelCountsTemplate, map[string]any{
+		"from_sec": fromSec, "to_sec": toSec, "n": 100,
+	})
+	if err != nil {
+		return nil, err
+	}
+	idx := colIndex(res.Columns)
+	out := make([]ChannelCount, 0, len(res.Rows))
+	for _, row := range res.Rows {
+		out = append(out, ChannelCount{
+			ChannelID: toInt64(cell(row, idx, "dim_id")),
+			Calls:     toInt64(cell(row, idx, "calls")),
+			Errors:    toInt64(cell(row, idx, "errors")),
+		})
+	}
+	return out, nil
+}
+
 // Aggregate 从上游拉渠道列表 + 窗口错误数，聚合为一份健康快照（纯逻辑，便于测试）。
 // windowSec 为错误统计时间窗；ts 为快照时间戳（秒级）。
 func Aggregate(ctx context.Context, up upstream.Upstream, windowSec int, ts int64) (HealthSnapshot, error) {

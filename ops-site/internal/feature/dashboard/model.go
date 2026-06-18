@@ -29,6 +29,29 @@ type HealthSnapshot struct {
 	TopErrors        []ChannelError `json:"top_errors"` // detail_json 反序列化
 }
 
+// ChannelCount 是单渠道在某时间窗的调用与错误计数（渠道质量中心采集用）。
+type ChannelCount struct {
+	ChannelID int64 `json:"channel_id"`
+	Calls     int64 `json:"calls"`
+	Errors    int64 `json:"errors"`
+}
+
+// ChannelDailyRow 是 channel_daily 表一行（按天的渠道计数）。
+type ChannelDailyRow struct {
+	Day       int64 `json:"day"`
+	ChannelID int64 `json:"channel_id"`
+	Calls     int64 `json:"calls"`
+	Errors    int64 `json:"errors"`
+}
+
+// Channel5minRow 是 channel_snapshot_5min 表一行。
+type Channel5minRow struct {
+	TS        int64 `json:"ts"`
+	ChannelID int64 `json:"channel_id"`
+	Calls     int64 `json:"calls"`
+	Errors    int64 `json:"errors"`
+}
+
 // marshalDetail 把渠道级错误明细序列化为 detail_json（D2: otherjson）。
 func marshalDetail(top []ChannelError) string {
 	if len(top) == 0 {
