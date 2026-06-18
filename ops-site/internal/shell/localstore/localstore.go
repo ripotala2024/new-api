@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	_ "github.com/glebarez/go-sqlite" // 注册纯 Go sqlite driver（名为 "sqlite"）
@@ -44,12 +45,22 @@ func (s *Store) DB(ns string, migrations []string) (*sql.DB, error) {
 	}
 	for _, ddl := range migrations {
 		if _, err := db.Exec(ddl); err != nil {
+			// ADD COLUMN 增量迁移在旧库上重复执行会报 "duplicate column name"，属幂等可忽略。
+			if isDuplicateColumnErr(err) {
+				continue
+			}
 			_ = db.Close()
 			return nil, fmt.Errorf("migrate ns %q: %w", ns, err)
 		}
 	}
 	s.dbs[ns] = db
 	return db, nil
+}
+
+// isDuplicateColumnErr 判断是否为 "ALTER TABLE ADD COLUMN 列已存在" 错误。
+// sqlite 报 "duplicate column name: X"，据此容忍幂等增列迁移。
+func isDuplicateColumnErr(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "duplicate column")
 }
 
 // Close 关闭所有命名空间的库句柄。

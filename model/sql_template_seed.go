@@ -1,6 +1,8 @@
 package model
 
 import (
+	"strings"
+
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm/clause"
 )
@@ -73,7 +75,7 @@ func sqlTemplateSeedItems() []SqlTemplate {
 		{
 			Name: "report.error_logs_recent",
 			DbOp: "query",
-			SqlText: "SELECT id, created_at, user_id, username, channel_id, channel_name, model_name, content " +
+			SqlText: "SELECT id, created_at, user_id, username, channel_id, channel_name, model_name, content, other " +
 				"FROM logs WHERE type = 5 AND created_at >= @cutoff_sec " +
 				"AND (@channel_id = 0 OR channel_id = @channel_id) " +
 				"ORDER BY created_at DESC LIMIT @n",
@@ -356,5 +358,32 @@ func SeedSqlTemplates() error {
 			common.SysLog("sql_template seed: " + s.Name + ": " + err.Error())
 		}
 	}
+	reconcileErrorLogsTemplate()
 	return nil
+}
+
+// reconcileErrorLogsTemplate 幂等校准 report.error_logs_recent 模板：
+// 该模板原出参缺 other 列（status_code 藏于 other JSON），ops-site 渠道质量中心需要它。
+// 因 SeedSqlTemplates 用 OnConflict DoNothing 不更新已存在记录，故对这一模板做定向 upsert：
+// 仅当现有 SqlText 不含 "other" 时才更新，避免覆盖管理员手改、且重复执行安全。
+func reconcileErrorLogsTemplate() {
+	const name = "report.error_logs_recent"
+	existing, err := GetSqlTemplateByName(name)
+	if err != nil {
+		return // 不存在则上面的 seed 已按新定义创建，无需校准
+	}
+	if strings.Contains(existing.SqlText, " other ") || strings.Contains(existing.SqlText, ", other") {
+		return // 已含 other 列，幂等返回
+	}
+	for _, s := range sqlTemplateSeedItems() {
+		if s.Name != name {
+			continue
+		}
+		existing.SqlText = s.SqlText
+		existing.ParamsSchema = s.ParamsSchema
+		if err := DB.Save(existing).Error; err != nil {
+			common.SysLog("sql_template reconcile " + name + ": " + err.Error())
+		}
+		return
+	}
 }
