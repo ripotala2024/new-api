@@ -2,6 +2,7 @@ package server
 
 // 分组键（中文展示名直接用作 key，渲染时即标题）。
 const (
+	groupChannel = "渠道"
 	groupMonitor = "监控"
 	groupOps     = "运维"
 	groupTest    = "测试"
@@ -9,12 +10,14 @@ const (
 	groupOther   = "其他"
 )
 
-// featureGroup 是 feature id → 分组键 的映射（spec §2.1 四分组）。
+// featureGroup 是 feature id → 分组键 的映射。
+// 「渠道」组聚合渠道全链路：质量评判 → 健康总览 → 渠道管理 → 降级处置。
 var featureGroup = map[string]string{
-	"dashboard":   groupMonitor,
+	"chquality":   groupChannel,
+	"dashboard":   groupChannel,
+	"channel":     groupChannel,
+	"logdegrade":  groupChannel,
 	"balance":     groupMonitor,
-	"logdegrade":  groupMonitor,
-	"channel":     groupOps,
 	"maintenance": groupOps,
 	"sqltpl":      groupOps,
 	"modeltest":   groupTest,
@@ -26,7 +29,7 @@ var featureGroup = map[string]string{
 
 // groupOrderMap 决定分组在侧栏的先后；未知组落最后。
 var groupOrderMap = map[string]int{
-	groupMonitor: 1, groupOps: 2, groupTest: 3, groupEntry: 4, groupOther: 5,
+	groupChannel: 1, groupMonitor: 2, groupOps: 3, groupTest: 4, groupEntry: 5, groupOther: 6,
 }
 
 // groupOf 返回 feature 的分组键，未登记的落「其他」。

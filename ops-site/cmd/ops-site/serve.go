@@ -36,20 +36,27 @@ import (
 )
 
 // allFeatures 返回所有可用功能模块。P1 起在此登记。
+// 注：导航分组见 internal/shell/server/group.go；组内按此处挂载序展示。
+// 「渠道」组按全链路排列：质量评判 → 健康总览 → 渠道管理 → 降级处置。
 func allFeatures() []shell.Feature {
 	return []shell.Feature{
+		// 渠道全链路
+		chquality.NewFeature(),
+		dashboard.NewFeature(),
 		channel.NewFeature(),
-		report.NewFeature(),
+		logdegrade.NewFeature(),
+		// 监控
+		balance.NewFeature(),
+		// 运维
 		sqltpl.NewFeature(),
 		maintenance.NewFeature(),
+		// 测试
 		modeltest.NewFeature(),
-		portal.NewFeature(),
-		balance.NewFeature(),
-		logdegrade.NewFeature(),
 		alert.NewFeature(),
-		dashboard.NewFeature(),
 		benchmark.NewFeature(),
-		chquality.NewFeature(),
+		// 入口
+		portal.NewFeature(),
+		report.NewFeature(),
 	}
 }
 

@@ -52,15 +52,15 @@ func TestNavAPIGroupsFeatures(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&groups); err != nil {
 		t.Fatal(err)
 	}
-	// channel→运维(2)、balance→监控(1)、report→入口(4)，按 order 升序：监控/运维/入口。
+	// channel→渠道(1)、balance→监控(2)、report→入口(5)，按 order 升序：渠道/监控/入口。
 	if len(groups) != 3 {
 		t.Fatalf("groups len = %d, want 3", len(groups))
 	}
-	if groups[0].Group != "监控" || groups[0].Items[0].ID != "balance" {
-		t.Errorf("groups[0] = %+v, want 监控/balance", groups[0])
+	if groups[0].Group != "渠道" || groups[0].Items[0].ID != "channel" {
+		t.Errorf("groups[0] = %+v, want 渠道/channel", groups[0])
 	}
-	if groups[1].Group != "运维" || groups[1].Items[0].ID != "channel" {
-		t.Errorf("groups[1] = %+v, want 运维/channel", groups[1])
+	if groups[1].Group != "监控" || groups[1].Items[0].ID != "balance" {
+		t.Errorf("groups[1] = %+v, want 监控/balance", groups[1])
 	}
 	if groups[2].Group != "入口" || groups[2].Items[0].ID != "report" {
 		t.Errorf("groups[2] = %+v, want 入口/report", groups[2])
