@@ -31,14 +31,17 @@ func (h *Handler) nowSec() int64 {
 }
 
 type ruleReq struct {
-	Name        string `json:"name"`
-	Type        string `json:"type"`
-	ChannelID   int64  `json:"channel_id"`
-	FailCount   int    `json:"fail_count"`
-	WindowSec   int    `json:"window_sec"`
-	WindowCount int    `json:"window_count"`
-	Action      string `json:"action"`
-	Enabled     bool   `json:"enabled"`
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	ChannelID    int64  `json:"channel_id"`
+	FailCount    int    `json:"fail_count"`
+	WindowSec    int    `json:"window_sec"`
+	WindowCount  int    `json:"window_count"`
+	Action       string `json:"action"`
+	Enabled      bool   `json:"enabled"`
+	StatusCodes  string `json:"status_codes"`
+	MessageRegex string `json:"message_regex"`
+	Priority     int    `json:"priority"`
 }
 
 func (r ruleReq) toRule(id int64) Rule {
@@ -46,6 +49,7 @@ func (r ruleReq) toRule(id int64) Rule {
 		ID: id, Name: r.Name, Type: r.Type, ChannelID: r.ChannelID,
 		FailCount: r.FailCount, WindowSec: r.WindowSec, WindowCount: r.WindowCount,
 		Action: r.Action, Enabled: r.Enabled,
+		StatusCodes: r.StatusCodes, MessageRegex: r.MessageRegex, Priority: r.Priority,
 	}
 }
 

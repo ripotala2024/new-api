@@ -48,3 +48,19 @@ func TestValidateRule(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateRuleRejectsBadRegex(t *testing.T) {
+	r := Rule{Name: "x", Type: TypeCodeRegexWindow, StatusCodes: "429",
+		MessageRegex: "(unclosed", WindowSec: 300, WindowCount: 1, Action: ActionDisableNotify}
+	if err := ValidateRule(r); err == nil {
+		t.Fatal("非法正则应被拒绝")
+	}
+}
+
+func TestValidateRuleCodeRegexWindow(t *testing.T) {
+	r := Rule{Name: "429", Type: TypeCodeRegexWindow, StatusCodes: "429",
+		WindowSec: 300, WindowCount: 3, Action: ActionDisableNotify}
+	if err := ValidateRule(r); err != nil {
+		t.Fatalf("合法规则不应报错: %v", err)
+	}
+}
