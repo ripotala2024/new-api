@@ -55,8 +55,8 @@ func (j *DegradeJob) runOnce(ctx context.Context) error {
 			continue
 		}
 		for _, ch := range distinctChannels(logs, rule.ChannelID) {
-			probes := ErrorLogsToProbes(FilterByChannel(logs, ch))
-			hit, err := j.evaluate(rule, ch, probes, windowStart)
+			chLogs := FilterByChannel(logs, ch)
+			hit, err := j.evaluate(rule, ch, chLogs, windowStart)
 			if err != nil {
 				if j.logger != nil {
 					j.logger.Warn("logdegrade evaluate failed", "rule", rule.Name, "channel", ch, "err", err)
@@ -77,19 +77,25 @@ func (j *DegradeJob) runOnce(ctx context.Context) error {
 
 // cutoffFor 返回拉日志的 cutoff 秒级；windowStart 仅 window 规则有意义。
 func (j *DegradeJob) cutoffFor(rule Rule, now int64) (cutoff, windowStart int64) {
-	if rule.Type == TypeWindowFailCount && rule.WindowSec > 0 {
-		ws := now - int64(rule.WindowSec)
-		return ws, ws
+	switch rule.Type {
+	case TypeWindowFailCount, TypeCodeRegexWindow:
+		if rule.WindowSec > 0 {
+			ws := now - int64(rule.WindowSec)
+			return ws, ws
+		}
 	}
 	return now - consecutiveLookback, 0
 }
 
-func (j *DegradeJob) evaluate(rule Rule, ch int64, probes []Probe, windowStart int64) (*RuleHit, error) {
+// evaluate 按规则类型分流：consecutive/window 走 Probe 转换；code_regex_window 直接吃 ErrorLog。
+func (j *DegradeJob) evaluate(rule Rule, ch int64, chLogs []ErrorLog, windowStart int64) (*RuleHit, error) {
 	switch rule.Type {
 	case TypeConsecutiveFail:
-		return EvaluateConsecutiveFail(rule, ch, probes)
+		return EvaluateConsecutiveFail(rule, ch, ErrorLogsToProbes(chLogs))
 	case TypeWindowFailCount:
-		return EvaluateWindowFailCount(rule, ch, probes, windowStart)
+		return EvaluateWindowFailCount(rule, ch, ErrorLogsToProbes(chLogs), windowStart)
+	case TypeCodeRegexWindow:
+		return EvaluateCodeRegexWindow(rule, ch, chLogs)
 	default:
 		return nil, fmt.Errorf("unknown rule type: %s", rule.Type)
 	}
@@ -110,7 +116,7 @@ func (j *DegradeJob) handleHit(ctx context.Context, hit RuleHit, now int64) {
 		return // 审计失败则不继续处置（audit-first）
 	}
 
-	if hit.Action == ActionDisable && j.up != nil {
+	if (hit.Action == ActionDisable || hit.Action == ActionDisableNotify) && j.up != nil {
 		if err := j.up.DisableChannel(ctx, int(hit.ChannelID)); err != nil && j.logger != nil {
 			j.logger.Warn("logdegrade disable channel failed", "channel", hit.ChannelID, "err", err)
 		}

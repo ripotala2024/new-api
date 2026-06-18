@@ -167,3 +167,33 @@ func TestFetchErrorLogsParsesStatusCode(t *testing.T) {
 		t.Fatalf("解析错误: %+v", logs[0])
 	}
 }
+
+func TestRunOnceCodeRegexWindowDisables(t *testing.T) {
+	s := NewStore(newTestDB(t))
+	ctx := context.Background()
+	_, _ = s.CreateRule(ctx, Rule{Name: "429", Type: TypeCodeRegexWindow,
+		StatusCodes: "429", WindowSec: 300, WindowCount: 2, Action: ActionDisableNotify, Enabled: true})
+	up := &fakeUpstream{
+		cols: []string{"id", "created_at", "channel_id", "model_name", "content", "other"},
+		rows: [][]any{
+			{int64(1), int64(900), int64(42), "m", "rate", `{"status_code":429}`},
+			{int64(2), int64(950), int64(42), "m", "rate", `{"status_code":429}`},
+			{int64(3), int64(960), int64(42), "m", "x", `{"status_code":503}`}, // 不匹配码
+		},
+	}
+	spy := &spyNotify{}
+	job := &DegradeJob{store: s, up: up, notify: spy, now: func() int64 { return 1000 }}
+	if err := job.runOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(up.disabled) != 1 || up.disabled[0] != 42 {
+		t.Fatalf("应禁用渠道 42, 得 %+v", up.disabled)
+	}
+	if spy.count != 1 {
+		t.Fatalf("disable_notify 应发通知 1 次, 得 %d", spy.count)
+	}
+	events, _ := s.ListEvents(ctx, 10)
+	if len(events) != 1 || events[0].ActualValue != 2 {
+		t.Fatalf("应写 1 条命中事件(累计2): %+v", events)
+	}
+}
