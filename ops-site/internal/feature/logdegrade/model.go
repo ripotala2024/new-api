@@ -4,13 +4,15 @@ package logdegrade
 const (
 	TypeConsecutiveFail = "consecutive_fail"
 	TypeWindowFailCount = "window_fail_count"
+	TypeCodeRegexWindow = "code_regex_window" // 错误码精确匹配 ∧ content 正则，窗口累计 N 次
 )
 
 // Action 常量。
 const (
-	ActionDisable = "disable"
-	ActionAlert   = "alert"
-	ActionNoop    = "noop"
+	ActionDisable       = "disable"
+	ActionAlert         = "alert"
+	ActionNoop          = "noop"
+	ActionDisableNotify = "disable_notify" // 禁用渠道 + 必发通知（区别于纯 disable）
 )
 
 // Rule 是降级规则。channel_id=0 表示对所有渠道生效。
@@ -25,6 +27,11 @@ type Rule struct {
 	Action      string
 	Enabled     bool
 	CreatedAt   int64
+
+	// 增强字段（code_regex_window 用）。
+	StatusCodes  string // 错误码精确匹配，逗号分隔/范围串，如 "429" 或 "500-599"；空=不限
+	MessageRegex string // content 正则(RE2)；空=不限
+	Priority     int    // 小=先；多规则按此升序，先命中先执行
 }
 
 // Probe 是评估器输入的一次"探测点"。
