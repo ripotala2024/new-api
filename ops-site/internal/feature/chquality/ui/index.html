@@ -1,1 +1,220 @@
-<!doctype html><meta charset="utf-8"><title>渠道质量中心</title><h1>渠道质量中心</h1>
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>渠道质量中心 · ops-site</title>
+<link rel="stylesheet" href="/static/shell.css">
+<style>
+.q-bar{display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap;}
+.q-seg{display:inline-flex;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;}
+.q-seg button{border:0;background:#fff;padding:7px 14px;font-size:13px;font-family:inherit;cursor:pointer;color:#475569;}
+.q-seg button.on{background:#2563eb;color:#fff;}
+.q-bar input[type=date]{padding:7px 10px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;font-family:inherit;}
+.q-src{font-size:12px;color:#64748b;margin-left:auto;}
+.q-src b{color:#2563eb;}
+.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px;}
+.kpi{background:#fff;border:1px solid #eef2f7;border-radius:12px;padding:16px 18px;}
+.kpi .v{font-size:26px;font-weight:600;font-variant-numeric:tabular-nums;}
+.kpi .l{font-size:12px;color:#64748b;margin-top:4px;}
+.kpi.red .v{color:#dc2626;}.kpi.green .v{color:#16a34a;}.kpi.blue .v{color:#2563eb;}
+.layout{display:grid;grid-template-columns:1fr;gap:16px;}
+.layout.drill{grid-template-columns:1fr 380px;}
+.rate-bar{display:inline-block;height:8px;border-radius:4px;vertical-align:middle;margin-right:6px;min-width:2px;}
+tr.q-row{cursor:pointer;}tr.q-row:hover{background:#f8fafc;}tr.q-row.sel{background:#eff6ff;}
+.spark{display:inline-flex;align-items:flex-end;gap:1px;height:20px;}
+.spark i{width:3px;background:#cbd5e1;border-radius:1px;display:inline-block;}
+.spark i.hi{background:#dc2626;}.spark i.mid{background:#f59e0b;}
+.panel{background:#fff;border:1px solid #eef2f7;border-radius:12px;padding:16px;align-self:start;position:sticky;top:16px;max-height:calc(100vh - 32px);overflow:auto;}
+.panel h3{font-size:14px;margin:0 0 4px;}
+.panel .sub{font-size:12px;color:#94a3b8;margin-bottom:12px;}
+.panel .sec{font-size:12px;font-weight:600;color:#475569;margin:14px 0 6px;text-transform:uppercase;letter-spacing:.04em;}
+.panel .logln{font-size:12px;border-bottom:1px solid #f1f5f9;padding:6px 0;}
+.panel .logln .meta{color:#94a3b8;}
+.panel .logln .code{font-weight:600;}
+.close-x{float:right;cursor:pointer;color:#94a3b8;font-size:18px;line-height:1;}
+.mini-empty{font-size:12px;color:#94a3b8;padding:8px 0;}
+.err-tip{font-size:12px;color:#dc2626;padding:8px 0;}
+</style>
+</head>
+<body class="ops-shell">
+<main class="ops-main">
+  <div class="ops-page-title">渠道质量中心</div>
+  <div class="ops-page-sub">按区间错误率排行 · 本地快照优先、超期回源主站 · 点击渠道钻取错误日志/趋势/降级事件</div>
+
+  <div class="q-bar">
+    <div class="q-seg" id="rangeSeg">
+      <button data-r="today" class="on" onclick="pickRange(this)">今天</button>
+      <button data-r="7d" onclick="pickRange(this)">7天</button>
+      <button data-r="30d" onclick="pickRange(this)">30天</button>
+      <button data-r="custom" onclick="pickRange(this)">自定义</button>
+    </div>
+    <span id="customWrap" style="display:none;gap:6px;align-items:center;">
+      <input type="date" id="cFrom"> <span style="color:#94a3b8">~</span> <input type="date" id="cTo">
+      <button class="ops-btn ops-btn-sm" onclick="reload()">应用</button>
+    </span>
+    <button class="ops-btn ops-btn-sm" onclick="reload()">↻ 刷新</button>
+    <span class="q-src" id="srcLabel"></span>
+  </div>
+
+  <div class="kpis" id="kpis"></div>
+
+  <div class="layout" id="layout">
+    <div class="ops-card">
+      <div id="grid"><div class="ops-empty">加载中…</div></div>
+    </div>
+    <div class="panel" id="panel" style="display:none"></div>
+  </div>
+</main>
+
+<div class="ops-toast" id="toast"></div>
+
+<script src="/static/shell-nav.js"></script>
+<script>
+window.OPS_ACTIVE = 'chquality';
+const P = '/f/chquality';
+const LD = '/f/logdegrade';
+const HIGH = 0.10, HEALTHY = 0.01;
+const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let range = 'today', selChannel = null;
+
+function toast(msg){ const t=document.getElementById('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'),2200); }
+function fmtPct(r){ return (r*100).toFixed(2)+'%'; }
+function fmtTime(sec){ if(!sec)return '—'; return new Date(sec*1000).toLocaleString('zh-CN',{hour12:false}); }
+function rateColor(r){ return r>=HIGH?'#dc2626':r>=HEALTHY?'#f59e0b':'#16a34a'; }
+function srcText(s){ return s==='local'?'本地快照':'主站实时'; }
+
+function pickRange(el){
+  document.querySelectorAll('#rangeSeg button').forEach(b=>b.classList.remove('on'));
+  el.classList.add('on');
+  range = el.dataset.r;
+  document.getElementById('customWrap').style.display = range==='custom' ? 'inline-flex' : 'none';
+  if(range!=='custom') reload();
+}
+
+// 区间 query 串：today/7d/30d 用 range；custom 用 from/to(秒)。
+function rangeQuery(){
+  if(range==='custom'){
+    const f=document.getElementById('cFrom').value, t=document.getElementById('cTo').value;
+    if(!f||!t){ return 'range=today'; }
+    const from=Math.floor(new Date(f+'T00:00:00').getTime()/1000);
+    const to=Math.floor(new Date(t+'T23:59:59').getTime()/1000);
+    return `range=custom&from=${from}&to=${to}`;
+  }
+  return 'range='+range;
+}
+
+async function reload(){
+  const q = rangeQuery();
+  loadKPI(q);
+  loadRank(q);
+}
+
+async function loadKPI(q){
+  const box=document.getElementById('kpis');
+  try{
+    const r=await fetch(`${P}/api/kpi?${q}`); const d=await r.json();
+    box.innerHTML = `
+      <div class="kpi blue"><div class="v">${fmtPct(d.avg_error_rate||0)}</div><div class="l">平均错误率</div></div>
+      <div class="kpi red"><div class="v">${d.high_risk||0}</div><div class="l">高风险渠道 (≥10%)</div></div>
+      <div class="kpi green"><div class="v">${d.healthy||0}</div><div class="l">健康渠道 (&lt;1%)</div></div>`;
+    document.getElementById('srcLabel').innerHTML = '数据源：<b>'+srcText(d.source)+'</b>';
+  }catch(e){ box.innerHTML='<div class="kpi"><div class="l err-tip">KPI 加载失败</div></div>'; }
+}
+
+function spark(pts){
+  if(!pts||!pts.length) return '<span class="mini-empty">—</span>';
+  const max=Math.max(...pts.map(p=>p.error_rate),HEALTHY);
+  const bars=pts.map(p=>{
+    const h=Math.max(2,Math.round((p.error_rate/max)*20));
+    const cls=p.error_rate>=HIGH?'hi':p.error_rate>=HEALTHY?'mid':'';
+    return `<i class="${cls}" style="height:${h}px"></i>`;
+  }).join('');
+  return `<span class="spark">${bars}</span>`;
+}
+
+async function loadRank(q){
+  const g=document.getElementById('grid'); g.innerHTML='<div class="ops-empty">加载中…</div>';
+  try{
+    const r=await fetch(`${P}/api/rank?${q}`); const d=await r.json();
+    const rows=d.rows||[];
+    if(!rows.length){ g.innerHTML='<div class="ops-empty">该区间暂无渠道数据</div>'; return; }
+    g.innerHTML=`<table><thead><tr>
+      <th>渠道</th><th>错误率</th><th style="text-align:right">调用</th><th style="text-align:right">错误</th><th>状态</th><th></th>
+    </tr></thead><tbody>${rows.map(rowHtml).join('')}</tbody></table>`;
+  }catch(e){ g.innerHTML='<div class="ops-empty err-tip">排行加载失败，请刷新重试</div>'; }
+}
+
+function statusBadge(r){
+  if(r>=HIGH) return '<span class="ops-badge ops-badge-red">高风险</span>';
+  if(r>=HEALTHY) return '<span class="ops-badge ops-badge-yellow">关注</span>';
+  return '<span class="ops-badge ops-badge-green">健康</span>';
+}
+
+function rowHtml(row){
+  const w=Math.max(2,Math.min(120,Math.round(row.error_rate*600)));
+  return `<tr class="q-row${selChannel===row.channel_id?' sel':''}" data-id="${row.channel_id}" onclick="openDrill(${row.channel_id})">
+    <td style="font-weight:500">#${row.channel_id}</td>
+    <td><span class="rate-bar" style="width:${w}px;background:${rateColor(row.error_rate)}"></span><span style="font-variant-numeric:tabular-nums">${fmtPct(row.error_rate)}</span></td>
+    <td style="text-align:right;font-variant-numeric:tabular-nums">${row.calls}</td>
+    <td style="text-align:right;font-variant-numeric:tabular-nums">${row.errors}</td>
+    <td>${statusBadge(row.error_rate)}</td>
+    <td><button class="ops-btn ops-btn-sm" onclick="event.stopPropagation();goRule(${row.channel_id})">去配规则</button></td>
+  </tr>`;
+}
+
+function goRule(id){ window.location = `${LD}/?channel=${id}`; }
+
+async function openDrill(id){
+  selChannel=id;
+  document.querySelectorAll('tr.q-row').forEach(t=>t.classList.toggle('sel', +t.dataset.id===id));
+  document.getElementById('layout').classList.add('drill');
+  const p=document.getElementById('panel');
+  p.style.display='block';
+  p.innerHTML=`<span class="close-x" onclick="closeDrill()">×</span>
+    <h3>渠道 #${id}</h3><div class="sub">钻取：错误日志 · 趋势 · 降级事件</div>
+    <div id="d_trend"><div class="sec">近期趋势</div><div class="mini-empty">加载中…</div></div>
+    <div id="d_events"><div class="sec">命中降级事件</div><div class="mini-empty">加载中…</div></div>
+    <div id="d_logs"><div class="sec">原始错误日志（主站实时）</div><div class="mini-empty">加载中…</div></div>
+    <div style="margin-top:14px"><button class="ops-btn ops-btn-primary ops-btn-sm" onclick="goRule(${id})">为该渠道配置降级规则 →</button></div>`;
+  const q=rangeQuery();
+  // 三端点并发拉取，各自局部降级。
+  fetch(`${P}/api/channel/${id}/trend?${q}`).then(r=>r.json()).then(renderTrend).catch(()=>failSec('d_trend','趋势加载失败'));
+  fetch(`${P}/api/channel/${id}/events`).then(r=>r.json()).then(renderEvents).catch(()=>failSec('d_events','事件加载失败'));
+  fetch(`${P}/api/channel/${id}/logs?n=30`).then(r=>{if(!r.ok)throw 0;return r.json();}).then(renderLogs).catch(()=>failSec('d_logs','日志加载失败（上游不可用）'));
+}
+function failSec(secId,msg){ const el=document.getElementById(secId); if(el){ const h=el.querySelector('.sec').outerHTML; el.innerHTML=h+`<div class="err-tip">${msg}</div>`; } }
+function closeDrill(){ selChannel=null; document.getElementById('layout').classList.remove('drill'); document.getElementById('panel').style.display='none'; document.querySelectorAll('tr.q-row').forEach(t=>t.classList.remove('sel')); }
+
+function renderTrend(pts){
+  const el=document.getElementById('d_trend'); if(!el)return;
+  pts=pts||[];
+  const body = pts.length ? `${spark(pts)}<div class="mini-empty">最新 ${fmtPct(pts[pts.length-1].error_rate)} · ${pts.length} 天</div>`
+    : '<div class="mini-empty">该区间无天级数据</div>';
+  el.innerHTML=`<div class="sec">近期趋势</div>${body}`;
+}
+function renderEvents(evts){
+  const el=document.getElementById('d_events'); if(!el)return;
+  evts=evts||[];
+  if(!evts.length){ el.innerHTML='<div class="sec">命中降级事件</div><div class="mini-empty">无降级事件</div>'; return; }
+  const rows=evts.map(e=>`<div class="logln"><span class="code">${esc(e.rule_name)}</span> · ${esc(e.action)}
+    <div class="meta">${fmtTime(e.created_at)} · 实际 ${e.actual_value}/阈值 ${e.threshold}</div></div>`).join('');
+  el.innerHTML=`<div class="sec">命中降级事件</div>${rows}`;
+}
+function renderLogs(logs){
+  const el=document.getElementById('d_logs'); if(!el)return;
+  logs=logs||[];
+  if(!logs.length){ el.innerHTML='<div class="sec">原始错误日志（主站实时）</div><div class="mini-empty">近 24h 无错误日志</div>'; return; }
+  const rows=logs.map(l=>{
+    let code=''; try{ const o=l.other?JSON.parse(l.other):null; if(o&&o.status_code)code=o.status_code; }catch(e){}
+    return `<div class="logln"><span class="code">${code?('HTTP '+code+' · '):''}${esc(l.model_name||'')}</span>
+      <div>${esc((l.content||'').slice(0,140))}</div>
+      <div class="meta">${fmtTime(l.created_at)}</div></div>`;
+  }).join('');
+  el.innerHTML=`<div class="sec">原始错误日志（主站实时）</div>${rows}`;
+}
+
+reload();
+</script>
+</body>
+</html>
