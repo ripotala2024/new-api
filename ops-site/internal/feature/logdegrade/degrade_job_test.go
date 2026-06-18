@@ -151,3 +151,19 @@ func TestDegradeJob_FetchErrorIsolated(t *testing.T) {
 		t.Fatalf("fetch error should be isolated, got %v", err)
 	}
 }
+
+func TestFetchErrorLogsParsesStatusCode(t *testing.T) {
+	up := &fakeUpstream{
+		cols: []string{"id", "created_at", "channel_id", "model_name", "content", "other"},
+		rows: [][]any{
+			{int64(1), int64(1000), int64(42), "gpt-4", "rate limit", `{"status_code":429}`},
+		},
+	}
+	logs, err := FetchErrorLogs(context.Background(), up, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if logs[0].StatusCode != 429 || logs[0].Content != "rate limit" {
+		t.Fatalf("解析错误: %+v", logs[0])
+	}
+}

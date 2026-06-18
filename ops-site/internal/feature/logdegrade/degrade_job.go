@@ -140,13 +140,30 @@ func FetchErrorLogs(ctx context.Context, up upstream.Upstream, cutoff, channelID
 	out := make([]ErrorLog, 0, len(res.Rows))
 	for _, row := range res.Rows {
 		out = append(out, ErrorLog{
-			ID:        toInt64(at(row, idx["id"])),
-			CreatedAt: toInt64(at(row, idx["created_at"])),
-			ChannelID: toInt64(at(row, idx["channel_id"])),
-			Model:     toStr(at(row, idx["model_name"])),
+			ID:         toInt64(at(row, idx["id"])),
+			CreatedAt:  toInt64(at(row, idx["created_at"])),
+			ChannelID:  toInt64(at(row, idx["channel_id"])),
+			Model:      toStr(at(row, idx["model_name"])),
+			Content:    toStr(at(row, idx["content"])),
+			StatusCode: parseStatusFromOther(toStr(at(row, idx["other"]))),
 		})
 	}
 	return out, nil
+}
+
+// parseStatusFromOther 从 logs.other 的 JSON 文本里解析 status_code（Go 端解析，DB 零 JSON 函数）。
+// 缺列/空串/非法 JSON 均返回 0，向后兼容无 other 列的旧模板。
+func parseStatusFromOther(otherJSON string) int {
+	if otherJSON == "" {
+		return 0
+	}
+	var m struct {
+		StatusCode int `json:"status_code"`
+	}
+	if err := json.Unmarshal([]byte(otherJSON), &m); err != nil {
+		return 0
+	}
+	return m.StatusCode
 }
 
 func (j *DegradeJob) nowSec() int64 {
