@@ -173,22 +173,26 @@ func (h *Handler) Explain(w http.ResponseWriter, r *http.Request) {
 	if h.dryRunFetch != nil {
 		now := h.nowSec()
 		var cutoff, windowStart int64
-		if rule.Type == TypeWindowFailCount {
+		switch rule.Type {
+		case TypeWindowFailCount, TypeCodeRegexWindow:
 			cutoff = now - int64(rule.WindowSec)
 			windowStart = cutoff
-		} else {
+		default:
 			cutoff = now - consecutiveLookback
 		}
 		logs, err := h.dryRunFetch(r.Context(), cutoff, rule.ChannelID)
 		if err == nil {
 			var hitChannels []int64
 			for _, ch := range distinctChannels(logs, rule.ChannelID) {
-				probes := ErrorLogsToProbes(FilterByChannel(logs, ch))
+				chLogs := FilterByChannel(logs, ch)
 				var hit *RuleHit
-				if rule.Type == TypeConsecutiveFail {
-					hit, _ = EvaluateConsecutiveFail(rule, ch, probes)
-				} else {
-					hit, _ = EvaluateWindowFailCount(rule, ch, probes, windowStart)
+				switch rule.Type {
+				case TypeConsecutiveFail:
+					hit, _ = EvaluateConsecutiveFail(rule, ch, ErrorLogsToProbes(chLogs))
+				case TypeCodeRegexWindow:
+					hit, _ = EvaluateCodeRegexWindow(rule, ch, chLogs)
+				default:
+					hit, _ = EvaluateWindowFailCount(rule, ch, ErrorLogsToProbes(chLogs), windowStart)
 				}
 				if hit != nil {
 					hitChannels = append(hitChannels, ch)
