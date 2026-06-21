@@ -113,7 +113,13 @@ class NewAPIClient:
             json={"username": username, "password": password},
             timeout=10,
         )
-        return self._check(resp, f"登录用户 {username!r}")
+        data = self._check(resp, f"登录用户 {username!r}")
+        # 新版 new-api 鉴权要求需登录的接口额外携带 New-Api-User header
+        # （值为当前登录用户 id），仅靠 session cookie 会被拒为 Unauthorized。
+        uid = (data.get("data") or {}).get("id")
+        if uid is not None:
+            self.session.headers["New-Api-User"] = str(uid)
+        return data
 
     # ---- 用户管理（需要 admin session） ----
     def create_user(self, username: str, password: str) -> None:
@@ -131,7 +137,31 @@ class NewAPIClient:
             timeout=10,
         )
         data = self._check(resp, f"搜索用户 {keyword!r}")
-        return data.get("data", [])
+        # 新版后端返回分页结构 {data:{items:[...]}}，旧版直接返回 {data:[...]}
+        payload = data.get("data", [])
+        if isinstance(payload, dict):
+            return payload.get("items", [])
+        return payload
+
+    def set_user_group(self, user_id: int, group: str, username: str, display_name: str) -> None:
+        """通过 PUT /api/user/ 修改用户分组。
+
+        CreateUser 接口会丢弃 group 字段（新用户固定 default 分组），
+        而 relay 路由按用户分组选渠道，所以需单独更新分组。
+        注意：后端 Edit 会更新 username/display_name/group/tag/remark，
+        因此必须回传完整 username/display_name，否则会被清空导致无法登录。
+        """
+        resp = self.session.put(
+            self._url("/api/user/"),
+            json={
+                "id":           user_id,
+                "username":     username,
+                "display_name": display_name,
+                "group":        group,
+            },
+            timeout=10,
+        )
+        self._check(resp, f"设置用户 {user_id} 分组为 {group!r}")
 
     def manage_user(self, user_id: int, action: str, value: int = 0, mode: str = "override") -> None:
         resp = self.session.post(
@@ -140,6 +170,21 @@ class NewAPIClient:
             timeout=10,
         )
         self._check(resp, f"管理用户 {user_id} action={action!r}")
+
+    def set_user_quota(self, user_id: int, target: int) -> None:
+        """把用户额度精确设为 target。
+
+        关键：后端 add_quota 的 override 模式只更新 DB、不刷新 Redis 缓存，
+        relay 计费读缓存会看到旧值（新用户为 0）导致“额度不足”。
+        add/subtract 模式走 IncreaseUserQuota/DecreaseUserQuota(..., true)
+        会同步刷新缓存，故这里用差值方式调整到目标值。
+        """
+        current = self.get_user(user_id)["quota"]
+        delta = target - current
+        if delta > 0:
+            self.manage_user(user_id, "add_quota", value=delta, mode="add")
+        elif delta < 0:
+            self.manage_user(user_id, "add_quota", value=-delta, mode="subtract")
 
     def get_user(self, user_id: int) -> dict:
         resp = self.session.get(self._url(f"/api/user/{user_id}"), timeout=10)
@@ -155,7 +200,11 @@ class NewAPIClient:
 
     # ---- Token 管理（需要目标用户 session） ----
     def create_token(self, name: str) -> dict:
-        """在当前 session 用户下创建 API token"""
+        """在当前 session 用户下创建 API token。
+
+        新版后端 AddToken 创建成功只返回 {success:true}，不回传 key；
+        需再查列表拿到 token id，再调 /:id/key 取完整 key。
+        """
         resp = self.session.post(
             self._url("/api/token/"),
             json={
@@ -166,7 +215,29 @@ class NewAPIClient:
             },
             timeout=10,
         )
-        return self._check(resp, f"创建 token {name!r}")["data"]
+        self._check(resp, f"创建 token {name!r}")
+
+        # 查列表定位刚建的 token id
+        list_resp = self.session.get(
+            self._url("/api/token/"),
+            params={"p": 0, "page_size": 100},
+            timeout=10,
+        )
+        list_data = self._check(list_resp, "获取 token 列表")
+        payload = list_data.get("data", [])
+        items = payload.get("items", []) if isinstance(payload, dict) else payload
+        match = [t for t in items if t.get("name") == name]
+        if not match:
+            raise RuntimeError(f"创建后未在列表中找到 token {name!r}")
+        token_id = match[0]["id"]
+
+        # 取完整 key（列表里的 key 是打码的）
+        key_resp = self.session.post(
+            self._url(f"/api/token/{token_id}/key"),
+            timeout=10,
+        )
+        key_data = self._check(key_resp, f"获取 token {token_id} 的 key")
+        return {"key": (key_data.get("data") or {}).get("key", "")}
 
     # ---- Relay 请求（使用 Bearer token，独立 session 避免 cookie 干扰） ----
     def relay_chat(self, api_key: str, model: str, max_tokens: int) -> dict:
@@ -218,7 +289,8 @@ def run_test(args):
 
     # ---- Step 2: 创建测试用户 ----
     banner("Step 2: 创建测试用户")
-    test_username = f"__overdraft_test_{uuid.uuid4().hex[:8]}"
+    # Username/DisplayName 后端限制 max=20 字符，前缀须短
+    test_username = f"ovd_{uuid.uuid4().hex[:8]}"
     test_password = f"Test@{uuid.uuid4().hex[:8]}"
     user_id       = None
 
@@ -233,6 +305,11 @@ def run_test(args):
             sys.exit(1)
         user_id = match[0]["id"]
         ok(f"用户 ID: {user_id}")
+
+        # 设置分组（default 分组通常没有渠道，需指定一个有可用渠道的分组）
+        if args.group:
+            client.set_user_group(user_id, args.group, test_username, test_username)
+            ok(f"用户分组已设为: {args.group!r}")
     except RuntimeError as e:
         err(str(e))
         sys.exit(1)
@@ -248,7 +325,7 @@ def run_test(args):
     # ---- Step 3: 设置额度 ----
     banner("Step 3: 设置测试额度")
     try:
-        client.manage_user(user_id, "add_quota", value=args.quota, mode="override")
+        client.set_user_quota(user_id, args.quota)
         user_info = client.get_user(user_id)
         initial_quota = user_info["quota"]
         ok(f"初始 quota = {initial_quota:,}")
@@ -284,10 +361,11 @@ def run_test(args):
             ok("预热成功，渠道可用")
         elif warmup["status"] == 403:
             body = warmup.get("body", {})
+            # 始终打印完整 body，避免关键词误判把真实原因吞掉
+            err(f"预热被拒绝（403）: {json.dumps(body, ensure_ascii=False)}")
             if "insufficient" in json.dumps(body).lower() or "额度" in json.dumps(body):
-                err("预热后 quota 已不足，请增大 --quota 值")
+                info("看起来是额度不足，请增大 --quota 值")
             else:
-                err(f"预热被拒绝（403）: {body}")
                 info("可能原因：模型名称错误、渠道未配置、Token 无效")
                 info("跳过可加 --skip-warmup，但这样竞态测试可能全部因渠道错误而退款，导致假 PASS")
             cleanup()
@@ -302,7 +380,7 @@ def run_test(args):
     banner("Step 6: 发起并发请求")
     try:
         # 重置 quota（消除预热消耗）
-        client.manage_user(user_id, "add_quota", value=args.quota, mode="override")
+        client.set_user_quota(user_id, args.quota)
         before = client.get_user(user_id)["quota"]
         info(f"并发前 quota = {before:,}")
     except RuntimeError as e:
@@ -408,6 +486,8 @@ def main():
                    help="管理员密码 (或设置 $NEWAPI_ADMIN_PASS)")
     p.add_argument("--model",       default="gpt-3.5-turbo",
                    help="测试使用的模型 (默认: %(default)s)")
+    p.add_argument("--group",       default="",
+                   help="测试用户分组 (default 分组通常无渠道，需指定有可用渠道的分组)")
     p.add_argument("--concurrency", type=int, default=20,
                    help="并发请求数 (默认: %(default)s)")
     p.add_argument("--quota",       type=int, default=500_000,
