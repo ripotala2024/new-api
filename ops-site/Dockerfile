@@ -4,11 +4,13 @@
 # ============================================================
 FROM golang:alpine AS builder
 
+ARG TARGETARCH=amd64
+
 ENV GOPROXY=https://goproxy.cn,direct \
     GO111MODULE=on \
     CGO_ENABLED=0 \
     GOOS=linux \
-    GOARCH=amd64
+    GOARCH=${TARGETARCH}
 
 WORKDIR /build
 
