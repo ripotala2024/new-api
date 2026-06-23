@@ -19,8 +19,11 @@ spec:
     spec:
       containers:
         - name: ops-site
+          # 占位镜像引用：deploy.sh 会用 kubectl set image 按根 .env 覆盖为实际 tag。
+          # 裸 kubectl apply 本文件时拉此默认镜像。
           image: registry.cn-beijing.aliyuncs.com/tjydy/ops-site:latest
-          imagePullPolicy: IfNotPresent
+          # latest 标签配 Always，确保推新镜像后重新部署能拉到最新。
+          imagePullPolicy: Always
           ports:
             - containerPort: 3002
           envFrom:
