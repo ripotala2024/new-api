@@ -7,7 +7,7 @@ ROOT_ENV="../.env"
 [[ -f "$ROOT_ENV" ]] && { set -a; source "$ROOT_ENV"; set +a; }
 
 NS="ops-site"
-TAG="${IMAGE_TAG_3001:-latest}"
+TAG="${OPS_SITE_IMAGE_TAG:-latest}"
 IMAGE="${REGISTRY_URL:?}/${REGISTRY_NAMESPACE:?}/ops-site:${TAG}"
 
 echo "==> apply 基础资源"
