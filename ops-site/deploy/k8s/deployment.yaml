@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ops-site
+  namespace: ops-site
+  labels:
+    app: ops-site
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ops-site
+  template:
+    metadata:
+      labels:
+        app: ops-site
+    spec:
+      containers:
+        - name: ops-site
+          image: registry.cn-beijing.aliyuncs.com/tjydy/ops-site:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3002
+          envFrom:
+            - configMapRef:
+                name: ops-site-config
+            - secretRef:
+                name: ops-site-secrets
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: stations
+              mountPath: /app/stations.yaml
+              subPath: stations.yaml
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /login
+              port: 3002
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /login
+              port: 3002
+            initialDelaySeconds: 20
+            periodSeconds: 20
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: ops-site-data
+        - name: stations
+          configMap:
+            name: ops-site-stations
