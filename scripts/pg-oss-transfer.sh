@@ -4,6 +4,7 @@
 #
 # 子命令:
 #   install                 下载并安装 ossutil v2 (独立步骤)
+#   test     [AK] [SK] [intranet|internet]    检测凭证连通性与读/写/删权限(写小文件后自动清理)
 #   upload   [AK] [SK] [文件名]    打包 ./data/postgres 为 tar 并上传到 OSS,打印打包/传输耗时
 #   download [AK] [SK] [源tar] [目标目录] [intranet|internet]   从 OSS 拉取 tar 并解压到目标目录
 #
@@ -14,6 +15,7 @@
 #
 # 示例:
 #   ./pg-oss-transfer.sh install
+#   ./pg-oss-transfer.sh test                                         # 向导式输入 AK/SK 后自检权限
 #   ./pg-oss-transfer.sh upload  LTAI_xxx  yyy  pg-20260623.tar      # 三参数直传
 #   ./pg-oss-transfer.sh upload                                       # 全向导
 #   ./pg-oss-transfer.sh download LTAI_xxx yyy pg-20260623.tar /home/newapi/new-api/data/postgres intranet
@@ -70,13 +72,37 @@ ask() {  # ask 变量名 "提示文字" [默认值]
   printf -v "$__var" '%s' "$__cur"
 }
 
-# 向导:读取隐藏值(AK/SK)
+# 遮蔽敏感字符串:保留头 4 尾 4,中间打码;过短则全部打码
+mask() {
+  local s="$1" n=${#1}
+  if (( n <= 8 )); then
+    printf '%*s' "$n" '' | tr ' ' '*'
+  else
+    printf '%s%s%s' "${s:0:4}" "$(printf '%*s' "$((n-8))" '' | tr ' ' '*')" "${s: -4}"
+  fi
+}
+
+# 向导:读取隐藏值(AK/SK),读取后回显遮蔽值供核对
 ask_secret() {  # ask_secret 变量名 "提示文字"
   local __var="$1" __prompt="$2" __cur
   __cur="${!__var:-}"
-  [[ -n "$__cur" ]] && return 0
-  read -r -s -p "$__prompt: " __cur; echo
-  printf -v "$__var" '%s' "$__cur"
+  if [[ -z "$__cur" ]]; then
+    read -r -s -p "$__prompt: " __cur; echo
+    printf -v "$__var" '%s' "$__cur"
+  fi
+  # 回显遮蔽值与长度,便于确认输入是否正确
+  printf '  \033[90m%s = %s (长度 %d)\033[0m\n' "$__prompt" "$(mask "$__cur")" "${#__cur}"
+}
+
+# 发起请求前回显全部参数并等待确认(回车继续 / 输入 n 取消)
+confirm_go() {
+  hr
+  printf '\033[33m请核对以上参数。\033[0m'
+  local _ans
+  read -r -p "确认无误并继续? [回车=继续 / n=取消]: " _ans || true
+  case "${_ans,,}" in
+    n|no|q|quit) err "已取消。"; exit 1 ;;
+  esac
 }
 
 # ============================================================
@@ -118,6 +144,7 @@ do_upload() {
   info "源目录:   $SRC_DIR"
   info "tar 文件: $TARFILE"
   info "目标:     oss://$BUCKET/$NAME  (region=$REGION, endpoint=$ENDPOINT_PUBLIC)"
+  confirm_go
 
   # --- 打包计时 ---
   local src_bytes; src_bytes="$(du -sb "$SRC_DIR" | awk '{print $1}')"
@@ -176,6 +203,7 @@ do_download() {
   info "源对象:   oss://$BUCKET/$NAME"
   info "endpoint: $ENDPOINT ($NET)"
   info "目标目录: $DEST"
+  confirm_go
   mkdir -p "$DEST"
 
   # --- 下载计时 ---
@@ -221,14 +249,96 @@ do_download() {
 }
 
 # ============================================================
+# 子命令: test — 检测 AK/SK 连通性与读/写/删权限
+# ============================================================
+do_test() {
+  need_ossutil
+  local AK="${1:-${OSS_AK:-}}" SK="${2:-${OSS_SK:-}}" NET="${3:-}"
+
+  hr; info "== 检测 OSS 凭证与权限 =="
+  ask_secret AK "请输入 AccessKey ID"
+  ask_secret SK "请输入 AccessKey Secret"
+  ask NET "网络类型 (intranet=内网 / internet=外网)" "internet"
+
+  local ENDPOINT
+  case "$NET" in
+    intranet|内网) ENDPOINT="$ENDPOINT_INTERNAL" ;;
+    internet|外网) ENDPOINT="$ENDPOINT_PUBLIC" ;;
+    *) err "未知网络类型: $NET (应为 intranet 或 internet)"; exit 1 ;;
+  esac
+
+  # 公共参数
+  local -a CRED=(-i "$AK" -k "$SK" --region "$REGION" -e "$ENDPOINT")
+  local key="conn-test/.ossutil-pretest-$(date +%s)-$$.txt"
+  local localf; localf="$(mktemp)"
+  local readback; readback="$(mktemp)"
+  printf 'ossutil permission probe @ %s\n' "$(date '+%F %T')" > "$localf"
+
+  info "bucket:   $BUCKET"
+  info "endpoint: $ENDPOINT ($NET)"
+  info "测试对象: oss://$BUCKET/$key"
+  confirm_go
+
+  local pass=0 fail=0
+
+  # 1) 写权限 (PutObject)
+  info "[1/4] 测试写入 (PutObject) ..."
+  if OSSUTIL cp "$localf" "oss://$BUCKET/$key" "${CRED[@]}" -f >/dev/null 2>/tmp/oss-test.err; then
+    ok "  写入成功"; pass=$((pass+1))
+  else
+    err "  写入失败:"; sed 's/^/      /' /tmp/oss-test.err >&2; fail=$((fail+1))
+  fi
+
+  # 2) 列举权限 (ListObjects) — 仅在写成功后才有意义
+  if [[ "$fail" -eq 0 ]]; then
+    info "[2/4] 测试列举 (ListObjects) ..."
+    if OSSUTIL ls "oss://$BUCKET/$key" "${CRED[@]}" 2>/tmp/oss-test.err | grep -q "$key"; then
+      ok "  列举成功"; pass=$((pass+1))
+    else
+      err "  列举失败:"; sed 's/^/      /' /tmp/oss-test.err >&2; fail=$((fail+1))
+    fi
+
+    # 3) 读权限 (GetObject)
+    info "[3/4] 测试读取 (GetObject) ..."
+    if OSSUTIL cp "oss://$BUCKET/$key" "$readback" "${CRED[@]}" -f >/dev/null 2>/tmp/oss-test.err \
+       && diff -q "$localf" "$readback" >/dev/null 2>&1; then
+      ok "  读取成功且内容一致"; pass=$((pass+1))
+    else
+      err "  读取失败或内容不一致:"; sed 's/^/      /' /tmp/oss-test.err >&2; fail=$((fail+1))
+    fi
+
+    # 4) 删除权限 (DeleteObject) — 同时清理测试对象
+    info "[4/4] 测试删除 (DeleteObject) 并清理 ..."
+    if OSSUTIL rm "oss://$BUCKET/$key" "${CRED[@]}" -f >/dev/null 2>/tmp/oss-test.err; then
+      ok "  删除成功 (测试对象已清理)"; pass=$((pass+1))
+    else
+      err "  删除失败 (请手动清理 oss://$BUCKET/$key):"; sed 's/^/      /' /tmp/oss-test.err >&2; fail=$((fail+1))
+    fi
+  else
+    info "[2-4/4] 写入失败,跳过后续测试。"
+  fi
+
+  rm -f "$localf" "$readback" /tmp/oss-test.err
+
+  hr
+  if [[ "$fail" -eq 0 ]]; then
+    ok "全部通过 ($pass/4):凭证有效,具备读/写/删权限,可正常 upload / download。"
+  else
+    err "未全部通过 (通过 $pass,失败 $fail)。请检查 AK/SK 是否正确、是否有 $BUCKET 的相应权限、以及网络类型选择。"
+    exit 1
+  fi
+}
+
+# ============================================================
 # 入口
 # ============================================================
 ACTION="${1:-}"
 shift || true
 case "$ACTION" in
   install)  do_install "$@" ;;
+  test)     do_test "$@" ;;
   upload)   do_upload "$@" ;;
   download) do_download "$@" ;;
   ""|-h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) err "未知子命令: $ACTION (支持 install|upload|download)"; exit 1 ;;
+  *) err "未知子命令: $ACTION (支持 install|test|upload|download)"; exit 1 ;;
 esac
