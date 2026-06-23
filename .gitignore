@@ -27,7 +27,7 @@ web/bun.lock
 .claude/*
 !.claude/skills/
 .claude/skills/*
-!.claude/skills/new-api-pricing-migrate/
+!.claude/skills/new-api-config-migrate/
 
 benchmark/bin/
 benchmark/data/
@@ -102,7 +102,7 @@ ssl/
 # 迁移状态文件
 .migrate-state.json
 
-# new-api-pricing-migrate 导出产物（pricing-*.json/sql/summary）
+# new-api-config-migrate 导出产物（pricing-* / channels-* / backup-* json/sql/summary 与 *.tar）
 /out/
 
 # 测试生成的图片
@@ -135,3 +135,7 @@ __pycache__/
 # lingmiao 本地附件/临时目录
 .lingmiao/
 .playwright-mcp
+
+# 灵妙项目级临时产物（灵妙 AI 桥自动添加）
+.lingmiao/attachments/
+.lingmiao/*.log
