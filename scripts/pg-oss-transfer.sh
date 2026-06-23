@@ -6,19 +6,28 @@
 #   install                 下载并安装 ossutil v2 (独立步骤)
 #   test     [AK] [SK] [intranet|internet]    检测凭证连通性与读/写/删权限(写小文件后自动清理)
 #   upload   [AK] [SK] [文件名]    打包 ./data/postgres 为 tar 并上传到 OSS,打印打包/传输耗时
-#   download [AK] [SK] [源tar] [目标目录] [intranet|internet]   从 OSS 拉取 tar 并解压到目标目录
+#   download [AK] [SK] [源tar] [目标目录] [intranet|internet]   从 OSS 拉取 tar 并恢复 PG 数据(k3s)
 #
 # 说明:
 #   - 所有需要但未通过参数传入的值,脚本会以向导方式提示输入(AK/SK 输入时隐藏)。
 #   - OSS 固定配置: bucket=lingmiao-qianyi, region=cn-beijing (北京)。可用环境变量覆盖。
 #   - 上传默认走公网 endpoint;下载默认走内网 endpoint(更快、省流量,适合同地域 ECS)。
+#   - download 恢复流程(适配本机 k3s + local-path PV 部署):
+#       1) 未指定源 tar 时,列出 OSS 上所有 .tar 备份(按时间倒序)供选择;
+#       2) 未指定目标目录时,自动探测 k3s 中 PG 数据 PV 的宿主机 PGDATA 目录;
+#       3) 扫描 tar 内 PG_VERSION 自适应解压层级(不写死包内目录名);
+#       4) kubectl scale PG 至 0 停机 -> 现有数据目录改名备份 -> 解压新数据 ->
+#          chown 至容器 postgres uid/gid -> scale 回原副本数并等待就绪。
+#   - k3s 相关默认值可用环境变量覆盖: K8S_NAMESPACE / K8S_PG_DEPLOY / K8S_PG_PVC /
+#     PG_DATA_SUBDIR / PG_UID / PG_GID。
 #
 # 示例:
 #   ./pg-oss-transfer.sh install
 #   ./pg-oss-transfer.sh test                                         # 向导式输入 AK/SK 后自检权限
 #   ./pg-oss-transfer.sh upload  LTAI_xxx  yyy  pg-20260623.tar      # 三参数直传
 #   ./pg-oss-transfer.sh upload                                       # 全向导
-#   ./pg-oss-transfer.sh download LTAI_xxx yyy pg-20260623.tar /home/newapi/new-api/data/postgres intranet
+#   ./pg-oss-transfer.sh download                                     # 全向导: 列表选 tar + 自动探测目标
+#   ./pg-oss-transfer.sh download LTAI_xxx yyy pg-20260623.tar "" intranet  # 指定 tar、目标自动探测
 
 set -euo pipefail
 
@@ -32,6 +41,14 @@ OSSUTIL_URL="https://gosspublic.alicdn.com/ossutil/v2/2.3.0/ossutil-2.3.0-linux-
 INSTALL_BIN="/usr/local/bin/ossutil"
 JOBS="${OSS_JOBS:-8}"                               # 并发数
 
+# ---------- k3s / PG 部署 (download 恢复用,可覆盖) ----------
+K8S_NAMESPACE="${K8S_NAMESPACE:-newapi-master}"      # PG 所在 namespace
+K8S_PG_DEPLOY="${K8S_PG_DEPLOY:-postgres}"           # PG Deployment 名
+K8S_PG_PVC="${K8S_PG_PVC:-pg-data}"                  # PG 数据 PVC 名
+PG_DATA_SUBDIR="${PG_DATA_SUBDIR:-pgdata}"           # PV 内 PGDATA 子目录 (容器 PGDATA=/var/lib/postgresql/data/pgdata)
+PG_UID="${PG_UID:-999}"                              # 容器内 postgres uid (postgres:15 默认 999)
+PG_GID="${PG_GID:-999}"                              # 容器内 postgres gid
+
 # ---------- 输出函数 ----------
 err()  { printf '\033[31m[错误]\033[0m %s\n' "$*" >&2; }
 info() { printf '\033[36m[信息]\033[0m %s\n' "$*"; }
@@ -41,12 +58,14 @@ hr()   { printf '\033[90m%s\033[0m\n' "-----------------------------------------
 human() { numfmt --to=iec --suffix=B "$1" 2>/dev/null || echo "${1}B"; }
 
 fmt_dur() {  # 输入秒(可带小数),输出友好格式
-  local s="$1"
-  local m r
-  m="$(echo "$s/60" | bc)"
-  r="$(echo "$s-$m*60" | bc -l)"
-  printf '%d分%05.2f秒 (共 %.2f 秒)' "$m" "$r" "$s"
+  awk -v s="$1" 'BEGIN{ m=int(s/60); r=s-m*60; printf "%d分%05.2f秒 (共 %.2f 秒)", m, r, s }'
 }
+
+# 两个 date +%s.%N 时间戳相减,输出秒(带小数)
+elapsed() { awk -v a="$1" -v b="$2" 'BEGIN{ printf "%.3f", b-a }'; }
+
+# 计算传输速度 MB/s:字节数 / 秒
+mbps() { awk -v b="$1" -v d="$2" 'BEGIN{ if(d<=0){print "0.00"} else {printf "%.2f", (b/1048576)/d} }'; }
 
 need_ossutil() {
   if ! command -v ossutil >/dev/null 2>&1 && [[ ! -x "$INSTALL_BIN" ]]; then
@@ -56,6 +75,19 @@ need_ossutil() {
 }
 OSSUTIL() {
   if command -v ossutil >/dev/null 2>&1; then ossutil "$@"; else "$INSTALL_BIN" "$@"; fi
+}
+
+# 探测 k3s 中 PG 数据 PV 在宿主机上的 PGDATA 目录:
+#   PVC -> spec.volumeName(PV) -> PV.spec.local.path -> 追加 PGDATA 子目录
+# 成功时把结果写到 stdout;探测失败返回非 0(调用方再走默认/向导)。
+detect_pg_pv() {
+  command -v kubectl >/dev/null 2>&1 || return 1
+  local pvname pvpath
+  pvname="$(kubectl get pvc "$K8S_PG_PVC" -n "$K8S_NAMESPACE" -o jsonpath='{.spec.volumeName}' 2>/dev/null)" || return 1
+  [[ -n "$pvname" ]] || return 1
+  pvpath="$(kubectl get pv "$pvname" -o jsonpath='{.spec.local.path}' 2>/dev/null)" || return 1
+  [[ -n "$pvpath" ]] || return 1
+  printf '%s/%s' "$pvpath" "$PG_DATA_SUBDIR"
 }
 
 # 向导:提示读取一个普通值(已有则不问)
@@ -108,15 +140,53 @@ confirm_go() {
 # ============================================================
 # 子命令 1: install
 # ============================================================
+
+# 按检测到的包管理器给出安装某依赖的命令提示
+pkg_install_hint() {  # pkg_install_hint <包名>
+  local pkg="$1"
+  if   command -v dnf     >/dev/null 2>&1; then echo "dnf install -y $pkg"
+  elif command -v yum     >/dev/null 2>&1; then echo "yum install -y $pkg"
+  elif command -v apt-get >/dev/null 2>&1; then echo "apt-get install -y $pkg"
+  elif command -v apk     >/dev/null 2>&1; then echo "apk add $pkg"
+  elif command -v zypper  >/dev/null 2>&1; then echo "zypper install -y $pkg"
+  else echo "(请用系统包管理器安装 $pkg)"; fi
+}
+
+# 解压 zip 到目标目录,自动选择可用工具:unzip -> python3 -> bsdtar -> jar
+# 成功返回 0,无任何可用工具或解压失败返回非 0。
+unzip_file() {  # unzip_file <zip文件> <目标目录>
+  local zip="$1" dest="$2"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -o -q "$zip" -d "$dest" && return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    info "未找到 unzip,改用 python3 解压 ..."
+    python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$zip" "$dest" && return 0
+  fi
+  if command -v bsdtar >/dev/null 2>&1; then
+    info "未找到 unzip,改用 bsdtar 解压 ..."
+    bsdtar -xf "$zip" -C "$dest" && return 0
+  fi
+  if command -v jar >/dev/null 2>&1; then
+    info "未找到 unzip,改用 jar 解压 ..."
+    ( cd "$dest" && jar xf "$zip" ) && return 0
+  fi
+  return 1
+}
+
 do_install() {
   hr; info "下载并安装 ossutil v2 ..."
-  command -v unzip >/dev/null 2>&1 || { err "缺少 unzip,请先安装: apt-get install -y unzip"; exit 1; }
   local tmp; tmp="$(mktemp -d)"
   info "下载: $OSSUTIL_URL"
   curl -fSL --progress-bar -o "$tmp/ossutil.zip" "$OSSUTIL_URL"
-  unzip -o -q "$tmp/ossutil.zip" -d "$tmp"
+  if ! unzip_file "$tmp/ossutil.zip" "$tmp"; then
+    rm -rf "$tmp"
+    err "解压失败:未找到可用的解压工具 (unzip / python3 / bsdtar / jar)。"
+    err "请安装其一后重试,例如: $(pkg_install_hint unzip)"
+    exit 1
+  fi
   local bin; bin="$(find "$tmp" -name ossutil -type f | head -1)"
-  [[ -n "$bin" ]] || { err "解压后未找到 ossutil 二进制"; exit 1; }
+  [[ -n "$bin" ]] || { rm -rf "$tmp"; err "解压后未找到 ossutil 二进制"; exit 1; }
   install -m 755 "$bin" "$INSTALL_BIN"
   rm -rf "$tmp"
   ok "已安装: $INSTALL_BIN ($("$INSTALL_BIN" version 2>&1 | head -1))"
@@ -153,7 +223,7 @@ do_upload() {
   t0="$(date +%s.%N)"
   tar -cf "$TARFILE" -C "$(dirname "$SRC_DIR")" "$(basename "$SRC_DIR")" 2>/dev/null || true
   t1="$(date +%s.%N)"
-  pack_dur="$(echo "$t1 - $t0" | bc)"
+  pack_dur="$(elapsed "$t0" "$t1")"
   local tar_bytes; tar_bytes="$(stat -c %s "$TARFILE")"
   ok "打包完成: $(human "$tar_bytes"),耗时 $(fmt_dur "$pack_dur")"
 
@@ -165,31 +235,106 @@ do_upload() {
     -i "$AK" -k "$SK" --region "$REGION" -e "$ENDPOINT_PUBLIC" \
     -f -j "$JOBS"
   t3="$(date +%s.%N)"
-  up_dur="$(echo "$t3 - $t2" | bc)"
-  local up_speed; up_speed="$(echo "scale=2; ($tar_bytes/1048576)/$up_dur" | bc)"
+  up_dur="$(elapsed "$t2" "$t3")"
+  local up_speed; up_speed="$(mbps "$tar_bytes" "$up_dur")"
 
   hr; ok "上传完成"
   printf '  对象:       oss://%s/%s\n' "$BUCKET" "$NAME"
   printf '  大小:       %s\n' "$(human "$tar_bytes")"
   printf '  打包耗时:   %s\n' "$(fmt_dur "$pack_dur")"
   printf '  传输耗时:   %s  (%s MB/s)\n' "$(fmt_dur "$up_dur")" "$up_speed"
-  printf '  合计耗时:   %s\n' "$(fmt_dur "$(echo "$pack_dur + $up_dur" | bc)")"
+  printf '  合计耗时:   %s\n' "$(fmt_dur "$(awk -v a="$pack_dur" -v b="$up_dur" 'BEGIN{print a+b}')")"
   info "本地 tar 暂存于 $TARFILE,确认无误后可手动删除。"
 }
 
 # ============================================================
 # 子命令 3: download — 下载并解压
 # ============================================================
+
+# 列出 bucket 下所有 .tar 对象,按修改时间倒序,交互选择一个,结果写到 stdout。
+# 参数: AK SK ENDPOINT
+choose_tar() {
+  local AK="$1" SK="$2" ENDPOINT="$3"
+  local -a CRED=(-i "$AK" -k "$SK" --region "$REGION" -e "$ENDPOINT")
+  info "列举 oss://$BUCKET/ 下的 tar 备份 ..." >&2
+  # ossutil ls --format ... 各版本字段不一,这里用通用文本输出再解析:
+  #   典型行: 2026-06-23 23:42:16 +0800 CST   6442450944   Standard   <ETAG>   oss://bucket/pg-xxx.tar
+  #   字段顺序: 日期 时间 时区 时区名 大小(纯数字) StorageClass ETAG 对象URL
+  # 取出 "日期 时间"、对象名,以及对象名左侧第一个"纯数字"字段作为大小。
+  local raw
+  raw="$(OSSUTIL ls "oss://$BUCKET/" "${CRED[@]}" 2>/tmp/oss-ls.err)" || {
+    err "列举失败:" >&2; sed 's/^/      /' /tmp/oss-ls.err >&2; rm -f /tmp/oss-ls.err; return 1
+  }
+  rm -f /tmp/oss-ls.err
+  # 解析为 "时间戳<TAB>大小<TAB>对象名",仅保留 .tar,按时间倒序
+  local parsed
+  parsed="$(printf '%s\n' "$raw" | awk -v bucket="$BUCKET" '
+    /oss:\/\// {
+      obj=""; size="";
+      # 从左到右扫描:第一个纯数字字段即大小(日期含-、时间含:、时区含+/字母,均被排除),
+      # 末尾的 oss:// 字段即对象 URL。
+      for (i=1;i<=NF;i++) {
+        if ($i ~ /^oss:\/\//) obj=$i
+        else if (size=="" && $i ~ /^[0-9]+$/) size=$i
+      }
+      sub("^oss://" bucket "/", "", obj)
+      if (obj ~ /\.tar$/ && obj != "") {
+        if (size=="") size="0"
+        printf "%s %s\t%s\t%s\n", $1, $2, size, obj
+      }
+    }' | sort -r)"
+  if [[ -z "$parsed" ]]; then
+    err "未在 oss://$BUCKET/ 找到任何 .tar 备份。" >&2; return 1
+  fi
+
+  # 打印菜单
+  hr >&2
+  printf '\033[36m%s\033[0m\n' "可用备份 (按时间倒序):" >&2
+  local -a NAMES=()
+  local i=0 line ts sz obj
+  while IFS=$'\t' read -r ts sz obj; do
+    i=$((i+1)); NAMES+=("$obj")
+    printf '  \033[33m%2d\033[0m) %-40s  %12s  %s\n' "$i" "$obj" "$(human "$sz" 2>/dev/null || echo "$sz")" "$ts" >&2
+  done <<< "$parsed"
+  hr >&2
+
+  local sel
+  while :; do
+    read -r -p "请选择要恢复的备份序号 [1-$i]: " sel </dev/tty
+    [[ "$sel" =~ ^[0-9]+$ ]] && (( sel>=1 && sel<=i )) && break
+    err "无效序号,请输入 1-$i 之间的数字。" >&2
+  done
+  printf '%s' "${NAMES[$((sel-1))]}"
+}
+
+# 扫描 tar,定位含 PG_VERSION 的目录,推导其在包内的层级深度(strip-components 值)。
+# 输出: "<strip>\t<pgdata内前缀>",失败返回非 0。
+detect_tar_strip() {
+  local TARFILE="$1"
+  local ver_path
+  # 找到名为 .../PG_VERSION 或 PG_VERSION 的文件条目(取最浅的一个)
+  ver_path="$(tar -tf "$TARFILE" 2>/dev/null | grep -E '(^|/)PG_VERSION$' \
+              | awk '{print gsub(/\//,"/"), $0}' | sort -n | head -1 | sed 's/^[0-9]* //')"
+  [[ -n "$ver_path" ]] || return 1
+  # ver_path 形如 pgdata/PG_VERSION 或 postgres/pgdata/PG_VERSION 或 PG_VERSION
+  local prefix strip
+  prefix="$(dirname "$ver_path")"
+  if [[ "$prefix" == "." ]]; then
+    strip=0
+  else
+    # 前缀里的路径段数 = strip 级数
+    strip="$(awk -v p="$prefix" 'BEGIN{n=split(p,a,"/"); print n}')"
+  fi
+  printf '%s\t%s' "$strip" "$prefix"
+}
+
 do_download() {
   need_ossutil
   local AK="${1:-${OSS_AK:-}}" SK="${2:-${OSS_SK:-}}" NAME="${3:-}" DEST="${4:-}" NET="${5:-}"
 
-  hr; info "== 从 OSS 下载并解压 =="
+  hr; info "== 从 OSS 下载并恢复 PG 数据 =="
   ask_secret AK "请输入 AccessKey ID"
   ask_secret SK "请输入 AccessKey Secret"
-  ask NAME "请输入要下载的源 tar 文件名 (OSS 上的对象名)"
-  [[ "$NAME" == *.tar ]] || NAME="${NAME}.tar"
-  ask DEST "请输入解压目标目录" "/home/newapi/new-api/data/postgres"
   ask NET  "网络类型 (intranet=内网 / internet=外网)" "intranet"
 
   local ENDPOINT
@@ -199,12 +344,33 @@ do_download() {
     *) err "未知网络类型: $NET (应为 intranet 或 internet)"; exit 1 ;;
   esac
 
+  # --- 选择源 tar:未用参数传入则列出 OSS 上的 tar 让用户选 ---
+  if [[ -z "$NAME" ]]; then
+    NAME="$(choose_tar "$AK" "$SK" "$ENDPOINT")" || exit 1
+  fi
+  [[ "$NAME" == *.tar ]] || NAME="${NAME}.tar"
+
+  # --- 确定目标 PGDATA 目录:优先自动探测 k3s PV ---
+  if [[ -z "$DEST" ]]; then
+    local detected; detected="$(detect_pg_pv || true)"
+    if [[ -n "$detected" ]]; then
+      info "已自动探测到 k3s PG 数据目录: $detected"
+      ask DEST "确认/修改恢复目标目录" "$detected"
+    else
+      info "未能自动探测 k3s PV (kubectl 不可用或未找到 PVC)。"
+      ask DEST "请输入恢复目标 PGDATA 目录" "/var/lib/postgresql/data/pgdata"
+    fi
+  fi
+
   local TARFILE="/tmp/$NAME"
-  info "源对象:   oss://$BUCKET/$NAME"
-  info "endpoint: $ENDPOINT ($NET)"
-  info "目标目录: $DEST"
+  hr
+  info "源对象:     oss://$BUCKET/$NAME"
+  info "endpoint:   $ENDPOINT ($NET)"
+  info "目标目录:   $DEST"
+  info "PG 部署:    deploy/$K8S_PG_DEPLOY -n $K8S_NAMESPACE (恢复期间将临时停机)"
+  info "属主:       uid=$PG_UID gid=$PG_GID"
+  printf '\033[33m%s\033[0m\n' "警告: 将停掉 PG、把现有数据目录改名备份、再用备份内容覆盖。"
   confirm_go
-  mkdir -p "$DEST"
 
   # --- 下载计时 ---
   info "开始下载 (并发 $JOBS) ..."
@@ -214,38 +380,83 @@ do_download() {
     -i "$AK" -k "$SK" --region "$REGION" -e "$ENDPOINT" \
     -f -j "$JOBS"
   t1="$(date +%s.%N)"
-  dl_dur="$(echo "$t1 - $t0" | bc)"
+  dl_dur="$(elapsed "$t0" "$t1")"
   local tar_bytes; tar_bytes="$(stat -c %s "$TARFILE")"
-  local dl_speed; dl_speed="$(echo "scale=2; ($tar_bytes/1048576)/$dl_dur" | bc)"
+  local dl_speed; dl_speed="$(mbps "$tar_bytes" "$dl_dur")"
   ok "下载完成: $(human "$tar_bytes"),耗时 $(fmt_dur "$dl_dur") ($dl_speed MB/s)"
 
-  # --- 解压计时 ---
-  # tar 包内顶层为 postgres/,解压到 DEST 的父目录可使内容落到 DEST 下;
-  # 若 DEST 本身就叫 postgres,则解压到其父目录,合并到位。
-  local base parent
-  base="$(basename "$DEST")"
-  parent="$(dirname "$DEST")"
-  info "开始解压到 $DEST ..."
-  local t2 t3 ex_dur
-  t2="$(date +%s.%N)"
-  if [[ "$base" == "postgres" ]]; then
-    # 包内顶层目录是 postgres/,解压到父目录正好落入 DEST
-    tar -xf "$TARFILE" -C "$parent"
+  # --- 扫描 tar 结构,推导 strip 级数(自适应任意打包层级) ---
+  local strip prefix meta
+  meta="$(detect_tar_strip "$TARFILE")" || {
+    err "在 tar 内未找到 PG_VERSION,无法确认这是有效的 PGDATA 备份。"; exit 1
+  }
+  strip="${meta%%$'\t'*}"; prefix="${meta##*$'\t'}"
+  info "tar 内 PGDATA 根: '${prefix}' (解压 strip-components=$strip)"
+
+  # --- 停 PG (scale 0),记录原副本数 ---
+  local restore_replicas=1 use_k8s=0
+  if command -v kubectl >/dev/null 2>&1 \
+     && kubectl get deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" >/dev/null 2>&1; then
+    use_k8s=1
+    restore_replicas="$(kubectl get deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" -o jsonpath='{.spec.replicas}' 2>/dev/null)"
+    [[ "$restore_replicas" =~ ^[0-9]+$ ]] || restore_replicas=1
+    info "停止 PG: scale deploy/$K8S_PG_DEPLOY -> 0 (原副本数 $restore_replicas) ..."
+    kubectl scale deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --replicas=0 >/dev/null
+    info "等待 PG pod 终止 ..."
+    kubectl wait --for=delete pod -l app="$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --timeout=120s 2>/dev/null \
+      || kubectl rollout status deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --timeout=120s 2>/dev/null || true
+    sleep 2
   else
-    # 目标目录名不是 postgres,strip 掉包内顶层目录,把内容直接铺到 DEST
-    tar -xf "$TARFILE" -C "$DEST" --strip-components=1
+    err "未检测到可用的 kubectl/Deployment ($K8S_PG_DEPLOY@$K8S_NAMESPACE)。"
+    err "为避免覆盖正在运行的数据库,已中止。请手动停止 PG 后重试,或检查 K8S_* 环境变量。"
+    exit 1
   fi
+
+  # --- 备份现有 pgdata、解压新数据 ---
+  local t2 t3 ex_dur bak=""
+  if [[ -e "$DEST" ]]; then
+    bak="${DEST%/}.bak-$(date +%Y%m%d-%H%M%S)"
+    info "备份现有目录: $DEST -> $bak"
+    mv "$DEST" "$bak"
+  fi
+  mkdir -p "$DEST"
+
+  info "开始解压到 $DEST (strip=$strip) ..."
+  t2="$(date +%s.%N)"
+  if [[ "$strip" -gt 0 ]]; then
+    tar -xf "$TARFILE" -C "$DEST" --strip-components="$strip" "$prefix"
+  else
+    tar -xf "$TARFILE" -C "$DEST"
+  fi
+  # 恢复属主与权限,清理可能残留的运行态文件
+  chown -R "$PG_UID:$PG_GID" "$DEST"
+  chmod 700 "$DEST"
+  rm -f "$DEST/postmaster.pid"
   sync
   t3="$(date +%s.%N)"
-  ex_dur="$(echo "$t3 - $t2" | bc)"
+  ex_dur="$(elapsed "$t2" "$t3")"
+  ok "解压完成,已设属主 $PG_UID:$PG_GID。"
 
-  hr; ok "下载并解压完成"
+  # --- 恢复 PG (scale 回原副本数) ---
+  if [[ "$use_k8s" -eq 1 ]]; then
+    info "重启 PG: scale deploy/$K8S_PG_DEPLOY -> $restore_replicas ..."
+    kubectl scale deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --replicas="$restore_replicas" >/dev/null
+    info "等待 PG 重新就绪 ..."
+    kubectl rollout status deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --timeout=180s || \
+      err "PG rollout 未在超时内就绪,请用 kubectl logs 检查。备份目录保留在: ${bak:-<无>}"
+  fi
+
+  hr; ok "下载并恢复完成"
   printf '  源对象:     oss://%s/%s\n' "$BUCKET" "$NAME"
   printf '  目标目录:   %s\n' "$DEST"
+  [[ -n "$bak" ]] && printf '  旧数据备份: %s  (确认新库无误后可手动删除)\n' "$bak"
   printf '  下载耗时:   %s  (%s MB/s)\n' "$(fmt_dur "$dl_dur")" "$dl_speed"
   printf '  解压耗时:   %s\n' "$(fmt_dur "$ex_dur")"
-  printf '  合计耗时:   %s\n' "$(fmt_dur "$(echo "$dl_dur + $ex_dur" | bc)")"
+  printf '  合计耗时:   %s\n' "$(fmt_dur "$(awk -v a="$dl_dur" -v b="$ex_dur" 'BEGIN{print a+b}')")"
   info "下载的 tar 暂存于 $TARFILE,确认无误后可手动删除。"
+  if [[ -n "$bak" ]]; then
+    info "回滚方法: 先 scale 0,删除 $DEST,把 $bak 改回 $DEST,再 scale 回 $restore_replicas。"
+  fi
 }
 
 # ============================================================
