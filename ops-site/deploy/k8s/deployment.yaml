@@ -1,0 +1,59 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ops-site
+  namespace: ops-site
+  labels:
+    app: ops-site
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ops-site
+  template:
+    metadata:
+      labels:
+        app: ops-site
+    spec:
+      containers:
+        - name: ops-site
+          # 占位镜像引用：deploy.sh 会用 kubectl set image 按根 .env 覆盖为实际 tag。
+          # 裸 kubectl apply 本文件时拉此默认镜像。
+          image: registry.cn-beijing.aliyuncs.com/tjydy/ops-site:latest
+          # latest 标签配 Always，确保推新镜像后重新部署能拉到最新。
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 3002
+          envFrom:
+            - configMapRef:
+                name: ops-site-config
+            - secretRef:
+                name: ops-site-secrets
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: stations
+              mountPath: /app/stations.yaml
+              subPath: stations.yaml
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /login
+              port: 3002
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /login
+              port: 3002
+            initialDelaySeconds: 20
+            periodSeconds: 20
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: ops-site-data
+        - name: stations
+          configMap:
+            name: ops-site-stations
