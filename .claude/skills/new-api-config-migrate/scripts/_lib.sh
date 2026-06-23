@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Shared helpers for new-api-pricing-migrate scripts.
-# Sourced by detect-container.sh, export.sh, import.sh. Compatible with bash 3.2.
+# Shared helpers for new-api-config-migrate scripts.
+# Sourced by detect-container.sh, export-pricing.sh, import-pricing.sh. Compatible with bash 3.2.
 
 log() { printf '%s\n' "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Detect / select a postgres container for use by export.sh / import.sh.
+# Detect / select a postgres container for use by export-pricing.sh / import-pricing.sh.
 # Prints exactly the chosen container name on stdout, nothing else.
 # All progress / prompts go to stderr so callers can `name=$(detect-container.sh)`.
 # Compatible with bash 3.2 (macOS default).
