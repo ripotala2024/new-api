@@ -7,11 +7,16 @@
 #   test     [AK] [SK] [intranet|internet]    检测凭证连通性与读/写/删权限(写小文件后自动清理)
 #   upload   [AK] [SK] [文件名]    打包 ./data/postgres 为 tar 并上传到 OSS,打印打包/传输耗时
 #   download [AK] [SK] [源tar] [目标目录] [intranet|internet]   从 OSS 拉取 tar 并恢复 PG 数据(k3s)
+#   rollback [目标目录]     列出历史备份 (.bak-*) 并选择一个回滚:停机->换回备份->重启
+#   clean    [目标目录]     清理工作目录里的临时 tar 与历史备份目录 (.bak-* / .rollback-aside-*)
 #
 # 说明:
 #   - 所有需要但未通过参数传入的值,脚本会以向导方式提示输入(AK/SK 输入时隐藏)。
 #   - OSS 固定配置: bucket=lingmiao-qianyi, region=cn-beijing (北京)。可用环境变量覆盖。
 #   - 上传默认走公网 endpoint;下载默认走内网 endpoint(更快、省流量,适合同地域 ECS)。
+#   - 大 tar 的临时存放目录默认在真实磁盘 (PV 同分区),不放 /tmp:本机 /tmp 是 tmpfs
+#     内存盘 (仅几 GB),放 6GB 级 tar 会报"磁盘不足"。可用 OSS_WORK_DIR 覆盖工作目录。
+#     upload/download 均会在动手前预检该目录空间,不足时直接中止。
 #   - download 恢复流程(适配本机 k3s + local-path PV 部署):
 #       1) 未指定源 tar 时,列出 OSS 上所有 .tar 备份(按时间倒序)供选择;
 #       2) 未指定目标目录时,自动探测 k3s 中 PG 数据 PV 的宿主机 PGDATA 目录;
@@ -28,6 +33,8 @@
 #   ./pg-oss-transfer.sh upload                                       # 全向导
 #   ./pg-oss-transfer.sh download                                     # 全向导: 列表选 tar + 自动探测目标
 #   ./pg-oss-transfer.sh download LTAI_xxx yyy pg-20260623.tar "" intranet  # 指定 tar、目标自动探测
+#   ./pg-oss-transfer.sh rollback                                     # 全向导: 选历史备份回滚
+#   ./pg-oss-transfer.sh clean                                        # 清理临时 tar 与历史备份
 
 set -euo pipefail
 
@@ -40,6 +47,10 @@ SRC_DIR="${PG_DATA_DIR:-./data/postgres}"          # 上传时打包的源目录
 OSSUTIL_URL="https://gosspublic.alicdn.com/ossutil/v2/2.3.0/ossutil-2.3.0-linux-amd64.zip"
 INSTALL_BIN="/usr/local/bin/ossutil"
 JOBS="${OSS_JOBS:-8}"                               # 并发数
+
+# 临时工作目录:存放 6GB 级 tar。默认放真实磁盘 (PV 同分区),
+# 避免落到 /tmp (本机为 tmpfs 内存盘,通常只有几 GB,会"磁盘不足")。
+WORK_DIR="${OSS_WORK_DIR:-/var/lib/rancher/k3s/storage/.pg-oss-transfer}"
 
 # ---------- k3s / PG 部署 (download 恢复用,可覆盖) ----------
 K8S_NAMESPACE="${K8S_NAMESPACE:-newapi-master}"      # PG 所在 namespace
@@ -56,6 +67,29 @@ ok()   { printf '\033[32m[完成]\033[0m %s\n' "$*"; }
 hr()   { printf '\033[90m%s\033[0m\n' "------------------------------------------------------------"; }
 
 human() { numfmt --to=iec --suffix=B "$1" 2>/dev/null || echo "${1}B"; }
+
+# 确保工作目录存在,并校验其所在分区是否够放预期大小的 tar。
+# 用法: ensure_workdir <需要的字节数,可空>
+ensure_workdir() {
+  local need="${1:-0}"
+  mkdir -p "$WORK_DIR" 2>/dev/null || { err "无法创建工作目录: $WORK_DIR (可用 OSS_WORK_DIR 覆盖)"; exit 1; }
+  local avail; avail="$(df -PB1 "$WORK_DIR" 2>/dev/null | awk 'NR==2{print $4}')"
+  local fstype; fstype="$(df -PT "$WORK_DIR" 2>/dev/null | awk 'NR==2{print $2}')"
+  info "工作目录:   $WORK_DIR (分区可用 $(human "${avail:-0}")${fstype:+, 类型 $fstype})"
+  if [[ "$fstype" == "tmpfs" ]]; then
+    err "工作目录位于 tmpfs (内存盘),不适合存放大 tar。请用 OSS_WORK_DIR 指向真实磁盘目录。"
+    exit 1
+  fi
+  if [[ -n "$avail" && "$need" -gt 0 ]]; then
+    # 预留 5% 余量
+    local need_pad; need_pad="$(awk -v n="$need" 'BEGIN{printf "%d", n*1.05}')"
+    if (( avail < need_pad )); then
+      err "空间不足: 需要约 $(human "$need_pad") (含余量),$WORK_DIR 仅剩 $(human "$avail")。"
+      err "请清理空间,或用 OSS_WORK_DIR 指向更大的分区。"
+      exit 1
+    fi
+  fi
+}
 
 fmt_dur() {  # 输入秒(可带小数),输出友好格式
   awk -v s="$1" 'BEGIN{ m=int(s/60); r=s-m*60; printf "%d分%05.2f秒 (共 %.2f 秒)", m, r, s }'
@@ -210,14 +244,16 @@ do_upload() {
   fi
   [[ "$NAME" == *.tar ]] || NAME="${NAME}.tar"
 
-  local TARFILE="/tmp/$NAME"
+  local TARFILE="$WORK_DIR/$NAME"
   info "源目录:   $SRC_DIR"
   info "tar 文件: $TARFILE"
   info "目标:     oss://$BUCKET/$NAME  (region=$REGION, endpoint=$ENDPOINT_PUBLIC)"
+  # 打包前按源目录大小预检工作目录空间(tar 体积约等于源目录)
+  local src_bytes; src_bytes="$(du -sb "$SRC_DIR" | awk '{print $1}')"
+  ensure_workdir "$src_bytes"
   confirm_go
 
   # --- 打包计时 ---
-  local src_bytes; src_bytes="$(du -sb "$SRC_DIR" | awk '{print $1}')"
   info "开始打包 (原始 $(human "$src_bytes")) ..."
   local t0 t1 pack_dur
   t0="$(date +%s.%N)"
@@ -307,6 +343,16 @@ choose_tar() {
   printf '%s' "${NAMES[$((sel-1))]}"
 }
 
+# 查询 OSS 对象大小(字节)。取不到时输出空串(预检会按"未知"放行)。
+# 参数: AK SK ENDPOINT 对象名
+oss_object_size() {
+  local AK="$1" SK="$2" ENDPOINT="$3" NAME="$4"
+  local out
+  out="$(OSSUTIL stat "oss://$BUCKET/$NAME" -i "$AK" -k "$SK" --region "$REGION" -e "$ENDPOINT" 2>/dev/null)" || return 0
+  # stat 输出含一行 "Content-Length : 6442450944" (大小写/分隔符各版本略有差异)
+  printf '%s\n' "$out" | awk 'tolower($0) ~ /content-length/ { for(i=1;i<=NF;i++) if($i ~ /^[0-9]+$/){print $i; exit} }'
+}
+
 # 扫描 tar,定位含 PG_VERSION 的目录,推导其在包内的层级深度(strip-components 值)。
 # 输出: "<strip>\t<pgdata内前缀>",失败返回非 0。
 detect_tar_strip() {
@@ -326,6 +372,45 @@ detect_tar_strip() {
     strip="$(awk -v p="$prefix" 'BEGIN{n=split(p,a,"/"); print n}')"
   fi
   printf '%s\t%s' "$strip" "$prefix"
+}
+
+# 解析 download 恢复目标 PGDATA 目录:优先自动探测 k3s PV,失败回落默认值。
+# 结果写到 stdout。
+resolve_dest() {
+  local detected; detected="$(detect_pg_pv || true)"
+  if [[ -n "$detected" ]]; then printf '%s' "$detected"; else printf '%s' "/var/lib/postgresql/data/pgdata"; fi
+}
+
+# 停 PG (scale 0),把"恢复用的原副本数"写到 stdout(失败/非 k8s 返回非 0)。
+pg_scale_down() {
+  command -v kubectl >/dev/null 2>&1 || return 1
+  kubectl get deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" >/dev/null 2>&1 || return 1
+  local rep; rep="$(kubectl get deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" -o jsonpath='{.spec.replicas}' 2>/dev/null)"
+  [[ "$rep" =~ ^[0-9]+$ ]] || rep=1
+  info "停止 PG: scale deploy/$K8S_PG_DEPLOY -> 0 (原副本数 $rep) ..." >&2
+  kubectl scale deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --replicas=0 >/dev/null
+  info "等待 PG pod 终止 ..." >&2
+  kubectl wait --for=delete pod -l app="$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --timeout=120s >/dev/null 2>&1 \
+    || kubectl rollout status deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --timeout=120s >/dev/null 2>&1 || true
+  sleep 2
+  printf '%s' "$rep"
+}
+
+# 恢复 PG 副本数并等待就绪。参数: 目标副本数
+pg_scale_up() {
+  local rep="$1"
+  info "重启 PG: scale deploy/$K8S_PG_DEPLOY -> $rep ..."
+  kubectl scale deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --replicas="$rep" >/dev/null
+  info "等待 PG 重新就绪 ..."
+  kubectl rollout status deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --timeout=180s \
+    || err "PG rollout 未在超时内就绪,请用 kubectl logs 检查。"
+}
+
+# 列出与某 PGDATA 目录同级的备份目录 (<dir>.bak-YYYYmmdd-HHMMSS),按时间倒序写到 stdout。
+list_backups() {  # list_backups <DEST>
+  local dest="${1%/}"
+  local parent base; parent="$(dirname "$dest")"; base="$(basename "$dest")"
+  find "$parent" -maxdepth 1 -type d -name "${base}.bak-*" 2>/dev/null | sort -r
 }
 
 do_download() {
@@ -362,13 +447,16 @@ do_download() {
     fi
   fi
 
-  local TARFILE="/tmp/$NAME"
+  local TARFILE="$WORK_DIR/$NAME"
   hr
   info "源对象:     oss://$BUCKET/$NAME"
   info "endpoint:   $ENDPOINT ($NET)"
   info "目标目录:   $DEST"
   info "PG 部署:    deploy/$K8S_PG_DEPLOY -n $K8S_NAMESPACE (恢复期间将临时停机)"
   info "属主:       uid=$PG_UID gid=$PG_GID"
+  # 查询对象大小并预检工作目录空间(避免 /tmp tmpfs 等小分区导致下载中途失败)
+  local obj_bytes; obj_bytes="$(oss_object_size "$AK" "$SK" "$ENDPOINT" "$NAME")"
+  ensure_workdir "${obj_bytes:-0}"
   printf '\033[33m%s\033[0m\n' "警告: 将停掉 PG、把现有数据目录改名备份、再用备份内容覆盖。"
   confirm_go
 
@@ -394,18 +482,9 @@ do_download() {
   info "tar 内 PGDATA 根: '${prefix}' (解压 strip-components=$strip)"
 
   # --- 停 PG (scale 0),记录原副本数 ---
-  local restore_replicas=1 use_k8s=0
-  if command -v kubectl >/dev/null 2>&1 \
-     && kubectl get deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" >/dev/null 2>&1; then
+  local restore_replicas use_k8s=0
+  if restore_replicas="$(pg_scale_down)"; then
     use_k8s=1
-    restore_replicas="$(kubectl get deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" -o jsonpath='{.spec.replicas}' 2>/dev/null)"
-    [[ "$restore_replicas" =~ ^[0-9]+$ ]] || restore_replicas=1
-    info "停止 PG: scale deploy/$K8S_PG_DEPLOY -> 0 (原副本数 $restore_replicas) ..."
-    kubectl scale deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --replicas=0 >/dev/null
-    info "等待 PG pod 终止 ..."
-    kubectl wait --for=delete pod -l app="$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --timeout=120s 2>/dev/null \
-      || kubectl rollout status deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --timeout=120s 2>/dev/null || true
-    sleep 2
   else
     err "未检测到可用的 kubectl/Deployment ($K8S_PG_DEPLOY@$K8S_NAMESPACE)。"
     err "为避免覆盖正在运行的数据库,已中止。请手动停止 PG 后重试,或检查 K8S_* 环境变量。"
@@ -439,11 +518,7 @@ do_download() {
 
   # --- 恢复 PG (scale 回原副本数) ---
   if [[ "$use_k8s" -eq 1 ]]; then
-    info "重启 PG: scale deploy/$K8S_PG_DEPLOY -> $restore_replicas ..."
-    kubectl scale deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --replicas="$restore_replicas" >/dev/null
-    info "等待 PG 重新就绪 ..."
-    kubectl rollout status deploy "$K8S_PG_DEPLOY" -n "$K8S_NAMESPACE" --timeout=180s || \
-      err "PG rollout 未在超时内就绪,请用 kubectl logs 检查。备份目录保留在: ${bak:-<无>}"
+    pg_scale_up "$restore_replicas"
   fi
 
   hr; ok "下载并恢复完成"
@@ -453,10 +528,124 @@ do_download() {
   printf '  下载耗时:   %s  (%s MB/s)\n' "$(fmt_dur "$dl_dur")" "$dl_speed"
   printf '  解压耗时:   %s\n' "$(fmt_dur "$ex_dur")"
   printf '  合计耗时:   %s\n' "$(fmt_dur "$(awk -v a="$dl_dur" -v b="$ex_dur" 'BEGIN{print a+b}')")"
-  info "下载的 tar 暂存于 $TARFILE,确认无误后可手动删除。"
+  info "下载的 tar 暂存于 $TARFILE (可用 '$(basename "$0") clean' 清理)。"
   if [[ -n "$bak" ]]; then
-    info "回滚方法: 先 scale 0,删除 $DEST,把 $bak 改回 $DEST,再 scale 回 $restore_replicas。"
+    info "如恢复后发现异常,可一键回滚: $(basename "$0") rollback"
   fi
+}
+
+# ============================================================
+# 子命令: rollback — 把某个 .bak-* 备份目录恢复回 PGDATA
+# ============================================================
+do_rollback() {
+  local DEST="${1:-}"
+  hr; info "== 回滚 PG 数据到历史备份 =="
+  if [[ -z "$DEST" ]]; then
+    DEST="$(resolve_dest)"
+    ask DEST "确认/修改 PGDATA 目录" "$DEST"
+  fi
+  DEST="${DEST%/}"
+
+  # 列出同级 .bak-* 备份
+  local -a BAKS=()
+  local b
+  while IFS= read -r b; do [[ -n "$b" ]] && BAKS+=("$b"); done < <(list_backups "$DEST")
+  if [[ "${#BAKS[@]}" -eq 0 ]]; then
+    err "未找到任何备份目录: $(dirname "$DEST")/$(basename "$DEST").bak-*"; exit 1
+  fi
+
+  hr
+  printf '\033[36m%s\033[0m\n' "可用备份 (按时间倒序):"
+  local i=0
+  for b in "${BAKS[@]}"; do
+    i=$((i+1))
+    printf '  \033[33m%2d\033[0m) %s  (%s)\n' "$i" "$b" "$(du -sh "$b" 2>/dev/null | awk '{print $1}')"
+  done
+  hr
+
+  local sel
+  while :; do
+    read -r -p "请选择要回滚到的备份序号 [1-$i]: " sel </dev/tty
+    [[ "$sel" =~ ^[0-9]+$ ]] && (( sel>=1 && sel<=i )) && break
+    err "无效序号,请输入 1-$i 之间的数字。"
+  done
+  local BAK="${BAKS[$((sel-1))]}"
+
+  info "目标目录:   $DEST"
+  info "回滚自:     $BAK"
+  printf '\033[33m%s\033[0m\n' "警告: 将停掉 PG,把当前 $DEST 移走,用上述备份覆盖。"
+  confirm_go
+
+  # 停机
+  local restore_replicas use_k8s=0
+  if restore_replicas="$(pg_scale_down)"; then
+    use_k8s=1
+  else
+    err "未检测到可用的 kubectl/Deployment,已中止。请手动停止 PG 后重试。"; exit 1
+  fi
+
+  # 当前 DEST 先改名留存(失败可再换回),再把选中的备份改回 DEST
+  if [[ -e "$DEST" ]]; then
+    local aside="${DEST}.rollback-aside-$(date +%Y%m%d-%H%M%S)"
+    info "移走当前目录: $DEST -> $aside"
+    mv "$DEST" "$aside"
+    info "当前数据已留存于 $aside (回滚确认无误后可删)。"
+  fi
+  info "恢复备份: $BAK -> $DEST"
+  mv "$BAK" "$DEST"
+  chown -R "$PG_UID:$PG_GID" "$DEST"
+  chmod 700 "$DEST"
+  rm -f "$DEST/postmaster.pid"
+  sync
+
+  [[ "$use_k8s" -eq 1 ]] && pg_scale_up "$restore_replicas"
+  hr; ok "回滚完成: $DEST 已恢复为 $(basename "$BAK")。"
+}
+
+# ============================================================
+# 子命令: clean — 清理临时 tar 与历史备份目录
+# ============================================================
+do_clean() {
+  local DEST="${1:-}"
+  hr; info "== 清理临时文件与历史备份 =="
+
+  # 1) WORK_DIR 下的临时 tar
+  local -a TARS=()
+  local f
+  if [[ -d "$WORK_DIR" ]]; then
+    while IFS= read -r f; do [[ -n "$f" ]] && TARS+=("$f"); done \
+      < <(find "$WORK_DIR" -maxdepth 1 -type f -name '*.tar' 2>/dev/null | sort)
+  fi
+
+  # 2) PGDATA 同级的 .bak-* / .rollback-aside-* 目录
+  if [[ -z "$DEST" ]]; then DEST="$(resolve_dest)"; fi
+  DEST="${DEST%/}"
+  local parent base; parent="$(dirname "$DEST")"; base="$(basename "$DEST")"
+  local -a DIRS=()
+  local d
+  while IFS= read -r d; do [[ -n "$d" ]] && DIRS+=("$d"); done \
+    < <(find "$parent" -maxdepth 1 -type d \( -name "${base}.bak-*" -o -name "${base}.rollback-aside-*" \) 2>/dev/null | sort)
+
+  if [[ "${#TARS[@]}" -eq 0 && "${#DIRS[@]}" -eq 0 ]]; then
+    ok "没有可清理的临时 tar 或备份目录。"; return 0
+  fi
+
+  hr
+  if [[ "${#TARS[@]}" -gt 0 ]]; then
+    printf '\033[36m%s\033[0m\n' "临时 tar ($WORK_DIR):"
+    for f in "${TARS[@]}"; do printf '  - %s  (%s)\n' "$f" "$(du -sh "$f" 2>/dev/null | awk '{print $1}')"; done
+  fi
+  if [[ "${#DIRS[@]}" -gt 0 ]]; then
+    printf '\033[36m%s\033[0m\n' "历史备份目录 (同级 $parent):"
+    for d in "${DIRS[@]}"; do printf '  - %s  (%s)\n' "$d" "$(du -sh "$d" 2>/dev/null | awk '{print $1}')"; done
+  fi
+  hr
+  printf '\033[33m%s\033[0m\n' "警告: 删除后不可恢复。备份目录是回滚的唯一依据,确认新库无误再删。"
+  confirm_go
+
+  for f in "${TARS[@]}"; do info "删除 $f"; rm -f "$f"; done
+  for d in "${DIRS[@]}"; do info "删除 $d"; rm -rf "$d"; done
+  ok "清理完成。"
 }
 
 # ============================================================
@@ -550,6 +739,8 @@ case "$ACTION" in
   test)     do_test "$@" ;;
   upload)   do_upload "$@" ;;
   download) do_download "$@" ;;
+  rollback) do_rollback "$@" ;;
+  clean)    do_clean "$@" ;;
   ""|-h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) err "未知子命令: $ACTION (支持 install|test|upload|download)"; exit 1 ;;
+  *) err "未知子命令: $ACTION (支持 install|test|upload|download|rollback|clean)"; exit 1 ;;
 esac
