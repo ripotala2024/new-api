@@ -30,6 +30,13 @@ spec:
                 secretKeyRef:
                   name: new-api-secret
                   key: sql-dsn
+            # 必须固定且所有副本一致：cookie session 的签名/加密密钥
+            # 不固定会导致更新镜像或多副本时反复掉登录（未登录或登录已过期）
+            - name: SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: new-api-secret
+                  key: session-secret
           volumeMounts:
             - name: app-data
               mountPath: /data
