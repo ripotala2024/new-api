@@ -109,7 +109,13 @@ n_sections=$(jq '.sections|length' "$manifest")
   echo ""
   echo "导入计划 (容器=$container 库=$db):"
   printf '  来源     : %s\n' "$bundle_dir"
-  jq -r '.sections[] | "  - \(.name)  [\(.import_mode)]  文件=\(.file)  行数=\(.counts|tojson)"' "$manifest"
+  jq -r '
+    .sections[]
+    | (if   .import_mode == "whitelist-upsert"      then "白名单增量"
+       elif .import_mode == "whole-table-overwrite" then "整表覆盖"
+       else .import_mode end) as $mode
+    | "  - \(.name)  [\($mode)]  文件=\(.file)  行数=\(.counts|tojson)"
+  ' "$manifest"
   echo ""
   echo "  每个 section 由各自的导入器执行,并写各自的自动备份。"
   echo "  注意: channels 为整表覆盖(会删除源中不存在的行)。"
