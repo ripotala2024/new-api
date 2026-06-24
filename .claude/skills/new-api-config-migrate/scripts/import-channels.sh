@@ -79,22 +79,24 @@ $(rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 \
 EOF
 
 # 1) Auto-backup current target channels+abilities (whole rows) → backup JSON.
+# Stream to temp files + --slurpfile: passing whole tables via --argjson blows
+# past ARG_MAX once the target holds thousands of rows.
 backup_file="$input_dir/backup-channels-$ts.json"
-cur_ch=$(rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 <<'SQL'
+cur_ch_raw="$work/cur-channels.json"
+cur_ab_raw="$work/cur-abilities.json"
+rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 > "$cur_ch_raw" <<'SQL'
 SELECT COALESCE(json_agg(row_to_json(t) ORDER BY t.id), '[]'::json)::text FROM (SELECT * FROM channels) t;
 SQL
-)
-cur_ab=$(rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 <<'SQL'
+rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 > "$cur_ab_raw" <<'SQL'
 SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json)::text FROM (SELECT * FROM abilities) t;
 SQL
-)
 jq -n \
   --arg backed_up_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   --arg container "$container" --arg db "$db" --arg user "$user" \
-  --argjson channels "$cur_ch" --argjson abilities "$cur_ab" \
+  --slurpfile channels "$cur_ch_raw" --slurpfile abilities "$cur_ab_raw" \
   '{ backed_up_at: $backed_up_at, target: {container:$container, db:$db, user:$user},
-     counts: {channels: ($channels|length), abilities: ($abilities|length)},
-     channels: $channels, abilities: $abilities }' > "$backup_file"
+     counts: {channels: ($channels[0]|length), abilities: ($abilities[0]|length)},
+     channels: $channels[0], abilities: $abilities[0] }' > "$backup_file"
 
 # 2) Plan preview.
 {
