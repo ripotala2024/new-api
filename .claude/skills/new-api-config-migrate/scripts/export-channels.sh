@@ -26,12 +26,12 @@ usage() {
   cat <<EOF >&2
 Usage: $0 [--container <name>] [--db <db>] [--user <user>] [--out <dir>]
 
-  --container   docker container running postgres; auto-detected if omitted
-  --db          database name (default: new-api)
-  --user        postgres user (default: auto-detect from container POSTGRES_USER, fallback 'postgres')
-  --out         output directory (default: ./out)
+  --container   运行 postgres 的容器名;省略则自动探测
+  --db          数据库名(默认: new-api)
+  --user        postgres 用户(默认: 从容器 POSTGRES_USER 自动探测,回退 'postgres')
+  --out         输出目录(默认: ./out)
 
-Exports tables: channels (incl. PLAINTEXT api keys) + abilities (routing map).
+导出的表: channels(含明文 API 密钥) + abilities(路由映射)。
 EOF
   exit 2
 }
@@ -43,7 +43,7 @@ while [ $# -gt 0 ]; do
     --user)      user="$2"; user_explicit=1; shift 2 ;;
     --out)       out_dir="$2"; shift 2 ;;
     -h|--help)   usage ;;
-    *) printf 'unknown arg: %s\n' "$1" >&2; usage ;;
+    *) printf '未知参数: %s\n' "$1" >&2; usage ;;
   esac
 done
 
@@ -59,7 +59,7 @@ fi
 if [ "$user_explicit" -eq 0 ]; then
   detected=$(detect_pg_user "$container")
   if [ -n "$detected" ] && [ "$detected" != "$user" ]; then
-    log "using postgres user: $detected (auto-detected from container POSTGRES_USER)"
+    log "使用 postgres 用户: $detected (从容器 POSTGRES_USER 自动探测)"
     user="$detected"
   fi
 fi
@@ -108,10 +108,10 @@ jq -n \
 
 # Summary: per-channel id/type/name/model-count, api key MASKED (head4..tail4).
 {
-  printf 'New API channel export %s\n' "$ts"
-  printf 'source : container=%s db=%s user=%s\n' "$container" "$db" "$user"
-  printf 'counts : channels=%s abilities=%s\n\n' "$n_ch" "$n_ab"
-  printf 'ID     TYPE   STATUS  MODELS  KEY(masked)            NAME\n'
+  printf 'New API 渠道导出 %s\n' "$ts"
+  printf '来源 : 容器=%s 库=%s 用户=%s\n' "$container" "$db" "$user"
+  printf '行数 : channels=%s abilities=%s\n\n' "$n_ch" "$n_ab"
+  printf 'ID     类型   状态    模型数  KEY(掩码)              名称\n'
   jq -r '
     def mask:
       if . == null then "(null)"
@@ -132,9 +132,9 @@ jq -n \
 } > "$sum_file"
 
 cat >&2 <<EOF
-exported channels=$n_ch abilities=$n_ab
+已导出 channels=$n_ch abilities=$n_ab
   json    : $json_file
-  summary : $sum_file
+  汇总    : $sum_file
 
-WARNING: $json_file contains PLAINTEXT api keys. Protect / delete after use.
+警告: $json_file 含明文 API 密钥。请妥善保管,用完即删。
 EOF

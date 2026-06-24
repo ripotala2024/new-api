@@ -27,9 +27,9 @@ input=""
 
 usage() {
   cat <<EOF >&2
-Usage: $0 <json-file> [--container <name>] [--db <db>] [--user <user>] [--yes]
+用法: $0 <json文件> [--container <名称>] [--db <库名>] [--user <用户>] [--yes]
 
-WHOLE-TABLE OVERWRITE of channels + abilities. Auto-backup before apply.
+整表覆盖 channels + abilities 两张表。应用前会自动备份。
 EOF
   exit 2
 }
@@ -41,24 +41,24 @@ while [ $# -gt 0 ]; do
     --user)      user="$2"; user_explicit=1; shift 2 ;;
     --yes)       assume_yes=1; shift ;;
     -h|--help)   usage ;;
-    -*)          echo "unknown flag: $1" >&2; usage ;;
-    *)           [ -z "$input" ] && input="$1" || { echo "unexpected: $1" >&2; usage; }; shift ;;
+    -*)          echo "未知参数: $1" >&2; usage ;;
+    *)           [ -z "$input" ] && input="$1" || { echo "多余的参数: $1" >&2; usage; }; shift ;;
   esac
 done
 
-[ -n "$input" ] && [ -f "$input" ] || { echo "missing or invalid <json-file>" >&2; usage; }
+[ -n "$input" ] && [ -f "$input" ] || { echo "缺少或无效的 <json文件>" >&2; usage; }
 require_cmd jq
 require_cmd docker
 
 jq -e 'has("channels") and (.channels|type=="array") and has("abilities") and (.abilities|type=="array")' "$input" >/dev/null \
-  || die "input JSON malformed: need .channels[] and .abilities[]"
+  || die "输入 JSON 格式错误: 需要 .channels[] 和 .abilities[]"
 
 [ -z "$container" ] && container=$(bash "$DETECT")
 
 if [ "$user_explicit" -eq 0 ]; then
   detected=$(detect_pg_user "$container")
   if [ -n "$detected" ] && [ "$detected" != "$user" ]; then
-    log "using postgres user: $detected (auto-detected from container POSTGRES_USER)"
+    log "使用 postgres 用户: $detected (从容器 POSTGRES_USER 自动探测)"
     user="$detected"
   fi
 fi
@@ -99,21 +99,21 @@ jq -n \
 # 2) Plan preview.
 {
   echo ""
-  echo "WHOLE-TABLE OVERWRITE plan against container=$container db=$db:"
-  printf '  channels : %s rows (target) -> %s rows (incoming)\n' "$n_ch_cur" "$n_ch_in"
-  printf '  abilities: %s rows (target) -> %s rows (incoming)\n' "$n_ab_cur" "$n_ab_in"
-  echo "  target rows NOT present in source will be DELETED."
-  printf '  backup   : %s\n' "$backup_file"
+  echo "整表覆盖计划 (容器=$container 库=$db):"
+  printf '  channels : 目标 %s 行 -> 导入 %s 行\n' "$n_ch_cur" "$n_ch_in"
+  printf '  abilities: 目标 %s 行 -> 导入 %s 行\n' "$n_ab_cur" "$n_ab_in"
+  echo "  目标库中源里不存在的行将被删除。"
+  printf '  备份     : %s\n' "$backup_file"
 } >&2
 
 if [ "$assume_yes" -ne 1 ]; then
-  printf 'apply whole-table overwrite? [y/N]: ' >&2
+  printf '确认执行整表覆盖? [y/N]: ' >&2
   if try_read_tty ans; then
-    case "$ans" in y|Y|yes|YES) ;; *) echo "aborted." >&2; exit 1 ;; esac
+    case "$ans" in y|Y|yes|YES) ;; *) echo "已取消。" >&2; exit 1 ;; esac
   else
     echo "" >&2
-    echo "non-interactive shell detected (cannot read /dev/tty)." >&2
-    echo "re-run with --yes to apply, or run from a real terminal." >&2
+    echo "检测到非交互式 shell(无法读取 /dev/tty)。" >&2
+    echo "请加 --yes 直接应用,或在真实终端中运行。" >&2
     exit 1
   fi
 fi
@@ -155,13 +155,13 @@ SQL
 
 # Stream the SQL file to psql via stdin — no command-line length limit.
 if ! docker exec -i "$container" psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 >/dev/null < "$sql_file"; then
-  echo "psql failed; transaction rolled back, nothing changed" >&2
-  echo "roll back manually with: $0 $backup_file --container $container --db $db --user $user --yes" >&2
+  echo "psql 执行失败;事务已回滚,未做任何更改" >&2
+  echo "可手动回滚: $0 $backup_file --container $container --db $db --user $user --yes" >&2
   exit 1
 fi
 
 echo "" >&2
-printf 'applied: channels=%s abilities=%s (whole-table overwrite, id sequence reset)\n' "$n_ch_in" "$n_ab_in" >&2
-printf 'backup written to: %s\n' "$backup_file" >&2
-printf 'rollback         : %s %s --container %s --db %s --user %s --yes\n' \
+printf '已应用: channels=%s abilities=%s (整表覆盖,id 序列已重置)\n' "$n_ch_in" "$n_ab_in" >&2
+printf '备份已写入: %s\n' "$backup_file" >&2
+printf '回滚命令  : %s %s --container %s --db %s --user %s --yes\n' \
   "$0" "$backup_file" "$container" "$db" "$user" >&2
