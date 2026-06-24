@@ -6,13 +6,35 @@ database directly. Two independent capabilities:
 - **Group + pricing** (`options` table) — `export-pricing.sh` / `import-pricing.sh`
 - **Channels** (`channels` + `abilities` tables) — `export-channels.sh` / `import-channels.sh`
 
+**Recommended entry point:** `migrate.sh` — a wizard/menu front end (also runs
+standalone). Its `export-all` / `import-all` bundle every section into one
+`bundle-<ts>/` directory with a `manifest.json` index, so a full move is one export
+and one import. Each section keeps its own semantics; adding a section later only
+needs its scripts plus one line in `export-all.sh`.
+
 Plus `oss-transfer.sh` to pack export artifacts and ship them via Aliyun OSS.
 
 ## Prerequisites
 
 - `docker` (host can `docker exec` into the target PG container)
 - `jq`
-- bash 4+
+- bash 3.2+ (works with macOS' default bash)
+
+## Bundle (all sections at once)
+
+```sh
+# interactive menu
+bash scripts/migrate.sh
+
+# non-interactive
+bash scripts/migrate.sh export-all [--container <name>] [--db new-api] [--user postgres] [--out ./out]
+bash scripts/migrate.sh import-all <bundle-dir|manifest.json> [--container <name>] [--db new-api] [--user postgres] [--yes]
+```
+
+`export-all` produces `<out>/bundle-<ts>/` with each section's artifact + a
+`manifest.json`. `import-all` reads the manifest and runs each section's own importer
+in order (pricing = per-key upsert, channels = whole-table overwrite), each with its
+own auto-backup. The per-section commands below remain for single-scope use.
 
 ## White-list
 
