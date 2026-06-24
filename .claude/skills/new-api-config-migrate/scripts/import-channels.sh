@@ -24,22 +24,35 @@ user="postgres"
 user_explicit=0
 assume_yes=0
 input=""
+rewrite_url=""
+OLD_HOST="172.16.0.5:23000"
 
 usage() {
   cat <<EOF >&2
-用法: $0 <json文件> [--container <名称>] [--db <库名>] [--user <用户>] [--yes]
+用法: $0 <json文件> [--container <名称>] [--db <库名>] [--user <用户>] [--yes] [--rewrite-url <主机:端口>]
 
 整表覆盖 channels + abilities 两张表。应用前会自动备份。
+
+  --rewrite-url 把命中内网地址($OLD_HOST)的渠道 base_url 主机端口替换为此值
+                (如 10.0.0.8:23000);--yes 模式下命中但未传此参数会报错停下。
 EOF
   exit 2
 }
 
+normalize_hostport() {
+  local v="$1"
+  v="${v#http://}"; v="${v#https://}"
+  v="${v%/}"
+  printf '%s' "$v"
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --container) container="$2"; shift 2 ;;
-    --db)        db="$2"; shift 2 ;;
-    --user)      user="$2"; user_explicit=1; shift 2 ;;
-    --yes)       assume_yes=1; shift ;;
+    --container)   container="$2"; shift 2 ;;
+    --db)          db="$2"; shift 2 ;;
+    --user)        user="$2"; user_explicit=1; shift 2 ;;
+    --yes)         assume_yes=1; shift ;;
+    --rewrite-url) rewrite_url="$2"; shift 2 ;;
     -h|--help)   usage ;;
     -*)          echo "未知参数: $1" >&2; usage ;;
     *)           [ -z "$input" ] && input="$1" || { echo "多余的参数: $1" >&2; usage; }; shift ;;
@@ -121,6 +134,47 @@ fi
 # 3) Stage the two arrays as compact JSON.
 jq -c '.channels'  "$input" > "$work/channels.json"
 jq -c '.abilities' "$input" > "$work/abilities.json"
+
+# 3b) 内网渠道地址订正:命中 base_url 含 OLD_HOST 的渠道,统一替换 host:port。
+hit_n=$(jq --arg OLD "$OLD_HOST" \
+  '[ .[] | select((.base_url // "")|contains($OLD)) ] | length' "$work/channels.json")
+if [ "$hit_n" -gt 0 ]; then
+  {
+    echo ""
+    printf '检测到 %s 个内网渠道(base_url 含 %s):\n' "$hit_n" "$OLD_HOST"
+    jq -r --arg OLD "$OLD_HOST" '
+      [ .[] | select((.base_url // "")|contains($OLD)) ]
+      | to_entries[] | "  \(.key+1)) id=\(.value.id) name=\(.value.name)  \(.value.base_url)"
+    ' "$work/channels.json"
+  } >&2
+
+  new_hp=""
+  if [ -n "$rewrite_url" ]; then
+    new_hp="$(normalize_hostport "$rewrite_url")"
+  elif [ "$assume_yes" -eq 1 ]; then
+    echo "错误: --yes 模式下检测到内网渠道,但未提供 --rewrite-url。" >&2
+    echo "请加 --rewrite-url <主机:端口> 指定替换地址后重试。" >&2
+    exit 1
+  else
+    printf '请输入统一替换的新地址 <主机:端口>(直接回车=跳过订正,按原样导入): ' >&2
+    if try_read_tty ans; then
+      new_hp="$(normalize_hostport "$ans")"
+    else
+      echo "" >&2
+      echo "无法读取 /dev/tty;跳过订正,按原样导入。" >&2
+    fi
+  fi
+
+  if [ -n "$new_hp" ]; then
+    jq -c --arg OLD "$OLD_HOST" --arg NEW "$new_hp" \
+      '[ .[] | .base_url = ((.base_url // "") | split($OLD) | join($NEW)) ]' \
+      "$work/channels.json" > "$work/channels.rw.json"
+    mv "$work/channels.rw.json" "$work/channels.json"
+    printf '已订正 %s 个渠道的 base_url: %s -> %s\n' "$hit_n" "$OLD_HOST" "$new_hp" >&2
+  else
+    echo "跳过订正:命中渠道按原样导入。" >&2
+  fi
+fi
 
 # 4) Pick a dollar-quote tag that appears in neither payload, so the JSON can be
 #    embedded inline without any escaping. Avoids psql -v (which hits ARG_MAX on
