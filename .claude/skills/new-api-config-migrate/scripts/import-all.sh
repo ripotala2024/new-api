@@ -55,14 +55,34 @@ done
 require_cmd jq
 require_cmd docker
 
-# Resolve manifest + bundle dir from the input (dir or manifest path).
-if [ -d "$input" ]; then
-  manifest="$input/manifest.json"
-elif [ -f "$input" ]; then
-  manifest="$input"
-else
-  die "not found: $input"
-fi
+# Resolve manifest + bundle dir from the input. Input may be:
+#   - a tar.gz/tgz archive produced by export-all.sh  (extracted to a temp dir)
+#   - a bundle directory containing manifest.json
+#   - a manifest.json path directly
+extract_dir=""
+cleanup() { [ -n "$extract_dir" ] && rm -rf "$extract_dir"; }
+trap cleanup EXIT
+
+case "$input" in
+  *.tar.gz|*.tgz)
+    [ -f "$input" ] || die "archive not found: $input"
+    extract_dir=$(mktemp -d)
+    log "extracting $(basename "$input") ..."
+    tar -xzf "$input" -C "$extract_dir" || die "failed to extract: $input"
+    # Archive contains a single bundle-<ts>/ dir holding manifest.json.
+    manifest=$(find "$extract_dir" -name manifest.json -type f | head -1)
+    [ -n "$manifest" ] || die "no manifest.json found inside archive: $input"
+    ;;
+  *)
+    if [ -d "$input" ]; then
+      manifest="$input/manifest.json"
+    elif [ -f "$input" ]; then
+      manifest="$input"
+    else
+      die "not found: $input"
+    fi
+    ;;
+esac
 [ -f "$manifest" ] || die "manifest not found: $manifest (run export-all.sh first?)"
 bundle_dir=$(cd "$(dirname "$manifest")" && pwd)
 
@@ -141,9 +161,24 @@ printf '%s\n' "$plan_tsv" | {
 echo "" >&2
 if [ "$rc" -eq 0 ]; then
   printf 'bundle import complete: %d section(s) applied from %s\n' "$n_sections" "$bundle_dir" >&2
-  echo "per-section backups were written next to each section file (backup-*.json)." >&2
 else
   printf 'bundle import finished WITH ERRORS (rc=%d). Review the per-section output above.\n' "$rc" >&2
-  echo "sections that applied wrote their own backup; roll back individually if needed." >&2
 fi
+
+# Each importer writes its rollback backup (backup-*.json) next to the section
+# file — i.e. inside bundle_dir. When that dir is a temp extraction it would be
+# wiped on exit, taking the rollback net with it. Rescue any backups to a stable
+# location next to the source archive (or cwd) before cleanup runs.
+backups=$(ls "$bundle_dir"/backup-*.json 2>/dev/null || true)
+if [ -n "$backups" ]; then
+  if [ -n "$extract_dir" ]; then
+    dest=$(cd "$(dirname "$input")" && pwd)
+    mkdir -p "$dest"
+    cp "$bundle_dir"/backup-*.json "$dest"/ 2>/dev/null || true
+    echo "rollback backups saved to: $dest/backup-*.json" >&2
+  else
+    echo "per-section rollback backups written next to each section file (backup-*.json)." >&2
+  fi
+fi
+
 exit "$rc"

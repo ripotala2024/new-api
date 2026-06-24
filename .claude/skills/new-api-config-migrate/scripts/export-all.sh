@@ -128,14 +128,28 @@ jq -n \
 
 rm -f "$bundle/.sections.json"
 
+sections_csv=$(jq -r '.sections | map(.name) | join(", ")' "$bundle/manifest.json")
+
+# Pack the bundle into a single tar.gz deliverable, then drop the bundle dir so
+# the only local artifact is the archive (intermediate files are not surfaced).
+archive="$out_dir/new-api-config-$ts.tar.gz"
+tar -czf "$archive" -C "$out_dir" "$(basename "$bundle")"
+rm -rf "$bundle"
+
+arch_bytes=$(stat -f %z "$archive" 2>/dev/null || stat -c %s "$archive" 2>/dev/null || echo 0)
+
 cat >&2 <<EOF
 
-bundle exported: $bundle
-  manifest : $bundle/manifest.json
-  sections : $(jq -r '.sections | map(.name) | join(", ")' "$bundle/manifest.json")
+config exported: $archive
+  size     : $(awk -v b="$arch_bytes" 'BEGIN{printf (b>=1048576)?"%.1f MB":"%d B", (b>=1048576)?b/1048576:b}')
+  sections : $sections_csv
 
-WARNING: the channels artifact in this bundle contains PLAINTEXT api keys.
-         Protect the bundle and delete it after use.
+WARNING: this archive contains PLAINTEXT api keys (from channels).
+         Protect it and delete after use.
 
-import all: bash $SCRIPT_DIR/import-all.sh $bundle --container $container --db $db --user $user --yes
+import: bash $SCRIPT_DIR/import-all.sh $archive --container $container --db $db --user $user --yes
 EOF
+
+# Emit the archive path on stdout so callers (migrate.sh) can capture it.
+printf '%s\n' "$archive"
+

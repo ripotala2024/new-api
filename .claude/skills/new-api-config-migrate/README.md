@@ -8,11 +8,18 @@ database directly. Two independent capabilities:
 
 **Recommended entry point:** `migrate.sh` — a wizard/menu front end (also runs
 standalone). Its `export-all` / `import-all` bundle every section into one
-`bundle-<ts>/` directory with a `manifest.json` index, so a full move is one export
-and one import. Each section keeps its own semantics; adding a section later only
-needs its scripts plus one line in `export-all.sh`.
+**`new-api-config-<ts>.tar.gz`** archive (with a `manifest.json` index inside), so a
+full move is one export and one import. The export flow can upload the archive to
+OSS; the import flow can list bucket archives newest-first, download a chosen one, and
+import it in one step. Each section keeps its own semantics; adding a section later
+only needs its scripts plus one line in `export-all.sh`.
 
-Plus `oss-transfer.sh` to pack export artifacts and ship them via Aliyun OSS.
+The interactive menu is two-level: the top level is **export-all / import-all /
+single-section (advanced) / OSS / quit**; the four single-section operations
+(export+import pricing, export+import channels) live under the advanced submenu.
+
+Plus `oss-transfer.sh` (`list`/`upload`/`download`/`fetch`/`test`) to ship the
+archive via Aliyun OSS.
 
 ## Prerequisites
 
@@ -28,13 +35,15 @@ bash scripts/migrate.sh
 
 # non-interactive
 bash scripts/migrate.sh export-all [--container <name>] [--db new-api] [--user postgres] [--out ./out]
-bash scripts/migrate.sh import-all <bundle-dir|manifest.json> [--container <name>] [--db new-api] [--user postgres] [--yes]
+bash scripts/migrate.sh import-all <archive.tar.gz|bundle-dir|manifest.json> [--container <name>] [--db new-api] [--user postgres] [--yes]
 ```
 
-`export-all` produces `<out>/bundle-<ts>/` with each section's artifact + a
-`manifest.json`. `import-all` reads the manifest and runs each section's own importer
-in order (pricing = per-key upsert, channels = whole-table overwrite), each with its
-own auto-backup. The per-section commands below remain for single-scope use.
+`export-all` produces `<out>/new-api-config-<ts>.tar.gz` (intermediate files removed;
+archive path printed on stdout). `import-all` accepts that tar.gz (extracted to a temp
+dir), a bundle dir, or a manifest; it reads the manifest, shows the per-section plan,
+and runs each section's own importer in order (pricing = per-key upsert, channels =
+whole-table overwrite), each with its own auto-backup (rescued next to the archive
+when importing from a tar.gz). The per-section commands below remain for single-scope use.
 
 ## White-list
 

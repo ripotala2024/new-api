@@ -8,13 +8,13 @@
 #
 # 用法:
 #   ./migrate.sh                      # 进入交互菜单
-#   ./migrate.sh export-all      ...  # 透传给 export-all.sh(导出全部为 bundle)
-#   ./migrate.sh import-all      ...  # 透传给 import-all.sh(从 bundle 导入全部)
+#   ./migrate.sh export-all      ...  # 透传给 export-all.sh(导出全部为压缩包)
+#   ./migrate.sh import-all      ...  # 透传给 import-all.sh(从压缩包导入全部)
 #   ./migrate.sh export-pricing  ...  # 透传给 export-pricing.sh
 #   ./migrate.sh import-pricing  ...  # 透传给 import-pricing.sh
 #   ./migrate.sh export-channels ...  # 透传给 export-channels.sh
 #   ./migrate.sh import-channels ...  # 透传给 import-channels.sh
-#   ./migrate.sh oss <install|test|upload|download> ...  # 透传给 oss-transfer.sh
+#   ./migrate.sh oss <install|test|list|upload|download|fetch> ...  # 透传给 oss-transfer.sh
 #
 # 凭证与敏感值:
 #   - OSS 的 AccessKey ID / Secret 优先从环境变量 OSS_AK / OSS_SK 读取
@@ -72,23 +72,75 @@ collect_pg_args() {
 
 # ---------- 各动作 ----------
 act_export_all() {
-  hr; c_info "导出 全部 section 到一个 bundle(pricing + channels + ...)"
-  c_warn "bundle 含明文上游 API 密钥(来自 channels),请妥善保管、用完删除。"
-  local out; ask out "bundle 父目录" "$DEF_OUT"
+  hr; c_info "导出 全部 section 为一个压缩包(pricing + channels + ...)"
+  c_warn "压缩包含明文上游 API 密钥(来自 channels),请妥善保管、用完删除。"
+  local out; ask out "压缩包输出目录" "$DEF_OUT"
   collect_pg_args
-  bash "$SCRIPT_DIR/export-all.sh" ${PG_ARGS[@]+"${PG_ARGS[@]}"} --out "$out"
+  # export-all.sh 把进度/告警写到 stderr,把最终 tar.gz 路径写到 stdout —— 这里捕获它。
+  local archive
+  archive="$(bash "$SCRIPT_DIR/export-all.sh" ${PG_ARGS[@]+"${PG_ARGS[@]}"} --out "$out")"
+  [ -n "$archive" ] && [ -f "$archive" ] || { c_err "导出失败:未得到压缩包路径。"; return 1; }
+  hr; c_ok "已导出压缩包: $archive"
+
+  # 默认询问是否上传 OSS。
+  local up; ask up "是否上传到 OSS? [y/N]" "N"
+  case "$up" in
+    y|Y|yes|YES)
+      c_info "上传到 OSS(AccessKey 优先取环境变量 OSS_AK/OSS_SK,否则隐藏式提示)。"
+      # 直接把压缩包文件交给 oss upload —— 它识别文件源会原样上传、沿用文件名。
+      bash "$SCRIPT_DIR/oss-transfer.sh" upload "${OSS_AK:-}" "${OSS_SK:-}" "" "$archive"
+      ;;
+    *)
+      c_info "未上传。压缩包保留在本地: $archive"
+      ;;
+  esac
 }
 
 act_import_all() {
-  hr; c_info "从 bundle 导入 全部 section(各 section 保留原语义,逐个自动备份)"
+  hr; c_info "导入 全部 section(各 section 保留原语义,逐个自动备份)"
   c_warn "其中 channels 为整表覆盖:目标库不在源里的行会被删除。"
-  local b; ask b "bundle 目录或 manifest.json 路径" ""
-  { [ -d "$b" ] || [ -f "$b" ]; } || { c_err "路径不存在: $b"; return 1; }
+
+  # 来源:本地压缩包 / 从 OSS 选版本。
+  local src; ask src "来源 (1=本地压缩包 / 2=从 OSS 选版本)" "2"
+  local archive=""
+  case "$src" in
+    1)
+      ask archive "本地压缩包路径 (.tar.gz)" ""
+      [ -f "$archive" ] || { c_err "文件不存在: $archive"; return 1; }
+      ;;
+    *)
+      # 1) 列出 OSS 上所有版本(时间倒序),stdout 为纯文件名列表。
+      local net; ask net "OSS 网络类型 (intranet=内网 / internet=外网)" "internet"
+      c_info "列出 OSS 配置压缩包(AccessKey 优先取 OSS_AK/OSS_SK)..."
+      local names
+      names="$(bash "$SCRIPT_DIR/oss-transfer.sh" list "${OSS_AK:-}" "${OSS_SK:-}" "$net")" \
+        || { c_err "列举失败(见上)。"; return 1; }
+      [ -n "$names" ] || { c_err "OSS 上没有可用的配置压缩包。"; return 1; }
+
+      # 2) 让用户按编号选(列表已由 oss list 打到 stderr)。
+      local n_total sel chosen
+      n_total="$(printf '%s\n' "$names" | grep -c . )"
+      ask sel "选择要导入的版本编号 (1-$n_total,1=最新)" "1"
+      case "$sel" in (*[!0-9]*|"") c_err "无效编号: $sel"; return 1 ;; esac
+      [ "$sel" -ge 1 ] && [ "$sel" -le "$n_total" ] || { c_err "编号超出范围: $sel"; return 1; }
+      chosen="$(printf '%s\n' "$names" | sed -n "${sel}p")"
+      c_info "已选择: $chosen"
+
+      # 3) 只下载原始压缩包(不解压),交给 import-all 统一解压+导入+备份抢救。
+      c_info "从 OSS 下载 $chosen ..."
+      local fetched
+      fetched="$(bash "$SCRIPT_DIR/oss-transfer.sh" fetch "${OSS_AK:-}" "${OSS_SK:-}" "$chosen" "" "$net")" \
+        || { c_err "下载失败(见上)。"; return 1; }
+      [ -n "$fetched" ] && [ -f "$fetched" ] || { c_err "下载失败:未得到压缩包路径。"; return 1; }
+      archive="$fetched"
+      ;;
+  esac
+
   collect_pg_args
-  local yes; ask yes "确认导入全部 section? [y/N]" "N"
-  case "$yes" in y|Y|yes) bash "$SCRIPT_DIR/import-all.sh" "$b" ${PG_ARGS[@]+"${PG_ARGS[@]}"} --yes ;;
-                 *)       c_info "未加 --yes,import-all 仍会再次统一确认。"
-                          bash "$SCRIPT_DIR/import-all.sh" "$b" ${PG_ARGS[@]+"${PG_ARGS[@]}"} ;; esac
+  # 不在这层确认:import-all.sh 会先展示各 section 的导入计划(行数/模式),
+  # 再用 /dev/tty 做唯一一次二次确认。这里不传 --yes。
+  c_info "接下来 import-all 会展示导入计划,请在其提示处确认。"
+  bash "$SCRIPT_DIR/import-all.sh" "$archive" ${PG_ARGS[@]+"${PG_ARGS[@]}"}
 }
 
 act_export_pricing() {
@@ -140,52 +192,69 @@ oss_cred_note() {
 
 act_oss() {
   hr; c_info "OSS 传输(bucket=${OSS_BUCKET:-lingmiao-newapi})"
-  c_warn "上传的 tar 由导出产物打包,含明文 API 密钥;请确保 bucket 访问受控。"
+  c_warn "上传的压缩包含明文 API 密钥;请确保 bucket 访问受控。"
   echo "  1) test     检测凭证连通性与读/写/删权限"
-  echo "  2) upload   打包导出目录为 tar 并上传"
-  echo "  3) download 从 OSS 拉取 tar 并解压"
-  echo "  4) install  安装 ossutil"
-  local sub; ask sub "选择 OSS 子操作 [1-4]" "1"
+  echo "  2) list     列出 bucket 内的配置压缩包(时间倒序)"
+  echo "  3) upload   上传压缩包或打包目录后上传"
+  echo "  4) download 从 OSS 拉取压缩包并解压"
+  echo "  5) install  安装 ossutil"
+  local sub; ask sub "选择 OSS 子操作 [1-5]" "1"
   oss_cred_note
   case "$sub" in
     1|test)     bash "$SCRIPT_DIR/oss-transfer.sh" test ;;
-    2|upload)
+    2|list)     bash "$SCRIPT_DIR/oss-transfer.sh" list "${OSS_AK:-}" "${OSS_SK:-}" >/dev/null ;;
+    3|upload)
       local name src
-      ask src  "要打包上传的源目录" "$DEF_OUT"
-      ask name "上传后的 tar 文件名(回车=自动)" ""
+      ask src  "要上传的压缩包文件 或 源目录" "$DEF_OUT"
+      ask name "上传后的文件名(回车=自动/沿用文件名)" ""
       bash "$SCRIPT_DIR/oss-transfer.sh" upload "${OSS_AK:-}" "${OSS_SK:-}" "$name" "$src" ;;
-    3|download)
+    4|download)
       local name dest
-      ask name "要下载的 tar 文件名" ""
+      ask name "要下载的压缩包文件名" ""
       ask dest "解压目标目录" "./restore"
       bash "$SCRIPT_DIR/oss-transfer.sh" download "${OSS_AK:-}" "${OSS_SK:-}" "$name" "$dest" ;;
-    4|install)  bash "$SCRIPT_DIR/oss-transfer.sh" install ;;
+    5|install)  bash "$SCRIPT_DIR/oss-transfer.sh" install ;;
     *) c_err "无效选择: $sub"; return 1 ;;
   esac
+}
+
+# 二级菜单:单 section 操作(高级)
+menu_single_section() {
+  while :; do
+    hr
+    printf '\033[1m单 section 操作(高级)\033[0m — 选择操作:\n'
+    echo "  1) 导出 分组+价格"
+    echo "  2) 导入 分组+价格"
+    echo "  3) 导出 渠道"
+    echo "  4) 导入 渠道(整表覆盖)"
+    echo "  b) 返回上级菜单"
+    local ch; ask ch "请输入序号" "b"
+    case "$ch" in
+      1) act_export_pricing  || c_err "操作未完成(见上)" ;;
+      2) act_import_pricing  || c_err "操作未完成(见上)" ;;
+      3) act_export_channels || c_err "操作未完成(见上)" ;;
+      4) act_import_channels || c_err "操作未完成(见上)" ;;
+      b|B|"") return 0 ;;
+      *) c_err "无效序号: $ch" ;;
+    esac
+  done
 }
 
 menu() {
   while :; do
     hr
     printf '\033[1mnew-api 配置迁移\033[0m — 选择操作:\n'
-    echo "  1) 导出 全部(bundle,推荐)"
-    echo "  2) 导入 全部(bundle,推荐)"
-    echo "  ----- 单 section(高级) -----"
-    echo "  3) 导出 分组+价格"
-    echo "  4) 导入 分组+价格"
-    echo "  5) 导出 渠道"
-    echo "  6) 导入 渠道(整表覆盖)"
-    echo "  7) OSS 传输(上传/下载/测试/安装)"
+    echo "  1) 导出 全部(压缩包,可选上传 OSS)"
+    echo "  2) 导入 全部(本地包 或 从 OSS 选版本)"
+    echo "  3) 单 section 操作(高级)"
+    echo "  4) OSS 传输(列举/上传/下载/测试/安装)"
     echo "  q) 退出"
     local ch; ask ch "请输入序号" "q"
     case "$ch" in
-      1) act_export_all      || c_err "操作未完成(见上)" ;;
-      2) act_import_all      || c_err "操作未完成(见上)" ;;
-      3) act_export_pricing  || c_err "操作未完成(见上)" ;;
-      4) act_import_pricing  || c_err "操作未完成(见上)" ;;
-      5) act_export_channels || c_err "操作未完成(见上)" ;;
-      6) act_import_channels || c_err "操作未完成(见上)" ;;
-      7) act_oss             || c_err "操作未完成(见上)" ;;
+      1) act_export_all       || c_err "操作未完成(见上)" ;;
+      2) act_import_all       || c_err "操作未完成(见上)" ;;
+      3) menu_single_section ;;
+      4) act_oss              || c_err "操作未完成(见上)" ;;
       q|Q|"") c_info "再见。"; exit 0 ;;
       *) c_err "无效序号: $ch" ;;
     esac
