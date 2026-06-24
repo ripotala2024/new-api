@@ -47,7 +47,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-require_cmd docker
+require_runtime
 require_cmd jq
 require_cmd awk
 
@@ -73,13 +73,13 @@ sum_file="$out_dir/channels-$ts.summary.txt"
 
 # Pull each table as a JSON array via PG's json_agg(row_to_json(t)).
 # Whole-row encoding handles any column type / newlines / quotes safely.
-channels_json=$(docker exec -i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 <<'SQL'
+channels_json=$(rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 <<'SQL'
 SELECT COALESCE(json_agg(row_to_json(t) ORDER BY t.id), '[]'::json)::text
 FROM (SELECT * FROM channels) t;
 SQL
 )
 
-abilities_json=$(docker exec -i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 <<'SQL'
+abilities_json=$(rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 <<'SQL'
 SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json)::text
 FROM (SELECT * FROM abilities) t;
 SQL

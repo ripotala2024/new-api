@@ -41,7 +41,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -f "$KEYS_FILE" ] || die "缺少白名单文件 $KEYS_FILE"
-require_cmd docker
+require_runtime
 require_cmd jq
 require_cmd awk
 
@@ -74,7 +74,7 @@ keys_csv=$(awk 'NF && $0 !~ /^#/ {
 
 # Pull rows as a single JSON array via PG's json_agg.
 # This avoids ad-hoc CSV parsing — values may contain newlines, quotes, tabs, etc.
-options_json=$(docker exec -i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 <<SQL
+options_json=$(rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 <<SQL
 SELECT COALESCE(
   json_agg(json_build_object('key', "key", 'value', value) ORDER BY "key"),
   '[]'::json
@@ -107,7 +107,7 @@ jq -n \
   printf -- '-- exported %s from container=%s db=%s\n' "$ts" "$container" "$db"
   printf 'BEGIN;\n'
   # Re-run the same query, this time format directly to SQL via psql.
-  docker exec -i "$container" psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 -At <<SQL
+  rt_exec_i "$container" psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 -At <<SQL
 SELECT 'INSERT INTO options ("key", value) VALUES (' ||
        quote_literal("key") || ', ' ||
        '\$pricing\$' || value || '\$pricing\$' ||

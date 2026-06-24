@@ -53,7 +53,7 @@ done
 
 [ -n "$input" ] || { echo "缺少参数 <压缩包.tar.gz|bundle目录|manifest.json>" >&2; usage; }
 require_cmd jq
-require_cmd docker
+require_runtime
 
 # Resolve manifest + bundle dir from the input. Input may be:
 #   - a tar.gz/tgz archive produced by export-all.sh  (extracted to a temp dir)
