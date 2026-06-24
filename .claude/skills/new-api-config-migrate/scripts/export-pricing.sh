@@ -19,12 +19,12 @@ out_dir="./out"
 
 usage() {
   cat <<EOF >&2
-Usage: $0 [--container <name>] [--db <db>] [--user <user>] [--out <dir>]
+用法: $0 [--container <名称>] [--db <库名>] [--user <用户>] [--out <目录>]
 
-  --container   docker container running postgres; auto-detected if omitted
-  --db          database name (default: new-api)
-  --user        postgres user (default: auto-detect from container POSTGRES_USER, fallback 'postgres')
-  --out         output directory (default: ./out)
+  --container   运行 postgres 的容器名;省略则自动探测
+  --db          数据库名(默认: new-api)
+  --user        postgres 用户(默认: 从容器 POSTGRES_USER 自动探测,回退 'postgres')
+  --out         输出目录(默认: ./out)
 EOF
   exit 2
 }
@@ -36,11 +36,11 @@ while [ $# -gt 0 ]; do
     --user)      user="$2"; user_explicit=1; shift 2 ;;
     --out)       out_dir="$2"; shift 2 ;;
     -h|--help)   usage ;;
-    *) printf 'unknown arg: %s\n' "$1" >&2; usage ;;
+    *) printf '未知参数: %s\n' "$1" >&2; usage ;;
   esac
 done
 
-[ -f "$KEYS_FILE" ] || die "missing $KEYS_FILE"
+[ -f "$KEYS_FILE" ] || die "缺少白名单文件 $KEYS_FILE"
 require_cmd docker
 require_cmd jq
 require_cmd awk
@@ -53,7 +53,7 @@ fi
 if [ "$user_explicit" -eq 0 ]; then
   detected=$(detect_pg_user "$container")
   if [ -n "$detected" ] && [ "$detected" != "$user" ]; then
-    log "using postgres user: $detected (auto-detected from container POSTGRES_USER)"
+    log "使用 postgres 用户: $detected (从容器 POSTGRES_USER 自动探测)"
     user="$detected"
   fi
 fi
@@ -121,10 +121,10 @@ SQL
 
 # Write summary directly from the JSON file we just produced (avoids re-parsing CSV).
 {
-  printf 'New API pricing export %s\n' "$ts"
-  printf 'source : container=%s db=%s user=%s\n' "$container" "$db" "$user"
-  printf 'count  : %s\n\n' "$count"
-  printf 'KEY                                  BYTES  PREVIEW\n'
+  printf 'New API 价格导出 %s\n' "$ts"
+  printf '来源 : 容器=%s 库=%s 用户=%s\n' "$container" "$db" "$user"
+  printf '数量 : %s\n\n' "$count"
+  printf 'KEY                                  字节   预览\n'
   jq -r '
     .options[]
     | .key as $k
@@ -135,8 +135,8 @@ SQL
 } > "$sum_file"
 
 cat >&2 <<EOF
-exported $count keys
+已导出 $count 个 key
   json    : $json_file
   sql     : $sql_file
-  summary : $sum_file
+  汇总    : $sum_file
 EOF

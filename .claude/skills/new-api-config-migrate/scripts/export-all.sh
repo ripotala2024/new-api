@@ -24,17 +24,17 @@ out_dir="./out"
 
 usage() {
   cat <<EOF >&2
-Usage: $0 [--container <name>] [--db <db>] [--user <user>] [--out <dir>]
+用法: $0 [--container <名称>] [--db <库名>] [--user <用户>] [--out <目录>]
 
-Exports every config section into <out>/bundle-<ts>/ with a manifest.json index.
+把所有配置 section 导出为 <out>/new-api-config-<ts>.tar.gz(内含 manifest.json 索引)。
 
-  --container   docker container running postgres; auto-detected if omitted
-  --db          database name (default: new-api)
-  --user        postgres user (default: auto-detect from container POSTGRES_USER)
-  --out         parent output directory (default: ./out)
+  --container   运行 postgres 的容器名;省略则自动探测
+  --db          数据库名(默认: new-api)
+  --user        postgres 用户(默认: 从容器 POSTGRES_USER 自动探测)
+  --out         输出目录(默认: ./out)
 
-Sections exported: pricing (options white-list) + channels (channels + abilities).
-The channels artifact contains PLAINTEXT api keys — guard the bundle accordingly.
+导出的 section: pricing(options 白名单) + channels(channels + abilities)。
+channels 产物含明文 API 密钥 —— 请妥善保管压缩包。
 EOF
   exit 2
 }
@@ -46,7 +46,7 @@ while [ $# -gt 0 ]; do
     --user)      user="$2"; user_explicit=1; shift 2 ;;
     --out)       out_dir="$2"; shift 2 ;;
     -h|--help)   usage ;;
-    *) printf 'unknown arg: %s\n' "$1" >&2; usage ;;
+    *) printf '未知参数: %s\n' "$1" >&2; usage ;;
   esac
 done
 
@@ -58,7 +58,7 @@ require_cmd jq
 if [ "$user_explicit" -eq 0 ]; then
   detected=$(detect_pg_user "$container")
   if [ -n "$detected" ] && [ "$detected" != "$user" ]; then
-    log "using postgres user: $detected (auto-detected from container POSTGRES_USER)"
+    log "使用 postgres 用户: $detected (从容器 POSTGRES_USER 自动探测)"
     user="$detected"
   fi
 fi
@@ -86,7 +86,7 @@ echo '[]' > "$bundle/.sections.json"
 printf '%s\n' "$SECTIONS" | while IFS='|' read -r name exporter glob importer mode; do
   [ -z "$name" ] && continue
   log ""
-  log "=== exporting section: $name ==="
+  log "=== 正在导出 section: $name ==="
   # Each exporter writes its own <name>-<ts>.json into the bundle dir.
   # stdin redirected from /dev/null so inner `docker exec -i` calls don't drain
   # this while-loop's pipe (which would silently skip later sections).
@@ -95,7 +95,7 @@ printf '%s\n' "$SECTIONS" | while IFS='|' read -r name exporter glob importer mo
 
   # Resolve the primary JSON this exporter just produced (newest match).
   primary=$(ls -t "$bundle"/$glob 2>/dev/null | head -1 || true)
-  [ -n "$primary" ] || die "section '$name': expected artifact matching '$glob' not found in $bundle"
+  [ -n "$primary" ] || die "section '$name': 在 $bundle 中未找到匹配 '$glob' 的产物"
   base=$(basename "$primary")
 
   # Pull per-section counts from the artifact (shape differs per section; read both shapes).
@@ -140,14 +140,14 @@ arch_bytes=$(stat -f %z "$archive" 2>/dev/null || stat -c %s "$archive" 2>/dev/n
 
 cat >&2 <<EOF
 
-config exported: $archive
-  size     : $(awk -v b="$arch_bytes" 'BEGIN{printf (b>=1048576)?"%.1f MB":"%d B", (b>=1048576)?b/1048576:b}')
-  sections : $sections_csv
+配置已导出: $archive
+  大小     : $(awk -v b="$arch_bytes" 'BEGIN{printf (b>=1048576)?"%.1f MB":"%d B", (b>=1048576)?b/1048576:b}')
+  section  : $sections_csv
 
-WARNING: this archive contains PLAINTEXT api keys (from channels).
-         Protect it and delete after use.
+警告: 此压缩包含明文 API 密钥(来自 channels)。
+      请妥善保管,用完即删。
 
-import: bash $SCRIPT_DIR/import-all.sh $archive --container $container --db $db --user $user --yes
+导入: bash $SCRIPT_DIR/import-all.sh $archive --container $container --db $db --user $user --yes
 EOF
 
 # Emit the archive path on stdout so callers (migrate.sh) can capture it.

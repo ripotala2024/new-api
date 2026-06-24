@@ -25,16 +25,16 @@ input=""
 
 usage() {
   cat <<EOF >&2
-Usage: $0 <bundle-dir|manifest.json> [--container <name>] [--db <db>] [--user <user>] [--yes]
+用法: $0 <压缩包.tar.gz|bundle目录|manifest.json> [--container <名称>] [--db <库名>] [--user <用户>] [--yes]
 
-Imports every section listed in the bundle's manifest.json, each via its own
-importer and original semantics. Without --yes, each importer prompts in turn.
+按 manifest.json 列出的顺序导入每个 section,各自用自己的导入器和原有语义。
+不加 --yes 时,每个 section 会依次提示确认。
 
-  --container   docker container running postgres; auto-detected if omitted
-  --db          target database (default: new-api)
-  --user        postgres user (default: auto-detect from container POSTGRES_USER)
-  --yes         skip every section's confirmation (DANGEROUS: channels does a
-                whole-table overwrite). Auto-backups are still written per section.
+  --container   运行 postgres 的容器名;省略则自动探测
+  --db          目标数据库(默认: new-api)
+  --user        postgres 用户(默认: 从容器 POSTGRES_USER 自动探测)
+  --yes         跳过每个 section 的确认(危险: channels 为整表覆盖)。
+                各 section 仍会写自动备份。
 EOF
   exit 2
 }
@@ -46,12 +46,12 @@ while [ $# -gt 0 ]; do
     --user)      user="$2"; user_explicit=1; shift 2 ;;
     --yes)       assume_yes=1; shift ;;
     -h|--help)   usage ;;
-    -*)          echo "unknown flag: $1" >&2; usage ;;
-    *)           [ -z "$input" ] && input="$1" || { echo "unexpected: $1" >&2; usage; }; shift ;;
+    -*)          echo "未知参数: $1" >&2; usage ;;
+    *)           [ -z "$input" ] && input="$1" || { echo "多余的参数: $1" >&2; usage; }; shift ;;
   esac
 done
 
-[ -n "$input" ] || { echo "missing <bundle-dir|manifest.json>" >&2; usage; }
+[ -n "$input" ] || { echo "缺少参数 <压缩包.tar.gz|bundle目录|manifest.json>" >&2; usage; }
 require_cmd jq
 require_cmd docker
 
@@ -65,13 +65,13 @@ trap cleanup EXIT
 
 case "$input" in
   *.tar.gz|*.tgz)
-    [ -f "$input" ] || die "archive not found: $input"
+    [ -f "$input" ] || die "压缩包不存在: $input"
     extract_dir=$(mktemp -d)
-    log "extracting $(basename "$input") ..."
-    tar -xzf "$input" -C "$extract_dir" || die "failed to extract: $input"
+    log "正在解压 $(basename "$input") ..."
+    tar -xzf "$input" -C "$extract_dir" || die "解压失败: $input"
     # Archive contains a single bundle-<ts>/ dir holding manifest.json.
     manifest=$(find "$extract_dir" -name manifest.json -type f | head -1)
-    [ -n "$manifest" ] || die "no manifest.json found inside archive: $input"
+    [ -n "$manifest" ] || die "压缩包内未找到 manifest.json: $input"
     ;;
   *)
     if [ -d "$input" ]; then
@@ -79,22 +79,22 @@ case "$input" in
     elif [ -f "$input" ]; then
       manifest="$input"
     else
-      die "not found: $input"
+      die "路径不存在: $input"
     fi
     ;;
 esac
-[ -f "$manifest" ] || die "manifest not found: $manifest (run export-all.sh first?)"
+[ -f "$manifest" ] || die "未找到 manifest: $manifest (是否先运行 export-all.sh?)"
 bundle_dir=$(cd "$(dirname "$manifest")" && pwd)
 
 jq -e '.format == "new-api-config-bundle" and (.sections|type=="array")' "$manifest" >/dev/null \
-  || die "not a valid config bundle manifest: $manifest"
+  || die "不是有效的配置 bundle manifest: $manifest"
 
 [ -z "$container" ] && container=$(bash "$DETECT")
 
 if [ "$user_explicit" -eq 0 ]; then
   detected=$(detect_pg_user "$container")
   if [ -n "$detected" ] && [ "$detected" != "$user" ]; then
-    log "using postgres user: $detected (auto-detected from container POSTGRES_USER)"
+    log "使用 postgres 用户: $detected (从容器 POSTGRES_USER 自动探测)"
     user="$detected"
   fi
 fi
@@ -102,27 +102,27 @@ fi
 preflight "$container" "$db" "$user"
 
 n_sections=$(jq '.sections|length' "$manifest")
-[ "$n_sections" -gt 0 ] || { echo "manifest lists no sections; nothing to do" >&2; exit 0; }
+[ "$n_sections" -gt 0 ] || { echo "manifest 未列出任何 section,无需操作" >&2; exit 0; }
 
 # Overview before touching anything.
 {
   echo ""
-  echo "Bundle import plan against container=$container db=$db:"
-  printf '  bundle   : %s\n' "$bundle_dir"
-  jq -r '.sections[] | "  - \(.name)  [\(.import_mode)]  file=\(.file)  counts=\(.counts|tojson)"' "$manifest"
+  echo "导入计划 (容器=$container 库=$db):"
+  printf '  来源     : %s\n' "$bundle_dir"
+  jq -r '.sections[] | "  - \(.name)  [\(.import_mode)]  文件=\(.file)  行数=\(.counts|tojson)"' "$manifest"
   echo ""
-  echo "  Each section runs its own importer with its own auto-backup."
-  echo "  NOTE: channels uses WHOLE-TABLE OVERWRITE (deletes rows absent from source)."
+  echo "  每个 section 由各自的导入器执行,并写各自的自动备份。"
+  echo "  注意: channels 为整表覆盖(会删除源中不存在的行)。"
 } >&2
 
 if [ "$assume_yes" -ne 1 ]; then
-  printf 'proceed importing all sections? [y/N]: ' >&2
+  printf '确认导入全部 section? [y/N]: ' >&2
   if try_read_tty ans; then
-    case "$ans" in y|Y|yes|YES) ;; *) echo "aborted." >&2; exit 1 ;; esac
+    case "$ans" in y|Y|yes|YES) ;; *) echo "已取消。" >&2; exit 1 ;; esac
   else
     echo "" >&2
-    echo "non-interactive shell detected (cannot read /dev/tty)." >&2
-    echo "re-run with --yes to apply, or run from a real terminal." >&2
+    echo "检测到非交互式 shell(无法读取 /dev/tty)。" >&2
+    echo "请加 --yes 直接应用,或在真实终端中运行。" >&2
     exit 1
   fi
 fi
@@ -141,17 +141,17 @@ printf '%s\n' "$plan_tsv" | {
     [ -z "$name" ] && continue
     section_file="$bundle_dir/$file"
     log ""
-    log "=== importing section: $name (via $importer) ==="
+    log "=== 正在导入 section: $name (使用 $importer) ==="
     if [ ! -f "$section_file" ]; then
-      err_msg="section '$name': file not found: $section_file"
-      log "ERROR: $err_msg"
+      err_msg="section '$name': 文件不存在: $section_file"
+      log "错误: $err_msg"
       rc=1
       continue
     fi
     # shellcheck disable=SC2086
     if ! bash "$SCRIPT_DIR/$importer" "$section_file" \
          --container "$container" --db "$db" --user "$user" $yes_flag </dev/null; then
-      log "ERROR: section '$name' import failed (see above)."
+      log "错误: section '$name' 导入失败(见上)。"
       rc=1
     fi
   done
@@ -160,9 +160,9 @@ printf '%s\n' "$plan_tsv" | {
 
 echo "" >&2
 if [ "$rc" -eq 0 ]; then
-  printf 'bundle import complete: %d section(s) applied from %s\n' "$n_sections" "$bundle_dir" >&2
+  printf '导入完成: 已从 %s 应用 %d 个 section\n' "$bundle_dir" "$n_sections" >&2
 else
-  printf 'bundle import finished WITH ERRORS (rc=%d). Review the per-section output above.\n' "$rc" >&2
+  printf '导入结束但有错误 (rc=%d)。请检查上面各 section 的输出。\n' "$rc" >&2
 fi
 
 # Each importer writes its rollback backup (backup-*.json) next to the section
@@ -175,9 +175,9 @@ if [ -n "$backups" ]; then
     dest=$(cd "$(dirname "$input")" && pwd)
     mkdir -p "$dest"
     cp "$bundle_dir"/backup-*.json "$dest"/ 2>/dev/null || true
-    echo "rollback backups saved to: $dest/backup-*.json" >&2
+    echo "回滚备份已保存到: $dest/backup-*.json" >&2
   else
-    echo "per-section rollback backups written next to each section file (backup-*.json)." >&2
+    echo "各 section 的回滚备份已写在各自 section 文件旁(backup-*.json)。" >&2
   fi
 fi
 

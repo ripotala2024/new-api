@@ -21,7 +21,7 @@ input=""
 
 usage() {
   cat <<EOF >&2
-Usage: $0 <json-file> [--container <name>] [--db <db>] [--user <user>] [--yes]
+用法: $0 <json文件> [--container <名称>] [--db <库名>] [--user <用户>] [--yes]
 EOF
   exit 2
 }
@@ -33,19 +33,19 @@ while [ $# -gt 0 ]; do
     --user)      user="$2"; user_explicit=1; shift 2 ;;
     --yes)       assume_yes=1; shift ;;
     -h|--help)   usage ;;
-    -*)          echo "unknown flag: $1" >&2; usage ;;
-    *)           [ -z "$input" ] && input="$1" || { echo "unexpected: $1" >&2; usage; }; shift ;;
+    -*)          echo "未知参数: $1" >&2; usage ;;
+    *)           [ -z "$input" ] && input="$1" || { echo "多余的参数: $1" >&2; usage; }; shift ;;
   esac
 done
 
-[ -n "$input" ] && [ -f "$input" ] || { echo "missing or invalid <json-file>" >&2; usage; }
-[ -f "$KEYS_FILE" ] || die "missing $KEYS_FILE"
+[ -n "$input" ] && [ -f "$input" ] || { echo "缺少或无效的 <json文件>" >&2; usage; }
+[ -f "$KEYS_FILE" ] || die "缺少白名单文件 $KEYS_FILE"
 require_cmd jq
 require_cmd docker
 require_cmd awk
 
 jq -e 'has("options") and (.options|type=="array")' "$input" >/dev/null \
-  || die "input JSON malformed: missing .options[]"
+  || die "输入 JSON 格式错误: 缺少 .options[]"
 
 [ -z "$container" ] && container=$(bash "$DETECT")
 
@@ -53,7 +53,7 @@ jq -e 'has("options") and (.options|type=="array")' "$input" >/dev/null \
 if [ "$user_explicit" -eq 0 ]; then
   detected=$(detect_pg_user "$container")
   if [ -n "$detected" ] && [ "$detected" != "$user" ]; then
-    log "using postgres user: $detected (auto-detected from container POSTGRES_USER)"
+    log "使用 postgres 用户: $detected (从容器 POSTGRES_USER 自动探测)"
     user="$detected"
   fi
 fi
@@ -75,11 +75,11 @@ echo "$allowed_json" | jq --slurpfile inp <(cat "$input") '
 echo "$allowed_json" | jq -r --slurpfile inp <(cat "$input") '
   . as $allowed | $inp[0].options[] | select(.key as $k | $allowed | index($k) | not) | .key
 ' | while IFS= read -r unk; do
-  [ -n "$unk" ] && echo "warning: skipping unknown key (not in white-list): $unk" >&2
+  [ -n "$unk" ] && echo "警告: 跳过不在白名单中的 key: $unk" >&2
 done
 
 n_in=$(jq '.options|length' "$work/in.json")
-[ "$n_in" -gt 0 ] || { echo "nothing to import (no white-listed keys in input)" >&2; exit 0; }
+[ "$n_in" -gt 0 ] || { echo "没有可导入的内容(输入中没有白名单内的 key)" >&2; exit 0; }
 
 # Build the IN-list of keys (SQL string literals, single quotes doubled).
 keys_in=$(jq -r '
@@ -100,7 +100,7 @@ jq -s --arg c "$container" --arg d "$db" --arg u "$user" \
 
 # 2) Diff preview — produced by jq joining current + incoming.
 echo "" >&2
-echo "Plan against container=$container db=$db:" >&2
+echo "导入计划 (容器=$container 库=$db):" >&2
 jq -r --slurpfile cur "$backup_file" '
   ($cur[0].options // []) as $cur_arr
   | (($cur_arr | map({(.key): .value}) | add) // {}) as $cur_map
@@ -119,23 +119,23 @@ same=$(awk -F'\t' '$1=="UNCHANGED"{c++} END{print c+0}' "$work/plan.tsv")
 
 while IFS=$'\t' read -r action k; do
   case "$action" in
-    ADD)       printf '  [ADD]       %s\n' "$k" >&2 ;;
-    UPDATE)    printf '  [UPDATE]    %s\n' "$k" >&2 ;;
-    UNCHANGED) printf '  [UNCHANGED] %s\n' "$k" >&2 ;;
+    ADD)       printf '  [新增] %s\n' "$k" >&2 ;;
+    UPDATE)    printf '  [更新] %s\n' "$k" >&2 ;;
+    UNCHANGED) printf '  [不变] %s\n' "$k" >&2 ;;
   esac
 done < "$work/plan.tsv"
 
-printf 'summary: %d add, %d update, %d unchanged\n' "$add" "$upd" "$same" >&2
-printf 'backup : %s\n' "$backup_file" >&2
+printf '汇总: 新增 %d,更新 %d,不变 %d\n' "$add" "$upd" "$same" >&2
+printf '备份: %s\n' "$backup_file" >&2
 
 if [ "$assume_yes" -ne 1 ]; then
-  printf 'apply? [y/N]: ' >&2
+  printf '确认应用? [y/N]: ' >&2
   if try_read_tty ans; then
-    case "$ans" in y|Y|yes|YES) ;; *) echo "aborted." >&2; exit 1 ;; esac
+    case "$ans" in y|Y|yes|YES) ;; *) echo "已取消。" >&2; exit 1 ;; esac
   else
     echo "" >&2
-    echo "non-interactive shell detected (cannot read /dev/tty)." >&2
-    echo "re-run with --yes to apply, or run from a real terminal." >&2
+    echo "检测到非交互式 shell(无法读取 /dev/tty)。" >&2
+    echo "请加 --yes 直接应用,或在真实终端中运行。" >&2
     exit 1
   fi
 fi
@@ -160,13 +160,13 @@ sql_file="$work/apply.sql"
 
 # 5) Apply.
 if ! docker exec -i "$container" psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 < "$sql_file" >/dev/null; then
-  echo "psql failed; transaction rolled back, nothing changed" >&2
-  echo "you can roll back manually with: $0 $backup_file --container $container --db $db --user $user --yes" >&2
+  echo "psql 执行失败;事务已回滚,未做任何更改" >&2
+  echo "可手动回滚: $0 $backup_file --container $container --db $db --user $user --yes" >&2
   exit 1
 fi
 
 echo "" >&2
-printf 'applied %d rows.\n' "$n_in" >&2
-printf 'backup written to: %s\n' "$backup_file" >&2
-printf 'rollback         : %s %s --container %s --db %s --user %s --yes\n' \
+printf '已应用 %d 行。\n' "$n_in" >&2
+printf '备份已写入: %s\n' "$backup_file" >&2
+printf '回滚命令  : %s %s --container %s --db %s --user %s --yes\n' \
   "$0" "$backup_file" "$container" "$db" "$user" >&2

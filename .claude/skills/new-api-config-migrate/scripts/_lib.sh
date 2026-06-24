@@ -3,30 +3,30 @@
 # Sourced by detect-container.sh, export-pricing.sh, import-pricing.sh. Compatible with bash 3.2.
 
 log() { printf '%s\n' "$*" >&2; }
-die() { log "ERROR: $*"; exit 1; }
+die() { log "错误: $*"; exit 1; }
 
 require_cmd() {
   command -v "$1" >/dev/null 2>&1 && return 0
-  log "ERROR: required command '$1' not found in PATH."
+  log "错误: 未在 PATH 中找到所需命令 '$1'。"
   case "$(uname -s 2>/dev/null)" in
     Linux*)
       if [ -r /etc/os-release ]; then
         # shellcheck disable=SC1091
         . /etc/os-release
         case "${ID:-}${ID_LIKE:+ }${ID_LIKE:-}" in
-          *ubuntu*|*debian*) log "  install: sudo apt-get install -y $1" ;;
+          *ubuntu*|*debian*) log "  安装: sudo apt-get install -y $1" ;;
           *centos*|*rhel*|*tencentos*|*fedora*|*rocky*|*almalinux*)
-            log "  install: sudo yum install -y $1" ;;
-          *alpine*) log "  install: apk add $1" ;;
-          *arch*)   log "  install: sudo pacman -S $1" ;;
-          *)        log "  install: use your distro's package manager to install $1" ;;
+            log "  安装: sudo yum install -y $1" ;;
+          *alpine*) log "  安装: apk add $1" ;;
+          *arch*)   log "  安装: sudo pacman -S $1" ;;
+          *)        log "  安装: 请用你的发行版包管理器安装 $1" ;;
         esac
       else
-        log "  install: use your distro's package manager to install $1"
+        log "  安装: 请用你的发行版包管理器安装 $1"
       fi
       ;;
-    Darwin*) log "  install: brew install $1" ;;
-    *)       log "  install: please install '$1' manually" ;;
+    Darwin*) log "  安装: brew install $1" ;;
+    *)       log "  安装: 请手动安装 '$1'" ;;
   esac
   exit 1
 }
@@ -46,19 +46,19 @@ preflight() {
     return 0
   fi
   log ""
-  log "ERROR: cannot connect to container=$c as user=$u db=$d"
+  log "错误: 无法以 用户=$u 库=$d 连接容器=$c"
   log ""
-  log "container POSTGRES_* env (passwords redacted):"
+  log "容器 POSTGRES_* 环境变量(密码已隐去):"
   docker exec "$c" sh -c 'env | grep -E "^POSTGRES_" | sed "s/\(PASSWORD=\).*/\1***/"' >&2 2>/dev/null || true
   log ""
   local probe_user
   probe_user=$(detect_pg_user "$c")
   [ -z "$probe_user" ] && probe_user="postgres"
-  log "available roles (probed via user=$probe_user):"
+  log "可用角色(以 用户=$probe_user 探测):"
   docker exec "$c" psql -U "$probe_user" -tAc '\du' >&2 2>/dev/null \
-    || log "  (could not list roles; try: docker exec -it $c psql -U <user> -c '\\du')"
+    || log "  (无法列出角色;可尝试: docker exec -it $c psql -U <用户> -c '\\du')"
   log ""
-  log "hint: pass --user <correct-user> explicitly, or set POSTGRES_USER in container env"
+  log "提示: 显式传 --user <正确用户>,或在容器环境设置 POSTGRES_USER"
   exit 1
 }
 
