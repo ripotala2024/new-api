@@ -58,6 +58,18 @@ ask() {
   printf -v "$__var" '%s' "$__cur"
 }
 
+# 隐藏式读取密钥:ask_secret 变量名 提示。变量已有值(如环境变量)则不再问。
+ask_secret() {
+  local __var="$1" __prompt="$2" __cur
+  __cur="${!__var:-}"
+  if [ -z "$__cur" ]; then
+    printf '%s: ' "$__prompt" >&2
+    read -r -s __cur </dev/tty || __cur=""
+    printf '\n' >&2
+    printf -v "$__var" '%s' "$__cur"
+  fi
+}
+
 # 询问公共 PG 连接参数,组装成数组 PG_ARGS
 collect_pg_args() {
   local container db user
@@ -109,11 +121,17 @@ act_import_all() {
       [ -f "$archive" ] || { c_err "文件不存在: $archive"; return 1; }
       ;;
     *)
-      # 1) 列出 OSS 上所有版本(时间倒序),stdout 为纯文件名列表。
+      # OSS 凭证只在这里收一次,后续 list / fetch 显式传入,不再重复提示。
+      local ak="${OSS_AK:-}" sk="${OSS_SK:-}"
+      ask_secret ak "请输入 OSS AccessKey ID"
+      ask_secret sk "请输入 OSS AccessKey Secret"
+      [ -n "$ak" ] && [ -n "$sk" ] || { c_err "AK/SK 不能为空。"; return 1; }
       local net; ask net "OSS 网络类型 (intranet=内网 / internet=外网)" "internet"
-      c_info "列出 OSS 配置压缩包(AccessKey 优先取 OSS_AK/OSS_SK)..."
+
+      # 1) 列出 OSS 上所有版本(时间倒序),stdout 为纯文件名列表。
+      c_info "列出 OSS 配置压缩包 ..."
       local names
-      names="$(bash "$SCRIPT_DIR/oss-transfer.sh" list "${OSS_AK:-}" "${OSS_SK:-}" "$net")" \
+      names="$(bash "$SCRIPT_DIR/oss-transfer.sh" list "$ak" "$sk" "$net")" \
         || { c_err "列举失败(见上)。"; return 1; }
       [ -n "$names" ] || { c_err "OSS 上没有可用的配置压缩包。"; return 1; }
 
@@ -127,9 +145,10 @@ act_import_all() {
       c_info "已选择: $chosen"
 
       # 3) 只下载原始压缩包(不解压),交给 import-all 统一解压+导入+备份抢救。
+      #    复用上面收到的 AK/SK/网络类型,不再重复输入。
       c_info "从 OSS 下载 $chosen ..."
       local fetched
-      fetched="$(bash "$SCRIPT_DIR/oss-transfer.sh" fetch "${OSS_AK:-}" "${OSS_SK:-}" "$chosen" "" "$net")" \
+      fetched="$(bash "$SCRIPT_DIR/oss-transfer.sh" fetch "$ak" "$sk" "$chosen" "" "$net")" \
         || { c_err "下载失败(见上)。"; return 1; }
       [ -n "$fetched" ] && [ -f "$fetched" ] || { c_err "下载失败:未得到压缩包路径。"; return 1; }
       archive="$fetched"
