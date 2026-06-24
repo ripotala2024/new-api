@@ -72,8 +72,25 @@ ask_secret() {
 
 # 询问公共 PG 连接参数,组装成数组 PG_ARGS
 collect_pg_args() {
-  local container db user
-  ask container "目标容器(回车=自动探测)" "$DEF_CONTAINER"
+  local container db user runtime
+  # 运行时后端:docker(默认)或 kubectl(k8s/k3s)。
+  ask runtime "运行时 (docker / kubectl)" "${MIGRATE_RUNTIME:-docker}"
+  case "$runtime" in
+    kubectl|k8s|k3s)
+      export MIGRATE_RUNTIME=kubectl
+      local ns pod kc
+      ask ns  "k8s namespace" "${MIGRATE_K8S_NS:-default}"
+      ask pod "postgres pod 名(回车=在该 namespace 内自动探测)" "${MIGRATE_K8S_POD:-}"
+      ask kc  "kubectl 命令" "${MIGRATE_KUBECTL:-kubectl}"
+      export MIGRATE_K8S_NS="$ns" MIGRATE_K8S_POD="$pod" MIGRATE_KUBECTL="$kc"
+      # kubectl 模式下 --container 即 pod 名;留空则由 detect-container.sh 探测。
+      container="$pod"
+      ;;
+    *)
+      export MIGRATE_RUNTIME=docker
+      ask container "目标容器(回车=自动探测)" "$DEF_CONTAINER"
+      ;;
+  esac
   ask db        "数据库名" "$DEF_DB"
   ask user      "postgres 用户(回车=自动探测)" "$DEF_USER"
   PG_ARGS=()
