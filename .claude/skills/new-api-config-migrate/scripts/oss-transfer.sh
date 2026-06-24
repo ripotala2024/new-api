@@ -103,7 +103,8 @@ confirm_go() {
   printf '\033[33m请核对以上参数。\033[0m'
   local _ans
   read -r -p "确认无误并继续? [回车=继续 / n=取消]: " _ans || true
-  case "${_ans,,}" in
+  _ans="$(printf '%s' "$_ans" | tr '[:upper:]' '[:lower:]')"
+  case "$_ans" in
     n|no|q|quit) err "已取消。"; exit 1 ;;
   esac
 }
