@@ -73,22 +73,28 @@ sum_file="$out_dir/channels-$ts.summary.txt"
 
 # Pull each table as a JSON array via PG's json_agg(row_to_json(t)).
 # Whole-row encoding handles any column type / newlines / quotes safely.
-channels_json=$(rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 <<'SQL'
+# Stream the result straight to temp files — large tables (thousands of rows)
+# would blow past ARG_MAX if passed to jq via --argjson on the command line.
+ch_raw="$out_dir/.channels-raw-$ts.json"
+ab_raw="$out_dir/.abilities-raw-$ts.json"
+trap 'rm -f "$ch_raw" "$ab_raw"' EXIT
+
+rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 > "$ch_raw" <<'SQL'
 SELECT COALESCE(json_agg(row_to_json(t) ORDER BY t.id), '[]'::json)::text
 FROM (SELECT * FROM channels) t;
 SQL
-)
 
-abilities_json=$(rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 <<'SQL'
+rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 > "$ab_raw" <<'SQL'
 SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json)::text
 FROM (SELECT * FROM abilities) t;
 SQL
-)
 
-n_ch=$(printf '%s' "$channels_json" | jq 'length')
-n_ab=$(printf '%s' "$abilities_json" | jq 'length')
+n_ch=$(jq 'length' "$ch_raw")
+n_ab=$(jq 'length' "$ab_raw")
 
 # Write JSON envelope. counts let import sanity-check before applying.
+# --slurpfile reads each file's single JSON array into a 1-element wrapper,
+# so the actual array is element [0]. Keeps big payloads off the arg list.
 jq -n \
   --arg exported_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   --arg container "$container" \
@@ -96,14 +102,14 @@ jq -n \
   --arg user "$user" \
   --argjson n_ch "$n_ch" \
   --argjson n_ab "$n_ab" \
-  --argjson channels "$channels_json" \
-  --argjson abilities "$abilities_json" \
+  --slurpfile channels "$ch_raw" \
+  --slurpfile abilities "$ab_raw" \
   '{
     exported_at: $exported_at,
     source: { container: $container, db: $db, user: $user },
     counts: { channels: $n_ch, abilities: $n_ab },
-    channels: $channels,
-    abilities: $abilities
+    channels: $channels[0],
+    abilities: $abilities[0]
   }' > "$json_file"
 
 # Summary: per-channel id/type/name/model-count, api key MASKED (head4..tail4).
