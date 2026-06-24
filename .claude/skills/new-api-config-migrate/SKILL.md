@@ -16,6 +16,14 @@ Two independent capabilities:
 - **Channels** — operates on the `channels` + `abilities` tables (whole-table).
   See `export-channels.sh` / `import-channels.sh`.
 
+**Recommended entry point: `migrate.sh`** — a wizard/menu front end that also runs
+standalone (outside this skill). Its `export-all` / `import-all` commands bundle
+**all** sections into one timestamped directory with a `manifest.json` index, so a
+full config move is a single export and a single import. Each section keeps its own
+artifact format and its own import semantics. Adding a new section later (tokens,
+model mappings, …) means dropping in its export/import scripts and adding one line
+to the registry in `export-all.sh` — the bundle format does not change.
+
 Plus `oss-transfer.sh` to pack export artifacts into a tar and ship them through
 Aliyun OSS.
 
@@ -67,6 +75,9 @@ new-api-config-migrate/
     ├── keys.txt              # pricing white-list — one option key per line
     ├── _lib.sh               # shared helpers (container detect, preflight, tty)
     ├── detect-container.sh   # locate/select target postgres container
+    ├── migrate.sh            # ★ wizard/menu front end + subcommands (recommended)
+    ├── export-all.sh         # bundle: export every section -> bundle-<ts>/ + manifest.json
+    ├── import-all.sh         # bundle: import every section from a bundle (own semantics each)
     ├── export-pricing.sh     # pricing: dump white-list keys -> JSON + SQL
     ├── import-pricing.sh     # pricing: restore JSON onto target (auto-backup first)
     ├── export-channels.sh    # channels: dump channels + abilities -> JSON
@@ -76,7 +87,41 @@ new-api-config-migrate/
 
 ## Workflow
 
-### 1. Export
+### Recommended: one-shot bundle (all sections)
+
+```
+# interactive menu (also works standalone, outside the skill)
+bash scripts/migrate.sh
+
+# or non-interactive
+bash scripts/migrate.sh export-all [--container <name>] [--db <db>] [--user <user>] [--out <dir>]
+bash scripts/migrate.sh import-all <bundle-dir|manifest.json> [--container <name>] [--db <db>] [--user <user>] [--yes]
+```
+
+`export-all` writes `<out>/bundle-<ts>/` containing every section's artifact plus a
+`manifest.json` index:
+
+```json
+{
+  "format": "new-api-config-bundle", "version": 1,
+  "exported_at": "…Z", "source": { "container": "…", "db": "new-api", "user": "…" },
+  "sections": [
+    { "name": "pricing",  "file": "pricing-<ts>.json",  "importer": "import-pricing.sh",
+      "import_mode": "whitelist-upsert",      "counts": { "options": 15 } },
+    { "name": "channels", "file": "channels-<ts>.json", "importer": "import-channels.sh",
+      "import_mode": "whole-table-overwrite", "counts": { "channels": 98, "abilities": 1109 } }
+  ]
+}
+```
+
+`import-all` reads the manifest and drives each section's own importer in order.
+Every section keeps its original semantics and its own auto-backup (so pricing stays
+a scoped per-key upsert, channels stays a whole-table overwrite). `--yes` skips every
+section's confirmation; without it, `import-all` asks once up front.
+
+The per-section commands below remain available for single-scope operations.
+
+### 1. Export (pricing only)
 
 ```
 bash scripts/export-pricing.sh [--container <name>] [--db <db>] [--user <user>] [--out <dir>]
