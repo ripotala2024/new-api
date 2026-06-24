@@ -5,6 +5,60 @@
 log() { printf '%s\n' "$*" >&2; }
 die() { log "错误: $*"; exit 1; }
 
+# ============================================================
+# 运行时抽象层 — 在容器编排后端之间切换执行 psql/sh。
+#
+# 默认后端是 docker(向后兼容);设置 MIGRATE_RUNTIME=kubectl 可改走 k8s。
+# 各脚本一律通过 rt_exec / rt_exec_i 进入容器,不再直接调用 docker。
+#
+# 环境变量:
+#   MIGRATE_RUNTIME   docker(默认) | kubectl
+#   MIGRATE_K8S_NS    kubectl 模式下的 namespace(默认 default)
+#   MIGRATE_K8S_POD   kubectl 模式下的目标 pod。若设置,可作为 detect 的默认值。
+#   MIGRATE_KUBECTL   kubectl 可执行文件(默认 kubectl;可设为 "k3s kubectl")
+#
+# 约定:这两个函数的第一个参数 <target> 是「容器名(docker)」或「pod 名
+# (kubectl)」,与 --container 参数、detect-container.sh 的输出保持一致,
+# 这样上层脚本无需关心运行时差异。
+# ============================================================
+
+MIGRATE_RUNTIME="${MIGRATE_RUNTIME:-docker}"
+MIGRATE_K8S_NS="${MIGRATE_K8S_NS:-default}"
+MIGRATE_K8S_POD="${MIGRATE_K8S_POD:-}"
+MIGRATE_KUBECTL="${MIGRATE_KUBECTL:-kubectl}"
+# 导出,使顶层编排脚本(export-all/import-all/migrate)以子进程方式调用各
+# section 脚本时,运行时选择能自动透传,无需逐个加参数。
+export MIGRATE_RUNTIME MIGRATE_K8S_NS MIGRATE_K8S_POD MIGRATE_KUBECTL
+
+# rt_cli — 当前运行时所需的命令名(用于 require_cmd 检查)。
+# kubectl 模式下若 MIGRATE_KUBECTL 形如 "k3s kubectl",取第一个词。
+rt_cli() {
+  case "$MIGRATE_RUNTIME" in
+    kubectl) printf '%s' "${MIGRATE_KUBECTL%% *}" ;;
+    *)       printf 'docker' ;;
+  esac
+}
+
+# rt_exec <target> <cmd...>
+# 在目标容器/pod 内执行命令(无 stdin 透传)。
+rt_exec() {
+  local target="$1"; shift
+  case "$MIGRATE_RUNTIME" in
+    kubectl) $MIGRATE_KUBECTL -n "$MIGRATE_K8S_NS" exec "$target" -- "$@" ;;
+    *)       docker exec "$target" "$@" ;;
+  esac
+}
+
+# rt_exec_i <target> <cmd...>
+# 同上,但透传 stdin(用于 psql 从 heredoc / 文件读 SQL)。
+rt_exec_i() {
+  local target="$1"; shift
+  case "$MIGRATE_RUNTIME" in
+    kubectl) $MIGRATE_KUBECTL -n "$MIGRATE_K8S_NS" exec -i "$target" -- "$@" ;;
+    *)       docker exec -i "$target" "$@" ;;
+  esac
+}
+
 require_cmd() {
   command -v "$1" >/dev/null 2>&1 && return 0
   log "错误: 未在 PATH 中找到所需命令 '$1'。"
@@ -31,34 +85,40 @@ require_cmd() {
   exit 1
 }
 
-# detect_pg_user <container>
-# Echo POSTGRES_USER env from the container, or empty if not set / probe failed.
-detect_pg_user() {
-  local c="$1"
-  docker exec "$c" sh -c 'printf "%s" "${POSTGRES_USER:-}"' 2>/dev/null || true
+# require_runtime — 检查当前运行时后端所需的 CLI 是否就绪。
+# docker 模式查 docker;kubectl 模式查 kubectl(或 MIGRATE_KUBECTL 的第一个词)。
+require_runtime() {
+  require_cmd "$(rt_cli)"
 }
 
-# preflight <container> <db> <user>
+# detect_pg_user <target>
+# Echo POSTGRES_USER env from the container/pod, or empty if not set / probe failed.
+detect_pg_user() {
+  local c="$1"
+  rt_exec "$c" sh -c 'printf "%s" "${POSTGRES_USER:-}"' 2>/dev/null || true
+}
+
+# preflight <target> <db> <user>
 # Verify we can connect; on failure dump diagnostics (env + roles) then exit 1.
 preflight() {
   local c="$1" d="$2" u="$3"
-  if docker exec -i "$c" psql -U "$u" -d "$d" -tAc 'SELECT 1' >/dev/null 2>&1; then
+  if rt_exec_i "$c" psql -U "$u" -d "$d" -tAc 'SELECT 1' >/dev/null 2>&1; then
     return 0
   fi
   log ""
-  log "错误: 无法以 用户=$u 库=$d 连接容器=$c"
+  log "错误: 无法以 用户=$u 库=$d 连接 $MIGRATE_RUNTIME 目标=$c"
   log ""
-  log "容器 POSTGRES_* 环境变量(密码已隐去):"
-  docker exec "$c" sh -c 'env | grep -E "^POSTGRES_" | sed "s/\(PASSWORD=\).*/\1***/"' >&2 2>/dev/null || true
+  log "目标 POSTGRES_* 环境变量(密码已隐去):"
+  rt_exec "$c" sh -c 'env | grep -E "^POSTGRES_" | sed "s/\(PASSWORD=\).*/\1***/"' >&2 2>/dev/null || true
   log ""
   local probe_user
   probe_user=$(detect_pg_user "$c")
   [ -z "$probe_user" ] && probe_user="postgres"
   log "可用角色(以 用户=$probe_user 探测):"
-  docker exec "$c" psql -U "$probe_user" -tAc '\du' >&2 2>/dev/null \
-    || log "  (无法列出角色;可尝试: docker exec -it $c psql -U <用户> -c '\\du')"
+  rt_exec "$c" psql -U "$probe_user" -tAc '\du' >&2 2>/dev/null \
+    || log "  (无法列出角色;可尝试: 进入目标后执行 psql -U <用户> -c '\\du')"
   log ""
-  log "提示: 显式传 --user <正确用户>,或在容器环境设置 POSTGRES_USER"
+  log "提示: 显式传 --user <正确用户>,或在容器/pod 环境设置 POSTGRES_USER"
   exit 1
 }
 

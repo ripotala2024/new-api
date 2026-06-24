@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-require_cmd docker
+require_runtime
 require_cmd jq
 
 [ -z "$container" ] && container=$(bash "$DETECT")
