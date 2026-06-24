@@ -22,10 +22,11 @@ user="postgres"
 user_explicit=0
 assume_yes=0
 input=""
+rewrite_url=""
 
 usage() {
   cat <<EOF >&2
-用法: $0 <压缩包.tar.gz|bundle目录|manifest.json> [--container <名称>] [--db <库名>] [--user <用户>] [--yes]
+用法: $0 <压缩包.tar.gz|bundle目录|manifest.json> [--container <名称>] [--db <库名>] [--user <用户>] [--yes] [--rewrite-url <主机:端口>]
 
 按 manifest.json 列出的顺序导入每个 section,各自用自己的导入器和原有语义。
 不加 --yes 时,每个 section 会依次提示确认。
@@ -35,16 +36,19 @@ usage() {
   --user        postgres 用户(默认: 从容器 POSTGRES_USER 自动探测)
   --yes         跳过每个 section 的确认(危险: channels 为整表覆盖)。
                 各 section 仍会写自动备份。
+  --rewrite-url 仅转发给渠道导入器:把命中内网地址的渠道 base_url
+                主机端口替换为此值(如 10.0.0.8:23000)。
 EOF
   exit 2
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --container) container="$2"; shift 2 ;;
-    --db)        db="$2"; shift 2 ;;
-    --user)      user="$2"; user_explicit=1; shift 2 ;;
-    --yes)       assume_yes=1; shift ;;
+    --container)   container="$2"; shift 2 ;;
+    --db)          db="$2"; shift 2 ;;
+    --user)        user="$2"; user_explicit=1; shift 2 ;;
+    --yes)         assume_yes=1; shift ;;
+    --rewrite-url) rewrite_url="$2"; shift 2 ;;
     -h|--help)   usage ;;
     -*)          echo "未知参数: $1" >&2; usage ;;
     *)           [ -z "$input" ] && input="$1" || { echo "多余的参数: $1" >&2; usage; }; shift ;;
@@ -154,9 +158,13 @@ printf '%s\n' "$plan_tsv" | {
       rc=1
       continue
     fi
+    rw_flag=""
+    case "$importer" in
+      import-channels.sh) [ -n "$rewrite_url" ] && rw_flag="--rewrite-url $rewrite_url" ;;
+    esac
     # shellcheck disable=SC2086
     if ! bash "$SCRIPT_DIR/$importer" "$section_file" \
-         --container "$container" --db "$db" --user "$user" $yes_flag </dev/null; then
+         --container "$container" --db "$db" --user "$user" $yes_flag $rw_flag </dev/null; then
       log "错误: section '$name' 导入失败(见上)。"
       rc=1
     fi
