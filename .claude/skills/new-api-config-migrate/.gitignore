@@ -1,0 +1,7 @@
+out/
+restore/
+backup-*.json
+backup-channels-*.json
+*.tar
+*.tar.gz
+*.tgz

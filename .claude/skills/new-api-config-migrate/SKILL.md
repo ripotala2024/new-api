@@ -18,14 +18,17 @@ Two independent capabilities:
 
 **Recommended entry point: `migrate.sh`** — a wizard/menu front end that also runs
 standalone (outside this skill). Its `export-all` / `import-all` commands bundle
-**all** sections into one timestamped directory with a `manifest.json` index, so a
-full config move is a single export and a single import. Each section keeps its own
-artifact format and its own import semantics. Adding a new section later (tokens,
-model mappings, …) means dropping in its export/import scripts and adding one line
-to the registry in `export-all.sh` — the bundle format does not change.
+**all** sections into a single timestamped **`new-api-config-<ts>.tar.gz`** archive
+(with a `manifest.json` index inside), so a full config move is one export and one
+import. The export flow optionally uploads the archive to Aliyun OSS; the import flow
+can list archives in the bucket newest-first, download a chosen one, and import it in
+one go. Each section keeps its own artifact format and its own import semantics.
+Adding a new section later (tokens, model mappings, …) means dropping in its
+export/import scripts and adding one line to the registry in `export-all.sh` — the
+bundle format does not change.
 
-Plus `oss-transfer.sh` to pack export artifacts into a tar and ship them through
-Aliyun OSS.
+Plus `oss-transfer.sh` (`list` / `upload` / `download` / `fetch` / `test`) to ship
+the archive through Aliyun OSS.
 
 ## When to use
 
@@ -76,18 +79,18 @@ new-api-config-migrate/
     ├── _lib.sh               # shared helpers (container detect, preflight, tty)
     ├── detect-container.sh   # locate/select target postgres container
     ├── migrate.sh            # ★ wizard/menu front end + subcommands (recommended)
-    ├── export-all.sh         # bundle: export every section -> bundle-<ts>/ + manifest.json
-    ├── import-all.sh         # bundle: import every section from a bundle (own semantics each)
+    ├── export-all.sh         # bundle: export every section -> new-api-config-<ts>.tar.gz (+ manifest inside)
+    ├── import-all.sh         # bundle: import every section from a tar.gz/dir/manifest (own semantics each)
     ├── export-pricing.sh     # pricing: dump white-list keys -> JSON + SQL
     ├── import-pricing.sh     # pricing: restore JSON onto target (auto-backup first)
     ├── export-channels.sh    # channels: dump channels + abilities -> JSON
     ├── import-channels.sh    # channels: whole-table overwrite (auto-backup + seq reset)
-    └── oss-transfer.sh       # pack ./out -> tar, up/download via Aliyun OSS (lingmiao-newapi)
+    └── oss-transfer.sh       # list/upload/download/fetch archive via Aliyun OSS (lingmiao-newapi)
 ```
 
 ## Workflow
 
-### Recommended: one-shot bundle (all sections)
+### Recommended: one-shot archive (all sections, optional OSS)
 
 ```
 # interactive menu (also works standalone, outside the skill)
@@ -95,11 +98,21 @@ bash scripts/migrate.sh
 
 # or non-interactive
 bash scripts/migrate.sh export-all [--container <name>] [--db <db>] [--user <user>] [--out <dir>]
-bash scripts/migrate.sh import-all <bundle-dir|manifest.json> [--container <name>] [--db <db>] [--user <user>] [--yes]
+bash scripts/migrate.sh import-all <archive.tar.gz|bundle-dir|manifest.json> [--container <name>] [--db <db>] [--user <user>] [--yes]
 ```
 
-`export-all` writes `<out>/bundle-<ts>/` containing every section's artifact plus a
-`manifest.json` index:
+`export-all` builds the bundle, writes a `manifest.json` index, then packs
+everything into a single **`new-api-config-<ts>.tar.gz`** and removes the bundle
+dir — the only local artifact is the archive (intermediate JSON/SQL/summary files
+are not surfaced). The archive path is printed on stdout so callers can capture it.
+
+The menu's **export** flow then asks whether to upload the archive to OSS; on yes it
+reads `OSS_AK`/`OSS_SK` (or prompts hidden) and uploads. The menu's **import** flow
+is OSS-first: enter credentials → it lists every archive in the bucket newest-first
+→ pick a number → it downloads that archive → `import-all` shows the per-section plan
+(row counts + import mode) and asks for one confirmation → applies.
+
+manifest shape:
 
 ```json
 {
@@ -114,10 +127,12 @@ bash scripts/migrate.sh import-all <bundle-dir|manifest.json> [--container <name
 }
 ```
 
-`import-all` reads the manifest and drives each section's own importer in order.
-Every section keeps its original semantics and its own auto-backup (so pricing stays
-a scoped per-key upsert, channels stays a whole-table overwrite). `--yes` skips every
-section's confirmation; without it, `import-all` asks once up front.
+`import-all` accepts a `.tar.gz` (extracts to a temp dir), a bundle directory, or a
+manifest path. It reads the manifest and drives each section's own importer in order,
+each keeping its original semantics (pricing = scoped per-key upsert, channels =
+whole-table overwrite) and its own auto-backup. When importing from an archive, the
+temp extraction is cleaned on exit but rollback backups are first rescued next to the
+source archive. `--yes` skips the confirmation.
 
 The per-section commands below remain available for single-scope operations.
 
@@ -183,16 +198,22 @@ Steps:
 4. Single transaction: `TRUNCATE channels; TRUNCATE abilities;` → reload both via `json_populate_recordset(null::<table>, ...)` → `setval` reset of `channels_id_seq`; `COMMIT`.
 5. **Whole-table overwrite** — rows present only in the target are DELETED. Roll back with `import-channels.sh backup-channels-<ts>.json --yes`.
 
-### Ship artifacts via OSS
+### Ship the archive via OSS
 
 ```
-bash scripts/oss-transfer.sh install                                   # install ossutil v2
-bash scripts/oss-transfer.sh test                                      # probe AK/SK + R/W/D perms
-bash scripts/oss-transfer.sh upload <AK> <SK> channels-<date>.tar ./out
-bash scripts/oss-transfer.sh download <AK> <SK> channels-<date>.tar ./restore intranet
+bash scripts/oss-transfer.sh install                                      # install ossutil v2
+bash scripts/oss-transfer.sh test                                         # probe AK/SK + R/W/D perms
+bash scripts/oss-transfer.sh list     <AK> <SK> [internet|intranet]       # list archives newest-first
+bash scripts/oss-transfer.sh upload   <AK> <SK> "" new-api-config-<ts>.tar.gz   # file source uploads as-is
+bash scripts/oss-transfer.sh fetch    <AK> <SK> <name> <dir> [net]        # download archive only (no extract)
+bash scripts/oss-transfer.sh download <AK> <SK> <name> ./restore intranet # download + extract
 ```
 
-Packs the export dir into a tar and up/downloads via Aliyun OSS. Bucket fixed to
+`upload` takes either a file (an existing archive — uploaded as-is, name preserved)
+or a directory (packed to `tar.gz` first). `list` prints object names on stdout
+newest-first (a numbered list goes to stderr) — this drives the menu's version
+picker. `fetch` only downloads the raw archive (used by the import flow so
+`import-all` does the extraction and rescues rollback backups). Bucket fixed to
 `lingmiao-newapi` (override with `OSS_BUCKET`), region `cn-beijing`. AK/SK read
 hidden or from `OSS_AK`/`OSS_SK` env — never written to disk. Mirrors
 `scripts/pg-oss-transfer.sh`.

@@ -9,8 +9,9 @@
 # 子命令:
 #   install                 下载并安装 ossutil v2 (独立步骤)
 #   test     [AK] [SK] [intranet|internet]    检测凭证连通性与读/写/删权限(写小文件后自动清理)
-#   upload   [AK] [SK] [文件名] [源目录]      打包源目录为 tar 并上传到 OSS,打印打包/传输耗时
-#   download [AK] [SK] [源tar] [目标目录] [intranet|internet]   从 OSS 拉取 tar 并解压到目标目录
+#   list     [AK] [SK] [intranet|internet]    列出 bucket 内的配置压缩包(按时间倒序)
+#   upload   [AK] [SK] [文件名] [源目录]      打包源目录为 tar.gz 并上传到 OSS,打印打包/传输耗时
+#   download [AK] [SK] [源包] [目标目录] [intranet|internet]   从 OSS 拉取压缩包并解压到目标目录
 #
 # 说明:
 #   - 所有需要但未通过参数传入的值,脚本会以向导方式提示输入(AK/SK 输入时隐藏)。
@@ -133,35 +134,56 @@ do_upload() {
   need_ossutil
   local AK="${1:-${OSS_AK:-}}" SK="${2:-${OSS_SK:-}}" NAME="${3:-}" SRC="${4:-}"
 
-  hr; info "== 打包并上传到 OSS =="
+  hr; info "== 上传到 OSS =="
   ask_secret AK "请输入 AccessKey ID"
   ask_secret SK "请输入 AccessKey Secret"
-  [[ -z "$SRC" ]] && ask SRC "请输入要打包的源目录(导出产物)" "$SRC_DIR_DEFAULT"
-  [[ -d "$SRC" ]] || { err "源目录不存在: $SRC (可用 MIGRATE_OUT_DIR 覆盖默认值)"; exit 1; }
+  [[ -z "$SRC" ]] && ask SRC "请输入要上传的压缩包文件或源目录" "$SRC_DIR_DEFAULT"
+  [[ -e "$SRC" ]] || { err "源不存在: $SRC (可用 MIGRATE_OUT_DIR 覆盖默认值)"; exit 1; }
+
+  # 源已是压缩包文件 -> 直接上传,沿用其文件名;源是目录 -> 打包成 tar.gz。
+  local SRC_IS_FILE=0
+  [[ -f "$SRC" ]] && SRC_IS_FILE=1
 
   if [[ -z "$NAME" ]]; then
-    local def="channels-$(date +%Y%m%d-%H%M%S).tar"
-    ask NAME "请输入上传后的 tar 文件名" "$def"
+    if [[ "$SRC_IS_FILE" -eq 1 ]]; then
+      NAME="$(basename "$SRC")"
+    else
+      local def="new-api-config-$(date +%Y%m%d-%H%M%S).tar.gz"
+      ask NAME "请输入上传后的压缩包文件名" "$def"
+    fi
   fi
-  [[ "$NAME" == *.tar ]] || NAME="${NAME}.tar"
+  case "$NAME" in
+    *.tar.gz|*.tgz) ;;
+    *.tar) NAME="${NAME}.gz" ;;
+    *)     NAME="${NAME}.tar.gz" ;;
+  esac
 
-  local TARFILE="/tmp/$NAME"
-  info "源目录:   $SRC"
-  info "tar 文件: $TARFILE"
+  local TARFILE pack_dur=0
+  if [[ "$SRC_IS_FILE" -eq 1 ]]; then
+    TARFILE="$SRC"
+    info "源压缩包: $SRC (直接上传,不再打包)"
+  else
+    TARFILE="/tmp/$NAME"
+    info "源目录:   $SRC"
+    info "压缩包:   $TARFILE"
+  fi
   info "目标:     oss://$BUCKET/$NAME  (region=$REGION, endpoint=$ENDPOINT_PUBLIC)"
   printf '\033[33m提示:导出产物含明文 API 密钥,请确保 bucket %s 访问受控。\033[0m\n' "$BUCKET"
   confirm_go
 
-  # --- 打包计时 ---
-  local src_bytes; src_bytes="$(du -sk "$SRC" | awk '{print $1*1024}')"
-  info "开始打包 (原始 $(human "$src_bytes")) ..."
-  local t0 t1 pack_dur
-  t0="$(date +%s.%N)"
-  tar -cf "$TARFILE" -C "$(dirname "$SRC")" "$(basename "$SRC")"
-  t1="$(date +%s.%N)"
-  pack_dur="$(echo "$t1 - $t0" | bc)"
+  # --- 打包计时(仅目录源)---
+  if [[ "$SRC_IS_FILE" -eq 0 ]]; then
+    local src_bytes; src_bytes="$(du -sk "$SRC" | awk '{print $1*1024}')"
+    info "开始打包 (原始 $(human "$src_bytes")) ..."
+    local t0 t1
+    t0="$(date +%s.%N)"
+    tar -czf "$TARFILE" -C "$(dirname "$SRC")" "$(basename "$SRC")"
+    t1="$(date +%s.%N)"
+    pack_dur="$(echo "$t1 - $t0" | bc)"
+    local _pb; _pb="$(stat -f %z "$TARFILE" 2>/dev/null || stat -c %s "$TARFILE")"
+    ok "打包完成: $(human "$_pb"),耗时 $(fmt_dur "$pack_dur")"
+  fi
   local tar_bytes; tar_bytes="$(stat -f %z "$TARFILE" 2>/dev/null || stat -c %s "$TARFILE")"
-  ok "打包完成: $(human "$tar_bytes"),耗时 $(fmt_dur "$pack_dur")"
 
   # --- 上传计时 ---
   info "开始上传 (并发 $JOBS) ..."
@@ -193,8 +215,11 @@ do_download() {
   hr; info "== 从 OSS 下载并解压 =="
   ask_secret AK "请输入 AccessKey ID"
   ask_secret SK "请输入 AccessKey Secret"
-  ask NAME "请输入要下载的源 tar 文件名 (OSS 上的对象名)"
-  [[ "$NAME" == *.tar ]] || NAME="${NAME}.tar"
+  ask NAME "请输入要下载的源压缩包文件名 (OSS 上的对象名)"
+  case "$NAME" in
+    *.tar.gz|*.tgz|*.tar) ;;
+    *) NAME="${NAME}.tar.gz" ;;
+  esac
   ask DEST "请输入解压目标目录" "./restore"
   ask NET  "网络类型 (intranet=内网 / internet=外网)" "intranet"
 
@@ -243,6 +268,47 @@ do_download() {
   printf '  合计耗时:   %s\n' "$(fmt_dur "$(echo "$dl_dur + $ex_dur" | bc)")"
   info "下载的 tar 暂存于 $TARFILE,确认无误后可手动删除(含明文密钥)。"
   info "解压出的 JSON 可直接喂给: import-channels.sh <json> 或 import.sh <json>"
+}
+
+# ============================================================
+# 子命令: fetch — 只下载原始压缩包(不解压)
+# ============================================================
+# 供 migrate.sh 导入流程使用:拿到压缩包后交给 import-all.sh 统一解压+导入,
+# 由 import-all 负责把回滚备份抢救到压缩包旁,避免临时目录被清理时丢失备份。
+# stdout: 下载到的本地压缩包路径(供调用方捕获);其余信息走 stderr。
+do_fetch() {
+  need_ossutil
+  local AK="${1:-${OSS_AK:-}}" SK="${2:-${OSS_SK:-}}" NAME="${3:-}" DESTDIR="${4:-}" NET="${5:-}"
+
+  hr >&2; info "== 从 OSS 下载压缩包(不解压)==" >&2
+  ask_secret AK "请输入 AccessKey ID" >&2
+  ask_secret SK "请输入 AccessKey Secret" >&2
+  ask NAME "请输入要下载的源压缩包文件名 (OSS 上的对象名)" >&2
+  case "$NAME" in
+    *.tar.gz|*.tgz|*.tar) ;;
+    *) NAME="${NAME}.tar.gz" ;;
+  esac
+  [[ -z "$DESTDIR" ]] && DESTDIR="$(mktemp -d)"
+  ask NET "网络类型 (intranet=内网 / internet=外网)" "internet" >&2
+
+  local ENDPOINT
+  case "$NET" in
+    intranet|内网) ENDPOINT="$ENDPOINT_INTERNAL" ;;
+    internet|外网) ENDPOINT="$ENDPOINT_PUBLIC" ;;
+    *) err "未知网络类型: $NET"; exit 1 ;;
+  esac
+
+  mkdir -p "$DESTDIR"
+  local TARFILE="$DESTDIR/$NAME"
+  info "源对象:   oss://$BUCKET/$NAME" >&2
+  info "保存到:   $TARFILE  (endpoint=$ENDPOINT, $NET)" >&2
+
+  OSSUTIL cp "oss://$BUCKET/$NAME" "$TARFILE" \
+    -i "$AK" -k "$SK" --region "$REGION" -e "$ENDPOINT" \
+    -f -j "$JOBS" >&2 \
+    || { err "下载失败"; exit 1; }
+  ok "下载完成: $TARFILE" >&2
+  printf '%s\n' "$TARFILE"
 }
 
 # ============================================================
@@ -322,6 +388,60 @@ do_test() {
 }
 
 # ============================================================
+# 子命令: list — 列出 bucket 内的配置压缩包(按时间倒序)
+# ============================================================
+# stdout: 纯文件名,每行一个,时间倒序(供 migrate.sh 捕获)
+# stderr: 带编号的人类可读列表
+do_list() {
+  need_ossutil
+  local AK="${1:-${OSS_AK:-}}" SK="${2:-${OSS_SK:-}}" NET="${3:-}"
+
+  hr >&2; info "== 列出 OSS 配置压缩包 ==" >&2
+  ask_secret AK "请输入 AccessKey ID" >&2
+  ask_secret SK "请输入 AccessKey Secret" >&2
+  ask NET "网络类型 (intranet=内网 / internet=外网)" "internet" >&2
+
+  local ENDPOINT
+  case "$NET" in
+    intranet|内网) ENDPOINT="$ENDPOINT_INTERNAL" ;;
+    internet|外网) ENDPOINT="$ENDPOINT_PUBLIC" ;;
+    *) err "未知网络类型: $NET (应为 intranet 或 internet)"; exit 1 ;;
+  esac
+
+  local -a CRED=(-i "$AK" -k "$SK" --region "$REGION" -e "$ENDPOINT")
+
+  # ossutil ls 列出对象;抽取 oss://bucket/<name> 中的对象名,只保留配置压缩包,
+  # 按文件名(内嵌时间戳)倒序 => 最新在前。
+  local names
+  names="$(OSSUTIL ls "oss://$BUCKET/" "${CRED[@]}" 2>/tmp/oss-list.err \
+    | grep -oE "oss://$BUCKET/[^[:space:]]+" \
+    | sed "s#oss://$BUCKET/##" \
+    | grep -E '\.(tar\.gz|tgz|tar)$' \
+    | sort -r || true)"
+
+  if [[ -z "$names" ]]; then
+    err "bucket $BUCKET 内没有找到压缩包,或列举失败:"
+    [[ -s /tmp/oss-list.err ]] && sed 's/^/    /' /tmp/oss-list.err >&2
+    rm -f /tmp/oss-list.err
+    exit 1
+  fi
+  rm -f /tmp/oss-list.err
+
+  {
+    hr
+    info "bucket $BUCKET 内的配置压缩包(最新在前):"
+    local i=1
+    while IFS= read -r n; do
+      printf '  %2d) %s\n' "$i" "$n"
+      i=$((i+1))
+    done <<< "$names"
+    hr
+  } >&2
+
+  printf '%s\n' "$names"
+}
+
+# ============================================================
 # 入口
 # ============================================================
 ACTION="${1:-}"
@@ -329,8 +449,10 @@ shift || true
 case "$ACTION" in
   install)  do_install "$@" ;;
   test)     do_test "$@" ;;
+  list)     do_list "$@" ;;
   upload)   do_upload "$@" ;;
   download) do_download "$@" ;;
+  fetch)    do_fetch "$@" ;;
   ""|-h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) err "未知子命令: $ACTION (支持 install|test|upload|download)"; exit 1 ;;
+  *) err "未知子命令: $ACTION (支持 install|test|list|upload|download|fetch)"; exit 1 ;;
 esac
