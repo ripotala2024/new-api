@@ -28,6 +28,13 @@
 
 set -euo pipefail
 
+# 复用 _lib.sh 的依赖自动安装(require_cmd / _detect_pm 等)。本脚本仍用自有的
+# err/info/ok 彩色输出;_lib.sh 只定义 log/die/require_cmd 等,无命名冲突,且
+# 顶层仅定义函数与变量,在 set -euo pipefail 下 source 安全。
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_lib.sh
+. "$SCRIPT_DIR/_lib.sh"
+
 # ---------- 固定 / 可覆盖配置 ----------
 BUCKET="${OSS_BUCKET:-lingmiao-newapi}"
 REGION="${OSS_REGION:-cn-beijing}"
@@ -115,7 +122,7 @@ confirm_go() {
 # ============================================================
 do_install() {
   hr; info "下载并安装 ossutil v2 ..."
-  command -v unzip >/dev/null 2>&1 || { err "缺少 unzip,请先安装: apt-get install -y unzip"; exit 1; }
+  require_cmd unzip   # 缺失则按平台自动安装(可设 MIGRATE_NO_AUTOINSTALL=1 关闭)
   local tmp; tmp="$(mktemp -d)"
   info "下载: $OSSUTIL_URL"
   curl -fSL --progress-bar -o "$tmp/ossutil.zip" "$OSSUTIL_URL"
@@ -132,6 +139,7 @@ do_install() {
 # ============================================================
 do_upload() {
   need_ossutil
+  require_cmd tar; require_cmd bc   # 打包/计时所需;缺失则自动安装
   local AK="${1:-${OSS_AK:-}}" SK="${2:-${OSS_SK:-}}" NAME="${3:-}" SRC="${4:-}"
 
   hr; info "== 上传到 OSS =="
@@ -210,6 +218,7 @@ do_upload() {
 # ============================================================
 do_download() {
   need_ossutil
+  require_cmd tar; require_cmd bc   # 解压/计时所需;缺失则自动安装
   local AK="${1:-${OSS_AK:-}}" SK="${2:-${OSS_SK:-}}" NAME="${3:-}" DEST="${4:-}" NET="${5:-}"
 
   hr; info "== 从 OSS 下载并解压 =="
