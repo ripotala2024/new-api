@@ -28,7 +28,7 @@ import type { UsageLog } from './data/schema'
 /**
  * Log category for different log types
  */
-export type LogCategory = 'common' | 'drawing' | 'task'
+export type LogCategory = 'common' | 'drawing' | 'task' | 'login'
 
 // ============================================================================
 // Filter Types
@@ -72,7 +72,11 @@ export interface TaskLogFilters extends CommonFilters {
 /**
  * Union type for all log filters
  */
-export type LogFilters = CommonLogFilters | DrawingLogFilters | TaskLogFilters
+export type LogFilters =
+  | CommonLogFilters
+  | DrawingLogFilters
+  | TaskLogFilters
+  | LoginLogFilters
 
 // ============================================================================
 // Common Logs Additional Types
@@ -295,7 +299,7 @@ export interface GetLogsResponse {
   success: boolean
   message?: string
   data?: {
-    items: UsageLog[] | MidjourneyLog[] | TaskLog[]
+    items: UsageLog[] | MidjourneyLog[] | TaskLog[] | LoginLog[]
     total: number
     page: number
     page_size: number
@@ -343,6 +347,43 @@ export interface GetTaskLogsParams {
   page_size?: number
   channel_id?: string
   task_id?: string
+  start_timestamp?: number
+  end_timestamp?: number
+}
+
+// ============================================================================
+// Login Audit Log Types
+// ============================================================================
+
+/**
+ * Login audit log record (stored in the independent login_logs table).
+ */
+export interface LoginLog {
+  id: number
+  user_id: number
+  username: string
+  created_at: number
+  login_method: string
+  ip: string
+  content: string
+  other: string
+}
+
+/**
+ * Login logs specific filters
+ */
+export interface LoginLogFilters extends CommonFilters {
+  username?: string
+  loginMethod?: string
+  ip?: string
+}
+
+export interface GetLoginLogsParams {
+  p?: number
+  page_size?: number
+  username?: string
+  login_method?: string
+  ip?: string
   start_timestamp?: number
   end_timestamp?: number
 }

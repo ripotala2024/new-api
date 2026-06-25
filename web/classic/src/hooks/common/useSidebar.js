@@ -36,6 +36,7 @@ export const DEFAULT_ADMIN_CONFIG = {
     detail: true,
     token: true,
     log: true,
+    loginLog: true,
     ranking: true,
     midjourney: true,
     task: true,
