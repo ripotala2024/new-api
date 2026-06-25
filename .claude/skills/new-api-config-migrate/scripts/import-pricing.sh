@@ -41,7 +41,7 @@ done
 [ -n "$input" ] && [ -f "$input" ] || { echo "缺少或无效的 <json文件>" >&2; usage; }
 [ -f "$KEYS_FILE" ] || die "缺少白名单文件 $KEYS_FILE"
 require_cmd jq
-require_cmd docker
+require_runtime
 require_cmd awk
 
 jq -e 'has("options") and (.options|type=="array")' "$input" >/dev/null \
@@ -89,7 +89,7 @@ keys_in=$(jq -r '
 backup_file="$input_dir/backup-$ts.json"
 
 # 1) Snapshot current target rows for these keys → backup JSON.
-docker exec -i "$container" psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 -At \
+rt_exec_i "$container" psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 -At \
   -c "SELECT json_build_object('key', \"key\", 'value', value)::text
       FROM options WHERE \"key\" IN ($keys_in) ORDER BY \"key\";" \
   > "$work/cur.jsonl"
@@ -159,7 +159,7 @@ sql_file="$work/apply.sql"
 } > "$sql_file"
 
 # 5) Apply.
-if ! docker exec -i "$container" psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 < "$sql_file" >/dev/null; then
+if ! rt_exec_i "$container" psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 < "$sql_file" >/dev/null; then
   echo "psql 执行失败;事务已回滚,未做任何更改" >&2
   echo "可手动回滚: $0 $backup_file --container $container --db $db --user $user --yes" >&2
   exit 1

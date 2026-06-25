@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-require_cmd docker
+require_runtime
 require_cmd jq
 
 [ -z "$container" ] && container=$(bash "$DETECT")
@@ -136,7 +136,9 @@ archive="$out_dir/new-api-config-$ts.tar.gz"
 tar -czf "$archive" -C "$out_dir" "$(basename "$bundle")"
 rm -rf "$bundle"
 
-arch_bytes=$(stat -f %z "$archive" 2>/dev/null || stat -c %s "$archive" 2>/dev/null || echo 0)
+# wc -c is portable across Linux/BSD; stat's size flag differs by platform
+# (-c %s on GNU, -f %z on BSD) and the wrong one mis-parses the format as a path.
+arch_bytes=$(wc -c < "$archive" 2>/dev/null | tr -d ' ' || echo 0)
 
 cat >&2 <<EOF
 

@@ -61,7 +61,7 @@ done
 
 [ -n "$input" ] && [ -f "$input" ] || { echo "缺少或无效的 <json文件>" >&2; usage; }
 require_cmd jq
-require_cmd docker
+require_runtime
 
 jq -e 'has("channels") and (.channels|type=="array") and has("abilities") and (.abilities|type=="array")' "$input" >/dev/null \
   || die "输入 JSON 格式错误: 需要 .channels[] 和 .abilities[]"
@@ -87,27 +87,29 @@ n_ab_in=$(jq '.abilities|length' "$input")
 
 # Current target counts (for the plan preview).
 read -r n_ch_cur n_ab_cur <<EOF
-$(docker exec -i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 \
+$(rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 \
   -c "SELECT (SELECT count(*) FROM channels), (SELECT count(*) FROM abilities);" | tr '|' ' ')
 EOF
 
 # 1) Auto-backup current target channels+abilities (whole rows) → backup JSON.
+# Stream to temp files + --slurpfile: passing whole tables via --argjson blows
+# past ARG_MAX once the target holds thousands of rows.
 backup_file="$input_dir/backup-channels-$ts.json"
-cur_ch=$(docker exec -i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 <<'SQL'
+cur_ch_raw="$work/cur-channels.json"
+cur_ab_raw="$work/cur-abilities.json"
+rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 > "$cur_ch_raw" <<'SQL'
 SELECT COALESCE(json_agg(row_to_json(t) ORDER BY t.id), '[]'::json)::text FROM (SELECT * FROM channels) t;
 SQL
-)
-cur_ab=$(docker exec -i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 <<'SQL'
+rt_exec_i "$container" psql -U "$user" -d "$db" -At -v ON_ERROR_STOP=1 > "$cur_ab_raw" <<'SQL'
 SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json)::text FROM (SELECT * FROM abilities) t;
 SQL
-)
 jq -n \
   --arg backed_up_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   --arg container "$container" --arg db "$db" --arg user "$user" \
-  --argjson channels "$cur_ch" --argjson abilities "$cur_ab" \
+  --slurpfile channels "$cur_ch_raw" --slurpfile abilities "$cur_ab_raw" \
   '{ backed_up_at: $backed_up_at, target: {container:$container, db:$db, user:$user},
-     counts: {channels: ($channels|length), abilities: ($abilities|length)},
-     channels: $channels, abilities: $abilities }' > "$backup_file"
+     counts: {channels: ($channels[0]|length), abilities: ($abilities[0]|length)},
+     channels: $channels[0], abilities: $abilities[0] }' > "$backup_file"
 
 # 2) Plan preview.
 {
@@ -208,7 +210,7 @@ SQL
 } > "$sql_file"
 
 # Stream the SQL file to psql via stdin — no command-line length limit.
-if ! docker exec -i "$container" psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 >/dev/null < "$sql_file"; then
+if ! rt_exec_i "$container" psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 >/dev/null < "$sql_file"; then
   echo "psql 执行失败;事务已回滚,未做任何更改" >&2
   echo "可手动回滚: $0 $backup_file --container $container --db $db --user $user --yes" >&2
   exit 1
