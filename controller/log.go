@@ -59,6 +59,44 @@ func GetUserLogs(c *gin.Context) {
 	return
 }
 
+// GetAllLoginLogs 管理员查询全部登录审计日志（独立 login_logs 表）。
+func GetAllLoginLogs(c *gin.Context) {
+	pageInfo := common.GetPageQuery(c)
+	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
+	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
+	username := c.Query("username")
+	loginMethod := c.Query("login_method")
+	ip := c.Query("ip")
+	logs, total, err := model.GetAllLoginLogs(startTimestamp, endTimestamp, username, loginMethod, ip, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(logs)
+	common.ApiSuccess(c, pageInfo)
+	return
+}
+
+// GetUserLoginLogs 普通用户查询自己的登录审计日志（独立 login_logs 表）。
+func GetUserLoginLogs(c *gin.Context) {
+	pageInfo := common.GetPageQuery(c)
+	userId := c.GetInt("id")
+	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
+	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
+	loginMethod := c.Query("login_method")
+	ip := c.Query("ip")
+	logs, total, err := model.GetUserLoginLogs(userId, startTimestamp, endTimestamp, loginMethod, ip, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(logs)
+	common.ApiSuccess(c, pageInfo)
+	return
+}
+
 // Deprecated: SearchAllLogs 已废弃，前端未使用该接口。
 func SearchAllLogs(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{

@@ -36,6 +36,7 @@ import Token from './pages/Token';
 import Redemption from './pages/Redemption';
 import TopUp from './pages/TopUp';
 import Log from './pages/Log';
+import LoginLog from './pages/LoginLog';
 import Ranking from './pages/Ranking';
 import Chat from './pages/Chat';
 import Chat2Link from './pages/Chat2Link';
@@ -283,6 +284,14 @@ function App() {
           element={
             <PrivateRoute>
               <Log />
+            </PrivateRoute>
+          }
+        />
+        <Route
+          path='/console/login-log'
+          element={
+            <PrivateRoute>
+              <LoginLog />
             </PrivateRoute>
           }
         />
