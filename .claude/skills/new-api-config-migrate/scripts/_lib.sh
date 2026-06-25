@@ -209,6 +209,50 @@ preflight() {
   exit 1
 }
 
+# detect_cch_k8s_addr
+# 探测本机 cch 是否运行在 k8s 中,若是则回显其业务 Service 的集群内地址
+# <svc>.<ns>.svc.cluster.local:<port> 到 stdout;否则回显空串。
+#
+# 纯只读探测(kubectl get):任何一步失败/无 kubectl/无候选都静默返回空,
+# 绝不报错或中断调用方。诊断信息走 stderr。
+# 用于导入渠道时把内网地址(OLD_HOST)建议替换为集群内可达地址。
+#
+# 探测规则:
+#   1) 找名字含 'cch' 的 namespace(不区分大小写,取第一个)。
+#   2) 该 ns 内列 service,排除基础设施(postgres/redis/mysql/...)。
+#   3) 剩余里优先名字含 app/cch/web/api/gateway,否则取第一个。
+#   4) 取该 service 的首个端口,拼成集群内 DNS 地址。
+detect_cch_k8s_addr() {
+  local kc="" ns svc port svcs
+  # kubectl 可执行优先用 MIGRATE_KUBECTL 的第一个词;否则探 kubectl / k3s。
+  if command -v "${MIGRATE_KUBECTL%% *}" >/dev/null 2>&1; then
+    kc="$MIGRATE_KUBECTL"
+  elif command -v kubectl >/dev/null 2>&1; then
+    kc="kubectl"
+  elif command -v k3s >/dev/null 2>&1; then
+    kc="k3s kubectl"
+  else
+    return 0
+  fi
+
+  ns=$($kc get ns -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null \
+        | awk 'BEGIN{IGNORECASE=1} /cch/ {print; exit}')
+  [ -n "$ns" ] || return 0
+
+  svcs=$($kc -n "$ns" get svc -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null \
+        | grep -vEi 'postgres|redis|mysql|mariadb|mongo|memcache|rabbit|kafka|(^|-)db($|-)|(^|-)cache($|-)')
+  [ -n "$svcs" ] || return 0
+
+  svc=$(printf '%s\n' "$svcs" | grep -iE 'app|cch|web|api|gateway' | head -1)
+  [ -n "$svc" ] || svc=$(printf '%s\n' "$svcs" | head -1)
+  [ -n "$svc" ] || return 0
+
+  port=$($kc -n "$ns" get svc "$svc" -o 'jsonpath={.spec.ports[0].port}' 2>/dev/null)
+  [ -n "$port" ] || return 0
+
+  printf '%s.%s.svc.cluster.local:%s' "$svc" "$ns" "$port"
+}
+
 # try_read_tty <varname>
 # Attempt to read a line from /dev/tty into the named variable. Return 0 on success.
 # Treats /dev/tty existing but unreadable (sandboxes, non-interactive shells) as failure.

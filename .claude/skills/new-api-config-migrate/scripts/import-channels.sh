@@ -35,6 +35,9 @@ usage() {
 
   --rewrite-url 把命中内网地址($OLD_HOST)的渠道 base_url 主机端口替换为此值
                 (如 10.0.0.8:23000);--yes 模式下命中但未传此参数会报错停下。
+                传 'auto' 则自动探测本机 cch 的 k8s 集群内 Service 地址作为替换值
+                (如 app.cch-master.svc.cluster.local:3000);--yes 下探不到会报错停下。
+                交互模式下命中内网渠道时,若探到 k8s 地址会作为默认建议,回车即采用。
 EOF
   exit 2
 }
@@ -151,19 +154,51 @@ if [ "$hit_n" -gt 0 ]; then
   } >&2
 
   new_hp=""
-  if [ -n "$rewrite_url" ]; then
+  if [ "$rewrite_url" = "auto" ]; then
+    # 显式授权自动探测 k8s 集群内地址。
+    k8s_addr="$(detect_cch_k8s_addr)"
+    if [ -n "$k8s_addr" ]; then
+      new_hp="$(normalize_hostport "$k8s_addr")"
+      printf '已自动探测到本机 cch 的 k8s 集群内地址: %s\n' "$new_hp" >&2
+    elif [ "$assume_yes" -eq 1 ]; then
+      echo "错误: --rewrite-url auto 但未探测到本机 cch 的 k8s Service 地址。" >&2
+      echo "请改用 --rewrite-url <主机:端口> 显式指定替换地址后重试。" >&2
+      exit 1
+    else
+      echo "未探测到本机 cch 的 k8s Service 地址;请手动指定。" >&2
+    fi
+  elif [ -n "$rewrite_url" ]; then
     new_hp="$(normalize_hostport "$rewrite_url")"
   elif [ "$assume_yes" -eq 1 ]; then
     echo "错误: --yes 模式下检测到内网渠道,但未提供 --rewrite-url。" >&2
-    echo "请加 --rewrite-url <主机:端口> 指定替换地址后重试。" >&2
+    echo "请加 --rewrite-url <主机:端口> 指定替换地址,或 --rewrite-url auto 自动探测 k8s 地址后重试。" >&2
     exit 1
-  else
-    printf '请输入统一替换的新地址 <主机:端口>(直接回车=跳过订正,按原样导入): ' >&2
-    if try_read_tty ans; then
-      new_hp="$(normalize_hostport "$ans")"
+  fi
+
+  # 交互模式下尚未确定替换地址:探测 k8s 地址作为默认建议,提示用户确认。
+  if [ -z "$new_hp" ] && [ "$assume_yes" -ne 1 ]; then
+    suggest="$(detect_cch_k8s_addr)"
+    if [ -n "$suggest" ]; then
+      printf '检测到本机 cch 运行在 k8s,建议替换为集群内地址: %s\n' "$suggest" >&2
+      printf '请确认替换地址 <主机:端口>(回车=采用建议值 / 输入新地址覆盖 / 输入 - 跳过订正): ' >&2
+      if try_read_tty ans; then
+        case "$ans" in
+          "")  new_hp="$(normalize_hostport "$suggest")" ;;
+          -)   new_hp="" ;;
+          *)   new_hp="$(normalize_hostport "$ans")" ;;
+        esac
+      else
+        echo "" >&2
+        echo "无法读取 /dev/tty;跳过订正,按原样导入。" >&2
+      fi
     else
-      echo "" >&2
-      echo "无法读取 /dev/tty;跳过订正,按原样导入。" >&2
+      printf '请输入统一替换的新地址 <主机:端口>(直接回车=跳过订正,按原样导入): ' >&2
+      if try_read_tty ans; then
+        new_hp="$(normalize_hostport "$ans")"
+      else
+        echo "" >&2
+        echo "无法读取 /dev/tty;跳过订正,按原样导入。" >&2
+      fi
     fi
   fi
 
