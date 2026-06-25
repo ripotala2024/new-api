@@ -180,10 +180,10 @@ do_upload() {
     tar -czf "$TARFILE" -C "$(dirname "$SRC")" "$(basename "$SRC")"
     t1="$(date +%s.%N)"
     pack_dur="$(echo "$t1 - $t0" | bc)"
-    local _pb; _pb="$(stat -f %z "$TARFILE" 2>/dev/null || stat -c %s "$TARFILE")"
+    local _pb; _pb="$(wc -c < "$TARFILE" 2>/dev/null | tr -d " ")"
     ok "打包完成: $(human "$_pb"),耗时 $(fmt_dur "$pack_dur")"
   fi
-  local tar_bytes; tar_bytes="$(stat -f %z "$TARFILE" 2>/dev/null || stat -c %s "$TARFILE")"
+  local tar_bytes; tar_bytes="$(wc -c < "$TARFILE" 2>/dev/null | tr -d " ")"
 
   # --- 上传计时 ---
   info "开始上传 (并发 $JOBS) ..."
@@ -246,7 +246,7 @@ do_download() {
     -f -j "$JOBS"
   t1="$(date +%s.%N)"
   dl_dur="$(echo "$t1 - $t0" | bc)"
-  local tar_bytes; tar_bytes="$(stat -f %z "$TARFILE" 2>/dev/null || stat -c %s "$TARFILE")"
+  local tar_bytes; tar_bytes="$(wc -c < "$TARFILE" 2>/dev/null | tr -d " ")"
   local dl_speed; dl_speed="$(echo "scale=2; ($tar_bytes/1048576)/$dl_dur" | bc)"
   ok "下载完成: $(human "$tar_bytes"),耗时 $(fmt_dur "$dl_dur") ($dl_speed MB/s)"
 
