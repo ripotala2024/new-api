@@ -59,9 +59,60 @@ rt_exec_i() {
   esac
 }
 
-require_cmd() {
-  command -v "$1" >/dev/null 2>&1 && return 0
-  log "错误: 未在 PATH 中找到所需命令 '$1'。"
+# _detect_pm — 探测可用的包管理器名(只返回名字，不执行)。
+# 可用 MIGRATE_PM 显式覆盖(用于测试或非常规系统)。
+_detect_pm() {
+  if [ -n "${MIGRATE_PM:-}" ]; then printf '%s' "$MIGRATE_PM"; return 0; fi
+  case "$(uname -s 2>/dev/null)" in
+    Darwin*) command -v brew >/dev/null 2>&1 && { printf 'brew'; return 0; } ;;
+    Linux*)
+      for pm in apt-get yum dnf apk pacman zypper; do
+        command -v "$pm" >/dev/null 2>&1 && { printf '%s' "$pm"; return 0; }
+      done
+      ;;
+  esac
+  return 1
+}
+
+# _pkg_for <cmd> <pm> — 把命令名映射到该包管理器下的包名。
+# 多数命令同名;仅个别需要映射(如 awk 在多数发行版属于 gawk 包)。
+_pkg_for() {
+  local cmd="$1" pm="$2"
+  case "$cmd" in
+    awk)
+      case "$pm" in
+        apt-get|yum|dnf|zypper|pacman) printf 'gawk' ;;
+        apk)   printf 'gawk' ;;
+        brew)  printf 'gawk' ;;
+        *)     printf '%s' "$cmd" ;;
+      esac
+      ;;
+    *) printf '%s' "$cmd" ;;
+  esac
+}
+
+# _pm_install <pm> <pkg> — 用指定包管理器安装一个包。返回其退出码。
+# brew 不加 sudo;其余在非 root 下自动加 sudo(若有)。
+_pm_install() {
+  local pm="$1" pkg="$2" sudo=""
+  if [ "$pm" != "brew" ] && [ "$(id -u 2>/dev/null || echo 0)" != "0" ] \
+     && command -v sudo >/dev/null 2>&1; then
+    sudo="sudo"
+  fi
+  case "$pm" in
+    apt-get) $sudo apt-get update -y >/dev/null 2>&1; $sudo apt-get install -y "$pkg" ;;
+    yum)     $sudo yum install -y "$pkg" ;;
+    dnf)     $sudo dnf install -y "$pkg" ;;
+    apk)     $sudo apk add "$pkg" ;;
+    pacman)  $sudo pacman -S --noconfirm "$pkg" ;;
+    zypper)  $sudo zypper install -y "$pkg" ;;
+    brew)    brew install "$pkg" ;;
+    *)       return 1 ;;
+  esac
+}
+
+# _install_hint <cmd> — 打印面向用户的手动安装提示(自动安装不可用/失败时)。
+_install_hint() {
   case "$(uname -s 2>/dev/null)" in
     Linux*)
       if [ -r /etc/os-release ]; then
@@ -82,13 +133,49 @@ require_cmd() {
     Darwin*) log "  安装: brew install $1" ;;
     *)       log "  安装: 请手动安装 '$1'" ;;
   esac
+}
+
+# _require_cmd_core <cmd> <allow_install>
+# 检查命令是否就绪;allow_install=1 时在缺失且未禁用自动安装的情况下尝试安装并复检。
+_require_cmd_core() {
+  local cmd="$1" allow_install="$2"
+  command -v "$cmd" >/dev/null 2>&1 && return 0
+
+  if [ "$allow_install" = "1" ] && [ -z "${MIGRATE_NO_AUTOINSTALL:-}" ]; then
+    local pm pkg
+    if pm="$(_detect_pm)"; then
+      pkg="$(_pkg_for "$cmd" "$pm")"
+      log "缺少命令 '$cmd',尝试用 $pm 自动安装($pkg) ..."
+      if _pm_install "$pm" "$pkg" >&2; then
+        if command -v "$cmd" >/dev/null 2>&1; then
+          log "已自动安装 '$cmd'。"
+          return 0
+        fi
+        log "自动安装完成但仍未找到 '$cmd'(可能包名不符)。"
+      else
+        log "自动安装 '$cmd' 失败。"
+      fi
+    else
+      log "未找到可用的包管理器,无法自动安装 '$cmd'。"
+    fi
+  fi
+
+  log "错误: 未在 PATH 中找到所需命令 '$cmd'。"
+  _install_hint "$cmd"
+  [ -n "${MIGRATE_NO_AUTOINSTALL:-}" ] && log "  (已设置 MIGRATE_NO_AUTOINSTALL,跳过自动安装)"
   exit 1
+}
+
+# require_cmd <cmd> — 工具类命令(jq/awk 等),缺失时尝试自动安装。
+require_cmd() {
+  _require_cmd_core "$1" 1
 }
 
 # require_runtime — 检查当前运行时后端所需的 CLI 是否就绪。
 # docker 模式查 docker;kubectl 模式查 kubectl(或 MIGRATE_KUBECTL 的第一个词)。
+# 运行时(docker/kubectl)属基础设施,绝不自动安装,仅提示。
 require_runtime() {
-  require_cmd "$(rt_cli)"
+  _require_cmd_core "$(rt_cli)" 0
 }
 
 # detect_pg_user <target>
