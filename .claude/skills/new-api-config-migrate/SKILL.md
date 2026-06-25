@@ -187,7 +187,7 @@ whole rows. Outputs in `--out`:
 ### Import channels (whole-table overwrite)
 
 ```
-bash scripts/import-channels.sh <channels-json> [--container <name>] [--db <db>] [--user <user>] [--yes]
+bash scripts/import-channels.sh <channels-json> [--container <name>] [--db <db>] [--user <user>] [--yes] [--rewrite-url <host:port>|auto]
 ```
 
 Steps:
@@ -195,8 +195,15 @@ Steps:
 1. Detect / confirm target container.
 2. **Auto-backup** the target's current channels + abilities (whole rows) → `backup-channels-<ts>.json`. No opt-out.
 3. Row-count plan (`target -> incoming`). Without `--yes`, ask Y/n.
-4. Single transaction: `TRUNCATE channels; TRUNCATE abilities;` → reload both via `json_populate_recordset(null::<table>, ...)` → `setval` reset of `channels_id_seq`; `COMMIT`.
-5. **Whole-table overwrite** — rows present only in the target are DELETED. Roll back with `import-channels.sh backup-channels-<ts>.json --yes`.
+4. **Internal channel URL rewrite** — if any channel's `base_url` contains the internal host `172.16.0.5:23000`, the affected channels are listed and their host:port can be replaced in one shot:
+   - `--rewrite-url <host:port>` — replace with this explicit value.
+   - `--rewrite-url auto` — auto-detect the in-cluster Service address of cch when it runs in k8s on this machine (e.g. `app.cch-master.svc.cluster.local:3000`) and use it. Under `--yes`, errors out if detection fails (never silently writes the internal address).
+   - Interactive (no flag) — if cch is detected in k8s, the detected address is offered as the default suggestion: press Enter to accept, type a new address to override, or type `-` to skip. If not detected, falls back to a manual prompt (Enter = skip).
+   - `--yes` without `--rewrite-url` and internal channels present → errors out, prompting to pass `--rewrite-url <host:port>` or `auto`.
+5. Single transaction: `TRUNCATE channels; TRUNCATE abilities;` → reload both via `json_populate_recordset(null::<table>, ...)` → `setval` reset of `channels_id_seq`; `COMMIT`.
+6. **Whole-table overwrite** — rows present only in the target are DELETED. Roll back with `import-channels.sh backup-channels-<ts>.json --yes`.
+
+k8s detection (`detect_cch_k8s_addr` in `_lib.sh`) is read-only (`kubectl get`): it finds a namespace whose name contains `cch`, picks the business Service in it (excluding postgres/redis/etc.), and builds `<svc>.<ns>.svc.cluster.local:<port>`. Any failure (no kubectl, no match) silently yields empty — it never interrupts the import.
 
 ### Ship the archive via OSS
 

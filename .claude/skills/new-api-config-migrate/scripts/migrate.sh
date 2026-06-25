@@ -176,6 +176,7 @@ act_import_all() {
   # 不在这层确认:import-all.sh 会先展示各 section 的导入计划(行数/模式),
   # 再用 /dev/tty 做唯一一次二次确认。这里不传 --yes。
   c_info "接下来 import-all 会展示导入计划,请在其提示处确认。"
+  c_info "若渠道含内网地址且本机 cch 运行在 k8s,渠道导入时会自动建议集群内地址,回车即采用。"
   bash "$SCRIPT_DIR/import-all.sh" "$archive" ${PG_ARGS[@]+"${PG_ARGS[@]}"}
 }
 
@@ -207,6 +208,7 @@ act_export_channels() {
 act_import_channels() {
   hr; c_info "导入 渠道(整表覆盖!truncate+重灌+序列重置,自动备份)"
   c_warn "这是整表覆盖:目标库 channels/abilities 中不在源文件里的行将被删除。"
+  c_info "若渠道含内网地址且本机 cch 运行在 k8s,稍后会自动建议集群内地址,回车即采用。"
   local json; ask json "渠道 JSON 文件路径" ""
   [ -f "$json" ] || { c_err "文件不存在: $json"; return 1; }
   collect_pg_args
