@@ -23,6 +23,7 @@ import type {
   GetLogsResponse,
   GetLogStatsParams,
   GetLogStatsResponse,
+  GetLoginLogsParams,
   GetMidjourneyLogsParams,
   GetTaskLogsParams,
   UserInfo,
@@ -109,3 +110,14 @@ export const getAllTaskLogs = (params: GetTaskLogsParams) =>
 
 export const getUserTaskLogs = (params: GetTaskLogsParams) =>
   fetchLogs('/api/task', params, false)
+
+// ============================================================================
+// Login Audit Logs API
+// ============================================================================
+
+export const getAllLoginLogs = (params: GetLoginLogsParams = {}) =>
+  fetchLogs('/api/log/login', params, true)
+
+export const getUserLoginLogs = (
+  params: Omit<GetLoginLogsParams, 'username'> = {}
+) => fetchLogs('/api/log/login', params, false)

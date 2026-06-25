@@ -118,6 +118,7 @@ func generateDefaultSidebarConfigForRole(userRole int) string {
 		"detail":     true,
 		"token":      true,
 		"log":        true,
+		"loginLog":   true,
 		"midjourney": true,
 		"task":       true,
 	}
