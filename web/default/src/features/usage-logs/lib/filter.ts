@@ -26,6 +26,7 @@ import type {
   CommonLogFilters,
   DrawingLogFilters,
   TaskLogFilters,
+  LoginLogFilters,
 } from '../types'
 
 // ============================================================================
@@ -72,6 +73,17 @@ export function buildSearchParams(
       return {
         ...baseParams,
         ...(taskFilters.taskId && { filter: taskFilters.taskId }),
+      }
+    }
+    case 'login': {
+      const loginFilters = filters as LoginLogFilters
+      return {
+        ...baseParams,
+        ...(loginFilters.username && { username: loginFilters.username }),
+        ...(loginFilters.loginMethod && {
+          loginMethod: loginFilters.loginMethod,
+        }),
+        ...(loginFilters.ip && { ip: loginFilters.ip }),
       }
     }
     default:

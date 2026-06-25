@@ -146,24 +146,30 @@ func buildOpField(action string, params map[string]interface{}) map[string]inter
 	return op
 }
 
-// RecordLoginLog 记录用户登录成功的审计日志（type=LogTypeLogin）。
+// RecordLoginLog 记录用户登录成功的审计日志，独立存储于 login_logs 表。
 // username 由调用方传入（登录流程已持有用户对象），避免额外的数据库查询。
 // content 为英文兜底文本（用于导出/经典前端）；action+params 供前端本地化渲染。
 // extra 可携带 login_method、user_agent 等附加信息（普通用户可见）。
 func RecordLoginLog(userId int, username string, content string, ip string, action string, params map[string]interface{}, extra map[string]interface{}) {
 	other := map[string]interface{}{}
+	loginMethod := ""
 	for k, v := range extra {
 		other[k] = v
+		if k == "login_method" {
+			if m, ok := v.(string); ok {
+				loginMethod = m
+			}
+		}
 	}
 	other["op"] = buildOpField(action, params)
-	log := &Log{
-		UserId:    userId,
-		Username:  username,
-		CreatedAt: common.GetTimestamp(),
-		Type:      LogTypeLogin,
-		Content:   content,
-		Ip:        ip,
-		Other:     common.MapToJsonStr(other),
+	log := &LoginLog{
+		UserId:      userId,
+		Username:    username,
+		CreatedAt:   common.GetTimestamp(),
+		LoginMethod: loginMethod,
+		Content:     content,
+		Ip:          ip,
+		Other:       common.MapToJsonStr(other),
 	}
 	if err := LOG_DB.Create(log).Error; err != nil {
 		common.SysLog("failed to record login log: " + err.Error())
@@ -389,7 +395,8 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, upstreamRequestId string) (logs []*Log, total int64, err error) {
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
-		tx = LOG_DB
+		// 登录日志已独立存储于 login_logs 表，统一日志查询不再返回 type=7。
+		tx = LOG_DB.Where("logs.type <> ?", LogTypeLogin)
 	} else {
 		tx = LOG_DB.Where("logs.type = ?", logType)
 	}
@@ -476,7 +483,8 @@ func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 func GetAllLogsForExport(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, requestId string) (logs []*Log, err error) {
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
-		tx = LOG_DB
+		// 登录日志已独立存储于 login_logs 表，导出不再包含 type=7。
+		tx = LOG_DB.Where("logs.type <> ?", LogTypeLogin)
 	} else {
 		tx = LOG_DB.Where("logs.type = ?", logType)
 	}
@@ -556,7 +564,8 @@ const logSearchCountLimit = 10000
 func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string, upstreamRequestId string) (logs []*Log, total int64, err error) {
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
-		tx = LOG_DB.Where("logs.user_id = ?", userId)
+		// 登录日志已独立存储于 login_logs 表，普通用户统一日志查询不再返回 type=7。
+		tx = LOG_DB.Where("logs.user_id = ? AND logs.type <> ?", userId, LogTypeLogin)
 	} else {
 		tx = LOG_DB.Where("logs.user_id = ? AND logs.type = ?", userId, logType)
 	}
@@ -703,6 +712,11 @@ func DeleteOldLog(ctx context.Context, targetTimestamp int64, limit int) (int64,
 		if result.RowsAffected < int64(limit) {
 			break
 		}
+	}
+
+	// 登录日志独立存储于 login_logs 表，同步按时间清理，避免无限增长。
+	if _, loginErr := DeleteOldLoginLogs(ctx, targetTimestamp, limit); loginErr != nil {
+		common.SysLog("failed to delete old login logs: " + loginErr.Error())
 	}
 
 	return total, nil

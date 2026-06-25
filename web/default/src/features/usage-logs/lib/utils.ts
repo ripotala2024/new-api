@@ -26,6 +26,8 @@ import {
   getUserMidjourneyLogs,
   getAllTaskLogs,
   getUserTaskLogs,
+  getAllLoginLogs,
+  getUserLoginLogs,
 } from '../api'
 import {
   LOG_TYPES,
@@ -36,6 +38,7 @@ import type {
   GetLogsParams,
   GetLogsResponse,
   FetchLogsConfig,
+  GetLoginLogsParams,
   GetMidjourneyLogsParams,
   GetTaskLogsParams,
 } from '../types'
@@ -254,6 +257,51 @@ export function buildApiParams(config: {
 // ============================================================================
 
 /**
+ * Build API params for login audit logs (independent login_logs table).
+ */
+export function buildLoginApiParams(config: {
+  page: number
+  pageSize: number
+  searchParams: Record<string, unknown>
+  columnFilters?: Array<{ id: string; value: unknown }>
+  isAdmin: boolean
+}): GetLoginLogsParams {
+  const { page, pageSize, searchParams, columnFilters = [], isAdmin } = config
+
+  const params: GetLoginLogsParams = {
+    p: page,
+    page_size: pageSize,
+    ...(isAdmin && searchParams.username
+      ? { username: String(searchParams.username) }
+      : {}),
+    ...(searchParams.loginMethod
+      ? { login_method: String(searchParams.loginMethod) }
+      : {}),
+    ...(searchParams.ip ? { ip: String(searchParams.ip) } : {}),
+    ...buildTimeRangeParams(searchParams, false),
+  }
+
+  if (columnFilters.length > 0) {
+    columnFilters.forEach(({ id, value }) => {
+      if (value === undefined || value === null || value === '') return
+      switch (id) {
+        case 'login_method':
+          params.login_method = String(value)
+          break
+        case 'ip':
+          params.ip = String(value)
+          break
+        case 'username':
+          if (isAdmin) params.username = String(value)
+          break
+      }
+    })
+  }
+
+  return params
+}
+
+/**
  * Fetch logs based on category type
  */
 export async function fetchLogsByCategory(
@@ -271,6 +319,19 @@ export async function fetchLogsByCategory(
       isAdmin,
     })
     return isAdmin ? await getAllLogs(params) : await getUserLogs(params)
+  }
+
+  if (logCategory === 'login') {
+    const params = buildLoginApiParams({
+      page,
+      pageSize,
+      searchParams,
+      columnFilters,
+      isAdmin,
+    })
+    return isAdmin
+      ? await getAllLoginLogs(params)
+      : await getUserLoginLogs(params)
   }
 
   // For drawing and task logs

@@ -39,6 +39,7 @@ const routerMap = {
   user: '/console/user',
   subscription: '/console/subscription',
   log: '/console/log',
+  loginLog: '/console/login-log',
   ranking: '/console/ranking',
   midjourney: '/console/midjourney',
   setting: '/console/setting',
@@ -89,6 +90,11 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         text: t('使用日志'),
         itemKey: 'log',
         to: '/log',
+      },
+      {
+        text: t('登录日志'),
+        itemKey: 'loginLog',
+        to: '/login-log',
       },
       {
         text: t('分类统计'),
