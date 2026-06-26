@@ -40,6 +40,7 @@ export const useLoginLogsData = () => {
     USERNAME: 'username',
     LOGIN_METHOD: 'login_method',
     IP: 'ip',
+    USER_AGENT: 'user_agent',
     CONTENT: 'content',
   };
 
@@ -93,6 +94,7 @@ export const useLoginLogsData = () => {
       [COLUMN_KEYS.USERNAME]: isAdminUser,
       [COLUMN_KEYS.LOGIN_METHOD]: true,
       [COLUMN_KEYS.IP]: true,
+      [COLUMN_KEYS.USER_AGENT]: true,
       [COLUMN_KEYS.CONTENT]: true,
     };
   };
