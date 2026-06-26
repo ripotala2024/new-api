@@ -1,8 +1,8 @@
 # CLAUDE.md — Project Conventions for new-api
 
-## Overview
+@AGENTS.md
 
-This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI providers (OpenAI, Claude, Gemini, Azure, AWS Bedrock, etc.) behind a unified API, with user management, billing, rate limiting, and an admin dashboard.
+## Claude Code
 
 ## Tech Stack
 

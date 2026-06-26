@@ -380,6 +380,12 @@ func loadFromBase64(base64String string, providedMimeType string) (*types.Cached
 		}
 	}
 
+	// 图片解码失败且未提供 mime 时，按文件内容嗅探兜底（如 PDF、纯文本等）。
+	// http.DetectContentType 始终返回非空值，最差为 application/octet-stream。
+	if cachedData.MimeType == "" {
+		cachedData.MimeType = http.DetectContentType(decodedData)
+	}
+
 	return cachedData, nil
 }
 
