@@ -21,7 +21,7 @@ COPY web/default/package.json ./default/package.json
 COPY web/classic/package.json ./classic/package.json
 RUN echo '[install]' > bunfig.toml \
     && echo 'registry = "https://registry.npmmirror.com/"' >> bunfig.toml \
-    && bun install --frozen-lockfile
+    && bun install --filter ./classic --frozen-lockfile
 COPY ./web/classic ./classic
 COPY ./VERSION /build/VERSION
 RUN cd classic && VITE_REACT_APP_VERSION=$(cat /build/VERSION) bun run build

@@ -14,14 +14,14 @@ type TokenStats struct {
 
 func buildTokenStatsSQL(whereClause string) string {
 	var cacheExpr, cacheCreationExpr string
-	if common.UsingPostgreSQL {
+	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 		cacheExpr = `COALESCE(SUM(CASE WHEN other != '' AND other != '{}' THEN CAST(other::json->>'cache_tokens' AS INTEGER) ELSE 0 END), 0)`
 		cacheCreationExpr = `COALESCE(SUM(CASE WHEN other != '' AND other != '{}' THEN CAST(other::json->>'cache_creation_tokens' AS INTEGER) ELSE 0 END), 0)`
 	} else {
 		// MySQL and SQLite both support json_extract / JSON_EXTRACT
 		cacheExpr = `COALESCE(SUM(CAST(json_extract(other, '$.cache_tokens') AS SIGNED)), 0)`
 		cacheCreationExpr = `COALESCE(SUM(CAST(json_extract(other, '$.cache_creation_tokens') AS SIGNED)), 0)`
-		if common.UsingMySQL {
+		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
 			cacheExpr = `COALESCE(SUM(CAST(JSON_EXTRACT(other, '$.cache_tokens') AS SIGNED)), 0)`
 			cacheCreationExpr = `COALESCE(SUM(CAST(JSON_EXTRACT(other, '$.cache_creation_tokens') AS SIGNED)), 0)`
 		}

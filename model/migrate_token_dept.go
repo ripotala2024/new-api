@@ -11,7 +11,7 @@ func migrateTokenGroupToTokenDept() error {
 	// Step 1: Rename table token_groups → token_depts (if old table exists)
 	if DB.Migrator().HasTable("token_groups") && !DB.Migrator().HasTable("token_depts") {
 		var renameSQL string
-		if common.UsingPostgreSQL {
+		if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 			renameSQL = `ALTER TABLE "token_groups" RENAME TO "token_depts"`
 		} else {
 			// MySQL and SQLite both support this syntax
@@ -25,9 +25,9 @@ func migrateTokenGroupToTokenDept() error {
 	// Step 2: Rename column tokens.token_group_id → tokens.dept_id (if old column exists)
 	if DB.Migrator().HasColumn(&Token{}, "token_group_id") {
 		var renameSQL string
-		if common.UsingPostgreSQL {
+		if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 			renameSQL = `ALTER TABLE "tokens" RENAME COLUMN "token_group_id" TO "dept_id"`
-		} else if common.UsingSQLite {
+		} else if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 			renameSQL = "ALTER TABLE `tokens` RENAME COLUMN `token_group_id` TO `dept_id`"
 		} else {
 			// MySQL

@@ -31,10 +31,10 @@ type RankingItem struct {
 
 // buildRankingCacheExprs 构建跨数据库兼容的缓存 token SQL 表达式
 func buildRankingCacheExprs() (cacheExpr, cacheCreationExpr string) {
-	if common.UsingPostgreSQL || common.LogSqlType == common.DatabaseTypePostgreSQL {
+	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) || common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
 		cacheExpr = `COALESCE(SUM(CASE WHEN other != '' AND other != '{}' THEN CAST(other::json->>'cache_tokens' AS INTEGER) ELSE 0 END), 0)`
 		cacheCreationExpr = `COALESCE(SUM(CASE WHEN other != '' AND other != '{}' THEN CAST(other::json->>'cache_creation_tokens' AS INTEGER) ELSE 0 END), 0)`
-	} else if common.UsingMySQL || common.LogSqlType == common.DatabaseTypeMySQL {
+	} else if common.UsingMainDatabase(common.DatabaseTypeMySQL) || common.UsingLogDatabase(common.DatabaseTypeMySQL) {
 		cacheExpr = `COALESCE(SUM(CASE WHEN other != '' AND other != '{}' THEN CAST(JSON_EXTRACT(other, '$.cache_tokens') AS SIGNED) ELSE 0 END), 0)`
 		cacheCreationExpr = `COALESCE(SUM(CASE WHEN other != '' AND other != '{}' THEN CAST(JSON_EXTRACT(other, '$.cache_creation_tokens') AS SIGNED) ELSE 0 END), 0)`
 	} else {
@@ -160,9 +160,9 @@ func GetRanking(scope string, startTime, endTime int64, userId, limit int) ([]*R
 	// 设置 SQL 语句级超时
 	timeout := common.RankingQueryTimeout
 	db := LOG_DB
-	if common.UsingPostgreSQL || common.LogSqlType == common.DatabaseTypePostgreSQL {
+	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) || common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
 		db = db.Exec(fmt.Sprintf("SET LOCAL statement_timeout = '%d'", timeout*1000))
-	} else if common.UsingMySQL || common.LogSqlType == common.DatabaseTypeMySQL {
+	} else if common.UsingMainDatabase(common.DatabaseTypeMySQL) || common.UsingLogDatabase(common.DatabaseTypeMySQL) {
 		db = db.Exec(fmt.Sprintf("SET SESSION MAX_EXECUTION_TIME = %d", timeout*1000))
 	}
 	// SQLite 已有内置 busy_timeout

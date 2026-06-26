@@ -336,7 +336,6 @@ export function useApiKeysColumns(opts?: {
       header: () => t('Actions'),
       cell: ({ row }) => <DataTableRowActions row={row} />,
       meta: { pinned: 'right' as const },
-      size: 88,
     },
   ]
 }
