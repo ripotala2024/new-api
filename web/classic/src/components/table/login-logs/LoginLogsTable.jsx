@@ -70,8 +70,8 @@ const LoginLogsTable = (loginLogsData) => {
       dataSource={logs}
       rowKey='key'
       loading={loading}
-      scroll={compactMode ? undefined : { x: 'max-content' }}
-      className='rounded-xl overflow-hidden'
+      scroll={undefined}
+      className='rounded-xl overflow-hidden w-full'
       size='middle'
       empty={
         <Empty
