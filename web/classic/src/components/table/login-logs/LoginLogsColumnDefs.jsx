@@ -77,6 +77,26 @@ const parseOther = (other) => {
   }
 };
 
+// 从 User-Agent 粗解析出"操作系统 / 浏览器"，用于列表精简展示；
+// 完整原始 UA 仍可在详情弹窗查看。
+const summarizeUserAgent = (ua) => {
+  if (!ua) return '';
+  const os =
+    /Windows NT 10/.test(ua) ? 'Windows' :
+    /Windows/.test(ua) ? 'Windows' :
+    /Mac OS X|Macintosh/.test(ua) ? 'macOS' :
+    /Android/.test(ua) ? 'Android' :
+    /iPhone|iPad|iOS/.test(ua) ? 'iOS' :
+    /Linux/.test(ua) ? 'Linux' : '';
+  const browser =
+    /Edg\//.test(ua) ? 'Edge' :
+    /OPR\/|Opera/.test(ua) ? 'Opera' :
+    /Chrome\//.test(ua) ? 'Chrome' :
+    /Firefox\//.test(ua) ? 'Firefox' :
+    /Safari\//.test(ua) ? 'Safari' : '';
+  return [os, browser].filter(Boolean).join(' · ');
+};
+
 export const getLoginLogsColumns = ({
   t,
   COLUMN_KEYS,
@@ -132,6 +152,25 @@ export const getLoginLogsColumns = ({
         ) : (
           '-'
         ),
+    },
+    {
+      key: COLUMN_KEYS.USER_AGENT,
+      title: t('客户端'),
+      dataIndex: 'user_agent',
+      render: (text, record) => {
+        const other = parseOther(record.other);
+        const ua = other?.user_agent || '';
+        const summary = summarizeUserAgent(ua);
+        if (!ua) return '-';
+        return (
+          <Typography.Text
+            ellipsis={{ showTooltip: { content: ua } }}
+            style={{ maxWidth: 220 }}
+          >
+            {summary || ua}
+          </Typography.Text>
+        );
+      },
     },
     {
       key: COLUMN_KEYS.CONTENT,
