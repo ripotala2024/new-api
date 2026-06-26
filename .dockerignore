@@ -14,7 +14,6 @@ docs
 .specstory
 .worktrees
 web/node_modules
-web/bun.lock
 data
 logs
 ssl
