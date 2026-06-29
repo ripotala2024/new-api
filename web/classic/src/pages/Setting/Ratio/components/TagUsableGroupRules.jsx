@@ -13,8 +13,10 @@ import {
   IconDelete,
   IconChevronDown,
   IconChevronUp,
+  IconEdit,
 } from '@douyinfe/semi-icons';
 import { useTranslation } from 'react-i18next';
+import TagRenameModal from './TagRenameModal';
 
 const { Text } = Typography;
 
@@ -57,7 +59,7 @@ function serialize(rules) {
   return Object.keys(nested).length === 0 ? '' : JSON.stringify(nested, null, 2);
 }
 
-function TagSection({ tagName, items, groupOptions, onUpdate, onRemove, onAdd, t }) {
+function TagSection({ tagName, items, groupOptions, onUpdate, onRemove, onAdd, onRename, t }) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -83,22 +85,30 @@ function TagSection({ tagName, items, groupOptions, onUpdate, onRemove, onAdd, t
             {t('{{count}} 个分组', { count: items.length })}
           </Text>
         </div>
-        <Popconfirm
-          title={t('确定删除该标签下所有分组规则？')}
-          onConfirm={(e) => {
-            e.stopPropagation();
-            items.forEach((item) => onRemove(item._id));
-          }}
-          position='topRight'
-        >
+        <div className='flex items-center gap-1' onClick={(e) => e.stopPropagation()}>
           <Button
-            icon={<IconDelete />}
-            type='danger'
+            icon={<IconEdit />}
             theme='borderless'
             size='small'
-            onClick={(e) => e.stopPropagation()}
+            onClick={(e) => { e.stopPropagation(); onRename(tagName); }}
           />
-        </Popconfirm>
+          <Popconfirm
+            title={t('确定删除该标签下所有分组规则？')}
+            onConfirm={(e) => {
+              e.stopPropagation();
+              items.forEach((item) => onRemove(item._id));
+            }}
+            position='topRight'
+          >
+            <Button
+              icon={<IconDelete />}
+              type='danger'
+              theme='borderless'
+              size='small'
+              onClick={(e) => e.stopPropagation()}
+            />
+          </Popconfirm>
+        </div>
       </div>
       <Collapsible isOpen={open} keepDOM>
         <div style={{ padding: '8px 12px' }} className='space-y-2'>
@@ -144,10 +154,11 @@ function TagSection({ tagName, items, groupOptions, onUpdate, onRemove, onAdd, t
   );
 }
 
-export default function TagUsableGroupRules({ value, groupNames = [], onChange }) {
+export default function TagUsableGroupRules({ value, groupNames = [], onChange, onRenamed }) {
   const { t } = useTranslation();
   const [rules, setRules] = useState(() => flattenRules(parseJSON(value)));
   const [newTagName, setNewTagName] = useState('');
+  const [renameTarget, setRenameTarget] = useState(null);
 
   const groupOptions = useMemo(
     () => groupNames.map((g) => ({ label: g, value: g })),
@@ -211,6 +222,7 @@ export default function TagUsableGroupRules({ value, groupNames = [], onChange }
           onUpdate={updateRule}
           onRemove={removeRule}
           onAdd={addRuleToTag}
+          onRename={(name) => setRenameTarget(name)}
           t={t}
         />
       ))}
@@ -227,6 +239,12 @@ export default function TagUsableGroupRules({ value, groupNames = [], onChange }
           {t('添加标签')}
         </Button>
       </div>
+      <TagRenameModal
+        visible={!!renameTarget}
+        originalName={renameTarget || ''}
+        onClose={() => setRenameTarget(null)}
+        onSuccess={() => { setRenameTarget(null); onRenamed && onRenamed(); }}
+      />
     </div>
   );
 }
