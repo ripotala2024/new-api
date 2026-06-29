@@ -209,6 +209,7 @@ export default function GroupRatioSettings(props) {
           value={inputs.TagUsableGroups}
           groupNames={groupNames}
           onChange={handleTagUsableGroupsChange}
+          onRenamed={() => props.refresh && props.refresh()}
         />
       </Form.Section>
 
