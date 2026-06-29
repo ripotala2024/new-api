@@ -57,7 +57,10 @@ func topLevelKeys(rawJSON string) (map[string]struct{}, error) {
 // CheckTagUsableGroupsRemoval 在保存新的 TagUsableGroups 前校验引用完整性。
 // 若有标签被移除（删除或改名）但仍被用户引用，则返回 error 阻止保存。
 // newJSON 为待保存配置，旧配置取自当前内存。
+// 与 RenameTag 共用 tagRenameMutex，避免「改名」与「整体保存旧快照」并发互相覆盖。
 func CheckTagUsableGroupsRemoval(newJSON string) error {
+	tagRenameMutex.Lock()
+	defer tagRenameMutex.Unlock()
 	oldJSON := setting.TagUsableGroups2JSONString()
 	removed, err := diffRemovedTags(oldJSON, newJSON)
 	if err != nil {
