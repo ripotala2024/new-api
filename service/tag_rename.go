@@ -133,11 +133,13 @@ func RenameTag(oldName, newName string, dryRun bool) (*RenameTagResult, error) {
 		}
 		if changed {
 			keyCol := model.GetKeyCol()
-			var opt model.Option
-			if err := tx.Where(keyCol+" = ?", "TagUsableGroups").First(&opt).Error; err == nil {
-				if err := tx.Model(&model.Option{}).Where(keyCol+" = ?", "TagUsableGroups").Update("value", v).Error; err != nil {
-					return err
-				}
+			// upsert：行不存在则创建，存在则更新，避免内存与 DB 发散
+			opt := model.Option{Key: "TagUsableGroups"}
+			if err := tx.Where(keyCol+" = ?", "TagUsableGroups").FirstOrCreate(&opt).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&model.Option{}).Where(keyCol+" = ?", "TagUsableGroups").Update("value", v).Error; err != nil {
+				return err
 			}
 			newOptionValue = v
 			optionChanged = true
