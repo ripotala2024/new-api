@@ -269,16 +269,31 @@ const EditTokenModal = (props) => {
       });
       const { success, data } = res.data;
       if (success) {
-        setTokenGroups(
-          (data.items || data.data || [])
-            .filter((g) => g.status === 1)
-            .map((g) => ({
-              label: g.name,
-              value: g.id,
-            })),
-        );
+        const fetched = (data.items || data.data || [])
+          .filter((g) => g.status === 1)
+          .map((g) => ({
+            label: g.name,
+            value: g.id,
+          }));
+        // 合并：保留 ensureDeptOption 可能已补入、但不在本次返回中的部门项，
+        // 避免 adminView 下他人部门被覆盖导致回显成 ID。
+        setTokenGroups((prev) => {
+          const fetchedIds = new Set(fetched.map((g) => g.value));
+          const extras = prev.filter((g) => !fetchedIds.has(g.value));
+          return [...fetched, ...extras];
+        });
       }
     } catch (_) {}
+  };
+
+  // adminView 下编辑他人令牌时，其部门可能不属于当前管理员，
+  // 不在 loadTokenGroups 返回的选项中，需补入以便回显部门名称而非 ID。
+  const ensureDeptOption = (deptId, deptName) => {
+    if (!deptId || deptId <= 0) return;
+    setTokenGroups((prev) => {
+      if (prev.some((g) => g.value === deptId)) return prev;
+      return [...prev, { label: deptName || `#${deptId}`, value: deptId }];
+    });
   };
 
   const loadToken = async () => {
@@ -322,6 +337,9 @@ const EditTokenModal = (props) => {
     setChannelRouteOn(!!data.channel_route_enabled);
     if (isAdminUser && data.channel_route_id > 0) {
       ensureChannelOption(data.channel_route_id);
+    }
+    if (data.dept_id > 0) {
+      ensureDeptOption(data.dept_id, data.dept_name);
     }
     setLoading(false);
   };
