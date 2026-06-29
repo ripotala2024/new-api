@@ -864,6 +864,42 @@ func GetUserTag(id int) (string, error) {
 	return tag, err
 }
 
+// CountUsersByTags 统计每个 tag 当前被多少用户引用。
+// 返回 map[tag]count，仅包含 count>0 的 tag。跨库兼容（纯 GORM）。
+func CountUsersByTags(tags []string) (map[string]int64, error) {
+	result := make(map[string]int64)
+	if len(tags) == 0 {
+		return result, nil
+	}
+	type row struct {
+		Tag   string
+		Total int64
+	}
+	var rows []row
+	err := DB.Model(&User{}).
+		Select("tag, count(*) as total").
+		Where("tag IN ?", tags).
+		Group("tag").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		result[r.Tag] = r.Total
+	}
+	return result, nil
+}
+
+// RenameUserTag 在给定事务内把 users.tag 从 oldTag 改为 newTag，返回受影响行数。
+// 调用方负责事务管理与缓存失效。
+func RenameUserTag(tx *gorm.DB, oldTag, newTag string) (int64, error) {
+	res := tx.Model(&User{}).Where("tag = ?", oldTag).Update("tag", newTag)
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	return res.RowsAffected, nil
+}
+
 // GetUserSetting gets setting from Redis first, falls back to DB if needed
 func GetUserSetting(id int, fromDB bool) (settingMap dto.UserSetting, err error) {
 	var setting string
