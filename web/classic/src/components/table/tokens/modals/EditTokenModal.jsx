@@ -352,11 +352,13 @@ const EditTokenModal = (props) => {
     }
     loadModels();
     loadGroups();
-    loadTokenGroups();
   }, [props.editingToken.id]);
 
   useEffect(() => {
     if (props.visiable) {
+      // 每次打开弹窗都刷新部门下拉，避免其他用户新增/改名部门后
+      // 本会话下拉仍是旧列表（原先仅在切换令牌 id 时加载，需重新登录才更新）。
+      loadTokenGroups();
       if (isEdit) {
         loadToken();
       } else {
