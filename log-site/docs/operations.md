@@ -57,20 +57,22 @@ Vector 不维护本地 checkpoint 文件，游标完全来自"中心 CH 当前�
 2. **ClickHouse StatefulSet + Service**：
    `kubectl apply -f log-site/deploy/k8s/10_clickhouse-statefulset.yaml -f log-site/deploy/k8s/11_clickhouse-service.yaml`
    等待 Pod Ready：`kubectl -n log-site get pods -l app=clickhouse -w`
-3. **init Job**（建表 + 物化视图，DDL 幂等，可重复执行）：
+3. **init Job**（建表，DDL 幂等，可重复执行；设计修订 v2：无物化视图，只建 `consume_log` 与
+   `consume_log_monthly` 两张表）：
    `kubectl apply -f log-site/deploy/k8s/20_ddl-configmap.yaml -f log-site/deploy/k8s/21_init-job.yaml`
    等待 Complete：`kubectl -n log-site wait --for=condition=complete job/ch-init --timeout=120s`
 4. **Metabase**：
    `kubectl apply -f log-site/deploy/k8s/30_metabase-pg.yaml -f log-site/deploy/k8s/31_metabase.yaml`
    （用于出账单报表与日志量看板，人工在 UI 里配置数据源，见未决事项）
-5. **各站 Vector**（**必须在物化视图建好之后才启动**，即必须在第 3 步 init Job Complete 之后）：
-   每站先创建该站专属的 `vector-secret`（含 `LOCAL_PG_DSN`、`CENTRAL_CH_ENDPOINT`，不入库不硬编码），
-   再 `kubectl apply -f log-site/deploy/vector/40_vector-configmap.yaml -f log-site/deploy/vector/41_vector-deployment.yaml`，
+5. **月度回填 CronJob**：
+   `kubectl apply -f log-site/deploy/k8s/50_backfill-cronjob.yaml`
+   该 CronJob 每小时执行一次 `backfill_monthly.sql`（`TRUNCATE` + 从 `consume_log FINAL` 去重
+   明细重算），是 `consume_log_monthly` 的**唯一**写入路径。
+6. **各站 Vector**：无物化视图，Vector 启动**没有前置依赖**（不需要等任何表结构以外的东西建好），
+   在第 3 步 init Job Complete 之后即可启动：每站先创建该站专属的 `vector-secret`（含
+   `LOCAL_PG_DSN`、`CENTRAL_CH_ENDPOINT`，不入库不硬编码），再
+   `kubectl apply -f log-site/deploy/vector/40_vector-configmap.yaml -f log-site/deploy/vector/41_vector-deployment.yaml`，
    并将 `SITE_NAME` 改为对应站点值（`zy-cn` / `zy-intl` / `lm`）。
-
-顺序原因：Vector 写入的明细行会触发物化视图聚合到 `consume_log_monthly`；若 Vector 在物化视图
-建好之前就开始写入，这部分历史明细不会被自动聚合，需要事后用 `backfill_monthly.sql` 手动补齐
-（见下文）。反之，先建好物化视图再让 Vector 开始写入，可以避免这一步补数操作。
 
 ## 故障处置
 
@@ -99,39 +101,42 @@ Vector 不维护本地 checkpoint 文件，游标完全来自"中心 CH 当前�
 需要重建中心 CH（例如硬件故障需要迁移、或 DDL 结构性变更）时：
 
 1. 参照铁律 3，评估各站本地 `logs` 表数据量与出境带宽，必要时分批/错峰操作。
-2. 重新执行部署顺序第 2~3 步（StatefulSet + init Job），确认 DDL 幂等 apply 成功。
+2. 重新执行部署顺序第 2~3 步（StatefulSet + init Job），确认 DDL 幂等 apply 成功；重新
+   apply 第 5 步的 backfill CronJob（namespace 重建会连带清空原 CronJob 对象）。
 3. 不需要对各业务站做任何操作——`poll_logs.sh` 的游标反推机制会自动发现该站在新 CH 中游标为
    `0`，从本地 PG 的 `logs` 表 `id > 0`（即全量）重新扫描回灌。
 4. 全量重扫期间用 `reconcile.sql` 持续观察该站 `ch_rows` 增长速度，评估预计追平时间；重扫本身
-   是幂等的（中心表去重键兜底），中途重启 Vector 不会造成数据错乱。
+   是幂等的（中心表去重键兜底），中途重启 Vector 不会造成数据错乱。**重扫完成确认追平后**，
+   手动执行一次 `backfill_monthly.sql` 重建月度表，不要只等下一次 CronJob 周期（见下文"月度表
+   口径说明"）。
 
-### 月度聚合金额虚高 / 需要回填（`consume_log_monthly` 实时值不可直接当账单口径）
+### 月度表口径说明：`consume_log_monthly` 非实时表，以最近一次 backfill 为准
 
-**已在 `e2e-verify.sh` 中实测复现的行为**：`consume_log_mv` 是同步物化视图，每次 `INSERT` 触发
-时只对"本次写入的原始 block"聚合，不会等待 `consume_log`（`ReplacingMergeTree`）后台合并去重。
-只要出现以下任一情况，`consume_log_monthly` 的实时累加值就会比明细去重后的真实金额虚高，且
-**不会随后台合并自动修正**：
+**设计修订 v2（弃用物化视图）**：早期设计曾用同步物化视图 `consume_log_mv` 实时聚合到
+`consume_log_monthly`，但已在 `e2e-verify.sh` 中实测证实该设计有硬伤——同步物化视图在每次
+`INSERT` 触发时只对"本次写入的原始 block"聚合，不等待 `consume_log`（`ReplacingMergeTree`）
+后台合并去重，而聚合 grain `(month, site, user_id, model_name, group)` 不含 `request_id`，
+无法对重投去重。采集链是设计上允许的"至少一次投递"，只要出现批内重复或 Vector 崩溃/网络异常
+导致的重放，月度金额就会**永久虚高且不会随后台合并自动修正**。因此已删除该物化视图，
+`consume_log_monthly` 改为**纯 backfill 驱动**：
 
-- 单批 `INSERT` 内本身含重复 `request_id`（例如上游批量写入未去重）。
-- Vector 因崩溃、网络异常等原因重放了同一批已写入过的明细（本管道设计上允许的"至少一次投递"，
-  依赖中心表去重键兜底，但去重键只对明细表 `consume_log` 生效，不会回填/修正物化视图已经吐出
-  的聚合行）。
-- 物化视图创建时间晚于明细已灌入（历史明细完全不会被物化视图补算）。
-
-**因此 `consume_log_monthly` 的实时值只能当近似值，月度账单等需要精确金额的场合必须执行一次
-`backfill_monthly.sql` 得到权威值**：
-
-```bash
-clickhouse-client --host <ch-host> --database logs --multiquery < log-site/scripts/backfill_monthly.sql
-```
-
-该脚本内部是 `TRUNCATE TABLE consume_log_monthly` 后从 `consume_log FINAL`（去重后的明细）全量
-重算，而非累加 `INSERT`，因此**天然幂等，任何时候重复执行都会得到与当前明细一致的确定性结果**，
-不存在"只能跑一次、跑多次会叠加"的顾虑。执行期间应避免同时查询 `consume_log_monthly`（例如暂停
-对应 Metabase 看板刷新），避免读到清空后尚未重算完成的中间状态；大数据量场景建议在低峰期操作。
-
-建议的运维节奏：日常出账单前先跑一次 `backfill_monthly.sql` 兜底重算，而不是直接信任
-`consume_log_monthly` 当前的实时值。
+- **`consume_log_monthly` 表没有任何实时写入路径**，唯一写入者是
+  `log-site/scripts/backfill_monthly.sql`（`TRUNCATE` + 从 `consume_log FINAL` 去重明细全量
+  重算），由 `log-site/deploy/k8s/50_backfill-cronjob.yaml` 的 CronJob 每小时定时触发
+  （`concurrencyPolicy: Forbid`，避免两次重算并发读到中间状态）。
+- **月度表数据不是实时的**：任意时刻查询 `consume_log_monthly` 看到的是"最近一次 CronJob
+  执行完成时刻"的重算结果，数据延迟上限 = CronJob 调度周期（默认 1 小时）。Metabase 月度看板
+  同理受此延迟约束。
+- **手动兜底**：月度账单等需要精确金额、又不想等下一次 CronJob 周期的场合，可手动执行一次：
+  ```bash
+  clickhouse-client --host <ch-host> --database logs --multiquery < log-site/scripts/backfill_monthly.sql
+  ```
+  该脚本天然幂等（`TRUNCATE` + 全量重算而非累加 `INSERT`），任何时候重复执行都会得到与当前
+  明细一致的确定性结果，不存在"跑多次会叠加"的顾虑。执行期间应避免同时查询
+  `consume_log_monthly`（例如暂停对应 Metabase 看板刷新），避免读到清空后尚未重算完成的中间
+  状态；大数据量场景建议在低峰期操作。
+- **中心 CH 重建后**：待各站全量重扫回灌完成，务必手动跑一次 `backfill_monthly.sql`
+  重建月度表（见上文"中心重建"章节第 4 步），不要只等下一次 CronJob 周期，避免看板长时间空数据。
 
 ## 对账告警阈值
 

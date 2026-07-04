@@ -3,19 +3,19 @@
 -- 用法：
 --   clickhouse-client --host <ch-host> --database logs --multiquery < backfill_monthly.sql
 --
--- 使用场景（二者共用同一份"重算"逻辑，天然幂等，可反复安全执行）：
--- 1. 物化视图 consume_log_mv 创建时间晚于明细已灌入：历史明细不会被物化视图自动补算，
---    需要跑本脚本一次性补齐。
--- 2. 【已在 e2e-verify.sh 中实测复现】consume_log_mv 是同步物化视图，在每次 INSERT 触发时
---    只对"本次写入的原始 block"聚合，不会等待 ReplacingMergeTree 后台合并去重。只要出现
---    批内重复 request_id，或 Vector 因崩溃/网络异常重放同一批明细（本管道设计上允许的
---    "至少一次投递"），consume_log_monthly 的实时累加值就会比明细去重后的真实金额虚高，
---    且不会随后台合并自动修正。因此 consume_log_monthly 的实时值只能当作近似值，
---    **月度账单等需要精确金额的场合，必须用本脚本重算后的结果为准**。
+-- 设计修订 v2：consume_log_monthly 没有物化视图，本脚本是该表的**唯一写入路径**，由
+-- log-site/deploy/k8s/50_backfill-cronjob.yaml 的 CronJob 定时触发（默认每小时）。
+--
+-- 使用场景（天然幂等，可反复安全执行）：
+-- 1. 定时刷新：CronJob 周期性重算，让月度表跟上最新明细（默认延迟 = CronJob 周期）。
+-- 2. 【已在 e2e-verify.sh 中实测复现】采集链是"至少一次投递"，Vector 因崩溃/网络异常可能
+--    重放同一批明细；明细表 ReplacingMergeTree 按 (site,created_at,request_id) 去重可收敛，
+--    但若月度表改用同步物化视图实时聚合，聚合 grain 不含 request_id，无法对重投去重，会导致
+--    金额虚高且不自愈——这正是弃用物化视图、改为本脚本纯 backfill 重算的原因。
+-- 3. 中心 CH 重建后从各站全量重扫回灌完成后，手动跑一次本脚本重建月度表。
 --
 -- 幂等语义：先清空 consume_log_monthly 再从 consume_log FINAL（去重后的明细）全量重算，
--- 而不是 INSERT 累加——避免了"重复执行导致金额被再叠加一次"的旧版风险，任何时候重跑都会
--- 得到与当前明细一致的确定性结果。
+-- 而不是 INSERT 累加——任何时候重跑都会得到与当前明细一致的确定性结果。
 --
 -- 注意：
 -- 1. GROUP BY 必须含 site（跨站 id 会重复，任何聚合都不得省略 site 条件）。
