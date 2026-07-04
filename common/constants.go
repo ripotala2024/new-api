@@ -167,6 +167,11 @@ const (
 // 用于审计日志和后台任务中标识节点身份；多实例部署时建议显式配置稳定 NODE_NAME。
 var NodeName = ""
 
+// SiteName 区域站标识，用于多站日志汇总时区分来源站。
+// 优先从 SITE_NAME 环境变量读取；留空时中心侧视为 unknown，不阻断写入。
+// 注意：SiteName 是跨区域站标识，与 NodeName（站内节点/实例标识）语义不同，不可复用。
+var SiteName = ""
+
 // NodeNameSource records how NodeName was chosen so future instance-management
 // reporting can distinguish operator-configured names from automatic fallback.
 var NodeNameSource = NodeNameSourceHostname
