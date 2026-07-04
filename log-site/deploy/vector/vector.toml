@@ -1,0 +1,40 @@
+data_dir = "/var/lib/vector"
+
+[sources.local_log]
+type = "exec"
+mode = "scheduled"
+command = ["/etc/vector/poll_logs.sh"]
+scheduled.exec_interval_secs = 5
+
+[sources.local_log.decoding]
+codec = "json"                      # 每行 stdout 解析为一个 JSON 事件
+
+[sources.local_log.framing]
+method = "newline_delimited"
+
+[transforms.tag_site]
+type = "remap"
+inputs = ["local_log"]
+source = '''
+.site = if is_null(.site) || .site == "" { "${SITE_NAME}" } else { .site }
+'''
+
+[sinks.central_ch]
+type = "clickhouse"
+inputs = ["tag_site"]
+endpoint = "${CENTRAL_CH_ENDPOINT}"  # TLS 随 scheme：https=加密，http=明文（同集群内网）
+database = "logs"
+table = "consume_log"
+skip_unknown_fields = true
+
+[sinks.central_ch.batch]
+max_events = 5000
+timeout_secs = 10
+
+[sinks.central_ch.buffer]
+type = "disk"
+max_size = 268435488                 # 256 MiB(268435456)+32B：vector 0.39.0 disk buffer 强制要求 >= 268435488，见 README
+when_full = "block"
+
+[sinks.central_ch.request]
+retry_attempts = 10
