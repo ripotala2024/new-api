@@ -1,0 +1,32 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ch-init
+  namespace: log-site
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: ch-init
+          image: clickhouse/clickhouse-server:24-alpine
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              until clickhouse-client --host clickhouse --query "SELECT 1"; do
+                echo "wait clickhouse..."; sleep 3
+              done
+              # 设计修订 v2：不再有 03_materialized_view.sql（月度表改纯 backfill 驱动，见 Task 3/8）
+              for f in /ddl/01_consume_log.sql /ddl/02_consume_log_monthly.sql; do
+                echo "apply $f"
+                clickhouse-client --host clickhouse --database logs --multiquery < "$f"
+              done
+              echo "ddl applied"
+          volumeMounts:
+            - { name: ddl, mountPath: /ddl }
+      volumes:
+        - name: ddl
+          configMap:
+            name: ch-ddl
