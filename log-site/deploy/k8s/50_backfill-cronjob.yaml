@@ -1,8 +1,4 @@
 apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: ch-backfill-sql
-  namespace: log-site
 data:
   backfill_monthly.sql: |
     -- log-site 月度聚合回填 / 校正：将 consume_log_monthly 重算为明细去重后的权威口径。
@@ -44,6 +40,10 @@ data:
     FROM consume_log FINAL
     WHERE type IN (2, 6)
     GROUP BY month, site, user_id, model_name, `group`;
+kind: ConfigMap
+metadata:
+  name: ch-backfill-sql
+  namespace: log-site
 ---
 # 设计修订 v2：consume_log_monthly 无物化视图，此 CronJob 是该表唯一的定时刷新入口。
 # concurrencyPolicy: Forbid 是硬约束——backfill_monthly.sql 是全表 TRUNCATE + INSERT，

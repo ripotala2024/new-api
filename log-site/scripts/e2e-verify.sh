@@ -73,14 +73,20 @@ done
 # 用过旧的固定日期会导致刚插入的行被后台合并当场清掉，断言全部归零。
 CREATED_AT="$(date -u '+%Y-%m-%d %H:%M:%S')"
 
-echo "==> 灌入 3 条明细（含 1 条重复 request_id）"
+echo "==> 灌入 5 条明细（含 1 条重复 request_id、1 条 type 越界行、1 条 type=6 行）"
+# r1/r2：type=2，含 1 条重复 request_id，验证明细去重。
+# r3：type=1（越界，backfill WHERE type IN (2,6) 应排除），quota=999 故意设大，
+#     若被误计入月度聚合会立刻在 monthly_sum 断言中暴露。
+# r4：type=6，覆盖 IN (2,6) 的第二个取值，验证不是只硬编码 type=2 才生效。
 CH -q "
 INSERT INTO consume_log
   (site, request_id, id, user_id, created_at, type, quota, prompt_tokens, completion_tokens)
 VALUES
   ('zy-cn','r1',1,1,'${CREATED_AT}',2,10,5,5),
   ('zy-cn','r2',2,1,'${CREATED_AT}',2,20,8,8),
-  ('zy-cn','r1',1,1,'${CREATED_AT}',2,10,5,5)
+  ('zy-cn','r1',1,1,'${CREATED_AT}',2,10,5,5),
+  ('zy-cn','r3',3,1,'${CREATED_AT}',1,999,1,1),
+  ('zy-cn','r4',4,1,'${CREATED_AT}',6,50,2,2)
 "
 
 DETAIL_ROWS=$(CH -q "SELECT count() FROM consume_log FINAL")
@@ -88,17 +94,18 @@ DETAIL_SUM=$(CH -q "SELECT sum(quota) FROM consume_log FINAL")
 
 echo "detail_rows=${DETAIL_ROWS} sum=${DETAIL_SUM}"
 
-echo "==> 断言：重复 request_id 去重后仅剩 2 条明细"
-test "${DETAIL_ROWS}" = "2"
+echo "==> 断言：重复 request_id 去重后仅剩 4 条明细（r1/r2/r3/r4，r1 重复行去重）"
+test "${DETAIL_ROWS}" = "4"
 
-echo "==> 断言：明细 sum(quota) = 30（去重后 r1(10) + r2(20)）"
-test "${DETAIL_SUM}" = "30"
+echo "==> 断言：明细 sum(quota) = 1079（去重后 r1(10)+r2(20)+r3(999)+r4(50)，r3 仍计入明细层）"
+test "${DETAIL_SUM}" = "1079"
 
 echo "==> 首次重算月度聚合（backfill_monthly.sql：TRUNCATE + 从 FINAL 去重明细重算）"
 CH --multiquery < "${BACKFILL_SQL}"
 MONTHLY_SUM=$(CH -q "SELECT sum(total_quota) FROM consume_log_monthly")
 echo "monthly_sum=${MONTHLY_SUM}"
-test "${MONTHLY_SUM}" = "30"
+echo "==> 断言：月度聚合 sum(total_quota) = 80（r1(10)+r2(20)+r4(50)，type=1 的 r3(999) 被 WHERE type IN (2,6) 排除）"
+test "${MONTHLY_SUM}" = "80"
 
 echo "==> 重投同批数据，断言明细 count/sum 不翻倍（ReplacingMergeTree 去重持续有效）"
 CH -q "
@@ -106,18 +113,20 @@ INSERT INTO consume_log
   (site, request_id, id, user_id, created_at, type, quota, prompt_tokens, completion_tokens)
 VALUES
   ('zy-cn','r1',1,1,'${CREATED_AT}',2,10,5,5),
-  ('zy-cn','r2',2,1,'${CREATED_AT}',2,20,8,8)
+  ('zy-cn','r2',2,1,'${CREATED_AT}',2,20,8,8),
+  ('zy-cn','r3',3,1,'${CREATED_AT}',1,999,1,1),
+  ('zy-cn','r4',4,1,'${CREATED_AT}',6,50,2,2)
 "
 REPLAY_ROWS=$(CH -q "SELECT count() FROM consume_log FINAL")
 REPLAY_SUM=$(CH -q "SELECT sum(quota) FROM consume_log FINAL")
 echo "after_replay_rows=${REPLAY_ROWS} after_replay_sum=${REPLAY_SUM}"
-test "${REPLAY_ROWS}" = "2"
-test "${REPLAY_SUM}" = "30"
+test "${REPLAY_ROWS}" = "4"
+test "${REPLAY_SUM}" = "1079"
 
-echo "==> 重投后再次重算月度聚合，断言权威口径金额仍与去重明细一致（无 MV，不虚高）"
+echo "==> 重投后再次重算月度聚合，断言权威口径金额仍与去重明细一致（无 MV，不虚高，type 越界行仍被排除）"
 CH --multiquery < "${BACKFILL_SQL}"
 MONTHLY_SUM_RECOMPUTED=$(CH -q "SELECT sum(total_quota) FROM consume_log_monthly")
 echo "monthly_sum_recomputed=${MONTHLY_SUM_RECOMPUTED}"
-test "${MONTHLY_SUM_RECOMPUTED}" = "30"
+test "${MONTHLY_SUM_RECOMPUTED}" = "80"
 
 echo "E2E PASS"
