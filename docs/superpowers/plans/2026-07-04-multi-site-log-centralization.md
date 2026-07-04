@@ -16,7 +16,7 @@
 - 不改 `Log` 现有字段，不改写入时序，不碰请求主链路性能。
 - 受保护标识 `new-api`、`QuantumNous` 一律不得修改/删除/重命名。
 - Go 测试用 `github.com/stretchr/testify/require`（致命断言）与 `assert`（非致命）；表驱动、确定输入与精确期望。
-- ClickHouse 明细表用 `ReplacingMergeTree` 按 `request_id` 去重；明细 TTL 180 天；月度聚合物化视图永久留存。
+- ClickHouse 明细表用 `ReplacingMergeTree` 按 `(site,created_at,request_id)` 去重；明细 TTL 180 天；月度表 `consume_log_monthly` 永久留存，由定时 backfill 从去重明细重算（设计修订 v2：不用物化视图——MV 对重投无法去重会致月度永久虚高）。
 - k3s：ClickHouse 用 StatefulSet+PVC（有状态）；schema 初始化用幂等 Job + ConfigMap SQL（`CREATE ... IF NOT EXISTS`）；Vector 副本恒为 1（多副本会重复读游标）。
 - 中心库表名 `consume_log` / `consume_log_monthly`；业务站源表名默认 `logs`。
 
@@ -307,23 +307,13 @@ ENGINE = SummingMergeTree
 ORDER BY (month, site, user_id, model_name, `group`);
 ```
 
-- [ ] **Step 4: 物化视图 DDL**
+- [ ] **Step 4: ~~物化视图 DDL~~ → 不建物化视图（设计修订 v2）**
 
-`log-site/deploy/k8s/ddl/03_materialized_view.sql`：
-
-```sql
-CREATE MATERIALIZED VIEW IF NOT EXISTS consume_log_mv TO consume_log_monthly AS
-SELECT
-    toStartOfMonth(created_at) AS month,
-    site, user_id, model_name, `group`,
-    sum(quota)              AS total_quota,
-    count()                 AS total_count,
-    sum(prompt_tokens)      AS total_prompt_tokens,
-    sum(completion_tokens)  AS total_completion_tokens
-FROM consume_log
-WHERE type IN (2, 6)
-GROUP BY month, site, user_id, model_name, `group`;
-```
+> **设计修订（v2）**：**不创建 `consume_log_mv` 物化视图。** 原设计用同步 MV 实时聚合到 `consume_log_monthly`，但经 Task 8 e2e 实测证实：MV 在每次 INSERT 时触发聚合，而采集链是「至少一次投递 + 明细去重」——明细表 `ReplacingMergeTree` 按 `(site,created_at,request_id)` 去重可收敛重复，但 MV 聚合的 grain `(month,site,user_id,model_name,group)` **不含 request_id，无法对重投去重**，`SummingMergeTree` 只会把重复投递的聚合行继续累加，导致月度金额**永久虚高且不自愈**。
+>
+> **修法**：删除 `03_materialized_view.sql`（不再有 MV）。`consume_log_monthly` 改为**纯 backfill 驱动**——由 Task 8 的 `backfill_monthly.sql`（`TRUNCATE` + 从 `consume_log FINAL` 去重明细重算）作为唯一写入路径，配合 Task 8 新增的 backfill CronJob 定时刷新。月度表语义因此与去重明细严格一致，无虚高。`consume_log_monthly` 表结构与引擎（`SummingMergeTree`，Step 3）保持不变——TRUNCATE+INSERT 单行/组写入下行为正确。
+>
+> 因此本任务 ddl/ 目录只产出 **两个** SQL：`01_consume_log.sql`、`02_consume_log_monthly.sql`。
 
 - [ ] **Step 5: 本地起 CH 验证 DDL 可执行且幂等**
 
@@ -340,7 +330,7 @@ done
 docker exec ch-ddl-test clickhouse-client -q "SHOW TABLES"
 docker rm -f ch-ddl-test
 ```
-Expected: 两轮均无错误；`SHOW TABLES` 列出 `consume_log`、`consume_log_monthly`、`consume_log_mv`。
+Expected: 两轮均无错误；`SHOW TABLES` 列出 `consume_log`、`consume_log_monthly`（不再有 `consume_log_mv`）。
 
 - [ ] **Step 6: 提交**
 
@@ -476,7 +466,7 @@ echo "已生成 20_ddl-configmap.yaml"
 - [ ] **Step 2: 生成 ConfigMap manifest**
 
 Run: `bash log-site/deploy/k8s/gen-configmap.sh`
-Expected: 生成 `20_ddl-configmap.yaml`，`data` 段含 `01_consume_log.sql`、`02_consume_log_monthly.sql`、`03_materialized_view.sql` 三个键。
+Expected: 生成 `20_ddl-configmap.yaml`，`data` 段含 `01_consume_log.sql`、`02_consume_log_monthly.sql` 两个键（设计修订 v2：无 03_materialized_view.sql）。gen-configmap.sh 的 `--from-file` 若用 `ddl/` 目录整体挂载则自动只含现存两文件；若显式列举需同步去掉 03。
 
 - [ ] **Step 3: init Job**
 
@@ -503,7 +493,8 @@ spec:
               until clickhouse-client --host clickhouse --query "SELECT 1"; do
                 echo "wait clickhouse..."; sleep 3
               done
-              for f in /ddl/01_consume_log.sql /ddl/02_consume_log_monthly.sql /ddl/03_materialized_view.sql; do
+              # 设计修订 v2：不再有 03_materialized_view.sql（月度表改纯 backfill 驱动，见 Task 3/8）
+              for f in /ddl/01_consume_log.sql /ddl/02_consume_log_monthly.sql; do
                 echo "apply $f"
                 clickhouse-client --host clickhouse --database logs --multiquery < "$f"
               done
@@ -893,19 +884,22 @@ for f in log-site/deploy/k8s/ddl/0*.sql; do cat "$f" | $CH --multiquery; done
 $CH -q "INSERT INTO consume_log (site,request_id,id,user_id,created_at,type,quota,prompt_tokens,completion_tokens) VALUES ('zy-cn','r1',1,1,now(),2,10,5,5),('zy-cn','r2',2,1,now(),2,20,8,8),('zy-cn','r1',1,1,now(),2,10,5,5)"
 DETAIL=$($CH -q "SELECT count() FROM consume_log FINAL")
 SUM=$($CH -q "SELECT sum(quota) FROM consume_log FINAL")
+# 设计修订 v2：无 MV，月度表由 backfill 重算（TRUNCATE + 从 FINAL 去重明细）。
+# 重投批次后必须先跑 backfill 再断言——这正是验证「重投不使月度虚高」的关键。
+$CH --multiquery < log-site/scripts/backfill_monthly.sql
 MON=$($CH -q "SELECT sum(total_quota) FROM consume_log_monthly")
 docker rm -f ch-e2e
 echo "detail_rows=$DETAIL sum=$SUM monthly_sum=$MON"
 test "$DETAIL" = "2"   # r1 去重后 2 条
 test "$SUM" = "30"
-test "$MON" = "30"     # 物化视图金额与明细一致
+test "$MON" = "30"     # backfill 重算后月度金额 == 去重明细 sum，重投不虚高
 echo "E2E PASS"
 ```
 
 - [ ] **Step 2: 运行端到端脚本**
 
 Run: `bash log-site/scripts/e2e-verify.sh`
-Expected: 末行 `E2E PASS`；`detail_rows=2`（去重生效）、`sum=30`、`monthly_sum=30`（账单聚合与明细一致）。
+Expected: 末行 `E2E PASS`；`detail_rows=2`（去重生效）、`sum=30`、`monthly_sum=30`（backfill 重算后与去重明细一致）。脚本应额外覆盖：重投同批后，先读实时 `consume_log_monthly`（可能虚高，属预期），跑 `backfill_monthly.sql` 重算后再断言 == 30，证明重算口径纠正虚高。
 
 - [ ] **Step 3: 对账探针 SQL**
 
@@ -923,9 +917,11 @@ GROUP BY site, d;
 
 - [ ] **Step 4: 月度聚合回填 SQL**
 
-`log-site/scripts/backfill_monthly.sql`（物化视图创建晚于明细灌入时补聚合）：
+`log-site/scripts/backfill_monthly.sql`（**月度表唯一写入路径**——设计修订 v2：无 MV，月度值一律由此重算）：
 
 ```sql
+-- 幂等重算：清空后从去重明细 FINAL 全量重建，消除重投虚高。
+TRUNCATE TABLE consume_log_monthly;
 INSERT INTO consume_log_monthly
 SELECT
     toStartOfMonth(created_at) AS month,
@@ -936,16 +932,20 @@ WHERE type IN (2,6)
 GROUP BY month, site, user_id, model_name, `group`;
 ```
 
-- [ ] **Step 5: 运维文档**
+- [ ] **Step 5: 月度回填 CronJob（定时刷新月度表）**
 
-`log-site/docs/operations.md` 覆盖：部署顺序（namespace → CH StatefulSet → 等 ready → init Job → 等 complete → Metabase → 各站 Vector；**Vector 必须在物化视图建好之后才启动**）；跨境断网处置（Vector 磁盘缓冲自动补发，检查 buffer 使用率）；中心重建（从各站本地 `logs` 表 `id>0` 全量重扫回灌）；对账告警阈值。
+`log-site/deploy/k8s/50_backfill-cronjob.yaml`：因无 MV，月度表需定时重算保持新鲜。CronJob（namespace log-site，如每小时）跑 clickhouse-client 执行 `backfill_monthly.sql`（挂载为 ConfigMap 或内联）。`concurrencyPolicy: Forbid`（重算是全表 TRUNCATE+INSERT，不可并发）；`successfulJobsHistoryLimit`/`failedJobsHistoryLimit` 设小值。验证：`kubectl apply --dry-run=client`；本地 CH 上手动跑一次 backfill 确认月度值正确。
+
+- [ ] **Step 6: 运维文档**
+
+`log-site/docs/operations.md` 覆盖：部署顺序（namespace → CH StatefulSet → 等 ready → init Job → 等 complete → Metabase → backfill CronJob → 各站 Vector；**无 MV，Vector 启动不再有前置依赖**）；跨境断网处置（Vector 磁盘缓冲自动补发，检查 buffer 使用率）；中心重建（从各站本地 `logs` 表 `id>0` 全量重扫回灌，再跑 backfill 重建月度表）；对账告警阈值；**月度表口径说明**：实时值非权威、以最近一次 backfill CronJob 结果为准，Metabase 月度看板数据延迟 = CronJob 周期。
 
 - [ ] **Step 6: 提交**
 
 ```bash
 chmod +x log-site/scripts/e2e-verify.sh
-git add log-site/scripts/ log-site/docs/operations.md
-git commit -m "test(log-site): add e2e verify, reconcile and backfill scripts"
+git add log-site/scripts/ log-site/docs/operations.md log-site/deploy/k8s/50_backfill-cronjob.yaml
+git commit -m "test(log-site): add e2e verify, reconcile, backfill and monthly CronJob"
 ```
 
 ---
@@ -955,7 +955,7 @@ git commit -m "test(log-site): add e2e verify, reconcile and backfill scripts"
 - [ ] `go build ./... && go test ./common/ ./model/ -run 'Site|CreateLog_' -v` 全绿。
 - [ ] 业务站设 `SITE_NAME` 后新消费日志 `logs.site` 落对应值；未设时为空串，AutoMigrate 不报错（SQLite/MySQL/PG 三库各验一次）。
 - [ ] 中心 CH DDL 幂等：重复 apply init Job 仍 Complete，表结构不变。
-- [ ] Vector 增量读→中心去重→月度聚合金额一致（`e2e-verify.sh` PASS）。
+- [ ] Vector 增量读→中心去重→月度 backfill 重算金额一致，重投不虚高（`e2e-verify.sh` PASS）。
 - [ ] 断网演练：停中心 CH → 业务站继续产日志 → Vector buffer 暂存 → 恢复 CH → 数据补齐、无丢失、无重复。
 - [ ] 未触碰 `Log` 现有字段、写入时序、`new-api`/`QuantumNous` 标识。
 
