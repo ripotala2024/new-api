@@ -18,7 +18,8 @@ spec:
               until clickhouse-client --host clickhouse --query "SELECT 1"; do
                 echo "wait clickhouse..."; sleep 3
               done
-              for f in /ddl/01_consume_log.sql /ddl/02_consume_log_monthly.sql /ddl/03_materialized_view.sql; do
+              # 设计修订 v2：不再有 03_materialized_view.sql（月度表改纯 backfill 驱动，见 Task 3/8）
+              for f in /ddl/01_consume_log.sql /ddl/02_consume_log_monthly.sql; do
                 echo "apply $f"
                 clickhouse-client --host clickhouse --database logs --multiquery < "$f"
               done
