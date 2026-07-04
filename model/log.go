@@ -78,6 +78,7 @@ type Log struct {
 	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
 	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
 	Other             string `json:"other"`
+	Site              string `json:"site" gorm:"index;size:64;default:''"`
 }
 
 // don't use iota, avoid change log type value
@@ -100,6 +101,9 @@ func ensureLogRequestId(log *Log) {
 
 func createLog(log *Log) error {
 	ensureLogRequestId(log)
+	if log.Site == "" {
+		log.Site = common.SiteName
+	}
 	return LOG_DB.Create(log).Error
 }
 

@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: vector-data, namespace: log-site }
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources: { requests: { storage: 5Gi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: vector, namespace: log-site }
+spec:
+  replicas: 1                      # 恒为 1：多副本会各自反推游标并发拉取，放大重复
+  strategy: { type: Recreate }     # 避免滚动时两个实例并存
+  selector: { matchLabels: { app: vector } }
+  template:
+    metadata: { labels: { app: vector } }
+    spec:
+      containers:
+        - name: vector
+          image: <registry>/log-site-vector:0.39.0   # 见 Dockerfile，含 psql+curl
+          args: ["--config", "/etc/vector/vector.toml"]
+          env:
+            - { name: SITE_NAME, value: "zy-cn" }   # 按站改：zy-cn / zy-intl / lm
+            - { name: LOCAL_PG_DSN, valueFrom: { secretKeyRef: { name: vector-secret, key: LOCAL_PG_DSN } } }
+            - { name: CENTRAL_CH_ENDPOINT, valueFrom: { secretKeyRef: { name: vector-secret, key: CENTRAL_CH_ENDPOINT } } }
+          volumeMounts:
+            - { name: config, mountPath: /etc/vector }
+            - { name: data, mountPath: /var/lib/vector }
+          resources:
+            requests: { cpu: "100m", memory: "128Mi" }
+            limits:   { cpu: "500m", memory: "512Mi" }
+      volumes:
+        - name: config
+          configMap:
+            name: vector-config
+            defaultMode: 0755        # poll_logs.sh 需可执行
+        - name: data
+          persistentVolumeClaim: { claimName: vector-data }
