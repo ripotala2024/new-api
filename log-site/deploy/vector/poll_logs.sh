@@ -7,10 +7,13 @@ set -eu
 : "${CENTRAL_CH_ENDPOINT:?CENTRAL_CH_ENDPOINT required}"
 LIMIT="${POLL_LIMIT:-5000}"
 
-# 1) 按站反推游标（必须带 site 过滤：跨站 id 会重复）。CH 或网络异常时回退 0，靠去重兜底。
-cursor=$(curl -sS --max-time 10 --data-binary \
+# 1) 按站反推游标（必须带 site 过滤：跨站 id 会重复）。CH 查询失败则跳过本轮，下周期重试。
+if ! cursor=$(curl -sS --max-time 10 --data-binary \
   "SELECT ifNull(max(id),0) FROM logs.consume_log WHERE site='${SITE_NAME}'" \
-  "${CENTRAL_CH_ENDPOINT}" 2>/dev/null || echo 0)
+  "${CENTRAL_CH_ENDPOINT}" 2>/dev/null); then
+  exit 0
+fi
+# 查询成功但返回空/非数字 => 该站确实无数据（或首次启动），安全清零。
 case "$cursor" in ''|*[!0-9]*) cursor=0 ;; esac
 
 # 2) 本地 PG 增量取新行，每行一条 JSON = 一个事件（NDJSON）
