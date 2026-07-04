@@ -96,6 +96,7 @@ const EditUserModal = (props) => {
     group: 'default',
     tag: '',
     remark: '',
+    record_ip_log: false,
   });
 
   const fetchGroups = async () => {
@@ -128,6 +129,17 @@ const EditUserModal = (props) => {
       data.quota_amount = Number(
         quotaToDisplayAmount(data.quota || 0).toFixed(6),
       );
+      // 解析 setting JSON 取 record_ip_log
+      let recordIpLog = false;
+      if (data.setting) {
+        try {
+          const setting = JSON.parse(data.setting);
+          recordIpLog = setting.record_ip_log ?? false;
+        } catch (e) {
+          // JSON 解析失败，保持 false
+        }
+      }
+      data.record_ip_log = recordIpLog;
       setInputs({ ...getInitValues(), ...data });
     } else {
       showError(message);
@@ -340,6 +352,14 @@ const EditUserModal = (props) => {
                         label={t('备注')}
                         placeholder={t('请输入备注（仅管理员可见）')}
                         showClear
+                      />
+                    </Col>
+
+                    <Col span={24}>
+                      <Form.Switch
+                        field='record_ip_log'
+                        label={t('recordIpLog')}
+                        extraText={t('recordIpLogHint')}
                       />
                     </Col>
                   </Row>
