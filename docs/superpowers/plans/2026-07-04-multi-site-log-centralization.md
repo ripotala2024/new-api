@@ -1,0 +1,911 @@
+# 多区域站消费日志中心化 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use /aib:superpowers-subagent-driven-development (recommended) or superpowers-executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 多个 new-api 区域业务站的逐条消费明细异步汇总到一个中心 ClickHouse，用于统一出账单与用量分析。
+
+**Architecture:** 业务站零侵入（仅 `Log` 表加 `Site` 列）+ 本地 PG 同步写快 + 每站 Vector 增量读本地 `logs` 表跨境批量写中心 CH（磁盘缓冲不丢账单）+ 中心 CH 明细 180 天 TTL、月度聚合物化视图永久 + Metabase 出账单。中心侧基础设施以本仓内子项目 `log-site/` 形式存在（参照 `ops-site/` 范式）。
+
+**Tech Stack:** Go 1.22+ / GORM v2（业务站）；ClickHouse ReplacingMergeTree + SummingMergeTree 物化视图；Vector（postgres source → clickhouse sink）；Metabase + 小 PostgreSQL 元数据库；k3s（StatefulSet/PVC/Service/Job/ConfigMap/Deployment）。
+
+## Global Constraints
+
+- 站点标识固定三值：`zy-cn`（智源国内/北京）、`zy-intl`（智源国际/新加坡）、`lm`（灵妙/北京）。
+- 业务站 JSON marshal/unmarshal 必须走 `common/json.go` 包装函数，禁止直接用 `encoding/json`。
+- 所有 DB 代码必须同时兼容 SQLite / MySQL≥5.7.8 / PostgreSQL≥9.6；新增列用 `default:''` + AutoMigrate，禁止 `ALTER COLUMN`、禁止 `default:true` 类会触发重复 ALTER 的 tag。
+- 不改 `Log` 现有字段，不改写入时序，不碰请求主链路性能。
+- 受保护标识 `new-api`、`QuantumNous` 一律不得修改/删除/重命名。
+- Go 测试用 `github.com/stretchr/testify/require`（致命断言）与 `assert`（非致命）；表驱动、确定输入与精确期望。
+- ClickHouse 明细表用 `ReplacingMergeTree` 按 `request_id` 去重；明细 TTL 180 天；月度聚合物化视图永久留存。
+- k3s：ClickHouse 用 StatefulSet+PVC（有状态）；schema 初始化用幂等 Job + ConfigMap SQL（`CREATE ... IF NOT EXISTS`）；Vector 副本恒为 1（多副本会重复读游标）。
+- 中心库表名 `consume_log` / `consume_log_monthly`；业务站源表名默认 `logs`。
+
+---
+
+## 阶段 A：业务站代码改动（本 new-api 仓）
+
+### Task 1: SiteName 环境变量与初始化
+
+**Files:**
+- Create: `common/site_identity.go`
+- Modify: `common/constants.go`（在 `NodeName` 声明附近新增 `SiteName` 变量，约 line 168 区块）
+- Modify: `common/init.go:85`（在 `initNodeNameIdentity()` 调用后新增 `initSiteIdentity()`）
+- Test: `common/site_identity_test.go`
+
+**Interfaces:**
+- Consumes: 无（读环境变量 `SITE_NAME`）
+- Produces: `common.SiteName string`（全局变量，默认空串）；`common.initSiteIdentity()`（包内初始化函数，被 `common/init.go` 调用）
+
+- [ ] **Step 1: 写失败测试**
+
+```go
+// common/site_identity_test.go
+package common
+
+import (
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestInitSiteIdentity_FromEnv(t *testing.T) {
+	t.Setenv("SITE_NAME", "zy-cn")
+	SiteName = ""
+	initSiteIdentity()
+	require.Equal(t, "zy-cn", SiteName)
+}
+
+func TestInitSiteIdentity_EmptyWhenUnset(t *testing.T) {
+	os.Unsetenv("SITE_NAME")
+	SiteName = ""
+	initSiteIdentity()
+	require.Equal(t, "", SiteName)
+}
+```
+
+- [ ] **Step 2: 运行测试确认失败**
+
+Run: `go test ./common/ -run TestInitSiteIdentity -v`
+Expected: FAIL — `undefined: initSiteIdentity` / `undefined: SiteName`
+
+- [ ] **Step 3: 新增 SiteName 变量声明**
+
+在 `common/constants.go` 的 `var NodeName = ""` 附近追加：
+
+```go
+// SiteName 区域站标识，用于多站日志汇总时区分来源站。
+// 优先从 SITE_NAME 环境变量读取；留空时中心侧视为 unknown，不阻断写入。
+// 注意：SiteName 是跨区域站标识，与 NodeName（站内节点/实例标识）语义不同，不可复用。
+var SiteName = ""
+```
+
+- [ ] **Step 4: 新增 site_identity.go**
+
+```go
+// common/site_identity.go
+package common
+
+import "os"
+
+// initSiteIdentity 从 SITE_NAME 环境变量初始化区域站标识。
+// 每个区域站部署时注入固定值：zy-cn / zy-intl / lm。
+func initSiteIdentity() {
+	if v := os.Getenv("SITE_NAME"); v != "" {
+		SiteName = v
+	}
+}
+```
+
+- [ ] **Step 5: 在 init.go 调用**
+
+`common/init.go` 第 85 行 `initNodeNameIdentity()` 之后新增一行：
+
+```go
+	initNodeNameIdentity()
+	initSiteIdentity()
+```
+
+- [ ] **Step 6: 运行测试确认通过**
+
+Run: `go test ./common/ -run TestInitSiteIdentity -v`
+Expected: PASS（两个用例）
+
+- [ ] **Step 7: 提交**
+
+```bash
+git add common/site_identity.go common/site_identity_test.go common/constants.go common/init.go
+git commit -m "feat(common): add SiteName identity from SITE_NAME env"
+```
+
+### Task 2: Log 表 Site 列与 createLog 注入
+
+**Files:**
+- Modify: `model/log.go`（`Log` struct 末尾加 `Site` 字段；`createLog` 注入）
+- Test: `model/log_site_test.go`
+
+**Interfaces:**
+- Consumes: `common.SiteName`（Task 1 产出）；现有 `createLog(log *Log) error`、`ensureLogRequestId`、`LOG_DB`
+- Produces: `Log.Site string`（新列，`gorm:"index;size:64;default:''"`）；`createLog` 在 `log.Site == ""` 时注入 `common.SiteName`
+
+- [ ] **Step 1: 写失败测试**
+
+```go
+// model/log_site_test.go
+package model
+
+import (
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/stretchr/testify/require"
+)
+
+func TestCreateLog_InjectsSiteWhenEmpty(t *testing.T) {
+	setupLogTestDB(t) // 见 Step 说明：初始化内存 SQLite 并 AutoMigrate Log
+	common.SiteName = "zy-cn"
+
+	log := &Log{UserId: 1, Type: LogTypeConsume, ModelName: "gpt-4o"}
+	require.NoError(t, createLog(log))
+
+	var got Log
+	require.NoError(t, LOG_DB.Where("request_id = ?", log.RequestId).First(&got).Error)
+	require.Equal(t, "zy-cn", got.Site)
+}
+
+func TestCreateLog_KeepsExplicitSite(t *testing.T) {
+	setupLogTestDB(t)
+	common.SiteName = "zy-cn"
+
+	log := &Log{UserId: 1, Type: LogTypeConsume, ModelName: "gpt-4o", Site: "lm"}
+	require.NoError(t, createLog(log))
+
+	var got Log
+	require.NoError(t, LOG_DB.Where("request_id = ?", log.RequestId).First(&got).Error)
+	require.Equal(t, "lm", got.Site, "已显式设置的 Site 不应被覆盖")
+}
+```
+
+- [ ] **Step 2: 运行测试确认失败**
+
+Run: `go test ./model/ -run TestCreateLog_ -v`
+Expected: FAIL — `Log` 无 `Site` 字段（编译错误）。若 `setupLogTestDB` 尚未存在，先在本测试文件内补最小实现：
+
+```go
+func setupLogTestDB(t *testing.T) {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&Log{}))
+	LOG_DB = db
+	DB = db
+}
+```
+（import：`"gorm.io/gorm"`、`"gorm.io/driver/sqlite"`；若项目已有等价 helper 则复用，勿重复定义）
+
+- [ ] **Step 3: Log struct 加 Site 列**
+
+`model/log.go` 的 `Log` struct，在 `Other` 字段之后追加：
+
+```go
+	Other             string `json:"other"`
+	Site              string `json:"site" gorm:"index;size:64;default:''"`
+```
+
+- [ ] **Step 4: createLog 注入 Site**
+
+```go
+func createLog(log *Log) error {
+	ensureLogRequestId(log)
+	if log.Site == "" {
+		log.Site = common.SiteName
+	}
+	return LOG_DB.Create(log).Error
+}
+```
+
+- [ ] **Step 5: 运行测试确认通过**
+
+Run: `go test ./model/ -run TestCreateLog_ -v`
+Expected: PASS（两个用例）
+
+- [ ] **Step 6: 三库 AutoMigrate 兼容性验证**
+
+Run: `go build ./... && go vet ./model/`
+Expected: 无错误。确认新列走 `AutoMigrate` 加列路径（`default:''`），无 `ALTER COLUMN`。
+
+- [ ] **Step 7: 提交**
+
+```bash
+git add model/log.go model/log_site_test.go
+git commit -m "feat(model): add Site column to Log and inject in createLog"
+```
+
+---
+
+## 阶段 B：中心 ClickHouse（子项目 log-site/，参照 ops-site 范式）
+
+### Task 3: 子项目骨架与 ClickHouse DDL（ConfigMap SQL）
+
+**Files:**
+- Create: `log-site/README.md`
+- Create: `log-site/deploy/k8s/ddl/01_consume_log.sql`
+- Create: `log-site/deploy/k8s/ddl/02_consume_log_monthly.sql`
+- Create: `log-site/deploy/k8s/ddl/03_materialized_view.sql`
+
+**Interfaces:**
+- Consumes: 无
+- Produces: 三段幂等 DDL，供 Task 5 的 init Job 通过 ConfigMap 挂载执行。表名 `consume_log` / `consume_log_monthly`，物化视图 `consume_log_mv`。
+
+- [ ] **Step 1: 建子项目 README**
+
+```markdown
+# log-site — 多区域站消费日志中心
+
+本仓内子项目，承载中心 ClickHouse + Metabase 的 k3s 部署与各业务站 Vector 采集配置。
+业务站代码改动（Log.Site 字段）在主仓 common/ 与 model/，不在此目录。
+
+- deploy/k8s/     — 中心侧 k3s manifest（ClickHouse / Metabase / init Job / ConfigMap）
+- deploy/k8s/ddl/ — ClickHouse 建表与物化视图 SQL（幂等）
+- deploy/vector/  — 各业务站 Vector 采集配置与 k3s manifest
+```
+
+- [ ] **Step 2: 明细表 DDL**
+
+`log-site/deploy/k8s/ddl/01_consume_log.sql`：
+
+```sql
+CREATE TABLE IF NOT EXISTS consume_log
+(
+    site               LowCardinality(String),
+    request_id         String,
+    id                 Int64,
+    user_id            Int32,
+    created_at         DateTime,
+    type               Int8,
+    content            String,
+    username           LowCardinality(String),
+    token_name         String,
+    model_name         LowCardinality(String),
+    quota              Int64,
+    prompt_tokens      Int32,
+    completion_tokens  Int32,
+    use_time           Int32,
+    is_stream          UInt8,
+    channel_id         Int32,
+    token_id           Int32,
+    `group`            LowCardinality(String),
+    ip                 String,
+    upstream_request_id String,
+    other              String
+)
+ENGINE = ReplacingMergeTree
+PARTITION BY toYYYYMM(created_at)
+ORDER BY (site, created_at, request_id)
+TTL created_at + INTERVAL 180 DAY
+SETTINGS index_granularity = 8192;
+```
+
+- [ ] **Step 3: 月度聚合表 DDL**
+
+`log-site/deploy/k8s/ddl/02_consume_log_monthly.sql`：
+
+```sql
+CREATE TABLE IF NOT EXISTS consume_log_monthly
+(
+    month       Date,
+    site        LowCardinality(String),
+    user_id     Int32,
+    model_name  LowCardinality(String),
+    `group`     LowCardinality(String),
+    total_quota             Int64,
+    total_count             Int64,
+    total_prompt_tokens     Int64,
+    total_completion_tokens Int64
+)
+ENGINE = SummingMergeTree
+ORDER BY (month, site, user_id, model_name, `group`);
+```
+
+- [ ] **Step 4: 物化视图 DDL**
+
+`log-site/deploy/k8s/ddl/03_materialized_view.sql`：
+
+```sql
+CREATE MATERIALIZED VIEW IF NOT EXISTS consume_log_mv TO consume_log_monthly AS
+SELECT
+    toStartOfMonth(created_at) AS month,
+    site, user_id, model_name, `group`,
+    sum(quota)              AS total_quota,
+    count()                 AS total_count,
+    sum(prompt_tokens)      AS total_prompt_tokens,
+    sum(completion_tokens)  AS total_completion_tokens
+FROM consume_log
+WHERE type IN (2, 6)
+GROUP BY month, site, user_id, model_name, `group`;
+```
+
+- [ ] **Step 5: 本地起 CH 验证 DDL 可执行且幂等**
+
+```bash
+docker run -d --name ch-ddl-test -p 18123:8123 -p 19000:9000 clickhouse/clickhouse-server:24-alpine
+sleep 8
+for f in log-site/deploy/k8s/ddl/0*.sql; do
+  cat "$f" | docker exec -i ch-ddl-test clickhouse-client --database default --multiquery
+done
+# 再跑一遍验证幂等（IF NOT EXISTS 不报错）
+for f in log-site/deploy/k8s/ddl/0*.sql; do
+  cat "$f" | docker exec -i ch-ddl-test clickhouse-client --database default --multiquery
+done
+docker exec ch-ddl-test clickhouse-client -q "SHOW TABLES"
+docker rm -f ch-ddl-test
+```
+Expected: 两轮均无错误；`SHOW TABLES` 列出 `consume_log`、`consume_log_monthly`、`consume_log_mv`。
+
+- [ ] **Step 6: 提交**
+
+```bash
+git add log-site/README.md log-site/deploy/k8s/ddl/
+git commit -m "feat(log-site): add ClickHouse DDL for consume_log and monthly rollup"
+```
+
+### Task 4: ClickHouse StatefulSet + PVC + Service
+
+**Files:**
+- Create: `log-site/deploy/k8s/00_namespace.yaml`
+- Create: `log-site/deploy/k8s/10_clickhouse-statefulset.yaml`
+- Create: `log-site/deploy/k8s/11_clickhouse-service.yaml`
+
+**Interfaces:**
+- Consumes: 无
+- Produces: namespace `log-site`；CH StatefulSet（1 副本 + PVC）；Service `clickhouse`（:8123 HTTP、:9000 native）供 Vector 与 init Job、Metabase 连接。
+
+- [ ] **Step 1: namespace**
+
+`log-site/deploy/k8s/00_namespace.yaml`：
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: log-site
+```
+
+- [ ] **Step 2: ClickHouse StatefulSet（含 PVC 模板）**
+
+`log-site/deploy/k8s/10_clickhouse-statefulset.yaml`：
+
+```yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: clickhouse
+  namespace: log-site
+spec:
+  serviceName: clickhouse
+  replicas: 1
+  selector:
+    matchLabels: { app: clickhouse }
+  template:
+    metadata:
+      labels: { app: clickhouse }
+    spec:
+      containers:
+        - name: clickhouse
+          image: clickhouse/clickhouse-server:24-alpine
+          ports:
+            - { containerPort: 8123, name: http }
+            - { containerPort: 9000, name: native }
+          env:
+            - { name: CLICKHOUSE_DB, value: logs }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/clickhouse }
+          resources:
+            requests: { cpu: "500m", memory: "1Gi" }
+            limits:   { cpu: "2",    memory: "4Gi" }
+          readinessProbe:
+            httpGet: { path: /ping, port: 8123 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 50Gi
+```
+
+- [ ] **Step 3: ClickHouse Service**
+
+`log-site/deploy/k8s/11_clickhouse-service.yaml`：
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickhouse
+  namespace: log-site
+spec:
+  selector: { app: clickhouse }
+  ports:
+    - { name: http,   port: 8123, targetPort: 8123 }
+    - { name: native, port: 9000, targetPort: 9000 }
+```
+
+- [ ] **Step 4: 校验 manifest 语法**
+
+Run: `kubectl apply --dry-run=client -f log-site/deploy/k8s/00_namespace.yaml -f log-site/deploy/k8s/10_clickhouse-statefulset.yaml -f log-site/deploy/k8s/11_clickhouse-service.yaml`
+Expected: 三个对象均 `created (dry run)`，无 schema 错误。（无集群时用 `kubectl apply --dry-run=client --validate=false` 退化校验 YAML 结构。）
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add log-site/deploy/k8s/00_namespace.yaml log-site/deploy/k8s/10_clickhouse-statefulset.yaml log-site/deploy/k8s/11_clickhouse-service.yaml
+git commit -m "feat(log-site): add ClickHouse StatefulSet, PVC and Service"
+```
+
+### Task 5: schema 初始化 init Job + ConfigMap
+
+**Files:**
+- Create: `log-site/deploy/k8s/20_ddl-configmap.yaml`
+- Create: `log-site/deploy/k8s/21_init-job.yaml`
+- Create: `log-site/deploy/k8s/gen-configmap.sh`
+
+**Interfaces:**
+- Consumes: Task 3 的三段 DDL 文件；Task 4 的 Service `clickhouse`
+- Produces: ConfigMap `ch-ddl`（含 3 段 SQL）；Job `ch-init`（幂等执行 DDL，成功后 Complete）。执行顺序保证：明细表→聚合表→物化视图（文件名 01/02/03 前缀排序）。
+
+- [ ] **Step 1: ConfigMap 生成脚本（避免手抄 SQL 漂移）**
+
+`log-site/deploy/k8s/gen-configmap.sh`：
+
+```bash
+#!/usr/bin/env bash
+# 由 ddl/*.sql 生成 ConfigMap，保证 manifest 里的 SQL 与源文件一致。
+set -euo pipefail
+cd "$(dirname "$0")"
+kubectl create configmap ch-ddl \
+  --namespace log-site \
+  --from-file=ddl/ \
+  --dry-run=client -o yaml > 20_ddl-configmap.yaml
+echo "已生成 20_ddl-configmap.yaml"
+```
+
+- [ ] **Step 2: 生成 ConfigMap manifest**
+
+Run: `bash log-site/deploy/k8s/gen-configmap.sh`
+Expected: 生成 `20_ddl-configmap.yaml`，`data` 段含 `01_consume_log.sql`、`02_consume_log_monthly.sql`、`03_materialized_view.sql` 三个键。
+
+- [ ] **Step 3: init Job**
+
+`log-site/deploy/k8s/21_init-job.yaml`：
+
+```yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ch-init
+  namespace: log-site
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: ch-init
+          image: clickhouse/clickhouse-server:24-alpine
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              until clickhouse-client --host clickhouse --query "SELECT 1"; do
+                echo "wait clickhouse..."; sleep 3
+              done
+              for f in /ddl/01_consume_log.sql /ddl/02_consume_log_monthly.sql /ddl/03_materialized_view.sql; do
+                echo "apply $f"
+                clickhouse-client --host clickhouse --database logs --multiquery < "$f"
+              done
+              echo "ddl applied"
+          volumeMounts:
+            - { name: ddl, mountPath: /ddl }
+      volumes:
+        - name: ddl
+          configMap:
+            name: ch-ddl
+```
+
+- [ ] **Step 4: 幂等性校验（本地 kind/k3d 或 dry-run）**
+
+Run: `kubectl apply --dry-run=client -f log-site/deploy/k8s/20_ddl-configmap.yaml -f log-site/deploy/k8s/21_init-job.yaml`
+Expected: ConfigMap 与 Job 均 `created (dry run)`。
+若有本地 k3d：真实 `kubectl apply` 后 `kubectl -n log-site wait --for=condition=complete job/ch-init --timeout=120s` 应成功；删除 Job 重跑一次仍 Complete（DDL 幂等）。
+
+- [ ] **Step 5: 提交**
+
+```bash
+chmod +x log-site/deploy/k8s/gen-configmap.sh
+git add log-site/deploy/k8s/20_ddl-configmap.yaml log-site/deploy/k8s/21_init-job.yaml log-site/deploy/k8s/gen-configmap.sh
+git commit -m "feat(log-site): add idempotent DDL init Job with ConfigMap"
+```
+
+### Task 6: Metabase + 元数据库 PostgreSQL
+
+**Files:**
+- Create: `log-site/deploy/k8s/30_metabase-pg.yaml`（元数据库 PG：Deployment+PVC+Service）
+- Create: `log-site/deploy/k8s/31_metabase.yaml`（Metabase Deployment+Service）
+- Create: `log-site/deploy/k8s/secret.example.yaml`
+
+**Interfaces:**
+- Consumes: Task 4 的 CH Service（Metabase 手动在 UI 添加 ClickHouse 数据源，指向 `clickhouse:8123`）
+- Produces: Metabase 服务（:3000）；元数据库 PG Service `metabase-pg:5432`。Secret 提供 PG 密码与 Metabase 加密盐。
+
+- [ ] **Step 1: Secret 示例（真实值不入库）**
+
+`log-site/deploy/k8s/secret.example.yaml`：
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: metabase-secret
+  namespace: log-site
+type: Opaque
+stringData:
+  MB_DB_PASS: "change-me-metabase-pg-password"
+  MB_ENCRYPTION_SECRET_KEY: "change-me-32+char-random-string"
+```
+
+- [ ] **Step 2: 元数据库 PostgreSQL**
+
+`log-site/deploy/k8s/30_metabase-pg.yaml`：
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: metabase-pg, namespace: log-site }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: metabase-pg } }
+  template:
+    metadata: { labels: { app: metabase-pg } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - { name: POSTGRES_DB, value: metabase }
+            - { name: POSTGRES_USER, value: metabase }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: metabase-secret, key: MB_DB_PASS } } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports: [{ containerPort: 5432 }]
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+          resources:
+            requests: { cpu: "100m", memory: "256Mi" }
+            limits:   { cpu: "500m", memory: "512Mi" }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: metabase-pg-pvc }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: metabase-pg-pvc, namespace: log-site }
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources: { requests: { storage: 5Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: metabase-pg, namespace: log-site }
+spec:
+  selector: { app: metabase-pg }
+  ports: [{ port: 5432, targetPort: 5432 }]
+```
+
+- [ ] **Step 3: Metabase**
+
+`log-site/deploy/k8s/31_metabase.yaml`：
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: metabase, namespace: log-site }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: metabase } }
+  template:
+    metadata: { labels: { app: metabase } }
+    spec:
+      containers:
+        - name: metabase
+          image: metabase/metabase:v0.50.x
+          ports: [{ containerPort: 3000 }]
+          env:
+            - { name: MB_DB_TYPE, value: postgres }
+            - { name: MB_DB_DBNAME, value: metabase }
+            - { name: MB_DB_PORT, value: "5432" }
+            - { name: MB_DB_USER, value: metabase }
+            - { name: MB_DB_HOST, value: metabase-pg }
+            - { name: MB_DB_PASS, valueFrom: { secretKeyRef: { name: metabase-secret, key: MB_DB_PASS } } }
+            - { name: MB_ENCRYPTION_SECRET_KEY, valueFrom: { secretKeyRef: { name: metabase-secret, key: MB_ENCRYPTION_SECRET_KEY } } }
+          resources:
+            requests: { cpu: "250m", memory: "512Mi" }
+            limits:   { cpu: "1",    memory: "2Gi" }
+          readinessProbe:
+            httpGet: { path: /api/health, port: 3000 }
+            initialDelaySeconds: 60
+            periodSeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata: { name: metabase, namespace: log-site }
+spec:
+  selector: { app: metabase }
+  ports: [{ port: 3000, targetPort: 3000 }]
+```
+
+- [ ] **Step 4: 校验 manifest**
+
+Run: `kubectl apply --dry-run=client -f log-site/deploy/k8s/30_metabase-pg.yaml -f log-site/deploy/k8s/31_metabase.yaml`
+Expected: 所有对象 `created (dry run)`。（`secret.example.yaml` 仅示例，不 apply；真实 Secret 由运维另建。）
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add log-site/deploy/k8s/30_metabase-pg.yaml log-site/deploy/k8s/31_metabase.yaml log-site/deploy/k8s/secret.example.yaml
+git commit -m "feat(log-site): add Metabase and its metadata PostgreSQL"
+```
+
+---
+
+## 阶段 C：Vector 采集（每业务站）
+
+### Task 7: Vector 配置与 k3s Deployment
+
+**Files:**
+- Create: `log-site/deploy/vector/vector.toml`
+- Create: `log-site/deploy/vector/40_vector-configmap.yaml`
+- Create: `log-site/deploy/vector/41_vector-deployment.yaml`
+- Create: `log-site/deploy/vector/README.md`
+
+**Interfaces:**
+- Consumes: 业务站本地 PG（表 `logs`，含 Task 2 的 `site` 列）；中心 CH（Task 4 Service，跨集群时用公网 endpoint + TLS）
+- Produces: 每站一个 Vector Deployment（副本恒 1）+ PVC（存磁盘缓冲与游标 checkpoint）。按站通过环境变量 `SITE_NAME`、`LOCAL_PG_DSN`、`CENTRAL_CH_ENDPOINT` 注入。
+
+- [ ] **Step 1: Vector 配置**
+
+`log-site/deploy/vector/vector.toml`：
+
+```toml
+data_dir = "/var/lib/vector"
+
+[sources.local_log]
+type = "postgres"
+endpoint = "${LOCAL_PG_DSN}"
+query = "SELECT * FROM logs WHERE id > :cursor AND type IN (2,6) ORDER BY id LIMIT 5000"
+cursor_column = "id"
+scan_interval_secs = 5
+
+[transforms.tag_site]
+type = "remap"
+inputs = ["local_log"]
+source = '''
+.site = if is_null(.site) || .site == "" { "${SITE_NAME}" } else { .site }
+'''
+
+[sinks.central_ch]
+type = "clickhouse"
+inputs = ["tag_site"]
+endpoint = "${CENTRAL_CH_ENDPOINT}"
+database = "logs"
+table = "consume_log"
+skip_unknown_fields = true
+
+[sinks.central_ch.batch]
+max_events = 5000
+timeout_secs = 10
+
+[sinks.central_ch.buffer]
+type = "disk"
+max_size = 268435488
+when_full = "block"
+
+[sinks.central_ch.request]
+retry_attempts = 10
+
+[sinks.central_ch.tls]
+enabled = true
+```
+
+- [ ] **Step 2: ConfigMap（挂载 vector.toml）**
+
+`log-site/deploy/vector/40_vector-configmap.yaml`：
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vector-config
+  namespace: log-site
+data:
+  vector.toml: |
+    # 内容与 vector.toml 一致，由 gen 脚本或手工同步；见 README。
+```
+（README 中说明：用 `kubectl create configmap vector-config --from-file=vector.toml --dry-run=client -o yaml` 生成，避免手抄漂移。）
+
+- [ ] **Step 3: Vector Deployment（副本恒 1 + PVC）**
+
+`log-site/deploy/vector/41_vector-deployment.yaml`：
+
+```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: vector-data, namespace: log-site }
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources: { requests: { storage: 5Gi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: vector, namespace: log-site }
+spec:
+  replicas: 1                      # 恒为 1：多副本会各自维护游标导致重复读
+  strategy: { type: Recreate }     # 避免滚动时两个实例并存
+  selector: { matchLabels: { app: vector } }
+  template:
+    metadata: { labels: { app: vector } }
+    spec:
+      containers:
+        - name: vector
+          image: timberio/vector:0.39.X-alpine
+          args: ["--config", "/etc/vector/vector.toml"]
+          env:
+            - { name: SITE_NAME, value: "zy-cn" }   # 按站改：zy-cn / zy-intl / lm
+            - { name: LOCAL_PG_DSN, valueFrom: { secretKeyRef: { name: vector-secret, key: LOCAL_PG_DSN } } }
+            - { name: CENTRAL_CH_ENDPOINT, valueFrom: { secretKeyRef: { name: vector-secret, key: CENTRAL_CH_ENDPOINT } } }
+          volumeMounts:
+            - { name: config, mountPath: /etc/vector }
+            - { name: data, mountPath: /var/lib/vector }
+          resources:
+            requests: { cpu: "100m", memory: "128Mi" }
+            limits:   { cpu: "500m", memory: "512Mi" }
+      volumes:
+        - name: config
+          configMap: { name: vector-config }
+        - name: data
+          persistentVolumeClaim: { claimName: vector-data }
+```
+
+- [ ] **Step 4: README 记录按站部署差异**
+
+`log-site/deploy/vector/README.md` 写明：三站分别设 `SITE_NAME=zy-cn|zy-intl|lm`；`vector-secret` 含各站 `LOCAL_PG_DSN` 与 `CENTRAL_CH_ENDPOINT`（zy-intl 与中心同集群可用内网 `http://clickhouse:8123` 且可关 TLS，两个北京站用公网 https endpoint）。
+
+- [ ] **Step 5: 校验 Vector 配置与 manifest**
+
+```bash
+docker run --rm -v "$PWD/log-site/deploy/vector/vector.toml:/etc/vector/vector.toml" \
+  -e SITE_NAME=zy-cn -e LOCAL_PG_DSN=postgres://x -e CENTRAL_CH_ENDPOINT=https://x:8123 \
+  timberio/vector:0.39.X-alpine validate --config /etc/vector/vector.toml
+kubectl apply --dry-run=client -f log-site/deploy/vector/40_vector-configmap.yaml -f log-site/deploy/vector/41_vector-deployment.yaml
+```
+Expected: `vector validate` 通过（配置语法/组件连通性 OK）；manifest dry-run 无错。
+
+- [ ] **Step 6: 提交**
+
+```bash
+git add log-site/deploy/vector/
+git commit -m "feat(log-site): add Vector agent config and k3s deployment"
+```
+
+---
+
+## 阶段 D：端到端验证、对账与回填
+
+### Task 8: 端到端管道验证、对账探针与历史回填
+
+**Files:**
+- Create: `log-site/scripts/e2e-verify.sh`
+- Create: `log-site/scripts/reconcile.sql`
+- Create: `log-site/scripts/backfill_monthly.sql`
+- Create: `log-site/docs/operations.md`
+
+**Interfaces:**
+- Consumes: 前述所有组件
+- Produces: 端到端验证脚本；对账 SQL（本地 PG count vs 中心 CH count）；月度聚合回填 SQL；运维文档（部署顺序、故障处置）。
+
+- [ ] **Step 1: 端到端脚本（本地 docker 全链路）**
+
+`log-site/scripts/e2e-verify.sh`：起本地 CH → 建表 → 灌 N 条明细 → 断言中心 `count == N` → 重投同批 → 断言 count 不翻倍（ReplacingMergeTree `FINAL` 去重）→ 断言 `consume_log_monthly` 金额 = 明细 `sum(quota)`。
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+CH="docker exec -i ch-e2e clickhouse-client --database logs"
+docker run -d --name ch-e2e -p 28123:8123 clickhouse/clickhouse-server:24-alpine; sleep 8
+for f in log-site/deploy/k8s/ddl/0*.sql; do cat "$f" | $CH --multiquery; done
+# 灌 3 条(含重复 request_id 一条)
+$CH -q "INSERT INTO consume_log (site,request_id,id,user_id,created_at,type,quota,prompt_tokens,completion_tokens) VALUES ('zy-cn','r1',1,1,now(),2,10,5,5),('zy-cn','r2',2,1,now(),2,20,8,8),('zy-cn','r1',1,1,now(),2,10,5,5)"
+DETAIL=$($CH -q "SELECT count() FROM consume_log FINAL")
+SUM=$($CH -q "SELECT sum(quota) FROM consume_log FINAL")
+MON=$($CH -q "SELECT sum(total_quota) FROM consume_log_monthly")
+docker rm -f ch-e2e
+echo "detail_rows=$DETAIL sum=$SUM monthly_sum=$MON"
+test "$DETAIL" = "2"   # r1 去重后 2 条
+test "$SUM" = "30"
+test "$MON" = "30"     # 物化视图金额与明细一致
+echo "E2E PASS"
+```
+
+- [ ] **Step 2: 运行端到端脚本**
+
+Run: `bash log-site/scripts/e2e-verify.sh`
+Expected: 末行 `E2E PASS`；`detail_rows=2`（去重生效）、`sum=30`、`monthly_sum=30`（账单聚合与明细一致）。
+
+- [ ] **Step 3: 对账探针 SQL**
+
+`log-site/scripts/reconcile.sql`（运维定时跑，比对某站某日）：
+
+```sql
+-- 在中心 CH 执行：某站某日已入库明细数
+SELECT site, toDate(created_at) AS d, count() AS ch_rows
+FROM consume_log FINAL
+WHERE site = {site:String} AND toDate(created_at) = {day:Date}
+GROUP BY site, d;
+-- 与业务站本地 PG 的 SELECT count(*) FROM logs WHERE site=... AND type IN(2,6) AND <当日> 比对，
+-- 差值应在 scan_interval 在途范围内趋零；持续 >0 触发告警。
+```
+
+- [ ] **Step 4: 月度聚合回填 SQL**
+
+`log-site/scripts/backfill_monthly.sql`（物化视图创建晚于明细灌入时补聚合）：
+
+```sql
+INSERT INTO consume_log_monthly
+SELECT
+    toStartOfMonth(created_at) AS month,
+    site, user_id, model_name, `group`,
+    sum(quota), count(), sum(prompt_tokens), sum(completion_tokens)
+FROM consume_log FINAL
+WHERE type IN (2,6)
+GROUP BY month, site, user_id, model_name, `group`;
+```
+
+- [ ] **Step 5: 运维文档**
+
+`log-site/docs/operations.md` 覆盖：部署顺序（namespace → CH StatefulSet → 等 ready → init Job → 等 complete → Metabase → 各站 Vector；**Vector 必须在物化视图建好之后才启动**）；跨境断网处置（Vector 磁盘缓冲自动补发，检查 buffer 使用率）；中心重建（从各站本地 `logs` 表 `id>0` 全量重扫回灌）；对账告警阈值。
+
+- [ ] **Step 6: 提交**
+
+```bash
+chmod +x log-site/scripts/e2e-verify.sh
+git add log-site/scripts/ log-site/docs/operations.md
+git commit -m "test(log-site): add e2e verify, reconcile and backfill scripts"
+```
+
+---
+
+## 全链路验收清单（全部 Task 完成后）
+
+- [ ] `go build ./... && go test ./common/ ./model/ -run 'Site|CreateLog_' -v` 全绿。
+- [ ] 业务站设 `SITE_NAME` 后新消费日志 `logs.site` 落对应值；未设时为空串，AutoMigrate 不报错（SQLite/MySQL/PG 三库各验一次）。
+- [ ] 中心 CH DDL 幂等：重复 apply init Job 仍 Complete，表结构不变。
+- [ ] Vector 增量读→中心去重→月度聚合金额一致（`e2e-verify.sh` PASS）。
+- [ ] 断网演练：停中心 CH → 业务站继续产日志 → Vector buffer 暂存 → 恢复 CH → 数据补齐、无丢失、无重复。
+- [ ] 未触碰 `Log` 现有字段、写入时序、`new-api`/`QuantumNous` 标识。
+
+## 未决/交接事项
+
+- 数据出境合规口径（两个北京站日志出境新加坡）需业务方确认；技术侧已启用 TLS。
+- 镜像版本占位（`clickhouse/...:24-alpine`、`metabase:v0.50.x`、`vector:0.39.X`）在执行时锁定为具体 patch 版本。
+- Metabase 数据源、看板需人工在 UI 配置（出账单报表、三站每日日志量看板）。
+- 未来规模上升的升级路径（Vector→CDC、CH 单实例→集群、init Job→Operator）已在设计文档记录，本计划不实现。
+
+
+
+
+
+
+
+
+
