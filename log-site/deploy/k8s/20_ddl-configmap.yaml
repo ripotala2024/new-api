@@ -1,0 +1,63 @@
+apiVersion: v1
+data:
+  01_consume_log.sql: |
+    CREATE TABLE IF NOT EXISTS consume_log
+    (
+        site               LowCardinality(String),
+        request_id         String,
+        id                 Int64,
+        user_id            Int32,
+        created_at         DateTime,
+        type               Int8,
+        content            String,
+        username           LowCardinality(String),
+        token_name         String,
+        model_name         LowCardinality(String),
+        quota              Int64,
+        prompt_tokens      Int32,
+        completion_tokens  Int32,
+        use_time           Int32,
+        is_stream          UInt8,
+        channel_id         Int32,
+        token_id           Int32,
+        `group`            LowCardinality(String),
+        ip                 String,
+        upstream_request_id String,
+        other              String
+    )
+    ENGINE = ReplacingMergeTree
+    PARTITION BY toYYYYMM(created_at)
+    ORDER BY (site, created_at, request_id)
+    TTL created_at + INTERVAL 180 DAY
+    SETTINGS index_granularity = 8192;
+  02_consume_log_monthly.sql: |
+    CREATE TABLE IF NOT EXISTS consume_log_monthly
+    (
+        month       Date,
+        site        LowCardinality(String),
+        user_id     Int32,
+        model_name  LowCardinality(String),
+        `group`     LowCardinality(String),
+        total_quota             Int64,
+        total_count             Int64,
+        total_prompt_tokens     Int64,
+        total_completion_tokens Int64
+    )
+    ENGINE = SummingMergeTree
+    ORDER BY (month, site, user_id, model_name, `group`);
+  03_materialized_view.sql: |
+    CREATE MATERIALIZED VIEW IF NOT EXISTS consume_log_mv TO consume_log_monthly AS
+    SELECT
+        toStartOfMonth(created_at) AS month,
+        site, user_id, model_name, `group`,
+        sum(quota)              AS total_quota,
+        count()                 AS total_count,
+        sum(prompt_tokens)      AS total_prompt_tokens,
+        sum(completion_tokens)  AS total_completion_tokens
+    FROM consume_log
+    WHERE type IN (2, 6)
+    GROUP BY month, site, user_id, model_name, `group`;
+kind: ConfigMap
+metadata:
+  name: ch-ddl
+  namespace: log-site
