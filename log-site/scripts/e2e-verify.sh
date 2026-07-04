@@ -3,10 +3,11 @@
 # 灌入含重复 request_id 的明细 → 断言 ReplacingMergeTree FINAL 去重生效 →
 # 断言月度聚合（backfill_monthly.sql 重算口径）金额与明细 sum(quota) 一致。
 #
-# 实测结论（本脚本同时用于回归验证这一点）：consume_log_mv 是同步物化视图，INSERT 触发时
-# 只对本次写入的原始 block 聚合，不等待 ReplacingMergeTree 后台去重合并。批内重复或跨批次
-# 重放会让 consume_log_monthly 的实时累加值虚高且不会自动修正，因此月度金额的权威口径必须
-# 用 backfill_monthly.sql（TRUNCATE + 从 FINAL 重算）得到，本脚本的月度断言即验证该重算口径。
+# 设计修订 v2：不再有 consume_log_mv 物化视图，consume_log_monthly 唯一写入路径是
+# backfill_monthly.sql（TRUNCATE consume_log_monthly + 从 consume_log FINAL 去重明细全量重算），
+# 由 CronJob 定时触发（见 log-site/deploy/k8s/50_backfill-cronjob.yaml）。旧设计里同步物化视图
+# 会在每次 INSERT 时对未去重的原始 block 聚合、导致重投虚高且不自愈；本脚本验证的是新设计下
+# 「批内重复 + 跨批次重放」经 backfill 重算后金额仍与去重明细一致，不再有虚高问题。
 #
 # 用法: bash log-site/scripts/e2e-verify.sh
 # 依赖: docker 或 podman（脚本自动探测），无需其他外部服务。
@@ -84,9 +85,8 @@ VALUES
 
 DETAIL_ROWS=$(CH -q "SELECT count() FROM consume_log FINAL")
 DETAIL_SUM=$(CH -q "SELECT sum(quota) FROM consume_log FINAL")
-MONTHLY_SUM_LIVE=$(CH -q "SELECT sum(total_quota) FROM consume_log_monthly")
 
-echo "detail_rows=${DETAIL_ROWS} sum=${DETAIL_SUM} monthly_sum_live=${MONTHLY_SUM_LIVE}"
+echo "detail_rows=${DETAIL_ROWS} sum=${DETAIL_SUM}"
 
 echo "==> 断言：重复 request_id 去重后仅剩 2 条明细"
 test "${DETAIL_ROWS}" = "2"
@@ -94,7 +94,13 @@ test "${DETAIL_ROWS}" = "2"
 echo "==> 断言：明细 sum(quota) = 30（去重后 r1(10) + r2(20)）"
 test "${DETAIL_SUM}" = "30"
 
-echo "==> 重投同批数据，断言 count 不翻倍（ReplacingMergeTree 去重持续有效）"
+echo "==> 首次重算月度聚合（backfill_monthly.sql：TRUNCATE + 从 FINAL 去重明细重算）"
+CH --multiquery < "${BACKFILL_SQL}"
+MONTHLY_SUM=$(CH -q "SELECT sum(total_quota) FROM consume_log_monthly")
+echo "monthly_sum=${MONTHLY_SUM}"
+test "${MONTHLY_SUM}" = "30"
+
+echo "==> 重投同批数据，断言明细 count/sum 不翻倍（ReplacingMergeTree 去重持续有效）"
 CH -q "
 INSERT INTO consume_log
   (site, request_id, id, user_id, created_at, type, quota, prompt_tokens, completion_tokens)
@@ -108,9 +114,7 @@ echo "after_replay_rows=${REPLAY_ROWS} after_replay_sum=${REPLAY_SUM}"
 test "${REPLAY_ROWS}" = "2"
 test "${REPLAY_SUM}" = "30"
 
-echo "==> 重算月度聚合（backfill_monthly.sql：TRUNCATE + 从 FINAL 重算），断言权威口径金额与明细一致"
-# 重投批次触发了 consume_log_mv 的同步聚合，实时 monthly_sum_live 此时已虚高（预期现象，
-# 见脚本头部注释），验证 backfill_monthly.sql 重算后能纠正为与明细去重后一致的权威值。
+echo "==> 重投后再次重算月度聚合，断言权威口径金额仍与去重明细一致（无 MV，不虚高）"
 CH --multiquery < "${BACKFILL_SQL}"
 MONTHLY_SUM_RECOMPUTED=$(CH -q "SELECT sum(total_quota) FROM consume_log_monthly")
 echo "monthly_sum_recomputed=${MONTHLY_SUM_RECOMPUTED}"
