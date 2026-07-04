@@ -626,13 +626,19 @@ func GetUserModels(c *gin.Context) {
 	return
 }
 
+type UpdateUserRequest struct {
+	model.User
+	RecordIpLog *bool `json:"record_ip_log,omitempty"` // 管理员设置用户的日志IP记录开关
+}
+
 func UpdateUser(c *gin.Context) {
-	var updatedUser model.User
-	err := json.NewDecoder(c.Request.Body).Decode(&updatedUser)
-	if err != nil || updatedUser.Id == 0 {
+	var req UpdateUserRequest
+	err := json.NewDecoder(c.Request.Body).Decode(&req)
+	if err != nil || req.Id == 0 {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
+	updatedUser := req.User
 	if updatedUser.Password == "" {
 		updatedUser.Password = "$I_LOVE_U" // make Validator happy :)
 	}
@@ -659,6 +665,12 @@ func UpdateUser(c *gin.Context) {
 		updatedUser.Password = "" // rollback to what it should be
 	}
 	updatePassword := updatedUser.Password != ""
+	// 如果前端传了 record_ip_log，需要 read-modify-write Setting（避免误伤 webhook/bark 等字段）
+	if req.RecordIpLog != nil {
+		setting := originUser.GetSetting()       // 读取现有 Setting
+		setting.RecordIpLog = *req.RecordIpLog   // 只修改这一个字段
+		updatedUser.SetSetting(setting)          // 写回
+	}
 	authzTouched := false
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := updatedUser.EditWithTx(tx, updatePassword); err != nil {
@@ -939,6 +951,10 @@ func CreateUser(c *gin.Context) {
 		Role:        user.Role, // 保持管理员设置的角色
 		Remark:      user.Remark,
 	}
+	// 新用户默认开启日志IP记录
+	cleanUser.SetSetting(dto.UserSetting{
+		RecordIpLog: true,
+	})
 	authzTouched := false
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
 		if err := cleanUser.InsertWithTx(tx, 0); err != nil {

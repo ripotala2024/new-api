@@ -5124,6 +5124,8 @@
     "Required when binding is enabled. Disabled channels still match.": "Required when binding is enabled. Disabled channels still match.",
     "Select a channel": "Select a channel",
     "Search channel by name or id...": "Search channel by name or id...",
-    "No channel found.": "No channel found."
+    "No channel found.": "No channel found.",
+    "Record Request and Error Log IP": "Record Request and Error Log IP",
+    "When enabled, the user's IP will be recorded in request and error logs": "When enabled, the user's IP will be recorded in request and error logs"
   }
 }

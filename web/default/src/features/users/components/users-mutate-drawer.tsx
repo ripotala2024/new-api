@@ -447,6 +447,31 @@ export function UsersMutateDrawer({
                       </FormItem>
                     )}
                   />
+
+                  <FormField
+                    control={form.control}
+                    name='record_ip_log'
+                    render={({ field }) => (
+                      <FormItem className='flex items-start gap-3'>
+                        <FormControl>
+                          <Checkbox
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                          />
+                        </FormControl>
+                        <div className='space-y-1'>
+                          <FormLabel>
+                            {t('Record Request and Error Log IP')}
+                          </FormLabel>
+                          <FormDescription>
+                            {t(
+                              "When enabled, the user's IP will be recorded in request and error logs"
+                            )}
+                          </FormDescription>
+                        </div>
+                      </FormItem>
+                    )}
+                  />
                 </SideDrawerSection>
               )}
 
