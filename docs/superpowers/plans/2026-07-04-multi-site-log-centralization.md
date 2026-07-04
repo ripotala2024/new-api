@@ -663,17 +663,68 @@ git commit -m "feat(log-site): add Metabase and its metadata PostgreSQL"
 
 ### Task 7: Vector 配置与 k3s Deployment
 
+> **设计修订（v2）**：Vector 没有原生的「PostgreSQL 表增量轮询」source（已向 vectordotdev/vector 核实：只有 `postgresql_metrics` 采集系统指标、`postgres` sink 负责写入，都不能按游标读业务表的新行）。因此采集改用 Vector **原生 `exec` source** 调度一个轮询脚本：脚本从**中心 CH 按站反推游标** `max(id) WHERE site=<本站>`，据此增量拉本地 PG 的新行并输出 NDJSON，交给 clickhouse sink。
+>
+> **完整性保证**：游标来自中心 CH 的实际最大 id（幂等、自校正），脚本崩溃/重启都以 CH 已入库位置为准，不会漏读；重叠部分由 Task 3 明细表 `ReplacingMergeTree ORDER BY (site, created_at, request_id)` 去重键收敛（查询侧 `FINAL`）。这是「至少一次投递 + 去重」，查询侧不丢不重。
+>
+> **跨站 id 重复**：每站本地 PG 的 `logs.id` 各自自增，跨站会重复。故（a）游标反推必须带 `WHERE site=<本站>` 按站隔离；（b）中心表定位/去重键必须含 site（已具备）。绝不能用 id 单列跨站关联。
+>
+> **TLS 参数化**：TLS 随 `CENTRAL_CH_ENDPOINT` 的 scheme 决定——`https://` 自动启用出境加密，`http://`（zy-intl 同集群内网）不加密。无需单独开关，消除「配置写死 enabled=true 但 README 说可关」的矛盾。
+
 **Files:**
+- Create: `log-site/deploy/vector/poll_logs.sh`（按站反推游标 + 增量拉取 NDJSON）
+- Create: `log-site/deploy/vector/Dockerfile`（vector alpine + psql + curl）
 - Create: `log-site/deploy/vector/vector.toml`
 - Create: `log-site/deploy/vector/40_vector-configmap.yaml`
 - Create: `log-site/deploy/vector/41_vector-deployment.yaml`
 - Create: `log-site/deploy/vector/README.md`
 
 **Interfaces:**
-- Consumes: 业务站本地 PG（表 `logs`，含 Task 2 的 `site` 列）；中心 CH（Task 4 Service，跨集群时用公网 endpoint + TLS）
-- Produces: 每站一个 Vector Deployment（副本恒 1）+ PVC（存磁盘缓冲与游标 checkpoint）。按站通过环境变量 `SITE_NAME`、`LOCAL_PG_DSN`、`CENTRAL_CH_ENDPOINT` 注入。
+- Consumes: 业务站本地 PG（表 `logs`，含 Task 2 的 `site` 列）；中心 CH HTTP 接口（Task 4 Service，跨集群走公网 https endpoint，同集群走内网 http）
+- Produces: 每站一个 Vector Deployment（副本恒 1）+ PVC（磁盘缓冲）。按站通过环境变量 `SITE_NAME`、`LOCAL_PG_DSN`、`CENTRAL_CH_ENDPOINT` 注入。
 
-- [ ] **Step 1: Vector 配置**
+- [ ] **Step 1: 轮询脚本（游标从中心 CH 按站反推）**
+
+`log-site/deploy/vector/poll_logs.sh`：
+
+```sh
+#!/bin/sh
+# 每轮：从中心 CH 反推本站已入库 max(id) 作为游标，增量拉本地 PG 新行，输出 NDJSON。
+# 幂等自校正——游标以 CH 实际入库位置为准，崩溃/重启不漏读；重叠由 CH 去重键收敛。
+set -eu
+: "${SITE_NAME:?SITE_NAME required}"
+: "${LOCAL_PG_DSN:?LOCAL_PG_DSN required}"
+: "${CENTRAL_CH_ENDPOINT:?CENTRAL_CH_ENDPOINT required}"
+LIMIT="${POLL_LIMIT:-5000}"
+
+# 1) 按站反推游标（必须带 site 过滤：跨站 id 会重复）。CH 或网络异常时回退 0，靠去重兜底。
+cursor=$(curl -sS --max-time 10 --data-binary \
+  "SELECT ifNull(max(id),0) FROM logs.consume_log WHERE site='${SITE_NAME}'" \
+  "${CENTRAL_CH_ENDPOINT}" 2>/dev/null || echo 0)
+case "$cursor" in ''|*[!0-9]*) cursor=0 ;; esac
+
+# 2) 本地 PG 增量取新行，每行一条 JSON = 一个事件（NDJSON）
+psql "${LOCAL_PG_DSN}" -t -A -v ON_ERROR_STOP=1 -c \
+"SELECT row_to_json(t) FROM (
+   SELECT * FROM logs
+   WHERE id > ${cursor} AND type IN (2,6)
+   ORDER BY id
+   LIMIT ${LIMIT}
+ ) t"
+```
+
+- [ ] **Step 2: 采集镜像（vector + psql + curl）**
+
+`log-site/deploy/vector/Dockerfile`：
+
+```dockerfile
+FROM timberio/vector:0.39.0-alpine
+USER root
+RUN apk add --no-cache postgresql-client curl
+```
+（README 说明：`docker build -t <registry>/log-site-vector:0.39.0 log-site/deploy/vector/` 后推送，Deployment 引用该镜像。脚本 `poll_logs.sh` 由 ConfigMap 以 0755 挂载，无需打进镜像。）
+
+- [ ] **Step 3: Vector 配置（exec source + remap + clickhouse sink）**
 
 `log-site/deploy/vector/vector.toml`：
 
@@ -681,11 +732,16 @@ git commit -m "feat(log-site): add Metabase and its metadata PostgreSQL"
 data_dir = "/var/lib/vector"
 
 [sources.local_log]
-type = "postgres"
-endpoint = "${LOCAL_PG_DSN}"
-query = "SELECT * FROM logs WHERE id > :cursor AND type IN (2,6) ORDER BY id LIMIT 5000"
-cursor_column = "id"
-scan_interval_secs = 5
+type = "exec"
+mode = "scheduled"
+command = ["/etc/vector/poll_logs.sh"]
+scheduled.exec_interval_secs = 5
+
+[sources.local_log.decoding]
+codec = "json"                      # 每行 stdout 解析为一个 JSON 事件
+
+[sources.local_log.framing]
+method = "newline_delimited"
 
 [transforms.tag_site]
 type = "remap"
@@ -697,7 +753,7 @@ source = '''
 [sinks.central_ch]
 type = "clickhouse"
 inputs = ["tag_site"]
-endpoint = "${CENTRAL_CH_ENDPOINT}"
+endpoint = "${CENTRAL_CH_ENDPOINT}"  # TLS 随 scheme：https=加密，http=明文（同集群内网）
 database = "logs"
 table = "consume_log"
 skip_unknown_fields = true
@@ -708,17 +764,14 @@ timeout_secs = 10
 
 [sinks.central_ch.buffer]
 type = "disk"
-max_size = 268435488
+max_size = 268435456                 # 256 MiB
 when_full = "block"
 
 [sinks.central_ch.request]
 retry_attempts = 10
-
-[sinks.central_ch.tls]
-enabled = true
 ```
 
-- [ ] **Step 2: ConfigMap（挂载 vector.toml）**
+- [ ] **Step 4: ConfigMap（挂载 vector.toml + poll_logs.sh）**
 
 `log-site/deploy/vector/40_vector-configmap.yaml`：
 
@@ -730,11 +783,13 @@ metadata:
   namespace: log-site
 data:
   vector.toml: |
-    # 内容与 vector.toml 一致，由 gen 脚本或手工同步；见 README。
+    # 内容与 vector.toml 一致；README 说明用 kubectl create configmap --from-file 生成避免漂移。
+  poll_logs.sh: |
+    # 内容与 poll_logs.sh 一致。
 ```
-（README 中说明：用 `kubectl create configmap vector-config --from-file=vector.toml --dry-run=client -o yaml` 生成，避免手抄漂移。）
+（README 说明：`kubectl create configmap vector-config --from-file=vector.toml=vector.toml --from-file=poll_logs.sh=poll_logs.sh --dry-run=client -o yaml` 生成，避免手抄漂移。）
 
-- [ ] **Step 3: Vector Deployment（副本恒 1 + PVC）**
+- [ ] **Step 5: Vector Deployment（副本恒 1 + PVC + 脚本可执行挂载）**
 
 `log-site/deploy/vector/41_vector-deployment.yaml`：
 
@@ -750,7 +805,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: { name: vector, namespace: log-site }
 spec:
-  replicas: 1                      # 恒为 1：多副本会各自维护游标导致重复读
+  replicas: 1                      # 恒为 1：多副本会各自反推游标并发拉取，放大重复
   strategy: { type: Recreate }     # 避免滚动时两个实例并存
   selector: { matchLabels: { app: vector } }
   template:
@@ -758,7 +813,7 @@ spec:
     spec:
       containers:
         - name: vector
-          image: timberio/vector:0.39.X-alpine
+          image: <registry>/log-site-vector:0.39.0   # 见 Dockerfile，含 psql+curl
           args: ["--config", "/etc/vector/vector.toml"]
           env:
             - { name: SITE_NAME, value: "zy-cn" }   # 按站改：zy-cn / zy-intl / lm
@@ -772,30 +827,40 @@ spec:
             limits:   { cpu: "500m", memory: "512Mi" }
       volumes:
         - name: config
-          configMap: { name: vector-config }
+          configMap:
+            name: vector-config
+            defaultMode: 0755        # poll_logs.sh 需可执行
         - name: data
           persistentVolumeClaim: { claimName: vector-data }
 ```
 
-- [ ] **Step 4: README 记录按站部署差异**
+- [ ] **Step 6: README 记录按站部署差异**
 
-`log-site/deploy/vector/README.md` 写明：三站分别设 `SITE_NAME=zy-cn|zy-intl|lm`；`vector-secret` 含各站 `LOCAL_PG_DSN` 与 `CENTRAL_CH_ENDPOINT`（zy-intl 与中心同集群可用内网 `http://clickhouse:8123` 且可关 TLS，两个北京站用公网 https endpoint）。
+`log-site/deploy/vector/README.md` 写明：
+- 三站分别设 `SITE_NAME=zy-cn|zy-intl|lm`；`vector-secret` 含各站 `LOCAL_PG_DSN` 与 `CENTRAL_CH_ENDPOINT`。
+- **TLS 随 endpoint scheme**：两个北京站用公网 `https://...:8123`（出境加密）；zy-intl 与中心同集群用内网 `http://clickhouse:8123`（不加密）。无独立 TLS 开关。
+- **游标语义**：游标由中心 CH 按站 `max(id)` 反推，非本地 checkpoint；重建 CH 或清空某站数据会导致该站从头重拉（去重键收敛，安全但耗时）。
+- **跨站 id 重复**：`logs.id` 站内自增、跨站重复，故游标反推与去重键均按 site 隔离；中心表查询严禁 id 单列跨站关联。
+- 镜像构建：`docker build -t <registry>/log-site-vector:0.39.0 .` 并推送。
 
-- [ ] **Step 5: 校验 Vector 配置与 manifest**
+- [ ] **Step 7: 校验 Vector 配置与 manifest**
 
 ```bash
+# exec 是 Vector 原生 source，validate 可离线通过
 docker run --rm -v "$PWD/log-site/deploy/vector/vector.toml:/etc/vector/vector.toml" \
+  -v "$PWD/log-site/deploy/vector/poll_logs.sh:/etc/vector/poll_logs.sh" \
   -e SITE_NAME=zy-cn -e LOCAL_PG_DSN=postgres://x -e CENTRAL_CH_ENDPOINT=https://x:8123 \
-  timberio/vector:0.39.X-alpine validate --config /etc/vector/vector.toml
+  timberio/vector:0.39.0-alpine validate --config /etc/vector/vector.toml
+sh -n log-site/deploy/vector/poll_logs.sh   # shell 语法检查
 kubectl apply --dry-run=client -f log-site/deploy/vector/40_vector-configmap.yaml -f log-site/deploy/vector/41_vector-deployment.yaml
 ```
-Expected: `vector validate` 通过（配置语法/组件连通性 OK）；manifest dry-run 无错。
+Expected: `vector validate` 通过；`sh -n` 无语法错；manifest dry-run 无错。无 docker/kubectl 时退化为 `tomllib` 解析 vector.toml + `sh -n` + `yaml.safe_load_all` 校验结构。
 
-- [ ] **Step 6: 提交**
+- [ ] **Step 8: 提交**
 
 ```bash
 git add log-site/deploy/vector/
-git commit -m "feat(log-site): add Vector agent config and k3s deployment"
+git commit -m "feat(log-site): add Vector exec-source agent with CH-derived per-site cursor"
 ```
 
 ---
