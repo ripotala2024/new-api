@@ -396,6 +396,12 @@ export const useLogsData = () => {
           value: logs[i].request_id,
         });
       }
+      if (logs[i].upstream_request_id) {
+        expandDataLocal.push({
+          key: t('Upstream Request ID'),
+          value: logs[i].upstream_request_id,
+        });
+      }
       if (other?.ws || other?.audio) {
         expandDataLocal.push({
           key: t('语音输入'),
