@@ -21,7 +21,7 @@ PG_PORT="${PG_PORT:-5432}"
 PG_USER="${PG_USER:-root}"
 PG_DB="${PG_DB:-new-api}"
 K8S_POD=""
-DRY_RUN=0
+DRY_RUN="${DRY_RUN:-0}"
 
 C_RED=$'\033[31m'; C_YEL=$'\033[33m'; C_GRN=$'\033[32m'; C_RST=$'\033[0m'
 info() { echo "${C_GRN}[信息]${C_RST} $*"; }
@@ -207,4 +207,22 @@ mode_export_full() {
     echo "COMMIT;"
   } | gzip > "$outfile"
   info "全量包已生成: $outfile ($(du -h "$outfile" | cut -f1))"
+}
+
+mode_export_logs_only() {
+  local outfile="$1"
+  if [[ "$DRY_RUN" == 1 ]]; then
+    info "[dry-run] 仅日志导出预览: logs 过滤后行数=$(count_rows logs)"
+    return
+  fi
+  {
+    echo "-- NEWAPI_EXPORT: logs_only"
+    echo "-- 生成时间: $(date '+%F %T')  排除用户 id=$EXCLUDE_USER_ID"
+    echo "BEGIN;"
+    echo "SET session_replication_role = replica;"
+    emit_logs_insert
+    echo "SET session_replication_role = origin;"
+    echo "COMMIT;"
+  } | gzip > "$outfile"
+  info "日志包已生成: $outfile ($(du -h "$outfile" | cut -f1))"
 }
