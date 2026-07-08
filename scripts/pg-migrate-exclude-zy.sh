@@ -21,7 +21,7 @@ PG_PORT="${PG_PORT:-5432}"
 PG_USER="${PG_USER:-root}"
 PG_DB="${PG_DB:-new-api}"
 K8S_POD=""
-DRY_RUN="${DRY_RUN:-0}"
+DRY_RUN=0
 
 C_RED=$'\033[31m'; C_YEL=$'\033[33m'; C_GRN=$'\033[32m'; C_RST=$'\033[0m'
 info() { echo "${C_GRN}[信息]${C_RST} $*"; }
