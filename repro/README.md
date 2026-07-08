@@ -2,16 +2,23 @@
 
 流式断流场景下上游计费行为的复现与探测脚本。背景与结论见 `../docs/断流计费排查简报.md`。
 
-## 配置
-
-密钥不写进脚本，统一放在 `probe_config.json`（已被 `.gitignore` 忽略，不入库）：
+## 快速开始（推荐用统一入口 probe.sh）
 
 ```bash
-cp probe_config.example.json probe_config.json
-# 编辑 probe_config.json，在 channels 下填入各渠道的 url / key / model
+cd repro
+./probe.sh init              # 首次：从模板生成 probe_config.json
+# 编辑 probe_config.json 填入各渠道 key
+./probe.sh list              # 列出可用渠道
+./probe.sh probe dm-fox      # 断流探测（默认 abort）
+./probe.sh probe packy normal   # 跑完整流，看上游真实 usage
+./probe.sh frames packy      # 带 h2 帧调试，确认是否发出 RST_STREAM
+./probe.sh local sk-xxx      # 直连本地 new-api(:3000) 端到端硬断流
 ```
 
-新增渠道测试：直接在 `probe_config.json` 的 `channels` 里加一项即可。
+## 配置
+
+密钥不写进脚本，统一放在 `probe_config.json`（已被 `.gitignore` 忽略，不入库）。
+新增渠道：直接在 `probe_config.json` 的 `channels` 里加一项 `{ url, key, model }` 即可，无需改代码。
 
 ## 脚本说明
 
