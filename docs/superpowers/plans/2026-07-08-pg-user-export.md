@@ -169,7 +169,7 @@ readonly USERS_TABLE="users"   # WHERE id != EXCLUDE_USER_ID
 readonly GLOBAL_TABLES=(
   options models authz_roles casbin_rule custom_oauth_providers
   prefill_groups sql_exec_logs sql_templates subscription_plans
-  system_instances system_task_locks perf_metrics vendors setups
+  system_instances system_task_locks system_tasks perf_metrics vendors setups
 )
 # 不导出:重建渠道时用占位替代
 readonly SKIP_TABLES=(channels abilities)

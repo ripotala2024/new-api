@@ -106,22 +106,29 @@ readonly SKIP_TABLES=(channels abilities)
 # ============================================================
 
 assert_table_coverage() {
-  local registered actual unregistered t
+  local registered actual unregistered missing
 
   # 生成已登记表的有序列表
   registered=$(printf '%s\n' "${USER_FILTER_TABLES[@]}" "$USERS_TABLE" \
     "${GLOBAL_TABLES[@]}" "${SKIP_TABLES[@]}" | sort -u)
 
-  # 查询实际库表
-  actual=$(psql_tuples "SELECT tablename FROM pg_tables WHERE schemaname='public'" | sort -u)
+  # 查询实际库表(过滤杂散空行)
+  actual=$(psql_tuples "SELECT tablename FROM pg_tables WHERE schemaname='public'" | grep -v '^$' | sort -u)
 
-  # 找出未登记的表(实际有、登记中没有)
+  # 找出未登记的表(实际有、登记中没有)——漏导风险
   unregistered=$(comm -13 <(echo "$registered") <(echo "$actual"))
-
   if [[ -n "$unregistered" ]]; then
     warn "发现未登记的表(可能漏导),请更新脚本表清单:"
     echo "$unregistered" >&2
     die "表清单不完整,已中止"
+  fi
+
+  # 找出登记了但库中不存在的表(表名手误/表已删除)
+  missing=$(comm -23 <(echo "$registered") <(echo "$actual"))
+  if [[ -n "$missing" ]]; then
+    warn "登记的表在库中不存在(表名可能手误或表已删除):"
+    echo "$missing" >&2
+    die "表清单与实际库不符,已中止"
   fi
 
   info "表清单校验通过($(echo "$actual" | wc -l | tr -d ' ') 张表)"
