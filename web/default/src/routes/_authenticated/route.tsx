@@ -22,8 +22,12 @@ import { AuthenticatedLayout } from '@/components/layout'
 import { getSelf } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
-// 内存中的验证标记，避免同一会话中重复验证
-let sessionVerified = false
+// 上次成功复验 session 的时间戳（0 表示尚未验证）。
+// 用 TTL 复验替代"整会话只验一次"：管理员改用户 role/分组后，
+// 目标用户无需重登，TTL 到期后的下一次导航即会 getSelf 回写最新 role，
+// 令"所有令牌"等依赖 role 的 UI 及时刷新。安全由后端鉴权兜底，此处仅为体验。
+let lastVerifiedAt = 0
+const VERIFY_TTL_MS = 30_000
 
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ location }) => {
@@ -37,8 +41,8 @@ export const Route = createFileRoute('/_authenticated')({
       })
     }
 
-    // 本地有用户信息，但需要验证 session 是否有效（每个会话只验证一次）
-    if (!sessionVerified) {
+    // 本地有用户信息，TTL 过期则复验 session 并刷新用户信息
+    if (Date.now() - lastVerifiedAt > VERIFY_TTL_MS) {
       // 仅 401 视为 session 失效；网络错误/超时/5xx 返回 null 放行，下次导航重验
       const res = await getSelf().catch((err: unknown) =>
         (err as { response?: { status?: number } })?.response?.status === 401
@@ -46,9 +50,9 @@ export const Route = createFileRoute('/_authenticated')({
           : null
       )
       if (res?.success && res.data) {
-        // 验证成功，更新用户信息（可能有变化）
+        // 验证成功，更新用户信息（role/分组等可能已被管理员变更）
         auth.setUser(res.data)
-        sessionVerified = true
+        lastVerifiedAt = Date.now()
       } else if (res) {
         // 验证失败，清除本地缓存并跳转登录页
         auth.reset()
@@ -57,6 +61,7 @@ export const Route = createFileRoute('/_authenticated')({
           search: { redirect: location.href },
         })
       }
+      // res === null（网络错误/5xx）：放行且不更新时间戳，下次导航再试
     }
   },
   component: AuthenticatedLayout,
