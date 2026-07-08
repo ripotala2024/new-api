@@ -1,0 +1,85 @@
+# PG 用户数据剔除导出/导入脚本设计
+
+- 日期:2026-07-08
+- 脚本路径:`scripts/pg-user-export.sh`
+- 状态:已确认设计,待评审
+
+## 1. 目标
+
+新增一个 bash 脚本,从 PostgreSQL 库中导出**排除指定用户(用户名 `sknie@baai.ac.cn`,id=39)相关数据**之后的其余数据,生成可导入的 SQL 并 gzip 压缩;同时支持把导出物导入到目标库。全程中文、向导式交互、所有模式支持 dry-run。
+
+排除定义:id=39 用户账号本身,及其名下的令牌、日志、额度、订单等一切按 `user_id` 关联的业务数据,全部不进入导出;全局共享表(渠道、定价、配置等)全量保留。
+
+## 2. 技术选型
+
+纯 bash + `psql` 的 `COPY (SELECT ...)` / `INSERT` 语句,与现有 `scripts/*.sh`(`newapi-pg-backup.sh` 等)风格一致,无需编译。
+
+原因:`pg_dump` 只能整表排除,无法做"排除某用户的行"这种行级过滤;`COPY (SELECT ... WHERE user_id!=39)` 才能精确控制行级。
+
+依赖:`psql`、`gzip`。默认通过 `docker exec new-api-dev-pg psql` 连接本机容器,可用环境变量 `PG_HOST/PG_PORT/PG_USER/PG_DB` 覆盖走原生 psql。启动时检测依赖缺失即报错退出。`set -euo pipefail`。
+
+## 3. 四种模式与产物配对
+
+| 模式 | 动作 | 产物/消费 | logs 语句格式 |
+|---|---|---|---|
+| 1 提取所有数据 | 导出全部表(排除 id=39) | 产出全量包 `full_<ts>.sql.gz` | COPY(快、体积小) |
+| 2 只提取日志数据 | 仅导出 logs(排除 id=39) | 产出日志包 `logs_<ts>.sql.gz` | INSERT ... ON CONFLICT(id) DO NOTHING |
+| 3 导入所有数据 | 消费全量包 | 每表 TRUNCATE 重建 | COPY |
+| 4 导入增量日志数据 | 消费日志包 | INSERT ... ON CONFLICT(id) DO NOTHING | INSERT |
+
+关键取舍:logs 表在**全量包**中用 `COPY`(540 万行,速度与体积最优);在**日志包**中用 `INSERT ... ON CONFLICT(id) DO NOTHING`(支持增量去重)。两种包各配各的导入模式,不混用:
+
+- 模式 1 全量包 → 只由模式 3 消费(TRUNCATE 重建)
+- 模式 2 日志包 → 只由模式 4 消费(ON CONFLICT 增量)
+
+产物为单个 `.sql.gz` 压缩包,内含所有相关表语句,按依赖顺序排列;导入时 `zcat pkg.sql.gz | psql` 一气执行。
+
+## 4. 表分类(逐表确认,硬编码在脚本顶部)
+
+排除逻辑不动态推断,表清单与过滤条件硬编码为脚本顶部数组,避免误判。
+
+### 4.1 行级过滤表(`WHERE user_id != 39`,共 17 张)
+
+`logs`、`tokens`、`quota_data`、`token_depts`、`login_logs`、`redemptions`、`two_fas`、`two_fa_backup_codes`、`checkins`、`midjourneys`、`passkey_credentials`、`tasks`、`top_ups`、`user_oauth_bindings`、`user_subscriptions`、`subscription_orders`、`subscription_pre_consume_records`
+
+（探测当前库:logs 540万行/id39 406万、tokens 529/221、quota_data 40662/11562、token_depts 28/15 有实际数据,其余当前无 id39 数据但仍加 WHERE 保持逻辑一致。）
+
+### 4.2 users 表(`WHERE id != 39`)
+
+账号本身也排除,id=39 用户彻底不入导出。
+
+### 4.3 全局表(全量保留,无 WHERE)
+
+`channels`、`options`、`models`、`abilities`、`authz_roles`、`casbin_rule`、`custom_oauth_providers`、`prefill_groups`、`sql_exec_logs`、`sql_templates`、`subscription_plans`、`system_instances`、`system_task_locks`、`perf_metrics`、`vendors`、`setups`
+
+（脚本运行时应校验:实际库表全集 = 4.1 + 4.2 + 4.3,发现未登记的新表则告警并中止,防止漏导。）
+
+## 5. 导入行为
+
+- 导入期间设 `SET session_replication_role = replica`,禁用外键触发与约束检查,规避表间依赖顺序问题;导入完成复位为 `origin`。
+- 模式 3 全量:每表 `TRUNCATE ... RESTART IDENTITY CASCADE` 后导入。**TRUNCATE 会清空目标库现有数据**,执行前必须二次确认(dry-run 除外),明确警告不自动备份。
+- 模式 4 增量:仅对 logs 执行 `INSERT ... ON CONFLICT(id) DO NOTHING`,已存在行自动跳过,不清空。
+
+## 6. 向导式交互
+
+纯中文分步:
+
+1. 选模式(1-4)
+2. 确认/输入连接方式(默认 docker exec 本机容器,可切远程 psql)
+3. 导入模式(3/4)选择包文件路径,并校验包类型与模式匹配(全量包不能喂模式 4,反之亦然)
+4. 展示即将执行的动作摘要(涉及表、过滤条件、预估行数、目标库)
+5. 二次确认后执行
+
+## 7. Dry-run
+
+所有模式支持 `--dry-run`:
+
+- 导出:打印每表将执行的 SQL 语句与预估行数(`SELECT count(*) WHERE ...`),不写文件。
+- 导入:打印将执行的语句与影响行数;用事务 `BEGIN ... ROLLBACK` 探测实际影响但不落库。
+
+## 8. 非目标(YAGNI)
+
+- 不做定时调度(交给外部 crontab)
+- 不做多用户/参数化排除(id=39 为本次明确目标,作为脚本顶部常量,便于日后改)
+- 不做跨库类型(MySQL/SQLite),仅 PG
+- 不自动备份目标库(靠二次确认与警告)
