@@ -56,7 +56,7 @@
 
 ### 4.3 全局表(全量保留,无 WHERE)
 
-`options`、`models`、`authz_roles`、`casbin_rule`、`custom_oauth_providers`、`prefill_groups`、`sql_exec_logs`、`sql_templates`、`subscription_plans`、`system_instances`、`system_task_locks`、`perf_metrics`、`vendors`、`setups`
+`options`、`models`、`authz_roles`、`casbin_rule`、`custom_oauth_providers`、`prefill_groups`、`sql_exec_logs`、`sql_templates`、`subscription_plans`、`system_instances`、`system_task_locks`、`system_tasks`、`perf_metrics`、`vendors`、`setups`
 
 ### 4.4 不导出表:channels、abilities
 
