@@ -133,3 +133,38 @@ assert_table_coverage() {
 
   info "表清单校验通过($(echo "$actual" | wc -l | tr -d ' ') 张表)"
 }
+
+# ============================================================
+# 导出核心函数:where_clause / count_rows / emit_copy / collect_groups
+# ============================================================
+
+where_clause() {
+  local t="$1"
+  if [[ "$t" == "$USERS_TABLE" ]]; then
+    echo "WHERE id <> $EXCLUDE_USER_ID"; return
+  fi
+  local ft
+  for ft in "${USER_FILTER_TABLES[@]}"; do
+    [[ "$ft" == "$t" ]] && { echo "WHERE user_id <> $EXCLUDE_USER_ID"; return; }
+  done
+  echo ""   # 全局表无过滤
+}
+count_rows() {
+  local t="$1"
+  psql_tuples "SELECT count(*) FROM public.\"$t\" $(where_clause "$t")"
+}
+
+# 输出可被 psql 直接执行的 COPY 数据块。用服务端 COPY (SELECT..) TO STDOUT。
+emit_copy() {
+  local t="$1" wc; wc="$(where_clause "$t")"
+  echo "COPY public.\"$t\" FROM stdin;"
+  _psql -tAc "\copy (SELECT * FROM public.\"$t\" $wc) TO STDOUT"
+  echo "\\."
+  echo ""
+}
+
+# 输出分组清单(每行一个),排除 EXCLUDE_GROUPS
+collect_groups() {
+  local notin; notin=$(printf "'%s'," "${EXCLUDE_GROUPS[@]}"); notin="${notin%,}"
+  psql_tuples "SELECT DISTINCT \"group\" FROM abilities WHERE \"group\" NOT IN ($notin) ORDER BY \"group\""
+}
