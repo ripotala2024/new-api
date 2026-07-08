@@ -36,9 +36,8 @@ benchmark/data/
 electron/node_modules
 electron/dist
 data/
-.gomodcache/
-.gocache-temp
-.gopath
+!data/channels-*.sql
+*.sql.gz
 
 # 灵妙AI开发助手自动添加
 *.log
