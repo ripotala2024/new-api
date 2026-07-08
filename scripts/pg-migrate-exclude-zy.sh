@@ -76,3 +76,53 @@ check_deps() {
   psql_tuples "SELECT 1" >/dev/null 2>&1 || die "无法连接数据库(后端=$PG_BACKEND 库=$PG_DB)"
   info "连接正常(后端=$PG_BACKEND)"
 }
+
+# ============================================================
+# 表清单常量:行级过滤、全量保留、跳过表
+# ============================================================
+
+# 行级过滤:WHERE user_id != EXCLUDE_USER_ID
+readonly USER_FILTER_TABLES=(
+  logs tokens quota_data token_depts login_logs redemptions
+  two_fas two_fa_backup_codes checkins midjourneys passkey_credentials
+  tasks top_ups user_oauth_bindings user_subscriptions
+  subscription_orders subscription_pre_consume_records
+)
+
+readonly USERS_TABLE="users"   # WHERE id != EXCLUDE_USER_ID
+
+# 全量保留(无 WHERE)
+readonly GLOBAL_TABLES=(
+  options models authz_roles casbin_rule custom_oauth_providers
+  prefill_groups sql_exec_logs sql_templates subscription_plans
+  system_instances system_task_locks system_tasks perf_metrics vendors setups
+)
+
+# 不导出:重建渠道时用占位替代
+readonly SKIP_TABLES=(channels abilities)
+
+# ============================================================
+# 表全集校验函数
+# ============================================================
+
+assert_table_coverage() {
+  local registered actual unregistered t
+
+  # 生成已登记表的有序列表
+  registered=$(printf '%s\n' "${USER_FILTER_TABLES[@]}" "$USERS_TABLE" \
+    "${GLOBAL_TABLES[@]}" "${SKIP_TABLES[@]}" | sort -u)
+
+  # 查询实际库表
+  actual=$(psql_tuples "SELECT tablename FROM pg_tables WHERE schemaname='public'" | sort -u)
+
+  # 找出未登记的表(实际有、登记中没有)
+  unregistered=$(comm -13 <(echo "$registered") <(echo "$actual"))
+
+  if [[ -n "$unregistered" ]]; then
+    warn "发现未登记的表(可能漏导),请更新脚本表清单:"
+    echo "$unregistered" >&2
+    die "表清单不完整,已中止"
+  fi
+
+  info "表清单校验通过($(echo "$actual" | wc -l | tr -d ' ') 张表)"
+}
