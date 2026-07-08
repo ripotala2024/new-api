@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # ============================================================
-# new-api PG 数据库清理工具 - 保留主站用户
-#   删除 id=39 (sknie@baai.ac.cn) 用户相关数据
-#   生成「灵妙AI」主站数据库
+# new-api PG 数据库清理工具 - 保留业务站用户
+#   删除除 id=39 (sknie@baai.ac.cn) 之外的所有用户数据
+#   生成「灵妙AI-智源站」业务站数据库
 #   支持 docker/k3s 后端，--dry-run，中文向导式交互
 # ============================================================
 set -euo pipefail
 
 readonly TARGET_USER_ID=39
-readonly SITE_NAME="灵妙AI"
+readonly SITE_NAME="灵妙AI-智源站"
 
 # 环境自动检测:优先 k3s(生产)，回退 docker(本地)
 if [[ -z "${PG_BACKEND:-}" ]]; then
@@ -18,7 +18,6 @@ if [[ -z "${PG_BACKEND:-}" ]]; then
     PG_BACKEND="docker"
   fi
 fi
-
 PG_CONTAINER="${PG_CONTAINER:-new-api-dev-pg}"
 NAMESPACE="${NAMESPACE:-newapi-master}"
 POD_SELECTOR="${POD_SELECTOR:-app=postgres}"
@@ -33,7 +32,7 @@ info() { echo "${C_GRN}[信息]${C_RST} $*"; }
 warn() { echo "${C_YEL}[警告]${C_RST} $*" >&2; }
 die()  { echo "${C_RED}[错误]${C_RST} $*" >&2; exit 1; }
 
-# 行级过滤表:WHERE user_id = TARGET_USER_ID
+# 行级过滤表:WHERE user_id != TARGET_USER_ID
 readonly USER_FILTER_TABLES=(
   logs tokens quota_data token_depts login_logs redemptions
   two_fas two_fa_backup_codes checkins midjourneys passkey_credentials
@@ -99,9 +98,9 @@ check_deps() {
 count_delete_rows() {
   local t="$1"
   if [[ "$t" == "$USERS_TABLE" ]]; then
-    psql_tuples "SELECT count(*) FROM public.\"$t\" WHERE id = $TARGET_USER_ID"
+    psql_tuples "SELECT count(*) FROM public.\"$t\" WHERE id <> $TARGET_USER_ID"
   else
-    psql_tuples "SELECT count(*) FROM public.\"$t\" WHERE user_id = $TARGET_USER_ID"
+    psql_tuples "SELECT count(*) FROM public.\"$t\" WHERE user_id <> $TARGET_USER_ID"
   fi
 }
 
@@ -117,31 +116,31 @@ confirm_or_abort() {
 execute_cleanup() {
   if [[ "$DRY_RUN" == 1 ]]; then
     info "[dry-run] 清理预览(不实际删除):"
-    echo "  users 表: 删除 id=$TARGET_USER_ID, 预估 $(count_delete_rows "$USERS_TABLE") 行"
+    echo "  users 表: 删除 id<>$TARGET_USER_ID, 预估 $(count_delete_rows "$USERS_TABLE") 行"
     for t in "${USER_FILTER_TABLES[@]}"; do
       local cnt; cnt="$(count_delete_rows "$t")"
-      [[ "$cnt" -gt 0 ]] && printf "  %-36s 删除 user_id=$TARGET_USER_ID, 预估 %s 行\n" "$t" "$cnt"
+      [[ "$cnt" -gt 0 ]] && printf "  %-36s 删除 user_id<>$TARGET_USER_ID, 预估 %s 行\n" "$t" "$cnt"
     done
     info "  channels/abilities: TRUNCATE(清空)"
     return
   fi
 
-  warn "即将删除 id=$TARGET_USER_ID (sknie@baai.ac.cn) 用户及其所有关联数据,生成「${SITE_NAME}」数据库!"
+  warn "即将删除除 id=$TARGET_USER_ID (sknie@baai.ac.cn) 之外的所有用户数据,生成「${SITE_NAME}」数据库!"
   warn "此操作不可恢复,请确认已备份!"
   confirm_or_abort "确认执行清理?"
 
   info "开始清理..."
 
-  # 删除 users
-  info "删除 users 表 id=$TARGET_USER_ID..."
-  psql_exec "DELETE FROM public.\"$USERS_TABLE\" WHERE id = $TARGET_USER_ID;"
+  # 删除 users (保留 id=39)
+  info "删除 users 表 id<>$TARGET_USER_ID..."
+  psql_exec "DELETE FROM public.\"$USERS_TABLE\" WHERE id <> $TARGET_USER_ID;"
 
   # 删除关联表
   for t in "${USER_FILTER_TABLES[@]}"; do
-    local cnt; cnt="$(psql_tuples "SELECT count(*) FROM public.\"$t\" WHERE user_id = $TARGET_USER_ID")"
+    local cnt; cnt="$(psql_tuples "SELECT count(*) FROM public.\"$t\" WHERE user_id <> $TARGET_USER_ID")"
     if [[ "$cnt" -gt 0 ]]; then
-      info "删除 $t 表 user_id=$TARGET_USER_ID ($cnt 行)..."
-      psql_exec "DELETE FROM public.\"$t\" WHERE user_id = $TARGET_USER_ID;"
+      info "删除 $t 表 user_id<>$TARGET_USER_ID ($cnt 行)..."
+      psql_exec "DELETE FROM public.\"$t\" WHERE user_id <> $TARGET_USER_ID;"
     fi
   done
 
@@ -156,9 +155,9 @@ execute_cleanup() {
 
 usage() {
   cat <<'EOF'
-用法: scripts/pg-cleanup-keep-zy.sh [--dry-run] [--help]
+用法: scripts/pg-cleanup-drop-zy.sh [--dry-run] [--help]
 
-PG 数据库清理工具:删除 id=39(sknie@baai.ac.cn) 用户数据,生成「灵妙AI」主站。
+PG 数据库清理工具:删除除 id=39(sknie@baai.ac.cn) 之外的用户数据,生成「灵妙AI-智源站」业务站。
 
 环境变量:
   PG_BACKEND=docker|k3s         连接后端(默认 docker)
@@ -169,15 +168,15 @@ PG 数据库清理工具:删除 id=39(sknie@baai.ac.cn) 用户数据,生成「�
 
 示例:
   # 本地 docker 测试
-  ./scripts/pg-cleanup-keep-zy.sh --dry-run
+  ./scripts/pg-cleanup-drop-zy.sh --dry-run
 
   # k3s 生产环境
-  PG_BACKEND=k3s NAMESPACE=newapi-master ./scripts/pg-cleanup-keep-zy.sh
+  PG_BACKEND=k3s NAMESPACE=newapi-master ./scripts/pg-cleanup-drop-zy.sh
 EOF
 }
 
 wizard() {
-  echo "====== new-api PG 清理工具 - 生成「${SITE_NAME}」主站 ======"
+  echo "====== new-api PG 清理工具 - 生成「${SITE_NAME}」业务站 ======"
   [[ "$DRY_RUN" == 1 ]] && warn "当前为 dry-run 预览模式,不实际删除数据"
   check_deps
   execute_cleanup
