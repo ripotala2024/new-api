@@ -22,7 +22,7 @@
 
 | 模式 | 动作 | 产物/消费 | logs 语句格式 |
 |---|---|---|---|
-| 1 提取所有数据 | 导出全部表(排除 id=39) | 产出全量包 `full_<ts>.sql.gz` | COPY(快、体积小) |
+| 1 提取所有数据 | 导出全部表(排除 id=39)+ 分组清单 | 产出全量包 `full_<ts>.sql.gz` | COPY(快、体积小) |
 | 2 只提取日志数据 | 仅导出 logs(排除 id=39) | 产出日志包 `logs_<ts>.sql.gz` | INSERT ... ON CONFLICT(id) DO NOTHING |
 | 3 导入所有数据 | 消费全量包 | 每表 TRUNCATE 重建 | COPY |
 | 4 导入增量日志数据 | 消费日志包 | INSERT ... ON CONFLICT(id) DO NOTHING | INSERT |
@@ -32,7 +32,7 @@
 - 模式 1 全量包 → 只由模式 3 消费(TRUNCATE 重建)
 - 模式 2 日志包 → 只由模式 4 消费(ON CONFLICT 增量)
 
-产物为单个 `.sql.gz` 压缩包,内含所有相关表语句,按依赖顺序排列;导入时 `zcat pkg.sql.gz | psql` 一气执行。
+产物为单个 `.sql.gz` 压缩包,内含所有相关表语句,按依赖顺序排列;全量包额外含 `__groups__` 分组清单(供导入时建占位渠道,见 §5.3)。导入时 `zcat pkg.sql.gz | psql` 一气执行。
 
 ## 4. 表分类(逐表确认,硬编码在脚本顶部)
 
@@ -50,15 +50,38 @@
 
 ### 4.3 全局表(全量保留,无 WHERE)
 
-`channels`、`options`、`models`、`abilities`、`authz_roles`、`casbin_rule`、`custom_oauth_providers`、`prefill_groups`、`sql_exec_logs`、`sql_templates`、`subscription_plans`、`system_instances`、`system_task_locks`、`perf_metrics`、`vendors`、`setups`
+`options`、`models`、`authz_roles`、`casbin_rule`、`custom_oauth_providers`、`prefill_groups`、`sql_exec_logs`、`sql_templates`、`subscription_plans`、`system_instances`、`system_task_locks`、`perf_metrics`、`vendors`、`setups`
 
-（脚本运行时应校验:实际库表全集 = 4.1 + 4.2 + 4.3,发现未登记的新表则告警并中止,防止漏导。）
+### 4.4 不导出表:channels、abilities
+
+`channels`、`abilities` **不导出也不导入**。目标站需重建渠道,导出旧渠道无意义,且 `abilities.channel_id` 会指向不存在的旧渠道形成悬空,分组能力全废。
+
+替代方案:导出时只从 `abilities.group` 抽取去重分组清单(排除 `default`、`VIP1`、`repro` 等非渠道业务分组),存入包中的 `__groups__` 清单;导入时按清单生成占位渠道(见 §5.3)。abilities 由系统在渠道保存时自动派生,占位渠道建好、后台改好并保存后会自动重建,无需导入。
+
+（脚本运行时应校验:实际库表全集 = 4.1 + 4.2 + 4.3 + 4.4,发现未登记的新表则告警并中止,防止漏导。）
 
 ## 5. 导入行为
 
+### 5.1 通用
+
 - 导入期间设 `SET session_replication_role = replica`,禁用外键触发与约束检查,规避表间依赖顺序问题;导入完成复位为 `origin`。
-- 模式 3 全量:每表 `TRUNCATE ... RESTART IDENTITY CASCADE` 后导入。**TRUNCATE 会清空目标库现有数据**,执行前必须二次确认(dry-run 除外),明确警告不自动备份。
+
+### 5.2 各模式差异
+
+- 模式 3 全量:每表 `TRUNCATE ... RESTART IDENTITY CASCADE` 后导入。**TRUNCATE 会清空目标库现有数据**,执行前必须二次确认(dry-run 除外),明确警告不自动备份。channels/abilities 不 TRUNCATE(不在包内,由 §5.3 建占位)。
 - 模式 4 增量:仅对 logs 执行 `INSERT ... ON CONFLICT(id) DO NOTHING`,已存在行自动跳过,不清空。
+
+### 5.3 占位渠道生成(模式 3 全量导入时)
+
+导入全量包时,除恢复 §4.1/4.2/4.3 表数据外,额外按包中 `__groups__` 分组清单为每个分组建一条占位渠道:
+
+- **name** = `<业务站前缀>-<分组原值>`,如 `灵妙业务站-1-Claude专属1-AWS直连`。业务站前缀在向导中询问(默认「灵妙业务站」)。分组名用库真实值,不做改写。
+- **group** = 分组原值(单分组,不逗号拼接)。
+- **占位初值(统一,便于后台改):** `type=1`(OpenAI 兼容)、`key='PLACEHOLDER'`、`models=''`、`base_url=''`、`status=2`(手动禁用,防误路由)、`priority=0`、`weight=0`。
+- 用 `INSERT ... ON CONFLICT DO NOTHING`(按 name 或 group 判重),重复导入不产生重复占位渠道。
+- 当前库经探测:排除 default/VIP1/repro 后共 **22 个分组**,即建 22 条占位渠道。
+
+模式 4(仅增量日志)不涉及渠道,跳过本步。占位渠道建好后,你在后台补全 key/base_url/models 并保存,系统会自动重建对应 abilities。
 
 ## 6. 向导式交互
 
@@ -66,8 +89,8 @@
 
 1. 选模式(1-4)
 2. 确认/输入连接方式(默认 docker exec 本机容器,可切远程 psql)
-3. 导入模式(3/4)选择包文件路径,并校验包类型与模式匹配(全量包不能喂模式 4,反之亦然)
-4. 展示即将执行的动作摘要(涉及表、过滤条件、预估行数、目标库)
+3. 导入模式(3/4)选择包文件路径,并校验包类型与模式匹配(全量包不能喂模式 4,反之亦然);模式 3 询问业务站前缀(默认「灵妙业务站」)
+4. 展示即将执行的动作摘要(涉及表、过滤条件、预估行数、目标库、将建的占位渠道数)
 5. 二次确认后执行
 
 ## 7. Dry-run
@@ -83,3 +106,5 @@
 - 不做多用户/参数化排除(id=39 为本次明确目标,作为脚本顶部常量,便于日后改)
 - 不做跨库类型(MySQL/SQLite),仅 PG
 - 不自动备份目标库(靠二次确认与警告)
+- 不导出 channels/abilities,不迁移旧渠道配置(占位渠道 key/base_url/models 由后台人工补全)
+- 占位渠道 name 前缀之外不做多业务站批量适配(前缀单值,足够本次)
