@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================
-# new-api PG 数据库清理工具 - 保留业务站用户
-#   删除除 id=39 (sknie@baai.ac.cn) 之外的所有用户数据
+# new-api PG 数据库清理工具 - 生成智源站
+#   禁用除 id=39 (sknie@baai.ac.cn) 之外的所有用户及令牌
 #   生成「灵妙AI-智源站」业务站数据库
 #   支持 docker/k3s 后端，--dry-run，中文向导式交互
 # ============================================================
@@ -32,15 +32,8 @@ info() { echo "${C_GRN}[信息]${C_RST} $*"; }
 warn() { echo "${C_YEL}[警告]${C_RST} $*" >&2; }
 die()  { echo "${C_RED}[错误]${C_RST} $*" >&2; exit 1; }
 
-# 行级过滤表:WHERE user_id != TARGET_USER_ID
-readonly USER_FILTER_TABLES=(
-  logs tokens quota_data token_depts login_logs redemptions
-  two_fas two_fa_backup_codes checkins midjourneys passkey_credentials
-  tasks top_ups user_oauth_bindings user_subscriptions
-  subscription_orders subscription_pre_consume_records
-)
-
 readonly USERS_TABLE="users"
+readonly TOKENS_TABLE="tokens"
 
 # 清空表(渠道后续单独导入)
 readonly TRUNCATE_TABLES=(channels abilities)
@@ -94,13 +87,13 @@ check_deps() {
   info "连接正常(后端=$PG_BACKEND)"
 }
 
-# 统计待删除行数
-count_delete_rows() {
+# 统计待禁用行数
+count_target_rows() {
   local t="$1"
   if [[ "$t" == "$USERS_TABLE" ]]; then
-    psql_tuples "SELECT count(*) FROM public.\"$t\" WHERE id <> $TARGET_USER_ID"
-  else
-    psql_tuples "SELECT count(*) FROM public.\"$t\" WHERE user_id <> $TARGET_USER_ID"
+    psql_tuples "SELECT count(*) FROM public.\"$t\" WHERE id <> $TARGET_USER_ID AND status <> 2"
+  elif [[ "$t" == "$TOKENS_TABLE" ]]; then
+    psql_tuples "SELECT count(*) FROM public.\"$t\" WHERE user_id <> $TARGET_USER_ID AND status <> 2"
   fi
 }
 
@@ -115,34 +108,39 @@ confirm_or_abort() {
 # 执行清理
 execute_cleanup() {
   if [[ "$DRY_RUN" == 1 ]]; then
-    info "[dry-run] 清理预览(不实际删除):"
-    echo "  users 表: 删除 id<>$TARGET_USER_ID, 预估 $(count_delete_rows "$USERS_TABLE") 行"
-    for t in "${USER_FILTER_TABLES[@]}"; do
-      local cnt; cnt="$(count_delete_rows "$t")"
-      [[ "$cnt" -gt 0 ]] && printf "  %-36s 删除 user_id<>$TARGET_USER_ID, 预估 %s 行\n" "$t" "$cnt"
-    done
+    info "[dry-run] 清理预览(不实际修改):"
+    local user_cnt token_cnt
+    user_cnt="$(count_target_rows "$USERS_TABLE")"
+    token_cnt="$(count_target_rows "$TOKENS_TABLE")"
+    echo "  users 表: 禁用 id<>$TARGET_USER_ID, 预估 $user_cnt 行"
+    echo "  tokens 表: 禁用 user_id<>$TARGET_USER_ID, 预估 $token_cnt 行"
     info "  channels/abilities: TRUNCATE(清空)"
     return
   fi
 
-  warn "即将删除除 id=$TARGET_USER_ID (sknie@baai.ac.cn) 之外的所有用户数据,生成「${SITE_NAME}」数据库!"
-  warn "此操作不可恢复,请确认已备份!"
+  warn "即将禁用除 id=$TARGET_USER_ID (sknie@baai.ac.cn) 之外的所有用户及令牌,生成「${SITE_NAME}」数据库!"
+  warn "历史数据保留(不删除),仅设置 status=2(禁用)"
   confirm_or_abort "确认执行清理?"
 
   info "开始清理..."
 
-  # 删除 users (保留 id=39)
-  info "删除 users 表 id<>$TARGET_USER_ID..."
-  psql_exec "DELETE FROM public.\"$USERS_TABLE\" WHERE id <> $TARGET_USER_ID;"
+  # 禁用用户 (保留 id=39)
+  local user_cnt; user_cnt="$(psql_tuples "SELECT count(*) FROM public.\"$USERS_TABLE\" WHERE id <> $TARGET_USER_ID AND status <> 2")"
+  if [[ "$user_cnt" -gt 0 ]]; then
+    info "禁用 users 表 id<>$TARGET_USER_ID ($user_cnt 行)..."
+    psql_exec "UPDATE public.\"$USERS_TABLE\" SET status = 2 WHERE id <> $TARGET_USER_ID;"
+  else
+    info "users 表非 id=$TARGET_USER_ID 用户已全部禁用，跳过"
+  fi
 
-  # 删除关联表
-  for t in "${USER_FILTER_TABLES[@]}"; do
-    local cnt; cnt="$(psql_tuples "SELECT count(*) FROM public.\"$t\" WHERE user_id <> $TARGET_USER_ID")"
-    if [[ "$cnt" -gt 0 ]]; then
-      info "删除 $t 表 user_id<>$TARGET_USER_ID ($cnt 行)..."
-      psql_exec "DELETE FROM public.\"$t\" WHERE user_id <> $TARGET_USER_ID;"
-    fi
-  done
+  # 禁用令牌
+  local token_cnt; token_cnt="$(psql_tuples "SELECT count(*) FROM public.\"$TOKENS_TABLE\" WHERE user_id <> $TARGET_USER_ID AND status <> 2")"
+  if [[ "$token_cnt" -gt 0 ]]; then
+    info "禁用 tokens 表 user_id<>$TARGET_USER_ID ($token_cnt 行)..."
+    psql_exec "UPDATE public.\"$TOKENS_TABLE\" SET status = 2 WHERE user_id <> $TARGET_USER_ID;"
+  else
+    info "tokens 表非 user_id=$TARGET_USER_ID 令牌已全部禁用，跳过"
+  fi
 
   # 清空 channels/abilities
   for t in "${TRUNCATE_TABLES[@]}"; do
@@ -150,7 +148,7 @@ execute_cleanup() {
     psql_exec "TRUNCATE public.\"$t\" RESTART IDENTITY CASCADE;"
   done
 
-  info "清理完成! 数据库已配置为「${SITE_NAME}」"
+  info "清理完成! 数据库已配置为「${SITE_NAME}」(仅保留 id=$TARGET_USER_ID 可用,其他用户和令牌已禁用,历史数据保留)"
 }
 
 usage() {
