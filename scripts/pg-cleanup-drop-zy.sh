@@ -10,7 +10,14 @@ set -euo pipefail
 readonly TARGET_USER_ID=39
 readonly SITE_NAME="灵妙AI-智源站"
 
-PG_BACKEND="${PG_BACKEND:-docker}"  # docker(本地调试) | k3s(生产)
+# 环境自动检测:优先 k3s(生产)，回退 docker(本地)
+if [[ -z "${PG_BACKEND:-}" ]]; then
+  if command -v kubectl >/dev/null 2>&1 && kubectl cluster-info >/dev/null 2>&1; then
+    PG_BACKEND="k3s"
+  else
+    PG_BACKEND="docker"
+  fi
+fi
 PG_CONTAINER="${PG_CONTAINER:-new-api-dev-pg}"
 NAMESPACE="${NAMESPACE:-newapi-master}"
 POD_SELECTOR="${POD_SELECTOR:-app=postgres}"
