@@ -11,7 +11,17 @@ set -euo pipefail
 readonly EXCLUDE_USER_ID=39
 readonly EXCLUDE_GROUPS=("default" "VIP1" "repro")
 
-PG_BACKEND="${PG_BACKEND:-}"          # docker | k3s | native,空则向导询问
+# 环境自动检测:优先 k3s(生产)，回退 docker(本地)，空则向导询问
+if [[ -z "${PG_BACKEND:-}" ]]; then
+  if command -v kubectl >/dev/null 2>&1 && kubectl cluster-info >/dev/null 2>&1; then
+    PG_BACKEND="k3s"
+  elif command -v docker >/dev/null 2>&1 && docker ps >/dev/null 2>&1; then
+    PG_BACKEND="docker"
+  else
+    PG_BACKEND=""  # 触发向导询问
+  fi
+fi
+
 PG_CONTAINER="${PG_CONTAINER:-new-api-dev-pg}"
 NAMESPACE="${NAMESPACE:-newapi-master}"
 POD_SELECTOR="${POD_SELECTOR:-app=postgres}"
