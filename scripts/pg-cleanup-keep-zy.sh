@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# ============================================================
+# new-api PG 数据库清理工具 - 保留主站用户
+#   删除 id=39 (sknie@baai.ac.cn) 用户相关数据
+#   生成「灵妙AI」主站数据库
+#   支持 docker/k3s 后端，--dry-run，中文向导式交互
+# ============================================================
+set -euo pipefail
+
+readonly TARGET_USER_ID=39
+readonly SITE_NAME="灵妙AI"
+
+PG_BACKEND="${PG_BACKEND:-docker}"  # docker(本地调试) | k3s(生产)
+PG_CONTAINER="${PG_CONTAINER:-new-api-dev-pg}"
+NAMESPACE="${NAMESPACE:-newapi-master}"
+POD_SELECTOR="${POD_SELECTOR:-app=postgres}"
+KUBECTL="${KUBECTL:-kubectl}"
+PG_USER="${PG_USER:-root}"
+PG_DB="${PG_DB:-new-api}"
+K8S_POD=""
+DRY_RUN=0
+
+C_RED=$'\033[31m'; C_YEL=$'\033[33m'; C_GRN=$'\033[32m'; C_RST=$'\033[0m'
+info() { echo "${C_GRN}[信息]${C_RST} $*"; }
+warn() { echo "${C_YEL}[警告]${C_RST} $*" >&2; }
+die()  { echo "${C_RED}[错误]${C_RST} $*" >&2; exit 1; }
+
+# 行级过滤表:WHERE user_id = TARGET_USER_ID
+readonly USER_FILTER_TABLES=(
+  logs tokens quota_data token_depts login_logs redemptions
+  two_fas two_fa_backup_codes checkins midjourneys passkey_credentials
+  tasks top_ups user_oauth_bindings user_subscriptions
+  subscription_orders subscription_pre_consume_records
+)
+
+readonly USERS_TABLE="users"
+
+# 清空表(渠道后续单独导入)
+readonly TRUNCATE_TABLES=(channels abilities)
+
+# 解析后端，docker 时检查容器，k3s 时动态查找 Running pod
+resolve_backend() {
+  case "$PG_BACKEND" in
+    docker)
+      command -v docker >/dev/null || die "未找到 docker"
+      docker ps --filter name="$PG_CONTAINER" --filter status=running --format "{{.Names}}" | grep -q "$PG_CONTAINER" || \
+        die "容器 $PG_CONTAINER 未运行"
+      info "docker 目标容器: $PG_CONTAINER"
+      ;;
+    k3s)
+      command -v "$KUBECTL" >/dev/null || die "未找到 kubectl"
+      local pod_output
+      if ! pod_output="$("$KUBECTL" -n "$NAMESPACE" get pod -l "$POD_SELECTOR" \
+        -o jsonpath='{.items[?(@.status.phase=="Running")].metadata.name}' 2>&1)"; then
+        die "kubectl 查询 postgres pod 失败: $pod_output"
+      fi
+      K8S_POD="$(printf '%s\n' "$pod_output" | awk '{print $1}')"
+      [[ -n "$K8S_POD" ]] || die "未找到 Running 的 postgres pod (ns=$NAMESPACE selector=$POD_SELECTOR)"
+      info "k3s 目标 pod: $K8S_POD"
+      ;;
+    *) die "未知后端 PG_BACKEND=$PG_BACKEND(应为 docker/k3s)";;
+  esac
+}
+
+# 统一 psql 执行
+psql_exec() {
+  local sql="$1"
+  case "$PG_BACKEND" in
+    docker) docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -c "$sql";;
+    k3s)    "$KUBECTL" -n "$NAMESPACE" exec -i "$K8S_POD" -- psql -U "$PG_USER" -d "$PG_DB" -c "$sql";;
+    *) die "未知后端 PG_BACKEND=$PG_BACKEND";;
+  esac
+}
+
+psql_tuples() {
+  local sql="$1"
+  case "$PG_BACKEND" in
+    docker) docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -tAc "$sql";;
+    k3s)    "$KUBECTL" -n "$NAMESPACE" exec -i "$K8S_POD" -- psql -U "$PG_USER" -d "$PG_DB" -tAc "$sql";;
+    *) die "未知后端 PG_BACKEND=$PG_BACKEND";;
+  esac
+}
+
+check_deps() {
+  resolve_backend
+  psql_tuples "SELECT 1" </dev/null >/dev/null 2>&1 || die "无法连接数据库(后端=$PG_BACKEND 库=$PG_DB)"
+  info "连接正常(后端=$PG_BACKEND)"
+}
+
+# 统计待删除行数
+count_delete_rows() {
+  local t="$1"
+  if [[ "$t" == "$USERS_TABLE" ]]; then
+    psql_tuples "SELECT count(*) FROM public.\"$t\" WHERE id = $TARGET_USER_ID"
+  else
+    psql_tuples "SELECT count(*) FROM public.\"$t\" WHERE user_id = $TARGET_USER_ID"
+  fi
+}
+
+# 二次确认
+confirm_or_abort() {
+  local msg="$1" ans
+  [[ "$DRY_RUN" == 1 ]] && return 0
+  read -r -p "$msg [y/N] " ans
+  [[ "$ans" == "y" || "$ans" == "Y" ]] || die "已取消"
+}
+
+# 执行清理
+execute_cleanup() {
+  if [[ "$DRY_RUN" == 1 ]]; then
+    info "[dry-run] 清理预览(不实际删除):"
+    echo "  users 表: 删除 id=$TARGET_USER_ID, 预估 $(count_delete_rows "$USERS_TABLE") 行"
+    for t in "${USER_FILTER_TABLES[@]}"; do
+      local cnt; cnt="$(count_delete_rows "$t")"
+      [[ "$cnt" -gt 0 ]] && printf "  %-36s 删除 user_id=$TARGET_USER_ID, 预估 %s 行\n" "$t" "$cnt"
+    done
+    info "  channels/abilities: TRUNCATE(清空)"
+    return
+  fi
+
+  warn "即将删除 id=$TARGET_USER_ID (sknie@baai.ac.cn) 用户及其所有关联数据,生成「${SITE_NAME}」数据库!"
+  warn "此操作不可恢复,请确认已备份!"
+  confirm_or_abort "确认执行清理?"
+
+  info "开始清理..."
+
+  # 删除 users
+  info "删除 users 表 id=$TARGET_USER_ID..."
+  psql_exec "DELETE FROM public.\"$USERS_TABLE\" WHERE id = $TARGET_USER_ID;"
+
+  # 删除关联表
+  for t in "${USER_FILTER_TABLES[@]}"; do
+    local cnt; cnt="$(psql_tuples "SELECT count(*) FROM public.\"$t\" WHERE user_id = $TARGET_USER_ID")"
+    if [[ "$cnt" -gt 0 ]]; then
+      info "删除 $t 表 user_id=$TARGET_USER_ID ($cnt 行)..."
+      psql_exec "DELETE FROM public.\"$t\" WHERE user_id = $TARGET_USER_ID;"
+    fi
+  done
+
+  # 清空 channels/abilities
+  for t in "${TRUNCATE_TABLES[@]}"; do
+    info "清空 $t 表..."
+    psql_exec "TRUNCATE public.\"$t\" RESTART IDENTITY CASCADE;"
+  done
+
+  info "清理完成! 数据库已配置为「${SITE_NAME}」"
+}
+
+usage() {
+  cat <<'EOF'
+用法: scripts/pg-cleanup-keep-zy.sh [--dry-run] [--help]
+
+PG 数据库清理工具:删除 id=39(sknie@baai.ac.cn) 用户数据,生成「灵妙AI」主站。
+
+环境变量:
+  PG_BACKEND=docker|k3s         连接后端(默认 docker)
+  PG_CONTAINER=new-api-dev-pg   docker 容器名
+  NAMESPACE=newapi-master       k3s 命名空间
+  POD_SELECTOR=app=postgres     k3s postgres pod selector
+  PG_USER=root PG_DB=new-api    数据库用户和库名
+
+示例:
+  # 本地 docker 测试
+  ./scripts/pg-cleanup-keep-zy.sh --dry-run
+
+  # k3s 生产环境
+  PG_BACKEND=k3s NAMESPACE=newapi-master ./scripts/pg-cleanup-keep-zy.sh
+EOF
+}
+
+wizard() {
+  echo "====== new-api PG 清理工具 - 生成「${SITE_NAME}」主站 ======"
+  [[ "$DRY_RUN" == 1 ]] && warn "当前为 dry-run 预览模式,不实际删除数据"
+  check_deps
+  execute_cleanup
+}
+
+main() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run) DRY_RUN=1;;
+      -h|--help) usage; exit 0;;
+      *) die "未知参数: $1";;
+    esac
+    shift
+  done
+  wizard
+}
+
+main "$@"
