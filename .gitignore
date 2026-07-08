@@ -153,3 +153,4 @@ stream_abnormal_*.csv
 # 排查探测的真实渠道密钥配置（仅保留 .example 模板入库）
 repro/probe_config.json
 repro/frames.log
+*.sql.gz
