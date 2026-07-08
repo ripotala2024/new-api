@@ -168,3 +168,43 @@ collect_groups() {
   local notin; notin=$(printf "'%s'," "${EXCLUDE_GROUPS[@]}"); notin="${notin%,}"
   psql_tuples "SELECT DISTINCT \"group\" FROM abilities WHERE \"group\" NOT IN ($notin) ORDER BY \"group\""
 }
+
+# logs 专用:输出幂等 INSERT 格式(临时表 + ON CONFLICT DO NOTHING)
+emit_logs_insert() {
+  local wc; wc="$(where_clause logs)"
+  echo "CREATE TEMP TABLE _logs_stage (LIKE public.logs INCLUDING DEFAULTS) ON COMMIT DROP;"
+  echo "COPY _logs_stage FROM stdin;"
+  _psql -tAc "\copy (SELECT * FROM public.logs $wc) TO STDOUT"
+  echo "\\."
+  echo "INSERT INTO public.logs SELECT * FROM _logs_stage ON CONFLICT (id) DO NOTHING;"
+  echo ""
+}
+
+# 模式 1:全量包导出(全局表 + users + 过滤表 + logs 增量格式 + 分组清单)
+mode_export_full() {
+  local outfile="$1" t
+  if [[ "$DRY_RUN" == 1 ]]; then
+    info "[dry-run] 全量导出预览(不写文件):"
+    for t in "${GLOBAL_TABLES[@]}" "$USERS_TABLE" "${USER_FILTER_TABLES[@]}"; do
+      printf "  %-36s 过滤后行数=%s\n" "$t" "$(count_rows "$t")"
+    done
+    info "  占位分组数=$(collect_groups | grep -c .)"
+    return
+  fi
+  {
+    echo "-- NEWAPI_EXPORT: full"
+    echo "-- 生成时间: $(date '+%F %T')  排除用户 id=$EXCLUDE_USER_ID"
+    echo "BEGIN;"
+    echo "SET session_replication_role = replica;"
+    # 全局表 + users + 过滤表(logs 用 INSERT,其余 COPY);TRUNCATE 由导入侧做
+    for t in "${GLOBAL_TABLES[@]}" "$USERS_TABLE"; do emit_copy "$t"; done
+    for t in "${USER_FILTER_TABLES[@]}"; do
+      [[ "$t" == "logs" ]] && emit_logs_insert || emit_copy "$t"
+    done
+    echo "-- __groups__"
+    collect_groups | while IFS= read -r g; do echo "-- GROUP: $g"; done
+    echo "SET session_replication_role = origin;"
+    echo "COMMIT;"
+  } | gzip > "$outfile"
+  info "全量包已生成: $outfile ($(du -h "$outfile" | cut -f1))"
+}
