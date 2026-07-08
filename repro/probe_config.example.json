@@ -1,0 +1,22 @@
+{
+  "_comment": "上游断流探测配置模板。复制为 probe_config.json 并填入真实密钥（probe_config.json 已被 .gitignore 忽略，不会入库）。",
+  "abort_after_chunks": 3,
+  "prompt": "请写一篇约1500字的散文,主题是四季的变化,要写得详细优美。",
+  "channels": {
+    "packy": {
+      "url": "https://www.packyapi.com/v1/chat/completions",
+      "key": "sk-REPLACE_ME",
+      "model": "gpt-5.5"
+    },
+    "linkapi": {
+      "url": "https://linkapi.ai/v1/chat/completions",
+      "key": "sk-REPLACE_ME",
+      "model": "gpt-5.5"
+    },
+    "dm-fox": {
+      "url": "https://dm-fox.rjj.cc/codex/v1/chat/completions",
+      "key": "sk-REPLACE_ME",
+      "model": "gpt-5.5"
+    }
+  }
+}
