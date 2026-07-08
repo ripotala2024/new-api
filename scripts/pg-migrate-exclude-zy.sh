@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# ============================================================
+# new-api PG 用户数据剔除导出/导入工具
+#   剔除 id=39 (sknie@baai.ac.cn) 用户相关数据后导出/导入
+#   四模式:1 提取全部 2 仅提取日志 3 导入全部 4 导入增量日志
+#   全模式支持 --dry-run,中文向导式交互
+#   连接后端:docker(本机 compose) / k3s(生产) / native(远程 psql)
+# ============================================================
+set -euo pipefail
+
+readonly EXCLUDE_USER_ID=39
+readonly EXCLUDE_GROUPS=("default" "VIP1" "repro")
+
+PG_BACKEND="${PG_BACKEND:-}"          # docker | k3s | native,空则向导询问
+PG_CONTAINER="${PG_CONTAINER:-new-api-dev-pg}"
+NAMESPACE="${NAMESPACE:-newapi-master}"
+POD_SELECTOR="${POD_SELECTOR:-app=postgres}"
+KUBECTL="${KUBECTL:-kubectl}"
+PG_HOST="${PG_HOST:-}"
+PG_PORT="${PG_PORT:-5432}"
+PG_USER="${PG_USER:-root}"
+PG_DB="${PG_DB:-new-api}"
+K8S_POD=""
+DRY_RUN=0
+
+C_RED=$'\033[31m'; C_YEL=$'\033[33m'; C_GRN=$'\033[32m'; C_RST=$'\033[0m'
+info() { echo "${C_GRN}[信息]${C_RST} $*"; }
+warn() { echo "${C_YEL}[警告]${C_RST} $*" >&2; }
+die()  { echo "${C_RED}[错误]${C_RST} $*" >&2; exit 1; }
+
+# 解析后端;k3s 时动态取 Running pod 名
+resolve_backend() {
+  case "$PG_BACKEND" in
+    docker)
+      command -v docker >/dev/null || die "未找到 docker"
+      ;;
+    k3s)
+      command -v "$KUBECTL" >/dev/null || die "未找到 kubectl"
+      K8S_POD="$("$KUBECTL" -n "$NAMESPACE" get pod -l "$POD_SELECTOR" \
+        -o jsonpath='{.items[?(@.status.phase=="Running")].metadata.name}' 2>/dev/null | awk '{print $1}')"
+      [[ -n "$K8S_POD" ]] || die "未找到 Running 的 postgres pod (ns=$NAMESPACE selector=$POD_SELECTOR)"
+      info "k3s 目标 pod: $K8S_POD"
+      ;;
+    native)
+      command -v psql >/dev/null || die "未找到 psql"
+      [[ -n "$PG_HOST" ]] || die "native 后端需设置 PG_HOST"
+      ;;
+    *) die "未知后端 PG_BACKEND=$PG_BACKEND(应为 docker/k3s/native)";;
+  esac
+}
+
+# 统一 psql 执行:$1=psql flag(-c/-tAc), $2=sql;stdin 透传(供 COPY FROM 导入)
+_psql() {
+  local flag="$1" sql="$2"
+  case "$PG_BACKEND" in
+    docker) docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" "$flag" "$sql";;
+    k3s)    "$KUBECTL" -n "$NAMESPACE" exec -i "$K8S_POD" -- psql -U "$PG_USER" -d "$PG_DB" "$flag" "$sql";;
+    native) PGPASSWORD="${PGPASSWORD:-}" psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USER" -d "$PG_DB" "$flag" "$sql";;
+  esac
+}
+psql_exec()   { _psql -c   "$1"; }
+psql_tuples() { _psql -tAc "$1"; }
+
+check_deps() {
+  command -v gzip >/dev/null || die "未找到 gzip"
+  resolve_backend
+  psql_tuples "SELECT 1" >/dev/null 2>&1 || die "无法连接数据库(后端=$PG_BACKEND 库=$PG_DB)"
+  info "连接正常(后端=$PG_BACKEND)"
+}
