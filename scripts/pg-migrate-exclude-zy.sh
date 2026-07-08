@@ -36,10 +36,12 @@ resolve_backend() {
       ;;
     k3s)
       command -v "$KUBECTL" >/dev/null || die "未找到 kubectl"
-      if ! K8S_POD="$("$KUBECTL" -n "$NAMESPACE" get pod -l "$POD_SELECTOR" \
-        -o jsonpath='{.items[?(@.status.phase=="Running")].metadata.name}' 2>&1 | awk '{print $1}')"; then
-        die "kubectl 查询 postgres pod 失败: $K8S_POD"
+      local pod_output
+      if ! pod_output="$("$KUBECTL" -n "$NAMESPACE" get pod -l "$POD_SELECTOR" \
+        -o jsonpath='{.items[?(@.status.phase=="Running")].metadata.name}' 2>&1)"; then
+        die "kubectl 查询 postgres pod 失败: $pod_output"
       fi
+      K8S_POD="$(printf '%s\n' "$pod_output" | awk '{print $1}')"
       [[ -n "$K8S_POD" ]] || die "未找到 Running 的 postgres pod (ns=$NAMESPACE selector=$POD_SELECTOR)"
       info "k3s 目标 pod: $K8S_POD"
       ;;
@@ -73,7 +75,7 @@ psql_tuples() { _psql -tAc "$1"; }
 check_deps() {
   command -v gzip >/dev/null || die "未找到 gzip"
   resolve_backend
-  psql_tuples "SELECT 1" >/dev/null 2>&1 || die "无法连接数据库(后端=$PG_BACKEND 库=$PG_DB)"
+  psql_tuples "SELECT 1" </dev/null >/dev/null 2>&1 || die "无法连接数据库(后端=$PG_BACKEND 库=$PG_DB)"
   info "连接正常(后端=$PG_BACKEND)"
 }
 
@@ -112,8 +114,8 @@ assert_table_coverage() {
   registered=$(printf '%s\n' "${USER_FILTER_TABLES[@]}" "$USERS_TABLE" \
     "${GLOBAL_TABLES[@]}" "${SKIP_TABLES[@]}" | sort -u)
 
-  # 查询实际库表(过滤杂散空行)
-  actual=$(psql_tuples "SELECT tablename FROM pg_tables WHERE schemaname='public'" | grep -v '^$' | sort -u)
+  # 查询实际库表(过滤杂散空行和 zz_ 前缀测试表)
+  actual=$(psql_tuples "SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename NOT LIKE 'zz\\_%'" </dev/null | grep -v '^$' | sort -u)
 
   # 找出未登记的表(实际有、登记中没有)——漏导风险
   unregistered=$(comm -13 <(echo "$registered") <(echo "$actual"))
@@ -226,3 +228,171 @@ mode_export_logs() {
   } | gzip > "$outfile"
   info "日志包已生成: $outfile ($(du -h "$outfile" | cut -f1))"
 }
+
+pg_stdin() {
+  case "$PG_BACKEND" in
+    docker) docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -q -f - ;;
+    k3s)    "$KUBECTL" -n "$NAMESPACE" exec -i "$K8S_POD" -- psql -U "$PG_USER" -d "$PG_DB" -q -f - ;;
+    native)
+      if [[ -n "${PGPASSWORD:-}" ]]; then
+        PGPASSWORD="$PGPASSWORD" psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USER" -d "$PG_DB" -q -f -
+      else
+        psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USER" -d "$PG_DB" -q -f -
+      fi
+      ;;
+    *) die "未知后端 PG_BACKEND=$PG_BACKEND";;
+  esac
+}
+
+sql_quote() {
+  local s="${1//\'/\'\'}"
+  printf "'%s'" "$s"
+}
+
+read_pkg_type() {
+  local pkgfile="$1" first=""
+  [[ -f "$pkgfile" ]] || die "文件不存在: $pkgfile"
+  gzip -t "$pkgfile" 2>/dev/null || die "压缩包损坏或不是 gzip: $pkgfile"
+  first="$(gzip -dc "$pkgfile" | { IFS= read -r line || true; printf '%s\n' "$line"; cat >/dev/null; })"
+  sed -n 's/^-- NEWAPI_EXPORT: //p' <<<"$first"
+}
+
+gen_truncate_sql() {
+  local t
+  for t in "${GLOBAL_TABLES[@]}" "$USERS_TABLE" "${USER_FILTER_TABLES[@]}"; do
+    printf 'TRUNCATE public."%s" RESTART IDENTITY CASCADE;\n' "$t"
+  done
+}
+
+gen_placeholder_channels() {
+  local prefix="$1" pkgfile="$2" now g name
+  now="$(date +%s)"
+  gzip -dc "$pkgfile" | sed -n 's/^-- GROUP: //p' | while IFS= read -r g; do
+    [[ -n "$g" ]] || continue
+    name="${prefix}-${g}"
+    printf 'INSERT INTO public.channels (type, key, status, name, "group", created_time, base_url, models, priority, weight, auto_ban) SELECT 1, %s, 2, %s, %s, %s, %s, %s, 0, 0, 1 WHERE NOT EXISTS (SELECT 1 FROM public.channels WHERE name = %s);\n' \
+      "$(sql_quote PLACEHOLDER)" "$(sql_quote "$name")" "$(sql_quote "$g")" "$now" "$(sql_quote '')" "$(sql_quote '')" "$(sql_quote "$name")"
+  done
+}
+
+confirm_or_abort() {
+  local msg="$1" ans
+  [[ "$DRY_RUN" == 1 ]] && return 0
+  read -r -p "$msg [y/N] " ans
+  [[ "$ans" == "y" || "$ans" == "Y" ]] || die "已取消"
+}
+
+mode_import_full() {
+  local pkgfile="$1" prefix="$2" typ truncate_sql
+  typ="$(read_pkg_type "$pkgfile")"
+  [[ "$typ" == "full" ]] || die "包类型不匹配:期望 full,实际 '${typ:-未知}'"
+  truncate_sql="$(gen_truncate_sql)"
+  if [[ "$DRY_RUN" == 1 ]]; then
+    info "[dry-run] 全量导入预览(不落库):"
+    echo "$truncate_sql" | sed 's/^/  /'
+    info "将导入包: $pkgfile"
+    info "将创建占位渠道数=$(gen_placeholder_channels "$prefix" "$pkgfile" | grep -c '^INSERT')"
+    return
+  fi
+  warn "全量导入将 TRUNCATE 业务表并清空目标库现有数据(channels/abilities 除外),不可恢复!"
+  confirm_or_abort "确认执行全量导入?"
+  psql_exec "SET session_replication_role=replica; $truncate_sql SET session_replication_role=origin;"
+  gzip -dc "$pkgfile" | pg_stdin
+  gen_placeholder_channels "$prefix" "$pkgfile" | pg_stdin
+  info "全量导入完成,占位渠道已生成(前缀=$prefix)"
+}
+
+mode_import_logs() {
+  local pkgfile="$1" typ
+  typ="$(read_pkg_type "$pkgfile")"
+  [[ "$typ" == "logs" ]] || die "包类型不匹配:期望 logs,实际 '${typ:-未知}'"
+  if [[ "$DRY_RUN" == 1 ]]; then
+    info "[dry-run] 增量日志导入预览:当前 logs 行数=$(psql_tuples "SELECT count(*) FROM public.logs")"
+    info "日志包将以 ON CONFLICT(id) DO NOTHING 方式导入,已存在行自动跳过"
+    return
+  fi
+  gzip -dc "$pkgfile" | pg_stdin
+  info "增量日志导入完成"
+}
+
+choose_backend() {
+  [[ -n "$PG_BACKEND" ]] && return
+  echo "请选择数据库连接后端:"
+  echo "  1) docker  — 本机 compose (容器=$PG_CONTAINER)"
+  echo "  2) k3s     — 生产 k3s (ns=$NAMESPACE pod=$POD_SELECTOR)"
+  echo "  3) native  — 远程 psql (需 PG_HOST)"
+  local c
+  read -r -p "输入序号 [1]: " c
+  case "${c:-1}" in
+    1) PG_BACKEND=docker;;
+    2) PG_BACKEND=k3s;;
+    3) PG_BACKEND=native;;
+    *) die "无效连接后端选择";;
+  esac
+}
+
+usage() {
+  cat <<'EOF'
+用法: scripts/pg-migrate-exclude-zy.sh [--dry-run] [--help]
+
+向导式 PG 数据迁移工具:导出/导入时排除 id=39(sknie@baai.ac.cn) 用户相关数据。
+
+环境变量:
+  PG_BACKEND=docker|k3s|native  连接后端;不设置则向导询问
+  PG_CONTAINER=new-api-dev-pg   docker 后端容器名
+  NAMESPACE=newapi-master       k3s 命名空间
+  POD_SELECTOR=app=postgres     k3s postgres pod selector
+  PG_HOST/PG_PORT               native 后端连接信息
+  PG_USER=root PG_DB=new-api    数据库用户和库名
+EOF
+}
+
+wizard() {
+  local mode ts outfile pkg prefix
+  echo "====== new-api PG 用户数据剔除工具(排除 id=$EXCLUDE_USER_ID) ======"
+  [[ "$DRY_RUN" == 1 ]] && warn "当前为 dry-run 预览模式,不写文件/不落库"
+  choose_backend
+  check_deps
+  echo "请选择操作模式:"
+  echo "  1) 提取所有数据(生成全量包)"
+  echo "  2) 只提取日志数据(生成日志包)"
+  echo "  3) 导入所有数据(消费全量包,TRUNCATE 重建 + 建占位渠道)"
+  echo "  4) 导入增量日志(消费日志包,ON CONFLICT 去重)"
+  read -r -p "输入序号: " mode
+  ts="$(date +%Y%m%d_%H%M%S)"
+  case "$mode" in
+    1)
+      assert_table_coverage
+      outfile="full_${ts}.sql.gz"
+      mode_export_full "$outfile"
+      ;;
+    2)
+      outfile="logs_${ts}.sql.gz"
+      mode_export_logs "$outfile"
+      ;;
+    3)
+      read -r -p "全量包路径: " pkg
+      read -r -p "业务站前缀 [灵妙业务站]: " prefix
+      mode_import_full "$pkg" "${prefix:-灵妙业务站}"
+      ;;
+    4)
+      read -r -p "日志包路径: " pkg
+      mode_import_logs "$pkg"
+      ;;
+    *) die "无效模式";;
+  esac
+}
+
+main() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run) DRY_RUN=1;;
+      -h|--help) usage; exit 0;;
+      *) die "未知参数: $1";;
+    esac
+    shift
+  done
+  wizard
+}
+
+[[ "${BASH_SOURCE[0]}" == "${0}" ]] && main "$@"
