@@ -66,8 +66,8 @@ resolve_backend() {
 psql_exec() {
   local sql="$1"
   case "$PG_BACKEND" in
-    docker) docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -c "$sql";;
-    k3s)    "$KUBECTL" -n "$NAMESPACE" exec -i "$K8S_POD" -- psql -U "$PG_USER" -d "$PG_DB" -c "$sql";;
+    docker) docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -c "$sql";;
+    k3s)    "$KUBECTL" -n "$NAMESPACE" exec "$K8S_POD" -- psql -U "$PG_USER" -d "$PG_DB" -c "$sql";;
     *) die "未知后端 PG_BACKEND=$PG_BACKEND";;
   esac
 }
@@ -75,8 +75,8 @@ psql_exec() {
 psql_tuples() {
   local sql="$1"
   case "$PG_BACKEND" in
-    docker) docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -tAc "$sql";;
-    k3s)    "$KUBECTL" -n "$NAMESPACE" exec -i "$K8S_POD" -- psql -U "$PG_USER" -d "$PG_DB" -tAc "$sql";;
+    docker) docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -tAc "$sql";;
+    k3s)    "$KUBECTL" -n "$NAMESPACE" exec "$K8S_POD" -- psql -U "$PG_USER" -d "$PG_DB" -tAc "$sql";;
     *) die "未知后端 PG_BACKEND=$PG_BACKEND";;
   esac
 }
