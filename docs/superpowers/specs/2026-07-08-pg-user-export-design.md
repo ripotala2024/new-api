@@ -1,7 +1,7 @@
 # PG 用户数据剔除导出/导入脚本设计
 
 - 日期:2026-07-08
-- 脚本路径:`scripts/pg-user-export.sh`
+- 脚本路径:`scripts/pg-migrate-exclude-zy.sh`
 - 状态:已确认设计,待评审
 
 ## 1. 目标
@@ -16,7 +16,13 @@
 
 原因:`pg_dump` 只能整表排除,无法做"排除某用户的行"这种行级过滤;`COPY (SELECT ... WHERE user_id!=39)` 才能精确控制行级。
 
-依赖:`psql`、`gzip`。默认通过 `docker exec new-api-dev-pg psql` 连接本机容器,可用环境变量 `PG_HOST/PG_PORT/PG_USER/PG_DB` 覆盖走原生 psql。启动时检测依赖缺失即报错退出。`set -euo pipefail`。
+依赖:`psql`、`gzip`。连接支持三种后端,向导中选择或环境变量指定:
+
+1. **docker**(默认):`docker exec <容器> psql`,本机 compose 部署,容器名默认 `new-api-dev-pg`(可能因部署不同而变),环境变量 `PG_CONTAINER` 覆盖。
+2. **k3s/kubectl**:`kubectl -n <ns> exec <pod> -- psql`,生产 k3s 部署,命名空间默认 `newapi-master`、pod 选择器 `app=postgres`(动态取 Running pod 名),环境变量 `NAMESPACE`/`POD_SELECTOR` 覆盖。
+3. **原生 psql**:设置 `PG_HOST` 时走 `psql -h`,远程直连。
+
+三后端共用 `PG_USER`(root)/`PG_DB`(new-api)。后端由 `PG_BACKEND` 环境变量(`docker`/`k3s`/`native`)或向导选择决定;未指定时向导询问。启动时检测依赖缺失即报错退出。`set -euo pipefail`。
 
 ## 3. 四种模式与产物配对
 
@@ -88,7 +94,7 @@
 纯中文分步:
 
 1. 选模式(1-4)
-2. 确认/输入连接方式(默认 docker exec 本机容器,可切远程 psql)
+2. 选连接后端:docker(本机 compose,默认)/ k3s(生产,ns=newapi-master pod app=postgres)/ native(远程 psql -h);可环境变量预设
 3. 导入模式(3/4)选择包文件路径,并校验包类型与模式匹配(全量包不能喂模式 4,反之亦然);模式 3 询问业务站前缀(默认「灵妙业务站」)
 4. 展示即将执行的动作摘要(涉及表、过滤条件、预估行数、目标库、将建的占位渠道数)
 5. 二次确认后执行

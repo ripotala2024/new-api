@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use /aib:superpowers-subagent-driven-development (recommended) or superpowers-executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 新增 `scripts/pg-user-export.sh`,从 PG 导出剔除 id=39 用户后的数据并 gzip,支持全量/仅日志导出、全量/增量日志导入,四模式均可 dry-run,中文向导式交互。
+**Goal:** 新增 `scripts/pg-migrate-exclude-zy.sh`,从 PG 导出剔除 id=39 用户后的数据并 gzip,支持全量/仅日志导出、全量/增量日志导入,四模式均可 dry-run,中文向导式交互。
 
 **Architecture:** 纯 bash + `psql`。导出用 `COPY (SELECT ... WHERE user_id!=39)` 做行级过滤,gzip 打包为单个 `.sql.gz`。导入 `zcat | psql`,全量用 TRUNCATE 重建,增量用 `INSERT ... ON CONFLICT(id) DO NOTHING`。channels/abilities 不导出,导入时按分组清单建占位渠道。
 
@@ -20,7 +20,7 @@
 
 ## File Structure
 
-- Create: `scripts/pg-user-export.sh` — 单文件工具,含表清单常量、连接封装、四模式函数、向导主流程。
+- Create: `scripts/pg-migrate-exclude-zy.sh` — 单文件工具,含表清单常量、连接封装、四模式函数、向导主流程。
 - 无需新增测试文件(项目无 bash 测试框架)。验证靠 `--dry-run` 输出比对 + 本机 `new-api-dev-pg` 容器实测。
 
 ## 验证约定(所有任务通用)
@@ -32,7 +32,7 @@ bash 脚本无单元测试框架,每个任务的"测试"= 定义一段可复现�
 ### Task 1: 脚本骨架 + 连接封装 + 依赖检查
 
 **Files:**
-- Create: `scripts/pg-user-export.sh`
+- Create: `scripts/pg-migrate-exclude-zy.sh`
 
 **Interfaces:**
 - Produces:
@@ -128,7 +128,7 @@ check_deps() {
 
 Run:
 ```bash
-bash -n scripts/pg-user-export.sh && echo "语法OK"
+bash -n scripts/pg-migrate-exclude-zy.sh && echo "语法OK"
 PG_BACKEND=docker docker exec -i new-api-dev-pg psql -U root -d new-api -tAc "SELECT 1"
 ```
 Expected: `语法OK` 与 `1`。k3s/native 后端在有对应环境时用 `PG_BACKEND=k3s bash ...` 手动验证(本机无 k3s 则跳过,标注"待生产环境验证")。
@@ -136,14 +136,14 @@ Expected: `语法OK` 与 `1`。k3s/native 后端在有对应环境时用 `PG_BAC
 - [ ] **Step 4: 提交**
 
 ```bash
-git add scripts/pg-user-export.sh
+git add scripts/pg-migrate-exclude-zy.sh
 git commit -m "feat(scripts): pg-user-export 骨架与连接封装"
 ```
 
 ### Task 2: 表清单常量 + 表全集校验
 
 **Files:**
-- Modify: `scripts/pg-user-export.sh`
+- Modify: `scripts/pg-migrate-exclude-zy.sh`
 
 **Interfaces:**
 - Consumes: `psql_tuples`、`die`、`warn`
@@ -198,21 +198,21 @@ assert_table_coverage() {
 
 Run(临时在脚本末尾加 `assert_table_coverage` 后跑,验证完删掉):
 ```bash
-bash -n scripts/pg-user-export.sh && echo "语法OK"
+bash -n scripts/pg-migrate-exclude-zy.sh && echo "语法OK"
 ```
 Expected: `语法OK`。表全集比对留待 Task 7 主流程接入后端到端验证。
 
 - [ ] **Step 4: 提交**
 
 ```bash
-git add scripts/pg-user-export.sh
+git add scripts/pg-migrate-exclude-zy.sh
 git commit -m "feat(scripts): 表清单常量与表全集校验"
 ```
 
 ### Task 3: 导出 — 单表 COPY 语句生成 + 全量包(模式 1)
 
 **Files:**
-- Modify: `scripts/pg-user-export.sh`
+- Modify: `scripts/pg-migrate-exclude-zy.sh`
 
 **Interfaces:**
 - Consumes: 表清单常量、`psql_tuples`、`_psql`、`info`、`DRY_RUN`
@@ -282,14 +282,14 @@ Expected: 第一行输出一条 token 记录前缀(非空);第二行输出 `22`
 - [ ] **Step 5: 提交**
 
 ```bash
-git add scripts/pg-user-export.sh
+git add scripts/pg-migrate-exclude-zy.sh
 git commit -m "feat(scripts): 导出单表 COPY 与分组清单收集"
 ```
 
 ### Task 4: 全量包组装(模式 1)+ 日志 INSERT 格式(模式 2 复用)
 
 **Files:**
-- Modify: `scripts/pg-user-export.sh`
+- Modify: `scripts/pg-migrate-exclude-zy.sh`
 
 **Interfaces:**
 - Consumes: `emit_copy`、`collect_groups`、`count_rows`、`where_clause`、表清单、`DRY_RUN`
@@ -354,21 +354,21 @@ mode_export_full() {
 
 Run(需 Task 7 的参数解析才能跑完整 CLI;此处临时在脚本末尾加 `DRY_RUN=1; PG_BACKEND=docker; check_deps; mode_export_full /tmp/x` 验证后删除):
 ```bash
-bash -n scripts/pg-user-export.sh && echo "语法OK"
+bash -n scripts/pg-migrate-exclude-zy.sh && echo "语法OK"
 ```
 Expected: `语法OK`;完整 dry-run 输出留 Task 7 端到端验证(预期列出各表行数 + `占位分组数=22`)。
 
 - [ ] **Step 4: 提交**
 
 ```bash
-git add scripts/pg-user-export.sh
+git add scripts/pg-migrate-exclude-zy.sh
 git commit -m "feat(scripts): 全量包组装与 logs 增量格式"
 ```
 
 ### Task 5: 仅日志导出(模式 2)
 
 **Files:**
-- Modify: `scripts/pg-user-export.sh`
+- Modify: `scripts/pg-migrate-exclude-zy.sh`
 
 **Interfaces:**
 - Consumes: `emit_logs_insert`、`count_rows`、`DRY_RUN`
@@ -398,20 +398,20 @@ mode_export_logs() {
 
 - [ ] **Step 2: 验证语法**
 
-Run: `bash -n scripts/pg-user-export.sh && echo 语法OK`
+Run: `bash -n scripts/pg-migrate-exclude-zy.sh && echo 语法OK`
 Expected: `语法OK`
 
 - [ ] **Step 3: 提交**
 
 ```bash
-git add scripts/pg-user-export.sh
+git add scripts/pg-migrate-exclude-zy.sh
 git commit -m "feat(scripts): 仅日志导出模式"
 ```
 
 ### Task 6: 导入 — 全量(模式 3)+ 占位渠道生成
 
 **Files:**
-- Modify: `scripts/pg-user-export.sh`
+- Modify: `scripts/pg-migrate-exclude-zy.sh`
 
 **Interfaces:**
 - Consumes: `_psql`、`psql_exec`、表清单、`DRY_RUN`、`info/warn/die`
@@ -501,20 +501,20 @@ pg_stdin() {
 
 - [ ] **Step 5: 验证语法**
 
-Run: `bash -n scripts/pg-user-export.sh && echo 语法OK`
+Run: `bash -n scripts/pg-migrate-exclude-zy.sh && echo 语法OK`
 Expected: `语法OK`
 
 - [ ] **Step 6: 提交**
 
 ```bash
-git add scripts/pg-user-export.sh
+git add scripts/pg-migrate-exclude-zy.sh
 git commit -m "feat(scripts): 全量导入与占位渠道生成"
 ```
 
 ### Task 7: 增量日志导入(模式 4)
 
 **Files:**
-- Modify: `scripts/pg-user-export.sh`
+- Modify: `scripts/pg-migrate-exclude-zy.sh`
 
 **Interfaces:**
 - Consumes: `read_pkg_header`、`pg_stdin`、`DRY_RUN`、`die/info/warn`
@@ -548,20 +548,20 @@ dry-run 探测把包内 `COMMIT;` 替换为 `SELECT 1;`,末尾追加 `ROLLBACK;`
 
 - [ ] **Step 2: 验证语法**
 
-Run: `bash -n scripts/pg-user-export.sh && echo 语法OK`
+Run: `bash -n scripts/pg-migrate-exclude-zy.sh && echo 语法OK`
 Expected: `语法OK`
 
 - [ ] **Step 3: 提交**
 
 ```bash
-git add scripts/pg-user-export.sh
+git add scripts/pg-migrate-exclude-zy.sh
 git commit -m "feat(scripts): 增量日志导入模式"
 ```
 
 ### Task 8: 向导主流程 + CLI 参数 + 交互
 
 **Files:**
-- Modify: `scripts/pg-user-export.sh`
+- Modify: `scripts/pg-migrate-exclude-zy.sh`
 
 **Interfaces:**
 - Consumes: 全部 mode_* 函数、`check_deps`、`assert_table_coverage`
@@ -629,7 +629,7 @@ wizard() {
 ```bash
 usage() {
   cat <<'EOF'
-用法: pg-user-export.sh [--dry-run] [--help]
+用法: pg-migrate-exclude-zy.sh [--dry-run] [--help]
   向导式交互,剔除 id=39 用户数据的 PG 导出/导入工具。
   环境变量: PG_BACKEND(docker/k3s/native) PG_CONTAINER NAMESPACE POD_SELECTOR PG_HOST PG_PORT PG_USER PG_DB
 EOF
@@ -652,14 +652,14 @@ main "$@"
 
 Run:
 ```bash
-chmod +x scripts/pg-user-export.sh
-PG_BACKEND=docker printf '1\n' | bash scripts/pg-user-export.sh --dry-run
+chmod +x scripts/pg-migrate-exclude-zy.sh
+PG_BACKEND=docker printf '1\n' | bash scripts/pg-migrate-exclude-zy.sh --dry-run
 ```
 Expected: 列出各表过滤后行数、`占位分组数=22`,不生成文件。
 
 Run(真实导出全量包并检查):
 ```bash
-PG_BACKEND=docker printf '1\n' | bash scripts/pg-user-export.sh
+PG_BACKEND=docker printf '1\n' | bash scripts/pg-migrate-exclude-zy.sh
 zcat full_*.sql.gz | head -1        # 期望 -- NEWAPI_EXPORT: full
 zcat full_*.sql.gz | grep -c '^-- GROUP:'   # 期望 22
 zcat full_*.sql.gz | grep -c 'user_id <> 39\|WHERE user_id'  # 抽查过滤存在
@@ -669,7 +669,7 @@ Expected: 首行 `-- NEWAPI_EXPORT: full`,GROUP 行 22 条。
 - [ ] **Step 5: 提交**
 
 ```bash
-git add scripts/pg-user-export.sh
+git add scripts/pg-migrate-exclude-zy.sh
 git commit -m "feat(scripts): 向导主流程与 CLI 参数"
 ```
 
@@ -684,7 +684,7 @@ git commit -m "feat(scripts): 向导主流程与 CLI 参数"
 docker exec new-api-dev-pg psql -U root -d postgres -c "DROP DATABASE IF EXISTS newapi_verify; CREATE DATABASE newapi_verify;"
 # 用 pg_dump schema 建表结构(占位库需表结构)
 docker exec new-api-dev-pg pg_dump -U root -d new-api --schema-only | docker exec -i new-api-dev-pg psql -U root -d newapi_verify -q
-PG_BACKEND=docker PG_DB=newapi_verify printf '3\n/full包路径\n灵妙业务站\n y\n' | bash scripts/pg-user-export.sh
+PG_BACKEND=docker PG_DB=newapi_verify printf '3\n/full包路径\n灵妙业务站\n y\n' | bash scripts/pg-migrate-exclude-zy.sh
 ```
 
 - [ ] **Step 2: 校验剔除生效 + 占位渠道数**
@@ -700,10 +700,10 @@ Expected: 依次 `0`、`0`、`22`、`22`
 - [ ] **Step 3: 校验增量幂等(重复导入日志不增行)**
 
 ```bash
-PG_BACKEND=docker printf '2\n' | bash scripts/pg-user-export.sh   # 生成日志包
+PG_BACKEND=docker printf '2\n' | bash scripts/pg-migrate-exclude-zy.sh   # 生成日志包
 b=$(docker exec new-api-dev-pg psql -U root -d newapi_verify -tAc "SELECT count(*) FROM logs;")
-PG_BACKEND=docker PG_DB=newapi_verify printf '4\n/logs包路径\n' | bash scripts/pg-user-export.sh
-PG_BACKEND=docker PG_DB=newapi_verify printf '4\n/logs包路径\n' | bash scripts/pg-user-export.sh  # 再导一次
+PG_BACKEND=docker PG_DB=newapi_verify printf '4\n/logs包路径\n' | bash scripts/pg-migrate-exclude-zy.sh
+PG_BACKEND=docker PG_DB=newapi_verify printf '4\n/logs包路径\n' | bash scripts/pg-migrate-exclude-zy.sh  # 再导一次
 a=$(docker exec new-api-dev-pg psql -U root -d newapi_verify -tAc "SELECT count(*) FROM logs;")
 [[ "$b" == "$a" ]] && echo "幂等OK($a)" || echo "幂等失败 $b->$a"
 ```
@@ -719,7 +719,7 @@ rm -f full_*.sql.gz logs_*.sql.gz
 - [ ] **Step 5: 更新 CHANGELOG(若项目有)**
 
 Run: `test -f CHANGELOG.md && echo "需更新" || echo "无 CHANGELOG,跳过"`
-若有,在 CHANGELOG.md 增一行:`新增 scripts/pg-user-export.sh:剔除指定用户数据的 PG 导出/导入工具`,并 commit。
+若有,在 CHANGELOG.md 增一行:`新增 scripts/pg-migrate-exclude-zy.sh:剔除指定用户数据的 PG 导出/导入工具`,并 commit。
 
 ## Self-Review 结论
 
