@@ -178,7 +178,21 @@ emit_logs_insert() {
   echo "COPY _logs_stage FROM stdin;"
   _psql -tAc "\copy (SELECT * FROM public.logs $wc) TO STDOUT"
   echo "\\."
-  echo "INSERT INTO public.logs SELECT * FROM _logs_stage ON CONFLICT (id) DO NOTHING;"
+  echo "-- id 重映射避免与目标库现有日志冲突"
+  echo "DO \$\$"
+  echo "DECLARE"
+  echo "  max_id BIGINT;"
+  echo "BEGIN"
+  echo "  SELECT COALESCE(MAX(id), 0) INTO max_id FROM public.logs;"
+  echo "  INSERT INTO public.logs (id, user_id, created_at, type, content, username, token_name, model_name,"
+  echo "                           quota, prompt_tokens, completion_tokens, use_time, is_stream, channel_id,"
+  echo "                           channel_name, token_id, \"group\", ip, request_id, other, upstream_request_id, site)"
+  echo "    SELECT id + max_id, user_id, created_at, type, content, username, token_name, model_name,"
+  echo "           quota, prompt_tokens, completion_tokens, use_time, is_stream, channel_id,"
+  echo "           channel_name, token_id, \"group\", ip, request_id, other, upstream_request_id, site"
+  echo "    FROM _logs_stage"
+  echo "    ON CONFLICT (id) DO NOTHING;"
+  echo "END \$\$;"
   echo ""
 }
 
@@ -295,6 +309,7 @@ mode_import_full() {
     return
   fi
   warn "全量导入将 TRUNCATE 业务表并清空目标库现有数据(channels/abilities 除外),不可恢复!"
+  warn "日志 id 将重新分配以避免与目标库现有日志冲突(业务逻辑不受影响,查询仍走 request_id)"
   confirm_or_abort "确认执行全量导入?"
   psql_exec "SET session_replication_role=replica; $truncate_sql SET session_replication_role=origin;"
   gzip -dc "$pkgfile" | pg_stdin
@@ -308,9 +323,10 @@ mode_import_logs() {
   [[ "$typ" == "logs" ]] || die "包类型不匹配:期望 logs,实际 '${typ:-未知}'"
   if [[ "$DRY_RUN" == 1 ]]; then
     info "[dry-run] 增量日志导入预览:当前 logs 行数=$(psql_tuples "SELECT count(*) FROM public.logs")"
-    info "日志包将以 ON CONFLICT(id) DO NOTHING 方式导入,已存在行自动跳过"
+    info "日志 id 将自动重映射(原 id + 目标库 MAX(id)),避免与现有日志冲突"
     return
   fi
+  info "开始导入增量日志(id 自动重映射以避免冲突)..."
   gzip -dc "$pkgfile" | pg_stdin
   info "增量日志导入完成"
 }
