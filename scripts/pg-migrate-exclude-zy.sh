@@ -209,14 +209,14 @@ mode_export_full() {
   info "全量包已生成: $outfile ($(du -h "$outfile" | cut -f1))"
 }
 
-mode_export_logs_only() {
+mode_export_logs() {
   local outfile="$1"
   if [[ "$DRY_RUN" == 1 ]]; then
     info "[dry-run] 仅日志导出预览: logs 过滤后行数=$(count_rows logs)"
     return
   fi
   {
-    echo "-- NEWAPI_EXPORT: logs_only"
+    echo "-- NEWAPI_EXPORT: logs"
     echo "-- 生成时间: $(date '+%F %T')  排除用户 id=$EXCLUDE_USER_ID"
     echo "BEGIN;"
     echo "SET session_replication_role = replica;"
