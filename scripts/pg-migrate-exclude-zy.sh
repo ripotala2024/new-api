@@ -36,8 +36,10 @@ resolve_backend() {
       ;;
     k3s)
       command -v "$KUBECTL" >/dev/null || die "未找到 kubectl"
-      K8S_POD="$("$KUBECTL" -n "$NAMESPACE" get pod -l "$POD_SELECTOR" \
-        -o jsonpath='{.items[?(@.status.phase=="Running")].metadata.name}' 2>/dev/null | awk '{print $1}')"
+      if ! K8S_POD="$("$KUBECTL" -n "$NAMESPACE" get pod -l "$POD_SELECTOR" \
+        -o jsonpath='{.items[?(@.status.phase=="Running")].metadata.name}' 2>&1 | awk '{print $1}')"; then
+        die "kubectl 查询 postgres pod 失败: $K8S_POD"
+      fi
       [[ -n "$K8S_POD" ]] || die "未找到 Running 的 postgres pod (ns=$NAMESPACE selector=$POD_SELECTOR)"
       info "k3s 目标 pod: $K8S_POD"
       ;;
@@ -55,7 +57,14 @@ _psql() {
   case "$PG_BACKEND" in
     docker) docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" "$flag" "$sql";;
     k3s)    "$KUBECTL" -n "$NAMESPACE" exec -i "$K8S_POD" -- psql -U "$PG_USER" -d "$PG_DB" "$flag" "$sql";;
-    native) PGPASSWORD="${PGPASSWORD:-}" psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USER" -d "$PG_DB" "$flag" "$sql";;
+    native)
+      if [[ -n "${PGPASSWORD:-}" ]]; then
+        PGPASSWORD="$PGPASSWORD" psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USER" -d "$PG_DB" "$flag" "$sql"
+      else
+        psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USER" -d "$PG_DB" "$flag" "$sql"
+      fi
+      ;;
+    *) die "未知后端 PG_BACKEND=$PG_BACKEND";;
   esac
 }
 psql_exec()   { _psql -c   "$1"; }
