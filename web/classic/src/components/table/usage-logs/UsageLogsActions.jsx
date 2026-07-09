@@ -34,6 +34,11 @@ const LogsActions = ({
   const showSkeleton = useMinimumLoadingTime(loadingStat);
   const needSkeleton = !showStat || showSkeleton;
 
+  // 用时(秒)：直接保留 1 位小数。
+  const fmtSec = (v) => `${(Number(v) || 0).toFixed(1)}s`;
+  // 首字(毫秒)：与列表列口径一致，转秒后保留 1 位小数。
+  const fmtFrt = (ms) => `${((Number(ms) || 0) / 1000).toFixed(1)}s`;
+
   const placeholder = (
     <Space>
       <Skeleton.Title style={{ width: 108, height: 21, borderRadius: 6 }} />
@@ -79,6 +84,30 @@ const LogsActions = ({
             className='!rounded-lg'
           >
             TPM: {stat.tpm}
+          </Tag>
+          <Tag
+            color='cyan'
+            style={{
+              fontWeight: 500,
+              boxShadow: '0 2px 8px rgba(0, 0, 0, 0.1)',
+              padding: 13,
+            }}
+            className='!rounded-lg'
+          >
+            {t('用时')}: {t('平均')} {fmtSec(stat.use_time_avg)} / {t('最小')}{' '}
+            {fmtSec(stat.use_time_min)} / {t('最大')} {fmtSec(stat.use_time_max)}
+          </Tag>
+          <Tag
+            color='purple'
+            style={{
+              fontWeight: 500,
+              boxShadow: '0 2px 8px rgba(0, 0, 0, 0.1)',
+              padding: 13,
+            }}
+            className='!rounded-lg'
+          >
+            {t('首字')}: {t('平均')} {fmtFrt(stat.frt_avg)} / {t('最小')}{' '}
+            {fmtFrt(stat.frt_min)} / {t('最大')} {fmtFrt(stat.frt_max)}
           </Tag>
         </Space>
       </Skeleton>
