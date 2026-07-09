@@ -5,7 +5,7 @@ on:
     tags:
       - '*'
       - '!nightly*'
-      - '!ops-site-v*'
+      - '!ops-site-*'
   workflow_dispatch:
     inputs:
       tag:
