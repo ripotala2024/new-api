@@ -5,6 +5,7 @@
 FROM golang:alpine AS builder
 
 ARG TARGETARCH=amd64
+ARG VERSION=dev
 
 ENV GOPROXY=https://goproxy.cn,direct \
     GO111MODULE=on \
@@ -22,7 +23,7 @@ RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 
-RUN go build -ldflags "-s -w" -o ops-site ./cmd/ops-site
+RUN go build -ldflags "-s -w -X 'main.version=${VERSION}'" -o ops-site ./cmd/ops-site
 
 # ============================================================
 # Stage 2: 运行时镜像 (debian:bookworm-slim)
