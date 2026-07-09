@@ -3691,6 +3691,11 @@
     "并确认自行承担部署": "confirm that I bear legal responsibility arising from deployment",
     "运营和收费行为产生的法律责任": "operation and charging behavior",
     "，": ", ",
-    "、": ", "
+    "、": ", ",
+    "用时": "所要時間",
+    "首字": "初回応答",
+    "平均": "平均",
+    "最小": "最小",
+    "最大": "最大"
   }
 }

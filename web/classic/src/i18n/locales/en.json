@@ -3988,6 +3988,11 @@
     "，": ", ",
     "、": ", ",
     "recordIpLog": "Record Request and Error Log IP",
-    "recordIpLogHint": "When enabled, the user's IP will be recorded in request and error logs"
+    "recordIpLogHint": "When enabled, the user's IP will be recorded in request and error logs",
+    "用时": "Duration",
+    "首字": "First Token",
+    "平均": "Avg",
+    "最小": "Min",
+    "最大": "Max"
   }
 }

@@ -103,6 +103,12 @@ export const useLogsData = () => {
   const [stat, setStat] = useState({
     quota: 0,
     token: 0,
+    use_time_avg: 0,
+    use_time_min: 0,
+    use_time_max: 0,
+    frt_avg: 0,
+    frt_min: 0,
+    frt_max: 0,
   });
 
   // Form state
