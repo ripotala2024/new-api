@@ -334,3 +334,21 @@ Docker Hub 上的 `v0.0.0-rc.test` 测试 tag 可在仓库设置中手动删除(
 
 **锁行为不锁实现:** workflow/Dockerfile 是声明式配置制品本身(非可替换实现),需写死;验证断言(主站不触发、版本非 dev)锁的是行为。
 
+
+---
+
+## 方案修正记录(2026-07-09,执行中发现)
+
+**原方案作废**:本 plan 与对应 spec 原设计基于 GitHub Actions(`.github/workflows/ops-site-docker.yml` + Docker Hub `calciumion/ops-site`)。执行中确认本仓库实际发布平台为 **CNB(`.cnb.yml`)**,GitHub Actions 不使用。
+
+**已撤销**:误建的 `ops-site-docker.yml` 及主站 `docker-build.yml` 的 tag 排除(commit e1391d76c)。
+**保留**:`ops-site/Dockerfile` 的 `ARG VERSION` + ldflags 注入 `main.version`(CNB 方案复用)。
+
+**最终方案(CNB)**:在 `.cnb.yml` 新增 `ops-site-*` 顶层 tag_push 块(commit 868c531da):
+- 路由:`ops-site-*` glob 明确匹配,与主站 `$` 兜底天然互斥(CNB 语义:`$` 只匹配未被明确指定的 tag),主站块零改动。
+- 镜像:非同名制品 `${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/ops-site`。
+- 双架构:`services.docker.options.rootlessBuildkitd.enabled` + `docker buildx build --platform linux/amd64,linux/arm64 --push`。
+- 版本:`${CNB_BRANCH#ops-site-}` 剥前缀 → `--build-arg VERSION` → `main.version`。
+- 上下文:`-f ops-site/Dockerfile ops-site/`。
+
+**待真实触发验证项**:①rootlessBuildkitd 是否自动支持 buildx 多架构(官方示例未显式 `buildx create`,与本配置一致);②`CNB_BRANCH` 在 tag_push 下 = tag 全名;③CNB 是否有 arm64 构建能力。
