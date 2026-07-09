@@ -16,6 +16,20 @@ import (
 	"gorm.io/gorm"
 )
 
+// streamErrorOtherPattern 匹配 Other JSON 中的流异常标记。
+// stream_status 由 service/log_info_generate.go 写入，异常时形如 {"status":"error",...}。
+// common.Marshal（标准库）对 map 的 key 按字母序输出且无空格，故子串稳定，跨 SQLite/MySQL/PG/ClickHouse 用 LIKE 匹配安全。
+const streamErrorOtherPattern = `%"status":"error"%`
+
+// applyStreamStatusFilter 在 streamStatus=="error" 时追加流异常过滤。
+// column 为带库前缀的 other 列名（如 "logs.other" 或 "other"）。
+func applyStreamStatusFilter(tx *gorm.DB, column string, streamStatus string) *gorm.DB {
+	if streamStatus != "error" {
+		return tx
+	}
+	return tx.Where(column+" LIKE ?", streamErrorOtherPattern)
+}
+
 func applyExplicitLogTextFilter(tx *gorm.DB, column string, value string) (*gorm.DB, error) {
 	if value == "" {
 		return tx, nil
@@ -475,7 +489,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 	}
 }
 
-func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, upstreamRequestId string) (logs []*Log, total int64, err error) {
+func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, upstreamRequestId string, streamStatus string) (logs []*Log, total int64, err error) {
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
 		// 登录日志已独立存储于 login_logs 表，统一日志查询不再返回 type=7。
@@ -483,6 +497,7 @@ func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 	} else {
 		tx = LOG_DB.Where("logs.type = ?", logType)
 	}
+	tx = applyStreamStatusFilter(tx, "logs.other", streamStatus)
 
 	if tx, err = applyExplicitLogTextFilter(tx, "logs.model_name", modelName); err != nil {
 		return nil, 0, err
@@ -570,7 +585,7 @@ func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 	return logs, total, err
 }
 
-func GetAllLogsForExport(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, requestId string) (logs []*Log, err error) {
+func GetAllLogsForExport(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, requestId string, streamStatus string) (logs []*Log, err error) {
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
 		// 登录日志已独立存储于 login_logs 表，导出不再包含 type=7。
@@ -578,6 +593,7 @@ func GetAllLogsForExport(logType int, startTimestamp int64, endTimestamp int64, 
 	} else {
 		tx = LOG_DB.Where("logs.type = ?", logType)
 	}
+	tx = applyStreamStatusFilter(tx, "logs.other", streamStatus)
 
 	if modelName != "" {
 		tx = tx.Where("logs.model_name like ?", modelName)
@@ -651,7 +667,7 @@ func GetAllLogsForExport(logType int, startTimestamp int64, endTimestamp int64, 
 
 const logSearchCountLimit = 10000
 
-func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string, upstreamRequestId string) (logs []*Log, total int64, err error) {
+func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string, upstreamRequestId string, streamStatus string) (logs []*Log, total int64, err error) {
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
 		// 登录日志已独立存储于 login_logs 表，普通用户统一日志查询不再返回 type=7。
@@ -659,6 +675,7 @@ func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int
 	} else {
 		tx = LOG_DB.Where("logs.user_id = ? AND logs.type = ?", userId, logType)
 	}
+	tx = applyStreamStatusFilter(tx, "logs.other", streamStatus)
 
 	if tx, err = applyExplicitLogTextFilter(tx, "logs.model_name", modelName); err != nil {
 		return nil, 0, err
@@ -704,13 +721,58 @@ type Stat struct {
 	Quota int `json:"quota"`
 	Rpm   int `json:"rpm"`
 	Tpm   int `json:"tpm"`
+	// 用时统计（秒），基于 logs.use_time 列，覆盖筛选范围内的全部消费日志。
+	UseTimeAvg float64 `json:"use_time_avg"`
+	UseTimeMin int     `json:"use_time_min"`
+	UseTimeMax int     `json:"use_time_max"`
+	// 首字统计（毫秒），基于 Other JSON 中的 frt 字段，仅覆盖流式且写入了 frt 的日志。
+	FrtAvg float64 `json:"frt_avg"`
+	FrtMin int     `json:"frt_min"`
+	FrtMax int     `json:"frt_max"`
 }
 
-func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string) (stat Stat, err error) {
-	tx := LOG_DB.Table("logs").Select("COALESCE(sum(quota), 0) quota")
+// buildFrtExprs 构建跨数据库兼容的首字（Other.frt，毫秒）聚合表达式。
+// 参照 buildRankingCacheExprs 的方言分支：PostgreSQL / MySQL / 其余（SQLite，
+// ClickHouse 同现有约定落入此分支）。仅在 other 非空 JSON 时提取，避免解析报错。
+func buildFrtExprs() (avgExpr, minExpr, maxExpr string) {
+	var extract string
+	if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
+		extract = `CAST(other::json->>'frt' AS DOUBLE PRECISION)`
+	} else if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
+		extract = `CAST(JSON_EXTRACT(other, '$.frt') AS DECIMAL(20,3))`
+	} else {
+		// SQLite / ClickHouse
+		extract = `CAST(json_extract(other, '$.frt') AS REAL)`
+	}
+	guard := func(inner string) string {
+		return fmt.Sprintf(`CASE WHEN other != '' AND other != '{}' THEN %s END`, inner)
+	}
+	avgExpr = fmt.Sprintf(`COALESCE(AVG(%s), 0)`, guard(extract))
+	minExpr = fmt.Sprintf(`COALESCE(MIN(%s), 0)`, guard(extract))
+	maxExpr = fmt.Sprintf(`COALESCE(MAX(%s), 0)`, guard(extract))
+	return
+}
+
+func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, streamStatus string) (stat Stat, err error) {
+	// 主查询：消耗额度 + 用时(秒)平均/最小/最大。用时基于独立列 use_time，四库通用。
+	tx := LOG_DB.Table("logs").Select(
+		"COALESCE(sum(quota), 0) quota, " +
+			"COALESCE(AVG(use_time), 0) use_time_avg, " +
+			"COALESCE(MIN(use_time), 0) use_time_min, " +
+			"COALESCE(MAX(use_time), 0) use_time_max")
 
 	// 为rpm和tpm创建单独的查询
 	rpmTpmQuery := LOG_DB.Table("logs").Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm")
+
+	// 首字(frt，毫秒)统计：仅流式且写入 frt 的日志，故用独立查询附加 is_stream 过滤。
+	frtAvgExpr, frtMinExpr, frtMaxExpr := buildFrtExprs()
+	frtQuery := LOG_DB.Table("logs").Select(fmt.Sprintf(
+		"%s frt_avg, %s frt_min, %s frt_max", frtAvgExpr, frtMinExpr, frtMaxExpr)).
+		Where("is_stream = ?", true)
+
+	tx = applyStreamStatusFilter(tx, "other", streamStatus)
+	rpmTpmQuery = applyStreamStatusFilter(rpmTpmQuery, "other", streamStatus)
+	frtQuery = applyStreamStatusFilter(frtQuery, "other", streamStatus)
 
 	if tx, err = applyExplicitLogTextFilter(tx, "username", username); err != nil {
 		return stat, err
@@ -718,15 +780,21 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	if rpmTpmQuery, err = applyExplicitLogTextFilter(rpmTpmQuery, "username", username); err != nil {
 		return stat, err
 	}
+	if frtQuery, err = applyExplicitLogTextFilter(frtQuery, "username", username); err != nil {
+		return stat, err
+	}
 	if tokenName != "" {
 		tx = tx.Where("token_name = ?", tokenName)
 		rpmTpmQuery = rpmTpmQuery.Where("token_name = ?", tokenName)
+		frtQuery = frtQuery.Where("token_name = ?", tokenName)
 	}
 	if startTimestamp != 0 {
 		tx = tx.Where("created_at >= ?", startTimestamp)
+		frtQuery = frtQuery.Where("created_at >= ?", startTimestamp)
 	}
 	if endTimestamp != 0 {
 		tx = tx.Where("created_at <= ?", endTimestamp)
+		frtQuery = frtQuery.Where("created_at <= ?", endTimestamp)
 	}
 	if tx, err = applyExplicitLogTextFilter(tx, "model_name", modelName); err != nil {
 		return stat, err
@@ -734,21 +802,28 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	if rpmTpmQuery, err = applyExplicitLogTextFilter(rpmTpmQuery, "model_name", modelName); err != nil {
 		return stat, err
 	}
+	if frtQuery, err = applyExplicitLogTextFilter(frtQuery, "model_name", modelName); err != nil {
+		return stat, err
+	}
 	if channel != 0 {
 		tx = tx.Where("channel_id = ?", channel)
 		rpmTpmQuery = rpmTpmQuery.Where("channel_id = ?", channel)
+		frtQuery = frtQuery.Where("channel_id = ?", channel)
 	}
 	if group != "" {
 		tx = tx.Where(logGroupCol+" = ?", group)
 		rpmTpmQuery = rpmTpmQuery.Where(logGroupCol+" = ?", group)
+		frtQuery = frtQuery.Where(logGroupCol+" = ?", group)
 	}
 
 	if logType == LogTypeUnknown {
 		tx = tx.Where("type = ?", LogTypeConsume)
 		rpmTpmQuery = rpmTpmQuery.Where("type = ?", LogTypeConsume)
+		frtQuery = frtQuery.Where("type = ?", LogTypeConsume)
 	} else {
 		tx = tx.Where("type = ?", logType)
 		rpmTpmQuery = rpmTpmQuery.Where("type = ?", logType)
+		frtQuery = frtQuery.Where("type = ?", logType)
 	}
 
 	// 只统计最近60秒的rpm和tpm
@@ -761,6 +836,10 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	}
 	if err := rpmTpmQuery.Scan(&stat).Error; err != nil {
 		common.SysError("failed to query rpm/tpm stat: " + err.Error())
+		return stat, errors.New("查询统计数据失败")
+	}
+	if err := frtQuery.Scan(&stat).Error; err != nil {
+		common.SysError("failed to query frt stat: " + err.Error())
 		return stat, errors.New("查询统计数据失败")
 	}
 
