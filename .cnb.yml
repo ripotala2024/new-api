@@ -20,3 +20,29 @@ $:
                 -t "${IMAGE}:${IMAGE_VERSION}" -t "${IMAGE}:latest" .
               docker push "${IMAGE}:${IMAGE_VERSION}"
               docker push "${IMAGE}:latest"
+
+# ops-site 独立制品：ops-site-v* 标签触发，双架构，独立镜像名，与主站 $ 兜底互斥
+"ops-site-*":
+  tag_push:
+    - runner:
+        tags: cnb:arch:amd64
+      services:
+        - name: docker
+          options:
+            rootlessBuildkitd:
+              enabled: true
+      docker:
+        image: docker:24
+      stages:
+        - name: build and push ops-site multi-arch image
+          script:
+            - |
+              set -eu
+              VERSION="${CNB_BRANCH#ops-site-}"
+              IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/ops-site"
+              docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
+              docker buildx build --platform linux/amd64,linux/arm64 \
+                --build-arg VERSION="${VERSION}" \
+                -f ops-site/Dockerfile \
+                -t "${IMAGE}:${VERSION}" -t "${IMAGE}:latest" \
+                --push ops-site/
