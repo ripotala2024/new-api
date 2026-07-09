@@ -16,6 +16,20 @@ import (
 	"gorm.io/gorm"
 )
 
+// streamErrorOtherPattern 匹配 Other JSON 中的流异常标记。
+// stream_status 由 service/log_info_generate.go 写入，异常时形如 {"status":"error",...}。
+// common.Marshal（标准库）对 map 的 key 按字母序输出且无空格，故子串稳定，跨 SQLite/MySQL/PG/ClickHouse 用 LIKE 匹配安全。
+const streamErrorOtherPattern = `%"status":"error"%`
+
+// applyStreamStatusFilter 在 streamStatus=="error" 时追加流异常过滤。
+// column 为带库前缀的 other 列名（如 "logs.other" 或 "other"）。
+func applyStreamStatusFilter(tx *gorm.DB, column string, streamStatus string) *gorm.DB {
+	if streamStatus != "error" {
+		return tx
+	}
+	return tx.Where(column+" LIKE ?", streamErrorOtherPattern)
+}
+
 func applyExplicitLogTextFilter(tx *gorm.DB, column string, value string) (*gorm.DB, error) {
 	if value == "" {
 		return tx, nil
@@ -475,7 +489,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 	}
 }
 
-func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, upstreamRequestId string) (logs []*Log, total int64, err error) {
+func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, startIdx int, num int, channel int, group string, requestId string, upstreamRequestId string, streamStatus string) (logs []*Log, total int64, err error) {
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
 		// 登录日志已独立存储于 login_logs 表，统一日志查询不再返回 type=7。
@@ -483,6 +497,7 @@ func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 	} else {
 		tx = LOG_DB.Where("logs.type = ?", logType)
 	}
+	tx = applyStreamStatusFilter(tx, "logs.other", streamStatus)
 
 	if tx, err = applyExplicitLogTextFilter(tx, "logs.model_name", modelName); err != nil {
 		return nil, 0, err
@@ -570,7 +585,7 @@ func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 	return logs, total, err
 }
 
-func GetAllLogsForExport(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, requestId string) (logs []*Log, err error) {
+func GetAllLogsForExport(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, requestId string, streamStatus string) (logs []*Log, err error) {
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
 		// 登录日志已独立存储于 login_logs 表，导出不再包含 type=7。
@@ -578,6 +593,7 @@ func GetAllLogsForExport(logType int, startTimestamp int64, endTimestamp int64, 
 	} else {
 		tx = LOG_DB.Where("logs.type = ?", logType)
 	}
+	tx = applyStreamStatusFilter(tx, "logs.other", streamStatus)
 
 	if modelName != "" {
 		tx = tx.Where("logs.model_name like ?", modelName)
@@ -651,7 +667,7 @@ func GetAllLogsForExport(logType int, startTimestamp int64, endTimestamp int64, 
 
 const logSearchCountLimit = 10000
 
-func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string, upstreamRequestId string) (logs []*Log, total int64, err error) {
+func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string, upstreamRequestId string, streamStatus string) (logs []*Log, total int64, err error) {
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
 		// 登录日志已独立存储于 login_logs 表，普通用户统一日志查询不再返回 type=7。
@@ -659,6 +675,7 @@ func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int
 	} else {
 		tx = LOG_DB.Where("logs.user_id = ? AND logs.type = ?", userId, logType)
 	}
+	tx = applyStreamStatusFilter(tx, "logs.other", streamStatus)
 
 	if tx, err = applyExplicitLogTextFilter(tx, "logs.model_name", modelName); err != nil {
 		return nil, 0, err
@@ -706,11 +723,14 @@ type Stat struct {
 	Tpm   int `json:"tpm"`
 }
 
-func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string) (stat Stat, err error) {
+func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, streamStatus string) (stat Stat, err error) {
 	tx := LOG_DB.Table("logs").Select("COALESCE(sum(quota), 0) quota")
 
 	// 为rpm和tpm创建单独的查询
 	rpmTpmQuery := LOG_DB.Table("logs").Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm")
+
+	tx = applyStreamStatusFilter(tx, "other", streamStatus)
+	rpmTpmQuery = applyStreamStatusFilter(rpmTpmQuery, "other", streamStatus)
 
 	if tx, err = applyExplicitLogTextFilter(tx, "username", username); err != nil {
 		return stat, err
