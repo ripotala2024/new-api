@@ -14,10 +14,31 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import sys
 import time
 import urllib.error
 import urllib.request
+
+
+# 随机提示词池：模拟真实用户的多样化请求场景（问答、闲聊、翻译、总结、代码等）。
+PROMPT_POOL = [
+    "用一句话解释什么是量子纠缠。",
+    "帮我写一首关于夏天雨后的短诗。",
+    "把这句话翻译成英文：今天天气很好，适合出去散步。",
+    "推荐三本适合入门机器学习的书。",
+    "用 Python 写一个判断素数的函数。",
+    "简单介绍一下明朝的历史背景。",
+    "如何用一周时间养成早起的习惯？给点建议。",
+    "解释一下 HTTP 和 HTTPS 的区别。",
+    "给我讲一个简短的冷笑话。",
+    "总结一下番茄工作法的核心要点。",
+    "红烧肉的家常做法是什么？",
+    "为什么天空在白天是蓝色的？",
+    "帮我起三个科技创业公司的名字。",
+    "什么是复利？用生活中的例子说明。",
+    "列举五个提高工作效率的小技巧。",
+]
 
 
 def parse_args() -> argparse.Namespace:
@@ -40,7 +61,15 @@ def parse_args() -> argparse.Namespace:
         "--model", default="claude-sonnet-4-6", help="模型名，默认 claude-sonnet-4-6。"
     )
     parser.add_argument(
-        "--prompt", default="你好", help="用户消息内容，默认：你好。"
+        "--prompt",
+        default=None,
+        help="固定用户消息内容；不传则每次请求从内置提示词池随机选取，模拟真实场景。",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="随机种子，用于复现随机提示词序列（默认不固定）。",
     )
     parser.add_argument(
         "--system", default="你是一个有用的助手", help="system 提示词。"
@@ -80,12 +109,12 @@ def messages_url(url: str) -> str:
     return url + "/v1/messages"
 
 
-def build_request(args: argparse.Namespace) -> urllib.request.Request:
+def build_request(args: argparse.Namespace, prompt: str) -> urllib.request.Request:
     payload = {
         "model": args.model,
         "max_tokens": args.max_tokens,
         "system": args.system,
-        "messages": [{"role": "user", "content": args.prompt}],
+        "messages": [{"role": "user", "content": prompt}],
         "stream": args.stream,
     }
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -101,10 +130,17 @@ def build_request(args: argparse.Namespace) -> urllib.request.Request:
     )
 
 
-def run_once(args: argparse.Namespace) -> dict:
+def run_once(args: argparse.Namespace, prompt: str) -> dict:
     """执行单次请求，返回延时指标 dict。"""
-    req = build_request(args)
-    result = {"ttft": None, "total": None, "ok": False, "text": "", "error": None}
+    req = build_request(args, prompt)
+    result = {
+        "ttft": None,
+        "total": None,
+        "ok": False,
+        "text": "",
+        "error": None,
+        "prompt": prompt,
+    }
 
     start = time.perf_counter()
     try:
@@ -182,23 +218,30 @@ def main() -> int:
         print("FAIL: 缺少 API Key，使用 --sk 或设置环境变量 CLAUDE_API_KEY。")
         return 2
 
+    if args.seed is not None:
+        random.seed(args.seed)
+
+    prompt_mode = "固定" if args.prompt else f"随机池({len(PROMPT_POOL)})"
     print(f"目标: {messages_url(args.url)}")
-    print(f"模型: {args.model}  流式: {args.stream}  次数: {args.runs}")
+    print(f"模型: {args.model}  流式: {args.stream}  次数: {args.runs}  提示词: {prompt_mode}")
     print("-" * 60)
 
     totals, ttfts = [], []
     fail_count = 0
     for i in range(1, args.runs + 1):
-        r = run_once(args)
+        prompt = args.prompt if args.prompt else random.choice(PROMPT_POOL)
+        r = run_once(args, prompt)
+        prompt_preview = prompt.replace("\n", " ")[:20]
         if not r["ok"]:
             fail_count += 1
-            print(f"[{i}/{args.runs}] 失败: {r['error']}")
+            print(f"[{i}/{args.runs}] 失败: {r['error']}  «{prompt_preview}»")
         else:
             totals.append(r["total"])
             line = f"[{i}/{args.runs}] 总耗时={r['total']:.3f}s"
             if r["ttft"] is not None:
                 ttfts.append(r["ttft"])
                 line += f"  TTFT={r['ttft']:.3f}s"
+            line += f"  «{prompt_preview}»"
             print(line)
             if args.verbose:
                 preview = r["text"].replace("\n", " ")[:120]
