@@ -17,10 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React from 'react';
-import { Tag, Space, Skeleton } from '@douyinfe/semi-ui';
+import React, { useState } from 'react';
+import { Tag, Space, Skeleton, Button } from '@douyinfe/semi-ui';
+import { IconChevronDown, IconChevronUp } from '@douyinfe/semi-icons';
 import { renderQuota } from '../../../helpers';
 import CompactModeToggle from '../../common/ui/CompactModeToggle';
+import LogStatCards from './LogStatCards';
 import { useMinimumLoadingTime } from '../../../hooks/common/useMinimumLoadingTime';
 
 const LogsActions = ({
@@ -33,6 +35,8 @@ const LogsActions = ({
 }) => {
   const showSkeleton = useMinimumLoadingTime(loadingStat);
   const needSkeleton = !showStat || showSkeleton;
+  // 三卡详细统计默认收起，不持久化。
+  const [showCards, setShowCards] = useState(false);
 
   // 用时(秒)：直接保留 1 位小数。
   const fmtSec = (v) => `${(Number(v) || 0).toFixed(1)}s`;
@@ -48,6 +52,7 @@ const LogsActions = ({
   );
 
   return (
+   <div className='flex flex-col gap-2 w-full'>
     <div className='flex flex-col md:flex-row justify-between items-start md:items-center gap-2 w-full'>
       <Skeleton loading={needSkeleton} active placeholder={placeholder}>
         <Space>
@@ -112,12 +117,28 @@ const LogsActions = ({
         </Space>
       </Skeleton>
 
-      <CompactModeToggle
-        compactMode={compactMode}
-        setCompactMode={setCompactMode}
-        t={t}
-      />
+      <Space>
+        <Button
+          size='small'
+          theme='light'
+          type='tertiary'
+          icon={showCards ? <IconChevronUp /> : <IconChevronDown />}
+          onClick={() => setShowCards((v) => !v)}
+        >
+          {showCards ? t('收起详细') : t('详细统计')}
+        </Button>
+        <CompactModeToggle
+          compactMode={compactMode}
+          setCompactMode={setCompactMode}
+          t={t}
+        />
+      </Space>
     </div>
+
+    {showCards && !needSkeleton && (
+      <LogStatCards stat={stat} t={t} fmtSec={fmtSec} fmtFrt={fmtFrt} />
+    )}
+   </div>
   );
 };
 

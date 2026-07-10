@@ -1,5 +1,10 @@
 {
   "translation": {
+    "耗时": "Duration",
+    "访问次数": "Requests",
+    "详细统计": "Details",
+    "收起详细": "Collapse",
+    "错误码分布": "Error Codes",
     "管理员策略": "Admin Policy",
     "仅管理员可见：该密钥的速率限制与渠道绑定": "Admin-only: rate limit and channel binding for this key",
     "RPM 限制（每个密钥）": "RPM Limit (per token)",
