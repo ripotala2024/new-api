@@ -109,6 +109,17 @@ export const useLogsData = () => {
     frt_avg: 0,
     frt_min: 0,
     frt_max: 0,
+    total: 0,
+    success_count: 0,
+    failed_count: 0,
+    unknown_count: 0,
+    error_codes: [],
+    use_time_p50: 0,
+    use_time_p95: 0,
+    use_time_p99: 0,
+    frt_p50: 0,
+    frt_p95: 0,
+    frt_p99: 0,
   });
 
   // Form state
