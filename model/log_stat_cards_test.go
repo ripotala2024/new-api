@@ -91,7 +91,7 @@ func TestSumUsedQuota_PercentileDegradeNonPG(t *testing.T) {
 	assert.Zero(t, stat.FrtP50)
 }
 
-// TestSumUsedQuota_VisitCountsEmptySafe 无数据时计数全 0、错误码空。
+// TestSumUsedQuota_VisitCountsEmptySafe 无数据时计数全 0、错误码空、直方图桶全 0。
 func TestSumUsedQuota_VisitCountsEmptySafe(t *testing.T) {
 	setupLogTestDB(t)
 	stat, err := SumUsedQuota(LogTypeConsume, 0, 0, "", "", "", 0, "", "")
@@ -99,4 +99,50 @@ func TestSumUsedQuota_VisitCountsEmptySafe(t *testing.T) {
 	assert.Zero(t, stat.Total)
 	assert.Zero(t, stat.SuccessCount)
 	assert.Empty(t, stat.ErrorCodes)
+	require.Len(t, stat.UseTimeHist, len(statHistUpperBoundsSec)+1, "桶数=边界数+1")
+	for _, v := range stat.UseTimeHist {
+		assert.Zero(t, v, "空数据桶应为 0")
+	}
+}
+
+// TestSumUsedQuota_UseTimeHistogram 验证耗时直方图分桶：跨库通用（此处 SQLite）。
+// 桶：<1 / 1-2 / 2-4 / 4-8 / 8-16 / 16-32 / 32-64 / ≥64（左闭右开）。
+func TestSumUsedQuota_UseTimeHistogram(t *testing.T) {
+	setupLogTestDB(t)
+
+	// 每个用时精心落入不同桶：0(b0),1(b1),3(b2),5(b3),10(b4),20(b5),40(b6),100(b7),再补一个 1(b1)。
+	useTimes := []int{0, 1, 3, 5, 10, 20, 40, 100, 1}
+	for _, ut := range useTimes {
+		require.NoError(t, createLog(&Log{UserId: 1, Type: LogTypeConsume, ModelName: "m", UseTime: ut}))
+	}
+
+	stat, err := SumUsedQuota(LogTypeConsume, 0, 0, "", "", "", 0, "", "")
+	require.NoError(t, err)
+	require.Len(t, stat.UseTimeHist, 8)
+	want := []int{1, 2, 1, 1, 1, 1, 1, 1} // b1 有两条(用时=1 两次)
+	assert.Equal(t, want, stat.UseTimeHist, "各桶计数应精确匹配")
+	// 桶计数之和 == 总消费日志数。
+	sum := 0
+	for _, v := range stat.UseTimeHist {
+		sum += v
+	}
+	assert.Equal(t, len(useTimes), sum, "桶计数之和=样本数")
+}
+
+// TestBuildHistBucketExprs 验证桶表达式数量与边界条件（纯字符串构造，无 DB）。
+func TestBuildHistBucketExprs(t *testing.T) {
+	exprs := buildHistBucketExprs("use_time")
+	require.Len(t, exprs, len(statHistUpperBoundsSec)+1)
+	assert.Contains(t, exprs[0], "use_time < 1", "首桶为 <1")
+	assert.Contains(t, exprs[len(exprs)-1], "use_time >= 64", "末桶为 ≥64")
+}
+
+// TestToInt 验证 map scan 数值归一化覆盖各驱动返回类型。
+func TestToInt(t *testing.T) {
+	assert.Equal(t, 5, toInt(int64(5)))
+	assert.Equal(t, 5, toInt(5))
+	assert.Equal(t, 5, toInt(float64(5)))
+	assert.Equal(t, 5, toInt([]byte("5")))
+	assert.Equal(t, 5, toInt("5"))
+	assert.Equal(t, 0, toInt(nil))
 }

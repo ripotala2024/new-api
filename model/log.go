@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -746,6 +747,9 @@ type Stat struct {
 	FrtP50 float64 `json:"frt_p50"`
 	FrtP95 float64 `json:"frt_p95"`
 	FrtP99 float64 `json:"frt_p99"`
+	// 耗时/首字分布直方图（各桶计数，桶边界见 statHistBucketsSec）。四库通用。
+	UseTimeHist []int `json:"use_time_hist" gorm:"-"`
+	FrtHist     []int `json:"frt_hist" gorm:"-"`
 }
 
 // ErrorCodeStat 错误码分布项：HTTP 状态码 -> 出现次数。
@@ -757,19 +761,15 @@ type ErrorCodeStat struct {
 // errorCodeTopN 错误码分布最多返回的条目数。
 const errorCodeTopN = 5
 
+// statHistUpperBoundsSec 直方图桶的上界（秒，左闭右开）。最后一桶为 [64s, +∞)。
+// 桶含义：<1 / 1-2 / 2-4 / 4-8 / 8-16 / 16-32 / 32-64 / ≥64（共 8 桶）。
+var statHistUpperBoundsSec = []float64{1, 2, 4, 8, 16, 32, 64}
+
 // buildFrtExprs 构建跨数据库兼容的首字（Other.frt，毫秒）聚合表达式。
 // 参照 buildRankingCacheExprs 的方言分支：PostgreSQL / MySQL / 其余（SQLite，
 // ClickHouse 同现有约定落入此分支）。仅在 other 非空 JSON 时提取，避免解析报错。
 func buildFrtExprs() (avgExpr, minExpr, maxExpr string) {
-	var extract string
-	if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
-		extract = `CAST(other::json->>'frt' AS DOUBLE PRECISION)`
-	} else if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
-		extract = `CAST(JSON_EXTRACT(other, '$.frt') AS DECIMAL(20,3))`
-	} else {
-		// SQLite / ClickHouse
-		extract = `CAST(json_extract(other, '$.frt') AS REAL)`
-	}
+	extract := frtRawExtractExpr()
 	guard := func(inner string) string {
 		return fmt.Sprintf(`CASE WHEN other != '' AND other != '{}' THEN %s END`, inner)
 	}
@@ -777,6 +777,17 @@ func buildFrtExprs() (avgExpr, minExpr, maxExpr string) {
 	minExpr = fmt.Sprintf(`COALESCE(MIN(%s), 0)`, guard(extract))
 	maxExpr = fmt.Sprintf(`COALESCE(MAX(%s), 0)`, guard(extract))
 	return
+}
+
+// frtRawExtractExpr 返回跨库的 Other.frt（毫秒）原始提取表达式（不含空值 guard）。
+func frtRawExtractExpr() string {
+	if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
+		return `CAST(other::json->>'frt' AS DOUBLE PRECISION)`
+	} else if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
+		return `CAST(JSON_EXTRACT(other, '$.frt') AS DECIMAL(20,3))`
+	}
+	// SQLite / ClickHouse
+	return `CAST(json_extract(other, '$.frt') AS REAL)`
 }
 
 // buildStatusCodeExtractExpr 构建跨库的 Other.status_code 提取表达式（整数）。
@@ -926,6 +937,92 @@ func sumPercentiles(stat *Stat, logType int, startTimestamp, endTimestamp int64,
 	return nil
 }
 
+// buildHistBucketExprs 基于 valueExpr（秒）生成各桶的 SUM(CASE...) 计数表达式列表。
+// 桶边界取自 statHistUpperBoundsSec，最后追加 [maxBound, +∞) 桶。四库通用。
+func buildHistBucketExprs(valueExpr string) []string {
+	exprs := make([]string, 0, len(statHistUpperBoundsSec)+1)
+	var lo float64
+	for i, hi := range statHistUpperBoundsSec {
+		var cond string
+		if i == 0 {
+			cond = fmt.Sprintf("%s < %g", valueExpr, hi)
+		} else {
+			cond = fmt.Sprintf("%s >= %g AND %s < %g", valueExpr, lo, valueExpr, hi)
+		}
+		exprs = append(exprs, fmt.Sprintf("COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0) b%d", cond, i))
+		lo = hi
+	}
+	last := len(statHistUpperBoundsSec)
+	exprs = append(exprs, fmt.Sprintf("COALESCE(SUM(CASE WHEN %s >= %g THEN 1 ELSE 0 END), 0) b%d", valueExpr, lo, last))
+	return exprs
+}
+
+// scanHistRow 把单行桶计数 Scan 为 []int（列名 b0..bN）。
+func scanHistRow(tx *gorm.DB) ([]int, error) {
+	n := len(statHistUpperBoundsSec) + 1
+	dest := make(map[string]interface{}, n)
+	if err := tx.Scan(dest).Error; err != nil {
+		return nil, err
+	}
+	out := make([]int, n)
+	for i := 0; i < n; i++ {
+		out[i] = toInt(dest[fmt.Sprintf("b%d", i)])
+	}
+	return out, nil
+}
+
+// toInt 把 GORM map scan 出的数值（可能是 int64/float64/[]byte）统一转 int。
+func toInt(v interface{}) int {
+	switch x := v.(type) {
+	case int64:
+		return int(x)
+	case int:
+		return x
+	case float64:
+		return int(x)
+	case []byte:
+		n, _ := strconv.Atoi(string(x))
+		return n
+	case string:
+		n, _ := strconv.Atoi(x)
+		return n
+	}
+	return 0
+}
+
+// sumLatencyHistograms 计算耗时（use_time 秒）与首字（frt 毫秒→秒）分布直方图。四库通用。
+func sumLatencyHistograms(stat *Stat, logType int, startTimestamp, endTimestamp int64,
+	modelName, username, tokenName string, channel int, group string, streamStatus string) error {
+	effType := logType
+	if logType == LogTypeUnknown {
+		effType = LogTypeConsume
+	}
+	// 耗时直方图（秒）：与 Tag 行 use_time 同口径（受 type 过滤）。
+	utQ := LOG_DB.Table("logs").Select(strings.Join(buildHistBucketExprs("use_time"), ", ")).
+		Where("type = ?", effType)
+	utQ = applyStreamStatusFilter(utQ, "other", streamStatus)
+	var err error
+	if utQ, err = applyStatScopeFilters(utQ, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group); err != nil {
+		return err
+	}
+	if stat.UseTimeHist, err = scanHistRow(utQ); err != nil {
+		return err
+	}
+	// 首字直方图（frt 毫秒 → 秒）：仅流式且写入 frt 的日志。
+	frtSecExpr := fmt.Sprintf("(%s) / 1000.0", frtRawExtractExpr())
+	frtQ := LOG_DB.Table("logs").Select(strings.Join(buildHistBucketExprs(frtSecExpr), ", ")).
+		Where("is_stream = ?", true).
+		Where("other != '' AND other != '{}'")
+	frtQ = applyStreamStatusFilter(frtQ, "other", streamStatus)
+	if frtQ, err = applyStatScopeFilters(frtQ, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group); err != nil {
+		return err
+	}
+	if stat.FrtHist, err = scanHistRow(frtQ); err != nil {
+		return err
+	}
+	return nil
+}
+
 func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, streamStatus string) (stat Stat, err error) {
 	// 主查询：消耗额度 + 用时(秒)平均/最小/最大。用时基于独立列 use_time，四库通用。
 	tx := LOG_DB.Table("logs").Select(
@@ -1031,6 +1128,11 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	// 百分位（PG-only，非 PG 降级为 0）。
 	if err := sumPercentiles(&stat, logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, streamStatus); err != nil {
 		common.SysError("failed to query percentiles: " + err.Error())
+		return stat, errors.New("查询统计数据失败")
+	}
+	// 耗时/首字分布直方图（四库通用）。
+	if err := sumLatencyHistograms(&stat, logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, streamStatus); err != nil {
+		common.SysError("failed to query latency histograms: " + err.Error())
 		return stat, errors.New("查询统计数据失败")
 	}
 

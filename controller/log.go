@@ -179,6 +179,8 @@ func GetLogsStat(c *gin.Context) {
 			"frt_p50":       stat.FrtP50,
 			"frt_p95":       stat.FrtP95,
 			"frt_p99":       stat.FrtP99,
+			"use_time_hist": stat.UseTimeHist,
+			"frt_hist":      stat.FrtHist,
 		},
 	})
 	return
@@ -224,6 +226,8 @@ func GetLogsSelfStat(c *gin.Context) {
 			"frt_p50":       quotaNum.FrtP50,
 			"frt_p95":       quotaNum.FrtP95,
 			"frt_p99":       quotaNum.FrtP99,
+			"use_time_hist": quotaNum.UseTimeHist,
+			"frt_hist":      quotaNum.FrtHist,
 			//"token": tokenNum,
 		},
 	})
