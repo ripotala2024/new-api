@@ -120,6 +120,8 @@ export const useLogsData = () => {
     frt_p50: 0,
     frt_p95: 0,
     frt_p99: 0,
+    use_time_hist: [],
+    frt_hist: [],
   });
 
   // Form state

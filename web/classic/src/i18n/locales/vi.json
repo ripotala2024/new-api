@@ -1,6 +1,6 @@
 {
   "translation": {
-    "耗时": "Thời gian",
+    "耗时": "Thời gian đã trôi qua",
     "访问次数": "Số lần truy cập",
     "详细统计": "Thống kê chi tiết",
     "收起详细": "Thu gọn",
@@ -3078,7 +3078,6 @@
     "翻译": "Dịch",
     "翻转": "Lật",
     "老密码": "Mật khẩu cũ",
-    "耗时": "Thời gian đã trôi qua",
     "聊天": "Trò chuyện",
     "聊天会话管理": "Quản lý phiên trò chuyện",
     "聊天区域": "Khu vực trò chuyện",
@@ -4266,6 +4265,10 @@
     "首字": "Ký tự đầu",
     "平均": "TB",
     "最小": "Nhỏ nhất",
-    "最大": "Lớn nhất"
+    "最大": "Lớn nhất",
+    "其它": "Khác",
+    "耗时分布": "Phân bố thời lượng",
+    "首字时间分布": "Phân bố thời gian token đầu",
+    "样本": "Mẫu"
   }
 }

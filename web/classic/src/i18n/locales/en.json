@@ -3998,6 +3998,10 @@
     "首字": "First Token",
     "平均": "Avg",
     "最小": "Min",
-    "最大": "Max"
+    "最大": "Max",
+    "其它": "Other",
+    "耗时分布": "Duration Distribution",
+    "首字时间分布": "First Token Distribution",
+    "样本": "Samples"
   }
 }

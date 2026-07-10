@@ -19,6 +19,44 @@ For commercial licensing, please contact support@quantumnous.com
 
 import React from 'react';
 
+// 直方图桶标签，需与后端 statHistUpperBoundsSec 一一对应（8 桶）。
+const HIST_LABELS = ['<1s', '1-2s', '2-4s', '4-8s', '8-16s', '16-32s', '32-64s', '≥64s'];
+
+// LatencyHistogram 扁平分布直方图：柱顶直接显示百分比，无需 hover。
+const LatencyHistogram = ({ hist, color, title, t }) => {
+  const data = Array.isArray(hist) ? hist : [];
+  const sample = data.reduce((a, b) => a + (Number(b) || 0), 0);
+  if (sample <= 0) return null;
+  const max = Math.max(...data.map((v) => Number(v) || 0), 1);
+  return (
+    <div style={{ marginTop: 10, paddingTop: 9, borderTop: '1px dashed var(--semi-color-border)' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--semi-color-text-2)', marginBottom: 6 }}>
+        <span>{title}</span>
+        <span>{t('样本')} {sample.toLocaleString()}</span>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 4, height: 46 }}>
+        {data.map((v, i) => {
+          const n = Number(v) || 0;
+          const pctVal = (n / sample) * 100;
+          return (
+            <div key={i} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', height: '100%', justifyContent: 'flex-end' }}>
+              <span style={{ fontSize: 9, fontWeight: 600, color: n > 0 ? 'var(--semi-color-text-1)' : 'transparent', lineHeight: 1.1, marginBottom: 2 }}>
+                {n > 0 ? `${pctVal.toFixed(0)}%` : '0'}
+              </span>
+              <div style={{ width: '100%', height: `${(n / max) * 100}%`, minHeight: n > 0 ? 3 : 0, background: color, borderRadius: '3px 3px 0 0', transition: 'height .2s' }} />
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ display: 'flex', gap: 4, marginTop: 3 }}>
+        {HIST_LABELS.map((lb, i) => (
+          <span key={i} style={{ flex: 1, textAlign: 'center', fontSize: 8.5, color: 'var(--semi-color-text-2)', whiteSpace: 'nowrap' }}>{lb}</span>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 // 三张详细统计卡：访问次数 / 耗时 / 首字。数据来自 /api/log/stat 扩展字段。
 const LogStatCards = ({ stat, t, fmtSec, fmtFrt }) => {
   const total = Number(stat.total) || 0;
@@ -73,7 +111,7 @@ const LogStatCards = ({ stat, t, fmtSec, fmtFrt }) => {
           {[
             [t('成功'), success, 'var(--semi-color-success)'],
             [t('失败'), failed, 'var(--semi-color-danger)'],
-            [t('未知'), unknown, 'var(--semi-color-tertiary)'],
+            [t('其它'), unknown, 'var(--semi-color-tertiary)'],
           ].map(([name, val, c]) => (
             <div key={name} style={{ display: 'flex', alignItems: 'center' }}>
               <span style={sq(c)} />
@@ -128,6 +166,7 @@ const LogStatCards = ({ stat, t, fmtSec, fmtFrt }) => {
             </div>
           ))}
         </div>
+        <LatencyHistogram hist={stat.use_time_hist} color='#0ea5e9' title={t('耗时分布')} t={t} />
       </div>
 
       {/* 卡片3：首字（毫秒→秒） */}
@@ -151,6 +190,7 @@ const LogStatCards = ({ stat, t, fmtSec, fmtFrt }) => {
             </div>
           ))}
         </div>
+        <LatencyHistogram hist={stat.frt_hist} color='#8b5cf6' title={t('首字时间分布')} t={t} />
       </div>
     </div>
   );

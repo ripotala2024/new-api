@@ -3732,6 +3732,10 @@
     "首字": "Premier jeton",
     "平均": "Moy",
     "最小": "Min",
-    "最大": "Max"
+    "最大": "Max",
+    "其它": "Autre",
+    "耗时分布": "Distribution de durée",
+    "首字时间分布": "Distribution du premier token",
+    "样本": "Échantillons"
   }
 }
