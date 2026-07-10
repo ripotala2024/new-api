@@ -159,9 +159,15 @@ func GetLogsStat(c *gin.Context) {
 		"success": true,
 		"message": "",
 		"data": gin.H{
-			"quota": stat.Quota,
-			"rpm":   stat.Rpm,
-			"tpm":   stat.Tpm,
+			"quota":        stat.Quota,
+			"rpm":          stat.Rpm,
+			"tpm":          stat.Tpm,
+			"use_time_avg": stat.UseTimeAvg,
+			"use_time_min": stat.UseTimeMin,
+			"use_time_max": stat.UseTimeMax,
+			"frt_avg":      stat.FrtAvg,
+			"frt_min":      stat.FrtMin,
+			"frt_max":      stat.FrtMax,
 		},
 	})
 	return
@@ -187,9 +193,15 @@ func GetLogsSelfStat(c *gin.Context) {
 		"success": true,
 		"message": "",
 		"data": gin.H{
-			"quota": quotaNum.Quota,
-			"rpm":   quotaNum.Rpm,
-			"tpm":   quotaNum.Tpm,
+			"quota":        quotaNum.Quota,
+			"rpm":          quotaNum.Rpm,
+			"tpm":          quotaNum.Tpm,
+			"use_time_avg": quotaNum.UseTimeAvg,
+			"use_time_min": quotaNum.UseTimeMin,
+			"use_time_max": quotaNum.UseTimeMax,
+			"frt_avg":      quotaNum.FrtAvg,
+			"frt_min":      quotaNum.FrtMin,
+			"frt_max":      quotaNum.FrtMax,
 			//"token": tokenNum,
 		},
 	})
