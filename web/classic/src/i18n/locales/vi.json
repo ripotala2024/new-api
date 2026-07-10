@@ -1,5 +1,10 @@
 {
   "translation": {
+    "耗时": "Thời gian",
+    "访问次数": "Số lần truy cập",
+    "详细统计": "Thống kê chi tiết",
+    "收起详细": "Thu gọn",
+    "错误码分布": "Phân bố mã lỗi",
     "管理员策略": "Admin Policy",
     "仅管理员可见：该密钥的速率限制与渠道绑定": "Admin-only: rate limit and channel binding for this key",
     "RPM 限制（每个密钥）": "RPM Limit (per token)",

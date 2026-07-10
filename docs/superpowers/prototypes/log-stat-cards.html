@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>日志统计三卡原型 · new-api</title>
+<style>
+:root{
+  --blue:#2f6bff; --green:#22c55e; --red:#ef4444; --gray:#94a3b8;
+  --ink:#1e293b; --sub:#64748b; --line:#eef1f6; --bg:#f5f7fb;
+  --shadow:0 2px 12px rgba(15,23,42,.06);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+  background:var(--bg);color:var(--ink);padding:28px;line-height:1.5}
+.toolbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px}
+.toolbar h1{font-size:16px;font-weight:600}
+.toolbar .toggle{font-size:13px;color:var(--sub);background:#fff;border:1px solid var(--line);
+  padding:6px 12px;border-radius:8px;box-shadow:var(--shadow)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.card{background:#fff;border-radius:12px;padding:13px 15px;box-shadow:var(--shadow);
+  border:1px solid var(--line)}
+.card .head{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--sub);margin-bottom:6px}
+.card .head .dot{width:7px;height:7px;border-radius:50%}
+.card .big{font-size:22px;font-weight:700;letter-spacing:-.3px}
+.card .big small{font-size:12px;font-weight:500;color:var(--sub);margin-left:3px}
+/* 分节标题 */
+.section-label{font-size:12px;color:var(--sub);font-weight:600;margin:6px 0 10px;
+  display:flex;align-items:center;gap:8px}
+.section-label::after{content:"";flex:1;height:1px;background:var(--line);order:9}
+.collapse-btn{font-size:12px;color:var(--blue);background:#eef4ff;border:1px solid #d6e4ff;
+  border-radius:7px;padding:4px 10px;cursor:pointer;font-weight:600;white-space:nowrap}
+.collapse-btn:hover{background:#e0ecff}
+/* 当前效果：Semi 风格 Tag 横条 */
+.tagbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:16px}
+.tagbar .collapse-btn{margin-left:auto}
+.stag{font-size:12.5px;font-weight:500;padding:7px 11px;border-radius:8px;
+  box-shadow:var(--shadow);white-space:nowrap}
+.stag.blue{background:#e8f2ff;color:#0052d9}
+.stag.pink{background:#ffe8f1;color:#d1428a}
+.stag.white{background:#fff;color:#4b5563;border:1px solid #e5e7eb;box-shadow:var(--shadow)}
+.stag.cyan{background:#e0f7fa;color:#0891b2}
+.stag.purple{background:#f3e8ff;color:#7c3aed}
+/* 访问次数卡：占比条 + 三行图例 */
+.bar{display:flex;height:7px;border-radius:5px;overflow:hidden;margin:10px 0 9px}
+.bar i{display:block;height:100%}
+.legend{display:flex;flex-direction:column;gap:5px}
+.legend .row{display:flex;align-items:center;font-size:12.5px}
+.legend .row .dot{width:9px;height:9px;border-radius:3px;margin-right:8px}
+.legend .row .name{color:var(--sub)}
+.legend .row .val{margin-left:auto;font-weight:600}
+.legend .row .pct{color:var(--sub);width:52px;text-align:right;font-variant-numeric:tabular-nums}
+/* 错误码分布 */
+.codes{margin-top:10px;padding-top:9px;border-top:1px dashed var(--line)}
+.codes .t{font-size:11px;color:var(--sub);margin-bottom:6px}
+.codes .tags{display:flex;flex-wrap:wrap;gap:6px}
+.codes .tag{font-size:12px;font-weight:600;background:#fef2f2;color:#dc2626;
+  border:1px solid #fee2e2;border-radius:6px;padding:3px 8px;font-variant-numeric:tabular-nums}
+.codes .tag.warn{background:#fff7ed;color:#ea580c;border-color:#fed7aa}
+/* 耗时/首字卡：min-max 副行 + 百分位 */
+.metric-sub{display:flex;gap:16px;font-size:13px;color:var(--sub);margin-top:6px}
+.metric-sub b{color:var(--ink);font-weight:600}
+.pcts{display:flex;gap:6px;margin-top:10px;padding-top:9px;border-top:1px dashed var(--line)}
+.pcts .p{flex:1;text-align:center;background:var(--bg);border-radius:7px;padding:5px 3px}
+.pcts .p .k{font-size:10px;color:var(--sub);letter-spacing:.5px}
+.pcts .p .v{font-size:14px;font-weight:700;margin-top:1px;font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <h1>调用日志</h1>
+  <span class="toggle">紧凑模式 ▢</span>
+</div>
+<!-- 常驻 Tag 行 + 展开按钮 -->
+<div class="tagbar">
+  <span class="stag blue">消耗额度: $12.34</span>
+  <span class="stag pink">RPM: 42</span>
+  <span class="stag white">TPM: 18,730</span>
+  <span class="stag cyan">用时: 平均 18.1s / 最小 0.4s / 最大 126.7s</span>
+  <span class="stag purple">首字: 平均 1.4s / 最小 0.2s / 最大 9.8s</span>
+  <button id="toggleBtn" class="collapse-btn" onclick="toggleStat()">详细统计 ▼</button>
+</div>
+<!-- 三卡：默认收起 -->
+<div id="statGrid" class="grid" style="display:none">
+<!-- 卡片1：访问次数 -->
+<div class="card">
+  <div class="head"><span class="dot" style="background:var(--blue)"></span>访问次数</div>
+  <div class="big">3,306</div>
+  <div class="bar">
+    <i style="background:var(--green);width:97.8%"></i>
+    <i style="background:var(--red);width:2.1%"></i>
+    <i style="background:var(--gray);width:0.1%"></i>
+  </div>
+  <div class="legend">
+    <div class="row"><span class="dot" style="background:var(--green)"></span>
+      <span class="name">成功</span><span class="val">3,232</span><span class="pct">97.8%</span></div>
+    <div class="row"><span class="dot" style="background:var(--red)"></span>
+      <span class="name">失败</span><span class="val">71</span><span class="pct">2.1%</span></div>
+    <div class="row"><span class="dot" style="background:var(--gray)"></span>
+      <span class="name">未知</span><span class="val">3</span><span class="pct">0.1%</span></div>
+  </div>
+  <div class="codes">
+    <div class="t">错误码分布</div>
+    <div class="tags">
+      <span class="tag">499 × 58</span>
+      <span class="tag warn">503 × 11</span>
+      <span class="tag warn">429 × 2</span>
+    </div>
+  </div>
+</div>
+<!-- 卡片2：耗时 -->
+<div class="card">
+  <div class="head"><span class="dot" style="background:#0ea5e9"></span>耗时</div>
+  <div class="big">18.1<small>s 平均</small></div>
+  <div class="metric-sub"><span>最小 <b>0.4s</b></span><span>最大 <b>126.7s</b></span></div>
+  <div class="pcts">
+    <div class="p"><div class="k">P50</div><div class="v">12.3s</div></div>
+    <div class="p"><div class="k">P95</div><div class="v">47.9s</div></div>
+    <div class="p"><div class="k">P99</div><div class="v">88.2s</div></div>
+  </div>
+</div>
+<!-- 卡片3：首字 -->
+<div class="card">
+  <div class="head"><span class="dot" style="background:#8b5cf6"></span>首字</div>
+  <div class="big">1.4<small>s 平均</small></div>
+  <div class="metric-sub"><span>最小 <b>0.2s</b></span><span>最大 <b>9.8s</b></span></div>
+  <div class="pcts">
+    <div class="p"><div class="k">P50</div><div class="v">0.9s</div></div>
+    <div class="p"><div class="k">P95</div><div class="v">3.7s</div></div>
+    <div class="p"><div class="k">P99</div><div class="v">6.1s</div></div>
+  </div>
+</div>
+</div>
+<script>
+function toggleStat(){
+  var grid=document.getElementById('statGrid');
+  var btn=document.getElementById('toggleBtn');
+  var collapsed=grid.style.display==='none';
+  if(collapsed){grid.style.display='grid';btn.textContent='收起详细 ▲';}
+  else{grid.style.display='none';btn.textContent='详细统计 ▼';}
+}
+</script>
+</body>
+</html>

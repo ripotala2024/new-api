@@ -729,7 +729,33 @@ type Stat struct {
 	FrtAvg float64 `json:"frt_avg"`
 	FrtMin int     `json:"frt_min"`
 	FrtMax int     `json:"frt_max"`
+	// 访问次数（全量合算，脱钩 type 下拉筛选，但保留 time/user/model/channel/group 等）：
+	// 成功=消费日志(type=2)，失败=错误日志(type=5)，未知=其余全部 type。
+	Total        int `json:"total"`
+	SuccessCount int `json:"success_count"`
+	FailedCount  int `json:"failed_count"`
+	UnknownCount int `json:"unknown_count"`
+	// 错误码分布：仅错误日志(type=5)，按 Other.status_code 分组计数、降序，取前 N。
+	// gorm:"-" 使标量聚合查询 Scan(&stat) 时忽略此切片字段，单独通过 sumErrorCodes 填充。
+	ErrorCodes []ErrorCodeStat `json:"error_codes" gorm:"-"`
+	// 用时百分位（秒）。PG 原生 percentile_cont；非 PG 降级为 0。
+	UseTimeP50 float64 `json:"use_time_p50"`
+	UseTimeP95 float64 `json:"use_time_p95"`
+	UseTimeP99 float64 `json:"use_time_p99"`
+	// 首字百分位（毫秒）。PG 原生 percentile_cont；非 PG 降级为 0。
+	FrtP50 float64 `json:"frt_p50"`
+	FrtP95 float64 `json:"frt_p95"`
+	FrtP99 float64 `json:"frt_p99"`
 }
+
+// ErrorCodeStat 错误码分布项：HTTP 状态码 -> 出现次数。
+type ErrorCodeStat struct {
+	Code  int `json:"code"`
+	Count int `json:"count"`
+}
+
+// errorCodeTopN 错误码分布最多返回的条目数。
+const errorCodeTopN = 5
 
 // buildFrtExprs 构建跨数据库兼容的首字（Other.frt，毫秒）聚合表达式。
 // 参照 buildRankingCacheExprs 的方言分支：PostgreSQL / MySQL / 其余（SQLite，
@@ -751,6 +777,152 @@ func buildFrtExprs() (avgExpr, minExpr, maxExpr string) {
 	minExpr = fmt.Sprintf(`COALESCE(MIN(%s), 0)`, guard(extract))
 	maxExpr = fmt.Sprintf(`COALESCE(MAX(%s), 0)`, guard(extract))
 	return
+}
+
+// buildStatusCodeExtractExpr 构建跨库的 Other.status_code 提取表达式（整数）。
+// 方言分支同 buildFrtExprs；仅在 other 非空 JSON 时提取。
+func buildStatusCodeExtractExpr() string {
+	var extract string
+	if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
+		extract = `CAST(other::json->>'status_code' AS INTEGER)`
+	} else if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
+		extract = `CAST(JSON_EXTRACT(other, '$.status_code') AS SIGNED)`
+	} else {
+		extract = `CAST(json_extract(other, '$.status_code') AS INTEGER)`
+	}
+	return fmt.Sprintf(`CASE WHEN other != '' AND other != '{}' THEN %s END`, extract)
+}
+
+// applyStatScopeFilters 应用访问计数/错误码/百分位共用的筛选：
+// 保留 time/user/model/channel/group，但【脱钩】type 与 streamStatus。
+func applyStatScopeFilters(tx *gorm.DB, startTimestamp, endTimestamp int64,
+	modelName, username, tokenName string, channel int, group string) (*gorm.DB, error) {
+	var err error
+	if tx, err = applyExplicitLogTextFilter(tx, "username", username); err != nil {
+		return nil, err
+	}
+	if tx, err = applyExplicitLogTextFilter(tx, "model_name", modelName); err != nil {
+		return nil, err
+	}
+	if tokenName != "" {
+		tx = tx.Where("token_name = ?", tokenName)
+	}
+	if startTimestamp != 0 {
+		tx = tx.Where("created_at >= ?", startTimestamp)
+	}
+	if endTimestamp != 0 {
+		tx = tx.Where("created_at <= ?", endTimestamp)
+	}
+	if channel != 0 {
+		tx = tx.Where("channel_id = ?", channel)
+	}
+	if group != "" {
+		tx = tx.Where(logGroupCol+" = ?", group)
+	}
+	return tx, nil
+}
+
+// sumVisitCounts 全量合算访问计数（脱钩 type）：成功=type2 / 失败=type5 / 未知=其余。
+func sumVisitCounts(stat *Stat, startTimestamp, endTimestamp int64,
+	modelName, username, tokenName string, channel int, group string) error {
+	q := LOG_DB.Table("logs").Select(fmt.Sprintf(
+		"COUNT(*) total, "+
+			"COALESCE(SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), 0) success_count, "+
+			"COALESCE(SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), 0) failed_count, "+
+			"COALESCE(SUM(CASE WHEN type NOT IN (%d, %d) THEN 1 ELSE 0 END), 0) unknown_count",
+		LogTypeConsume, LogTypeError, LogTypeConsume, LogTypeError))
+	q, err := applyStatScopeFilters(q, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
+	if err != nil {
+		return err
+	}
+	var row struct {
+		Total        int
+		SuccessCount int
+		FailedCount  int
+		UnknownCount int
+	}
+	if err := q.Scan(&row).Error; err != nil {
+		return err
+	}
+	stat.Total = row.Total
+	stat.SuccessCount = row.SuccessCount
+	stat.FailedCount = row.FailedCount
+	stat.UnknownCount = row.UnknownCount
+	return nil
+}
+
+// sumErrorCodes 错误码分布：仅 type=5，按 Other.status_code 分组降序取前 N。
+func sumErrorCodes(startTimestamp, endTimestamp int64,
+	modelName, username, tokenName string, channel int, group string) ([]ErrorCodeStat, error) {
+	codeExpr := buildStatusCodeExtractExpr()
+	q := LOG_DB.Table("logs").
+		Select(fmt.Sprintf("%s AS code, COUNT(*) AS count", codeExpr)).
+		Where("type = ?", LogTypeError)
+	q, err := applyStatScopeFilters(q, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
+	if err != nil {
+		return nil, err
+	}
+	q = q.Group("code").Having("code IS NOT NULL").Order("count DESC").Limit(errorCodeTopN)
+	var rows []ErrorCodeStat
+	if err := q.Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// sumPercentiles PG 原生百分位；非 PG 直接跳过（字段保持 0，前端显示占位符）。
+func sumPercentiles(stat *Stat, logType int, startTimestamp, endTimestamp int64,
+	modelName, username, tokenName string, channel int, group string, streamStatus string) error {
+	if !common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
+		return nil // 非 PG 降级：不计算百分位。
+	}
+	effType := logType
+	if logType == LogTypeUnknown {
+		effType = LogTypeConsume
+	}
+	// 用时百分位（秒）：与 Tag 行 use_time 同口径（受 type 过滤）。
+	utQ := LOG_DB.Table("logs").Select(
+		"COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY use_time), 0) use_time_p50, "+
+			"COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY use_time), 0) use_time_p95, "+
+			"COALESCE(percentile_cont(0.99) WITHIN GROUP (ORDER BY use_time), 0) use_time_p99").
+		Where("type = ?", effType)
+	utQ = applyStreamStatusFilter(utQ, "other", streamStatus)
+	var err error
+	if utQ, err = applyStatScopeFilters(utQ, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group); err != nil {
+		return err
+	}
+	var utRow struct {
+		UseTimeP50 float64
+		UseTimeP95 float64
+		UseTimeP99 float64
+	}
+	if err = utQ.Scan(&utRow).Error; err != nil {
+		return err
+	}
+	stat.UseTimeP50, stat.UseTimeP95, stat.UseTimeP99 = utRow.UseTimeP50, utRow.UseTimeP95, utRow.UseTimeP99
+	// 首字百分位（毫秒）：仅流式且有 frt。
+	frtCol := `CAST(other::json->>'frt' AS DOUBLE PRECISION)`
+	frtQ := LOG_DB.Table("logs").Select(fmt.Sprintf(
+		"COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY %s), 0) frt_p50, "+
+			"COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY %s), 0) frt_p95, "+
+			"COALESCE(percentile_cont(0.99) WITHIN GROUP (ORDER BY %s), 0) frt_p99",
+		frtCol, frtCol, frtCol)).
+		Where("is_stream = ?", true).
+		Where("other != '' AND other != '{}'")
+	frtQ = applyStreamStatusFilter(frtQ, "other", streamStatus)
+	if frtQ, err = applyStatScopeFilters(frtQ, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group); err != nil {
+		return err
+	}
+	var frtRow struct {
+		FrtP50 float64
+		FrtP95 float64
+		FrtP99 float64
+	}
+	if err = frtQ.Scan(&frtRow).Error; err != nil {
+		return err
+	}
+	stat.FrtP50, stat.FrtP95, stat.FrtP99 = frtRow.FrtP50, frtRow.FrtP95, frtRow.FrtP99
+	return nil
 }
 
 func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, streamStatus string) (stat Stat, err error) {
@@ -840,6 +1012,24 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	}
 	if err := frtQuery.Scan(&stat).Error; err != nil {
 		common.SysError("failed to query frt stat: " + err.Error())
+		return stat, errors.New("查询统计数据失败")
+	}
+
+	// 访问次数（全量合算，脱钩 type/streamStatus）。
+	if err := sumVisitCounts(&stat, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group); err != nil {
+		common.SysError("failed to query visit counts: " + err.Error())
+		return stat, errors.New("查询统计数据失败")
+	}
+	// 错误码分布（type=5）。
+	if codes, err := sumErrorCodes(startTimestamp, endTimestamp, modelName, username, tokenName, channel, group); err != nil {
+		common.SysError("failed to query error codes: " + err.Error())
+		return stat, errors.New("查询统计数据失败")
+	} else {
+		stat.ErrorCodes = codes
+	}
+	// 百分位（PG-only，非 PG 降级为 0）。
+	if err := sumPercentiles(&stat, logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, streamStatus); err != nil {
+		common.SysError("failed to query percentiles: " + err.Error())
 		return stat, errors.New("查询统计数据失败")
 	}
 
