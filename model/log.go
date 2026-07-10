@@ -862,7 +862,8 @@ func sumErrorCodes(startTimestamp, endTimestamp int64,
 	if err != nil {
 		return nil, err
 	}
-	q = q.Group("code").Having("code IS NOT NULL").Order("count DESC").Limit(errorCodeTopN)
+	// PG 不允许 HAVING 引用 SELECT 别名，需用完整表达式。
+	q = q.Group(codeExpr).Having(codeExpr + " IS NOT NULL").Order("count DESC").Limit(errorCodeTopN)
 	var rows []ErrorCodeStat
 	if err := q.Scan(&rows).Error; err != nil {
 		return nil, err
