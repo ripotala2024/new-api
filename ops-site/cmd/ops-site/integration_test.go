@@ -44,6 +44,8 @@ func TestBuildDeps_PerNSDBHasTables(t *testing.T) {
 	}
 	// buildDeps 用相对目录 "data" 建库；先切到临时目录避免污染工作区。
 	t.Chdir(t.TempDir())
+	// buildDeps 现要求 OPS_SECRET_KEY ≥32 字节，否则 fail fast。
+	t.Setenv("OPS_SECRET_KEY", testSecretKey)
 	deps, store, err := buildDeps(cfg, featureMigrations())
 	if err != nil {
 		t.Fatalf("buildDeps: %v", err)
