@@ -17,8 +17,9 @@
 用法：
   python ops-dev.py up ops          只启动 ops-site
   python ops-dev.py up main         启动主站前端 + 后端
-  python ops-dev.py up              启动全部（= all）
-  python ops-dev.py down [组/服务]   停止（缺省 all）
+  python ops-dev.py up              缺省只启 ops-site（= ops）
+  python ops-dev.py up all          启动全部（ops + main）
+  python ops-dev.py down [组/服务]   停止（缺省 ops）
   python ops-dev.py restart [组/服务]
   python ops-dev.py status          查看运行状态 + HTTP 探测
   python ops-dev.py logs <服务>      跟踪日志（tail -f 等价）
@@ -224,7 +225,7 @@ def _resolve_targets(tokens):
     """把组名/服务名解析为去重且有序的服务列表。"""
     svcs = _services()
     if not tokens:
-        tokens = ["all"]
+        tokens = ["ops"]  # 缺省只启 ops-site；显式 `up main`/`up all` 才带起主站前后端
     ordered = []
     for tok in tokens:
         if tok in GROUPS:
@@ -379,12 +380,13 @@ def main():
         description="ops-site / 主站 本地开发环境快速启停（跨平台）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="服务组：ops=[ops-site]  main=[main-backend, main-frontend]  all=全部\n"
-               "示例：python ops-dev.py up ops | up main | up | down | status | logs ops-site",
+               "缺省目标：ops（仅 ops-site）；显式 up all 才带起主站前后端\n"
+               "示例：python ops-dev.py up | up main | up all | down | status | logs ops-site",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_up = sub.add_parser("up", help="启动（缺省 all）")
-    p_up.add_argument("targets", nargs="*", help="组名(ops/main/all)或服务名")
+    p_up = sub.add_parser("up", help="启动（缺省 ops，仅 ops-site）")
+    p_up.add_argument("targets", nargs="*", help="组名(ops/main/all)或服务名，默认 ops")
     p_up.set_defaults(func=cmd_up)
 
     p_down = sub.add_parser("down", help="停止（缺省 all）")
