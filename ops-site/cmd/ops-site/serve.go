@@ -81,11 +81,14 @@ func featureMigrations() map[string][]string {
 // buildDeps 从 config 装配 shell.Deps + 本地存储。
 // migrationsByNS：ns→DDL，LocalDB 闭包据此在首次开库时建表。
 func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.Deps, *localstore.Store, error) {
-	sts := make([]station.Station, 0, len(cfg.Stations))
-	for _, s := range cfg.Stations {
-		sts = append(sts, station.Station{ID: s.ID, Name: s.Name, BaseURL: s.BaseURL, SK: s.SK, UID: s.UID})
+	// 数据源站点：本地 SQLite 为唯一真源。registry 空起步，随后从 DB 热加载。
+	reg := station.New(nil, "")
+
+	// OPS_SECRET_KEY 为站点令牌 AES 静态加密密钥，属部署必备项，缺失/不足则 fail fast。
+	secret := os.Getenv("OPS_SECRET_KEY")
+	if len(secret) < 32 {
+		return shell.Deps{}, nil, fmt.Errorf("OPS_SECRET_KEY 必须设置且不少于 32 字节")
 	}
-	reg := station.New(sts, cfg.DefaultStation)
 
 	httpClient := &http.Client{Timeout: 15 * time.Second}
 	upstreamFor := func(id string) upstream.Upstream {
@@ -103,24 +106,29 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 
 	store := localstore.New("data")
 
-	// 数据源站点：DB 为唯一真源。启动时若 station 表有配置，则热加载覆盖 yaml 种子。
-	if secret := os.Getenv("OPS_SECRET_KEY"); secret != "" {
-		if db, err := store.DB(stationstore.NS, stationstore.Migrations()); err == nil {
-			if ss, err := stationstore.New(db, []byte(secret)); err == nil {
-				if recs, err := ss.List(); err == nil && len(recs) > 0 {
-					sts := make([]station.Station, 0, len(recs))
-					defaultID := ""
-					for _, r := range recs {
-						sts = append(sts, station.Station{ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID})
-						if r.IsDefault {
-							defaultID = r.ID
-						}
-					}
-					reg.Reload(sts, defaultID)
-				}
-			}
+	// 强制打开 station 库并从中加载全部站点；任一环节失败即硬错误，不回退 yaml。
+	db, err := store.DB(stationstore.NS, stationstore.Migrations())
+	if err != nil {
+		return shell.Deps{}, nil, fmt.Errorf("open station db: %w", err)
+	}
+	ss, err := stationstore.New(db, []byte(secret))
+	if err != nil {
+		return shell.Deps{}, nil, fmt.Errorf("init station store: %w", err)
+	}
+	recs, err := ss.List()
+	if err != nil {
+		return shell.Deps{}, nil, fmt.Errorf("load stations: %w", err)
+	}
+	// 空表合法（运维后续在页面手填）；有记录则整体载入内存注册表。
+	sts := make([]station.Station, 0, len(recs))
+	defaultID := ""
+	for _, r := range recs {
+		sts = append(sts, station.Station{ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID})
+		if r.IsDefault {
+			defaultID = r.ID
 		}
 	}
+	reg.Reload(sts, defaultID)
 
 	deps := shell.Deps{
 		Stations: reg,
