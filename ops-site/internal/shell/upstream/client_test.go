@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -232,5 +233,42 @@ func TestClient_DeleteLogs_SendsTargetTimestamp(t *testing.T) {
 	}
 	if n != 88 {
 		t.Fatalf("deleted=%d, want 88", n)
+	}
+}
+
+// TestLogListEscapesSpecialChars 验证 LogList 用 net/url.Values 正确编码查询参数，
+// 防止注入：特殊字符（空格、&、=、#、%）必须被 URL 编码。
+func TestLogListEscapesSpecialChars(t *testing.T) {
+	var gotRawQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRawQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"data":{"items":[],"total":0}}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient("cn", srv.URL, "sk", 1, srv.Client())
+	_, _, err := c.LogList(context.Background(), LogFilter{
+		Username:  "a b&c=d#e%f",
+		ModelName: "x/y z",
+	}, 1, 20)
+	if err != nil {
+		t.Fatalf("LogList: %v", err)
+	}
+
+	// 反解 RawQuery 验证编码正确性
+	parsed, err := url.ParseQuery(gotRawQuery)
+	if err != nil {
+		t.Fatalf("ParseQuery(%q): %v", gotRawQuery, err)
+	}
+
+	if parsed.Get("username") != "a b&c=d#e%f" {
+		t.Errorf("username=%q, want %q（URL 编码验证失败）", parsed.Get("username"), "a b&c=d#e%f")
+	}
+	if parsed.Get("model_name") != "x/y z" {
+		t.Errorf("model_name=%q, want %q（URL 编码验证失败）", parsed.Get("model_name"), "x/y z")
+	}
+	if parsed.Get("p") != "1" || parsed.Get("page_size") != "20" {
+		t.Errorf("pagination p=%s page_size=%s", parsed.Get("p"), parsed.Get("page_size"))
 	}
 }

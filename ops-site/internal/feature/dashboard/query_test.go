@@ -196,6 +196,7 @@ func (s *scriptedUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecSt
 	return upstream.SqlExecStatus{}, nil
 }
 func (s *scriptedUpstream) SetSqlExecEnabled(context.Context, bool) error { return nil }
+func (s *scriptedUpstream) SetSqlExecWhitelist(context.Context, string) error { return nil }
 func (s *scriptedUpstream) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
 	return nil, 0, nil
 }

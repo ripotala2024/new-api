@@ -39,6 +39,9 @@ type Upstream interface {
 	// SetSqlExecEnabled 开/关主站 SQL 执行总开关 SqlExecEnabled，走 PUT /api/option/（需 root）。
 	// 仅控制总开关，不触碰 IP 白名单。
 	SetSqlExecEnabled(ctx context.Context, enabled bool) error
+	// SetSqlExecWhitelist 设置全局 IP 白名单 SqlExecGlobalAllowedIPs，走 PUT /api/option/（需 root）。
+	// csv 为逗号分隔的 CIDR/裸 IP 列表（空字符串即清空白名单）。
+	SetSqlExecWhitelist(ctx context.Context, csv string) error
 
 	// --- SQLExec / SQLQuery（仅用于官方 REST 无法覆盖的场景） ---
 
@@ -53,8 +56,9 @@ type Upstream interface {
 
 // SqlExecStatus 是主站 SQL 执行能力的当前配置快照（来自 GET /api/option/）。
 type SqlExecStatus struct {
-	Enabled        bool // 总开关 SqlExecEnabled
-	WhitelistEmpty bool // 全局 IP 白名单 SqlExecGlobalAllowedIPs 是否为空
+	Enabled        bool   // 总开关 SqlExecEnabled
+	WhitelistEmpty bool   // 全局 IP 白名单 SqlExecGlobalAllowedIPs 是否为空
+	Whitelist      string // 全局 IP 白名单原始值（逗号分隔 CIDR/裸 IP），供编辑回显
 }
 
 // SQLResult 是模板 SQL 的列+行结果。
