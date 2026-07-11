@@ -8,7 +8,10 @@
 - 确立「API 优先原则」：主站访问优先走官方 REST API，`SQLExec`/`SQLQuery` 仅用于官方 REST 无对应端点的场景（聚合统计、多维排行、趋势序列、部门消费、quota 清理等）。铁律 10 同步更新。
 - **渠道列表**：`channels_list_all` 模板 → 官方 `GET /api/channel/`（`channel` 列表、`dashboard` 补名、`dashboard` 健康快照三处）。官方 `page_size` 硬性上限 100，`Upstream.ChannelList` 内部循环翻页抹平，渠道数 >100 也不再丢失（原 `page_size=2000` 会被静默截断——已修复的真 bug）。
 - **错误日志**：`report.error_logs_recent` 模板 → 官方 `GET /api/log/?type=5`（`chquality` 渠道日志、`report` 报错大屏、`logdegrade` 降级 job 三处）。`Upstream.ErrorLogList` 按 `created_at DESC` 返回并分页抹平到 limit。
+- **渠道页错误数**：`report.error_count_by_channel` 模板 → 官方 `GET /api/log/?type=5`（`ErrorLogList`），后端拉时间窗内全站错误日志按 `channel_id` 计数。sql-exec 禁用时错误数照常可用，不再降级为 0。
 - **日志清理**：`maintenance.purge_old_logs` 模板 → 官方 `DELETE /api/log/?target_timestamp=`。`purge_old_quota_data`（官方无对应端点）保留 SQLExec。
+- **渠道页 UI**：进页默认过滤「启用中」（原「全部」）；筛选栏拆两行（状态 tab 一行，类型 tab + 错误窗口一行）；新增按渠道类型（Anthropic/Gemini/OpenAI…）筛选的 tab，选项由当前站点渠道 `type_name` 动态生成、随站点切换重建。
+- **全局**：各页主区域移除与顶栏重复的 `ops-page-title`（页标题已由外壳顶栏渲染），保留副标题 `ops-page-sub`。涉及 12 个 feature 页。
 
 ### Fixed
 - 远程站点即使 sql-exec 全禁，渠道页 / 渠道名 / 健康快照 / 错误日志 / 日志清理仍可用，只要 admin 令牌有效。此前 sql-exec 被禁会导致渠道页整页 502 打不开。

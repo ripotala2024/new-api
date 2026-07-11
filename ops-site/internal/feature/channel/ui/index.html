@@ -8,7 +8,6 @@
 </head>
 <body class="ops-shell">
 <main class="ops-main">
-  <div class="ops-page-title">渠道管理</div>
   <div class="ops-page-sub">当前主站：<span id="stationName" style="font-weight:600;color:#2563eb"></span> · 错误数来自 <code>logs (type=5)</code> 按渠道聚合</div>
 
   <div class="ops-stats-grid">
@@ -22,11 +21,19 @@
     <span class="ops-field-label">站点</span>
     <select id="station"></select>
     <input class="ops-search" id="search" placeholder="搜索渠道名 / ID / 模型…">
-    <div style="display:flex;gap:4px">
-      <button class="ops-tab active" data-filter="all">全部</button>
-      <button class="ops-tab" data-filter="enabled">启用</button>
+    <div class="ops-tabs" id="statusTabs">
+      <button class="ops-tab" data-filter="all">全部</button>
+      <button class="ops-tab active" data-filter="enabled">启用</button>
       <button class="ops-tab" data-filter="disabled">已禁用</button>
       <button class="ops-tab" data-filter="error">有错误</button>
+    </div>
+    <span id="msg" style="margin-left:auto"></span>
+  </div>
+
+  <div class="ops-filter-bar">
+    <span class="ops-field-label">类型</span>
+    <div class="ops-tabs" id="typeTabs">
+      <button class="ops-tab active" data-type="all">全部</button>
     </div>
     <div class="ops-win-bar">
       <span class="win-label ops-field-label">错误统计窗口</span>
@@ -38,7 +45,6 @@
       </div>
       <button class="ops-btn ops-btn-sm" id="refresh">↻ 刷新</button>
     </div>
-    <span id="msg" style="margin-left:auto"></span>
   </div>
 
   <div id="tableMount"></div>
@@ -67,8 +73,9 @@ const TYPE_CLASS = { OpenAI:"ops-type-openai", OpenAIMax:"ops-type-openai", Code
   Anthropic:"ops-type-anthropic", Azure:"ops-type-azure", Gemini:"ops-type-gemini", AWS:"ops-type-aws" };
 const esc = OpsTable.esc;
 
-let allRows = [];        // 当前 station+window 拉到的全量渠道
-let curFilter = "all";   // all | enabled | disabled | error
+let allRows = [];            // 当前 station+window 拉到的全量渠道
+let curFilter = "enabled";   // all | enabled | disabled | error（默认只看启用中）
+let curType = "all";         // all | <type_name>（按渠道类型过滤）
 let curWindow = "3h";
 const WIN_LABEL = { "1h":"近1h", "3h":"近3h", "12h":"近12h", "24h":"近24h" };
 
@@ -115,12 +122,23 @@ function filtered(){
     if(curFilter==="enabled" && c.status_raw!==1) return false;
     if(curFilter==="disabled" && c.status_raw===1) return false;
     if(curFilter==="error" && !(c.error_count>0)) return false;
+    if(curType!=="all" && (c.type_name||"Unknown")!==curType) return false;
     if(kw){
       const hay = (String(c.id)+" "+(c.name||"")+" "+(c.models||"")).toLowerCase();
       if(!hay.includes(kw)) return false;
     }
     return true;
   });
+}
+
+// buildTypeTabs 按当前 station 拉到的渠道类型动态生成类型 tab（全部 + 去重类型）。
+// station 切换后类型集合会变，故每次 load 后重建；重建时尽量保留当前选中项。
+function buildTypeTabs(){
+  const types = [...new Set(allRows.map(c=>c.type_name||"Unknown"))].sort();
+  if(!types.includes(curType) && curType!=="all") curType = "all";
+  const box = $('#typeTabs');
+  box.innerHTML = `<button class="ops-tab${curType==="all"?" active":""}" data-type="all">全部</button>`
+    + types.map(t=>`<button class="ops-tab${curType===t?" active":""}" data-type="${esc(t)}">${esc(t)}</button>`).join("");
 }
 
 function renderTable(){
@@ -166,11 +184,12 @@ async function load(){
     if(!r.ok){ const e = await r.json(); throw new Error(e.error || '请求失败'); }
     allRows = await r.json();
     const degraded = r.headers.get('X-Ops-Degraded');
+    buildTypeTabs();
     applyStats();
     renderTable();
-    setMsg(degraded ? '错误数查询降级（显示为 0）' : '', !!degraded);
+    setMsg(degraded ? '错误数暂不可用（上游拉取失败，显示为 0）' : '', !!degraded);
   }catch(e){
-    allRows = []; applyStats(); renderTable();
+    allRows = []; buildTypeTabs(); applyStats(); renderTable();
     setMsg('错误：'+e.message, true);
   }
 }
@@ -221,13 +240,20 @@ $('#winGroup').onclick = (e)=>{
   $$('.ops-win-btn').forEach(x=>x.classList.toggle('active', x===b));
   load();
 };
-document.querySelectorAll('.ops-tab').forEach(t=>{
-  t.onclick = ()=>{
-    curFilter = t.dataset.filter;
-    document.querySelectorAll('.ops-tab').forEach(x=>x.classList.toggle('active', x===t));
-    renderTable();
-  };
-});
+// 状态 tab（静态）：全部/启用/已禁用/有错误
+$('#statusTabs').onclick = (e)=>{
+  const b = e.target.closest('.ops-tab'); if(!b) return;
+  curFilter = b.dataset.filter;
+  $$('#statusTabs .ops-tab').forEach(x=>x.classList.toggle('active', x===b));
+  renderTable();
+};
+// 类型 tab（动态，事件委托）：全部/Anthropic/Gemini/OpenAI/…
+$('#typeTabs').onclick = (e)=>{
+  const b = e.target.closest('.ops-tab'); if(!b) return;
+  curType = b.dataset.type;
+  $$('#typeTabs .ops-tab').forEach(x=>x.classList.toggle('active', x===b));
+  renderTable();
+};
 function $$(s){ return Array.from(document.querySelectorAll(s)); }
 
 (async()=>{ await loadStations(); load(); })();
