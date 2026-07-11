@@ -37,12 +37,8 @@ func TestFeatureMigrations_CoversAllStatefulNS(t *testing.T) {
 // TestBuildDeps_PerNSDBHasTables 端到端校验：buildDeps→LocalDB(ns) 为每个有状态
 // 功能建出独立库文件且含预期表；薄客户端 NS 不建表也不报错。
 func TestBuildDeps_PerNSDBHasTables(t *testing.T) {
-	cfg := &config.Config{
-		DefaultStation: "cn",
-		Stations: []config.StationConfig{
-			{ID: "cn", Name: "国内", BaseURL: "https://cn.x", SK: "sk-cn", UID: 1},
-		},
-	}
+	// buildDeps 不消费 cfg 的站点信息（DB 为唯一真源），空 Config 即可。
+	cfg := &config.Config{}
 	// buildDeps 用相对目录 "data" 建库；先切到临时目录避免污染工作区。
 	t.Chdir(t.TempDir())
 	// buildDeps 现要求 OPS_SECRET_KEY ≥32 字节，否则 fail fast。

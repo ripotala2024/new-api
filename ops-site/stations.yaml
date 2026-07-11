@@ -1,7 +1,0 @@
-# 主站注册表（进 git，sk_env 只是指针，真值在 .env）
-default_station: local
-stations:
-  - { id: local, name: 本地开发站, base_url: http://localhost:3000, sk_env: OPS_SK_LOCAL, uid: 1 }
-  # 生产站（需配置对应 SK 后取消注释）
-  # - { id: cn, name: 国内模型总站, base_url: https://cn.main.internal, sk_env: OPS_SK_CN, uid: 1 }
-  # - { id: us, name: 国外模型总站, base_url: https://us.main.internal, sk_env: OPS_SK_US, uid: 1 }
