@@ -46,6 +46,26 @@ DB 为唯一真源，**不做 yaml/env 迁移导入**（全新空表，运维手
 | 加密密钥 | 新增独立 `OPS_SECRET_KEY`（与会话密钥解耦） |
 | 生效方式 | 热重载（写操作后 `Registry.Reload`，无需重启） |
 | API 鉴权 | ops-site 自有 session 鉴权（`internal/shell/auth`） |
+| 概念拆分 | 「数据源站点」与「关联系统」彻底分开，各自独立 feature |
+| portal 存储 | portal 也从 yaml 迁 DB，但**无凭据、明文存**（本就无秘密） |
+| 交互 | SK「保持不变/更换令牌」分段；新增/编辑均带「连通测试」 |
+
+## 两个概念的边界（原型确认）
+
+经原型澄清，ops-site 里存在两个**根本不同**的「站点」概念，必须彻底分开，不可合并：
+
+### 概念 A —— 数据源站点（本设计主体，新建 feature `station`）
+- 本质：ops-site 抓日志/告警/渠道/报表的**上游主站**，经 `/api/sql` 拉数据。
+- 必备：base_url + **管理员系统访问令牌(SK，AES 加密)** + uid。
+- 已在用：渠道/报表/仪表盘页顶部「站点下拉」选的就是它（`station.Registry`）。
+- 导航名「数据源站点」，归「配置」分组。
+
+### 概念 B —— 关联系统（现有 feature `portal`，本次仅迁存储）
+- 本质：纯 **iframe/跳转书签**，填任意 URL，iframe 嵌入或新窗口打开，只为快速跳转。
+- 字段：name / url / icon / sort。**无令牌、不抓数据**。
+- 目标站的二次登录（用户名密码）由运维手动输入，**ops-site 不存不管任何凭据**。
+- 本次改造：存储从 `portal.yaml` 迁到 localstore DB（与 station 一致的存储层），
+  但**明文存**（无秘密可加密），CRUD/UI 行为不变。
 
 ## 架构
 
@@ -104,21 +124,37 @@ CREATE TABLE IF NOT EXISTS stations (
 ### HTTP API（shell 根级，ops-site session 鉴权）
 
 - `GET  /api/admin/stations`：列表，SK **脱敏**（只回 `sk_masked`，绝不回明文）。
-- `POST /api/admin/stations`：新增/更新（id,name,base_url,uid,sk,is_default）。
+- `POST /api/admin/stations`：新增/更新。
+  - SK 字段语义：**留空 = 保持原令牌**（不覆盖），非空 = 更换为新令牌。
 - `DELETE /api/admin/stations/:id`
+- `POST /api/admin/stations/:id/test`（或对未保存表单传 base_url+sk+uid 做即席测试）：
+  **连通测试** —— 向上游发一次轻量 `/api/sql` 探测，验证 base_url 可达 + 令牌有效
+  + 出口 IP 在上游白名单，回 `{ok, latency_ms, message}`。
 - 写操作成功后调 `Registry.Reload()` → 热重载生效。
 - 现有只读 `GET /api/stations`（下拉，不泄露 SK/base_url）保持不变。
+
+### portal 迁 DB（概念 B）
+
+- 新增 localstore ns `portal`，表 `portal_sites(id, name, url, icon, sort, updated_at)`，**无凭据字段、明文**。
+- `internal/feature/portal` 存储层从读写 `portal.yaml` 改为读写该表；CRUD API 与 UI 行为保持不变。
+- 与 station 是两张独立表、两个独立 feature，互不依赖。
 
 ### serve.go 装配改动
 
 - `buildDeps` 去掉 `cfg.Stations` 装配，改注入 `stationstore` + 启动首次 `Reload`。
 - `upstreamFor(id)` 仍从 `reg` 取（reg 已为热重载态），client 本身不改。
 
-### 前端站点管理页（ops-site web）
+### 前端「数据源站点」页（ops-site web，新 feature ui）
 
-- 列表：id/name/base_url/uid/sk 脱敏/默认标记。
-- 增删改表单；SK 输入框：新增必填，编辑留空表示不改（避免脱敏值回写覆盖真值）。
-- 请求带 ops-site 登录态；保存成功后重取列表。
+- 导航：「配置」分组新增「数据源站点」项（feature id `station`），复用 `shell.css`。
+- 列表列：排序/标识/名称/base_url/uid/SK 脱敏/默认/**连通状态**/操作(测试·编辑·删除)。
+- 顶部统计卡：已配置数/默认站点/连通正常数/加密密钥状态。
+- 新增/编辑弹窗（复用 `.ops-modal`）：
+  - SK 输入用「保持不变 / 更换令牌」分段：默认保持，显示当前脱敏值；点更换才出输入框，
+    留空 = 不改。明确提示必须是管理员「系统访问令牌」而非普通 API key。
+  - 「连通测试」按钮：保存前可即席测，回显 ok/延迟/失败原因。
+  - 站点标识（id）创建后不可改（主键）。
+- 请求带 ops-site 登录态；保存成功后重取列表（后端已热重载）。
 
 ### ops-dev.py 缺省启动改造
 
@@ -154,4 +190,10 @@ CREATE TABLE IF NOT EXISTS stations (
 - 不做 yaml/env 迁移导入（空表手填）。
 - 不改 upstream client 请求逻辑（头/路径不变）。
 - 不动主站 SqlIPWhitelist 代码（仅运维配置）。
-- 不做站点连通性自动探活（可后续迭代）。
+- 连通测试为**手动触发**（新增/编辑时点按钮 + 列表状态列），不做后台定时自动探活（可后续迭代）。
+- portal 迁 DB 只换存储层，不改其 CRUD/UI 行为，不加凭据字段。
+
+## 原型
+
+交互原型见 `.superpowers/brainstorm/`（本地，未入 git）：数据源站点列表页（含连通状态列）、
+新增/编辑弹窗（SK 保持/更换分段 + 连通测试）。已与用户确认。
