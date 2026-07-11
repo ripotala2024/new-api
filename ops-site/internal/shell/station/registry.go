@@ -1,5 +1,7 @@
-// Package station 维护主站注册表，按 id 取 {base_url, sk, uid}。
+// Package station 维护主站注册表，按 id 取 {base_url, sk, uid}。支持运行期热重载。
 package station
+
+import "sync"
 
 // Station 是单个主站条目（SK 已解出真值）。
 type Station struct {
@@ -7,8 +9,9 @@ type Station struct {
 	UID                   int
 }
 
-// Registry 保存有序 station 列表与默认站 id。
+// Registry 保存有序 station 列表与默认站 id，支持并发读 + 热重载。
 type Registry struct {
+	mu        sync.RWMutex
 	stations  []Station
 	byID      map[string]Station
 	defaultID string
@@ -16,6 +19,13 @@ type Registry struct {
 
 // New 用有序 station 列表与默认站 id 构建注册表。
 func New(stations []Station, defaultID string) *Registry {
+	r := &Registry{}
+	r.Reload(stations, defaultID)
+	return r
+}
+
+// Reload 加写锁整体替换内存快照（增删改站点后调用，热重载生效）。
+func (r *Registry) Reload(stations []Station, defaultID string) {
 	byID := make(map[string]Station, len(stations))
 	for _, s := range stations {
 		byID[s.ID] = s
@@ -23,17 +33,23 @@ func New(stations []Station, defaultID string) *Registry {
 	if defaultID == "" && len(stations) > 0 {
 		defaultID = stations[0].ID
 	}
-	return &Registry{stations: stations, byID: byID, defaultID: defaultID}
+	r.mu.Lock()
+	r.stations, r.byID, r.defaultID = stations, byID, defaultID
+	r.mu.Unlock()
 }
 
 // Get 按 id 取 station，第二返回值表示是否存在。
 func (r *Registry) Get(id string) (Station, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	s, ok := r.byID[id]
 	return s, ok
 }
 
 // Default 返回默认 station（缺省取列表首个）。
 func (r *Registry) Default() Station {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	if s, ok := r.byID[r.defaultID]; ok {
 		return s
 	}
@@ -45,6 +61,8 @@ func (r *Registry) Default() Station {
 
 // All 返回有序 station 列表副本。
 func (r *Registry) All() []Station {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	out := make([]Station, len(r.stations))
 	copy(out, r.stations)
 	return out
