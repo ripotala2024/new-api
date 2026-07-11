@@ -18,6 +18,7 @@ var featureGroup = map[string]string{
 	"channel":     groupChannel,
 	"logdegrade":  groupChannel,
 	"balance":     groupMonitor,
+	"station":     groupOps,
 	"maintenance": groupOps,
 	"sqltpl":      groupOps,
 	"modeltest":   groupTest,
