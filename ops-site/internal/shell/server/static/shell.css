@@ -146,9 +146,9 @@ tbody tr:hover td { background: #f8fafc; }
 .ops-modal-body .warn { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; font-size: 12px; padding: 10px 12px; border-radius: 8px; margin-top: 12px; }
 .ops-modal-footer { padding: 14px 22px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 10px; }
 
-/* ---- toast ---- */
-.ops-toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--fg-strong); color: #fff; padding: 11px 20px; border-radius: 10px; font-size: 13px; z-index: 2000; opacity: 0; transition: opacity .25s; pointer-events: none; }
-.ops-toast.show { opacity: 1; }
+/* ---- toast（右上角，topbar 下方）---- */
+.ops-toast { position: fixed; top: 76px; right: 24px; background: var(--fg-strong); color: #fff; padding: 11px 20px; border-radius: 10px; font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.16); z-index: 2000; opacity: 0; transform: translateX(16px); transition: opacity .25s, transform .25s; pointer-events: none; }
+.ops-toast.show { opacity: 1; transform: translateX(0); }
 .ops-toast.is-err { background: #dc2626; }
 .ops-toast.is-ok { background: #16a34a; }
 
