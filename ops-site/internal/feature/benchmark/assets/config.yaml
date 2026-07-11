@@ -11,28 +11,7 @@ defaults:
   categories: ["article", "novel", "paper", "code", "translate", "qa", "dialog"]
 
 models:
-  - name: "glm-5.1"
-    workers: 8
-    qps: 16.0
-  - name: "kimi-k2.6"
-    workers: 8
-    qps: 16.0
-  - name: "deepseek-v4-pro"
-    workers: 8
-    qps: 16.0
-  - name: "MiniMax-M2.5"
-    workers: 8
-    qps: 16.0
-  - name: "qwen3.7-max"
-    workers: 8
-    qps: 16.0
-  - name: "qwen3.6-plus"
-    workers: 8
-    qps: 16.0
-  - name: "glm-5"
-    workers: 8
-    qps: 16.0
-  - name: "kimi-k2.5"
+  - name: "claude-opus-4-8"
     workers: 8
     qps: 16.0
 
