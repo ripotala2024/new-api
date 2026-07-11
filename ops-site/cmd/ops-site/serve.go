@@ -18,8 +18,9 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/channel"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/chquality"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/dashboard"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/logaggr"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logdegrade"
-	"github.com/QuantumNous/new-api/ops-site/internal/feature/maintenance"
+	// "github.com/QuantumNous/new-api/ops-site/internal/feature/maintenance" // 暂时下线：数据维护操作过于危险，路由不挂载（Task 6：菜单调整）
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/modeltest"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/portal"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/report"
@@ -49,10 +50,11 @@ func allFeatures() []shell.Feature {
 		logdegrade.NewFeature(),
 		// 监控
 		balance.NewFeature(),
+		logaggr.NewFeature(),
 		// 运维
 		stationfeat.NewFeature(),
 		sqltpl.NewFeature(),
-		maintenance.NewFeature(),
+		// maintenance.NewFeature(), // 暂时下线：数据维护操作过于危险，路由不挂载（Task 6：菜单调整）
 		// 测试
 		modeltest.NewFeature(),
 		alert.NewFeature(),

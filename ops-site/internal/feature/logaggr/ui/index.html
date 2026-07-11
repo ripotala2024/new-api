@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>日志归集 · ops-site</title>
+<link rel="stylesheet" href="/static/shell.css">
+<style>
+.ops-filter-bar input[type="text"],
+.ops-filter-bar input[type="number"],
+.ops-filter-bar input[type="datetime-local"] {
+  padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px;
+  font-size: 13px; font-family: inherit; outline: none; width: 150px;
+}
+.ops-filter-bar input:focus { border-color: var(--accent); }
+.ops-filter-bar .ops-field-label { margin-left: 4px; }
+.ops-filter-bar .ops-field-label:first-child { margin-left: 0; }
+.log-cell { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ops-pager { display: flex; align-items: center; gap: 12px; justify-content: flex-end; padding: 14px 20px; }
+.ops-pager .ops-field-label { margin-left: 0; }
+</style>
+</head>
+<body class="ops-shell">
+<main class="ops-main">
+  <div class="ops-page-sub">单站点全类型日志查询 · 代理官方 <code>GET /api/log/</code>，仅按需拉取，不落本地表</div>
+
+  <div class="ops-filter-bar">
+    <span class="ops-field-label">站点</span>
+    <select id="station"></select>
+    <span class="ops-field-label">类型</span>
+    <select id="f-type">
+      <option value="0">全部</option>
+      <option value="1">充值</option>
+      <option value="2">消费</option>
+      <option value="3">管理</option>
+      <option value="4">系统</option>
+      <option value="5">错误</option>
+    </select>
+    <span class="ops-field-label">时间范围</span>
+    <div class="ops-tabs" id="rangeTabs">
+      <button class="ops-tab active" data-range="today">今天</button>
+      <button class="ops-tab" data-range="7d">7天</button>
+      <button class="ops-tab" data-range="custom">自定义</button>
+    </div>
+    <span id="customRange" style="display:none;align-items:center;gap:6px;">
+      <input type="datetime-local" id="f-start">
+      <span style="color:#94a3b8">~</span>
+      <input type="datetime-local" id="f-end">
+    </span>
+  </div>
+
+  <div class="ops-filter-bar">
+    <span class="ops-field-label">用户名</span>
+    <input type="text" id="f-username" placeholder="username">
+    <span class="ops-field-label">模型名</span>
+    <input type="text" id="f-model" placeholder="model_name">
+    <span class="ops-field-label">渠道ID</span>
+    <input type="number" id="f-channel" placeholder="channel" style="width:90px">
+    <span class="ops-field-label">令牌名</span>
+    <input type="text" id="f-token" placeholder="token_name">
+    <span class="ops-field-label">分组</span>
+    <input type="text" id="f-group" placeholder="group">
+    <span class="ops-field-label">request_id</span>
+    <input type="text" id="f-reqid" placeholder="request_id">
+    <span class="ops-field-label">upstream_request_id</span>
+    <input type="text" id="f-upreqid" placeholder="upstream_request_id">
+    <span class="ops-field-label">stream_status</span>
+    <input type="text" id="f-stream" placeholder="stream_status" style="width:110px">
+    <button class="ops-btn ops-btn-primary" id="btn-query">查询</button>
+    <span id="msg" style="margin-left:auto"></span>
+  </div>
+
+  <div id="tableMount"></div>
+  <div class="ops-card ops-pager">
+    <button class="ops-btn ops-btn-sm" id="btn-prev">← 上一页</button>
+    <span class="ops-field-label" id="pageInfo">第 1 页</span>
+    <button class="ops-btn ops-btn-sm" id="btn-next">下一页 →</button>
+  </div>
+</main>
+<div class="ops-toast" id="toast"></div>
+<script src="/static/shell-nav.js"></script>
+<script src="/static/shell-table.js"></script>
+<script>
+window.OPS_ACTIVE = "logaggr";
+const $ = s => document.querySelector(s);
+const esc = OpsTable.esc;
+
+let curPage = 1;
+const curPageSize = 20;
+let curTotal = 0;
+let curRange = "today"; // today | 7d | custom
+
+async function loadStations() {
+  try {
+    const r = await fetch('/api/stations');
+    const j = await r.json();
+    const arr = j.stations || [];
+    $('#station').innerHTML = arr.length
+      ? arr.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')
+      : '<option value="cn">cn</option>';
+  } catch (e) {
+    $('#station').innerHTML = '<option value="cn">cn</option>';
+  }
+}
+
+function rangeToSec() {
+  const now = Math.floor(Date.now() / 1000);
+  if (curRange === 'today') {
+    const d = new Date(); d.setHours(0, 0, 0, 0);
+    return { start: Math.floor(d.getTime() / 1000), end: now };
+  }
+  if (curRange === '7d') {
+    return { start: now - 7 * 86400, end: now };
+  }
+  const sv = $('#f-start').value, ev = $('#f-end').value;
+  return {
+    start: sv ? Math.floor(new Date(sv).getTime() / 1000) : 0,
+    end: ev ? Math.floor(new Date(ev).getTime() / 1000) : 0,
+  };
+}
+
+function buildParams() {
+  const p = new URLSearchParams();
+  p.set('station', $('#station').value);
+  const type = $('#f-type').value;
+  if (type && type !== '0') p.set('type', type);
+  const { start, end } = rangeToSec();
+  if (start) p.set('start_timestamp', String(start));
+  if (end) p.set('end_timestamp', String(end));
+  const fields = [
+    ['f-username', 'username'], ['f-model', 'model_name'], ['f-channel', 'channel'],
+    ['f-token', 'token_name'], ['f-group', 'group'], ['f-reqid', 'request_id'],
+    ['f-upreqid', 'upstream_request_id'], ['f-stream', 'stream_status'],
+  ];
+  fields.forEach(([id, key]) => {
+    const v = $('#' + id).value.trim();
+    if (v) p.set(key, v);
+  });
+  p.set('p', String(curPage));
+  p.set('page_size', String(curPageSize));
+  return p;
+}
+
+function setMsg(text, isErr) {
+  const m = $('#msg'); m.className = isErr ? 'ops-err' : 'ops-table-count'; m.textContent = text || '';
+}
+
+function renderTable(items) {
+  OpsTable.render('#tableMount', {
+    title: "日志列表",
+    empty: "无数据",
+    columns: [
+      { key: "created_at", title: "时间", render: (v) => esc(v ? new Date(v * 1000).toLocaleString('zh-CN') : '') },
+      { key: "type_name", title: "类型", render: (v) => esc(v || '-') },
+      { key: "channel_name", title: "渠道", render: (v, row) => esc(v || (row.channel_id ? String(row.channel_id) : '')) },
+      { key: "username", title: "用户名", render: (v) => esc(v || '') },
+      { key: "model_name", title: "模型", render: (v) => esc(v || '') },
+      { key: "content", title: "content", render: (v) => `<div class="log-cell" title="${esc(v || '')}">${esc(v || '')}</div>` },
+      { key: "other", title: "other", render: (v) => `<div class="log-cell" title="${esc(v || '')}">${esc(v || '')}</div>` },
+    ],
+    rows: items || [],
+  });
+}
+
+function updatePager() {
+  const totalPages = curPageSize > 0 ? Math.max(1, Math.ceil(curTotal / curPageSize)) : 1;
+  $('#pageInfo').textContent = `第 ${curPage} 页 / 共 ${curTotal} 条`;
+  $('#btn-prev').disabled = curPage <= 1;
+  $('#btn-next').disabled = curPage >= totalPages;
+}
+
+async function load() {
+  setMsg('加载中…', false);
+  try {
+    const params = buildParams();
+    const r = await fetch('/f/logaggr/api/query?' + params.toString());
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) throw new Error(j.error || '请求失败');
+    curTotal = j.total || 0;
+    renderTable(j.items || []);
+    updatePager();
+    setMsg('', false);
+  } catch (e) {
+    curTotal = 0;
+    renderTable([]);
+    updatePager();
+    setMsg('错误：' + e.message, true);
+    OpsUI.toast('查询失败：' + e.message, { type: 'err' });
+  }
+}
+
+$('#btn-query').onclick = () => { curPage = 1; load(); };
+$('#btn-prev').onclick = () => { if (curPage > 1) { curPage--; load(); } };
+$('#btn-next').onclick = () => { curPage++; load(); };
+$('#station').onchange = () => { curPage = 1; load(); };
+$('#rangeTabs').onclick = (e) => {
+  const b = e.target.closest('.ops-tab'); if (!b) return;
+  curRange = b.dataset.range;
+  Array.from(document.querySelectorAll('#rangeTabs .ops-tab')).forEach(x => x.classList.toggle('active', x === b));
+  $('#customRange').style.display = curRange === 'custom' ? 'inline-flex' : 'none';
+  if (curRange !== 'custom') { curPage = 1; load(); }
+};
+
+(async () => { await loadStations(); load(); })();
+</script>
+</body>
+</html>

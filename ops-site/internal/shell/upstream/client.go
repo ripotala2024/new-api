@@ -92,8 +92,7 @@ func (c *Client) GetSqlExecStatus(ctx context.Context) (SqlExecStatus, error) {
 		case "SqlExecEnabled":
 			st.Enabled = o.Value == "true"
 		case "SqlExecGlobalAllowedIPs":
-			st.Whitelist = strings.TrimSpace(o.Value)
-			st.WhitelistEmpty = st.Whitelist == ""
+			st.WhitelistEmpty = strings.TrimSpace(o.Value) == ""
 		}
 	}
 	return st, nil
@@ -103,13 +102,6 @@ func (c *Client) GetSqlExecStatus(ctx context.Context) (SqlExecStatus, error) {
 func (c *Client) SetSqlExecEnabled(ctx context.Context, enabled bool) error {
 	_, err := c.do(ctx, http.MethodPut, "/api/option/",
 		map[string]any{"key": "SqlExecEnabled", "value": enabled})
-	return err
-}
-
-// SetSqlExecWhitelist 改 SqlExecGlobalAllowedIPs 白名单（PUT /api/option/）。
-func (c *Client) SetSqlExecWhitelist(ctx context.Context, csv string) error {
-	_, err := c.do(ctx, http.MethodPut, "/api/option/",
-		map[string]any{"key": "SqlExecGlobalAllowedIPs", "value": csv})
 	return err
 }
 
@@ -288,20 +280,18 @@ func (c *Client) ErrorLogList(ctx context.Context, channelID int, startSec int64
 	return out, nil
 }
 
-// LogList 走官方 GET /api/log/ 拉分页日志（全类型全字段过滤）。
+// LogList 走 GET /api/log/ 拉分页日志，仅拼接非零过滤字段。返回该页行 + total。
 func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) ([]LogRow, int64, error) {
+	if page <= 0 {
+		page = 1
+	}
 	if pageSize <= 0 {
 		pageSize = logListPageSize
 	}
-	if page < 1 {
-		page = 1
-	}
-
-	// 构建查询参数（用 net/url.Values 正确编码）
 	q := url.Values{}
-	if f.Type > 0 {
-		q.Set("type", strconv.Itoa(f.Type))
-	}
+	q.Set("type", strconv.Itoa(f.Type)) // type=0 表全部，官方语义明确，始终带
+	q.Set("p", strconv.Itoa(page))
+	q.Set("page_size", strconv.Itoa(pageSize))
 	if f.StartSec > 0 {
 		q.Set("start_timestamp", strconv.FormatInt(f.StartSec, 10))
 	}
@@ -311,41 +301,23 @@ func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) (
 	if f.ChannelID > 0 {
 		q.Set("channel", strconv.Itoa(f.ChannelID))
 	}
-	if f.Username != "" {
-		q.Set("username", f.Username)
-	}
-	if f.TokenName != "" {
-		q.Set("token_name", f.TokenName)
-	}
-	if f.ModelName != "" {
-		q.Set("model_name", f.ModelName)
-	}
-	if f.Group != "" {
-		q.Set("group", f.Group)
-	}
-	if f.RequestID != "" {
-		q.Set("request_id", f.RequestID)
-	}
-	if f.UpstreamRequestID != "" {
-		q.Set("upstream_request_id", f.UpstreamRequestID)
-	}
-	if f.StreamStatus != "" {
-		q.Set("stream_status", f.StreamStatus)
-	}
+	setNonEmpty(q, "username", f.Username)
+	setNonEmpty(q, "token_name", f.TokenName)
+	setNonEmpty(q, "model_name", f.ModelName)
+	setNonEmpty(q, "group", f.Group)
+	setNonEmpty(q, "request_id", f.RequestID)
+	setNonEmpty(q, "upstream_request_id", f.UpstreamRequestID)
+	setNonEmpty(q, "stream_status", f.StreamStatus)
 
-	q.Set("p", strconv.Itoa(page))
-	q.Set("page_size", strconv.Itoa(pageSize))
-
-	path := "/api/log/?" + q.Encode()
-	data, err := c.do(ctx, http.MethodGet, path, nil)
+	data, err := c.do(ctx, http.MethodGet, "/api/log/?"+q.Encode(), nil)
 	if err != nil {
 		return nil, 0, err
 	}
-
-	// GET /api/log/ 返回 {items:[Log...], total:N}
 	var pg struct {
+		Total int64 `json:"total"`
 		Items []struct {
 			ID          int64  `json:"id"`
+			Type        int    `json:"type"`
 			CreatedAt   int64  `json:"created_at"`
 			ChannelID   int64  `json:"channel"`
 			ChannelName string `json:"channel_name"`
@@ -354,26 +326,26 @@ func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) (
 			Content     string `json:"content"`
 			Other       string `json:"other"`
 		} `json:"items"`
-		Total int64 `json:"total"`
 	}
 	if err := json.Unmarshal(data, &pg); err != nil {
 		return nil, 0, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
 	}
-
-	out := make([]LogRow, len(pg.Items))
-	for i, it := range pg.Items {
-		out[i] = LogRow{
-			ID:          it.ID,
-			CreatedAt:   it.CreatedAt,
-			ChannelID:   it.ChannelID,
-			ChannelName: it.ChannelName,
-			Username:    it.Username,
-			ModelName:   it.ModelName,
-			Content:     it.Content,
-			Other:       it.Other,
-		}
+	out := make([]LogRow, 0, len(pg.Items))
+	for _, it := range pg.Items {
+		out = append(out, LogRow{
+			ID: it.ID, Type: it.Type, CreatedAt: it.CreatedAt, ChannelID: it.ChannelID,
+			ChannelName: it.ChannelName, Username: it.Username,
+			ModelName: it.ModelName, Content: it.Content, Other: it.Other,
+		})
 	}
 	return out, pg.Total, nil
+}
+
+// setNonEmpty 仅在 val 非空时写入查询参数。
+func setNonEmpty(q url.Values, key, val string) {
+	if val != "" {
+		q.Set(key, val)
+	}
 }
 
 func cell(row []any, idx map[string]int, col string) any {
