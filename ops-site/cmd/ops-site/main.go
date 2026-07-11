@@ -20,13 +20,12 @@ func main() {
 		Short: "运维外壳：多主站只读看板 + 受控操作",
 	}
 
-	var envPath, stationsPath string
+	var envPath string
 	root.PersistentFlags().StringVar(&envPath, "env", ".env", "环境变量文件路径")
-	root.PersistentFlags().StringVar(&stationsPath, "stations", "stations.yaml", "主站注册表路径")
 
 	loadCfg := func() (*config.Config, error) {
 		_ = godotenv.Load(envPath) // .env 缺失不致命，可纯用进程环境变量
-		return config.Load(stationsPath)
+		return config.Load()
 	}
 
 	root.AddCommand(&cobra.Command{
