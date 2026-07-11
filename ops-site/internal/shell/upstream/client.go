@@ -279,6 +279,94 @@ func (c *Client) ErrorLogList(ctx context.Context, channelID int, startSec int64
 	return out, nil
 }
 
+// LogList 走官方 GET /api/log/ 拉分页日志（全类型全字段过滤）。
+func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) ([]LogRow, int64, error) {
+	if pageSize <= 0 {
+		pageSize = logListPageSize
+	}
+	if page < 1 {
+		page = 1
+	}
+
+	// 构建查询参数
+	var params []string
+	if f.Type > 0 {
+		params = append(params, fmt.Sprintf("type=%d", f.Type))
+	}
+	if f.StartSec > 0 {
+		params = append(params, fmt.Sprintf("start_timestamp=%d", f.StartSec))
+	}
+	if f.EndSec > 0 {
+		params = append(params, fmt.Sprintf("end_timestamp=%d", f.EndSec))
+	}
+	if f.ChannelID > 0 {
+		params = append(params, fmt.Sprintf("channel=%d", f.ChannelID))
+	}
+	if f.Username != "" {
+		params = append(params, fmt.Sprintf("username=%s", f.Username))
+	}
+	if f.TokenName != "" {
+		params = append(params, fmt.Sprintf("token_name=%s", f.TokenName))
+	}
+	if f.ModelName != "" {
+		params = append(params, fmt.Sprintf("model_name=%s", f.ModelName))
+	}
+	if f.Group != "" {
+		params = append(params, fmt.Sprintf("group=%s", f.Group))
+	}
+	if f.RequestID != "" {
+		params = append(params, fmt.Sprintf("request_id=%s", f.RequestID))
+	}
+	if f.UpstreamRequestID != "" {
+		params = append(params, fmt.Sprintf("upstream_request_id=%s", f.UpstreamRequestID))
+	}
+	if f.StreamStatus != "" {
+		params = append(params, fmt.Sprintf("stream_status=%s", f.StreamStatus))
+	}
+
+	params = append(params, fmt.Sprintf("p=%d", page))
+	params = append(params, fmt.Sprintf("page_size=%d", pageSize))
+
+	path := "/api/log/?" + strings.Join(params, "&")
+	data, err := c.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// GET /api/log/ 返回 {items:[Log...], total:N}
+	var pg struct {
+		Items []struct {
+			ID          int64  `json:"id"`
+			CreatedAt   int64  `json:"created_at"`
+			ChannelID   int64  `json:"channel"`
+			ChannelName string `json:"channel_name"`
+			Username    string `json:"username"`
+			ModelName   string `json:"model_name"`
+			Content     string `json:"content"`
+			Other       string `json:"other"`
+		} `json:"items"`
+		Total int64 `json:"total"`
+	}
+	if err := json.Unmarshal(data, &pg); err != nil {
+		return nil, 0, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
+	}
+
+	out := make([]LogRow, len(pg.Items))
+	for i, it := range pg.Items {
+		out[i] = LogRow{
+			ID:          it.ID,
+			CreatedAt:   it.CreatedAt,
+			ChannelID:   it.ChannelID,
+			ChannelName: it.ChannelName,
+			Username:    it.Username,
+			ModelName:   it.ModelName,
+			Content:     it.Content,
+			Other:       it.Other,
+		}
+	}
+	return out, pg.Total, nil
+}
+
 func cell(row []any, idx map[string]int, col string) any {
 	if i, ok := idx[col]; ok && i < len(row) {
 		return row[i]

@@ -29,6 +29,9 @@ type Upstream interface {
 	// channelID=0 不按渠道过滤；startSec 为秒级下限（created_at >=）；limit 为返回上限。
 	// 分页自动抹平，按 created_at DESC 返回（与官方一致）。
 	ErrorLogList(ctx context.Context, channelID int, startSec int64, limit int) ([]LogRow, error)
+	// LogList 走 GET /api/log/ 拉分页日志（全类型全字段过滤）。
+	// page 从 1 起，pageSize 单页条数。返回该页日志行 + total 总数。全程官方 REST。
+	LogList(ctx context.Context, f LogFilter, page, pageSize int) ([]LogRow, int64, error)
 
 	// GetSqlExecStatus 读主站 SQL 执行能力当前配置，走 GET /api/option/（需 root）。
 	// 返回总开关是否开启，以及全局 IP 白名单是否为空（白名单空时即使总开关开也不可用）。
@@ -83,4 +86,20 @@ type LogRow struct {
 	ModelName   string
 	Content     string
 	Other       string
+}
+
+// LogFilter 承载官方 GET /api/log/ 的过滤条件。
+// 零值语义：Type=0 全部类型；字符串空不过滤；时间戳 0 不设边界；ChannelID=0 不按渠道过滤。
+type LogFilter struct {
+	Type              int    // 0全部 1充值 2消费 3管理 4系统 5错误
+	StartSec          int64  // start_timestamp（秒）
+	EndSec            int64  // end_timestamp（秒）
+	Username          string
+	TokenName         string
+	ModelName         string
+	ChannelID         int
+	Group             string
+	RequestID         string
+	UpstreamRequestID string
+	StreamStatus      string
 }
