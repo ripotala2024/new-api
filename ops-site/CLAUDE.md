@@ -13,7 +13,7 @@
 3. `docs/superpowers/specs/mockups/*.html` — 各功能页视觉与交互真值（设计基线 `_skeleton.html`）
 4. 根 `CLAUDE.md` — 主站通用规则（含 Rule 5 品牌保护，强制遵守）
 
-## 10 条铁律（违反 = PR 一票拒绝）
+## 12 条铁律（违反 = PR 一票拒绝）
 
 ### 后端
 
@@ -33,6 +33,12 @@
 10. **不写主站库**：ops-site 自身数据只能落 `.env` 或自有命名空间 SQLite（`data/<ns>.db`）；**禁止写主站 PG/MySQL**；主站访问全部经 `Deps.Upstream` 接口，不直连主站数据库。
     > **API 优先原则**：所有主站读操作**优先走官方 REST API**（`GET /api/channel/`、`GET /api/log/` 等），经 `internal/shell/upstream` 封装为具名方法（`ChannelList`、`ErrorLogList`、`DeleteLogs` 等）。`SQLExec`（模板化 SQL）是补充手段，**仅用于官方 REST API 无法覆盖的场景**（聚合统计、多维排行、趋势序列、部门消费、quota 清理等）。新增主站读操作时，先确认官方是否有对应端点，有则必须走 REST。
     > `SQLQuery`（只读裸 SQL）：可经主站 `POST /api/sql/query` 直发裸 SELECT（受 `SqlQueryPassthroughEnabled` 开关 + SELECT 护栏 + 行数上限 + `sql_exec_logs` 审计四重约束，prod 默认关）。`SQLExec` exec（写）类仍强制走 `sql_template` 登记，不得直发。
+
+### 前端 UI
+
+11. **禁用原生弹窗，统一走 `OpsUI`**：严禁使用 `alert()` / `confirm()` / `prompt()`（含 `window.*` 形式）。一切二次确认走 `window.OpsUI.confirm(...)`（Promise 化，`await` 取布尔），提示走 `window.OpsUI.toast(text, {type})`，单按钮告知走 `OpsUI.alert(...)`。三者定义在全站公共 `internal/shell/server/static/shell-nav.js`，各功能页已引入 shell-nav 即可直接调用，不得自行重复实现确认弹窗。
+    > 确认弹窗铁律：遮罩点击、ESC 一律**不关闭**（只吞事件），只能显式点「取消/确认」；删除等不可逆操作传 `danger:true`。
+12. **表单模态防误触**：新增/编辑等承载用户输入的模态，**禁止点击遮罩即关闭**（`overlay.onclick -> closeModal` 是反模式）。关闭只能经显式「取消」按钮或右上角关闭键，避免误触丢失已填数据。纯展示型弹窗不受此限。
 
 > 注：旧版铁律中的「auditor.Write 审计」「secret.Get secret store」「图表/反馈主题化包装」「单体 migrations/」已随架构演进废弃——写操作由主站 `sql_exec_logs` 审计（actor=SK 服务账号），SK 入 `.env`，前端改 vanilla 内嵌 UI 无 React。
 

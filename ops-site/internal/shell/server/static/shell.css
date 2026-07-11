@@ -148,3 +148,14 @@ tbody tr:hover td { background: #f8fafc; }
 /* ---- toast ---- */
 .ops-toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--fg-strong); color: #fff; padding: 11px 20px; border-radius: 10px; font-size: 13px; z-index: 2000; opacity: 0; transition: opacity .25s; pointer-events: none; }
 .ops-toast.show { opacity: 1; }
+.ops-toast.is-err { background: #dc2626; }
+.ops-toast.is-ok { background: #16a34a; }
+
+/* ---- OpsUI 公共确认弹窗（全站二次确认统一入口，禁用原生 confirm/alert）---- */
+.ops-confirm-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 3000; display: none; align-items: center; justify-content: center; }
+.ops-confirm-overlay.show { display: flex; }
+.ops-confirm { background: var(--surface); border-radius: 16px; width: 100%; max-width: 420px; box-shadow: 0 20px 60px rgba(0,0,0,.18); overflow: hidden; }
+.ops-confirm-title { padding: 18px 22px 12px; font-size: 16px; font-weight: 700; color: var(--fg-strong); }
+.ops-confirm-msg { padding: 0 22px 18px; font-size: 14px; color: #374151; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.ops-confirm-footer { padding: 14px 22px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 10px; }
+.ops-confirm.is-danger .ops-confirm-title { color: #dc2626; }

@@ -347,7 +347,7 @@ async function save(){
   }catch(e){toast('错误：'+e.message);}
 }
 async function del(id,name){
-  if(!confirm(`确认删除「${name}」？历史数据一并删除。`))return;
+  if(!await OpsUI.confirm({title:'删除',message:`确认删除「${name}」？历史数据一并删除。`,confirmText:'删除',danger:true}))return;
   try{
     const r=await fetch(`${P}/api/targets/${id}`,{method:'DELETE'});
     if(!r.ok) throw new Error((await r.json()).error||'删除失败');

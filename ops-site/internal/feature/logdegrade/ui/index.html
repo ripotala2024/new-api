@@ -261,7 +261,7 @@ async function save(){
   }catch(e){toast('网络错误');}
 }
 async function del(id,name){
-  if(!confirm(`删除规则「${name}」？`))return;
+  if(!await OpsUI.confirm({title:'删除规则',message:`删除规则「${name}」？`,confirmText:'删除',danger:true}))return;
   try{
     const r=await fetch(`${P}/api/rules/${id}`,{method:'DELETE'});
     if(!r.ok){const d=await r.json();toast(d.error||'删除失败');return;}

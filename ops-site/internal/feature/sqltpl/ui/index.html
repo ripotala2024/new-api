@@ -111,7 +111,7 @@ async function runQuery(){
   }catch(e){status.textContent='';out.innerHTML='<div class="ops-empty">网络错误</div>';}
 }
 async function toggle(name){
-  if(!confirm(`确认切换模板 ${name} 的启停状态？`))return;
+  if(!await OpsUI.confirm({title:'切换状态',message:`确认切换模板 ${name} 的启停状态？`,confirmText:'切换',danger:false}))return;
   const r=await fetch(`/f/sqltpl/api/toggle?station=${st()}&name=${encodeURIComponent(name)}`,{method:'PATCH'});
   if(!r.ok){const d=await r.json();toast(d.error||'操作失败');return;}
   toast('已切换');reload();

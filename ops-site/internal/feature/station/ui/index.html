@@ -126,7 +126,7 @@ async function load(){
 
 async function quickTest(id){
   const row = allRows.find(s=>s.id===id); if(!row) return;
-  setMsg('测试中…', false);
+  OpsUI.toast('测试中…');
   try{
     const r = await fetch('api/test', {
       method:'POST', headers:{'Content-Type':'application/json'},
@@ -136,8 +136,11 @@ async function quickTest(id){
     const j = await r.json();
     testResults[id] = j;
     applyStats(); renderTable();
-    setMsg(j.ok ? `${row.name} 连通正常（${j.latency_ms}ms）` : `${row.name} 连通失败：${j.message}`, !j.ok);
-  }catch(e){ setMsg('测试请求失败：'+e.message, true); }
+    OpsUI.toast(
+      j.ok ? `${row.name} 连通正常（${j.latency_ms}ms）` : `${row.name} 连通失败：${j.message}`,
+      { type: j.ok ? 'ok' : 'err' }
+    );
+  }catch(e){ OpsUI.toast('测试请求失败：'+e.message, { type:'err' }); }
 }
 
 // —— 新增/编辑模态 ——
@@ -241,8 +244,13 @@ async function doSave(){
 }
 
 // —— 删除确认 ——
-window.askDelete = function(id, name){
-  if(!confirm(`确认删除站点「${name}」？该操作不可恢复。`)) return;
+window.askDelete = async function(id, name){
+  const ok = await OpsUI.confirm({
+    title: '删除站点',
+    message: `确认删除站点「${name}」？该操作不可恢复。`,
+    confirmText: '删除', danger: true,
+  });
+  if(!ok) return;
   doDelete(id, name);
 };
 async function doDelete(id, name){
@@ -260,7 +268,7 @@ $('#refresh').onclick = load;
 $('#addBtn').onclick = openAdd;
 $('#m-test').onclick = doTestInModal;
 $('#m-save').onclick = doSave;
-$('#modal').onclick = (e)=>{ if(e.target.id==='modal') closeModal(); };
+// 新增/编辑模态防误触：点遮罩不关闭，只能显式点取消/保存或右上角关闭。
 
 load();
 </script>

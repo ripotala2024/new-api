@@ -56,10 +56,10 @@ async function loadStations(){
 async function purge(kind){
   const st=document.getElementById('station').value;
   const days=document.getElementById(kind+'-days').value;
-  const confirm=document.getElementById(kind+'-confirm').value;
+  const confirmWord=document.getElementById(kind+'-confirm').value;
   const out=document.getElementById(kind+'-out');
-  if(confirm!=='PURGE'){out.className='out err';out.textContent='请先输入确认词 PURGE';return;}
-  if(!window.confirm(`确认对站点 ${st} 清理 ${days} 天前的 ${kind} 数据？此操作不可逆！`))return;
+  if(confirmWord!=='PURGE'){out.className='out err';out.textContent='请先输入确认词 PURGE';return;}
+  if(!await OpsUI.confirm({title:'清理数据',message:`确认对站点 ${st} 清理 ${days} 天前的 ${kind} 数据？此操作不可逆！`,confirmText:'清理',danger:true}))return;
   out.className='out';out.textContent='执行中…';
   const q=new URLSearchParams({station:st,days:days,confirm:'PURGE'});
   try{

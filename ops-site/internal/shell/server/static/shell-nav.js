@@ -22,6 +22,107 @@
     }[c]));
   }
 
+  // ---- OpsUI：全站统一的二次确认 / toast 入口 ----
+  // 铁律：禁用原生 alert/confirm，一切二次确认走 OpsUI.confirm（Promise 化）。
+  // 遮罩点击、ESC 一律不误关，只能显式点确认/取消——避免误触丢操作。
+  const OpsUI = (function () {
+    let toastTimer = null;
+
+    function ensureToastEl() {
+      let t = document.getElementById("ops-shared-toast");
+      if (!t) {
+        t = document.createElement("div");
+        t.id = "ops-shared-toast";
+        t.className = "ops-toast";
+        document.body.appendChild(t);
+      }
+      return t;
+    }
+
+    // toast(text) 或 toast(text, { type:"ok"|"err"|"", duration:2200 })
+    function toast(text, opts) {
+      const o = opts || {};
+      const t = ensureToastEl();
+      t.className = "ops-toast" + (o.type === "err" ? " is-err" : o.type === "ok" ? " is-ok" : "");
+      t.textContent = text;
+      // 触发重排以便重复调用也能重放动画。
+      void t.offsetWidth;
+      t.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => t.classList.remove("show"), o.duration || 2200);
+    }
+
+    // confirm(message) 或 confirm({ title, message, confirmText, cancelText, danger })
+    // 返回 Promise<boolean>：确认 => true，取消 => false。
+    function confirm(arg) {
+      const cfg = typeof arg === "string" ? { message: arg } : (arg || {});
+      const title = cfg.title || "请确认";
+      const message = cfg.message || "";
+      const confirmText = cfg.confirmText || "确认";
+      // cancelText 显式传 null/false 时隐藏取消按钮（用于 alert 单按钮告知）。
+      const showCancel = !(cfg.cancelText === null || cfg.cancelText === false);
+      const cancelText = cfg.cancelText || "取消";
+      const danger = cfg.danger !== false; // 默认按危险操作处理（多为删除）
+
+      return new Promise((resolve) => {
+        const overlay = el(
+          `<div class="ops-confirm-overlay">` +
+            `<div class="ops-confirm${danger ? " is-danger" : ""}">` +
+              `<div class="ops-confirm-title"></div>` +
+              `<div class="ops-confirm-msg"></div>` +
+              `<div class="ops-confirm-footer">` +
+                (showCancel ? `<button type="button" class="ops-btn" data-act="cancel"></button>` : "") +
+                `<button type="button" class="ops-btn ${danger ? "ops-btn-danger" : "ops-btn-primary"}" data-act="ok"></button>` +
+              `</div>` +
+            `</div>` +
+          `</div>`
+        );
+        overlay.querySelector(".ops-confirm-title").textContent = title;
+        overlay.querySelector(".ops-confirm-msg").textContent = message;
+        const btnCancel = overlay.querySelector('[data-act="cancel"]');
+        const btnOk = overlay.querySelector('[data-act="ok"]');
+        if (btnCancel) btnCancel.textContent = cancelText;
+        btnOk.textContent = confirmText;
+
+        function cleanup(result) {
+          document.removeEventListener("keydown", onKey);
+          overlay.classList.remove("show");
+          overlay.remove();
+          resolve(result);
+        }
+        function onKey(e) {
+          if (e.key === "Escape") cleanup(false);
+          else if (e.key === "Enter") cleanup(true);
+        }
+        // 遮罩点击不关闭：只吞掉事件，防误触。
+        overlay.addEventListener("click", (e) => { if (e.target === overlay) e.stopPropagation(); });
+        if (btnCancel) btnCancel.addEventListener("click", () => cleanup(false));
+        btnOk.addEventListener("click", () => cleanup(true));
+        document.addEventListener("keydown", onKey);
+
+        document.body.appendChild(overlay);
+        void overlay.offsetWidth;
+        overlay.classList.add("show");
+        btnOk.focus();
+      });
+    }
+
+    // alert(message)：单按钮告知，同样走自研弹窗。返回 Promise<void>。
+    function alert(arg) {
+      const cfg = typeof arg === "string" ? { message: arg } : (arg || {});
+      return confirm({
+        title: cfg.title || "提示",
+        message: cfg.message || "",
+        confirmText: cfg.confirmText || "知道了",
+        cancelText: null,
+        danger: false,
+      }).then(() => undefined);
+    }
+
+    return { toast, confirm, alert };
+  })();
+  window.OpsUI = OpsUI;
+
   async function render() {
     const groups = (await fetchJSON("/api/nav")) || [];
     const active = window.OPS_ACTIVE || "";
