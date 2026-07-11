@@ -202,6 +202,7 @@ func (h *handler) SqlExecStatus(w http.ResponseWriter, r *http.Request) {
 		"available":       true,
 		"enabled":         st.Enabled,
 		"whitelist_empty": st.WhitelistEmpty,
+		"whitelist":       st.Whitelist,
 	})
 }
 
@@ -242,7 +243,62 @@ func (h *handler) SqlExecToggle(w http.ResponseWriter, r *http.Request) {
 		"ok":              true,
 		"enabled":         st.Enabled,
 		"whitelist_empty": st.WhitelistEmpty,
+		"whitelist":       st.Whitelist,
 	})
+}
+
+// sqlExecWhitelistRequest 是 POST /api/sql-exec/whitelist 请求体。
+type sqlExecWhitelistRequest struct {
+	ID        string `json:"id"`
+	Whitelist string `json:"whitelist"` // 逗号分隔 CIDR/裸 IP，空串=清空
+}
+
+// SqlExecWhitelist 设置某站点主站的 SQL 执行全局 IP 白名单（POST /api/sql-exec/whitelist）。
+// 仅改 SqlExecGlobalAllowedIPs，不触碰总开关。设置后回读一次最新状态返回。
+func (h *handler) SqlExecWhitelist(w http.ResponseWriter, r *http.Request) {
+	var req sqlExecWhitelistRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+		return
+	}
+	if strings.TrimSpace(req.ID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id required"})
+		return
+	}
+	// 规整：按逗号切分、逐项 trim、丢空项，避免误存空格/空项。
+	csv := normalizeCSVList(req.Whitelist)
+	client, err, code := h.clientForStation(req.ID)
+	if err != nil {
+		writeJSON(w, code, map[string]any{"error": err.Error()})
+		return
+	}
+	if err := client.SetSqlExecWhitelist(r.Context(), csv); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": err.Error()})
+		return
+	}
+	st, err := client.GetSqlExecStatus(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "whitelist": csv, "message": "已保存（状态回读失败：" + err.Error() + "）"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"enabled":         st.Enabled,
+		"whitelist_empty": st.WhitelistEmpty,
+		"whitelist":       st.Whitelist,
+	})
+}
+
+// normalizeCSVList 按逗号切分、逐项 TrimSpace、丢弃空项后用 "," 重连。
+func normalizeCSVList(s string) string {
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, ",")
 }
 
 // maskSK 脱敏令牌：保留尾 4 位，其余打码；长度不足 4 全部打码。

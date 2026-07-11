@@ -38,6 +38,28 @@
     </div>
   </div>
 </div>
+
+<!-- SQL 执行 IP 白名单编辑模态（独立于站点新增/编辑模态） -->
+<div class="ops-modal-overlay" id="wlModal">
+  <div class="ops-modal" style="max-width:560px">
+    <div class="ops-modal-header" id="wl-title">配置 SQL 执行 IP 白名单</div>
+    <div class="ops-modal-body">
+      <div class="ops-page-sub" style="margin-bottom:12px">
+        填写主站视角看到的 ops-site 出口 IP 或 CIDR，多个值用逗号分隔。空白名单时即使总开关已打开也不可用。
+      </div>
+      <textarea id="wl-input" rows="5" placeholder="例如：127.0.0.1,::1,10.0.0.0/8"
+        style="width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:8px;font:13px ui-monospace,monospace;resize:vertical"></textarea>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:10px">
+        <button class="ops-btn ops-btn-sm" id="wl-loopback" type="button">＋ 填入本机回环 127.0.0.1,::1</button>
+        <span class="ops-table-count">支持单个 IP 或 CIDR，逗号分隔</span>
+      </div>
+    </div>
+    <div class="ops-modal-footer">
+      <button class="ops-btn" id="wl-cancel" type="button">取消</button>
+      <button class="ops-btn ops-btn-primary" id="wl-save" type="button">保存白名单</button>
+    </div>
+  </div>
+</div>
 <div class="ops-toast" id="toast"></div>
 
 <script src="/static/shell-nav.js"></script>
@@ -102,7 +124,9 @@ function renderTable(){
               ? `<span class="ops-badge ops-badge-yellow" title="需配置 SqlExecGlobalAllowedIPs">已开 · 白名单空</span>`
               : `<span class="ops-badge ops-badge-green">已开启</span>`)
             : `<span class="ops-badge ops-badge-gray">已关闭</span>`;
-          return badge + ` <button class="ops-btn ops-btn-sm" onclick="toggleSqlExec('${esc(v)}',${!s.enabled})">${s.enabled?'关闭':'打开'}</button>`;
+          return badge
+            + ` <button class="ops-btn ops-btn-sm" onclick="toggleSqlExec('${esc(v)}',${!s.enabled})">${s.enabled?'关闭':'打开'}</button>`
+            + ` <button class="ops-btn ops-btn-sm" onclick="openWhitelist('${esc(v)}')">白名单</button>`;
         }},
       { key:"id", title:"操作", render:(v,row)=>{
           return `<button class="ops-btn ops-btn-sm" onclick="quickTest('${esc(v)}')">测试</button> `
@@ -189,7 +213,7 @@ window.toggleSqlExec = async function(id, enable){
     if(!r.ok){ const e = await r.json().catch(()=>({})); throw new Error(e.error || '请求失败'); }
     const j = await r.json();
     if(j.ok === false){ throw new Error(j.message || '切换失败'); }
-    sqlExecResults[id] = { available:true, enabled:j.enabled, whitelist_empty:j.whitelist_empty };
+    sqlExecResults[id] = { available:true, enabled:j.enabled, whitelist_empty:j.whitelist_empty, whitelist:j.whitelist||'' };
     renderTable();
     let tip = `${name}：SQL 执行已${j.enabled?'打开':'关闭'}`;
     if(j.enabled && j.whitelist_empty) tip += '（注意：全局 IP 白名单为空，实际仍不可用，需在主站配置 SqlExecGlobalAllowedIPs）';
@@ -199,6 +223,54 @@ window.toggleSqlExec = async function(id, enable){
     OpsUI.toast('切换失败：'+e.message, { type:'err' });
   }
 };
+
+// —— SQL 执行 IP 白名单编辑模态 ——
+let wlEditingId = null;
+window.openWhitelist = function(id){
+  const row = allRows.find(s=>s.id===id); if(!row) return;
+  wlEditingId = id;
+  const s = sqlExecResults[id] || {};
+  $('#wl-title').textContent = `配置 SQL 执行 IP 白名单 · ${row.name}`;
+  $('#wl-input').value = s.whitelist || '';
+  $('#wlModal').classList.add('show');
+  $('#wl-input').focus();
+};
+function closeWhitelist(){ $('#wlModal').classList.remove('show'); wlEditingId = null; }
+
+// 追加本机回环（去重合并，不覆盖已填内容）
+function appendLoopback(){
+  const cur = $('#wl-input').value.split(',').map(x=>x.trim()).filter(Boolean);
+  for(const ip of ['127.0.0.1','::1']){ if(!cur.includes(ip)) cur.push(ip); }
+  $('#wl-input').value = cur.join(',');
+}
+
+async function saveWhitelist(){
+  if(!wlEditingId) return;
+  const id = wlEditingId;
+  const row = allRows.find(s=>s.id===id);
+  const val = $('#wl-input').value.trim();
+  $('#wl-save').disabled = true;
+  try{
+    const r = await fetch('api/sql-exec/whitelist', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ id, whitelist: val }),
+    });
+    if(!r.ok){ const e = await r.json().catch(()=>({})); throw new Error(e.error || '请求失败'); }
+    const j = await r.json();
+    if(j.ok === false){ throw new Error(j.message || '保存失败'); }
+    sqlExecResults[id] = { available:true, enabled:j.enabled, whitelist_empty:j.whitelist_empty, whitelist:j.whitelist||'' };
+    renderTable();
+    closeWhitelist();
+    let tip = `${row?row.name:id}：白名单已保存`;
+    if(j.whitelist_empty) tip += '（当前为空，SQL 执行仍不可用）';
+    else if(j.enabled === false) tip += '（注意：总开关未打开，仍不可用）';
+    OpsUI.toast(tip, { type: (j.whitelist_empty || j.enabled===false) ? 'err' : 'ok' });
+  }catch(e){
+    OpsUI.toast('保存失败：'+e.message, { type:'err' });
+  }finally{
+    $('#wl-save').disabled = false;
+  }
+}
 
 // —— 新增/编辑模态 ——
 function skFieldHTML(){

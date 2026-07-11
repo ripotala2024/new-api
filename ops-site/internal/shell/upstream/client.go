@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -91,7 +92,8 @@ func (c *Client) GetSqlExecStatus(ctx context.Context) (SqlExecStatus, error) {
 		case "SqlExecEnabled":
 			st.Enabled = o.Value == "true"
 		case "SqlExecGlobalAllowedIPs":
-			st.WhitelistEmpty = strings.TrimSpace(o.Value) == ""
+			st.Whitelist = strings.TrimSpace(o.Value)
+			st.WhitelistEmpty = st.Whitelist == ""
 		}
 	}
 	return st, nil
@@ -101,6 +103,13 @@ func (c *Client) GetSqlExecStatus(ctx context.Context) (SqlExecStatus, error) {
 func (c *Client) SetSqlExecEnabled(ctx context.Context, enabled bool) error {
 	_, err := c.do(ctx, http.MethodPut, "/api/option/",
 		map[string]any{"key": "SqlExecEnabled", "value": enabled})
+	return err
+}
+
+// SetSqlExecWhitelist 改 SqlExecGlobalAllowedIPs 白名单（PUT /api/option/）。
+func (c *Client) SetSqlExecWhitelist(ctx context.Context, csv string) error {
+	_, err := c.do(ctx, http.MethodPut, "/api/option/",
+		map[string]any{"key": "SqlExecGlobalAllowedIPs", "value": csv})
 	return err
 }
 
@@ -288,46 +297,46 @@ func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) (
 		page = 1
 	}
 
-	// 构建查询参数
-	var params []string
+	// 构建查询参数（用 net/url.Values 正确编码）
+	q := url.Values{}
 	if f.Type > 0 {
-		params = append(params, fmt.Sprintf("type=%d", f.Type))
+		q.Set("type", strconv.Itoa(f.Type))
 	}
 	if f.StartSec > 0 {
-		params = append(params, fmt.Sprintf("start_timestamp=%d", f.StartSec))
+		q.Set("start_timestamp", strconv.FormatInt(f.StartSec, 10))
 	}
 	if f.EndSec > 0 {
-		params = append(params, fmt.Sprintf("end_timestamp=%d", f.EndSec))
+		q.Set("end_timestamp", strconv.FormatInt(f.EndSec, 10))
 	}
 	if f.ChannelID > 0 {
-		params = append(params, fmt.Sprintf("channel=%d", f.ChannelID))
+		q.Set("channel", strconv.Itoa(f.ChannelID))
 	}
 	if f.Username != "" {
-		params = append(params, fmt.Sprintf("username=%s", f.Username))
+		q.Set("username", f.Username)
 	}
 	if f.TokenName != "" {
-		params = append(params, fmt.Sprintf("token_name=%s", f.TokenName))
+		q.Set("token_name", f.TokenName)
 	}
 	if f.ModelName != "" {
-		params = append(params, fmt.Sprintf("model_name=%s", f.ModelName))
+		q.Set("model_name", f.ModelName)
 	}
 	if f.Group != "" {
-		params = append(params, fmt.Sprintf("group=%s", f.Group))
+		q.Set("group", f.Group)
 	}
 	if f.RequestID != "" {
-		params = append(params, fmt.Sprintf("request_id=%s", f.RequestID))
+		q.Set("request_id", f.RequestID)
 	}
 	if f.UpstreamRequestID != "" {
-		params = append(params, fmt.Sprintf("upstream_request_id=%s", f.UpstreamRequestID))
+		q.Set("upstream_request_id", f.UpstreamRequestID)
 	}
 	if f.StreamStatus != "" {
-		params = append(params, fmt.Sprintf("stream_status=%s", f.StreamStatus))
+		q.Set("stream_status", f.StreamStatus)
 	}
 
-	params = append(params, fmt.Sprintf("p=%d", page))
-	params = append(params, fmt.Sprintf("page_size=%d", pageSize))
+	q.Set("p", strconv.Itoa(page))
+	q.Set("page_size", strconv.Itoa(pageSize))
 
-	path := "/api/log/?" + strings.Join(params, "&")
+	path := "/api/log/?" + q.Encode()
 	data, err := c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, 0, err

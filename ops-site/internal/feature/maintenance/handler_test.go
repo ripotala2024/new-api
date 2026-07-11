@@ -142,6 +142,7 @@ func (f *fakeUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus
 	return upstream.SqlExecStatus{}, nil
 }
 func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error { return nil }
+func (f *fakeUpstream) SetSqlExecWhitelist(context.Context, string) error { return nil }
 func (f *fakeUpstream) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
 	return nil, 0, nil
 }
