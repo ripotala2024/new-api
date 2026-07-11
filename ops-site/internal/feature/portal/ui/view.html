@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>关联系统 · ops-site</title>
+<link rel="stylesheet" href="/static/shell.css">
+<style>
+/* 主区占满，iframe 铺满可用高度 */
+.ops-main.portal-view{padding:0;display:flex;flex-direction:column;height:calc(100vh - var(--topbar-h,56px));min-height:0;}
+.pv-bar{display:flex;align-items:center;gap:10px;padding:8px 14px;border-bottom:1px solid var(--border);background:#fff;font-size:13px;color:#475569;flex:0 0 auto;}
+.pv-bar .pv-name{font-weight:600;color:#111827;}
+.pv-bar .pv-hint{margin-left:auto;color:#94a3b8;}
+.pv-bar a.pv-open{color:var(--accent);text-decoration:none;font-weight:500;}
+.pv-bar a.pv-open:hover{text-decoration:underline;}
+.pv-frame-wrap{position:relative;flex:1 1 auto;min-height:0;background:#f8fafc;}
+.pv-frame-wrap iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff;}
+/* 失败/空态浮层 */
+.pv-overlay{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(248,250,252,.96);text-align:center;padding:24px;z-index:2;}
+.pv-overlay.show{display:flex;}
+.pv-overlay .pv-title{font-size:15px;font-weight:600;color:#334155;}
+.pv-overlay .pv-desc{font-size:13px;color:#64748b;max-width:420px;line-height:1.6;}
+</style>
+</head>
+<body class="ops-shell">
+<main class="ops-main portal-view">
+  <div class="pv-bar">
+    <span class="pv-name" id="pv-name">加载中…</span>
+    <span class="pv-hint">加载异常？<a class="pv-open" id="pv-open-bar" href="#" target="_blank" rel="noopener">在新窗口打开</a></span>
+  </div>
+  <div class="pv-frame-wrap">
+    <iframe id="pv-frame" referrerpolicy="no-referrer"></iframe>
+    <div class="pv-overlay" id="pv-overlay">
+      <div class="pv-title" id="pv-ov-title">该站点可能禁止内嵌显示</div>
+      <div class="pv-desc" id="pv-ov-desc">部分站点设置了禁止被 iframe 嵌入的安全策略，无法在此内嵌浏览。</div>
+      <button class="ops-btn ops-btn-primary" id="pv-ov-open" type="button">在新标签打开</button>
+    </div>
+  </div>
+</main>
+
+<script src="/static/shell-nav.js"></script>
+<script>
+(function () {
+  var id = new URLSearchParams(location.search).get("id") || "";
+  window.OPS_ACTIVE = id ? "portal:" + id : "portal";
+
+  var frame = document.getElementById("pv-frame");
+  var wrap = frame.parentElement;
+  var overlay = document.getElementById("pv-overlay");
+  var ovTitle = document.getElementById("pv-ov-title");
+  var ovDesc = document.getElementById("pv-ov-desc");
+  var ovOpen = document.getElementById("pv-ov-open");
+  var nameEl = document.getElementById("pv-name");
+  var openBar = document.getElementById("pv-open-bar");
+
+  function showOverlay(title, desc, url) {
+    ovTitle.textContent = title;
+    ovDesc.textContent = desc;
+    if (url) {
+      ovOpen.style.display = "";
+      ovOpen.onclick = function () { window.open(url, "_blank", "noopener"); };
+    } else {
+      ovOpen.style.display = "none";
+    }
+    overlay.classList.add("show");
+  }
+
+  if (!id) {
+    nameEl.textContent = "未指定站点";
+    showOverlay("站点不存在或已删除", "缺少站点 id，请从侧栏「入口」重新选择站点。", "");
+    return;
+  }
+
+  fetch("/f/portal/api/sites", { credentials: "same-origin" })
+    .then(function (r) {
+      if (r.status === 503) throw new Error("站点服务暂不可用");
+      if (!r.ok) throw new Error("请求失败");
+      return r.json();
+    })
+    .then(function (data) {
+      var site = (data.sites || []).filter(function (s) { return String(s.id) === String(id); })[0];
+      if (!site) {
+        nameEl.textContent = "站点不存在";
+        showOverlay("站点不存在或已删除", "该站点可能已被删除，请从侧栏「入口」重新选择。", "");
+        return;
+      }
+      var title = (site.icon ? site.icon + " " : "") + site.name;
+      nameEl.textContent = title;
+      document.title = site.name + " · ops-site";
+      openBar.href = site.url;
+
+      // 超时探测：8s 内未 onload 视为可能被拒，弹兜底浮层（不移除 iframe）。
+      var loaded = false;
+      var timer = setTimeout(function () {
+        if (!loaded) showOverlay("加载较慢或被拒绝内嵌", "站点未在预期时间内加载完成，可能设置了禁止内嵌策略。", site.url);
+      }, 8000);
+      frame.addEventListener("load", function () {
+        loaded = true;
+        clearTimeout(timer);
+      });
+      frame.src = site.url;
+    })
+    .catch(function (e) {
+      nameEl.textContent = "加载失败";
+      showOverlay("站点服务暂不可用", (e && e.message) ? String(e.message) : "无法获取站点信息。", "");
+    });
+})();
+</script>
+</body>
+</html>
