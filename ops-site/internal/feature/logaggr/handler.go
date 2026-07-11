@@ -60,7 +60,7 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 	items := make([]LogView, 0, len(rows))
 	for _, lg := range rows {
 		items = append(items, LogView{
-			ID: lg.ID, CreatedAt: lg.CreatedAt, ChannelID: lg.ChannelID,
+			ID: lg.ID, Type: lg.Type, TypeName: logTypeName(lg.Type), CreatedAt: lg.CreatedAt, ChannelID: lg.ChannelID,
 			ChannelName: lg.ChannelName, Username: lg.Username,
 			ModelName: lg.ModelName, Content: lg.Content, Other: lg.Other,
 		})

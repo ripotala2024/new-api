@@ -45,7 +45,7 @@ func (f *fakeUp) SQLQuery(context.Context, string, int) (upstream.SQLResult, err
 }
 
 func TestQueryParsesFiltersAndPaging(t *testing.T) {
-	fu := &fakeUp{rows: []upstream.LogRow{{ID: 1, ChannelID: 42, Username: "a"}}, total: 88}
+	fu := &fakeUp{rows: []upstream.LogRow{{ID: 1, Type: 2, ChannelID: 42, Username: "a"}}, total: 88}
 	h := New(func(string) upstream.Upstream { return fu })
 	req := httptest.NewRequest(http.MethodGet,
 		"/f/logaggr/api/query?station=cn&type=2&username=a&model_name=gpt&p=3&page_size=50", nil)
@@ -61,6 +61,9 @@ func TestQueryParsesFiltersAndPaging(t *testing.T) {
 	}
 	if res.Total != 88 || len(res.Items) != 1 || res.Items[0].ChannelID != 42 {
 		t.Fatalf("res 异常: %+v", res)
+	}
+	if res.Items[0].Type != 2 || res.Items[0].TypeName != "消费" {
+		t.Fatalf("type 字段未透传: %+v", res.Items[0])
 	}
 	if fu.gotFilter.Type != 2 || fu.gotFilter.Username != "a" || fu.gotFilter.ModelName != "gpt" {
 		t.Errorf("filter 解析错: %+v", fu.gotFilter)

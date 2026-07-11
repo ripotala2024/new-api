@@ -79,6 +79,7 @@ type ChannelRow struct {
 // Other 承载 JSON 文本，可解析出 status_code 等（DB 端零 JSON 函数）。
 type LogRow struct {
 	ID          int64
+	Type        int // 官方 log type：1充值/2消费/3管理/4系统/5错误
 	CreatedAt   int64
 	ChannelID   int64
 	ChannelName string
@@ -91,9 +92,9 @@ type LogRow struct {
 // LogFilter 承载官方 GET /api/log/ 的过滤条件。
 // 零值语义：Type=0 全部类型；字符串空不过滤；时间戳 0 不设边界；ChannelID=0 不按渠道过滤。
 type LogFilter struct {
-	Type              int    // 0全部 1充值 2消费 3管理 4系统 5错误
-	StartSec          int64  // start_timestamp（秒）
-	EndSec            int64  // end_timestamp（秒）
+	Type              int   // 0全部 1充值 2消费 3管理 4系统 5错误
+	StartSec          int64 // start_timestamp（秒）
+	EndSec            int64 // end_timestamp（秒）
 	Username          string
 	TokenName         string
 	ModelName         string
