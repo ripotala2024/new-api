@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
+
+	_ "github.com/glebarez/go-sqlite"
+	"github.com/stretchr/testify/require"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 )
@@ -22,37 +23,67 @@ func (rr *recordRouter) Handle(method, pattern string, h http.HandlerFunc) {
 	rr.handlers[method+" "+pattern] = h
 }
 
-func TestMountRegistersRoutesNoLocalDB(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "portal.yaml")
-	if err := os.WriteFile(path, []byte("sites:\n  - {name: A站, url: https://a.internal}\n"), 0o644); err != nil {
-		t.Fatal(err)
+func TestMountRegistersRoutesWithLocalDB(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	for _, ddl := range Migrations() {
+		_, err := db.Exec(ddl)
+		require.NoError(t, err)
 	}
-	t.Setenv("OPS_PORTAL_CONFIG", path)
 
 	f := NewFeature()
 	rr := &recordRouter{handlers: map[string]http.HandlerFunc{}}
 	deps := shell.Deps{
-		LocalDB: func(string) *sql.DB { panic("portal 不应触碰 LocalDB！") },
+		LocalDB: func(string) *sql.DB { return db },
 	}
 	f.Mount(rr, deps)
 
-	if f.Migrations() != nil {
-		t.Errorf("Migrations() should be nil for config-file-backed portal")
+	if f.Migrations() == nil {
+		t.Errorf("Migrations() should not be nil for SQLite-backed portal")
 	}
 	if f.Jobs() != nil {
 		t.Errorf("Jobs() should be nil")
 	}
-	for _, route := range []string{"GET /api/sites", "POST /api/sites", "PUT /api/sites", "DELETE /api/sites"} {
+	for _, route := range []string{"GET /api/sites", "POST /api/sites", "PUT /api/sites", "DELETE /api/sites", "GET /"} {
 		if rr.handlers[route] == nil {
 			t.Errorf("route %q not registered", route)
 		}
 	}
 }
 
+func TestMountDegradesWithoutLocalDB(t *testing.T) {
+	f := NewFeature()
+	rr := &recordRouter{handlers: map[string]http.HandlerFunc{}}
+	deps := shell.Deps{
+		LocalDB: func(string) *sql.DB { return nil },
+	}
+	f.Mount(rr, deps)
+
+	if rr.handlers["GET /"] == nil {
+		t.Error("GET / (UI) should still be registered")
+	}
+	for _, route := range []string{"GET /api/sites", "POST /api/sites", "PUT /api/sites", "DELETE /api/sites"} {
+		if rr.handlers[route] != nil {
+			t.Errorf("route %q should NOT be registered without LocalDB", route)
+		}
+	}
+}
+
+func newTestHandler(t *testing.T) *handler {
+	t.Helper()
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	for _, ddl := range Migrations() {
+		_, err := db.Exec(ddl)
+		require.NoError(t, err)
+	}
+	return newHandler(&portalStore{db: db})
+}
+
 func TestHandlerCRUDRoundTrip(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "portal.yaml")
-	h := newHandler(path, nil)
+	h := newTestHandler(t)
 
 	// Create
 	rec := httptest.NewRecorder()
@@ -88,6 +119,14 @@ func TestHandlerCRUDRoundTrip(t *testing.T) {
 		t.Fatalf("Update code=%d body=%s", rec.Code, rec.Body.String())
 	}
 
+	// Update missing id -> 404
+	rec = httptest.NewRecorder()
+	h.Update(rec, httptest.NewRequest(http.MethodPut, "/api/sites",
+		strings.NewReader(`{"id":999999,"name":"N","url":"https://n.example"}`)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("Update missing id code=%d want 404", rec.Code)
+	}
+
 	// Delete
 	rec = httptest.NewRecorder()
 	h.Delete(rec, httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/sites?id=%d", created.ID), nil))
@@ -95,42 +134,21 @@ func TestHandlerCRUDRoundTrip(t *testing.T) {
 		t.Fatalf("Delete code=%d", rec.Code)
 	}
 
-	// 验证内存和磁盘均已清空
+	// 验证已清空
 	rec = httptest.NewRecorder()
 	h.List(rec, httptest.NewRequest(http.MethodGet, "/api/sites", nil))
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	if len(out.Sites) != 0 {
 		t.Fatalf("after delete sites=%+v", out.Sites)
 	}
-	onDisk, _ := loadPortalConfig(path)
-	if len(onDisk) != 0 {
-		t.Errorf("disk not cleared: %+v", onDisk)
-	}
 }
 
 func TestHandlerRejectsBlankFields(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "portal.yaml")
-	h := newHandler(path, nil)
+	h := newTestHandler(t)
 	rec := httptest.NewRecorder()
 	h.Create(rec, httptest.NewRequest(http.MethodPost, "/api/sites",
 		strings.NewReader(`{"name":"","url":"https://x.example"}`)))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("want 400, got %d", rec.Code)
-	}
-}
-
-func TestHandlerNilConfigPathDegrades(t *testing.T) {
-	h := newHandler("", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, httptest.NewRequest(http.MethodGet, "/api/sites", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("List code=%d", rec.Code)
-	}
-	var out struct {
-		Sites []SiteRow `json:"sites"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &out)
-	if out.Sites == nil {
-		t.Error("sites should be non-nil empty array")
 	}
 }

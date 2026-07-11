@@ -75,6 +75,7 @@ func featureMigrations() map[string][]string {
 		dashboard.NS:   dashboard.Migrations(),
 		benchmark.NS:   benchmark.Migrations(),
 		stationfeat.NS: stationstore.Migrations(),
+		portal.NS:      portal.Migrations(),
 	}
 }
 
