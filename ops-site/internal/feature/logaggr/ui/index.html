@@ -15,9 +15,53 @@
 .ops-filter-bar input:focus { border-color: var(--accent); }
 .ops-filter-bar .ops-field-label { margin-left: 4px; }
 .ops-filter-bar .ops-field-label:first-child { margin-left: 0; }
-.log-cell { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ops-pager { display: flex; align-items: center; gap: 12px; justify-content: flex-end; padding: 14px 20px; }
 .ops-pager .ops-field-label { margin-left: 0; }
+
+/* ---- 详情滑窗 ---- */
+.ops-drawer-overlay {
+  position: fixed; inset: 0; background: rgba(15,23,42,.45); z-index: 200;
+  display: none; justify-content: flex-end;
+}
+.ops-drawer-overlay.show { display: flex; }
+.ops-drawer-panel {
+  width: 400px; max-width: 92vw; height: 100%; background: var(--surface);
+  box-shadow: -8px 0 30px rgba(0,0,0,.16); display: flex; flex-direction: column;
+  transform: translateX(100%); transition: transform .25s ease; overflow-y: auto;
+}
+.ops-drawer-overlay.show .ops-drawer-panel { transform: translateX(0); }
+.ops-drawer-head {
+  padding: 16px 20px; border-bottom: 1px solid var(--border); display: flex;
+  align-items: center; justify-content: space-between; flex-shrink: 0;
+  position: sticky; top: 0; background: var(--surface); z-index: 1;
+}
+.ops-drawer-title { font-size: 15px; font-weight: 700; color: var(--fg-strong); }
+.ops-drawer-body { padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+.ops-detail-card { padding: 14px 16px; }
+.ops-detail-card-title { font-size: 13px; font-weight: 700; color: var(--fg-strong); margin-bottom: 10px; }
+.ops-detail-row { display: flex; gap: 10px; padding: 4px 0; font-size: 13px; }
+.ops-detail-k { color: var(--fg-muted); flex: 0 0 128px; }
+.ops-detail-v { color: var(--fg); word-break: break-all; flex: 1; }
+.ops-detail-empty { color: var(--fg-faint); font-size: 13px; }
+.ops-detail-pre {
+  white-space: pre-wrap; word-break: break-all; font-size: 12px; background: #f8fafc;
+  border: 1px solid var(--border-soft); border-radius: 8px; padding: 10px 12px;
+  max-height: 240px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* ---- 统计概览卡片（复用 .ops-stats-grid/.ops-stat-card/.ops-stat-value 基线，此处仅补子项样式）---- */
+.ops-stat-sub { margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.ops-stat-pill.is-green { color: #16a34a; }
+.ops-stat-pill.is-red { color: #dc2626; }
+.ops-stat-pill.is-gray { color: var(--fg-faint); }
+.ops-stat-pct { margin-top: 6px; font-size: 12px; color: var(--fg-muted); }
+.ops-stat-unit { font-size: 11px; color: var(--fg-faint); font-weight: 400; }
+.ops-stat-rpmtpm { font-size: 15px; font-weight: 700; color: var(--fg-strong); display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
+.ops-errcodes-list { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; }
+.ops-err-item {
+  display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 20px;
+  font-size: 12px; font-weight: 600; background: #fee2e2; color: #dc2626; font-variant-numeric: tabular-nums;
+}
 </style>
 </head>
 <body class="ops-shell">
@@ -38,6 +82,8 @@
     </select>
     <span class="ops-field-label">时间范围</span>
     <div class="ops-tabs" id="rangeTabs">
+      <button class="ops-tab" data-range="1h">1小时</button>
+      <button class="ops-tab" data-range="24h">24小时</button>
       <button class="ops-tab active" data-range="today">今天</button>
       <button class="ops-tab" data-range="7d">7天</button>
       <button class="ops-tab" data-range="custom">自定义</button>
@@ -47,27 +93,58 @@
       <span style="color:#94a3b8">~</span>
       <input type="datetime-local" id="f-end">
     </span>
-  </div>
-
-  <div class="ops-filter-bar">
     <span class="ops-field-label">用户名</span>
     <input type="text" id="f-username" placeholder="username">
     <span class="ops-field-label">模型名</span>
     <input type="text" id="f-model" placeholder="model_name">
-    <span class="ops-field-label">渠道ID</span>
-    <input type="number" id="f-channel" placeholder="channel" style="width:90px">
+    <button class="ops-btn ops-btn-sm" id="btn-toggle-adv" type="button" aria-expanded="false" aria-controls="advGroup">高级筛选 ▼</button>
+    <button class="ops-btn ops-btn-primary" id="btn-query">查询</button>
+    <span id="msg" style="margin-left:auto"></span>
+  </div>
+
+  <div class="ops-filter-bar" id="advGroup" style="display:none">
     <span class="ops-field-label">令牌名</span>
     <input type="text" id="f-token" placeholder="token_name">
     <span class="ops-field-label">分组</span>
     <input type="text" id="f-group" placeholder="group">
+    <span class="ops-field-label">渠道ID</span>
+    <input type="number" id="f-channel" placeholder="channel" style="width:90px">
     <span class="ops-field-label">request_id</span>
     <input type="text" id="f-reqid" placeholder="request_id">
     <span class="ops-field-label">upstream_request_id</span>
     <input type="text" id="f-upreqid" placeholder="upstream_request_id">
     <span class="ops-field-label">stream_status</span>
     <input type="text" id="f-stream" placeholder="stream_status" style="width:110px">
-    <button class="ops-btn ops-btn-primary" id="btn-query">查询</button>
-    <span id="msg" style="margin-left:auto"></span>
+  </div>
+
+  <div class="ops-stats-grid" id="statsGrid">
+    <div class="ops-stat-card">
+      <div class="ops-stat-label">访问次数</div>
+      <div class="ops-stat-value" id="st-total">-</div>
+      <div class="ops-stat-sub" id="st-total-sub"></div>
+    </div>
+    <div class="ops-stat-card">
+      <div class="ops-stat-label">耗时</div>
+      <div class="ops-stat-value" id="st-usetime-avg">-</div>
+      <div class="ops-stat-sub" id="st-usetime-minmax"></div>
+      <div class="ops-stat-pct" id="st-usetime-pct"></div>
+    </div>
+    <div class="ops-stat-card">
+      <div class="ops-stat-label">首字</div>
+      <div class="ops-stat-value" id="st-frt-avg">-</div>
+      <div class="ops-stat-sub" id="st-frt-minmax"></div>
+      <div class="ops-stat-pct" id="st-frt-pct"></div>
+    </div>
+    <div class="ops-stat-card">
+      <div class="ops-stat-label">RPM / TPM</div>
+      <div class="ops-stat-rpmtpm" id="st-rpmtpm">-</div>
+    </div>
+  </div>
+  <div class="ops-card" id="errCodesCard" style="margin-bottom:16px;padding:0">
+    <button class="ops-btn ops-btn-sm" id="btn-toggle-err" type="button" aria-expanded="false" aria-controls="errCodesBody" style="margin:12px 16px" disabled>错误码分布 ▼</button>
+    <div id="errCodesBody" style="display:none;padding:0 16px 16px">
+      <div class="ops-errcodes-list" id="errCodesList"></div>
+    </div>
   </div>
 
   <div id="tableMount"></div>
@@ -77,6 +154,15 @@
     <button class="ops-btn ops-btn-sm" id="btn-next">下一页 →</button>
   </div>
 </main>
+<div class="ops-drawer-overlay" id="detailDrawer" style="display:none" onclick="if(event.target===this)closeDetail()">
+  <div class="ops-drawer-panel">
+    <div class="ops-drawer-head">
+      <span class="ops-drawer-title">日志详情</span>
+      <button class="ops-btn ops-btn-sm" id="btn-close-detail" onclick="closeDetail()">关闭 ✕</button>
+    </div>
+    <div class="ops-drawer-body" id="detailBody"></div>
+  </div>
+</div>
 <div class="ops-toast" id="toast"></div>
 <script src="/static/shell-nav.js"></script>
 <script src="/static/shell-table.js"></script>
@@ -88,7 +174,65 @@ const esc = OpsTable.esc;
 let curPage = 1;
 const curPageSize = 20;
 let curTotal = 0;
-let curRange = "today"; // today | 7d | custom
+let curRange = "today"; // 1h | 24h | today | 7d | custom
+let rowsById = {}; // 当前页行缓存，供"详情"滑窗按 id 查回原始 row
+
+// ---- 格式化小工具（均对非法/缺失值兜底，不抛异常）----
+function pad2(n) { return String(n).padStart(2, '0'); }
+function fmtTimeShort(sec) {
+  if (!sec) return '-';
+  const d = new Date(sec * 1000);
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+function fmtTimeFull(sec) {
+  if (!sec) return '-';
+  const d = new Date(sec * 1000);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+function truncate(s, n) {
+  s = s == null ? '' : String(s);
+  return s.length > n ? s.slice(0, n) + '…' : s;
+}
+function fmtUseTime(sec) {
+  if (!sec) return '-';
+  return Number(sec).toFixed(1) + 's';
+}
+function fmtCompactNum(n) {
+  n = Number(n) || 0;
+  return n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
+}
+function fmtTokens(p, c) {
+  p = Number(p) || 0; c = Number(c) || 0;
+  if (!p && !c) return '-';
+  return fmtCompactNum(p) + '/' + fmtCompactNum(c);
+}
+function fmtQuota(q) {
+  q = Number(q) || 0;
+  if (!q) return '-';
+  return q.toLocaleString('zh-CN');
+}
+function dash(v) {
+  return (v === undefined || v === null || v === '') ? '-' : v;
+}
+// fmtCount：计数类字段（成功/失败/未知），0 是有意义的真实值，只在缺失时才兜底 '-'。
+function fmtCount(n) {
+  if (n === undefined || n === null) return '-';
+  return Number(n).toLocaleString('zh-CN');
+}
+// fmtSecAvg：秒制耗时（use_time 系列），0/缺失兜底 '-'，1位小数。
+function fmtSecAvg(sec) {
+  if (!sec) return '-';
+  return Number(sec).toFixed(1) + 's';
+}
+// fmtFrtMs：frt 系列字段单位是毫秒，换算成秒展示，1位小数，与耗时卡片视觉一致。
+function fmtFrtMs(ms) {
+  if (!ms) return '-';
+  return (Number(ms) / 1000).toFixed(1) + 's';
+}
+function fmtRate(n, unit) {
+  if (!n) return '0 ' + unit;
+  return fmtCompactNum(n) + ' ' + unit;
+}
 
 async function loadStations() {
   try {
@@ -105,6 +249,12 @@ async function loadStations() {
 
 function rangeToSec() {
   const now = Math.floor(Date.now() / 1000);
+  if (curRange === '1h') {
+    return { start: now - 3600, end: now };
+  }
+  if (curRange === '24h') {
+    return { start: now - 86400, end: now };
+  }
   if (curRange === 'today') {
     const d = new Date(); d.setHours(0, 0, 0, 0);
     return { start: Math.floor(d.getTime() / 1000), end: now };
@@ -146,20 +296,200 @@ function setMsg(text, isErr) {
 }
 
 function renderTable(items) {
+  rowsById = {};
+  (items || []).forEach(row => { rowsById[row.id] = row; });
   OpsTable.render('#tableMount', {
     title: "日志列表",
     empty: "无数据",
     columns: [
-      { key: "created_at", title: "时间", render: (v) => esc(v ? new Date(v * 1000).toLocaleString('zh-CN') : '') },
+      { key: "created_at", title: "时间", render: (v) => `<span title="${esc(fmtTimeFull(v))}">${esc(fmtTimeShort(v))}</span>` },
       { key: "type_name", title: "类型", render: (v) => esc(v || '-') },
-      { key: "channel_name", title: "渠道", render: (v, row) => esc(v || (row.channel_id ? String(row.channel_id) : '')) },
-      { key: "username", title: "用户名", render: (v) => esc(v || '') },
-      { key: "model_name", title: "模型", render: (v) => esc(v || '') },
-      { key: "content", title: "content", render: (v) => `<div class="log-cell" title="${esc(v || '')}">${esc(v || '')}</div>` },
-      { key: "other", title: "other", render: (v) => `<div class="log-cell" title="${esc(v || '')}">${esc(v || '')}</div>` },
+      { key: "channel_name", title: "渠道", render: (v, row) => esc(v || (row.channel_id ? String(row.channel_id) : '-')) },
+      { key: "username", title: "用户", render: (v) => esc(v || '-') },
+      { key: "token_name", title: "令牌", render: (v) => `<span title="${esc(v || '')}">${esc(truncate(v, 15) || '-')}</span>` },
+      { key: "model_name", title: "模型", render: (v) => `<span title="${esc(v || '')}">${esc(truncate(v, 20) || '-')}</span>` },
+      { key: "use_time", title: "耗时", render: (v) => esc(fmtUseTime(v)) },
+      { key: "is_stream", title: "流", render: (v) => v ? '✓' : '✗' },
+      { key: "prompt_tokens", title: "Tokens", render: (v, row) => esc(fmtTokens(v, row.completion_tokens)) },
+      { key: "quota", title: "额度", render: (v) => esc(fmtQuota(v)) },
+      { key: "id", title: "操作", render: (v) => `<button class="ops-btn ops-btn-sm" onclick="openDetail(${Number(v)})">详情</button>` },
     ],
     rows: items || [],
   });
+}
+
+// ---- 统计概览卡片 ----
+function statPill(label, val, cls) {
+  return `<span class="ops-stat-pill ${esc(cls)}">${esc(label)} ${esc(fmtCount(val))}</span>`;
+}
+
+function renderErrorCodes(codes) {
+  const btn = $('#btn-toggle-err');
+  const list = $('#errCodesList');
+  if (!codes || !codes.length) {
+    btn.disabled = true;
+    btn.textContent = '错误码分布 ▼';
+    btn.setAttribute('aria-expanded', 'false');
+    $('#errCodesBody').style.display = 'none';
+    list.innerHTML = '';
+    return;
+  }
+  btn.disabled = false;
+
+  // 计算总数以供百分比计算
+  const total = codes.reduce((sum, ec) => sum + (ec.count || 0), 0);
+
+  list.innerHTML = codes.map(ec => {
+    const code = esc(dash(ec.code));
+    const count = esc(fmtCount(ec.count));
+    let pctStr = '';
+    if (total > 0) {
+      const pct = ((ec.count || 0) / total * 100).toFixed(1);
+      pctStr = ` 次 (${esc(pct)}%)`;
+    }
+    return `<span class="ops-err-item">${code} × ${count}${pctStr}</span>`;
+  }).join('');
+}
+
+// renderStats：用 /api/stat 响应填充顶部 4 张统计卡片 + 错误码分布。
+// 任何字段缺失都走 esc()+兜底占位，不假设后端一定返回完整结构。
+function renderStats(st) {
+  st = st || {};
+  $('#st-total').textContent = fmtCount(st.total);
+  $('#st-total-sub').innerHTML =
+    statPill('成功', st.success_count, 'is-green') +
+    statPill('失败', st.failed_count, 'is-red') +
+    statPill('未知', st.unknown_count, 'is-gray');
+
+  $('#st-usetime-avg').textContent = fmtSecAvg(st.use_time_avg);
+  $('#st-usetime-minmax').innerHTML =
+    `<span>最小 ${esc(fmtSecAvg(st.use_time_min))}</span><span>最大 ${esc(fmtSecAvg(st.use_time_max))}</span>`;
+  $('#st-usetime-pct').textContent =
+    `P50 ${fmtSecAvg(st.use_time_p50)} · P95 ${fmtSecAvg(st.use_time_p95)} · P99 ${fmtSecAvg(st.use_time_p99)}`;
+
+  $('#st-frt-avg').textContent = fmtFrtMs(st.frt_avg);
+  $('#st-frt-minmax').innerHTML =
+    `<span>最小 ${esc(fmtFrtMs(st.frt_min))}</span><span>最大 ${esc(fmtFrtMs(st.frt_max))}</span>`;
+  $('#st-frt-pct').textContent =
+    `P50 ${fmtFrtMs(st.frt_p50)} · P95 ${fmtFrtMs(st.frt_p95)} · P99 ${fmtFrtMs(st.frt_p99)}`;
+
+  $('#st-rpmtpm').innerHTML =
+    `<span>${esc(fmtRate(st.rpm, '次/分钟'))}</span><span>${esc(fmtRate(st.tpm, 'tokens/分钟'))}</span>`;
+
+  renderErrorCodes(st.error_codes);
+}
+
+function resetStats() {
+  $('#st-total').textContent = '-';
+  $('#st-total-sub').innerHTML = '';
+  $('#st-usetime-avg').textContent = '-';
+  $('#st-usetime-minmax').innerHTML = '';
+  $('#st-usetime-pct').textContent = '';
+  $('#st-frt-avg').textContent = '-';
+  $('#st-frt-minmax').innerHTML = '';
+  $('#st-frt-pct').textContent = '';
+  $('#st-rpmtpm').textContent = '-';
+  renderErrorCodes([]);
+}
+
+// ---- 详情滑窗 ----
+function detailRow(k, v) {
+  return `<div class="ops-detail-row"><span class="ops-detail-k">${esc(k)}</span><span class="ops-detail-v">${esc(dash(v))}</span></div>`;
+}
+
+function buildBaseCard(row) {
+  return `<div class="ops-card ops-detail-card">
+    <div class="ops-detail-card-title">基础信息</div>
+    ${detailRow('时间', fmtTimeFull(row.created_at))}
+    ${detailRow('类型', row.type_name)}
+    ${detailRow('用户', row.username)}
+    ${detailRow('令牌', row.token_name)}
+    ${detailRow('模型', row.model_name)}
+    ${detailRow('渠道', row.channel_name || (row.channel_id ? String(row.channel_id) : ''))}
+    ${detailRow('分组', row.group)}
+    ${detailRow('IP', row.ip)}
+    ${detailRow('request_id', row.request_id)}
+    ${detailRow('upstream_request_id', row.upstream_request_id)}
+  </div>`;
+}
+
+function buildBillingCard(row) {
+  return `<div class="ops-card ops-detail-card">
+    <div class="ops-detail-card-title">计费信息</div>
+    ${detailRow('额度', fmtQuota(row.quota))}
+    ${detailRow('prompt_tokens', row.prompt_tokens)}
+    ${detailRow('completion_tokens', row.completion_tokens)}
+    ${detailRow('耗时', fmtUseTime(row.use_time))}
+    ${detailRow('流式', row.is_stream ? '是' : '否')}
+  </div>`;
+}
+
+function buildRatioCard(po) {
+  if (!po) {
+    return `<div class="ops-card ops-detail-card">
+      <div class="ops-detail-card-title">倍率与价格</div>
+      <div class="ops-detail-empty">无数据</div>
+    </div>`;
+  }
+  let rows = detailRow('model_ratio', po.model_ratio) + detailRow('group_ratio', po.group_ratio) +
+    detailRow('completion_ratio', po.completion_ratio) + detailRow('cache_tokens', po.cache_tokens) +
+    detailRow('cache_ratio', po.cache_ratio) + detailRow('model_price', po.model_price) +
+    detailRow('user_group_ratio', po.user_group_ratio) + detailRow('首字(ms)', po.frt);
+  if (po.is_model_mapped) {
+    rows += detailRow('映射后模型', po.upstream_model_name);
+  }
+  return `<div class="ops-card ops-detail-card">
+    <div class="ops-detail-card-title">倍率与价格</div>
+    ${rows}
+  </div>`;
+}
+
+function buildAdminCard(po) {
+  const hasAdmin = po && (po.admin_info || (po.use_channel && po.use_channel.length));
+  if (!hasAdmin) return '';
+  // useChannel 交给 detailRow 统一 esc()，此处不预转义，避免二次转义。
+  const useChannel = (po.use_channel || []).join(', ');
+  let adminInfoText = '';
+  try {
+    adminInfoText = po.admin_info ? JSON.stringify(po.admin_info) : '';
+  } catch (e) { adminInfoText = ''; }
+  return `<div class="ops-card ops-detail-card">
+    <div class="ops-detail-card-title">管理员信息</div>
+    ${detailRow('实际渠道', useChannel)}
+    <div class="ops-detail-row"><span class="ops-detail-k">admin_info</span></div>
+    <div class="ops-detail-pre">${esc(dash(adminInfoText))}</div>
+  </div>`;
+}
+
+function buildPreCard(title, text) {
+  return `<div class="ops-card ops-detail-card">
+    <div class="ops-detail-card-title">${esc(title)}</div>
+    <div class="ops-detail-pre">${esc(text || '（空）')}</div>
+  </div>`;
+}
+
+function openDetail(id) {
+  const row = rowsById[id];
+  if (!row) return;
+  const po = row.parsed_other || null;
+  const cards = [
+    buildBaseCard(row),
+    buildBillingCard(row),
+    buildRatioCard(po),
+    buildAdminCard(po),
+    buildPreCard('原始 content', row.content),
+    buildPreCard('原始 other', row.other),
+  ].filter(Boolean);
+  $('#detailBody').innerHTML = cards.join('');
+  const overlay = $('#detailDrawer');
+  overlay.style.display = 'flex';
+  requestAnimationFrame(() => overlay.classList.add('show'));
+}
+
+function closeDetail() {
+  const overlay = $('#detailDrawer');
+  overlay.classList.remove('show');
+  setTimeout(() => { overlay.style.display = 'none'; }, 250);
 }
 
 function updatePager() {
@@ -169,23 +499,42 @@ function updatePager() {
   $('#btn-next').disabled = curPage >= totalPages;
 }
 
+async function fetchJSON(url) {
+  const r = await fetch(url);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.error) throw new Error(j.error || '请求失败');
+  return j;
+}
+
+// load：query（日志表）与 stat（统计卡片）并发请求，两个 URL 共用同一份 params
+// （stat 端点忽略 p/page_size，多传无妨）。用 Promise.allSettled 让二者互不阻断：
+// stat 失败只降级卡片显示，绝不影响表格渲染；query 失败才是真正的查询失败。
 async function load() {
   setMsg('加载中…', false);
-  try {
-    const params = buildParams();
-    const r = await fetch('/f/logaggr/api/query?' + params.toString());
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.error) throw new Error(j.error || '请求失败');
-    curTotal = j.total || 0;
-    renderTable(j.items || []);
+  const params = buildParams();
+  const [queryRes, statRes] = await Promise.allSettled([
+    fetchJSON('/f/logaggr/api/query?' + params.toString()),
+    fetchJSON('/f/logaggr/api/stat?' + params.toString()),
+  ]);
+
+  if (statRes.status === 'fulfilled') {
+    renderStats(statRes.value);
+  } else {
+    resetStats();
+  }
+
+  if (queryRes.status === 'fulfilled') {
+    curTotal = queryRes.value.total || 0;
+    renderTable(queryRes.value.items || []);
     updatePager();
     setMsg('', false);
-  } catch (e) {
+  } else {
     curTotal = 0;
     renderTable([]);
     updatePager();
-    setMsg('错误：' + e.message, true);
-    OpsUI.toast('查询失败：' + e.message, { type: 'err' });
+    const msg = queryRes.reason && queryRes.reason.message ? queryRes.reason.message : '请求失败';
+    setMsg('错误：' + msg, true);
+    OpsUI.toast('查询失败：' + msg, { type: 'err' });
   }
 }
 
@@ -199,6 +548,23 @@ $('#rangeTabs').onclick = (e) => {
   Array.from(document.querySelectorAll('#rangeTabs .ops-tab')).forEach(x => x.classList.toggle('active', x === b));
   $('#customRange').style.display = curRange === 'custom' ? 'inline-flex' : 'none';
   if (curRange !== 'custom') { curPage = 1; load(); }
+};
+$('#btn-toggle-adv').onclick = () => {
+  const adv = $('#advGroup');
+  const btn = $('#btn-toggle-adv');
+  const willShow = adv.style.display === 'none';
+  adv.style.display = willShow ? 'flex' : 'none';
+  btn.textContent = willShow ? '高级筛选 ▲' : '高级筛选 ▼';
+  btn.setAttribute('aria-expanded', willShow ? 'true' : 'false');
+};
+$('#btn-toggle-err').onclick = () => {
+  const btn = $('#btn-toggle-err');
+  if (btn.disabled) return;
+  const body = $('#errCodesBody');
+  const willShow = body.style.display === 'none';
+  body.style.display = willShow ? 'block' : 'none';
+  btn.textContent = willShow ? '错误码分布 ▲' : '错误码分布 ▼';
+  btn.setAttribute('aria-expanded', willShow ? 'true' : 'false');
 };
 
 (async () => { await loadStations(); load(); })();
