@@ -65,3 +65,6 @@ func (f *fakeChannelCounts) GetSqlExecStatus(context.Context) (upstream.SqlExecS
 	return upstream.SqlExecStatus{}, nil
 }
 func (f *fakeChannelCounts) SetSqlExecEnabled(context.Context, bool) error { return nil }
+func (f *fakeChannelCounts) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
+	return nil, 0, nil
+}
