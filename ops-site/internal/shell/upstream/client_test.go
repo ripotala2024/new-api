@@ -236,8 +236,46 @@ func TestClient_DeleteLogs_SendsTargetTimestamp(t *testing.T) {
 	}
 }
 
-// TestLogListEscapesSpecialChars 验证 LogList 用 net/url.Values 正确编码查询参数，
-// 防止注入：特殊字符（空格、&、=、#、%）必须被 URL 编码。
+// TestLogListEncodesNonZeroFiltersAndParsesTotal 验证 LogList 仅拼接非零/非空过滤
+// 字段（URL 编码而非手工 Sprintf），并正确解析单页 total。
+func TestLogListEncodesNonZeroFiltersAndParsesTotal(t *testing.T) {
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		w.Write([]byte(`{"success":true,"data":{"page":1,"page_size":20,"total":57,` +
+			`"items":[{"id":9,"type":2,"created_at":1700000000,"channel":42,"channel_name":"cn",` +
+			`"username":"alice","model_name":"gpt-5.5","content":"ok","other":"{}"}]}}`))
+	}))
+	defer srv.Close()
+	c := NewClient("cn", srv.URL, "sk", 1, srv.Client())
+
+	f := LogFilter{Type: 2, Username: "alice", ModelName: "gpt-5.5", StartSec: 1699990000}
+	rows, total, err := c.LogList(context.Background(), f, 1, 20)
+	if err != nil {
+		t.Fatalf("LogList err: %v", err)
+	}
+	if total != 57 {
+		t.Errorf("total = %d, want 57", total)
+	}
+	if len(rows) != 1 || rows[0].Username != "alice" || rows[0].ChannelID != 42 {
+		t.Fatalf("rows 解析异常: %+v", rows)
+	}
+	if rows[0].Type != 2 {
+		t.Errorf("Type = %d, want 2", rows[0].Type)
+	}
+	// 仅非零字段应出现：type/username/model_name/start_timestamp/p/page_size；
+	// 不应出现空的 token_name/group/end_timestamp/channel。
+	for _, want := range []string{"type=2", "username=alice", "model_name=gpt-5.5", "start_timestamp=1699990000", "p=1", "page_size=20"} {
+		if !strings.Contains(gotQuery, want) {
+			t.Errorf("query 缺 %q，实际 %q", want, gotQuery)
+		}
+	}
+	for _, bad := range []string{"token_name=", "group=", "end_timestamp=", "channel="} {
+		if strings.Contains(gotQuery, bad) {
+			t.Errorf("query 不该含空字段 %q，实际 %q", bad, gotQuery)
+		}
+	}
+}
 func TestLogListEscapesSpecialChars(t *testing.T) {
 	var gotRawQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

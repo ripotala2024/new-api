@@ -32,7 +32,7 @@ func TestAllFeaturesIncludesChannel(t *testing.T) {
 func TestAllFeaturesIncludesP2(t *testing.T) {
 	want := map[string]bool{
 		"channel": false, "report": false, "sqltpl": false,
-		"maintenance": false, "modeltest": false, "portal": false,
+		"modeltest": false, "portal": false,
 	}
 	seen := map[string]int{}
 	for _, f := range allFeatures() {

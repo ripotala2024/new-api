@@ -11,21 +11,22 @@ const (
 )
 
 // featureGroup 是 feature id → 分组键 的映射。
-// 「渠道」组聚合渠道全链路：质量评判 → 健康总览 → 渠道管理 → 降级处置。
+// 「渠道」组聚合渠道全链路：质量评判 → 健康总览 → 渠道管理。
+// 日志降级迁入「运维」组（规则类设置），日志归集加入「监控」组。
 var featureGroup = map[string]string{
-	"chquality":   groupChannel,
-	"dashboard":   groupChannel,
-	"channel":     groupChannel,
-	"logdegrade":  groupChannel,
-	"balance":     groupMonitor,
-	"station":     groupOps,
-	"maintenance": groupOps,
-	"sqltpl":      groupOps,
-	"modeltest":   groupTest,
-	"alert":       groupTest,
-	"benchmark":   groupTest,
-	"portal":      groupEntry,
-	"report":      groupEntry,
+	"chquality":  groupChannel,
+	"dashboard":  groupChannel,
+	"channel":    groupChannel,
+	"balance":    groupMonitor,
+	"logaggr":    groupMonitor,
+	"station":    groupOps,
+	"logdegrade": groupOps,
+	"sqltpl":     groupOps,
+	"modeltest":  groupTest,
+	"alert":      groupTest,
+	"benchmark":  groupTest,
+	"portal":     groupEntry,
+	"report":     groupEntry,
 }
 
 // groupOrderMap 决定分组在侧栏的先后；未知组落最后。
