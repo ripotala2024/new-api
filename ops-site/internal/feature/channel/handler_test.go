@@ -13,24 +13,17 @@ import (
 
 // fakeUpstream 实现 upstream.Upstream，记录调用并返回预置数据。
 type fakeUpstream struct {
-	channels    []upstream.ChannelRow
-	errRows     [][]any
-	lastSQL     []string
-	lastParams  []map[string]any
-	disableErr  error
-	errCountErr error // 非 nil 时 report.error_count_by_channel 返回该错误（模拟模板缺失）
+	channels   []upstream.ChannelRow
+	errLogs    []upstream.LogRow // ErrorLogList 返回的错误日志（后端按 channel_id 计数）
+	disableErr error
+	errLogErr  error // 非 nil 时 ErrorLogList 返回该错误（模拟 sql-exec 禁用/上游失败）
+	// 记录 ErrorLogList 最近一次入参，供断言窗口/上限。
+	logChannelID int
+	logStartSec  int64
+	logLimit     int
 }
 
-func (f *fakeUpstream) SQLExec(ctx context.Context, name string, params map[string]any) (upstream.SQLResult, error) {
-	f.lastSQL = append(f.lastSQL, name)
-	f.lastParams = append(f.lastParams, params)
-	switch name {
-	case "report.error_count_by_channel":
-		if f.errCountErr != nil {
-			return upstream.SQLResult{}, f.errCountErr
-		}
-		return upstream.SQLResult{Columns: []string{"channel_id", "error_count"}, Rows: f.errRows}, nil
-	}
+func (f *fakeUpstream) SQLExec(context.Context, string, map[string]any) (upstream.SQLResult, error) {
 	return upstream.SQLResult{}, nil
 }
 func (f *fakeUpstream) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
@@ -41,14 +34,27 @@ func (f *fakeUpstream) EnableChannel(ctx context.Context, id int) error  { retur
 func (f *fakeUpstream) ChannelList(ctx context.Context) ([]upstream.ChannelRow, error) {
 	return f.channels, nil
 }
+func (f *fakeUpstream) DeleteLogs(context.Context, int64) (int64, error) { return 0, nil }
+func (f *fakeUpstream) ErrorLogList(_ context.Context, channelID int, startSec int64, limit int) ([]upstream.LogRow, error) {
+	f.logChannelID, f.logStartSec, f.logLimit = channelID, startSec, limit
+	if f.errLogErr != nil {
+		return nil, f.errLogErr
+	}
+	return f.errLogs, nil
+}
 
-func TestListMergesErrorCount(t *testing.T) {
+// TestListAggregatesErrorCountFromLogs 验证错误数走官方 GET /api/log/?type=5
+// （ErrorLogList），后端按 channel_id 计数：channel 1 有 3 条错误、channel 2 有 1 条。
+func TestListAggregatesErrorCountFromLogs(t *testing.T) {
 	fu := &fakeUpstream{
 		channels: []upstream.ChannelRow{
 			{ID: 1, Name: "cn-gpt", Type: 1, Status: 1, BaseURL: "https://a", Models: "gpt-5.5"},
 			{ID: 2, Name: "cn-claude", Type: 14, Status: 2, BaseURL: "https://b", Models: "claude"},
 		},
-		errRows: [][]any{{1, int64(42)}},
+		errLogs: []upstream.LogRow{
+			{ID: 1, ChannelID: 1}, {ID: 2, ChannelID: 1}, {ID: 3, ChannelID: 1},
+			{ID: 4, ChannelID: 2},
+		},
 	}
 	h := New(func(string) upstream.Upstream { return fu })
 	req := httptest.NewRequest(http.MethodGet, "/f/channel/api/list?station=cn&window=3h", nil)
@@ -65,37 +71,37 @@ func TestListMergesErrorCount(t *testing.T) {
 	if len(views) != 2 {
 		t.Fatalf("want 2 views, got %d", len(views))
 	}
-	if views[0].ErrorCount != 42 {
-		t.Errorf("channel 1 error_count = %d, want 42", views[0].ErrorCount)
+	if views[0].ErrorCount != 3 {
+		t.Errorf("channel 1 error_count = %d, want 3", views[0].ErrorCount)
+	}
+	if views[1].ErrorCount != 1 {
+		t.Errorf("channel 2 error_count = %d, want 1", views[1].ErrorCount)
 	}
 	if views[1].Status != "manually_disabled" {
 		t.Errorf("channel 2 status = %q, want manually_disabled", views[1].Status)
 	}
-	// 验证错误数模板入参用秒级 from_sec
-	var p map[string]any
-	for i, n := range fu.lastSQL {
-		if n == "report.error_count_by_channel" {
-			p = fu.lastParams[i]
-		}
+	// 错误日志拉取应 channelID=0（全站）、秒级 startSec>0、limit=errLogLimit。
+	if fu.logChannelID != 0 {
+		t.Errorf("ErrorLogList channelID = %d, want 0（全站）", fu.logChannelID)
 	}
-	if p == nil {
-		t.Fatal("error_count_by_channel not called")
+	if fu.logStartSec <= 0 {
+		t.Errorf("ErrorLogList startSec = %d, want 秒级正值", fu.logStartSec)
 	}
-	if _, ok := p["from_sec"]; !ok {
-		t.Errorf("expected from_sec param, got %v", p)
+	if fu.logLimit != errLogLimit {
+		t.Errorf("ErrorLogList limit = %d, want %d", fu.logLimit, errLogLimit)
 	}
 }
 
-// TestListDegradesWhenErrorCountFails 验证：错误数模板缺失/失败时，
+// TestListDegradesWhenErrorLogFails 验证：错误日志拉取失败（如 SK 失效/上游超时）时，
 // 渠道列表仍正常返回（ErrorCount 归零），并通过 X-Ops-Degraded 头标记降级。
-func TestListDegradesWhenErrorCountFails(t *testing.T) {
+func TestListDegradesWhenErrorLogFails(t *testing.T) {
 	fu := &fakeUpstream{
 		channels: []upstream.ChannelRow{
 			{ID: 1, Name: "cn-gpt", Type: 1, Status: 1, BaseURL: "https://a", Models: "gpt-5.5"},
 			{ID: 2, Name: "cn-claude", Type: 14, Status: 2, BaseURL: "https://b", Models: "claude"},
 		},
-		errCountErr: &upstream.UpstreamError{
-			Station: "local", Code: "template_missing", Msg: "template not found: report.error_count_by_channel",
+		errLogErr: &upstream.UpstreamError{
+			Station: "local", Code: "401", Msg: "SK 失效",
 		},
 	}
 	h := New(func(string) upstream.Upstream { return fu })
@@ -104,7 +110,7 @@ func TestListDegradesWhenErrorCountFails(t *testing.T) {
 	h.List(rec, req)
 
 	if rec.Code != http.StatusOK {
-		t.Fatalf("辅助模板缺失不该让整页失败：code = %d, body = %s", rec.Code, rec.Body.String())
+		t.Fatalf("辅助错误数拉取失败不该让整页失败：code = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	var views []ChannelView
 	if err := json.Unmarshal(rec.Body.Bytes(), &views); err != nil {
@@ -154,10 +160,4 @@ func TestDisableUpstreamErrorPropagates(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "SK 失效") {
 		t.Errorf("body should surface upstream msg, got %s", rec.Body.String())
 	}
-}
-
-func (f *fakeUpstream) DeleteLogs(context.Context, int64) (int64, error) { return 0, nil }
-
-func (f *fakeUpstream) ErrorLogList(context.Context, int, int64, int) ([]upstream.LogRow, error) {
-	return nil, nil
 }

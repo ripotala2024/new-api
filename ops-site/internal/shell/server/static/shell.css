@@ -109,6 +109,7 @@ tbody tr:hover td { background: #f8fafc; }
 /* ---- 搜索框 / 状态 tab ---- */
 .ops-search { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; font-size: 13px; font-family: inherit; outline: none; width: 220px; }
 .ops-search:focus { border-color: var(--accent); }
+.ops-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
 .ops-tab { padding: 5px 13px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--fg-muted); font-size: 13px; cursor: pointer; font-family: inherit; }
 .ops-tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 

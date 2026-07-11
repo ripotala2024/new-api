@@ -3,7 +3,6 @@ package channel
 import (
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
@@ -19,8 +18,13 @@ func New(up func(stationID string) upstream.Upstream) *Handler {
 	return &Handler{upstream: up}
 }
 
+// errLogLimit 是错误数聚合单次拉取的错误日志上限。
+// 24h 窗口内错误日志一般远小于此；到顶只影响计数精度，不影响页面可用性。
+const errLogLimit = 5000
+
 // List GET /f/channel/api/list?station=cn&window=3h
-// 渠道列表走官方 GET /api/channel/（经 ChannelList），错误数走 report.error_count_by_channel（秒级时间窗）。
+// 渠道列表走官方 GET /api/channel/（ChannelList）；错误数走官方 GET /api/log/?type=5
+// （ErrorLogList），后端按 channel_id 聚合。全程官方 REST，sql-exec 禁用也可用。
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	station := r.URL.Query().Get("station")
 	up := h.upstream(station)
@@ -33,7 +37,8 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2) 错误数（按时间窗，秒级 from_sec = now - 窗口秒数；铁律：绝不用 UnixMilli）
+	// 2) 错误数：拉时间窗内全站错误日志（channelID=0），后端按渠道计数。
+	//    秒级 from_sec = now - 窗口秒数（铁律：绝不用 UnixMilli）。
 	win := r.URL.Query().Get("window")
 	secs, ok := windowSeconds[win]
 	if !ok {
@@ -41,20 +46,14 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	fromSec := time.Now().Unix() - secs
 	errByChannel := map[int]int64{}
-	errDegraded := ""
-	errRes, errErr := up.SQLExec(ctx, "report.error_count_by_channel", map[string]any{
-		"from_sec": fromSec, "limit": 2000,
-	})
-	if errErr != nil {
-		// 错误数是辅助数据：查询失败不该让整个渠道列表打不开。
+	logs, logErr := up.ErrorLogList(ctx, 0, fromSec, errLogLimit)
+	if logErr != nil {
+		// 错误数是辅助数据：拉取失败不该让整个渠道列表打不开。
 		// 降级：错误数留空（0），通过响应头告知前端展示降级提示。
-		errDegraded = upstreamErrMsg(errErr)
+		w.Header().Set("X-Ops-Degraded", "error_count")
 	} else {
-		for _, row := range errRes.Rows {
-			if len(row) < 2 {
-				continue
-			}
-			errByChannel[toInt(row[0])] = toInt64(row[1])
+		for _, lg := range logs {
+			errByChannel[int(lg.ChannelID)]++
 		}
 	}
 
@@ -74,39 +73,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 			ErrorCount: errByChannel[ch.ID],
 		})
 	}
-	if errDegraded != "" {
-		w.Header().Set("X-Ops-Degraded", "error_count")
-	}
 	writeJSON(w, http.StatusOK, views)
-}
-
-// 类型转换辅助（SQLResult.Rows 是 []any，driver 可能返回 int64/float64/[]byte）。
-func toInt(v any) int { return int(toInt64(v)) }
-func toInt64(v any) int64 {
-	switch n := v.(type) {
-	case int64:
-		return n
-	case int:
-		return int64(n)
-	case float64:
-		return int64(n)
-	case []byte:
-		i, _ := strconv.ParseInt(string(n), 10, 64)
-		return i
-	case string:
-		i, _ := strconv.ParseInt(n, 10, 64)
-		return i
-	}
-	return 0
-}
-func toStr(v any) string {
-	switch s := v.(type) {
-	case string:
-		return s
-	case []byte:
-		return string(s)
-	}
-	return ""
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -121,14 +88,6 @@ func writeUpstreamErr(w http.ResponseWriter, err error) {
 		return
 	}
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-}
-
-// upstreamErrMsg 提取上游错误的简短描述，用于降级日志/标记。
-func upstreamErrMsg(err error) string {
-	if ue, ok := err.(*upstream.UpstreamError); ok {
-		return ue.Code + ": " + ue.Msg
-	}
-	return err.Error()
 }
 
 // idReq 是禁用/恢复请求体。
