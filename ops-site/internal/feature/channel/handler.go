@@ -20,14 +20,14 @@ func New(up func(stationID string) upstream.Upstream) *Handler {
 }
 
 // List GET /f/channel/api/list?station=cn&window=3h
-// 合并 channels_list_all 列表 + report.error_count_by_channel 错误数（秒级时间窗）。
+// 渠道列表走官方 GET /api/channel/（经 ChannelList），错误数走 report.error_count_by_channel（秒级时间窗）。
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	station := r.URL.Query().Get("station")
 	up := h.upstream(station)
 	ctx := r.Context()
 
-	// 1) 渠道列表
-	listRes, err := up.SQLExec(ctx, "channels_list_all", map[string]any{"limit": 1000})
+	// 1) 渠道列表（官方 REST API）
+	channels, err := up.ChannelList(ctx)
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
@@ -59,27 +59,20 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 3) 合并
-	views := make([]ChannelView, 0, len(listRes.Rows))
-	for _, row := range listRes.Rows {
-		if len(row) < 6 {
-			continue
-		}
-		id := toInt(row[0])
-		view := ChannelView{
-			ID:         id,
-			Name:       toStr(row[1]),
-			Type:       toInt(row[2]),
-			TypeName:   typeName(toInt(row[2])),
-			StatusRaw:  toInt(row[3]),
-			Status:     statusLabel(toInt(row[3])),
-			BaseURL:    toStr(row[4]),
-			Models:     toStr(row[5]),
-			ErrorCount: errByChannel[id],
-		}
-		if len(row) >= 7 {
-			view.Priority = toInt64(row[6])
-		}
-		views = append(views, view)
+	views := make([]ChannelView, 0, len(channels))
+	for _, ch := range channels {
+		views = append(views, ChannelView{
+			ID:         ch.ID,
+			Name:       ch.Name,
+			Type:       ch.Type,
+			TypeName:   typeName(ch.Type),
+			StatusRaw:  ch.Status,
+			Status:     statusLabel(ch.Status),
+			BaseURL:    ch.BaseURL,
+			Models:     ch.Models,
+			Priority:   ch.Priority,
+			ErrorCount: errByChannel[ch.ID],
+		})
 	}
 	if errDegraded != "" {
 		w.Header().Set("X-Ops-Degraded", "error_count")

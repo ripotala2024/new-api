@@ -13,10 +13,18 @@ import (
 
 // fakeUpstream 实现 upstream.Upstream，记录调用并返回预置结果。
 type fakeUpstream struct {
-	result     upstream.SQLResult
-	err        error
-	lastName   []string
-	lastParams []map[string]any
+	result      upstream.SQLResult
+	err         error
+	lastName    []string
+	lastParams  []map[string]any
+	logs        []upstream.LogRow
+	lastLogArgs *logListArgs
+}
+
+type logListArgs struct {
+	channelID int
+	startSec  int64
+	limit     int
 }
 
 func (f *fakeUpstream) SQLExec(_ context.Context, name string, params map[string]any) (upstream.SQLResult, error) {
@@ -165,9 +173,8 @@ func TestTokenDist(t *testing.T) {
 }
 
 func TestErrorLogs(t *testing.T) {
-	fu := &fakeUpstream{result: upstream.SQLResult{
-		Columns: []string{"created_at", "channel_id", "channel_name", "content"},
-		Rows:    [][]any{{int64(1700000000), int64(7), "cn-gpt", "boom"}},
+	fu := &fakeUpstream{logs: []upstream.LogRow{
+		{ID: 1, CreatedAt: 1700000000, ChannelID: 7, ChannelName: "cn-gpt", Username: "alice", ModelName: "gpt-5.5", Content: "boom", Other: `{"status_code":429}`},
 	}}
 	h := newHandler(fu)
 	rec := httptest.NewRecorder()
@@ -175,14 +182,18 @@ func TestErrorLogs(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
 	}
-	p := paramOf(fu, "report.error_logs_recent")
-	if p == nil {
-		t.Fatal("template report.error_logs_recent not called")
+	// 走官方 ErrorLogList：type=5、channelID=0（全部）、limit=50、秒级 startSec。
+	if fu.lastLogArgs == nil {
+		t.Fatal("ErrorLogList not called")
 	}
-	if p["n"] != 50 {
-		t.Errorf("n=%v, want 50", p["n"])
+	if fu.lastLogArgs.limit != 50 || fu.lastLogArgs.channelID != 0 {
+		t.Errorf("args=%+v, want limit=50 channelID=0", fu.lastLogArgs)
 	}
-	// 错误日志原样透传（含 channel 字段）
+	wantSec := time.Now().Add(-24 * time.Hour).Unix()
+	if fu.lastLogArgs.startSec < wantSec-120 || fu.lastLogArgs.startSec > wantSec+120 {
+		t.Errorf("startSec=%d not within 24h-ago seconds (~%d)", fu.lastLogArgs.startSec, wantSec)
+	}
+	// 错误日志透传（含 channel_name 字段与内容）
 	if body := rec.Body.String(); !contains(body, "channel_name") || !contains(body, "cn-gpt") {
 		t.Errorf("error logs not passed through: %s", body)
 	}
@@ -219,4 +230,14 @@ func idx(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+func (f *fakeUpstream) DeleteLogs(context.Context, int64) (int64, error) { return 0, nil }
+
+func (f *fakeUpstream) ErrorLogList(_ context.Context, channelID int, startSec int64, limit int) ([]upstream.LogRow, error) {
+	f.lastLogArgs = &logListArgs{channelID: channelID, startSec: startSec, limit: limit}
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.logs, nil
 }

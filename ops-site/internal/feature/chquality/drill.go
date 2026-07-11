@@ -3,10 +3,9 @@ package chquality
 import (
 	"net/http"
 	"strconv"
-)
 
-// errorLogsTemplate 主站最近错误日志模板（出参含 other，承载 status_code）。
-const errorLogsTemplate = "report.error_logs_recent"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
+)
 
 // logTrendWindowSec 是 ChannelLogs 默认回看窗口（24h）。
 const logTrendWindowSec = int64(24 * 3600)
@@ -53,7 +52,7 @@ func (h *Handler) ChannelTrend(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, pts)
 }
 
-// ChannelLogs GET /api/channel/{id}/logs?n= 实时查主站最近错误日志（按渠道过滤）。
+// ChannelLogs GET /api/channel/{id}/logs?n= 实时查主站最近错误日志（按渠道过滤，走官方 GET /api/log/?type=5）。
 // 上游不可用或出错时返回 502 局部降级提示，不影响其它端点。
 func (h *Handler) ChannelLogs(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
@@ -72,29 +71,26 @@ func (h *Handler) ChannelLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		n = v
 	}
-	res, err := h.up.SQLExec(r.Context(), errorLogsTemplate, map[string]any{
-		"cutoff_sec": h.nowSec() - logTrendWindowSec,
-		"channel_id": int(id),
-		"n":          n,
-	})
+	rows, err := h.up.ErrorLogList(r.Context(), int(id), h.nowSec()-logTrendWindowSec, n)
 	if err != nil {
 		http.Error(w, "read logs failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	writeJSON(w, rowsToMaps(res.Columns, res.Rows))
+	writeJSON(w, logRowsToMaps(rows))
 }
 
-// rowsToMaps 把列+行结果转 []map，便于前端按列名取值（含 other→status_code）。
-func rowsToMaps(cols []string, rows [][]any) []map[string]any {
+// logRowsToMaps 把 []LogRow 转 []map，键名与前端读取一致（other→status_code、model_name、content、created_at）。
+func logRowsToMaps(rows []upstream.LogRow) []map[string]any {
 	out := make([]map[string]any, 0, len(rows))
-	for _, row := range rows {
-		m := make(map[string]any, len(cols))
-		for i, c := range cols {
-			if i < len(row) {
-				m[c] = row[i]
-			}
-		}
-		out = append(out, m)
+	for _, r := range rows {
+		out = append(out, map[string]any{
+			"id":         r.ID,
+			"created_at": r.CreatedAt,
+			"channel_id": r.ChannelID,
+			"model_name": r.ModelName,
+			"content":    r.Content,
+			"other":      r.Other,
+		})
 	}
 	return out
 }

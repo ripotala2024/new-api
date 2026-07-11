@@ -10,12 +10,14 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
 
-// fakeUpstream 记录 SQLExec 调用次数与参数。
+// fakeUpstream 记录 SQLExec / DeleteLogs 调用次数与参数。
 type fakeUpstream struct {
-	calls      int
-	lastName   string
-	lastParams map[string]any
-	err        error
+	calls         int
+	lastName      string
+	lastParams    map[string]any
+	err           error
+	deleteCalls   int
+	lastDeleteSec int64
 }
 
 func (f *fakeUpstream) SQLExec(_ context.Context, name string, params map[string]any) (upstream.SQLResult, error) {
@@ -35,6 +37,14 @@ func (f *fakeUpstream) EnableChannel(context.Context, int) error  { return nil }
 func (f *fakeUpstream) ChannelList(context.Context) ([]upstream.ChannelRow, error) {
 	return nil, nil
 }
+func (f *fakeUpstream) DeleteLogs(_ context.Context, targetSec int64) (int64, error) {
+	f.deleteCalls++
+	f.lastDeleteSec = targetSec
+	if f.err != nil {
+		return 0, f.err
+	}
+	return 123, nil
+}
 
 func newHandler(fu *fakeUpstream) *Handler {
 	return New(func(string) upstream.Upstream { return fu }, "cn")
@@ -49,12 +59,12 @@ func TestPurgeLogsRequiresConfirm(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("code=%d, want 400", rec.Code)
 	}
-	if fu.calls != 0 {
-		t.Errorf("upstream called %d times, want 0 (守门必须在调用前拦截)", fu.calls)
+	if fu.deleteCalls != 0 {
+		t.Errorf("upstream called %d times, want 0 (守门必须在调用前拦截)", fu.deleteCalls)
 	}
 }
 
-// TestPurgeLogs：confirm=PURGE&days=30 → 模板 maintenance.purge_old_logs，cutoff_ms 为秒级 now-30d。
+// TestPurgeLogs：confirm=PURGE&days=30 → 走官方 DeleteLogs，target_timestamp 为秒级 now-30d。
 func TestPurgeLogs(t *testing.T) {
 	fu := &fakeUpstream{}
 	h := newHandler(fu)
@@ -63,20 +73,17 @@ func TestPurgeLogs(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if fu.lastName != "maintenance.purge_old_logs" {
-		t.Errorf("template=%q, want maintenance.purge_old_logs", fu.lastName)
+	if fu.deleteCalls != 1 {
+		t.Fatalf("DeleteLogs called %d times, want 1", fu.deleteCalls)
 	}
-	cut, ok := fu.lastParams["cutoff_ms"].(int64)
-	if !ok {
-		t.Fatalf("cutoff_ms type=%T, want int64 (秒级)", fu.lastParams["cutoff_ms"])
-	}
+	cut := fu.lastDeleteSec
 	want := time.Now().AddDate(0, 0, -30).Unix()
 	if cut < want-120 || cut > want+120 {
-		t.Errorf("cutoff_ms=%d not within 30d-ago seconds (~%d)", cut, want)
+		t.Errorf("target_timestamp=%d not within 30d-ago seconds (~%d)", cut, want)
 	}
 	// 铁律：必须是秒级，毫秒级会大约 1000 倍
 	if cut > time.Now().Unix()*100 {
-		t.Fatalf("cutoff_ms=%d looks like millis — 会误删全部日志！必须秒级", cut)
+		t.Fatalf("target_timestamp=%d looks like millis — 会误删全部日志！必须秒级", cut)
 	}
 }
 
@@ -111,8 +118,8 @@ func TestPurgeRejectsBadDays(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("code=%d, want 400", rec.Code)
 	}
-	if fu.calls != 0 {
-		t.Errorf("upstream called %d times, want 0", fu.calls)
+	if fu.deleteCalls != 0 {
+		t.Errorf("upstream called %d times, want 0", fu.deleteCalls)
 	}
 }
 
@@ -125,4 +132,8 @@ func TestPurgeUpstreamError(t *testing.T) {
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("code=%d, want 502", rec.Code)
 	}
+}
+
+func (f *fakeUpstream) ErrorLogList(context.Context, int, int64, int) ([]upstream.LogRow, error) {
+	return nil, nil
 }

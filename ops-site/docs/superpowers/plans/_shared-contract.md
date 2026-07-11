@@ -23,7 +23,7 @@ type Feature interface {
 
 type Deps struct {
     Stations *station.Registry               // 按 id 取 {base_url, sk, uid}
-    Upstream func(stationID string) Upstream // 按 station 取上游客户端（sqlexec + adminREST）
+    Upstream func(stationID string) Upstream // 按 station 取上游客户端（REST 优先 + sqlexec 兜底）
     LocalDB  func(ns string) *sql.DB         // 按功能命名空间取本地 SQLite（有状态才用）
     Notify   notify.DingTalk                 // 钉钉 webhook 共享组件
     Logger   *slog.Logger
@@ -37,20 +37,31 @@ type Router interface {
 
 ## 3. 上游客户端契约（P0 定义）
 
+> **API 优先原则**：主站读操作优先走官方 REST API（封装为具名方法）；`SQLExec`/`SQLQuery`
+> 仅用于官方 REST 无对应端点的场景（聚合统计、多维排行、趋势序列、部门消费、quota 清理等）。
+> 新增主站读操作时，先确认官方是否有对应端点，有则必须走 REST。
+
 ```go
 // ops-site/internal/shell/upstream/upstream.go
 type Upstream interface {
-    // 模板化 SQL：POST {base_url}/api/sql/exec  body {name, params}
+    // --- REST API 方法（官方端点，优先使用） ---
+    ChannelList(ctx context.Context) ([]ChannelRow, error)   // GET /api/channel/（分页抹平，单页上限 100）
+    DisableChannel(ctx context.Context, channelID int) error // PUT /api/channel/ status=2
+    EnableChannel(ctx context.Context, channelID int) error  // PUT /api/channel/ status=1
+    DeleteLogs(ctx context.Context, targetSec int64) (int64, error) // DELETE /api/log/?target_timestamp=
+    // GET /api/log/?type=5 最近错误日志（channelID=0 不过滤；分页抹平到 limit；created_at DESC）
+    ErrorLogList(ctx context.Context, channelID int, startSec int64, limit int) ([]LogRow, error)
+
+    // --- SQLExec / SQLQuery（仅用于官方 REST 无法覆盖的场景） ---
     SQLExec(ctx context.Context, name string, params map[string]any) (SQLResult, error)
-    // 渠道 admin REST：禁用/恢复等
-    DisableChannel(ctx context.Context, channelID int) error
-    EnableChannel(ctx context.Context, channelID int) error
-    ChannelList(ctx context.Context) ([]ChannelRow, error) // 走 channels_list_all
+    SQLQuery(ctx context.Context, sql string, maxRows int) (SQLResult, error)
 }
 type SQLResult struct {
     Columns []string
     Rows    [][]any
 }
+type ChannelRow struct{ ID, Type, Status int; Name, BaseURL, Models string; Priority int64 }
+type LogRow struct{ ID, CreatedAt, ChannelID int64; ChannelName, Username, ModelName, Content, Other string }
 // 错误归一：上游 5xx/超时/401 → *UpstreamError{Station, Code, Msg}
 type UpstreamError struct{ Station, Code, Msg string }
 func (e *UpstreamError) Error() string
@@ -94,11 +105,19 @@ func (r *Registry) All() []Station
 
 ## 6. SQL 模板（主站侧，部署前 `templates-ensure` 注入）
 
+> 已迁官方 REST、不再依赖的模板：`channels_list_all`（→ GET /api/channel/）、
+> `report.error_logs_recent`（→ GET /api/log/?type=5）、`maintenance.purge_old_logs`（→ DELETE /api/log/）。
+> 下表仅列仍在使用的模板（官方 REST 无对应端点）。
+
 | 模板名 | 用途 | 阶段 |
 |---|---|---|
-| `channels_list_all` | 渠道列表 | P1 |
-| `report.error_count_by_channel` | 渠道近 N 时间窗错误数（参数 window_sec） | P1 |
-| `report.error_logs_recent` | 日志降级 job 读错误日志 | P3 |
+| `report.error_count_by_channel` | 渠道近 N 时间窗错误数（参数 from_sec） | P1 |
+| `dashboard.kpi_summary` / `dashboard.trend_daily` | KPI 聚合 / 按天趋势 | P3 |
+| `dashboard.rank_by_channel/user/token/model` | 多维排行 | P3 |
+| `dashboard.user_list` | 窗口内消费用户下拉 | P3 |
+| `report.consume_by_user_top_n/model_daily/dept_daily` | 消费报表 | P3 |
+| `report.token_usage_distribution` | Token 分布 | P3 |
+| `maintenance.purge_old_quota_data` | quota_data 清理 | P3 |
 | `analytics.logs_daily_agg` | 按天增量拉 logs 聚合（analytics_daily 用） | P3 |
 
 ## 7. 提交与测试约定（所有 plan 统一）

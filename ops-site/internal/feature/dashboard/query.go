@@ -130,7 +130,7 @@ type RankRow struct {
 	Errors   int64   `json:"errors"`
 }
 
-// Rank 按维度取排行。channel 维度用 channels_list_all 补 dim_name。
+// Rank 按维度取排行。channel 维度用官方 GET /api/channel/ 补 dim_name。
 func Rank(ctx context.Context, up upstream.Upstream, dim string, r timeRange, userID int64, n int) ([]RankRow, string, error) {
 	tpl, ok := dimTemplates[dim]
 	if !ok {
@@ -167,17 +167,15 @@ func Rank(ctx context.Context, up upstream.Upstream, dim string, r timeRange, us
 	return rows, dim, nil
 }
 
-// fillChannelNames 用 channels_list_all 把 channel 维度 dim_name 补齐（logs.channel_name 为空）。
+// fillChannelNames 用官方 GET /api/channel/（经 ChannelList）把 channel 维度 dim_name 补齐（logs.channel_name 为空）。
 func fillChannelNames(ctx context.Context, up upstream.Upstream, rows []RankRow) {
-	res, err := up.SQLExec(ctx, "channels_list_all", map[string]any{"limit": 2000})
+	channels, err := up.ChannelList(ctx)
 	if err != nil {
 		return
 	}
-	idx := colIndex(res.Columns)
 	names := map[string]string{}
-	for _, row := range res.Rows {
-		id := strconv.FormatInt(toInt64(cell(row, idx, "id")), 10)
-		names[id] = toStr(cell(row, idx, "name"))
+	for _, ch := range channels {
+		names[strconv.Itoa(ch.ID)] = ch.Name
 	}
 	for i := range rows {
 		if name, ok := names[rows[i].DimID]; ok && name != "" {

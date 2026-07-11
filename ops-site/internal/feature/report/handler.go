@@ -97,7 +97,7 @@ func (h *Handler) TokenDist(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"columns": res.Columns, "rows": res.Rows})
 }
 
-// ErrorLogs GET /f/report/api/errors?station=&n= —— 报错大屏（error_logs_recent 并入）。
+// ErrorLogs GET /f/report/api/errors?station=&n= —— 报错大屏（走官方 GET /api/log/?type=5）。
 func (h *Handler) ErrorLogs(w http.ResponseWriter, r *http.Request) {
 	n := 100
 	if v := r.URL.Query().Get("n"); v != "" {
@@ -105,14 +105,18 @@ func (h *Handler) ErrorLogs(w http.ResponseWriter, r *http.Request) {
 			n = x
 		}
 	}
-	res, err := h.upstream(h.stationOf(r)).SQLExec(r.Context(),
-		"report.error_logs_recent",
-		map[string]any{"cutoff_ms": cutoffSec(r, 24), "n": n})
+	rows, err := h.upstream(h.stationOf(r)).ErrorLogList(r.Context(), 0, cutoffSec(r, 24), n)
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"columns": res.Columns, "rows": res.Rows})
+	// 保持通用表格 {columns, rows} 形态，列名与前端动态渲染兼容。
+	cols := []string{"id", "created_at", "channel_id", "channel_name", "username", "model_name", "content", "other"}
+	out := make([][]any, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, []any{r.ID, r.CreatedAt, r.ChannelID, r.ChannelName, r.Username, r.ModelName, r.Content, r.Other})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"columns": cols, "rows": out})
 }
 
 // withCostUSD 给结果每行追加 cost_usd（quotaCol 列 / 500000）。

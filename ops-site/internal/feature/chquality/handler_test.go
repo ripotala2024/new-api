@@ -107,8 +107,11 @@ func TestKPIComputesRiskBuckets(t *testing.T) {
 	}
 }
 
-// fakeUp 回源测试：rank_by_channel 模板返回固定计数。
-type fakeUp struct{ res upstream.SQLResult }
+// fakeUp 回源测试：rank_by_channel 模板返回固定计数；ErrorLogList 返回预置日志。
+type fakeUp struct {
+	res  upstream.SQLResult
+	logs []upstream.LogRow
+}
 
 func (f *fakeUp) SQLExec(context.Context, string, map[string]any) (upstream.SQLResult, error) {
 	return f.res, nil
@@ -120,6 +123,9 @@ func (f *fakeUp) DisableChannel(context.Context, int) error { return nil }
 func (f *fakeUp) EnableChannel(context.Context, int) error  { return nil }
 func (f *fakeUp) ChannelList(context.Context) ([]upstream.ChannelRow, error) {
 	return nil, nil
+}
+func (f *fakeUp) ErrorLogList(context.Context, int, int64, int) ([]upstream.LogRow, error) {
+	return f.logs, nil
 }
 
 func TestRankFallsBackToRemoteWhenOutOfRetention(t *testing.T) {
@@ -148,3 +154,5 @@ func TestRankFallsBackToRemoteWhenOutOfRetention(t *testing.T) {
 		t.Fatalf("回源行错误: %+v", resp.Rows)
 	}
 }
+
+func (f *fakeUp) DeleteLogs(context.Context, int64) (int64, error) { return 0, nil }

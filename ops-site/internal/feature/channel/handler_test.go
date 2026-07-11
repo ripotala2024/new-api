@@ -13,7 +13,7 @@ import (
 
 // fakeUpstream 实现 upstream.Upstream，记录调用并返回预置数据。
 type fakeUpstream struct {
-	listRows    [][]any
+	channels    []upstream.ChannelRow
 	errRows     [][]any
 	lastSQL     []string
 	lastParams  []map[string]any
@@ -25,8 +25,6 @@ func (f *fakeUpstream) SQLExec(ctx context.Context, name string, params map[stri
 	f.lastSQL = append(f.lastSQL, name)
 	f.lastParams = append(f.lastParams, params)
 	switch name {
-	case "channels_list_all":
-		return upstream.SQLResult{Columns: []string{"id", "name", "type", "status", "base_url", "models"}, Rows: f.listRows}, nil
 	case "report.error_count_by_channel":
 		if f.errCountErr != nil {
 			return upstream.SQLResult{}, f.errCountErr
@@ -41,13 +39,16 @@ func (f *fakeUpstream) SQLQuery(context.Context, string, int) (upstream.SQLResul
 func (f *fakeUpstream) DisableChannel(ctx context.Context, id int) error { return f.disableErr }
 func (f *fakeUpstream) EnableChannel(ctx context.Context, id int) error  { return f.disableErr }
 func (f *fakeUpstream) ChannelList(ctx context.Context) ([]upstream.ChannelRow, error) {
-	return nil, nil
+	return f.channels, nil
 }
 
 func TestListMergesErrorCount(t *testing.T) {
 	fu := &fakeUpstream{
-		listRows: [][]any{{1, "cn-gpt", 1, 1, "https://a", "gpt-5.5"}, {2, "cn-claude", 14, 2, "https://b", "claude"}},
-		errRows:  [][]any{{1, int64(42)}},
+		channels: []upstream.ChannelRow{
+			{ID: 1, Name: "cn-gpt", Type: 1, Status: 1, BaseURL: "https://a", Models: "gpt-5.5"},
+			{ID: 2, Name: "cn-claude", Type: 14, Status: 2, BaseURL: "https://b", Models: "claude"},
+		},
+		errRows: [][]any{{1, int64(42)}},
 	}
 	h := New(func(string) upstream.Upstream { return fu })
 	req := httptest.NewRequest(http.MethodGet, "/f/channel/api/list?station=cn&window=3h", nil)
@@ -89,7 +90,10 @@ func TestListMergesErrorCount(t *testing.T) {
 // 渠道列表仍正常返回（ErrorCount 归零），并通过 X-Ops-Degraded 头标记降级。
 func TestListDegradesWhenErrorCountFails(t *testing.T) {
 	fu := &fakeUpstream{
-		listRows: [][]any{{1, "cn-gpt", 1, 1, "https://a", "gpt-5.5"}, {2, "cn-claude", 14, 2, "https://b", "claude"}},
+		channels: []upstream.ChannelRow{
+			{ID: 1, Name: "cn-gpt", Type: 1, Status: 1, BaseURL: "https://a", Models: "gpt-5.5"},
+			{ID: 2, Name: "cn-claude", Type: 14, Status: 2, BaseURL: "https://b", Models: "claude"},
+		},
 		errCountErr: &upstream.UpstreamError{
 			Station: "local", Code: "template_missing", Msg: "template not found: report.error_count_by_channel",
 		},
@@ -150,4 +154,10 @@ func TestDisableUpstreamErrorPropagates(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "SK 失效") {
 		t.Errorf("body should surface upstream msg, got %s", rec.Body.String())
 	}
+}
+
+func (f *fakeUpstream) DeleteLogs(context.Context, int64) (int64, error) { return 0, nil }
+
+func (f *fakeUpstream) ErrorLogList(context.Context, int, int64, int) ([]upstream.LogRow, error) {
+	return nil, nil
 }

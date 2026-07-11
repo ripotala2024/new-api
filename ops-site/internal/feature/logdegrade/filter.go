@@ -2,7 +2,7 @@ package logdegrade
 
 import "fmt"
 
-// ErrorLog 是从 report.error_logs_recent 拉来的一条错误日志（精简字段）。
+// ErrorLog 是从官方 GET /api/log/?type=5 拉来的一条错误日志（精简字段）。
 type ErrorLog struct {
 	ID         int64
 	CreatedAt  int64 // 秒级 unix

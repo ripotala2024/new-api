@@ -117,25 +117,132 @@ func (c *Client) EnableChannel(ctx context.Context, channelID int) error {
 	return err
 }
 
-// ChannelList 走 channels_list_all 模板取渠道列表，映射 SQLResult → []ChannelRow。
+// channelListPageSize 是官方 GET /api/channel/ 的单页上限（主站 GetPageQuery 硬性 cap 100）。
+const channelListPageSize = 100
+
+// channelListMaxPages 是翻页上限保护（100*200=2 万渠道，实际远超需求）。
+const channelListMaxPages = 200
+
+// ChannelList 走官方 GET /api/channel/ 取全量渠道列表。
+// 主站单页上限 100，故循环翻页直到取空或达上限保护，抹平分页。
 func (c *Client) ChannelList(ctx context.Context) ([]ChannelRow, error) {
-	res, err := c.SQLExec(ctx, "channels_list_all", nil)
-	if err != nil {
-		return nil, err
-	}
-	idx := map[string]int{}
-	for i, col := range res.Columns {
-		idx[col] = i
-	}
-	rows := make([]ChannelRow, 0, len(res.Rows))
-	for _, r := range res.Rows {
-		rows = append(rows, ChannelRow{
-			ID:     toInt(cell(r, idx, "id")),
-			Name:   toStr(cell(r, idx, "name")),
-			Status: toInt(cell(r, idx, "status")),
-		})
+	var rows []ChannelRow
+	for page := 1; page <= channelListMaxPages; page++ {
+		path := fmt.Sprintf("/api/channel/?p=%d&page_size=%d", page, channelListPageSize)
+		data, err := c.do(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return nil, err
+		}
+		// GET /api/channel/ 返回 PageInfo：{items:[...], total:N, page, page_size}
+		var pg struct {
+			Items []struct {
+				ID       int     `json:"id"`
+				Name     string  `json:"name"`
+				Type     int     `json:"type"`
+				Status   int     `json:"status"`
+				BaseURL  *string `json:"base_url"`
+				Models   string  `json:"models"`
+				Priority *int64  `json:"priority"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(data, &pg); err != nil {
+			return nil, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
+		}
+		for _, item := range pg.Items {
+			row := ChannelRow{
+				ID:     item.ID,
+				Name:   item.Name,
+				Type:   item.Type,
+				Status: item.Status,
+				Models: item.Models,
+			}
+			if item.BaseURL != nil {
+				row.BaseURL = *item.BaseURL
+			}
+			if item.Priority != nil {
+				row.Priority = *item.Priority
+			}
+			rows = append(rows, row)
+		}
+		// 本页不足一整页 → 已到末页，停止翻页。
+		if len(pg.Items) < channelListPageSize {
+			break
+		}
 	}
 	return rows, nil
+}
+
+// DeleteLogs 走官方 DELETE /api/log/?target_timestamp= 删除历史日志，返回删除行数。
+func (c *Client) DeleteLogs(ctx context.Context, targetSec int64) (int64, error) {
+	path := fmt.Sprintf("/api/log/?target_timestamp=%d", targetSec)
+	data, err := c.do(ctx, http.MethodDelete, path, nil)
+	if err != nil {
+		return 0, err
+	}
+	var count int64
+	if err := json.Unmarshal(data, &count); err != nil {
+		return 0, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
+	}
+	return count, nil
+}
+
+// logListPageSize 是官方 GET /api/log/ 单页上限（主站 GetPageQuery 硬性 cap 100）。
+const logListPageSize = 100
+
+// ErrorLogList 走官方 GET /api/log/?type=5 拉最近错误日志（type=5=LogTypeError）。
+// 官方单页上限 100，故循环翻页直到收够 limit 条或翻到末页，抹平分页。
+// 按 created_at DESC 返回（官方 GetAllLogs 固定 created_at desc, id desc）。
+func (c *Client) ErrorLogList(ctx context.Context, channelID int, startSec int64, limit int) ([]LogRow, error) {
+	if limit <= 0 {
+		limit = logListPageSize
+	}
+	out := make([]LogRow, 0, limit)
+	for page := 1; len(out) < limit; page++ {
+		// 每页取 min(剩余需求, 单页上限)
+		want := limit - len(out)
+		if want > logListPageSize {
+			want = logListPageSize
+		}
+		path := fmt.Sprintf("/api/log/?type=5&channel=%d&start_timestamp=%d&p=%d&page_size=%d",
+			channelID, startSec, page, want)
+		data, err := c.do(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return nil, err
+		}
+		// GET /api/log/ 返回 PageInfo：{items:[Log...], total:N}
+		var pg struct {
+			Items []struct {
+				ID          int64  `json:"id"`
+				CreatedAt   int64  `json:"created_at"`
+				ChannelID   int64  `json:"channel"` // Log.ChannelId json tag 是 "channel"
+				ChannelName string `json:"channel_name"`
+				Username    string `json:"username"`
+				ModelName   string `json:"model_name"`
+				Content     string `json:"content"`
+				Other       string `json:"other"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(data, &pg); err != nil {
+			return nil, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
+		}
+		for _, it := range pg.Items {
+			out = append(out, LogRow{
+				ID:          it.ID,
+				CreatedAt:   it.CreatedAt,
+				ChannelID:   it.ChannelID,
+				ChannelName: it.ChannelName,
+				Username:    it.Username,
+				ModelName:   it.ModelName,
+				Content:     it.Content,
+				Other:       it.Other,
+			})
+		}
+		// 本页不足请求量 → 已到末页，停止。
+		if len(pg.Items) < want {
+			break
+		}
+	}
+	return out, nil
 }
 
 func cell(row []any, idx map[string]int, col string) any {

@@ -30,8 +30,9 @@
 
 8. **modeltest 凭证零持久化**：禁止入库任何 SK / token / url 等凭证（测完即丢），不复用 station 注册表的 SK。模板体（name/category/prompt/params/expect，不含任何凭证）可入 modeltest 本地库以支持编辑。
 9. **prod 网段白名单**：`OPS_SITE_MODE=prod` 时，所有出站目标（station base_url、被监控站点）IP 必须落 RFC1918 私网或 `OPS_SITE_PROD_ALLOWED_CIDRS`，启动期 fail-fast；dev 模式允许公网（远程联调）。
-10. **不写主站库**：ops-site 自身数据只能落 `.env` 或自有命名空间 SQLite（`data/<ns>.db`）；**禁止写主站 PG/MySQL**；主站只读访问统一经 `Deps.Upstream` 的 HTTP `SQLExec`（模板化 SQL），不直连主站数据库。
-    > 例外：query（只读）类可经主站 `POST /api/sql/query` 直发裸 SELECT（受 `SqlQueryPassthroughEnabled` 开关 + SELECT 护栏 + 行数上限 + `sql_exec_logs` 审计四重约束，prod 默认关）。exec（写）类仍强制走 `sql_template` 登记，不得直发。
+10. **不写主站库**：ops-site 自身数据只能落 `.env` 或自有命名空间 SQLite（`data/<ns>.db`）；**禁止写主站 PG/MySQL**；主站访问全部经 `Deps.Upstream` 接口，不直连主站数据库。
+    > **API 优先原则**：所有主站读操作**优先走官方 REST API**（`GET /api/channel/`、`GET /api/log/` 等），经 `internal/shell/upstream` 封装为具名方法（`ChannelList`、`ErrorLogList`、`DeleteLogs` 等）。`SQLExec`（模板化 SQL）是补充手段，**仅用于官方 REST API 无法覆盖的场景**（聚合统计、多维排行、趋势序列、部门消费、quota 清理等）。新增主站读操作时，先确认官方是否有对应端点，有则必须走 REST。
+    > `SQLQuery`（只读裸 SQL）：可经主站 `POST /api/sql/query` 直发裸 SELECT（受 `SqlQueryPassthroughEnabled` 开关 + SELECT 护栏 + 行数上限 + `sql_exec_logs` 审计四重约束，prod 默认关）。`SQLExec` exec（写）类仍强制走 `sql_template` 登记，不得直发。
 
 > 注：旧版铁律中的「auditor.Write 审计」「secret.Get secret store」「图表/反馈主题化包装」「单体 migrations/」已随架构演进废弃——写操作由主站 `sql_exec_logs` 审计（actor=SK 服务账号），SK 入 `.env`，前端改 vanilla 内嵌 UI 无 React。
 

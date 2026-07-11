@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -79,6 +80,50 @@ func TestClient_SQLExec_401ToUpstreamError(t *testing.T) {
 	}
 }
 
+// TestClient_ErrorLogList_TypeAndPagination 验证 ErrorLogList 走 GET /api/log/?type=5，
+// 分页抹平到 limit，并正确映射 channel(json)→ChannelID、other 等字段。
+func TestClient_ErrorLogList_TypeAndPagination(t *testing.T) {
+	var gotType, gotChannel, gotStart []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		gotType = append(gotType, q.Get("type"))
+		gotChannel = append(gotChannel, q.Get("channel"))
+		gotStart = append(gotStart, q.Get("start_timestamp"))
+		p := q.Get("p")
+		w.Header().Set("Content-Type", "application/json")
+		switch p {
+		case "1":
+			// 满页 100 → 触发翻页
+			items := make([]string, 0, 100)
+			for i := 1; i <= 100; i++ {
+				items = append(items, `{"id":`+strconv.Itoa(i)+`,"channel":42,"model_name":"m","content":"e","other":"{}"}`)
+			}
+			_, _ = w.Write([]byte(`{"success":true,"data":{"items":[` + strings.Join(items, ",") + `]}}`))
+		default: // p=2：不足一页 → 停止
+			_, _ = w.Write([]byte(`{"success":true,"data":{"items":[{"id":101,"channel":42,"channel_name":"cn","username":"u","model_name":"m","content":"e","other":"{\"status_code\":429}"}]}}`))
+		}
+	}))
+	defer srv.Close()
+	c := NewClient("cn", srv.URL, "sk", 1, srv.Client())
+	rows, err := c.ErrorLogList(context.Background(), 42, 1700000000, 150)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 101 {
+		t.Fatalf("want 101 rows（两页 100+1）, got %d", len(rows))
+	}
+	// 全部请求都必须带 type=5、channel=42、start_timestamp=1700000000
+	for i := range gotType {
+		if gotType[i] != "5" || gotChannel[i] != "42" || gotStart[i] != "1700000000" {
+			t.Fatalf("page %d 参数错误: type=%s channel=%s start=%s", i+1, gotType[i], gotChannel[i], gotStart[i])
+		}
+	}
+	last := rows[100]
+	if last.ID != 101 || last.ChannelID != 42 || last.ChannelName != "cn" || last.Username != "u" || last.Other != `{"status_code":429}` {
+		t.Fatalf("字段映射错误: %+v", last)
+	}
+}
+
 func TestClient_DisableChannel_PutsStatus2(t *testing.T) {
 	var gotMethod, gotPath string
 	var gotBody struct {
@@ -97,5 +142,95 @@ func TestClient_DisableChannel_PutsStatus2(t *testing.T) {
 	}
 	if gotMethod != http.MethodPut || gotPath != "/api/channel/" || gotBody.ID != 42 || gotBody.Status != 2 {
 		t.Fatalf("method=%s path=%s body=%+v", gotMethod, gotPath, gotBody)
+	}
+}
+
+// TestClient_ChannelList_PaginatesUntilShortPage 验证 ChannelList 循环翻页抹平：
+// 主站单页上限 100，两页（100+30）应合并为 130 条，且第一页满页后必须继续翻第二页。
+func TestClient_ChannelList_PaginatesUntilShortPage(t *testing.T) {
+	var gotPages []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Query().Get("p")
+		gotPages = append(gotPages, p)
+		w.Header().Set("Content-Type", "application/json")
+		switch p {
+		case "1":
+			// 满页 100 条 → 触发继续翻页
+			items := make([]string, 0, 100)
+			for i := 1; i <= 100; i++ {
+				items = append(items, `{"id":`+strconv.Itoa(i)+`,"name":"ch","status":1}`)
+			}
+			_, _ = w.Write([]byte(`{"success":true,"data":{"items":[` + strings.Join(items, ",") + `],"total":130}}`))
+		case "2":
+			// 不足一页 30 条 → 末页停止
+			items := make([]string, 0, 30)
+			for i := 101; i <= 130; i++ {
+				items = append(items, `{"id":`+strconv.Itoa(i)+`,"name":"ch","status":1}`)
+			}
+			_, _ = w.Write([]byte(`{"success":true,"data":{"items":[` + strings.Join(items, ",") + `],"total":130}}`))
+		default:
+			t.Errorf("unexpected page p=%q（不该翻过末页）", p)
+			_, _ = w.Write([]byte(`{"success":true,"data":{"items":[]}}`))
+		}
+	}))
+	defer srv.Close()
+	c := NewClient("cn", srv.URL, "sk", 1, srv.Client())
+	rows, err := c.ChannelList(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 130 {
+		t.Fatalf("want 130 channels（两页抹平）, got %d", len(rows))
+	}
+	if len(gotPages) != 2 || gotPages[0] != "1" || gotPages[1] != "2" {
+		t.Fatalf("翻页序列错误: %v（应恰好 p=1,p=2）", gotPages)
+	}
+	if rows[0].ID != 1 || rows[129].ID != 130 {
+		t.Fatalf("首尾渠道 id 错误: first=%d last=%d", rows[0].ID, rows[129].ID)
+	}
+}
+
+// TestClient_ChannelList_SinglePage 验证不足一页时只请求一次。
+func TestClient_ChannelList_SinglePage(t *testing.T) {
+	var pages int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pages++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"data":{"items":[{"id":7,"name":"a","status":2,"base_url":"https://x","priority":5}],"total":1}}`))
+	}))
+	defer srv.Close()
+	c := NewClient("cn", srv.URL, "sk", 1, srv.Client())
+	rows, err := c.ChannelList(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pages != 1 {
+		t.Fatalf("请求了 %d 页，短页应只请求 1 次", pages)
+	}
+	if len(rows) != 1 || rows[0].ID != 7 || rows[0].Status != 2 || rows[0].BaseURL != "https://x" || rows[0].Priority != 5 {
+		t.Fatalf("字段解析错误: %+v", rows)
+	}
+}
+
+// TestClient_DeleteLogs_SendsTargetTimestamp 验证 DeleteLogs 走 DELETE /api/log/ 带秒级 target_timestamp，返回删除行数。
+func TestClient_DeleteLogs_SendsTargetTimestamp(t *testing.T) {
+	var gotMethod, gotPath, gotTS string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		gotTS = r.URL.Query().Get("target_timestamp")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"data":88}`))
+	}))
+	defer srv.Close()
+	c := NewClient("cn", srv.URL, "sk", 1, srv.Client())
+	n, err := c.DeleteLogs(context.Background(), 1700000000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != http.MethodDelete || gotPath != "/api/log/" || gotTS != "1700000000" {
+		t.Fatalf("method=%s path=%s ts=%s", gotMethod, gotPath, gotTS)
+	}
+	if n != 88 {
+		t.Fatalf("deleted=%d, want 88", n)
 	}
 }

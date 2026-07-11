@@ -41,20 +41,16 @@ func AggregateChannelCounts(ctx context.Context, up upstream.Upstream, fromSec, 
 func Aggregate(ctx context.Context, up upstream.Upstream, windowSec int, ts int64) (HealthSnapshot, error) {
 	snap := HealthSnapshot{TS: ts, WindowSec: windowSec}
 
-	// 1) 渠道列表 → 状态计数 + id→name 映射
-	listRes, err := up.SQLExec(ctx, "channels_list_all", map[string]any{"limit": 2000})
+	// 1) 渠道列表 → 状态计数 + id→name 映射（官方 GET /api/channel/）
+	channels, err := up.ChannelList(ctx)
 	if err != nil {
 		return snap, err
 	}
 	names := map[int]string{}
-	for _, row := range listRes.Rows {
-		if len(row) < 4 {
-			continue
-		}
-		id := toInt(row[0])
-		names[id] = toStr(row[1])
+	for _, ch := range channels {
+		names[ch.ID] = ch.Name
 		snap.Total++
-		switch toInt(row[3]) {
+		switch ch.Status {
 		case statusEnabled:
 			snap.Enabled++
 		case statusManualDisabled:

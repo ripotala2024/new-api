@@ -1,4 +1,4 @@
-// Package dashboard 渠道健康总览：周期聚合主站渠道状态(channels_list_all)与时间窗错误数
+// Package dashboard 渠道健康总览：周期聚合主站渠道状态(GET /api/channel/)与时间窗错误数
 // (report.error_count_by_channel)为健康快照，落本地库供趋势展示。只读聚合，不处置渠道。
 package dashboard
 

@@ -1,5 +1,5 @@
 // Package logdegrade 日志降级有状态功能：拉主站错误日志(type=5) → 规则评估 → 命中告警/自动禁用渠道。
-// 数据源为被动拉日志(report.error_logs_recent)，非主动探活；禁用渠道复用 upstream.DisableChannel。
+// 数据源为被动拉日志(GET /api/log/?type=5)，非主动探活；禁用渠道复用 upstream.DisableChannel。
 package logdegrade
 
 // NS 是 logdegrade 的本地 SQLite 命名空间（data/logdegrade.db）。
