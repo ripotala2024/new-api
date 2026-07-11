@@ -143,6 +143,37 @@ func TestHandlerCRUDRoundTrip(t *testing.T) {
 	}
 }
 
+func TestServeView(t *testing.T) {
+	f := NewFeature()
+	rec := httptest.NewRecorder()
+	f.serveView(rec, httptest.NewRequest(http.MethodGet, "/view?id=1", nil))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Header().Get("Content-Type"), "text/html")
+	body := rec.Body.String()
+	require.Contains(t, body, "<iframe", "承载页应含 iframe")
+	require.Contains(t, body, "shell-nav.js", "承载页应引入外壳导航")
+}
+
+func TestMountRegistersViewRoute(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	for _, ddl := range Migrations() {
+		_, err := db.Exec(ddl)
+		require.NoError(t, err)
+	}
+	f := NewFeature()
+	rr := &recordRouter{handlers: map[string]http.HandlerFunc{}}
+	f.Mount(rr, shell.Deps{LocalDB: func(string) *sql.DB { return db }})
+	require.NotNil(t, rr.handlers["GET /view"], "有 DB 时应注册 /view")
+
+	// 无 DB 降级分支同样注册 /view。
+	rr2 := &recordRouter{handlers: map[string]http.HandlerFunc{}}
+	NewFeature().Mount(rr2, shell.Deps{LocalDB: func(string) *sql.DB { return nil }})
+	require.NotNil(t, rr2.handlers["GET /view"], "无 DB 降级时也应注册 /view")
+}
+
 func TestHandlerRejectsBlankFields(t *testing.T) {
 	h := newTestHandler(t)
 	rec := httptest.NewRecorder()
