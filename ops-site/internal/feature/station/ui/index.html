@@ -399,6 +399,11 @@ $('#m-test').onclick = doTestInModal;
 $('#m-save').onclick = doSave;
 // 新增/编辑模态防误触：点遮罩不关闭，只能显式点取消/保存或右上角关闭。
 
+// 白名单模态事件
+$('#wl-cancel').onclick = closeWhitelist;
+$('#wl-save').onclick = saveWhitelist;
+$('#wl-loopback').onclick = appendLoopback;
+
 load();
 </script>
 </body>
