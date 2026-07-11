@@ -60,28 +60,24 @@ func Load(stationsPath string) (*Config, error) {
 		return nil, fmt.Errorf("OPS_SESSION_KEY must be >= 32 bytes, got %d", len(cfg.SessionKey))
 	}
 
-	raw, err := os.ReadFile(stationsPath)
-	if err != nil {
-		return nil, fmt.Errorf("read stations yaml: %w", err)
-	}
-	var yf yamlFile
-	if err := yaml.Unmarshal(raw, &yf); err != nil {
-		return nil, fmt.Errorf("parse stations yaml: %w", err)
-	}
-	if len(yf.Stations) == 0 {
-		return nil, fmt.Errorf("stations yaml has no stations")
-	}
-	cfg.DefaultStation = yf.DefaultStation
-	for _, s := range yf.Stations {
-		sk := os.Getenv(s.SKEnv)
-		if sk == "" {
-			return nil, fmt.Errorf("station %q: env %q unset", s.ID, s.SKEnv)
+	cfg.Stations = nil
+	if raw, err := os.ReadFile(stationsPath); err == nil {
+		var yf yamlFile
+		if err := yaml.Unmarshal(raw, &yf); err != nil {
+			return nil, fmt.Errorf("parse stations yaml: %w", err)
 		}
-		cfg.Stations = append(cfg.Stations, StationConfig{
-			ID: s.ID, Name: s.Name, BaseURL: s.BaseURL, SK: sk, UID: s.UID,
-		})
-	}
-	if cfg.DefaultStation == "" {
+		cfg.DefaultStation = yf.DefaultStation
+		for _, s := range yf.Stations {
+			sk := os.Getenv(s.SKEnv)
+			if sk == "" {
+				continue // 缺 SK 的种子条目跳过（DB 为唯一真源，yaml 仅可选种子）
+			}
+			cfg.Stations = append(cfg.Stations, StationConfig{
+				ID: s.ID, Name: s.Name, BaseURL: s.BaseURL, SK: sk, UID: s.UID,
+			})
+		}
+	} // 文件不存在：静默忽略，站点全部来自 DB
+	if cfg.DefaultStation == "" && len(cfg.Stations) > 0 {
 		cfg.DefaultStation = cfg.Stations[0].ID
 	}
 	return cfg, nil

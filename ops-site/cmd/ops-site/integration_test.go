@@ -19,6 +19,7 @@ var statefulFeatures = []struct {
 	{"logdegrade", "degradation_rule"},
 	{"dashboard", "health_snapshot"},
 	{"benchmark", "bench_runs"},
+	{"station", "stations"},
 }
 
 // TestFeatureMigrations_CoversAllStatefulNS 校验每个有状态 NS 都登记了非空 DDL。

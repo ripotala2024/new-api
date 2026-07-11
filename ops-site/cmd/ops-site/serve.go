@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/portal"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/report"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/sqltpl"
+	stationfeat "github.com/QuantumNous/new-api/ops-site/internal/feature/station"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/config"
@@ -32,6 +33,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/notify"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/server"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/stationstore"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
 
@@ -48,6 +50,7 @@ func allFeatures() []shell.Feature {
 		// 监控
 		balance.NewFeature(),
 		// 运维
+		stationfeat.NewFeature(),
 		sqltpl.NewFeature(),
 		maintenance.NewFeature(),
 		// 测试
@@ -66,11 +69,12 @@ func allFeatures() []shell.Feature {
 // 薄客户端(无状态)的 ns 不出现在此 → store.DB(ns, nil)，行为同旧逻辑。
 func featureMigrations() map[string][]string {
 	return map[string][]string{
-		modeltest.NS:  modeltest.Migrations(),
-		balance.NS:    balance.Migrations(),
-		logdegrade.NS: logdegrade.Migrations(),
-		dashboard.NS:  dashboard.Migrations(),
-		benchmark.NS:  benchmark.Migrations(),
+		modeltest.NS:   modeltest.Migrations(),
+		balance.NS:     balance.Migrations(),
+		logdegrade.NS:  logdegrade.Migrations(),
+		dashboard.NS:   dashboard.Migrations(),
+		benchmark.NS:   benchmark.Migrations(),
+		stationfeat.NS: stationstore.Migrations(),
 	}
 }
 
@@ -98,6 +102,26 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 	}
 
 	store := localstore.New("data")
+
+	// 数据源站点：DB 为唯一真源。启动时若 station 表有配置，则热加载覆盖 yaml 种子。
+	if secret := os.Getenv("OPS_SECRET_KEY"); secret != "" {
+		if db, err := store.DB(stationstore.NS, stationstore.Migrations()); err == nil {
+			if ss, err := stationstore.New(db, []byte(secret)); err == nil {
+				if recs, err := ss.List(); err == nil && len(recs) > 0 {
+					sts := make([]station.Station, 0, len(recs))
+					defaultID := ""
+					for _, r := range recs {
+						sts = append(sts, station.Station{ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID})
+						if r.IsDefault {
+							defaultID = r.ID
+						}
+					}
+					reg.Reload(sts, defaultID)
+				}
+			}
+		}
+	}
+
 	deps := shell.Deps{
 		Stations: reg,
 		Upstream: upstreamFor,
