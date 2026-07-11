@@ -83,7 +83,12 @@ func (h *handler) Upsert(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id/name/base_url required and uid>0"})
 		return
 	}
-	if _, ok, _ := h.store.Get(req.ID); !ok && req.SK == "" {
+	_, exists, err := h.store.Get(req.ID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if !exists && req.SK == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "sk required for new station"})
 		return
 	}
@@ -109,8 +114,13 @@ func (h *handler) Delete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id required"})
 		return
 	}
-	if err := h.store.Delete(id); err != nil {
+	existed, err := h.store.Delete(id)
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if !existed {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "站点不存在"})
 		return
 	}
 	if err := h.reload(); err != nil {
@@ -130,7 +140,12 @@ func (h *handler) Test(w http.ResponseWriter, r *http.Request) {
 	req.BaseURL, req.SK = strings.TrimSpace(req.BaseURL), strings.TrimSpace(req.SK)
 	sk := req.SK
 	if sk == "" && req.ID != "" {
-		if rec, ok, _ := h.store.Get(strings.TrimSpace(req.ID)); ok {
+		rec, ok, err := h.store.Get(strings.TrimSpace(req.ID))
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		if ok {
 			sk = rec.SK
 		}
 	}
