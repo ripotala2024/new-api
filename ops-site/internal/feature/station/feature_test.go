@@ -115,11 +115,13 @@ func TestFeature_Mount_Normal(t *testing.T) {
 	}
 	f.Mount(rr, deps)
 
-	// 正常路由：所有5条都应该被注册
+	// 正常路由：所有7条都应该被注册
 	assert.True(t, rr.hasRoute(http.MethodGet, "/api/stations"), "GET /api/stations should be registered")
 	assert.True(t, rr.hasRoute(http.MethodPost, "/api/stations"), "POST /api/stations should be registered")
 	assert.True(t, rr.hasRoute(http.MethodDelete, "/api/stations"), "DELETE /api/stations should be registered")
 	assert.True(t, rr.hasRoute(http.MethodPost, "/api/test"), "POST /api/test should be registered")
+	assert.True(t, rr.hasRoute(http.MethodGet, "/api/sql-exec"), "GET /api/sql-exec should be registered")
+	assert.True(t, rr.hasRoute(http.MethodPost, "/api/sql-exec"), "POST /api/sql-exec should be registered")
 	assert.True(t, rr.hasRoute(http.MethodGet, "/"), "GET / should be registered")
-	assert.Equal(t, 5, len(rr.routes), "should register exactly 5 routes")
+	assert.Equal(t, 7, len(rr.routes), "should register exactly 7 routes")
 }

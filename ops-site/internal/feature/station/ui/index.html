@@ -49,6 +49,7 @@ const esc = OpsTable.esc;
 
 let allRows = [];      // 当前站点列表
 let testResults = {};  // id => {ok, latency_ms, message}
+let sqlExecResults = {}; // id => {available, enabled, whitelist_empty, message}（按需检测）
 let editing = null;    // 当前编辑行（null=新增）
 let skMode = "keep";   // keep | change（编辑态默认保持不变）
 
@@ -89,6 +90,19 @@ function renderTable(){
           return r.ok
             ? `<span class="ops-badge ops-badge-green">正常 ${r.latency_ms}ms</span>`
             : `<span class="ops-badge ops-badge-red" title="${esc(r.message)}">异常</span>`;
+        }},
+      { key:"id", title:"SQL 执行", render:(v)=>{
+          const s = sqlExecResults[v];
+          if(!s) return `<button class="ops-btn ops-btn-sm" onclick="checkSqlExec('${esc(v)}')">检测</button>`;
+          if(s.loading) return `<span class="ops-badge ops-badge-gray">检测中…</span>`;
+          if(!s.available) return `<span class="ops-badge ops-badge-red" title="${esc(s.message||'权限不足或不可用')}">不可用</span> `
+            + `<button class="ops-btn ops-btn-sm" onclick="checkSqlExec('${esc(v)}')">重试</button>`;
+          const badge = s.enabled
+            ? (s.whitelist_empty
+              ? `<span class="ops-badge ops-badge-yellow" title="需配置 SqlExecGlobalAllowedIPs">已开 · 白名单空</span>`
+              : `<span class="ops-badge ops-badge-green">已开启</span>`)
+            : `<span class="ops-badge ops-badge-gray">已关闭</span>`;
+          return badge + ` <button class="ops-btn ops-btn-sm" onclick="toggleSqlExec('${esc(v)}',${!s.enabled})">${s.enabled?'关闭':'打开'}</button>`;
         }},
       { key:"id", title:"操作", render:(v,row)=>{
           return `<button class="ops-btn ops-btn-sm" onclick="quickTest('${esc(v)}')">测试</button> `
@@ -141,6 +155,50 @@ async function quickTest(id){
     );
   }catch(e){ OpsUI.toast('测试请求失败：'+e.message, { type:'err' }); }
 }
+
+// —— SQL 执行能力检测 / 开关 ——
+window.checkSqlExec = async function(id){
+  sqlExecResults[id] = { loading:true }; renderTable();
+  try{
+    const r = await fetch('api/sql-exec?id=' + encodeURIComponent(id));
+    if(!r.ok){ const e = await r.json().catch(()=>({})); throw new Error(e.error || '请求失败'); }
+    sqlExecResults[id] = await r.json();
+  }catch(e){
+    sqlExecResults[id] = { available:false, message:e.message };
+  }
+  renderTable();
+};
+
+window.toggleSqlExec = async function(id, enable){
+  const row = allRows.find(s=>s.id===id); if(!row) return;
+  const name = row.name;
+  const ok = await OpsUI.confirm({
+    title: enable ? '打开 SQL 执行' : '关闭 SQL 执行',
+    message: enable
+      ? `确认打开站点「${name}」主站的 SQL 执行总开关（SqlExecEnabled）？\n打开后 ops-site 的聚合统计等功能可经模板化 SQL 直连主站；仍受主站 IP 白名单 + 审计 + 角色三重约束。`
+      : `确认关闭站点「${name}」主站的 SQL 执行总开关？\n关闭后依赖 SQL 执行的功能（仪表盘部分聚合等）将降级或不可用。`,
+    confirmText: enable ? '打开' : '关闭', danger: !enable,
+  });
+  if(!ok) return;
+  sqlExecResults[id] = { loading:true }; renderTable();
+  try{
+    const r = await fetch('api/sql-exec', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ id, enabled: enable }),
+    });
+    if(!r.ok){ const e = await r.json().catch(()=>({})); throw new Error(e.error || '请求失败'); }
+    const j = await r.json();
+    if(j.ok === false){ throw new Error(j.message || '切换失败'); }
+    sqlExecResults[id] = { available:true, enabled:j.enabled, whitelist_empty:j.whitelist_empty };
+    renderTable();
+    let tip = `${name}：SQL 执行已${j.enabled?'打开':'关闭'}`;
+    if(j.enabled && j.whitelist_empty) tip += '（注意：全局 IP 白名单为空，实际仍不可用，需在主站配置 SqlExecGlobalAllowedIPs）';
+    OpsUI.toast(tip, { type: (j.enabled && j.whitelist_empty) ? 'err' : 'ok' });
+  }catch(e){
+    sqlExecResults[id] = { available:false, message:e.message }; renderTable();
+    OpsUI.toast('切换失败：'+e.message, { type:'err' });
+  }
+};
 
 // —— 新增/编辑模态 ——
 function skFieldHTML(){

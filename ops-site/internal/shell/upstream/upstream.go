@@ -30,6 +30,13 @@ type Upstream interface {
 	// 分页自动抹平，按 created_at DESC 返回（与官方一致）。
 	ErrorLogList(ctx context.Context, channelID int, startSec int64, limit int) ([]LogRow, error)
 
+	// GetSqlExecStatus 读主站 SQL 执行能力当前配置，走 GET /api/option/（需 root）。
+	// 返回总开关是否开启，以及全局 IP 白名单是否为空（白名单空时即使总开关开也不可用）。
+	GetSqlExecStatus(ctx context.Context) (SqlExecStatus, error)
+	// SetSqlExecEnabled 开/关主站 SQL 执行总开关 SqlExecEnabled，走 PUT /api/option/（需 root）。
+	// 仅控制总开关，不触碰 IP 白名单。
+	SetSqlExecEnabled(ctx context.Context, enabled bool) error
+
 	// --- SQLExec / SQLQuery（仅用于官方 REST 无法覆盖的场景） ---
 
 	// SQLExec 执行模板化 SQL：POST {base_url}/api/sql/exec body {name, params}。
@@ -39,6 +46,12 @@ type Upstream interface {
 	// SQLQuery 执行只读裸 SQL（POST {base_url}/api/sql/query body {sql, max_rows}）。
 	// 受 SqlQueryPassthroughEnabled 开关约束，prod 默认关。
 	SQLQuery(ctx context.Context, sql string, maxRows int) (SQLResult, error)
+}
+
+// SqlExecStatus 是主站 SQL 执行能力的当前配置快照（来自 GET /api/option/）。
+type SqlExecStatus struct {
+	Enabled        bool // 总开关 SqlExecEnabled
+	WhitelistEmpty bool // 全局 IP 白名单 SqlExecGlobalAllowedIPs 是否为空
 }
 
 // SQLResult 是模板 SQL 的列+行结果。

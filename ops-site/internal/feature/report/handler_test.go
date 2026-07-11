@@ -241,3 +241,8 @@ func (f *fakeUpstream) ErrorLogList(_ context.Context, channelID int, startSec i
 	}
 	return f.logs, nil
 }
+
+func (f *fakeUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
+	return upstream.SqlExecStatus{}, nil
+}
+func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error { return nil }

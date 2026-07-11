@@ -161,3 +161,8 @@ func TestDisableUpstreamErrorPropagates(t *testing.T) {
 		t.Errorf("body should surface upstream msg, got %s", rec.Body.String())
 	}
 }
+
+func (f *fakeUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
+	return upstream.SqlExecStatus{}, nil
+}
+func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error { return nil }

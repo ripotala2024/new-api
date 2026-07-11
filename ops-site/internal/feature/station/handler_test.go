@@ -92,6 +92,92 @@ func TestHandler_DeleteMissingReturns404(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
 
+// fakeOptionServer 模拟主站 /api/option/：GET 回当前配置，PUT 改内存值。
+func fakeOptionServer(t *testing.T, enabled bool, whitelist string) (*httptest.Server, func() bool) {
+	t.Helper()
+	cur := enabled
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			en := "false"
+			if cur {
+				en = "true"
+			}
+			_, _ = w.Write([]byte(`{"success":true,"data":[` +
+				`{"key":"SqlExecEnabled","value":"` + en + `"},` +
+				`{"key":"SqlExecGlobalAllowedIPs","value":"` + whitelist + `"}]}`))
+		case http.MethodPut:
+			var body struct {
+				Key   string `json:"key"`
+				Value any    `json:"value"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Key == "SqlExecEnabled" {
+				cur = body.Value == true || body.Value == "true"
+			}
+			_, _ = w.Write([]byte(`{"success":true,"data":""}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() bool { return cur }
+}
+
+func TestHandler_SqlExecStatus(t *testing.T) {
+	srv, _ := fakeOptionServer(t, true, "10.0.0.0/8")
+	st := newMemStore(t)
+	require.NoError(t, st.Upsert(stationstore.Record{ID: "cn", Name: "国内", BaseURL: srv.URL, SK: "sk", UID: 1}))
+	h := newHandler(st, station.New(nil, ""), srv.Client())
+
+	rec := httptest.NewRecorder()
+	h.SqlExecStatus(rec, httptest.NewRequest(http.MethodGet, "/api/sql-exec?id=cn", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, true, got["available"])
+	assert.Equal(t, true, got["enabled"])
+	assert.Equal(t, false, got["whitelist_empty"])
+}
+
+func TestHandler_SqlExecStatus_WhitelistEmpty(t *testing.T) {
+	srv, _ := fakeOptionServer(t, true, "")
+	st := newMemStore(t)
+	require.NoError(t, st.Upsert(stationstore.Record{ID: "cn", Name: "国内", BaseURL: srv.URL, SK: "sk", UID: 1}))
+	h := newHandler(st, station.New(nil, ""), srv.Client())
+
+	rec := httptest.NewRecorder()
+	h.SqlExecStatus(rec, httptest.NewRequest(http.MethodGet, "/api/sql-exec?id=cn", nil))
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, true, got["enabled"])
+	assert.Equal(t, true, got["whitelist_empty"]) // 白名单空 → UI 会提示
+}
+
+func TestHandler_SqlExecToggle(t *testing.T) {
+	srv, isEnabled := fakeOptionServer(t, false, "10.0.0.0/8")
+	st := newMemStore(t)
+	require.NoError(t, st.Upsert(stationstore.Record{ID: "cn", Name: "国内", BaseURL: srv.URL, SK: "sk", UID: 1}))
+	h := newHandler(st, station.New(nil, ""), srv.Client())
+
+	rec := httptest.NewRecorder()
+	h.SqlExecToggle(rec, httptest.NewRequest(http.MethodPost, "/api/sql-exec",
+		strings.NewReader(`{"id":"cn","enabled":true}`)))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, true, got["ok"])
+	assert.Equal(t, true, got["enabled"])
+	assert.True(t, isEnabled(), "主站开关应已被置为 true")
+}
+
+func TestHandler_SqlExecStatus_StationNotFound(t *testing.T) {
+	st := newMemStore(t)
+	h := newHandler(st, station.New(nil, ""), http.DefaultClient)
+	rec := httptest.NewRecorder()
+	h.SqlExecStatus(rec, httptest.NewRequest(http.MethodGet, "/api/sql-exec?id=ghost", nil))
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
 func newMemStore(t *testing.T) *stationstore.Store {
 	t.Helper()
 	db := openMemDB(t)

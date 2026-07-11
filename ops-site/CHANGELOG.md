@@ -2,6 +2,14 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
+## [Unreleased] — 数据源站点：主站 SQL 执行开关
+
+### Added
+- **数据源站点页 SQL 执行能力检测 + 开关**：站点列表新增「SQL 执行」列，管理员可按需检测每个上游主站的 SQL 执行能力当前状态（已开启 / 已关闭 / 已开但 IP 白名单为空 / 权限不可用），并手动切换主站 `SqlExecEnabled` 总开关。
+  - 后端 `Upstream` 接口新增 `GetSqlExecStatus`（读 `SqlExecEnabled` + `SqlExecGlobalAllowedIPs`，走官方 `GET /api/option/`）与 `SetSqlExecEnabled`（改总开关，走 `PUT /api/option/`）；两者均需上游 root 权限令牌。
+  - station 新增 `GET /api/sql-exec?id=`（读状态）与 `POST /api/sql-exec`（切换）两个 endpoint。
+  - 仅切换总开关，不触碰 IP 白名单；白名单为空时 UI 明确提示「实际仍不可用，需在主站配置 SqlExecGlobalAllowedIPs」。开关切换走 `OpsUI.confirm`，关闭走 danger 确认。
+
 ## [Unreleased] — API 优先改造（主站读操作优先走官方 REST）
 
 ### Changed
