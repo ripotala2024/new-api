@@ -3,6 +3,7 @@ package station
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -11,6 +12,9 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/stationstore"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
+
+// errStationNotFound 表示按 id 未找到站点记录。
+var errStationNotFound = errors.New("站点不存在")
 
 // handler 聚合站点存储、registry 快照与上游探活所需的 HTTP 客户端。
 type handler struct {
@@ -162,6 +166,83 @@ func (h *handler) Test(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "latency_ms": latency, "message": "ok"})
+}
+
+// clientForStation 按 station id 取库中凭据构造上游客户端。
+func (h *handler) clientForStation(id string) (*upstream.Client, error, int) {
+	rec, ok, err := h.store.Get(strings.TrimSpace(id))
+	if err != nil {
+		return nil, err, http.StatusInternalServerError
+	}
+	if !ok {
+		return nil, errStationNotFound, http.StatusNotFound
+	}
+	return upstream.NewClient(rec.ID, rec.BaseURL, rec.SK, rec.UID, h.http), nil, 0
+}
+
+// SqlExecStatus 读某站点主站的 SQL 执行能力当前配置（GET /api/sql-exec?id=）。
+// 失败仍回 200 并带 available=false + message，便于 UI 展示（权限不足/网络等分类）。
+func (h *handler) SqlExecStatus(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id required"})
+		return
+	}
+	client, err, code := h.clientForStation(id)
+	if err != nil {
+		writeJSON(w, code, map[string]any{"error": err.Error()})
+		return
+	}
+	st, err := client.GetSqlExecStatus(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"available": false, "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available":       true,
+		"enabled":         st.Enabled,
+		"whitelist_empty": st.WhitelistEmpty,
+	})
+}
+
+// sqlExecToggleRequest 是 POST /api/sql-exec 请求体。
+type sqlExecToggleRequest struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+}
+
+// SqlExecToggle 开/关某站点主站的 SQL 执行总开关（POST /api/sql-exec）。
+// 仅切换 SqlExecEnabled，不触碰 IP 白名单。切换后回读一次最新状态返回。
+func (h *handler) SqlExecToggle(w http.ResponseWriter, r *http.Request) {
+	var req sqlExecToggleRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+		return
+	}
+	if strings.TrimSpace(req.ID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id required"})
+		return
+	}
+	client, err, code := h.clientForStation(req.ID)
+	if err != nil {
+		writeJSON(w, code, map[string]any{"error": err.Error()})
+		return
+	}
+	if err := client.SetSqlExecEnabled(r.Context(), req.Enabled); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": err.Error()})
+		return
+	}
+	st, err := client.GetSqlExecStatus(r.Context())
+	if err != nil {
+		// 切换已成功，仅回读失败
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": req.Enabled, "message": "已切换（状态回读失败：" + err.Error() + "）"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"enabled":         st.Enabled,
+		"whitelist_empty": st.WhitelistEmpty,
+	})
 }
 
 // maskSK 脱敏令牌：保留尾 4 位，其余打码；长度不足 4 全部打码。

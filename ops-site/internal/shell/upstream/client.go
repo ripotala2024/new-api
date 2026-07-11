@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 // Client 是 Upstream 的 HTTP 实现，绑定单个 station 的 base_url + sk + uid。
@@ -68,6 +69,39 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (json.Ra
 		return nil, &UpstreamError{Station: c.station, Code: "upstream_error", Msg: env.Message}
 	}
 	return env.Data, nil
+}
+
+// GetSqlExecStatus 读 SqlExecEnabled / SqlExecGlobalAllowedIPs 两个 option（GET /api/option/）。
+func (c *Client) GetSqlExecStatus(ctx context.Context) (SqlExecStatus, error) {
+	data, err := c.do(ctx, http.MethodGet, "/api/option/", nil)
+	if err != nil {
+		return SqlExecStatus{}, err
+	}
+	var opts []struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(data, &opts); err != nil {
+		return SqlExecStatus{}, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
+	}
+	var st SqlExecStatus
+	st.WhitelistEmpty = true // 未出现该键时按空处理
+	for _, o := range opts {
+		switch o.Key {
+		case "SqlExecEnabled":
+			st.Enabled = o.Value == "true"
+		case "SqlExecGlobalAllowedIPs":
+			st.WhitelistEmpty = strings.TrimSpace(o.Value) == ""
+		}
+	}
+	return st, nil
+}
+
+// SetSqlExecEnabled 改 SqlExecEnabled 总开关（PUT /api/option/）。
+func (c *Client) SetSqlExecEnabled(ctx context.Context, enabled bool) error {
+	_, err := c.do(ctx, http.MethodPut, "/api/option/",
+		map[string]any{"key": "SqlExecEnabled", "value": enabled})
+	return err
 }
 
 // SQLExec 执行模板化 SQL。

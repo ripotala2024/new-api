@@ -60,3 +60,8 @@ func (f *fakeChannelCounts) DeleteLogs(context.Context, int64) (int64, error) { 
 func (f *fakeChannelCounts) ErrorLogList(context.Context, int, int64, int) ([]upstream.LogRow, error) {
 	return nil, nil
 }
+
+func (f *fakeChannelCounts) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
+	return upstream.SqlExecStatus{}, nil
+}
+func (f *fakeChannelCounts) SetSqlExecEnabled(context.Context, bool) error { return nil }

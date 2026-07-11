@@ -199,3 +199,8 @@ func (f *fakeUpstream) DeleteLogs(context.Context, int64) (int64, error) { retur
 func (f *fakeUpstream) ErrorLogList(context.Context, int, int64, int) ([]upstream.LogRow, error) {
 	return nil, nil
 }
+
+func (f *fakeUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
+	return upstream.SqlExecStatus{}, nil
+}
+func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error { return nil }
