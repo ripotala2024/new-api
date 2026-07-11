@@ -140,8 +140,15 @@ func (s *Store) Upsert(rec Record) error {
 	return tx.Commit()
 }
 
-// Delete 按 id 删除站点。
-func (s *Store) Delete(id string) error {
-	_, err := s.db.Exec(`DELETE FROM stations WHERE id=?`, id)
-	return err
+// Delete 按 id 删除站点。第二返回值表示是否命中行（不存在时为 false）。
+func (s *Store) Delete(id string) (bool, error) {
+	res, err := s.db.Exec(`DELETE FROM stations WHERE id=?`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }

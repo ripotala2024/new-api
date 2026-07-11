@@ -61,8 +61,17 @@ func TestStore_UpsertEmptySKKeepsOld(t *testing.T) {
 func TestStore_Delete(t *testing.T) {
 	s := newTestStore(t)
 	require.NoError(t, s.Upsert(Record{ID: "cn", Name: "A", BaseURL: "u", SK: "sk", UID: 1}))
-	require.NoError(t, s.Delete("cn"))
+	existed, err := s.Delete("cn")
+	require.NoError(t, err)
+	assert.True(t, existed) // 命中并删除
 	_, ok, err := s.Get("cn")
 	require.NoError(t, err)
 	assert.False(t, ok)
+}
+
+func TestStore_DeleteMissingReturnsFalse(t *testing.T) {
+	s := newTestStore(t)
+	existed, err := s.Delete("nope")
+	require.NoError(t, err)
+	assert.False(t, existed) // 不存在 => false，无错误
 }

@@ -84,6 +84,14 @@ func TestHandler_DeleteReloadsRegistry(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestHandler_DeleteMissingReturns404(t *testing.T) {
+	st := newMemStore(t)
+	h := newHandler(st, station.New(nil, ""), http.DefaultClient)
+	rec := httptest.NewRecorder()
+	h.Delete(rec, httptest.NewRequest(http.MethodDelete, "/api/stations?id=ghost", nil))
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
 func newMemStore(t *testing.T) *stationstore.Store {
 	t.Helper()
 	db := openMemDB(t)
