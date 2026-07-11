@@ -1,12 +1,12 @@
 package upstream
 
 import (
-	"net/url"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -243,7 +243,7 @@ func TestLogListEncodesNonZeroFiltersAndParsesTotal(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotQuery = r.URL.RawQuery
 		w.Write([]byte(`{"success":true,"data":{"page":1,"page_size":20,"total":57,` +
-			`"items":[{"id":9,"created_at":1700000000,"channel":42,"channel_name":"cn",` +
+			`"items":[{"id":9,"type":2,"created_at":1700000000,"channel":42,"channel_name":"cn",` +
 			`"username":"alice","model_name":"gpt-5.5","content":"ok","other":"{}"}]}}`))
 	}))
 	defer srv.Close()
@@ -259,6 +259,9 @@ func TestLogListEncodesNonZeroFiltersAndParsesTotal(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].Username != "alice" || rows[0].ChannelID != 42 {
 		t.Fatalf("rows 解析异常: %+v", rows)
+	}
+	if rows[0].Type != 2 {
+		t.Errorf("Type = %d, want 2", rows[0].Type)
 	}
 	// 仅非零字段应出现：type/username/model_name/start_timestamp/p/page_size；
 	// 不应出现空的 token_name/group/end_timestamp/channel。
@@ -307,4 +310,3 @@ func TestLogListEscapesSpecialChars(t *testing.T) {
 		t.Errorf("pagination p=%s page_size=%s", parsed.Get("p"), parsed.Get("page_size"))
 	}
 }
-

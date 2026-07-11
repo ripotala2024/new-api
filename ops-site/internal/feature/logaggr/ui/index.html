@@ -85,9 +85,6 @@ window.OPS_ACTIVE = "logaggr";
 const $ = s => document.querySelector(s);
 const esc = OpsTable.esc;
 
-// TYPE_LABEL：后端 LogView 不逐行回传 type，仅按当前筛选值标注该列（全部时无法还原单行真实类型）。
-const TYPE_LABEL = { 0: "全部", 1: "充值", 2: "消费", 3: "管理", 4: "系统", 5: "错误" };
-
 let curPage = 1;
 const curPageSize = 20;
 let curTotal = 0;
@@ -149,13 +146,12 @@ function setMsg(text, isErr) {
 }
 
 function renderTable(items) {
-  const typeLabel = TYPE_LABEL[Number($('#f-type').value)] || '-';
   OpsTable.render('#tableMount', {
     title: "日志列表",
     empty: "无数据",
     columns: [
       { key: "created_at", title: "时间", render: (v) => esc(v ? new Date(v * 1000).toLocaleString('zh-CN') : '') },
-      { key: "id", title: "类型", render: () => esc(typeLabel) },
+      { key: "type_name", title: "类型", render: (v) => esc(v || '-') },
       { key: "channel_name", title: "渠道", render: (v, row) => esc(v || (row.channel_id ? String(row.channel_id) : '')) },
       { key: "username", title: "用户名", render: (v) => esc(v || '') },
       { key: "model_name", title: "模型", render: (v) => esc(v || '') },

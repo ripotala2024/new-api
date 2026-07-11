@@ -317,6 +317,7 @@ func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) (
 		Total int64 `json:"total"`
 		Items []struct {
 			ID          int64  `json:"id"`
+			Type        int    `json:"type"`
 			CreatedAt   int64  `json:"created_at"`
 			ChannelID   int64  `json:"channel"`
 			ChannelName string `json:"channel_name"`
@@ -332,7 +333,7 @@ func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) (
 	out := make([]LogRow, 0, len(pg.Items))
 	for _, it := range pg.Items {
 		out = append(out, LogRow{
-			ID: it.ID, CreatedAt: it.CreatedAt, ChannelID: it.ChannelID,
+			ID: it.ID, Type: it.Type, CreatedAt: it.CreatedAt, ChannelID: it.ChannelID,
 			ChannelName: it.ChannelName, Username: it.Username,
 			ModelName: it.ModelName, Content: it.Content, Other: it.Other,
 		})

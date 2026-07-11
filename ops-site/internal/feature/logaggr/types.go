@@ -21,6 +21,8 @@ func logTypeName(t int) string {
 // LogView 是日志归集表格行的展示 DTO。
 type LogView struct {
 	ID          int64  `json:"id"`
+	Type        int    `json:"type"`
+	TypeName    string `json:"type_name"`
 	CreatedAt   int64  `json:"created_at"`
 	ChannelID   int64  `json:"channel_id"`
 	ChannelName string `json:"channel_name"`
