@@ -73,11 +73,8 @@ func TestChannelTrendReadsDashboard(t *testing.T) {
 }
 
 func TestChannelLogsQueriesUpstream(t *testing.T) {
-	up := &fakeUp{res: upstream.SQLResult{
-		Columns: []string{"id", "created_at", "user_id", "username", "channel_id", "channel_name", "model_name", "content", "other"},
-		Rows: [][]any{
-			{int64(1), testNow(), int64(0), "", int64(5), "ch5", "gpt-4", "boom", `{"status_code":429}`},
-		},
+	up := &fakeUp{logs: []upstream.LogRow{
+		{ID: 1, CreatedAt: testNow(), ChannelID: 5, ChannelName: "ch5", ModelName: "gpt-4", Content: "boom", Other: `{"status_code":429}`},
 	}}
 	h := newTestHandler(nil, nil, up, testNow)
 

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 	"testing"
 )
 
@@ -19,8 +21,11 @@ func TestHandler_CurrentNoUpstream(t *testing.T) {
 
 func TestHandler_CurrentLive(t *testing.T) {
 	fu := &fakeUpstream{
-		listRows: [][]any{{1, "a", 1, 1, "u", "m"}, {2, "b", 1, 2, "u", "m"}},
-		errRows:  [][]any{{1, int64(3)}},
+		channels: []upstream.ChannelRow{
+			{ID: 1, Name: "a", Type: 1, Status: 1, BaseURL: "u", Models: "m"},
+			{ID: 2, Name: "b", Type: 1, Status: 2, BaseURL: "u", Models: "m"},
+		},
+		errRows: [][]any{{1, int64(3)}},
 	}
 	h := NewHandler(NewStore(newTestDB(t)), fu, 3600, func() int64 { return 9 })
 	rr := httptest.NewRecorder()

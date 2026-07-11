@@ -9,10 +9,11 @@ import (
 
 // scriptedUpstream 按模板名返回预设结果，覆盖 v2 多维分析查询逻辑。
 type scriptedUpstream struct {
-	results map[string]upstream.SQLResult
-	calls   []string // 记录调用顺序（含 from/to 无法区分，故 KPI 双查用 seq 区分）
-	seq     map[string]int
-	kpiSeq  []upstream.SQLResult // kpi_summary 依次返回（当期、上期）
+	results  map[string]upstream.SQLResult
+	channels []upstream.ChannelRow // ChannelList 返回值（官方 REST）
+	calls    []string              // 记录调用顺序（含 from/to 无法区分，故 KPI 双查用 seq 区分）
+	seq      map[string]int
+	kpiSeq   []upstream.SQLResult // kpi_summary 依次返回（当期、上期）
 }
 
 func (s *scriptedUpstream) SQLExec(_ context.Context, name string, _ map[string]any) (upstream.SQLResult, error) {
@@ -36,15 +37,15 @@ func (s *scriptedUpstream) SQLQuery(context.Context, string, int) (upstream.SQLR
 func (s *scriptedUpstream) DisableChannel(context.Context, int) error { return nil }
 func (s *scriptedUpstream) EnableChannel(context.Context, int) error  { return nil }
 func (s *scriptedUpstream) ChannelList(context.Context) ([]upstream.ChannelRow, error) {
-	return nil, nil
+	return s.channels, nil
 }
 
 func TestParseRange(t *testing.T) {
 	const now = 1781568000 + 3600 // 当天 0 点 + 1h
 	tests := []struct {
-		key        string
-		wantFrom   int64
-		wantTo     int64
+		key      string
+		wantFrom int64
+		wantTo   int64
 	}{
 		{"today", 1781568000, now},
 		{"7d", now - 7*86400, now},
@@ -129,13 +130,10 @@ func TestRank_FillsChannelNames(t *testing.T) {
 					{int64(22), "", int64(300), int64(100000), int64(600), int64(2)},
 				},
 			},
-			"channels_list_all": {
-				Columns: []string{"id", "name", "type", "status", "base_url", "models"},
-				Rows: [][]any{
-					{int64(15), "OpenAI 主力", int64(1), int64(1), "", ""},
-					{int64(22), "Claude 主力", int64(1), int64(1), "", ""},
-				},
-			},
+		},
+		channels: []upstream.ChannelRow{
+			{ID: 15, Name: "OpenAI 主力", Type: 1, Status: 1},
+			{ID: 22, Name: "Claude 主力", Type: 1, Status: 1},
 		},
 	}
 	rows, dim, err := Rank(context.Background(), up, "channel", timeRange{From: 1000, To: 1700}, 0, 50)
@@ -186,4 +184,10 @@ func TestRank_UnknownDimFallsBackChannel(t *testing.T) {
 	if dim != "channel" {
 		t.Errorf("unknown dim should fall back to channel, got %q", dim)
 	}
+}
+
+func (s *scriptedUpstream) DeleteLogs(context.Context, int64) (int64, error) { return 0, nil }
+
+func (s *scriptedUpstream) ErrorLogList(context.Context, int, int64, int) ([]upstream.LogRow, error) {
+	return nil, nil
 }

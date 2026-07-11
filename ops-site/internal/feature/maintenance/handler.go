@@ -45,20 +45,19 @@ func guard(w http.ResponseWriter, r *http.Request) (int, bool) {
 }
 
 // PurgeLogs POST /f/maintenance/api/purge-logs?station=&days=&confirm=PURGE
-// 删除 N 天前 logs。cutoff_ms 是历史误名（契约§9），传【秒级】Unix，毫秒级会误删全部日志。
+// 删除 N 天前 logs，走官方 DELETE /api/log/?target_timestamp=（秒级 Unix）。
 func (h *Handler) PurgeLogs(w http.ResponseWriter, r *http.Request) {
 	days, ok := guard(w, r)
 	if !ok {
 		return
 	}
 	cutoff := time.Now().AddDate(0, 0, -days).Unix() // 秒级
-	res, err := h.upstream(h.stationOf(r)).SQLExec(r.Context(),
-		"maintenance.purge_old_logs", map[string]any{"cutoff_ms": cutoff})
+	count, err := h.upstream(h.stationOf(r)).DeleteLogs(r.Context(), cutoff)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": count})
 }
 
 // PurgeQuota POST /f/maintenance/api/purge-quota?station=&days=&confirm=PURGE

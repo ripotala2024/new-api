@@ -12,9 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
 
-// 拉错误日志的 SQL 模板名（P3 Task0 已为其加 channel_id 过滤）。
-const errorLogsTemplate = "report.error_logs_recent"
-
+// 错误日志走官方 GET /api/log/?type=5（type=5=LogTypeError），不再依赖 SQL 模板。
 const (
 	defaultCooldownSec  = 1800 // 命中后 30min 冷却，避免重复禁用/告警
 	consecutiveLookback = 3600 // consecutive_fail 无时间窗，回看最近 1h 错误日志
@@ -134,24 +132,21 @@ func (j *DegradeJob) fetchErrorLogs(ctx context.Context, cutoff, channelID int64
 	return FetchErrorLogs(ctx, j.up, cutoff, channelID)
 }
 
-// FetchErrorLogs 是 job 与 handler dry-run 共用的错误日志拉取+解析（经 SQLExec 模板）。
+// FetchErrorLogs 是 job 与 handler dry-run 共用的错误日志拉取+解析（走官方 GET /api/log/?type=5）。
 func FetchErrorLogs(ctx context.Context, up upstream.Upstream, cutoff, channelID int64) ([]ErrorLog, error) {
-	res, err := up.SQLExec(ctx, errorLogsTemplate, map[string]any{
-		"cutoff_sec": cutoff, "channel_id": int(channelID), "n": fetchLimit,
-	})
+	rows, err := up.ErrorLogList(ctx, int(channelID), cutoff, fetchLimit)
 	if err != nil {
 		return nil, err
 	}
-	idx := columnIndex(res.Columns)
-	out := make([]ErrorLog, 0, len(res.Rows))
-	for _, row := range res.Rows {
+	out := make([]ErrorLog, 0, len(rows))
+	for _, r := range rows {
 		out = append(out, ErrorLog{
-			ID:         toInt64(at(row, idx["id"])),
-			CreatedAt:  toInt64(at(row, idx["created_at"])),
-			ChannelID:  toInt64(at(row, idx["channel_id"])),
-			Model:      toStr(at(row, idx["model_name"])),
-			Content:    toStr(at(row, idx["content"])),
-			StatusCode: parseStatusFromOther(toStr(at(row, idx["other"]))),
+			ID:         r.ID,
+			CreatedAt:  r.CreatedAt,
+			ChannelID:  r.ChannelID,
+			Model:      r.ModelName,
+			Content:    r.Content,
+			StatusCode: parseStatusFromOther(r.Other),
 		})
 	}
 	return out, nil

@@ -13,7 +13,7 @@ import (
 // ---- fakes & helpers ----
 
 type fakeUpstream struct {
-	listRows [][]any
+	channels []upstream.ChannelRow
 	errRows  [][]any
 	sqlErr   error
 }
@@ -23,8 +23,6 @@ func (f *fakeUpstream) SQLExec(_ context.Context, name string, _ map[string]any)
 		return upstream.SQLResult{}, f.sqlErr
 	}
 	switch name {
-	case "channels_list_all":
-		return upstream.SQLResult{Columns: []string{"id", "name", "type", "status", "base_url", "models"}, Rows: f.listRows}, nil
 	case "report.error_count_by_channel":
 		return upstream.SQLResult{Columns: []string{"channel_id", "error_count"}, Rows: f.errRows}, nil
 	}
@@ -36,7 +34,10 @@ func (f *fakeUpstream) SQLQuery(context.Context, string, int) (upstream.SQLResul
 func (f *fakeUpstream) DisableChannel(context.Context, int) error { return nil }
 func (f *fakeUpstream) EnableChannel(context.Context, int) error  { return nil }
 func (f *fakeUpstream) ChannelList(context.Context) ([]upstream.ChannelRow, error) {
-	return nil, nil
+	if f.sqlErr != nil {
+		return nil, f.sqlErr
+	}
+	return f.channels, nil
 }
 
 func newTestDB(t *testing.T) *sql.DB {
@@ -58,11 +59,11 @@ func newTestDB(t *testing.T) *sql.DB {
 
 func TestAggregate_CountsStatusAndErrors(t *testing.T) {
 	fu := &fakeUpstream{
-		listRows: [][]any{
-			{1, "cn-gpt", 1, 1, "https://a", "gpt"},   // enabled
-			{2, "cn-claude", 14, 2, "https://b", "c"}, // manual disabled
-			{3, "cn-x", 1, 3, "https://c", "x"},       // auto disabled
-			{4, "cn-y", 1, 1, "https://d", "y"},       // enabled
+		channels: []upstream.ChannelRow{
+			{ID: 1, Name: "cn-gpt", Type: 1, Status: 1, BaseURL: "https://a", Models: "gpt"},   // enabled
+			{ID: 2, Name: "cn-claude", Type: 14, Status: 2, BaseURL: "https://b", Models: "c"}, // manual disabled
+			{ID: 3, Name: "cn-x", Type: 1, Status: 3, BaseURL: "https://c", Models: "x"},       // auto disabled
+			{ID: 4, Name: "cn-y", Type: 1, Status: 1, BaseURL: "https://d", Models: "y"},       // enabled
 		},
 		errRows: [][]any{{1, int64(42)}, {3, int64(7)}},
 	}
@@ -164,7 +165,7 @@ func TestStore_Prune(t *testing.T) {
 func TestAggJob_RunOncePersists(t *testing.T) {
 	store := NewStore(newTestDB(t))
 	fu := &fakeUpstream{
-		listRows: [][]any{{1, "a", 1, 1, "u", "m"}},
+		channels: []upstream.ChannelRow{{ID: 1, Name: "a", Type: 1, Status: 1, BaseURL: "u", Models: "m"}},
 		errRows:  [][]any{{1, int64(5)}},
 	}
 	job := &AggJob{store: store, up: fu, windowSec: 3600, retainSec: 0, now: func() int64 { return 5000 }}
@@ -191,4 +192,10 @@ func TestAggJob_UpstreamErrorSwallowed(t *testing.T) {
 	if _, err := store.LatestSnapshot(context.Background()); err != sql.ErrNoRows {
 		t.Fatal("nothing should be persisted on upstream failure")
 	}
+}
+
+func (f *fakeUpstream) DeleteLogs(context.Context, int64) (int64, error) { return 0, nil }
+
+func (f *fakeUpstream) ErrorLogList(context.Context, int, int64, int) ([]upstream.LogRow, error) {
+	return nil, nil
 }

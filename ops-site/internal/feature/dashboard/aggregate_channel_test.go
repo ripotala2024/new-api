@@ -54,3 +54,9 @@ func (f *fakeChannelCounts) EnableChannel(context.Context, int) error  { return 
 func (f *fakeChannelCounts) ChannelList(context.Context) ([]upstream.ChannelRow, error) {
 	return nil, nil
 }
+
+func (f *fakeChannelCounts) DeleteLogs(context.Context, int64) (int64, error) { return 0, nil }
+
+func (f *fakeChannelCounts) ErrorLogList(context.Context, int, int64, int) ([]upstream.LogRow, error) {
+	return nil, nil
+}

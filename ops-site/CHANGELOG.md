@@ -2,6 +2,20 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
+## [Unreleased] — API 优先改造（主站读操作优先走官方 REST）
+
+### Changed
+- 确立「API 优先原则」：主站访问优先走官方 REST API，`SQLExec`/`SQLQuery` 仅用于官方 REST 无对应端点的场景（聚合统计、多维排行、趋势序列、部门消费、quota 清理等）。铁律 10 同步更新。
+- **渠道列表**：`channels_list_all` 模板 → 官方 `GET /api/channel/`（`channel` 列表、`dashboard` 补名、`dashboard` 健康快照三处）。官方 `page_size` 硬性上限 100，`Upstream.ChannelList` 内部循环翻页抹平，渠道数 >100 也不再丢失（原 `page_size=2000` 会被静默截断——已修复的真 bug）。
+- **错误日志**：`report.error_logs_recent` 模板 → 官方 `GET /api/log/?type=5`（`chquality` 渠道日志、`report` 报错大屏、`logdegrade` 降级 job 三处）。`Upstream.ErrorLogList` 按 `created_at DESC` 返回并分页抹平到 limit。
+- **日志清理**：`maintenance.purge_old_logs` 模板 → 官方 `DELETE /api/log/?target_timestamp=`。`purge_old_quota_data`（官方无对应端点）保留 SQLExec。
+
+### Fixed
+- 远程站点即使 sql-exec 全禁，渠道页 / 渠道名 / 健康快照 / 错误日志 / 日志清理仍可用，只要 admin 令牌有效。此前 sql-exec 被禁会导致渠道页整页 502 打不开。
+
+### Contract
+- `Upstream` 接口新增 REST 具名方法 `DeleteLogs`、`ErrorLogList`，`ChannelList` 改走官方 REST；新增 `LogRow`，`ChannelRow` 扩展 `Type/BaseURL/Models/Priority`。详见 `docs/superpowers/plans/_shared-contract.md` §3、§6。
+
 ## [Unreleased] — 9 项体验迭代（Plan A/B/C，2026-06-16）
 
 ### Added
