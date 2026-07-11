@@ -1,1 +1,266 @@
-<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><title>数据源站点</title></head><body>placeholder</body></html>
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>数据源站点 · ops-site</title>
+<link rel="stylesheet" href="/static/shell.css">
+</head>
+<body class="ops-shell">
+<main class="ops-main">
+  <div class="ops-page-title">数据源站点</div>
+  <div class="ops-page-sub">管理上游主站配置；令牌须为上游管理员「系统访问令牌」，非普通 API key</div>
+
+  <div class="ops-stats-grid">
+    <div class="ops-stat-card"><div class="ops-stat-label">已配置数</div><div class="ops-stat-value" id="s-total">—</div></div>
+    <div class="ops-stat-card"><div class="ops-stat-label">默认站点</div><div class="ops-stat-value" id="s-default" style="font-size:18px">—</div></div>
+    <div class="ops-stat-card"><div class="ops-stat-label">连通正常数</div><div class="ops-stat-value is-green" id="s-ok">—</div></div>
+    <div class="ops-stat-card"><div class="ops-stat-label">加密密钥状态</div><div class="ops-stat-value" id="s-secret" style="font-size:16px">—</div></div>
+  </div>
+
+  <div class="ops-filter-bar">
+    <span class="ops-field-label">共 <span id="rowCount">0</span> 个站点</span>
+    <button class="ops-btn ops-btn-sm" id="refresh">↻ 刷新</button>
+    <button class="ops-btn ops-btn-primary" id="addBtn" style="margin-left:auto">＋ 新增站点</button>
+    <span id="msg"></span>
+  </div>
+
+  <div id="tableMount"></div>
+</main>
+
+<div class="ops-modal-overlay" id="modal">
+  <div class="ops-modal" style="max-width:560px">
+    <div class="ops-modal-header" id="m-title"></div>
+    <div class="ops-modal-body" id="m-body"></div>
+    <div class="ops-modal-footer">
+      <button class="ops-btn" onclick="closeModal()">取消</button>
+      <button class="ops-btn" id="m-test">测试连接</button>
+      <button class="ops-btn ops-btn-primary" id="m-save">保存</button>
+    </div>
+  </div>
+</div>
+<div class="ops-toast" id="toast"></div>
+
+<script src="/static/shell-nav.js"></script>
+<script src="/static/shell-table.js"></script>
+<script>
+window.OPS_ACTIVE = "station";
+const $ = s => document.querySelector(s);
+const esc = OpsTable.esc;
+
+let allRows = [];      // 当前站点列表
+let testResults = {};  // id => {ok, latency_ms, message}
+let editing = null;    // 当前编辑行（null=新增）
+let skMode = "keep";   // keep | change（编辑态默认保持不变）
+
+function toast(text){
+  const t = $('#toast'); t.textContent = text; t.classList.add('show');
+  clearTimeout(t._timer); t._timer = setTimeout(()=>t.classList.remove('show'), 2200);
+}
+function setMsg(text, isErr){
+  const m = $('#msg'); m.className = isErr ? 'ops-err' : 'ops-table-count'; m.textContent = text || '';
+}
+
+function applyStats(){
+  const total = allRows.length;
+  const def = allRows.find(s=>s.is_default);
+  const okCount = allRows.filter(s=>testResults[s.id] && testResults[s.id].ok).length;
+  $('#s-total').textContent = total;
+  $('#s-default').textContent = def ? def.name : '未设置';
+  $('#s-ok').textContent = okCount;
+  $('#rowCount').textContent = total;
+}
+
+function renderTable(){
+  const rows = [...allRows].sort((a,b)=>(a.sort||0)-(b.sort||0));
+  OpsTable.render('#tableMount', {
+    title: "站点列表",
+    empty: "暂无站点配置，点击右上角新增",
+    columns: [
+      { key:"sort", title:"排序" },
+      { key:"id", title:"标识" },
+      { key:"name", title:"名称" },
+      { key:"base_url", title:"base_url" },
+      { key:"uid", title:"uid" },
+      { key:"sk_masked", title:"令牌", render:(v)=>`<code>${esc(v)}</code>` },
+      { key:"is_default", title:"默认", render:(v)=> v ? `<span class="ops-badge ops-badge-green">默认</span>` : '' },
+      { key:"id", title:"连通状态", render:(v)=>{
+          const r = testResults[v];
+          if(!r) return `<span class="ops-badge ops-badge-gray">未测试</span>`;
+          return r.ok
+            ? `<span class="ops-badge ops-badge-green">正常 ${r.latency_ms}ms</span>`
+            : `<span class="ops-badge ops-badge-red" title="${esc(r.message)}">异常</span>`;
+        }},
+      { key:"id", title:"操作", render:(v,row)=>{
+          return `<button class="ops-btn ops-btn-sm" onclick="quickTest('${esc(v)}')">测试</button> `
+            + `<button class="ops-btn ops-btn-sm" onclick="openEdit('${esc(v)}')">编辑</button> `
+            + `<button class="ops-btn-danger ops-btn-sm" onclick="askDelete('${esc(v)}','${esc(row.name)}')">删除</button>`;
+        }},
+    ],
+    rows,
+  });
+}
+
+async function load(){
+  setMsg('加载中…', false);
+  try{
+    const r = await fetch('api/stations');
+    if(r.status === 503){
+      $('#s-secret').innerHTML = '<span class="ops-badge ops-badge-red">未配置</span>';
+      allRows = []; applyStats(); renderTable();
+      setMsg('存储不可用：请检查 OPS_SECRET_KEY', true);
+      return;
+    }
+    if(!r.ok){ const e = await r.json(); throw new Error(e.error || '请求失败'); }
+    const j = await r.json();
+    allRows = j.stations || [];
+    $('#s-secret').innerHTML = '<span class="ops-badge ops-badge-green">正常</span>';
+    applyStats();
+    renderTable();
+    setMsg('', false);
+  }catch(e){
+    allRows = []; applyStats(); renderTable();
+    setMsg('错误：'+e.message, true);
+  }
+}
+
+async function quickTest(id){
+  const row = allRows.find(s=>s.id===id); if(!row) return;
+  setMsg('测试中…', false);
+  try{
+    const r = await fetch('api/test', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ id, base_url: row.base_url, uid: row.uid, sk: '' }),
+    });
+    const j = await r.json();
+    testResults[id] = j;
+    applyStats(); renderTable();
+    setMsg(j.ok ? `${row.name} 连通正常（${j.latency_ms}ms）` : `${row.name} 连通失败：${j.message}`, !j.ok);
+  }catch(e){ setMsg('测试请求失败：'+e.message, true); }
+}
+
+// —— 新增/编辑模态 ——
+function skFieldHTML(){
+  if(editing && skMode === "keep"){
+    return `<div class="ops-login-field"><label class="ops-field-label">令牌</label>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:4px">
+        <code>${esc(editing.sk_masked)}</code>
+        <button type="button" class="ops-btn ops-btn-sm" onclick="switchSkMode('change')">更换令牌</button>
+      </div></div>`;
+  }
+  return `<div class="ops-login-field"><label class="ops-field-label">令牌${editing?'':'（必填）'}</label>
+    <input id="f-sk" type="password" placeholder="上游管理员系统访问令牌" style="width:100%;padding:7px 12px;border:1px solid var(--border);border-radius:8px;font-size:13px;margin-top:4px">
+    ${editing ? `<button type="button" class="ops-btn ops-btn-sm" style="margin-top:6px" onclick="switchSkMode('keep')">取消更换，保持不变</button>` : ''}
+    </div>`;
+}
+window.switchSkMode = function(mode){ skMode = mode; renderModalBody(); };
+
+function fieldRow(label, inputHTML){
+  return `<div class="ops-login-field"><label class="ops-field-label">${label}</label>${inputHTML}</div>`;
+}
+function textInput(id, val, extra){
+  return `<input id="${id}" value="${esc(val==null?'':val)}" style="width:100%;padding:7px 12px;border:1px solid var(--border);border-radius:8px;font-size:13px;margin-top:4px" ${extra||''}>`;
+}
+
+function renderModalBody(){
+  const s = editing || { id:'', name:'', base_url:'', uid:'', is_default:false, sort:0 };
+  $('#m-body').innerHTML =
+    fieldRow('标识 id', textInput('f-id', s.id, editing ? 'disabled' : '')) +
+    fieldRow('名称 name', textInput('f-name', s.name)) +
+    fieldRow('base_url', textInput('f-baseurl', s.base_url)) +
+    fieldRow('uid', textInput('f-uid', s.uid, 'type="number"')) +
+    skFieldHTML() +
+    fieldRow('是否默认', `<select id="f-default" style="width:100%;margin-top:4px">
+        <option value="false" ${!s.is_default?'selected':''}>否</option>
+        <option value="true" ${s.is_default?'selected':''}>是</option>
+      </select>`) +
+    fieldRow('排序 sort', textInput('f-sort', s.sort==null?0:s.sort, 'type="number"')) +
+    `<div id="testResult" style="margin-top:10px;font-size:13px"></div>`;
+}
+
+function openAdd(){
+  editing = null; skMode = 'change';
+  $('#m-title').textContent = '新增站点';
+  renderModalBody();
+  $('#modal').classList.add('show');
+}
+window.openEdit = function(id){
+  const row = allRows.find(s=>s.id===id); if(!row) return;
+  editing = row; skMode = 'keep';
+  $('#m-title').textContent = '编辑站点：' + row.name;
+  renderModalBody();
+  $('#modal').classList.add('show');
+};
+function closeModal(){ $('#modal').classList.remove('show'); editing = null; }
+
+function readForm(){
+  return {
+    id: $('#f-id').value.trim(),
+    name: $('#f-name').value.trim(),
+    base_url: $('#f-baseurl').value.trim(),
+    uid: parseInt($('#f-uid').value, 10) || 0,
+    is_default: $('#f-default').value === 'true',
+    sort: parseInt($('#f-sort').value, 10) || 0,
+    sk: (skMode === 'change' && $('#f-sk')) ? $('#f-sk').value.trim() : '',
+  };
+}
+
+async function doTestInModal(){
+  const f = readForm();
+  const box = $('#testResult');
+  box.textContent = '测试中…'; box.style.color = '#64748b';
+  try{
+    const body = { base_url: f.base_url, uid: f.uid, sk: f.sk };
+    if(!f.sk && editing) body.id = editing.id;
+    const r = await fetch('api/test', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body),
+    });
+    const j = await r.json();
+    box.textContent = j.ok ? `✓ 连通正常（${j.latency_ms}ms）` : `✗ 连通失败：${j.message}`;
+    box.style.color = j.ok ? '#16a34a' : '#dc2626';
+  }catch(e){ box.textContent = '测试请求失败：'+e.message; box.style.color = '#dc2626'; }
+}
+
+async function doSave(){
+  const f = readForm();
+  if(!f.id || !f.name || !f.base_url || !f.uid){
+    setMsg('id/name/base_url 必填，uid 须大于 0', true); return;
+  }
+  if(!editing && !f.sk){ setMsg('新增站点必须填写令牌', true); return; }
+  try{
+    const r = await fetch('api/stations', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(f),
+    });
+    if(!r.ok){ const e = await r.json(); throw new Error(e.error || '保存失败'); }
+    closeModal();
+    toast('已保存站点：' + f.name);
+    load();
+  }catch(e){ setMsg('错误：'+e.message, true); }
+}
+
+// —— 删除确认 ——
+window.askDelete = function(id, name){
+  if(!confirm(`确认删除站点「${name}」？该操作不可恢复。`)) return;
+  doDelete(id, name);
+};
+async function doDelete(id, name){
+  try{
+    const r = await fetch('api/stations?id=' + encodeURIComponent(id), { method:'DELETE' });
+    if(!r.ok){ const e = await r.json(); throw new Error(e.error || '删除失败'); }
+    toast('已删除站点：' + name);
+    delete testResults[id];
+    load();
+  }catch(e){ setMsg('错误：'+e.message, true); }
+}
+
+// —— 事件绑定 ——
+$('#refresh').onclick = load;
+$('#addBtn').onclick = openAdd;
+$('#m-test').onclick = doTestInModal;
+$('#m-save').onclick = doSave;
+$('#modal').onclick = (e)=>{ if(e.target.id==='modal') closeModal(); };
+
+load();
+</script>
+</body>
+</html>
