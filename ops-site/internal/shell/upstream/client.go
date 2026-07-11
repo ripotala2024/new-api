@@ -105,6 +105,14 @@ func (c *Client) SetSqlExecEnabled(ctx context.Context, enabled bool) error {
 	return err
 }
 
+// SetSqlExecWhitelist implements Upstream.SetSqlExecWhitelist.
+func (c *Client) SetSqlExecWhitelist(ctx context.Context, csv string) error {
+	body := map[string]string{"sql_exec_global_allowed_ips": csv}
+	_, err := c.do(ctx, http.MethodPut, "/api/option/", body)
+	return err
+}
+
+
 // SQLExec 执行模板化 SQL。
 func (c *Client) SQLExec(ctx context.Context, name string, params map[string]any) (SQLResult, error) {
 	data, err := c.do(ctx, http.MethodPost, "/api/sql/exec",
