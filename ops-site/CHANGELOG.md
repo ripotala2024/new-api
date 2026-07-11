@@ -9,6 +9,10 @@
   - 后端 `Upstream` 接口新增 `GetSqlExecStatus`（读 `SqlExecEnabled` + `SqlExecGlobalAllowedIPs`，走官方 `GET /api/option/`）与 `SetSqlExecEnabled`（改总开关，走 `PUT /api/option/`）；两者均需上游 root 权限令牌。
   - station 新增 `GET /api/sql-exec?id=`（读状态）与 `POST /api/sql-exec`（切换）两个 endpoint。
   - 仅切换总开关，不触碰 IP 白名单；白名单为空时 UI 明确提示「实际仍不可用，需在主站配置 SqlExecGlobalAllowedIPs」。开关切换走 `OpsUI.confirm`，关闭走 danger 确认。
+- **SQL 执行 IP 白名单编辑**：「SQL 执行」列新增「白名单」按钮，管理员可直接在页面编辑主站全局 IP 白名单 `SqlExecGlobalAllowedIPs`，免去手改数据库。
+  - 后端 `Upstream` 接口新增 `SetSqlExecWhitelist`（走 `PUT /api/option/`）；`GetSqlExecStatus` 额外回带白名单原始值供编辑回显；`SqlExecStatus` 结构加 `Whitelist` 字段。
+  - station 新增 `POST /api/sql-exec/whitelist` endpoint；后端 `normalizeCSVList` 对输入按逗号切分、逐项 trim、丢弃空项后落库。
+  - 模态编辑框预填当前值，支持逗号分隔 CIDR/裸 IP；提供「填入本机回环 127.0.0.1,::1」快捷按钮（去重合并，不覆盖已填内容）；保存后按最新状态提示是否仍不可用（白名单空 / 总开关未开）。
 
 ## [Unreleased] — API 优先改造（主站读操作优先走官方 REST）
 
