@@ -132,6 +132,7 @@ async function quickTest(id){
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ id, base_url: row.base_url, uid: row.uid, sk: '' }),
     });
+    if(!r.ok){ const e = await r.json().catch(()=>({})); throw new Error(e.error || '请求失败'); }
     const j = await r.json();
     testResults[id] = j;
     applyStats(); renderTable();
@@ -215,6 +216,7 @@ async function doTestInModal(){
     const r = await fetch('api/test', {
       method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body),
     });
+    if(!r.ok){ const e = await r.json().catch(()=>({})); throw new Error(e.error || '请求失败'); }
     const j = await r.json();
     box.textContent = j.ok ? `✓ 连通正常（${j.latency_ms}ms）` : `✗ 连通失败：${j.message}`;
     box.style.color = j.ok ? '#16a34a' : '#dc2626';
