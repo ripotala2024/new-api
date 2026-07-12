@@ -92,6 +92,7 @@ func (c *Client) GetSqlExecStatus(ctx context.Context) (SqlExecStatus, error) {
 		case "SqlExecEnabled":
 			st.Enabled = o.Value == "true"
 		case "SqlExecGlobalAllowedIPs":
+			st.Whitelist = o.Value
 			st.WhitelistEmpty = strings.TrimSpace(o.Value) == ""
 		}
 	}
@@ -105,13 +106,12 @@ func (c *Client) SetSqlExecEnabled(ctx context.Context, enabled bool) error {
 	return err
 }
 
-// SetSqlExecWhitelist implements Upstream.SetSqlExecWhitelist.
+// SetSqlExecWhitelist 改 SqlExecGlobalAllowedIPs 全局 IP 白名单（PUT /api/option/）。
 func (c *Client) SetSqlExecWhitelist(ctx context.Context, csv string) error {
-	body := map[string]string{"sql_exec_global_allowed_ips": csv}
-	_, err := c.do(ctx, http.MethodPut, "/api/option/", body)
+	_, err := c.do(ctx, http.MethodPut, "/api/option/",
+		map[string]any{"key": "SqlExecGlobalAllowedIPs", "value": csv})
 	return err
 }
-
 
 // SQLExec 执行模板化 SQL。
 func (c *Client) SQLExec(ctx context.Context, name string, params map[string]any) (SQLResult, error) {

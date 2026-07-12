@@ -36,7 +36,8 @@ func (f *fakeUp) ErrorLogList(context.Context, int, int64, int) ([]upstream.LogR
 func (f *fakeUp) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
 	return upstream.SqlExecStatus{}, nil
 }
-func (f *fakeUp) SetSqlExecEnabled(context.Context, bool) error { return nil }
+func (f *fakeUp) SetSqlExecEnabled(context.Context, bool) error     { return nil }
+func (f *fakeUp) SetSqlExecWhitelist(context.Context, string) error { return nil }
 func (f *fakeUp) SQLExec(context.Context, string, map[string]any) (upstream.SQLResult, error) {
 	return upstream.SQLResult{}, nil
 }
