@@ -167,3 +167,65 @@ func TestLoginHandler_AuthenticatesDatabaseUser(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, "reader", user)
 }
+
+// TestGate_NonFeaturePathAllowed 验证 spec 第4条：非 /f/ 路径不经权限判断，
+// 非超管用户访问 /api/nav 应正常返回（非 403）。
+func TestGate_NonFeaturePathAllowed(t *testing.T) {
+	store, mgr := newGateFixture(t)
+	roles, err := store.ListRoles()
+	require.NoError(t, err)
+	require.NoError(t, store.CreateUser("reader", "secret123", roles[0].ID))
+
+	h := newGateServer(store, mgr, []shell.Feature{gateFeature{id: "fake"}}).Handler()
+	// /api/nav 是非 /f/ 路径，非超管应放行，不得返回 403。
+	rec := doGateReq(t, h, mgr, http.MethodGet, "/api/nav", "reader")
+	assert.NotEqual(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, http.StatusOK, rec.Code)
+}
+
+// TestGate_AuthzNilFallback 验证 Authz==nil 降级：所有请求直接放行，无 panic。
+func TestGate_AuthzNilFallback(t *testing.T) {
+	_, mgr := newGateFixture(t)
+	// 构造不传 Authz 的 Server（nil）。
+	srv := New(Options{
+		Auth:        mgr,
+		AdminUser:   "root",
+		AdminPass:   "x",
+		Authz:       nil, // 明确 nil — 降级模式
+		AllFeatures: []shell.Feature{gateFeature{id: "fake"}},
+	})
+	h := srv.Handler()
+
+	// GET /f/fake/api/x 应放行（200）。
+	recGet := doGateReq(t, h, mgr, http.MethodGet, "/f/fake/api/x", "root")
+	assert.Equal(t, http.StatusOK, recGet.Code)
+
+	// POST /f/fake/api/x 也应放行（200），无 panic。
+	recPost := doGateReq(t, h, mgr, http.MethodPost, "/f/fake/api/x", "root")
+	assert.Equal(t, http.StatusOK, recPost.Code)
+}
+
+// TestStatusRecorder_CapturesForbidden 验证 statusRecorder 能正确捕获
+// handler 通过 http.Error（内部调 WriteHeader(403)）写入的 403 状态码。
+func TestStatusRecorder_CapturesForbidden(t *testing.T) {
+	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+	})
+	w := httptest.NewRecorder()
+	rec := &statusRecorder{ResponseWriter: w}
+	inner.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, http.StatusForbidden, rec.statusCode())
+	assert.Equal(t, http.StatusForbidden, w.Code)
+}
+
+// TestStatusRecorder_CapturesImplicit200 验证 handler 直接调 Write 不先 WriteHeader 时，
+// statusRecorder 能正确捕获隐式 200。
+func TestStatusRecorder_CapturesImplicit200(t *testing.T) {
+	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	})
+	w := httptest.NewRecorder()
+	rec := &statusRecorder{ResponseWriter: w}
+	inner.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, http.StatusOK, rec.statusCode())
+}
