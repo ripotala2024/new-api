@@ -41,7 +41,7 @@ type Feature struct {
 func NewFeature() *Feature { return &Feature{} }
 
 func (f *Feature) ID() string           { return "dashboard" }
-func (f *Feature) Title() string        { return "渠道健康总览" }
+func (f *Feature) Title() string        { return "渠道健康" }
 func (f *Feature) Migrations() []string { return Migrations() }
 
 // Mount 拿本地库 + 默认站上游，挂 API + UI + 聚合任务。

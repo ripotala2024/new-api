@@ -15,7 +15,7 @@ type Feature struct{}
 func NewFeature() *Feature { return &Feature{} }
 
 func (f *Feature) ID() string           { return "chquality" }
-func (f *Feature) Title() string        { return "渠道质量中心" }
+func (f *Feature) Title() string        { return "渠道质量" }
 func (f *Feature) Jobs() []jobs.Job     { return nil }
 func (f *Feature) Migrations() []string { return nil }
 

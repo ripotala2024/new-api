@@ -45,14 +45,14 @@ func newTestServer(all []shell.Feature) *Server {
 }
 
 func TestServer_MountsAllFeatures(t *testing.T) {
-	chMounted, rpMounted := false, false
+	chMounted, ptMounted := false, false
 	all := []shell.Feature{
 		fakeFeature{id: "channel", mounted: &chMounted},
-		fakeFeature{id: "report", mounted: &rpMounted},
+		fakeFeature{id: "portal", mounted: &ptMounted},
 	}
 	srv := newTestServer(all)
-	if !chMounted || !rpMounted {
-		t.Fatalf("channel=%v report=%v, want both true", chMounted, rpMounted)
+	if !chMounted || !ptMounted {
+		t.Fatalf("channel=%v portal=%v, want both true", chMounted, ptMounted)
 	}
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/f/channel/ping", nil)

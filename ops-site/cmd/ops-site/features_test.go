@@ -28,10 +28,11 @@ func TestAllFeaturesIncludesChannel(t *testing.T) {
 	}
 }
 
-// TestAllFeaturesIncludesP2 验证五个 P2 薄客户端均已登记，且 id 唯一。
+// TestAllFeaturesIncludesP2 验证 P2 薄客户端均已登记，且 id 唯一。
+// 注：report(BI 报表) 已下线移除，不再纳入。
 func TestAllFeaturesIncludesP2(t *testing.T) {
 	want := map[string]bool{
-		"channel": false, "report": false, "sqltpl": false,
+		"channel": false, "sqltpl": false,
 		"modeltest": false, "portal": false,
 	}
 	seen := map[string]int{}

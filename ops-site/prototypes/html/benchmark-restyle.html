@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>性能压测 · ops-site（重构原型）</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+/* ===== 提炼自 internal/shell/server/static/shell.css 的平台设计 token（原型内联，便于本地直接打开） ===== */
+:root{
+  --bg:#f0f4f8; --surface:#fff; --border:#e2e8f0; --border-soft:#f1f5f9;
+  --fg:#1e293b; --fg-strong:#0f172a; --fg-muted:#64748b; --fg-faint:#94a3b8;
+  --accent:#2563eb; --accent-hover:#1d4ed8; --accent-soft:rgba(37,99,235,.1);
+  --sidebar-w:240px; --topbar-h:60px;
+}
+*{margin:0;padding:0;box-sizing:border-box;}
+body{font-family:"Noto Sans SC",system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);min-height:100vh;}
+.ops-shell{display:flex;min-height:100vh;}
+/* 侧栏 */
+.ops-sidebar{width:var(--sidebar-w);background:var(--surface);border-right:1px solid var(--border);position:fixed;top:0;left:0;height:100vh;z-index:100;display:flex;flex-direction:column;}
+.ops-logo{padding:18px 22px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:12px;}
+.ops-logo-icon{width:36px;height:36px;flex-shrink:0;background:linear-gradient(135deg,#2563eb,#1d4ed8);border-radius:9px;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:16px;}
+.ops-logo-text{font-size:15px;font-weight:600;color:var(--fg-strong);}
+.ops-logo-sub{font-size:11px;color:var(--fg-muted);margin-top:2px;}
+.ops-nav{padding:14px 0;flex:1;overflow-y:auto;}
+.ops-nav a{display:flex;align-items:center;gap:10px;padding:11px 22px;color:var(--fg-muted);font-size:14px;font-weight:500;text-decoration:none;position:relative;}
+.ops-nav a:hover{background:var(--accent-soft);color:var(--fg-strong);}
+.ops-nav a.active{background:var(--accent-soft);color:var(--accent);}
+.ops-nav a.active::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--accent);border-radius:0 2px 2px 0;}
+.ops-nav-group{padding:14px 22px 6px;font-size:11px;font-weight:600;color:var(--fg-faint);letter-spacing:.04em;}
+.ops-nav-group:first-child{padding-top:4px;}
+.ops-logout{padding:14px 18px;border-top:1px solid var(--border);}
+.ops-logout button{width:100%;justify-content:center;color:var(--fg-muted);}
+/* 顶栏 */
+.ops-topbar{position:fixed;top:0;left:var(--sidebar-w);right:0;height:var(--topbar-h);background:var(--surface);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 24px;z-index:99;}
+.ops-topbar-title{font-size:16px;font-weight:600;color:var(--fg-strong);}
+.ops-topbar-right{display:flex;align-items:center;gap:14px;font-size:13px;color:var(--fg-muted);}
+.ops-avatar{width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#2563eb,#7c3aed);display:flex;align-items:center;justify-content:center;color:#fff;font-size:13px;font-weight:600;}
+.ops-main{margin-left:var(--sidebar-w);margin-top:var(--topbar-h);padding:24px;width:calc(100% - var(--sidebar-w));min-height:calc(100vh - var(--topbar-h));}
+/* 通用组件 */
+.ops-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;}
+.ops-page-title{font-size:20px;font-weight:700;color:var(--fg-strong);margin-bottom:4px;}
+.ops-page-sub{font-size:13px;color:var(--fg-muted);margin-bottom:20px;}
+button,.ops-btn{padding:7px 14px;border-radius:8px;font-size:13px;font-weight:500;cursor:pointer;border:1px solid var(--border);background:var(--surface);color:var(--fg);font-family:inherit;transition:all .15s;display:inline-flex;align-items:center;gap:6px;}
+button:hover,.ops-btn:hover{background:#f8fafc;border-color:#cbd5e1;}
+.ops-btn-primary{background:var(--accent);color:#fff;border-color:var(--accent);}
+.ops-btn-primary:hover{background:var(--accent-hover);border-color:var(--accent-hover);}
+.ops-btn-danger{background:#fee2e2;color:#dc2626;border-color:#fecaca;}
+.ops-btn-danger:hover{background:#fecaca;}
+.ops-btn-sm{padding:5px 11px;font-size:12px;}
+input[type=number]{padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;font-family:inherit;outline:none;width:88px;}
+input[type=number]:focus{border-color:var(--accent);}
+table{width:100%;border-collapse:collapse;}
+thead th{padding:11px 16px;text-align:left;font-size:12px;color:var(--fg-muted);font-weight:500;background:#f8fafc;border-bottom:1px solid var(--border);white-space:nowrap;}
+tbody td{padding:12px 16px;font-size:13px;color:var(--fg);border-bottom:1px solid var(--border-soft);font-variant-numeric:tabular-nums;}
+tbody tr:last-child td{border-bottom:none;}
+tbody tr:hover td{background:#f8fafc;}
+.ops-table-head{padding:14px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;}
+.ops-table-title{font-size:14px;font-weight:600;color:var(--fg-strong);}
+.ops-table-count{font-size:12px;color:var(--fg-muted);}
+.ops-badge{display:inline-flex;align-items:center;gap:3px;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:600;}
+.ops-badge-green{background:#dcfce7;color:#16a34a;}
+.ops-badge-red{background:#fee2e2;color:#dc2626;}
+.ops-badge-gray{background:#f1f5f9;color:#64748b;}
+.ops-empty{padding:40px;text-align:center;color:var(--fg-faint);font-size:14px;}
+/* 指标卡 */
+.ops-stats-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:14px;margin-bottom:18px;}
+.ops-stat-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px 18px;}
+.ops-stat-label{font-size:12px;color:var(--fg-muted);margin-bottom:6px;}
+.ops-stat-value{font-size:24px;font-weight:700;color:var(--fg-strong);font-variant-numeric:tabular-nums;}
+.ops-stat-value.is-green{color:#16a34a;}.ops-stat-value.is-red{color:#dc2626;}.ops-stat-value.is-orange{color:#ea580c;}
+.ops-err-pill{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:20px;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;}
+.ops-err-0{background:#f1f5f9;color:#94a3b8;font-weight:500;}
+.ops-err-low{background:#fef9c3;color:#ca8a04;}
+.ops-err-high{background:#fee2e2;color:#dc2626;}
+
+/* ===== benchmark 专属（原型；实现时进 console.css，全部基于上面 token） ===== */
+.bm-section{margin-bottom:22px;}
+.bm-section-tag{display:flex;align-items:center;gap:8px;margin-bottom:12px;font-size:13px;color:var(--fg-muted);}
+.bm-section-tag b{font-size:15px;font-weight:700;color:var(--fg-strong);}
+.bm-section-tag .no{font-family:ui-monospace,monospace;color:var(--fg-faint);font-size:12px;}
+.bm-toolbar{display:flex;align-items:center;gap:10px;margin-left:auto;}
+/* 通道卡片网格 */
+.bm-channels{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:16px;}
+.bm-ch{padding:16px 18px;}
+.bm-ch-head{display:flex;align-items:center;gap:10px;margin-bottom:12px;}
+.bm-ch-id{font-family:ui-monospace,monospace;font-size:12px;color:var(--fg-faint);}
+.bm-ch-name{font-size:15px;font-weight:700;color:var(--fg-strong);flex:1;}
+.bm-state{font-size:11px;font-weight:600;padding:2px 9px;border-radius:20px;}
+.bm-state.live{background:#dcfce7;color:#16a34a;}
+.bm-state.idle{background:#f1f5f9;color:#94a3b8;}
+.bm-conf{display:flex;flex-wrap:wrap;gap:10px 16px;font-size:12px;color:var(--fg-muted);margin-bottom:14px;}
+.bm-conf b{color:var(--fg);font-weight:600;}
+.bm-hero{display:flex;gap:14px;margin-bottom:12px;}
+.bm-hero .box{flex:1;background:#f8fafc;border:1px solid var(--border-soft);border-radius:10px;padding:12px 14px;}
+.bm-hero .lbl{font-size:11px;color:var(--fg-muted);}
+.bm-hero .val{font-size:26px;font-weight:800;color:var(--fg-strong);font-variant-numeric:tabular-nums;line-height:1.2;}
+.bm-hero .box.accent .val{color:var(--accent);}
+.bm-spark{height:64px;margin-bottom:12px;border:1px solid var(--border-soft);border-radius:8px;background:#fafcff;position:relative;overflow:hidden;}
+.bm-spark canvas{width:100%;height:100%;display:block;}
+.bm-spark .axis{position:absolute;bottom:2px;left:6px;right:6px;display:flex;justify-content:space-between;font-size:9px;color:var(--fg-faint);}
+.bm-ladder{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px;}
+.bm-cell{background:#f8fafc;border-radius:8px;padding:8px 10px;}
+.bm-cell .k{font-size:11px;color:var(--fg-muted);display:block;}
+.bm-cell .v{font-size:15px;font-weight:700;color:var(--fg-strong);font-variant-numeric:tabular-nums;}
+.bm-errs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;min-height:26px;}
+.bm-tune{display:flex;align-items:flex-end;gap:10px;padding-top:12px;border-top:1px dashed var(--border);margin-bottom:10px;}
+.bm-tune label{font-size:11px;color:var(--fg-muted);display:flex;flex-direction:column;gap:4px;}
+.bm-ctrl{display:flex;gap:8px;}
+.bm-ctrl button{flex:1;justify-content:center;}
+/* 结果徽章行内 */
+.fail-sub{color:var(--fg-faint);font-size:11px;margin-left:4px;}
+/* toast / confirm 预览（平台 OpsUI 风格示意） */
+.demo-note{margin:26px 0 8px;font-size:12px;color:var(--fg-faint);border-top:1px dashed var(--border);padding-top:14px;}
+</style>
+</head>
+<body class="ops-shell">
+
+<!-- ===== 侧栏（shell-nav.js 实际会注入，这里静态还原以看整体） ===== -->
+<aside class="ops-sidebar">
+  <div class="ops-logo">
+    <div class="ops-logo-icon">运</div>
+    <div><div class="ops-logo-text">运管平台</div><div class="ops-logo-sub">ops-site</div></div>
+  </div>
+  <nav class="ops-nav">
+    <div class="ops-nav-group">渠道</div>
+    <a href="#">质量评判</a><a href="#">健康总览</a><a href="#">渠道管理</a><a href="#">降级处置</a>
+    <div class="ops-nav-group">监控</div><a href="#">余额监控</a>
+    <div class="ops-nav-group">运维</div><a href="#">数据源站点</a><a href="#">数据维护</a><a href="#">SQL 模板</a>
+    <div class="ops-nav-group">测试</div><a href="#">模型测试</a><a href="#">告警测试</a><a href="#" class="active">性能压测</a>
+    <div class="ops-nav-group">入口</div><a href="#">关联系统</a><a href="#">运营报表</a>
+  </nav>
+  <div class="ops-logout"><button type="button">退出登录</button></div>
+</aside>
+
+<header class="ops-topbar">
+  <div class="ops-topbar-title">性能压测</div>
+  <div class="ops-topbar-right"><span>2026/07/11 15:42:08</span><div class="ops-avatar">OP</div></div>
+</header>
+
+<main class="ops-main">
+  <div class="ops-page-title">Token 压测控制台</div>
+  <div class="ops-page-sub">运行 ID · 3f9a1c2e &nbsp;|&nbsp; 模型数 · 3 &nbsp;|&nbsp; 模式 · 实时 &nbsp;|&nbsp; 轮询 · 1.5s</div>
+
+  <!-- 顶部指标卡片行 -->
+  <div class="ops-stats-grid">
+    <div class="ops-stat-card"><div class="ops-stat-label">运行中模型</div><div class="ops-stat-value is-green">2 / 3</div></div>
+    <div class="ops-stat-card"><div class="ops-stat-label">In-flight / Workers</div><div class="ops-stat-value">14 / 48</div></div>
+    <div class="ops-stat-card"><div class="ops-stat-label">总请求</div><div class="ops-stat-value">18.4k</div></div>
+    <div class="ops-stat-card"><div class="ops-stat-label">总 Token</div><div class="ops-stat-value">6.72M</div></div>
+    <div class="ops-stat-card"><div class="ops-stat-label">失败</div><div class="ops-stat-value is-red">126</div></div>
+    <div class="ops-stat-card"><div class="ops-stat-label">队列 / 丢弃</div><div class="ops-stat-value">32 / 0</div></div>
+  </div>
+
+  <!-- §00 累计总览 -->
+  <div class="bm-section">
+    <div class="bm-section-tag"><span class="no">§ 00</span><b>累计总览</b><span>· 各模型 Token 消耗 / 全局合计</span>
+      <div class="bm-toolbar">
+        <button class="ops-btn ops-btn-primary ops-btn-sm">▶ 全部启动</button>
+        <button class="ops-btn ops-btn-danger ops-btn-sm">■ 全部停止</button>
+      </div>
+    </div>
+    <div class="ops-card">
+      <table>
+        <thead><tr><th>模型</th><th>输入 Token</th><th>输出 Token</th><th>合计 Token</th><th>请求数</th><th>成功率</th></tr></thead>
+        <tbody>
+          <tr><td><span class="ops-badge ops-badge-green">运行中</span> gpt-4o-mini</td><td>1.82M</td><td>2.41M</td><td>4.23M</td><td>12.1k</td><td>99.2%<span class="fail-sub">−96 失败</span></td></tr>
+          <tr><td><span class="ops-badge ops-badge-green">运行中</span> claude-haiku</td><td>0.94M</td><td>1.31M</td><td>2.25M</td><td>5.8k</td><td>99.5%<span class="fail-sub">−28 失败</span></td></tr>
+          <tr><td><span class="ops-badge ops-badge-gray">未运行</span> gemini-flash</td><td>92k</td><td>141k</td><td>233k</td><td>0.5k</td><td>99.6%<span class="fail-sub">−2 失败</span></td></tr>
+        </tbody>
+        <tfoot><tr><td style="font-weight:700;padding:12px 16px;border-top:2px solid var(--border);">全部合计</td>
+          <td style="font-weight:700;border-top:2px solid var(--border);">2.85M</td>
+          <td style="font-weight:700;border-top:2px solid var(--border);">3.86M</td>
+          <td style="font-weight:700;border-top:2px solid var(--border);">6.72M</td>
+          <td style="font-weight:700;border-top:2px solid var(--border);">18.4k</td>
+          <td style="font-weight:700;border-top:2px solid var(--border);">99.3%</td></tr></tfoot>
+      </table>
+    </div>
+  </div>
+
+  <!-- §01 通道面板 -->
+  <div class="bm-section">
+    <div class="bm-section-tag"><span class="no">§ 01</span><b>通道面板</b><span>· Token 吞吐 / 延迟 / 异常 / 单模型调档</span></div>
+    <div class="bm-channels">
+
+      <!-- 通道卡：运行中 -->
+      <div class="ops-card bm-ch">
+        <div class="bm-ch-head"><span class="bm-ch-id">CH/01</span><span class="bm-ch-name">gpt-4o-mini</span><span class="bm-state live">运行中</span></div>
+        <div class="bm-conf"><span>并发 <b>16</b></span><span>QPS <b>8</b></span><span>流式</span><span>最大 Token <b>1024</b></span><span>题库类目 <b>5</b></span></div>
+        <div class="bm-hero">
+          <div class="box accent"><div class="lbl">Token/秒 · 60s 平均</div><div class="val">3.1k</div></div>
+          <div class="box"><div class="lbl">在途</div><div class="val">9</div></div>
+        </div>
+        <div class="bm-spark"><canvas data-spark="a"></canvas><div class="axis"><span>−5 分钟</span><span>当前</span></div></div>
+        <div class="bm-ladder">
+          <div class="bm-cell"><span class="k">P50 延迟</span><span class="v">0.42s</span></div>
+          <div class="bm-cell"><span class="k">P95 延迟</span><span class="v">1.18s</span></div>
+          <div class="bm-cell"><span class="k">P99 延迟</span><span class="v">2.05s</span></div>
+        </div>
+        <div class="bm-ladder">
+          <div class="bm-cell"><span class="k">请求数</span><span class="v">12.1k</span></div>
+          <div class="bm-cell"><span class="k">成功率</span><span class="v">99.2%</span></div>
+          <div class="bm-cell"><span class="k">流式数</span><span class="v">12.1k</span></div>
+        </div>
+        <div class="bm-errs"><span class="ops-err-pill ops-err-low">超时 61</span><span class="ops-err-pill ops-err-low">限流 35</span></div>
+        <div class="bm-tune">
+          <label>Workers<input type="number" value="16" min="1"></label>
+          <label>QPS<input type="number" value="8" min="0" step="0.5"></label>
+          <button class="ops-btn ops-btn-sm" disabled>应用</button>
+        </div>
+        <div class="bm-ctrl"><button class="ops-btn ops-btn-sm" disabled>启动</button><button class="ops-btn ops-btn-danger ops-btn-sm">停止</button></div>
+      </div>
+
+      <!-- 通道卡：运行中（调档已改动，应用可点 + 高负载警示） -->
+      <div class="ops-card bm-ch">
+        <div class="bm-ch-head"><span class="bm-ch-id">CH/02</span><span class="bm-ch-name">claude-haiku</span><span class="bm-state live">运行中</span></div>
+        <div class="bm-conf"><span>并发 <b>12</b></span><span>QPS <b>6</b></span><span>流式</span><span>最大 Token <b>2048</b></span><span>题库类目 <b>4</b></span></div>
+        <div class="bm-hero">
+          <div class="box accent"><div class="lbl">Token/秒 · 60s 平均</div><div class="val">2.2k</div></div>
+          <div class="box"><div class="lbl">在途</div><div class="val">5</div></div>
+        </div>
+        <div class="bm-spark"><canvas data-spark="b"></canvas><div class="axis"><span>−5 分钟</span><span>当前</span></div></div>
+        <div class="bm-ladder">
+          <div class="bm-cell"><span class="k">P50 延迟</span><span class="v">0.55s</span></div>
+          <div class="bm-cell"><span class="k">P95 延迟</span><span class="v">1.42s</span></div>
+          <div class="bm-cell"><span class="k">P99 延迟</span><span class="v">2.88s</span></div>
+        </div>
+        <div class="bm-ladder">
+          <div class="bm-cell"><span class="k">请求数</span><span class="v">5.8k</span></div>
+          <div class="bm-cell"><span class="k">成功率</span><span class="v">99.5%</span></div>
+          <div class="bm-cell"><span class="k">流式数</span><span class="v">5.8k</span></div>
+        </div>
+        <div class="bm-errs"><span class="ops-err-pill ops-err-low">超时 28</span></div>
+        <div class="bm-tune">
+          <label>Workers<input type="number" value="40" min="1"></label>
+          <label>QPS<input type="number" value="6" min="0" step="0.5"></label>
+          <button class="ops-btn ops-btn-primary ops-btn-sm">应用并重启</button>
+        </div>
+        <div style="background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:12px;padding:8px 10px;border-radius:8px;margin-bottom:10px;">⚠ Workers=40 是高负载档位，应用前将二次确认</div>
+        <div class="bm-ctrl"><button class="ops-btn ops-btn-sm" disabled>启动</button><button class="ops-btn ops-btn-danger ops-btn-sm">停止</button></div>
+      </div>
+
+      <!-- 通道卡：未运行 -->
+      <div class="ops-card bm-ch">
+        <div class="bm-ch-head"><span class="bm-ch-id">CH/03</span><span class="bm-ch-name">gemini-flash</span><span class="bm-state idle">未运行</span></div>
+        <div class="bm-conf"><span>并发 <b>20</b></span><span>QPS <b>∞</b></span><span>非流式</span><span>最大 Token <b>512</b></span><span>题库类目 <b>3</b></span></div>
+        <div class="bm-hero">
+          <div class="box"><div class="lbl">Token/秒 · 60s 平均</div><div class="val">0</div></div>
+          <div class="box"><div class="lbl">在途</div><div class="val">0</div></div>
+        </div>
+        <div class="bm-spark"><canvas data-spark="c"></canvas><div class="axis"><span>−5 分钟</span><span>当前</span></div></div>
+        <div class="bm-ladder">
+          <div class="bm-cell"><span class="k">P50 延迟</span><span class="v">–</span></div>
+          <div class="bm-cell"><span class="k">P95 延迟</span><span class="v">–</span></div>
+          <div class="bm-cell"><span class="k">P99 延迟</span><span class="v">–</span></div>
+        </div>
+        <div class="bm-ladder">
+          <div class="bm-cell"><span class="k">请求数</span><span class="v">0.5k</span></div>
+          <div class="bm-cell"><span class="k">成功率</span><span class="v">99.6%</span></div>
+          <div class="bm-cell"><span class="k">流式数</span><span class="v">0</span></div>
+        </div>
+        <div class="bm-errs"><span class="ops-err-pill ops-err-0">无错误</span></div>
+        <div class="bm-tune">
+          <label>Workers<input type="number" value="20" min="1"></label>
+          <label>QPS<input type="number" value="0" min="0" step="0.5"></label>
+          <button class="ops-btn ops-btn-sm" disabled>应用</button>
+        </div>
+        <div class="bm-ctrl"><button class="ops-btn ops-btn-primary ops-btn-sm">启动</button><button class="ops-btn ops-btn-danger ops-btn-sm" disabled>停止</button></div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- §02 最近请求（激活 /api/recent） -->
+  <div class="bm-section">
+    <div class="bm-section-tag"><span class="no">§ 02</span><b>最近请求</b><span>· 最近 50 条明细（持久层 · 重启仍可见）</span>
+      <div class="bm-toolbar">
+        <select style="padding:6px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;font-family:inherit;">
+          <option>全部模型</option><option>gpt-4o-mini</option><option>claude-haiku</option><option>gemini-flash</option>
+        </select>
+      </div>
+    </div>
+    <div class="ops-card">
+      <div class="ops-table-head"><span class="ops-table-title">请求明细</span><span class="ops-table-count">共 50 条</span></div>
+      <table>
+        <thead><tr><th>时间</th><th>模型</th><th>类目</th><th>流式</th><th>状态码</th><th>结果</th><th>延迟</th><th>输入</th><th>输出</th><th>合计</th></tr></thead>
+        <tbody>
+          <tr><td>15:42:07</td><td>gpt-4o-mini</td><td>代码生成</td><td>是</td><td>200</td><td><span class="ops-badge ops-badge-green">成功</span></td><td>0.41s</td><td>312</td><td>488</td><td>800</td></tr>
+          <tr><td>15:42:07</td><td>claude-haiku</td><td>摘要</td><td>是</td><td>200</td><td><span class="ops-badge ops-badge-green">成功</span></td><td>0.62s</td><td>540</td><td>210</td><td>750</td></tr>
+          <tr title="context deadline exceeded"><td>15:42:06</td><td>gpt-4o-mini</td><td>翻译</td><td>是</td><td>—</td><td><span class="ops-badge ops-badge-red">超时</span></td><td>30.0s</td><td>288</td><td>0</td><td>288</td></tr>
+          <tr title="429 Too Many Requests"><td>15:42:06</td><td>gpt-4o-mini</td><td>问答</td><td>是</td><td>429</td><td><span class="ops-badge ops-badge-red">限流</span></td><td>0.08s</td><td>0</td><td>0</td><td>0</td></tr>
+          <tr><td>15:42:05</td><td>gemini-flash</td><td>分类</td><td>否</td><td>200</td><td><span class="ops-badge ops-badge-green">成功</span></td><td>0.33s</td><td>156</td><td>82</td><td>238</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="demo-note">※ 静态原型：假数据 + 内联 token。实现时侧栏/顶栏由 shell-nav.js 注入，样式进 console.css，全部沿用 /static/shell.css 的设计 token。sparkline 由 canvas 用 --accent 蓝系绘制（此处仅示意画框）。</div>
+</main>
+
+<script>
+// sparkline 蓝系示意（实现时对齐 drawSpark，改 --accent）
+document.querySelectorAll('.bm-spark canvas').forEach((cv,idx)=>{
+  const dpr=window.devicePixelRatio||1, w=cv.clientWidth, h=cv.clientHeight;
+  cv.width=w*dpr; cv.height=h*dpr; const g=cv.getContext('2d'); g.scale(dpr,dpr);
+  const bars=48, has=idx<2;
+  for(let i=0;i<bars;i++){
+    const v=has?(0.25+0.6*Math.abs(Math.sin(i*0.5+idx))*(0.5+Math.random()*0.5)):0;
+    const bh=v*(h-8), x=i*(w/bars);
+    g.fillStyle = i===bars-1 ? '#2563eb' : 'rgba(37,99,235,.45)';
+    g.fillRect(x+0.5, h-bh-2, Math.max(1,(w/bars)-1.5), bh);
+  }
+});
+</script>
+</body>
+</html>
