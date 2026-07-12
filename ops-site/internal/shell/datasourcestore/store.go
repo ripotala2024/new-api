@@ -21,7 +21,7 @@ type OperateRecord struct {
 }
 
 // Migrations 返回建表 DDL（幂等）。sk_cipher/sk_nonce 分列存放密文与 nonce。
-// Task 1: ds_operate_stations 表；Task 2: ds_linked_sites 表；上游站点表由后续任务追加。
+// Task 1: ds_operate_stations 表；Task 2: ds_linked_sites 表；Task 3: ds_upstream_* 三表。
 func Migrations() []string {
 	return []string{
 		`CREATE TABLE IF NOT EXISTS ds_operate_stations (
@@ -42,6 +42,41 @@ func Migrations() []string {
 			icon       TEXT NOT NULL DEFAULT '',
 			sort       INTEGER NOT NULL DEFAULT 0,
 			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS ds_upstream_targets (
+			id           INTEGER PRIMARY KEY AUTOINCREMENT,
+			name         TEXT    NOT NULL,
+			base_url     TEXT    NOT NULL,
+			sk_cipher    BLOB    NOT NULL,
+			sk_nonce     BLOB    NOT NULL,
+			threshold    REAL    NOT NULL DEFAULT 0,
+			enabled      INTEGER NOT NULL DEFAULT 1,
+			created_at   INTEGER NOT NULL,
+			user_id      INTEGER NOT NULL DEFAULT 0,
+			contact_type TEXT    NOT NULL DEFAULT '',
+			contact      TEXT    NOT NULL DEFAULT '',
+			invoice_type TEXT    NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS ds_upstream_history (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			target_id  INTEGER NOT NULL,
+			balance    REAL    NOT NULL,
+			ok         INTEGER NOT NULL DEFAULT 1,
+			err_msg    TEXT,
+			checked_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_ds_upstream_history_target_ts
+			ON ds_upstream_history(target_id, checked_at)`,
+		`CREATE TABLE IF NOT EXISTS ds_upstream_daily (
+			id            INTEGER PRIMARY KEY AUTOINCREMENT,
+			target_id     INTEGER NOT NULL,
+			date          TEXT    NOT NULL,
+			open_balance  REAL    NOT NULL,
+			close_balance REAL    NOT NULL,
+			consumed      REAL    NOT NULL DEFAULT 0,
+			recharged     REAL    NOT NULL DEFAULT 0,
+			min_balance   REAL    NOT NULL,
+			UNIQUE(target_id, date)
 		)`,
 	}
 }

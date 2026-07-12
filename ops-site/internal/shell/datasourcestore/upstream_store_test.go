@@ -1,0 +1,137 @@
+package datasourcestore
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestUpstreamSKEncryptedRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	id, err := s.CreateUpstream(ctx, UpstreamTarget{Name: "up1", BaseURL: "https://u.com", SK: "sk-up", Threshold: 5, Enabled: true})
+	require.NoError(t, err)
+	got, err := s.GetUpstream(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "sk-up", got.SK) // 解密回原值
+
+	// 库内不应存明文
+	var raw []byte
+	require.NoError(t, s.db.QueryRow(`SELECT sk_cipher FROM ds_upstream_targets WHERE id=?`, id).Scan(&raw))
+	assert.NotContains(t, string(raw), "sk-up")
+}
+
+func TestUpdateUpstreamEmptySKKeepsOriginal(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	id, _ := s.CreateUpstream(ctx, UpstreamTarget{Name: "u", BaseURL: "b", SK: "orig", Enabled: true})
+	require.NoError(t, s.UpdateUpstream(ctx, UpstreamTarget{ID: id, Name: "u2", BaseURL: "b", SK: "", Enabled: true}))
+	got, err := s.GetUpstream(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "orig", got.SK)
+	assert.Equal(t, "u2", got.Name)
+}
+
+func TestUpstreamCRUDLifecycle(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	id, err := s.CreateUpstream(ctx, UpstreamTarget{
+		Name: "站点A", BaseURL: "https://a.com", SK: "sk-a", Threshold: 10,
+		Enabled: true, UserID: 1, ContactType: "email", Contact: "a@x.com", InvoiceType: "none",
+	})
+	require.NoError(t, err)
+
+	got, err := s.GetUpstream(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "站点A", got.Name)
+	assert.Equal(t, "sk-a", got.SK)
+	assert.True(t, got.Enabled)
+	assert.Equal(t, int64(1), got.UserID)
+
+	err = s.UpdateUpstream(ctx, UpstreamTarget{
+		ID: id, Name: "站点A2", BaseURL: "https://a2.com", SK: "sk-a2", Threshold: 20, Enabled: false,
+	})
+	require.NoError(t, err)
+
+	got2, err := s.GetUpstream(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "站点A2", got2.Name)
+	assert.Equal(t, "sk-a2", got2.SK)
+	assert.False(t, got2.Enabled)
+
+	require.NoError(t, s.DeleteUpstream(ctx, id))
+	_, err = s.GetUpstream(ctx, id)
+	assert.Error(t, err)
+}
+
+func TestListEnabledAndAllUpstream(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	id1, err := s.CreateUpstream(ctx, UpstreamTarget{Name: "en", BaseURL: "u1", SK: "sk1", Enabled: true})
+	require.NoError(t, err)
+	_, err = s.CreateUpstream(ctx, UpstreamTarget{Name: "dis", BaseURL: "u2", SK: "sk2", Enabled: false})
+	require.NoError(t, err)
+
+	enabled, err := s.ListEnabledUpstream(ctx)
+	require.NoError(t, err)
+	require.Len(t, enabled, 1)
+	assert.Equal(t, id1, enabled[0].ID)
+	assert.Equal(t, "sk1", enabled[0].SK)
+
+	all, err := s.ListAllUpstream(ctx)
+	require.NoError(t, err)
+	assert.Len(t, all, 2)
+}
+
+func TestUpstreamHistoryLifecycle(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	id, err := s.CreateUpstream(ctx, UpstreamTarget{Name: "u", BaseURL: "b", SK: "sk", Enabled: true})
+	require.NoError(t, err)
+
+	require.NoError(t, s.InsertUpstreamHistory(ctx, UpstreamHistory{TargetID: id, Balance: 100, OK: true, CheckedAt: 1000}))
+	require.NoError(t, s.InsertUpstreamHistory(ctx, UpstreamHistory{TargetID: id, Balance: 90, OK: true, CheckedAt: 2000}))
+	require.NoError(t, s.InsertUpstreamHistory(ctx, UpstreamHistory{TargetID: id, Balance: 0, OK: false, ErrMsg: "timeout", CheckedAt: 1500}))
+
+	pts, err := s.UpstreamHistorySince(ctx, id, 500)
+	require.NoError(t, err)
+	require.Len(t, pts, 2) // 失败点不计入
+	assert.Equal(t, float64(100), pts[0].Balance)
+	assert.Equal(t, float64(90), pts[1].Balance)
+
+	last, ok, err := s.UpstreamLastSuccess(ctx, id)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, float64(90), last.Balance)
+
+	n, err := s.PurgeUpstreamHistoryBefore(ctx, 1600)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), n) // 1000、1500 两点被清
+
+	remain, err := s.UpstreamHistorySince(ctx, id, 0)
+	require.NoError(t, err)
+	assert.Len(t, remain, 1)
+}
+
+func TestUpstreamDailyUpsertAndSince(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	id, err := s.CreateUpstream(ctx, UpstreamTarget{Name: "u", BaseURL: "b", SK: "sk", Enabled: true})
+	require.NoError(t, err)
+
+	require.NoError(t, s.UpsertUpstreamDaily(ctx, id, "2026-01-01", 100, 90, 10, 0, 85))
+	require.NoError(t, s.UpsertUpstreamDaily(ctx, id, "2026-01-02", 90, 80, 10, 0, 75))
+	// 覆盖同一天
+	require.NoError(t, s.UpsertUpstreamDaily(ctx, id, "2026-01-01", 100, 85, 15, 0, 80))
+
+	rows, err := s.UpstreamDailySince(ctx, id, "2026-01-01")
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	assert.Equal(t, float64(85), rows[0].CloseBalance) // 已被覆盖
+	assert.Equal(t, float64(15), rows[0].Consumed)
+	assert.Equal(t, "2026-01-02", rows[1].Date)
+}

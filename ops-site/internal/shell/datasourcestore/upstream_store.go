@@ -1,0 +1,254 @@
+package datasourcestore
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
+
+// UpstreamTarget 是被监控的 newapi 上游站点登记项（迁自 balance.Target，SK 落库改加密）。
+type UpstreamTarget struct {
+	ID          int64
+	Name        string
+	BaseURL     string
+	SK          string
+	Threshold   float64
+	Enabled     bool
+	CreatedAt   int64
+	UserID      int64
+	ContactType string
+	Contact     string
+	InvoiceType string
+}
+
+// UpstreamHistory 是一次余额采集点（迁自 balance.HistoryPoint；ok=false 表示查询失败）。
+type UpstreamHistory struct {
+	ID        int64
+	TargetID  int64
+	Balance   float64
+	OK        bool
+	ErrMsg    string
+	CheckedAt int64
+}
+
+// UpstreamDailyRow 是 ds_upstream_daily 的一行（供 handler 趋势与日均）。
+type UpstreamDailyRow struct {
+	Date         string
+	OpenBalance  float64
+	CloseBalance float64
+	Consumed     float64
+	Recharged    float64
+	MinBalance   float64
+}
+
+// CreateUpstream 新建监控站，created_at 用库端 strftime 秒级；SK 加密后存 sk_cipher/sk_nonce。
+func (s *Store) CreateUpstream(ctx context.Context, t UpstreamTarget) (int64, error) {
+	ct, nonce, err := s.cipher.seal(t.SK)
+	if err != nil {
+		return 0, err
+	}
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type)
+		 VALUES(?, ?, ?, ?, ?, ?, strftime('%s','now'), ?, ?, ?, ?)`,
+		t.Name, t.BaseURL, ct, nonce, t.Threshold, boolToInt(t.Enabled),
+		t.UserID, t.ContactType, t.Contact, t.InvoiceType)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// GetUpstream 按 id 取监控站（SK 解密），不存在返回 sql.ErrNoRows。
+func (s *Store) GetUpstream(ctx context.Context, id int64) (UpstreamTarget, error) {
+	var t UpstreamTarget
+	var ct, nonce []byte
+	var enabled int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, name, base_url, sk_cipher, sk_nonce, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type
+		 FROM ds_upstream_targets WHERE id = ?`, id).
+		Scan(&t.ID, &t.Name, &t.BaseURL, &ct, &nonce, &t.Threshold, &enabled, &t.CreatedAt,
+			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType)
+	if err != nil {
+		return UpstreamTarget{}, err
+	}
+	t.Enabled = enabled != 0
+	if t.SK, err = s.cipher.open(ct, nonce); err != nil {
+		return UpstreamTarget{}, fmt.Errorf("decrypt sk for upstream %d: %w", id, err)
+	}
+	return t, nil
+}
+
+// UpdateUpstream 更新监控站可变字段（不动 created_at）。SK 为空时保留原密文/nonce（更新场景保留原令牌）。
+func (s *Store) UpdateUpstream(ctx context.Context, t UpstreamTarget) error {
+	ct, nonce, err := s.upstreamSKForUpdate(ctx, t)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`UPDATE ds_upstream_targets SET name=?, base_url=?, sk_cipher=?, sk_nonce=?, threshold=?, enabled=?,
+		 user_id=?, contact_type=?, contact=?, invoice_type=? WHERE id=?`,
+		t.Name, t.BaseURL, ct, nonce, t.Threshold, boolToInt(t.Enabled),
+		t.UserID, t.ContactType, t.Contact, t.InvoiceType, t.ID)
+	return err
+}
+
+// upstreamSKForUpdate 决定更新时落库的密文：SK 非空则重新加密，为空则复用原 sk_cipher/sk_nonce。
+func (s *Store) upstreamSKForUpdate(ctx context.Context, t UpstreamTarget) (ct, nonce []byte, err error) {
+	if t.SK != "" {
+		return s.cipher.seal(t.SK)
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT sk_cipher,sk_nonce FROM ds_upstream_targets WHERE id=?`, t.ID).
+		Scan(&ct, &nonce)
+	if err != nil {
+		return nil, nil, fmt.Errorf("upstream %d 无原令牌且未提供新令牌: %w", t.ID, err)
+	}
+	return ct, nonce, nil
+}
+
+// DeleteUpstream 删除监控站。
+func (s *Store) DeleteUpstream(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM ds_upstream_targets WHERE id=?`, id)
+	return err
+}
+
+// ListEnabledUpstream 列出启用的监控站（供 poll job），SK 解密。
+func (s *Store) ListEnabledUpstream(ctx context.Context) ([]UpstreamTarget, error) {
+	return s.queryUpstreamTargets(ctx, `SELECT id, name, base_url, sk_cipher, sk_nonce, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type
+		FROM ds_upstream_targets WHERE enabled = 1 ORDER BY id`)
+}
+
+// ListAllUpstream 列出全部监控站（供前台列表），SK 解密。
+func (s *Store) ListAllUpstream(ctx context.Context) ([]UpstreamTarget, error) {
+	return s.queryUpstreamTargets(ctx, `SELECT id, name, base_url, sk_cipher, sk_nonce, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type
+		FROM ds_upstream_targets ORDER BY id`)
+}
+
+func (s *Store) queryUpstreamTargets(ctx context.Context, q string, args ...any) ([]UpstreamTarget, error) {
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UpstreamTarget
+	for rows.Next() {
+		var t UpstreamTarget
+		var ct, nonce []byte
+		var enabled int
+		if err := rows.Scan(&t.ID, &t.Name, &t.BaseURL, &ct, &nonce, &t.Threshold, &enabled, &t.CreatedAt,
+			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType); err != nil {
+			return nil, err
+		}
+		t.Enabled = enabled != 0
+		if t.SK, err = s.cipher.open(ct, nonce); err != nil {
+			return nil, fmt.Errorf("decrypt sk for upstream %d: %w", t.ID, err)
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// InsertUpstreamHistory 写一条采集点。
+func (s *Store) InsertUpstreamHistory(ctx context.Context, p UpstreamHistory) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO ds_upstream_history(target_id, balance, ok, err_msg, checked_at)
+		 VALUES(?, ?, ?, ?, ?)`,
+		p.TargetID, p.Balance, boolToInt(p.OK), p.ErrMsg, p.CheckedAt)
+	return err
+}
+
+// UpstreamHistorySince 取某 target 自 sinceSec 起的成功采集点（升序），供消耗计算与趋势。
+func (s *Store) UpstreamHistorySince(ctx context.Context, targetID, sinceSec int64) ([]UpstreamHistory, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, target_id, balance, ok, err_msg, checked_at FROM ds_upstream_history
+		 WHERE target_id = ? AND checked_at >= ? AND ok = 1 ORDER BY checked_at ASC`,
+		targetID, sinceSec)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanUpstreamHistory(rows)
+}
+
+// UpstreamLastSuccess 取某 target 最近一条成功采集点；无则返回 (zero, false)。
+func (s *Store) UpstreamLastSuccess(ctx context.Context, targetID int64) (UpstreamHistory, bool, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, target_id, balance, ok, err_msg, checked_at FROM ds_upstream_history
+		 WHERE target_id = ? AND ok = 1 ORDER BY checked_at DESC, id DESC LIMIT 1`,
+		targetID)
+	if err != nil {
+		return UpstreamHistory{}, false, err
+	}
+	defer rows.Close()
+	pts, err := scanUpstreamHistory(rows)
+	if err != nil {
+		return UpstreamHistory{}, false, err
+	}
+	if len(pts) == 0 {
+		return UpstreamHistory{}, false, nil
+	}
+	return pts[0], true, nil
+}
+
+func scanUpstreamHistory(rows *sql.Rows) ([]UpstreamHistory, error) {
+	var out []UpstreamHistory
+	for rows.Next() {
+		var p UpstreamHistory
+		var ok int
+		var msg sql.NullString
+		if err := rows.Scan(&p.ID, &p.TargetID, &p.Balance, &ok, &msg, &p.CheckedAt); err != nil {
+			return nil, err
+		}
+		p.OK, p.ErrMsg = ok != 0, msg.String
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// PurgeUpstreamHistoryBefore 删除 beforeSec 之前的原始点（7d 滚动清理）。
+func (s *Store) PurgeUpstreamHistoryBefore(ctx context.Context, beforeSec int64) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM ds_upstream_history WHERE checked_at < ?`, beforeSec)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// UpsertUpstreamDaily 写入/覆盖某 target 某日的聚合行（by target_id+date）。
+func (s *Store) UpsertUpstreamDaily(ctx context.Context, targetID int64, date string, open, close, consumed, recharged, min float64) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO ds_upstream_daily(target_id, date, open_balance, close_balance, consumed, recharged, min_balance)
+		 VALUES(?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(target_id, date) DO UPDATE SET
+		   open_balance=excluded.open_balance, close_balance=excluded.close_balance,
+		   consumed=excluded.consumed, recharged=excluded.recharged, min_balance=excluded.min_balance`,
+		targetID, date, open, close, consumed, recharged, min)
+	return err
+}
+
+// UpstreamDailySince 取某 target 自 fromDate 起的日聚合行（升序）。
+func (s *Store) UpstreamDailySince(ctx context.Context, targetID int64, fromDate string) ([]UpstreamDailyRow, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT date, open_balance, close_balance, consumed, recharged, min_balance
+		 FROM ds_upstream_daily WHERE target_id = ? AND date >= ? ORDER BY date ASC`,
+		targetID, fromDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UpstreamDailyRow
+	for rows.Next() {
+		var d UpstreamDailyRow
+		if err := rows.Scan(&d.Date, &d.OpenBalance, &d.CloseBalance, &d.Consumed, &d.Recharged, &d.MinBalance); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
