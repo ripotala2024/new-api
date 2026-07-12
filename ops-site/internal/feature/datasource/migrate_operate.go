@@ -45,12 +45,13 @@ func copyOperateRows(old *sql.DB, tx *sql.Tx, dst *datasourcestore.Store) error 
 	defer rows.Close()
 	for rows.Next() {
 		var rec datasourcestore.OperateRecord
+		var name, baseURL sql.NullString
 		var cipher, nonce []byte
 		var isDef int
-		if err := rows.Scan(&rec.ID, &rec.Name, &rec.BaseURL, &rec.UID, &cipher, &nonce, &isDef, &rec.Sort); err != nil {
+		if err := rows.Scan(&rec.ID, &name, &baseURL, &rec.UID, &cipher, &nonce, &isDef, &rec.Sort); err != nil {
 			return fmt.Errorf("scan legacy station row: %w", err)
 		}
-		rec.IsDefault = isDef == 1
+		rec.Name, rec.BaseURL, rec.IsDefault = name.String, baseURL.String, isDef == 1
 		if err := dst.InsertOperateCiphertextTx(tx, rec, cipher, nonce); err != nil {
 			return fmt.Errorf("insert operate station %q: %w", rec.ID, err)
 		}
