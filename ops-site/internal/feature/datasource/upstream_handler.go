@@ -80,17 +80,6 @@ func dayStringUpstream(sec int64) string {
 	return time.Unix(sec, 0).Format("2006-01-02")
 }
 
-// stateOfUpstream 二态判定：balance >= threshold（且 threshold>0）为非告警；threshold<=0 恒为 ok。
-func stateOfUpstream(balance, threshold float64) string {
-	if threshold <= 0 {
-		return "ok"
-	}
-	if balance < threshold {
-		return "below"
-	}
-	return "ok"
-}
-
 // List GET /api/upstream/targets
 func (h *upstreamHandler) List(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -117,7 +106,7 @@ func (h *upstreamHandler) buildTargetView(ctx context.Context, t datasourcestore
 	if last, ok, _ := h.store.UpstreamLastSuccess(ctx, t.ID); ok {
 		b := last.Balance
 		v.Balance = &b
-		v.State = stateOfUpstream(b, t.Threshold)
+		v.State = StateOf(b, t.Threshold)
 		v.LastChecked = last.CheckedAt
 	}
 	if rows, _ := h.store.UpstreamDailySince(ctx, t.ID, today); len(rows) > 0 {
