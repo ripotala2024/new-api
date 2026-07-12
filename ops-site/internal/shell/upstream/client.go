@@ -186,6 +186,7 @@ func (c *Client) ChannelList(ctx context.Context) ([]ChannelRow, error) {
 				BaseURL  *string `json:"base_url"`
 				Models   string  `json:"models"`
 				Priority *int64  `json:"priority"`
+				Group    string  `json:"group"`
 			} `json:"items"`
 		}
 		if err := json.Unmarshal(data, &pg); err != nil {
@@ -198,6 +199,7 @@ func (c *Client) ChannelList(ctx context.Context) ([]ChannelRow, error) {
 				Type:   item.Type,
 				Status: item.Status,
 				Models: item.Models,
+				Group:  item.Group,
 			}
 			if item.BaseURL != nil {
 				row.BaseURL = *item.BaseURL
@@ -324,15 +326,26 @@ func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) (
 	var pg struct {
 		Total int64 `json:"total"`
 		Items []struct {
-			ID          int64  `json:"id"`
-			Type        int    `json:"type"`
-			CreatedAt   int64  `json:"created_at"`
-			ChannelID   int64  `json:"channel"`
-			ChannelName string `json:"channel_name"`
-			Username    string `json:"username"`
-			ModelName   string `json:"model_name"`
-			Content     string `json:"content"`
-			Other       string `json:"other"`
+			ID                int64  `json:"id"`
+			Type              int    `json:"type"`
+			CreatedAt         int64  `json:"created_at"`
+			ChannelID         int64  `json:"channel"`
+			ChannelName       string `json:"channel_name"`
+			Username          string `json:"username"`
+			TokenName         string `json:"token_name"`
+			TokenID           int64  `json:"token_id"`
+			ModelName         string `json:"model_name"`
+			Quota             int64  `json:"quota"`
+			PromptTokens      int64  `json:"prompt_tokens"`
+			CompletionTokens  int64  `json:"completion_tokens"`
+			UseTime           int64  `json:"use_time"`
+			IsStream          bool   `json:"is_stream"`
+			Group             string `json:"group"`
+			IP                string `json:"ip"`
+			RequestID         string `json:"request_id"`
+			UpstreamRequestID string `json:"upstream_request_id"`
+			Content           string `json:"content"`
+			Other             string `json:"other"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(data, &pg); err != nil {
@@ -343,10 +356,60 @@ func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) (
 		out = append(out, LogRow{
 			ID: it.ID, Type: it.Type, CreatedAt: it.CreatedAt, ChannelID: it.ChannelID,
 			ChannelName: it.ChannelName, Username: it.Username,
-			ModelName: it.ModelName, Content: it.Content, Other: it.Other,
+			TokenName: it.TokenName, TokenID: it.TokenID, ModelName: it.ModelName,
+			Quota: it.Quota, PromptTokens: it.PromptTokens, CompletionTokens: it.CompletionTokens,
+			UseTime: it.UseTime, IsStream: it.IsStream, Group: it.Group, IP: it.IP,
+			RequestID: it.RequestID, UpstreamRequestID: it.UpstreamRequestID,
+			Content: it.Content, Other: it.Other,
 		})
 	}
 	return out, pg.Total, nil
+}
+
+// LogStat 走官方 GET /api/log/stat 拉聚合统计，复用 LogFilter 过滤条件。
+func (c *Client) LogStat(ctx context.Context, f LogFilter) (LogStatData, error) {
+	q := url.Values{}
+	q.Set("type", strconv.Itoa(f.Type))
+	if f.StartSec > 0 {
+		q.Set("start_timestamp", strconv.FormatInt(f.StartSec, 10))
+	}
+	if f.EndSec > 0 {
+		q.Set("end_timestamp", strconv.FormatInt(f.EndSec, 10))
+	}
+	if f.ChannelID > 0 {
+		q.Set("channel", strconv.Itoa(f.ChannelID))
+	}
+	setNonEmpty(q, "username", f.Username)
+	setNonEmpty(q, "token_name", f.TokenName)
+	setNonEmpty(q, "model_name", f.ModelName)
+	setNonEmpty(q, "group", f.Group)
+	setNonEmpty(q, "stream_status", f.StreamStatus)
+
+	data, err := c.do(ctx, http.MethodGet, "/api/log/stat?"+q.Encode(), nil)
+	if err != nil {
+		return LogStatData{}, err
+	}
+	var resp struct {
+		Data LogStatData `json:"data"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return LogStatData{}, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
+	}
+	return resp.Data, nil
+}
+
+// CurrencyConfig 走公开端点 GET /api/status，提取 quota_per_unit 与 usd_exchange_rate
+// 两个计费展示字段，供前端把额度换算成人民币。status 返回字段众多，此处只解析所需子集。
+func (c *Client) CurrencyConfig(ctx context.Context) (CurrencyConfig, error) {
+	data, err := c.do(ctx, http.MethodGet, "/api/status", nil)
+	if err != nil {
+		return CurrencyConfig{}, err
+	}
+	var cfg CurrencyConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return CurrencyConfig{}, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
+	}
+	return cfg, nil
 }
 
 // setNonEmpty 仅在 val 非空时写入查询参数。

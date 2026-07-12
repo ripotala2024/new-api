@@ -197,7 +197,7 @@ func TestClient_ChannelList_SinglePage(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		pages++
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"success":true,"data":{"items":[{"id":7,"name":"a","status":2,"base_url":"https://x","priority":5}],"total":1}}`))
+		_, _ = w.Write([]byte(`{"success":true,"data":{"items":[{"id":7,"name":"a","status":2,"base_url":"https://x","priority":5,"group":"default,vip"}],"total":1}}`))
 	}))
 	defer srv.Close()
 	c := NewClient("cn", srv.URL, "sk", 1, srv.Client())
@@ -208,7 +208,7 @@ func TestClient_ChannelList_SinglePage(t *testing.T) {
 	if pages != 1 {
 		t.Fatalf("请求了 %d 页，短页应只请求 1 次", pages)
 	}
-	if len(rows) != 1 || rows[0].ID != 7 || rows[0].Status != 2 || rows[0].BaseURL != "https://x" || rows[0].Priority != 5 {
+	if len(rows) != 1 || rows[0].ID != 7 || rows[0].Status != 2 || rows[0].BaseURL != "https://x" || rows[0].Priority != 5 || rows[0].Group != "default,vip" {
 		t.Fatalf("字段解析错误: %+v", rows)
 	}
 }

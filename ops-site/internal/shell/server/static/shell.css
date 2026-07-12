@@ -55,6 +55,17 @@ body {
 .ops-page-title { font-size: 20px; font-weight: 700; color: var(--fg-strong); margin-bottom: 4px; }
 .ops-page-sub { font-size: 13px; color: var(--fg-muted); margin-bottom: 20px; }
 .ops-filter-bar { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 20px; margin-bottom: 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+/* ops-filter-compact：控件较多时的紧凑变体，缩小间距/字号/内距，尽量让整排筛选在一行放下。
+   win-bar 靠 margin-left:auto 顶到最右，填满右侧空白。窄屏放不下时仍会自然折行。 */
+.ops-filter-compact { gap: 8px; padding: 12px 16px; }
+.ops-filter-compact .ops-field-label { font-size: 12px; }
+.ops-filter-compact .ops-search { width: 180px; padding: 6px 10px; font-size: 12px; }
+.ops-filter-compact select { padding: 6px 10px; font-size: 12px; }
+.ops-filter-compact .ops-tab { padding: 4px 10px; font-size: 12px; }
+.ops-filter-compact .ops-win-btn { padding: 4px 9px; font-size: 11px; }
+.ops-filter-compact .ops-btn-sm { padding: 5px 10px; font-size: 12px; }
+.ops-filter-compact #msg { font-size: 12px; color: var(--fg-muted); }
+.ops-filter-compact .ops-win-bar { gap: 6px; }
 .ops-field-label { font-size: 13px; color: var(--fg-muted); font-weight: 500; }
 select, .ops-select { padding: 7px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; color: var(--fg); background: var(--surface); cursor: pointer; outline: none; font-family: inherit; }
 select:focus, .ops-select:focus { border-color: var(--accent); }
@@ -75,6 +86,14 @@ tbody tr:hover td { background: #f8fafc; }
 .ops-table-head { padding: 14px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
 .ops-table-title { font-size: 14px; font-weight: 600; color: var(--fg-strong); }
 .ops-table-count { font-size: 12px; color: var(--fg-muted); }
+
+/* ---- 列宽约束 / 换行 ---- */
+/* ops-cell-wrap：允许单元格内容换行（配合列的 maxWidth，防止长内容撑破布局）。
+   默认 td 不换行由内容自然撑开；加此类后超出 maxWidth 即折行。 */
+.ops-cell-wrap { white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+/* ops-group-stack：多值徽章纵向堆叠（一个分组一行），整齐且不横向挤压相邻列。 */
+.ops-group-stack { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.ops-group-stack .ops-badge { max-width: 100%; }
 
 /* ---- 徽章 / 状态 ---- */
 .ops-badge { display: inline-flex; align-items: center; gap: 3px; padding: 2px 9px; border-radius: 20px; font-size: 11px; font-weight: 600; }
@@ -100,7 +119,9 @@ tbody tr:hover td { background: #f8fafc; }
 .ops-login-error { margin-bottom: 14px; padding: 9px 12px; border-radius: 9px; font-size: 13px; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; }
 
 /* ---- 统计卡 stat-card ---- */
-.ops-stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 18px; }
+/* auto-fit + minmax：卡片按容器宽度自适应铺满一行，卡数不同的页面（4/5/7 卡）都整齐，
+   不再写死列数导致末卡换行留白。最小 150px 保证窄屏时才折行。 */
+.ops-stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin-bottom: 18px; }
 .ops-stat-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
 .ops-stat-label { font-size: 12px; color: var(--fg-muted); margin-bottom: 6px; }
 .ops-stat-value { font-size: 24px; font-weight: 700; color: var(--fg-strong); font-variant-numeric: tabular-nums; }
@@ -128,6 +149,9 @@ tbody tr:hover td { background: #f8fafc; }
 .ops-err-low { background: #fef9c3; color: #ca8a04; }
 .ops-err-mid { background: #ffedd5; color: #ea580c; }
 .ops-err-high { background: #fee2e2; color: #dc2626; }
+
+/* ---- 成功数等普通计数：等宽数字，弱化色 ---- */
+.ops-count { font-variant-numeric: tabular-nums; color: var(--fg-strong); font-weight: 600; }
 
 /* ---- 类型 tag 配色 ---- */
 .ops-type-tag { display: inline-flex; padding: 3px 9px; border-radius: 6px; font-size: 11px; font-weight: 600; background: #f1f5f9; color: #475569; }

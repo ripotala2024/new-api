@@ -32,6 +32,13 @@ type Upstream interface {
 	// LogList 走 GET /api/log/ 拉分页日志（全类型全字段过滤）。
 	// page 从 1 起，pageSize 单页条数。返回该页日志行 + total 总数。全程官方 REST。
 	LogList(ctx context.Context, f LogFilter, page, pageSize int) ([]LogRow, int64, error)
+	// LogStat 走 GET /api/log/stat 拉聚合统计（额度/耗时/首字/RPM/TPM/错误码分布）。
+	// 复用 LogFilter 过滤条件（stat 端点忽略分页字段）。全程官方 REST。
+	LogStat(ctx context.Context, f LogFilter) (LogStatData, error)
+	// CurrencyConfig 走 GET /api/status（公开端点）拉计费展示配置：
+	// quota_per_unit（多少 quota = 1 美元）与 usd_exchange_rate（1 美元兑本币）。
+	// 供前端把额度 quota 换算成人民币展示。
+	CurrencyConfig(ctx context.Context) (CurrencyConfig, error)
 
 	// GetSqlExecStatus 读主站 SQL 执行能力当前配置，走 GET /api/option/（需 root）。
 	// 返回总开关是否开启，以及全局 IP 白名单是否为空（白名单空时即使总开关开也不可用）。
@@ -77,20 +84,71 @@ type ChannelRow struct {
 	BaseURL  string
 	Models   string
 	Priority int64
+	Group    string // 所属分组，主站为逗号分隔的多值（如 "default,vip"）
 }
 
-// LogRow 是错误日志的一行（对应官方 GET /api/log/ 返回的 Log 对象子集）。
-// Other 承载 JSON 文本，可解析出 status_code 等（DB 端零 JSON 函数）。
+// LogRow 是日志的一行（对应官方 GET /api/log/ 返回的 Log 对象子集）。
+// Other 承载 JSON 文本，可解析出倍率、管理员信息、frt 等（DB 端零 JSON 函数）。
 type LogRow struct {
-	ID          int64
-	Type        int // 官方 log type：1充值/2消费/3管理/4系统/5错误
-	CreatedAt   int64
-	ChannelID   int64
-	ChannelName string
-	Username    string
-	ModelName   string
-	Content     string
-	Other       string
+	ID                int64
+	Type              int // 官方 log type：1充值/2消费/3管理/4系统/5错误
+	CreatedAt         int64
+	ChannelID         int64
+	ChannelName       string
+	Username          string
+	TokenName         string
+	TokenID           int64
+	ModelName         string
+	Quota             int64
+	PromptTokens      int64
+	CompletionTokens  int64
+	UseTime           int64 // 秒
+	IsStream          bool
+	Group             string
+	IP                string
+	RequestID         string
+	UpstreamRequestID string
+	Content           string
+	Other             string
+}
+
+// LogStatData 是官方 GET /api/log/stat 返回的统计聚合（透传字段，前端直接消费）。
+type LogStatData struct {
+	Quota        float64          `json:"quota"`
+	Rpm          float64          `json:"rpm"`
+	Tpm          float64          `json:"tpm"`
+	UseTimeAvg   float64          `json:"use_time_avg"`
+	UseTimeMin   float64          `json:"use_time_min"`
+	UseTimeMax   float64          `json:"use_time_max"`
+	UseTimeP50   float64          `json:"use_time_p50"`
+	UseTimeP95   float64          `json:"use_time_p95"`
+	UseTimeP99   float64          `json:"use_time_p99"`
+	FrtAvg       float64          `json:"frt_avg"`
+	FrtMin       float64          `json:"frt_min"`
+	FrtMax       float64          `json:"frt_max"`
+	FrtP50       float64          `json:"frt_p50"`
+	FrtP95       float64          `json:"frt_p95"`
+	FrtP99       float64          `json:"frt_p99"`
+	Total        int64            `json:"total"`
+	SuccessCount int64            `json:"success_count"`
+	FailedCount  int64            `json:"failed_count"`
+	UnknownCount int64            `json:"unknown_count"`
+	ErrorCodes   []LogStatErrCode `json:"error_codes"`
+}
+
+// CurrencyConfig 是从主站 GET /api/status 提取的计费展示配置子集。
+// QuotaPerUnit：多少 quota 单位等于 1 美元（主站默认 500000）。
+// USDExchangeRate：1 美元兑本币汇率（人民币站点通常为 7）。
+// 换算：人民币金额 = quota / QuotaPerUnit * USDExchangeRate。
+type CurrencyConfig struct {
+	QuotaPerUnit    float64 `json:"quota_per_unit"`
+	USDExchangeRate float64 `json:"usd_exchange_rate"`
+}
+
+// LogStatErrCode 是错误码分布的一项。
+type LogStatErrCode struct {
+	Code  string `json:"code"`
+	Count int64  `json:"count"`
 }
 
 // LogFilter 承载官方 GET /api/log/ 的过滤条件。

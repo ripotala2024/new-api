@@ -195,8 +195,14 @@ func (s *scriptedUpstream) ErrorLogList(context.Context, int, int64, int) ([]ups
 func (s *scriptedUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
 	return upstream.SqlExecStatus{}, nil
 }
-func (s *scriptedUpstream) SetSqlExecEnabled(context.Context, bool) error { return nil }
+func (s *scriptedUpstream) SetSqlExecEnabled(context.Context, bool) error     { return nil }
 func (s *scriptedUpstream) SetSqlExecWhitelist(context.Context, string) error { return nil }
 func (s *scriptedUpstream) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
 	return nil, 0, nil
+}
+func (s *scriptedUpstream) LogStat(context.Context, upstream.LogFilter) (upstream.LogStatData, error) {
+	return upstream.LogStatData{}, nil
+}
+func (s *scriptedUpstream) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
+	return upstream.CurrencyConfig{}, nil
 }

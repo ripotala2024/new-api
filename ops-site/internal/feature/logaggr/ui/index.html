@@ -25,7 +25,7 @@
 }
 .ops-drawer-overlay.show { display: flex; }
 .ops-drawer-panel {
-  width: 400px; max-width: 92vw; height: 100%; background: var(--surface);
+  width: 860px; max-width: 96vw; height: 100%; background: var(--surface);
   box-shadow: -8px 0 30px rgba(0,0,0,.16); display: flex; flex-direction: column;
   transform: translateX(100%); transition: transform .25s ease; overflow-y: auto;
 }
@@ -37,17 +37,129 @@
 }
 .ops-drawer-title { font-size: 15px; font-weight: 700; color: var(--fg-strong); }
 .ops-drawer-body { padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
-.ops-detail-card { padding: 14px 16px; }
-.ops-detail-card-title { font-size: 13px; font-weight: 700; color: var(--fg-strong); margin-bottom: 10px; }
-.ops-detail-row { display: flex; gap: 10px; padding: 4px 0; font-size: 13px; }
-.ops-detail-k { color: var(--fg-muted); flex: 0 0 128px; }
-.ops-detail-v { color: var(--fg); word-break: break-all; flex: 1; }
+.ops-detail-card { padding: 16px 18px; }
+/* 卡片标题：左侧竖色条 + 强字重，明确分区边界 */
+.ops-detail-card-title {
+  font-size: 12px; font-weight: 700; color: var(--fg-strong); margin-bottom: 12px;
+  letter-spacing: .02em; text-transform: none; display: flex; align-items: center; gap: 8px;
+}
+.ops-detail-card-title::before {
+  content: ''; width: 3px; height: 13px; border-radius: 2px; background: var(--accent, #6366f1); flex: 0 0 auto;
+}
+/* 键值行：细分隔线拉出节奏，key 弱化、value 强调，重点一眼可辨 */
+.ops-detail-row {
+  display: flex; gap: 12px; padding: 7px 0; font-size: 13px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.ops-detail-row:last-child { border-bottom: none; }
+.ops-detail-k { color: var(--fg-faint); flex: 0 0 120px; font-size: 12px; }
+.ops-detail-v { color: var(--fg-strong); word-break: break-all; flex: 1; font-weight: 500; }
+/* 重点行：关键指标（额度/耗时/Token），值放大加重 */
+.ops-detail-row.is-key .ops-detail-v { font-size: 15px; font-weight: 700; }
+.ops-detail-v .hl-quota { color: #b45309; font-weight: 700; }
+.ops-detail-v .hl-cny { color: #b45309; font-size: 12px; font-weight: 600; margin-left: 6px; }
+.ops-detail-v .hl-muted { color: var(--fg-faint); font-weight: 400; }
+/* 可复制值：值 + 右侧小复制按钮。按钮默认淡显，hover 行时变清晰。 */
+.ops-detail-v.has-copy { display: flex; align-items: center; gap: 6px; }
+.ops-copy-btn {
+  flex: 0 0 auto; border: 1px solid var(--border); background: var(--surface);
+  color: var(--fg-muted); border-radius: 4px; padding: 1px 6px; font-size: 11px;
+  line-height: 1.4; cursor: pointer; opacity: .55; transition: opacity .15s, color .15s, border-color .15s;
+}
+.ops-detail-row:hover .ops-copy-btn { opacity: 1; }
+.ops-copy-btn:hover { color: var(--fg-strong); border-color: var(--fg-muted); }
+.ops-copy-btn.copied { color: #16a34a; border-color: #16a34a; }
 .ops-detail-empty { color: var(--fg-faint); font-size: 13px; }
 .ops-detail-pre {
   white-space: pre-wrap; word-break: break-all; font-size: 12px; background: #f8fafc;
   border: 1px solid var(--border-soft); border-radius: 8px; padding: 10px 12px;
-  max-height: 240px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  max-height: 320px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+/* 详情卡片两列网格：宽抽屉下基础/计费信息并排更紧凑 */
+.ops-detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 560px) { .ops-detail-grid { grid-template-columns: 1fr; } }
+.ops-detail-card.full { grid-column: 1 / -1; }
+/* 可折叠原文 */
+.ops-collapse > summary {
+  cursor: pointer; font-size: 13px; font-weight: 700; color: var(--fg-strong);
+  list-style: none; display: flex; align-items: center; gap: 6px; user-select: none;
+}
+.ops-collapse > summary::-webkit-details-marker { display: none; }
+.ops-collapse > summary::before { content: '▸'; color: var(--fg-muted); transition: transform .15s; }
+.ops-collapse[open] > summary::before { transform: rotate(90deg); }
+.ops-collapse > summary:hover { color: var(--accent); }
+.ops-collapse-body { margin-top: 10px; }
+/* KV 徽标：flag 类布尔/枚举字段 */
+.ops-kv-tag {
+  display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 6px;
+  font-size: 12px; font-weight: 600; background: var(--border-soft); color: var(--fg);
+}
+.ops-kv-tag.on { background: #dcfce7; color: #16a34a; }
+.ops-kv-tag.off { background: #f1f5f9; color: var(--fg-faint); }
+
+/* ===== 列表单元格徽标（对齐 new-api 圆角彩色 Tag）===== */
+.ops-tag {
+  display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 10px;
+  font-size: 12px; font-weight: 600; line-height: 1.7; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+/* 语义色（背景浅底 + 深字，浅色主题下清晰）*/
+.ops-tag-green  { background: #dcfce7; color: #15803d; }
+.ops-tag-red    { background: #fee2e2; color: #dc2626; }
+.ops-tag-amber  { background: #fef3c7; color: #b45309; }
+.ops-tag-blue   { background: #dbeafe; color: #1d4ed8; }
+.ops-tag-violet { background: #ede9fe; color: #6d28d9; }
+.ops-tag-gray   { background: #f1f5f9; color: #64748b; }
+.ops-tag-model  { background: #f1f5f9; color: #334155; font-weight: 600; }
+/* 渠道调色板（与 CHANNEL_COLORS 一一对应）*/
+.ops-tag-c-amber     { background: #fef3c7; color: #b45309; }
+.ops-tag-c-blue      { background: #dbeafe; color: #1d4ed8; }
+.ops-tag-c-cyan      { background: #cffafe; color: #0e7490; }
+.ops-tag-c-green     { background: #dcfce7; color: #15803d; }
+.ops-tag-c-indigo    { background: #e0e7ff; color: #4338ca; }
+.ops-tag-c-lime      { background: #ecfccb; color: #4d7c0f; }
+.ops-tag-c-orange    { background: #ffedd5; color: #c2410c; }
+.ops-tag-c-pink      { background: #fce7f3; color: #be185d; }
+.ops-tag-c-purple    { background: #f3e8ff; color: #7e22ce; }
+.ops-tag-c-teal      { background: #ccfbf1; color: #0f766e; }
+.ops-tag-c-violet    { background: #ede9fe; color: #6d28d9; }
+/* 耗时双行单元格 */
+.ops-time-cell { display: flex; flex-direction: column; gap: 3px; }
+.ops-time-line { display: inline-flex; align-items: center; gap: 5px; }
+.ops-time-line i { font-style: normal; font-size: 10px; color: var(--fg-faint); flex: 0 0 auto; }
+.ops-time-dash { color: var(--fg-faint); }
+/* 额度双行单元格 */
+.ops-quota-cell { display: flex; flex-direction: column; gap: 2px; font-variant-numeric: tabular-nums; }
+.ops-quota-cny { font-size: 11px; color: #b45309; font-weight: 600; }
+/* Token 多值单元格：主行 入→出，副行 缓存写/读 */
+.ops-tok-cell { display: flex; flex-direction: column; gap: 3px; font-variant-numeric: tabular-nums; }
+.ops-tok-line { display: inline-flex; align-items: center; gap: 6px; }
+.ops-tok-io { display: inline-flex; align-items: baseline; gap: 3px; font-weight: 600; color: var(--fg); }
+.ops-tok-io i { font-style: normal; font-size: 10px; font-weight: 500; color: var(--fg-faint); }
+.ops-tok-arrow { color: var(--fg-faint); font-size: 11px; }
+.ops-tok-cache-line { gap: 4px; }
+.ops-tok-cache {
+  display: inline-flex; align-items: center; padding: 0 6px; border-radius: 8px;
+  font-size: 10.5px; font-weight: 600; line-height: 1.7;
+}
+.ops-tok-cache.is-write { background: #fef3c7; color: #b45309; }  /* 缓存创建=写入，amber */
+.ops-tok-cache.is-read  { background: #ccfbf1; color: #0f766e; }  /* 缓存读取=命中，teal */
+/* 悬浮气泡：全局固定定位，JS 跟随目标，不受表格 overflow 裁剪 */
+.ops-has-tip { cursor: default; }
+.ops-tip-bubble {
+  position: fixed; z-index: 9999; display: none; max-width: 320px;
+  padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 500; line-height: 1.5;
+  background: #1e293b; color: #f8fafc; box-shadow: 0 6px 20px rgba(0,0,0,.22);
+  pointer-events: none; white-space: normal; word-break: break-all;
+}
+.ops-tip-bubble.show { display: block; }
+.ops-tip-bubble::after {
+  content: ''; position: absolute; top: 100%; left: var(--tip-arrow, 50%); transform: translateX(-50%);
+  border: 5px solid transparent; border-top-color: #1e293b;
+}
+/* 表格行可点击 */
+.ops-table tbody tr.ops-row-click { cursor: pointer; }
+.ops-table tbody tr.ops-row-click:hover { background: var(--row-hover, rgba(99,102,241,.06)); }
 
 /* ---- 统计概览卡片（复用 .ops-stats-grid/.ops-stat-card/.ops-stat-value 基线，此处仅补子项样式）---- */
 .ops-stat-sub { margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; }
@@ -56,6 +168,15 @@
 .ops-stat-pill.is-gray { color: var(--fg-faint); }
 .ops-stat-pct { margin-top: 6px; font-size: 12px; color: var(--fg-muted); }
 .ops-stat-unit { font-size: 11px; color: var(--fg-faint); font-weight: 400; }
+/* 耗时/首字数值按快慢分级着色，对齐 new-api：good 绿 / warn 黄 / bad 红 */
+.ops-stat-value.is-good { color: #16a34a; }
+.ops-stat-value.is-warn { color: #d97706; }
+.ops-stat-value.is-bad  { color: #dc2626; }
+/* 计数兜底：数值为当前页近似估算时的提示徽标 */
+.ops-stat-approx {
+  margin-left: 6px; font-size: 10px; font-weight: 600; color: var(--fg-faint);
+  border: 1px solid var(--border-soft); border-radius: 4px; padding: 0 4px; vertical-align: middle;
+}
 .ops-stat-rpmtpm { font-size: 15px; font-weight: 700; color: var(--fg-strong); display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
 .ops-errcodes-list { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; }
 .ops-err-item {
@@ -94,9 +215,11 @@
       <input type="datetime-local" id="f-end">
     </span>
     <span class="ops-field-label">用户名</span>
-    <input type="text" id="f-username" placeholder="username">
+    <input type="text" id="f-username" placeholder="输入用户名（模糊匹配）" list="dl-username" autocomplete="off">
+    <datalist id="dl-username"></datalist>
     <span class="ops-field-label">模型名</span>
-    <input type="text" id="f-model" placeholder="model_name">
+    <input type="text" id="f-model" placeholder="输入或选择模型（模糊匹配）" list="dl-model" autocomplete="off">
+    <datalist id="dl-model"></datalist>
     <button class="ops-btn ops-btn-sm" id="btn-toggle-adv" type="button" aria-expanded="false" aria-controls="advGroup">高级筛选 ▼</button>
     <button class="ops-btn ops-btn-primary" id="btn-query">查询</button>
     <span id="msg" style="margin-left:auto"></span>
@@ -104,17 +227,19 @@
 
   <div class="ops-filter-bar" id="advGroup" style="display:none">
     <span class="ops-field-label">令牌名</span>
-    <input type="text" id="f-token" placeholder="token_name">
+    <input type="text" id="f-token" placeholder="输入或选择令牌（精确匹配）" list="dl-token" autocomplete="off">
+    <datalist id="dl-token"></datalist>
     <span class="ops-field-label">分组</span>
-    <input type="text" id="f-group" placeholder="group">
+    <input type="text" id="f-group" placeholder="输入或选择分组（精确匹配）" list="dl-group" autocomplete="off">
+    <datalist id="dl-group"></datalist>
     <span class="ops-field-label">渠道ID</span>
-    <input type="number" id="f-channel" placeholder="channel" style="width:90px">
-    <span class="ops-field-label">request_id</span>
-    <input type="text" id="f-reqid" placeholder="request_id">
-    <span class="ops-field-label">upstream_request_id</span>
-    <input type="text" id="f-upreqid" placeholder="upstream_request_id">
-    <span class="ops-field-label">stream_status</span>
-    <input type="text" id="f-stream" placeholder="stream_status" style="width:110px">
+    <input type="number" id="f-channel" placeholder="渠道ID" style="width:90px">
+    <span class="ops-field-label">RequestID</span>
+    <input type="text" id="f-reqid" placeholder="请求ID（精确匹配）">
+    <span class="ops-field-label">上游RID</span>
+    <input type="text" id="f-upreqid" placeholder="上游请求ID（精确匹配）">
+    <span class="ops-field-label">流状态</span>
+    <input type="text" id="f-stream" placeholder="流状态" style="width:110px">
   </div>
 
   <div class="ops-stats-grid" id="statsGrid">
@@ -164,6 +289,7 @@
   </div>
 </div>
 <div class="ops-toast" id="toast"></div>
+<div class="ops-tip-bubble" id="tipBubble" role="tooltip"></div>
 <script src="/static/shell-nav.js"></script>
 <script src="/static/shell-table.js"></script>
 <script>
@@ -211,6 +337,18 @@ function fmtQuota(q) {
   if (!q) return '-';
   return q.toLocaleString('zh-CN');
 }
+// 计费展示配置（来自主站 /api/status，按 station 拉取）。
+// quota_per_unit：多少 quota = 1 美元；usd_exchange_rate：1 美元兑人民币。
+let curCurrency = { quota_per_unit: 0, usd_exchange_rate: 0 };
+// fmtQuotaCNY：把额度 quota 换算成人民币展示。配置缺失/为 0 时返回 '-'（不猜汇率）。
+function fmtQuotaCNY(q) {
+  q = Number(q) || 0;
+  const per = Number(curCurrency.quota_per_unit) || 0;
+  const rate = Number(curCurrency.usd_exchange_rate) || 0;
+  if (!q || per <= 0 || rate <= 0) return '-';
+  const cny = (q / per) * rate;
+  return '¥' + cny.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+}
 function dash(v) {
   return (v === undefined || v === null || v === '') ? '-' : v;
 }
@@ -232,6 +370,124 @@ function fmtFrtMs(ms) {
 function fmtRate(n, unit) {
   if (!n) return '0 ' + unit;
   return fmtCompactNum(n) + ' ' + unit;
+}
+
+// ---- 耗时颜色分级（对齐主站 new-api 阈值）----
+// 纯时长分级（秒）：<10s 绿 / <30s 黄 / 否则红。
+function timeColorClass(sec) {
+  sec = Number(sec) || 0;
+  if (sec <= 0) return '';
+  if (sec < 10) return 'is-good';
+  if (sec < 30) return 'is-warn';
+  return 'is-bad';
+}
+// 首字延迟分级（秒）：<5s 绿 / <10s 黄 / 否则红。frt 原始单位毫秒，调用前需除 1000。
+function frtColorClass(sec) {
+  sec = Number(sec) || 0;
+  if (sec <= 0) return '';
+  if (sec < 5) return 'is-good';
+  if (sec < 10) return 'is-warn';
+  return 'is-bad';
+}
+// setColor：把分级 class 应用到卡片值元素，先清旧色再加新色。
+function setColor(el, cls) {
+  if (!el) return;
+  el.classList.remove('is-good', 'is-warn', 'is-bad');
+  if (cls) el.classList.add(cls);
+}
+
+// ============ 列表单元格彩色渲染（对齐 new-api：徽标 + 分级配色）============
+// 渠道调色板：用渠道 id 取模选色，同一渠道恒定同色，便于肉眼归组。对齐主站 colors。
+const CHANNEL_COLORS = ['amber','blue','cyan','green','indigo','lime','orange','pink','purple','teal','violet'];
+// renderChannelTag：列表只显示渠道号（channel_id），全名走 title 悬浮提示（长名不撑破表格）。
+// 无 channel_id 时退回显示名或 '-'。
+function renderChannelTag(row) {
+  const id = row.channel_id;
+  const name = row.channel_name || '';
+  if (id === undefined || id === null || id === '' || Number(id) === 0) {
+    return name ? `<span title="${esc(name)}">${esc(truncate(name, 12))}</span>` : '-';
+  }
+  const color = CHANNEL_COLORS[Number(id) % CHANNEL_COLORS.length];
+  const tip = name ? `${name}（#${id}）` : `渠道 #${id}`;
+  return `<span class="ops-tag ops-tag-c-${color} ops-has-tip" data-tip="${esc(tip)}">${esc(String(id))}</span>`;
+}
+// renderTypeTag：日志类型徽标。type：1充值 2消费 3管理 4系统 5错误…按语义配色。
+function renderTypeTag(row) {
+  const label = row.type_name || '-';
+  if (label === '-') return '-';
+  const cls = { 1:'ops-tag-blue', 2:'ops-tag-green', 3:'ops-tag-violet', 4:'ops-tag-gray', 5:'ops-tag-red' }[Number(row.type)] || 'ops-tag-gray';
+  return `<span class="ops-tag ${cls}">${esc(label)}</span>`;
+}
+// renderStreamTag：流式与否，绿/灰徽标替代裸符号。
+function renderStreamTag(v) {
+  return v
+    ? `<span class="ops-tag ops-tag-green">流式</span>`
+    : `<span class="ops-tag ops-tag-gray">非流</span>`;
+}
+// renderTimeCell：总耗时 + 首字耗时双行。总耗时来自 use_time（秒）；
+// 首字取自 parsed_other.frt（毫秒，除 1000 转秒）。各自按阈值着色，缺失显 '-'。
+function renderTimeCell(row) {
+  const sec = Number(row.use_time) || 0;
+  const total = sec > 0
+    ? `<span class="ops-tag ${timeTagClass(sec)}" title="总耗时">${sec.toFixed(1)}s</span>`
+    : `<span class="ops-time-dash">-</span>`;
+  const frtMs = Number(row.parsed_other && row.parsed_other.frt) || 0;
+  const frtSec = frtMs / 1000;
+  const frt = frtMs > 0
+    ? `<span class="ops-tag ${frtTagClass(frtSec)}" title="首字耗时">${frtSec.toFixed(1)}s</span>`
+    : '';
+  return `<div class="ops-time-cell"><span class="ops-time-line"><i>总</i>${total}</span>` +
+    (frt ? `<span class="ops-time-line"><i>首字</i>${frt}</span>` : '') + `</div>`;
+}
+// 徽标版分级配色（复用卡片阈值：总耗时 <10/<30；首字 <5/<10，单位秒）。
+function timeTagClass(sec) {
+  const c = timeColorClass(sec);
+  return c === 'is-good' ? 'ops-tag-green' : c === 'is-warn' ? 'ops-tag-amber' : 'ops-tag-red';
+}
+function frtTagClass(sec) {
+  const c = frtColorClass(sec);
+  return c === 'is-good' ? 'ops-tag-green' : c === 'is-warn' ? 'ops-tag-amber' : 'ops-tag-red';
+}
+// renderQuotaCell：额度 + 人民币双行。人民币配置缺失时不显示第二行（不猜汇率）。
+function renderQuotaCell(v) {
+  const q = Number(v) || 0;
+  const top = q > 0 ? esc(fmtQuota(q)) : '<span class="ops-time-dash">-</span>';
+  const cny = fmtQuotaCNY(q);
+  const sub = (cny && cny !== '-') ? `<span class="ops-quota-cny">${esc(cny)}</span>` : '';
+  return `<div class="ops-quota-cell"><span>${top}</span>${sub}</div>`;
+}
+
+// getCacheTokens：从 parsed_other 归集缓存用量。缓存创建（写）可能拆成 5m/1h，取和。
+// 对齐主站 getPromptCacheSummary：cache_tokens=命中读取，cache_creation_tokens*=创建写入。
+function getCacheTokens(po) {
+  if (!po || typeof po !== 'object') return { read: 0, write: 0 };
+  const read = Number(po.cache_tokens) || 0;
+  const c = Number(po.cache_creation_tokens) || 0;
+  const c5 = Number(po.cache_creation_tokens_5m) || 0;
+  const c1 = Number(po.cache_creation_tokens_1h) || 0;
+  const write = (c5 > 0 || c1 > 0) ? c5 + c1 : c;
+  return { read, write };
+}
+// renderTokensCell：Token 列多值错落展示。
+// 主行：入 → 出（主色）；副行：缓存创建/读取（仅 >0 出现，弱化小徽标）。
+// 全 0 时显 '-'。完整明细（含缓存拆分）在详情里展开。
+function renderTokensCell(row) {
+  const pin = Number(row.prompt_tokens) || 0;
+  const cout = Number(row.completion_tokens) || 0;
+  const { read, write } = getCacheTokens(row.parsed_other);
+  if (!pin && !cout && !read && !write) return '<span class="ops-time-dash">-</span>';
+  const main = `<span class="ops-tok-line">` +
+    `<span class="ops-tok-io" title="输入 tokens"><i>入</i>${esc(fmtCompactNum(pin))}</span>` +
+    `<span class="ops-tok-arrow">→</span>` +
+    `<span class="ops-tok-io" title="输出 tokens"><i>出</i>${esc(fmtCompactNum(cout))}</span>` +
+    `</span>`;
+  let cache = '';
+  if (write > 0 || read > 0) {
+    const w = write > 0 ? `<span class="ops-tok-cache is-write" title="缓存创建（写入）">写 ${esc(fmtCompactNum(write))}</span>` : '';
+    const r = read > 0 ? `<span class="ops-tok-cache is-read" title="缓存读取（命中）">读 ${esc(fmtCompactNum(read))}</span>` : '';
+    cache = `<span class="ops-tok-line ops-tok-cache-line">${w}${r}</span>`;
+  }
+  return `<div class="ops-tok-cell">${main}${cache}</div>`;
 }
 
 async function loadStations() {
@@ -282,9 +538,13 @@ function buildParams() {
     ['f-token', 'token_name'], ['f-group', 'group'], ['f-reqid', 'request_id'],
     ['f-upreqid', 'upstream_request_id'], ['f-stream', 'stream_status'],
   ];
+  // 主站 /api/log/ 对 username/model_name 走 LIKE 模糊（值含 % 时），其余字段精确匹配。
+  // 用户名/模型名自动包 % 实现无感模糊；用户已手写 % 则尊重其原样，不二次包裹。
+  const fuzzyKeys = new Set(['username', 'model_name']);
   fields.forEach(([id, key]) => {
     const v = $('#' + id).value.trim();
-    if (v) p.set(key, v);
+    if (!v) return;
+    p.set(key, fuzzyKeys.has(key) && !v.includes('%') ? '%' + v + '%' : v);
   });
   p.set('p', String(curPage));
   p.set('page_size', String(curPageSize));
@@ -301,22 +561,71 @@ function renderTable(items) {
   OpsTable.render('#tableMount', {
     title: "日志列表",
     empty: "无数据",
+    rowKey: "id", // 启用整行点击：<tr> 带 data-row-key，下方事件委托打开详情
     columns: [
       { key: "created_at", title: "时间", render: (v) => `<span title="${esc(fmtTimeFull(v))}">${esc(fmtTimeShort(v))}</span>` },
-      { key: "type_name", title: "类型", render: (v) => esc(v || '-') },
-      { key: "channel_name", title: "渠道", render: (v, row) => esc(v || (row.channel_id ? String(row.channel_id) : '-')) },
+      { key: "type_name", title: "类型", render: (v, row) => renderTypeTag(row) },
+      { key: "channel_name", title: "渠道", render: (v, row) => renderChannelTag(row) },
       { key: "username", title: "用户", render: (v) => esc(v || '-') },
       { key: "token_name", title: "令牌", render: (v) => `<span title="${esc(v || '')}">${esc(truncate(v, 15) || '-')}</span>` },
-      { key: "model_name", title: "模型", render: (v) => `<span title="${esc(v || '')}">${esc(truncate(v, 20) || '-')}</span>` },
-      { key: "use_time", title: "耗时", render: (v) => esc(fmtUseTime(v)) },
-      { key: "is_stream", title: "流", render: (v) => v ? '✓' : '✗' },
-      { key: "prompt_tokens", title: "Tokens", render: (v, row) => esc(fmtTokens(v, row.completion_tokens)) },
-      { key: "quota", title: "额度", render: (v) => esc(fmtQuota(v)) },
-      { key: "id", title: "操作", render: (v) => `<button class="ops-btn ops-btn-sm" onclick="openDetail(${Number(v)})">详情</button>` },
+      { key: "model_name", title: "模型", render: (v) => v ? `<span class="ops-tag ops-tag-model" title="${esc(v)}">${esc(truncate(v, 20))}</span>` : '-' },
+      { key: "use_time", title: "耗时", render: (v, row) => renderTimeCell(row) },
+      { key: "is_stream", title: "流", render: (v) => renderStreamTag(v) },
+      { key: "prompt_tokens", title: "Tokens", render: (v, row) => renderTokensCell(row) },
+      { key: "quota", title: "额度", render: (v) => renderQuotaCell(v) },
+      { key: "id", title: "操作", render: (v) => `<button class="ops-btn ops-btn-sm" onclick="event.stopPropagation();openDetail(${Number(v)})">详情</button>` },
     ],
     rows: items || [],
   });
 }
+
+// 整行点击展开详情：事件委托绑在挂载容器上（renderTable 每次重建表格 DOM，委托只绑一次）。
+// 选中文本时不触发，避免误开；点击"详情"按钮由按钮自身 stopPropagation 处理。
+$('#tableMount').addEventListener('click', (e) => {
+  const tr = e.target.closest('tr.ops-row-click');
+  if (!tr) return;
+  const sel = window.getSelection && window.getSelection();
+  if (sel && String(sel).length > 0) return; // 正在选中文本，不当作点击
+  const id = Number(tr.dataset.rowKey);
+  if (id) openDetail(id);
+});
+
+// ---- 悬浮气泡（渠道全名等）----
+// 全局委托：任意带 .ops-has-tip[data-tip] 的元素悬停时显示气泡，定位在目标正上方。
+// 用 fixed 定位避免被表格/面板 overflow 裁剪；随滚动/离开即时隐藏。
+(function () {
+  const bubble = $('#tipBubble');
+  let curTarget = null;
+  function place(el) {
+    const tip = el.getAttribute('data-tip');
+    if (!tip) return;
+    bubble.textContent = tip;
+    bubble.classList.add('show');
+    const r = el.getBoundingClientRect();
+    const bw = bubble.offsetWidth, bh = bubble.offsetHeight;
+    let left = r.left + r.width / 2 - bw / 2;
+    let top = r.top - bh - 8;
+    // 视口边界收拢，箭头跟随目标中心
+    const pad = 6;
+    const clamped = Math.max(pad, Math.min(left, window.innerWidth - bw - pad));
+    const arrow = (r.left + r.width / 2) - clamped;
+    bubble.style.setProperty('--tip-arrow', arrow + 'px');
+    bubble.style.left = clamped + 'px';
+    // 上方空间不足则翻到下方（隐藏箭头以免错位）
+    if (top < pad) top = r.bottom + 8;
+    bubble.style.top = top + 'px';
+  }
+  function hide() { bubble.classList.remove('show'); curTarget = null; }
+  document.addEventListener('mouseover', (e) => {
+    const el = e.target.closest && e.target.closest('.ops-has-tip[data-tip]');
+    if (el && el !== curTarget) { curTarget = el; place(el); }
+  });
+  document.addEventListener('mouseout', (e) => {
+    const el = e.target.closest && e.target.closest('.ops-has-tip[data-tip]');
+    if (el && el === curTarget) hide();
+  });
+  window.addEventListener('scroll', hide, true);
+})();
 
 // ---- 统计概览卡片 ----
 function statPill(label, val, cls) {
@@ -361,13 +670,17 @@ function renderStats(st) {
     statPill('失败', st.failed_count, 'is-red') +
     statPill('未知', st.unknown_count, 'is-gray');
 
+  // 耗时：均值着色（<10s绿/<30s黄/否则红），min/max 与 P 系列不着色以免视觉噪声。
   $('#st-usetime-avg').textContent = fmtSecAvg(st.use_time_avg);
+  setColor($('#st-usetime-avg'), timeColorClass(st.use_time_avg));
   $('#st-usetime-minmax').innerHTML =
     `<span>最小 ${esc(fmtSecAvg(st.use_time_min))}</span><span>最大 ${esc(fmtSecAvg(st.use_time_max))}</span>`;
   $('#st-usetime-pct').textContent =
     `P50 ${fmtSecAvg(st.use_time_p50)} · P95 ${fmtSecAvg(st.use_time_p95)} · P99 ${fmtSecAvg(st.use_time_p99)}`;
 
+  // 首字：frt 系列单位毫秒，着色阈值按秒（<5s绿/<10s黄/否则红）。
   $('#st-frt-avg').textContent = fmtFrtMs(st.frt_avg);
+  setColor($('#st-frt-avg'), frtColorClass((Number(st.frt_avg) || 0) / 1000));
   $('#st-frt-minmax').innerHTML =
     `<span>最小 ${esc(fmtFrtMs(st.frt_min))}</span><span>最大 ${esc(fmtFrtMs(st.frt_max))}</span>`;
   $('#st-frt-pct').textContent =
@@ -379,13 +692,53 @@ function renderStats(st) {
   renderErrorCodes(st.error_codes);
 }
 
+// renderStatsApprox：上游 stat 失败时的降级。用当前页 items 粗算计数类（总数/成功/失败/未知），
+// 并标注"近似"。耗时/首字 P 系列/RPM/TPM 依赖全量样本，分页数据算不准，一律显示 '-'。
+function renderStatsApprox(items) {
+  items = items || [];
+  let ok = 0, fail = 0, unknown = 0;
+  for (const it of items) {
+    // 与详情/表格一致的成功判定：type=2(消费) 视为成功记录，其余按有无错误内容粗分。
+    const code = statusCodeOf(it);
+    if (code === 'success') ok++;
+    else if (code === 'fail') fail++;
+    else unknown++;
+  }
+  const approxTag = '<span class="ops-stat-approx" title="上游统计接口不可用，此为当前页数据的近似值">近似</span>';
+  $('#st-total').innerHTML = fmtCount(items.length) + approxTag;
+  $('#st-total-sub').innerHTML =
+    statPill('成功', ok, 'is-green') +
+    statPill('失败', fail, 'is-red') +
+    statPill('未知', unknown, 'is-gray');
+
+  // 无法近似的字段全部 '-' 并清色。
+  $('#st-usetime-avg').textContent = '-'; setColor($('#st-usetime-avg'), '');
+  $('#st-usetime-minmax').innerHTML = '';
+  $('#st-usetime-pct').textContent = '';
+  $('#st-frt-avg').textContent = '-'; setColor($('#st-frt-avg'), '');
+  $('#st-frt-minmax').innerHTML = '';
+  $('#st-frt-pct').textContent = '';
+  $('#st-rpmtpm').textContent = '-';
+  renderErrorCodes([]);
+}
+
+// statusCodeOf：从单条日志粗判成功/失败/未知，用于计数兜底。
+// 优先看 parsed_other/other 的 error 标记；无标记的消费日志(type=2)视为成功。
+function statusCodeOf(it) {
+  const other = it.parsed_other || {};
+  if (other && (other.error || other.is_error || other.frt_error)) return 'fail';
+  if (it.type === 2) return 'success';
+  if (Number(it.completion_tokens) > 0 || Number(it.quota) > 0) return 'success';
+  return 'unknown';
+}
+
 function resetStats() {
   $('#st-total').textContent = '-';
   $('#st-total-sub').innerHTML = '';
-  $('#st-usetime-avg').textContent = '-';
+  $('#st-usetime-avg').textContent = '-'; setColor($('#st-usetime-avg'), '');
   $('#st-usetime-minmax').innerHTML = '';
   $('#st-usetime-pct').textContent = '';
-  $('#st-frt-avg').textContent = '-';
+  $('#st-frt-avg').textContent = '-'; setColor($('#st-frt-avg'), '');
   $('#st-frt-minmax').innerHTML = '';
   $('#st-frt-pct').textContent = '';
   $('#st-rpmtpm').textContent = '-';
@@ -393,79 +746,232 @@ function resetStats() {
 }
 
 // ---- 详情滑窗 ----
-function detailRow(k, v) {
-  return `<div class="ops-detail-row"><span class="ops-detail-k">${esc(k)}</span><span class="ops-detail-v">${esc(dash(v))}</span></div>`;
+// 设计原则：详情是最完整视图，展示全部字段（哪怕表格行已显示过）；
+// 数值字段人性化（额度/耗时/tokens/时间），倍率与管理员信息结构化，
+// 原始 content/other 折叠隐藏，需要时点开备查，不默认糊一大坨 JSON。
+
+// detailRow：普通键值行。valHTML=true 时 v 已是安全 HTML，不再 esc。
+function detailRow(k, v, valHTML) {
+  const val = valHTML ? v : esc(dash(v));
+  return `<div class="ops-detail-row"><span class="ops-detail-k">${esc(k)}</span><span class="ops-detail-v">${val}</span></div>`;
+}
+// detailRowCopy：值旁带复制按钮的键值行。用于 request_id 等需要快速拷贝的标识。
+// 值为空时退化为普通行（无按钮）。原始值存 data-copy，避免 esc/截断影响复制内容。
+function detailRowCopy(k, v) {
+  const raw = (v === undefined || v === null) ? '' : String(v);
+  if (!raw) return detailRow(k, v);
+  return `<div class="ops-detail-row"><span class="ops-detail-k">${esc(k)}</span>` +
+    `<span class="ops-detail-v has-copy"><span>${esc(raw)}</span>` +
+    `<button type="button" class="ops-copy-btn" data-copy="${esc(raw)}" onclick="copyFromBtn(this)">复制</button>` +
+    `</span></div>`;
+}
+// copyFromBtn：从按钮 data-copy 读原始文本写入剪贴板，短暂反馈“已复制”。
+// navigator.clipboard 在非安全上下文/旧浏览器可能不可用，降级到 execCommand。
+function copyFromBtn(btn) {
+  const text = btn.getAttribute('data-copy') || '';
+  const done = () => {
+    const old = btn.textContent;
+    btn.textContent = '已复制'; btn.classList.add('copied');
+    setTimeout(() => { btn.textContent = old; btn.classList.remove('copied'); }, 1200);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+function fallbackCopy(text, done) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); document.body.removeChild(ta); done();
+  } catch (e) { /* 复制失败静默 */ }
+}
+// detailRowKey：重点键值行（值放大加重），用于额度/耗时/Token 等关键指标。valHTML 同 detailRow。
+function detailRowKey(k, v, valHTML) {
+  const val = valHTML ? v : esc(dash(v));
+  return `<div class="ops-detail-row is-key"><span class="ops-detail-k">${esc(k)}</span><span class="ops-detail-v">${val}</span></div>`;
+}
+// 布尔/枚举徽标
+function kvTag(text, cls) {
+  return `<span class="ops-kv-tag ${cls || ''}">${esc(text)}</span>`;
+}
+// 倍率类数值：去掉浮点尾噪，缺失兜底 '-'
+function fmtRatio(v) {
+  if (v === undefined || v === null || v === '') return '-';
+  const n = Number(v);
+  if (Number.isNaN(n)) return String(v);
+  return String(Math.round(n * 1e6) / 1e6);
 }
 
 function buildBaseCard(row) {
+  const channel = row.channel_name
+    ? `${row.channel_name}${row.channel_id ? ' (#' + row.channel_id + ')' : ''}`
+    : (row.channel_id ? '#' + row.channel_id : '');
+  const token = row.token_name
+    ? `${row.token_name}${row.token_id ? ' (#' + row.token_id + ')' : ''}`
+    : (row.token_id ? '#' + row.token_id : '');
   return `<div class="ops-card ops-detail-card">
     <div class="ops-detail-card-title">基础信息</div>
+    ${detailRow('日志 ID', row.id)}
     ${detailRow('时间', fmtTimeFull(row.created_at))}
     ${detailRow('类型', row.type_name)}
     ${detailRow('用户', row.username)}
-    ${detailRow('令牌', row.token_name)}
+    ${detailRow('令牌', token)}
     ${detailRow('模型', row.model_name)}
-    ${detailRow('渠道', row.channel_name || (row.channel_id ? String(row.channel_id) : ''))}
+    ${detailRow('渠道', channel)}
     ${detailRow('分组', row.group)}
     ${detailRow('IP', row.ip)}
-    ${detailRow('request_id', row.request_id)}
-    ${detailRow('upstream_request_id', row.upstream_request_id)}
   </div>`;
 }
 
 function buildBillingCard(row) {
+  const q = Number(row.quota) || 0;
+  const cny = fmtQuotaCNY(q);
+  // 额度：主值高亮 + 同行附人民币，一眼看到花了多少
+  const quotaHTML = q > 0
+    ? `<span class="hl-quota">${esc(fmtQuota(q))}</span>` + (cny && cny !== '-' ? `<span class="hl-cny">${esc(cny)}</span>` : '')
+    : `<span class="hl-muted">-</span>`;
+  // 耗时：总 + 首字，各自着色徽标
+  const sec = Number(row.use_time) || 0;
+  const frtMs = Number(row.parsed_other && row.parsed_other.frt) || 0;
+  let timeHTML = sec > 0
+    ? `<span class="ops-tag ${timeTagClass(sec)}">${sec.toFixed(1)}s</span> <span class="hl-muted">总</span>`
+    : `<span class="hl-muted">-</span>`;
+  if (frtMs > 0) {
+    const fs = frtMs / 1000;
+    timeHTML += ` &nbsp; <span class="ops-tag ${frtTagClass(fs)}">${fs.toFixed(1)}s</span> <span class="hl-muted">首字</span>`;
+  }
   return `<div class="ops-card ops-detail-card">
-    <div class="ops-detail-card-title">计费信息</div>
-    ${detailRow('额度', fmtQuota(row.quota))}
-    ${detailRow('prompt_tokens', row.prompt_tokens)}
-    ${detailRow('completion_tokens', row.completion_tokens)}
-    ${detailRow('耗时', fmtUseTime(row.use_time))}
-    ${detailRow('流式', row.is_stream ? '是' : '否')}
+    <div class="ops-detail-card-title">计费与性能</div>
+    ${detailRowKey('额度', quotaHTML, true)}
+    ${detailRowKey('耗时', timeHTML, true)}
+    ${detailRow('流式', kvTag(row.is_stream ? '流式' : '非流', row.is_stream ? 'on' : 'off'), true)}
   </div>`;
 }
 
+// Token 明细卡：入/出/总为重点行，缓存创建/读取按需出现，结构化独立分区。
+function buildTokensCard(row) {
+  const pin = Number(row.prompt_tokens) || 0;
+  const cout = Number(row.completion_tokens) || 0;
+  const total = pin + cout;
+  const { read, write } = getCacheTokens(row.parsed_other);
+  const ioHTML = `<span class="ops-tok-io"><i>入</i>${esc(fmtCount(pin))}</span>` +
+    ` <span class="ops-tok-arrow">→</span> ` +
+    `<span class="ops-tok-io"><i>出</i>${esc(fmtCount(cout))}</span>` +
+    ` &nbsp;<span class="hl-muted">共 ${esc(fmtCount(total))}</span>`;
+  let rows = detailRowKey('输入 / 输出', ioHTML, true);
+  if (write > 0) rows += detailRow('缓存创建（写入）', `<span class="ops-tok-cache is-write">${esc(fmtCount(write))}</span>`, true);
+  if (read > 0)  rows += detailRow('缓存读取（命中）', `<span class="ops-tok-cache is-read">${esc(fmtCount(read))}</span>`, true);
+  return `<div class="ops-card ops-detail-card">
+    <div class="ops-detail-card-title">Token 用量</div>
+    ${rows}
+  </div>`;
+}
+
+function buildIdsCard(row) {
+  const has = row.request_id || row.upstream_request_id;
+  if (!has) return '';
+  return `<div class="ops-card ops-detail-card full">
+    <div class="ops-detail-card-title">请求标识</div>
+    ${detailRowCopy('request_id', row.request_id)}
+    ${detailRowCopy('upstream_request_id', row.upstream_request_id)}
+  </div>`;
+}
+
+// 倍率与价格：只展示 parsed_other 里实际存在的键，缺则省略该行。
 function buildRatioCard(po) {
-  if (!po) {
-    return `<div class="ops-card ops-detail-card">
-      <div class="ops-detail-card-title">倍率与价格</div>
-      <div class="ops-detail-empty">无数据</div>
-    </div>`;
+  if (!po) return '';
+  const map = [
+    ['model_ratio', '模型倍率', v => fmtRatio(v)],
+    ['completion_ratio', '补全倍率', v => fmtRatio(v)],
+    ['group_ratio', '分组倍率', v => fmtRatio(v)],
+    ['user_group_ratio', '用户分组倍率', v => fmtRatio(v)],
+    ['model_price', '模型价格', v => fmtRatio(v)],
+    ['cache_ratio', '缓存倍率', v => fmtRatio(v)],
+    ['reasoning_effort', '推理力度', v => v],
+  ];
+  let rows = '';
+  for (const [k, label, fmt] of map) {
+    if (po[k] !== undefined && po[k] !== null && po[k] !== '') {
+      rows += detailRow(label, fmt(po[k]));
+    }
   }
-  let rows = detailRow('model_ratio', po.model_ratio) + detailRow('group_ratio', po.group_ratio) +
-    detailRow('completion_ratio', po.completion_ratio) + detailRow('cache_tokens', po.cache_tokens) +
-    detailRow('cache_ratio', po.cache_ratio) + detailRow('model_price', po.model_price) +
-    detailRow('user_group_ratio', po.user_group_ratio) + detailRow('首字(ms)', po.frt);
   if (po.is_model_mapped) {
     rows += detailRow('映射后模型', po.upstream_model_name);
   }
-  return `<div class="ops-card ops-detail-card">
+  if (po.billing_mode) {
+    rows += detailRow('计费模式', po.billing_mode);
+  }
+  if (!rows) return '';
+  return `<div class="ops-card ops-detail-card full">
     <div class="ops-detail-card-title">倍率与价格</div>
     ${rows}
   </div>`;
 }
 
 function buildAdminCard(po) {
-  const hasAdmin = po && (po.admin_info || (po.use_channel && po.use_channel.length));
-  if (!hasAdmin) return '';
-  // useChannel 交给 detailRow 统一 esc()，此处不预转义，避免二次转义。
-  const useChannel = (po.use_channel || []).join(', ');
-  let adminInfoText = '';
-  try {
-    adminInfoText = po.admin_info ? JSON.stringify(po.admin_info) : '';
-  } catch (e) { adminInfoText = ''; }
-  return `<div class="ops-card ops-detail-card">
+  const ai = po && po.admin_info;
+  if (!ai) return '';
+  const useChannel = Array.isArray(ai.use_channel) ? ai.use_channel.filter(Boolean) : [];
+  let rows = '';
+  if (useChannel.length) {
+    rows += detailRow('实际渠道链', useChannel.map(c => kvTag(String(c))).join(' '), true);
+  }
+  if (ai.is_multi_key) {
+    rows += detailRow('多 Key', kvTag('是 · index ' + dash(ai.multi_key_index), 'on'), true);
+  }
+  if (ai.local_count_tokens) {
+    rows += detailRow('本地计 token', kvTag('是', 'on'), true);
+  }
+  // 其余未识别的 admin_info 键，统一以 KV 罗列，保证"最完整"
+  const known = { use_channel: 1, is_multi_key: 1, multi_key_index: 1, local_count_tokens: 1 };
+  for (const k of Object.keys(ai)) {
+    if (known[k]) continue;
+    const v = ai[k];
+    rows += detailRow(k, (typeof v === 'object') ? JSON.stringify(v) : v);
+  }
+  if (!rows) return '';
+  return `<div class="ops-card ops-detail-card full">
     <div class="ops-detail-card-title">管理员信息</div>
-    ${detailRow('实际渠道', useChannel)}
-    <div class="ops-detail-row"><span class="ops-detail-k">admin_info</span></div>
-    <div class="ops-detail-pre">${esc(dash(adminInfoText))}</div>
+    ${rows}
   </div>`;
 }
 
-function buildPreCard(title, text) {
-  return `<div class="ops-card ops-detail-card">
-    <div class="ops-detail-card-title">${esc(title)}</div>
-    <div class="ops-detail-pre">${esc(text || '（空）')}</div>
+// parsed_other 里未被上面卡片消费的剩余键，兜底成 KV，确保详情不漏任何字段。
+function buildOtherRestCard(po) {
+  if (!po) return '';
+  const consumed = {
+    model_ratio: 1, completion_ratio: 1, group_ratio: 1, user_group_ratio: 1,
+    model_price: 1, cache_tokens: 1, cache_ratio: 1, frt: 1, reasoning_effort: 1,
+    is_model_mapped: 1, upstream_model_name: 1, billing_mode: 1, admin_info: 1,
+  };
+  let rows = '';
+  for (const k of Object.keys(po)) {
+    if (consumed[k]) continue;
+    const v = po[k];
+    rows += detailRow(k, (typeof v === 'object') ? JSON.stringify(v) : v);
+  }
+  if (!rows) return '';
+  return `<div class="ops-card ops-detail-card full">
+    <div class="ops-detail-card-title">其他信息</div>
+    ${rows}
   </div>`;
+}
+
+// 可折叠原文：JSON 尝试美化缩进，非 JSON 原样。默认收起。
+function buildRawCard(title, text) {
+  const raw = text == null ? '' : String(text);
+  let pretty = raw;
+  const trimmed = raw.trim();
+  if (trimmed && (trimmed[0] === '{' || trimmed[0] === '[')) {
+    try { pretty = JSON.stringify(JSON.parse(trimmed), null, 2); } catch (e) { pretty = raw; }
+  }
+  return `<details class="ops-card ops-detail-card full ops-collapse">
+    <summary>${esc(title)}</summary>
+    <div class="ops-collapse-body"><div class="ops-detail-pre">${esc(pretty || '（空）')}</div></div>
+  </details>`;
 }
 
 function openDetail(id) {
@@ -473,12 +979,13 @@ function openDetail(id) {
   if (!row) return;
   const po = row.parsed_other || null;
   const cards = [
-    buildBaseCard(row),
-    buildBillingCard(row),
+    `<div class="ops-detail-grid">${buildBaseCard(row)}${buildBillingCard(row)}${buildTokensCard(row)}</div>`,
+    buildIdsCard(row),
     buildRatioCard(po),
     buildAdminCard(po),
-    buildPreCard('原始 content', row.content),
-    buildPreCard('原始 other', row.other),
+    buildOtherRestCard(po),
+    buildRawCard('原始 content', row.content),
+    buildRawCard('原始 other', row.other),
   ].filter(Boolean);
   $('#detailBody').innerHTML = cards.join('');
   const overlay = $('#detailDrawer');
@@ -506,26 +1013,71 @@ async function fetchJSON(url) {
   return j;
 }
 
+// 下拉候选跨查询累积去重：当前结果页能看到的用户名/模型/令牌/分组填入对应 datalist，
+// 供「手输 + 下拉选」二合一。累积集避免翻页/换条件时已见候选丢失。
+const dlSets = { username: new Set(), model_name: new Set(), token_name: new Set(), group: new Set() };
+function refreshDatalists(items) {
+  const map = { username: 'dl-username', model_name: 'dl-model', token_name: 'dl-token', group: 'dl-group' };
+  let changed = false;
+  (items || []).forEach(row => {
+    Object.keys(dlSets).forEach(field => {
+      const val = row[field];
+      if (val && !dlSets[field].has(val)) { dlSets[field].add(val); changed = true; }
+    });
+  });
+  if (!changed) return;
+  Object.keys(map).forEach(field => {
+    const el = $('#' + map[field]);
+    if (!el) return;
+    el.innerHTML = Array.from(dlSets[field]).sort()
+      .map(v => `<option value="${esc(v)}"></option>`).join('');
+  });
+}
+
 // load：query（日志表）与 stat（统计卡片）并发请求，两个 URL 共用同一份 params
 // （stat 端点忽略 p/page_size，多传无妨）。用 Promise.allSettled 让二者互不阻断：
 // stat 失败只降级卡片显示，绝不影响表格渲染；query 失败才是真正的查询失败。
+// loadCurrency：按当前 station 拉主站计费配置，供额度→人民币换算。
+// 失败静默（人民币列显示 '-'），不阻塞主查询。
+async function loadCurrency(station) {
+  if (!station) { curCurrency = { quota_per_unit: 0, usd_exchange_rate: 0 }; return; }
+  try {
+    const j = await fetchJSON('/f/logaggr/api/currency?station=' + encodeURIComponent(station));
+    curCurrency = {
+      quota_per_unit: Number(j.quota_per_unit) || 0,
+      usd_exchange_rate: Number(j.usd_exchange_rate) || 0,
+    };
+  } catch (e) {
+    curCurrency = { quota_per_unit: 0, usd_exchange_rate: 0 };
+  }
+}
+
 async function load() {
   setMsg('加载中…', false);
   const params = buildParams();
+  const station = $('#station') ? $('#station').value : '';
   const [queryRes, statRes] = await Promise.allSettled([
     fetchJSON('/f/logaggr/api/query?' + params.toString()),
     fetchJSON('/f/logaggr/api/stat?' + params.toString()),
+    loadCurrency(station),
   ]);
+
+  const queryItems = (queryRes.status === 'fulfilled' && queryRes.value.items) || [];
 
   if (statRes.status === 'fulfilled') {
     renderStats(statRes.value);
+  } else if (queryItems.length) {
+    // 上游 stat 不可用但有本页数据：计数类降级为当前页近似值，其余显示 '-'。
+    renderStatsApprox(queryItems);
   } else {
     resetStats();
   }
 
   if (queryRes.status === 'fulfilled') {
     curTotal = queryRes.value.total || 0;
-    renderTable(queryRes.value.items || []);
+    const items = queryRes.value.items || [];
+    renderTable(items);
+    refreshDatalists(items);
     updatePager();
     setMsg('', false);
   } else {

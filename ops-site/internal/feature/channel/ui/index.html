@@ -8,16 +8,17 @@
 </head>
 <body class="ops-shell">
 <main class="ops-main">
-  <div class="ops-page-sub">当前主站：<span id="stationName" style="font-weight:600;color:#2563eb"></span> · 错误数来自 <code>logs (type=5)</code> 按渠道聚合</div>
+  <div class="ops-page-sub">当前主站：<span id="stationName" style="font-weight:600;color:#2563eb"></span> · 请求统计来自 <code>logs</code> 按渠道聚合（成功 type=2 / 错误 type=5）</div>
 
   <div class="ops-stats-grid">
     <div class="ops-stat-card"><div class="ops-stat-label">渠道总数</div><div class="ops-stat-value" id="s-total">—</div></div>
     <div class="ops-stat-card"><div class="ops-stat-label">启用中</div><div class="ops-stat-value is-green" id="s-on">—</div></div>
     <div class="ops-stat-card"><div class="ops-stat-label">已禁用</div><div class="ops-stat-value is-red" id="s-off">—</div></div>
     <div class="ops-stat-card"><div class="ops-stat-label" id="s-err-label">错误总数</div><div class="ops-stat-value is-orange" id="s-err">—</div></div>
+    <div class="ops-stat-card"><div class="ops-stat-label" id="s-rate-label">整体错误率</div><div class="ops-stat-value" id="s-rate">—</div></div>
   </div>
 
-  <div class="ops-filter-bar">
+  <div class="ops-filter-bar ops-filter-compact">
     <span class="ops-field-label">站点</span>
     <select id="station"></select>
     <input class="ops-search" id="search" placeholder="搜索渠道名 / ID / 模型…">
@@ -27,16 +28,15 @@
       <button class="ops-tab" data-filter="disabled">已禁用</button>
       <button class="ops-tab" data-filter="error">有错误</button>
     </div>
-    <span id="msg" style="margin-left:auto"></span>
-  </div>
-
-  <div class="ops-filter-bar">
+    <span class="ops-field-label">分组</span>
+    <select id="groupSelect"><option value="all">全部分组</option></select>
     <span class="ops-field-label">类型</span>
     <div class="ops-tabs" id="typeTabs">
       <button class="ops-tab active" data-type="all">全部</button>
     </div>
     <div class="ops-win-bar">
-      <span class="win-label ops-field-label">错误统计窗口</span>
+      <span id="msg"></span>
+      <span class="win-label ops-field-label">统计窗口</span>
       <div class="ops-win-group" id="winGroup">
         <button class="ops-win-btn" data-win="1h">近1h</button>
         <button class="ops-win-btn active" data-win="3h">近3h</button>
@@ -76,11 +76,20 @@ const esc = OpsTable.esc;
 let allRows = [];            // 当前 station+window 拉到的全量渠道
 let curFilter = "enabled";   // all | enabled | disabled | error（默认只看启用中）
 let curType = "all";         // all | <type_name>（按渠道类型过滤）
+let curGroup = "all";        // all | <group>（按所属分组过滤）
 let curWindow = "3h";
 const WIN_LABEL = { "1h":"近1h", "3h":"近3h", "12h":"近12h", "24h":"近24h" };
 
 function errClass(n){ if(n===0)return"ops-err-0"; if(n<10)return"ops-err-low"; if(n<50)return"ops-err-mid"; return"ops-err-high"; }
+// rateClass 按错误率百分比分级配色：0=绿、<1%=低、<5%=中、否则高。
+function rateClass(p){ if(p<=0)return"ops-err-0"; if(p<1)return"ops-err-low"; if(p<5)return"ops-err-mid"; return"ops-err-high"; }
+// fmtRate 格式化错误率：-1（SQL 降级不可知）显示 —，否则带 % 一位小数。
+function fmtRate(p){ return p<0 ? "—" : p+"%"; }
+// fmtCount 格式化成功数：-1（降级不可知）显示 —，否则原值。
+function fmtCount(n){ return n<0 ? "—" : n; }
 function typeClass(name){ return TYPE_CLASS[name] || "ops-type-tag"; }
+// splitGroups 把主站逗号分隔的 group 串拆成去空的分组数组（如 "default,vip" → ["default","vip"]）。
+function splitGroups(g){ return String(g||"").split(",").map(s=>s.trim()).filter(Boolean); }
 
 function toast(text){
   const t = $('#toast'); t.textContent = text; t.classList.add('show');
@@ -109,11 +118,24 @@ function applyStats(){
   const on = allRows.filter(c=>c.status_raw===1).length;
   const off = total - on;
   const errSum = allRows.reduce((a,c)=>a+(c.error_count||0),0);
+  // 成功数为 -1 表 SQL 降级不可知；此时整体错误率无法计算，显示 —。
+  const okKnown = allRows.some(c=>c.success_count>=0);
+  const okSum = allRows.reduce((a,c)=>a+(c.success_count>0?c.success_count:0),0);
   $('#s-total').textContent = total;
   $('#s-on').textContent = on;
   $('#s-off').textContent = off;
   $('#s-err').textContent = errSum;
   $('#s-err-label').textContent = `错误总数（${WIN_LABEL[curWindow]}）`;
+  const rateEl = $('#s-rate');
+  if(!okKnown){
+    rateEl.textContent = "—"; rateEl.className = "ops-stat-value";
+  }else{
+    const denom = okSum + errSum;
+    const rate = denom>0 ? Math.round(errSum/denom*1000)/10 : 0;
+    rateEl.textContent = rate + "%";
+    rateEl.className = "ops-stat-value " + (rate<1?"is-green":rate<5?"is-orange":"is-red");
+  }
+  $('#s-rate-label').textContent = `整体错误率（${WIN_LABEL[curWindow]}）`;
 }
 
 function filtered(){
@@ -123,6 +145,7 @@ function filtered(){
     if(curFilter==="disabled" && c.status_raw===1) return false;
     if(curFilter==="error" && !(c.error_count>0)) return false;
     if(curType!=="all" && (c.type_name||"Unknown")!==curType) return false;
+    if(curGroup!=="all" && !splitGroups(c.group).includes(curGroup)) return false;
     if(kw){
       const hay = (String(c.id)+" "+(c.name||"")+" "+(c.models||"")).toLowerCase();
       if(!hay.includes(kw)) return false;
@@ -141,6 +164,19 @@ function buildTypeTabs(){
     + types.map(t=>`<button class="ops-tab${curType===t?" active":""}" data-type="${esc(t)}">${esc(t)}</button>`).join("");
 }
 
+// buildGroupSelect 按当前 station 拉到的渠道分组动态生成下拉选项（全部 + 去重分组）。
+// 一个渠道的 group 可能是逗号分隔的多值，故先拆分再汇总去重；station 切换后重建，尽量保留当前选中项。
+function buildGroupSelect(){
+  const set = new Set();
+  allRows.forEach(c=>splitGroups(c.group).forEach(g=>set.add(g)));
+  const groups = [...set].sort();
+  if(curGroup!=="all" && !groups.includes(curGroup)) curGroup = "all";
+  const sel = $('#groupSelect');
+  sel.innerHTML = `<option value="all">全部分组</option>`
+    + groups.map(g=>`<option value="${esc(g)}">${esc(g)}</option>`).join("");
+  sel.value = curGroup;
+}
+
 function renderTable(){
   const rows = filtered();
   const winLbl = WIN_LABEL[curWindow];
@@ -148,24 +184,41 @@ function renderTable(){
     title: "渠道列表",
     empty: allRows.length ? "无匹配渠道" : "该站点暂无渠道数据",
     columns: [
-      { key:"id", title:"ID" },
-      { key:"name", title:"渠道名", render:(v,c)=>{
+      { key:"id", title:"ID", width:"64px" },
+      { key:"name", title:"渠道名", maxWidth:"220px", className:"ops-cell-wrap", render:(v,c)=>{
           const auto = c.status_raw===3 ? `<span class="ops-auto-tag">自动降级</span>` : "";
           return `<strong>${esc(v)}</strong>${auto}`;
         }},
-      { key:"type_name", title:"类型", render:(v)=>`<span class="ops-type-tag ${typeClass(v)}">${esc(v)}</span>` },
-      { key:"status", title:"状态", render:(v)=>{
+      { key:"type_name", title:"类型", width:"110px", render:(v)=>`<span class="ops-type-tag ${typeClass(v)}">${esc(v)}</span>` },
+      { key:"group", title:"所属分组", maxWidth:"180px", className:"ops-cell-wrap", render:(v)=>{
+          const gs = splitGroups(v);
+          if(!gs.length) return `<span class="ops-badge ops-badge-gray">—</span>`;
+          // 一个分组一行，纵向堆叠，避免多分组横向撑破相邻列。
+          return `<span class="ops-group-stack">`
+            + gs.map(g=>`<span class="ops-badge ops-badge-gray">${esc(g)}</span>`).join("")
+            + `</span>`;
+        }},
+      { key:"status", title:"状态", width:"120px", render:(v)=>{
           const badge = BADGE_CLASS[v] || 'ops-badge-gray';
           const dotColor = v==='enabled' ? '#16a34a' : (v==='auto_disabled' ? '#ca8a04' : '#dc2626');
           return `<span class="ops-status-dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:${dotColor}"></span>`
             + `<span class="ops-badge ${badge}">${esc(STATUS_LABEL[v]||v)}</span>`;
         }},
-      { key:"error_count", title:`最近错误数 (${winLbl})`, render:(v)=>{
+      { key:"success_count", title:`成功数 (${winLbl})`, width:"96px", render:(v)=>{
+          const n = v==null?-1:v;
+          return `<span class="ops-count">${fmtCount(n)}</span>`;
+        }},
+      { key:"error_count", title:`错误数 (${winLbl})`, width:"96px", render:(v)=>{
           const n = v||0;
           return `<span class="ops-err-pill ${errClass(n)}">${n>0?'⚠ ':''}${n}</span>`;
         }},
-      { key:"priority", title:"优先级", render:(v)=>esc(v==null?0:v) },
-      { key:"id", title:"操作", render:(v,c)=>{
+      { key:"error_rate", title:`错误率 (${winLbl})`, width:"96px", render:(v)=>{
+          const p = v==null?-1:v;
+          if(p<0) return `<span class="ops-count">—</span>`;
+          return `<span class="ops-err-pill ${rateClass(p)}">${fmtRate(p)}</span>`;
+        }},
+      { key:"priority", title:"优先级", width:"72px", render:(v)=>esc(v==null?0:v) },
+      { key:"id", title:"操作", width:"88px", render:(v,c)=>{
           const op = c.status_raw===1
             ? `<button class="ops-btn-danger ops-btn-sm" onclick="askAction('disable',${c.id})">禁用</button>`
             : `<button class="ops-btn-primary ops-btn-sm" onclick="askAction('enable',${c.id})">恢复</button>`;
@@ -185,11 +238,14 @@ async function load(){
     allRows = await r.json();
     const degraded = r.headers.get('X-Ops-Degraded');
     buildTypeTabs();
+    buildGroupSelect();
     applyStats();
     renderTable();
-    setMsg(degraded ? '错误数暂不可用（上游拉取失败，显示为 0）' : '', !!degraded);
+    if(degraded==="success_count") setMsg('成功数/错误率暂不可用（SQL 聚合失败，错误数已降级为 REST 统计）', true);
+    else if(degraded==="error_count") setMsg('统计数据暂不可用（SQL 聚合和错误日志均拉取失败）', true);
+    else setMsg('', false);
   }catch(e){
-    allRows = []; buildTypeTabs(); applyStats(); renderTable();
+    allRows = []; buildTypeTabs(); buildGroupSelect(); applyStats(); renderTable();
     setMsg('错误：'+e.message, true);
   }
 }
@@ -230,6 +286,8 @@ async function doAction(){
 
 // —— 事件绑定 ——
 $('#station').onchange = ()=>{ syncStationName(); load(); };
+// 分组下拉：本地筛选，切换即刷新表格（无需重新请求上游）。
+$('#groupSelect').onchange = (e)=>{ curGroup = e.target.value; renderTable(); };
 $('#refresh').onclick = load;
 $('#search').oninput = ()=>renderTable();
 $('#m-confirm').onclick = doAction;

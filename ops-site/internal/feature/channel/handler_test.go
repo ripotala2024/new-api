@@ -16,7 +16,12 @@ type fakeUpstream struct {
 	channels   []upstream.ChannelRow
 	errLogs    []upstream.LogRow // ErrorLogList 返回的错误日志（后端按 channel_id 计数）
 	disableErr error
-	errLogErr  error // 非 nil 时 ErrorLogList 返回该错误（模拟 sql-exec 禁用/上游失败）
+	errLogErr  error // 非 nil 时 ErrorLogList 返回该错误（模拟上游失败）
+
+	// SQL 聚合（dashboard.rank_by_channel）返回值。sqlErr 非 nil 时模拟 sql-exec 禁用/失败，触发 REST 降级。
+	sqlRes upstream.SQLResult
+	sqlErr error
+
 	// 记录 ErrorLogList 最近一次入参，供断言窗口/上限。
 	logChannelID int
 	logStartSec  int64
@@ -24,7 +29,10 @@ type fakeUpstream struct {
 }
 
 func (f *fakeUpstream) SQLExec(context.Context, string, map[string]any) (upstream.SQLResult, error) {
-	return upstream.SQLResult{}, nil
+	if f.sqlErr != nil {
+		return upstream.SQLResult{}, f.sqlErr
+	}
+	return f.sqlRes, nil
 }
 func (f *fakeUpstream) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
 	return upstream.SQLResult{}, nil
@@ -43,17 +51,21 @@ func (f *fakeUpstream) ErrorLogList(_ context.Context, channelID int, startSec i
 	return f.errLogs, nil
 }
 
-// TestListAggregatesErrorCountFromLogs 验证错误数走官方 GET /api/log/?type=5
-// （ErrorLogList），后端按 channel_id 计数：channel 1 有 3 条错误、channel 2 有 1 条。
-func TestListAggregatesErrorCountFromLogs(t *testing.T) {
+// TestListAggregatesCountsViaSQL 验证成功数/错误数/错误率走 SQL 聚合模板
+// dashboard.rank_by_channel（出参 dim_id/dim_name/calls/quota/tokens/errors）：
+// channel 1 有 970 成功 + 30 错误（错误率 3.0%）、channel 2 有 200 成功 + 0 错误（0%）。
+func TestListAggregatesCountsViaSQL(t *testing.T) {
 	fu := &fakeUpstream{
 		channels: []upstream.ChannelRow{
-			{ID: 1, Name: "cn-gpt", Type: 1, Status: 1, BaseURL: "https://a", Models: "gpt-5.5"},
-			{ID: 2, Name: "cn-claude", Type: 14, Status: 2, BaseURL: "https://b", Models: "claude"},
+			{ID: 1, Name: "cn-gpt", Type: 1, Status: 1, BaseURL: "https://a", Models: "gpt-5.5", Group: "default,vip"},
+			{ID: 2, Name: "cn-claude", Type: 14, Status: 2, BaseURL: "https://b", Models: "claude", Group: "default"},
 		},
-		errLogs: []upstream.LogRow{
-			{ID: 1, ChannelID: 1}, {ID: 2, ChannelID: 1}, {ID: 3, ChannelID: 1},
-			{ID: 4, ChannelID: 2},
+		sqlRes: upstream.SQLResult{
+			Columns: []string{"dim_id", "dim_name", "calls", "quota", "tokens", "errors"},
+			Rows: [][]any{
+				{int64(1), "", int64(970), int64(0), int64(0), int64(30)},
+				{int64(2), "", int64(200), int64(0), int64(0), int64(0)},
+			},
 		},
 	}
 	h := New(func(string) upstream.Upstream { return fu })
@@ -71,59 +83,122 @@ func TestListAggregatesErrorCountFromLogs(t *testing.T) {
 	if len(views) != 2 {
 		t.Fatalf("want 2 views, got %d", len(views))
 	}
-	if views[0].ErrorCount != 3 {
-		t.Errorf("channel 1 error_count = %d, want 3", views[0].ErrorCount)
+	// channel 1：970 成功 + 30 错误 → 错误率 30/1000 = 3.0%
+	if views[0].SuccessCount != 970 || views[0].ErrorCount != 30 {
+		t.Errorf("channel 1 counts = %d/%d, want 970/30", views[0].SuccessCount, views[0].ErrorCount)
 	}
-	if views[1].ErrorCount != 1 {
-		t.Errorf("channel 2 error_count = %d, want 1", views[1].ErrorCount)
+	if views[0].ErrorRate != 3.0 {
+		t.Errorf("channel 1 error_rate = %v, want 3.0", views[0].ErrorRate)
 	}
-	if views[1].Status != "manually_disabled" {
-		t.Errorf("channel 2 status = %q, want manually_disabled", views[1].Status)
+	// channel 2：200 成功 + 0 错误 → 错误率 0%
+	if views[1].SuccessCount != 200 || views[1].ErrorCount != 0 {
+		t.Errorf("channel 2 counts = %d/%d, want 200/0", views[1].SuccessCount, views[1].ErrorCount)
 	}
-	// 错误日志拉取应 channelID=0（全站）、秒级 startSec>0、limit=errLogLimit。
-	if fu.logChannelID != 0 {
-		t.Errorf("ErrorLogList channelID = %d, want 0（全站）", fu.logChannelID)
+	if views[1].ErrorRate != 0 {
+		t.Errorf("channel 2 error_rate = %v, want 0", views[1].ErrorRate)
 	}
-	if fu.logStartSec <= 0 {
-		t.Errorf("ErrorLogList startSec = %d, want 秒级正值", fu.logStartSec)
+	// SQL 可用时不应触发降级头。
+	if got := rec.Header().Get("X-Ops-Degraded"); got != "" {
+		t.Errorf("X-Ops-Degraded = %q, want 空（SQL 可用）", got)
 	}
-	if fu.logLimit != errLogLimit {
-		t.Errorf("ErrorLogList limit = %d, want %d", fu.logLimit, errLogLimit)
+	// 分组应从上游透传，供前端分组下拉筛选。
+	if views[0].Group != "default,vip" || views[1].Group != "default" {
+		t.Errorf("group 透传错误: %q / %q", views[0].Group, views[1].Group)
 	}
 }
 
-// TestListDegradesWhenErrorLogFails 验证：错误日志拉取失败（如 SK 失效/上游超时）时，
-// 渠道列表仍正常返回（ErrorCount 归零），并通过 X-Ops-Degraded 头标记降级。
-func TestListDegradesWhenErrorLogFails(t *testing.T) {
+// TestListDegradesToRESTWhenSQLUnavailable 验证：SQL 聚合不可用（sql-exec 禁用/失败）时，
+// 降级到 REST 错误日志计数——错误数仍准确，成功数/错误率标记为 -1（未知），并带降级头。
+func TestListDegradesToRESTWhenSQLUnavailable(t *testing.T) {
 	fu := &fakeUpstream{
 		channels: []upstream.ChannelRow{
 			{ID: 1, Name: "cn-gpt", Type: 1, Status: 1, BaseURL: "https://a", Models: "gpt-5.5"},
 			{ID: 2, Name: "cn-claude", Type: 14, Status: 2, BaseURL: "https://b", Models: "claude"},
 		},
-		errLogErr: &upstream.UpstreamError{
-			Station: "local", Code: "401", Msg: "SK 失效",
-		},
+		sqlErr:  &upstream.UpstreamError{Station: "cn", Code: "403", Msg: "sql-exec 禁用"},
+		errLogs: []upstream.LogRow{{ID: 1, ChannelID: 1}, {ID: 2, ChannelID: 1}, {ID: 3, ChannelID: 1}, {ID: 4, ChannelID: 2}},
 	}
 	h := New(func(string) upstream.Upstream { return fu })
-	req := httptest.NewRequest(http.MethodGet, "/f/channel/api/list?station=local&window=3h", nil)
+	req := httptest.NewRequest(http.MethodGet, "/f/channel/api/list?station=cn&window=3h", nil)
 	rec := httptest.NewRecorder()
 	h.List(rec, req)
 
 	if rec.Code != http.StatusOK {
-		t.Fatalf("辅助错误数拉取失败不该让整页失败：code = %d, body = %s", rec.Code, rec.Body.String())
+		t.Fatalf("SQL 不可用不该让整页失败：code = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	var views []ChannelView
 	if err := json.Unmarshal(rec.Body.Bytes(), &views); err != nil {
 		t.Fatal(err)
 	}
 	if len(views) != 2 {
-		t.Fatalf("want 2 views（列表应正常返回）, got %d", len(views))
+		t.Fatalf("want 2 views, got %d", len(views))
 	}
-	if views[0].ErrorCount != 0 || views[1].ErrorCount != 0 {
-		t.Errorf("降级时 ErrorCount 应为 0, got %d/%d", views[0].ErrorCount, views[1].ErrorCount)
+	// 降级路径错误数仍准（REST 计数）：channel 1=3，channel 2=1。
+	if views[0].ErrorCount != 3 || views[1].ErrorCount != 1 {
+		t.Errorf("降级 error_count = %d/%d, want 3/1", views[0].ErrorCount, views[1].ErrorCount)
+	}
+	// 成功数/错误率不可知 → -1。
+	if views[0].SuccessCount != -1 || views[0].ErrorRate != -1 {
+		t.Errorf("降级 channel 1 success/rate = %d/%v, want -1/-1", views[0].SuccessCount, views[0].ErrorRate)
+	}
+	// 降级头应为 success_count（SQL 失败主标记）。
+	if got := rec.Header().Get("X-Ops-Degraded"); got != "success_count" {
+		t.Errorf("X-Ops-Degraded = %q, want success_count", got)
+	}
+	// 降级路径应实际走 REST 错误日志：channelID=0（全站）、秒级 startSec>0、limit=errLogLimit。
+	if fu.logChannelID != 0 || fu.logStartSec <= 0 || fu.logLimit != errLogLimit {
+		t.Errorf("ErrorLogList 入参错误: cid=%d start=%d limit=%d", fu.logChannelID, fu.logStartSec, fu.logLimit)
+	}
+}
+
+// TestListDegradesTwiceWhenBothFail 验证：SQL 与 REST 均失败时，页面仍返回（错误数为 0），
+// 且降级头升级为 error_count（REST 也拉取失败的最终标记）。
+func TestListDegradesTwiceWhenBothFail(t *testing.T) {
+	fu := &fakeUpstream{
+		channels:  []upstream.ChannelRow{{ID: 1, Name: "cn-gpt", Type: 1, Status: 1}},
+		sqlErr:    &upstream.UpstreamError{Station: "cn", Code: "403", Msg: "sql-exec 禁用"},
+		errLogErr: &upstream.UpstreamError{Station: "cn", Code: "401", Msg: "SK 失效"},
+	}
+	h := New(func(string) upstream.Upstream { return fu })
+	req := httptest.NewRequest(http.MethodGet, "/f/channel/api/list?station=cn&window=3h", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("双降级也不该整页失败：code = %d", rec.Code)
+	}
+	var views []ChannelView
+	if err := json.Unmarshal(rec.Body.Bytes(), &views); err != nil {
+		t.Fatal(err)
+	}
+	if len(views) != 1 || views[0].ErrorCount != 0 {
+		t.Fatalf("双降级 error_count 应为 0, views=%+v", views)
 	}
 	if got := rec.Header().Get("X-Ops-Degraded"); got != "error_count" {
-		t.Errorf("X-Ops-Degraded = %q, want error_count", got)
+		t.Errorf("X-Ops-Degraded = %q, want error_count（REST 也失败）", got)
+	}
+}
+
+// TestErrorRate 验证错误率百分比计算与边界：分母 0 归 0、保留一位小数。
+func TestErrorRate(t *testing.T) {
+	cases := []struct {
+		name            string
+		success, errors int64
+		want            float64
+	}{
+		{"零流量归零", 0, 0, 0},
+		{"全成功", 100, 0, 0},
+		{"全失败", 0, 5, 100},
+		{"半开", 50, 50, 50},
+		{"三成", 970, 30, 3.0},
+		{"一位小数四舍五入", 9967, 33, 0.3}, // 33/10000=0.33→0.3
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := errorRate(c.success, c.errors); got != c.want {
+				t.Errorf("errorRate(%d,%d) = %v, want %v", c.success, c.errors, got, c.want)
+			}
+		})
 	}
 }
 
@@ -165,8 +240,14 @@ func TestDisableUpstreamErrorPropagates(t *testing.T) {
 func (f *fakeUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
 	return upstream.SqlExecStatus{}, nil
 }
-func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error { return nil }
+func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error     { return nil }
 func (f *fakeUpstream) SetSqlExecWhitelist(context.Context, string) error { return nil }
 func (f *fakeUpstream) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
 	return nil, 0, nil
+}
+func (f *fakeUpstream) LogStat(context.Context, upstream.LogFilter) (upstream.LogStatData, error) {
+	return upstream.LogStatData{}, nil
+}
+func (f *fakeUpstream) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
+	return upstream.CurrencyConfig{}, nil
 }

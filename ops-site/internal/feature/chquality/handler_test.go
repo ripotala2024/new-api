@@ -160,8 +160,14 @@ func (f *fakeUp) DeleteLogs(context.Context, int64) (int64, error) { return 0, n
 func (f *fakeUp) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
 	return upstream.SqlExecStatus{}, nil
 }
-func (f *fakeUp) SetSqlExecEnabled(context.Context, bool) error { return nil }
+func (f *fakeUp) SetSqlExecEnabled(context.Context, bool) error     { return nil }
 func (f *fakeUp) SetSqlExecWhitelist(context.Context, string) error { return nil }
 func (f *fakeUp) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
 	return nil, 0, nil
+}
+func (f *fakeUp) LogStat(context.Context, upstream.LogFilter) (upstream.LogStatData, error) {
+	return upstream.LogStatData{}, nil
+}
+func (f *fakeUp) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
+	return upstream.CurrencyConfig{}, nil
 }

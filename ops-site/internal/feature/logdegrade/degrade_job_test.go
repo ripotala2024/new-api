@@ -202,8 +202,14 @@ func TestRunOnceCodeRegexWindowDisables(t *testing.T) {
 func (f *fakeUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
 	return upstream.SqlExecStatus{}, nil
 }
-func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error { return nil }
+func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error     { return nil }
 func (f *fakeUpstream) SetSqlExecWhitelist(context.Context, string) error { return nil }
 func (f *fakeUpstream) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
 	return nil, 0, nil
+}
+func (f *fakeUpstream) LogStat(context.Context, upstream.LogFilter) (upstream.LogStatData, error) {
+	return upstream.LogStatData{}, nil
+}
+func (f *fakeUpstream) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
+	return upstream.CurrencyConfig{}, nil
 }
