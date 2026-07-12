@@ -103,6 +103,71 @@ func TestGate_WriteUserAndAudit(t *testing.T) {
 	assert.Equal(t, http.StatusOK, audit[0].StatusCode)
 }
 
+// panicFeature 的写 handler 故意 panic，用于验证审计在下游 panic 时仍落库。
+type panicFeature struct{ id string }
+
+func (f panicFeature) ID() string           { return f.id }
+func (f panicFeature) Title() string        { return f.id }
+func (f panicFeature) Jobs() []jobs.Job     { return nil }
+func (f panicFeature) Migrations() []string { return nil }
+func (f panicFeature) Mount(r shell.Router, _ shell.Deps) {
+	r.Handle(http.MethodPost, "/api/x", func(http.ResponseWriter, *http.Request) {
+		panic("boom")
+	})
+}
+
+// TestGate_AuditWrittenOnHandlerPanic：放行的写请求即便 handler panic，审计也必须落库。
+func TestGate_AuditWrittenOnHandlerPanic(t *testing.T) {
+	store, mgr := newGateFixture(t)
+	roleID, err := store.CreateRole("写入", []authz.Perm{{FeatureID: "fake", Level: authz.LevelWrite}})
+	require.NoError(t, err)
+	require.NoError(t, store.CreateUser("writer", "secret123", roleID))
+
+	h := newGateServer(store, mgr, []shell.Feature{panicFeature{id: "fake"}}).Handler()
+
+	req := httptest.NewRequest(http.MethodPost, "/f/fake/api/x?station=cn", nil)
+	req.AddCookie(cookieFor(mgr, "writer"))
+	rec := httptest.NewRecorder()
+
+	// 直接 ServeHTTP 不像标准库 conn.serve 那样 recover，panic 会传到这里；
+	// serveWithAudit 保证 panic 前审计已写，这里捕获以完成断言。
+	func() {
+		defer func() {
+			require.NotNil(t, recover(), "handler panic 应向上传播")
+		}()
+		h.ServeHTTP(rec, req)
+	}()
+
+	audit, err := store.ListAudit(authz.AuditFilter{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, audit, 1, "handler panic 时审计仍应落库")
+	assert.Equal(t, "writer", audit[0].Username)
+	assert.Equal(t, "fake", audit[0].FeatureID)
+	assert.Equal(t, "cn", audit[0].Station)
+	assert.Equal(t, http.StatusInternalServerError, audit[0].StatusCode, "panic 未写响应头，审计记 500")
+}
+
+// TestGate_SuperAdminAuditOnPanic：超管路径同样保证 panic 时审计落库。
+func TestGate_SuperAdminAuditOnPanic(t *testing.T) {
+	store, mgr := newGateFixture(t)
+	h := newGateServer(store, mgr, []shell.Feature{panicFeature{id: "fake"}}).Handler()
+
+	req := httptest.NewRequest(http.MethodPost, "/f/fake/api/x", nil)
+	req.AddCookie(cookieFor(mgr, "root"))
+	rec := httptest.NewRecorder()
+
+	func() {
+		defer func() { _ = recover() }()
+		h.ServeHTTP(rec, req)
+	}()
+
+	audit, err := store.ListAudit(authz.AuditFilter{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, audit, 1)
+	assert.Equal(t, "root", audit[0].Username)
+	assert.Equal(t, http.StatusInternalServerError, audit[0].StatusCode)
+}
+
 func TestGate_DeniesUnpermittedFeature(t *testing.T) {
 	store, mgr := newGateFixture(t)
 	roles, err := store.ListRoles()

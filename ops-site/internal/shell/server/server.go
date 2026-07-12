@@ -141,17 +141,7 @@ func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
 		// 超管：放行，但写请求需审计。
 		if isWrite && isFeature {
 			featureID, _ := authz.FeatureIDFromPath(r.URL.Path)
-			rec := &statusRecorder{ResponseWriter: w}
-			s.mux.ServeHTTP(rec, r)
-			_ = s.opts.Authz.WriteAudit(authz.AuditEntry{
-				TS:         time.Now().Unix(),
-				Username:   user,
-				FeatureID:  featureID,
-				Method:     r.Method,
-				Path:       r.URL.Path,
-				Station:    r.URL.Query().Get("station"),
-				StatusCode: rec.statusCode(),
-			})
+			s.serveWithAudit(w, r, user, featureID)
 			return
 		}
 		s.mux.ServeHTTP(w, r)
@@ -183,8 +173,24 @@ func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
 
 	// 放行，写请求审计。
 	if isWrite {
-		rec := &statusRecorder{ResponseWriter: w}
-		s.mux.ServeHTTP(rec, r)
+		s.serveWithAudit(w, r, user, featureID)
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+// serveWithAudit 转发写请求并保证审计一定落库，即便下游 handler panic。
+// 用 defer：handler panic 时先记审计（状态码取 handler 已写值，未写则按 500），
+// 再重新抛出 panic 交由标准库返回 500，不改变对客户端的既有错误语义。
+func (s *Server) serveWithAudit(w http.ResponseWriter, r *http.Request, user, featureID string) {
+	rec := &statusRecorder{ResponseWriter: w}
+	defer func() {
+		p := recover()
+		code := rec.statusCode()
+		if p != nil && rec.code == 0 {
+			// handler 在写任何响应头前 panic：标准库将返回 500。
+			code = http.StatusInternalServerError
+		}
 		_ = s.opts.Authz.WriteAudit(authz.AuditEntry{
 			TS:         time.Now().Unix(),
 			Username:   user,
@@ -192,11 +198,13 @@ func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
 			Method:     r.Method,
 			Path:       r.URL.Path,
 			Station:    r.URL.Query().Get("station"),
-			StatusCode: rec.statusCode(),
+			StatusCode: code,
 		})
-		return
-	}
-	s.mux.ServeHTTP(w, r)
+		if p != nil {
+			panic(p) // 保持原有 panic 传播，标准库 conn.serve 会 recover 并回 500。
+		}
+	}()
+	s.mux.ServeHTTP(rec, r)
 }
 
 // currentUser 从 cookie 解析已登录用户名。
