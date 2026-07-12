@@ -21,19 +21,29 @@ type OperateRecord struct {
 }
 
 // Migrations 返回建表 DDL（幂等）。sk_cipher/sk_nonce 分列存放密文与 nonce。
-// 本任务仅返回 ds_operate_stations 表；关联系统表、上游站点表由后续任务追加。
+// Task 1: ds_operate_stations 表；Task 2: ds_linked_sites 表；上游站点表由后续任务追加。
 func Migrations() []string {
-	return []string{`CREATE TABLE IF NOT EXISTS ds_operate_stations (
-		id          TEXT PRIMARY KEY,
-		name        TEXT NOT NULL,
-		base_url    TEXT NOT NULL,
-		uid         INTEGER NOT NULL,
-		sk_cipher   BLOB NOT NULL,
-		sk_nonce    BLOB NOT NULL,
-		is_default  INTEGER NOT NULL DEFAULT 0,
-		sort        INTEGER NOT NULL DEFAULT 0,
-		updated_at  INTEGER NOT NULL
-	)`}
+	return []string{
+		`CREATE TABLE IF NOT EXISTS ds_operate_stations (
+			id          TEXT PRIMARY KEY,
+			name        TEXT NOT NULL,
+			base_url    TEXT NOT NULL,
+			uid         INTEGER NOT NULL,
+			sk_cipher   BLOB NOT NULL,
+			sk_nonce    BLOB NOT NULL,
+			is_default  INTEGER NOT NULL DEFAULT 0,
+			sort        INTEGER NOT NULL DEFAULT 0,
+			updated_at  INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS ds_linked_sites (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			name       TEXT NOT NULL,
+			url        TEXT NOT NULL,
+			icon       TEXT NOT NULL DEFAULT '',
+			sort       INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL
+		)`,
+	}
 }
 
 // Store 用单个 SQLite 库 + AES 加解密器管理三类数据源配置。
