@@ -273,7 +273,7 @@ async function toggleEnabled(id, el){
   const nowOn = el.classList.contains('on');
   const t = targets.find(x=>x.id===id); if(!t) return;
   try{
-    const r = await fetch(`${P}/api/targets/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},
+    const r = await fetch(`${P}/targets/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({name:t.name,base_url:'',sk:'',threshold:t.threshold,enabled:!nowOn,
         user_id:t.user_id||0,contact_type:t.contact_type||'',contact:t.contact||'',invoice_type:t.invoice_type||''})});
     if(!r.ok) throw new Error((await r.json()).error||'失败');
@@ -286,7 +286,7 @@ async function toggleEnabled(id, el){
 // —— 数据加载 ——
 async function load(){
   try{
-    const r = await fetch(P+'/api/targets');
+    const r = await fetch(P+'/targets');
     const d = await r.json();
     if(!r.ok) throw new Error(d.error||'加载失败');
     targets = d.targets||[];
@@ -341,7 +341,7 @@ async function save(){
   if(!p.name){toast('名称必填');return;}
   if(!id && !p.base_url){toast('新增时 Base URL 必填');return;}
   try{
-    const r=await fetch(id?`${P}/api/targets/${id}`:`${P}/api/targets`,
+    const r=await fetch(id?`${P}/targets/${id}`:`${P}/targets`,
       {method:id?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});
     const d=await r.json();
     if(!r.ok) throw new Error(d.error||'保存失败');
@@ -351,7 +351,7 @@ async function save(){
 async function del(id,name){
   if(!await OpsUI.confirm({title:'删除',message:`确认删除「${name}」？历史数据一并删除。`,confirmText:'删除',danger:true}))return;
   try{
-    const r=await fetch(`${P}/api/targets/${id}`,{method:'DELETE'});
+    const r=await fetch(`${P}/targets/${id}`,{method:'DELETE'});
     if(!r.ok) throw new Error((await r.json()).error||'删除失败');
     load(); toast('已删除：'+name);
   }catch(e){toast('错误：'+e.message);}
@@ -363,7 +363,7 @@ async function testConn(){
   try{
     const body={base_url:p.base_url,sk:p.sk,user_id:p.user_id};
     if(id) body.id=parseInt(id);
-    const r=await fetch(`${P}/api/test-connection`,{method:'POST',headers:{'Content-Type':'application/json'},
+    const r=await fetch(`${P}/test-connection`,{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(body)});
     const d=await r.json();
     if(d.ok) res.innerHTML=`<span style="color:#16a34a">连接成功，余额 $${(d.balance||0).toFixed(2)}</span>`;
@@ -390,7 +390,7 @@ async function doPreview(){
   msg.innerHTML='<span style="color:#94a3b8">解析中…</span>';
   $('#impResult').style.display='none'; $('#impCommitBtn').disabled=true;
   try{
-    const r=await fetch(`${P}/api/import/preview`,{method:'POST',body:fd});
+    const r=await fetch(`${P}/import/preview`,{method:'POST',body:fd});
     const d=await r.json();
     if(!r.ok){msg.innerHTML=`<span style="color:#dc2626">${esc(d.error||'解析失败')}</span>`;return;}
     msg.textContent=''; renderPreview(d);
@@ -412,7 +412,7 @@ async function doCommit(){
   const btn=$('#impCommitBtn'), fd=impFD(); if(!fd)return;
   btn.disabled=true; btn.textContent='导入中…';
   try{
-    const r=await fetch(`${P}/api/import/commit`,{method:'POST',body:fd});
+    const r=await fetch(`${P}/import/commit`,{method:'POST',body:fd});
     const d=await r.json(); btn.textContent='确认导入';
     if(!r.ok){toast(d.error||'导入失败');btn.disabled=false;return;}
     const errs=d.errors||[];
