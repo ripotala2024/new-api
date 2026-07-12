@@ -122,7 +122,9 @@ func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
 	user := s.currentUser(r)
 	isAdmin := user == s.opts.AdminUser
 	isWrite := authz.IsWriteMethod(r.Method)
-	isFeature := strings.HasPrefix(r.URL.Path, "/f/")
+	// fail-closed：用小写路径做前缀判断，防止大小写绕过（/F/... 也视为 feature 路径）。
+	// FeatureIDFromPath 仍用原始 path，因为 feature id 本身大小写敏感。
+	isFeature := strings.HasPrefix(strings.ToLower(r.URL.Path), "/f/")
 
 	// /admin 前缀直接转发，Task 6 自行校验超管。
 	if strings.HasPrefix(r.URL.Path, "/admin") {
@@ -134,7 +136,7 @@ func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
 		// 超管：放行，但写请求需审计。
 		if isWrite && isFeature {
 			featureID, _ := authz.FeatureIDFromPath(r.URL.Path)
-			rec := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
+			rec := &statusRecorder{ResponseWriter: w}
 			s.mux.ServeHTTP(rec, r)
 			_ = s.opts.Authz.WriteAudit(authz.AuditEntry{
 				TS:         time.Now().Unix(),
@@ -143,7 +145,7 @@ func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
 				Method:     r.Method,
 				Path:       r.URL.Path,
 				Station:    r.URL.Query().Get("station"),
-				StatusCode: rec.code,
+				StatusCode: rec.statusCode(),
 			})
 			return
 		}
@@ -176,7 +178,7 @@ func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
 
 	// 放行，写请求审计。
 	if isWrite {
-		rec := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
+		rec := &statusRecorder{ResponseWriter: w}
 		s.mux.ServeHTTP(rec, r)
 		_ = s.opts.Authz.WriteAudit(authz.AuditEntry{
 			TS:         time.Now().Unix(),
@@ -185,7 +187,7 @@ func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
 			Method:     r.Method,
 			Path:       r.URL.Path,
 			Station:    r.URL.Query().Get("station"),
-			StatusCode: rec.code,
+			StatusCode: rec.statusCode(),
 		})
 		return
 	}
@@ -206,6 +208,8 @@ func (s *Server) currentUser(r *http.Request) string {
 }
 
 // statusRecorder 包装 ResponseWriter，捕获写入的状态码。
+// code 初始为 0；WriteHeader 或首次 Write 时记录实际状态码。
+// 读取时调用 statusCode()：若仍为 0（handler 未显式写状态码）视为 200。
 type statusRecorder struct {
 	http.ResponseWriter
 	code int
@@ -214,6 +218,23 @@ type statusRecorder struct {
 func (r *statusRecorder) WriteHeader(code int) {
 	r.code = code
 	r.ResponseWriter.WriteHeader(code)
+}
+
+// Write 捕获首次隐式 200：handler 若直接调 Write 而不先 WriteHeader，
+// 标准库会在底层写 200，这里同步记录，保证审计状态码正确。
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	if r.code == 0 {
+		r.code = http.StatusOK
+	}
+	return r.ResponseWriter.Write(b)
+}
+
+// statusCode 返回捕获的状态码；未捕获（handler 既未 WriteHeader 也未 Write）时返回 200。
+func (r *statusRecorder) statusCode() int {
+	if r.code == 0 {
+		return http.StatusOK
+	}
+	return r.code
 }
 
 // Handler 返回装配好的顶层 http.Handler。
