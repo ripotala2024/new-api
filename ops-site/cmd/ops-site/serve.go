@@ -169,8 +169,9 @@ func runServe(cfg *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("open authz db: %w", err)
 	}
-	featIDs := make([]string, 0)
-	for _, f := range allFeatures() {
+	feats := allFeatures()
+	featIDs := make([]string, 0, len(feats))
+	for _, f := range feats {
 		featIDs = append(featIDs, f.ID())
 	}
 	authzStore, err := authz.NewStore(authzDB, featIDs)
@@ -182,7 +183,7 @@ func runServe(cfg *config.Config) error {
 		Auth:          authMgr,
 		AdminUser:     cfg.AdminUser,
 		AdminPass:     cfg.AdminPassword,
-		AllFeatures:   allFeatures(),
+		AllFeatures:   feats,
 		Deps:          deps,
 		Authz:         authzStore,
 		AllFeatureIDs: featIDs,
