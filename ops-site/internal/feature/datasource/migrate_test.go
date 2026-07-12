@@ -238,3 +238,94 @@ func TestMigrateMissingLegacyFilesNoop(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, linked)
 }
+
+// seedLegacyBalanceTwoRowsSecondBad 造旧 balance.db：两条 balance_target 行，第二行 threshold
+// 列存入非数值文本，使 copyUpstreamTargets 扫描第二行时报错（第一行已经过 CreateUpstreamTx 插入新库）。
+// 用于验证"段内中途失败"场景：目标表在失败前已有部分行落地，事务应整体 rollback。
+func seedLegacyBalanceTwoRowsSecondBad(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	defer db.Close()
+	_, err = db.Exec(`CREATE TABLE balance_target (
+		id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		name         TEXT    NOT NULL,
+		base_url     TEXT    NOT NULL,
+		sk           TEXT    NOT NULL,
+		threshold    REAL    NOT NULL DEFAULT 0,
+		enabled      INTEGER NOT NULL DEFAULT 1,
+		created_at   INTEGER NOT NULL,
+		user_id      INTEGER NOT NULL DEFAULT 0,
+		contact_type TEXT    NOT NULL DEFAULT '',
+		contact      TEXT    NOT NULL DEFAULT '',
+		invoice_type TEXT    NOT NULL DEFAULT ''
+	)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE balance_history (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		target_id  INTEGER NOT NULL,
+		balance    REAL    NOT NULL,
+		ok         INTEGER NOT NULL DEFAULT 1,
+		err_msg    TEXT,
+		checked_at INTEGER NOT NULL
+	)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE balance_daily (
+		id            INTEGER PRIMARY KEY AUTOINCREMENT,
+		target_id     INTEGER NOT NULL,
+		date          TEXT    NOT NULL,
+		open_balance  REAL    NOT NULL,
+		close_balance REAL    NOT NULL,
+		consumed      REAL    NOT NULL DEFAULT 0,
+		recharged     REAL    NOT NULL DEFAULT 0,
+		min_balance   REAL    NOT NULL,
+		UNIQUE(target_id, date)
+	)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO balance_target(name, base_url, sk, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type)
+		VALUES('up1', 'https://u1.com', 'sk-1', 10, 1, 1700000000, 1, 'wechat', 'c1', 'personal')`)
+	require.NoError(t, err)
+	// 第二行 threshold 存入非数值文本（SQLite REAL 列无严格类型约束，允许写入），
+	// 扫描到该行时 rows.Scan 报错，模拟"某段迁移中途失败"。
+	_, err = db.Exec(`INSERT INTO balance_target(name, base_url, sk, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type)
+		VALUES('up2', 'https://u2.com', 'sk-2', 'not-a-number', 1, 1700000001, 1, 'wechat', 'c2', 'personal')`)
+	require.NoError(t, err)
+}
+
+// TestMigrateUpstreamPartialFailureRollsBack 验证：段内第 2 行导致扫描失败时，
+// ①目标表迁移后恢复为空（不留第 1 行残留）；②旧库未被改名（.bak 不存在）；
+// ③修复坏数据后再次调用 Migrate 能成功完整迁移全部行。
+func TestMigrateUpstreamPartialFailureRollsBack(t *testing.T) {
+	dir := t.TempDir()
+	oldPath := filepath.Join(dir, "balance.db")
+	seedLegacyBalanceTwoRowsSecondBad(t, oldPath)
+	dst := newDSStoreAtDir(t, dir)
+	secret := []byte("0123456789abcdef0123456789abcdef")
+
+	// 第一次 Migrate：段内第 2 行扫描失败，migrateUpstream 仅 logger.Error，不返回 error。
+	require.NoError(t, Migrate(dir, dst, secret, slog.Default()))
+
+	// ① 目标表应恢复为空：第 1 行不应残留（事务整体 rollback）。
+	list, err := dst.ListAllUpstream(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, list, "部分失败后目标表应恢复为空，不留残行")
+
+	// ② 旧库未被改名，仍是原始 balance.db。
+	assert.FileExists(t, oldPath)
+	assert.NoFileExists(t, oldPath+".migrated.bak")
+
+	// 修复坏数据：把第 2 行 threshold 改回合法数值。
+	fixDB, err := sql.Open("sqlite", oldPath)
+	require.NoError(t, err)
+	_, err = fixDB.Exec(`UPDATE balance_target SET threshold = 5 WHERE name = 'up2'`)
+	require.NoError(t, err)
+	require.NoError(t, fixDB.Close())
+
+	// ③ 再次调用 Migrate：因目标表仍为空、旧库仍存在、无 .bak，应重新完整迁移两行。
+	require.NoError(t, Migrate(dir, dst, secret, slog.Default()))
+	list2, err := dst.ListAllUpstream(context.Background())
+	require.NoError(t, err)
+	require.Len(t, list2, 2, "重试后应完整迁移全部行")
+	assert.FileExists(t, oldPath+".migrated.bak")
+	assert.NoFileExists(t, oldPath)
+}
