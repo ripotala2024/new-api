@@ -117,6 +117,11 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
+
+// 弹窗开关统一入口。背景滚动锁由 shell-nav.js 的全局 observer 自动接管。
+function openModal(id) { $(id).style.display = 'flex'; }
+function closeModal(id) { $(id).style.display = 'none'; }
+
 let allRoles = [];
 let editingUserId = null;
 let editingRoleId = null;
@@ -192,11 +197,11 @@ function openUserModal(user) {
   $('user-password').value = '';
   // 填充角色下拉
   $('user-role').innerHTML = allRoles.map(r => `<option value="${r.id}"${r.id===(user&&user.roleId)?'selected':''}>${esc(r.name)}</option>`).join('');
-  $('modal-user').style.display = '';
+  openModal('modal-user');
   $('user-username').focus();
 }
 
-$('btn-user-cancel').addEventListener('click', () => { $('modal-user').style.display = 'none'; });
+$('btn-user-cancel').addEventListener('click', () => { closeModal('modal-user'); });
 // 禁止点遮罩关闭（铁律）
 $('modal-user').addEventListener('click', e => { if (e.target !== $('modal-user')) return; });
 
@@ -212,7 +217,7 @@ $('btn-user-submit').addEventListener('click', async () => {
     } else {
       await api('/admin/api/users', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password,role_id:roleId})});
     }
-    $('modal-user').style.display = 'none';
+    closeModal('modal-user');
     OpsUI.toast('保存成功', {type:'ok'});
     loadUsers();
   } catch(e) {
@@ -240,15 +245,15 @@ window.deleteUser = async function(id, name) {
   } catch(e) { OpsUI.toast('删除失败: ' + e.message, {type:'err'}); }
 };
 
-window.resetPw = function(id) { resetPwUserId = id; $('new-password').value = ''; $('modal-password').style.display = ''; $('new-password').focus(); };
-$('btn-pw-cancel').addEventListener('click', () => { $('modal-password').style.display = 'none'; });
+window.resetPw = function(id) { resetPwUserId = id; $('new-password').value = ''; openModal('modal-password'); $('new-password').focus(); };
+$('btn-pw-cancel').addEventListener('click', () => { closeModal('modal-password'); });
 $('modal-password').addEventListener('click', e => { if (e.target !== $('modal-password')) return; });
 $('btn-pw-submit').addEventListener('click', async () => {
   const pw = $('new-password').value;
   if (!pw) { OpsUI.toast('请填写新密码', {type:'err'}); return; }
   try {
     await api('/admin/api/users/password', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:resetPwUserId,password:pw})});
-    $('modal-password').style.display = 'none';
+    closeModal('modal-password');
     OpsUI.toast('密码已重置', {type:'ok'});
   } catch(e) { OpsUI.toast('重置失败: ' + e.message, {type:'err'}); }
 });
@@ -310,11 +315,11 @@ function openRoleModal(role) {
   $('modal-role-title').textContent = role ? '编辑角色' : '新建角色';
   $('role-name').value = role ? role.name : '';
   $('role-perm-matrix').innerHTML = buildPermMatrix(role ? role.perms : []);
-  $('modal-role').style.display = '';
+  openModal('modal-role');
   $('role-name').focus();
 }
 
-$('btn-role-cancel').addEventListener('click', () => { $('modal-role').style.display = 'none'; });
+$('btn-role-cancel').addEventListener('click', () => { closeModal('modal-role'); });
 $('modal-role').addEventListener('click', e => { if (e.target !== $('modal-role')) return; });
 
 $('btn-role-submit').addEventListener('click', async () => {
@@ -330,7 +335,7 @@ $('btn-role-submit').addEventListener('click', async () => {
     } else {
       await api('/admin/api/roles', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,perms})});
     }
-    $('modal-role').style.display = 'none';
+    closeModal('modal-role');
     OpsUI.toast('保存成功', {type:'ok'}); loadRoles();
   } catch(e) { OpsUI.toast('保存失败: ' + e.message, {type:'err'}); }
 });
