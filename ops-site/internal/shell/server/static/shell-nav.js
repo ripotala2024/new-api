@@ -123,25 +123,54 @@
   })();
   window.OpsUI = OpsUI;
 
+  // 关联系统（portal）站点：动态展开为「入口」分组下的子菜单。
+  // active 约定：view 页设 window.OPS_ACTIVE = "portal:<siteId>"。
+  async function fetchPortalSites() {
+    const data = await fetchJSON("/f/portal/api/sites");
+    return (data && Array.isArray(data.sites)) ? data.sites : [];
+  }
+
   async function render() {
-    const groups = (await fetchJSON("/api/nav")) || [];
+    const [groups, portalSites] = await Promise.all([
+      fetchJSON("/api/nav").then((g) => g || []),
+      fetchPortalSites(),
+    ]);
     const active = window.OPS_ACTIVE || "";
-    // 从分组里找当前页标题。
+    // active 形如 "portal:<id>" 时，取出选中的站点 id。
+    const activeSiteId = active.startsWith("portal:") ? active.slice("portal:".length) : "";
+
+    // 从分组里找当前页标题；portal 站点子项优先命中。
     let title = "运管平台";
-    for (const g of groups) {
-      const hit = (g.items || []).find((n) => n.id === active);
-      if (hit) { title = hit.title; break; }
+    if (activeSiteId) {
+      const st = portalSites.find((s) => String(s.id) === activeSiteId);
+      if (st) title = st.name;
+    }
+    if (title === "运管平台") {
+      for (const g of groups) {
+        const hit = (g.items || []).find((n) => n.id === active);
+        if (hit) { title = hit.title; break; }
+      }
     }
 
     const navHTML = groups
       .map((g) => {
         const links = (g.items || [])
-          .map(
-            (n) =>
-              `<a href="${n.path}" class="${n.id === active ? "active" : ""}">${escapeHTML(
-                n.title
-              )}</a>`
-          )
+          .map((n) => {
+            const isActive = n.id === active || (n.id === "portal" && activeSiteId);
+            let html =
+              `<a href="${n.path}" class="${isActive ? "active" : ""}">${escapeHTML(n.title)}</a>`;
+            // portal 主项下追加其站点为子链接（iframe 承载页）。
+            if (n.id === "portal" && portalSites.length) {
+              html += portalSites
+                .map((s) => {
+                  const label = (s.icon ? s.icon + " " : "") + s.name;
+                  const on = String(s.id) === activeSiteId ? " active" : "";
+                  return `<a href="/f/portal/view?id=${encodeURIComponent(s.id)}" class="ops-nav-sub${on}">${escapeHTML(label)}</a>`;
+                })
+                .join("");
+            }
+            return html;
+          })
           .join("");
         return `<div class="ops-nav-group">${escapeHTML(g.group)}</div>${links}`;
       })

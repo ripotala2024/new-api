@@ -92,6 +92,145 @@ func TestHandler_DeleteMissingReturns404(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
 
+// optionState 是 fakeOptionServer 的可读回内存态：总开关 + 白名单原始值。
+type optionState struct {
+	enabled   func() bool
+	whitelist func() string
+}
+
+// fakeOptionServer 模拟主站 /api/option/：GET 回当前配置，PUT 改内存值（含白名单）。
+func fakeOptionServer(t *testing.T, enabled bool, whitelist string) (*httptest.Server, optionState) {
+	t.Helper()
+	curEnabled := enabled
+	curWL := whitelist
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			en := "false"
+			if curEnabled {
+				en = "true"
+			}
+			_, _ = w.Write([]byte(`{"success":true,"data":[` +
+				`{"key":"SqlExecEnabled","value":"` + en + `"},` +
+				`{"key":"SqlExecGlobalAllowedIPs","value":"` + curWL + `"}]}`))
+		case http.MethodPut:
+			var body struct {
+				Key   string `json:"key"`
+				Value any    `json:"value"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			switch body.Key {
+			case "SqlExecEnabled":
+				curEnabled = body.Value == true || body.Value == "true"
+			case "SqlExecGlobalAllowedIPs":
+				if s, ok := body.Value.(string); ok {
+					curWL = s
+				}
+			}
+			_, _ = w.Write([]byte(`{"success":true,"data":""}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, optionState{
+		enabled:   func() bool { return curEnabled },
+		whitelist: func() string { return curWL },
+	}
+}
+
+func TestHandler_SqlExecStatus(t *testing.T) {
+	srv, _ := fakeOptionServer(t, true, "10.0.0.0/8")
+	st := newMemStore(t)
+	require.NoError(t, st.Upsert(stationstore.Record{ID: "cn", Name: "国内", BaseURL: srv.URL, SK: "sk", UID: 1}))
+	h := newHandler(st, station.New(nil, ""), srv.Client())
+
+	rec := httptest.NewRecorder()
+	h.SqlExecStatus(rec, httptest.NewRequest(http.MethodGet, "/api/sql-exec?id=cn", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, true, got["available"])
+	assert.Equal(t, true, got["enabled"])
+	assert.Equal(t, false, got["whitelist_empty"])
+	assert.Equal(t, "10.0.0.0/8", got["whitelist"]) // 原始值回显供编辑
+}
+
+func TestHandler_SqlExecStatus_WhitelistEmpty(t *testing.T) {
+	srv, _ := fakeOptionServer(t, true, "")
+	st := newMemStore(t)
+	require.NoError(t, st.Upsert(stationstore.Record{ID: "cn", Name: "国内", BaseURL: srv.URL, SK: "sk", UID: 1}))
+	h := newHandler(st, station.New(nil, ""), srv.Client())
+
+	rec := httptest.NewRecorder()
+	h.SqlExecStatus(rec, httptest.NewRequest(http.MethodGet, "/api/sql-exec?id=cn", nil))
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, true, got["enabled"])
+	assert.Equal(t, true, got["whitelist_empty"]) // 白名单空 → UI 会提示
+}
+
+func TestHandler_SqlExecToggle(t *testing.T) {
+	srv, state := fakeOptionServer(t, false, "10.0.0.0/8")
+	st := newMemStore(t)
+	require.NoError(t, st.Upsert(stationstore.Record{ID: "cn", Name: "国内", BaseURL: srv.URL, SK: "sk", UID: 1}))
+	h := newHandler(st, station.New(nil, ""), srv.Client())
+
+	rec := httptest.NewRecorder()
+	h.SqlExecToggle(rec, httptest.NewRequest(http.MethodPost, "/api/sql-exec",
+		strings.NewReader(`{"id":"cn","enabled":true}`)))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, true, got["ok"])
+	assert.Equal(t, true, got["enabled"])
+	assert.True(t, state.enabled(), "主站开关应已被置为 true")
+}
+
+func TestHandler_SqlExecWhitelist(t *testing.T) {
+	srv, state := fakeOptionServer(t, true, "")
+	st := newMemStore(t)
+	require.NoError(t, st.Upsert(stationstore.Record{ID: "cn", Name: "国内", BaseURL: srv.URL, SK: "sk", UID: 1}))
+	h := newHandler(st, station.New(nil, ""), srv.Client())
+
+	rec := httptest.NewRecorder()
+	// 故意带空格与空项，验证 normalizeCSVList 规整。
+	h.SqlExecWhitelist(rec, httptest.NewRequest(http.MethodPost, "/api/sql-exec/whitelist",
+		strings.NewReader(`{"id":"cn","whitelist":" 127.0.0.1 , ::1 , ,10.0.0.0/8 "}`)))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, true, got["ok"])
+	assert.Equal(t, false, got["whitelist_empty"])
+	// 规整后应无空格无空项
+	assert.Equal(t, "127.0.0.1,::1,10.0.0.0/8", got["whitelist"])
+	assert.Equal(t, "127.0.0.1,::1,10.0.0.0/8", state.whitelist(), "主站白名单应已写入规整值")
+}
+
+func TestHandler_SqlExecWhitelist_Clear(t *testing.T) {
+	srv, state := fakeOptionServer(t, true, "10.0.0.0/8")
+	st := newMemStore(t)
+	require.NoError(t, st.Upsert(stationstore.Record{ID: "cn", Name: "国内", BaseURL: srv.URL, SK: "sk", UID: 1}))
+	h := newHandler(st, station.New(nil, ""), srv.Client())
+
+	rec := httptest.NewRecorder()
+	h.SqlExecWhitelist(rec, httptest.NewRequest(http.MethodPost, "/api/sql-exec/whitelist",
+		strings.NewReader(`{"id":"cn","whitelist":"  "}`)))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, true, got["ok"])
+	assert.Equal(t, true, got["whitelist_empty"]) // 清空后为空
+	assert.Equal(t, "", state.whitelist())
+}
+
+func TestHandler_SqlExecStatus_StationNotFound(t *testing.T) {
+	st := newMemStore(t)
+	h := newHandler(st, station.New(nil, ""), http.DefaultClient)
+	rec := httptest.NewRecorder()
+	h.SqlExecStatus(rec, httptest.NewRequest(http.MethodGet, "/api/sql-exec?id=ghost", nil))
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
 func newMemStore(t *testing.T) *stationstore.Store {
 	t.Helper()
 	db := openMemDB(t)

@@ -29,6 +29,19 @@ type Upstream interface {
 	// channelID=0 不按渠道过滤；startSec 为秒级下限（created_at >=）；limit 为返回上限。
 	// 分页自动抹平，按 created_at DESC 返回（与官方一致）。
 	ErrorLogList(ctx context.Context, channelID int, startSec int64, limit int) ([]LogRow, error)
+	// LogList 走 GET /api/log/ 拉分页日志（全类型全字段过滤）。
+	// page 从 1 起，pageSize 单页条数。返回该页日志行 + total 总数。全程官方 REST。
+	LogList(ctx context.Context, f LogFilter, page, pageSize int) ([]LogRow, int64, error)
+
+	// GetSqlExecStatus 读主站 SQL 执行能力当前配置，走 GET /api/option/（需 root）。
+	// 返回总开关是否开启，以及全局 IP 白名单是否为空（白名单空时即使总开关开也不可用）。
+	GetSqlExecStatus(ctx context.Context) (SqlExecStatus, error)
+	// SetSqlExecEnabled 开/关主站 SQL 执行总开关 SqlExecEnabled，走 PUT /api/option/（需 root）。
+	// 仅控制总开关，不触碰 IP 白名单。
+	SetSqlExecEnabled(ctx context.Context, enabled bool) error
+	// SetSqlExecWhitelist 设置全局 IP 白名单 SqlExecGlobalAllowedIPs，走 PUT /api/option/（需 root）。
+	// csv 为逗号分隔的 CIDR/裸 IP 列表（空字符串即清空白名单）。
+	SetSqlExecWhitelist(ctx context.Context, csv string) error
 
 	// --- SQLExec / SQLQuery（仅用于官方 REST 无法覆盖的场景） ---
 
@@ -39,6 +52,13 @@ type Upstream interface {
 	// SQLQuery 执行只读裸 SQL（POST {base_url}/api/sql/query body {sql, max_rows}）。
 	// 受 SqlQueryPassthroughEnabled 开关约束，prod 默认关。
 	SQLQuery(ctx context.Context, sql string, maxRows int) (SQLResult, error)
+}
+
+// SqlExecStatus 是主站 SQL 执行能力的当前配置快照（来自 GET /api/option/）。
+type SqlExecStatus struct {
+	Enabled        bool   // 总开关 SqlExecEnabled
+	WhitelistEmpty bool   // 全局 IP 白名单 SqlExecGlobalAllowedIPs 是否为空
+	Whitelist      string // 全局 IP 白名单原始值（逗号分隔 CIDR/裸 IP），供编辑回显
 }
 
 // SQLResult 是模板 SQL 的列+行结果。
@@ -63,6 +83,7 @@ type ChannelRow struct {
 // Other 承载 JSON 文本，可解析出 status_code 等（DB 端零 JSON 函数）。
 type LogRow struct {
 	ID          int64
+	Type        int // 官方 log type：1充值/2消费/3管理/4系统/5错误
 	CreatedAt   int64
 	ChannelID   int64
 	ChannelName string
@@ -70,4 +91,20 @@ type LogRow struct {
 	ModelName   string
 	Content     string
 	Other       string
+}
+
+// LogFilter 承载官方 GET /api/log/ 的过滤条件。
+// 零值语义：Type=0 全部类型；字符串空不过滤；时间戳 0 不设边界；ChannelID=0 不按渠道过滤。
+type LogFilter struct {
+	Type              int   // 0全部 1充值 2消费 3管理 4系统 5错误
+	StartSec          int64 // start_timestamp（秒）
+	EndSec            int64 // end_timestamp（秒）
+	Username          string
+	TokenName         string
+	ModelName         string
+	ChannelID         int
+	Group             string
+	RequestID         string
+	UpstreamRequestID string
+	StreamStatus      string
 }

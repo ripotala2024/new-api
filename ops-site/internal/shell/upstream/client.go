@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 )
 
 // Client 是 Upstream 的 HTTP 实现，绑定单个 station 的 base_url + sk + uid。
@@ -68,6 +70,47 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (json.Ra
 		return nil, &UpstreamError{Station: c.station, Code: "upstream_error", Msg: env.Message}
 	}
 	return env.Data, nil
+}
+
+// GetSqlExecStatus 读 SqlExecEnabled / SqlExecGlobalAllowedIPs 两个 option（GET /api/option/）。
+func (c *Client) GetSqlExecStatus(ctx context.Context) (SqlExecStatus, error) {
+	data, err := c.do(ctx, http.MethodGet, "/api/option/", nil)
+	if err != nil {
+		return SqlExecStatus{}, err
+	}
+	var opts []struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(data, &opts); err != nil {
+		return SqlExecStatus{}, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
+	}
+	var st SqlExecStatus
+	st.WhitelistEmpty = true // 未出现该键时按空处理
+	for _, o := range opts {
+		switch o.Key {
+		case "SqlExecEnabled":
+			st.Enabled = o.Value == "true"
+		case "SqlExecGlobalAllowedIPs":
+			st.Whitelist = o.Value
+			st.WhitelistEmpty = strings.TrimSpace(o.Value) == ""
+		}
+	}
+	return st, nil
+}
+
+// SetSqlExecEnabled 改 SqlExecEnabled 总开关（PUT /api/option/）。
+func (c *Client) SetSqlExecEnabled(ctx context.Context, enabled bool) error {
+	_, err := c.do(ctx, http.MethodPut, "/api/option/",
+		map[string]any{"key": "SqlExecEnabled", "value": enabled})
+	return err
+}
+
+// SetSqlExecWhitelist 改 SqlExecGlobalAllowedIPs 全局 IP 白名单（PUT /api/option/）。
+func (c *Client) SetSqlExecWhitelist(ctx context.Context, csv string) error {
+	_, err := c.do(ctx, http.MethodPut, "/api/option/",
+		map[string]any{"key": "SqlExecGlobalAllowedIPs", "value": csv})
+	return err
 }
 
 // SQLExec 执行模板化 SQL。
@@ -243,6 +286,74 @@ func (c *Client) ErrorLogList(ctx context.Context, channelID int, startSec int64
 		}
 	}
 	return out, nil
+}
+
+// LogList 走 GET /api/log/ 拉分页日志，仅拼接非零过滤字段。返回该页行 + total。
+func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) ([]LogRow, int64, error) {
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = logListPageSize
+	}
+	q := url.Values{}
+	q.Set("type", strconv.Itoa(f.Type)) // type=0 表全部，官方语义明确，始终带
+	q.Set("p", strconv.Itoa(page))
+	q.Set("page_size", strconv.Itoa(pageSize))
+	if f.StartSec > 0 {
+		q.Set("start_timestamp", strconv.FormatInt(f.StartSec, 10))
+	}
+	if f.EndSec > 0 {
+		q.Set("end_timestamp", strconv.FormatInt(f.EndSec, 10))
+	}
+	if f.ChannelID > 0 {
+		q.Set("channel", strconv.Itoa(f.ChannelID))
+	}
+	setNonEmpty(q, "username", f.Username)
+	setNonEmpty(q, "token_name", f.TokenName)
+	setNonEmpty(q, "model_name", f.ModelName)
+	setNonEmpty(q, "group", f.Group)
+	setNonEmpty(q, "request_id", f.RequestID)
+	setNonEmpty(q, "upstream_request_id", f.UpstreamRequestID)
+	setNonEmpty(q, "stream_status", f.StreamStatus)
+
+	data, err := c.do(ctx, http.MethodGet, "/api/log/?"+q.Encode(), nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	var pg struct {
+		Total int64 `json:"total"`
+		Items []struct {
+			ID          int64  `json:"id"`
+			Type        int    `json:"type"`
+			CreatedAt   int64  `json:"created_at"`
+			ChannelID   int64  `json:"channel"`
+			ChannelName string `json:"channel_name"`
+			Username    string `json:"username"`
+			ModelName   string `json:"model_name"`
+			Content     string `json:"content"`
+			Other       string `json:"other"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(data, &pg); err != nil {
+		return nil, 0, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
+	}
+	out := make([]LogRow, 0, len(pg.Items))
+	for _, it := range pg.Items {
+		out = append(out, LogRow{
+			ID: it.ID, Type: it.Type, CreatedAt: it.CreatedAt, ChannelID: it.ChannelID,
+			ChannelName: it.ChannelName, Username: it.Username,
+			ModelName: it.ModelName, Content: it.Content, Other: it.Other,
+		})
+	}
+	return out, pg.Total, nil
+}
+
+// setNonEmpty 仅在 val 非空时写入查询参数。
+func setNonEmpty(q url.Values, key, val string) {
+	if val != "" {
+		q.Set(key, val)
+	}
 }
 
 func cell(row []any, idx map[string]int, col string) any {

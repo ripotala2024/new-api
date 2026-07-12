@@ -191,3 +191,12 @@ func (s *scriptedUpstream) DeleteLogs(context.Context, int64) (int64, error) { r
 func (s *scriptedUpstream) ErrorLogList(context.Context, int, int64, int) ([]upstream.LogRow, error) {
 	return nil, nil
 }
+
+func (s *scriptedUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
+	return upstream.SqlExecStatus{}, nil
+}
+func (s *scriptedUpstream) SetSqlExecEnabled(context.Context, bool) error { return nil }
+func (s *scriptedUpstream) SetSqlExecWhitelist(context.Context, string) error { return nil }
+func (s *scriptedUpstream) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
+	return nil, 0, nil
+}

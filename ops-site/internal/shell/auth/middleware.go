@@ -9,7 +9,8 @@ import (
 const sessionTTL = 12 * time.Hour
 
 // LoginHandler 处理 GET（返回登录表单）与 POST（校验后下发 cookie）。
-func (m *Manager) LoginHandler(wantUser, wantPass string) http.HandlerFunc {
+// verifyDB 为 nil 时仅校验 env 超管；非 nil 时超管不中则回退到库用户校验。
+func (m *Manager) LoginHandler(wantUser, wantPass string, verifyDB func(u, p string) (string, bool)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -24,13 +25,22 @@ func (m *Manager) LoginHandler(wantUser, wantPass string) http.HandlerFunc {
 			http.Error(w, "bad form", http.StatusBadRequest)
 			return
 		}
-		if !Credentials(r.PostForm.Get("user"), r.PostForm.Get("password"), wantUser, wantPass) {
+		user, pass := r.PostForm.Get("user"), r.PostForm.Get("password")
+		signUser := ""
+		if Credentials(user, pass, wantUser, wantPass) {
+			signUser = wantUser
+		} else if verifyDB != nil {
+			if u, ok := verifyDB(user, pass); ok {
+				signUser = u
+			}
+		}
+		if signUser == "" {
 			http.Error(w, "invalid credentials", http.StatusUnauthorized)
 			return
 		}
 		exp := time.Now().Add(sessionTTL)
 		http.SetCookie(w, &http.Cookie{
-			Name: CookieName, Value: m.Sign(wantUser, exp), Path: "/",
+			Name: CookieName, Value: m.Sign(signUser, exp), Path: "/",
 			Expires: exp, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		})
 		http.Redirect(w, r, "/", http.StatusFound)
