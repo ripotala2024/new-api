@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
 )
 
@@ -20,12 +22,14 @@ var staticFS embed.FS
 
 // Options 是 Server 的构造参数。
 type Options struct {
-	Logger      *slog.Logger
-	Auth        *auth.Manager
-	AdminUser   string
-	AdminPass   string
-	AllFeatures []shell.Feature // 所有可用功能（按 Features 过滤挂载）
-	Deps        shell.Deps
+	Logger        *slog.Logger
+	Auth          *auth.Manager
+	AdminUser     string
+	AdminPass     string
+	AllFeatures   []shell.Feature // 所有可用功能（按 Features 过滤挂载）
+	Deps          shell.Deps
+	Authz         *authz.Store    // 可选：RBAC 授权存储；nil 时保持旧行为
+	AllFeatureIDs []string        // 所有 feature ID，供 admin 角色矩阵使用
 }
 
 // Server 持有装配好的 mux 与注册的 jobs。
@@ -63,7 +67,16 @@ func New(opts Options) *Server {
 	s := &Server{opts: opts, mux: http.NewServeMux()}
 
 	// 公开路由：登录、静态资源。
-	s.mux.HandleFunc("/login", opts.Auth.LoginHandler(opts.AdminUser, opts.AdminPass))
+	verify := func(u, p string) (string, bool) {
+		if opts.Authz == nil {
+			return "", false
+		}
+		if usr, ok := opts.Authz.VerifyLogin(u, p); ok {
+			return usr.Username, true
+		}
+		return "", false
+	}
+	s.mux.HandleFunc("/login", opts.Auth.LoginHandler(opts.AdminUser, opts.AdminPass, verify))
 	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(mustStaticSub()))))
 	// 受保护的共享端点：站点下拉列表（仅 {id,name}，不含 SK），各 feature UI 复用。
 	s.mux.HandleFunc("GET /api/stations", s.stationsHandler)
@@ -81,13 +94,18 @@ func New(opts Options) *Server {
 	// 首页：重定向到首个已启用 feature（无 feature 时返回提示页）。
 	s.mux.HandleFunc("GET /{$}", s.handleRoot)
 
+	// 管理控制台：仅当 Authz 启用时挂载，每个 handler 首行自校验超管。
+	if opts.Authz != nil {
+		s.mountAdmin()
+	}
+
 	s.handler = s.gate()
 	return s
 }
 
-// gate 包一层中间件：/login 与 /static/ 放行，其余过 Auth.Require。
+// gate 包一层中间件：/login 与 /static/ 放行，其余过 Auth.Require + authzGate。
 func (s *Server) gate() http.Handler {
-	protected := s.opts.Auth.Require(s.mux)
+	protected := s.opts.Auth.Require(http.HandlerFunc(s.authzGate))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/login" || strings.HasPrefix(r.URL.Path, "/static/") {
 			s.mux.ServeHTTP(w, r)
@@ -95,6 +113,141 @@ func (s *Server) gate() http.Handler {
 		}
 		protected.ServeHTTP(w, r)
 	})
+}
+
+// authzGate 在登录已通过后执行 RBAC 鉴权与审计写入。
+// Authz==nil 时退化为直接转发（旧行为）。
+func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
+	// Authz 未装配：直接放行（向后兼容旧测试与最小部署）。
+	if s.opts.Authz == nil {
+		s.mux.ServeHTTP(w, r)
+		return
+	}
+
+	user := s.currentUser(r)
+	isAdmin := user == s.opts.AdminUser
+	isWrite := authz.IsWriteMethod(r.Method)
+	// fail-closed：用小写路径做前缀判断，防止大小写绕过（/F/... 也视为 feature 路径）。
+	// FeatureIDFromPath 仍用原始 path，因为 feature id 本身大小写敏感。
+	isFeature := strings.HasPrefix(strings.ToLower(r.URL.Path), "/f/")
+
+	// /admin 前缀直接转发，Task 6 自行校验超管。
+	if strings.HasPrefix(r.URL.Path, "/admin") {
+		s.mux.ServeHTTP(w, r)
+		return
+	}
+
+	if isAdmin {
+		// 超管：放行，但写请求需审计。
+		if isWrite && isFeature {
+			featureID, _ := authz.FeatureIDFromPath(r.URL.Path)
+			s.serveWithAudit(w, r, user, featureID)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+		return
+	}
+
+	// 非 /f/ 路径（如 /api/nav、/api/features 等）：放行。
+	if !isFeature {
+		s.mux.ServeHTTP(w, r)
+		return
+	}
+
+	// /f/ 路径：检查权限。
+	featureID, ok := authz.FeatureIDFromPath(r.URL.Path)
+	if !ok {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	level, userOK := s.opts.Authz.PermLevel(user, featureID)
+	if !userOK {
+		// 用户不存在或已禁用：重定向登录。
+		http.Redirect(w, r, "/login", http.StatusFound)
+		return
+	}
+	if !authz.Allow(level, r.Method) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	// 放行，写请求审计。
+	if isWrite {
+		s.serveWithAudit(w, r, user, featureID)
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+// serveWithAudit 转发写请求并保证审计一定落库，即便下游 handler panic。
+// 用 defer：handler panic 时先记审计（状态码取 handler 已写值，未写则按 500），
+// 再重新抛出 panic 交由标准库返回 500，不改变对客户端的既有错误语义。
+func (s *Server) serveWithAudit(w http.ResponseWriter, r *http.Request, user, featureID string) {
+	rec := &statusRecorder{ResponseWriter: w}
+	defer func() {
+		p := recover()
+		code := rec.statusCode()
+		if p != nil && rec.code == 0 {
+			// handler 在写任何响应头前 panic：标准库将返回 500。
+			code = http.StatusInternalServerError
+		}
+		_ = s.opts.Authz.WriteAudit(authz.AuditEntry{
+			TS:         time.Now().Unix(),
+			Username:   user,
+			FeatureID:  featureID,
+			Method:     r.Method,
+			Path:       r.URL.Path,
+			Station:    r.URL.Query().Get("station"),
+			StatusCode: code,
+		})
+		if p != nil {
+			panic(p) // 保持原有 panic 传播，标准库 conn.serve 会 recover 并回 500。
+		}
+	}()
+	s.mux.ServeHTTP(rec, r)
+}
+
+// currentUser 从 cookie 解析已登录用户名。
+func (s *Server) currentUser(r *http.Request) string {
+	ck, err := r.Cookie(auth.CookieName)
+	if err != nil {
+		return ""
+	}
+	u, ok := s.opts.Auth.Verify(ck.Value)
+	if !ok {
+		return ""
+	}
+	return u
+}
+
+// statusRecorder 包装 ResponseWriter，捕获写入的状态码。
+// code 初始为 0；WriteHeader 或首次 Write 时记录实际状态码。
+// 读取时调用 statusCode()：若仍为 0（handler 未显式写状态码）视为 200。
+type statusRecorder struct {
+	http.ResponseWriter
+	code int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.code = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+// Write 捕获首次隐式 200：handler 若直接调 Write 而不先 WriteHeader，
+// 标准库会在底层写 200，这里同步记录，保证审计状态码正确。
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	if r.code == 0 {
+		r.code = http.StatusOK
+	}
+	return r.ResponseWriter.Write(b)
+}
+
+// statusCode 返回捕获的状态码；未捕获（handler 既未 WriteHeader 也未 Write）时返回 200。
+func (r *statusRecorder) statusCode() int {
+	if r.code == 0 {
+		return http.StatusOK
+	}
+	return r.code
 }
 
 // Handler 返回装配好的顶层 http.Handler。
@@ -116,8 +269,30 @@ func (s *Server) stationsHandler(w http.ResponseWriter, _ *http.Request) {
 }
 
 // featuresHandler 返回已启用功能导航 {features:[{id,title,path}]}。
-func (s *Server) featuresHandler(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, map[string]any{"features": s.nav})
+func (s *Server) featuresHandler(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{"features": s.visibleNav(r)})
+}
+
+// visibleNav 按当前用户权限过滤导航项：超管全见；非超管仅保留有 PermLevel 的项；Authz==nil 时全见。
+func (s *Server) visibleNav(r *http.Request) []navItem {
+	if s.opts.Authz == nil {
+		return s.nav
+	}
+	user := s.currentUser(r)
+	if s.isSuperAdmin(user) {
+		return s.nav
+	}
+	var out []navItem
+	for _, it := range s.nav {
+		level, userOK := s.opts.Authz.PermLevel(user, it.ID)
+		if userOK && level != "" {
+			out = append(out, it)
+		}
+	}
+	if out == nil {
+		return []navItem{}
+	}
+	return out
 }
 
 // navGroup 是一组同分组的导航项，供 shell-nav.js 渲染分组侧栏。
@@ -128,9 +303,10 @@ type navGroup struct {
 }
 
 // handleNav 把已启用 feature 按分组聚合后返回（分组按 order 升序，组内保挂载序）。
-func (s *Server) handleNav(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleNav(w http.ResponseWriter, r *http.Request) {
+	nav := s.visibleNav(r)
 	byGroup := map[string]*navGroup{}
-	for _, it := range s.nav {
+	for _, it := range nav {
 		g := groupOf(it.ID)
 		grp, ok := byGroup[g]
 		if !ok {
@@ -144,6 +320,13 @@ func (s *Server) handleNav(w http.ResponseWriter, _ *http.Request) {
 		out = append(out, *g)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Order < out[j].Order })
+	// 超管追加「系统管理」分组，指向 /admin/ 控制台。
+	if s.opts.Authz != nil && s.isSuperAdmin(s.currentUser(r)) {
+		out = append(out, navGroup{
+			Group: "系统管理", Order: 9999,
+			Items: []navItem{{ID: "admin", Title: "用户与角色", Path: "/admin/"}},
+		})
+	}
 	writeJSON(w, out)
 }
 

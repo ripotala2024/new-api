@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -232,5 +233,80 @@ func TestClient_DeleteLogs_SendsTargetTimestamp(t *testing.T) {
 	}
 	if n != 88 {
 		t.Fatalf("deleted=%d, want 88", n)
+	}
+}
+
+// TestLogListEncodesNonZeroFiltersAndParsesTotal 验证 LogList 仅拼接非零/非空过滤
+// 字段（URL 编码而非手工 Sprintf），并正确解析单页 total。
+func TestLogListEncodesNonZeroFiltersAndParsesTotal(t *testing.T) {
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		w.Write([]byte(`{"success":true,"data":{"page":1,"page_size":20,"total":57,` +
+			`"items":[{"id":9,"type":2,"created_at":1700000000,"channel":42,"channel_name":"cn",` +
+			`"username":"alice","model_name":"gpt-5.5","content":"ok","other":"{}"}]}}`))
+	}))
+	defer srv.Close()
+	c := NewClient("cn", srv.URL, "sk", 1, srv.Client())
+
+	f := LogFilter{Type: 2, Username: "alice", ModelName: "gpt-5.5", StartSec: 1699990000}
+	rows, total, err := c.LogList(context.Background(), f, 1, 20)
+	if err != nil {
+		t.Fatalf("LogList err: %v", err)
+	}
+	if total != 57 {
+		t.Errorf("total = %d, want 57", total)
+	}
+	if len(rows) != 1 || rows[0].Username != "alice" || rows[0].ChannelID != 42 {
+		t.Fatalf("rows 解析异常: %+v", rows)
+	}
+	if rows[0].Type != 2 {
+		t.Errorf("Type = %d, want 2", rows[0].Type)
+	}
+	// 仅非零字段应出现：type/username/model_name/start_timestamp/p/page_size；
+	// 不应出现空的 token_name/group/end_timestamp/channel。
+	for _, want := range []string{"type=2", "username=alice", "model_name=gpt-5.5", "start_timestamp=1699990000", "p=1", "page_size=20"} {
+		if !strings.Contains(gotQuery, want) {
+			t.Errorf("query 缺 %q，实际 %q", want, gotQuery)
+		}
+	}
+	for _, bad := range []string{"token_name=", "group=", "end_timestamp=", "channel="} {
+		if strings.Contains(gotQuery, bad) {
+			t.Errorf("query 不该含空字段 %q，实际 %q", bad, gotQuery)
+		}
+	}
+}
+func TestLogListEscapesSpecialChars(t *testing.T) {
+	var gotRawQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRawQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"data":{"items":[],"total":0}}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient("cn", srv.URL, "sk", 1, srv.Client())
+	_, _, err := c.LogList(context.Background(), LogFilter{
+		Username:  "a b&c=d#e%f",
+		ModelName: "x/y z",
+	}, 1, 20)
+	if err != nil {
+		t.Fatalf("LogList: %v", err)
+	}
+
+	// 反解 RawQuery 验证编码正确性
+	parsed, err := url.ParseQuery(gotRawQuery)
+	if err != nil {
+		t.Fatalf("ParseQuery(%q): %v", gotRawQuery, err)
+	}
+
+	if parsed.Get("username") != "a b&c=d#e%f" {
+		t.Errorf("username=%q, want %q（URL 编码验证失败）", parsed.Get("username"), "a b&c=d#e%f")
+	}
+	if parsed.Get("model_name") != "x/y z" {
+		t.Errorf("model_name=%q, want %q（URL 编码验证失败）", parsed.Get("model_name"), "x/y z")
+	}
+	if parsed.Get("p") != "1" || parsed.Get("page_size") != "20" {
+		t.Errorf("pagination p=%s page_size=%s", parsed.Get("p"), parsed.Get("page_size"))
 	}
 }

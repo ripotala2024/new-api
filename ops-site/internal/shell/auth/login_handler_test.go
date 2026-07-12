@@ -15,7 +15,7 @@ func newTestManager() *Manager {
 // TestLoginHandler_GetServesFormWithAjaxScript 回归：登录页必须自带
 // fetch 拦截脚本与错误容器，避免失败时整页导航到纯文本响应。
 func TestLoginHandler_GetServesFormWithAjaxScript(t *testing.T) {
-	h := newTestManager().LoginHandler("ops", "pw")
+	h := newTestManager().LoginHandler("ops", "pw", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/login", nil))
 
@@ -33,7 +33,7 @@ func TestLoginHandler_GetServesFormWithAjaxScript(t *testing.T) {
 // TestLoginHandler_PostInvalidReturns401 回归：错误凭证返回 401，
 // 由前端脚本拦截并在卡内提示，后端语义保持不变。
 func TestLoginHandler_PostInvalidReturns401(t *testing.T) {
-	h := newTestManager().LoginHandler("ops", "pw")
+	h := newTestManager().LoginHandler("ops", "pw", nil)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/login",
 		strings.NewReader("user=ops&password=wrong"))
@@ -51,7 +51,7 @@ func TestLoginHandler_PostInvalidReturns401(t *testing.T) {
 // TestLoginHandler_PostValidSetsCookieAndRedirects 验证正确凭证下发
 // 会话 cookie 并 302 跳首页，fetch 的 redirect:follow 据此跳转。
 func TestLoginHandler_PostValidSetsCookieAndRedirects(t *testing.T) {
-	h := newTestManager().LoginHandler("ops", "pw")
+	h := newTestManager().LoginHandler("ops", "pw", nil)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/login",
 		strings.NewReader("user=ops&password=pw"))

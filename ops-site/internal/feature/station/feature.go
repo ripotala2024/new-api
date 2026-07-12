@@ -51,6 +51,9 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodPost, "/api/stations", h.Upsert)
 	r.Handle(http.MethodDelete, "/api/stations", h.Delete)
 	r.Handle(http.MethodPost, "/api/test", h.Test)
+	r.Handle(http.MethodGet, "/api/sql-exec", h.SqlExecStatus)
+	r.Handle(http.MethodPost, "/api/sql-exec", h.SqlExecToggle)
+	r.Handle(http.MethodPost, "/api/sql-exec/whitelist", h.SqlExecWhitelist)
 	r.Handle(http.MethodGet, "/", f.serveUI)
 }
 

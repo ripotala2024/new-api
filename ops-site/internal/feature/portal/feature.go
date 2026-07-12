@@ -26,6 +26,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		if deps.Logger != nil {
 			deps.Logger.Warn("portal local db unavailable")
 		}
+		r.Handle(http.MethodGet, "/view", f.serveView)
 		r.Handle(http.MethodGet, "/", f.serveUI)
 		return
 	}
@@ -34,12 +35,19 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodPost, "/api/sites", f.h.Create)
 	r.Handle(http.MethodPut, "/api/sites", f.h.Update)
 	r.Handle(http.MethodDelete, "/api/sites", f.h.Delete)
+	r.Handle(http.MethodGet, "/view", f.serveView)
 	r.Handle(http.MethodGet, "/", f.serveUI)
 }
 
 func (f *Feature) serveUI(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(indexHTML)
+}
+
+// serveView 输出 iframe 承载页；不依赖 DB（url 由页面内 fetch /api/sites 定位）。
+func (f *Feature) serveView(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(viewHTML)
 }
 
 func (f *Feature) Jobs() []jobs.Job     { return nil } // 无 SK 无后台 job
