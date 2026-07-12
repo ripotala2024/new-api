@@ -63,6 +63,28 @@ func TestAdmin_CreateUserRejectsEnvAdminName(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "super admin")
 }
 
+func TestAdmin_CreateUserDuplicateName(t *testing.T) {
+	store, mgr := newGateFixture(t)
+	srv := newGateServer(store, mgr, []shell.Feature{gateFeature{id: "fake"}})
+
+	// 第一次建用户成功
+	req1 := httptest.NewRequest(http.MethodPost, "/admin/api/users", strings.NewReader(`{"username":"operator","password":"secret123","role_id":1}`))
+	req1.Header.Set("Content-Type", "application/json")
+	req1.AddCookie(cookieFor(mgr, "root"))
+	rec1 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec1, req1)
+	require.Equal(t, http.StatusOK, rec1.Code)
+
+	// 同名再建，期望 409
+	req2 := httptest.NewRequest(http.MethodPost, "/admin/api/users", strings.NewReader(`{"username":"operator","password":"other456","role_id":1}`))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.AddCookie(cookieFor(mgr, "root"))
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, req2)
+	require.Equal(t, http.StatusConflict, rec2.Code)
+	assert.Contains(t, rec2.Body.String(), "already exists")
+}
+
 func TestAdmin_DeleteRoleInUse(t *testing.T) {
 	store, mgr := newGateFixture(t)
 	roles, err := store.ListRoles()

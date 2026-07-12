@@ -314,7 +314,11 @@ func (s *Server) handleAdminDeleteRole(w http.ResponseWriter, r *http.Request) {
 	if err := s.opts.Authz.DeleteRole(body.ID); err != nil {
 		if errors.Is(err, authz.ErrRoleInUse) {
 			// 查关联用户数后返回
-			users, _ := s.opts.Authz.ListUsers()
+			users, listErr := s.opts.Authz.ListUsers()
+			if listErr != nil {
+				http.Error(w, listErr.Error(), http.StatusInternalServerError)
+				return
+			}
 			n := 0
 			for _, u := range users {
 				if u.RoleID == body.ID {
