@@ -4,7 +4,6 @@ package datasource
 import (
 	"context"
 	"embed"
-	"errors"
 	"net/http"
 	"os"
 	"time"
@@ -20,9 +19,17 @@ var uiFS embed.FS
 // NS 是本地存储命名空间（与 datasourcestore.NS 对齐，供 serve.go 登记迁移）。
 const NS = datasourcestore.NS
 
+// pollInterval/dailyInterval 迁自 balance.Feature，job 名 balance.poll/balance.daily 保留不变（对齐既有监控/日志）。
+const (
+	pollInterval  = 5 * time.Minute
+	dailyInterval = 1 * time.Hour
+)
+
 // Feature 实现 shell.Feature，提供运营站点/关联站点/上游三类数据源配置 CRUD + UI。
-// Task 4/5/6 已装配运营/关联/上游三部分 handler；上游余额采集 job 与真正 QueryBalance provider 由 Task 7 追加。
-type Feature struct{}
+// Task 4/5/6 已装配运营/关联/上游三部分 handler；Task 7 接入真正 QueryBalance provider 与采集/日聚合 job。
+type Feature struct {
+	jobList []jobs.Job
+}
 
 // NewFeature 构造 datasource feature。
 func NewFeature() *Feature { return &Feature{} }
@@ -46,8 +53,8 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		} else {
 			oh = newOperateHandler(store, deps.Stations, &http.Client{Timeout: 15 * time.Second})
 			lh = newLinkedHandler(store)
-			// queryFn 暂用占位实现（真正的 QueryBalance provider 由 Task 7 接入并覆盖 poll 注入）。
-			uh = newUpstreamHandler(store, unimplementedQueryFn)
+			uh = newUpstreamHandler(store, QueryBalance)
+			f.wireJobs(uh, store, deps)
 		}
 	}
 	if oh == nil || lh == nil || uh == nil {
@@ -80,10 +87,15 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodGet, "/", f.serveUI)
 }
 
-// unimplementedQueryFn 是 Task 7 落地前的占位查询函数，恒返回错误（TestConn 会得到 ok:false）。
-// Task 7 完成后 feature.go 应改用真正的 QueryBalance 并调用 uh.withPoll 注入 PollJob。
-func unimplementedQueryFn(_ context.Context, _ string, _ string, _ int64) (float64, error) {
-	return 0, errors.New("上游余额查询未接入（Task 7 待完成）")
+// wireJobs 构造 poll/daily job，注入 uh.withPoll 供 Create/ImportCommit 后即时采集，并填充 f.jobList。
+func (f *Feature) wireJobs(uh *upstreamHandler, store *datasourcestore.Store, deps shell.Deps) {
+	poll := &PollJob{store: store, notify: deps.Notify, queryFn: QueryBalance, logger: deps.Logger}
+	uh.withPoll(poll)
+	daily := &DailyJob{store: store, logger: deps.Logger}
+	f.jobList = []jobs.Job{
+		{Name: "balance.poll", Interval: pollInterval, Run: func(ctx context.Context) error { return poll.runOnce(ctx) }},
+		{Name: "balance.daily", Interval: dailyInterval, Run: func(ctx context.Context) error { return daily.runOnce(ctx) }},
+	}
 }
 
 // serveUI 返回内嵌 UI 首页；UI 页面由 Task 9 建立，此前 ui/ 下放最小占位页避免 embed 失败。
@@ -98,5 +110,5 @@ func unavailable(w http.ResponseWriter, _ *http.Request) {
 	http.Error(w, "datasource store unavailable (check OPS_SECRET_KEY)", http.StatusServiceUnavailable)
 }
 
-func (f *Feature) Jobs() []jobs.Job     { return nil }
+func (f *Feature) Jobs() []jobs.Job     { return f.jobList }
 func (f *Feature) Migrations() []string { return datasourcestore.Migrations() }
