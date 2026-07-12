@@ -30,7 +30,7 @@ func TestNavAPIGroupsFeatures(t *testing.T) {
 	m := auth.New([]byte("0123456789abcdef0123456789abcdef"))
 	srv := New(Options{
 		Auth: m, AdminUser: "ops", AdminPass: "pw",
-		AllFeatures: []shell.Feature{fakeFeature{id: "channel"}, fakeFeature{id: "balance"}, fakeFeature{id: "portal"}},
+		AllFeatures: []shell.Feature{fakeFeature{id: "channel"}, fakeFeature{id: "logaggr"}, fakeFeature{id: "datasource"}},
 	})
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -52,18 +52,18 @@ func TestNavAPIGroupsFeatures(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&groups); err != nil {
 		t.Fatal(err)
 	}
-	// channel→渠道(1)、balance→监控(2)、portal→入口(4)，按 order 升序：渠道/监控/入口。
+	// channel→渠道(1)、logaggr→监控(2)、datasource→运维(5)，按 order 升序：渠道/监控/运维。
 	if len(groups) != 3 {
 		t.Fatalf("groups len = %d, want 3", len(groups))
 	}
 	if groups[0].Group != "渠道" || groups[0].Items[0].ID != "channel" {
 		t.Errorf("groups[0] = %+v, want 渠道/channel", groups[0])
 	}
-	if groups[1].Group != "监控" || groups[1].Items[0].ID != "balance" {
-		t.Errorf("groups[1] = %+v, want 监控/balance", groups[1])
+	if groups[1].Group != "监控" || groups[1].Items[0].ID != "logaggr" {
+		t.Errorf("groups[1] = %+v, want 监控/logaggr", groups[1])
 	}
-	if groups[2].Group != "入口" || groups[2].Items[0].ID != "portal" {
-		t.Errorf("groups[2] = %+v, want 入口/portal", groups[2])
+	if groups[2].Group != "运维" || groups[2].Items[0].ID != "datasource" {
+		t.Errorf("groups[2] = %+v, want 运维/datasource", groups[2])
 	}
 }
 

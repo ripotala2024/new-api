@@ -6,10 +6,10 @@ import "testing"
 func TestFeatureGroupAssignsAll(t *testing.T) {
 	ids := []string{
 		"chquality", "dashboard", "channel",
-		"balance", "logaggr",
+		"logaggr",
 		"logdegrade", "sqltpl",
 		"modeltest", "alert", "benchmark",
-		"portal",
+		"datasource",
 	}
 	for _, id := range ids {
 		if g := groupOf(id); g == "" {
@@ -36,9 +36,9 @@ func TestFeatureGroupAssignsAll(t *testing.T) {
 	if groupOf("maintenance") != groupOther {
 		t.Errorf("maintenance 已下线，应落其他组，实际 %q", groupOf("maintenance"))
 	}
-	// portal（关联系统）迁入入口组：站点在侧栏动态展开为子菜单
-	if groupOf("portal") != groupEntry {
-		t.Errorf("portal 应属入口组，实际 %q", groupOf("portal"))
+	// datasource（原 station/balance/portal 三合一）应属运维组
+	if groupOf("datasource") != groupOps {
+		t.Errorf("datasource 应属运维组，实际 %q", groupOf("datasource"))
 	}
 	// 分组顺序：渠道 < 监控 < 运营 < 入口 < 运维 < 测试 < 其他
 	if !(groupOrder(groupChannel) < groupOrder(groupMonitor) &&

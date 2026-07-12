@@ -284,8 +284,8 @@ async function loadHealth(){
     }
   }).catch(()=>{ $('#hc-ban-cnt').textContent='—'; $('#hc-ban-list').innerHTML='<div class="hc-na">暂不可用</div>'; });
 
-  // 余额告警：balance targets 筛 state==="below"
-  fetch(`/f/balance/api/targets`).then(r=>r.json()).then(j=>{
+  // 余额告警：upstream targets 筛 state==="below"
+  fetch(`/f/datasource/api/upstream/targets`).then(r=>r.json()).then(j=>{
     const arr = (j.targets||[]).filter(t=>t.state==="below");
     $('#hc-bal-cnt').textContent = arr.length;
     if(arr.length){
