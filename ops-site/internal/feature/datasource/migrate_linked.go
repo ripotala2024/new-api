@@ -47,9 +47,11 @@ func copyLinkedRows(old *sql.DB, tx *sql.Tx, dst *datasourcestore.Store) error {
 	defer rows.Close()
 	for rows.Next() {
 		var site datasourcestore.LinkedSite
-		if err := rows.Scan(&site.ID, &site.Name, &site.URL, &site.Icon, &site.Sort); err != nil {
+		var name, url, icon sql.NullString
+		if err := rows.Scan(&site.ID, &name, &url, &icon, &site.Sort); err != nil {
 			return err
 		}
+		site.Name, site.URL, site.Icon = name.String, url.String, icon.String
 		if _, err := dst.CreateLinkedTx(tx, site); err != nil {
 			return err
 		}

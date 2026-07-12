@@ -69,10 +69,13 @@ func copyUpstreamTargets(ctx context.Context, old *sql.DB, tx *sql.Tx, dst *data
 		var oldID int64
 		var t datasourcestore.UpstreamTarget
 		var enabled int
-		if err := rows.Scan(&oldID, &t.Name, &t.BaseURL, &t.SK, &t.Threshold, &enabled, &t.CreatedAt,
-			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType); err != nil {
+		var name, baseURL, sk, contactType, contact, invoiceType sql.NullString
+		if err := rows.Scan(&oldID, &name, &baseURL, &sk, &t.Threshold, &enabled, &t.CreatedAt,
+			&t.UserID, &contactType, &contact, &invoiceType); err != nil {
 			return nil, err
 		}
+		t.Name, t.BaseURL, t.SK = name.String, baseURL.String, sk.String
+		t.ContactType, t.Contact, t.InvoiceType = contactType.String, contact.String, invoiceType.String
 		t.Enabled = enabled != 0
 		newID, err := dst.CreateUpstreamTx(ctx, tx, t)
 		if err != nil {
@@ -94,14 +97,15 @@ func copyUpstreamHistory(ctx context.Context, old *sql.DB, tx *sql.Tx, dst *data
 		var oldTargetID int64
 		var p datasourcestore.UpstreamHistory
 		var ok int
-		if err := rows.Scan(&oldTargetID, &p.Balance, &ok, &p.ErrMsg, &p.CheckedAt); err != nil {
+		var errMsg sql.NullString
+		if err := rows.Scan(&oldTargetID, &p.Balance, &ok, &errMsg, &p.CheckedAt); err != nil {
 			return err
 		}
 		newID, found := idMap[oldTargetID]
 		if !found {
 			continue
 		}
-		p.OK, p.TargetID = ok != 0, newID
+		p.OK, p.TargetID, p.ErrMsg = ok != 0, newID, errMsg.String
 		if err := dst.InsertUpstreamHistoryTx(ctx, tx, p); err != nil {
 			return err
 		}
@@ -118,7 +122,7 @@ func copyUpstreamDaily(ctx context.Context, old *sql.DB, tx *sql.Tx, dst *dataso
 	defer rows.Close()
 	for rows.Next() {
 		var oldTargetID int64
-		var date string
+		var date sql.NullString
 		var open, close_, consumed, recharged, min float64
 		if err := rows.Scan(&oldTargetID, &date, &open, &close_, &consumed, &recharged, &min); err != nil {
 			return err
@@ -127,7 +131,7 @@ func copyUpstreamDaily(ctx context.Context, old *sql.DB, tx *sql.Tx, dst *dataso
 		if !found {
 			continue
 		}
-		if err := dst.UpsertUpstreamDailyTx(ctx, tx, newID, date, open, close_, consumed, recharged, min); err != nil {
+		if err := dst.UpsertUpstreamDailyTx(ctx, tx, newID, date.String, open, close_, consumed, recharged, min); err != nil {
 			return err
 		}
 	}
