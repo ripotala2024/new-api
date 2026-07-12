@@ -15,12 +15,10 @@ var statefulFeatures = []struct {
 	table string
 }{
 	{"modeltest", "modeltest_template"},
-	{"balance", "balance_target"},
 	{"logdegrade", "degradation_rule"},
 	{"dashboard", "health_snapshot"},
 	{"benchmark", "bench_runs"},
-	{"station", "stations"},
-	{"portal", "portal_sites"},
+	{"datasource", "ds_operate_stations"},
 	{"authz", "ops_role"},
 }
 
@@ -65,7 +63,7 @@ func TestBuildDeps_PerNSDBHasTables(t *testing.T) {
 	}
 
 	// 不同 NS 必须是不同库句柄(分库隔离)。
-	if deps.LocalDB("balance") == deps.LocalDB("dashboard") {
+	if deps.LocalDB("datasource") == deps.LocalDB("dashboard") {
 		t.Error("不同 NS 应分库，句柄不应相同")
 	}
 }

@@ -29,11 +29,11 @@ func TestAllFeaturesIncludesChannel(t *testing.T) {
 }
 
 // TestAllFeaturesIncludesP2 验证 P2 薄客户端均已登记，且 id 唯一。
-// 注：report(BI 报表) 已下线移除，不再纳入。
+// 注：report(BI 报表) 已下线移除；portal/station/balance 已合并进 datasource，不再单独登记。
 func TestAllFeaturesIncludesP2(t *testing.T) {
 	want := map[string]bool{
 		"channel": false, "sqltpl": false,
-		"modeltest": false, "portal": false,
+		"modeltest": false, "datasource": false,
 	}
 	seen := map[string]int{}
 	for _, f := range allFeatures() {
