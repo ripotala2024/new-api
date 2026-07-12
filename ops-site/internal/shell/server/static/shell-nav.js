@@ -249,7 +249,9 @@
   }
 
   function init() {
-    render();
+    // window.OPS_EMBED_NO_CHROME=true：页面作为其它 ops-site 页面内嵌 iframe 的子文档（如
+    // datasource 三 Tab 子页），跳过侧栏/顶栏渲染避免双重 chrome；OpsUI 与弹窗滚动锁仍需保留。
+    if (!window.OPS_EMBED_NO_CHROME) render();
     initScrollLock();
   }
 

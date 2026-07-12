@@ -3,7 +3,6 @@ package datasource
 
 import (
 	"context"
-	"embed"
 	"net/http"
 	"os"
 	"time"
@@ -12,9 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
 )
-
-//go:embed ui/*
-var uiFS embed.FS
 
 // NS 是本地存储命名空间（与 datasourcestore.NS 对齐，供 serve.go 登记迁移）。
 const NS = datasourcestore.NS
@@ -57,11 +53,11 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 			f.wireJobs(uh, store, deps)
 		}
 	}
+	f.mountUI(r)
 	if oh == nil || lh == nil || uh == nil {
 		r.Handle(http.MethodGet, "/api/operate/stations", unavailable)
 		r.Handle(http.MethodGet, "/api/linked/sites", unavailable)
 		r.Handle(http.MethodGet, "/api/upstream/targets", unavailable)
-		r.Handle(http.MethodGet, "/", f.serveUI)
 		return
 	}
 	r.Handle(http.MethodGet, "/api/operate/stations", oh.List)
@@ -84,7 +80,6 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodGet, "/api/upstream/import/template", uh.ImportTemplate)
 	r.Handle(http.MethodPost, "/api/upstream/import/preview", uh.ImportPreview)
 	r.Handle(http.MethodPost, "/api/upstream/import/commit", uh.ImportCommit)
-	r.Handle(http.MethodGet, "/", f.serveUI)
 }
 
 // wireJobs 构造 poll/daily job，注入 uh.withPoll 供 Create/ImportCommit 后即时采集，并填充 f.jobList。
@@ -98,11 +93,33 @@ func (f *Feature) wireJobs(uh *upstreamHandler, store *datasourcestore.Store, de
 	}
 }
 
-// serveUI 返回内嵌 UI 首页；UI 页面由 Task 9 建立，此前 ui/ 下放最小占位页避免 embed 失败。
+// mountUI 挂壳页 + 三 Tab 子页 + 关联系统 iframe 承载页；与 API 是否可用无关，始终挂载。
+func (f *Feature) mountUI(r shell.Router) {
+	r.Handle(http.MethodGet, "/", f.serveUI)
+	r.Handle(http.MethodGet, "/operate", servePage("ui/operate.html"))
+	r.Handle(http.MethodGet, "/upstream", servePage("ui/upstream.html"))
+	r.Handle(http.MethodGet, "/linked", servePage("ui/linked.html"))
+	r.Handle(http.MethodGet, "/view", servePage("ui/view.html"))
+}
+
+// serveUI 返回壳页（顶部三 Tab + iframe），承载 operate/upstream/linked 三个子页片段。
 func (f *Feature) serveUI(w http.ResponseWriter, _ *http.Request) {
 	b, _ := uiFS.ReadFile("ui/index.html")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(b)
+}
+
+// servePage 返回一个从 uiFS 读取指定文件并原样输出的 handler，供三 Tab 子页与 view 页复用。
+func servePage(path string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		b, err := uiFS.ReadFile(path)
+		if err != nil {
+			http.Error(w, "ui page not found: "+path, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(b)
+	}
 }
 
 // unavailable 在存储不可用（无 OPS_SECRET_KEY 等）时回 503。
