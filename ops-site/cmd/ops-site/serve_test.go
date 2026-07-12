@@ -5,31 +5,31 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/config"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/localstore"
-	"github.com/QuantumNous/new-api/ops-site/internal/shell/stationstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 const testSecretKey = "0123456789abcdef0123456789abcdef" // 32 字节，满足 OPS_SECRET_KEY 下限
 
-// seedStation 在临时 data 目录的 station 库中写入一条带 SK 的站点，供 buildDeps 从 DB 加载。
-func seedStation(t *testing.T, rec stationstore.Record) {
+// seedStation 在临时 data 目录的 datasource 库中写入一条带 SK 的运营站点，供 buildDeps 从 DB 加载。
+func seedStation(t *testing.T, rec datasourcestore.OperateRecord) {
 	t.Helper()
 	store := localstore.New("data")
 	defer store.Close()
-	db, err := store.DB(stationstore.NS, stationstore.Migrations())
+	db, err := store.DB(datasourcestore.NS, datasourcestore.Migrations())
 	require.NoError(t, err)
-	ss, err := stationstore.New(db, []byte(testSecretKey))
+	ds, err := datasourcestore.New(db, []byte(testSecretKey))
 	require.NoError(t, err)
-	require.NoError(t, ss.Upsert(rec))
+	require.NoError(t, ds.UpsertOperate(rec))
 }
 
 func TestBuildDeps_WiresStationsAndUpstream(t *testing.T) {
 	// 新契约：站点唯一真源为本地 SQLite。切到临时目录并预置一条 DB 站点。
 	t.Chdir(t.TempDir())
 	t.Setenv("OPS_SECRET_KEY", testSecretKey)
-	seedStation(t, stationstore.Record{
+	seedStation(t, datasourcestore.OperateRecord{
 		ID: "cn", Name: "国内", BaseURL: "https://cn.x", SK: "sk-cn", UID: 1, IsDefault: true,
 	})
 
