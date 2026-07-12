@@ -186,6 +186,18 @@ func (s *Store) UpsertOperate(rec OperateRecord) error {
 	return tx.Commit()
 }
 
+// InsertOperateCiphertext 原样插入一条已加密的运营站点记录（不解密不重加密），供旧库迁移搬运密文使用。
+func (s *Store) InsertOperateCiphertext(rec OperateRecord, skCipher, skNonce []byte) error {
+	isDef := 0
+	if rec.IsDefault {
+		isDef = 1
+	}
+	_, err := s.db.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,sort,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?)`,
+		rec.ID, rec.Name, rec.BaseURL, rec.UID, skCipher, skNonce, isDef, rec.Sort, time.Now().Unix())
+	return err
+}
+
 // DeleteOperate 按 id 删除运营站点。第二返回值表示是否命中行（不存在时为 false）。
 func (s *Store) DeleteOperate(id string) (bool, error) {
 	res, err := s.db.Exec(`DELETE FROM ds_operate_stations WHERE id=?`, id)
