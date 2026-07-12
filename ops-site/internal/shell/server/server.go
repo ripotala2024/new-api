@@ -94,6 +94,11 @@ func New(opts Options) *Server {
 	// 首页：重定向到首个已启用 feature（无 feature 时返回提示页）。
 	s.mux.HandleFunc("GET /{$}", s.handleRoot)
 
+	// 管理控制台：仅当 Authz 启用时挂载，每个 handler 首行自校验超管。
+	if opts.Authz != nil {
+		s.mountAdmin()
+	}
+
 	s.handler = s.gate()
 	return s
 }
