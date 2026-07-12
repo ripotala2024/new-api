@@ -27,6 +27,7 @@ import (
 	stationfeat "github.com/QuantumNous/new-api/ops-site/internal/feature/station"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/config"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/localstore"
@@ -76,6 +77,7 @@ func featureMigrations() map[string][]string {
 		benchmark.NS:   benchmark.Migrations(),
 		stationfeat.NS: stationstore.Migrations(),
 		portal.NS:      portal.Migrations(),
+		authz.NS:       authz.Migrations(),
 	}
 }
 
@@ -160,13 +162,29 @@ func runServe(cfg *config.Config) error {
 	defer store.Close()
 
 	authMgr := auth.New(cfg.SessionKey)
+	// authz 库 + Store（放在 buildDeps 之后、New 之前）。
+	authzDB, err := store.DB(authz.NS, authz.Migrations())
+	if err != nil {
+		return fmt.Errorf("open authz db: %w", err)
+	}
+	feats := allFeatures()
+	featIDs := make([]string, 0, len(feats))
+	for _, f := range feats {
+		featIDs = append(featIDs, f.ID())
+	}
+	authzStore, err := authz.NewStore(authzDB, featIDs)
+	if err != nil {
+		return fmt.Errorf("init authz store: %w", err)
+	}
 	srv := server.New(server.Options{
-		Logger:      logger,
-		Auth:        authMgr,
-		AdminUser:   cfg.AdminUser,
-		AdminPass:   cfg.AdminPassword,
-		AllFeatures: allFeatures(),
-		Deps:        deps,
+		Logger:        logger,
+		Auth:          authMgr,
+		AdminUser:     cfg.AdminUser,
+		AdminPass:     cfg.AdminPassword,
+		AllFeatures:   feats,
+		Deps:          deps,
+		Authz:         authzStore,
+		AllFeatureIDs: featIDs,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -174,6 +192,7 @@ func runServe(cfg *config.Config) error {
 
 	sched := jobs.NewScheduler(logger)
 	sched.Register(srv.Jobs()...)
+	sched.Register(authzStore.AuditCleanupJob(90 * 24 * time.Hour))
 	sched.Start(ctx)
 
 	httpServer := &http.Server{Addr: ":" + cfg.Port, Handler: srv.Handler()}
