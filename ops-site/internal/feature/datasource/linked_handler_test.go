@@ -1,0 +1,124 @@
+package datasource
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	_ "github.com/glebarez/go-sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
+)
+
+// newLinkedTestStore 为 linked 测试构造隔离的内存 DB（避免 shared cache）。
+func newLinkedTestStore(t *testing.T) *datasourcestore.Store {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file::memory:")
+	require.NoError(t, err)
+	for _, ddl := range datasourcestore.Migrations() {
+		_, err := db.Exec(ddl)
+		require.NoError(t, err)
+	}
+	s, err := datasourcestore.New(db, []byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+	return s
+}
+
+func TestLinkedCreateThenList(t *testing.T) {
+	store := newDSStore(t)
+	lh := &linkedHandler{store: store}
+
+	// POST 创建一个关联站点
+	createReq := datasourcestore.LinkedSite{
+		Name: "GitHub",
+		URL:  "https://github.com",
+		Icon: "github",
+		Sort: 1,
+	}
+	body, err := json.Marshal(createReq)
+	require.NoError(t, err)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/linked/sites", bytes.NewReader(body))
+	lh.Create(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var createResp map[string]any
+	err = json.NewDecoder(rec.Body).Decode(&createResp)
+	require.NoError(t, err)
+	createdID := int64(createResp["id"].(float64))
+	require.True(t, createdID > 0)
+
+	// GET 列表验证
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/linked/sites", nil)
+	lh.List(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var listResp map[string]any
+	err = json.NewDecoder(rec.Body).Decode(&listResp)
+	require.NoError(t, err)
+	sites := listResp["sites"].([]any)
+	require.Equal(t, 1, len(sites))
+	site := sites[0].(map[string]any)
+	assert.Equal(t, "GitHub", site["name"])
+	assert.Equal(t, "https://github.com", site["url"])
+}
+
+func TestLinkedUpdate(t *testing.T) {
+	store := newLinkedTestStore(t)
+	lh := &linkedHandler{store: store}
+
+	// 创建
+	id, err := store.CreateLinked(datasourcestore.LinkedSite{Name: "Test", URL: "http://test"})
+	require.NoError(t, err)
+
+	// PUT 更新
+	updateReq := datasourcestore.LinkedSite{
+		ID:   id,
+		Name: "Test Updated",
+		URL:  "http://test-updated",
+	}
+	body, err := json.Marshal(updateReq)
+	require.NoError(t, err)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/linked/sites", bytes.NewReader(body))
+	lh.Update(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// 验证更新
+	sites, err := store.ListLinked()
+	require.NoError(t, err)
+	require.Equal(t, 1, len(sites))
+	assert.Equal(t, "Test Updated", sites[0].Name)
+	assert.Equal(t, "http://test-updated", sites[0].URL)
+}
+
+func TestLinkedDelete(t *testing.T) {
+	store := newLinkedTestStore(t)
+	lh := &linkedHandler{store: store}
+
+	// 创建
+	id, err := store.CreateLinked(datasourcestore.LinkedSite{Name: "ToDelete", URL: "http://todelete"})
+	require.NoError(t, err)
+
+	// DELETE
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/linked/sites?id=%d", id), nil)
+	lh.Delete(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// 验证删除
+	sites, err := store.ListLinked()
+	require.NoError(t, err)
+	require.Equal(t, 0, len(sites))
+}
