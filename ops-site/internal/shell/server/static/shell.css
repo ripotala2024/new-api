@@ -162,3 +162,30 @@ tbody tr:hover td { background: #f8fafc; }
 .ops-confirm-msg { padding: 0 22px 18px; font-size: 14px; color: #374151; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 .ops-confirm-footer { padding: 14px 22px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 10px; }
 .ops-confirm.is-danger .ops-confirm-title { color: #dc2626; }
+
+/* ---- 管理控制台（用户 / 角色 / 审计）---- */
+.ops-page-header { margin-bottom: 18px; }
+.ops-page-header h2 { font-size: 20px; font-weight: 700; color: var(--fg-strong); }
+.ops-tab-bar { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 16px; }
+.ops-tab-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.ops-toolbar { padding: 14px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ops-table { width: 100%; border-collapse: collapse; }
+.ops-input { padding: 7px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; color: var(--fg); background: var(--surface); outline: none; font-family: inherit; }
+.ops-input:focus { border-color: var(--accent); }
+.ops-table-empty { padding: 40px 20px; text-align: center; color: var(--fg-faint); font-size: 14px; }
+.ops-mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 12px; color: var(--fg-muted); }
+.ops-badge-ok { background: #dcfce7; color: #16a34a; }
+.ops-badge-off { background: #fee2e2; color: #dc2626; }
+
+/* 弹窗打开时锁定背景滚动 */
+body.ops-modal-open { overflow: hidden; }
+
+/* 弹窗内表单：label 垂直堆叠、控件全宽 */
+.ops-modal h3 { padding: 18px 22px 4px; font-size: 16px; font-weight: 700; color: var(--fg-strong); }
+.ops-modal form { padding: 8px 22px 4px; }
+.ops-modal form > label { display: block; margin-bottom: 14px; font-size: 13px; color: var(--fg-muted); font-weight: 500; }
+.ops-modal form > label .ops-input,
+.ops-modal form > label > .ops-input { display: block; width: 100%; margin-top: 6px; }
+.ops-perm-row { display: flex; align-items: center; gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--border-soft); font-size: 13px; }
+.ops-perm-label { flex: 0 0 140px; font-weight: 500; color: var(--fg-strong); }
+.ops-perm-row label { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-muted); font-weight: 400; margin: 0; cursor: pointer; }

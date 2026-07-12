@@ -215,9 +215,47 @@
     }
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", render);
-  } else {
+  // ---- 全站弹窗背景滚动锁（唯一真相源）----
+  // 各页面弹窗开关方式不一（.show class 或 style.display），且随时可能新增，
+  // 故不逐页改调用，而是全局观察所有覆盖层的可见性：任一可见即锁 body 滚动。
+  // 覆盖层选择器涵盖：普通弹窗、二次确认弹窗、抽屉。
+  function initScrollLock() {
+    // display 切换型覆盖层：普通弹窗 / 二次确认弹窗 / 详情抽屉。
+    const DISPLAY_SEL = ".ops-modal-overlay, .ops-confirm-overlay, .ops-drawer-overlay";
+    // 位移切换型抽屉（sqltpl 的 .drawer 用 .open 位移进出，display 始终 block），
+    // 只能靠开启 class 判断，不能看 display。
+    const CLASS_SEL = ".drawer";
+    function displayVisible(node) {
+      const cs = getComputedStyle(node);
+      return cs.display !== "none" && cs.visibility !== "hidden";
+    }
+    function classOpen(node) {
+      return node.classList.contains("open") || node.classList.contains("show");
+    }
+    function sync() {
+      const some = Array.prototype.some;
+      const anyOpen =
+        some.call(document.querySelectorAll(DISPLAY_SEL), displayVisible) ||
+        some.call(document.querySelectorAll(CLASS_SEL), classOpen);
+      document.body.classList.toggle("ops-modal-open", anyOpen);
+    }
+    // 监听整个文档：class / style 属性变化，以及覆盖层节点的增删（confirm 动态创建）。
+    const mo = new MutationObserver(sync);
+    mo.observe(document.documentElement, {
+      subtree: true, childList: true,
+      attributes: true, attributeFilter: ["class", "style"],
+    });
+    sync();
+  }
+
+  function init() {
     render();
+    initScrollLock();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
   }
 })();
