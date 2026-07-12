@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
 )
@@ -63,3 +65,30 @@ func TestRootRedirectsWhenEnabled(t *testing.T) {
 		t.Errorf("/ redirect=%q, want /f/modeltest/", loc)
 	}
 }
+
+// TestNav_SuperAdminSeesAdminGroup 验证超管从 /api/nav 能看到「系统管理」分组。
+func TestNav_SuperAdminSeesAdminGroup(t *testing.T) {
+	st, mgr := newGateFixture(t)
+	srv := New(Options{Auth: mgr, AdminUser: "root", AdminPass: "x", Authz: st,
+		AllFeatures: []shell.Feature{fakeFeature{id: "fake"}}, AllFeatureIDs: []string{"fake"}})
+	req := httptest.NewRequest("GET", "/api/nav", nil)
+	req.AddCookie(cookieFor(mgr, "root"))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.Contains(t, rec.Body.String(), "系统管理")
+}
+
+// TestNav_ReadonlyUserNoAdminGroup 验证只读用户不会看到「系统管理」分组。
+func TestNav_ReadonlyUserNoAdminGroup(t *testing.T) {
+	st, mgr := newGateFixture(t)
+	roles, _ := st.ListRoles()
+	require.NoError(t, st.CreateUser("reader", "secret123", roles[0].ID))
+	srv := New(Options{Auth: mgr, AdminUser: "root", AdminPass: "x", Authz: st,
+		AllFeatures: []shell.Feature{fakeFeature{id: "fake"}}, AllFeatureIDs: []string{"fake"}})
+	req := httptest.NewRequest("GET", "/api/nav", nil)
+	req.AddCookie(cookieFor(mgr, "reader"))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	require.NotContains(t, rec.Body.String(), "系统管理")
+}
+

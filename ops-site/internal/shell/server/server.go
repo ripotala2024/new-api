@@ -312,6 +312,13 @@ func (s *Server) handleNav(w http.ResponseWriter, r *http.Request) {
 		out = append(out, *g)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Order < out[j].Order })
+	// 超管追加「系统管理」分组，指向 /admin/ 控制台。
+	if s.opts.Authz != nil && s.currentUser(r) == s.opts.AdminUser {
+		out = append(out, navGroup{
+			Group: "系统管理", Order: 9999,
+			Items: []navItem{{ID: "admin", Title: "用户与角色", Path: "/admin/"}},
+		})
+	}
 	writeJSON(w, out)
 }
 
