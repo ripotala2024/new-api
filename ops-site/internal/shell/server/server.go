@@ -271,7 +271,7 @@ func (s *Server) visibleNav(r *http.Request) []navItem {
 		return s.nav
 	}
 	user := s.currentUser(r)
-	if user == s.opts.AdminUser {
+	if s.isSuperAdmin(user) {
 		return s.nav
 	}
 	var out []navItem
@@ -313,7 +313,7 @@ func (s *Server) handleNav(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Order < out[j].Order })
 	// 超管追加「系统管理」分组，指向 /admin/ 控制台。
-	if s.opts.Authz != nil && s.currentUser(r) == s.opts.AdminUser {
+	if s.opts.Authz != nil && s.isSuperAdmin(s.currentUser(r)) {
 		out = append(out, navGroup{
 			Group: "系统管理", Order: 9999,
 			Items: []navItem{{ID: "admin", Title: "用户与角色", Path: "/admin/"}},
