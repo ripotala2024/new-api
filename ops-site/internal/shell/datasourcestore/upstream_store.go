@@ -58,6 +58,24 @@ func (s *Store) CreateUpstream(ctx context.Context, t UpstreamTarget) (int64, er
 	return res.LastInsertId()
 }
 
+// CreateUpstreamTx 同 CreateUpstream，但在调用方给定的事务内执行（仍在 Store 内部以访问私有 cipher）。
+// 供迁移把 target/history/daily 三段搬运绑定到单个事务，保证原子性。
+func (s *Store) CreateUpstreamTx(ctx context.Context, tx *sql.Tx, t UpstreamTarget) (int64, error) {
+	ct, nonce, err := s.cipher.seal(t.SK)
+	if err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type)
+		 VALUES(?, ?, ?, ?, ?, ?, strftime('%s','now'), ?, ?, ?, ?)`,
+		t.Name, t.BaseURL, ct, nonce, t.Threshold, boolToInt(t.Enabled),
+		t.UserID, t.ContactType, t.Contact, t.InvoiceType)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
 // GetUpstream 按 id 取监控站（SK 解密），不存在返回 sql.ErrNoRows。
 func (s *Store) GetUpstream(ctx context.Context, id int64) (UpstreamTarget, error) {
 	var t UpstreamTarget
@@ -156,6 +174,15 @@ func (s *Store) InsertUpstreamHistory(ctx context.Context, p UpstreamHistory) er
 	return err
 }
 
+// InsertUpstreamHistoryTx 同 InsertUpstreamHistory，但在调用方给定的事务内执行。
+func (s *Store) InsertUpstreamHistoryTx(ctx context.Context, tx *sql.Tx, p UpstreamHistory) error {
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO ds_upstream_history(target_id, balance, ok, err_msg, checked_at)
+		 VALUES(?, ?, ?, ?, ?)`,
+		p.TargetID, p.Balance, boolToInt(p.OK), p.ErrMsg, p.CheckedAt)
+	return err
+}
+
 // UpstreamHistorySince 取某 target 自 sinceSec 起的成功采集点（升序），供消耗计算与趋势。
 func (s *Store) UpstreamHistorySince(ctx context.Context, targetID, sinceSec int64) ([]UpstreamHistory, error) {
 	rows, err := s.db.QueryContext(ctx,
@@ -216,6 +243,18 @@ func (s *Store) PurgeUpstreamHistoryBefore(ctx context.Context, beforeSec int64)
 // UpsertUpstreamDaily 写入/覆盖某 target 某日的聚合行（by target_id+date）。
 func (s *Store) UpsertUpstreamDaily(ctx context.Context, targetID int64, date string, open, close, consumed, recharged, min float64) error {
 	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO ds_upstream_daily(target_id, date, open_balance, close_balance, consumed, recharged, min_balance)
+		 VALUES(?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(target_id, date) DO UPDATE SET
+		   open_balance=excluded.open_balance, close_balance=excluded.close_balance,
+		   consumed=excluded.consumed, recharged=excluded.recharged, min_balance=excluded.min_balance`,
+		targetID, date, open, close, consumed, recharged, min)
+	return err
+}
+
+// UpsertUpstreamDailyTx 同 UpsertUpstreamDaily，但在调用方给定的事务内执行。
+func (s *Store) UpsertUpstreamDailyTx(ctx context.Context, tx *sql.Tx, targetID int64, date string, open, close, consumed, recharged, min float64) error {
+	_, err := tx.ExecContext(ctx,
 		`INSERT INTO ds_upstream_daily(target_id, date, open_balance, close_balance, consumed, recharged, min_balance)
 		 VALUES(?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(target_id, date) DO UPDATE SET

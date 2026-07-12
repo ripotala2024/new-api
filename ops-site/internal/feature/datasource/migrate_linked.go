@@ -25,7 +25,7 @@ func migrateLinked(dataDir string, dst *datasourcestore.Store, logger *slog.Logg
 		logger.Error("datasource migrate: open legacy portal.db failed", "err", err)
 		return
 	}
-	if err := copyLinkedRows(old, dst); err != nil {
+	if err := dst.WithTx(func(tx *sql.Tx) error { return copyLinkedRows(old, tx, dst) }); err != nil {
 		logger.Error("datasource migrate: copy portal_sites failed", "err", err)
 		_ = old.Close()
 		return
@@ -37,8 +37,9 @@ func migrateLinked(dataDir string, dst *datasourcestore.Store, logger *slog.Logg
 	logger.Info("datasource migrate: linked sites done")
 }
 
-// copyLinkedRows 逐行读取旧 portal_sites 并插入新库。
-func copyLinkedRows(old *sql.DB, dst *datasourcestore.Store) error {
+// copyLinkedRows 逐行读取旧 portal_sites 并插入新库，全部行绑定在同一个 tx 内，
+// 中途任一行失败即返回 error 由调用方 rollback。
+func copyLinkedRows(old *sql.DB, tx *sql.Tx, dst *datasourcestore.Store) error {
 	rows, err := old.Query(`SELECT id,name,url,icon,sort FROM portal_sites`)
 	if err != nil {
 		return err
@@ -49,7 +50,7 @@ func copyLinkedRows(old *sql.DB, dst *datasourcestore.Store) error {
 		if err := rows.Scan(&site.ID, &site.Name, &site.URL, &site.Icon, &site.Sort); err != nil {
 			return err
 		}
-		if _, err := dst.CreateLinked(site); err != nil {
+		if _, err := dst.CreateLinkedTx(tx, site); err != nil {
 			return err
 		}
 	}

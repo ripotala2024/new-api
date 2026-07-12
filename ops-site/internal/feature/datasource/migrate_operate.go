@@ -24,7 +24,7 @@ func migrateOperate(dataDir string, dst *datasourcestore.Store, logger *slog.Log
 	if err != nil {
 		return fmt.Errorf("open legacy station.db: %w", err)
 	}
-	if err := copyOperateRows(old, dst); err != nil {
+	if err := dst.WithTx(func(tx *sql.Tx) error { return copyOperateRows(old, tx, dst) }); err != nil {
 		_ = old.Close()
 		return err
 	}
@@ -35,8 +35,9 @@ func migrateOperate(dataDir string, dst *datasourcestore.Store, logger *slog.Log
 	return nil
 }
 
-// copyOperateRows 逐行读取旧 stations 表并原样插入密文到新库。
-func copyOperateRows(old *sql.DB, dst *datasourcestore.Store) error {
+// copyOperateRows 逐行读取旧 stations 表并原样插入密文到新库，全部行绑定在同一个 tx 内，
+// 中途任一行失败即返回 error 由调用方 rollback（保证目标表要么全空要么全量迁完）。
+func copyOperateRows(old *sql.DB, tx *sql.Tx, dst *datasourcestore.Store) error {
 	rows, err := old.Query(`SELECT id,name,base_url,uid,sk_cipher,sk_nonce,is_default,sort FROM stations`)
 	if err != nil {
 		return fmt.Errorf("query legacy stations: %w", err)
@@ -50,7 +51,7 @@ func copyOperateRows(old *sql.DB, dst *datasourcestore.Store) error {
 			return fmt.Errorf("scan legacy station row: %w", err)
 		}
 		rec.IsDefault = isDef == 1
-		if err := dst.InsertOperateCiphertext(rec, cipher, nonce); err != nil {
+		if err := dst.InsertOperateCiphertextTx(tx, rec, cipher, nonce); err != nil {
 			return fmt.Errorf("insert operate station %q: %w", rec.ID, err)
 		}
 	}

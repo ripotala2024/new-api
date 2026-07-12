@@ -198,6 +198,33 @@ func (s *Store) InsertOperateCiphertext(rec OperateRecord, skCipher, skNonce []b
 	return err
 }
 
+// InsertOperateCiphertextTx 同 InsertOperateCiphertext，但在调用方给定的事务内执行，
+// 供迁移把整段搬运绑定到单个事务以保证原子性（全部成功才 commit，任一失败整体 rollback）。
+func (s *Store) InsertOperateCiphertextTx(tx *sql.Tx, rec OperateRecord, skCipher, skNonce []byte) error {
+	isDef := 0
+	if rec.IsDefault {
+		isDef = 1
+	}
+	_, err := tx.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,sort,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?)`,
+		rec.ID, rec.Name, rec.BaseURL, rec.UID, skCipher, skNonce, isDef, rec.Sort, time.Now().Unix())
+	return err
+}
+
+// WithTx 在单个事务内执行 fn：fn 返回 nil 则 commit，返回 error 则 rollback 并把 error 原样返回。
+// 供迁移等需要多步写入原子性的场景使用，避免中途失败残留部分行。
+func (s *Store) WithTx(fn func(tx *sql.Tx) error) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // DeleteOperate 按 id 删除运营站点。第二返回值表示是否命中行（不存在时为 false）。
 func (s *Store) DeleteOperate(id string) (bool, error) {
 	res, err := s.db.Exec(`DELETE FROM ds_operate_stations WHERE id=?`, id)

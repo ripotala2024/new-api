@@ -1,6 +1,7 @@
 package datasourcestore
 
 import (
+	"database/sql"
 	"time"
 )
 
@@ -34,6 +35,16 @@ func (s *Store) ListLinked() ([]LinkedSite, error) {
 // CreateLinked 插入新关联系统书签，返回自增 id。
 func (s *Store) CreateLinked(site LinkedSite) (int64, error) {
 	res, err := s.db.Exec(`INSERT INTO ds_linked_sites (name,url,icon,sort,updated_at) VALUES (?,?,?,?,?)`,
+		site.Name, site.URL, site.Icon, site.Sort, time.Now().Unix())
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// CreateLinkedTx 同 CreateLinked，但在调用方给定的事务内执行，供迁移绑定单个事务保证原子性。
+func (s *Store) CreateLinkedTx(tx *sql.Tx, site LinkedSite) (int64, error) {
+	res, err := tx.Exec(`INSERT INTO ds_linked_sites (name,url,icon,sort,updated_at) VALUES (?,?,?,?,?)`,
 		site.Name, site.URL, site.Icon, site.Sort, time.Now().Unix())
 	if err != nil {
 		return 0, err
