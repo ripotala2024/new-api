@@ -22,6 +22,8 @@ func (f *Feature) Title() string { return "日志归集" }
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	f.h = New(deps.Upstream)
 	r.Handle(http.MethodGet, "/api/query", f.h.Query)
+	r.Handle(http.MethodGet, "/api/stat", f.h.Stat)
+	r.Handle(http.MethodGet, "/api/currency", f.h.Currency)
 	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)

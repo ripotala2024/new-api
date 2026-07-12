@@ -10,8 +10,15 @@ type ChannelView struct {
 	StatusRaw  int    `json:"status_raw"` // 1 / 2 / 3
 	BaseURL    string `json:"base_url"`
 	Models     string `json:"models"`
+	Group      string `json:"group"`       // 所属分组，逗号分隔的多值（如 "default,vip"）
 	Priority   int64  `json:"priority"`    // 渠道优先级（数值越大越优先）
-	ErrorCount int64  `json:"error_count"` // 当前时间窗内错误日志数
+	ErrorCount int64  `json:"error_count"` // 当前时间窗内错误日志数（type=5）
+	// SuccessCount 为窗口内成功调用数（type=2 消费日志）。仅 SQL 聚合可用时有效；
+	// SQL 不可用降级时为 -1（前端据此把成功数/错误率显示为未知）。
+	SuccessCount int64 `json:"success_count"`
+	// ErrorRate 为错误率百分比 = errors/(success+errors)*100，保留一位小数。
+	// SQL 不可用降级时为 -1（未知）。
+	ErrorRate float64 `json:"error_rate"`
 }
 
 // channelTypeNames 是主站 channel.type 枚举到可读名的映射。

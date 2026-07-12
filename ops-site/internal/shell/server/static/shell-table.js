@@ -27,10 +27,25 @@
       `<span class="ops-table-count">${rows.length ? "共 " + rows.length + " 条" : ""}</span>` +
       `</div>`;
 
+    // colStyle：把列的可选 width / maxWidth 汇成内联 style（用于列宽约束 + 换行）。
+    // width 固定列宽；maxWidth 上限（超出触发单元格内换行，配合 CSS white-space)。
+    const colStyle = (c) => {
+      const s = [];
+      if (c.width) s.push(`width:${c.width}`);
+      if (c.maxWidth) s.push(`max-width:${c.maxWidth}`);
+      return s.length ? ` style="${s.join(";")}"` : "";
+    };
+    // colClass：列可选 className，附加到 th/td（如 ops-cell-wrap 允许换行）。
+    const colClass = (c) => (c.className ? ` class="${esc(c.className)}"` : "");
+
     const thead =
       `<thead><tr>` +
-      cols.map((c) => `<th>${esc(c.title)}</th>`).join("") +
+      cols.map((c) => `<th${colClass(c)}${colStyle(c)}>${esc(c.title)}</th>`).join("") +
       `</tr></thead>`;
+
+    // rowKey：可选，指定行主键字段名。启用后 <tr> 带 data-row-key + 可点击样式，
+    // 供调用方用事件委托实现整行点击（不在组件内绑事件，避免影响未启用的页面）。
+    const rowKey = opts.rowKey || "";
 
     let tbody;
     if (!rows.length) {
@@ -45,10 +60,13 @@
                 // render 返回的是已构造好的 HTML 片段，调用方负责转义；
                 // 无 render 时默认按文本转义 row[c.key]。
                 const cell = c.render ? c.render(row[c.key], row) : esc(row[c.key]);
-                return `<td>${cell}</td>`;
+                return `<td${colClass(c)}${colStyle(c)}>${cell}</td>`;
               })
               .join("");
-            return `<tr>${tds}</tr>`;
+            const trAttr = rowKey
+              ? ` class="ops-row-click" data-row-key="${esc(row[rowKey])}"`
+              : "";
+            return `<tr${trAttr}>${tds}</tr>`;
           })
           .join("") +
         `</tbody>`;

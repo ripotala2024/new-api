@@ -64,8 +64,14 @@ func (f *fakeChannelCounts) ErrorLogList(context.Context, int, int64, int) ([]up
 func (f *fakeChannelCounts) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
 	return upstream.SqlExecStatus{}, nil
 }
-func (f *fakeChannelCounts) SetSqlExecEnabled(context.Context, bool) error { return nil }
+func (f *fakeChannelCounts) SetSqlExecEnabled(context.Context, bool) error     { return nil }
 func (f *fakeChannelCounts) SetSqlExecWhitelist(context.Context, string) error { return nil }
 func (f *fakeChannelCounts) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
 	return nil, 0, nil
+}
+func (f *fakeChannelCounts) LogStat(context.Context, upstream.LogFilter) (upstream.LogStatData, error) {
+	return upstream.LogStatData{}, nil
+}
+func (f *fakeChannelCounts) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
+	return upstream.CurrencyConfig{}, nil
 }
