@@ -3,10 +3,20 @@ package authz
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
+
+// isUniqueErr 判断是否为唯一约束冲突（modernc sqlite 报 "UNIQUE constraint failed"）。
+func isUniqueErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "unique constraint") || strings.Contains(s, "unique")
+}
 
 var (
 	ErrRoleInUse = errors.New("role in use")
@@ -149,7 +159,10 @@ func (s *Store) CreateRole(name string, perms []Perm) (int64, error) {
 		`INSERT INTO ops_role(name, created_at, updated_at) VALUES(?,?,?)`,
 		name, now, now)
 	if err != nil {
-		return 0, ErrDuplicate
+		if isUniqueErr(err) {
+			return 0, ErrDuplicate
+		}
+		return 0, err
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
@@ -163,7 +176,10 @@ func (s *Store) UpdateRole(id int64, name string, perms []Perm) error {
 	if _, err := s.db.Exec(
 		`UPDATE ops_role SET name = ?, updated_at = ? WHERE id = ?`,
 		name, time.Now().Unix(), id); err != nil {
-		return ErrDuplicate
+		if isUniqueErr(err) {
+			return ErrDuplicate
+		}
+		return err
 	}
 	return s.replacePerms(id, perms)
 }
@@ -238,7 +254,10 @@ func (s *Store) CreateUser(username, password string, roleID int64) error {
 		 VALUES(?,?,?,1,?,?)`,
 		username, string(hash), roleID, now, now)
 	if err != nil {
-		return ErrDuplicate
+		if isUniqueErr(err) {
+			return ErrDuplicate
+		}
+		return err
 	}
 	return nil
 }

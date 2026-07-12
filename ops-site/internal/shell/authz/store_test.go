@@ -61,7 +61,12 @@ func TestPermLevelAndDisable(t *testing.T) {
 	assert.Equal(t, LevelRead, level)
 
 	// 禁用用户后 userOK=false
-	require.NoError(t, s.SetUserStatus(1, 0)) // alice would be ID=1 if created; bob might differ
+	users, err := s.ListUsers()
+	require.NoError(t, err)
+	require.Len(t, users, 1)
+	require.NoError(t, s.SetUserStatus(users[0].ID, 0))
+	_, ok = s.PermLevel("bob", "channel")
+	assert.False(t, ok)
 	// 用不存在的用户
 	_, ok = s.PermLevel("nobody", "channel")
 	assert.False(t, ok)
