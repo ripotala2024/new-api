@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+- 修复管理员升级/降级用户角色（或禁用用户）后，权限需目标用户退出重登才生效的问题
+  - 后端：`authHelper` 鉴权时不再只信任 gin session 中登录时写入的 role/status/group，
+    改为按 `GetUserCache`（配合 `ManageUser` 已有的缓存失效）校准最新值；缓存读失败时
+    严格回退到 session 旧值，绝不误判无权限。`UserBase` 新增 `Role` 字段随缓存重建。
+    顺带修复"禁用用户后仍可在 TTL 内发起请求"的同源问题。
+  - 前端：`_authenticated` 路由守卫由"整会话只复验一次"改为 30s TTL 复验，角色变更后
+    目标用户无需重登，导航即可让"所有令牌"等依赖 role 的 UI 及时刷新。
+
 ### Added (Story 7.1)
 - 90 天滚动归档 cron `archive_rotate`：每月 1 日 00:00 UTC 触发，把 5 张历史表
   （`probe_history` / `error_aggregation` / `balance_history` / `alert_history` /

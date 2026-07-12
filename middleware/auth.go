@@ -121,6 +121,24 @@ func authHelper(c *gin.Context, minRole int) {
 		c.Abort()
 		return
 	}
+	// 用缓存中的最新用户信息校准 role/status/group：session 里的这些字段只在登录时
+	// 写入，管理员改角色 / 禁用后无法触碰目标用户的 session，会导致权限在重登前不生效。
+	// 仅校准 session 登录路径；access-token 路径上文已直接从 DB 取到最新 user。
+	// 缓存读失败或字段无效时保持 session 旧值，绝不因此把已登录用户误判为无权限。
+	sessionGroup := session.Get("group")
+	if !useAccessToken {
+		if uc, cacheErr := model.GetUserCache(id.(int)); cacheErr == nil && uc != nil {
+			// 已登录用户的 role 至少是 CommonUser；旧缓存 hash 缺 Role 字段时
+			// 会反序列化为 0(GuestUser)，此时不覆盖，避免把用户误降为访客。
+			if uc.Role >= common.RoleCommonUser && common.IsValidateRole(uc.Role) {
+				role = uc.Role
+			}
+			if uc.Status == common.UserStatusEnabled || uc.Status == common.UserStatusDisabled {
+				status = uc.Status
+			}
+			sessionGroup = uc.Group
+		}
+	}
 	if status.(int) == common.UserStatusDisabled {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
@@ -150,8 +168,8 @@ func authHelper(c *gin.Context, minRole int) {
 	c.Set("username", username)
 	c.Set("role", role)
 	c.Set("id", id)
-	c.Set("group", session.Get("group"))
-	c.Set("user_group", session.Get("group"))
+	c.Set("group", sessionGroup)
+	c.Set("user_group", sessionGroup)
 	c.Set("use_access_token", useAccessToken)
 
 	// 管理/root 写操作审计兜底：内聚在鉴权链路里，保证任何经过 AdminAuth/RootAuth
