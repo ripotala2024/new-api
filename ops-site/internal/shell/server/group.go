@@ -14,17 +14,15 @@ const (
 // featureGroup 是 feature id → 分组键 的映射。
 // 「渠道」组聚合渠道健康总览 → 渠道管理；渠道质量迁入「运营」组。
 // 日志降级迁入「运维」组（规则类设置），日志归集加入「监控」组。
-// portal（关联系统）迁入「入口」组：其站点在侧栏动态展开为子菜单，iframe 承载。
+// datasource（原 station/balance/portal 三合一）迁入「运维」组：运营/上游/关联三类数据源统一在此维护。
 var featureGroup = map[string]string{
 	"dashboard":  groupChannel,
 	"channel":    groupChannel,
-	"balance":    groupMonitor,
 	"logaggr":    groupMonitor,
 	"chquality":  groupOperate,
-	"station":    groupOps,
+	"datasource": groupOps,
 	"logdegrade": groupOps,
 	"sqltpl":     groupOps,
-	"portal":     groupEntry,
 	"modeltest":  groupTest,
 	"alert":      groupTest,
 	"benchmark":  groupTest,

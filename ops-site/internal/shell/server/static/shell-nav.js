@@ -123,10 +123,10 @@
   })();
   window.OpsUI = OpsUI;
 
-  // 关联系统（portal）站点：动态展开为「入口」分组下的子菜单。
-  // active 约定：view 页设 window.OPS_ACTIVE = "portal:<siteId>"。
+  // 关联系统（datasource「关联站点」Tab）站点：动态展开为「运维」分组下 datasource 主项的子菜单。
+  // active 约定：view 页设 window.OPS_ACTIVE = "datasource:<siteId>"。
   async function fetchPortalSites() {
-    const data = await fetchJSON("/f/portal/api/sites");
+    const data = await fetchJSON("/f/datasource/api/linked/sites");
     return (data && Array.isArray(data.sites)) ? data.sites : [];
   }
 
@@ -136,10 +136,10 @@
       fetchPortalSites(),
     ]);
     const active = window.OPS_ACTIVE || "";
-    // active 形如 "portal:<id>" 时，取出选中的站点 id。
-    const activeSiteId = active.startsWith("portal:") ? active.slice("portal:".length) : "";
+    // active 形如 "datasource:<id>" 时，取出选中的站点 id。
+    const activeSiteId = active.startsWith("datasource:") ? active.slice("datasource:".length) : "";
 
-    // 从分组里找当前页标题；portal 站点子项优先命中。
+    // 从分组里找当前页标题；关联站点子项优先命中。
     let title = "运管平台";
     if (activeSiteId) {
       const st = portalSites.find((s) => String(s.id) === activeSiteId);
@@ -156,16 +156,16 @@
       .map((g) => {
         const links = (g.items || [])
           .map((n) => {
-            const isActive = n.id === active || (n.id === "portal" && activeSiteId);
+            const isActive = n.id === active || (n.id === "datasource" && activeSiteId);
             let html =
               `<a href="${n.path}" class="${isActive ? "active" : ""}">${escapeHTML(n.title)}</a>`;
-            // portal 主项下追加其站点为子链接（iframe 承载页）。
-            if (n.id === "portal" && portalSites.length) {
+            // datasource 主项下追加其关联站点为子链接（iframe 承载页）。
+            if (n.id === "datasource" && portalSites.length) {
               html += portalSites
                 .map((s) => {
                   const label = (s.icon ? s.icon + " " : "") + s.name;
                   const on = String(s.id) === activeSiteId ? " active" : "";
-                  return `<a href="/f/portal/view?id=${encodeURIComponent(s.id)}" class="ops-nav-sub${on}">${escapeHTML(label)}</a>`;
+                  return `<a href="/f/datasource/view?id=${encodeURIComponent(s.id)}" class="ops-nav-sub${on}">${escapeHTML(label)}</a>`;
                 })
                 .join("");
             }
