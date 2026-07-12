@@ -24,7 +24,7 @@ func authedReq(t *testing.T, srv *Server, path string) *http.Request {
 func TestFeaturesNavReflectsMounted(t *testing.T) {
 	all := []shell.Feature{
 		fakeFeature{id: "channel"},
-		fakeFeature{id: "report"},
+		fakeFeature{id: "sqltpl"},
 		fakeFeature{id: "portal"},
 	}
 	srv := newTestServer(all)
@@ -44,8 +44,8 @@ func TestFeaturesNavReflectsMounted(t *testing.T) {
 		t.Fatalf("want 3 nav items, got %d (%+v)", len(out.Features), out.Features)
 	}
 	ids := out.Features[0].ID + "," + out.Features[1].ID + "," + out.Features[2].ID
-	if !strings.Contains(ids, "channel") || !strings.Contains(ids, "portal") || !strings.Contains(ids, "report") {
-		t.Errorf("nav ids=%q, want channel+report+portal", ids)
+	if !strings.Contains(ids, "channel") || !strings.Contains(ids, "portal") || !strings.Contains(ids, "sqltpl") {
+		t.Errorf("nav ids=%q, want channel+sqltpl+portal", ids)
 	}
 }
 
