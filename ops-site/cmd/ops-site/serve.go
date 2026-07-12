@@ -13,28 +13,26 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/alert"
-	"github.com/QuantumNous/new-api/ops-site/internal/feature/balance"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/benchmark"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/channel"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/chquality"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/dashboard"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/datasource"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logaggr"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logdegrade"
 	// "github.com/QuantumNous/new-api/ops-site/internal/feature/maintenance" // 暂时下线：数据维护操作过于危险，路由不挂载（Task 6：菜单调整）
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/modeltest"
-	"github.com/QuantumNous/new-api/ops-site/internal/feature/portal"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/sqltpl"
-	stationfeat "github.com/QuantumNous/new-api/ops-site/internal/feature/station"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/config"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/localstore"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/notify"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/server"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
-	"github.com/QuantumNous/new-api/ops-site/internal/shell/stationstore"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
 
@@ -49,18 +47,15 @@ func allFeatures() []shell.Feature {
 		channel.NewFeature(),
 		logdegrade.NewFeature(),
 		// 监控
-		balance.NewFeature(),
 		logaggr.NewFeature(),
 		// 运维
-		stationfeat.NewFeature(),
+		datasource.NewFeature(),
 		sqltpl.NewFeature(),
 		// maintenance.NewFeature(), // 暂时下线：数据维护操作过于危险，路由不挂载（Task 6：菜单调整）
 		// 测试
 		modeltest.NewFeature(),
 		alert.NewFeature(),
 		benchmark.NewFeature(),
-		// 入口
-		portal.NewFeature(),
 	}
 }
 
@@ -70,14 +65,12 @@ func allFeatures() []shell.Feature {
 // 薄客户端(无状态)的 ns 不出现在此 → store.DB(ns, nil)，行为同旧逻辑。
 func featureMigrations() map[string][]string {
 	return map[string][]string{
-		modeltest.NS:   modeltest.Migrations(),
-		balance.NS:     balance.Migrations(),
-		logdegrade.NS:  logdegrade.Migrations(),
-		dashboard.NS:   dashboard.Migrations(),
-		benchmark.NS:   benchmark.Migrations(),
-		stationfeat.NS: stationstore.Migrations(),
-		portal.NS:      portal.Migrations(),
-		authz.NS:       authz.Migrations(),
+		modeltest.NS:  modeltest.Migrations(),
+		logdegrade.NS: logdegrade.Migrations(),
+		dashboard.NS:  dashboard.Migrations(),
+		benchmark.NS:  benchmark.Migrations(),
+		datasource.NS: datasourcestore.Migrations(),
+		authz.NS:      authz.Migrations(),
 	}
 }
 
@@ -109,18 +102,23 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 
 	store := localstore.New("data")
 
-	// 强制打开 station 库并从中加载全部站点；任一环节失败即硬错误，不回退 yaml。
-	db, err := store.DB(stationstore.NS, stationstore.Migrations())
+	// 打开统一数据源库（ds_operate_stations 等表）。
+	dsDB, err := store.DB(datasource.NS, datasourcestore.Migrations())
 	if err != nil {
-		return shell.Deps{}, nil, fmt.Errorf("open station db: %w", err)
+		return shell.Deps{}, nil, fmt.Errorf("open datasource db: %w", err)
 	}
-	ss, err := stationstore.New(db, []byte(secret))
+	ds, err := datasourcestore.New(dsDB, []byte(secret))
 	if err != nil {
-		return shell.Deps{}, nil, fmt.Errorf("init station store: %w", err)
+		return shell.Deps{}, nil, fmt.Errorf("init datasource store: %w", err)
 	}
-	recs, err := ss.List()
+	// 一次性迁移旧三库(station/balance/portal)存量数据：运营站点失败即致命；上游/关联失败仅记录。
+	if err := datasource.Migrate("data", ds, []byte(secret), slog.Default()); err != nil {
+		return shell.Deps{}, nil, fmt.Errorf("datasource migrate: %w", err)
+	}
+	// 强制从 ds_operate_stations 加载全部运营站点；任一环节失败即硬错误，不回退 yaml。
+	recs, err := ds.ListOperate()
 	if err != nil {
-		return shell.Deps{}, nil, fmt.Errorf("load stations: %w", err)
+		return shell.Deps{}, nil, fmt.Errorf("load operate stations: %w", err)
 	}
 	// 空表合法（运维后续在页面手填）；有记录则整体载入内存注册表。
 	sts := make([]station.Station, 0, len(recs))
