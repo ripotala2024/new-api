@@ -28,9 +28,10 @@ func NewFeature() *Feature { return &Feature{} }
 func (f *Feature) ID() string    { return "datasource" }
 func (f *Feature) Title() string { return "数据源设置" }
 
-// Mount 装配运营站点 CRUD/test/SQL 执行 API 与内嵌 UI。库或密钥缺失时降级为只读空态。
+// Mount 装配运营站点/关联站点 CRUD/test/SQL 执行 API 与内嵌 UI。库或密钥缺失时降级为只读空态。
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	var oh *operateHandler
+	var lh *linkedHandler
 	db := deps.LocalDB(NS)
 	secret := []byte(os.Getenv("OPS_SECRET_KEY"))
 	if db != nil {
@@ -41,10 +42,12 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 			}
 		} else {
 			oh = newOperateHandler(store, deps.Stations, &http.Client{Timeout: 15 * time.Second})
+			lh = newLinkedHandler(store)
 		}
 	}
-	if oh == nil {
+	if oh == nil || lh == nil {
 		r.Handle(http.MethodGet, "/api/operate/stations", unavailable)
+		r.Handle(http.MethodGet, "/api/linked/sites", unavailable)
 		r.Handle(http.MethodGet, "/", f.serveUI)
 		return
 	}
@@ -55,6 +58,10 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodGet, "/api/operate/sql-exec", oh.SqlExecStatus)
 	r.Handle(http.MethodPost, "/api/operate/sql-exec", oh.SqlExecToggle)
 	r.Handle(http.MethodPost, "/api/operate/sql-exec/whitelist", oh.SqlExecWhitelist)
+	r.Handle(http.MethodGet, "/api/linked/sites", lh.List)
+	r.Handle(http.MethodPost, "/api/linked/sites", lh.Create)
+	r.Handle(http.MethodPut, "/api/linked/sites", lh.Update)
+	r.Handle(http.MethodDelete, "/api/linked/sites", lh.Delete)
 	r.Handle(http.MethodGet, "/", f.serveUI)
 }
 
