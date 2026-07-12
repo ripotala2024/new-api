@@ -1,0 +1,334 @@
+package datasource
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
+)
+
+// errStationNotFound 表示按 id 未找到运营站点记录。
+var errStationNotFound = errors.New("站点不存在")
+
+// operateHandler 聚合运营站点存储、registry 快照与上游探活所需的 HTTP 客户端。
+type operateHandler struct {
+	store *datasourcestore.Store
+	reg   *station.Registry
+	http  *http.Client
+}
+
+func newOperateHandler(store *datasourcestore.Store, reg *station.Registry, httpClient *http.Client) *operateHandler {
+	return &operateHandler{store: store, reg: reg, http: httpClient}
+}
+
+// upsertRequest 是 POST /api/operate/stations 请求体。
+type upsertRequest struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	BaseURL   string `json:"base_url"`
+	UID       int    `json:"uid"`
+	SK        string `json:"sk"`
+	IsDefault bool   `json:"is_default"`
+	Sort      int    `json:"sort"`
+}
+
+// stationView 是列表响应；永远不含明文 SK。
+type stationView struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	BaseURL   string `json:"base_url"`
+	UID       int    `json:"uid"`
+	SKMasked  string `json:"sk_masked"`
+	IsDefault bool   `json:"is_default"`
+	Sort      int    `json:"sort"`
+}
+
+// testRequest 支持未保存表单即席测试；SK 为空且 ID 非空时取库中原令牌。
+type testRequest struct {
+	ID      string `json:"id"`
+	BaseURL string `json:"base_url"`
+	UID     int    `json:"uid"`
+	SK      string `json:"sk"`
+}
+
+// List 返回全部运营站点视图；SK 只以脱敏形式出现。
+func (h *operateHandler) List(w http.ResponseWriter, r *http.Request) {
+	recs, err := h.store.ListOperate()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	views := make([]stationView, 0, len(recs))
+	for _, rec := range recs {
+		views = append(views, stationView{
+			ID: rec.ID, Name: rec.Name, BaseURL: rec.BaseURL, UID: rec.UID,
+			SKMasked: maskSK(rec.SK), IsDefault: rec.IsDefault, Sort: rec.Sort,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"stations": views})
+}
+
+// Upsert 新增或更新运营站点，成功后热重载 registry。
+func (h *operateHandler) Upsert(w http.ResponseWriter, r *http.Request) {
+	var req upsertRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+		return
+	}
+	req.ID, req.Name = strings.TrimSpace(req.ID), strings.TrimSpace(req.Name)
+	req.BaseURL, req.SK = strings.TrimSpace(req.BaseURL), strings.TrimSpace(req.SK)
+	if req.ID == "" || req.Name == "" || req.BaseURL == "" || req.UID <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id/name/base_url required and uid>0"})
+		return
+	}
+	_, exists, err := h.store.GetOperate(req.ID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if !exists && req.SK == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "sk required for new station"})
+		return
+	}
+	rec := datasourcestore.OperateRecord{
+		ID: req.ID, Name: req.Name, BaseURL: req.BaseURL, UID: req.UID,
+		SK: req.SK, IsDefault: req.IsDefault, Sort: req.Sort,
+	}
+	if err := h.store.UpsertOperate(rec); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if err := h.reload(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// Delete 按 query id 删除运营站点，成功后热重载 registry。
+func (h *operateHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id required"})
+		return
+	}
+	existed, err := h.store.DeleteOperate(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if !existed {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "站点不存在"})
+		return
+	}
+	if err := h.reload(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// Test 对给定（或库中）凭据探活上游；失败仍回 200 便于 UI 展示错误分类。
+func (h *operateHandler) Test(w http.ResponseWriter, r *http.Request) {
+	var req testRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+		return
+	}
+	req.BaseURL, req.SK = strings.TrimSpace(req.BaseURL), strings.TrimSpace(req.SK)
+	sk := req.SK
+	if sk == "" && req.ID != "" {
+		rec, ok, err := h.store.GetOperate(strings.TrimSpace(req.ID))
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		if ok {
+			sk = rec.SK
+		}
+	}
+	if req.BaseURL == "" || req.UID <= 0 || sk == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "base_url/sk required and uid>0"})
+		return
+	}
+	client := upstream.NewClient("probe", req.BaseURL, sk, req.UID, h.http)
+	start := time.Now()
+	_, err := client.ChannelList(r.Context())
+	latency := time.Since(start).Milliseconds()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "latency_ms": latency, "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "latency_ms": latency, "message": "ok"})
+}
+
+// clientForStation 按 station id 取库中凭据构造上游客户端。
+func (h *operateHandler) clientForStation(id string) (*upstream.Client, error, int) {
+	rec, ok, err := h.store.GetOperate(strings.TrimSpace(id))
+	if err != nil {
+		return nil, err, http.StatusInternalServerError
+	}
+	if !ok {
+		return nil, errStationNotFound, http.StatusNotFound
+	}
+	return upstream.NewClient(rec.ID, rec.BaseURL, rec.SK, rec.UID, h.http), nil, 0
+}
+
+// SqlExecStatus 读某站点主站的 SQL 执行能力当前配置（GET /api/operate/sql-exec?id=）。
+// 失败仍回 200 并带 available=false + message，便于 UI 展示（权限不足/网络等分类）。
+func (h *operateHandler) SqlExecStatus(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id required"})
+		return
+	}
+	client, err, code := h.clientForStation(id)
+	if err != nil {
+		writeJSON(w, code, map[string]any{"error": err.Error()})
+		return
+	}
+	st, err := client.GetSqlExecStatus(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"available": false, "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available":       true,
+		"enabled":         st.Enabled,
+		"whitelist_empty": st.WhitelistEmpty,
+		"whitelist":       st.Whitelist,
+	})
+}
+
+// sqlExecToggleRequest 是 POST /api/operate/sql-exec 请求体。
+type sqlExecToggleRequest struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+}
+
+// SqlExecToggle 开/关某站点主站的 SQL 执行总开关（POST /api/operate/sql-exec）。
+// 仅切换 SqlExecEnabled，不触碰 IP 白名单。切换后回读一次最新状态返回。
+func (h *operateHandler) SqlExecToggle(w http.ResponseWriter, r *http.Request) {
+	var req sqlExecToggleRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+		return
+	}
+	if strings.TrimSpace(req.ID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id required"})
+		return
+	}
+	client, err, code := h.clientForStation(req.ID)
+	if err != nil {
+		writeJSON(w, code, map[string]any{"error": err.Error()})
+		return
+	}
+	if err := client.SetSqlExecEnabled(r.Context(), req.Enabled); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": err.Error()})
+		return
+	}
+	st, err := client.GetSqlExecStatus(r.Context())
+	if err != nil {
+		// 切换已成功，仅回读失败
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": req.Enabled, "message": "已切换（状态回读失败：" + err.Error() + "）"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"enabled":         st.Enabled,
+		"whitelist_empty": st.WhitelistEmpty,
+		"whitelist":       st.Whitelist,
+	})
+}
+
+// sqlExecWhitelistRequest 是 POST /api/operate/sql-exec/whitelist 请求体。
+type sqlExecWhitelistRequest struct {
+	ID        string `json:"id"`
+	Whitelist string `json:"whitelist"` // 逗号分隔 CIDR/裸 IP，空串=清空
+}
+
+// SqlExecWhitelist 设置某站点主站的 SQL 执行全局 IP 白名单（POST /api/operate/sql-exec/whitelist）。
+// 仅改 SqlExecGlobalAllowedIPs，不触碰总开关。设置后回读一次最新状态返回。
+func (h *operateHandler) SqlExecWhitelist(w http.ResponseWriter, r *http.Request) {
+	var req sqlExecWhitelistRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+		return
+	}
+	if strings.TrimSpace(req.ID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id required"})
+		return
+	}
+	// 规整：按逗号切分、逐项 trim、丢空项，避免误存空格/空项。
+	csv := normalizeCSVList(req.Whitelist)
+	client, err, code := h.clientForStation(req.ID)
+	if err != nil {
+		writeJSON(w, code, map[string]any{"error": err.Error()})
+		return
+	}
+	if err := client.SetSqlExecWhitelist(r.Context(), csv); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": err.Error()})
+		return
+	}
+	st, err := client.GetSqlExecStatus(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "whitelist": csv, "message": "已保存（状态回读失败：" + err.Error() + "）"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"enabled":         st.Enabled,
+		"whitelist_empty": st.WhitelistEmpty,
+		"whitelist":       st.Whitelist,
+	})
+}
+
+// normalizeCSVList 按逗号切分、逐项 TrimSpace、丢弃空项后用 "," 重连。
+func normalizeCSVList(s string) string {
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+// maskSK 脱敏令牌：保留尾 4 位，其余打码；长度不足 4 全部打码。
+func maskSK(sk string) string {
+	if len(sk) <= 4 {
+		return "••••"
+	}
+	return "sk-••••••" + sk[len(sk)-4:]
+}
+
+// reload 从 store 读全量运营站点，转成 registry 快照并热重载（写操作成功后调用）。
+func (h *operateHandler) reload() error {
+	recs, err := h.store.ListOperate()
+	if err != nil {
+		return err
+	}
+	sts := make([]station.Station, 0, len(recs))
+	defaultID := ""
+	for _, r := range recs {
+		sts = append(sts, station.Station{ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID})
+		if r.IsDefault {
+			defaultID = r.ID
+		}
+	}
+	h.reg.Reload(sts, defaultID)
+	return nil
+}
+
+// writeJSON 以指定状态码序列化响应体。
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
