@@ -42,4 +42,7 @@ func TestFeatureIDFromPath(t *testing.T) {
 	if _, ok := FeatureIDFromPath("/api/nav"); ok {
 		t.Fatal("非 /f/ 路径应 ok=false")
 	}
+	if _, ok := FeatureIDFromPath("/f/"); ok {
+		t.Fatal("/f/（空 id）应返回 ok=false")
+	}
 }
