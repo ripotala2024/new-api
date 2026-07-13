@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 // Handler 降级规则前台 API：规则 CRUD + 事件列表 + 规则解释/dry-run。
@@ -42,14 +43,29 @@ type ruleReq struct {
 	StatusCodes  string `json:"status_codes"`
 	MessageRegex string `json:"message_regex"`
 	Priority     int    `json:"priority"`
+
+	// 实时失败率 + 站点白名单增强字段（failure_rate 用）。
+	StationID      string  `json:"station_id"`
+	ChannelIDs     []int64 `json:"channel_ids"`
+	MinSamples     int     `json:"min_samples"`
+	FailRatePct    float64 `json:"fail_rate_pct"`
+	RecoverEnabled bool    `json:"recover_enabled"`
+	RecoverWindows int     `json:"recover_windows"`
 }
 
 func (r ruleReq) toRule(id int64) Rule {
+	ids := make([]string, 0, len(r.ChannelIDs))
+	for _, c := range r.ChannelIDs {
+		ids = append(ids, strconv.FormatInt(c, 10))
+	}
 	return Rule{
 		ID: id, Name: r.Name, Type: r.Type, ChannelID: r.ChannelID,
 		FailCount: r.FailCount, WindowSec: r.WindowSec, WindowCount: r.WindowCount,
 		Action: r.Action, Enabled: r.Enabled,
 		StatusCodes: r.StatusCodes, MessageRegex: r.MessageRegex, Priority: r.Priority,
+		StationID: r.StationID, ChannelIDs: strings.Join(ids, ","),
+		MinSamples: r.MinSamples, FailRateBp: int(r.FailRatePct * 100),
+		RecoverEnabled: r.RecoverEnabled, RecoverWindows: r.RecoverWindows,
 	}
 }
 
@@ -170,7 +186,7 @@ func (h *Handler) Explain(w http.ResponseWriter, r *http.Request) {
 	}
 	resp["valid"] = true
 
-	if h.dryRunFetch != nil {
+	if h.dryRunFetch != nil && rule.Type != TypeFailureRate {
 		now := h.nowSec()
 		var cutoff, windowStart int64
 		switch rule.Type {
