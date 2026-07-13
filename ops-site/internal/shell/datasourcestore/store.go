@@ -1,6 +1,7 @@
 package datasourcestore
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -103,6 +104,13 @@ func Migrations() []string {
 			note        TEXT    NOT NULL DEFAULT '',
 			updated_at  INTEGER NOT NULL,
 			PRIMARY KEY (station_id, ip)
+		)`,
+		`CREATE TABLE IF NOT EXISTS ds_balance_monitor_config (
+			target_id    INTEGER PRIMARY KEY,
+			threshold    REAL NOT NULL DEFAULT 0,
+			contact_type TEXT NOT NULL DEFAULT '',
+			contact      TEXT NOT NULL DEFAULT '',
+			invoice_type TEXT NOT NULL DEFAULT ''
 		)`,
 	}
 }
@@ -310,4 +318,13 @@ func (s *Store) ReplaceIPNotes(stationID string, notes []IPNote) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// BackfillMonitorConfig 幂等把 ds_upstream_targets 的旧监控列灌入 ds_balance_monitor_config。
+// INSERT OR IGNORE：已存在的 target_id 不覆盖，保护用户在监控页改过的配置。随启动跑一次。
+func (s *Store) BackfillMonitorConfig(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO ds_balance_monitor_config(target_id, threshold, contact_type, contact, invoice_type)
+		 SELECT id, threshold, contact_type, contact, invoice_type FROM ds_upstream_targets`)
+	return err
 }
