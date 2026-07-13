@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/notify"
 )
 
 // TestPollJobWritesHistory 验证 poll job 读新库 target、写 history，并可从 UpstreamLastSuccess 读回。
@@ -96,6 +97,39 @@ func TestComputeConsume(t *testing.T) {
 	assert.InDelta(t, 100, r.OpenBalance, 0.001)
 	assert.InDelta(t, 70, r.CloseBalance, 0.001)
 	assert.InDelta(t, 70, r.MinBalance, 0.001)
+}
+
+// recordNotify 是 notify.DingTalk 的测试替身，只记录发送次数。
+type recordNotify struct{ sent int }
+
+func (r *recordNotify) Send(context.Context, string) error {
+	r.sent++
+	return nil
+}
+
+var _ notify.DingTalk = (*recordNotify)(nil)
+
+// TestPollJob_AlertUsesConfigThreshold 验证阈值拆到 ds_balance_monitor_config 后，
+// ListEnabledUpstream 的 LEFT JOIN 仍能补回 Threshold，余额从 ok 跌破阈值触发一次告警。
+// 回归：Task 3 把 threshold 从 targets 表剥离到 config 表，若 JOIN 漏补 Threshold，
+// StateOf 会拿到 0（视为未配置阈值恒 ok），本测试会失败。
+func TestPollJob_AlertUsesConfigThreshold(t *testing.T) {
+	store := newDSStore(t)
+	ctx := context.Background()
+	id, err := store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{Name: "t", BaseURL: "https://a.internal", SK: "sk", Enabled: true})
+	require.NoError(t, err)
+	// 阈值只存在 config 表（建站不再写 threshold）。
+	require.NoError(t, store.UpsertMonitorConfig(ctx, datasourcestore.MonitorConfig{TargetID: id, Threshold: 10}))
+
+	// 先一轮余额 20（ok，建立 prevState=ok），再一轮余额 5（below）触发告警。
+	bal := 20.0
+	n := &recordNotify{}
+	poll := &PollJob{store: store, notify: n, queryFn: func(context.Context, string, string, int64) (float64, error) { return bal, nil }}
+	require.NoError(t, poll.runOnce(ctx))
+	bal = 5
+	require.NoError(t, poll.runOnce(ctx))
+
+	assert.Equal(t, 1, n.sent, "余额从 20 跌破 config 阈值 10 应触发一次告警")
 }
 
 // TestStateOfAndShouldAlert 验证阈值二态判定与状态跳变告警触发条件。
