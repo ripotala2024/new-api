@@ -43,3 +43,43 @@ func TestBackfillMonitorConfig_IdempotentNoOverwrite(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 99.0, cfg.Threshold)
 }
+
+func TestMonitorConfig_UpsertGetRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	require.NoError(t, s.UpsertMonitorConfig(ctx, MonitorConfig{
+		TargetID: 42, Threshold: 8.5, ContactType: "钉钉", Contact: "u123", InvoiceType: "月结",
+	}))
+	got, err := s.GetMonitorConfig(ctx, 42)
+	require.NoError(t, err)
+	assert.Equal(t, int64(42), got.TargetID)
+	assert.Equal(t, 8.5, got.Threshold)
+	assert.Equal(t, "钉钉", got.ContactType)
+	assert.Equal(t, "u123", got.Contact)
+	assert.Equal(t, "月结", got.InvoiceType)
+}
+
+func TestMonitorConfig_UpsertUpdatesExisting(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	// 第一次写入
+	require.NoError(t, s.UpsertMonitorConfig(ctx, MonitorConfig{
+		TargetID: 3, Threshold: 1.0, ContactType: "微信", Contact: "wxid", InvoiceType: "按量",
+	}))
+	// 更新为新值
+	require.NoError(t, s.UpsertMonitorConfig(ctx, MonitorConfig{
+		TargetID: 3, Threshold: 3.0, ContactType: "邮件", Contact: "admin@test.com", InvoiceType: "月结",
+	}))
+	got, err := s.GetMonitorConfig(ctx, 3)
+	require.NoError(t, err)
+	assert.Equal(t, 3.0, got.Threshold)
+	assert.Equal(t, "邮件", got.ContactType)
+}
+
+func TestGetMonitorConfig_MissingReturnsZero(t *testing.T) {
+	s := newTestStore(t)
+	got, err := s.GetMonitorConfig(context.Background(), 999)
+	require.NoError(t, err)
+	assert.Equal(t, MonitorConfig{TargetID: 999}, got)
+	assert.Equal(t, 0.0, got.Threshold)
+}
