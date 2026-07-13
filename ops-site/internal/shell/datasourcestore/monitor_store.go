@@ -3,6 +3,7 @@ package datasourcestore
 import (
 	"context"
 	"database/sql"
+	"errors"
 )
 
 // MonitorConfig 是一个上游站点的余额监控配置（阈值 + 告警联系人/开票），存 ds_balance_monitor_config。
@@ -22,8 +23,8 @@ func (s *Store) GetMonitorConfig(ctx context.Context, targetID int64) (MonitorCo
 		 FROM ds_balance_monitor_config WHERE target_id=?`,
 		targetID).
 		Scan(&cfg.TargetID, &cfg.Threshold, &cfg.ContactType, &cfg.Contact, &cfg.InvoiceType)
-	if err != nil && err != sql.ErrNoRows {
-		return cfg, err
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return MonitorConfig{}, err
 	}
 	return cfg, nil
 }
