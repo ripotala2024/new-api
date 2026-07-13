@@ -40,6 +40,7 @@ type upstreamTargetView struct {
 	ID            int64     `json:"id"`
 	Name          string    `json:"name"`
 	BaseURLMasked string    `json:"base_url_masked"`
+	SKMasked      string    `json:"sk_masked"`
 	Threshold     float64   `json:"threshold"`
 	Enabled       bool      `json:"enabled"`
 	Balance       *float64  `json:"balance"` // 最近成功余额；nil=无数据
@@ -99,7 +100,7 @@ func (h *upstreamHandler) List(w http.ResponseWriter, r *http.Request) {
 // buildTargetView 拼装单个 target 的列表视图（最近余额/状态/今日消耗/趋势）。
 func (h *upstreamHandler) buildTargetView(ctx context.Context, t datasourcestore.UpstreamTarget, today string) upstreamTargetView {
 	v := upstreamTargetView{
-		ID: t.ID, Name: t.Name, BaseURLMasked: maskBaseURL(t.BaseURL),
+		ID: t.ID, Name: t.Name, BaseURLMasked: maskBaseURL(t.BaseURL), SKMasked: maskSK(t.SK),
 		Threshold: t.Threshold, Enabled: t.Enabled, State: "unknown",
 		UserID: t.UserID, ContactType: t.ContactType, Contact: t.Contact, InvoiceType: t.InvoiceType,
 	}
