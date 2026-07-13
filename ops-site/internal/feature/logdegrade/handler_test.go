@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func newMux(h *Handler) *http.ServeMux {
@@ -115,6 +118,34 @@ func TestHandler_ExplainDryRun(t *testing.T) {
 	if !resp.DryRun.WouldHit || len(resp.DryRun.HitChannels) != 1 || resp.DryRun.HitChannels[0] != 42 {
 		t.Fatalf("dry-run mismatch: %+v", resp.DryRun)
 	}
+}
+
+func TestCreateRuleFailureRate(t *testing.T) {
+	db := newLogdegradeTestDB(t)
+	h := NewHandler(NewStore(db), nil, func() int64 { return 1000 })
+
+	body := `{"name":"FR","type":"failure_rate","window_sec":300,"min_samples":20,"fail_rate_pct":30,"channel_ids":[12,15],"station_id":"cn","action":"disable","enabled":true,"recover_enabled":true,"recover_windows":2}`
+	req := httptest.NewRequest(http.MethodPost, "/api/rules", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.CreateRule(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	rules, err := NewStore(db).ListAllRules(context.Background())
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	assert.Equal(t, "12,15", rules[0].ChannelIDs)
+	assert.Equal(t, 3000, rules[0].FailRateBp) // 30% → 3000bp
+	assert.True(t, rules[0].RecoverEnabled)
+}
+
+func TestCreateRuleFailureRate_RejectsEmptyWhitelist(t *testing.T) {
+	db := newLogdegradeTestDB(t)
+	h := NewHandler(NewStore(db), nil, func() int64 { return 1000 })
+	body := `{"name":"FR","type":"failure_rate","window_sec":300,"min_samples":20,"fail_rate_pct":30,"channel_ids":[],"station_id":"cn","action":"disable","enabled":true}`
+	req := httptest.NewRequest(http.MethodPost, "/api/rules", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.CreateRule(rec, req)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
 func TestHandler_ExplainInvalid(t *testing.T) {
