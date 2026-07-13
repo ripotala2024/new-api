@@ -39,10 +39,14 @@ func TestUpstreamCRUDLifecycle(t *testing.T) {
 	ctx := context.Background()
 
 	id, err := s.CreateUpstream(ctx, UpstreamTarget{
-		Name: "站点A", BaseURL: "https://a.com", SK: "sk-a", Threshold: 10,
-		Enabled: true, UserID: 1, ContactType: "email", Contact: "a@x.com", InvoiceType: "none",
+		Name: "站点A", BaseURL: "https://a.com", SK: "sk-a",
+		Enabled: true, UserID: 1,
 	})
 	require.NoError(t, err)
+	// 阈值/联系人不再随建站写入 targets 表，改走监控配置表。
+	require.NoError(t, s.UpsertMonitorConfig(ctx, MonitorConfig{
+		TargetID: id, Threshold: 10, ContactType: "email", Contact: "a@x.com", InvoiceType: "none",
+	}))
 
 	got, err := s.GetUpstream(ctx, id)
 	require.NoError(t, err)
@@ -50,17 +54,23 @@ func TestUpstreamCRUDLifecycle(t *testing.T) {
 	assert.Equal(t, "sk-a", got.SK)
 	assert.True(t, got.Enabled)
 	assert.Equal(t, int64(1), got.UserID)
+	assert.Equal(t, 10.0, got.Threshold)
+	assert.Equal(t, "email", got.ContactType)
+	assert.Equal(t, "a@x.com", got.Contact)
+	assert.Equal(t, "none", got.InvoiceType)
 
 	err = s.UpdateUpstream(ctx, UpstreamTarget{
-		ID: id, Name: "站点A2", BaseURL: "https://a2.com", SK: "sk-a2", Threshold: 20, Enabled: false,
+		ID: id, Name: "站点A2", BaseURL: "https://a2.com", SK: "sk-a2", Enabled: false,
 	})
 	require.NoError(t, err)
+	require.NoError(t, s.UpsertMonitorConfig(ctx, MonitorConfig{TargetID: id, Threshold: 20}))
 
 	got2, err := s.GetUpstream(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, "站点A2", got2.Name)
 	assert.Equal(t, "sk-a2", got2.SK)
 	assert.False(t, got2.Enabled)
+	assert.Equal(t, 20.0, got2.Threshold)
 
 	require.NoError(t, s.DeleteUpstream(ctx, id))
 	_, err = s.GetUpstream(ctx, id)
@@ -134,4 +144,35 @@ func TestUpstreamDailyUpsertAndSince(t *testing.T) {
 	assert.Equal(t, float64(85), rows[0].CloseBalance) // 已被覆盖
 	assert.Equal(t, float64(15), rows[0].Consumed)
 	assert.Equal(t, "2026-01-02", rows[1].Date)
+}
+
+func TestListUpstream_ThresholdFromConfigTable(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	id, err := s.CreateUpstream(ctx, UpstreamTarget{Name: "t1", BaseURL: "https://a.internal", SK: "sk-x", Enabled: true})
+	require.NoError(t, err)
+	// 阈值/联系人不经建站写入，而是走 config 表。
+	require.NoError(t, s.UpsertMonitorConfig(ctx, MonitorConfig{TargetID: id, Threshold: 15, ContactType: "微信", Contact: "wx1"}))
+
+	all, err := s.ListAllUpstream(ctx)
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	assert.Equal(t, 15.0, all[0].Threshold)
+	assert.Equal(t, "微信", all[0].ContactType)
+	assert.Equal(t, "wx1", all[0].Contact)
+
+	got, err := s.GetUpstream(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, 15.0, got.Threshold)
+}
+
+func TestListUpstream_NoConfigMeansZeroThreshold(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	_, err := s.CreateUpstream(ctx, UpstreamTarget{Name: "t2", BaseURL: "https://b.internal", SK: "sk-y", Enabled: true})
+	require.NoError(t, err)
+	all, err := s.ListAllUpstream(ctx)
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	assert.Equal(t, 0.0, all[0].Threshold) // 无 config = 不告警
 }

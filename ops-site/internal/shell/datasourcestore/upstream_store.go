@@ -48,10 +48,9 @@ func (s *Store) CreateUpstream(ctx context.Context, t UpstreamTarget) (int64, er
 		return 0, err
 	}
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type)
-		 VALUES(?, ?, ?, ?, ?, ?, strftime('%s','now'), ?, ?, ?, ?)`,
-		t.Name, t.BaseURL, ct, nonce, t.Threshold, boolToInt(t.Enabled),
-		t.UserID, t.ContactType, t.Contact, t.InvoiceType)
+		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, enabled, created_at, user_id)
+		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'), ?)`,
+		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID)
 	if err != nil {
 		return 0, err
 	}
@@ -66,10 +65,9 @@ func (s *Store) CreateUpstreamTx(ctx context.Context, tx *sql.Tx, t UpstreamTarg
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type)
-		 VALUES(?, ?, ?, ?, ?, ?, strftime('%s','now'), ?, ?, ?, ?)`,
-		t.Name, t.BaseURL, ct, nonce, t.Threshold, boolToInt(t.Enabled),
-		t.UserID, t.ContactType, t.Contact, t.InvoiceType)
+		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, enabled, created_at, user_id)
+		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'), ?)`,
+		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID)
 	if err != nil {
 		return 0, err
 	}
@@ -82,8 +80,12 @@ func (s *Store) GetUpstream(ctx context.Context, id int64) (UpstreamTarget, erro
 	var ct, nonce []byte
 	var enabled int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, base_url, sk_cipher, sk_nonce, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type
-		 FROM ds_upstream_targets WHERE id = ?`, id).
+		`SELECT t.id, t.name, t.base_url, t.sk_cipher, t.sk_nonce,
+		        COALESCE(c.threshold,0), t.enabled, t.created_at, t.user_id,
+		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,'')
+		 FROM ds_upstream_targets t
+		 LEFT JOIN ds_balance_monitor_config c ON c.target_id = t.id
+		 WHERE t.id = ?`, id).
 		Scan(&t.ID, &t.Name, &t.BaseURL, &ct, &nonce, &t.Threshold, &enabled, &t.CreatedAt,
 			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType)
 	if err != nil {
@@ -103,10 +105,8 @@ func (s *Store) UpdateUpstream(ctx context.Context, t UpstreamTarget) error {
 		return err
 	}
 	_, err = s.db.ExecContext(ctx,
-		`UPDATE ds_upstream_targets SET name=?, base_url=?, sk_cipher=?, sk_nonce=?, threshold=?, enabled=?,
-		 user_id=?, contact_type=?, contact=?, invoice_type=? WHERE id=?`,
-		t.Name, t.BaseURL, ct, nonce, t.Threshold, boolToInt(t.Enabled),
-		t.UserID, t.ContactType, t.Contact, t.InvoiceType, t.ID)
+		`UPDATE ds_upstream_targets SET name=?, base_url=?, sk_cipher=?, sk_nonce=?, enabled=?, user_id=? WHERE id=?`,
+		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, t.ID)
 	return err
 }
 
@@ -131,14 +131,24 @@ func (s *Store) DeleteUpstream(ctx context.Context, id int64) error {
 
 // ListEnabledUpstream 列出启用的监控站（供 poll job），SK 解密。
 func (s *Store) ListEnabledUpstream(ctx context.Context) ([]UpstreamTarget, error) {
-	return s.queryUpstreamTargets(ctx, `SELECT id, name, base_url, sk_cipher, sk_nonce, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type
-		FROM ds_upstream_targets WHERE enabled = 1 ORDER BY id`)
+	return s.queryUpstreamTargets(ctx,
+		`SELECT t.id, t.name, t.base_url, t.sk_cipher, t.sk_nonce,
+		        COALESCE(c.threshold,0), t.enabled, t.created_at, t.user_id,
+		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,'')
+		 FROM ds_upstream_targets t
+		 LEFT JOIN ds_balance_monitor_config c ON c.target_id = t.id
+		 WHERE t.enabled = 1 ORDER BY t.id`)
 }
 
 // ListAllUpstream 列出全部监控站（供前台列表），SK 解密。
 func (s *Store) ListAllUpstream(ctx context.Context) ([]UpstreamTarget, error) {
-	return s.queryUpstreamTargets(ctx, `SELECT id, name, base_url, sk_cipher, sk_nonce, threshold, enabled, created_at, user_id, contact_type, contact, invoice_type
-		FROM ds_upstream_targets ORDER BY id`)
+	return s.queryUpstreamTargets(ctx,
+		`SELECT t.id, t.name, t.base_url, t.sk_cipher, t.sk_nonce,
+		        COALESCE(c.threshold,0), t.enabled, t.created_at, t.user_id,
+		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,'')
+		 FROM ds_upstream_targets t
+		 LEFT JOIN ds_balance_monitor_config c ON c.target_id = t.id
+		 ORDER BY t.id`)
 }
 
 func (s *Store) queryUpstreamTargets(ctx context.Context, q string, args ...any) ([]UpstreamTarget, error) {
