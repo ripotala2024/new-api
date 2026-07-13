@@ -23,6 +23,7 @@ import (
 	// "github.com/QuantumNous/new-api/ops-site/internal/feature/maintenance" // 暂时下线：数据维护操作过于危险，路由不挂载（Task 6：菜单调整）
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/modeltest"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/sqltpl"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/tokenaggr"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
@@ -48,6 +49,7 @@ func allFeatures() []shell.Feature {
 		logdegrade.NewFeature(),
 		// 监控
 		logaggr.NewFeature(),
+		tokenaggr.NewFeature(),
 		// 运维
 		datasource.NewFeature(),
 		sqltpl.NewFeature(),

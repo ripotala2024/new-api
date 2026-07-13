@@ -19,6 +19,7 @@ var featureGroup = map[string]string{
 	"dashboard":  groupChannel,
 	"channel":    groupChannel,
 	"logaggr":    groupMonitor,
+	"tokenaggr":  groupMonitor,
 	"chquality":  groupOperate,
 	"datasource": groupOps,
 	"logdegrade": groupOps,
