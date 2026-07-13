@@ -206,3 +206,11 @@ func (s *scriptedUpstream) LogStat(context.Context, upstream.LogFilter) (upstrea
 func (s *scriptedUpstream) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
 	return upstream.CurrencyConfig{}, nil
 }
+
+func (s *scriptedUpstream) TokenList(context.Context, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+
+func (s *scriptedUpstream) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
