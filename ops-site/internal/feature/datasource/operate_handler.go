@@ -256,10 +256,18 @@ func (h *operateHandler) SqlExecToggle(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// wlEntry 是白名单一行：ip 为纯 IP/CIDR，note 可空。
+type wlEntry struct {
+	IP   string `json:"ip"`
+	Note string `json:"note"`
+}
+
 // sqlExecWhitelistRequest 是 POST /api/operate/sql-exec/whitelist 请求体。
+// 优先用 entries；entries 缺省时回退解析旧 whitelist 逗号串（兼容老前端缓存）。
 type sqlExecWhitelistRequest struct {
-	ID        string `json:"id"`
-	Whitelist string `json:"whitelist"` // 逗号分隔 CIDR/裸 IP，空串=清空
+	ID        string    `json:"id"`
+	Entries   []wlEntry `json:"entries"`
+	Whitelist string    `json:"whitelist"` // 回退：逗号分隔 CIDR/裸 IP
 }
 
 // SqlExecWhitelist 设置某站点主站的 SQL 执行全局 IP 白名单（POST /api/operate/sql-exec/whitelist）。
@@ -274,8 +282,17 @@ func (h *operateHandler) SqlExecWhitelist(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id required"})
 		return
 	}
-	// 规整：按逗号切分、逐项 trim、丢空项，避免误存空格/空项。
-	csv := normalizeCSVList(req.Whitelist)
+	var csv string
+	var notes []datasourcestore.IPNote
+	if len(req.Entries) > 0 {
+		csv, notes = entriesToCSVAndNotes(req.Entries)
+	} else {
+		// 回退：老前端只传 whitelist 串，无备注
+		csv = normalizeCSVList(req.Whitelist)
+		for _, ip := range splitWhitelistIPs(csv) {
+			notes = append(notes, datasourcestore.IPNote{IP: ip, Note: ""})
+		}
+	}
 	client, err, code := h.clientForStation(req.ID)
 	if err != nil {
 		writeJSON(w, code, map[string]any{"error": err.Error()})
@@ -285,16 +302,29 @@ func (h *operateHandler) SqlExecWhitelist(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": err.Error()})
 		return
 	}
+	// 主站已落地，写本地备注失败仅告警不回滚（IP 是权威源，备注可后补）
+	noteMsg := ""
+	if nerr := h.store.ReplaceIPNotes(strings.TrimSpace(req.ID), notes); nerr != nil {
+		noteMsg = "（备注保存失败：" + nerr.Error() + "）"
+	}
 	st, err := client.GetSqlExecStatus(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "whitelist": csv, "message": "已保存（状态回读失败：" + err.Error() + "）"})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "whitelist": csv, "message": "已保存（状态回读失败：" + err.Error() + "）" + noteMsg})
 		return
+	}
+	stored, _ := h.store.ListIPNotes(strings.TrimSpace(req.ID))
+	ips := splitWhitelistIPs(st.Whitelist)
+	entries := make([]map[string]any, 0, len(ips))
+	for _, ip := range ips {
+		entries = append(entries, map[string]any{"ip": ip, "note": stored[ip]})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":              true,
 		"enabled":         st.Enabled,
 		"whitelist_empty": st.WhitelistEmpty,
 		"whitelist":       st.Whitelist,
+		"entries":         entries,
+		"message":         "已保存" + noteMsg,
 	})
 }
 
@@ -354,4 +384,22 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// entriesToCSVAndNotes 把白名单条目拆成推主站的纯 IP 串与存本地的备注列表。
+// IP trim 后为空则整条丢弃；IP 去重（保留首次）；note 由 ReplaceIPNotes 决定空值不落库。
+func entriesToCSVAndNotes(entries []wlEntry) (string, []datasourcestore.IPNote) {
+	seen := map[string]bool{}
+	ips := []string{}
+	notes := []datasourcestore.IPNote{}
+	for _, e := range entries {
+		ip := strings.TrimSpace(e.IP)
+		if ip == "" || seen[ip] {
+			continue
+		}
+		seen[ip] = true
+		ips = append(ips, ip)
+		notes = append(notes, datasourcestore.IPNote{IP: ip, Note: strings.TrimSpace(e.Note)})
+	}
+	return strings.Join(ips, ","), notes
 }

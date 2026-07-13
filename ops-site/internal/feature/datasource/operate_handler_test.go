@@ -61,3 +61,23 @@ func TestSqlExecEntriesJoin(t *testing.T) {
 		{"ip": "2.2.2.2", "note": ""},
 	}, entries)
 }
+
+func TestEntriesToCSVAndNotes(t *testing.T) {
+	csv, notes := entriesToCSVAndNotes([]wlEntry{
+		{IP: " 1.1.1.1 ", Note: " 办公室 "},
+		{IP: "2.2.2.0/24", Note: ""},
+		{IP: "1.1.1.1", Note: "重复应丢"}, // 去重：保留首次
+		{IP: "  ", Note: "空IP丢"},        // 空 IP 整条丢
+	})
+	assert.Equal(t, "1.1.1.1,2.2.2.0/24", csv)
+	assert.Equal(t, []datasourcestore.IPNote{
+		{IP: "1.1.1.1", Note: "办公室"},
+		{IP: "2.2.2.0/24", Note: ""},
+	}, notes)
+}
+
+func TestEntriesToCSVAndNotes_Empty(t *testing.T) {
+	csv, notes := entriesToCSVAndNotes(nil)
+	assert.Equal(t, "", csv)
+	assert.Empty(t, notes)
+}
