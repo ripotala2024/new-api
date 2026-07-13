@@ -304,15 +304,26 @@ func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]s
 	}
 }
 
+// upstreamRequestContext 根据开关决定上游请求使用的 context。
+// 开启时绑定客户端 context（客户端断开级联 cancel 上游）；
+// 关闭时返回独立 context.Background()，downstream 抖动不会掐断上游（旧行为）。
+func upstreamRequestContext(c *gin.Context) context.Context {
+	if common2.GetUpstreamBindClientContext() {
+		return c.Request.Context()
+	}
+	return context.Background()
+}
+
 func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
 	fullRequestURL, err := a.GetRequestURL(info)
 	if err != nil {
 		return nil, fmt.Errorf("get request url failed: %w", err)
 	}
 	logger.LogDebug(c, "fullRequestURL: %s", fullRequestURL)
-	// 绑定客户端请求的 context：客户端断开时级联 cancel 上游请求，transport 会
-	// 立即关闭上游 TCP 连接，使上游停止生成，避免断流后上游仍跑满全程并全额计费。
-	req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, fullRequestURL, requestBody)
+	// 上游请求 context 由开关控制：开启时绑定客户端 context，客户端断开级联 cancel
+	// 上游连接、避免断流后仍全额计费；关闭时用独立 context，避免中间层 reset 被误判为
+	// 客户端断开而误掐上游。开关见 performance_setting.upstream_bind_client_context。
+	req, err := http.NewRequestWithContext(upstreamRequestContext(c), c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
@@ -342,9 +353,9 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 		return nil, fmt.Errorf("get request url failed: %w", err)
 	}
 	logger.LogDebug(c, "fullRequestURL: %s", fullRequestURL)
-	// 绑定客户端请求的 context：客户端断开时级联 cancel 上游请求，transport 会
-	// 立即关闭上游 TCP 连接，使上游停止生成，避免断流后上游仍跑满全程并全额计费。
-	req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, fullRequestURL, requestBody)
+	// 上游请求 context 由开关控制，语义同 DoApiRequest。
+	// 开关见 performance_setting.upstream_bind_client_context。
+	req, err := http.NewRequestWithContext(upstreamRequestContext(c), c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}

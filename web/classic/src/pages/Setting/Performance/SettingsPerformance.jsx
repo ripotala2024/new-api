@@ -72,6 +72,7 @@ export default function SettingsPerformance(props) {
     'performance_setting.monitor_cpu_threshold': 90,
     'performance_setting.monitor_memory_threshold': 90,
     'performance_setting.monitor_disk_threshold': 95,
+    'performance_setting.upstream_bind_client_context': false,
   });
   const refForm = useRef();
   const [inputsRow, setInputsRow] = useState(inputs);
@@ -386,6 +387,23 @@ export default function SettingsPerformance(props) {
                     'performance_setting.monitor_disk_threshold',
                   )}
                   disabled={!inputs['performance_setting.monitor_enabled']}
+                />
+              </Col>
+            </Row>
+            <Row gutter={16}>
+              <Col xs={24} sm={12} md={12} lg={12} xl={12}>
+                <Form.Switch
+                  field={'performance_setting.upstream_bind_client_context'}
+                  label={t('客户端断开时同步断开上游')}
+                  extraText={t(
+                    '开启：客户端断开连接时，立即断开对应的上游请求，避免断流后上游继续生成、继续计费。关闭：上游请求独立运行，客户端断开不影响它。若使用了 Nginx 等前置反代，其网络抖动可能被误判为客户端断开而错误掐断上游，此时建议关闭。',
+                  )}
+                  size='default'
+                  checkedText='｜'
+                  uncheckedText='〇'
+                  onChange={handleFieldChange(
+                    'performance_setting.upstream_bind_client_context',
+                  )}
                 />
               </Col>
             </Row>

@@ -24,6 +24,11 @@ type PerformanceSetting struct {
 	MonitorMemoryThreshold int `json:"monitor_memory_threshold"`
 	// MonitorDiskThreshold 磁盘使用率阈值（%）
 	MonitorDiskThreshold int `json:"monitor_disk_threshold"`
+
+	// UpstreamBindClientContext 上游请求是否绑定客户端 context。
+	// true：客户端断开时级联 cancel 上游；false：上游用独立 context（旧行为）。
+	// 默认 false，作为 A/B 对照的安全回退项。
+	UpstreamBindClientContext bool `json:"upstream_bind_client_context"`
 }
 
 // 默认配置
@@ -37,6 +42,8 @@ var performanceSetting = PerformanceSetting{
 	MonitorCPUThreshold:    90,
 	MonitorMemoryThreshold: 90,
 	MonitorDiskThreshold:   95,
+
+	UpstreamBindClientContext: false, // 默认回退旧行为，需手动开启才级联 cancel 上游
 }
 
 func init() {
@@ -61,6 +68,8 @@ func syncToCommon() {
 		MemoryThreshold: performanceSetting.MonitorMemoryThreshold,
 		DiskThreshold:   performanceSetting.MonitorDiskThreshold,
 	})
+
+	common.SetUpstreamBindClientContext(performanceSetting.UpstreamBindClientContext)
 }
 
 // GetPerformanceSetting 获取性能设置
