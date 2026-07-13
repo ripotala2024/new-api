@@ -228,7 +228,9 @@ window.toggleSqlExec = async function(id, enable){
     if(!r.ok) throw new Error(await responseError(r, '切换失败'));
     const j = await r.json();
     if(j.ok === false) throw new Error(j.message || '切换失败');
-    sqlExecResults[id] = { available:true, enabled:j.enabled, whitelist_empty:j.whitelist_empty, whitelist:j.whitelist||'' };
+    // 保留已缓存的 entries：切换开关不改白名单，SqlExecToggle 响应本就无 entries，
+    // 覆写会丢备注缓存，导致后续 openWhitelist 降级重建、保存时静默清空本地备注（见最终评审 I-1）
+    sqlExecResults[id] = { ...sqlExecResults[id], available:true, enabled:j.enabled, whitelist_empty:j.whitelist_empty, whitelist:j.whitelist||'' };
     renderTable();
     let tip = `${row.name}：SQL 执行已${j.enabled?'打开':'关闭'}`;
     if(j.enabled && j.whitelist_empty) tip += '（全局 IP 白名单为空，实际仍不可用）';
