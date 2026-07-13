@@ -38,6 +38,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	var oh *operateHandler
 	var lh *linkedHandler
 	var uh *upstreamHandler
+	var mh *monitorHandler
 	db := deps.LocalDB(NS)
 	secret := []byte(os.Getenv("OPS_SECRET_KEY"))
 	if db != nil {
@@ -50,11 +51,15 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 			oh = newOperateHandler(store, deps.Stations, &http.Client{Timeout: 15 * time.Second})
 			lh = newLinkedHandler(store)
 			uh = newUpstreamHandler(store, QueryBalance)
+			mh = newMonitorHandler(store)
+			if err := store.BackfillMonitorConfig(context.Background()); err != nil && deps.Logger != nil {
+				deps.Logger.Warn("datasource backfill monitor config failed", "err", err)
+			}
 			f.wireJobs(uh, store, deps)
 		}
 	}
 	f.mountUI(r)
-	if oh == nil || lh == nil || uh == nil {
+	if oh == nil || lh == nil || uh == nil || mh == nil {
 		r.Handle(http.MethodGet, "/api/operate/stations", unavailable)
 		r.Handle(http.MethodGet, "/api/linked/sites", unavailable)
 		r.Handle(http.MethodGet, "/api/upstream/targets", unavailable)
@@ -80,6 +85,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodGet, "/api/upstream/import/template", uh.ImportTemplate)
 	r.Handle(http.MethodPost, "/api/upstream/import/preview", uh.ImportPreview)
 	r.Handle(http.MethodPost, "/api/upstream/import/commit", uh.ImportCommit)
+	r.Handle(http.MethodPut, "/api/monitor/config/{id}", mh.UpsertConfig)
 }
 
 // wireJobs 构造 poll/daily job，注入 uh.withPoll 供 Create/ImportCommit 后即时采集，并填充 f.jobList。
@@ -100,6 +106,7 @@ func (f *Feature) mountUI(r shell.Router) {
 	r.Handle(http.MethodGet, "/upstream", servePage("ui/upstream.html"))
 	r.Handle(http.MethodGet, "/linked", servePage("ui/linked.html"))
 	r.Handle(http.MethodGet, "/view", servePage("ui/view.html"))
+	r.Handle(http.MethodGet, "/monitor", servePage("ui/monitor.html"))
 }
 
 // serveUI 返回壳页（顶部三 Tab + iframe），承载 operate/upstream/linked 三个子页片段。
