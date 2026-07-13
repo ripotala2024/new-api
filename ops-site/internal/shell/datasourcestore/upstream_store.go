@@ -3,8 +3,13 @@ package datasourcestore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 )
+
+// ErrUpstreamNotFound 表示按 id 更新时目标行不存在（UPDATE 影响 0 行）。
+// UpdateUpstream 语义是纯 UPDATE（非 upsert），行不存在时应显式报错而非静默成功。
+var ErrUpstreamNotFound = errors.New("上游站点不存在")
 
 // UpstreamTarget 是被监控的 newapi 上游站点登记项（迁自 balance.Target，SK 落库改加密）。
 type UpstreamTarget struct {
@@ -99,26 +104,41 @@ func (s *Store) GetUpstream(ctx context.Context, id int64) (UpstreamTarget, erro
 }
 
 // UpdateUpstream 更新监控站可变字段（不动 created_at）。SK 为空时保留原密文/nonce（更新场景保留原令牌）。
+// 纯 UPDATE 语义：目标行不存在时返回 ErrUpstreamNotFound，避免带新 SK 更新不存在 id 时 UPDATE 影响 0 行却静默成功。
 func (s *Store) UpdateUpstream(ctx context.Context, t UpstreamTarget) error {
 	ct, nonce, err := s.upstreamSKForUpdate(ctx, t)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx,
+	res, err := s.db.ExecContext(ctx,
 		`UPDATE ds_upstream_targets SET name=?, base_url=?, sk_cipher=?, sk_nonce=?, enabled=?, user_id=? WHERE id=?`,
 		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, t.ID)
-	return err
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrUpstreamNotFound
+	}
+	return nil
 }
 
 // upstreamSKForUpdate 决定更新时落库的密文：SK 非空则重新加密，为空则复用原 sk_cipher/sk_nonce。
+// 空 SK 且目标行不存在时，SELECT 无行返回 ErrUpstreamNotFound（与 UpdateUpstream 的 not-found 语义统一）。
 func (s *Store) upstreamSKForUpdate(ctx context.Context, t UpstreamTarget) (ct, nonce []byte, err error) {
 	if t.SK != "" {
 		return s.cipher.seal(t.SK)
 	}
 	err = s.db.QueryRowContext(ctx, `SELECT sk_cipher,sk_nonce FROM ds_upstream_targets WHERE id=?`, t.ID).
 		Scan(&ct, &nonce)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrUpstreamNotFound
+	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("upstream %d 无原令牌且未提供新令牌: %w", t.ID, err)
+		return nil, nil, fmt.Errorf("upstream %d 读取原令牌失败: %w", t.ID, err)
 	}
 	return ct, nonce, nil
 }

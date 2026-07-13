@@ -2,6 +2,7 @@ package datasource
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -133,6 +134,37 @@ func TestUpstreamUpdateNewSKReplacesOriginal(t *testing.T) {
 	got, err := store.GetUpstream(context.Background(), createResp.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "sk-new", got.SK)
+}
+
+// TestUpstreamUpdateNonexistentEmptySKReturns404 验证更新不存在 id（留空 SK）时返回 404，
+// 而非 store 层 SELECT 原密文失败退化成 500。
+func TestUpstreamUpdateNonexistentEmptySKReturns404(t *testing.T) {
+	store := newDSStore(t)
+	uh := newUpstreamHandler(store, func(context.Context, string, string, int64) (float64, error) { return 0, nil })
+
+	body := strings.NewReader(`{"name":"ghost","base_url":"https://ghost.com","sk":"","enabled":true}`)
+	req := httptest.NewRequest(http.MethodPut, "/api/upstream/targets/999", body)
+	req.SetPathValue("id", "999")
+	rec := httptest.NewRecorder()
+	uh.Update(rec, req)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+// TestUpstreamUpdateNonexistentNewSKReturns404 验证更新不存在 id（带新 SK）时返回 404 而非静默 200，
+// 并确认库里确实没有被写入这一行。
+func TestUpstreamUpdateNonexistentNewSKReturns404(t *testing.T) {
+	store := newDSStore(t)
+	uh := newUpstreamHandler(store, func(context.Context, string, string, int64) (float64, error) { return 0, nil })
+
+	body := strings.NewReader(`{"name":"ghost","base_url":"https://ghost.com","sk":"sk-new","enabled":true}`)
+	req := httptest.NewRequest(http.MethodPut, "/api/upstream/targets/999", body)
+	req.SetPathValue("id", "999")
+	rec := httptest.NewRecorder()
+	uh.Update(rec, req)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	_, err := store.GetUpstream(context.Background(), 999)
+	require.ErrorIs(t, err, sql.ErrNoRows) // 确认库里没有被静默写入
 }
 
 // TestImportCommit_WritesMonitorConfig 验证批量导入把监控字段（阈值/联系人）写入 config 表，
