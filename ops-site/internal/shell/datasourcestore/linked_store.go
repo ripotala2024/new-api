@@ -5,18 +5,19 @@ import (
 	"time"
 )
 
-// LinkedSite 是一个关联系统书签（无凭据，明文存储）。
+// LinkedSite 是一个关联系统书签（无凭据，明文存储）。Region 标识站点所属地域，可空。
 type LinkedSite struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
-	URL  string `json:"url"`
-	Icon string `json:"icon"`
-	Sort int    `json:"sort"`
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+	Icon   string `json:"icon"`
+	Region string `json:"region"`
+	Sort   int    `json:"sort"`
 }
 
 // ListLinked 返回全部关联系统书签，按 sort,id 升序。
 func (s *Store) ListLinked() ([]LinkedSite, error) {
-	rows, err := s.db.Query(`SELECT id,name,url,icon,sort FROM ds_linked_sites ORDER BY sort, id`)
+	rows, err := s.db.Query(`SELECT id,name,url,icon,region,sort FROM ds_linked_sites ORDER BY sort, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -24,7 +25,7 @@ func (s *Store) ListLinked() ([]LinkedSite, error) {
 	out := []LinkedSite{}
 	for rows.Next() {
 		var r LinkedSite
-		if err := rows.Scan(&r.ID, &r.Name, &r.URL, &r.Icon, &r.Sort); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.URL, &r.Icon, &r.Region, &r.Sort); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -34,8 +35,8 @@ func (s *Store) ListLinked() ([]LinkedSite, error) {
 
 // CreateLinked 插入新关联系统书签，返回自增 id。
 func (s *Store) CreateLinked(site LinkedSite) (int64, error) {
-	res, err := s.db.Exec(`INSERT INTO ds_linked_sites (name,url,icon,sort,updated_at) VALUES (?,?,?,?,?)`,
-		site.Name, site.URL, site.Icon, site.Sort, time.Now().Unix())
+	res, err := s.db.Exec(`INSERT INTO ds_linked_sites (name,url,icon,region,sort,updated_at) VALUES (?,?,?,?,?,?)`,
+		site.Name, site.URL, site.Icon, site.Region, site.Sort, time.Now().Unix())
 	if err != nil {
 		return 0, err
 	}
@@ -44,8 +45,8 @@ func (s *Store) CreateLinked(site LinkedSite) (int64, error) {
 
 // CreateLinkedTx 同 CreateLinked，但在调用方给定的事务内执行，供迁移绑定单个事务保证原子性。
 func (s *Store) CreateLinkedTx(tx *sql.Tx, site LinkedSite) (int64, error) {
-	res, err := tx.Exec(`INSERT INTO ds_linked_sites (name,url,icon,sort,updated_at) VALUES (?,?,?,?,?)`,
-		site.Name, site.URL, site.Icon, site.Sort, time.Now().Unix())
+	res, err := tx.Exec(`INSERT INTO ds_linked_sites (name,url,icon,region,sort,updated_at) VALUES (?,?,?,?,?,?)`,
+		site.Name, site.URL, site.Icon, site.Region, site.Sort, time.Now().Unix())
 	if err != nil {
 		return 0, err
 	}
@@ -54,8 +55,8 @@ func (s *Store) CreateLinkedTx(tx *sql.Tx, site LinkedSite) (int64, error) {
 
 // UpdateLinked 按 id 更新关联系统书签；第二返回值表示是否命中行。
 func (s *Store) UpdateLinked(site LinkedSite) (bool, error) {
-	res, err := s.db.Exec(`UPDATE ds_linked_sites SET name=?,url=?,icon=?,sort=?,updated_at=? WHERE id=?`,
-		site.Name, site.URL, site.Icon, site.Sort, time.Now().Unix(), site.ID)
+	res, err := s.db.Exec(`UPDATE ds_linked_sites SET name=?,url=?,icon=?,region=?,sort=?,updated_at=? WHERE id=?`,
+		site.Name, site.URL, site.Icon, site.Region, site.Sort, time.Now().Unix(), site.ID)
 	if err != nil {
 		return false, err
 	}

@@ -18,10 +18,7 @@ func newDSStore(t *testing.T) *datasourcestore.Store {
 	t.Helper()
 	db, err := sql.Open("sqlite", "file::memory:?cache=shared")
 	require.NoError(t, err)
-	for _, ddl := range datasourcestore.Migrations() {
-		_, err := db.Exec(ddl)
-		require.NoError(t, err)
-	}
+	require.NoError(t, datasourcestore.ApplyMigrations(db))
 	s, err := datasourcestore.New(db, []byte("0123456789abcdef0123456789abcdef"))
 	require.NoError(t, err)
 	return s

@@ -9,6 +9,23 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
 )
 
+// linkedRegions 是关联系统站点允许的地域白名单；空字符串亦合法（历史数据/未标注）。
+var linkedRegions = map[string]bool{
+	"北京":  true,
+	"新加坡": true,
+	"东京":  true,
+	"弗吉尼亚": true,
+}
+
+// normalizeRegion 去空白并校验地域白名单；非法值返回 false。空值视为合法（不强制标注）。
+func normalizeRegion(region string) (string, bool) {
+	region = strings.TrimSpace(region)
+	if region == "" {
+		return "", true
+	}
+	return region, linkedRegions[region]
+}
+
 // linkedHandler 持有 store，提供关联站点 CRUD。所有读写直接落 SQLite（明文，无凭据）。
 type linkedHandler struct {
 	store *datasourcestore.Store
@@ -40,6 +57,12 @@ func (h *linkedHandler) Create(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "name 与 url 必填", http.StatusBadRequest)
 		return
 	}
+	region, ok := normalizeRegion(row.Region)
+	if !ok {
+		http.Error(w, "region 非法：仅支持 北京/新加坡/东京/弗吉尼亚 或留空", http.StatusBadRequest)
+		return
+	}
+	row.Region = region
 	id, err := h.store.CreateLinked(row)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -60,6 +83,12 @@ func (h *linkedHandler) Update(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "name 与 url 必填", http.StatusBadRequest)
 		return
 	}
+	region, valid := normalizeRegion(row.Region)
+	if !valid {
+		http.Error(w, "region 非法：仅支持 北京/新加坡/东京/弗吉尼亚 或留空", http.StatusBadRequest)
+		return
+	}
+	row.Region = region
 	ok, err := h.store.UpdateLinked(row)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
