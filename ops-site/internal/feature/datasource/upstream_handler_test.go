@@ -2,6 +2,7 @@ package datasource
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,6 +25,41 @@ func TestUpstreamCreateThenListMasked(t *testing.T) {
 	uh.List(rec2, httptest.NewRequest(http.MethodGet, "/api/upstream/targets", nil))
 	assert.NotContains(t, rec2.Body.String(), "sk-xyz") // SK 脱敏
 	assert.Contains(t, rec2.Body.String(), "up")
+}
+
+// TestUpstreamListReturnsSKMasked 验证列表 view 输出 sk_masked 字段，
+// 值等于 maskSK(明文 SK)，且响应体不含明文 SK。
+func TestUpstreamListReturnsSKMasked(t *testing.T) {
+	store := newDSStore(t)
+	uh := newUpstreamHandler(store, func(context.Context, string, string, int64) (float64, error) { return 0, nil })
+	plainSK := "sk-1234567890abcdef"
+	body := strings.NewReader(`{"name":"skup","base_url":"https://sk.example.com","sk":"` + plainSK + `","threshold":5}`)
+	rec := httptest.NewRecorder()
+	uh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/upstream/targets", body))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	rec2 := httptest.NewRecorder()
+	uh.List(rec2, httptest.NewRequest(http.MethodGet, "/api/upstream/targets", nil))
+	require.Equal(t, http.StatusOK, rec2.Code)
+	assert.NotContains(t, rec2.Body.String(), plainSK) // 明文 SK 绝不外泄
+
+	var resp struct {
+		Targets []struct {
+			Name     string `json:"name"`
+			SKMasked string `json:"sk_masked"`
+		} `json:"targets"`
+	}
+	require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &resp))
+
+	var found *string
+	for _, target := range resp.Targets {
+		if target.Name == "skup" {
+			found = &target.SKMasked
+			break
+		}
+	}
+	require.NotNil(t, found, "expected target 'skup' in list response")
+	assert.Equal(t, maskSK(plainSK), *found)
 }
 
 // TestImportCommit_WritesMonitorConfig 验证批量导入把监控字段（阈值/联系人）写入 config 表，
