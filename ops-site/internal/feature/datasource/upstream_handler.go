@@ -3,6 +3,7 @@ package datasource
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -180,9 +181,15 @@ func (h *upstreamHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	// SK 为空表示不改；store 层 upstreamSKForUpdate 会保留原密文/nonce，与运营站点 UpsertOperate 同构。
 	// threshold/contact*/invoice_type 不在此落库——它们属于 ds_balance_monitor_config，走 /api/monitor/config/{id}。
-	if err := h.store.UpdateUpstream(r.Context(), datasourcestore.UpstreamTarget{
+	// 纯 UPDATE 语义：行不存在时 store 返回 ErrUpstreamNotFound，映射 404（避免带新 SK 更新不存在 id 静默成功）。
+	err = h.store.UpdateUpstream(r.Context(), datasourcestore.UpstreamTarget{
 		ID: id, Name: req.Name, BaseURL: req.BaseURL, SK: req.SK, Enabled: req.Enabled, UserID: req.UserID,
-	}); err != nil {
+	})
+	if errors.Is(err, datasourcestore.ErrUpstreamNotFound) {
+		writeUpstreamErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
 		writeUpstreamErr(w, http.StatusInternalServerError, err)
 		return
 	}
