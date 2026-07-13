@@ -91,8 +91,8 @@
     <select id="station"></select>
     <span class="ops-field-label">时间</span>
     <div class="dash-range-tabs" id="rangeTabs">
-      <span class="dash-range-tab" data-range="today">今日</span>
-      <span class="dash-range-tab on" data-range="7d">近7天</span>
+      <span class="dash-range-tab on" data-range="today">今日</span>
+      <span class="dash-range-tab" data-range="7d">近7天</span>
       <span class="dash-range-tab" data-range="30d">近30天</span>
     </div>
     <span class="ops-field-label">用户</span>
@@ -159,7 +159,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const esc = OpsTable.esc;
 
-let curRange = "7d";   // today | 7d | 30d
+let curRange = "today";   // today | 7d | 30d
 let curUser = "0";
 let curDim = "channel"; // channel|user|token|model|time
 let curMetric = "quota"; // quota|calls|tokens|errors
