@@ -74,7 +74,7 @@
 .drill{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;margin:0 18px 14px;padding:14px 16px;}
 .drill-head{font-size:13px;font-weight:600;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;}
 .drill-close{cursor:pointer;color:#94a3b8;font-size:16px;}
-.drill-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;}
+.drill-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;}
 .tok-kpi{background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:9px 11px;}
 .tk-label{font-size:11px;color:#94a3b8;margin-bottom:4px;}
 .tk-val{font-size:17px;font-weight:700;}
@@ -193,6 +193,17 @@ function fmtUSD(n){
   return "$"+n.toFixed(2);
 }
 function fmtPct(x){ return (Number(x)||0).toFixed(1)+"%"; }
+// 成功率/失败率：分母=calls+errors（calls 为成功调用数）。无样本返回 null 以便显示占位。
+function successRate(calls, errors){
+  const total = (Number(calls)||0) + (Number(errors)||0);
+  if(total<=0) return null;
+  return (Number(calls)||0) / total;
+}
+function failRate(calls, errors){
+  const s = successRate(calls, errors);
+  return s===null ? null : 1 - s;
+}
+function fmtRate(v){ return v===null ? "—" : fmtPct(v*100); }
 function metricValue(row, metric){
   if(metric==="quota") return row.quota_usd;
   return row[metric];
@@ -254,7 +265,7 @@ async function loadKPI(){
     $('#k-tokens-d').innerHTML = deltaHTML(d.tokens);
     $('#k-quota-d').innerHTML = deltaHTML(d.quota);
     $('#k-errors-d').innerHTML = deltaHTML(d.errors, true);
-    $('#k-success-d').innerHTML = `成功率 ${fmtPct(k.success_rate*100)}`;
+    $('#k-success-d').innerHTML = `失败率 ${fmtRate(failRate(k.calls, k.errors))}`;
     $('#k-success-bar').style.width = Math.max(2,Math.min(100,k.success_rate*100))+"%";
   }catch(e){
     if(seq !== kpiSeq) return;
@@ -342,7 +353,8 @@ function renderRank(){
     const v = metricValue(row,curMetric);
     const pct = Math.max(2, (v/max)*100);
     const name = row.dim_name || row.dim_id || '—';
-    const errTxt = curMetric==="errors" ? "" : `<div class="rank-err">错误 ${fmtNum(row.errors)}</div>`;
+    const sr = successRate(row.calls, row.errors);
+    const errTxt = curMetric==="errors" ? "" : `<div class="rank-err">错误 ${fmtNum(row.errors)} · 成功率 ${fmtRate(sr)}</div>`;
     return `<div class="rank-row" data-i="${i}">
       <div class="rank-no">${i+1}</div>
       <div class="rank-name" title="${esc(name)}">${esc(name)} <span class="badge">${esc(row.dim_id)}</span></div>
@@ -370,6 +382,8 @@ function showDrill(row, anchorEl){
       <div class="tok-kpi"><div class="tk-label">消耗金额</div><div class="tk-val">${fmtUSD(row.quota_usd)}</div></div>
       <div class="tok-kpi"><div class="tk-label">Token</div><div class="tk-val">${fmtNum(row.tokens)}</div></div>
       <div class="tok-kpi"><div class="tk-label">错误数</div><div class="tk-val">${fmtNum(row.errors)}</div></div>
+      <div class="tok-kpi"><div class="tk-label">成功率</div><div class="tk-val">${fmtRate(successRate(row.calls, row.errors))}</div></div>
+      <div class="tok-kpi"><div class="tk-label">失败率</div><div class="tk-val">${fmtRate(failRate(row.calls, row.errors))}</div></div>
     </div>`;
   anchorEl.after(div);
   div.querySelector('.drill-close').onclick = ()=>div.remove();
