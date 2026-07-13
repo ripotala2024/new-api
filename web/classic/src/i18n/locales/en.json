@@ -1044,6 +1044,8 @@
     "启用后将使用 Waffo 沙盒环境": "",
     "启用密钥失败": "Failed to enable key",
     "启用屏蔽词过滤功能": "Enable sensitive word filtering function",
+    "客户端断开时同步断开上游": "Close upstream when client disconnects",
+    "开启：客户端断开连接时，立即断开对应的上游请求，避免断流后上游继续生成、继续计费。关闭：上游请求独立运行，客户端断开不影响它。若使用了 Nginx 等前置反代，其网络抖动可能被误判为客户端断开而错误掐断上游，此时建议关闭。": "On: when the client disconnects, the matching upstream request is closed immediately, so the upstream stops generating and billing after the stream is cut. Off: the upstream request runs independently and is unaffected by a client disconnect. If you use a fronting reverse proxy such as Nginx, its network hiccups may be misread as a client disconnect and wrongly kill the upstream — turning this off is recommended in that case.",
     "启用性能监控": "Enable Performance Monitoring",
     "启用性能监控后，当系统资源使用率超过设定阈值时，将拒绝新的 Relay 请求 (/v1, /v1beta 等)，以保护系统稳定性。": "When performance monitoring is enabled and system resource usage exceeds the set threshold, new Relay requests (/v1, /v1beta, etc.) will be rejected to protect system stability.",
     "启用所有密钥失败": "Failed to enable all keys",
