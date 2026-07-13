@@ -162,11 +162,70 @@
 .ops-table tbody tr.ops-row-click:hover { background: var(--row-hover, rgba(99,102,241,.06)); }
 
 /* ---- 统计概览卡片（复用 .ops-stats-grid/.ops-stat-card/.ops-stat-value 基线，此处仅补子项样式）---- */
-.ops-stat-sub { margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; }
-.ops-stat-pill.is-green { color: #16a34a; }
-.ops-stat-pill.is-red { color: #dc2626; }
-.ops-stat-pill.is-gray { color: var(--fg-faint); }
-.ops-stat-pct { margin-top: 6px; font-size: 12px; color: var(--fg-muted); }
+/* 卡片：柔和阴影 + 悬停微抬升 + 左侧强调条，脱离扁平生硬观感 */
+.ops-stats-grid .ops-stat-card {
+  position: relative; overflow: hidden;
+  display: flex; flex-direction: column;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+  transition: box-shadow .18s ease, transform .18s ease, border-color .18s ease;
+}
+.ops-stats-grid .ops-stat-card::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--accent); opacity: .55; border-radius: 3px 0 0 3px;
+}
+.ops-stats-grid .ops-stat-card:hover {
+  box-shadow: 0 6px 18px rgba(15, 23, 42, .08); transform: translateY(-1px);
+  border-color: var(--accent-soft);
+}
+.ops-stat-label { display: flex; align-items: center; gap: 6px; letter-spacing: .01em; }
+.ops-stat-value { line-height: 1.15; }
+
+/* 计数徽标：柔和底色胶囊，明确区隔成功/失败/未知，不再挤成一坨 */
+.ops-stat-sub { margin-top: 10px; display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.ops-stat-pill {
+  display: inline-flex; align-items: baseline; gap: 4px;
+  padding: 2px 9px; border-radius: 999px; font-weight: 600;
+  font-variant-numeric: tabular-nums; line-height: 1.6;
+  background: var(--border-soft); color: var(--fg-muted);
+}
+.ops-stat-pill.is-green { color: #15803d; background: rgba(22, 163, 74, .1); }
+.ops-stat-pill.is-red { color: #b91c1c; background: rgba(220, 38, 38, .1); }
+.ops-stat-pill.is-gray { color: var(--fg-faint); background: var(--border-soft); }
+
+/* min/max 行：标签淡、数值实，中间用细分隔点，避免两个数字贴死 */
+.ops-stat-minmax { margin-top: 10px; display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--fg-muted); }
+.ops-stat-minmax > span { display: inline-flex; align-items: baseline; gap: 4px; }
+.ops-stat-minmax > span + span::before {
+  content: ""; align-self: center; width: 3px; height: 3px; border-radius: 50%;
+  background: var(--fg-faint); margin-right: 8px; opacity: .6;
+}
+.ops-stat-minmax b { font-weight: 600; color: var(--fg-strong); font-variant-numeric: tabular-nums; }
+
+/* 分位数：细边分隔区，P50/P95/P99 用彩色 tag 分级（绿/橙/红），悬停显示含义 */
+.ops-stat-pct {
+  margin-top: auto; padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+  display: flex; gap: 6px; flex-wrap: wrap;
+}
+.ops-pct-tag {
+  display: inline-flex; align-items: baseline; gap: 4px; cursor: default;
+  padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+  font-variant-numeric: tabular-nums; line-height: 1.6;
+}
+.ops-pct-tag .pct-k { font-weight: 700; opacity: .85; }
+.ops-pct-tag.is-p50 { background: rgba(22, 163, 74, .1); color: #15803d; }
+.ops-pct-tag.is-p95 { background: #fef3c7; color: #b45309; }
+.ops-pct-tag.is-p99 { background: rgba(220, 38, 38, .1); color: #b91c1c; }
+/* 成功率/失败率行：紧随计数徽标下方 */
+.ops-stat-rate {
+  margin-top: 8px; display: flex; gap: 14px; font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.ops-stat-rate .rate-item { display: inline-flex; align-items: baseline; gap: 4px; }
+.ops-stat-rate .rate-k { color: var(--fg-faint); }
+.ops-stat-rate .rate-v { font-weight: 700; }
+.ops-stat-rate .rate-v.is-good { color: #15803d; }
+.ops-stat-rate .rate-v.is-bad { color: #b91c1c; }
 .ops-stat-unit { font-size: 11px; color: var(--fg-faint); font-weight: 400; }
 /* 耗时/首字数值按快慢分级着色，对齐 new-api：good 绿 / warn 黄 / bad 红 */
 .ops-stat-value.is-good { color: #16a34a; }
@@ -177,12 +236,13 @@
   margin-left: 6px; font-size: 10px; font-weight: 600; color: var(--fg-faint);
   border: 1px solid var(--border-soft); border-radius: 4px; padding: 0 4px; vertical-align: middle;
 }
-.ops-stat-rpmtpm { font-size: 15px; font-weight: 700; color: var(--fg-strong); display: flex; flex-direction: column; gap: 4px; margin-top: 2px; }
-.ops-errcodes-list { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; }
-.ops-err-item {
-  display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 20px;
-  font-size: 12px; font-weight: 600; background: #fee2e2; color: #dc2626; font-variant-numeric: tabular-nums;
-}
+/* RPM/TPM：两行主次结构，数值大而实、单位小而灰 */
+.ops-stat-rpmtpm { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+.ops-stat-rpmtpm .rt-row { display: flex; align-items: baseline; gap: 6px; }
+.ops-stat-rpmtpm .rt-num { font-size: 22px; font-weight: 700; color: var(--fg-strong); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.ops-stat-rpmtpm .rt-num.is-rpm { color: #2563eb; }
+.ops-stat-rpmtpm .rt-num.is-tpm { color: #7e22ce; }
+.ops-stat-rpmtpm .rt-unit { font-size: 11px; font-weight: 500; color: var(--fg-faint); }
 </style>
 </head>
 <body class="ops-shell">
@@ -247,17 +307,18 @@
       <div class="ops-stat-label">访问次数</div>
       <div class="ops-stat-value" id="st-total">-</div>
       <div class="ops-stat-sub" id="st-total-sub"></div>
+      <div class="ops-stat-rate" id="st-total-rate"></div>
     </div>
     <div class="ops-stat-card">
       <div class="ops-stat-label">耗时</div>
       <div class="ops-stat-value" id="st-usetime-avg">-</div>
-      <div class="ops-stat-sub" id="st-usetime-minmax"></div>
+      <div class="ops-stat-minmax" id="st-usetime-minmax"></div>
       <div class="ops-stat-pct" id="st-usetime-pct"></div>
     </div>
     <div class="ops-stat-card">
       <div class="ops-stat-label">首字</div>
       <div class="ops-stat-value" id="st-frt-avg">-</div>
-      <div class="ops-stat-sub" id="st-frt-minmax"></div>
+      <div class="ops-stat-minmax" id="st-frt-minmax"></div>
       <div class="ops-stat-pct" id="st-frt-pct"></div>
     </div>
     <div class="ops-stat-card">
@@ -265,13 +326,6 @@
       <div class="ops-stat-rpmtpm" id="st-rpmtpm">-</div>
     </div>
   </div>
-  <div class="ops-card" id="errCodesCard" style="margin-bottom:16px;padding:0">
-    <button class="ops-btn ops-btn-sm" id="btn-toggle-err" type="button" aria-expanded="false" aria-controls="errCodesBody" style="margin:12px 16px" disabled>错误码分布 ▼</button>
-    <div id="errCodesBody" style="display:none;padding:0 16px 16px">
-      <div class="ops-errcodes-list" id="errCodesList"></div>
-    </div>
-  </div>
-
   <div id="tableMount"></div>
   <div class="ops-card ops-pager">
     <button class="ops-btn ops-btn-sm" id="btn-prev">← 上一页</button>
@@ -632,35 +686,36 @@ function statPill(label, val, cls) {
   return `<span class="ops-stat-pill ${esc(cls)}">${esc(label)} ${esc(fmtCount(val))}</span>`;
 }
 
-function renderErrorCodes(codes) {
-  const btn = $('#btn-toggle-err');
-  const list = $('#errCodesList');
-  if (!codes || !codes.length) {
-    btn.disabled = true;
-    btn.textContent = '错误码分布 ▼';
-    btn.setAttribute('aria-expanded', 'false');
-    $('#errCodesBody').style.display = 'none';
-    list.innerHTML = '';
-    return;
-  }
-  btn.disabled = false;
-
-  // 计算总数以供百分比计算
-  const total = codes.reduce((sum, ec) => sum + (ec.count || 0), 0);
-
-  list.innerHTML = codes.map(ec => {
-    const code = esc(dash(ec.code));
-    const count = esc(fmtCount(ec.count));
-    let pctStr = '';
-    if (total > 0) {
-      const pct = ((ec.count || 0) / total * 100).toFixed(1);
-      pctStr = ` 次 (${esc(pct)}%)`;
-    }
-    return `<span class="ops-err-item">${code} × ${count}${pctStr}</span>`;
-  }).join('');
+// rtRow：RPM/TPM 单行，数值大而实、单位小而灰，数值按类型着色（rpm蓝/tpm紫）。
+function rtRow(val, unit, cls) {
+  const num = val ? fmtCompactNum(val) : '0';
+  return `<div class="rt-row"><span class="rt-num ${esc(cls || '')}">${esc(num)}</span><span class="rt-unit">${esc(unit)}</span></div>`;
 }
 
-// renderStats：用 /api/stat 响应填充顶部 4 张统计卡片 + 错误码分布。
+// pctTag：分位数彩色 tag（P50绿/P95橙/P99红），悬停显示该分位含义。
+// tip 说明什么是 P50/P95/P99，帮助非专业用户理解。
+const PCT_TIPS = {
+  p50: 'P50（中位数）：一半的请求快于此值，代表典型体验',
+  p95: 'P95：95% 的请求快于此值，仅 5% 更慢，反映偏慢情况',
+  p99: 'P99：99% 的请求快于此值，仅 1% 更慢，反映最差长尾',
+};
+function pctTag(key, valText) {
+  const k = key.toLowerCase();
+  return `<span class="ops-pct-tag is-${k} ops-has-tip" data-tip="${esc(PCT_TIPS[k] || '')}">` +
+    `<span class="pct-k">${key.toUpperCase()}</span>${esc(valText)}</span>`;
+}
+
+// renderRate：成功率/失败率百分比，成功绿、失败红。total<=0 时留空。
+function renderRate(total, success, failed) {
+  total = Number(total) || 0;
+  if (total <= 0) return '';
+  const okPct = ((Number(success) || 0) / total * 100).toFixed(1);
+  const failPct = ((Number(failed) || 0) / total * 100).toFixed(1);
+  return `<span class="rate-item"><span class="rate-k">成功率</span><span class="rate-v is-good">${esc(okPct)}%</span></span>` +
+    `<span class="rate-item"><span class="rate-k">失败率</span><span class="rate-v is-bad">${esc(failPct)}%</span></span>`;
+}
+
+// renderStats：用 /api/stat 响应填充顶部 4 张统计卡片。
 // 任何字段缺失都走 esc()+兜底占位，不假设后端一定返回完整结构。
 function renderStats(st) {
   st = st || {};
@@ -669,27 +724,29 @@ function renderStats(st) {
     statPill('成功', st.success_count, 'is-green') +
     statPill('失败', st.failed_count, 'is-red') +
     statPill('未知', st.unknown_count, 'is-gray');
+  $('#st-total-rate').innerHTML = renderRate(st.total, st.success_count, st.failed_count);
 
   // 耗时：均值着色（<10s绿/<30s黄/否则红），min/max 与 P 系列不着色以免视觉噪声。
   $('#st-usetime-avg').textContent = fmtSecAvg(st.use_time_avg);
   setColor($('#st-usetime-avg'), timeColorClass(st.use_time_avg));
   $('#st-usetime-minmax').innerHTML =
-    `<span>最小 ${esc(fmtSecAvg(st.use_time_min))}</span><span>最大 ${esc(fmtSecAvg(st.use_time_max))}</span>`;
-  $('#st-usetime-pct').textContent =
-    `P50 ${fmtSecAvg(st.use_time_p50)} · P95 ${fmtSecAvg(st.use_time_p95)} · P99 ${fmtSecAvg(st.use_time_p99)}`;
+    `<span>最小 <b>${esc(fmtSecAvg(st.use_time_min))}</b></span><span>最大 <b>${esc(fmtSecAvg(st.use_time_max))}</b></span>`;
+  $('#st-usetime-pct').innerHTML =
+    pctTag('P50', fmtSecAvg(st.use_time_p50)) +
+    pctTag('P95', fmtSecAvg(st.use_time_p95)) +
+    pctTag('P99', fmtSecAvg(st.use_time_p99));
 
   // 首字：frt 系列单位毫秒，着色阈值按秒（<5s绿/<10s黄/否则红）。
   $('#st-frt-avg').textContent = fmtFrtMs(st.frt_avg);
   setColor($('#st-frt-avg'), frtColorClass((Number(st.frt_avg) || 0) / 1000));
   $('#st-frt-minmax').innerHTML =
-    `<span>最小 ${esc(fmtFrtMs(st.frt_min))}</span><span>最大 ${esc(fmtFrtMs(st.frt_max))}</span>`;
-  $('#st-frt-pct').textContent =
-    `P50 ${fmtFrtMs(st.frt_p50)} · P95 ${fmtFrtMs(st.frt_p95)} · P99 ${fmtFrtMs(st.frt_p99)}`;
+    `<span>最小 <b>${esc(fmtFrtMs(st.frt_min))}</b></span><span>最大 <b>${esc(fmtFrtMs(st.frt_max))}</b></span>`;
+  $('#st-frt-pct').innerHTML =
+    pctTag('P50', fmtFrtMs(st.frt_p50)) +
+    pctTag('P95', fmtFrtMs(st.frt_p95)) +
+    pctTag('P99', fmtFrtMs(st.frt_p99));
 
-  $('#st-rpmtpm').innerHTML =
-    `<span>${esc(fmtRate(st.rpm, '次/分钟'))}</span><span>${esc(fmtRate(st.tpm, 'tokens/分钟'))}</span>`;
-
-  renderErrorCodes(st.error_codes);
+  $('#st-rpmtpm').innerHTML = rtRow(st.rpm, '次/分钟', 'is-rpm') + rtRow(st.tpm, 'tokens/分钟', 'is-tpm');
 }
 
 // renderStatsApprox：上游 stat 失败时的降级。用当前页 items 粗算计数类（总数/成功/失败/未知），
@@ -710,6 +767,7 @@ function renderStatsApprox(items) {
     statPill('成功', ok, 'is-green') +
     statPill('失败', fail, 'is-red') +
     statPill('未知', unknown, 'is-gray');
+  $('#st-total-rate').innerHTML = renderRate(items.length, ok, fail);
 
   // 无法近似的字段全部 '-' 并清色。
   $('#st-usetime-avg').textContent = '-'; setColor($('#st-usetime-avg'), '');
@@ -719,7 +777,6 @@ function renderStatsApprox(items) {
   $('#st-frt-minmax').innerHTML = '';
   $('#st-frt-pct').textContent = '';
   $('#st-rpmtpm').textContent = '-';
-  renderErrorCodes([]);
 }
 
 // statusCodeOf：从单条日志粗判成功/失败/未知，用于计数兜底。
@@ -735,6 +792,7 @@ function statusCodeOf(it) {
 function resetStats() {
   $('#st-total').textContent = '-';
   $('#st-total-sub').innerHTML = '';
+  $('#st-total-rate').innerHTML = '';
   $('#st-usetime-avg').textContent = '-'; setColor($('#st-usetime-avg'), '');
   $('#st-usetime-minmax').innerHTML = '';
   $('#st-usetime-pct').textContent = '';
@@ -742,7 +800,6 @@ function resetStats() {
   $('#st-frt-minmax').innerHTML = '';
   $('#st-frt-pct').textContent = '';
   $('#st-rpmtpm').textContent = '-';
-  renderErrorCodes([]);
 }
 
 // ---- 详情滑窗 ----
@@ -1107,15 +1164,6 @@ $('#btn-toggle-adv').onclick = () => {
   const willShow = adv.style.display === 'none';
   adv.style.display = willShow ? 'flex' : 'none';
   btn.textContent = willShow ? '高级筛选 ▲' : '高级筛选 ▼';
-  btn.setAttribute('aria-expanded', willShow ? 'true' : 'false');
-};
-$('#btn-toggle-err').onclick = () => {
-  const btn = $('#btn-toggle-err');
-  if (btn.disabled) return;
-  const body = $('#errCodesBody');
-  const willShow = body.style.display === 'none';
-  body.style.display = willShow ? 'block' : 'none';
-  btn.textContent = willShow ? '错误码分布 ▲' : '错误码分布 ▼';
   btn.setAttribute('aria-expanded', willShow ? 'true' : 'false');
 };
 
