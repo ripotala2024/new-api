@@ -25,6 +25,9 @@ func ExplainRule(r Rule) string {
 	case TypeCodeRegexWindow:
 		cond := codeRegexCond(r)
 		return fmt.Sprintf("对%s：最近 %d 秒内%s累计达到 %d 次时，%s。", scope, r.WindowSec, cond, r.WindowCount, actionText)
+	case TypeFailureRate:
+		pct := float64(r.FailRateBp) / 100.0
+		return fmt.Sprintf("对%s：最近 %d 秒内失败率≥%.2f%% 且样本≥%d 时，%s。", scope, r.WindowSec, pct, r.MinSamples, actionText)
 	default:
 		return fmt.Sprintf("未知规则类型 %q。", r.Type)
 	}
@@ -72,8 +75,24 @@ func ValidateRule(r Rule) error {
 		if r.StatusCodes == "" && r.MessageRegex == "" {
 			return fmt.Errorf("code_regex_window 规则须至少指定 status_codes 或 message_regex 之一")
 		}
+	case TypeFailureRate:
+		if r.WindowSec <= 0 {
+			return fmt.Errorf("failure_rate 规则的 window_sec 必须 > 0")
+		}
+		if r.FailRateBp <= 0 || r.FailRateBp > 10000 {
+			return fmt.Errorf("failure_rate 规则的 fail_rate_bp 必须在 (0,10000]")
+		}
+		if r.MinSamples <= 0 {
+			return fmt.Errorf("failure_rate 规则的 min_samples 必须 > 0")
+		}
+		if len(r.ChannelIDList()) == 0 {
+			return fmt.Errorf("failure_rate 规则必须指定渠道白名单 channel_ids")
+		}
+		if r.StatusCodes != "" && r.WindowCount <= 0 {
+			return fmt.Errorf("failure_rate 配置了 status_codes 时 window_count 必须 > 0")
+		}
 	default:
-		return fmt.Errorf("非法规则类型 %q（仅支持 consecutive_fail / window_fail_count / code_regex_window）", r.Type)
+		return fmt.Errorf("非法规则类型 %q（仅支持 consecutive_fail / window_fail_count / code_regex_window / failure_rate）", r.Type)
 	}
 	switch r.Action {
 	case ActionDisable, ActionAlert, ActionNoop, ActionDisableNotify:

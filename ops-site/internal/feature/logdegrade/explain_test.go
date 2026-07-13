@@ -3,6 +3,8 @@ package logdegrade
 import (
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 )
 
 func TestExplainRule(t *testing.T) {
@@ -63,4 +65,40 @@ func TestValidateRuleCodeRegexWindow(t *testing.T) {
 	if err := ValidateRule(r); err != nil {
 		t.Fatalf("合法规则不应报错: %v", err)
 	}
+}
+
+func TestValidateRuleFailureRate(t *testing.T) {
+	valid := Rule{Name: "FR", Type: TypeFailureRate, WindowSec: 300,
+		MinSamples: 20, FailRateBp: 3000, ChannelIDs: "12,15", Action: ActionDisable}
+
+	assert.NoError(t, ValidateRule(valid))
+
+	t.Run("空白名单_拒绝", func(t *testing.T) {
+		r := valid
+		r.ChannelIDs = ""
+		assert.Error(t, ValidateRule(r))
+	})
+	t.Run("窗口为0_拒绝", func(t *testing.T) {
+		r := valid
+		r.WindowSec = 0
+		assert.Error(t, ValidateRule(r))
+	})
+	t.Run("失败率越界_拒绝", func(t *testing.T) {
+		r := valid
+		r.FailRateBp = 10001
+		assert.Error(t, ValidateRule(r))
+	})
+	t.Run("失败率为0_拒绝", func(t *testing.T) {
+		r := valid
+		r.FailRateBp = 0
+		assert.Error(t, ValidateRule(r))
+	})
+}
+
+func TestExplainRuleFailureRate(t *testing.T) {
+	r := Rule{Type: TypeFailureRate, WindowSec: 300, FailRateBp: 3000, MinSamples: 20,
+		ChannelIDs: "12,15", Action: ActionDisable}
+	got := ExplainRule(r)
+	assert.Contains(t, got, "失败率")
+	assert.Contains(t, got, "30")
 }
