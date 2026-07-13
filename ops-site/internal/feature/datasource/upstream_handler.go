@@ -148,6 +148,10 @@ func (h *upstreamHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name 与 base_url 必填", "code": "invalid_param"})
 		return
 	}
+	if req.SK == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "sk required for new upstream", "code": "invalid_param"})
+		return
+	}
 	id, err := h.store.CreateUpstream(r.Context(), datasourcestore.UpstreamTarget{
 		Name: req.Name, BaseURL: req.BaseURL, SK: req.SK, Threshold: req.Threshold, Enabled: req.Enabled,
 		UserID: req.UserID, ContactType: req.ContactType, Contact: req.Contact, InvoiceType: req.InvoiceType,
@@ -174,17 +178,11 @@ func (h *upstreamHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeUpstreamErr(w, http.StatusBadRequest, err)
 		return
 	}
-	cur, err := h.store.GetUpstream(r.Context(), id)
-	if err != nil {
-		writeUpstreamErr(w, http.StatusNotFound, err)
-		return
-	}
-	cur.Name, cur.BaseURL, cur.Threshold, cur.Enabled = req.Name, req.BaseURL, req.Threshold, req.Enabled
-	cur.UserID, cur.ContactType, cur.Contact, cur.InvoiceType = req.UserID, req.ContactType, req.Contact, req.InvoiceType
-	if req.SK != "" { // 空 SK = 不改
-		cur.SK = req.SK
-	}
-	if err := h.store.UpdateUpstream(r.Context(), cur); err != nil {
+	// SK 为空表示不改；store 层 upstreamSKForUpdate 会保留原密文/nonce，与运营站点 UpsertOperate 同构。
+	// threshold/contact*/invoice_type 不在此落库——它们属于 ds_balance_monitor_config，走 /api/monitor/config/{id}。
+	if err := h.store.UpdateUpstream(r.Context(), datasourcestore.UpstreamTarget{
+		ID: id, Name: req.Name, BaseURL: req.BaseURL, SK: req.SK, Enabled: req.Enabled, UserID: req.UserID,
+	}); err != nil {
 		writeUpstreamErr(w, http.StatusInternalServerError, err)
 		return
 	}
