@@ -39,6 +39,12 @@ type Upstream interface {
 	// quota_per_unit（多少 quota = 1 美元）与 usd_exchange_rate（1 美元兑本币）。
 	// 供前端把额度 quota 换算成人民币展示。
 	CurrencyConfig(ctx context.Context) (CurrencyConfig, error)
+	// TokenList 走 GET /api/token/all 拉分页令牌（管理员全站视图，key 已脱敏）。
+	// page 从 1 起。返回该页行 + total 总数。全程官方 REST。
+	TokenList(ctx context.Context, page, pageSize int) ([]TokenRow, int64, error)
+	// TokenSearch 走 GET /api/token/all/search 多维搜索令牌（key 已脱敏）。
+	// 复用分页语义（page 从 1 起），返回该页行 + total。
+	TokenSearch(ctx context.Context, f TokenFilter, page, pageSize int) ([]TokenRow, int64, error)
 
 	// GetSqlExecStatus 读主站 SQL 执行能力当前配置，走 GET /api/option/（需 root）。
 	// 返回总开关是否开启，以及全局 IP 白名单是否为空（白名单空时即使总开关开也不可用）。
@@ -166,4 +172,36 @@ type LogFilter struct {
 	RequestID         string
 	UpstreamRequestID string
 	StreamStatus      string
+}
+
+// TokenRow 是令牌的一行（对应主站 GET /api/token/all 返回的 Token 对象子集，key 已脱敏）。
+type TokenRow struct {
+	ID                 int64
+	Name               string
+	Key                string // 主站已脱敏（前4+**********+后4）
+	Status             int    // 1启用 2禁用 3过期 4耗尽
+	Username           string
+	Group              string
+	RemainQuota        int64
+	UsedQuota          int64
+	UnlimitedQuota     bool
+	ExpiredTime        int64 // -1 永不过期
+	CreatedTime        int64
+	AccessedTime       int64
+	RPMLimit           int64
+	ModelLimitsEnabled bool
+	ModelLimits        string
+	AllowIps           string // 主站 *string，nil 归一化为空
+	Remark             string
+	DeptName           string
+}
+
+// TokenFilter 承载官方 GET /api/token/all/search 的过滤条件。
+// 零值语义：字符串空不过滤；Status=0 不过滤。
+type TokenFilter struct {
+	Keyword  string // 关键词（令牌名，主站 keyword 参数）
+	Token    string // 密钥（主站 token 参数，前缀/精确）
+	Username string
+	Group    string
+	Status   int // 0 不过滤；1启用 2禁用 3过期 4耗尽
 }
