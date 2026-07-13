@@ -197,11 +197,21 @@ func (h *operateHandler) SqlExecStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"available": false, "message": err.Error()})
 		return
 	}
+	notes, nerr := h.store.ListIPNotes(id)
+	if nerr != nil {
+		notes = map[string]string{} // 备注读失败降级为无备注，不阻断白名单展示
+	}
+	ips := splitWhitelistIPs(st.Whitelist)
+	entries := make([]map[string]any, 0, len(ips))
+	for _, ip := range ips {
+		entries = append(entries, map[string]any{"ip": ip, "note": notes[ip]})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"available":       true,
 		"enabled":         st.Enabled,
 		"whitelist_empty": st.WhitelistEmpty,
 		"whitelist":       st.Whitelist,
+		"entries":         entries,
 	})
 }
 
@@ -306,6 +316,19 @@ func maskSK(sk string) string {
 		return "••••"
 	}
 	return "sk-••••••" + sk[len(sk)-4:]
+}
+
+// splitWhitelistIPs 把主站白名单串按逗号切分为有序、去重、非空的 IP/CIDR 列表。
+func splitWhitelistIPs(csv string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, p := range strings.Split(csv, ",") {
+		if p = strings.TrimSpace(p); p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // reload 从 store 读全量运营站点，转成 registry 快照并热重载（写操作成功后调用）。
