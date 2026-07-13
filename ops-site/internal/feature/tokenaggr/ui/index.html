@@ -91,19 +91,21 @@
     <span class="ops-field-label">令牌名</span>
     <input type="text" id="f-keyword" placeholder="输入令牌名（模糊匹配）" autocomplete="off">
     <span class="ops-field-label">用户名</span>
-    <input type="text" id="f-username" placeholder="输入用户名" autocomplete="off">
+    <input type="text" id="f-username" placeholder="输入或选择用户名" list="dl-username" autocomplete="off">
+    <datalist id="dl-username"></datalist>
     <span class="ops-field-label">分组</span>
-    <input type="text" id="f-group" placeholder="输入分组" autocomplete="off">
-    <span class="ops-field-label">状态</span>
-    <select id="f-status">
-      <option value="">全部</option>
-      <option value="1">启用</option>
-      <option value="2">禁用</option>
-      <option value="3">已过期</option>
-      <option value="4">已耗尽</option>
-    </select>
+    <input type="text" id="f-group" placeholder="输入或选择分组" list="dl-group" autocomplete="off">
+    <datalist id="dl-group"></datalist>
     <button class="ops-btn ops-btn-primary" id="btn-query">查询</button>
     <span id="msg" style="margin-left:auto"></span>
+  </div>
+
+  <div class="ops-tabs" id="statusTabs" style="margin-bottom:12px">
+    <button type="button" class="ops-tab active" data-status="">全部</button>
+    <button type="button" class="ops-tab" data-status="1">启用</button>
+    <button type="button" class="ops-tab" data-status="2">禁用</button>
+    <button type="button" class="ops-tab" data-status="3">已过期</button>
+    <button type="button" class="ops-tab" data-status="4">已耗尽</button>
   </div>
 
   <div id="tableMount"></div>
@@ -133,6 +135,7 @@ const esc = OpsTable.esc;
 let curPage = 1;
 const curPageSize = 20;
 let curTotal = 0;
+let curStatus = ''; // 当前状态 TAB 值（''=全部 / 1启用 / 2禁用 / 3已过期 / 4已耗尽）
 let rowsById = {}; // 当前页行缓存，供详情滑窗按 id 查回原始 row
 
 // ---- 格式化小工具（对非法/缺失值兜底，不抛异常）----
@@ -218,7 +221,7 @@ function buildParams() {
   const keyword = $('#f-keyword').value.trim();
   const username = $('#f-username').value.trim();
   const group = $('#f-group').value.trim();
-  const status = $('#f-status').value;
+  const status = curStatus;
   if (keyword) p.set('keyword', keyword);
   if (username) p.set('username', username);
   if (group) p.set('group', group);
@@ -250,9 +253,31 @@ async function loadCurrency(station) {
   }
 }
 
+// 下拉候选跨查询累积去重：当前结果页出现的用户名/分组填入对应 datalist，
+// 供「手输 + 下拉选」二合一。累积集避免翻页/换条件时已见候选丢失。
+const dlSets = { username: new Set(), group: new Set() };
+function refreshDatalists(items) {
+  const map = { username: 'dl-username', group: 'dl-group' };
+  let changed = false;
+  (items || []).forEach(row => {
+    Object.keys(dlSets).forEach(field => {
+      const val = row[field];
+      if (val && !dlSets[field].has(val)) { dlSets[field].add(val); changed = true; }
+    });
+  });
+  if (!changed) return;
+  Object.keys(map).forEach(field => {
+    const el = $('#' + map[field]);
+    if (!el) return;
+    el.innerHTML = Array.from(dlSets[field]).sort()
+      .map(v => `<option value="${esc(v)}"></option>`).join('');
+  });
+}
+
 function renderTable(items) {
   rowsById = {};
   (items || []).forEach(row => { rowsById[row.id] = row; });
+  refreshDatalists(items);
   OpsTable.render('#tableMount', {
     title: "令牌列表",
     empty: "无数据",
@@ -355,7 +380,19 @@ $('#station').onchange = () => { curPage = 1; load(); };
   const el = $(sel);
   if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { curPage = 1; load(); } });
 });
-$('#f-status').onchange = () => { curPage = 1; load(); };
+// 状态 TAB：点击切换即查询。事件委托绑在容器上，激活态用 .active 高亮。
+$('#statusTabs').addEventListener('click', (e) => {
+  const btn = e.target.closest('.ops-tab');
+  if (!btn) return;
+  const next = btn.dataset.status || '';
+  if (next === curStatus) return;
+  curStatus = next;
+  $('#statusTabs').querySelectorAll('.ops-tab').forEach(b => {
+    b.classList.toggle('active', b === btn);
+  });
+  curPage = 1;
+  load();
+});
 
 (async () => { await loadStations(); load(); })();
 </script>
