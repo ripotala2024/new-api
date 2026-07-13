@@ -85,4 +85,3 @@ func matchErrorCodes(set []codeRange, codes []upstream.LogStatErrCode) int64 {
 	}
 	return sum
 }
-
