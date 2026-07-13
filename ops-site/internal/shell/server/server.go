@@ -28,8 +28,8 @@ type Options struct {
 	AdminPass     string
 	AllFeatures   []shell.Feature // 所有可用功能（按 Features 过滤挂载）
 	Deps          shell.Deps
-	Authz         *authz.Store    // 可选：RBAC 授权存储；nil 时保持旧行为
-	AllFeatureIDs []string        // 所有 feature ID，供 admin 角色矩阵使用
+	Authz         *authz.Store // 可选：RBAC 授权存储；nil 时保持旧行为
+	AllFeatureIDs []string     // 所有 feature ID，供 admin 角色矩阵使用
 }
 
 // Server 持有装配好的 mux 与注册的 jobs。
@@ -314,6 +314,21 @@ func (s *Server) handleNav(w http.ResponseWriter, r *http.Request) {
 			byGroup[g] = grp
 		}
 		grp.Items = append(grp.Items, it)
+	}
+	// datasource 可见时，在「监控」组注入余额监控虚拟项（复用 datasource 权限，不单独建权限实体）。
+	for _, it := range nav {
+		if it.ID != "datasource" {
+			continue
+		}
+		mon := navItem{ID: "datasource-monitor", Title: "余额监控", Path: "/f/datasource/monitor"}
+		g := groupOf(mon.ID)
+		grp, ok := byGroup[g]
+		if !ok {
+			grp = &navGroup{Group: g, Order: groupOrder(g)}
+			byGroup[g] = grp
+		}
+		grp.Items = append(grp.Items, mon)
+		break
 	}
 	out := make([]navGroup, 0, len(byGroup))
 	for _, g := range byGroup {

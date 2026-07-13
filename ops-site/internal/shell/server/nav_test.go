@@ -1,14 +1,21 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
+
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
 )
 
@@ -65,6 +72,95 @@ func TestNavAPIGroupsFeatures(t *testing.T) {
 	if groups[2].Group != "运维" || groups[2].Items[0].ID != "datasource" {
 		t.Errorf("groups[2] = %+v, want 运维/datasource", groups[2])
 	}
+}
+
+// TestNav_BalanceMonitorVirtualItemInMonitorGroup 验证 datasource 可见时，监控组含余额监控虚拟项且指向 monitor 子页；
+// logaggr 仍是监控组首项（append 顺序不破坏既有断言）。
+func TestNav_BalanceMonitorVirtualItemInMonitorGroup(t *testing.T) {
+	m := auth.New([]byte("0123456789abcdef0123456789abcdef"))
+	srv := New(Options{
+		Auth: m, AdminUser: "ops", AdminPass: "pw",
+		AllFeatures: []shell.Feature{fakeFeature{id: "channel"}, fakeFeature{id: "logaggr"}, fakeFeature{id: "datasource"}},
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp := authedGet(t, ts, m, "/api/nav")
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var groups []struct {
+		Group string `json:"group"`
+		Items []struct {
+			ID   string `json:"id"`
+			Path string `json:"path"`
+		} `json:"items"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&groups))
+
+	var monitor *struct {
+		Group string `json:"group"`
+		Items []struct {
+			ID   string `json:"id"`
+			Path string `json:"path"`
+		} `json:"items"`
+	}
+	for i := range groups {
+		if groups[i].Group == "监控" {
+			monitor = &groups[i]
+		}
+	}
+	require.NotNil(t, monitor, "应有监控组")
+	require.NotEmpty(t, monitor.Items)
+	assert.Equal(t, "logaggr", monitor.Items[0].ID, "logaggr 仍为监控组首项")
+
+	var found bool
+	for _, it := range monitor.Items {
+		if it.ID == "datasource-monitor" {
+			found = true
+			assert.Equal(t, "/f/datasource/monitor", it.Path)
+		}
+	}
+	assert.True(t, found, "监控组应含余额监控虚拟项")
+}
+
+// TestNav_BalanceMonitorVirtualItemHiddenWithoutDatasourcePerm 验证无 datasource 权限的用户，
+// 监控组不出现余额监控虚拟项（虚拟项复用 datasource 的可见性判定）。
+func TestNav_BalanceMonitorVirtualItemHiddenWithoutDatasourcePerm(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	defer db.Close()
+	for _, ddl := range authz.Migrations() {
+		_, err := db.Exec(ddl)
+		require.NoError(t, err)
+	}
+	// 只读角色仅授 logaggr，不含 datasource。
+	store, err := authz.NewStore(db, []string{"logaggr"})
+	require.NoError(t, err)
+	roles, err := store.ListRoles()
+	require.NoError(t, err)
+	require.NoError(t, store.CreateUser("reader", "secret123", roles[0].ID))
+
+	m := auth.New([]byte("0123456789abcdef0123456789abcdef"))
+	srv := New(Options{
+		Auth: m, AdminUser: "ops", AdminPass: "pw", Authz: store,
+		AllFeatures:   []shell.Feature{fakeFeature{id: "logaggr"}, fakeFeature{id: "datasource"}},
+		AllFeatureIDs: []string{"logaggr", "datasource"},
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/nav", nil)
+	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: m.Sign("reader", time.Now().Add(time.Hour))})
+	resp, err := (&http.Client{}).Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), "datasource-monitor", "无 datasource 权限时不应出现余额监控虚拟项")
+	assert.NotContains(t, string(body), `"id":"datasource"`, "无权用户不应看到 datasource 主项")
 }
 
 func TestStationsAPIListsStations(t *testing.T) {

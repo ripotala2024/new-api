@@ -16,17 +16,18 @@ const (
 // 日志降级迁入「运维」组（规则类设置），日志归集加入「监控」组。
 // datasource（原 station/balance/portal 三合一）迁入「运维」组：运营/上游/关联三类数据源统一在此维护。
 var featureGroup = map[string]string{
-	"dashboard":  groupChannel,
-	"channel":    groupChannel,
-	"logaggr":    groupMonitor,
-	"tokenaggr":  groupMonitor,
-	"chquality":  groupOperate,
-	"datasource": groupOps,
-	"logdegrade": groupOps,
-	"sqltpl":     groupOps,
-	"modeltest":  groupTest,
-	"alert":      groupTest,
-	"benchmark":  groupTest,
+	"dashboard":          groupChannel,
+	"channel":            groupChannel,
+	"logaggr":            groupMonitor,
+	"tokenaggr":          groupMonitor,
+	"datasource-monitor": groupMonitor, // 虚拟项：余额监控，指向 datasource 的 /monitor 子页，复用 datasource 权限
+	"chquality":          groupOperate,
+	"datasource":         groupOps,
+	"logdegrade":         groupOps,
+	"sqltpl":             groupOps,
+	"modeltest":          groupTest,
+	"alert":              groupTest,
+	"benchmark":          groupTest,
 }
 
 // groupOrderMap 决定分组在侧栏的先后；未知组落最后。
