@@ -63,6 +63,12 @@ func (f *fakeUp) SQLExec(context.Context, string, map[string]any) (upstream.SQLR
 func (f *fakeUp) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
 	return upstream.SQLResult{}, nil
 }
+func (f *fakeUp) TokenList(context.Context, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUp) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
 
 func TestQueryParsesFiltersAndPaging(t *testing.T) {
 	fu := &fakeUp{rows: []upstream.LogRow{{ID: 1, Type: 2, ChannelID: 42, Username: "a"}}, total: 88}
@@ -171,7 +177,7 @@ func TestParseOtherInvalidReturnsNil(t *testing.T) {
 func TestStatProxiesFilterAndData(t *testing.T) {
 	fu := &fakeUp{stat: upstream.LogStatData{
 		Total: 500, SuccessCount: 480, Quota: 99999, UseTimeAvg: 1.5,
-		ErrorCodes: []upstream.LogStatErrCode{{Code: "429", Count: 12}},
+		ErrorCodes: []upstream.LogStatErrCode{{Code: 429, Count: 12}},
 	}}
 	h := New(func(string) upstream.Upstream { return fu })
 	req := httptest.NewRequest(http.MethodGet,
@@ -192,7 +198,7 @@ func TestStatProxiesFilterAndData(t *testing.T) {
 	if st.Total != 500 || st.SuccessCount != 480 || st.Quota != 99999 {
 		t.Errorf("stat 聚合下发错: %+v", st)
 	}
-	if len(st.ErrorCodes) != 1 || st.ErrorCodes[0].Code != "429" || st.ErrorCodes[0].Count != 12 {
+	if len(st.ErrorCodes) != 1 || st.ErrorCodes[0].Code != 429 || st.ErrorCodes[0].Count != 12 {
 		t.Errorf("错误码分布下发错: %+v", st.ErrorCodes)
 	}
 }
