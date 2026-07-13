@@ -234,6 +234,9 @@ func (c *Client) DeleteLogs(ctx context.Context, targetSec int64) (int64, error)
 // logListPageSize 是官方 GET /api/log/ 单页上限（主站 GetPageQuery 硬性 cap 100）。
 const logListPageSize = 100
 
+// tokenListPageSize 是官方 GET /api/token/ 单页上限（主站 GetPageQuery 硬 cap 100）。
+const tokenListPageSize = 100
+
 // ErrorLogList 走官方 GET /api/log/?type=5 拉最近错误日志（type=5=LogTypeError）。
 // 官方单页上限 100，故循环翻页直到收够 limit 条或翻到末页，抹平分页。
 // 按 created_at DESC 返回（官方 GetAllLogs 固定 created_at desc, id desc）。
@@ -411,6 +414,94 @@ func (c *Client) CurrencyConfig(ctx context.Context) (CurrencyConfig, error) {
 		return CurrencyConfig{}, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
 	}
 	return cfg, nil
+}
+
+// TokenList 走 GET /api/token/all 拉分页令牌（管理员全站视图，key 已脱敏）。
+func (c *Client) TokenList(ctx context.Context, page, pageSize int) ([]TokenRow, int64, error) {
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 || pageSize > tokenListPageSize {
+		pageSize = tokenListPageSize
+	}
+	path := fmt.Sprintf("/api/token/all?p=%d&page_size=%d", page, pageSize)
+	data, err := c.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	return decodeTokenPage(c.station, data)
+}
+
+// TokenSearch 走 GET /api/token/all/search 多维搜索令牌（key 已脱敏）。
+func (c *Client) TokenSearch(ctx context.Context, f TokenFilter, page, pageSize int) ([]TokenRow, int64, error) {
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 || pageSize > tokenListPageSize {
+		pageSize = tokenListPageSize
+	}
+	q := url.Values{}
+	q.Set("p", strconv.Itoa(page))
+	q.Set("page_size", strconv.Itoa(pageSize))
+	setNonEmpty(q, "keyword", f.Keyword)
+	setNonEmpty(q, "token", f.Token)
+	setNonEmpty(q, "username", f.Username)
+	setNonEmpty(q, "group", f.Group)
+	if f.Status > 0 {
+		q.Set("status", strconv.Itoa(f.Status))
+	}
+	data, err := c.do(ctx, http.MethodGet, "/api/token/all/search?"+q.Encode(), nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	return decodeTokenPage(c.station, data)
+}
+
+// decodeTokenPage 解析主站令牌 PageInfo（{items,total}），归一化为 TokenRow。
+// allow_ips 主站为 *string，nil 归空。
+func decodeTokenPage(station string, data json.RawMessage) ([]TokenRow, int64, error) {
+	var pg struct {
+		Total int64 `json:"total"`
+		Items []struct {
+			ID                 int64   `json:"id"`
+			Name               string  `json:"name"`
+			Key                string  `json:"key"`
+			Status             int     `json:"status"`
+			Username           string  `json:"username"`
+			Group              string  `json:"group"`
+			RemainQuota        int64   `json:"remain_quota"`
+			UsedQuota          int64   `json:"used_quota"`
+			UnlimitedQuota     bool    `json:"unlimited_quota"`
+			ExpiredTime        int64   `json:"expired_time"`
+			CreatedTime        int64   `json:"created_time"`
+			AccessedTime       int64   `json:"accessed_time"`
+			RPMLimit           int64   `json:"rpm_limit"`
+			ModelLimitsEnabled bool    `json:"model_limits_enabled"`
+			ModelLimits        string  `json:"model_limits"`
+			AllowIps           *string `json:"allow_ips"`
+			Remark             string  `json:"remark"`
+			DeptName           string  `json:"dept_name"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(data, &pg); err != nil {
+		return nil, 0, &UpstreamError{Station: station, Code: "decode", Msg: err.Error()}
+	}
+	out := make([]TokenRow, 0, len(pg.Items))
+	for _, it := range pg.Items {
+		row := TokenRow{
+			ID: it.ID, Name: it.Name, Key: it.Key, Status: it.Status,
+			Username: it.Username, Group: it.Group,
+			RemainQuota: it.RemainQuota, UsedQuota: it.UsedQuota, UnlimitedQuota: it.UnlimitedQuota,
+			ExpiredTime: it.ExpiredTime, CreatedTime: it.CreatedTime, AccessedTime: it.AccessedTime,
+			RPMLimit: it.RPMLimit, ModelLimitsEnabled: it.ModelLimitsEnabled, ModelLimits: it.ModelLimits,
+			Remark: it.Remark, DeptName: it.DeptName,
+		}
+		if it.AllowIps != nil {
+			row.AllowIps = *it.AllowIps
+		}
+		out = append(out, row)
+	}
+	return out, pg.Total, nil
 }
 
 // setNonEmpty 仅在 val 非空时写入查询参数。
