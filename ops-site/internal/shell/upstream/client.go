@@ -389,13 +389,14 @@ func (c *Client) LogStat(ctx context.Context, f LogFilter) (LogStatData, error) 
 	if err != nil {
 		return LogStatData{}, err
 	}
-	var resp struct {
-		Data LogStatData `json:"data"`
-	}
-	if err := json.Unmarshal(data, &resp); err != nil {
+	// c.do 已剥离主站响应外层 envelope，返回的是 data 字段本体
+	// （{total,quota,...}），此处直接解析成 LogStatData，切勿再套一层
+	// {data:...}，否则永远解到零值（曾导致统计卡片全 0）。
+	var stat LogStatData
+	if err := json.Unmarshal(data, &stat); err != nil {
 		return LogStatData{}, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
 	}
-	return resp.Data, nil
+	return stat, nil
 }
 
 // CurrencyConfig 走公开端点 GET /api/status，提取 quota_per_unit 与 usd_exchange_rate
