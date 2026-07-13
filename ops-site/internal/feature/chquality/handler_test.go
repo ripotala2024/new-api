@@ -171,3 +171,11 @@ func (f *fakeUp) LogStat(context.Context, upstream.LogFilter) (upstream.LogStatD
 func (f *fakeUp) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
 	return upstream.CurrencyConfig{}, nil
 }
+
+func (f *fakeUp) TokenList(context.Context, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+
+func (f *fakeUp) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}

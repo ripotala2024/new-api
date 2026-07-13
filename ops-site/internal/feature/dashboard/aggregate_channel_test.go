@@ -75,3 +75,11 @@ func (f *fakeChannelCounts) LogStat(context.Context, upstream.LogFilter) (upstre
 func (f *fakeChannelCounts) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
 	return upstream.CurrencyConfig{}, nil
 }
+
+func (f *fakeChannelCounts) TokenList(context.Context, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+
+func (f *fakeChannelCounts) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
