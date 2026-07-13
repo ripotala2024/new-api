@@ -12,21 +12,10 @@ thead th.sortable:hover{color:#2563eb;background:#eef2ff;}
 th .arr{font-size:10px;color:#cbd5e1;margin-left:3px;}
 th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
 .site-name{font-weight:600;}.site-url{font-size:11px;color:#94a3b8;}
-.bal-ok{color:#16a34a;font-weight:700;font-size:15px;}
-.bal-warn{color:#dc2626;font-weight:700;font-size:15px;}
 .toggle{position:relative;width:36px;height:20px;background:#cbd5e1;border-radius:20px;cursor:pointer;display:inline-block;flex-shrink:0;transition:background .15s;}
 .toggle.on{background:#16a34a;}
 .toggle::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;background:#fff;border-radius:50%;transition:.15s;}
 .toggle.on::after{left:18px;}
-.spark{display:inline-flex;align-items:flex-end;gap:2px;height:24px;}
-.spark i{width:5px;background:#93c5fd;border-radius:1px;display:block;}
-.detail-row td{background:#f8fafc;padding:0;}
-.detail-box{padding:16px 20px;}
-.kpi-row{display:flex;gap:20px;margin-bottom:14px;flex-wrap:wrap;}
-.kpi-item .v{font-size:18px;font-weight:700;color:#0f172a;}
-.kpi-item .l{font-size:11px;color:#64748b;margin-top:2px;}
-.curve-wrap{height:100px;}
-.curve-wrap svg{width:100%;height:100%;overflow:visible;}
 .fg{margin-bottom:14px;}.fg label{display:block;font-size:13px;font-weight:500;color:#374151;margin-bottom:6px;}
 .fg label .req{color:#ef4444;}
 .fg input{width:100%;padding:9px 12px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;font-family:inherit;outline:none;box-sizing:border-box;}
@@ -54,28 +43,27 @@ body.ops-embed{min-height:100vh;}
 <main class="ops-main">
   <div class="page-hd">
     <div>
-      <div class="ops-page-sub">5 分钟采集一次余额 · 低于阈值钉钉通知 · 点击行展开消耗趋势 · SK 只读余额权限</div>
+      <div class="ops-page-sub">身份与鉴权信息登记 · 余额监控配置见「余额监控」页 · SK 只读余额权限</div>
     </div>
     <div style="display:flex;gap:8px">
       <button class="ops-btn" onclick="openImport()">批量导入</button>
-      <button class="ops-btn ops-btn-primary" onclick="openAdd()">+ 添加监控站点</button>
+      <button class="ops-btn ops-btn-primary" onclick="openAdd()">+ 添加上游站点</button>
     </div>
   </div>
 
   <div class="ops-card">
     <div class="ops-table-head">
-      <span class="ops-table-title">被监控站点</span>
-      <span class="ops-table-count">点击表头排序 · 点击行展开趋势</span>
+      <span class="ops-table-title">上游站点</span>
+      <span class="ops-table-count">点击表头排序</span>
     </div>
     <table>
       <thead><tr>
         <th class="sortable" data-k="name">站点 <span class="arr">▲▼</span></th>
-        <th class="sortable sort-desc" data-k="balance">当前余额 <span class="arr">▼</span></th>
-        <th class="sortable" data-k="threshold">阈值 <span class="arr">▲▼</span></th>
-        <th class="sortable" data-k="today">今日消耗 <span class="arr">▲▼</span></th>
-        <th>近7次趋势</th>
-        <th class="sortable" data-k="checked">最近检查 <span class="arr">▲▼</span></th>
-        <th>状态</th><th>启用</th><th style="text-align:right">操作</th>
+        <th>Base URL</th>
+        <th>SK</th>
+        <th class="sortable" data-k="user_id">用户ID <span class="arr">▲▼</span></th>
+        <th>启用</th>
+        <th style="text-align:right">操作</th>
       </tr></thead>
       <tbody id="tbody"></tbody>
     </table>
@@ -85,7 +73,7 @@ body.ops-embed{min-height:100vh;}
 <!-- 新增/编辑 modal -->
 <div class="ops-modal-overlay" id="editModal">
   <div class="ops-modal">
-    <div class="ops-modal-header" id="m-title">添加监控站点</div>
+    <div class="ops-modal-header" id="m-title">添加上游站点</div>
     <div class="ops-modal-body">
       <input type="hidden" id="f_id">
       <div class="fg"><label>站点名称 <span class="req">*</span></label><input id="f_name" placeholder="如：国内总站-主"></div>
@@ -93,16 +81,8 @@ body.ops-embed{min-height:100vh;}
       <div class="fg"><label>查余额 SK（编辑时留空=不修改）</label><input id="f_sk" placeholder="sk-..." type="password">
         <div class="sk-warn">⚠️ SK 明文存本地。请用只读余额权限 SK，勿用高权限 SK。</div></div>
       <div class="fg-row">
-        <div class="fg"><label>告警阈值 <span class="req">*</span></label><input id="f_threshold" type="number" step="0.01" placeholder="0"><div class="hint">余额低于此值钉钉通知</div></div>
         <div class="fg"><label>用户ID</label><input id="f_user_id" type="number" placeholder="主站用户ID"></div>
-      </div>
-      <div class="fg-row">
-        <div class="fg"><label>联系方式</label><input id="f_contact_type" placeholder="如：微信"></div>
-        <div class="fg"><label>联系人</label><input id="f_contact" placeholder="如：wxid_xxx"></div>
-      </div>
-      <div class="fg-row">
-        <div class="fg"><label>开票方式</label><input id="f_invoice_type" placeholder="如：在线"></div>
-        <div class="fg"><label>启用监控</label>
+        <div class="fg"><label>启用</label>
           <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">
             <span class="toggle on" id="f_enabled_toggle" onclick="this.classList.toggle('on')"></span>
             <span style="font-size:13px;color:#475569">启用</span>
@@ -159,7 +139,7 @@ const P = '/f/datasource/api/upstream';
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-let targets = [], sortKey = 'balance', sortDir = 'desc', expanded = null;
+let targets = [], sortKey = 'name', sortDir = 'asc';
 
 function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'),2400); }
 
@@ -179,10 +159,7 @@ function $$(s){ return Array.from(document.querySelectorAll(s)); }
 function sortVal(t, k){
   switch(k){
     case 'name': return t.name;
-    case 'balance': return t.balance ?? -1;
-    case 'threshold': return t.threshold;
-    case 'today': return t.today_consumed ?? -1;
-    case 'checked': return t.last_checked ?? 0;
+    case 'user_id': return t.user_id ?? 0;
   }
   return 0;
 }
@@ -196,86 +173,27 @@ function render(){
   });
   let h = '';
   sorted.forEach(t=>{
-    const balFmt = t.balance==null ? '—' : ('$'+t.balance.toFixed(2));
-    const balCls = t.state==='below' ? 'bal-warn' : t.balance==null ? '' : 'bal-ok';
-    const badge = {ok:'ops-badge-green',below:'ops-badge-red',unknown:'ops-badge-gray'}[t.state] || 'ops-badge-gray';
-    const badgeTxt = {ok:'正常',below:'⚠ 低于阈值',unknown:'未知'}[t.state] || t.state;
-    const spark = sparkHTML(t.trend||[], t.state);
-    const todayFmt = t.today_consumed ? '$'+t.today_consumed.toFixed(2) : '—';
-    const checkedFmt = t.last_checked ? relTime(t.last_checked) : '—';
-    h += `<tr onclick="toggle(${t.id})" style="${t.enabled?'':'opacity:.55;'}">
-      <td><div class="site-name">${esc(t.name)}</div><div class="site-url">${esc(t.base_url_masked||'')}</div></td>
-      <td><span class="${balCls}">${balFmt}</span></td>
-      <td>$${t.threshold.toFixed(2)}</td>
-      <td>${todayFmt}</td>
-      <td>${spark}</td>
-      <td class="ops-table-count">${checkedFmt}</td>
-      <td><span class="ops-badge ${badge}">${badgeTxt}</span></td>
+    h += `<tr style="${t.enabled?'':'opacity:.55;'}">
+      <td><div class="site-name">${esc(t.name)}</div></td>
+      <td class="site-url">${esc(t.base_url_masked||'')}</td>
+      <td class="site-url">${esc(t.sk_masked||'')}</td>
+      <td>${t.user_id||'—'}</td>
       <td><span class="toggle${t.enabled?' on':''}" onclick="event.stopPropagation();toggleEnabled(${t.id},this)"></span></td>
       <td style="text-align:right" onclick="event.stopPropagation()">
         <button class="ops-btn ops-btn-sm" onclick="openEdit(${t.id})">编辑</button>
         <button class="ops-btn ops-btn-sm ops-btn-danger" onclick="del(${t.id},'${esc(t.name)}')">删除</button>
       </td></tr>`;
-    if(expanded===t.id) h += detailRow(t);
   });
-  if(!h) h = `<tr><td colspan="9"><div class="ops-empty">暂无监控站，点击「+ 添加监控站点」开始</div></td></tr>`;
+  if(!h) h = `<tr><td colspan="6"><div class="ops-empty">暂无上游站点，点击「+ 添加上游站点」开始</div></td></tr>`;
   $('#tbody').innerHTML = h;
 }
-
-function sparkHTML(vals, state){
-  if(!vals.length) return '<span style="color:#94a3b8">—</span>';
-  const max=Math.max(...vals), min=Math.min(...vals), rng=(max-min)||1;
-  const bars = vals.map((v,i)=>{
-    const h = 4+Math.round((v-min)/rng*18);
-    const color = (i===vals.length-1 && state==='below') ? '#fca5a5' : '#93c5fd';
-    return `<i style="height:${h}px;background:${color}"></i>`;
-  }).join('');
-  return `<span class="spark">${bars}</span>`;
-}
-
-function detailRow(t){
-  const bal = t.balance ?? 0;
-  const today = t.today_consumed ?? 0;
-  const days = today>0 ? Math.floor(bal/today) : '—';
-  const trendPts = (t.trend||[]);
-  let svgPath = '';
-  if(trendPts.length>=2){
-    const max=Math.max(...trendPts), min=Math.min(...trendPts), rng=(max-min)||1;
-    const pts = trendPts.map((v,i)=>{
-      const x = (i/(trendPts.length-1)*100).toFixed(1);
-      const y = (100-(v-min)/rng*80-10).toFixed(1);
-      return `${x},${y}`;
-    }).join(' ');
-    svgPath = `<polyline points="${pts}" fill="none" stroke="#2563eb" stroke-width="2.5" stroke-linejoin="round"/>`;
-  }
-  return `<tr class="detail-row"><td colspan="9"><div class="detail-box">
-    <div class="kpi-row">
-      <div class="kpi-item"><div class="v">${today?'$'+today.toFixed(2):'—'}</div><div class="l">今日消耗</div></div>
-      <div class="kpi-item"><div class="v">${bal?'$'+bal.toFixed(2):'—'}</div><div class="l">当前余额</div></div>
-      <div class="kpi-item"><div class="v" style="color:${typeof days==='number'&&days<5?'#dc2626':'#16a34a'}">${days}${typeof days==='number'?' 天':''}</div><div class="l">预计可用</div></div>
-    </div>
-    ${(t.contact||t.contact_type||t.invoice_type)?`<div style="font-size:12px;color:#475569;margin-bottom:10px;">
-      ${t.contact_type?`<span style="margin-right:12px;">联系方式：${esc(t.contact_type)}</span>`:''}
-      ${t.contact?`<span style="margin-right:12px;">联系人：${esc(t.contact)}</span>`:''}
-      ${t.invoice_type?`<span>开票方式：${esc(t.invoice_type)}</span>`:''}
-    </div>`:''}
-    <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;">
-      <div style="font-size:13px;font-weight:600;margin-bottom:4px;">余额趋势</div>
-      <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">近 ${trendPts.length} 次采集点（5 分钟/次）</div>
-      <div class="curve-wrap">${trendPts.length>=2?`<svg viewBox="0 0 100 100" preserveAspectRatio="none">${svgPath}</svg>`:'<div class="ops-empty" style="padding:20px">数据不足（需2次以上采集）</div>'}</div>
-    </div>
-  </div></td></tr>`;
-}
-
-function toggle(id){ expanded = expanded===id ? null : id; render(); }
 
 async function toggleEnabled(id, el){
   const nowOn = el.classList.contains('on');
   const t = targets.find(x=>x.id===id); if(!t) return;
   try{
     const r = await fetch(`${P}/targets/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({name:t.name,base_url:'',sk:'',threshold:t.threshold,enabled:!nowOn,
-        user_id:t.user_id||0,contact_type:t.contact_type||'',contact:t.contact||'',invoice_type:t.invoice_type||''})});
+      body:JSON.stringify({name:t.name,base_url:'',sk:'',enabled:!nowOn,user_id:t.user_id||0})});
     if(!r.ok) throw new Error((await r.json()).error||'失败');
     t.enabled = !nowOn;
     el.classList.toggle('on', !nowOn);
@@ -291,14 +209,13 @@ async function load(){
     if(!r.ok) throw new Error(d.error||'加载失败');
     targets = d.targets||[];
     render();
-  }catch(e){ $('#tbody').innerHTML=`<tr><td colspan="9"><div class="ops-empty ops-err">${esc(e.message)}</div></td></tr>`; }
+  }catch(e){ $('#tbody').innerHTML=`<tr><td colspan="6"><div class="ops-empty ops-err">${esc(e.message)}</div></td></tr>`; }
 }
 
 // —— 新增/编辑 modal ——
 function openAdd(){
-  $('#m-title').textContent='添加监控站点';
-  ['f_id','f_name','f_url','f_sk','f_user_id','f_contact_type','f_contact','f_invoice_type'].forEach(id=>document.getElementById(id).value='');
-  document.getElementById('f_threshold').value='0';
+  $('#m-title').textContent='添加上游站点';
+  ['f_id','f_name','f_url','f_sk','f_user_id'].forEach(id=>document.getElementById(id).value='');
   document.getElementById('f_enabled_toggle').classList.add('on');
   $('#testResult').textContent='';
   $('#editModal').classList.add('show');
@@ -313,12 +230,8 @@ function openEdit(id){
   document.getElementById('f_url').placeholder='不修改请留空（当前已加密存储）';
   document.getElementById('f_sk').value='';
   document.getElementById('f_sk').placeholder='不修改请留空';
-  document.getElementById('f_threshold').value=t.threshold||0;
   document.getElementById('f_enabled_toggle').classList.toggle('on', !!t.enabled);
   document.getElementById('f_user_id').value=t.user_id||'';
-  document.getElementById('f_contact_type').value=t.contact_type||'';
-  document.getElementById('f_contact').value=t.contact||'';
-  document.getElementById('f_invoice_type').value=t.invoice_type||'';
   $('#testResult').textContent='';
   $('#editModal').classList.add('show');
 }
@@ -328,12 +241,8 @@ function payload(){
     name: document.getElementById('f_name').value.trim(),
     base_url: document.getElementById('f_url').value.trim(),
     sk: document.getElementById('f_sk').value.trim(),
-    threshold: parseFloat(document.getElementById('f_threshold').value)||0,
     enabled: document.getElementById('f_enabled_toggle').classList.contains('on'),
     user_id: parseInt(document.getElementById('f_user_id').value)||0,
-    contact_type: document.getElementById('f_contact_type').value.trim(),
-    contact: document.getElementById('f_contact').value.trim(),
-    invoice_type: document.getElementById('f_invoice_type').value.trim(),
   };
 }
 async function save(){
@@ -370,11 +279,6 @@ async function testConn(){
     else res.innerHTML=`<span style="color:#dc2626">失败：${esc(d.error||'未知')}</span>`;
   }catch(e){res.innerHTML=`<span style="color:#dc2626">网络错误</span>`;}
 }
-function relTime(sec){
-  const d=Math.floor((Date.now()/1000-sec)/60);
-  return d<1?'刚刚':d<60?`${d}分钟前`:`${Math.floor(d/60)}小时前`;
-}
-
 // —— 批量导入 ——
 function openImport(){
   document.getElementById('impFile').value='';
