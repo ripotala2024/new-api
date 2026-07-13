@@ -6,6 +6,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
 
@@ -76,7 +80,8 @@ func TestDegradeJob_WindowFailDisablesAndAlerts(t *testing.T) {
 		logRow(3, 9200, 42, "gpt-4", "err", ""),
 	}}
 	spy := &spyNotify{}
-	job := &DegradeJob{store: s, up: up, notify: spy, now: func() int64 { return 9300 }, cooldownSec: 1800}
+	job := &DegradeJob{store: s, upFactory: func(string) upstream.Upstream { return up },
+		notify: spy, now: func() int64 { return 9300 }, cooldownSec: 1800}
 
 	if err := job.runOnce(ctx); err != nil {
 		t.Fatal(err)
@@ -110,7 +115,8 @@ func TestDegradeJob_BelowThresholdNoHit(t *testing.T) {
 		logRow(1, 9000, 42, "m", "e", ""),
 		logRow(2, 9100, 42, "m", "e", ""),
 	}}
-	job := &DegradeJob{store: s, up: up, notify: &spyNotify{}, now: func() int64 { return 9300 }}
+	job := &DegradeJob{store: s, upFactory: func(string) upstream.Upstream { return up },
+		notify: &spyNotify{}, now: func() int64 { return 9300 }}
 	if err := job.runOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +136,8 @@ func TestDegradeJob_AlertActionNoDisable(t *testing.T) {
 		logRow(3, 9150, 7, "m", "e", ""),
 	}}
 	spy := &spyNotify{}
-	job := &DegradeJob{store: s, up: up, notify: spy, now: func() int64 { return 9300 }}
+	job := &DegradeJob{store: s, upFactory: func(string) upstream.Upstream { return up },
+		notify: spy, now: func() int64 { return 9300 }}
 	if err := job.runOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +155,8 @@ func TestDegradeJob_FetchErrorIsolated(t *testing.T) {
 	ctx := context.Background()
 	_, _ = s.CreateRule(ctx, Rule{Name: "win", Type: TypeWindowFailCount, ChannelID: 42, WindowSec: 600, WindowCount: 1, Action: ActionDisable, Enabled: true})
 	up := &fakeUpstream{sqlErr: errors.New("upstream down")}
-	job := &DegradeJob{store: s, up: up, notify: &spyNotify{}, now: func() int64 { return 9300 }}
+	job := &DegradeJob{store: s, upFactory: func(string) upstream.Upstream { return up },
+		notify: &spyNotify{}, now: func() int64 { return 9300 }}
 	// 拉日志失败不应 panic / 不返回错误（故障隔离），仅跳过
 	if err := job.runOnce(ctx); err != nil {
 		t.Fatalf("fetch error should be isolated, got %v", err)
@@ -183,7 +191,8 @@ func TestRunOnceCodeRegexWindowDisables(t *testing.T) {
 		},
 	}
 	spy := &spyNotify{}
-	job := &DegradeJob{store: s, up: up, notify: spy, now: func() int64 { return 1000 }}
+	job := &DegradeJob{store: s, upFactory: func(string) upstream.Upstream { return up },
+		notify: spy, now: func() int64 { return 1000 }}
 	if err := job.runOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -220,4 +229,117 @@ func (f *fakeUpstream) TokenList(context.Context, int, int) ([]upstream.TokenRow
 
 func (f *fakeUpstream) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
 	return nil, 0, nil
+}
+// fakeUp 是 failure_rate / recover 集成测试用的最小上游 fake：
+// 只实现 LogStat/ChannelList/DisableChannel/EnableChannel 的真实行为，其余方法返回零值。
+type fakeUp struct {
+	stat     upstream.LogStatData
+	channels []upstream.ChannelRow
+	disabled []int
+	enabled  []int
+	statByCh map[int]upstream.LogStatData // 按渠道返回不同 stat（恢复测试用）
+}
+
+func (f *fakeUp) LogStat(_ context.Context, ff upstream.LogFilter) (upstream.LogStatData, error) {
+	if f.statByCh != nil {
+		if s, ok := f.statByCh[ff.ChannelID]; ok {
+			return s, nil
+		}
+	}
+	return f.stat, nil
+}
+func (f *fakeUp) ChannelList(context.Context) ([]upstream.ChannelRow, error) { return f.channels, nil }
+func (f *fakeUp) DisableChannel(_ context.Context, id int) error {
+	f.disabled = append(f.disabled, id)
+	return nil
+}
+func (f *fakeUp) EnableChannel(_ context.Context, id int) error {
+	f.enabled = append(f.enabled, id)
+	return nil
+}
+func (f *fakeUp) DeleteLogs(context.Context, int64) (int64, error) { return 0, nil }
+func (f *fakeUp) ErrorLogList(context.Context, int, int64, int) ([]upstream.LogRow, error) {
+	return nil, nil
+}
+func (f *fakeUp) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUp) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
+	return upstream.CurrencyConfig{}, nil
+}
+func (f *fakeUp) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
+	return upstream.SqlExecStatus{}, nil
+}
+func (f *fakeUp) SetSqlExecEnabled(context.Context, bool) error     { return nil }
+func (f *fakeUp) SetSqlExecWhitelist(context.Context, string) error { return nil }
+func (f *fakeUp) SQLExec(context.Context, string, map[string]any) (upstream.SQLResult, error) {
+	return upstream.SQLResult{}, nil
+}
+func (f *fakeUp) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
+	return upstream.SQLResult{}, nil
+}
+func (f *fakeUp) TokenList(context.Context, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUp) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+
+// testRegistry 构造单站点注册表，供 failure_rate/recover 集成测试用。
+func testRegistry(id string) *station.Registry {
+	return station.New([]station.Station{{ID: id, Name: id}}, id)
+}
+
+func TestRunOnce_FailureRate_DisablesWhitelistedChannel(t *testing.T) {
+	db := newLogdegradeTestDB(t)
+	s := NewStore(db)
+	ctx := context.Background()
+	_, err := s.CreateRule(ctx, Rule{Name: "FR", Type: TypeFailureRate, WindowSec: 300,
+		MinSamples: 20, FailRateBp: 3000, ChannelIDs: "12", StationID: "cn",
+		Action: ActionDisable, Enabled: true})
+	require.NoError(t, err)
+
+	up := &fakeUp{stat: upstream.LogStatData{Total: 100, FailedCount: 40}}
+	j := &DegradeJob{store: s, stations: testRegistry("cn"),
+		upFactory: func(string) upstream.Upstream { return up },
+		now:       func() int64 { return 1000 }}
+
+	require.NoError(t, j.runOnce(ctx))
+	assert.Equal(t, []int{12}, up.disabled) // 只禁白名单渠道 12
+
+	// 写了 degrade_state
+	states, _ := s.ListStates(ctx)
+	require.Len(t, states, 1)
+	assert.Equal(t, int64(12), states[0].ChannelID)
+}
+
+func TestRunOnce_Recover_AfterHealthyWindows(t *testing.T) {
+	db := newLogdegradeTestDB(t)
+	s := NewStore(db)
+	ctx := context.Background()
+	id, err := s.CreateRule(ctx, Rule{Name: "FR", Type: TypeFailureRate, WindowSec: 300,
+		MinSamples: 20, FailRateBp: 3000, ChannelIDs: "12", StationID: "cn",
+		Action: ActionDisable, Enabled: true, RecoverEnabled: true, RecoverWindows: 2})
+	require.NoError(t, err)
+	// 预置一条降级状态
+	require.NoError(t, s.UpsertState(ctx, DegradeState{RuleID: id, StationID: "cn", ChannelID: 12,
+		State: "degraded", HealthyWindows: 0, DegradedAt: 500, UpdatedAt: 500}))
+
+	// 健康 stat（失败率 5% < 30%）
+	up := &fakeUp{stat: upstream.LogStatData{Total: 100, FailedCount: 5}}
+	j := &DegradeJob{store: s, stations: testRegistry("cn"),
+		upFactory: func(string) upstream.Upstream { return up }, now: func() int64 { return 1000 }}
+
+	// 第 1 轮：healthy_windows 1，未达 2，不恢复
+	require.NoError(t, j.runOnce(ctx))
+	assert.Empty(t, up.enabled)
+	states, _ := s.ListStates(ctx)
+	require.Len(t, states, 1)
+	assert.Equal(t, 1, states[0].HealthyWindows)
+
+	// 第 2 轮：达到 2，恢复
+	require.NoError(t, j.runOnce(ctx))
+	assert.Equal(t, []int{12}, up.enabled)
+	states, _ = s.ListStates(ctx)
+	assert.Empty(t, states) // 状态行已删
 }
