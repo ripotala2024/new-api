@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -60,6 +61,78 @@ func TestUpstreamListReturnsSKMasked(t *testing.T) {
 	}
 	require.NotNil(t, found, "expected target 'skup' in list response")
 	assert.Equal(t, maskSK(plainSK), *found)
+}
+
+// TestUpstreamCreateEmptySKRejected 验证新建上游站点时 SK 必填，与运营站点 Upsert 的
+// "sk required for new station" 校验同构。
+func TestUpstreamCreateEmptySKRejected(t *testing.T) {
+	store := newDSStore(t)
+	uh := newUpstreamHandler(store, func(context.Context, string, string, int64) (float64, error) { return 0, nil })
+	body := strings.NewReader(`{"name":"noKey","base_url":"https://nokey.com","sk":""}`)
+	rec := httptest.NewRecorder()
+	uh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/upstream/targets", body))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	var resp struct {
+		Error string `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, "sk required for new upstream", resp.Error)
+}
+
+// TestUpstreamUpdateEmptySKKeepsOriginal 验证通过 handler Update 留空 SK 时，
+// GetUpstream 读回的明文 SK 仍是建站时的原值（store 层 upstreamSKForUpdate 统一负责保留）。
+func TestUpstreamUpdateEmptySKKeepsOriginal(t *testing.T) {
+	store := newDSStore(t)
+	uh := newUpstreamHandler(store, func(context.Context, string, string, int64) (float64, error) { return 0, nil })
+
+	createBody := strings.NewReader(`{"name":"keepme","base_url":"https://keep.com","sk":"sk-orig"}`)
+	rec := httptest.NewRecorder()
+	uh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/upstream/targets", createBody))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var createResp struct {
+		ID int64 `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createResp))
+
+	updateBody := strings.NewReader(`{"name":"keepme-renamed","base_url":"https://keep.com","sk":"","enabled":true}`)
+	updateReq := httptest.NewRequest(http.MethodPut, "/api/upstream/targets/"+strconv.FormatInt(createResp.ID, 10), updateBody)
+	updateReq.SetPathValue("id", strconv.FormatInt(createResp.ID, 10))
+	rec2 := httptest.NewRecorder()
+	uh.Update(rec2, updateReq)
+	require.Equal(t, http.StatusOK, rec2.Code)
+
+	got, err := store.GetUpstream(context.Background(), createResp.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "sk-orig", got.SK)
+	assert.Equal(t, "keepme-renamed", got.Name)
+}
+
+// TestUpstreamUpdateNewSKReplacesOriginal 验证通过 handler Update 带上新 SK 时，
+// GetUpstream 读回的明文 SK 变为新值。
+func TestUpstreamUpdateNewSKReplacesOriginal(t *testing.T) {
+	store := newDSStore(t)
+	uh := newUpstreamHandler(store, func(context.Context, string, string, int64) (float64, error) { return 0, nil })
+
+	createBody := strings.NewReader(`{"name":"replaceme","base_url":"https://replace.com","sk":"sk-orig"}`)
+	rec := httptest.NewRecorder()
+	uh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/upstream/targets", createBody))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var createResp struct {
+		ID int64 `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createResp))
+
+	updateBody := strings.NewReader(`{"name":"replaceme","base_url":"https://replace.com","sk":"sk-new","enabled":true}`)
+	updateReq := httptest.NewRequest(http.MethodPut, "/api/upstream/targets/"+strconv.FormatInt(createResp.ID, 10), updateBody)
+	updateReq.SetPathValue("id", strconv.FormatInt(createResp.ID, 10))
+	rec2 := httptest.NewRecorder()
+	uh.Update(rec2, updateReq)
+	require.Equal(t, http.StatusOK, rec2.Code)
+
+	got, err := store.GetUpstream(context.Background(), createResp.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "sk-new", got.SK)
 }
 
 // TestImportCommit_WritesMonitorConfig 验证批量导入把监控字段（阈值/联系人）写入 config 表，
