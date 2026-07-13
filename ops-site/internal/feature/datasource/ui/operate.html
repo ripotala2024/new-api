@@ -45,22 +45,41 @@ body.ops-embed{min-height:100vh;}
 </div>
 
 <div class="ops-modal-overlay" id="wlModal">
-  <div class="ops-modal" style="max-width:560px">
+  <div class="ops-modal" style="max-width:620px">
     <div class="ops-modal-header" id="wl-title">配置 SQL 执行 IP 白名单</div>
     <div class="ops-modal-body">
       <div class="ops-page-sub" style="margin-bottom:12px">
-        填写主站视角看到的 ops-site 出口 IP 或 CIDR，多个值用逗号分隔。空白名单时即使总开关已打开也不可用。
+        每行一个主站视角看到的 ops-site 出口 IP 或 CIDR，可为每行加备注。空白名单时即使总开关已打开也不可用。
       </div>
-      <textarea id="wl-input" rows="5" placeholder="例如：127.0.0.1,::1,10.0.0.0/8"
-        style="width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:8px;font:13px ui-monospace,monospace;resize:vertical"></textarea>
+      <div id="wl-list"></div>
       <div style="display:flex;gap:8px;align-items:center;margin-top:10px">
-        <button class="ops-btn ops-btn-sm" id="wl-loopback" type="button">＋ 填入本机回环 127.0.0.1,::1</button>
-        <span class="ops-table-count">支持单个 IP 或 CIDR，逗号分隔</span>
+        <button class="ops-btn ops-btn-sm ops-btn-primary" id="wl-add" type="button">＋ 添加 IP</button>
+        <button class="ops-btn ops-btn-sm" id="wl-loopback" type="button">＋ 本机回环</button>
+        <span class="ops-table-count">支持单个 IP 或 CIDR</span>
       </div>
     </div>
     <div class="ops-modal-footer">
       <button class="ops-btn" id="wl-cancel" type="button">取消</button>
       <button class="ops-btn ops-btn-primary" id="wl-save" type="button">保存白名单</button>
+    </div>
+  </div>
+</div>
+
+<div class="ops-modal-overlay" id="wlRowModal">
+  <div class="ops-modal" style="max-width:420px">
+    <div class="ops-modal-header" id="wlrow-title">添加 IP</div>
+    <div class="ops-modal-body">
+      <label class="ops-field-label">IP / CIDR</label>
+      <input id="wlrow-ip" type="text" placeholder="例如 10.0.0.1 或 10.0.0.0/8"
+        style="width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font:13px ui-monospace,monospace;margin-bottom:10px">
+      <label class="ops-field-label">备注（可空）</label>
+      <input id="wlrow-note" type="text" placeholder="例如 办公室出口"
+        style="width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:8px">
+      <div id="wlrow-err" style="color:#dc2626;font-size:12px;margin-top:8px;min-height:16px"></div>
+    </div>
+    <div class="ops-modal-footer">
+      <button class="ops-btn" id="wlrow-cancel" type="button">取消</button>
+      <button class="ops-btn ops-btn-primary" id="wlrow-ok" type="button">确定</button>
     </div>
   </div>
 </div>
@@ -220,21 +239,95 @@ window.toggleSqlExec = async function(id, enable){
   }
 };
 let wlEditingId = null;
+let wlEntries = [];       // [{ip, note}] 当前编辑站点的工作副本
+let wlRowEditIdx = -1;    // 二级弹窗：>=0 表示编辑该下标，-1 表示新增
+
 window.openWhitelist = function(id){
   const row = allRows.find(s=>s.id===id); if(!row) return;
   wlEditingId = id;
   const s = sqlExecResults[id] || {};
+  // 优先用 entries；老响应只有 whitelist 串时降级切分（备注空）
+  if(Array.isArray(s.entries)){
+    wlEntries = s.entries.map(e=>({ ip:e.ip, note:e.note||'' }));
+  }else{
+    wlEntries = (s.whitelist||'').split(',').map(x=>x.trim()).filter(Boolean).map(ip=>({ ip, note:'' }));
+  }
   $('#wl-title').textContent = `配置 SQL 执行 IP 白名单 · ${row.name}`;
-  $('#wl-input').value = s.whitelist || '';
+  renderWlList();
   $('#wlModal').classList.add('show');
-  $('#wl-input').focus();
 };
-function closeWhitelist(){ $('#wlModal').classList.remove('show'); wlEditingId = null; }
-function appendLoopback(){
-  const cur = $('#wl-input').value.split(',').map(x=>x.trim()).filter(Boolean);
-  for(const ip of ['127.0.0.1','::1']) if(!cur.includes(ip)) cur.push(ip);
-  $('#wl-input').value = cur.join(',');
+function closeWhitelist(){ $('#wlModal').classList.remove('show'); wlEditingId = null; wlEntries = []; }
+
+function renderWlList(){
+  if(!wlEntries.length){
+    $('#wl-list').innerHTML = '<div class="ops-table-count" style="padding:8px 0">暂无 IP，点击下方「添加 IP」</div>';
+    return;
+  }
+  const rows = wlEntries.map((e,i)=>
+    `<tr>
+      <td style="font:13px ui-monospace,monospace">${esc(e.ip)}</td>
+      <td>${esc(e.note)||'<span class="ops-table-count">—</span>'}</td>
+      <td style="white-space:nowrap;text-align:right">
+        <button class="ops-btn ops-btn-sm" onclick="wlEditRow(${i})">编辑</button>
+        <button class="ops-btn-danger ops-btn-sm" onclick="wlDelRow(${i})">删除</button>
+      </td>
+    </tr>`).join('');
+  $('#wl-list').innerHTML =
+    `<table class="ops-table" style="width:100%">
+      <thead><tr><th>IP / CIDR</th><th>备注</th><th style="text-align:right">操作</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
 }
+window.wlDelRow = function(i){ wlEntries.splice(i,1); renderWlList(); };
+window.wlEditRow = function(i){ openWlRow(i); };
+
+// 二级小弹窗：新增/编辑单行
+function openWlRow(idx){
+  wlRowEditIdx = idx;
+  const e = idx>=0 ? wlEntries[idx] : { ip:'', note:'' };
+  $('#wlrow-title').textContent = idx>=0 ? '编辑 IP' : '添加 IP';
+  $('#wlrow-ip').value = e.ip;
+  $('#wlrow-note').value = e.note;
+  $('#wlrow-err').textContent = '';
+  $('#wlRowModal').classList.add('show');
+  $('#wlrow-ip').focus();
+}
+function closeWlRow(){ $('#wlRowModal').classList.remove('show'); wlRowEditIdx = -1; }
+
+// isValidIPOrCIDR 基础格式校验：IPv4/IPv6 单 IP 或带掩码 CIDR。
+function isValidIPOrCIDR(s){
+  s = s.trim();
+  const m = s.match(/^([^/]+)(?:\/(\d{1,3}))?$/);
+  if(!m) return false;
+  const host = m[1], mask = m[2];
+  const isV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(host)
+    && host.split('.').every(o=>Number(o)>=0 && Number(o)<=255);
+  const isV6 = /^[0-9a-fA-F:]+$/.test(host) && host.includes(':');
+  if(!isV4 && !isV6) return false;
+  if(mask !== undefined){
+    const mx = isV4 ? 32 : 128;
+    if(Number(mask) < 0 || Number(mask) > mx) return false;
+  }
+  return true;
+}
+
+function saveWlRow(){
+  const ip = $('#wlrow-ip').value.trim();
+  const note = $('#wlrow-note').value.trim();
+  if(!ip){ $('#wlrow-err').textContent = 'IP 不能为空'; return; }
+  if(!isValidIPOrCIDR(ip)){ $('#wlrow-err').textContent = '不是合法的 IP 或 CIDR'; return; }
+  const dupIdx = wlEntries.findIndex((e,i)=> e.ip===ip && i!==wlRowEditIdx);
+  if(dupIdx>=0){ $('#wlrow-err').textContent = '该 IP 已存在'; return; }
+  if(wlRowEditIdx>=0){ wlEntries[wlRowEditIdx] = { ip, note }; }
+  else { wlEntries.push({ ip, note }); }
+  closeWlRow(); renderWlList();
+}
+
+function appendLoopback(){
+  for(const ip of ['127.0.0.1','::1']) if(!wlEntries.some(e=>e.ip===ip)) wlEntries.push({ ip, note:'本机回环' });
+  renderWlList();
+}
+
 async function saveWhitelist(){
   if(!wlEditingId) return;
   const id = wlEditingId;
@@ -243,12 +336,12 @@ async function saveWhitelist(){
   try{
     const r = await fetch(API + '/sql-exec/whitelist', {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ id, whitelist: $('#wl-input').value.trim() }),
+      body: JSON.stringify({ id, entries: wlEntries.map(e=>({ ip:e.ip, note:e.note })) }),
     });
     if(!r.ok) throw new Error(await responseError(r, '保存失败'));
     const j = await r.json();
     if(j.ok === false) throw new Error(j.message || '保存失败');
-    sqlExecResults[id] = { available:true, enabled:j.enabled, whitelist_empty:j.whitelist_empty, whitelist:j.whitelist||'' };
+    sqlExecResults[id] = { available:true, enabled:j.enabled, whitelist_empty:j.whitelist_empty, whitelist:j.whitelist||'', entries:j.entries||[] };
     renderTable(); closeWhitelist();
     let tip = `${row ? row.name : id}：白名单已保存`;
     if(j.whitelist_empty) tip += '（当前为空，SQL 执行仍不可用）';
@@ -348,6 +441,9 @@ $('#m-save').onclick = doSave;
 $('#wl-cancel').onclick = closeWhitelist;
 $('#wl-save').onclick = saveWhitelist;
 $('#wl-loopback').onclick = appendLoopback;
+$('#wl-add').onclick = ()=>openWlRow(-1);
+$('#wlrow-cancel').onclick = closeWlRow;
+$('#wlrow-ok').onclick = saveWlRow;
 load();
 </script>
 </body>
