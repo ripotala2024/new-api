@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/notify"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
 
@@ -21,17 +22,29 @@ const (
 
 type nowFunc func() int64
 
-// DegradeJob 周期评估：拉错误日志 → 规则评估 → 命中去重 → 处置(禁用/告警/记录)。
+// DegradeJob 周期评估：拉错误日志/失败率统计 → 规则评估 → 命中去重 → 处置(禁用/告警/记录) → 恢复扫描。
 type DegradeJob struct {
 	store       *Store
-	up          upstream.Upstream
+	upFactory   func(stationID string) upstream.Upstream
+	stations    *station.Registry
 	notify      notify.DingTalk
 	now         nowFunc
 	logger      *slog.Logger
 	cooldownSec int64
 }
 
-// runOnce 跑一轮评估。故障隔离：单规则/单渠道失败不影响其余。
+// upFor 按规则站点取上游；StationID 空则取默认站。
+func (j *DegradeJob) upFor(stationID string) upstream.Upstream {
+	if stationID == "" && j.stations != nil {
+		stationID = j.stations.Default().ID
+	}
+	if j.upFactory == nil {
+		return nil
+	}
+	return j.upFactory(stationID)
+}
+
+// runOnce 跑一轮评估。故障隔离：单规则/单渠道失败不影响其余。按规则类型分流后统一做恢复扫描。
 func (j *DegradeJob) runOnce(ctx context.Context) error {
 	rules, err := j.store.ListEnabledRules(ctx)
 	if err != nil {
@@ -44,33 +57,133 @@ func (j *DegradeJob) runOnce(ctx context.Context) error {
 	}
 
 	for _, rule := range rules {
-		cutoff, windowStart := j.cutoffFor(rule, now)
-		logs, err := j.fetchErrorLogs(ctx, cutoff, rule.ChannelID)
+		up := j.upFor(rule.StationID)
+		if up == nil {
+			continue
+		}
+		if rule.Type == TypeFailureRate {
+			j.evalFailureRate(ctx, up, rule, now, cooldown)
+			continue
+		}
+		j.evalErrorLogRule(ctx, up, rule, now, cooldown) // 老三类：consecutive/window/code_regex_window
+	}
+	j.recoverScan(ctx, now)
+	return nil
+}
+
+// evalErrorLogRule 处理老三类规则（consecutive_fail/window_fail_count/code_regex_window）：
+// 拉错误日志 → 按渠道分组 → 评估 → 冷却去重 → 处置。
+func (j *DegradeJob) evalErrorLogRule(ctx context.Context, up upstream.Upstream, rule Rule, now, cooldown int64) {
+	cutoff, windowStart := j.cutoffFor(rule, now)
+	logs, err := FetchErrorLogs(ctx, up, cutoff, rule.ChannelID)
+	if err != nil {
+		if j.logger != nil {
+			j.logger.Warn("logdegrade fetch logs failed", "rule", rule.Name, "err", err)
+		}
+		return
+	}
+	for _, ch := range distinctChannels(logs, rule.ChannelID) {
+		chLogs := FilterByChannel(logs, ch)
+		hit, err := j.evaluate(rule, ch, chLogs, windowStart)
 		if err != nil {
 			if j.logger != nil {
-				j.logger.Warn("logdegrade fetch logs failed", "rule", rule.Name, "err", err)
+				j.logger.Warn("logdegrade evaluate failed", "rule", rule.Name, "channel", ch, "err", err)
 			}
 			continue
 		}
-		for _, ch := range distinctChannels(logs, rule.ChannelID) {
-			chLogs := FilterByChannel(logs, ch)
-			hit, err := j.evaluate(rule, ch, chLogs, windowStart)
-			if err != nil {
+		if hit == nil {
+			continue
+		}
+		if has, _ := j.store.HasRecentEvent(ctx, rule.ID, rule.StationID, ch, now-cooldown); has {
+			continue // 冷却期内已处置，跳过
+		}
+		j.handleHit(ctx, rule.StationID, *hit, now)
+	}
+}
+
+// evalFailureRate 对规则白名单渠道逐个取窗口 stat 评估失败率。
+func (j *DegradeJob) evalFailureRate(ctx context.Context, up upstream.Upstream, rule Rule, now, cooldown int64) {
+	for _, ch := range rule.ChannelIDList() {
+		sample, err := j.sampleFor(ctx, up, rule, ch, now)
+		if err != nil {
+			if j.logger != nil {
+				j.logger.Warn("logdegrade stat failed", "rule", rule.Name, "channel", ch, "err", err)
+			}
+			continue
+		}
+		hit, err := EvaluateFailureRate(rule, rule.StationID, ch, sample)
+		if err != nil || hit == nil {
+			continue
+		}
+		if has, _ := j.store.HasRecentEvent(ctx, rule.ID, rule.StationID, ch, now-cooldown); has {
+			continue
+		}
+		j.handleHit(ctx, rule.StationID, *hit, now)
+		// 命中即登记降级状态，供恢复扫描跟踪。
+		_ = j.store.UpsertState(ctx, DegradeState{RuleID: rule.ID, StationID: rule.StationID,
+			ChannelID: ch, State: "degraded", HealthyWindows: 0, DegradedAt: now, UpdatedAt: now})
+	}
+}
+
+// sampleFor 调 LogStat 组装失败率快照（窗口 = [now-WindowSec, now]）。
+func (j *DegradeJob) sampleFor(ctx context.Context, up upstream.Upstream, rule Rule, channelID, now int64) (FailureRateSample, error) {
+	stat, err := up.LogStat(ctx, upstream.LogFilter{
+		ChannelID: int(channelID),
+		StartSec:  now - int64(rule.WindowSec),
+		EndSec:    now,
+	})
+	if err != nil {
+		return FailureRateSample{}, err
+	}
+	return FailureRateSample{Total: stat.Total, Failed: stat.FailedCount, ErrorCodes: stat.ErrorCodes}, nil
+}
+
+// recoverScan 遍历降级状态，复查失败率；连续 RecoverWindows 窗健康则恢复渠道。
+func (j *DegradeJob) recoverScan(ctx context.Context, now int64) {
+	states, err := j.store.ListStates(ctx)
+	if err != nil {
+		return
+	}
+	for _, st := range states {
+		rule, err := j.store.GetRule(ctx, st.RuleID)
+		if err != nil || !rule.RecoverEnabled {
+			continue
+		}
+		up := j.upFor(st.StationID)
+		if up == nil {
+			continue
+		}
+		sample, err := j.sampleFor(ctx, up, rule, st.ChannelID, now)
+		if err != nil {
+			continue
+		}
+		hit, _ := EvaluateFailureRate(rule, st.StationID, st.ChannelID, sample)
+		if hit != nil {
+			// 仍不健康：健康计数归零
+			st.HealthyWindows = 0
+			st.State = "degraded"
+			st.UpdatedAt = now
+			_ = j.store.UpsertState(ctx, st)
+			continue
+		}
+		st.HealthyWindows++
+		st.State = "recovering"
+		st.UpdatedAt = now
+		if st.HealthyWindows >= rule.RecoverWindows {
+			if err := up.EnableChannel(ctx, int(st.ChannelID)); err != nil {
 				if j.logger != nil {
-					j.logger.Warn("logdegrade evaluate failed", "rule", rule.Name, "channel", ch, "err", err)
+					j.logger.Warn("logdegrade enable channel failed", "channel", st.ChannelID, "err", err)
 				}
 				continue
 			}
-			if hit == nil {
-				continue
-			}
-			if has, _ := j.store.HasRecentEvent(ctx, rule.ID, ch, now-cooldown); has {
-				continue // 冷却期内已处置，跳过
-			}
-			j.handleHit(ctx, *hit, now)
+			_, _ = j.store.InsertEvent(ctx, Event{RuleID: rule.ID, RuleName: rule.Name,
+				StationID: st.StationID, ChannelID: st.ChannelID, Action: "enable",
+				Kind: EventKindRecover, CreatedAt: now})
+			_ = j.store.DeleteState(ctx, st.RuleID, st.StationID, st.ChannelID)
+			continue
 		}
+		_ = j.store.UpsertState(ctx, st)
 	}
-	return nil
 }
 
 // cutoffFor 返回拉日志的 cutoff 秒级；windowStart 仅 window 规则有意义。
@@ -100,13 +213,14 @@ func (j *DegradeJob) evaluate(rule Rule, ch int64, chLogs []ErrorLog, windowStar
 }
 
 // handleHit 处置命中：先写 event(审计优先)，再按 action 禁用/告警。
-func (j *DegradeJob) handleHit(ctx context.Context, hit RuleHit, now int64) {
+func (j *DegradeJob) handleHit(ctx context.Context, stationID string, hit RuleHit, now int64) {
 	detail, _ := json.Marshal(map[string]any{
 		"probe_ids": hit.ProbeIDs, "window_start": hit.WindowStart,
 	})
 	if _, err := j.store.InsertEvent(ctx, Event{
-		RuleID: hit.RuleID, RuleName: hit.RuleName, ChannelID: hit.ChannelID, Action: hit.Action,
-		Threshold: hit.Threshold, ActualValue: hit.ActualValue, DetailJSON: string(detail), CreatedAt: now,
+		RuleID: hit.RuleID, RuleName: hit.RuleName, StationID: stationID, ChannelID: hit.ChannelID,
+		Action: hit.Action, Kind: EventKindDegrade, Threshold: hit.Threshold, ActualValue: hit.ActualValue,
+		DetailJSON: string(detail), CreatedAt: now,
 	}); err != nil {
 		if j.logger != nil {
 			j.logger.Error("logdegrade insert event failed", "rule", hit.RuleName, "err", err)
@@ -114,9 +228,11 @@ func (j *DegradeJob) handleHit(ctx context.Context, hit RuleHit, now int64) {
 		return // 审计失败则不继续处置（audit-first）
 	}
 
-	if (hit.Action == ActionDisable || hit.Action == ActionDisableNotify) && j.up != nil {
-		if err := j.up.DisableChannel(ctx, int(hit.ChannelID)); err != nil && j.logger != nil {
-			j.logger.Warn("logdegrade disable channel failed", "channel", hit.ChannelID, "err", err)
+	if hit.Action == ActionDisable || hit.Action == ActionDisableNotify {
+		if up := j.upFor(stationID); up != nil {
+			if err := up.DisableChannel(ctx, int(hit.ChannelID)); err != nil && j.logger != nil {
+				j.logger.Warn("logdegrade disable channel failed", "channel", hit.ChannelID, "err", err)
+			}
 		}
 	}
 	if hit.Action != ActionNoop && j.notify != nil {
@@ -125,11 +241,6 @@ func (j *DegradeJob) handleHit(ctx context.Context, hit RuleHit, now int64) {
 			j.logger.Warn("logdegrade alert send failed", "channel", hit.ChannelID, "err", err)
 		}
 	}
-}
-
-// fetchErrorLogs 经 SQLExec 拉错误日志并解析为 []ErrorLog（保持模板的 created_at DESC 倒序）。
-func (j *DegradeJob) fetchErrorLogs(ctx context.Context, cutoff, channelID int64) ([]ErrorLog, error) {
-	return FetchErrorLogs(ctx, j.up, cutoff, channelID)
 }
 
 // FetchErrorLogs 是 job 与 handler dry-run 共用的错误日志拉取+解析（走官方 GET /api/log/?type=5）。
