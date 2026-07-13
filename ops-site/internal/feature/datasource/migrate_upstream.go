@@ -81,6 +81,12 @@ func copyUpstreamTargets(ctx context.Context, old *sql.DB, tx *sql.Tx, dst *data
 		if err != nil {
 			return nil, err
 		}
+		if err := dst.UpsertMonitorConfigTx(ctx, tx, datasourcestore.MonitorConfig{
+			TargetID: newID, Threshold: t.Threshold, ContactType: t.ContactType,
+			Contact: t.Contact, InvoiceType: t.InvoiceType,
+		}); err != nil {
+			return nil, err
+		}
 		idMap[oldID] = newID
 	}
 	return idMap, rows.Err()

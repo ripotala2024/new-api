@@ -159,6 +159,25 @@ func TestMigrateUpstreamEncryptsPlaintextSK(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(dir, "balance.db"))
 }
 
+// TestMigrateUpstreamPreservesMonitorConfig 验证迁移旧 balance_target 时，threshold/contact_type/
+// contact/invoice_type 被写入新库 ds_balance_monitor_config（而非随 CreateUpstreamTx 静默丢弃）。
+// seedLegacyBalance 插入的值：threshold=10, contact_type='wechat', contact='c1', invoice_type='personal'。
+func TestMigrateUpstreamPreservesMonitorConfig(t *testing.T) {
+	dir := t.TempDir()
+	seedLegacyBalance(t, filepath.Join(dir, "balance.db"), "up1", "https://u.com", "plain-sk")
+	dst := newDSStoreAtDir(t, dir)
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	require.NoError(t, Migrate(dir, dst, secret, slog.Default()))
+
+	list, err := dst.ListAllUpstream(context.Background())
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Equal(t, 10.0, list[0].Threshold)
+	assert.Equal(t, "wechat", list[0].ContactType)
+	assert.Equal(t, "c1", list[0].Contact)
+	assert.Equal(t, "personal", list[0].InvoiceType)
+}
+
 func TestMigrateIdempotent(t *testing.T) {
 	dir := t.TempDir()
 	seedLegacyBalance(t, filepath.Join(dir, "balance.db"), "up1", "https://u.com", "sk")

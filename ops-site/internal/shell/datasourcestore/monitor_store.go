@@ -40,3 +40,15 @@ func (s *Store) UpsertMonitorConfig(ctx context.Context, c MonitorConfig) error 
 		c.TargetID, c.Threshold, c.ContactType, c.Contact, c.InvoiceType)
 	return err
 }
+
+// UpsertMonitorConfigTx 同 UpsertMonitorConfig，但在调用方给定事务内执行（供迁移原子写入）。
+func (s *Store) UpsertMonitorConfigTx(ctx context.Context, tx *sql.Tx, c MonitorConfig) error {
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO ds_balance_monitor_config(target_id, threshold, contact_type, contact, invoice_type)
+		 VALUES(?, ?, ?, ?, ?)
+		 ON CONFLICT(target_id) DO UPDATE SET
+		   threshold=excluded.threshold, contact_type=excluded.contact_type,
+		   contact=excluded.contact, invoice_type=excluded.invoice_type`,
+		c.TargetID, c.Threshold, c.ContactType, c.Contact, c.InvoiceType)
+	return err
+}
