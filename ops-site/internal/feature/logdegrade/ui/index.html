@@ -45,8 +45,9 @@
           <option value="consecutive_fail">连续失败 (consecutive_fail)</option>
           <option value="window_fail_count">窗口失败数 (window_fail_count)</option>
           <option value="code_regex_window">错误码+正则+窗口 (code_regex_window)</option>
+          <option value="failure_rate">失败率降级 (failure_rate)</option>
         </select></div>
-      <div class="fg"><label>渠道 ID（0 = 所有渠道）</label><input id="f_channel" type="number" value="0" onchange="preview()"></div>
+      <div class="fg" id="fg_channel"><label>渠道 ID（0 = 所有渠道）</label><input id="f_channel" type="number" value="0" onchange="preview()"></div>
       <div class="type-fields" id="tf_consecutive">
         <div class="fg"><label>连续失败次数</label><input id="f_failcount" type="number" value="3" onchange="preview()"></div>
       </div>
@@ -59,6 +60,18 @@
         <div class="fg"><label>信息正则（content 匹配，RE2；空=不限）</label><input id="f_regex" placeholder="欠费|insufficient" oninput="onRegexInput()" onblur="preview()"><div class="dry" id="regexTip"></div></div>
         <div class="fg"><label>统计窗口（秒）</label><input id="f_codewindowsec" type="number" value="300" onchange="preview()"></div>
         <div class="fg"><label>累计阈值</label><input id="f_codewindowcount" type="number" value="3" onchange="preview()"></div>
+      </div>
+      <div class="type-fields" id="tf_failure_rate">
+        <div class="fg"><label>站点</label>
+          <select id="f_station" onchange="preview()"></select></div>
+        <div class="fg"><label>渠道白名单（逗号分隔渠道 ID，必填）</label><input id="f_channelids" placeholder="12,15" onchange="preview()"></div>
+        <div class="fg"><label>最小样本量</label><input id="f_minsamples" type="number" value="20" onchange="preview()"></div>
+        <div class="fg"><label>失败率阈值（%）</label><input id="f_failratepct" type="number" step="0.01" value="30" onchange="preview()"></div>
+        <div class="fg"><label>窗口秒数</label><input id="f_frwindowsec" type="number" value="300" onchange="preview()"></div>
+        <div class="fg"><label>错误码（可选，突发叠加判定）</label><input id="f_frcodes" placeholder="429,500-599" onchange="preview()"></div>
+        <div class="fg"><label>错误码累计次数（填错误码时必填）</label><input id="f_frwindowcount" type="number" value="3" onchange="preview()"></div>
+        <div class="fg"><div class="fg-inline"><input type="checkbox" id="f_recoverenabled" onchange="preview()"><label style="margin:0;font-size:13px">自动恢复</label></div></div>
+        <div class="fg"><label>恢复窗口数</label><input id="f_recoverwindows" type="number" value="2" onchange="preview()"></div>
       </div>
       <div class="fg"><label>优先级（小=先，先命中先执行）</label><input id="f_priority" type="number" value="100" onchange="preview()"></div>
       <div class="fg"><label>命中动作</label>
@@ -116,16 +129,34 @@ function actionBadge(a){
 }
 function enabledBadge(on){ return on?'<span class="ops-badge ops-badge-green">启用</span>':'<span class="ops-badge ops-badge-gray">停用</span>'; }
 
-function renderRules(g, rules){
-  if(!rules.length){ g.innerHTML='<div class="ops-empty">暂无规则，点击「+ 新增规则」开始</div>'; return; }
-  const typeLabel={consecutive_fail:'连续失败',window_fail_count:'窗口失败',code_regex_window:'错误码+正则'};
+// normRule 兼容后端 Rule 结构体无 json tag 时输出的 PascalCase key，统一转成本页使用的 snake_case，
+// 双端字段名同时存在时优先取 snake_case（未来补 json tag 后仍可正常工作）。
+function normRule(r){
+  const pick=(a,b)=> r[a]!==undefined ? r[a] : r[b];
+  return {
+    id: pick('id','ID'), name: pick('name','Name'), type: pick('type','Type'),
+    channel_id: pick('channel_id','ChannelID'), fail_count: pick('fail_count','FailCount'),
+    window_sec: pick('window_sec','WindowSec'), window_count: pick('window_count','WindowCount'),
+    action: pick('action','Action'), enabled: pick('enabled','Enabled'),
+    status_codes: pick('status_codes','StatusCodes'), message_regex: pick('message_regex','MessageRegex'),
+    priority: pick('priority','Priority'), station_id: pick('station_id','StationID'),
+    channel_ids: pick('channel_ids','ChannelIDs'), min_samples: pick('min_samples','MinSamples'),
+    fail_rate_bp: pick('fail_rate_bp','FailRateBp'), recover_enabled: pick('recover_enabled','RecoverEnabled'),
+    recover_windows: pick('recover_windows','RecoverWindows'), explain: pick('explain','Explain')
+  };
+}
+
+function renderRules(g, rulesRaw){
+  if(!rulesRaw.length){ g.innerHTML='<div class="ops-empty">暂无规则，点击「+ 新增规则」开始</div>'; return; }
+  const rules=rulesRaw.map(normRule);
+  const typeLabel={consecutive_fail:'连续失败',window_fail_count:'窗口失败',code_regex_window:'错误码+正则',failure_rate:'失败率降级'};
   const rows=rules.map(r=>`<tr>
     <td style="font-variant-numeric:tabular-nums">${r.priority!=null?r.priority:100}</td>
     <td style="font-weight:500">${esc(r.name)}</td>
     <td>${typeLabel[r.type]||esc(r.type)}</td>
-    <td>${r.channel_id===0?'全部':'#'+r.channel_id}</td>
+    <td>${r.type==='failure_rate'?esc(r.channel_ids||'—'):(r.channel_id===0?'全部':'#'+r.channel_id)}</td>
     <td style="font-size:12px">${r.status_codes?esc(r.status_codes):'—'}</td>
-    <td style="font-size:12px;max-width:160px;overflow:hidden;text-overflow:ellipsis">${r.message_regex?esc(r.message_regex):'—'}</td>
+    <td style="font-size:12px;max-width:160px;overflow:hidden;text-overflow:ellipsis">${r.type==='failure_rate'?(r.fail_rate_bp!=null?(r.fail_rate_bp/100)+'% / 样本≥'+r.min_samples:'—'):(r.message_regex?esc(r.message_regex):'—')}</td>
     <td>${actionBadge(r.action)}</td>
     <td>${enabledBadge(r.enabled)}</td>
     <td>
@@ -133,21 +164,30 @@ function renderRules(g, rules){
       <button class="ops-btn ops-btn-sm ops-btn-danger" onclick='del(${r.id},"${esc(r.name)}")'>删除</button>
     </td></tr>`).join('');
   g.innerHTML=`<table><thead><tr>
-    <th>优先级</th><th>名称</th><th>类型</th><th>渠道</th><th>错误码</th><th>信息正则</th><th>动作</th><th>状态</th><th>操作</th>
+    <th>优先级</th><th>名称</th><th>类型</th><th>渠道</th><th>错误码</th><th>信息正则/失败率</th><th>动作</th><th>状态</th><th>操作</th>
   </tr></thead><tbody>${rows}</tbody></table>`;
 }
 
+function kindBadge(k){
+  if(k==='recover') return '<span class="ops-badge ops-badge-green">恢复</span>';
+  return '<span class="ops-badge ops-badge-red">降级</span>';
+}
 function renderEvents(g, events){
   if(!events || !events.length){ g.innerHTML='<div class="ops-empty">暂无命中事件</div>'; return; }
-  const rows=events.map(e=>`<tr>
+  const rows=events.map(e=>{
+    const stationId = e.StationID!==undefined?e.StationID:e.station_id;
+    const kind = e.Kind!==undefined?e.Kind:e.kind;
+    return `<tr>
     <td style="font-size:12px;color:#64748b">${fmtTime(e.CreatedAt||e.created_at)}</td>
     <td>${esc(e.RuleName||e.rule_name||'—')}</td>
+    <td>${stationId?esc(stationId):'—'}</td>
     <td>#${e.ChannelID!==undefined?e.ChannelID:e.channel_id}</td>
+    <td>${kindBadge(kind)}</td>
     <td>${actionBadge(e.Action||e.action)}</td>
     <td style="font-variant-numeric:tabular-nums">${e.ActualValue!==undefined?e.ActualValue:e.actual_value} / ${e.Threshold!==undefined?e.Threshold:e.threshold}</td>
-  </tr>`).join('');
+  </tr>`;}).join('');
   g.innerHTML=`<table><thead><tr>
-    <th>时间</th><th>规则</th><th>渠道</th><th>动作</th><th>实际值 / 阈值</th>
+    <th>时间</th><th>规则</th><th>站点</th><th>渠道</th><th>类型</th><th>动作</th><th>实际值 / 阈值</th>
   </tr></thead><tbody>${rows}</tbody></table>`;
 }
 
@@ -157,7 +197,19 @@ function onType(){
   document.getElementById('tf_consecutive').classList.toggle('on', t==='consecutive_fail');
   document.getElementById('tf_window').classList.toggle('on', t==='window_fail_count');
   document.getElementById('tf_code').classList.toggle('on', t==='code_regex_window');
+  document.getElementById('tf_failure_rate').classList.toggle('on', t==='failure_rate');
+  document.getElementById('fg_channel').style.display = t==='failure_rate' ? 'none' : '';
 }
+async function loadStations(){
+  try{
+    const r=await fetch('/api/stations'); const d=await r.json();
+    const arr=d.stations||[];
+    document.getElementById('f_station').innerHTML = arr.length
+      ? arr.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')
+      : '<option value="">默认</option>';
+  }catch(e){ document.getElementById('f_station').innerHTML='<option value="">默认</option>'; }
+}
+loadStations();
 // onRegexInput 即时校验正则编译（前端 try），非法时红色提示并禁用保存。
 function onRegexInput(){
   const v=document.getElementById('f_regex').value, tip=document.getElementById('regexTip');
@@ -169,6 +221,26 @@ let regexOK=true;
 function payload(){
   const t=document.getElementById('f_type').value;
   const num=id=>parseInt(document.getElementById(id).value)||0;
+  if(t==='failure_rate'){
+    const channelIds=document.getElementById('f_channelids').value.split(',')
+      .map(s=>s.trim()).filter(s=>s!=='').map(s=>parseInt(s)||0);
+    return {
+      name:document.getElementById('f_name').value.trim(),
+      type:t,
+      window_sec:num('f_frwindowsec'),
+      window_count:num('f_frwindowcount'),
+      status_codes:document.getElementById('f_frcodes').value.trim(),
+      priority:num('f_priority'),
+      action:document.getElementById('f_action').value,
+      enabled:document.getElementById('f_enabled').checked,
+      station_id:document.getElementById('f_station').value,
+      channel_ids:channelIds,
+      min_samples:num('f_minsamples'),
+      fail_rate_pct:parseFloat(document.getElementById('f_failratepct').value)||0,
+      recover_enabled:document.getElementById('f_recoverenabled').checked,
+      recover_windows:num('f_recoverwindows')
+    };
+  }
   return {
     name:document.getElementById('f_name').value.trim(),
     type:t,
@@ -214,6 +286,15 @@ function resetForm(){
   document.getElementById('f_priority').value='100';
   document.getElementById('f_action').value='disable';
   document.getElementById('f_enabled').checked=true;
+  document.getElementById('f_station').value='';
+  document.getElementById('f_channelids').value='';
+  document.getElementById('f_minsamples').value='20';
+  document.getElementById('f_failratepct').value='30';
+  document.getElementById('f_frwindowsec').value='300';
+  document.getElementById('f_frcodes').value='';
+  document.getElementById('f_frwindowcount').value='3';
+  document.getElementById('f_recoverenabled').checked=false;
+  document.getElementById('f_recoverwindows').value='2';
   document.getElementById('regexTip').textContent=''; regexOK=true;
 }
 function openModal(prefillChannel){
@@ -231,18 +312,30 @@ function edit(r){
   document.getElementById('f_type').value=r.type;
   document.getElementById('f_channel').value=r.channel_id;
   document.getElementById('f_failcount').value=r.fail_count||3;
-  document.getElementById('f_codes').value=r.status_codes||'';
-  document.getElementById('f_regex').value=r.message_regex||'';
   document.getElementById('f_priority').value=r.priority!=null?r.priority:100;
-  if(r.type==='code_regex_window'){
-    document.getElementById('f_codewindowsec').value=r.window_sec||300;
-    document.getElementById('f_codewindowcount').value=r.window_count||3;
-  }else{
-    document.getElementById('f_windowsec').value=r.window_sec||600;
-    document.getElementById('f_windowcount').value=r.window_count||5;
-  }
   document.getElementById('f_action').value=r.action;
   document.getElementById('f_enabled').checked=!!r.enabled;
+  if(r.type==='failure_rate'){
+    document.getElementById('f_station').value=r.station_id||'';
+    document.getElementById('f_channelids').value=r.channel_ids||'';
+    document.getElementById('f_minsamples').value=r.min_samples||20;
+    document.getElementById('f_failratepct').value=r.fail_rate_bp!=null?(r.fail_rate_bp/100):30;
+    document.getElementById('f_frwindowsec').value=r.window_sec||300;
+    document.getElementById('f_frcodes').value=r.status_codes||'';
+    document.getElementById('f_frwindowcount').value=r.window_count||3;
+    document.getElementById('f_recoverenabled').checked=!!r.recover_enabled;
+    document.getElementById('f_recoverwindows').value=r.recover_windows||2;
+  }else{
+    document.getElementById('f_codes').value=r.status_codes||'';
+    document.getElementById('f_regex').value=r.message_regex||'';
+    if(r.type==='code_regex_window'){
+      document.getElementById('f_codewindowsec').value=r.window_sec||300;
+      document.getElementById('f_codewindowcount').value=r.window_count||3;
+    }else{
+      document.getElementById('f_windowsec').value=r.window_sec||600;
+      document.getElementById('f_windowcount').value=r.window_count||5;
+    }
+  }
   onRegexInput(); onType(); preview();
   document.getElementById('modalBg').classList.add('show');
 }
