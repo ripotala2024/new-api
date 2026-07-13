@@ -70,6 +70,7 @@ function renderTable(){
       { key:"sort", title:"排序" },
       { key:"icon", title:"图标" },
       { key:"name", title:"名称" },
+      { key:"region", title:"区域", render:(v)=>v?esc(v):'—' },
       { key:"url", title:"URL", render:(v)=>`<a href="${esc(v)}" target="_blank" rel="noopener">${esc(v)}</a>` },
       { key:"id", title:"操作", render:(v,row)=>
           `<button class="ops-btn ops-btn-sm" onclick="openEdit(${v})">编辑</button> `
@@ -95,11 +96,18 @@ function fieldRow(label, inputHTML){ return `<div class="ops-login-field"><label
 function textInput(id, val, extra){
   return `<input id="${id}" value="${esc(val==null?'':val)}" style="width:100%;padding:7px 12px;border:1px solid var(--border);border-radius:8px;font-size:13px;margin-top:4px" ${extra||''}>`;
 }
+const REGIONS = ['北京','新加坡','东京','弗吉尼亚'];
+function regionSelect(id, val){
+  const opts = ['<option value="">（未标注）</option>']
+    .concat(REGIONS.map(r=>`<option value="${esc(r)}"${r===val?' selected':''}>${esc(r)}</option>`));
+  return `<select id="${id}" style="width:100%;padding:7px 12px;border:1px solid var(--border);border-radius:8px;font-size:13px;margin-top:4px">${opts.join('')}</select>`;
+}
 function renderModalBody(){
-  const s = editing || { id:0, name:'', url:'', icon:'', sort:0 };
+  const s = editing || { id:0, name:'', url:'', icon:'', region:'', sort:0 };
   $('#m-body').innerHTML =
     fieldRow('名称 <span style="color:#dc2626">*</span>', textInput('f-name', s.name)) +
     fieldRow('URL <span style="color:#dc2626">*</span>', textInput('f-url', s.url, 'placeholder="https://..."')) +
+    fieldRow('区域（所属地域）', regionSelect('f-region', s.region||'')) +
     fieldRow('图标（可空，emoji 或图标名）', textInput('f-icon', s.icon)) +
     fieldRow('排序', textInput('f-sort', s.sort==null?0:s.sort, 'type="number"'));
 }
@@ -116,7 +124,7 @@ function readForm(){
   return {
     id: editing ? editing.id : 0,
     name: $('#f-name').value.trim(), url: $('#f-url').value.trim(),
-    icon: $('#f-icon').value.trim(), sort: parseInt($('#f-sort').value, 10) || 0,
+    region: $('#f-region').value, icon: $('#f-icon').value.trim(), sort: parseInt($('#f-sort').value, 10) || 0,
   };
 }
 async function doSave(){

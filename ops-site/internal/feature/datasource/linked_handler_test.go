@@ -21,10 +21,7 @@ func newLinkedTestStore(t *testing.T) *datasourcestore.Store {
 	t.Helper()
 	db, err := sql.Open("sqlite", "file::memory:")
 	require.NoError(t, err)
-	for _, ddl := range datasourcestore.Migrations() {
-		_, err := db.Exec(ddl)
-		require.NoError(t, err)
-	}
+	require.NoError(t, datasourcestore.ApplyMigrations(db))
 	s, err := datasourcestore.New(db, []byte("0123456789abcdef0123456789abcdef"))
 	require.NoError(t, err)
 	return s
@@ -121,4 +118,40 @@ func TestLinkedDelete(t *testing.T) {
 	sites, err := store.ListLinked()
 	require.NoError(t, err)
 	require.Equal(t, 0, len(sites))
+}
+
+// TestLinkedRegionRoundTrip 验证合法 region 经 Create 落库并在 List 原样返回。
+func TestLinkedRegionRoundTrip(t *testing.T) {
+	store := newLinkedTestStore(t)
+	lh := &linkedHandler{store: store}
+
+	body, err := json.Marshal(datasourcestore.LinkedSite{Name: "东京站", URL: "https://tk.example", Region: "东京"})
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	lh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/linked/sites", bytes.NewReader(body)))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	sites, err := store.ListLinked()
+	require.NoError(t, err)
+	require.Equal(t, 1, len(sites))
+	assert.Equal(t, "东京", sites[0].Region)
+}
+
+// TestLinkedRegionValidation 覆盖 region 白名单：非法值 400、空值放行。
+func TestLinkedRegionValidation(t *testing.T) {
+	lh := &linkedHandler{store: newLinkedTestStore(t)}
+
+	// 非法 region 必须 400
+	bad, err := json.Marshal(datasourcestore.LinkedSite{Name: "X", URL: "https://x", Region: "上海"})
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	lh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/linked/sites", bytes.NewReader(bad)))
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// 空 region 合法（历史数据/未标注）
+	ok, err := json.Marshal(datasourcestore.LinkedSite{Name: "Y", URL: "https://y"})
+	require.NoError(t, err)
+	rec = httptest.NewRecorder()
+	lh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/linked/sites", bytes.NewReader(ok)))
+	assert.Equal(t, http.StatusOK, rec.Code)
 }

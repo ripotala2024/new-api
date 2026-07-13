@@ -3,11 +3,27 @@ package datasourcestore
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
 // NS 是数据源统一配置在 localstore 中的命名空间（对应 datasource.db）。
 const NS = "datasource"
+
+// ApplyMigrations 逐条执行建表/增列 DDL，容忍 ADD COLUMN 的 "duplicate column" 幂等错误。
+// 生产路径由 localstore.DB 做同样容错；此函数供不经 localstore 的调用方（如测试）复用同一契约，
+// 避免共享缓存库上重复执行非幂等 ALTER 时误报。
+func ApplyMigrations(db *sql.DB) error {
+	for _, ddl := range Migrations() {
+		if _, err := db.Exec(ddl); err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+				continue
+			}
+			return err
+		}
+	}
+	return nil
+}
 
 // OperateRecord 是一条运营站点数据源配置（SK 为解密后的明文，仅内存态持有）。
 type OperateRecord struct {
@@ -43,6 +59,9 @@ func Migrations() []string {
 			sort       INTEGER NOT NULL DEFAULT 0,
 			updated_at INTEGER NOT NULL
 		)`,
+		// region 走增量 ADD COLUMN：新库建表后补列一次成功；旧库补列；已有列时靠
+		// localstore 的 duplicate-column 容错忽略。故意不写进 CREATE，避免同批次重复定义。
+		`ALTER TABLE ds_linked_sites ADD COLUMN region TEXT NOT NULL DEFAULT ''`,
 		`CREATE TABLE IF NOT EXISTS ds_upstream_targets (
 			id           INTEGER PRIMARY KEY AUTOINCREMENT,
 			name         TEXT    NOT NULL,

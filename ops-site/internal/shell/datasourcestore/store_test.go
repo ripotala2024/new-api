@@ -14,10 +14,7 @@ func newTestStore(t *testing.T) *Store {
 	db, err := sql.Open("sqlite", ":memory:")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	for _, ddl := range Migrations() {
-		_, err := db.Exec(ddl)
-		require.NoError(t, err)
-	}
+	require.NoError(t, ApplyMigrations(db))
 	s, err := New(db, []byte("0123456789abcdef0123456789abcdef"))
 	require.NoError(t, err)
 	return s
