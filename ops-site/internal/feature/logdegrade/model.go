@@ -113,4 +113,3 @@ func (r Rule) ChannelIDList() []int64 {
 	}
 	return out
 }
-

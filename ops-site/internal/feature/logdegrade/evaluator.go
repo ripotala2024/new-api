@@ -108,4 +108,3 @@ func EvaluateFailureRate(rule Rule, stationID string, channelID int64, s Failure
 		Threshold: rule.FailRateBp, ActualValue: rateBp,
 	}, nil
 }
-
