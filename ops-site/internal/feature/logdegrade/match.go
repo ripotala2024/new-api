@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
 
 type codeRange struct{ start, end int }
@@ -61,3 +63,26 @@ func matchContent(re *regexp.Regexp, content string) bool {
 	}
 	return re.MatchString(content)
 }
+
+// matchErrorCodes 累计错误码分布中命中 set 的 count 之和。set 为空=不限，返回全部 count 之和。
+// codes 的 Code 为字符串（如 "429"），非数字项按 0 处理（不落任何范围，除非 set 为空）。
+func matchErrorCodes(set []codeRange, codes []upstream.LogStatErrCode) int64 {
+	if len(set) == 0 {
+		// 不限条件，返回全部 count 之和
+		var total int64
+		for _, ec := range codes {
+			total += ec.Count
+		}
+		return total
+	}
+	// set 非空，累计匹配的 count
+	var sum int64
+	for _, ec := range codes {
+		code, _ := strconv.Atoi(ec.Code)
+		if matchStatusCode(set, code) {
+			sum += ec.Count
+		}
+	}
+	return sum
+}
+

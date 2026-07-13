@@ -77,3 +77,35 @@ func EvaluateCodeRegexWindow(rule Rule, channelID int64, logs []ErrorLog) (*Rule
 	}
 	return nil, nil
 }
+
+// EvaluateFailureRate 窗口失败率判定（AND 组合）：
+// 1) Total < MinSamples 或 Total==0 → 不判定；
+// 2) rateBp = Failed*10000/Total，需 >= FailRateBp；
+// 3) StatusCodes 非空时，错误码分布中匹配项累计需 >= WindowCount。
+// 三者全真才命中。ActualValue 记实测 rateBp，Threshold 记 FailRateBp。
+func EvaluateFailureRate(rule Rule, stationID string, channelID int64, s FailureRateSample) (*RuleHit, error) {
+	if rule.FailRateBp <= 0 || rule.FailRateBp > 10000 {
+		return nil, fmt.Errorf("invalid fail_rate_bp for failure_rate rule")
+	}
+	if rule.MinSamples < 0 {
+		return nil, fmt.Errorf("invalid min_samples for failure_rate rule")
+	}
+	if s.Total == 0 || s.Total < int64(rule.MinSamples) {
+		return nil, nil // 样本不足，不判定
+	}
+	rateBp := int(s.Failed * 10000 / s.Total)
+	if rateBp < rule.FailRateBp {
+		return nil, nil
+	}
+	if rule.StatusCodes != "" {
+		set := parseStatusCodes(rule.StatusCodes)
+		if matchErrorCodes(set, s.ErrorCodes) < int64(rule.WindowCount) {
+			return nil, nil // 错误突发条件不满足
+		}
+	}
+	return &RuleHit{
+		RuleID: rule.ID, RuleName: rule.Name, ChannelID: channelID, Action: rule.Action,
+		Threshold: rule.FailRateBp, ActualValue: rateBp,
+	}, nil
+}
+
