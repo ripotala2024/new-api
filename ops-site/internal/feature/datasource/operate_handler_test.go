@@ -34,3 +34,30 @@ func TestOperateListMasksSK(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.NotContains(t, rec.Body.String(), "sk-abcdef") // 明文 SK 不外泄
 }
+
+func TestSplitWhitelistIPs_OrderDedupTrim(t *testing.T) {
+	assert.Equal(t, []string{"1.1.1.1", "2.2.2.0/24"},
+		splitWhitelistIPs(" 1.1.1.1 , 2.2.2.0/24 ,1.1.1.1, "))
+	assert.Empty(t, splitWhitelistIPs(""))
+	assert.Empty(t, splitWhitelistIPs("  ,  "))
+}
+
+func TestSqlExecEntriesJoin(t *testing.T) {
+	store := newDSStore(t)
+	require.NoError(t, store.ReplaceIPNotes("cn", []datasourcestore.IPNote{
+		{IP: "1.1.1.1", Note: "办公室"},
+		{IP: "9.9.9.9", Note: "孤儿"}, // 主站已无 => 不应出现在 entries
+	}))
+	// 模拟读路径 join：主站串 = 1.1.1.1,2.2.2.2（2.2.2.2 主站有本地无备注）
+	notes, err := store.ListIPNotes("cn")
+	require.NoError(t, err)
+	ips := splitWhitelistIPs("1.1.1.1,2.2.2.2")
+	entries := make([]map[string]any, 0, len(ips))
+	for _, ip := range ips {
+		entries = append(entries, map[string]any{"ip": ip, "note": notes[ip]})
+	}
+	assert.Equal(t, []map[string]any{
+		{"ip": "1.1.1.1", "note": "办公室"},
+		{"ip": "2.2.2.2", "note": ""},
+	}, entries)
+}
