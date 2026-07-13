@@ -11,7 +11,7 @@ import (
 func TestEvaluateFailureRate(t *testing.T) {
 	base := Rule{ID: 1, Name: "FR", Type: TypeFailureRate, WindowSec: 300,
 		MinSamples: 20, FailRateBp: 3000, Action: ActionDisable}
-	ec := func(code string, n int64) upstream.LogStatErrCode {
+	ec := func(code int, n int64) upstream.LogStatErrCode {
 		return upstream.LogStatErrCode{Code: code, Count: n}
 	}
 
@@ -44,7 +44,7 @@ func TestEvaluateFailureRate(t *testing.T) {
 		r.StatusCodes = "429"
 		r.WindowCount = 10 // 需 429 累计≥10
 		hit, err := EvaluateFailureRate(r, "cn", 12, FailureRateSample{
-			Total: 100, Failed: 40, ErrorCodes: []upstream.LogStatErrCode{ec("429", 5), ec("500", 35)}})
+			Total: 100, Failed: 40, ErrorCodes: []upstream.LogStatErrCode{ec(429, 5), ec(500, 35)}})
 		require.NoError(t, err)
 		assert.Nil(t, hit)
 	})
@@ -53,7 +53,7 @@ func TestEvaluateFailureRate(t *testing.T) {
 		r.StatusCodes = "429,500-502"
 		r.WindowCount = 10
 		hit, err := EvaluateFailureRate(r, "cn", 12, FailureRateSample{
-			Total: 100, Failed: 40, ErrorCodes: []upstream.LogStatErrCode{ec("429", 6), ec("500", 8)}})
+			Total: 100, Failed: 40, ErrorCodes: []upstream.LogStatErrCode{ec(429, 6), ec(500, 8)}})
 		require.NoError(t, err)
 		require.NotNil(t, hit)
 	})
