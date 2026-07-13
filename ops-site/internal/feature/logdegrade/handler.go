@@ -64,7 +64,7 @@ func (r ruleReq) toRule(id int64) Rule {
 		Action: r.Action, Enabled: r.Enabled,
 		StatusCodes: r.StatusCodes, MessageRegex: r.MessageRegex, Priority: r.Priority,
 		StationID: r.StationID, ChannelIDs: strings.Join(ids, ","),
-		MinSamples: r.MinSamples, FailRateBp: int(r.FailRatePct * 100),
+		MinSamples: r.MinSamples, FailRateBp: int(r.FailRatePct*100 + 0.5),
 		RecoverEnabled: r.RecoverEnabled, RecoverWindows: r.RecoverWindows,
 	}
 }
