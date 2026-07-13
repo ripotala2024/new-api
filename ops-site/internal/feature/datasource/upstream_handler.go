@@ -442,13 +442,18 @@ func (h *upstreamHandler) commitRows(ctx context.Context, rows []ImportRow, name
 		if id, ok := nameToID[row.Name]; ok {
 			if uerr := h.store.UpdateUpstream(ctx, datasourcestore.UpstreamTarget{
 				ID: id, Name: row.Name, BaseURL: row.BaseURL, SK: row.SK,
-				Threshold: row.Threshold, Enabled: row.Enabled,
-				UserID: row.UserID, ContactType: row.ContactType, Contact: row.Contact, InvoiceType: row.InvoiceType,
+				Enabled: row.Enabled, UserID: row.UserID,
 			}); uerr != nil {
 				errs = append(errs, "更新「"+row.Name+"」失败: "+uerr.Error())
 				continue
 			}
 			updated++
+			if merr := h.store.UpsertMonitorConfig(ctx, datasourcestore.MonitorConfig{
+				TargetID: id, Threshold: row.Threshold, ContactType: row.ContactType,
+				Contact: row.Contact, InvoiceType: row.InvoiceType,
+			}); merr != nil {
+				errs = append(errs, "写监控配置「"+row.Name+"」失败: "+merr.Error())
+			}
 			if row.Enabled {
 				touchedIDs = append(touchedIDs, id)
 			}
@@ -456,14 +461,19 @@ func (h *upstreamHandler) commitRows(ctx context.Context, rows []ImportRow, name
 		}
 		newID, cerr := h.store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{
 			Name: row.Name, BaseURL: row.BaseURL, SK: row.SK,
-			Threshold: row.Threshold, Enabled: row.Enabled,
-			UserID: row.UserID, ContactType: row.ContactType, Contact: row.Contact, InvoiceType: row.InvoiceType,
+			Enabled: row.Enabled, UserID: row.UserID,
 		})
 		if cerr != nil {
 			errs = append(errs, "新增「"+row.Name+"」失败: "+cerr.Error())
 			continue
 		}
 		inserted++
+		if merr := h.store.UpsertMonitorConfig(ctx, datasourcestore.MonitorConfig{
+			TargetID: newID, Threshold: row.Threshold, ContactType: row.ContactType,
+			Contact: row.Contact, InvoiceType: row.InvoiceType,
+		}); merr != nil {
+			errs = append(errs, "写监控配置「"+row.Name+"」失败: "+merr.Error())
+		}
 		if row.Enabled {
 			touchedIDs = append(touchedIDs, newID)
 		}
