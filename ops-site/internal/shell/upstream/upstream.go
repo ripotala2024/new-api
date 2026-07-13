@@ -145,10 +145,11 @@ type CurrencyConfig struct {
 	USDExchangeRate float64 `json:"usd_exchange_rate"`
 }
 
-// LogStatErrCode 是错误码分布的一项。
+// LogStatErrCode 是错误码分布的一项。Code 是 HTTP 状态码，主站以数字返回
+// （如 500、400），故用 int；前端仅作展示，数字可直接渲染。
 type LogStatErrCode struct {
-	Code  string `json:"code"`
-	Count int64  `json:"count"`
+	Code  int   `json:"code"`
+	Count int64 `json:"count"`
 }
 
 // LogFilter 承载官方 GET /api/log/ 的过滤条件。
