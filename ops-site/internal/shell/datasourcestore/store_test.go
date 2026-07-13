@@ -106,3 +106,92 @@ func TestListOperate_OrderedBySortThenID(t *testing.T) {
 	// sort 升序；sort 相同时按 id 升序（c、d 同 sort=2，按 id 排 c 在前）
 	assert.Equal(t, []string{"a", "b", "c", "d"}, ids)
 }
+
+func TestListIPNotes_Empty(t *testing.T) {
+	s := newTestStore(t)
+	notes, err := s.ListIPNotes("station-1")
+	require.NoError(t, err)
+	assert.Empty(t, notes) // 无行时返回空 map（非 nil）
+}
+
+func TestReplaceIPNotes_InsertAndReplace(t *testing.T) {
+	s := newTestStore(t)
+
+	// 首次插入两条备注
+	require.NoError(t, s.ReplaceIPNotes("station-1", []IPNote{
+		{IP: "10.0.0.1", Note: "主控节点"},
+		{IP: "10.0.0.2", Note: "备控节点"},
+	}))
+
+	list, err := s.ListIPNotes("station-1")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{
+		"10.0.0.1": "主控节点",
+		"10.0.0.2": "备控节点",
+	}, list)
+
+	// 替换：新增一条，删除一条（通过 note 为空），保留一条
+	require.NoError(t, s.ReplaceIPNotes("station-1", []IPNote{
+		{IP: "10.0.0.2", Note: "改名：新备控"},
+		{IP: "10.0.0.3", Note: "新节点"},
+		// 10.0.0.1 不在新集合中，会被完全删除
+	}))
+
+	list, err = s.ListIPNotes("station-1")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{
+		"10.0.0.2": "改名：新备控",
+		"10.0.0.3": "新节点",
+	}, list)
+}
+
+func TestReplaceIPNotes_SkipsEmptyNote(t *testing.T) {
+	s := newTestStore(t)
+
+	// note 为空的行不入库
+	require.NoError(t, s.ReplaceIPNotes("station-1", []IPNote{
+		{IP: "10.0.0.1", Note: "入库"},
+		{IP: "10.0.0.2", Note: ""}, // 跳过
+		{IP: "", Note: "入库"},     // 跳过（IP 为空）
+	}))
+
+	list, err := s.ListIPNotes("station-1")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{
+		"10.0.0.1": "入库",
+	}, list)
+}
+
+func TestReplaceIPNotes_IsolatedPerStation(t *testing.T) {
+	s := newTestStore(t)
+
+	require.NoError(t, s.ReplaceIPNotes("cn", []IPNote{
+		{IP: "10.0.0.1", Note: "cn 主控"},
+	}))
+	require.NoError(t, s.ReplaceIPNotes("us", []IPNote{
+		{IP: "10.0.0.1", Note: "us 主控"},
+	}))
+
+	cn, err := s.ListIPNotes("cn")
+	require.NoError(t, err)
+	assert.Equal(t, "cn 主控", cn["10.0.0.1"])
+
+	us, err := s.ListIPNotes("us")
+	require.NoError(t, err)
+	assert.Equal(t, "us 主控", us["10.0.0.1"])
+
+	// 替换 cn，us 不受影响
+	require.NoError(t, s.ReplaceIPNotes("cn", []IPNote{
+		{IP: "10.0.0.2", Note: "新 IP"},
+	}))
+
+	cn, err = s.ListIPNotes("cn")
+	require.NoError(t, err)
+	assert.NotContains(t, cn, "10.0.0.1")
+	assert.Equal(t, "新 IP", cn["10.0.0.2"])
+
+	us, err = s.ListIPNotes("us")
+	require.NoError(t, err)
+	assert.Equal(t, "us 主控", us["10.0.0.1"]) // 未变
+}
+

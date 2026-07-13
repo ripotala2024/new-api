@@ -97,6 +97,13 @@ func Migrations() []string {
 			min_balance   REAL    NOT NULL,
 			UNIQUE(target_id, date)
 		)`,
+		`CREATE TABLE IF NOT EXISTS ds_sqlexec_ip_notes (
+			station_id  TEXT    NOT NULL,
+			ip          TEXT    NOT NULL,
+			note        TEXT    NOT NULL DEFAULT '',
+			updated_at  INTEGER NOT NULL,
+			PRIMARY KEY (station_id, ip)
+		)`,
 	}
 }
 
@@ -255,4 +262,52 @@ func (s *Store) DeleteOperate(id string) (bool, error) {
 		return false, err
 	}
 	return n > 0, nil
+}
+
+// IPNote 是某站点白名单中一条 IP 的备注（ip 为纯 IP/CIDR，note 可空）。
+type IPNote struct {
+	IP   string
+	Note string
+}
+
+// ListIPNotes 返回 stationID 下 ip->note 映射；无备注返回空 map（非 nil）。
+func (s *Store) ListIPNotes(stationID string) (map[string]string, error) {
+	rows, err := s.db.Query(`SELECT ip, note FROM ds_sqlexec_ip_notes WHERE station_id=?`, stationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var ip, note string
+		if err := rows.Scan(&ip, &note); err != nil {
+			return nil, err
+		}
+		out[ip] = note
+	}
+	return out, rows.Err()
+}
+
+// ReplaceIPNotes 全量替换 stationID 的备注集合：事务内先删旧行，再插入 note 非空项。
+// note 为空的条目不落库（等价于删除该 IP 的备注）。
+func (s *Store) ReplaceIPNotes(stationID string, notes []IPNote) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`DELETE FROM ds_sqlexec_ip_notes WHERE station_id=?`, stationID); err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	for _, n := range notes {
+		if n.IP == "" || n.Note == "" {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO ds_sqlexec_ip_notes (station_id,ip,note,updated_at)
+			VALUES (?,?,?,?)`, stationID, n.IP, n.Note, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
