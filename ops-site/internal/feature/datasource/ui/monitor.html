@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>余额监控 · ops-site</title>
+<link rel="stylesheet" href="/static/shell.css">
+<style>
+.page-hd{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:18px;}
+thead th.sortable{cursor:pointer;user-select:none;}
+thead th.sortable:hover{color:#2563eb;background:#eef2ff;}
+th .arr{font-size:10px;color:#cbd5e1;margin-left:3px;}
+th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
+.site-name{font-weight:600;}.site-url{font-size:11px;color:#94a3b8;}
+.bal-ok{color:#16a34a;font-weight:700;font-size:15px;}
+.bal-warn{color:#dc2626;font-weight:700;font-size:15px;}
+.spark{display:inline-flex;align-items:flex-end;gap:2px;height:24px;}
+.spark i{width:5px;background:#93c5fd;border-radius:1px;display:block;}
+.detail-row td{background:#f8fafc;padding:0;}
+.detail-box{padding:16px 20px;}
+.kpi-row{display:flex;gap:20px;margin-bottom:14px;flex-wrap:wrap;}
+.kpi-item .v{font-size:18px;font-weight:700;color:#0f172a;}
+.kpi-item .l{font-size:11px;color:#64748b;margin-top:2px;}
+.curve-wrap{height:100px;}
+.curve-wrap svg{width:100%;height:100%;overflow:visible;}
+.fg{margin-bottom:14px;}.fg label{display:block;font-size:13px;font-weight:500;color:#374151;margin-bottom:6px;}
+.fg input{width:100%;padding:9px 12px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;font-family:inherit;outline:none;box-sizing:border-box;}
+.fg input:focus{border-color:#2563eb;}
+.fg .hint{font-size:11px;color:#94a3b8;margin-top:4px;}
+.fg-row{display:flex;gap:12px;}.fg-row .fg{flex:1;}
+</style>
+</head>
+<body class="ops-shell">
+<main class="ops-main">
+  <div class="page-hd">
+    <div>
+      <div class="ops-page-sub">5 分钟采集一次余额 · 低于阈值钉钉通知 · 点击行展开消耗趋势 · 站点信息见「上游站点」页</div>
+    </div>
+  </div>
+
+  <div class="ops-card">
+    <div class="ops-table-head">
+      <span class="ops-table-title">被监控站点</span>
+      <span class="ops-table-count">点击表头排序 · 点击行展开趋势</span>
+    </div>
+    <table>
+      <thead><tr>
+        <th class="sortable" data-k="name">站点 <span class="arr">▲▼</span></th>
+        <th class="sortable sort-desc" data-k="balance">当前余额 <span class="arr">▼</span></th>
+        <th class="sortable" data-k="threshold">阈值 <span class="arr">▲▼</span></th>
+        <th class="sortable" data-k="today">今日消耗 <span class="arr">▲▼</span></th>
+        <th>近7次趋势</th>
+        <th class="sortable" data-k="checked">最近检查 <span class="arr">▲▼</span></th>
+        <th>状态</th><th style="text-align:right">配置</th>
+      </tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+</main>
+
+<!-- 配置模态：阈值 + 联系人（禁点遮罩关闭） -->
+<div class="ops-modal-overlay" id="cfgModal">
+  <div class="ops-modal">
+    <div class="ops-modal-header" id="cfg-title">监控配置</div>
+    <div class="ops-modal-body">
+      <input type="hidden" id="c_id">
+      <div class="fg"><label>告警阈值</label><input id="c_threshold" type="number" step="0.01">
+        <div class="hint">余额低于此值钉钉通知；0=不告警</div></div>
+      <div class="fg-row">
+        <div class="fg"><label>联系方式</label><input id="c_contact_type" placeholder="如：微信"></div>
+        <div class="fg"><label>联系人</label><input id="c_contact" placeholder="如：wxid_xxx"></div>
+      </div>
+      <div class="fg"><label>开票方式</label><input id="c_invoice_type" placeholder="如：在线"></div>
+    </div>
+    <div class="ops-modal-footer">
+      <button class="ops-btn" id="cfgCancel">取消</button>
+      <button class="ops-btn ops-btn-primary" id="cfgSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/shell-nav.js"></script>
+<script>
+window.OPS_ACTIVE = "datasource-monitor"; // 与 nav 虚拟项 ID 一致，侧栏高亮
+const P = '/f/datasource/api';
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+const esc = s => String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+let targets = [], sortKey = 'balance', sortDir = 'desc', expanded = null;
+
+// —— 排序 ——
+$('thead').onclick = e => {
+  const th = e.target.closest('th[data-k]'); if(!th) return;
+  const k = th.dataset.k;
+  sortDir = sortKey===k ? (sortDir==='asc'?'desc':'asc') : 'asc';
+  sortKey = k;
+  $$('thead th').forEach(t=>t.classList.remove('sort-asc','sort-desc'));
+  th.classList.add(sortDir==='asc'?'sort-asc':'sort-desc');
+  th.querySelector('.arr').textContent = sortDir==='asc'?'▲':'▼';
+  render();
+};
+
+function sortVal(t, k){
+  switch(k){
+    case 'name': return t.name;
+    case 'balance': return t.balance ?? -1;
+    case 'threshold': return t.threshold;
+    case 'today': return t.today_consumed ?? -1;
+    case 'checked': return t.last_checked ?? 0;
+  }
+  return 0;
+}
+
+// —— 渲染 ——
+function render(){
+  const sorted = targets.slice().sort((a,b)=>{
+    const x=sortVal(a,sortKey), y=sortVal(b,sortKey);
+    if(typeof x==='string') return sortDir==='asc'?x.localeCompare(y):y.localeCompare(x);
+    return sortDir==='asc'?x-y:y-x;
+  });
+  let h = '';
+  sorted.forEach(t=>{
+    const balFmt = t.balance==null ? '—' : ('$'+t.balance.toFixed(2));
+    const balCls = t.state==='below' ? 'bal-warn' : t.balance==null ? '' : 'bal-ok';
+    const badge = {ok:'ops-badge-green',below:'ops-badge-red',unknown:'ops-badge-gray'}[t.state] || 'ops-badge-gray';
+    const badgeTxt = {ok:'正常',below:'⚠ 低于阈值',unknown:'未知'}[t.state] || t.state;
+    const spark = sparkHTML(t.trend||[], t.state);
+    const todayFmt = t.today_consumed ? '$'+t.today_consumed.toFixed(2) : '—';
+    const checkedFmt = t.last_checked ? relTime(t.last_checked) : '—';
+    h += `<tr onclick="toggle(${t.id})" style="${t.enabled?'':'opacity:.55;'}">
+      <td><div class="site-name">${esc(t.name)}</div><div class="site-url">${esc(t.base_url_masked||'')}</div></td>
+      <td><span class="${balCls}">${balFmt}</span></td>
+      <td>$${t.threshold.toFixed(2)}</td>
+      <td>${todayFmt}</td>
+      <td>${spark}</td>
+      <td class="ops-table-count">${checkedFmt}</td>
+      <td><span class="ops-badge ${badge}">${badgeTxt}</span></td>
+      <td style="text-align:right" onclick="event.stopPropagation()">
+        <button class="ops-btn ops-btn-sm" onclick="openCfg(${t.id})">配置</button>
+      </td></tr>`;
+    if(expanded===t.id) h += detailRow(t);
+  });
+  if(!h) h = `<tr><td colspan="8"><div class="ops-empty">暂无被监控站点，先去「上游站点」添加</div></td></tr>`;
+  $('#tbody').innerHTML = h;
+}
+
+function sparkHTML(vals, state){
+  if(!vals.length) return '<span style="color:#94a3b8">—</span>';
+  const max=Math.max(...vals), min=Math.min(...vals), rng=(max-min)||1;
+  const bars = vals.map((v,i)=>{
+    const h = 4+Math.round((v-min)/rng*18);
+    const color = (i===vals.length-1 && state==='below') ? '#fca5a5' : '#93c5fd';
+    return `<i style="height:${h}px;background:${color}"></i>`;
+  }).join('');
+  return `<span class="spark">${bars}</span>`;
+}
+
+function relTime(sec){
+  const diff = Math.max(0, Math.floor(Date.now()/1000) - sec);
+  if(diff < 60) return diff+'秒前';
+  if(diff < 3600) return Math.floor(diff/60)+'分钟前';
+  if(diff < 86400) return Math.floor(diff/3600)+'小时前';
+  return Math.floor(diff/86400)+'天前';
+}
+
+function detailRow(t){
+  const bal = t.balance ?? 0;
+  const today = t.today_consumed ?? 0;
+  const days = today>0 ? Math.floor(bal/today) : '—';
+  const trendPts = (t.trend||[]);
+  let svgPath = '';
+  if(trendPts.length>=2){
+    const max=Math.max(...trendPts), min=Math.min(...trendPts), rng=(max-min)||1;
+    const pts = trendPts.map((v,i)=>{
+      const x = (i/(trendPts.length-1)*100).toFixed(1);
+      const y = (100-(v-min)/rng*80-10).toFixed(1);
+      return `${x},${y}`;
+    }).join(' ');
+    svgPath = `<polyline points="${pts}" fill="none" stroke="#2563eb" stroke-width="2.5" stroke-linejoin="round"/>`;
+  }
+  return `<tr class="detail-row"><td colspan="8"><div class="detail-box">
+    <div class="kpi-row">
+      <div class="kpi-item"><div class="v">${today?'$'+today.toFixed(2):'—'}</div><div class="l">今日消耗</div></div>
+      <div class="kpi-item"><div class="v">${bal?'$'+bal.toFixed(2):'—'}</div><div class="l">当前余额</div></div>
+      <div class="kpi-item"><div class="v" style="color:${typeof days==='number'&&days<5?'#dc2626':'#16a34a'}">${days}${typeof days==='number'?' 天':''}</div><div class="l">预计可用</div></div>
+    </div>
+    ${(t.contact||t.contact_type||t.invoice_type)?`<div style="font-size:12px;color:#475569;margin-bottom:10px;">
+      ${t.contact_type?`<span style="margin-right:12px;">联系方式：${esc(t.contact_type)}</span>`:''}
+      ${t.contact?`<span style="margin-right:12px;">联系人：${esc(t.contact)}</span>`:''}
+      ${t.invoice_type?`<span>开票方式：${esc(t.invoice_type)}</span>`:''}
+    </div>`:''}
+    <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;">
+      <div style="font-size:13px;font-weight:600;margin-bottom:4px;">余额趋势</div>
+      <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">近 ${trendPts.length} 次采集点（5 分钟/次）</div>
+      <div class="curve-wrap">${trendPts.length>=2?`<svg viewBox="0 0 100 100" preserveAspectRatio="none">${svgPath}</svg>`:'<div class="ops-empty" style="padding:20px">数据不足（需2次以上采集）</div>'}</div>
+    </div>
+  </div></td></tr>`;
+}
+
+function toggle(id){ expanded = expanded===id ? null : id; render(); }
+
+// —— 数据加载 ——
+async function load(){
+  try{
+    const r = await fetch(P+'/upstream/targets');
+    const d = await r.json();
+    if(!r.ok) throw new Error(d.error||'加载失败');
+    targets = d.targets||[];
+    render();
+  }catch(e){ $('#tbody').innerHTML=`<tr><td colspan="8"><div class="ops-empty ops-err">${esc(e.message)}</div></td></tr>`; }
+}
+
+// —— 配置模态 ——
+function openCfg(id){
+  const t = targets.find(x=>x.id===id);
+  if(!t){ OpsUI.toast('未找到该站点', {type:'err'}); return; }
+  $('#cfg-title').textContent = '监控配置：'+t.name;
+  $('#c_id').value = t.id;
+  $('#c_threshold').value = t.threshold || 0;
+  $('#c_contact_type').value = t.contact_type || '';
+  $('#c_contact').value = t.contact || '';
+  $('#c_invoice_type').value = t.invoice_type || '';
+  $('#cfgModal').classList.add('show');
+}
+function closeCfg(){ $('#cfgModal').classList.remove('show'); }
+$('#cfgCancel').onclick = closeCfg;
+// 铁律：配置模态禁点遮罩关闭，仅显式点「取消」才关闭（不给 overlay 绑关闭事件）。
+
+$('#cfgSave').onclick = async () => {
+  const id = $('#c_id').value;
+  const body = {
+    threshold: parseFloat($('#c_threshold').value) || 0,
+    contact_type: $('#c_contact_type').value.trim(),
+    contact: $('#c_contact').value.trim(),
+    invoice_type: $('#c_invoice_type').value.trim(),
+  };
+  try{
+    const r = await fetch(`${P}/monitor/config/${id}`, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const d = await r.json();
+    if(!r.ok) throw new Error(d.error||'保存失败');
+    closeCfg(); OpsUI.toast('已保存'); load();
+  }catch(e){ OpsUI.toast('保存失败：'+e.message, {type:'err'}); }
+};
+
+load();
+</script>
+</body>
+</html>
