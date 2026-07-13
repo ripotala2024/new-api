@@ -148,6 +148,24 @@ func TestCreateRuleFailureRate_RejectsEmptyWhitelist(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
+func TestCreateRuleFailureRate_RoundingPrecision(t *testing.T) {
+	// Test that fail_rate_pct is converted to basis points using rounding,
+	// not truncation. 29.99% should yield 2999 bp, not 2998 bp.
+	db := newLogdegradeTestDB(t)
+	h := NewHandler(NewStore(db), nil, func() int64 { return 1000 })
+
+	body := `{"name":"FR_ROUNDING","type":"failure_rate","window_sec":300,"min_samples":20,"fail_rate_pct":29.99,"channel_ids":[12],"station_id":"cn","action":"disable","enabled":true}`
+	req := httptest.NewRequest(http.MethodPost, "/api/rules", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.CreateRule(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, "failed to create rule: %s", rec.Body.String())
+
+	rules, err := NewStore(db).ListAllRules(context.Background())
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	assert.Equal(t, 2999, rules[0].FailRateBp, "29.99%% should round to 2999 bp, not truncate to 2998 bp")
+}
+
 func TestHandler_ExplainInvalid(t *testing.T) {
 	s := NewStore(newTestDB(t))
 	h := NewHandler(s, nil, func() int64 { return 9000 })
