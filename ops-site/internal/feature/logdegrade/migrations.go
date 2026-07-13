@@ -40,5 +40,28 @@ func Migrations() []string {
 		`ALTER TABLE degradation_rule ADD COLUMN status_codes  TEXT    NOT NULL DEFAULT ''`,
 		`ALTER TABLE degradation_rule ADD COLUMN message_regex TEXT    NOT NULL DEFAULT ''`,
 		`ALTER TABLE degradation_rule ADD COLUMN priority      INTEGER NOT NULL DEFAULT 100`,
+
+		// 实时失败率 + 站点白名单增强列（三库兼容 ADD COLUMN DEFAULT，旧库重复由执行器幂等容忍）。
+		`ALTER TABLE degradation_rule ADD COLUMN station_id      TEXT    NOT NULL DEFAULT ''`,
+		`ALTER TABLE degradation_rule ADD COLUMN channel_ids     TEXT    NOT NULL DEFAULT ''`,
+		`ALTER TABLE degradation_rule ADD COLUMN min_samples     INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE degradation_rule ADD COLUMN fail_rate_bp    INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE degradation_rule ADD COLUMN recover_enabled INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE degradation_rule ADD COLUMN recover_windows INTEGER NOT NULL DEFAULT 2`,
+		// 事件表加站点与事件类型列。
+		`ALTER TABLE degrade_event ADD COLUMN station_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE degrade_event ADD COLUMN kind       TEXT NOT NULL DEFAULT 'degrade'`,
+		// 恢复状态机表。
+		`CREATE TABLE IF NOT EXISTS degrade_state (
+			rule_id         INTEGER NOT NULL,
+			station_id      TEXT    NOT NULL DEFAULT '',
+			channel_id      INTEGER NOT NULL,
+			state           TEXT    NOT NULL DEFAULT 'degraded',
+			healthy_windows INTEGER NOT NULL DEFAULT 0,
+			degraded_at     INTEGER NOT NULL,
+			updated_at      INTEGER NOT NULL,
+			PRIMARY KEY (rule_id, station_id, channel_id)
+		)`,
 	}
 }
+
