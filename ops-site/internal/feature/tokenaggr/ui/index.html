@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>令牌归集 · ops-site</title>
+<link rel="stylesheet" href="/static/shell.css">
+<style>
+.ops-filter-bar input[type="text"],
+.ops-filter-bar select {
+  padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px;
+  font-size: 13px; font-family: inherit; outline: none;
+}
+.ops-filter-bar input[type="text"] { width: 150px; }
+.ops-filter-bar input:focus, .ops-filter-bar select:focus { border-color: var(--accent); }
+.ops-filter-bar .ops-field-label { margin-left: 4px; }
+.ops-filter-bar .ops-field-label:first-child { margin-left: 0; }
+.ops-pager { display: flex; align-items: center; gap: 12px; justify-content: flex-end; padding: 14px 20px; }
+.ops-pager .ops-field-label { margin-left: 0; }
+
+/* ---- 详情滑窗 ---- */
+.ops-drawer-overlay {
+  position: fixed; inset: 0; background: rgba(15,23,42,.45); z-index: 200;
+  display: none; justify-content: flex-end;
+}
+.ops-drawer-overlay.show { display: flex; }
+.ops-drawer-panel {
+  width: 620px; max-width: 96vw; height: 100%; background: var(--surface);
+  box-shadow: -8px 0 30px rgba(0,0,0,.16); display: flex; flex-direction: column;
+  transform: translateX(100%); transition: transform .25s ease; overflow-y: auto;
+}
+.ops-drawer-overlay.show .ops-drawer-panel { transform: translateX(0); }
+.ops-drawer-head {
+  padding: 16px 20px; border-bottom: 1px solid var(--border); display: flex;
+  align-items: center; justify-content: space-between; flex-shrink: 0;
+  position: sticky; top: 0; background: var(--surface); z-index: 1;
+}
+.ops-drawer-title { font-size: 15px; font-weight: 700; color: var(--fg-strong); }
+.ops-drawer-body { padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+.ops-detail-card { padding: 16px 18px; }
+.ops-detail-card-title {
+  font-size: 12px; font-weight: 700; color: var(--fg-strong); margin-bottom: 12px;
+  letter-spacing: .02em; display: flex; align-items: center; gap: 8px;
+}
+.ops-detail-card-title::before {
+  content: ''; width: 3px; height: 13px; border-radius: 2px; background: var(--accent, #6366f1); flex: 0 0 auto;
+}
+.ops-detail-row {
+  display: flex; gap: 12px; padding: 7px 0; font-size: 13px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.ops-detail-row:last-child { border-bottom: none; }
+.ops-detail-k { color: var(--fg-faint); flex: 0 0 120px; font-size: 12px; }
+.ops-detail-v { color: var(--fg-strong); word-break: break-all; flex: 1; font-weight: 500; }
+.ops-detail-v .hl-quota { color: #b45309; font-weight: 700; }
+.ops-detail-v .hl-cny { color: #b45309; font-size: 12px; font-weight: 600; margin-left: 6px; }
+.ops-detail-v .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.ops-detail-pre {
+  white-space: pre-wrap; word-break: break-all; font-size: 12px; background: #f8fafc;
+  border: 1px solid var(--border-soft); border-radius: 8px; padding: 10px 12px;
+  max-height: 320px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* ===== 列表单元格徽标 ===== */
+.ops-tag {
+  display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 10px;
+  font-size: 12px; font-weight: 600; line-height: 1.7; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ops-tag-green  { background: #dcfce7; color: #15803d; }
+.ops-tag-gray   { background: #f1f5f9; color: #64748b; }
+.ops-tag-amber  { background: #fef3c7; color: #b45309; }
+.ops-tag-red    { background: #fee2e2; color: #dc2626; }
+/* 额度双行单元格 */
+.ops-quota-cell { display: flex; flex-direction: column; gap: 2px; font-variant-numeric: tabular-nums; }
+.ops-quota-cny { font-size: 11px; color: #b45309; font-weight: 600; }
+/* 等宽 key 列 */
+.ops-key-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--fg); }
+/* 表格行可点击 */
+.ops-table tbody tr.ops-row-click { cursor: pointer; }
+.ops-table tbody tr.ops-row-click:hover { background: var(--row-hover, rgba(99,102,241,.06)); }
+</style>
+</head>
+<body class="ops-shell">
+<main class="ops-main">
+  <div class="ops-page-sub">单站点令牌查询 · 代理官方 <code>GET /api/token/all</code>，key 已脱敏，不落本地表</div>
+
+  <div class="ops-filter-bar">
+    <span class="ops-field-label">站点</span>
+    <select id="station"></select>
+    <span class="ops-field-label">令牌名</span>
+    <input type="text" id="f-keyword" placeholder="输入令牌名（模糊匹配）" autocomplete="off">
+    <span class="ops-field-label">用户名</span>
+    <input type="text" id="f-username" placeholder="输入用户名" autocomplete="off">
+    <span class="ops-field-label">分组</span>
+    <input type="text" id="f-group" placeholder="输入分组" autocomplete="off">
+    <span class="ops-field-label">状态</span>
+    <select id="f-status">
+      <option value="">全部</option>
+      <option value="1">启用</option>
+      <option value="2">禁用</option>
+      <option value="3">已过期</option>
+      <option value="4">已耗尽</option>
+    </select>
+    <button class="ops-btn ops-btn-primary" id="btn-query">查询</button>
+    <span id="msg" style="margin-left:auto"></span>
+  </div>
+
+  <div id="tableMount"></div>
+  <div class="ops-card ops-pager">
+    <button class="ops-btn ops-btn-sm" id="btn-prev">← 上一页</button>
+    <span class="ops-field-label" id="pageInfo">第 1 页</span>
+    <button class="ops-btn ops-btn-sm" id="btn-next">下一页 →</button>
+  </div>
+</main>
+<div class="ops-drawer-overlay" id="detailDrawer" style="display:none" onclick="if(event.target===this)closeDetail()">
+  <div class="ops-drawer-panel">
+    <div class="ops-drawer-head">
+      <span class="ops-drawer-title">令牌详情</span>
+      <button class="ops-btn ops-btn-sm" id="btn-close-detail" onclick="closeDetail()">关闭 ✕</button>
+    </div>
+    <div class="ops-drawer-body" id="detailBody"></div>
+  </div>
+</div>
+<div class="ops-toast" id="toast"></div>
+<script src="/static/shell-nav.js"></script>
+<script src="/static/shell-table.js"></script>
+<script>
+window.OPS_ACTIVE = "tokenaggr";
+const $ = s => document.querySelector(s);
+const esc = OpsTable.esc;
+
+let curPage = 1;
+const curPageSize = 20;
+let curTotal = 0;
+let rowsById = {}; // 当前页行缓存，供详情滑窗按 id 查回原始 row
+
+// ---- 格式化小工具（对非法/缺失值兜底，不抛异常）----
+function pad2(n) { return String(n).padStart(2, '0'); }
+function fmtTimeFull(sec) {
+  sec = Number(sec) || 0;
+  if (sec <= 0) return '-';
+  const d = new Date(sec * 1000);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+function truncate(s, n) {
+  s = s == null ? '' : String(s);
+  return s.length > n ? s.slice(0, n) + '…' : s;
+}
+function fmtQuota(q) {
+  q = Number(q) || 0;
+  return q.toLocaleString('zh-CN');
+}
+// 计费展示配置（来自主站 /api/status，按 station 拉取）。
+// quota_per_unit：多少 quota = 1 美元；usd_exchange_rate：1 美元兑人民币。
+let curCurrency = { quota_per_unit: 0, usd_exchange_rate: 0 };
+// fmtQuotaCNY：把额度 quota 换算成人民币展示。配置缺失/为 0 时返回 ''（调用方回退原始 quota）。
+function fmtQuotaCNY(q) {
+  q = Number(q) || 0;
+  const per = Number(curCurrency.quota_per_unit) || 0;
+  const rate = Number(curCurrency.usd_exchange_rate) || 0;
+  if (per <= 0 || rate <= 0) return '';
+  const cny = (q / per) * rate;
+  return '¥' + cny.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function dash(v) {
+  return (v === undefined || v === null || v === '') ? '-' : v;
+}
+
+// quotaCell：额度双行单元格，主行原始额度、副行人民币换算（换算配置缺失时不显示副行）。
+function quotaCell(q) {
+  const raw = fmtQuota(q);
+  const cny = fmtQuotaCNY(q);
+  return cny
+    ? `<div class="ops-quota-cell"><span>${esc(raw)}</span><span class="ops-quota-cny">${esc(cny)}</span></div>`
+    : `<div class="ops-quota-cell"><span>${esc(raw)}</span></div>`;
+}
+// remainCell：剩余额度，无限额度显示「无限」，否则走额度换算。
+function remainCell(row) {
+  if (row.unlimited_quota) return `<span class="ops-tag ops-tag-green">无限</span>`;
+  return quotaCell(row.remain_quota);
+}
+// expiredCell：过期时间，-1 显示「永不过期」，否则 Unix 秒转本地时间。
+function expiredCell(sec) {
+  if (Number(sec) === -1) return `<span class="ops-tag ops-tag-green">永不过期</span>`;
+  return `<span title="${esc(fmtTimeFull(sec))}">${esc(fmtTimeFull(sec))}</span>`;
+}
+// statusTag：状态徽标。1启用绿 / 2禁用灰 / 3已过期橙 / 4已耗尽红。
+function statusTag(row) {
+  const cls = { 1: 'ops-tag-green', 2: 'ops-tag-gray', 3: 'ops-tag-amber', 4: 'ops-tag-red' }[Number(row.status)] || 'ops-tag-gray';
+  return `<span class="ops-tag ${cls}">${esc(row.status_name || '未知')}</span>`;
+}
+
+// ---- 站点下拉：复用外壳全局 /api/stations ----
+async function loadStations() {
+  try {
+    const r = await fetch('/api/stations');
+    const j = await r.json();
+    const arr = j.stations || [];
+    $('#station').innerHTML = arr.length
+      ? arr.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')
+      : '<option value="cn">cn</option>';
+  } catch (e) {
+    $('#station').innerHTML = '<option value="cn">cn</option>';
+  }
+}
+
+function setMsg(text, isErr) {
+  const m = $('#msg');
+  m.className = isErr ? 'ops-err' : 'ops-table-count';
+  m.textContent = text || '';
+}
+
+// buildParams：拼查询参数。status 为空时不传 status（避免 status=0 语义歧义）。
+function buildParams() {
+  const p = new URLSearchParams();
+  p.set('station', $('#station') ? $('#station').value : '');
+  const keyword = $('#f-keyword').value.trim();
+  const username = $('#f-username').value.trim();
+  const group = $('#f-group').value.trim();
+  const status = $('#f-status').value;
+  if (keyword) p.set('keyword', keyword);
+  if (username) p.set('username', username);
+  if (group) p.set('group', group);
+  if (status) p.set('status', status);
+  p.set('p', String(curPage));
+  p.set('page_size', String(curPageSize));
+  return p;
+}
+
+async function fetchJSON(url) {
+  const r = await fetch(url);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.error) throw new Error(j.error || '请求失败');
+  return j;
+}
+
+// loadCurrency：按当前 station 拉主站计费配置，供额度→人民币换算。
+// 失败静默（人民币行不显示），不阻塞主查询。
+async function loadCurrency(station) {
+  if (!station) { curCurrency = { quota_per_unit: 0, usd_exchange_rate: 0 }; return; }
+  try {
+    const j = await fetchJSON('/f/tokenaggr/api/currency?station=' + encodeURIComponent(station));
+    curCurrency = {
+      quota_per_unit: Number(j.quota_per_unit) || 0,
+      usd_exchange_rate: Number(j.usd_exchange_rate) || 0,
+    };
+  } catch (e) {
+    curCurrency = { quota_per_unit: 0, usd_exchange_rate: 0 };
+  }
+}
+
+function renderTable(items) {
+  rowsById = {};
+  (items || []).forEach(row => { rowsById[row.id] = row; });
+  OpsTable.render('#tableMount', {
+    title: "令牌列表",
+    empty: "无数据",
+    rowKey: "id",
+    columns: [
+      { key: "name", title: "令牌名", render: (v) => `<span title="${esc(v || '')}">${esc(truncate(v, 24) || '-')}</span>` },
+      { key: "key", title: "密钥", render: (v) => `<span class="ops-key-mono">${esc(v || '-')}</span>` },
+      { key: "username", title: "所属用户", render: (v) => esc(v || '-') },
+      { key: "status_name", title: "状态", render: (v, row) => statusTag(row) },
+      { key: "group", title: "分组", render: (v) => v ? `<span class="ops-tag ops-tag-gray">${esc(v)}</span>` : '-' },
+      { key: "used_quota", title: "已用额度", render: (v) => quotaCell(v) },
+      { key: "remain_quota", title: "剩余额度", render: (v, row) => remainCell(row) },
+      { key: "expired_time", title: "过期时间", render: (v) => expiredCell(v) },
+    ],
+    rows: items || [],
+  });
+}
+
+// 整行点击展开详情：事件委托绑在挂载容器上（renderTable 每次重建 DOM，委托只绑一次）。
+$('#tableMount').addEventListener('click', (e) => {
+  const tr = e.target.closest('tr.ops-row-click');
+  if (!tr) return;
+  const sel = window.getSelection && window.getSelection();
+  if (sel && String(sel).length > 0) return; // 正在选中文本，不当作点击
+  const id = Number(tr.dataset.rowKey);
+  if (id) openDetail(id);
+});
+
+// ---- 详情滑窗 ----
+function row(k, v) {
+  return `<div class="ops-detail-row"><div class="ops-detail-k">${esc(k)}</div><div class="ops-detail-v">${v}</div></div>`;
+}
+function quotaDetail(q) {
+  const cny = fmtQuotaCNY(q);
+  return `<span class="hl-quota">${esc(fmtQuota(q))}</span>` + (cny ? `<span class="hl-cny">${esc(cny)}</span>` : '');
+}
+function openDetail(id) {
+  const t = rowsById[id];
+  if (!t) return;
+  const modelLimits = t.model_limits_enabled ? (dash(t.model_limits)) : '未启用';
+  const rows = [
+    row('令牌名', esc(dash(t.name))),
+    row('密钥', `<span class="mono">${esc(dash(t.key))}</span>`),
+    row('所属用户', esc(dash(t.username))),
+    row('状态', statusTag(t)),
+    row('分组', esc(dash(t.group))),
+    row('已用额度', quotaDetail(t.used_quota)),
+    row('剩余额度', t.unlimited_quota ? '无限' : quotaDetail(t.remain_quota)),
+    row('无限额度', t.unlimited_quota ? '是' : '否'),
+    row('过期时间', Number(t.expired_time) === -1 ? '永不过期' : esc(fmtTimeFull(t.expired_time))),
+    row('创建时间', esc(fmtTimeFull(t.created_time))),
+    row('最后访问', Number(t.accessed_time) === 0 ? '从未' : esc(fmtTimeFull(t.accessed_time))),
+    row('RPM限制', Number(t.rpm_limit) === 0 ? '不限' : esc(String(t.rpm_limit))),
+    row('模型限制', `<span class="mono">${esc(modelLimits)}</span>`),
+    row('IP限制', (t.allow_ips && String(t.allow_ips).trim()) ? `<span class="mono">${esc(t.allow_ips)}</span>` : '不限'),
+    row('备注', esc(dash(t.remark))),
+    row('部门', esc(dash(t.dept_name))),
+  ].join('');
+  $('#detailBody').innerHTML = `<div class="ops-card ops-detail-card"><div class="ops-detail-card-title">令牌信息</div>${rows}</div>`;
+  const overlay = $('#detailDrawer');
+  overlay.style.display = 'flex';
+  requestAnimationFrame(() => overlay.classList.add('show'));
+}
+function closeDetail() {
+  const overlay = $('#detailDrawer');
+  overlay.classList.remove('show');
+  setTimeout(() => { overlay.style.display = 'none'; }, 250);
+}
+
+function updatePager() {
+  const totalPages = curPageSize > 0 ? Math.max(1, Math.ceil(curTotal / curPageSize)) : 1;
+  $('#pageInfo').textContent = `第 ${curPage} 页 / 共 ${curTotal} 条`;
+  $('#btn-prev').disabled = curPage <= 1;
+  $('#btn-next').disabled = curPage >= totalPages;
+}
+
+async function load() {
+  setMsg('加载中…', false);
+  const station = $('#station') ? $('#station').value : '';
+  await loadCurrency(station);
+  try {
+    const j = await fetchJSON('/f/tokenaggr/api/query?' + buildParams().toString());
+    curTotal = j.total || 0;
+    renderTable(j.items || []);
+    updatePager();
+    setMsg('', false);
+  } catch (e) {
+    curTotal = 0;
+    renderTable([]);
+    updatePager();
+    setMsg('错误（站点 ' + (station || '-') + '）：' + e.message, true);
+  }
+}
+
+$('#btn-query').onclick = () => { curPage = 1; load(); };
+$('#btn-prev').onclick = () => { if (curPage > 1) { curPage--; load(); } };
+$('#btn-next').onclick = () => { curPage++; load(); };
+$('#station').onchange = () => { curPage = 1; load(); };
+['#f-keyword', '#f-username', '#f-group'].forEach(sel => {
+  const el = $(sel);
+  if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { curPage = 1; load(); } });
+});
+$('#f-status').onchange = () => { curPage = 1; load(); };
+
+(async () => { await loadStations(); load(); })();
+</script>
+</body>
+</html>
