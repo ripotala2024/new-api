@@ -93,6 +93,22 @@ func TestValidateRuleFailureRate(t *testing.T) {
 		r.FailRateBp = 0
 		assert.Error(t, ValidateRule(r))
 	})
+	t.Run("min_samples=0_拒绝", func(t *testing.T) {
+		r := valid
+		r.MinSamples = 0
+		assert.Error(t, ValidateRule(r))
+	})
+	t.Run("fail_rate_bp=10000_边界通过", func(t *testing.T) {
+		r := valid
+		r.FailRateBp = 10000
+		assert.NoError(t, ValidateRule(r))
+	})
+	t.Run("status_codes_set_但_window_count=0_拒绝", func(t *testing.T) {
+		r := valid
+		r.StatusCodes = "429"
+		r.WindowCount = 0
+		assert.Error(t, ValidateRule(r))
+	})
 }
 
 func TestExplainRuleFailureRate(t *testing.T) {
@@ -101,4 +117,13 @@ func TestExplainRuleFailureRate(t *testing.T) {
 	got := ExplainRule(r)
 	assert.Contains(t, got, "失败率")
 	assert.Contains(t, got, "30")
+	assert.Contains(t, got, "12")
+
+	t.Run("with_status_codes", func(t *testing.T) {
+		r2 := Rule{Type: TypeFailureRate, WindowSec: 300, FailRateBp: 3000, MinSamples: 20,
+			ChannelIDs: "10,20", StatusCodes: "429", WindowCount: 10, Action: ActionDisable}
+		got2 := ExplainRule(r2)
+		assert.Contains(t, got2, "429")
+		assert.Contains(t, got2, "错误码")
+	})
 }

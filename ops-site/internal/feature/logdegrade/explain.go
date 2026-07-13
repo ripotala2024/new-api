@@ -26,8 +26,13 @@ func ExplainRule(r Rule) string {
 		cond := codeRegexCond(r)
 		return fmt.Sprintf("对%s：最近 %d 秒内%s累计达到 %d 次时，%s。", scope, r.WindowSec, cond, r.WindowCount, actionText)
 	case TypeFailureRate:
-		pct := float64(r.FailRateBp) / 100.0
-		return fmt.Sprintf("对%s：最近 %d 秒内失败率≥%.2f%% 且样本≥%d 时，%s。", scope, r.WindowSec, pct, r.MinSamples, actionText)
+		pct := float64(r.FailRateBp) / 100
+		burst := ""
+		if r.StatusCodes != "" {
+			burst = fmt.Sprintf("且错误码 %s 累计 ≥ %d 次", r.StatusCodes, r.WindowCount)
+		}
+		return fmt.Sprintf("对渠道 %s：最近 %d 秒内样本 ≥ %d 且失败率 ≥ %.2g%%%s 时，%s。",
+			r.ChannelIDs, r.WindowSec, r.MinSamples, pct, burst, actionText)
 	default:
 		return fmt.Sprintf("未知规则类型 %q。", r.Type)
 	}
