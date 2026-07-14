@@ -18,6 +18,18 @@ type RetryParam struct {
 	RequestPath  string
 	Retry        *int
 	resetNextTry bool
+	// UsedChannelIds tracks channels already tried in this request so retries
+	// avoid re-selecting a just-failed channel. Request-scoped and independent
+	// of group switching (auto group). nil is treated as empty.
+	UsedChannelIds map[int]bool
+}
+
+// MarkChannelUsed records a channel id as already tried in this request.
+func (p *RetryParam) MarkChannelUsed(channelId int) {
+	if p.UsedChannelIds == nil {
+		p.UsedChannelIds = make(map[int]bool)
+	}
+	p.UsedChannelIds[channelId] = true
 }
 
 func (p *RetryParam) GetRetry() int {
@@ -116,7 +128,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			}
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			channel, _ = model.GetRandomSatisfiedChannel(autoGroup, param.ModelName, priorityRetry, param.RequestPath)
+			channel, _ = model.GetRandomSatisfiedChannel(autoGroup, param.ModelName, priorityRetry, param.RequestPath, param.UsedChannelIds)
 			if channel == nil {
 				// Current group has no available channel for this model, try next group
 				// 当前分组没有该模型的可用渠道，尝试下一个分组
@@ -154,7 +166,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			break
 		}
 	} else {
-		channel, err = model.GetRandomSatisfiedChannel(param.TokenGroup, param.ModelName, param.GetRetry(), param.RequestPath)
+		channel, err = model.GetRandomSatisfiedChannel(param.TokenGroup, param.ModelName, param.GetRetry(), param.RequestPath, param.UsedChannelIds)
 		if err != nil {
 			return nil, param.TokenGroup, err
 		}

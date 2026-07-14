@@ -262,6 +262,7 @@ const EditChannelModal = (props) => {
     pass_through_body_enabled: false,
     system_prompt: '',
     system_prompt_override: false,
+    backoff_retry_mode: 'inherit',
     intent_intercept_enabled: false,
     intent_intercept_use_builtin_keywords: true,
     intent_intercept_custom_keywords: [],
@@ -1018,6 +1019,12 @@ const EditChannelModal = (props) => {
           data.system_prompt = parsedSettings.system_prompt || '';
           data.system_prompt_override =
             parsedSettings.system_prompt_override || false;
+          data.backoff_retry_mode =
+            parsedSettings.backoff_retry_enabled === true
+              ? 'on'
+              : parsedSettings.backoff_retry_enabled === false
+                ? 'off'
+                : 'inherit';
           if (parsedSettings.intent_intercept) {
             const ic = parsedSettings.intent_intercept;
             data.intent_intercept_enabled = ic.enabled || false;
@@ -1033,6 +1040,7 @@ const EditChannelModal = (props) => {
           data.pass_through_body_enabled = false;
           data.system_prompt = '';
           data.system_prompt_override = false;
+          data.backoff_retry_mode = 'inherit';
         }
       } else {
         data.force_format = false;
@@ -1041,6 +1049,7 @@ const EditChannelModal = (props) => {
         data.pass_through_body_enabled = false;
         data.system_prompt = '';
         data.system_prompt_override = false;
+        data.backoff_retry_mode = 'inherit';
       }
 
       if (data.settings) {
@@ -1150,6 +1159,7 @@ const EditChannelModal = (props) => {
         pass_through_body_enabled: data.pass_through_body_enabled,
         system_prompt: data.system_prompt,
         system_prompt_override: data.system_prompt_override || false,
+        backoff_retry_mode: data.backoff_retry_mode || 'inherit',
         intent_intercept_enabled: data.intent_intercept_enabled || false,
         intent_intercept_use_builtin_keywords: data.intent_intercept_use_builtin_keywords !== false,
         intent_intercept_custom_keywords: data.intent_intercept_custom_keywords || [],
@@ -1538,6 +1548,7 @@ const EditChannelModal = (props) => {
       pass_through_body_enabled: false,
       system_prompt: '',
       system_prompt_override: false,
+      backoff_retry_mode: 'inherit',
       intent_intercept_enabled: false,
       intent_intercept_use_builtin_keywords: true,
       intent_intercept_custom_keywords: [],
@@ -1917,6 +1928,12 @@ const EditChannelModal = (props) => {
       system_prompt: localInputs.system_prompt || '',
       system_prompt_override: localInputs.system_prompt_override || false,
     };
+    // 重试退避渠道级覆盖：'inherit' 跟随全局（不写字段），'on'/'off' 强制开关
+    if (localInputs.backoff_retry_mode === 'on') {
+      channelExtraSettings.backoff_retry_enabled = true;
+    } else if (localInputs.backoff_retry_mode === 'off') {
+      channelExtraSettings.backoff_retry_enabled = false;
+    }
     if (localInputs.intent_intercept_enabled) {
       const routes = Array.isArray(localInputs.intent_intercept_routes)
         ? localInputs.intent_intercept_routes
@@ -2069,6 +2086,7 @@ const EditChannelModal = (props) => {
     delete localInputs.pass_through_body_enabled;
     delete localInputs.system_prompt;
     delete localInputs.system_prompt_override;
+    delete localInputs.backoff_retry_mode;
     delete localInputs.intent_intercept_enabled;
     delete localInputs.intent_intercept_use_builtin_keywords;
     delete localInputs.intent_intercept_custom_keywords;
@@ -2768,6 +2786,12 @@ const EditChannelModal = (props) => {
 
                   <Form.TextArea field='system_prompt' label={t('系统提示词')} placeholder={t('输入系统提示词，用户的系统提示词将优先于此设置')} onChange={(value) => handleChannelSettingsChange('system_prompt', value)} autosize showClear extraText={t('用户优先：如果用户在请求中指定了系统提示词，将优先使用用户的设置')} />
                   <Form.Switch field='system_prompt_override' label={t('系统提示词拼接')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('system_prompt_override', value)} extraText={t('如果用户请求中包含系统提示词，则使用此设置拼接到用户的系统提示词前面')} />
+
+                  <Form.Select field='backoff_retry_mode' label={t('重试退避')} onChange={(value) => handleChannelSettingsChange('backoff_retry_mode', value)} extraText={t('重试该渠道前是否等待递增的延迟。跟随全局则使用系统级设置。')} style={{ width: '100%' }}>
+                    <Form.Select.Option value='inherit'>{t('跟随全局设置')}</Form.Select.Option>
+                    <Form.Select.Option value='on'>{t('强制开启')}</Form.Select.Option>
+                    <Form.Select.Option value='off'>{t('强制关闭')}</Form.Select.Option>
+                  </Form.Select>
 
                   {/* 身份意图拦截配置 */}
                   <Form.Switch field='intent_intercept_enabled' label={t('身份意图拦截')} checkedText={t('开')} uncheckedText={t('关')} onChange={(value) => handleChannelSettingsChange('intent_intercept_enabled', value)} extraText={t('当检测到用户询问身份类问题时，自动转发到指定渠道和模型')} />

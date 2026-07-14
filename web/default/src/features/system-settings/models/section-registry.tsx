@@ -72,6 +72,9 @@ const MODELS_SECTIONS = [
       <RoutingReliabilitySection
         defaultValues={{
           RetryTimes: settings.RetryTimes,
+          RetryBackoffEnabled: settings.RetryBackoffEnabled,
+          RetryBackoffBaseMs: settings.RetryBackoffBaseMs,
+          RetryBackoffMaxMs: settings.RetryBackoffMaxMs,
           ChannelDisableThreshold: settings.ChannelDisableThreshold,
           AutomaticDisableChannelEnabled:
             settings.AutomaticDisableChannelEnabled,

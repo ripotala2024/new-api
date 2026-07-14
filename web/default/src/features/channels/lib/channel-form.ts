@@ -192,6 +192,8 @@ export const channelFormSchema = z
     pass_through_body_enabled: z.boolean().optional(),
     system_prompt: z.string().optional(),
     system_prompt_override: z.boolean().optional(),
+    // Retry backoff override: 'inherit' follows the global default, 'on'/'off' force it
+    backoff_retry_mode: z.enum(['inherit', 'on', 'off']).default('inherit'),
     // Intent intercept (stored inside setting JSON as intent_intercept subobject)
     intent_intercept_enabled: z.boolean().default(false),
     intent_intercept_use_builtin_keywords: z.boolean().default(true),
@@ -348,6 +350,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   pass_through_body_enabled: false,
   system_prompt: '',
   system_prompt_override: false,
+  backoff_retry_mode: 'inherit',
   intent_intercept_enabled: false,
   intent_intercept_use_builtin_keywords: true,
   intent_intercept_custom_keywords: [],
@@ -390,6 +393,7 @@ export function transformChannelToFormDefaults(
     pass_through_body_enabled: false,
     system_prompt: '',
     system_prompt_override: false,
+    backoff_retry_mode: 'inherit' as 'inherit' | 'on' | 'off',
     intent_intercept_enabled: false,
     intent_intercept_use_builtin_keywords: true,
     intent_intercept_custom_keywords: [] as string[],
@@ -407,6 +411,12 @@ export function transformChannelToFormDefaults(
         pass_through_body_enabled: parsed.pass_through_body_enabled || false,
         system_prompt: parsed.system_prompt || '',
         system_prompt_override: parsed.system_prompt_override || false,
+        backoff_retry_mode:
+          parsed.backoff_retry_enabled === true
+            ? 'on'
+            : parsed.backoff_retry_enabled === false
+              ? 'off'
+              : 'inherit',
         intent_intercept_enabled: ic.enabled === true,
         intent_intercept_use_builtin_keywords: ic.use_builtin_keywords !== false,
         intent_intercept_custom_keywords: Array.isArray(ic.custom_keywords)
@@ -530,6 +540,14 @@ function buildSettingJSON(formData: ChannelFormValues): string {
     pass_through_body_enabled: formData.pass_through_body_enabled || false,
     system_prompt: formData.system_prompt || '',
     system_prompt_override: formData.system_prompt_override || false,
+  }
+
+  // Only emit backoff_retry_enabled when the channel overrides the global
+  // default; 'inherit' omits the key so the backend falls back to the global.
+  if (formData.backoff_retry_mode === 'on') {
+    settingObj.backoff_retry_enabled = true
+  } else if (formData.backoff_retry_mode === 'off') {
+    settingObj.backoff_retry_enabled = false
   }
 
   if (formData.intent_intercept_enabled) {

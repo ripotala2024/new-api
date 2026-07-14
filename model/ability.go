@@ -105,7 +105,7 @@ func getChannelQuery(group string, model string, retry int) (*gorm.DB, error) {
 	return channelQuery, nil
 }
 
-func GetChannel(group string, model string, retry int, requestPath string) (*Channel, error) {
+func GetChannel(group string, model string, retry int, requestPath string, excludeIds map[int]bool) (*Channel, error) {
 	var abilities []Ability
 
 	var err error = nil
@@ -113,34 +113,43 @@ func GetChannel(group string, model string, retry int, requestPath string) (*Cha
 	if err != nil {
 		return nil, err
 	}
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) || common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		err = channelQuery.Order("weight DESC").Find(&abilities).Error
-	} else {
-		err = channelQuery.Order("weight DESC").Find(&abilities).Error
-	}
+	err = channelQuery.Order("weight DESC").Find(&abilities).Error
 	if err != nil {
 		return nil, err
 	}
 	abilities = filterAbilitiesByRequestPath(abilities, requestPath)
-	channel := Channel{}
-	if len(abilities) > 0 {
-		// Randomly choose one
-		weightSum := uint(0)
+	if len(abilities) == 0 {
+		return nil, nil
+	}
+
+	// Prefer abilities whose channel was not already tried this request. Fall
+	// back to the full set if exclusion empties it, so a retryable request is
+	// never blocked by dedup.
+	candidates := abilities
+	if len(excludeIds) > 0 {
+		filtered := make([]Ability, 0, len(abilities))
 		for _, ability_ := range abilities {
-			weightSum += ability_.Weight + 10
-		}
-		// Randomly choose one
-		weight := common.GetRandomInt(int(weightSum))
-		for _, ability_ := range abilities {
-			weight -= int(ability_.Weight) + 10
-			//log.Printf("weight: %d, ability weight: %d", weight, *ability_.Weight)
-			if weight <= 0 {
-				channel.Id = ability_.ChannelId
-				break
+			if !excludeIds[ability_.ChannelId] {
+				filtered = append(filtered, ability_)
 			}
 		}
-	} else {
-		return nil, nil
+		if len(filtered) > 0 {
+			candidates = filtered
+		}
+	}
+
+	channel := Channel{}
+	weightSum := uint(0)
+	for _, ability_ := range candidates {
+		weightSum += ability_.Weight + 10
+	}
+	weight := common.GetRandomInt(int(weightSum))
+	for _, ability_ := range candidates {
+		weight -= int(ability_.Weight) + 10
+		if weight <= 0 {
+			channel.Id = ability_.ChannelId
+			break
+		}
 	}
 	err = DB.First(&channel, "id = ?", channel.Id).Error
 	return &channel, err

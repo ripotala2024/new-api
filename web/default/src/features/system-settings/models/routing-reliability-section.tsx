@@ -69,6 +69,9 @@ type ChannelTestMode = (typeof channelTestModes)[number]
 const routingReliabilitySchema = z
   .object({
     RetryTimes: z.coerce.number().min(0).max(10),
+    RetryBackoffEnabled: z.boolean(),
+    RetryBackoffBaseMs: z.coerce.number().int().min(1),
+    RetryBackoffMaxMs: z.coerce.number().int().min(1),
     ChannelDisableThreshold: numericString,
     AutomaticDisableChannelEnabled: z.boolean(),
     AutomaticEnableChannelEnabled: z.boolean(),
@@ -110,6 +113,14 @@ const routingReliabilitySchema = z
         )}`,
       })
     }
+
+    if (values.RetryBackoffMaxMs < values.RetryBackoffBaseMs) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['RetryBackoffMaxMs'],
+        message: 'Max backoff must be greater than or equal to base backoff',
+      })
+    }
   })
 
 type RoutingReliabilityFormValues = z.output<typeof routingReliabilitySchema>
@@ -118,6 +129,9 @@ type RoutingReliabilityFormInput = z.input<typeof routingReliabilitySchema>
 type RoutingReliabilitySectionProps = {
   defaultValues: {
     RetryTimes: number
+    RetryBackoffEnabled: boolean
+    RetryBackoffBaseMs: number
+    RetryBackoffMaxMs: number
     ChannelDisableThreshold: string
     AutomaticDisableChannelEnabled: boolean
     AutomaticEnableChannelEnabled: boolean
@@ -136,6 +150,9 @@ function normalizeLineEndings(value: string) {
 
 type NormalizedRoutingReliabilityValues = {
   RetryTimes: number
+  RetryBackoffEnabled: boolean
+  RetryBackoffBaseMs: number
+  RetryBackoffMaxMs: number
   ChannelDisableThreshold: string
   AutomaticDisableChannelEnabled: boolean
   AutomaticEnableChannelEnabled: boolean
@@ -155,6 +172,9 @@ const buildFormDefaults = (
   defaults: RoutingReliabilitySectionProps['defaultValues']
 ): RoutingReliabilityFormInput => ({
   RetryTimes: defaults.RetryTimes ?? 0,
+  RetryBackoffEnabled: defaults.RetryBackoffEnabled ?? false,
+  RetryBackoffBaseMs: defaults.RetryBackoffBaseMs ?? 200,
+  RetryBackoffMaxMs: defaults.RetryBackoffMaxMs ?? 2000,
   ChannelDisableThreshold: defaults.ChannelDisableThreshold ?? '',
   AutomaticDisableChannelEnabled: defaults.AutomaticDisableChannelEnabled,
   AutomaticEnableChannelEnabled: defaults.AutomaticEnableChannelEnabled,
@@ -178,6 +198,9 @@ const normalizeDefaults = (
   defaults: RoutingReliabilitySectionProps['defaultValues']
 ): NormalizedRoutingReliabilityValues => ({
   RetryTimes: defaults.RetryTimes ?? 0,
+  RetryBackoffEnabled: defaults.RetryBackoffEnabled ?? false,
+  RetryBackoffBaseMs: defaults.RetryBackoffBaseMs ?? 200,
+  RetryBackoffMaxMs: defaults.RetryBackoffMaxMs ?? 2000,
   ChannelDisableThreshold: (defaults.ChannelDisableThreshold ?? '').trim(),
   AutomaticDisableChannelEnabled: defaults.AutomaticDisableChannelEnabled,
   AutomaticEnableChannelEnabled: defaults.AutomaticEnableChannelEnabled,
@@ -203,6 +226,9 @@ const normalizeFormValues = (
   values: RoutingReliabilityFormValues
 ): NormalizedRoutingReliabilityValues => ({
   RetryTimes: values.RetryTimes,
+  RetryBackoffEnabled: values.RetryBackoffEnabled,
+  RetryBackoffBaseMs: values.RetryBackoffBaseMs,
+  RetryBackoffMaxMs: values.RetryBackoffMaxMs,
   ChannelDisableThreshold: values.ChannelDisableThreshold.trim(),
   AutomaticDisableChannelEnabled: values.AutomaticDisableChannelEnabled,
   AutomaticEnableChannelEnabled: values.AutomaticEnableChannelEnabled,
@@ -341,6 +367,73 @@ export function RoutingReliabilitySection({
                             {t('Normalized:')} {autoRetryParsed.normalized}
                           </span>
                         )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </div>
+
+            <FormField
+              control={form.control}
+              name='RetryBackoffEnabled'
+              render={({ field }) => (
+                <SettingsSwitchItem>
+                  <SettingsSwitchContent>
+                    <FormLabel>{t('Retry backoff')}</FormLabel>
+                    <FormDescription>
+                      {t(
+                        'Wait an exponentially increasing delay before each retry so retries do not all hit the same upstream jitter window. Individual channels can override this.'
+                      )}
+                    </FormDescription>
+                  </SettingsSwitchContent>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </SettingsSwitchItem>
+              )}
+            />
+
+            <div className='grid min-w-0 gap-6 xl:grid-cols-[minmax(12rem,24rem)_minmax(12rem,24rem)]'>
+              <FormField
+                control={form.control}
+                name='RetryBackoffBaseMs'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Base backoff (ms)')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min='1'
+                        {...safeNumberFieldProps(field)}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t('Delay before the first retry. Doubles each retry.')}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name='RetryBackoffMaxMs'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Max backoff (ms)')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min='1'
+                        {...safeNumberFieldProps(field)}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t('Upper cap on the per-retry wait.')}
                     </FormDescription>
                     <FormMessage />
                   </FormItem>

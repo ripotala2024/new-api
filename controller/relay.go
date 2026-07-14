@@ -200,6 +200,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
 
+retryLoop:
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.RetryIndex = retryParam.GetRetry()
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
@@ -245,6 +246,20 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		if !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry()) {
 			break
+		}
+
+		// Backoff before the next retry so retries do not all land in the same
+		// upstream jitter window. Per-channel Setting overrides the global default.
+		// The wait uses the upcoming retry index (current+1) and is abortable when
+		// the client disconnects.
+		if backoffRetryEnabled(channel) {
+			if wait := operation_setting.NextBackoff(retryParam.GetRetry() + 1); wait > 0 {
+				select {
+				case <-time.After(wait):
+				case <-c.Request.Context().Done():
+					break retryLoop
+				}
+			}
 		}
 	}
 
@@ -326,6 +341,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 	if channel == nil {
 		return nil, types.NewError(fmt.Errorf("分组 %s 下模型 %s 的可用渠道不存在（retry）", selectGroup, info.OriginModelName), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}
+	retryParam.MarkChannelUsed(channel.Id)
 
 	newAPIError := middleware.SetupContextForSelectedChannel(c, channel, info.OriginModelName)
 	if newAPIError != nil {
@@ -364,6 +380,18 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) b
 		return false
 	}
 	return operation_setting.ShouldRetryByStatusCode(code)
+}
+
+// backoffRetryEnabled decides whether to wait before retrying after the given
+// channel failed. A channel may override the global default via its Setting:
+// nil follows the global default, non-nil is an explicit per-channel choice.
+func backoffRetryEnabled(channel *model.Channel) bool {
+	if channel != nil {
+		if override := channel.GetSetting().BackoffRetryEnabled; override != nil {
+			return *override
+		}
+	}
+	return operation_setting.RetryBackoffEnabled
 }
 
 func processChannelError(c *gin.Context, channelError types.ChannelError, err *types.NewAPIError) {
