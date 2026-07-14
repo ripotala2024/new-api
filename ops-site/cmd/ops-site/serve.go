@@ -117,6 +117,8 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 	if err := datasource.Migrate("data", ds, []byte(secret), slog.Default()); err != nil {
 		return shell.Deps{}, nil, fmt.Errorf("datasource migrate: %w", err)
 	}
+	// 迁移后若关联系统表仍为空，灌入内置初始站点种子（外部 OPS_LINKED_SEED 可覆盖）。失败仅记录。
+	datasource.SeedLinked(ds, slog.Default())
 	// 强制从 ds_operate_stations 加载全部运营站点；任一环节失败即硬错误，不回退 yaml。
 	recs, err := ds.ListOperate()
 	if err != nil {

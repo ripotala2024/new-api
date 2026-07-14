@@ -1,0 +1,13 @@
+# 关联系统站点初始种子。仅在 ds_linked_sites 整表为空时灌入（见 seed_linked.go）。
+# 可用 env OPS_LINKED_SEED 指向外部 YAML 覆盖本文件。
+sites:
+  - { name: "NewAPI-灵妙业务站", url: "https://api.lingmiaoai.com",           region: "",      sort: 1 }
+  - { name: "NewAPI-智源业务站", url: "https://zyapi.xmsxb.com",              region: "",      sort: 2 }
+  - { name: "中国主站",          url: "http://39.105.49.169:30000",           region: "北京",    sort: 3 }
+  - { name: "国际主站",          url: "http://47.237.184.87:30000",           region: "弗吉尼亚", sort: 4 }
+  - { name: "中国CCH",           url: "http://39.105.49.169:30023",           region: "北京",    sort: 5 }
+  - { name: "国际CCH",           url: "http://47.237.184.87:30023",           region: "弗吉尼亚", sort: 6 }
+  - { name: "新加坡号池",         url: "http://47.237.184.87:30080/dashboard", region: "新加坡",   sort: 7 }
+  - { name: "新北美号池",         url: "http://43.112.73.243:30080/dashboard", region: "弗吉尼亚", sort: 8 }
+  - { name: "原东京号池<预下线>",  url: "https://kiro.tokyo.lingmiaoai.com",    region: "东京",    sort: 9 }
+  - { name: "原北美号池<预下线>",  url: "https://kiro.us.lingmiaoai.com",       region: "弗吉尼亚", sort: 10 }
