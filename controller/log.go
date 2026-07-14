@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/common/ipregion"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -159,28 +160,29 @@ func GetLogsStat(c *gin.Context) {
 		"success": true,
 		"message": "",
 		"data": gin.H{
-			"quota":         stat.Quota,
-			"rpm":           stat.Rpm,
-			"tpm":           stat.Tpm,
-			"use_time_avg":  stat.UseTimeAvg,
-			"use_time_min":  stat.UseTimeMin,
-			"use_time_max":  stat.UseTimeMax,
-			"frt_avg":       stat.FrtAvg,
-			"frt_min":       stat.FrtMin,
-			"frt_max":       stat.FrtMax,
-			"total":         stat.Total,
-			"success_count": stat.SuccessCount,
-			"failed_count":  stat.FailedCount,
-			"unknown_count": stat.UnknownCount,
-			"error_codes":   stat.ErrorCodes,
-			"use_time_p50":  stat.UseTimeP50,
-			"use_time_p95":  stat.UseTimeP95,
-			"use_time_p99":  stat.UseTimeP99,
-			"frt_p50":       stat.FrtP50,
-			"frt_p95":       stat.FrtP95,
-			"frt_p99":       stat.FrtP99,
-			"use_time_hist": stat.UseTimeHist,
-			"frt_hist":      stat.FrtHist,
+			"quota":              stat.Quota,
+			"rpm":                stat.Rpm,
+			"tpm":                stat.Tpm,
+			"use_time_avg":       stat.UseTimeAvg,
+			"use_time_min":       stat.UseTimeMin,
+			"use_time_max":       stat.UseTimeMax,
+			"frt_avg":            stat.FrtAvg,
+			"frt_min":            stat.FrtMin,
+			"frt_max":            stat.FrtMax,
+			"total":              stat.Total,
+			"success_count":      stat.SuccessCount,
+			"failed_count":       stat.FailedCount,
+			"unknown_count":      stat.UnknownCount,
+			"stream_error_count": stat.StreamErrorCount,
+			"error_codes":        stat.ErrorCodes,
+			"use_time_p50":       stat.UseTimeP50,
+			"use_time_p95":       stat.UseTimeP95,
+			"use_time_p99":       stat.UseTimeP99,
+			"frt_p50":            stat.FrtP50,
+			"frt_p95":            stat.FrtP95,
+			"frt_p99":            stat.FrtP99,
+			"use_time_hist":      stat.UseTimeHist,
+			"frt_hist":           stat.FrtHist,
 		},
 	})
 	return
@@ -206,28 +208,29 @@ func GetLogsSelfStat(c *gin.Context) {
 		"success": true,
 		"message": "",
 		"data": gin.H{
-			"quota":         quotaNum.Quota,
-			"rpm":           quotaNum.Rpm,
-			"tpm":           quotaNum.Tpm,
-			"use_time_avg":  quotaNum.UseTimeAvg,
-			"use_time_min":  quotaNum.UseTimeMin,
-			"use_time_max":  quotaNum.UseTimeMax,
-			"frt_avg":       quotaNum.FrtAvg,
-			"frt_min":       quotaNum.FrtMin,
-			"frt_max":       quotaNum.FrtMax,
-			"total":         quotaNum.Total,
-			"success_count": quotaNum.SuccessCount,
-			"failed_count":  quotaNum.FailedCount,
-			"unknown_count": quotaNum.UnknownCount,
-			"error_codes":   quotaNum.ErrorCodes,
-			"use_time_p50":  quotaNum.UseTimeP50,
-			"use_time_p95":  quotaNum.UseTimeP95,
-			"use_time_p99":  quotaNum.UseTimeP99,
-			"frt_p50":       quotaNum.FrtP50,
-			"frt_p95":       quotaNum.FrtP95,
-			"frt_p99":       quotaNum.FrtP99,
-			"use_time_hist": quotaNum.UseTimeHist,
-			"frt_hist":      quotaNum.FrtHist,
+			"quota":              quotaNum.Quota,
+			"rpm":                quotaNum.Rpm,
+			"tpm":                quotaNum.Tpm,
+			"use_time_avg":       quotaNum.UseTimeAvg,
+			"use_time_min":       quotaNum.UseTimeMin,
+			"use_time_max":       quotaNum.UseTimeMax,
+			"frt_avg":            quotaNum.FrtAvg,
+			"frt_min":            quotaNum.FrtMin,
+			"frt_max":            quotaNum.FrtMax,
+			"total":              quotaNum.Total,
+			"success_count":      quotaNum.SuccessCount,
+			"failed_count":       quotaNum.FailedCount,
+			"unknown_count":      quotaNum.UnknownCount,
+			"stream_error_count": quotaNum.StreamErrorCount,
+			"error_codes":        quotaNum.ErrorCodes,
+			"use_time_p50":       quotaNum.UseTimeP50,
+			"use_time_p95":       quotaNum.UseTimeP95,
+			"use_time_p99":       quotaNum.UseTimeP99,
+			"frt_p50":            quotaNum.FrtP50,
+			"frt_p95":            quotaNum.FrtP95,
+			"frt_p99":            quotaNum.FrtP99,
+			"use_time_hist":      quotaNum.UseTimeHist,
+			"frt_hist":           quotaNum.FrtHist,
 			//"token": tokenNum,
 		},
 	})
@@ -457,4 +460,56 @@ func ExportLogsCSV(c *gin.Context) {
 		}
 		_ = writer.Write(row)
 	}
+}
+
+// fillErrorDetailRegion 就地填充每行的 Region（离线解析，失败降级为空）。
+func fillErrorDetailRegion(rows []model.ErrorDetailRow) {
+	for i := range rows {
+		rows[i].Region = ipregion.Lookup(rows[i].Ip)
+	}
+}
+
+// GetLogsErrorDetail 管理员维度：某错误码/流异常按 IP 分组的明细。
+func GetLogsErrorDetail(c *gin.Context) {
+	code := c.Query("code")
+	if code == "" {
+		common.ApiErrorMsg(c, "缺少错误码参数")
+		return
+	}
+	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
+	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
+	username := c.Query("username")
+	tokenName := c.Query("token_name")
+	modelName := c.Query("model_name")
+	channel, _ := strconv.Atoi(c.Query("channel"))
+	group := c.Query("group")
+	rows, err := model.SumErrorDetailByIP(code, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	fillErrorDetailRegion(rows)
+	common.ApiSuccess(c, rows)
+}
+
+// GetLogsSelfErrorDetail 普通用户维度：强制限定当前用户，忽略 username/channel 入参。
+func GetLogsSelfErrorDetail(c *gin.Context) {
+	code := c.Query("code")
+	if code == "" {
+		common.ApiErrorMsg(c, "缺少错误码参数")
+		return
+	}
+	username := c.GetString("username")
+	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
+	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
+	tokenName := c.Query("token_name")
+	modelName := c.Query("model_name")
+	group := c.Query("group")
+	rows, err := model.SumErrorDetailByIP(code, startTimestamp, endTimestamp, modelName, username, tokenName, 0, group)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	fillErrorDetailRegion(rows)
+	common.ApiSuccess(c, rows)
 }
