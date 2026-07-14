@@ -237,6 +237,44 @@ func TestDisableUpstreamErrorPropagates(t *testing.T) {
 	}
 }
 
+// TestListUnknownStationReturns502 回归：station 未命中注册表时工厂回 nil，
+// List 必须写 502 invalid_station 而非对 nil 上游解引用 panic（对齐 logaggr/tokenaggr）。
+func TestListUnknownStationReturns502(t *testing.T) {
+	// 工厂对任意 station 返回 nil，模拟未知/未配置站点。
+	h := New(func(string) upstream.Upstream { return nil })
+	req := httptest.NewRequest(http.MethodGet, "/f/channel/api/list?station=ghost&window=3h", nil)
+	rec := httptest.NewRecorder()
+
+	h.List(rec, req) // 修复前此处 panic
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("code = %d, want 502", rec.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal body: %v, raw=%s", err, rec.Body.String())
+	}
+	if body["code"] != "invalid_station" || body["station"] != "ghost" {
+		t.Errorf("body = %v, want code=invalid_station station=ghost", body)
+	}
+}
+
+// TestDisableUnknownStationReturns502 回归：禁用/启用路径同样在工厂回 nil 时返 502 不 panic。
+func TestDisableUnknownStationReturns502(t *testing.T) {
+	h := New(func(string) upstream.Upstream { return nil })
+	req := httptest.NewRequest(http.MethodPost, "/f/channel/api/disable?station=ghost", strings.NewReader(`{"id":7}`))
+	rec := httptest.NewRecorder()
+
+	h.Disable(rec, req) // 修复前此处 panic
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("code = %d, want 502", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "invalid_station") {
+		t.Errorf("body should carry invalid_station, got %s", rec.Body.String())
+	}
+}
+
 func (f *fakeUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
 	return upstream.SqlExecStatus{}, nil
 }
