@@ -45,7 +45,7 @@ const LogsPage = () => {
       {/* Main Content */}
       <CardPro
         type='type2'
-        statsArea={<LogsActions {...logsData} />}
+        statsArea={<LogsActions {...logsData} onErrorCodeClick={logsData.openErrorDetailModal} />}
         searchArea={<LogsFilters {...logsData} />}
         paginationArea={createCardProPagination({
           currentPage: logsData.activePage,

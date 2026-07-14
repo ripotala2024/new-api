@@ -58,14 +58,16 @@ const LatencyHistogram = ({ hist, color, title, t }) => {
 };
 
 // 三张详细统计卡：访问次数 / 耗时 / 首字。数据来自 /api/log/stat 扩展字段。
-const LogStatCards = ({ stat, t, fmtSec, fmtFrt }) => {
+const LogStatCards = ({ stat, t, fmtSec, fmtFrt, onErrorCodeClick }) => {
   const total = Number(stat.total) || 0;
   const success = Number(stat.success_count) || 0;
   const failed = Number(stat.failed_count) || 0;
   const unknown = Number(stat.unknown_count) || 0;
+  const streamErrorCount = Number(stat.stream_error_count) || 0;
   const pct = (n) => (total > 0 ? (n / total) * 100 : 0);
   const pctStr = (n) => `${pct(n).toFixed(1)}%`;
   const errorCodes = Array.isArray(stat.error_codes) ? stat.error_codes : [];
+  const clickable = typeof onErrorCodeClick === 'function';
   // 百分位为 0 视为无数据/非 PG 降级，显示占位符。
   const pv = (v, fmt) => (Number(v) > 0 ? fmt(v) : '--');
 
@@ -123,7 +125,7 @@ const LogStatCards = ({ stat, t, fmtSec, fmtFrt }) => {
             </div>
           ))}
         </div>
-        {errorCodes.length > 0 && (
+        {(errorCodes.length > 0 || streamErrorCount > 0) && (
           <div style={{ marginTop: 10, paddingTop: 9, borderTop: '1px dashed var(--semi-color-border)' }}>
             <div style={{ fontSize: 11, color: 'var(--semi-color-text-2)', marginBottom: 6 }}>
               {t('错误码分布')}
@@ -132,15 +134,33 @@ const LogStatCards = ({ stat, t, fmtSec, fmtFrt }) => {
               {errorCodes.map((ec) => (
                 <span
                   key={ec.code}
+                  onClick={clickable ? () => onErrorCodeClick(String(ec.code)) : undefined}
+                  title={clickable ? t('点击查看按 IP 分组的明细') : undefined}
                   style={{
                     fontSize: 12, fontWeight: 600, padding: '3px 8px', borderRadius: 6,
                     background: 'var(--semi-color-danger-light-default)',
                     color: 'var(--semi-color-danger)',
+                    cursor: clickable ? 'pointer' : 'default',
                   }}
                 >
                   {ec.code} × {ec.count}
                 </span>
               ))}
+              {streamErrorCount > 0 && (
+                <span
+                  key='stream_error'
+                  onClick={clickable ? () => onErrorCodeClick('stream_error') : undefined}
+                  title={clickable ? t('点击查看按 IP 分组的明细') : undefined}
+                  style={{
+                    fontSize: 12, fontWeight: 600, padding: '3px 8px', borderRadius: 6,
+                    background: 'var(--semi-color-warning-light-default)',
+                    color: 'var(--semi-color-warning)',
+                    cursor: clickable ? 'pointer' : 'default',
+                  }}
+                >
+                  {t('流异常')} × {streamErrorCount}
+                </span>
+              )}
             </div>
           </div>
         )}
