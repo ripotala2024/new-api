@@ -36,9 +36,8 @@ RUN apt-get update && \
 
 WORKDIR /app
 
-# 二进制 + 号池入口展示配置（运营站点/令牌已迁入 SQLite，经 OPS_SECRET_KEY 加密，不进镜像）
+# 二进制（运营站点/号池入口/令牌均走统一数据源库 ds_operate_stations，经 OPS_SECRET_KEY 加密，不进镜像）
 COPY --from=builder /build/ops-site /app/ops-site
-COPY portal.yaml /app/portal.yaml
 
 # 本地 SQLite 分库目录
 VOLUME ["/app/data"]
