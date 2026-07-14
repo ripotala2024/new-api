@@ -835,17 +835,35 @@ func applyStatScopeFilters(tx *gorm.DB, startTimestamp, endTimestamp int64,
 	return tx, nil
 }
 
+// distinctRequestCountExpr 构建“满足 cond 的日志按 request_id 去重”的计数表达式。
+// 非空 request_id 用 COUNT(DISTINCT ...) 折叠同一请求的多次重试；空 request_id
+// 无法去重（历史/早期失败日志），改为逐条 SUM 计数，避免全部空串被折叠成 1 条。
+// COUNT(DISTINCT CASE...) 与 SUM(CASE...) 在 PG/MySQL/SQLite 三库均通用。
+func distinctRequestCountExpr(cond string) string {
+	return fmt.Sprintf(
+		"(COUNT(DISTINCT CASE WHEN (%s) AND request_id <> '' THEN request_id END) "+
+			"+ COALESCE(SUM(CASE WHEN (%s) AND (request_id = '' OR request_id IS NULL) THEN 1 ELSE 0 END), 0))",
+		cond, cond)
+}
+
 // sumVisitCounts 全量合算访问计数（脱钩 type）：成功=type2 / 失败=type5 / 未知=其余。
 func sumVisitCounts(stat *Stat, startTimestamp, endTimestamp int64,
 	modelName, username, tokenName string, channel int, group string) error {
-	// streamErrorOtherPattern 为编译期常量（无用户输入），直接内联进 SQL，与 sumErrorCodes 风格一致。
+	// total/failed 按 request_id 去重：一次客户端请求可能因重试产生多条 type=5
+	// 日志（甚至重试后成功，同 request_id 兼有 type=2/5），按行计数会放大真实请求数。
+	// request_id 为空的历史/早期失败日志无法去重，逐条计数以免被折叠成 1 条。
+	// success 维持按行计数（一次成功仅落一条 type=2，无重复）；total 仅统计
+	// API 请求（type 2/5），排除充值/管理等非请求日志。
+	// stream_error_count 复用编译期常量 streamErrorOtherPattern，直接内联进 SQL。
+	totalDistinct := distinctRequestCountExpr(fmt.Sprintf("type IN (%d, %d)", LogTypeConsume, LogTypeError))
+	failedDistinct := distinctRequestCountExpr(fmt.Sprintf("type = %d", LogTypeError))
 	q := LOG_DB.Table("logs").Select(fmt.Sprintf(
-		"COUNT(*) total, "+
+		"%s total, "+
 			"COALESCE(SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), 0) success_count, "+
-			"COALESCE(SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), 0) failed_count, "+
+			"%s failed_count, "+
 			"COALESCE(SUM(CASE WHEN type NOT IN (%d, %d) THEN 1 ELSE 0 END), 0) unknown_count, "+
 			"COALESCE(SUM(CASE WHEN type = %d AND other LIKE '%s' THEN 1 ELSE 0 END), 0) stream_error_count",
-		LogTypeConsume, LogTypeError, LogTypeConsume, LogTypeError, LogTypeConsume, streamErrorOtherPattern))
+		totalDistinct, LogTypeConsume, failedDistinct, LogTypeConsume, LogTypeError, LogTypeConsume, streamErrorOtherPattern))
 	q, err := applyStatScopeFilters(q, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
 	if err != nil {
 		return err
@@ -872,8 +890,12 @@ func sumVisitCounts(stat *Stat, startTimestamp, endTimestamp int64,
 func sumErrorCodes(startTimestamp, endTimestamp int64,
 	modelName, username, tokenName string, channel int, group string) ([]ErrorCodeStat, error) {
 	codeExpr := buildStatusCodeExtractExpr()
+	// 已按 type=5 过滤，分组内按 request_id 去重：折叠同一请求的多次重试失败日志，
+	// 空 request_id 逐条计数（与 distinctRequestCountExpr 同口径，cond 恒真即当前分组）。
+	countExpr := "COUNT(DISTINCT CASE WHEN request_id <> '' THEN request_id END) " +
+		"+ COALESCE(SUM(CASE WHEN request_id = '' OR request_id IS NULL THEN 1 ELSE 0 END), 0)"
 	q := LOG_DB.Table("logs").
-		Select(fmt.Sprintf("%s AS code, COUNT(*) AS count", codeExpr)).
+		Select(fmt.Sprintf("%s AS code, %s AS count", codeExpr, countExpr)).
 		Where("type = ?", LogTypeError)
 	q, err := applyStatScopeFilters(q, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
 	if err != nil {
