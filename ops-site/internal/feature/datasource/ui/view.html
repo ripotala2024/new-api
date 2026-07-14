@@ -8,11 +8,6 @@
 <style>
 /* 主区占满，iframe 铺满可用高度 */
 .ops-main.portal-view{padding:0;display:flex;flex-direction:column;height:calc(100vh - var(--topbar-h,56px));min-height:0;}
-.pv-bar{display:flex;align-items:center;gap:10px;padding:8px 14px;border-bottom:1px solid var(--border);background:#fff;font-size:13px;color:#475569;flex:0 0 auto;}
-.pv-bar .pv-name{font-weight:600;color:#111827;}
-.pv-bar .pv-hint{margin-left:auto;color:#94a3b8;}
-.pv-bar a.pv-open{color:var(--accent);text-decoration:none;font-weight:500;}
-.pv-bar a.pv-open:hover{text-decoration:underline;}
 .pv-frame-wrap{position:relative;flex:1 1 auto;min-height:0;background:#f8fafc;}
 .pv-frame-wrap iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff;}
 /* 失败/空态浮层 */
@@ -24,10 +19,6 @@
 </head>
 <body class="ops-shell">
 <main class="ops-main portal-view">
-  <div class="pv-bar">
-    <span class="pv-name" id="pv-name">加载中…</span>
-    <span class="pv-hint">加载异常？<a class="pv-open" id="pv-open-bar" href="#" target="_blank" rel="noopener">在新窗口打开</a></span>
-  </div>
   <div class="pv-frame-wrap">
     <iframe id="pv-frame" referrerpolicy="no-referrer"></iframe>
     <div class="pv-overlay" id="pv-overlay">
@@ -44,13 +35,23 @@
   var id = new URLSearchParams(location.search).get("id") || "";
   window.OPS_ACTIVE = id ? "datasource:" + id : "datasource";
 
+  // isProxyable：http 协议且 host 是 IP（IPv4 或含冒号的 IPv6）→ 走服务端反代。
+  // 与后端 isProxyableIPHTTP 等价，前端判定仅决定 iframe 指向，后端会二次校验。
+  function isProxyable(raw) {
+    try {
+      var u = new URL(raw);
+      if (u.protocol !== "http:") return false;
+      var host = u.hostname; // 已去端口；IPv6 去掉方括号
+      var ipv4 = /^\d{1,3}(\.\d{1,3}){3}$/;
+      return ipv4.test(host) || host.indexOf(":") >= 0;
+    } catch (_) { return false; }
+  }
+
   var frame = document.getElementById("pv-frame");
   var overlay = document.getElementById("pv-overlay");
   var ovTitle = document.getElementById("pv-ov-title");
   var ovDesc = document.getElementById("pv-ov-desc");
   var ovOpen = document.getElementById("pv-ov-open");
-  var nameEl = document.getElementById("pv-name");
-  var openBar = document.getElementById("pv-open-bar");
 
   function showOverlay(title, desc, url) {
     ovTitle.textContent = title;
@@ -65,8 +66,7 @@
   }
 
   if (!id) {
-    nameEl.textContent = "未指定站点";
-    showOverlay("站点不存在或已删除", "缺少站点 id，请从侧栏「入口」重新选择站点。", "");
+    showOverlay("站点不存在或已删除", "缺少站点 id，请从侧栏「关联系统」重新选择站点。", "");
     return;
   }
 
@@ -79,14 +79,16 @@
     .then(function (data) {
       var site = (data.sites || []).filter(function (s) { return String(s.id) === String(id); })[0];
       if (!site) {
-        nameEl.textContent = "站点不存在";
-        showOverlay("站点不存在或已删除", "该站点可能已被删除，请从侧栏「入口」重新选择。", "");
+        showOverlay("站点不存在或已删除", "该站点可能已被删除，请从侧栏「关联系统」重新选择。", "");
         return;
       }
-      var title = (site.icon ? site.icon + " " : "") + site.name;
-      nameEl.textContent = title;
       document.title = site.name + " · ops-site";
-      openBar.href = site.url;
+
+      // http + IP 站点走服务端反代（避免 https 页面内嵌 http 的混合内容拦截）；
+      // https 或域名站点仍直接内嵌原 URL。
+      var src = isProxyable(site.url)
+        ? "/f/datasource/proxy/" + encodeURIComponent(id) + "/"
+        : site.url;
 
       // 超时探测：8s 内未 onload 视为可能被拒，弹兜底浮层（不移除 iframe）。
       var loaded = false;
@@ -97,10 +99,9 @@
         loaded = true;
         clearTimeout(timer);
       });
-      frame.src = site.url;
+      frame.src = src;
     })
     .catch(function (e) {
-      nameEl.textContent = "加载失败";
       showOverlay("站点服务暂不可用", (e && e.message) ? String(e.message) : "无法获取站点信息。", "");
     });
 })();

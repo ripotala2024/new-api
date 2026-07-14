@@ -33,6 +33,20 @@ func (s *Store) ListLinked() ([]LinkedSite, error) {
 	return out, rows.Err()
 }
 
+// GetLinked 按 id 取单个关联系统书签。found=false 表示不存在（非错误）。
+func (s *Store) GetLinked(id int64) (LinkedSite, bool, error) {
+	var r LinkedSite
+	err := s.db.QueryRow(`SELECT id,name,url,icon,region,sort FROM ds_linked_sites WHERE id=?`, id).
+		Scan(&r.ID, &r.Name, &r.URL, &r.Icon, &r.Region, &r.Sort)
+	if err == sql.ErrNoRows {
+		return LinkedSite{}, false, nil
+	}
+	if err != nil {
+		return LinkedSite{}, false, err
+	}
+	return r, true, nil
+}
+
 // CreateLinked 插入新关联系统书签，返回自增 id。
 func (s *Store) CreateLinked(site LinkedSite) (int64, error) {
 	res, err := s.db.Exec(`INSERT INTO ds_linked_sites (name,url,icon,region,sort,updated_at) VALUES (?,?,?,?,?,?)`,

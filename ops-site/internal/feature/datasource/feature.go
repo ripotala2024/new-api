@@ -37,6 +37,7 @@ func (f *Feature) Title() string { return "数据源设置" }
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	var oh *operateHandler
 	var lh *linkedHandler
+	var ph *linkedProxyHandler
 	var uh *upstreamHandler
 	var mh *monitorHandler
 	db := deps.LocalDB(NS)
@@ -50,6 +51,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		} else {
 			oh = newOperateHandler(store, deps.Stations, &http.Client{Timeout: 15 * time.Second})
 			lh = newLinkedHandler(store)
+			ph = newLinkedProxyHandler(store, deps.Logger)
 			uh = newUpstreamHandler(store, QueryBalance)
 			mh = newMonitorHandler(store)
 			if err := store.BackfillMonitorConfig(context.Background()); err != nil && deps.Logger != nil {
@@ -59,12 +61,14 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		}
 	}
 	f.mountUI(r)
-	if oh == nil || lh == nil || uh == nil || mh == nil {
+	if oh == nil || lh == nil || ph == nil || uh == nil || mh == nil {
 		r.Handle(http.MethodGet, "/api/operate/stations", unavailable)
 		r.Handle(http.MethodGet, "/api/linked/sites", unavailable)
 		r.Handle(http.MethodGet, "/api/upstream/targets", unavailable)
+		mountLinkedProxyRoutes(r, unavailable)
 		return
 	}
+	mountLinkedProxyRoutes(r, ph.Serve)
 	r.Handle(http.MethodGet, "/api/operate/stations", oh.List)
 	r.Handle(http.MethodPost, "/api/operate/stations", oh.Upsert)
 	r.Handle(http.MethodDelete, "/api/operate/stations", oh.Delete)
@@ -96,6 +100,18 @@ func (f *Feature) wireJobs(uh *upstreamHandler, store *datasourcestore.Store, de
 	f.jobList = []jobs.Job{
 		{Name: "balance.poll", Interval: pollInterval, Run: func(ctx context.Context) error { return poll.runOnce(ctx) }},
 		{Name: "balance.daily", Interval: dailyInterval, Run: func(ctx context.Context) error { return daily.runOnce(ctx) }},
+	}
+}
+
+// mountLinkedProxyRoutes 为 /proxy/{id}/{path...} 挂载各 HTTP 方法，全部指向同一 handler。
+// {path...} 尾段通配（Go 1.22+）可匹配空串，故 /proxy/{id}/ 亦命中。
+func mountLinkedProxyRoutes(r shell.Router, h http.HandlerFunc) {
+	methods := []string{
+		http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete,
+		http.MethodPatch, http.MethodHead, http.MethodOptions,
+	}
+	for _, m := range methods {
+		r.Handle(m, "/proxy/{id}/{path...}", h)
 	}
 }
 

@@ -141,9 +141,11 @@
 
     // 从分组里找当前页标题；关联站点子项优先命中。
     let title = "运管平台";
+    // 当前若为关联站点承载页，记住其外链，供顶栏渲染「在新窗口打开」按钮。
+    let activeSiteURL = "";
     if (activeSiteId) {
       const st = portalSites.find((s) => String(s.id) === activeSiteId);
-      if (st) title = st.name;
+      if (st) { title = st.name; activeSiteURL = st.url || ""; }
     }
     if (title === "运管平台") {
       for (const g of groups) {
@@ -196,10 +198,16 @@
       `</aside>`
     );
 
+    const openBtnHTML = activeSiteURL
+      ? `<a class="ops-topbar-open" href="${escapeHTML(activeSiteURL)}" target="_blank" rel="noopener">在新窗口打开</a>`
+      : "";
+    const refreshBtnHTML = activeSiteURL
+      ? `<button class="ops-topbar-refresh" id="ops-refresh-btn" type="button" title="刷新当前站点">⟳</button>`
+      : "";
     const topbar = el(
       `<header class="ops-topbar">` +
         `<div class="ops-topbar-title">${escapeHTML(title)}</div>` +
-        `<div class="ops-topbar-right"><span id="ops-clock"></span>` +
+        `<div class="ops-topbar-right">${refreshBtnHTML}${openBtnHTML}<span id="ops-clock"></span>` +
         `<div class="ops-avatar">OP</div></div>` +
       `</header>`
     );
@@ -219,6 +227,16 @@
       logoutBtn.addEventListener("click", () => {
         fetch("/logout", { method: "POST", credentials: "same-origin", redirect: "manual" })
           .finally(() => window.location.assign("/login"));
+      });
+    }
+
+    const refreshBtn = document.getElementById("ops-refresh-btn");
+    if (refreshBtn && activeSiteURL) {
+      refreshBtn.addEventListener("click", () => {
+        const iframe = document.querySelector("iframe");
+        if (iframe) {
+          iframe.src = iframe.src; // 重新加载 iframe
+        }
       });
     }
   }
