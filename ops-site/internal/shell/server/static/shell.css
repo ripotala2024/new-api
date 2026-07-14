@@ -47,6 +47,10 @@ body {
 .ops-topbar { position: fixed; top: 0; left: var(--sidebar-w); right: 0; height: var(--topbar-h); background: var(--surface); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 0 24px; z-index: 99; }
 .ops-topbar-title { font-size: 16px; font-weight: 600; color: var(--fg-strong); }
 .ops-topbar-right { display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--fg-muted); }
+.ops-topbar-open { display: inline-flex; align-items: center; padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; color: var(--accent); text-decoration: none; font-weight: 500; background: var(--surface); }
+.ops-topbar-open:hover { border-color: var(--accent); background: rgba(37, 99, 235, .06); }
+.ops-topbar-refresh { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 1px solid var(--border); border-radius: 6px; color: var(--fg); background: var(--surface); cursor: pointer; font-size: 18px; padding: 0; }
+.ops-topbar-refresh:hover { border-color: var(--accent); background: rgba(37, 99, 235, .06); color: var(--accent); }
 .ops-avatar { width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, #2563eb, #7c3aed); display: flex; align-items: center; justify-content: center; color: #fff; font-size: 13px; font-weight: 600; }
 .ops-main { margin-left: var(--sidebar-w); margin-top: var(--topbar-h); padding: 24px; width: calc(100% - var(--sidebar-w)); min-height: calc(100vh - var(--topbar-h)); }
 
