@@ -175,3 +175,60 @@ func TestSumUsedQuota_StreamErrorCount(t *testing.T) {
 	assert.Equal(t, 4, stat.SuccessCount, "流异常仍计入成功=type2 共4条")
 	assert.Equal(t, 1, stat.FailedCount, "失败=type5")
 }
+
+// TestSumErrorDetailByIP_ByStatusCode 普通错误码：按 IP 分组，错误=该码 type5，成功=该IP全部 type2。
+func TestSumErrorDetailByIP_ByStatusCode(t *testing.T) {
+	setupLogTestDB(t)
+	logs := []*Log{
+		{UserId: 1, Type: LogTypeError, Ip: "1.1.1.1", Other: buildStatusOther(t, 500)},
+		{UserId: 1, Type: LogTypeError, Ip: "1.1.1.1", Other: buildStatusOther(t, 500)},
+		{UserId: 1, Type: LogTypeConsume, Ip: "1.1.1.1"},
+		{UserId: 1, Type: LogTypeError, Ip: "2.2.2.2", Other: buildStatusOther(t, 500)},
+		{UserId: 1, Type: LogTypeError, Ip: "2.2.2.2", Other: buildStatusOther(t, 503)}, // 别的码不计入 500
+		{UserId: 1, Type: LogTypeConsume, Ip: "2.2.2.2"},
+		{UserId: 1, Type: LogTypeConsume, Ip: "2.2.2.2"},
+	}
+	for _, l := range logs {
+		require.NoError(t, createLog(l))
+	}
+
+	rows, err := SumErrorDetailByIP("500", 0, 0, "", "", "", 0, "")
+	require.NoError(t, err)
+	require.Len(t, rows, 2, "两个 IP 命中 500")
+	assert.Equal(t, "1.1.1.1", rows[0].Ip, "错误多的排前面")
+	assert.Equal(t, 2, rows[0].ErrorCount)
+	assert.Equal(t, 1, rows[0].SuccessCount)
+	assert.Equal(t, "2.2.2.2", rows[1].Ip)
+	assert.Equal(t, 1, rows[1].ErrorCount, "只数 500，不含 503")
+	assert.Equal(t, 2, rows[1].SuccessCount)
+}
+
+// TestSumErrorDetailByIP_StreamError 流异常：错误=该IP type2且stream_status=error，成功=该IP全部type2。
+func TestSumErrorDetailByIP_StreamError(t *testing.T) {
+	setupLogTestDB(t)
+	serr := common.MapToJsonStr(map[string]interface{}{"stream_status": map[string]interface{}{"status": "error"}})
+	logs := []*Log{
+		{UserId: 1, Type: LogTypeConsume, Ip: "1.1.1.1", IsStream: true, Other: serr},
+		{UserId: 1, Type: LogTypeConsume, Ip: "1.1.1.1"},
+		{UserId: 1, Type: LogTypeError, Ip: "1.1.1.1", Other: buildStatusOther(t, 500)}, // 非流异常不计
+	}
+	for _, l := range logs {
+		require.NoError(t, createLog(l))
+	}
+	rows, err := SumErrorDetailByIP("stream_error", 0, 0, "", "", "", 0, "")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, 1, rows[0].ErrorCount, "1条流异常")
+	assert.Equal(t, 2, rows[0].SuccessCount, "该IP全部type2=2条")
+}
+
+// TestSumErrorDetailByIP_EmptyIP 空 IP 归为一行，不报错。
+func TestSumErrorDetailByIP_EmptyIP(t *testing.T) {
+	setupLogTestDB(t)
+	require.NoError(t, createLog(&Log{UserId: 1, Type: LogTypeError, Ip: "", Other: buildStatusOther(t, 500)}))
+	rows, err := SumErrorDetailByIP("500", 0, 0, "", "", "", 0, "")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "", rows[0].Ip)
+	assert.Equal(t, 1, rows[0].ErrorCount)
+}
