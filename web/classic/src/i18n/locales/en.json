@@ -4014,6 +4014,13 @@
     "其它": "Other",
     "耗时分布": "Duration Distribution",
     "首字时间分布": "First Token Distribution",
-    "样本": "Samples"
+    "样本": "Samples",
+    "错误码明细": "Error Code Detail",
+    "归属地": "Region",
+    "错误数": "Errors",
+    "成功数": "Success",
+    "错误码": "Error code",
+    "按 IP 分组，取错误数最多的前 50 项": "Grouped by IP, top 50 by error count",
+    "点击查看按 IP 分组的明细": "Click to view detail grouped by IP"
   }
 }
