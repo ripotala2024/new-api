@@ -41,7 +41,10 @@ type channelCount struct {
 // 官方 GET /api/log/?type=5（ErrorLogList）按渠道计错误数，成功数/错误率标记为未知(-1)。
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	station := r.URL.Query().Get("station")
-	up := h.upstream(station)
+	up := h.resolveUpstream(w, station)
+	if up == nil {
+		return
+	}
 	ctx := r.Context()
 
 	// 1) 渠道列表（官方 REST API）
@@ -200,6 +203,21 @@ func writeUpstreamErr(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 }
 
+// resolveUpstream 按 station 取上游客户端；station 无效（工厂返回 nil）时写 502 并返回 nil。
+// 调用方必须在返回 nil 时立即 return，避免对 nil 上游解引用导致 panic。
+func (h *Handler) resolveUpstream(w http.ResponseWriter, station string) upstream.Upstream {
+	up := h.upstream(station)
+	if up == nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			"error":   "station not found or not configured",
+			"code":    "invalid_station",
+			"station": station,
+		})
+		return nil
+	}
+	return up
+}
+
 // idReq 是禁用/恢复请求体。
 type idReq struct {
 	ID int `json:"id"`
@@ -222,7 +240,10 @@ func (h *Handler) setStatus(w http.ResponseWriter, r *http.Request, enable bool)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
 		return
 	}
-	up := h.upstream(r.URL.Query().Get("station"))
+	up := h.resolveUpstream(w, r.URL.Query().Get("station"))
+	if up == nil {
+		return
+	}
 	var err error
 	if enable {
 		err = up.EnableChannel(r.Context(), body.ID)

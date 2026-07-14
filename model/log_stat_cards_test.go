@@ -34,9 +34,11 @@ func TestSumUsedQuota_VisitCounts(t *testing.T) {
 	}
 
 	// 传消费类型，计数仍应全量合算。
+	// total 仅统计 API 请求（type 2/5，按 request_id 去重；此处 request_id 均为空，逐条计数），
+	// 排除充值/管理等非请求日志（如 topup），故为 3 成功 + 2 失败 = 5，不含 topup 那条。
 	stat, err := SumUsedQuota(LogTypeConsume, 0, 0, "", "", "", 0, "", "")
 	require.NoError(t, err)
-	assert.Equal(t, 6, stat.Total, "总数=全部行")
+	assert.Equal(t, 5, stat.Total, "总数=API请求(type2/5)，排除topup")
 	assert.Equal(t, 3, stat.SuccessCount, "成功=type2")
 	assert.Equal(t, 2, stat.FailedCount, "失败=type5")
 	assert.Equal(t, 1, stat.UnknownCount, "未知=其余")
@@ -44,7 +46,7 @@ func TestSumUsedQuota_VisitCounts(t *testing.T) {
 	// 传错误类型，计数口径不变（脱钩 type）。
 	stat2, err := SumUsedQuota(LogTypeError, 0, 0, "", "", "", 0, "", "")
 	require.NoError(t, err)
-	assert.Equal(t, 6, stat2.Total)
+	assert.Equal(t, 5, stat2.Total)
 	assert.Equal(t, 3, stat2.SuccessCount)
 	assert.Equal(t, 2, stat2.FailedCount)
 	assert.Equal(t, 1, stat2.UnknownCount)
