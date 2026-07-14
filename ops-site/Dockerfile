@@ -36,15 +36,15 @@ RUN apt-get update && \
 
 WORKDIR /app
 
-# 二进制 + 主站注册表（SK 真值经环境变量注入，不进镜像）
+# 二进制 + 号池入口展示配置（运营站点/令牌已迁入 SQLite，经 OPS_SECRET_KEY 加密，不进镜像）
 COPY --from=builder /build/ops-site /app/ops-site
-COPY stations.yaml /app/stations.yaml
+COPY portal.yaml /app/portal.yaml
 
 # 本地 SQLite 分库目录
 VOLUME ["/app/data"]
 
 EXPOSE 3002
 
-# 默认启动 serve；--env 缺省读进程环境变量
+# 默认启动 serve；--env 缺省读进程环境变量，运营站点从 /app/data 下 SQLite 加载
 ENTRYPOINT ["/app/ops-site"]
-CMD ["serve", "--stations", "/app/stations.yaml"]
+CMD ["serve"]
