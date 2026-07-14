@@ -146,3 +146,32 @@ func TestToInt(t *testing.T) {
 	assert.Equal(t, 5, toInt("5"))
 	assert.Equal(t, 0, toInt(nil))
 }
+
+// TestSumUsedQuota_StreamErrorCount 验证流异常计数：仅 type=2 且 Other.stream_status.status=error，
+// 不影响成功/失败归类（流异常本身计入 success）。
+func TestSumUsedQuota_StreamErrorCount(t *testing.T) {
+	setupLogTestDB(t)
+
+	streamErrOther := common.MapToJsonStr(map[string]interface{}{
+		"stream_status": map[string]interface{}{"status": "error"},
+	})
+	streamOKOther := common.MapToJsonStr(map[string]interface{}{
+		"stream_status": map[string]interface{}{"status": "ok"},
+	})
+	logs := []*Log{
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamErrOther},
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamErrOther},
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamOKOther},
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m"},
+		{UserId: 1, Type: LogTypeError, ModelName: "m", Other: buildStatusOther(t, 500)},
+	}
+	for _, l := range logs {
+		require.NoError(t, createLog(l))
+	}
+
+	stat, err := SumUsedQuota(LogTypeConsume, 0, 0, "", "", "", 0, "", "")
+	require.NoError(t, err)
+	assert.Equal(t, 2, stat.StreamErrorCount, "只数流异常那两条")
+	assert.Equal(t, 4, stat.SuccessCount, "流异常仍计入成功=type2 共4条")
+	assert.Equal(t, 1, stat.FailedCount, "失败=type5")
+}
