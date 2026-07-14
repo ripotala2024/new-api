@@ -52,10 +52,18 @@ func buildRankingCacheExprs() (cacheExpr, cacheCreationExpr string) {
 func buildRankingSQL(scope string, whereClause string, timeFilter string) (string, error) {
 	cacheExpr, cacheCreationExpr := buildRankingCacheExprs()
 
-	// 修正后的 error_count：只计入最终失败（排除重试成功的中间错误）
-	errorCountExpr := `COALESCE(SUM(CASE WHEN l.type = 5
-		AND (l.request_id = '' OR sr.request_id IS NULL)
-		THEN 1 ELSE 0 END), 0)`
+	// error_count（错误率分子）：只计入最终失败，且按 request_id 去重。
+	// 一次客户端请求因重试会产生多条 type=5 日志，按行计数会放大失败数。
+	// 排除重试后成功的请求（sr.request_id IS NOT NULL），非空 request_id 用
+	// COUNT(DISTINCT) 折叠重试，空 request_id（历史/早期失败日志）逐条计数。
+	errorCountExpr := `(COUNT(DISTINCT CASE WHEN l.type = 5 AND l.request_id <> '' AND sr.request_id IS NULL
+		THEN l.request_id END)
+		+ COALESCE(SUM(CASE WHEN l.type = 5 AND l.request_id = '' THEN 1 ELSE 0 END), 0))`
+
+	// request_count（错误率分母）：按 request_id 去重的真实请求数，与 error_count
+	// 同口径，使错误率=失败请求占比。范围已由 WHERE 限定为 type IN (2,5)。
+	requestCountExpr := `(COUNT(DISTINCT CASE WHEN l.request_id <> '' THEN l.request_id END)
+		+ COALESCE(SUM(CASE WHEN l.request_id = '' OR l.request_id IS NULL THEN 1 ELSE 0 END), 0))`
 
 	// 公共聚合列
 	commonAgg := fmt.Sprintf(`
@@ -64,12 +72,13 @@ func buildRankingSQL(scope string, whereClause string, timeFilter string) (strin
 		COALESCE(SUM(l.completion_tokens), 0) AS completion_tokens,
 		%s AS cache_tokens,
 		%s AS cache_creation_tokens,
-		COUNT(*) AS request_count,
+		%s AS request_count,
 		%s AS error_count,
 		COALESCE(AVG(l.use_time), 0) AS avg_use_time`,
 		// cache 表达式中的列名需要加 l. 前缀
 		strings.Replace(cacheExpr, "other", "l.other", -1),
 		strings.Replace(cacheCreationExpr, "other", "l.other", -1),
+		requestCountExpr,
 		errorCountExpr)
 
 	// 错误细分列（所有维度通用）
