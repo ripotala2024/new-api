@@ -1,4 +1,0 @@
-sites:
-  - { name: 国内总站, url: https://cn.main.internal }
-  - { name: 国外总站, url: https://us.main.internal }
-  - { name: 监控面板, url: https://grafana.internal }
