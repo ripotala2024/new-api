@@ -219,6 +219,10 @@ export const useLogsData = () => {
     useState(null);
   const [showParamOverrideModal, setShowParamOverrideModal] = useState(false);
   const [paramOverrideTarget, setParamOverrideTarget] = useState(null);
+  const [showErrorDetailModal, setShowErrorDetailModal] = useState(false);
+  const [errorDetailCode, setErrorDetailCode] = useState(null);
+  const [errorDetailRows, setErrorDetailRows] = useState([]);
+  const [errorDetailLoading, setErrorDetailLoading] = useState(false);
 
   // Initialize default column visibility
   const initDefaultColumns = () => {
@@ -345,6 +349,46 @@ export const useLogsData = () => {
       setStat(data);
     } else {
       showError(message);
+    }
+  };
+
+  // 打开错误码明细弹窗：按当前筛选条件加载某错误码（或 'stream_error'）按 IP 分组的明细。
+  const openErrorDetailModal = async (code) => {
+    setErrorDetailCode(code);
+    setErrorDetailRows([]);
+    setShowErrorDetailModal(true);
+    setErrorDetailLoading(true);
+    try {
+      const {
+        username,
+        token_name,
+        model_name,
+        start_timestamp,
+        end_timestamp,
+        channel,
+        group,
+      } = getFormValues();
+      const localStart = Date.parse(start_timestamp) / 1000;
+      const localEnd = Date.parse(end_timestamp) / 1000;
+      const base = isAdminUser
+        ? '/api/log/stat/error_detail'
+        : '/api/log/self/stat/error_detail';
+      let url = `${base}?code=${encodeURIComponent(code)}&token_name=${token_name}&model_name=${model_name}&start_timestamp=${localStart}&end_timestamp=${localEnd}&group=${group}`;
+      if (isAdminUser) {
+        url += `&username=${username}&channel=${channel}`;
+      }
+      url = encodeURI(url);
+      const res = await API.get(url);
+      const { success, message, data } = res.data;
+      if (success) {
+        setErrorDetailRows(Array.isArray(data) ? data : []);
+      } else {
+        showError(message);
+      }
+    } catch (e) {
+      showError(e.message);
+    } finally {
+      setErrorDetailLoading(false);
     }
   };
 
@@ -964,6 +1008,11 @@ export const useLogsData = () => {
     showParamOverrideModal,
     setShowParamOverrideModal,
     paramOverrideTarget,
+    showErrorDetailModal,
+    setShowErrorDetailModal,
+    errorDetailCode,
+    errorDetailRows,
+    errorDetailLoading,
 
     // Functions
     loadLogs,
@@ -976,6 +1025,7 @@ export const useLogsData = () => {
     hasExpandableRows,
     setLogType,
     openParamOverrideModal,
+    openErrorDetailModal,
     exportLoading,
     onExportCSV: handleExportCSV,
 

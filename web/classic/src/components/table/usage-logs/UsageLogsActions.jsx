@@ -31,6 +31,7 @@ const LogsActions = ({
   showStat,
   compactMode,
   setCompactMode,
+  onErrorCodeClick,
   t,
 }) => {
   const showSkeleton = useMinimumLoadingTime(loadingStat);
@@ -136,7 +137,7 @@ const LogsActions = ({
     </div>
 
     {showCards && !needSkeleton && (
-      <LogStatCards stat={stat} t={t} fmtSec={fmtSec} fmtFrt={fmtFrt} />
+      <LogStatCards stat={stat} t={t} fmtSec={fmtSec} fmtFrt={fmtFrt} onErrorCodeClick={onErrorCodeClick} />
     )}
    </div>
   );

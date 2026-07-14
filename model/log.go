@@ -736,6 +736,8 @@ type Stat struct {
 	SuccessCount int `json:"success_count"`
 	FailedCount  int `json:"failed_count"`
 	UnknownCount int `json:"unknown_count"`
+	// 流异常计数：type=2 且 Other.stream_status.status=error（算成功、只计数，不并入 error_codes）。
+	StreamErrorCount int `json:"stream_error_count"`
 	// 错误码分布：仅错误日志(type=5)，按 Other.status_code 分组计数、降序，取前 N。
 	// gorm:"-" 使标量聚合查询 Scan(&stat) 时忽略此切片字段，单独通过 sumErrorCodes 填充。
 	ErrorCodes []ErrorCodeStat `json:"error_codes" gorm:"-"`
@@ -836,21 +838,24 @@ func applyStatScopeFilters(tx *gorm.DB, startTimestamp, endTimestamp int64,
 // sumVisitCounts 全量合算访问计数（脱钩 type）：成功=type2 / 失败=type5 / 未知=其余。
 func sumVisitCounts(stat *Stat, startTimestamp, endTimestamp int64,
 	modelName, username, tokenName string, channel int, group string) error {
+	// streamErrorOtherPattern 为编译期常量（无用户输入），直接内联进 SQL，与 sumErrorCodes 风格一致。
 	q := LOG_DB.Table("logs").Select(fmt.Sprintf(
 		"COUNT(*) total, "+
 			"COALESCE(SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), 0) success_count, "+
 			"COALESCE(SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), 0) failed_count, "+
-			"COALESCE(SUM(CASE WHEN type NOT IN (%d, %d) THEN 1 ELSE 0 END), 0) unknown_count",
-		LogTypeConsume, LogTypeError, LogTypeConsume, LogTypeError))
+			"COALESCE(SUM(CASE WHEN type NOT IN (%d, %d) THEN 1 ELSE 0 END), 0) unknown_count, "+
+			"COALESCE(SUM(CASE WHEN type = %d AND other LIKE '%s' THEN 1 ELSE 0 END), 0) stream_error_count",
+		LogTypeConsume, LogTypeError, LogTypeConsume, LogTypeError, LogTypeConsume, streamErrorOtherPattern))
 	q, err := applyStatScopeFilters(q, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
 	if err != nil {
 		return err
 	}
 	var row struct {
-		Total        int
-		SuccessCount int
-		FailedCount  int
-		UnknownCount int
+		Total            int
+		SuccessCount     int
+		FailedCount      int
+		UnknownCount     int
+		StreamErrorCount int
 	}
 	if err := q.Scan(&row).Error; err != nil {
 		return err
@@ -859,6 +864,7 @@ func sumVisitCounts(stat *Stat, startTimestamp, endTimestamp int64,
 	stat.SuccessCount = row.SuccessCount
 	stat.FailedCount = row.FailedCount
 	stat.UnknownCount = row.UnknownCount
+	stat.StreamErrorCount = row.StreamErrorCount
 	return nil
 }
 
@@ -876,6 +882,51 @@ func sumErrorCodes(startTimestamp, endTimestamp int64,
 	// PG 不允许 HAVING 引用 SELECT 别名，需用完整表达式。
 	q = q.Group(codeExpr).Having(codeExpr + " IS NOT NULL").Order("count DESC").Limit(errorCodeTopN)
 	var rows []ErrorCodeStat
+	if err := q.Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// ErrorDetailRow 错误码明细弹窗按 IP 分组的一行。Region 由 controller 层用 ipregion 填充。
+type ErrorDetailRow struct {
+	Ip           string `json:"ip"`
+	ErrorCount   int    `json:"error_count"`
+	SuccessCount int    `json:"success_count"`
+	Region       string `json:"region"`
+}
+
+// errorDetailTopN 明细弹窗最多返回的 IP 行数。
+const errorDetailTopN = 50
+
+// SumErrorDetailByIP 按 IP 分组统计某错误码（或流异常）的错误数与该 IP 全部 type=2 成功数，
+// 按错误数降序取前 N。code 为十进制错误码字符串，或特殊值 "stream_error"。
+func SumErrorDetailByIP(code string, startTimestamp, endTimestamp int64,
+	modelName, username, tokenName string, channel int, group string) ([]ErrorDetailRow, error) {
+	// errCond 只由编译期常量与整数拼接，无用户输入，内联进 SQL（与 sumErrorCodes 风格一致）。
+	var errCond string
+	if code == "stream_error" {
+		errCond = fmt.Sprintf("(type = %d AND other LIKE '%s')", LogTypeConsume, streamErrorOtherPattern)
+	} else {
+		codeInt, err := strconv.Atoi(code)
+		if err != nil {
+			return nil, errors.New("invalid error code")
+		}
+		errCond = fmt.Sprintf("(type = %d AND %s = %d)", LogTypeError, buildStatusCodeExtractExpr(), codeInt)
+	}
+	errExpr := fmt.Sprintf("COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0)", errCond)
+	successExpr := fmt.Sprintf("COALESCE(SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), 0)", LogTypeConsume)
+
+	q := LOG_DB.Table("logs").
+		Select(fmt.Sprintf("ip, %s AS error_count, %s AS success_count", errExpr, successExpr))
+	q, err := applyStatScopeFilters(q, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
+	if err != nil {
+		return nil, err
+	}
+	// HAVING 用完整表达式（PG 不允许 HAVING 引用 SELECT 别名）；
+	// ORDER BY 用别名 error_count（SQLite/MySQL/PG 的 ORDER BY 均允许引用 SELECT 输出别名）。
+	q = q.Group("ip").Having(errExpr + " > 0").Order("error_count DESC").Limit(errorDetailTopN)
+	var rows []ErrorDetailRow
 	if err := q.Scan(&rows).Error; err != nil {
 		return nil, err
 	}
