@@ -104,6 +104,7 @@ func (s *Store) GetUpstream(ctx context.Context, id int64) (UpstreamTarget, erro
 }
 
 // UpdateUpstream 更新监控站可变字段（不动 created_at）。SK 为空时保留原密文/nonce（更新场景保留原令牌）。
+// base_url 为空时同样保留原值（前端编辑弹窗"留空即不改"与 SK 同构，避免误清空导致后续采集/测试连接失败）。
 // 纯 UPDATE 语义：目标行不存在时返回 ErrUpstreamNotFound，避免带新 SK 更新不存在 id 时 UPDATE 影响 0 行却静默成功。
 func (s *Store) UpdateUpstream(ctx context.Context, t UpstreamTarget) error {
 	ct, nonce, err := s.upstreamSKForUpdate(ctx, t)
@@ -111,7 +112,7 @@ func (s *Store) UpdateUpstream(ctx context.Context, t UpstreamTarget) error {
 		return err
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE ds_upstream_targets SET name=?, base_url=?, sk_cipher=?, sk_nonce=?, enabled=?, user_id=? WHERE id=?`,
+		`UPDATE ds_upstream_targets SET name=?, base_url=COALESCE(NULLIF(?, ''), base_url), sk_cipher=?, sk_nonce=?, enabled=?, user_id=? WHERE id=?`,
 		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, t.ID)
 	if err != nil {
 		return err

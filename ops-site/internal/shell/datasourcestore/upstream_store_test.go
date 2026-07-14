@@ -34,6 +34,29 @@ func TestUpdateUpstreamEmptySKKeepsOriginal(t *testing.T) {
 	assert.Equal(t, "u2", got.Name)
 }
 
+// 前端编辑弹窗 base_url 留空表示"不修改"（与 SK 同构）。回归：更新时 base_url 为空必须保留库中原值，
+// 而非清空——否则后续采集/测试连接会因 base_url 丢失而失败。
+func TestUpdateUpstreamEmptyBaseURLKeepsOriginal(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	id, err := s.CreateUpstream(ctx, UpstreamTarget{Name: "u", BaseURL: "https://orig.com", SK: "orig", Enabled: true})
+	require.NoError(t, err)
+
+	// 只换新 SK、base_url 留空：base_url 应保留，SK 应更新。
+	require.NoError(t, s.UpdateUpstream(ctx, UpstreamTarget{ID: id, Name: "u2", BaseURL: "", SK: "new-sk", Enabled: true}))
+	got, err := s.GetUpstream(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "https://orig.com", got.BaseURL) // base_url 留空 => 保留原值
+	assert.Equal(t, "new-sk", got.SK)
+
+	// base_url 非空时正常覆盖。
+	require.NoError(t, s.UpdateUpstream(ctx, UpstreamTarget{ID: id, Name: "u2", BaseURL: "https://changed.com", SK: "", Enabled: true}))
+	got2, err := s.GetUpstream(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "https://changed.com", got2.BaseURL)
+	assert.Equal(t, "new-sk", got2.SK) // SK 留空保留
+}
+
 func TestUpstreamCRUDLifecycle(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()

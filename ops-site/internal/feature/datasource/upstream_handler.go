@@ -290,11 +290,13 @@ func (h *upstreamHandler) TestConn(w http.ResponseWriter, r *http.Request) {
 		writeUpstreamErr(w, http.StatusBadRequest, err)
 		return
 	}
-	// 空字段从库补全
+	// 空字段从库补全，并记录哪些字段用的是已保存值（供前端明示测试目标，避免"留空测的是旧值"却误以为测的是新输入）。
+	usedSavedURL := false
 	if req.ID > 0 && (req.BaseURL == "" || req.SK == "" || req.UserID == 0) {
 		if t, err := h.store.GetUpstream(r.Context(), req.ID); err == nil {
 			if req.BaseURL == "" {
 				req.BaseURL = t.BaseURL
+				usedSavedURL = true
 			}
 			if req.SK == "" {
 				req.SK = t.SK
@@ -306,10 +308,16 @@ func (h *upstreamHandler) TestConn(w http.ResponseWriter, r *http.Request) {
 	}
 	bal, err := h.queryFn(r.Context(), req.BaseURL, req.SK, req.UserID)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": false, "error": err.Error(),
+			"base_url": req.BaseURL, "used_saved_url": usedSavedURL,
+		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "balance": bal})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "balance": bal,
+		"base_url": req.BaseURL, "used_saved_url": usedSavedURL,
+	})
 }
 
 // maxUpstreamUploadBytes 限制导入上传体积（10MB）。

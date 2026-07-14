@@ -24,6 +24,7 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
 .fg-row{display:flex;gap:12px;}.fg-row .fg{flex:1;}
 .sk-warn{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:11px;padding:8px 10px;border-radius:8px;margin-top:4px;}
 .test-result{font-size:12px;margin-top:6px;min-height:16px;}
+.row-test-result{font-size:11px;margin-top:3px;min-height:0;transition:opacity .3s;}
 /* 批量导入 */
 .modal-wide{max-width:680px!important;}
 .imp-step{margin-bottom:14px;}.imp-step h4{font-size:13px;color:#334155;margin-bottom:6px;}
@@ -175,11 +176,12 @@ function render(){
   sorted.forEach(t=>{
     h += `<tr style="${t.enabled?'':'opacity:.55;'}">
       <td><div class="site-name">${esc(t.name)}</div></td>
-      <td class="site-url">${esc(t.base_url_masked||'')}</td>
+      <td class="site-url">${esc(t.base_url_masked||'')}<div class="row-test-result" data-rt="${t.id}"></div></td>
       <td class="site-url">${esc(t.sk_masked||'')}</td>
       <td>${t.user_id||'—'}</td>
       <td><span class="toggle${t.enabled?' on':''}" onclick="event.stopPropagation();toggleEnabled(${t.id},this)"></span></td>
       <td style="text-align:right" onclick="event.stopPropagation()">
+        <button class="ops-btn ops-btn-sm" onclick="testRow(${t.id},this)">测试</button>
         <button class="ops-btn ops-btn-sm" onclick="openEdit(${t.id})">编辑</button>
         <button class="ops-btn ops-btn-sm ops-btn-danger" onclick="del(${t.id},'${esc(t.name)}')">删除</button>
       </td></tr>`;
@@ -275,9 +277,28 @@ async function testConn(){
     const r=await fetch(`${P}/test-connection`,{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(body)});
     const d=await r.json();
-    if(d.ok) res.innerHTML=`<span style="color:#16a34a">连接成功，余额 $${(d.balance||0).toFixed(2)}</span>`;
-    else res.innerHTML=`<span style="color:#dc2626">失败：${esc(d.error||'未知')}</span>`;
+    const tip=d.used_saved_url?`（地址留空，测试的是已保存地址 ${esc(d.base_url||'')}）`:'';
+    if(d.ok) res.innerHTML=`<span style="color:#16a34a">连接成功，余额 $${(d.balance||0).toFixed(2)}</span><span style="color:#94a3b8">${tip}</span>`;
+    else res.innerHTML=`<span style="color:#dc2626">失败：${esc(d.error||'未知')}</span><span style="color:#94a3b8">${tip}</span>`;
   }catch(e){res.innerHTML=`<span style="color:#dc2626">网络错误</span>`;}
+}
+// 列表行内测试：只传 id，后端用已保存凭据补全查余额；结果就地浮现，约 5 秒淡出。
+async function testRow(id, btn){
+  const res=document.querySelector(`.row-test-result[data-rt="${id}"]`);
+  if(!res) return;
+  clearTimeout(res._t);
+  res.style.opacity='1';
+  res.innerHTML='<span style="color:#94a3b8">测试中…</span>';
+  btn.disabled=true;
+  try{
+    const r=await fetch(`${P}/test-connection`,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id})});
+    const d=await r.json();
+    if(d.ok) res.innerHTML=`<span style="color:#16a34a">✓ 余额 $${(d.balance||0).toFixed(2)}</span>`;
+    else res.innerHTML=`<span style="color:#dc2626">✗ ${esc(d.error||'未知')}</span>`;
+  }catch(e){ res.innerHTML='<span style="color:#dc2626">✗ 网络错误</span>'; }
+  finally{ btn.disabled=false; }
+  res._t=setTimeout(()=>{ res.style.opacity='0'; setTimeout(()=>{ res.innerHTML=''; res.style.opacity='1'; },300); },5000);
 }
 // —— 批量导入 ——
 function openImport(){

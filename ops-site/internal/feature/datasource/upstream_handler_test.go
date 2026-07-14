@@ -64,6 +64,60 @@ func TestUpstreamListReturnsSKMasked(t *testing.T) {
 	assert.Equal(t, maskSK(plainSK), *found)
 }
 
+// TestUpstreamTestConn_EmptyURLUsesSavedAndFlags 验证测试连接时 base_url 留空会从库补全，
+// 且响应显式回传 used_saved_url=true 与实际使用的 base_url——避免"留空测的是旧地址却被误以为测的是新输入"。
+func TestUpstreamTestConn_EmptyURLUsesSavedAndFlags(t *testing.T) {
+	store := newDSStore(t)
+	ctx := context.Background()
+	var gotURL string
+	uh := newUpstreamHandler(store, func(_ context.Context, baseURL, _ string, _ int64) (float64, error) {
+		gotURL = baseURL
+		return 12.5, nil
+	})
+	id, err := store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{Name: "tc", BaseURL: "https://saved.internal", SK: "sk-saved", UserID: 7, Enabled: true})
+	require.NoError(t, err)
+
+	// base_url/sk 留空，只带 id：应补全为库中已存地址。
+	body := strings.NewReader(`{"id":` + strconv.FormatInt(id, 10) + `,"base_url":"","sk":""}`)
+	rec := httptest.NewRecorder()
+	uh.TestConn(rec, httptest.NewRequest(http.MethodPost, "/api/upstream/test-connection", body))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		OK           bool    `json:"ok"`
+		Balance      float64 `json:"balance"`
+		BaseURL      string  `json:"base_url"`
+		UsedSavedURL bool    `json:"used_saved_url"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.True(t, resp.OK)
+	assert.Equal(t, "https://saved.internal", gotURL) // 实际查询用的是库中地址
+	assert.Equal(t, "https://saved.internal", resp.BaseURL)
+	assert.True(t, resp.UsedSavedURL) // 明示用了已保存地址
+}
+
+// TestUpstreamTestConn_ExplicitURLNotFlagged 验证显式传入 base_url 时不触发补全，used_saved_url=false。
+func TestUpstreamTestConn_ExplicitURLNotFlagged(t *testing.T) {
+	store := newDSStore(t)
+	ctx := context.Background()
+	uh := newUpstreamHandler(store, func(context.Context, string, string, int64) (float64, error) { return 1, nil })
+	id, err := store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{Name: "tc2", BaseURL: "https://saved2.internal", SK: "sk2", UserID: 3, Enabled: true})
+	require.NoError(t, err)
+
+	body := strings.NewReader(`{"id":` + strconv.FormatInt(id, 10) + `,"base_url":"https://typed.internal","sk":"sk-typed","user_id":3}`)
+	rec := httptest.NewRecorder()
+	uh.TestConn(rec, httptest.NewRequest(http.MethodPost, "/api/upstream/test-connection", body))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		BaseURL      string `json:"base_url"`
+		UsedSavedURL bool   `json:"used_saved_url"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, "https://typed.internal", resp.BaseURL)
+	assert.False(t, resp.UsedSavedURL)
+}
+
 // TestUpstreamCreateEmptySKRejected 验证新建上游站点时 SK 必填，与运营站点 Upsert 的
 // "sk required for new station" 校验同构。
 func TestUpstreamCreateEmptySKRejected(t *testing.T) {
