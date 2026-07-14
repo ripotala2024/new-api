@@ -73,6 +73,23 @@ const ErrorDetailModal = ({
         align: 'right',
         render: (v) => (Number(v) || 0).toLocaleString(),
       },
+      {
+        title: t('错误占比'),
+        align: 'right',
+        // 错误占比 = 错误数 / (错误数 + 成功数)，分母为 0 显示占位符。
+        render: (_, r) => {
+          const err = Number(r.error_count) || 0;
+          const denom = err + (Number(r.success_count) || 0);
+          if (denom <= 0) return <Text type='tertiary'>--</Text>;
+          return (
+            <Text
+              style={{ color: 'var(--semi-color-danger)', fontWeight: 600 }}
+            >
+              {((err / denom) * 100).toFixed(1)}%
+            </Text>
+          );
+        },
+      },
     ],
     [t],
   );
@@ -91,7 +108,8 @@ const ErrorDetailModal = ({
       <div style={{ padding: '8px 20px 20px' }}>
         <div style={{ marginBottom: 10 }}>
           <Text type='tertiary' size='small'>
-            {t('错误码')}: {codeLabel} · {t('按 IP 分组，取错误数最多的前 50 项')}
+            {t('错误码')}: {codeLabel} ·{' '}
+            {t('按 IP 分组，取错误数最多的前 50 项')}
           </Text>
         </div>
         {errorDetailLoading ? (
