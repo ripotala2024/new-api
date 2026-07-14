@@ -152,27 +152,35 @@
       }
     }
 
+    const groupHTML = (g) => {
+      const links = (g.items || [])
+        .map((n) => {
+          const isActive = n.id === active;
+          return `<a href="${n.path}" class="${isActive ? "active" : ""}">${escapeHTML(n.title)}</a>`;
+        })
+        .join("");
+      return `<div class="ops-nav-group">${escapeHTML(g.group)}</div>${links}`;
+    };
+
+    // 关联系统站点自成一组平铺（不再缩在「数据源设置」主项下），排在 datasource 所在
+    // 「运维」组(order 5)之后、「测试」组(order 6)之前。站点来自 DB 动态拉取，非静态 feature。
+    const linkedGroupHTML = portalSites.length
+      ? groupHTML({
+          group: "关联系统",
+          order: 5.5,
+          items: portalSites.map((s) => ({
+            id: "datasource:" + s.id,
+            title: (s.icon ? s.icon + " " : "") + s.name,
+            path: "/f/datasource/view?id=" + encodeURIComponent(s.id),
+          })),
+        })
+      : "";
+
     const navHTML = groups
       .map((g) => {
-        const links = (g.items || [])
-          .map((n) => {
-            const isActive = n.id === active || (n.id === "datasource" && activeSiteId);
-            let html =
-              `<a href="${n.path}" class="${isActive ? "active" : ""}">${escapeHTML(n.title)}</a>`;
-            // datasource 主项下追加其关联站点为子链接（iframe 承载页）。
-            if (n.id === "datasource" && portalSites.length) {
-              html += portalSites
-                .map((s) => {
-                  const label = (s.icon ? s.icon + " " : "") + s.name;
-                  const on = String(s.id) === activeSiteId ? " active" : "";
-                  return `<a href="/f/datasource/view?id=${encodeURIComponent(s.id)}" class="ops-nav-sub${on}">${escapeHTML(label)}</a>`;
-                })
-                .join("");
-            }
-            return html;
-          })
-          .join("");
-        return `<div class="ops-nav-group">${escapeHTML(g.group)}</div>${links}`;
+        const chunk = groupHTML(g);
+        // 「运维」组渲染完立即接上「关联系统」组，形成相邻分组。
+        return g.group === "运维" ? chunk + linkedGroupHTML : chunk;
       })
       .join("");
 
