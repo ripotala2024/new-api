@@ -176,6 +176,9 @@ func InitOptionMap() {
 	common.OptionMap["AutomaticDisableKeywords"] = operation_setting.AutomaticDisableKeywordsToString()
 	common.OptionMap["AutomaticDisableStatusCodes"] = operation_setting.AutomaticDisableStatusCodesToString()
 	common.OptionMap["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
+	common.OptionMap["RetryBackoffEnabled"] = strconv.FormatBool(operation_setting.RetryBackoffEnabled)
+	common.OptionMap["RetryBackoffBaseMs"] = strconv.Itoa(operation_setting.RetryBackoffBaseMs)
+	common.OptionMap["RetryBackoffMaxMs"] = strconv.Itoa(operation_setting.RetryBackoffMaxMs)
 	common.OptionMap["ExposeRatioEnabled"] = strconv.FormatBool(ratio_setting.IsExposeRatioEnabled())
 
 	// SQL 模板执行接口（参见 docs/superpowers/specs/2026-05-25-admin-sql-template-executor-design.md）
@@ -581,6 +584,12 @@ func updateOptionMap(key string, value string) (err error) {
 		err = operation_setting.AutomaticDisableStatusCodesFromString(value)
 	case "AutomaticRetryStatusCodes":
 		err = operation_setting.AutomaticRetryStatusCodesFromString(value)
+	case "RetryBackoffEnabled":
+		operation_setting.RetryBackoffEnabled, _ = strconv.ParseBool(value)
+	case "RetryBackoffBaseMs":
+		operation_setting.RetryBackoffBaseMs, _ = strconv.Atoi(value)
+	case "RetryBackoffMaxMs":
+		operation_setting.RetryBackoffMaxMs, _ = strconv.Atoi(value)
 	case "StreamCacheQueueLength":
 		setting.StreamCacheQueueLength, _ = strconv.Atoi(value)
 	case "PayMethods":

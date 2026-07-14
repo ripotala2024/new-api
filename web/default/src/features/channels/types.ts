@@ -109,6 +109,8 @@ export interface ChannelSettings {
   system_prompt?: string
   system_prompt_override?: boolean
   intent_intercept?: IntentInterceptConfig
+  // undefined/null = follow global default; true/false = explicit per-channel override
+  backoff_retry_enabled?: boolean | null
 }
 
 export interface ChannelOtherSettings {

@@ -52,6 +52,9 @@ export default function GeneralSettings(props) {
     'general_setting.custom_currency_exchange_rate': '',
     QuotaPerUnit: '',
     RetryTimes: '',
+    RetryBackoffEnabled: false,
+    RetryBackoffBaseMs: 200,
+    RetryBackoffMaxMs: 2000,
     USDExchangeRate: '',
     DisplayTokenStatEnabled: false,
     DefaultCollapseSidebar: false,
@@ -227,6 +230,21 @@ export default function GeneralSettings(props) {
       currentInputs['general_setting.custom_currency_exchange_rate'] =
         props.options['general_setting.custom_currency_exchange_rate'];
     }
+    // 重试退避字段：后端首次可能不存在这些 option，需回填默认值，
+    // 否则 currentInputs 里缺 key，compareObjects 检测不到改动，
+    // 保存时会误报“你似乎并没有修改什么”。
+    currentInputs['RetryBackoffEnabled'] =
+      props.options['RetryBackoffEnabled'] !== undefined
+        ? props.options['RetryBackoffEnabled']
+        : false;
+    currentInputs['RetryBackoffBaseMs'] =
+      props.options['RetryBackoffBaseMs'] !== undefined
+        ? props.options['RetryBackoffBaseMs']
+        : 200;
+    currentInputs['RetryBackoffMaxMs'] =
+      props.options['RetryBackoffMaxMs'] !== undefined
+        ? props.options['RetryBackoffMaxMs']
+        : 2000;
     setInputs(currentInputs);
     setInputsRow(structuredClone(currentInputs));
     refForm.current.setValues(currentInputs);
@@ -271,6 +289,38 @@ export default function GeneralSettings(props) {
                   placeholder={t('失败重试次数')}
                   onChange={handleFieldChange('RetryTimes')}
                   showClear
+                />
+              </Col>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.Switch
+                  field={'RetryBackoffEnabled'}
+                  label={t('重试退避')}
+                  extraText={t(
+                    '每次重试前等待一段指数递增的延迟，避免所有重试都落在同一个上游抖动窗口。单个渠道可覆盖此设置。',
+                  )}
+                  onChange={handleFieldChange('RetryBackoffEnabled')}
+                />
+              </Col>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.InputNumber
+                  field={'RetryBackoffBaseMs'}
+                  label={t('基础退避 (毫秒)')}
+                  step={1}
+                  min={1}
+                  placeholder={'200'}
+                  extraText={t('首次重试前的等待时间，每次重试翻倍。')}
+                  onChange={handleFieldChange('RetryBackoffBaseMs')}
+                />
+              </Col>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.InputNumber
+                  field={'RetryBackoffMaxMs'}
+                  label={t('最大退避 (毫秒)')}
+                  step={1}
+                  min={1}
+                  placeholder={'2000'}
+                  extraText={t('单次重试等待的上限。')}
+                  onChange={handleFieldChange('RetryBackoffMaxMs')}
                 />
               </Col>
               <Col xs={24} sm={12} md={8} lg={8} xl={8}>

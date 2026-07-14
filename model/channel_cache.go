@@ -105,10 +105,10 @@ func SyncChannelCache(frequency int) {
 	}
 }
 
-func GetRandomSatisfiedChannel(group string, model string, retry int, requestPath string) (*Channel, error) {
+func GetRandomSatisfiedChannel(group string, model string, retry int, requestPath string, excludeIds map[int]bool) (*Channel, error) {
 	// if memory cache is disabled, get channel directly from database
 	if !common.MemoryCacheEnabled {
-		return GetChannel(group, model, retry, requestPath)
+		return GetChannel(group, model, retry, requestPath, excludeIds)
 	}
 
 	channelSyncLock.RLock()
@@ -151,24 +151,35 @@ func GetRandomSatisfiedChannel(group string, model string, retry int, requestPat
 	if retry >= len(uniquePriorities) {
 		retry = len(uniquePriorities) - 1
 	}
-	targetPriority := int64(sortedUniquePriorities[retry])
 
-	// get the priority for the given retry number
-	var sumWeight = 0
+	// Starting from the retry-selected priority tier, walk down to lower tiers
+	// looking for a tier that still has channels not yet tried this request.
+	// If every tier is exhausted, fall back to the retry tier and allow repeats
+	// (never return nil just because exclusion emptied a tier).
 	var targetChannels []*Channel
-	for _, channelId := range channels {
-		if channel, ok := channelsIDM[channelId]; ok {
-			if channel.GetPriority() == targetPriority {
-				sumWeight += channel.GetWeight()
-				targetChannels = append(targetChannels, channel)
-			}
-		} else {
-			return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelId)
+	var sumWeight = 0
+	for tier := retry; tier < len(sortedUniquePriorities); tier++ {
+		targetPriority := int64(sortedUniquePriorities[tier])
+		candidates, weight, err := channelsAtPriority(channels, targetPriority, excludeIds)
+		if err != nil {
+			return nil, err
+		}
+		if len(candidates) > 0 {
+			targetChannels = candidates
+			sumWeight = weight
+			break
 		}
 	}
 
 	if len(targetChannels) == 0 {
-		return nil, errors.New(fmt.Sprintf("no channel found, group: %s, model: %s, priority: %d", group, model, targetPriority))
+		// All tiers from retry downward are fully used; allow repeats on the
+		// retry tier so a retryable request is never blocked by dedup.
+		targetPriority := int64(sortedUniquePriorities[retry])
+		targetChannels, sumWeight, _ = channelsAtPriority(channels, targetPriority, nil)
+	}
+
+	if len(targetChannels) == 0 {
+		return nil, errors.New(fmt.Sprintf("no channel found, group: %s, model: %s", group, model))
 	}
 
 	// smoothing factor and adjustment
@@ -200,6 +211,29 @@ func GetRandomSatisfiedChannel(group string, model string, retry int, requestPat
 	}
 	// return null if no channel is not found
 	return nil, errors.New("channel not found")
+}
+
+// channelsAtPriority collects channels at the given priority tier, skipping any
+// id in excludeIds, and returns them with their summed raw weight. Caller must
+// hold channelSyncLock (read lock).
+func channelsAtPriority(channelIds []int, targetPriority int64, excludeIds map[int]bool) ([]*Channel, int, error) {
+	var targetChannels []*Channel
+	sumWeight := 0
+	for _, channelId := range channelIds {
+		channel, ok := channelsIDM[channelId]
+		if !ok {
+			return nil, 0, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelId)
+		}
+		if channel.GetPriority() != targetPriority {
+			continue
+		}
+		if excludeIds[channelId] {
+			continue
+		}
+		sumWeight += channel.GetWeight()
+		targetChannels = append(targetChannels, channel)
+	}
+	return targetChannels, sumWeight, nil
 }
 
 // filterChannelsByRequestPath restricts candidates by request path. Only Advanced

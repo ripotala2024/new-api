@@ -4147,6 +4147,43 @@ export function ChannelMutateDrawer({
                                 </FormItem>
                               )}
                             />
+
+                            <FormField
+                              control={form.control}
+                              name='backoff_retry_mode'
+                              render={({ field }) => (
+                                <FormItem>
+                                  <FormLabel>{t('Retry backoff')}</FormLabel>
+                                  <Select
+                                    value={field.value}
+                                    onValueChange={field.onChange}
+                                  >
+                                    <FormControl>
+                                      <SelectTrigger>
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                    </FormControl>
+                                    <SelectContent>
+                                      <SelectItem value='inherit'>
+                                        {t('Follow global setting')}
+                                      </SelectItem>
+                                      <SelectItem value='on'>
+                                        {t('Force on')}
+                                      </SelectItem>
+                                      <SelectItem value='off'>
+                                        {t('Force off')}
+                                      </SelectItem>
+                                    </SelectContent>
+                                  </Select>
+                                  <FormDescription>
+                                    {t(
+                                      'Whether to wait an increasing delay before retrying this channel. Follow global uses the system-wide setting.'
+                                    )}
+                                  </FormDescription>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
                           </fieldset>
                         </div>
 

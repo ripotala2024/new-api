@@ -47,6 +47,9 @@ type ChannelSettings struct {
 	SystemPrompt           string                 `json:"system_prompt,omitempty"`
 	SystemPromptOverride   bool                   `json:"system_prompt_override,omitempty"`
 	IntentIntercept        *IntentInterceptConfig  `json:"intent_intercept,omitempty"`
+	// BackoffRetryEnabled overrides the global retry-backoff setting for this channel.
+	// nil = follow global default; non-nil = explicit per-channel override.
+	BackoffRetryEnabled *bool `json:"backoff_retry_enabled,omitempty"`
 }
 
 type VertexKeyType string
