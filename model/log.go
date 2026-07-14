@@ -736,6 +736,8 @@ type Stat struct {
 	SuccessCount int `json:"success_count"`
 	FailedCount  int `json:"failed_count"`
 	UnknownCount int `json:"unknown_count"`
+	// 流异常计数：type=2 且 Other.stream_status.status=error（算成功、只计数，不并入 error_codes）。
+	StreamErrorCount int `json:"stream_error_count"`
 	// 错误码分布：仅错误日志(type=5)，按 Other.status_code 分组计数、降序，取前 N。
 	// gorm:"-" 使标量聚合查询 Scan(&stat) 时忽略此切片字段，单独通过 sumErrorCodes 填充。
 	ErrorCodes []ErrorCodeStat `json:"error_codes" gorm:"-"`
@@ -836,21 +838,24 @@ func applyStatScopeFilters(tx *gorm.DB, startTimestamp, endTimestamp int64,
 // sumVisitCounts 全量合算访问计数（脱钩 type）：成功=type2 / 失败=type5 / 未知=其余。
 func sumVisitCounts(stat *Stat, startTimestamp, endTimestamp int64,
 	modelName, username, tokenName string, channel int, group string) error {
+	// streamErrorOtherPattern 为编译期常量（无用户输入），直接内联进 SQL，与 sumErrorCodes 风格一致。
 	q := LOG_DB.Table("logs").Select(fmt.Sprintf(
 		"COUNT(*) total, "+
 			"COALESCE(SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), 0) success_count, "+
 			"COALESCE(SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), 0) failed_count, "+
-			"COALESCE(SUM(CASE WHEN type NOT IN (%d, %d) THEN 1 ELSE 0 END), 0) unknown_count",
-		LogTypeConsume, LogTypeError, LogTypeConsume, LogTypeError))
+			"COALESCE(SUM(CASE WHEN type NOT IN (%d, %d) THEN 1 ELSE 0 END), 0) unknown_count, "+
+			"COALESCE(SUM(CASE WHEN type = %d AND other LIKE '%s' THEN 1 ELSE 0 END), 0) stream_error_count",
+		LogTypeConsume, LogTypeError, LogTypeConsume, LogTypeError, LogTypeConsume, streamErrorOtherPattern))
 	q, err := applyStatScopeFilters(q, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
 	if err != nil {
 		return err
 	}
 	var row struct {
-		Total        int
-		SuccessCount int
-		FailedCount  int
-		UnknownCount int
+		Total            int
+		SuccessCount     int
+		FailedCount      int
+		UnknownCount     int
+		StreamErrorCount int
 	}
 	if err := q.Scan(&row).Error; err != nil {
 		return err
@@ -859,6 +864,7 @@ func sumVisitCounts(stat *Stat, startTimestamp, endTimestamp int64,
 	stat.SuccessCount = row.SuccessCount
 	stat.FailedCount = row.FailedCount
 	stat.UnknownCount = row.UnknownCount
+	stat.StreamErrorCount = row.StreamErrorCount
 	return nil
 }
 
