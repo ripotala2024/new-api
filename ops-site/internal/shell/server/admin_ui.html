@@ -210,6 +210,8 @@ $('btn-user-submit').addEventListener('click', async () => {
   const password = $('user-password').value;
   const roleId = parseInt($('user-role').value, 10);
   if (!editingUserId && !username) { OpsUI.toast('请填写用户名', {type:'err'}); return; }
+  const btn = $('btn-user-submit');
+  btn.disabled = true;
   try {
     if (editingUserId) {
       if (roleId) await api('/admin/api/users/role', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:editingUserId,role_id:roleId})});
@@ -222,6 +224,7 @@ $('btn-user-submit').addEventListener('click', async () => {
     loadUsers();
   } catch(e) {
     OpsUI.toast('保存失败: ' + e.message, {type:'err'});
+    btn.disabled = false;
   }
 });
 
@@ -251,11 +254,16 @@ $('modal-password').addEventListener('click', e => { if (e.target !== $('modal-p
 $('btn-pw-submit').addEventListener('click', async () => {
   const pw = $('new-password').value;
   if (!pw) { OpsUI.toast('请填写新密码', {type:'err'}); return; }
+  const btn = $('btn-pw-submit');
+  btn.disabled = true;
   try {
     await api('/admin/api/users/password', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:resetPwUserId,password:pw})});
     closeModal('modal-password');
     OpsUI.toast('密码已重置', {type:'ok'});
-  } catch(e) { OpsUI.toast('重置失败: ' + e.message, {type:'err'}); }
+  } catch(e) {
+    OpsUI.toast('重置失败: ' + e.message, {type:'err'});
+    btn.disabled = false;
+  }
 });
 
 // ── 角色管理 ──────────────────────────────────────────────────────────────────
@@ -329,6 +337,8 @@ $('btn-role-submit').addEventListener('click', async () => {
     const checked = document.querySelector('input[name="perm-' + f.id + '"]:checked');
     return checked ? {feature_id: f.id, level: checked.value} : null;
   }).filter(p => p && p.level !== 'none');
+  const btn = $('btn-role-submit');
+  btn.disabled = true;
   try {
     if (editingRoleId) {
       await api('/admin/api/roles/update', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:editingRoleId,name,perms})});
@@ -337,7 +347,10 @@ $('btn-role-submit').addEventListener('click', async () => {
     }
     closeModal('modal-role');
     OpsUI.toast('保存成功', {type:'ok'}); loadRoles();
-  } catch(e) { OpsUI.toast('保存失败: ' + e.message, {type:'err'}); }
+  } catch(e) {
+    OpsUI.toast('保存失败: ' + e.message, {type:'err'});
+    btn.disabled = false;
+  }
 });
 
 window.deleteRole = async function(id, name, userCount) {
