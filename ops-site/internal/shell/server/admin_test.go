@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
 )
 
 func TestAdmin_NonSuperForbidden(t *testing.T) {
@@ -83,6 +84,39 @@ func TestAdmin_CreateUserDuplicateName(t *testing.T) {
 	srv.Handler().ServeHTTP(rec2, req2)
 	require.Equal(t, http.StatusConflict, rec2.Code)
 	assert.Contains(t, rec2.Body.String(), "already exists")
+}
+
+// TestAdmin_CreateRoleMultiPerm 回归：前端以 snake_case (feature_id) 提交多 feature 权限，
+// 必须正确解码为各自的 FeatureID 并全部落库。历史 bug：Perm 缺 json tag 导致 FeatureID 全空，
+// 多条权限撞 UNIQUE(role_id, feature_id) 使建角色返回 500（但 ops_role 已写入）。
+func TestAdmin_CreateRoleMultiPerm(t *testing.T) {
+	store, mgr := newGateFixture(t)
+	srv := newGateServer(store, mgr, []shell.Feature{gateFeature{id: "channel"}, gateFeature{id: "logaggr"}})
+
+	body := `{"name":"运维","perms":[{"feature_id":"channel","level":"write"},{"feature_id":"logaggr","level":"read"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/admin/api/roles", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookieFor(mgr, "root"))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	roles, err := store.ListRoles()
+	require.NoError(t, err)
+	var roleID int64
+	for _, r := range roles {
+		if r.Name == "运维" {
+			roleID = r.ID
+		}
+	}
+	require.NotZero(t, roleID)
+	perms, err := store.RolePerms(roleID)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []authz.Perm{
+		{FeatureID: "channel", Level: "write"},
+		{FeatureID: "logaggr", Level: "read"},
+	}, perms)
 }
 
 func TestAdmin_DeleteRoleInUse(t *testing.T) {
