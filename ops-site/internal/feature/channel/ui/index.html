@@ -56,7 +56,7 @@
     <div class="ops-modal-body" id="m-body"></div>
     <div class="ops-modal-footer">
       <button class="ops-btn" onclick="closeModal()">取消</button>
-      <button class="ops-btn ops-btn-primary" id="m-confirm"></button>
+      <button class="ops-btn ops-btn-primary" id="m-confirm" data-ops-write></button>
     </div>
   </div>
 </div>
@@ -220,13 +220,14 @@ function renderTable(){
       { key:"priority", title:"优先级", width:"72px", render:(v)=>esc(v==null?0:v) },
       { key:"id", title:"操作", width:"88px", render:(v,c)=>{
           const op = c.status_raw===1
-            ? `<button class="ops-btn-danger ops-btn-sm" onclick="askAction('disable',${c.id})">禁用</button>`
-            : `<button class="ops-btn-primary ops-btn-sm" onclick="askAction('enable',${c.id})">恢复</button>`;
+            ? `<button class="ops-btn-danger ops-btn-sm" onclick="askAction('disable',${c.id})" data-ops-write>禁用</button>`
+            : `<button class="ops-btn-primary ops-btn-sm" onclick="askAction('enable',${c.id})" data-ops-write>恢复</button>`;
           return op;
         }},
     ],
     rows,
   });
+  if (window.OpsPerm) OpsPerm.applyReadonly('#tableMount');
 }
 
 async function load(){
@@ -315,6 +316,7 @@ $('#typeTabs').onclick = (e)=>{
 function $$(s){ return Array.from(document.querySelectorAll(s)); }
 
 (async()=>{ await loadStations(); load(); })();
+if (window.OpsPerm) OpsPerm.applyReadonly();
 </script>
 </body>
 </html>

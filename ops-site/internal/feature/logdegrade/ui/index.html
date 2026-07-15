@@ -25,7 +25,7 @@
   </div>
 
   <div id="rulesBar" style="display:flex;gap:8px;margin-bottom:14px">
-    <button class="ops-btn ops-btn-primary" onclick="openModal()">+ 新增规则</button>
+    <button class="ops-btn ops-btn-primary" onclick="openModal()" data-ops-write>+ 新增规则</button>
     <button class="ops-btn" onclick="load()">↻ 刷新</button>
   </div>
 
@@ -87,7 +87,7 @@
     </div>
     <div class="ops-modal-footer">
       <button class="ops-btn" onclick="closeModal()">取消</button>
-      <button class="ops-btn ops-btn-primary" onclick="save()">保存</button>
+      <button class="ops-btn ops-btn-primary" onclick="save()" data-ops-write>保存</button>
     </div>
   </div>
 </div>
@@ -160,12 +160,13 @@ function renderRules(g, rulesRaw){
     <td>${actionBadge(r.action)}</td>
     <td>${enabledBadge(r.enabled)}</td>
     <td>
-      <button class="ops-btn ops-btn-sm" onclick='edit(${JSON.stringify(r)})'>编辑</button>
-      <button class="ops-btn ops-btn-sm ops-btn-danger" onclick='del(${r.id},"${esc(r.name)}")'>删除</button>
+      <button class="ops-btn ops-btn-sm" onclick='edit(${JSON.stringify(r)})' data-ops-write>编辑</button>
+      <button class="ops-btn ops-btn-sm ops-btn-danger" onclick='del(${r.id},"${esc(r.name)}")' data-ops-write>删除</button>
     </td></tr>`).join('');
   g.innerHTML=`<table><thead><tr>
     <th>优先级</th><th>名称</th><th>类型</th><th>渠道</th><th>错误码</th><th>信息正则/失败率</th><th>动作</th><th>状态</th><th>操作</th>
   </tr></thead><tbody>${rows}</tbody></table>`;
+  if (window.OpsPerm) OpsPerm.applyReadonly(g);
 }
 
 function kindBadge(k){
@@ -367,6 +368,7 @@ load();
   const cid=new URLSearchParams(location.search).get('channel');
   if(cid!==null && cid!=='' && !isNaN(+cid)){ openModal(+cid); }
 })();
+if (window.OpsPerm) OpsPerm.applyReadonly();
 </script>
 </body>
 </html>
