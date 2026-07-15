@@ -14,15 +14,11 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
 .site-name{font-weight:600;}.site-url{font-size:11px;color:#94a3b8;}
 .bal-ok{color:#16a34a;font-weight:700;font-size:15px;}
 .bal-warn{color:#dc2626;font-weight:700;font-size:15px;}
-.spark{display:inline-flex;align-items:flex-end;gap:2px;height:24px;}
-.spark i{width:5px;background:#93c5fd;border-radius:1px;display:block;}
 .detail-row td{background:#f8fafc;padding:0;}
 .detail-box{padding:16px 20px;}
 .kpi-row{display:flex;gap:20px;margin-bottom:14px;flex-wrap:wrap;}
 .kpi-item .v{font-size:18px;font-weight:700;color:#0f172a;}
 .kpi-item .l{font-size:11px;color:#64748b;margin-top:2px;}
-.curve-wrap{height:100px;}
-.curve-wrap svg{width:100%;height:100%;overflow:visible;}
 .fg{margin-bottom:14px;}.fg label{display:block;font-size:13px;font-weight:500;color:#374151;margin-bottom:6px;}
 .fg input{width:100%;padding:9px 12px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;font-family:inherit;outline:none;box-sizing:border-box;}
 .fg input:focus{border-color:#2563eb;}
@@ -49,7 +45,9 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
         <th class="sortable sort-desc" data-k="balance">当前余额 <span class="arr">▼</span></th>
         <th class="sortable" data-k="threshold">阈值 <span class="arr">▲▼</span></th>
         <th class="sortable" data-k="today">今日消耗 <span class="arr">▲▼</span></th>
-        <th>近7次趋势</th>
+        <th class="sortable" data-k="last7">近7日 <span class="arr">▲▼</span></th>
+        <th class="sortable" data-k="month">本月 <span class="arr">▲▼</span></th>
+        <th class="sortable" data-k="total">累计 <span class="arr">▲▼</span></th>
         <th class="sortable" data-k="checked">最近检查 <span class="arr">▲▼</span></th>
         <th>状态</th><th style="text-align:right">配置</th>
       </tr></thead>
@@ -107,6 +105,9 @@ function sortVal(t, k){
     case 'balance': return t.balance ?? -1;
     case 'threshold': return t.threshold;
     case 'today': return t.today_consumed ?? -1;
+    case 'last7': return t.last7_consumed ?? -1;
+    case 'month': return t.month_consumed ?? -1;
+    case 'total': return t.total_consumed ?? -1;
     case 'checked': return t.last_checked ?? 0;
   }
   return 0;
@@ -115,25 +116,28 @@ function sortVal(t, k){
 // —— 渲染 ——
 function render(){
   const sorted = targets.slice().sort((a,b)=>{
+    if(!!a.star_marked !== !!b.star_marked) return a.star_marked ? -1 : 1;
     const x=sortVal(a,sortKey), y=sortVal(b,sortKey);
     if(typeof x==='string') return sortDir==='asc'?x.localeCompare(y):y.localeCompare(x);
     return sortDir==='asc'?x-y:y-x;
   });
+  const money = v => v ? '$'+v.toFixed(2) : '—';
   let h = '';
   sorted.forEach(t=>{
     const balFmt = t.balance==null ? '—' : ('$'+t.balance.toFixed(2));
     const balCls = t.state==='below' ? 'bal-warn' : t.balance==null ? '' : 'bal-ok';
     const badge = {ok:'ops-badge-green',below:'ops-badge-red',unknown:'ops-badge-gray'}[t.state] || 'ops-badge-gray';
     const badgeTxt = {ok:'正常',below:'⚠ 低于阈值',unknown:'未知'}[t.state] || t.state;
-    const spark = sparkHTML(t.trend||[], t.state);
-    const todayFmt = t.today_consumed ? '$'+t.today_consumed.toFixed(2) : '—';
     const checkedFmt = t.last_checked ? relTime(t.last_checked) : '—';
+    const star = t.star_marked?'<span title="重点渠道" style="color:#f59e0b">★</span> ':'';
     h += `<tr onclick="toggle(${t.id})" style="${t.enabled?'':'opacity:.55;'}">
-      <td><div class="site-name">${esc(t.name)}</div><div class="site-url">${esc(t.base_url_masked||'')}</div></td>
+      <td><div class="site-name">${star}${esc(t.name)}</div><div class="site-url">${esc(t.base_url_masked||'')}</div></td>
       <td><span class="${balCls}">${balFmt}</span></td>
       <td>$${t.threshold.toFixed(2)}</td>
-      <td>${todayFmt}</td>
-      <td>${spark}</td>
+      <td>${money(t.today_consumed)}</td>
+      <td>${money(t.last7_consumed)}</td>
+      <td>${money(t.month_consumed)}</td>
+      <td>${money(t.total_consumed)}</td>
       <td class="ops-table-count">${checkedFmt}</td>
       <td><span class="ops-badge ${badge}">${badgeTxt}</span></td>
       <td style="text-align:right" onclick="event.stopPropagation()">
@@ -141,19 +145,8 @@ function render(){
       </td></tr>`;
     if(expanded===t.id) h += detailRow(t);
   });
-  if(!h) h = `<tr><td colspan="8"><div class="ops-empty">暂无被监控站点，先去「上游站点」添加</div></td></tr>`;
+  if(!h) h = `<tr><td colspan="10"><div class="ops-empty">暂无被监控站点，先去「上游站点」添加</div></td></tr>`;
   $('#tbody').innerHTML = h;
-}
-
-function sparkHTML(vals, state){
-  if(!vals.length) return '<span style="color:#94a3b8">—</span>';
-  const max=Math.max(...vals), min=Math.min(...vals), rng=(max-min)||1;
-  const bars = vals.map((v,i)=>{
-    const h = 4+Math.round((v-min)/rng*18);
-    const color = (i===vals.length-1 && state==='below') ? '#fca5a5' : '#93c5fd';
-    return `<i style="height:${h}px;background:${color}"></i>`;
-  }).join('');
-  return `<span class="spark">${bars}</span>`;
 }
 
 function relTime(sec){
@@ -168,33 +161,23 @@ function detailRow(t){
   const bal = t.balance ?? 0;
   const today = t.today_consumed ?? 0;
   const days = today>0 ? Math.floor(bal/today) : '—';
-  const trendPts = (t.trend||[]);
-  let svgPath = '';
-  if(trendPts.length>=2){
-    const max=Math.max(...trendPts), min=Math.min(...trendPts), rng=(max-min)||1;
-    const pts = trendPts.map((v,i)=>{
-      const x = (i/(trendPts.length-1)*100).toFixed(1);
-      const y = (100-(v-min)/rng*80-10).toFixed(1);
-      return `${x},${y}`;
-    }).join(' ');
-    svgPath = `<polyline points="${pts}" fill="none" stroke="#2563eb" stroke-width="2.5" stroke-linejoin="round"/>`;
-  }
-  return `<tr class="detail-row"><td colspan="8"><div class="detail-box">
+  const m = v => v ? '$'+v.toFixed(2) : '—';
+  const nonNewAPI = (t.site_type && t.site_type!=='new-api');
+  return `<tr class="detail-row"><td colspan="10"><div class="detail-box">
     <div class="kpi-row">
-      <div class="kpi-item"><div class="v">${today?'$'+today.toFixed(2):'—'}</div><div class="l">今日消耗</div></div>
+      <div class="kpi-item"><div class="v">${m(today)}</div><div class="l">今日消耗</div></div>
+      <div class="kpi-item"><div class="v">${m(t.last7_consumed)}</div><div class="l">近7日消耗</div></div>
+      <div class="kpi-item"><div class="v">${m(t.month_consumed)}</div><div class="l">本月消耗</div></div>
+      <div class="kpi-item"><div class="v">${m(t.total_consumed)}</div><div class="l">累计消耗</div></div>
       <div class="kpi-item"><div class="v">${bal?'$'+bal.toFixed(2):'—'}</div><div class="l">当前余额</div></div>
       <div class="kpi-item"><div class="v" style="color:${typeof days==='number'&&days<5?'#dc2626':'#16a34a'}">${days}${typeof days==='number'?' 天':''}</div><div class="l">预计可用</div></div>
     </div>
-    ${(t.contact||t.contact_type||t.invoice_type)?`<div style="font-size:12px;color:#475569;margin-bottom:10px;">
+    ${nonNewAPI?`<div style="font-size:12px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:8px 10px;margin-bottom:10px;">站点类型「${esc(t.site_type)}」暂不采集真实消耗，消耗数据为空属预期。</div>`:''}
+    ${(t.contact||t.contact_type||t.invoice_type)?`<div style="font-size:12px;color:#475569;">
       ${t.contact_type?`<span style="margin-right:12px;">联系方式：${esc(t.contact_type)}</span>`:''}
       ${t.contact?`<span style="margin-right:12px;">联系人：${esc(t.contact)}</span>`:''}
       ${t.invoice_type?`<span>开票方式：${esc(t.invoice_type)}</span>`:''}
     </div>`:''}
-    <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;">
-      <div style="font-size:13px;font-weight:600;margin-bottom:4px;">余额趋势</div>
-      <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">近 ${trendPts.length} 次采集点（5 分钟/次）</div>
-      <div class="curve-wrap">${trendPts.length>=2?`<svg viewBox="0 0 100 100" preserveAspectRatio="none">${svgPath}</svg>`:'<div class="ops-empty" style="padding:20px">数据不足（需2次以上采集）</div>'}</div>
-    </div>
   </div></td></tr>`;
 }
 
@@ -208,7 +191,7 @@ async function load(){
     if(!r.ok) throw new Error(d.error||'加载失败');
     targets = d.targets||[];
     render();
-  }catch(e){ $('#tbody').innerHTML=`<tr><td colspan="8"><div class="ops-empty ops-err">${esc(e.message)}</div></td></tr>`; }
+  }catch(e){ $('#tbody').innerHTML=`<tr><td colspan="10"><div class="ops-empty ops-err">${esc(e.message)}</div></td></tr>`; }
 }
 
 // —— 配置模态 ——
