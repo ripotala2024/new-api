@@ -211,6 +211,103 @@ func TestProxy_StripsOpsSessionCookie(t *testing.T) {
 	assert.Contains(t, gotCookie, "other=keep")
 }
 
+// TestProxy_UpstreamSetCookieIsolated 回归：上游（尤其同栈业务站）下发的 Set-Cookie
+// 必须做命名空间隔离，不得覆盖 ops-site 外壳会话。核心 bug：业务站 iframe 登录后下发
+// Path=/、名为 ops_session 的 cookie，原样透传会顶掉外壳会话 → 点链接回登录页。
+func TestProxy_UpstreamSetCookieIsolated(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 业务站与外壳同名会话（最恶劣情况）+ 一个业务 token
+		http.SetCookie(w, &http.Cookie{Name: "ops_session", Value: "biz_sess", Path: "/"})
+		http.SetCookie(w, &http.Cookie{Name: "biz_token", Value: "t1", Path: "/api"})
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, upstream.URL)
+	prefix := proxyMountPrefix + strconv.FormatInt(id, 10) + "/"
+	cp := "__p" + strconv.FormatInt(id, 10) + "_"
+
+	resp := proxyGet(t, mux, id, "")
+	byName := map[string]*http.Cookie{}
+	for _, c := range resp.Cookies() {
+		byName[c.Name] = c
+	}
+
+	// 外壳会话名 ops_session 不得出现在下发 cookie 中（否则覆盖外壳会话）
+	_, leaked := byName["ops_session"]
+	require.False(t, leaked, "上游 ops_session 未隔离，会覆盖外壳会话")
+
+	// 上游 ops_session 被重写为带站点前缀、Path 收敛到代理前缀
+	sess := byName[cp+"ops_session"]
+	require.NotNil(t, sess, "上游 ops_session 应被重写为前缀名")
+	assert.Equal(t, "biz_sess", sess.Value)
+	assert.Equal(t, prefix, sess.Path)
+	assert.Empty(t, sess.Domain)
+
+	// 普通业务 cookie 同样加前缀、Path 收敛
+	tok := byName[cp+"biz_token"]
+	require.NotNil(t, tok)
+	assert.Equal(t, "t1", tok.Value)
+	assert.Equal(t, prefix, tok.Path)
+}
+
+// TestProxy_OutboundRestoresPrefixedCookie 回归：浏览器回传带本站点前缀的 cookie 时，
+// 出站还原成上游真名（与 rewriteSetCookie 对称），保证业务站 iframe 内登录态可用；
+// 他站点前缀 cookie 丢弃防串站；外壳 ops_session 不外泄。
+func TestProxy_OutboundRestoresPrefixedCookie(t *testing.T) {
+	var gotCookie string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCookie = r.Header.Get("Cookie")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, upstream.URL)
+	cp := "__p" + strconv.FormatInt(id, 10) + "_"
+
+	req := httptest.NewRequest(http.MethodGet, proxyMountPrefix+strconv.FormatInt(id, 10)+"/", nil)
+	// 本站点前缀会话 + 他站点前缀 + 外壳会话 + 普通 cookie
+	req.Header.Set("Cookie", cp+"ops_session=biz_sess; __p999_x=other; ops_session=shell; plain=keep")
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+
+	assert.Contains(t, gotCookie, "ops_session=biz_sess", "本站点前缀应还原真名发上游")
+	assert.NotContains(t, gotCookie, cp, "前缀不应泄露给上游")
+	assert.NotContains(t, gotCookie, "__p999_", "他站点前缀 cookie 应丢弃")
+	assert.NotContains(t, gotCookie, "shell", "外壳会话不外泄")
+	assert.Contains(t, gotCookie, "plain=keep", "普通 cookie 透传")
+}
+
+// TestProxy_InjectsStorageNamespace 回归：HTML 响应注入的运行时脚本必须含 Storage
+// 命名空间隔离段，且 NS 常量为本站点前缀（__p{id}_）。多个 new-api 站走反代后同属
+// ops-site origin，localStorage(uid/user/status) 若不隔离会切站互盖。
+func TestProxy_InjectsStorageNamespace(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<html><head></head><body>home</body></html>`)
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, upstream.URL)
+	cp := "__p" + strconv.FormatInt(id, 10) + "_"
+
+	resp := proxyGet(t, mux, id, "")
+	body, _ := io.ReadAll(resp.Body)
+	s := string(body)
+
+	// NS 常量为本站点前缀
+	assert.Contains(t, s, `var NS="`+cp+`"`)
+	// patch 了 Storage 原型的读写与枚举
+	assert.Contains(t, s, `SP.getItem=function`)
+	assert.Contains(t, s, `SP.setItem=function`)
+	assert.Contains(t, s, `SP.removeItem=function`)
+	assert.Contains(t, s, `SP.key=function`)
+	assert.Contains(t, s, `SP.clear=function`)
+}
+
 func TestRewriteHTML_AbsPathAndProtocolRelative(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
