@@ -64,6 +64,10 @@ func TestProxy_IPHTTPSite_ForwardsRootAndInjectsBase(t *testing.T) {
 	assert.Contains(t, s, `__webpack_public_path__=`)
 	assert.Contains(t, s, `window.fetch=`)
 	assert.Contains(t, s, prefix)
+	// patch setAttribute：拦 Next.js 动态插 <link>/<script> 的 el.setAttribute("href",..)
+	assert.Contains(t, s, `Element.prototype.setAttribute=`)
+	// fix 处理指向本页 origin 的完整 URL（turbopack 用 new URL('/_next/..',location.href).href）
+	assert.Contains(t, s, `location.origin`)
 }
 
 func TestProxy_SubPath_Forwards(t *testing.T) {
@@ -162,6 +166,32 @@ func TestProxy_RedirectRewrite(t *testing.T) {
 	assert.Equal(t, proxyMountPrefix+strconv.FormatInt(id, 10)+"/new?x=1", loc)
 }
 
+// TestProxy_RelativeRedirectRewrite 覆盖上游返回相对路径重定向的场景（如 Next.js 的
+// 307 -> /zh-CN/login?from=%2Fdashboard）。相对 Location 必须拼上代理前缀，否则跳转会脱代理。
+func TestProxy_RelativeRedirectRewrite(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dashboard" {
+			// 相对路径重定向（不含 host），Next.js 典型行为。
+			w.Header().Set("Location", "/zh-CN/login?from=%2Fdashboard")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, upstream.URL)
+
+	req := httptest.NewRequest(http.MethodGet, proxyMountPrefix+strconv.FormatInt(id, 10)+"/dashboard", nil)
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	resp := rr.Result()
+	require.Equal(t, http.StatusTemporaryRedirect, resp.StatusCode)
+	loc := resp.Header.Get("Location")
+	assert.Equal(t, proxyMountPrefix+strconv.FormatInt(id, 10)+"/zh-CN/login?from=%2Fdashboard", loc)
+}
+
 func TestProxy_StripsOpsSessionCookie(t *testing.T) {
 	var gotCookie string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -205,6 +235,100 @@ func TestRewriteHTML_AbsPathAndProtocolRelative(t *testing.T) {
 	assert.Contains(t, s, `src="//cdn.example.com/b.js"`)  // 协议相对不动
 	assert.Contains(t, s, `src="https://x.com/c.js"`)      // 外链不动
 	assert.Contains(t, s, `src="rel.png"`)                 // 相对路径不动
+}
+
+// TestProxy_LinkHeaderPreloadRewrite 覆盖 Link 响应头预加载路径的改写语义：
+// 普通绝对路径前缀化；/_next/ 保持裸路径（turbopack 硬编码，由根路由按 Referer 兜底）；外链原样。
+func TestProxy_LinkHeaderPreloadRewrite(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Link", `</_next/static/chunks/x.css>; rel=preload; as="style"`)
+		w.Header().Add("Link", `</assets/z.css>; rel=preload; as="style"`)
+		w.Header().Add("Link", `<https://cdn.example.com/y.js>; rel=preload`) // 外链不动
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<head></head><body>ok</body>`)
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, upstream.URL)
+	prefix := proxyMountPrefix + strconv.FormatInt(id, 10) + "/"
+
+	resp := proxyGet(t, mux, id, "")
+	links := resp.Header.Values("Link")
+	joined := strings.Join(links, " | ")
+	assert.Contains(t, joined, `</_next/static/chunks/x.css>`)   // /_next/ 保持裸路径
+	assert.Contains(t, joined, `<`+prefix+`assets/z.css>`)       // 普通绝对路径前缀化
+	assert.Contains(t, joined, `<https://cdn.example.com/y.js>`) // 外链原样
+}
+
+// TestRewriteHTML_NextPathExempt 覆盖 HTML 属性层的 /_next/ 豁免：
+// turbopack 硬编码 /_next/ 做 DOM link 匹配，属性里的 /_next/ 路径必须保持裸路径。
+func TestRewriteHTML_NextPathExempt(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<head></head><body>`+
+			`<script src="/_next/static/chunks/a.js"></script>`+
+			`<link href="/_next/static/chunks/b.css">`+
+			`<img src="/logo.png">`+
+			`</body>`)
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, upstream.URL)
+	prefix := proxyMountPrefix + strconv.FormatInt(id, 10) + "/"
+
+	resp := proxyGet(t, mux, id, "")
+	body, _ := io.ReadAll(resp.Body)
+	s := string(body)
+	assert.Contains(t, s, `src="/_next/static/chunks/a.js"`)  // /_next/ 裸路径保持
+	assert.Contains(t, s, `href="/_next/static/chunks/b.css"`) // /_next/ 裸路径保持
+	assert.Contains(t, s, `src="`+prefix+`logo.png"`)          // 普通绝对路径前缀化
+	// 注入脚本的 fix() 含 /_next/ 豁免
+	assert.Contains(t, s, `"/_next/"`)
+}
+
+// TestProxy_RootNextByReferer 覆盖根路径 /_next/* 兜底路由：按 Referer 关联站点回源；
+// 无 Referer 或 Referer 不含代理路径时 404。
+func TestProxy_RootNextByReferer(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_next/static/chunks/x.css" {
+			w.Header().Set("Content-Type", "text/css")
+			_, _ = io.WriteString(w, ".a{}")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	id, err := store.CreateLinked(datasourcestore.LinkedSite{Name: "t", URL: upstream.URL, Sort: 1})
+	require.NoError(t, err)
+	ph := newLinkedProxyHandler(store, nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_next/{path...}", ph.ServeRootNext)
+
+	// 带代理页 Referer：关联到站点，回源成功。
+	req := httptest.NewRequest(http.MethodGet, "/_next/static/chunks/x.css", nil)
+	req.Header.Set("Referer", "http://localhost:3002"+proxyMountPrefix+strconv.FormatInt(id, 10)+"/zh-CN/login")
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	require.Equal(t, http.StatusOK, rr.Result().StatusCode)
+	b, _ := io.ReadAll(rr.Result().Body)
+	assert.Equal(t, ".a{}", string(b))
+
+	// view?id= 形式的 Referer 同样可关联。
+	req2 := httptest.NewRequest(http.MethodGet, "/_next/static/chunks/x.css", nil)
+	req2.Header.Set("Referer", "http://localhost:3002/f/datasource/view?id="+strconv.FormatInt(id, 10))
+	rr2 := httptest.NewRecorder()
+	mux.ServeHTTP(rr2, req2)
+	assert.Equal(t, http.StatusOK, rr2.Result().StatusCode)
+
+	// 无 Referer：404，不猜站点。
+	req3 := httptest.NewRequest(http.MethodGet, "/_next/static/chunks/x.css", nil)
+	rr3 := httptest.NewRecorder()
+	mux.ServeHTTP(rr3, req3)
+	assert.Equal(t, http.StatusNotFound, rr3.Result().StatusCode)
 }
 
 func TestIsProxyableIPHTTP(t *testing.T) {

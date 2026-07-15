@@ -25,6 +25,8 @@ const (
 // Task 4/5/6 已装配运营/关联/上游三部分 handler；Task 7 接入真正 QueryBalance provider 与采集/日聚合 job。
 type Feature struct {
 	jobList []jobs.Job
+	// rootNext 是 /_next/* 根路由 handler（按 Referer 关联站点回源）；存储不可用时为 nil。
+	rootNext http.HandlerFunc
 }
 
 // NewFeature 构造 datasource feature。
@@ -52,6 +54,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 			oh = newOperateHandler(store, deps.Stations, &http.Client{Timeout: 15 * time.Second})
 			lh = newLinkedHandler(store)
 			ph = newLinkedProxyHandler(store, deps.Logger)
+			f.rootNext = ph.ServeRootNext
 			uh = newUpstreamHandler(store, QueryBalance)
 			mh = newMonitorHandler(store)
 			if err := store.BackfillMonitorConfig(context.Background()); err != nil && deps.Logger != nil {
@@ -112,6 +115,20 @@ func mountLinkedProxyRoutes(r shell.Router, h http.HandlerFunc) {
 	}
 	for _, m := range methods {
 		r.Handle(m, "/proxy/{id}/{path...}", h)
+	}
+}
+
+// MountRoot 实现 shell.RootMounter：在站点根挂 /_next/* 兜底路由。
+// turbopack runtime 硬编码 "/_next/" 做 chunk 寻址（无视 publicPath），反代层若改写
+// 该前缀会破坏其 DOM link 匹配、卡死 hydration，故 /_next/ 保持裸路径，由本路由按
+// Referer 里的 /f/datasource/proxy/{id}/ 或 view?id= 关联站点回源。ph 为 nil（存储
+// 不可用）时不挂载。
+func (f *Feature) MountRoot(r shell.Router, _ shell.Deps) {
+	if f.rootNext == nil {
+		return
+	}
+	for _, m := range []string{http.MethodGet, http.MethodHead} {
+		r.Handle(m, "/_next/{path...}", f.rootNext)
 	}
 }
 

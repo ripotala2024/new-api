@@ -88,6 +88,10 @@ func New(opts Options) *Server {
 	s.mux.HandleFunc("POST /logout", s.handleLogout)
 	for _, f := range opts.AllFeatures {
 		f.Mount(muxRouter{mux: s.mux, prefix: "/f/" + f.ID()}, opts.Deps)
+		// 可选扩展：需要根路径路由的功能（如 datasource 反代 Next.js 的 /_next/ 资源）。
+		if rm, ok := f.(shell.RootMounter); ok {
+			rm.MountRoot(muxRouter{mux: s.mux, prefix: ""}, opts.Deps)
+		}
 		s.jobs = append(s.jobs, f.Jobs()...)
 		s.nav = append(s.nav, navItem{ID: f.ID(), Title: f.Title(), Path: "/f/" + f.ID() + "/"})
 	}
