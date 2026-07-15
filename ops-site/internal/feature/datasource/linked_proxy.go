@@ -147,15 +147,16 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 			}
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 			pr.Out.Host = target.Host
-			stripOpsSessionCookie(pr.Out)
+			rewriteOutboundCookies(pr.Out, id)
 			pr.Out.Header.Del("Accept-Encoding") // 便于 HTML <base> 注入
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del("X-Frame-Options")
 			relaxFrameAncestors(resp.Header)
+			rewriteSetCookie(resp, id, pubPrefix)
 			rewriteLocation(resp, target, pubPrefix)
 			rewriteLinkHeader(resp, pubPrefix)
-			rewriteHTML(resp, pubPrefix, injectPrefix)
+			rewriteHTML(resp, pubPrefix, injectPrefix, cookiePrefixFor(id))
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, e error) {
@@ -193,18 +194,60 @@ func singleJoiningSlash(base, tail string) string {
 	return base + "/" + tail
 }
 
-// stripOpsSessionCookie 从出站请求移除 ops-site 会话 cookie，避免泄露给被代理站点。
-func stripOpsSessionCookie(out *http.Request) {
+// cookiePrefixFor 生成某代理站点的 cookie 名前缀。被代理站点（尤其同栈业务站）常下发
+// Path=/、名为 ops_session 的会话 cookie，若原样透传会覆盖 ops-site 外壳会话，导致
+// 点击任意链接被 Auth.Require 判失效而弹回登录页。故对入站 Set-Cookie 统一加此前缀 +
+// 限定 Path 到代理前缀做命名空间隔离；出站请求再还原真名发上游，二者对称。
+func cookiePrefixFor(id int64) string {
+	return "__p" + strconv.FormatInt(id, 10) + "_"
+}
+
+// rewriteOutboundCookies 处理发往上游的 Cookie：
+//  1. 丢弃 ops-site 外壳会话（auth.CookieName），避免泄露给被代理站点；
+//  2. 把浏览器回传的、带本站点前缀的 cookie 还原成上游真名（与 rewriteSetCookie 对称）。
+//
+// 只还原本站点前缀的 cookie，其它站点前缀（__pN_）一律丢弃，防止跨站点串味。
+func rewriteOutboundCookies(out *http.Request, id int64) {
 	cookies := out.Cookies()
 	if len(cookies) == 0 {
 		return
 	}
+	prefix := cookiePrefixFor(id)
 	out.Header.Del("Cookie")
 	for _, c := range cookies {
-		if c.Name == auth.CookieName {
-			continue
+		switch {
+		case c.Name == auth.CookieName:
+			continue // 外壳会话不外泄
+		case strings.HasPrefix(c.Name, prefix):
+			out.AddCookie(&http.Cookie{Name: strings.TrimPrefix(c.Name, prefix), Value: c.Value})
+		case strings.HasPrefix(c.Name, "__p"):
+			continue // 他站点前缀，丢弃防串站
+		default:
+			out.AddCookie(c) // 无前缀的普通 cookie 原样透传
 		}
-		out.AddCookie(c)
+	}
+}
+
+// rewriteSetCookie 重写上游下发的 Set-Cookie，做命名空间隔离：
+//   - 名字加本站点前缀（__pN_），杜绝与外壳 ops_session 或他站点同名 cookie 互相覆盖；
+//   - Path 收敛到代理前缀，令浏览器只在访问本代理站点时回传，配合 rewriteOutboundCookies 还原。
+//
+// Domain 一律清除（cookie 属于 ops-site 域，不能带上游域），Secure 保持上游原值。
+func rewriteSetCookie(resp *http.Response, id int64, pubPrefix string) {
+	vals := resp.Header.Values("Set-Cookie")
+	if len(vals) == 0 {
+		return
+	}
+	prefix := cookiePrefixFor(id)
+	// 借 http.Response.Cookies() 解析，避免手写 Set-Cookie 语法解析。
+	parsed := (&http.Response{Header: http.Header{"Set-Cookie": vals}}).Cookies()
+	resp.Header.Del("Set-Cookie")
+	for _, c := range parsed {
+		nc := *c
+		nc.Name = prefix + c.Name
+		nc.Path = pubPrefix
+		nc.Domain = ""
+		resp.Header.Add("Set-Cookie", nc.String())
 	}
 }
 
@@ -315,7 +358,10 @@ var htmlAttrAbsPathRe = regexp.MustCompile(`(?i)(\b(?:src|href|action)\s*=\s*)([
 // pubPrefix 用于 HTML 静态属性绝对路径改写（服务端产物，不含坑位号语义）；
 // injectPrefix 用于运行时注入脚本改写裸绝对请求（坑位路径下含坑位号，见 serveProxy）。
 // 非坑位场景二者相等。
-func rewriteHTML(resp *http.Response, pubPrefix, injectPrefix string) {
+// storageNS 是站点级 localStorage/sessionStorage key 前缀（__p{id}_，不含坑位号）：
+// 多个 new-api 站走反代后是同一 ops-site origin，前端登录态存 localStorage（uid/user/
+// status），同 origin 共享会导致切站互相覆盖。注入脚本据此给 Storage 读写加站点前缀隔离。
+func rewriteHTML(resp *http.Response, pubPrefix, injectPrefix, storageNS string) {
 	ct := resp.Header.Get("Content-Type")
 	if !strings.Contains(strings.ToLower(ct), "text/html") {
 		return
@@ -353,7 +399,7 @@ func rewriteHTML(resp *http.Response, pubPrefix, injectPrefix string) {
 	// 2) 注入运行时 patch 脚本到 <head> 最前（早于 defer 脚本执行）。
 	//    注入前缀用 injectPrefix（坑位路径含坑位号），使号池裸 /api/admin 打到本坑位。
 	injPrefix := strings.TrimRight(injectPrefix, "/") + "/"
-	inject := runtimePatchScript(injPrefix)
+	inject := runtimePatchScript(injPrefix, storageNS)
 	lower := strings.ToLower(body)
 	switch {
 	case strings.Contains(lower, "<head>"):
@@ -379,10 +425,11 @@ func rewriteHTML(resp *http.Response, pubPrefix, injectPrefix string) {
 // runtimePatchScript 生成注入脚本（插入 <head> 最前）：
 // 1. 设置 __webpack_public_path__ 让 rspack/webpack 动态 chunk 从代理前缀加载；
 // 2. patch fetch/XHR 让 SPA 运行时 API 请求走代理前缀。
-func runtimePatchScript(prefix string) string {
+func runtimePatchScript(prefix, storageNS string) string {
 	// prefix 注入 JS 字符串，做 JSON 转义防注入（prefix 由 id 拼成，本就安全，仍稳妥处理）。
 	p, _ := json.Marshal(prefix)
-	return `<script>(function(){var P=` + string(p) + `;` +
+	ns, _ := json.Marshal(storageNS)
+	return `<script>(function(){var P=` + string(p) + `;var NS=` + string(ns) + `;` +
 		// 1. 让 bundler 动态 chunk 从代理前缀加载（rspack/webpack 兼容）
 		`__webpack_public_path__=P;` +
 		// 2. patch fetch/XHR，让 SPA 的绝对路径请求走代理前缀。
@@ -454,5 +501,25 @@ func runtimePatchScript(prefix string) string {
 		`m.addedNodes.forEach(function(nd){if(nd.nodeType!==1)return;fixEl(nd);` +
 		`if(nd.querySelectorAll){nd.querySelectorAll("[src],[href]").forEach(fixEl);}});` +
 		`});}).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}` +
+		// 6. Storage 命名空间隔离：多个 new-api 站走反代后同属 ops-site origin，前端把
+		//    登录态存 localStorage（uid/user/status），同 origin 共享会导致切站互相覆盖、
+		//    记住的账号错乱。给 Storage 原型的 get/set/removeItem 读写透明加站点前缀 NS，
+		//    并让 key(n)/length/clear 只在本站点命名空间内可见，业务站前端零改动。
+		//    NS 为空串时不隔离（行为不变）。new-api 前端全部走 localStorage.xxx() 原型方法，
+		//    无解构/无 Storage.prototype 依赖，故原型级 patch 可全覆盖两种调用形态。
+		`if(NS){try{var SP=Storage.prototype;` +
+		// 本命名空间内的物理 key 列表：遍历原始 store，过滤出带 NS 前缀者，去前缀返回。
+		`function nsKeys(s){var out=[];for(var i=0;i<ogl.call(s);i++){` +
+		`var k=ogk.call(s,i);if(k&&k.indexOf(NS)===0){out.push(k.slice(NS.length));}}return out;}` +
+		`var ogi=SP.getItem,osi=SP.setItem,ori=SP.removeItem,ogk=SP.key,ocl=SP.clear;` +
+		`var ogl=Object.getOwnPropertyDescriptor(SP,"length").get;` +
+		`SP.getItem=function(k){return ogi.call(this,NS+k);};` +
+		`SP.setItem=function(k,v){return osi.call(this,NS+k,v);};` +
+		`SP.removeItem=function(k){return ori.call(this,NS+k);};` +
+		`SP.key=function(n){var ks=nsKeys(this);return n>=0&&n<ks.length?ks[n]:null;};` +
+		// clear 只清本命名空间，不误删同 origin 下别站点 key。
+		`SP.clear=function(){var self=this;nsKeys(self).forEach(function(k){ori.call(self,NS+k);});};` +
+		`Object.defineProperty(SP,"length",{configurable:true,get:function(){return nsKeys(this).length;}});` +
+		`}catch(e){}}` +
 		`})();</script>`
 }
