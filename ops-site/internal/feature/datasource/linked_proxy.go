@@ -50,6 +50,36 @@ func (h *linkedProxyHandler) Serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad site id", http.StatusBadRequest)
 		return
 	}
+	h.serveProxy(w, r, id, r.PathValue("path"))
+}
+
+// refererSiteIDRe 从 Referer 路径提取代理站点 id：/f/datasource/proxy/{id}/ 或 view?id={id}。
+var refererSiteIDRe = regexp.MustCompile(`/f/datasource/(?:proxy/(\d+)(?:/|$)|view\?id=(\d+))`)
+
+// ServeRootNext 处理根路径 GET/HEAD /_next/{path...} 兜底。
+// turbopack runtime 硬编码 "/_next/" 加载 chunk，代理页内产生的裸 /_next/ 请求会打到
+// 站点根。此 handler 从 Referer 中解析出发起页所属的代理站点 id，转发到对应上游。
+// Referer 无法关联站点时 404（不猜默认站点，避免串站）。
+func (h *linkedProxyHandler) ServeRootNext(w http.ResponseWriter, r *http.Request) {
+	m := refererSiteIDRe.FindStringSubmatch(r.Header.Get("Referer"))
+	if m == nil {
+		http.Error(w, "no proxy site referer", http.StatusNotFound)
+		return
+	}
+	raw := m[1]
+	if raw == "" {
+		raw = m[2]
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		http.Error(w, "bad referer site id", http.StatusNotFound)
+		return
+	}
+	h.serveProxy(w, r, id, "_next/"+r.PathValue("path"))
+}
+
+// serveProxy 校验站点并把请求（tail 为上游相对路径）反代到站点 id 对应上游。
+func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, id int64, tail string) {
 	site, found, err := h.store.GetLinked(id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -71,12 +101,18 @@ func (h *linkedProxyHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pubPrefix := proxyMountPrefix + strconv.FormatInt(id, 10) + "/"
-	tail := r.PathValue("path") // ServeMux 已解码的 {path...} 尾段
 
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(&url.URL{Scheme: target.Scheme, Host: target.Host})
-			pr.Out.URL.Path = singleJoiningSlash(target.Path, tail)
+			// 站点 URL 的 path（如 /dashboard）语义是「入口页」而非基路径：
+			// 空尾段 → 入口页；非空尾段 → 拼上游根。SPA 的绝对路径（/0/admin/、
+			// /assets/x.js）都是根相对的，若当基路径拼接会全部 404。
+			if tail == "" {
+				pr.Out.URL.Path = singleJoiningSlash(target.Path, "")
+			} else {
+				pr.Out.URL.Path = "/" + strings.TrimLeft(tail, "/")
+			}
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 			pr.Out.Host = target.Host
 			stripOpsSessionCookie(pr.Out)
@@ -86,6 +122,7 @@ func (h *linkedProxyHandler) Serve(w http.ResponseWriter, r *http.Request) {
 			resp.Header.Del("X-Frame-Options")
 			relaxFrameAncestors(resp.Header)
 			rewriteLocation(resp, target, pubPrefix)
+			rewriteLinkHeader(resp, pubPrefix)
 			rewriteHTML(resp, pubPrefix)
 			return nil
 		},
@@ -155,7 +192,8 @@ func dropFrameAncestors(csp string) string {
 	return strings.Join(kept, ";")
 }
 
-// rewriteLocation 把 3xx 里指向上游 host 的绝对 Location 改写为 ops-site 代理前缀，使重定向留在代理内。
+// rewriteLocation 把 3xx 里的 Location 改写为 ops-site 代理前缀，使重定向留在代理内。
+// 处理两种情况：1) 指向上游 host 的绝对 URL；2) 上游返回的相对路径重定向（如 Next.js 的 /zh-CN/login）。
 func rewriteLocation(resp *http.Response, target *url.URL, pubPrefix string) {
 	loc := resp.Header.Get("Location")
 	if loc == "" {
@@ -165,6 +203,7 @@ func rewriteLocation(resp *http.Response, target *url.URL, pubPrefix string) {
 	if err != nil {
 		return
 	}
+	// 情况 1：绝对 URL 且指向上游 host。
 	if lu.IsAbs() && lu.Host == target.Host {
 		p := strings.TrimPrefix(lu.Path, strings.TrimRight(target.Path, "/"))
 		newLoc := strings.TrimRight(pubPrefix, "/") + "/" + strings.TrimLeft(p, "/")
@@ -172,13 +211,55 @@ func rewriteLocation(resp *http.Response, target *url.URL, pubPrefix string) {
 			newLoc += "?" + lu.RawQuery
 		}
 		resp.Header.Set("Location", newLoc)
+		return
+	}
+	// 情况 2：相对路径重定向（/path 或 path）→ 拼到代理前缀，留在代理内。
+	if !lu.IsAbs() && lu.Host == "" {
+		newLoc := strings.TrimRight(pubPrefix, "/") + "/" + strings.TrimLeft(lu.Path, "/")
+		if lu.RawQuery != "" {
+			newLoc += "?" + lu.RawQuery
+		}
+		resp.Header.Set("Location", newLoc)
+	}
+}
+
+// linkHeaderAbsPathRe 匹配 Link 头里 <...> 尖括号包裹的、以单个 / 开头的绝对路径
+// （排除 //，那是协议相对 URL）。Link: </_next/x.css>; rel=preload; as="style"。
+var linkHeaderAbsPathRe = regexp.MustCompile(`<(/(?:[^/][^>]*)?)>`)
+
+// rewriteLinkHeader 改写 Link 响应头里的绝对路径预加载资源到代理前缀。
+// Next.js 通过响应头 Link: </_next/..>; rel=preload 让浏览器在解析 HTML body 之前
+// 就预取资源。此路径不带代理前缀会脱代理 404（text/plain）→ 触发 MIME 拒绝，
+// 且早于任何 HTML 改写与运行时 JS patch，故必须在响应头层改写。
+func rewriteLinkHeader(resp *http.Response, pubPrefix string) {
+	vals := resp.Header.Values("Link")
+	if len(vals) == 0 {
+		return
+	}
+	prefix := strings.TrimRight(pubPrefix, "/") + "/"
+	out := make([]string, 0, len(vals))
+	for _, v := range vals {
+		out = append(out, linkHeaderAbsPathRe.ReplaceAllStringFunc(v, func(m string) string {
+			sub := linkHeaderAbsPathRe.FindStringSubmatch(m)
+			// sub[1] = 尖括号内的绝对路径（含开头 /）。已带前缀则跳过，保证幂等；
+			// /_next/ 保持裸路径（与 HTML 层豁免一致，由根路由按 Referer 兜底）。
+			p := sub[1]
+			if strings.HasPrefix(p, prefix) || strings.HasPrefix(p, "/_next/") {
+				return m
+			}
+			return "<" + prefix + strings.TrimLeft(p, "/") + ">"
+		}))
+	}
+	resp.Header.Del("Link")
+	for _, v := range out {
+		resp.Header.Add("Link", v)
 	}
 }
 
 // injectBaseHref 对 text/html 响应在 <head> 后注入 <base href="{pubPrefix}">，让相对资源经代理寻址。
 // htmlAttrAbsPathRe 匹配 HTML 属性里以单个 / 开头的绝对路径（排除 //，那是协议相对 URL）。
-// 覆盖 src=/href=/action= 三类；引号支持单双引号。
-var htmlAttrAbsPathRe = regexp.MustCompile(`(?i)(\b(?:src|href|action)\s*=\s*)(["'])/(?:([^/"'])|$)`)
+// 覆盖 src=/href=/action= 三类；引号支持单双引号。捕获完整路径便于按前缀豁免。
+var htmlAttrAbsPathRe = regexp.MustCompile(`(?i)(\b(?:src|href|action)\s*=\s*)(["'])(/[^"']*)`)
 
 // rewriteHTML 处理 text/html 响应：
 //  1. 头部注入运行时脚本，patch fetch/XHR，把绝对路径请求 (/xxx) 前缀到代理路径；
@@ -201,13 +282,24 @@ func rewriteHTML(resp *http.Response, pubPrefix string) {
 	body := string(raw)
 
 	// 1) 重写属性绝对路径：src="/x" → src="{pubPrefix}x"（pubPrefix 以 / 结尾）。
-	//    正则捕获 /后首字符，避免吃掉它；// 开头不匹配（协议相对，保留）。
+	//    豁免：// 协议相对 URL 不动；/_next/ 保持裸路径（turbopack runtime 硬编码
+	//    "/_next/" 做 chunk 寻址与 DOM link 匹配，改写会令 hydration 卡死；裸路径
+	//    由根路由 /_next/* 按 Referer 兜底回源）。
 	prefix := strings.TrimRight(pubPrefix, "/") + "/"
 	body = htmlAttrAbsPathRe.ReplaceAllStringFunc(body, func(m string) string {
 		sub := htmlAttrAbsPathRe.FindStringSubmatch(m)
-		// sub[1]=属性名+=  sub[2]=引号  sub[3]=/后首字符(可能空)
-		return sub[1] + sub[2] + prefix + sub[3]
+		// sub[1]=属性名+=  sub[2]=引号  sub[3]=完整绝对路径(以/开头)
+		p := sub[3]
+		if strings.HasPrefix(p, "//") || strings.HasPrefix(p, "/_next/") || strings.HasPrefix(p, prefix) {
+			return m
+		}
+		return sub[1] + sub[2] + prefix + strings.TrimPrefix(p, "/")
 	})
+
+	// 注意：不改写 Next.js flight payload（self.__next_f.push 里转义的 \"/_next/..）。
+	// 那是 React RSC 的序列化 hydration 数据，篡改其中 URL 会导致客户端 hydration
+	// 不一致、渲染中断（现象：客户端组件不渲染）。preload 资源已由 rewriteLinkHeader
+	// 在响应头层解决，运行时动态请求由注入脚本的 fetch/XHR/setAttribute patch 兜底。
 
 	// 2) 注入运行时 patch 脚本到 <head> 最前（早于 defer 脚本执行）。
 	inject := runtimePatchScript(prefix)
@@ -242,16 +334,47 @@ func runtimePatchScript(prefix string) string {
 	return `<script>(function(){var P=` + string(p) + `;` +
 		// 1. 让 bundler 动态 chunk 从代理前缀加载（rspack/webpack 兼容）
 		`__webpack_public_path__=P;` +
-		// 2. patch fetch/XHR，让 SPA 的绝对路径 API 请求走代理前缀
+		// 2. patch fetch/XHR，让 SPA 的绝对路径请求走代理前缀。
+		//    fix 处理两种形态：
+		//    a) "/xxx" 根相对路径（非 //）→ 前缀化；
+		//    b) "http(s)://<本页origin>/xxx" 指向本站的完整 URL（turbopack 常用
+		//       new URL('/_next/..',location.href).href 拼出）→ 剥 origin 后前缀化。
+		//    豁免 /_next/：turbopack runtime 硬编码该前缀做 chunk 寻址与 DOM link
+		//    匹配（querySelectorAll link[href="/_next/.."]），改写会令其找不到已
+		//    加载资源、重复加载并卡死 hydration。裸 /_next/ 由服务端根路由按
+		//    Referer 兜底回源，无需客户端改写。
+		`var O=location.origin;var H=location.host;` +
+		`function pfx(path){if(path.charAt(0)!=="/"||path.charAt(1)==="/")return null;` +
+		`if(path.indexOf("/_next/")===0)return null;` +
+		`if(path.indexOf(P)===0)return path;return P+path.slice(1);}` +
+		// fix 的三种命中形态：/xxx 根相对；http(s)://本页origin/xxx 完整 URL；
+		// //本页host/xxx 协议相对（号池用 "//"+location.host+"/0/admin/" 拼管理面板）。
+		// 指向其它 host 的 //cdn.example.com 保持原样。
 		`function fix(u){try{if(typeof u!=="string")return u;` +
-		`if(u.charAt(0)==="/"&&u.charAt(1)!=="/"){` +
-		`if(u.indexOf(P)===0)return u;return P+u.slice(1);}return u;}catch(e){return u;}}` +
+		`if(u.indexOf("//"+H+"/")===0){var rest0=u.slice(2+H.length);var r0=pfx(rest0);` +
+		`return r0===null?u:"//"+H+r0;}` +
+		`if(u.charAt(0)==="/"){var r=pfx(u);return r===null?u:r;}` +
+		`if(u.indexOf(O+"/")===0){var rest=u.slice(O.length);var r2=pfx(rest);` +
+		`return r2===null?u:O+r2;}return u;}catch(e){return u;}}` +
+		// fetch 入参三种形态都要覆盖：string / URL / Request（Next 16 Router 的
+		// RSC prefetch 传 Request 对象，只 patch string 会漏掉页面导航请求）。
 		`var of=window.fetch;if(of){window.fetch=function(input,init){` +
-		`if(typeof input==="string"){input=fix(input);}` +
+		`try{if(typeof input==="string"){input=fix(input);}` +
+		`else if(input instanceof URL){input=new URL(fix(input.href));}` +
+		`else if(typeof Request!=="undefined"&&input instanceof Request){` +
+		`var fu=fix(input.url);if(fu!==input.url){input=new Request(fu,input);}}}catch(e){}` +
 		`return of.call(this,input,init);};}` +
 		`var ox=window.XMLHttpRequest&&window.XMLHttpRequest.prototype.open;` +
 		`if(ox){window.XMLHttpRequest.prototype.open=function(m,u){` +
 		`arguments[1]=fix(u);return ox.apply(this,arguments);};}` +
+		// 2b. patch history pushState/replaceState：Next Router 客户端导航会把地址栏
+		//     改成裸路径（/zh-CN/dashboard），location 一旦脱离代理前缀，后续裸
+		//     /_next/ chunk 请求的 Referer 便无法关联站点，根路由兜底 404。
+		//     把导航 URL 也前缀化，地址栏全程留在 /f/datasource/proxy/{id}/ 下。
+		`var hp=history.pushState;if(hp){history.pushState=function(s,t,u){` +
+		`if(typeof u==="string"){u=fix(u);}return hp.call(this,s,t,u);};}` +
+		`var hr=history.replaceState;if(hr){history.replaceState=function(s,t,u){` +
+		`if(typeof u==="string"){u=fix(u);}return hr.call(this,s,t,u);};}` +
 		// 3. 在元素属性层兜底：bundler 用写死的 publicPath("/") 拼 chunk 路径并 createElement
 		//    注入 <script>；组件也可能 new Image()/设 img.src 加载 /logo.png 等绝对路径资源。
 		//    fetch/XHR patch 拦不到这些，故在原型 src/href setter 上统一改写。
@@ -262,5 +385,26 @@ func runtimePatchScript(prefix string) string {
 		`if(window.HTMLScriptElement)patchProto(HTMLScriptElement.prototype,"src");` +
 		`if(window.HTMLImageElement)patchProto(HTMLImageElement.prototype,"src");` +
 		`if(window.HTMLLinkElement)patchProto(HTMLLinkElement.prototype,"href");` +
+		`if(window.HTMLIFrameElement)patchProto(HTMLIFrameElement.prototype,"src");` +
+		// 4. patch setAttribute：Next.js/turbopack 动态插 <link>/<script> 时用
+		//    el.setAttribute("href","/_next/..") 而非 .href=，绕过上面的原型 setter。
+		//    仅对 src/href/action 三个属性做前缀改写，其余原样透传。
+		`var osa=Element.prototype.setAttribute;` +
+		`if(osa){Element.prototype.setAttribute=function(name,value){` +
+		`try{if(typeof name==="string"){var n=name.toLowerCase();` +
+		`if(n==="src"||n==="href"||n==="action"){arguments[1]=fix(value);}}}catch(e){}` +
+		`return osa.apply(this,arguments);};}` +
+		// 5. MutationObserver 兜底：innerHTML/insertAdjacentHTML 直接注入的
+		//    <iframe>/<script>/<img>/<a>（号池用模板字符串拼 iframe src="//host/1/admin/"
+		//    再 innerHTML 插入）不经过 setter/setAttribute，这里在节点入 DOM 后立即
+		//    改写其 src/href；iframe 改 src 会中断错误加载并重新指向代理路径。
+		`function fixEl(el){try{if(!el.getAttribute)return;` +
+		`var a=el.hasAttribute("src")?"src":(el.hasAttribute("href")?"href":null);` +
+		`if(!a)return;var v=el.getAttribute(a);var fv=fix(v);` +
+		`if(fv!==v){el.setAttribute(a,fv);}}catch(e){}}` +
+		`try{new MutationObserver(function(ms){ms.forEach(function(m){` +
+		`m.addedNodes.forEach(function(nd){if(nd.nodeType!==1)return;fixEl(nd);` +
+		`if(nd.querySelectorAll){nd.querySelectorAll("[src],[href]").forEach(fixEl);}});` +
+		`});}).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}` +
 		`})();</script>`
 }

@@ -21,6 +21,13 @@ type Feature interface {
 	Migrations() []string      // 可选：本地表 DDL（薄客户端返回 nil）
 }
 
+// RootMounter 是 Feature 的可选扩展：需要在站点根路径挂路由的功能实现它。
+// 仅用于第三方运行时硬编码根路径资源的场景（如 Next.js/turbopack 硬编码 /_next/），
+// 常规功能路由一律走 /f/<id>/ 前缀，禁止借此接口挂业务路由。
+type RootMounter interface {
+	MountRoot(r Router, deps Deps)
+}
+
 // Deps 注入横切能力。station 是请求级参数，不是模块级。
 // 功能模块不持有 SK、不持有 station 列表，全部经 Deps 按需取。
 type Deps struct {
