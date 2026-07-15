@@ -112,6 +112,21 @@ func Migrations() []string {
 			contact      TEXT NOT NULL DEFAULT '',
 			invoice_type TEXT NOT NULL DEFAULT ''
 		)`,
+		// region 同款增量 ADD COLUMN：新库/旧库补列，已存在时靠 ApplyMigrations duplicate-column 容错忽略。
+		`ALTER TABLE ds_upstream_targets ADD COLUMN star_marked INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE ds_upstream_targets ADD COLUMN site_type TEXT NOT NULL DEFAULT 'new-api'`,
+		`CREATE TABLE IF NOT EXISTS ds_upstream_daily_consume (
+			target_id  INTEGER NOT NULL,
+			date       TEXT    NOT NULL,
+			quota_usd  REAL    NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (target_id, date)
+		)`,
+		`CREATE TABLE IF NOT EXISTS ds_upstream_consume_total (
+			target_id  INTEGER PRIMARY KEY,
+			total_usd  REAL    NOT NULL DEFAULT 0,
+			checked_at INTEGER NOT NULL
+		)`,
 	}
 }
 

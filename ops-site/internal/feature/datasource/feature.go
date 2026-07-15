@@ -100,9 +100,12 @@ func (f *Feature) wireJobs(uh *upstreamHandler, store *datasourcestore.Store, de
 	poll := &PollJob{store: store, notify: deps.Notify, queryFn: QueryBalance, logger: deps.Logger}
 	uh.withPoll(poll)
 	daily := &DailyJob{store: store, logger: deps.Logger}
+	consume := &ConsumeJob{store: store, dailyFn: QueryDailyConsume, totalFn: QueryTotalConsume, logger: deps.Logger}
+	uh.withConsumePoll(consume)
 	f.jobList = []jobs.Job{
 		{Name: "balance.poll", Interval: pollInterval, Run: func(ctx context.Context) error { return poll.runOnce(ctx) }},
 		{Name: "balance.daily", Interval: dailyInterval, Run: func(ctx context.Context) error { return daily.runOnce(ctx) }},
+		{Name: "datasource.consume", Interval: pollInterval, Run: func(ctx context.Context) error { return consume.runOnce(ctx) }},
 	}
 }
 
