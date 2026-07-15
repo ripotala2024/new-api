@@ -19,8 +19,7 @@
 </head>
 <body class="ops-shell">
 <main class="ops-main portal-view">
-  <div class="pv-frame-wrap">
-    <iframe id="pv-frame" referrerpolicy="no-referrer"></iframe>
+  <div class="pv-frame-wrap" id="pv-frame-wrap">
     <div class="pv-overlay" id="pv-overlay">
       <div class="pv-title" id="pv-ov-title">该站点可能禁止内嵌显示</div>
       <div class="pv-desc" id="pv-ov-desc">部分站点设置了禁止被 iframe 嵌入的安全策略，无法在此内嵌浏览。</div>
@@ -48,7 +47,7 @@
     } catch (_) { return false; }
   }
 
-  var frame = document.getElementById("pv-frame");
+  var wrap = document.getElementById("pv-frame-wrap");
   var overlay = document.getElementById("pv-overlay");
   var ovTitle = document.getElementById("pv-ov-title");
   var ovDesc = document.getElementById("pv-ov-desc");
@@ -70,9 +69,63 @@
       : site.url;
   }
 
-  var loadTimer = null;
-  // 加载指定站点到 iframe：切 src、重置超时探测、同步标题/URL/状态。
+  var OVERLOAD_DESC = "站点未在预期时间内加载完成，可能设置了禁止内嵌策略。";
+  var MAX_KEEPALIVE = 5;
+  // iframe 保活池：key=站点 id 字符串，value={frame,lastUsed,loaded,timer}。
+  // 切换只做显隐，不重载；超过 MAX_KEEPALIVE 淘汰最久未用者（当前站点除外）。
+  var pool = new Map();
+  var activeId = null;
+
+  // 仅显示目标 iframe，隐藏其余。浮层随目标站点的加载状态显隐。
+  function showFrame(sid) {
+    pool.forEach(function (entry, key) {
+      entry.frame.style.display = key === sid ? "block" : "none";
+    });
+    // 已加载完的秒显即隐浮层；未加载完的不预弹，交由该 iframe 自己的超时定时器处理。
+    hideOverlay();
+  }
+
+  // 超过上限时淘汰 lastUsed 最旧且非当前站点的 iframe，释放内存与反代连接。
+  function evictIfNeeded(currentId) {
+    if (pool.size <= MAX_KEEPALIVE) return;
+    var oldestKey = null, oldest = Infinity;
+    pool.forEach(function (entry, key) {
+      if (key === currentId) return;
+      if (entry.lastUsed < oldest) { oldest = entry.lastUsed; oldestKey = key; }
+    });
+    if (oldestKey == null) return;
+    var victim = pool.get(oldestKey);
+    clearTimeout(victim.timer);
+    if (victim.frame.parentNode) victim.frame.parentNode.removeChild(victim.frame);
+    pool.delete(oldestKey);
+  }
+
+  // 新建 iframe：设 src、绑 onload、启 8s 超时探测，挂载入池。
+  function createFrame(site) {
+    var sid = String(site.id);
+    var f = document.createElement("iframe");
+    f.setAttribute("referrerpolicy", "no-referrer");
+    var entry = { frame: f, lastUsed: Date.now(), loaded: false, timer: null };
+    entry.timer = setTimeout(function () {
+      if (!entry.loaded && activeId === sid) {
+        showOverlay("加载较慢或被拒绝内嵌", OVERLOAD_DESC);
+      }
+    }, 8000);
+    f.addEventListener("load", function () {
+      entry.loaded = true;
+      clearTimeout(entry.timer);
+      if (activeId === sid) hideOverlay();
+    });
+    pool.set(sid, entry);
+    wrap.appendChild(f);
+    f.src = computeSiteSrc(site);
+    return entry;
+  }
+
+  // 加载指定站点：同步标题/URL/TAB 高亮；命中池则显隐复用，未命中则新建并按需淘汰。
   function loadSite(site) {
+    var sid = String(site.id);
+    activeId = sid;
     hideOverlay();
     document.title = site.name + " · ops-site";
     window.OPS_ACTIVE = "linked-sites:" + site.id;
@@ -81,21 +134,17 @@
     // 高亮当前 TAB（TAB DOM 由 shell-nav.js 渲染）。
     var tabs = document.querySelectorAll(".ops-topbar-tabs .ops-tab");
     Array.prototype.forEach.call(tabs, function (t) {
-      t.classList.toggle("active", String(t.getAttribute("data-id")) === String(site.id));
+      t.classList.toggle("active", String(t.getAttribute("data-id")) === sid);
     });
 
-    // 超时探测：8s 内未 onload 视为可能被拒，弹兜底浮层（不移除 iframe）。
-    var loaded = false;
-    clearTimeout(loadTimer);
-    loadTimer = setTimeout(function () {
-      if (!loaded) showOverlay("加载较慢或被拒绝内嵌", "站点未在预期时间内加载完成，可能设置了禁止内嵌策略。");
-    }, 8000);
-    frame.addEventListener("load", function onLoad() {
-      loaded = true;
-      clearTimeout(loadTimer);
-      frame.removeEventListener("load", onLoad);
-    });
-    frame.src = computeSiteSrc(site);
+    var entry = pool.get(sid);
+    if (entry) {
+      entry.lastUsed = Date.now(); // 命中保活池：秒显，不重载
+    } else {
+      createFrame(site);
+      evictIfNeeded(sid);
+    }
+    showFrame(sid);
   }
 
   fetch("/f/datasource/api/linked/sites", { credentials: "same-origin" })
