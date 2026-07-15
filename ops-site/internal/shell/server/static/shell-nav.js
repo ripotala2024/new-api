@@ -155,6 +155,68 @@
     try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(state)); } catch (_) {}
   }
 
+  // ---- OpsPerm：当前用户对各 feature 的权限级别（read/write），供页面禁用写按钮 ----
+  // 数据源为 /api/nav（含每项 level）；render 与 embed 子页都经 loadPerms 填充，
+  // 用一次性 Promise 缓存避免重复请求。级别缺失（如未在 nav 中）按 read 保守处理。
+  const OpsPerm = (function () {
+    const permMap = {};       // featureId -> "read" | "write"
+    let navGroups = null;     // 缓存 nav 分组，供 render 复用，省一次请求
+    let loaded = null;        // 一次性 Promise
+
+    // 从 OPS_ACTIVE 解析 feature id：兼容 "datasource:operate" -> "datasource"。
+    function activeFeatureId() {
+      const a = String(window.OPS_ACTIVE || "");
+      const i = a.indexOf(":");
+      return i >= 0 ? a.slice(0, i) : a;
+    }
+
+    function ingest(groups) {
+      navGroups = groups || [];
+      for (const g of navGroups) {
+        for (const it of (g.items || [])) {
+          if (it && it.id && it.level) permMap[it.id] = it.level;
+        }
+      }
+    }
+
+    function load() {
+      if (!loaded) {
+        loaded = fetchJSON("/api/nav").then((g) => { ingest(g || []); return navGroups; });
+      }
+      return loaded;
+    }
+
+    function level(featureId) {
+      const id = featureId || activeFeatureId();
+      return permMap[id] || "";
+    }
+    // canWrite：仅 level==="write" 为真；未知（空串）按只读处理，保守禁用。
+    function canWrite(featureId) { return level(featureId) === "write"; }
+
+    // applyReadonly：等权限就绪后，若当前 feature 非写权限，
+    // 对 root 内带 [data-ops-write] 的元素统一 disabled + 提示。可重复调用（重渲染后再调）。
+    function applyReadonly(root, featureId) {
+      return load().then(() => {
+        if (canWrite(featureId)) return;
+        // root 可为选择器字符串、DOM 元素或省略（全文档）。
+        let scope = document;
+        if (typeof root === "string") scope = document.querySelector(root) || document;
+        else if (root && typeof root.querySelectorAll === "function") scope = root;
+        const nodes = scope.querySelectorAll("[data-ops-write]");
+        for (const n of nodes) {
+          // 表单控件用原生 disabled（阻止点击且保留 title 悬浮）；
+          // 非控件（如 span.toggle）无 disabled 语义，靠 .ops-readonly-disabled 的 pointer-events:none 阻断。
+          if ("disabled" in n) n.disabled = true;
+          n.classList.add("ops-readonly-disabled");
+          if (!n.title) n.title = "只读权限，无法操作";
+        }
+      });
+    }
+
+    return { ready: load, level, canWrite, applyReadonly, _ingest: ingest, _groups: () => navGroups };
+  })();
+  window.OpsPerm = OpsPerm;
+
   async function render() {
     const active = window.OPS_ACTIVE || "";
     // 关联系统承载页专用标识 "linked-sites"（区别于数据源设置页 "datasource"，后者不显示站点 TAB）。
@@ -163,7 +225,7 @@
 
     // 关联站点列表仅 view 页渲染顶栏 TAB 时需要；其它页面不拉，减少无谓请求。
     const [groups, portalSites] = await Promise.all([
-      fetchJSON("/api/nav").then((g) => g || []),
+      OpsPerm.ready().then((g) => g || []), // 复用 OpsPerm 拉取的 nav，同时填充权限缓存
       isPortalPage ? fetchPortalSites() : Promise.resolve([]),
     ]);
     // 暴露给 view.html：TAB 切换时按 id 取站点算 iframe src。
@@ -335,7 +397,12 @@
   function init() {
     // window.OPS_EMBED_NO_CHROME=true：页面作为其它 ops-site 页面内嵌 iframe 的子文档（如
     // datasource 三 Tab 子页），跳过侧栏/顶栏渲染避免双重 chrome；OpsUI 与弹窗滚动锁仍需保留。
-    if (!window.OPS_EMBED_NO_CHROME) render();
+    if (!window.OPS_EMBED_NO_CHROME) {
+      render();
+    } else {
+      // embed 子页不渲染 chrome，但仍需加载权限缓存，供页面调用 OpsPerm.applyReadonly。
+      OpsPerm.ready();
+    }
     initScrollLock();
   }
 
