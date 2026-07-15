@@ -123,29 +123,57 @@
   })();
   window.OpsUI = OpsUI;
 
-  // 关联系统（datasource「关联站点」Tab）站点：动态展开为「运维」分组下 datasource 主项的子菜单。
-  // active 约定：view 页设 window.OPS_ACTIVE = "datasource:<siteId>"。
+  // 关联系统站点列表：view 页顶栏 TAB 渲染时拉取。
+  // active 约定：view 页设 window.OPS_ACTIVE = "linked-sites:<siteId>"（无 id 时 "linked-sites"）。
   async function fetchPortalSites() {
     const data = await fetchJSON("/f/datasource/api/linked/sites");
     return (data && Array.isArray(data.sites)) ? data.sites : [];
   }
 
+  // 侧栏子项图标：按 feature id 映射 emoji（含 datasource 关联入口的伪 id "linked-sites"）。
+  // 未登记的 id 落默认圆点，保证不缺图标。
+  const NAV_ICONS = {
+    dashboard: "📊", channel: "🔌",
+    logaggr: "📥", tokenaggr: "🎫", "datasource-monitor": "💰",
+    chquality: "⭐",
+    datasource: "🗄️", logdegrade: "📉", sqltpl: "📝",
+    modeltest: "🧪", alert: "🔔", benchmark: "⚡",
+    admin: "🛡️", "linked-sites": "🔗",
+  };
+  function navIcon(id) {
+    return NAV_ICONS[id] || "•";
+  }
+
+  // 分组折叠状态：存 localStorage（真实浏览器普通页面，非 artifact，可用）。
+  // 结构 { "<组名>": true }（true = 折叠）。读写失败静默降级为不折叠。
+  const COLLAPSE_KEY = "ops-nav-collapsed";
+  function readCollapsed() {
+    try { return JSON.parse(localStorage.getItem(COLLAPSE_KEY) || "{}") || {}; }
+    catch (_) { return {}; }
+  }
+  function writeCollapsed(state) {
+    try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(state)); } catch (_) {}
+  }
+
   async function render() {
+    const active = window.OPS_ACTIVE || "";
+    // 关联系统承载页专用标识 "linked-sites"（区别于数据源设置页 "datasource"，后者不显示站点 TAB）。
+    const isPortalPage = active === "linked-sites" || active.startsWith("linked-sites:");
+    const activeSiteId = active.startsWith("linked-sites:") ? active.slice("linked-sites:".length) : "";
+
+    // 关联站点列表仅 view 页渲染顶栏 TAB 时需要；其它页面不拉，减少无谓请求。
     const [groups, portalSites] = await Promise.all([
       fetchJSON("/api/nav").then((g) => g || []),
-      fetchPortalSites(),
+      isPortalPage ? fetchPortalSites() : Promise.resolve([]),
     ]);
-    const active = window.OPS_ACTIVE || "";
-    // active 形如 "datasource:<id>" 时，取出选中的站点 id。
-    const activeSiteId = active.startsWith("datasource:") ? active.slice("datasource:".length) : "";
+    // 暴露给 view.html：TAB 切换时按 id 取站点算 iframe src。
+    window.OPS_PORTAL_SITES = portalSites;
 
-    // 从分组里找当前页标题；关联站点子项优先命中。
+    // 从分组里找当前页标题；关联系统承载页用选中站点名。
     let title = "运管平台";
-    // 当前若为关联站点承载页，记住其外链，供顶栏渲染「在新窗口打开」按钮。
-    let activeSiteURL = "";
     if (activeSiteId) {
       const st = portalSites.find((s) => String(s.id) === activeSiteId);
-      if (st) { title = st.name; activeSiteURL = st.url || ""; }
+      if (st) title = st.name;
     }
     if (title === "运管平台") {
       for (const g of groups) {
@@ -154,36 +182,35 @@
       }
     }
 
-    const groupHTML = (g) => {
+    const collapsed = readCollapsed();
+    // 关联系统入口是「运维」组的一个虚拟子项；承载页时该组需强制展开以显示高亮项。
+    const activeGroup = isPortalPage ? "运维" : (groups.find((g) => (g.items || []).some((n) => n.id === active)) || {}).group;
+
+    // 单个子项 <a>：图标 + 标题。
+    const itemHTML = (id, path, titleText) =>
+      `<a href="${path}" class="ops-nav-item${id === active ? " active" : ""}" data-nav-id="${escapeHTML(id)}">` +
+        `<span class="ops-nav-ico">${navIcon(id)}</span>${escapeHTML(titleText)}</a>`;
+
+    const groupHTML = (g, extraItemsHTML) => {
+      // 当前页所在组强制展开，避免高亮项被折叠藏起。
+      const isCollapsed = g.group !== activeGroup && !!collapsed[g.group];
       const links = (g.items || [])
-        .map((n) => {
-          const isActive = n.id === active;
-          return `<a href="${n.path}" class="${isActive ? "active" : ""}">${escapeHTML(n.title)}</a>`;
-        })
-        .join("");
-      return `<div class="ops-nav-group">${escapeHTML(g.group)}</div>${links}`;
+        .map((n) => itemHTML(n.id, n.path, n.title))
+        .join("") + (extraItemsHTML || "");
+      return `<div class="ops-nav-group${isCollapsed ? " collapsed" : ""}" data-group="${escapeHTML(g.group)}">` +
+          `<button type="button" class="ops-nav-group-hd">` +
+            `<span class="ops-nav-group-name">${escapeHTML(g.group)}</span>` +
+            `<span class="ops-nav-caret">▾</span>` +
+          `</button>` +
+          `<div class="ops-nav-items">${links}</div>` +
+        `</div>`;
     };
 
-    // 关联系统站点自成一组平铺（不再缩在「数据源设置」主项下），排在 datasource 所在
-    // 「运维」组(order 5)之后、「测试」组(order 6)之前。站点来自 DB 动态拉取，非静态 feature。
-    const linkedGroupHTML = portalSites.length
-      ? groupHTML({
-          group: "关联系统",
-          order: 5.5,
-          items: portalSites.map((s) => ({
-            id: "datasource:" + s.id,
-            title: (s.icon ? s.icon + " " : "") + s.name,
-            path: "/f/datasource/view?id=" + encodeURIComponent(s.id),
-          })),
-        })
-      : "";
+    // 关联系统入口：静态子项挂在「运维」组末尾，指向 view 页（不带 id，进入后默认选首站）。
+    const linkedEntryHTML = itemHTML("linked-sites", "/f/datasource/view", "关联系统");
 
     const navHTML = groups
-      .map((g) => {
-        const chunk = groupHTML(g);
-        // 「运维」组渲染完立即接上「关联系统」组，形成相邻分组。
-        return g.group === "运维" ? chunk + linkedGroupHTML : chunk;
-      })
+      .map((g) => groupHTML(g, g.group === "运维" ? linkedEntryHTML : ""))
       .join("");
 
     const sidebar = el(
@@ -198,22 +225,46 @@
       `</aside>`
     );
 
-    const openBtnHTML = activeSiteURL
-      ? `<a class="ops-topbar-open" href="${escapeHTML(activeSiteURL)}" target="_blank" rel="noopener">在新窗口打开</a>`
-      : "";
-    const refreshBtnHTML = activeSiteURL
-      ? `<button class="ops-topbar-refresh" id="ops-refresh-btn" type="button" title="刷新当前站点">⟳</button>`
+    // 关联系统承载页：顶栏左侧用横向 TAB 展现各站点（替换 title）；其它页面保持 title。
+    const tabsHTML = isPortalPage && portalSites.length
+      ? `<div class="ops-topbar-tabs">` +
+          portalSites
+            .map((s, i) => {
+              // 无 activeSiteId（URL 无 id）时默认高亮首个，与 view.html 默认选首站一致。
+              const isActive = activeSiteId ? String(s.id) === activeSiteId : i === 0;
+              const label = (s.icon ? s.icon + " " : "") + s.name;
+              return `<button type="button" class="ops-tab${isActive ? " active" : ""}" data-id="${escapeHTML(String(s.id))}">${escapeHTML(label)}</button>`;
+            })
+            .join("") +
+        `</div>`
+      : `<div class="ops-topbar-title">${escapeHTML(title)}</div>`;
+    // 刷新按钮：仅关联系统承载页显示，图标+文字更醒目。
+    const refreshBtnHTML = isPortalPage
+      ? `<button class="ops-topbar-refresh" id="ops-refresh-btn" type="button" title="刷新当前站点"><span class="ops-refresh-icon">⟳</span>刷新</button>`
       : "";
     const topbar = el(
       `<header class="ops-topbar">` +
-        `<div class="ops-topbar-title">${escapeHTML(title)}</div>` +
-        `<div class="ops-topbar-right">${refreshBtnHTML}${openBtnHTML}<span id="ops-clock"></span>` +
+        tabsHTML +
+        `<div class="ops-topbar-right">${refreshBtnHTML}<span id="ops-clock"></span>` +
         `<div class="ops-avatar">OP</div></div>` +
       `</header>`
     );
 
     document.body.prepend(topbar);
     document.body.prepend(sidebar);
+
+    // 分组标题点击：折叠/展开并记忆到 localStorage。当前页所在组也允许手动折叠。
+    sidebar.querySelectorAll(".ops-nav-group-hd").forEach((hd) => {
+      hd.addEventListener("click", () => {
+        const grp = hd.closest(".ops-nav-group");
+        if (!grp) return;
+        const name = grp.getAttribute("data-group");
+        const nowCollapsed = grp.classList.toggle("collapsed");
+        const state = readCollapsed();
+        if (nowCollapsed) state[name] = true; else delete state[name];
+        writeCollapsed(state);
+      });
+    });
 
     const clock = document.getElementById("ops-clock");
     if (clock) {
@@ -231,12 +282,19 @@
     }
 
     const refreshBtn = document.getElementById("ops-refresh-btn");
-    if (refreshBtn && activeSiteURL) {
+    if (refreshBtn) {
       refreshBtn.addEventListener("click", () => {
         const iframe = document.querySelector("iframe");
         if (iframe) {
           iframe.src = iframe.src; // 重新加载 iframe
         }
+        // 旋转反馈：动画结束后移除 class，下次点击可重放。
+        refreshBtn.classList.remove("is-spinning");
+        void refreshBtn.offsetWidth;
+        refreshBtn.classList.add("is-spinning");
+      });
+      refreshBtn.addEventListener("animationend", () => {
+        refreshBtn.classList.remove("is-spinning");
       });
     }
   }

@@ -39,18 +39,36 @@ body {
 .ops-nav a.active::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); border-radius: 0 2px 2px 0; }
 .ops-nav a.ops-nav-sub { padding-left: 40px; font-size: 13px; font-weight: 400; color: var(--fg-faint); }
 .ops-nav a.ops-nav-sub:hover { color: var(--fg-strong); }
-.ops-nav-group { padding: 14px 22px 6px; font-size: 11px; font-weight: 600; color: var(--fg-faint); letter-spacing: .04em; }
-.ops-nav-group:first-child { padding-top: 4px; }
+/* 子项图标：固定宽度对齐，emoji 略缩以贴合文字 */
+.ops-nav-ico { flex-shrink: 0; width: 18px; text-align: center; font-size: 14px; line-height: 1; }
+/* 可折叠分组：标题为按钮，点击切换 .collapsed */
+.ops-nav-group-hd { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 14px 22px 6px; background: none; border: 0; cursor: pointer; font-size: 11px; font-weight: 600; color: var(--fg-faint); letter-spacing: .04em; }
+.ops-nav-group-hd:hover { color: var(--fg-muted); }
+.ops-nav-group:first-child .ops-nav-group-hd { padding-top: 4px; }
+.ops-nav-caret { font-size: 10px; transition: transform .18s; }
+.ops-nav-group.collapsed .ops-nav-caret { transform: rotate(-90deg); }
+/* 折叠动画：限制最大高度收起（子项数量有限，600px 足够容纳） */
+.ops-nav-items { overflow: hidden; max-height: 600px; transition: max-height .2s ease; }
+.ops-nav-group.collapsed .ops-nav-items { max-height: 0; }
 .ops-logout { padding: 14px 18px; border-top: 1px solid var(--border); }
 .ops-logout button { width: 100%; justify-content: center; color: var(--fg-muted); }
 .ops-logout button:hover { background: #fee2e2; color: #dc2626; border-color: #fecaca; }
 .ops-topbar { position: fixed; top: 0; left: var(--sidebar-w); right: 0; height: var(--topbar-h); background: var(--surface); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 0 24px; z-index: 99; }
 .ops-topbar-title { font-size: 16px; font-weight: 600; color: var(--fg-strong); }
 .ops-topbar-right { display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--fg-muted); }
-.ops-topbar-open { display: inline-flex; align-items: center; padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; color: var(--accent); text-decoration: none; font-weight: 500; background: var(--surface); }
-.ops-topbar-open:hover { border-color: var(--accent); background: rgba(37, 99, 235, .06); }
-.ops-topbar-refresh { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 1px solid var(--border); border-radius: 6px; color: var(--fg); background: var(--surface); cursor: pointer; font-size: 18px; padding: 0; }
-.ops-topbar-refresh:hover { border-color: var(--accent); background: rgba(37, 99, 235, .06); color: var(--accent); }
+/* 关联系统顶栏 TAB：精致小巧，横向可滚动，不撑高顶栏 */
+.ops-topbar-tabs { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: thin; margin-right: 16px; }
+.ops-topbar-tabs::-webkit-scrollbar { height: 4px; }
+.ops-topbar-tabs::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+.ops-tab { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--fg-muted); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: all .15s; }
+.ops-tab:hover { border-color: var(--accent); color: var(--accent); }
+.ops-tab.active { background: rgba(37, 99, 235, .1); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+/* 刷新按钮：图标+文字 pill，更醒目；点击时 ⟳ 旋转反馈 */
+.ops-topbar-refresh { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 12px; border: 1px solid var(--accent); border-radius: 6px; color: var(--accent); background: rgba(37, 99, 235, .06); cursor: pointer; font-size: 13px; font-weight: 500; }
+.ops-topbar-refresh:hover { background: rgba(37, 99, 235, .14); }
+.ops-topbar-refresh .ops-refresh-icon { font-size: 16px; line-height: 1; display: inline-block; }
+.ops-topbar-refresh.is-spinning .ops-refresh-icon { animation: ops-spin .5s linear; }
+@keyframes ops-spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 .ops-avatar { width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, #2563eb, #7c3aed); display: flex; align-items: center; justify-content: center; color: #fff; font-size: 13px; font-weight: 600; }
 .ops-main { margin-left: var(--sidebar-w); margin-top: var(--topbar-h); padding: 24px; width: calc(100% - var(--sidebar-w)); min-height: calc(100vh - var(--topbar-h)); }
 
