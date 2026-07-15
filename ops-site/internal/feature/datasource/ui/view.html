@@ -147,6 +147,25 @@
     showFrame(sid);
   }
 
+  // 供顶栏刷新按钮调用：只重拉当前正在显示的站点（绕过 iframe 池的秒显复用）。
+  // 平时切换走池显隐不重载；点刷新才对当前 iframe 重设 src 强制重新加载。
+  window.OPS_REFRESH_ACTIVE = function () {
+    if (activeId == null) return false;
+    var sid = activeId;
+    var entry = pool.get(sid);
+    if (!entry) return false;
+    entry.loaded = false;
+    clearTimeout(entry.timer);
+    entry.timer = setTimeout(function () {
+      // 仅当刷新的站点仍是当前显示站点时才弹超时浮层，避免刷新后切走误报。
+      if (!entry.loaded && activeId === sid) {
+        showOverlay("加载较慢或被拒绝内嵌", OVERLOAD_DESC);
+      }
+    }, 8000);
+    entry.frame.src = entry.frame.src; // 重设同 src 触发重新加载
+    return true;
+  };
+
   fetch("/f/datasource/api/linked/sites", { credentials: "same-origin" })
     .then(function (r) {
       if (r.status === 503) throw new Error("站点服务暂不可用");
