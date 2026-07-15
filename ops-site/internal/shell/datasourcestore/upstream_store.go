@@ -24,6 +24,18 @@ type UpstreamTarget struct {
 	ContactType string
 	Contact     string
 	InvoiceType string
+	StarMarked  bool   // 重点渠道，UI 标星 + 排序置顶
+	SiteType    string // 站点类型：new-api / sub2api / rpa，默认 new-api
+}
+
+// normalizeSiteType 归一站点类型：仅 new-api/sub2api/rpa 有效，空/未知归为 new-api。
+func normalizeSiteType(siteType string) string {
+	switch siteType {
+	case "new-api", "sub2api", "rpa":
+		return siteType
+	default:
+		return "new-api"
+	}
 }
 
 // UpstreamHistory 是一次余额采集点（迁自 balance.HistoryPoint；ok=false 表示查询失败）。
@@ -53,9 +65,9 @@ func (s *Store) CreateUpstream(ctx context.Context, t UpstreamTarget) (int64, er
 		return 0, err
 	}
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, enabled, created_at, user_id)
-		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'), ?)`,
-		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID)
+		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, enabled, created_at, user_id, star_marked, site_type)
+		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'), ?, ?, ?)`,
+		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), normalizeSiteType(t.SiteType))
 	if err != nil {
 		return 0, err
 	}
@@ -70,9 +82,9 @@ func (s *Store) CreateUpstreamTx(ctx context.Context, tx *sql.Tx, t UpstreamTarg
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, enabled, created_at, user_id)
-		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'), ?)`,
-		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID)
+		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, enabled, created_at, user_id, star_marked, site_type)
+		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'), ?, ?, ?)`,
+		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), normalizeSiteType(t.SiteType))
 	if err != nil {
 		return 0, err
 	}
@@ -84,19 +96,23 @@ func (s *Store) GetUpstream(ctx context.Context, id int64) (UpstreamTarget, erro
 	var t UpstreamTarget
 	var ct, nonce []byte
 	var enabled int
+	var starMarked int
 	err := s.db.QueryRowContext(ctx,
 		`SELECT t.id, t.name, t.base_url, t.sk_cipher, t.sk_nonce,
 		        COALESCE(c.threshold,0), t.enabled, t.created_at, t.user_id,
-		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,'')
+		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,''),
+		        t.star_marked, COALESCE(NULLIF(t.site_type,''),'new-api')
 		 FROM ds_upstream_targets t
 		 LEFT JOIN ds_balance_monitor_config c ON c.target_id = t.id
 		 WHERE t.id = ?`, id).
 		Scan(&t.ID, &t.Name, &t.BaseURL, &ct, &nonce, &t.Threshold, &enabled, &t.CreatedAt,
-			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType)
+			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType, &starMarked, &t.SiteType)
 	if err != nil {
 		return UpstreamTarget{}, err
 	}
 	t.Enabled = enabled != 0
+	t.StarMarked = starMarked != 0
+	t.SiteType = normalizeSiteType(t.SiteType)
 	if t.SK, err = s.cipher.open(ct, nonce); err != nil {
 		return UpstreamTarget{}, fmt.Errorf("decrypt sk for upstream %d: %w", id, err)
 	}
@@ -112,8 +128,8 @@ func (s *Store) UpdateUpstream(ctx context.Context, t UpstreamTarget) error {
 		return err
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE ds_upstream_targets SET name=?, base_url=COALESCE(NULLIF(?, ''), base_url), sk_cipher=?, sk_nonce=?, enabled=?, user_id=? WHERE id=?`,
-		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, t.ID)
+		`UPDATE ds_upstream_targets SET name=?, base_url=COALESCE(NULLIF(?, ''), base_url), sk_cipher=?, sk_nonce=?, enabled=?, user_id=?, star_marked=?, site_type=? WHERE id=?`,
+		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), normalizeSiteType(t.SiteType), t.ID)
 	if err != nil {
 		return err
 	}
@@ -155,7 +171,8 @@ func (s *Store) ListEnabledUpstream(ctx context.Context) ([]UpstreamTarget, erro
 	return s.queryUpstreamTargets(ctx,
 		`SELECT t.id, t.name, t.base_url, t.sk_cipher, t.sk_nonce,
 		        COALESCE(c.threshold,0), t.enabled, t.created_at, t.user_id,
-		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,'')
+		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,''),
+		        t.star_marked, COALESCE(NULLIF(t.site_type,''),'new-api')
 		 FROM ds_upstream_targets t
 		 LEFT JOIN ds_balance_monitor_config c ON c.target_id = t.id
 		 WHERE t.enabled = 1 ORDER BY t.id`)
@@ -166,7 +183,8 @@ func (s *Store) ListAllUpstream(ctx context.Context) ([]UpstreamTarget, error) {
 	return s.queryUpstreamTargets(ctx,
 		`SELECT t.id, t.name, t.base_url, t.sk_cipher, t.sk_nonce,
 		        COALESCE(c.threshold,0), t.enabled, t.created_at, t.user_id,
-		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,'')
+		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,''),
+		        t.star_marked, COALESCE(NULLIF(t.site_type,''),'new-api')
 		 FROM ds_upstream_targets t
 		 LEFT JOIN ds_balance_monitor_config c ON c.target_id = t.id
 		 ORDER BY t.id`)
@@ -182,11 +200,13 @@ func (s *Store) queryUpstreamTargets(ctx context.Context, q string, args ...any)
 	for rows.Next() {
 		var t UpstreamTarget
 		var ct, nonce []byte
-		var enabled int
+		var enabled, starMarked int
 		if err := rows.Scan(&t.ID, &t.Name, &t.BaseURL, &ct, &nonce, &t.Threshold, &enabled, &t.CreatedAt,
-			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType); err != nil {
+			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType, &starMarked, &t.SiteType); err != nil {
 			return nil, err
 		}
+		t.StarMarked = starMarked != 0
+		t.SiteType = normalizeSiteType(t.SiteType)
 		t.Enabled = enabled != 0
 		if t.SK, err = s.cipher.open(ct, nonce); err != nil {
 			return nil, fmt.Errorf("decrypt sk for upstream %d: %w", t.ID, err)

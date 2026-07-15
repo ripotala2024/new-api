@@ -62,6 +62,7 @@ body.ops-embed{min-height:100vh;}
         <th class="sortable" data-k="name">站点 <span class="arr">▲▼</span></th>
         <th>Base URL</th>
         <th>SK</th>
+        <th class="sortable" data-k="site_type">类型 <span class="arr">▲▼</span></th>
         <th class="sortable" data-k="user_id">用户ID <span class="arr">▲▼</span></th>
         <th>启用</th>
         <th style="text-align:right">操作</th>
@@ -87,6 +88,22 @@ body.ops-embed{min-height:100vh;}
           <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">
             <span class="toggle on" id="f_enabled_toggle" onclick="this.classList.toggle('on')"></span>
             <span style="font-size:13px;color:#475569">启用</span>
+          </div>
+        </div>
+      </div>
+      <div class="fg-row">
+        <div class="fg"><label>站点类型</label>
+          <select id="f_site_type">
+            <option value="new-api">new-api</option>
+            <option value="sub2api">sub2api</option>
+            <option value="rpa">rpa</option>
+          </select>
+          <div class="hint" style="font-size:12px;color:#94a3b8;margin-top:4px;">仅 new-api 采集真实消耗，其余类型预留。</div>
+        </div>
+        <div class="fg"><label>标星</label>
+          <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">
+            <span class="toggle" id="f_star_toggle" onclick="this.classList.toggle('on')"></span>
+            <span style="font-size:13px;color:#475569">重点渠道置顶</span>
           </div>
         </div>
       </div>
@@ -168,6 +185,8 @@ function sortVal(t, k){
 // —— 渲染 ——
 function render(){
   const sorted = targets.slice().sort((a,b)=>{
+    // 标星站点恒置顶，不受列排序影响
+    if(!!a.star_marked !== !!b.star_marked) return a.star_marked ? -1 : 1;
     const x=sortVal(a,sortKey), y=sortVal(b,sortKey);
     if(typeof x==='string') return sortDir==='asc'?x.localeCompare(y):y.localeCompare(x);
     return sortDir==='asc'?x-y:y-x;
@@ -175,9 +194,10 @@ function render(){
   let h = '';
   sorted.forEach(t=>{
     h += `<tr style="${t.enabled?'':'opacity:.55;'}">
-      <td><div class="site-name">${esc(t.name)}</div></td>
+      <td><div class="site-name">${t.star_marked?'<span title="重点渠道" style="color:#f59e0b">★</span> ':''}${esc(t.name)}</div></td>
       <td class="site-url">${esc(t.base_url_masked||'')}<div class="row-test-result" data-rt="${t.id}"></div></td>
       <td class="site-url">${esc(t.sk_masked||'')}</td>
+      <td><span class="ops-badge">${esc(t.site_type||'new-api')}</span></td>
       <td>${t.user_id||'—'}</td>
       <td><span class="toggle${t.enabled?' on':''}" data-ops-write onclick="event.stopPropagation();toggleEnabled(${t.id},this)"></span></td>
       <td style="text-align:right" onclick="event.stopPropagation()">
@@ -186,7 +206,7 @@ function render(){
         <button class="ops-btn ops-btn-sm ops-btn-danger" onclick="del(${t.id},'${esc(t.name)}')" data-ops-write>删除</button>
       </td></tr>`;
   });
-  if(!h) h = `<tr><td colspan="6"><div class="ops-empty">暂无上游站点，点击「+ 添加上游站点」开始</div></td></tr>`;
+  if(!h) h = `<tr><td colspan="7"><div class="ops-empty">暂无上游站点，点击「+ 添加上游站点」开始</div></td></tr>`;
   $('#tbody').innerHTML = h;
   if (window.OpsPerm) OpsPerm.applyReadonly('#tbody');
 }
@@ -196,7 +216,7 @@ async function toggleEnabled(id, el){
   const t = targets.find(x=>x.id===id); if(!t) return;
   try{
     const r = await fetch(`${P}/targets/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({name:t.name,base_url:'',sk:'',enabled:!nowOn,user_id:t.user_id||0})});
+      body:JSON.stringify({name:t.name,base_url:'',sk:'',enabled:!nowOn,user_id:t.user_id||0,site_type:t.site_type||'new-api',star_marked:!!t.star_marked})});
     if(!r.ok) throw new Error((await r.json()).error||'失败');
     t.enabled = !nowOn;
     el.classList.toggle('on', !nowOn);
@@ -212,7 +232,7 @@ async function load(){
     if(!r.ok) throw new Error(d.error||'加载失败');
     targets = d.targets||[];
     render();
-  }catch(e){ $('#tbody').innerHTML=`<tr><td colspan="6"><div class="ops-empty ops-err">${esc(e.message)}</div></td></tr>`; }
+  }catch(e){ $('#tbody').innerHTML=`<tr><td colspan="7"><div class="ops-empty ops-err">${esc(e.message)}</div></td></tr>`; }
 }
 
 // —— 新增/编辑 modal ——
@@ -220,6 +240,8 @@ function openAdd(){
   $('#m-title').textContent='添加上游站点';
   ['f_id','f_name','f_url','f_sk','f_user_id'].forEach(id=>document.getElementById(id).value='');
   document.getElementById('f_enabled_toggle').classList.add('on');
+  document.getElementById('f_site_type').value='new-api';
+  document.getElementById('f_star_toggle').classList.remove('on');
   $('#testResult').textContent='';
   $('#editModal').classList.add('show');
 }
@@ -235,6 +257,8 @@ function openEdit(id){
   document.getElementById('f_sk').placeholder='不修改请留空';
   document.getElementById('f_enabled_toggle').classList.toggle('on', !!t.enabled);
   document.getElementById('f_user_id').value=t.user_id||'';
+  document.getElementById('f_site_type').value=t.site_type||'new-api';
+  document.getElementById('f_star_toggle').classList.toggle('on', !!t.star_marked);
   $('#testResult').textContent='';
   $('#editModal').classList.add('show');
 }
@@ -246,6 +270,8 @@ function payload(){
     sk: document.getElementById('f_sk').value.trim(),
     enabled: document.getElementById('f_enabled_toggle').classList.contains('on'),
     user_id: parseInt(document.getElementById('f_user_id').value)||0,
+    site_type: document.getElementById('f_site_type').value,
+    star_marked: document.getElementById('f_star_toggle').classList.contains('on'),
   };
 }
 async function save(){
