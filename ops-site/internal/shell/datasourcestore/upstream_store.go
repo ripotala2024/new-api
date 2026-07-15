@@ -24,6 +24,8 @@ type UpstreamTarget struct {
 	ContactType string
 	Contact     string
 	InvoiceType string
+	StarMarked  bool   // 重点渠道，UI 标星 + 排序置顶
+	SiteType    string // 站点类型：new-api / sub2api / rpa，默认 new-api
 }
 
 // UpstreamHistory 是一次余额采集点（迁自 balance.HistoryPoint；ok=false 表示查询失败）。
