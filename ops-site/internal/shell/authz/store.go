@@ -49,8 +49,8 @@ type UserWithRole struct {
 
 // Perm 单条权限条目。
 type Perm struct {
-	FeatureID string
-	Level     string
+	FeatureID string `json:"feature_id"`
+	Level     string `json:"level"`
 }
 
 // Store 绑定 authz 本地库。
@@ -153,14 +153,24 @@ func (s *Store) ListRoles() ([]Role, error) {
 }
 
 // CreateRole 创建角色并批量插入权限，返回新角色 ID。
+// ops_role 插入与权限写入在同一事务，保证原子性。
 func (s *Store) CreateRole(name string, perms []Perm) (int64, error) {
 	now := time.Now().Unix()
-	res, err := s.db.Exec(
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	res, err := tx.Exec(
 		`INSERT INTO ops_role(name, created_at, updated_at) VALUES(?,?,?)`,
 		name, now, now)
 	if err != nil {
 		if isUniqueErr(err) {
-			return 0, ErrDuplicate
+			err = ErrDuplicate
 		}
 		return 0, err
 	}
@@ -168,32 +178,48 @@ func (s *Store) CreateRole(name string, perms []Perm) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return id, s.replacePerms(id, perms)
+	if err = replacePermsInTx(tx, id, perms); err != nil {
+		return 0, err
+	}
+	err = tx.Commit()
+	return id, err
 }
 
 // UpdateRole 更新角色名并全量替换权限。
 func (s *Store) UpdateRole(id int64, name string, perms []Perm) error {
-	if _, err := s.db.Exec(
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if _, err = tx.Exec(
 		`UPDATE ops_role SET name = ?, updated_at = ? WHERE id = ?`,
 		name, time.Now().Unix(), id); err != nil {
 		if isUniqueErr(err) {
-			return ErrDuplicate
+			err = ErrDuplicate
 		}
 		return err
 	}
-	return s.replacePerms(id, perms)
+	if err = replacePermsInTx(tx, id, perms); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// replacePerms 先删后插全量替换角色权限（本地小表，简单可靠）。
-func (s *Store) replacePerms(roleID int64, perms []Perm) error {
-	if _, err := s.db.Exec(`DELETE FROM ops_role_perm WHERE role_id = ?`, roleID); err != nil {
+// replacePermsInTx 在已有事务内先删后插全量替换角色权限。
+func replacePermsInTx(tx *sql.Tx, roleID int64, perms []Perm) error {
+	if _, err := tx.Exec(`DELETE FROM ops_role_perm WHERE role_id = ?`, roleID); err != nil {
 		return err
 	}
 	for _, p := range perms {
 		if p.Level != LevelRead && p.Level != LevelWrite {
 			continue // 无权限的 feature 不落记录
 		}
-		if _, err := s.db.Exec(
+		if _, err := tx.Exec(
 			`INSERT INTO ops_role_perm(role_id, feature_id, level) VALUES(?,?,?)`,
 			roleID, p.FeatureID, p.Level); err != nil {
 			return err
