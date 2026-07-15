@@ -95,3 +95,44 @@ func TestPurgeDailyConsumeBefore(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, "2026-07-15", rows[0].Date)
 }
+
+func TestUpstreamAttrs_CRUDRoundTrip(t *testing.T) {
+	s := newConsumeTestStore(t)
+	ctx := context.Background()
+	id, err := s.CreateUpstream(ctx, UpstreamTarget{
+		Name: "重点站", BaseURL: "https://example.com", SK: "sk-test",
+		Enabled: true, UserID: 7, StarMarked: true, SiteType: "sub2api",
+	})
+	require.NoError(t, err)
+	got, err := s.GetUpstream(ctx, id)
+	require.NoError(t, err)
+	assert.True(t, got.StarMarked)
+	assert.Equal(t, "sub2api", got.SiteType)
+
+	got.Name, got.SK, got.StarMarked, got.SiteType = "普通站", "", false, "rpa"
+	require.NoError(t, s.UpdateUpstream(ctx, got))
+	updated, err := s.GetUpstream(ctx, id)
+	require.NoError(t, err)
+	assert.False(t, updated.StarMarked)
+	assert.Equal(t, "rpa", updated.SiteType)
+
+	all, err := s.ListAllUpstream(ctx)
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	assert.Equal(t, "rpa", all[0].SiteType)
+}
+
+func TestUpstreamAttrs_DefaultAndUnknownTypeBecomeNewAPI(t *testing.T) {
+	s := newConsumeTestStore(t)
+	ctx := context.Background()
+	for _, typ := range []string{"", "unknown"} {
+		id, err := s.CreateUpstream(ctx, UpstreamTarget{
+			Name: "站-" + typ, BaseURL: "https://example.com", SK: "sk-test",
+			Enabled: true, SiteType: typ,
+		})
+		require.NoError(t, err)
+		got, err := s.GetUpstream(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, "new-api", got.SiteType)
+	}
+}
