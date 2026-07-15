@@ -18,9 +18,10 @@ type queryFunc func(ctx context.Context, baseURL, sk string, userID int64) (floa
 
 // upstreamHandler 上游站点前台 API（只读本地库 + target CRUD + 测试连接 + 导入）。
 type upstreamHandler struct {
-	store   *datasourcestore.Store
-	queryFn queryFunc
-	poll    upstreamPoller // 可选，Create/ImportCommit 成功后触发即时采集（Task 7 注入）
+	store       *datasourcestore.Store
+	queryFn     queryFunc
+	poll        upstreamPoller // 可选，Create/ImportCommit 成功后触发即时余额采集
+	consumePoll upstreamPoller // 可选，Create/ImportCommit 成功后触发即时消耗采集
 }
 
 // upstreamPoller 抽象 Task 7 的 PollJob，避免本任务反向依赖尚未存在的具体类型。
@@ -33,26 +34,49 @@ func newUpstreamHandler(store *datasourcestore.Store, queryFn queryFunc) *upstre
 	return &upstreamHandler{store: store, queryFn: queryFn}
 }
 
-// withPoll 注入 poll job（feature.go 在构造后调用，Task 7 落地后生效）。
+// withPoll 注入余额采集 job（feature.go 在构造后调用）。
 func (h *upstreamHandler) withPoll(p upstreamPoller) { h.poll = p }
+
+// withConsumePoll 注入消耗采集 job（feature.go 构造后调用），供 Create 成功后即时采集。
+func (h *upstreamHandler) withConsumePoll(p upstreamPoller) { h.consumePoll = p }
 
 // upstreamTargetView 是列表行视图。
 type upstreamTargetView struct {
-	ID            int64     `json:"id"`
-	Name          string    `json:"name"`
-	BaseURLMasked string    `json:"base_url_masked"`
-	SKMasked      string    `json:"sk_masked"`
-	Threshold     float64   `json:"threshold"`
-	Enabled       bool      `json:"enabled"`
-	Balance       *float64  `json:"balance"` // 最近成功余额；nil=无数据
-	State         string    `json:"state"`   // ok/below/unknown
-	TodayConsumed float64   `json:"today_consumed"`
-	Trend         []float64 `json:"trend"` // 近 7 次成功余额
-	LastChecked   int64     `json:"last_checked"`
-	UserID        int64     `json:"user_id"`
-	ContactType   string    `json:"contact_type"`
-	Contact       string    `json:"contact"`
-	InvoiceType   string    `json:"invoice_type"`
+	ID            int64    `json:"id"`
+	Name          string   `json:"name"`
+	BaseURLMasked string   `json:"base_url_masked"`
+	SKMasked      string   `json:"sk_masked"`
+	Threshold     float64  `json:"threshold"`
+	Enabled       bool     `json:"enabled"`
+	Balance       *float64 `json:"balance"` // 最近成功余额；nil=无数据
+	State         string   `json:"state"`   // ok/below/unknown
+	TodayConsumed float64  `json:"today_consumed"`
+	Last7Consumed float64  `json:"last7_consumed"`
+	MonthConsumed float64  `json:"month_consumed"`
+	TotalConsumed float64  `json:"total_consumed"`
+	LastChecked   int64    `json:"last_checked"`
+	UserID        int64    `json:"user_id"`
+	ContactType   string   `json:"contact_type"`
+	Contact       string   `json:"contact"`
+	InvoiceType   string   `json:"invoice_type"`
+	StarMarked    bool     `json:"star_marked"`
+	SiteType      string   `json:"site_type"`
+}
+
+// sumConsumeWindows 用 date 字符串比较把升序按天消耗行分到今日/近7日/本月三窗累加。
+func sumConsumeWindows(rows []datasourcestore.DailyConsumeRow, today, monthStart, last7Start string) (todayC, last7C, monthC float64) {
+	for _, r := range rows {
+		if r.Date >= monthStart {
+			monthC += r.QuotaUSD
+		}
+		if r.Date >= last7Start {
+			last7C += r.QuotaUSD
+		}
+		if r.Date == today {
+			todayC += r.QuotaUSD
+		}
+	}
+	return
 }
 
 // maskBaseURL 保留 scheme 与顶级域名(TLD)，其余主机部分替换为 ***，避免暴露站点身份。
@@ -104,6 +128,7 @@ func (h *upstreamHandler) buildTargetView(ctx context.Context, t datasourcestore
 		ID: t.ID, Name: t.Name, BaseURLMasked: maskBaseURL(t.BaseURL), SKMasked: maskSK(t.SK),
 		Threshold: t.Threshold, Enabled: t.Enabled, State: "unknown",
 		UserID: t.UserID, ContactType: t.ContactType, Contact: t.Contact, InvoiceType: t.InvoiceType,
+		StarMarked: t.StarMarked, SiteType: t.SiteType,
 	}
 	if last, ok, _ := h.store.UpstreamLastSuccess(ctx, t.ID); ok {
 		b := last.Balance
@@ -111,17 +136,18 @@ func (h *upstreamHandler) buildTargetView(ctx context.Context, t datasourcestore
 		v.State = StateOf(b, t.Threshold)
 		v.LastChecked = last.CheckedAt
 	}
-	if rows, _ := h.store.UpstreamDailySince(ctx, t.ID, today); len(rows) > 0 {
-		v.TodayConsumed = rows[len(rows)-1].Consumed
+	now := nowSecUpstream()
+	monthStart := time.Unix(now, 0).Format("2006-01") + "-01"
+	last7Start := dayStringUpstream(now - 6*86400)
+	fromDate := monthStart
+	if last7Start < fromDate {
+		fromDate = last7Start
 	}
-	if pts, _ := h.store.UpstreamHistorySince(ctx, t.ID, 0); len(pts) > 0 {
-		start := 0
-		if len(pts) > 7 {
-			start = len(pts) - 7
-		}
-		for _, p := range pts[start:] {
-			v.Trend = append(v.Trend, p.Balance)
-		}
+	if rows, err := h.store.ConsumeWindowSince(ctx, t.ID, fromDate); err == nil {
+		v.TodayConsumed, v.Last7Consumed, v.MonthConsumed = sumConsumeWindows(rows, today, monthStart, last7Start)
+	}
+	if total, ok, _ := h.store.GetConsumeTotal(ctx, t.ID); ok {
+		v.TotalConsumed = total
 	}
 	return v
 }
@@ -136,6 +162,8 @@ type upstreamTargetReq struct {
 	ContactType string  `json:"contact_type"`
 	Contact     string  `json:"contact"`
 	InvoiceType string  `json:"invoice_type"`
+	StarMarked  bool    `json:"star_marked"`
+	SiteType    string  `json:"site_type"`
 }
 
 // Create POST /api/upstream/targets
@@ -156,6 +184,7 @@ func (h *upstreamHandler) Create(w http.ResponseWriter, r *http.Request) {
 	id, err := h.store.CreateUpstream(r.Context(), datasourcestore.UpstreamTarget{
 		Name: req.Name, BaseURL: req.BaseURL, SK: req.SK, Threshold: req.Threshold, Enabled: req.Enabled,
 		UserID: req.UserID, ContactType: req.ContactType, Contact: req.Contact, InvoiceType: req.InvoiceType,
+		StarMarked: req.StarMarked, SiteType: req.SiteType,
 	})
 	if err != nil {
 		writeUpstreamErr(w, http.StatusInternalServerError, err)
@@ -164,6 +193,9 @@ func (h *upstreamHandler) Create(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"id": id})
 	if h.poll != nil && req.Enabled {
 		go h.poll.PollByID(context.Background(), id)
+	}
+	if h.consumePoll != nil && req.Enabled {
+		go h.consumePoll.PollByID(context.Background(), id)
 	}
 }
 
@@ -184,6 +216,7 @@ func (h *upstreamHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// 纯 UPDATE 语义：行不存在时 store 返回 ErrUpstreamNotFound，映射 404（避免带新 SK 更新不存在 id 静默成功）。
 	err = h.store.UpdateUpstream(r.Context(), datasourcestore.UpstreamTarget{
 		ID: id, Name: req.Name, BaseURL: req.BaseURL, SK: req.SK, Enabled: req.Enabled, UserID: req.UserID,
+		StarMarked: req.StarMarked, SiteType: req.SiteType,
 	})
 	if errors.Is(err, datasourcestore.ErrUpstreamNotFound) {
 		writeUpstreamErr(w, http.StatusNotFound, err)
@@ -433,6 +466,11 @@ func (h *upstreamHandler) ImportCommit(w http.ResponseWriter, r *http.Request) {
 	if h.poll != nil {
 		for _, id := range touchedIDs {
 			go h.poll.PollByID(context.Background(), id)
+		}
+	}
+	if h.consumePoll != nil {
+		for _, id := range touchedIDs {
+			go h.consumePoll.PollByID(context.Background(), id)
 		}
 	}
 }
