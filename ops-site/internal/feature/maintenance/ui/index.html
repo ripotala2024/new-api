@@ -27,7 +27,7 @@
     <div class="row">
       保留 <input id="log-days" type="number" value="30" style="width:80px;"> 天
       确认词 <input id="log-confirm" placeholder="输入 PURGE">
-      <button class="ops-btn ops-btn-danger" onclick="purge('logs')">执行清理</button>
+      <button class="ops-btn ops-btn-danger" onclick="purge('logs')" data-ops-write>执行清理</button>
     </div>
     <div class="out" id="log-out"></div>
   </div>
@@ -38,7 +38,7 @@
     <div class="row">
       保留 <input id="quota-days" type="number" value="90" style="width:80px;"> 天
       确认词 <input id="quota-confirm" placeholder="输入 PURGE">
-      <button class="ops-btn ops-btn-danger" onclick="purge('quota')">执行清理</button>
+      <button class="ops-btn ops-btn-danger" onclick="purge('quota')" data-ops-write>执行清理</button>
     </div>
     <div class="out" id="quota-out"></div>
   </div>
@@ -70,4 +70,5 @@ async function purge(kind){
   }catch(e){out.className='out err';out.textContent='网络错误';}
 }
 loadStations();
+if (window.OpsPerm) OpsPerm.applyReadonly();
 </script></body></html>

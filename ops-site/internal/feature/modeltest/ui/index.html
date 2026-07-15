@@ -71,14 +71,14 @@
       <div class="card">
         <div class="card-head">
           <span>提示词模板 &nbsp;<span style="font-size:12px;color:#94a3b8" id="tpl-cur">未选</span></span>
-          <button class="ops-btn ops-btn-sm ops-btn-primary" onclick="openTplModal()">+ 新增模板</button>
+          <button class="ops-btn ops-btn-sm ops-btn-primary" onclick="openTplModal()" data-ops-write>+ 新增模板</button>
         </div>
         <div class="card-body">
           <div class="tpl-tabs" id="tpl-tabs"></div>
           <div class="tpl-list" id="tpl-list"></div>
           <div class="fg"><label>当前提示词（可编辑）</label><textarea id="f-msg"></textarea></div>
           <div class="fg"><label>期望答案（可选，留空=不判分）</label><input id="f-ans" placeholder="如：Claude / 否"></div>
-          <button class="ops-btn ops-btn-primary" style="width:100%" onclick="runTest()">▶ 发起测试</button>
+          <button class="ops-btn ops-btn-primary" style="width:100%" onclick="runTest()" data-ops-write>▶ 发起测试</button>
         </div>
       </div>
 
@@ -106,7 +106,7 @@
     </div>
     <div class="ops-modal-footer">
       <button class="ops-btn" onclick="closeTplModal()">取消</button>
-      <button class="ops-btn ops-btn-primary" onclick="saveTpl()">保存</button>
+      <button class="ops-btn ops-btn-primary" onclick="saveTpl()" data-ops-write>保存</button>
     </div>
   </div>
 </div>
@@ -120,7 +120,7 @@
     </div>
     <div class="ops-modal-footer">
       <button class="ops-btn" onclick="closeDelModal()">取消</button>
-      <button class="ops-btn ops-btn-danger" onclick="doDelTpl()">删除</button>
+      <button class="ops-btn ops-btn-danger" onclick="doDelTpl()" data-ops-write>删除</button>
     </div>
   </div>
 </div>
@@ -208,9 +208,10 @@ function renderTpl(){
       </div>
       <div class="tpl-actions">
         <button class="ops-btn ops-btn-sm" onclick="pickTpl(${i})">选用</button>
-        ${p.builtin?'':`<button class="ops-btn ops-btn-sm" onclick="editTpl(${i})">编辑</button><button class="ops-btn ops-btn-sm ops-btn-danger" onclick="askDelTpl(${i})">删除</button>`}
+        ${p.builtin?'':`<button class="ops-btn ops-btn-sm" onclick="editTpl(${i})" data-ops-write>编辑</button><button class="ops-btn ops-btn-sm ops-btn-danger" onclick="askDelTpl(${i})" data-ops-write>删除</button>`}
       </div>
     </div>`).join('');
+  if (window.OpsPerm) OpsPerm.applyReadonly('#tpl-list');
 }
 function pickTpl(i){
   const cat=allCats.find(c=>c.name===curCat); if(!cat) return;
@@ -302,6 +303,7 @@ async function doDelTpl(){
 }
 
 loadCatalog(); loadAll();
+if (window.OpsPerm) OpsPerm.applyReadonly();
 </script>
 </body>
 </html>

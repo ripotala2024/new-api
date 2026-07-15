@@ -65,7 +65,7 @@
         <input id="secret" type="text" placeholder="留空表示 BOT 未启用加签" value="SECc70058f38275b7d67582a19c92017a1d31d383559cd6ced6d0964c7aca40428b">
       </div>
       <div class="actions">
-        <button class="ops-btn ops-btn-primary" onclick="send()">发送测试消息</button>
+        <button class="ops-btn ops-btn-primary" onclick="send()" data-ops-write>发送测试消息</button>
         <button class="ops-btn" onclick="preview()">刷新预览</button>
       </div>
       <div class="note">留空 webhook 则用 env OPS_DINGTALK_WEBHOOK；仅允许 https://oapi.dingtalk.com 域。BOT 安全设置为「加签」时必须填 Secret，否则钉钉返回 310000。</div>
@@ -161,4 +161,5 @@ function esc2(s){
   return s.replace(/<(?!\/?strong>)/g,'&lt;');
 }
 onKind();preview();loadHint();
+if (window.OpsPerm) OpsPerm.applyReadonly();
 </script></body></html>

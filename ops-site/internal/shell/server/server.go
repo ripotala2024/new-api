@@ -42,10 +42,13 @@ type Server struct {
 }
 
 // navItem 是侧栏/首页导航的一项（暴露给 /api/nav 与 /api/features）。
+// Level 为当前用户对该 feature 的权限级别（read/write）；供前端禁用写按钮。
+// 超管与无 Authz（旧行为）时固定 write；普通用户取 PermLevel 结果。
 type navItem struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
 	Path  string `json:"path"`
+	Level string `json:"level"`
 }
 
 // muxRouter 把 *http.ServeMux 适配成 shell.Router，按 feature 前缀挂载。
@@ -278,23 +281,35 @@ func (s *Server) featuresHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // visibleNav 按当前用户权限过滤导航项：超管全见；非超管仅保留有 PermLevel 的项；Authz==nil 时全见。
+// 每项 Level 反映当前用户对该 feature 的权限：超管/无 Authz 固定 write，普通用户取 PermLevel。
 func (s *Server) visibleNav(r *http.Request) []navItem {
 	if s.opts.Authz == nil {
-		return s.nav
+		return withLevel(s.nav, authz.LevelWrite)
 	}
 	user := s.currentUser(r)
 	if s.isSuperAdmin(user) {
-		return s.nav
+		return withLevel(s.nav, authz.LevelWrite)
 	}
 	var out []navItem
 	for _, it := range s.nav {
 		level, userOK := s.opts.Authz.PermLevel(user, it.ID)
 		if userOK && level != "" {
+			it.Level = level
 			out = append(out, it)
 		}
 	}
 	if out == nil {
 		return []navItem{}
+	}
+	return out
+}
+
+// withLevel 返回 items 的副本，每项 Level 统一设为 level。
+func withLevel(items []navItem, level string) []navItem {
+	out := make([]navItem, len(items))
+	for i, it := range items {
+		it.Level = level
+		out[i] = it
 	}
 	return out
 }
@@ -324,7 +339,8 @@ func (s *Server) handleNav(w http.ResponseWriter, r *http.Request) {
 		if it.ID != "datasource" {
 			continue
 		}
-		mon := navItem{ID: "datasource-monitor", Title: "余额监控", Path: "/f/datasource/monitor"}
+		// 虚拟项复用 datasource 的 level，避免前端对其取不到权限而误禁用写按钮。
+		mon := navItem{ID: "datasource-monitor", Title: "余额监控", Path: "/f/datasource/monitor", Level: it.Level}
 		g := groupOf(mon.ID)
 		grp, ok := byGroup[g]
 		if !ok {
