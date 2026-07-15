@@ -112,6 +112,18 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 
 	pubPrefix := proxyMountPrefix + strconv.FormatInt(id, 10) + "/"
 
+	// injectPrefix 供运行时注入脚本改写「裸绝对路径」请求（如 kiro 号池 axios 的
+	// baseURL=/api/admin）。号池上游按 location 首段数字识别坑位（/{slot}/admin/），
+	// 但它认不出 ops-site 三段式代理前缀，会发不带坑位号的裸 /api/admin，若用 pubPrefix
+	// 前缀化会打到上游根（=0 号）。故坑位路径下把坑位号并入注入前缀，令裸请求回到本坑位。
+	// 非坑位路径 slot=="" 时 injectPrefix==pubPrefix，行为不变。
+	// 注意：HTML 静态属性、Location、Link 仍用 pubPrefix——它们是服务端产物、路径已含
+	// 坑位号，再补会双重前缀。
+	injectPrefix := pubPrefix
+	if slot := slotFromTail(tail); slot != "" {
+		injectPrefix = pubPrefix + slot + "/"
+	}
+
 	// 种「最近代理站点」cookie：SPA 客户端导航后 Referer 变裸路径，ServeRootNext
 	// 靠它兜底关联站点。会话级、HttpOnly、SameSite=Lax（同站 iframe 内请求会携带）。
 	http.SetCookie(w, &http.Cookie{
@@ -143,7 +155,7 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 			relaxFrameAncestors(resp.Header)
 			rewriteLocation(resp, target, pubPrefix)
 			rewriteLinkHeader(resp, pubPrefix)
-			rewriteHTML(resp, pubPrefix)
+			rewriteHTML(resp, pubPrefix, injectPrefix)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, e error) {
@@ -152,6 +164,20 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 		},
 	}
 	rp.ServeHTTP(w, r)
+}
+
+// slotPathRe 匹配号池坑位面板路径：单个数字坑位号 + /admin 段（/admin 结尾或后接 /...）。
+// 例：3/admin/、0/admin、9/admin/overview。容忍前导斜杠。
+var slotPathRe = regexp.MustCompile(`^/?(\d)/admin(?:/|$)`)
+
+// slotFromTail 从反代尾段提取号池坑位号；非坑位路径返回空串。
+// 号池上游（kiro）用 location 首段数字识别坑位，此函数与其语义对齐。
+func slotFromTail(tail string) string {
+	m := slotPathRe.FindStringSubmatch(tail)
+	if m == nil {
+		return ""
+	}
+	return m[1]
 }
 
 // singleJoiningSlash 拼接 base path 与尾段，避免双斜杠/缺斜杠。
@@ -286,7 +312,10 @@ var htmlAttrAbsPathRe = regexp.MustCompile(`(?i)(\b(?:src|href|action)\s*=\s*)([
 //  2. 重写 HTML 属性里的静态资源绝对路径 (src/href/action="/xxx") 到代理前缀。
 //
 // 目的：让用绝对路径的 SPA（如 NewAPI）在 iframe 内经代理正确加载首屏资源与运行时 API。
-func rewriteHTML(resp *http.Response, pubPrefix string) {
+// pubPrefix 用于 HTML 静态属性绝对路径改写（服务端产物，不含坑位号语义）；
+// injectPrefix 用于运行时注入脚本改写裸绝对请求（坑位路径下含坑位号，见 serveProxy）。
+// 非坑位场景二者相等。
+func rewriteHTML(resp *http.Response, pubPrefix, injectPrefix string) {
 	ct := resp.Header.Get("Content-Type")
 	if !strings.Contains(strings.ToLower(ct), "text/html") {
 		return
@@ -322,7 +351,9 @@ func rewriteHTML(resp *http.Response, pubPrefix string) {
 	// 在响应头层解决，运行时动态请求由注入脚本的 fetch/XHR/setAttribute patch 兜底。
 
 	// 2) 注入运行时 patch 脚本到 <head> 最前（早于 defer 脚本执行）。
-	inject := runtimePatchScript(prefix)
+	//    注入前缀用 injectPrefix（坑位路径含坑位号），使号池裸 /api/admin 打到本坑位。
+	injPrefix := strings.TrimRight(injectPrefix, "/") + "/"
+	inject := runtimePatchScript(injPrefix)
 	lower := strings.ToLower(body)
 	switch {
 	case strings.Contains(lower, "<head>"):

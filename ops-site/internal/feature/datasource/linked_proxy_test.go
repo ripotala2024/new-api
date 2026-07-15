@@ -388,3 +388,80 @@ func TestIsProxyableIPHTTP(t *testing.T) {
 		assert.Equal(t, c.want, isProxyableIPHTTP(u), c.raw)
 	}
 }
+
+// TestProxy_SlotPath_InjectPrefixCarriesSlot 覆盖坑位面板场景：上游是 kiro 号池
+// （/0/admin/~/9/admin/），其前端从 location.pathname 正则解析坑位号算 API baseURL 前缀，
+// 认不出 ops-site 三段式代理前缀 /f/datasource/proxy/{id}/{slot}/admin/，于是发裸
+// /api/admin 请求。注入脚本必须用「含坑位号」的前缀改写这些裸绝对路径，才能把 API
+// 打到正确坑位（而非回落上游根 = 0 号）。
+//
+// 断言：坑位 HTML 响应里注入脚本的前缀常量 P 应为 {proxyPrefix}{slot}/（含坑位号），
+// 而静态资源属性改写仍用不含坑位号的 {proxyPrefix}（服务端产物已含坑位号，见 ModifyResponse）。
+func TestProxy_SlotPath_InjectPrefixCarriesSlot(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/3/admin/" {
+			w.Header().Set("Content-Type", "text/html")
+			// kiro vite base:'./' → 资源相对；API 绝对 /api/admin（运行时 axios baseURL 拼）。
+			_, _ = io.WriteString(w, `<html><head></head><body>slot3<script src="assets/app.js"></script></body></html>`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, upstream.URL)
+	proxyPrefix := proxyMountPrefix + strconv.FormatInt(id, 10) + "/"
+	slotPrefix := proxyPrefix + "3/"
+
+	resp := proxyGet(t, mux, id, "3/admin/")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	body, _ := io.ReadAll(resp.Body)
+	s := string(body)
+	assert.Contains(t, s, "slot3")
+	// 注入脚本前缀常量必须含坑位号，裸 /api/admin 才会打到 3 号。
+	assert.Contains(t, s, `var P="`+slotPrefix+`";`,
+		"坑位路径下注入脚本前缀应含坑位号 %q", slotPrefix)
+}
+
+// TestProxy_NonSlotPath_InjectPrefixUnchanged 保证非坑位路径行为完全不变：
+// 注入前缀仍为不含坑位号的 proxyPrefix（零回归）。
+func TestProxy_NonSlotPath_InjectPrefixUnchanged(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<html><head></head><body>home</body></html>`)
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, upstream.URL)
+	proxyPrefix := proxyMountPrefix + strconv.FormatInt(id, 10) + "/"
+
+	resp := proxyGet(t, mux, id, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	body, _ := io.ReadAll(resp.Body)
+	assert.Contains(t, string(body), `var P="`+proxyPrefix+`";`,
+		"非坑位路径注入前缀应等于 proxyPrefix，保持既有行为")
+}
+
+// TestSlotFromTail 单测坑位路径识别：仅 {0-9}/admin(/...) 命中，返回坑位段；其余为空。
+func TestSlotFromTail(t *testing.T) {
+	cases := []struct {
+		tail string
+		want string
+	}{
+		{"3/admin/", "3"},
+		{"0/admin/", "0"},
+		{"9/admin/overview", "9"},
+		{"3/admin", "3"},
+		{"", ""},
+		{"admin/", ""},
+		{"12/admin/", ""}, // 仅单位数坑位
+		{"3/other/", ""},  // 非 admin
+		{"api/admin", ""}, // 首段非数字
+		{"/3/admin/", "3"}, // 容忍前导斜杠
+	}
+	for _, c := range cases {
+		assert.Equal(t, c.want, slotFromTail(c.tail), c.tail)
+	}
+}
