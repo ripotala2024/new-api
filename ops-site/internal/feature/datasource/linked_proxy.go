@@ -56,19 +56,29 @@ func (h *linkedProxyHandler) Serve(w http.ResponseWriter, r *http.Request) {
 // refererSiteIDRe 从 Referer 路径提取代理站点 id：/f/datasource/proxy/{id}/ 或 view?id={id}。
 var refererSiteIDRe = regexp.MustCompile(`/f/datasource/(?:proxy/(\d+)(?:/|$)|view\?id=(\d+))`)
 
+// linkedSiteCookie 记录「最近经代理访问的站点 id」。SPA 客户端导航后地址栏是裸路径
+// （不 patch history，见 runtimePatchScript 注释），后续裸 /_next/ 请求的 Referer
+// 无法关联站点，此 cookie 是兜底关联手段。会话级、HttpOnly。
+const linkedSiteCookie = "ops_linked_site"
+
 // ServeRootNext 处理根路径 GET/HEAD /_next/{path...} 兜底。
 // turbopack runtime 硬编码 "/_next/" 加载 chunk，代理页内产生的裸 /_next/ 请求会打到
-// 站点根。此 handler 从 Referer 中解析出发起页所属的代理站点 id，转发到对应上游。
-// Referer 无法关联站点时 404（不猜默认站点，避免串站）。
+// 站点根。优先从 Referer 解析出发起页所属的代理站点 id；SPA 客户端导航后 Referer
+// 变成裸路径无法关联，退回读 ops_linked_site cookie（serveProxy 种下）。
+// 两者都无法关联时 404（不猜默认站点，避免串站）。
 func (h *linkedProxyHandler) ServeRootNext(w http.ResponseWriter, r *http.Request) {
-	m := refererSiteIDRe.FindStringSubmatch(r.Header.Get("Referer"))
-	if m == nil {
+	raw := ""
+	if m := refererSiteIDRe.FindStringSubmatch(r.Header.Get("Referer")); m != nil {
+		raw = m[1]
+		if raw == "" {
+			raw = m[2]
+		}
+	} else if c, err := r.Cookie(linkedSiteCookie); err == nil {
+		raw = c.Value
+	}
+	if raw == "" {
 		http.Error(w, "no proxy site referer", http.StatusNotFound)
 		return
-	}
-	raw := m[1]
-	if raw == "" {
-		raw = m[2]
 	}
 	id, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
@@ -101,6 +111,16 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 	}
 
 	pubPrefix := proxyMountPrefix + strconv.FormatInt(id, 10) + "/"
+
+	// 种「最近代理站点」cookie：SPA 客户端导航后 Referer 变裸路径，ServeRootNext
+	// 靠它兜底关联站点。会话级、HttpOnly、SameSite=Lax（同站 iframe 内请求会携带）。
+	http.SetCookie(w, &http.Cookie{
+		Name:     linkedSiteCookie,
+		Value:    strconv.FormatInt(id, 10),
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
 
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -367,14 +387,11 @@ func runtimePatchScript(prefix string) string {
 		`var ox=window.XMLHttpRequest&&window.XMLHttpRequest.prototype.open;` +
 		`if(ox){window.XMLHttpRequest.prototype.open=function(m,u){` +
 		`arguments[1]=fix(u);return ox.apply(this,arguments);};}` +
-		// 2b. patch history pushState/replaceState：Next Router 客户端导航会把地址栏
-		//     改成裸路径（/zh-CN/dashboard），location 一旦脱离代理前缀，后续裸
-		//     /_next/ chunk 请求的 Referer 便无法关联站点，根路由兜底 404。
-		//     把导航 URL 也前缀化，地址栏全程留在 /f/datasource/proxy/{id}/ 下。
-		`var hp=history.pushState;if(hp){history.pushState=function(s,t,u){` +
-		`if(typeof u==="string"){u=fix(u);}return hp.call(this,s,t,u);};}` +
-		`var hr=history.replaceState;if(hr){history.replaceState=function(s,t,u){` +
-		`if(typeof u==="string"){u=fix(u);}return hr.call(this,s,t,u);};}` +
+		// 注意：不 patch history.pushState/replaceState。SPA 路由器（国际主站 TanStack
+		// Router 等）导航后会读回 location 做路由匹配，前缀化的地址
+		// （/f/datasource/proxy/{id}/console）不在其路由表内 → 匹配失败、点击无响应。
+		// 导航后地址栏脱前缀导致的裸 /_next/ Referer 关联失败，由服务端 cookie
+		// （ops_linked_site，serveProxy 种下）兜底，见 ServeRootNext。
 		// 3. 在元素属性层兜底：bundler 用写死的 publicPath("/") 拼 chunk 路径并 createElement
 		//    注入 <script>；组件也可能 new Image()/设 img.src 加载 /logo.png 等绝对路径资源。
 		//    fetch/XHR patch 拦不到这些，故在原型 src/href setter 上统一改写。
