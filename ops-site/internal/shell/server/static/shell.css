@@ -240,3 +240,60 @@ body.ops-modal-open { overflow: hidden; }
 .ops-readonly-disabled { opacity: .5; cursor: not-allowed; }
 /* button 用原生 disabled 阻止点击并保留 title 悬浮；非 button（如 toggle span）靠 pointer-events 阻断点击 */
 .ops-readonly-disabled:not(button):not(input):not(select):not(textarea) { pointer-events: none; }
+
+/* ==================================================================
+   移动端适配（单断点 768px）——以下所有规则仅影响 ≤768px；
+   块外仅 .ops-hamburger / .ops-nav-overlay 基础定义（桌面均不可见）。
+   spec: docs/superpowers/specs/2026-07-15-ops-site-mobile-shell-design.md
+   ================================================================== */
+
+/* 汉堡按钮：桌面隐藏；窄屏由媒体查询内规则显示 */
+.ops-hamburger { display: none; align-items: center; justify-content: center; width: 40px; height: 40px; border: none; background: none; font-size: 20px; color: var(--fg-strong); cursor: pointer; padding: 0; flex-shrink: 0; }
+
+/* 抽屉遮罩：兼具 .ops-drawer-overlay 以复用 shell-nav.js 的全站滚动锁。
+   桌面态 display:none；窄屏打开时 JS 切 display（滚动锁按 display 判定可见性）。 */
+.ops-nav-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 99; display: none; }
+
+@media (max-width: 768px) {
+  /* ---- 外壳：侧栏变抽屉 ---- */
+  .ops-sidebar { transform: translateX(-100%); transition: transform .2s ease; z-index: 200; }
+  .ops-sidebar.open { transform: translateX(0); }
+  .ops-topbar { left: 0; padding: 0 12px; gap: 8px; }
+  .ops-main { margin-left: 0; width: 100%; padding: 14px 12px; }
+  .ops-hamburger { display: inline-flex; }
+  #ops-clock { display: none; }
+  .ops-topbar-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
+
+  /* ---- 表格：容器横向滚动 ---- */
+  .ops-card, .ops-tab-panel { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .ops-card table, .ops-tab-panel table { min-width: max-content; }
+  thead th { padding: 9px 10px; }
+  tbody td { padding: 10px 10px; }
+
+  /* ---- 筛选栏 ---- */
+  .ops-filter-bar { padding: 10px 12px; gap: 8px; }
+  .ops-search { width: auto; flex: 1 1 140px; min-width: 0; }
+  .ops-win-bar { margin-left: 0; flex-wrap: wrap; }
+
+  /* ---- 统计卡：固定两列 ---- */
+  .ops-stats-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .ops-stat-card { padding: 12px 14px; }
+  .ops-stat-value { font-size: 20px; }
+
+  /* ---- 弹窗：左右呼吸 + 高度上限 ---- */
+  .ops-modal-overlay, .ops-confirm-overlay { padding: 0 16px; }
+  .ops-modal, .ops-confirm { max-height: 85vh; display: flex; flex-direction: column; }
+  .ops-modal-body, .ops-modal form, .ops-confirm-msg { overflow-y: auto; }
+
+  /* ---- toast：左右拉通 ---- */
+  .ops-toast { left: 16px; right: 16px; transform: translateY(-8px); }
+  .ops-toast.show { transform: translateY(0); }
+
+  /* ---- 登录页 ---- */
+  .ops-login-card { width: min(340px, calc(100vw - 32px)); }
+
+  /* ---- 触控目标 ---- */
+  button, .ops-btn { min-height: 40px; }
+  .ops-btn-sm, .ops-win-btn, .ops-tab { min-height: 32px; }
+  .ops-hamburger { min-height: 0; }
+}
