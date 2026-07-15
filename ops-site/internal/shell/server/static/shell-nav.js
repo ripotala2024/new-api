@@ -306,6 +306,7 @@
       : "";
     const topbar = el(
       `<header class="ops-topbar">` +
+        `<button type="button" class="ops-hamburger" id="ops-hamburger" aria-label="打开导航">☰</button>` +
         tabsHTML +
         `<div class="ops-topbar-right">${refreshBtnHTML}<span id="ops-clock"></span>` +
         `<div class="ops-avatar">OP</div></div>` +
@@ -314,6 +315,25 @@
 
     document.body.prepend(topbar);
     document.body.prepend(sidebar);
+
+    // ---- 窄屏抽屉导航（≤768px 汉堡唤出侧栏；桌面态按钮被 CSS 隐藏，逻辑不触发）----
+    // 遮罩兼具 ops-drawer-overlay：复用 initScrollLock 的可见性滚动锁，零新机制。
+    const navOverlay = el(`<div class="ops-nav-overlay ops-drawer-overlay"></div>`);
+    document.body.appendChild(navOverlay);
+    function setDrawer(open) {
+      sidebar.classList.toggle("open", open);
+      navOverlay.style.display = open ? "block" : "none";
+    }
+    const hamburger = document.getElementById("ops-hamburger");
+    if (hamburger) {
+      hamburger.addEventListener("click", () => setDrawer(!sidebar.classList.contains("open")));
+    }
+    // 点遮罩关闭（抽屉是导航组件，不受铁律11「确认弹窗遮罩不关闭」约束）。
+    navOverlay.addEventListener("click", () => setDrawer(false));
+    // 点导航链接：跳转天然关闭；同页锚点/重复点击也显式收起，保证一致。
+    sidebar.querySelectorAll(".ops-nav a").forEach((a) => {
+      a.addEventListener("click", () => setDrawer(false));
+    });
 
     // 分组标题点击：折叠/展开并记忆到 localStorage。当前页所在组也允许手动折叠。
     sidebar.querySelectorAll(".ops-nav-group-hd").forEach((hd) => {
