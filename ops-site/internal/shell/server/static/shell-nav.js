@@ -366,9 +366,15 @@
     const refreshBtn = document.getElementById("ops-refresh-btn");
     if (refreshBtn) {
       refreshBtn.addEventListener("click", () => {
-        const iframe = document.querySelector("iframe");
-        if (iframe) {
-          iframe.src = iframe.src; // 重新加载 iframe
+        // 关联系统承载页有 iframe 池，暴露 OPS_REFRESH_ACTIVE 精确刷新当前站点；
+        // 其它单 iframe 承载页回退到刷第一个 iframe。
+        if (typeof window.OPS_REFRESH_ACTIVE === "function" && window.OPS_REFRESH_ACTIVE()) {
+          // 已由承载页处理
+        } else {
+          const iframe = document.querySelector("iframe");
+          if (iframe) {
+            iframe.src = iframe.src; // 重新加载 iframe
+          }
         }
         // 旋转反馈：动画结束后移除 class，下次点击可重放。
         refreshBtn.classList.remove("is-spinning");
