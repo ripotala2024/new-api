@@ -46,6 +46,32 @@ func TestConsumeJob_SkipNonNewAPI(t *testing.T) {
 	assert.False(t, called, "非 new-api 类型不得发起上游调用")
 }
 
+// TestConsumeJob_WindowWithinUpstreamLimit 锁定契约：单次 daily 查询的时间跨度
+// 不得超过上游 /api/data/self 的硬上限 2592000 秒（30天），否则整窗返回 success=false。
+// 同时窗口必须包含 now，保证「今日消耗」能被采集到。
+func TestConsumeJob_WindowWithinUpstreamLimit(t *testing.T) {
+	s := newConsumeJobStore(t)
+	ctx := context.Background()
+	_, err := s.CreateUpstream(ctx, datasourcestore.UpstreamTarget{
+		Name: "站", BaseURL: "https://a", SK: "sk", Enabled: true, SiteType: "new-api",
+	})
+	require.NoError(t, err)
+	const fixedNow int64 = 1752598861 // 非午夜的任意时刻，暴露「当天偏移」越界 bug
+	var gotStart, gotEnd int64
+	j := &ConsumeJob{
+		store: s,
+		now:   func() int64 { return fixedNow },
+		dailyFn: func(ctx context.Context, b, sk string, uid, st, en int64) ([]DayConsume, error) {
+			gotStart, gotEnd = st, en
+			return nil, nil
+		},
+		totalFn: func(ctx context.Context, b, sk string, uid int64) (float64, error) { return 0, nil },
+	}
+	require.NoError(t, j.runOnce(ctx))
+	assert.LessOrEqual(t, gotEnd-gotStart, int64(2592000), "跨度须 ≤ 上游硬上限 2592000 秒")
+	assert.GreaterOrEqual(t, gotEnd, fixedNow, "窗口须包含 now，否则漏采今日消耗")
+}
+
 func TestConsumeJob_FaultIsolation(t *testing.T) {
 	s := newConsumeJobStore(t)
 	ctx := context.Background()
