@@ -18,9 +18,10 @@ type queryFunc func(ctx context.Context, baseURL, sk string, userID int64) (floa
 
 // upstreamHandler 上游站点前台 API（只读本地库 + target CRUD + 测试连接 + 导入）。
 type upstreamHandler struct {
-	store   *datasourcestore.Store
-	queryFn queryFunc
-	poll    upstreamPoller // 可选，Create/ImportCommit 成功后触发即时采集（Task 7 注入）
+	store       *datasourcestore.Store
+	queryFn     queryFunc
+	poll        upstreamPoller // 可选，Create/ImportCommit 成功后触发即时余额采集
+	consumePoll upstreamPoller // 可选，Create/ImportCommit 成功后触发即时消耗采集
 }
 
 // upstreamPoller 抽象 Task 7 的 PollJob，避免本任务反向依赖尚未存在的具体类型。
@@ -33,8 +34,11 @@ func newUpstreamHandler(store *datasourcestore.Store, queryFn queryFunc) *upstre
 	return &upstreamHandler{store: store, queryFn: queryFn}
 }
 
-// withPoll 注入 poll job（feature.go 在构造后调用，Task 7 落地后生效）。
+// withPoll 注入余额采集 job（feature.go 在构造后调用）。
 func (h *upstreamHandler) withPoll(p upstreamPoller) { h.poll = p }
+
+// withConsumePoll 注入消耗采集 job（feature.go 构造后调用），供 Create 成功后即时采集。
+func (h *upstreamHandler) withConsumePoll(p upstreamPoller) { h.consumePoll = p }
 
 // upstreamTargetView 是列表行视图。
 type upstreamTargetView struct {
@@ -164,6 +168,9 @@ func (h *upstreamHandler) Create(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"id": id})
 	if h.poll != nil && req.Enabled {
 		go h.poll.PollByID(context.Background(), id)
+	}
+	if h.consumePoll != nil && req.Enabled {
+		go h.consumePoll.PollByID(context.Background(), id)
 	}
 }
 
@@ -433,6 +440,11 @@ func (h *upstreamHandler) ImportCommit(w http.ResponseWriter, r *http.Request) {
 	if h.poll != nil {
 		for _, id := range touchedIDs {
 			go h.poll.PollByID(context.Background(), id)
+		}
+	}
+	if h.consumePoll != nil {
+		for _, id := range touchedIDs {
+			go h.consumePoll.PollByID(context.Background(), id)
 		}
 	}
 }
