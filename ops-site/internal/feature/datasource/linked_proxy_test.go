@@ -329,6 +329,45 @@ func TestProxy_RootNextByReferer(t *testing.T) {
 	rr3 := httptest.NewRecorder()
 	mux.ServeHTTP(rr3, req3)
 	assert.Equal(t, http.StatusNotFound, rr3.Result().StatusCode)
+
+	// 无 Referer 但带 ops_linked_site cookie：兜底关联成功（SPA 客户端导航后
+	// Referer 变裸路径的场景）。
+	req4 := httptest.NewRequest(http.MethodGet, "/_next/static/chunks/x.css", nil)
+	req4.AddCookie(&http.Cookie{Name: linkedSiteCookie, Value: strconv.FormatInt(id, 10)})
+	rr4 := httptest.NewRecorder()
+	mux.ServeHTTP(rr4, req4)
+	assert.Equal(t, http.StatusOK, rr4.Result().StatusCode)
+}
+
+// TestProxy_SetsLinkedSiteCookie 验证经代理访问会种下站点关联 cookie（供裸 /_next/ 兜底）。
+// 同时验证注入脚本不再 patch history.pushState——前缀化地址会令 SPA 路由器匹配失败
+// （国际主站 TanStack Router 点击控制台无响应的回归根因）。
+func TestProxy_SetsLinkedSiteCookieAndNoHistoryPatch(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html><head></head><body>ok</body></html>")
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, upstream.URL)
+
+	req := httptest.NewRequest(http.MethodGet, proxyMountPrefix+strconv.FormatInt(id, 10)+"/", nil)
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	require.Equal(t, http.StatusOK, rr.Result().StatusCode)
+
+	var siteCookie *http.Cookie
+	for _, c := range rr.Result().Cookies() {
+		if c.Name == linkedSiteCookie {
+			siteCookie = c
+		}
+	}
+	require.NotNil(t, siteCookie, "代理响应应种下 %s cookie", linkedSiteCookie)
+	assert.Equal(t, strconv.FormatInt(id, 10), siteCookie.Value)
+
+	body, _ := io.ReadAll(rr.Result().Body)
+	assert.NotContains(t, string(body), "history.pushState=", "注入脚本不得 patch pushState（SPA 路由匹配回归）")
 }
 
 func TestIsProxyableIPHTTP(t *testing.T) {
