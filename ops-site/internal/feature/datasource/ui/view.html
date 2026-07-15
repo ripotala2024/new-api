@@ -24,7 +24,6 @@
     <div class="pv-overlay" id="pv-overlay">
       <div class="pv-title" id="pv-ov-title">该站点可能禁止内嵌显示</div>
       <div class="pv-desc" id="pv-ov-desc">部分站点设置了禁止被 iframe 嵌入的安全策略，无法在此内嵌浏览。</div>
-      <button class="ops-btn ops-btn-primary" id="pv-ov-open" type="button">在新标签打开</button>
     </div>
   </div>
 </main>
@@ -33,7 +32,9 @@
 <script>
 (function () {
   var id = new URLSearchParams(location.search).get("id") || "";
-  window.OPS_ACTIVE = id ? "datasource:" + id : "datasource";
+  // 关联系统承载页专用标识 "linked-sites"（区别于数据源设置页的 "datasource"，避免顶栏 TAB 误显示）。
+  // 有 id → "linked-sites:<id>"；无 id（默认选首站）→ "linked-sites"。
+  window.OPS_ACTIVE = id ? "linked-sites:" + id : "linked-sites";
 
   // isProxyable：http 协议且 host 是 IP（IPv4 或含冒号的 IPv6）→ 走服务端反代。
   // 与后端 isProxyableIPHTTP 等价，前端判定仅决定 iframe 指向，后端会二次校验。
@@ -51,23 +52,50 @@
   var overlay = document.getElementById("pv-overlay");
   var ovTitle = document.getElementById("pv-ov-title");
   var ovDesc = document.getElementById("pv-ov-desc");
-  var ovOpen = document.getElementById("pv-ov-open");
 
-  function showOverlay(title, desc, url) {
+  function showOverlay(title, desc) {
     ovTitle.textContent = title;
     ovDesc.textContent = desc;
-    if (url) {
-      ovOpen.style.display = "";
-      ovOpen.onclick = function () { window.open(url, "_blank", "noopener"); };
-    } else {
-      ovOpen.style.display = "none";
-    }
     overlay.classList.add("show");
   }
+  function hideOverlay() {
+    overlay.classList.remove("show");
+  }
 
-  if (!id) {
-    showOverlay("站点不存在或已删除", "缺少站点 id，请从侧栏「关联系统」重新选择站点。", "");
-    return;
+  // computeSiteSrc：http + IP 站点走服务端反代（避免 https 页面内嵌 http 的混合内容拦截）；
+  // https 或域名站点直接内嵌原 URL。初始加载与 TAB 切换共用。
+  function computeSiteSrc(site) {
+    return isProxyable(site.url)
+      ? "/f/datasource/proxy/" + encodeURIComponent(site.id) + "/"
+      : site.url;
+  }
+
+  var loadTimer = null;
+  // 加载指定站点到 iframe：切 src、重置超时探测、同步标题/URL/状态。
+  function loadSite(site) {
+    hideOverlay();
+    document.title = site.name + " · ops-site";
+    window.OPS_ACTIVE = "linked-sites:" + site.id;
+    history.replaceState(null, "", "/f/datasource/view?id=" + encodeURIComponent(site.id));
+
+    // 高亮当前 TAB（TAB DOM 由 shell-nav.js 渲染）。
+    var tabs = document.querySelectorAll(".ops-topbar-tabs .ops-tab");
+    Array.prototype.forEach.call(tabs, function (t) {
+      t.classList.toggle("active", String(t.getAttribute("data-id")) === String(site.id));
+    });
+
+    // 超时探测：8s 内未 onload 视为可能被拒，弹兜底浮层（不移除 iframe）。
+    var loaded = false;
+    clearTimeout(loadTimer);
+    loadTimer = setTimeout(function () {
+      if (!loaded) showOverlay("加载较慢或被拒绝内嵌", "站点未在预期时间内加载完成，可能设置了禁止内嵌策略。");
+    }, 8000);
+    frame.addEventListener("load", function onLoad() {
+      loaded = true;
+      clearTimeout(loadTimer);
+      frame.removeEventListener("load", onLoad);
+    });
+    frame.src = computeSiteSrc(site);
   }
 
   fetch("/f/datasource/api/linked/sites", { credentials: "same-origin" })
@@ -77,32 +105,30 @@
       return r.json();
     })
     .then(function (data) {
-      var site = (data.sites || []).filter(function (s) { return String(s.id) === String(id); })[0];
-      if (!site) {
-        showOverlay("站点不存在或已删除", "该站点可能已被删除，请从侧栏「关联系统」重新选择。", "");
+      var sites = data.sites || [];
+      if (!sites.length) {
+        showOverlay("暂无关联站点", "尚未配置任何关联站点，请在「数据源设置」中添加。");
         return;
       }
-      document.title = site.name + " · ops-site";
+      // 无 id 或 id 无效时默认选第一个站点。
+      var site = id
+        ? sites.filter(function (s) { return String(s.id) === String(id); })[0]
+        : null;
+      if (!site) site = sites[0];
 
-      // http + IP 站点走服务端反代（避免 https 页面内嵌 http 的混合内容拦截）；
-      // https 或域名站点仍直接内嵌原 URL。
-      var src = isProxyable(site.url)
-        ? "/f/datasource/proxy/" + encodeURIComponent(id) + "/"
-        : site.url;
-
-      // 超时探测：8s 内未 onload 视为可能被拒，弹兜底浮层（不移除 iframe）。
-      var loaded = false;
-      var timer = setTimeout(function () {
-        if (!loaded) showOverlay("加载较慢或被拒绝内嵌", "站点未在预期时间内加载完成，可能设置了禁止内嵌策略。", site.url);
-      }, 8000);
-      frame.addEventListener("load", function () {
-        loaded = true;
-        clearTimeout(timer);
+      // TAB 点击切换：事件委托监听 shell-nav.js 渲染的 .ops-topbar-tabs。
+      document.addEventListener("click", function (e) {
+        var tab = e.target && e.target.closest ? e.target.closest(".ops-topbar-tabs .ops-tab") : null;
+        if (!tab) return;
+        var tid = tab.getAttribute("data-id");
+        var target = sites.filter(function (s) { return String(s.id) === String(tid); })[0];
+        if (target) loadSite(target);
       });
-      frame.src = src;
+
+      loadSite(site);
     })
     .catch(function (e) {
-      showOverlay("站点服务暂不可用", (e && e.message) ? String(e.message) : "无法获取站点信息。", "");
+      showOverlay("站点服务暂不可用", (e && e.message) ? String(e.message) : "无法获取站点信息。");
     });
 })();
 </script>
