@@ -31,7 +31,7 @@
       <div class="row">
         <label class="hint">最大行数</label>
         <input type="number" id="q-max" value="100" min="1">
-        <button class="ops-btn ops-btn-primary ops-btn-sm" onclick="runQuery()">执行查询</button>
+        <button class="ops-btn ops-btn-primary ops-btn-sm" onclick="runQuery()" data-ops-write>执行查询</button>
         <span class="hint" id="q-status"></span>
       </div>
       <div class="qresult" id="q-result"></div>
@@ -77,10 +77,11 @@ async function reload(){
         {key:'db_op',title:'类型',render:(v,t)=>esc(tprop(t,'db_op','DbOp'))},
         {key:'min_role',title:'角色',render:(v,t)=>esc(tprop(t,'min_role','MinRole'))},
         {key:'enabled',title:'状态',render:(v,t)=>{const en=tprop(t,'enabled','Enabled');return en?'<span class="ops-badge ops-badge-green">启用</span>':'<span class="ops-badge ops-badge-gray">停用</span>';}},
-        {key:'name',title:'操作',render:(v,t)=>{const n=esc(tprop(t,'name','Name'));return `<button class="ops-btn ops-btn-sm" onclick="view('${n}')">详情</button> <button class="ops-btn ops-btn-sm" onclick="toggle('${n}')">启停</button>`;}},
+        {key:'name',title:'操作',render:(v,t)=>{const n=esc(tprop(t,'name','Name'));return `<button class="ops-btn ops-btn-sm" onclick="view('${n}')">详情</button> <button class="ops-btn ops-btn-sm" onclick="toggle('${n}')" data-ops-write>启停</button>`;}},
       ],
       rows:items,
     });
+    if (window.OpsPerm) OpsPerm.applyReadonly('#mount');
   }catch(e){fail('网络错误');}
 }
 async function view(name){
@@ -116,4 +117,5 @@ async function toggle(name){
   toast('已切换');reload();
 }
 loadStations();
+if (window.OpsPerm) OpsPerm.applyReadonly();
 </script></body></html>

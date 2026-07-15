@@ -235,3 +235,8 @@ body.ops-modal-open { overflow: hidden; }
 .ops-perm-row { display: flex; align-items: center; gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--border-soft); font-size: 13px; }
 .ops-perm-label { flex: 0 0 140px; font-weight: 500; color: var(--fg-strong); }
 .ops-perm-row label { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-muted); font-weight: 400; margin: 0; cursor: pointer; }
+
+/* 只读权限：被禁用的写按钮 —— 降透明度、禁用指针 */
+.ops-readonly-disabled { opacity: .5; cursor: not-allowed; }
+/* button 用原生 disabled 阻止点击并保留 title 悬浮；非 button（如 toggle span）靠 pointer-events 阻断点击 */
+.ops-readonly-disabled:not(button):not(input):not(select):not(textarea) { pointer-events: none; }

@@ -25,7 +25,7 @@ body.ops-embed{min-height:100vh;}
   <div class="ops-filter-bar">
     <span class="ops-field-label">共 <span id="rowCount">0</span> 个站点</span>
     <button class="ops-btn ops-btn-sm" id="refresh">↻ 刷新</button>
-    <button class="ops-btn ops-btn-primary" id="addBtn" style="margin-left:auto">＋ 新增站点</button>
+    <button class="ops-btn ops-btn-primary" id="addBtn" data-ops-write style="margin-left:auto">＋ 新增站点</button>
     <span id="msg"></span>
   </div>
 
@@ -38,8 +38,8 @@ body.ops-embed{min-height:100vh;}
     <div class="ops-modal-body" id="m-body"></div>
     <div class="ops-modal-footer">
       <button class="ops-btn" onclick="closeModal()">取消</button>
-      <button class="ops-btn" id="m-test">测试连接</button>
-      <button class="ops-btn ops-btn-primary" id="m-save">保存</button>
+      <button class="ops-btn" id="m-test" data-ops-write>测试连接</button>
+      <button class="ops-btn ops-btn-primary" id="m-save" data-ops-write>保存</button>
     </div>
   </div>
 </div>
@@ -53,14 +53,14 @@ body.ops-embed{min-height:100vh;}
       </div>
       <div id="wl-list"></div>
       <div style="display:flex;gap:8px;align-items:center;margin-top:10px">
-        <button class="ops-btn ops-btn-sm ops-btn-primary" id="wl-add" type="button">＋ 添加 IP</button>
-        <button class="ops-btn ops-btn-sm" id="wl-loopback" type="button">＋ 本机回环</button>
+        <button class="ops-btn ops-btn-sm ops-btn-primary" id="wl-add" type="button" data-ops-write>＋ 添加 IP</button>
+        <button class="ops-btn ops-btn-sm" id="wl-loopback" type="button" data-ops-write>＋ 本机回环</button>
         <span class="ops-table-count">支持单个 IP 或 CIDR</span>
       </div>
     </div>
     <div class="ops-modal-footer">
       <button class="ops-btn" id="wl-cancel" type="button">取消</button>
-      <button class="ops-btn ops-btn-primary" id="wl-save" type="button">保存白名单</button>
+      <button class="ops-btn ops-btn-primary" id="wl-save" type="button" data-ops-write>保存白名单</button>
     </div>
   </div>
 </div>
@@ -79,7 +79,7 @@ body.ops-embed{min-height:100vh;}
     </div>
     <div class="ops-modal-footer">
       <button class="ops-btn" id="wlrow-cancel" type="button">取消</button>
-      <button class="ops-btn ops-btn-primary" id="wlrow-ok" type="button">确定</button>
+      <button class="ops-btn ops-btn-primary" id="wlrow-ok" type="button" data-ops-write>确定</button>
     </div>
   </div>
 </div>
@@ -142,26 +142,28 @@ function renderTable(){
         }},
       { key:"id", title:"SQL 执行", render:(v)=>{
           const s = sqlExecResults[v];
-          if(!s) return `<button class="ops-btn ops-btn-sm" onclick="checkSqlExec('${esc(v)}')">检测</button>`;
+          if(!s) return `<button class="ops-btn ops-btn-sm" data-ops-write onclick="checkSqlExec('${esc(v)}')">检测</button>`;
           if(s.loading) return `<span class="ops-badge ops-badge-gray">检测中…</span>`;
           if(!s.available) return `<span class="ops-badge ops-badge-red" title="${esc(s.message||'权限不足或不可用')}">不可用</span> `
-            + `<button class="ops-btn ops-btn-sm" onclick="checkSqlExec('${esc(v)}')">重试</button>`;
+            + `<button class="ops-btn ops-btn-sm" data-ops-write onclick="checkSqlExec('${esc(v)}')">重试</button>`;
           const badge = s.enabled
             ? (s.whitelist_empty
               ? `<span class="ops-badge ops-badge-yellow" title="需配置 SqlExecGlobalAllowedIPs">已开 · 白名单空</span>`
               : `<span class="ops-badge ops-badge-green">已开启</span>`)
             : `<span class="ops-badge ops-badge-gray">已关闭</span>`;
           return badge
-            + ` <button class="ops-btn ops-btn-sm" onclick="toggleSqlExec('${esc(v)}',${!s.enabled})">${s.enabled?'关闭':'打开'}</button>`
-            + ` <button class="ops-btn ops-btn-sm" onclick="openWhitelist('${esc(v)}')">白名单</button>`;
+            + ` <button class="ops-btn ops-btn-sm" data-ops-write onclick="toggleSqlExec('${esc(v)}',${!s.enabled})">${s.enabled?'关闭':'打开'}</button>`
+            + ` <button class="ops-btn ops-btn-sm" data-ops-write onclick="openWhitelist('${esc(v)}')">白名单</button>`;
         }},
       { key:"id", title:"操作", render:(v,row)=>
-          `<button class="ops-btn ops-btn-sm" onclick="quickTest('${esc(v)}')">测试</button> `
-          + `<button class="ops-btn ops-btn-sm" onclick="openEdit('${esc(v)}')">编辑</button> `
-          + `<button class="ops-btn-danger ops-btn-sm" onclick="askDelete('${esc(v)}','${esc(row.name)}')">删除</button>` },
+          `<button class="ops-btn ops-btn-sm" data-ops-write onclick="quickTest('${esc(v)}')">测试</button> `
+          + `<button class="ops-btn ops-btn-sm" data-ops-write onclick="openEdit('${esc(v)}')">编辑</button> `
+          + `<button class="ops-btn-danger ops-btn-sm" data-ops-write onclick="askDelete('${esc(v)}','${esc(row.name)}')">删除</button>` },
     ],
     rows,
   });
+  // 重渲染后新按钮无禁用态，只读用户下统一重新禁用写按钮。
+  if (window.OpsPerm) OpsPerm.applyReadonly('#tableMount');
 }
 async function load(){
   setMsg('加载中…', false);
@@ -447,6 +449,8 @@ $('#wl-add').onclick = ()=>openWlRow(-1);
 $('#wlrow-cancel').onclick = closeWlRow;
 $('#wlrow-ok').onclick = saveWlRow;
 load();
+// 只读用户：禁用页面内所有写按钮（静态弹窗按钮 + 已渲染表格按钮）。
+if (window.OpsPerm) OpsPerm.applyReadonly();
 </script>
 </body>
 </html>

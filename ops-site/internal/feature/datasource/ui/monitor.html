@@ -74,7 +74,7 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
     </div>
     <div class="ops-modal-footer">
       <button class="ops-btn" id="cfgCancel">取消</button>
-      <button class="ops-btn ops-btn-primary" id="cfgSave">保存</button>
+      <button class="ops-btn ops-btn-primary" id="cfgSave" data-ops-write>保存</button>
     </div>
   </div>
 </div>
@@ -244,6 +244,7 @@ $('#cfgSave').onclick = async () => {
 };
 
 load();
+if (window.OpsPerm) OpsPerm.applyReadonly();
 </script>
 </body>
 </html>

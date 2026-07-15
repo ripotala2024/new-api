@@ -47,8 +47,8 @@ body.ops-embed{min-height:100vh;}
       <div class="ops-page-sub">身份与鉴权信息登记 · 余额监控配置见「余额监控」页 · SK 只读余额权限</div>
     </div>
     <div style="display:flex;gap:8px">
-      <button class="ops-btn" onclick="openImport()">批量导入</button>
-      <button class="ops-btn ops-btn-primary" onclick="openAdd()">+ 添加上游站点</button>
+      <button class="ops-btn" onclick="openImport()" data-ops-write>批量导入</button>
+      <button class="ops-btn ops-btn-primary" onclick="openAdd()" data-ops-write>+ 添加上游站点</button>
     </div>
   </div>
 
@@ -90,12 +90,12 @@ body.ops-embed{min-height:100vh;}
           </div>
         </div>
       </div>
-      <div class="fg"><button class="ops-btn ops-btn-sm" onclick="testConn()">测试连接</button>
+      <div class="fg"><button class="ops-btn ops-btn-sm" onclick="testConn()" data-ops-write>测试连接</button>
         <div class="test-result" id="testResult"></div></div>
     </div>
     <div class="ops-modal-footer">
       <button class="ops-btn" onclick="closeModal('editModal')">取消</button>
-      <button class="ops-btn ops-btn-primary" onclick="save()">保存</button>
+      <button class="ops-btn ops-btn-primary" onclick="save()" data-ops-write>保存</button>
     </div>
   </div>
 </div>
@@ -125,7 +125,7 @@ body.ops-embed{min-height:100vh;}
     </div>
     <div class="ops-modal-footer">
       <button class="ops-btn" onclick="closeModal('importModal')">取消</button>
-      <button class="ops-btn ops-btn-primary" id="impCommitBtn" onclick="doCommit()" disabled>确认导入</button>
+      <button class="ops-btn ops-btn-primary" id="impCommitBtn" onclick="doCommit()" disabled data-ops-write>确认导入</button>
     </div>
   </div>
 </div>
@@ -179,15 +179,16 @@ function render(){
       <td class="site-url">${esc(t.base_url_masked||'')}<div class="row-test-result" data-rt="${t.id}"></div></td>
       <td class="site-url">${esc(t.sk_masked||'')}</td>
       <td>${t.user_id||'—'}</td>
-      <td><span class="toggle${t.enabled?' on':''}" onclick="event.stopPropagation();toggleEnabled(${t.id},this)"></span></td>
+      <td><span class="toggle${t.enabled?' on':''}" data-ops-write onclick="event.stopPropagation();toggleEnabled(${t.id},this)"></span></td>
       <td style="text-align:right" onclick="event.stopPropagation()">
-        <button class="ops-btn ops-btn-sm" onclick="testRow(${t.id},this)">测试</button>
-        <button class="ops-btn ops-btn-sm" onclick="openEdit(${t.id})">编辑</button>
-        <button class="ops-btn ops-btn-sm ops-btn-danger" onclick="del(${t.id},'${esc(t.name)}')">删除</button>
+        <button class="ops-btn ops-btn-sm" onclick="testRow(${t.id},this)" data-ops-write>测试</button>
+        <button class="ops-btn ops-btn-sm" onclick="openEdit(${t.id})" data-ops-write>编辑</button>
+        <button class="ops-btn ops-btn-sm ops-btn-danger" onclick="del(${t.id},'${esc(t.name)}')" data-ops-write>删除</button>
       </td></tr>`;
   });
   if(!h) h = `<tr><td colspan="6"><div class="ops-empty">暂无上游站点，点击「+ 添加上游站点」开始</div></td></tr>`;
   $('#tbody').innerHTML = h;
+  if (window.OpsPerm) OpsPerm.applyReadonly('#tbody');
 }
 
 async function toggleEnabled(id, el){
@@ -352,6 +353,8 @@ document.querySelector('.ops-main').insertAdjacentHTML('afterbegin',
   `<div style="display:none" id="_imp_btn"></div>`);
 
 load();
+// 只读用户：禁用页面内所有写按钮（静态弹窗按钮 + 表格行按钮）。
+if (window.OpsPerm) OpsPerm.applyReadonly();
 </script>
 </body>
 </html>
