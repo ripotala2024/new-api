@@ -314,6 +314,20 @@ func formatAmountForExport(usdAmount float64, symbol string, rate float64, displ
 	return fmt.Sprintf("%s%.6f", symbol, usdAmount*rate)
 }
 
+// formatGroupRatioForExport 返回导出「专属倍率」列的文本，与前端 getGroupRatioText 对齐：
+// 优先展示用户分组专属倍率（user_group_ratio），未命中专属时写入侧存哨兵值 -1，
+// 此时回退到普通分组倍率（group_ratio）。缺少该 fallback 会导致修改用户分组/标签、
+// 使请求走普通分组倍率后，导出该列为空（页面因有同样 fallback 仍能回显）。
+func formatGroupRatioForExport(other logOtherExport) string {
+	if other.UserGroupRatio > 0 {
+		return fmt.Sprintf("%.2f", other.UserGroupRatio)
+	}
+	if other.GroupRatio > 0 {
+		return fmt.Sprintf("%.2f", other.GroupRatio)
+	}
+	return ""
+}
+
 func ExportLogsCSV(c *gin.Context) {
 	logType, _ := strconv.Atoi(c.Query("type"))
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
@@ -423,11 +437,8 @@ func ExportLogsCSV(c *gin.Context) {
 			}
 		}
 
-		// 专属倍率
-		userGroupRatioStr := ""
-		if other.UserGroupRatio > 0 {
-			userGroupRatioStr = fmt.Sprintf("%.2f", other.UserGroupRatio)
-		}
+		// 专属倍率：优先专属，未命中回退普通分组倍率（与前端回显一致）
+		userGroupRatioStr := formatGroupRatioForExport(other)
 
 		// 首字时间（毫秒→秒）
 		frtStr := ""
