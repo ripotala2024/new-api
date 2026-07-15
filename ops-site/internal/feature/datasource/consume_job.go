@@ -9,7 +9,9 @@ import (
 
 const (
 	consumeRetentionDays int64 = 35 // 消耗明细保留窗口，须 ≥ 当月最大天数
-	consumeWindowDays    int64 = 30 // 单次采集回溯窗口，/api/data/self 硬性 ≤ 1 月
+	// consumeWindowSecs 单次采集回溯窗口（秒）。上游 /api/data/self 硬性要求
+	// end-start ≤ 2592000（30天，严格大于才拒绝），故取上限值，跨度恰好 2592000 通过。
+	consumeWindowSecs int64 = 2592000
 )
 
 // ConsumeJob 采集上游真实消耗：每 target 拉 /api/data/self(按天) 与 /api/user/self(累计)，写本地缓存。
@@ -69,7 +71,9 @@ func (j *ConsumeJob) PollByID(ctx context.Context, id int64) {
 // collectTarget 采集单站：拉按天消耗逐天 upsert + 拉累计总消耗 upsert。失败仅记日志。
 func (j *ConsumeJob) collectTarget(ctx context.Context, t datasourcestore.UpstreamTarget) {
 	now := j.nowSec()
-	start := dayStartSecUpstream(now) - consumeWindowDays*86400
+	// 窗口以 now 为终点回溯满 30 天上限，跨度恰为 2592000，含今日；
+	// 起点若从当天 0 点回溯会额外叠加「今天已过时间」导致越界被整窗拒绝。
+	start := now - consumeWindowSecs
 	days, err := j.dailyFn(ctx, t.BaseURL, t.SK, t.UserID, start, now)
 	if err != nil {
 		if j.logger != nil {
