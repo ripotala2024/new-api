@@ -2,6 +2,15 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
+## [Unreleased] — 关联站点：图标自动生成 + 上下线开关
+
+### Added
+- **关联站点图标为空时自动生成**：保存关联站点若未填图标，后端按名称/URL 关键词启发映射一个 emoji（地域优先于业务类型，如「新加坡号池」→ 🇸🇬；全不命中取名称首字符大写，空名兜底 `•`），已填图标不覆盖。
+  - 后端 `datasource` 新增 `guessIcon(name, url)`（`linked_icon.go`），`linkedHandler` 的 Create/Update 在图标为空时调用；前端 `shell-nav.js` 同步 `LINKED_ICON_RULES` + `guessIconJS`，与后端规则保持一致，保证顶栏 TAB 永不缺图标。
+- **关联站点上下线开关**：`ds_linked_sites` 增量加 `enabled` 列（默认 1=上线，旧数据迁移后统一视为上线）；编辑表单加「状态」开关，列表新增「状态」列可一键切换。
+  - 顶栏 TAB（`shell-nav.js`）与承载页默认选站（`view.html`）只展示上线站点；下线站点不出现在导航，但带 id 的旧链接仍可精确访问（含下线站点），兼容历史书签。
+  - `LinkedSite` 结构、Store 读写 SQL、迁移逻辑（`migrate_linked.go`）均补齐 `enabled` 字段。
+
 ## [Unreleased] — 外壳骨架占位（消除切页闪屏）
 
 ### Fixed
