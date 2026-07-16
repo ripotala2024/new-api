@@ -1,0 +1,50 @@
+export interface SiteConfig {
+  id: string
+  siteName: string
+  description: string
+  tagline: string
+  apiBaseUrl: string
+  consoleUrl: string
+  logo: string
+  favicon: string
+  themeColor?: string
+  footerMessage: string
+  copyright: string
+  icpBeian?: string
+  gonganBeian?: string
+}
+
+// 占位符 → SiteConfig 字段名。单一事实源：正文/config/脚本共用。
+export const PLACEHOLDER_MAP: Record<string, keyof SiteConfig> = {
+  '__SITE_NAME__': 'siteName',
+  '__SITE_DESC__': 'description',
+  '__SITE_TAGLINE__': 'tagline',
+  '__API_BASE_URL__': 'apiBaseUrl',
+  '__CONSOLE_URL__': 'consoleUrl',
+  '__FOOTER_MSG__': 'footerMessage',
+  '__COPYRIGHT__': 'copyright',
+  '__ICP__': 'icpBeian',
+  '__GONGAN__': 'gonganBeian',
+}
+
+const REQUIRED: (keyof SiteConfig)[] = [
+  'id', 'siteName', 'description', 'tagline',
+  'apiBaseUrl', 'logo', 'favicon', 'footerMessage', 'copyright',
+]
+
+export function validateSite(cfg: Partial<SiteConfig>): asserts cfg is SiteConfig {
+  const missing = REQUIRED.filter((k) => !cfg[k])
+  if (missing.length > 0) {
+    throw new Error(`站点配置 [${cfg.id ?? '?'}] 缺少必填字段: ${missing.join(', ')}`)
+  }
+}
+
+export function resolvePlaceholders(cfg: SiteConfig): Record<string, string> {
+  const consoleUrl = cfg.consoleUrl || cfg.apiBaseUrl
+  const full = { ...cfg, consoleUrl }
+  const out: Record<string, string> = {}
+  for (const [ph, field] of Object.entries(PLACEHOLDER_MAP)) {
+    out[ph] = (full[field] as string | undefined) ?? ''
+  }
+  return out
+}

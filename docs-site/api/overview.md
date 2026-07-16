@@ -1,6 +1,6 @@
 # 接口概览
 
-灵妙AI聚合网关同时兼容 OpenAI、Anthropic、Gemini 三大原生 API 协议。
+__SITE_NAME__同时兼容 OpenAI、Anthropic、Gemini 三大原生 API 协议。
 
 ## 核心优势
 
@@ -12,7 +12,7 @@ Anthropic 和 Gemini 原生协议适合已有对应 SDK 集成的场景，可以
 
 | 项目 | OpenAI 协议 | Anthropic 协议 | Gemini 协议 |
 |------|------------|---------------|------------|
-| Base URL | `https://api.lingmiaoai.com/v1` | `https://api.lingmiaoai.com/v1` | `https://api.lingmiaoai.com/v1beta` |
+| Base URL | `__API_BASE_URL__/v1` | `__API_BASE_URL__/v1` | `__API_BASE_URL__/v1beta` |
 | 认证方式 | `Authorization: Bearer sk-xxx` | `x-api-key: sk-xxx` + `anthropic-version: 2023-06-01` | `key=sk-xxx`（query param） |
 | 可调用模型 | **所有模型**（含 Claude、Gemini） | Claude 系列 | Gemini 系列 |
 | 适用场景 | 通用接入，推荐首选 | 已有 Anthropic SDK 集成 | 已有 Gemini SDK 集成 |
@@ -48,7 +48,7 @@ Anthropic 和 Gemini 原生协议适合已有对应 SDK 集成的场景，可以
 用 curl 快速验证连通性：
 
 ```bash
-curl https://api.lingmiaoai.com/v1/chat/completions \
+curl __API_BASE_URL__/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-你的Key" \
   -d '{"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]}'

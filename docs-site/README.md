@@ -134,3 +134,26 @@ docs-site/
 2. **端口配置**：Docker Compose 默认映射到 `8080` 端口，可在 `docker-compose.yml` 中修改
 3. **生产部署**：推荐使用静态文件部署到 CDN/OSS，性能更好且成本更低
 4. **SPA 路由**：部署到 Nginx 时需配置 `try_files` 支持 SPA 路由
+
+## 多站点构建
+
+站点身份信息（名称/地址/logo/页脚备案）抽在 `sites/*.config.ts`，正文用占位符（`__SITE_NAME__` / `__API_BASE_URL__` 等），一次源构建产出多站成品。
+
+```bash
+bun run build:sites --all        # 构建全部站点
+bun run build:sites lingmiao     # 构建指定站点
+```
+
+产物在 `dist-sites/<站点id>/`，直接上传 OSS 对应目录：
+
+```bash
+ossutil cp -r dist-sites/lingmiao/ oss://your-bucket/lingmiao/ --update
+```
+
+### 新增一个站点
+
+1. 拷 `sites/lingmiao.config.ts` 为 `sites/<新id>.config.ts`，改字段。
+2. 把该站 logo/favicon 放到 `sites/assets/<新id>/`。
+3. `bun run build:sites <新id>`。
+
+占位符定义见 `sites/_schema.ts` 的 `PLACEHOLDER_MAP`（单一事实源）。构建时脚本会校验成品中我方占位符零残留，有残留即报错中止。

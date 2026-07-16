@@ -1,10 +1,10 @@
 # 欢迎使用
 
-欢迎使用灵妙AI聚合网关 — 一站式 AI API 网关平台。
+欢迎使用__SITE_NAME__ — 一站式 AI API 网关平台。
 
 ## 平台简介
 
-灵妙AI聚合网关是一个聚合了 40+ 主流 AI 模型的 API 网关，同时兼容 OpenAI、Anthropic、Gemini 三大原生 API 协议。无论你使用 OpenAI、Claude、Gemini、DeepSeek 还是其他模型，只需一个 API Key 即可访问所有模型。
+__SITE_NAME__是一个聚合了 40+ 主流 AI 模型的 API 网关，同时兼容 OpenAI、Anthropic、Gemini 三大原生 API 协议。无论你使用 OpenAI、Claude、Gemini、DeepSeek 还是其他模型，只需一个 API Key 即可访问所有模型。
 
 ## 核心优势
 
