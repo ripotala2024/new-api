@@ -315,6 +315,8 @@
 
     document.body.prepend(topbar);
     document.body.prepend(sidebar);
+    // 真壳已注入：隐藏 CSS 骨架占位（shell.css 的 ::before/::after），真壳无缝盖上，消除 FOUC。
+    document.body.classList.add("ops-shell-ready");
 
     // ---- 窄屏抽屉导航（≤768px 汉堡唤出侧栏；桌面态按钮被 CSS 隐藏，逻辑不触发）----
     // 遮罩兼具 ops-drawer-overlay：复用 initScrollLock 的可见性滚动锁，零新机制。

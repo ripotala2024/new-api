@@ -254,6 +254,24 @@ body.ops-modal-open { overflow: hidden; }
    桌面态 display:none；窄屏打开时 JS 切 display（滚动锁按 display 判定可见性）。 */
 .ops-nav-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 99; display: none; }
 
+/* ---- 外壳骨架占位（消除 FOUC 闪屏）----
+   服务端 HTML 的 body 仅含 <main>，侧栏/顶栏由 shell-nav.js 拉完 /api/nav 才注入。
+   注入前 main 已按 margin-left/top 定位绘制，左侧/顶部留白 → 每次整页跳转闪一下。
+   这里用两个 fixed 占位块提前铺出侧栏/顶栏轮廓（同真壳配色），壳注入后 body 加
+   .ops-shell-ready 即隐藏骨架，真壳无缝盖上。embed 子页不渲染壳，排除在外。 */
+body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::before {
+  content: ""; position: fixed; top: 0; left: 0;
+  width: var(--sidebar-w); height: 100vh;
+  background: var(--surface); border-right: 1px solid var(--border);
+  z-index: 100; pointer-events: none;
+}
+body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
+  content: ""; position: fixed; top: 0; left: var(--sidebar-w); right: 0;
+  height: var(--topbar-h);
+  background: var(--surface); border-bottom: 1px solid var(--border);
+  z-index: 99; pointer-events: none;
+}
+
 @media (max-width: 768px) {
   /* ---- 外壳：侧栏变抽屉 ---- */
   .ops-sidebar { transform: translateX(-100%); transition: transform .2s ease; z-index: 200; }
@@ -262,6 +280,10 @@ body.ops-modal-open { overflow: hidden; }
   .ops-main { margin-left: 0; width: 100%; padding: 14px 12px; }
   .ops-hamburger { display: inline-flex; }
   #ops-clock { display: none; }
+
+  /* 骨架：窄屏侧栏是抽屉（默认隐藏），故隐藏侧栏骨架、顶栏骨架贴左 */
+  body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::before { display: none; }
+  body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after { left: 0; }
   .ops-topbar-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
 
   /* ---- 表格：容器横向滚动 ---- */
