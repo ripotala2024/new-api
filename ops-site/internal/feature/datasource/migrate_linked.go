@@ -52,6 +52,7 @@ func copyLinkedRows(old *sql.DB, tx *sql.Tx, dst *datasourcestore.Store) error {
 			return err
 		}
 		site.Name, site.URL, site.Icon = name.String, url.String, icon.String
+		site.Enabled = true // 旧数据统一视为上线
 		if _, err := dst.CreateLinkedTx(tx, site); err != nil {
 			return err
 		}
