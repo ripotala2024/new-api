@@ -7,7 +7,7 @@ Lobe Chat 是一款现代化的开源 AI 对话应用，支持丰富的插件生
 1. 访问 Lobe Chat 应用
 2. 进入设置 → 语言模型
 3. 在 OpenAI 配置中填写：
-   - **API 代理地址**：`https://api.lingmiaoai.com/v1`
+   - **API 代理地址**：`__API_BASE_URL__/v1`
    - **API Key**：`sk-你的Key`
 4. 开启「使用自定义 API」开关
 5. 返回对话页面，选择模型即可使用

@@ -23,7 +23,7 @@ npm install -g @anthropic-ai/claude-code
 ```json
 {
   "env": {
-    "ANTHROPIC_BASE_URL": "https://api.lingmiaoai.com",
+    "ANTHROPIC_BASE_URL": "__API_BASE_URL__",
     "ANTHROPIC_API_KEY": "sk-你的Key"
   }
 }
@@ -35,11 +35,11 @@ npm install -g @anthropic-ai/claude-code
 
 ```powershell
 # 临时设置（当前会话有效）
-$env:ANTHROPIC_BASE_URL = "https://api.lingmiaoai.com"
+$env:ANTHROPIC_BASE_URL = "__API_BASE_URL__"
 $env:ANTHROPIC_API_KEY = "sk-你的Key"
 
 # 永久设置（推荐）
-[System.Environment]::SetEnvironmentVariable("ANTHROPIC_BASE_URL", "https://api.lingmiaoai.com", "User")
+[System.Environment]::SetEnvironmentVariable("ANTHROPIC_BASE_URL", "__API_BASE_URL__", "User")
 [System.Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", "sk-你的Key", "User")
 ```
 

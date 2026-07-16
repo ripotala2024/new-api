@@ -11,7 +11,7 @@ Gemini 原生生成接口，适合已有 Gemini SDK 集成的场景。
 通过 query 参数传递 API Key：
 
 ```
-https://api.lingmiaoai.com/v1beta/models/{model}:generateContent?key=sk-你的Key
+__API_BASE_URL__/v1beta/models/{model}:generateContent?key=sk-你的Key
 ```
 
 ### 参数
@@ -38,7 +38,7 @@ https://api.lingmiaoai.com/v1beta/models/{model}:generateContent?key=sk-你的Ke
 ## curl 示例
 
 ```bash
-curl "https://api.lingmiaoai.com/v1beta/models/gemini-2.5-flash:generateContent?key=sk-你的Key" \
+curl "__API_BASE_URL__/v1beta/models/gemini-2.5-flash:generateContent?key=sk-你的Key" \
   -H "Content-Type: application/json" \
   -d '{
     "contents": [
@@ -55,7 +55,7 @@ curl "https://api.lingmiaoai.com/v1beta/models/gemini-2.5-flash:generateContent?
 `POST /v1beta/models/{model}:streamGenerateContent`
 
 ```bash
-curl "https://api.lingmiaoai.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse&key=sk-你的Key" \
+curl "__API_BASE_URL__/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse&key=sk-你的Key" \
   -H "Content-Type: application/json" \
   -d '{
     "contents": [
@@ -79,7 +79,7 @@ import requests
 API_KEY = "sk-你的Key"
 
 resp = requests.post(
-    f"https://api.lingmiaoai.com/v1beta/models/gemini-2.5-flash:generateContent?key={API_KEY}",
+    f"__API_BASE_URL__/v1beta/models/gemini-2.5-flash:generateContent?key={API_KEY}",
     headers={"Content-Type": "application/json"},
     json={
         "contents": [
@@ -102,7 +102,7 @@ from google import genai
 
 client = genai.Client(
     api_key="sk-你的Key",
-    http_options={"api_version": "v1beta", "url": "https://api.lingmiaoai.com"},
+    http_options={"api_version": "v1beta", "url": "__API_BASE_URL__"},
 )
 
 response = client.models.generate_content(
@@ -122,7 +122,7 @@ import requests
 API_KEY = "sk-你的Key"
 
 resp = requests.post(
-    f"https://api.lingmiaoai.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse&key={API_KEY}",
+    f"__API_BASE_URL__/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse&key={API_KEY}",
     headers={"Content-Type": "application/json"},
     json={
         "contents": [

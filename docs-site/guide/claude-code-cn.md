@@ -41,7 +41,7 @@ Claude Code 在国内直接启动时会因地区限制无法完成初始化。�
 ```json
 {
   "env": {
-    "ANTHROPIC_BASE_URL": "https://api.lingmiaoai.com",
+    "ANTHROPIC_BASE_URL": "__API_BASE_URL__",
     "ANTHROPIC_API_KEY": "sk-你的Key",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
   }
@@ -78,8 +78,8 @@ claude
 
 1. 检查 `ANTHROPIC_BASE_URL` 是否正确
 2. 确认已设置 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 为 `1`
-3. 检查网络是否能访问 `api.lingmiaoai.com`
+3. 检查网络是否能访问 `__API_BASE_URL__`
 
 ### 提示认证失败？
 
-确认 API Key 正确且有足够额度。可在[控制台](https://api.lingmiaoai.com)查看余额。
+确认 API Key 正确且有足够额度。可在[控制台](__CONSOLE_URL__)查看余额。

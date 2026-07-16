@@ -27,7 +27,7 @@ mkdir -p ~/.gemini
 #### ~/.gemini/.env
 
 ```bash
-GOOGLE_GEMINI_BASE_URL=https://api.lingmiaoai.com
+GOOGLE_GEMINI_BASE_URL=__API_BASE_URL__
 GEMINI_API_KEY=sk-你的Key
 ```
 
@@ -48,7 +48,7 @@ GEMINI_API_KEY=sk-你的Key
 在 `~/.bashrc` 中添加：
 
 ```bash
-export GOOGLE_GEMINI_BASE_URL="https://api.lingmiaoai.com"
+export GOOGLE_GEMINI_BASE_URL="__API_BASE_URL__"
 export GEMINI_API_KEY="sk-你的Key"
 ```
 
