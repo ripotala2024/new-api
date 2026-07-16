@@ -155,3 +155,6 @@ stream_abnormal_*.csv
 repro/probe_config.json
 repro/frames.log
 *.sql.gz
+
+# opsx 注入的项目级 schema 副本（源在插件内，勿入库）
+openspec/schemas/
