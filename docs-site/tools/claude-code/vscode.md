@@ -26,7 +26,7 @@ Claude Code VSCode 插件会读取用户目录下的 `~/.claude/settings.json` �
 // ~/.claude/settings.json
 {
   "env": {
-    "ANTHROPIC_BASE_URL": "https://api.lingmiaoai.com",
+    "ANTHROPIC_BASE_URL": "__API_BASE_URL__",
     "ANTHROPIC_API_KEY": "sk-你的Key"
   }
 }
@@ -36,7 +36,7 @@ Claude Code VSCode 插件会读取用户目录下的 `~/.claude/settings.json` �
 // %USERPROFILE%\.claude\settings.json
 {
   "env": {
-    "ANTHROPIC_BASE_URL": "https://api.lingmiaoai.com",
+    "ANTHROPIC_BASE_URL": "__API_BASE_URL__",
     "ANTHROPIC_API_KEY": "sk-你的Key"
   }
 }
@@ -55,7 +55,7 @@ Claude Code VSCode 插件会读取用户目录下的 `~/.claude/settings.json` �
 
 | 变量名 | 值 |
 |--------|-----|
-| `ANTHROPIC_BASE_URL` | `https://api.lingmiaoai.com` |
+| `ANTHROPIC_BASE_URL` | `__API_BASE_URL__` |
 | `ANTHROPIC_API_KEY` | `sk-你的Key` |
 
 或者直接编辑 VSCode 的 `settings.json`：
@@ -63,7 +63,7 @@ Claude Code VSCode 插件会读取用户目录下的 `~/.claude/settings.json` �
 ```json
 {
   "claude-code.env": {
-    "ANTHROPIC_BASE_URL": "https://api.lingmiaoai.com",
+    "ANTHROPIC_BASE_URL": "__API_BASE_URL__",
     "ANTHROPIC_API_KEY": "sk-你的Key"
   }
 }

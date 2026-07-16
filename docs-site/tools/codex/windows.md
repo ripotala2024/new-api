@@ -28,7 +28,7 @@ model_provider = "lingmiao"
 
 [model_providers.lingmiao]
 name = "OpenAI"
-base_url = "https://api.lingmiaoai.com/v1"
+base_url = "__API_BASE_URL__/v1"
 wire_api = "responses"
 ```
 
@@ -46,11 +46,11 @@ wire_api = "responses"
 
 ```powershell
 # 临时设置
-$env:OPENAI_BASE_URL = "https://api.lingmiaoai.com/v1"
+$env:OPENAI_BASE_URL = "__API_BASE_URL__/v1"
 $env:OPENAI_API_KEY = "sk-你的Key"
 
 # 永久设置（推荐）
-[System.Environment]::SetEnvironmentVariable("OPENAI_BASE_URL", "https://api.lingmiaoai.com/v1", "User")
+[System.Environment]::SetEnvironmentVariable("OPENAI_BASE_URL", "__API_BASE_URL__/v1", "User")
 [System.Environment]::SetEnvironmentVariable("OPENAI_API_KEY", "sk-你的Key", "User")
 ```
 

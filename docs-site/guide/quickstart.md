@@ -1,6 +1,6 @@
 # 快速上手
 
-只需 3 步，即可开始使用灵妙AI聚合网关。
+只需 3 步，即可开始使用__SITE_NAME__。
 
 ## 第 1 步：注册账号
 
@@ -25,7 +25,7 @@
 使用你的 API Key 调用接口：
 
 ```bash
-curl https://api.lingmiaoai.com/v1/chat/completions \
+curl __API_BASE_URL__/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-你的Key" \
   -d '{

@@ -43,7 +43,7 @@ anthropic-version: 2023-06-01
 ## curl 示例
 
 ```bash
-curl https://api.lingmiaoai.com/v1/messages \
+curl __API_BASE_URL__/v1/messages \
   -H "Content-Type: application/json" \
   -H "x-api-key: sk-你的Key" \
   -H "anthropic-version: 2023-06-01" \
@@ -65,7 +65,7 @@ curl https://api.lingmiaoai.com/v1/messages \
 import requests
 
 API_KEY = "sk-你的Key"
-BASE_URL = "https://api.lingmiaoai.com/v1"
+BASE_URL = "__API_BASE_URL__/v1"
 
 resp = requests.post(
     f"{BASE_URL}/messages",
@@ -92,7 +92,7 @@ from anthropic import Anthropic
 
 client = Anthropic(
     api_key="sk-你的Key",
-    base_url="https://api.lingmiaoai.com/v1",
+    base_url="__API_BASE_URL__/v1",
 )
 
 message = client.messages.create(
@@ -111,7 +111,7 @@ import json
 import requests
 
 API_KEY = "sk-你的Key"
-BASE_URL = "https://api.lingmiaoai.com/v1"
+BASE_URL = "__API_BASE_URL__/v1"
 
 resp = requests.post(
     f"{BASE_URL}/messages",

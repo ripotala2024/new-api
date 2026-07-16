@@ -34,7 +34,7 @@ Authorization: Bearer sk-你的Key
 ## 示例 1：调用 GPT 模型
 
 ```bash
-curl https://api.lingmiaoai.com/v1/chat/completions \
+curl __API_BASE_URL__/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-你的Key" \
   -d '{
@@ -48,7 +48,7 @@ curl https://api.lingmiaoai.com/v1/chat/completions \
 只需将 model 改为 Claude 模型名称，其他参数完全一致：
 
 ```bash
-curl https://api.lingmiaoai.com/v1/chat/completions \
+curl __API_BASE_URL__/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-你的Key" \
   -d '{
@@ -60,7 +60,7 @@ curl https://api.lingmiaoai.com/v1/chat/completions \
 ## 示例 3：调用 Gemini 模型
 
 ```bash
-curl https://api.lingmiaoai.com/v1/chat/completions \
+curl __API_BASE_URL__/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-你的Key" \
   -d '{
@@ -79,7 +79,7 @@ curl https://api.lingmiaoai.com/v1/chat/completions \
 import requests
 
 API_KEY = "sk-你的Key"
-BASE_URL = "https://api.lingmiaoai.com/v1"
+BASE_URL = "__API_BASE_URL__/v1"
 
 resp = requests.post(
     f"{BASE_URL}/chat/completions",
@@ -104,7 +104,7 @@ import json
 import requests
 
 API_KEY = "sk-你的Key"
-BASE_URL = "https://api.lingmiaoai.com/v1"
+BASE_URL = "__API_BASE_URL__/v1"
 
 resp = requests.post(
     f"{BASE_URL}/chat/completions",
