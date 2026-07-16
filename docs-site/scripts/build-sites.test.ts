@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'bun:test'
 import { resolvePlaceholders, validateSite, PLACEHOLDER_MAP } from '../sites/_schema'
 import type { SiteConfig } from '../sites/_schema'
+import { replaceAll, findResidual } from './replace'
 
 const base: SiteConfig = {
   id: 'demo', siteName: 'DemoGW', description: 'desc', tagline: 'tag',
@@ -29,5 +30,26 @@ describe('_schema', () => {
   it('validateSite 缺必填字段抛错含字段名', () => {
     expect(() => validateSite({ id: 'x', siteName: 'S' } as any))
       .toThrow(/apiBaseUrl/)
+  })
+})
+
+describe('replace', () => {
+  const map = { '__SITE_NAME__': 'DemoGW', '__API_BASE_URL__': 'https://api.demo.com' }
+
+  it('替换全部出现', () => {
+    const out = replaceAll('访问 __SITE_NAME__ 用 __API_BASE_URL__/v1 和 __API_BASE_URL__', map)
+    expect(out).toBe('访问 DemoGW 用 https://api.demo.com/v1 和 https://api.demo.com')
+  })
+  it('不误伤 snake_case 普通文本', () => {
+    const src = 'const my_var = 1; a__b; _x_'
+    expect(replaceAll(src, map)).toBe(src)
+    expect(findResidual(src)).toEqual([])
+  })
+  it('findResidual 检出未替换占位符', () => {
+    expect(findResidual('__SITE_NAME__ 与 __UNKNOWN_PH__')).toEqual(['__SITE_NAME__', '__UNKNOWN_PH__'])
+  })
+  it('全部替换后无残留', () => {
+    const out = replaceAll('__SITE_NAME__ __API_BASE_URL__', map)
+    expect(findResidual(out)).toEqual([])
   })
 })
