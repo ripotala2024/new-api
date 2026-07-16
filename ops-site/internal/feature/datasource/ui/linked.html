@@ -12,7 +12,7 @@ body.ops-embed{min-height:100vh;}
 </head>
 <body class="ops-shell ops-embed">
 <main class="ops-main">
-  <div class="ops-page-sub">关联系统站点维护，供侧栏「入口」iframe 内嵌导航；仅存名称/URL/图标/排序，无凭据</div>
+  <div class="ops-page-sub">关联系统站点维护，供侧栏「关联系统」顶部 TAB 内嵌导航；仅存名称/URL/图标/区域/排序/状态，无凭据</div>
 
   <div class="ops-filter-bar">
     <span class="ops-field-label">共 <span id="rowCount">0</span> 个站点</span>
@@ -103,14 +103,21 @@ function regionSelect(id, val){
     .concat(REGIONS.map(r=>`<option value="${esc(r)}"${r===val?' selected':''}>${esc(r)}</option>`));
   return `<select id="${id}" style="width:100%;padding:7px 12px;border:1px solid var(--border);border-radius:8px;font-size:13px;margin-top:4px">${opts.join('')}</select>`;
 }
+function boolSwitch(id, checked){
+  return `<label style="display:inline-flex;align-items:center;gap:8px;margin-top:6px;cursor:pointer">`
+    + `<input id="${id}" type="checkbox"${checked?' checked':''}>`
+    + `<span>${checked?'上线':'下线'}</span></label>`;
+}
 function renderModalBody(){
-  const s = editing || { id:0, name:'', url:'', icon:'', region:'', sort:0 };
+  const s = editing || { id:0, name:'', url:'', icon:'', region:'', sort:0, enabled:true };
   $('#m-body').innerHTML =
     fieldRow('名称 <span style="color:#dc2626">*</span>', textInput('f-name', s.name)) +
     fieldRow('URL <span style="color:#dc2626">*</span>', textInput('f-url', s.url, 'placeholder="https://..."')) +
     fieldRow('区域（所属地域）', regionSelect('f-region', s.region||'')) +
-    fieldRow('图标（可空，emoji 或图标名）', textInput('f-icon', s.icon)) +
+    fieldRow('图标（可空，保存时自动生成）', textInput('f-icon', s.icon)) +
+    fieldRow('状态', boolSwitch('f-enabled', s.enabled !== false && s.enabled !== 0)) +
     fieldRow('排序', textInput('f-sort', s.sort==null?0:s.sort, 'type="number"'));
+  $('#f-enabled').onchange = function(){ this.nextElementSibling.textContent = this.checked ? '上线' : '下线'; };
 }
 function openAdd(){
   editing = null; $('#m-title').textContent = '新增站点'; renderModalBody(); $('#modal').classList.add('show');
@@ -126,6 +133,7 @@ function readForm(){
     id: editing ? editing.id : 0,
     name: $('#f-name').value.trim(), url: $('#f-url').value.trim(),
     region: $('#f-region').value, icon: $('#f-icon').value.trim(), sort: parseInt($('#f-sort').value, 10) || 0,
+    enabled: $('#f-enabled').checked,
   };
 }
 async function doSave(){
