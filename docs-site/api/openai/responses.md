@@ -25,7 +25,7 @@ Authorization: Bearer sk-你的Key
 ## curl 示例
 
 ```bash
-curl https://api.lingmiaoai.com/v1/responses \
+curl __API_BASE_URL__/v1/responses \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-你的Key" \
   -d '{
@@ -37,7 +37,7 @@ curl https://api.lingmiaoai.com/v1/responses \
 ## 多轮对话示例
 
 ```bash
-curl https://api.lingmiaoai.com/v1/responses \
+curl __API_BASE_URL__/v1/responses \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-你的Key" \
   -d '{
@@ -60,7 +60,7 @@ curl https://api.lingmiaoai.com/v1/responses \
 import requests
 
 API_KEY = "sk-你的Key"
-BASE_URL = "https://api.lingmiaoai.com/v1"
+BASE_URL = "__API_BASE_URL__/v1"
 
 resp = requests.post(
     f"{BASE_URL}/responses",
@@ -90,7 +90,7 @@ import json
 import requests
 
 API_KEY = "sk-你的Key"
-BASE_URL = "https://api.lingmiaoai.com/v1"
+BASE_URL = "__API_BASE_URL__/v1"
 
 resp = requests.post(
     f"{BASE_URL}/responses",

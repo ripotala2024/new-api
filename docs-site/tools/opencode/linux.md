@@ -30,7 +30,7 @@ opencode -v
       "npm": "@ai-sdk/anthropic",
       "options": {
         "apiKey": "sk-你的Key",
-        "baseURL": "https://api.lingmiaoai.com/v1"
+        "baseURL": "__API_BASE_URL__/v1"
       },
       "models": {
         "claude-sonnet-4-6": {

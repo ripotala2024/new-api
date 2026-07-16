@@ -25,7 +25,7 @@ Authorization: Bearer sk-你的Key
 ### curl 示例
 
 ```bash
-curl https://api.lingmiaoai.com/v1/images/generations \
+curl __API_BASE_URL__/v1/images/generations \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-你的Key" \
   -d '{
@@ -45,7 +45,7 @@ curl https://api.lingmiaoai.com/v1/images/generations \
 import requests
 
 API_KEY = "sk-你的Key"
-BASE_URL = "https://api.lingmiaoai.com/v1"
+BASE_URL = "__API_BASE_URL__/v1"
 
 resp = requests.post(
     f"{BASE_URL}/images/generations",
@@ -88,7 +88,7 @@ Gemini 图像生成在非流式模式下不返回结果，请务必设置 `strea
 ### curl 示例
 
 ```bash
-curl https://api.lingmiaoai.com/v1/chat/completions \
+curl __API_BASE_URL__/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-你的Key" \
   -d '{
@@ -110,7 +110,7 @@ import re
 import requests
 
 API_KEY = "sk-你的Key"
-BASE_URL = "https://api.lingmiaoai.com/v1"
+BASE_URL = "__API_BASE_URL__/v1"
 
 resp = requests.post(
     f"{BASE_URL}/chat/completions",

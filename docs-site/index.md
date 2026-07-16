@@ -2,9 +2,9 @@
 layout: home
 
 hero:
-  name: 灵妙AI聚合网关
+  name: __SITE_NAME__
   text: AI API 网关使用指南
-  tagline: 聚合 40+ AI 模型，兼容 OpenAI / Anthropic / Gemini 三大协议，一个 Key 畅享所有模型
+  tagline: __SITE_TAGLINE__
   actions:
     - theme: brand
       text: 快速开始
