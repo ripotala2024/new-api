@@ -69,6 +69,22 @@
       : site.url;
   }
 
+  // bustCacheURL：给 URL 写入/更新一次性 _r 时间戳查询参数，强制浏览器绕过 HTTP 缓存回源。
+  // 跨域 iframe 无法由父页清子页缓存，改 URL 是唯一可靠的强刷手段。
+  // 同时解决 hash 路由站点（如 https://x/#/console）赋同一 src 不触发导航的问题——
+  // query 变化会使 pathname+search 不同，浏览器必然重新请求文档。
+  // 反代相对路径返回 pathname+search(+hash)；直连绝对 URL 返回完整 href。
+  function bustCacheURL(raw) {
+    try {
+      var u = new URL(raw, location.origin);
+      u.searchParams.set("_r", String(Date.now()));
+      return /^https?:/i.test(raw) ? u.href : (u.pathname + u.search + u.hash);
+    } catch (_) {
+      var sep = raw.indexOf("?") >= 0 ? "&" : "?";
+      return raw + sep + "_r=" + Date.now();
+    }
+  }
+
   var OVERLOAD_DESC = "站点未在预期时间内加载完成，可能设置了禁止内嵌策略。";
   var MAX_KEEPALIVE = 5;
   // iframe 保活池：key=站点 id 字符串，value={frame,lastUsed,loaded,timer}。
@@ -105,7 +121,8 @@
     var sid = String(site.id);
     var f = document.createElement("iframe");
     f.setAttribute("referrerpolicy", "no-referrer");
-    var entry = { frame: f, lastUsed: Date.now(), loaded: false, timer: null };
+    // baseSrc 留干净原始地址；刷新基于它重挂 _r，避免时间戳参数逐次累积。
+    var entry = { frame: f, lastUsed: Date.now(), loaded: false, timer: null, baseSrc: computeSiteSrc(site) };
     entry.timer = setTimeout(function () {
       if (!entry.loaded && activeId === sid) {
         showOverlay("加载较慢或被拒绝内嵌", OVERLOAD_DESC);
@@ -118,7 +135,7 @@
     });
     pool.set(sid, entry);
     wrap.appendChild(f);
-    f.src = computeSiteSrc(site);
+    f.src = entry.baseSrc; // 首次加载用干净地址；刷新才追加 _r 强制回源
     return entry;
   }
 
@@ -147,8 +164,9 @@
     showFrame(sid);
   }
 
-  // 供顶栏刷新按钮调用：只重拉当前正在显示的站点（绕过 iframe 池的秒显复用）。
-  // 平时切换走池显隐不重载；点刷新才对当前 iframe 重设 src 强制重新加载。
+  // 供顶栏刷新按钮调用：强制重拉当前显示站点并绕过 HTTP 缓存（目标站点更新后取到最新内容）。
+  // 平时切换走池显隐不重载；点刷新对当前 iframe 挂新 _r 时间戳，浏览器视为新 URL 必然回源，
+  // 从而绕过强缓存——旧实现 src=src 只是普通导航，仍会命中缓存，等于没清缓存。
   window.OPS_REFRESH_ACTIVE = function () {
     if (activeId == null) return false;
     var sid = activeId;
@@ -162,7 +180,7 @@
         showOverlay("加载较慢或被拒绝内嵌", OVERLOAD_DESC);
       }
     }, 8000);
-    entry.frame.src = entry.frame.src; // 重设同 src 触发重新加载
+    entry.frame.src = bustCacheURL(entry.baseSrc); // 挂新时间戳强制回源、绕过缓存
     return true;
   };
 

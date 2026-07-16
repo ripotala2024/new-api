@@ -2,6 +2,14 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
+## [Unreleased] — 关联站点：刷新按钮改为清缓存强刷
+
+### Fixed
+- **顶栏「刷新」不清缓存、目标站点更新后仍显旧内容**：旧实现刷新只做 `iframe.src = iframe.src`（等价普通导航），会命中浏览器 HTTP 强缓存，站点发版后内嵌页仍是旧版；平时 TAB 切换又走保活池纯显隐不重载，导致除刷新外无任何重新拉取时机。
+  - `view.html`：新增 `bustCacheURL()`，刷新时给 iframe URL 挂一次性 `?_r=<时间戳>`，浏览器视为新 URL 必然回源、绕过强缓存；`OPS_REFRESH_ACTIVE` 从 `src=src` 改为基于干净 `baseSrc` 重挂时间戳，`createFrame` 存 `baseSrc` 避免 `_r` 逐次累积（首次加载仍用干净地址）。
+  - `shell-nav.js`：单 iframe 承载页的回退刷新分支同步改为 cache-bust，保持一致。
+  - 附带修复 hash 路由站点（如 `https://x/#/console`）旧实现 `src=src` 连导航都不触发、刷新彻底无效的问题；`_r` 作为未知 query 透传上游被忽略，不影响反代路由匹配。
+
 ## [Unreleased] — 关联站点：图标自动生成 + 上下线开关
 
 ### Added

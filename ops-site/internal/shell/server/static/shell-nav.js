@@ -400,7 +400,15 @@
         } else {
           const iframe = document.querySelector("iframe");
           if (iframe) {
-            iframe.src = iframe.src; // 重新加载 iframe
+            // 挂新 _r 时间戳强制回源、绕过 HTTP 缓存；src=src 只是普通导航仍会命中缓存。
+            try {
+              const u = new URL(iframe.src, window.location.origin);
+              u.searchParams.set("_r", String(Date.now()));
+              iframe.src = u.href;
+            } catch (_) {
+              const s = iframe.src;
+              iframe.src = s + (s.indexOf("?") >= 0 ? "&" : "?") + "_r=" + Date.now();
+            }
           }
         }
         // 旋转反馈：动画结束后移除 class，下次点击可重放。
