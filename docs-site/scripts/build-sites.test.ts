@@ -40,16 +40,22 @@ describe('replace', () => {
     const out = replaceAll('访问 __SITE_NAME__ 用 __API_BASE_URL__/v1 和 __API_BASE_URL__', map)
     expect(out).toBe('访问 DemoGW 用 https://api.demo.com/v1 和 https://api.demo.com')
   })
+  const known = ['__SITE_NAME__', '__API_BASE_URL__']
+
   it('不误伤 snake_case 普通文本', () => {
     const src = 'const my_var = 1; a__b; _x_'
     expect(replaceAll(src, map)).toBe(src)
-    expect(findResidual(src)).toEqual([])
+    expect(findResidual(src, known)).toEqual([])
   })
-  it('findResidual 检出未替换占位符', () => {
-    expect(findResidual('__SITE_NAME__ 与 __UNKNOWN_PH__')).toEqual(['__SITE_NAME__', '__UNKNOWN_PH__'])
+  it('不误伤框架内部占位符', () => {
+    const src = '/* __PURE__ */ x = __VP_HASH_MAP__; __VUE__'
+    expect(findResidual(src, known)).toEqual([])
+  })
+  it('findResidual 只检出已知占位符残留', () => {
+    expect(findResidual('__SITE_NAME__ 与 __PURE__', known)).toEqual(['__SITE_NAME__'])
   })
   it('全部替换后无残留', () => {
     const out = replaceAll('__SITE_NAME__ __API_BASE_URL__', map)
-    expect(findResidual(out)).toEqual([])
+    expect(findResidual(out, known)).toEqual([])
   })
 })

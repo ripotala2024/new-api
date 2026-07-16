@@ -1,5 +1,3 @@
-const RESIDUAL_RE = /__[A-Z][A-Z_]*[A-Z]__|__[A-Z]__/g
-
 export function replaceAll(text: string, map: Record<string, string>): string {
   let out = text
   for (const [ph, val] of Object.entries(map)) {
@@ -8,8 +6,9 @@ export function replaceAll(text: string, map: Record<string, string>): string {
   return out
 }
 
-export function findResidual(text: string): string[] {
-  const found = text.match(RESIDUAL_RE)
-  if (!found) return []
-  return [...new Set(found)]
+// 只检测「我们自己定义的」占位符残留，忽略 VitePress/Vue/Rollup 的内部占位符
+// （如 __PURE__ / __VP_HASH_MAP__ / __VUE__），这些是框架正常产物。
+export function findResidual(text: string, knownPlaceholders: string[]): string[] {
+  const left = knownPlaceholders.filter((ph) => text.includes(ph))
+  return [...new Set(left)]
 }
