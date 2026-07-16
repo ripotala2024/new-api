@@ -174,15 +174,17 @@
     })
     .then(function (data) {
       var sites = data.sites || [];
-      if (!sites.length) {
-        showOverlay("暂无关联站点", "尚未配置任何关联站点，请在「数据源设置」中添加。");
+      // 上线站点集：与顶栏 TAB（shell-nav.js visibleSites）一致，默认选站与 TAB 切换都只用它。
+      var visible = sites.filter(function (s) { return s.enabled !== false && s.enabled !== 0; });
+      if (!visible.length) {
+        showOverlay("暂无关联站点", "尚未配置任何上线的关联站点，请在「数据源设置」中添加或上线站点。");
         return;
       }
-      // 无 id 或 id 无效时默认选第一个站点。
+      // 带 id 时允许精确命中任意站点（含下线，兼容旧链接）；无 id/无效 id 默认首个上线站点。
       var site = id
         ? sites.filter(function (s) { return String(s.id) === String(id); })[0]
         : null;
-      if (!site) site = sites[0];
+      if (!site) site = visible[0];
 
       // TAB 点击切换：事件委托监听 shell-nav.js 渲染的 .ops-topbar-tabs。
       document.addEventListener("click", function (e) {

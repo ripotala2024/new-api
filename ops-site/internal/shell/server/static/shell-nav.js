@@ -130,6 +130,27 @@
     return (data && Array.isArray(data.sites)) ? data.sites : [];
   }
 
+  // 与后端 linked_icon.go 的 iconRules 保持一致（顺序即优先级）。仅在站点 icon 为空时兜底。
+  const LINKED_ICON_RULES = [
+    { kw: ["北京", "中国", "cn"], icon: "🇨🇳" },
+    { kw: ["国际", "美", "us", "弗吉尼亚"], icon: "🌎" },
+    { kw: ["东京", "日本", "jp", "tokyo"], icon: "🇯🇵" },
+    { kw: ["新加坡", "sg"], icon: "🇸🇬" },
+    { kw: ["号池", "pool"], icon: "🏊" },
+    { kw: ["预下线", "下线", "deprecated"], icon: "📦" },
+    { kw: ["cch", "claude"], icon: "🤖" },
+    { kw: ["主站", "main"], icon: "🏠" },
+    { kw: ["业务站", "api"], icon: "🚀" },
+  ];
+  function guessIconJS(name, url) {
+    const hay = ((name || "") + " " + (url || "")).toLowerCase();
+    for (const r of LINKED_ICON_RULES) {
+      if (r.kw.some((k) => hay.includes(k))) return r.icon;
+    }
+    const trimmed = (name || "").trim();
+    return trimmed ? [...trimmed][0].toUpperCase() : "•";
+  }
+
   // 侧栏子项图标：按 feature id 映射 emoji（含 datasource 关联入口的伪 id "linked-sites"）。
   // 未登记的 id 落默认圆点，保证不缺图标。
   const NAV_ICONS = {
@@ -287,14 +308,18 @@
       `</aside>`
     );
 
+    // 顶栏 TAB 只展示上线站点；下线站点不出现在导航（但 OPS_PORTAL_SITES 保留全量，
+    // 供旧链接按 id 精确访问时仍能解析 iframe src）。enabled 缺省视为上线，兼容旧数据。
+    const visibleSites = portalSites.filter((s) => s.enabled !== false && s.enabled !== 0);
     // 关联系统承载页：顶栏左侧用横向 TAB 展现各站点（替换 title）；其它页面保持 title。
-    const tabsHTML = isPortalPage && portalSites.length
+    const tabsHTML = isPortalPage && visibleSites.length
       ? `<div class="ops-topbar-tabs">` +
-          portalSites
+          visibleSites
             .map((s, i) => {
               // 无 activeSiteId（URL 无 id）时默认高亮首个，与 view.html 默认选首站一致。
               const isActive = activeSiteId ? String(s.id) === activeSiteId : i === 0;
-              const label = (s.icon ? s.icon + " " : "") + s.name;
+              // icon 为空时前端兜底生成，与后端规则一致，保证 TAB 永不缺图标。
+              const label = (s.icon ? s.icon : guessIconJS(s.name, s.url)) + " " + s.name;
               return `<button type="button" class="ops-tab${isActive ? " active" : ""}" data-id="${escapeHTML(String(s.id))}">${escapeHTML(label)}</button>`;
             })
             .join("") +
