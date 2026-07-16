@@ -28,7 +28,7 @@ model_provider = "lingmiao"
 
 [model_providers.lingmiao]
 name = "OpenAI"
-base_url = "https://api.lingmiaoai.com/v1"
+base_url = "__API_BASE_URL__/v1"
 wire_api = "responses"
 ```
 
@@ -53,7 +53,7 @@ wire_api = "responses"
 
 ```json
 {
-  "codex.baseUrl": "https://api.lingmiaoai.com/v1",
+  "codex.baseUrl": "__API_BASE_URL__/v1",
   "codex.apiKey": "sk-你的Key"
 }
 ```

@@ -55,13 +55,13 @@
 
 ```bash
 # 使用正式模型名
-curl https://api.lingmiaoai.com/v1/chat/completions \
+curl __API_BASE_URL__/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-你的Key" \
   -d '{"model": "claude-sonnet-4-6", "messages": [{"role": "user", "content": "你好"}]}'
 
 # 使用简写别名，效果相同
-curl https://api.lingmiaoai.com/v1/chat/completions \
+curl __API_BASE_URL__/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer sk-你的Key" \
   -d '{"model": "mcs-5", "messages": [{"role": "user", "content": "你好"}]}'
