@@ -39,6 +39,12 @@ export function validateSite(cfg: Partial<SiteConfig>): asserts cfg is SiteConfi
   }
 }
 
+// 备案号 → 前置分隔符 + 指向工信部的可点击链接；无备案号则为空串（页脚不显示）
+function beianLink(icp?: string): string {
+  if (!icp) return ''
+  return ` · <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">${icp}</a>`
+}
+
 export function resolvePlaceholders(cfg: SiteConfig): Record<string, string> {
   const consoleUrl = cfg.consoleUrl || cfg.apiBaseUrl
   const full = { ...cfg, consoleUrl }
@@ -46,5 +52,7 @@ export function resolvePlaceholders(cfg: SiteConfig): Record<string, string> {
   for (const [ph, field] of Object.entries(PLACEHOLDER_MAP)) {
     out[ph] = (full[field] as string | undefined) ?? ''
   }
+  // 备案号特殊处理为链接（__GONGAN__ 暂无值时保持空）
+  out['__ICP__'] = beianLink(cfg.icpBeian)
   return out
 }

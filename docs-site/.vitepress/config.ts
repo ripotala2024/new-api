@@ -202,7 +202,8 @@ export default defineConfig({
 
     footer: {
       message: v('__FOOTER_MSG__', 'AI API Gateway Documentation'),
-      copyright: v('__COPYRIGHT__', `Copyright © ${new Date().getFullYear()}`),
+      copyright: v('__COPYRIGHT__', `Copyright © ${new Date().getFullYear()}`) +
+        (RAW ? '__ICP__' : ph['__ICP__']),
     },
   },
 })
