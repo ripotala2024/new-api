@@ -1,10 +1,35 @@
 import { defineConfig } from 'vitepress'
+import lingmiao from '../sites/lingmiao.config'
+import { resolvePlaceholders } from '../sites/_schema'
+import { replaceAll } from '../scripts/replace'
+
+const RAW = process.env.SITE_BUILD === 'raw'
+const ph = resolvePlaceholders(lingmiao)
+// raw 模式：字段保留占位符字面量；非 raw：用默认站真实值填充
+const v = (placeholder: string, fallback: string) => (RAW ? placeholder : (ph[placeholder] ?? fallback))
 
 export default defineConfig({
   lang: 'zh-CN',
-  title: '灵妙AI聚合网关',
-  description: 'AI API 网关使用指南',
+  title: v('__SITE_NAME__', '灵妙AI聚合网关'),
+  description: v('__SITE_DESC__', 'AI API 网关使用指南'),
   head: [['link', { rel: 'icon', href: '/favicon.ico' }]],
+
+  // 占位符链接（如 [控制台](__CONSOLE_URL__)）非内部路径，跳过死链校验
+  ignoreDeadLinks: [/__[A-Z_]+__/],
+
+  // 非 raw 模式：在 .md 源码编译前用默认站真实值替换占位符，
+  // 使 dev 预览、单站 build 的 HTML 与 SPA 客户端 js chunk 都是真实值。
+  // raw 模式：不注册插件，保留占位符供 build-sites.ts 逐站替换。
+  vite: {
+    plugins: RAW ? [] : [{
+      name: 'fill-site-placeholders',
+      enforce: 'pre' as const,
+      transform(code: string, id: string) {
+        if (!id.endsWith('.md')) return null
+        return replaceAll(code, ph)
+      },
+    }],
+  },
 
   locales: {
     root: {
@@ -176,8 +201,9 @@ export default defineConfig({
     sidebarMenuLabel: '菜单',
 
     footer: {
-      message: 'AI API Gateway Documentation',
-      copyright: `Copyright © ${new Date().getFullYear()}`,
+      message: v('__FOOTER_MSG__', 'AI API Gateway Documentation'),
+      copyright: v('__COPYRIGHT__', `Copyright © ${new Date().getFullYear()}`) +
+        (RAW ? '__ICP__' : ph['__ICP__']),
     },
   },
 })
