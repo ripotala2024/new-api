@@ -2,6 +2,13 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
+## [Unreleased] — 外壳骨架占位（消除切页闪屏）
+
+### Fixed
+- **点击菜单/按钮切页闪屏**：ops-site 为 MPA，每次跳转整页重载；服务端 HTML 的 body 仅含 `<main>`，侧栏/顶栏由 `shell-nav.js` 拉完 `/api/nav` 才注入，注入前 `.ops-main` 已按 `margin-left/top` 定位绘制，左侧/顶部留白瞬间闪现（实测 FCP 216ms 时裸内容已绘制、壳 227ms 后才注入，真实网络下更明显）。
+  - `shell.css`：给 `body.ops-shell:not(.ops-embed):not(.ops-shell-ready)` 加 `::before`（侧栏占位）+ `::after`（顶栏占位），用真壳同款白底+边框提前铺出轮廓；窄屏（≤768px）隐藏侧栏骨架、顶栏骨架贴左。
+  - `shell-nav.js`：真壳 `prepend` 后给 body 加 `ops-shell-ready`，骨架自动隐藏、真壳无缝盖上。embed 子页（`ops-embed`）不渲染壳，已排除在外。
+
 ## [Unreleased] — 日志降级实时失败率规则
 
 ### Added
