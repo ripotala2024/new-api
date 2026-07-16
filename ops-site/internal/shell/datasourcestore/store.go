@@ -63,6 +63,8 @@ func Migrations() []string {
 		// region 走增量 ADD COLUMN：新库建表后补列一次成功；旧库补列；已有列时靠
 		// localstore 的 duplicate-column 容错忽略。故意不写进 CREATE，避免同批次重复定义。
 		`ALTER TABLE ds_linked_sites ADD COLUMN region TEXT NOT NULL DEFAULT ''`,
+		// enabled 走增量 ADD COLUMN：默认 1=上线，保证历史数据升级后全部可见。
+		`ALTER TABLE ds_linked_sites ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1`,
 		`CREATE TABLE IF NOT EXISTS ds_upstream_targets (
 			id           INTEGER PRIMARY KEY AUTOINCREMENT,
 			name         TEXT    NOT NULL,
