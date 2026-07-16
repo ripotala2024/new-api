@@ -155,3 +155,39 @@ func TestLinkedRegionValidation(t *testing.T) {
 	lh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/linked/sites", bytes.NewReader(ok)))
 	assert.Equal(t, http.StatusOK, rec.Code)
 }
+
+func TestLinkedCreateAutoIcon(t *testing.T) {
+	store := newLinkedTestStore(t)
+	lh := &linkedHandler{store: store}
+
+	// icon 留空 + 名称含地域关键词 → 自动生成
+	body, err := json.Marshal(datasourcestore.LinkedSite{
+		Name: "新加坡号池", URL: "http://sg/dashboard", Icon: "", Enabled: true, Sort: 1,
+	})
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	lh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/linked/sites", bytes.NewReader(body)))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	list, err := store.ListLinked()
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Equal(t, "🇸🇬", list[0].Icon) // 号池但地域先命中
+	assert.True(t, list[0].Enabled)
+}
+
+func TestLinkedCreateKeepsExplicitIcon(t *testing.T) {
+	store := newLinkedTestStore(t)
+	lh := &linkedHandler{store: store}
+	body, err := json.Marshal(datasourcestore.LinkedSite{
+		Name: "任意", URL: "http://x", Icon: "🎯", Enabled: true,
+	})
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	lh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/linked/sites", bytes.NewReader(body)))
+	require.Equal(t, http.StatusOK, rec.Code)
+	list, err := store.ListLinked()
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Equal(t, "🎯", list[0].Icon) // 已有 icon 不覆盖
+}

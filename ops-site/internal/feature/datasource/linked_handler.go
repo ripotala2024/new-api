@@ -63,6 +63,10 @@ func (h *linkedHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row.Region = region
+	row.Icon = strings.TrimSpace(row.Icon)
+	if row.Icon == "" {
+		row.Icon = guessIcon(row.Name, row.URL)
+	}
 	id, err := h.store.CreateLinked(row)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -89,6 +93,10 @@ func (h *linkedHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row.Region = region
+	row.Icon = strings.TrimSpace(row.Icon)
+	if row.Icon == "" {
+		row.Icon = guessIcon(row.Name, row.URL)
+	}
 	ok, err := h.store.UpdateLinked(row)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
