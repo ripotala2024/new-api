@@ -71,6 +71,11 @@ function renderTable(){
       { key:"icon", title:"图标" },
       { key:"name", title:"名称" },
       { key:"region", title:"区域", render:(v)=>v?esc(v):'—' },
+      { key:"enabled", title:"状态", render:(v,row)=>{
+          const up = v !== false && v !== 0;
+          return `<button class="ops-btn ops-btn-sm${up?'':' ops-btn-danger'}" `
+            + `onclick="toggleEnabled(${row.id})" data-ops-write>${up?'🟢 上线':'⚪ 下线'}</button>`;
+        } },
       { key:"url", title:"URL", render:(v)=>`<a href="${esc(v)}" target="_blank" rel="noopener">${esc(v)}</a>` },
       { key:"id", title:"操作", render:(v,row)=>
           `<button class="ops-btn ops-btn-sm" onclick="openEdit(${v})" data-ops-write>编辑</button> `
@@ -148,6 +153,18 @@ async function doSave(){
     closeModal(); toast('已保存站点：' + f.name); load();
   }catch(e){ setMsg('错误：' + (e.message || '保存失败'), true); }
 }
+window.toggleEnabled = async function(id){
+  const row = allRows.find(s=>s.id===id); if(!row) return;
+  const next = !(row.enabled !== false && row.enabled !== 0);
+  try{
+    const r = await fetch(API + '/sites', {
+      method:'PUT', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ ...row, enabled: next }),
+    });
+    if(!r.ok) throw new Error(await responseError(r, '切换状态失败'));
+    toast('已' + (next?'上线':'下线') + '站点：' + row.name); load();
+  }catch(e){ setMsg('错误：' + (e.message || '切换状态失败'), true); }
+};
 window.askDelete = async function(id, name){
   const ok = await OpsUI.confirm({ title: '删除站点', message: `确认删除站点「${name}」？该操作不可恢复。`, confirmText: '删除', danger: true });
   if(ok) doDelete(id, name);
