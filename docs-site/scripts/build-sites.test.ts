@@ -21,6 +21,20 @@ describe('_schema', () => {
     expect(m['__ICP__']).toBe('')
     expect(m['__GONGAN__']).toBe('')
   })
+  // 回归：__ICP__ 会被替换进 VitePress 内联的 window.__VP_SITE_DATA__=JSON.parse("...")
+  // 之内（copyright 字段）。若备案链接用双引号写 HTML 属性，会提前闭合 JSON 字符串，
+  // 导致 JSON.parse 抛 "missing ) after argument list"、site data undefined、SPA 路由失效。
+  it('__ICP__ 注入 JSON.parse 字符串上下文后仍是合法 JSON', () => {
+    const m = resolvePlaceholders({ ...base, icpBeian: '津ICP备2025027894号-1' })
+    const icp = m['__ICP__']
+    expect(icp).not.toBe('')
+    // 模拟 VitePress 内联脚本：copyright 字段值内嵌 __ICP__ 后经 JSON 编码，再被 build-sites 替换
+    const siteData = JSON.stringify({ copyright: `Copyright © 2026__ICP__` })
+    const injected = replaceAll(siteData, m)
+    // 注入结果必须仍能被 JSON.parse 解析（不得含裸双引号破坏字符串闭合）
+    expect(() => JSON.parse(injected)).not.toThrow()
+    expect(JSON.parse(injected).copyright).toContain('2025027894')
+  })
   it('每个占位符都有解析值', () => {
     const m = resolvePlaceholders(base)
     for (const ph of Object.keys(PLACEHOLDER_MAP)) {

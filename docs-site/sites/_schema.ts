@@ -40,9 +40,12 @@ export function validateSite(cfg: Partial<SiteConfig>): asserts cfg is SiteConfi
 }
 
 // 备案号 → 前置分隔符 + 指向工信部的可点击链接；无备案号则为空串（页脚不显示）
+// 注意：该值会被 build-sites 替换进 VitePress 内联的 window.__VP_SITE_DATA__=JSON.parse("...")
+// 字符串之内（copyright 字段）。HTML 属性必须用单引号，双引号会提前闭合 JSON 字符串，
+// 导致 JSON.parse 报错、site data 为 undefined、整站 SPA 路由失效（链接点击不跳转）。
 function beianLink(icp?: string): string {
   if (!icp) return ''
-  return ` · <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">${icp}</a>`
+  return ` · <a href='https://beian.miit.gov.cn/' target='_blank' rel='noopener'>${icp}</a>`
 }
 
 export function resolvePlaceholders(cfg: SiteConfig): Record<string, string> {
