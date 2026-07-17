@@ -6,7 +6,11 @@
 
 | 模型名称 | 说明 |
 |----------|------|
-| claude-opus-4-6 | Claude Opus 4.6，最强推理能力 |
+| claude-opus-4-8 | Claude Opus 4.8，最强推理能力 |
+| claude-opus-4-7 | Claude Opus 4.7 |
+| claude-fable-5 | Claude Fable 5 |
+| claude-sonnet-5 | Claude Sonnet 5 |
+| claude-opus-4-6 | Claude Opus 4.6 |
 | claude-sonnet-4-6 | Claude Sonnet 4.6，性能与速度均衡 |
 | claude-haiku-4-5 | Claude Haiku 4.5，快速响应 |
 | claude-opus-4-5 | Claude Opus 4.5 |
@@ -24,6 +28,24 @@
 | gemini-3.1-flash-image-preview | Gemini 3.1 Flash Image，支持图像生成 |
 | gemini-3-pro-image-preview | Gemini 3 Pro Image，支持图像生成 |
 | gemini-3-flash-preview | Gemini 3 Flash Preview，快速响应 |
+
+## OpenAI（GPT 系列）
+
+| 模型名称 | 说明 |
+|----------|------|
+| gpt-5.6-luna | GPT-5.6 Luna |
+| gpt-5.6-sol | GPT-5.6 Sol |
+| gpt-5.6-terra | GPT-5.6 Terra |
+| gpt-5.5 | GPT-5.5 |
+| gpt-5.4 | GPT-5.4 |
+| gpt-5.4-mini | GPT-5.4 Mini，轻量快速 |
+| gpt-5.2 | GPT-5.2 |
+| gpt-5.1 | GPT-5.1 |
+| gpt-5 | GPT-5 |
+| gpt-image-2 | GPT Image 2，支持图像生成 |
+| text-embedding-3-large | 文本向量模型（高精度） |
+| text-embedding-3-small | 文本向量模型（轻量） |
+| text-embedding-ada-002 | 文本向量模型（经典版） |
 
 ## 简写别名
 
