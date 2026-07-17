@@ -11,14 +11,14 @@ Cherry Studio 是面向专业人群打造的高性能桌面 AI 客户端，集�
 | 参数 | 填写内容 |
 | --- | --- |
 | 提供商类型 | 选择支持的类型（OpenAI 兼容） |
-| API 密钥 | 在 __SITE_NAME__ 平台获取的 API Key |
+| API 密钥 | 在__SITE_NAME__平台获取的 API Key |
 | API 地址 | `__API_BASE_URL__` |
 
 ## 配置步骤
 
-### 1. 从 __SITE_NAME__ 复制 API Key
+### 1. 从__SITE_NAME__复制 API Key
 
-在 __SITE_NAME__ 后台创建并复制你的 API Key。
+在__SITE_NAME__后台创建并复制你的 API Key。
 
 ![从 NewAPI 复制 API Key](/images/cherry-studio/01-copy-api-key.png)
 
@@ -40,9 +40,9 @@ Cherry Studio 是面向专业人群打造的高性能桌面 AI 客户端，集�
 
 ![返回聊天页面](/images/cherry-studio/04-chat-page.png)
 
-### 5. 切换到 __SITE_NAME__ 模型
+### 5. 切换到__SITE_NAME__模型
 
-在对话中将模型切换为刚刚添加的 __SITE_NAME__ 模型即可开始使用。
+在对话中将模型切换为刚刚添加的__SITE_NAME__模型即可开始使用。
 
 ![切换到 NewAPI 模型](/images/cherry-studio/05-switch-model.png)
 
