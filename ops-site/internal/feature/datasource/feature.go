@@ -142,6 +142,8 @@ func (f *Feature) mountUI(r shell.Router) {
 	r.Handle(http.MethodGet, "/upstream", servePage("ui/upstream.html"))
 	r.Handle(http.MethodGet, "/linked", servePage("ui/linked.html"))
 	r.Handle(http.MethodGet, "/view", servePage("ui/view.html"))
+	r.Handle(http.MethodGet, "/ops-linked", servePage("ui/ops-linked.html"))
+	r.Handle(http.MethodGet, "/ops-view", servePage("ui/ops-view.html"))
 	r.Handle(http.MethodGet, "/monitor", servePage("ui/monitor.html"))
 }
 
