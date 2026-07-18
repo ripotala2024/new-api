@@ -65,6 +65,9 @@ func Migrations() []string {
 		`ALTER TABLE ds_linked_sites ADD COLUMN region TEXT NOT NULL DEFAULT ''`,
 		// enabled 走增量 ADD COLUMN：默认 1=上线，保证历史数据升级后全部可见。
 		`ALTER TABLE ds_linked_sites ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1`,
+		// category 走增量 ADD COLUMN：区分 linked（关联系统，默认）与 ops（运维系统）。
+		// 存量行升级后默认落 'linked'，关联系统语义无感不变。
+		`ALTER TABLE ds_linked_sites ADD COLUMN category TEXT NOT NULL DEFAULT 'linked'`,
 		`CREATE TABLE IF NOT EXISTS ds_upstream_targets (
 			id           INTEGER PRIMARY KEY AUTOINCREMENT,
 			name         TEXT    NOT NULL,

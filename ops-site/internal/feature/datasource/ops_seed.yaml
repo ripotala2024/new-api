@@ -1,0 +1,8 @@
+# 运维系统站点初始种子。仅在 ds_linked_sites 中 category=ops 的行为空时灌入（见 seed_ops.go）。
+# 可用 env OPS_OPS_SEED 指向外部 YAML 覆盖本文件。
+sites:
+  - { name: "主站运维中心",   url: "https://kube.tokengateway.top",    region: "",      icon: "🛠️", sort: 1 }
+  - { name: "业务站运维中心", url: "https://kube.yundingyun.net",      region: "",      icon: "🛠️", sort: 2 }
+  - { name: "北美运维中心",   url: "https://kube-us.tokengateway.top", region: "弗吉尼亚", icon: "🛠️", sort: 3 }
+  - { name: "国际WAF",       url: "https://waf.tokengateway.top",     region: "",      icon: "🛡️", sort: 4 }
+  - { name: "中国WAF",       url: "https://waf.yundingyun.net",       region: "",      icon: "🛡️", sort: 5 }

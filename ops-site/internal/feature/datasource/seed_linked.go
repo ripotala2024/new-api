@@ -32,7 +32,7 @@ func SeedLinked(dst *datasourcestore.Store, logger *slog.Logger) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	existing, err := dst.ListLinked()
+	existing, err := dst.ListLinked("linked")
 	if err != nil {
 		logger.Error("datasource seed: check ds_linked_sites failed", "err", err)
 		return
@@ -59,7 +59,7 @@ func SeedLinked(dst *datasourcestore.Store, logger *slog.Logger) {
 					"name", s.Name, "region", s.Region)
 			}
 			site := datasourcestore.LinkedSite{
-				Name: s.Name, URL: s.URL, Icon: s.Icon, Region: region, Sort: s.Sort,
+				Name: s.Name, URL: s.URL, Icon: s.Icon, Region: region, Sort: s.Sort, Category: "linked",
 			}
 			if _, err := dst.CreateLinkedTx(tx, site); err != nil {
 				return err

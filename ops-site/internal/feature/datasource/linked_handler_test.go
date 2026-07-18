@@ -92,7 +92,7 @@ func TestLinkedUpdate(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 
 	// 验证更新
-	sites, err := store.ListLinked()
+	sites, err := store.ListLinked("linked")
 	require.NoError(t, err)
 	require.Equal(t, 1, len(sites))
 	assert.Equal(t, "Test Updated", sites[0].Name)
@@ -115,7 +115,7 @@ func TestLinkedDelete(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 
 	// 验证删除
-	sites, err := store.ListLinked()
+	sites, err := store.ListLinked("linked")
 	require.NoError(t, err)
 	require.Equal(t, 0, len(sites))
 }
@@ -131,7 +131,7 @@ func TestLinkedRegionRoundTrip(t *testing.T) {
 	lh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/linked/sites", bytes.NewReader(body)))
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	sites, err := store.ListLinked()
+	sites, err := store.ListLinked("linked")
 	require.NoError(t, err)
 	require.Equal(t, 1, len(sites))
 	assert.Equal(t, "东京", sites[0].Region)
@@ -169,7 +169,7 @@ func TestLinkedCreateAutoIcon(t *testing.T) {
 	lh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/linked/sites", bytes.NewReader(body)))
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	list, err := store.ListLinked()
+	list, err := store.ListLinked("linked")
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, "🇸🇬", list[0].Icon) // 号池但地域先命中
@@ -186,8 +186,35 @@ func TestLinkedCreateKeepsExplicitIcon(t *testing.T) {
 	rec := httptest.NewRecorder()
 	lh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/linked/sites", bytes.NewReader(body)))
 	require.Equal(t, http.StatusOK, rec.Code)
-	list, err := store.ListLinked()
+	list, err := store.ListLinked("linked")
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, "🎯", list[0].Icon) // 已有 icon 不覆盖
+}
+
+func TestNormalizeCategory(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"", "linked", true},
+		{"linked", "linked", true},
+		{"ops", "ops", true},
+		{" ops ", "ops", true},
+		{"bogus", "", false},
+	}
+	for _, c := range cases {
+		got, ok := normalizeCategory(c.in)
+		assert.Equal(t, c.ok, ok, "in=%q", c.in)
+		if c.ok {
+			assert.Equal(t, c.want, got, "in=%q", c.in)
+		}
+	}
+}
+
+func TestLinkedListCategoryDefault(t *testing.T) {
+	got, ok := normalizeCategory("")
+	require.True(t, ok)
+	assert.Equal(t, "linked", got)
 }

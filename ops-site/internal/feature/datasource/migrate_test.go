@@ -233,7 +233,7 @@ func TestMigrateLinkedSites(t *testing.T) {
 	dst := newDSStoreAtDir(t, dir)
 	require.NoError(t, Migrate(dir, dst, []byte("0123456789abcdef0123456789abcdef"), slog.Default()))
 
-	list, err := dst.ListLinked()
+	list, err := dst.ListLinked("linked")
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, "站点A", list[0].Name)
@@ -253,7 +253,7 @@ func TestMigrateMissingLegacyFilesNoop(t *testing.T) {
 	up, err := dst.ListAllUpstream(context.Background())
 	require.NoError(t, err)
 	assert.Empty(t, up)
-	linked, err := dst.ListLinked()
+	linked, err := dst.ListLinked("linked")
 	require.NoError(t, err)
 	assert.Empty(t, linked)
 }

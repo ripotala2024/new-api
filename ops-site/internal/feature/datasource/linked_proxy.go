@@ -53,8 +53,9 @@ func (h *linkedProxyHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	h.serveProxy(w, r, id, r.PathValue("path"))
 }
 
-// refererSiteIDRe 从 Referer 路径提取代理站点 id：/f/datasource/proxy/{id}/ 或 view?id={id}。
-var refererSiteIDRe = regexp.MustCompile(`/f/datasource/(?:proxy/(\d+)(?:/|$)|view\?id=(\d+))`)
+// refererSiteIDRe 从 Referer 路径提取代理站点 id：
+// /f/datasource/proxy/{id}/、view?id={id} 或 ops-view?id={id}。
+var refererSiteIDRe = regexp.MustCompile(`/f/datasource/(?:proxy/(\d+)(?:/|$)|(?:ops-)?view\?id=(\d+))`)
 
 // linkedSiteCookie 记录「最近经代理访问的站点 id」。SPA 客户端导航后地址栏是裸路径
 // （不 patch history，见 runtimePatchScript 注释），后续裸 /_next/ 请求的 Referer
