@@ -123,11 +123,21 @@
   })();
   window.OpsUI = OpsUI;
 
-  // 关联系统站点列表：view 页顶栏 TAB 渲染时拉取。
-  // active 约定：view 页设 window.OPS_ACTIVE = "linked-sites:<siteId>"（无 id 时 "linked-sites"）。
-  async function fetchPortalSites() {
-    const data = await fetchJSON("/f/datasource/api/linked/sites");
+  // 承载页站点列表：view / ops-view 页顶栏 TAB 渲染时按 category 拉取。
+  // active 约定：linked → "linked-sites[:<id>]"（承载页 /view）；ops → "ops-sites[:<id>]"（承载页 /ops-view）。
+  async function fetchPortalSites(category) {
+    const data = await fetchJSON("/f/datasource/api/linked/sites?category=" + encodeURIComponent(category));
     return (data && Array.isArray(data.sites)) ? data.sites : [];
+  }
+
+  // PORTALS：承载页配置表。prefix=OPS_ACTIVE 前缀标识；category=后端分类；path=承载页路由；label=侧栏/标题名。
+  const PORTALS = [
+    { prefix: "linked-sites", category: "linked", path: "/f/datasource/view", label: "关联系统" },
+    { prefix: "ops-sites", category: "ops", path: "/f/datasource/ops-view", label: "运维系统" },
+  ];
+  // portalOf：从 OPS_ACTIVE 解析命中的承载页配置；非承载页返回 null。
+  function portalOf(active) {
+    return PORTALS.find((p) => active === p.prefix || active.startsWith(p.prefix + ":")) || null;
   }
 
   // 与后端 linked_icon.go 的 iconRules 保持一致（顺序即优先级）。仅在站点 icon 为空时兜底。
@@ -159,7 +169,7 @@
     chquality: "⭐",
     datasource: "🗄️", logdegrade: "📉", sqltpl: "📝",
     modeltest: "🧪", alert: "🔔", benchmark: "⚡",
-    admin: "🛡️", "linked-sites": "🔗",
+    admin: "🛡️", "linked-sites": "🔗", "ops-sites": "🛠️",
   };
   function navIcon(id) {
     return NAV_ICONS[id] || "•";
@@ -240,14 +250,15 @@
 
   async function render() {
     const active = window.OPS_ACTIVE || "";
-    // 关联系统承载页专用标识 "linked-sites"（区别于数据源设置页 "datasource"，后者不显示站点 TAB）。
-    const isPortalPage = active === "linked-sites" || active.startsWith("linked-sites:");
-    const activeSiteId = active.startsWith("linked-sites:") ? active.slice("linked-sites:".length) : "";
+    // 承载页专用标识（linked-sites / ops-sites）；区别于数据源设置页 "datasource"（后者不显示站点 TAB）。
+    const portal = portalOf(active);
+    const isPortalPage = !!portal;
+    const activeSiteId = portal && active.startsWith(portal.prefix + ":") ? active.slice(portal.prefix.length + 1) : "";
 
-    // 关联站点列表仅 view 页渲染顶栏 TAB 时需要；其它页面不拉，减少无谓请求。
+    // 承载页站点列表仅 view/ops-view 渲染顶栏 TAB 时需要，按其 category 拉取；其它页面不拉。
     const [groups, portalSites] = await Promise.all([
       OpsPerm.ready().then((g) => g || []), // 复用 OpsPerm 拉取的 nav，同时填充权限缓存
-      isPortalPage ? fetchPortalSites() : Promise.resolve([]),
+      isPortalPage ? fetchPortalSites(portal.category) : Promise.resolve([]),
     ]);
     // 暴露给 view.html：TAB 切换时按 id 取站点算 iframe src。
     window.OPS_PORTAL_SITES = portalSites;
@@ -289,11 +300,13 @@
         `</div>`;
     };
 
-    // 关联系统入口：静态子项挂在「运维」组末尾，指向 view 页（不带 id，进入后默认选首站）。
-    const linkedEntryHTML = itemHTML("linked-sites", "/f/datasource/view", "关联系统");
+    // 承载页入口：静态子项挂在「运维」组末尾，指向各承载页（不带 id，进入后默认选首站）。
+    const portalEntriesHTML = PORTALS
+      .map((p) => itemHTML(p.prefix, p.path, p.label))
+      .join("");
 
     const navHTML = groups
-      .map((g) => groupHTML(g, g.group === "运维" ? linkedEntryHTML : ""))
+      .map((g) => groupHTML(g, g.group === "运维" ? portalEntriesHTML : ""))
       .join("");
 
     const sidebar = el(
