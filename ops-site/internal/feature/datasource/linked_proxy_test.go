@@ -562,3 +562,20 @@ func TestSlotFromTail(t *testing.T) {
 		assert.Equal(t, c.want, slotFromTail(c.tail), c.tail)
 	}
 }
+
+func TestRefererSiteIDReOpsView(t *testing.T) {
+	cases := map[string]string{
+		"https://ops/f/datasource/proxy/12/admin": "12",
+		"https://ops/f/datasource/view?id=34":     "34",
+		"https://ops/f/datasource/ops-view?id=56":  "56",
+	}
+	for ref, want := range cases {
+		m := refererSiteIDRe.FindStringSubmatch(ref)
+		require.NotNil(t, m, "ref=%s", ref)
+		got := m[1]
+		if got == "" {
+			got = m[2]
+		}
+		assert.Equal(t, want, got, "ref=%s", ref)
+	}
+}
