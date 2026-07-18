@@ -19,6 +19,7 @@
     <button class="ops-tab" data-tab="operate">运营站点</button>
     <button class="ops-tab" data-tab="upstream">上游站点</button>
     <button class="ops-tab" data-tab="linked">关联系统</button>
+    <button class="ops-tab" data-tab="ops-linked">运维系统</button>
   </div>
   <div class="ds-frame-wrap">
     <iframe id="dsFrame" title="数据源设置"></iframe>
@@ -29,7 +30,7 @@
 <script>
 window.OPS_ACTIVE = "datasource";
 
-var TABS = ["operate", "upstream", "linked"];
+var TABS = ["operate", "upstream", "linked", "ops-linked"];
 var frame = document.getElementById("dsFrame");
 var tabBtns = document.querySelectorAll("#dsTabs .ops-tab");
 

@@ -195,3 +195,44 @@ func TestReplaceIPNotes_IsolatedPerStation(t *testing.T) {
 	assert.Equal(t, "us 主控", us["10.0.0.1"]) // 未变
 }
 
+
+func TestLinkedCategoryFilter(t *testing.T) {
+	s := newTestStore(t)
+
+	_, err := s.CreateLinked(LinkedSite{Name: "关联A", URL: "https://a.example", Category: "linked"})
+	require.NoError(t, err)
+	opsID, err := s.CreateLinked(LinkedSite{Name: "运维B", URL: "https://b.example", Category: "ops"})
+	require.NoError(t, err)
+
+	linked, err := s.ListLinked("linked")
+	require.NoError(t, err)
+	assert.Len(t, linked, 1)
+	assert.Equal(t, "关联A", linked[0].Name)
+
+	ops, err := s.ListLinked("ops")
+	require.NoError(t, err)
+	assert.Len(t, ops, 1)
+	assert.Equal(t, "运维B", ops[0].Name)
+
+	// GetLinked 按全局 id，与 category 无关。
+	got, ok, err := s.GetLinked(opsID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, "ops", got.Category)
+}
+
+func TestLinkedCategoryDefaultBackfill(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.NoError(t, ApplyMigrations(db))
+	// 模拟存量行：不显式写 category，由 ADD COLUMN DEFAULT 'linked' 兜底。
+	_, err = db.Exec(`INSERT INTO ds_linked_sites (name,url,icon,region,sort,enabled,updated_at) VALUES ('旧','https://old.example','','',0,1,0)`)
+	require.NoError(t, err)
+	s, err := New(db, []byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+	linked, err := s.ListLinked("linked")
+	require.NoError(t, err)
+	assert.Len(t, linked, 1)
+	assert.Equal(t, "linked", linked[0].Category)
+}

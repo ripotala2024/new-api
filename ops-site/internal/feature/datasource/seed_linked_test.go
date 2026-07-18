@@ -23,7 +23,7 @@ func TestSeedLinked_EmptyTable_SeedsAll(t *testing.T) {
 
 	SeedLinked(store, quietLogger())
 
-	sites, err := store.ListLinked()
+	sites, err := store.ListLinked("linked")
 	require.NoError(t, err)
 	require.Len(t, sites, 10)
 
@@ -42,12 +42,12 @@ func TestSeedLinked_EmptyTable_SeedsAll(t *testing.T) {
 
 func TestSeedLinked_NonEmptyTable_Skips(t *testing.T) {
 	store := newLinkedTestStore(t)
-	_, err := store.CreateLinked(datasourcestore.LinkedSite{Name: "自定义", URL: "https://x.example", Sort: 1})
+	_, err := store.CreateLinked(datasourcestore.LinkedSite{Name: "自定义", URL: "https://x.example", Sort: 1, Category: "linked"})
 	require.NoError(t, err)
 
 	SeedLinked(store, quietLogger())
 
-	sites, err := store.ListLinked()
+	sites, err := store.ListLinked("linked")
 	require.NoError(t, err)
 	require.Len(t, sites, 1)
 	assert.Equal(t, "自定义", sites[0].Name)
@@ -64,7 +64,7 @@ func TestSeedLinked_ExternalOverride(t *testing.T) {
 
 	SeedLinked(store, quietLogger())
 
-	sites, err := store.ListLinked()
+	sites, err := store.ListLinked("linked")
 	require.NoError(t, err)
 	require.Len(t, sites, 2)
 	assert.Equal(t, "A站", sites[0].Name)
@@ -78,7 +78,7 @@ func TestSeedLinked_ExternalUnreadable_FallsBackToEmbedded(t *testing.T) {
 
 	SeedLinked(store, quietLogger())
 
-	sites, err := store.ListLinked()
+	sites, err := store.ListLinked("linked")
 	require.NoError(t, err)
 	require.Len(t, sites, 10)
 }
@@ -91,7 +91,7 @@ func TestSeedLinked_InvalidYAML_NoPanic(t *testing.T) {
 
 	require.NotPanics(t, func() { SeedLinked(store, quietLogger()) })
 
-	sites, err := store.ListLinked()
+	sites, err := store.ListLinked("linked")
 	require.NoError(t, err)
 	assert.Empty(t, sites)
 }

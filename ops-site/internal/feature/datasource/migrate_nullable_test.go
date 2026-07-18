@@ -167,7 +167,7 @@ func TestMigrateLinkedSitesNullIcon(t *testing.T) {
 
 	require.NoError(t, Migrate(dir, dst, []byte("0123456789abcdef0123456789abcdef"), slog.Default()))
 
-	list, err := dst.ListLinked()
+	list, err := dst.ListLinked("linked")
 	require.NoError(t, err)
 	require.Len(t, list, 1, "icon 为 NULL 不应导致该行迁移失败")
 	assert.Equal(t, "", list[0].Icon, "NULL icon 迁移后应为空串")

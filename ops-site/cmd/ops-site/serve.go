@@ -119,6 +119,8 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 	}
 	// 迁移后若关联系统表仍为空，灌入内置初始站点种子（外部 OPS_LINKED_SEED 可覆盖）。失败仅记录。
 	datasource.SeedLinked(ds, slog.Default())
+	// 运维系统分类为空时灌入内置初始站点种子（外部 OPS_OPS_SEED 可覆盖）。失败仅记录。
+	datasource.SeedOps(ds, slog.Default())
 	// 强制从 ds_operate_stations 加载全部运营站点；任一环节失败即硬错误，不回退 yaml。
 	recs, err := ds.ListOperate()
 	if err != nil {
