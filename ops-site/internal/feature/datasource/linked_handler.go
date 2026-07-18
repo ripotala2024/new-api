@@ -26,6 +26,19 @@ func normalizeRegion(region string) (string, bool) {
 	return region, linkedRegions[region]
 }
 
+// normalizeCategory 去空白并校验数据源分类；空值默认 "linked"（关联系统），
+// 非法值返回 ok=false。合法值仅 "linked"（关联系统）与 "ops"（运维系统）。
+func normalizeCategory(category string) (string, bool) {
+	category = strings.TrimSpace(category)
+	if category == "" {
+		return "linked", true
+	}
+	if category == "linked" || category == "ops" {
+		return category, true
+	}
+	return "", false
+}
+
 // linkedHandler 持有 store，提供关联站点 CRUD。所有读写直接落 SQLite（明文，无凭据）。
 type linkedHandler struct {
 	store *datasourcestore.Store
@@ -35,9 +48,14 @@ func newLinkedHandler(store *datasourcestore.Store) *linkedHandler {
 	return &linkedHandler{store: store}
 }
 
-// List GET /api/linked/sites — 返回关联站点列表（按 sort,id 排序）。
-func (h *linkedHandler) List(w http.ResponseWriter, _ *http.Request) {
-	out, err := h.store.ListLinked()
+// List GET /api/linked/sites?category=linked|ops — 返回指定分类站点列表（缺省 linked，按 sort,id 排序）。
+func (h *linkedHandler) List(w http.ResponseWriter, r *http.Request) {
+	category, ok := normalizeCategory(r.URL.Query().Get("category"))
+	if !ok {
+		http.Error(w, "category 非法：仅支持 linked 或 ops", http.StatusBadRequest)
+		return
+	}
+	out, err := h.store.ListLinked(category)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -63,6 +81,12 @@ func (h *linkedHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row.Region = region
+	category, catOK := normalizeCategory(row.Category)
+	if !catOK {
+		http.Error(w, "category 非法：仅支持 linked 或 ops", http.StatusBadRequest)
+		return
+	}
+	row.Category = category
 	row.Icon = strings.TrimSpace(row.Icon)
 	if row.Icon == "" {
 		row.Icon = guessIcon(row.Name, row.URL)
@@ -93,6 +117,12 @@ func (h *linkedHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row.Region = region
+	category, catOK := normalizeCategory(row.Category)
+	if !catOK {
+		http.Error(w, "category 非法：仅支持 linked 或 ops", http.StatusBadRequest)
+		return
+	}
+	row.Category = category
 	row.Icon = strings.TrimSpace(row.Icon)
 	if row.Icon == "" {
 		row.Icon = guessIcon(row.Name, row.URL)

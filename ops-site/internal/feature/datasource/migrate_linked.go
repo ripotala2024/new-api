@@ -11,7 +11,7 @@ import (
 // 失败仅记录日志，不返回 error，也不给旧库改名。
 func migrateLinked(dataDir string, dst *datasourcestore.Store, logger *slog.Logger) {
 	oldPath := legacyPath(dataDir, "portal")
-	existing, err := dst.ListLinked()
+	existing, err := dst.ListLinked("linked")
 	if err != nil {
 		logger.Error("datasource migrate: check ds_linked_sites failed", "err", err)
 		return
@@ -52,7 +52,8 @@ func copyLinkedRows(old *sql.DB, tx *sql.Tx, dst *datasourcestore.Store) error {
 			return err
 		}
 		site.Name, site.URL, site.Icon = name.String, url.String, icon.String
-		site.Enabled = true // 旧数据统一视为上线
+		site.Enabled = true       // 旧数据统一视为上线
+		site.Category = "linked"  // 旧 portal 数据全部归入关联系统
 		if _, err := dst.CreateLinkedTx(tx, site); err != nil {
 			return err
 		}
