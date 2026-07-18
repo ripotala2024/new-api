@@ -3,222 +3,100 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>运维系统 · ops-site</title>
+<title>运维中心 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
 <style>
-/* 主区占满，iframe 铺满可用高度 */
-.ops-main.portal-view{padding:0;display:flex;flex-direction:column;height:calc(100vh - var(--topbar-h,56px));min-height:0;}
-.pv-frame-wrap{position:relative;flex:1 1 auto;min-height:0;background:#f8fafc;}
-.pv-frame-wrap iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff;}
-/* 失败/空态浮层 */
-.pv-overlay{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(248,250,252,.96);text-align:center;padding:24px;z-index:2;}
-.pv-overlay.show{display:flex;}
-.pv-overlay .pv-title{font-size:15px;font-weight:600;color:#334155;}
-.pv-overlay .pv-desc{font-size:13px;color:#64748b;max-width:420px;line-height:1.6;}
+.ops-main.ops-center{padding:32px 24px;max-width:1200px;margin:0 auto;}
+.ops-center-title{font-size:20px;font-weight:600;color:#1e293b;margin-bottom:8px;}
+.ops-center-subtitle{font-size:14px;color:#64748b;margin-bottom:28px;}
+.ops-center-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:20px;}
+.ops-card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:20px;cursor:pointer;transition:all .15s;position:relative;}
+.ops-card:hover{border-color:#94a3b8;box-shadow:0 4px 12px rgba(0,0,0,.08);transform:translateY(-2px);}
+.ops-card-header{display:flex;align-items:center;gap:12px;margin-bottom:12px;}
+.ops-card-icon{width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:20px;background:#f1f5f9;flex-shrink:0;}
+.ops-card-name{font-size:16px;font-weight:600;color:#1e293b;flex:1;}
+.ops-card-region{position:absolute;top:16px;right:16px;font-size:11px;color:#64748b;background:#f8fafc;padding:3px 8px;border-radius:4px;}
+.ops-card-url{font-size:12px;color:#64748b;margin-bottom:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.ops-card-badge{display:inline-flex;align-items:center;gap:4px;font-size:12px;padding:4px 10px;border-radius:6px;background:#dcfce7;color:#166534;}
+.ops-card-badge.offline{background:#fee;color:#991b1b;}
+.ops-empty{text-align:center;padding:80px 24px;color:#64748b;}
+.ops-empty-icon{font-size:48px;margin-bottom:16px;opacity:.5;}
+.ops-empty-title{font-size:16px;font-weight:600;margin-bottom:8px;color:#475569;}
+.ops-empty-desc{font-size:14px;margin-bottom:20px;}
 </style>
 </head>
 <body class="ops-shell">
-<main class="ops-main portal-view">
-  <div class="pv-frame-wrap" id="pv-frame-wrap">
-    <div class="pv-overlay" id="pv-overlay">
-      <div class="pv-title" id="pv-ov-title">该站点可能禁止内嵌显示</div>
-      <div class="pv-desc" id="pv-ov-desc">部分站点设置了禁止被 iframe 嵌入的安全策略，无法在此内嵌浏览。</div>
-    </div>
-  </div>
+<main class="ops-main ops-center">
+  <h1 class="ops-center-title">运维中心</h1>
+  <div class="ops-center-subtitle">Kuboard、WAF 等运维系统快速访问</div>
+  <div id="grid"></div>
 </main>
 
 <script src="/static/shell-nav.js"></script>
 <script>
-(function () {
-  var id = new URLSearchParams(location.search).get("id") || "";
-  // 运维系统承载页专用标识 "ops-sites"（区别于数据源设置页的 "datasource"，避免顶栏 TAB 误显示）。
-  // 有 id → "ops-sites:<id>"；无 id（默认选首站）→ "ops-sites"。
-  window.OPS_ACTIVE = id ? "ops-sites:" + id : "ops-sites";
+window.OPS_ACTIVE = "ops-sites";
+window.OPS_REFRESH_ACTIVE = function(){ location.reload(); return true; };
 
-  // isProxyable：http 协议且 host 是 IP（IPv4 或含冒号的 IPv6）→ 走服务端反代。
-  // 与后端 isProxyableIPHTTP 等价，前端判定仅决定 iframe 指向，后端会二次校验。
-  function isProxyable(raw) {
-    try {
-      var u = new URL(raw);
-      if (u.protocol !== "http:") return false;
-      var host = u.hostname; // 已去端口；IPv6 去掉方括号
-      var ipv4 = /^\d{1,3}(\.\d{1,3}){3}$/;
-      return ipv4.test(host) || host.indexOf(":") >= 0;
-    } catch (_) { return false; }
-  }
+function renderEmpty(){
+  document.getElementById("grid").innerHTML =
+    '<div class="ops-empty">'
+    + '<div class="ops-empty-icon">🔧</div>'
+    + '<div class="ops-empty-title">暂无运维站点</div>'
+    + '<div class="ops-empty-desc">尚未配置任何上线的运维站点，请前往「数据源设置」→「运维系统」添加。</div>'
+    + '</div>';
+}
 
-  var wrap = document.getElementById("pv-frame-wrap");
-  var overlay = document.getElementById("pv-overlay");
-  var ovTitle = document.getElementById("pv-ov-title");
-  var ovDesc = document.getElementById("pv-ov-desc");
+function renderCards(sites){
+  var visible = sites.filter(function(s){ return s.enabled !== false && s.enabled !== 0; });
+  if(!visible.length){ renderEmpty(); return; }
 
-  function showOverlay(title, desc) {
-    ovTitle.textContent = title;
-    ovDesc.textContent = desc;
-    overlay.classList.add("show");
-  }
-  function hideOverlay() {
-    overlay.classList.remove("show");
-  }
+  var html = '<div class="ops-center-grid">';
+  visible.forEach(function(s){
+    var icon = s.icon || '🔧';
+    var region = s.region ? '<div class="ops-card-region">'+escapeHTML(s.region)+'</div>' : '';
+    var badge = '<span class="ops-card-badge">🟢 在线</span>';
+    html += '<div class="ops-card" onclick="openSite(\''+escapeHTML(s.url)+'\')">'
+      + region
+      + '<div class="ops-card-header">'
+      + '<div class="ops-card-icon">'+icon+'</div>'
+      + '<div class="ops-card-name">'+escapeHTML(s.name)+'</div>'
+      + '</div>'
+      + '<div class="ops-card-url">'+escapeHTML(s.url)+'</div>'
+      + badge
+      + '</div>';
+  });
+  html += '</div>';
+  document.getElementById("grid").innerHTML = html;
+}
 
-  // computeSiteSrc：http + IP 站点走服务端反代（避免 https 页面内嵌 http 的混合内容拦截）；
-  // https 或域名站点直接内嵌原 URL。初始加载与 TAB 切换共用。
-  function computeSiteSrc(site) {
-    return isProxyable(site.url)
-      ? "/f/datasource/proxy/" + encodeURIComponent(site.id) + "/"
-      : site.url;
-  }
+function escapeHTML(str){
+  var div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
+}
 
-  // bustCacheURL：给 URL 写入/更新一次性 _r 时间戳查询参数，强制浏览器绕过 HTTP 缓存回源。
-  // 跨域 iframe 无法由父页清子页缓存，改 URL 是唯一可靠的强刷手段。
-  // 同时解决 hash 路由站点（如 https://x/#/console）赋同一 src 不触发导航的问题——
-  // query 变化会使 pathname+search 不同，浏览器必然重新请求文档。
-  // 反代相对路径返回 pathname+search(+hash)；直连绝对 URL 返回完整 href。
-  function bustCacheURL(raw) {
-    try {
-      var u = new URL(raw, location.origin);
-      u.searchParams.set("_r", String(Date.now()));
-      return /^https?:/i.test(raw) ? u.href : (u.pathname + u.search + u.hash);
-    } catch (_) {
-      var sep = raw.indexOf("?") >= 0 ? "&" : "?";
-      return raw + sep + "_r=" + Date.now();
-    }
-  }
+window.openSite = function(url){
+  window.open(url, '_blank', 'noopener,noreferrer');
+};
 
-  var OVERLOAD_DESC = "站点未在预期时间内加载完成，可能设置了禁止内嵌策略。";
-  var MAX_KEEPALIVE = 5;
-  // iframe 保活池：key=站点 id 字符串，value={frame,lastUsed,loaded,timer}。
-  // 切换只做显隐，不重载；超过 MAX_KEEPALIVE 淘汰最久未用者（当前站点除外）。
-  var pool = new Map();
-  var activeId = null;
-
-  // 仅显示目标 iframe，隐藏其余。浮层随目标站点的加载状态显隐。
-  function showFrame(sid) {
-    pool.forEach(function (entry, key) {
-      entry.frame.style.display = key === sid ? "block" : "none";
-    });
-    // 已加载完的秒显即隐浮层；未加载完的不预弹，交由该 iframe 自己的超时定时器处理。
-    hideOverlay();
-  }
-
-  // 超过上限时淘汰 lastUsed 最旧且非当前站点的 iframe，释放内存与反代连接。
-  function evictIfNeeded(currentId) {
-    if (pool.size <= MAX_KEEPALIVE) return;
-    var oldestKey = null, oldest = Infinity;
-    pool.forEach(function (entry, key) {
-      if (key === currentId) return;
-      if (entry.lastUsed < oldest) { oldest = entry.lastUsed; oldestKey = key; }
-    });
-    if (oldestKey == null) return;
-    var victim = pool.get(oldestKey);
-    clearTimeout(victim.timer);
-    if (victim.frame.parentNode) victim.frame.parentNode.removeChild(victim.frame);
-    pool.delete(oldestKey);
-  }
-
-  // 新建 iframe：设 src、绑 onload、启 8s 超时探测，挂载入池。
-  function createFrame(site) {
-    var sid = String(site.id);
-    var f = document.createElement("iframe");
-    f.setAttribute("referrerpolicy", "no-referrer");
-    // baseSrc 留干净原始地址；刷新基于它重挂 _r，避免时间戳参数逐次累积。
-    var entry = { frame: f, lastUsed: Date.now(), loaded: false, timer: null, baseSrc: computeSiteSrc(site) };
-    entry.timer = setTimeout(function () {
-      if (!entry.loaded && activeId === sid) {
-        showOverlay("加载较慢或被拒绝内嵌", OVERLOAD_DESC);
-      }
-    }, 8000);
-    f.addEventListener("load", function () {
-      entry.loaded = true;
-      clearTimeout(entry.timer);
-      if (activeId === sid) hideOverlay();
-    });
-    pool.set(sid, entry);
-    wrap.appendChild(f);
-    f.src = entry.baseSrc; // 首次加载用干净地址；刷新才追加 _r 强制回源
-    return entry;
-  }
-
-  // 加载指定站点：同步标题/URL/TAB 高亮；命中池则显隐复用，未命中则新建并按需淘汰。
-  function loadSite(site) {
-    var sid = String(site.id);
-    activeId = sid;
-    hideOverlay();
-    document.title = site.name + " · ops-site";
-    window.OPS_ACTIVE = "ops-sites:" + site.id;
-    history.replaceState(null, "", "/f/datasource/ops-view?id=" + encodeURIComponent(site.id));
-
-    // 高亮当前 TAB（TAB DOM 由 shell-nav.js 渲染）。
-    var tabs = document.querySelectorAll(".ops-topbar-tabs .ops-tab");
-    Array.prototype.forEach.call(tabs, function (t) {
-      t.classList.toggle("active", String(t.getAttribute("data-id")) === sid);
-    });
-
-    var entry = pool.get(sid);
-    if (entry) {
-      entry.lastUsed = Date.now(); // 命中保活池：秒显，不重载
-    } else {
-      createFrame(site);
-      evictIfNeeded(sid);
-    }
-    showFrame(sid);
-  }
-
-  // 供顶栏刷新按钮调用：强制重拉当前显示站点并绕过 HTTP 缓存（目标站点更新后取到最新内容）。
-  // 平时切换走池显隐不重载；点刷新对当前 iframe 挂新 _r 时间戳，浏览器视为新 URL 必然回源，
-  // 从而绕过强缓存——旧实现 src=src 只是普通导航，仍会命中缓存，等于没清缓存。
-  window.OPS_REFRESH_ACTIVE = function () {
-    if (activeId == null) return false;
-    var sid = activeId;
-    var entry = pool.get(sid);
-    if (!entry) return false;
-    entry.loaded = false;
-    clearTimeout(entry.timer);
-    entry.timer = setTimeout(function () {
-      // 仅当刷新的站点仍是当前显示站点时才弹超时浮层，避免刷新后切走误报。
-      if (!entry.loaded && activeId === sid) {
-        showOverlay("加载较慢或被拒绝内嵌", OVERLOAD_DESC);
-      }
-    }, 8000);
-    entry.frame.src = bustCacheURL(entry.baseSrc); // 挂新时间戳强制回源、绕过缓存
-    return true;
-  };
-
-  fetch("/f/datasource/api/linked/sites?category=ops", { credentials: "same-origin" })
-    .then(function (r) {
-      if (r.status === 503) throw new Error("站点服务暂不可用");
-      if (!r.ok) throw new Error("请求失败");
-      return r.json();
-    })
-    .then(function (data) {
-      var sites = data.sites || [];
-      // 上线站点集：与顶栏 TAB（shell-nav.js visibleSites）一致，默认选站与 TAB 切换都只用它。
-      var visible = sites.filter(function (s) { return s.enabled !== false && s.enabled !== 0; });
-      if (!visible.length) {
-        showOverlay("暂无运维站点", "尚未配置任何上线的运维站点，请在「运维系统」配置页中添加或上线站点。");
-        return;
-      }
-      // 带 id 时允许精确命中任意站点（含下线，兼容旧链接）；无 id/无效 id 默认首个上线站点。
-      var site = id
-        ? sites.filter(function (s) { return String(s.id) === String(id); })[0]
-        : null;
-      if (!site) site = visible[0];
-
-      // TAB 点击切换：事件委托监听 shell-nav.js 渲染的 .ops-topbar-tabs。
-      document.addEventListener("click", function (e) {
-        var tab = e.target && e.target.closest ? e.target.closest(".ops-topbar-tabs .ops-tab") : null;
-        if (!tab) return;
-        var tid = tab.getAttribute("data-id");
-        var target = sites.filter(function (s) { return String(s.id) === String(tid); })[0];
-        if (target) loadSite(target);
-      });
-
-      loadSite(site);
-    })
-    .catch(function (e) {
-      showOverlay("站点服务暂不可用", (e && e.message) ? String(e.message) : "无法获取站点信息。");
-    });
-})();
+fetch("/f/datasource/api/linked/sites?category=ops", { credentials: "same-origin" })
+  .then(function(r){
+    if(r.status === 503) throw new Error("站点服务暂不可用");
+    if(!r.ok) throw new Error("请求失败");
+    return r.json();
+  })
+  .then(function(data){
+    var sites = data.sites || [];
+    renderCards(sites);
+  })
+  .catch(function(err){
+    document.getElementById("grid").innerHTML =
+      '<div class="ops-empty">'
+      + '<div class="ops-empty-icon">⚠️</div>'
+      + '<div class="ops-empty-title">加载失败</div>'
+      + '<div class="ops-empty-desc">'+(err.message||'无法加载运维站点列表')+'</div>'
+      + '</div>';
+  });
 </script>
 </body>
 </html>

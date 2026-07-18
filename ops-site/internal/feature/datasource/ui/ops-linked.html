@@ -12,7 +12,7 @@ body.ops-embed{min-height:100vh;}
 </head>
 <body class="ops-shell ops-embed">
 <main class="ops-main">
-  <div class="ops-page-sub">运维系统站点维护，供侧栏「运维系统」顶部 TAB 内嵌导航；仅存名称/URL/图标/区域/排序/状态，无凭据</div>
+  <div class="ops-page-sub">运维系统站点维护（Kuboard / WAF 等运维中心），供顶栏「运维」→「运维中心」承载页展示；仅存名称/URL/图标/区域/排序/状态，无凭据</div>
 
   <div class="ops-filter-bar">
     <span class="ops-field-label">共 <span id="rowCount">0</span> 个站点</span>
@@ -138,12 +138,13 @@ function readForm(){
     id: editing ? editing.id : 0,
     name: $('#f-name').value.trim(), url: $('#f-url').value.trim(),
     region: $('#f-region').value, icon: $('#f-icon').value.trim(), sort: parseInt($('#f-sort').value, 10) || 0,
-    enabled: $('#f-enabled').checked, category: 'ops',
+    enabled: $('#f-enabled').checked,
   };
 }
 async function doSave(){
   const f = readForm();
   if(!f.name || !f.url){ setMsg('名称与 URL 必填', true); return; }
+  f.category = 'ops';
   try{
     const r = await fetch(API + '/sites', {
       method: editing ? 'PUT' : 'POST',

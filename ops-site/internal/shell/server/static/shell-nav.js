@@ -130,10 +130,10 @@
     return (data && Array.isArray(data.sites)) ? data.sites : [];
   }
 
-  // PORTALS：承载页配置表。prefix=OPS_ACTIVE 前缀标识；category=后端分类；path=承载页路由；label=侧栏/标题名。
+  // PORTALS：承载页配置表。prefix=OPS_ACTIVE 前缀标识；category=后端分类；path=承载页路由；label=侧栏/标题名；renderTabs=是否渲染顶栏横向 TAB。
   const PORTALS = [
-    { prefix: "linked-sites", category: "linked", path: "/f/datasource/view", label: "关联系统" },
-    { prefix: "ops-sites", category: "ops", path: "/f/datasource/ops-view", label: "运维系统" },
+    { prefix: "linked-sites", category: "linked", path: "/f/datasource/view", label: "关联系统", renderTabs: true },
+    { prefix: "ops-sites", category: "ops", path: "/f/datasource/ops-view", label: "运维系统", renderTabs: false },
   ];
   // portalOf：从 OPS_ACTIVE 解析命中的承载页配置；非承载页返回 null。
   function portalOf(active) {
@@ -324,8 +324,9 @@
     // 顶栏 TAB 只展示上线站点；下线站点不出现在导航（但 OPS_PORTAL_SITES 保留全量，
     // 供旧链接按 id 精确访问时仍能解析 iframe src）。enabled 缺省视为上线，兼容旧数据。
     const visibleSites = portalSites.filter((s) => s.enabled !== false && s.enabled !== 0);
-    // 关联系统承载页：顶栏左侧用横向 TAB 展现各站点（替换 title）；其它页面保持 title。
-    const tabsHTML = isPortalPage && visibleSites.length
+    // 关联系统承载页：顶栏左侧用横向 TAB 展现各站点（替换 title）；运维系统承载页改用卡片网格，不渲染 TAB；其它页面保持 title。
+    const shouldRenderTabs = isPortalPage && portal.renderTabs && visibleSites.length;
+    const tabsHTML = shouldRenderTabs
       ? `<div class="ops-topbar-tabs">` +
           visibleSites
             .map((s, i) => {
@@ -338,7 +339,7 @@
             .join("") +
         `</div>`
       : `<div class="ops-topbar-title">${escapeHTML(title)}</div>`;
-    // 刷新按钮：仅关联系统承载页显示，图标+文字更醒目。
+    // 刷新按钮：关联系统承载页显示（iframe 池刷新），运维系统承载页（卡片网格）也显示（整页刷新）。
     const refreshBtnHTML = isPortalPage
       ? `<button class="ops-topbar-refresh" id="ops-refresh-btn" type="button" title="刷新当前站点"><span class="ops-refresh-icon">⟳</span>刷新</button>`
       : "";
