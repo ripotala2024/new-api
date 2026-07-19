@@ -563,6 +563,48 @@ func TestSlotFromTail(t *testing.T) {
 	}
 }
 
+// TestProxy_InjectsUpstreamHost 覆盖「站点前端硬编码上游绝对 URL」场景（如 CLI Proxy
+// 管理页发 http://47.253.69.71:30817/v0/management/config）：这类 URL 既非根相对、也不
+// 指向本页 origin，逃出 fix 前三形态，https 外壳下会被浏览器混合内容拦截。修复要求注入
+// 脚本携带上游 host（UH 常量），fix 第四形态据此把上游绝对 URL 剥 scheme+host 后前缀化。
+//
+// 断言：注入脚本含 var UH="<upstreamHost>"（上游 host 已注入），且 fix 含第四形态改写分支。
+func TestProxy_InjectsUpstreamHost(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<html><head></head><body>cpa</body></html>`)
+	}))
+	defer upstream.Close()
+
+	// upstream.URL 形如 http://127.0.0.1:PORT，host 为 IP，符合反代条件。
+	uh := strings.TrimPrefix(upstream.URL, "http://")
+
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, upstream.URL)
+
+	resp := proxyGet(t, mux, id, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	body, _ := io.ReadAll(resp.Body)
+	s := string(body)
+	assert.Contains(t, s, `var UH="`+uh+`";`,
+		"注入脚本应携带上游 host，供 fix 改写硬编码的上游绝对 URL")
+	assert.Contains(t, s, `if(UH){var ui=u.indexOf("//"+UH+"/");`,
+		"fix 应含指向上游 host 的绝对 URL 改写分支")
+}
+
+// TestRuntimePatchScript_UpstreamHostForm 直接单测注入脚本生成：给定上游 host 与代理前缀，
+// 校验脚本文本包含关键常量与第四形态改写逻辑；上游 host 为空时该分支的常量为空串（不改写）。
+func TestRuntimePatchScript_UpstreamHostForm(t *testing.T) {
+	const prefix = "/f/datasource/proxy/7/"
+	withHost := runtimePatchScript(prefix, "", "47.253.69.71:30817")
+	assert.Contains(t, withHost, `var UH="47.253.69.71:30817";`)
+	assert.Contains(t, withHost, `if(UH){var ui=u.indexOf("//"+UH+"/");`)
+
+	// 空上游 host：UH 为空串，运行时 if(UH) 短路，第四形态不生效（行为不变）。
+	noHost := runtimePatchScript(prefix, "", "")
+	assert.Contains(t, noHost, `var UH="";`)
+}
+
 func TestRefererSiteIDReOpsView(t *testing.T) {
 	cases := map[string]string{
 		"https://ops/f/datasource/proxy/12/admin": "12",

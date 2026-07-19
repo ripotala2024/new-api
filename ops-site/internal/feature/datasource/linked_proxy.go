@@ -157,7 +157,7 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 			rewriteSetCookie(resp, id, pubPrefix)
 			rewriteLocation(resp, target, pubPrefix)
 			rewriteLinkHeader(resp, pubPrefix)
-			rewriteHTML(resp, pubPrefix, injectPrefix, cookiePrefixFor(id))
+			rewriteHTML(resp, pubPrefix, injectPrefix, cookiePrefixFor(id), target.Host)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, e error) {
@@ -362,7 +362,9 @@ var htmlAttrAbsPathRe = regexp.MustCompile(`(?i)(\b(?:src|href|action)\s*=\s*)([
 // storageNS 是站点级 localStorage/sessionStorage key 前缀（__p{id}_，不含坑位号）：
 // 多个 new-api 站走反代后是同一 ops-site origin，前端登录态存 localStorage（uid/user/
 // status），同 origin 共享会导致切站互相覆盖。注入脚本据此给 Storage 读写加站点前缀隔离。
-func rewriteHTML(resp *http.Response, pubPrefix, injectPrefix, storageNS string) {
+// upstreamHost 是被代理站点的上游 host（含端口）：供注入脚本 fix 改写站点前端硬编码的
+// 上游绝对 URL（如 http://47.253.69.71:30817/v0/..），避免 https 外壳下混合内容拦截。
+func rewriteHTML(resp *http.Response, pubPrefix, injectPrefix, storageNS, upstreamHost string) {
 	ct := resp.Header.Get("Content-Type")
 	if !strings.Contains(strings.ToLower(ct), "text/html") {
 		return
@@ -400,7 +402,7 @@ func rewriteHTML(resp *http.Response, pubPrefix, injectPrefix, storageNS string)
 	// 2) 注入运行时 patch 脚本到 <head> 最前（早于 defer 脚本执行）。
 	//    注入前缀用 injectPrefix（坑位路径含坑位号），使号池裸 /api/admin 打到本坑位。
 	injPrefix := strings.TrimRight(injectPrefix, "/") + "/"
-	inject := runtimePatchScript(injPrefix, storageNS)
+	inject := runtimePatchScript(injPrefix, storageNS, upstreamHost)
 	lower := strings.ToLower(body)
 	switch {
 	case strings.Contains(lower, "<head>"):
@@ -426,11 +428,17 @@ func rewriteHTML(resp *http.Response, pubPrefix, injectPrefix, storageNS string)
 // runtimePatchScript 生成注入脚本（插入 <head> 最前）：
 // 1. 设置 __webpack_public_path__ 让 rspack/webpack 动态 chunk 从代理前缀加载；
 // 2. patch fetch/XHR 让 SPA 运行时 API 请求走代理前缀。
-func runtimePatchScript(prefix, storageNS string) string {
+func runtimePatchScript(prefix, storageNS, upstreamHost string) string {
 	// prefix 注入 JS 字符串，做 JSON 转义防注入（prefix 由 id 拼成，本就安全，仍稳妥处理）。
 	p, _ := json.Marshal(prefix)
 	ns, _ := json.Marshal(storageNS)
-	return `<script>(function(){var P=` + string(p) + `;var NS=` + string(ns) + `;` +
+	// upstreamHost 为被代理站点的上游 host（含端口，如 47.253.69.71:30817）。
+	// 部分站点前端把上游地址硬编码成完整绝对 URL 发请求（如 CLI Proxy 管理页的
+	// http://47.253.69.71:30817/v0/management/config），这类 URL 既非根相对、也不指向
+	// 本页 origin，逃出 fix 前三形态；https 外壳下会被浏览器混合内容拦截。注入上游 host
+	// 后 fix 增加第四形态改写它们回代理前缀。空串时该分支不生效（行为不变）。
+	uh, _ := json.Marshal(upstreamHost)
+	return `<script>(function(){var P=` + string(p) + `;var NS=` + string(ns) + `;var UH=` + string(uh) + `;` +
 		// 1. 让 bundler 动态 chunk 从代理前缀加载（rspack/webpack 兼容）
 		`__webpack_public_path__=P;` +
 		// 2. patch fetch/XHR，让 SPA 的绝对路径请求走代理前缀。
@@ -446,15 +454,27 @@ func runtimePatchScript(prefix, storageNS string) string {
 		`function pfx(path){if(path.charAt(0)!=="/"||path.charAt(1)==="/")return null;` +
 		`if(path.indexOf("/_next/")===0)return null;` +
 		`if(path.indexOf(P)===0)return path;return P+path.slice(1);}` +
-		// fix 的三种命中形态：/xxx 根相对；http(s)://本页origin/xxx 完整 URL；
-		// //本页host/xxx 协议相对（号池用 "//"+location.host+"/0/admin/" 拼管理面板）。
+		// fix 的四种命中形态（上游 host 优先判定，否则协议相对上游 //UH/ 会被形态3的
+		// pfx 当作 // 开头拒绝、返回原值，逃过改写）：
+		//  1. http(s)://上游host/xxx 或 //上游host/xxx —— 站点前端硬编码上游绝对地址
+		//     （如 CLI Proxy 管理页 http://47.253.69.71:30817/v0/..）。剥 scheme+host 后
+		//     统一返回根相对路径：pfx 命中则前缀化；pfx 拒绝（/_next/）则返回裸根相对路径
+		//     （由服务端根路由按 Referer/cookie 兜底），绝不保留完整上游 URL 否则 https 外壳
+		//     下混合内容拦截。
+		//  2. //本页host/xxx 协议相对（号池用 "//"+location.host+"/0/admin/" 拼管理面板）。
+		//  3. /xxx 根相对。
+		//  4. http(s)://本页origin/xxx 完整 URL（turbopack new URL('/_next/..',href).href）。
 		// 指向其它 host 的 //cdn.example.com 保持原样。
 		`function fix(u){try{if(typeof u!=="string")return u;` +
+		`if(UH){var ui=u.indexOf("//"+UH+"/");` +
+		`if(ui===0||(ui>0&&(u.slice(0,ui)==="http:"||u.slice(0,ui)==="https:"))){` +
+		`var rest3=u.slice(ui+2+UH.length);var r3=pfx(rest3);return r3===null?rest3:r3;}}` +
 		`if(u.indexOf("//"+H+"/")===0){var rest0=u.slice(2+H.length);var r0=pfx(rest0);` +
 		`return r0===null?u:"//"+H+r0;}` +
 		`if(u.charAt(0)==="/"){var r=pfx(u);return r===null?u:r;}` +
 		`if(u.indexOf(O+"/")===0){var rest=u.slice(O.length);var r2=pfx(rest);` +
-		`return r2===null?u:O+r2;}return u;}catch(e){return u;}}` +
+		`return r2===null?u:O+r2;}` +
+		`return u;}catch(e){return u;}}` +
 		// fetch 入参三种形态都要覆盖：string / URL / Request（Next 16 Router 的
 		// RSC prefetch 传 Request 对象，只 patch string 会漏掉页面导航请求）。
 		`var of=window.fetch;if(of){window.fetch=function(input,init){` +
