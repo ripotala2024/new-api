@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +22,8 @@ type queryFunc func(ctx context.Context, baseURL, sk string, userID int64) (floa
 type upstreamHandler struct {
 	store       *datasourcestore.Store
 	queryFn     queryFunc
+	rpaFn       rpaQueryFunc // 可选，rpa 站点测试连接走 CDP 抓取
+	rpaCDPURL   string       // CDP 端点（HTTP 基址）
 	poll        upstreamPoller // 可选，Create/ImportCommit 成功后触发即时余额采集
 	consumePoll upstreamPoller // 可选，Create/ImportCommit 成功后触发即时消耗采集
 }
@@ -32,6 +36,12 @@ type upstreamPoller interface {
 // newUpstreamHandler 构造 handler。
 func newUpstreamHandler(store *datasourcestore.Store, queryFn queryFunc) *upstreamHandler {
 	return &upstreamHandler{store: store, queryFn: queryFn}
+}
+
+// withRPA 注入 rpa 抓取函数与 CDP 端点（feature.go 构造后调用），供 TestConn 对 rpa 站点走 CDP。
+func (h *upstreamHandler) withRPA(fn rpaQueryFunc, cdpURL string) {
+	h.rpaFn = fn
+	h.rpaCDPURL = cdpURL
 }
 
 // withPoll 注入余额采集 job（feature.go 在构造后调用）。
@@ -61,6 +71,8 @@ type upstreamTargetView struct {
 	InvoiceType   string   `json:"invoice_type"`
 	StarMarked    bool     `json:"star_marked"`
 	SiteType      string   `json:"site_type"`
+	RPACurrency   string   `json:"rpa_currency"`
+	RPAAdapter    string   `json:"rpa_adapter"` // rpa 站点适配器名（明文，不敏感）；非 rpa 为空
 }
 
 // sumConsumeWindows 用 date 字符串比较把升序按天消耗行分到今日/近7日/本月三窗累加。
@@ -122,13 +134,43 @@ func (h *upstreamHandler) List(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"targets": views})
 }
 
+// Export GET /api/upstream/export 导出全量上游站点业务快照（xlsx）。
+func (h *upstreamHandler) Export(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	targets, err := h.store.ListAllUpstream(ctx)
+	if err != nil {
+		writeUpstreamErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	today := dayStringUpstream(nowSecUpstream())
+	views := make([]upstreamTargetView, 0, len(targets))
+	for _, t := range targets {
+		views = append(views, h.buildTargetView(ctx, t, today))
+	}
+	buf, err := exportXLSX(views)
+	if err != nil {
+		writeUpstreamErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	stamp := time.Now().Format("20060102_150405")
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", `attachment; filename="upstream_targets_`+stamp+`.xlsx"`)
+	_, _ = w.Write(buf)
+}
+
 // buildTargetView 拼装单个 target 的列表视图（最近余额/状态/今日消耗/趋势）。
 func (h *upstreamHandler) buildTargetView(ctx context.Context, t datasourcestore.UpstreamTarget, today string) upstreamTargetView {
 	v := upstreamTargetView{
 		ID: t.ID, Name: t.Name, BaseURLMasked: maskBaseURL(t.BaseURL), SKMasked: maskSK(t.SK),
 		Threshold: t.Threshold, Enabled: t.Enabled, State: "unknown",
 		UserID: t.UserID, ContactType: t.ContactType, Contact: t.Contact, InvoiceType: t.InvoiceType,
-		StarMarked: t.StarMarked, SiteType: t.SiteType,
+		StarMarked: t.StarMarked, SiteType: t.SiteType, RPACurrency: t.RPACurrency,
+	}
+	// rpa 站点：base_url=余额页、sk=适配器名，均不敏感，明文透出便于前端展示与编辑。
+	if t.SiteType == "rpa" {
+		v.BaseURLMasked = t.BaseURL
+		v.SKMasked = t.SK
+		v.RPAAdapter = t.SK
 	}
 	if last, ok, _ := h.store.UpstreamLastSuccess(ctx, t.ID); ok {
 		b := last.Balance
@@ -164,6 +206,7 @@ type upstreamTargetReq struct {
 	InvoiceType string  `json:"invoice_type"`
 	StarMarked  bool    `json:"star_marked"`
 	SiteType    string  `json:"site_type"`
+	RPACurrency string  `json:"rpa_currency"`
 }
 
 // Create POST /api/upstream/targets
@@ -177,14 +220,20 @@ func (h *upstreamHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name 与 base_url 必填", "code": "invalid_param"})
 		return
 	}
-	if req.SK == "" {
+	// SK 校验分流：rpa 站点用 SK 存适配器名，必须是已知适配器；其余类型 SK 是真上游密钥，非空即可。
+	if req.SiteType == "rpa" {
+		if _, ok := lookupRPAAdapter(req.SK); !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "rpa 站点的适配器无效（sk 字段须为已知适配器名）", "code": "invalid_param"})
+			return
+		}
+	} else if req.SK == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "sk required for new upstream", "code": "invalid_param"})
 		return
 	}
 	id, err := h.store.CreateUpstream(r.Context(), datasourcestore.UpstreamTarget{
 		Name: req.Name, BaseURL: req.BaseURL, SK: req.SK, Threshold: req.Threshold, Enabled: req.Enabled,
 		UserID: req.UserID, ContactType: req.ContactType, Contact: req.Contact, InvoiceType: req.InvoiceType,
-		StarMarked: req.StarMarked, SiteType: req.SiteType,
+		StarMarked: req.StarMarked, SiteType: req.SiteType, RPACurrency: req.RPACurrency,
 	})
 	if err != nil {
 		writeUpstreamErr(w, http.StatusInternalServerError, err)
@@ -216,7 +265,7 @@ func (h *upstreamHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// 纯 UPDATE 语义：行不存在时 store 返回 ErrUpstreamNotFound，映射 404（避免带新 SK 更新不存在 id 静默成功）。
 	err = h.store.UpdateUpstream(r.Context(), datasourcestore.UpstreamTarget{
 		ID: id, Name: req.Name, BaseURL: req.BaseURL, SK: req.SK, Enabled: req.Enabled, UserID: req.UserID,
-		StarMarked: req.StarMarked, SiteType: req.SiteType,
+		StarMarked: req.StarMarked, SiteType: req.SiteType, RPACurrency: req.RPACurrency,
 	})
 	if errors.Is(err, datasourcestore.ErrUpstreamNotFound) {
 		writeUpstreamErr(w, http.StatusNotFound, err)
@@ -314,10 +363,11 @@ func buildTrendResp(t datasourcestore.UpstreamTarget, daily []datasourcestore.Up
 // TestConn POST /api/upstream/test-connection
 func (h *upstreamHandler) TestConn(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ID      int64  `json:"id"`
-		BaseURL string `json:"base_url"`
-		SK      string `json:"sk"`
-		UserID  int64  `json:"user_id"`
+		ID       int64  `json:"id"`
+		BaseURL  string `json:"base_url"`
+		SK       string `json:"sk"`
+		UserID   int64  `json:"user_id"`
+		SiteType string `json:"site_type"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeUpstreamErr(w, http.StatusBadRequest, err)
@@ -325,7 +375,7 @@ func (h *upstreamHandler) TestConn(w http.ResponseWriter, r *http.Request) {
 	}
 	// 空字段从库补全，并记录哪些字段用的是已保存值（供前端明示测试目标，避免"留空测的是旧值"却误以为测的是新输入）。
 	usedSavedURL := false
-	if req.ID > 0 && (req.BaseURL == "" || req.SK == "" || req.UserID == 0) {
+	if req.ID > 0 && (req.BaseURL == "" || req.SK == "" || req.UserID == 0 || req.SiteType == "") {
 		if t, err := h.store.GetUpstream(r.Context(), req.ID); err == nil {
 			if req.BaseURL == "" {
 				req.BaseURL = t.BaseURL
@@ -337,9 +387,12 @@ func (h *upstreamHandler) TestConn(w http.ResponseWriter, r *http.Request) {
 			if req.UserID == 0 {
 				req.UserID = t.UserID
 			}
+			if req.SiteType == "" {
+				req.SiteType = t.SiteType
+			}
 		}
 	}
-	bal, err := h.queryFn(r.Context(), req.BaseURL, req.SK, req.UserID)
+	bal, err := h.testConnQuery(r.Context(), req.SiteType, req.BaseURL, req.SK, req.UserID)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": false, "error": err.Error(),
@@ -353,29 +406,40 @@ func (h *upstreamHandler) TestConn(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// RPAAdapters GET /api/upstream/rpa-adapters 返回内置适配器名列表（供前端下拉）。
+func (h *upstreamHandler) RPAAdapters(w http.ResponseWriter, r *http.Request) {
+	names := rpaAdapterNames()
+	sort.Strings(names)
+	writeJSON(w, http.StatusOK, map[string]any{"adapters": names})
+}
+
+// testConnQuery 按站点类型分流测试连接：rpa 走 CDP（baseURL=余额页、sk=适配器名），其余走 HTTP。
+func (h *upstreamHandler) testConnQuery(ctx context.Context, siteType, baseURL, sk string, userID int64) (float64, error) {
+	if siteType == "rpa" {
+		if h.rpaFn == nil {
+			return 0, fmt.Errorf("rpa 抓取未启用")
+		}
+		return h.rpaFn(ctx, h.rpaCDPURL, baseURL, sk)
+	}
+	return h.queryFn(ctx, baseURL, sk, userID)
+}
+
 // maxUpstreamUploadBytes 限制导入上传体积（10MB）。
 const maxUpstreamUploadBytes = 10 << 20
 
-// ImportTemplate GET /api/upstream/import/template?fmt=csv|xlsx 下载空模板。
-func (h *upstreamHandler) ImportTemplate(w http.ResponseWriter, r *http.Request) {
-	switch r.URL.Query().Get("fmt") {
-	case "xlsx":
-		buf, err := importTemplateXLSX()
-		if err != nil {
-			writeUpstreamErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-		w.Header().Set("Content-Disposition", `attachment; filename="upstream_import_template.xlsx"`)
-		_, _ = w.Write(buf)
-	default: // csv
-		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-		w.Header().Set("Content-Disposition", `attachment; filename="upstream_import_template.csv"`)
-		_, _ = w.Write(importTemplateCSV())
+// ImportTemplate GET /api/upstream/import/template 下载空模板（xlsx）。
+func (h *upstreamHandler) ImportTemplate(w http.ResponseWriter, _ *http.Request) {
+	buf, err := importTemplateXLSX()
+	if err != nil {
+		writeUpstreamErr(w, http.StatusInternalServerError, err)
+		return
 	}
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", `attachment; filename="upstream_import_template.xlsx"`)
+	_, _ = w.Write(buf)
 }
 
-// parseUpload 从 multipart 表单解析上传文件，按后缀选 CSV/xlsx parser。
+// parseUpload 从 multipart 表单解析上传文件（仅支持 xlsx）。
 func (h *upstreamHandler) parseUpload(r *http.Request) ([]ImportRow, []string, error) {
 	r.Body = http.MaxBytesReader(nil, r.Body, maxUpstreamUploadBytes)
 	if err := r.ParseMultipartForm(maxUpstreamUploadBytes); err != nil {
@@ -386,12 +450,10 @@ func (h *upstreamHandler) parseUpload(r *http.Request) ([]ImportRow, []string, e
 		return nil, nil, err
 	}
 	defer file.Close()
-	name := strings.ToLower(header.Filename)
-	if strings.HasSuffix(name, ".xlsx") {
-		rows, errs := parseImportXLSX(file)
-		return rows, errs, nil
+	if !strings.HasSuffix(strings.ToLower(header.Filename), ".xlsx") {
+		return nil, []string{"仅支持 xlsx 文件"}, nil
 	}
-	rows, errs := parseImportCSV(file)
+	rows, errs := parseImportXLSX(file)
 	return rows, errs, nil
 }
 
@@ -399,7 +461,7 @@ func (h *upstreamHandler) parseUpload(r *http.Request) ([]ImportRow, []string, e
 type upstreamImportRowView struct {
 	Name      string  `json:"name"`
 	BaseURL   string  `json:"base_url"`
-	SKMasked  string  `json:"sk_masked"`
+	UserID    int64   `json:"user_id"`
 	Threshold float64 `json:"threshold"`
 	Enabled   bool    `json:"enabled"`
 	Action    string  `json:"action"` // insert | update
@@ -438,7 +500,7 @@ func (h *upstreamHandler) ImportPreview(w http.ResponseWriter, r *http.Request) 
 			action = "update"
 		}
 		views = append(views, upstreamImportRowView{
-			Name: row.Name, BaseURL: row.BaseURL, SKMasked: maskSKImport(row.SK),
+			Name: row.Name, BaseURL: row.BaseURL, UserID: row.UserID,
 			Threshold: row.Threshold, Enabled: row.Enabled, Action: action,
 		})
 	}
@@ -492,9 +554,12 @@ func (h *upstreamHandler) commitRows(ctx context.Context, rows []ImportRow, name
 	errs = append([]string(nil), parseErrs...)
 	for _, row := range rows {
 		if id, ok := nameToID[row.Name]; ok {
+			// SK 留空：store 层保留原密钥不变（导入不涉及 SK）。
+			// SiteType/RPACurrency 空值也由 store 保留原值，非空则回写（支持导出文件回导类型/币种）。
 			if uerr := h.store.UpdateUpstream(ctx, datasourcestore.UpstreamTarget{
-				ID: id, Name: row.Name, BaseURL: row.BaseURL, SK: row.SK,
+				ID: id, Name: row.Name, BaseURL: row.BaseURL, SK: "",
 				Enabled: row.Enabled, UserID: row.UserID,
+				SiteType: row.SiteType, RPACurrency: row.RPACurrency,
 			}); uerr != nil {
 				errs = append(errs, "更新「"+row.Name+"」失败: "+uerr.Error())
 				continue
@@ -511,9 +576,18 @@ func (h *upstreamHandler) commitRows(ctx context.Context, rows []ImportRow, name
 			}
 			continue
 		}
+		// 新增站点必须有真实地址：打码地址（被解析层置空）不能建新站。
+		if row.BaseURL == "" {
+			errs = append(errs, "新增「"+row.Name+"」失败: 接口地址为打码值或为空，无法新建（请填写真实地址）")
+			continue
+		}
+		// 新增站点 SK 留空，需用户后续到编辑页补录后才能采集余额。
+		// RPA 站点的适配器名存于 SK，导入不含 SK，故新建的 RPA 站点适配器为空，
+		// 需用户到编辑页补选适配器；这里保留其类型与币种，便于识别。
 		newID, cerr := h.store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{
-			Name: row.Name, BaseURL: row.BaseURL, SK: row.SK,
+			Name: row.Name, BaseURL: row.BaseURL, SK: "",
 			Enabled: row.Enabled, UserID: row.UserID,
+			SiteType: row.SiteType, RPACurrency: row.RPACurrency,
 		})
 		if cerr != nil {
 			errs = append(errs, "新增「"+row.Name+"」失败: "+cerr.Error())

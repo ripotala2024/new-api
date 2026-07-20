@@ -97,12 +97,17 @@ func QueryBalance(ctx context.Context, baseURL, sk string, userID int64) (float6
 // PollJob 5min 采集：遍历 enabled target → 查余额 → 写 history → 状态边沿触发告警。
 // 迁自 balance.PollJob，store 调用改用 datasourcestore.Store 的 Upstream* 方法。
 type PollJob struct {
-	store   *datasourcestore.Store
-	notify  notify.DingTalk
-	queryFn queryFunc
-	now     nowFunc
-	logger  *slog.Logger
+	store    *datasourcestore.Store
+	notify   notify.DingTalk
+	queryFn  queryFunc
+	rpaFn    rpaQueryFunc // RPA 站点余额抓取（连 CDP）；nil 时 RPA 站点报错跳过
+	rpaCDPURL string      // CDP 端点（HTTP 基址）
+	now      nowFunc
+	logger   *slog.Logger
 }
+
+// rpaQueryFunc 抓取 RPA 站点余额：endpoint=CDP 基址，balanceURL=余额页，adapter=适配器名。
+type rpaQueryFunc func(ctx context.Context, endpoint, balanceURL, adapter string) (float64, error)
 
 // nowFunc 取当前秒级时间（注入便于测试）。
 type nowFunc func() int64
@@ -144,7 +149,7 @@ func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarg
 		prevState = StateOf(last.Balance, t.Threshold)
 	}
 
-	bal, qErr := j.queryFn(ctx, t.BaseURL, t.SK, t.UserID)
+	bal, qErr := j.queryBalance(ctx, t)
 	if qErr != nil {
 		_ = j.store.InsertUpstreamHistory(ctx, datasourcestore.UpstreamHistory{
 			TargetID: t.ID, Balance: 0, OK: false, ErrMsg: qErr.Error(), CheckedAt: now,
@@ -169,6 +174,18 @@ func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarg
 			j.logger.Warn("upstream alert send failed", "target", t.Name, "err", err)
 		}
 	}
+}
+
+// queryBalance 按站点类型分发余额抓取：rpa 走 CDP（BaseURL=余额页，SK=适配器名），
+// 其余走 HTTP API（queryFn）。RPA 抓取函数未注入时显式报错，便于定位配置缺失。
+func (j *PollJob) queryBalance(ctx context.Context, t datasourcestore.UpstreamTarget) (float64, error) {
+	if t.SiteType == "rpa" {
+		if j.rpaFn == nil {
+			return 0, fmt.Errorf("rpa 抓取未启用（rpaFn 未注入）")
+		}
+		return j.rpaFn(ctx, j.rpaCDPURL, t.BaseURL, t.SK)
+	}
+	return j.queryFn(ctx, t.BaseURL, t.SK, t.UserID)
 }
 
 func (j *PollJob) nowSec() int64 {

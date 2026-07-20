@@ -1,0 +1,39 @@
+# RPA 有头浏览器栈（本地开发验证版）
+#
+# 设计：单容器多标签 —— 一个浏览器容器、一个 profile、一套端口。
+#       所有需要 RPA 抓余额的站点都在这一个浏览器里各开一个常驻标签页登录，
+#       登录态统一持久化在 ./profiles。查询时按余额页 URL 匹配到对应标签抓数。
+#
+# 安全（本地版）：所有端口只绑 127.0.0.1，不暴露到宿主外部网络。
+#   - CDP 9222：给宿主机的 agent-browser / 后续 ops-site 连接抓余额。
+#   - noVNC 6080：人工登录入口，浏览器打开 http://127.0.0.1:6080 操作。
+#   公网发布前：CDP 端口改为不映射（仅走 rpa-net 内网给 ops-site），
+#              noVNC 走反代 + ops-site 权限校验，见 README「公网加固」。
+#
+# 用法：
+#   docker compose up -d --build
+#   浏览器打开 http://127.0.0.1:6080 手工登录各站点 → 登录态持久化到 ./profiles。
+
+networks:
+  rpa-net:
+    name: rpa-browser-net
+    driver: bridge
+
+services:
+  browser:
+    build: .
+    image: ops-rpa-browser:local
+    container_name: rpa-browser
+    restart: unless-stopped
+    shm_size: "1gb" # chromium 需要较大 /dev/shm，避免渲染崩溃
+    environment:
+      START_URL: about:blank
+      SCREEN_GEOMETRY: 1440x900x24
+    volumes:
+      # 登录态 bind 到项目目录，随项目走、便于生产迁移；已 .gitignore，绝不提交。
+      - ./profiles:/profile
+    ports:
+      - "127.0.0.1:9222:9222" # CDP
+      - "127.0.0.1:6080:6080" # noVNC 人工登录
+    networks:
+      - rpa-net
