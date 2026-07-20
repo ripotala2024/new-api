@@ -134,6 +134,7 @@ export const useLogsData = () => {
     channel: '',
     group: '',
     request_id: '',
+    ip: '',
     dateRange: [
       timestamp2string(getTodayStartTimestamp()),
       timestamp2string(now.getTime() / 1000 + 3600),
@@ -294,6 +295,7 @@ export const useLogsData = () => {
       channel: formValues.channel || '',
       group: formValues.group || '',
       request_id: formValues.request_id || '',
+      ip: formValues.ip || '',
       logType:
         formValues.logType === STREAM_ERROR_LOG_TYPE
           ? STREAM_ERROR_LOG_TYPE
@@ -827,6 +829,7 @@ export const useLogsData = () => {
       channel,
       group,
       request_id,
+      ip,
       logType: formLogType,
     } = getFormValues();
 
@@ -840,7 +843,7 @@ export const useLogsData = () => {
     let localStartTimestamp = Date.parse(start_timestamp) / 1000;
     let localEndTimestamp = Date.parse(end_timestamp) / 1000;
     if (isAdminUser) {
-      url = `/api/log/?p=${startIdx}&page_size=${pageSize}&${buildLogTypeQuery(currentLogType)}&username=${username}&token_name=${token_name}&model_name=${model_name}&start_timestamp=${localStartTimestamp}&end_timestamp=${localEndTimestamp}&channel=${channel}&group=${group}&request_id=${request_id}`;
+      url = `/api/log/?p=${startIdx}&page_size=${pageSize}&${buildLogTypeQuery(currentLogType)}&username=${username}&token_name=${token_name}&model_name=${model_name}&start_timestamp=${localStartTimestamp}&end_timestamp=${localEndTimestamp}&channel=${channel}&group=${group}&request_id=${request_id}&ip=${ip}`;
     } else {
       url = `/api/log/self/?p=${startIdx}&page_size=${pageSize}&${buildLogTypeQuery(currentLogType)}&token_name=${token_name}&model_name=${model_name}&start_timestamp=${localStartTimestamp}&end_timestamp=${localEndTimestamp}&group=${group}&request_id=${request_id}`;
     }
@@ -898,12 +901,13 @@ export const useLogsData = () => {
         channel,
         group,
         request_id,
+        ip,
         logType: formLogType,
       } = getFormValues();
       const currentLogType = formLogType !== undefined ? formLogType : logType;
       let localStartTimestamp = Date.parse(start_timestamp) / 1000;
       let localEndTimestamp = Date.parse(end_timestamp) / 1000;
-      let url = `/api/log/export?${buildLogTypeQuery(currentLogType)}&username=${username}&token_name=${token_name}&model_name=${model_name}&start_timestamp=${localStartTimestamp}&end_timestamp=${localEndTimestamp}&channel=${channel}&group=${group}&request_id=${request_id}`;
+      let url = `/api/log/export?${buildLogTypeQuery(currentLogType)}&username=${username}&token_name=${token_name}&model_name=${model_name}&start_timestamp=${localStartTimestamp}&end_timestamp=${localEndTimestamp}&channel=${channel}&group=${group}&request_id=${request_id}&ip=${ip}`;
       url = encodeURI(url);
 
       const res = await API.get(url, { responseType: 'blob' });
