@@ -30,37 +30,52 @@ type cdpTab struct {
 }
 
 // rpaExtractResult 是抽取 JS 返回 JSON 的 Go 侧映射。
+// value 为余额（必填，ok=true 时有效）；today/month/total 为可选消耗字段，
+// 页面上取不到时省略（指针 nil），取到即为页面官方数值（币种由 target.RPACurrency 标注）。
 type rpaExtractResult struct {
-	OK    bool    `json:"ok"`
-	Value float64 `json:"value"`
-	Raw   string  `json:"raw"`
-	Err   string  `json:"err"`
+	OK    bool     `json:"ok"`
+	Value float64  `json:"value"`
+	Today *float64 `json:"today"`
+	Week  *float64 `json:"week"`
+	Month *float64 `json:"month"`
+	Total *float64 `json:"total"`
+	Raw   string   `json:"raw"`
+	Err   string   `json:"err"`
 }
 
-// queryRPABalance 连 endpoint 抓取 balanceURL 对应标签的余额。
+// RPASnapshot 是一次 RPA 抓取的结果快照：余额必有，消耗字段按站点能力可选填充。
+type RPASnapshot struct {
+	Balance float64  // 余额（必有）
+	Today   *float64 // 今日消耗（页面直抓/接口，可选）
+	Week    *float64 // 近 7 天消耗（可选）
+	Month   *float64 // 本月消耗（可选；自然月或近似窗口）
+	Total   *float64 // 累计消耗（可选）
+}
+
+// queryRPABalance 连 endpoint 抓取 balanceURL 对应标签的余额与消耗快照。
 // endpoint 形如 http://127.0.0.1:9222（HTTP 基址，用于 /json 发现与 ws 拨号）。
-// adapterName 决定用哪段抽取 JS。返回的余额币种由调用方按 target.RPACurrency 标注。
-func queryRPABalance(ctx context.Context, endpoint, balanceURL, adapterName string) (float64, error) {
+// adapterName 决定用哪段抽取 JS。返回快照的币种由调用方按 target.RPACurrency 标注。
+func queryRPABalance(ctx context.Context, endpoint, balanceURL, adapterName string) (RPASnapshot, error) {
 	ad, ok := lookupRPAAdapter(adapterName)
 	if !ok {
-		return 0, fmt.Errorf("rpa: 未知适配器 %q", adapterName)
+		return RPASnapshot{}, fmt.Errorf("rpa: 未知适配器 %q", adapterName)
 	}
 	tab, err := findRPATab(ctx, endpoint, balanceURL)
 	if err != nil {
-		return 0, err
+		return RPASnapshot{}, err
 	}
 	raw, err := cdpEvaluate(ctx, tab.WebSocketDebuggerURL, ad.Extract)
 	if err != nil {
-		return 0, fmt.Errorf("rpa: 执行抽取失败: %w", err)
+		return RPASnapshot{}, fmt.Errorf("rpa: 执行抽取失败: %w", err)
 	}
 	var res rpaExtractResult
 	if err := json.Unmarshal([]byte(raw), &res); err != nil {
-		return 0, fmt.Errorf("rpa: 抽取结果解析失败: %w (raw=%.80s)", err, raw)
+		return RPASnapshot{}, fmt.Errorf("rpa: 抽取结果解析失败: %w (raw=%.80s)", err, raw)
 	}
 	if !res.OK {
-		return 0, fmt.Errorf("rpa: 抽取未命中余额: %s", res.Err)
+		return RPASnapshot{}, fmt.Errorf("rpa: 抽取未命中余额: %s", res.Err)
 	}
-	return res.Value, nil
+	return RPASnapshot{Balance: res.Value, Today: res.Today, Week: res.Week, Month: res.Month, Total: res.Total}, nil
 }
 
 // findRPATab 拉取 endpoint 的 /json 标签列表，返回 URL 前缀匹配 balanceURL 的首个页面标签。
@@ -124,7 +139,8 @@ func normalizeTabURL(u string) string {
 
 // cdpEvaluate attach 到给定标签的 ws 调试地址，执行 Runtime.evaluate 返回表达式结果字符串。
 func cdpEvaluate(ctx context.Context, wsURL, expression string) (string, error) {
-	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// API 抽取需在页面上下文串行 fetch 多个统计接口，放宽到 20s 以容纳网络往返。
+	dialCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	// 同 /json：Chromium 对 ws 升级请求也校验 Host 头，经 Service 访问须伪装成 localhost。
 	// 用 DialOptions.Host（覆盖 Request.Host），放 HTTPHeader 里的 Host 不生效。

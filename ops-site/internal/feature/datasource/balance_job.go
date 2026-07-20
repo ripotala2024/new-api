@@ -106,8 +106,9 @@ type PollJob struct {
 	logger   *slog.Logger
 }
 
-// rpaQueryFunc 抓取 RPA 站点余额：endpoint=CDP 基址，balanceURL=余额页，adapter=适配器名。
-type rpaQueryFunc func(ctx context.Context, endpoint, balanceURL, adapter string) (float64, error)
+// rpaQueryFunc 抓取 RPA 站点快照：endpoint=CDP 基址，balanceURL=余额页，adapter=适配器名。
+// 返回余额与可选的页面直抓消耗（today/month/total）。
+type rpaQueryFunc func(ctx context.Context, endpoint, balanceURL, adapter string) (RPASnapshot, error)
 
 // nowFunc 取当前秒级时间（注入便于测试）。
 type nowFunc func() int64
@@ -149,7 +150,7 @@ func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarg
 		prevState = StateOf(last.Balance, t.Threshold)
 	}
 
-	bal, qErr := j.queryBalance(ctx, t)
+	snap, qErr := j.queryBalance(ctx, t)
 	if qErr != nil {
 		_ = j.store.InsertUpstreamHistory(ctx, datasourcestore.UpstreamHistory{
 			TargetID: t.ID, Balance: 0, OK: false, ErrMsg: qErr.Error(), CheckedAt: now,
@@ -159,8 +160,10 @@ func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarg
 		}
 		return
 	}
+	bal := snap.Balance
 	if err := j.store.InsertUpstreamHistory(ctx, datasourcestore.UpstreamHistory{
 		TargetID: t.ID, Balance: bal, OK: true, CheckedAt: now,
+		ScrapedToday: snap.Today, ScrapedWeek: snap.Week, ScrapedMonth: snap.Month, ScrapedTotal: snap.Total,
 	}); err != nil {
 		if j.logger != nil {
 			j.logger.Warn("upstream insert history failed", "target", t.Name, "err", err)
@@ -178,14 +181,18 @@ func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarg
 
 // queryBalance 按站点类型分发余额抓取：rpa 走 CDP（BaseURL=余额页，SK=适配器名），
 // 其余走 HTTP API（queryFn）。RPA 抓取函数未注入时显式报错，便于定位配置缺失。
-func (j *PollJob) queryBalance(ctx context.Context, t datasourcestore.UpstreamTarget) (float64, error) {
+func (j *PollJob) queryBalance(ctx context.Context, t datasourcestore.UpstreamTarget) (RPASnapshot, error) {
 	if t.SiteType == "rpa" {
 		if j.rpaFn == nil {
-			return 0, fmt.Errorf("rpa 抓取未启用（rpaFn 未注入）")
+			return RPASnapshot{}, fmt.Errorf("rpa 抓取未启用（rpaFn 未注入）")
 		}
 		return j.rpaFn(ctx, j.rpaCDPURL, t.BaseURL, t.SK)
 	}
-	return j.queryFn(ctx, t.BaseURL, t.SK, t.UserID)
+	bal, err := j.queryFn(ctx, t.BaseURL, t.SK, t.UserID)
+	if err != nil {
+		return RPASnapshot{}, err
+	}
+	return RPASnapshot{Balance: bal}, nil
 }
 
 func (j *PollJob) nowSec() int64 {

@@ -50,13 +50,18 @@ func normalizeSiteType(siteType string) string {
 }
 
 // UpstreamHistory 是一次余额采集点（迁自 balance.HistoryPoint；ok=false 表示查询失败）。
+// ScrapedToday/Month/Total 为 RPA 页面直抓的消耗（可空）；nil=未抓到，展示层回退推算。
 type UpstreamHistory struct {
-	ID        int64
-	TargetID  int64
-	Balance   float64
-	OK        bool
-	ErrMsg    string
-	CheckedAt int64
+	ID           int64
+	TargetID     int64
+	Balance      float64
+	OK           bool
+	ErrMsg       string
+	CheckedAt    int64
+	ScrapedToday *float64
+	ScrapedWeek  *float64
+	ScrapedMonth *float64
+	ScrapedTotal *float64
 }
 
 // UpstreamDailyRow 是 ds_upstream_daily 的一行（供 handler 趋势与日均）。
@@ -243,25 +248,25 @@ func (s *Store) queryUpstreamTargets(ctx context.Context, q string, args ...any)
 // InsertUpstreamHistory 写一条采集点。
 func (s *Store) InsertUpstreamHistory(ctx context.Context, p UpstreamHistory) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO ds_upstream_history(target_id, balance, ok, err_msg, checked_at)
-		 VALUES(?, ?, ?, ?, ?)`,
-		p.TargetID, p.Balance, boolToInt(p.OK), p.ErrMsg, p.CheckedAt)
+		`INSERT INTO ds_upstream_history(target_id, balance, ok, err_msg, checked_at, scraped_today, scraped_week, scraped_month, scraped_total)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.TargetID, p.Balance, boolToInt(p.OK), p.ErrMsg, p.CheckedAt, p.ScrapedToday, p.ScrapedWeek, p.ScrapedMonth, p.ScrapedTotal)
 	return err
 }
 
 // InsertUpstreamHistoryTx 同 InsertUpstreamHistory，但在调用方给定的事务内执行。
 func (s *Store) InsertUpstreamHistoryTx(ctx context.Context, tx *sql.Tx, p UpstreamHistory) error {
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO ds_upstream_history(target_id, balance, ok, err_msg, checked_at)
-		 VALUES(?, ?, ?, ?, ?)`,
-		p.TargetID, p.Balance, boolToInt(p.OK), p.ErrMsg, p.CheckedAt)
+		`INSERT INTO ds_upstream_history(target_id, balance, ok, err_msg, checked_at, scraped_today, scraped_week, scraped_month, scraped_total)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.TargetID, p.Balance, boolToInt(p.OK), p.ErrMsg, p.CheckedAt, p.ScrapedToday, p.ScrapedWeek, p.ScrapedMonth, p.ScrapedTotal)
 	return err
 }
 
 // UpstreamHistorySince 取某 target 自 sinceSec 起的成功采集点（升序），供消耗计算与趋势。
 func (s *Store) UpstreamHistorySince(ctx context.Context, targetID, sinceSec int64) ([]UpstreamHistory, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, target_id, balance, ok, err_msg, checked_at FROM ds_upstream_history
+		`SELECT id, target_id, balance, ok, err_msg, checked_at, scraped_today, scraped_week, scraped_month, scraped_total FROM ds_upstream_history
 		 WHERE target_id = ? AND checked_at >= ? AND ok = 1 ORDER BY checked_at ASC`,
 		targetID, sinceSec)
 	if err != nil {
@@ -274,7 +279,7 @@ func (s *Store) UpstreamHistorySince(ctx context.Context, targetID, sinceSec int
 // UpstreamLastSuccess 取某 target 最近一条成功采集点；无则返回 (zero, false)。
 func (s *Store) UpstreamLastSuccess(ctx context.Context, targetID int64) (UpstreamHistory, bool, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, target_id, balance, ok, err_msg, checked_at FROM ds_upstream_history
+		`SELECT id, target_id, balance, ok, err_msg, checked_at, scraped_today, scraped_week, scraped_month, scraped_total FROM ds_upstream_history
 		 WHERE target_id = ? AND ok = 1 ORDER BY checked_at DESC, id DESC LIMIT 1`,
 		targetID)
 	if err != nil {
@@ -297,10 +302,23 @@ func scanUpstreamHistory(rows *sql.Rows) ([]UpstreamHistory, error) {
 		var p UpstreamHistory
 		var ok int
 		var msg sql.NullString
-		if err := rows.Scan(&p.ID, &p.TargetID, &p.Balance, &ok, &msg, &p.CheckedAt); err != nil {
+		var today, week, month, total sql.NullFloat64
+		if err := rows.Scan(&p.ID, &p.TargetID, &p.Balance, &ok, &msg, &p.CheckedAt, &today, &week, &month, &total); err != nil {
 			return nil, err
 		}
 		p.OK, p.ErrMsg = ok != 0, msg.String
+		if today.Valid {
+			p.ScrapedToday = &today.Float64
+		}
+		if week.Valid {
+			p.ScrapedWeek = &week.Float64
+		}
+		if month.Valid {
+			p.ScrapedMonth = &month.Float64
+		}
+		if total.Valid {
+			p.ScrapedTotal = &total.Float64
+		}
 		out = append(out, p)
 	}
 	return out, rows.Err()

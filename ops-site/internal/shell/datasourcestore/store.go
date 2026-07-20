@@ -122,6 +122,12 @@ func Migrations() []string {
 		`ALTER TABLE ds_upstream_targets ADD COLUMN site_type TEXT NOT NULL DEFAULT 'new-api'`,
 		// RPA 站点专用：余额币种（CNY/USD）。非 rpa 站点留空，仅 rpa 展示/换算参考。
 		`ALTER TABLE ds_upstream_targets ADD COLUMN rpa_currency TEXT NOT NULL DEFAULT ''`,
+		// RPA 页面直抓消耗（可空）：抓到即页面官方数值，币种同 rpa_currency；NULL=该站/该次未抓到。
+		// 展示层优先用抓取值，无则回退余额差推算值。仅 rpa 站点写入。
+		`ALTER TABLE ds_upstream_history ADD COLUMN scraped_today REAL`,
+		`ALTER TABLE ds_upstream_history ADD COLUMN scraped_month REAL`,
+		`ALTER TABLE ds_upstream_history ADD COLUMN scraped_total REAL`,
+		`ALTER TABLE ds_upstream_history ADD COLUMN scraped_week REAL`,
 		`CREATE TABLE IF NOT EXISTS ds_upstream_daily_consume (
 			target_id  INTEGER NOT NULL,
 			date       TEXT    NOT NULL,

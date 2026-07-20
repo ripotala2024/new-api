@@ -435,3 +435,45 @@ func TestUpstreamExportRPAFields(t *testing.T) {
 	assert.Contains(t, out, "RPA") // 类型标签
 	assert.Contains(t, out, "CNY") // 币种
 }
+
+// TestUpstreamScrapedConsumeOverridesComputed 验证 RPA 站点最近一条 history 若带页面直抓消耗，
+// List 返回的 today/month/total_consumed 用抓取值（而非余额差推算的 0）。
+func TestUpstreamScrapedConsumeOverridesComputed(t *testing.T) {
+	store := newDSStore(t)
+	uh := newUpstreamHandler(store, func(context.Context, string, string, int64) (float64, error) { return 0, nil })
+	ctx := context.Background()
+	id, err := store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{
+		Name: "rpaScrape", BaseURL: "https://s.com", SK: "onebool", Threshold: 5, Enabled: true, SiteType: "rpa", RPACurrency: "USD",
+	})
+	require.NoError(t, err)
+
+	today, week, total := 1.5, 39.09, 3049.60
+	require.NoError(t, store.InsertUpstreamHistory(ctx, datasourcestore.UpstreamHistory{
+		TargetID: id, Balance: 828.63, OK: true, CheckedAt: nowSecUpstream(),
+		ScrapedToday: &today, ScrapedWeek: &week, ScrapedTotal: &total,
+	}))
+
+	rec := httptest.NewRecorder()
+	uh.List(rec, httptest.NewRequest(http.MethodGet, "/api/upstream/targets", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		Targets []struct {
+			Name          string  `json:"name"`
+			TodayConsumed float64 `json:"today_consumed"`
+			Last7Consumed float64 `json:"last7_consumed"`
+			TotalConsumed float64 `json:"total_consumed"`
+		} `json:"targets"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	var found bool
+	for _, tg := range resp.Targets {
+		if tg.Name == "rpaScrape" {
+			found = true
+			assert.Equal(t, today, tg.TodayConsumed) // 抓取值覆盖推算
+			assert.Equal(t, week, tg.Last7Consumed)
+			assert.Equal(t, total, tg.TotalConsumed)
+		}
+	}
+	require.True(t, found)
+}
