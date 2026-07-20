@@ -34,6 +34,7 @@ import {
   getSystemName,
   showError,
   setStatusData,
+  setUserData,
 } from '../../helpers';
 import { UserContext } from '../../context/User';
 import { StatusContext } from '../../context/Status';
@@ -84,6 +85,23 @@ const PageLayout = () => {
     if (user) {
       let data = JSON.parse(user);
       userDispatch({ type: 'login', payload: data });
+      // 缓存的 user（含 role/group）只在登录时写入，管理员改动角色/分组后
+      // 本地缓存不会更新，导致"看全部令牌"等入口依据旧 role 判断。
+      // 挂载时向后端校准一次，保证下次进入控制台即生效，无需重新登录。
+      refreshUser();
+    }
+  };
+
+  const refreshUser = async () => {
+    try {
+      const res = await API.get('/api/user/self');
+      const { success, data } = res.data;
+      if (success && data) {
+        userDispatch({ type: 'login', payload: data });
+        setUserData(data);
+      }
+    } catch (error) {
+      // 静默失败：保留本地缓存，不打断首屏
     }
   };
 
