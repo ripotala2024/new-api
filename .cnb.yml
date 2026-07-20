@@ -47,28 +47,28 @@ $:
                 -t "${IMAGE}:${VERSION}" -t "${IMAGE}:latest" \
                 --push ops-site/
 
-# browser-rpa CDP 容器：browser-rpa-v* 标签触发，双架构，独立镜像名。
+# browser-rpa CDP 容器：browser-rpa-v* 标签触发，amd64 单架构，独立镜像名。
 # 余额抓取用的有头 Chromium + CDP + noVNC，登录态持久化在容器 volume。
 "browser-rpa-*":
   tag_push:
     - runner:
         tags: cnb:arch:amd64
       services:
-        - name: docker
-          options:
-            rootlessBuildkitd:
-              enabled: true
+        - docker
       docker:
         image: docker:24
       stages:
-        - name: build and push browser-rpa multi-arch image
+        - name: build and push browser-rpa amd64 image
           script:
             - |
               set -eu
+              export DOCKER_BUILDKIT=1
               VERSION="${CNB_BRANCH#browser-rpa-}"
               IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/browser-rpa"
               docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
-              docker buildx build --platform linux/amd64,linux/arm64 \
+              docker build --platform linux/amd64 \
                 -f ops-site/deploy/browser-rpa/Dockerfile \
                 -t "${IMAGE}:${VERSION}" -t "${IMAGE}:latest" \
-                --push ops-site/deploy/browser-rpa/
+                ops-site/deploy/browser-rpa/
+              docker push "${IMAGE}:${VERSION}"
+              docker push "${IMAGE}:latest"
