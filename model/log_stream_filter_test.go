@@ -44,14 +44,14 @@ func TestGetAllLogs_StreamStatusErrorFilter(t *testing.T) {
 	seedStreamFilterLogs(t)
 
 	// streamStatus="error"：只返回流异常那条。
-	got, total, err := GetAllLogs(LogTypeConsume, 0, 0, "", "", "", 0, 100, 0, "", "", "", "error")
+	got, total, err := GetAllLogs(LogTypeConsume, 0, 0, "", "", "", 0, 100, 0, "", "", "", "error", "")
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, total, "流异常过滤应只命中 1 条")
 	require.Len(t, got, 1)
 	assert.Equal(t, "err-stream", got[0].Content)
 
 	// streamStatus="" ：不过滤，返回全部 3 条消费日志。
-	got, total, err = GetAllLogs(LogTypeConsume, 0, 0, "", "", "", 0, 100, 0, "", "", "", "")
+	got, total, err = GetAllLogs(LogTypeConsume, 0, 0, "", "", "", 0, 100, 0, "", "", "", "", "")
 	require.NoError(t, err)
 	assert.EqualValues(t, 3, total, "无流异常过滤应返回全部消费日志")
 	assert.Len(t, got, 3)
@@ -80,7 +80,7 @@ func TestGetAllLogs_StreamStatusFilterDoesNotMatchOkOrEmpty(t *testing.T) {
 		Other: buildStreamStatusOther(t, "ok", "done")}))
 	require.NoError(t, createLog(&Log{UserId: 2, Type: LogTypeConsume, ModelName: "m", Other: ""}))
 
-	_, total, err := GetAllLogs(LogTypeConsume, 0, 0, "", "", "", 0, 100, 0, "", "", "", "error")
+	_, total, err := GetAllLogs(LogTypeConsume, 0, 0, "", "", "", 0, 100, 0, "", "", "", "error", "")
 	require.NoError(t, err)
 	assert.EqualValues(t, 0, total, "正常流与空 Other 不应被流异常过滤命中")
 }
