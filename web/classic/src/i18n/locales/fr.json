@@ -3736,6 +3736,7 @@
     "其它": "Autre",
     "耗时分布": "Distribution de durée",
     "首字时间分布": "Distribution du premier token",
-    "样本": "Échantillons"
+    "样本": "Échantillons",
+    "IP 地址": "Adresse IP"
   }
 }
