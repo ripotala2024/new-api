@@ -4022,6 +4022,7 @@
     "错误占比": "Error Rate",
     "错误码": "Error code",
     "按 IP 分组，取错误数最多的前 50 项": "Grouped by IP, top 50 by error count",
-    "点击查看按 IP 分组的明细": "Click to view detail grouped by IP"
+    "点击查看按 IP 分组的明细": "Click to view detail grouped by IP",
+    "IP 地址": "IP Address"
   }
 }

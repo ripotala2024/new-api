@@ -28,7 +28,8 @@ func GetAllLogs(c *gin.Context) {
 	requestId := c.Query("request_id")
 	upstreamRequestId := c.Query("upstream_request_id")
 	streamStatus := c.Query("stream_status")
-	logs, total, err := model.GetAllLogs(logType, startTimestamp, endTimestamp, modelName, username, tokenName, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), channel, group, requestId, upstreamRequestId, streamStatus)
+	ip := c.Query("ip")
+	logs, total, err := model.GetAllLogs(logType, startTimestamp, endTimestamp, modelName, username, tokenName, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), channel, group, requestId, upstreamRequestId, streamStatus, ip)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -339,8 +340,9 @@ func ExportLogsCSV(c *gin.Context) {
 	group := c.Query("group")
 	requestId := c.Query("request_id")
 	streamStatus := c.Query("stream_status")
+	ip := c.Query("ip")
 
-	logs, err := model.GetAllLogsForExport(logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, requestId, streamStatus)
+	logs, err := model.GetAllLogsForExport(logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, requestId, streamStatus, ip)
 	if err != nil {
 		common.ApiError(c, err)
 		return
