@@ -158,3 +158,6 @@ repro/frames.log
 
 # opsx 注入的项目级 schema 副本（源在插件内，勿入库）
 openspec/schemas/
+
+# 本地用户数据备份目录
+.bak_users_*/
