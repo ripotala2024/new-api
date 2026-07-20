@@ -4,25 +4,6 @@ metadata:
   name: ops-site-config
   namespace: ops-site
 data:
-  OPS_SITE_MODE: "prod"
+  OPS_ADMIN_USER: "admin"
   OPS_SITE_PORT: "3002"
-  OPS_ADMIN_USER: "ops"
-  OPS_FEATURES: "channel,report,sqltpl,maintenance,modeltest,portal,balance,logdegrade,alert,dashboard"
-  OPS_SITE_PROD_ALLOWED_CIDRS: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
-  OPS_DINGTALK_WEBHOOK: ""
-  OPS_PORTAL_CONFIG: "/app/data/portal.yaml"
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: ops-site-stations
-  namespace: ops-site
-data:
-  stations.yaml: |
-    # 主站注册表：SK 只放 env 引用名(sk_env)，真值在 Secret。
-    # 按实际部署填写，下面为占位结构。
-    stations:
-      - id: cn
-        base_url: http://new-api.new-api.svc.cluster.local:3000
-        sk_env: OPS_SK_CN
-        uid: 1
+  TZ: "Asia/Shanghai"

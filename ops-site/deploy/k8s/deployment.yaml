@@ -7,6 +7,7 @@ metadata:
     app: ops-site
 spec:
   replicas: 1
+  revisionHistoryLimit: 10
   strategy:
     type: Recreate
   selector:
@@ -17,43 +18,52 @@ spec:
       labels:
         app: ops-site
     spec:
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: acr-secret
       containers:
         - name: ops-site
-          # 占位镜像引用：deploy.sh 会用 kubectl set image 按根 .env 覆盖为实际 tag。
-          # 裸 kubectl apply 本文件时拉此默认镜像。
-          image: registry.cn-beijing.aliyuncs.com/tjydy/ops-site:latest
-          # latest 标签配 Always，确保推新镜像后重新部署能拉到最新。
-          imagePullPolicy: Always
+          # 占位镜像 tag：deploy.sh 会用 kubectl set image 按实际 tag 覆盖。
+          image: docker.cnb.cool/lingmiaoai.com/cc/extends/new-api/ops-site:v0.1.15
+          imagePullPolicy: IfNotPresent
+          args:
+            - serve
           ports:
-            - containerPort: 3002
+            - name: ops
+              containerPort: 3002
           envFrom:
             - configMapRef:
                 name: ops-site-config
             - secretRef:
-                name: ops-site-secrets
+                name: ops-site-secret
           volumeMounts:
             - name: data
               mountPath: /app/data
-            - name: stations
-              mountPath: /app/stations.yaml
-              subPath: stations.yaml
-              readOnly: true
           readinessProbe:
-            httpGet:
-              path: /login
+            tcpSocket:
               port: 3002
             initialDelaySeconds: 5
-            periodSeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+            successThreshold: 1
           livenessProbe:
-            httpGet:
-              path: /login
+            tcpSocket:
               port: 3002
-            initialDelaySeconds: 20
-            periodSeconds: 20
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+            successThreshold: 1
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 512Mi
+      terminationGracePeriodSeconds: 30
       volumes:
         - name: data
-          persistentVolumeClaim:
-            claimName: ops-site-data
-        - name: stations
-          configMap:
-            name: ops-site-stations
+          hostPath:
+            path: /root/ops-site/data
+            type: DirectoryOrCreate

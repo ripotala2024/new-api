@@ -4,10 +4,11 @@ metadata:
   name: ops-site
   namespace: ops-site
 spec:
-  type: ClusterIP
+  type: NodePort
   selector:
     app: ops-site
   ports:
     - name: http
       port: 3002
       targetPort: 3002
+      nodePort: 30002
