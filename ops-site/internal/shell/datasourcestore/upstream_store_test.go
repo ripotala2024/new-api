@@ -199,3 +199,33 @@ func TestListUpstream_NoConfigMeansZeroThreshold(t *testing.T) {
 	require.Len(t, all, 1)
 	assert.Equal(t, 0.0, all[0].Threshold) // 无 config = 不告警
 }
+
+// TestUpstreamHistoryScrapedRoundTrip 验证页面直抓消耗字段写入 history 后可原样读回，
+// 且 nil（未抓到）与有值（抓到）都能正确往返（回归 scraped_today/month/total 三列）。
+func TestUpstreamHistoryScrapedRoundTrip(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	id, err := s.CreateUpstream(ctx, UpstreamTarget{Name: "rpa1", BaseURL: "https://x.com", SK: "cloubic", Threshold: 5, Enabled: true, SiteType: "rpa"})
+	require.NoError(t, err)
+
+	today := 3.28
+	week := 9.48
+	total := 80003.96
+	// today/week/total 有值，month 为 nil（模拟各站只抓到部分字段）。
+	require.NoError(t, s.InsertUpstreamHistory(ctx, UpstreamHistory{
+		TargetID: id, Balance: 127.83, OK: true, CheckedAt: 1000,
+		ScrapedToday: &today, ScrapedWeek: &week, ScrapedTotal: &total,
+	}))
+
+	got, ok, err := s.UpstreamLastSuccess(ctx, id)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, 127.83, got.Balance)
+	require.NotNil(t, got.ScrapedToday)
+	assert.Equal(t, today, *got.ScrapedToday)
+	require.NotNil(t, got.ScrapedWeek)
+	assert.Equal(t, week, *got.ScrapedWeek)
+	require.NotNil(t, got.ScrapedTotal)
+	assert.Equal(t, total, *got.ScrapedTotal)
+	assert.Nil(t, got.ScrapedMonth) // 未抓到的字段读回为 nil
+}

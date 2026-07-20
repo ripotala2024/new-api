@@ -172,11 +172,14 @@ func (h *upstreamHandler) buildTargetView(ctx context.Context, t datasourcestore
 		v.SKMasked = t.SK
 		v.RPAAdapter = t.SK
 	}
+	var lastHist datasourcestore.UpstreamHistory
+	var haveLast bool
 	if last, ok, _ := h.store.UpstreamLastSuccess(ctx, t.ID); ok {
 		b := last.Balance
 		v.Balance = &b
 		v.State = StateOf(b, t.Threshold)
 		v.LastChecked = last.CheckedAt
+		lastHist, haveLast = last, true
 	}
 	now := nowSecUpstream()
 	monthStart := time.Unix(now, 0).Format("2006-01") + "-01"
@@ -190,6 +193,21 @@ func (h *upstreamHandler) buildTargetView(ctx context.Context, t datasourcestore
 	}
 	if total, ok, _ := h.store.GetConsumeTotal(ctx, t.ID); ok {
 		v.TotalConsumed = total
+	}
+	// RPA 页面直抓消耗优先于余额差推算：抓到哪个字段覆盖哪个列（按就近映射）。
+	if haveLast {
+		if lastHist.ScrapedToday != nil {
+			v.TodayConsumed = *lastHist.ScrapedToday
+		}
+		if lastHist.ScrapedWeek != nil {
+			v.Last7Consumed = *lastHist.ScrapedWeek
+		}
+		if lastHist.ScrapedMonth != nil {
+			v.MonthConsumed = *lastHist.ScrapedMonth
+		}
+		if lastHist.ScrapedTotal != nil {
+			v.TotalConsumed = *lastHist.ScrapedTotal
+		}
 	}
 	return v
 }
@@ -419,7 +437,11 @@ func (h *upstreamHandler) testConnQuery(ctx context.Context, siteType, baseURL, 
 		if h.rpaFn == nil {
 			return 0, fmt.Errorf("rpa 抓取未启用")
 		}
-		return h.rpaFn(ctx, h.rpaCDPURL, baseURL, sk)
+		snap, err := h.rpaFn(ctx, h.rpaCDPURL, baseURL, sk)
+		if err != nil {
+			return 0, err
+		}
+		return snap.Balance, nil
 	}
 	return h.queryFn(ctx, baseURL, sk, userID)
 }

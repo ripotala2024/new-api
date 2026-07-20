@@ -1,10 +1,15 @@
 package datasource
 
 // RPA 适配器：每个内置站点一段抽取 JS，在目标标签的页面上下文执行，
-// 返回 JSON 字符串 {"ok":true,"value":<number>,"raw":"<原始文本>"} 或 {"ok":false,"err":"..."}。
-// 抽取逻辑均为 2026-01 连真实容器实测通过的版本；只读 DOM，不导航、不写入。
+// 返回 JSON 字符串。余额为必填字段，消耗字段（today/month/total）按站点能力可选：
+//   {"ok":true,"value":<余额>,"today":<今日消耗?>,"month":<本月消耗?>,"total":<累计消耗?>,"raw":"..."}
+//   {"ok":false,"err":"..."}
+// 抽取逻辑均连真实容器实测通过；只读 DOM，不导航、不点击、不写入（受控组件的交互式
+// 周期切换用原生 click 不可靠，故一律取页面默认渲染的字段，取不到即省略该消耗字段）。
 //
-// 币种不由 JS 判定，以站点配置的 rpa_currency 为准（见 pollTarget）。JS 只负责取数值。
+// 消耗字段的"窗口语义"按就近映射（见 pollTarget→展示层）：站点给自然月的填 month，
+// 给累计的填 total，给滑动窗口（近7天/30天）的按最接近的列近似填入。
+// 币种不由 JS 判定，以站点配置的 rpa_currency 为准。JS 只负责取数值。
 
 // rpaAdapter 描述一个内置 RPA 站点的抽取方式。
 type rpaAdapter struct {
@@ -14,26 +19,37 @@ type rpaAdapter struct {
 
 // rpaAdapters 是内置适配器注册表。新增站点＝在此追加一条 + 实测抽取 JS。
 var rpaAdapters = map[string]rpaAdapter{
-	// Cloubic：￥充值余额，"充值余额"文案锚点同容器内金额。
-	"cloubic": {Name: "cloubic", Extract: `(()=>{let L=null;const w=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT);while(w.nextNode()){const e=w.currentNode;if(e.children.length===0&&e.textContent.trim()==='充值余额'){L=e;break;}}if(!L)return JSON.stringify({ok:false,err:'no-label'});const c=(L.closest('div')&&L.closest('div').parentElement)||L.parentElement;const a=[...c.querySelectorAll('*')].find(e=>e.children.length===0&&/[¥￥$][\d,]+\.?\d*/.test(e.textContent));const m=a&&a.textContent.trim().match(/([¥￥$])\s*([\d,]+\.?\d*)/);return m?JSON.stringify({ok:true,value:parseFloat(m[2].replace(/,/g,'')),raw:a.textContent.trim()}):JSON.stringify({ok:false,err:'no-amt'});})()`},
+	// Cloubic：后端在跨域 server-hk.omnimaas.cn。/api/v1/account/account-balance 一次返回
+	// balance_amount（¥余额）、current_month_consume（本月）、historical_consume（累计）。
+	// 鉴权头 Authorization: Bearer localStorage.access_token。今日/近7天该接口不提供，省略。
+	"cloubic": {Name: "cloubic", Extract: `(async()=>{try{const tk=localStorage.getItem('access_token');if(!tk)return JSON.stringify({ok:false,err:'no-token'});const r=await fetch('https://server-hk.omnimaas.cn/api/v1/account/account-balance',{headers:{'Authorization':'Bearer '+tk}});const j=await r.json();const d=j.data||j;const num=x=>x==null?null:parseFloat(x);const value=num(d.balance_amount);if(value==null)return JSON.stringify({ok:false,err:'no-balance'});const month=num(d.current_month_consume);const total=num(d.historical_consume);return JSON.stringify({ok:true,value,month,total,raw:'cloubic-api'});}catch(e){return JSON.stringify({ok:false,err:String(e)})}})()`},
 
-	// Kimi：真实余额是"余额（￥）"标签同容器的大字号纯数字（无货币符号）。
-	"kimi": {Name: "kimi", Extract: `(()=>{let L=null;const w=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT);while(w.nextNode()){const e=w.currentNode;if(e.children.length===0&&/^余额（￥）$|^余额\(￥\)$/.test(e.textContent.trim())){L=e;break;}}if(!L)return JSON.stringify({ok:false,err:'no-label'});let c=L.parentElement;for(let i=0;i<3&&c;i++){const a=[...c.querySelectorAll('*')].find(e=>e.children.length===0&&/^[\d,]+\.\d+$/.test(e.textContent.trim()));if(a)return JSON.stringify({ok:true,value:parseFloat(a.textContent.trim().replace(/,/g,'')),raw:a.textContent.trim()});c=c.parentElement;}return JSON.stringify({ok:false,err:'no-amt'});})()`},
+	// DeepSeek：/usage 页 DOM 顺序首个 ¥x,xxx.xx=余额位（value），累计消费金额=total，消费金额=month（自然月）。
+	"deepseek": {Name: "deepseek", Extract: `(()=>{const nums=[...document.querySelectorAll('*')].filter(e=>e.children.length===0&&/^¥[\d,]+\.\d+$/.test(e.textContent.trim())).map(e=>parseFloat(e.textContent.replace(/[¥,]/g,'')));const value=nums.length?nums[0]:null;const fb=(lbl)=>{const w=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT);while(w.nextNode()){const e=w.currentNode;if(e.children.length!==0)continue;if(e.textContent.trim()===lbl){let c=e.parentElement;for(let i=0;i<3&&c;i++){const a=[...c.querySelectorAll('*')].find(x=>x.children.length===0&&/[¥￥][\d,]+\.?\d*/.test(x.textContent));if(a){const m=a.textContent.match(/[¥￥]([\d,]+\.?\d*)/);if(m)return parseFloat(m[1].replace(/,/g,''));}c=c.parentElement;}}}return null;};const total=fb('累计消费金额');const month=fb('消费金额');if(value==null)return JSON.stringify({ok:false,err:'no-amt'});return JSON.stringify({ok:true,value,total,month,raw:'deepseek'});})()`},
 
-	// DeepSeek：¥当前余额，DOM 顺序首个 ¥x,xxx.xx 节点（挨着"去充值"）。
-	"deepseek": {Name: "deepseek", Extract: `(()=>{const a=[...document.querySelectorAll('*')].find(e=>e.children.length===0&&/^¥[\d,]+\.\d+$/.test(e.textContent.trim()));if(!a)return JSON.stringify({ok:false,err:'no-amt'});const m=a.textContent.trim().match(/¥([\d,]+\.?\d*)/);return JSON.stringify({ok:true,value:parseFloat(m[1].replace(/,/g,'')),raw:a.textContent.trim()});})()`},
+	// Kimi：localStorage.token 为短期 access token 且续期结果不回写 localStorage，自拼鉴权头会
+	// 401 失效，故用 DOM 抓取（读页面已用有效 token 渲染的值）：余额(￥)同容器纯数字=value，
+	// 总消费(￥)=total(累计)，"本月已用 N ￥"行内=month(自然月)。
+	"kimi": {Name: "kimi", Extract: `(()=>{let month=null;{const w=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT);while(w.nextNode()){const e=w.currentNode;if(e.children.length!==0)continue;const mm=e.textContent.trim().match(/^本月已用\s*([\d,]+\.?\d*)/);if(mm){month=parseFloat(mm[1].replace(/,/g,''));break;}}}const fb=(lbl)=>{const w=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT);while(w.nextNode()){const e=w.currentNode;if(e.children.length!==0)continue;if(e.textContent.trim()===lbl){let c=e.parentElement;for(let i=0;i<3&&c;i++){const a=[...c.querySelectorAll('*')].find(x=>x.children.length===0&&/^[\d,]+\.\d+$/.test(x.textContent.trim()));if(a)return parseFloat(a.textContent.trim().replace(/,/g,''));c=c.parentElement;}}}return null;};const value=fb('余额（￥）');const total=fb('总消费（￥）');if(value==null)return JSON.stringify({ok:false,err:'no-balance'});return JSON.stringify({ok:true,value,total,month,raw:'kimi'});})()`},
 
-	// OneBool：$余额，"余额"文案锚点邻近 $ 值。
-	"onebool": {Name: "onebool", Extract: `(()=>{let L=null;const w=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT);while(w.nextNode()){const e=w.currentNode;if(e.children.length===0&&e.textContent.trim()==='余额'){L=e;break;}}if(!L)return JSON.stringify({ok:false,err:'no-label'});let c=L.parentElement;for(let i=0;i<3&&c;i++){const a=[...c.querySelectorAll('*')].find(e=>e.children.length===0&&/^\$[\d,]+\.?\d*$/.test(e.textContent.trim()));if(a){const m=a.textContent.trim().match(/\$([\d,]+\.?\d*)/);return JSON.stringify({ok:true,value:parseFloat(m[1].replace(/,/g,'')),raw:a.textContent.trim()});}c=c.parentElement;}return JSON.stringify({ok:false,err:'no-amt'});})()`},
+	// OneBool：余额=/api/v1/auth/me→data.balance（$）；今日/累计=/usage/dashboard/stats 的
+	// today_actual_cost / total_actual_cost；近7天、本月=/usage/dashboard/trend 逐日 actual_cost 聚合。
+	// 鉴权头 Authorization: Bearer localStorage.auth_token。
+	"onebool": {Name: "onebool", Extract: `(async()=>{try{const tk=localStorage.getItem('auth_token');if(!tk)return JSON.stringify({ok:false,err:'no-token'});const H={'Authorization':'Bearer '+tk};const q=async u=>{const r=await fetch(u,{headers:H,credentials:'include'});return await r.json();};const me=await q('/api/v1/auth/me?timezone=UTC');const value=parseFloat((me.data||me).balance);const st=await q('/api/v1/usage/dashboard/stats?timezone=UTC');const d=st.data||st;const num=x=>x==null?null:parseFloat(x);const today=num(d.today_actual_cost);const total=num(d.total_actual_cost);const pad=n=>String(n).padStart(2,'0');const fmt=t=>{const x=new Date(t);return x.getFullYear()+'-'+pad(x.getMonth()+1)+'-'+pad(x.getDate());};const now=Date.now();const wkStart=fmt(now-6*86400000);const nowD=new Date();const moStart=fmt(new Date(nowD.getFullYear(),nowD.getMonth(),1));const todayS=fmt(now);let week=null,month=null;try{const tr=await q('/api/v1/usage/dashboard/trend?start_date='+moStart+'&end_date='+todayS+'&granularity=day&timezone=UTC');const rows=(tr.data&&(tr.data.items||tr.data.trend||tr.data))||[];const arr=Array.isArray(rows)?rows:[];const costOf=r=>parseFloat(r.actual_cost!=null?r.actual_cost:(r.cost!=null?r.cost:0))||0;let w=0,m=0;for(const r of arr){const dt=(r.date||r.day||'').slice(0,10);const c=costOf(r);if(dt>=moStart)m+=c;if(dt>=wkStart)w+=c;}week=+w.toFixed(6);month=+m.toFixed(6);}catch(_){}if(isNaN(value))return JSON.stringify({ok:false,err:'no-balance'});return JSON.stringify({ok:true,value,today,week,month,total,raw:'onebool-api'});}catch(e){return JSON.stringify({ok:false,err:String(e)})}})()`},
 
-	// ClaudeCN：主余额 $6554.96，text-2xl font-bold 的 $ 节点（金额被拆碎，靠 class 定位）。
-	"claudecn": {Name: "claudecn", Extract: `(()=>{const a=[...document.querySelectorAll('*')].find(e=>e.children.length===0&&/text-2xl/.test(e.getAttribute('class')||'')&&/\$\s*[\d,]+\.\d/.test(e.textContent));if(!a)return JSON.stringify({ok:false,err:'no-amt'});const m=a.textContent.trim().match(/\$\s*([\d,]+\.?\d*)/);return JSON.stringify({ok:true,value:parseFloat(m[1].replace(/,/g,'')),raw:a.textContent.trim()});})()`},
+	// ClaudeCN（new-api）：余额=localStorage.user.quota÷500000（$）；今日/近7天/本月/累计
+	// 由 /api/log/self/stat?start&end&type=2 的 quota 求得（同样÷500000）。鉴权头 New-Api-User=user.id。
+	// 不依赖标签所在子页（接口调用与页面 DOM 无关）。
+	"claudecn": {Name: "claudecn", Extract: `(async()=>{try{const u=JSON.parse(localStorage.getItem('user')||'{}');const uid=u.id;if(uid==null)return JSON.stringify({ok:false,err:'no-user'});const H={'New-Api-User':String(uid)};const q=async(s,e)=>{try{const r=await fetch('/api/log/self/stat?start_timestamp='+s+'&end_timestamp='+e+'&type=2',{headers:H,credentials:'include'});const j=await r.json();return (j&&j.data&&typeof j.data.quota==='number')?j.data.quota/500000:null;}catch(_){return null;}};const now=Math.floor(Date.now()/1000),d=new Date();const day=Math.floor(new Date(d.getFullYear(),d.getMonth(),d.getDate()).getTime()/1000);const wk=now-7*86400;const mo=Math.floor(new Date(d.getFullYear(),d.getMonth(),1).getTime()/1000);const value=u.quota!=null?u.quota/500000:null;const today=await q(day,now),week=await q(wk,now),month=await q(mo,now),total=await q(0,now);if(value==null&&total==null)return JSON.stringify({ok:false,err:'api-empty'});return JSON.stringify({ok:true,value:value!=null?value:0,today,week,month,total,raw:'claudecn-api'});}catch(e){return JSON.stringify({ok:false,err:String(e)})}})()`},
 
-	// Krill AI：钱包余额 $127.83，"钱包余额"文案锚点邻近 $ 值。
-	"krill": {Name: "krill", Extract: `(()=>{let L=null;const w=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT);while(w.nextNode()){const e=w.currentNode;if(e.children.length===0&&e.textContent.trim()==='钱包余额'){L=e;break;}}if(!L)return JSON.stringify({ok:false,err:'no-label'});let c=L.parentElement;for(let i=0;i<3&&c;i++){const a=[...c.querySelectorAll('*')].find(e=>e.children.length===0&&/^\$[\d,]+\.?\d*$/.test(e.textContent.trim()));if(a){const m=a.textContent.trim().match(/\$([\d,]+\.?\d*)/);return JSON.stringify({ok:true,value:parseFloat(m[1].replace(/,/g,'')),raw:a.textContent.trim()});}c=c.parentElement;}return JSON.stringify({ok:false,err:'no-amt'});})()`},
+	// Krill AI：/api/subscription→credit_balance_usd（$余额）。其统计接口（request-logs/stats、
+	// quota-summary）为 POST 且返回空 body，多周期消耗拿不到，故只返回余额。鉴权头 Authorization:
+	// Bearer localStorage.krill_jwt。
+	"krill": {Name: "krill", Extract: `(async()=>{try{const tk=localStorage.getItem('krill_jwt');if(!tk)return JSON.stringify({ok:false,err:'no-token'});const H={'Authorization':'Bearer '+tk};const r=await fetch('/api/subscription',{headers:H,credentials:'include'});const j=await r.json();const d=j.data||j;const num=x=>x==null?null:parseFloat(x);const value=num(d.credit_balance_usd);if(value==null)return JSON.stringify({ok:false,err:'no-balance'});return JSON.stringify({ok:true,value,raw:'krill-api'});}catch(e){return JSON.stringify({ok:false,err:String(e)})}})()`},
 
-	// OpenCrow：当前余额 (USD) $103.96，innerText 行锚点（金额被拆碎，取"当前余额"后数行内首个 $ 值）。
-	"opencrow": {Name: "opencrow", Extract: `(()=>{const L=(document.body.innerText||'').split('\n').map(s=>s.trim());const i=L.findIndex(l=>/当前余额/.test(l));if(i<0)return JSON.stringify({ok:false,err:'no-label'});for(let j=i;j<i+6&&j<L.length;j++){const m=L[j].match(/\$\s*([\d,]+\.?\d*)/);if(m)return JSON.stringify({ok:true,value:parseFloat(m[1].replace(/,/g,'')),raw:L[j]});}return JSON.stringify({ok:false,err:'no-amt'});})()`},
+	// OpenCrow：/api/agent/overview 一次返回 balance（$）、last_7d_cost（近7天）、daily_cost_7d（逐日）。
+	// 今日=daily_cost_7d 末条 cost。本月/累计该接口不提供，省略。鉴权头 Authorization: Bearer localStorage.token。
+	"opencrow": {Name: "opencrow", Extract: `(async()=>{try{const tk=localStorage.getItem('token');if(!tk)return JSON.stringify({ok:false,err:'no-token'});const H={'Authorization':'Bearer '+tk};const r=await fetch('/api/agent/overview',{headers:H,credentials:'include'});const j=await r.json();const d=j.data||j;const num=x=>x==null?null:parseFloat(x);const value=num(d.balance);if(value==null)return JSON.stringify({ok:false,err:'no-balance'});const week=num(d.last_7d_cost);let today=null;if(Array.isArray(d.daily_cost_7d)&&d.daily_cost_7d.length){today=num(d.daily_cost_7d[d.daily_cost_7d.length-1].cost);}return JSON.stringify({ok:true,value,today,week,raw:'opencrow-api'});}catch(e){return JSON.stringify({ok:false,err:String(e)})}})()`},
 }
 
 // rpaAdapterNames 返回全部内置适配器名（供前端下拉/校验）。
