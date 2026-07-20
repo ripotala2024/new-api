@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -70,6 +71,10 @@ func findRPATab(ctx context.Context, endpoint, balanceURL string) (cdpTab, error
 	if err != nil {
 		return cdpTab{}, err
 	}
+	// Chromium 的 CDP HTTP 端点会校验 Host 头：非 localhost/IP 直接拒绝（返回以 "H" 开头的
+	// 错误文本，触发 JSON 解析报错）。经 k8s Service 访问时 Host 是服务名（如 browser-rpa:9222），
+	// 故强制改写为 localhost；socat/L4 转发不校验 Host，Chromium 收到 localhost 即放行。
+	req.Host = "localhost"
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return cdpTab{}, fmt.Errorf("rpa: 连接 CDP 端点失败: %w", err)
@@ -85,10 +90,28 @@ func findRPATab(ctx context.Context, endpoint, balanceURL string) (cdpTab, error
 			continue
 		}
 		if strings.HasPrefix(normalizeTabURL(t.URL), want) {
+			// CDP 返回的 wsURL host 恒为 chromium 内部监听地址（127.0.0.1:9222）；经 Service
+			// 访问时须替换为 endpoint 的真实 host，否则会拨回 ops-site 自己的 pod。
+			t.WebSocketDebuggerURL = rewriteWSHost(t.WebSocketDebuggerURL, endpoint)
 			return t, nil
 		}
 	}
 	return cdpTab{}, fmt.Errorf("rpa: 未找到匹配 %s 的已打开标签（请确认该站已在浏览器中登录并停留在余额页）", balanceURL)
+}
+
+// rewriteWSHost 把 CDP 返回的 ws 地址（ws://127.0.0.1:9222/devtools/page/XXX）的 host
+// 替换为 endpoint 的 host，使拨号打到真正的 browser-rpa 而非本 pod。解析失败时原样返回。
+func rewriteWSHost(wsURL, endpoint string) string {
+	ws, err := url.Parse(wsURL)
+	if err != nil {
+		return wsURL
+	}
+	ep, err := url.Parse(endpoint)
+	if err != nil || ep.Host == "" {
+		return wsURL
+	}
+	ws.Host = ep.Host
+	return ws.String()
 }
 
 // normalizeTabURL 去掉协议与末尾斜杠，便于前缀匹配（http/https、有无尾斜杠都能对上）。
@@ -103,7 +126,11 @@ func normalizeTabURL(u string) string {
 func cdpEvaluate(ctx context.Context, wsURL, expression string) (string, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(dialCtx, wsURL, nil)
+	// 同 /json：Chromium 对 ws 升级请求也校验 Host 头，经 Service 访问须伪装成 localhost。
+	// 用 DialOptions.Host（覆盖 Request.Host），放 HTTPHeader 里的 Host 不生效。
+	conn, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+		Host: "localhost",
+	})
 	if err != nil {
 		return "", fmt.Errorf("ws 拨号失败: %w", err)
 	}
