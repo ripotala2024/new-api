@@ -7,3 +7,5 @@ data:
   OPS_ADMIN_USER: "admin"
   OPS_SITE_PORT: "3002"
   TZ: "Asia/Shanghai"
+  # RPA 余额抓取用的 CDP 端点：指向独立部署的 browser-rpa 服务（集群内 DNS）。
+  OPS_RPA_CDP_URL: "http://browser-rpa:9222"
