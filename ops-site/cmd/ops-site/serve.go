@@ -150,6 +150,7 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 		},
 		Notify: dt,
 		Logger: slog.Default(),
+		RPACDPURL: cfg.RPACDPURL,
 	}
 	return deps, store, nil
 }

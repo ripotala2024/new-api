@@ -36,6 +36,7 @@ type Deps struct {
 	LocalDB  func(ns string) *sql.DB                  // 按功能命名空间取本地 SQLite
 	Notify   notify.DingTalk                          // 钉钉 webhook 共享组件
 	Logger   *slog.Logger
+	RPACDPURL string                                  // RPA 余额抓取的 CDP 端点（HTTP 基址）
 }
 
 // Router 抽象包一层 *http.ServeMux，便于前缀挂载与测试。

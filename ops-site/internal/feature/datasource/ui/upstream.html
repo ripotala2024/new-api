@@ -47,6 +47,7 @@ body.ops-embed{min-height:100vh;}
       <div class="ops-page-sub">身份与鉴权信息登记 · 余额监控配置见「余额监控」页 · SK 只读余额权限</div>
     </div>
     <div style="display:flex;gap:8px">
+      <button class="ops-btn" onclick="exportData()" title="导出全部站点为 xlsx">导出 xlsx</button>
       <button class="ops-btn" onclick="openImport()" data-ops-write>批量导入</button>
       <button class="ops-btn ops-btn-primary" onclick="openAdd()" data-ops-write>+ 添加上游站点</button>
     </div>
@@ -124,20 +125,19 @@ body.ops-embed{min-height:100vh;}
     <div class="ops-modal-body">
       <div class="imp-step"><h4>① 下载模板</h4>
         <div class="imp-links">
-          <a href="/f/datasource/api/upstream/import/template?fmt=csv" download>下载 CSV 模板</a>
           <a href="/f/datasource/api/upstream/import/template?fmt=xlsx" download>下载 xlsx 模板</a>
         </div>
-        <div class="hint" style="margin-top:4px;">列：站点名称 / 接口地址 / SK密钥 / 预警阈值 / 启用（唯一键为站点名称；启用列填 TRUE/1 表示开启）</div>
+        <div class="hint" style="margin-top:4px;">列：站点名称 / 接口地址 / 预警阈值 / 启用 / 用户ID / 联系方式 / 联系人 / 开票方式（唯一键为站点名称；启用列填 TRUE/1 表示开启）。导出的 xlsx 可直接回导，多余列自动忽略。不含 SK，密钥请在编辑页维护。</div>
       </div>
       <div class="imp-step"><h4>② 选择文件并预览</h4>
-        <input type="file" id="impFile" accept=".csv,.xlsx" onchange="doPreview()">
+        <input type="file" id="impFile" accept=".xlsx" onchange="doPreview()">
         <div class="test-result" id="impMsg"></div>
       </div>
       <div class="imp-step" id="impResult" style="display:none;">
         <div class="imp-summary">新增 <span class="ins" id="impIns">0</span> · 更新 <span class="upd" id="impUpd">0</span> · 错误 <span class="err" id="impErrN">0</span></div>
         <div class="imp-errors" id="impErrs"></div>
         <div class="imp-table-wrap"><table class="imp-table" id="impTable"></table></div>
-        <div class="hint" style="margin-top:4px;">SK 列已打码，仅展示尾 4 位。</div>
+        <div class="hint" style="margin-top:4px;">导入不涉及 SK：更新已有站点保留原 SK/类型/币种不变；新增站点需到编辑页补录 SK（RPA 站点还需补选适配器）后才能采集余额。导出的 xlsx 含站点类型/币种列，回导会一并还原。</div>
       </div>
     </div>
     <div class="ops-modal-footer">
@@ -327,6 +327,10 @@ async function testRow(id, btn){
   finally{ btn.disabled=false; }
   res._t=setTimeout(()=>{ res.style.opacity='0'; setTimeout(()=>{ res.innerHTML=''; res.style.opacity='1'; },300); },5000);
 }
+// —— 导出 ——（GET 下载，走同源 cookie，浏览器直接落盘）
+function exportData(){
+  window.location = `${P}/export?fmt=xlsx`;
+}
 // —— 批量导入 ——
 function openImport(){
   document.getElementById('impFile').value='';
@@ -352,10 +356,10 @@ function renderPreview(d){
   const pre=d.preview||{}, rows=d.rows||[], errs=pre.errors||[];
   $('#impIns').textContent=pre.insert||0; $('#impUpd').textContent=pre.update||0; $('#impErrN').textContent=errs.length;
   $('#impErrs').innerHTML=errs.map(e=>esc(e)).join('<br>');
-  const head='<thead><tr><th>动作</th><th>名称</th><th>Base URL</th><th>SK</th><th>阈值</th><th>监控</th></tr></thead>';
+  const head='<thead><tr><th>动作</th><th>名称</th><th>Base URL</th><th>用户ID</th><th>阈值</th><th>监控</th></tr></thead>';
   const body=rows.map(r=>{
     const tag=r.action==='update'?'<span class="tag-upd">更新</span>':'<span class="tag-ins">新增</span>';
-    return `<tr><td>${tag}</td><td>${esc(r.name)}</td><td>${esc(r.base_url)}</td><td>${esc(r.sk_masked)}</td><td>$${(r.threshold||0).toFixed(2)}</td><td>${r.enabled?'启用':'停用'}</td></tr>`;
+    return `<tr><td>${tag}</td><td>${esc(r.name)}</td><td>${esc(r.base_url)}</td><td>${esc(String(r.user_id||''))}</td><td>$${(r.threshold||0).toFixed(2)}</td><td>${r.enabled?'启用':'停用'}</td></tr>`;
   }).join('');
   $('#impTable').innerHTML=head+'<tbody>'+body+'</tbody>';
   $('#impResult').style.display='block'; $('#impCommitBtn').disabled=rows.length===0;

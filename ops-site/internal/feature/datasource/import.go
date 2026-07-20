@@ -1,7 +1,6 @@
 package datasource
 
 import (
-	"encoding/csv"
 	"fmt"
 	"io"
 	"strconv"
@@ -11,10 +10,12 @@ import (
 )
 
 // ImportRow 是导入的一行（对齐 ds_upstream_targets 列）。
+// 不含 SK：SK 属敏感字段，导入/导出均不涉及，统一在编辑页手动维护。
 type ImportRow struct {
 	Name        string  `json:"name"`
 	BaseURL     string  `json:"base_url"`
-	SK          string  `json:"sk"`
+	SiteType    string  `json:"site_type"`    // 站点类型，可从导出文件回读
+	RPACurrency string  `json:"rpa_currency"` // RPA 站点币种，可从导出文件回读
 	Threshold   float64 `json:"threshold"`
 	Enabled     bool    `json:"enabled"`
 	UserID      int64   `json:"user_id"`
@@ -30,20 +31,14 @@ type Preview struct {
 	Errors []string `json:"errors"`
 }
 
-var importHeader = []string{"站点名称", "接口地址", "SK密钥", "预警阈值", "启用", "用户ID", "联系方式", "联系人", "开票方式"}
+// importHeader 是模板列头（也是导入必需列的子集）。不含 SK。
+var importHeader = []string{"站点名称", "接口地址", "预警阈值", "启用", "用户ID", "联系方式", "联系人", "开票方式"}
 
-// parseImportCSV 解析 CSV，校验表头与每行；返回行 + 错误清单。
-func parseImportCSV(r io.Reader) ([]ImportRow, []string) {
-	cr := csv.NewReader(r)
-	cr.FieldsPerRecord = -1 // 允许列数不齐，由 parseRecords 逐行校验
-	records, err := cr.ReadAll()
-	if err != nil {
-		return nil, []string{"CSV 解析失败: " + err.Error()}
-	}
-	return parseTable(records)
-}
+// importRequiredCols 是导入必须出现的列名（其余列如「余额」「状态」等只读列会被忽略）。
+// 这样导出的业务快照 xlsx 可直接回导——按列名取值，多余列不影响。
+var importRequiredCols = []string{"站点名称", "接口地址", "用户ID"}
 
-// parseImportXLSX 解析 xlsx 首个 sheet，复用 headerMatches/parseRecords。
+// parseImportXLSX 解析 xlsx 首个 sheet，按列名匹配后交给 parseRecords。
 func parseImportXLSX(r io.Reader) ([]ImportRow, []string) {
 	f, err := excelize.OpenReader(r)
 	if err != nil {
@@ -61,63 +56,115 @@ func parseImportXLSX(r io.Reader) ([]ImportRow, []string) {
 	return parseTable(records)
 }
 
-// parseTable 是 CSV/xlsx 共用的表格 → 行解析：校验表头后交给 parseRecords。
+// parseTable 表格 → 行解析：按列名建立索引后逐行取值。
 func parseTable(records [][]string) ([]ImportRow, []string) {
 	if len(records) == 0 {
 		return nil, []string{"空文件"}
 	}
-	if !headerMatches(records[0]) {
-		return nil, []string{fmt.Sprintf("表头必须为: %s", strings.Join(importHeader, ","))}
-	}
-	return parseRecords(records[1:])
-}
-
-func headerMatches(h []string) bool {
-	if len(h) < len(importHeader) {
-		return false
-	}
-	for i, want := range importHeader {
-		if !strings.EqualFold(strings.TrimSpace(h[i]), want) {
-			return false
+	colIdx := headerIndex(records[0])
+	var missing []string
+	for _, c := range importRequiredCols {
+		if _, ok := colIdx[c]; !ok {
+			missing = append(missing, c)
 		}
 	}
-	return true
+	if len(missing) > 0 {
+		return nil, []string{fmt.Sprintf("表头缺少必需列: %s（必需列：%s）",
+			strings.Join(missing, "、"), strings.Join(importRequiredCols, "、"))}
+	}
+	return parseRecords(records[1:], colIdx)
 }
 
-func parseRecords(recs [][]string) ([]ImportRow, []string) {
+// headerIndex 把表头行映射为「列名 → 列序」，列名做 TrimSpace 并忽略大小写。
+func headerIndex(h []string) map[string]int {
+	m := make(map[string]int, len(h))
+	for i, name := range h {
+		key := strings.TrimSpace(name)
+		if key == "" {
+			continue
+		}
+		// 首次出现优先（避免重复列名覆盖）
+		if _, exists := m[key]; !exists {
+			m[key] = i
+		}
+	}
+	return m
+}
+
+// cellAt 安全取第 rec 行的 col 列（列名经 colIdx 解析），越界返回空串。
+func cellAt(rec []string, colIdx map[string]int, name string) string {
+	i, ok := colIdx[name]
+	if !ok || i >= len(rec) {
+		return ""
+	}
+	return strings.TrimSpace(rec[i])
+}
+
+func parseRecords(recs [][]string, colIdx map[string]int) ([]ImportRow, []string) {
 	var rows []ImportRow
 	var errs []string
 	for i, rec := range recs {
-		if len(rec) < 9 {
-			errs = append(errs, fmt.Sprintf("第 %d 行列数不足（需9列）", i+2))
-			continue
-		}
-		name := strings.TrimSpace(rec[0])
+		name := cellAt(rec, colIdx, "站点名称")
 		if name == "" {
+			// 整行空则静默跳过（导出文件末尾可能带空行）
+			if isBlankRow(rec) {
+				continue
+			}
 			errs = append(errs, fmt.Sprintf("第 %d 行站点名称为空", i+2))
 			continue
 		}
-		baseURL := strings.TrimSpace(rec[1])
+		baseURL := cellAt(rec, colIdx, "接口地址")
 		if baseURL == "" {
 			errs = append(errs, fmt.Sprintf("第 %d 行接口地址为空", i+2))
 			continue
 		}
-		th, _ := strconv.ParseFloat(strings.TrimSpace(rec[3]), 64)
-		en := strings.TrimSpace(rec[4]) == "1" || strings.EqualFold(strings.TrimSpace(rec[4]), "true")
-		uidStr := strings.TrimSpace(rec[5])
-		uid, err := strconv.ParseInt(uidStr, 10, 64)
-		if err != nil || uid <= 0 {
-			errs = append(errs, fmt.Sprintf("第 %d 行用户ID必须为正整数", i+2))
+		// 导出的 new-api 站点地址是打码值（含 ***）；回导时视为“不修改”，
+		// 置空交给 store 的 COALESCE 保留原真实地址，避免把真地址覆盖成打码串。
+		if strings.Contains(baseURL, "***") {
+			baseURL = ""
+		}
+		th, _ := strconv.ParseFloat(cellAt(rec, colIdx, "预警阈值"), 64)
+		siteType := siteTypeCode(cellAt(rec, colIdx, "站点类型"))
+		currency := cellAt(rec, colIdx, "币种")
+		enRaw := cellAt(rec, colIdx, "启用")
+		en := enRaw == "1" || strings.EqualFold(enRaw, "true") || enRaw == "是"
+		// 用户ID 仅 new-api 类型采集余额时用，RPA 站点无需此字段；允许空/0。
+		uid, _ := strconv.ParseInt(cellAt(rec, colIdx, "用户ID"), 10, 64)
+		if uid < 0 {
+			errs = append(errs, fmt.Sprintf("第 %d 行用户ID不合法（须 ≥ 0）", i+2))
 			continue
 		}
 		rows = append(rows, ImportRow{
-			Name: name, BaseURL: baseURL,
-			SK: strings.TrimSpace(rec[2]), Threshold: th, Enabled: en,
-			UserID: uid, ContactType: strings.TrimSpace(rec[6]),
-			Contact: strings.TrimSpace(rec[7]), InvoiceType: strings.TrimSpace(rec[8]),
+			Name: name, BaseURL: baseURL, SiteType: siteType, RPACurrency: currency,
+			Threshold: th, Enabled: en,
+			UserID: uid, ContactType: cellAt(rec, colIdx, "联系方式"),
+			Contact: cellAt(rec, colIdx, "联系人"), InvoiceType: cellAt(rec, colIdx, "开票方式"),
 		})
 	}
 	return rows, errs
+}
+
+// siteTypeCode 把导出可读标签（RPA / new-api）或原始码还原为内部类型码。
+// 空值返回 ""，由 store 的 normalizeSiteType 兜底为 new-api。
+func siteTypeCode(label string) string {
+	switch strings.ToLower(strings.TrimSpace(label)) {
+	case "rpa":
+		return "rpa"
+	case "new-api", "newapi":
+		return "new-api"
+	default:
+		return strings.TrimSpace(label)
+	}
+}
+
+// isBlankRow 判断整行是否全为空白（用于跳过导出文件的尾部空行）。
+func isBlankRow(rec []string) bool {
+	for _, c := range rec {
+		if strings.TrimSpace(c) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // diffPreview 按已存在 name 集合统计新增/更新。
@@ -133,26 +180,8 @@ func diffPreview(rows []ImportRow, existing map[string]bool) Preview {
 	return p
 }
 
-// maskSKImport 把 SK 打码为「****尾4位」，不足 4 位返回 "****"，空串返回空。
-// 预览响应只回显打码值，绝不返回明文 SK。
-// 命名区别于 operate_handler.go 的 maskSK（同包已存在同名函数，语义相近但保留尾4位规则不同）。
-func maskSKImport(sk string) string {
-	if sk == "" {
-		return ""
-	}
-	r := []rune(sk)
-	if len(r) < 4 {
-		return "****"
-	}
-	return "****" + string(r[len(r)-4:])
-}
 
-var importExample = []string{"示例站", "https://example.com/", "sk-xxx", "50", "TRUE", "1", "微信", "wxid_xxx", "在线"}
-
-// importTemplateCSV 返回模板 CSV（表头+示例行）。
-func importTemplateCSV() []byte {
-	return []byte(strings.Join(importHeader, ",") + "\n" + strings.Join(importExample, ",") + "\n")
-}
+var importExample = []string{"示例站", "https://example.com/", "50", "TRUE", "1", "微信", "wxid_xxx", "在线"}
 
 // importTemplateXLSX 返回模板 xlsx（表头+示例行）。
 func importTemplateXLSX() ([]byte, error) {

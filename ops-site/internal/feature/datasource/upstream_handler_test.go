@@ -1,6 +1,7 @@
 package datasource
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xuri/excelize/v2"
 )
 
 // TestUpstreamCreateThenListMasked 验证 Create → List 契约，SK 明文不外泄。
@@ -228,7 +230,7 @@ func TestImportCommit_WritesMonitorConfig(t *testing.T) {
 	ctx := context.Background()
 	h := newUpstreamHandler(s, func(context.Context, string, string, int64) (float64, error) { return 0, nil })
 
-	rows := []ImportRow{{Name: "imp1", BaseURL: "https://i.internal", SK: "sk-i", Threshold: 33, Enabled: true, ContactType: "微信", Contact: "wx-imp"}}
+	rows := []ImportRow{{Name: "imp1", BaseURL: "https://i.internal", UserID: 1, Threshold: 33, Enabled: true, ContactType: "微信", Contact: "wx-imp"}}
 	ins, upd, touched, errs := h.commitRows(ctx, rows, map[string]int64{}, nil)
 	require.Empty(t, errs)
 	assert.Equal(t, 1, ins)
@@ -248,10 +250,10 @@ func TestImportCommit_UpdateWritesMonitorConfig(t *testing.T) {
 	ctx := context.Background()
 	h := newUpstreamHandler(s, func(context.Context, string, string, int64) (float64, error) { return 0, nil })
 
-	existingID, err := s.CreateUpstream(ctx, datasourcestore.UpstreamTarget{Name: "imp2", BaseURL: "https://old.internal", SK: "sk-old"})
+	existingID, err := s.CreateUpstream(ctx, datasourcestore.UpstreamTarget{Name: "imp2", BaseURL: "https://old.internal", SK: "sk-old", UserID: 1})
 	require.NoError(t, err)
 
-	rows := []ImportRow{{Name: "imp2", BaseURL: "https://new.internal", SK: "sk-new", Threshold: 77, Enabled: true, ContactType: "邮箱", Contact: "a@b.com"}}
+	rows := []ImportRow{{Name: "imp2", BaseURL: "https://new.internal", UserID: 1, Threshold: 77, Enabled: true, ContactType: "邮箱", Contact: "a@b.com"}}
 	ins, upd, touched, errs := h.commitRows(ctx, rows, map[string]int64{"imp2": existingID}, nil)
 	require.Empty(t, errs)
 	assert.Equal(t, 0, ins)
@@ -264,4 +266,172 @@ func TestImportCommit_UpdateWritesMonitorConfig(t *testing.T) {
 	assert.Equal(t, 77.0, cfg.Threshold)
 	assert.Equal(t, "邮箱", cfg.ContactType)
 	assert.Equal(t, "a@b.com", cfg.Contact)
+
+	// 导入不改 SK：更新后原密钥应保留。
+	got, err := s.GetUpstream(ctx, existingID)
+	require.NoError(t, err)
+	assert.Equal(t, "sk-old", got.SK, "导入更新不应清空/覆盖原 SK")
+	assert.Equal(t, "https://new.internal", got.BaseURL, "base_url 应被更新")
+}
+
+// TestImportPreservesRPATypeAndCurrency 回归：更新已有 RPA 站点时，
+// 若导入行未带类型/币种（如用模板导入），不得把 site_type 覆盖成 new-api、清空币种。
+func TestImportPreservesRPATypeAndCurrency(t *testing.T) {
+	s := newDSStore(t)
+	ctx := context.Background()
+	h := newUpstreamHandler(s, func(context.Context, string, string, int64) (float64, error) { return 0, nil })
+
+	// 建一个 RPA 站点：SK 存适配器名，类型 rpa，币种 USD。
+	rpaID, err := s.CreateUpstream(ctx, datasourcestore.UpstreamTarget{
+		Name: "rpaSite", BaseURL: "https://rpa.example.com", SK: "cloubic",
+		SiteType: "rpa", RPACurrency: "USD",
+	})
+	require.NoError(t, err)
+
+	// 用“模板式”导入行更新它（不含类型/币种字段）。
+	rows := []ImportRow{{Name: "rpaSite", BaseURL: "https://rpa.example.com", UserID: 1, Threshold: 10, Enabled: true}}
+	_, upd, _, errs := h.commitRows(ctx, rows, map[string]int64{"rpaSite": rpaID}, nil)
+	require.Empty(t, errs)
+	assert.Equal(t, 1, upd)
+
+	got, err := s.GetUpstream(ctx, rpaID)
+	require.NoError(t, err)
+	assert.Equal(t, "rpa", got.SiteType, "RPA 类型不应被覆盖成 new-api")
+	assert.Equal(t, "USD", got.RPACurrency, "币种不应被清空")
+	assert.Equal(t, "cloubic", got.SK, "适配器（存于 SK）应保留")
+}
+
+// TestImportRestoresRPATypeFromExport 回归：导出行带“站点类型/币种”列，
+// 回导时应把类型/币种正确还原（RPA 标签 → rpa 码）。
+func TestImportRestoresRPATypeFromExport(t *testing.T) {
+	// 直接走解析：模拟导出后的表头与一行 RPA 数据。
+	records := [][]string{
+		{"站点名称", "站点类型", "币种", "接口地址", "余额", "状态", "预警阈值", "今日消耗", "近7日消耗", "本月消耗", "累计消耗", "最后检查", "启用", "用户ID", "联系方式", "联系人"},
+		{"rpaSite", "RPA", "USD", "https://rpa.example.com", "", "未知", "10.00", "0", "0", "0", "0", "", "是", "", "微信", "wx"},
+	}
+	rows, errs := parseTable(records)
+	require.Empty(t, errs)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "rpa", rows[0].SiteType, "RPA 标签应还原为 rpa 码")
+	assert.Equal(t, "USD", rows[0].RPACurrency)
+	assert.Equal(t, "https://rpa.example.com", rows[0].BaseURL, "RPA 明文地址应原样保留")
+	assert.True(t, rows[0].Enabled)
+}
+
+// exportCells 把 Export 响应体（xlsx）读回二维字符串表，供断言。
+func exportCells(t *testing.T, uh *upstreamHandler) [][]string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	uh.Export(rec, httptest.NewRequest(http.MethodGet, "/api/upstream/export", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Header().Get("Content-Type"), "spreadsheetml")
+	assert.Contains(t, rec.Header().Get("Content-Disposition"), "attachment")
+	f, err := excelize.OpenReader(bytes.NewReader(rec.Body.Bytes()))
+	require.NoError(t, err)
+	defer f.Close()
+	rows, err := f.GetRows(f.GetSheetList()[0])
+	require.NoError(t, err)
+	return rows
+}
+
+// flatten 把二维表拍平成单串，便于 Contains/NotContains 断言。
+func flatten(rows [][]string) string {
+	var b strings.Builder
+	for _, r := range rows {
+		for _, c := range r {
+			b.WriteString(c)
+			b.WriteByte('\t')
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// TestUpstreamExportXLSX 验证 xlsx 导出：表头、站点名齐全，明文 SK 不外泄。
+func TestUpstreamExportXLSX(t *testing.T) {
+	store := newDSStore(t)
+	uh := newUpstreamHandler(store, func(context.Context, string, string, int64) (float64, error) { return 0, nil })
+	body := strings.NewReader(`{"name":"expsite","base_url":"https://exp.example.com","sk":"sk-secret-xyz","threshold":5}`)
+	rec := httptest.NewRecorder()
+	uh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/upstream/targets", body))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	rows := exportCells(t, uh)
+	require.GreaterOrEqual(t, len(rows), 2)   // 表头 + 至少一行
+	assert.Equal(t, "站点名称", rows[0][0])       // 表头
+	out := flatten(rows)
+	assert.Contains(t, out, "expsite")         // 数据行
+	assert.NotContains(t, out, "sk-secret-xyz") // SK 明文不外泄
+}
+
+// TestExportedXLSXCanBeImported 回归：导出的业务快照 xlsx 可直接回导；
+// 多余只读列（余额/状态/消耗等）被忽略，SK 不参与往返。
+func TestExportedXLSXCanBeImported(t *testing.T) {
+	store := newDSStore(t)
+	uh := newUpstreamHandler(store, func(context.Context, string, string, int64) (float64, error) { return 0, nil })
+	id, err := store.CreateUpstream(context.Background(), datasourcestore.UpstreamTarget{
+		Name: "roundtrip", BaseURL: "https://round.example.com", SK: "sk-kept", UserID: 42, Enabled: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, store.UpsertMonitorConfig(context.Background(), datasourcestore.MonitorConfig{TargetID: id, Threshold: 123}))
+
+	rec := httptest.NewRecorder()
+	uh.Export(rec, httptest.NewRequest(http.MethodGet, "/api/upstream/export", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// 注：测试共享内存库，导出会含其它测试的行；这里只挑本用例的行断言。
+	rows, _ := parseImportXLSX(bytes.NewReader(rec.Body.Bytes()))
+	var row *ImportRow
+	for i := range rows {
+		if rows[i].Name == "roundtrip" {
+			row = &rows[i]
+			break
+		}
+	}
+	require.NotNil(t, row, "导出的 xlsx 应能被解析出本站点行")
+	// new-api 地址导出为打码值，回导被识别为“不修改”→ 置空（交 store COALESCE 保留原值）。
+	assert.Equal(t, "", row.BaseURL)
+	assert.Equal(t, int64(42), row.UserID)
+	assert.Equal(t, 123.0, row.Threshold)
+	assert.True(t, row.Enabled)
+
+	// 回导（作为更新）后：原真实地址与 SK 保留不变。
+	uh2 := newUpstreamHandler(store, func(context.Context, string, string, int64) (float64, error) { return 0, nil })
+	_, upd, _, cerrs := uh2.commitRows(context.Background(), []ImportRow{*row}, map[string]int64{"roundtrip": id}, nil)
+	require.Empty(t, cerrs)
+	assert.Equal(t, 1, upd)
+	got, err := store.GetUpstream(context.Background(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "https://round.example.com", got.BaseURL, "真实地址应保留")
+	assert.Equal(t, "sk-kept", got.SK, "SK 应保留")
+}
+
+// TestImportTemplateOmitsSK 验证导入模板不含 SK 列，避免敏感字段进入导入/导出链路。
+func TestImportTemplateOmitsSK(t *testing.T) {
+	buf, err := importTemplateXLSX()
+	require.NoError(t, err)
+	f, err := excelize.OpenReader(bytes.NewReader(buf))
+	require.NoError(t, err)
+	defer f.Close()
+	rows, err := f.GetRows(f.GetSheetList()[0])
+	require.NoError(t, err)
+	require.NotEmpty(t, rows)
+	joined := strings.Join(rows[0], ",")
+	assert.NotContains(t, joined, "SK")
+	assert.Equal(t, importHeader, rows[0])
+}
+
+// TestUpstreamExportRPAFields 验证 rpa 站点导出含币种与类型标签。
+func TestUpstreamExportRPAFields(t *testing.T) {
+	store := newDSStore(t)
+	uh := newUpstreamHandler(store, func(context.Context, string, string, int64) (float64, error) { return 0, nil })
+	body := strings.NewReader(`{"name":"rpasite","base_url":"https://rpa.example.com/bill","sk":"cloubic","site_type":"rpa","rpa_currency":"CNY","threshold":5}`)
+	rec := httptest.NewRecorder()
+	uh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/upstream/targets", body))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	out := flatten(exportCells(t, uh))
+	assert.Contains(t, out, "rpasite")
+	assert.Contains(t, out, "RPA") // 类型标签
+	assert.Contains(t, out, "CNY") // 币种
 }

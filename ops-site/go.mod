@@ -5,6 +5,7 @@ go 1.25.1
 replace github.com/QuantumNous/new-api => ../
 
 require (
+	github.com/coder/websocket v1.8.15
 	github.com/glebarez/go-sqlite v1.21.2
 	github.com/goccy/go-yaml v1.19.2
 	github.com/google/uuid v1.6.0

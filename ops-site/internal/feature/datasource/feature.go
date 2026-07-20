@@ -56,6 +56,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 			ph = newLinkedProxyHandler(store, deps.Logger)
 			f.rootNext = ph.ServeRootNext
 			uh = newUpstreamHandler(store, QueryBalance)
+			uh.withRPA(queryRPABalance, deps.RPACDPURL)
 			mh = newMonitorHandler(store)
 			if err := store.BackfillMonitorConfig(context.Background()); err != nil && deps.Logger != nil {
 				deps.Logger.Warn("datasource backfill monitor config failed", "err", err)
@@ -89,6 +90,8 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodDelete, "/api/upstream/targets/{id}", uh.Delete)
 	r.Handle(http.MethodGet, "/api/upstream/targets/{id}/trend", uh.Trend)
 	r.Handle(http.MethodPost, "/api/upstream/test-connection", uh.TestConn)
+	r.Handle(http.MethodGet, "/api/upstream/rpa-adapters", uh.RPAAdapters)
+	r.Handle(http.MethodGet, "/api/upstream/export", uh.Export)
 	r.Handle(http.MethodGet, "/api/upstream/import/template", uh.ImportTemplate)
 	r.Handle(http.MethodPost, "/api/upstream/import/preview", uh.ImportPreview)
 	r.Handle(http.MethodPost, "/api/upstream/import/commit", uh.ImportCommit)
@@ -97,7 +100,8 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 
 // wireJobs 构造 poll/daily job，注入 uh.withPoll 供 Create/ImportCommit 后即时采集，并填充 f.jobList。
 func (f *Feature) wireJobs(uh *upstreamHandler, store *datasourcestore.Store, deps shell.Deps) {
-	poll := &PollJob{store: store, notify: deps.Notify, queryFn: QueryBalance, logger: deps.Logger}
+	poll := &PollJob{store: store, notify: deps.Notify, queryFn: QueryBalance,
+		rpaFn: queryRPABalance, rpaCDPURL: deps.RPACDPURL, logger: deps.Logger}
 	uh.withPoll(poll)
 	daily := &DailyJob{store: store, logger: deps.Logger}
 	consume := &ConsumeJob{store: store, dailyFn: QueryDailyConsume, totalFn: QueryTotalConsume, logger: deps.Logger}

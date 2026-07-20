@@ -120,6 +120,8 @@ func Migrations() []string {
 		// region 同款增量 ADD COLUMN：新库/旧库补列，已存在时靠 ApplyMigrations duplicate-column 容错忽略。
 		`ALTER TABLE ds_upstream_targets ADD COLUMN star_marked INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE ds_upstream_targets ADD COLUMN site_type TEXT NOT NULL DEFAULT 'new-api'`,
+		// RPA 站点专用：余额币种（CNY/USD）。非 rpa 站点留空，仅 rpa 展示/换算参考。
+		`ALTER TABLE ds_upstream_targets ADD COLUMN rpa_currency TEXT NOT NULL DEFAULT ''`,
 		`CREATE TABLE IF NOT EXISTS ds_upstream_daily_consume (
 			target_id  INTEGER NOT NULL,
 			date       TEXT    NOT NULL,
