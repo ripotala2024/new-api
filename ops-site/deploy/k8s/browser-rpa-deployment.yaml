@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: browser-rpa
+  namespace: ops-site
+  labels:
+    app: browser-rpa
+spec:
+  replicas: 1
+  revisionHistoryLimit: 10
+  # 有头浏览器 + 持久登录态：滚动更新会同时跑两份抢同一 profile，故用 Recreate。
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: browser-rpa
+  template:
+    metadata:
+      labels:
+        app: browser-rpa
+    spec:
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: acr-secret
+      containers:
+        - name: browser-rpa
+          image: docker.cnb.cool/lingmiaoai.com/cc/extends/new-api/browser-rpa:v0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: cdp
+              containerPort: 9222
+            - name: novnc
+              containerPort: 6080
+          env:
+            - name: TZ
+              value: "Asia/Shanghai"
+          volumeMounts:
+            # Chromium 登录态（等价凭据），持久化到宿主机，重启/发版不丢会话。
+            - name: profile
+              mountPath: /profile
+          # CDP 就绪即代表浏览器可被 ops-site 复用。
+          readinessProbe:
+            tcpSocket:
+              port: 9222
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+            successThreshold: 1
+          livenessProbe:
+            tcpSocket:
+              port: 9222
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 2
+            failureThreshold: 3
+            successThreshold: 1
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              # Chromium 有头渲染 + 多标签，内存给足避免 OOM 丢登录态。
+              memory: 1536Mi
+      terminationGracePeriodSeconds: 30
+      volumes:
+        - name: profile
+          hostPath:
+            path: /root/ops-site/browser-rpa-profile
+            type: DirectoryOrCreate
