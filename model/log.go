@@ -927,27 +927,35 @@ type ErrorDetailRow struct {
 // errorDetailTopN 明细弹窗最多返回的 IP 行数。
 const errorDetailTopN = 50
 
+// buildErrorDetailCond 构造某错误码（或流异常）的 SQL 匹配条件。
+// 只由编译期常量与整数拼接，无用户输入，可安全内联进 SQL（与 sumErrorCodes 风格一致）。
+// code 为十进制错误码字符串，或特殊值 "stream_error"。
+// 供 SumErrorDetailByIP（聚合）与 ListErrorDetailLogs（下钻）共用，保证两处口径完全一致。
+func buildErrorDetailCond(code string) (string, error) {
+	if code == "stream_error" {
+		return fmt.Sprintf("(type = %d AND other LIKE '%s')", LogTypeConsume, streamErrorOtherPattern), nil
+	}
+	codeInt, err := strconv.Atoi(code)
+	if err != nil {
+		return "", errors.New("invalid error code")
+	}
+	return fmt.Sprintf("(type = %d AND %s = %d)", LogTypeError, buildStatusCodeExtractExpr(), codeInt), nil
+}
+
 // SumErrorDetailByIP 按 IP 分组统计某错误码（或流异常）的错误数与该 IP 全部 type=2 成功数，
 // 按错误数降序取前 N。code 为十进制错误码字符串，或特殊值 "stream_error"。
 func SumErrorDetailByIP(code string, startTimestamp, endTimestamp int64,
 	modelName, username, tokenName string, channel int, group string) ([]ErrorDetailRow, error) {
-	// errCond 只由编译期常量与整数拼接，无用户输入，内联进 SQL（与 sumErrorCodes 风格一致）。
-	var errCond string
-	if code == "stream_error" {
-		errCond = fmt.Sprintf("(type = %d AND other LIKE '%s')", LogTypeConsume, streamErrorOtherPattern)
-	} else {
-		codeInt, err := strconv.Atoi(code)
-		if err != nil {
-			return nil, errors.New("invalid error code")
-		}
-		errCond = fmt.Sprintf("(type = %d AND %s = %d)", LogTypeError, buildStatusCodeExtractExpr(), codeInt)
+	errCond, err := buildErrorDetailCond(code)
+	if err != nil {
+		return nil, err
 	}
 	errExpr := fmt.Sprintf("COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0)", errCond)
 	successExpr := fmt.Sprintf("COALESCE(SUM(CASE WHEN type = %d THEN 1 ELSE 0 END), 0)", LogTypeConsume)
 
 	q := LOG_DB.Table("logs").
 		Select(fmt.Sprintf("ip, %s AS error_count, %s AS success_count", errExpr, successExpr))
-	q, err := applyStatScopeFilters(q, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
+	q, err = applyStatScopeFilters(q, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
 	if err != nil {
 		return nil, err
 	}
@@ -956,6 +964,52 @@ func SumErrorDetailByIP(code string, startTimestamp, endTimestamp int64,
 	q = q.Group("ip").Having(errExpr + " > 0").Order("error_count DESC").Limit(errorDetailTopN)
 	var rows []ErrorDetailRow
 	if err := q.Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// ErrorDetailLogRow 错误码明细下钻的一行（逐条错误日志的精简视图）。
+// 用于在弹窗内展开某 IP 后，按时间线呈现该 IP 在该错误码下的具体错误。
+type ErrorDetailLogRow struct {
+	Id         int    `json:"id"`
+	CreatedAt  int64  `json:"created_at"`
+	ModelName  string `json:"model_name"`
+	StatusCode int    `json:"status_code"` // 流异常无 status_code，返回 0
+	RequestId  string `json:"request_id"`
+	ChannelId  int    `json:"channel_id"`
+	TokenName  string `json:"token_name"`
+	Content    string `json:"content"` // 错误详情（logs.content 列）
+}
+
+// errorDetailLogsLimit 下钻单个 IP 最多返回的错误日志条数，防超大 IP 拖垮前端与查询。
+const errorDetailLogsLimit = 500
+
+// ListErrorDetailLogs 拉取某 IP 在某错误码（或流异常）下的逐条错误日志，按时间升序。
+// errCond 与 SumErrorDetailByIP 共用 buildErrorDetailCond，保证聚合数与下钻数口径一致。
+func ListErrorDetailLogs(code, ip string, startTimestamp, endTimestamp int64,
+	modelName, username, tokenName string, channel int, group string) ([]ErrorDetailLogRow, error) {
+	if ip == "" {
+		return nil, errors.New("missing ip")
+	}
+	errCond, err := buildErrorDetailCond(code)
+	if err != nil {
+		return nil, err
+	}
+	// status_code 提取表达式在流异常场景会返回 NULL，用 COALESCE 归零。
+	statusExpr := buildStatusCodeExtractExpr()
+	q := LOG_DB.Table("logs").
+		Select(fmt.Sprintf(
+			"id, created_at, model_name, COALESCE(%s, 0) AS status_code, request_id, channel_id, token_name, content",
+			statusExpr)).
+		Where("ip = ?", ip).
+		Where(errCond)
+	q, err = applyStatScopeFilters(q, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
+	if err != nil {
+		return nil, err
+	}
+	var rows []ErrorDetailLogRow
+	if err := q.Order("created_at ASC, id ASC").Limit(errorDetailLogsLimit).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	return rows, nil
