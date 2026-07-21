@@ -526,3 +526,48 @@ func GetLogsSelfErrorDetail(c *gin.Context) {
 	fillErrorDetailRegion(rows)
 	common.ApiSuccess(c, rows)
 }
+
+// GetLogsErrorDetailLogs 管理员维度：某 IP 在某错误码/流异常下的逐条错误日志（下钻）。
+func GetLogsErrorDetailLogs(c *gin.Context) {
+	code := c.Query("code")
+	ip := c.Query("ip")
+	if code == "" || ip == "" {
+		common.ApiErrorMsg(c, "缺少参数")
+		return
+	}
+	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
+	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
+	username := c.Query("username")
+	tokenName := c.Query("token_name")
+	modelName := c.Query("model_name")
+	channel, _ := strconv.Atoi(c.Query("channel"))
+	group := c.Query("group")
+	rows, err := model.ListErrorDetailLogs(code, ip, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, rows)
+}
+
+// GetLogsSelfErrorDetailLogs 普通用户维度：强制限定当前用户，忽略 username/channel 入参。
+func GetLogsSelfErrorDetailLogs(c *gin.Context) {
+	code := c.Query("code")
+	ip := c.Query("ip")
+	if code == "" || ip == "" {
+		common.ApiErrorMsg(c, "缺少参数")
+		return
+	}
+	username := c.GetString("username")
+	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
+	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
+	tokenName := c.Query("token_name")
+	modelName := c.Query("model_name")
+	group := c.Query("group")
+	rows, err := model.ListErrorDetailLogs(code, ip, startTimestamp, endTimestamp, modelName, username, tokenName, 0, group)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, rows)
+}

@@ -234,3 +234,70 @@ func TestSumErrorDetailByIP_EmptyIP(t *testing.T) {
 	assert.Equal(t, "", rows[0].Ip)
 	assert.Equal(t, 1, rows[0].ErrorCount)
 }
+
+// TestListErrorDetailLogs_ByStatusCode 下钻明细：只返回指定 IP + 指定错误码的 type5，按时间升序；
+// 且与 SumErrorDetailByIP 的 error_count 口径一致（同 IP 同码，下钻条数 == 聚合错误数）。
+func TestListErrorDetailLogs_ByStatusCode(t *testing.T) {
+	setupLogTestDB(t)
+	logs := []*Log{
+		{UserId: 1, Type: LogTypeError, Ip: "1.1.1.1", CreatedAt: 300, ModelName: "m", Other: buildStatusOther(t, 500), Content: "err-c"},
+		{UserId: 1, Type: LogTypeError, Ip: "1.1.1.1", CreatedAt: 100, ModelName: "m", Other: buildStatusOther(t, 500), Content: "err-a"},
+		{UserId: 1, Type: LogTypeError, Ip: "1.1.1.1", CreatedAt: 200, ModelName: "m", Other: buildStatusOther(t, 500), Content: "err-b"},
+		{UserId: 1, Type: LogTypeError, Ip: "1.1.1.1", CreatedAt: 150, ModelName: "m", Other: buildStatusOther(t, 503)}, // 别的码不返回
+		{UserId: 1, Type: LogTypeConsume, Ip: "1.1.1.1", CreatedAt: 120},                                               // 成功不返回
+		{UserId: 1, Type: LogTypeError, Ip: "2.2.2.2", CreatedAt: 110, ModelName: "m", Other: buildStatusOther(t, 500)}, // 别的 IP 不返回
+	}
+	for _, l := range logs {
+		require.NoError(t, createLog(l))
+	}
+
+	rows, err := ListErrorDetailLogs("500", "1.1.1.1", 0, 0, "", "", "", 0, "")
+	require.NoError(t, err)
+	require.Len(t, rows, 3, "只含 1.1.1.1 的 500 错误")
+	// 时间升序：100 -> 200 -> 300
+	assert.Equal(t, int64(100), rows[0].CreatedAt)
+	assert.Equal(t, int64(200), rows[1].CreatedAt)
+	assert.Equal(t, int64(300), rows[2].CreatedAt)
+	assert.Equal(t, "err-a", rows[0].Content, "content 列即错误详情")
+	assert.Equal(t, 500, rows[0].StatusCode)
+
+	// 口径一致：下钻条数 == 聚合 error_count。
+	agg, err := SumErrorDetailByIP("500", 0, 0, "", "", "", 0, "")
+	require.NoError(t, err)
+	var aggCount int
+	for _, r := range agg {
+		if r.Ip == "1.1.1.1" {
+			aggCount = r.ErrorCount
+		}
+	}
+	assert.Equal(t, aggCount, len(rows), "下钻条数与聚合错误数口径一致")
+}
+
+// TestListErrorDetailLogs_StreamError 流异常下钻：只返回该 IP 的 type2+stream_status=error，status_code 归 0。
+func TestListErrorDetailLogs_StreamError(t *testing.T) {
+	setupLogTestDB(t)
+	serr := common.MapToJsonStr(map[string]interface{}{"stream_status": map[string]interface{}{"status": "error"}})
+	logs := []*Log{
+		{UserId: 1, Type: LogTypeConsume, Ip: "1.1.1.1", CreatedAt: 100, IsStream: true, Other: serr, Content: "s-err"},
+		{UserId: 1, Type: LogTypeConsume, Ip: "1.1.1.1", CreatedAt: 120}, // 正常消费不返回
+		{UserId: 1, Type: LogTypeError, Ip: "1.1.1.1", CreatedAt: 130, Other: buildStatusOther(t, 500)}, // 非流异常不返回
+	}
+	for _, l := range logs {
+		require.NoError(t, createLog(l))
+	}
+	rows, err := ListErrorDetailLogs("stream_error", "1.1.1.1", 0, 0, "", "", "", 0, "")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, int64(100), rows[0].CreatedAt)
+	assert.Equal(t, 0, rows[0].StatusCode, "流异常无 status_code")
+	assert.Equal(t, "s-err", rows[0].Content)
+}
+
+// TestListErrorDetailLogs_Errors 参数校验：空 IP 与非法错误码返回错误。
+func TestListErrorDetailLogs_Errors(t *testing.T) {
+	setupLogTestDB(t)
+	_, err := ListErrorDetailLogs("500", "", 0, 0, "", "", "", 0, "")
+	require.Error(t, err, "空 IP 应报错")
+	_, err = ListErrorDetailLogs("not-a-code", "1.1.1.1", 0, 0, "", "", "", 0, "")
+	require.Error(t, err, "非法错误码应报错")
+}
