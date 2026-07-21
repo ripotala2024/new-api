@@ -19,19 +19,24 @@ For commercial licensing, please contact support@quantumnous.com
 
 import React, { useMemo } from 'react';
 import { Modal, Table, Empty, Spin, Typography } from '@douyinfe/semi-ui';
+import ErrorDetailLogs from './ErrorDetailLogs';
 
 const { Text } = Typography;
 
-// 错误码明细弹窗：展示某错误码（或流异常）按 IP 分组的错误数/成功数与 IP 归属地。
+// 错误码明细弹窗：展示某错误码（或流异常）按 IP 分组的错误数/成功数与 IP 归属地，
+// 点击某行 IP 可行内展开该 IP 在此错误码下的逐条错误日志（含时间分布图）。
 const ErrorDetailModal = ({
   showErrorDetailModal,
   setShowErrorDetailModal,
   errorDetailCode,
   errorDetailRows,
   errorDetailLoading,
+  errorDetailLogsMap,
+  loadErrorDetailLogs,
   t,
 }) => {
   const rows = Array.isArray(errorDetailRows) ? errorDetailRows : [];
+  const logsMap = errorDetailLogsMap || {};
 
   const codeLabel =
     errorDetailCode === 'stream_error' ? t('流异常') : errorDetailCode;
@@ -126,6 +131,23 @@ const ErrorDetailModal = ({
             pagination={false}
             size='small'
             sticky
+            expandRowByClick
+            expandedRowRender={(record) => (
+              <ErrorDetailLogs
+                state={logsMap[record.ip]}
+                t={t}
+              />
+            )}
+            onExpand={(expanded, record) => {
+              if (
+                expanded &&
+                record.ip &&
+                !logsMap[record.ip] &&
+                typeof loadErrorDetailLogs === 'function'
+              ) {
+                loadErrorDetailLogs(record.ip);
+              }
+            }}
           />
         )}
       </div>
