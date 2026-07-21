@@ -224,6 +224,8 @@ export const useLogsData = () => {
   const [errorDetailCode, setErrorDetailCode] = useState(null);
   const [errorDetailRows, setErrorDetailRows] = useState([]);
   const [errorDetailLoading, setErrorDetailLoading] = useState(false);
+  // 下钻：按 IP 缓存该 IP 在当前错误码下的逐条错误日志。{ [ip]: { loading, rows, error } }
+  const [errorDetailLogsMap, setErrorDetailLogsMap] = useState({});
 
   // Initialize default column visibility
   const initDefaultColumns = () => {
@@ -358,6 +360,7 @@ export const useLogsData = () => {
   const openErrorDetailModal = async (code) => {
     setErrorDetailCode(code);
     setErrorDetailRows([]);
+    setErrorDetailLogsMap({}); // 切换错误码时清空上一个错误码残留的下钻数据
     setShowErrorDetailModal(true);
     setErrorDetailLoading(true);
     try {
@@ -391,6 +394,56 @@ export const useLogsData = () => {
       showError(e.message);
     } finally {
       setErrorDetailLoading(false);
+    }
+  };
+
+  // 下钻：加载某 IP 在当前错误码下的逐条错误日志（行内展开时懒加载，已加载则跳过）。
+  const loadErrorDetailLogs = async (ip) => {
+    if (!ip || !errorDetailCode) return;
+    setErrorDetailLogsMap((m) => ({
+      ...m,
+      [ip]: { ...(m[ip] || {}), loading: true },
+    }));
+    try {
+      const {
+        username,
+        token_name,
+        model_name,
+        start_timestamp,
+        end_timestamp,
+        channel,
+        group,
+      } = getFormValues();
+      const localStart = Date.parse(start_timestamp) / 1000;
+      const localEnd = Date.parse(end_timestamp) / 1000;
+      const base = isAdminUser
+        ? '/api/log/stat/error_detail/logs'
+        : '/api/log/self/stat/error_detail/logs';
+      let url = `${base}?code=${encodeURIComponent(errorDetailCode)}&ip=${encodeURIComponent(ip)}&token_name=${token_name}&model_name=${model_name}&start_timestamp=${localStart}&end_timestamp=${localEnd}&group=${group}`;
+      if (isAdminUser) {
+        url += `&username=${username}&channel=${channel}`;
+      }
+      url = encodeURI(url);
+      const res = await API.get(url);
+      const { success, message, data } = res.data;
+      if (success) {
+        setErrorDetailLogsMap((m) => ({
+          ...m,
+          [ip]: { loading: false, rows: Array.isArray(data) ? data : [] },
+        }));
+      } else {
+        showError(message);
+        setErrorDetailLogsMap((m) => ({
+          ...m,
+          [ip]: { loading: false, rows: [], error: message },
+        }));
+      }
+    } catch (e) {
+      showError(e.message);
+      setErrorDetailLogsMap((m) => ({
+        ...m,
+        [ip]: { loading: false, rows: [], error: e.message },
+      }));
     }
   };
 
@@ -1017,6 +1070,7 @@ export const useLogsData = () => {
     errorDetailCode,
     errorDetailRows,
     errorDetailLoading,
+    errorDetailLogsMap,
 
     // Functions
     loadLogs,
@@ -1030,6 +1084,7 @@ export const useLogsData = () => {
     setLogType,
     openParamOverrideModal,
     openErrorDetailModal,
+    loadErrorDetailLogs,
     exportLoading,
     onExportCSV: handleExportCSV,
 
