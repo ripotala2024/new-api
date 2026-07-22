@@ -50,6 +50,11 @@ var rpaAdapters = map[string]rpaAdapter{
 	// OpenCrow：/api/agent/overview 一次返回 balance（$）、last_7d_cost（近7天）、daily_cost_7d（逐日）。
 	// 今日=daily_cost_7d 末条 cost。本月/累计该接口不提供，省略。鉴权头 Authorization: Bearer localStorage.token。
 	"opencrow": {Name: "opencrow", Extract: `(async()=>{try{const tk=localStorage.getItem('token');if(!tk)return JSON.stringify({ok:false,err:'no-token'});const H={'Authorization':'Bearer '+tk};const r=await fetch('/api/agent/overview',{headers:H,credentials:'include'});const j=await r.json();const d=j.data||j;const num=x=>x==null?null:parseFloat(x);const value=num(d.balance);if(value==null)return JSON.stringify({ok:false,err:'no-balance'});const week=num(d.last_7d_cost);let today=null;if(Array.isArray(d.daily_cost_7d)&&d.daily_cost_7d.length){today=num(d.daily_cost_7d[d.daily_cost_7d.length-1].cost);}return JSON.stringify({ok:true,value,today,week,raw:'opencrow-api'});}catch(e){return JSON.stringify({ok:false,err:String(e)})}})()`},
+
+	// BigModel（智谱）：/api/biz/account/query-customer-account-report 一次返回 availableBalance（¥可用余额）、
+	// totalSpendAmount（累计消费）。鉴权头 Authorization: Bearer cookie[bigmodel_token_production]（页面同源 token）。
+	// 今日/本月/近7天：todaySpendAmount 常为 null，monthlyBill/统计图接口返回 500，均不可用，故省略。
+	"bigmodel": {Name: "bigmodel", Extract: `(async()=>{try{const ck=Object.fromEntries(document.cookie.split(';').map(c=>c.trim().split('=')).map(p=>[p[0],p.slice(1).join('=')]));const tk=ck['bigmodel_token_production'];if(!tk)return JSON.stringify({ok:false,err:'no-token'});const r=await fetch('https://www.bigmodel.cn/api/biz/account/query-customer-account-report',{headers:{'Authorization':'Bearer '+tk},credentials:'include'});const j=await r.json();if(!j||j.success!==true||!j.data)return JSON.stringify({ok:false,err:'api-fail'});const d=j.data;const num=x=>x==null?null:parseFloat(x);let value=num(d.availableBalance);if(value==null)value=num(d.balance);if(value==null)return JSON.stringify({ok:false,err:'no-balance'});const total=num(d.totalSpendAmount);const today=num(d.todaySpendAmount);return JSON.stringify({ok:true,value,today,total,raw:'bigmodel-api'});}catch(e){return JSON.stringify({ok:false,err:String(e)})}})()`},
 }
 
 // rpaAdapterNames 返回全部内置适配器名（供前端下拉/校验）。
