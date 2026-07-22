@@ -3,6 +3,7 @@ package datasource
 import (
 	"bytes"
 	"encoding/json"
+	"html"
 	"io"
 	"log/slog"
 	"net"
@@ -125,6 +126,18 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 		injectPrefix = pubPrefix + slot + "/"
 	}
 
+	// baseHref 处理「上游 SPA 部署在子路径 + 相对资源引用」场景（如国产号池
+	// http://IP:PORT/admin，Vite base:'./' 产物用 ./assets/x.js 且无 <base>）。
+	// 浏览器地址栏是 {pubPrefix}（不含子路径段），相对资源会解析成 {pubPrefix}assets/x
+	// 丢掉子路径段，反代拼上游根 /assets/x → 404。注入 <base href="{pubPrefix}{sub}/">
+	// 把相对基准修正回子路径目录，令 ./assets/x → {pubPrefix}{sub}/assets/x → 上游
+	// /{sub}/assets/x。是站点级常量（与 tail 无关，深层 HTML 页同基准）；根部署
+	// （sub 为空）不注入，零回归。<base> 只影响相对 URL，与绝对路径改写正交。
+	baseHref := ""
+	if sub := strings.Trim(target.Path, "/"); sub != "" {
+		baseHref = pubPrefix + sub + "/"
+	}
+
 	// 种「最近代理站点」cookie：SPA 客户端导航后 Referer 变裸路径，ServeRootNext
 	// 靠它兜底关联站点。会话级、HttpOnly、SameSite=Lax（同站 iframe 内请求会携带）。
 	http.SetCookie(w, &http.Cookie{
@@ -157,7 +170,7 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 			rewriteSetCookie(resp, id, pubPrefix)
 			rewriteLocation(resp, target, pubPrefix)
 			rewriteLinkHeader(resp, pubPrefix)
-			rewriteHTML(resp, pubPrefix, injectPrefix, cookiePrefixFor(id), target.Host)
+			rewriteHTML(resp, pubPrefix, injectPrefix, cookiePrefixFor(id), target.Host, baseHref)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, e error) {
@@ -364,7 +377,9 @@ var htmlAttrAbsPathRe = regexp.MustCompile(`(?i)(\b(?:src|href|action)\s*=\s*)([
 // status），同 origin 共享会导致切站互相覆盖。注入脚本据此给 Storage 读写加站点前缀隔离。
 // upstreamHost 是被代理站点的上游 host（含端口）：供注入脚本 fix 改写站点前端硬编码的
 // 上游绝对 URL（如 http://47.253.69.71:30817/v0/..），避免 https 外壳下混合内容拦截。
-func rewriteHTML(resp *http.Response, pubPrefix, injectPrefix, storageNS, upstreamHost string) {
+// baseHref 非空时（上游 SPA 部署在子路径）在 <head> 最前注入 <base href="baseHref">，
+// 修正相对资源解析基准；为空（根部署）时不注入，保持既有行为。
+func rewriteHTML(resp *http.Response, pubPrefix, injectPrefix, storageNS, upstreamHost, baseHref string) {
 	ct := resp.Header.Get("Content-Type")
 	if !strings.Contains(strings.ToLower(ct), "text/html") {
 		return
@@ -401,8 +416,12 @@ func rewriteHTML(resp *http.Response, pubPrefix, injectPrefix, storageNS, upstre
 
 	// 2) 注入运行时 patch 脚本到 <head> 最前（早于 defer 脚本执行）。
 	//    注入前缀用 injectPrefix（坑位路径含坑位号），使号池裸 /api/admin 打到本坑位。
+	//    baseHref 非空时把 <base> 置于脚本之前、head 最前，令后续相对资源以子路径为基准解析。
 	injPrefix := strings.TrimRight(injectPrefix, "/") + "/"
 	inject := runtimePatchScript(injPrefix, storageNS, upstreamHost)
+	if baseHref != "" {
+		inject = `<base href="` + html.EscapeString(baseHref) + `">` + inject
+	}
 	lower := strings.ToLower(body)
 	switch {
 	case strings.Contains(lower, "<head>"):

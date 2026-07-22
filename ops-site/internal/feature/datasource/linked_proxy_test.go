@@ -592,6 +592,83 @@ func TestProxy_InjectsUpstreamHost(t *testing.T) {
 		"fix 应含指向上游 host 的绝对 URL 改写分支")
 }
 
+// newSubPathProxyMux 构造代理 mux，站点 URL 为 upstreamURL+subPath（子路径部署场景）。
+// 与 newProxyMux 的区别：显式带子路径入口（如 /admin），复现 Vite base:'./' 相对资源站点。
+func newSubPathProxyMux(t *testing.T, store *datasourcestore.Store, upstreamURL, subPath string) (*http.ServeMux, int64) {
+	t.Helper()
+	id, err := store.CreateLinked(datasourcestore.LinkedSite{Name: "sub", URL: upstreamURL + subPath, Sort: 1})
+	require.NoError(t, err)
+	ph := newLinkedProxyHandler(store, nil)
+	mux := http.NewServeMux()
+	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodHead} {
+		mux.HandleFunc(m+" "+proxyMountPrefix+"{id}/{path...}", ph.Serve)
+	}
+	return mux, id
+}
+
+// TestProxy_SubPathSPA_InjectsBaseHref 复现「上游 SPA 部署在子路径 + Vite base:'./'
+// 相对资源引用」缺陷（国产号池 http://IP:PORT/admin，HTML 用 ./assets/x.js、无 <base>）。
+//
+// 数据流断点：入口页 /proxy/{id}/（tail="") → 上游 /admin/ 返回 HTML；HTML 里 ./assets/x
+// 被浏览器按当前页 /proxy/{id}/ 解析 → /proxy/{id}/assets/x（丢了 /admin 段）→ 反代拼上游
+// 根 /assets/x → 404。修复：入口 HTML 注入 <base href="{pubPrefix}{subPath}/">，使相对
+// 资源解析回 /proxy/{id}/admin/assets/x → 反代拼上游 /admin/assets/x。
+//
+// 断言注入的 base href 含子路径段，且资源能经代理正确回源到子路径。
+func TestProxy_SubPathSPA_InjectsBaseHref(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/admin", "/admin/":
+			w.Header().Set("Content-Type", "text/html")
+			// Vite base:'./' 产物：相对资源、无 <base>。
+			_, _ = io.WriteString(w, `<html><head><title>号池</title><script src="./assets/index.js"></script><link rel="stylesheet" href="./assets/index.css"></head><body>domestic</body></html>`)
+		case "/admin/assets/index.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = io.WriteString(w, `console.log("ok")`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	mux, id := newSubPathProxyMux(t, store, upstream.URL, "/admin")
+	prefix := proxyMountPrefix + strconv.FormatInt(id, 10) + "/"
+
+	// 1) 入口页应注入 <base href="{prefix}admin/">，令相对资源解析带上子路径段。
+	resp := proxyGet(t, mux, id, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	body, _ := io.ReadAll(resp.Body)
+	s := string(body)
+	assert.Contains(t, s, "domestic")
+	assert.Contains(t, s, `<base href="`+prefix+`admin/">`,
+		"子路径站点入口页应注入含子路径段的 <base>，否则相对资源丢失子路径段而 404")
+
+	// 2) 模拟浏览器据 <base> 解析后发出的资源请求 → 反代应拼回上游 /admin/assets/index.js。
+	resp2 := proxyGet(t, mux, id, "admin/assets/index.js")
+	require.Equal(t, http.StatusOK, resp2.StatusCode,
+		"经 base 解析后的资源请求应能回源到上游子路径")
+	b2, _ := io.ReadAll(resp2.Body)
+	assert.Contains(t, string(b2), "ok")
+}
+
+// TestProxy_RootSPA_NoBaseHref 保证根部署站点（无子路径）不注入 <base>，零回归。
+func TestProxy_RootSPA_NoBaseHref(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<html><head></head><body>root</body></html>`)
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, upstream.URL) // 无子路径
+	resp := proxyGet(t, mux, id, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	body, _ := io.ReadAll(resp.Body)
+	assert.NotContains(t, string(body), "<base ",
+		"根部署站点不应注入 <base>，保持既有行为")
+}
+
 // TestRuntimePatchScript_UpstreamHostForm 直接单测注入脚本生成：给定上游 host 与代理前缀，
 // 校验脚本文本包含关键常量与第四形态改写逻辑；上游 host 为空时该分支的常量为空串（不改写）。
 func TestRuntimePatchScript_UpstreamHostForm(t *testing.T) {
