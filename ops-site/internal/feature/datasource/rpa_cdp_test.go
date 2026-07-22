@@ -67,3 +67,45 @@ func TestNormalizeTabURL(t *testing.T) {
 		}
 	}
 }
+
+// TestTabIDFromWSURL 验证从 CDP ws 调试地址末段取标签 id：openRPATab 关闭/复查临时
+// 标签依赖它准确提取 id，取错会关错标签或找不到自己新建的标签。
+func TestTabIDFromWSURL(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"ws://127.0.0.1:9222/devtools/page/ABC123", "ABC123"},
+		{"ws://browser-rpa:9222/devtools/page/7646B1750A629EA9", "7646B1750A629EA9"},
+		{"", ""},
+		{"noslash", ""},
+		{"ws://host/devtools/page/", ""},
+	}
+	for _, c := range cases {
+		if got := tabIDFromWSURL(c.in); got != c.want {
+			t.Errorf("tabIDFromWSURL(%q) = %q, 期望 %q", c.in, got, c.want)
+		}
+	}
+}
+
+// TestIsLoginURL 验证登录页识别：openRPATab 自动开页后若落在登录页即判定会话过期，
+// 误判会导致把正常余额页当成需重登（漏报）或反之（堆积登录标签）。
+func TestIsLoginURL(t *testing.T) {
+	cases := []struct {
+		in   string
+		want bool
+	}{
+		{"https://onebool.com/login", true},
+		{"https://x.com/signin", true},
+		{"https://x.com/sign-in?next=/app", true},
+		{"https://x.com/auth/callback", true},
+		{"https://x.com/AUTH", true}, // 大小写不敏感
+		{"https://app.cloubic.com/billing", false},
+		{"https://opencrow.ai/console/wallet", false},
+		{"https://www.bigmodel.cn/finance-center/finance/overview", false},
+	}
+	for _, c := range cases {
+		if got := isLoginURL(c.in); got != c.want {
+			t.Errorf("isLoginURL(%q) = %v, 期望 %v", c.in, got, c.want)
+		}
+	}
+}
