@@ -94,6 +94,8 @@
   font-size: 12px; color: #ca8a04; background: #fef9c3; border-radius: 6px;
   padding: 6px 10px; margin-bottom: 10px;
 }
+.ops-trace-warn-head { font-weight: 700; margin-bottom: 4px; }
+.ops-trace-warn-item { word-break: break-all; line-height: 1.5; }
 .ops-trace { position: relative; padding-left: 4px; }
 .ops-trace-node { position: relative; padding: 0 0 16px 22px; }
 .ops-trace-node:last-child { padding-bottom: 0; }
@@ -129,6 +131,19 @@
   white-space: pre-wrap; max-height: 160px; overflow: auto;
 }
 .ops-trace-flow { margin-top: 6px; font-size: 12px; color: var(--fg-muted); }
+/* 子级节点（主站接收，挂在发起节点下）：整体缩进，连线与圆点同步右移 */
+.ops-trace-node.is-sub { padding-left: 46px; }
+.ops-trace-node.is-sub::before { left: 29px; }
+.ops-trace-node.is-sub .ops-trace-dot { left: 24px; width: 9px; height: 9px; top: 6px; }
+.ops-trace-node.is-sub .ops-trace-content { background: var(--bg, #fff); }
+/* 主站节点圆点用蓝色区分接收侧 */
+.ops-trace-node.is-sub:not(.is-err) .ops-trace-dot { background: #3b82f6; }
+/* 未获取占位：低饱和、虚线框，明确是“没拿到”而非报错 */
+.ops-trace-node.is-missing .ops-trace-dot { background: #cbd5e1; }
+.ops-trace-node.is-missing .ops-trace-content {
+  border-style: dashed; border-color: var(--border); background: transparent;
+}
+.ops-trace-missing { font-size: 12px; color: var(--fg-faint); }
 /* KV 徽标：flag 类布尔/枚举字段 */
 .ops-kv-tag {
   display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 6px;
@@ -1130,8 +1145,13 @@ function renderTrace(res, curRow) {
   const errs = (res && res.errors) || [];
   let warn = '';
   if (errs.length) {
-    const names = errs.map(e => esc(e.station_id || '?')).join('、');
-    warn = `<div class="ops-trace-warn">部分主站查询失败：${names}（不影响已命中节点）</div>`;
+    // 每条显示「站点名：失败原因」，站点名优先取 station_name，回退 station_id。
+    const lines = errs.map(e => {
+      const who = esc(e.station_name || e.station_id || '?');
+      const why = e.message ? esc(e.message) : '未知原因';
+      return `<div class="ops-trace-warn-item">· ${who}：${why}</div>`;
+    }).join('');
+    warn = `<div class="ops-trace-warn"><div class="ops-trace-warn-head">部分主站查询失败（不影响已命中节点）</div>${lines}</div>`;
   }
   if (!nodes.length) {
     return warn + `<div class="ops-detail-empty">未查到关联日志。可能日志已清理，或上游请求 ID 对应的主站未在站点管理中标记为「主站」。</div>`;
@@ -1140,17 +1160,28 @@ function renderTrace(res, curRow) {
   return warn + `<div class="ops-trace">${items}</div>`;
 }
 
-// renderTraceNode：单个时间线节点。
+// renderTraceNode：单个时间线节点。depth=1 的主站节点缩进挂在其发起节点下。
 function renderTraceNode(n) {
+  // 占位节点：上游日志未获取，友好提示,不当错误。
+  if (n.kind === 'missing') {
+    return `<div class="ops-trace-node is-sub is-missing">
+      <div class="ops-trace-dot"></div>
+      <div class="ops-trace-content">
+        <div class="ops-trace-missing">↳ ${esc(n.note || '上游日志未获取')}</div>
+      </div>
+    </div>`;
+  }
+  const isMain = n.kind === 'main' || n.source === 'main';
   const isErr = n.type === 5 || isTraceNodeError(n);
   const cls = ['ops-trace-node'];
+  if (isMain) cls.push('is-sub');       // 主站节点缩进为子级
   if (isErr) cls.push('is-err');
   if (n.is_current) cls.push('is-current');
   const po = n.parsed_other || {};
-  // 来源标签：本站 vs 主站（跨站命中）。
-  const srcTag = n.source === 'main'
+  // 来源标签：本站(发起) vs 主站(接收,跨站命中)。
+  const srcTag = isMain
     ? `<span class="ops-badge ops-badge-blue" title="按上游请求 ID 在主站命中">主站 ${esc(n.station_name || n.station_id || '')}</span>`
-    : `<span class="ops-badge ops-badge-gray">本站</span>`;
+    : `<span class="ops-badge ops-badge-gray">本站 发起</span>`;
   const typeTag = `<span class="ops-trace-type t${n.type}">${esc(n.type_name || '未知')}</span>`;
   const ch = n.channel_name || (n.channel_id ? ('#' + n.channel_id) : '');
   const chTag = ch ? `<span class="ops-trace-ch">渠道 ${esc(String(ch))}</span>` : '';
@@ -1167,7 +1198,7 @@ function renderTraceNode(n) {
     const content = n.content ? `<div class="ops-trace-errmsg">${esc(n.content)}</div>` : '';
     errDetail = meta + content;
   }
-  // 降级路径：admin_info.use_channel（如 [101,102,103]）。仅当前站错误节点常有。
+  // 降级路径：admin_info.use_channel（如 [101,102,103]）。仅错误节点常有。
   let flow = '';
   const ai = po.admin_info;
   if (ai && Array.isArray(ai.use_channel) && ai.use_channel.length > 1) {

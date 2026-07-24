@@ -53,17 +53,36 @@ type QueryResult struct {
 	PageSize int       `json:"page_size"`
 }
 
-// TraceNode 是请求链路时间线上的一个节点（对应一条日志）。
-// Source 标记该节点来自哪一环：local=当前站按 request_id 命中；main=主站按上游请求 ID 命中。
+// 链路节点种类。用于前端区分渲染样式与占位。
+const (
+	TraceKindLocal   = "local"   // 业务站（发起侧）日志，链路骨架
+	TraceKindMain    = "main"    // 主站（接收侧）日志，挂在对应发起节点下
+	TraceKindMissing = "missing" // 上游日志未获取的友好占位（查不到/超时/主站未标记）
+)
+
+// TraceNode 是请求链路时间线上的一个节点。
+//
+// 流向语义（不靠时间戳，靠 upstream_request_id 关联重建）：
+//   - Depth=0 的 local 节点构成骨架，按业务站发起顺序排列（一次重试一条）。
+//   - Depth=1 的 main 节点挂在「upstream_request_id 等于自己所属分组」的那条 local 节点之后，
+//     表示该次发起打到主站后主站内部的渠道降级链（渠道1→2→3…）。
+//   - Kind=missing 是占位：该次发起对应的上游日志未取到，友好提示而非报错。
 type TraceNode struct {
 	LogView
-	StationID   string `json:"station_id"`   // 命中该日志的站点 id
+	StationID   string `json:"station_id"`   // 命中该日志的站点 id（占位节点为空）
 	StationName string `json:"station_name"` // 站点展示名
-	Source      string `json:"source"`       // "local" | "main"
+	Source      string `json:"source"`       // 兼容旧字段，等同 Kind 的 local/main
+	Kind        string `json:"kind"`         // local | main | missing
+	Depth       int    `json:"depth"`        // 0=骨架发起节点；1=挂载的上游节点
 	IsCurrent   bool   `json:"is_current"`   // 是否为用户点开的那一条
+	// GroupUpstreamID：该节点所属的上游分组键（=业务站那次发起的 upstream_request_id）。
+	// 骨架 local 节点填自己的 upstream_request_id；挂载的 main / 占位节点填所属分组的 id。
+	GroupUpstreamID string `json:"group_upstream_id,omitempty"`
+	// Note：占位或提示文案（Kind=missing 时说明为何未取到）。
+	Note string `json:"note,omitempty"`
 }
 
-// TraceResult 是 /api/trace 的响应体：按 created_at 升序排好的链路节点 + 各站查询错误。
+// TraceResult 是 /api/trace 的响应体：已按流向重建好顺序的链路节点 + 各站查询错误。
 // Errors 记录哪些主站查询失败（不影响已命中的节点展示），前端可提示“部分主站不可达”。
 type TraceResult struct {
 	Nodes  []TraceNode  `json:"nodes"`
@@ -72,7 +91,8 @@ type TraceResult struct {
 
 // TraceError 是单个站点在链路查询中的失败记录。
 type TraceError struct {
-	StationID string `json:"station_id"`
-	Source    string `json:"source"`
-	Message   string `json:"message"`
+	StationID   string `json:"station_id"`
+	StationName string `json:"station_name"`
+	Source      string `json:"source"`
+	Message     string `json:"message"`
 }
