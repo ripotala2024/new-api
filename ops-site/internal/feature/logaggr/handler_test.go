@@ -3,6 +3,7 @@ package logaggr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ type fakeUp struct {
 	gotPage       int
 	gotPageSize   int
 	rows          []upstream.LogRow
+	byReqID       map[string][]upstream.LogRow // 按 RequestID 返回不同结果（链路追踪用）
 	total         int64
 	err           error
 	stat          upstream.LogStatData
@@ -29,6 +31,9 @@ func (f *fakeUp) LogList(_ context.Context, flt upstream.LogFilter, page, pageSi
 	f.gotFilter, f.gotPage, f.gotPageSize = flt, page, pageSize
 	if f.err != nil {
 		return nil, 0, f.err
+	}
+	if f.byReqID != nil {
+		return f.byReqID[flt.RequestID], int64(len(f.byReqID[flt.RequestID])), nil
 	}
 	return f.rows, f.total, nil
 }
@@ -264,68 +269,142 @@ func TestInvalidStationReturns502NotPanic(t *testing.T) {
 }
 
 func TestTrace(t *testing.T) {
-	// 验证 /api/trace 正确合并本站+主站日志、去重、排序、标记当前条。
-	localUp := &fakeUp{
-		rows: []upstream.LogRow{
-			{ID: 10, Type: 5, CreatedAt: 300, RequestID: "req1", Content: "本站错误"},
-			{ID: 20, Type: 2, CreatedAt: 400, RequestID: "req1", Content: "本站成功"},
+	// 刁钻场景：业务站同一 request_id 重试 2 次，每次打到主站是不同的 upstream_request_id(M1/M2)，
+	// 主站每次内部对渠道 1→2→3 降级。验证以本站重试为骨架、主站降级组缩进挂其下的嵌套流向。
+	localUp := &fakeUp{rows: []upstream.LogRow{
+		{ID: 10, Type: 5, CreatedAt: 100, RequestID: "A", UpstreamRequestID: "M1", Content: "重试1"},
+		{ID: 20, Type: 5, CreatedAt: 100, RequestID: "A", UpstreamRequestID: "M2", Content: "重试2"},
+	}}
+	// 主站按 RequestID 返回不同降级组：M1 三条、M2 三条。
+	mainUp := &fakeUp{byReqID: map[string][]upstream.LogRow{
+		"M1": {
+			{ID: 1, Type: 5, CreatedAt: 100, ChannelID: 1, Content: "M1渠道1"},
+			{ID: 2, Type: 5, CreatedAt: 100, ChannelID: 2, Content: "M1渠道2"},
+			{ID: 3, Type: 5, CreatedAt: 100, ChannelID: 3, Content: "M1渠道3"},
 		},
-	}
-	main1Up := &fakeUp{
-		rows: []upstream.LogRow{
-			{ID: 1, Type: 5, CreatedAt: 100, UpstreamRequestID: "up1", Content: "主站1失败"},
-			{ID: 2, Type: 2, CreatedAt: 200, UpstreamRequestID: "up1", Content: "主站1成功"},
+		"M2": {
+			{ID: 1, Type: 5, CreatedAt: 100, ChannelID: 1, Content: "M2渠道1"},
+			{ID: 2, Type: 5, CreatedAt: 100, ChannelID: 2, Content: "M2渠道2"},
+			{ID: 3, Type: 5, CreatedAt: 100, ChannelID: 3, Content: "M2渠道3"},
 		},
-	}
-	main2Up := &fakeUp{
-		rows: []upstream.LogRow{
-			{ID: 3, Type: 5, CreatedAt: 150, UpstreamRequestID: "up1", Content: "主站2失败"},
-		},
-	}
-	upMap := map[string]upstream.Upstream{"local": localUp, "m1": main1Up, "m2": main2Up}
-	h := &Handler{
-		upstream: func(id string) (upstream.Upstream, error) { return upMap[id], nil },
-		stations: func() []stationInfo { return []stationInfo{{ID: "m1", Name: "主1"}, {ID: "m2", Name: "主2"}} },
-	}
-	req := httptest.NewRequest(http.MethodGet, "/f/logaggr/api/trace?station=local&request_id=req1&upstream_request_id=up1&id=20", nil)
+	}}
+	upMap := map[string]upstream.Upstream{"local": localUp, "m1": mainUp}
+	h := New(func(id string) upstream.Upstream { return upMap[id] })
+	h.WithMainStations(func() []StationInfo { return []StationInfo{{ID: "m1", Name: "主1"}} })
+
+	// 点开的是重试2(id=20)。
+	req := httptest.NewRequest(http.MethodGet, "/f/logaggr/api/trace?station=local&request_id=A&upstream_request_id=M2&id=20", nil)
 	rec := httptest.NewRecorder()
 	h.Trace(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code=%d want 200, body=%s", rec.Code, rec.Body.String())
 	}
-	var resp traceResponse
+	var resp TraceResult
 	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
 		t.Fatalf("json decode: %v", err)
 	}
-	// 应得 5 条(主站1两条 + 主站2一条 + 本站两条),按 created_at 升序。
-	if len(resp.Nodes) != 5 {
-		t.Fatalf("nodes=%d want 5", len(resp.Nodes))
+	// 期望流向(8 条)：重试1 → M1渠道1/2/3 → 重试2 → M2渠道1/2/3。
+	if len(resp.Nodes) != 8 {
+		t.Fatalf("nodes=%d want 8", len(resp.Nodes))
 	}
-	// 顺序:主站1失败(100) → 主站2失败(150) → 主站1成功(200) → 本站错误(300) → 本站成功(400)。
-	ids := []int64{1, 3, 2, 10, 20}
-	for i, want := range ids {
-		if resp.Nodes[i].ID != want {
-			t.Errorf("nodes[%d].id=%d want %d", i, resp.Nodes[i].ID, want)
+	type want struct {
+		kind  string
+		depth int
+		body  string
+	}
+	wants := []want{
+		{TraceKindLocal, 0, "重试1"},
+		{TraceKindMain, 1, "M1渠道1"},
+		{TraceKindMain, 1, "M1渠道2"},
+		{TraceKindMain, 1, "M1渠道3"},
+		{TraceKindLocal, 0, "重试2"},
+		{TraceKindMain, 1, "M2渠道1"},
+		{TraceKindMain, 1, "M2渠道2"},
+		{TraceKindMain, 1, "M2渠道3"},
+	}
+	for i, wv := range wants {
+		n := resp.Nodes[i]
+		if n.Kind != wv.kind || n.Depth != wv.depth || n.Content != wv.body {
+			t.Errorf("nodes[%d]=(kind=%s,depth=%d,body=%q) want (%s,%d,%q)",
+				i, n.Kind, n.Depth, n.Content, wv.kind, wv.depth, wv.body)
 		}
 	}
-	// 本站成功(id=20)是当前条,应标 is_current=true。
+	// 骨架发起节点应关联各自的 upstream_request_id。
+	if resp.Nodes[0].UpstreamRequestID != "M1" || resp.Nodes[4].UpstreamRequestID != "M2" {
+		t.Errorf("发起节点上游 id 关联错误: %q / %q", resp.Nodes[0].UpstreamRequestID, resp.Nodes[4].UpstreamRequestID)
+	}
+	// 主站组应挂在正确分组下。
+	if resp.Nodes[1].GroupUpstreamID != "M1" || resp.Nodes[5].GroupUpstreamID != "M2" {
+		t.Errorf("主站组分组键错误: %q / %q", resp.Nodes[1].GroupUpstreamID, resp.Nodes[5].GroupUpstreamID)
+	}
+	// 点开的重试2(id=20)标当前，其余不标。
 	if !resp.Nodes[4].IsCurrent {
-		t.Errorf("nodes[4](id=20) 应标 is_current=true")
+		t.Errorf("nodes[4](重试2) 应标 is_current")
 	}
-	for i := 0; i < 4; i++ {
-		if resp.Nodes[i].IsCurrent {
-			t.Errorf("nodes[%d](id=%d) 不应标 is_current", i, resp.Nodes[i].ID)
-		}
+	if resp.Nodes[0].IsCurrent {
+		t.Errorf("nodes[0](重试1) 不应标 is_current")
 	}
-	// source 字段:本站两条="local",主站="main"。
-	for i := 0; i < 3; i++ {
-		if resp.Nodes[i].Source != "main" {
-			t.Errorf("nodes[%d].source=%s want main", i, resp.Nodes[i].Source)
-		}
+}
+
+func TestTrace_MissingUpstreamPlaceholder(t *testing.T) {
+	// 上游日志取不到时应友好占位（Kind=missing），而非报错或丢失该次重试的流向。
+	localUp := &fakeUp{rows: []upstream.LogRow{
+		{ID: 10, Type: 5, CreatedAt: 100, RequestID: "A", UpstreamRequestID: "M1", Content: "重试1"},
+	}}
+	// 主站查 M1 返回空（已清理/未命中）。
+	mainUp := &fakeUp{byReqID: map[string][]upstream.LogRow{}}
+	upMap := map[string]upstream.Upstream{"local": localUp, "m1": mainUp}
+	h := New(func(id string) upstream.Upstream { return upMap[id] })
+	h.WithMainStations(func() []StationInfo { return []StationInfo{{ID: "m1", Name: "主1"}} })
+
+	req := httptest.NewRequest(http.MethodGet, "/f/logaggr/api/trace?station=local&request_id=A&upstream_request_id=M1&id=10", nil)
+	rec := httptest.NewRecorder()
+	h.Trace(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d want 200", rec.Code)
 	}
-	for i := 3; i < 5; i++ {
-		if resp.Nodes[i].Source != "local" {
-			t.Errorf("nodes[%d].source=%s want local", i, resp.Nodes[i].Source)
-		}
+	var resp TraceResult
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("json decode: %v", err)
+	}
+	// 期望：重试1(local) + 占位(missing)。
+	if len(resp.Nodes) != 2 {
+		t.Fatalf("nodes=%d want 2", len(resp.Nodes))
+	}
+	if resp.Nodes[0].Kind != TraceKindLocal {
+		t.Errorf("nodes[0].kind=%s want local", resp.Nodes[0].Kind)
+	}
+	if resp.Nodes[1].Kind != TraceKindMissing || resp.Nodes[1].Note == "" {
+		t.Errorf("nodes[1] 应为带提示的 missing 占位, got kind=%s note=%q", resp.Nodes[1].Kind, resp.Nodes[1].Note)
+	}
+	// 查询成功但空结果不应记入 errors。
+	if len(resp.Errors) != 0 {
+		t.Errorf("空结果不应报错, errors=%v", resp.Errors)
+	}
+}
+
+func TestTrace_MainQueryErrorRecorded(t *testing.T) {
+	// 主站查询真失败（接口报错）时记入 errors 且带站点名，不影响本站骨架展示。
+	localUp := &fakeUp{rows: []upstream.LogRow{
+		{ID: 10, Type: 5, CreatedAt: 100, RequestID: "A", UpstreamRequestID: "M1", Content: "重试1"},
+	}}
+	mainUp := &fakeUp{err: errors.New("401 unauthorized")}
+	upMap := map[string]upstream.Upstream{"local": localUp, "m1": mainUp}
+	h := New(func(id string) upstream.Upstream { return upMap[id] })
+	h.WithMainStations(func() []StationInfo { return []StationInfo{{ID: "m1", Name: "国内主站"}} })
+
+	req := httptest.NewRequest(http.MethodGet, "/f/logaggr/api/trace?station=local&request_id=A&upstream_request_id=M1&id=10", nil)
+	rec := httptest.NewRecorder()
+	h.Trace(rec, req)
+	var resp TraceResult
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("json decode: %v", err)
+	}
+	if len(resp.Errors) != 1 || resp.Errors[0].StationName != "国内主站" {
+		t.Fatalf("应记 1 条带站点名的错误, got %+v", resp.Errors)
+	}
+	// 本站骨架仍在，上游用占位兜底。
+	if len(resp.Nodes) != 2 || resp.Nodes[0].Kind != TraceKindLocal || resp.Nodes[1].Kind != TraceKindMissing {
+		t.Errorf("骨架/占位结构错误: %+v", resp.Nodes)
 	}
 }
