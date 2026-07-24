@@ -36,6 +36,16 @@ func AuthExpiredMarkdown(targetName, siteURL string) string {
 		targetName, siteURL)
 }
 
+// QueryFailedMarkdown 余额采集失败告警（上次成功→本次失败的状态跳变，供 balance poll job）。
+func QueryFailedMarkdown(targetName, errMsg string) string {
+	return fmt.Sprintf(
+		"### ❌ 余额采集失败告警\n\n"+
+			"- 站点：**%s**\n"+
+			"- 错误：%s\n\n"+
+			"> 请检查站点连通性或登录状态，必要时暂停该站点采集。\n",
+		targetName, errMsg)
+}
+
 func DegradeMarkdown(ruleName string, channelID int64, action string, actual int) string {
 	actionText := map[string]string{
 		"disable": "已自动禁用渠道",

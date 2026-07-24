@@ -117,7 +117,7 @@ func queryRPABalance(ctx context.Context, endpoint, balanceURL, adapterName, boo
 		// 登录态失效识别：no-token（页面无令牌）/auth-expired（接口 401）均属会话过期，
 		// 给出明确"请重新登录"文案，替代模糊的 no-balance，便于运维定位该去哪个站重登。
 		if res.Err == "no-token" || res.Err == "auth-expired" {
-			return RPASnapshot{}, fmt.Errorf("rpa: 登录态已失效，请重新登录（%s）", balanceURL)
+			return RPASnapshot{}, RPAAuthExpiredError{SiteURL: balanceURL, Err: fmt.Errorf("登录态已失效（%s）", res.Err)}
 		}
 		return RPASnapshot{}, fmt.Errorf("rpa: 抽取未命中余额: %s", res.Err)
 	}
