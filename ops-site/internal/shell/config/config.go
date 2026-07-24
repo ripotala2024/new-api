@@ -15,7 +15,8 @@ type Config struct {
 	DingTalkSecret string
 	Mode           string // dev | prod
 	Port           string
-	RPACDPURL      string // RPA 余额抓取用的 Chromium CDP 端点（HTTP 基址），默认 http://127.0.0.1:9222
+	RPACDPURL         string // RPA 余额抓取用的 Chromium CDP 端点（HTTP 基址），默认 http://127.0.0.1:9222
+	RPABookmarksPath  string // Chromium 书签文件路径（如 /profile/Default/Bookmarks），空则跳过收藏夹查找
 }
 
 // Load 从进程环境变量产出 Config。
@@ -29,7 +30,8 @@ func Load() (*Config, error) {
 		DingTalkSecret: os.Getenv("OPS_DINGTALK_SECRET"),
 		Mode:          envOr("OPS_SITE_MODE", "prod"),
 		Port:          envOr("OPS_SITE_PORT", "3002"),
-		RPACDPURL:     envOr("OPS_RPA_CDP_URL", "http://127.0.0.1:9222"),
+		RPACDPURL:        envOr("OPS_RPA_CDP_URL", "http://127.0.0.1:9222"),
+		RPABookmarksPath: os.Getenv("OPS_RPA_BOOKMARKS_PATH"),
 	}
 	if cfg.AdminUser == "" || cfg.AdminPassword == "" {
 		return nil, fmt.Errorf("OPS_ADMIN_USER / OPS_ADMIN_PASSWORD required")

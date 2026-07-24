@@ -14,7 +14,16 @@ func BalanceMarkdown(targetName string, balance, threshold float64) string {
 		targetName, balance, threshold)
 }
 
-// DegradeMarkdown 降级规则命中告警（供 logdegrade scan job）。
+// CaptchaMarkdown RPA 站点登录页检测到验证码告警（供 balance poll job）。
+func CaptchaMarkdown(targetName, siteURL string) string {
+	return fmt.Sprintf(
+		"### 🔐 RPA 登录验证码告警\n\n"+
+			"- 站点：**%s**\n"+
+			"- 余额页：%s\n\n"+
+			"> 系统自动打开标签后检测到验证码，无法自动登录。\n"+
+			"> 请登录 browser-rpa 的 noVNC 界面手动完成登录。\n",
+		targetName, siteURL)
+}
 func DegradeMarkdown(ruleName string, channelID int64, action string, actual int) string {
 	actionText := map[string]string{
 		"disable": "已自动禁用渠道",

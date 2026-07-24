@@ -56,7 +56,9 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 			ph = newLinkedProxyHandler(store, deps.Logger)
 			f.rootNext = ph.ServeRootNext
 			uh = newUpstreamHandler(store, QueryBalance)
-			uh.withRPA(queryRPABalance, deps.RPACDPURL)
+			uh.withRPA(func(ctx context.Context, endpoint, balanceURL, adapter string) (RPASnapshot, error) {
+				return queryRPABalance(ctx, endpoint, balanceURL, adapter, deps.RPABookmarksPath)
+			}, deps.RPACDPURL)
 			mh = newMonitorHandler(store)
 			if err := store.BackfillMonitorConfig(context.Background()); err != nil && deps.Logger != nil {
 				deps.Logger.Warn("datasource backfill monitor config failed", "err", err)
@@ -100,8 +102,11 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 
 // wireJobs 构造 poll/daily job，注入 uh.withPoll 供 Create/ImportCommit 后即时采集，并填充 f.jobList。
 func (f *Feature) wireJobs(uh *upstreamHandler, store *datasourcestore.Store, deps shell.Deps) {
+	rpaFn := rpaQueryFunc(func(ctx context.Context, endpoint, balanceURL, adapter string) (RPASnapshot, error) {
+		return queryRPABalance(ctx, endpoint, balanceURL, adapter, deps.RPABookmarksPath)
+	})
 	poll := &PollJob{store: store, notify: deps.Notify, queryFn: QueryBalance,
-		rpaFn: queryRPABalance, rpaCDPURL: deps.RPACDPURL, logger: deps.Logger}
+		rpaFn: rpaFn, rpaCDPURL: deps.RPACDPURL, logger: deps.Logger}
 	uh.withPoll(poll)
 	daily := &DailyJob{store: store, logger: deps.Logger}
 	consume := &ConsumeJob{store: store, dailyFn: QueryDailyConsume, totalFn: QueryTotalConsume, logger: deps.Logger}

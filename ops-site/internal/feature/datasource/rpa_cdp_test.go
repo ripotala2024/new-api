@@ -1,6 +1,9 @@
 package datasource
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 // TestRewriteWSHost 验证 CDP 返回的 ws 地址 host 被正确替换为 endpoint host。
 // 这是经 k8s Service 访问的关键：CDP 恒返回 127.0.0.1，若不改写会拨回 ops-site 自身。
@@ -87,7 +90,72 @@ func TestTabIDFromWSURL(t *testing.T) {
 	}
 }
 
-// TestIsLoginURL 验证登录页识别：openRPATab 自动开页后若落在登录页即判定会话过期，
+// TestFindFromBookmarks 验证书签文件解析与 host 匹配：findFromBookmarks 是收藏夹 URL
+// 备源的核心——解析出错或 host 不匹配时必须静默返回空串，不能影响主流程。
+func TestFindFromBookmarks(t *testing.T) {
+	// 构造一个最小的 Chromium bookmarks JSON
+	const bookmarks = `{
+  "roots": {
+    "bookmark_bar": {
+      "type": "folder",
+      "children": [
+        {"type": "url", "url": "https://app.cloubic.com/billing", "name": "Cloubic 余额"},
+        {"type": "url", "url": "https://platform.deepseek.com/usage", "name": "DeepSeek 用量"},
+        {
+          "type": "folder",
+          "children": [
+            {"type": "url", "url": "https://opencrow.ai/console/wallet", "name": "OpenCrow"}
+          ]
+        }
+      ]
+    },
+    "other": {"type": "folder", "children": []}
+  }
+}`
+	f := t.TempDir() + "/Bookmarks"
+	if err := os.WriteFile(f, []byte(bookmarks), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		balanceURL string
+		want       string
+	}{
+		// 顶层书签命中
+		{"https://app.cloubic.com/billing", "https://app.cloubic.com/billing"},
+		// 子文件夹里的书签命中
+		{"https://opencrow.ai/console/wallet", "https://opencrow.ai/console/wallet"},
+		// host 相同但路径不同也能命中（只匹配 host）
+		{"https://platform.deepseek.com/some-other-path", "https://platform.deepseek.com/usage"},
+		// 不在书签里 → 空串
+		{"https://www.krill-ai.com/app", ""},
+		// 空 bookmarksPath → 空串
+		{"https://app.cloubic.com/billing", ""},
+	}
+
+	for i, c := range cases {
+		bpath := f
+		if i == len(cases)-1 {
+			bpath = "" // 最后一条测空路径
+		}
+		got := findFromBookmarks(bpath, c.balanceURL)
+		if got != c.want {
+			t.Errorf("[%d] findFromBookmarks(%q) = %q, 期望 %q", i, c.balanceURL, got, c.want)
+		}
+	}
+}
+
+// TestFindFromBookmarks_InvalidFile 验证文件不存在/格式错误时静默返回空串，不 panic。
+func TestFindFromBookmarks_InvalidFile(t *testing.T) {
+	if got := findFromBookmarks("/nonexistent/path/Bookmarks", "https://x.com"); got != "" {
+		t.Errorf("不存在的文件应返回空串，got %q", got)
+	}
+	f := t.TempDir() + "/Bookmarks"
+	os.WriteFile(f, []byte("not json"), 0o644)
+	if got := findFromBookmarks(f, "https://x.com"); got != "" {
+		t.Errorf("格式错误的文件应返回空串，got %q", got)
+	}
+}
 // 误判会导致把正常余额页当成需重登（漏报）或反之（堆积登录标签）。
 func TestIsLoginURL(t *testing.T) {
 	cases := []struct {
