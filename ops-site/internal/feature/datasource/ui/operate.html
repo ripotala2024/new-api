@@ -133,6 +133,7 @@ function renderTable(){
       { key:"uid", title:"uid" },
       { key:"sk_masked", title:"令牌", render:(v)=>`<code>${esc(v)}</code>` },
       { key:"is_default", title:"默认", render:(v)=> v ? `<span class="ops-badge ops-badge-green">默认</span>` : '' },
+      { key:"is_main", title:"主站", render:(v)=> v ? `<span class="ops-badge ops-badge-blue">主站</span>` : '' },
       { key:"id", title:"连通状态", render:(v)=>{
           const r = testResults[v];
           if(!r) return `<span class="ops-badge ops-badge-gray">未测试</span>`;
@@ -374,7 +375,7 @@ function textInput(id, val, extra){
   return `<input id="${id}" value="${esc(val==null?'':val)}" style="width:100%;padding:7px 12px;border:1px solid var(--border);border-radius:8px;font-size:13px;margin-top:4px" ${extra||''}>`;
 }
 function renderModalBody(){
-  const s = editing || { id:'', name:'', base_url:'', uid:'', is_default:false, sort:0 };
+  const s = editing || { id:'', name:'', base_url:'', uid:'', is_default:false, is_main:false, sort:0 };
   $('#m-body').innerHTML =
     fieldRow('标识 id', textInput('f-id', s.id, editing ? 'disabled' : '')) +
     fieldRow('名称 name', textInput('f-name', s.name)) +
@@ -384,6 +385,10 @@ function renderModalBody(){
     fieldRow('是否默认', `<select id="f-default" style="width:100%;margin-top:4px">
         <option value="false" ${!s.is_default?'selected':''}>否</option>
         <option value="true" ${s.is_default?'selected':''}>是</option>
+      </select>`) +
+    fieldRow('是否主站（上游追链范围）', `<select id="f-main" style="width:100%;margin-top:4px">
+        <option value="false" ${!s.is_main?'selected':''}>否</option>
+        <option value="true" ${s.is_main?'selected':''}>是</option>
       </select>`) +
     fieldRow('排序 sort', textInput('f-sort', s.sort==null?0:s.sort, 'type="number"')) +
     `<div id="testResult" style="margin-top:10px;font-size:13px"></div>`;
@@ -401,6 +406,7 @@ function readForm(){
   return {
     id: $('#f-id').value.trim(), name: $('#f-name').value.trim(), base_url: $('#f-baseurl').value.trim(),
     uid: parseInt($('#f-uid').value, 10) || 0, is_default: $('#f-default').value === 'true',
+    is_main: $('#f-main').value === 'true',
     sort: parseInt($('#f-sort').value, 10) || 0, sk: (skMode === 'change' && $('#f-sk')) ? $('#f-sk').value.trim() : '',
   };
 }

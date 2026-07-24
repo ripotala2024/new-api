@@ -7,6 +7,8 @@ import "sync"
 type Station struct {
 	ID, Name, BaseURL, SK string
 	UID                   int
+	// IsMain 标记该站是否为「主站」。日志归集跨站追链时，上游请求 ID 仅在主站集合内检索。
+	IsMain bool
 }
 
 // Registry 保存有序 station 列表与默认站 id，支持并发读 + 热重载。
@@ -65,5 +67,19 @@ func (r *Registry) All() []Station {
 	defer r.mu.RUnlock()
 	out := make([]Station, len(r.stations))
 	copy(out, r.stations)
+	return out
+}
+
+// MainStations 返回被标记为主站（IsMain）的站点子集，保持原有序。
+// 日志归集跨站追链用它把上游请求 ID 的检索范围限定在主站集合。
+func (r *Registry) MainStations() []Station {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]Station, 0, len(r.stations))
+	for _, s := range r.stations {
+		if s.IsMain {
+			out = append(out, s)
+		}
+	}
 	return out
 }

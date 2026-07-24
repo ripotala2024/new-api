@@ -3,19 +3,35 @@ package logaggr
 import (
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
 
+// StationInfo 是链路追踪需要的主站标识（id + 展示名），由外壳按需注入。
+type StationInfo struct {
+	ID   string
+	Name string
+}
+
 // Handler 持有按 station 取上游客户端的工厂。模块不持有 SK。
 type Handler struct {
 	upstream func(stationID string) upstream.Upstream
+	// mainStations 返回被标记为主站的站点集合，供 /api/trace 跨站检索上游请求 ID。
+	// 可为 nil（未注入时链路仅做当前站 request_id 检索，不跨站）。
+	mainStations func() []StationInfo
 }
 
 // New 构造 logaggr handler。
 func New(up func(stationID string) upstream.Upstream) *Handler {
 	return &Handler{upstream: up}
+}
+
+// WithMainStations 注入主站集合来源，启用 /api/trace 的跨站上游追链。返回自身便于链式调用。
+func (h *Handler) WithMainStations(fn func() []StationInfo) *Handler {
+	h.mainStations = fn
+	return h
 }
 
 // Query GET /f/logaggr/api/query?station=cn&type=&...&p=&page_size=
@@ -73,6 +89,109 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, QueryResult{Items: items, Total: total, Page: page, PageSize: pageSize})
+}
+
+// Trace GET /f/logaggr/api/trace?station=cn&request_id=xxx&upstream_request_id=yyy&id=123
+// 聚合同一次请求的完整链路日志，供详情抽屉的「请求链路」时间线：
+//   - 本站链路：用 request_id 在当前 station 查全类型日志（重试/降级链，每个渠道一条错误 + 可能一条消费）。
+//   - 上游链路：若有 upstream_request_id，把它当作 request_id 在主站集合内逐个检索（跨站追链）。
+//
+// 结果按 created_at 升序返回；id 命中的那条标记 is_current=true 供前端高亮。
+// 单个主站查询失败不影响整体，记入 errors 供前端提示。
+func (h *Handler) Trace(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	station := q.Get("station")
+	requestID := q.Get("request_id")
+	upstreamRequestID := q.Get("upstream_request_id")
+	currentID, _ := strconv.ParseInt(q.Get("id"), 10, 64)
+
+	if requestID == "" && upstreamRequestID == "" {
+		writeJSON(w, http.StatusOK, TraceResult{Nodes: []TraceNode{}})
+		return
+	}
+
+	nodes := make([]TraceNode, 0, 8)
+	errs := make([]TraceError, 0)
+	seen := make(map[int64]struct{}) // 按日志 id 去重（同站重复命中）
+
+	// 本站链路：用 request_id 在当前站查全类型日志。
+	if requestID != "" {
+		up := h.resolveUpstream(w, station)
+		if up == nil {
+			return // resolveUpstream 已写 502
+		}
+		rows, _, err := up.LogList(r.Context(), upstream.LogFilter{RequestID: requestID}, 1, maxPageSize)
+		if err != nil {
+			errs = append(errs, TraceError{StationID: station, Source: "local", Message: traceErrMsg(err)})
+		} else {
+			nodes = appendTraceNodes(nodes, seen, rows, station, station, "local", currentID)
+		}
+	}
+
+	// 上游链路：把 upstream_request_id 当作主站的 request_id，在主站集合内逐个检索。
+	if upstreamRequestID != "" && h.mainStations != nil {
+		for _, ms := range h.mainStations() {
+			up := h.upstream(ms.ID)
+			if up == nil {
+				continue
+			}
+			rows, _, err := up.LogList(r.Context(), upstream.LogFilter{RequestID: upstreamRequestID}, 1, maxPageSize)
+			if err != nil {
+				errs = append(errs, TraceError{StationID: ms.ID, Source: "main", Message: traceErrMsg(err)})
+				continue
+			}
+			nodes = appendTraceNodes(nodes, seen, rows, ms.ID, ms.Name, "main", currentID)
+		}
+	}
+
+	sortTraceNodes(nodes)
+	if len(errs) == 0 {
+		errs = nil
+	}
+	writeJSON(w, http.StatusOK, TraceResult{Nodes: nodes, Errors: errs})
+}
+
+// appendTraceNodes 把一站返回的日志行转成链路节点追加进 nodes，按日志 id 去重。
+func appendTraceNodes(nodes []TraceNode, seen map[int64]struct{}, rows []upstream.LogRow,
+	stationID, stationName, source string, currentID int64) []TraceNode {
+	for _, lg := range rows {
+		if _, dup := seen[lg.ID]; dup {
+			continue
+		}
+		seen[lg.ID] = struct{}{}
+		nodes = append(nodes, TraceNode{
+			LogView: LogView{
+				ID: lg.ID, Type: lg.Type, TypeName: logTypeName(lg.Type), CreatedAt: lg.CreatedAt,
+				ChannelID: lg.ChannelID, ChannelName: lg.ChannelName, Username: lg.Username,
+				TokenName: lg.TokenName, TokenID: lg.TokenID, ModelName: lg.ModelName,
+				Quota: lg.Quota, PromptTokens: lg.PromptTokens, CompletionTokens: lg.CompletionTokens,
+				UseTime: lg.UseTime, IsStream: lg.IsStream, Group: lg.Group, IP: lg.IP,
+				RequestID: lg.RequestID, UpstreamRequestID: lg.UpstreamRequestID,
+				Content: lg.Content, Other: lg.Other, ParsedOther: parseOther(lg.Other),
+			},
+			StationID: stationID, StationName: stationName, Source: source,
+			IsCurrent: currentID != 0 && lg.ID == currentID && source == "local",
+		})
+	}
+	return nodes
+}
+
+// sortTraceNodes 按 created_at 升序排；同刻按 id 升序，保证链路顺序稳定。
+func sortTraceNodes(nodes []TraceNode) {
+	sort.SliceStable(nodes, func(i, j int) bool {
+		if nodes[i].CreatedAt != nodes[j].CreatedAt {
+			return nodes[i].CreatedAt < nodes[j].CreatedAt
+		}
+		return nodes[i].ID < nodes[j].ID
+	})
+}
+
+// traceErrMsg 从上游错误里提取可读信息，供 TraceError.Message。
+func traceErrMsg(err error) string {
+	if ue, ok := err.(*upstream.UpstreamError); ok {
+		return ue.Msg
+	}
+	return err.Error()
 }
 
 // parseOther 把官方 Other JSON 文本解析为 map，供前端结构化渲染倍率/管理员信息。

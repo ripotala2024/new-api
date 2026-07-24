@@ -34,6 +34,7 @@ type upsertRequest struct {
 	UID       int    `json:"uid"`
 	SK        string `json:"sk"`
 	IsDefault bool   `json:"is_default"`
+	IsMain    bool   `json:"is_main"`
 	Sort      int    `json:"sort"`
 }
 
@@ -45,6 +46,7 @@ type stationView struct {
 	UID       int    `json:"uid"`
 	SKMasked  string `json:"sk_masked"`
 	IsDefault bool   `json:"is_default"`
+	IsMain    bool   `json:"is_main"`
 	Sort      int    `json:"sort"`
 }
 
@@ -67,7 +69,7 @@ func (h *operateHandler) List(w http.ResponseWriter, r *http.Request) {
 	for _, rec := range recs {
 		views = append(views, stationView{
 			ID: rec.ID, Name: rec.Name, BaseURL: rec.BaseURL, UID: rec.UID,
-			SKMasked: maskSK(rec.SK), IsDefault: rec.IsDefault, Sort: rec.Sort,
+			SKMasked: maskSK(rec.SK), IsDefault: rec.IsDefault, IsMain: rec.IsMain, Sort: rec.Sort,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"stations": views})
@@ -97,7 +99,7 @@ func (h *operateHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 	}
 	rec := datasourcestore.OperateRecord{
 		ID: req.ID, Name: req.Name, BaseURL: req.BaseURL, UID: req.UID,
-		SK: req.SK, IsDefault: req.IsDefault, Sort: req.Sort,
+		SK: req.SK, IsDefault: req.IsDefault, IsMain: req.IsMain, Sort: req.Sort,
 	}
 	if err := h.store.UpsertOperate(rec); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -370,7 +372,7 @@ func (h *operateHandler) reload() error {
 	sts := make([]station.Station, 0, len(recs))
 	defaultID := ""
 	for _, r := range recs {
-		sts = append(sts, station.Station{ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID})
+		sts = append(sts, station.Station{ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID, IsMain: r.IsMain})
 		if r.IsDefault {
 			defaultID = r.ID
 		}

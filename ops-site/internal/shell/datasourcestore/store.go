@@ -34,7 +34,10 @@ type OperateRecord struct {
 	SK        string
 	UID       int
 	IsDefault bool
-	Sort      int
+	// IsMain 标记该站是否为「主站」。日志归集跨站追链时，上游请求 ID 只在主站集合内检索，
+	// 用它把范围从全部站点缩小到主站，既精准又避免全站广播。
+	IsMain bool
+	Sort   int
 }
 
 // Migrations 返回建表 DDL（幂等）。sk_cipher/sk_nonce 分列存放密文与 nonce。
@@ -52,6 +55,9 @@ func Migrations() []string {
 			sort        INTEGER NOT NULL DEFAULT 0,
 			updated_at  INTEGER NOT NULL
 		)`,
+		// is_main 走增量 ADD COLUMN：新库建表后补列一次成功；旧库补列；已有列时靠
+		// ApplyMigrations/localstore 的 duplicate-column 容错忽略。存量行默认 0=非主站。
+		`ALTER TABLE ds_operate_stations ADD COLUMN is_main INTEGER NOT NULL DEFAULT 0`,
 		`CREATE TABLE IF NOT EXISTS ds_linked_sites (
 			id         INTEGER PRIMARY KEY AUTOINCREMENT,
 			name       TEXT NOT NULL,
@@ -160,7 +166,7 @@ func New(db *sql.DB, secret []byte) (*Store, error) {
 
 // ListOperate 返回全部运营站点（SK 解密），按 sort,id 升序。
 func (s *Store) ListOperate() ([]OperateRecord, error) {
-	rows, err := s.db.Query(`SELECT id,name,base_url,uid,sk_cipher,sk_nonce,is_default,sort
+	rows, err := s.db.Query(`SELECT id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,sort
 		FROM ds_operate_stations ORDER BY sort, id`)
 	if err != nil {
 		return nil, err
@@ -170,15 +176,15 @@ func (s *Store) ListOperate() ([]OperateRecord, error) {
 	for rows.Next() {
 		var r OperateRecord
 		var ct, nonce []byte
-		var isDef int
-		if err := rows.Scan(&r.ID, &r.Name, &r.BaseURL, &r.UID, &ct, &nonce, &isDef, &r.Sort); err != nil {
+		var isDef, isMain int
+		if err := rows.Scan(&r.ID, &r.Name, &r.BaseURL, &r.UID, &ct, &nonce, &isDef, &isMain, &r.Sort); err != nil {
 			return nil, err
 		}
 		sk, err := s.cipher.open(ct, nonce)
 		if err != nil {
 			return nil, fmt.Errorf("decrypt sk for %q: %w", r.ID, err)
 		}
-		r.SK, r.IsDefault = sk, isDef == 1
+		r.SK, r.IsDefault, r.IsMain = sk, isDef == 1, isMain == 1
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -188,10 +194,10 @@ func (s *Store) ListOperate() ([]OperateRecord, error) {
 func (s *Store) GetOperate(id string) (OperateRecord, bool, error) {
 	var r OperateRecord
 	var ct, nonce []byte
-	var isDef int
-	err := s.db.QueryRow(`SELECT id,name,base_url,uid,sk_cipher,sk_nonce,is_default,sort
+	var isDef, isMain int
+	err := s.db.QueryRow(`SELECT id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,sort
 		FROM ds_operate_stations WHERE id=?`, id).
-		Scan(&r.ID, &r.Name, &r.BaseURL, &r.UID, &ct, &nonce, &isDef, &r.Sort)
+		Scan(&r.ID, &r.Name, &r.BaseURL, &r.UID, &ct, &nonce, &isDef, &isMain, &r.Sort)
 	if err == sql.ErrNoRows {
 		return OperateRecord{}, false, nil
 	}
@@ -202,7 +208,7 @@ func (s *Store) GetOperate(id string) (OperateRecord, bool, error) {
 	if err != nil {
 		return OperateRecord{}, false, fmt.Errorf("decrypt sk for %q: %w", id, err)
 	}
-	r.SK, r.IsDefault = sk, isDef == 1
+	r.SK, r.IsDefault, r.IsMain = sk, isDef == 1, isMain == 1
 	return r, true, nil
 }
 
@@ -235,13 +241,17 @@ func (s *Store) UpsertOperate(rec OperateRecord) error {
 			return err
 		}
 	}
-	_, err = tx.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,sort,updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?)
+	isMain := 0
+	if rec.IsMain {
+		isMain = 1
+	}
+	_, err = tx.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,sort,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, base_url=excluded.base_url, uid=excluded.uid,
 			sk_cipher=excluded.sk_cipher, sk_nonce=excluded.sk_nonce,
-			is_default=excluded.is_default, sort=excluded.sort, updated_at=excluded.updated_at`,
-		rec.ID, rec.Name, rec.BaseURL, rec.UID, ct, nonce, isDef, rec.Sort, time.Now().Unix())
+			is_default=excluded.is_default, is_main=excluded.is_main, sort=excluded.sort, updated_at=excluded.updated_at`,
+		rec.ID, rec.Name, rec.BaseURL, rec.UID, ct, nonce, isDef, isMain, rec.Sort, time.Now().Unix())
 	if err != nil {
 		return err
 	}
@@ -254,9 +264,13 @@ func (s *Store) InsertOperateCiphertext(rec OperateRecord, skCipher, skNonce []b
 	if rec.IsDefault {
 		isDef = 1
 	}
-	_, err := s.db.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,sort,updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?)`,
-		rec.ID, rec.Name, rec.BaseURL, rec.UID, skCipher, skNonce, isDef, rec.Sort, time.Now().Unix())
+	isMain := 0
+	if rec.IsMain {
+		isMain = 1
+	}
+	_, err := s.db.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,sort,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		rec.ID, rec.Name, rec.BaseURL, rec.UID, skCipher, skNonce, isDef, isMain, rec.Sort, time.Now().Unix())
 	return err
 }
 
@@ -267,9 +281,13 @@ func (s *Store) InsertOperateCiphertextTx(tx *sql.Tx, rec OperateRecord, skCiphe
 	if rec.IsDefault {
 		isDef = 1
 	}
-	_, err := tx.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,sort,updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?)`,
-		rec.ID, rec.Name, rec.BaseURL, rec.UID, skCipher, skNonce, isDef, rec.Sort, time.Now().Unix())
+	isMain := 0
+	if rec.IsMain {
+		isMain = 1
+	}
+	_, err := tx.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,sort,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		rec.ID, rec.Name, rec.BaseURL, rec.UID, skCipher, skNonce, isDef, isMain, rec.Sort, time.Now().Unix())
 	return err
 }
 
