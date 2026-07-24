@@ -52,3 +52,27 @@ type QueryResult struct {
 	Page     int       `json:"page"`
 	PageSize int       `json:"page_size"`
 }
+
+// TraceNode 是请求链路时间线上的一个节点（对应一条日志）。
+// Source 标记该节点来自哪一环：local=当前站按 request_id 命中；main=主站按上游请求 ID 命中。
+type TraceNode struct {
+	LogView
+	StationID   string `json:"station_id"`   // 命中该日志的站点 id
+	StationName string `json:"station_name"` // 站点展示名
+	Source      string `json:"source"`       // "local" | "main"
+	IsCurrent   bool   `json:"is_current"`   // 是否为用户点开的那一条
+}
+
+// TraceResult 是 /api/trace 的响应体：按 created_at 升序排好的链路节点 + 各站查询错误。
+// Errors 记录哪些主站查询失败（不影响已命中的节点展示），前端可提示“部分主站不可达”。
+type TraceResult struct {
+	Nodes  []TraceNode  `json:"nodes"`
+	Errors []TraceError `json:"errors,omitempty"`
+}
+
+// TraceError 是单个站点在链路查询中的失败记录。
+type TraceError struct {
+	StationID string `json:"station_id"`
+	Source    string `json:"source"`
+	Message   string `json:"message"`
+}

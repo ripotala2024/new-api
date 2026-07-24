@@ -262,3 +262,70 @@ func TestInvalidStationReturns502NotPanic(t *testing.T) {
 		})
 	}
 }
+
+func TestTrace(t *testing.T) {
+	// 验证 /api/trace 正确合并本站+主站日志、去重、排序、标记当前条。
+	localUp := &fakeUp{
+		rows: []upstream.LogRow{
+			{ID: 10, Type: 5, CreatedAt: 300, RequestID: "req1", Content: "本站错误"},
+			{ID: 20, Type: 2, CreatedAt: 400, RequestID: "req1", Content: "本站成功"},
+		},
+	}
+	main1Up := &fakeUp{
+		rows: []upstream.LogRow{
+			{ID: 1, Type: 5, CreatedAt: 100, UpstreamRequestID: "up1", Content: "主站1失败"},
+			{ID: 2, Type: 2, CreatedAt: 200, UpstreamRequestID: "up1", Content: "主站1成功"},
+		},
+	}
+	main2Up := &fakeUp{
+		rows: []upstream.LogRow{
+			{ID: 3, Type: 5, CreatedAt: 150, UpstreamRequestID: "up1", Content: "主站2失败"},
+		},
+	}
+	upMap := map[string]upstream.Upstream{"local": localUp, "m1": main1Up, "m2": main2Up}
+	h := &Handler{
+		upstream: func(id string) (upstream.Upstream, error) { return upMap[id], nil },
+		stations: func() []stationInfo { return []stationInfo{{ID: "m1", Name: "主1"}, {ID: "m2", Name: "主2"}} },
+	}
+	req := httptest.NewRequest(http.MethodGet, "/f/logaggr/api/trace?station=local&request_id=req1&upstream_request_id=up1&id=20", nil)
+	rec := httptest.NewRecorder()
+	h.Trace(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d want 200, body=%s", rec.Code, rec.Body.String())
+	}
+	var resp traceResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("json decode: %v", err)
+	}
+	// 应得 5 条(主站1两条 + 主站2一条 + 本站两条),按 created_at 升序。
+	if len(resp.Nodes) != 5 {
+		t.Fatalf("nodes=%d want 5", len(resp.Nodes))
+	}
+	// 顺序:主站1失败(100) → 主站2失败(150) → 主站1成功(200) → 本站错误(300) → 本站成功(400)。
+	ids := []int64{1, 3, 2, 10, 20}
+	for i, want := range ids {
+		if resp.Nodes[i].ID != want {
+			t.Errorf("nodes[%d].id=%d want %d", i, resp.Nodes[i].ID, want)
+		}
+	}
+	// 本站成功(id=20)是当前条,应标 is_current=true。
+	if !resp.Nodes[4].IsCurrent {
+		t.Errorf("nodes[4](id=20) 应标 is_current=true")
+	}
+	for i := 0; i < 4; i++ {
+		if resp.Nodes[i].IsCurrent {
+			t.Errorf("nodes[%d](id=%d) 不应标 is_current", i, resp.Nodes[i].ID)
+		}
+	}
+	// source 字段:本站两条="local",主站="main"。
+	for i := 0; i < 3; i++ {
+		if resp.Nodes[i].Source != "main" {
+			t.Errorf("nodes[%d].source=%s want main", i, resp.Nodes[i].Source)
+		}
+	}
+	for i := 3; i < 5; i++ {
+		if resp.Nodes[i].Source != "local" {
+			t.Errorf("nodes[%d].source=%s want local", i, resp.Nodes[i].Source)
+		}
+	}
+}

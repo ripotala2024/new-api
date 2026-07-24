@@ -89,6 +89,46 @@
 .ops-collapse[open] > summary::before { transform: rotate(90deg); }
 .ops-collapse > summary:hover { color: var(--accent); }
 .ops-collapse-body { margin-top: 10px; }
+/* ---- 请求链路时间线 ---- */
+.ops-trace-warn {
+  font-size: 12px; color: #ca8a04; background: #fef9c3; border-radius: 6px;
+  padding: 6px 10px; margin-bottom: 10px;
+}
+.ops-trace { position: relative; padding-left: 4px; }
+.ops-trace-node { position: relative; padding: 0 0 16px 22px; }
+.ops-trace-node:last-child { padding-bottom: 0; }
+/* 竖直连线：贯穿各节点圆点 */
+.ops-trace-node::before {
+  content: ''; position: absolute; left: 5px; top: 14px; bottom: -2px;
+  width: 2px; background: var(--border);
+}
+.ops-trace-node:last-child::before { display: none; }
+.ops-trace-dot {
+  position: absolute; left: 0; top: 4px; width: 12px; height: 12px;
+  border-radius: 50%; background: #94a3b8; border: 2px solid var(--bg, #fff); z-index: 1;
+}
+.ops-trace-node.is-err .ops-trace-dot { background: #dc2626; }
+.ops-trace-node.is-current .ops-trace-dot { background: #16a34a; box-shadow: 0 0 0 3px #16a34a33; }
+.ops-trace-content {
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; background: var(--bg-soft, #fafafa);
+}
+.ops-trace-node.is-err .ops-trace-content { border-color: #fecaca; background: #fef2f2; }
+.ops-trace-node.is-current .ops-trace-content { border-color: #86efac; background: #f0fdf4; }
+.ops-trace-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ops-trace-time { margin-left: auto; color: var(--fg-faint); font-size: 11px; }
+.ops-trace-type {
+  display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 6px;
+  font-size: 11px; font-weight: 700; background: #e2e8f0; color: #475569;
+}
+.ops-trace-type.t2 { background: #dcfce7; color: #16a34a; }
+.ops-trace-type.t5 { background: #fee2e2; color: #dc2626; }
+.ops-trace-ch { font-size: 12px; color: var(--fg); font-weight: 600; }
+.ops-trace-errmeta { margin-top: 6px; font-size: 12px; color: #b91c1c; font-weight: 600; }
+.ops-trace-errmsg {
+  margin-top: 4px; font-size: 12px; color: var(--fg); word-break: break-all;
+  white-space: pre-wrap; max-height: 160px; overflow: auto;
+}
+.ops-trace-flow { margin-top: 6px; font-size: 12px; color: var(--fg-muted); }
 /* KV 徽标：flag 类布尔/枚举字段 */
 .ops-kv-tag {
   display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 6px;
@@ -1038,6 +1078,7 @@ function openDetail(id) {
   const cards = [
     `<div class="ops-detail-grid">${buildBaseCard(row)}${buildBillingCard(row)}${buildTokensCard(row)}</div>`,
     buildIdsCard(row),
+    buildTraceCardShell(row),
     buildRatioCard(po),
     buildAdminCard(po),
     buildOtherRestCard(po),
@@ -1048,6 +1089,104 @@ function openDetail(id) {
   const overlay = $('#detailDrawer');
   overlay.style.display = 'flex';
   requestAnimationFrame(() => overlay.classList.add('show'));
+  // 打开详情才拉链路，不影响列表加载。有任一 ID 才拉。
+  if (row.request_id || row.upstream_request_id) loadTrace(row);
+}
+
+// buildTraceCardShell：请求链路卡片外壳（占位）。异步拉回后由 loadTrace 填充时间线。
+// 无任何请求 ID 时不渲染。
+function buildTraceCardShell(row) {
+  if (!row.request_id && !row.upstream_request_id) return '';
+  return `<div class="ops-card ops-detail-card full">
+    <div class="ops-detail-card-title">请求链路</div>
+    <div id="traceBody"><div class="ops-detail-empty">链路加载中…</div></div>
+  </div>`;
+}
+
+// loadTrace：按当前行的 station + request_id + upstream_request_id 拉链路，渲染时间线。
+async function loadTrace(row) {
+  const box = document.getElementById('traceBody');
+  if (!box) return;
+  const p = new URLSearchParams();
+  p.set('station', $('#station') ? $('#station').value : '');
+  if (row.request_id) p.set('request_id', row.request_id);
+  if (row.upstream_request_id) p.set('upstream_request_id', row.upstream_request_id);
+  p.set('id', String(row.id));
+  try {
+    const j = await fetchJSON('/f/logaggr/api/trace?' + p.toString());
+    // 异步返回时用户可能已切换详情：容器仍在才渲染。
+    const cur = document.getElementById('traceBody');
+    if (cur) cur.innerHTML = renderTrace(j, row);
+  } catch (e) {
+    const cur = document.getElementById('traceBody');
+    if (cur) cur.innerHTML = `<div class="ops-err">链路加载失败：${esc(e.message || '请求失败')}</div>`;
+  }
+}
+
+// renderTrace：把 trace 节点渲染成竖向时间线。每个节点显示时间/来源站/渠道/类型徽标/错误摘要。
+// 错误节点(type=5 或含 error 标记)红色并展开错误码/状态码/content。当前那条高亮。
+function renderTrace(res, curRow) {
+  const nodes = (res && res.nodes) || [];
+  const errs = (res && res.errors) || [];
+  let warn = '';
+  if (errs.length) {
+    const names = errs.map(e => esc(e.station_id || '?')).join('、');
+    warn = `<div class="ops-trace-warn">部分主站查询失败：${names}（不影响已命中节点）</div>`;
+  }
+  if (!nodes.length) {
+    return warn + `<div class="ops-detail-empty">未查到关联日志。可能日志已清理，或上游请求 ID 对应的主站未在站点管理中标记为「主站」。</div>`;
+  }
+  const items = nodes.map(n => renderTraceNode(n)).join('');
+  return warn + `<div class="ops-trace">${items}</div>`;
+}
+
+// renderTraceNode：单个时间线节点。
+function renderTraceNode(n) {
+  const isErr = n.type === 5 || isTraceNodeError(n);
+  const cls = ['ops-trace-node'];
+  if (isErr) cls.push('is-err');
+  if (n.is_current) cls.push('is-current');
+  const po = n.parsed_other || {};
+  // 来源标签：本站 vs 主站（跨站命中）。
+  const srcTag = n.source === 'main'
+    ? `<span class="ops-badge ops-badge-blue" title="按上游请求 ID 在主站命中">主站 ${esc(n.station_name || n.station_id || '')}</span>`
+    : `<span class="ops-badge ops-badge-gray">本站</span>`;
+  const typeTag = `<span class="ops-trace-type t${n.type}">${esc(n.type_name || '未知')}</span>`;
+  const ch = n.channel_name || (n.channel_id ? ('#' + n.channel_id) : '');
+  const chTag = ch ? `<span class="ops-trace-ch">渠道 ${esc(String(ch))}</span>` : '';
+  const cur = n.is_current ? `<span class="ops-badge ops-badge-green">当前</span>` : '';
+  // 错误明细：状态码 / 错误码 / content。
+  let errDetail = '';
+  if (isErr) {
+    const bits = [];
+    const sc = po.status_code, ec = po.error_code, et = po.error_type;
+    if (sc != null && sc !== '') bits.push('HTTP ' + esc(String(sc)));
+    if (ec != null && ec !== '') bits.push('code=' + esc(String(ec)));
+    if (et != null && et !== '') bits.push(esc(String(et)));
+    const meta = bits.length ? `<div class="ops-trace-errmeta">${bits.join(' · ')}</div>` : '';
+    const content = n.content ? `<div class="ops-trace-errmsg">${esc(n.content)}</div>` : '';
+    errDetail = meta + content;
+  }
+  // 降级路径：admin_info.use_channel（如 [101,102,103]）。仅当前站错误节点常有。
+  let flow = '';
+  const ai = po.admin_info;
+  if (ai && Array.isArray(ai.use_channel) && ai.use_channel.length > 1) {
+    flow = `<div class="ops-trace-flow">降级路径：${esc(ai.use_channel.join(' → '))}</div>`;
+  }
+  return `<div class="${cls.join(' ')}">
+    <div class="ops-trace-dot"></div>
+    <div class="ops-trace-content">
+      <div class="ops-trace-head">${typeTag}${chTag}${srcTag}${cur}
+        <span class="ops-trace-time">${esc(fmtTimeFull(n.created_at))}</span></div>
+      ${errDetail}${flow}
+    </div>
+  </div>`;
+}
+
+// isTraceNodeError：非 type=5 节点也可能是错误（消费日志带 error 标记时）。与列表成功判定口径一致。
+function isTraceNodeError(n) {
+  const o = n.parsed_other || {};
+  return !!(o.error || o.is_error || o.frt_error);
 }
 
 function closeDetail() {

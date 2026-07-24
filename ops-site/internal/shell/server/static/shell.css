@@ -123,6 +123,7 @@ tbody tr:hover td { background: #f8fafc; }
 .ops-badge-red { background: #fee2e2; color: #dc2626; }
 .ops-badge-yellow { background: #fef9c3; color: #ca8a04; }
 .ops-badge-gray { background: #f1f5f9; color: #64748b; }
+.ops-badge-blue { background: #dbeafe; color: #2563eb; }
 .ops-err { color: #dc2626; font-weight: 600; }
 .ops-empty { padding: 40px; text-align: center; color: var(--fg-faint); font-size: 14px; }
 .ops-alert { padding: 10px 16px; border-radius: 8px; font-size: 13px; margin-bottom: 16px; }
