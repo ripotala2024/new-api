@@ -171,6 +171,12 @@ func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarg
 				j.logger.Warn("auth-expired alert send failed", "target", t.Name, "err", err)
 			}
 		}
+		// 通用采集失败告警：上次成功 → 本次失败的状态跳变（非 captcha/auth 专项告警已覆盖的情况）。
+		if prevState != "" && j.notify != nil && !errors.As(qErr, &captchaErr) && !errors.As(qErr, &authErr) {
+			if err := j.notify.Send(ctx, alert.QueryFailedMarkdown(t.Name, qErr.Error())); err != nil && j.logger != nil {
+				j.logger.Warn("query-failed alert send failed", "target", t.Name, "err", err)
+			}
+		}
 		if j.logger != nil {
 			j.logger.Warn("upstream query failed", "target", t.Name, "err", qErr)
 		}

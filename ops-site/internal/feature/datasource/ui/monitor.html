@@ -24,6 +24,8 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
 .bal-ok{color:#16a34a;font-weight:700;font-size:15px;}
 .bal-warn{color:#dc2626;font-weight:700;font-size:15px;}
 tbody tr.is-open td{background:#eef4ff;}
+tbody tr.is-testing{background:#fffbeb;border-left:3px solid #f59e0b;}
+.row-test-result{font-size:11px;margin-top:3px;min-height:0;transition:opacity .3s;}
 
 /* ---- 展开面板：双栏（趋势图 | 风险跑道 + 指标 + 联系人），点击行淡入 ---- */
 .detail-row td{background:#f8fafc;padding:0;border-bottom:1px solid var(--border);}
@@ -179,8 +181,8 @@ function render(){
     const badgeTxt = {ok:'正常',below:'⚠ 低于阈值',unknown:'未知'}[t.state] || t.state;
     const checkedFmt = t.last_checked ? relTime(t.last_checked) : '—';
     const star = t.star_marked?'<span title="重点渠道" style="color:#f59e0b">★</span> ':'';
-    h += `<tr onclick="toggle(${t.id})" style="${t.enabled?'':'opacity:.55;'}">
-      <td><div class="site-name">${star}${esc(t.name)}</div><div class="site-url">${esc(t.base_url_masked||'')}</div></td>
+    h += `<tr onclick="toggle(${t.id})" data-row-id="${t.id}" style="${t.enabled?'':'opacity:.55;'}">
+      <td><div class="site-name">${star}${esc(t.name)}</div><div class="site-url">${esc(t.base_url_masked||'')}</div><div class="row-test-result" data-test-result="${t.id}"></div></td>
       <td><span class="${balCls}">${balFmt}</span></td>
       <td>$${t.threshold.toFixed(2)}</td>
       <td>${money(t.today_consumed)}</td>
@@ -336,7 +338,7 @@ async function load(manual){
   }catch(e){ $('#tbody').innerHTML=`<tr><td colspan="10"><div class="ops-empty ops-err">${esc(e.message)}</div></td></tr>`; }
 }
 
-// 刷新按钮：⟳ 持续旋转直到本轮 load 完成，避免误触重复请求。
+// 刷新按钮：逐个调 test-connection 拉取最新余额，实时显示每条进度，失败时行内提示。
 const refreshBtn = $('#refreshBtn');
 let refreshing = false;
 refreshBtn.onclick = async () => {
@@ -344,8 +346,51 @@ refreshBtn.onclick = async () => {
   refreshing = true;
   refreshBtn.disabled = true;
   refreshBtn.classList.add('is-spinning');
-  try{ await load(true); OpsUI.toast('已刷新'); }
-  finally{ refreshing=false; refreshBtn.disabled=false; refreshBtn.classList.remove('is-spinning'); }
+  try {
+    // 先加载最新列表（获取当前 targets）
+    await load(true);
+    const enabled = targets.filter(t => t.enabled);
+    let failCount = 0;
+    // 逐个测试，实时显示进度
+    for (let i = 0; i < enabled.length; i++) {
+      const t = enabled[i];
+      const row = document.querySelector(`tr[data-row-id="${t.id}"]`);
+      const result = document.querySelector(`[data-test-result="${t.id}"]`);
+      if (row) row.classList.add('is-testing');
+      if (result) result.innerHTML = `<span style="color:#94a3b8">测试中 (${i+1}/${enabled.length})…</span>`;
+
+      try {
+        const r = await fetch(`${P}/upstream/test-connection`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({id: t.id})
+        });
+        const d = await r.json();
+        if (row) row.classList.remove('is-testing');
+        if (!d.ok) {
+          failCount++;
+          if (result) result.innerHTML = `<span style="color:#dc2626">✗ ${esc(d.error||'未知错误')}</span>`;
+          setTimeout(() => { if(result) result.innerHTML = ''; }, 8000);
+        } else {
+          if (result) result.innerHTML = `<span style="color:#16a34a">✓ 余额 $${(d.balance||0).toFixed(2)}</span>`;
+          setTimeout(() => { if(result) result.innerHTML = ''; }, 5000);
+        }
+      } catch(e) {
+        failCount++;
+        if (row) row.classList.remove('is-testing');
+        if (result) result.innerHTML = `<span style="color:#dc2626">✗ 网络错误</span>`;
+        setTimeout(() => { if(result) result.innerHTML = ''; }, 8000);
+      }
+    }
+    // 采集完成后重新加载列表以显示最新数据
+    await load(true);
+    if (failCount === 0) OpsUI.toast('已刷新，全部采集成功');
+    else OpsUI.toast(`刷新完成，${failCount} 个站点采集失败`);
+  } finally {
+    refreshing = false;
+    refreshBtn.disabled = false;
+    refreshBtn.classList.remove('is-spinning');
+  }
 };
 
 function updateAgo(){
