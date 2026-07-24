@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -52,22 +53,43 @@ type RPASnapshot struct {
 	Total   *float64 // 累计消耗（可选）
 }
 
+// RPACaptchaError 是验证码哨兵错误：openRPATab 检测到登录页有验证码时返回，
+// balance_job 的 pollTarget 用 errors.As 识别后发钉钉告警。
+type RPACaptchaError struct {
+	SiteURL string
+}
+
+func (e RPACaptchaError) Error() string {
+	return fmt.Sprintf("rpa: 登录页检测到验证码，需人工登录（%s）", e.SiteURL)
+}
+
 // queryRPABalance 连 endpoint 抓取 balanceURL 对应标签的余额与消耗快照。
 // endpoint 形如 http://127.0.0.1:9222（HTTP 基址，用于 /json 发现与 ws 拨号）。
-// adapterName 决定用哪段抽取 JS。返回快照的币种由调用方按 target.RPACurrency 标注。
-func queryRPABalance(ctx context.Context, endpoint, balanceURL, adapterName string) (RPASnapshot, error) {
+// adapterName 决定用哪段抽取 JS。bookmarksPath 为 Chromium 书签文件路径（空则跳过）。
+func queryRPABalance(ctx context.Context, endpoint, balanceURL, adapterName, bookmarksPath string) (RPASnapshot, error) {
 	ad, ok := lookupRPAAdapter(adapterName)
 	if !ok {
 		return RPASnapshot{}, fmt.Errorf("rpa: 未知适配器 %q", adapterName)
 	}
 	tab, err := findRPATab(ctx, endpoint, balanceURL)
 	if err != nil {
-		// 兜底：目标页没打开（用户误关/导航走）时自动新建标签导航到余额页并重试。
-		// 新标签共享 profile 会话，登录态仍在则能抓到；已过期则会被重定向到登录页，
-		// openRPATab 侦测到后关掉该标签并返回"需重新登录"，避免登录标签堆积。
-		tab, err = openRPATab(ctx, endpoint, balanceURL)
+		// 兜底：目标页没打开时，先查收藏夹再用配置 URL 自动打开。
+		// 收藏夹 URL 优先：运营在浏览器里收藏的是最新正确 URL，可兜底配置 URL 过期/写错。
+		openURL := balanceURL
+		if bookmarksPath != "" {
+			if bk := findFromBookmarks(bookmarksPath, balanceURL); bk != "" {
+				openURL = bk
+			}
+		}
+		tab, err = openRPATab(ctx, endpoint, openURL)
 		if err != nil {
 			return RPASnapshot{}, err
+		}
+	}
+	// DOM 型站点：抓取前刷新页面，确保读到最新渲染值（而非旧缓存快照）。
+	if ad.ReloadBeforeExtract {
+		if rerr := reloadAndWait(ctx, tab.WebSocketDebuggerURL); rerr != nil {
+			_ = rerr // 刷新失败不中断，旧值好过无值
 		}
 	}
 	raw, err := cdpEvaluate(ctx, tab.WebSocketDebuggerURL, ad.Extract)
@@ -126,7 +148,13 @@ func openRPATab(ctx context.Context, endpoint, balanceURL string) (cdpTab, error
 				return tab, nil
 			}
 			if isLoginURL(cur) {
-				// 会话已过期：新标签被踢到登录页。关掉它避免堆积，返回需重登。
+				// 会话已过期：新标签被踢到登录页。检测是否有验证码——有则关标签返回哨兵错误，
+				// 让 pollTarget 发钉钉告警通知运营人工登录；无验证码则返回普通需重登错误。
+				wsURL := rewriteWSHost(tab.WebSocketDebuggerURL, endpoint)
+				if hasCaptcha, _ := detectCaptcha(ctx, wsURL); hasCaptcha {
+					closeRPATab(ctx, endpoint, newTabID)
+					return cdpTab{}, RPACaptchaError{SiteURL: balanceURL}
+				}
 				closeRPATab(ctx, endpoint, newTabID)
 				return cdpTab{}, fmt.Errorf("rpa: 登录态已失效，请重新登录（%s）", balanceURL)
 			}
@@ -314,4 +342,168 @@ func cdpEvaluate(ctx context.Context, wsURL, expression string) (string, error) 
 		}
 		return s, nil
 	}
+}
+
+// reloadAndWait 刷新标签页并等待 document.readyState === 'complete'，最多等 10s。
+// 用于 DOM 型站点（deepseek/kimi）抓取前确保页面内容是最新的。
+func reloadAndWait(ctx context.Context, wsURL string) error {
+	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{Host: "localhost"})
+	if err != nil {
+		return fmt.Errorf("reloadAndWait 拨号失败: %w", err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	conn.SetReadLimit(4 << 20)
+
+	// 1. 发 Page.reload
+	reload := map[string]any{"id": 1, "method": "Page.reload", "params": map[string]any{"ignoreCache": false}}
+	if err := wsjson.Write(dialCtx, conn, reload); err != nil {
+		return fmt.Errorf("reloadAndWait reload 发送失败: %w", err)
+	}
+	// 等 id=1 的 ack（空 result 即可）
+	for {
+		var m map[string]any
+		if err := wsjson.Read(dialCtx, conn, &m); err != nil {
+			return err
+		}
+		if id, _ := m["id"].(float64); int(id) == 1 {
+			break
+		}
+	}
+
+	// 2. 轮询 readyState，每 500ms 一次，最多 10s
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if time.Now().After(deadline) {
+			return nil // 超时不报错，让上层继续抓取
+		}
+		time.Sleep(500 * time.Millisecond)
+		const readyExpr = `document.readyState`
+		check := map[string]any{"id": 2, "method": "Runtime.evaluate",
+			"params": map[string]any{"expression": readyExpr, "returnByValue": true}}
+		if err := wsjson.Write(dialCtx, conn, check); err != nil {
+			return nil
+		}
+		var resp struct {
+			ID     int `json:"id"`
+			Result struct {
+				Result struct {
+					Value string `json:"value"`
+				} `json:"result"`
+			} `json:"result"`
+		}
+		for {
+			if err := wsjson.Read(dialCtx, conn, &resp); err != nil {
+				return nil
+			}
+			if resp.ID == 2 {
+				break
+			}
+		}
+		if resp.Result.Result.Value == "complete" {
+			return nil
+		}
+	}
+}
+
+// detectCaptcha 检测页面是否存在验证码 DOM 元素（腾讯/Google/Cloudflare/通用）。
+// 返回 (true, nil) 表示检测到验证码；(false, nil) 表示未检测到；err 为 CDP 通信错误。
+func detectCaptcha(ctx context.Context, wsURL string) (bool, error) {
+	const js = `!!document.querySelector(` +
+		`'[class*="captcha"],[class*="recaptcha"],[class*="turnstile"],' +` +
+		`'[class*="verify"],[class*="slide-verify"],[class*="tencent-captcha"],' +` +
+		`'iframe[src*="captcha"],iframe[src*="recaptcha"],iframe[src*="challenges.cloudflare"]'` +
+		`)`
+	dialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{Host: "localhost"})
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	conn.SetReadLimit(1 << 20)
+
+	send := map[string]any{"id": 1, "method": "Runtime.evaluate",
+		"params": map[string]any{"expression": js, "returnByValue": true}}
+	if err := wsjson.Write(dialCtx, conn, send); err != nil {
+		return false, err
+	}
+	for {
+		var msg struct {
+			ID     int `json:"id"`
+			Result struct {
+				Result struct {
+					Value json.RawMessage `json:"value"`
+				} `json:"result"`
+			} `json:"result"`
+		}
+		if err := wsjson.Read(dialCtx, conn, &msg); err != nil {
+			return false, err
+		}
+		if msg.ID != 1 {
+			continue
+		}
+		var v bool
+		_ = json.Unmarshal(msg.Result.Result.Value, &v)
+		return v, nil
+	}
+}
+
+// findFromBookmarks 读取 Chromium 书签文件（JSON 格式），递归搜索 host 匹配 balanceURL 的书签，
+// 返回第一个匹配的完整 URL。文件不存在、格式错误、或未找到时返回空串。
+func findFromBookmarks(bookmarksPath, balanceURL string) string {
+	data, err := os.ReadFile(bookmarksPath)
+	if err != nil {
+		return ""
+	}
+	var root struct {
+		Roots map[string]json.RawMessage `json:"roots"`
+	}
+	if err := json.Unmarshal(data, &root); err != nil {
+		return ""
+	}
+	wantHost := urlHost(balanceURL)
+	if wantHost == "" {
+		return ""
+	}
+	for _, raw := range root.Roots {
+		if u := searchBookmarkNode(raw, wantHost); u != "" {
+			return u
+		}
+	}
+	return ""
+}
+
+// searchBookmarkNode 递归搜索单个书签节点树，返回 host 匹配 wantHost 的首条书签 URL。
+func searchBookmarkNode(raw json.RawMessage, wantHost string) string {
+	var node struct {
+		Type     string            `json:"type"`
+		URL      string            `json:"url"`
+		Children []json.RawMessage `json:"children"`
+	}
+	if err := json.Unmarshal(raw, &node); err != nil {
+		return ""
+	}
+	if node.Type == "url" {
+		if urlHost(node.URL) == wantHost {
+			return node.URL
+		}
+		return ""
+	}
+	for _, child := range node.Children {
+		if u := searchBookmarkNode(child, wantHost); u != "" {
+			return u
+		}
+	}
+	return ""
+}
+
+// urlHost 从 URL 字符串提取 host（去 scheme、去路径），解析失败返回空串。
+func urlHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Host
 }

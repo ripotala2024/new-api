@@ -3,6 +3,7 @@ package datasource
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -155,6 +156,13 @@ func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarg
 		_ = j.store.InsertUpstreamHistory(ctx, datasourcestore.UpstreamHistory{
 			TargetID: t.ID, Balance: 0, OK: false, ErrMsg: qErr.Error(), CheckedAt: now,
 		})
+		// 验证码告警：检测到验证码时发钉钉通知运营人员手动登录。
+		var captchaErr RPACaptchaError
+		if errors.As(qErr, &captchaErr) && j.notify != nil {
+			if err := j.notify.Send(ctx, alert.CaptchaMarkdown(t.Name, captchaErr.SiteURL)); err != nil && j.logger != nil {
+				j.logger.Warn("captcha alert send failed", "target", t.Name, "err", err)
+			}
+		}
 		if j.logger != nil {
 			j.logger.Warn("upstream query failed", "target", t.Name, "err", qErr)
 		}

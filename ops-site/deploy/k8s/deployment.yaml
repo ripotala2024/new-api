@@ -39,6 +39,10 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /app/data
+            # 与 browser-rpa 共享 Chromium profile，只读挂载用于读取书签 URL。
+            - name: browser-profile
+              mountPath: /browser-profile
+              readOnly: true
           readinessProbe:
             tcpSocket:
               port: 3002
@@ -66,4 +70,9 @@ spec:
         - name: data
           hostPath:
             path: /root/ops-site/data
+            type: DirectoryOrCreate
+        # 与 browser-rpa 共享 Chromium profile hostPath（ops-site 只读，browser-rpa 读写）。
+        - name: browser-profile
+          hostPath:
+            path: /root/ops-site/browser-rpa-profile
             type: DirectoryOrCreate

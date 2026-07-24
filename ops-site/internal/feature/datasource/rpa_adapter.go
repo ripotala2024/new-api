@@ -13,8 +13,9 @@ package datasource
 
 // rpaAdapter 描述一个内置 RPA 站点的抽取方式。
 type rpaAdapter struct {
-	Name    string // 适配器标识，存于 target.SK
-	Extract string // 在页面上下文 eval 的 JS 表达式，返回上述 JSON 字符串
+	Name                string // 适配器标识，存于 target.SK
+	Extract             string // 在页面上下文 eval 的 JS 表达式，返回上述 JSON 字符串
+	ReloadBeforeExtract bool   // true=抓取前先刷新页面（DOM 型站点需要，防页面缓存旧值）
 }
 
 // rpaAdapters 是内置适配器注册表。新增站点＝在此追加一条 + 实测抽取 JS。
@@ -24,13 +25,12 @@ var rpaAdapters = map[string]rpaAdapter{
 	// 鉴权头 Authorization: Bearer localStorage.access_token。今日/近7天该接口不提供，省略。
 	"cloubic": {Name: "cloubic", Extract: `(async()=>{try{const tk=localStorage.getItem('access_token');if(!tk)return JSON.stringify({ok:false,err:'no-token'});const r=await fetch('https://server-hk.omnimaas.cn/api/v1/account/account-balance',{headers:{'Authorization':'Bearer '+tk}});if(r.status===401||r.status===403)return JSON.stringify({ok:false,err:'auth-expired'});const j=await r.json();const d=j.data||j;const num=x=>x==null?null:parseFloat(x);const value=num(d.balance_amount);if(value==null)return JSON.stringify({ok:false,err:'no-balance'});const month=num(d.current_month_consume);const total=num(d.historical_consume);return JSON.stringify({ok:true,value,month,total,raw:'cloubic-api'});}catch(e){const m=String(e);return JSON.stringify({ok:false,err:/auth-expired/.test(m)?'auth-expired':m})}})()`},
 
-	// DeepSeek：/usage 页 DOM 顺序首个 ¥x,xxx.xx=余额位（value），累计消费金额=total，消费金额=month（自然月）。
-	"deepseek": {Name: "deepseek", Extract: `(()=>{const nums=[...document.querySelectorAll('*')].filter(e=>e.children.length===0&&/^¥[\d,]+\.\d+$/.test(e.textContent.trim())).map(e=>parseFloat(e.textContent.replace(/[¥,]/g,'')));const value=nums.length?nums[0]:null;const fb=(lbl)=>{const w=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT);while(w.nextNode()){const e=w.currentNode;if(e.children.length!==0)continue;if(e.textContent.trim()===lbl){let c=e.parentElement;for(let i=0;i<3&&c;i++){const a=[...c.querySelectorAll('*')].find(x=>x.children.length===0&&/[¥￥][\d,]+\.?\d*/.test(x.textContent));if(a){const m=a.textContent.match(/[¥￥]([\d,]+\.?\d*)/);if(m)return parseFloat(m[1].replace(/,/g,''));}c=c.parentElement;}}}return null;};const total=fb('累计消费金额');const month=fb('消费金额');if(value==null)return JSON.stringify({ok:false,err:'no-amt'});return JSON.stringify({ok:true,value,total,month,raw:'deepseek'});})()`},
+	// DeepSeek：DOM型，页面不刷新数据不更新，ReloadBeforeExtract=true。
+	"deepseek": {Name: "deepseek", ReloadBeforeExtract: true, Extract: `(()=>{const nums=[...document.querySelectorAll('*')].filter(e=>e.children.length===0&&/^¥[\d,]+\.\d+$/.test(e.textContent.trim())).map(e=>parseFloat(e.textContent.replace(/[¥,]/g,'')));const value=nums.length?nums[0]:null;const fb=(lbl)=>{const w=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT);while(w.nextNode()){const e=w.currentNode;if(e.children.length!==0)continue;if(e.textContent.trim()===lbl){let c=e.parentElement;for(let i=0;i<3&&c;i++){const a=[...c.querySelectorAll('*')].find(x=>x.children.length===0&&/[¥￥][\d,]+\.?\d*/.test(x.textContent));if(a){const m=a.textContent.match(/[¥￥]([\d,]+\.?\d*)/);if(m)return parseFloat(m[1].replace(/,/g,''));}c=c.parentElement;}}}return null;};const total=fb('累计消费金额');const month=fb('消费金额');if(value==null)return JSON.stringify({ok:false,err:'no-amt'});return JSON.stringify({ok:true,value,total,month,raw:'deepseek'});})()`},
 
-	// Kimi：localStorage.token 为短期 access token 且续期结果不回写 localStorage，自拼鉴权头会
-	// 401 失效，故用 DOM 抓取（读页面已用有效 token 渲染的值）：余额(￥)同容器纯数字=value，
-	// 总消费(￥)=total(累计)，"本月已用 N ￥"行内=month(自然月)。
-	"kimi": {Name: "kimi", Extract: `(()=>{let month=null;{const w=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT);while(w.nextNode()){const e=w.currentNode;if(e.children.length!==0)continue;const mm=e.textContent.trim().match(/^本月已用\s*([\d,]+\.?\d*)/);if(mm){month=parseFloat(mm[1].replace(/,/g,''));break;}}}const fb=(lbl)=>{const w=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT);while(w.nextNode()){const e=w.currentNode;if(e.children.length!==0)continue;if(e.textContent.trim()===lbl){let c=e.parentElement;for(let i=0;i<3&&c;i++){const a=[...c.querySelectorAll('*')].find(x=>x.children.length===0&&/^[\d,]+\.\d+$/.test(x.textContent.trim()));if(a)return parseFloat(a.textContent.trim().replace(/,/g,''));c=c.parentElement;}}}return null;};const value=fb('余额（￥）');const total=fb('总消费（￥）');if(value==null)return JSON.stringify({ok:false,err:'no-balance'});return JSON.stringify({ok:true,value,total,month,raw:'kimi'});})()`},
+	// Kimi：DOM型，localStorage.token 为短期 token 不回写，API 方式 401，用 DOM 读渲染值。
+	// ReloadBeforeExtract=true 确保读到最新值。
+	"kimi": {Name: "kimi", ReloadBeforeExtract: true, Extract: `(()=>{let month=null;{const w=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT);while(w.nextNode()){const e=w.currentNode;if(e.children.length!==0)continue;const mm=e.textContent.trim().match(/^本月已用\s*([\d,]+\.?\d*)/);if(mm){month=parseFloat(mm[1].replace(/,/g,''));break;}}}const fb=(lbl)=>{const w=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT);while(w.nextNode()){const e=w.currentNode;if(e.children.length!==0)continue;if(e.textContent.trim()===lbl){let c=e.parentElement;for(let i=0;i<3&&c;i++){const a=[...c.querySelectorAll('*')].find(x=>x.children.length===0&&/^[\d,]+\.\d+$/.test(x.textContent.trim()));if(a)return parseFloat(a.textContent.trim().replace(/,/g,''));c=c.parentElement;}}}return null;};const value=fb('余额（￥）');const total=fb('总消费（￥）');if(value==null)return JSON.stringify({ok:false,err:'no-balance'});return JSON.stringify({ok:true,value,total,month,raw:'kimi'});})()`},
 
 	// OneBool：余额=/api/v1/auth/me→data.balance（$）；今日/累计=/usage/dashboard/stats 的
 	// today_actual_cost / total_actual_cost；近7天、本月=/usage/dashboard/trend 逐日 actual_cost 聚合。

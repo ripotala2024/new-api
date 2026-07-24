@@ -9,3 +9,5 @@ data:
   TZ: "Asia/Shanghai"
   # RPA 余额抓取用的 CDP 端点：指向独立部署的 browser-rpa 服务（集群内 DNS）。
   OPS_RPA_CDP_URL: "http://browser-rpa:9222"
+  # Chromium 书签文件：ops-site Pod 以只读方式共享 browser-rpa 的 profile hostPath。
+  OPS_RPA_BOOKMARKS_PATH: "/browser-profile/Default/Bookmarks"
