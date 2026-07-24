@@ -381,11 +381,12 @@ func buildTrendResp(t datasourcestore.UpstreamTarget, daily []datasourcestore.Up
 // TestConn POST /api/upstream/test-connection
 func (h *upstreamHandler) TestConn(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ID       int64  `json:"id"`
-		BaseURL  string `json:"base_url"`
-		SK       string `json:"sk"`
-		UserID   int64  `json:"user_id"`
-		SiteType string `json:"site_type"`
+		ID                int64  `json:"id"`
+		BaseURL           string `json:"base_url"`
+		SK                string `json:"sk"`
+		UserID            int64  `json:"user_id"`
+		SiteType          string `json:"site_type"`
+		LoginURLPattern   string `json:"login_url_pattern"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeUpstreamErr(w, http.StatusBadRequest, err)
@@ -393,7 +394,7 @@ func (h *upstreamHandler) TestConn(w http.ResponseWriter, r *http.Request) {
 	}
 	// 空字段从库补全，并记录哪些字段用的是已保存值（供前端明示测试目标，避免"留空测的是旧值"却误以为测的是新输入）。
 	usedSavedURL := false
-	if req.ID > 0 && (req.BaseURL == "" || req.SK == "" || req.UserID == 0 || req.SiteType == "") {
+	if req.ID > 0 && (req.BaseURL == "" || req.SK == "" || req.UserID == 0 || req.SiteType == "" || req.LoginURLPattern == "") {
 		if t, err := h.store.GetUpstream(r.Context(), req.ID); err == nil {
 			if req.BaseURL == "" {
 				req.BaseURL = t.BaseURL
@@ -408,9 +409,12 @@ func (h *upstreamHandler) TestConn(w http.ResponseWriter, r *http.Request) {
 			if req.SiteType == "" {
 				req.SiteType = t.SiteType
 			}
+			if req.LoginURLPattern == "" {
+				req.LoginURLPattern = t.LoginURLPattern
+			}
 		}
 	}
-	bal, err := h.testConnQuery(r.Context(), req.SiteType, req.BaseURL, req.SK, req.UserID)
+	bal, err := h.testConnQuery(r.Context(), req.SiteType, req.BaseURL, req.SK, req.UserID, req.LoginURLPattern)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": false, "error": err.Error(),
@@ -431,13 +435,52 @@ func (h *upstreamHandler) RPAAdapters(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"adapters": names})
 }
 
+// TestCDP POST /api/upstream/test-cdp 测试CDP连接和浏览器健康状态。
+// 请求体：{"endpoint": "http://127.0.0.1:9222"}
+// 响应：{"ok": true, "browser_version": "...", "ws_url": "ws://...", "active_tabs": 3}
+//       或 {"ok": false, "error": "连接失败原因"}
+func (h *upstreamHandler) TestCDP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Endpoint string `json:"endpoint"` // CDP HTTP端点，如 http://127.0.0.1:9222
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求格式错误"})
+		return
+	}
+	if req.Endpoint == "" {
+		req.Endpoint = h.rpaCDPURL // 回退到配置的默认CDP端点
+	}
+	if req.Endpoint == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "未配置CDP端点"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	health, err := probeCDPHealth(ctx, req.Endpoint)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error(), "endpoint": req.Endpoint})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"endpoint":        req.Endpoint,
+		"browser_version": health.BrowserVersion,
+		"ws_url":          health.WebSocketURL,
+		"user_agent":      health.UserAgent,
+		"active_tabs":     health.ActiveTabs,
+	})
+}
+
 // testConnQuery 按站点类型分流测试连接：rpa 走 CDP（baseURL=余额页、sk=适配器名），其余走 HTTP。
-func (h *upstreamHandler) testConnQuery(ctx context.Context, siteType, baseURL, sk string, userID int64) (float64, error) {
+func (h *upstreamHandler) testConnQuery(ctx context.Context, siteType, baseURL, sk string, userID int64, loginURLPattern string) (float64, error) {
 	if siteType == "rpa" {
 		if h.rpaFn == nil {
 			return 0, fmt.Errorf("rpa 抓取未启用")
 		}
-		snap, err := h.rpaFn(ctx, h.rpaCDPURL, baseURL, sk)
+		snap, err := h.rpaFn(ctx, h.rpaCDPURL, baseURL, sk, loginURLPattern)
 		if err != nil {
 			return 0, err
 		}
@@ -635,4 +678,75 @@ func upstreamPathID(r *http.Request) (int64, error) {
 
 func writeUpstreamErr(w http.ResponseWriter, code int, err error) {
 	writeJSON(w, code, map[string]any{"error": err.Error(), "code": "upstream_error"})
+}
+
+// ManualExtractRPA POST /api/upstream/manual-extract-rpa 手动触发指定 RPA 站点的抽取（用于诊断）。
+// 请求体：{"name": "站点名称"}
+// 响应：{"ok": true, "balance": 127.83, "today": 3.28, ...} 或 {"ok": false, "error": "..."}
+func (h *upstreamHandler) ManualExtractRPA(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求格式错误"})
+		return
+	}
+	if req.Name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "站点名称不能为空"})
+		return
+	}
+
+	// 从数据库查找该站点配置
+	targets, err := h.store.ListAllUpstream(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": fmt.Sprintf("查询站点失败: %v", err)})
+		return
+	}
+
+	var target *datasourcestore.UpstreamTarget
+	for i := range targets {
+		if targets[i].Name == req.Name && targets[i].SiteType == "rpa" {
+			target = &targets[i]
+			break
+		}
+	}
+
+	if target == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": fmt.Sprintf("未找到 RPA 站点: %s", req.Name)})
+		return
+	}
+
+	// 执行 RPA 抽取
+	if h.rpaFn == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "RPA 抓取未启用"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	snap, err := h.rpaFn(ctx, h.rpaCDPURL, target.BaseURL, target.SK, target.LoginURLPattern)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+
+	result := map[string]any{
+		"ok":      true,
+		"balance": snap.Balance,
+	}
+	if snap.Today != nil {
+		result["today"] = *snap.Today
+	}
+	if snap.Week != nil {
+		result["week"] = *snap.Week
+	}
+	if snap.Month != nil {
+		result["month"] = *snap.Month
+	}
+	if snap.Total != nil {
+		result["total"] = *snap.Total
+	}
+
+	writeJSON(w, http.StatusOK, result)
 }

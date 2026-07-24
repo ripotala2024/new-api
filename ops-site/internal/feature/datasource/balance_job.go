@@ -107,9 +107,10 @@ type PollJob struct {
 	logger   *slog.Logger
 }
 
-// rpaQueryFunc 抓取 RPA 站点快照：endpoint=CDP 基址，balanceURL=余额页，adapter=适配器名。
+// rpaQueryFunc 抓取 RPA 站点快照：endpoint=CDP 基址，balanceURL=余额页，adapter=适配器名，
+// loginURLPattern=自定义登录页正则模式（空则走通用规则）。
 // 返回余额与可选的页面直抓消耗（today/month/total）。
-type rpaQueryFunc func(ctx context.Context, endpoint, balanceURL, adapter string) (RPASnapshot, error)
+type rpaQueryFunc func(ctx context.Context, endpoint, balanceURL, adapter, loginURLPattern string) (RPASnapshot, error)
 
 // nowFunc 取当前秒级时间（注入便于测试）。
 type nowFunc func() int64
@@ -163,6 +164,13 @@ func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarg
 				j.logger.Warn("captcha alert send failed", "target", t.Name, "err", err)
 			}
 		}
+		// 登录态失效保护：检测到 auth-expired 时发告警并建议暂停站点采集。
+		var authErr RPAAuthExpiredError
+		if errors.As(qErr, &authErr) && j.notify != nil {
+			if err := j.notify.Send(ctx, alert.AuthExpiredMarkdown(t.Name, authErr.SiteURL)); err != nil && j.logger != nil {
+				j.logger.Warn("auth-expired alert send failed", "target", t.Name, "err", err)
+			}
+		}
 		if j.logger != nil {
 			j.logger.Warn("upstream query failed", "target", t.Name, "err", qErr)
 		}
@@ -189,18 +197,41 @@ func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarg
 
 // queryBalance 按站点类型分发余额抓取：rpa 走 CDP（BaseURL=余额页，SK=适配器名），
 // 其余走 HTTP API（queryFn）。RPA 抓取函数未注入时显式报错，便于定位配置缺失。
+// RPA 站点检测登录态：URL 模式匹配或 auth-expired 错误码触发保护，暂停采集并告警。
 func (j *PollJob) queryBalance(ctx context.Context, t datasourcestore.UpstreamTarget) (RPASnapshot, error) {
 	if t.SiteType == "rpa" {
 		if j.rpaFn == nil {
 			return RPASnapshot{}, fmt.Errorf("rpa 抓取未启用（rpaFn 未注入）")
 		}
-		return j.rpaFn(ctx, j.rpaCDPURL, t.BaseURL, t.SK)
+		snap, err := j.rpaFn(ctx, j.rpaCDPURL, t.BaseURL, t.SK, t.LoginURLPattern)
+		if err != nil {
+			// 登录态失效检测：auth-expired 错误码 → 返回 RPAAuthExpiredError 触发保护
+			if strings.Contains(err.Error(), "auth-expired") {
+				return RPASnapshot{}, RPAAuthExpiredError{SiteURL: t.BaseURL, Err: err}
+			}
+			return RPASnapshot{}, err
+		}
+		// URL 模式匹配：当前页面 URL 匹配登录页 pattern → 返回 RPAAuthExpiredError
+		if t.LoginURLPattern != "" && snap.CurrentURL != "" {
+			if matchesLoginURL(snap.CurrentURL, t.LoginURLPattern) {
+				return RPASnapshot{}, RPAAuthExpiredError{
+					SiteURL: t.BaseURL,
+					Err:     fmt.Errorf("检测到登录页面：%s", snap.CurrentURL),
+				}
+			}
+		}
+		return snap, nil
 	}
 	bal, err := j.queryFn(ctx, t.BaseURL, t.SK, t.UserID)
 	if err != nil {
 		return RPASnapshot{}, err
 	}
 	return RPASnapshot{Balance: bal}, nil
+}
+
+// matchesLoginURL 判断当前 URL 是否匹配登录页模式（简单子串匹配，可扩展为正则）。
+func matchesLoginURL(currentURL, pattern string) bool {
+	return strings.Contains(currentURL, pattern)
 }
 
 func (j *PollJob) nowSec() int64 {

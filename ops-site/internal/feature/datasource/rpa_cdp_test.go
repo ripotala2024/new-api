@@ -172,8 +172,8 @@ func TestIsLoginURL(t *testing.T) {
 		{"https://www.bigmodel.cn/finance-center/finance/overview", false},
 	}
 	for _, c := range cases {
-		if got := isLoginURL(c.in); got != c.want {
-			t.Errorf("isLoginURL(%q) = %v, 期望 %v", c.in, got, c.want)
+		if got := isLoginURL(c.in, ""); got != c.want {
+			t.Errorf("isLoginURL(%q, \"\") = %v, 期望 %v", c.in, got, c.want)
 		}
 	}
 }
