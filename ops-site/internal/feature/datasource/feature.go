@@ -56,8 +56,8 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 			ph = newLinkedProxyHandler(store, deps.Logger)
 			f.rootNext = ph.ServeRootNext
 			uh = newUpstreamHandler(store, QueryBalance)
-			uh.withRPA(func(ctx context.Context, endpoint, balanceURL, adapter string) (RPASnapshot, error) {
-				return queryRPABalance(ctx, endpoint, balanceURL, adapter, deps.RPABookmarksPath)
+			uh.withRPA(func(ctx context.Context, endpoint, balanceURL, adapter, loginURLPattern string) (RPASnapshot, error) {
+				return queryRPABalance(ctx, endpoint, balanceURL, adapter, deps.RPABookmarksPath, loginURLPattern)
 			}, deps.RPACDPURL)
 			mh = newMonitorHandler(store)
 			if err := store.BackfillMonitorConfig(context.Background()); err != nil && deps.Logger != nil {
@@ -92,18 +92,20 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodDelete, "/api/upstream/targets/{id}", uh.Delete)
 	r.Handle(http.MethodGet, "/api/upstream/targets/{id}/trend", uh.Trend)
 	r.Handle(http.MethodPost, "/api/upstream/test-connection", uh.TestConn)
+	r.Handle(http.MethodPost, "/api/upstream/test-cdp", uh.TestCDP)
 	r.Handle(http.MethodGet, "/api/upstream/rpa-adapters", uh.RPAAdapters)
 	r.Handle(http.MethodGet, "/api/upstream/export", uh.Export)
 	r.Handle(http.MethodGet, "/api/upstream/import/template", uh.ImportTemplate)
 	r.Handle(http.MethodPost, "/api/upstream/import/preview", uh.ImportPreview)
 	r.Handle(http.MethodPost, "/api/upstream/import/commit", uh.ImportCommit)
+	r.Handle(http.MethodPost, "/api/upstream/manual-extract-rpa", uh.ManualExtractRPA)
 	r.Handle(http.MethodPut, "/api/monitor/config/{id}", mh.UpsertConfig)
 }
 
 // wireJobs 构造 poll/daily job，注入 uh.withPoll 供 Create/ImportCommit 后即时采集，并填充 f.jobList。
 func (f *Feature) wireJobs(uh *upstreamHandler, store *datasourcestore.Store, deps shell.Deps) {
-	rpaFn := rpaQueryFunc(func(ctx context.Context, endpoint, balanceURL, adapter string) (RPASnapshot, error) {
-		return queryRPABalance(ctx, endpoint, balanceURL, adapter, deps.RPABookmarksPath)
+	rpaFn := rpaQueryFunc(func(ctx context.Context, endpoint, balanceURL, adapter, loginURLPattern string) (RPASnapshot, error) {
+		return queryRPABalance(ctx, endpoint, balanceURL, adapter, deps.RPABookmarksPath, loginURLPattern)
 	})
 	poll := &PollJob{store: store, notify: deps.Notify, queryFn: QueryBalance,
 		rpaFn: rpaFn, rpaCDPURL: deps.RPACDPURL, logger: deps.Logger}

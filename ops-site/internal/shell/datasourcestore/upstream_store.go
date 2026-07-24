@@ -24,9 +24,10 @@ type UpstreamTarget struct {
 	ContactType string
 	Contact     string
 	InvoiceType string
-	StarMarked  bool   // 重点渠道，UI 标星 + 排序置顶
-	SiteType    string // 站点类型：new-api / sub2api / rpa，默认 new-api
-	RPACurrency string // RPA 站点余额币种：CNY / USD，非 rpa 留空
+	StarMarked       bool   // 重点渠道，UI 标星 + 排序置顶
+	SiteType         string // 站点类型：new-api / sub2api / rpa，默认 new-api
+	RPACurrency      string // RPA 站点余额币种：CNY / USD，非 rpa 留空
+	LoginURLPattern  string // RPA 站点自定义登录页正则模式，留空走通用规则
 }
 
 // normalizeRPACurrency 归一 RPA 币种：仅 CNY/USD 有效，其余（含空）归为空串。
@@ -81,9 +82,9 @@ func (s *Store) CreateUpstream(ctx context.Context, t UpstreamTarget) (int64, er
 		return 0, err
 	}
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, enabled, created_at, user_id, star_marked, site_type, rpa_currency)
-		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'), ?, ?, ?, ?)`,
-		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), normalizeSiteType(t.SiteType), normalizeRPACurrency(t.RPACurrency))
+		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, enabled, created_at, user_id, star_marked, site_type, rpa_currency, login_url_pattern)
+		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'), ?, ?, ?, ?, ?)`,
+		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), normalizeSiteType(t.SiteType), normalizeRPACurrency(t.RPACurrency), t.LoginURLPattern)
 	if err != nil {
 		return 0, err
 	}
@@ -98,9 +99,9 @@ func (s *Store) CreateUpstreamTx(ctx context.Context, tx *sql.Tx, t UpstreamTarg
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, enabled, created_at, user_id, star_marked, site_type, rpa_currency)
-		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'), ?, ?, ?, ?)`,
-		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), normalizeSiteType(t.SiteType), normalizeRPACurrency(t.RPACurrency))
+		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, enabled, created_at, user_id, star_marked, site_type, rpa_currency, login_url_pattern)
+		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'), ?, ?, ?, ?, ?)`,
+		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), normalizeSiteType(t.SiteType), normalizeRPACurrency(t.RPACurrency), t.LoginURLPattern)
 	if err != nil {
 		return 0, err
 	}
@@ -117,12 +118,14 @@ func (s *Store) GetUpstream(ctx context.Context, id int64) (UpstreamTarget, erro
 		`SELECT t.id, t.name, t.base_url, t.sk_cipher, t.sk_nonce,
 		        COALESCE(c.threshold,0), t.enabled, t.created_at, t.user_id,
 		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,''),
-		        t.star_marked, COALESCE(NULLIF(t.site_type,''),'new-api'), COALESCE(t.rpa_currency,'')
+		        t.star_marked, COALESCE(NULLIF(t.site_type,''),'new-api'), COALESCE(t.rpa_currency,''),
+		        COALESCE(t.login_url_pattern,'')
 		 FROM ds_upstream_targets t
 		 LEFT JOIN ds_balance_monitor_config c ON c.target_id = t.id
 		 WHERE t.id = ?`, id).
 		Scan(&t.ID, &t.Name, &t.BaseURL, &ct, &nonce, &t.Threshold, &enabled, &t.CreatedAt,
-			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType, &starMarked, &t.SiteType, &t.RPACurrency)
+			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType, &starMarked, &t.SiteType, &t.RPACurrency,
+			&t.LoginURLPattern)
 	if err != nil {
 		return UpstreamTarget{}, err
 	}
@@ -156,8 +159,8 @@ func (s *Store) UpdateUpstream(ctx context.Context, t UpstreamTarget) error {
 		currency = normalizeRPACurrency(currency)
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE ds_upstream_targets SET name=?, base_url=COALESCE(NULLIF(?, ''), base_url), sk_cipher=?, sk_nonce=?, enabled=?, user_id=?, star_marked=?, site_type=COALESCE(NULLIF(?, ''), site_type), rpa_currency=COALESCE(NULLIF(?, ''), rpa_currency) WHERE id=?`,
-		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), siteType, currency, t.ID)
+		`UPDATE ds_upstream_targets SET name=?, base_url=COALESCE(NULLIF(?, ''), base_url), sk_cipher=?, sk_nonce=?, enabled=?, user_id=?, star_marked=?, site_type=COALESCE(NULLIF(?, ''), site_type), rpa_currency=COALESCE(NULLIF(?, ''), rpa_currency), login_url_pattern=COALESCE(NULLIF(?, ''), login_url_pattern) WHERE id=?`,
+		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), siteType, currency, t.LoginURLPattern, t.ID)
 	if err != nil {
 		return err
 	}
@@ -200,7 +203,8 @@ func (s *Store) ListEnabledUpstream(ctx context.Context) ([]UpstreamTarget, erro
 		`SELECT t.id, t.name, t.base_url, t.sk_cipher, t.sk_nonce,
 		        COALESCE(c.threshold,0), t.enabled, t.created_at, t.user_id,
 		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,''),
-		        t.star_marked, COALESCE(NULLIF(t.site_type,''),'new-api'), COALESCE(t.rpa_currency,'')
+		        t.star_marked, COALESCE(NULLIF(t.site_type,''),'new-api'), COALESCE(t.rpa_currency,''),
+		        COALESCE(t.login_url_pattern,'')
 		 FROM ds_upstream_targets t
 		 LEFT JOIN ds_balance_monitor_config c ON c.target_id = t.id
 		 WHERE t.enabled = 1 ORDER BY t.id`)
@@ -212,7 +216,8 @@ func (s *Store) ListAllUpstream(ctx context.Context) ([]UpstreamTarget, error) {
 		`SELECT t.id, t.name, t.base_url, t.sk_cipher, t.sk_nonce,
 		        COALESCE(c.threshold,0), t.enabled, t.created_at, t.user_id,
 		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,''),
-		        t.star_marked, COALESCE(NULLIF(t.site_type,''),'new-api'), COALESCE(t.rpa_currency,'')
+		        t.star_marked, COALESCE(NULLIF(t.site_type,''),'new-api'), COALESCE(t.rpa_currency,''),
+		        COALESCE(t.login_url_pattern,'')
 		 FROM ds_upstream_targets t
 		 LEFT JOIN ds_balance_monitor_config c ON c.target_id = t.id
 		 ORDER BY t.id`)
@@ -230,7 +235,7 @@ func (s *Store) queryUpstreamTargets(ctx context.Context, q string, args ...any)
 		var ct, nonce []byte
 		var enabled, starMarked int
 		if err := rows.Scan(&t.ID, &t.Name, &t.BaseURL, &ct, &nonce, &t.Threshold, &enabled, &t.CreatedAt,
-			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType, &starMarked, &t.SiteType, &t.RPACurrency); err != nil {
+			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType, &starMarked, &t.SiteType, &t.RPACurrency, &t.LoginURLPattern); err != nil {
 			return nil, err
 		}
 		t.StarMarked = starMarked != 0

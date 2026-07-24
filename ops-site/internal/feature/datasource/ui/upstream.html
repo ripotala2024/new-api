@@ -83,6 +83,8 @@ body.ops-embed{min-height:100vh;}
       <div class="fg"><label>站点地址 (base_url) <span class="req">*</span></label><input id="f_url" placeholder="https://xxx.internal"></div>
       <div class="fg"><label>查余额 SK（编辑时留空=不修改）</label><input id="f_sk" placeholder="sk-..." type="password">
         <div class="sk-warn">⚠️ SK 明文存本地。请用只读余额权限 SK，勿用高权限 SK。</div></div>
+      <div class="fg" id="f_login_url_group" style="display:none;"><label>登录页 URL 模式（RPA 站点）</label><input id="f_login_url" placeholder="https://example.com/login">
+        <div class="hint" style="font-size:12px;color:#94a3b8;margin-top:4px;">鉴权失效时自动跳转此地址并暂停采集（仅 RPA 类型需填写）</div></div>
       <div class="fg-row">
         <div class="fg"><label>用户ID</label><input id="f_user_id" type="number" placeholder="主站用户ID"></div>
         <div class="fg"><label>启用</label>
@@ -94,7 +96,7 @@ body.ops-embed{min-height:100vh;}
       </div>
       <div class="fg-row">
         <div class="fg"><label>站点类型</label>
-          <select id="f_site_type">
+          <select id="f_site_type" onchange="toggleLoginURLField()">
             <option value="new-api">new-api</option>
             <option value="sub2api">sub2api</option>
             <option value="rpa">rpa</option>
@@ -238,10 +240,11 @@ async function load(){
 // —— 新增/编辑 modal ——
 function openAdd(){
   $('#m-title').textContent='添加上游站点';
-  ['f_id','f_name','f_url','f_sk','f_user_id'].forEach(id=>document.getElementById(id).value='');
+  ['f_id','f_name','f_url','f_sk','f_user_id','f_login_url'].forEach(id=>document.getElementById(id).value='');
   document.getElementById('f_enabled_toggle').classList.add('on');
   document.getElementById('f_site_type').value='new-api';
   document.getElementById('f_star_toggle').classList.remove('on');
+  toggleLoginURLField();
   $('#testResult').textContent='';
   $('#editModal').classList.add('show');
 }
@@ -259,6 +262,8 @@ function openEdit(id){
   document.getElementById('f_user_id').value=t.user_id||'';
   document.getElementById('f_site_type').value=t.site_type||'new-api';
   document.getElementById('f_star_toggle').classList.toggle('on', !!t.star_marked);
+  document.getElementById('f_login_url').value=t.login_url_pattern||'';
+  toggleLoginURLField();
   $('#testResult').textContent='';
   $('#editModal').classList.add('show');
 }
@@ -272,7 +277,17 @@ function payload(){
     user_id: parseInt(document.getElementById('f_user_id').value)||0,
     site_type: document.getElementById('f_site_type').value,
     star_marked: document.getElementById('f_star_toggle').classList.contains('on'),
+    login_url_pattern: document.getElementById('f_login_url').value.trim(),
   };
+}
+function toggleLoginURLField(){
+  const siteType = document.getElementById('f_site_type').value;
+  const loginURLGroup = document.getElementById('f_login_url_group');
+  if(siteType === 'rpa'){
+    loginURLGroup.style.display = 'block';
+  } else {
+    loginURLGroup.style.display = 'none';
+  }
 }
 async function save(){
   const id=document.getElementById('f_id').value, p=payload();

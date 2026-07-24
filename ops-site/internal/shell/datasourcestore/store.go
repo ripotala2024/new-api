@@ -134,6 +134,9 @@ func Migrations() []string {
 		`ALTER TABLE ds_upstream_history ADD COLUMN scraped_month REAL`,
 		`ALTER TABLE ds_upstream_history ADD COLUMN scraped_total REAL`,
 		`ALTER TABLE ds_upstream_history ADD COLUMN scraped_week REAL`,
+		// RPA 站点专用：自定义登录页 URL 正则模式（如 "^https://example\\.com/auth/"）。
+		// 留空走通用规则；非空时 openRPATab 优先匹配此模式判定登录页。
+		`ALTER TABLE ds_upstream_targets ADD COLUMN login_url_pattern TEXT NOT NULL DEFAULT ''`,
 		`CREATE TABLE IF NOT EXISTS ds_upstream_daily_consume (
 			target_id  INTEGER NOT NULL,
 			date       TEXT    NOT NULL,

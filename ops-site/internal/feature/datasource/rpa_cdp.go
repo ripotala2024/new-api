@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -46,11 +47,12 @@ type rpaExtractResult struct {
 
 // RPASnapshot 是一次 RPA 抓取的结果快照：余额必有，消耗字段按站点能力可选填充。
 type RPASnapshot struct {
-	Balance float64  // 余额（必有）
-	Today   *float64 // 今日消耗（页面直抓/接口，可选）
-	Week    *float64 // 近 7 天消耗（可选）
-	Month   *float64 // 本月消耗（可选；自然月或近似窗口）
-	Total   *float64 // 累计消耗（可选）
+	Balance    float64  // 余额（必有）
+	Today      *float64 // 今日消耗（页面直抓/接口，可选）
+	Week       *float64 // 近 7 天消耗（可选）
+	Month      *float64 // 本月消耗（可选；自然月或近似窗口）
+	Total      *float64 // 累计消耗（可选）
+	CurrentURL string   // 当前页面 URL（用于登录态检测）
 }
 
 // RPACaptchaError 是验证码哨兵错误：openRPATab 检测到登录页有验证码时返回，
@@ -63,10 +65,22 @@ func (e RPACaptchaError) Error() string {
 	return fmt.Sprintf("rpa: 登录页检测到验证码，需人工登录（%s）", e.SiteURL)
 }
 
+// RPAAuthExpiredError 是登录态失效哨兵错误：当检测到登录页或 auth-expired 错误码时返回，
+// balance_job 的 pollTarget 用 errors.As 识别后发钉钉告警并建议暂停采集。
+type RPAAuthExpiredError struct {
+	SiteURL string
+	Err     error
+}
+
+func (e RPAAuthExpiredError) Error() string {
+	return fmt.Sprintf("rpa: 登录态已失效（%s）：%v", e.SiteURL, e.Err)
+}
+
 // queryRPABalance 连 endpoint 抓取 balanceURL 对应标签的余额与消耗快照。
 // endpoint 形如 http://127.0.0.1:9222（HTTP 基址，用于 /json 发现与 ws 拨号）。
 // adapterName 决定用哪段抽取 JS。bookmarksPath 为 Chromium 书签文件路径（空则跳过）。
-func queryRPABalance(ctx context.Context, endpoint, balanceURL, adapterName, bookmarksPath string) (RPASnapshot, error) {
+// loginURLPattern 为自定义登录页 URL 正则模式（空则走通用规则）。
+func queryRPABalance(ctx context.Context, endpoint, balanceURL, adapterName, bookmarksPath, loginURLPattern string) (RPASnapshot, error) {
 	ad, ok := lookupRPAAdapter(adapterName)
 	if !ok {
 		return RPASnapshot{}, fmt.Errorf("rpa: 未知适配器 %q", adapterName)
@@ -81,7 +95,7 @@ func queryRPABalance(ctx context.Context, endpoint, balanceURL, adapterName, boo
 				openURL = bk
 			}
 		}
-		tab, err = openRPATab(ctx, endpoint, openURL)
+		tab, err = openRPATab(ctx, endpoint, openURL, loginURLPattern)
 		if err != nil {
 			return RPASnapshot{}, err
 		}
@@ -92,13 +106,12 @@ func queryRPABalance(ctx context.Context, endpoint, balanceURL, adapterName, boo
 			_ = rerr // 刷新失败不中断，旧值好过无值
 		}
 	}
-	raw, err := cdpEvaluate(ctx, tab.WebSocketDebuggerURL, ad.Extract)
+	// DOM 型站点（SPA）：reloadAndWait 只保证 readyState=complete（HTML/资源就绪），
+	// 但余额是页面 JS 异步拉接口后再渲染的，此刻抽取常抽到 no-balance（元素尚未出现）。
+	// 故对 DOM 型带重试地抽取：命中即返回；no-balance 则等待后重试，直到渲染出或超时。
+	res, err := extractWithRetry(ctx, tab.WebSocketDebuggerURL, ad.Extract, ad.ReloadBeforeExtract)
 	if err != nil {
-		return RPASnapshot{}, fmt.Errorf("rpa: 执行抽取失败: %w", err)
-	}
-	var res rpaExtractResult
-	if err := json.Unmarshal([]byte(raw), &res); err != nil {
-		return RPASnapshot{}, fmt.Errorf("rpa: 抽取结果解析失败: %w (raw=%.80s)", err, raw)
+		return RPASnapshot{}, err
 	}
 	if !res.OK {
 		// 登录态失效识别：no-token（页面无令牌）/auth-expired（接口 401）均属会话过期，
@@ -114,7 +127,8 @@ func queryRPABalance(ctx context.Context, endpoint, balanceURL, adapterName, boo
 // openRPATab 自动新建一个标签导航到 balanceURL，轮询等待加载后按 URL 前缀匹配返回。
 // 新标签共享浏览器 profile 会话（已验证）：登录态仍在则落在余额页可抓；若被重定向到
 // 登录页（会话过期），关闭该临时标签并返回"需重新登录"，防止每轮轮询堆积登录标签。
-func openRPATab(ctx context.Context, endpoint, balanceURL string) (cdpTab, error) {
+// loginURLPattern 为自定义登录页正则模式（空则走通用规则）。
+func openRPATab(ctx context.Context, endpoint, balanceURL, loginURLPattern string) (cdpTab, error) {
 	base := strings.TrimRight(endpoint, "/")
 	// PUT /json/new?{url}：新版 Chromium 要求 PUT；GET 已被拒。Host 同 findRPATab 伪装 localhost。
 	newURL := base + "/json/new?" + url.QueryEscape(balanceURL)
@@ -147,7 +161,7 @@ func openRPATab(ctx context.Context, endpoint, balanceURL string) (cdpTab, error
 				tab.WebSocketDebuggerURL = rewriteWSHost(tab.WebSocketDebuggerURL, endpoint)
 				return tab, nil
 			}
-			if isLoginURL(cur) {
+			if isLoginURL(cur, loginURLPattern) {
 				// 会话已过期：新标签被踢到登录页。检测是否有验证码——有则关标签返回哨兵错误，
 				// 让 pollTarget 发钉钉告警通知运营人工登录；无验证码则返回普通需重登错误。
 				wsURL := rewriteWSHost(tab.WebSocketDebuggerURL, endpoint)
@@ -217,7 +231,15 @@ func tabIDFromWSURL(wsURL string) string {
 }
 
 // isLoginURL 判断 URL 是否为登录/鉴权页（会话过期后的典型重定向落点）。
-func isLoginURL(u string) bool {
+// isLoginURL 判定 URL 是否为登录页。customPattern 非空时优先用正则匹配；
+// 空则走通用规则（路径含 /login | /signin | /sign-in | /auth）。
+func isLoginURL(u string, customPattern string) bool {
+	if customPattern != "" {
+		// 尝试编译并匹配自定义正则；编译失败或不匹配时回退通用规则。
+		if re, err := regexp.Compile(customPattern); err == nil && re.MatchString(u) {
+			return true
+		}
+	}
 	l := strings.ToLower(u)
 	return strings.Contains(l, "/login") || strings.Contains(l, "/signin") ||
 		strings.Contains(l, "/sign-in") || strings.Contains(l, "/auth")
@@ -342,6 +364,51 @@ func cdpEvaluate(ctx context.Context, wsURL, expression string) (string, error) 
 		}
 		return s, nil
 	}
+}
+
+// extractWithRetry 执行抽取 JS 并解析结果。isDOM=true（DOM 型 SPA 站点）时带重试：
+// reloadAndWait 只保证 readyState=complete，但 SPA 的余额是异步拉接口后再渲染的，
+// 首次抽取常抽到 no-balance（余额元素尚未挂载）。故对 no-balance 结果等待后重试，
+// 直到余额渲染出来或超时；其他结果（成功、no-token、auth-expired 等）立即返回不重试。
+// isDOM=false（API 型站点）不重试：其 JS 内部已 await fetch，一次即拿到确定结果。
+func extractWithRetry(ctx context.Context, wsURL, expr string, isDOM bool) (rpaExtractResult, error) {
+	const maxAttempts = 6                       // 最多 6 次
+	const interval = 1500 * time.Millisecond    // 每次间隔 1.5s（DOM 型总计 ~7.5s 覆盖 SPA 渲染）
+	var lastRes rpaExtractResult
+	var lastErr error
+	attempts := 1
+	if isDOM {
+		attempts = maxAttempts
+	}
+	for i := 0; i < attempts; i++ {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return rpaExtractResult{}, ctx.Err()
+			case <-time.After(interval):
+			}
+		}
+		raw, err := cdpEvaluate(ctx, wsURL, expr)
+		if err != nil {
+			lastErr = fmt.Errorf("rpa: 执行抽取失败: %w", err)
+			continue // 通信瞬时错误也重试
+		}
+		var res rpaExtractResult
+		if err := json.Unmarshal([]byte(raw), &res); err != nil {
+			lastErr = fmt.Errorf("rpa: 抽取结果解析失败: %w (raw=%.80s)", err, raw)
+			continue
+		}
+		lastRes, lastErr = res, nil
+		// 成功命中，或确定性失败（登录态失效），无需再等——立即返回。
+		// 仅 no-balance（余额元素未渲染）值得重试。
+		if res.OK || res.Err == "no-token" || res.Err == "auth-expired" {
+			return res, nil
+		}
+	}
+	if lastErr != nil {
+		return rpaExtractResult{}, lastErr
+	}
+	return lastRes, nil // 重试用尽仍 no-balance，返回最后一次结果由上层报错
 }
 
 // reloadAndWait 刷新标签页并等待 document.readyState === 'complete'，最多等 10s。
@@ -506,4 +573,80 @@ func urlHost(raw string) string {
 		return ""
 	}
 	return u.Host
+}
+
+// CDPHealth 描述CDP连接的健康状态。
+type CDPHealth struct {
+	BrowserVersion string `json:"browser_version"` // Chrome版本
+	WebSocketURL   string `json:"ws_url"`          // WebSocket调试地址
+	UserAgent      string `json:"user_agent"`      // User-Agent
+	ActiveTabs     int    `json:"active_tabs"`     // 活跃标签页数
+}
+
+// probeCDPHealth 探测CDP端点健康状态：调用 /json/version 获取浏览器元数据，
+// 并通过 /json 获取活跃标签页数，验证端点可用性。
+func probeCDPHealth(ctx context.Context, endpoint string) (*CDPHealth, error) {
+	// 1. 调用 /json/version 获取浏览器元数据
+	versionURL := endpoint + "/json/version"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, versionURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("构造请求失败: %w", err)
+	}
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("CDP端点不可达: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("CDP端点返回HTTP %d", resp.StatusCode)
+	}
+
+	var versionInfo struct {
+		Browser              string `json:"Browser"`
+		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+		UserAgent            string `json:"User-Agent"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&versionInfo); err != nil {
+		return nil, fmt.Errorf("解析版本信息失败: %w", err)
+	}
+
+	// 2. 调用 /json 获取标签页列表（验证基础可用性）
+	tabsURL := endpoint + "/json"
+	req2, err := http.NewRequestWithContext(ctx, http.MethodGet, tabsURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("构造标签页请求失败: %w", err)
+	}
+
+	resp2, err := client.Do(req2)
+	if err != nil {
+		return nil, fmt.Errorf("获取标签页列表失败: %w", err)
+	}
+	defer resp2.Body.Close()
+
+	if resp2.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("标签页端点返回HTTP %d", resp2.StatusCode)
+	}
+
+	var tabs []cdpTab
+	if err := json.NewDecoder(resp2.Body).Decode(&tabs); err != nil {
+		return nil, fmt.Errorf("解析标签页列表失败: %w", err)
+	}
+
+	// 计数活跃的page类型标签页
+	activeCount := 0
+	for _, t := range tabs {
+		if t.Type == "page" {
+			activeCount++
+		}
+	}
+
+	return &CDPHealth{
+		BrowserVersion: versionInfo.Browser,
+		WebSocketURL:   versionInfo.WebSocketDebuggerURL,
+		UserAgent:      versionInfo.UserAgent,
+		ActiveTabs:     activeCount,
+	}, nil
 }
