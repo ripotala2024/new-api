@@ -184,44 +184,67 @@
       }
     }, 8000);
     entry.frame.src = bustCacheURL(entry.baseSrc); // 挂新时间戳强制回源、绕过缓存
+
+    // 清站点列表缓存并重新拉取：用户点刷新的意图包含「站点配置可能变了」。
+    // 只清列表缓存，不清整池——清整池会把其它站点的登录态与滚动位置一起冲掉，
+    // 代价远大于收益。applySites 在 bootstrapped 后只更新列表与池上限，不重建 frame。
+    window.OpsPortalSites.clearCache("linked");
+    window.OpsPortalSites.fetch("linked").then(function (sites) {
+      if (sites.length) applySites(sites);
+    });
     return true;
   };
 
-  fetch("/f/datasource/api/linked/sites", { credentials: "same-origin" })
-    .then(function (r) {
-      if (r.status === 503) throw new Error("站点服务暂不可用");
-      if (!r.ok) throw new Error("请求失败");
-      return r.json();
-    })
-    .then(function (data) {
-      var sites = data.sites || [];
-      // 上线站点集：与顶栏 TAB（shell-nav.js visibleSites）一致，默认选站与 TAB 切换都只用它。
-      var visible = sites.filter(function (s) { return s.enabled !== false && s.enabled !== 0; });
-      MAX_KEEPALIVE = Math.max(MAX_KEEPALIVE, visible.length);
-      if (!visible.length) {
-        showOverlay("暂无关联站点", "尚未配置任何上线的关联站点，请在「数据源设置」中添加或上线站点。");
-        return;
-      }
-      // 带 id 时允许精确命中任意站点（含下线，兼容旧链接）；无 id/无效 id 默认首个上线站点。
-      var site = id
-        ? sites.filter(function (s) { return String(s.id) === String(id); })[0]
-        : null;
-      if (!site) site = visible[0];
+  // applySites：拿到站点列表后的统一入口。首次调用（bootstrapped=false）负责选站建 frame
+  // 并绑 TAB 委托；后台校准的二次调用只更新列表引用与池上限，不重建 frame——用户正在浏览
+  // 的站点不能因为一次后台校准而重载。
+  var allSites = [];
+  var bootstrapped = false;
 
-      // TAB 点击切换：事件委托监听 shell-nav.js 渲染的 .ops-topbar-tabs。
-      document.addEventListener("click", function (e) {
-        var tab = e.target && e.target.closest ? e.target.closest(".ops-topbar-tabs .ops-tab") : null;
-        if (!tab) return;
-        var tid = tab.getAttribute("data-id");
-        var target = sites.filter(function (s) { return String(s.id) === String(tid); })[0];
-        if (target) loadSite(target);
-      });
+  function applySites(sites) {
+    allSites = sites || [];
+    // 上线站点集：与顶栏 TAB（shell-nav.js）共用 OpsPortalSites.visible 判据，唯一真相。
+    var visible = window.OpsPortalSites.visible(allSites);
+    MAX_KEEPALIVE = Math.max(MAX_KEEPALIVE, visible.length);
 
-      loadSite(site);
-    })
-    .catch(function (e) {
-      showOverlay("站点服务暂不可用", (e && e.message) ? String(e.message) : "无法获取站点信息。");
+    if (bootstrapped) return;
+    if (!visible.length) {
+      showOverlay("暂无关联站点", "尚未配置任何上线的关联站点，请在「数据源设置」中添加或上线站点。");
+      return;
+    }
+    bootstrapped = true;
+
+    // 带 id 时允许精确命中任意站点（含下线，兼容旧链接）；无 id/无效 id 默认首个上线站点。
+    var site = id
+      ? allSites.filter(function (s) { return String(s.id) === String(id); })[0]
+      : null;
+    if (!site) site = visible[0];
+
+    // TAB 点击切换：事件委托监听 shell-nav.js 渲染的 .ops-topbar-tabs。
+    // 查找用 allSites 而非闭包快照，保证后台校准新增的站点也能点。
+    document.addEventListener("click", function (e) {
+      var tab = e.target && e.target.closest ? e.target.closest(".ops-topbar-tabs .ops-tab") : null;
+      if (!tab) return;
+      var tid = tab.getAttribute("data-id");
+      var target = allSites.filter(function (s) { return String(s.id) === String(tid); })[0];
+      if (target) loadSite(target);
     });
+
+    loadSite(site);
+  }
+
+  // 首帧：命中长效缓存则同步建 frame，让 iframe src 在 DOM ready 当刻就赋值
+  // （上游 TTFB 实测 1.6~2.4s，早发起一个 await 的时间就是净收益）。
+  var cachedSites = window.OpsPortalSites.readCache("linked");
+  if (cachedSites && cachedSites.length) applySites(cachedSites);
+
+  // 无论是否命中缓存都后台校准一次：站点增删在本次进页即生效（TAB 由 shell-nav.js 重渲染，
+  // 本处只更新 allSites 供点击查找）。未命中缓存时这次 fetch 就是首帧数据源。
+  // fetch 内部已吞掉网络异常与非 2xx 返回 []，故无需 .catch。
+  window.OpsPortalSites.fetch("linked").then(function (sites) {
+    if (sites.length) applySites(sites);
+    else if (!bootstrapped) showOverlay("站点服务暂不可用", "无法获取站点信息。");
+  });
 })();
 </script>
 </body>
