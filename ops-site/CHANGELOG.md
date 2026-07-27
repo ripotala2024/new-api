@@ -2,6 +2,24 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
+## [Unreleased] — 关联系统：全局顶栏入口 + 承载页全量保活
+
+### Added
+- **顶栏常驻关联系统入口**：有 `datasource` 权限的账号在任意 feature 页顶栏都能看到各关联站点按钮并直接点进，不必先进关联系统承载页。顶栏左侧改三态——关联承载页仅 TAB（该页 title 本就是站点名）；其它 feature 页 title + 分隔线 + TAB（不高亮任何站点，点击整页跳 `/f/datasource/view?id=<id>`）；无权限或运维系统承载页仅 title。权限判据复用 `OpsPerm.level("datasource")`，零后端改动、不新建权限实体。只渲染 `category=linked`（`ops` 类承载页是卡片网格语义，混排会糊掉分类）。
+- **站点列表本地长效缓存**：`shell-nav.js` 新增 `OpsPortalSites`（`readCache`/`writeCache`/`clearCache`/`fetch`/`visible`），无 TTL，仅由顶栏刷新按钮显式清除。缓存损坏、结构不符、`localStorage` 不可用一律静默降级为 `fetch` 兜底。
+
+### Fixed
+- **站点数超 5 时切站重复加载**：`view.html` 的 `MAX_KEEPALIVE` 固定为 5，小于 `linked` 站点数 9，切到第 6 个即 LRU 淘汰最旧者、转回去必重载（表现为「不是每个系统都生效」）。改为拿到列表后按可见站点数抬高上限。这不是预加载——`createFrame` 仍只在首次点击该站点时调用，未点过的站点不占内存。实测 9 站点全点开后 9 个 iframe 并存（改前 5 个），回切前 3 个站点 `load` 事件计数全为 0。
+
+### Changed
+- **承载页首帧不再等 API**：原流程 `fetch → 拿列表 → createFrame` 串行，iframe 的 `src` 必须等一个 await；改为命中长效缓存则同步建 frame，后台再 `fetch` 校准。校准只更新列表与池上限，不重建 frame——正在浏览的站点不因后台校准而重载。上游站点 TTFB 实测 1.6~2.4s，提早发起即净收益。
+- **顶栏刷新按钮补清站点列表缓存**：刷新意图包含「站点配置可能变了」，故清列表缓存并重拉。仍只刷当前站点、不清整池——清整池会把其它站点的登录态与滚动位置一并冲掉。
+- **关联站点反代按请求类型协商压缩**：`linked_proxy.go` 原先无条件删除出站 `Accept-Encoding`（使 `http.Transport` 接管压缩并透明解压，让 `rewriteHTML` 拿到明文）。现仅对 `Accept` 含 `text/html` 的请求这样做，静态资源透传客户端原始 `Accept-Encoding`，压缩体原样回程由浏览器解压，省掉 ops-site 解压后再以明文回传的带宽。实测一个 12000 字节的 JS 由明文回传变为 97 字节 gzip 透传。
+- **`rewriteHTML` 增加压缩响应防线**：`Content-Encoding` 非空即原样放行。压缩透传后，`Accept` 不含 `text/html` 却拿到 HTML 的请求会带回压缩体，对其做正则改写会产出既非合法压缩流也非合法 HTML 的垃圾（浏览器白屏）。
+
+### 已知限制
+- 离开关联系统承载页前往其它 feature 页、再返回，iframe 仍会重新加载。ops-site 是多页应用，iframe 保活池是承载页文档内的 JS 对象，整页跳转即文档销毁、池全灭；这是架构的物理约束，HTTP 缓存层无法绕过。根治需外壳 SPA 化（常驻 shell + 内容区 iframe），见 `docs/superpowers/specs/2026-07-27-linked-sites-global-tabs-and-keepalive-design.md` 第 3 部分，待本次改动实际使用后另行评估立项。
+
 ## [Unreleased] — 关联站点：刷新按钮改为清缓存强刷
 
 ### Fixed
