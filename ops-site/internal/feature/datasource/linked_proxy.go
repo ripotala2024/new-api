@@ -162,7 +162,13 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 			pr.Out.Host = target.Host
 			rewriteOutboundCookies(pr.Out, id)
-			pr.Out.Header.Del("Accept-Encoding") // 便于 HTML <base> 注入
+			// 仅 HTML 文档请求删客户端 Accept-Encoding：删掉后 http.Transport 会自动补
+			// "gzip" 并对响应透明解压，令 rewriteHTML 拿到明文以注入 <base> 与 patch 脚本。
+			// 静态资源（JS/CSS/字体）透传客户端原值，压缩体原样回程由浏览器解压，省掉
+			// ops-site 解压后再以明文回传的带宽。判据用请求 Accept——Rewrite 阶段还没有响应。
+			if strings.Contains(strings.ToLower(pr.In.Header.Get("Accept")), "text/html") {
+				pr.Out.Header.Del("Accept-Encoding")
+			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del("X-Frame-Options")
@@ -382,6 +388,12 @@ var htmlAttrAbsPathRe = regexp.MustCompile(`(?i)(\b(?:src|href|action)\s*=\s*)([
 func rewriteHTML(resp *http.Response, pubPrefix, injectPrefix, storageNS, upstreamHost, baseHref string) {
 	ct := resp.Header.Get("Content-Type")
 	if !strings.Contains(strings.ToLower(ct), "text/html") {
+		return
+	}
+	// 带 Content-Encoding 的响应体是压缩字节，对其做正则改写会产出既非合法压缩流也非
+	// 合法 HTML 的垃圾（浏览器白屏）。这类响应只在客户端 Accept 不含 text/html 却拿到
+	// HTML 时出现（Accept-Encoding 被透传、Transport 未解压），原样放行由浏览器解压。
+	if resp.Header.Get("Content-Encoding") != "" {
 		return
 	}
 	raw, err := io.ReadAll(resp.Body)
