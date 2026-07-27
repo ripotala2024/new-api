@@ -86,6 +86,9 @@
   }
 
   var OVERLOAD_DESC = "站点未在预期时间内加载完成，可能设置了禁止内嵌策略。";
+  // 保活池上限。下限 5 兜底（站点列表还没拉到时也能保活几个）；拿到站点列表后按可见
+  // 站点数抬高（见 applySites），确保「每个站点点开过一次就永不重载」。
+  // 注意这不是预加载：createFrame 仍只在首次点击该站点时调用，未点过的站点不占内存。
   var MAX_KEEPALIVE = 5;
   // iframe 保活池：key=站点 id 字符串，value={frame,lastUsed,loaded,timer}。
   // 切换只做显隐，不重载；超过 MAX_KEEPALIVE 淘汰最久未用者（当前站点除外）。
@@ -194,6 +197,7 @@
       var sites = data.sites || [];
       // 上线站点集：与顶栏 TAB（shell-nav.js visibleSites）一致，默认选站与 TAB 切换都只用它。
       var visible = sites.filter(function (s) { return s.enabled !== false && s.enabled !== 0; });
+      MAX_KEEPALIVE = Math.max(MAX_KEEPALIVE, visible.length);
       if (!visible.length) {
         showOverlay("暂无关联站点", "尚未配置任何上线的关联站点，请在「数据源设置」中添加或上线站点。");
         return;
