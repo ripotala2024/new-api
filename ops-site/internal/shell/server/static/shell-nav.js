@@ -130,6 +130,54 @@
     return (data && Array.isArray(data.sites)) ? data.sites : [];
   }
 
+  // ---- OpsPortalSites：承载页站点列表的长效本地缓存 ----
+  // 动机：iframe 的 src 越早赋值越好（上游站点 TTFB 实测 1.6~2.4s），而原流程必须先
+  // await 一次 /api/linked/sites 才知道要建哪个 frame。缓存让首帧同步拿到列表。
+  // 无 TTL（长效）：站点列表是低频维护的书签数据，只由顶栏刷新按钮显式清除。
+  const PORTAL_SITES_KEY_PREFIX = "ops-portal-sites:";
+  const OpsPortalSites = (function () {
+    function keyOf(category) { return PORTAL_SITES_KEY_PREFIX + category; }
+
+    // readCache 同步读；未命中、JSON 损坏、结构不符（非数组）一律返回 null 让调用方走 fetch。
+    function readCache(category) {
+      try {
+        const raw = localStorage.getItem(keyOf(category));
+        if (!raw) return null;
+        const obj = JSON.parse(raw);
+        if (!obj || !Array.isArray(obj.sites)) return null;
+        return obj.sites;
+      } catch (_) { return null; }
+    }
+
+    function writeCache(category, sites) {
+      if (!Array.isArray(sites)) return;
+      try {
+        localStorage.setItem(keyOf(category), JSON.stringify({ sites: sites, ts: Date.now() }));
+      } catch (_) {}
+    }
+
+    function clearCache(category) {
+      try { localStorage.removeItem(keyOf(category)); } catch (_) {}
+    }
+
+    // fetch 拉取并回写缓存。失败返回 []（不清缓存——网络抖动不该毁掉可用的旧列表）。
+    function fetchSites(category) {
+      return fetchPortalSites(category).then(function (sites) {
+        if (sites.length) writeCache(category, sites);
+        return sites;
+      });
+    }
+
+    // visible 上线站点集：与顶栏 TAB、承载页默认选站的判据保持唯一真相。
+    // enabled 缺省视为上线，兼容 category 列引入前的旧数据。
+    function visible(sites) {
+      return (sites || []).filter(function (s) { return s.enabled !== false && s.enabled !== 0; });
+    }
+
+    return { readCache: readCache, writeCache: writeCache, clearCache: clearCache, fetch: fetchSites, visible: visible };
+  })();
+  window.OpsPortalSites = OpsPortalSites;
+
   // PORTALS：承载页配置表。prefix=OPS_ACTIVE 前缀标识；category=后端分类；path=承载页路由；label=侧栏/标题名；renderTabs=是否渲染顶栏横向 TAB。
   const PORTALS = [
     { prefix: "linked-sites", category: "linked", path: "/f/datasource/view", label: "关联系统", renderTabs: true },
@@ -258,7 +306,7 @@
     // 承载页站点列表仅 view/ops-view 渲染顶栏 TAB 时需要，按其 category 拉取；其它页面不拉。
     const [groups, portalSites] = await Promise.all([
       OpsPerm.ready().then((g) => g || []), // 复用 OpsPerm 拉取的 nav，同时填充权限缓存
-      isPortalPage ? fetchPortalSites(portal.category) : Promise.resolve([]),
+      isPortalPage ? OpsPortalSites.fetch(portal.category) : Promise.resolve([]),
     ]);
     // 暴露给 view.html：TAB 切换时按 id 取站点算 iframe src。
     window.OPS_PORTAL_SITES = portalSites;
@@ -323,7 +371,7 @@
 
     // 顶栏 TAB 只展示上线站点；下线站点不出现在导航（但 OPS_PORTAL_SITES 保留全量，
     // 供旧链接按 id 精确访问时仍能解析 iframe src）。enabled 缺省视为上线，兼容旧数据。
-    const visibleSites = portalSites.filter((s) => s.enabled !== false && s.enabled !== 0);
+    const visibleSites = OpsPortalSites.visible(portalSites);
     // 关联系统承载页：顶栏左侧用横向 TAB 展现各站点（替换 title）；运维系统承载页改用卡片网格，不渲染 TAB；其它页面保持 title。
     const shouldRenderTabs = isPortalPage && portal.renderTabs && visibleSites.length;
     const tabsHTML = shouldRenderTabs
