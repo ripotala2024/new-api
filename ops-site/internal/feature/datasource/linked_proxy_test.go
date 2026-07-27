@@ -1,6 +1,8 @@
 package datasource
 
 import (
+	"bytes"
+	"compress/gzip"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -697,4 +699,96 @@ func TestRefererSiteIDReOpsView(t *testing.T) {
 		}
 		assert.Equal(t, want, got, "ref=%s", ref)
 	}
+}
+
+// TestProxy_AcceptEncodingOnlyStrippedForHTML 契约：HTML 请求必须把压缩协商交给
+// http.Transport 接管，静态资源必须透传客户端原始 Accept-Encoding。
+//
+// Go Transport 语义（本测试的断言依据）：请求不带 Accept-Encoding 时，Transport 自动
+// 补 "gzip" 并对响应做透明解压（同时移除 Content-Encoding）；请求自带 Accept-Encoding
+// 时 Transport 不介入，压缩响应体原样交给 ReverseProxy。
+//
+// 因此：
+//   - HTML 请求删掉客户端值 → 上游收到 Transport 补的 "gzip" → 响应到 rewriteHTML
+//     手上已是明文，<base> 与 patch 脚本才能正确注入；
+//   - 非 HTML 请求透传 "gzip, br" → 压缩体原样回程到浏览器由浏览器解压，省掉
+//     ops-site 解压后以明文回传的带宽。
+func TestProxy_AcceptEncodingOnlyStrippedForHTML(t *testing.T) {
+	cases := []struct {
+		name       string
+		accept     string
+		wantAccEnc string // 上游实际收到的 Accept-Encoding
+	}{
+		// "gzip" = 客户端值已被删除、由 Transport 补上（透明解压生效）
+		{name: "html 文档请求：交给 Transport", accept: "text/html,application/xhtml+xml,*/*;q=0.8", wantAccEnc: "gzip"},
+		// "gzip, br" = 客户端原值透传（Transport 不介入，压缩体原样回程）
+		{name: "css 资源请求：透传", accept: "text/css,*/*;q=0.1", wantAccEnc: "gzip, br"},
+		{name: "通配 Accept：透传", accept: "*/*", wantAccEnc: "gzip, br"},
+		{name: "空 Accept：透传", accept: "", wantAccEnc: "gzip, br"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotAccEnc string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotAccEnc = r.Header.Get("Accept-Encoding")
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer upstream.Close()
+
+			store := newLinkedTestStore(t)
+			mux, id := newProxyMux(t, store, upstream.URL)
+
+			req := httptest.NewRequest(http.MethodGet, proxyMountPrefix+strconv.FormatInt(id, 10)+"/a.css", nil)
+			req.Header.Set("Accept-Encoding", "gzip, br")
+			if tc.accept != "" {
+				req.Header.Set("Accept", tc.accept)
+			}
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, req)
+
+			require.Equal(t, http.StatusOK, rr.Result().StatusCode)
+			assert.Equal(t, tc.wantAccEnc, gotAccEnc)
+		})
+	}
+}
+
+// TestProxy_GzippedHTMLNotCorrupted 回归防线：Accept-Encoding 透传后，非 HTML 意图的
+// 请求（Accept: */*）仍可能拿到 Content-Type: text/html 的 gzip 响应。此时 rewriteHTML
+// 若对压缩字节做正则改写，会产出既非合法 gzip 也非合法 HTML 的垃圾，浏览器直接白屏。
+// 契约：rewriteHTML 必须跳过带 Content-Encoding 的响应，原样透传由浏览器解压。
+func TestProxy_GzippedHTMLNotCorrupted(t *testing.T) {
+	var raw bytes.Buffer
+	zw := gzip.NewWriter(&raw)
+	_, err := zw.Write([]byte(`<html><head></head><body><img src="/logo.png"></body></html>`))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	want := raw.Bytes()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(want)
+	}))
+	defer upstream.Close()
+
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, upstream.URL)
+
+	req := httptest.NewRequest(http.MethodGet, proxyMountPrefix+strconv.FormatInt(id, 10)+"/", nil)
+	req.Header.Set("Accept", "*/*") // 非 HTML 意图 → Accept-Encoding 被透传
+	req.Header.Set("Accept-Encoding", "gzip")
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+
+	resp := rr.Result()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	// 压缩体必须原样透传：能被 gzip 解开，且未被注入改写。
+	assert.Equal(t, "gzip", resp.Header.Get("Content-Encoding"))
+	zr, err := gzip.NewReader(bytes.NewReader(body))
+	require.NoError(t, err, "响应体已不是合法 gzip，说明被 rewriteHTML 破坏")
+	plain, err := io.ReadAll(zr)
+	require.NoError(t, err)
+	assert.Contains(t, string(plain), `src="/logo.png"`)
 }
