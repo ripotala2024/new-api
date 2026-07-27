@@ -63,6 +63,10 @@ body {
 .ops-tab { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--fg-muted); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: all .15s; }
 .ops-tab:hover { border-color: var(--accent); color: var(--accent); }
 .ops-tab.active { background: rgba(37, 99, 235, .1); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+/* title + TAB 并排（非承载页的全局关联系统入口）：title 不压缩不换行，TAB 区吸收剩余
+   空间并横向滚动（flex/min-width/overflow-x 已在 .ops-topbar-tabs 上定义，此处不重复）。 */
+.ops-topbar-title { flex: 0 0 auto; white-space: nowrap; }
+.ops-topbar-sep { flex: 0 0 auto; width: 1px; height: 18px; margin: 0 12px; background: var(--border); }
 /* 刷新按钮：图标+文字 pill，更醒目；点击时 ⟳ 旋转反馈 */
 .ops-topbar-refresh { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 12px; border: 1px solid var(--accent); border-radius: 6px; color: var(--accent); background: rgba(37, 99, 235, .06); cursor: pointer; font-size: 13px; font-weight: 500; }
 .ops-topbar-refresh:hover { background: rgba(37, 99, 235, .14); }
@@ -286,6 +290,10 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
   body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::before { display: none; }
   body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after { left: 0; }
   .ops-topbar-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
+  /* title + TAB 并排时：title 既不吃满剩余空间（会把 TAB 挤成零宽），也不被 TAB 压缩到
+     不可读（flex-shrink:0）；超长才用 max-width 截断。让位的一方是 TAB 区——它本就横向可滚。 */
+  .ops-topbar-title:has(+ .ops-topbar-sep) { flex: 0 0 auto; max-width: 38vw; }
+  .ops-topbar-sep { margin: 0 8px; }
 
   /* ---- 表格：容器横向滚动 ---- */
   .ops-card, .ops-tab-panel { overflow-x: auto; -webkit-overflow-scrolling: touch; }

@@ -372,20 +372,29 @@
     // 顶栏 TAB 只展示上线站点；下线站点不出现在导航（但 OPS_PORTAL_SITES 保留全量，
     // 供旧链接按 id 精确访问时仍能解析 iframe src）。enabled 缺省视为上线，兼容旧数据。
     const visibleSites = OpsPortalSites.visible(portalSites);
-    // 关联系统承载页：顶栏左侧用横向 TAB 展现各站点（替换 title）；运维系统承载页改用卡片网格，不渲染 TAB；其它页面保持 title。
+    // tabButtonsHTML 生成一排站点按钮。curId 为空串时不高亮任何项（非承载页场景：当前
+    // 不在任何站点上下文中）；defaultFirst 仅承载页用（URL 无 id 时高亮首个，与 view.html
+    // 默认选首站一致）。选择器 .ops-topbar-tabs .ops-tab[data-id] 是与 view.html click
+    // 委托的 DOM 契约，两处渲染必须一致。
+    const tabButtonsHTML = (sites, curId, defaultFirst) =>
+      `<div class="ops-topbar-tabs">` +
+        sites.map((s, i) => {
+          const isActive = curId ? String(s.id) === curId : (defaultFirst && i === 0);
+          // icon 为空时前端兜底生成，与后端规则一致，保证 TAB 永不缺图标。
+          const label = (s.icon ? s.icon : guessIconJS(s.name, s.url)) + " " + s.name;
+          return `<button type="button" class="ops-tab${isActive ? " active" : ""}" data-id="${escapeHTML(String(s.id))}">${escapeHTML(label)}</button>`;
+        }).join("") +
+      `</div>`;
+
+    // 顶栏左侧三态：
+    //  1) 关联系统承载页 → 仅 TAB（该页 title 就是站点名，与 TAB 高亮冗余）
+    //  2) 其它 feature 页且有 datasource 权限 → title + 分隔线 + TAB（异步补渲染，见下方
+    //     「非承载页的全局关联系统 TAB」；title 必须保留，否则用户在日志聚合页只看到一排
+    //     站点按钮、不知身处何页）
+    //  3) 无权限 / 运维系统承载页 → 仅 title
     const shouldRenderTabs = isPortalPage && portal.renderTabs && visibleSites.length;
     const tabsHTML = shouldRenderTabs
-      ? `<div class="ops-topbar-tabs">` +
-          visibleSites
-            .map((s, i) => {
-              // 无 activeSiteId（URL 无 id）时默认高亮首个，与 view.html 默认选首站一致。
-              const isActive = activeSiteId ? String(s.id) === activeSiteId : i === 0;
-              // icon 为空时前端兜底生成，与后端规则一致，保证 TAB 永不缺图标。
-              const label = (s.icon ? s.icon : guessIconJS(s.name, s.url)) + " " + s.name;
-              return `<button type="button" class="ops-tab${isActive ? " active" : ""}" data-id="${escapeHTML(String(s.id))}">${escapeHTML(label)}</button>`;
-            })
-            .join("") +
-        `</div>`
+      ? tabButtonsHTML(visibleSites, activeSiteId, true)
       : `<div class="ops-topbar-title">${escapeHTML(title)}</div>`;
     // 刷新按钮：关联系统承载页显示（iframe 池刷新），运维系统承载页（卡片网格）也显示（整页刷新）。
     const refreshBtnHTML = isPortalPage
@@ -480,6 +489,44 @@
       });
       refreshBtn.addEventListener("animationend", () => {
         refreshBtn.classList.remove("is-spinning");
+      });
+    }
+
+    // ---- 非承载页的全局关联系统 TAB ----
+    // 有 datasource 权限即渲染：关联站点的访问权限就是 datasource feature 权限，
+    // /api/nav 已下发 level，不新建权限实体（与 datasource-monitor 虚拟项同法）。
+    // TAB 是辅助导航，晚一帧出现可接受，不阻塞页面主体。
+    // 只渲染 category=linked：ops 类承载页是卡片网格语义（renderTabs:false），混排会糊掉分类。
+    if (!isPortalPage && OpsPerm.level("datasource")) {
+      const mountGlobalTabs = (sites) => {
+        const vis = OpsPortalSites.visible(sites);
+        if (!vis.length) return;
+        // 已渲染过则先移除旧的，避免后台校准重复插入。
+        const oldTabs = topbar.querySelector(".ops-topbar-tabs");
+        if (oldTabs) oldTabs.remove();
+        const oldSep = topbar.querySelector(".ops-topbar-sep");
+        if (oldSep) oldSep.remove();
+        const titleEl = topbar.querySelector(".ops-topbar-title");
+        if (!titleEl || !titleEl.parentNode) return;
+        // curId 空串 + defaultFirst=false：非承载页不高亮任何站点。
+        const tabs = el(tabButtonsHTML(vis, "", false));
+        const sepEl = el(`<div class="ops-topbar-sep"></div>`);
+        titleEl.parentNode.insertBefore(sepEl, titleEl.nextSibling);
+        sepEl.parentNode.insertBefore(tabs, sepEl.nextSibling);
+      };
+
+      const cached = OpsPortalSites.readCache("linked");
+      if (cached) mountGlobalTabs(cached);
+      // 无论是否命中缓存都后台校准一次，保证站点增删在下次进页可见。
+      OpsPortalSites.fetch("linked").then((sites) => { if (sites.length) mountGlobalTabs(sites); });
+
+      // 非承载页点 TAB 整页跳承载页。承载页一律不绑此委托——那里由 view.html 的
+      // click 委托接管做池内显隐，两条路径靠 isPortalPage 互斥，无双重绑定。
+      topbar.addEventListener("click", (e) => {
+        const tab = e.target && e.target.closest ? e.target.closest(".ops-topbar-tabs .ops-tab") : null;
+        if (!tab) return;
+        const tid = tab.getAttribute("data-id");
+        if (tid) window.location.assign("/f/datasource/view?id=" + encodeURIComponent(tid));
       });
     }
   }
