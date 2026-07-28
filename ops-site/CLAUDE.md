@@ -2,7 +2,7 @@
 
 > 本文件仅作用于 `ops-site/` 子目录及其后代。在 `ops-site/` 下工作的任何 AI agent **必须**先读完本文 + 权威 spec 再写代码。
 > 主站根 `CLAUDE.md` 仍然适用（含 Rule 5 品牌保护、commonGroupCol 等通用规则）；本文是 ops-site 子站的**叠加约束**。
-> 架构形态：benchmark 式主站工具集——一个轻量 Go host（独立 module、`net/http.ServeMux`、vanilla 内嵌 UI、零前端构建链）挂一组自包含功能页，统一 `.env` 鉴权，按 station 切目标主站。
+> 架构形态：benchmark 式主站工具集——一个轻量 Go host（独立 module、`net/http.ServeMux`、vanilla 内嵌 UI、零前端构建链）挂一组自包含功能页，bootstrap 超管走 `.env`、运维账号/角色走 authz 库（`/admin/` 页面管理），按 station 切目标主站。
 > Go module 根：`github.com/QuantumNous/new-api/ops-site`（独立 module，代码 import 标识，品牌标识按根 `CLAUDE.md` Rule 5 原样保留）。
 > 仓库托管：`https://cnb.cool/lingmiaoai.com/CC/EXTENDS/new-api`（origin；module 路径与托管地址是两回事，互不影响）。
 
@@ -20,11 +20,11 @@
 1. **先读 spec 再写代码**：先读上方必读文档（spec + `_shared-contract`），再动键盘。写 plan 前说不清"做完是什么样"就别写代码。
 2. **主站调用走 `Deps.Upstream(stationID)`**：禁止裸用 `net/http` 直连主站；一切主站读写经 `internal/shell/upstream`（`SQLExec` 模板化 SQL + adminREST 渠道操作）。功能模块从 `Deps` 取上游，不自持 SK、不自建 HTTP client。
 3. **周期任务走 `Feature.Jobs()`**：有状态功能用 `Jobs()` 返回 interval-only `jobs.Job`，由外壳 `internal/shell/jobs` 统一调度；禁止 `time.NewTicker` / 自起 goroutine 跑周期。job 出错只记 log + 跳过本轮，不中断调度，**不写 cron_run_history**（已砍）。
-4. **本地表 DDL 走 `Feature.Migrations()` + 命名空间分库**：有状态功能用 `Migrations()` 返回建表 DDL，经 `Deps.LocalDB(ns)` 取本功能独立 SQLite（`balance` / `logdegrade` / `analytics`）；禁止跨功能共库、禁止生产 GORM AutoMigrate。薄客户端不调 `LocalDB`、`Migrations()` 返回 nil。
+4. **本地表 DDL 走 `Feature.Migrations()` + 命名空间分库**：有状态功能用 `Migrations()` 返回建表 DDL，经 `Deps.LocalDB(ns)` 取本功能独立 SQLite（`datasource` / `modeltest` / `logdegrade` / `dashboard` / `benchmark` / `authz`）；禁止跨功能共库、禁止生产 GORM AutoMigrate。薄客户端不调 `LocalDB`、`Migrations()` 返回 nil。
 5. **功能页实现 `Feature` 接口**：每功能实现 `internal/shell/feature.go` 的 `Feature{ID/Title/Mount/Jobs/Migrations}`，路由前缀 `/f/<id>/`，UI 内嵌或经 `/static/`。新增功能 = 新增一个实现 `Feature` 的包并在外壳注册，不改外壳横切代码。
-6. **station 注册表是寻址单一来源**：目标主站只能来自 `stations.yaml` + `.env` 的 SK 引用，经 `Deps.Stations.Get(id)` 取 `{base_url, sk, uid}`；禁止在功能代码硬编码主站地址或 SK。页面顶部 station 下拉只切目标、不跨站合并（D3）。
+6. **station 注册表是寻址单一来源**：目标主站唯一真源是本地 SQLite（datasource 库 `ds_operate_stations` 表，「数据源设置 → 运营站点」页面管理），SK 以 `OPS_SECRET_KEY` AES-GCM 加密落库；registry 空起步、运行期从 DB 热加载，经 `Deps.Stations.Get(id)` 取 `{base_url, sk, uid}`。**`stations.yaml` / `OPS_SK_*` 环境变量已废弃**。禁止在功能代码硬编码主站地址或 SK。页面顶部 station 下拉只切目标、不跨站合并（D3）。
 7. **SK 最小权限，禁 relay**：常规 station SK 只需「读日志(SQL query) + 管渠道(channel admin)」两种权限，**严禁请求或依赖 relay/真实调用权限**。降级判定走只读错误日志驱动，不做主动探活。
-   > 例外：benchmark feature 是 ops-site 中唯一依赖 relay 真实调用权限的功能，使用独立 `OPS_BENCH_SK`（绝不入 stations.yaml、不复用 station SK），仅用于压测。除此之外任何 feature 严禁依赖 relay 权限。
+   > 例外：benchmark feature 是 ops-site 中唯一依赖 relay 真实调用权限的功能，使用独立 `OPS_BENCH_SK`（env 注入，绝不入站点注册表、不复用 station SK），仅用于压测。除此之外任何 feature 严禁依赖 relay 权限。
 
 ### 安全与边界
 
@@ -44,25 +44,24 @@
 
 ## 配置分层速查
 
-| 维度 | 走 `.env` / `stations.yaml` | 走自有命名空间 SQLite |
+| 维度 | 走 `.env` | 走自有命名空间 SQLite |
 |---|---|---|
 | 修改频次 | 极少（重启生效） | 频繁（运行时立即生效） |
-| 内容 | admin 口令 / station 寻址 / SK 引用 / 功能开关 / 钉钉 webhook / 模式限速 | 业务规则 / 阈值 / 余额登记 / 降级规则 / 预聚合 |
-| 进 git | `.env.example`、`stations.yaml`（SK 只放 env 引用名）进；真实 `.env`、`data/` 不进 | `data/` 不进 git |
+| 内容 | bootstrap 超管口令 / 会话与 SK 加密密钥 / 钉钉 webhook / RPA CDP 端点 / benchmark SK | station 注册表（含加密 SK）/ 运维账号与角色 / 业务规则 / 阈值 / 降级规则 / 告警收敛状态 / 预聚合 |
+| 进 git | `.env.example` 进；真实 `.env`、`data/` 不进 | `data/` 不进 git |
 
 ## 关键 env 变量
 
 ```env
 OPS_SITE_MODE=prod                  # dev | prod；缺省 prod
-OPS_SITE_PORT=3001
-OPS_ADMIN_USER=admin                # 统一鉴权用户名
-OPS_ADMIN_PASSWORD=<...>            # 统一鉴权口令
-OPS_SITE_SECRET_KEY=<≥32 byte>      # HMAC 签名 cookie 主密钥
-OPS_FEATURES=channel,report,...     # 按实例开启的功能页（按站/按功能拆实例）
-OPS_SK_CN=<station cn 的 SK>        # stations.yaml 经引用名取
-OPS_SK_US=<station us 的 SK>
-OPS_BENCH_SK=<benchmark 专用 relay SK，铁律7 例外，绝不入 stations.yaml>
-OPS_DINGTALK_WEBHOOK=<...>          # 钉钉共享通知
+OPS_SITE_PORT=3002                  # HTTP 监听端口（默认 3002）
+OPS_ADMIN_USER=ops                  # bootstrap 超管账号（唯一能进 /admin/ 管账号/角色/审计）
+OPS_ADMIN_PASSWORD=<...>            # bootstrap 超管口令（凭 env 校验，不依赖数据库）
+OPS_SESSION_KEY=<≥32 byte>          # 会话 HMAC-SHA256 签名密钥
+OPS_SECRET_KEY=<≥32 byte>           # 站点令牌 AES-GCM 静态加密密钥（部署必备，缺失 fail-fast）
+OPS_BENCH_SK=<benchmark 专用 relay SK，铁律7 例外，绝不入站点注册表>
+OPS_DINGTALK_WEBHOOK=<...>          # 钉钉共享通知（可选加 OPS_DINGTALK_SECRET 加签）
+OPS_RPA_CDP_URL=http://localhost:9222  # RPA 余额抓取 CDP 端点
 OPS_SITE_PROD_ALLOWED_CIDRS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 ```
 
@@ -70,16 +69,18 @@ OPS_SITE_PROD_ALLOWED_CIDRS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 
 ```
 ops-site/
-├── cmd/ops-site/main.go            # cobra: serve / templates-ensure / version
-├── stations.yaml                   # 主站注册表（SK 只放 env 引用名）
+├── cmd/ops-site/main.go            # cobra: serve / version
 ├── .env.example
+├── data/                           # 各命名空间 SQLite（不进 git）
 ├── internal/
 │   ├── shell/                      # 外壳 = 横切
-│   │   ├── config/ auth/ station/ upstream/ jobs/ notify/ localstore/ server/
+│   │   ├── config/ auth/ authz/ station/ upstream/ jobs/ notify/
+│   │   ├── localstore/ datasourcestore/ server/
 │   │   └── feature.go              # Feature 接口定义
 │   └── feature/
-│       ├── channel/ report/ sqltpl/ maintenance/ modeltest/ portal/   # 薄客户端
-│       └── balance/ logdegrade/ alert/                                # 有状态
+│       ├── channel/ sqltpl/ maintenance/ modeltest/ chquality/          # 薄客户端
+│       └── datasource/ alert/ logdegrade/ dashboard/ benchmark/
+│           logaggr/ tokenaggr/                                          # 有状态
 └── docs/superpowers/               # spec + plans + mockups
 ```
 
@@ -88,5 +89,5 @@ ops-site/
 写代码前问自己 3 个问题：
 
 1. 我读 spec + `_shared-contract` 了吗？
-2. 我违反 10 条铁律的哪一条？
+2. 我违反 12 条铁律的哪一条？
 3. 我动的是横切外壳还是单个 Feature？改外壳要有充分理由——多数需求只该新增/改一个 Feature。
