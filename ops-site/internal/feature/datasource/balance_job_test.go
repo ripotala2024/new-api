@@ -2,6 +2,8 @@ package datasource
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,6 +12,28 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/notify"
 )
+
+// TestQueryBalanceNegativeQuota 验证欠费站点负 quota 正常换算为负 USD（回归主目标：负数不再报错）。
+func TestQueryBalanceNegativeQuota(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"success":true,"data":{"quota":-5000000}}`))
+	}))
+	defer srv.Close()
+	bal, err := QueryBalance(context.Background(), srv.URL, "sk", 1)
+	require.NoError(t, err)
+	assert.InDelta(t, -10.0, bal, 0.001) // -5000000/500000
+}
+
+// TestQueryBalanceOverflowStillRejected 验证越界负数（|quota|>maxRawQuota）仍拒绝（防异常数据回归）。
+func TestQueryBalanceOverflowStillRejected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"success":true,"data":{"quota":-600000000000000}}`))
+	}))
+	defer srv.Close()
+	_, err := QueryBalance(context.Background(), srv.URL, "sk", 1)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds max")
+}
 
 // TestPollJobWritesHistory 验证 poll job 读新库 target、写 history，并可从 UpstreamLastSuccess 读回。
 func TestPollJobWritesHistory(t *testing.T) {
@@ -97,6 +121,16 @@ func TestComputeConsume(t *testing.T) {
 	assert.InDelta(t, 100, r.OpenBalance, 0.001)
 	assert.InDelta(t, 70, r.CloseBalance, 0.001)
 	assert.InDelta(t, 70, r.MinBalance, 0.001)
+}
+
+// TestComputeConsumeNegativeSequence 验证负值序列的消耗分解（欠费继续消耗场景）。
+func TestComputeConsumeNegativeSequence(t *testing.T) {
+	r := ComputeConsume([]float64{-5, -8, -3})
+	assert.InDelta(t, 3, r.Consumed, 0.001)  // -5→-8 消耗 3
+	assert.InDelta(t, 5, r.Recharged, 0.001) // -8→-3 充值 5
+	assert.InDelta(t, -8, r.MinBalance, 0.001)
+	assert.InDelta(t, -5, r.OpenBalance, 0.001)
+	assert.InDelta(t, -3, r.CloseBalance, 0.001)
 }
 
 // recordNotify 是 notify.DingTalk 的测试替身，只记录发送次数。

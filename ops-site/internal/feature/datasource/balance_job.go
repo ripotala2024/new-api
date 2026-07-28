@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -86,10 +87,8 @@ func QueryBalance(ctx context.Context, baseURL, sk string, userID int64) (float6
 		return 0, fmt.Errorf("upstream returned success=false")
 	}
 	rawQuota := userResp.Data.Quota
-	if rawQuota < 0 {
-		return 0, fmt.Errorf("invalid response: negative quota (%d)", rawQuota)
-	}
-	if float64(rawQuota) > maxRawQuota {
+	// 负 quota = 欠费，属合法业务态，照常换算入库；仅对称限幅拦截异常数据。
+	if math.Abs(float64(rawQuota)) > maxRawQuota {
 		return 0, fmt.Errorf("invalid response: quota (%d) exceeds max", rawQuota)
 	}
 	return float64(rawQuota) / quotaPerUnit, nil
