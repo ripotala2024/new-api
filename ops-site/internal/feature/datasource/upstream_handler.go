@@ -73,6 +73,16 @@ type upstreamTargetView struct {
 	SiteType      string   `json:"site_type"`
 	RPACurrency   string   `json:"rpa_currency"`
 	RPAAdapter    string   `json:"rpa_adapter"` // rpa 站点适配器名（明文，不敏感）；非 rpa 为空
+	// Alerts 活跃告警收敛摘要（供监控页展示告警态/确认按钮）；无告警时省略。
+	Alerts []alertStateSummary `json:"alerts,omitempty"`
+}
+
+// alertStateSummary 是一条活跃告警的收敛摘要（List 接口带出，监控页零额外请求）。
+type alertStateSummary struct {
+	Type      string `json:"type"`
+	SentCount int    `json:"sent_count"`
+	Acked     bool   `json:"acked"`
+	LastAt    int64  `json:"last_at"`
 }
 
 // sumConsumeWindows 用 date 字符串比较把升序按天消耗行分到今日/近7日/本月三窗累加。
@@ -207,6 +217,12 @@ func (h *upstreamHandler) buildTargetView(ctx context.Context, t datasourcestore
 		}
 		if lastHist.ScrapedTotal != nil {
 			v.TotalConsumed = *lastHist.ScrapedTotal
+		}
+	}
+	if states, err := h.store.ListAlertStates(ctx, t.ID); err == nil {
+		for _, a := range states {
+			v.Alerts = append(v.Alerts, alertStateSummary{
+				Type: a.AlertType, SentCount: a.SentCount, Acked: a.Acked, LastAt: a.LastAt})
 		}
 	}
 	return v
