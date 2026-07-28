@@ -56,7 +56,8 @@ type previewReq struct {
 func (req previewReq) render() string {
 	switch req.Kind {
 	case "balance":
-		return BalanceMarkdown(req.Target, req.Balance, req.Threshold)
+		// 预览按首报渲染（seq=1），与真实第一条告警一致。
+		return BalanceMarkdown(req.Target, req.Balance, req.Threshold, 1)
 	case "degrade":
 		return DegradeMarkdown(req.RuleName, req.ChannelID, req.Action, req.Actual)
 	default:

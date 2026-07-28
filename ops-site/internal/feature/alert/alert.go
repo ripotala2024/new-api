@@ -1,49 +1,58 @@
 // Package alert 把业务事件渲染成统一钉钉 Markdown，供 balance/logdegrade job 复用。
-// 不重建 webhook（复用 P0 notify.DingTalk），不做去重（balance 在状态机层去重、logdegrade 命中即审计）。
+// 不重建 webhook（复用 P0 notify.DingTalk）；收敛去重由 datasource.alertGate 负责，
+// 本包只在文案尾部渲染第 N/3 报次序（seq<=0 时不加，兼容 gate 降级路径）。
 package alert
 
 import "fmt"
 
-// BalanceMarkdown 余额跌破阈值告警（供 balance poll job）。
-func BalanceMarkdown(targetName string, balance, threshold float64) string {
+// BalanceMarkdown 余额跌破阈值告警（供 balance poll job）。seq 为收敛次序 1..3。
+func BalanceMarkdown(targetName string, balance, threshold float64, seq int) string {
 	return fmt.Sprintf(
 		"### ⚠️ 余额不足告警\n\n"+
 			"- 站点：**%s**\n"+
 			"- 当前余额：**%.2f USD**\n"+
 			"- 告警阈值：%.2f USD\n",
-		targetName, balance, threshold)
+		targetName, balance, threshold) + throttleFooter(seq)
 }
 
 // CaptchaMarkdown RPA 站点登录页检测到验证码告警（供 balance poll job）。
-func CaptchaMarkdown(targetName, siteURL string) string {
+func CaptchaMarkdown(targetName, siteURL string, seq int) string {
 	return fmt.Sprintf(
 		"### 🔐 RPA 登录验证码告警\n\n"+
 			"- 站点：**%s**\n"+
 			"- 余额页：%s\n\n"+
 			"> 系统自动打开标签后检测到验证码，无法自动登录。\n"+
 			"> 请登录 browser-rpa 的 noVNC 界面手动完成登录。\n",
-		targetName, siteURL)
+		targetName, siteURL) + throttleFooter(seq)
 }
 
 // AuthExpiredMarkdown RPA 站点登录态失效告警（供 balance poll job）。
-func AuthExpiredMarkdown(targetName, siteURL string) string {
+func AuthExpiredMarkdown(targetName, siteURL string, seq int) string {
 	return fmt.Sprintf(
 		"### 🚨 RPA 登录态失效告警\n\n"+
 			"- 站点：**%s**\n"+
 			"- 余额页：%s\n\n"+
 			"> 系统检测到登录态已失效（跳转到登录页或接口返回 401/403）。\n"+
 			"> 请登录 browser-rpa 的 noVNC 界面手动重新登录，或暂停该站点采集。\n",
-		targetName, siteURL)
+		targetName, siteURL) + throttleFooter(seq)
 }
 
-// QueryFailedMarkdown 余额采集失败告警（上次成功→本次失败的状态跳变，供 balance poll job）。
-func QueryFailedMarkdown(targetName, errMsg string) string {
+// QueryFailedMarkdown 余额采集失败告警（供 balance poll job）。
+func QueryFailedMarkdown(targetName, errMsg string, seq int) string {
 	return fmt.Sprintf(
 		"### ❌ 余额采集失败告警\n\n"+
 			"- 站点：**%s**\n"+
 			"- 错误：%s\n\n"+
 			"> 请检查站点连通性或登录状态，必要时暂停该站点采集。\n",
-		targetName, errMsg)
+		targetName, errMsg) + throttleFooter(seq)
+}
+
+// throttleFooter 渲染收敛次序尾注；seq<=0（次序未知/降级）不加。
+func throttleFooter(seq int) string {
+	if seq <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("\n> 第 %d/3 次提醒，此后静默至恢复或人工确认。\n", seq)
 }
 
 func DegradeMarkdown(ruleName string, channelID int64, action string, actual int) string {

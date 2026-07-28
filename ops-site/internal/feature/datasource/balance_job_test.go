@@ -2,6 +2,8 @@ package datasource
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,6 +12,28 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/notify"
 )
+
+// TestQueryBalanceNegativeQuota 验证欠费站点负 quota 正常换算为负 USD（回归主目标：负数不再报错）。
+func TestQueryBalanceNegativeQuota(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"success":true,"data":{"quota":-5000000}}`))
+	}))
+	defer srv.Close()
+	bal, err := QueryBalance(context.Background(), srv.URL, "sk", 1)
+	require.NoError(t, err)
+	assert.InDelta(t, -10.0, bal, 0.001) // -5000000/500000
+}
+
+// TestQueryBalanceOverflowStillRejected 验证越界负数（|quota|>maxRawQuota）仍拒绝（防异常数据回归）。
+func TestQueryBalanceOverflowStillRejected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"success":true,"data":{"quota":-600000000000000}}`))
+	}))
+	defer srv.Close()
+	_, err := QueryBalance(context.Background(), srv.URL, "sk", 1)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds max")
+}
 
 // TestPollJobWritesHistory 验证 poll job 读新库 target、写 history，并可从 UpstreamLastSuccess 读回。
 func TestPollJobWritesHistory(t *testing.T) {
@@ -99,6 +123,16 @@ func TestComputeConsume(t *testing.T) {
 	assert.InDelta(t, 70, r.MinBalance, 0.001)
 }
 
+// TestComputeConsumeNegativeSequence 验证负值序列的消耗分解（欠费继续消耗场景）。
+func TestComputeConsumeNegativeSequence(t *testing.T) {
+	r := ComputeConsume([]float64{-5, -8, -3})
+	assert.InDelta(t, 3, r.Consumed, 0.001)  // -5→-8 消耗 3
+	assert.InDelta(t, 5, r.Recharged, 0.001) // -8→-3 充值 5
+	assert.InDelta(t, -8, r.MinBalance, 0.001)
+	assert.InDelta(t, -5, r.OpenBalance, 0.001)
+	assert.InDelta(t, -3, r.CloseBalance, 0.001)
+}
+
 // recordNotify 是 notify.DingTalk 的测试替身，只记录发送次数。
 type recordNotify struct{ sent int }
 
@@ -108,6 +142,83 @@ func (r *recordNotify) Send(context.Context, string) error {
 }
 
 var _ notify.DingTalk = (*recordNotify)(nil)
+
+// pollAt 构造注入假时钟与 gate 的 PollJob；clock/bal 指针值可改，模拟时间推进与余额变化。
+func pollAt(t *testing.T, store *datasourcestore.Store, n notify.DingTalk, bal *float64, clock *int64) *PollJob {
+	t.Helper()
+	g := newAlertGate(store, nil)
+	g.now = func() int64 { return *clock }
+	return &PollJob{store: store, notify: n, gate: g,
+		now:     func() int64 { return *clock },
+		queryFn: func(context.Context, string, string, int64) (float64, error) { return *bal, nil }}
+}
+
+// TestPollTargetBalanceThrottle 验证 below 持续期只发 3 条（立即/+5m/+30m），恢复 ok 再跌破重新三报。
+// 用隔离内存库：本测试创建 enabled+threshold 站点，入共享库会污染其它测试的 runOnce 遍历。
+func TestPollTargetBalanceThrottle(t *testing.T) {
+	store := newIsolatedDSStore(t)
+	ctx := context.Background()
+	id, err := store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{Name: "u", BaseURL: "https://u.com", SK: "sk", Enabled: true})
+	require.NoError(t, err)
+	require.NoError(t, store.UpsertMonitorConfig(ctx, datasourcestore.MonitorConfig{TargetID: id, Threshold: 10}))
+
+	bal := -3.0 // 首采即欠费（负余额入库 + below）
+	clock := int64(10000)
+	n := &recordNotify{}
+	poll := pollAt(t, store, n, &bal, &clock)
+
+	// 模拟 5 分钟轮询 10 轮 = 50 分钟：t0 首报、t0+5m 第 2 报、t0+35m 第 3 报
+	for i := 0; i < 10; i++ {
+		require.NoError(t, poll.runOnce(ctx))
+		clock += 300
+	}
+	assert.Equal(t, 3, n.sent, "below 持续 10 轮只发 3 条：t0 / t0+5m / t0+35m")
+
+	// 恢复 ok 一轮（Resolve），再跌破 → 重新首报
+	bal = 100
+	require.NoError(t, poll.runOnce(ctx))
+	clock += 300
+	bal = -1
+	require.NoError(t, poll.runOnce(ctx))
+	assert.Equal(t, 4, n.sent, "恢复后再跌破重新首报")
+}
+
+// TestPollTargetQueryFailedThrottleAndResolve 验证失败告警收敛 + 采集恢复后 Resolve 重置。
+func TestPollTargetQueryFailedThrottleAndResolve(t *testing.T) {
+	store := newIsolatedDSStore(t)
+	ctx := context.Background()
+	id, err := store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{Name: "u", BaseURL: "https://u.com", SK: "sk", Enabled: true})
+	require.NoError(t, err)
+	// 先造一条成功记录（现状语义：从未成功过的新站点不发失败告警）
+	require.NoError(t, store.InsertUpstreamHistory(ctx, datasourcestore.UpstreamHistory{TargetID: id, Balance: 50, OK: true, CheckedAt: 9000}))
+
+	clock := int64(10000)
+	n := &recordNotify{}
+	failing := true
+	g := newAlertGate(store, nil)
+	g.now = func() int64 { return clock }
+	poll := &PollJob{store: store, notify: n, gate: g,
+		now: func() int64 { return clock },
+		queryFn: func(context.Context, string, string, int64) (float64, error) {
+			if failing {
+				return 0, assert.AnError
+			}
+			return 50, nil
+		}}
+
+	for i := 0; i < 10; i++ { // 失败 10 轮
+		require.NoError(t, poll.runOnce(ctx))
+		clock += 300
+	}
+	assert.Equal(t, 3, n.sent, "失败告警从无限发变为最多 3 条")
+
+	failing = false // 恢复成功 → Resolve
+	require.NoError(t, poll.runOnce(ctx))
+	clock += 300
+	failing = true // 再失败 → 重新首报
+	require.NoError(t, poll.runOnce(ctx))
+	assert.Equal(t, 4, n.sent)
+}
 
 // TestPollJob_AlertUsesConfigThreshold 验证阈值拆到 ds_balance_monitor_config 后，
 // ListEnabledUpstream 的 LEFT JOIN 仍能补回 Threshold，余额从 ok 跌破阈值触发一次告警。
@@ -132,12 +243,11 @@ func TestPollJob_AlertUsesConfigThreshold(t *testing.T) {
 	assert.Equal(t, 1, n.sent, "余额从 20 跌破 config 阈值 10 应触发一次告警")
 }
 
-// TestStateOfAndShouldAlert 验证阈值二态判定与状态跳变告警触发条件。
-func TestStateOfAndShouldAlert(t *testing.T) {
-	assert.Equal(t, stateOK, StateOf(10, 0))     // 未配置阈值恒 ok
-	assert.Equal(t, stateBelow, StateOf(1, 5))   // 低于阈值
-	assert.Equal(t, stateOK, StateOf(5, 5))      // 等于阈值不算 below
-	assert.False(t, ShouldAlert("", stateBelow)) // 无上次记录不告警
-	assert.True(t, ShouldAlert(stateOK, stateBelow))
-	assert.False(t, ShouldAlert(stateBelow, stateBelow)) // 已在 below 不重复告警
+// TestStateOf 验证阈值二态判定（边沿告警去重已由 alertGate 的"无记录=首报"承担）。
+func TestStateOf(t *testing.T) {
+	assert.Equal(t, stateOK, StateOf(10, 0))   // 未配置阈值恒 ok
+	assert.Equal(t, stateBelow, StateOf(1, 5)) // 低于阈值
+	assert.Equal(t, stateOK, StateOf(5, 5))    // 等于阈值不算 below
+	assert.Equal(t, stateBelow, StateOf(-3, 5)) // 负余额（欠费）必然 below
+	assert.Equal(t, stateOK, StateOf(-3, 0))    // 阈值未配置时负余额也不告警（0=不告警语义）
 }

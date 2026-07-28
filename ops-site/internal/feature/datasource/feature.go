@@ -100,6 +100,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodPost, "/api/upstream/import/commit", uh.ImportCommit)
 	r.Handle(http.MethodPost, "/api/upstream/manual-extract-rpa", uh.ManualExtractRPA)
 	r.Handle(http.MethodPut, "/api/monitor/config/{id}", mh.UpsertConfig)
+	r.Handle(http.MethodPost, "/api/monitor/ack/{id}", mh.Ack)
 }
 
 // wireJobs 构造 poll/daily job，注入 uh.withPoll 供 Create/ImportCommit 后即时采集，并填充 f.jobList。
@@ -107,7 +108,8 @@ func (f *Feature) wireJobs(uh *upstreamHandler, store *datasourcestore.Store, de
 	rpaFn := rpaQueryFunc(func(ctx context.Context, endpoint, balanceURL, adapter, loginURLPattern string) (RPASnapshot, error) {
 		return queryRPABalance(ctx, endpoint, balanceURL, adapter, deps.RPABookmarksPath, loginURLPattern)
 	})
-	poll := &PollJob{store: store, notify: deps.Notify, queryFn: QueryBalance,
+	gate := newAlertGate(store, deps.Logger)
+	poll := &PollJob{store: store, notify: deps.Notify, gate: gate, queryFn: QueryBalance,
 		rpaFn: rpaFn, rpaCDPURL: deps.RPACDPURL, logger: deps.Logger}
 	uh.withPoll(poll)
 	daily := &DailyJob{store: store, logger: deps.Logger}

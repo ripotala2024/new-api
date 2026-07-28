@@ -149,6 +149,17 @@ func Migrations() []string {
 			total_usd  REAL    NOT NULL DEFAULT 0,
 			checked_at INTEGER NOT NULL
 		)`,
+		// 告警收敛状态：(站点, 告警类型) 维度记录已发次数/时刻/人工确认位。
+		// 条件消失时删行=自动重置；ack 置位=提前静默（见 datasource.alertGate）。
+		`CREATE TABLE IF NOT EXISTS alert_state (
+			target_id  INTEGER NOT NULL,
+			alert_type TEXT    NOT NULL,
+			first_at   INTEGER NOT NULL,
+			last_at    INTEGER NOT NULL,
+			sent_count INTEGER NOT NULL,
+			acked      INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (target_id, alert_type)
+		)`,
 	}
 }
 
