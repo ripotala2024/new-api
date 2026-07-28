@@ -2,16 +2,33 @@ package datasource
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
+	_ "github.com/glebarez/go-sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
 )
+
+// newIsolatedDSStore 构造隔离内存库（不带 cache=shared），避免收敛测试创建的
+// enabled target / alert_state 行污染共享库上其它测试的 runOnce 遍历。
+func newIsolatedDSStore(t *testing.T) *datasourcestore.Store {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file::memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.NoError(t, datasourcestore.ApplyMigrations(db))
+	s, err := datasourcestore.New(db, []byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+	return s
+}
 
 // gateAt 构造注入假时钟的 gate；clock 指针值可改，模拟时间推进。
 func gateAt(t *testing.T, clock *int64) *alertGate {
 	t.Helper()
-	g := newAlertGate(newDSStore(t), nil)
+	g := newAlertGate(newIsolatedDSStore(t), nil)
 	g.now = func() int64 { return *clock }
 	return g
 }
