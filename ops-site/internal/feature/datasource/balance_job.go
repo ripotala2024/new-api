@@ -160,20 +160,20 @@ func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarg
 		// 验证码告警：检测到验证码时发钉钉通知运营人员手动登录。
 		var captchaErr RPACaptchaError
 		if errors.As(qErr, &captchaErr) && j.notify != nil {
-			if err := j.notify.Send(ctx, alert.CaptchaMarkdown(t.Name, captchaErr.SiteURL)); err != nil && j.logger != nil {
+			if err := j.notify.Send(ctx, alert.CaptchaMarkdown(t.Name, captchaErr.SiteURL, 1)); err != nil && j.logger != nil {
 				j.logger.Warn("captcha alert send failed", "target", t.Name, "err", err)
 			}
 		}
 		// 登录态失效保护：检测到 auth-expired 时发告警并建议暂停站点采集。
 		var authErr RPAAuthExpiredError
 		if errors.As(qErr, &authErr) && j.notify != nil {
-			if err := j.notify.Send(ctx, alert.AuthExpiredMarkdown(t.Name, authErr.SiteURL)); err != nil && j.logger != nil {
+			if err := j.notify.Send(ctx, alert.AuthExpiredMarkdown(t.Name, authErr.SiteURL, 1)); err != nil && j.logger != nil {
 				j.logger.Warn("auth-expired alert send failed", "target", t.Name, "err", err)
 			}
 		}
 		// 通用采集失败告警：上次成功 → 本次失败的状态跳变（非 captcha/auth 专项告警已覆盖的情况）。
 		if prevState != "" && j.notify != nil && !errors.As(qErr, &captchaErr) && !errors.As(qErr, &authErr) {
-			if err := j.notify.Send(ctx, alert.QueryFailedMarkdown(t.Name, qErr.Error())); err != nil && j.logger != nil {
+			if err := j.notify.Send(ctx, alert.QueryFailedMarkdown(t.Name, qErr.Error(), 1)); err != nil && j.logger != nil {
 				j.logger.Warn("query-failed alert send failed", "target", t.Name, "err", err)
 			}
 		}
@@ -195,7 +195,7 @@ func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarg
 
 	cur := StateOf(bal, t.Threshold)
 	if ShouldAlert(prevState, cur) && j.notify != nil {
-		if err := j.notify.Send(ctx, alert.BalanceMarkdown(t.Name, bal, t.Threshold)); err != nil && j.logger != nil {
+		if err := j.notify.Send(ctx, alert.BalanceMarkdown(t.Name, bal, t.Threshold, 1)); err != nil && j.logger != nil {
 			j.logger.Warn("upstream alert send failed", "target", t.Name, "err", err)
 		}
 	}
