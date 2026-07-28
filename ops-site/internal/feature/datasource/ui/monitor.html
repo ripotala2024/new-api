@@ -172,13 +172,20 @@ function render(){
     if(typeof x==='string') return sortDir==='asc'?x.localeCompare(y):y.localeCompare(x);
     return sortDir==='asc'?x-y:y-x;
   });
-  const money = v => v ? '$'+v.toFixed(2) : '—';
+  const money = v => v==null ? '—' : '$'+v.toFixed(2);
   let h = '';
   sorted.forEach(t=>{
     const balFmt = t.balance==null ? '—' : ('$'+t.balance.toFixed(2));
-    const balCls = t.state==='below' ? 'bal-warn' : t.balance==null ? '' : 'bal-ok';
+    const balCls = (t.state==='below' || (t.balance!=null && t.balance<0)) ? 'bal-warn' : t.balance==null ? '' : 'bal-ok';
     const badge = {ok:'ops-badge-green',below:'ops-badge-red',unknown:'ops-badge-gray'}[t.state] || 'ops-badge-gray';
     const badgeTxt = {ok:'正常',below:'⚠ 低于阈值',unknown:'未知'}[t.state] || t.state;
+    // 告警收敛摘要：有未确认活跃告警 → 确认静默按钮；全部已确认 → 灰标。
+    const alerts = t.alerts || [];
+    const hasActive = alerts.some(a=>!a.acked);
+    const allAcked = alerts.length>0 && !hasActive;
+    const ackHtml = hasActive
+      ? `<button class="ops-btn ops-btn-sm" data-ack="${t.id}" title="静默该站点当前全部告警，恢复后自动重置" onclick="event.stopPropagation();ackAlerts(${t.id})">🔕 静默</button>`
+      : allAcked ? `<span class="ops-badge ops-badge-gray" title="告警已人工确认，恢复后自动重置">已确认</span>` : '';
     const checkedFmt = t.last_checked ? relTime(t.last_checked) : '—';
     const star = t.star_marked?'<span title="重点渠道" style="color:#f59e0b">★</span> ':'';
     h += `<tr onclick="toggle(${t.id})" data-row-id="${t.id}" style="${t.enabled?'':'opacity:.55;'}">
@@ -190,7 +197,7 @@ function render(){
       <td>${money(t.month_consumed)}</td>
       <td>${money(t.total_consumed)}</td>
       <td class="ops-table-count">${checkedFmt}</td>
-      <td><span class="ops-badge ${badge}">${badgeTxt}</span></td>
+      <td><span class="ops-badge ${badge}">${badgeTxt}</span>${ackHtml?' '+ackHtml:''}</td>
       <td style="text-align:right" onclick="event.stopPropagation()">
         <button class="ops-btn ops-btn-sm" onclick="openCfg(${t.id})">配置</button>
       </td></tr>`;
@@ -208,7 +215,7 @@ function relTime(sec){
   return Math.floor(diff/86400)+'天前';
 }
 
-const m = v => (v || v===0) && v>0 ? '$'+v.toFixed(2) : '—';
+const m = v => v==null ? '—' : '$'+v.toFixed(2);
 
 // 展开面板：左=7日趋势图（异步按需加载），右=风险跑道 + 指标 + 联系人。
 function detailRow(t){
@@ -238,16 +245,17 @@ function detailRow(t){
 function sidePanel(t, tr){
   const bal = (tr && tr.current_balance!=null) ? tr.current_balance : (t.balance ?? 0);
   const today = tr ? (tr.today_consumed ?? 0) : (t.today_consumed ?? 0);
-  let days = tr && tr.days_left!=null ? tr.days_left : (today>0 ? bal/today : null);
-  const dStr = days==null ? '—' : Math.floor(days).toString();
-  // 跑道：以 30 天为满格视窗，<7 红 / <15 橙 / 其余绿。
-  const pct = days==null ? 0 : Math.max(4, Math.min(100, days/30*100));
-  const col = days==null ? '#94a3b8' : days<7 ? '#dc2626' : days<15 ? '#ea580c' : '#16a34a';
+  const owing = t.balance!=null && bal<=0; // 已欠费（有采集数据且余额≤0），不算剩余天数
+  let days = owing ? null : (tr && tr.days_left!=null ? tr.days_left : (today>0 ? bal/today : null));
+  const dStr = owing ? '已欠费' : days==null ? '—' : Math.floor(days).toString();
+  // 跑道：以 30 天为满格视窗，欠费/<7 红 / <15 橙 / 其余绿。
+  const pct = owing ? 100 : days==null ? 0 : Math.max(4, Math.min(100, days/30*100));
+  const col = owing ? '#dc2626' : days==null ? '#94a3b8' : days<7 ? '#dc2626' : days<15 ? '#ea580c' : '#16a34a';
   const avg = tr && tr.avg_daily ? tr.avg_daily : today;
   return `<div class="runway">
     <div class="runway-top">
-      <div class="runway-days" style="color:${col}">${dStr}<span class="u">${days==null?'':'天'}</span></div>
-      <div class="runway-cap">预计可用</div>
+      <div class="runway-days" style="color:${col}${owing?';font-size:20px':''}">${dStr}<span class="u">${owing||days==null?'':'天'}</span></div>
+      <div class="runway-cap">${owing?'请尽快充值':'预计可用'}</div>
     </div>
     <div class="runway-track"><div class="runway-fill" style="width:${pct}%;background:${col}"></div></div>
     <div class="runway-sub">按近 7 日均耗 ${m(avg)}/日 · 当前余额 ${m(bal)}</div>
@@ -336,6 +344,19 @@ async function load(manual){
     updateAgo();
     if(manual && expanded!=null){ const id=expanded; expanded=null; toggle(id); } // 重新拉展开行趋势
   }catch(e){ $('#tbody').innerHTML=`<tr><td colspan="10"><div class="ops-empty ops-err">${esc(e.message)}</div></td></tr>`; }
+}
+
+// 确认静默：ack 该站点当前全部活跃告警（收敛记录保留，恢复后自动重置）。
+async function ackAlerts(id){
+  const yes = await OpsUI.confirm('确认静默该站点当前全部告警？条件恢复后自动重置，下次再触发会重新提醒。');
+  if(!yes) return;
+  try{
+    const r = await fetch(`${P}/monitor/ack/${id}`, {method:'POST'});
+    const d = await r.json().catch(()=>({}));
+    if(!r.ok || !d.ok) throw new Error(d.error||'操作失败');
+    OpsUI.toast('已确认静默');
+    load();
+  }catch(e){ OpsUI.toast(e.message, {type:'error'}); }
 }
 
 // 刷新按钮：逐个调 test-connection 拉取最新余额，实时显示每条进度，失败时行内提示。
