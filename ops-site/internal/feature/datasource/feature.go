@@ -107,7 +107,8 @@ func (f *Feature) wireJobs(uh *upstreamHandler, store *datasourcestore.Store, de
 	rpaFn := rpaQueryFunc(func(ctx context.Context, endpoint, balanceURL, adapter, loginURLPattern string) (RPASnapshot, error) {
 		return queryRPABalance(ctx, endpoint, balanceURL, adapter, deps.RPABookmarksPath, loginURLPattern)
 	})
-	poll := &PollJob{store: store, notify: deps.Notify, queryFn: QueryBalance,
+	gate := newAlertGate(store, deps.Logger)
+	poll := &PollJob{store: store, notify: deps.Notify, gate: gate, queryFn: QueryBalance,
 		rpaFn: rpaFn, rpaCDPURL: deps.RPACDPURL, logger: deps.Logger}
 	uh.withPoll(poll)
 	daily := &DailyJob{store: store, logger: deps.Logger}
