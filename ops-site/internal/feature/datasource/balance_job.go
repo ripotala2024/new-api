@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -40,15 +41,6 @@ func StateOf(balance, threshold float64) string {
 		return stateBelow
 	}
 	return stateOK
-}
-
-// ShouldAlert 对照 _legacy checkAndAlert 状态跳变：仅"上次非 below 且本次 below"告警。
-// prev 为空（无上次记录）时不告警（对照 legacy: 取不到上次记录则 return）。迁自 balance.ShouldAlert，逻辑不变。
-func ShouldAlert(prevState, curState string) bool {
-	if prevState == "" {
-		return false
-	}
-	return prevState != stateBelow && curState == stateBelow
 }
 
 // QueryBalance 直连被监控站查余额（USD）。迁自 balance.QueryBalance，逻辑不变。
@@ -86,10 +78,8 @@ func QueryBalance(ctx context.Context, baseURL, sk string, userID int64) (float6
 		return 0, fmt.Errorf("upstream returned success=false")
 	}
 	rawQuota := userResp.Data.Quota
-	if rawQuota < 0 {
-		return 0, fmt.Errorf("invalid response: negative quota (%d)", rawQuota)
-	}
-	if float64(rawQuota) > maxRawQuota {
+	// 负 quota = 欠费，属合法业务态，照常换算入库；仅对称限幅拦截异常数据。
+	if math.Abs(float64(rawQuota)) > maxRawQuota {
 		return 0, fmt.Errorf("invalid response: quota (%d) exceeds max", rawQuota)
 	}
 	return float64(rawQuota) / quotaPerUnit, nil
@@ -100,6 +90,7 @@ func QueryBalance(ctx context.Context, baseURL, sk string, userID int64) (float6
 type PollJob struct {
 	store    *datasourcestore.Store
 	notify   notify.DingTalk
+	gate     *alertGate // 告警收敛门控；nil 时放行（旧构造路径/部分测试）
 	queryFn  queryFunc
 	rpaFn    rpaQueryFunc // RPA 站点余额抓取（连 CDP）；nil 时 RPA 站点报错跳过
 	rpaCDPURL string      // CDP 端点（HTTP 基址）
@@ -143,40 +134,18 @@ func (j *PollJob) PollByID(ctx context.Context, id int64) {
 	j.pollTarget(ctx, t)
 }
 
-// pollTarget 采集单个 target：查余额 → 写 history → 状态边沿触发告警。
+// pollTarget 采集单个 target：查余额 → 写 history → 告警经 gate 收敛后发送。
 func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarget) {
 	now := j.nowSec()
-	// 取上一条成功点的状态作为 prev（边沿检测，对照 legacy Offset(1)）。
-	var prevState string
-	if last, ok, e := j.store.UpstreamLastSuccess(ctx, t.ID); e == nil && ok {
-		prevState = StateOf(last.Balance, t.Threshold)
-	}
+	// 有过成功记录才发通用失败告警（对照 legacy：从未成功的新站不报失败）。
+	_, hadSuccess, _ := j.store.UpstreamLastSuccess(ctx, t.ID)
 
 	snap, qErr := j.queryBalance(ctx, t)
 	if qErr != nil {
 		_ = j.store.InsertUpstreamHistory(ctx, datasourcestore.UpstreamHistory{
 			TargetID: t.ID, Balance: 0, OK: false, ErrMsg: qErr.Error(), CheckedAt: now,
 		})
-		// 验证码告警：检测到验证码时发钉钉通知运营人员手动登录。
-		var captchaErr RPACaptchaError
-		if errors.As(qErr, &captchaErr) && j.notify != nil {
-			if err := j.notify.Send(ctx, alert.CaptchaMarkdown(t.Name, captchaErr.SiteURL)); err != nil && j.logger != nil {
-				j.logger.Warn("captcha alert send failed", "target", t.Name, "err", err)
-			}
-		}
-		// 登录态失效保护：检测到 auth-expired 时发告警并建议暂停站点采集。
-		var authErr RPAAuthExpiredError
-		if errors.As(qErr, &authErr) && j.notify != nil {
-			if err := j.notify.Send(ctx, alert.AuthExpiredMarkdown(t.Name, authErr.SiteURL)); err != nil && j.logger != nil {
-				j.logger.Warn("auth-expired alert send failed", "target", t.Name, "err", err)
-			}
-		}
-		// 通用采集失败告警：上次成功 → 本次失败的状态跳变（非 captcha/auth 专项告警已覆盖的情况）。
-		if prevState != "" && j.notify != nil && !errors.As(qErr, &captchaErr) && !errors.As(qErr, &authErr) {
-			if err := j.notify.Send(ctx, alert.QueryFailedMarkdown(t.Name, qErr.Error())); err != nil && j.logger != nil {
-				j.logger.Warn("query-failed alert send failed", "target", t.Name, "err", err)
-			}
-		}
+		j.alertFailure(ctx, t, qErr, hadSuccess)
 		if j.logger != nil {
 			j.logger.Warn("upstream query failed", "target", t.Name, "err", qErr)
 		}
@@ -192,13 +161,78 @@ func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarg
 		}
 		return
 	}
-
-	cur := StateOf(bal, t.Threshold)
-	if ShouldAlert(prevState, cur) && j.notify != nil {
-		if err := j.notify.Send(ctx, alert.BalanceMarkdown(t.Name, bal, t.Threshold)); err != nil && j.logger != nil {
-			j.logger.Warn("upstream alert send failed", "target", t.Name, "err", err)
-		}
+	// 采集成功 = 三类失败告警条件消失，收敛计数重置。
+	if j.gate != nil {
+		j.gate.Resolve(ctx, t.ID, alertTypeQueryFailed)
+		j.gate.Resolve(ctx, t.ID, alertTypeCaptcha)
+		j.gate.Resolve(ctx, t.ID, alertTypeAuthExpired)
 	}
+	j.alertBalance(ctx, t, bal)
+}
+
+// alertFailure 失败分支告警：按错误类型分流到对应告警类型，经 gate 收敛。
+func (j *PollJob) alertFailure(ctx context.Context, t datasourcestore.UpstreamTarget, qErr error, hadSuccess bool) {
+	if j.notify == nil {
+		return
+	}
+	var captchaErr RPACaptchaError
+	var authErr RPAAuthExpiredError
+	var alertType string
+	switch {
+	case errors.As(qErr, &captchaErr):
+		alertType = alertTypeCaptcha
+	case errors.As(qErr, &authErr):
+		alertType = alertTypeAuthExpired
+	case hadSuccess:
+		alertType = alertTypeQueryFailed
+	default:
+		return // 从未成功的新站点，通用失败不报
+	}
+	ok, seq := j.allowAlert(ctx, t.ID, alertType)
+	if !ok {
+		return
+	}
+	var md string
+	switch alertType {
+	case alertTypeCaptcha:
+		md = alert.CaptchaMarkdown(t.Name, captchaErr.SiteURL, seq)
+	case alertTypeAuthExpired:
+		md = alert.AuthExpiredMarkdown(t.Name, authErr.SiteURL, seq)
+	default:
+		md = alert.QueryFailedMarkdown(t.Name, qErr.Error(), seq)
+	}
+	if err := j.notify.Send(ctx, md); err != nil && j.logger != nil {
+		j.logger.Warn("alert send failed", "target", t.Name, "type", alertType, "err", err)
+	}
+}
+
+// alertBalance 成功分支余额告警：ok→Resolve；below→gate 决定发不发。
+func (j *PollJob) alertBalance(ctx context.Context, t datasourcestore.UpstreamTarget, bal float64) {
+	cur := StateOf(bal, t.Threshold)
+	if cur == stateOK {
+		if j.gate != nil {
+			j.gate.Resolve(ctx, t.ID, alertTypeBalance)
+		}
+		return
+	}
+	if j.notify == nil {
+		return
+	}
+	ok, seq := j.allowAlert(ctx, t.ID, alertTypeBalance)
+	if !ok {
+		return
+	}
+	if err := j.notify.Send(ctx, alert.BalanceMarkdown(t.Name, bal, t.Threshold, seq)); err != nil && j.logger != nil {
+		j.logger.Warn("upstream alert send failed", "target", t.Name, "err", err)
+	}
+}
+
+// allowAlert gate 未注入（旧构造路径/部分测试）时放行，seq=0 不加尾注。
+func (j *PollJob) allowAlert(ctx context.Context, targetID int64, alertType string) (bool, int) {
+	if j.gate == nil {
+		return true, 0
+	}
+	return j.gate.Allow(ctx, targetID, alertType)
 }
 
 // queryBalance 按站点类型分发余额抓取：rpa 走 CDP（BaseURL=余额页，SK=适配器名），
