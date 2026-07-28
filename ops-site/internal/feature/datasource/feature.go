@@ -100,6 +100,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodPost, "/api/upstream/import/commit", uh.ImportCommit)
 	r.Handle(http.MethodPost, "/api/upstream/manual-extract-rpa", uh.ManualExtractRPA)
 	r.Handle(http.MethodPut, "/api/monitor/config/{id}", mh.UpsertConfig)
+	r.Handle(http.MethodPost, "/api/monitor/ack/{id}", mh.Ack)
 }
 
 // wireJobs 构造 poll/daily job，注入 uh.withPoll 供 Create/ImportCommit 后即时采集，并填充 f.jobList。
