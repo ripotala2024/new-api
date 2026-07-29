@@ -19,6 +19,7 @@ const (
 	ContextKeyTokenModelLimitEnabled ContextKey = "token_model_limit_enabled"
 	ContextKeyTokenModelLimit        ContextKey = "token_model_limit"
 	ContextKeyTokenCrossGroupRetry   ContextKey = "token_cross_group_retry"
+	ContextKeyTokenGroups            ContextKey = "token_groups"
 	ContextKeyTokenDeptId            ContextKey = "token_dept_id"
 	ContextKeyTokenRPMLimit          ContextKey = "token_rpm_limit"
 
