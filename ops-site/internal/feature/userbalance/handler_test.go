@@ -212,17 +212,19 @@ func TestUpsertConfigRejectsNegative(t *testing.T) {
 	}
 }
 
+// TestUpsertConfigPersists 阈值按显示货币填，后端转 quota 存。
+// fake 返回零值 currency → USD 口径、默认基数 500000：填 $12.5 应存 6,250,000 quota。
 func TestUpsertConfigPersists(t *testing.T) {
 	f := newHandlerFixture(t, map[string]upstream.Upstream{"cn": &fakeUpstream{}},
 		[]station.Station{{ID: "cn", Name: "中国站"}})
 	code, _ := doJSON(t, f.h.UpsertConfig, http.MethodPut, "/api/config",
-		`{"station_id":"cn","user_threshold":6250000,"token_threshold":1500000,"expiry_days":14}`)
+		`{"station_id":"cn","user_threshold":12.5,"token_threshold":3,"expiry_days":14}`)
 	require.Equal(t, http.StatusOK, code)
 
 	cfg, err := f.store.GetStationConfig(context.Background(), "cn")
 	require.NoError(t, err)
-	assert.Equal(t, int64(6_250_000), cfg.UserThreshold)
-	assert.Equal(t, int64(1_500_000), cfg.TokenThreshold)
+	assert.Equal(t, int64(6_250_000), cfg.UserThreshold, "$12.5 × 500000")
+	assert.Equal(t, int64(1_500_000), cfg.TokenThreshold, "$3 × 500000")
 	assert.Equal(t, 14, cfg.ExpiryDays)
 }
 
@@ -258,8 +260,9 @@ func TestCreateWatchValidatesInput(t *testing.T) {
 func TestCreateWatchPersists(t *testing.T) {
 	f := newHandlerFixture(t, map[string]upstream.Upstream{"cn": &fakeUpstream{}},
 		[]station.Station{{ID: "cn", Name: "中国站"}})
+	// 覆盖阈值 $5 按显示货币填，USD 口径 × 500000 = 2,500,000 quota。
 	code, _ := doJSON(t, f.h.CreateWatch, http.MethodPost, "/api/watches",
-		`{"station_id":"cn","kind":"token","object_id":9,"object_name":"tk","owner":"alice",  "threshold":2500000}`)
+		`{"station_id":"cn","kind":"token","object_id":9,"object_name":"tk","owner":"alice","threshold":5}`)
 	require.Equal(t, http.StatusOK, code)
 
 	ws, err := f.store.ListWatches(context.Background(), "cn")
@@ -267,7 +270,7 @@ func TestCreateWatchPersists(t *testing.T) {
 	require.Len(t, ws, 1)
 	assert.Equal(t, KindToken, ws[0].Kind)
 	assert.Equal(t, "alice", ws[0].Owner)
-	assert.Equal(t, int64(2_500_000), ws[0].Threshold)
+	assert.Equal(t, int64(2_500_000), ws[0].Threshold, "$5 × 500000")
 	assert.True(t, ws[0].Enabled, "新加入的名单默认启用")
 }
 

@@ -17,25 +17,27 @@ vc.on('jsdomError', e => errors.push('jsdomError: ' + (e.stack || e.message)));
 vc.on('error', (...a) => errors.push('console.error: ' + a.join(' ')));
 
 // 后端响应桩：字段名严格照 handler 的 JSON tag 写，任何不一致都会在渲染时暴露。
+// 中国站配 CNY 显示（后端已算好 *_disp 与 currency_symbol）；美国站 USD。
+// 前端只渲染后端算好的显示文本，不自己乘汇率。
 const STATIONS = {
   stations: [
-    { station_id: 'cn', station_name: '中国站', user_threshold: 10, token_threshold: 3, expiry_days: 7, updated_at: 1700000000 },
-    { station_id: 'us', station_name: '美国站', user_threshold: 0, token_threshold: 0, expiry_days: 0, updated_at: 0 },
+    { station_id: 'cn', station_name: '中国站', user_threshold: 5000000, token_threshold: 1500000, user_threshold_disp: 70, token_threshold_disp: 21, currency_symbol: '¥', display_type: 'CNY', expiry_days: 7, updated_at: 1700000000 },
+    { station_id: 'us', station_name: '美国站', user_threshold: 0, token_threshold: 0, user_threshold_disp: 0, token_threshold_disp: 0, currency_symbol: '$', display_type: 'USD', expiry_days: 0, updated_at: 0 },
   ],
 };
 const now = Math.floor(Date.now() / 1000);
 const OVERVIEW = {
   total: 4,
   stations: [
-    { station_id: 'cn', station_name: '中国站', user_count: 2, token_count: 1, below_count: 1, expiring_count: 1, quota_per_unit: 500000, truncated: false },
-    { station_id: 'us', station_name: '美国站', user_count: 1, token_count: 0, below_count: 0, expiring_count: 0, quota_per_unit: 500000, truncated: true },
+    { station_id: 'cn', station_name: '中国站', user_count: 2, token_count: 1, below_count: 1, expiring_count: 1, currency_symbol: '¥', display_type: 'CNY', truncated: false },
+    { station_id: 'us', station_name: '美国站', user_count: 1, token_count: 0, below_count: 0, expiring_count: 0, currency_symbol: '$', display_type: 'USD', truncated: true },
   ],
   errors: [{ station_id: 'bad', station_name: '坏站', error: 'upstream bad: network: timeout' }],
   items: [
-    { station_id: 'cn', station_name: '中国站', kind: 'user', object_id: 1, name: 'alice（Alice）', owner: '', group: 'vip', status: 1, status_name: '启用', quota: 1000000, used_quota: 500000, balance_usd: 2, used_usd: 1, unlimited: false, expired_time: 0, created_at: now - 8640000, last_used_at: now - 3600, remark: '', watched: true, watch_id: 5, watch_enabled: true, alert_sent_count: 2, alert_acked: false, override_threshold: 0, override_expiry_days: 0, effective_threshold: 10, effective_expiry_days: 7, state: 'below', expiry_state: 'ok', last_checked_at: now - 120 },
-    { station_id: 'cn', station_name: '中国站', kind: 'user', object_id: 2, name: 'bob', owner: '', group: '', status: 2, status_name: '禁用', quota: 50000000, used_quota: 0, balance_usd: 100, used_usd: 0, unlimited: false, expired_time: 0, created_at: now, last_used_at: 0, remark: '', watched: false, watch_id: 0, watch_enabled: false, override_threshold: 0, override_expiry_days: 0, effective_threshold: 10, effective_expiry_days: 7, state: 'ok', expiry_state: 'ok', last_checked_at: 0 },
-    { station_id: 'cn', station_name: '中国站', kind: 'token', object_id: 11, name: 'tk-prod', owner: 'alice', group: 'vip', status: 1, status_name: '启用', quota: 0, used_quota: 0, balance_usd: 0, used_usd: 0, unlimited: true, expired_time: now + 3 * 86400, created_at: now, last_used_at: now, remark: '', watched: true, watch_id: 6, watch_enabled: true, alert_sent_count: 3, alert_acked: true, override_threshold: 99, override_expiry_days: 14, effective_threshold: 99, effective_expiry_days: 14, state: 'ok', expiry_state: 'soon', last_checked_at: now - 60 },
-    { station_id: 'us', station_name: '美国站', kind: 'token', object_id: 12, name: 'tk-old', owner: 'carol', group: '', status: 3, status_name: '已过期', quota: 0, used_quota: 0, balance_usd: 0, used_usd: 0, unlimited: false, expired_time: now - 86400, created_at: now, last_used_at: 0, remark: '', watched: false, watch_id: 0, watch_enabled: false, override_threshold: 0, override_expiry_days: 0, effective_threshold: 0, effective_expiry_days: 0, state: 'ok', expiry_state: 'expired', last_checked_at: 0 },
+    { station_id: 'cn', station_name: '中国站', kind: 'user', object_id: 1, name: 'alice（Alice）', owner: '', group: 'vip', status: 1, status_name: '启用', quota: 3500000, used_quota: 500000, balance_display: '¥49.00', used_display: '¥7.00', threshold_display: '¥70.00', currency_symbol: '¥', unlimited: false, expired_time: 0, created_at: now - 8640000, last_used_at: now - 3600, remark: '', watched: true, watch_id: 5, watch_enabled: true, alert_sent_count: 2, alert_acked: false, override_threshold: 0, override_expiry_days: 0, effective_threshold: 5000000, effective_expiry_days: 7, state: 'below', expiry_state: 'ok', last_checked_at: now - 120 },
+    { station_id: 'cn', station_name: '中国站', kind: 'user', object_id: 2, name: 'bob', owner: '', group: '', status: 2, status_name: '禁用', quota: 50000000, used_quota: 0, balance_display: '¥700.00', used_display: '¥0.00', threshold_display: '¥70.00', currency_symbol: '¥', unlimited: false, expired_time: 0, created_at: now, last_used_at: 0, remark: '', watched: false, watch_id: 0, watch_enabled: false, override_threshold: 0, override_expiry_days: 0, effective_threshold: 5000000, effective_expiry_days: 7, state: 'ok', expiry_state: 'ok', last_checked_at: 0 },
+    { station_id: 'cn', station_name: '中国站', kind: 'token', object_id: 11, name: 'tk-prod', owner: 'alice', group: 'vip', status: 1, status_name: '启用', quota: 0, used_quota: 0, balance_display: '¥0.00', used_display: '¥0.00', threshold_display: '¥1,386.00', override_threshold_input: 1386, currency_symbol: '¥', unlimited: true, expired_time: now + 3 * 86400, created_at: now, last_used_at: now, remark: '', watched: true, watch_id: 6, watch_enabled: true, alert_sent_count: 3, alert_acked: true, override_threshold: 99000000, override_expiry_days: 14, effective_threshold: 99000000, effective_expiry_days: 14, state: 'ok', expiry_state: 'soon', last_checked_at: now - 60 },
+    { station_id: 'us', station_name: '美国站', kind: 'token', object_id: 12, name: 'tk-old', owner: 'carol', group: '', status: 3, status_name: '已过期', quota: 0, used_quota: 0, balance_display: '$0.00', used_display: '$0.00', threshold_display: '', currency_symbol: '$', unlimited: false, expired_time: now - 86400, created_at: now, last_used_at: 0, remark: '', watched: false, watch_id: 0, watch_enabled: false, override_threshold: 0, override_expiry_days: 0, effective_threshold: 0, effective_expiry_days: 0, state: 'ok', expiry_state: 'expired', last_checked_at: 0 },
   ],
 };
 
@@ -92,7 +94,8 @@ check(tb.includes('alice'), '缺 alice 行');
 check(tb.includes('tk-prod'), '缺 tk-prod 行');
 check(tb.includes('所属 alice'), '令牌行未显示所属用户');
 check(tb.includes('无限额度'), 'unlimited 令牌未显示「无限额度」');
-check(tb.includes('$2.00'), 'alice 余额未按 USD 渲染');
+check(tb.includes('¥49.00'), 'alice 余额未按站点显示口径（CNY）渲染');
+check(tb.includes('¥700.00'), 'bob 余额未按显示口径渲染');
 check(tb.includes('额度不足'), 'below 行缺告警徽标');
 check(tb.includes('临期'), 'soon 行缺临期徽标');
 check(tb.includes('已过期'), 'expired 行缺已过期徽标');
@@ -113,8 +116,11 @@ check(!/undefined/.test(tb), '表格含 undefined，字段名与后端不一致�
 check(!/NaN/.test(tb), '表格含 NaN：' + (tb.match(/.{0,60}NaN.{0,30}/) || [''])[0]);
 check($('#cnt').textContent.includes('4'), '计数未显示总数, 实际=' + $('#cnt').textContent);
 
-// —— 断言：不得出现前端自行换算的人民币金额（主站不返回本币金额，算了就是编） ——
-check(!tb.includes('¥'), '表格出现人民币金额，应只显示 USD');
+// —— 断言：金额直接用后端算好的显示文本，前端不 toFixed/不乘汇率 ——
+// 美国站行显示 $，中国站行显示 ¥，两种符号都应出现（口径来自后端 *_display）。
+check(tb.includes('$0.00'), '美国站行未按 USD 显示口径渲染');
+check(!/balance_usd|used_usd|exchange_rate|exchangeRate/.test(appJS),
+  'app.js 仍引用已废弃的 *_usd/exchange_rate 字段');
 
 // —— 断言：站点下拉已填充 ——
 check($('#f-station').innerHTML.includes('中国站'), '站点下拉未填充');
@@ -122,9 +128,11 @@ check($('#f-station').innerHTML.includes('中国站'), '站点下拉未填充');
 // —— 交互：打开站点阈值配置模态并保存 ——
 w.openCfg('cn');
 check($('#cfgModal').classList.contains('show'), '配置模态未打开');
-check($('#c_user_th').value === '10', '阈值未回填, 实际=' + $('#c_user_th').value);
+// 阈值按显示货币回填（user_threshold_disp=70），不是 quota。
+check($('#c_user_th').value === '70', '阈值未按显示货币回填, 实际=' + $('#c_user_th').value);
 check($('#c_expiry').value === '7', '临期天数未回填');
 check($('#cfg-title').textContent.includes('中国站'), '模态标题未带站点名');
+check($('#c_unit_hint').textContent.includes('¥'), '阈值单位提示未显示货币符号');
 calls.length = 0;
 $('#cfgSave').dispatchEvent(new w.Event('click'));
 await new Promise(r => setTimeout(r, 200));
@@ -133,7 +141,8 @@ check(!!cfgPut, '保存未发 PUT /api/config');
 if (cfgPut) {
   const b = JSON.parse(cfgPut.body);
   check(b.station_id === 'cn', 'PUT body station_id 错: ' + cfgPut.body);
-  check(b.user_threshold === 10 && b.expiry_days === 7, 'PUT body 阈值错: ' + cfgPut.body);
+  // 提交显示货币值（70），后端负责转 quota。
+  check(b.user_threshold === 70 && b.expiry_days === 7, 'PUT body 阈值错: ' + cfgPut.body);
 }
 
 // —— 交互：加入监控 ——
@@ -151,13 +160,18 @@ if (post) {
 // —— 交互：已监控对象改覆盖阈值 ——
 w.openWatch('cn|token|11');
 check($('#watchModal').classList.contains('show'), '监控设置模态未打开');
-check($('#w_th').value === '99', '覆盖阈值未回填, 实际=' + $('#w_th').value);
+// 覆盖阈值按显示货币回填（override_threshold_input=1386），不是 quota。
+check($('#w_th').value === '1386', '覆盖阈值未按显示货币回填, 实际=' + $('#w_th').value);
 check($('#w_expiry').value === '14', '覆盖临期天数未回填');
 calls.length = 0;
 $('#wSave').dispatchEvent(new w.Event('click'));
 await new Promise(r => setTimeout(r, 200));
 const put = calls.find(c => c.method === 'PUT' && c.url.includes('/api/watches/6'));
 check(!!put, '保存未发 PUT /api/watches/{watch_id}，实际: ' + JSON.stringify(calls.map(c => c.method + ' ' + c.url)));
+if (put) {
+  const b = JSON.parse(put.body);
+  check(b.threshold === 1386, 'PUT body 阈值应为显示货币值 1386: ' + put.body);
+}
 
 // —— 交互：移出监控（走 OpsUI.confirm）——
 w.openWatch('cn|token|11');

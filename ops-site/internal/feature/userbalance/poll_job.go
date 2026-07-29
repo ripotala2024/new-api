@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/notify"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
 
 // PollJob 周期采集：遍历有名单的站点 → 拉全量用户/令牌 → 名单内对象判阈值/临期 →
@@ -88,14 +89,15 @@ func (j *PollJob) pollStation(ctx context.Context, st station.Station, ws []Watc
 			j.warn("名单对象在主站不存在", "station", st.ID, "kind", w.Kind, "object_id", w.ObjectID)
 			continue
 		}
-		j.evaluate(ctx, st, w, obj, cfg, key, now)
+		j.evaluate(ctx, st, w, obj, cfg, snap.Currency, key, now)
 	}
 }
 
 // evaluate 对单个对象做余额 + 临期两项判定，各自经 gate 收敛后告警。
 // 条件消失时 Resolve 删掉对应收敛记录，下次再触发重新走三报。
+// cur 用于把 quota 阈值/余额换算成告警文案里的显示金额。
 func (j *PollJob) evaluate(ctx context.Context, st station.Station, w Watch,
-	obj ObjectView, cfg StationConfig, key stateKey, now int64) {
+	obj ObjectView, cfg StationConfig, cur upstream.CurrencyConfig, key stateKey, now int64) {
 
 	// —— 余额判定 ——
 	// 无限额度令牌没有「余额不足」语义，跳过余额判定但仍参与临期判定。
@@ -106,7 +108,7 @@ func (j *PollJob) evaluate(ctx context.Context, st station.Station, w Watch,
 	}
 	if balState == stateBelow {
 		if ok, seq := j.gate.Allow(ctx, key, AlertTypeBalance, balState); ok {
-			j.sendBalanceAlert(ctx, st, w, obj, threshold, seq)
+			j.sendBalanceAlert(ctx, st, w, obj, threshold, cur, seq)
 		}
 	} else {
 		j.gate.Resolve(ctx, key, AlertTypeBalance)
@@ -134,20 +136,34 @@ func (j *PollJob) evaluate(ctx context.Context, st station.Station, w Watch,
 }
 
 // sendBalanceAlert 按对象类型选用对应告警模板。seq 为收敛次序，渲进文案尾注。
+// 余额与阈值先按该站显示口径换算成金额文本（如 "¥8,026.58"），再交模板，
+// 让告警里的数字与用户在业务站看到的一致。
 func (j *PollJob) sendBalanceAlert(ctx context.Context, st station.Station, w Watch,
-	obj ObjectView, threshold int64, seq int) {
+	obj ObjectView, threshold int64, cur upstream.CurrencyConfig, seq int) {
 	if j.notify == nil {
 		return
 	}
+	balTxt := formatMoney(cur, obj.Quota)
+	thTxt := formatMoney(cur, threshold)
 	var md string
 	if w.Kind == KindToken {
-		md = alert.TokenBalanceMarkdown(st.Name, obj.Name, obj.Owner, obj.Quota, threshold, seq)
+		md = alert.TokenBalanceMarkdown(st.Name, obj.Name, obj.Owner, balTxt, thTxt, seq)
 	} else {
-		md = alert.UserBalanceMarkdown(st.Name, obj.Name, obj.Quota, threshold, seq)
+		md = alert.UserBalanceMarkdown(st.Name, obj.Name, balTxt, thTxt, seq)
 	}
 	if err := j.notify.Send(ctx, md); err != nil {
 		j.warn("余额告警发送失败", "station", st.ID, "object", obj.Name, "err", err)
 	}
+}
+
+// formatMoney 把 quota 按站点显示口径渲染成带符号金额文本，供告警文案复用。
+// TOKENS 模式显示整数 quota（带千分位），货币模式显示两位小数。
+func formatMoney(cur upstream.CurrencyConfig, quota int64) string {
+	_, symbol, isTokens := cur.DisplayScale()
+	if isTokens {
+		return groupInt(quota)
+	}
+	return symbol + groupFloat2(cur.QuotaToDisplay(quota))
 }
 
 // sendExpiryAlert 发令牌临期/已过期告警。seq 为收敛次序。

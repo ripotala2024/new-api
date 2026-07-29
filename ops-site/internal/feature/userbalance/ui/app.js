@@ -15,7 +15,12 @@ let sortKey = 'balance', sortDir = 'asc', page = 1, lastLoaded = 0;
 // —— 工具 ——
 // 额度一律显示主站返回的 quota 原始整数，只加千分位。
 // 不换算货币：主站 API 的 quota 没有货币属性，运管端换算就是替业务站猜口径。
-const q = v => (v == null ? '—' : Number(v).toLocaleString('en-US'));
+// 金额一律用后端算好的显示文本（带符号，口径与业务站一致）；后端换算，前端不碰货币。
+// disp 为空时退回 quota 整数（TOKENS 模式或旧数据），保证不出现空白。
+const money = (disp, rawQuota) => {
+  if (disp) return disp;
+  return rawQuota == null ? '—' : Number(rawQuota).toLocaleString('en-US');
+};
 
 function relTime(sec) {
   if (!sec) return '—';
@@ -51,7 +56,9 @@ function renderCards() {
   let h = '';
   stations.forEach(s => {
     const cfg = stationCfg[s.station_id] || {};
-    const thTxt = `用户 ${q(cfg.user_threshold)} · 令牌 ${q(cfg.token_threshold)} · 临期 ${cfg.expiry_days || 0} 天`;
+    const sym = cfg.currency_symbol || '';
+    const fmtTh = v => (v ? sym + Number(v).toLocaleString('en-US', { minimumFractionDigits: sym ? 2 : 0, maximumFractionDigits: sym ? 2 : 0 }) : '未设');
+    const thTxt = `用户 ${fmtTh(cfg.user_threshold_disp)} · 令牌 ${fmtTh(cfg.token_threshold_disp)} · 临期 ${cfg.expiry_days || 0} 天`;
     h += `<div class="ub-card">
       <div class="ub-card-hd">
         <span class="ub-card-name" title="${esc(s.station_name)}">${esc(s.station_name)}</span>
@@ -127,7 +134,7 @@ function renderTable() {
       balHtml = '<span class="bal bal-inf">无限额度</span>';
     } else {
       const cls = it.state === 'below' ? 'bal-warn' : 'bal-ok';
-      balHtml = `<span class="bal ${cls}">${q(it.quota)}</span>`;
+      balHtml = `<span class="bal ${cls}">${money(it.balance_display, it.quota)}</span>`;
     }
     const badges = [];
     if (it.state === 'below') badges.push('<span class="ops-badge ops-badge-red">⚠ 额度不足</span>');
@@ -139,7 +146,7 @@ function renderTable() {
         : `<span class="ops-badge ops-badge-gray">${esc(it.status_name)}</span>`);
     }
     const thTxt = it.effective_threshold > 0
-      ? q(it.effective_threshold) + (it.override_threshold > 0 ? ' <span class="obj-sub">(覆盖)</span>' : '')
+      ? money(it.threshold_display, it.effective_threshold) + (it.override_threshold > 0 ? ' <span class="obj-sub">(覆盖)</span>' : '')
       : '<span class="obj-sub">未设</span>';
     // 已监控时把「状态」与「可点的动作」拆开：原先只有一个「已监控」按钮，
     // 看着像状态标识，没人知道点它能改阈值。
@@ -161,7 +168,7 @@ function renderTable() {
       <td><span class="kind-tag kind-${it.kind}">${it.kind === 'user' ? '用户' : '令牌'}</span></td>
       <td>${esc(it.station_name)}<div class="obj-sub">${esc(it.group || '')}</div></td>
       <td>${balHtml}</td>
-      <td>${q(it.used_quota)}</td>
+      <td>${money(it.used_display, it.used_quota)}</td>
       <td>${thTxt}</td>
       <td>${expireCell(it)}</td>
       <td>${badges.join(' ')}</td>
@@ -269,9 +276,12 @@ function openCfg(stationID) {
   const cfg = stationCfg[stationID] || {};
   $('#cfg-title').textContent = '阈值配置：' + (cfg.station_name || stationID);
   $('#c_station').value = stationID;
-  $('#c_user_th').value = cfg.user_threshold || 0;
-  $('#c_token_th').value = cfg.token_threshold || 0;
+  // 阈值按该站显示货币回显/填写（与业务站看到的口径一致）；后端负责与 quota 互转。
+  $('#c_user_th').value = cfg.user_threshold_disp || 0;
+  $('#c_token_th').value = cfg.token_threshold_disp || 0;
   $('#c_expiry').value = cfg.expiry_days || 0;
+  const unit = cfg.currency_symbol ? cfg.currency_symbol + '（显示货币）' : 'tokens';
+  $('#c_unit_hint').textContent = '阈值单位：' + unit;
   $('#cfgModal').classList.add('show');
 }
 $('#cfgCancel').onclick = () => $('#cfgModal').classList.remove('show');
@@ -280,8 +290,8 @@ $('#cfgCancel').onclick = () => $('#cfgModal').classList.remove('show');
 $('#cfgSave').onclick = async () => {
   const body = {
     station_id: $('#c_station').value,
-    user_threshold: parseInt($('#c_user_th').value, 10) || 0,
-    token_threshold: parseInt($('#c_token_th').value, 10) || 0,
+    user_threshold: parseFloat($('#c_user_th').value) || 0,
+    token_threshold: parseFloat($('#c_token_th').value) || 0,
     expiry_days: parseInt($('#c_expiry').value, 10) || 0,
   };
   try {
@@ -345,9 +355,12 @@ function openWatch(key) {
   if (!it) { OpsUI.toast('对象已失效，请刷新', { type: 'err' }); return; }
   $('#w-title').textContent = '监控设置：' + it.name;
   $('#w_key').value = key;
-  $('#w_th').value = it.override_threshold || 0;
+  // 覆盖阈值按显示货币回填（后端算好的纯数值）；未覆盖为 0。
+  $('#w_th').value = it.override_threshold_input || 0;
   $('#w_expiry').value = it.override_expiry_days || 0;
   $('#w_expiry_wrap').style.display = it.kind === 'token' ? '' : 'none';
+  const unit = it.currency_symbol ? it.currency_symbol + '（显示货币）' : 'tokens';
+  $('#w_unit_hint').textContent = '阈值单位：' + unit + '，0=用站点默认';
   $('#watchModal').classList.add('show');
 }
 $('#wCancel').onclick = () => $('#watchModal').classList.remove('show');
@@ -359,7 +372,7 @@ $('#wSave').onclick = async () => {
     const r = await fetch(`${P}/watches/${it.watch_id}`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        threshold: parseInt($('#w_th').value, 10) || 0,
+        threshold: parseFloat($('#w_th').value) || 0,
         expiry_days: parseInt($('#w_expiry').value, 10) || 0,
         enabled: true,
       }),
