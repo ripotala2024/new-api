@@ -2,6 +2,32 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
+## [Unreleased] — 用户余额监控（跨站用户/令牌额度与过期）
+
+### Added
+- **新增「用户余额监控」功能页**（`/f/userbalance/`，侧栏「监控」组）：跨**全部运营站点**采集主站用户额度与令牌额度/过期时间。与既有「余额监控」(`/f/datasource/monitor`，监控 ops 在**上游供应商**的账户余额) 数据源、告警对象、配置表完全不相交，故独立成 feature 而非扩展 datasource。
+  - **全量看板 + 名单告警**：列表展示全部站点所有用户/令牌（可排序筛选），但只对显式「加入监控」的对象推钉钉，避免主站上千用户造成告警风暴，同时保留全局可见性。
+  - **阈值两级**：站点级默认（用户档 / 令牌档 / 令牌临期天数）+ 单对象覆盖；对象覆盖优先，均未配则该项不告警。
+  - **计费口径 USD**：`quota / quota_per_unit`，基数**逐站**取自该站 `GET /api/status`（不同站可配不同基数）；人民币按该站 `usd_exchange_rate` 附带展示，汇率缺失则不显示。`unlimited_quota=true` 的令牌不参与余额告警，但仍参与临期告警。
+  - **令牌临期/已过期告警**：剩余天数进入窗口发「即将过期」，已过期发「已过期」，`soon → expired` 视为新事件再发一次。用户侧无过期概念（主站 `User` 模型只有 `status`/`created_at`/`last_login_at`，无过期字段），故用户行「过期时间」列显示 `—`，只展示状态与最后登录时间。
+  - **告警收敛对齐 datasource**：复用同一套节奏（第 1 报立即 → 第 2 报 ≥5min → 第 3 报 ≥30min → 静默），由本包 `alertGate` 实现，规则与门槛常量同 datasource，仅键不同（那边是单个 `target_id`，这里是 `(station_id, kind, object_id)`）。两处推同一个钉钉群，节奏不统一会让接收方无法判断告警之后还会不会再来。文案尾部统一渲染「第 N/3 次提醒」。
+  - 「无记录 = 首报」同时承担原边沿检测职责：条件消失时 `Resolve` 删记录，再次触发即新一轮首报；这也让「刚加入名单且已欠费」的对象立刻拿到第一条告警。余额与过期是两类独立告警（`alert_type`），各走各的三报，互不覆盖。
+  - **人工静默**：页面行内「🔕」按钮（`POST /api/ack/{id}`）提前停止后续提醒，条件恢复后自动重置；与 datasource 监控页语义一致。行内另显示「N/3」收敛进度徽标。
+- **新增本地库命名空间** `data/userbalance.db`（铁律 4，不与他人共库）：`ub_station_config` / `ub_watch` / `ub_alert_state` / `ub_check` 四表。`UNIQUE(station_id, kind, object_id)` 让同一 object_id 在不同站点互不冲突。`ub_check` 与收敛状态解耦——收敛记录会在条件消失时被删，但页面仍需展示最近检查时间。**移出名单时在同一事务连带清除收敛状态与采集记录**——只删名单会让重新加入时读到残留 `sent_count=3`，被判为已发满三报而永久静默，且无任何报错。
+- **新增周期任务** `userbalance.poll`（interval-only，铁律 3；默认 5 分钟，`OPS_USERBALANCE_POLL_SEC` 可调，非法/0/负值回落默认避免 ticker panic）：跳过无名单站点以免无谓全量拉取；单站采集失败只记 warn 不中断整轮；钉钉发送失败仍写回状态，避免下轮重复告警。
+- `internal/shell/upstream`：新增 `UserList` / `UserSearch`（官方 REST `GET /api/user/`、`GET /api/user/search`）与 `UserRow` / `UserFilter`，遵守 API 优先原则不走 `SQLExec`；抽出 `normalizePage` 统一 `TokenList`/`TokenSearch`/`UserList`/`UserSearch` 的分页收敛。**`UserSearch` 在 role/status 为 0 时省略参数**——主站用 `c.Query("role") != ""` 判断是否过滤，传 `role=0` 会被当成「角色 0」而查空。
+- `internal/feature/alert`：新增 `UserBalanceMarkdown` / `TokenBalanceMarkdown` / `TokenExpiryMarkdown` 三个模板，复用既有钉钉 webhook 通道，告警均带站点名（多站部署下缺站点名无法定位）。
+- 设计文档 `docs/superpowers/specs/2026-07-29-user-balance-monitor-design.md`。
+
+### Fixed
+- `userbalance.Feature.Mount` 在 `deps.LocalDB` 为 nil 时裸调导致 panic（注释写着「不 panic」但代码先崩）。已加判空；生产 `serve.go` 总会注入 `LocalDB` 故线上不触发，但任何不带完整 deps 挂载的路径都会崩。新增 `mount_test.go` 用真 `ServeMux` 覆盖该降级路径。
+
+### Notes
+- **`/api/overview` 局部降级**：某站采集失败时其余站数据照常返回，失败信息进 `errors` 字段、HTTP 仍 200，一个坏站不会让整个看板不可用。
+- **前端验证**：`qa/userbalance-ui/smoke.mjs` 用 jsdom 真实渲染页面 + 桩后端驱动交互，断言渲染结果与请求体、检查无 `undefined`/`NaN` 泄漏。属可选手工执行，不进 CI（ops-site 零前端构建链约定，不引入 node_modules 依赖），运行方式见同目录 README。
+- **上线需手动补权限**：`authz.NewStore` 只在首次建库（`ops_role` 为空）时播种 feature 权限，存量部署不会自动补 `userbalance`。需在「系统管理 → 用户与角色」为相关角色显式添加该权限，否则侧栏不可见。此为既有机制，本次未改动。
+- **主站压力**：每轮 job = 站点数 × 2 类型 × 页数次 REST 调用；单站单类型分页上限 50 页（5000 对象），触上限时页面卡片显示「数据可能不完整」而非静默截断。若某站用户上万，建议把 `OPS_USERBALANCE_POLL_SEC` 调到 900。
+
 ## [Unreleased] — 余额监控：负余额显示 + 报警收敛
 
 ### Fixed

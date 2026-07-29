@@ -45,6 +45,12 @@ type Upstream interface {
 	// TokenSearch 走 GET /api/token/all/search 多维搜索令牌（key 已脱敏）。
 	// 复用分页语义（page 从 1 起），返回该页行 + total。
 	TokenSearch(ctx context.Context, f TokenFilter, page, pageSize int) ([]TokenRow, int64, error)
+	// UserList 走 GET /api/user/ 拉分页用户（管理员全站视图，password/access_token 主站已 Omit）。
+	// page 从 1 起。返回该页行 + total 总数。全程官方 REST。
+	UserList(ctx context.Context, page, pageSize int) ([]UserRow, int64, error)
+	// UserSearch 走 GET /api/user/search 多维搜索用户。
+	// 复用分页语义（page 从 1 起），返回该页行 + total。
+	UserSearch(ctx context.Context, f UserFilter, page, pageSize int) ([]UserRow, int64, error)
 
 	// GetSqlExecStatus 读主站 SQL 执行能力当前配置，走 GET /api/option/（需 root）。
 	// 返回总开关是否开启，以及全局 IP 白名单是否为空（白名单空时即使总开关开也不可用）。
@@ -204,4 +210,32 @@ type TokenFilter struct {
 	Username string
 	Group    string
 	Status   int // 0 不过滤；1启用 2禁用 3过期 4耗尽
+}
+
+// UserRow 是用户的一行（对应主站 GET /api/user/ 返回的 User 对象子集）。
+// 注意：主站 User 模型没有「过期时间」字段，只有 Status（1启用 2禁用）与 LastLoginAt，
+// 故用户侧不提供 ExpiredTime；过期语义仅存在于令牌（TokenRow.ExpiredTime）。
+type UserRow struct {
+	ID           int64
+	Username     string
+	DisplayName  string
+	Role         int // 1普通 10管理员 100超管
+	Status       int // 1启用 2禁用
+	Email        string
+	Group        string
+	Quota        int64 // 剩余额度（主站内部单位）
+	UsedQuota    int64
+	RequestCount int64
+	Remark       string
+	CreatedAt    int64
+	LastLoginAt  int64 // 0 表示从未登录
+}
+
+// UserFilter 承载官方 GET /api/user/search 的过滤条件。
+// 零值语义：字符串空不过滤；Role/Status=0 不过滤（主站按参数是否存在判断，0 视为不传）。
+type UserFilter struct {
+	Keyword string // 关键词（用户名/显示名/邮箱，主站 keyword 参数）
+	Group   string
+	Role    int // 0 不过滤；1普通 10管理员 100超管
+	Status  int // 0 不过滤；1启用 2禁用
 }

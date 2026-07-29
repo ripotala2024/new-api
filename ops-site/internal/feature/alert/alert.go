@@ -55,6 +55,54 @@ func throttleFooter(seq int) string {
 	return fmt.Sprintf("\n> 第 %d/3 次提醒，此后静默至恢复或人工确认。\n", seq)
 }
 
+// UserBalanceMarkdown 主站用户额度跌破阈值告警（供 userbalance poll job）。seq 为收敛次序 1..3。
+// 与 BalanceMarkdown 的区别：那个是 ops 在上游供应商的账户余额，这个是主站自己的用户额度。
+func UserBalanceMarkdown(stationName, username string, balance, threshold float64, seq int) string {
+	return fmt.Sprintf(
+		"### ⚠️ 用户额度不足告警\n\n"+
+			"- 站点：**%s**\n"+
+			"- 用户：**%s**\n"+
+			"- 剩余额度：**%.2f USD**\n"+
+			"- 告警阈值：%.2f USD\n",
+		stationName, username, balance, threshold) + throttleFooter(seq)
+}
+
+// TokenBalanceMarkdown 主站令牌额度跌破阈值告警（供 userbalance poll job）。seq 为收敛次序 1..3。
+func TokenBalanceMarkdown(stationName, tokenName, owner string, balance, threshold float64, seq int) string {
+	return fmt.Sprintf(
+		"### ⚠️ 令牌额度不足告警\n\n"+
+			"- 站点：**%s**\n"+
+			"- 令牌：**%s**\n"+
+			"- 所属用户：%s\n"+
+			"- 剩余额度：**%.2f USD**\n"+
+			"- 告警阈值：%.2f USD\n",
+		stationName, tokenName, owner, balance, threshold) + throttleFooter(seq)
+}
+
+// TokenExpiryMarkdown 主站令牌临期/已过期告警（供 userbalance poll job）。seq 为收敛次序 1..3。
+// expired=true 表示已过期，false 表示还有 daysLeft 天到期。
+func TokenExpiryMarkdown(stationName, tokenName, owner, expireAt string, daysLeft int, expired bool, seq int) string {
+	if expired {
+		return fmt.Sprintf(
+			"### 🚫 令牌已过期\n\n"+
+				"- 站点：**%s**\n"+
+				"- 令牌：**%s**\n"+
+				"- 所属用户：%s\n"+
+				"- 过期时间：%s\n\n"+
+				"> 该令牌已失效，调用会被拒绝。如需继续使用请到主站延期。\n",
+			stationName, tokenName, owner, expireAt) + throttleFooter(seq)
+	}
+	return fmt.Sprintf(
+		"### ⏳ 令牌即将过期\n\n"+
+			"- 站点：**%s**\n"+
+			"- 令牌：**%s**\n"+
+			"- 所属用户：%s\n"+
+			"- 过期时间：%s\n"+
+			"- 剩余：**%d 天**\n\n"+
+			"> 请提前确认是否需要延期，避免业务中断。\n",
+		stationName, tokenName, owner, expireAt, daysLeft) + throttleFooter(seq)
+}
+
 func DegradeMarkdown(ruleName string, channelID int64, action string, actual int) string {
 	actionText := map[string]string{
 		"disable": "已自动禁用渠道",

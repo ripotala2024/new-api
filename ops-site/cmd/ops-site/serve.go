@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/modeltest"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/sqltpl"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/tokenaggr"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/userbalance"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
@@ -50,6 +51,7 @@ func allFeatures() []shell.Feature {
 		// 监控
 		logaggr.NewFeature(),
 		tokenaggr.NewFeature(),
+		userbalance.NewFeature(),
 		// 运维
 		datasource.NewFeature(),
 		sqltpl.NewFeature(),
@@ -67,12 +69,13 @@ func allFeatures() []shell.Feature {
 // 薄客户端(无状态)的 ns 不出现在此 → store.DB(ns, nil)，行为同旧逻辑。
 func featureMigrations() map[string][]string {
 	return map[string][]string{
-		modeltest.NS:  modeltest.Migrations(),
-		logdegrade.NS: logdegrade.Migrations(),
-		dashboard.NS:  dashboard.Migrations(),
-		benchmark.NS:  benchmark.Migrations(),
-		datasource.NS: datasourcestore.Migrations(),
-		authz.NS:      authz.Migrations(),
+		modeltest.NS:   modeltest.Migrations(),
+		logdegrade.NS:  logdegrade.Migrations(),
+		dashboard.NS:   dashboard.Migrations(),
+		benchmark.NS:   benchmark.Migrations(),
+		datasource.NS:  datasourcestore.Migrations(),
+		authz.NS:       authz.Migrations(),
+		userbalance.NS: userbalance.Migrations(),
 	}
 }
 
