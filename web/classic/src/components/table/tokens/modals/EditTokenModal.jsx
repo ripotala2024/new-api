@@ -91,6 +91,7 @@ const EditTokenModal = (props) => {
     group: '',
     dept_id: 0,
     cross_group_retry: false,
+    token_groups: [],
     remark: '',
     tokenCount: 1,
     rpm_limit: 0,
@@ -323,6 +324,16 @@ const EditTokenModal = (props) => {
     } else {
       data.model_limits = [];
     }
+    if (data.groups !== '' && data.groups != null) {
+      try {
+        data.token_groups =
+          typeof data.groups === 'string' ? JSON.parse(data.groups) : data.groups;
+      } catch (e) {
+        data.token_groups = [];
+      }
+    } else {
+      data.token_groups = [];
+    }
     data.remain_amount = Number(
       quotaToDisplayAmount(data.remain_quota || 0).toFixed(6),
     );
@@ -409,6 +420,10 @@ const EditTokenModal = (props) => {
       }
       localInputs.model_limits = localInputs.model_limits.join(',');
       localInputs.model_limits_enabled = localInputs.model_limits.length > 0;
+      localInputs.groups = JSON.stringify(
+        Array.isArray(localInputs.token_groups) ? localInputs.token_groups : [],
+      );
+      delete localInputs.token_groups;
       // Admin policy fields: only send when current user is admin; clear channel id when disabled
       if (!isAdminUser) {
         delete localInputs.rpm_limit;
@@ -468,6 +483,10 @@ const EditTokenModal = (props) => {
         }
         localInputs.model_limits = localInputs.model_limits.join(',');
         localInputs.model_limits_enabled = localInputs.model_limits.length > 0;
+        localInputs.groups = JSON.stringify(
+          Array.isArray(localInputs.token_groups) ? localInputs.token_groups : [],
+        );
+        delete localInputs.token_groups;
         if (!isAdminUser) {
           delete localInputs.rpm_limit;
           delete localInputs.channel_route_enabled;
@@ -619,6 +638,19 @@ const EditTokenModal = (props) => {
                         style={{ width: '100%' }}
                       />
                     )}
+                  </Col>
+                  <Col span={24}>
+                    <Form.Select
+                      field='token_groups'
+                      label={t('可用分组')}
+                      placeholder={t('按顺序作为调用优先级，从上到下依次尝试')}
+                      multiple
+                      optionList={groups}
+                      renderOptionItem={renderGroupOption}
+                      showClear
+                      style={{ width: '100%' }}
+                      extraText={t('绑定过多分组会放大失败重试的延迟')}
+                    />
                   </Col>
                   <Col span={24}>
                     <Form.Select
