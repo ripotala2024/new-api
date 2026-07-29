@@ -43,7 +43,6 @@ type StationSnapshot struct {
 	StationID    string
 	StationName  string
 	QuotaPerUnit float64
-	ExchangeRate float64
 	Users        []ObjectView
 	Tokens       []ObjectView
 	UsersTrunc   bool // 是否因页数上限被截断
@@ -63,7 +62,8 @@ func newCollector(upFactory func(stationID string) upstream.Upstream) *collector
 }
 
 // collectStation 拉取单站全量用户 + 令牌，并折算 USD 余额。
-// 货币配置取不到时不视为失败（QuotaToUSD 会回落默认基数），只影响人民币展示。
+// 货币配置取不到时不视为失败：回落 defaultQuotaPerUnit（50 万 quota = 1 美元，主站默认值）。
+// 注意这会让该站阈值判定按默认基数走，站点若改过基数则偏移，故 QuotaPerUnit 拿不到时应关注日志。
 func (c *collector) collectStation(ctx context.Context, stationID, stationName string) StationSnapshot {
 	snap := StationSnapshot{StationID: stationID, StationName: stationName,
 		QuotaPerUnit: defaultQuotaPerUnit}
@@ -72,11 +72,8 @@ func (c *collector) collectStation(ctx context.Context, stationID, stationName s
 		snap.Err = fmt.Errorf("站点 %q 未配置或不存在", stationID)
 		return snap
 	}
-	if cfg, err := up.CurrencyConfig(ctx); err == nil {
-		if cfg.QuotaPerUnit > 0 {
-			snap.QuotaPerUnit = cfg.QuotaPerUnit
-		}
-		snap.ExchangeRate = cfg.USDExchangeRate
+	if cfg, err := up.CurrencyConfig(ctx); err == nil && cfg.QuotaPerUnit > 0 {
+		snap.QuotaPerUnit = cfg.QuotaPerUnit
 	}
 
 	users, trunc, err := c.fetchAllUsers(ctx, up, snap)

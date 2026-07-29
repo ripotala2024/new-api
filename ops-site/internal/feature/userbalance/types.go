@@ -51,7 +51,6 @@ type stationSummary struct {
 	BelowCount    int     `json:"below_count"`
 	ExpiringCount int     `json:"expiring_count"`
 	QuotaPerUnit  float64 `json:"quota_per_unit"`
-	ExchangeRate  float64 `json:"exchange_rate"`
 	Truncated     bool    `json:"truncated"` // true 表示该站对象数超分页上限，数据不完整
 }
 
