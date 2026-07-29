@@ -8,18 +8,18 @@ import (
 
 // TestEffectiveThreshold 覆盖阈值优先级：对象覆盖 > 站点同类型默认 > 0（不告警）。
 func TestEffectiveThreshold(t *testing.T) {
-	cfg := StationConfig{UserThreshold: 10, TokenThreshold: 3}
+	cfg := StationConfig{UserThreshold: 5_000_000, TokenThreshold: 1_500_000}
 	cases := []struct {
 		name string
 		w    Watch
 		cfg  StationConfig
-		want float64
+		want int64
 	}{
-		{"用户走站点用户档", Watch{Kind: KindUser}, cfg, 10},
-		{"令牌走站点令牌档", Watch{Kind: KindToken}, cfg, 3},
-		{"对象覆盖优先于站点默认", Watch{Kind: KindToken, Threshold: 99}, cfg, 99},
+		{"用户走站点用户档", Watch{Kind: KindUser}, cfg, 5_000_000},
+		{"令牌走站点令牌档", Watch{Kind: KindToken}, cfg, 1_500_000},
+		{"对象覆盖优先于站点默认", Watch{Kind: KindToken, Threshold: 99_000_000}, cfg, 99_000_000},
 		{"站点未配则不告警", Watch{Kind: KindUser}, StationConfig{}, 0},
-		{"站点未配但对象覆盖仍生效", Watch{Kind: KindUser, Threshold: 5}, StationConfig{}, 5},
+		{"站点未配但对象覆盖仍生效", Watch{Kind: KindUser, Threshold: 2_500_000}, StationConfig{}, 2_500_000},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -35,22 +35,15 @@ func TestEffectiveExpiryDays(t *testing.T) {
 	assert.Equal(t, 0, EffectiveExpiryDays(Watch{Kind: KindToken}, StationConfig{}), "都未配则不告警")
 }
 
-// TestQuotaToUSD 验证换算，并锁住 perUnit<=0 时回落默认基数的护栏：
-// 若不回落会得到 +Inf，导致所有对象被判成余额充足或不足，是会误伤全站的错误。
-func TestQuotaToUSD(t *testing.T) {
-	assert.Equal(t, 2.0, QuotaToUSD(1000000, 500000))
-	assert.Equal(t, 1.0, QuotaToUSD(500000, 0), "perUnit=0 回落 500000，不得出 Inf")
-	assert.Equal(t, 1.0, QuotaToUSD(500000, -1), "perUnit 负数同样回落")
-	assert.Equal(t, 0.0, QuotaToUSD(0, 500000))
-}
-
 // TestStateOf 锁定阈值边界：恰好等于阈值算充足（>= 语义），与 datasource 侧口径一致。
+// 两端都是 quota 原始整数，不涉及任何换算。
 func TestStateOf(t *testing.T) {
-	assert.Equal(t, stateOK, StateOf(5, 0), "阈值 0 视为未配置，恒 ok")
+	assert.Equal(t, stateOK, StateOf(5_000_000, 0), "阈值 0 视为未配置，恒 ok")
 	assert.Equal(t, stateOK, StateOf(0, 0), "阈值 0 时余额 0 也不告警")
-	assert.Equal(t, stateOK, StateOf(10, 10), "恰好等于阈值算充足")
-	assert.Equal(t, stateBelow, StateOf(9.99, 10))
-	assert.Equal(t, stateBelow, StateOf(0, 10))
+	assert.Equal(t, stateOK, StateOf(5_000_000, 5_000_000), "恰好等于阈值算充足")
+	assert.Equal(t, stateBelow, StateOf(4_999_999, 5_000_000), "差 1 quota 即告警")
+	assert.Equal(t, stateBelow, StateOf(0, 5_000_000))
+	assert.Equal(t, stateBelow, StateOf(-1_000, 5_000_000), "负余额（欠费）同样告警")
 }
 
 // TestExpiryStateOf 覆盖永不过期、未配天数、已过期、临期与充裕五种情形。

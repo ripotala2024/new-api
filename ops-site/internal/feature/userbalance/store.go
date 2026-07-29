@@ -39,7 +39,7 @@ func isDuplicateColumn(err error) bool {
 func (s *Store) GetStationConfig(ctx context.Context, stationID string) (StationConfig, error) {
 	cfg := StationConfig{StationID: stationID}
 	err := s.db.QueryRowContext(ctx,
-		`SELECT station_id, user_threshold, token_threshold, expiry_days, updated_at
+		`SELECT station_id, CAST(user_threshold AS INTEGER), CAST(token_threshold AS INTEGER), expiry_days, updated_at
 		 FROM ub_station_config WHERE station_id=?`, stationID).
 		Scan(&cfg.StationID, &cfg.UserThreshold, &cfg.TokenThreshold, &cfg.ExpiryDays, &cfg.UpdatedAt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -65,7 +65,7 @@ func (s *Store) UpsertStationConfig(ctx context.Context, c StationConfig) error 
 
 // ListWatches 列出某站点的名单；stationID 为空时列出全部站点（供 job 一次拉齐）。
 func (s *Store) ListWatches(ctx context.Context, stationID string) ([]Watch, error) {
-	q := `SELECT id, station_id, kind, object_id, object_name, owner, threshold, expiry_days, enabled, created_at
+	q := `SELECT id, station_id, kind, object_id, object_name, owner, CAST(threshold AS INTEGER), expiry_days, enabled, created_at
 	      FROM ub_watch`
 	var args []any
 	if stationID != "" {
@@ -123,7 +123,7 @@ func (s *Store) UpsertWatch(ctx context.Context, w Watch) (int64, error) {
 }
 
 // UpdateWatch 按 id 改覆盖阈值 / 临期天数 / 启停。
-func (s *Store) UpdateWatch(ctx context.Context, id int64, threshold float64, expiryDays int, enabled bool) error {
+func (s *Store) UpdateWatch(ctx context.Context, id int64, threshold int64, expiryDays int, enabled bool) error {
 	e := 0
 	if enabled {
 		e = 1
@@ -269,7 +269,7 @@ func (s *Store) UpsertCheck(ctx context.Context, c CheckResult) error {
 
 // ListChecks 列出最近采集结果，按对象键索引。stationID 为空时取全部站点。
 func (s *Store) ListChecks(ctx context.Context, stationID string) (map[stateKey]CheckResult, error) {
-	q := `SELECT station_id, kind, object_id, balance, state, checked_at FROM ub_check`
+	q := `SELECT station_id, kind, object_id, CAST(balance AS INTEGER), state, checked_at FROM ub_check`
 	var args []any
 	if stationID != "" {
 		q += ` WHERE station_id=?`

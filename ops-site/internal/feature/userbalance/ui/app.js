@@ -13,7 +13,9 @@ let items = [], stations = [], stationCfg = {}, errors = [];
 let sortKey = 'balance', sortDir = 'asc', page = 1, lastLoaded = 0;
 
 // —— 工具 ——
-const usd = v => (v == null ? '—' : '$' + Number(v).toFixed(2));
+// 额度一律显示主站返回的 quota 原始整数，只加千分位。
+// 不换算货币：主站 API 的 quota 没有货币属性，运管端换算就是替业务站猜口径。
+const q = v => (v == null ? '—' : Number(v).toLocaleString('en-US'));
 
 function relTime(sec) {
   if (!sec) return '—';
@@ -49,7 +51,7 @@ function renderCards() {
   let h = '';
   stations.forEach(s => {
     const cfg = stationCfg[s.station_id] || {};
-    const thTxt = `用户 ${usd(cfg.user_threshold)} · 令牌 ${usd(cfg.token_threshold)} · 临期 ${cfg.expiry_days || 0} 天`;
+    const thTxt = `用户 ${q(cfg.user_threshold)} · 令牌 ${q(cfg.token_threshold)} · 临期 ${cfg.expiry_days || 0} 天`;
     h += `<div class="ub-card">
       <div class="ub-card-hd">
         <span class="ub-card-name" title="${esc(s.station_name)}">${esc(s.station_name)}</span>
@@ -84,8 +86,8 @@ function sortVal(it, k) {
   switch (k) {
     case 'name': return it.name || '';
     case 'station': return it.station_name || '';
-    case 'balance': return it.unlimited ? Number.MAX_SAFE_INTEGER : (it.balance_usd ?? 0);
-    case 'used': return it.used_usd ?? 0;
+    case 'balance': return it.unlimited ? Number.MAX_SAFE_INTEGER : (it.quota ?? 0);
+    case 'used': return it.used_quota ?? 0;
     case 'threshold': return it.effective_threshold ?? 0;
     // 永不过期(-1)与用户(0)排到最后，避免把「无过期」当成最紧急。
     case 'expire': return (it.expired_time > 0) ? it.expired_time : Number.MAX_SAFE_INTEGER;
@@ -125,7 +127,7 @@ function renderTable() {
       balHtml = '<span class="bal bal-inf">无限额度</span>';
     } else {
       const cls = it.state === 'below' ? 'bal-warn' : 'bal-ok';
-      balHtml = `<span class="bal ${cls}">${usd(it.balance_usd)}</span>`;
+      balHtml = `<span class="bal ${cls}">${q(it.quota)}</span>`;
     }
     const badges = [];
     if (it.state === 'below') badges.push('<span class="ops-badge ops-badge-red">⚠ 额度不足</span>');
@@ -137,7 +139,7 @@ function renderTable() {
         : `<span class="ops-badge ops-badge-gray">${esc(it.status_name)}</span>`);
     }
     const thTxt = it.effective_threshold > 0
-      ? usd(it.effective_threshold) + (it.override_threshold > 0 ? ' <span class="obj-sub">(覆盖)</span>' : '')
+      ? q(it.effective_threshold) + (it.override_threshold > 0 ? ' <span class="obj-sub">(覆盖)</span>' : '')
       : '<span class="obj-sub">未设</span>';
     // 已监控时把「状态」与「可点的动作」拆开：原先只有一个「已监控」按钮，
     // 看着像状态标识，没人知道点它能改阈值。
@@ -159,7 +161,7 @@ function renderTable() {
       <td><span class="kind-tag kind-${it.kind}">${it.kind === 'user' ? '用户' : '令牌'}</span></td>
       <td>${esc(it.station_name)}<div class="obj-sub">${esc(it.group || '')}</div></td>
       <td>${balHtml}</td>
-      <td>${usd(it.used_usd)}</td>
+      <td>${q(it.used_quota)}</td>
       <td>${thTxt}</td>
       <td>${expireCell(it)}</td>
       <td>${badges.join(' ')}</td>
@@ -278,8 +280,8 @@ $('#cfgCancel').onclick = () => $('#cfgModal').classList.remove('show');
 $('#cfgSave').onclick = async () => {
   const body = {
     station_id: $('#c_station').value,
-    user_threshold: parseFloat($('#c_user_th').value) || 0,
-    token_threshold: parseFloat($('#c_token_th').value) || 0,
+    user_threshold: parseInt($('#c_user_th').value, 10) || 0,
+    token_threshold: parseInt($('#c_token_th').value, 10) || 0,
     expiry_days: parseInt($('#c_expiry').value, 10) || 0,
   };
   try {
@@ -357,7 +359,7 @@ $('#wSave').onclick = async () => {
     const r = await fetch(`${P}/watches/${it.watch_id}`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        threshold: parseFloat($('#w_th').value) || 0,
+        threshold: parseInt($('#w_th').value, 10) || 0,
         expiry_days: parseInt($('#w_expiry').value, 10) || 0,
         enabled: true,
       }),

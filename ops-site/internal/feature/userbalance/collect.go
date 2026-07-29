@@ -17,37 +17,38 @@ const defaultMaxPages = 50
 // ObjectView 是看板/告警统一的对象视图：用户与令牌归一到同一结构，
 // 差异字段用零值表达（用户无 ExpiredTime/Owner，令牌无 RequestCount）。
 type ObjectView struct {
-	StationID   string  `json:"station_id"`
-	StationName string  `json:"station_name"`
-	Kind        string  `json:"kind"`
-	ObjectID    int64   `json:"object_id"`
-	Name        string  `json:"name"`
-	Owner       string  `json:"owner"` // 令牌所属用户名；kind=user 时为空
-	Group       string  `json:"group"`
-	Status      int     `json:"status"`
-	StatusName  string  `json:"status_name"`
-	Quota       int64   `json:"quota"`       // 主站内部单位
-	UsedQuota   int64   `json:"used_quota"`  // 主站内部单位
-	BalanceUSD  float64 `json:"balance_usd"` // Quota 折算 USD
-	UsedUSD     float64 `json:"used_usd"`
-	Unlimited   bool    `json:"unlimited"`    // 令牌无限额度；true 时不参与余额告警
-	ExpiredTime int64   `json:"expired_time"` // 令牌过期秒级 unix，-1 永不过期；用户恒 0
-	CreatedAt   int64   `json:"created_at"`
-	LastUsedAt  int64   `json:"last_used_at"` // 令牌 accessed_time / 用户 last_login_at
-	Remark      string  `json:"remark"`
-	Watched     bool    `json:"watched"` // 是否在监控名单内（由 handler 填充）
+	StationID   string `json:"station_id"`
+	StationName string `json:"station_name"`
+	Kind        string `json:"kind"`
+	ObjectID    int64  `json:"object_id"`
+	Name        string `json:"name"`
+	Owner       string `json:"owner"` // 令牌所属用户名；kind=user 时为空
+	Group       string `json:"group"`
+	Status      int    `json:"status"`
+	StatusName  string `json:"status_name"`
+	// Quota/UsedQuota 是主站返回的原始额度整数，本功能全程不做任何货币换算：
+	// 主站 API 返回的 quota 本身没有货币属性（各站前端按自己的 quota_per_unit 和
+	// 币种配置各自渲染），运管端换算等于替业务站猜口径，配置一漂移页面数字就是错的。
+	// 页面显示、阈值填写、告警文案、判定比较全部统一在这个单位上。
+	Quota       int64  `json:"quota"`
+	UsedQuota   int64  `json:"used_quota"`
+	Unlimited   bool   `json:"unlimited"`    // 令牌无限额度；true 时不参与余额告警
+	ExpiredTime int64  `json:"expired_time"` // 令牌过期秒级 unix，-1 永不过期；用户恒 0
+	CreatedAt   int64  `json:"created_at"`
+	LastUsedAt  int64  `json:"last_used_at"` // 令牌 accessed_time / 用户 last_login_at
+	Remark      string `json:"remark"`
+	Watched     bool   `json:"watched"` // 是否在监控名单内（由 handler 填充）
 }
 
 // StationSnapshot 是一个站点一轮采集的结果。Err 非空表示该站失败，Users/Tokens 可能为空。
 type StationSnapshot struct {
-	StationID    string
-	StationName  string
-	QuotaPerUnit float64
-	Users        []ObjectView
-	Tokens       []ObjectView
-	UsersTrunc   bool // 是否因页数上限被截断
-	TokensTrunc  bool
-	Err          error
+	StationID   string
+	StationName string
+	Users       []ObjectView
+	Tokens      []ObjectView
+	UsersTrunc  bool // 是否因页数上限被截断
+	TokensTrunc bool
+	Err         error
 }
 
 // collector 按站点拉取用户/令牌全量快照。upFactory 由 shell.Deps 注入，模块不持有 SK。
@@ -61,19 +62,13 @@ func newCollector(upFactory func(stationID string) upstream.Upstream) *collector
 	return &collector{upFactory: upFactory, pageSize: defaultPageSize, maxPages: defaultMaxPages}
 }
 
-// collectStation 拉取单站全量用户 + 令牌，并折算 USD 余额。
-// 货币配置取不到时不视为失败：回落 defaultQuotaPerUnit（50 万 quota = 1 美元，主站默认值）。
-// 注意这会让该站阈值判定按默认基数走，站点若改过基数则偏移，故 QuotaPerUnit 拿不到时应关注日志。
+// collectStation 拉取单站全量用户 + 令牌，额度原样透传不做换算。
 func (c *collector) collectStation(ctx context.Context, stationID, stationName string) StationSnapshot {
-	snap := StationSnapshot{StationID: stationID, StationName: stationName,
-		QuotaPerUnit: defaultQuotaPerUnit}
+	snap := StationSnapshot{StationID: stationID, StationName: stationName}
 	up := c.upFactory(stationID)
 	if up == nil {
 		snap.Err = fmt.Errorf("站点 %q 未配置或不存在", stationID)
 		return snap
-	}
-	if cfg, err := up.CurrencyConfig(ctx); err == nil && cfg.QuotaPerUnit > 0 {
-		snap.QuotaPerUnit = cfg.QuotaPerUnit
 	}
 
 	users, trunc, err := c.fetchAllUsers(ctx, up, snap)
@@ -139,9 +134,7 @@ func userToView(u upstream.UserRow, snap StationSnapshot) ObjectView {
 		Kind: KindUser, ObjectID: u.ID, Name: name, Group: u.Group,
 		Status: u.Status, StatusName: userStatusName(u.Status),
 		Quota: u.Quota, UsedQuota: u.UsedQuota,
-		BalanceUSD: QuotaToUSD(u.Quota, snap.QuotaPerUnit),
-		UsedUSD:    QuotaToUSD(u.UsedQuota, snap.QuotaPerUnit),
-		CreatedAt:  u.CreatedAt, LastUsedAt: u.LastLoginAt, Remark: u.Remark,
+		CreatedAt: u.CreatedAt, LastUsedAt: u.LastLoginAt, Remark: u.Remark,
 	}
 }
 
@@ -152,9 +145,7 @@ func tokenToView(t upstream.TokenRow, snap StationSnapshot) ObjectView {
 		Kind: KindToken, ObjectID: t.ID, Name: t.Name, Owner: t.Username, Group: t.Group,
 		Status: t.Status, StatusName: tokenStatusName(t.Status),
 		Quota: t.RemainQuota, UsedQuota: t.UsedQuota,
-		BalanceUSD: QuotaToUSD(t.RemainQuota, snap.QuotaPerUnit),
-		UsedUSD:    QuotaToUSD(t.UsedQuota, snap.QuotaPerUnit),
-		Unlimited:  t.UnlimitedQuota, ExpiredTime: t.ExpiredTime,
+		Unlimited: t.UnlimitedQuota, ExpiredTime: t.ExpiredTime,
 		CreatedAt: t.CreatedTime, LastUsedAt: t.AccessedTime, Remark: t.Remark,
 	}
 }

@@ -107,7 +107,7 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
         <th class="sortable" data-k="name">对象 <span class="arr">▲▼</span></th>
         <th>类型</th>
         <th class="sortable" data-k="station">站点 <span class="arr">▲▼</span></th>
-        <th class="sortable" data-k="balance" title="quota / quota_per_unit 折算的美元，阈值判定口径">剩余额度 <span class="th-hint">USD</span> <span class="arr">▼</span></th>
+        <th class="sortable" data-k="balance" title="主站返回的原始额度（quota），运管端不做货币换算">剩余额度 <span class="th-hint">quota</span> <span class="arr">▼</span></th>
         <th class="sortable" data-k="used">已用 <span class="arr">▲▼</span></th>
         <th class="sortable" data-k="threshold">生效阈值 <span class="arr">▲▼</span></th>
         <th class="sortable" data-k="expire">过期时间 <span class="arr">▲▼</span></th>
@@ -131,9 +131,9 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
     <div class="ops-modal-body">
       <input type="hidden" id="c_station">
       <div class="fg-row">
-        <div class="fg"><label>用户额度阈值（USD）</label><input id="c_user_th" type="number" step="0.01" min="0">
+        <div class="fg"><label>用户额度阈值（quota）</label><input id="c_user_th" type="number" step="1" min="0">
           <div class="hint">用户剩余额度低于此值告警；0=不告警</div></div>
-        <div class="fg"><label>令牌额度阈值（USD）</label><input id="c_token_th" type="number" step="0.01" min="0">
+        <div class="fg"><label>令牌额度阈值（quota）</label><input id="c_token_th" type="number" step="1" min="0">
           <div class="hint">令牌剩余额度低于此值告警；0=不告警</div></div>
       </div>
       <div class="fg"><label>令牌临期提前告警（天）</label><input id="c_expiry" type="number" step="1" min="0">
@@ -152,7 +152,7 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
     <div class="ops-modal-header" id="w-title">监控设置</div>
     <div class="ops-modal-body">
       <input type="hidden" id="w_key">
-      <div class="fg"><label>覆盖额度阈值（USD）</label><input id="w_th" type="number" step="0.01" min="0">
+      <div class="fg"><label>覆盖额度阈值（quota）</label><input id="w_th" type="number" step="1" min="0">
         <div class="hint">留空或 0 表示沿用所属站点的默认阈值</div></div>
       <div class="fg" id="w_expiry_wrap"><label>覆盖临期天数</label><input id="w_expiry" type="number" step="1" min="0">
         <div class="hint">留空或 0 表示沿用站点默认；仅令牌有效</div></div>
