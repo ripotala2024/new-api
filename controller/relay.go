@@ -196,6 +196,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		ModelName:   relayInfo.OriginModelName,
 		RequestPath: c.Request.URL.Path,
 		Retry:       common.GetPointer(0),
+		TokenGroups: common.GetContextKeyStringSlice(c, constant.ContextKeyTokenGroups),
 	}
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil

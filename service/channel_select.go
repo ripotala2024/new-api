@@ -22,6 +22,9 @@ type RetryParam struct {
 	// avoid re-selecting a just-failed channel. Request-scoped and independent
 	// of group switching (auto group). nil is treated as empty.
 	UsedChannelIds map[int]bool
+	// TokenGroups 是令牌绑定的有序可用分组（不含默认分组）。非空时启用多分组路由。
+	// Request-scoped；独立于全局 auto 分组。
+	TokenGroups []string
 }
 
 // MarkChannelUsed records a channel id as already tried in this request.
