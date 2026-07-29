@@ -22,7 +22,7 @@ ops-site 已有一个「余额监控」页（`/f/datasource/monitor`，nav 虚�
 
 1. **监控范围：全量看板 + 名单告警**。列表展示全部站点的所有用户/令牌（可排序筛选），但只对被显式「加入监控」的对象推钉钉。避免主站上千用户造成告警风暴，同时保留全局可见性。
 2. **阈值粒度：站点级默认 + 对象级覆盖**。每站配「用户额度阈值」「令牌额度阈值」「令牌临期天数」三个默认值；单个对象可覆盖阈值与临期天数。
-3. **计费口径：USD + 跳过无限额度**。`quota / quota_per_unit` 折算 USD；`quota_per_unit` 逐站取自该站 `GET /api/status`（不同站可配不同基数）。`unlimited_quota=true` 的令牌不参与余额告警，但仍参与临期告警。页面只显示 USD：主站没有本币金额字段，前端拿 `usd_exchange_rate` 自乘出来的人民币是编的，汇率配置漂移时会直接误导判断。
+3. **显示口径对齐业务站，判定用 quota**。主站 API 返回的 `quota` 是无货币属性的整数，各站前端按自己的 `quota_display_type`/`usd_exchange_rate`/`custom_currency_*` 渲染成用户看到的金额。运管端照搬主站 `currency.ts` 的规则（USD→$、CNY→¥×汇率、CUSTOM→自定义、TOKENS→原始 quota），换算集中在 `upstream.CurrencyConfig.DisplayScale/QuotaToDisplay/DisplayToQuota`。**判定与存储一律用 quota 整数**（精确、不受汇率漂移影响）；阈值用户按显示货币填，`DisplayToQuota` 转 quota 存，回显 `QuotaToDisplay` 反算。曾经试过两个极端——「折算成固定 USD」在配 CNY 的站会与业务站对不上（582404217 quota 业务站显示 ¥8026 却被算成 $1164），「只显示原始 quota」又让运维看到一串七八位数字无法与业务站对照——最终定为「照搬业务站口径」。`unlimited_quota=true` 的令牌不参与余额告警，但仍参与临期告警。
 4. **跨站聚合**：数据源里有几个站就从几个站拿。看板默认聚合全部运营站点，每行标注所属站点；也可用下拉切到单站。
 5. **令牌临期也告警**：除额度不足外，令牌剩余天数进入窗口或已过期时各发一次钉钉。
 
@@ -74,8 +74,8 @@ ub_alert_state(station_id, kind, object_id, state, expiry_state, balance, checke
 `collector.collectStation` 逐站拉全量用户 + 令牌，归一到统一的 `ObjectView`（用户与令牌共用一个结构，差异字段用零值表达）。
 
 - 分页上限 `defaultMaxPages = 50`（× 100 条 = 5000 对象/站/类型）。触上限时置 `UsersTrunc`/`TokensTrunc`，job 记 warn、页面卡片显示「数据可能不完整」，而不是静默截断。
-- `CurrencyConfig` 取不到不算失败（`QuotaToUSD` 会回落默认基数 500000），只影响人民币展示。
-- `QuotaToUSD` 对 `perUnit <= 0` 强制回落默认值。**若不回落会得到 `+Inf`，导致全站对象余额判定整体错乱**，这是会误伤所有人的错误，已由测试锁定。
+- `CurrencyConfig` 取不到不算失败（`DisplayScale` 回落 USD + 默认基数 500000），只影响展示金额，不影响判定（判定用 quota）。
+- `DisplayScale` 对 `quota_per_unit <= 0`、汇率 `<= 0` 均回落安全默认（基数 500000、汇率 1），避免除零。已由 `currency_test.go` 锁定四种口径的换算与回落。
 
 ### 判定（`model.go`，纯函数，可直接测）
 
@@ -178,7 +178,7 @@ DELETE /api/watches/{id}              # 移出监控
 
 - 站点汇总卡：每站用户数/令牌数/额度告警数/临期数 + 当前阈值 + 「配置阈值」入口；采集失败的站显示红色错误卡
 - 筛选栏：站点、类型（用户/令牌）、名称、分组、仅已监控、仅告警
-- 表格：余额 USD 主显 + 人民币小字，告警行标红徽标；过期列显示剩余天数与具体时间；行尾「加入监控 / ★ 已监控」
+- 表格：余额按站点显示口径渲染（后端算好带符号文本，前端不碰货币），告警行标红徽标；过期列显示剩余天数与具体时间；行尾「加入监控」或「★ 已监控 + 阈值…」
 - 铁律 11：全部提示走 `OpsUI.toast`，移出监控确认走 `OpsUI.confirm(..., {danger:true})`，无任何原生 `alert/confirm`
 - 铁律 12：两个模态均**不给 overlay 绑关闭事件**，只能显式点「取消」
 - `window.OPS_ACTIVE` 在 `index.html` 里、`shell-nav.js` **之前**赋值 —— nav 是 IIFE，在 `DOMContentLoaded`/立即 init 时就读它，放到 app.js 里会赶不上侧栏高亮
@@ -193,7 +193,8 @@ DELETE /api/watches/{id}              # 移出监控
 
 | 文件 | 覆盖的契约 |
 |---|---|
-| `model_test.go` | 阈值优先级、USD 换算护栏（`perUnit<=0` 不得得 Inf）、阈值边界（等于阈值算充足）、过期态五种情形、边沿去重语义（含首轮即告警） |
+| `model_test.go` | 阈值优先级、阈值边界（等于阈值算充足）、负余额告警、过期态五种情形、千分位分组边界、收敛节奏 |
+| `currency_test.go`（upstream 包） | 四种显示口径换算（USD/CNY/CUSTOM/TOKENS）、缺省与除零回落、显示货币↔quota 往返 |
 | `store_test.go` | 迁移幂等、配置缺失回零值、名单 upsert 非重复插入、跨站同 id 不冲突、**移出名单连带清告警态** |
 | `poll_job_test.go` | 用户/令牌额度告警、**三报收敛全节奏（1→+5min→+30min→静默，含门槛边界）**、人工静默即刻生效、恢复后收敛重置并从第 1 报重算、对象覆盖生效、无限额度跳过、临期/已过期文案区分、用户不产生过期收敛记录、名单外与停用条目不告警、未配阈值不告警、单站失败隔离、无名单站点不采集、钉钉失败仍写状态、对象消失跳过、按站点基数折算、env 间隔回落 |
 | `handler_test.go` | 跨站聚合与站点标注、单站过滤、局部失败降级、watched/state 标注、only_below、kind+keyword 过滤、无站点回 502、配置校验（未知站/负值）、**stations 接口不泄露 SK/base_url**、名单 CRUD 校验、路由 id 校验 |

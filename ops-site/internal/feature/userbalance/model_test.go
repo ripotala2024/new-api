@@ -124,3 +124,24 @@ func TestConvergenceGapsMatchDatasource(t *testing.T) {
 	assert.Equal(t, 1800, alertThirdGapSec, "第 3 报门槛应为 30 分钟")
 	assert.Equal(t, 3, alertMaxSends, "最多三报")
 }
+
+// TestGroupInt 锁定千分位分组边界：负额度（欠费）不能把负号也当数字分组。
+func TestGroupInt(t *testing.T) {
+	cases := map[int64]string{
+		0: "0", 5: "5", 100: "100", 1000: "1,000",
+		999_999: "999,999", 1_000_000: "1,000,000",
+		-1_234_567: "-1,234,567", -100: "-100",
+	}
+	for in, want := range cases {
+		assert.Equal(t, want, groupInt(in))
+	}
+}
+
+// TestGroupFloat2 金额两位小数 + 千分位。
+func TestGroupFloat2(t *testing.T) {
+	assert.Equal(t, "8,026.58", groupFloat2(8026.58))
+	assert.Equal(t, "0.00", groupFloat2(0))
+	assert.Equal(t, "1,000,000.00", groupFloat2(1000000))
+	assert.Equal(t, "-49.00", groupFloat2(-49))
+	assert.Equal(t, "49.00", groupFloat2(49.004), "四舍五入到两位")
+}

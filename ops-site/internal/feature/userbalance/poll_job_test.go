@@ -18,13 +18,13 @@ const testNow = int64(1_700_000_000)
 type fakeUpstream struct {
 	users    []upstream.UserRow
 	tokens   []upstream.TokenRow
+	currency upstream.CurrencyConfig // 零值 → DisplayScale 回落 USD + 默认基数
 	userErr  error
 	tokenErr error
 }
 
 func (f *fakeUpstream) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
-	// userbalance 已不做货币换算，此方法不应被调用；返回零值即可。
-	return upstream.CurrencyConfig{}, nil
+	return f.currency, nil
 }
 
 func (f *fakeUpstream) UserList(_ context.Context, page, _ int) ([]upstream.UserRow, int64, error) {
@@ -269,8 +269,9 @@ func TestPollObjectThresholdOverridesStation(t *testing.T) {
 
 	require.NoError(t, f.job.runOnce(ctx))
 	require.Len(t, f.notify.sent, 1)
-	assert.Contains(t, f.notify.sent[0], "9,000,000", "应含 quota 余额（千分位）")
-	assert.Contains(t, f.notify.sent[0], "15,000,000", "应含覆盖阈值（千分位）")
+	// 零值 currency → USD 口径、默认基数 500000：9M→$18.00，15M→$30.00。
+	assert.Contains(t, f.notify.sent[0], "$18.00", "应含余额显示金额")
+	assert.Contains(t, f.notify.sent[0], "$30.00", "应含覆盖阈值显示金额")
 }
 
 // TestPollSkipsUnlimitedTokenBalance 无限额度令牌没有余额不足语义，不得告警。
@@ -513,30 +514,31 @@ func TestTokenBalanceAlertCarriesOwner(t *testing.T) {
 	assert.Contains(t, f.notify.sent[0], "alice")
 }
 
-// TestPollPassesQuotaThroughUnconverted 锁定「不做货币换算」这个契约：
-// 主站返回的 quota 原样进判定、原样进告警文案。曾经这里按 quota_per_unit 折算成 USD，
-// 但主站 API 的 quota 本身没有货币属性（各站前端按自己的配置各自渲染），
-// 运管端换算等于替业务站猜口径，站点改基数或汇率漂移时页面和告警的数字就是错的。
-func TestPollPassesQuotaThroughUnconverted(t *testing.T) {
+// TestPollAlertUsesStationDisplayCurrency 锁定告警文案按站点显示口径渲染：
+// 该站配 CNY、1 USD = 7 元、500000 quota = 1 USD，则 3,500,000 quota 显示为 ¥49.00
+// （3_500_000/500000*7），与用户在业务站看到的金额一致——运管端不自创口径，照搬主站公式。
+// 判定与落库仍用 quota 整数（精确、不受汇率漂移影响）。
+func TestPollAlertUsesStationDisplayCurrency(t *testing.T) {
 	f := newJobFixture(t, &fakeUpstream{
-		users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: 1_234_567, Status: 1}},
+		currency: upstream.CurrencyConfig{QuotaPerUnit: 500000, QuotaDisplayType: "CNY", USDExchangeRate: 7},
+		users:    []upstream.UserRow{{ID: 1, Username: "alice", Quota: 3_500_000, Status: 1}},
 	})
 	ctx := context.Background()
+	// 阈值 thresholdQuota=5,000,000 → 显示 ¥70.00；余额 3,500,000 → ¥49.00，低于阈值应告警。
 	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: thresholdQuota}))
 	_, err := f.store.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindUser, ObjectID: 1, Enabled: true})
 	require.NoError(t, err)
 
 	require.NoError(t, f.job.runOnce(ctx))
 	require.Len(t, f.notify.sent, 1)
-	assert.Contains(t, f.notify.sent[0], "1,234,567", "告警须带 quota 原始值（千分位），实际：%s", f.notify.sent[0])
-	assert.Contains(t, f.notify.sent[0], "5,000,000", "阈值同样是 quota 原始值")
-	assert.NotContains(t, f.notify.sent[0], "USD", "文案不得出现货币单位")
+	assert.Contains(t, f.notify.sent[0], "¥49.00", "余额须按站点显示口径渲染，实际：%s", f.notify.sent[0])
+	assert.Contains(t, f.notify.sent[0], "¥70.00", "阈值同样按显示口径")
 
-	// 落库的余额也必须是原始 quota，不是折算值。
+	// 落库的余额仍是原始 quota，不受显示口径影响。
 	checks, err := f.store.ListChecks(ctx, "cn")
 	require.NoError(t, err)
 	require.Len(t, checks, 1)
-	assert.Equal(t, int64(1_234_567), checks[stateKey{"cn", KindUser, 1}].Balance)
+	assert.Equal(t, int64(3_500_000), checks[stateKey{"cn", KindUser, 1}].Balance)
 }
 
 // TestPollIntervalFromEnv 环境变量非法/缺省时必须回落默认值，不能得到 0 间隔把 CPU 打满。
