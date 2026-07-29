@@ -15,13 +15,6 @@ let sortKey = 'balance', sortDir = 'asc', page = 1, lastLoaded = 0;
 // —— 工具 ——
 const usd = v => (v == null ? '—' : '$' + Number(v).toFixed(2));
 
-// 汇率取所属站点的 usd_exchange_rate；缺失（0）时不显示人民币，避免编造 1:1。
-function cny(v, stationID) {
-  const s = stations.find(x => x.station_id === stationID);
-  if (!s || !s.exchange_rate || v == null) return '';
-  return '¥' + (Number(v) * s.exchange_rate).toFixed(2);
-}
-
 function relTime(sec) {
   if (!sec) return '—';
   const diff = Math.max(0, Math.floor(Date.now() / 1000) - sec);
@@ -132,9 +125,7 @@ function renderTable() {
       balHtml = '<span class="bal bal-inf">无限额度</span>';
     } else {
       const cls = it.state === 'below' ? 'bal-warn' : 'bal-ok';
-      const c = cny(it.balance_usd, it.station_id);
-      balHtml = `<span class="bal ${cls}">${usd(it.balance_usd)}</span>` +
-        (c ? `<div class="bal-cny">${c}</div>` : '');
+      balHtml = `<span class="bal ${cls}">${usd(it.balance_usd)}</span>`;
     }
     const badges = [];
     if (it.state === 'below') badges.push('<span class="ops-badge ops-badge-red">⚠ 额度不足</span>');
@@ -148,8 +139,11 @@ function renderTable() {
     const thTxt = it.effective_threshold > 0
       ? usd(it.effective_threshold) + (it.override_threshold > 0 ? ' <span class="obj-sub">(覆盖)</span>' : '')
       : '<span class="obj-sub">未设</span>';
+    // 已监控时把「状态」与「可点的动作」拆开：原先只有一个「已监控」按钮，
+    // 看着像状态标识，没人知道点它能改阈值。
     const btn = it.watched
-      ? `<button class="ops-btn ops-btn-sm" data-ops-write onclick="openWatch('${key}')"><span class="star">★</span> 已监控</button>`
+      ? `<span class="watched-tag" title="已加入告警名单"><span class="star">★</span> 已监控</span>` +
+        ` <button class="ops-btn ops-btn-sm" data-ops-write title="设置该对象的独立阈值，或移出监控" onclick="openWatch('${key}')">阈值…</button>`
       : `<button class="ops-btn ops-btn-sm" data-ops-write onclick="addWatch('${key}')">加入监控</button>`;
     // 告警收敛摘要：已发过报且未静默 → 静默按钮；已静默 → 灰标。与 datasource 监控页一致。
     let ackHtml = '';

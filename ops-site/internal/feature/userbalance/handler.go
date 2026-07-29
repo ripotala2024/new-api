@@ -72,8 +72,8 @@ func (h *Handler) Overview(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		sum := stationSummary{StationID: st.ID, StationName: st.Name,
-			ExchangeRate: snap.ExchangeRate, QuotaPerUnit: snap.QuotaPerUnit,
-			UserCount: len(snap.Users), TokenCount: len(snap.Tokens),
+			QuotaPerUnit: snap.QuotaPerUnit,
+			UserCount:    len(snap.Users), TokenCount: len(snap.Tokens),
 			Truncated: snap.UsersTrunc || snap.TokensTrunc}
 		for _, objs := range [][]ObjectView{snap.Users, snap.Tokens} {
 			for _, obj := range objs {
