@@ -61,6 +61,31 @@ func (p *RetryParam) ResetRetryNextTry() {
 	p.resetNextTry = true
 }
 
+// buildTokenGroupCandidates 构造多分组路由的候选队列：
+// 保序去重([defaultGroup] + tokenGroups)，再与用户可用分组取交集。
+// 默认分组若在用户可用集内恒为首位；越权分组被静默剔除。
+func buildTokenGroupCandidates(defaultGroup string, tokenGroups []string, userGroup string) []string {
+	usable := GetUserUsableGroups(userGroup)
+	ordered := make([]string, 0, len(tokenGroups)+1)
+	if defaultGroup != "" {
+		ordered = append(ordered, defaultGroup)
+	}
+	ordered = append(ordered, tokenGroups...)
+
+	seen := make(map[string]bool, len(ordered))
+	result := make([]string, 0, len(ordered))
+	for _, g := range ordered {
+		if g == "" || seen[g] {
+			continue
+		}
+		seen[g] = true
+		if _, ok := usable[g]; ok {
+			result = append(result, g)
+		}
+	}
+	return result
+}
+
 // CacheGetRandomSatisfiedChannel tries to get a random channel that satisfies the requirements.
 // 尝试获取一个满足要求的随机渠道。
 //
