@@ -44,10 +44,11 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
 .obj-sub{font-size:11px;color:#94a3b8;}
 .bal{font-weight:700;font-size:14px;font-variant-numeric:tabular-nums;}
 .bal-ok{color:#16a34a;}.bal-warn{color:#dc2626;}.bal-inf{color:#64748b;font-weight:600;}
-.bal-cny{font-size:11px;color:#b45309;font-weight:600;}
 .exp-soon{color:#ea580c;font-weight:600;}
 .exp-gone{color:#dc2626;font-weight:600;}
 .star{color:#f59e0b;}
+.watched-tag{display:inline-block;padding:1px 7px;border-radius:9px;font-size:11px;font-weight:600;background:#fef3c7;color:#92400e;white-space:nowrap;}
+.th-hint{font-size:10px;color:#94a3b8;font-weight:500;}
 .seq-tag{display:inline-block;padding:1px 6px;border-radius:9px;font-size:11px;font-weight:600;background:#fef3c7;color:#b45309;font-variant-numeric:tabular-nums;}
 .kind-tag{display:inline-block;padding:1px 7px;border-radius:9px;font-size:11px;font-weight:600;}
 .kind-user{background:#e0e7ff;color:#4338ca;}
@@ -106,7 +107,7 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
         <th class="sortable" data-k="name">对象 <span class="arr">▲▼</span></th>
         <th>类型</th>
         <th class="sortable" data-k="station">站点 <span class="arr">▲▼</span></th>
-        <th class="sortable" data-k="balance">剩余额度 <span class="arr">▼</span></th>
+        <th class="sortable" data-k="balance" title="quota / quota_per_unit 折算的美元，阈值判定口径">剩余额度 <span class="th-hint">USD</span> <span class="arr">▼</span></th>
         <th class="sortable" data-k="used">已用 <span class="arr">▲▼</span></th>
         <th class="sortable" data-k="threshold">生效阈值 <span class="arr">▲▼</span></th>
         <th class="sortable" data-k="expire">过期时间 <span class="arr">▲▼</span></th>

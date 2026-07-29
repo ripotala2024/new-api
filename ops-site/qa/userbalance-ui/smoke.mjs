@@ -27,8 +27,8 @@ const now = Math.floor(Date.now() / 1000);
 const OVERVIEW = {
   total: 4,
   stations: [
-    { station_id: 'cn', station_name: '中国站', user_count: 2, token_count: 1, below_count: 1, expiring_count: 1, quota_per_unit: 500000, exchange_rate: 7, truncated: false },
-    { station_id: 'us', station_name: '美国站', user_count: 1, token_count: 0, below_count: 0, expiring_count: 0, quota_per_unit: 500000, exchange_rate: 0, truncated: true },
+    { station_id: 'cn', station_name: '中国站', user_count: 2, token_count: 1, below_count: 1, expiring_count: 1, quota_per_unit: 500000, truncated: false },
+    { station_id: 'us', station_name: '美国站', user_count: 1, token_count: 0, below_count: 0, expiring_count: 0, quota_per_unit: 500000, truncated: true },
   ],
   errors: [{ station_id: 'bad', station_name: '坏站', error: 'upstream bad: network: timeout' }],
   items: [
@@ -93,7 +93,6 @@ check(tb.includes('tk-prod'), '缺 tk-prod 行');
 check(tb.includes('所属 alice'), '令牌行未显示所属用户');
 check(tb.includes('无限额度'), 'unlimited 令牌未显示「无限额度」');
 check(tb.includes('$2.00'), 'alice 余额未按 USD 渲染');
-check(tb.includes('¥14.00'), '人民币换算未渲染(2 USD × 7)');
 check(tb.includes('额度不足'), 'below 行缺告警徽标');
 check(tb.includes('临期'), 'soon 行缺临期徽标');
 check(tb.includes('已过期'), 'expired 行缺已过期徽标');
@@ -104,6 +103,7 @@ const aliceTds = aliceRow.match(/<td[^>]*>[\s\S]*?<\/td>/g) || [];
 check(aliceTds.length === 9, '用户行列数应为 9, 实际=' + aliceTds.length);
 check((aliceTds[6] || '').includes('—'), '用户行过期列应为 —, 实际=' + (aliceTds[6]||''));
 check(tb.includes('已监控'), 'watched 对象未显示已监控');
+check(tb.includes('阈值…'), 'watched 对象缺独立的阈值配置按钮');
 check(tb.includes('加入监控'), '未监控对象缺加入按钮');
 check(tb.includes('(覆盖)'), '覆盖阈值未标注');
 check(tb.includes('2/3'), '未渲染收敛次序徽标');
@@ -113,9 +113,8 @@ check(!/undefined/.test(tb), '表格含 undefined，字段名与后端不一致�
 check(!/NaN/.test(tb), '表格含 NaN：' + (tb.match(/.{0,60}NaN.{0,30}/) || [''])[0]);
 check($('#cnt').textContent.includes('4'), '计数未显示总数, 实际=' + $('#cnt').textContent);
 
-// —— 断言：美国站汇率为 0 时不得编造人民币 ——
-const usRow = tb.split('<tr>').find(r => r.includes('tk-old')) || '';
-check(!usRow.includes('¥'), '汇率缺失的站点不应显示人民币');
+// —— 断言：不得出现前端自行换算的人民币金额（主站不返回本币金额，算了就是编） ——
+check(!tb.includes('¥'), '表格出现人民币金额，应只显示 USD');
 
 // —— 断言：站点下拉已填充 ——
 check($('#f-station').innerHTML.includes('中国站'), '站点下拉未填充');
