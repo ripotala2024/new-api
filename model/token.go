@@ -28,6 +28,7 @@ type Token struct {
 	UsedQuota          int            `json:"used_quota" gorm:"default:0"` // used quota
 	Group              string         `json:"group" gorm:"default:''"`
 	CrossGroupRetry    bool           `json:"cross_group_retry"` // 跨分组重试，仅auto分组有效
+	Groups              string         `json:"groups" gorm:"type:text"` // 有序可用分组 JSON 数组，不含默认 Group；空=未启用多分组
 	DeptId             int            `json:"dept_id" gorm:"type:int;default:0;index"`
 	DeptName           string         `json:"dept_name" gorm:"-"`
 	Username           string         `json:"username" gorm:"-"`
@@ -41,6 +42,18 @@ type Token struct {
 
 func (token *Token) Clean() {
 	token.Key = ""
+}
+
+// GetGroupsList 解析 Groups JSON 数组；空或非法返回空切片。
+func (token *Token) GetGroupsList() []string {
+	result := make([]string, 0)
+	if token.Groups == "" {
+		return result
+	}
+	if err := common.Unmarshal([]byte(token.Groups), &result); err != nil {
+		return make([]string, 0)
+	}
+	return result
 }
 
 func MaskTokenKey(key string) string {
@@ -310,7 +323,7 @@ func (token *Token) Update() (err error) {
 		}
 	}()
 	err = DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
-		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "dept_id", "remark",
+		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "groups", "dept_id", "remark",
 		"rpm_limit", "channel_route_enabled", "channel_route_id").Updates(token).Error
 	return err
 }
