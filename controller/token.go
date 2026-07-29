@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -237,12 +238,7 @@ func AddToken(c *gin.Context) {
 	if !applyAdminTokenPolicy(c, &token) {
 		return
 	}
-	var userGroup string
-	userGroup, err = model.GetUserGroup(c.GetInt("id"), false)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
+	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 	if bad, ok := validateTokenGroups(token.GetGroupsList(), userGroup); !ok {
 		common.ApiError(c, fmt.Errorf("无权将令牌分配到分组 %s", bad))
 		return
@@ -350,11 +346,7 @@ func UpdateToken(c *gin.Context) {
 		}
 		// If you add more fields, please also update token.Update()
 		var userGroup string
-		userGroup, err = model.GetUserGroup(cleanToken.UserId, false)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
+		userGroup = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 		if bad, ok := validateTokenGroups(token.GetGroupsList(), userGroup); !ok {
 			common.ApiError(c, fmt.Errorf("无权将令牌分配到分组 %s", bad))
 			return
@@ -677,11 +669,7 @@ func UpdateTokenAdmin(c *gin.Context) {
 			}
 		}
 		var userGroup string
-		userGroup, err = model.GetUserGroup(cleanToken.UserId, false)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
+		userGroup = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 		if bad, ok := validateTokenGroups(token.GetGroupsList(), userGroup); !ok {
 			common.ApiError(c, fmt.Errorf("无权将令牌分配到分组 %s", bad))
 			return
