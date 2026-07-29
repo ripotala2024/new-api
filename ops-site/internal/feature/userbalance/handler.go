@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
 
 // Handler 提供跨站看板查询 + 站点阈值配置 + 监控名单 CRUD + 告警人工静默。
@@ -71,12 +72,14 @@ func (h *Handler) Overview(w http.ResponseWriter, r *http.Request) {
 			failures = append(failures, stationFailure{StationID: st.ID, StationName: st.Name, Error: err.Error()})
 			continue
 		}
+		_, symbol, _ := snap.Currency.DisplayScale()
 		sum := stationSummary{StationID: st.ID, StationName: st.Name,
 			UserCount: len(snap.Users), TokenCount: len(snap.Tokens),
+			CurrencySymbol: symbol, DisplayType: snap.Currency.QuotaDisplayType,
 			Truncated: snap.UsersTrunc || snap.TokensTrunc}
 		for _, objs := range [][]ObjectView{snap.Users, snap.Tokens} {
 			for _, obj := range objs {
-				it := h.toItem(obj, cfg, watchIdx, states, checks)
+				it := h.toItem(obj, cfg, snap.Currency, watchIdx, states, checks)
 				if it.State == stateBelow {
 					sum.BelowCount++
 				}
@@ -105,7 +108,8 @@ func (h *Handler) Overview(w http.ResponseWriter, r *http.Request) {
 }
 
 // toItem 把对象视图叠加名单/阈值/判定态/收敛态，产出前端消费的行。
-func (h *Handler) toItem(obj ObjectView, cfg StationConfig,
+// cur 用于把 quota 换算成展示金额（BalanceDisplay 等），与业务站口径一致。
+func (h *Handler) toItem(obj ObjectView, cfg StationConfig, cur upstream.CurrencyConfig,
 	watchIdx map[stateKey]Watch, states map[alertKey]AlertState,
 	checks map[stateKey]CheckResult) itemView {
 
@@ -152,6 +156,17 @@ func (h *Handler) toItem(obj ObjectView, cfg StationConfig,
 		if a.Acked {
 			it.AlertAcked = true
 		}
+	}
+	// 展示金额：按站点显示口径换算，与用户在业务站看到的一致。
+	_, symbol, _ := cur.DisplayScale()
+	it.CurrencySymbol = symbol
+	it.BalanceDisplay = formatMoney(cur, obj.Quota)
+	it.UsedDisplay = formatMoney(cur, obj.UsedQuota)
+	if it.EffectiveThreshold > 0 {
+		it.ThresholdDisplay = formatMoney(cur, it.EffectiveThreshold)
+	}
+	if it.OverrideThreshold > 0 {
+		it.OverrideThresholdInput = cur.QuotaToDisplay(it.OverrideThreshold)
 	}
 	return it
 }
@@ -254,9 +269,14 @@ func (h *Handler) Stations(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		cur := h.collect.currencyOf(r.Context(), s.ID)
+		_, symbol, _ := cur.DisplayScale()
 		out = append(out, stationConfigView{
 			StationID: s.ID, StationName: s.Name,
 			UserThreshold: cfg.UserThreshold, TokenThreshold: cfg.TokenThreshold,
+			UserThresholdDisp:  cur.QuotaToDisplay(cfg.UserThreshold),
+			TokenThresholdDisp: cur.QuotaToDisplay(cfg.TokenThreshold),
+			CurrencySymbol:     symbol, DisplayType: cur.QuotaDisplayType,
 			ExpiryDays: cfg.ExpiryDays, UpdatedAt: cfg.UpdatedAt,
 		})
 	}
@@ -264,12 +284,13 @@ func (h *Handler) Stations(w http.ResponseWriter, r *http.Request) {
 }
 
 // UpsertConfig PUT /api/config 写某站点默认阈值配置。
+// 阈值按该站显示货币填写（与业务站看到的口径一致），后端用 CurrencyConfig 转回 quota 存储。
 func (h *Handler) UpsertConfig(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		StationID      string `json:"station_id"`
-		UserThreshold  int64  `json:"user_threshold"`
-		TokenThreshold int64  `json:"token_threshold"`
-		ExpiryDays     int    `json:"expiry_days"`
+		StationID      string  `json:"station_id"`
+		UserThreshold  float64 `json:"user_threshold"`  // 显示货币数值
+		TokenThreshold float64 `json:"token_threshold"` // 显示货币数值
+		ExpiryDays     int     `json:"expiry_days"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -287,9 +308,12 @@ func (h *Handler) UpsertConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "阈值与天数不能为负")
 		return
 	}
+	cur := h.collect.currencyOf(r.Context(), req.StationID)
 	if err := h.store.UpsertStationConfig(r.Context(), StationConfig{
-		StationID: req.StationID, UserThreshold: req.UserThreshold,
-		TokenThreshold: req.TokenThreshold, ExpiryDays: req.ExpiryDays,
+		StationID:      req.StationID,
+		UserThreshold:  cur.DisplayToQuota(req.UserThreshold),
+		TokenThreshold: cur.DisplayToQuota(req.TokenThreshold),
+		ExpiryDays:     req.ExpiryDays,
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -315,12 +339,28 @@ func (h *Handler) ListWatches(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// 缓存各站货币配置，避免每条名单都打一次 /api/status。
+	curCache := map[string]upstream.CurrencyConfig{}
+	curOf := func(sid string) upstream.CurrencyConfig {
+		if c, ok := curCache[sid]; ok {
+			return c
+		}
+		c := h.collect.currencyOf(r.Context(), sid)
+		curCache[sid] = c
+		return c
+	}
 	out := make([]watchView, 0, len(ws))
 	for _, x := range ws {
 		v := watchView{Watch: x}
+		cur := curOf(x.StationID)
+		_, v.CurrencySymbol, _ = cur.DisplayScale()
+		if x.Threshold > 0 {
+			v.ThresholdDisplay = formatMoney(cur, x.Threshold)
+		}
 		key := stateKey{x.StationID, x.Kind, x.ObjectID}
 		if c, ok := checks[key]; ok {
 			v.State, v.Balance, v.LastCheckedAt = c.State, c.Balance, c.CheckedAt
+			v.BalanceDisplay = formatMoney(cur, c.Balance)
 		}
 		for _, at := range []string{AlertTypeBalance, AlertTypeExpiry} {
 			a, ok := states[alertKey{key, at}]
@@ -345,13 +385,13 @@ func (h *Handler) ListWatches(w http.ResponseWriter, r *http.Request) {
 // CreateWatch POST /api/watches 把对象加入监控名单（已存在则更新快照与覆盖值）。
 func (h *Handler) CreateWatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		StationID  string `json:"station_id"`
-		Kind       string `json:"kind"`
-		ObjectID   int64  `json:"object_id"`
-		ObjectName string `json:"object_name"`
-		Owner      string `json:"owner"`
-		Threshold  int64  `json:"threshold"`
-		ExpiryDays int    `json:"expiry_days"`
+		StationID  string  `json:"station_id"`
+		Kind       string  `json:"kind"`
+		ObjectID   int64   `json:"object_id"`
+		ObjectName string  `json:"object_name"`
+		Owner      string  `json:"owner"`
+		Threshold  float64 `json:"threshold"` // 显示货币数值，0=不覆盖
+		ExpiryDays int     `json:"expiry_days"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -369,10 +409,11 @@ func (h *Handler) CreateWatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "阈值与天数不能为负")
 		return
 	}
+	cur := h.collect.currencyOf(r.Context(), req.StationID)
 	id, err := h.store.UpsertWatch(r.Context(), Watch{
 		StationID: req.StationID, Kind: req.Kind, ObjectID: req.ObjectID,
 		ObjectName: req.ObjectName, Owner: req.Owner,
-		Threshold: req.Threshold, ExpiryDays: req.ExpiryDays, Enabled: true,
+		Threshold: cur.DisplayToQuota(req.Threshold), ExpiryDays: req.ExpiryDays, Enabled: true,
 	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -389,9 +430,9 @@ func (h *Handler) UpdateWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Threshold  int64 `json:"threshold"`
-		ExpiryDays int   `json:"expiry_days"`
-		Enabled    bool  `json:"enabled"`
+		Threshold  float64 `json:"threshold"` // 显示货币数值
+		ExpiryDays int     `json:"expiry_days"`
+		Enabled    bool    `json:"enabled"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -401,7 +442,17 @@ func (h *Handler) UpdateWatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "阈值与天数不能为负")
 		return
 	}
-	if err := h.store.UpdateWatch(r.Context(), id, req.Threshold, req.ExpiryDays, req.Enabled); err != nil {
+	sid, found, err := h.store.GetWatchStation(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !found {
+		writeErr(w, http.StatusBadRequest, "名单条目不存在")
+		return
+	}
+	cur := h.collect.currencyOf(r.Context(), sid)
+	if err := h.store.UpdateWatch(r.Context(), id, cur.DisplayToQuota(req.Threshold), req.ExpiryDays, req.Enabled); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
