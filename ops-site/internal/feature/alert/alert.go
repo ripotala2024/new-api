@@ -3,7 +3,11 @@
 // 本包只在文案尾部渲染第 N/3 报次序（seq<=0 时不加，兼容 gate 降级路径）。
 package alert
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
 
 // BalanceMarkdown 余额跌破阈值告警（供 balance poll job）。seq 为收敛次序 1..3。
 func BalanceMarkdown(targetName string, balance, threshold float64, seq int) string {
@@ -57,26 +61,47 @@ func throttleFooter(seq int) string {
 
 // UserBalanceMarkdown 主站用户额度跌破阈值告警（供 userbalance poll job）。seq 为收敛次序 1..3。
 // 与 BalanceMarkdown 的区别：那个是 ops 在上游供应商的账户余额，这个是主站自己的用户额度。
-func UserBalanceMarkdown(stationName, username string, balance, threshold float64, seq int) string {
+func UserBalanceMarkdown(stationName, username string, balance, threshold int64, seq int) string {
 	return fmt.Sprintf(
 		"### ⚠️ 用户额度不足告警\n\n"+
 			"- 站点：**%s**\n"+
 			"- 用户：**%s**\n"+
-			"- 剩余额度：**%.2f USD**\n"+
-			"- 告警阈值：%.2f USD\n",
-		stationName, username, balance, threshold) + throttleFooter(seq)
+			"- 剩余额度：**%s**\n"+
+			"- 告警阈值：%s\n",
+		stationName, username, groupDigits(balance), groupDigits(threshold)) + throttleFooter(seq)
 }
 
 // TokenBalanceMarkdown 主站令牌额度跌破阈值告警（供 userbalance poll job）。seq 为收敛次序 1..3。
-func TokenBalanceMarkdown(stationName, tokenName, owner string, balance, threshold float64, seq int) string {
+func TokenBalanceMarkdown(stationName, tokenName, owner string, balance, threshold int64, seq int) string {
 	return fmt.Sprintf(
 		"### ⚠️ 令牌额度不足告警\n\n"+
 			"- 站点：**%s**\n"+
 			"- 令牌：**%s**\n"+
 			"- 所属用户：%s\n"+
-			"- 剩余额度：**%.2f USD**\n"+
-			"- 告警阈值：%.2f USD\n",
-		stationName, tokenName, owner, balance, threshold) + throttleFooter(seq)
+			"- 剩余额度：**%s**\n"+
+			"- 告警阈值：%s\n",
+		stationName, tokenName, owner, groupDigits(balance), groupDigits(threshold)) + throttleFooter(seq)
+}
+
+// groupDigits 给额度加千分位。额度是主站 quota 原始整数（动辄七八位），
+// 不分组的话钉钉里几乎没法一眼比大小；此处只改可读性，不做任何单位换算。
+func groupDigits(v int64) string {
+	s := strconv.FormatInt(v, 10)
+	neg := strings.HasPrefix(s, "-")
+	if neg {
+		s = s[1:]
+	}
+	var b strings.Builder
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(c)
+	}
+	if neg {
+		return "-" + b.String()
+	}
+	return b.String()
 }
 
 // TokenExpiryMarkdown 主站令牌临期/已过期告警（供 userbalance poll job）。seq 为收敛次序 1..3。

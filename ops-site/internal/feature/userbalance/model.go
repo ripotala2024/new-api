@@ -24,30 +24,28 @@ const (
 // neverExpire 是主站令牌「永不过期」的哨兵值（Token.ExpiredTime = -1）。
 const neverExpire = -1
 
-// defaultQuotaPerUnit 是主站 quota→USD 的缺省换算基数；取不到 /api/status 时回落此值。
-const defaultQuotaPerUnit = 500000.0
-
 // StationConfig 是一个站点的默认阈值配置。零值表示未配置（不告警）。
+// 阈值单位与主站返回的 quota 一致（不换算成任何货币，见 ObjectView 注释）。
 type StationConfig struct {
-	StationID      string  `json:"station_id"`
-	UserThreshold  float64 `json:"user_threshold"`  // 用户余额阈值（USD）
-	TokenThreshold float64 `json:"token_threshold"` // 令牌余额阈值（USD）
-	ExpiryDays     int     `json:"expiry_days"`     // 令牌临期提前告警天数
-	UpdatedAt      int64   `json:"updated_at"`
+	StationID      string `json:"station_id"`
+	UserThreshold  int64  `json:"user_threshold"`  // 用户余额阈值（quota）
+	TokenThreshold int64  `json:"token_threshold"` // 令牌余额阈值（quota）
+	ExpiryDays     int    `json:"expiry_days"`     // 令牌临期提前告警天数
+	UpdatedAt      int64  `json:"updated_at"`
 }
 
 // Watch 是监控名单中的一条。Threshold/ExpiryDays 为 0 时回落站点默认。
 type Watch struct {
-	ID         int64   `json:"id"`
-	StationID  string  `json:"station_id"`
-	Kind       string  `json:"kind"`
-	ObjectID   int64   `json:"object_id"`
-	ObjectName string  `json:"object_name"`
-	Owner      string  `json:"owner"`
-	Threshold  float64 `json:"threshold"`
-	ExpiryDays int     `json:"expiry_days"`
-	Enabled    bool    `json:"enabled"`
-	CreatedAt  int64   `json:"created_at"`
+	ID         int64  `json:"id"`
+	StationID  string `json:"station_id"`
+	Kind       string `json:"kind"`
+	ObjectID   int64  `json:"object_id"`
+	ObjectName string `json:"object_name"`
+	Owner      string `json:"owner"`
+	Threshold  int64  `json:"threshold"` // quota 单位，同 StationConfig
+	ExpiryDays int    `json:"expiry_days"`
+	Enabled    bool   `json:"enabled"`
+	CreatedAt  int64  `json:"created_at"`
 }
 
 // 告警类型枚举（与 ub_alert_state.alert_type 列取值一致）。
@@ -81,17 +79,17 @@ type AlertState struct {
 
 // CheckResult 是一个对象最近一次采集结果，与收敛状态解耦持久化。
 type CheckResult struct {
-	StationID string  `json:"station_id"`
-	Kind      string  `json:"kind"`
-	ObjectID  int64   `json:"object_id"`
-	Balance   float64 `json:"balance"`
-	State     string  `json:"state"`
-	CheckedAt int64   `json:"checked_at"`
+	StationID string `json:"station_id"`
+	Kind      string `json:"kind"`
+	ObjectID  int64  `json:"object_id"`
+	Balance   int64  `json:"balance"` // quota 单位
+	State     string `json:"state"`
+	CheckedAt int64  `json:"checked_at"`
 }
 
 // EffectiveThreshold 返回一条名单实际生效的余额阈值：对象覆盖优先，否则用站点默认。
 // 两者都 <=0 时返回 0，表示不做余额告警。
-func EffectiveThreshold(w Watch, cfg StationConfig) float64 {
+func EffectiveThreshold(w Watch, cfg StationConfig) int64 {
 	if w.Threshold > 0 {
 		return w.Threshold
 	}
@@ -112,18 +110,10 @@ func EffectiveExpiryDays(w Watch, cfg StationConfig) int {
 	return cfg.ExpiryDays
 }
 
-// QuotaToUSD 把主站内部额度单位换算成 USD。perUnit <=0 时回落 defaultQuotaPerUnit，
-// 避免上游 /api/status 缺字段时除零得出 +Inf 而误判所有对象欠费。
-func QuotaToUSD(quota int64, perUnit float64) float64 {
-	if perUnit <= 0 {
-		perUnit = defaultQuotaPerUnit
-	}
-	return float64(quota) / perUnit
-}
-
 // StateOf 余额二态判定：threshold<=0 视为未配阈值恒为 ok；balance < threshold 为 below。
+// 两端都是主站 quota 原始单位，全程无换算，故整数比较不存在浮点误差。
 // 与 datasource.StateOf 语义一致（>= 阈值即非告警），保持两处监控口径统一。
-func StateOf(balance, threshold float64) string {
+func StateOf(balance, threshold int64) string {
 	if threshold <= 0 {
 		return stateOK
 	}

@@ -14,13 +14,18 @@ const NS = "userbalance"
 // Migrations 返回建表 DDL（幂等）。三张表：
 //   - ub_station_config：站点级默认阈值（用户档/令牌档/临期天数）
 //   - ub_watch：监控名单（可按对象覆盖阈值与临期天数）
-//   - ub_alert_state：上轮告警态，供边沿检测去重
+//   - ub_alert_state：(对象, 告警类型) 维度的告警收敛状态
+//   - ub_check：最近一次采集结果
+//
+// 额度类列一律 INTEGER（主站 quota 原始单位，不做货币换算）。早期版本这些列是 REAL，
+// 而 SQLite 不支持 ALTER COLUMN 改类型；查询侧统一 CAST(... AS INTEGER) 兼容旧库，
+// 否则 REAL 亲和存的 5000000.0 会被 database/sql 格式化成 "5e+06" 而 ParseInt 失败。
 func Migrations() []string {
 	return []string{
 		`CREATE TABLE IF NOT EXISTS ub_station_config (
 			station_id      TEXT    PRIMARY KEY,
-			user_threshold  REAL    NOT NULL DEFAULT 0,
-			token_threshold REAL    NOT NULL DEFAULT 0,
+			user_threshold  INTEGER NOT NULL DEFAULT 0,
+			token_threshold INTEGER NOT NULL DEFAULT 0,
 			expiry_days     INTEGER NOT NULL DEFAULT 0,
 			updated_at      INTEGER NOT NULL
 		)`,
@@ -31,7 +36,7 @@ func Migrations() []string {
 			object_id   INTEGER NOT NULL,             -- 主站用户 id 或令牌 id
 			object_name TEXT    NOT NULL DEFAULT '',  -- 用户名 / 令牌名快照，供告警文案
 			owner       TEXT    NOT NULL DEFAULT '',  -- 令牌所属用户名；kind=user 时空
-			threshold   REAL    NOT NULL DEFAULT 0,   -- >0 覆盖站点默认；0 用站点默认
+			threshold   INTEGER NOT NULL DEFAULT 0,   -- >0 覆盖站点默认；0 用站点默认（quota 单位）
 			expiry_days INTEGER NOT NULL DEFAULT 0,   -- >0 覆盖站点默认；0 用站点默认
 			enabled     INTEGER NOT NULL DEFAULT 1,
 			created_at  INTEGER NOT NULL,
@@ -59,7 +64,7 @@ func Migrations() []string {
 			station_id TEXT    NOT NULL,
 			kind       TEXT    NOT NULL,
 			object_id  INTEGER NOT NULL,
-			balance    REAL    NOT NULL DEFAULT 0,
+			balance    INTEGER NOT NULL DEFAULT 0,
 			state      TEXT    NOT NULL DEFAULT '',
 			checked_at INTEGER NOT NULL,
 			PRIMARY KEY (station_id, kind, object_id)

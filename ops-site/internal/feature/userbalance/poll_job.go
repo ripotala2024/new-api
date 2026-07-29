@@ -102,7 +102,7 @@ func (j *PollJob) evaluate(ctx context.Context, st station.Station, w Watch,
 	balState := stateOK
 	threshold := EffectiveThreshold(w, cfg)
 	if !obj.Unlimited {
-		balState = StateOf(obj.BalanceUSD, threshold)
+		balState = StateOf(obj.Quota, threshold)
 	}
 	if balState == stateBelow {
 		if ok, seq := j.gate.Allow(ctx, key, AlertTypeBalance, balState); ok {
@@ -127,7 +127,7 @@ func (j *PollJob) evaluate(ctx context.Context, st station.Station, w Watch,
 
 	if err := j.store.UpsertCheck(ctx, CheckResult{
 		StationID: st.ID, Kind: w.Kind, ObjectID: w.ObjectID,
-		Balance: obj.BalanceUSD, State: balState, CheckedAt: now,
+		Balance: obj.Quota, State: balState, CheckedAt: now,
 	}); err != nil {
 		j.warn("写采集结果失败", "station", st.ID, "kind", w.Kind, "object_id", w.ObjectID, "err", err)
 	}
@@ -135,15 +135,15 @@ func (j *PollJob) evaluate(ctx context.Context, st station.Station, w Watch,
 
 // sendBalanceAlert 按对象类型选用对应告警模板。seq 为收敛次序，渲进文案尾注。
 func (j *PollJob) sendBalanceAlert(ctx context.Context, st station.Station, w Watch,
-	obj ObjectView, threshold float64, seq int) {
+	obj ObjectView, threshold int64, seq int) {
 	if j.notify == nil {
 		return
 	}
 	var md string
 	if w.Kind == KindToken {
-		md = alert.TokenBalanceMarkdown(st.Name, obj.Name, obj.Owner, obj.BalanceUSD, threshold, seq)
+		md = alert.TokenBalanceMarkdown(st.Name, obj.Name, obj.Owner, obj.Quota, threshold, seq)
 	} else {
-		md = alert.UserBalanceMarkdown(st.Name, obj.Name, obj.BalanceUSD, threshold, seq)
+		md = alert.UserBalanceMarkdown(st.Name, obj.Name, obj.Quota, threshold, seq)
 	}
 	if err := j.notify.Send(ctx, md); err != nil {
 		j.warn("余额告警发送失败", "station", st.ID, "object", obj.Name, "err", err)

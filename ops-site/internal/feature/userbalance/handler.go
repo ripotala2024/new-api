@@ -72,8 +72,7 @@ func (h *Handler) Overview(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		sum := stationSummary{StationID: st.ID, StationName: st.Name,
-			QuotaPerUnit: snap.QuotaPerUnit,
-			UserCount:    len(snap.Users), TokenCount: len(snap.Tokens),
+			UserCount: len(snap.Users), TokenCount: len(snap.Tokens),
 			Truncated: snap.UsersTrunc || snap.TokensTrunc}
 		for _, objs := range [][]ObjectView{snap.Users, snap.Tokens} {
 			for _, obj := range objs {
@@ -97,7 +96,7 @@ func (h *Handler) Overview(w http.ResponseWriter, r *http.Request) {
 		if ai != aj {
 			return ai
 		}
-		return items[i].BalanceUSD < items[j].BalanceUSD
+		return items[i].Quota < items[j].Quota
 	})
 
 	writeJSON(w, http.StatusOK, overviewResp{
@@ -129,7 +128,7 @@ func (h *Handler) toItem(obj ObjectView, cfg StationConfig,
 	it.EffectiveThreshold = EffectiveThreshold(probe, cfg)
 	it.EffectiveExpiryDays = EffectiveExpiryDays(probe, cfg)
 	if !obj.Unlimited {
-		it.State = StateOf(obj.BalanceUSD, it.EffectiveThreshold)
+		it.State = StateOf(obj.Quota, it.EffectiveThreshold)
 	} else {
 		it.State = stateOK
 	}
@@ -267,10 +266,10 @@ func (h *Handler) Stations(w http.ResponseWriter, r *http.Request) {
 // UpsertConfig PUT /api/config 写某站点默认阈值配置。
 func (h *Handler) UpsertConfig(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		StationID      string  `json:"station_id"`
-		UserThreshold  float64 `json:"user_threshold"`
-		TokenThreshold float64 `json:"token_threshold"`
-		ExpiryDays     int     `json:"expiry_days"`
+		StationID      string `json:"station_id"`
+		UserThreshold  int64  `json:"user_threshold"`
+		TokenThreshold int64  `json:"token_threshold"`
+		ExpiryDays     int    `json:"expiry_days"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -346,13 +345,13 @@ func (h *Handler) ListWatches(w http.ResponseWriter, r *http.Request) {
 // CreateWatch POST /api/watches 把对象加入监控名单（已存在则更新快照与覆盖值）。
 func (h *Handler) CreateWatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		StationID  string  `json:"station_id"`
-		Kind       string  `json:"kind"`
-		ObjectID   int64   `json:"object_id"`
-		ObjectName string  `json:"object_name"`
-		Owner      string  `json:"owner"`
-		Threshold  float64 `json:"threshold"`
-		ExpiryDays int     `json:"expiry_days"`
+		StationID  string `json:"station_id"`
+		Kind       string `json:"kind"`
+		ObjectID   int64  `json:"object_id"`
+		ObjectName string `json:"object_name"`
+		Owner      string `json:"owner"`
+		Threshold  int64  `json:"threshold"`
+		ExpiryDays int    `json:"expiry_days"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -390,9 +389,9 @@ func (h *Handler) UpdateWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Threshold  float64 `json:"threshold"`
-		ExpiryDays int     `json:"expiry_days"`
-		Enabled    bool    `json:"enabled"`
+		Threshold  int64 `json:"threshold"`
+		ExpiryDays int   `json:"expiry_days"`
+		Enabled    bool  `json:"enabled"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())

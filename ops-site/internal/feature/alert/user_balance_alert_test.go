@@ -9,22 +9,24 @@ import (
 
 // TestUserBalanceMarkdown 用户额度告警必须带站点名，多站部署下没有站点名无法定位。
 func TestUserBalanceMarkdown(t *testing.T) {
-	md := UserBalanceMarkdown("中国站", "alice", 3.5, 10, 1)
+	md := UserBalanceMarkdown("中国站", "alice", 1_750_000, 5_000_000, 1)
 	assert.Contains(t, md, "中国站")
 	assert.Contains(t, md, "alice")
-	assert.Contains(t, md, "3.50")
-	assert.Contains(t, md, "10.00")
+	assert.Contains(t, md, "1,750,000", "额度须带千分位，否则七八位数字在钉钉里没法比大小")
+	assert.Contains(t, md, "5,000,000")
+	assert.NotContains(t, md, "USD", "运管端不做货币换算，文案不得带货币单位")
 	assert.Contains(t, md, "用户额度不足")
 }
 
 // TestTokenBalanceMarkdown 令牌告警须同时带令牌名与所属用户，否则不知该找谁。
 func TestTokenBalanceMarkdown(t *testing.T) {
-	md := TokenBalanceMarkdown("美国站", "tk-prod", "bob", 0.2, 5, 1)
+	md := TokenBalanceMarkdown("美国站", "tk-prod", "bob", 100_000, 2_500_000, 1)
 	assert.Contains(t, md, "美国站")
 	assert.Contains(t, md, "tk-prod")
 	assert.Contains(t, md, "bob")
-	assert.Contains(t, md, "0.20")
-	assert.Contains(t, md, "5.00")
+	assert.Contains(t, md, "100,000")
+	assert.Contains(t, md, "2,500,000")
+	assert.NotContains(t, md, "USD")
 	assert.Contains(t, md, "令牌额度不足")
 }
 
@@ -81,4 +83,16 @@ func TestUpstreamBalanceMarkdownUnchanged(t *testing.T) {
 	assert.NotContains(t, md, "用户额度")
 	assert.NotContains(t, md, "令牌额度")
 	assert.Contains(t, md, "第 1/3 次提醒", "既有模板的收敛尾注不应丢失")
+}
+
+// TestGroupDigits 锁定千分位分组的边界：负额度（欠费）不能把负号也当数字分组。
+func TestGroupDigits(t *testing.T) {
+	cases := map[int64]string{
+		0: "0", 5: "5", 100: "100", 1000: "1,000",
+		999_999: "999,999", 1_000_000: "1,000,000",
+		-1_234_567: "-1,234,567", -100: "-100",
+	}
+	for in, want := range cases {
+		assert.Equal(t, want, groupDigits(in))
+	}
 }

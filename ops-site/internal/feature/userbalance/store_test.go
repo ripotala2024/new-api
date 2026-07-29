@@ -46,21 +46,21 @@ func TestUpsertStationConfigOverwrites(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 	require.NoError(t, s.UpsertStationConfig(ctx, StationConfig{
-		StationID: "cn", UserThreshold: 10, TokenThreshold: 2, ExpiryDays: 7}))
+		StationID: "cn", UserThreshold: 5_000_000, TokenThreshold: 1_000_000, ExpiryDays: 7}))
 	require.NoError(t, s.UpsertStationConfig(ctx, StationConfig{
-		StationID: "cn", UserThreshold: 20, TokenThreshold: 5, ExpiryDays: 14}))
+		StationID: "cn", UserThreshold: 9_000_000, TokenThreshold: 2_500_000, ExpiryDays: 14}))
 
 	cfg, err := s.GetStationConfig(ctx, "cn")
 	require.NoError(t, err)
-	assert.Equal(t, 20.0, cfg.UserThreshold)
-	assert.Equal(t, 5.0, cfg.TokenThreshold)
+	assert.Equal(t, int64(9_000_000), cfg.UserThreshold)
+	assert.Equal(t, int64(2_500_000), cfg.TokenThreshold)
 	assert.Equal(t, 14, cfg.ExpiryDays)
 	assert.NotZero(t, cfg.UpdatedAt, "写入应带时间戳")
 }
 
 func TestUpsertStationConfigRejectsEmptyID(t *testing.T) {
 	s := newTestStore(t)
-	err := s.UpsertStationConfig(context.Background(), StationConfig{UserThreshold: 1})
+	err := s.UpsertStationConfig(context.Background(), StationConfig{UserThreshold: 1_000_000})
 	require.Error(t, err)
 }
 
@@ -70,11 +70,11 @@ func TestUpsertWatchIsUpsertNotDuplicate(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 	w := Watch{StationID: "cn", Kind: KindToken, ObjectID: 42,
-		ObjectName: "tk-a", Owner: "alice", Threshold: 1, Enabled: true}
+		ObjectName: "tk-a", Owner: "alice", Threshold: 1_000_000, Enabled: true}
 	id1, err := s.UpsertWatch(ctx, w)
 	require.NoError(t, err)
 
-	w.Threshold = 8
+	w.Threshold = int64(8_000_000)
 	w.ObjectName = "tk-a-renamed"
 	id2, err := s.UpsertWatch(ctx, w)
 	require.NoError(t, err)
@@ -83,7 +83,7 @@ func TestUpsertWatchIsUpsertNotDuplicate(t *testing.T) {
 	got, err := s.ListWatches(ctx, "cn")
 	require.NoError(t, err)
 	require.Len(t, got, 1)
-	assert.Equal(t, 8.0, got[0].Threshold)
+	assert.Equal(t, int64(8_000_000), got[0].Threshold)
 	assert.Equal(t, "tk-a-renamed", got[0].ObjectName, "名称快照应刷新")
 	assert.True(t, got[0].Enabled)
 }
@@ -127,12 +127,12 @@ func TestUpdateWatchTogglesEnabled(t *testing.T) {
 	ctx := context.Background()
 	id, err := s.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindUser, ObjectID: 7, Enabled: true})
 	require.NoError(t, err)
-	require.NoError(t, s.UpdateWatch(ctx, id, 12.5, 3, false))
+	require.NoError(t, s.UpdateWatch(ctx, id, 6_250_000, 3, false))
 
 	got, err := s.ListWatches(ctx, "cn")
 	require.NoError(t, err)
 	require.Len(t, got, 1)
-	assert.Equal(t, 12.5, got[0].Threshold)
+	assert.Equal(t, int64(6_250_000), got[0].Threshold)
 	assert.Equal(t, 3, got[0].ExpiryDays)
 	assert.False(t, got[0].Enabled)
 }
@@ -149,7 +149,7 @@ func TestDeleteWatchAlsoClearsAlertState(t *testing.T) {
 		StationID: "cn", Kind: KindToken, ObjectID: 5, AlertType: AlertTypeBalance,
 		FirstAt: 100, LastAt: 100, SentCount: 3, Detail: stateBelow}))
 	require.NoError(t, s.UpsertCheck(ctx, CheckResult{
-		StationID: "cn", Kind: KindToken, ObjectID: 5, Balance: 0.5,
+		StationID: "cn", Kind: KindToken, ObjectID: 5, Balance: 250_000,
 		State: stateBelow, CheckedAt: 100}))
 
 	require.NoError(t, s.DeleteWatch(ctx, id))
@@ -264,7 +264,7 @@ func TestUpsertCheckOverwrites(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, checks, key)
 	assert.Equal(t, stateOK, checks[key].State)
-	assert.Equal(t, 50.0, checks[key].Balance)
+	assert.Equal(t, int64(50), checks[key].Balance)
 	assert.Equal(t, int64(200), checks[key].CheckedAt)
 	assert.Len(t, checks, 1, "同键不应产生第二行")
 }

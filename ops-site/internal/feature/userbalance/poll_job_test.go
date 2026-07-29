@@ -3,7 +3,6 @@ package userbalance
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -19,13 +18,13 @@ const testNow = int64(1_700_000_000)
 type fakeUpstream struct {
 	users    []upstream.UserRow
 	tokens   []upstream.TokenRow
-	perUnit  float64
 	userErr  error
 	tokenErr error
 }
 
 func (f *fakeUpstream) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
-	return upstream.CurrencyConfig{QuotaPerUnit: f.perUnit, USDExchangeRate: 7}, nil
+	// userbalance 已不做货币换算，此方法不应被调用；返回零值即可。
+	return upstream.CurrencyConfig{}, nil
 }
 
 func (f *fakeUpstream) UserList(_ context.Context, page, _ int) ([]upstream.UserRow, int64, error) {
@@ -107,9 +106,6 @@ type jobFixture struct {
 
 func newJobFixture(t *testing.T, up *fakeUpstream) *jobFixture {
 	t.Helper()
-	if up.perUnit == 0 {
-		up.perUnit = defaultQuotaPerUnit
-	}
 	store := newTestStore(t)
 	n := &recordNotify{}
 	reg := station.New([]station.Station{{ID: "cn", Name: "中国站"}}, "cn")
@@ -130,16 +126,21 @@ func newJobFixture(t *testing.T, up *fakeUpstream) *jobFixture {
 // advance 推进 fixture 时钟（秒），用于跨越收敛间隔门槛。
 func (f *jobFixture) advance(sec int64) { *f.clock += sec }
 
-// usdQuota 把 USD 金额换算回主站内部单位，让测试用可读的美元数表达意图。
-func usdQuota(usd float64) int64 { return int64(usd * defaultQuotaPerUnit) }
+// 测试统一用这两个 quota 常量表达「够用」和「不够」，阈值取 thresholdQuota。
+// 不再有换算：额度、阈值、告警文案全程同一单位。
+const (
+	thresholdQuota = int64(5_000_000)
+	richQuota      = int64(9_000_000) // > 阈值
+	poorQuota      = int64(1_000_000) // < 阈值
+)
 
 // TestPollAlertsUserBelowThreshold 名单内用户余额低于站点阈值 → 发一条用户告警。
 func TestPollAlertsUserBelowThreshold(t *testing.T) {
 	f := newJobFixture(t, &fakeUpstream{
-		users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: usdQuota(2), Status: 1}},
+		users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: poorQuota, Status: 1}},
 	})
 	ctx := context.Background()
-	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: 10}))
+	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: thresholdQuota}))
 	_, err := f.store.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindUser, ObjectID: 1,
 		ObjectName: "alice", Enabled: true})
 	require.NoError(t, err)
@@ -168,10 +169,10 @@ func TestPollAlertsUserBelowThreshold(t *testing.T) {
 // 这是本功能与 datasource 对齐后的核心节奏契约：既不刷屏，也不会只报一次就永久沉默。
 func TestPollConvergesToThreeReports(t *testing.T) {
 	f := newJobFixture(t, &fakeUpstream{
-		users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: usdQuota(2), Status: 1}},
+		users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: poorQuota, Status: 1}},
 	})
 	ctx := context.Background()
-	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: 10}))
+	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: thresholdQuota}))
 	_, err := f.store.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindUser, ObjectID: 1, Enabled: true})
 	require.NoError(t, err)
 
@@ -210,11 +211,11 @@ func TestPollConvergesToThreeReports(t *testing.T) {
 // TestPollAckSilencesFurtherReports 人工确认后即刻静默，不再等三报发完。
 func TestPollAckSilencesFurtherReports(t *testing.T) {
 	f := newJobFixture(t, &fakeUpstream{
-		users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: usdQuota(2), Status: 1}},
+		users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: poorQuota, Status: 1}},
 	})
 	ctx := context.Background()
 	key := stateKey{"cn", KindUser, 1}
-	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: 10}))
+	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: thresholdQuota}))
 	_, err := f.store.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindUser, ObjectID: 1, Enabled: true})
 	require.NoError(t, err)
 
@@ -229,10 +230,10 @@ func TestPollAckSilencesFurtherReports(t *testing.T) {
 
 // TestPollReAlertsAfterRecovery below→ok→below 是两次独立事件，第二次必须再告警。
 func TestPollReAlertsAfterRecovery(t *testing.T) {
-	up := &fakeUpstream{users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: usdQuota(2), Status: 1}}}
+	up := &fakeUpstream{users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: poorQuota, Status: 1}}}
 	f := newJobFixture(t, up)
 	ctx := context.Background()
-	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: 10}))
+	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: thresholdQuota}))
 	_, err := f.store.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindUser, ObjectID: 1, Enabled: true})
 	require.NoError(t, err)
 
@@ -241,13 +242,13 @@ func TestPollReAlertsAfterRecovery(t *testing.T) {
 	require.NoError(t, f.job.runOnce(ctx))
 	require.Len(t, f.notify.sent, 1)
 
-	up.users[0].Quota = usdQuota(50) // 充值恢复
+	up.users[0].Quota = richQuota // 充值恢复
 	require.NoError(t, f.job.runOnce(ctx))
 	_, found, err := f.store.GetAlertState(ctx, key, AlertTypeBalance)
 	require.NoError(t, err)
 	assert.False(t, found, "条件消失应删记录重置收敛，否则再次跌破会被旧计数压住")
 
-	up.users[0].Quota = usdQuota(1) // 再次跌破
+	up.users[0].Quota = poorQuota // 再次跌破
 	require.NoError(t, f.job.runOnce(ctx))
 
 	require.Len(t, f.notify.sent, 2, "恢复后再跌破应重新告警")
@@ -257,18 +258,19 @@ func TestPollReAlertsAfterRecovery(t *testing.T) {
 // TestPollObjectThresholdOverridesStation 对象覆盖阈值优先于站点默认。
 func TestPollObjectThresholdOverridesStation(t *testing.T) {
 	f := newJobFixture(t, &fakeUpstream{
-		users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: usdQuota(20), Status: 1}},
+		users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: richQuota, Status: 1}},
 	})
 	ctx := context.Background()
-	// 站点档 10 → 余额 20 本不告警；对象覆盖 50 → 应告警。
-	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: 10}))
+	// richQuota(9M) > thresholdQuota(5M) → 站点档不触发；对象覆盖 15M > richQuota → 应告警。
+	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: thresholdQuota}))
 	_, err := f.store.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindUser, ObjectID: 1,
-		Threshold: 50, Enabled: true})
+		Threshold: 15_000_000, Enabled: true})
 	require.NoError(t, err)
 
 	require.NoError(t, f.job.runOnce(ctx))
 	require.Len(t, f.notify.sent, 1)
-	assert.Contains(t, f.notify.sent[0], "50.00", "应按覆盖阈值判定与展示")
+	assert.Contains(t, f.notify.sent[0], "9,000,000", "应含 quota 余额（千分位）")
+	assert.Contains(t, f.notify.sent[0], "15,000,000", "应含覆盖阈值（千分位）")
 }
 
 // TestPollSkipsUnlimitedTokenBalance 无限额度令牌没有余额不足语义，不得告警。
@@ -278,7 +280,7 @@ func TestPollSkipsUnlimitedTokenBalance(t *testing.T) {
 			RemainQuota: 0, UnlimitedQuota: true, ExpiredTime: neverExpire, Status: 1}},
 	})
 	ctx := context.Background()
-	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", TokenThreshold: 10}))
+	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", TokenThreshold: thresholdQuota}))
 	_, err := f.store.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindToken, ObjectID: 9, Enabled: true})
 	require.NoError(t, err)
 
@@ -290,7 +292,7 @@ func TestPollSkipsUnlimitedTokenBalance(t *testing.T) {
 func TestPollAlertsTokenExpiringSoon(t *testing.T) {
 	f := newJobFixture(t, &fakeUpstream{
 		tokens: []upstream.TokenRow{{ID: 9, Name: "tk-prod", Username: "alice",
-			RemainQuota: usdQuota(999), ExpiredTime: testNow + 3*86400, Status: 1}},
+			RemainQuota: richQuota, ExpiredTime: testNow + 3*86400, Status: 1}},
 	})
 	ctx := context.Background()
 	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", ExpiryDays: 7}))
@@ -308,7 +310,7 @@ func TestPollAlertsTokenExpiringSoon(t *testing.T) {
 func TestPollAlertsTokenAlreadyExpired(t *testing.T) {
 	f := newJobFixture(t, &fakeUpstream{
 		tokens: []upstream.TokenRow{{ID: 9, Name: "tk", Username: "alice",
-			RemainQuota: usdQuota(999), ExpiredTime: testNow - 86400, Status: 3}},
+			RemainQuota: richQuota, ExpiredTime: testNow - 86400, Status: 3}},
 	})
 	ctx := context.Background()
 	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", ExpiryDays: 7}))
@@ -324,7 +326,7 @@ func TestPollAlertsTokenAlreadyExpired(t *testing.T) {
 func TestPollNeverExpireTokenNoExpiryAlert(t *testing.T) {
 	f := newJobFixture(t, &fakeUpstream{
 		tokens: []upstream.TokenRow{{ID: 9, Name: "tk", Username: "alice",
-			RemainQuota: usdQuota(999), ExpiredTime: neverExpire, Status: 1}},
+			RemainQuota: richQuota, ExpiredTime: neverExpire, Status: 1}},
 	})
 	ctx := context.Background()
 	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", ExpiryDays: 30}))
@@ -338,7 +340,7 @@ func TestPollNeverExpireTokenNoExpiryAlert(t *testing.T) {
 // TestPollUserNeverGetsExpiryAlert 用户没有过期概念，即便配了临期天数也不发。
 func TestPollUserNeverGetsExpiryAlert(t *testing.T) {
 	f := newJobFixture(t, &fakeUpstream{
-		users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: usdQuota(999), Status: 1}},
+		users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: richQuota, Status: 1}},
 	})
 	ctx := context.Background()
 	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", ExpiryDays: 7}))
@@ -364,7 +366,7 @@ func TestPollIgnoresUnwatchedAndDisabled(t *testing.T) {
 		},
 	})
 	ctx := context.Background()
-	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: 10}))
+	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: thresholdQuota}))
 	_, err := f.store.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindUser, ObjectID: 1,
 		ObjectName: "watched", Enabled: true})
 	require.NoError(t, err)
@@ -402,8 +404,8 @@ func TestPollStationFailureIsolated(t *testing.T) {
 		{ID: "cn", Name: "中国站"},
 	}, "cn")
 	ups := map[string]upstream.Upstream{
-		"bad": &fakeUpstream{perUnit: defaultQuotaPerUnit, userErr: fmt.Errorf("boom")},
-		"cn": &fakeUpstream{perUnit: defaultQuotaPerUnit,
+		"bad": &fakeUpstream{userErr: fmt.Errorf("boom")},
+		"cn": &fakeUpstream{
 			users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: 0, Status: 1}}},
 	}
 	gate := newAlertGate(store, nil)
@@ -414,7 +416,7 @@ func TestPollStationFailureIsolated(t *testing.T) {
 
 	ctx := context.Background()
 	for _, id := range []string{"bad", "cn"} {
-		require.NoError(t, store.UpsertStationConfig(ctx, StationConfig{StationID: id, UserThreshold: 10}))
+		require.NoError(t, store.UpsertStationConfig(ctx, StationConfig{StationID: id, UserThreshold: thresholdQuota}))
 		_, err := store.UpsertWatch(ctx, Watch{StationID: id, Kind: KindUser, ObjectID: 1, Enabled: true})
 		require.NoError(t, err)
 	}
@@ -435,7 +437,7 @@ func TestPollSkipsStationsWithoutWatches(t *testing.T) {
 		now:  func() int64 { return testNow },
 		collect: newCollector(func(id string) upstream.Upstream {
 			called = append(called, id)
-			return &fakeUpstream{perUnit: defaultQuotaPerUnit}
+			return &fakeUpstream{}
 		})}
 
 	ctx := context.Background()
@@ -464,7 +466,7 @@ func TestPollNotifyFailureDoesNotBreakRound(t *testing.T) {
 	})
 	f.notify.err = fmt.Errorf("webhook 502")
 	ctx := context.Background()
-	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: 10}))
+	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: thresholdQuota}))
 	for _, id := range []int64{1, 2} {
 		_, err := f.store.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindUser, ObjectID: id, Enabled: true})
 		require.NoError(t, err)
@@ -482,7 +484,7 @@ func TestPollNotifyFailureDoesNotBreakRound(t *testing.T) {
 func TestPollMissingObjectSkipped(t *testing.T) {
 	f := newJobFixture(t, &fakeUpstream{users: []upstream.UserRow{}})
 	ctx := context.Background()
-	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: 10}))
+	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: thresholdQuota}))
 	_, err := f.store.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindUser, ObjectID: 404, Enabled: true})
 	require.NoError(t, err)
 
@@ -500,7 +502,7 @@ func TestTokenBalanceAlertCarriesOwner(t *testing.T) {
 			RemainQuota: 0, ExpiredTime: neverExpire, Status: 1}},
 	})
 	ctx := context.Background()
-	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", TokenThreshold: 5}))
+	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", TokenThreshold: thresholdQuota}))
 	_, err := f.store.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindToken, ObjectID: 9, Enabled: true})
 	require.NoError(t, err)
 
@@ -511,23 +513,30 @@ func TestTokenBalanceAlertCarriesOwner(t *testing.T) {
 	assert.Contains(t, f.notify.sent[0], "alice")
 }
 
-// TestPollUsesStationQuotaPerUnit 折算必须用该站 /api/status 返回的 quota_per_unit，
-// 而不是硬编码 500000——不同站点可以配不同基数，用错会让阈值判定整体偏移。
-func TestPollUsesStationQuotaPerUnit(t *testing.T) {
-	// 该站 1 USD = 100000 quota。余额 500000 quota = 5 USD，低于阈值 10 应告警。
+// TestPollPassesQuotaThroughUnconverted 锁定「不做货币换算」这个契约：
+// 主站返回的 quota 原样进判定、原样进告警文案。曾经这里按 quota_per_unit 折算成 USD，
+// 但主站 API 的 quota 本身没有货币属性（各站前端按自己的配置各自渲染），
+// 运管端换算等于替业务站猜口径，站点改基数或汇率漂移时页面和告警的数字就是错的。
+func TestPollPassesQuotaThroughUnconverted(t *testing.T) {
 	f := newJobFixture(t, &fakeUpstream{
-		perUnit: 100000,
-		users:   []upstream.UserRow{{ID: 1, Username: "alice", Quota: 500000, Status: 1}},
+		users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: 1_234_567, Status: 1}},
 	})
 	ctx := context.Background()
-	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: 10}))
+	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: thresholdQuota}))
 	_, err := f.store.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindUser, ObjectID: 1, Enabled: true})
 	require.NoError(t, err)
 
 	require.NoError(t, f.job.runOnce(ctx))
 	require.Len(t, f.notify.sent, 1)
-	assert.True(t, strings.Contains(f.notify.sent[0], "5.00"),
-		"应按站点基数折算成 5.00 USD，实际内容：%s", f.notify.sent[0])
+	assert.Contains(t, f.notify.sent[0], "1,234,567", "告警须带 quota 原始值（千分位），实际：%s", f.notify.sent[0])
+	assert.Contains(t, f.notify.sent[0], "5,000,000", "阈值同样是 quota 原始值")
+	assert.NotContains(t, f.notify.sent[0], "USD", "文案不得出现货币单位")
+
+	// 落库的余额也必须是原始 quota，不是折算值。
+	checks, err := f.store.ListChecks(ctx, "cn")
+	require.NoError(t, err)
+	require.Len(t, checks, 1)
+	assert.Equal(t, int64(1_234_567), checks[stateKey{"cn", KindUser, 1}].Balance)
 }
 
 // TestPollIntervalFromEnv 环境变量非法/缺省时必须回落默认值，不能得到 0 间隔把 CPU 打满。

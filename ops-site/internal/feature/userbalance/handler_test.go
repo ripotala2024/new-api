@@ -51,11 +51,11 @@ func doJSON(t *testing.T, h http.HandlerFunc, method, target string, body string
 func TestOverviewAggregatesAcrossStations(t *testing.T) {
 	f := newHandlerFixture(t,
 		map[string]upstream.Upstream{
-			"cn": &fakeUpstream{perUnit: defaultQuotaPerUnit,
-				users:  []upstream.UserRow{{ID: 1, Username: "cn-user", Quota: usdQuota(5), Status: 1}},
+			"cn": &fakeUpstream{
+				users:  []upstream.UserRow{{ID: 1, Username: "cn-user", Quota: poorQuota, Status: 1}},
 				tokens: []upstream.TokenRow{{ID: 11, Name: "cn-tk", Username: "cn-user", ExpiredTime: neverExpire, Status: 1}}},
-			"us": &fakeUpstream{perUnit: defaultQuotaPerUnit,
-				users: []upstream.UserRow{{ID: 1, Username: "us-user", Quota: usdQuota(5), Status: 1}}},
+			"us": &fakeUpstream{
+				users: []upstream.UserRow{{ID: 1, Username: "us-user", Quota: poorQuota, Status: 1}}},
 		},
 		[]station.Station{{ID: "cn", Name: "中国站"}, {ID: "us", Name: "美国站"}})
 
@@ -78,9 +78,9 @@ func TestOverviewAggregatesAcrossStations(t *testing.T) {
 func TestOverviewSingleStationFilter(t *testing.T) {
 	f := newHandlerFixture(t,
 		map[string]upstream.Upstream{
-			"cn": &fakeUpstream{perUnit: defaultQuotaPerUnit,
+			"cn": &fakeUpstream{
 				users: []upstream.UserRow{{ID: 1, Username: "cn-user", Status: 1}}},
-			"us": &fakeUpstream{perUnit: defaultQuotaPerUnit,
+			"us": &fakeUpstream{
 				users: []upstream.UserRow{{ID: 2, Username: "us-user", Status: 1}}},
 		},
 		[]station.Station{{ID: "cn", Name: "中国站"}, {ID: "us", Name: "美国站"}})
@@ -96,7 +96,7 @@ func TestOverviewSingleStationFilter(t *testing.T) {
 func TestOverviewPartialFailureDegrades(t *testing.T) {
 	f := newHandlerFixture(t,
 		map[string]upstream.Upstream{
-			"cn":  &fakeUpstream{perUnit: defaultQuotaPerUnit, users: []upstream.UserRow{{ID: 1, Username: "ok", Status: 1}}},
+			"cn":  &fakeUpstream{users: []upstream.UserRow{{ID: 1, Username: "ok", Status: 1}}},
 			"bad": nil, // upFactory 返回 nil → collector 报「未配置」
 		},
 		[]station.Station{{ID: "cn", Name: "中国站"}, {ID: "bad", Name: "坏站"}})
@@ -112,15 +112,15 @@ func TestOverviewPartialFailureDegrades(t *testing.T) {
 // TestOverviewMarksWatchedAndState 名单内对象应标记 watched 并按生效阈值给出 state。
 func TestOverviewMarksWatchedAndState(t *testing.T) {
 	f := newHandlerFixture(t,
-		map[string]upstream.Upstream{"cn": &fakeUpstream{perUnit: defaultQuotaPerUnit,
+		map[string]upstream.Upstream{"cn": &fakeUpstream{
 			users: []upstream.UserRow{
-				{ID: 1, Username: "poor", Quota: usdQuota(1), Status: 1},
-				{ID: 2, Username: "rich", Quota: usdQuota(100), Status: 1},
+				{ID: 1, Username: "poor", Quota: poorQuota, Status: 1},
+				{ID: 2, Username: "rich", Quota: richQuota, Status: 1},
 			}}},
 		[]station.Station{{ID: "cn", Name: "中国站"}})
 
 	ctx := context.Background()
-	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: 10}))
+	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", UserThreshold: thresholdQuota}))
 	_, err := f.store.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindUser, ObjectID: 1, Enabled: true})
 	require.NoError(t, err)
 
@@ -138,20 +138,20 @@ func TestOverviewMarksWatchedAndState(t *testing.T) {
 	assert.Equal(t, false, byName["rich"]["watched"])
 	assert.Equal(t, stateOK, byName["rich"]["state"])
 	// 未入名单的对象也按站点默认试算阈值，让运维加监控前就能预判。
-	assert.Equal(t, 10.0, byName["rich"]["effective_threshold"])
+	assert.Equal(t, float64(thresholdQuota), byName["rich"]["effective_threshold"])
 }
 
 // TestOverviewOnlyBelowFilter only_below=1 只回告警行（含临期）。
 func TestOverviewOnlyBelowFilter(t *testing.T) {
 	f := newHandlerFixture(t,
-		map[string]upstream.Upstream{"cn": &fakeUpstream{perUnit: defaultQuotaPerUnit,
+		map[string]upstream.Upstream{"cn": &fakeUpstream{
 			users: []upstream.UserRow{
-				{ID: 1, Username: "poor", Quota: usdQuota(1), Status: 1},
-				{ID: 2, Username: "rich", Quota: usdQuota(100), Status: 1},
+				{ID: 1, Username: "poor", Quota: poorQuota, Status: 1},
+				{ID: 2, Username: "rich", Quota: richQuota, Status: 1},
 			}}},
 		[]station.Station{{ID: "cn", Name: "中国站"}})
 	require.NoError(t, f.store.UpsertStationConfig(context.Background(),
-		StationConfig{StationID: "cn", UserThreshold: 10}))
+		StationConfig{StationID: "cn", UserThreshold: thresholdQuota}))
 
 	_, body := doJSON(t, f.h.Overview, http.MethodGet, "/api/overview?only_below=1", "")
 	items := body["items"].([]any)
@@ -162,7 +162,7 @@ func TestOverviewOnlyBelowFilter(t *testing.T) {
 // TestOverviewKindAndKeywordFilter kind 与 keyword 过滤生效；keyword 对令牌也匹配所属用户。
 func TestOverviewKindAndKeywordFilter(t *testing.T) {
 	f := newHandlerFixture(t,
-		map[string]upstream.Upstream{"cn": &fakeUpstream{perUnit: defaultQuotaPerUnit,
+		map[string]upstream.Upstream{"cn": &fakeUpstream{
 			users: []upstream.UserRow{{ID: 1, Username: "alice", Status: 1}},
 			tokens: []upstream.TokenRow{
 				{ID: 11, Name: "tk-alice", Username: "alice", ExpiredTime: neverExpire, Status: 1},
@@ -216,13 +216,13 @@ func TestUpsertConfigPersists(t *testing.T) {
 	f := newHandlerFixture(t, map[string]upstream.Upstream{"cn": &fakeUpstream{}},
 		[]station.Station{{ID: "cn", Name: "中国站"}})
 	code, _ := doJSON(t, f.h.UpsertConfig, http.MethodPut, "/api/config",
-		`{"station_id":"cn","user_threshold":12.5,"token_threshold":3,"expiry_days":14}`)
+		`{"station_id":"cn","user_threshold":6250000,"token_threshold":1500000,"expiry_days":14}`)
 	require.Equal(t, http.StatusOK, code)
 
 	cfg, err := f.store.GetStationConfig(context.Background(), "cn")
 	require.NoError(t, err)
-	assert.Equal(t, 12.5, cfg.UserThreshold)
-	assert.Equal(t, 3.0, cfg.TokenThreshold)
+	assert.Equal(t, int64(6_250_000), cfg.UserThreshold)
+	assert.Equal(t, int64(1_500_000), cfg.TokenThreshold)
 	assert.Equal(t, 14, cfg.ExpiryDays)
 }
 
@@ -259,7 +259,7 @@ func TestCreateWatchPersists(t *testing.T) {
 	f := newHandlerFixture(t, map[string]upstream.Upstream{"cn": &fakeUpstream{}},
 		[]station.Station{{ID: "cn", Name: "中国站"}})
 	code, _ := doJSON(t, f.h.CreateWatch, http.MethodPost, "/api/watches",
-		`{"station_id":"cn","kind":"token","object_id":9,"object_name":"tk","owner":"alice","threshold":5}`)
+		`{"station_id":"cn","kind":"token","object_id":9,"object_name":"tk","owner":"alice",  "threshold":2500000}`)
 	require.Equal(t, http.StatusOK, code)
 
 	ws, err := f.store.ListWatches(context.Background(), "cn")
@@ -267,7 +267,7 @@ func TestCreateWatchPersists(t *testing.T) {
 	require.Len(t, ws, 1)
 	assert.Equal(t, KindToken, ws[0].Kind)
 	assert.Equal(t, "alice", ws[0].Owner)
-	assert.Equal(t, 5.0, ws[0].Threshold)
+	assert.Equal(t, int64(2_500_000), ws[0].Threshold)
 	assert.True(t, ws[0].Enabled, "新加入的名单默认启用")
 }
 
@@ -311,7 +311,7 @@ func TestListWatchesIncludesLastState(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.store.UpsertCheck(ctx, CheckResult{
 		StationID: "cn", Kind: KindUser, ObjectID: 1,
-		Balance: 1.5, State: stateBelow, CheckedAt: 999}))
+		Balance: 1_500_000, State: stateBelow, CheckedAt: 999}))
 	require.NoError(t, f.store.UpsertAlertState(ctx, AlertState{
 		StationID: "cn", Kind: KindUser, ObjectID: 1, AlertType: AlertTypeBalance,
 		FirstAt: 999, LastAt: 999, SentCount: 2, Detail: stateBelow}))
@@ -320,7 +320,7 @@ func TestListWatchesIncludesLastState(t *testing.T) {
 	ws := body["watches"].([]any)
 	require.Len(t, ws, 1)
 	assert.Equal(t, stateBelow, ws[0].(map[string]any)["state"])
-	assert.Equal(t, 1.5, ws[0].(map[string]any)["balance"])
+	assert.Equal(t, float64(1_500_000), ws[0].(map[string]any)["balance"])
 	assert.Equal(t, 2.0, ws[0].(map[string]any)["alert_sent_count"], "应带出收敛次序供页面显示第 N/3 报")
 	assert.Equal(t, false, ws[0].(map[string]any)["alert_acked"])
 }
