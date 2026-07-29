@@ -1,6 +1,10 @@
 package userbalance
 
-import "time"
+import (
+	"strconv"
+	"strings"
+	"time"
+)
 
 // 监控对象类型。
 const (
@@ -25,7 +29,9 @@ const (
 const neverExpire = -1
 
 // StationConfig 是一个站点的默认阈值配置。零值表示未配置（不告警）。
-// 阈值单位与主站返回的 quota 一致（不换算成任何货币，见 ObjectView 注释）。
+// StationConfig 的阈值以 quota 整数存储（判定用整数比较，精确且不受汇率漂移影响）。
+// 用户在页面按显示货币填写，handler 用该站 CurrencyConfig.DisplayToQuota 转成 quota 再存；
+// 回显时反向 QuotaToDisplay 换算。存 quota 而非显示值，是为了汇率变动后旧阈值语义不漂。
 type StationConfig struct {
 	StationID      string `json:"station_id"`
 	UserThreshold  int64  `json:"user_threshold"`  // 用户余额阈值（quota）
@@ -173,4 +179,45 @@ func AlertTypeOf(balanceState, expiryState string) []string {
 		out = append(out, AlertTypeExpiry)
 	}
 	return out
+}
+
+// groupInt 给整数加千分位（TOKENS 模式的额度动辄七八位，不分组没法比大小）。
+func groupInt(v int64) string {
+	s := strconv.FormatInt(v, 10)
+	neg := strings.HasPrefix(s, "-")
+	if neg {
+		s = s[1:]
+	}
+	var b strings.Builder
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(c)
+	}
+	if neg {
+		return "-" + b.String()
+	}
+	return b.String()
+}
+
+// groupFloat2 把金额格式化为两位小数并加千分位（如 8026.58 → "8,026.58"）。
+func groupFloat2(v float64) string {
+	neg := v < 0
+	if neg {
+		v = -v
+	}
+	s := strconv.FormatFloat(v, 'f', 2, 64)
+	dot := strings.IndexByte(s, '.')
+	intPart, frac := s[:dot], s[dot:]
+	grouped := groupInt(mustParseInt(intPart))
+	if neg {
+		return "-" + grouped + frac
+	}
+	return grouped + frac
+}
+
+func mustParseInt(s string) int64 {
+	n, _ := strconv.ParseInt(s, 10, 64)
+	return n
 }

@@ -148,13 +148,84 @@ type LogStatData struct {
 	ErrorCodes   []LogStatErrCode `json:"error_codes"`
 }
 
-// CurrencyConfig 是从主站 GET /api/status 提取的计费展示配置子集。
-// QuotaPerUnit：多少 quota 单位等于 1 美元（主站默认 500000）。
-// USDExchangeRate：1 美元兑本币汇率（人民币站点通常为 7）。
-// 换算：人民币金额 = quota / QuotaPerUnit * USDExchangeRate。
+// CurrencyConfig 是从主站 GET /api/status 提取的计费展示配置子集，字段与含义
+// 完全对应主站前端 web/default/src/lib/currency.ts 的 getCurrencyDisplay：
+// 运管端按同一套规则把 quota 渲染成用户在业务站看到的金额，不自创口径。
+//
+//	显示值 = quota / QuotaPerUnit * 汇率
+//	符号与汇率由 QuotaDisplayType 决定：
+//	  USD    → 汇率 1，符号 $
+//	  CNY    → 汇率 USDExchangeRate，符号 ¥
+//	  TOKENS → 不换算，直接显示 quota 整数（符号空）
+//	  CUSTOM → 汇率 CustomCurrencyExchangeRate，符号 CustomCurrencySymbol
 type CurrencyConfig struct {
-	QuotaPerUnit    float64 `json:"quota_per_unit"`
-	USDExchangeRate float64 `json:"usd_exchange_rate"`
+	QuotaPerUnit               float64 `json:"quota_per_unit"`
+	QuotaDisplayType           string  `json:"quota_display_type"` // USD|CNY|TOKENS|CUSTOM，缺省按 USD
+	USDExchangeRate            float64 `json:"usd_exchange_rate"`
+	CustomCurrencySymbol       string  `json:"custom_currency_symbol"`
+	CustomCurrencyExchangeRate float64 `json:"custom_currency_exchange_rate"`
+}
+
+// 主站 quota_display_type 取值，与 setting/operation_setting/general_setting.go 对齐。
+const (
+	QuotaDisplayUSD    = "USD"
+	QuotaDisplayCNY    = "CNY"
+	QuotaDisplayTokens = "TOKENS"
+	QuotaDisplayCustom = "CUSTOM"
+)
+
+// defaultQuotaPerUnit 是主站 QuotaPerUnit 缺省值（500000 quota = 1 美元）。
+const defaultQuotaPerUnit = 500000.0
+
+// DisplayScale 返回把 quota 换算成显示金额的除数与符号：显示值 = quota / scale * 1，
+// 其中 scale = QuotaPerUnit / 汇率。TOKENS 模式不换算，返回 scale=1、符号空。
+// 该方法是运管端唯一的换算入口，poll job 与 handler 都经它渲染，保证与业务站一致。
+func (c CurrencyConfig) DisplayScale() (scale float64, symbol string, isTokens bool) {
+	perUnit := c.QuotaPerUnit
+	if perUnit <= 0 {
+		perUnit = defaultQuotaPerUnit
+	}
+	switch c.QuotaDisplayType {
+	case QuotaDisplayTokens:
+		return 1, "", true
+	case QuotaDisplayCNY:
+		rate := c.USDExchangeRate
+		if rate <= 0 {
+			rate = 1
+		}
+		return perUnit / rate, "¥", false
+	case QuotaDisplayCustom:
+		rate := c.CustomCurrencyExchangeRate
+		if rate <= 0 {
+			rate = 1
+		}
+		sym := c.CustomCurrencySymbol
+		if sym == "" {
+			sym = "¤"
+		}
+		return perUnit / rate, sym, false
+	default: // USD 及未知/缺省：汇率 1
+		return perUnit, "$", false
+	}
+}
+
+// QuotaToDisplay 把 quota 原始整数换算成显示金额（浮点）。TOKENS 模式原样返回。
+func (c CurrencyConfig) QuotaToDisplay(quota int64) float64 {
+	scale, _, isTokens := c.DisplayScale()
+	if isTokens {
+		return float64(quota)
+	}
+	return float64(quota) / scale
+}
+
+// DisplayToQuota 把用户按显示货币填写的阈值换算回 quota 整数，供判定与存储。
+// TOKENS 模式原样返回。四舍五入到整数，避免浮点误差累积成 off-by-one。
+func (c CurrencyConfig) DisplayToQuota(amount float64) int64 {
+	scale, _, isTokens := c.DisplayScale()
+	if isTokens {
+		return int64(amount)
+	}
+	return int64(amount*scale + 0.5)
 }
 
 // LogStatErrCode 是错误码分布的一项。Code 是 HTTP 状态码，主站以数字返回

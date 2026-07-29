@@ -8,7 +8,8 @@
 - **新增「用户余额监控」功能页**（`/f/userbalance/`，侧栏「监控」组）：跨**全部运营站点**采集主站用户额度与令牌额度/过期时间。与既有「余额监控」(`/f/datasource/monitor`，监控 ops 在**上游供应商**的账户余额) 数据源、告警对象、配置表完全不相交，故独立成 feature 而非扩展 datasource。
   - **全量看板 + 名单告警**：列表展示全部站点所有用户/令牌（可排序筛选），但只对显式「加入监控」的对象推钉钉，避免主站上千用户造成告警风暴，同时保留全局可见性。
   - **阈值两级**：站点级默认（用户档 / 令牌档 / 令牌临期天数）+ 单对象覆盖；对象覆盖优先，均未配则该项不告警。
-  - **计费口径 USD**：`quota / quota_per_unit`，基数**逐站**取自该站 `GET /api/status`（不同站可配不同基数）。只显示 USD——主站不返回本币金额，前端自行乘汇率等于编数据，一旦汇率配置漂移就会误导判断。`unlimited_quota=true` 的令牌不参与余额告警，但仍参与临期告警。
+  - **额度显示口径对齐业务站**：页面与告警里的金额，按各站 `GET /api/status` 的 `quota_display_type`/`usd_exchange_rate`/`custom_currency_*` 换算，规则完全照搬主站前端 `currency.ts`（USD→$、CNY→¥×汇率、CUSTOM→自定义符号×汇率、TOKENS→原始 quota），与用户在业务站看到的金额一致。换算集中在 `upstream.CurrencyConfig.DisplayScale/QuotaToDisplay/DisplayToQuota` 单一入口。
+  - **阈值按显示货币填、按 quota 判定**：用户在页面按显示货币填阈值（如 ¥70），后端 `DisplayToQuota` 转成 quota 整数存储与比较——判定用整数精确且不受汇率漂移影响，回显再 `QuotaToDisplay` 反算。`unlimited_quota=true` 的令牌不参与余额告警，但仍参与临期告警。
   - **令牌临期/已过期告警**：剩余天数进入窗口发「即将过期」，已过期发「已过期」，`soon → expired` 视为新事件再发一次。用户侧无过期概念（主站 `User` 模型只有 `status`/`created_at`/`last_login_at`，无过期字段），故用户行「过期时间」列显示 `—`，只展示状态与最后登录时间。
   - **告警收敛对齐 datasource**：复用同一套节奏（第 1 报立即 → 第 2 报 ≥5min → 第 3 报 ≥30min → 静默），由本包 `alertGate` 实现，规则与门槛常量同 datasource，仅键不同（那边是单个 `target_id`，这里是 `(station_id, kind, object_id)`）。两处推同一个钉钉群，节奏不统一会让接收方无法判断告警之后还会不会再来。文案尾部统一渲染「第 N/3 次提醒」。
   - 「无记录 = 首报」同时承担原边沿检测职责：条件消失时 `Resolve` 删记录，再次触发即新一轮首报；这也让「刚加入名单且已欠费」的对象立刻拿到第一条告警。余额与过期是两类独立告警（`alert_type`），各走各的三报，互不覆盖。

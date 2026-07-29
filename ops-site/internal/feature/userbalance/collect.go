@@ -26,10 +26,9 @@ type ObjectView struct {
 	Group       string `json:"group"`
 	Status      int    `json:"status"`
 	StatusName  string `json:"status_name"`
-	// Quota/UsedQuota 是主站返回的原始额度整数，本功能全程不做任何货币换算：
-	// 主站 API 返回的 quota 本身没有货币属性（各站前端按自己的 quota_per_unit 和
-	// 币种配置各自渲染），运管端换算等于替业务站猜口径，配置一漂移页面数字就是错的。
-	// 页面显示、阈值填写、告警文案、判定比较全部统一在这个单位上。
+	// Quota/UsedQuota 是主站返回的原始额度整数。判定与存储都用 quota（整数比较精确、
+	// 不受汇率漂移影响）；页面显示与告警文案则按所属站点的 CurrencyConfig 换算成
+	// 用户在业务站看到的金额（见 handler.toItem / poll_job.sendBalanceAlert）。
 	Quota       int64  `json:"quota"`
 	UsedQuota   int64  `json:"used_quota"`
 	Unlimited   bool   `json:"unlimited"`    // 令牌无限额度；true 时不参与余额告警
@@ -41,9 +40,12 @@ type ObjectView struct {
 }
 
 // StationSnapshot 是一个站点一轮采集的结果。Err 非空表示该站失败，Users/Tokens 可能为空。
+// Currency 是该站计费展示配置，用于把 quota 渲染成业务站显示口径；取不到时为零值
+// （DisplayScale 会回落 USD + 默认基数），只影响展示金额，不影响判定（判定用 quota）。
 type StationSnapshot struct {
 	StationID   string
 	StationName string
+	Currency    upstream.CurrencyConfig
 	Users       []ObjectView
 	Tokens      []ObjectView
 	UsersTrunc  bool // 是否因页数上限被截断
@@ -62,13 +64,32 @@ func newCollector(upFactory func(stationID string) upstream.Upstream) *collector
 	return &collector{upFactory: upFactory, pageSize: defaultPageSize, maxPages: defaultMaxPages}
 }
 
-// collectStation 拉取单站全量用户 + 令牌，额度原样透传不做换算。
+// currencyOf 取某站计费展示配置，供 handler 在只读接口（阈值配置回显）里换算。
+// 取不到返回零值：DisplayScale 会回落 USD + 默认基数，不阻断功能。
+func (c *collector) currencyOf(ctx context.Context, stationID string) upstream.CurrencyConfig {
+	up := c.upFactory(stationID)
+	if up == nil {
+		return upstream.CurrencyConfig{}
+	}
+	cfg, err := up.CurrencyConfig(ctx)
+	if err != nil {
+		return upstream.CurrencyConfig{}
+	}
+	return cfg
+}
+
+// collectStation 拉取单站全量用户 + 令牌与计费展示配置。
+// 额度按 quota 原样存入 ObjectView，货币换算延后到展示层（依赖 snap.Currency）。
 func (c *collector) collectStation(ctx context.Context, stationID, stationName string) StationSnapshot {
 	snap := StationSnapshot{StationID: stationID, StationName: stationName}
 	up := c.upFactory(stationID)
 	if up == nil {
 		snap.Err = fmt.Errorf("站点 %q 未配置或不存在", stationID)
 		return snap
+	}
+	// 货币配置取不到不算失败：DisplayScale 会回落 USD + 默认基数，仅影响展示金额。
+	if cfg, err := up.CurrencyConfig(ctx); err == nil {
+		snap.Currency = cfg
 	}
 
 	users, trunc, err := c.fetchAllUsers(ctx, up, snap)

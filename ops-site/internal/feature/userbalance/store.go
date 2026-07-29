@@ -141,6 +141,21 @@ func (s *Store) UpdateWatch(ctx context.Context, id int64, threshold int64, expi
 }
 
 // DeleteWatch 按 id 移出名单，并连带清掉其告警态（避免重新加入时被旧态压掉首轮告警）。
+// GetWatchStation 取某名单条目所属站点 id，供 handler 换算显示货币阈值。
+// 无记录返回空串 + found=false。
+func (s *Store) GetWatchStation(ctx context.Context, id int64) (string, bool, error) {
+	var stationID string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT station_id FROM ub_watch WHERE id=?`, id).Scan(&stationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return stationID, true, nil
+}
+
 func (s *Store) DeleteWatch(ctx context.Context, id int64) error {
 	var stationID, kind string
 	var objectID int64
