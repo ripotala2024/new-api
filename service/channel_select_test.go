@@ -29,6 +29,8 @@ func TestBuildTokenGroupCandidates(t *testing.T) {
 		{"overreachFilteredOut", "default", []string{"vip", "blocked"}, "default",
 			[]string{"default", "vip"}},
 		{"emptyDefault_onlyGroups", "", []string{"vip"}, "default", []string{"vip"}},
+		{"defaultNotInUsable", "blocked", []string{"vip", "cheap"}, "default",
+			[]string{"vip", "cheap"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
