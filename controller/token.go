@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
@@ -236,6 +237,16 @@ func AddToken(c *gin.Context) {
 	if !applyAdminTokenPolicy(c, &token) {
 		return
 	}
+	var userGroup string
+	userGroup, err = model.GetUserGroup(c.GetInt("id"), false)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if bad, ok := validateTokenGroups(token.GetGroupsList(), userGroup); !ok {
+		common.ApiError(c, fmt.Errorf("无权将令牌分配到分组 %s", bad))
+		return
+	}
 	cleanToken := model.Token{
 		UserId:              c.GetInt("id"),
 		Name:                token.Name,
@@ -255,6 +266,7 @@ func AddToken(c *gin.Context) {
 		RPMLimit:            token.RPMLimit,
 		ChannelRouteEnabled: token.ChannelRouteEnabled,
 		ChannelRouteId:      token.ChannelRouteId,
+		Groups:              token.Groups,
 	}
 	err = cleanToken.Insert()
 	if err != nil {
@@ -337,6 +349,16 @@ func UpdateToken(c *gin.Context) {
 			}
 		}
 		// If you add more fields, please also update token.Update()
+		var userGroup string
+		userGroup, err = model.GetUserGroup(cleanToken.UserId, false)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if bad, ok := validateTokenGroups(token.GetGroupsList(), userGroup); !ok {
+			common.ApiError(c, fmt.Errorf("无权将令牌分配到分组 %s", bad))
+			return
+		}
 		cleanToken.Name = token.Name
 		cleanToken.ExpiredTime = token.ExpiredTime
 		cleanToken.RemainQuota = token.RemainQuota
@@ -346,6 +368,7 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.AllowIps = token.AllowIps
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry
+		cleanToken.Groups = token.Groups
 		cleanToken.DeptId = token.DeptId
 		cleanToken.Remark = token.Remark
 		cleanToken.RPMLimit = token.RPMLimit
@@ -366,6 +389,24 @@ func UpdateToken(c *gin.Context) {
 
 type TokenBatch struct {
 	Ids []int `json:"ids"`
+}
+
+// validateTokenGroups 校验令牌可用分组是否都在用户可用分组内。
+// 返回首个越权分组名与是否全部合法；空分组恒合法。
+func validateTokenGroups(groups []string, userGroup string) (string, bool) {
+	if len(groups) == 0 {
+		return "", true
+	}
+	usable := service.GetUserUsableGroups(userGroup)
+	for _, g := range groups {
+		if g == "" {
+			continue
+		}
+		if _, ok := usable[g]; !ok {
+			return g, false
+		}
+	}
+	return "", true
 }
 
 // validateTokenQuotaAgainstDept 校验令牌额度是否超过部门额度上限。
@@ -635,6 +676,16 @@ func UpdateTokenAdmin(c *gin.Context) {
 				return
 			}
 		}
+		var userGroup string
+		userGroup, err = model.GetUserGroup(cleanToken.UserId, false)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if bad, ok := validateTokenGroups(token.GetGroupsList(), userGroup); !ok {
+			common.ApiError(c, fmt.Errorf("无权将令牌分配到分组 %s", bad))
+			return
+		}
 		cleanToken.Name = token.Name
 		cleanToken.ExpiredTime = token.ExpiredTime
 		cleanToken.RemainQuota = token.RemainQuota
@@ -644,6 +695,7 @@ func UpdateTokenAdmin(c *gin.Context) {
 		cleanToken.AllowIps = token.AllowIps
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry
+		cleanToken.Groups = token.Groups
 		cleanToken.DeptId = token.DeptId
 		cleanToken.Remark = token.Remark
 		cleanToken.RPMLimit = token.RPMLimit
