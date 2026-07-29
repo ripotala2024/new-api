@@ -214,3 +214,12 @@ func (s *scriptedUpstream) TokenList(context.Context, int, int) ([]upstream.Toke
 func (s *scriptedUpstream) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
 	return nil, 0, nil
 }
+
+// UserList/UserSearch 是 Upstream 接口新增方法（userbalance 用），本 fake 不涉及，返回空。
+func (s *scriptedUpstream) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {
+	return nil, 0, nil
+}
+
+func (s *scriptedUpstream) UserSearch(context.Context, upstream.UserFilter, int, int) ([]upstream.UserRow, int64, error) {
+	return nil, 0, nil
+}

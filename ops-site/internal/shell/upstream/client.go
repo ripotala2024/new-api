@@ -418,12 +418,7 @@ func (c *Client) CurrencyConfig(ctx context.Context) (CurrencyConfig, error) {
 
 // TokenList 走 GET /api/token/all 拉分页令牌（管理员全站视图，key 已脱敏）。
 func (c *Client) TokenList(ctx context.Context, page, pageSize int) ([]TokenRow, int64, error) {
-	if page <= 0 {
-		page = 1
-	}
-	if pageSize <= 0 || pageSize > tokenListPageSize {
-		pageSize = tokenListPageSize
-	}
+	page, pageSize = normalizePage(page, pageSize)
 	path := fmt.Sprintf("/api/token/all?p=%d&page_size=%d", page, pageSize)
 	data, err := c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -434,12 +429,7 @@ func (c *Client) TokenList(ctx context.Context, page, pageSize int) ([]TokenRow,
 
 // TokenSearch 走 GET /api/token/all/search 多维搜索令牌（key 已脱敏）。
 func (c *Client) TokenSearch(ctx context.Context, f TokenFilter, page, pageSize int) ([]TokenRow, int64, error) {
-	if page <= 0 {
-		page = 1
-	}
-	if pageSize <= 0 || pageSize > tokenListPageSize {
-		pageSize = tokenListPageSize
-	}
+	page, pageSize = normalizePage(page, pageSize)
 	q := url.Values{}
 	q.Set("p", strconv.Itoa(page))
 	q.Set("page_size", strconv.Itoa(pageSize))
@@ -455,6 +445,87 @@ func (c *Client) TokenSearch(ctx context.Context, f TokenFilter, page, pageSize 
 		return nil, 0, err
 	}
 	return decodeTokenPage(c.station, data)
+}
+
+// UserList 走 GET /api/user/ 拉分页用户（管理员全站视图）。
+func (c *Client) UserList(ctx context.Context, page, pageSize int) ([]UserRow, int64, error) {
+	page, pageSize = normalizePage(page, pageSize)
+	path := fmt.Sprintf("/api/user/?p=%d&page_size=%d", page, pageSize)
+	data, err := c.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	return decodeUserPage(c.station, data)
+}
+
+// UserSearch 走 GET /api/user/search 多维搜索用户。
+// Role/Status 为 0 时不传参：主站用 c.Query("role")!="" 判断是否过滤，传 0 会被解析成
+// role=0 这一不存在的角色而查空，故必须省略。
+func (c *Client) UserSearch(ctx context.Context, f UserFilter, page, pageSize int) ([]UserRow, int64, error) {
+	page, pageSize = normalizePage(page, pageSize)
+	q := url.Values{}
+	q.Set("p", strconv.Itoa(page))
+	q.Set("page_size", strconv.Itoa(pageSize))
+	setNonEmpty(q, "keyword", f.Keyword)
+	setNonEmpty(q, "group", f.Group)
+	if f.Role > 0 {
+		q.Set("role", strconv.Itoa(f.Role))
+	}
+	if f.Status > 0 {
+		q.Set("status", strconv.Itoa(f.Status))
+	}
+	data, err := c.do(ctx, http.MethodGet, "/api/user/search?"+q.Encode(), nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	return decodeUserPage(c.station, data)
+}
+
+// normalizePage 把 page/pageSize 收敛到主站可接受区间（page 从 1 起，单页不超过 cap）。
+func normalizePage(page, pageSize int) (int, int) {
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 || pageSize > tokenListPageSize {
+		pageSize = tokenListPageSize
+	}
+	return page, pageSize
+}
+
+// decodeUserPage 解析主站用户 PageInfo（{items,total}），归一化为 UserRow。
+// 主站 User.Quota/UsedQuota/RequestCount 为 int，此处统一提升为 int64 便于额度换算。
+func decodeUserPage(station string, data json.RawMessage) ([]UserRow, int64, error) {
+	var pg struct {
+		Total int64 `json:"total"`
+		Items []struct {
+			ID           int64  `json:"id"`
+			Username     string `json:"username"`
+			DisplayName  string `json:"display_name"`
+			Role         int    `json:"role"`
+			Status       int    `json:"status"`
+			Email        string `json:"email"`
+			Group        string `json:"group"`
+			Quota        int64  `json:"quota"`
+			UsedQuota    int64  `json:"used_quota"`
+			RequestCount int64  `json:"request_count"`
+			Remark       string `json:"remark"`
+			CreatedAt    int64  `json:"created_at"`
+			LastLoginAt  int64  `json:"last_login_at"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(data, &pg); err != nil {
+		return nil, 0, &UpstreamError{Station: station, Code: "decode", Msg: err.Error()}
+	}
+	out := make([]UserRow, 0, len(pg.Items))
+	for _, it := range pg.Items {
+		out = append(out, UserRow{
+			ID: it.ID, Username: it.Username, DisplayName: it.DisplayName,
+			Role: it.Role, Status: it.Status, Email: it.Email, Group: it.Group,
+			Quota: it.Quota, UsedQuota: it.UsedQuota, RequestCount: it.RequestCount,
+			Remark: it.Remark, CreatedAt: it.CreatedAt, LastLoginAt: it.LastLoginAt,
+		})
+	}
+	return out, pg.Total, nil
 }
 
 // decodeTokenPage 解析主站令牌 PageInfo（{items,total}），归一化为 TokenRow。

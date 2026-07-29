@@ -1,0 +1,12 @@
+{
+  "name": "userbalance-ui-smoke",
+  "private": true,
+  "type": "module",
+  "description": "userbalance 功能页 jsdom 冒烟验证（可选手工执行，不参与 ops-site 构建）",
+  "scripts": {
+    "smoke": "node smoke.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "30.0.1"
+  }
+}

@@ -213,7 +213,7 @@
   // 未登记的 id 落默认圆点，保证不缺图标。
   const NAV_ICONS = {
     dashboard: "📊", channel: "🔌",
-    logaggr: "📥", tokenaggr: "🎫", "datasource-monitor": "💰",
+    logaggr: "📥", tokenaggr: "🎫", "datasource-monitor": "💰", userbalance: "👤",
     chquality: "⭐",
     datasource: "🗄️", logdegrade: "📉", sqltpl: "📝",
     modeltest: "🧪", alert: "🔔", benchmark: "⚡",
