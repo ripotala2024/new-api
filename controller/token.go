@@ -263,6 +263,7 @@ func AddToken(c *gin.Context) {
 		ChannelRouteEnabled: token.ChannelRouteEnabled,
 		ChannelRouteId:      token.ChannelRouteId,
 		Groups:              token.Groups,
+		SmartRouteEnabled:   token.SmartRouteEnabled,
 	}
 	err = cleanToken.Insert()
 	if err != nil {
@@ -366,6 +367,7 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.RPMLimit = token.RPMLimit
 		cleanToken.ChannelRouteEnabled = token.ChannelRouteEnabled
 		cleanToken.ChannelRouteId = token.ChannelRouteId
+		cleanToken.SmartRouteEnabled = token.SmartRouteEnabled
 	}
 	err = cleanToken.Update()
 	if err != nil {
