@@ -360,6 +360,7 @@ const renderOperations = (
   manageToken,
   refresh,
   t,
+  onOpenAvailableGroups,
   showOwner = false,
 ) => {
   let chatsArray = [];
@@ -450,6 +451,14 @@ const renderOperations = (
         {t('编辑')}
       </Button>
 
+      <Button
+        type='tertiary'
+        size='small'
+        onClick={() => onOpenAvailableGroups && onOpenAvailableGroups(record)}
+      >
+        {t('Available Groups')}
+      </Button>
+
       {!showOwner && (
         <Button
           type='danger'
@@ -488,6 +497,7 @@ export const getTokensColumns = ({
   setShowEdit,
   refresh,
   groupRatios = {},
+  onOpenAvailableGroups,
   showOwner = false,
 }) => {
   return [
@@ -650,6 +660,7 @@ export const getTokensColumns = ({
           manageToken,
           refresh,
           t,
+          onOpenAvailableGroups,
           showOwner,
         ),
     },
