@@ -61,20 +61,15 @@ func (p *RetryParam) ResetRetryNextTry() {
 	p.resetNextTry = true
 }
 
-// buildTokenGroupCandidates 构造多分组路由的候选队列：
-// 保序去重([defaultGroup] + tokenGroups)，再与用户可用分组取交集。
-// 默认分组若在用户可用集内恒为首位；越权分组被静默剔除。
-func buildTokenGroupCandidates(defaultGroup string, tokenGroups []string, userGroup string) []string {
+// buildTokenGroupCandidates 构造手动多分组路由的候选队列：
+// 保序去重 tokenGroups，再与用户可用分组取交集。
+// 顺序即优先级，完全由用户拖拽决定；不插入默认分组（默认分组的位置由前端
+// 决定并已写入 Groups）。越权分组被静默剔除。
+func buildTokenGroupCandidates(tokenGroups []string, userGroup string) []string {
 	usable := GetUserUsableGroups(userGroup)
-	ordered := make([]string, 0, len(tokenGroups)+1)
-	if defaultGroup != "" {
-		ordered = append(ordered, defaultGroup)
-	}
-	ordered = append(ordered, tokenGroups...)
-
-	seen := make(map[string]bool, len(ordered))
-	result := make([]string, 0, len(ordered))
-	for _, g := range ordered {
+	seen := make(map[string]bool, len(tokenGroups))
+	result := make([]string, 0, len(tokenGroups))
+	for _, g := range tokenGroups {
 		if g == "" || seen[g] {
 			continue
 		}
@@ -128,7 +123,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
 
 	if len(param.TokenGroups) > 0 {
-		candidates := buildTokenGroupCandidates(param.TokenGroup, param.TokenGroups, userGroup)
+		candidates := buildTokenGroupCandidates(param.TokenGroups, userGroup)
 		if len(candidates) == 0 {
 			return nil, selectGroup, errors.New("no usable group for token multi-group routing")
 		}
