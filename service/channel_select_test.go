@@ -151,3 +151,40 @@ func TestRouting_LegacyAutoToken_SmartRouteDisabled_RoutesAutoNotSingleGroup(t *
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "auto groups is not enabled")
 }
+
+// TestRouting_SingleGroup_SkipsMultiGroupBranch 验证：len(TokenGroups)==1 时
+// 不进多分组分支，走原单组 else 逻辑，selectGroup 保持 TokenGroup。
+func TestRouting_SingleGroup_SkipsMultiGroupBranch(t *testing.T) {
+	setUsableGroupsForTest(t, `{"vip":"VIP"}`)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "vip")
+	param := &RetryParam{
+		Ctx: c, TokenGroup: "vip", ModelName: "gpt-4o", Retry: common.GetPointer(0),
+		SmartRouteEnabled: true, TokenGroups: []string{"vip"}, // 只有 1 个，不进多分组分支
+	}
+	_, selectGroup, _ := CacheGetRandomSatisfiedChannel(param)
+	// 走单组 else 分支：selectGroup == TokenGroup
+	assert.Equal(t, "vip", selectGroup)
+	// 确保 AutoGroupIndex 未被污染（多分组分支才写这个 key）
+	_, exists := common.GetContextKey(c, constant.ContextKeyAutoGroupIndex)
+	assert.False(t, exists, "单分组路径不应写入 AutoGroupIndex")
+}
+
+// TestRouting_MultiGroup_ClosedSwitch_EntersMultiGroupBranch 验证：
+// SmartRouteEnabled=false 且 len>1 时仍进多分组分支（报专属错误而非单组路径的 nil,nil）。
+func TestRouting_MultiGroup_ClosedSwitch_EntersMultiGroupBranch(t *testing.T) {
+	setUsableGroupsForTest(t, `{"gpt":"GPT","claude":"Claude"}`)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "vip")
+	param := &RetryParam{
+		Ctx: c, TokenGroup: "gpt", ModelName: "claude-3-opus", Retry: common.GetPointer(0),
+		SmartRouteEnabled: false, TokenGroups: []string{"gpt", "claude"},
+	}
+	_, _, err := CacheGetRandomSatisfiedChannel(param)
+	// 测试环境无渠道 fixture → 全候选均无渠道 → 多分组分支专属错误
+	// 若误走单组 else 分支，err 为 nil（单组无渠道返回 nil, nil）—— 那就是回归
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no available channel in any token group")
+}
