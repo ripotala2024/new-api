@@ -17,6 +17,7 @@
 .ops-filter-bar .ops-field-label:first-child { margin-left: 0; }
 .ops-pager { display: flex; align-items: center; gap: 12px; justify-content: flex-end; padding: 14px 20px; }
 .ops-pager .ops-field-label { margin-left: 0; }
+.ops-pager-jump { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; padding-left: 16px; border-left: 1px solid var(--border-soft); }
 
 /* ---- 详情滑窗 ---- */
 .ops-drawer-overlay {
@@ -335,12 +336,11 @@
     <span class="ops-field-label">模型名</span>
     <input type="text" id="f-model" placeholder="输入或选择模型（模糊匹配）" list="dl-model" autocomplete="off">
     <datalist id="dl-model"></datalist>
-    <button class="ops-btn ops-btn-sm" id="btn-toggle-adv" type="button" aria-expanded="false" aria-controls="advGroup">高级筛选 ▼</button>
     <button class="ops-btn ops-btn-primary" id="btn-query">查询</button>
     <span id="msg" style="margin-left:auto"></span>
   </div>
 
-  <div class="ops-filter-bar" id="advGroup" style="display:none">
+  <div class="ops-filter-bar" id="advGroup">
     <span class="ops-field-label">令牌名</span>
     <input type="text" id="f-token" placeholder="输入或选择令牌（精确匹配）" list="dl-token" autocomplete="off">
     <datalist id="dl-token"></datalist>
@@ -386,6 +386,11 @@
     <button class="ops-btn ops-btn-sm" id="btn-prev">← 上一页</button>
     <span class="ops-field-label" id="pageInfo">第 1 页</span>
     <button class="ops-btn ops-btn-sm" id="btn-next">下一页 →</button>
+    <span class="ops-pager-jump">
+      <span class="ops-field-label">跳至</span>
+      <input type="number" id="f-jump" min="1" placeholder="页码" style="width:70px">
+      <button class="ops-btn ops-btn-sm" id="btn-jump">跳转</button>
+    </span>
   </div>
 </main>
 <div class="ops-drawer-overlay" id="detailDrawer" style="display:none" onclick="if(event.target===this)closeDetail()">
@@ -676,7 +681,7 @@ function renderTable(items) {
       { key: "type_name", title: "类型", render: (v, row) => renderTypeTag(row) },
       { key: "channel_name", title: "渠道", render: (v, row) => renderChannelTag(row) },
       { key: "username", title: "用户", render: (v) => esc(v || '-') },
-      { key: "token_name", title: "令牌", render: (v) => `<span title="${esc(v || '')}">${esc(truncate(v, 15) || '-')}</span>` },
+      { key: "token_name", title: "令牌", width: "180px", render: (v) => `<span title="${esc(v || '')}">${esc(truncate(v, 24) || '-')}</span>` },
       { key: "model_name", title: "模型", render: (v) => v ? `<span class="ops-tag ops-tag-model" title="${esc(v)}">${esc(truncate(v, 20))}</span>` : '-' },
       { key: "use_time", title: "耗时", render: (v, row) => renderTimeCell(row) },
       { key: "is_stream", title: "流", render: (v) => renderStreamTag(v) },
@@ -1226,11 +1231,29 @@ function closeDetail() {
   setTimeout(() => { overlay.style.display = 'none'; }, 250);
 }
 
+function totalPages() {
+  return curPageSize > 0 ? Math.max(1, Math.ceil(curTotal / curPageSize)) : 1;
+}
+
 function updatePager() {
-  const totalPages = curPageSize > 0 ? Math.max(1, Math.ceil(curTotal / curPageSize)) : 1;
-  $('#pageInfo').textContent = `第 ${curPage} 页 / 共 ${curTotal} 条`;
+  const tp = totalPages();
+  $('#pageInfo').textContent = `第 ${curPage} / ${tp} 页 · 共 ${curTotal} 条`;
   $('#btn-prev').disabled = curPage <= 1;
-  $('#btn-next').disabled = curPage >= totalPages;
+  $('#btn-next').disabled = curPage >= tp;
+  const jump = $('#f-jump');
+  if (jump) { jump.max = String(tp); jump.value = ''; jump.placeholder = '1-' + tp; }
+}
+
+// jumpToPage：跳转到指定页，越界钳制到 [1, totalPages]，与当前页相同则不重复请求。
+function jumpToPage() {
+  const jump = $('#f-jump');
+  if (!jump) return;
+  const raw = parseInt(jump.value, 10);
+  if (!Number.isFinite(raw)) { OpsUI.toast('请输入页码', { type: 'err' }); return; }
+  const target = Math.min(Math.max(raw, 1), totalPages());
+  if (target === curPage) { jump.value = ''; return; }
+  curPage = target;
+  load();
 }
 
 async function fetchJSON(url) {
@@ -1320,6 +1343,8 @@ async function load() {
 $('#btn-query').onclick = () => { curPage = 1; load(); };
 $('#btn-prev').onclick = () => { if (curPage > 1) { curPage--; load(); } };
 $('#btn-next').onclick = () => { curPage++; load(); };
+$('#btn-jump').onclick = jumpToPage;
+$('#f-jump').addEventListener('keydown', (e) => { if (e.key === 'Enter') jumpToPage(); });
 $('#station').onchange = () => { curPage = 1; load(); };
 $('#rangeTabs').onclick = (e) => {
   const b = e.target.closest('.ops-tab'); if (!b) return;
@@ -1328,15 +1353,6 @@ $('#rangeTabs').onclick = (e) => {
   $('#customRange').style.display = curRange === 'custom' ? 'inline-flex' : 'none';
   if (curRange !== 'custom') { curPage = 1; load(); }
 };
-$('#btn-toggle-adv').onclick = () => {
-  const adv = $('#advGroup');
-  const btn = $('#btn-toggle-adv');
-  const willShow = adv.style.display === 'none';
-  adv.style.display = willShow ? 'flex' : 'none';
-  btn.textContent = willShow ? '高级筛选 ▲' : '高级筛选 ▼';
-  btn.setAttribute('aria-expanded', willShow ? 'true' : 'false');
-};
-
 (async () => { await loadStations(); load(); })();
 </script>
 </body>
