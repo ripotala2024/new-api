@@ -25,7 +25,7 @@ func TestValidateTokenGroups(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			bad, ok := validateTokenGroups(tc.groups, tc.userGroup)
+			bad, ok := validateTokenGroups(tc.groups, tc.userGroup, "")
 			assert.Equal(t, tc.wantOk, ok)
 			assert.Equal(t, tc.wantBadHas, bad != "")
 		})
