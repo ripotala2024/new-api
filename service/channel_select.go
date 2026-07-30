@@ -68,8 +68,8 @@ func (p *RetryParam) ResetRetryNextTry() {
 // 保序去重 tokenGroups，再与用户可用分组取交集。
 // 顺序即优先级，完全由用户拖拽决定；不插入默认分组（默认分组的位置由前端
 // 决定并已写入 Groups）。越权分组被静默剔除。
-func buildTokenGroupCandidates(tokenGroups []string, userGroup string) []string {
-	usable := GetUserUsableGroups(userGroup)
+func buildTokenGroupCandidates(tokenGroups []string, userGroup string, userTag string) []string {
+	usable := GetUserUsableGroups(userGroup, userTag)
 	seen := make(map[string]bool, len(tokenGroups))
 	result := make([]string, 0, len(tokenGroups))
 	for _, g := range tokenGroups {
@@ -126,7 +126,8 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
 
 	if param.TokenGroup != "auto" && len(param.TokenGroups) > 0 {
-		candidates := buildTokenGroupCandidates(param.TokenGroups, userGroup)
+		userTag := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserTag)
+		candidates := buildTokenGroupCandidates(param.TokenGroups, userGroup, userTag)
 		if len(candidates) == 0 {
 			return nil, selectGroup, errors.New("no usable group for token multi-group routing")
 		}
@@ -172,7 +173,8 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		if len(setting.GetAutoGroups()) == 0 {
 			return nil, selectGroup, errors.New("auto groups is not enabled")
 		}
-		autoGroups := GetUserAutoGroup(userGroup)
+		userTag := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserTag)
+		autoGroups := GetUserAutoGroup(userGroup, userTag)
 
 		// startGroupIndex: the group index to start searching from
 		// startGroupIndex: 开始搜索的分组索引
