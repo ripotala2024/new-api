@@ -75,7 +75,7 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
     const parsed = parseGroups(token.groups);
     // 空 groups → 用令牌默认分组带入（令牌分组默认显示在列表里）
     setOrdered(parsed.length > 0 ? parsed : token.group ? [token.group] : []);
-  }, [visible, token]);
+  }, [visible, token?.id]);
 
   const addGroup = (vals) => {
     // vals 来自多选；保持已有顺序，追加新选，去重
