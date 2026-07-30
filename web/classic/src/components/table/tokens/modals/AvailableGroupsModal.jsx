@@ -50,7 +50,7 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
   };
   const descOf = (g) => {
     const found = groupOptions.find((o) => o.value === g);
-    return found ? found.label : g;
+    return found ? found.desc || found.label : g;
   };
 
   const loadGroups = async () => {
@@ -60,8 +60,12 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
       showError(t(message));
       return;
     }
+    // label 必须唯一：Semi 多选内部用 label 作 selection map 的 key，
+    // 若多个分组描述(desc)相同会导致选中态串台。故 label 用唯一的 group key，
+    // 描述另存 desc 字段供 renderGroupOption 副标题显示。
     const opts = Object.entries(data).map(([group, info]) => ({
-      label: info.desc,
+      label: group,
+      desc: info.desc,
       value: group,
       ratio: info.ratio,
       displayName: info.display_name || '',
