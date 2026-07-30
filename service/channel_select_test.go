@@ -1,9 +1,13 @@
 package service
 
 import (
+	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -38,4 +42,55 @@ func TestBuildTokenGroupCandidates(t *testing.T) {
 	// 空输入 → 空候选
 	got3 := buildTokenGroupCandidates(nil, "vip")
 	require.Empty(t, got3)
+}
+
+func TestRouting_SmartRouteOff_EmptyGroups_FallbackSingle(t *testing.T) {
+	err := setting.UpdateUserUsableGroupsByJSONString(`{"vip":"VIP"}`)
+	require.NoError(t, err)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "vip")
+	param := &RetryParam{
+		Ctx: c, TokenGroup: "vip", ModelName: "x", Retry: common.GetPointer(0),
+		SmartRouteEnabled: false, TokenGroups: nil,
+	}
+	_, selectGroup, err := CacheGetRandomSatisfiedChannel(param)
+	// 空 Groups → 走单组 token.Group；无渠道 fixture 时允许 err，
+	// 关键断言是走了单组分支（selectGroup 停在 token 默认组，不进多分组/auto 状态机）。
+	require.Equal(t, "vip", selectGroup)
+	_ = err
+}
+
+func TestRouting_SmartRouteOff_NoUsableGroup_Errors(t *testing.T) {
+	err := setting.UpdateUserUsableGroupsByJSONString(`{"vip":"VIP"}`)
+	require.NoError(t, err)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "vip")
+	param := &RetryParam{
+		Ctx: c, TokenGroup: "vip", ModelName: "x", Retry: common.GetPointer(0),
+		SmartRouteEnabled: false, TokenGroups: []string{"blocked1", "blocked2"},
+	}
+	_, _, err = CacheGetRandomSatisfiedChannel(param)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no usable group")
+}
+
+func TestRouting_SmartRouteOn_IgnoresTokenGroups(t *testing.T) {
+	err := setting.UpdateUserUsableGroupsByJSONString(`{"vip":"VIP"}`)
+	require.NoError(t, err)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "vip")
+	param := &RetryParam{
+		Ctx: c, TokenGroup: "vip", ModelName: "x", Retry: common.GetPointer(0),
+		SmartRouteEnabled: true, TokenGroups: []string{"blocked1", "blocked2"},
+	}
+	// SmartRouteEnabled=true 且 TokenGroup != "auto" → 不进多分组分支（否则会因
+	// blocked1/blocked2 越权而报错 "no usable group"），落到单组 else 分支。
+	_, selectGroup, err := CacheGetRandomSatisfiedChannel(param)
+	require.Equal(t, "vip", selectGroup)
+	if err != nil {
+		assert.NotContains(t, err.Error(), "no usable group")
+	}
 }
