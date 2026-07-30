@@ -239,7 +239,8 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-	if bad, ok := validateTokenGroups(token.GetGroupsList(), userGroup); !ok {
+	userTag, _ := model.GetUserTag(c.GetInt("id"))
+	if bad, ok := validateTokenGroups(token.GetGroupsList(), userGroup, userTag); !ok {
 		common.ApiError(c, fmt.Errorf("无权将令牌分配到分组 %s", bad))
 		return
 	}
@@ -348,7 +349,8 @@ func UpdateToken(c *gin.Context) {
 		// If you add more fields, please also update token.Update()
 		var userGroup string
 		userGroup = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-		if bad, ok := validateTokenGroups(token.GetGroupsList(), userGroup); !ok {
+		userTag, _ := model.GetUserTag(c.GetInt("id"))
+		if bad, ok := validateTokenGroups(token.GetGroupsList(), userGroup, userTag); !ok {
 			common.ApiError(c, fmt.Errorf("无权将令牌分配到分组 %s", bad))
 			return
 		}
@@ -387,11 +389,11 @@ type TokenBatch struct {
 
 // validateTokenGroups 校验令牌可用分组是否都在用户可用分组内。
 // 返回首个越权分组名与是否全部合法；空分组恒合法。
-func validateTokenGroups(groups []string, userGroup string) (string, bool) {
+func validateTokenGroups(groups []string, userGroup string, userTag string) (string, bool) {
 	if len(groups) == 0 {
 		return "", true
 	}
-	usable := service.GetUserUsableGroups(userGroup)
+	usable := service.GetUserUsableGroups(userGroup, userTag)
 	for _, g := range groups {
 		if g == "" {
 			continue
@@ -672,7 +674,8 @@ func UpdateTokenAdmin(c *gin.Context) {
 		}
 		var userGroup string
 		userGroup = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-		if bad, ok := validateTokenGroups(token.GetGroupsList(), userGroup); !ok {
+		userTag, _ := model.GetUserTag(cleanToken.UserId)
+		if bad, ok := validateTokenGroups(token.GetGroupsList(), userGroup, userTag); !ok {
 			common.ApiError(c, fmt.Errorf("无权将令牌分配到分组 %s", bad))
 			return
 		}
