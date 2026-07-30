@@ -72,13 +72,12 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
   useEffect(() => {
     if (!visible || !token) return;
     loadGroups();
-    // 开关语义锚定 token.group==='auto'：令牌当前就在自动路由分组，开关显示为开
-    const isAuto = token.group === 'auto';
-    setSmartRoute(isAuto);
-    setBaseGroup(isAuto ? '' : token.group || '');
+    // 开关状态读令牌自身的 smart_route_enabled，不再锚定 group==='auto'
+    setSmartRoute(token.smart_route_enabled || false);
+    setBaseGroup(token.group || '');
     const parsed = parseGroups(token.groups);
     // 空 groups → 用令牌默认分组带入（令牌分组默认显示在列表里）
-    setOrdered(parsed.length > 0 ? parsed : token.group && !isAuto ? [token.group] : []);
+    setOrdered(parsed.length > 0 ? parsed : token.group ? [token.group] : []);
   }, [visible, token?.id]);
 
   const addGroup = (vals) => {
@@ -112,9 +111,9 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
     try {
       const payload = {
         ...token,
-        group: smartRoute ? 'auto' : baseGroup,
+        group: baseGroup,
         smart_route_enabled: smartRoute,
-        groups: JSON.stringify(smartRoute ? [] : ordered),
+        groups: JSON.stringify(ordered),
       };
       const res = await API.put('/api/token/', payload);
       if (res.data.success) {
@@ -149,13 +148,13 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
           type={smartRoute ? 'info' : 'warning'}
           description={
             smartRoute
-              ? t('Smart routing on — the system decides channel ordering automatically.')
-              : t('Smart routing off — requests will be routed by the manually selected groups below.')
+              ? t('Smart routing on — when a group\'s channels all fail, retry continues across the next matching groups in priority order.')
+              : t('Smart routing off — routes only within the highest-priority group that serves the model; returns error when that group is exhausted.')
           }
           closeIcon={null}
         />
 
-        {!smartRoute && (
+        {(
           <>
             <div style={{ width: '100%' }}>
               <Text strong>{t('Group priority selection')}</Text>
