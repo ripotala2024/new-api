@@ -25,8 +25,8 @@ type RetryParam struct {
 	// TokenGroups 是令牌绑定的有序可用分组（不含默认分组）。TokenGroup!="auto" 且非空时启用手动多分组路由。
 	// Request-scoped；独立于全局 auto 分组。
 	TokenGroups []string
-	// SmartRouteEnabled 智能路由开关，仅用于持久化与前端 UI 状态回显。
-	// 后端路由判定不依赖此字段：是否走系统自动路由由 TokenGroup=="auto" 决定（前端开关联动写 Group=auto）。
+	// SmartRouteEnabled 智能路由开关，控制多分组令牌（len(TokenGroups)>1）的跨组行为。
+	// true=组内优先级耗尽后切下一个支持该模型的候选组；false=锁定首个匹配组，组内耗尽即返回错误。
 	SmartRouteEnabled bool
 }
 
@@ -125,7 +125,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	selectGroup := param.TokenGroup
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
 
-	if param.TokenGroup != "auto" && len(param.TokenGroups) > 0 {
+	if param.TokenGroup != "auto" && len(param.TokenGroups) > 1 {
 		userTag := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserTag)
 		candidates := buildTokenGroupCandidates(param.TokenGroups, userGroup, userTag)
 		if len(candidates) == 0 {
@@ -147,20 +147,25 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			}
 			channel, _ = model.GetRandomSatisfiedChannel(group, param.ModelName, priorityRetry, param.RequestPath, param.UsedChannelIds)
 			if channel == nil {
-				// 当前分组无该模型可用渠道 → 跳到下一组，组内重试归零
+				// 选组阶段：当前组无该模型可用渠道 → 跳下一组（开关两态均执行）
 				common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i+1)
 				param.SetRetry(0)
 				continue
 			}
 			common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroup, group)
 			selectGroup = group
-			// 跨组降级是手动多分组的固有行为，不依赖 crossGroupRetry 开关：
-			// 组内优先级层耗尽 → 本次仍用当前组，下次重试切下一组（切组归零）。
-			if priorityRetry >= common.RetryTimes {
-				common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i+1)
-				param.SetRetry(0)
-				param.ResetRetryNextTry()
+
+			if param.SmartRouteEnabled {
+				// 开：组内优先级耗尽 → 准备切下一组
+				if priorityRetry >= common.RetryTimes {
+					common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i+1)
+					param.SetRetry(0)
+					param.ResetRetryNextTry()
+				} else {
+					common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i)
+				}
 			} else {
+				// 关：锁定当前组，不切组；外层 retryLoop 耗尽后返回该组的错误
 				common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i)
 			}
 			break
