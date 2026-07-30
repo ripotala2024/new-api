@@ -41,6 +41,7 @@ import TokensFilters from './TokensFilters';
 import TokensDescription from './TokensDescription';
 import EditTokenModal from './modals/EditTokenModal';
 import CCSwitchModal from './modals/CCSwitchModal';
+import AvailableGroupsModal from './modals/AvailableGroupsModal';
 import { useTokensData } from '../../../hooks/tokens/useTokensData';
 import { useIsMobile } from '../../../hooks/common/useIsMobile';
 import { createCardProPagination } from '../../../helpers/utils';
@@ -68,6 +69,12 @@ function TokensPage() {
   const [prefillKey, setPrefillKey] = useState('');
   const [ccSwitchVisible, setCCSwitchVisible] = useState(false);
   const [ccSwitchKey, setCCSwitchKey] = useState('');
+  const [agVisible, setAgVisible] = useState(false);
+  const [agToken, setAgToken] = useState(null);
+  const openAvailableGroups = (record) => {
+    setAgToken(record);
+    setAgVisible(true);
+  };
 
   // Keep latest data for handlers inside notifications
   useEffect(() => {
@@ -399,6 +406,13 @@ function TokensPage() {
         modelOptions={modelOptions}
       />
 
+      <AvailableGroupsModal
+        visible={agVisible}
+        token={agToken}
+        onClose={() => setAgVisible(false)}
+        onSaved={() => tokensData.refresh && tokensData.refresh()}
+      />
+
       {userIsAdmin && (
         <Tabs
           type='line'
@@ -455,7 +469,10 @@ function TokensPage() {
         })}
         t={tokensData.t}
       >
-        <TokensTable {...tokensData} />
+        <TokensTable
+          {...tokensData}
+          onOpenAvailableGroups={openAvailableGroups}
+        />
       </CardPro>
     </>
   );
