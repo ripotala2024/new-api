@@ -22,6 +22,16 @@ func setUsableGroupsForTest(t *testing.T, jsonStr string) {
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(jsonStr))
 }
 
+// setAutoGroupsForTest 覆写全局系统自动分组集合,并在测试结束时恢复原状态,避免污染其他测试。
+func setAutoGroupsForTest(t *testing.T, jsonStr string) {
+	t.Helper()
+	original := setting.AutoGroups2JsonString()
+	t.Cleanup(func() {
+		_ = setting.UpdateAutoGroupsByJsonString(original)
+	})
+	require.NoError(t, setting.UpdateAutoGroupsByJsonString(jsonStr))
+}
+
 func TestMultiGroupCandidates_EmptyFallback(t *testing.T) {
 	setUsableGroupsForTest(t, `{"default":"默认"}`)
 
@@ -51,7 +61,7 @@ func TestBuildTokenGroupCandidates(t *testing.T) {
 	require.Empty(t, got3)
 }
 
-func TestRouting_SmartRouteOff_EmptyGroups_FallbackSingle(t *testing.T) {
+func TestRouting_EmptyGroups_FallbackSingle(t *testing.T) {
 	setUsableGroupsForTest(t, `{"vip":"VIP"}`)
 
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -61,13 +71,13 @@ func TestRouting_SmartRouteOff_EmptyGroups_FallbackSingle(t *testing.T) {
 		SmartRouteEnabled: false, TokenGroups: nil,
 	}
 	_, selectGroup, err := CacheGetRandomSatisfiedChannel(param)
-	// 空 Groups → 走单组 token.Group；无渠道 fixture 时允许 err，
+	// Group != "auto" 且空 Groups → 走单组 token.Group；无渠道 fixture 时允许 err，
 	// 关键断言是走了单组分支（selectGroup 停在 token 默认组，不进多分组/auto 状态机）。
 	require.Equal(t, "vip", selectGroup)
 	_ = err
 }
 
-func TestRouting_SmartRouteOff_NoUsableGroup_Errors(t *testing.T) {
+func TestRouting_ManualMultiGroup_NoUsableGroup_Errors(t *testing.T) {
 	setUsableGroupsForTest(t, `{"vip":"VIP"}`)
 
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -81,7 +91,7 @@ func TestRouting_SmartRouteOff_NoUsableGroup_Errors(t *testing.T) {
 	assert.Contains(t, err.Error(), "no usable group")
 }
 
-func TestRouting_SmartRouteOff_AllCandidatesNoChannel_Errors(t *testing.T) {
+func TestRouting_ManualMultiGroup_AllCandidatesNoChannel_Errors(t *testing.T) {
 	// 用户有权访问 vip/cheap，但内存缓存中没有任何 abilities/渠道数据，
 	// 所以 model.GetRandomSatisfiedChannel 对这两个分组都会返回 nil。
 	// 候选队列非空 + 全部分组均无该模型可用渠道 → 应报错，不回退默认分组（契约2）。
@@ -100,20 +110,44 @@ func TestRouting_SmartRouteOff_AllCandidatesNoChannel_Errors(t *testing.T) {
 	_ = selectGroup
 }
 
-func TestRouting_SmartRouteOn_IgnoresTokenGroups(t *testing.T) {
+func TestRouting_AutoGroup_IgnoresTokenGroups(t *testing.T) {
 	setUsableGroupsForTest(t, `{"vip":"VIP"}`)
+	setAutoGroupsForTest(t, `[]`)
 
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	common.SetContextKey(c, constant.ContextKeyUserGroup, "vip")
 	param := &RetryParam{
-		Ctx: c, TokenGroup: "vip", ModelName: "x", Retry: common.GetPointer(0),
+		Ctx: c, TokenGroup: "auto", ModelName: "x", Retry: common.GetPointer(0),
 		SmartRouteEnabled: true, TokenGroups: []string{"blocked1", "blocked2"},
 	}
-	// SmartRouteEnabled=true 且 TokenGroup != "auto" → 不进多分组分支（否则会因
-	// blocked1/blocked2 越权而报错 "no usable group"），落到单组 else 分支。
-	_, selectGroup, err := CacheGetRandomSatisfiedChannel(param)
-	require.Equal(t, "vip", selectGroup)
-	if err != nil {
-		assert.NotContains(t, err.Error(), "no usable group")
+	// TokenGroup == "auto" → 走系统自动路由分支，绝不看 TokenGroups（否则会因
+	// blocked1/blocked2 越权而报错 "no usable group"）。此处未配置 auto groups，
+	// 应报 "auto groups is not enabled"，而不是 "no usable group"。
+	_, _, err := CacheGetRandomSatisfiedChannel(param)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "auto groups is not enabled")
+	assert.NotContains(t, err.Error(), "no usable group")
+}
+
+// TestRouting_LegacyAutoToken_SmartRouteDisabled_RoutesAutoNotSingleGroup 是
+// Critical 回归的锁定测试：存量 auto 令牌升级后 SmartRouteEnabled 为零值 false（无数据迁移回填），
+// 必须仍然走系统自动路由分支（由 TokenGroup=="auto" 驱动），而不是掉进单组 else 分支
+// 把字面量 "auto" 当普通分组名去查渠道（那样会报 "no such group" 类错误导致存量令牌全挂）。
+func TestRouting_LegacyAutoToken_SmartRouteDisabled_RoutesAutoNotSingleGroup(t *testing.T) {
+	setUsableGroupsForTest(t, `{"vip":"VIP"}`)
+	setAutoGroupsForTest(t, `[]`)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "vip")
+	param := &RetryParam{
+		Ctx: c, TokenGroup: "auto", ModelName: "x", Retry: common.GetPointer(0),
+		// 存量令牌的零值状态：SmartRouteEnabled 默认 false，且未配置手动 TokenGroups。
+		SmartRouteEnabled: false, TokenGroups: nil,
 	}
+	_, _, err := CacheGetRandomSatisfiedChannel(param)
+	// 系统未配置 auto groups 时，auto 分支应报 "auto groups is not enabled"。
+	// 若回归复发（掉进单组 else 分支），err 会来自把 "auto" 当组名查渠道的路径，
+	// 不会包含这条 auto 分支专属的错误信息，从而被本断言捕获。
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "auto groups is not enabled")
 }

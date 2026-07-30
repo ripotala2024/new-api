@@ -124,7 +124,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	selectGroup := param.TokenGroup
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
 
-	if !param.SmartRouteEnabled && len(param.TokenGroups) > 0 {
+	if param.TokenGroup != "auto" && len(param.TokenGroups) > 0 {
 		candidates := buildTokenGroupCandidates(param.TokenGroups, userGroup)
 		if len(candidates) == 0 {
 			return nil, selectGroup, errors.New("no usable group for token multi-group routing")
@@ -167,7 +167,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		if channel == nil {
 			return nil, selectGroup, errors.New("no available channel in any token group for the model")
 		}
-	} else if param.SmartRouteEnabled && param.TokenGroup == "auto" {
+	} else if param.TokenGroup == "auto" {
 		if len(setting.GetAutoGroups()) == 0 {
 			return nil, selectGroup, errors.New("auto groups is not enabled")
 		}
