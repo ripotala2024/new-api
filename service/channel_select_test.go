@@ -36,11 +36,11 @@ func TestMultiGroupCandidates_EmptyFallback(t *testing.T) {
 	setUsableGroupsForTest(t, `{"default":"默认"}`)
 
 	// 令牌多分组全部越权 → 候选为空（路由分支应回退，不 panic）
-	got := buildTokenGroupCandidates([]string{"blocked1", "blocked2"}, "default")
+	got := buildTokenGroupCandidates([]string{"blocked1", "blocked2"}, "default", "")
 	assert.Empty(t, got)
 
 	// 空输入 → 候选为空
-	got2 := buildTokenGroupCandidates(nil, "default")
+	got2 := buildTokenGroupCandidates(nil, "default", "")
 	assert.Empty(t, got2)
 }
 
@@ -49,15 +49,15 @@ func TestBuildTokenGroupCandidates(t *testing.T) {
 	setUsableGroupsForTest(t, `{"vip":"VIP","cheap":"廉价","tier2":"二档"}`)
 
 	// 保序去重 + 交集；不含 defaultGroup 概念
-	got := buildTokenGroupCandidates([]string{"cheap", "vip", "cheap"}, "vip")
+	got := buildTokenGroupCandidates([]string{"cheap", "vip", "cheap"}, "vip", "")
 	require.Equal(t, []string{"cheap", "vip"}, got)
 
 	// 越权分组 "blocked" 被静默剔除
-	got2 := buildTokenGroupCandidates([]string{"blocked", "tier2"}, "vip")
+	got2 := buildTokenGroupCandidates([]string{"blocked", "tier2"}, "vip", "")
 	require.Equal(t, []string{"tier2"}, got2)
 
 	// 空输入 → 空候选
-	got3 := buildTokenGroupCandidates(nil, "vip")
+	got3 := buildTokenGroupCandidates(nil, "vip", "")
 	require.Empty(t, got3)
 }
 
