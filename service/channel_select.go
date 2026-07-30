@@ -163,6 +163,10 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			}
 			break
 		}
+		// for 循环走完仍无渠道:候选组全部无该模型可用渠道 → 报错,不回退默认分组(契约2)
+		if channel == nil {
+			return nil, selectGroup, errors.New("no available channel in any token group for the model")
+		}
 	} else if param.SmartRouteEnabled && param.TokenGroup == "auto" {
 		if len(setting.GetAutoGroups()) == 0 {
 			return nil, selectGroup, errors.New("auto groups is not enabled")

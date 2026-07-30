@@ -76,6 +76,26 @@ func TestRouting_SmartRouteOff_NoUsableGroup_Errors(t *testing.T) {
 	assert.Contains(t, err.Error(), "no usable group")
 }
 
+func TestRouting_SmartRouteOff_AllCandidatesNoChannel_Errors(t *testing.T) {
+	// 用户有权访问 vip/cheap，但内存缓存中没有任何 abilities/渠道数据，
+	// 所以 model.GetRandomSatisfiedChannel 对这两个分组都会返回 nil。
+	// 候选队列非空 + 全部分组均无该模型可用渠道 → 应报错，不回退默认分组（契约2）。
+	err := setting.UpdateUserUsableGroupsByJSONString(`{"vip":"VIP","cheap":"廉价"}`)
+	require.NoError(t, err)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "vip")
+	param := &RetryParam{
+		Ctx: c, TokenGroup: "vip", ModelName: "no-such-model", Retry: common.GetPointer(0),
+		SmartRouteEnabled: false, TokenGroups: []string{"vip", "cheap"},
+	}
+	channel, selectGroup, err := CacheGetRandomSatisfiedChannel(param)
+	require.Error(t, err)
+	assert.Nil(t, channel)
+	assert.Contains(t, err.Error(), "no available channel in any token group")
+	_ = selectGroup
+}
+
 func TestRouting_SmartRouteOn_IgnoresTokenGroups(t *testing.T) {
 	err := setting.UpdateUserUsableGroupsByJSONString(`{"vip":"VIP"}`)
 	require.NoError(t, err)
