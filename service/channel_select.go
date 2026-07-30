@@ -22,9 +22,11 @@ type RetryParam struct {
 	// avoid re-selecting a just-failed channel. Request-scoped and independent
 	// of group switching (auto group). nil is treated as empty.
 	UsedChannelIds map[int]bool
-	// TokenGroups 是令牌绑定的有序可用分组（不含默认分组）。非空时启用多分组路由。
+	// TokenGroups 是令牌绑定的有序可用分组（不含默认分组）。SmartRouteEnabled=false 且非空时启用手动多分组路由。
 	// Request-scoped；独立于全局 auto 分组。
 	TokenGroups []string
+	// SmartRouteEnabled 智能路由开关：true=系统自动路由(auto)，忽略 TokenGroups；false=手动多分组/单组。
+	SmartRouteEnabled bool
 }
 
 // MarkChannelUsed records a channel id as already tried in this request.
@@ -122,14 +124,13 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	selectGroup := param.TokenGroup
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
 
-	if len(param.TokenGroups) > 0 {
+	if !param.SmartRouteEnabled && len(param.TokenGroups) > 0 {
 		candidates := buildTokenGroupCandidates(param.TokenGroups, userGroup)
 		if len(candidates) == 0 {
 			return nil, selectGroup, errors.New("no usable group for token multi-group routing")
 		}
 
 		startGroupIndex := 0
-		crossGroupRetry := common.GetContextKeyBool(param.Ctx, constant.ContextKeyTokenCrossGroupRetry)
 		if lastGroupIndex, exists := common.GetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex); exists {
 			if idx, ok := lastGroupIndex.(int); ok {
 				startGroupIndex = idx
@@ -144,15 +145,16 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			}
 			channel, _ = model.GetRandomSatisfiedChannel(group, param.ModelName, priorityRetry, param.RequestPath, param.UsedChannelIds)
 			if channel == nil {
-				// 当前分组无该模型可用渠道 → 跳到下一组，组内重试归零（策略甲）
+				// 当前分组无该模型可用渠道 → 跳到下一组，组内重试归零
 				common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i+1)
 				param.SetRetry(0)
 				continue
 			}
 			common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroup, group)
 			selectGroup = group
-			if crossGroupRetry && priorityRetry >= common.RetryTimes {
-				// 组内重试耗尽 → 本次仍用当前组，下次重试切下一组（策略甲：切组归零）
+			// 跨组降级是手动多分组的固有行为，不依赖 crossGroupRetry 开关：
+			// 组内优先级层耗尽 → 本次仍用当前组，下次重试切下一组（切组归零）。
+			if priorityRetry >= common.RetryTimes {
 				common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i+1)
 				param.SetRetry(0)
 				param.ResetRetryNextTry()
@@ -161,7 +163,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			}
 			break
 		}
-	} else if param.TokenGroup == "auto" {
+	} else if param.SmartRouteEnabled && param.TokenGroup == "auto" {
 		if len(setting.GetAutoGroups()) == 0 {
 			return nil, selectGroup, errors.New("auto groups is not enabled")
 		}
