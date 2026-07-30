@@ -29,6 +29,7 @@ type Token struct {
 	Group              string  `json:"group" gorm:"default:''"`
 	CrossGroupRetry    bool    `json:"cross_group_retry"`       // 跨分组重试，仅auto分组有效
 	Groups             string  `json:"groups" gorm:"type:text"` // 有序可用分组 JSON 数组，不含默认 Group；空=未启用多分组
+	SmartRouteEnabled  bool    `json:"smart_route_enabled"`     // 智能路由开关：true=系统自动路由(auto)；false=按Groups手动优先级/单组
 	DeptId             int     `json:"dept_id" gorm:"type:int;default:0;index"`
 	DeptName           string  `json:"dept_name" gorm:"-"`
 	Username           string  `json:"username" gorm:"-"`
@@ -324,7 +325,7 @@ func (token *Token) Update() (err error) {
 	}()
 	err = DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
 		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "groups", "dept_id", "remark",
-		"rpm_limit", "channel_route_enabled", "channel_route_id").Updates(token).Error
+		"rpm_limit", "channel_route_enabled", "channel_route_id", "smart_route_enabled").Updates(token).Error
 	return err
 }
 
