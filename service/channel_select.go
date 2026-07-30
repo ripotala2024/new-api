@@ -22,10 +22,11 @@ type RetryParam struct {
 	// avoid re-selecting a just-failed channel. Request-scoped and independent
 	// of group switching (auto group). nil is treated as empty.
 	UsedChannelIds map[int]bool
-	// TokenGroups 是令牌绑定的有序可用分组（不含默认分组）。SmartRouteEnabled=false 且非空时启用手动多分组路由。
+	// TokenGroups 是令牌绑定的有序可用分组（不含默认分组）。TokenGroup!="auto" 且非空时启用手动多分组路由。
 	// Request-scoped；独立于全局 auto 分组。
 	TokenGroups []string
-	// SmartRouteEnabled 智能路由开关：true=系统自动路由(auto)，忽略 TokenGroups；false=手动多分组/单组。
+	// SmartRouteEnabled 智能路由开关，仅用于持久化与前端 UI 状态回显。
+	// 后端路由判定不依赖此字段：是否走系统自动路由由 TokenGroup=="auto" 决定（前端开关联动写 Group=auto）。
 	SmartRouteEnabled bool
 }
 
