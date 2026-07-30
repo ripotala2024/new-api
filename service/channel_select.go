@@ -125,7 +125,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	selectGroup := param.TokenGroup
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
 
-	if param.TokenGroup != "auto" && len(param.TokenGroups) > 1 {
+	if param.TokenGroup != "auto" && len(param.TokenGroups) > 0 {
 		userTag := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserTag)
 		candidates := buildTokenGroupCandidates(param.TokenGroups, userGroup, userTag)
 		if len(candidates) == 0 {
