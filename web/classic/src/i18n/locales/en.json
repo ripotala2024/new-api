@@ -4027,6 +4027,18 @@
     "错误时间分布": "Error Time Distribution",
     "时间跨度": "Time Span",
     "请求 ID": "Request ID",
-    "错误条数较多，仅显示最早的前 500 条": "Too many errors, showing only the first 500"
+    "错误条数较多，仅显示最早的前 500 条": "Too many errors, showing only the first 500",
+    "Available Groups": "Available Groups",
+    "Smart Routing": "Smart Routing",
+    "Smart routing off — requests will be routed by the manually selected groups below.": "Smart routing off — requests will be routed by the manually selected groups below.",
+    "Smart routing on — the system decides channel ordering automatically.": "Smart routing on — the system decides channel ordering automatically.",
+    "Group priority selection": "Group priority selection",
+    "Selected {{count}} groups": "Selected {{count}} groups",
+    "Order = group priority; smart routing decides channel ordering; the account default group is used when none selected.": "Order = group priority; smart routing decides channel ordering; the account default group is used when none selected.",
+    "Current priority order": "Current priority order",
+    "Drag to reorder": "Drag to reorder",
+    "Priority {{n}}": "Priority {{n}}",
+    "Binding too many groups amplifies retry latency": "Binding too many groups amplifies retry latency",
+    "Saved available groups": "Saved available groups"
   }
 }
