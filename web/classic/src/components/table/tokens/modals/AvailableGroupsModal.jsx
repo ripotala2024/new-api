@@ -1,0 +1,223 @@
+/*
+Copyright (C) 2025 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+
+import React, { useEffect, useState } from 'react';
+import {
+  Modal,
+  Switch,
+  Select,
+  Tag,
+  Space,
+  Typography,
+  Banner,
+  Toast,
+} from '@douyinfe/semi-ui';
+import { useTranslation } from 'react-i18next';
+import { API, showError, renderGroupOption } from '../../../../helpers';
+
+const { Text } = Typography;
+
+const parseGroups = (raw) => {
+  if (!raw) return [];
+  try {
+    const v = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(v) ? v.filter((g) => typeof g === 'string' && g) : [];
+  } catch (_) {
+    return [];
+  }
+};
+
+const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
+  const { t } = useTranslation();
+  const [groupOptions, setGroupOptions] = useState([]);
+  const [smartRoute, setSmartRoute] = useState(false);
+  const [ordered, setOrdered] = useState([]);
+  const [dragIndex, setDragIndex] = useState(null);
+  const [saving, setSaving] = useState(false);
+
+  const ratioOf = (g) => {
+    const found = groupOptions.find((o) => o.value === g);
+    return found ? found.ratio : undefined;
+  };
+  const descOf = (g) => {
+    const found = groupOptions.find((o) => o.value === g);
+    return found ? found.label : g;
+  };
+
+  const loadGroups = async () => {
+    const res = await API.get('/api/user/self/groups');
+    const { success, message, data } = res.data;
+    if (!success) {
+      showError(t(message));
+      return;
+    }
+    const opts = Object.entries(data).map(([group, info]) => ({
+      label: info.desc,
+      value: group,
+      ratio: info.ratio,
+      displayName: info.display_name || '',
+    }));
+    setGroupOptions(opts);
+  };
+
+  useEffect(() => {
+    if (!visible || !token) return;
+    loadGroups();
+    setSmartRoute(!!token.smart_route_enabled);
+    const parsed = parseGroups(token.groups);
+    // 空 groups → 用令牌默认分组带入（令牌分组默认显示在列表里）
+    setOrdered(parsed.length > 0 ? parsed : token.group ? [token.group] : []);
+  }, [visible, token]);
+
+  const addGroup = (vals) => {
+    // vals 来自多选；保持已有顺序，追加新选，去重
+    const next = [];
+    const seen = new Set();
+    [...ordered, ...vals].forEach((g) => {
+      if (g && !seen.has(g)) {
+        seen.add(g);
+        if (vals.includes(g)) next.push(g);
+      }
+    });
+    setOrdered(next);
+  };
+
+  const removeGroup = (g) => setOrdered((prev) => prev.filter((x) => x !== g));
+
+  const onDrop = (targetIdx) => {
+    if (dragIndex === null || dragIndex === targetIdx) return;
+    setOrdered((prev) => {
+      const arr = [...prev];
+      const [moved] = arr.splice(dragIndex, 1);
+      arr.splice(targetIdx, 0, moved);
+      return arr;
+    });
+    setDragIndex(null);
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const payload = {
+        ...token,
+        smart_route_enabled: smartRoute,
+        groups: JSON.stringify(smartRoute ? [] : ordered),
+      };
+      const res = await API.put('/api/token/', payload);
+      if (res.data.success) {
+        Toast.success(t('Saved available groups'));
+        onSaved && onSaved();
+        onClose && onClose();
+      } else {
+        showError(t(res.data.message));
+      }
+    } catch (e) {
+      showError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      title={t('Available Groups')}
+      visible={visible}
+      onCancel={onClose}
+      onOk={handleSave}
+      confirmLoading={saving}
+      width={560}
+    >
+      <Space vertical align='start' style={{ width: '100%' }} spacing='medium'>
+        <Space>
+          <Switch checked={smartRoute} onChange={setSmartRoute} />
+          <Text strong>{t('Smart Routing')}</Text>
+        </Space>
+        <Banner
+          type={smartRoute ? 'info' : 'warning'}
+          description={
+            smartRoute
+              ? t('Smart routing on — the system decides channel ordering automatically.')
+              : t('Smart routing off — requests will be routed by the manually selected groups below.')
+          }
+          closeIcon={null}
+        />
+
+        {!smartRoute && (
+          <>
+            <div style={{ width: '100%' }}>
+              <Text strong>{t('Group priority selection')}</Text>
+              <Text type='tertiary' style={{ marginLeft: 8 }}>
+                {t('Selected {{count}} groups', { count: ordered.length })}
+              </Text>
+              <Select
+                multiple
+                value={ordered}
+                optionList={groupOptions}
+                renderOptionItem={renderGroupOption}
+                onChange={addGroup}
+                style={{ width: '100%', marginTop: 8 }}
+                showClear
+              />
+            </div>
+
+            <Text type='tertiary' size='small'>
+              {t('Order = group priority; smart routing decides channel ordering; the account default group is used when none selected.')}
+            </Text>
+            <Text type='warning' size='small'>
+              {t('Binding too many groups amplifies retry latency')}
+            </Text>
+
+            <div style={{ width: '100%' }}>
+              <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                <Text strong>{t('Current priority order')}</Text>
+                <Text type='tertiary' size='small'>{t('Drag to reorder')}</Text>
+              </Space>
+              {ordered.map((g, idx) => (
+                <div
+                  key={g}
+                  draggable
+                  onDragStart={() => setDragIndex(idx)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => onDrop(idx)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 12,
+                    padding: '8px 12px',
+                    marginTop: 8,
+                    border: '1px solid var(--semi-color-border)',
+                    borderRadius: 8,
+                    cursor: 'grab',
+                  }}
+                >
+                  <Tag color='blue'>{t('Priority {{n}}', { n: idx + 1 })}</Tag>
+                  <Text strong>{descOf(g)}</Text>
+                  <span style={{ marginLeft: 'auto' }}>
+                    {ratioOf(g) != null && <Tag>{ratioOf(g)}x</Tag>}
+                  </span>
+                  <Text
+                    link
+                    onClick={() => removeGroup(g)}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    ✕
+                  </Text>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </Space>
+    </Modal>
+  );
+};
+
+export default AvailableGroupsModal;
