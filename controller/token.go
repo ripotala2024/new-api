@@ -672,8 +672,7 @@ func UpdateTokenAdmin(c *gin.Context) {
 				return
 			}
 		}
-		var userGroup string
-		userGroup = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+		userGroup, _ := model.GetUserGroup(cleanToken.UserId, false)
 		userTag, _ := model.GetUserTag(cleanToken.UserId)
 		if bad, ok := validateTokenGroups(token.GetGroupsList(), userGroup, userTag); !ok {
 			common.ApiError(c, fmt.Errorf("无权将令牌分配到分组 %s", bad))
