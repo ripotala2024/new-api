@@ -12,9 +12,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// setUsableGroupsForTest 覆写全局可用分组,并在测试结束时恢复原状态,避免污染其他测试。
+func setUsableGroupsForTest(t *testing.T, jsonStr string) {
+	t.Helper()
+	original := setting.UserUsableGroups2JSONString()
+	t.Cleanup(func() {
+		_ = setting.UpdateUserUsableGroupsByJSONString(original)
+	})
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(jsonStr))
+}
+
 func TestMultiGroupCandidates_EmptyFallback(t *testing.T) {
-	err := setting.UpdateUserUsableGroupsByJSONString(`{"default":"默认"}`)
-	require.NoError(t, err)
+	setUsableGroupsForTest(t, `{"default":"默认"}`)
 
 	// 令牌多分组全部越权 → 候选为空（路由分支应回退，不 panic）
 	got := buildTokenGroupCandidates([]string{"blocked1", "blocked2"}, "default")
@@ -27,9 +36,7 @@ func TestMultiGroupCandidates_EmptyFallback(t *testing.T) {
 
 func TestBuildTokenGroupCandidates(t *testing.T) {
 	// 显式初始化：用户可用分组 = vip, cheap, tier2（不含 blocked）
-	err := setting.UpdateUserUsableGroupsByJSONString(
-		`{"vip":"VIP","cheap":"廉价","tier2":"二档"}`)
-	require.NoError(t, err)
+	setUsableGroupsForTest(t, `{"vip":"VIP","cheap":"廉价","tier2":"二档"}`)
 
 	// 保序去重 + 交集；不含 defaultGroup 概念
 	got := buildTokenGroupCandidates([]string{"cheap", "vip", "cheap"}, "vip")
@@ -45,8 +52,7 @@ func TestBuildTokenGroupCandidates(t *testing.T) {
 }
 
 func TestRouting_SmartRouteOff_EmptyGroups_FallbackSingle(t *testing.T) {
-	err := setting.UpdateUserUsableGroupsByJSONString(`{"vip":"VIP"}`)
-	require.NoError(t, err)
+	setUsableGroupsForTest(t, `{"vip":"VIP"}`)
 
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	common.SetContextKey(c, constant.ContextKeyUserGroup, "vip")
@@ -62,8 +68,7 @@ func TestRouting_SmartRouteOff_EmptyGroups_FallbackSingle(t *testing.T) {
 }
 
 func TestRouting_SmartRouteOff_NoUsableGroup_Errors(t *testing.T) {
-	err := setting.UpdateUserUsableGroupsByJSONString(`{"vip":"VIP"}`)
-	require.NoError(t, err)
+	setUsableGroupsForTest(t, `{"vip":"VIP"}`)
 
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	common.SetContextKey(c, constant.ContextKeyUserGroup, "vip")
@@ -71,7 +76,7 @@ func TestRouting_SmartRouteOff_NoUsableGroup_Errors(t *testing.T) {
 		Ctx: c, TokenGroup: "vip", ModelName: "x", Retry: common.GetPointer(0),
 		SmartRouteEnabled: false, TokenGroups: []string{"blocked1", "blocked2"},
 	}
-	_, _, err = CacheGetRandomSatisfiedChannel(param)
+	_, _, err := CacheGetRandomSatisfiedChannel(param)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no usable group")
 }
@@ -80,8 +85,7 @@ func TestRouting_SmartRouteOff_AllCandidatesNoChannel_Errors(t *testing.T) {
 	// 用户有权访问 vip/cheap，但内存缓存中没有任何 abilities/渠道数据，
 	// 所以 model.GetRandomSatisfiedChannel 对这两个分组都会返回 nil。
 	// 候选队列非空 + 全部分组均无该模型可用渠道 → 应报错，不回退默认分组（契约2）。
-	err := setting.UpdateUserUsableGroupsByJSONString(`{"vip":"VIP","cheap":"廉价"}`)
-	require.NoError(t, err)
+	setUsableGroupsForTest(t, `{"vip":"VIP","cheap":"廉价"}`)
 
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	common.SetContextKey(c, constant.ContextKeyUserGroup, "vip")
@@ -97,8 +101,7 @@ func TestRouting_SmartRouteOff_AllCandidatesNoChannel_Errors(t *testing.T) {
 }
 
 func TestRouting_SmartRouteOn_IgnoresTokenGroups(t *testing.T) {
-	err := setting.UpdateUserUsableGroupsByJSONString(`{"vip":"VIP"}`)
-	require.NoError(t, err)
+	setUsableGroupsForTest(t, `{"vip":"VIP"}`)
 
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	common.SetContextKey(c, constant.ContextKeyUserGroup, "vip")
