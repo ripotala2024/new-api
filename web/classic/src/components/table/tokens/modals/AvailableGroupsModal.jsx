@@ -39,6 +39,7 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
   const { t } = useTranslation();
   const [groupOptions, setGroupOptions] = useState([]);
   const [smartRoute, setSmartRoute] = useState(false);
+  const [baseGroup, setBaseGroup] = useState('');
   const [ordered, setOrdered] = useState([]);
   const [dragIndex, setDragIndex] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -71,10 +72,13 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
   useEffect(() => {
     if (!visible || !token) return;
     loadGroups();
-    setSmartRoute(!!token.smart_route_enabled);
+    // 开关语义锚定 token.group==='auto'：令牌当前就在自动路由分组，开关显示为开
+    const isAuto = token.group === 'auto';
+    setSmartRoute(isAuto);
+    setBaseGroup(isAuto ? '' : token.group || '');
     const parsed = parseGroups(token.groups);
     // 空 groups → 用令牌默认分组带入（令牌分组默认显示在列表里）
-    setOrdered(parsed.length > 0 ? parsed : token.group ? [token.group] : []);
+    setOrdered(parsed.length > 0 ? parsed : token.group && !isAuto ? [token.group] : []);
   }, [visible, token?.id]);
 
   const addGroup = (vals) => {
@@ -108,6 +112,7 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
     try {
       const payload = {
         ...token,
+        group: smartRoute ? 'auto' : baseGroup,
         smart_route_enabled: smartRoute,
         groups: JSON.stringify(smartRoute ? [] : ordered),
       };
