@@ -192,14 +192,16 @@ func (j *PollJob) alertFailure(ctx context.Context, t datasourcestore.UpstreamTa
 	if !ok {
 		return
 	}
+	// 告警外发到钉钉群，用别名脱敏（设了别名就不露真实供应商）；本地日志仍记真实名便于排障。
+	shown := displayName(t)
 	var md string
 	switch alertType {
 	case alertTypeCaptcha:
-		md = alert.CaptchaMarkdown(t.Name, captchaErr.SiteURL, seq)
+		md = alert.CaptchaMarkdown(shown, captchaErr.SiteURL, seq)
 	case alertTypeAuthExpired:
-		md = alert.AuthExpiredMarkdown(t.Name, authErr.SiteURL, seq)
+		md = alert.AuthExpiredMarkdown(shown, authErr.SiteURL, seq)
 	default:
-		md = alert.QueryFailedMarkdown(t.Name, qErr.Error(), seq)
+		md = alert.QueryFailedMarkdown(shown, qErr.Error(), seq)
 	}
 	if err := j.notify.Send(ctx, md); err != nil && j.logger != nil {
 		j.logger.Warn("alert send failed", "target", t.Name, "type", alertType, "err", err)
@@ -222,7 +224,7 @@ func (j *PollJob) alertBalance(ctx context.Context, t datasourcestore.UpstreamTa
 	if !ok {
 		return
 	}
-	if err := j.notify.Send(ctx, alert.BalanceMarkdown(t.Name, bal, t.Threshold, seq)); err != nil && j.logger != nil {
+	if err := j.notify.Send(ctx, alert.BalanceMarkdown(displayName(t), bal, t.Threshold, seq)); err != nil && j.logger != nil {
 		j.logger.Warn("upstream alert send failed", "target", t.Name, "err", err)
 	}
 }

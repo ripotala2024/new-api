@@ -137,6 +137,9 @@ func Migrations() []string {
 		// RPA 站点专用：自定义登录页 URL 正则模式（如 "^https://example\\.com/auth/"）。
 		// 留空走通用规则；非空时 openRPATab 优先匹配此模式判定登录页。
 		`ALTER TABLE ds_upstream_targets ADD COLUMN login_url_pattern TEXT NOT NULL DEFAULT ''`,
+		// 渠道别名：非空时余额监控页只显示别名，遮蔽真实供应商身份（告警文案同样用别名）。
+		// 空串=未设置，监控页回退显示真实 name。登记页始终显示真实 name + 别名副标。
+		`ALTER TABLE ds_upstream_targets ADD COLUMN alias TEXT NOT NULL DEFAULT ''`,
 		`CREATE TABLE IF NOT EXISTS ds_upstream_daily_consume (
 			target_id  INTEGER NOT NULL,
 			date       TEXT    NOT NULL,
