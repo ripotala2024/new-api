@@ -12,10 +12,12 @@ import (
 // ImportRow 是导入的一行（对齐 ds_upstream_targets 列）。
 // 不含 SK：SK 属敏感字段，导入/导出均不涉及，统一在编辑页手动维护。
 type ImportRow struct {
-	Name        string  `json:"name"`
-	BaseURL     string  `json:"base_url"`
-	SiteType    string  `json:"site_type"`    // 站点类型，可从导出文件回读
-	RPACurrency string  `json:"rpa_currency"` // RPA 站点币种，可从导出文件回读
+	Name        string `json:"name"`
+	BaseURL     string `json:"base_url"`
+	SiteType    string `json:"site_type"`    // 站点类型，可从导出文件回读
+	RPACurrency string `json:"rpa_currency"` // RPA 站点币种，可从导出文件回读
+	// Alias 渠道别名：表头无「渠道别名」列 → nil（保留原别名）；有该列 → 取值（空串=清除别名）。
+	Alias       *string `json:"alias"`
 	Threshold   float64 `json:"threshold"`
 	Enabled     bool    `json:"enabled"`
 	UserID      int64   `json:"user_id"`
@@ -32,7 +34,10 @@ type Preview struct {
 }
 
 // importHeader 是模板列头（也是导入必需列的子集）。不含 SK。
-var importHeader = []string{"站点名称", "接口地址", "预警阈值", "启用", "用户ID", "联系方式", "联系人", "开票方式"}
+var importHeader = []string{"站点名称", "渠道别名", "接口地址", "预警阈值", "启用", "用户ID", "联系方式", "联系人", "开票方式"}
+
+// aliasColumn 是导入表头中渠道别名列的列名（存在与否决定别名是否参与更新）。
+const aliasColumn = "渠道别名"
 
 // importRequiredCols 是导入必须出现的列名（其余列如「余额」「状态」等只读列会被忽略）。
 // 这样导出的业务快照 xlsx 可直接回导——按列名取值，多余列不影响。
@@ -134,9 +139,15 @@ func parseRecords(recs [][]string, colIdx map[string]int) ([]ImportRow, []string
 			errs = append(errs, fmt.Sprintf("第 %d 行用户ID不合法（须 ≥ 0）", i+2))
 			continue
 		}
+		// 别名只在表头确实带该列时参与更新，避免老模板（无此列）回导时把已设别名清空。
+		var alias *string
+		if _, hasAlias := colIdx[aliasColumn]; hasAlias {
+			a := cellAt(rec, colIdx, aliasColumn)
+			alias = &a
+		}
 		rows = append(rows, ImportRow{
 			Name: name, BaseURL: baseURL, SiteType: siteType, RPACurrency: currency,
-			Threshold: th, Enabled: en,
+			Threshold: th, Enabled: en, Alias: alias,
 			UserID: uid, ContactType: cellAt(rec, colIdx, "联系方式"),
 			Contact: cellAt(rec, colIdx, "联系人"), InvoiceType: cellAt(rec, colIdx, "开票方式"),
 		})
@@ -180,8 +191,7 @@ func diffPreview(rows []ImportRow, existing map[string]bool) Preview {
 	return p
 }
 
-
-var importExample = []string{"示例站", "https://example.com/", "50", "TRUE", "1", "微信", "wxid_xxx", "在线"}
+var importExample = []string{"示例站", "渠道A", "https://example.com/", "50", "TRUE", "1", "微信", "wxid_xxx", "在线"}
 
 // importTemplateXLSX 返回模板 xlsx（表头+示例行）。
 func importTemplateXLSX() ([]byte, error) {
