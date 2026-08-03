@@ -271,6 +271,41 @@ func (j *PollJob) queryBalance(ctx context.Context, t datasourcestore.UpstreamTa
 	return RPASnapshot{Balance: bal}, nil
 }
 
+// queryBalanceWithRetry RPA 类型站点查询包装，失败时自动重试最多 maxRetries 次。
+// 所有尝试均失败后返回最后一次错误。每次重试记录 warn 日志。
+func (j *PollJob) queryBalanceWithRetry(ctx context.Context, t datasourcestore.UpstreamTarget, maxRetries int) (RPASnapshot, error) {
+	if t.SiteType != "rpa" {
+		// 非 RPA 类型走原逻辑，不重试
+		return j.queryBalance(ctx, t)
+	}
+
+	// RPA 类型：重试逻辑
+	var lastErr error
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		snap, err := j.queryBalance(ctx, t)
+		if err == nil {
+			if attempt > 1 && j.logger != nil {
+				j.logger.Info("rpa query succeeded after retry", "target", t.Name, "attempt", attempt)
+			}
+			return snap, nil
+		}
+		lastErr = err
+		if j.logger != nil {
+			j.logger.Warn("rpa query failed, will retry", "target", t.Name, "attempt", attempt, "max", maxRetries, "err", err)
+		}
+		// 最后一次失败不等待
+		if attempt < maxRetries {
+			// 简单固定间隔 500ms，避免瞬时重试打满上游
+			select {
+			case <-ctx.Done():
+				return RPASnapshot{}, ctx.Err()
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+	}
+	return RPASnapshot{}, lastErr
+}
+
 // matchesLoginURL 判断当前 URL 是否匹配登录页模式（简单子串匹配，可扩展为正则）。
 func matchesLoginURL(currentURL, pattern string) bool {
 	return strings.Contains(currentURL, pattern)
