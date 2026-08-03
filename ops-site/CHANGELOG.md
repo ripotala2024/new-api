@@ -2,6 +2,15 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
+## [Unreleased] — RPA 余额采集失败重试
+
+### Changed
+- **RPA 类型渠道余额采集失败时自动重试最多 3 次**（`pollTarget` → 新增 `queryBalanceWithRetry`）：网络抖动导致的瞬时失败先重试（首次 + 最多 2 次，间隔 500ms），三次仍失败才写 `ok=false` history 并走既有钉钉告警 + 收敛逻辑。解决 RPA 站点余额刷新"报错频繁但易自愈"的体验问题，减少无谓告警。
+  - **仅作用于 RPA 类型**（`SiteType == "rpa"`）：HTTP API 类型站点保持首次失败即返回的原逻辑，不重试。
+  - **重试对上层完全透明**：`pollTarget` 的成功/失败语义、history 写入、告警分流（验证码 / 鉴权失效 / 通用失败）均不变；auth-expired、验证码等错误在重试耗尽后仍按原类型触发对应保护告警。
+  - **ctx 取消即中止**：重试等待期间响应 `ctx.Done()`，不阻塞外壳 job 调度。
+  - 每次重试记 warn 日志（含 attempt/max/err），重试后成功记 info 日志，便于排障区分"一次成功"与"重试后自愈"。
+
 ## [Unreleased] — 渠道别名与余额监控页脱敏
 
 ### Added
