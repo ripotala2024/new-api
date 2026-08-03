@@ -85,6 +85,66 @@ func QueryBalance(ctx context.Context, baseURL, sk string, userID int64) (float6
 	return float64(rawQuota) / quotaPerUnit, nil
 }
 
+const (
+	kimiBalanceEndpoint = "https://api.moonshot.cn/v1/users/me/balance"
+	maxKimiBalance      = 10000000.0 // 1000万元人民币上限，防异常数据
+)
+
+// QueryBalanceKimi 查询 Kimi 官方 API 余额（返回人民币原值）。
+// API: GET https://api.moonshot.cn/v1/users/me/balance
+// Auth: Authorization: Bearer {sk}
+// Response: {"code":0,"data":{"available_balance":49.58},"status":true}
+// baseURL 参数保留（兼容接口契约），实际忽略（Kimi 固定用官方域名）。
+// 返回值单位：人民币（RMB），不转换为美元。
+func QueryBalanceKimi(ctx context.Context, baseURL, sk string, userID int64) (float64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, kimiBalanceEndpoint, nil)
+	if err != nil {
+		return 0, fmt.Errorf("create request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+sk)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		return 0, fmt.Errorf("auth failed: status %d", resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("upstream status %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodySize))
+	if err != nil {
+		return 0, fmt.Errorf("read body: %w", err)
+	}
+
+	var kimiResp struct {
+		Code   int  `json:"code"`
+		Status bool `json:"status"`
+		Data   struct {
+			AvailableBalance float64 `json:"available_balance"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &kimiResp); err != nil {
+		return 0, fmt.Errorf("parse response: %w", err)
+	}
+
+	if kimiResp.Code != 0 || !kimiResp.Status {
+		return 0, fmt.Errorf("upstream returned code=%d status=%v", kimiResp.Code, kimiResp.Status)
+	}
+
+	balance := kimiResp.Data.AvailableBalance
+	// 防异常数据：按 1000万元人民币上限
+	if math.Abs(balance) > maxKimiBalance {
+		return 0, fmt.Errorf("invalid balance: %.2f RMB exceeds max", balance)
+	}
+
+	return balance, nil
+}
+
 // PollJob 5min 采集：遍历 enabled target → 查余额 → 写 history → 状态边沿触发告警。
 // 迁自 balance.PollJob，store 调用改用 datasourcestore.Store 的 Upstream* 方法。
 type PollJob struct {
