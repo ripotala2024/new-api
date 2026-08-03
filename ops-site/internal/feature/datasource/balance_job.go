@@ -85,9 +85,12 @@ func QueryBalance(ctx context.Context, baseURL, sk string, userID int64) (float6
 	return float64(rawQuota) / quotaPerUnit, nil
 }
 
-const (
+var (
 	kimiBalanceEndpoint = "https://api.moonshot.cn/v1/users/me/balance"
-	maxKimiBalance      = 10000000.0 // 1000万元人民币上限，防异常数据
+)
+
+const (
+	maxKimiBalance = 10000000.0 // 1000万元人民币上限，防异常数据
 )
 
 // QueryBalanceKimi 查询 Kimi 官方 API 余额（返回人民币原值）。
