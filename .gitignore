@@ -161,3 +161,6 @@ openspec/schemas/
 
 # 本地用户数据备份目录
 .bak_users_*/
+
+# aib 会话状态（各层级工作区本地产物，勿入库）
+.aib-session-state/
