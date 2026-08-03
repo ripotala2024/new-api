@@ -518,7 +518,8 @@ func (h *upstreamHandler) TestCDP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// testConnQuery 按站点类型分流测试连接：rpa 走 CDP（baseURL=余额页、sk=适配器名），其余走 HTTP。
+// testConnQuery 按站点类型分流测试连接：rpa 走 CDP（baseURL=余额页、sk=适配器名），
+// kimi 走官方 API（baseURL 忽略），其余走 HTTP。分流规则须与 PollJob.queryBalance 保持一致。
 func (h *upstreamHandler) testConnQuery(ctx context.Context, siteType, baseURL, sk string, userID int64, loginURLPattern string) (float64, error) {
 	if siteType == "rpa" {
 		if h.rpaFn == nil {
@@ -529,6 +530,9 @@ func (h *upstreamHandler) testConnQuery(ctx context.Context, siteType, baseURL, 
 			return 0, err
 		}
 		return snap.Balance, nil
+	}
+	if siteType == "kimi" {
+		return QueryBalanceKimi(ctx, baseURL, sk, userID)
 	}
 	return h.queryFn(ctx, baseURL, sk, userID)
 }
