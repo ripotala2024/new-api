@@ -397,3 +397,88 @@ func TestQueryBalanceWithRetry_NonRPANoRetry(t *testing.T) {
 	require.Equal(t, 1, callCount, "非 RPA 类型首次失败即返回，不重试")
 }
 
+// TestQueryBalanceKimi_Success 验证 Kimi API 成功查询（返回 RMB 原值）。
+func TestQueryBalanceKimi_Success(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodGet, r.Method)
+		require.Equal(t, "/v1/users/me/balance", r.URL.Path)
+		auth := r.Header.Get("Authorization")
+		require.Equal(t, "Bearer test-kimi-key", auth)
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0,"status":true,"data":{"available_balance":360.5,"voucher_balance":100.0,"cash_balance":260.5}}`))
+	}))
+	defer srv.Close()
+
+	// 临时替换 kimiBalanceEndpoint 为测试服务器
+	oldEndpoint := kimiBalanceEndpoint
+	kimiBalanceEndpoint = srv.URL + "/v1/users/me/balance"
+	defer func() { kimiBalanceEndpoint = oldEndpoint }()
+
+	ctx := context.Background()
+	balance, err := QueryBalanceKimi(ctx, "ignored-base-url", "test-kimi-key", 0)
+
+	require.NoError(t, err)
+	assert.InDelta(t, 360.5, balance, 0.01) // 返回 RMB 原值，不转换
+}
+
+// TestQueryBalanceKimi_AuthFailed 验证认证失败（401）正确报错。
+func TestQueryBalanceKimi_AuthFailed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"Invalid API key","type":"invalid_request_error"}}`))
+	}))
+	defer srv.Close()
+
+	oldEndpoint := kimiBalanceEndpoint
+	kimiBalanceEndpoint = srv.URL + "/v1/users/me/balance"
+	defer func() { kimiBalanceEndpoint = oldEndpoint }()
+
+	ctx := context.Background()
+	_, err := QueryBalanceKimi(ctx, "", "invalid-key", 0)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "auth failed")
+}
+
+// TestQueryBalanceKimi_InvalidResponse 验证业务错误（code ≠ 0）正确报错。
+func TestQueryBalanceKimi_InvalidResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":1001,"status":false,"data":{}}`))
+	}))
+	defer srv.Close()
+
+	oldEndpoint := kimiBalanceEndpoint
+	kimiBalanceEndpoint = srv.URL + "/v1/users/me/balance"
+	defer func() { kimiBalanceEndpoint = oldEndpoint }()
+
+	ctx := context.Background()
+	_, err := QueryBalanceKimi(ctx, "", "test-key", 0)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "code=1001")
+}
+
+// TestQueryBalanceKimi_ExceedsMaxBalance 验证余额超限拒绝（防异常数据）。
+func TestQueryBalanceKimi_ExceedsMaxBalance(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0,"status":true,"data":{"available_balance":20000000.0}}`))
+	}))
+	defer srv.Close()
+
+	oldEndpoint := kimiBalanceEndpoint
+	kimiBalanceEndpoint = srv.URL + "/v1/users/me/balance"
+	defer func() { kimiBalanceEndpoint = oldEndpoint }()
+
+	ctx := context.Background()
+	_, err := QueryBalanceKimi(ctx, "", "test-key", 0)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds max")
+}
+
