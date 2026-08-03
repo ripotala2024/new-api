@@ -327,6 +327,17 @@ func (j *PollJob) queryBalance(ctx context.Context, t datasourcestore.UpstreamTa
 		}
 		return snap, nil
 	}
+
+	// Kimi 官方 API 分支
+	if t.SiteType == "kimi" {
+		bal, err := QueryBalanceKimi(ctx, t.BaseURL, t.SK, t.UserID)
+		if err != nil {
+			return RPASnapshot{}, err
+		}
+		return RPASnapshot{Balance: bal}, nil
+	}
+
+	// 默认：new-api / sub2api 等其他类型
 	bal, err := j.queryFn(ctx, t.BaseURL, t.SK, t.UserID)
 	if err != nil {
 		return RPASnapshot{}, err

@@ -482,3 +482,82 @@ func TestQueryBalanceKimi_ExceedsMaxBalance(t *testing.T) {
 	assert.Contains(t, err.Error(), "exceeds max")
 }
 
+// TestPollJob_QueryBalanceRoutesKimi 验证 queryBalance 按 site_type=kimi 路由到 QueryBalanceKimi，
+// 不落到默认 queryFn（默认 queryFn 被打桩为报错，被调用即测试失败）。
+func TestPollJob_QueryBalanceRoutesKimi(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "Bearer test-kimi-key", r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"status":true,"data":{"available_balance":520.88}}`))
+	}))
+	defer srv.Close()
+
+	oldEndpoint := kimiBalanceEndpoint
+	kimiBalanceEndpoint = srv.URL + "/v1/users/me/balance"
+	defer func() { kimiBalanceEndpoint = oldEndpoint }()
+
+	job := &PollJob{
+		queryFn: func(context.Context, string, string, int64) (float64, error) {
+			return 0, fmt.Errorf("default queryFn must not be called for kimi")
+		},
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	target := datasourcestore.UpstreamTarget{
+		ID:       1,
+		Name:     "kimi-test",
+		SiteType: "kimi",
+		BaseURL:  "https://platform.kimi.com", // 被忽略，实际用官方 endpoint
+		SK:       "test-kimi-key",
+	}
+
+	snap, err := job.queryBalance(context.Background(), target)
+
+	require.NoError(t, err)
+	assert.InDelta(t, 520.88, snap.Balance, 0.01)
+}
+
+// TestPollJob_KimiFailureWritesFailedHistory 验证 kimi 查询失败时 pollTarget 落 ok=false 历史，
+// 与其他站点类型的故障隔离行为一致。
+func TestPollJob_KimiFailureWritesFailedHistory(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	oldEndpoint := kimiBalanceEndpoint
+	kimiBalanceEndpoint = srv.URL + "/v1/users/me/balance"
+	defer func() { kimiBalanceEndpoint = oldEndpoint }()
+
+	db, err := sql.Open("sqlite", "file:kimi_fail_test?mode=memory&cache=shared")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.NoError(t, datasourcestore.ApplyMigrations(db))
+	store, err := datasourcestore.New(db, []byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	id, err := store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{
+		Name: "kimi-bad", SiteType: "kimi", BaseURL: "https://platform.kimi.com", SK: "bad-key", Enabled: true,
+	})
+	require.NoError(t, err)
+
+	job := &PollJob{
+		store:  store,
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	require.NoError(t, job.runOnce(ctx))
+
+	_, ok, err := store.UpstreamLastSuccess(ctx, id)
+	require.NoError(t, err)
+	assert.False(t, ok, "认证失败不应产生成功记录")
+
+	// UpstreamHistorySince 只返回 ok=1 的点，失败记录直接查库断言。
+	var okFlag int
+	var errMsg string
+	require.NoError(t, db.QueryRow(
+		`SELECT ok, err_msg FROM ds_upstream_history WHERE target_id = ?`, id,
+	).Scan(&okFlag, &errMsg))
+	assert.Equal(t, 0, okFlag)
+	assert.Contains(t, errMsg, "auth failed")
+}
+
