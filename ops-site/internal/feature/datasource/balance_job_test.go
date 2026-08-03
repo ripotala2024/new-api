@@ -2,6 +2,9 @@ package datasource
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -250,4 +253,32 @@ func TestStateOf(t *testing.T) {
 	assert.Equal(t, stateOK, StateOf(5, 5))    // 等于阈值不算 below
 	assert.Equal(t, stateBelow, StateOf(-3, 5)) // 负余额（欠费）必然 below
 	assert.Equal(t, stateOK, StateOf(-3, 0))    // 阈值未配置时负余额也不告警（0=不告警语义）
+}
+
+func TestQueryBalanceWithRetry_RPAFailsAfter3Attempts(t *testing.T) {
+	callCount := 0
+	mockRPA := func(ctx context.Context, endpoint, balanceURL, adapter, loginURLPattern string) (RPASnapshot, error) {
+		callCount++
+		return RPASnapshot{}, fmt.Errorf("network timeout")
+	}
+
+	job := &PollJob{
+		rpaFn:     mockRPA,
+		rpaCDPURL: "http://localhost:9222",
+		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	target := datasourcestore.UpstreamTarget{
+		ID:       1,
+		Name:     "test-rpa",
+		SiteType: "rpa",
+		BaseURL:  "https://example.com/balance",
+		SK:       "adapter-a",
+	}
+
+	_, err := job.queryBalanceWithRetry(context.Background(), target, 3)
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "network timeout")
+	require.Equal(t, 3, callCount, "应该尝试 3 次（首次 + 2 次重试）")
 }
