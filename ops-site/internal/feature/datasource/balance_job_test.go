@@ -2,6 +2,7 @@ package datasource
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +16,17 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/notify"
 )
+
+// newTestDB 创建内存 SQLite 测试数据库并应用 migrations。
+func newTestDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.NoError(t, datasourcestore.ApplyMigrations(db))
+	return db
+}
+
 
 // TestQueryBalanceNegativeQuota 验证欠费站点负 quota 正常换算为负 USD（回归主目标：负数不再报错）。
 func TestQueryBalanceNegativeQuota(t *testing.T) {
@@ -312,5 +324,48 @@ func TestQueryBalanceWithRetry_RPASucceedsOnSecondAttempt(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 123.45, snap.Balance)
 	require.Equal(t, 2, callCount, "应该在第 2 次尝试成功")
+}
+
+func TestPollTarget_RPARetriesOnFailure(t *testing.T) {
+	db := newTestDB(t)
+	store, err := datasourcestore.New(db, []byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+
+	// 创建 RPA 类型 target
+	id, err := store.CreateUpstream(context.Background(), datasourcestore.UpstreamTarget{
+		Name:     "retry-test-rpa",
+		BaseURL:  "https://example.com/balance",
+		SK:       "adapter-a",
+		SiteType: "rpa",
+		Enabled:  true,
+	})
+	require.NoError(t, err)
+
+	callCount := 0
+	mockRPA := func(ctx context.Context, endpoint, balanceURL, adapter, loginURLPattern string) (RPASnapshot, error) {
+		callCount++
+		if callCount < 3 {
+			return RPASnapshot{}, fmt.Errorf("network flaky")
+		}
+		return RPASnapshot{Balance: 99.99}, nil
+	}
+
+	job := &PollJob{
+		store:     store,
+		rpaFn:     mockRPA,
+		rpaCDPURL: "http://localhost:9222",
+		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		now:       func() int64 { return 1000000000 },
+	}
+
+	target, _ := store.GetUpstream(context.Background(), id)
+	job.pollTarget(context.Background(), target)
+
+	// 验证第 3 次成功，history 记录了成功余额
+	hist, _ := store.UpstreamHistorySince(context.Background(), id, 0)
+	require.Len(t, hist, 1)
+	require.True(t, hist[0].OK)
+	require.Equal(t, 99.99, hist[0].Balance)
+	require.Equal(t, 3, callCount, "应该重试到第 3 次成功")
 }
 

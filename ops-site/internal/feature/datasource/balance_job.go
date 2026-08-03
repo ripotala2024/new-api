@@ -140,7 +140,7 @@ func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarg
 	// 有过成功记录才发通用失败告警（对照 legacy：从未成功的新站不报失败）。
 	_, hadSuccess, _ := j.store.UpstreamLastSuccess(ctx, t.ID)
 
-	snap, qErr := j.queryBalance(ctx, t)
+	snap, qErr := j.queryBalanceWithRetry(ctx, t, 3)
 	if qErr != nil {
 		_ = j.store.InsertUpstreamHistory(ctx, datasourcestore.UpstreamHistory{
 			TargetID: t.ID, Balance: 0, OK: false, ErrMsg: qErr.Error(), CheckedAt: now,
