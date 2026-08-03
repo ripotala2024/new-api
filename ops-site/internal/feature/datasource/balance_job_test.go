@@ -369,3 +369,31 @@ func TestPollTarget_RPARetriesOnFailure(t *testing.T) {
 	require.Equal(t, 3, callCount, "应该重试到第 3 次成功")
 }
 
+func TestQueryBalanceWithRetry_NonRPANoRetry(t *testing.T) {
+	callCount := 0
+	mockQuery := func(ctx context.Context, baseURL, sk string, userID int64) (float64, error) {
+		callCount++
+		return 0, fmt.Errorf("api error")
+	}
+
+	job := &PollJob{
+		queryFn: mockQuery,
+		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	target := datasourcestore.UpstreamTarget{
+		ID:       1,
+		Name:     "test-http",
+		SiteType: "http", // 非 RPA 类型
+		BaseURL:  "https://api.example.com",
+		SK:       "sk-123",
+		UserID:   456,
+	}
+
+	_, err := job.queryBalanceWithRetry(context.Background(), target, 3)
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "api error")
+	require.Equal(t, 1, callCount, "非 RPA 类型首次失败即返回，不重试")
+}
+
