@@ -282,3 +282,35 @@ func TestQueryBalanceWithRetry_RPAFailsAfter3Attempts(t *testing.T) {
 	require.Contains(t, err.Error(), "network timeout")
 	require.Equal(t, 3, callCount, "应该尝试 3 次（首次 + 2 次重试）")
 }
+
+func TestQueryBalanceWithRetry_RPASucceedsOnSecondAttempt(t *testing.T) {
+	callCount := 0
+	mockRPA := func(ctx context.Context, endpoint, balanceURL, adapter, loginURLPattern string) (RPASnapshot, error) {
+		callCount++
+		if callCount < 2 {
+			return RPASnapshot{}, fmt.Errorf("temporary network error")
+		}
+		return RPASnapshot{Balance: 123.45}, nil
+	}
+
+	job := &PollJob{
+		rpaFn:     mockRPA,
+		rpaCDPURL: "http://localhost:9222",
+		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	target := datasourcestore.UpstreamTarget{
+		ID:       1,
+		Name:     "test-rpa",
+		SiteType: "rpa",
+		BaseURL:  "https://example.com/balance",
+		SK:       "adapter-a",
+	}
+
+	snap, err := job.queryBalanceWithRetry(context.Background(), target, 3)
+
+	require.NoError(t, err)
+	require.Equal(t, 123.45, snap.Balance)
+	require.Equal(t, 2, callCount, "应该在第 2 次尝试成功")
+}
+
