@@ -121,16 +121,15 @@ from = 该站已入库日志的 MAX(created_at)  # 游标；空库回落 to - 60
 
 「影响调用次数」= 去重 `request_id` 数，同一次调用的多次内部重试只计一次。
 
-## 7. 手动回溯
+## 7. 不做手动回溯
 
-定时轮询的窗口受游标与 `maxCatchUpSec`（1 小时）限制，首次接入时拉不到更早的历史报错。
-故提供手动回溯：`POST /api/backfill?days=N`（默认 3，上限 30）。
+开发期曾有 `POST /api/backfill?days=N` 用于首次接入时补历史报错，上线前按需求方要求移除：
+线上只需要「从现在开始监控」，补历史数据反而会把早已过去、无人处置的报错灌成一堆未处理事件，
+连带触发钉钉告警。
 
-回溯与轮询的唯一区别是窗口取法 —— 回溯忽略游标，直接按天数取 `[now-N天, now-10s]`。
-入库与归集完全复用同一条 `ingestWindow` 路径，保证两者语义一致；已入库的日志由
-`(station_id, src_log_id)` 唯一索引挡掉，重复回溯返回 `inserted: 0`，不重复计数。
-
-单站失败记入对应结果项返回给前端（`results[].error`），不影响其他站。
+因此历史报错不可追补。定时轮询的窗口受游标与 `maxCatchUpSec`（1 小时）限制，
+停机超过 1 小时期间的报错会永久丢失 —— 这是有意接受的代价：报错监控的用途是
+「客户现在正在失败」，不是历史审计（历史查询走日志归集）。
 
 ## 8. 页面结构
 
@@ -141,7 +140,9 @@ from = 该站已入库日志的 MAX(created_at)  # 游标；空库回落 to - 60
 - **KPI 卡**：未处理事件数 / 公共故障档 / 用户侧档 / 影响用户·令牌（含今日新增）
 - **报错趋势**：公共故障与用户侧两条独立线，可切 1h / 6h / 24h / 3天
 - **状态码分布**：横条 + 事件数与日志数，点击即按该状态码筛选
-- **筛选**：档位与状态胶囊（带计数）+ 业务站下拉 + 状态码输入 + 「回溯 3 天」按钮
+- **筛选**：档位与状态胶囊（带计数）+ 业务站下拉 + 状态码输入。站点下拉走
+  `/f/errmon/api/stations` 而非外壳的 `/api/stations` —— 后者含主站，
+  而报错只从业务站采集，列主站会得到永远为空的结果
 - **事件卡片**：左侧严重度色条（公共红 / 用户侧橙）、渠道标题 + 站点/档位/状态标签、
   四列信息网格、报错块（大号状态码 + 等宽原始报错）、右侧首次/最近/持续时长实时走动
   + 未处置脉冲点、底部处置说明与操作按钮
@@ -250,7 +251,7 @@ ops-site「零前端构建链、vanilla 内嵌 UI」的架构约束。
 | GET | `/f/errmon/api/events/{id}/channels` | 按渠道聚合的报错事实（Tab④） |
 | POST | `/f/errmon/api/events/{id}/handle` | 处置（`status` + 必填 `resolution`） |
 | POST | `/f/errmon/api/events/{id}/reopen` | 改回未处理，同键冲突返回 409 |
-| POST | `/f/errmon/api/backfill` | 手动回溯最近 `days` 天（默认 3，上限 30） |
+| GET | `/f/errmon/api/stations` | 业务站列表（排除主站），供站点筛选 |
 
 趋势数据点数受 `maxTrendBuckets`（240）限制，`bucket=0` 或桶数超限时后端自动放大桶宽。
 
@@ -265,12 +266,13 @@ ops-site「零前端构建链、vanilla 内嵌 UI」的架构约束。
 ```
 internal/feature/errmon/
 ├── feature.go       # Feature 接口实现：路由挂载、job 注册、静态资源
-├── migrations.go    # 两张表 DDL（含部分唯一索引）
-├── model.go         # DTO + mergeKeyOf 两档合并键 + status_code 解析
-├── store.go         # 入库归集 + 事件列表/详情/日志明细 + 处置
+├── migrations.go    # 三张表 DDL（含部分唯一索引）
+├── model.go         # DTO + mergeKeyOf 两档合并键 + status_code 解析 + NextSend
+├── store.go         # 入库归集 + 事件列表/详情/日志明细 + 处置 + 告警收敛状态
 ├── overview.go      # 列表页统计：KPI 计数、趋势分桶、状态码分布
 ├── detail.go        # 详情聚合：受影响用户、独立调用、渠道事实
-├── poll_job.go      # 定时轮询 + 手动回溯（共用 ingestWindow）
+├── poll_job.go      # 定时轮询 + 钉钉告警推送
+├── alert_gate.go    # 告警收敛门控（1 → +5min → +30min → 静默）
 └── ui/
     ├── index.html   # 列表页
     ├── app.js       # 列表页脚本

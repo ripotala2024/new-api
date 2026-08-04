@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -19,7 +20,7 @@ func newTestServer(t *testing.T, s *Store) *http.ServeMux {
 	t.Helper()
 	h := NewHandler(s, nil)
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/backfill", h.Backfill)
+	mux.HandleFunc("GET /api/stations", h.Stations)
 	mux.HandleFunc("GET /api/overview", h.Overview)
 	mux.HandleFunc("GET /api/events/{id}/calls", h.ListEventCalls)
 	mux.HandleFunc("GET /api/events/{id}/channels", h.ListEventChannels)
@@ -308,13 +309,42 @@ func TestEventChannelsEndpoint(t *testing.T) {
 	assert.EqualValues(t, 7, items[0].(map[string]any)["channel_id"])
 }
 
-// TestBackfillWithoutJobReturns503 验证未配置站点时手动回溯返回 503 而非 panic。
-func TestBackfillWithoutJobReturns503(t *testing.T) {
+// TestStationsEndpointExcludesMain 验证站点筛选只给业务站：
+// 报错只从业务站采集，把主站列进筛选器会得到永远为空的结果。
+func TestStationsEndpointExcludesMain(t *testing.T) {
 	s := newTestStore(t)
-	mux := newTestServer(t, s) // job 为 nil
-	code, body := doJSON(t, mux, http.MethodPost, "/api/backfill?days=3", "")
-	assert.Equal(t, http.StatusServiceUnavailable, code)
-	assert.NotEmpty(t, body["error"])
+	h := NewHandler(s, station.New([]station.Station{
+		{ID: "biz1", Name: "业务站1", IsMain: false},
+		{ID: "main1", Name: "主站1", IsMain: true},
+		{ID: "biz2", Name: "业务站2", IsMain: false},
+	}, ""))
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/stations", h.Stations)
+
+	code, body := doJSON(t, mux, http.MethodGet, "/api/stations", "")
+	require.Equal(t, http.StatusOK, code)
+
+	got := map[string]bool{}
+	for _, raw := range body["stations"].([]any) {
+		got[raw.(map[string]any)["id"].(string)] = true
+	}
+	assert.True(t, got["biz1"])
+	assert.True(t, got["biz2"])
+	assert.False(t, got["main1"], "主站不应出现在报错监控的站点筛选中")
+	assert.Len(t, got, 2)
+}
+
+// TestStationsEndpointWithoutRegistry 验证无站点注册表时返回空数组而非 null，
+// 前端 `j.stations || []` 之外再多一层保障，避免 map 出 undefined。
+func TestStationsEndpointWithoutRegistry(t *testing.T) {
+	h := NewHandler(newTestStore(t), nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/stations", h.Stations)
+
+	code, body := doJSON(t, mux, http.MethodGet, "/api/stations", "")
+	require.Equal(t, http.StatusOK, code)
+	assert.Empty(t, body["stations"])
+	assert.NotNil(t, body["stations"], "应为空数组而非 null")
 }
 
 // TestEventUsersEndpoint 验证受影响用户接口返回聚合项。
