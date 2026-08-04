@@ -78,6 +78,19 @@ const check = (cond, msg) => { if (!cond) fail.push(msg); };
 check(calls.some(c => c.url.includes('/api/stations')), '未调用 /api/stations');
 check(calls.some(c => c.url.includes('/api/overview')), '未调用 /api/overview');
 
+// —— 断言：类型筛选默认「仅用户」，首屏请求就带 kind=user ——
+// 令牌数量远多于用户，默认混在一起看不清谁欠费。
+check($('#f-kind').value === 'user', '类型筛选默认值应为 user，实际=' + $('#f-kind').value);
+const firstOverview = calls.find(c => c.url.includes('/api/overview'));
+check(firstOverview && firstOverview.url.includes('kind=user'),
+  '首屏 overview 未带 kind=user，实际=' + (firstOverview && firstOverview.url));
+
+// —— 断言：状态筛选默认「启用」，首屏就带 status=1 ——
+// 禁用/已过期/已耗尽的对象无需处置，默认不该占据列表。
+check($('#f-status').value === '1', '状态筛选默认值应为 1，实际=' + $('#f-status').value);
+check(firstOverview && firstOverview.url.includes('status=1'),
+  '首屏 overview 未带 status=1，实际=' + (firstOverview && firstOverview.url));
+
 // —— 断言：汇总卡渲染 ——
 const cards = $('#cards').innerHTML;
 check(cards.includes('中国站'), '汇总卡缺中国站');
@@ -200,6 +213,21 @@ $('#f-kind').value = 'token';
 $('#f-kind').dispatchEvent(new w.Event('change'));
 await new Promise(r => setTimeout(r, 200));
 check(calls.some(c => c.url.includes('kind=token')), '类型筛选未带 kind 参数');
+
+// 状态筛选（禁用令牌已在采集层排除，但用户仍可能被禁用，需要能按状态过滤）
+calls.length = 0;
+$('#f-status').value = '2';
+$('#f-status').dispatchEvent(new w.Event('change'));
+await new Promise(r => setTimeout(r, 200));
+check(calls.some(c => c.url.includes('status=2')), '状态筛选未带 status 参数');
+
+// 切回「全部」时不能发 status=（后端 Atoi 会得 0，虽不过滤但参数是噪音）
+calls.length = 0;
+$('#f-status').value = '';
+$('#f-status').dispatchEvent(new w.Event('change'));
+await new Promise(r => setTimeout(r, 200));
+const allReq = calls.find(c => c.url.includes('/api/overview'));
+check(allReq && !allReq.url.includes('status='), '状态选“全部”时不应带 status 参数，实际=' + (allReq && allReq.url));
 
 // —— 交互：表头排序不得崩 ——
 calls.length = 0;

@@ -85,8 +85,10 @@ func (j *PollJob) pollStation(ctx context.Context, st station.Station, ws []Watc
 		key := stateKey{st.ID, w.Kind, w.ObjectID}
 		obj, ok := index[key]
 		if !ok {
-			// 对象在主站已被删除；保留名单条目由运维决定是否清理，此处只记录。
-			j.warn("名单对象在主站不存在", "station", st.ID, "kind", w.Kind, "object_id", w.ObjectID)
+			// 对象已被删除，或是被禁用的令牌（采集阶段已跳过）。两种情况都无需告警；
+			// 保留名单条目由运维决定是否清理，此处只记录。
+			j.warn("名单对象未参与采集（已删除或令牌已禁用）",
+				"station", st.ID, "kind", w.Kind, "object_id", w.ObjectID)
 			continue
 		}
 		j.evaluate(ctx, st, w, obj, cfg, snap.Currency, key, now)

@@ -208,6 +208,8 @@ async function load() {
   if ($('#f-kind').value) q.set('kind', $('#f-kind').value);
   if ($('#f-keyword').value.trim()) q.set('keyword', $('#f-keyword').value.trim());
   if ($('#f-group').value.trim()) q.set('group', $('#f-group').value.trim());
+  const status = $('#f-status').value;
+  if (status) q.set('status', status);
   if ($('#f-watched').checked) q.set('only_watched', '1');
   if ($('#f-below').checked) q.set('only_below', '1');
 
@@ -242,6 +244,7 @@ function fillGroups() {
 $('#btn-query').onclick = () => { page = 1; load(); };
 $('#f-station').onchange = () => { page = 1; load(); };
 $('#f-kind').onchange = () => { page = 1; load(); };
+$('#f-status').onchange = () => { page = 1; load(); };
 $('#f-watched').onchange = () => { page = 1; load(); };
 $('#f-below').onchange = () => { page = 1; load(); };
 $('#f-keyword').onkeydown = e => { if (e.key === 'Enter') { page = 1; load(); } };
