@@ -97,6 +97,96 @@ func TestMountServesStaticAssets(t *testing.T) {
 	}
 }
 
+// TestUIScriptsHaveBalancedBraces 括号配平检查，兜住「删函数留下孤立 }」这类破损。
+//
+// 曾真实发生：移除手动回溯时删掉函数体但漏了收尾的 `}`，整个 app.js 解析失败，
+// 页面所有脚本静默失效（站点下拉空、列表不加载），而 Go 侧测试全绿 ——
+// 因为它们只断言文件内容含某些字符串，不解析 JS。
+//
+// 这不是完整的语法校验（Go 侧无 JS 引擎），但配平是最易被这类编辑破坏的不变量。
+// 字符串与注释里的括号会被剔除，避免误判。
+func TestUIScriptsHaveBalancedBraces(t *testing.T) {
+	for _, name := range []string{"ui/app.js", "ui/detail.js"} {
+		t.Run(path.Base(name), func(t *testing.T) {
+			src, err := uiFS.ReadFile(name)
+			require.NoError(t, err)
+			depth, line := 0, 1
+			for _, ch := range stripJSNoise(string(src)) {
+				switch ch {
+				case '\n':
+					line++
+				case '{':
+					depth++
+				case '}':
+					depth--
+					require.GreaterOrEqual(t, depth, 0,
+						"%s 第 %d 行出现多余的 }（可能是删函数时漏删收尾括号）", name, line)
+				}
+			}
+			assert.Zero(t, depth, "%s 大括号未配平（差 %d 个）", name, depth)
+		})
+	}
+}
+
+// stripJSNoise 去掉字符串字面量、模板串与注释，只留代码结构供括号配平检查。
+// 不做完整词法分析：正则字面量等边缘情况不处理，当前两个文件里没有。
+func stripJSNoise(src string) string {
+	var out strings.Builder
+	const (
+		code = iota
+		lineComment
+		blockComment
+		sQuote
+		dQuote
+		tQuote
+	)
+	state := code
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		switch state {
+		case code:
+			switch {
+			case c == '/' && i+1 < len(src) && src[i+1] == '/':
+				state, i = lineComment, i+1
+			case c == '/' && i+1 < len(src) && src[i+1] == '*':
+				state, i = blockComment, i+1
+			case c == '\'':
+				state = sQuote
+			case c == '"':
+				state = dQuote
+			case c == '`':
+				state = tQuote
+			default:
+				out.WriteByte(c)
+			}
+		case lineComment:
+			if c == '\n' {
+				state = code
+				out.WriteByte(c) // 保留换行，行号才准
+			}
+		case blockComment:
+			if c == '*' && i+1 < len(src) && src[i+1] == '/' {
+				state, i = code, i+1
+			} else if c == '\n' {
+				out.WriteByte(c)
+			}
+		case sQuote, dQuote, tQuote:
+			if c == '\\' {
+				i++ // 跳过转义字符，防 \" 提前结束
+				continue
+			}
+			if (state == sQuote && c == '\'') ||
+				(state == dQuote && c == '"') ||
+				(state == tQuote && c == '`') {
+				state = code
+			} else if c == '\n' {
+				out.WriteByte(c)
+			}
+		}
+	}
+	return out.String()
+}
+
 // TestMountServesDetailPage 详情是独立二级页面（非抽屉），
 // 承载四视角 Tab；URL 带 event 参数可直接分享。
 func TestMountServesDetailPage(t *testing.T) {

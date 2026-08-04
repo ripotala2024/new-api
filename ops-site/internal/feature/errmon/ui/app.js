@@ -283,8 +283,6 @@ function stopDurTicker() {
   }
 }
 
-}
-
 // goDetail 跳二级详情页。用独立页而非抽屉：四视角 Tab 内容量大，
 // 且 URL 带 event 参数可直接分享给同事定位同一事件。
 function goDetail(id) {
