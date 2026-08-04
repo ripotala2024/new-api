@@ -27,8 +27,6 @@ const (
 	// maxCatchUpSec 是单轮最大回溯跨度。停机较久后重启时限制补拉范围，
 	// 避免一轮拉取几天的日志把上游打满；后续轮次会持续推进游标追平。
 	maxCatchUpSec = 3600
-	// maxBackfillDays 是手动回溯的最大天数上限，防一次拉取压垮上游。
-	maxBackfillDays = 30
 )
 
 // PollJob 定时从各业务站拉错误日志入本地库并完成事件归集。
@@ -148,54 +146,6 @@ func (j *PollJob) ingestWindow(ctx context.Context, stationID string, from, to i
 		}
 	}
 	return inserted, nil
-}
-
-// BackfillResult 是单站回溯结果，供手动回溯接口逐站回显。
-type BackfillResult struct {
-	StationID   string `json:"station_id"`
-	StationName string `json:"station_name"`
-	Inserted    int    `json:"inserted"`
-	Error       string `json:"error,omitempty"`
-}
-
-// Backfill 手动回溯全部业务站最近 days 天的报错日志。
-//
-// 与定时轮询的区别只有窗口：回溯忽略游标与 maxCatchUpSec，直接按天数取窗口，
-// 用于首次接入或长期停机后补历史数据。入库与归集完全复用 ingestWindow，
-// 已入库的日志由唯一索引挡掉，重复回溯不会重复计数。
-//
-// 单站失败不影响其他站，错误记入对应结果项返回给前端。
-func (j *PollJob) Backfill(ctx context.Context, days int) []BackfillResult {
-	if j.stations == nil || j.upFactory == nil {
-		return nil
-	}
-	if days <= 0 {
-		days = 1
-	}
-	if days > maxBackfillDays {
-		days = maxBackfillDays
-	}
-	to := j.nowSec() - ingestLagSec
-	from := to - int64(days)*86400
-
-	stations := j.stations.BusinessStations()
-	out := make([]BackfillResult, 0, len(stations))
-	for _, st := range stations {
-		res := BackfillResult{StationID: st.ID, StationName: st.Name}
-		n, err := j.ingestWindow(ctx, st.ID, from, to)
-		res.Inserted = n
-		if err != nil {
-			res.Error = err.Error()
-			if j.logger != nil {
-				j.logger.Warn("errmon: 手动回溯失败", "station", st.ID, "err", err)
-			}
-		} else if j.logger != nil {
-			j.logger.Info("errmon: 手动回溯完成",
-				"station", st.ID, "inserted", n, "days", days)
-		}
-		out = append(out, res)
-	}
-	return out
 }
 
 // alertScanLimit 是单轮扫描的未处理事件上限。收敛门控让实际推送量远小于此，

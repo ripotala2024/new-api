@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
 )
 
 const (
@@ -17,35 +19,32 @@ const (
 )
 
 // Handler 承载 errmon 的 HTTP 接口。
-// job 可为 nil（无站点注册表时），此时手动回溯接口返回 503。
+// stations 可为 nil（无站点注册表时），此时业务站列表返回空数组。
 type Handler struct {
-	store *Store
-	job   *PollJob
+	store    *Store
+	stations *station.Registry
 }
 
 // NewHandler 构造 handler。
-func NewHandler(store *Store, job *PollJob) *Handler {
-	return &Handler{store: store, job: job}
+func NewHandler(store *Store, stations *station.Registry) *Handler {
+	return &Handler{store: store, stations: stations}
 }
 
-// Backfill POST /f/errmon/api/backfill?days=3
-// 手动回溯全部业务站最近 N 天的报错日志（默认 3 天，上限 30 天）。
-// 用于首次接入或长期停机后补历史数据；已入库日志由唯一索引挡掉，重复回溯不重复计数。
-func (h *Handler) Backfill(w http.ResponseWriter, r *http.Request) {
-	if h.job == nil {
-		writeErr(w, http.StatusServiceUnavailable, errors.New("未配置站点，无法回溯"))
-		return
+// Stations GET /f/errmon/api/stations
+// 只返回业务站（非主站）。不复用外壳的 /api/stations —— 那个返回全部站点且不含
+// is_main，而报错监控只从业务站采集，把主站列进筛选器会得到永远为空的结果。
+func (h *Handler) Stations(w http.ResponseWriter, _ *http.Request) {
+	type stationView struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
 	}
-	days := atoiOr(r.URL.Query().Get("days"), 3)
-	results := h.job.Backfill(r.Context(), days)
-
-	total := 0
-	for _, res := range results {
-		total += res.Inserted
+	out := []stationView{}
+	if h.stations != nil {
+		for _, st := range h.stations.BusinessStations() {
+			out = append(out, stationView{ID: st.ID, Name: st.Name})
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"results": results, "inserted": total, "days": days,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"stations": out})
 }
 
 // Overview GET /f/errmon/api/overview?station=&range=21600&bucket=300

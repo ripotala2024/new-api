@@ -168,7 +168,7 @@ func TestMountDegradesWithoutLocalDB(t *testing.T) {
 }
 
 // TestMountWithoutStationsHasNoJobs 无站点注册表时不注册拉取任务，
-// 且回溯接口降级为 503（不 panic）。
+// 且站点接口返回空数组（不 panic）。
 func TestMountWithoutStationsHasNoJobs(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	require.NoError(t, err)
@@ -183,6 +183,7 @@ func TestMountWithoutStationsHasNoJobs(t *testing.T) {
 	assert.Empty(t, f.Jobs(), "无站点注册表时不应注册拉取任务")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/f/errmon/api/backfill", nil))
-	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/errmon/api/stations", nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "[]", "无注册表时应返回空数组")
 }

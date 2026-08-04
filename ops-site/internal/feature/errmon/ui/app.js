@@ -31,9 +31,11 @@ function fmtDur(sec) {
   return `${p(Math.floor(sec / 3600))}:${p(Math.floor((sec % 3600) / 60))}:${p(sec % 60)}`;
 }
 
+/* 取业务站列表。用 errmon 自己的端点而非外壳的 /api/stations——后者含主站，
+   而报错只从业务站采集，把主站列进筛选器会得到永远为空的结果。 */
 async function loadStations() {
   try {
-    const r = await fetch('/api/stations');
+    const r = await fetch('/f/errmon/api/stations');
     const j = await r.json();
     const arr = j.stations || [];
     $('#f-station').innerHTML = '<option value="">全部</option>' +
@@ -254,7 +256,7 @@ function renderList(items) {
   const mount = $('#listMount');
   if (!items.length) {
     mount.innerHTML = `<div class="ops-card em-empty">
-      暂无报错事件。若刚配置数据源，可点「回溯 3 天」补拉历史报错日志。</div>`;
+      暂无报错事件。业务站每分钟采集一次，新发生的报错将自动出现在这里。</div>`;
     stopDurTicker();
     return;
   }
@@ -281,39 +283,6 @@ function stopDurTicker() {
   }
 }
 
-// ---- 手动回溯 ----
-
-async function backfill() {
-  const ok = await OpsUI.confirm({
-    title: '回溯最近 3 天',
-    body: '将拉取全部业务站最近 3 天的报错日志并归集为事件。' +
-          '已入库的日志不会重复计数。数据量大时可能耗时较久。',
-  });
-  if (!ok) return;
-
-  const btn = $('#btn-backfill');
-  btn.disabled = true;
-  btn.textContent = '回溯中…';
-  try {
-    const r = await fetch('/f/errmon/api/backfill?days=3', { method: 'POST' });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
-
-    const failed = (j.results || []).filter((x) => x.error);
-    if (failed.length) {
-      const detail = failed.map((x) => `${x.station_name || x.station_id}：${x.error}`).join('；');
-      OpsUI.toast(`部分站点失败 — ${detail}`, { type: 'err' });
-    } else {
-      OpsUI.toast(`回溯完成，新入库 ${j.inserted} 条报错日志`, { type: 'ok' });
-    }
-    page = 1;
-    load();
-  } catch (e) {
-    OpsUI.toast('回溯失败：' + e.message, { type: 'err' });
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '回溯 3 天';
-  }
 }
 
 // goDetail 跳二级详情页。用独立页而非抽屉：四视角 Tab 内容量大，
@@ -401,7 +370,6 @@ document.querySelectorAll('.em-pill[data-status]').forEach((el) => {
 });
 
 $('#btn-query').onclick = () => { page = 1; load(); };
-$('#btn-backfill').onclick = backfill;
 $('#btn-prev').onclick = () => { if (page > 1) { page--; load(); } };
 $('#btn-next').onclick = () => { page++; load(); };
 $('#btn-h-cancel').onclick = closeHandle;

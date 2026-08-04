@@ -72,7 +72,6 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	store := NewStore(db)
 
 	// 拉取任务仅在注入了上游工厂与站点注册表时可用（无站点无从拉日志）。
-	// job 同时供定时轮询与手动回溯接口使用；为 nil 时回溯接口返回 503。
 	var job *PollJob
 	if deps.Upstream != nil && deps.Stations != nil {
 		job = NewPollJob(store, deps.Upstream, deps.Stations, deps.Notify, baseURLFromEnv(), deps.Logger)
@@ -82,9 +81,9 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 			Run:      func(ctx context.Context) error { return job.runOnce(ctx) },
 		}}
 	}
-	h := NewHandler(store, job)
+	h := NewHandler(store, deps.Stations)
 
-	r.Handle(http.MethodPost, "/api/backfill", h.Backfill)
+	r.Handle(http.MethodGet, "/api/stations", h.Stations)
 	r.Handle(http.MethodGet, "/api/overview", h.Overview)
 	r.Handle(http.MethodGet, "/api/events", h.ListEvents)
 	r.Handle(http.MethodGet, "/api/events/{id}", h.GetEvent)
