@@ -81,16 +81,26 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
     <span class="ops-field-label">站点</span>
     <select id="f-station"><option value="">全部站点</option></select>
     <span class="ops-field-label">类型</span>
+    <!-- 默认「仅用户」：令牌数量远多于用户，混在一起看不清谁欠费；要看令牌显式切换。 -->
     <select id="f-kind">
-      <option value="">用户 + 令牌</option>
-      <option value="user">仅用户</option>
+      <option value="user" selected>仅用户</option>
       <option value="token">仅令牌</option>
+      <option value="">用户 + 令牌</option>
     </select>
     <span class="ops-field-label">名称</span>
     <input type="text" id="f-keyword" placeholder="用户名 / 令牌名" autocomplete="off">
     <span class="ops-field-label">分组</span>
     <input type="text" id="f-group" placeholder="分组" list="dl-group" autocomplete="off">
     <datalist id="dl-group"></datalist>
+    <span class="ops-field-label">状态</span>
+    <!-- 默认「启用」：禁用/已过期/已耗尽的对象无需处置，混在列表里会淹没真正要看的。 -->
+    <select id="f-status">
+      <option value="1" selected>启用</option>
+      <option value="2">禁用</option>
+      <option value="3">已过期</option>
+      <option value="4">已耗尽</option>
+      <option value="">全部</option>
+    </select>
     <label class="ck"><input type="checkbox" id="f-watched">仅已监控</label>
     <label class="ck"><input type="checkbox" id="f-below">仅告警</label>
     <button class="ops-btn ops-btn-primary" id="btn-query">查询</button>

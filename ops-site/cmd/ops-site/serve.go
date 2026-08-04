@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/chquality"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/dashboard"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/datasource"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/errmon"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logaggr"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logdegrade"
 	// "github.com/QuantumNous/new-api/ops-site/internal/feature/maintenance" // 暂时下线：数据维护操作过于危险，路由不挂载（Task 6：菜单调整）
@@ -50,6 +51,7 @@ func allFeatures() []shell.Feature {
 		logdegrade.NewFeature(),
 		// 监控
 		logaggr.NewFeature(),
+		errmon.NewFeature(),
 		tokenaggr.NewFeature(),
 		userbalance.NewFeature(),
 		// 运维
@@ -76,6 +78,7 @@ func featureMigrations() map[string][]string {
 		datasource.NS:  datasourcestore.Migrations(),
 		authz.NS:       authz.Migrations(),
 		userbalance.NS: userbalance.Migrations(),
+		errmon.NS:      errmon.Migrations(),
 	}
 }
 

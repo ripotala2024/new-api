@@ -554,3 +554,19 @@ func TestPollIntervalFromEnv(t *testing.T) {
 	t.Setenv("OPS_USERBALANCE_POLL_SEC", "abc")
 	assert.Equal(t, defaultPollInterval, pollIntervalFromEnv())
 }
+
+// TestPollSkipsDisabledToken 名单里的令牌被主站禁用后不再告警：
+// 采集阶段已把它过滤掉，evaluate 走不到，job 只记一条 warn 不 panic、不误报。
+func TestPollSkipsDisabledToken(t *testing.T) {
+	f := newJobFixture(t, &fakeUpstream{
+		tokens: []upstream.TokenRow{{ID: 9, Name: "tk-off", Username: "alice",
+			Status: 2, RemainQuota: 0, ExpiredTime: neverExpire}},
+	})
+	ctx := context.Background()
+	require.NoError(t, f.store.UpsertStationConfig(ctx, StationConfig{StationID: "cn", TokenThreshold: thresholdQuota}))
+	_, err := f.store.UpsertWatch(ctx, Watch{StationID: "cn", Kind: KindToken, ObjectID: 9, Enabled: true})
+	require.NoError(t, err)
+
+	require.NoError(t, f.job.runOnce(ctx))
+	assert.Empty(t, f.notify.sent, "禁用令牌余额为 0 也不应告警")
+}

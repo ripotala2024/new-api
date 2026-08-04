@@ -19,6 +19,7 @@ var featureGroup = map[string]string{
 	"dashboard":          groupChannel,
 	"channel":            groupChannel,
 	"logaggr":            groupMonitor,
+	"errmon":             groupMonitor,
 	"tokenaggr":          groupMonitor,
 	"userbalance":        groupMonitor,
 	"datasource-monitor": groupMonitor, // 虚拟项：余额监控，指向 datasource 的 /monitor 子页，复用 datasource 权限

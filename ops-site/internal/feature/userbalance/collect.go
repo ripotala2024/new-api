@@ -10,6 +10,10 @@ import (
 // defaultPageSize 是拉主站分页的单页条数（主站 GetPageQuery 硬 cap 100）。
 const defaultPageSize = 100
 
+// tokenStatusDisabled 是主站令牌「已禁用」状态（common.TokenStatusDisabled = 2）。
+// 已禁用令牌不参与监控：调用已被拒绝，余额与临期都不再需要处置。
+const tokenStatusDisabled = 2
+
 // defaultMaxPages 是单站单类型的分页上限，防某站用户量极大时把一轮 job 拖死。
 // 100×50 = 5000 个对象/站/类型，超出部分本轮不采（日志会记 truncated）。
 const defaultMaxPages = 50
@@ -127,6 +131,8 @@ func (c *collector) fetchAllUsers(ctx context.Context, up upstream.Upstream, sna
 }
 
 // fetchAllTokens 翻页拉全量令牌（管理员全站视图，key 已脱敏）。
+// 跳过已禁用令牌（status=2）：它已经不能调用，余额高低和临期都不再是需要处置的事，
+// 留在列表里只会淹没真正要看的对象。在采集处过滤，列表、汇总计数与告警一致排除。
 func (c *collector) fetchAllTokens(ctx context.Context, up upstream.Upstream, snap StationSnapshot) ([]ObjectView, bool, error) {
 	var out []ObjectView
 	for page := 1; page <= c.maxPages; page++ {
@@ -135,6 +141,9 @@ func (c *collector) fetchAllTokens(ctx context.Context, up upstream.Upstream, sn
 			return nil, false, err
 		}
 		for _, t := range rows {
+			if t.Status == tokenStatusDisabled {
+				continue
+			}
 			out = append(out, tokenToView(t, snap))
 		}
 		if len(rows) < c.pageSize {
