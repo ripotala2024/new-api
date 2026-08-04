@@ -327,3 +327,33 @@ func TestListWatchesIncludesLastState(t *testing.T) {
 	assert.Equal(t, 2.0, ws[0].(map[string]any)["alert_sent_count"], "应带出收敛次序供页面显示第 N/3 报")
 	assert.Equal(t, false, ws[0].(map[string]any)["alert_acked"])
 }
+
+// TestOverviewExcludesDisabledTokens 已禁用令牌（status=2）不进列表也不进汇总计数：
+// 它已经不能调用，余额高低和临期都不再需要处置，留着只会淹没真正要看的对象。
+// 用户不做同样处理——被禁用的用户仍可能欠费需要跟进。
+func TestOverviewExcludesDisabledTokens(t *testing.T) {
+	f := newHandlerFixture(t,
+		map[string]upstream.Upstream{"cn": &fakeUpstream{
+			users: []upstream.UserRow{{ID: 1, Username: "banned-user", Status: 2, Quota: poorQuota}},
+			tokens: []upstream.TokenRow{
+				{ID: 11, Name: "tk-live", Username: "alice", Status: 1, RemainQuota: poorQuota},
+				{ID: 12, Name: "tk-disabled", Username: "alice", Status: 2, RemainQuota: poorQuota},
+				{ID: 13, Name: "tk-expired", Username: "bob", Status: 3, RemainQuota: poorQuota},
+				{ID: 14, Name: "tk-exhausted", Username: "bob", Status: 4, RemainQuota: 0},
+			}}},
+		[]station.Station{{ID: "cn", Name: "中国站"}})
+
+	_, body := doJSON(t, f.h.Overview, http.MethodGet, "/api/overview", "")
+	names := map[string]bool{}
+	for _, raw := range body["items"].([]any) {
+		names[raw.(map[string]any)["name"].(string)] = true
+	}
+	assert.False(t, names["tk-disabled"], "禁用令牌不应出现在列表")
+	assert.True(t, names["tk-live"], "启用令牌应保留")
+	assert.True(t, names["tk-expired"], "已过期令牌仍需展示（要提醒运维延期）")
+	assert.True(t, names["tk-exhausted"], "已耗尽令牌仍需展示（正是余额告警对象）")
+	assert.True(t, names["banned-user"], "被禁用的用户仍需展示，可能仍需跟进欠费")
+
+	sum := body["stations"].([]any)[0].(map[string]any)
+	assert.Equal(t, float64(3), sum["token_count"], "汇总计数须与列表一致，排除禁用令牌")
+}
