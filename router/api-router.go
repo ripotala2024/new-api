@@ -294,6 +294,9 @@ func SetApiRouter(router *gin.Engine) {
 		}
 		logRoute := apiRouter.Group("/log")
 		logRoute.GET("/", middleware.AdminAuth(), controller.GetAllLogs)
+		// 供下游按 upstream_request_id 回查真实 usage：流式末帧丢失时下游据此避免回落本地估算。
+		// 用令牌鉴权且只能查回该令牌自己产生的日志。
+		logRoute.GET("/usage_by_request_id", middleware.TokenAuthReadOnly(), controller.GetConsumeUsageByRequestId)
 		// Legacy synchronous direct-delete route used only by the classic frontend.
 		// TODO: remove once the classic frontend is removed; the default frontend uses /system-task/log-cleanup.
 		logRoute.DELETE("/", middleware.RootAuth(), controller.DeleteHistoryLogs)
