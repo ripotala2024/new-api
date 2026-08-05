@@ -426,6 +426,9 @@ func SetApiRouter(router *gin.Engine) {
 			deploymentsRoute.DELETE("/:id", controller.DeleteDeployment)
 		}
 
+		// Trace query API
+		apiRouter.GET("/traces/:token_id/:session_id", middleware.UserAuth(), controller.GetTraces)
+
 		sqlRoute := apiRouter.Group("/sql")
 		sqlRoute.Use(middleware.AdminAuth(), middleware.SqlIPWhitelist())
 		{
