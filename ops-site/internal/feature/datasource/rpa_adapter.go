@@ -63,7 +63,7 @@ var rpaAdapters = map[string]rpaAdapter{
 
 	// Neko：/api/usage/summary 一次返回 balance（$余额）、today.stats[0].total_quota（今日消耗）、
 	// month.total_quota（本月消耗）。鉴权用 cookie (session)，fetch 自动携带。累计/近7天不提供，省略。
-	"neko": {Name: "neko", Extract: `(async()=>{try{const r=await fetch('/api/usage/summary',{credentials:'include'});if(r.status===401||r.status===403)return JSON.stringify({ok:false,err:'auth-expired'});const j=await r.json();const d=j.data||j;const num=x=>x==null?null:parseFloat(x);const value=num(d.balance);if(value==null)return JSON.stringify({ok:false,err:'no-balance'});const todayStats=d.today&&d.today.stats&&d.today.stats[0];const today=todayStats?num(todayStats.total_quota):null;const month=d.month?num(d.month.total_quota):null;return JSON.stringify({ok:true,value,today,month,raw:'neko-api'});}catch(e){const m=String(e);return JSON.stringify({ok:false,err:/auth-expired/.test(m)?'auth-expired':m})}})()}`},
+	"neko": {Name: "neko", Extract: `(async()=>{try{const r=await fetch('/api/usage/summary',{credentials:'include'});if(r.status===401||r.status===403)return JSON.stringify({ok:false,err:'auth-expired'});const j=await r.json();const d=j.data||j;const num=x=>x==null?null:parseFloat(x);const value=num(d.balance);if(value==null)return JSON.stringify({ok:false,err:'no-balance'});const todayStats=d.today&&d.today.stats&&d.today.stats[0];const today=todayStats?num(todayStats.total_quota):null;const month=d.month?num(d.month.total_quota):null;return JSON.stringify({ok:true,value,today,month,raw:'neko-api'});}catch(e){const m=String(e);return JSON.stringify({ok:false,err:/auth-expired/.test(m)?'auth-expired':m})}})()`,},
 }
 
 // rpaAdapterNames 返回全部内置适配器名（供前端下拉/校验）。
