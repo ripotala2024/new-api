@@ -16,11 +16,10 @@ $:
               IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
               printf '%s' "${CNB_BRANCH}" > VERSION
               docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
-              # 本分支为断流计费诊断专属构建，只推版本 tag，不动 latest，
-              # 避免按 latest 拉取的环境意外跑上诊断分支代码
               docker build --platform linux/amd64 -f ./Dockerfile \
-                -t "${IMAGE}:${IMAGE_VERSION}" .
+                -t "${IMAGE}:${IMAGE_VERSION}" -t "${IMAGE}:latest" .
               docker push "${IMAGE}:${IMAGE_VERSION}"
+              docker push "${IMAGE}:latest"
 
 # ops-site 独立制品：ops-site-v* 标签触发，双架构，独立镜像名，与主站 $ 兜底互斥
 "ops-site-*":
