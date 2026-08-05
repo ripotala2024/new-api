@@ -343,7 +343,12 @@ func cdpEvaluate(ctx context.Context, wsURL, expression string) (string, error) 
 					Value json.RawMessage `json:"value"`
 				} `json:"result"`
 				ExceptionDetails *struct {
-					Text string `json:"text"`
+					Text       string `json:"text"`
+					Exception  *struct {
+						Description string `json:"description"`
+					} `json:"exception"`
+					LineNumber   int `json:"lineNumber"`
+					ColumnNumber int `json:"columnNumber"`
 				} `json:"exceptionDetails"`
 			} `json:"result"`
 		}
@@ -354,7 +359,15 @@ func cdpEvaluate(ctx context.Context, wsURL, expression string) (string, error) 
 			continue
 		}
 		if msg.Result.ExceptionDetails != nil {
-			return "", fmt.Errorf("页面执行异常: %s", msg.Result.ExceptionDetails.Text)
+			ed := msg.Result.ExceptionDetails
+			errMsg := ed.Text
+			if ed.Exception != nil && ed.Exception.Description != "" {
+				errMsg = ed.Exception.Description
+			}
+			if ed.LineNumber > 0 || ed.ColumnNumber > 0 {
+				errMsg = fmt.Sprintf("%s (line %d, col %d)", errMsg, ed.LineNumber, ed.ColumnNumber)
+			}
+			return "", fmt.Errorf("页面执行异常: %s", errMsg)
 		}
 		// value 是被抽取 JS return 的字符串（本身是 JSON），去掉外层 JSON 字符串引号。
 		var s string
