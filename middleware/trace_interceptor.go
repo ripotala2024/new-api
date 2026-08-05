@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -47,13 +48,26 @@ func TraceInterceptor() gin.HandlerFunc {
 		duration := time.Since(startTime).Seconds()
 		tokenID, _ := common.GetContextKey(c, constant.ContextKeyTokenId)
 
-		// Parse response body
+		// Check if response is streaming (SSE)
+		contentType := c.Writer.Header().Get("Content-Type")
+		isStreaming := contentType == "text/event-stream"
+
 		var responseBody map[string]interface{}
-		common.Unmarshal(writer.body.Bytes(), &responseBody)
+		if isStreaming {
+			// Reassemble SSE stream into final message
+			collector := helper.NewStreamCollector()
+			collector.Append(writer.body.String())
+			if reassembled, err := collector.Reassemble(); err == nil {
+				responseBody = reassembled
+			}
+		} else {
+			// Non-streaming: parse response directly
+			common.Unmarshal(writer.body.Bytes(), &responseBody)
+		}
 
 		// Async write to Redis
 		if tid, ok := tokenID.(int); ok {
-			service.AsyncWriteTraceToRedis(c, tid, sessionID, requestBody, responseBody, duration)
+			common.AsyncWriteTraceToRedis(c, tid, sessionID, requestBody, responseBody, duration)
 		}
 	}
 }
