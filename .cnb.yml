@@ -47,6 +47,33 @@ $:
                 -t "${IMAGE}:${VERSION}" -t "${IMAGE}:latest" \
                 --push ops-site/
 
+# token-viewer 独立制品：token-viewer-v* 标签触发，双架构，独立镜像名。
+# 用户令牌自助查询站：前端 React/AntD 经 Dockerfile 内 bun 阶段构建后 embed 进
+# Go 二进制，故 context 给 token-viewer/ 即可，无需预先构建前端。
+"token-viewer-*":
+  tag_push:
+    - runner:
+        tags: cnb:arch:amd64
+      services:
+        - name: docker
+          options:
+            rootlessBuildkitd:
+              enabled: true
+      docker:
+        image: docker:24
+      stages:
+        - name: build and push token-viewer multi-arch image
+          script:
+            - |
+              set -eu
+              VERSION="${CNB_BRANCH#token-viewer-}"
+              IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/token-viewer"
+              docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
+              docker buildx build --platform linux/amd64,linux/arm64 \
+                -f token-viewer/Dockerfile \
+                -t "${IMAGE}:${VERSION}" -t "${IMAGE}:latest" \
+                --push token-viewer/
+
 # browser-rpa CDP 容器：browser-rpa-v* 标签触发，amd64 单架构，独立镜像名。
 # 余额抓取用的有头 Chromium + CDP + noVNC，登录态持久化在容器 volume。
 "browser-rpa-*":

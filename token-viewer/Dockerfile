@@ -1,8 +1,12 @@
 # ============================================================
 # Stage 1: 构建前端（React 19 + Ant Design + Vite）
 # 产物落到 internal/feature/viewer/static/，供下一阶段 embed。
+#
+# 固定在构建机原生架构（BUILDPLATFORM）：前端产物是与架构无关的静态文件，
+# 若跟随 TARGETPLATFORM，多架构构建会为每个平台各跑一遍 bun install +
+# vite build，arm64 还要经 QEMU 模拟，耗时翻倍且易超时。
 # ============================================================
-FROM oven/bun:1-alpine AS web
+FROM --platform=$BUILDPLATFORM oven/bun:1-alpine AS web
 
 WORKDIR /web
 
@@ -16,9 +20,13 @@ RUN bun run build
 # ============================================================
 # Stage 2: 编译 Go 二进制
 # Go 侧零第三方依赖（无 go.sum），静态资源经 embed 打进二进制。
+#
+# 同样跑在原生架构上，靠 GOARCH 交叉编译出目标平台二进制 —— CGO 已关闭，
+# 纯 Go 交叉编译零成本，比在 QEMU 里跑 arm64 编译器快一个数量级。
 # ============================================================
-FROM golang:alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:alpine AS builder
 
+# 由 buildx 自动注入，形如 amd64 / arm64
 ARG TARGETARCH=amd64
 
 ENV CGO_ENABLED=0 \
