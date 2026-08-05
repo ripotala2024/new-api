@@ -1,137 +1,111 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
-	"fmt"
-	"log"
-	"strconv"
-	"strings"
+	"sync"
 	"time"
 
-	"github.com/go-redis/redis/v8"
+	"github.com/QuantumNous/new-api/common"
 )
 
-// Aggregator aggregates trace records by session in Redis
+// Aggregator aggregates trace records by session in memory
 type Aggregator struct {
-	rdb            *redis.Client
-	sessionPrefix  string
-	sessionTimeout time.Duration
+	sessions map[string]*SessionBuffer
+	mu       sync.RWMutex
+	timeout  int // seconds
 }
 
-// SessionKey represents a unique session identifier
-type SessionKey struct {
-	TokenID   int
-	SessionID string
+// SessionBuffer holds records for a single session
+type SessionBuffer struct {
+	Records      []*common.TraceRecord
+	LastActivity time.Time
 }
 
-// NewAggregator creates a new session aggregator
-func NewAggregator(rdb *redis.Client, sessionPrefix string, sessionTimeout time.Duration) *Aggregator {
+// NewAggregator creates a new in-memory session aggregator
+func NewAggregator(sessionTimeout int) *Aggregator {
 	return &Aggregator{
-		rdb:            rdb,
-		sessionPrefix:  sessionPrefix,
-		sessionTimeout: sessionTimeout,
+		sessions: make(map[string]*SessionBuffer),
+		timeout:  sessionTimeout,
 	}
 }
 
-// Aggregate adds a trace record to its session in Redis
-// Stores records in a Redis Hash: key = "session:{token_id}:{session_id}", field = timestamp, value = JSON
-func (a *Aggregator) Aggregate(ctx context.Context, record *TraceRecord) error {
-	if err := record.Validate(); err != nil {
-		return fmt.Errorf("invalid record: %w", err)
+// Add adds a trace record to its session buffer
+func (a *Aggregator) Add(record *common.TraceRecord) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	sessionID := record.SessionID
+	if _, exists := a.sessions[sessionID]; !exists {
+		a.sessions[sessionID] = &SessionBuffer{
+			Records:      make([]*common.TraceRecord, 0),
+			LastActivity: time.Now(),
+		}
 	}
 
-	// Build Redis key: session:{token_id}:{session_id}
-	key := fmt.Sprintf("%s%d:%s", a.sessionPrefix, record.TokenID, record.SessionID)
+	buffer := a.sessions[sessionID]
+	buffer.Records = append(buffer.Records, record)
+	buffer.LastActivity = time.Now()
+}
 
-	// Serialize record to JSON
-	recordJSON, err := json.Marshal(record)
-	if err != nil {
-		return fmt.Errorf("failed to marshal record: %w", err)
+// Get retrieves all records for a session
+func (a *Aggregator) Get(sessionID string) []*common.TraceRecord {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
+	if buffer, exists := a.sessions[sessionID]; exists {
+		return buffer.Records
 	}
-
-	// Use timestamp as field name (ensures chronological order)
-	field := fmt.Sprintf("%d", record.Timestamp.UnixNano())
-
-	// Store in Redis Hash with TTL
-	pipe := a.rdb.Pipeline()
-	pipe.HSet(ctx, key, field, string(recordJSON))
-	pipe.Expire(ctx, key, a.sessionTimeout)
-	_, err = pipe.Exec(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to store record in Redis: %w", err)
-	}
-
 	return nil
 }
 
-// GetSessionRecords retrieves all records for a session, sorted by timestamp
-func (a *Aggregator) GetSessionRecords(ctx context.Context, tokenID int, sessionID string) ([]*TraceRecord, error) {
-	key := fmt.Sprintf("%s%d:%s", a.sessionPrefix, tokenID, sessionID)
+// Remove removes a session from the buffer (after successful upload)
+func (a *Aggregator) Remove(sessionID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 
-	// Get all fields from hash
-	recordMap, err := a.rdb.HGetAll(ctx, key).Result()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get session records: %w", err)
-	}
-
-	if len(recordMap) == 0 {
-		return []*TraceRecord{}, nil
-	}
-
-	// Parse records and sort by timestamp
-	records := make([]*TraceRecord, 0, len(recordMap))
-	for _, recordJSON := range recordMap {
-		record := &TraceRecord{}
-		if err := json.Unmarshal([]byte(recordJSON), record); err != nil {
-			log.Printf("Failed to parse record in session %s: %v", sessionID, err)
-			continue
-		}
-		records = append(records, record)
-	}
-
-	// Sort by timestamp (already chronological due to field naming)
-	return records, nil
+	delete(a.sessions, sessionID)
 }
 
-// GetReadyToUploadSessions returns all sessions that have records
-// This is called periodically (e.g., every hour) to upload all active sessions
-func (a *Aggregator) GetReadyToUploadSessions(ctx context.Context) ([]SessionKey, error) {
-	// Scan all session keys
-	pattern := fmt.Sprintf("%s*", a.sessionPrefix)
-	var sessions []SessionKey
+// ShouldUpload checks if a session should be uploaded
+// Returns true if session has been inactive for longer than timeout
+func (a *Aggregator) ShouldUpload(sessionID string, timeout int) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 
-	iter := a.rdb.Scan(ctx, 0, pattern, 1000).Iterator()
-	for iter.Next(ctx) {
-		key := iter.Val()
-		// Parse key: session:{token_id}:{session_id}
-		parts := strings.TrimPrefix(key, a.sessionPrefix)
-		segments := strings.SplitN(parts, ":", 2)
-		if len(segments) != 2 {
-			continue
-		}
-
-		tokenID, err := strconv.Atoi(segments[0])
-		if err != nil {
-			log.Printf("Invalid token_id in key %s: %v", key, err)
-			continue
-		}
-
-		sessions = append(sessions, SessionKey{
-			TokenID:   tokenID,
-			SessionID: segments[1],
-		})
+	buffer, exists := a.sessions[sessionID]
+	if !exists {
+		return false
 	}
 
-	if err := iter.Err(); err != nil {
-		return nil, fmt.Errorf("failed to scan session keys: %w", err)
-	}
-
-	return sessions, nil
+	// Upload if inactive for more than timeout seconds
+	return time.Since(buffer.LastActivity) > time.Duration(timeout)*time.Second
 }
 
-// DeleteSession removes a session from Redis after successful upload
-func (a *Aggregator) DeleteSession(ctx context.Context, tokenID int, sessionID string) error {
-	key := fmt.Sprintf("%s%d:%s", a.sessionPrefix, tokenID, sessionID)
-	return a.rdb.Del(ctx, key).Err()
+// GetStaleSessions returns session IDs that haven't received new records for a while
+func (a *Aggregator) GetStaleSessions(timeout int) []string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
+	stale := make([]string, 0)
+	now := time.Now()
+
+	for sessionID, buffer := range a.sessions {
+		if now.Sub(buffer.LastActivity) > time.Duration(timeout)*time.Second {
+			stale = append(stale, sessionID)
+		}
+	}
+
+	return stale
+}
+
+// GetAllSessions returns all session IDs (for shutdown flush)
+func (a *Aggregator) GetAllSessions() []string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
+	sessions := make([]string, 0, len(a.sessions))
+	for sessionID := range a.sessions {
+		sessions = append(sessions, sessionID)
+	}
+
+	return sessions
 }
