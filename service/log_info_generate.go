@@ -70,6 +70,11 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 		adminInfo["local_count_tokens"] = isLocalCountTokens
 	}
 
+	// 断流后从上游回查取回真实用量：与「本地计费」区分开，便于核对账目与评估覆盖率
+	if common.GetContextKeyBool(ctx, constant.ContextKeyUsageBackfilledFromUpstream) {
+		adminInfo["usage_backfilled_from_upstream"] = true
+	}
+
 	AppendChannelAffinityAdminInfo(ctx, adminInfo)
 
 	other["admin_info"] = adminInfo

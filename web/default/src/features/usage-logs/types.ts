@@ -102,6 +102,8 @@ export interface LogOtherData {
     multi_key_index?: number
     use_channel?: number[]
     local_count_tokens?: boolean
+    /** 断流后回查上游取回的真实用量（非本地估算） */
+    usage_backfilled_from_upstream?: boolean
     channel_affinity?: ChannelAffinityInfo
     // Top-up audit fields (type=1, admin only)
     payment_method?: string

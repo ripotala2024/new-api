@@ -28,6 +28,8 @@ web/bun.lock
 !.claude/skills/
 .claude/skills/*
 !.claude/skills/new-api-config-migrate/
+!.claude/skills/diagnose-billing-drift/
+!.claude/skills/diagnose-intermittent-drift/
 
 benchmark/bin/
 benchmark/data/
