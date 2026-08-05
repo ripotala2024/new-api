@@ -1,0 +1,6 @@
+.env
+data/
+*.db
+*.log
+token-viewer
+.DS_Store
