@@ -1,0 +1,168 @@
+import { Card, Segmented, Table, Tag, Typography } from 'antd';
+import type { ColumnsType } from 'antd/es/table';
+import { formatNumber, formatQuota, formatTime } from '../lib/format';
+import { LogType, type LogRow } from '../lib/types';
+
+const { Text } = Typography;
+
+const TYPE_META: Record<number, { label: string; color: string }> = {
+  [LogType.TopUp]: { label: '充值', color: 'success' },
+  [LogType.Consume]: { label: '消费', color: 'blue' },
+  [LogType.Manage]: { label: '管理', color: 'default' },
+  [LogType.System]: { label: '系统', color: 'default' },
+  [LogType.Error]: { label: '错误', color: 'error' },
+};
+
+const TYPE_OPTIONS = [
+  { label: '消费', value: LogType.Consume },
+  { label: '错误', value: LogType.Error },
+  { label: '充值', value: LogType.TopUp },
+  { label: '全部', value: 0 },
+];
+
+/** 站点计费展示配置，用于把日志里的 quota 原始整数换算成金额。 */
+interface QuotaDisplay {
+  /** 每单位货币对应多少 quota，主站缺省 500000 = 1 美元 */
+  perUnit: number;
+  symbol: string;
+  isTokens: boolean;
+}
+
+/**
+ * 列定义依赖站点展示配置，故用工厂函数而非常量。
+ *
+ * 额度列必须与概览卡片同口径：概览已按站点配置换算成金额，日志若直接透传
+ * quota 原始整数，同一笔消费在两处会显示成两个数（如 6887 与 $0.0138）。
+ */
+function buildColumns(display: QuotaDisplay): ColumnsType<LogRow> {
+  return [
+    {
+      title: '时间',
+      dataIndex: 'created_at',
+      width: 172,
+      render: (sec: number) => formatTime(sec),
+    },
+    {
+      title: '类型',
+      dataIndex: 'type',
+      width: 80,
+      render: (type: number) => {
+        const meta = TYPE_META[type] ?? { label: '未知', color: 'default' };
+        return <Tag color={meta.color}>{meta.label}</Tag>;
+      },
+    },
+    {
+      title: '模型',
+      dataIndex: 'model_name',
+      width: 220,
+      ellipsis: true,
+      render: (name: string) => name || '—',
+    },
+    {
+      title: '输入',
+      dataIndex: 'prompt_tokens',
+      width: 92,
+      align: 'right',
+      render: (n: number) => formatNumber(n),
+    },
+    {
+      // 缓存命中量是输入的一部分，不是额外增量，故紧随「输入」并弱化显示
+      title: '缓存',
+      dataIndex: 'cache_tokens',
+      width: 92,
+      align: 'right',
+      render: (n: number) =>
+        n ? <Text type="success">{formatNumber(n)}</Text> : <Text type="secondary">—</Text>,
+    },
+    {
+      title: '输出',
+      dataIndex: 'completion_tokens',
+      width: 92,
+      align: 'right',
+      render: (n: number) => formatNumber(n),
+    },
+    {
+      title: '消费',
+      dataIndex: 'quota',
+      width: 118,
+      align: 'right',
+      render: (quota: number) => {
+        if (!quota) return <Text type="secondary">—</Text>;
+        const amount = display.isTokens ? quota : quota / display.perUnit;
+        return formatQuota(amount, display.symbol, display.isTokens);
+      },
+    },
+    {
+      title: '耗时',
+      dataIndex: 'use_time',
+      width: 82,
+      align: 'right',
+      render: (sec: number) => (sec ? `${sec}s` : '—'),
+    },
+    {
+      title: '流式',
+      dataIndex: 'is_stream',
+      width: 76,
+      align: 'center',
+      render: (stream: boolean) =>
+        stream ? <Tag color="geekblue">流式</Tag> : <Text type="secondary">—</Text>,
+    },
+  ];
+}
+
+interface Props {
+  rows: LogRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  type: number;
+  loading: boolean;
+  display: QuotaDisplay;
+  onPageChange: (page: number, pageSize: number) => void;
+  onTypeChange: (type: number) => void;
+}
+
+export default function LogTable({
+  rows,
+  total,
+  page,
+  pageSize,
+  type,
+  loading,
+  display,
+  onPageChange,
+  onTypeChange,
+}: Props) {
+  return (
+    <Card
+      title="调用日志"
+      style={{ marginTop: 16 }}
+      extra={
+        <Segmented
+          size="small"
+          value={type}
+          options={TYPE_OPTIONS}
+          onChange={(v) => onTypeChange(v as number)}
+        />
+      }
+    >
+      <Table<LogRow>
+        rowKey="id"
+        columns={buildColumns(display)}
+        dataSource={rows}
+        loading={loading}
+        size="small"
+        scroll={{ x: 'max-content' }}
+        pagination={{
+          current: page,
+          pageSize,
+          total,
+          showSizeChanger: true,
+          pageSizeOptions: [20, 50, 100],
+          showTotal: (n) => `共 ${formatNumber(n)} 条`,
+          onChange: onPageChange,
+        }}
+      />
+    </Card>
+  );
+}
