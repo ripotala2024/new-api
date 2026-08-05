@@ -1,0 +1,150 @@
+import { SearchOutlined } from '@ant-design/icons';
+import { Button, DatePicker, Input, Segmented, Space } from 'antd';
+import dayjs, { type Dayjs } from 'dayjs';
+import { useState } from 'react';
+
+const { RangePicker } = DatePicker;
+
+/** 快捷时间区间。custom 表示由 RangePicker 指定。 */
+export type RangeKey = 'today' | '7d' | '30d' | '90d' | 'custom';
+
+export interface FilterValue {
+  range: RangeKey;
+  modelName: string;
+  startSec: number;
+  endSec: number;
+}
+
+const QUICK_OPTIONS: { label: string; value: RangeKey }[] = [
+  { label: '当日', value: 'today' },
+  { label: '近 7 天', value: '7d' },
+  { label: '近 1 个月', value: '30d' },
+  { label: '近 3 个月', value: '90d' },
+  { label: '自定义', value: 'custom' },
+];
+
+/**
+ * 把快捷区间换算成秒级时间戳。
+ *
+ * 「当日」按自然日起点（00:00）而非「24 小时内」—— 用户看「当日消耗」
+ * 期望的是今天零点至今，与账单口径一致。
+ */
+export function resolveRange(range: Exclude<RangeKey, 'custom'>): {
+  startSec: number;
+  endSec: number;
+} {
+  const now = dayjs();
+  const start =
+    range === 'today'
+      ? now.startOf('day')
+      : now.subtract(range === '7d' ? 7 : range === '30d' ? 30 : 90, 'day');
+  return { startSec: start.unix(), endSec: now.unix() };
+}
+
+export function defaultFilter(): FilterValue {
+  return { range: '7d', modelName: '', ...resolveRange('7d') };
+}
+
+/**
+ * 当前筛选的可读描述，供统计卡片标注取值范围。
+ *
+ * 筛选栏位于统计下方，若不标注，用户看不出上方数字受它约束。
+ */
+export function rangeLabel(f: FilterValue): string {
+  const base =
+    f.range === 'custom'
+      ? f.startSec > 0
+        ? `${dayjs.unix(f.startSec).format('MM-DD')} 至 ${dayjs.unix(f.endSec).format('MM-DD')}`
+        : '自定义区间'
+      : (QUICK_OPTIONS.find((o) => o.value === f.range)?.label ?? '');
+  return f.modelName ? `${base} · ${f.modelName}` : base;
+}
+
+interface Props {
+  value: FilterValue;
+  loading: boolean;
+  onChange: (next: FilterValue) => void;
+}
+
+export default function LogFilters({ value, loading, onChange }: Props) {
+  // 模型名与日期用本地态：避免每敲一个字、每点一下日历就打一次上游查询
+  const [modelDraft, setModelDraft] = useState(value.modelName);
+
+  function applyQuick(range: RangeKey) {
+    if (range === 'custom') {
+      // 切到自定义时不立即查询，等用户选完区间再触发
+      onChange({ ...value, range });
+      return;
+    }
+    onChange({ ...value, range, ...resolveRange(range) });
+  }
+
+  function applyModel() {
+    const next = modelDraft.trim();
+    if (next === value.modelName) return;
+    onChange({ ...value, modelName: next });
+  }
+
+  function applyDates(dates: [Dayjs | null, Dayjs | null] | null) {
+    const [from, to] = dates ?? [];
+    if (!from || !to) return;
+    // 含首尾整日：起点取当日 00:00，终点取当日 23:59:59
+    onChange({
+      ...value,
+      range: 'custom',
+      startSec: from.startOf('day').unix(),
+      endSec: to.endOf('day').unix(),
+    });
+  }
+
+  const customValue: [Dayjs, Dayjs] | undefined =
+    value.range === 'custom' && value.startSec > 0
+      ? [dayjs.unix(value.startSec), dayjs.unix(value.endSec)]
+      : undefined;
+
+  return (
+    <Space size={12} wrap>
+      <Segmented
+        value={value.range}
+        options={QUICK_OPTIONS}
+        disabled={loading}
+        onChange={(v) => applyQuick(v as RangeKey)}
+      />
+
+      {value.range === 'custom' && (
+        <RangePicker
+          value={customValue}
+          onChange={(dates) => applyDates(dates as [Dayjs | null, Dayjs | null] | null)}
+          disabled={loading}
+          allowClear={false}
+          // 不允许选未来：日志不会有未来记录，放开只会查出空结果
+          maxDate={dayjs()}
+          placeholder={['开始日期', '结束日期']}
+        />
+      )}
+
+      <Space.Compact>
+        <Input
+          value={modelDraft}
+          onChange={(e) => {
+            setModelDraft(e.target.value);
+            // 点 allowClear 的 × 不触发 onPressEnter，故清空时立即生效，
+            // 否则用户以为已重置但列表仍是筛选后的
+            if (e.target.value === '' && value.modelName !== '') {
+              onChange({ ...value, modelName: '' });
+            }
+          }}
+          onPressEnter={applyModel}
+          placeholder="模型名称"
+          allowClear
+          disabled={loading}
+          style={{ width: 180 }}
+          prefix={<SearchOutlined style={{ color: '#bfbfbf' }} />}
+        />
+        <Button onClick={applyModel} loading={loading}>
+          查询
+        </Button>
+      </Space.Compact>
+    </Space>
+  );
+}

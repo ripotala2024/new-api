@@ -1,0 +1,14 @@
+services:
+  token-viewer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: token-viewer:latest
+    container_name: token-viewer
+    ports:
+      - "${TV_PORT:-3003}:3003"
+    # 无状态：站点与管理员 SK 全部经 TV_STATIONS 注入，不挂任何卷、不连数据库
+    environment:
+      - TV_PORT=3003
+      - TV_STATIONS=${TV_STATIONS:?需在 .env 配置 TV_STATIONS，格式见 .env.example}
+    restart: unless-stopped
