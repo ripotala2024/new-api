@@ -1,124 +1,123 @@
 # token-viewer
 
-用户令牌自助查询站点 — 让用户通过令牌登录，自助查看余额、日志和使用统计。
+用户令牌自助查询站 —— 用户用自己的 API 令牌登录，查看余额、调用次数与日志。
 
-## 架构
+## 特点
 
-**benchmark 式主站工具集** — 复用 ops-site 的数据源配置和 upstream 接口：
-- 轻量 Go host（独立 module、`net/http.ServeMux`、vanilla 内嵌 UI、零前端构建链）
-- 无权限系统（匿名登录，令牌即身份）
-- 复用 ops-site 的 `datasource.db`（站点注册表）
-- 通过 upstream API 查询主站令牌数据
+后端 Go 零第三方依赖（无 `go.sum`），前端 React 19 + Ant Design 5，构建产物 embed 进二进制。无数据库、无卷、无状态，单容器单进程部署。
 
-## 功能
-
-- 🔐 令牌登录（用业务站的用户令牌 `sk-xxxxx`）
-- 💰 查看余额（剩余/已用额度，自动换算币种）
-- 📊 使用日志（分页查询，按时间倒序）
-- 📈 统计信息（状态、创建时间、最后使用时间）
+取数走 new-api 官方 REST API（`/api/token/all/search`、`/api/log/`、`/api/log/stat`、`/api/status`），不直连数据库、不写自定义 SQL。
 
 ## 快速开始
 
-### 前置要求
-
-1. ops-site 已运行，且 `data/datasource.db` 已配置站点
-2. 主站已开启 `/api/token/` 相关接口
-3. `.env` 中已配置 `OPS_SECRET_KEY`（与 ops-site 共享）
-
-### 运行
-
 ```bash
 cd token-viewer
-go mod tidy
-go run cmd/token-viewer/main.go
+cp .env.example .env        # 填入站点与管理员 SK
+docker compose up -d --build
 ```
 
-默认访问：http://localhost:3003
+访问 http://localhost:3003
 
-### 环境变量
+## 配置
 
-复用 ops-site 的 `.env` 配置：
+只有两个环境变量。
+
+`TV_STATIONS`（必填）声明可查询的业务站，格式 `id|展示名|base_url|管理员SK|管理员uid`：
 
 ```env
-OPS_SECRET_KEY=<32+ byte 密钥，与 ops-site 共享>
-OPS_SITE_PORT=3003                    # token-viewer 端口（可选，默认 3003）
+TV_STATIONS=zy|智源业务站|https://zyapi.example.com|sk-xxx|1
 ```
 
-数据源路径：`data/datasource.db`（与 ops-site 共享，自动读取）
+多站点用换行或分号分隔，`#` 开头的行忽略：
 
-## 使用流程
+```env
+TV_STATIONS="zy|智源业务站|https://zyapi.example.com|sk-aaa|1
+hk|香港站|https://hkapi.example.com|sk-bbb|1"
+```
 
-1. 打开登录页 http://localhost:3003
-2. 选择站点（下拉列表从 `datasource.db` 加载）
-3. 输入令牌（业务站的 `sk-xxxxx`）
-4. 登录后自动跳转到 Dashboard
-5. 查看余额、日志、统计信息
+`uid` 可省略，缺省 1。它对应主站的 `New-Api-User` 请求头，与 SK 一起构成管理员鉴权 —— 两者缺一不可。
 
-## 技术栈
+`TV_PORT`（可选）监听端口，默认 3003。
 
-- **后端**：Go 1.22+, net/http, ops-site/shell 接口
-- **前端**：原生 HTML/CSS/JS（零构建链）
-- **数据源**：复用 ops-site 的 SQLite `datasource.db`
-- **主站交互**：通过 `upstream.Upstream` 接口调用官方 REST API
+## 登录与多站点查找
+
+用户只输入令牌，不选站点。服务端按 `TV_STATIONS` 的声明顺序在各站点依次反查，命中即停 —— 令牌不属于第一个站就自动去下一个找。想让某站优先被查，把它写在前面。
+
+登录成功后前端记住命中的站点，后续请求直接带上，不再重复遍历。
+
+某个站故障时不影响其他站的查询。但如果所有站都故障，返回的是「站点暂时不可用」而不是「令牌不存在」—— 避免把服务端问题误报成令牌无效。
+
+## 鉴权与安全
+
+服务端用管理员 SK 走 `/api/token/all/search` 反查用户令牌，得到令牌名、余额、状态；之后按 `token_name` + `username` 过滤日志与统计。
+
+管理员 SK 只在服务端使用，不下发浏览器。用户令牌不落任何服务端存储、不进日志，浏览器侧存 `sessionStorage`，关闭标签即清空。需要令牌的接口统一走 POST body，令牌不出现在 URL 里。
+
+主站的 `token` 搜索参数是**精确全匹配**，所以必须填完整令牌，填前几位查不到。返回的 key 是脱敏的（前 4 + `****` + 后 4），无法逐字校验，因此命中多条时直接拒绝而非取第一条。日志层面再按 `token_id` 精确过滤，防同名跨用户串数据。
+
+## 功能
+
+概览卡片：剩余额度、已用额度、请求次数、平均耗时。
+
+令牌详情：状态、令牌名、所属站点、分组、RPM 限制、备注、过期/最后使用/创建时间、成功失败数、P95 耗时、平均首字延迟。
+
+调用日志：分页表格，按类型筛选（消费/错误/充值/全部），列出时间、类型、模型、输入输出 token、额度、耗时、是否流式、详情。支持切换每页条数。
+
+额度换算沿用主站 `/api/status` 的展示配置，支持 USD / CNY / TOKENS / CUSTOM 四种模式，与业务站前端口径一致。
+
+## API
+
+| 路径 | 方法 | 说明 |
+|---|---|---|
+| `/api/login` | POST | 定位令牌，回令牌名与命中站点 |
+| `/api/overview` | POST | 余额、状态、聚合统计 |
+| `/api/logs` | POST | 日志分页 |
+| 其余 GET | GET | SPA 页面（前端路由） |
 
 ## 目录结构
 
 ```
 token-viewer/
-├── cmd/token-viewer/main.go         # 入口
+├── cmd/token-viewer/main.go        入口：加载配置、起 HTTP
 ├── internal/
-│   ├── shell/router.go              # 路由接口
-│   └── feature/viewer/              # 令牌查看功能
-│       ├── handler.go               # 登录、查询逻辑
-│       ├── stations.go              # 站点列表接口
-│       └── dashboard.go             # Dashboard HTML
-├── go.mod                           # 依赖 ops-site
-└── README.md
+│   ├── config/                     TV_STATIONS 解析
+│   ├── upstream/                   主站 REST 客户端
+│   │   ├── client.go               鉴权头、信封剥离、错误归一
+│   │   ├── api.go                  TokenSearch / LogList / LogStat / CurrencyConfig
+│   │   └── types.go                数据结构与额度换算
+│   └── feature/viewer/
+│       ├── viewer.go               路由、多站点令牌定位
+│       ├── api.go                  各接口实现
+│       ├── embed.go                SPA 托管与缓存头
+│       └── static/                 前端产物（构建生成，不入库）
+├── web/                            前端源码（React + AntD + Vite）
+│   ├── src/lib/                    types / api / format
+│   ├── src/components/             OverviewPanel / LogTable
+│   └── src/pages/                  Login / Dashboard
+├── Dockerfile                      三阶段：前端 → Go → 运行时
+└── docker-compose.yml
 ```
 
-## API 接口
+## 开发
 
-| 路径 | 方法 | 说明 |
-|------|------|------|
-| `/` | GET | 登录页 |
-| `/api/stations` | GET | 站点列表 |
-| `/api/login` | POST | 令牌登录 |
-| `/api/token/info` | GET | 令牌信息（余额、状态） |
-| `/api/token/logs` | GET | 令牌日志（分页） |
-| `/dashboard.html` | GET | Dashboard 页面 |
+```bash
+# 后端
+go run ./cmd/token-viewer           # 需先 export TV_STATIONS
+go test ./... && go vet ./...
 
-## 安全说明
+# 前端（热更新，API 自动代理到 3003）
+cd web && bun install && bun run dev
 
-- 令牌验证通过主站 API（`TokenSearch`）
-- 无本地存储（Session 存 sessionStorage，关闭浏览器即清空）
-- 复用 ops-site 的站点 SK 加密机制
-- 建议内网部署，或通过反向代理加 HTTPS
+# 前端构建（产物落到 internal/feature/viewer/static/）
+cd web && bun run build
+```
 
-## 与 ops-site 的区别
+前端产物不入版本库。Docker 构建时会在镜像内重新执行前端构建。
 
-| 维度 | ops-site | token-viewer |
-|------|----------|--------------|
-| 定位 | 运维管理后台 | 用户自助查询 |
-| 登录 | 超管账号 + authz | 令牌匿名登录 |
-| 权限 | 角色权限系统 | 无权限（令牌即身份） |
-| 功能 | 全站管理 | 单令牌视图 |
-| 数据源 | 管理站点注册表 | 只读站点注册表 |
-| 部署 | 内网运维 | 可对外开放 |
+新增主站取数时优先用官方 REST 端点，在 `internal/upstream/api.go` 里加方法。两个容易踩的点：管理员鉴权要 `Authorization: Bearer <sk>` 和 `New-Api-User: <uid>` 两个头同时带；`client.do` 已剥离主站的 `{success, message, data}` 信封，返回的是 `data` 本体，不要再套一层解析。
 
-## 开发说明
+## 部署建议
 
-### 添加新功能
+对外开放时套反向代理加 HTTPS，并在代理层加限流 —— 令牌是唯一凭据，需要防暴力枚举。
 
-1. 在 `internal/feature/viewer/` 下新增 handler
-2. 在 `Mount()` 中注册路由
-3. 使用 `f.upstream(stationID)` 调用主站 API
-
-### 数据查询原则
-
-1. 优先使用 `upstream.Upstream` 的 REST 方法（`TokenList`、`LogList` 等）
-2. 仅在 REST 无法覆盖时使用 `SQLQuery`（需主站开启 SQL 执行权限）
-3. 所有主站访问必须经 `upstream` 接口，禁止直连数据库
-
-## License
-
-MIT
+管理员 SK 权限尽量收窄，只需要令牌查询与日志读取。

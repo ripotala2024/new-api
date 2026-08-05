@@ -1,0 +1,159 @@
+package upstream
+
+import "encoding/json"
+
+// LogFilter 承载官方 GET /api/log/ 的过滤条件。
+// 零值语义：Type=0 全部类型；字符串空不过滤；时间戳 0 不设边界。
+type LogFilter struct {
+	Type      int   // 0全部 1充值 2消费 3管理 4系统 5错误
+	StartSec  int64 // start_timestamp（秒）
+	EndSec    int64 // end_timestamp（秒）
+	TokenName string
+	Username  string
+	ModelName string
+}
+
+// LogRow 是日志的一行（官方 GET /api/log/ 返回对象的子集）。
+type LogRow struct {
+	ID               int64  `json:"id"`
+	Type             int    `json:"type"`
+	CreatedAt        int64  `json:"created_at"`
+	TokenID          int64  `json:"token_id"`
+	TokenName        string `json:"token_name"`
+	Username         string `json:"username"`
+	ModelName        string `json:"model_name"`
+	Quota            int64  `json:"quota"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	UseTime          int64  `json:"use_time"`
+	IsStream         bool   `json:"is_stream"`
+	Group            string `json:"group"`
+	Content          string `json:"content"`
+	// Other 是主站写入的 JSON 文本，含倍率、缓存 token 等明细。
+	// 原样透传，由上层按需解析（见 CacheTokens）。
+	Other string `json:"other"`
+}
+
+// CacheTokens 从 Other 里取命中缓存的 token 数（主站键名 cache_tokens）。
+//
+// 该值是 prompt_tokens 中命中缓存的部分，不是额外增量 —— 主站
+// service/text_quota.go 仅在 OpenRouter-Claude 计费分支才从 prompt_tokens
+// 扣除它，常规链路两者是包含关系。
+//
+// Other 缺失、非法或无此键时返回 0。主站数值经 JSON 往返为 float64，
+// 故按 float64 断言后取整。
+func (r LogRow) CacheTokens() int64 {
+	if r.Other == "" {
+		return 0
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(r.Other), &m); err != nil {
+		return 0
+	}
+	switch v := m["cache_tokens"].(type) {
+	case float64:
+		return int64(v)
+	case int64:
+		return v
+	default:
+		return 0
+	}
+}
+
+// LogStatData 是官方 GET /api/log/stat 的聚合统计。
+type LogStatData struct {
+	Quota        float64 `json:"quota"`
+	Rpm          float64 `json:"rpm"`
+	Tpm          float64 `json:"tpm"`
+	UseTimeAvg   float64 `json:"use_time_avg"`
+	UseTimeP95   float64 `json:"use_time_p95"`
+	FrtAvg       float64 `json:"frt_avg"`
+	FrtP95       float64 `json:"frt_p95"`
+	Total        int64   `json:"total"`
+	SuccessCount int64   `json:"success_count"`
+	FailedCount  int64   `json:"failed_count"`
+}
+
+// TokenRow 是令牌的一行（官方 GET /api/token/all/search 返回对象的子集，key 已脱敏）。
+type TokenRow struct {
+	ID             int64  `json:"id"`
+	Name           string `json:"name"`
+	Key            string `json:"key"`
+	Status         int    `json:"status"` // 1启用 2禁用 3过期 4耗尽
+	Username       string `json:"username"`
+	Group          string `json:"group"`
+	RemainQuota    int64  `json:"remain_quota"`
+	UsedQuota      int64  `json:"used_quota"`
+	UnlimitedQuota bool   `json:"unlimited_quota"`
+	ExpiredTime    int64  `json:"expired_time"` // -1 永不过期
+	CreatedTime    int64  `json:"created_time"`
+	AccessedTime   int64  `json:"accessed_time"`
+	RPMLimit       int64  `json:"rpm_limit"`
+	Remark         string `json:"remark"`
+}
+
+// CurrencyConfig 是主站 GET /api/status 的计费展示配置子集，字段含义与主站前端
+// web/default/src/lib/currency.ts 的 getCurrencyDisplay 一致：
+//
+//	显示值 = quota / QuotaPerUnit * 汇率
+//
+// 符号与汇率由 QuotaDisplayType 决定：USD→1/$，CNY→USDExchangeRate/¥，
+// TOKENS→不换算直接显示整数，CUSTOM→自定义汇率与符号。
+type CurrencyConfig struct {
+	QuotaPerUnit               float64 `json:"quota_per_unit"`
+	QuotaDisplayType           string  `json:"quota_display_type"`
+	USDExchangeRate            float64 `json:"usd_exchange_rate"`
+	CustomCurrencySymbol       string  `json:"custom_currency_symbol"`
+	CustomCurrencyExchangeRate float64 `json:"custom_currency_exchange_rate"`
+}
+
+// 主站 quota_display_type 取值。
+const (
+	QuotaDisplayUSD    = "USD"
+	QuotaDisplayCNY    = "CNY"
+	QuotaDisplayTokens = "TOKENS"
+	QuotaDisplayCustom = "CUSTOM"
+)
+
+// defaultQuotaPerUnit 是主站 QuotaPerUnit 缺省值（500000 quota = 1 美元）。
+const defaultQuotaPerUnit = 500000.0
+
+// DisplayScale 返回把 quota 换算成显示金额的除数与符号：显示值 = quota / scale。
+// TOKENS 模式不换算，返回 scale=1、符号空。这是唯一的换算入口，保证与业务站一致。
+func (c CurrencyConfig) DisplayScale() (scale float64, symbol string, isTokens bool) {
+	perUnit := c.QuotaPerUnit
+	if perUnit <= 0 {
+		perUnit = defaultQuotaPerUnit
+	}
+	switch c.QuotaDisplayType {
+	case QuotaDisplayTokens:
+		return 1, "", true
+	case QuotaDisplayCNY:
+		rate := c.USDExchangeRate
+		if rate <= 0 {
+			rate = 1
+		}
+		return perUnit / rate, "¥", false
+	case QuotaDisplayCustom:
+		rate := c.CustomCurrencyExchangeRate
+		if rate <= 0 {
+			rate = 1
+		}
+		sym := c.CustomCurrencySymbol
+		if sym == "" {
+			sym = "¤"
+		}
+		return perUnit / rate, sym, false
+	default: // USD 及未知/缺省：汇率 1
+		return perUnit, "$", false
+	}
+}
+
+// QuotaToDisplay 把 quota 原始整数换算成显示金额。TOKENS 模式原样返回。
+func (c CurrencyConfig) QuotaToDisplay(quota int64) float64 {
+	scale, _, isTokens := c.DisplayScale()
+	if isTokens {
+		return float64(quota)
+	}
+	return float64(quota) / scale
+}

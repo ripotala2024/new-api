@@ -1,0 +1,90 @@
+import type { LoginResult, LogPage, Overview, Session } from './types';
+
+const SESSION_KEY = 'tv';
+
+/** 服务端返回的业务错误。status 用于区分「令牌失效需重新登录」与「上游故障」。 */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+/**
+ * 需要令牌的接口统一走 POST + JSON body。
+ * 不用 URL query 传令牌：那会被反代访问日志和浏览器历史记录下来。
+ */
+async function post<T>(path: string, body: Record<string, unknown>): Promise<T> {
+  const resp = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const msg = typeof data?.error === 'string' ? data.error : '请求失败';
+    throw new ApiError(msg, resp.status);
+  }
+  return data as T;
+}
+
+export function login(token: string): Promise<LoginResult> {
+  return post<LoginResult>('/api/login', { token });
+}
+
+/** 统计与日志共用的筛选条件。startSec 为 0 表示不限时间。 */
+export interface QueryFilter {
+  modelName: string;
+  startSec: number;
+  endSec: number;
+}
+
+export function fetchOverview(s: Session, f: QueryFilter): Promise<Overview> {
+  return post<Overview>('/api/overview', {
+    token: s.token,
+    station: s.station,
+    model_name: f.modelName,
+    start_timestamp: f.startSec,
+    end_timestamp: f.endSec,
+  });
+}
+
+export function fetchLogs(
+  s: Session,
+  params: QueryFilter & { page: number; pageSize: number; type: number },
+): Promise<LogPage> {
+  return post<LogPage>('/api/logs', {
+    token: s.token,
+    station: s.station,
+    page: params.page,
+    page_size: params.pageSize,
+    type: params.type,
+    model_name: params.modelName,
+    start_timestamp: params.startSec,
+    end_timestamp: params.endSec,
+  });
+}
+
+/** 会话存 sessionStorage：关闭标签即清空，令牌不长期驻留。 */
+export function saveSession(s: Session): void {
+  sessionStorage.setItem(SESSION_KEY, JSON.stringify(s));
+}
+
+export function loadSession(): Session | null {
+  const raw = sessionStorage.getItem(SESSION_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Session;
+    return parsed?.token ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearSession(): void {
+  sessionStorage.removeItem(SESSION_KEY);
+}
