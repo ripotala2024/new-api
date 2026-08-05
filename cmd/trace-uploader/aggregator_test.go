@@ -1,84 +1,53 @@
 package main
 
 import (
-	"context"
 	"testing"
 	"time"
 
-	"github.com/go-redis/redis/v8"
+	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestAggregator_AggregateBySession(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{
-		Addr: "localhost:6379",
-	})
-	defer rdb.Close()
-
-	ctx := context.Background()
-	if err := rdb.Ping(ctx).Err(); err != nil {
-		t.Skip("Redis not available")
-	}
-
-	// Cleanup
-	rdb.Del(ctx, "test:session:sess-agg-1")
-	defer rdb.Del(ctx, "test:session:sess-agg-1")
-
-	aggregator := NewAggregator(rdb, "test:session:", 30*time.Minute)
+func TestAggregator_AddAndGet(t *testing.T) {
+	aggregator := NewAggregator(30)
 
 	// Add multiple records to same session
-	record1 := &TraceRecord{
+	record1 := &common.TraceRecord{
 		TokenID:   100,
 		SessionID: "sess-agg-1",
 		FlowID:    "flow-1",
 		Duration:  1.5,
-		Request:   map[string]interface{}{"model": "gpt-4", "messages": []interface{}{map[string]interface{}{"role": "user", "content": "Hello"}}},
-		Response:  map[string]interface{}{"id": "msg-1", "choices": []interface{}{map[string]interface{}{"message": map[string]interface{}{"content": "Hi"}}}},
+		Request:   map[string]interface{}{"model": "gpt-4"},
+		Response:  map[string]interface{}{"id": "msg-1"},
 		Timestamp: time.Now(),
 	}
 
-	record2 := &TraceRecord{
+	record2 := &common.TraceRecord{
 		TokenID:   100,
 		SessionID: "sess-agg-1",
 		FlowID:    "flow-2",
 		Duration:  2.0,
-		Request:   map[string]interface{}{"model": "gpt-4", "messages": []interface{}{map[string]interface{}{"role": "user", "content": "How are you"}}},
-		Response:  map[string]interface{}{"id": "msg-2", "choices": []interface{}{map[string]interface{}{"message": map[string]interface{}{"content": "Good"}}}},
+		Request:   map[string]interface{}{"model": "gpt-4"},
+		Response:  map[string]interface{}{"id": "msg-2"},
 		Timestamp: time.Now().Add(1 * time.Second),
 	}
 
-	err := aggregator.Aggregate(ctx, record1)
-	require.NoError(t, err)
+	aggregator.Add(record1)
+	aggregator.Add(record2)
 
-	err = aggregator.Aggregate(ctx, record2)
-	require.NoError(t, err)
-
-	// Verify Redis hash has 2 records
-	records, err := aggregator.GetSessionRecords(ctx, 100, "sess-agg-1")
-	require.NoError(t, err)
+	// Verify session has 2 records
+	records := aggregator.Get("sess-agg-1")
+	require.NotNil(t, records)
 	assert.Len(t, records, 2)
 	assert.Equal(t, "flow-1", records[0].FlowID)
 	assert.Equal(t, "flow-2", records[1].FlowID)
 }
 
-func TestAggregator_SessionTimeout(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{
-		Addr: "localhost:6379",
-	})
-	defer rdb.Close()
+func TestAggregator_ShouldUpload(t *testing.T) {
+	aggregator := NewAggregator(1) // 1 second timeout
 
-	ctx := context.Background()
-	if err := rdb.Ping(ctx).Err(); err != nil {
-		t.Skip("Redis not available")
-	}
-
-	rdb.Del(ctx, "test:session:sess-timeout")
-	defer rdb.Del(ctx, "test:session:sess-timeout")
-
-	aggregator := NewAggregator(rdb, "test:session:", 200*time.Millisecond)
-
-	record := &TraceRecord{
+	record := &common.TraceRecord{
 		TokenID:   200,
 		SessionID: "sess-timeout",
 		FlowID:    "flow-timeout",
@@ -86,76 +55,120 @@ func TestAggregator_SessionTimeout(t *testing.T) {
 		Timestamp: time.Now(),
 	}
 
-	err := aggregator.Aggregate(ctx, record)
-	require.NoError(t, err)
+	aggregator.Add(record)
 
-	// Wait for TTL to expire
-	time.Sleep(300 * time.Millisecond)
+	// Should not upload immediately
+	assert.False(t, aggregator.ShouldUpload("sess-timeout", 1))
 
-	// Should return empty (expired)
-	records, err := aggregator.GetSessionRecords(ctx, 200, "sess-timeout")
-	require.NoError(t, err)
-	assert.Empty(t, records)
+	// Wait for timeout
+	time.Sleep(1200 * time.Millisecond)
+
+	// Should upload now
+	assert.True(t, aggregator.ShouldUpload("sess-timeout", 1))
 }
 
-func TestAggregator_GetReadyToUploadSessions(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{
-		Addr: "localhost:6379",
-	})
-	defer rdb.Close()
+func TestAggregator_GetStaleSessions(t *testing.T) {
+	aggregator := NewAggregator(30)
 
-	ctx := context.Background()
-	if err := rdb.Ping(ctx).Err(); err != nil {
-		t.Skip("Redis not available")
+	// Add records to multiple sessions with different timestamps
+	now := time.Now()
+
+	record1 := &common.TraceRecord{
+		TokenID:   300,
+		SessionID: "sess-stale-1",
+		FlowID:    "flow-1",
+		Timestamp: now.Add(-2 * time.Minute),
+	}
+	record2 := &common.TraceRecord{
+		TokenID:   300,
+		SessionID: "sess-stale-2",
+		FlowID:    "flow-2",
+		Timestamp: now.Add(-10 * time.Second),
 	}
 
-	// Cleanup
-	keys, _ := rdb.Keys(ctx, "test:session:sess-ready-*").Result()
-	if len(keys) > 0 {
-		rdb.Del(ctx, keys...)
-	}
-	defer func() {
-		keys, _ := rdb.Keys(ctx, "test:session:sess-ready-*").Result()
-		if len(keys) > 0 {
-			rdb.Del(ctx, keys...)
-		}
-	}()
+	aggregator.Add(record1)
+	aggregator.Add(record2)
 
-	aggregator := NewAggregator(rdb, "test:session:", 30*time.Minute)
+	// Manually set LastActivity to simulate passage of time
+	aggregator.sessions["sess-stale-1"].LastActivity = now.Add(-2 * time.Minute)
+	aggregator.sessions["sess-stale-2"].LastActivity = now.Add(-10 * time.Second)
+
+	// Get stale sessions (timeout: 60 seconds)
+	staleSessions := aggregator.GetStaleSessions(60)
+
+	// sess-stale-1 should be stale (2 minutes > 60 seconds)
+	// sess-stale-2 should NOT be stale (10 seconds < 60 seconds)
+	assert.Len(t, staleSessions, 1)
+	assert.Equal(t, "sess-stale-1", staleSessions[0])
+}
+
+func TestAggregator_RemoveSession(t *testing.T) {
+	aggregator := NewAggregator(30)
+
+	record := &common.TraceRecord{
+		TokenID:   400,
+		SessionID: "sess-remove",
+		FlowID:    "flow-remove",
+		Timestamp: time.Now(),
+	}
+
+	aggregator.Add(record)
+
+	// Verify session exists
+	records := aggregator.Get("sess-remove")
+	assert.Len(t, records, 1)
+
+	// Remove session
+	aggregator.Remove("sess-remove")
+
+	// Verify session is gone
+	records = aggregator.Get("sess-remove")
+	assert.Nil(t, records)
+}
+
+func TestAggregator_GetAllSessions(t *testing.T) {
+	aggregator := NewAggregator(30)
 
 	// Add records to multiple sessions
-	record1 := &TraceRecord{
-		TokenID:   300,
-		SessionID: "sess-ready-1",
-		FlowID:    "flow-1",
-		Timestamp: time.Now(),
-	}
-	record2 := &TraceRecord{
-		TokenID:   300,
-		SessionID: "sess-ready-2",
-		FlowID:    "flow-2",
-		Timestamp: time.Now(),
-	}
-
-	aggregator.Aggregate(ctx, record1)
-	aggregator.Aggregate(ctx, record2)
-
-	// Get all sessions (hourly upload trigger)
-	sessions, err := aggregator.GetReadyToUploadSessions(ctx)
-	require.NoError(t, err)
-	assert.GreaterOrEqual(t, len(sessions), 2)
-
-	// Should contain our test sessions
-	foundSession1 := false
-	foundSession2 := false
-	for _, s := range sessions {
-		if s.TokenID == 300 && s.SessionID == "sess-ready-1" {
-			foundSession1 = true
+	for i := 1; i <= 3; i++ {
+		record := &common.TraceRecord{
+			TokenID:   500,
+			SessionID: "sess-all-" + string(rune('0'+i)),
+			FlowID:    "flow-" + string(rune('0'+i)),
+			Timestamp: time.Now(),
 		}
-		if s.TokenID == 300 && s.SessionID == "sess-ready-2" {
-			foundSession2 = true
-		}
+		aggregator.Add(record)
 	}
-	assert.True(t, foundSession1, "sess-ready-1 should be found")
-	assert.True(t, foundSession2, "sess-ready-2 should be found")
+
+	// Get all sessions
+	allSessions := aggregator.GetAllSessions()
+	assert.Len(t, allSessions, 3)
+}
+
+func TestAggregator_ConcurrentAccess(t *testing.T) {
+	aggregator := NewAggregator(30)
+
+	// Concurrent writes
+	done := make(chan bool)
+	for i := 0; i < 10; i++ {
+		go func(id int) {
+			record := &common.TraceRecord{
+				TokenID:   600,
+				SessionID: "sess-concurrent",
+				FlowID:    "flow-" + string(rune('0'+id)),
+				Timestamp: time.Now(),
+			}
+			aggregator.Add(record)
+			done <- true
+		}(i)
+	}
+
+	// Wait for all goroutines
+	for i := 0; i < 10; i++ {
+		<-done
+	}
+
+	// Verify all records were added
+	records := aggregator.Get("sess-concurrent")
+	assert.Len(t, records, 10)
 }
