@@ -89,7 +89,7 @@ Go 1.22 ServeMux 的模式冲突在**注册时 panic**，编译期查不出来�
 
 已知冲突：`GET /` 与不限方法的 `/api/` 并存会崩（前者方法更窄、后者路径更具体，无法排序）。所以 API 兜底 404 必须按方法分别注册 `GET /api/` 和 `POST /api/`。
 
-`TestRoutes` 锁定了这一点，改路由后务必跑测试。
+`shell.TestShellRoutes` 锁定了这一点，改路由后务必跑测试。
 
 ## 前端约定
 
@@ -143,7 +143,7 @@ cd web && bun run typecheck
 
 `config` 包覆盖 `TP_STATIONS` 解析（多站点分隔、uid 缺省、末尾斜杠、六种非法输入）。
 
-`viewer` 包用 `httptest` 起假站点覆盖多站点定位：命中第二站、命中即停、preferred 优先、故障站不阻断、全站故障回上游错误、空令牌不发请求。还有 `TestRoutes` 锁路由注册。
+`viewer` 包用 `httptest` 起假站点覆盖多站点定位：命中第二站、命中即停、preferred 优先、故障站不阻断、全站故障回上游错误、空令牌不发请求。`shell` 包覆盖 SPA/API 404 与 `GET /api/services`。
 
 新增解析、换算、定位逻辑时补测试。HTTP handler 测试用假上游，不要打真实业务站。
 

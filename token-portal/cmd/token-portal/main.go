@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/token-portal/internal/config"
-	"github.com/QuantumNous/new-api/token-portal/internal/feature/viewer"
+	"github.com/QuantumNous/new-api/token-portal/internal/feature/shell"
 )
 
 func main() {
@@ -40,7 +40,7 @@ func run() error {
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           viewer.New(cfg.Stations, logger).Routes(),
+		Handler:           shell.New(cfg, logger),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

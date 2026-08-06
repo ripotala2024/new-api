@@ -7,7 +7,7 @@ export default defineConfig({
     // 产物直接落到 Go embed 目录，构建完即被编译进二进制。
     // 相对 web/ 解析：本地为 token-portal/internal/...，
     // Docker 内 WORKDIR=/web 故为 /internal/...（Dockerfile 按此路径拷贝）。
-    outDir: '../internal/feature/viewer/static',
+    outDir: '../internal/feature/shell/static',
     emptyOutDir: true,
     // 单页应用，无需 sourcemap 进生产镜像
     sourcemap: false,
