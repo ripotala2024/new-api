@@ -11,7 +11,12 @@ export const BRAND = {
   short: '灵妙',
   /** 门户产品名（壳顶栏 / 登录标题） */
   product: '令牌服务中心',
-  tagline: '输入 API 令牌，进入服务中心查看额度与调用明细',
+  /** 登录右侧副文案、document 叙事 */
+  tagline: '用令牌登录，进入配套服务',
+  /** 登录左侧封面主标题（可含换行，用 \n 分段） */
+  heroTitle: '令牌配套服务\n一站到达',
+  /** 登录左侧封面副文案 */
+  heroSubtitle: '无需账号体系。粘贴 API 令牌即可进入服务中心：查询额度与日志，并打开扩展服务。',
 } as const;
 
 /** 品牌主色，取自 logo 的紫色调，与 antd colorPrimary 保持一致 */
