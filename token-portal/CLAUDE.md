@@ -20,7 +20,7 @@
 
 ### 2. 无状态
 
-不连数据库、不挂卷、不写文件。配置为 `TP_STATIONS`（必填）、`TP_PORT`（可选）、`TP_SERVICES`（可选），会话在浏览器 `sessionStorage`（key：`tp`）。
+不连数据库、不挂卷、不写文件。配置为 `TP_STATIONS`（必填）、`TP_PORT` / `TP_SERVICES` / `TP_BRAND_*`（可选），会话在浏览器 `sessionStorage`（key：`tp`）。
 
 这条约束是有意的：token-portal 可以随时重启、水平扩容、直接丢弃。新增功能时不要为了「记住」什么而引入存储。
 
@@ -55,9 +55,9 @@
 
 ```
 cmd/token-portal/          main：Load 配置 → shell.New → Listen
-internal/config/           TP_STATIONS / TP_SERVICES / TP_PORT
+internal/config/           TP_STATIONS / TP_SERVICES / TP_PORT / TP_BRAND_*
 internal/upstream/         主站 REST 客户端与类型
-internal/feature/shell/    顶层 ServeMux、GET /api/services、SPA embed
+internal/feature/shell/    顶层 ServeMux、GET /api/services|/api/brand、SPA embed
 internal/feature/viewer/   /api/login|/overview|/logs 与多站点 locate
 ```
 
@@ -150,7 +150,8 @@ web/src/
 
 ### 品牌
 
-`lib/brand.ts`：`product: '令牌服务中心'`。登录页与顶栏共用。
+`lib/brand.ts` 提供默认文案；启动时 `GET /api/brand`（来自 `TP_BRAND_*`）覆盖。
+登录页、顶栏、页脚、document.title 均读 `BRAND`，勿再写死「灵妙」。
 
 ### 时间与额度格式化走 lib/format.ts
 
@@ -208,6 +209,9 @@ TP_STATIONS=zy|智源业务站|https://zyapi.example.com|sk-xxx|1
 
 # 可选扩展服务
 # TP_SERVICES=id|title|url[|icon]
+
+# 可选品牌（见 .env.example）
+# TP_BRAND_COMPANY / SHORT / PRODUCT / TAGLINE / HERO_TITLE / HERO_SUBTITLE / COPYRIGHT
 
 # 可选，默认 3003
 TP_PORT=3003

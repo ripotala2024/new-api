@@ -1,23 +1,52 @@
 /**
- * 品牌信息集中在此，便于整体替换。
- *
- * logo 目前是内置 SVG 几何标识（见 components/Logo.tsx）。若有正式 logo 文件，
- * 放到 web/public/ 并把 Logo.tsx 换成 <img>，其余文案不必改动。
+ * 品牌信息：默认值 + 运行时由 GET /api/brand 覆盖。
+ * 业务站差异通过服务端 TP_BRAND_* 环境变量配置，不改前端包。
  */
-export const BRAND = {
-  /** 服务提供商名称，用于页面主标题与 document.title */
+
+export type BrandInfo = {
+  company: string;
+  short: string;
+  product: string;
+  tagline: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  /** 页脚 © 后主体 */
+  copyright: string;
+};
+
+/** 与后端 defaultBrand 对齐；接口失败时仍可用 */
+export const DEFAULT_BRAND: BrandInfo = {
   company: '灵妙大模型服务平台',
-  /** 短名，用于空间有限处（如控制台顶栏） */
   short: '灵妙',
-  /** 门户产品名（壳顶栏 / 登录标题） */
   product: '令牌服务中心',
-  /** 登录右侧副文案、document 叙事 */
   tagline: '用令牌登录，进入配套服务',
-  /** 登录左侧封面主标题（可含换行，用 \n 分段） */
   heroTitle: '令牌配套服务\n一站到达',
-  /** 登录左侧封面副文案 */
-  heroSubtitle: '无需账号体系。粘贴 API 令牌即可进入服务中心：查询额度与日志，并打开扩展服务。',
-} as const;
+  heroSubtitle:
+    '无需账号体系。粘贴 API 令牌即可进入服务中心：查询额度与日志，并打开扩展服务。',
+  copyright: '灵妙大模型服务平台',
+};
+
+/** 可变单例：applyBrand 后全站读到新值 */
+export let BRAND: BrandInfo = { ...DEFAULT_BRAND };
+
+/** 用接口结果覆盖；缺字段保留当前值 */
+export function applyBrand(partial: Partial<BrandInfo>): void {
+  BRAND = {
+    company: partial.company?.trim() || BRAND.company,
+    short: partial.short?.trim() || BRAND.short,
+    product: partial.product?.trim() || BRAND.product,
+    tagline: partial.tagline?.trim() || BRAND.tagline,
+    heroTitle: partial.heroTitle ?? BRAND.heroTitle,
+    heroSubtitle: partial.heroSubtitle ?? BRAND.heroSubtitle,
+    copyright: partial.copyright?.trim() || BRAND.copyright || BRAND.company,
+  };
+  // 同步浏览器标签
+  document.title = `${BRAND.product} · ${BRAND.company}`;
+  const meta = document.querySelector('meta[name="description"]');
+  if (meta) {
+    meta.setAttribute('content', `${BRAND.company} — ${BRAND.product}`);
+  }
+}
 
 /** 品牌主色，取自 logo 的紫色调，与 antd colorPrimary 保持一致 */
 export const BRAND_COLORS = {

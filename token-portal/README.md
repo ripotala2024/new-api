@@ -57,6 +57,20 @@ web-mcp|联网服务|https://web.example.com|global"
 - `url` 必须 `http://` 或 `https://`
 - 令牌**不会**通过 URL 或 query 传给 iframe
 
+### `TP_BRAND_*`（可选，按业务站覆盖品牌）
+
+| 变量 | 用途 | 默认 |
+|---|---|---|
+| `TP_BRAND_COMPANY` | 服务商全称（登录顶栏、版权回落） | 灵妙大模型服务平台 |
+| `TP_BRAND_SHORT` | 壳顶栏短名、logo alt | 灵妙 |
+| `TP_BRAND_PRODUCT` | 产品名（壳顶栏、登录右侧标题、document.title） | 令牌服务中心 |
+| `TP_BRAND_TAGLINE` | 登录右侧副文案 | 用令牌登录，进入配套服务 |
+| `TP_BRAND_HERO_TITLE` | 登录左侧主标题（字面量 `\n` 换行） | 令牌配套服务\n一站到达 |
+| `TP_BRAND_HERO_SUBTITLE` | 登录左侧副文案 | （默认门户说明） |
+| `TP_BRAND_COPYRIGHT` | 页脚 © 后主体 | 与 COMPANY 相同 |
+
+前端启动时请求 `GET /api/brand` 注入；未配置或接口失败时用上表默认。
+
 ## 登录与多站点查找
 
 用户只输入令牌，不选站点。服务端按 `TP_STATIONS` 声明顺序依次反查，命中即停。
@@ -102,6 +116,7 @@ web-mcp|联网服务|https://web.example.com|global"
 | `/api/overview` | POST | 余额、状态、聚合统计 |
 | `/api/logs` | POST | 日志分页 |
 | `/api/services` | GET | 扩展服务列表（id/title/url/icon） |
+| `/api/brand` | GET | 品牌文案（company/short/product/…） |
 | 其余 GET | GET | SPA（`react-router` 前端路由） |
 
 ## 目录结构
@@ -110,13 +125,13 @@ web-mcp|联网服务|https://web.example.com|global"
 token-portal/
 ├── cmd/token-portal/main.go          入口：加载配置、起 HTTP
 ├── internal/
-│   ├── config/                       TP_STATIONS / TP_SERVICES / TP_PORT
+│   ├── config/                       TP_STATIONS / TP_SERVICES / TP_PORT / TP_BRAND_*
 │   ├── upstream/                     主站 REST 客户端
 │   │   ├── client.go                 鉴权头、信封剥离、错误归一
 │   │   ├── api.go                    TokenSearch / LogList / LogStat / CurrencyConfig
 │   │   └── types.go                  数据结构与额度换算
 │   └── feature/
-│       ├── shell/                    顶层路由 + SPA embed + /api/services
+│       ├── shell/                    顶层路由 + SPA embed + /api/services + /api/brand
 │       │   ├── shell.go
 │       │   ├── services.go
 │       │   ├── embed.go

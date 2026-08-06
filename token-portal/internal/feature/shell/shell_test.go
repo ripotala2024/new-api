@@ -74,6 +74,41 @@ func TestServicesAPI(t *testing.T) {
 	}
 }
 
+func TestBrandAPI(t *testing.T) {
+	cfg := &config.Config{
+		Port:     "3003",
+		Stations: []config.Station{{ID: "zy", Name: "智源", BaseURL: "https://zy.example.com", SK: "sk-admin-secret", UID: 1}},
+		Brand: config.Brand{
+			Company: "测试公司", Short: "测司", Product: "测试门户",
+			Tagline: "副标", HeroTitle: "主\n标", HeroSubtitle: "左副",
+			Copyright: "版权主体",
+		},
+	}
+	h := New(cfg, testLogger())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/brand", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d，want 200", rec.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("json: %v", err)
+	}
+	if body["company"] != "测试公司" || body["product"] != "测试门户" {
+		t.Errorf("body=%v", body)
+	}
+	if body["copyright"] != "版权主体" {
+		t.Errorf("copyright=%q", body["copyright"])
+	}
+	if body["hero_title"] != "主\n标" {
+		t.Errorf("hero_title=%q", body["hero_title"])
+	}
+	raw := rec.Body.String()
+	if strings.Contains(raw, "sk-admin-secret") {
+		t.Error("品牌接口不得泄露 SK")
+	}
+}
+
 func TestServicesAPIEmpty(t *testing.T) {
 	cfg := &config.Config{
 		Port:     "3003",

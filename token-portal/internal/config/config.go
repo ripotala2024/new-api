@@ -36,15 +36,39 @@ type Service struct {
 	Icon  string // 可空
 }
 
+// Brand 是门户对外展示的品牌文案（登录页、顶栏、页脚、document.title）。
+// 全部可由 TP_BRAND_* 覆盖；未设置时用默认灵妙文案，保证开箱可用。
+type Brand struct {
+	Company      string // 服务商全称（登录顶栏、页脚默认版权主体）
+	Short        string // 短名（壳顶栏左侧）
+	Product      string // 产品名（壳顶栏、登录右侧标题）
+	Tagline      string // 登录右侧副文案
+	HeroTitle    string // 登录左侧主标题，可用 \n 换行
+	HeroSubtitle string // 登录左侧副文案
+	Copyright    string // 页脚 © 后主体；空则回落 Company
+}
+
 // Config 是运行期配置。
 type Config struct {
 	Port     string
 	Stations []Station
 	Services []Service // 可空切片，非 nil；未配置扩展服务时门户无扩展菜单
+	Brand    Brand
+}
+
+// 默认品牌：未配 TP_BRAND_* 时使用，与历史硬编码一致。
+var defaultBrand = Brand{
+	Company:      "灵妙大模型服务平台",
+	Short:        "灵妙",
+	Product:      "令牌服务中心",
+	Tagline:      "用令牌登录，进入配套服务",
+	HeroTitle:    "令牌配套服务\n一站到达",
+	HeroSubtitle: "无需账号体系。粘贴 API 令牌即可进入服务中心：查询额度与日志，并打开扩展服务。",
+	Copyright:    "", // 空 → 用 Company
 }
 
 // Load 解析环境变量。站点缺失或格式错误直接失败，避免起一个查不了任何东西的站。
-// TP_SERVICES 可选：未设置或全空注释时 Services 为空切片。
+// TP_SERVICES / TP_BRAND_* 可选。
 func Load() (*Config, error) {
 	raw := os.Getenv("TP_STATIONS")
 	if strings.TrimSpace(raw) == "" {
@@ -65,7 +89,48 @@ func Load() (*Config, error) {
 	if port == "" {
 		port = "3003"
 	}
-	return &Config{Port: port, Stations: stations, Services: services}, nil
+	return &Config{
+		Port:     port,
+		Stations: stations,
+		Services: services,
+		Brand:    loadBrand(),
+	}, nil
+}
+
+// loadBrand 从 TP_BRAND_* 读覆盖项；空 env 保留默认。
+// hero 标题支持字面量 \n（docker/env 单行常见写法）。
+func loadBrand() Brand {
+	b := defaultBrand
+	if v := strings.TrimSpace(os.Getenv("TP_BRAND_COMPANY")); v != "" {
+		b.Company = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TP_BRAND_SHORT")); v != "" {
+		b.Short = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TP_BRAND_PRODUCT")); v != "" {
+		b.Product = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TP_BRAND_TAGLINE")); v != "" {
+		b.Tagline = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TP_BRAND_HERO_TITLE")); v != "" {
+		b.HeroTitle = unescapeNewlines(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("TP_BRAND_HERO_SUBTITLE")); v != "" {
+		b.HeroSubtitle = unescapeNewlines(v)
+	}
+	// 版权主体：显式设置（含空？不，TrimSpace 空仍回落 company）
+	if v := strings.TrimSpace(os.Getenv("TP_BRAND_COPYRIGHT")); v != "" {
+		b.Copyright = v
+	}
+	if b.Copyright == "" {
+		b.Copyright = b.Company
+	}
+	return b
+}
+
+func unescapeNewlines(s string) string {
+	return strings.ReplaceAll(s, `\n`, "\n")
 }
 
 // parseStations 解析多行站点声明，忽略空行与 # 注释行。

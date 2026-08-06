@@ -25,6 +25,7 @@ func New(cfg *config.Config, logger *slog.Logger) http.Handler {
 		services = []config.Service{}
 	}
 	mux.HandleFunc("GET /api/services", handleServices(services))
+	mux.HandleFunc("GET /api/brand", handleBrand(cfg.Brand))
 
 	// SPA 兜底：非 /api/ 的 GET 一律回 index.html，前端自行切视图。
 	// ServeMux 按路径具体度优先，上面的 API 路由不会被它截走。
