@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // TokenSearch 走官方 GET /api/token/all/search 按密钥搜令牌（key 已脱敏）。
@@ -86,8 +87,32 @@ func (f LogFilter) values() url.Values {
 	}
 	setNonEmpty(q, "token_name", f.TokenName)
 	setNonEmpty(q, "username", f.Username)
-	setNonEmpty(q, "model_name", f.ModelName)
+	setNonEmpty(q, "model_name", modelNamePattern(f.ModelName))
 	return q
+}
+
+// modelNamePattern 把用户输入的模型名转成主站能接受的模糊匹配式。
+//
+// 主站 model/log.go 的 applyExplicitLogTextFilter 只在值里含 % 时才走 LIKE，
+// 否则是精确等值 —— 终端用户不知道要手敲 %，输入 "gpt" 查不到 "gpt-4o"。
+// 这里替用户补上两侧 %，同时尊重主站 sanitizeLikePattern 的三条硬约束：
+// 最多 2 个 %、不允许连续 %、去掉 % 后关键词至少 2 字符。
+//
+// 用户已自带 % 时原样透传，让「gpt%」这类前缀匹配仍然可用。
+func modelNamePattern(name string) string {
+	if name == "" {
+		return ""
+	}
+	if strings.Contains(name, "%") {
+		return name
+	}
+	// 太短的关键词加 % 会被主站以「关键词至少 2 字符」拒掉整个请求，
+	// 退回精确匹配比让查询报错更可用。阈值按字节数判断，与主站
+	// validateLikePattern 的 len(stripped) < 2 同口径。
+	if len(name) < 2 {
+		return name
+	}
+	return "%" + name + "%"
 }
 
 // decodeTokenPage 解令牌分页。主站可能回 {items,total} 或裸数组，两种都兼容。
