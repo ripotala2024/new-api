@@ -42,7 +42,7 @@ COPY internal/ ./internal/
 # 覆盖占位目录，换入真实前端产物
 COPY --from=web /internal/feature/viewer/static/ ./internal/feature/viewer/static/
 
-RUN go build -ldflags "-s -w" -o token-viewer ./cmd/token-viewer
+RUN go build -ldflags "-s -w" -o token-portal ./cmd/token-portal
 
 # ============================================================
 # Stage 3: 运行时镜像
@@ -53,12 +53,12 @@ RUN apk --no-cache add ca-certificates tzdata
 
 WORKDIR /app
 
-COPY --from=builder /build/token-viewer /app/token-viewer
+COPY --from=builder /build/token-portal /app/token-portal
 
-# 无状态：站点配置全部来自环境变量 TV_STATIONS，不落盘
+# 无状态：站点配置全部来自环境变量 TP_STATIONS，不落盘
 ENV TZ=Asia/Shanghai \
-    TV_PORT=3003
+    TP_PORT=3003
 
 EXPOSE 3003
 
-ENTRYPOINT ["/app/token-viewer"]
+ENTRYPOINT ["/app/token-portal"]

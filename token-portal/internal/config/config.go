@@ -1,9 +1,9 @@
-// Package config 从环境变量加载 token-viewer 的站点配置。
+// Package config 从环境变量加载 token-portal 的站点配置。
 //
-// token-viewer 自持配置，不读 ops-site 的 datasource.db：站点以
-// TV_STATIONS 一行声明，形如
+// token-portal 自持配置，不读 ops-site 的 datasource.db：站点以
+// TP_STATIONS 一行声明，形如
 //
-//	TV_STATIONS=zy|智源业务站|https://zyapi.example.com|sk-xxx|1
+//	TP_STATIONS=zy|智源业务站|https://zyapi.example.com|sk-xxx|1
 //
 // 字段依次是 id|展示名|base_url|管理员SK|管理员uid，多个站点用换行或分号分隔。
 // SK 是管理员令牌，仅用于服务端向主站取数，绝不下发到浏览器。
@@ -33,9 +33,9 @@ type Config struct {
 
 // Load 解析环境变量。站点缺失或格式错误直接失败，避免起一个查不了任何东西的站。
 func Load() (*Config, error) {
-	raw := os.Getenv("TV_STATIONS")
+	raw := os.Getenv("TP_STATIONS")
 	if strings.TrimSpace(raw) == "" {
-		return nil, fmt.Errorf("TV_STATIONS 未配置，格式：id|名称|base_url|sk|uid（多站点换行或分号分隔）")
+		return nil, fmt.Errorf("TP_STATIONS 未配置，格式：id|名称|base_url|sk|uid（多站点换行或分号分隔）")
 	}
 
 	stations, err := parseStations(raw)
@@ -43,7 +43,7 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
-	port := os.Getenv("TV_PORT")
+	port := os.Getenv("TP_PORT")
 	if port == "" {
 		port = "3003"
 	}
@@ -73,7 +73,7 @@ func parseStations(raw string) ([]Station, error) {
 		out = append(out, s)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("TV_STATIONS 未解析出任何站点")
+		return nil, fmt.Errorf("TP_STATIONS 未解析出任何站点")
 	}
 	return out, nil
 }

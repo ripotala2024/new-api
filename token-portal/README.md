@@ -1,4 +1,4 @@
-# token-viewer
+# token-portal
 
 用户令牌自助查询站 —— 用户用自己的 API 令牌登录，查看余额、调用次数与日志。
 
@@ -11,7 +11,7 @@
 ## 快速开始
 
 ```bash
-cd token-viewer
+cd token-portal
 cp .env.example .env        # 填入站点与管理员 SK
 docker compose up -d --build
 ```
@@ -22,26 +22,26 @@ docker compose up -d --build
 
 只有两个环境变量。
 
-`TV_STATIONS`（必填）声明可查询的业务站，格式 `id|展示名|base_url|管理员SK|管理员uid`：
+`TP_STATIONS`（必填）声明可查询的业务站，格式 `id|展示名|base_url|管理员SK|管理员uid`：
 
 ```env
-TV_STATIONS=zy|智源业务站|https://zyapi.example.com|sk-xxx|1
+TP_STATIONS=zy|智源业务站|https://zyapi.example.com|sk-xxx|1
 ```
 
 多站点用换行或分号分隔，`#` 开头的行忽略：
 
 ```env
-TV_STATIONS="zy|智源业务站|https://zyapi.example.com|sk-aaa|1
+TP_STATIONS="zy|智源业务站|https://zyapi.example.com|sk-aaa|1
 hk|香港站|https://hkapi.example.com|sk-bbb|1"
 ```
 
 `uid` 可省略，缺省 1。它对应主站的 `New-Api-User` 请求头，与 SK 一起构成管理员鉴权 —— 两者缺一不可。
 
-`TV_PORT`（可选）监听端口，默认 3003。
+`TP_PORT`（可选）监听端口，默认 3003。
 
 ## 登录与多站点查找
 
-用户只输入令牌，不选站点。服务端按 `TV_STATIONS` 的声明顺序在各站点依次反查，命中即停 —— 令牌不属于第一个站就自动去下一个找。想让某站优先被查，把它写在前面。
+用户只输入令牌，不选站点。服务端按 `TP_STATIONS` 的声明顺序在各站点依次反查，命中即停 —— 令牌不属于第一个站就自动去下一个找。想让某站优先被查，把它写在前面。
 
 登录成功后前端记住命中的站点，后续请求直接带上，不再重复遍历。
 
@@ -77,10 +77,10 @@ hk|香港站|https://hkapi.example.com|sk-bbb|1"
 ## 目录结构
 
 ```
-token-viewer/
-├── cmd/token-viewer/main.go        入口：加载配置、起 HTTP
+token-portal/
+├── cmd/token-portal/main.go        入口：加载配置、起 HTTP
 ├── internal/
-│   ├── config/                     TV_STATIONS 解析
+│   ├── config/                     TP_STATIONS 解析
 │   ├── upstream/                   主站 REST 客户端
 │   │   ├── client.go               鉴权头、信封剥离、错误归一
 │   │   ├── api.go                  TokenSearch / LogList / LogStat / CurrencyConfig
@@ -103,22 +103,22 @@ token-viewer/
 推荐用管理脚本（对齐 ops-site 的 `ops-dev.sh`）：
 
 ```bash
-cp .env.example .env                # 填 TV_STATIONS（管理员 SK = 主站 users.access_token）
-./tv-dev.sh up                      # 只起后端 :3003
-./tv-dev.sh up all                  # 后端 + 前端热更新 :5174（/api 代理到 3003）
-./tv-dev.sh status
-./tv-dev.sh logs token-viewer
-./tv-dev.sh build                   # 仅构建前端 embed 产物
-./tv-dev.sh down
+cp .env.example .env                # 填 TP_STATIONS（管理员 SK = 主站 users.access_token）
+./tp-dev.sh up                      # 只起后端 :3003
+./tp-dev.sh up all                  # 后端 + 前端热更新 :5174（/api 代理到 3003）
+./tp-dev.sh status
+./tp-dev.sh logs token-portal
+./tp-dev.sh build                   # 仅构建前端 embed 产物
+./tp-dev.sh down
 ```
 
-Windows 直接 `python tv-dev.py <命令>`。运行期 PID/日志在 `.tv-dev/`。
+Windows 直接 `python tp-dev.py <命令>`。运行期 PID/日志在 `.tp-dev/`。
 
 手工路径（不推荐）：
 
 ```bash
-# 后端（需先 export TV_STATIONS）
-go run ./cmd/token-viewer
+# 后端（需先 export TP_STATIONS）
+go run ./cmd/token-portal
 go test ./... && go vet ./...
 
 # 前端（热更新，API 自动代理到 3003）

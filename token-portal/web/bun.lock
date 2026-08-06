@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "token-viewer-web",
+      "name": "token-portal-web",
       "dependencies": {
         "@ant-design/icons": "5.5.2",
         "antd": "5.22.5",

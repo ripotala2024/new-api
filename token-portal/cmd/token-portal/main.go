@@ -1,4 +1,4 @@
-// Command token-viewer 是用户令牌自助查询站。
+// Command token-portal 是用户令牌自助查询站。
 //
 // 用户以自己的 API 令牌登录，查看余额、调用次数与日志。取数口径对齐 ops-site
 // 的日志归集（官方 /api/log/ 与 /api/log/stat），但本项目完全自持配置，
@@ -16,8 +16,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/QuantumNous/new-api/token-viewer/internal/config"
-	"github.com/QuantumNous/new-api/token-viewer/internal/feature/viewer"
+	"github.com/QuantumNous/new-api/token-portal/internal/config"
+	"github.com/QuantumNous/new-api/token-portal/internal/feature/viewer"
 )
 
 func main() {
@@ -46,7 +46,7 @@ func run() error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("token-viewer listening", "port", cfg.Port)
+		logger.Info("token-portal listening", "port", cfg.Port)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}

@@ -1,32 +1,32 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""tv-dev.py — token-viewer 本地开发环境快速启停（跨平台：macOS / Linux / Windows）。
+"""tp-dev.py — token-portal 本地开发环境快速启停（跨平台：macOS / Linux / Windows）。
 
 对齐 ops-site 的 ops-dev.py 形态：纯 Python3 + psutil，Windows 可直接跑。
 
 服务：
-  token-viewer  go run ./cmd/token-viewer   （端口 TV_PORT，默认 3003，env 从 .env 注入）
+  token-portal  go run ./cmd/token-portal   （端口 TP_PORT，默认 3003，env 从 .env 注入）
   web           bun run dev  @ web/         （Vite 热更新，端口 5174，/api 代理到后端）
 
 服务组：
-  tv   = [token-viewer]          （缺省）
+  tp   = [token-portal]          （缺省）
   web  = [web]
-  all  = [token-viewer, web]
+  all  = [token-portal, web]
 
 用法：
-  python tv-dev.py up              只启动 token-viewer
-  python tv-dev.py up all          后端 + 前端热更新
-  python tv-dev.py down [组/服务]
-  python tv-dev.py restart [组/服务]
-  python tv-dev.py status
-  python tv-dev.py logs <服务>
-  python tv-dev.py build           构建前端到 embed 目录（不启服务）
+  python tp-dev.py up              只启动 token-portal
+  python tp-dev.py up all          后端 + 前端热更新
+  python tp-dev.py down [组/服务]
+  python tp-dev.py restart [组/服务]
+  python tp-dev.py status
+  python tp-dev.py logs <服务>
+  python tp-dev.py build           构建前端到 embed 目录（不启服务）
 
-运行期文件（PID/日志）落在 token-viewer/.tv-dev/，已加入 .gitignore。
+运行期文件（PID/日志）落在 token-portal/.tp-dev/，已加入 .gitignore。
 
 注意：
-  - 启动前必须有 .env（从 .env.example 复制），至少配置 TV_STATIONS。
-  - TV_STATIONS 里的管理员 SK 是主站 users.access_token，不是 tokens 表 API key。
+  - 启动前必须有 .env（从 .env.example 复制），至少配置 TP_STATIONS。
+  - TP_STATIONS 里的管理员 SK 是主站 users.access_token，不是 tokens 表 API key。
   - 前端 dev 固定 5174，避免与主站 classic（5173）冲突。
 """
 from __future__ import annotations
@@ -54,8 +54,8 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # 路径
 # ---------------------------------------------------------------------------
-SCRIPT_DIR = Path(__file__).resolve().parent  # token-viewer/
-RUNTIME_DIR = SCRIPT_DIR / ".tv-dev"
+SCRIPT_DIR = Path(__file__).resolve().parent  # token-portal/
+RUNTIME_DIR = SCRIPT_DIR / ".tp-dev"
 ENV_FILE = SCRIPT_DIR / ".env"
 ENV_EXAMPLE = SCRIPT_DIR / ".env.example"
 STATIC_INDEX = SCRIPT_DIR / "internal" / "feature" / "viewer" / "static" / "index.html"
@@ -135,9 +135,9 @@ def _merged_env() -> dict:
     return env
 
 
-def _tv_port(env: dict | None = None) -> int:
+def _tp_port(env: dict | None = None) -> int:
     env = env or _merged_env()
-    raw = (env.get("TV_PORT") or "3003").strip()
+    raw = (env.get("TP_PORT") or "3003").strip()
     return int(raw) if raw.isdigit() else 3003
 
 
@@ -146,12 +146,12 @@ def _require_env():
         sys.exit(
             f"缺少 {ENV_FILE.name}。\n"
             f"  cp {ENV_EXAMPLE.name} {ENV_FILE.name}\n"
-            f"然后填入 TV_STATIONS（格式见 .env.example）。\n"
+            f"然后填入 TP_STATIONS（格式见 .env.example）。\n"
             f"注意：管理员 SK 是主站 users.access_token，不是 tokens 表的 API key。"
         )
     env = _load_dotenv(ENV_FILE)
-    if not env.get("TV_STATIONS", "").strip():
-        sys.exit(f"{ENV_FILE.name} 里 TV_STATIONS 为空，无法启动。")
+    if not env.get("TP_STATIONS", "").strip():
+        sys.exit(f"{ENV_FILE.name} 里 TP_STATIONS 为空，无法启动。")
 
 
 # ---------------------------------------------------------------------------
@@ -160,10 +160,10 @@ def _require_env():
 def _services() -> dict:
     env = _merged_env()
     return {
-        "token-viewer": {
-            "cmd": ["go", "run", "./cmd/token-viewer"],
+        "token-portal": {
+            "cmd": ["go", "run", "./cmd/token-portal"],
             "cwd": SCRIPT_DIR,
-            "port": _tv_port(env),
+            "port": _tp_port(env),
             "probe": "/",
             "env": env,
             # 后端需要 embed 产物；缺失时 up 前自动 build
@@ -188,9 +188,9 @@ def _services() -> dict:
 
 
 GROUPS = {
-    "tv": ["token-viewer"],
+    "tp": ["token-portal"],
     "web": ["web"],
-    "all": ["token-viewer", "web"],
+    "all": ["token-portal", "web"],
 }
 
 
@@ -337,7 +337,7 @@ def cmd_build(_args=None):
 def _ensure_static_for_backend():
     if STATIC_INDEX.exists():
         return
-    print("[token-viewer] 未发现前端产物，先执行 build…")
+    print("[token-portal] 未发现前端产物，先执行 build…")
     cmd_build()
 
 
@@ -429,12 +429,12 @@ def _wait_health(names, settle=2.0):
 
 def cmd_up(args):
     _require_env()
-    names = _resolve_targets(args.targets, default="tv")
+    names = _resolve_targets(args.targets, default="tp")
     print(f"启动目标：{', '.join(names)}\n")
     for name in names:
         _start_one(name)
     # go run 首次编译稍慢，多等一会
-    settle = 4.0 if "token-viewer" in names else 2.0
+    settle = 4.0 if "token-portal" in names else 2.0
     _wait_health(names, settle=settle)
 
 
@@ -489,7 +489,7 @@ def cmd_status(_args):
     if not ENV_FILE.exists():
         print(f"\n提示：尚未创建 {ENV_FILE.name}，up 前请 cp {ENV_EXAMPLE.name} {ENV_FILE.name}")
     elif not STATIC_INDEX.exists():
-        print("\n提示：前端产物缺失，up token-viewer 时会自动 build，也可先跑 build")
+        print("\n提示：前端产物缺失，up token-portal 时会自动 build，也可先跑 build")
 
 
 def cmd_logs(args):
@@ -519,25 +519,25 @@ def cmd_logs(args):
 
 def main():
     parser = argparse.ArgumentParser(
-        prog="tv-dev.py",
-        description="token-viewer 本地开发环境快速启停（跨平台）",
+        prog="tp-dev.py",
+        description="token-portal 本地开发环境快速启停（跨平台）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
-            "服务组：tv=[token-viewer]  web=[web]  all=全部\n"
-            "缺省：up→tv，down/restart→all\n"
+            "服务组：tp=[token-portal]  web=[web]  all=全部\n"
+            "缺省：up→tp，down/restart→all\n"
             "示例：\n"
-            "  ./tv-dev.sh up              # 只起后端 :3003\n"
-            "  ./tv-dev.sh up all          # 后端 + 前端热更新 :5174\n"
-            "  ./tv-dev.sh status\n"
-            "  ./tv-dev.sh logs token-viewer\n"
-            "  ./tv-dev.sh build           # 仅构建前端 embed 产物\n"
-            "  ./tv-dev.sh down\n"
+            "  ./tp-dev.sh up              # 只起后端 :3003\n"
+            "  ./tp-dev.sh up all          # 后端 + 前端热更新 :5174\n"
+            "  ./tp-dev.sh status\n"
+            "  ./tp-dev.sh logs token-portal\n"
+            "  ./tp-dev.sh build           # 仅构建前端 embed 产物\n"
+            "  ./tp-dev.sh down\n"
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_up = sub.add_parser("up", help="启动（缺省 tv，仅 token-viewer）")
-    p_up.add_argument("targets", nargs="*", help="组名(tv/web/all)或服务名，默认 tv")
+    p_up = sub.add_parser("up", help="启动（缺省 tp，仅 token-portal）")
+    p_up.add_argument("targets", nargs="*", help="组名(tp/web/all)或服务名，默认 tp")
     p_up.set_defaults(func=cmd_up)
 
     p_down = sub.add_parser("down", help="停止（缺省 all）")
@@ -552,7 +552,7 @@ def main():
     p_st.set_defaults(func=cmd_status)
 
     p_log = sub.add_parser("logs", help="跟踪某服务日志")
-    p_log.add_argument("service", help="服务名：token-viewer / web")
+    p_log.add_argument("service", help="服务名：token-portal / web")
     p_log.set_defaults(func=cmd_logs)
 
     p_build = sub.add_parser("build", help="构建前端到 embed 目录")

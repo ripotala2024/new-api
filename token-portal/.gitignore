@@ -1,10 +1,10 @@
 .env
 *.log
-/token-viewer
+/token-portal
 .DS_Store
 
-# 开发脚本运行期文件（tv-dev.py 的 PID/日志目录）
-.tv-dev/
+# 开发脚本运行期文件（tp-dev.py 的 PID/日志目录）
+.tp-dev/
 
 # 前端构建产物（由 web/ 下 vite build 生成，embed 进二进制）
 /internal/feature/viewer/static/*
