@@ -114,11 +114,10 @@ export default function Login({ onSuccess, initialError = '' }: Props) {
                 lineHeight: 1.25,
                 fontWeight: 600,
                 letterSpacing: '-.5px',
+                whiteSpace: 'pre-line',
               }}
             >
-              令牌用量
-              <br />
-              自助查询
+              {BRAND.heroTitle}
             </h1>
             <p
               style={{
@@ -126,10 +125,10 @@ export default function Login({ onSuccess, initialError = '' }: Props) {
                 fontSize: 17,
                 lineHeight: 1.7,
                 color: 'rgba(255,255,255,.85)',
-                maxWidth: 400,
+                maxWidth: 420,
               }}
             >
-              无需登录账号，凭 API 令牌即可查看额度余量与完整调用记录。
+              {BRAND.heroSubtitle}
             </p>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 26 }}>
@@ -231,7 +230,7 @@ export default function Login({ onSuccess, initialError = '' }: Props) {
 
             <Form.Item style={{ marginTop: 32, marginBottom: 20 }}>
               <Button type="primary" htmlType="submit" block loading={loading}>
-                查询
+                进入服务中心
               </Button>
             </Form.Item>
           </Form>
@@ -246,7 +245,7 @@ export default function Login({ onSuccess, initialError = '' }: Props) {
             }}
           >
             <LockOutlined />
-            <span>令牌仅用于本次查询，不会保存在服务端</span>
+            <span>令牌仅作登录凭据，不落盘、不进服务端日志</span>
           </div>
         </div>
       </section>
