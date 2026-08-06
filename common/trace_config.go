@@ -1,12 +1,24 @@
 package common
 
-import (
-	"os"
-)
+import "os"
 
-// TraceEnabled returns whether trace recording is enabled
+// TraceRecordingEnabled is the runtime switch for session trace capture/query UI.
+// Seeded from TRACE_ENABLED env at startup; overridable via system option "TraceEnabled".
+var TraceRecordingEnabled = false
+
+// InitTraceFromEnv loads the initial value from TRACE_ENABLED (default false).
+func InitTraceFromEnv() {
+	TraceRecordingEnabled = GetEnvOrDefaultBool("TRACE_ENABLED", false)
+}
+
+// TraceEnabled reports whether trace recording is currently enabled.
 func TraceEnabled() bool {
-	return GetEnvOrDefaultBool("TRACE_ENABLED", false)
+	return TraceRecordingEnabled
+}
+
+// SetTraceEnabled updates the runtime switch (used by option updates).
+func SetTraceEnabled(enabled bool) {
+	TraceRecordingEnabled = enabled
 }
 
 // TraceOSSConfig holds OSS configuration for trace storage

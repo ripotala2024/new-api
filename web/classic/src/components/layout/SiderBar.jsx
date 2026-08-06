@@ -96,6 +96,10 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         text: t('会话轨迹'),
         itemKey: 'trace',
         to: '/trace',
+        className:
+          localStorage.getItem('enable_trace') === 'true'
+            ? ''
+            : 'tableHiddle',
       },
       {
         text: t('登录日志'),
@@ -136,6 +140,7 @@ const SiderBar = ({ onNavigate = () => {} }) => {
     localStorage.getItem('enable_data_export'),
     localStorage.getItem('enable_drawing'),
     localStorage.getItem('enable_task'),
+    localStorage.getItem('enable_trace'),
     t,
     isModuleVisible,
   ]);
