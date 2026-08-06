@@ -152,13 +152,17 @@ cd web && bun run typecheck
 ## 构建与运行
 
 ```bash
-# 一键构建（含前端）并启动
-docker compose up -d --build
+# 本地开发（推荐，对齐 ops-site 的 ops-dev）
+cp .env.example .env              # 填 TV_STATIONS；SK 是 users.access_token
+./tv-dev.sh up                    # 后端 :3003
+./tv-dev.sh up all                # 后端 + 前端热更新 :5174
+./tv-dev.sh status | logs token-viewer | build | down
 
-# 本地开发：后端 + 前端热更新
-go run ./cmd/token-viewer          # 终端 1，需先 export TV_STATIONS
-cd web && bun run dev             # 终端 2，访问 5173，API 自动代理到 3003
+# 一键构建（含前端）并启动（容器）
+docker compose up -d --build
 ```
+
+`tv-dev.sh` 是瘦套壳，逻辑在 `tv-dev.py`（跨平台）。up 时会自动：检查 `.env`、缺前端产物则 `bun run build`、注入 env 后 `go run`、清理端口残留。前端 dev 固定 5174，避开主站 classic 的 5173。
 
 前端产物不入版本库（`.gitignore` 忽略 `static/*`，保留 `.gitkeep` 让未构建时 embed 仍能编译）。
 
