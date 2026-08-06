@@ -11,6 +11,14 @@ export class ApiError extends Error {
     super(message);
     this.name = 'ApiError';
   }
+
+  /**
+   * 是否为限流。限流是可重试的瞬时状态，不该按普通错误处理 ——
+   * 已加载的数据仍然有效，只需提示用户稍后再试。
+   */
+  get isRateLimited(): boolean {
+    return this.status === 429;
+  }
 }
 
 /**
