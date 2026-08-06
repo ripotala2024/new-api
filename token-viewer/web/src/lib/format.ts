@@ -13,16 +13,25 @@ export function formatNumber(n: number | undefined): string {
 
 /**
  * 额度展示。TOKENS 模式下额度是 token 计数，取整展示；
- * 其余模式是金额，保留 4 位小数并带货币符号。
+ * 其余模式是金额，按 digits 位小数并带货币符号。
+ *
+ * digits 与主站口径一致：余额/消耗这类汇总额度用 2 位（主站 formatQuota），
+ * 单条日志扣费金额极小，用 6 位避免四舍五入成 0（主站 formatLogQuota）。
  */
 export function formatQuota(
   value: number | undefined,
   symbol: string,
   isTokens: boolean,
+  digits = 2,
 ): string {
   if (value === undefined || value === null) return '—';
   if (isTokens) return Math.round(value).toLocaleString('zh-CN');
-  return `${symbol}${value.toFixed(4)}`;
+  const fixed = value.toFixed(digits);
+  // 非零金额被舍入成 0 时抬到最小可显示值，否则用户会误以为这笔没扣费。
+  if (parseFloat(fixed) === 0 && value > 0) {
+    return `${symbol}${Math.pow(10, -digits).toFixed(digits)}`;
+  }
+  return `${symbol}${fixed}`;
 }
 
 export function formatSeconds(sec: number | undefined): string {
