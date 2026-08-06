@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/QuantumNous/new-api/token-viewer/internal/upstream"
+	"github.com/QuantumNous/new-api/token-portal/internal/upstream"
 )
 
 // 主站令牌状态取值。

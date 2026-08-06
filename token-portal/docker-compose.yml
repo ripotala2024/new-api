@@ -1,0 +1,14 @@
+services:
+  token-portal:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: token-portal:latest
+    container_name: token-portal
+    ports:
+      - "${TP_PORT:-3003}:3003"
+    # 无状态：站点与管理员 SK 全部经 TP_STATIONS 注入，不挂任何卷、不连数据库
+    environment:
+      - TP_PORT=3003
+      - TP_STATIONS=${TP_STATIONS:?需在 .env 配置 TP_STATIONS，格式见 .env.example}
+    restart: unless-stopped

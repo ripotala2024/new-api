@@ -11,6 +11,6 @@ internal/feature/viewer/static/assets/
 # 本地配置与产物
 .env
 *.log
-/token-viewer
+/token-portal
 .git/
 .DS_Store

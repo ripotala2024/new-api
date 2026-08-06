@@ -2,7 +2,7 @@
 //
 // # 令牌如何变成查询条件
 //
-// 用户只输入自己的 API 令牌，不选站点。服务端按 TV_STATIONS 的声明顺序在各站点
+// 用户只输入自己的 API 令牌，不选站点。服务端按 TP_STATIONS 的声明顺序在各站点
 // 依次调 GET /api/token/all/search 反查，命中即停，得到令牌名与余额；日志与统计
 // 再按 token_name + username 过滤（官方 /api/log/ 与 /api/log/stat 的过滤维度），
 // 口径与 ops-site 的日志归集一致。
@@ -20,13 +20,13 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/QuantumNous/new-api/token-viewer/internal/config"
-	"github.com/QuantumNous/new-api/token-viewer/internal/upstream"
+	"github.com/QuantumNous/new-api/token-portal/internal/config"
+	"github.com/QuantumNous/new-api/token-portal/internal/upstream"
 )
 
 // Viewer 持有站点与其上游客户端。
 type Viewer struct {
-	stations []config.Station            // 保持 TV_STATIONS 的声明顺序，即查找优先级
+	stations []config.Station            // 保持 TP_STATIONS 的声明顺序，即查找优先级
 	clients  map[string]*upstream.Client // key = station id
 	logger   *slog.Logger
 }

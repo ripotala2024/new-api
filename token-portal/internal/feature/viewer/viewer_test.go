@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/token-viewer/internal/config"
-	"github.com/QuantumNous/new-api/token-viewer/internal/upstream"
+	"github.com/QuantumNous/new-api/token-portal/internal/config"
+	"github.com/QuantumNous/new-api/token-portal/internal/upstream"
 )
 
 // fakeStation 是一个假业务站：只实现令牌搜索，按 wantKey 决定是否命中。

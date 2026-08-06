@@ -1,4 +1,4 @@
-# CLAUDE.md — token-viewer 项目约定
+# CLAUDE.md — token-portal 项目约定
 
 用户令牌自助查询站。用户用自己的 API 令牌登录，查看余额、调用次数与日志。
 
@@ -18,9 +18,9 @@
 
 ### 2. 无状态
 
-不连数据库、不挂卷、不写文件。配置只有 `TV_STATIONS` 与 `TV_PORT` 两个环境变量，会话状态在浏览器 `sessionStorage`。
+不连数据库、不挂卷、不写文件。配置只有 `TP_STATIONS` 与 `TP_PORT` 两个环境变量，会话状态在浏览器 `sessionStorage`。
 
-这条约束是有意的：token-viewer 可以随时重启、水平扩容、直接丢弃，不需要备份任何东西。新增功能时不要为了「记住」什么而引入存储。
+这条约束是有意的：token-portal 可以随时重启、水平扩容、直接丢弃，不需要备份任何东西。新增功能时不要为了「记住」什么而引入存储。
 
 ### 3. 与其他项目无耦合
 
@@ -47,7 +47,7 @@
 
 ## 多站点令牌定位
 
-用户只输入令牌，不选站点。`locate` 按 `TV_STATIONS` 的声明顺序在各站点依次查找，命中即停。
+用户只输入令牌，不选站点。`locate` 按 `TP_STATIONS` 的声明顺序在各站点依次查找，命中即停。
 
 前端会记住上次命中的站点 id 并在后续请求带上，`locate` 把它排到查找队首，省去重复遍历。这只是提示：服务端仍会校验站点存在且令牌确实属于它。
 
@@ -79,7 +79,7 @@ SK 只存在于服务端进程与环境变量。接口响应不得包含 SK 或�
 
 这两点在 ops-site 上踩过，写新的取数方法时注意。
 
-**管理员鉴权要两个头。** `Authorization: Bearer <sk>` 之外还要 `New-Api-User: <uid>`，缺一个就是 401。uid 是管理员的用户 ID，从 `TV_STATIONS` 第五段读。
+**管理员鉴权要两个头。** `Authorization: Bearer <sk>` 之外还要 `New-Api-User: <uid>`，缺一个就是 401。uid 是管理员的用户 ID，从 `TP_STATIONS` 第五段读。
 
 **信封只剥一层。** 主站响应统一是 `{success, message, data}`，`client.do` 已经剥掉外层返回 `data` 本体。`/api/log/stat` 的 `data` 就是 `{total, quota, ...}`，如果再套一层 `{data:...}` 解析，会永远解到零值 —— ops-site 曾因此让统计卡片全显示 0。
 
@@ -141,7 +141,7 @@ go test ./... && go vet ./...
 cd web && bun run typecheck
 ```
 
-`config` 包覆盖 `TV_STATIONS` 解析（多站点分隔、uid 缺省、末尾斜杠、六种非法输入）。
+`config` 包覆盖 `TP_STATIONS` 解析（多站点分隔、uid 缺省、末尾斜杠、六种非法输入）。
 
 `viewer` 包用 `httptest` 起假站点覆盖多站点定位：命中第二站、命中即停、preferred 优先、故障站不阻断、全站故障回上游错误、空令牌不发请求。还有 `TestRoutes` 锁路由注册。
 
@@ -153,16 +153,16 @@ cd web && bun run typecheck
 
 ```bash
 # 本地开发（推荐，对齐 ops-site 的 ops-dev）
-cp .env.example .env              # 填 TV_STATIONS；SK 是 users.access_token
-./tv-dev.sh up                    # 后端 :3003
-./tv-dev.sh up all                # 后端 + 前端热更新 :5174
-./tv-dev.sh status | logs token-viewer | build | down
+cp .env.example .env              # 填 TP_STATIONS；SK 是 users.access_token
+./tp-dev.sh up                    # 后端 :3003
+./tp-dev.sh up all                # 后端 + 前端热更新 :5174
+./tp-dev.sh status | logs token-portal | build | down
 
 # 一键构建（含前端）并启动（容器）
 docker compose up -d --build
 ```
 
-`tv-dev.sh` 是瘦套壳，逻辑在 `tv-dev.py`（跨平台）。up 时会自动：检查 `.env`、缺前端产物则 `bun run build`、注入 env 后 `go run`、清理端口残留。前端 dev 固定 5174，避开主站 classic 的 5173。
+`tp-dev.sh` 是瘦套壳，逻辑在 `tp-dev.py`（跨平台）。up 时会自动：检查 `.env`、缺前端产物则 `bun run build`、注入 env 后 `go run`、清理端口残留。前端 dev 固定 5174，避开主站 classic 的 5173。
 
 前端产物不入版本库（`.gitignore` 忽略 `static/*`，保留 `.gitkeep` 让未构建时 embed 仍能编译）。
 
@@ -170,8 +170,8 @@ docker compose up -d --build
 
 ```env
 # 必填。格式 id|展示名|base_url|管理员SK|管理员uid，多站点换行或分号分隔
-TV_STATIONS=zy|智源业务站|https://zyapi.example.com|sk-xxx|1
+TP_STATIONS=zy|智源业务站|https://zyapi.example.com|sk-xxx|1
 
 # 可选，默认 3003
-TV_PORT=3003
+TP_PORT=3003
 ```
