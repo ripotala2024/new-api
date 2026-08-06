@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestParseStations(t *testing.T) {
 	t.Run("多站点换行分隔，uid 可省略", func(t *testing.T) {
@@ -102,4 +105,53 @@ a|A2|https://a2.com`,
 			}
 		}
 	})
+}
+
+func TestLoadBrandDefaults(t *testing.T) {
+	// 清掉可能污染的 brand env
+	keys := []string{
+		"TP_BRAND_COMPANY", "TP_BRAND_SHORT", "TP_BRAND_PRODUCT",
+		"TP_BRAND_TAGLINE", "TP_BRAND_HERO_TITLE", "TP_BRAND_HERO_SUBTITLE",
+		"TP_BRAND_COPYRIGHT",
+	}
+	for _, k := range keys {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+	b := loadBrand()
+	if b.Company != defaultBrand.Company {
+		t.Errorf("company = %q", b.Company)
+	}
+	if b.Product != defaultBrand.Product {
+		t.Errorf("product = %q", b.Product)
+	}
+	// copyright 未设时应回落 company
+	if b.Copyright != b.Company {
+		t.Errorf("copyright = %q，want company %q", b.Copyright, b.Company)
+	}
+}
+
+func TestLoadBrandOverrides(t *testing.T) {
+	t.Setenv("TP_BRAND_COMPANY", "智源业务站")
+	t.Setenv("TP_BRAND_SHORT", "智源")
+	t.Setenv("TP_BRAND_PRODUCT", "智源令牌中心")
+	t.Setenv("TP_BRAND_TAGLINE", "登录后使用配套服务")
+	// 字面量 \n：与 docker-compose 单行 env 写法一致
+	t.Setenv("TP_BRAND_HERO_TITLE", `业务配套\n服务门户`)
+	t.Setenv("TP_BRAND_HERO_SUBTITLE", "副文案")
+	t.Setenv("TP_BRAND_COPYRIGHT", "智源科技有限公司")
+
+	b := loadBrand()
+	if b.Company != "智源业务站" || b.Short != "智源" || b.Product != "智源令牌中心" {
+		t.Fatalf("基本字段: %+v", b)
+	}
+	if b.HeroTitle != "业务配套\n服务门户" {
+		t.Errorf("hero_title 未解析 \\n: %q", b.HeroTitle)
+	}
+	if b.Copyright != "智源科技有限公司" {
+		t.Errorf("copyright = %q", b.Copyright)
+	}
+	if b.Tagline != "登录后使用配套服务" || b.HeroSubtitle != "副文案" {
+		t.Errorf("tagline/subtitle: %+v", b)
+	}
 }

@@ -219,7 +219,7 @@ export default function TokenQueryPage() {
 
       <div style={{ textAlign: 'center', padding: '28px 0 8px' }}>
         <Text type="secondary" style={{ fontSize: 12 }}>
-          © {new Date().getFullYear()} {BRAND.company}
+          © {new Date().getFullYear()} {BRAND.copyright}
         </Text>
       </div>
     </div>

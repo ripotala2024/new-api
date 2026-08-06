@@ -1,3 +1,4 @@
+import type { BrandInfo } from './brand';
 import type { LoginResult, LogPage, Overview, ServiceItem, Session } from './types';
 
 /** 会话 key 从 tv 迁到 tp：旧 sessionStorage 会失效，需重新粘贴令牌 */
@@ -91,6 +92,30 @@ export async function fetchServices(): Promise<ServiceItem[]> {
   }
   const items = (data as { items?: ServiceItem[] })?.items;
   return Array.isArray(items) ? items : [];
+}
+
+/**
+ * 门户品牌文案。原始 body 为 snake_case 字段，映射为 BrandInfo。
+ * 失败时抛 ApiError，调用方应保留默认品牌。
+ */
+export async function fetchBrand(): Promise<BrandInfo> {
+  const resp = await fetch('/api/brand');
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const msg = typeof data?.error === 'string' ? data.error : '加载品牌配置失败';
+    throw new ApiError(msg, resp.status);
+  }
+  const d = data as Record<string, unknown>;
+  const str = (k: string) => (typeof d[k] === 'string' ? (d[k] as string) : '');
+  return {
+    company: str('company'),
+    short: str('short'),
+    product: str('product'),
+    tagline: str('tagline'),
+    heroTitle: str('hero_title'),
+    heroSubtitle: str('hero_subtitle'),
+    copyright: str('copyright'),
+  };
 }
 
 /** 会话存 sessionStorage：关闭标签即清空，令牌不长期驻留。 */

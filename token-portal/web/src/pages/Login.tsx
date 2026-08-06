@@ -167,7 +167,7 @@ export default function Login({ onSuccess, initialError = '' }: Props) {
               fontSize: 13,
             }}
           >
-            © {new Date().getFullYear()} {BRAND.company}
+            © {new Date().getFullYear()} {BRAND.copyright}
           </Text>
         </section>
       )}
