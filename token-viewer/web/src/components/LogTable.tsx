@@ -89,7 +89,8 @@ function buildColumns(display: QuotaDisplay): ColumnsType<LogRow> {
       render: (quota: number) => {
         if (!quota) return <Text type="secondary">—</Text>;
         const amount = display.isTokens ? quota : quota / display.perUnit;
-        return formatQuota(amount, display.symbol, display.isTokens);
+        // 单条扣费金额远小于 1，与主站日志列同用 6 位小数。
+        return formatQuota(amount, display.symbol, display.isTokens, 6);
       },
     },
     {
