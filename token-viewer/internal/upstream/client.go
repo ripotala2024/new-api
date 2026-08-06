@@ -34,12 +34,20 @@ func New(station, baseURL, sk string, uid int) *Client {
 	}
 }
 
-// Error 是归一后的上游错误，Code 区分 network/http/decode/upstream_error。
+// 上游错误分类。CodeRateLimited 需单独区分：它可重试，上层据此走轻量提示
+// 而非按故障处理。
+const CodeRateLimited = "rate_limited"
+
+// Error 是归一后的上游错误，Code 区分
+// network/http/decode/upstream_error/rate_limited。
 type Error struct {
 	Station string
 	Code    string
 	Msg     string
 }
+
+// RateLimited 判断是否为限流。
+func (e *Error) RateLimited() bool { return e.Code == CodeRateLimited }
 
 func (e *Error) Error() string { return e.Station + ": " + e.Code + ": " + e.Msg }
 
@@ -64,6 +72,12 @@ func (c *Client) do(ctx context.Context, path string) (json.RawMessage, error) {
 		return nil, &Error{Station: c.station, Code: "network", Msg: err.Error()}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// 限流单独归类：主站的 SearchRateLimit / CriticalRateLimit 中间件对
+		// 令牌搜索与日志接口都设了频次上限。它是可重试的瞬时状态，若混进
+		// 通用 http 错误，上层会当作故障处理并展示成刺眼的报错。
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return nil, &Error{Station: c.station, Code: CodeRateLimited, Msg: "请求过于频繁"}
+		}
 		msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
 		if len(raw) > 0 && len(raw) < 512 {
 			msg += ": " + string(raw)

@@ -1,6 +1,6 @@
 import { LogoutOutlined, ReloadOutlined } from '@ant-design/icons';
-import { Alert, Button, Card, Layout, Space, Typography } from 'antd';
-import { useCallback, useEffect, useState } from 'react';
+import { Alert, App, Button, Card, Layout, Space, Typography } from 'antd';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import LogFilters, {
   defaultFilter,
   rangeLabel,
@@ -41,6 +41,10 @@ export default function Dashboard({ session, onLogout, onSessionExpired }: Props
   const [logType, setLogType] = useState<number>(LogType.Consume);
   const [filter, setFilter] = useState<FilterValue>(defaultFilter);
 
+  // 最近一次加载成功的页码，限流时用它回滚，避免分页器与表格内容脱节
+  const lastGoodPage = useRef(1);
+  const { message } = App.useApp();
+
   // 401 表示令牌已不可用，继续留在本页只会反复报错，直接退回登录。
   const handleError = useCallback(
     (err: unknown, setLocalError: (msg: string) => void) => {
@@ -62,11 +66,17 @@ export default function Dashboard({ session, onLogout, onSessionExpired }: Props
     try {
       setOverview(await fetchOverview(session, filter));
     } catch (err) {
+      // 同 loadLogs：限流时保留已有统计，只轻提示。key 与日志侧一致，
+      // 两个请求同时被限流也只弹一条。
+      if (err instanceof ApiError && err.isRateLimited) {
+        message.warning({ content: err.message, key: 'rate-limit' });
+        return;
+      }
       handleError(err, setOverviewError);
     } finally {
       setOverviewLoading(false);
     }
-  }, [session, filter, handleError]);
+  }, [session, filter, handleError, message]);
 
   const loadLogs = useCallback(async () => {
     setLogLoading(true);
@@ -80,12 +90,21 @@ export default function Dashboard({ session, onLogout, onSessionExpired }: Props
           type: logType,
         }),
       );
+      // 成功后记下这一页，供限流时回滚
+      lastGoodPage.current = page;
     } catch (err) {
+      // 限流不算失败：已加载的数据仍然有效，只提示并把页码退回上次成功的那页，
+      // 否则分页器会高亮在一个并未加载成功的页上，与表格内容不一致。
+      if (err instanceof ApiError && err.isRateLimited) {
+        message.warning({ content: err.message, key: 'rate-limit' });
+        if (lastGoodPage.current !== page) setPage(lastGoodPage.current);
+        return;
+      }
       handleError(err, setLogError);
     } finally {
       setLogLoading(false);
     }
-  }, [session, filter, page, pageSize, logType, handleError]);
+  }, [session, filter, page, pageSize, logType, handleError, message]);
 
   useEffect(() => {
     void loadOverview();
@@ -185,12 +204,21 @@ export default function Dashboard({ session, onLogout, onSessionExpired }: Props
           />
         </Card>
 
+        {/* 单行提示而非带 description 的双行块：错误文案本身已足够具体，
+            双行 Alert 在表格上方占掉一大条，视觉上比问题本身更吓人。
+            带重试按钮，让用户不必去顶栏找刷新。 */}
         {logError && (
           <Alert
             type="error"
-            message="日志加载失败"
-            description={logError}
+            message={logError}
             showIcon
+            closable
+            onClose={() => setLogError('')}
+            action={
+              <Button size="small" type="text" onClick={() => void loadLogs()}>
+                重试
+              </Button>
+            }
             style={{ marginTop: 16 }}
           />
         )}
