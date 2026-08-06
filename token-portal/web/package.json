@@ -14,7 +14,8 @@
     "antd": "5.22.5",
     "dayjs": "1.11.13",
     "react": "19.0.0",
-    "react-dom": "19.0.0"
+    "react-dom": "19.0.0",
+    "react-router-dom": "6.28.0"
   },
   "devDependencies": {
     "@types/react": "19.0.2",
