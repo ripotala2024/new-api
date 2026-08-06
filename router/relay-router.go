@@ -73,6 +73,8 @@ func SetRelayRouter(router *gin.Engine) {
 	relayV1Router.Use(middleware.RouteTag("relay"))
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
 	relayV1Router.Use(middleware.TokenAuth())
+	// 轨迹采集：需在 TokenAuth 之后（依赖 token_id），失败不影响主链路
+	relayV1Router.Use(middleware.TraceInterceptor())
 	relayV1Router.Use(middleware.TokenRateLimit())
 	relayV1Router.Use(middleware.ModelRequestRateLimit())
 	{

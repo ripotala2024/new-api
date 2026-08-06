@@ -37,6 +37,7 @@ import Redemption from './pages/Redemption';
 import TopUp from './pages/TopUp';
 import Log from './pages/Log';
 import LoginLog from './pages/LoginLog';
+import TraceQuery from './pages/TraceQuery';
 import Ranking from './pages/Ranking';
 import Chat from './pages/Chat';
 import Chat2Link from './pages/Chat2Link';
@@ -284,6 +285,14 @@ function App() {
           element={
             <PrivateRoute>
               <Log />
+            </PrivateRoute>
+          }
+        />
+        <Route
+          path='/console/trace'
+          element={
+            <PrivateRoute>
+              <TraceQuery />
             </PrivateRoute>
           }
         />

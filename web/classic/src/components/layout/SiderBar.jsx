@@ -51,6 +51,7 @@ const routerMap = {
   deployment: '/console/deployment',
   playground: '/console/playground',
   personal: '/console/personal',
+  trace: '/console/trace',
 };
 
 const SiderBar = ({ onNavigate = () => {} }) => {
@@ -90,6 +91,11 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         text: t('使用日志'),
         itemKey: 'log',
         to: '/log',
+      },
+      {
+        text: t('会话轨迹'),
+        itemKey: 'trace',
+        to: '/trace',
       },
       {
         text: t('登录日志'),
