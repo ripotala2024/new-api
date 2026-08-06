@@ -58,3 +58,48 @@ func TestParseStations(t *testing.T) {
 		}
 	})
 }
+
+func TestParseServices(t *testing.T) {
+	t.Run("多服务与可选 icon", func(t *testing.T) {
+		got, err := parseServices(`
+			image-mcp|生图服务|https://image.example.com/|
+			web-mcp|联网服务|https://web.example.com|global
+			# ignore
+		`)
+		if err != nil {
+			t.Fatalf("解析失败: %v", err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("len=%d want 2", len(got))
+		}
+		if got[0].ID != "image-mcp" || got[0].URL != "https://image.example.com" {
+			t.Errorf("首项: %+v", got[0])
+		}
+		if got[1].Icon != "global" {
+			t.Errorf("icon=%q", got[1].Icon)
+		}
+	})
+
+	t.Run("空配置合法", func(t *testing.T) {
+		got, err := parseServices("")
+		if err != nil || len(got) != 0 {
+			t.Fatalf("got=%v err=%v", got, err)
+		}
+	})
+
+	t.Run("拒绝非法", func(t *testing.T) {
+		cases := []string{
+			`bad|无协议|ftp://x`,
+			`bad|js|javascript:alert(1)`,
+			`a|A|https://a.com
+a|A2|https://a2.com`,
+			`|无id|https://a.com`,
+			`only|two`,
+		}
+		for _, raw := range cases {
+			if _, err := parseServices(raw); err == nil {
+				t.Errorf("期望失败: %q", raw)
+			}
+		}
+	})
+}
