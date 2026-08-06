@@ -234,6 +234,73 @@ func (c *Client) DeleteLogs(ctx context.Context, targetSec int64) (int64, error)
 // logListPageSize 是官方 GET /api/log/ 单页上限（主站 GetPageQuery 硬性 cap 100）。
 const logListPageSize = 100
 
+// LogBatchMaxSize 是 POST /api/log/batch 单次可投递的条数上限，与主站
+// model.LogBatchMaxSize 对齐；超过该值主站会整批拒绝。
+const LogBatchMaxSize = 1000
+
+// logBatchItem 是 POST /api/log/batch 的单条请求体，字段名与主站 dto.LogBatchItem 对齐。
+// 不含 id（目标库自增）与 channel_name（主站只读投影列，由 channel 表反查）。
+type logBatchItem struct {
+	UserID            int64  `json:"user_id"`
+	CreatedAt         int64  `json:"created_at"`
+	Type              int    `json:"type"`
+	Content           string `json:"content"`
+	Username          string `json:"username"`
+	TokenName         string `json:"token_name"`
+	ModelName         string `json:"model_name"`
+	Quota             int64  `json:"quota"`
+	PromptTokens      int64  `json:"prompt_tokens"`
+	CompletionTokens  int64  `json:"completion_tokens"`
+	UseTime           int64  `json:"use_time"`
+	IsStream          bool   `json:"is_stream"`
+	ChannelID         int64  `json:"channel"`
+	TokenID           int64  `json:"token_id"`
+	Group             string `json:"group"`
+	IP                string `json:"ip"`
+	RequestID         string `json:"request_id"`
+	UpstreamRequestID string `json:"upstream_request_id"`
+	Other             string `json:"other"`
+	Site              string `json:"site"`
+}
+
+// LogBatchInsert 走 POST /api/log/batch 把归档日志写入目标站（需 root SK）。
+//
+// 主站按 (site, request_id) 幂等：同步侧用重叠时间窗口重复投递以保证不漏，
+// 故返回的 skipped > 0 是正常态而非异常。单次超过 LogBatchMaxSize 条主站会整批拒绝，
+// 调用方需自行分批。
+func (c *Client) LogBatchInsert(ctx context.Context, rows []LogRow) (inserted int, skipped int, err error) {
+	if len(rows) == 0 {
+		return 0, 0, nil
+	}
+	items := make([]logBatchItem, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, logBatchItem{
+			UserID: r.UserID, CreatedAt: r.CreatedAt, Type: r.Type, Content: r.Content,
+			Username: r.Username, TokenName: r.TokenName, ModelName: r.ModelName,
+			Quota: r.Quota, PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens,
+			UseTime: r.UseTime, IsStream: r.IsStream, ChannelID: r.ChannelID, TokenID: r.TokenID,
+			Group: r.Group, IP: r.IP, RequestID: r.RequestID,
+			UpstreamRequestID: r.UpstreamRequestID, Other: r.Other, Site: r.Site,
+		})
+	}
+	body := struct {
+		Logs []logBatchItem `json:"logs"`
+	}{Logs: items}
+
+	data, err := c.do(ctx, http.MethodPost, "/api/log/batch", body)
+	if err != nil {
+		return 0, 0, err
+	}
+	var res struct {
+		Inserted int `json:"inserted"`
+		Skipped  int `json:"skipped"`
+	}
+	if err := json.Unmarshal(data, &res); err != nil {
+		return 0, 0, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
+	}
+	return res.Inserted, res.Skipped, nil
+}
+
 // tokenListPageSize 是官方 GET /api/token/ 单页上限（主站 GetPageQuery 硬 cap 100）。
 const tokenListPageSize = 100
 
@@ -349,6 +416,8 @@ func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) (
 			UpstreamRequestID string `json:"upstream_request_id"`
 			Content           string `json:"content"`
 			Other             string `json:"other"`
+			UserID            int64  `json:"user_id"`
+			Site              string `json:"site"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(data, &pg); err != nil {
@@ -364,6 +433,7 @@ func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) (
 			UseTime: it.UseTime, IsStream: it.IsStream, Group: it.Group, IP: it.IP,
 			RequestID: it.RequestID, UpstreamRequestID: it.UpstreamRequestID,
 			Content: it.Content, Other: it.Other,
+			UserID: it.UserID, Site: it.Site,
 		})
 	}
 	return out, pg.Total, nil
