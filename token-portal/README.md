@@ -1,12 +1,15 @@
 # token-portal
 
-用户令牌自助查询站 —— 用户用自己的 API 令牌登录，查看余额、调用次数与日志。
+**令牌服务中心** —— 用户用自己的 API 令牌登录，在统一门户中查看额度/调用日志，并可按配置挂载 iframe 扩展服务。
+
+前身是 `token-viewer`（单页令牌查询）。本版本改为 App Shell + 功能页拆分：内置「令牌查询」，侧栏可挂扩展服务；品牌与本地脚本/环境变量统一为 `token-portal` / `TP_*` / `tp-dev`。
 
 ## 特点
 
-后端 Go 零第三方依赖（无 `go.sum`），前端 React 19 + Ant Design 5，构建产物 embed 进二进制。无数据库、无卷、无状态，单容器单进程部署。
-
-取数走 new-api 官方 REST API（`/api/token/all/search`、`/api/log/`、`/api/log/stat`、`/api/status`），不直连数据库、不写自定义 SQL。
+- 后端 Go 零第三方依赖（无 `go.sum`），前端 React 19 + Ant Design 5 + Vite + `react-router-dom`
+- 构建产物 `go:embed` 进二进制；无数据库、无卷、无状态，单容器单进程
+- 取数走 new-api 官方 REST（`/api/token/all/search`、`/api/log/`、`/api/log/stat`、`/api/status`），不直连库、不写自定义 SQL
+- 门户壳：顶栏 + 侧栏；扩展服务仅暴露菜单元数据，iframe **不传令牌**
 
 ## 快速开始
 
@@ -20,9 +23,9 @@ docker compose up -d --build
 
 ## 配置
 
-只有两个环境变量。
+### `TP_STATIONS`（必填）
 
-`TP_STATIONS`（必填）声明可查询的业务站，格式 `id|展示名|base_url|管理员SK|管理员uid`：
+声明可查询的业务站，格式 `id|展示名|base_url|管理员SK|管理员uid`：
 
 ```env
 TP_STATIONS=zy|智源业务站|https://zyapi.example.com|sk-xxx|1
@@ -35,35 +38,61 @@ TP_STATIONS="zy|智源业务站|https://zyapi.example.com|sk-aaa|1
 hk|香港站|https://hkapi.example.com|sk-bbb|1"
 ```
 
-`uid` 可省略，缺省 1。它对应主站的 `New-Api-User` 请求头，与 SK 一起构成管理员鉴权 —— 两者缺一不可。
+`uid` 可省略，缺省 1。对应主站 `New-Api-User` 请求头，与 SK 一起构成管理员鉴权。
 
-`TP_PORT`（可选）监听端口，默认 3003。
+### `TP_PORT`（可选）
+
+HTTP 监听端口，默认 `3003`。
+
+### `TP_SERVICES`（可选）
+
+门户侧栏扩展服务注册表，格式 `id|title|url[|icon]`：
+
+```env
+TP_SERVICES="image-mcp|生图服务|https://image.example.com|palette
+web-mcp|联网服务|https://web.example.com|global"
+```
+
+- 未设置或全空/注释时无扩展菜单（合法）
+- `url` 必须 `http://` 或 `https://`
+- 令牌**不会**通过 URL 或 query 传给 iframe
 
 ## 登录与多站点查找
 
-用户只输入令牌，不选站点。服务端按 `TP_STATIONS` 的声明顺序在各站点依次反查，命中即停 —— 令牌不属于第一个站就自动去下一个找。想让某站优先被查，把它写在前面。
+用户只输入令牌，不选站点。服务端按 `TP_STATIONS` 声明顺序依次反查，命中即停。
 
-登录成功后前端记住命中的站点，后续请求直接带上，不再重复遍历。
+登录成功后前端记住命中站点，后续请求直接带上。某站故障不影响其他站；若所有站都故障，返回「站点暂时不可用」而非「令牌不存在」。
 
-某个站故障时不影响其他站的查询。但如果所有站都故障，返回的是「站点暂时不可用」而不是「令牌不存在」—— 避免把服务端问题误报成令牌无效。
+会话写在 `sessionStorage`，key 为 `tp`（从旧 `tv` 迁出，旧会话会失效，需重新粘贴令牌）。
 
 ## 鉴权与安全
 
-服务端用管理员 SK 走 `/api/token/all/search` 反查用户令牌，得到令牌名、余额、状态；之后按 `token_name` + `username` 过滤日志与统计。
+服务端用管理员 SK 走 `/api/token/all/search` 反查用户令牌；之后按 `token_name` + `username` 过滤日志与统计。
 
-管理员 SK 只在服务端使用，不下发浏览器。用户令牌不落任何服务端存储、不进日志，浏览器侧存 `sessionStorage`，关闭标签即清空。需要令牌的接口统一走 POST body，令牌不出现在 URL 里。
-
-主站的 `token` 搜索参数是**精确全匹配**，所以必须填完整令牌，填前几位查不到。返回的 key 是脱敏的（前 4 + `****` + 后 4），无法逐字校验，因此命中多条时直接拒绝而非取第一条。日志层面再按 `token_id` 精确过滤，防同名跨用户串数据。
+- 管理员 SK 只在服务端，不下发浏览器
+- 用户令牌不落服务端存储、不进日志；浏览器侧 `sessionStorage`，关标签即清空
+- 需要令牌的接口统一 POST body，令牌不进 URL
+- 主站 `token` 搜索为**精确全匹配**；命中多条直接拒绝；日志再按 `token_id` 过滤
 
 ## 功能
 
-概览卡片：剩余额度、已用额度、请求次数、平均耗时。
+**门户壳**
 
-令牌详情：状态、令牌名、所属站点、分组、RPM 限制、备注、过期/最后使用/创建时间、成功失败数、P95 耗时、平均首字延迟。
+- 登录页品牌「令牌服务中心」
+- 登录后顶栏 + 侧栏：内置「令牌查询」；`TP_SERVICES` 有配置时显示扩展菜单
+- 路由：`/login`、`/app/token`、`/app/services/:id`
 
-调用日志：分页表格，按类型筛选（消费/错误/充值/全部），列出时间、类型、模型、输入输出 token、额度、耗时、是否流式、详情。支持切换每页条数。
+**令牌查询（内置）**
 
-额度换算沿用主站 `/api/status` 的展示配置，支持 USD / CNY / TOKENS / CUSTOM 四种模式，与业务站前端口径一致。
+- 概览：剩余/已用额度、请求次数、平均耗时
+- 令牌详情：状态、令牌名、站点、分组、RPM、备注、时间与成功失败等
+- 调用日志：分页、类型筛选、模型与 token/额度/耗时
+- 额度换算沿用主站 `/api/status`（USD / CNY / TOKENS / CUSTOM）
+
+**扩展服务**
+
+- 侧栏点选后 iframe 打开注册 URL
+- 仅用注册表 `url` 作为 `src`，不拼接 token / station / session
 
 ## API
 
@@ -72,29 +101,41 @@ hk|香港站|https://hkapi.example.com|sk-bbb|1"
 | `/api/login` | POST | 定位令牌，回令牌名与命中站点 |
 | `/api/overview` | POST | 余额、状态、聚合统计 |
 | `/api/logs` | POST | 日志分页 |
-| 其余 GET | GET | SPA 页面（前端路由） |
+| `/api/services` | GET | 扩展服务列表（id/title/url/icon） |
+| 其余 GET | GET | SPA（`react-router` 前端路由） |
 
 ## 目录结构
 
 ```
 token-portal/
-├── cmd/token-portal/main.go        入口：加载配置、起 HTTP
+├── cmd/token-portal/main.go          入口：加载配置、起 HTTP
 ├── internal/
-│   ├── config/                     TP_STATIONS 解析
-│   ├── upstream/                   主站 REST 客户端
-│   │   ├── client.go               鉴权头、信封剥离、错误归一
-│   │   ├── api.go                  TokenSearch / LogList / LogStat / CurrencyConfig
-│   │   └── types.go                数据结构与额度换算
-│   └── feature/viewer/
-│       ├── viewer.go               路由、多站点令牌定位
-│       ├── api.go                  各接口实现
-│       ├── embed.go                SPA 托管与缓存头
-│       └── static/                 前端产物（构建生成，不入库）
-├── web/                            前端源码（React + AntD + Vite）
-│   ├── src/lib/                    types / api / format
-│   ├── src/components/             OverviewPanel / LogTable
-│   └── src/pages/                  Login / Dashboard
-├── Dockerfile                      三阶段：前端 → Go → 运行时
+│   ├── config/                       TP_STATIONS / TP_SERVICES / TP_PORT
+│   ├── upstream/                     主站 REST 客户端
+│   │   ├── client.go                 鉴权头、信封剥离、错误归一
+│   │   ├── api.go                    TokenSearch / LogList / LogStat / CurrencyConfig
+│   │   └── types.go                  数据结构与额度换算
+│   └── feature/
+│       ├── shell/                    顶层路由 + SPA embed + /api/services
+│       │   ├── shell.go
+│       │   ├── services.go
+│       │   ├── embed.go
+│       │   └── static/               前端产物（构建生成，不入库）
+│       └── viewer/                   令牌查询业务 API
+│           ├── viewer.go             路由、多站点定位
+│           └── api.go
+├── web/                              前端源码
+│   ├── src/
+│   │   ├── shell/                    AppLayout / RequireAuth
+│   │   ├── features/
+│   │   │   ├── token-query/          令牌查询功能页
+│   │   │   └── iframe-service/       扩展服务 iframe 页
+│   │   ├── lib/                      types / api / format / brand / session
+│   │   ├── pages/Login.tsx
+│   │   └── App.tsx                   react-router 路由表
+│   └── vite.config.ts                outDir → internal/feature/shell/static
+├── tp-dev.sh / tp-dev.py             本地开发启停
+├── Dockerfile                        三阶段：前端 → Go → 运行时
 └── docker-compose.yml
 ```
 
@@ -121,19 +162,31 @@ Windows 直接 `python tp-dev.py <命令>`。运行期 PID/日志在 `.tp-dev/`�
 go run ./cmd/token-portal
 go test ./... && go vet ./...
 
-# 前端（热更新，API 自动代理到 3003）
+# 前端（热更新，API 代理到 3003）
 cd web && bun install && bun run dev
 
 # 前端构建（产物落到 internal/feature/shell/static/）
-cd web && bun run build
+cd web && bun run typecheck && bun run build
 ```
 
 前端产物不入版本库。Docker 构建时会在镜像内重新执行前端构建。
 
-新增主站取数时优先用官方 REST 端点，在 `internal/upstream/api.go` 里加方法。两个容易踩的点：管理员鉴权要 `Authorization: Bearer <sk>` 和 `New-Api-User: <uid>` 两个头同时带；`client.do` 已剥离主站的 `{success, message, data}` 信封，返回的是 `data` 本体，不要再套一层解析。
+新增主站取数时优先用官方 REST，在 `internal/upstream/api.go` 加方法。注意：管理员鉴权要同时带 `Authorization: Bearer <sk>` 与 `New-Api-User: <uid>`；`client.do` 已剥离 `{success, message, data}` 信封，返回的是 `data` 本体。
 
 ## 部署建议
 
-对外开放时套反向代理加 HTTPS，并在代理层加限流 —— 令牌是唯一凭据，需要防暴力枚举。
+对外开放时套反向代理加 HTTPS，并在代理层限流 —— 令牌是唯一凭据，需防暴力枚举。
 
 管理员 SK 权限尽量收窄，只需要令牌查询与日志读取。
+
+CI 镜像标签：`token-portal-vX.Y.Z`（见仓库根 `.cnb.yml`），镜像名 `…/token-portal`。
+
+## 从 token-viewer 迁移
+
+1. 镜像改为 `…/token-portal`（旧：`…/token-viewer`）
+2. CI 标签改为 `token-portal-vX.Y.Z`（旧：`token-viewer-vX.Y.Z`）
+3. 环境变量：`TV_STATIONS`→`TP_STATIONS`，`TV_PORT`→`TP_PORT`
+4. 可选：`TP_SERVICES=id|标题|url|icon`（扩展侧栏；不配则仅内置令牌查询）
+5. 本地脚本：`./tp-dev.sh`（原 `tv-dev.sh`）；运行目录 `.tp-dev/`（原 `.tv-dev/`）
+6. 浏览器会话 key 改为 `tp`，旧 `tv` 会话失效，用户需重新粘贴令牌登录
+7. 部署目录/compose 服务名由 `token-viewer` 改为 `token-portal`；构建 context 指向 `token-portal/`

@@ -2,7 +2,7 @@ import { App as AntApp, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import IframePage from './features/iframe-service/IframePage';
-import TokenQueryPage from './features/token-viewer/TokenQueryPage';
+import TokenQueryPage from './features/token-query/TokenQueryPage';
 import { BRAND_COLORS } from './lib/brand';
 import { SessionProvider, useSession } from './lib/session-context';
 import Login from './pages/Login';
