@@ -135,10 +135,11 @@ export default function LogFilters({ value, loading, onChange }: Props) {
             }
           }}
           onPressEnter={applyModel}
-          placeholder="模型名称"
+          // 模糊匹配由后端补通配符，输入 gpt 即可命中 gpt-4o
+          placeholder="模型名称（支持模糊）"
           allowClear
           disabled={loading}
-          style={{ width: 180 }}
+          style={{ width: 200 }}
           prefix={<SearchOutlined style={{ color: '#bfbfbf' }} />}
         />
         <Button onClick={applyModel} loading={loading}>
