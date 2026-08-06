@@ -1,6 +1,7 @@
-import type { LoginResult, LogPage, Overview, Session } from './types';
+import type { LoginResult, LogPage, Overview, ServiceItem, Session } from './types';
 
-const SESSION_KEY = 'tv';
+/** 会话 key 从 tv 迁到 tp：旧 sessionStorage 会失效，需重新粘贴令牌 */
+const SESSION_KEY = 'tp';
 
 /** 服务端返回的业务错误。status 用于区分「令牌失效需重新登录」与「上游故障」。 */
 export class ApiError extends Error {
@@ -75,6 +76,21 @@ export function fetchLogs(
     start_timestamp: params.startSec,
     end_timestamp: params.endSec,
   });
+}
+
+/**
+ * 门户扩展服务菜单。原始 body：`{ items: ServiceItem[] }`，无 success 信封。
+ * 不携带用户令牌。
+ */
+export async function fetchServices(): Promise<ServiceItem[]> {
+  const resp = await fetch('/api/services');
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const msg = typeof data?.error === 'string' ? data.error : '加载服务菜单失败';
+    throw new ApiError(msg, resp.status);
+  }
+  const items = (data as { items?: ServiceItem[] })?.items;
+  return Array.isArray(items) ? items : [];
 }
 
 /** 会话存 sessionStorage：关闭标签即清空，令牌不长期驻留。 */

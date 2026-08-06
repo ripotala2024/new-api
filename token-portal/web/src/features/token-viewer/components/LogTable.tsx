@@ -1,7 +1,7 @@
 import { Card, Segmented, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { formatNumber, formatQuota, formatTime } from '../lib/format';
-import { LogType, type LogRow } from '../lib/types';
+import { formatNumber, formatQuota, formatTime } from '../../../lib/format';
+import { LogType, type LogRow } from '../../../lib/types';
 
 const { Text } = Typography;
 

@@ -7,8 +7,9 @@ import {
 } from '@ant-design/icons';
 import { Alert, Button, Form, Grid, Input, Typography } from 'antd';
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import Logo from '../components/Logo';
-import { login, saveSession } from '../lib/api';
+import { login } from '../lib/api';
 import { BRAND, BRAND_COLORS } from '../lib/brand';
 import type { Session } from '../lib/types';
 
@@ -29,6 +30,7 @@ const FEATURES = [
 export default function Login({ onSuccess, initialError = '' }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(initialError);
+  const navigate = useNavigate();
   const screens = Grid.useBreakpoint();
   // lg 以下隐藏品牌展示区，避免窄屏下表单被挤到折叠
   const showBrandPanel = screens.lg === true;
@@ -45,8 +47,9 @@ export default function Login({ onSuccess, initialError = '' }: Props) {
         stationName: result.station_name,
         tokenName: result.token_name,
       };
-      saveSession(session);
+      // sessionStorage 由 SessionProvider.loginSuccess 统一写入
       onSuccess(session);
+      navigate('/app/token', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : '查询失败');
     } finally {

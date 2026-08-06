@@ -13,6 +13,15 @@ export interface LoginResult {
   station_name: string;
 }
 
+/** GET /api/services 返回的扩展服务菜单项（不含令牌） */
+export interface ServiceItem {
+  id: string;
+  title: string;
+  url: string;
+  /** 空串表示无图标；Task 5 再映射为 antd 图标 */
+  icon: string;
+}
+
 /** 令牌状态，与主站 Token.Status 对齐 */
 export const TokenStatus = {
   Enabled: 1,

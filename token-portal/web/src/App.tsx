@@ -1,36 +1,39 @@
 import { App as AntApp, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import { useEffect, useState } from 'react';
-import Dashboard from './pages/Dashboard';
-import Login from './pages/Login';
-import { clearSession, loadSession } from './lib/api';
+import { Navigate, Route, Routes } from 'react-router-dom';
+import TokenQueryPage from './features/token-viewer/TokenQueryPage';
 import { BRAND_COLORS } from './lib/brand';
-import type { Session } from './lib/types';
+import { SessionProvider, useSession } from './lib/session-context';
+import Login from './pages/Login';
+import AppLayout from './shell/AppLayout';
+import RequireAuth from './shell/RequireAuth';
+
+function RootRedirect() {
+  const { session } = useSession();
+  return <Navigate to={session ? '/app/token' : '/login'} replace />;
+}
+
+function LoginRoute() {
+  const { session, loginSuccess, expiredMessage, clearExpiredMessage } = useSession();
+  if (session) return <Navigate to="/app/token" replace />;
+  return (
+    <Login
+      initialError={expiredMessage}
+      onSuccess={(s) => {
+        clearExpiredMessage();
+        loginSuccess(s);
+      }}
+    />
+  );
+}
 
 /**
- * 单页两态：有会话进 Dashboard，否则进 Login。
- * 不引路由库 —— 只有两个视图，且刷新后从 sessionStorage 恢复即可。
+ * 门户路由：
+ * / → 按会话分流
+ * /login → 登录
+ * /app/* → 鉴权壳 + 功能页
  */
 export default function App() {
-  const [session, setSession] = useState<Session | null>(null);
-  const [expiredMessage, setExpiredMessage] = useState('');
-
-  useEffect(() => {
-    setSession(loadSession());
-  }, []);
-
-  function logout() {
-    clearSession();
-    setSession(null);
-    setExpiredMessage('');
-  }
-
-  function handleExpired(message: string) {
-    clearSession();
-    setSession(null);
-    setExpiredMessage(message);
-  }
-
   return (
     <ConfigProvider
       locale={zhCN}
@@ -48,17 +51,26 @@ export default function App() {
       }}
     >
       <AntApp>
-        {session ? (
-          <Dashboard session={session} onLogout={logout} onSessionExpired={handleExpired} />
-        ) : (
-          <Login
-            initialError={expiredMessage}
-            onSuccess={(s) => {
-              setExpiredMessage('');
-              setSession(s);
-            }}
-          />
-        )}
+        <SessionProvider>
+          <Routes>
+            <Route path="/" element={<RootRedirect />} />
+            <Route path="/login" element={<LoginRoute />} />
+            <Route
+              path="/app"
+              element={
+                <RequireAuth>
+                  <AppLayout />
+                </RequireAuth>
+              }
+            >
+              <Route index element={<Navigate to="token" replace />} />
+              <Route path="token" element={<TokenQueryPage />} />
+              {/* Task 5 接 IframePage；本 task 先回落到令牌查询 */}
+              <Route path="services/:id" element={<Navigate to="/app/token" replace />} />
+            </Route>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </SessionProvider>
       </AntApp>
     </ConfigProvider>
   );

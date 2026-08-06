@@ -7,9 +7,9 @@ import {
 } from '@ant-design/icons';
 import { Alert, Card, Col, Descriptions, Row, Skeleton, Tag, Typography } from 'antd';
 import type { ReactNode } from 'react';
-import { formatMillis, formatNumber, formatQuota, formatSeconds, formatTime } from '../lib/format';
-import { BRAND_COLORS } from '../lib/brand';
-import { TokenStatus, type Overview } from '../lib/types';
+import { formatMillis, formatNumber, formatQuota, formatSeconds, formatTime } from '../../../lib/format';
+import { BRAND_COLORS } from '../../../lib/brand';
+import { TokenStatus, type Overview } from '../../../lib/types';
 
 const { Text } = Typography;
 

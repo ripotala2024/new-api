@@ -9,9 +9,9 @@ export const BRAND = {
   company: '灵妙大模型服务平台',
   /** 短名，用于空间有限处（如控制台顶栏） */
   short: '灵妙',
-  /** 当前工具名 */
-  product: '令牌查询',
-  tagline: '输入 API 令牌，查看额度与调用明细',
+  /** 门户产品名（壳顶栏 / 登录标题） */
+  product: '令牌服务中心',
+  tagline: '输入 API 令牌，进入服务中心查看额度与调用明细',
 } as const;
 
 /** 品牌主色，取自 logo 的紫色调，与 antd colorPrimary 保持一致 */
