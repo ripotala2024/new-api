@@ -1,9 +1,8 @@
 import {
-  BarChartOutlined,
+  AppstoreOutlined,
   KeyOutlined,
   LockOutlined,
   SafetyCertificateOutlined,
-  WalletOutlined,
 } from '@ant-design/icons';
 import { Alert, Button, Form, Grid, Input, Typography } from 'antd';
 import { useState } from 'react';
@@ -21,9 +20,10 @@ interface Props {
   initialError?: string;
 }
 
+/** 门户叙事：查询 + 服务入口 + 安全 */
 const FEATURES = [
-  { icon: <WalletOutlined />, title: '额度明细', desc: '剩余与已用额度实时查询' },
-  { icon: <BarChartOutlined />, title: '调用统计', desc: '请求次数、耗时分位与成功率' },
+  { icon: <KeyOutlined />, title: '令牌查询', desc: '额度、统计与调用明细' },
+  { icon: <AppstoreOutlined />, title: '服务入口', desc: '内置与扩展服务一站到达' },
   { icon: <SafetyCertificateOutlined />, title: '安全无痕', desc: '令牌不落盘，关闭页面即清空' },
 ];
 

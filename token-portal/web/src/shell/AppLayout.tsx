@@ -4,6 +4,7 @@ import {
   LogoutOutlined,
 } from '@ant-design/icons';
 import { Button, Layout, Menu, Space, Typography, theme } from 'antd';
+import type { MenuProps } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import Logo from '../components/Logo';
@@ -47,21 +48,34 @@ export default function AppLayout() {
     return 'token';
   }, [location.pathname]);
 
-  const menuItems = useMemo(
-    () => [
+  const menuItems = useMemo(() => {
+    const items: MenuProps['items'] = [
       {
-        key: 'token',
-        icon: <KeyOutlined />,
-        label: '令牌查询',
+        type: 'group',
+        label: '内置服务',
+        children: [
+          {
+            key: 'token',
+            icon: <KeyOutlined />,
+            label: '令牌查询',
+          },
+        ],
       },
-      ...services.map((s) => ({
-        key: `svc:${s.id}`,
-        icon: <AppstoreOutlined />,
-        label: s.title,
-      })),
-    ],
-    [services],
-  );
+    ];
+    // 无扩展服务时隐藏整组，避免空分组占位
+    if (services.length > 0) {
+      items.push({
+        type: 'group',
+        label: '扩展服务',
+        children: services.map((s) => ({
+          key: `svc:${s.id}`,
+          icon: <AppstoreOutlined />,
+          label: s.title,
+        })),
+      });
+    }
+    return items;
+  }, [services]);
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
