@@ -31,6 +31,9 @@ services:
       - REDIS_CONN_STRING=redis://redis
       - TZ=Asia/Shanghai
       - BATCH_UPDATE_ENABLED=true
+      # 开发环境放宽限流：60 秒内最多 1000 次请求（每秒约 16 次）
+      - GLOBAL_API_RATE_LIMIT=1000
+      - GLOBAL_API_RATE_LIMIT_DURATION=60
     depends_on:
       redis:
         condition: service_started
