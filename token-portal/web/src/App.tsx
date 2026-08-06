@@ -1,6 +1,7 @@
 import { App as AntApp, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { Navigate, Route, Routes } from 'react-router-dom';
+import IframePage from './features/iframe-service/IframePage';
 import TokenQueryPage from './features/token-viewer/TokenQueryPage';
 import { BRAND_COLORS } from './lib/brand';
 import { SessionProvider, useSession } from './lib/session-context';
@@ -65,8 +66,7 @@ export default function App() {
             >
               <Route index element={<Navigate to="token" replace />} />
               <Route path="token" element={<TokenQueryPage />} />
-              {/* Task 5 接 IframePage；本 task 先回落到令牌查询 */}
-              <Route path="services/:id" element={<Navigate to="/app/token" replace />} />
+              <Route path="services/:id" element={<IframePage />} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
