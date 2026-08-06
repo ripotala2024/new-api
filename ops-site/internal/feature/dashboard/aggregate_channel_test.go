@@ -49,6 +49,9 @@ func (f *fakeChannelCounts) SQLExec(_ context.Context, name string, _ map[string
 func (f *fakeChannelCounts) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
 	return upstream.SQLResult{}, nil
 }
+func (f *fakeChannelCounts) LogBatchInsert(context.Context, []upstream.LogRow) (int, int, error) {
+	return 0, 0, nil
+}
 func (f *fakeChannelCounts) DisableChannel(context.Context, int) error { return nil }
 func (f *fakeChannelCounts) EnableChannel(context.Context, int) error  { return nil }
 func (f *fakeChannelCounts) ChannelList(context.Context) ([]upstream.ChannelRow, error) {
