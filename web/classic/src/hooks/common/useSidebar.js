@@ -40,6 +40,7 @@ export const DEFAULT_ADMIN_CONFIG = {
     ranking: true,
     midjourney: true,
     task: true,
+    trace: true,
   },
   personal: {
     enabled: true,
