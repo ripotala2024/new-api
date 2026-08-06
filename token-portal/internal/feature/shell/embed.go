@@ -1,4 +1,4 @@
-package viewer
+package shell
 
 import (
 	"embed"
@@ -19,7 +19,7 @@ const assetsMaxAge = "public, max-age=31536000, immutable"
 
 // serveSPA 托管前端产物：assets/ 下的文件按长缓存直接返回，
 // 其余路径一律回 index.html，交给前端做视图切换。
-func (v *Viewer) serveSPA(w http.ResponseWriter, r *http.Request) {
+func serveSPA(w http.ResponseWriter, r *http.Request) {
 	sub, err := fs.Sub(staticFS, "static")
 	if err != nil {
 		http.Error(w, "static assets unavailable", http.StatusInternalServerError)

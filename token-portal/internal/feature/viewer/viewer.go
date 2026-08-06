@@ -40,28 +40,12 @@ func New(stations []config.Station, logger *slog.Logger) *Viewer {
 	return &Viewer{stations: stations, clients: clients, logger: logger}
 }
 
-// Routes 返回已注册全部路由的 mux。
-func (v *Viewer) Routes() *http.ServeMux {
-	mux := http.NewServeMux()
+// Register 将业务查询 API 挂到 mux（login/overview/logs）。
+// SPA 与门户级接口由 shell 组装，本方法只负责 viewer 业务面。
+func (v *Viewer) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/login", v.handleLogin)
 	mux.HandleFunc("POST /api/overview", v.handleOverview)
 	mux.HandleFunc("POST /api/logs", v.handleLogs)
-
-	// SPA 兜底：非 /api/ 的 GET 一律回 index.html，前端自行切视图。
-	// ServeMux 按路径具体度优先，上面的 API 路由不会被它截走。
-	mux.HandleFunc("GET /", v.serveSPA)
-
-	// 未注册的 /api/ 路径回 404，不被 SPA 兜底成 HTML —— 否则接口拼错时
-	// 前端拿到一坨 HTML 再解析失败，错误信息毫无指向。
-	//
-	// 两条都必须限定方法：一条带方法、另一条不带（如 "/api/"）会被 ServeMux
-	// 判为无法排序的冲突而 panic（前者方法更窄、后者路径更具体）。
-	notFound := func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "not found", http.StatusNotFound)
-	}
-	mux.HandleFunc("GET /api/", notFound)
-	mux.HandleFunc("POST /api/", notFound)
-	return mux
 }
 
 // located 是一次令牌定位的结果：命中的站点及其令牌记录。

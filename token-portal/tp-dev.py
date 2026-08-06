@@ -58,7 +58,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent  # token-portal/
 RUNTIME_DIR = SCRIPT_DIR / ".tp-dev"
 ENV_FILE = SCRIPT_DIR / ".env"
 ENV_EXAMPLE = SCRIPT_DIR / ".env.example"
-STATIC_INDEX = SCRIPT_DIR / "internal" / "feature" / "viewer" / "static" / "index.html"
+STATIC_INDEX = SCRIPT_DIR / "internal" / "feature" / "shell" / "static" / "index.html"
 WEB_DIR = SCRIPT_DIR / "web"
 
 # 前端热更新端口：避开主站 classic 的 5173
@@ -321,11 +321,11 @@ def _ensure_web_deps():
 
 
 def cmd_build(_args=None):
-    """把 web/ 构建到 internal/feature/viewer/static/，供 go:embed 使用。"""
+    """把 web/ 构建到 internal/feature/shell/static/，供 go:embed 使用。"""
     if not WEB_DIR.exists():
         sys.exit(f"前端目录不存在：{WEB_DIR}")
     _ensure_web_deps()
-    print("[web] bun run build → internal/feature/viewer/static/")
+    print("[web] bun run build → internal/feature/shell/static/")
     r = subprocess.run(["bun", "run", "build"], cwd=str(WEB_DIR))
     if r.returncode != 0:
         sys.exit("前端构建失败")

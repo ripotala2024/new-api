@@ -1,6 +1,6 @@
 # ============================================================
 # Stage 1: 构建前端（React 19 + Ant Design + Vite）
-# 产物落到 internal/feature/viewer/static/，供下一阶段 embed。
+# 产物落到 internal/feature/shell/static/，供下一阶段 embed。
 #
 # 固定在构建机原生架构（BUILDPLATFORM）：前端产物是与架构无关的静态文件，
 # 若跟随 TARGETPLATFORM，多架构构建会为每个平台各跑一遍 bun install +
@@ -40,7 +40,7 @@ COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 
 # 覆盖占位目录，换入真实前端产物
-COPY --from=web /internal/feature/viewer/static/ ./internal/feature/viewer/static/
+COPY --from=web /internal/feature/shell/static/ ./internal/feature/shell/static/
 
 RUN go build -ldflags "-s -w" -o token-portal ./cmd/token-portal
 

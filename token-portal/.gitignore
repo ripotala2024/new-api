@@ -7,8 +7,8 @@
 .tp-dev/
 
 # 前端构建产物（由 web/ 下 vite build 生成，embed 进二进制）
-/internal/feature/viewer/static/*
-!/internal/feature/viewer/static/.gitkeep
+/internal/feature/shell/static/*
+!/internal/feature/shell/static/.gitkeep
 
 # 前端依赖
 /web/node_modules/

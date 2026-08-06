@@ -124,7 +124,7 @@ go test ./... && go vet ./...
 # 前端（热更新，API 自动代理到 3003）
 cd web && bun install && bun run dev
 
-# 前端构建（产物落到 internal/feature/viewer/static/）
+# 前端构建（产物落到 internal/feature/shell/static/）
 cd web && bun run build
 ```
 

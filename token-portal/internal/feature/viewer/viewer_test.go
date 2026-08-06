@@ -224,48 +224,26 @@ func TestLookupTimeout(t *testing.T) {
 	}
 }
 
-// TestRoutes 锁住路由注册与匹配。
-//
-// ServeMux 的模式冲突只在注册时 panic，编译期查不出来 —— 曾因 "GET /" 与
-// 不限方法的 "/api/" 并存而启动即崩，故此处必须有覆盖。
-func TestRoutes(t *testing.T) {
+// TestRegister 确认业务 API 注册不 panic，且只挂 login/overview/logs。
+// SPA / API 404 覆盖迁至 shell.TestShellRoutes。
+func TestRegister(t *testing.T) {
 	v := newViewer(t, &fakeStation{})
-
-	var mux *http.ServeMux
+	mux := http.NewServeMux()
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				t.Fatalf("路由注册 panic: %v", r)
+				t.Fatalf("Register panic: %v", r)
 			}
 		}()
-		mux = v.Routes()
+		v.Register(mux)
 	}()
 
-	cases := []struct {
-		method, path string
-		wantCode     int
-		wantHTML     bool
-	}{
-		// SPA 兜底：非 API 的 GET 都回 index.html
-		{http.MethodGet, "/", http.StatusOK, true},
-		{http.MethodGet, "/dashboard", http.StatusOK, true},
-		{http.MethodGet, "/anything", http.StatusOK, true},
-		// 未注册的 API 路径必须 404，且不能是 HTML
-		{http.MethodGet, "/api/nope", http.StatusNotFound, false},
-		{http.MethodPost, "/api/nope", http.StatusNotFound, false},
-		{http.MethodGet, "/api/login", http.StatusNotFound, false}, // login 只收 POST
-	}
-
-	for _, c := range cases {
+	// 已注册的 POST 不应 404（会进 handler，因缺 body 可能 400）
+	for _, path := range []string{"/api/login", "/api/overview", "/api/logs"} {
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, nil))
-
-		if rec.Code != c.wantCode {
-			t.Errorf("%s %s → %d，want %d", c.method, c.path, rec.Code, c.wantCode)
-		}
-		isHTML := strings.Contains(rec.Header().Get("Content-Type"), "text/html")
-		if isHTML != c.wantHTML {
-			t.Errorf("%s %s → HTML=%v，want %v", c.method, c.path, isHTML, c.wantHTML)
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`)))
+		if rec.Code == http.StatusNotFound {
+			t.Errorf("POST %s → 404，Register 应已挂载", path)
 		}
 	}
 }
