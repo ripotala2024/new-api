@@ -327,6 +327,13 @@ func (v *Viewer) writeLocateErr(w http.ResponseWriter, err error) {
 	}
 	var ue *upstream.Error
 	if errors.As(err, &ue) {
+		// 限流按 429 原样下发，让前端能识别并走「保留数据 + 轻提示」路径。
+		// 若混入 502，前端只能当故障处理，会把用户已看到的数据一起否掉。
+		if ue.RateLimited() {
+			v.logger.Warn("上游限流", "station", ue.Station)
+			writeErr(w, http.StatusTooManyRequests, "查询过于频繁，请稍后再试")
+			return
+		}
 		v.logger.Error("上游查询失败", "station", ue.Station, "code", ue.Code, "msg", ue.Msg)
 		writeErr(w, http.StatusBadGateway, "查询失败，站点暂时不可用："+ue.Msg)
 		return

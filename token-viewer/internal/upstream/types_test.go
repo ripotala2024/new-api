@@ -35,3 +35,26 @@ func TestLogRowCacheTokens(t *testing.T) {
 		})
 	}
 }
+
+// TestRateLimitedClassification 锁住 429 的归类。
+//
+// 主站对令牌搜索与日志接口都设了频次限制。限流必须与通用 http 错误区分：
+// 前者可重试且应保留用户已看到的数据，后者是故障。若归错类，前端只能
+// 按故障处理，把有效数据一起否掉。
+func TestRateLimitedClassification(t *testing.T) {
+	for _, c := range []struct {
+		code string
+		want bool
+	}{
+		{CodeRateLimited, true},
+		{"http", false},
+		{"network", false},
+		{"decode", false},
+		{"upstream_error", false},
+	} {
+		e := &Error{Station: "s0", Code: c.code, Msg: "x"}
+		if got := e.RateLimited(); got != c.want {
+			t.Errorf("Code=%q RateLimited() = %v，want %v", c.code, got, c.want)
+		}
+	}
+}
