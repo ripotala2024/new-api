@@ -100,9 +100,25 @@ token-viewer/
 
 ## 开发
 
+推荐用管理脚本（对齐 ops-site 的 `ops-dev.sh`）：
+
 ```bash
-# 后端
-go run ./cmd/token-viewer           # 需先 export TV_STATIONS
+cp .env.example .env                # 填 TV_STATIONS（管理员 SK = 主站 users.access_token）
+./tv-dev.sh up                      # 只起后端 :3003
+./tv-dev.sh up all                  # 后端 + 前端热更新 :5174（/api 代理到 3003）
+./tv-dev.sh status
+./tv-dev.sh logs token-viewer
+./tv-dev.sh build                   # 仅构建前端 embed 产物
+./tv-dev.sh down
+```
+
+Windows 直接 `python tv-dev.py <命令>`。运行期 PID/日志在 `.tv-dev/`。
+
+手工路径（不推荐）：
+
+```bash
+# 后端（需先 export TV_STATIONS）
+go run ./cmd/token-viewer
 go test ./... && go vet ./...
 
 # 前端（热更新，API 自动代理到 3003）
