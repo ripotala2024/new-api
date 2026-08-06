@@ -29,6 +29,7 @@ import {
   MessageSquare,
   Radio,
   ServerCog,
+  ScrollText,
   Settings,
   Ticket,
   User,
@@ -90,6 +91,23 @@ export function useSidebarData(): SidebarData {
             title: t('Usage Logs'),
             url: '/usage-logs/common',
             icon: FileText,
+          },
+          {
+            title: t('Session Trajectory'),
+            url: '/trace-query',
+            icon: ScrollText,
+            // hidden when enable_trace is not true (status)
+            hidden: (() => {
+              try {
+                const raw = window.localStorage.getItem('status')
+                if (!raw) return true
+                const st = JSON.parse(raw)
+                const flag = st?.enable_trace ?? st?.data?.enable_trace
+                return flag !== true
+              } catch {
+                return true
+              }
+            })(),
           },
           {
             title: t('Task Logs'),
