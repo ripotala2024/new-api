@@ -17,6 +17,7 @@ type Aggregator struct {
 // SessionBuffer holds records for a single session
 type SessionBuffer struct {
 	Records      []*common.TraceRecord
+	RawItems     []string // original JSON strings, kept for precise ack
 	LastActivity time.Time
 }
 
@@ -28,8 +29,8 @@ func NewAggregator(sessionTimeout int) *Aggregator {
 	}
 }
 
-// Add adds a trace record to its session buffer
-func (a *Aggregator) Add(record *common.TraceRecord) {
+// Add adds a trace record (and its raw JSON form) to its session buffer.
+func (a *Aggregator) Add(record *common.TraceRecord, rawJSON string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -37,12 +38,16 @@ func (a *Aggregator) Add(record *common.TraceRecord) {
 	if _, exists := a.sessions[sessionID]; !exists {
 		a.sessions[sessionID] = &SessionBuffer{
 			Records:      make([]*common.TraceRecord, 0),
+			RawItems:     make([]string, 0),
 			LastActivity: time.Now(),
 		}
 	}
 
 	buffer := a.sessions[sessionID]
 	buffer.Records = append(buffer.Records, record)
+	if rawJSON != "" {
+		buffer.RawItems = append(buffer.RawItems, rawJSON)
+	}
 	buffer.LastActivity = time.Now()
 }
 
@@ -57,12 +62,19 @@ func (a *Aggregator) Get(sessionID string) []*common.TraceRecord {
 	return nil
 }
 
-// Remove removes a session from the buffer (after successful upload)
-func (a *Aggregator) Remove(sessionID string) {
+// Remove removes a session from the buffer and returns its raw JSON items
+// for precise ack against the processing list.
+func (a *Aggregator) Remove(sessionID string) []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	if buf, exists := a.sessions[sessionID]; exists {
+		raw := buf.RawItems
+		delete(a.sessions, sessionID)
+		return raw
+	}
 	delete(a.sessions, sessionID)
+	return nil
 }
 
 // ShouldUpload checks if a session should be uploaded

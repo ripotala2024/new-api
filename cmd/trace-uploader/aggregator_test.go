@@ -33,8 +33,8 @@ func TestAggregator_AddAndGet(t *testing.T) {
 		Timestamp: time.Now().Add(1 * time.Second),
 	}
 
-	aggregator.Add(record1)
-	aggregator.Add(record2)
+	aggregator.Add(record1, "raw1")
+	aggregator.Add(record2, "raw2")
 
 	// Verify session has 2 records
 	records := aggregator.Get("sess-agg-1")
@@ -55,7 +55,7 @@ func TestAggregator_ShouldUpload(t *testing.T) {
 		Timestamp: time.Now(),
 	}
 
-	aggregator.Add(record)
+	aggregator.Add(record, "")
 
 	// Should not upload immediately
 	assert.False(t, aggregator.ShouldUpload("sess-timeout", 1))
@@ -86,8 +86,8 @@ func TestAggregator_GetStaleSessions(t *testing.T) {
 		Timestamp: now.Add(-10 * time.Second),
 	}
 
-	aggregator.Add(record1)
-	aggregator.Add(record2)
+	aggregator.Add(record1, "raw1")
+	aggregator.Add(record2, "raw2")
 
 	// Manually set LastActivity to simulate passage of time
 	aggregator.sessions["sess-stale-1"].LastActivity = now.Add(-2 * time.Minute)
@@ -112,14 +112,16 @@ func TestAggregator_RemoveSession(t *testing.T) {
 		Timestamp: time.Now(),
 	}
 
-	aggregator.Add(record)
+	aggregator.Add(record, `{"flow_id":"flow-remove"}`)
 
 	// Verify session exists
 	records := aggregator.Get("sess-remove")
 	assert.Len(t, records, 1)
 
-	// Remove session
-	aggregator.Remove("sess-remove")
+	// Remove session — should return raw items
+	rawItems := aggregator.Remove("sess-remove")
+	assert.Len(t, rawItems, 1)
+	assert.Equal(t, `{"flow_id":"flow-remove"}`, rawItems[0])
 
 	// Verify session is gone
 	records = aggregator.Get("sess-remove")
@@ -137,7 +139,7 @@ func TestAggregator_GetAllSessions(t *testing.T) {
 			FlowID:    "flow-" + string(rune('0'+i)),
 			Timestamp: time.Now(),
 		}
-		aggregator.Add(record)
+		aggregator.Add(record, "")
 	}
 
 	// Get all sessions
@@ -158,7 +160,7 @@ func TestAggregator_ConcurrentAccess(t *testing.T) {
 				FlowID:    "flow-" + string(rune('0'+id)),
 				Timestamp: time.Now(),
 			}
-			aggregator.Add(record)
+			aggregator.Add(record, "")
 			done <- true
 		}(i)
 	}
