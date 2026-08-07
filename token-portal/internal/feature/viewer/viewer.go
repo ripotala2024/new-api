@@ -28,6 +28,7 @@ import (
 type Viewer struct {
 	stations []config.Station            // 保持 TP_STATIONS 的声明顺序，即查找优先级
 	clients  map[string]*upstream.Client // key = station id
+	cache    *responseCache              // overview/logs 成功响应短 TTL，少打主站
 	logger   *slog.Logger
 }
 
@@ -37,7 +38,12 @@ func New(stations []config.Station, logger *slog.Logger) *Viewer {
 	for _, s := range stations {
 		clients[s.ID] = upstream.New(s.ID, s.BaseURL, s.SK, s.UID)
 	}
-	return &Viewer{stations: stations, clients: clients, logger: logger}
+	return &Viewer{
+		stations: stations,
+		clients:  clients,
+		cache:    newResponseCache(defaultCacheTTL, defaultCacheMaxSize),
+		logger:   logger,
+	}
 }
 
 // Register 将业务查询 API 挂到 mux（login/overview/logs）。

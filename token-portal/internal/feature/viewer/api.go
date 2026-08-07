@@ -84,6 +84,9 @@ func (v *Viewer) handleLogin(w http.ResponseWriter, r *http.Request) {
 //
 // 额度来自令牌记录（quota 原始整数，按站点展示配置换算）；请求次数与耗时分位
 // 来自 /api/log/stat，与日志归集同源。
+//
+// 成功响应按「完整令牌哈希 + 筛选」缓存 60s：HIT 跳过 locate 与主站统计，
+// 少打上游；这不是缓存「令牌→身份」映射（见 viewer.go 的 locate 安全注释）。
 func (v *Viewer) handleOverview(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		tokenRequest
@@ -97,6 +100,13 @@ func (v *Viewer) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Token == "" {
 		writeErr(w, http.StatusBadRequest, "请填写令牌")
+		return
+	}
+
+	startSec, endSec := clampRange(req.StartSec, req.EndSec)
+	cacheKey := overviewCacheKey(req.Token, req.Station, req.ModelName, startSec, endSec)
+	if body, ok := v.cache.Get(cacheKey); ok {
+		writeJSONBytes(w, http.StatusOK, body)
 		return
 	}
 
@@ -141,7 +151,6 @@ func (v *Viewer) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 统计失败只降级这几项，额度照常展示。
-	startSec, endSec := clampRange(req.StartSec, req.EndSec)
 	filter := upstream.LogFilter{
 		Type:      logTypeConsume,
 		TokenName: tk.Name,
@@ -164,10 +173,11 @@ func (v *Viewer) handleOverview(w http.ResponseWriter, r *http.Request) {
 		v.logger.Warn("取聚合统计失败，overview 降级", "station", found.station.ID, "err", err)
 	}
 
-	writeJSON(w, http.StatusOK, resp)
+	writeJSONCached(w, v.cache, cacheKey, resp)
 }
 
 // handleLogs 返回该令牌的日志分页，走官方 /api/log/ 的服务端分页。
+// 成功响应缓存策略与 handleOverview 相同。
 func (v *Viewer) handleLogs(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		tokenRequest
@@ -186,6 +196,14 @@ func (v *Viewer) handleLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	startSec, endSec := clampRange(body.StartSec, body.EndSec)
+	page := max(body.Page, 1)
+	cacheKey := logsCacheKey(body.Token, body.Station, body.ModelName, body.Type, startSec, endSec, page, body.PageSize)
+	if cached, ok := v.cache.Get(cacheKey); ok {
+		writeJSONBytes(w, http.StatusOK, cached)
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), v.lookupTimeout())
 	defer cancel()
 
@@ -195,7 +213,6 @@ func (v *Viewer) handleLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	startSec, endSec := clampRange(body.StartSec, body.EndSec)
 	filter := upstream.LogFilter{
 		Type:      body.Type,
 		TokenName: found.token.Name,
@@ -236,10 +253,10 @@ func (v *Viewer) handleLogs(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSONCached(w, v.cache, cacheKey, map[string]any{
 		"logs":      filtered,
 		"total":     total,
-		"page":      max(body.Page, 1),
+		"page":      page,
 		"page_size": body.PageSize,
 		"station":   found.station.ID,
 	})
@@ -248,9 +265,9 @@ func (v *Viewer) handleLogs(w http.ResponseWriter, r *http.Request) {
 // maxRangeDays 是允许查询的最长时间跨度。
 //
 // /api/log/stat 是主站的聚合查询，扫描量随区间线性增长。自定义区间来自
-// 客户端，若不设上限，一个跨数年的请求会让主站扫过量数据 —— 页面上最长
-// 的快捷选项是 3 个月，这里留出余量到 1 年。
-const maxRangeDays = 366
+// 客户端，若不设上限会拖垮主站。页面快捷最长「近 1 个月」，自定义上限
+// 与前端 MAX_RANGE_DAYS 对齐为 60 天；客户端绕过时服务端仍收窄。
+const maxRangeDays = 60
 
 // clampRange 归一时间区间，防止客户端传入过宽或倒置的范围拖累主站。
 //
@@ -357,6 +374,25 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writeJSONBytes 写出已序列化的 JSON（缓存 HIT 路径）。
+func writeJSONBytes(w http.ResponseWriter, code int, body []byte) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_, _ = w.Write(body)
+}
+
+// writeJSONCached 序列化成功体、写入缓存后响应。序列化失败时退回 writeJSON 且不缓存。
+func writeJSONCached(w http.ResponseWriter, c *responseCache, key string, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		writeJSON(w, http.StatusOK, v)
+		return
+	}
+	// Encoder 会追加换行；缓存与 HIT 统一不追加，避免二次命中 body 差一个 \n。
+	c.Set(key, raw)
+	writeJSONBytes(w, http.StatusOK, raw)
 }
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
