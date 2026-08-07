@@ -225,6 +225,7 @@ export default function Login({ onSuccess, initialError = '' }: Props) {
                 placeholder="sk-…"
                 autoFocus
                 autoComplete="off"
+                allowClear
               />
             </Form.Item>
 
