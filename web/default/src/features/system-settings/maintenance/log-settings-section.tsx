@@ -81,6 +81,7 @@ import type { LogCleanupTask } from '../types'
 const logSettingsSchema = z.object({
   LogConsumeEnabled: z.boolean(),
   TraceEnabled: z.boolean(),
+  TraceReadMaxMiB: z.coerce.number().int().min(1).max(128),
 })
 
 type LogSettingsFormValues = z.infer<typeof logSettingsSchema>
@@ -88,6 +89,7 @@ type LogSettingsFormValues = z.infer<typeof logSettingsSchema>
 type LogSettingsSectionProps = {
   defaultEnabled: boolean
   defaultTraceEnabled?: boolean
+  defaultTraceReadMaxBytes?: number
 }
 
 type ServerLogInfo = {
@@ -144,7 +146,13 @@ function isActiveLogCleanupTask(task: LogCleanupTask | null) {
 export function LogSettingsSection({
   defaultEnabled,
   defaultTraceEnabled = false,
+  defaultTraceReadMaxBytes = 8 * 1024 * 1024,
 }: LogSettingsSectionProps) {
+  // 界面按 MiB 填写，后端按字节存储
+  const defaultTraceReadMaxMiB = Math.max(
+    1,
+    Math.round(defaultTraceReadMaxBytes / 1024 / 1024)
+  )
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
   const form = useForm<LogSettingsFormValues>({
@@ -152,6 +160,7 @@ export function LogSettingsSection({
     defaultValues: {
       LogConsumeEnabled: defaultEnabled,
       TraceEnabled: defaultTraceEnabled,
+      TraceReadMaxMiB: defaultTraceReadMaxMiB,
     },
   })
 
@@ -181,8 +190,9 @@ export function LogSettingsSection({
     form.reset({
       LogConsumeEnabled: defaultEnabled,
       TraceEnabled: defaultTraceEnabled,
+      TraceReadMaxMiB: defaultTraceReadMaxMiB,
     })
-  }, [defaultEnabled, defaultTraceEnabled, form])
+  }, [defaultEnabled, defaultTraceEnabled, defaultTraceReadMaxMiB, form])
 
   useEffect(() => {
     fetchServerLogInfo()
@@ -278,6 +288,14 @@ export function LogSettingsSection({
         updateOption.mutateAsync({
           key: 'TraceEnabled',
           value: values.TraceEnabled,
+        })
+      )
+    }
+    if (values.TraceReadMaxMiB !== defaultTraceReadMaxMiB) {
+      jobs.push(
+        updateOption.mutateAsync({
+          key: 'TraceReadMaxBytes',
+          value: String(values.TraceReadMaxMiB * 1024 * 1024),
         })
       )
     }
@@ -409,6 +427,33 @@ export function LogSettingsSection({
                 </FormControl>
                 <FormMessage />
               </SettingsSwitchItem>
+            )}
+          />
+
+          <FormField
+            control={form.control}
+            name='TraceReadMaxMiB'
+            render={({ field }) => (
+              <SettingsControlGroup className='space-y-2'>
+                <FormLabel>
+                  {t('Trace read limit per file (MiB)')}
+                </FormLabel>
+                <FormDescription>
+                  {t(
+                    'Maximum bytes read from one trace object. A limit below the size of a single record truncates it and the trace becomes unqueryable. Minimum 1 MiB.'
+                  )}
+                </FormDescription>
+                <FormControl>
+                  <Input
+                    type='number'
+                    min={1}
+                    max={128}
+                    className='max-w-40'
+                    {...field}
+                  />
+                </FormControl>
+                <FormMessage />
+              </SettingsControlGroup>
             )}
           />
 
