@@ -1,12 +1,15 @@
 import { SearchOutlined } from '@ant-design/icons';
-import { Button, DatePicker, Input, Segmented, Space } from 'antd';
+import { Button, DatePicker, Input, message, Segmented, Space } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useState } from 'react';
 
 const { RangePicker } = DatePicker;
 
 /** 快捷时间区间。custom 表示由 RangePicker 指定。 */
-export type RangeKey = 'today' | '7d' | '30d' | '90d' | 'custom';
+export type RangeKey = 'today' | '7d' | '30d' | 'custom';
+
+/** 自定义区间最长跨度（天）。与后端 maxRangeDays 对齐。 */
+export const MAX_RANGE_DAYS = 60;
 
 export interface FilterValue {
   range: RangeKey;
@@ -19,7 +22,6 @@ const QUICK_OPTIONS: { label: string; value: RangeKey }[] = [
   { label: '当日', value: 'today' },
   { label: '近 7 天', value: '7d' },
   { label: '近 1 个月', value: '30d' },
-  { label: '近 3 个月', value: '90d' },
   { label: '自定义', value: 'custom' },
 ];
 
@@ -37,7 +39,7 @@ export function resolveRange(range: Exclude<RangeKey, 'custom'>): {
   const start =
     range === 'today'
       ? now.startOf('day')
-      : now.subtract(range === '7d' ? 7 : range === '30d' ? 30 : 90, 'day');
+      : now.subtract(range === '7d' ? 7 : 30, 'day');
   return { startSec: start.unix(), endSec: now.unix() };
 }
 
@@ -70,6 +72,8 @@ interface Props {
 export default function LogFilters({ value, loading, onChange }: Props) {
   // 模型名与日期用本地态：避免每敲一个字、每点一下日历就打一次上游查询
   const [modelDraft, setModelDraft] = useState(value.modelName);
+  // RangePicker 选第一端后，限制第二端与之相距不超过 MAX_RANGE_DAYS
+  const [picking, setPicking] = useState<[Dayjs | null, Dayjs | null] | null>(null);
 
   function applyQuick(range: RangeKey) {
     if (range === 'custom') {
@@ -90,11 +94,19 @@ export default function LogFilters({ value, loading, onChange }: Props) {
     const [from, to] = dates ?? [];
     if (!from || !to) return;
     // 含首尾整日：起点取当日 00:00，终点取当日 23:59:59
+    let startSec = from.startOf('day').unix();
+    let endSec = to.endOf('day').unix();
+    // 与后端 clampRange 一致：跨度超上限时保留起点、收窄终点
+    const maxSpan = MAX_RANGE_DAYS * 24 * 3600;
+    if (endSec - startSec > maxSpan) {
+      endSec = startSec + maxSpan;
+      message.warning(`自定义区间最长 ${MAX_RANGE_DAYS} 天，已自动收窄`);
+    }
     onChange({
       ...value,
       range: 'custom',
-      startSec: from.startOf('day').unix(),
-      endSec: to.endOf('day').unix(),
+      startSec,
+      endSec,
     });
   }
 
@@ -116,10 +128,21 @@ export default function LogFilters({ value, loading, onChange }: Props) {
         <RangePicker
           value={customValue}
           onChange={(dates) => applyDates(dates as [Dayjs | null, Dayjs | null] | null)}
+          onCalendarChange={(dates) =>
+            setPicking(dates as [Dayjs | null, Dayjs | null] | null)
+          }
           disabled={loading}
           allowClear={false}
           // 不允许选未来：日志不会有未来记录，放开只会查出空结果
           maxDate={dayjs()}
+          disabledDate={(current) => {
+            if (!current) return false;
+            if (current.isAfter(dayjs(), 'day')) return true;
+            const anchor = picking?.[0] ?? picking?.[1];
+            if (!anchor) return false;
+            // 含首尾最多 MAX_RANGE_DAYS 个自然日：diff>=60 即第 61 天起禁用
+            return Math.abs(current.startOf('day').diff(anchor.startOf('day'), 'day')) >= MAX_RANGE_DAYS;
+          }}
           placeholder={['开始日期', '结束日期']}
         />
       )}

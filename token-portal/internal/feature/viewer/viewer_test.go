@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -280,21 +281,269 @@ func TestClampRange(t *testing.T) {
 	})
 
 	t.Run("跨度超上限时收窄", func(t *testing.T) {
-		start := now - 5*365*day
-		s, e := clampRange(start, now)
-		if s != start {
-			t.Errorf("下界被改动 = %d，want %d", s, start)
-		}
-		if span := e - s; span > int64(maxRangeDays)*day {
-			t.Errorf("跨度 = %d 天，want <= %d 天", span/day, maxRangeDays)
-		}
-	})
+			start := now - 5*365*day
+			s, e := clampRange(start, now)
+			if s != start {
+				t.Errorf("下界被改动 = %d，want %d", s, start)
+			}
+			wantEnd := start + int64(maxRangeDays)*day
+			if e != wantEnd {
+				t.Errorf("上界 = %d，want %d（起点 + %d 天）", e, wantEnd, maxRangeDays)
+			}
+		})
 
-	t.Run("正常区间原样返回", func(t *testing.T) {
+		t.Run("正常区间原样返回", func(t *testing.T) {
 		start, end := now-7*day, now
 		s, e := clampRange(start, end)
 		if s != start || e != end {
 			t.Errorf("正常区间被改动: (%d,%d)，want (%d,%d)", s, e, start, end)
+		}
+	})
+}
+
+// queryFake 是覆盖 TokenSearch / status / log/stat / log list 的假主站。
+// 各路径独立计数，用于断言缓存 HIT 时不再打上游。
+type queryFake struct {
+	wantKey string
+	failLog bool // true 时 log 相关接口 500，用于「错误不缓存」
+	search  atomic.Int32
+	status  atomic.Int32
+	stat    atomic.Int32
+	list    atomic.Int32
+}
+
+func (f *queryFake) start(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		switch {
+		case strings.Contains(path, "/api/token/all/search"):
+			f.search.Add(1)
+			items := []map[string]any{}
+			if f.wantKey != "" && r.URL.Query().Get("token") == f.wantKey {
+				items = append(items, map[string]any{
+					"id": 1, "name": "tok-" + f.wantKey, "status": tokenStatusEnabled,
+					"username": "u@example.com", "remain_quota": 1000, "used_quota": 200,
+				})
+			}
+			writeUpstreamOK(w, map[string]any{"total": len(items), "items": items})
+		case strings.Contains(path, "/api/status"):
+			f.status.Add(1)
+			writeUpstreamOK(w, map[string]any{
+				"quota_display_type":     "USD",
+				"quota_per_unit":         500000,
+				"custom_currency_symbol": "$",
+			})
+		case strings.Contains(path, "/api/log/stat"):
+			f.stat.Add(1)
+			if f.failLog {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = io.WriteString(w, "stat boom")
+				return
+			}
+			writeUpstreamOK(w, map[string]any{
+				"total": 3, "quota": 1500, "success_count": 2, "failed_count": 1,
+				"rpm": 1, "tpm": 10, "use_time_avg": 100, "use_time_p95": 200, "frt_avg": 50,
+			})
+		case strings.Contains(path, "/api/log"):
+			f.list.Add(1)
+			if f.failLog {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = io.WriteString(w, "log boom")
+				return
+			}
+			writeUpstreamOK(w, map[string]any{
+				"total": 1,
+				"items": []map[string]any{{
+					"id": 9, "type": 2, "created_at": 1, "model_name": "gpt",
+					"quota": 100, "prompt_tokens": 10, "completion_tokens": 20,
+					"token_id": 1, "is_stream": false, "content": "ok",
+				}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func writeUpstreamOK(w http.ResponseWriter, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": data})
+}
+
+func newQueryViewer(t *testing.T, f *queryFake) *Viewer {
+	t.Helper()
+	srv := f.start(t)
+	return New([]config.Station{{
+		ID: "s0", Name: "站0", BaseURL: srv.URL, SK: "sk-admin", UID: 1,
+	}}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func postJSON(t *testing.T, mux http.Handler, path string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestQueryResponseCache(t *testing.T) {
+	t.Run("overview 二次命中不打上游", func(t *testing.T) {
+		f := &queryFake{wantKey: "abc"}
+		v := newQueryViewer(t, f)
+		mux := http.NewServeMux()
+		v.Register(mux)
+
+		body := map[string]any{
+			"token": "abc", "station": "s0",
+			"model_name": "", "start_timestamp": int64(100), "end_timestamp": int64(200),
+		}
+		rec1 := postJSON(t, mux, "/api/overview", body)
+		if rec1.Code != http.StatusOK {
+			t.Fatalf("第一次 overview = %d %s", rec1.Code, rec1.Body.String())
+		}
+		s1, st1, n1 := f.search.Load(), f.status.Load(), f.stat.Load()
+		if s1 < 1 || n1 < 1 {
+			t.Fatalf("MISS 应打 search/stat，got search=%d status=%d stat=%d", s1, st1, n1)
+		}
+
+		rec2 := postJSON(t, mux, "/api/overview", body)
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("第二次 overview = %d", rec2.Code)
+		}
+		if f.search.Load() != s1 || f.status.Load() != st1 || f.stat.Load() != n1 {
+			t.Fatalf("HIT 后上游计数增加: search %d→%d status %d→%d stat %d→%d",
+				s1, f.search.Load(), st1, f.status.Load(), n1, f.stat.Load())
+		}
+		if rec1.Body.String() != rec2.Body.String() {
+			t.Fatal("缓存 body 与首次不一致")
+		}
+	})
+
+	t.Run("logs 二次命中不打上游", func(t *testing.T) {
+		f := &queryFake{wantKey: "abc"}
+		v := newQueryViewer(t, f)
+		mux := http.NewServeMux()
+		v.Register(mux)
+
+		body := map[string]any{
+			"token": "abc", "station": "s0",
+			"page": 1, "page_size": 20, "type": 2,
+			"model_name": "", "start_timestamp": int64(100), "end_timestamp": int64(200),
+		}
+		rec1 := postJSON(t, mux, "/api/logs", body)
+		if rec1.Code != http.StatusOK {
+			t.Fatalf("第一次 logs = %d %s", rec1.Code, rec1.Body.String())
+		}
+		s1, l1 := f.search.Load(), f.list.Load()
+		if s1 < 1 || l1 < 1 {
+			t.Fatalf("MISS 应打 search/list，got search=%d list=%d", s1, l1)
+		}
+		rec2 := postJSON(t, mux, "/api/logs", body)
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("第二次 logs = %d", rec2.Code)
+		}
+		if f.search.Load() != s1 || f.list.Load() != l1 {
+			t.Fatalf("HIT 后上游计数增加: search %d→%d list %d→%d",
+				s1, f.search.Load(), l1, f.list.Load())
+		}
+	})
+
+	t.Run("不同 model 不共享 overview 缓存", func(t *testing.T) {
+		f := &queryFake{wantKey: "abc"}
+		v := newQueryViewer(t, f)
+		mux := http.NewServeMux()
+		v.Register(mux)
+
+		b1 := map[string]any{"token": "abc", "station": "s0", "model_name": "gpt", "start_timestamp": int64(100), "end_timestamp": int64(200)}
+		if postJSON(t, mux, "/api/overview", b1).Code != http.StatusOK {
+			t.Fatal("overview gpt 失败")
+		}
+		afterFirst := f.stat.Load()
+		b2 := map[string]any{"token": "abc", "station": "s0", "model_name": "claude", "start_timestamp": int64(100), "end_timestamp": int64(200)}
+		if postJSON(t, mux, "/api/overview", b2).Code != http.StatusOK {
+			t.Fatal("overview claude 失败")
+		}
+		if f.stat.Load() <= afterFirst {
+			t.Fatal("不同 model 应再次打 LogStat")
+		}
+	})
+
+	t.Run("不同 page 不共享 logs 缓存", func(t *testing.T) {
+		f := &queryFake{wantKey: "abc"}
+		v := newQueryViewer(t, f)
+		mux := http.NewServeMux()
+		v.Register(mux)
+
+		b1 := map[string]any{
+			"token": "abc", "station": "s0", "page": 1, "page_size": 20, "type": 2,
+			"start_timestamp": int64(100), "end_timestamp": int64(200),
+		}
+		if postJSON(t, mux, "/api/logs", b1).Code != http.StatusOK {
+			t.Fatal("logs p1 失败")
+		}
+		after := f.list.Load()
+		b2 := map[string]any{
+			"token": "abc", "station": "s0", "page": 2, "page_size": 20, "type": 2,
+			"start_timestamp": int64(100), "end_timestamp": int64(200),
+		}
+		if postJSON(t, mux, "/api/logs", b2).Code != http.StatusOK {
+			t.Fatal("logs p2 失败")
+		}
+		if f.list.Load() <= after {
+			t.Fatal("不同 page 应再次打 LogList")
+		}
+	})
+
+	t.Run("logs 上游错误不缓存", func(t *testing.T) {
+		f := &queryFake{wantKey: "abc", failLog: true}
+		v := newQueryViewer(t, f)
+		mux := http.NewServeMux()
+		v.Register(mux)
+
+		body := map[string]any{
+			"token": "abc", "station": "s0", "page": 1, "page_size": 20, "type": 2,
+			"start_timestamp": int64(100), "end_timestamp": int64(200),
+		}
+		rec := postJSON(t, mux, "/api/logs", body)
+		if rec.Code == http.StatusOK {
+			t.Fatalf("期望失败，got 200 %s", rec.Body.String())
+		}
+		list1 := f.list.Load()
+		_ = postJSON(t, mux, "/api/logs", body)
+		if f.list.Load() <= list1 {
+			t.Fatal("错误响应不应被缓存，第二次仍应打 LogList")
+		}
+	})
+
+	t.Run("TTL 过期后回源", func(t *testing.T) {
+		f := &queryFake{wantKey: "abc"}
+		v := newQueryViewer(t, f)
+		v.cache = newResponseCache(30*time.Millisecond, 32)
+		mux := http.NewServeMux()
+		v.Register(mux)
+
+		body := map[string]any{
+			"token": "abc", "station": "s0",
+			"model_name": "", "start_timestamp": int64(100), "end_timestamp": int64(200),
+		}
+		if postJSON(t, mux, "/api/overview", body).Code != http.StatusOK {
+			t.Fatal("首次 overview 失败")
+		}
+		s1 := f.search.Load()
+		time.Sleep(50 * time.Millisecond)
+		if postJSON(t, mux, "/api/overview", body).Code != http.StatusOK {
+			t.Fatal("过期后 overview 失败")
+		}
+		if f.search.Load() <= s1 {
+			t.Fatal("过期后应再次 TokenSearch")
 		}
 	})
 }

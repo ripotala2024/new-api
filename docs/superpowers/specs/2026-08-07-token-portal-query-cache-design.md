@@ -102,7 +102,8 @@ logs:v1:{sha256(token)}:{station}:{type}:{model}:{start}:{end}:{page}:{pageSize}
 规则：
 
 1. `token` 先 `normalizeKey`（TrimSpace），再 hash。
-2. `start`/`end` 使用 **clampRange 之后** 的值，避免客户端微调导致无意义 miss。
+2. `start`/`end` 使用 **clampRange 之后** 的值，再压到 **与 TTL 同宽的时间桶**（`sec - sec%60`，0 保留）。  
+   原因：前端快捷 TAB（当日/近 N 天）每次 `resolveRange` 用 `now.unix()`，秒级漂移会使同 TAB 回点全 MISS。
 3. `station` 用请求体中的 preferred station 字符串（可空）；与现有请求参数一致即可。
 4. `page` 对 logs 使用 `max(page, 1)` 与响应口径一致。
 5. `model` / 空字段保持原字符串，不做模糊匹配。
