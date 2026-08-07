@@ -34,30 +34,64 @@ type LogRow struct {
 	Other string `json:"other"`
 }
 
+// parseOther 解析主站 Other JSON。缺失或非法时返回 nil。
+func (r LogRow) parseOther() map[string]any {
+	if r.Other == "" {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(r.Other), &m); err != nil {
+		return nil
+	}
+	return m
+}
+
+// otherNumber 从 Other 取数值键；主站经 JSON 往返多为 float64。
+func (r LogRow) otherNumber(key string) (float64, bool) {
+	m := r.parseOther()
+	if m == nil {
+		return 0, false
+	}
+	switch v := m[key].(type) {
+	case float64:
+		return v, true
+	case int64:
+		return float64(v), true
+	case int:
+		return float64(v), true
+	default:
+		return 0, false
+	}
+}
+
 // CacheTokens 从 Other 里取命中缓存的 token 数（主站键名 cache_tokens）。
 //
 // 该值是 prompt_tokens 中命中缓存的部分，不是额外增量 —— 主站
 // service/text_quota.go 仅在 OpenRouter-Claude 计费分支才从 prompt_tokens
 // 扣除它，常规链路两者是包含关系。
 //
-// Other 缺失、非法或无此键时返回 0。主站数值经 JSON 往返为 float64，
-// 故按 float64 断言后取整。
+// Other 缺失、非法或无此键时返回 0。
 func (r LogRow) CacheTokens() int64 {
-	if r.Other == "" {
+	v, ok := r.otherNumber("cache_tokens")
+	if !ok {
 		return 0
 	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(r.Other), &m); err != nil {
+	return int64(v)
+}
+
+// FrtMs 从 Other 里取首字延迟（主站键名 frt，单位毫秒）。
+//
+// 仅流式且主站写入了 frt 时才有值；非流式或缺失返回 0。
+// 前端展示时：流式用此值，非流式显示 —。
+func (r LogRow) FrtMs() int64 {
+	if !r.IsStream {
 		return 0
 	}
-	switch v := m["cache_tokens"].(type) {
-	case float64:
-		return int64(v)
-	case int64:
-		return v
-	default:
+	v, ok := r.otherNumber("frt")
+	if !ok || v <= 0 {
 		return 0
 	}
+	return int64(v)
 }
 
 // LogStatData 是官方 GET /api/log/stat 的聚合统计。

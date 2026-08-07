@@ -7,7 +7,14 @@ import {
 } from '@ant-design/icons';
 import { Alert, Card, Col, Descriptions, Row, Skeleton, Tag, Typography } from 'antd';
 import type { ReactNode } from 'react';
-import { formatMillis, formatNumber, formatQuota, formatSeconds, formatTime } from '../../../lib/format';
+import {
+  formatMillis,
+  formatNumber,
+  formatQuota,
+  formatSeconds,
+  formatSuccessRate,
+  formatTime,
+} from '../../../lib/format';
 import { BRAND_COLORS } from '../../../lib/brand';
 import { TokenStatus, type Overview } from '../../../lib/types';
 
@@ -24,6 +31,8 @@ interface Props {
 /**
  * 指标卡。图标放在标题行而非 antd Statistic 的 prefix ——
  * prefix 会把图标紧贴数值首字符，与货币符号挤成一团难以辨认。
+ *
+ * extra 与主数字同行右对齐（如成功率），避免再起一行把卡片撑高、四卡不齐。
  */
 function MetricCard({
   icon,
@@ -31,6 +40,7 @@ function MetricCard({
   value,
   accent = false,
   suffix,
+  extra,
 }: {
   icon: ReactNode;
   label: string;
@@ -38,9 +48,11 @@ function MetricCard({
   accent?: boolean;
   /** 标注该指标的取值范围（受筛选影响的卡片才传） */
   suffix?: string;
+  /** 主数字同行右侧附属信息（成功率等） */
+  extra?: ReactNode;
 }) {
   return (
-    <Card styles={{ body: { padding: '18px 20px' } }}>
+    <Card styles={{ body: { padding: '18px 20px' } }} style={{ height: '100%' }}>
       <div
         style={{
           display: 'flex',
@@ -71,20 +83,55 @@ function MetricCard({
       </div>
       <div
         style={{
-          fontSize: 24,
-          fontWeight: 600,
-          lineHeight: 1.2,
-          fontVariantNumeric: 'tabular-nums',
-          color: accent ? BRAND_COLORS.primary : '#1f1f1f',
-          whiteSpace: 'nowrap',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          // 预留「成功率 + 大号百分比」两行高度，四卡等高
+          minHeight: 40,
         }}
       >
-        {value}
+        <div
+          style={{
+            fontSize: 24,
+            fontWeight: 600,
+            lineHeight: 1.2,
+            fontVariantNumeric: 'tabular-nums',
+            color: accent ? BRAND_COLORS.primary : '#1f1f1f',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            minWidth: 0,
+          }}
+        >
+          {value}
+        </div>
+        {extra}
       </div>
     </Card>
   );
+}
+
+/** 成功率色阶：高绿、中黄、低红；用浅绿底 pill，比裸字更整齐 */
+function successRateTone(success?: number, total?: number): {
+  color: string;
+  background: string;
+  borderColor: string;
+} {
+  if (success === undefined || total === undefined || total <= 0) {
+    return { color: '#8c8c8c', background: '#f5f5f5', borderColor: '#ebebeb' };
+  }
+  const rate = (success / total) * 100;
+  if (rate >= 99) {
+    return { color: '#15803d', background: '#dcfce7', borderColor: '#bbf7d0' };
+  }
+  if (rate >= 95) {
+    return { color: '#16a34a', background: '#f0fdf4', borderColor: '#bbf7d0' };
+  }
+  if (rate >= 90) {
+    return { color: '#a16207', background: '#fefce8', borderColor: '#fde68a' };
+  }
+  return { color: '#b91c1c', background: '#fef2f2', borderColor: '#fecaca' };
 }
 
 function statusTag(status: number, text: string) {
@@ -117,10 +164,12 @@ export default function OverviewPanel({ data, loading, error, rangeLabel }: Prop
   const { symbol, is_tokens: isTokens } = data;
   // 统计整组来自 /api/log/stat，上游失败时后端会省略这些字段。
   const statsMissing = data.request_count === undefined;
+  const successRateText = formatSuccessRate(data.success_count, data.request_count);
+  const rateTone = successRateTone(data.success_count, data.request_count);
 
   return (
     <>
-      <Row gutter={[16, 16]}>
+      <Row gutter={[16, 16]} align="stretch">
         <Col xs={24} sm={12} lg={6}>
           <MetricCard
             icon={<WalletOutlined />}
@@ -140,11 +189,50 @@ export default function OverviewPanel({ data, loading, error, rangeLabel }: Prop
           />
         </Col>
         <Col xs={24} sm={12} lg={6}>
+          {/* 成功率右对齐双行：小标签 + 接近主数字字号的加粗百分比 */}
           <MetricCard
             icon={<CheckCircleOutlined />}
             label="请求次数"
             value={statsMissing ? '—' : formatNumber(data.request_count)}
             suffix={rangeLabel}
+            extra={
+              !statsMissing && successRateText !== '—' ? (
+                <div
+                  title="请求成功率"
+                  style={{
+                    flexShrink: 0,
+                    textAlign: 'right',
+                    lineHeight: 1.15,
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: '#8c8c8c',
+                      marginBottom: 2,
+                      letterSpacing: '0.02em',
+                    }}
+                  >
+                    成功率
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 22,
+                      fontWeight: 800,
+                      fontVariantNumeric: 'tabular-nums',
+                      letterSpacing: '-0.03em',
+                      color: rateTone.color,
+                      textShadow:
+                        (data.success_count ?? 0) / (data.request_count || 1) >= 0.99
+                          ? '0 0 12px rgba(22,163,74,.25)'
+                          : undefined,
+                    }}
+                  >
+                    {successRateText}
+                  </div>
+                </div>
+              ) : undefined
+            }
           />
         </Col>
         <Col xs={24} sm={12} lg={6}>
@@ -200,8 +288,8 @@ export default function OverviewPanel({ data, loading, error, rangeLabel }: Prop
                   {formatNumber(data.failed_count)}
                 </Text>
               </Descriptions.Item>
-              <Descriptions.Item label="P95 耗时">
-                {formatSeconds(data.use_time_p95)}
+              <Descriptions.Item label="平均耗时">
+                {formatSeconds(data.use_time_avg)}
               </Descriptions.Item>
               <Descriptions.Item label="平均首字">{formatMillis(data.frt_avg)}</Descriptions.Item>
             </>

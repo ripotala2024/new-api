@@ -24,7 +24,7 @@ const logTypeConsume = 2
 // logView 是下发给前端的日志行。
 //
 // 刻意不含主站的 other 原文与 username/group/ip —— 那些是运维视角信息，
-// 自助查询页不需要，也不该外泄。缓存 token 已从 other 解析成独立字段。
+// 自助查询页不需要，也不该外泄。缓存 token / 首字延迟已从 other 解析成独立字段。
 type logView struct {
 	ID               int64  `json:"id"`
 	Type             int    `json:"type"`
@@ -35,8 +35,10 @@ type logView struct {
 	CompletionTokens int64  `json:"completion_tokens"`
 	CacheTokens      int64  `json:"cache_tokens"`
 	UseTime          int64  `json:"use_time"`
-	IsStream         bool   `json:"is_stream"`
-	Content          string `json:"content"`
+	// Frt 首字延迟毫秒；仅流式且主站写入 other.frt 时 >0，非流为 0
+	Frt      int64  `json:"frt"`
+	IsStream bool   `json:"is_stream"`
+	Content  string `json:"content"`
 }
 
 // tokenRequest 是需要令牌的接口的公共请求体。
@@ -212,7 +214,7 @@ func (v *Viewer) handleLogs(w http.ResponseWriter, r *http.Request) {
 	// 这里再按 token_id 精确过滤，避免同名跨用户串数据。
 	//
 	// 转成 logView 而非直接透传：主站 other 字段含模型倍率、渠道亲和等
-	// 内部信息，不该下发给终端用户，只取其中的缓存 token。
+	// 内部信息，不该下发给终端用户，只取其中的缓存 token 与首字延迟。
 	filtered := make([]logView, 0, len(rows))
 	for _, row := range rows {
 		if row.TokenID != 0 && row.TokenID != found.token.ID {
@@ -228,6 +230,7 @@ func (v *Viewer) handleLogs(w http.ResponseWriter, r *http.Request) {
 			CompletionTokens: row.CompletionTokens,
 			CacheTokens:      row.CacheTokens(),
 			UseTime:          row.UseTime,
+			Frt:              row.FrtMs(),
 			IsStream:         row.IsStream,
 			Content:          row.Content,
 		})

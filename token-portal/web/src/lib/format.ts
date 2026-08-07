@@ -39,6 +39,22 @@ export function formatSeconds(sec: number | undefined): string {
   return `${sec.toFixed(2)}s`;
 }
 
+/**
+ * 请求成功率。高成功率多保留小数，才能区分 99.9% 与 99.999%。
+ * total<=0 时无意义，返回 —。
+ */
+export function formatSuccessRate(
+  success: number | undefined,
+  total: number | undefined,
+): string {
+  if (success === undefined || total === undefined || total <= 0) return '—';
+  const rate = (success / total) * 100;
+  if (rate >= 100) return '100%';
+  if (rate >= 99) return `${rate.toFixed(3)}%`;
+  if (rate >= 90) return `${rate.toFixed(2)}%`;
+  return `${rate.toFixed(1)}%`;
+}
+
 /** 首字延迟由主站以毫秒返回，超过 1 秒改用秒更易读。 */
 export function formatMillis(ms: number | undefined): string {
   if (ms === undefined || ms === null) return '—';
