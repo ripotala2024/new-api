@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,12 +69,26 @@ func TestUploader_GenerateOSSPath(t *testing.T) {
 		instanceID: "pod-abc",
 	}
 
-	now := time.Date(2026, 8, 5, 14, 30, 0, 0, time.UTC)
+	// Two consecutive calls for the same session must produce different paths
+	// (this is the regression test for the same-hour overwrite bug).
+	path1 := uploader.buildOSSPath(100, "sess-test")
+	path2 := uploader.buildOSSPath(100, "sess-test")
 
-	// Manually set the time in the path generation logic
-	dateHour := now.Format("2006-01-02-15")
-	ossPath := "traces/100/sess-test/" + dateHour + "-" + uploader.instanceID + ".jsonl"
+	assert.NotEqual(t, path1, path2, "consecutive uploads must produce unique paths")
+	assert.Contains(t, path1, "traces/100/sess-test/")
+	assert.Contains(t, path1, "-pod-abc-")
+	assert.True(t, strings.HasSuffix(path1, ".jsonl"))
+}
 
-	expected := "traces/100/sess-test/2026-08-05-14-pod-abc.jsonl"
-	assert.Equal(t, expected, ossPath)
+func TestUploader_BuildOSSPath_UniqueAcrossRapidCalls(t *testing.T) {
+	uploader := &Uploader{
+		instanceID: "node-1",
+	}
+
+	seen := make(map[string]struct{}, 100)
+	for i := 0; i < 100; i++ {
+		p := uploader.buildOSSPath(42, "sess-rapid")
+		require.NotContains(t, seen, p, "path collision at iteration %d", i)
+		seen[p] = struct{}{}
+	}
 }
