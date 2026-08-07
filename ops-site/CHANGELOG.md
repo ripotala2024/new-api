@@ -2,6 +2,16 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
+## [0.1.41] — 2026-08-08
+
+### Added
+- **新增 UniAIX RPA 适配器**（`rpa_adapter.go` 的 `uniaix`）：UniAIX 已从 `www.uniaix.com` 迁到 `www.uniaix.ai`，前端换成 Vue3 自研站，不再是 new-api，原有采集方式失效。新适配器走两个 console 接口，余额与今日/近 7 天/本月/累计四个窗口齐全。
+  - 余额 `GET /api/console/wallet`，消耗 `GET /api/console/call-logs/statistics?start_time&end_time`（不传参即累计），鉴权 `Authorization: Bearer localStorage.token`。
+  - **消耗优先取 `total_cost_original`**（放大 1e9 的整数原值），仅在其缺失时退到两位小数的 `total_cost`，避免精度丢失。
+  - **双币种择一**：`wallet` 同时返回 `rmb_balance` 与 `usd_balance`，而 `rpa_currency` 是单值，故抽取 JS 自行选主用币种（余额非零优先，皆零则看累计消耗非零者，默认 usd），选中结果写入 `raw` 便于与配置比对。
+  - **日界显式按 UTC+8 计算**：RPA 容器时区为 `Etc/UTC`，若用浏览器本地时区，「今日」会错开 8 小时。
+  - 站点配置：`site_type=rpa`、`sk=uniaix`、`rpa_currency=USD`、`base_url=https://www.uniaix.ai/console/dashboard`。已连真实容器实测，四窗数值与页面一致。
+
 ## [0.1.40] — 2026-08-07
 
 ### Added

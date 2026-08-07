@@ -22,6 +22,38 @@ func TestRPAAdapterNames_ContainsNeko(t *testing.T) {
 	assert.Contains(t, names, "neko", "adapter names should include neko")
 }
 
+// TestLookupRPAAdapter_UniAIX 锁定 UniAIX 抽取 JS 的实测协议契约。
+// UniAIX 于 2026-08 从 www.uniaix.com 迁到 www.uniaix.ai 并换成 Vue3 自研站（非 new-api），
+// 以下每一项都是连真实站点实测确认的，改错任一项都会让采集静默取到错值而非报错：
+//   - 余额与四窗消耗走两个 console 接口，非 DOM 抽取，故不得开 ReloadBeforeExtract；
+//   - 消耗优先取 total_cost_original（放大 1e9 的整数原值），仅在其缺失时退到两位小数的 total_cost；
+//   - 日界必须显式按 UTC+8（+288e5 ms）算，RPA 容器时区是 Etc/UTC，用本地时区会把"今日"错开 8 小时。
+func TestLookupRPAAdapter_UniAIX(t *testing.T) {
+	adapter, ok := lookupRPAAdapter("uniaix")
+	require.True(t, ok, "uniaix adapter should exist")
+	assert.Equal(t, "uniaix", adapter.Name)
+	assert.False(t, adapter.ReloadBeforeExtract, "UniAIX 走接口抽取，刷新页面只会拖慢采集")
+
+	js := adapter.Extract
+	assert.Contains(t, js, "/api/console/wallet", "余额接口")
+	assert.Contains(t, js, "/api/console/call-logs/statistics", "消耗统计接口")
+	assert.Contains(t, js, "localStorage.getItem('token')", "鉴权取 localStorage.token")
+	assert.Contains(t, js, "Bearer ", "鉴权头为 Bearer")
+	assert.Contains(t, js, "total_cost_original", "优先取 1e9 放大的高精度原值")
+	assert.Contains(t, js, "288e5", "日界须按 UTC+8 显式计算")
+	// 双币种：wallet 同时给 rmb_balance/usd_balance，JS 需自行择一，避免混币累加。
+	assert.Contains(t, js, "rmb_balance")
+	assert.Contains(t, js, "usd_balance")
+	// 会话失效须走 no-token/auth-expired 哨兵，queryRPABalance 才能识别成 RPAAuthExpiredError。
+	assert.Contains(t, js, "no-token")
+	assert.Contains(t, js, "auth-expired")
+}
+
+// TestRPAAdapterNames_ContainsUniAIX 验证 uniaix 出现在适配器名单（前端下拉与 Create 校验都依赖它）。
+func TestRPAAdapterNames_ContainsUniAIX(t *testing.T) {
+	assert.Contains(t, rpaAdapterNames(), "uniaix")
+}
+
 // TestLookupRPAAdapter_Unknown 验证未知 adapter 返回 false。
 func TestLookupRPAAdapter_Unknown(t *testing.T) {
 	_, ok := lookupRPAAdapter("nonexistent")
