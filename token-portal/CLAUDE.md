@@ -22,7 +22,9 @@
 
 不连数据库、不挂卷、不写文件。配置为 `TP_STATIONS`（必填）、`TP_PORT` / `TP_SERVICES` / `TP_BRAND_*`（可选），会话在浏览器 `sessionStorage`（key：`tp`）。
 
-这条约束是有意的：token-portal 可以随时重启、水平扩容、直接丢弃。新增功能时不要为了「记住」什么而引入存储。
+这条约束是有意的：token-portal 可以随时重启、水平扩容、直接丢弃。新增功能时不要为了「记住」什么而引入持久化存储。
+
+允许 **进程内** 查询响应短 TTL 缓存（`/api/overview`、`/api/logs` 成功体，默认 60s）：重启即清空，不落盘、不引入 Redis。这是为了少打主站，不是会话/身份存储。
 
 ### 3. 与其他项目无耦合
 
@@ -180,7 +182,7 @@ cd web && bun run typecheck && bun run build
 
 `config`：`TP_STATIONS` / `TP_SERVICES` 解析。
 
-`viewer`：多站点 locate（命中第二站、命中即停、preferred、故障不阻断、全站故障、空令牌）。
+`viewer`：多站点 locate（命中第二站、命中即停、preferred、故障不阻断、全站故障、空令牌）；overview/logs 进程内响应缓存（二次命中不打上游、筛选隔离、错误不缓存、TTL 过期回源）。
 
 `shell`：SPA/API 404 与 `GET /api/services`。
 
