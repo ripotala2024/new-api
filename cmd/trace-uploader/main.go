@@ -60,6 +60,13 @@ func main() {
 	uploadTicker := time.NewTicker(time.Duration(cfg.UploadIntervalSeconds) * time.Second)
 	defer uploadTicker.Stop()
 
+	// Refresh the liveness heartbeat on its own schedule. Tying it to
+	// uploadTicker would let the key expire whenever the upload interval grows
+	// past heartbeatTTL (e.g. the recommended 300s), and AdoptOrphans would then
+	// see a live instance as dead and steal its in-flight records.
+	heartbeatTicker := time.NewTicker(heartbeatInterval)
+	defer heartbeatTicker.Stop()
+
 	// Batch consume configuration
 	const (
 		batchSize  = 100
@@ -81,9 +88,11 @@ func main() {
 			fmt.Println("Shutdown complete")
 			return
 
+		case <-heartbeatTicker.C:
+			consumer.Heartbeat(ctx)
+
 		case <-uploadTicker.C:
 			fmt.Println("Running periodic upload check...")
-			consumer.Heartbeat(ctx)
 			uploadStaleSessions(ctx, consumer, aggregator, uploader, cfg.SessionTimeoutSeconds)
 
 		default:
