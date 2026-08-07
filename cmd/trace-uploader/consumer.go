@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -38,12 +39,16 @@ func NewConsumer(redisConnString string) *Consumer {
 	}
 }
 
+// ErrQueueEmpty means the blocking read timed out with no record available.
+// Callers use it to distinguish an idle queue from a real consume failure.
+var ErrQueueEmpty = errors.New("trace queue empty")
+
 // ConsumeOne consumes one record from Redis queue (blocking with timeout)
 func (c *Consumer) ConsumeOne(ctx context.Context, timeout time.Duration) (*common.TraceRecord, error) {
 	result, err := c.rdb.BLPop(ctx, timeout, c.queueKey).Result()
 	if err == redis.Nil {
 		// Timeout, no data available
-		return nil, fmt.Errorf("timeout")
+		return nil, ErrQueueEmpty
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to read from queue: %w", err)
