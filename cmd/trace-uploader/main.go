@@ -77,7 +77,7 @@ func main() {
 
 		default:
 			// Batch consume from Redis
-			records, _, err := consumer.ConsumeBatch(ctx, batchSize)
+			records, rawItems, err := consumer.ConsumeBatch(ctx, batchSize)
 			if err != nil {
 				if err == ErrQueueEmpty {
 					// Nothing to do — sleep briefly to avoid busy-loop
@@ -89,9 +89,13 @@ func main() {
 				continue
 			}
 
-			// Add all records to aggregator
-			for _, record := range records {
-				aggregator.Add(record)
+			// Add all records to aggregator with their raw JSON for precise ack
+			for i, record := range records {
+				raw := ""
+				if i < len(rawItems) {
+					raw = rawItems[i]
+				}
+				aggregator.Add(record, raw)
 			}
 
 			// Check if any sessions are ready for upload after adding new records
@@ -102,7 +106,7 @@ func main() {
 
 // recoverPending reclaims records left in the processing list from a previous crash.
 func recoverPending(ctx context.Context, consumer *Consumer, aggregator *Aggregator) {
-	records, _, err := consumer.RecoverPending(ctx)
+	records, rawItems, err := consumer.RecoverPending(ctx)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to recover pending records: %v\n", err)
 		return
@@ -112,8 +116,12 @@ func recoverPending(ctx context.Context, consumer *Consumer, aggregator *Aggrega
 	}
 
 	fmt.Printf("Recovered %d pending records from previous run\n", len(records))
-	for _, record := range records {
-		aggregator.Add(record)
+	for i, record := range records {
+		raw := ""
+		if i < len(rawItems) {
+			raw = rawItems[i]
+		}
+		aggregator.Add(record, raw)
 	}
 	// Don't Ack yet — they'll be acked after successful upload
 }
@@ -137,10 +145,9 @@ func uploadStaleSessions(ctx context.Context, consumer *Consumer, aggregator *Ag
 	doUploadSessions(ctx, consumer, aggregator, uploader, staleSessions)
 }
 
-// doUploadSessions uploads the given sessions and acks the processing list on success.
+// doUploadSessions uploads the given sessions and acks only the uploaded
+// records from the processing list (not the entire list).
 func doUploadSessions(ctx context.Context, consumer *Consumer, aggregator *Aggregator, uploader *Uploader, sessionIDs []string) {
-	allSuccess := true
-
 	for _, sessionID := range sessionIDs {
 		records := aggregator.Get(sessionID)
 		if len(records) == 0 {
@@ -157,19 +164,15 @@ func doUploadSessions(ctx context.Context, consumer *Consumer, aggregator *Aggre
 
 		if err != nil {
 			fmt.Printf("Failed to upload session %s: %v\n", sessionKey, err)
-			allSuccess = false
 		} else {
 			fmt.Printf("Successfully uploaded %d records for session %s\n", len(records), sessionKey)
-			aggregator.Remove(sessionID)
-		}
-	}
-
-	// Only ack (clear processing list) when all claimed records have been either
-	// uploaded or still in the aggregator (will be retried next cycle).
-	// If aggregator is empty, all data is safely in OSS — ack the processing list.
-	if allSuccess && len(aggregator.GetAllSessions()) == 0 {
-		if err := consumer.Ack(ctx); err != nil {
-			fmt.Printf("Warning: failed to ack processing list: %v\n", err)
+			rawItems := aggregator.Remove(sessionID)
+			// Precisely ack only these records from processing list
+			if len(rawItems) > 0 {
+				if ackErr := consumer.AckRecords(ctx, rawItems); ackErr != nil {
+					fmt.Printf("Warning: failed to ack records for session %s: %v\n", sessionKey, ackErr)
+				}
+			}
 		}
 	}
 }
@@ -178,14 +181,13 @@ func doUploadSessions(ctx context.Context, consumer *Consumer, aggregator *Aggre
 func flushAllSessions(ctx context.Context, consumer *Consumer, aggregator *Aggregator, uploader *Uploader) {
 	allSessions := aggregator.GetAllSessions()
 	if len(allSessions) == 0 {
-		// Nothing in aggregator — still ack any empty processing list
-		_ = consumer.Ack(ctx)
+		// Nothing in aggregator — clear any empty processing list
+		_ = consumer.AckAll(ctx)
 		return
 	}
 
 	fmt.Printf("Flushing %d pending sessions...\n", len(allSessions))
 
-	allSuccess := true
 	for _, sessionID := range allSessions {
 		records := aggregator.Get(sessionID)
 		if len(records) == 0 {
@@ -201,18 +203,15 @@ func flushAllSessions(ctx context.Context, consumer *Consumer, aggregator *Aggre
 
 		if err != nil {
 			fmt.Printf("Failed to flush session %s: %v\n", sessionKey, err)
-			allSuccess = false
+			// On failure, records stay in processing list for next startup recovery
 		} else {
 			fmt.Printf("Successfully flushed %d records for session %s\n", len(records), sessionKey)
-			aggregator.Remove(sessionID)
-		}
-	}
-
-	// Ack processing list only if everything uploaded successfully.
-	// On partial failure, records stay in processing list for next startup recovery.
-	if allSuccess {
-		if err := consumer.Ack(ctx); err != nil {
-			fmt.Printf("Warning: failed to ack processing list on shutdown: %v\n", err)
+			rawItems := aggregator.Remove(sessionID)
+			if len(rawItems) > 0 {
+				if ackErr := consumer.AckRecords(ctx, rawItems); ackErr != nil {
+					fmt.Printf("Warning: failed to ack records for session %s: %v\n", sessionKey, ackErr)
+				}
+			}
 		}
 	}
 }

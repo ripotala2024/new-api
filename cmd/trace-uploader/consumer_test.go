@@ -89,16 +89,57 @@ func TestConsumer_ConsumeBatchEmpty(t *testing.T) {
 	assert.ErrorIs(t, err, ErrQueueEmpty)
 }
 
-func TestConsumer_AckClearsProcessingList(t *testing.T) {
+// TestConsumer_AckRecords_PreciseRemoval is the regression test for the DEL bug:
+// when the processing list contains records from BOTH uploaded and not-yet-uploaded
+// sessions, AckRecords must remove only the uploaded ones, leaving the rest intact.
+// The old Ack (DEL) would wipe everything, losing the un-uploaded records forever.
+func TestConsumer_AckRecords_PreciseRemoval(t *testing.T) {
 	rdb := newTestRedis(t)
 	defer rdb.Close()
 
 	ctx := context.Background()
-	queueKey := "test:queue:ack"
+	queueKey := "test:queue:precise-ack"
 	rdb.Del(ctx, queueKey)
 	defer rdb.Del(ctx, queueKey)
 
-	consumer := newTestConsumer(t, rdb, queueKey, "test-ack")
+	consumer := newTestConsumer(t, rdb, queueKey, "test-precise")
+	defer rdb.Del(ctx, consumer.processingKey)
+
+	// Push 4 records: 2 for session-A (will be "uploaded"), 2 for session-B (not yet)
+	rawA1 := `{"token_id":1,"session_id":"A","flow_id":"a1","timestamp":"2026-01-01T00:00:00Z"}`
+	rawA2 := `{"token_id":1,"session_id":"A","flow_id":"a2","timestamp":"2026-01-01T00:00:01Z"}`
+	rawB1 := `{"token_id":1,"session_id":"B","flow_id":"b1","timestamp":"2026-01-01T00:00:02Z"}`
+	rawB2 := `{"token_id":1,"session_id":"B","flow_id":"b2","timestamp":"2026-01-01T00:00:03Z"}`
+
+	for _, r := range []string{rawA1, rawA2, rawB1, rawB2} {
+		rdb.RPush(ctx, queueKey, r)
+	}
+
+	// Consume all 4 into processing list
+	_, rawItems, err := consumer.ConsumeBatch(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, rawItems, 4)
+
+	// Simulate: session A uploaded successfully, ack only its records
+	require.NoError(t, consumer.AckRecords(ctx, []string{rawA1, rawA2}))
+
+	// Processing list should still contain session B's records
+	remaining, _ := rdb.LRange(ctx, consumer.processingKey, 0, -1).Result()
+	require.Len(t, remaining, 2, "session B records must survive precise ack")
+	assert.Equal(t, rawB1, remaining[0])
+	assert.Equal(t, rawB2, remaining[1])
+}
+
+func TestConsumer_AckAll(t *testing.T) {
+	rdb := newTestRedis(t)
+	defer rdb.Close()
+
+	ctx := context.Background()
+	queueKey := "test:queue:ackall"
+	rdb.Del(ctx, queueKey)
+	defer rdb.Del(ctx, queueKey)
+
+	consumer := newTestConsumer(t, rdb, queueKey, "test-ackall")
 	defer rdb.Del(ctx, consumer.processingKey)
 
 	// Push and consume
@@ -109,10 +150,9 @@ func TestConsumer_AckClearsProcessingList(t *testing.T) {
 	_, _, err := consumer.ConsumeBatch(ctx, 10)
 	require.NoError(t, err)
 
-	// Ack
-	require.NoError(t, consumer.Ack(ctx))
+	// AckAll clears everything
+	require.NoError(t, consumer.AckAll(ctx))
 
-	// Processing list should be gone
 	exists, _ := rdb.Exists(ctx, consumer.processingKey).Result()
 	assert.Equal(t, int64(0), exists)
 }
@@ -151,7 +191,7 @@ func TestConsumer_CrashRecovery(t *testing.T) {
 	assert.Equal(t, "flow-2", recovered[1].FlowID)
 
 	// After successful upload, ack clears them
-	require.NoError(t, consumer.Ack(ctx))
+	require.NoError(t, consumer.AckAll(ctx))
 	exists, _ := rdb.Exists(ctx, procKey).Result()
 	assert.Equal(t, int64(0), exists)
 }

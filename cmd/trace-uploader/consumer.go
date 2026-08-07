@@ -93,9 +93,24 @@ func (c *Consumer) ConsumeBatch(ctx context.Context, batchSize int) ([]*common.T
 	return parseRecords(result)
 }
 
-// Ack acknowledges that all records in the processing list have been
-// successfully uploaded. Deletes the processing list entirely.
-func (c *Consumer) Ack(ctx context.Context) error {
+// AckRecords removes only the specified raw JSON items from the processing list.
+// Each item is removed exactly once (LREM count=1) to handle the unlikely case
+// of identical payloads. Uses a pipeline for efficiency.
+func (c *Consumer) AckRecords(ctx context.Context, rawItems []string) error {
+	if len(rawItems) == 0 {
+		return nil
+	}
+	pipe := c.rdb.Pipeline()
+	for _, item := range rawItems {
+		pipe.LRem(ctx, c.processingKey, 1, item)
+	}
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
+// AckAll deletes the entire processing list (used only during graceful shutdown
+// after ALL records have been confirmed uploaded).
+func (c *Consumer) AckAll(ctx context.Context) error {
 	return c.rdb.Del(ctx, c.processingKey).Err()
 }
 
