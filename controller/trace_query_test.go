@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -86,7 +87,39 @@ func TestTraceQuery_GetTraces_InvalidLimit(t *testing.T) {
 	assert.NotEqual(t, http.StatusBadRequest, w.Code)
 }
 
-// TestScanTraceJSONL_RecordLargerThanOldCap covers the regression where the
+// TestScanProcessingLists_IncludesClaimedRecords is the regression test for
+// the query-side blindness bug: after the uploader claims records from
+// trace:queue into trace:processing:{instance}, listTracesFromRedis used to
+// only read trace:queue. Records in-flight (claimed but not yet uploaded to
+// OSS) were invisible — making the console show "no traces" for up to
+// TRACE_SESSION_TIMEOUT seconds.
+//
+// This test verifies that scanProcessingLists correctly reads processing keys.
+func TestScanProcessingLists_IncludesClaimedRecords(t *testing.T) {
+	if !common.RedisEnabled || common.RDB == nil {
+		t.Skip("Redis not available")
+	}
+
+	ctx := context.Background()
+	procKey := "trace:processing:test-query-visibility"
+	common.RDB.Del(ctx, procKey)
+	defer common.RDB.Del(ctx, procKey)
+
+	// Simulate uploader claiming a record into the processing list
+	rec := `{"token_id":99,"session_id":"sess-inflight","flow_id":"flow-vis","timestamp":"2026-01-01T00:00:00Z"}`
+	common.RDB.RPush(ctx, procKey, rec)
+
+	// scanProcessingLists should find it
+	vals := scanProcessingLists(ctx)
+	found := false
+	for _, v := range vals {
+		if strings.Contains(v, "flow-vis") {
+			found = true
+			break
+		}
+	}
+	require.True(t, found, "records in processing list must be visible to query side")
+}
 // query side read only the first 100 KiB of a trace object. A single record
 // carries the full request and response bodies and routinely exceeds that, so
 // the line arrived truncated, failed to unmarshal, and the console showed no

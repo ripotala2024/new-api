@@ -218,10 +218,17 @@ func listTracesFromRedis(f traceFilter) ([]map[string]interface{}, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
+	// Read from main queue
 	vals, err := common.RDB.LRange(ctx, "trace:queue", 0, -1).Result()
 	if err != nil {
 		return nil, err
 	}
+
+	// Also read from any processing lists (records claimed by uploader but not
+	// yet uploaded to OSS). Without this, traces are invisible between claim and
+	// upload — the exact window that caused "empty traces" reports before.
+	processingVals := scanProcessingLists(ctx)
+	vals = append(vals, processingVals...)
 
 	out := make([]map[string]interface{}, 0, min(f.Limit, len(vals)))
 	for _, raw := range vals {
@@ -238,6 +245,31 @@ func listTracesFromRedis(f traceFilter) ([]map[string]interface{}, error) {
 		}
 	}
 	return out, nil
+}
+
+// scanProcessingLists reads all trace:processing:* keys and returns their contents.
+// These are records that the uploader has claimed but not yet uploaded to OSS.
+func scanProcessingLists(ctx context.Context) []string {
+	var allVals []string
+	var cursor uint64
+
+	for {
+		keys, nextCursor, err := common.RDB.Scan(ctx, cursor, "trace:processing:*", 50).Result()
+		if err != nil {
+			break
+		}
+		for _, key := range keys {
+			vals, err := common.RDB.LRange(ctx, key, 0, -1).Result()
+			if err == nil {
+				allVals = append(allVals, vals...)
+			}
+		}
+		cursor = nextCursor
+		if cursor == 0 {
+			break
+		}
+	}
+	return allVals
 }
 
 func listTracesFromOSS(f traceFilter) ([]map[string]interface{}, error) {
