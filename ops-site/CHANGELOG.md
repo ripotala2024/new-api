@@ -2,6 +2,11 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
+## [0.1.42] — 2026-08-08
+
+### Fixed
+- **Neko 余额抓取修复**：站点 axios 拦截器强制 `X-Timestamp` / `X-Nonce` / `X-Sign` 签名头后，旧适配器只带 cookie 时接口仍 200 但 body 是 `{success:false,message:"未登录"}`，落到 `no-balance`。新抽取 JS 按前端协议补签：`SHA256(ts+nonce+"/usage/summary"+"nekoneko").hex[:16]`，`success:false` 映射 `auth-expired`。已连真实容器实测：`balance=3991.019563`、`month=853.76475`。
+
 ## [0.1.41] — 2026-08-08
 
 ### Added

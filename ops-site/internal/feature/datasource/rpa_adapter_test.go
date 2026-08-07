@@ -7,13 +7,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestLookupRPAAdapter_Neko 验证 Neko adapter 已正确注册。
+// TestLookupRPAAdapter_Neko 锁定 Neko 抽取 JS 的实测协议契约。
+// 2026-08 起站点 axios 拦截器强制签名头，只带 cookie 会 200+「未登录」，旧适配器落到 no-balance。
+// 以下每一项都是连真实站点实测确认的：
+//   - 路径 /api/usage/summary，签名 path 是相对路径 /usage/summary（不含 baseURL）；
+//   - 签名 = SHA256(ts+nonce+path+secret).hex[:16]，secret 硬编码 "nekoneko"；
+//   - success:false 必须映射 auth-expired（而非 no-balance），queryRPABalance 才能识别会话失效。
 func TestLookupRPAAdapter_Neko(t *testing.T) {
 	adapter, ok := lookupRPAAdapter("neko")
 	require.True(t, ok, "neko adapter should exist")
 	assert.Equal(t, "neko", adapter.Name)
-	assert.NotEmpty(t, adapter.Extract, "Extract JS should not be empty")
 	assert.False(t, adapter.ReloadBeforeExtract, "Neko is API-based, no reload needed")
+
+	js := adapter.Extract
+	assert.Contains(t, js, "/api/usage/summary", "余额接口")
+	assert.Contains(t, js, "X-Timestamp", "签名时间戳头")
+	assert.Contains(t, js, "X-Nonce", "签名随机数头")
+	assert.Contains(t, js, "X-Sign", "签名头")
+	assert.Contains(t, js, "nekoneko", "前端硬编码的签名 secret")
+	assert.Contains(t, js, "crypto.subtle", "SHA-256 走 WebCrypto")
+	assert.Contains(t, js, "auth-expired", "会话失效哨兵")
+	assert.Contains(t, js, "success===false", "业务层未登录必须识别，不能落到 no-balance")
 }
 
 // TestRPAAdapterNames_ContainsNeko 验证 rpaAdapterNames 包含 neko。
