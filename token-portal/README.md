@@ -113,8 +113,8 @@ web-mcp|联网服务|https://web.example.com|global"
 | 路径 | 方法 | 说明 |
 |---|---|---|
 | `/api/login` | POST | 定位令牌，回令牌名与命中站点 |
-| `/api/overview` | POST | 余额、状态、聚合统计 |
-| `/api/logs` | POST | 日志分页 |
+| `/api/overview` | POST | 余额、状态、聚合统计（成功响应进程内缓存 60s） |
+| `/api/logs` | POST | 日志分页（成功响应进程内缓存 60s） |
 | `/api/services` | GET | 扩展服务列表（id/title/url/icon） |
 | `/api/brand` | GET | 品牌文案（company/short/product/…） |
 | 其余 GET | GET | SPA（`react-router` 前端路由） |
