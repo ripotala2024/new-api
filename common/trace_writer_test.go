@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAsyncWriteTraceToRedis(t *testing.T) {
@@ -65,4 +66,25 @@ func TestBuildTraceRecord(t *testing.T) {
 	assert.Equal(t, "req-123", record["flow_id"])
 	assert.NotEmpty(t, record["instance_id"])
 	assert.NotNil(t, record["timestamp"])
+}
+
+// TestTraceRecordTimestampWireFormat pins the wire contract between the writer
+// and trace-uploader. TraceRecord.Timestamp is a time.Time, so a Unix integer
+// makes the uploader fail to unmarshal and drop the record after BLPOP has
+// already removed it from Redis.
+func TestTraceRecordTimestampWireFormat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+
+	record := buildTraceRecord(c, 471, "sess-wire", nil, nil, 1)
+
+	payload, err := Marshal(record)
+	require.NoError(t, err)
+
+	var decoded TraceRecord
+	require.NoError(t, Unmarshal(payload, &decoded))
+	assert.Equal(t, 471, decoded.TokenID)
+	assert.Equal(t, "sess-wire", decoded.SessionID)
+	assert.False(t, decoded.Timestamp.IsZero())
 }

@@ -78,6 +78,8 @@ func buildTraceRecord(
 		"token_id":    tokenID,
 		"session_id":  sessionID,
 		"instance_id": GetInstanceID(),
-		"timestamp":   time.Now().Unix(),
+		// RFC3339 而非 Unix 秒：TraceRecord.Timestamp 是 time.Time，
+		// 整数会让 uploader 反序列化失败并丢弃整条记录
+		"timestamp": time.Now().Format(time.RFC3339),
 	}
 }

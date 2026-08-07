@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -66,7 +67,11 @@ func main() {
 			// Try to consume one record from Redis (blocking with timeout)
 			record, err := consumer.ConsumeOne(ctx, 5*time.Second)
 			if err != nil {
-				// Timeout or error, continue
+				// BLPOP already removed the record, so a parse failure silently
+				// drops it. Log anything that is not an idle queue.
+				if !errors.Is(err, ErrQueueEmpty) {
+					fmt.Fprintf(os.Stderr, "Dropped trace record: %v\n", err)
+				}
 				continue
 			}
 

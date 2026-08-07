@@ -75,10 +75,9 @@ func TestConsumer_ConsumeOneTimeout(t *testing.T) {
 		queueKey: "test:queue:empty",
 	}
 
-	// Consume from empty queue (should timeout)
+	// Consume from empty queue (should report an idle queue, not a failure)
 	_, err = consumer.ConsumeOne(ctx, 100*time.Millisecond)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "timeout")
+	assert.ErrorIs(t, err, ErrQueueEmpty)
 }
 
 func TestConsumer_HandleMalformedJSON(t *testing.T) {
