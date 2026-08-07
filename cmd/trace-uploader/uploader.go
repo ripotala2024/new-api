@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -16,6 +17,7 @@ import (
 type Uploader struct {
 	bucket     *oss.Bucket
 	instanceID string
+	uploadSeq  atomic.Int64
 }
 
 // NewUploader creates a new OSS uploader
@@ -60,10 +62,9 @@ func (u *Uploader) Upload(ctx context.Context, tokenID int, sessionID string, re
 		buffer.WriteByte('\n')
 	}
 
-	// Generate OSS path: traces/{token_id}/{session_id}/{YYYY-MM-DD-HH}-{instance_id}.jsonl
-	now := time.Now()
-	dateHour := now.Format("2006-01-02-15")
-	ossPath := fmt.Sprintf("traces/%d/%s/%s-%s.jsonl", tokenID, sessionID, dateHour, u.instanceID)
+	// Generate OSS path with nanosecond timestamp to prevent overwrites when the
+	// same session is uploaded more than once within the same hour.
+	ossPath := u.buildOSSPath(tokenID, sessionID)
 
 	// Upload to OSS with retry
 	var lastErr error
@@ -82,4 +83,16 @@ func (u *Uploader) Upload(ctx context.Context, tokenID int, sessionID string, re
 	}
 
 	return fmt.Errorf("failed to upload after 3 retries: %w", lastErr)
+}
+
+// buildOSSPath generates a unique OSS key for each upload invocation.
+// Format: traces/{token_id}/{session_id}/{YYYY-MM-DD-HH}-{instance}-{unixNano}-{seq}.jsonl
+// The nanosecond timestamp + per-instance sequence number ensures that multiple
+// uploads for the same session within the same hour never overwrite each other.
+func (u *Uploader) buildOSSPath(tokenID int, sessionID string) string {
+	now := time.Now()
+	dateHour := now.Format("2006-01-02-15")
+	seq := u.uploadSeq.Add(1)
+	return fmt.Sprintf("traces/%d/%s/%s-%s-%d-%d.jsonl",
+		tokenID, sessionID, dateHour, u.instanceID, now.UnixNano(), seq)
 }
