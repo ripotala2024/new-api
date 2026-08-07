@@ -19,8 +19,12 @@ func main() {
 
 	fmt.Printf("Starting trace uploader, upload interval: %d seconds\n", cfg.UploadIntervalSeconds)
 
-	// Use hostname as instance ID for processing list isolation
-	instanceID, _ := os.Hostname()
+	// Use TRACE_INSTANCE_ID if set (stable across pod restarts in StatefulSet),
+	// otherwise fall back to hostname.
+	instanceID := os.Getenv("TRACE_INSTANCE_ID")
+	if instanceID == "" {
+		instanceID, _ = os.Hostname()
+	}
 	if instanceID == "" {
 		instanceID = "unknown"
 	}
@@ -41,6 +45,12 @@ func main() {
 
 	// Crash recovery: reclaim any records left in processing list from previous run
 	recoverPending(ctx, consumer, aggregator)
+
+	// Adopt orphaned processing lists from dead instances (hostname changed)
+	adoptOrphans(ctx, consumer, aggregator)
+
+	// Initial heartbeat
+	consumer.Heartbeat(ctx)
 
 	// Setup graceful shutdown
 	sigChan := make(chan os.Signal, 1)
@@ -73,6 +83,7 @@ func main() {
 
 		case <-uploadTicker.C:
 			fmt.Println("Running periodic upload check...")
+			consumer.Heartbeat(ctx)
 			uploadStaleSessions(ctx, consumer, aggregator, uploader, cfg.SessionTimeoutSeconds)
 
 		default:
@@ -124,6 +135,28 @@ func recoverPending(ctx context.Context, consumer *Consumer, aggregator *Aggrega
 		aggregator.Add(record, raw)
 	}
 	// Don't Ack yet — they'll be acked after successful upload
+}
+
+// adoptOrphans takes over processing lists from dead instances whose heartbeat
+// has expired (e.g. pod got a new hostname after OOMKill or rolling update).
+func adoptOrphans(ctx context.Context, consumer *Consumer, aggregator *Aggregator) {
+	records, rawItems, err := consumer.AdoptOrphans(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to adopt orphans: %v\n", err)
+		return
+	}
+	if len(records) == 0 {
+		return
+	}
+
+	fmt.Printf("Adopted %d orphaned records into aggregator\n", len(records))
+	for i, record := range records {
+		raw := ""
+		if i < len(rawItems) {
+			raw = rawItems[i]
+		}
+		aggregator.Add(record, raw)
+	}
 }
 
 // uploadReadySessions uploads sessions that have been inactive longer than timeout.
