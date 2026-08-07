@@ -18,10 +18,13 @@ import (
 //  3. Done       — deleted from processing list after successful upload
 //
 // On crash recovery, any records left in the processing list are reclaimed.
+// Orphaned processing lists from dead instances are also adopted on startup.
 type Consumer struct {
 	rdb           *redis.Client
 	queueKey      string
 	processingKey string // trace:processing:{instanceID}
+	instanceID    string
+	heartbeatKey  string // trace:heartbeat:{instanceID}
 }
 
 // NewConsumer creates a new Redis queue consumer.
@@ -45,6 +48,8 @@ func NewConsumer(redisConnString string, instanceID string) *Consumer {
 		rdb:           rdb,
 		queueKey:      "trace:queue",
 		processingKey: "trace:processing:" + instanceID,
+		instanceID:    instanceID,
+		heartbeatKey:  "trace:heartbeat:" + instanceID,
 	}
 }
 
@@ -150,4 +155,78 @@ func parseRecords(rawItems []string) ([]*common.TraceRecord, []string, error) {
 	return records, rawItems, nil
 }
 
+// --- Heartbeat & orphan recovery ---
 
+const (
+	heartbeatTTL      = 60 * time.Second // must be > upload check interval
+	heartbeatPrefix   = "trace:heartbeat:"
+	processingPrefix  = "trace:processing:"
+)
+
+// Heartbeat sets/refreshes the TTL heartbeat key for this instance.
+// Should be called periodically (e.g. every upload tick).
+func (c *Consumer) Heartbeat(ctx context.Context) {
+	c.rdb.Set(ctx, c.heartbeatKey, "1", heartbeatTTL)
+}
+
+// AdoptOrphans scans all trace:processing:* keys, checks whether their
+// corresponding heartbeat is alive, and moves orphaned records into our own
+// processing list. This recovers data left by pods that were killed (OOMKill,
+// node eviction, ImagePullBackOff replacement) and got a new hostname.
+func (c *Consumer) AdoptOrphans(ctx context.Context) ([]*common.TraceRecord, []string, error) {
+	var allRaw []string
+	var cursor uint64
+
+	for {
+		keys, nextCursor, err := c.rdb.Scan(ctx, cursor, processingPrefix+"*", 50).Result()
+		if err != nil {
+			break
+		}
+		for _, key := range keys {
+			// Skip our own processing list
+			if key == c.processingKey {
+				continue
+			}
+
+			// Check heartbeat of the owning instance
+			ownerID := key[len(processingPrefix):]
+			hbKey := heartbeatPrefix + ownerID
+			exists, _ := c.rdb.Exists(ctx, hbKey).Result()
+			if exists > 0 {
+				// Owner is still alive, don't touch
+				continue
+			}
+
+			// Owner is dead — adopt its records
+			vals, err := c.rdb.LRange(ctx, key, 0, -1).Result()
+			if err != nil || len(vals) == 0 {
+				// Clean up empty/unreadable key
+				c.rdb.Del(ctx, key)
+				continue
+			}
+
+			// Move to our processing list and delete the orphan key
+			pipe := c.rdb.Pipeline()
+			for _, v := range vals {
+				pipe.RPush(ctx, c.processingKey, v)
+			}
+			pipe.Del(ctx, key)
+			if _, err := pipe.Exec(ctx); err != nil {
+				fmt.Printf("Warning: failed to adopt orphan key %s: %v\n", key, err)
+				continue
+			}
+
+			fmt.Printf("Adopted %d orphaned records from %s\n", len(vals), key)
+			allRaw = append(allRaw, vals...)
+		}
+		cursor = nextCursor
+		if cursor == 0 {
+			break
+		}
+	}
+
+	if len(allRaw) == 0 {
+		return nil, nil, nil
+	}
+	return parseRecords(allRaw)
+}

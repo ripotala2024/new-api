@@ -261,3 +261,98 @@ func TestConsumer_MultiInstanceIsolation(t *testing.T) {
 	assert.Equal(t, int64(2), p2)
 }
 
+// TestConsumer_AdoptOrphans_DeadInstance is the regression test for the orphan
+// processing list bug: when a pod gets a new hostname (OOMKill, rolling update,
+// ImagePullBackOff), the old processing list trace:processing:{old-hostname}
+// is never reclaimed because RecoverPending only reads its own key. Data stays
+// in Redis forever (neither uploaded nor queryable after the claim).
+//
+// With AdoptOrphans + heartbeat, the new instance detects the dead heartbeat
+// and moves the orphaned records into its own processing list.
+func TestConsumer_AdoptOrphans_DeadInstance(t *testing.T) {
+	rdb := newTestRedis(t)
+	defer rdb.Close()
+
+	ctx := context.Background()
+	queueKey := "test:queue:orphan"
+	rdb.Del(ctx, queueKey)
+	defer rdb.Del(ctx, queueKey)
+
+	// Simulate: old pod "dead-pod-xyz" left records in its processing list
+	deadProcKey := "trace:processing:dead-pod-xyz"
+	deadHeartbeat := "trace:heartbeat:dead-pod-xyz"
+	rdb.Del(ctx, deadProcKey)
+	rdb.Del(ctx, deadHeartbeat)
+	defer rdb.Del(ctx, deadProcKey)
+	defer rdb.Del(ctx, deadHeartbeat)
+
+	orphanRec := `{"token_id":42,"session_id":"sess-orphan","flow_id":"flow-orphan","timestamp":"2026-01-01T00:00:00Z"}`
+	rdb.RPush(ctx, deadProcKey, orphanRec)
+
+	// No heartbeat for dead-pod-xyz (simulating it expired/never existed)
+
+	// New instance adopts orphans
+	newConsumer := newTestConsumer(t, rdb, queueKey, "new-pod-abc")
+	defer rdb.Del(ctx, newConsumer.processingKey)
+
+	records, rawItems, err := newConsumer.AdoptOrphans(ctx)
+	require.NoError(t, err)
+	require.Len(t, records, 1, "orphaned record must be adopted")
+	assert.Equal(t, "flow-orphan", records[0].FlowID)
+	assert.Len(t, rawItems, 1)
+
+	// Dead pod's processing list should be deleted
+	exists, _ := rdb.Exists(ctx, deadProcKey).Result()
+	assert.Equal(t, int64(0), exists, "orphan key must be cleaned up")
+
+	// Record should now be in new consumer's processing list
+	newProcLen, _ := rdb.LLen(ctx, newConsumer.processingKey).Result()
+	assert.Equal(t, int64(1), newProcLen)
+}
+
+func TestConsumer_AdoptOrphans_SkipsAliveInstance(t *testing.T) {
+	rdb := newTestRedis(t)
+	defer rdb.Close()
+
+	ctx := context.Background()
+	queueKey := "test:queue:alive"
+	rdb.Del(ctx, queueKey)
+	defer rdb.Del(ctx, queueKey)
+
+	// Simulate: alive-pod has both a processing list AND an active heartbeat
+	aliveProcKey := "trace:processing:alive-pod"
+	aliveHeartbeat := "trace:heartbeat:alive-pod"
+	rdb.Del(ctx, aliveProcKey)
+	rdb.Del(ctx, aliveHeartbeat)
+	defer rdb.Del(ctx, aliveProcKey)
+	defer rdb.Del(ctx, aliveHeartbeat)
+
+	rdb.RPush(ctx, aliveProcKey, `{"token_id":1,"session_id":"s","flow_id":"f","timestamp":"2026-01-01T00:00:00Z"}`)
+	rdb.Set(ctx, aliveHeartbeat, "1", 60*time.Second) // heartbeat alive
+
+	// Another consumer should NOT adopt it
+	otherConsumer := newTestConsumer(t, rdb, queueKey, "other-pod")
+	defer rdb.Del(ctx, otherConsumer.processingKey)
+
+	records, _, _ := otherConsumer.AdoptOrphans(ctx)
+	assert.Len(t, records, 0, "must not adopt records from alive instance")
+
+	// alive-pod's processing list should be untouched
+	pLen, _ := rdb.LLen(ctx, aliveProcKey).Result()
+	assert.Equal(t, int64(1), pLen)
+}
+
+func TestConsumer_Heartbeat(t *testing.T) {
+	rdb := newTestRedis(t)
+	defer rdb.Close()
+
+	ctx := context.Background()
+	consumer := newTestConsumer(t, rdb, "test:queue:hb", "hb-test")
+	defer rdb.Del(ctx, consumer.heartbeatKey)
+
+	consumer.Heartbeat(ctx)
+
+	ttl, err := rdb.TTL(ctx, consumer.heartbeatKey).Result()
+	require.NoError(t, err)
+	assert.Greater(t, ttl.Seconds(), float64(0), "heartbeat key must have TTL")
+}
