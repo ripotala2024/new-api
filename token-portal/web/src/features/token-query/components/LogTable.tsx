@@ -1,6 +1,6 @@
 import { Card, Segmented, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { formatNumber, formatQuota, formatTime } from '../../../lib/format';
+import { formatMillis, formatNumber, formatQuota, formatTime } from '../../../lib/format';
 import { LogType, type LogRow } from '../../../lib/types';
 
 const { Text } = Typography;
@@ -101,12 +101,25 @@ function buildColumns(display: QuotaDisplay): ColumnsType<LogRow> {
       render: (sec: number) => (sec ? `${sec}s` : '—'),
     },
     {
-      title: '流式',
+      // 首字仅流式有值（后端已把非流置 0）；与「耗时」并列便于对照
+      title: '首字',
+      dataIndex: 'frt',
+      width: 90,
+      align: 'right',
+      render: (ms: number, row) =>
+        row.is_stream && ms > 0 ? (
+          formatMillis(ms)
+        ) : (
+          <Text type="secondary">—</Text>
+        ),
+    },
+    {
+      title: '模式',
       dataIndex: 'is_stream',
-      width: 76,
+      width: 88,
       align: 'center',
       render: (stream: boolean) =>
-        stream ? <Tag color="geekblue">流式</Tag> : <Text type="secondary">—</Text>,
+        stream ? <Tag color="geekblue">流式</Tag> : <Tag>非流</Tag>,
     },
   ];
 }

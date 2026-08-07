@@ -86,6 +86,11 @@ export interface LogRow {
   /** 输入中命中缓存的 token 数，是 prompt_tokens 的一部分而非额外增量 */
   cache_tokens: number;
   use_time: number;
+  /**
+   * 首字延迟毫秒。仅流式且主站写入 other.frt 时 >0；
+   * 非流或缺失为 0，前端显示 —。
+   */
+  frt: number;
   is_stream: boolean;
   content: string;
 }

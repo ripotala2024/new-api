@@ -42,7 +42,8 @@ export function resolveRange(range: Exclude<RangeKey, 'custom'>): {
 }
 
 export function defaultFilter(): FilterValue {
-  return { range: '7d', modelName: '', ...resolveRange('7d') };
+  // 默认当日：与账单/运营看盘口径一致，打开页面即看今天
+  return { range: 'today', modelName: '', ...resolveRange('today') };
 }
 
 /**

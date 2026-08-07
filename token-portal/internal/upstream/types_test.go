@@ -36,6 +36,32 @@ func TestLogRowCacheTokens(t *testing.T) {
 	}
 }
 
+func TestLogRowFrtMs(t *testing.T) {
+	cases := []struct {
+		name     string
+		isStream bool
+		other    string
+		want     int64
+	}{
+		// 主站 frt 单位毫秒，经 JSON 为 float64
+		{name: "流式有 frt", isStream: true, other: `{"frt":10430,"cache_tokens":1}`, want: 10430},
+		{name: "流式浮点 frt", isStream: true, other: `{"frt":880.0}`, want: 880},
+		{name: "非流忽略 frt", isStream: false, other: `{"frt":10430}`, want: 0},
+		{name: "流式无 frt", isStream: true, other: `{"cache_tokens":1}`, want: 0},
+		{name: "流式空 other", isStream: true, other: ``, want: 0},
+		{name: "流式 frt 为 0", isStream: true, other: `{"frt":0}`, want: 0},
+		{name: "流式非法 JSON", isStream: true, other: `{broken`, want: 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := LogRow{IsStream: c.isStream, Other: c.other}.FrtMs()
+			if got != c.want {
+				t.Errorf("FrtMs() = %d，want %d", got, c.want)
+			}
+		})
+	}
+}
+
 // TestRateLimitedClassification 锁住 429 的归类。
 //
 // 主站对令牌搜索与日志接口都设了频次限制。限流必须与通用 http 错误区分：
