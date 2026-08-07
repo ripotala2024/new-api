@@ -158,13 +158,19 @@ func parseRecords(rawItems []string) ([]*common.TraceRecord, []string, error) {
 // --- Heartbeat & orphan recovery ---
 
 const (
-	heartbeatTTL      = 60 * time.Second // must be > upload check interval
-	heartbeatPrefix   = "trace:heartbeat:"
-	processingPrefix  = "trace:processing:"
+	// heartbeatInterval is how often Heartbeat must be called. It is deliberately
+	// independent of TRACE_UPLOAD_INTERVAL: deriving it from the upload schedule
+	// let the key expire once that interval grew past the TTL.
+	heartbeatInterval = 20 * time.Second
+	// heartbeatTTL outlives several missed refreshes so a slow tick or a brief
+	// Redis hiccup does not make a live instance look dead to AdoptOrphans.
+	heartbeatTTL     = 3 * heartbeatInterval
+	heartbeatPrefix  = "trace:heartbeat:"
+	processingPrefix = "trace:processing:"
 )
 
 // Heartbeat sets/refreshes the TTL heartbeat key for this instance.
-// Should be called periodically (e.g. every upload tick).
+// Must be called at least every heartbeatInterval.
 func (c *Consumer) Heartbeat(ctx context.Context) {
 	c.rdb.Set(ctx, c.heartbeatKey, "1", heartbeatTTL)
 }

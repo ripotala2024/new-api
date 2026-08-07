@@ -356,3 +356,17 @@ func TestConsumer_Heartbeat(t *testing.T) {
 	require.NoError(t, err)
 	assert.Greater(t, ttl.Seconds(), float64(0), "heartbeat key must have TTL")
 }
+
+// TestHeartbeatTTLOutlivesRefreshInterval guards the liveness contract that
+// AdoptOrphans relies on. The heartbeat used to be refreshed from uploadTicker,
+// so raising TRACE_UPLOAD_INTERVAL past heartbeatTTL left the key expired for
+// most of every cycle and a live instance looked dead — a second replica would
+// then steal its in-flight records and upload them twice. The TTL must stay
+// comfortably above the refresh interval, and the interval must not be derived
+// from the upload schedule.
+func TestHeartbeatTTLOutlivesRefreshInterval(t *testing.T) {
+	assert.Greater(t, heartbeatTTL, heartbeatInterval,
+		"TTL must exceed the refresh interval or a live instance expires between refreshes")
+	assert.GreaterOrEqual(t, heartbeatTTL, 2*heartbeatInterval,
+		"TTL should survive at least one missed refresh")
+}
