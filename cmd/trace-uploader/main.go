@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -20,12 +19,18 @@ func main() {
 
 	fmt.Printf("Starting trace uploader, upload interval: %d seconds\n", cfg.UploadIntervalSeconds)
 
+	// Use hostname as instance ID for processing list isolation
+	instanceID, _ := os.Hostname()
+	if instanceID == "" {
+		instanceID = "unknown"
+	}
+
 	// Create context with cancellation
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	// Initialize components
-	consumer := NewConsumer(cfg.RedisURL)
+	consumer := NewConsumer(cfg.RedisURL, instanceID)
 	aggregator := NewAggregator(cfg.SessionTimeoutSeconds)
 	uploader := NewUploader(
 		cfg.OSSEndpoint,
@@ -34,6 +39,9 @@ func main() {
 		cfg.OSSBucket,
 	)
 
+	// Crash recovery: reclaim any records left in processing list from previous run
+	recoverPending(ctx, consumer, aggregator)
+
 	// Setup graceful shutdown
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
@@ -41,6 +49,12 @@ func main() {
 	// Start upload ticker (fallback trigger)
 	uploadTicker := time.NewTicker(time.Duration(cfg.UploadIntervalSeconds) * time.Second)
 	defer uploadTicker.Stop()
+
+	// Batch consume configuration
+	const (
+		batchSize  = 100
+		idleWait   = 2 * time.Second
+	)
 
 	fmt.Println("Trace uploader started, waiting for records...")
 
@@ -53,91 +67,125 @@ func main() {
 
 		case <-sigChan:
 			fmt.Println("Received shutdown signal, flushing pending records...")
-			// Flush all pending sessions
-			flushAllSessions(aggregator, uploader)
+			flushAllSessions(ctx, consumer, aggregator, uploader)
 			fmt.Println("Shutdown complete")
 			return
 
 		case <-uploadTicker.C:
-			// Periodic fallback: upload sessions that haven't received new records
 			fmt.Println("Running periodic upload check...")
-			uploadStaleSessions(aggregator, uploader, cfg.SessionTimeoutSeconds)
+			uploadStaleSessions(ctx, consumer, aggregator, uploader, cfg.SessionTimeoutSeconds)
 
 		default:
-			// Try to consume one record from Redis (blocking with timeout)
-			record, err := consumer.ConsumeOne(ctx, 5*time.Second)
+			// Batch consume from Redis
+			records, _, err := consumer.ConsumeBatch(ctx, batchSize)
 			if err != nil {
-				// BLPOP already removed the record, so a parse failure silently
-				// drops it. Log anything that is not an idle queue.
-				if !errors.Is(err, ErrQueueEmpty) {
-					fmt.Fprintf(os.Stderr, "Dropped trace record: %v\n", err)
+				if err == ErrQueueEmpty {
+					// Nothing to do — sleep briefly to avoid busy-loop
+					time.Sleep(idleWait)
+					continue
 				}
+				fmt.Fprintf(os.Stderr, "Consume error: %v\n", err)
+				time.Sleep(idleWait)
 				continue
 			}
 
-			// Add to aggregator
-			aggregator.Add(record)
-
-			// Check if session should be uploaded
-			sessionKey := fmt.Sprintf("%d/%s", record.TokenID, record.SessionID)
-			if aggregator.ShouldUpload(record.SessionID, cfg.SessionTimeoutSeconds) {
-				fmt.Printf("Uploading session: %s\n", sessionKey)
-				records := aggregator.Get(record.SessionID)
-				if len(records) > 0 {
-					err := uploader.Upload(ctx, record.TokenID, record.SessionID, records)
-					if err != nil {
-						fmt.Printf("Failed to upload session %s: %v\n", sessionKey, err)
-						// Don't remove from aggregator on failure, will retry on next trigger
-					} else {
-						fmt.Printf("Successfully uploaded %d records for session %s\n", len(records), sessionKey)
-						aggregator.Remove(record.SessionID)
-					}
-				}
+			// Add all records to aggregator
+			for _, record := range records {
+				aggregator.Add(record)
 			}
+
+			// Check if any sessions are ready for upload after adding new records
+			uploadReadySessions(ctx, consumer, aggregator, uploader, cfg.SessionTimeoutSeconds)
 		}
 	}
 }
 
-// uploadStaleSessions uploads sessions that haven't received new records for a while
-func uploadStaleSessions(aggregator *Aggregator, uploader *Uploader, timeout int) {
+// recoverPending reclaims records left in the processing list from a previous crash.
+func recoverPending(ctx context.Context, consumer *Consumer, aggregator *Aggregator) {
+	records, _, err := consumer.RecoverPending(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to recover pending records: %v\n", err)
+		return
+	}
+	if len(records) == 0 {
+		return
+	}
+
+	fmt.Printf("Recovered %d pending records from previous run\n", len(records))
+	for _, record := range records {
+		aggregator.Add(record)
+	}
+	// Don't Ack yet — they'll be acked after successful upload
+}
+
+// uploadReadySessions uploads sessions that have been inactive longer than timeout.
+func uploadReadySessions(ctx context.Context, consumer *Consumer, aggregator *Aggregator, uploader *Uploader, timeout int) {
 	staleSessions := aggregator.GetStaleSessions(timeout)
 	if len(staleSessions) == 0 {
 		return
 	}
+	doUploadSessions(ctx, consumer, aggregator, uploader, staleSessions)
+}
 
+// uploadStaleSessions uploads sessions that haven't received new records for a while.
+func uploadStaleSessions(ctx context.Context, consumer *Consumer, aggregator *Aggregator, uploader *Uploader, timeout int) {
+	staleSessions := aggregator.GetStaleSessions(timeout)
+	if len(staleSessions) == 0 {
+		return
+	}
 	fmt.Printf("Found %d stale sessions to upload\n", len(staleSessions))
+	doUploadSessions(ctx, consumer, aggregator, uploader, staleSessions)
+}
 
-	for _, sessionID := range staleSessions {
+// doUploadSessions uploads the given sessions and acks the processing list on success.
+func doUploadSessions(ctx context.Context, consumer *Consumer, aggregator *Aggregator, uploader *Uploader, sessionIDs []string) {
+	allSuccess := true
+
+	for _, sessionID := range sessionIDs {
 		records := aggregator.Get(sessionID)
 		if len(records) == 0 {
+			aggregator.Remove(sessionID)
 			continue
 		}
 
 		tokenID := records[0].TokenID
 		sessionKey := fmt.Sprintf("%d/%s", tokenID, sessionID)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		err := uploader.Upload(ctx, tokenID, sessionID, records)
-		cancel()
+		uploadCtx, uploadCancel := context.WithTimeout(ctx, 30*time.Second)
+		err := uploader.Upload(uploadCtx, tokenID, sessionID, records)
+		uploadCancel()
 
 		if err != nil {
-			fmt.Printf("Failed to upload stale session %s: %v\n", sessionKey, err)
+			fmt.Printf("Failed to upload session %s: %v\n", sessionKey, err)
+			allSuccess = false
 		} else {
-			fmt.Printf("Successfully uploaded %d records for stale session %s\n", len(records), sessionKey)
+			fmt.Printf("Successfully uploaded %d records for session %s\n", len(records), sessionKey)
 			aggregator.Remove(sessionID)
+		}
+	}
+
+	// Only ack (clear processing list) when all claimed records have been either
+	// uploaded or still in the aggregator (will be retried next cycle).
+	// If aggregator is empty, all data is safely in OSS — ack the processing list.
+	if allSuccess && len(aggregator.GetAllSessions()) == 0 {
+		if err := consumer.Ack(ctx); err != nil {
+			fmt.Printf("Warning: failed to ack processing list: %v\n", err)
 		}
 	}
 }
 
-// flushAllSessions uploads all pending sessions (called on shutdown)
-func flushAllSessions(aggregator *Aggregator, uploader *Uploader) {
+// flushAllSessions uploads all pending sessions (called on shutdown).
+func flushAllSessions(ctx context.Context, consumer *Consumer, aggregator *Aggregator, uploader *Uploader) {
 	allSessions := aggregator.GetAllSessions()
 	if len(allSessions) == 0 {
+		// Nothing in aggregator — still ack any empty processing list
+		_ = consumer.Ack(ctx)
 		return
 	}
 
 	fmt.Printf("Flushing %d pending sessions...\n", len(allSessions))
 
+	allSuccess := true
 	for _, sessionID := range allSessions {
 		records := aggregator.Get(sessionID)
 		if len(records) == 0 {
@@ -147,14 +195,25 @@ func flushAllSessions(aggregator *Aggregator, uploader *Uploader) {
 		tokenID := records[0].TokenID
 		sessionKey := fmt.Sprintf("%d/%s", tokenID, sessionID)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		err := uploader.Upload(ctx, tokenID, sessionID, records)
-		cancel()
+		uploadCtx, uploadCancel := context.WithTimeout(ctx, 30*time.Second)
+		err := uploader.Upload(uploadCtx, tokenID, sessionID, records)
+		uploadCancel()
 
 		if err != nil {
 			fmt.Printf("Failed to flush session %s: %v\n", sessionKey, err)
+			allSuccess = false
 		} else {
 			fmt.Printf("Successfully flushed %d records for session %s\n", len(records), sessionKey)
+			aggregator.Remove(sessionID)
+		}
+	}
+
+	// Ack processing list only if everything uploaded successfully.
+	// On partial failure, records stay in processing list for next startup recovery.
+	if allSuccess {
+		if err := consumer.Ack(ctx); err != nil {
+			fmt.Printf("Warning: failed to ack processing list on shutdown: %v\n", err)
 		}
 	}
 }
+
