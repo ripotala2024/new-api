@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -11,14 +10,23 @@ import (
 	"github.com/go-redis/redis/v8"
 )
 
-// Consumer consumes trace records from Redis queue
+// Consumer consumes trace records from Redis queue with at-least-once delivery.
+//
+// Records move through three states:
+//  1. Pending   — sitting in the main queue (trace:queue)
+//  2. Processing — atomically moved to a per-instance processing list
+//  3. Done       — deleted from processing list after successful upload
+//
+// On crash recovery, any records left in the processing list are reclaimed.
 type Consumer struct {
-	rdb      *redis.Client
-	queueKey string
+	rdb           *redis.Client
+	queueKey      string
+	processingKey string // trace:processing:{instanceID}
 }
 
-// NewConsumer creates a new Redis queue consumer
-func NewConsumer(redisConnString string) *Consumer {
+// NewConsumer creates a new Redis queue consumer.
+// instanceID should uniquely identify this uploader process (e.g. hostname).
+func NewConsumer(redisConnString string, instanceID string) *Consumer {
 	opt, err := redis.ParseURL(redisConnString)
 	if err != nil {
 		panic(fmt.Sprintf("Failed to parse Redis URL: %v", err))
@@ -34,36 +42,97 @@ func NewConsumer(redisConnString string) *Consumer {
 	}
 
 	return &Consumer{
-		rdb:      rdb,
-		queueKey: "trace:queue",
+		rdb:           rdb,
+		queueKey:      "trace:queue",
+		processingKey: "trace:processing:" + instanceID,
 	}
 }
 
-// ErrQueueEmpty means the blocking read timed out with no record available.
-// Callers use it to distinguish an idle queue from a real consume failure.
+// ErrQueueEmpty means no records were available in the queue.
 var ErrQueueEmpty = errors.New("trace queue empty")
 
-// ConsumeOne consumes one record from Redis queue (blocking with timeout)
-func (c *Consumer) ConsumeOne(ctx context.Context, timeout time.Duration) (*common.TraceRecord, error) {
-	result, err := c.rdb.BLPop(ctx, timeout, c.queueKey).Result()
-	if err == redis.Nil {
-		// Timeout, no data available
-		return nil, ErrQueueEmpty
-	}
+// claimScript atomically moves up to ARGV[1] records from the main queue
+// into the processing list. This guarantees that concurrent consumers never
+// see the same records, and that claimed records survive process crashes
+// (they remain in the processing list until explicitly acknowledged).
+//
+// KEYS[1] = queue key (trace:queue)
+// KEYS[2] = processing key (trace:processing:{instance})
+// ARGV[1] = batch size
+// Returns: array of claimed JSON strings
+var claimScript = redis.NewScript(`
+local queue = KEYS[1]
+local proc  = KEYS[2]
+local n = tonumber(ARGV[1])
+local items = redis.call('LRANGE', queue, 0, n - 1)
+if #items > 0 then
+    redis.call('LTRIM', queue, #items, -1)
+    for i = 1, #items do
+        redis.call('RPUSH', proc, items[i])
+    end
+end
+return items
+`)
+
+// ConsumeBatch atomically claims up to batchSize records from the main queue,
+// moving them into the per-instance processing list.
+// Returns ErrQueueEmpty when the queue has no records.
+func (c *Consumer) ConsumeBatch(ctx context.Context, batchSize int) ([]*common.TraceRecord, []string, error) {
+	result, err := claimScript.Run(ctx, c.rdb, []string{c.queueKey, c.processingKey}, batchSize).StringSlice()
 	if err != nil {
-		return nil, fmt.Errorf("failed to read from queue: %w", err)
+		if errors.Is(err, redis.Nil) {
+			return nil, nil, ErrQueueEmpty
+		}
+		return nil, nil, fmt.Errorf("failed to claim batch from queue: %w", err)
 	}
 
-	// result[0] is the key, result[1] is the value
-	if len(result) < 2 {
-		return nil, fmt.Errorf("invalid result format")
+	if len(result) == 0 {
+		return nil, nil, ErrQueueEmpty
 	}
 
-	recordJSON := result[1]
-	record := &common.TraceRecord{}
-	if err := json.Unmarshal([]byte(recordJSON), record); err != nil {
-		return nil, fmt.Errorf("failed to parse record: %w", err)
-	}
-
-	return record, nil
+	return parseRecords(result)
 }
+
+// Ack acknowledges that all records in the processing list have been
+// successfully uploaded. Deletes the processing list entirely.
+func (c *Consumer) Ack(ctx context.Context) error {
+	return c.rdb.Del(ctx, c.processingKey).Err()
+}
+
+// RecoverPending returns any records left in the processing list from a
+// previous crash. Callers should process these before consuming new records.
+func (c *Consumer) RecoverPending(ctx context.Context) ([]*common.TraceRecord, []string, error) {
+	result, err := c.rdb.LRange(ctx, c.processingKey, 0, -1).Result()
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read processing list: %w", err)
+	}
+	if len(result) == 0 {
+		return nil, nil, nil
+	}
+	return parseRecords(result)
+}
+
+// QueueLen returns the current length of the main trace queue.
+func (c *Consumer) QueueLen(ctx context.Context) (int64, error) {
+	return c.rdb.LLen(ctx, c.queueKey).Result()
+}
+
+// parseRecords converts raw JSON strings into TraceRecords.
+// Returns parsed records and the raw strings (for re-processing on partial failure).
+func parseRecords(rawItems []string) ([]*common.TraceRecord, []string, error) {
+	records := make([]*common.TraceRecord, 0, len(rawItems))
+	for _, raw := range rawItems {
+		record := &common.TraceRecord{}
+		if err := common.Unmarshal([]byte(raw), record); err != nil {
+			fmt.Printf("Dropped malformed trace record: %v\n", err)
+			continue
+		}
+		records = append(records, record)
+	}
+	if len(records) == 0 {
+		return nil, nil, ErrQueueEmpty
+	}
+	return records, rawItems, nil
+}
+
+

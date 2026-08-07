@@ -12,98 +12,212 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestConsumer_ConsumeOne(t *testing.T) {
-	// Setup: create Redis client
+func newTestRedis(t *testing.T) *redis.Client {
+	t.Helper()
 	opt, err := redis.ParseURL("redis://localhost:6379/0")
 	require.NoError(t, err)
 	rdb := redis.NewClient(opt)
-	defer rdb.Close()
-
 	ctx := context.Background()
 	if err := rdb.Ping(ctx).Err(); err != nil {
-		t.Skip("Redis not available, skipping consumer test")
+		t.Skip("Redis not available, skipping test")
 	}
-
-	// Cleanup queue before test
-	rdb.Del(ctx, "test:queue")
-	defer rdb.Del(ctx, "test:queue")
-
-	// Create consumer
-	consumer := &Consumer{
-		rdb:      rdb,
-		queueKey: "test:queue",
-	}
-
-	// Push test record to queue
-	testRecord := &common.TraceRecord{
-		TokenID:   123,
-		SessionID: "sess-test",
-		FlowID:    "flow-abc",
-		Duration:  2.5,
-		Request:   map[string]interface{}{"model": "gpt-4"},
-		Response:  map[string]interface{}{"id": "msg-123"},
-		Timestamp: time.Now(),
-	}
-	recordBytes, _ := json.Marshal(testRecord)
-	rdb.RPush(ctx, "test:queue", string(recordBytes))
-
-	// Consume the record
-	record, err := consumer.ConsumeOne(ctx, 1*time.Second)
-	require.NoError(t, err)
-	assert.Equal(t, 123, record.TokenID)
-	assert.Equal(t, "sess-test", record.SessionID)
-	assert.Equal(t, "flow-abc", record.FlowID)
-	assert.Equal(t, 2.5, record.Duration)
+	return rdb
 }
 
-func TestConsumer_ConsumeOneTimeout(t *testing.T) {
-	opt, err := redis.ParseURL("redis://localhost:6379/0")
-	require.NoError(t, err)
-	rdb := redis.NewClient(opt)
+func newTestConsumer(t *testing.T, rdb *redis.Client, queueKey, instanceID string) *Consumer {
+	t.Helper()
+	return &Consumer{
+		rdb:           rdb,
+		queueKey:      queueKey,
+		processingKey: "trace:processing:" + instanceID,
+	}
+}
+
+func TestConsumer_ConsumeBatch(t *testing.T) {
+	rdb := newTestRedis(t)
 	defer rdb.Close()
 
 	ctx := context.Background()
-	if err := rdb.Ping(ctx).Err(); err != nil {
-		t.Skip("Redis not available")
+	queueKey := "test:queue:batch"
+	rdb.Del(ctx, queueKey)
+	defer rdb.Del(ctx, queueKey)
+
+	consumer := newTestConsumer(t, rdb, queueKey, "test-instance")
+	defer rdb.Del(ctx, consumer.processingKey)
+
+	// Push test records to queue
+	for i := 0; i < 3; i++ {
+		rec := &common.TraceRecord{
+			TokenID:   123,
+			SessionID: "sess-batch",
+			FlowID:    "flow-" + string(rune('a'+i)),
+			Duration:  float64(i),
+			Timestamp: time.Now(),
+		}
+		data, _ := json.Marshal(rec)
+		rdb.RPush(ctx, queueKey, string(data))
 	}
 
-	rdb.Del(ctx, "test:queue:empty")
-	defer rdb.Del(ctx, "test:queue:empty")
+	// Consume batch
+	records, _, err := consumer.ConsumeBatch(ctx, 10)
+	require.NoError(t, err)
+	assert.Len(t, records, 3)
+	assert.Equal(t, "sess-batch", records[0].SessionID)
 
-	consumer := &Consumer{
-		rdb:      rdb,
-		queueKey: "test:queue:empty",
-	}
+	// Main queue should be empty now
+	qLen, _ := rdb.LLen(ctx, queueKey).Result()
+	assert.Equal(t, int64(0), qLen)
 
-	// Consume from empty queue (should report an idle queue, not a failure)
-	_, err = consumer.ConsumeOne(ctx, 100*time.Millisecond)
+	// Processing list should hold the 3 records
+	pLen, _ := rdb.LLen(ctx, consumer.processingKey).Result()
+	assert.Equal(t, int64(3), pLen)
+}
+
+func TestConsumer_ConsumeBatchEmpty(t *testing.T) {
+	rdb := newTestRedis(t)
+	defer rdb.Close()
+
+	ctx := context.Background()
+	queueKey := "test:queue:empty"
+	rdb.Del(ctx, queueKey)
+	defer rdb.Del(ctx, queueKey)
+
+	consumer := newTestConsumer(t, rdb, queueKey, "test-empty")
+	defer rdb.Del(ctx, consumer.processingKey)
+
+	_, _, err := consumer.ConsumeBatch(ctx, 10)
 	assert.ErrorIs(t, err, ErrQueueEmpty)
 }
 
-func TestConsumer_HandleMalformedJSON(t *testing.T) {
-	opt, err := redis.ParseURL("redis://localhost:6379/0")
-	require.NoError(t, err)
-	rdb := redis.NewClient(opt)
+func TestConsumer_AckClearsProcessingList(t *testing.T) {
+	rdb := newTestRedis(t)
 	defer rdb.Close()
 
 	ctx := context.Background()
-	if err := rdb.Ping(ctx).Err(); err != nil {
-		t.Skip("Redis not available")
-	}
+	queueKey := "test:queue:ack"
+	rdb.Del(ctx, queueKey)
+	defer rdb.Del(ctx, queueKey)
 
-	rdb.Del(ctx, "test:queue:malformed")
-	defer rdb.Del(ctx, "test:queue:malformed")
+	consumer := newTestConsumer(t, rdb, queueKey, "test-ack")
+	defer rdb.Del(ctx, consumer.processingKey)
 
-	consumer := &Consumer{
-		rdb:      rdb,
-		queueKey: "test:queue:malformed",
-	}
+	// Push and consume
+	rec := &common.TraceRecord{TokenID: 1, SessionID: "s", FlowID: "f", Timestamp: time.Now()}
+	data, _ := json.Marshal(rec)
+	rdb.RPush(ctx, queueKey, string(data))
 
-	// Push malformed JSON
-	rdb.RPush(ctx, "test:queue:malformed", "{invalid json")
+	_, _, err := consumer.ConsumeBatch(ctx, 10)
+	require.NoError(t, err)
 
-	// Should return error
-	_, err = consumer.ConsumeOne(ctx, 1*time.Second)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to parse record")
+	// Ack
+	require.NoError(t, consumer.Ack(ctx))
+
+	// Processing list should be gone
+	exists, _ := rdb.Exists(ctx, consumer.processingKey).Result()
+	assert.Equal(t, int64(0), exists)
 }
+
+// TestConsumer_CrashRecovery is the regression test for the original bug:
+// records consumed via BLPop were lost on crash because they only existed in
+// process memory. With the new reliable-queue design, records survive in the
+// processing list and are reclaimed on restart.
+func TestConsumer_CrashRecovery(t *testing.T) {
+	rdb := newTestRedis(t)
+	defer rdb.Close()
+
+	ctx := context.Background()
+	queueKey := "test:queue:crash"
+	instanceID := "crash-instance"
+	procKey := "trace:processing:" + instanceID
+	rdb.Del(ctx, queueKey)
+	rdb.Del(ctx, procKey)
+	defer rdb.Del(ctx, queueKey)
+	defer rdb.Del(ctx, procKey)
+
+	// Simulate: previous run consumed records into processing list then crashed
+	// (records moved to processing list but never acked)
+	rec1 := &common.TraceRecord{TokenID: 10, SessionID: "sess-crash", FlowID: "flow-1", Timestamp: time.Now()}
+	rec2 := &common.TraceRecord{TokenID: 10, SessionID: "sess-crash", FlowID: "flow-2", Timestamp: time.Now()}
+	data1, _ := json.Marshal(rec1)
+	data2, _ := json.Marshal(rec2)
+	rdb.RPush(ctx, procKey, string(data1), string(data2))
+
+	// New instance starts and recovers pending records
+	consumer := newTestConsumer(t, rdb, queueKey, instanceID)
+	recovered, _, err := consumer.RecoverPending(ctx)
+	require.NoError(t, err)
+	require.Len(t, recovered, 2, "crashed records must be recoverable from processing list")
+	assert.Equal(t, "flow-1", recovered[0].FlowID)
+	assert.Equal(t, "flow-2", recovered[1].FlowID)
+
+	// After successful upload, ack clears them
+	require.NoError(t, consumer.Ack(ctx))
+	exists, _ := rdb.Exists(ctx, procKey).Result()
+	assert.Equal(t, int64(0), exists)
+}
+
+func TestConsumer_HandleMalformedJSON(t *testing.T) {
+	rdb := newTestRedis(t)
+	defer rdb.Close()
+
+	ctx := context.Background()
+	queueKey := "test:queue:malformed"
+	rdb.Del(ctx, queueKey)
+	defer rdb.Del(ctx, queueKey)
+
+	consumer := newTestConsumer(t, rdb, queueKey, "test-malformed")
+	defer rdb.Del(ctx, consumer.processingKey)
+
+	// Push one valid + one malformed record
+	validRec := &common.TraceRecord{TokenID: 5, SessionID: "s", FlowID: "f", Timestamp: time.Now()}
+	validData, _ := json.Marshal(validRec)
+	rdb.RPush(ctx, queueKey, "{invalid json", string(validData))
+
+	records, _, err := consumer.ConsumeBatch(ctx, 10)
+	require.NoError(t, err)
+	// Only the valid record should be returned (malformed one dropped with log)
+	assert.Len(t, records, 1)
+	assert.Equal(t, "f", records[0].FlowID)
+}
+
+func TestConsumer_MultiInstanceIsolation(t *testing.T) {
+	rdb := newTestRedis(t)
+	defer rdb.Close()
+
+	ctx := context.Background()
+	queueKey := "test:queue:multi"
+	rdb.Del(ctx, queueKey)
+	defer rdb.Del(ctx, queueKey)
+
+	c1 := newTestConsumer(t, rdb, queueKey, "instance-a")
+	c2 := newTestConsumer(t, rdb, queueKey, "instance-b")
+	defer rdb.Del(ctx, c1.processingKey)
+	defer rdb.Del(ctx, c2.processingKey)
+
+	// Push 4 records
+	for i := 0; i < 4; i++ {
+		rec := &common.TraceRecord{TokenID: 1, SessionID: "s", FlowID: "f" + string(rune('0'+i)), Timestamp: time.Now()}
+		data, _ := json.Marshal(rec)
+		rdb.RPush(ctx, queueKey, string(data))
+	}
+
+	// Instance A claims 2
+	recs1, _, err := c1.ConsumeBatch(ctx, 2)
+	require.NoError(t, err)
+	assert.Len(t, recs1, 2)
+
+	// Instance B claims remaining 2
+	recs2, _, err := c2.ConsumeBatch(ctx, 10)
+	require.NoError(t, err)
+	assert.Len(t, recs2, 2)
+
+	// No overlap
+	assert.NotEqual(t, recs1[0].FlowID, recs2[0].FlowID)
+
+	// Each has its own processing list
+	p1, _ := rdb.LLen(ctx, c1.processingKey).Result()
+	p2, _ := rdb.LLen(ctx, c2.processingKey).Result()
+	assert.Equal(t, int64(2), p1)
+	assert.Equal(t, int64(2), p2)
+}
+
