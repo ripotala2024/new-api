@@ -2,7 +2,6 @@ package controller
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -90,6 +89,11 @@ func respondTraceList(c *gin.Context, filter traceFilter) {
 
 	if err := ensureOSSClient(); err == nil {
 		ossTraces, ossErr := listTracesFromOSS(filter)
+		if ossErr != nil {
+			// Without this the endpoint still answers 200 with an empty list,
+			// making an unreadable bucket look like "no traces recorded".
+			common.SysError(fmt.Sprintf("Failed to list traces from OSS: %v", ossErr))
+		}
 		if ossErr == nil && len(ossTraces) > 0 {
 			traces = append(traces, ossTraces...)
 			if len(redisTraces) == 0 {
@@ -490,9 +494,12 @@ func findLatestTraceFile(tokenID int, sessionID string) (string, error) {
 }
 
 func readTracesWithRange(ossPath string, limit int) ([]map[string]interface{}, error) {
-	rangeSize := int64(102400)
+	// A single record holds the full request/response bodies and routinely runs
+	// into the hundreds of KiB, so the cap must stay well above one record:
+	// a byte-level cut lands mid-line and leaves the JSON unparseable.
+	maxBytes := common.GetTraceReadMaxBytes()
 
-	body, err := ossBucketCache.GetObject(ossPath, oss.Range(0, rangeSize-1))
+	body, err := ossBucketCache.GetObject(ossPath, oss.Range(0, maxBytes-1))
 	if err != nil {
 		body, err = ossBucketCache.GetObject(ossPath)
 		if err != nil {
@@ -501,15 +508,17 @@ func readTracesWithRange(ossPath string, limit int) ([]map[string]interface{}, e
 	}
 	defer body.Close()
 
-	buf := new(bytes.Buffer)
-	if _, err = io.Copy(buf, body); err != nil {
-		return nil, fmt.Errorf("failed to read response body: %w", err)
-	}
+	return scanTraceJSONL(io.LimitReader(body, maxBytes), limit)
+}
+
+// scanTraceJSONL decodes one trace record per line, tolerating a partial
+// trailing line left by the read cap.
+func scanTraceJSONL(r io.Reader, limit int) ([]map[string]interface{}, error) {
+	maxBytes := common.GetTraceReadMaxBytes()
 
 	var traces []map[string]interface{}
-	scanner := bufio.NewScanner(buf)
-	scanBuf := make([]byte, 0, 64*1024)
-	scanner.Buffer(scanBuf, 1024*1024)
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), int(maxBytes))
 
 	for scanner.Scan() && len(traces) < limit {
 		line := scanner.Bytes()

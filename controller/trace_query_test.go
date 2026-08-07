@@ -1,14 +1,18 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTraceQuery_GetTraces_MissingParams(t *testing.T) {
@@ -80,4 +84,29 @@ func TestTraceQuery_GetTraces_InvalidLimit(t *testing.T) {
 
 	// Should proceed past validation (will fail at OSS read, but limit is accepted)
 	assert.NotEqual(t, http.StatusBadRequest, w.Code)
+}
+
+// TestScanTraceJSONL_RecordLargerThanOldCap covers the regression where the
+// query side read only the first 100 KiB of a trace object. A single record
+// carries the full request and response bodies and routinely exceeds that, so
+// the line arrived truncated, failed to unmarshal, and the console showed no
+// traces even though the objects were in OSS.
+func TestScanTraceJSONL_RecordLargerThanOldCap(t *testing.T) {
+	original := common.GetTraceReadMaxBytes()
+	defer common.SetTraceReadMaxBytes(original)
+	common.SetTraceReadMaxBytes(8 << 20)
+
+	big := strings.Repeat("x", 300*1024) // one record well past the old 100 KiB
+	line, err := common.Marshal(map[string]interface{}{
+		"token_id":   471,
+		"session_id": "sess-big",
+		"request":    map[string]interface{}{"prompt": big},
+	})
+	require.NoError(t, err)
+
+	traces, err := scanTraceJSONL(bytes.NewReader(append(line, '\n')), 10)
+	require.NoError(t, err)
+	require.Len(t, traces, 1)
+	assert.Equal(t, 471, toInt(traces[0]["token_id"]))
+	assert.Equal(t, "sess-big", traces[0]["session_id"])
 }
