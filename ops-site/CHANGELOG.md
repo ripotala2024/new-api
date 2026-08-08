@@ -2,6 +2,27 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
+## [0.1.43] — 2026-08-08
+
+### Added
+- **`sub2api` 站点类型改走官方接口查余额**（`balance_job.go` 的 `QueryBalanceSub2API`）：`GET {BaseURL}/v1/usage`，鉴权 `Authorization: Bearer {SK}`。此前 sub2api 站点只能当 `rpa` 类型用 CDP 抓页面，现在不再依赖浏览器。
+  - **SK 用站点的网关 API Key（`sk-xxx`）而非面板 JWT**：sub2api 两套凭据不通用，面板 JWT 调 `/v1/usage` 返回 401 `INVALID_TOKEN`。
+  - 余额取 `balance`，缺失时回退 `remaining`（订阅模式只有后者）。余额单位为美元原值，不换算。
+  - **用 `*float64` 而非零值判断区分「字段缺失」与「余额为 0」**：余额恰为 0 是合法业务态（额度用完），不能当缺失回退到另一个字段。负余额（欠费）照常入库，只做对称限幅（10 亿美元）。
+  - `isValid=false` 表示 Key 已失效，此时余额不可信，记失败历史。
+  - **消耗字段（今日/近7天/本月/累计）一律留 `nil`，由余额差值推算**：响应里的 `usage.*` 是「本 API Key」维度（上游 `GatewayHandler.Usage` 按 `apiKey.ID` 过滤），只有 `balance` 是账户级。实测 onebool 账户级累计消耗 3466.99，而新建 key 的 `usage.total.actual_cost` 仅 0.06，直接填入会让累计消耗曲线断崖归零。
+  - **`/v1/usage` 实测忽略查询参数**：上游 handler 源码支持 `days` / `start_date` / `end_date`，但 onebool 实例对 5 组不同参数返回字节级相同响应，`daily_usage` 恒为 `[]`。接新站点时勿依赖日粒度数据。
+
+### Changed
+- **OneBool 站点从 `rpa` 迁到 `sub2api`**：`site_type` 改 `sub2api`、`base_url` 由 `https://onebool.com/dashboard` 改为站点根 `https://onebool.com`（需拼 `/v1/usage`）、SK 由 RPA 适配器名 `onebool` 换成网关 API Key。已实测余额 `411.18284165 USD`，与迁移前最后一个 RPA 成功采集点 `411.182842` 连续。
+  - 迁移动因：该站 RPA 链路近 7 天 883 个采集点仅成功 181 个（成功率 20.5%），且连续采集点数值逐位相同，疑似读到页面缓存而非实时值。
+  - 代价：失去页面直抓的近 7 天 / 本月精确值（241.83），换取余额采集不再依赖浏览器与前端 `localStorage` token。历史消耗数据保留不变，迁移后新数据点转为推算值。
+  - `rpa_adapter.go` 的 `onebool` 适配器保留未删，便于回退。
+
+### Docs
+- 新增 `docs/sub2api-balance-integration.md`：接入配置、SK 选择、接口契约、消耗口径差异与 RPA 迁移步骤。
+- `docs/balance-monitoring.md` 校正站点类型清单（原写 `new-api / sub2api / custom`，实际为 `new-api / sub2api / rpa / kimi`），并按类型挂各自取数方式与货币口径索引。
+
 ## [0.1.42] — 2026-08-08
 
 ### Fixed

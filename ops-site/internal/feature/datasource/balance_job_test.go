@@ -27,7 +27,6 @@ func newTestDB(t *testing.T) *sql.DB {
 	return db
 }
 
-
 // TestQueryBalanceNegativeQuota 验证欠费站点负 quota 正常换算为负 USD（回归主目标：负数不再报错）。
 func TestQueryBalanceNegativeQuota(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -260,9 +259,9 @@ func TestPollJob_AlertUsesConfigThreshold(t *testing.T) {
 
 // TestStateOf 验证阈值二态判定（边沿告警去重已由 alertGate 的"无记录=首报"承担）。
 func TestStateOf(t *testing.T) {
-	assert.Equal(t, stateOK, StateOf(10, 0))   // 未配置阈值恒 ok
-	assert.Equal(t, stateBelow, StateOf(1, 5)) // 低于阈值
-	assert.Equal(t, stateOK, StateOf(5, 5))    // 等于阈值不算 below
+	assert.Equal(t, stateOK, StateOf(10, 0))    // 未配置阈值恒 ok
+	assert.Equal(t, stateBelow, StateOf(1, 5))  // 低于阈值
+	assert.Equal(t, stateOK, StateOf(5, 5))     // 等于阈值不算 below
 	assert.Equal(t, stateBelow, StateOf(-3, 5)) // 负余额（欠费）必然 below
 	assert.Equal(t, stateOK, StateOf(-3, 0))    // 阈值未配置时负余额也不告警（0=不告警语义）
 }
@@ -561,3 +560,146 @@ func TestPollJob_KimiFailureWritesFailedHistory(t *testing.T) {
 	assert.Contains(t, errMsg, "auth failed")
 }
 
+// TestQueryBalanceSub2API 覆盖 sub2api /v1/usage 的响应解析契约。
+// 响应样例取自 onebool.com 实测（balance/remaining 同值、unit=USD、usage.* 为本 Key 维度）。
+func TestQueryBalanceSub2API(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		wantBal float64
+		wantErr string
+	}{
+		{
+			name:   "钱包模式取 balance",
+			status: http.StatusOK,
+			// usage.total.actual_cost 是本 Key 维度的消耗，必须不影响余额取值。
+			body: `{"balance":411.18284165,"remaining":411.18284165,"unit":"USD","mode":"unrestricted",
+			        "isValid":true,"planName":"钱包余额","daily_usage":[],
+			        "usage":{"today":{"actual_cost":0},"total":{"actual_cost":0.06,"requests":1}}}`,
+			wantBal: 411.18284165,
+		},
+		{
+			name:    "balance 缺失回退 remaining（订阅模式）",
+			status:  http.StatusOK,
+			body:    `{"remaining":88.5,"unit":"USD","mode":"unrestricted","isValid":true}`,
+			wantBal: 88.5,
+		},
+		{
+			name:    "余额为 0 是合法业务态，不可当缺失回退",
+			status:  http.StatusOK,
+			body:    `{"balance":0,"remaining":123.45,"isValid":true}`,
+			wantBal: 0,
+		},
+		{
+			name:    "负余额（欠费）照常返回",
+			status:  http.StatusOK,
+			body:    `{"balance":-12.5,"isValid":true}`,
+			wantBal: -12.5,
+		},
+		{
+			name:    "isValid=false 时余额不可信",
+			status:  http.StatusOK,
+			body:    `{"balance":411.18,"isValid":false}`,
+			wantErr: "key invalid",
+		},
+		{
+			name:    "两个余额字段都缺失",
+			status:  http.StatusOK,
+			body:    `{"unit":"USD","mode":"unrestricted"}`,
+			wantErr: "no balance in response",
+		},
+		{
+			name:    "余额超限幅拦截",
+			status:  http.StatusOK,
+			body:    `{"balance":1e12,"isValid":true}`,
+			wantErr: "exceeds max",
+		},
+		{
+			name:    "401 判定为鉴权失败",
+			status:  http.StatusUnauthorized,
+			body:    `{"code":"INVALID_TOKEN","message":"Invalid token"}`,
+			wantErr: "auth failed: status 401",
+		},
+		{
+			name:    "403 判定为鉴权失败",
+			status:  http.StatusForbidden,
+			body:    `{"code":"FORBIDDEN"}`,
+			wantErr: "auth failed: status 403",
+		},
+		{
+			name:    "5xx 归为上游故障",
+			status:  http.StatusBadGateway,
+			body:    `bad gateway`,
+			wantErr: "upstream status 502",
+		},
+		{
+			name:    "非 JSON 响应报解析错误",
+			status:  http.StatusOK,
+			body:    `<html>login</html>`,
+			wantErr: "parse response",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// 路径与鉴权头是与上游的接口契约，逐请求校验。
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/v1/usage", r.URL.Path)
+				assert.Equal(t, "Bearer sk-test-key", r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			// 带尾斜杠传入，同时验证 TrimRight 不会拼出 //v1/usage。
+			bal, err := QueryBalanceSub2API(context.Background(), srv.URL+"/", "sk-test-key", 0)
+
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				assert.Zero(t, bal, "报错时余额必须为零值，避免调用方误用")
+				return
+			}
+			require.NoError(t, err)
+			assert.InDelta(t, tc.wantBal, bal, 1e-9)
+		})
+	}
+}
+
+// TestPollJob_QueryBalanceRoutesSub2API 验证 site_type=sub2api 路由到官方 API，
+// 且消耗字段一律留 nil——上游 usage.* 是本 Key 维度，填入会让账户级累计消耗断崖归零。
+func TestPollJob_QueryBalanceRoutesSub2API(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1/usage", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"balance":411.18284165,"remaining":411.18284165,"isValid":true,
+		                        "usage":{"today":{"actual_cost":7.7},"total":{"actual_cost":0.06}}}`))
+	}))
+	defer srv.Close()
+
+	job := &PollJob{
+		queryFn: func(context.Context, string, string, int64) (float64, error) {
+			return 0, fmt.Errorf("default queryFn must not be called for sub2api")
+		},
+		rpaFn: func(context.Context, string, string, string, string) (RPASnapshot, error) {
+			return RPASnapshot{}, fmt.Errorf("rpaFn must not be called for sub2api")
+		},
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	target := datasourcestore.UpstreamTarget{
+		ID: 1, Name: "onebool-test", SiteType: "sub2api",
+		BaseURL: srv.URL, SK: "sk-test-key",
+	}
+
+	snap, err := job.queryBalance(context.Background(), target)
+
+	require.NoError(t, err)
+	assert.InDelta(t, 411.18284165, snap.Balance, 1e-9)
+	assert.Nil(t, snap.Today, "本 Key 维度的 today 不得写入账户级历史")
+	assert.Nil(t, snap.Week)
+	assert.Nil(t, snap.Month)
+	assert.Nil(t, snap.Total, "本 Key 维度的 total 不得写入账户级历史")
+}
