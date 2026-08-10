@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"testing"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
@@ -62,7 +63,8 @@ func (f *fakeSrc) LogList(_ context.Context, flt upstream.LogFilter, page, pageS
 	return matched[start:end], total, nil
 }
 
-// fakeDst 是目标站桩：按 (site, request_id) 幂等收集，模拟主站 BatchInsertLogs。
+// fakeDst 是目标站桩：按幂等键收集，模拟主站 BatchInsertLogs。
+// 键与主站一致：source_id 有值时用 (site, source_id)，否则回落 (site, request_id)。
 type fakeDst struct {
 	noopUpstream
 	stored   map[string]upstream.LogRow
@@ -85,7 +87,7 @@ func (f *fakeDst) LogBatchInsert(_ context.Context, rows []upstream.LogRow) (int
 	}
 	inserted, skipped := 0, 0
 	for _, r := range rows {
-		key := r.Site + "\x00" + r.RequestID
+		key := dstKey(r)
 		if _, dup := f.stored[key]; dup {
 			skipped++
 			continue
@@ -94,6 +96,16 @@ func (f *fakeDst) LogBatchInsert(_ context.Context, rows []upstream.LogRow) (int
 		inserted++
 	}
 	return inserted, skipped, nil
+}
+
+// dstKey 复刻主站 BatchInsertLogs 的幂等键选择：
+// source_id 有值走 (site, source_id)，否则回落 (site, request_id)。
+// 注意此处读的是投递后的 LogRow.ID —— 桩收到的是 upstream 侧已处理过的行。
+func dstKey(r upstream.LogRow) string {
+	if r.ID > 0 && !r.IDIsDisplayOnly {
+		return r.Site + "\x00id=" + strconv.FormatInt(r.ID, 10)
+	}
+	return r.Site + "\x00req=" + r.RequestID
 }
 
 // noopUpstream 提供 Upstream 其余方法的空实现，让桩只关注用到的两个方法。
@@ -282,7 +294,8 @@ func TestSyncRule_SplitsOversizedWindowWithoutDataLoss(t *testing.T) {
 	assert.Len(t, dst.stored, count, "二分收缩后不得丢任何日志")
 	assert.Equal(t, count, stat.Inserted)
 	for i := 0; i < count; i++ {
-		key := "zy-cn\x00" + fmt.Sprintf("req-%d", i)
+		// logRow 的首参即源站主键，故键走 (site, source_id) 主路径。
+		key := "zy-cn\x00id=" + strconv.Itoa(i+1)
 		assert.Contains(t, dst.stored, key)
 	}
 }
@@ -361,14 +374,17 @@ func TestSyncRule_FallsBackToStationIDWhenSiteEmpty(t *testing.T) {
 
 	_, err = j.SyncRule(context.Background(), rule)
 	require.NoError(t, err)
-	require.Contains(t, dst.stored, "biz1\x00req-1", "site 应回落为源站 id")
+	require.Contains(t, dst.stored, "biz1\x00id=1", "site 应回落为源站 id")
 }
 
 // request_id 缺失的条目无法参与幂等，跳过而非投递（主站也会拒绝）。
-func TestSyncRule_SkipsRowsWithoutRequestID(t *testing.T) {
-	noReq := logRow(1, testNow-100, "")
-	ok := logRow(2, testNow-99, "req-ok")
-	src := &fakeSrc{logs: []upstream.LogRow{noReq, ok}}
+func TestSyncRule_SkipsRowsWithoutAnyIdentity(t *testing.T) {
+	// 源站 ID 不可信（展示序号）且无 request_id → 无法去重，跳过
+	noIdentity := logRow(1, testNow-100, "")
+	noIdentity.IDIsDisplayOnly = true
+	// 有 source_id、无 request_id → 可按 (site, source_id) 去重，应写入
+	sourcedOnly := logRow(2, testNow-99, "")
+	src := &fakeSrc{logs: []upstream.LogRow{noIdentity, sourcedOnly}}
 	dst := newFakeDst()
 	j, store := newTestJob(t, src, dst)
 
@@ -379,9 +395,63 @@ func TestSyncRule_SkipsRowsWithoutRequestID(t *testing.T) {
 
 	stat, err := j.SyncRule(context.Background(), rule)
 	require.NoError(t, err)
-	assert.Equal(t, 1, stat.Inserted)
+	assert.Equal(t, 1, stat.Inserted, "有 source_id 即可投递，request_id 非必需")
 	assert.Equal(t, 1, stat.Skipped)
 	assert.Len(t, dst.stored, 1)
+}
+
+// 重试链：一次请求打三个渠道失败，源站落 4 行共用同一 request_id，
+// 必须全部同步到目标站。这是幂等键改为 (site, source_id) 的核心动因。
+func TestSyncRule_PreservesRetryChain(t *testing.T) {
+	const sharedReqID = "req-503-chain"
+	rows := make([]upstream.LogRow, 0, 4)
+	for i := 0; i < 4; i++ {
+		r := logRow(int64(7001+i), testNow-100, sharedReqID)
+		r.Type = 5
+		r.ChannelID = int64(101 + i)
+		r.UpstreamRequestID = fmt.Sprintf("up-%d", 7001+i)
+		rows = append(rows, r)
+	}
+	src := &fakeSrc{logs: rows}
+	dst := newFakeDst()
+	j, store := newTestJob(t, src, dst)
+
+	id, err := store.CreateRule(context.Background(), ruleOf(func(r *Rule) { r.LogType = 0 }))
+	require.NoError(t, err)
+	rule, err := store.GetRule(context.Background(), id)
+	require.NoError(t, err)
+
+	stat, err := j.SyncRule(context.Background(), rule)
+	require.NoError(t, err)
+	assert.Equal(t, 4, stat.Inserted, "共用 request_id 的四行须全部同步")
+	assert.Len(t, dst.stored, 4)
+	for i := 0; i < 4; i++ {
+		assert.Contains(t, dst.stored, "zy-cn\x00id="+strconv.Itoa(7001+i))
+	}
+}
+
+// 源站日志库为 ClickHouse 时 ID 是按页重排的展示序号，不得作为 source_id 投递，
+// 否则跨页序号碰撞会让目标站误吞不相关的日志。此时回落 request_id 去重。
+func TestSyncRule_DoesNotSendDisplayOnlyIDAsSourceID(t *testing.T) {
+	r1 := logRow(1, testNow-100, "req-ch-1")
+	r1.IDIsDisplayOnly = true
+	r2 := logRow(2, testNow-99, "req-ch-2")
+	r2.IDIsDisplayOnly = true
+	src := &fakeSrc{logs: []upstream.LogRow{r1, r2}}
+	dst := newFakeDst()
+	j, store := newTestJob(t, src, dst)
+
+	id, err := store.CreateRule(context.Background(), ruleOf(nil))
+	require.NoError(t, err)
+	rule, err := store.GetRule(context.Background(), id)
+	require.NoError(t, err)
+
+	_, err = j.SyncRule(context.Background(), rule)
+	require.NoError(t, err)
+	// 键应走 request_id 回落分支，而非 id=
+	assert.Contains(t, dst.stored, "zy-cn\x00req=req-ch-1")
+	assert.Contains(t, dst.stored, "zy-cn\x00req=req-ch-2")
+	assert.NotContains(t, dst.stored, "zy-cn\x00id=1")
 }
 
 // 规则的 log_type 必须透传到源站查询，否则会把全部类型的日志都搬走。
