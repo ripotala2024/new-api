@@ -41,12 +41,14 @@
 ### 前置条件检查
 
 ```bash
-# 1. 确认当前 logs 表大小和索引状态
+# 1. 确认当前 logs 表大小和数据时间范围
 psql -U <user> -d <database> -c "
 SELECT 
   pg_size_pretty(pg_total_relation_size('logs')) AS total_size,
   COUNT(*) AS total_rows,
-  COUNT(CASE WHEN is_stream = true AND type = 2 THEN 1 END) AS stream_logs
+  COUNT(CASE WHEN is_stream = true AND type = 2 THEN 1 END) AS stream_logs,
+  to_timestamp(MIN(created_at))::date AS earliest_date,
+  to_timestamp(MAX(created_at))::date AS latest_date
 FROM logs;
 "
 
@@ -54,25 +56,97 @@ FROM logs;
 df -h /var/lib/postgresql/data
 ```
 
-### 步骤 1: 数据库迁移（维护窗口执行）
+### 步骤 1: 数据库迁移（按周分批执行）
 
-**预计总耗时**：15-20分钟（540万条记录）
+#### 📋 执行方案概述
 
+**数据回填**（19 周，每周 1-3 分钟）：
 ```bash
-# 执行迁移脚本
-psql -U <user> -d <database> -f docs/migrations/frt_ms_column_migration.sql
+psql -U <user> -d <database> -f docs/migrations/frt_backfill_weekly.sql
 ```
 
-迁移脚本包含：
-1. 添加 `frt_ms` 列（<1秒）
-2. 回填历史数据（2-3分钟）
-3. 创建索引（10-15分钟，使用 `CONCURRENTLY` 不阻塞写入）
-4. 性能验证查询
+**索引创建**（19 个独立索引，每个 0.5-2 分钟）：
+```bash
+psql -U <user> -d <database> -f docs/migrations/frt_index_weekly.sql
+```
 
-**注意事项**：
-- 索引创建使用 `CONCURRENTLY` 关键字，**不会阻塞正常的INSERT/UPDATE操作**
-- 回填过程会产生临时负载，建议在低峰期执行
-- 执行前建议创建数据库快照或备份
+---
+
+#### 🎯 执行方式选择
+
+**选项 A：一次性执行（总耗时约 40-60 分钟）**
+```bash
+# 适合：周末维护窗口
+psql -U <user> -d <database> -f docs/migrations/frt_backfill_weekly.sql
+psql -U <user> -d <database> -f docs/migrations/frt_index_weekly.sql
+```
+
+**选项 B：分多天执行（每天 5-15 分钟）**
+```bash
+# 第一天：回填第 1-5 周
+# 第二天：回填第 6-10 周
+# 第三天：回填第 11-15 周
+# 第四天：回填第 16-19 周
+# 第五天：创建所有索引
+
+# 手动执行：从脚本中复制对应批次的 UPDATE 语句到 psql 执行
+```
+
+**选项 C：逐周执行（最灵活，每次 1-3 分钟）**
+```bash
+# 每天凌晨执行 1-2 周的回填
+# 从 frt_backfill_weekly.sql 中复制单周的 UPDATE 语句执行
+# 回填完成后，再逐周创建索引
+```
+
+---
+
+#### 📊 数据分布（本地测试环境）
+
+| 批次 | 时间范围 | 记录数 | 预计回填 | 预计建索引 |
+|------|---------|--------|---------|----------|
+| 1 | 2026-03-16 ~ 2026-03-22 | 30,860 | <1分钟 | <1分钟 |
+| 2 | 2026-03-23 ~ 2026-03-29 | 197,306 | 1-2分钟 | 1-2分钟 |
+| 3 | 2026-03-30 ~ 2026-04-05 | 222,496 | 1-2分钟 | 1-2分钟 |
+| 4-15 | 2026-04-06 ~ 2026-06-28 | ~2,500,000 | 各 1-3分钟 | 各 1-2分钟 |
+| 16 | 2026-06-29 ~ 2026-07-05 | 289,752 | 2-3分钟 | 1-2分钟 |
+| 17 | 2026-07-06 ~ 2026-07-12 | 83,485 | <1分钟 | <1分钟 |
+| 18-19 | 2026-07-20 ~ 2026-08-16 | 33 | <1分钟 | <1分钟 |
+
+---
+
+#### ⚙️ 按周分批的优势
+
+**数据回填**：
+- 每周独立执行，可中断恢复
+- `frt_ms IS NULL` 过滤避免重复回填
+- 单次执行时间短，降低数据库负载
+
+**索引创建**：
+- 19 个独立的部分索引（按周划分）
+- PostgreSQL 查询优化器自动使用 `Bitmap Index Scan` 合并
+- 未来可以删除过期周的索引（如只保留最近 3 个月）
+- 索引命名格式：`idx_logs_frt_w20260316`（w + 周起始日期）
+
+**查询性能**：
+- 查询时 PostgreSQL 自动选择相关周的索引
+- 执行计划示例：
+  ```
+  BitmapOr
+    -> Bitmap Index Scan on idx_logs_frt_w20260706  (2026-07-06周)
+    -> Bitmap Index Scan on idx_logs_frt_w20260629  (2026-06-29周)
+    -> Bitmap Index Scan on idx_logs_frt_w20260622  (2026-06-22周)
+  ```
+
+---
+
+### 注意事项
+
+- **CONCURRENTLY 关键字**：索引创建不阻塞正常 INSERT/UPDATE 操作
+- **回填过程**：会产生临时负载，建议在低峰期执行
+- **备份建议**：执行前建议创建数据库快照
+- **监控建议**：执行期间监控 CPU、IO、磁盘空间
+- **幂等性**：脚本可以重复执行（`IF NOT EXISTS` + `frt_ms IS NULL` 过滤）
 
 ### 步骤 2: 应用代码部署
 
