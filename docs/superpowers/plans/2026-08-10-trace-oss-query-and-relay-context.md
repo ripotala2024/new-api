@@ -32,7 +32,7 @@
 - Consumes: `gin.Context`, `dto.GeneralOpenAIRequest`, `dto.ClaudeRequest`
 - Produces: Context key `ContextKeyModifiedRequest` (string), 存储类型 `map[string]interface{}`
 
-- [ ] **Step 1: 定义 Context Key 常量**
+- [x] **Step 1: 定义 Context Key 常量**
 
 ```go
 // constant/context_key.go
@@ -42,7 +42,7 @@ const (
 )
 ```
 
-- [ ] **Step 2: OpenAI 通道注入修改后的请求**
+- [x] **Step 2: OpenAI 通道注入修改后的请求**
 
 在 `relay/channel/openai/relay-openai.go` 找到 `OpenaiHandler` 函数（非流式）和 `OaiStreamHandler` 函数（流式），在调用上游 API 前，将转换后的请求存入 Context：
 
@@ -63,7 +63,7 @@ storeModifiedRequestToContext(c, textRequest)
 storeModifiedRequestToContext(c, textRequest)
 ```
 
-- [ ] **Step 3: Claude 通道注入修改后的请求**
+- [x] **Step 3: Claude 通道注入修改后的请求**
 
 在 `relay/channel/claude/relay-claude.go` 找到 `ClaudeHandler` 函数（非流式）和 `ClaudeStreamHandler` 函数（流式），在调用 `RequestOpenAI2ClaudeMessage` 转换后，将 `claudeRequest` 存入 Context：
 
@@ -72,7 +72,7 @@ storeModifiedRequestToContext(c, textRequest)
 storeModifiedRequestToContext(c, claudeRequest)
 ```
 
-- [ ] **Step 4: 验证 Context 存储**
+- [x] **Step 4: 验证 Context 存储**
 
 编写简单的测试验证 Context 中能读取到修改后的请求：
 
@@ -102,7 +102,7 @@ func TestModifiedRequestInContext(t *testing.T) {
 
 运行测试：`go test ./relay/channel/... -v -run TestModifiedRequest`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add constant/context_key.go relay/channel/openai/relay-openai.go relay/channel/claude/relay-claude.go
@@ -120,7 +120,7 @@ git commit -m "feat(trace): relay 层注入修改后的请求到 Context"
 - Consumes: Context key `constant.ContextKeyModifiedRequest`, `gin.Context.Request.Body` (fallback)
 - Produces: `TraceInterceptor.requestBody` (map[string]interface{})
 
-- [ ] **Step 1: 编写测试用例（优先从 Context 读取）**
+- [x] **Step 1: 编写测试用例（优先从 Context 读取）**
 
 ```go
 // middleware/trace_interceptor_test.go
@@ -145,7 +145,7 @@ func TestCaptureRequestFromContext(t *testing.T) {
 
 运行测试（预期失败）：`go test ./middleware -v -run TestCaptureRequestFromContext`
 
-- [ ] **Step 2: 修改 captureRequest 逻辑**
+- [x] **Step 2: 修改 captureRequest 逻辑**
 
 ```go
 // middleware/trace_interceptor.go:27-31
@@ -168,7 +168,7 @@ func (t *TraceInterceptor) captureRequest(c *gin.Context) {
 }
 ```
 
-- [ ] **Step 3: 运行测试验证通过**
+- [x] **Step 3: 运行测试验证通过**
 
 ```bash
 go test ./middleware -v -run TestCaptureRequestFromContext
@@ -176,7 +176,7 @@ go test ./middleware -v -run TestCaptureRequestFromContext
 
 预期输出：`PASS`
 
-- [ ] **Step 4: 编写 Fallback 测试（Context 无数据时读原始请求）**
+- [x] **Step 4: 编写 Fallback 测试（Context 无数据时读原始请求）**
 
 ```go
 func TestCaptureRequestFallback(t *testing.T) {
@@ -195,7 +195,7 @@ func TestCaptureRequestFallback(t *testing.T) {
 
 运行测试：`go test ./middleware -v -run TestCaptureRequestFallback`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add middleware/trace_interceptor.go middleware/trace_interceptor_test.go
@@ -214,7 +214,7 @@ git commit -m "feat(trace): trace_interceptor 优先读取 Context 中的修改�
 - Consumes: `common.TraceRecord` (包含 `TokenID`, `SessionID`, `FlowID`, `Timestamp`)
 - Produces: OSS 对象名格式 `traces/token_{token_id}/session_{session_id}/{timestamp}_flow_{flow_id}.jsonl`
 
-- [ ] **Step 1: 编写对象名构造测试**
+- [x] **Step 1: 编写对象名构造测试**
 
 ```go
 // cmd/trace-uploader/uploader_test.go
@@ -235,7 +235,7 @@ func TestBuildOSSObjectName(t *testing.T) {
 
 运行测试（预期失败）：`go test ./cmd/trace-uploader -v -run TestBuildOSSObjectName`
 
-- [ ] **Step 2: 实现对象名构造函数**
+- [x] **Step 2: 实现对象名构造函数**
 
 ```go
 // cmd/trace-uploader/uploader.go
@@ -251,7 +251,7 @@ func buildOSSObjectName(record common.TraceRecord) string {
 }
 ```
 
-- [ ] **Step 3: 运行测试验证通过**
+- [x] **Step 3: 运行测试验证通过**
 
 ```bash
 go test ./cmd/trace-uploader -v -run TestBuildOSSObjectName
@@ -259,7 +259,7 @@ go test ./cmd/trace-uploader -v -run TestBuildOSSObjectName
 
 预期输出：`PASS`
 
-- [ ] **Step 4: 修改 uploader 上传逻辑使用新对象名**
+- [x] **Step 4: 修改 uploader 上传逻辑使用新对象名**
 
 在 `uploader.go` 的上传函数中，将原来的对象名构造替换为调用 `buildOSSObjectName`：
 
@@ -269,7 +269,7 @@ go test ./cmd/trace-uploader -v -run TestBuildOSSObjectName
 objectName := buildOSSObjectName(record)
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add cmd/trace-uploader/uploader.go cmd/trace-uploader/uploader_test.go
