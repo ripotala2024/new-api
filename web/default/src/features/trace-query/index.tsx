@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { fetchTraces } from './api';
-import { TraceRecord } from './types';
+import type { TraceRecord } from './types';
 import TraceList from './components/TraceList';
 import './styles.css';
 
@@ -55,7 +55,7 @@ const TraceQuery: React.FC = () => {
             onChange={(e) => setSessionId(e.target.value)}
             disabled={loading}
           />
-          <button onClick={handleQuery} disabled={loading}>
+          <button type="button" onClick={handleQuery} disabled={loading}>
             {loading ? 'Querying...' : 'Query'}
           </button>
         </div>

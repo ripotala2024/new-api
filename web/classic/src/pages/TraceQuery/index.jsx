@@ -71,7 +71,12 @@ function TraceItem({ item, index, defaultOpen }) {
   const [open, setOpen] = useState(!!defaultOpen);
   const model = item.model || item.request?.model || '-';
   const flowId = item.flow_id || '-';
-  const hasError = !!(item.response?.error || item.error);
+  // status is authoritative when present; older records predate its capture and
+  // still have to fall back to sniffing the response body.
+  const hasError =
+    typeof item.status === 'number'
+      ? item.status >= 400
+      : !!(item.response?.error || item.error);
   const tokenLabel =
     item.token_name ||
     (item.token_id != null ? `ID ${item.token_id}` : '-') +
@@ -135,6 +140,11 @@ function TraceItem({ item, index, defaultOpen }) {
           <Tag size='small' color='blue'>
             {model}
           </Tag>
+          {typeof item.status === 'number' ? (
+            <Tag size='small' color={hasError ? 'red' : 'green'}>
+              {item.status}
+            </Tag>
+          ) : null}
           <Tag size='small' color={hasError ? 'red' : 'grey'}>
             {durationLabel(item.duration)}
           </Tag>
@@ -161,6 +171,11 @@ function TraceItem({ item, index, defaultOpen }) {
             <Tag size='small' color='blue'>
               {model}
             </Tag>
+            {typeof item.status === 'number' ? (
+              <Tag size='small' color={hasError ? 'red' : 'green'}>
+                HTTP {item.status}
+              </Tag>
+            ) : null}
             <Tag size='small' color={hasError ? 'red' : 'grey'}>
               {durationLabel(item.duration)}
             </Tag>
