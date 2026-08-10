@@ -342,7 +342,7 @@ docker run --name new-api -d --restart always \
 | `PYROSCOPE_BLOCK_RATE` | Pyroscope block sampling rate | `5` |
 | `HOSTNAME` | Hostname tag for Pyroscope | `new-api` |
 
-📖 **Complete configuration:** [Environment Variables Documentation](https://docs.newapi.pro/en/docs/installation/config-maintenance/environment-variables)
+📖 **Complete configuration:** [Environment Variables Documentation](./docs/configuration/environment-variables.md) | [Official Docs](https://docs.newapi.pro/en/docs/installation/config-maintenance/environment-variables)
 
 </details>
 

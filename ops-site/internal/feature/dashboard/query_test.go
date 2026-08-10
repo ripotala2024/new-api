@@ -34,6 +34,9 @@ func (s *scriptedUpstream) SQLExec(_ context.Context, name string, _ map[string]
 func (s *scriptedUpstream) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
 	return upstream.SQLResult{}, nil
 }
+func (s *scriptedUpstream) LogBatchInsert(context.Context, []upstream.LogRow) (int, int, error) {
+	return 0, 0, nil
+}
 func (s *scriptedUpstream) DisableChannel(context.Context, int) error { return nil }
 func (s *scriptedUpstream) EnableChannel(context.Context, int) error  { return nil }
 func (s *scriptedUpstream) ChannelList(context.Context) ([]upstream.ChannelRow, error) {
