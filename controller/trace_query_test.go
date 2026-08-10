@@ -49,6 +49,12 @@ func TestTraceQuery_GetTraces_InvalidTokenID(t *testing.T) {
 func setupTraceQueryTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	// 填充 commonKeyCol 等列引用，否则 model.GetKeyCol() 返回空串、按 key 过滤会拼出非法 SQL。
+	model.InitCol()
+	// model.GetTokenById 命中后会异步回写 Redis；测试环境无 Redis 客户端会 panic。
+	redisWas := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = redisWas })
 
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
@@ -81,9 +87,8 @@ func TestTraceQuery_GetTraces_OSSNotConfiguredReturnsEmptyListNotError(t *testin
 	t.Setenv("TRACE_OSS_ACCESS_KEY_ID", "")
 	t.Setenv("TRACE_OSS_ACCESS_KEY_SECRET", "")
 
-	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	router.GET("/api/traces/:token_id/:session_id", GetTraces)
+	// 用管理员身份发起，让请求穿过授权检查落到存储分支，这里测的是存储未配置。
+	router := newTraceAuthzRouter(1, common.RoleAdminUser)
 
 	req := httptest.NewRequest("GET", "/api/traces/123/sess-abc?limit=10", nil)
 	w := httptest.NewRecorder()
@@ -108,9 +113,7 @@ func TestTraceQuery_ResponseCarriesPendingArchiveHint(t *testing.T) {
 	t.Setenv("TRACE_OSS_ENDPOINT", "")
 	t.Setenv("TRACE_OSS_ACCESS_KEY_ID", "")
 
-	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	router.GET("/api/traces/:token_id/:session_id", GetTraces)
+	router := newTraceAuthzRouter(1, common.RoleAdminUser)
 
 	req := httptest.NewRequest("GET", "/api/traces/123/sess-abc", nil)
 	w := httptest.NewRecorder()
@@ -236,5 +239,231 @@ func TestBuildTracePrefixMatchesTokenScopedKeys(t *testing.T) {
 		key := common.TraceSessionObjectKey(123, sessionID)
 		assert.True(t, strings.HasPrefix(key, prefixes[0]),
 			"uploader key %q 未被 token 级前缀 %q 命中", key, prefixes[0])
+	}
+}
+
+// ---- 授权隔离 ----
+
+const (
+	traceOwnerUserID     = 41
+	traceAttackerUserID  = 42
+	traceOwnerTokenID    = 901
+	traceAttackerTokenID = 902
+)
+
+// seedTraceAuthzTokens 建两个不同用户各自的 token，用于越权断言。
+func seedTraceAuthzTokens(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	tokens := []model.Token{
+		{Id: traceOwnerTokenID, UserId: traceOwnerUserID, Name: "owner-secret-token", Key: "ownerkey0000000000000000000000aa"},
+		{Id: traceAttackerTokenID, UserId: traceAttackerUserID, Name: "attacker-token", Key: "attackerkey00000000000000000000bb"},
+	}
+	require.NoError(t, db.Create(&tokens).Error)
+}
+
+// callerScope 构造某个用户身份下的过滤器骨架，避免每个用例重复设置授权字段。
+func callerScope(userID int, admin bool) traceFilter {
+	return traceFilter{Limit: 100, CallerUserID: userID, RestrictToCaller: !admin}
+}
+
+// TestResolveTokenIndex_RejectsOtherUsersTokenID 覆盖泄漏路径 1：
+// 非管理员直接传别人的 token_id。
+func TestResolveTokenIndex_RejectsOtherUsersTokenID(t *testing.T) {
+	db := setupTraceQueryTestDB(t)
+	seedTraceAuthzTokens(t, db)
+
+	f := callerScope(traceAttackerUserID, false)
+	f.TokenID = traceOwnerTokenID
+
+	_, matched, err := resolveTokenIndex(f)
+
+	require.ErrorIs(t, err, errTraceTokenForbidden, "非管理员传别人的 token_id 必须被拒")
+	assert.Empty(t, matched, "被拒的 token 不得进入可读集合")
+	assert.Empty(t, buildTraceListPrefixes(f), "被拒的 token 不得构造出任何 ListObjects 前缀")
+}
+
+// TestResolveTokenIndex_RejectsUnknownTokenIDForNonAdmin 覆盖 GetTokenById
+// 查不到就放行的缺口：无法证明归属时非管理员必须被拒。
+func TestResolveTokenIndex_RejectsUnknownTokenIDForNonAdmin(t *testing.T) {
+	db := setupTraceQueryTestDB(t)
+	seedTraceAuthzTokens(t, db)
+
+	f := callerScope(traceAttackerUserID, false)
+	f.TokenID = 999999
+
+	_, matched, err := resolveTokenIndex(f)
+
+	require.ErrorIs(t, err, errTraceTokenForbidden, "token 不存在时不得因查询失败而放行")
+	assert.Empty(t, matched)
+}
+
+// TestResolveTokenIndex_NonAdminEmptyFilterScopesToOwnTokens 覆盖泄漏路径 3：
+// 不传任何过滤条件时范围必须收敛到本人 token，绝不落到 traces/ 根前缀。
+func TestResolveTokenIndex_NonAdminEmptyFilterScopesToOwnTokens(t *testing.T) {
+	db := setupTraceQueryTestDB(t)
+	seedTraceAuthzTokens(t, db)
+	extra := model.Token{Id: 903, UserId: traceOwnerUserID, Name: "owner-second", Key: "ownerkey1111111111111111111111cc"}
+	require.NoError(t, db.Create(&extra).Error)
+
+	f := callerScope(traceOwnerUserID, false)
+
+	_, matched, err := resolveTokenIndex(f)
+	require.NoError(t, err)
+	require.Equal(t, map[int]struct{}{traceOwnerTokenID: {}, 903: {}}, matched,
+		"空过滤应收敛到调用者名下全部 token")
+
+	f.AllowedTokenIDs = matched
+	prefixes := buildTraceListPrefixes(f)
+	require.Len(t, prefixes, 2)
+	assert.NotContains(t, prefixes, common.TraceObjectRoot, "非管理员空过滤绝不能落到全局根前缀")
+	assert.Equal(t, []string{
+		common.TraceTokenObjectPrefix(traceOwnerTokenID),
+		common.TraceTokenObjectPrefix(903),
+	}, prefixes)
+}
+
+// TestBuildTraceListPrefixes_NonAdminWithoutTokensYieldsNoPrefix 锁住无 token
+// 用户的兜底：宁可查不到，也不能退化成扫全库。
+func TestBuildTraceListPrefixes_NonAdminWithoutTokensYieldsNoPrefix(t *testing.T) {
+	assert.Empty(t, buildTraceListPrefixes(callerScope(traceAttackerUserID, false)),
+		"名下无 token 的非管理员不得拿到任何前缀")
+}
+
+// TestBuildTraceListPrefixes_NonAdminManyTokensStillScoped 锁住超过管理员收敛
+// 阈值（20）时非管理员仍逐 token 展开，而不是退回 traces/。
+func TestBuildTraceListPrefixes_NonAdminManyTokensStillScoped(t *testing.T) {
+	f := callerScope(traceOwnerUserID, false)
+	f.AllowedTokenIDs = make(map[int]struct{}, 25)
+	for id := 1; id <= 25; id++ {
+		f.AllowedTokenIDs[id] = struct{}{}
+	}
+
+	prefixes := buildTraceListPrefixes(f)
+
+	assert.Len(t, prefixes, 25)
+	assert.NotContains(t, prefixes, common.TraceObjectRoot)
+}
+
+// TestResolveTokenIndex_NonAdminNameAndKeyMatchOnlyOwnTokens 覆盖泄漏路径 2：
+// token_name / token_key 模糊匹配不得跨用户命中。
+func TestResolveTokenIndex_NonAdminNameAndKeyMatchOnlyOwnTokens(t *testing.T) {
+	db := setupTraceQueryTestDB(t)
+	seedTraceAuthzTokens(t, db)
+
+	cases := []struct {
+		name  string
+		apply func(*traceFilter)
+	}{
+		{"按名字匹配别人的 token", func(f *traceFilter) { f.TokenName = "owner-secret" }},
+		{"按 key 匹配别人的 token", func(f *traceFilter) { f.TokenKey = "ownerkey" }},
+		{"空 name 通配全库", func(f *traceFilter) { f.TokenName = "token" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := callerScope(traceAttackerUserID, false)
+			tc.apply(&f)
+
+			index, matched, err := resolveTokenIndex(f)
+			require.NoError(t, err)
+
+			assert.NotContains(t, matched, traceOwnerTokenID, "不得匹配到别人的 token")
+			assert.NotContains(t, index, traceOwnerTokenID, "别人的 token 元数据不得进入索引")
+			for id := range matched {
+				assert.Equal(t, traceAttackerTokenID, id, "匹配结果只能是调用者本人的 token")
+			}
+		})
+	}
+}
+
+// TestResolveTokenIndex_AdminBypassesUserScope 覆盖豁免：管理员传任意
+// token_id 仍可查，且空过滤保持全局范围。
+func TestResolveTokenIndex_AdminBypassesUserScope(t *testing.T) {
+	db := setupTraceQueryTestDB(t)
+	seedTraceAuthzTokens(t, db)
+
+	f := callerScope(traceAttackerUserID, true)
+	f.TokenID = traceOwnerTokenID
+
+	index, matched, err := resolveTokenIndex(f)
+	require.NoError(t, err)
+	assert.Contains(t, matched, traceOwnerTokenID, "管理员应能查到任意 token 的轨迹")
+	assert.Equal(t, "owner-secret-token", index[traceOwnerTokenID].Name)
+
+	f.AllowedTokenIDs = matched
+	assert.Equal(t, []string{common.TraceTokenObjectPrefix(traceOwnerTokenID)}, buildTraceListPrefixes(f))
+
+	adminEmpty := callerScope(traceAttackerUserID, true)
+	assert.Equal(t, []string{common.TraceObjectRoot}, buildTraceListPrefixes(adminEmpty),
+		"管理员空过滤保持现有全局行为")
+}
+
+// newTraceAuthzRouter 挂真实 handler，并按 middleware/auth.go 的约定注入
+// 调用者身份，验证 HTTP 层确实读取了 role/id。
+func newTraceAuthzRouter(userID, role int) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("id", userID)
+		c.Set("role", role)
+	})
+	router.GET("/api/traces", ListTraces)
+	router.GET("/api/traces/:token_id/:session_id", GetTraces)
+	return router
+}
+
+func traceResponseSource(t *testing.T, router *gin.Engine, path string) map[string]interface{} {
+	t.Helper()
+	req := httptest.NewRequest("GET", path, nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var resp map[string]interface{}
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &resp))
+	return resp
+}
+
+// TestTraceQuery_HTTPAuthzShortCircuitsBeforeStorage 端到端锁住授权在触达对象
+// 存储之前生效：越权请求返回 source=none（未查存储），合法请求才会走到存储层
+// （此处未配置 OSS，故为 unconfigured）。
+func TestTraceQuery_HTTPAuthzShortCircuitsBeforeStorage(t *testing.T) {
+	db := setupTraceQueryTestDB(t)
+	seedTraceAuthzTokens(t, db)
+	resetTraceOSSClientCache(t)
+	t.Setenv("TRACE_OSS_ENDPOINT", "")
+	t.Setenv("TRACE_OSS_ACCESS_KEY_ID", "")
+
+	cases := []struct {
+		name       string
+		userID     int
+		role       int
+		path       string
+		wantSource string
+	}{
+		{"非管理员读别人 token 的会话详情", traceAttackerUserID, common.RoleCommonUser,
+			"/api/traces/901/sess-abc", "none"},
+		{"非管理员按别人 token_id 列表查询", traceAttackerUserID, common.RoleCommonUser,
+			"/api/traces?token_id=901", "none"},
+		{"非管理员按别人 token_name 模糊查询", traceAttackerUserID, common.RoleCommonUser,
+			"/api/traces?token_name=owner-secret", "none"},
+		{"非管理员读自己的 token", traceAttackerUserID, common.RoleCommonUser,
+			"/api/traces/902/sess-abc", "unconfigured"},
+		{"非管理员空过滤（名下有 token）", traceAttackerUserID, common.RoleCommonUser,
+			"/api/traces", "unconfigured"},
+		{"管理员读任意 token", traceAttackerUserID, common.RoleAdminUser,
+			"/api/traces/901/sess-abc", "unconfigured"},
+		{"管理员空过滤", traceAttackerUserID, common.RoleAdminUser,
+			"/api/traces", "unconfigured"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := traceResponseSource(t, newTraceAuthzRouter(tc.userID, tc.role), tc.path)
+
+			assert.Equal(t, tc.wantSource, resp["source"])
+			if tc.wantSource == "none" {
+				assert.Equal(t, float64(0), resp["count"])
+				assert.Equal(t, []interface{}{}, resp["traces"])
+			}
+		})
 	}
 }
