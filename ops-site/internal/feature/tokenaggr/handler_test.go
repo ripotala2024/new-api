@@ -72,6 +72,9 @@ func (f *fakeUp) SQLExec(context.Context, string, map[string]any) (upstream.SQLR
 func (f *fakeUp) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
 	return upstream.SQLResult{}, nil
 }
+func (f *fakeUp) LogBatchInsert(context.Context, []upstream.LogRow) (int, int, error) {
+	return 0, 0, nil
+}
 
 func TestQueryNoFilterUsesList(t *testing.T) {
 	fu := &fakeUp{rows: []upstream.TokenRow{{ID: 1, Status: 1, Name: "t1"}}, total: 5}

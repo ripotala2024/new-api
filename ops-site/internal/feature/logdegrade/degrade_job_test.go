@@ -28,6 +28,9 @@ func (f *fakeUpstream) SQLExec(_ context.Context, _ string, _ map[string]any) (u
 func (f *fakeUpstream) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
 	return upstream.SQLResult{}, nil
 }
+func (f *fakeUpstream) LogBatchInsert(context.Context, []upstream.LogRow) (int, int, error) {
+	return 0, 0, nil
+}
 func (f *fakeUpstream) DisableChannel(_ context.Context, id int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -287,6 +290,9 @@ func (f *fakeUp) SQLExec(context.Context, string, map[string]any) (upstream.SQLR
 }
 func (f *fakeUp) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
 	return upstream.SQLResult{}, nil
+}
+func (f *fakeUp) LogBatchInsert(context.Context, []upstream.LogRow) (int, int, error) {
+	return 0, 0, nil
 }
 func (f *fakeUp) TokenList(context.Context, int, int) ([]upstream.TokenRow, int64, error) {
 	return nil, 0, nil

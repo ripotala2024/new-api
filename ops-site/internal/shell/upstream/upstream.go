@@ -35,6 +35,11 @@ type Upstream interface {
 	// LogStat 走 GET /api/log/stat 拉聚合统计（额度/耗时/首字/RPM/TPM/错误码分布）。
 	// 复用 LogFilter 过滤条件（stat 端点忽略分页字段）。全程官方 REST。
 	LogStat(ctx context.Context, f LogFilter) (LogStatData, error)
+	// LogBatchInsert 走 POST /api/log/batch 把归档日志写入该站（需 root SK）。
+	// 主站按 (site, request_id) 幂等去重，返回实际写入与跳过条数；
+	// 同步侧用重叠窗口重复投递保证不漏，故 skipped > 0 属正常态。
+	// 单次条数不得超过 LogBatchMaxSize，超限主站整批拒绝。
+	LogBatchInsert(ctx context.Context, rows []LogRow) (inserted int, skipped int, err error)
 	// CurrencyConfig 走 GET /api/status（公开端点）拉计费展示配置：
 	// quota_per_unit（多少 quota = 1 美元）与 usd_exchange_rate（1 美元兑本币）。
 	// 供前端把额度 quota 换算成人民币展示。
@@ -122,6 +127,16 @@ type LogRow struct {
 	UpstreamRequestID string
 	Content           string
 	Other             string
+	// UserID 是日志所属用户在该站的 id。日志同步时原值透传到目标站
+	// （源站用户由目标站复制而来，同号即同人）。
+	UserID int64
+	// Site 是日志的来源站标识（对应主站 SITE_NAME）。本站自产日志该值为空，
+	// 归档写入时同步侧会用源站 id 兜底填充，保证幂等键始终有 site 分量。
+	Site string
+	// IDIsDisplayOnly 为 true 表示 ID 是按页重排的展示序号而非真实主键
+	// （日志库为 ClickHouse 时如此）。跨站同步据此判断能否把 ID 作为
+	// source_id 投递：为 true 时不投递，否则跨页序号碰撞会让目标站误吞日志。
+	IDIsDisplayOnly bool
 }
 
 // LogStatData 是官方 GET /api/log/stat 返回的统计聚合（透传字段，前端直接消费）。

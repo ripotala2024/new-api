@@ -81,6 +81,9 @@ func (f *fakeUpstream) SQLExec(context.Context, string, map[string]any) (upstrea
 func (f *fakeUpstream) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
 	panic("unexpected SQLQuery：本功能必须全程走官方 REST")
 }
+func (f *fakeUpstream) LogBatchInsert(context.Context, []upstream.LogRow) (int, int, error) {
+	return 0, 0, nil
+}
 
 var _ upstream.Upstream = (*fakeUpstream)(nil)
 
