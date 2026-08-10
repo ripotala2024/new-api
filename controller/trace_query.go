@@ -2,7 +2,6 @@ package controller
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -79,32 +78,23 @@ func respondTraceList(c *gin.Context, filter traceFilter) {
 		filter.AllowedTokenIDs = matchedIDs
 	}
 
-	var (
-		traces []map[string]interface{}
-		source = "redis"
-	)
-
-	redisTraces, _ := listTracesFromRedis(filter)
-	traces = append(traces, redisTraces...)
-
-	if err := ensureOSSClient(); err == nil {
-		ossTraces, ossErr := listTracesFromOSS(filter)
-		if ossErr != nil {
-			// Without this the endpoint still answers 200 with an empty list,
-			// making an unreadable bucket look like "no traces recorded".
-			common.SysError(fmt.Sprintf("Failed to list traces from OSS: %v", ossErr))
-		}
-		if ossErr == nil && len(ossTraces) > 0 {
-			traces = append(traces, ossTraces...)
-			if len(redisTraces) == 0 {
-				source = "oss"
-			} else {
-				source = "mixed"
-			}
-		}
+	if err := ensureOSSClient(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": fmt.Sprintf("OSS not available: %v", err),
+		})
+		return
 	}
 
-	traces = dedupTraces(traces)
+	traces, err := listTracesFromOSS(filter)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": fmt.Sprintf("Failed to list traces: %v", err),
+		})
+		return
+	}
+
 	sort.SliceStable(traces, func(i, j int) bool {
 		return traceTimestamp(traces[i]) > traceTimestamp(traces[j])
 	})
@@ -130,7 +120,7 @@ func respondTraceList(c *gin.Context, filter traceFilter) {
 		"success": true,
 		"traces":  traces,
 		"count":   len(traces),
-		"source":  source,
+		"source":  "oss",
 	})
 }
 
@@ -139,7 +129,7 @@ type traceFilter struct {
 	TokenName       string
 	TokenKey        string
 	SessionID       string
-	StartTime       int64 // unix seconds, 0 = no bound
+	StartTime       int64
 	EndTime         int64
 	Limit           int
 	AllowedTokenIDs map[int]struct{}
@@ -154,13 +144,11 @@ func resolveTokenIndex(f traceFilter) (map[int]tokenMeta, map[int]struct{}, erro
 	index := make(map[int]tokenMeta)
 	matched := make(map[int]struct{})
 
-	// Direct id
 	if f.TokenID > 0 {
 		if t, err := model.GetTokenById(f.TokenID); err == nil && t != nil {
 			index[t.Id] = tokenMeta{Name: t.Name, Key: t.Key}
 			matched[t.Id] = struct{}{}
 		} else {
-			// still allow filter by id even if token deleted
 			matched[f.TokenID] = struct{}{}
 		}
 	}
@@ -176,7 +164,6 @@ func resolveTokenIndex(f traceFilter) (map[int]tokenMeta, map[int]struct{}, erro
 		q = q.Where("name LIKE ?", "%"+escapeLike(f.TokenName)+"%")
 	}
 	if f.TokenKey != "" {
-		// key stored without sk- prefix in DB typically
 		q = q.Where(model.GetKeyCol()+" LIKE ?", "%"+escapeLike(f.TokenKey)+"%")
 	}
 	if f.TokenID > 0 {
@@ -186,7 +173,6 @@ func resolveTokenIndex(f traceFilter) (map[int]tokenMeta, map[int]struct{}, erro
 		return index, matched, err
 	}
 
-	// If name/key search: reset matched to only DB hits
 	if f.TokenID == 0 {
 		matched = make(map[int]struct{})
 	}
@@ -211,76 +197,14 @@ func normalizeTokenKeyQuery(raw string) string {
 	return raw
 }
 
-func listTracesFromRedis(f traceFilter) ([]map[string]interface{}, error) {
-	if !common.RedisEnabled || common.RDB == nil {
-		return nil, fmt.Errorf("Redis not available")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	// Read from main queue
-	vals, err := common.RDB.LRange(ctx, "trace:queue", 0, -1).Result()
-	if err != nil {
-		return nil, err
-	}
-
-	// Also read from any processing lists (records claimed by uploader but not
-	// yet uploaded to OSS). Without this, traces are invisible between claim and
-	// upload — the exact window that caused "empty traces" reports before.
-	processingVals := scanProcessingLists(ctx)
-	vals = append(vals, processingVals...)
-
-	out := make([]map[string]interface{}, 0, min(f.Limit, len(vals)))
-	for _, raw := range vals {
-		var rec map[string]interface{}
-		if err := common.Unmarshal([]byte(raw), &rec); err != nil {
-			continue
-		}
-		if !matchTraceFilter(rec, f) {
-			continue
-		}
-		out = append(out, rec)
-		if len(out) >= f.Limit*2 { // over-fetch a bit before sort/dedup
-			break
-		}
-	}
-	return out, nil
-}
-
-// scanProcessingLists reads all trace:processing:* keys and returns their contents.
-// These are records that the uploader has claimed but not yet uploaded to OSS.
-func scanProcessingLists(ctx context.Context) []string {
-	var allVals []string
-	var cursor uint64
-
-	for {
-		keys, nextCursor, err := common.RDB.Scan(ctx, cursor, "trace:processing:*", 50).Result()
-		if err != nil {
-			break
-		}
-		for _, key := range keys {
-			vals, err := common.RDB.LRange(ctx, key, 0, -1).Result()
-			if err == nil {
-				allVals = append(allVals, vals...)
-			}
-		}
-		cursor = nextCursor
-		if cursor == 0 {
-			break
-		}
-	}
-	return allVals
-}
-
 func listTracesFromOSS(f traceFilter) ([]map[string]interface{}, error) {
 	if ossBucketCache == nil {
 		return nil, fmt.Errorf("OSS not ready")
 	}
 
-	// Build prefix candidates
 	prefixes := []string{}
 	if f.TokenID > 0 && f.SessionID != "" {
-		prefixes = append(prefixes, fmt.Sprintf("traces/%d/%s/", f.TokenID, f.SessionID))
+		prefixes = append(prefixes, fmt.Sprintf("traces/%d/session_%s", f.TokenID, f.SessionID))
 	} else if f.TokenID > 0 {
 		prefixes = append(prefixes, fmt.Sprintf("traces/%d/", f.TokenID))
 	} else if len(f.AllowedTokenIDs) > 0 && len(f.AllowedTokenIDs) <= 20 {
@@ -302,7 +226,6 @@ func listTracesFromOSS(f traceFilter) ([]map[string]interface{}, error) {
 			if err != nil {
 				return out, err
 			}
-			// Newest files first roughly by key sort reverse
 			objs := lsRes.Objects
 			sort.Slice(objs, func(i, j int) bool { return objs[i].Key > objs[j].Key })
 
@@ -362,7 +285,6 @@ func matchTraceFilter(rec map[string]interface{}, f traceFilter) bool {
 func traceTimestamp(rec map[string]interface{}) int64 {
 	switch v := rec["timestamp"].(type) {
 	case float64:
-		// seconds or ms
 		if v > 1e12 {
 			return int64(v / 1000)
 		}
@@ -391,23 +313,6 @@ func traceTimestamp(rec map[string]interface{}) int64 {
 	return 0
 }
 
-func dedupTraces(in []map[string]interface{}) []map[string]interface{} {
-	seen := make(map[string]struct{}, len(in))
-	out := make([]map[string]interface{}, 0, len(in))
-	for _, rec := range in {
-		key, _ := rec["flow_id"].(string)
-		if key == "" {
-			key = fmt.Sprintf("%d|%v|%v", toInt(rec["token_id"]), rec["session_id"], rec["timestamp"])
-		}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, rec)
-	}
-	return out
-}
-
 func parseTraceLimit(s string) int {
 	n, err := strconv.Atoi(s)
 	if err != nil || n < 1 {
@@ -431,7 +336,6 @@ func parseOptionalInt(s string) int {
 	return n
 }
 
-// parseTimeQuery accepts unix seconds or RFC3339 / "2006-01-02 15:04:05" / date-only
 func parseTimeQuery(s string) int64 {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -467,7 +371,7 @@ func ensureOSSClient() error {
 
 	cfg := common.GetTraceOSSConfig()
 	if cfg.Endpoint == "" || cfg.AccessKeyID == "" {
-		return fmt.Errorf("OSS credentials not configured (set TRACE_OSS_* env vars)")
+		return fmt.Errorf("OSS credentials not configured")
 	}
 
 	client, err := oss.New(cfg.Endpoint, cfg.AccessKeyID, cfg.AccessKeySecret)
@@ -486,18 +390,14 @@ func ensureOSSClient() error {
 }
 
 func readTracesWithRange(ossPath string, limit int) ([]map[string]interface{}, error) {
-	// 一个会话现在只有一个对象，长会话可以远超读取上限，所以读尾部而不是
-	// 读头部——用户要看的是最近几轮，不是最早几轮。
 	maxBytes := common.GetTraceReadMaxBytes()
 
 	body, err := ossBucketCache.GetObject(ossPath, oss.NormalizedRange(fmt.Sprintf("-%d", maxBytes)))
 	if err == nil {
 		defer body.Close()
-		// 尾部读取几乎必然从某一行中间切开，首行是残缺 JSON，必须丢弃。
 		return scanTraceJSONL(io.LimitReader(body, maxBytes), limit, true)
 	}
 
-	// 回退全量读：此时首行是真实记录，不能跳过。
 	body, err = ossBucketCache.GetObject(ossPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read OSS object: %w", err)
@@ -507,8 +407,6 @@ func readTracesWithRange(ossPath string, limit int) ([]map[string]interface{}, e
 	return scanTraceJSONL(io.LimitReader(body, maxBytes), limit, false)
 }
 
-// scanTraceJSONL 逐行解码轨迹记录。skipFirstLine 用于尾部读取场景：
-// 字节级切割会留下一个残缺的首行，若不丢弃则每次查询都刷一条解析错误日志。
 func scanTraceJSONL(r io.Reader, limit int, skipFirstLine bool) ([]map[string]interface{}, error) {
 	maxBytes := common.GetTraceReadMaxBytes()
 
@@ -557,3 +455,4 @@ func toInt(v interface{}) int {
 		return 0
 	}
 }
+
