@@ -2,12 +2,31 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/aliyun/aliyun-oss-go-sdk/oss"
 )
+
+// newOSSBucket 建立 OSS 连接。配置错误属于启动期致命问题，直接退出比
+// 带着坏配置跑起来更好。
+func newOSSBucket(cfg *Config) *oss.Bucket {
+	client, err := oss.New(cfg.OSSEndpoint, cfg.OSSAccessKeyID, cfg.OSSAccessKeySecret)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to create OSS client: %v\n", err)
+		os.Exit(1)
+	}
+	bucket, err := client.Bucket(cfg.OSSBucket)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to get OSS bucket %s: %v\n", cfg.OSSBucket, err)
+		os.Exit(1)
+	}
+	return bucket
+}
 
 func main() {
 	// Load configuration
@@ -37,10 +56,9 @@ func main() {
 	consumer := NewConsumer(cfg.RedisURL, instanceID)
 	aggregator := NewAggregator(cfg.SessionTimeoutSeconds)
 	uploader := NewUploader(
-		cfg.OSSEndpoint,
-		cfg.OSSAccessKeyID,
-		cfg.OSSAccessKeySecret,
-		cfg.OSSBucket,
+		newOSSObjectStore(newOSSBucket(cfg)),
+		newRedisSessionLocker(consumer.Client()),
+		instanceID,
 	)
 
 	// Crash recovery: reclaim any records left in processing list from previous run
@@ -205,6 +223,11 @@ func doUploadSessions(ctx context.Context, consumer *Consumer, aggregator *Aggre
 		uploadCancel()
 
 		if err != nil {
+			// 锁竞争是预期状态：另一实例正在写同一会话。本批留在
+			// aggregator 与 processing list 中，下一轮 tick 重试。
+			if errors.Is(err, errSessionLocked) {
+				continue
+			}
 			fmt.Printf("Failed to upload session %s: %v\n", sessionKey, err)
 		} else {
 			fmt.Printf("Successfully uploaded %d records for session %s\n", len(records), sessionKey)
@@ -244,6 +267,11 @@ func flushAllSessions(ctx context.Context, consumer *Consumer, aggregator *Aggre
 		uploadCancel()
 
 		if err != nil {
+			if errors.Is(err, errSessionLocked) {
+				// 关机时被别的实例占着锁：记录留在 processing list，
+				// 由那个实例或下次启动恢复。
+				continue
+			}
 			fmt.Printf("Failed to flush session %s: %v\n", sessionKey, err)
 			// On failure, records stay in processing list for next startup recovery
 		} else {

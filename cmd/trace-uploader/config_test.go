@@ -59,7 +59,23 @@ func TestLoadConfig_Defaults(t *testing.T) {
 }
 
 func TestLoadConfig_MissingRequired(t *testing.T) {
-	os.Clearenv()
+	// 只清 LoadConfig 读取的变量。os.Clearenv() 会连 SystemRoot 一起清掉，
+	// 之后同进程内所有 net.Listen 都会失败（Windows 上 winsock 初始化依赖它），
+	// 导致后续用到 miniredis 的测试全部误报。
+	for _, key := range []string{
+		"REDIS_CONN_STRING",
+		"TRACE_OSS_ENDPOINT",
+		"TRACE_OSS_ACCESS_KEY_ID",
+		"TRACE_OSS_ACCESS_KEY_SECRET",
+		"TRACE_OSS_BUCKET",
+		"TRACE_UPLOAD_INTERVAL",
+		"TRACE_SESSION_TIMEOUT",
+		"TRACE_QUEUE_KEY",
+		"TRACE_SESSION_PREFIX",
+	} {
+		t.Setenv(key, "")
+		os.Unsetenv(key)
+	}
 
 	_, err := LoadConfig()
 	assert.Error(t, err)
