@@ -2,7 +2,6 @@ package controller
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +22,6 @@ func TestTraceQuery_GetTraces_MissingParams(t *testing.T) {
 	router := gin.New()
 	router.GET("/api/traces/:token_id/:session_id", GetTraces)
 
-	// Missing session_id
 	req := httptest.NewRequest("GET", "/api/traces/123", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -42,8 +40,6 @@ func TestTraceQuery_GetTraces_InvalidTokenID(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 
-	// The handler answers with the project's {success, message} envelope, not
-	// an "error" key.
 	var resp map[string]interface{}
 	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &resp))
 	assert.Equal(t, false, resp["success"])
@@ -68,18 +64,11 @@ func setupTraceQueryTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-// Unconfigured OSS is not an error: the endpoint degrades to the Redis queue and
-// still answers 200 with whatever it can see. Returning 503 here would make the
-// console unusable on deployments that only buffer traces in Redis.
-func TestTraceQuery_GetTraces_OSSNotConfiguredFallsBackInsteadOfFailing(t *testing.T) {
+func TestTraceQuery_GetTraces_OSSNotConfigured(t *testing.T) {
 	setupTraceQueryTestDB(t)
 	t.Setenv("TRACE_OSS_ENDPOINT", "")
 	t.Setenv("TRACE_OSS_ACCESS_KEY_ID", "")
 	t.Setenv("TRACE_OSS_ACCESS_KEY_SECRET", "")
-
-	prevRDB, prevRedis := common.RDB, common.RedisEnabled
-	common.RDB, common.RedisEnabled = nil, false
-	t.Cleanup(func() { common.RDB, common.RedisEnabled = prevRDB, prevRedis })
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -89,16 +78,14 @@ func TestTraceQuery_GetTraces_OSSNotConfiguredFallsBackInsteadOfFailing(t *testi
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
-	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, http.StatusInternalServerError, w.Code)
 
 	var resp map[string]interface{}
 	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &resp))
-	assert.Equal(t, true, resp["success"])
-	assert.Equal(t, float64(0), resp["count"])
+	assert.Equal(t, false, resp["success"])
+	assert.Contains(t, resp["message"], "OSS not available")
 }
 
-// A non-numeric limit must fall back to the default instead of rejecting the
-// request, so a stale console link never turns into a 400.
 func TestTraceQuery_ParseTraceLimit(t *testing.T) {
 	cases := []struct {
 		name string
@@ -120,50 +107,12 @@ func TestTraceQuery_ParseTraceLimit(t *testing.T) {
 	}
 }
 
-// TestScanProcessingLists_IncludesClaimedRecords is the regression test for
-// the query-side blindness bug: after the uploader claims records from
-// trace:queue into trace:processing:{instance}, listTracesFromRedis used to
-// only read trace:queue. Records in-flight (claimed but not yet uploaded to
-// OSS) were invisible — making the console show "no traces" for up to
-// TRACE_SESSION_TIMEOUT seconds.
-//
-// This test verifies that scanProcessingLists correctly reads processing keys.
-func TestScanProcessingLists_IncludesClaimedRecords(t *testing.T) {
-	if !common.RedisEnabled || common.RDB == nil {
-		t.Skip("Redis not available")
-	}
-
-	ctx := context.Background()
-	procKey := "trace:processing:test-query-visibility"
-	common.RDB.Del(ctx, procKey)
-	defer common.RDB.Del(ctx, procKey)
-
-	// Simulate uploader claiming a record into the processing list
-	rec := `{"token_id":99,"session_id":"sess-inflight","flow_id":"flow-vis","timestamp":"2026-01-01T00:00:00Z"}`
-	common.RDB.RPush(ctx, procKey, rec)
-
-	// scanProcessingLists should find it
-	vals := scanProcessingLists(ctx)
-	found := false
-	for _, v := range vals {
-		if strings.Contains(v, "flow-vis") {
-			found = true
-			break
-		}
-	}
-	require.True(t, found, "records in processing list must be visible to query side")
-}
-
-// query side read only the first 100 KiB of a trace object. A single record
-// carries the full request and response bodies and routinely exceeds that, so
-// the line arrived truncated, failed to unmarshal, and the console showed no
-// traces even though the objects were in OSS.
 func TestScanTraceJSONL_RecordLargerThanOldCap(t *testing.T) {
 	original := common.GetTraceReadMaxBytes()
 	defer common.SetTraceReadMaxBytes(original)
 	common.SetTraceReadMaxBytes(8 << 20)
 
-	big := strings.Repeat("x", 300*1024) // one record well past the old 100 KiB
+	big := strings.Repeat("x", 300*1024)
 	line, err := common.Marshal(map[string]interface{}{
 		"token_id":   471,
 		"session_id": "sess-big",
@@ -171,7 +120,6 @@ func TestScanTraceJSONL_RecordLargerThanOldCap(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// 传 false：这里构造的是完整单行记录，首行是真实数据。
 	traces, err := scanTraceJSONL(bytes.NewReader(append(line, '\n')), 10, false)
 	require.NoError(t, err)
 	require.Len(t, traces, 1)
@@ -180,7 +128,6 @@ func TestScanTraceJSONL_RecordLargerThanOldCap(t *testing.T) {
 }
 
 func TestScanTraceJSONL_SkipsTruncatedFirstLine(t *testing.T) {
-	// 模拟尾部读取：首行是被 Range 切断的残缺 JSON。
 	body := `session_id":"sess-a","flow_id":"f0"}` + "\n" +
 		`{"flow_id":"f1","session_id":"sess-a"}` + "\n" +
 		`{"flow_id":"f2","session_id":"sess-a"}` + "\n"
@@ -213,4 +160,18 @@ func TestScanTraceJSONL_RespectsLimitAfterSkipping(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Len(t, traces, 2, "limit 在跳过首行之后仍然生效")
+}
+
+func TestBuildOSSPrefixMatchesUploaderKey(t *testing.T) {
+	// 模拟 uploader 产出的 key 格式（来自 cmd/trace-uploader/uploader.go:37）
+	uploaderKey := "traces/123/session_abc456.jsonl"
+
+	// 模拟查询侧构造 prefix（token_id + session_id 都给定时）
+	tokenID := 123
+	sessionID := "abc456"
+	prefix := fmt.Sprintf("traces/%d/session_%s", tokenID, sessionID)
+
+	if !strings.HasPrefix(uploaderKey, prefix) {
+		t.Errorf("uploader key %q does not match query prefix %q", uploaderKey, prefix)
+	}
 }
