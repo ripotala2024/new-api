@@ -534,6 +534,9 @@ func (h *upstreamHandler) testConnQuery(ctx context.Context, siteType, baseURL, 
 	if siteType == "kimi" {
 		return QueryBalanceKimi(ctx, baseURL, sk, userID)
 	}
+	if siteType == "sub2api" {
+		return QueryBalanceSub2API(ctx, baseURL, sk, userID)
+	}
 	return h.queryFn(ctx, baseURL, sk, userID)
 }
 

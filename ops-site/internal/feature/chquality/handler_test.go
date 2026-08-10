@@ -119,6 +119,9 @@ func (f *fakeUp) SQLExec(context.Context, string, map[string]any) (upstream.SQLR
 func (f *fakeUp) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
 	return upstream.SQLResult{}, nil
 }
+func (f *fakeUp) LogBatchInsert(context.Context, []upstream.LogRow) (int, int, error) {
+	return 0, 0, nil
+}
 func (f *fakeUp) DisableChannel(context.Context, int) error { return nil }
 func (f *fakeUp) EnableChannel(context.Context, int) error  { return nil }
 func (f *fakeUp) ChannelList(context.Context) ([]upstream.ChannelRow, error) {

@@ -1,0 +1,16 @@
+# 前端依赖由镜像内 bun install 重装，不从宿主传入
+# （node_modules 内的符号链接会导致构建上下文打包失败）
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+
+# 前端构建产物由镜像内 web 阶段生成
+internal/feature/viewer/static/index.html
+internal/feature/viewer/static/assets/
+
+# 本地配置与产物
+.env
+*.log
+/token-portal
+.git/
+.DS_Store

@@ -93,7 +93,17 @@ type Log struct {
 	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
 	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
 	Other             string `json:"other"`
-	Site              string `json:"site" gorm:"index;size:64;default:''"`
+	Site              string `json:"site" gorm:"index;size:64;default:'';index:idx_logs_site_source,priority:1"`
+	// SourceId 是跨站归档日志在源站的主键，与 Site 组成幂等键 (site, source_id)。
+	// 本站自产日志恒为 0；仅经 POST /api/log/batch 写入的归档日志才有值。
+	// 组合索引供批量写入前的去重查询使用（详见 BatchInsertLogs）。
+	SourceId int64 `json:"source_id,omitempty" gorm:"default:0;index:idx_logs_site_source,priority:2"`
+	// IdIsDisplayOnly 标记本次响应里的 Id 是按页重排的展示序号而非真实主键。
+	// 日志库为 ClickHouse 时该表无自增主键，列表接口用 assignDisplayLogIds
+	// 填充连续序号供前端做 key。跨站同步据此判断能否把 Id 当作幂等键投递：
+	// 为 true 时不得投递，否则跨页序号碰撞会让目标站误吞不相关的日志。
+	// 仅出现在 API 响应中，不落库（gorm:"-"）。
+	IdIsDisplayOnly bool `json:"id_is_display_only,omitempty" gorm:"-"`
 }
 
 // don't use iota, avoid change log type value
@@ -126,9 +136,12 @@ func clickHouseLogOrder(prefix string) string {
 	return prefix + "created_at desc, " + prefix + "request_id desc"
 }
 
+// assignDisplayLogIds 为无自增主键的日志库（ClickHouse）填充按页连续的展示序号，
+// 并置 IdIsDisplayOnly 告知调用方该 Id 不是真实主键，不可用作跨站同步的幂等键。
 func assignDisplayLogIds(logs []*Log, startIdx int) {
 	for i := range logs {
 		logs[i].Id = startIdx + i + 1
+		logs[i].IdIsDisplayOnly = true
 	}
 }
 

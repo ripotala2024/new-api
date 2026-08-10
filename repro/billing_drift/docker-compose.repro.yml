@@ -1,0 +1,130 @@
+# 断流计费虚高复现栈
+#
+# 拓扑:
+#   [压测] -> [下游 new-api :13000] -> [切断代理 :13003] -> [上游 new-api :13002] -> [mock :18080]
+#                    |                     只掐下游这一跳          |                    完整返回 usage
+#                    +---------------------- PG :15432 -----------+
+#
+# 目的: 复现"上游末帧 usage 丢失 -> 下游本地估算虚高扣费",
+#       并测量上游日志落库相对下游结算的时序延迟,验证同步回查是否可行。
+#
+# 用法:
+#   docker compose -p repro -f repro/billing_drift/docker-compose.repro.yml up -d --build
+#   docker compose -p repro -f repro/billing_drift/docker-compose.repro.yml down -v
+
+services:
+  repro-pg:
+    image: postgres:15-alpine
+    container_name: repro-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: root
+      POSTGRES_PASSWORD: "123456"
+      POSTGRES_DB: new-api
+    ports:
+      - "15432:5432"
+    volumes:
+      - ./initdb.sql:/docker-entrypoint-initdb.d/initdb.sql:ro
+    networks:
+      - repro-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U root -d new-api"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  repro-redis:
+    image: redis:7-alpine
+    container_name: repro-redis
+    restart: unless-stopped
+    networks:
+      - repro-net
+
+  # 上游 new-api: 本套代码, 渠道指向 mock, 能完整读到 usage 并正常落库真实值
+  repro-upstream:
+    build:
+      context: ../..
+      dockerfile: repro/billing_drift/Dockerfile.repro
+    image: new-api-repro:local
+    container_name: repro-upstream
+    restart: unless-stopped
+    ports:
+      - "13002:3000"
+    environment:
+      - SQL_DSN=postgresql://root:123456@repro-pg:5432/new-api-upstream
+      - REDIS_CONN_STRING=redis://repro-redis
+      - TZ=Asia/Shanghai
+      - BATCH_UPDATE_ENABLED=false
+      - ERROR_LOG_ENABLED=true
+      - NODE_NAME=repro-upstream
+    depends_on:
+      repro-pg:
+        condition: service_healthy
+      repro-redis:
+        condition: service_started
+    networks:
+      - repro-net
+
+  # 下游 new-api: 本套代码, 渠道指向切断代理, 末帧被掐 -> 走本地估算
+  repro-downstream:
+    image: new-api-repro:local
+    container_name: repro-downstream
+    restart: unless-stopped
+    ports:
+      - "13000:3000"
+    environment:
+      - SQL_DSN=postgresql://root:123456@repro-pg:5432/new-api-downstream
+      - REDIS_CONN_STRING=redis://repro-redis
+      - TZ=Asia/Shanghai
+      - BATCH_UPDATE_ENABLED=false
+      - ERROR_LOG_ENABLED=true
+      - NODE_NAME=repro-downstream
+    depends_on:
+      repro-pg:
+        condition: service_healthy
+      repro-redis:
+        condition: service_started
+      repro-upstream:
+        condition: service_started
+    networks:
+      - repro-net
+
+  # mock 真上游: 完整返回 usage 末帧 (真实 prompt_tokens=800000)
+  repro-mock:
+    image: python:3.12-alpine
+    container_name: repro-mock
+    restart: unless-stopped
+    working_dir: /app
+    volumes:
+      - ./mock_upstream.py:/app/mock_upstream.py:ro
+    environment:
+      - PORT=18080
+      - REAL_PROMPT_TOKENS=800000
+      - CONTENT_CHUNKS=5
+      - CHUNK_DELAY_MS=150
+    command: ["python", "/app/mock_upstream.py"]
+    networks:
+      - repro-net
+
+  # 切断代理: 下游->上游, 在 usage 末帧前掐断下游连接
+  repro-cut:
+    image: python:3.12-alpine
+    container_name: repro-cut
+    restart: unless-stopped
+    working_dir: /app
+    volumes:
+      - ./cut_proxy.py:/app/cut_proxy.py:ro
+    environment:
+      - PORT=13003
+      - UPSTREAM_BASE=http://repro-upstream:3000
+      - CUT_MODE=after_finish
+    command: ["python", "/app/cut_proxy.py"]
+    depends_on:
+      repro-upstream:
+        condition: service_started
+    networks:
+      - repro-net
+
+networks:
+  repro-net:
+    driver: bridge

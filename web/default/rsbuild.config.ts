@@ -10,6 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 export default defineConfig(({ envMode }) => {
   const env = loadEnv({ mode: envMode, prefixes: ['VITE_'] })
+  const appTitle = process.env.VITE_APP_TITLE || env.rawPublicVars.VITE_APP_TITLE || 'TokenAPI'
   const serverUrl =
     process.env.VITE_REACT_APP_SERVER_URL ||
     env.rawPublicVars.VITE_REACT_APP_SERVER_URL ||
@@ -64,6 +65,9 @@ export default defineConfig(({ envMode }) => {
     },
     html: {
       template: './index.html',
+      templateParameters: {
+        appTitle,
+      },
     },
     server: {
       host: '0.0.0.0',
