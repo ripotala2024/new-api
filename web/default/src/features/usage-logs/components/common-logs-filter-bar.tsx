@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQueryClient, useIsFetching } from '@tanstack/react-query'
 import { useNavigate, getRouteApi } from '@tanstack/react-router'
 import type { Table } from '@tanstack/react-table'
-import { Eye, EyeOff } from 'lucide-react'
+import { Eye, EyeOff, ChevronUp, ChevronDown } from 'lucide-react'
 import { useState, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -118,7 +118,8 @@ export function CommonLogsFilterBar<TData>(
   const queryClient = useQueryClient()
   const searchParams = route.useSearch()
   const isAdmin = useIsAdmin()
-  const { sensitiveVisible, setSensitiveVisible } = useUsageLogsContext()
+  const { sensitiveVisible, setSensitiveVisible, statsVisible, setStatsVisible } =
+    useUsageLogsContext()
   const fetchingLogs = useIsFetching({ queryKey: ['logs'] })
 
   const searchState = useMemo<CommonLogDraft>(() => {
@@ -267,6 +268,42 @@ export function CommonLogsFilterBar<TData>(
   const statsBar = (
     <div className='flex flex-wrap items-center gap-2'>
       <CommonLogsStats />
+      {statsVisible && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant='ghost'
+                size='icon'
+                onClick={() => setStatsVisible(false)}
+                aria-label={t('Hide Statistics')}
+                className='text-muted-foreground hover:text-foreground size-7'
+              />
+            }
+          >
+            <ChevronUp className='size-4' />
+          </TooltipTrigger>
+          <TooltipContent>{t('Hide Statistics')}</TooltipContent>
+        </Tooltip>
+      )}
+      {!statsVisible && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant='ghost'
+                size='icon'
+                onClick={() => setStatsVisible(true)}
+                aria-label={t('Show Statistics')}
+                className='text-muted-foreground hover:text-foreground size-7'
+              />
+            }
+          >
+            <ChevronDown className='size-4' />
+          </TooltipTrigger>
+          <TooltipContent>{t('Show Statistics')}</TooltipContent>
+        </Tooltip>
+      )}
     </div>
   )
   const sensitiveToggle = (

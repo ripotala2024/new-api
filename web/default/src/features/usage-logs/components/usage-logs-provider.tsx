@@ -17,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  type ReactNode,
+} from 'react'
 
 import type { ChannelAffinityInfo } from '../types'
 
@@ -32,6 +38,8 @@ interface UsageLogsContextValue {
   setAffinityDialogOpen: (open: boolean) => void
   sensitiveVisible: boolean
   setSensitiveVisible: (visible: boolean) => void
+  statsVisible: boolean
+  setStatsVisible: (visible: boolean) => void
 }
 
 const UsageLogsContext = createContext<UsageLogsContextValue | undefined>(
@@ -45,6 +53,22 @@ export function UsageLogsProvider({ children }: { children: ReactNode }) {
     useState<ChannelAffinityInfo | null>(null)
   const [affinityDialogOpen, setAffinityDialogOpen] = useState(false)
   const [sensitiveVisible, setSensitiveVisible] = useState(true)
+  const [statsVisible, setStatsVisible] = useState(() => {
+    try {
+      const stored = localStorage.getItem('usage-logs-stats-visible')
+      return stored === null ? true : JSON.parse(stored)
+    } catch {
+      return true
+    }
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('usage-logs-stats-visible', JSON.stringify(statsVisible))
+    } catch {
+      // ignore
+    }
+  }, [statsVisible])
 
   return (
     <UsageLogsContext.Provider
@@ -59,6 +83,8 @@ export function UsageLogsProvider({ children }: { children: ReactNode }) {
         setAffinityDialogOpen,
         sensitiveVisible,
         setSensitiveVisible,
+        statsVisible,
+        setStatsVisible,
       }}
     >
       {children}
