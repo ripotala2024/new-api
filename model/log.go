@@ -98,6 +98,10 @@ type Log struct {
 	// 本站自产日志恒为 0；仅经 POST /api/log/batch 写入的归档日志才有值。
 	// 组合索引供批量写入前的去重查询使用（详见 BatchInsertLogs）。
 	SourceId int64 `json:"source_id,omitempty" gorm:"default:0;index:idx_logs_site_source,priority:2"`
+	// FrtMs 是流式请求首次响应时间（First Response Time, 毫秒）。
+	// 物化列，从 Other JSON 中的 frt 字段提取，用于加速百分位统计查询。
+	// 仅流式请求（IsStream=true）有值；非流式请求或未记录 frt 时为 NULL。
+	FrtMs *float64 `json:"frt_ms,omitempty" gorm:"type:double precision"`
 	// IdIsDisplayOnly 标记本次响应里的 Id 是按页重排的展示序号而非真实主键。
 	// 日志库为 ClickHouse 时该表无自增主键，列表接口用 assignDisplayLogIds
 	// 填充连续序号供前端做 key。跨站同步据此判断能否把 Id 当作幂等键投递：
@@ -376,6 +380,7 @@ type RecordConsumeLogParams struct {
 	IsStream         bool                   `json:"is_stream"`
 	Group            string                 `json:"group"`
 	Other            map[string]interface{} `json:"other"`
+	FrtMs            float64                `json:"frt_ms"`
 }
 
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
@@ -411,6 +416,13 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		UseTime:          params.UseTimeSeconds,
 		IsStream:         params.IsStream,
 		Group:            params.Group,
+		FrtMs: func() *float64 {
+			if params.FrtMs > 0 {
+				v := params.FrtMs
+				return &v
+			}
+			return nil
+		}(),
 		Ip: func() string {
 			if needRecordIp {
 				return c.ClientIP()
@@ -790,13 +802,10 @@ var statHistUpperBoundsSec = []float64{1, 2, 4, 8, 16, 32, 64}
 // 参照 buildRankingCacheExprs 的方言分支：PostgreSQL / MySQL / 其余（SQLite，
 // ClickHouse 同现有约定落入此分支）。仅在 other 非空 JSON 时提取，避免解析报错。
 func buildFrtExprs() (avgExpr, minExpr, maxExpr string) {
-	extract := frtRawExtractExpr()
-	guard := func(inner string) string {
-		return fmt.Sprintf(`CASE WHEN other != '' AND other != '{}' THEN %s END`, inner)
-	}
-	avgExpr = fmt.Sprintf(`COALESCE(AVG(%s), 0)`, guard(extract))
-	minExpr = fmt.Sprintf(`COALESCE(MIN(%s), 0)`, guard(extract))
-	maxExpr = fmt.Sprintf(`COALESCE(MAX(%s), 0)`, guard(extract))
+	// 优先使用物化列 frt_ms（已建立索引），避免 JSON 解析和全表扫描
+	avgExpr = `COALESCE(AVG(frt_ms), 0)`
+	minExpr = `COALESCE(MIN(frt_ms), 0)`
+	maxExpr = `COALESCE(MAX(frt_ms), 0)`
 	return
 }
 
