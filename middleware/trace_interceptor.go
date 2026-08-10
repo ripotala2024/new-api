@@ -49,6 +49,17 @@ func TraceInterceptor() gin.HandlerFunc {
 		duration := time.Since(startTime).Seconds()
 		tokenID, _ := common.GetContextKey(c, constant.ContextKeyTokenId)
 
+		// relay 层把最终发往上游的请求体写进了 context，优先记录它：它含 model mapping、
+		// system prompt 注入、thinking 补全等网关侧改动，才是实际发出去的内容。
+		// 只能在 c.Next() 之后读 —— 这个 key 是 relay 执行期间写入的，放到捕获原始 body
+		// 那里读永远取不到。relay 未写入（非 relay 路由、请求提前失败、解析失败静默跳过）
+		// 时沿用上面捕获的客户端原始请求。
+		if modified, ok := common.GetContextKey(c, constant.ContextKeyModifiedRequest); ok {
+			if reqMap, ok := modified.(map[string]interface{}); ok && len(reqMap) > 0 {
+				requestBody = reqMap
+			}
+		}
+
 		// Check if response is streaming (SSE)
 		contentType := c.Writer.Header().Get("Content-Type")
 		isStreaming := contentType == "text/event-stream"
