@@ -467,3 +467,90 @@ func TestTraceQuery_HTTPAuthzShortCircuitsBeforeStorage(t *testing.T) {
 		})
 	}
 }
+
+// ---- Task 4: OSS 文件列表接口测试 ----
+
+func TestListTraceFiles_Authorization(t *testing.T) {
+	db := setupTraceQueryTestDB(t)
+	seedTraceAuthzTokens(t, db)
+	resetTraceOSSClientCache(t)
+	t.Setenv("TRACE_OSS_ENDPOINT", "")
+
+	tests := []struct {
+		name         string
+		userID       int
+		role         int
+		tokenID      int
+		expectFiles  bool
+		expectSource string
+	}{
+		{
+			name:         "管理员可列举任意 token",
+			userID:       1,
+			role:         common.RoleAdminUser,
+			tokenID:      901,
+			expectFiles:  false, // OSS 未配置,返回空列表
+			expectSource: "none",
+		},
+		{
+			name:         "非管理员只能列举自己的 token",
+			userID:       traceAttackerUserID,
+			role:         common.RoleCommonUser,
+			tokenID:      traceAttackerTokenID,
+			expectFiles:  false,
+			expectSource: "none",
+		},
+		{
+			name:         "非管理员查询别人 token 返回空",
+			userID:       traceAttackerUserID,
+			role:         common.RoleCommonUser,
+			tokenID:      traceOwnerTokenID,
+			expectFiles:  false,
+			expectSource: "none",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			router := newTraceFilesAuthzRouter(tt.userID, tt.role)
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest("GET", fmt.Sprintf("/api/traces/files?token_id=%d&page=1&page_size=20", tt.tokenID), nil)
+			router.ServeHTTP(w, req)
+
+			require.Equal(t, http.StatusOK, w.Code)
+
+			var resp struct {
+				Success bool   `json:"success"`
+				Source  string `json:"source"`
+				Data    struct {
+					Files      []map[string]interface{} `json:"files"`
+					Total      int                      `json:"total"`
+					Page       int                      `json:"page"`
+					PageSize   int                      `json:"page_size"`
+					NextMarker string                   `json:"next_marker"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &resp))
+
+			assert.Equal(t, tt.expectSource, resp.Source)
+			if tt.expectFiles {
+				assert.NotEmpty(t, resp.Data.Files)
+			} else {
+				assert.Empty(t, resp.Data.Files)
+			}
+		})
+	}
+}
+
+func newTraceFilesAuthzRouter(userID, role int) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("id", userID)
+		c.Set("role", role)
+	})
+	router.GET("/api/traces/files", ListTraceFiles)
+	return router
+}
+

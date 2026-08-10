@@ -434,6 +434,7 @@ func SetApiRouter(router *gin.Engine) {
 		// Trace query API（列表筛选 + 单会话详情）
 		apiRouter.GET("/traces", middleware.UserAuth(), controller.ListTraces)
 		apiRouter.GET("/traces/:token_id/:session_id", middleware.UserAuth(), controller.GetTraces)
+		apiRouter.GET("/traces/files", middleware.UserAuth(), controller.ListTraceFiles)
 
 		sqlRoute := apiRouter.Group("/sql")
 		sqlRoute.Use(middleware.AdminAuth(), middleware.SqlIPWhitelist())
