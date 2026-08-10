@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,83 +11,140 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestUploader_Upload(t *testing.T) {
-	// Skip if OSS credentials not configured
-	endpoint := os.Getenv("TEST_OSS_ENDPOINT")
-	accessKeyID := os.Getenv("TEST_OSS_ACCESS_KEY_ID")
-	accessKeySecret := os.Getenv("TEST_OSS_ACCESS_KEY_SECRET")
-	bucket := os.Getenv("TEST_OSS_BUCKET")
+// stubLocker 按预设结果响应，用于驱动锁竞争路径。
+type stubLocker struct {
+	grant     bool
+	lockCalls int
+	released  int
+}
 
-	if endpoint == "" || accessKeyID == "" || accessKeySecret == "" || bucket == "" {
-		t.Skip("OSS credentials not configured, skipping integration test. Set TEST_OSS_ENDPOINT, TEST_OSS_ACCESS_KEY_ID, TEST_OSS_ACCESS_KEY_SECRET, TEST_OSS_BUCKET")
+func (s *stubLocker) Lock(_ context.Context, _ string) (func(), bool) {
+	s.lockCalls++
+	if !s.grant {
+		return func() {}, false
 	}
+	return func() { s.released++ }, true
+}
 
-	uploader := NewUploader(endpoint, accessKeyID, accessKeySecret, bucket)
-
-	records := []*common.TraceRecord{
-		{
-			TokenID:   999,
-			SessionID: "sess-integration-test",
-			FlowID:    "flow-test-1",
+func testRecords(sessionID string, flowIDs ...string) []*common.TraceRecord {
+	records := make([]*common.TraceRecord, 0, len(flowIDs))
+	for _, id := range flowIDs {
+		records = append(records, &common.TraceRecord{
+			TokenID:   7,
+			SessionID: sessionID,
+			FlowID:    id,
 			Duration:  1.5,
-			Request:   map[string]interface{}{"model": "gpt-4", "messages": []interface{}{map[string]interface{}{"role": "user", "content": "Hello"}}},
-			Response:  map[string]interface{}{"id": "msg-1", "choices": []interface{}{map[string]interface{}{"message": map[string]interface{}{"content": "Hi"}}}},
+			Status:    200,
 			Timestamp: time.Now(),
-		},
-		{
-			TokenID:   999,
-			SessionID: "sess-integration-test",
-			FlowID:    "flow-test-2",
-			Duration:  2.0,
-			Request:   map[string]interface{}{"model": "gpt-4", "messages": []interface{}{map[string]interface{}{"role": "user", "content": "How are you"}}},
-			Response:  map[string]interface{}{"id": "msg-2", "choices": []interface{}{map[string]interface{}{"message": map[string]interface{}{"content": "Good"}}}},
-			Timestamp: time.Now().Add(1 * time.Second),
-		},
+			Request:   map[string]interface{}{"model": "claude-opus-4-8"},
+			Response:  map[string]interface{}{"id": "msg-" + id},
+		})
 	}
+	return records
+}
 
+func TestBuildSessionObjectKey_OneFilePerSession(t *testing.T) {
+	key := buildSessionObjectKey(7, "866083c0-5036-4967-bf09-ddde403d2713")
+
+	assert.Equal(t, "traces/7/session_866083c0-5036-4967-bf09-ddde403d2713.jsonl", key)
+	assert.Equal(t, key, buildSessionObjectKey(7, "866083c0-5036-4967-bf09-ddde403d2713"),
+		"同一会话必须始终解析到同一个对象")
+}
+
+func TestBuildSessionObjectKey_EmptySessionFallsBackToUnknown(t *testing.T) {
+	// 丢数据比路径难看更糟：session_id 缺失时仍要落盘。
+	assert.Equal(t, "traces/7/session_unknown.jsonl", buildSessionObjectKey(7, ""))
+}
+
+func TestUpload_TwoBatchesLandInOneObjectAsSeparateLines(t *testing.T) {
+	store := newFakeObjectStore()
+	locker := &stubLocker{grant: true}
+	uploader := NewUploader(store, locker, "pod-a")
 	ctx := context.Background()
-	err := uploader.Upload(ctx, 999, "sess-integration-test", records)
-	require.NoError(t, err)
 
-	t.Log("✓ Successfully uploaded test session to OSS")
-	t.Logf("  Path pattern: traces/999/sess-integration-test/%s-%s.jsonl", time.Now().Format("2006-01-02-15"), uploader.instanceID)
+	require.NoError(t, uploader.Upload(ctx, 7, "sess-a", testRecords("sess-a", "f1")))
+	require.NoError(t, uploader.Upload(ctx, 7, "sess-a", testRecords("sess-a", "f2", "f3")))
+
+	require.Len(t, store.objects, 1, "两批记录必须落进同一个对象")
+	content := string(store.objects["traces/7/session_sess-a.jsonl"])
+	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
+
+	require.Len(t, lines, 3, "三条记录应为三行")
+	assert.Contains(t, lines[0], `"flow_id":"f1"`)
+	assert.Contains(t, lines[1], `"flow_id":"f2"`)
+	assert.Contains(t, lines[2], `"flow_id":"f3"`)
+	assert.True(t, strings.HasSuffix(content, "\n"), "每行必须以换行结尾，否则下批追加会粘行")
 }
 
-func TestUploader_EmptyRecords(t *testing.T) {
-	uploader := NewUploader("oss-cn-hangzhou.aliyuncs.com", "test-key", "test-secret", "test-bucket")
+func TestUpload_RecordRetainsMetadataFields(t *testing.T) {
+	store := newFakeObjectStore()
+	uploader := NewUploader(store, &stubLocker{grant: true}, "pod-a")
 
-	ctx := context.Background()
-	err := uploader.Upload(ctx, 100, "sess-empty", []*common.TraceRecord{})
+	require.NoError(t, uploader.Upload(context.Background(), 7, "sess-a", testRecords("sess-a", "f1")))
 
-	// Should return nil without error (nothing to upload)
-	require.NoError(t, err)
+	line := string(store.objects["traces/7/session_sess-a.jsonl"])
+	// 查询侧的过滤/排序/去重依赖这些字段，裁掉它们会让 trace_query 失效。
+	assert.Contains(t, line, `"token_id":7`)
+	assert.Contains(t, line, `"session_id":"sess-a"`)
+	assert.Contains(t, line, `"status":200`)
+	assert.Contains(t, line, `"timestamp":`)
 }
 
-func TestUploader_GenerateOSSPath(t *testing.T) {
-	uploader := &Uploader{
-		instanceID: "pod-abc",
-	}
+func TestUpload_LockedSessionIsSkippedWithoutWriting(t *testing.T) {
+	store := newFakeObjectStore()
+	locker := &stubLocker{grant: false}
+	uploader := NewUploader(store, locker, "pod-a")
 
-	// Two consecutive calls for the same session must produce different paths
-	// (this is the regression test for the same-hour overwrite bug).
-	path1 := uploader.buildOSSPath(100, "sess-test")
-	path2 := uploader.buildOSSPath(100, "sess-test")
+	err := uploader.Upload(context.Background(), 7, "sess-a", testRecords("sess-a", "f1"))
 
-	assert.NotEqual(t, path1, path2, "consecutive uploads must produce unique paths")
-	assert.Contains(t, path1, "traces/100/sess-test/")
-	assert.Contains(t, path1, "-pod-abc-")
-	assert.True(t, strings.HasSuffix(path1, ".jsonl"))
+	require.ErrorIs(t, err, errSessionLocked,
+		"锁被占时必须返回 errSessionLocked，调用方据此跳过 ack")
+	assert.Empty(t, store.objects, "拿不到锁时不得写入")
+	assert.Equal(t, 0, store.appendCall, "拿不到锁时不得调用 Append")
 }
 
-func TestUploader_BuildOSSPath_UniqueAcrossRapidCalls(t *testing.T) {
-	uploader := &Uploader{
-		instanceID: "node-1",
-	}
+func TestUpload_ReleasesLockAfterSuccess(t *testing.T) {
+	locker := &stubLocker{grant: true}
+	uploader := NewUploader(newFakeObjectStore(), locker, "pod-a")
 
-	seen := make(map[string]struct{}, 100)
-	for i := 0; i < 100; i++ {
-		p := uploader.buildOSSPath(42, "sess-rapid")
-		require.NotContains(t, seen, p, "path collision at iteration %d", i)
-		seen[p] = struct{}{}
-	}
+	require.NoError(t, uploader.Upload(context.Background(), 7, "sess-a", testRecords("sess-a", "f1")))
+
+	assert.Equal(t, 1, locker.released, "成功后必须释放锁，否则该会话会被自己阻塞到 TTL")
+}
+
+func TestUpload_PositionMismatchIsRetriedAfterRefetch(t *testing.T) {
+	store := newFakeObjectStore()
+	// 第一次 Append 模拟位置过期，第二次正常写入。
+	store.appendErrs = []error{errPositionMismatch}
+	uploader := NewUploader(store, &stubLocker{grant: true}, "pod-a")
+
+	err := uploader.Upload(context.Background(), 7, "sess-a", testRecords("sess-a", "f1"))
+
+	require.NoError(t, err, "位置冲突必须重取位置后重试成功，而不是丢弃本批")
+	assert.Equal(t, 2, store.appendCall, "应恰好重试一次")
+	assert.Equal(t, 2, store.sizeCalls, "重试前必须重新查询位置")
+	assert.Contains(t, string(store.objects["traces/7/session_sess-a.jsonl"]), `"flow_id":"f1"`)
+}
+
+func TestUpload_PersistentPositionMismatchFailsWithoutLosingRecords(t *testing.T) {
+	store := newFakeObjectStore()
+	store.appendErrs = []error{errPositionMismatch, errPositionMismatch, errPositionMismatch}
+	uploader := NewUploader(store, &stubLocker{grant: true}, "pod-a")
+
+	err := uploader.Upload(context.Background(), 7, "sess-a", testRecords("sess-a", "f1"))
+
+	// 返回错误让调用方保留 processing list 中的记录，下次启动恢复。
+	require.Error(t, err)
+	assert.Equal(t, 3, store.appendCall, "重试上限为 3 次")
+}
+
+func TestUpload_EmptyRecordsIsNoOp(t *testing.T) {
+	store := newFakeObjectStore()
+	locker := &stubLocker{grant: true}
+	uploader := NewUploader(store, locker, "pod-a")
+
+	require.NoError(t, uploader.Upload(context.Background(), 7, "sess-a", nil))
+
+	assert.Equal(t, 0, locker.lockCalls, "空批次不该去抢锁")
+	assert.Empty(t, store.objects)
 }
