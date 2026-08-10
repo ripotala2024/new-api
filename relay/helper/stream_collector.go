@@ -3,6 +3,7 @@ package helper
 import (
 	"encoding/json"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -69,12 +70,19 @@ func reassembleSSEToMessage(sseText string) (map[string]interface{}, error) {
 		processSSEEvent(eventType, data, message, contentBlocks, toolJSONFragments)
 	}
 
-	// Assemble final content list in index order
-	var contentList []interface{}
-	for i := 0; i < len(contentBlocks); i++ {
-		if block, ok := contentBlocks[i]; ok {
-			contentList = append(contentList, block)
-		}
+	// Assemble final content list in index order. Iterating 0..len(contentBlocks)
+	// would silently drop blocks whenever upstream indices are not a dense range
+	// starting at 0 (e.g. a leading thinking block the collector never saw), so
+	// sort the actual keys instead.
+	indices := make([]int, 0, len(contentBlocks))
+	for idx := range contentBlocks {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+
+	contentList := make([]interface{}, 0, len(indices))
+	for _, idx := range indices {
+		contentList = append(contentList, contentBlocks[idx])
 	}
 	message["content"] = contentList
 
@@ -162,6 +170,12 @@ func processSSEEvent(
 					}
 				}
 			case "input_json_delta":
+				// Only accumulate for an index that content_block_start actually
+				// opened as tool_use; otherwise content_block_stop would later
+				// write into a missing block and panic on a nil map.
+				if _, opened := toolJSONFragments[idx]; !opened {
+					return
+				}
 				if partial, ok := delta["partial_json"].(string); ok {
 					toolJSONFragments[idx] = append(toolJSONFragments[idx], partial)
 				}
@@ -170,18 +184,25 @@ func processSSEEvent(
 
 	case "content_block_stop":
 		idx := int(getFloat(data, "index"))
-		if fragments, ok := toolJSONFragments[idx]; ok {
-			raw := strings.Join(fragments, "")
-			if raw != "" {
-				var input interface{}
-				if err := json.Unmarshal([]byte(raw), &input); err == nil {
-					contentBlocks[idx]["input"] = input
-				} else {
-					contentBlocks[idx]["input"] = raw
-					contentBlocks[idx]["_input_parse_error"] = true
-				}
-			}
-			delete(toolJSONFragments, idx)
+		fragments, ok := toolJSONFragments[idx]
+		if !ok {
+			return
+		}
+		delete(toolJSONFragments, idx)
+		block, ok := contentBlocks[idx]
+		if !ok {
+			return
+		}
+		raw := strings.Join(fragments, "")
+		if raw == "" {
+			return
+		}
+		var input interface{}
+		if err := json.Unmarshal([]byte(raw), &input); err == nil {
+			block["input"] = input
+		} else {
+			block["input"] = raw
+			block["_input_parse_error"] = true
 		}
 
 	case "message_delta":
