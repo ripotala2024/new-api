@@ -485,72 +485,40 @@ func ensureOSSClient() error {
 	return nil
 }
 
-func findLatestTraceFile(tokenID int, sessionID string) (string, error) {
-	prefix := fmt.Sprintf("traces/%d/%s/", tokenID, sessionID)
-
-	marker := ""
-	var latestFile string
-	var latestTime string
-
-	for {
-		lsRes, err := ossBucketCache.ListObjects(oss.Prefix(prefix), oss.Marker(marker), oss.MaxKeys(100))
-		if err != nil {
-			return "", fmt.Errorf("failed to list OSS objects: %w", err)
-		}
-
-		for _, object := range lsRes.Objects {
-			parts := strings.Split(object.Key, "/")
-			if len(parts) < 4 {
-				continue
-			}
-			filename := parts[len(parts)-1]
-			if len(filename) >= 13 {
-				dateHour := filename[:13]
-				if dateHour > latestTime {
-					latestTime = dateHour
-					latestFile = object.Key
-				}
-			}
-		}
-
-		if !lsRes.IsTruncated {
-			break
-		}
-		marker = lsRes.NextMarker
-	}
-
-	if latestFile == "" {
-		return "", fmt.Errorf("no trace files found for token %d session %s", tokenID, sessionID)
-	}
-	return latestFile, nil
-}
-
 func readTracesWithRange(ossPath string, limit int) ([]map[string]interface{}, error) {
-	// A single record holds the full request/response bodies and routinely runs
-	// into the hundreds of KiB, so the cap must stay well above one record:
-	// a byte-level cut lands mid-line and leaves the JSON unparseable.
+	// 一个会话现在只有一个对象，长会话可以远超读取上限，所以读尾部而不是
+	// 读头部——用户要看的是最近几轮，不是最早几轮。
 	maxBytes := common.GetTraceReadMaxBytes()
 
-	body, err := ossBucketCache.GetObject(ossPath, oss.Range(0, maxBytes-1))
+	body, err := ossBucketCache.GetObject(ossPath, oss.NormalizedRange(fmt.Sprintf("-%d", maxBytes)))
+	if err == nil {
+		defer body.Close()
+		// 尾部读取几乎必然从某一行中间切开，首行是残缺 JSON，必须丢弃。
+		return scanTraceJSONL(io.LimitReader(body, maxBytes), limit, true)
+	}
+
+	// 回退全量读：此时首行是真实记录，不能跳过。
+	body, err = ossBucketCache.GetObject(ossPath)
 	if err != nil {
-		body, err = ossBucketCache.GetObject(ossPath)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read OSS object: %w", err)
-		}
+		return nil, fmt.Errorf("failed to read OSS object: %w", err)
 	}
 	defer body.Close()
 
-	return scanTraceJSONL(io.LimitReader(body, maxBytes), limit)
+	return scanTraceJSONL(io.LimitReader(body, maxBytes), limit, false)
 }
 
-// scanTraceJSONL decodes one trace record per line, tolerating a partial
-// trailing line left by the read cap.
-func scanTraceJSONL(r io.Reader, limit int) ([]map[string]interface{}, error) {
+// scanTraceJSONL 逐行解码轨迹记录。skipFirstLine 用于尾部读取场景：
+// 字节级切割会留下一个残缺的首行，若不丢弃则每次查询都刷一条解析错误日志。
+func scanTraceJSONL(r io.Reader, limit int, skipFirstLine bool) ([]map[string]interface{}, error) {
 	maxBytes := common.GetTraceReadMaxBytes()
 
 	var traces []map[string]interface{}
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), int(maxBytes))
+
+	if skipFirstLine {
+		scanner.Scan()
+	}
 
 	for scanner.Scan() && len(traces) < limit {
 		line := scanner.Bytes()

@@ -171,9 +171,46 @@ func TestScanTraceJSONL_RecordLargerThanOldCap(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	traces, err := scanTraceJSONL(bytes.NewReader(append(line, '\n')), 10)
+	// 传 false：这里构造的是完整单行记录，首行是真实数据。
+	traces, err := scanTraceJSONL(bytes.NewReader(append(line, '\n')), 10, false)
 	require.NoError(t, err)
 	require.Len(t, traces, 1)
 	assert.Equal(t, 471, toInt(traces[0]["token_id"]))
 	assert.Equal(t, "sess-big", traces[0]["session_id"])
+}
+
+func TestScanTraceJSONL_SkipsTruncatedFirstLine(t *testing.T) {
+	// 模拟尾部读取：首行是被 Range 切断的残缺 JSON。
+	body := `session_id":"sess-a","flow_id":"f0"}` + "\n" +
+		`{"flow_id":"f1","session_id":"sess-a"}` + "\n" +
+		`{"flow_id":"f2","session_id":"sess-a"}` + "\n"
+
+	traces, err := scanTraceJSONL(strings.NewReader(body), 10, true)
+
+	require.NoError(t, err)
+	require.Len(t, traces, 2, "残缺首行必须丢弃，其余行完整保留")
+	assert.Equal(t, "f1", traces[0]["flow_id"])
+	assert.Equal(t, "f2", traces[1]["flow_id"])
+}
+
+func TestScanTraceJSONL_KeepsFirstLineWhenNotTruncated(t *testing.T) {
+	body := `{"flow_id":"f1"}` + "\n" + `{"flow_id":"f2"}` + "\n"
+
+	traces, err := scanTraceJSONL(strings.NewReader(body), 10, false)
+
+	require.NoError(t, err)
+	require.Len(t, traces, 2, "全量读时首行是真实记录，不得丢弃")
+	assert.Equal(t, "f1", traces[0]["flow_id"])
+}
+
+func TestScanTraceJSONL_RespectsLimitAfterSkipping(t *testing.T) {
+	body := `truncated}` + "\n" +
+		`{"flow_id":"f1"}` + "\n" +
+		`{"flow_id":"f2"}` + "\n" +
+		`{"flow_id":"f3"}` + "\n"
+
+	traces, err := scanTraceJSONL(strings.NewReader(body), 2, true)
+
+	require.NoError(t, err)
+	assert.Len(t, traces, 2, "limit 在跳过首行之后仍然生效")
 }
