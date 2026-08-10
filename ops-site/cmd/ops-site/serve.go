@@ -97,7 +97,7 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 		return shell.Deps{}, nil, fmt.Errorf("OPS_SECRET_KEY 必须设置且不少于 32 字节")
 	}
 
-	httpClient := &http.Client{Timeout: 15 * time.Second}
+	httpClient := &http.Client{Timeout: 60 * time.Second}
 	upstreamFor := func(id string) upstream.Upstream {
 		s, ok := reg.Get(id)
 		if !ok {
