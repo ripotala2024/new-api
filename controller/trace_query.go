@@ -755,3 +755,71 @@ func parseTraceObjectKey(key string) (tokenID int, sessionID string, err error) 
 	return tokenID, sessionID, nil
 }
 
+
+func DownloadTraceFile(c *gin.Context) {
+	filePath := strings.TrimSpace(c.Query("file"))
+	if filePath == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "file parameter required",
+		})
+		return
+	}
+
+	// 1. 路径校验
+	if !strings.HasPrefix(filePath, "traces/") || !strings.HasSuffix(filePath, ".jsonl") {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "Invalid file path",
+		})
+		return
+	}
+
+	// 2. 解析对象键提取 token_id
+	tokenID, _, err := parseTraceObjectKey(filePath)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "Invalid object key format",
+		})
+		return
+	}
+
+	// 3. 授权检查
+	callerUserID := c.GetInt("id")
+	role := c.GetInt("role")
+	restrictToCaller := role < common.RoleAdminUser
+
+	if restrictToCaller {
+		token, err := model.GetTokenById(tokenID)
+		if err != nil || token == nil || token.UserId != callerUserID {
+			c.JSON(http.StatusForbidden, gin.H{
+				"success": false,
+				"message": "You do not have permission to download this file",
+			})
+			return
+		}
+	}
+
+	// 4. OSS 可用性检查
+	if err := ensureOSSClient(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": "OSS not configured",
+		})
+		return
+	}
+
+	// 5. 生成预签名 URL（有效期 1 小时）
+	signedURL, err := ossBucketCache.SignURL(filePath, oss.HTTPGet, 3600)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": fmt.Sprintf("Failed to generate download URL: %v", err),
+		})
+		return
+	}
+
+	// 6. 重定向到预签名 URL
+	c.Redirect(http.StatusFound, signedURL)
+}

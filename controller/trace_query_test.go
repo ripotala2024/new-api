@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/aliyun/aliyun-oss-go-sdk/oss"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -408,6 +409,7 @@ func newTraceAuthzRouter(userID, role int) *gin.Engine {
 	})
 	router.GET("/api/traces", ListTraces)
 	router.GET("/api/traces/:token_id/:session_id", GetTraces)
+	router.GET("/api/traces/download", DownloadTraceFile)
 	return router
 }
 
@@ -554,3 +556,84 @@ func newTraceFilesAuthzRouter(userID, role int) *gin.Engine {
 	return router
 }
 
+
+func TestDownloadTraceFile_Authorization(t *testing.T) {
+	db := setupTraceQueryTestDB(t)
+	resetTraceOSSClientCache(t)
+
+	// 插入测试 token 数据
+	require.NoError(t, db.Create(&model.Token{
+		Id:     100,
+		UserId: 100,
+		Key:    "sk-test100",
+		Name:   "test-token-100",
+	}).Error)
+	require.NoError(t, db.Create(&model.Token{
+		Id:     901,
+		UserId: 1,
+		Key:    "sk-test901",
+		Name:   "test-token-901",
+	}).Error)
+
+	// Mock OSS 客户端（简单返回预签名 URL）
+	mockClient, _ := oss.New("https://mock-endpoint.com", "mock-key", "mock-secret")
+	mockBucket, _ := mockClient.Bucket("mock-bucket")
+	ossClientCache = mockClient
+	ossBucketCache = mockBucket
+
+	tests := []struct {
+		name       string
+		userID     int
+		role       int
+		filePath   string
+		expectCode int
+	}{
+		{
+			name:       "管理员可下载任意文件",
+			userID:     1,
+			role:       common.RoleAdminUser,
+			filePath:   "traces/token_901/session_abc123/20260810151415_flow_def789.jsonl",
+			expectCode: http.StatusFound,
+		},
+		{
+			name:       "非管理员可下载自己的文件",
+			userID:     100,
+			role:       common.RoleCommonUser,
+			filePath:   "traces/token_100/session_xyz789/20260810151415_flow_def789.jsonl",
+			expectCode: http.StatusFound,
+		},
+		{
+			name:       "非管理员下载别人文件返回 403",
+			userID:     100,
+			role:       common.RoleCommonUser,
+			filePath:   "traces/token_901/session_abc123/20260810151415_flow_def789.jsonl",
+			expectCode: http.StatusForbidden,
+		},
+		{
+			name:       "路径校验：拒绝非 traces/ 前缀",
+			userID:     1,
+			role:       common.RoleAdminUser,
+			filePath:   "hacked/path.jsonl",
+			expectCode: http.StatusBadRequest,
+		},
+		{
+			name:       "路径校验：拒绝非 .jsonl 后缀",
+			userID:     1,
+			role:       common.RoleAdminUser,
+			filePath:   "traces/token_901/session_abc123/20260810151415_flow_def789.txt",
+			expectCode: http.StatusBadRequest,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			router := newTraceAuthzRouter(tt.userID, tt.role)
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest("GET", fmt.Sprintf("/api/traces/download?file=%s", tt.filePath), nil)
+			router.ServeHTTP(w, req)
+
+			assert.Equal(t, tt.expectCode, w.Code)
+		})
+	}
+}

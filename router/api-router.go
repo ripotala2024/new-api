@@ -435,6 +435,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/traces", middleware.UserAuth(), controller.ListTraces)
 		apiRouter.GET("/traces/:token_id/:session_id", middleware.UserAuth(), controller.GetTraces)
 		apiRouter.GET("/traces/files", middleware.UserAuth(), controller.ListTraceFiles)
+		apiRouter.GET("/traces/download", middleware.UserAuth(), controller.DownloadTraceFile)
 
 		sqlRoute := apiRouter.Group("/sql")
 		sqlRoute.Use(middleware.AdminAuth(), middleware.SqlIPWhitelist())
