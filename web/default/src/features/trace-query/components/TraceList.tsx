@@ -1,6 +1,7 @@
 import React from 'react';
 import type { TraceRecord } from '../types';
 import TraceDetail from './TraceDetail';
+import { getDownloadUrl } from '../api';
 
 interface TraceListProps {
   traces: TraceRecord[];
@@ -11,6 +12,13 @@ const TraceList: React.FC<TraceListProps> = ({ traces }) => {
 
   const toggleExpand = (index: number) => {
     setExpandedIndex(expandedIndex === index ? null : index);
+  };
+
+  const handleDownload = (trace: TraceRecord) => {
+    // 构造 OSS 对象路径（假设后端在响应中返回了这个字段）
+    // 如果没有，需要根据 token_id 和 session_id 构造
+    const objectPath = `traces/token_${trace.token_id}/session_${trace.session_id}.jsonl`;
+    window.open(getDownloadUrl(objectPath), '_blank');
   };
 
   return (
@@ -36,6 +44,22 @@ const TraceList: React.FC<TraceListProps> = ({ traces }) => {
                 </span>
               )}
               <span className="trace-duration">{trace.duration.toFixed(2)}s</span>
+              {trace.token_name && (
+                <span className="trace-token-name">{trace.token_name}</span>
+              )}
+              {trace.token_key && (
+                <span className="trace-token-key">{trace.token_key}</span>
+              )}
+              <button
+                className="trace-download-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleDownload(trace);
+                }}
+                title="Download raw trace file"
+              >
+                ⬇
+              </button>
               <span className="trace-toggle">
                 {expandedIndex === index ? '▼' : '▶'}
               </span>

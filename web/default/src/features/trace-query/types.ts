@@ -15,8 +15,20 @@ export interface TraceRecord {
 }
 
 export interface TraceQueryResponse {
-  token_id: number;
-  session_id: string;
+  success: boolean;
   traces: TraceRecord[];
   count: number;
+  source: string;
+  message?: string;
+  pending_hint?: string;
+}
+
+export interface TraceListParams {
+  token_id?: number;
+  token_name?: string;
+  token_key?: string;
+  session_id?: string;
+  start_time?: number;
+  end_time?: number;
+  limit?: number;
 }
