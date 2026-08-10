@@ -1,0 +1,104 @@
+# 日志同步功能联调环境（临时，勿提交）
+#
+# 拓扑：
+#   src-api  :3010  卫星源站（SITE_NAME=src-site），产生日志
+#   dst-api  :3011  归档目标站（SITE_NAME=dst-site），接收归档日志
+#   ops      :3012  运管端，配置同步规则并执行同步
+#
+# 启动：docker compose -f docker-compose.logsync-test.yml up -d
+# 清理：docker compose -f docker-compose.logsync-test.yml down -v
+
+services:
+  ls-pg:
+    image: postgres:15
+    container_name: ls-pg
+    environment:
+      POSTGRES_USER: root
+      POSTGRES_PASSWORD: 123456
+      POSTGRES_DB: srcdb
+    volumes:
+      - ls-pgdata:/var/lib/postgresql/data
+      - ./deploy-logsync-initdb.sh:/docker-entrypoint-initdb.d/10-create-dstdb.sh:ro
+    networks: [ls-net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U root -d srcdb"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  ls-redis:
+    image: redis:7-alpine
+    container_name: ls-redis
+    command: ["redis-server", "--requirepass", "123456"]
+    networks: [ls-net]
+
+  src-api:
+    image: new-api:logsync-test
+    container_name: src-api
+    restart: unless-stopped
+    ports:
+      - "3010:3000"
+    environment:
+      - SQL_DSN=postgresql://root:123456@ls-pg:5432/srcdb
+      - REDIS_CONN_STRING=redis://:123456@ls-redis:6379
+      - TZ=Asia/Shanghai
+      # SITE_NAME 是归档幂等键的 site 分量，两站必须不同
+      - SITE_NAME=src-site
+      - NODE_NAME=src-api
+      - ERROR_LOG_ENABLED=true
+    depends_on:
+      ls-pg:
+        condition: service_healthy
+      ls-redis:
+        condition: service_started
+    networks: [ls-net]
+
+  dst-api:
+    image: new-api:logsync-test
+    container_name: dst-api
+    restart: unless-stopped
+    ports:
+      - "3011:3000"
+    environment:
+      - SQL_DSN=postgresql://root:123456@ls-pg:5432/dstdb
+      - REDIS_CONN_STRING=redis://:123456@ls-redis:6379/1
+      - TZ=Asia/Shanghai
+      - SITE_NAME=dst-site
+      - NODE_NAME=dst-api
+      - ERROR_LOG_ENABLED=true
+    depends_on:
+      ls-pg:
+        condition: service_healthy
+      ls-redis:
+        condition: service_started
+    networks: [ls-net]
+
+  ops:
+    image: ops-site:logsync-test
+    container_name: ls-ops
+    restart: unless-stopped
+    ports:
+      - "3012:3002"
+    environment:
+      - TZ=Asia/Shanghai
+      - OPS_SECRET_KEY=logsync-test-secret-key-0123456789abcdef
+      - OPS_SESSION_KEY=logsync-test-session-key-0123456789abcdef
+      - OPS_ADMIN_USER=admin
+      - OPS_ADMIN_PASSWORD=admin12345
+      - OPS_SITE_MODE=dev
+      # 轮询间隔调快便于观察（生产默认 60s）
+      - OPS_LOGSYNC_INTERVAL_SEC=20
+    volumes:
+      - ls-opsdata:/app/data
+    depends_on:
+      - src-api
+      - dst-api
+    networks: [ls-net]
+
+networks:
+  ls-net:
+    driver: bridge
+
+volumes:
+  ls-pgdata:
+  ls-opsdata:

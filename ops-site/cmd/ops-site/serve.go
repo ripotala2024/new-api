@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/errmon"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logaggr"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logdegrade"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/logsync"
 	// "github.com/QuantumNous/new-api/ops-site/internal/feature/maintenance" // 暂时下线：数据维护操作过于危险，路由不挂载（Task 6：菜单调整）
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/modeltest"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/sqltpl"
@@ -56,6 +57,7 @@ func allFeatures() []shell.Feature {
 		userbalance.NewFeature(),
 		// 运维
 		datasource.NewFeature(),
+		logsync.NewFeature(),
 		sqltpl.NewFeature(),
 		// maintenance.NewFeature(), // 暂时下线：数据维护操作过于危险，路由不挂载（Task 6：菜单调整）
 		// 测试
@@ -76,6 +78,7 @@ func featureMigrations() map[string][]string {
 		dashboard.NS:   dashboard.Migrations(),
 		benchmark.NS:   benchmark.Migrations(),
 		datasource.NS:  datasourcestore.Migrations(),
+		logsync.NS:     logsync.Migrations(),
 		authz.NS:       authz.Migrations(),
 		userbalance.NS: userbalance.Migrations(),
 		errmon.NS:      errmon.Migrations(),
@@ -94,7 +97,7 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 		return shell.Deps{}, nil, fmt.Errorf("OPS_SECRET_KEY 必须设置且不少于 32 字节")
 	}
 
-	httpClient := &http.Client{Timeout: 15 * time.Second}
+	httpClient := &http.Client{Timeout: 60 * time.Second}
 	upstreamFor := func(id string) upstream.Upstream {
 		s, ok := reg.Get(id)
 		if !ok {

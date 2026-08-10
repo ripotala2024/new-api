@@ -300,6 +300,8 @@ func SetApiRouter(router *gin.Engine) {
 		// Legacy synchronous direct-delete route used only by the classic frontend.
 		// TODO: remove once the classic frontend is removed; the default frontend uses /system-task/log-cleanup.
 		logRoute.DELETE("/", middleware.RootAuth(), controller.DeleteHistoryLogs)
+		// 跨站日志归档写入：供 ops-site 日志同步任务调用，按 (site, request_id) 幂等。
+		logRoute.POST("/batch", middleware.RootAuth(), controller.BatchInsertLogs)
 		logRoute.GET("/stat", middleware.AdminAuth(), controller.GetLogsStat)
 		logRoute.GET("/stat/error_detail", middleware.AdminAuth(), controller.GetLogsErrorDetail)
 		logRoute.GET("/stat/error_detail/logs", middleware.AdminAuth(), controller.GetLogsErrorDetailLogs)
