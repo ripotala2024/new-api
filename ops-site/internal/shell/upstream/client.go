@@ -241,6 +241,10 @@ const LogBatchMaxSize = 1000
 // logBatchItem 是 POST /api/log/batch 的单条请求体，字段名与主站 dto.LogBatchItem 对齐。
 // 不含 id（目标库自增）与 channel_name（主站只读投影列，由 channel 表反查）。
 type logBatchItem struct {
+	// SourceID 是该日志在源站的主键，与 site 共同构成目标站的幂等键。
+	// 为 0 时目标站回落到 (site, request_id) 去重——那会让重试链上共用
+	// 同一 request_id 的多行只落地一行，故仅在源站 ID 不可信时才置 0。
+	SourceID          int64  `json:"source_id,omitempty"`
 	UserID            int64  `json:"user_id"`
 	CreatedAt         int64  `json:"created_at"`
 	Type              int    `json:"type"`
@@ -274,8 +278,15 @@ func (c *Client) LogBatchInsert(ctx context.Context, rows []LogRow) (inserted in
 	}
 	items := make([]logBatchItem, 0, len(rows))
 	for _, r := range rows {
+		// 源站 ID 为展示序号时不投递：ClickHouse 日志库无自增主键，列表接口返回的是
+		// 按页连续的序号，跨页会碰撞。此时目标站回落 request_id 去重。
+		sourceID := r.ID
+		if r.IDIsDisplayOnly {
+			sourceID = 0
+		}
 		items = append(items, logBatchItem{
-			UserID: r.UserID, CreatedAt: r.CreatedAt, Type: r.Type, Content: r.Content,
+			SourceID: sourceID,
+			UserID:   r.UserID, CreatedAt: r.CreatedAt, Type: r.Type, Content: r.Content,
 			Username: r.Username, TokenName: r.TokenName, ModelName: r.ModelName,
 			Quota: r.Quota, PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens,
 			UseTime: r.UseTime, IsStream: r.IsStream, ChannelID: r.ChannelID, TokenID: r.TokenID,
@@ -418,6 +429,7 @@ func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) (
 			Other             string `json:"other"`
 			UserID            int64  `json:"user_id"`
 			Site              string `json:"site"`
+			IDIsDisplayOnly   bool   `json:"id_is_display_only"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(data, &pg); err != nil {
@@ -434,6 +446,7 @@ func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) (
 			RequestID: it.RequestID, UpstreamRequestID: it.UpstreamRequestID,
 			Content: it.Content, Other: it.Other,
 			UserID: it.UserID, Site: it.Site,
+			IDIsDisplayOnly: it.IDIsDisplayOnly,
 		})
 	}
 	return out, pg.Total, nil

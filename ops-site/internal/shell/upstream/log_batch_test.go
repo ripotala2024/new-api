@@ -29,9 +29,9 @@ func TestLogBatchInsert_PostsAuthPathAndFields(t *testing.T) {
 
 	c := NewClient("cn", srv.URL, "sk-root", 9, srv.Client())
 	inserted, skipped, err := c.LogBatchInsert(context.Background(), []LogRow{
-		{UserID: 7, CreatedAt: 1700000000, Type: 2, Username: "alice", ModelName: "gpt-4o",
+		{ID: 501, UserID: 7, CreatedAt: 1700000000, Type: 2, Username: "alice", ModelName: "gpt-4o",
 			Quota: 120, ChannelID: 42, RequestID: "req-a", Site: "zy-cn"},
-		{UserID: 8, CreatedAt: 1700000001, Type: 2, RequestID: "req-b", Site: "zy-cn"},
+		{ID: 502, UserID: 8, CreatedAt: 1700000001, Type: 2, RequestID: "req-b", Site: "zy-cn"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 2, inserted)
@@ -44,6 +44,8 @@ func TestLogBatchInsert_PostsAuthPathAndFields(t *testing.T) {
 
 	require.Len(t, payload.Logs, 2)
 	first := payload.Logs[0]
+	// source_id 取源站主键，是目标站的首选幂等键。
+	assert.EqualValues(t, 501, first["source_id"])
 	// channel_id 在官方 JSON 里的键名是 channel，键名错了目标站会把渠道记成 0。
 	assert.EqualValues(t, 42, first["channel"])
 	assert.EqualValues(t, 7, first["user_id"])
@@ -54,6 +56,32 @@ func TestLogBatchInsert_PostsAuthPathAndFields(t *testing.T) {
 	assert.NotContains(t, first, "id")
 	// channel_name 是主站只读投影列，投递会被忽略且易误导，不应出现。
 	assert.NotContains(t, first, "channel_name")
+}
+
+// 源站 ID 为展示序号（ClickHouse 日志库）时不得投递 source_id：
+// 该值是按页重排的连续序号，跨页会碰撞并让目标站误吞不相关的日志。
+func TestLogBatchInsert_OmitsDisplayOnlyID(t *testing.T) {
+	var payload struct {
+		Logs []map[string]any `json:"logs"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &payload)
+		_, _ = w.Write([]byte(`{"success":true,"data":{"inserted":1,"skipped":0}}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient("cn", srv.URL, "sk-root", 1, srv.Client())
+	_, _, err := c.LogBatchInsert(context.Background(), []LogRow{
+		{ID: 1, IDIsDisplayOnly: true, CreatedAt: 1700000000, Type: 2,
+			RequestID: "req-ch", Site: "zy-cn"},
+	})
+	require.NoError(t, err)
+
+	require.Len(t, payload.Logs, 1)
+	// omitempty 使 source_id=0 不出现在 JSON 里，目标站据此回落 request_id 去重。
+	assert.NotContains(t, payload.Logs[0], "source_id")
+	assert.Equal(t, "req-ch", payload.Logs[0]["request_id"])
 }
 
 func TestLogBatchInsert_EmptyRowsSkipsRequest(t *testing.T) {

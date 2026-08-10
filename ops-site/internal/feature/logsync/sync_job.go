@@ -226,9 +226,10 @@ func (j *SyncJob) pushRows(ctx context.Context, r Rule, dst upstream.Upstream,
 	rows []upstream.LogRow) (inserted, skipped int, err error) {
 	prepared := make([]upstream.LogRow, 0, len(rows))
 	for _, row := range rows {
-		// request_id 是幂等键的一半，缺失会导致该条在重叠窗口里被反复写入。
-		// 官方 createLog 会为每条日志生成 request_id，为空只可能是极老的存量数据，跳过。
-		if row.RequestID == "" {
+		// 幂等键首选 (site, source_id)，source_id 取源站主键。仅当源站 ID 不可信
+		// （ClickHouse 的展示序号）时才回落 request_id，此时它不能为空——
+		// 两者皆缺则该条无法去重，重叠窗口会反复写入。
+		if (row.ID <= 0 || row.IDIsDisplayOnly) && row.RequestID == "" {
 			skipped++
 			continue
 		}

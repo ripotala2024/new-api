@@ -131,8 +131,12 @@ type LogRow struct {
 	// （源站用户由目标站复制而来，同号即同人）。
 	UserID int64
 	// Site 是日志的来源站标识（对应主站 SITE_NAME）。本站自产日志该值为空，
-	// 归档写入时同步侧会用源站 id 兜底填充，保证幂等键 (site, request_id) 始终有值。
+	// 归档写入时同步侧会用源站 id 兜底填充，保证幂等键始终有 site 分量。
 	Site string
+	// IDIsDisplayOnly 为 true 表示 ID 是按页重排的展示序号而非真实主键
+	// （日志库为 ClickHouse 时如此）。跨站同步据此判断能否把 ID 作为
+	// source_id 投递：为 true 时不投递，否则跨页序号碰撞会让目标站误吞日志。
+	IDIsDisplayOnly bool
 }
 
 // LogStatData 是官方 GET /api/log/stat 返回的统计聚合（透传字段，前端直接消费）。
