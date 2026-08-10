@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,15 @@ var (
 	ossBucketCache *oss.Bucket
 	ossClientMutex sync.Mutex
 )
+
+// errTraceOSSNotConfigured 表示部署方没开启轨迹存储，属于正常状态而非故障。
+// 调用方必须用 errors.Is 区分它与真正的 OSS 故障（凭证错误、endpoint 不可达），
+// 不要匹配错误文案。
+var errTraceOSSNotConfigured = errors.New("trace OSS storage is not configured")
+
+// traceQueryPendingHint 提示调用方「查不到不等于没有」：记录要等会话静默
+// TRACE_SESSION_TIMEOUT 秒（默认 30 分钟）后才由 trace-uploader 归档进 OSS。
+const traceQueryPendingHint = "最近的记录需等会话静默后才归档到对象存储，可能尚未可见"
 
 // ListTraces returns session traces for admin/console query.
 // All filters are optional — empty query returns recent records.
@@ -67,10 +77,11 @@ func respondTraceList(c *gin.Context, filter traceFilter) {
 	}
 	if (filter.TokenName != "" || filter.TokenKey != "") && len(matchedIDs) == 0 {
 		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"traces":  []map[string]interface{}{},
-			"count":   0,
-			"source":  "none",
+			"success":      true,
+			"traces":       []map[string]interface{}{},
+			"count":        0,
+			"source":       "none",
+			"pending_hint": traceQueryPendingHint,
 		})
 		return
 	}
@@ -79,6 +90,19 @@ func respondTraceList(c *gin.Context, filter traceFilter) {
 	}
 
 	if err := ensureOSSClient(); err != nil {
+		// 未配置对象存储是有效的部署状态：返回空列表让前端提示「未配置」，
+		// 而不是把一次正常的空查询变成 500。
+		if errors.Is(err, errTraceOSSNotConfigured) {
+			c.JSON(http.StatusOK, gin.H{
+				"success":      true,
+				"traces":       []map[string]interface{}{},
+				"count":        0,
+				"source":       "unconfigured",
+				"message":      "轨迹对象存储未配置，无法查询历史轨迹",
+				"pending_hint": traceQueryPendingHint,
+			})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
 			"message": fmt.Sprintf("OSS not available: %v", err),
@@ -117,10 +141,11 @@ func respondTraceList(c *gin.Context, filter traceFilter) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"traces":  traces,
-		"count":   len(traces),
-		"source":  "oss",
+		"success":      true,
+		"traces":       traces,
+		"count":        len(traces),
+		"source":       "oss",
+		"pending_hint": traceQueryPendingHint,
 	})
 }
 
@@ -197,23 +222,31 @@ func normalizeTokenKeyQuery(raw string) string {
 	return raw
 }
 
+// buildTraceListPrefixes 把过滤条件收敛成尽可能窄的 ListObjects 前缀集合。
+// 单独成函数是为了让契约测试能走真实的查询侧构造路径，而不是在测试里复刻格式。
+func buildTraceListPrefixes(f traceFilter) []string {
+	if f.TokenID > 0 && f.SessionID != "" {
+		return []string{common.TraceSessionObjectPrefix(f.TokenID, f.SessionID)}
+	}
+	if f.TokenID > 0 {
+		return []string{common.TraceTokenObjectPrefix(f.TokenID)}
+	}
+	if len(f.AllowedTokenIDs) > 0 && len(f.AllowedTokenIDs) <= 20 {
+		prefixes := make([]string, 0, len(f.AllowedTokenIDs))
+		for id := range f.AllowedTokenIDs {
+			prefixes = append(prefixes, common.TraceTokenObjectPrefix(id))
+		}
+		return prefixes
+	}
+	return []string{common.TraceObjectRoot}
+}
+
 func listTracesFromOSS(f traceFilter) ([]map[string]interface{}, error) {
 	if ossBucketCache == nil {
 		return nil, fmt.Errorf("OSS not ready")
 	}
 
-	prefixes := []string{}
-	if f.TokenID > 0 && f.SessionID != "" {
-		prefixes = append(prefixes, fmt.Sprintf("traces/%d/session_%s", f.TokenID, f.SessionID))
-	} else if f.TokenID > 0 {
-		prefixes = append(prefixes, fmt.Sprintf("traces/%d/", f.TokenID))
-	} else if len(f.AllowedTokenIDs) > 0 && len(f.AllowedTokenIDs) <= 20 {
-		for id := range f.AllowedTokenIDs {
-			prefixes = append(prefixes, fmt.Sprintf("traces/%d/", id))
-		}
-	} else {
-		prefixes = append(prefixes, "traces/")
-	}
+	prefixes := buildTraceListPrefixes(f)
 
 	out := make([]map[string]interface{}, 0, f.Limit)
 	seenFiles := 0
@@ -371,7 +404,7 @@ func ensureOSSClient() error {
 
 	cfg := common.GetTraceOSSConfig()
 	if cfg.Endpoint == "" || cfg.AccessKeyID == "" {
-		return fmt.Errorf("OSS credentials not configured")
+		return errTraceOSSNotConfigured
 	}
 
 	client, err := oss.New(cfg.Endpoint, cfg.AccessKeyID, cfg.AccessKeySecret)
@@ -455,4 +488,3 @@ func toInt(v interface{}) int {
 		return 0
 	}
 }
-

@@ -20,8 +20,8 @@ Consumer (consumer.go)
 Aggregator (aggregator.go)
     ↓ 按 session_id 聚合到内存
 Uploader (uploader.go)
-    ↓ 生成 JSONL + 上传
-阿里云 OSS (traces/{token_id}/{session_id}/{YYYY-MM-DD-HH}-{instance_id}.jsonl)
+    ↓ 生成 JSONL + 追加写入
+阿里云 OSS (traces/{token_id}/session_{session_id}.jsonl)
 ```
 
 ## 编译
@@ -85,6 +85,43 @@ kubectl apply -f ../../deploy/k8s/trace-uploader.yaml
 | `TRACE_SESSION_TIMEOUT` | ❌ | 1800 | 会话超时（秒），超过此时间未收到新记录则触发上传 |
 | `TZ` | ❌ | UTC | 时区设置（如 `Asia/Shanghai`） |
 
+## 查询可见性延迟（重要）
+
+new-api 的轨迹查询接口（`GET /api/traces`、`GET /api/traces/:token_id/:session_id`）**只读 OSS**，不读 Redis。这意味着一条记录要经过下面整条链路才会出现在查询结果里：
+
+```
+new-api 写入 Redis (trace:queue)
+    ↓ 立即
+trace-uploader 消费 → 内存聚合
+    ↓ 等会话静默 TRACE_SESSION_TIMEOUT 秒（默认 1800 秒 = 30 分钟）
+追加写入 OSS 对象
+    ↓ 立即
+查询接口可见
+```
+
+因此存在两类「查不到但数据没丢」的情况：
+
+1. **飞行中记录**：会话仍在活跃，或刚结束但还没静默满 `TRACE_SESSION_TIMEOUT` 秒。默认配置下，最近 30 分钟内的记录查询接口看不到。
+2. **uploader 停机**：uploader 挂掉或没部署时，记录会一直堆在 Redis `trace:queue` / `trace:processing:{instance}` 里，查询接口完全看不到。恢复 uploader 后会被补传。
+
+**想降低可见性延迟**：调小 `TRACE_SESSION_TIMEOUT`（例如 `300`，即 5 分钟静默即归档）。代价是同一会话被切成更多次追加写入，OSS 请求次数上升。
+
+**排查「查不到」时的顺序**：
+
+```bash
+# 1. Redis 里是否还有未消费记录
+redis-cli LLEN trace:queue
+
+# 2. 是否卡在某个实例的 processing list（uploader 领取后未 ack）
+redis-cli KEYS 'trace:processing:*'
+redis-cli LLEN trace:processing:<instance_id>
+
+# 3. uploader 是否存活并在打 "Appended N records to OSS"
+docker logs trace-uploader --tail 50
+```
+
+查询接口的响应里带有 `pending_hint` 字段，用于提示调用方「查不到不等于没有」。
+
 ## 数据流
 
 ### 输入（Redis 队列）
@@ -113,9 +150,11 @@ kubectl apply -f ../../deploy/k8s/trace-uploader.yaml
 
 ### 输出（OSS JSONL 文件）
 
-路径: `traces/{token_id}/{session_id}/{YYYY-MM-DD-HH}-{instance_id}.jsonl`
+路径: `traces/{token_id}/session_{session_id}.jsonl`
 
-示例: `traces/123/sess-abc/2026-08-05-14-new-api-pod-xyz.jsonl`
+示例: `traces/123/session_sess-abc.jsonl`
+
+一个会话对应一个对象，多轮上传以 AppendObject 追加到同一对象末尾。键格式的唯一真相源是 `common.TraceSessionObjectKey`（`common/trace_object_key.go`），查询侧的 ListObjects 前缀由同一文件导出。
 
 文件内容（JSONL 格式，每行一个 JSON 对象）:
 ```
@@ -224,7 +263,7 @@ go test -run TestUploader_Upload -v
 Starting trace uploader, upload interval: 3600 seconds
 Trace uploader started, waiting for records...
 Uploading session: 123/sess-abc
-Uploaded 5 records to OSS: traces/123/sess-abc/2026-08-05-15-pod-xyz.jsonl
+Appended 5 records to OSS: traces/123/session_sess-abc.jsonl (position 0)
 Successfully uploaded 5 records for session 123/sess-abc
 ```
 

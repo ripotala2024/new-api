@@ -29,12 +29,10 @@ func NewUploader(store traceObjectStore, locker sessionLocker, instanceID string
 }
 
 // buildSessionObjectKey 把会话映射到唯一的对象键。
-// session_id 缺失时落到 unknown：丢数据比路径难看更糟。
+// 格式的唯一真相源在 common.TraceSessionObjectKey，查询侧的 ListObjects 前缀
+// 由同一文件导出，两侧因此不可能各自漂移。
 func buildSessionObjectKey(tokenID int, sessionID string) string {
-	if sessionID == "" {
-		sessionID = "unknown"
-	}
-	return fmt.Sprintf("traces/%d/session_%s.jsonl", tokenID, sessionID)
+	return common.TraceSessionObjectKey(tokenID, sessionID)
 }
 
 // Upload 把 records 追加到会话对象末尾。
