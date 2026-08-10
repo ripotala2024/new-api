@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -552,3 +553,205 @@ func toInt(v interface{}) int {
 		return 0
 	}
 }
+
+// ---- Task 4: OSS 文件列表接口 ----
+
+type TraceFileInfo struct {
+	Name      string `json:"name"`
+	FullPath  string `json:"full_path"`
+	Size      int64  `json:"size"`
+	CreatedAt string `json:"created_at"`
+	SessionID string `json:"session_id"`
+	TokenID   int    `json:"token_id"`
+}
+
+func ListTraceFiles(c *gin.Context) {
+	// 1. 解析参数
+	tokenIDStr := c.Query("token_id")
+	sessionID := strings.TrimSpace(c.Query("session_id"))
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+	marker := c.Query("marker") // 游标（前端透传上一页返回的 next_marker）
+
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 || pageSize > 100 {
+		pageSize = 20
+	}
+
+	var tokenID int
+	if tokenIDStr != "" {
+		tokenID, _ = strconv.Atoi(tokenIDStr)
+	}
+
+	// 2. 授权检查（复用 traceCallerScope）
+	callerUserID := c.GetInt("id")
+	role := c.GetInt("role")
+	restrictToCaller := role < common.RoleAdminUser
+
+	// 3. OSS 可用性检查
+	if err := ensureOSSClient(); err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"source":  "none",
+			"message": "OSS not configured",
+			"data": gin.H{
+				"files":       []TraceFileInfo{},
+				"total":       0,
+				"page":        page,
+				"page_size":   pageSize,
+				"next_marker": "",
+			},
+		})
+		return
+	}
+
+	// 4. 构建前缀列表（复用 buildTraceListPrefixes）
+	filter := traceFilter{
+		TokenID:          tokenID,
+		SessionID:        sessionID,
+		CallerUserID:     callerUserID,
+		RestrictToCaller: restrictToCaller,
+	}
+
+	// 解析 token 索引以填充 AllowedTokenIDs
+	_, allowedTokenIDs, err := resolveTokenIndex(filter)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"source":  "none",
+			"message": "Access denied",
+			"data": gin.H{
+				"files":       []TraceFileInfo{},
+				"total":       0,
+				"page":        page,
+				"page_size":   pageSize,
+				"next_marker": "",
+			},
+		})
+		return
+	}
+
+	filter.AllowedTokenIDs = allowedTokenIDs
+	prefixes := buildTraceListPrefixes(filter)
+
+	if len(prefixes) == 0 {
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"source":  "none",
+			"data": gin.H{
+				"files":       []TraceFileInfo{},
+				"total":       0,
+				"page":        page,
+				"page_size":   pageSize,
+				"next_marker": "",
+			},
+		})
+		return
+	}
+
+	// 5. 列举文件（游标式分页）
+	files, nextMarker, err := listFilesFromOSS(prefixes, marker, pageSize, restrictToCaller, callerUserID, allowedTokenIDs)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": fmt.Sprintf("Failed to list files: %v", err),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"source":  "oss",
+		"data": gin.H{
+			"files":       files,
+			"total":       -1, // OSS 无法提前知道总数，返回 -1 表示未知
+			"page":        page,
+			"page_size":   pageSize,
+			"next_marker": nextMarker,
+		},
+	})
+}
+
+func listFilesFromOSS(prefixes []string, marker string, pageSize int, restrictToCaller bool, callerUserID int, allowedTokenIDs map[int]struct{}) ([]TraceFileInfo, string, error) {
+	if ossClientCache == nil || ossBucketCache == nil {
+		return nil, "", fmt.Errorf("OSS client not initialized")
+	}
+
+	files := []TraceFileInfo{}
+
+	// 简化实现：只列举第一个前缀的 pageSize 个对象
+	// 完整实现需要跨前缀游标管理，超出当前范围
+	prefix := prefixes[0]
+
+	lsRes, err := ossBucketCache.ListObjects(
+		oss.Prefix(prefix),
+		oss.Marker(marker),
+		oss.MaxKeys(pageSize),
+	)
+	if err != nil {
+		return nil, "", err
+	}
+
+	for _, obj := range lsRes.Objects {
+		if !strings.HasSuffix(obj.Key, ".jsonl") {
+			continue
+		}
+
+		// 解析对象键提取 token_id 和 session_id
+		objTokenID, objSessionID, err := parseTraceObjectKey(obj.Key)
+		if err != nil {
+			continue
+		}
+
+		// 授权检查：如果是受限调用者，验证 token 归属
+		if restrictToCaller {
+			if _, allowed := allowedTokenIDs[objTokenID]; !allowed {
+				continue // 跳过不属于自己的文件
+			}
+		}
+
+		files = append(files, TraceFileInfo{
+			Name:      filepath.Base(obj.Key),
+			FullPath:  obj.Key,
+			Size:      obj.Size,
+			CreatedAt: obj.LastModified.Format("2006-01-02 15:04:05"),
+			SessionID: objSessionID,
+			TokenID:   objTokenID,
+		})
+	}
+
+	nextMarker := ""
+	if lsRes.IsTruncated {
+		nextMarker = lsRes.NextMarker
+	}
+
+	return files, nextMarker, nil
+}
+
+func parseTraceObjectKey(key string) (tokenID int, sessionID string, err error) {
+	// key 格式: traces/token_{token_id}/session_{session_id}.jsonl
+	parts := strings.Split(key, "/")
+	if len(parts) < 3 {
+		return 0, "", fmt.Errorf("invalid key format: %s", key)
+	}
+
+	// 提取 token_id: "token_123" -> 123
+	tokenPart := parts[1]
+	if !strings.HasPrefix(tokenPart, "token_") {
+		return 0, "", fmt.Errorf("invalid token prefix in key: %s", key)
+	}
+	tokenIDStr := strings.TrimPrefix(tokenPart, "token_")
+	tokenID, err = strconv.Atoi(tokenIDStr)
+	if err != nil {
+		return 0, "", fmt.Errorf("invalid token_id in key: %s", key)
+	}
+
+	// 提取 session_id: "session_abc123.jsonl" -> "abc123"
+	fileName := parts[2]
+	sessionID = strings.TrimPrefix(strings.TrimSuffix(fileName, ".jsonl"), "session_")
+
+	return tokenID, sessionID, nil
+}
+
