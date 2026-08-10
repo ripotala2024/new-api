@@ -1,4 +1,4 @@
-import { TraceQueryResponse } from './types';
+import type { TraceQueryResponse } from './types';
 
 export async function fetchTraces(
   tokenId: string,

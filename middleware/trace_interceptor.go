@@ -44,7 +44,8 @@ func TraceInterceptor() gin.HandlerFunc {
 		// Continue request processing
 		c.Next()
 
-		// After request completes: extract token_id and write trace
+		// After request completes: extract token_id and write trace.
+		// Seconds, not milliseconds — both consoles format this value as seconds.
 		duration := time.Since(startTime).Seconds()
 		tokenID, _ := common.GetContextKey(c, constant.ContextKeyTokenId)
 
@@ -65,11 +66,32 @@ func TraceInterceptor() gin.HandlerFunc {
 			common.Unmarshal(writer.body.Bytes(), &responseBody)
 		}
 
+		// An upstream failure often answers with plain text or an HTML error page.
+		// Dropping those bodies erases the only evidence of what went wrong, so
+		// keep the raw payload under a reserved key instead.
+		if responseBody == nil && writer.body.Len() > 0 {
+			responseBody = map[string]interface{}{
+				common.TraceRawResponseKey: truncateTraceBody(writer.body.String()),
+			}
+		}
+
 		// Async write to Redis
 		if tid, ok := tokenID.(int); ok {
-			common.AsyncWriteTraceToRedis(c, tid, sessionID, requestBody, responseBody, duration)
+			common.AsyncWriteTraceToRedis(c, tid, sessionID, requestBody, responseBody, duration, c.Writer.Status())
 		}
 	}
+}
+
+// traceRawBodyLimit caps the retained raw body. An unparseable payload can be an
+// arbitrarily large HTML page, and the whole record has to fit through Redis and
+// the query side's read cap.
+const traceRawBodyLimit = 16 * 1024
+
+func truncateTraceBody(body string) string {
+	if len(body) <= traceRawBodyLimit {
+		return body
+	}
+	return body[:traceRawBodyLimit] + "...[truncated]"
 }
 
 // traceResponseWriter wraps gin.ResponseWriter to capture response body

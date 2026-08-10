@@ -111,6 +111,23 @@
   text-align: right;
 }
 
+.trace-status {
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 34px;
+  text-align: right;
+}
+
+/* Colour alone must not carry the success/failure signal, so the detail pane
+   also spells the status out as text. */
+.trace-status-ok {
+  color: #2e7d32;
+}
+
+.trace-status-error {
+  color: #c62828;
+}
+
 .trace-toggle {
   width: 20px;
   text-align: center;

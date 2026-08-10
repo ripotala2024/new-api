@@ -1,5 +1,5 @@
 import React from 'react';
-import { TraceRecord } from '../types';
+import type { TraceRecord } from '../types';
 import TraceDetail from './TraceDetail';
 
 interface TraceListProps {
@@ -28,6 +28,13 @@ const TraceList: React.FC<TraceListProps> = ({ traces }) => {
               <span className="trace-model">
                 {trace.request?.model || 'Unknown Model'}
               </span>
+              {typeof trace.status === 'number' && (
+                <span
+                  className={`trace-status ${trace.status >= 400 ? 'trace-status-error' : 'trace-status-ok'}`}
+                >
+                  {trace.status}
+                </span>
+              )}
               <span className="trace-duration">{trace.duration.toFixed(2)}s</span>
               <span className="trace-toggle">
                 {expandedIndex === index ? '▼' : '▶'}

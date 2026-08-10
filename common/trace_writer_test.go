@@ -2,6 +2,7 @@ package common
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -13,8 +14,10 @@ import (
 )
 
 func TestAsyncWriteTraceToRedis(t *testing.T) {
-	if !RedisEnabled {
-		t.Skip("Redis not enabled")
+	// RedisEnabled alone is not enough: it defaults to true before
+	// InitRedisClient runs, leaving RDB nil.
+	if !RedisEnabled || RDB == nil {
+		t.Skip("Redis not available")
 	}
 
 	gin.SetMode(gin.TestMode)
@@ -24,7 +27,7 @@ func TestAsyncWriteTraceToRedis(t *testing.T) {
 	reqBody := map[string]interface{}{"model": "gpt-4", "messages": []interface{}{}}
 	respBody := map[string]interface{}{"id": "chatcmpl-123", "choices": []interface{}{}}
 
-	AsyncWriteTraceToRedis(c, 123, "session-abc", reqBody, respBody, 1.5)
+	AsyncWriteTraceToRedis(c, 123, "session-abc", reqBody, respBody, 1.5, http.StatusOK)
 
 	// Give async goroutine time to execute
 	time.Sleep(100 * time.Millisecond)
@@ -58,12 +61,13 @@ func TestBuildTraceRecord(t *testing.T) {
 	record := buildTraceRecord(c, 123, "sess-abc",
 		map[string]interface{}{"model": "gpt-4"},
 		map[string]interface{}{"id": "msg-1"},
-		1.5)
+		1.5, http.StatusOK)
 
 	assert.Equal(t, 123, record["token_id"])
 	assert.Equal(t, "sess-abc", record["session_id"])
 	assert.Equal(t, 1.5, record["duration"])
 	assert.Equal(t, "req-123", record["flow_id"])
+	assert.Equal(t, http.StatusOK, record["status"])
 	assert.NotEmpty(t, record["instance_id"])
 	assert.NotNil(t, record["timestamp"])
 }
@@ -77,7 +81,7 @@ func TestTraceRecordTimestampWireFormat(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
 
-	record := buildTraceRecord(c, 471, "sess-wire", nil, nil, 1)
+	record := buildTraceRecord(c, 471, "sess-wire", nil, nil, 1, http.StatusOK)
 
 	payload, err := Marshal(record)
 	require.NoError(t, err)
@@ -87,4 +91,58 @@ func TestTraceRecordTimestampWireFormat(t *testing.T) {
 	assert.Equal(t, 471, decoded.TokenID)
 	assert.Equal(t, "sess-wire", decoded.SessionID)
 	assert.False(t, decoded.Timestamp.IsZero())
+}
+
+// AsyncWriteTraceToRedis guarded only on RedisEnabled, which defaults to true
+// until InitRedisClient runs. With tracing on and no Redis client the worker
+// goroutine dereferenced a nil RDB and panicked outside any request recovery,
+// taking the process down instead of silently skipping the trace.
+func TestAsyncWriteTraceToRedis_NilClientIsSkippedNotPanicking(t *testing.T) {
+	prevRDB, prevEnabled := RDB, RedisEnabled
+	prevTrace := TraceEnabled()
+	t.Cleanup(func() {
+		RDB, RedisEnabled = prevRDB, prevEnabled
+		SetTraceEnabled(prevTrace)
+	})
+
+	RDB = nil
+	RedisEnabled = true
+	SetTraceEnabled(true)
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+
+	require.NotPanics(t, func() {
+		AsyncWriteTraceToRedis(c, 1, "sess-nil-rdb", map[string]interface{}{"model": "x"}, nil, 1, http.StatusOK)
+	})
+	// The pool submission is async; give a queued job the chance to fault.
+	time.Sleep(50 * time.Millisecond)
+}
+
+// instance_id is written into the queue payload but the uploader decodes every
+// record into TraceRecord before writing JSONL to OSS. While the struct lacked
+// the field, the origin pod of each trace was dropped on the way to storage,
+// which is exactly what multi-replica debugging needs.
+func TestTraceRecordInstanceIDSurvivesUploaderRoundTrip(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+
+	record := buildTraceRecord(c, 471, "sess-instance", map[string]interface{}{"model": "x"}, nil, 1, http.StatusOK)
+	require.NotEmpty(t, record["instance_id"])
+
+	payload, err := Marshal(record)
+	require.NoError(t, err)
+
+	var decoded TraceRecord
+	require.NoError(t, Unmarshal(payload, &decoded))
+	assert.Equal(t, record["instance_id"], decoded.InstanceID)
+
+	// Re-marshal is what actually lands in the OSS JSONL line.
+	stored, err := Marshal(&decoded)
+	require.NoError(t, err)
+	var reread map[string]interface{}
+	require.NoError(t, Unmarshal(stored, &reread))
+	assert.Equal(t, record["instance_id"], reread["instance_id"])
 }

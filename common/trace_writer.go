@@ -29,13 +29,17 @@ func AsyncWriteTraceToRedis(
 	requestBody map[string]interface{},
 	responseBody map[string]interface{},
 	duration float64,
+	status int,
 ) {
-	if !TraceEnabled() || !RedisEnabled {
+	// RedisEnabled defaults to true and is only cleared once InitRedisClient runs,
+	// so RDB can still be nil here. Dereferencing it inside the worker goroutine
+	// panics outside the request's recovery middleware.
+	if !TraceEnabled() || !RedisEnabled || RDB == nil {
 		return
 	}
 
 	// Build trace record
-	record := buildTraceRecord(c, tokenID, sessionID, requestBody, responseBody, duration)
+	record := buildTraceRecord(c, tokenID, sessionID, requestBody, responseBody, duration, status)
 
 	// Async write to Redis (non-blocking)
 	_ = traceWriterPool.Submit(func() {
@@ -64,6 +68,7 @@ func buildTraceRecord(
 	requestBody map[string]interface{},
 	responseBody map[string]interface{},
 	duration float64,
+	status int,
 ) map[string]interface{} {
 	flowID := uuid.New().String()
 	if reqID := c.GetString("X-Request-Id"); reqID != "" {
@@ -78,6 +83,7 @@ func buildTraceRecord(
 		"token_id":    tokenID,
 		"session_id":  sessionID,
 		"instance_id": GetInstanceID(),
+		"status":      status,
 		// RFC3339 而非 Unix 秒：TraceRecord.Timestamp 是 time.Time，
 		// 整数会让 uploader 反序列化失败并丢弃整条记录
 		"timestamp": time.Now().Format(time.RFC3339),

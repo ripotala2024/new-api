@@ -1,5 +1,5 @@
 import React from 'react';
-import { TraceRecord } from '../types';
+import type { TraceRecord } from '../types';
 
 interface TraceDetailProps {
   trace: TraceRecord;
@@ -17,6 +17,11 @@ const TraceDetail: React.FC<TraceDetailProps> = ({ trace }) => {
         <div className="meta-item">
           <strong>Duration:</strong> {trace.duration.toFixed(3)}s
         </div>
+        {typeof trace.status === 'number' && (
+          <div className="meta-item">
+            <strong>Status:</strong> {trace.status}
+          </div>
+        )}
         {trace.instance_id && (
           <div className="meta-item">
             <strong>Instance:</strong> {trace.instance_id}
@@ -26,12 +31,14 @@ const TraceDetail: React.FC<TraceDetailProps> = ({ trace }) => {
 
       <div className="trace-tabs">
         <button
+          type="button"
           className={`tab ${activeTab === 'request' ? 'active' : ''}`}
           onClick={() => setActiveTab('request')}
         >
           Request
         </button>
         <button
+          type="button"
           className={`tab ${activeTab === 'response' ? 'active' : ''}`}
           onClick={() => setActiveTab('response')}
         >

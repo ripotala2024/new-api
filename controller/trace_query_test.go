@@ -3,17 +3,19 @@ package controller
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestTraceQuery_GetTraces_MissingParams(t *testing.T) {
@@ -40,15 +42,44 @@ func TestTraceQuery_GetTraces_InvalidTokenID(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 
+	// The handler answers with the project's {success, message} envelope, not
+	// an "error" key.
 	var resp map[string]interface{}
-	json.Unmarshal(w.Body.Bytes(), &resp)
-	assert.Contains(t, resp["error"], "Invalid token_id")
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, false, resp["success"])
+	assert.Contains(t, resp["message"], "Invalid token_id")
 }
 
-func TestTraceQuery_GetTraces_OSSNotConfigured(t *testing.T) {
-	// Clear OSS env vars
-	os.Unsetenv("TRACE_OSS_ENDPOINT")
-	os.Unsetenv("TRACE_OSS_ACCESS_KEY_ID")
+func setupTraceQueryTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+
+	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	model.DB = db
+	require.NoError(t, db.AutoMigrate(&model.Token{}))
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+		model.DB = nil
+	})
+	return db
+}
+
+// Unconfigured OSS is not an error: the endpoint degrades to the Redis queue and
+// still answers 200 with whatever it can see. Returning 503 here would make the
+// console unusable on deployments that only buffer traces in Redis.
+func TestTraceQuery_GetTraces_OSSNotConfiguredFallsBackInsteadOfFailing(t *testing.T) {
+	setupTraceQueryTestDB(t)
+	t.Setenv("TRACE_OSS_ENDPOINT", "")
+	t.Setenv("TRACE_OSS_ACCESS_KEY_ID", "")
+	t.Setenv("TRACE_OSS_ACCESS_KEY_SECRET", "")
+
+	prevRDB, prevRedis := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = nil, false
+	t.Cleanup(func() { common.RDB, common.RedisEnabled = prevRDB, prevRedis })
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -58,33 +89,35 @@ func TestTraceQuery_GetTraces_OSSNotConfigured(t *testing.T) {
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
-	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.Equal(t, http.StatusOK, w.Code)
 
 	var resp map[string]interface{}
-	json.Unmarshal(w.Body.Bytes(), &resp)
-	assert.Contains(t, resp["error"], "OSS not configured")
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, true, resp["success"])
+	assert.Equal(t, float64(0), resp["count"])
 }
 
-func TestTraceQuery_GetTraces_InvalidLimit(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	router.GET("/api/traces/:token_id/:session_id", GetTraces)
-
-	// Set dummy OSS config to pass config check
-	os.Setenv("TRACE_OSS_ENDPOINT", "oss-test.com")
-	os.Setenv("TRACE_OSS_ACCESS_KEY_ID", "test")
-	os.Setenv("TRACE_OSS_ACCESS_KEY_SECRET", "test")
-	defer os.Unsetenv("TRACE_OSS_ENDPOINT")
-	defer os.Unsetenv("TRACE_OSS_ACCESS_KEY_ID")
-	defer os.Unsetenv("TRACE_OSS_ACCESS_KEY_SECRET")
-
-	// Invalid limit should default to 100
-	req := httptest.NewRequest("GET", "/api/traces/123/sess-abc?limit=invalid", nil)
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
-
-	// Should proceed past validation (will fail at OSS read, but limit is accepted)
-	assert.NotEqual(t, http.StatusBadRequest, w.Code)
+// A non-numeric limit must fall back to the default instead of rejecting the
+// request, so a stale console link never turns into a 400.
+func TestTraceQuery_ParseTraceLimit(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want int
+	}{
+		{"non-numeric falls back to default", "invalid", 100},
+		{"empty falls back to default", "", 100},
+		{"zero falls back to default", "0", 100},
+		{"negative falls back to default", "-5", 100},
+		{"in-range value is honoured", "42", 42},
+		{"upper bound is honoured", "1000", 1000},
+		{"above upper bound is clamped", "5000", 1000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, parseTraceLimit(tc.in))
+		})
+	}
 }
 
 // TestScanProcessingLists_IncludesClaimedRecords is the regression test for
@@ -120,6 +153,7 @@ func TestScanProcessingLists_IncludesClaimedRecords(t *testing.T) {
 	}
 	require.True(t, found, "records in processing list must be visible to query side")
 }
+
 // query side read only the first 100 KiB of a trace object. A single record
 // carries the full request and response bodies and routinely exceeds that, so
 // the line arrived truncated, failed to unmarshal, and the console showed no
