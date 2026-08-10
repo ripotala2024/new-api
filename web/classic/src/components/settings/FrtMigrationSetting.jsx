@@ -17,31 +17,56 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React, { useEffect, useState } from 'react';
-import { Button, Table, Tag, Toast, Typography, Card, Space, Progress } from '@douyinfe/semi-ui';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Banner,
+  Button,
+  Table,
+  Tag,
+  Toast,
+  Typography,
+  Card,
+  Space,
+  Progress,
+} from '@douyinfe/semi-ui';
+import { useTranslation } from 'react-i18next';
 import { API } from '../../helpers';
 import { IconPlay, IconTickCircle, IconAlertCircle, IconClock } from '@douyinfe/semi-icons';
 
 const { Text, Title } = Typography;
 
 const FrtMigrationSetting = () => {
+  const { t } = useTranslation();
   const [weeks, setWeeks] = useState([]);
   const [loading, setLoading] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [runningWeekNo, setRunningWeekNo] = useState(-1);
   const [runningStatus, setRunningStatus] = useState('');
   const [runningProgress, setRunningProgress] = useState(0);
+  const [unsupportedReason, setUnsupportedReason] = useState('');
+
+  // 轮询回调在 interval 里被捕获，直接读 executing 会拿到注册时的旧值，
+  // 导致任务结束后不刷新列表。用 ref 保证读到最新值。
+  const executingRef = useRef(false);
+  useEffect(() => {
+    executingRef.current = executing;
+  }, [executing]);
 
   const fetchWeeks = async () => {
     setLoading(true);
     try {
       const res = await API.get('/api/admin/migration/frt-weeks');
-      const { success, data } = res.data;
+      const { success, message, data } = res.data;
       if (success) {
-        setWeeks(data);
+        setWeeks(Array.isArray(data) ? data : []);
+        setUnsupportedReason('');
+      } else {
+        // 非 PG 日志库等前置拒绝走这里，必须让运维看到原因而不是空白表格。
+        setWeeks([]);
+        setUnsupportedReason(message || t('无法获取迁移列表'));
       }
     } catch (error) {
-      Toast.error('获取迁移列表失败: ' + error.message);
+      Toast.error(t('获取迁移列表失败') + ': ' + error.message);
     } finally {
       setLoading(false);
     }
@@ -56,14 +81,14 @@ const FrtMigrationSetting = () => {
         setRunningStatus(status);
         setRunningProgress(progress);
 
-        if (runningWeekNo === -1 && executing) {
-          // 执行完成，刷新列表
+        // 用 ref 读最新值，避免闭包捕获注册时的旧 executing。
+        if (runningWeekNo === -1 && executingRef.current) {
           setExecuting(false);
           fetchWeeks();
         }
       }
     } catch (error) {
-      console.error('获取执行状态失败:', error);
+      console.error(t('获取执行状态失败') + ':', error);
     }
   };
 
@@ -83,7 +108,7 @@ const FrtMigrationSetting = () => {
 
   const handleExecute = async (weekNo) => {
     if (runningWeekNo !== -1) {
-      Toast.warning(`第 ${runningWeekNo} 周正在执行，请等待完成`);
+      Toast.warning(t('第 {{weekNo}} 周正在执行，请等待完成', { weekNo: runningWeekNo }));
       return;
     }
 
@@ -91,67 +116,89 @@ const FrtMigrationSetting = () => {
       const res = await API.post(`/api/admin/migration/frt-weeks/${weekNo}/execute`);
       const { success, message } = res.data;
       if (success) {
-        Toast.success(message);
+        Toast.success(message || t('已开始执行'));
         setExecuting(true);
       } else {
-        Toast.error(message);
+        Toast.error(message || t('执行失败'));
       }
     } catch (error) {
-      Toast.error('执行失败: ' + error.message);
+      Toast.error(t('执行失败') + ': ' + error.message);
     }
   };
 
   const getStatusTag = (status, weekNo) => {
     if (weekNo === runningWeekNo) {
-      return <Tag color="blue" icon={<IconClock />}>执行中 {runningProgress}%</Tag>;
+      return (
+        <Tag color="blue" icon={<IconClock />}>
+          {t('执行中')} {runningProgress}%
+        </Tag>
+      );
     }
 
     switch (status) {
       case 'completed':
-        return <Tag color="green" icon={<IconTickCircle />}>已完成</Tag>;
+        return (
+          <Tag color="green" icon={<IconTickCircle />}>
+            {t('已完成')}
+          </Tag>
+        );
       case 'running':
-        return <Tag color="blue" icon={<IconClock />}>执行中</Tag>;
+        return (
+          <Tag color="blue" icon={<IconClock />}>
+            {t('执行中')}
+          </Tag>
+        );
       case 'failed':
-        return <Tag color="red" icon={<IconAlertCircle />}>失败</Tag>;
+        return (
+          <Tag color="red" icon={<IconAlertCircle />}>
+            {t('失败')}
+          </Tag>
+        );
       case 'partial':
-        return <Tag color="orange" icon={<IconAlertCircle />}>部分完成</Tag>;
+        return (
+          <Tag color="orange" icon={<IconAlertCircle />}>
+            {t('部分完成')}
+          </Tag>
+        );
       case 'no_data':
-        return <Tag color="grey">无数据</Tag>;
+        return <Tag color="grey">{t('无数据')}</Tag>;
       case 'pending':
       default:
-        return <Tag>待执行</Tag>;
+        return <Tag>{t('待执行')}</Tag>;
     }
   };
 
   const columns = [
     {
-      title: '周次',
+      title: t('周次'),
       dataIndex: 'weekNo',
       width: 80,
-      render: (text) => <Text strong>第 {text} 周</Text>,
+      render: (text) => <Text strong>{t('第 {{weekNo}} 周', { weekNo: text })}</Text>,
     },
     {
-      title: '时间范围',
+      title: t('时间范围'),
       dataIndex: 'weekStart',
       width: 200,
       render: (text, record) => (
-        <Text>{record.weekStart} ~ {record.weekEnd}</Text>
+        <Text>
+          {record.weekStart} ~ {record.weekEnd}
+        </Text>
       ),
     },
     {
-      title: '记录数',
+      title: t('记录数'),
       dataIndex: 'recordCount',
       width: 120,
-      render: (text) => <Text>{text.toLocaleString()} 条</Text>,
+      render: (text) => <Text>{text.toLocaleString()} {t('条')}</Text>,
     },
     {
-      title: '状态',
+      title: t('状态'),
       dataIndex: 'status',
       width: 150,
       render: (text, record) => getStatusTag(text, record.weekNo),
     },
     {
-      title: '操作',
+      title: t('操作'),
       dataIndex: 'weekNo',
       width: 120,
       render: (weekNo, record) => {
@@ -170,55 +217,81 @@ const FrtMigrationSetting = () => {
             loading={weekNo === runningWeekNo}
             onClick={() => handleExecute(weekNo)}
           >
-            {weekNo === runningWeekNo ? '执行中' : '执行'}
+            {weekNo === runningWeekNo ? t('执行中') : t('执行')}
           </Button>
         );
       },
     },
   ];
 
-  const completedCount = weeks.filter(w => w.status === 'completed').length;
+  const completedCount = weeks.filter((w) => w.status === 'completed').length;
   const totalCount = weeks.length;
-  const completionRate = totalCount > 0 ? (completedCount / totalCount * 100).toFixed(1) : 0;
+  // Progress 的 percent 需要 number，toFixed 会返回字符串。
+  const completionRate =
+    totalCount > 0 ? Number(((completedCount / totalCount) * 100).toFixed(1)) : 0;
 
   return (
     <div>
       <Title heading={3} style={{ marginBottom: 20 }}>
-        FRT 数据迁移管理
+        {t('FRT 数据迁移管理')}
       </Title>
+
+      {unsupportedReason && (
+        <Banner
+          type="warning"
+          closeIcon={null}
+          description={unsupportedReason}
+          style={{ marginBottom: 20 }}
+        />
+      )}
 
       <Card style={{ marginBottom: 20 }}>
         <Space vertical align="start" spacing="medium" style={{ width: '100%' }}>
           <div>
-            <Text strong>迁移说明：</Text>
+            <Text strong>{t('迁移说明')}：</Text>
             <Text type="tertiary" style={{ display: 'block', marginTop: 8 }}>
-              本页面用于管理 FRT（首次响应时间）统计数据的性能优化迁移。
-              每周的数据会单独回填到 frt_ms 物化列，并创建对应的索引。
-              迁移完成后，FRT 统计查询性能将提升 3-7 倍。
+              {t(
+                '本页面用于管理 FRT（首次响应时间）统计数据的性能优化迁移。每周的数据会单独回填到 frt_ms 物化列，并创建对应的索引。迁移完成后，FRT 统计查询性能将提升 3-7 倍。',
+              )}
             </Text>
           </div>
 
           <div style={{ width: '100%' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
-              <Text strong>整体进度：</Text>
-              <Text>{completedCount} / {totalCount} 周</Text>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                marginBottom: 8,
+              }}
+            >
+              <Text strong>{t('整体进度')}：</Text>
+              <Text>
+                {completedCount} / {totalCount} {t('周')}
+              </Text>
             </div>
             <Progress
               percent={completionRate}
               showInfo
               strokeWidth={16}
-              aria-label="迁移进度"
+              aria-label={t('迁移进度')}
             />
           </div>
 
           <div>
-            <Text strong>注意事项：</Text>
-            <ul style={{ marginTop: 8, paddingLeft: 20, color: 'var(--semi-color-text-2)' }}>
-              <li>同一时间只能执行一个周的迁移任务</li>
-              <li>每周迁移预计耗时 1-3 分钟，请耐心等待</li>
-              <li>迁移过程使用 CONCURRENTLY 关键字，不会阻塞正常的数据写入</li>
-              <li>已完成的周可以安全地重复执行（幂等操作）</li>
-              <li>建议在业务低峰期执行迁移任务</li>
+            <Text strong>{t('注意事项')}：</Text>
+            <ul
+              style={{
+                marginTop: 8,
+                paddingLeft: 20,
+                color: 'var(--semi-color-text-2)',
+              }}
+            >
+              <li>{t('仅支持 PostgreSQL 日志库')}</li>
+              <li>{t('同一时间只能执行一个周的迁移任务')}</li>
+              <li>{t('每周迁移预计耗时 1-3 分钟，请耐心等待')}</li>
+              <li>{t('迁移过程使用 CONCURRENTLY 关键字，不会阻塞正常的数据写入')}</li>
+              <li>{t('已完成的周可以安全地重复执行（幂等操作）')}</li>
+              <li>{t('建议在业务低峰期执行迁移任务')}</li>
             </ul>
           </div>
         </Space>

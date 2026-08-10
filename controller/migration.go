@@ -19,14 +19,6 @@ var (
 	migrationProgress int
 )
 
-type MigrationWeek struct {
-	WeekNo      int    `json:"weekNo"`
-	WeekStart   string `json:"weekStart"`
-	WeekEnd     string `json:"weekEnd"`
-	RecordCount int64  `json:"recordCount"`
-	Status      string `json:"status"` // pending, running, completed, failed, partial, no_data
-}
-
 func GetFrtMigrationWeeks(c *gin.Context) {
 	weeks, err := model.GetFrtMigrationWeeks()
 	if err != nil {
@@ -35,6 +27,11 @@ func GetFrtMigrationWeeks(c *gin.Context) {
 			"message": err.Error(),
 		})
 		return
+	}
+
+	if weeks == nil {
+		// 前端对 data 直接做 filter/map，返回 null 会触发 TypeError。
+		weeks = []model.MigrationWeek{}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -56,6 +53,15 @@ func GetFrtMigrationStatus(c *gin.Context) {
 }
 
 func ExecuteFrtMigrationWeek(c *gin.Context) {
+	// 前置 guard：非 PG 库直接拒绝（防止白跑后台 goroutine）
+	if !common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "FRT 物化列迁移仅支持 PostgreSQL 日志库",
+		})
+		return
+	}
+
 	weekNoStr := c.Param("weekNo")
 	weekNo, err := strconv.Atoi(weekNoStr)
 	if err != nil {
@@ -129,7 +135,7 @@ func executeMigrationTask(weekNo int) error {
 
 	// 步骤4: 创建索引
 	updateStatus("creating_index", 70)
-	indexName := fmt.Sprintf("idx_logs_frt_w%s", weekInfo.WeekStart)
+	indexName := model.FrtWeekIndexName(weekInfo.WeekStart)
 	if err := model.CreateFrtIndexForWeek(indexName, weekInfo.WeekStart, weekInfo.WeekEnd); err != nil {
 		return fmt.Errorf("创建索引失败: %w", err)
 	}
