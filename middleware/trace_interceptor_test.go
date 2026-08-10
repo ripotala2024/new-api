@@ -7,10 +7,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // A trace has to say whether the relay succeeded. Before status was captured, an
@@ -115,6 +119,143 @@ func TestTraceInterceptor_DoesNotAlterResponseWhenTracingEnabled(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, upstreamBody, w.Body.String())
 	assert.Equal(t, "kept", w.Header().Get("X-Upstream"))
+}
+
+const (
+	traceClientRequest   = `{"model":"claude-3","messages":[{"role":"user","content":"hi"}]}`
+	traceMappedModel     = "claude-3-5-sonnet-20241022"
+	traceInjectedSysHint = "injected system prompt"
+)
+
+// traceRequestOnQueue drains the request body out of the trace record the
+// middleware pushed. The write goes through a goroutine pool, hence the wait.
+func traceRequestOnQueue(t *testing.T, mr *miniredis.Miniredis) map[string]interface{} {
+	t.Helper()
+	var raw string
+	require.Eventually(t, func() bool {
+		items, err := mr.List("trace:queue")
+		if err != nil || len(items) == 0 {
+			return false
+		}
+		raw = items[0]
+		return true
+	}, 3*time.Second, 10*time.Millisecond, "trace record must reach the Redis queue")
+
+	var record map[string]interface{}
+	require.NoError(t, common.Unmarshal([]byte(raw), &record))
+	req, ok := record["request"].(map[string]interface{})
+	require.True(t, ok, "trace record must carry a request object, got %#v", record["request"])
+	return req
+}
+
+// setUpTraceRedis backs the async trace writer with miniredis and turns tracing
+// on. Without a live client AsyncWriteTraceToRedis short-circuits, so the
+// recorded request body would be unobservable.
+func setUpTraceRedis(t *testing.T) *miniredis.Miniredis {
+	t.Helper()
+	mr := setUpRedis(t)
+	prevTrace := common.TraceEnabled()
+	common.SetTraceEnabled(true)
+	t.Cleanup(func() { common.SetTraceEnabled(prevTrace) })
+	return mr
+}
+
+// newTraceRelayRouter mounts the interceptor ahead of a stand-in relay handler.
+// relayDidRun executes during c.Next(), which is the only point where the relay
+// can publish its context keys — the same ordering the real relay follows.
+func newTraceRelayRouter(relayDidRun func(c *gin.Context)) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(TraceInterceptor())
+	router.POST("/v1/messages", func(c *gin.Context) {
+		// Records without a token id are dropped, so the fake auth result stands in.
+		common.SetContextKey(c, constant.ContextKeyTokenId, 42)
+		if relayDidRun != nil {
+			relayDidRun(c)
+		}
+		c.String(http.StatusOK, `{"id":"msg_1"}`)
+	})
+	return router
+}
+
+// The client request is not what reaches the provider: model mapping, system
+// prompt injection and thinking defaults are applied inside the relay. Tracing
+// the raw client body made traces useless for debugging upstream behaviour, so
+// the relay's final body wins whenever it is present.
+func TestTraceInterceptor_RecordsRelayModifiedRequest(t *testing.T) {
+	mr := setUpTraceRedis(t)
+
+	router := newTraceRelayRouter(func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyModifiedRequest, map[string]interface{}{
+			"model":    traceMappedModel,
+			"messages": []interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+			"system":   traceInjectedSysHint,
+			"thinking": map[string]interface{}{"type": "enabled"},
+		})
+	})
+
+	req := httptest.NewRequest("POST", "/v1/messages", bytes.NewBufferString(traceClientRequest))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	traced := traceRequestOnQueue(t, mr)
+	assert.Equal(t, traceMappedModel, traced["model"], "mapped model must replace the client's alias")
+	assert.Equal(t, traceInjectedSysHint, traced["system"], "gateway-injected system prompt must be traced")
+	assert.Equal(t, map[string]interface{}{"type": "enabled"}, traced["thinking"])
+}
+
+// Not every request reaches the relay's store call: non-relay routes, early
+// failures and unparseable bodies leave the key unset. Those traces must still
+// carry the client request rather than nothing at all.
+func TestTraceInterceptor_FallsBackToClientRequestWhenRelayStoredNothing(t *testing.T) {
+	mr := setUpTraceRedis(t)
+
+	router := newTraceRelayRouter(nil)
+
+	req := httptest.NewRequest("POST", "/v1/messages", bytes.NewBufferString(traceClientRequest))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	traced := traceRequestOnQueue(t, mr)
+	assert.Equal(t, "claude-3", traced["model"])
+	assert.NotContains(t, traced, "system", "nothing may be invented when the relay stored no body")
+}
+
+// The context key is untyped, so a wrong or empty value must degrade to the
+// client request instead of panicking or storing an empty request. A trace is a
+// side channel; it may never take the relay down.
+func TestTraceInterceptor_FallsBackWhenStoredValueIsNotAUsableRequest(t *testing.T) {
+	cases := []struct {
+		name   string
+		stored interface{}
+	}{
+		{name: "wrong type", stored: "a string"},
+		{name: "empty map", stored: map[string]interface{}{}},
+		{name: "nil map", stored: map[string]interface{}(nil)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mr := setUpTraceRedis(t)
+
+			router := newTraceRelayRouter(func(c *gin.Context) {
+				common.SetContextKey(c, constant.ContextKeyModifiedRequest, tc.stored)
+			})
+
+			req := httptest.NewRequest("POST", "/v1/messages", bytes.NewBufferString(traceClientRequest))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			require.NotPanics(t, func() { router.ServeHTTP(w, req) })
+			require.Equal(t, http.StatusOK, w.Code)
+
+			traced := traceRequestOnQueue(t, mr)
+			assert.Equal(t, "claude-3", traced["model"], "unusable stored value must fall back to the client body")
+		})
+	}
 }
 
 // With tracing off the middleware must be a pass-through and must not read the
