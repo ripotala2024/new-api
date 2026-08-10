@@ -137,6 +137,11 @@ func (c *Consumer) QueueLen(ctx context.Context) (int64, error) {
 	return c.rdb.LLen(ctx, c.queueKey).Result()
 }
 
+// Client 暴露底层 Redis 连接，供会话锁复用同一个连接池。
+func (c *Consumer) Client() *redis.Client {
+	return c.rdb
+}
+
 // parseRecords converts raw JSON strings into TraceRecords.
 // Returns parsed records and the raw strings (for re-processing on partial failure).
 func parseRecords(rawItems []string) ([]*common.TraceRecord, []string, error) {
