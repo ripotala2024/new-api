@@ -175,6 +175,12 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 
 		logger.LogDebug(c, "text request body: %s", jsonData)
 
+		// Store modified request to context for trace interceptor
+		var modifiedReq map[string]interface{}
+		if err := common.Unmarshal(jsonData, &modifiedReq); err == nil {
+			common.SetContextKey(c, constant.ContextKeyModifiedRequest, modifiedReq)
+		}
+
 		body, size, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
