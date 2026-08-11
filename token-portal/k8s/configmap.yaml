@@ -1,5 +1,48 @@
 # token-portal ConfigMap — 非敏感配置（品牌文案、URL）
-# TP_STATIONS（含 SK）在 Secret 里，不在此处。
+# TP_STATIONS（含管理员 SK）在 Secret 里，不在此处。
+#
+# ============================================================
+# 参考配置：灵妙站
+# ============================================================
+#   TP_BRAND_COMPANY: "灵妙大模型服务平台"
+#   TP_BRAND_SHORT: "灵妙"
+#   TP_BRAND_PRODUCT: "令牌服务中心"
+#   TP_BRAND_TAGLINE: "用令牌登录，进入配套服务"
+#   TP_BRAND_HERO_TITLE: "令牌配套服务\n一站到达"
+#   TP_BRAND_HERO_SUBTITLE: "无需账号体系。粘贴 API 令牌即可进入服务中心：查询额度与日志，并打开扩展服务。"
+#   TP_BRAND_COPYRIGHT: "灵妙大模型服务平台"
+#   TP_BRAND_DOCS_URL: "https://docs.lingmiaoai.com"
+#   TP_BRAND_PORTAL_URL: "https://portal.lingmiaoai.com"
+#   # 首页 BaseURL 自动取 TP_STATIONS[0] → https://api.lingmiaoai.com
+#   # 首页 ConsoleURL 自动推导 → https://api.lingmiaoai.com/console
+#
+# ============================================================
+# 参考配置：智源站
+# ============================================================
+#   TP_BRAND_COMPANY: "智源大模型服务平台"
+#   TP_BRAND_SHORT: "智源"
+#   TP_BRAND_PRODUCT: "智源令牌服务中心"
+#   TP_BRAND_TAGLINE: "用令牌登录，进入配套服务"
+#   TP_BRAND_HERO_TITLE: "令牌配套服务\n一站到达"
+#   TP_BRAND_HERO_SUBTITLE: "粘贴 API 令牌即可进入服务中心：查询额度与日志，并打开扩展服务。"
+#   TP_BRAND_COPYRIGHT: "智源科技有限公司"
+#   TP_BRAND_DOCS_URL: "https://docs.xmsxb.com"
+#   TP_BRAND_PORTAL_URL: "https://portal.xmsxb.com"
+#   # 首页 BaseURL 自动取 TP_STATIONS[0] → https://zyapi.xmsxb.com
+#   # 首页 ConsoleURL 自动推导 → https://zyapi.xmsxb.com/console
+#
+# ============================================================
+# 参考配置：扩展服务（TP_SERVICES）
+# ============================================================
+# 格式 id|title|url[|icon]，多条用换行或分号分隔。
+# 单行写法（分号分隔）：
+#   TP_SERVICES: "image-mcp|生图服务|https://image.lingmiaoai.com|palette;web-mcp|联网服务|https://web.lingmiaoai.com|global"
+# 多行写法（YAML 块标量，推荐多条时用）：
+#   TP_SERVICES: |
+#     image-mcp|生图服务|https://image.lingmiaoai.com|palette
+#     web-mcp|联网服务|https://web.lingmiaoai.com|global
+#
+# 注意：令牌不会通过 URL 传给 iframe，此处只注册菜单元数据。
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -8,10 +51,11 @@ metadata:
 data:
   TP_PORT: "3003"
 
-  # 扩展服务（可选，格式：id|title|url[|icon]，多条换行或分号分隔）
+  # 扩展服务（可选，空则门户无扩展菜单）
   TP_SERVICES: ""
 
-  # 品牌文案（可选，未填则用内置灵妙默认值）
+  # 品牌文案（可选，全空则用内置灵妙默认值）
+  # hero 标题换行写字面量 \n
   TP_BRAND_COMPANY: ""
   TP_BRAND_SHORT: ""
   TP_BRAND_PRODUCT: ""
@@ -21,5 +65,6 @@ data:
   TP_BRAND_COPYRIGHT: ""
 
   # prd-index.html 首页渲染用（GET /prd-index.html）
+  # 留空则首页对应入口链接为空，建议按站点填写
   TP_BRAND_DOCS_URL: ""
   TP_BRAND_PORTAL_URL: ""
