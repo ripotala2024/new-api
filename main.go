@@ -325,6 +325,14 @@ func InitResources() error {
 	// Initialize options, should after model.InitDB()
 	model.InitOptionMap()
 
+	// Initialize trace from env, then override with DB option if present
+	common.InitTraceFromEnv()
+	if traceEnabled, ok := model.OptionMap["TraceEnabled"]; ok {
+		if enabled, ok := traceEnabled.(bool); ok {
+			common.SetTraceEnabled(enabled)
+		}
+	}
+
 	// 清理旧的磁盘缓存文件
 	common.CleanupOldCacheFiles()
 
