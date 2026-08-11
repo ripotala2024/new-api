@@ -5,36 +5,50 @@
 | 文件 | 用途 |
 |------|------|
 | `namespace.yaml` | 创建 `token-portal` 命名空间 |
-| `secret.yaml` | 存放含 SK 的敏感配置（`TP_STATIONS`），**需手动填入 base64 值** |
-| `configmap.yaml` | 非敏感配置（品牌文案、URL），按站点修改后提交 |
+| `secret.example.yaml` | Secret 模板，含灵妙站/智源站参考配置注释；复制为 `secret.yaml` 填真值 |
+| `configmap.yaml` | 非敏感配置（品牌文案、URL），顶部注释含两站完整参考值 |
 | `deployment.yaml` | Deployment，镜像来自 cnb.cool registry |
 | `service.yaml` | NodePort Service，默认 NodePort 30303 |
+
+`secret.yaml`（真实凭据）在 `.gitignore` 中，不会入库。
 
 ## 部署步骤
 
 ### 1. 准备 Secret
 
-`TP_STATIONS` 含管理员 SK，必须用 base64 编码后填入 `secret.yaml`：
-
 ```bash
-# 单站点
-echo -n 'zy|智源业务站|https://zyapi.xmsxb.com|sk-你的真实令牌|1' | base64
-
-# 多站点（换行分隔）
-printf 'zy|智源|https://zyapi.xmsxb.com|sk-aaa|1\nlm|灵妙|https://api.lingmiaoai.com|sk-bbb|1' | base64
+cp k8s/secret.example.yaml k8s/secret.yaml
 ```
 
-将输出值填入 `secret.yaml` 的 `TP_STATIONS:` 字段。
+按 `secret.example.yaml` 顶部注释生成 base64 值填入。两站参考：
+
+```bash
+# 灵妙站
+echo -n 'lm|灵妙|https://api.lingmiaoai.com|sk-你的令牌|1' | base64
+
+# 智源站
+echo -n 'zy|智源业务站|https://zyapi.xmsxb.com|sk-你的令牌|1' | base64
+```
+
+也可以跳过文件，直接命令行创建（凭据不落盘）：
+
+```bash
+kubectl create secret generic token-portal-secret \
+  -n token-portal \
+  --from-literal=TP_STATIONS='lm|灵妙|https://api.lingmiaoai.com|sk-你的令牌|1'
+```
 
 ### 2. 修改 ConfigMap
 
-编辑 `configmap.yaml`，按部署站点填入品牌文案和 URL：
+`configmap.yaml` 顶部注释已列出灵妙站和智源站的完整品牌配置，按场景取用即可。核心三项：
 
 ```yaml
 TP_BRAND_COMPANY: "智源大模型服务平台"
 TP_BRAND_DOCS_URL: "https://docs.xmsxb.com"
 TP_BRAND_PORTAL_URL: "https://portal.xmsxb.com"
 ```
+
+首页的 `BaseURL` 自动取 `TP_STATIONS` 第一个站，`ConsoleURL` 由它推导，不需另配。
 
 ### 3. 配置镜像拉取（如需）
 
@@ -86,6 +100,6 @@ new-api 后台「自定义首页 URL」填：`https://portal.你的域名/prd-in
 
 ## 注意事项
 
-- `secret.yaml` **不要提交 Git**，已加入 `.gitignore`（见下方）
+- `secret.yaml`（真实凭据）不要提交 Git，已在 `.gitignore` 中保护；仓库里只有 `secret.example.yaml` 模板
 - 更新配置后 `kubectl rollout restart deployment/token-portal -n token-portal`
-- 更新镜像后同上，或修改 `deployment.yaml` 的 `image` 为具体版本号
+- 更新镜像后同上，或修改 `deployment.yaml` 的 `image` 为具体版本号（如 `:v0.2.2`）
