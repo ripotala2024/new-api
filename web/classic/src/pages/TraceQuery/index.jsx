@@ -22,28 +22,24 @@ import { useTranslation } from 'react-i18next';
 import {
   Banner,
   Button,
-  Collapsible,
   Empty,
   Form,
   Spin,
   Tag,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconSearch, IconCopy, IconRefresh } from '@douyinfe/semi-icons';
-import { ScrollText, ChevronDown, ChevronRight } from 'lucide-react';
+import {
+  IconSearch,
+  IconCopy,
+  IconRefresh,
+  IconDownload,
+} from '@douyinfe/semi-icons';
+import { ScrollText, FileText } from 'lucide-react';
 import CardPro from '../../components/common/ui/CardPro';
 import { API, copy, createCardProPagination, showError, showSuccess } from '../../helpers';
 import { useIsMobile } from '../../hooks/common/useIsMobile';
 
-const { Text, Title } = Typography;
-
-function pretty(value) {
-  try {
-    return JSON.stringify(value ?? null, null, 2);
-  } catch {
-    return String(value);
-  }
-}
+const { Text } = Typography;
 
 function formatTime(ts) {
   if (ts == null || ts === '') return '-';
@@ -54,10 +50,14 @@ function formatTime(ts) {
   return String(ts);
 }
 
-function durationLabel(duration) {
-  if (typeof duration !== 'number' || Number.isNaN(duration)) return '-';
-  if (duration >= 1) return `${duration.toFixed(2)} s`;
-  return `${(duration * 1000).toFixed(1)} ms`;
+// 轨迹文件常见于几 KB 到几百 MB，用二进制单位便于和 OSS 控制台对照。
+function formatSize(bytes) {
+  if (typeof bytes !== 'number' || Number.isNaN(bytes) || bytes < 0) return '-';
+  if (bytes === 0) return '0 B';
+  const units = ['B', 'KiB', 'MiB', 'GiB'];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const value = bytes / Math.pow(1024, i);
+  return `${i === 0 ? value : value.toFixed(value >= 100 ? 0 : 1)} ${units[i]}`;
 }
 
 function toUnixSeconds(v) {
@@ -67,25 +67,11 @@ function toUnixSeconds(v) {
   return Math.floor(d.getTime() / 1000);
 }
 
-function TraceItem({ item, index, defaultOpen }) {
-  const [open, setOpen] = useState(!!defaultOpen);
-  const model = item.model || item.request?.model || '-';
-  const flowId = item.flow_id || '-';
-  // status is authoritative when present; older records predate its capture and
-  // still have to fall back to sniffing the response body.
-  const hasError =
-    typeof item.status === 'number'
-      ? item.status >= 400
-      : !!(item.response?.error || item.error);
-  const tokenLabel =
-    item.token_name ||
-    (item.token_id != null ? `ID ${item.token_id}` : '-') +
-      (item.token_key ? ` · ${item.token_key}` : '');
-
-  const copyJson = async (label, value) => {
-    const ok = await copy(pretty(value));
-    if (ok) showSuccess(`${label} 已复制`);
-    else showError('复制失败');
+function TraceFileItem({ item, index, onDownload, t }) {
+  const copyPath = async () => {
+    const ok = await copy(item.full_path || '');
+    if (ok) showSuccess(t('路径已复制'));
+    else showError(t('复制失败'));
   };
 
   return (
@@ -96,150 +82,66 @@ function TraceItem({ item, index, defaultOpen }) {
         background: 'var(--semi-color-bg-1)',
       }}
     >
-      <button
-        type='button'
-        className='w-full text-left px-3 py-2.5 flex items-center gap-2 cursor-pointer transition-colors hover:bg-[var(--semi-color-fill-0)]'
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span className='flex-shrink-0 text-[var(--semi-color-text-2)]'>
-          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-        </span>
+      <div className='px-3 py-2.5 flex items-center gap-2'>
         <Tag size='small' color='white' className='flex-shrink-0'>
           #{index + 1}
         </Tag>
+        <span className='flex-shrink-0 text-[var(--semi-color-primary)]'>
+          <FileText size={16} />
+        </span>
         <div className='flex-1 min-w-0'>
           <Text
             ellipsis={{ showTooltip: true }}
             className='font-mono text-xs block'
             style={{ color: 'var(--semi-color-text-1)' }}
           >
-            {flowId}
+            {item.name || '-'}
           </Text>
           <Text type='tertiary' size='small' className='block truncate'>
-            {item.token_name ? (
-              <>
-                {item.token_name}
-                {item.token_key ? (
-                  <span className='font-mono'> · {item.token_key}</span>
-                ) : null}
-                {item.session_id ? (
-                  <span className='font-mono'> · {item.session_id}</span>
-                ) : null}
-              </>
-            ) : (
-              <>
-                token:{item.token_id ?? '-'}
-                {item.session_id ? (
-                  <span className='font-mono'> · {item.session_id}</span>
-                ) : null}
-              </>
-            )}
+            token:{item.token_id ?? '-'}
+            {item.session_id ? (
+              <span className='font-mono'> · {item.session_id}</span>
+            ) : null}
           </Text>
         </div>
         <div className='hidden md:flex items-center gap-1.5 flex-shrink-0'>
           <Tag size='small' color='blue'>
-            {model}
-          </Tag>
-          {typeof item.status === 'number' ? (
-            <Tag size='small' color={hasError ? 'red' : 'green'}>
-              {item.status}
-            </Tag>
-          ) : null}
-          <Tag size='small' color={hasError ? 'red' : 'grey'}>
-            {durationLabel(item.duration)}
+            {formatSize(item.size)}
           </Tag>
           <Text type='tertiary' size='small' className='whitespace-nowrap'>
-            {formatTime(item.timestamp)}
+            {formatTime(item.created_at)}
           </Text>
         </div>
-      </button>
-
-      <Collapsible isOpen={open}>
-        <div
-          className='px-3 pb-3 pt-1 border-t'
-          style={{ borderColor: 'var(--semi-color-border)' }}
-        >
-          <div className='flex flex-wrap gap-1.5 mb-3'>
-            <Tag size='small' color='violet'>
-              {tokenLabel}
-            </Tag>
-            {item.session_id ? (
-              <Tag size='small' color='white'>
-                session: {item.session_id}
-              </Tag>
-            ) : null}
-            <Tag size='small' color='blue'>
-              {model}
-            </Tag>
-            {typeof item.status === 'number' ? (
-              <Tag size='small' color={hasError ? 'red' : 'green'}>
-                HTTP {item.status}
-              </Tag>
-            ) : null}
-            <Tag size='small' color={hasError ? 'red' : 'grey'}>
-              {durationLabel(item.duration)}
-            </Tag>
-            <Tag size='small' color='white'>
-              {formatTime(item.timestamp)}
-            </Tag>
-          </div>
-
-          <div className='grid gap-3 lg:grid-cols-2'>
-            <div className='min-w-0'>
-              <div className='flex items-center justify-between mb-1.5'>
-                <Title heading={6} className='!m-0'>
-                  Request
-                </Title>
-                <Button
-                  size='small'
-                  theme='borderless'
-                  type='tertiary'
-                  icon={<IconCopy />}
-                  onClick={() => copyJson('Request', item.request ?? item)}
-                >
-                  复制
-                </Button>
-              </div>
-              <pre
-                className='m-0 overflow-auto rounded-md p-2.5 text-xs leading-relaxed font-mono'
-                style={{
-                  background: 'var(--semi-color-fill-0)',
-                  maxHeight: 320,
-                  border: '1px solid var(--semi-color-border)',
-                }}
-              >
-                {pretty(item.request ?? item)}
-              </pre>
-            </div>
-            <div className='min-w-0'>
-              <div className='flex items-center justify-between mb-1.5'>
-                <Title heading={6} className='!m-0'>
-                  Response
-                </Title>
-                <Button
-                  size='small'
-                  theme='borderless'
-                  type='tertiary'
-                  icon={<IconCopy />}
-                  onClick={() => copyJson('Response', item.response ?? {})}
-                >
-                  复制
-                </Button>
-              </div>
-              <pre
-                className='m-0 overflow-auto rounded-md p-2.5 text-xs leading-relaxed font-mono'
-                style={{
-                  background: 'var(--semi-color-fill-0)',
-                  maxHeight: 320,
-                  border: '1px solid var(--semi-color-border)',
-                }}
-              >
-                {pretty(item.response ?? {})}
-              </pre>
-            </div>
-          </div>
+        <div className='flex items-center gap-1 flex-shrink-0'>
+          <Button
+            size='small'
+            theme='borderless'
+            type='tertiary'
+            icon={<IconCopy />}
+            onClick={copyPath}
+            aria-label={t('复制路径')}
+          />
+          <Button
+            size='small'
+            theme='solid'
+            type='primary'
+            icon={<IconDownload />}
+            onClick={() => onDownload(item)}
+          >
+            {t('下载')}
+          </Button>
         </div>
-      </Collapsible>
+      </div>
+
+      {/* 移动端把体积与时间下移一行，避免主行挤压文件名 */}
+      <div className='md:hidden px-3 pb-2.5 flex items-center gap-1.5 flex-wrap'>
+        <Tag size='small' color='blue'>
+          {formatSize(item.size)}
+        </Tag>
+        <Text type='tertiary' size='small'>
+          {formatTime(item.created_at)}
+        </Text>
+      </div>
     </div>
   );
 }
@@ -251,7 +153,6 @@ const EMPTY_FILTERS = {
   time_range: [],
 };
 
-const FETCH_LIMIT = 1000;
 const DEFAULT_PAGE_SIZE = 20;
 
 const TraceQuery = () => {
@@ -260,7 +161,7 @@ const TraceQuery = () => {
   const [formApi, setFormApi] = useState(null);
   const [loading, setLoading] = useState(false);
   const [source, setSource] = useState('');
-  const [traces, setTraces] = useState([]);
+  const [files, setFiles] = useState([]);
   const [message, setMessage] = useState('');
   const [activeFilters, setActiveFilters] = useState({});
   const [currentPage, setCurrentPage] = useState(1);
@@ -268,7 +169,7 @@ const TraceQuery = () => {
 
   const buildParams = useCallback((values) => {
     const v = values || {};
-    const params = { limit: FETCH_LIMIT };
+    const params = {};
     if (String(v.token_name || '').trim()) params.token_name = String(v.token_name).trim();
     if (String(v.token_key || '').trim()) params.token_key = String(v.token_key).trim();
     if (String(v.session_id || '').trim()) params.session_id = String(v.session_id).trim();
@@ -288,7 +189,7 @@ const TraceQuery = () => {
       setActiveFilters(params);
       try {
         // skipErrorHandler：避免 axios 全局拦截器与本地 catch 各弹一次 toast
-        const res = await API.get('/api/traces', {
+        const res = await API.get('/api/traces/files', {
           params,
           skipErrorHandler: true,
         });
@@ -296,12 +197,12 @@ const TraceQuery = () => {
         if (data.success === false) {
           throw new Error(data.message || data.error || t('查询失败'));
         }
-        const list = Array.isArray(data.traces) ? data.traces : [];
-        setTraces(list);
+        const list = Array.isArray(data.data?.files) ? data.data.files : [];
+        setFiles(list);
         setSource(data.source || '');
         setCurrentPage(1);
         if (list.length === 0) {
-          setMessage(t('当前条件下没有轨迹记录'));
+          setMessage(data.message || t('当前条件下没有轨迹文件'));
         }
       } catch (err) {
         const msg =
@@ -309,7 +210,7 @@ const TraceQuery = () => {
           err?.response?.data?.error ||
           err?.message ||
           t('查询失败');
-        setTraces([]);
+        setFiles([]);
         setSource('');
         setMessage(msg);
         setCurrentPage(1);
@@ -330,6 +231,16 @@ const TraceQuery = () => {
     [buildParams, t],
   );
 
+  // 下载走后端 302 到 OSS 预签名 URL，交给浏览器原生下载。
+  const handleDownload = useCallback((item) => {
+    if (!item?.full_path) {
+      showError(t('文件路径缺失'));
+      return;
+    }
+    const url = `/api/traces/download?file=${encodeURIComponent(item.full_path)}`;
+    window.open(url, '_blank', 'noopener');
+  }, [t]);
+
   // 进入页面默认加载列表（StrictMode 下用 ref 避免开发态双请求）
   const didInitRef = React.useRef(false);
   useEffect(() => {
@@ -349,11 +260,11 @@ const TraceQuery = () => {
     fetchList(EMPTY_FILTERS);
   };
 
-  const pageCount = traces.length;
-  const pageTraces = useMemo(() => {
+  const pageCount = files.length;
+  const pageFiles = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
-    return traces.slice(start, start + pageSize);
-  }, [traces, currentPage, pageSize]);
+    return files.slice(start, start + pageSize);
+  }, [files, currentPage, pageSize]);
 
   const handlePageChange = (page) => setCurrentPage(page);
   const handlePageSizeChange = (size) => {
@@ -473,12 +384,12 @@ const TraceQuery = () => {
         paginationArea={paginationArea}
         t={t}
       >
-        {message && traces.length === 0 ? (
+        {message && files.length === 0 ? (
           <Banner type='info' description={message} className='mb-3' closeIcon={null} />
         ) : null}
 
         <Spin spinning={loading}>
-          {traces.length === 0 && !loading ? (
+          {files.length === 0 && !loading ? (
             <Empty
               image={
                 <div
@@ -493,7 +404,7 @@ const TraceQuery = () => {
                   <IconSearch size='extra-large' />
                 </div>
               }
-              title={t('暂无轨迹')}
+              title={t('暂无轨迹文件')}
               description={
                 <Text type='tertiary' size='small'>
                   {t('确认已开启 TRACE_ENABLED，并有 API 调用写入队列/OSS。')}
@@ -508,17 +419,15 @@ const TraceQuery = () => {
             </Empty>
           ) : (
             <div>
-              {pageTraces.map((item, idx) => {
+              {pageFiles.map((item, idx) => {
                 const globalIndex = (currentPage - 1) * pageSize + idx;
                 return (
-                  <TraceItem
-                    key={
-                      item.flow_id ||
-                      `${item.token_id}-${item.session_id}-${globalIndex}`
-                    }
+                  <TraceFileItem
+                    key={item.full_path || globalIndex}
                     item={item}
                     index={globalIndex}
-                    defaultOpen={globalIndex === 0}
+                    onDownload={handleDownload}
+                    t={t}
                   />
                 );
               })}

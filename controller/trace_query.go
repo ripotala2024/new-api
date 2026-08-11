@@ -566,19 +566,11 @@ type TraceFileInfo struct {
 }
 
 func ListTraceFiles(c *gin.Context) {
-	// 1. 解析参数
+	// 1. 解析参数（分页由前端本地切片完成，后端返回全量）
 	tokenIDStr := c.Query("token_id")
 	sessionID := strings.TrimSpace(c.Query("session_id"))
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
-	marker := c.Query("marker") // 游标（前端透传上一页返回的 next_marker）
-
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
+	tokenName := strings.TrimSpace(c.Query("token_name"))
+	tokenKey := strings.TrimSpace(c.Query("token_key"))
 
 	var tokenID int
 	if tokenIDStr != "" {
@@ -597,11 +589,8 @@ func ListTraceFiles(c *gin.Context) {
 			"source":  "none",
 			"message": "OSS not configured",
 			"data": gin.H{
-				"files":       []TraceFileInfo{},
-				"total":       0,
-				"page":        page,
-				"page_size":   pageSize,
-				"next_marker": "",
+				"files": []TraceFileInfo{},
+				"total": 0,
 			},
 		})
 		return
@@ -610,6 +599,8 @@ func ListTraceFiles(c *gin.Context) {
 	// 4. 构建前缀列表（复用 buildTraceListPrefixes）
 	filter := traceFilter{
 		TokenID:          tokenID,
+		TokenName:        tokenName,
+		TokenKey:         tokenKey,
 		SessionID:        sessionID,
 		CallerUserID:     callerUserID,
 		RestrictToCaller: restrictToCaller,
@@ -623,11 +614,8 @@ func ListTraceFiles(c *gin.Context) {
 			"source":  "none",
 			"message": "Access denied",
 			"data": gin.H{
-				"files":       []TraceFileInfo{},
-				"total":       0,
-				"page":        page,
-				"page_size":   pageSize,
-				"next_marker": "",
+				"files": []TraceFileInfo{},
+				"total": 0,
 			},
 		})
 		return
@@ -641,18 +629,17 @@ func ListTraceFiles(c *gin.Context) {
 			"success": true,
 			"source":  "none",
 			"data": gin.H{
-				"files":       []TraceFileInfo{},
-				"total":       0,
-				"page":        page,
-				"page_size":   pageSize,
-				"next_marker": "",
+				"files": []TraceFileInfo{},
+				"total": 0,
 			},
 		})
 		return
 	}
 
-	// 5. 列举文件（游标式分页）
-	files, nextMarker, err := listFilesFromOSS(prefixes, marker, pageSize, restrictToCaller, callerUserID, allowedTokenIDs)
+	// 5. 全量列举文件（前端本地分页，需要完整集合来算总页数）
+	// sessionID 仍要透传：只有 token_id 同时给出时它才被编进前缀，
+	// 否则（如仅按名称筛选）必须在文件层面再过滤一次。
+	files, err := listFilesFromOSS(prefixes, sessionID, restrictToCaller, allowedTokenIDs)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
@@ -665,91 +652,121 @@ func ListTraceFiles(c *gin.Context) {
 		"success": true,
 		"source":  "oss",
 		"data": gin.H{
-			"files":       files,
-			"total":       -1, // OSS 无法提前知道总数，返回 -1 表示未知
-			"page":        page,
-			"page_size":   pageSize,
-			"next_marker": nextMarker,
+			"files": files,
+			"total": len(files),
 		},
 	})
 }
 
-func listFilesFromOSS(prefixes []string, marker string, pageSize int, restrictToCaller bool, callerUserID int, allowedTokenIDs map[int]struct{}) ([]TraceFileInfo, string, error) {
+// traceFileListMaxKeys 是单次 ListObjects 的批量大小。
+const traceFileListMaxKeys = 1000
+
+// traceFileListMaxFiles 给全量列举兜一个上限，避免桶膨胀后把内存和响应体拖垮。
+const traceFileListMaxFiles = 5000
+
+// listFilesFromOSS 跨全部前缀列举轨迹文件，按创建时间倒序返回。
+//
+// 这里刻意做全量列举而非游标分页：前端（classic TraceQuery）是本地切片分页，
+// 需要一次拿到完整集合才能算出总条数与总页数。OSS 侧的 marker 只能单向前进，
+// 无法支撑跳页，两者语义对不上。上限由 traceFileListMaxFiles 兜住。
+//
+// 早前的实现只取 prefixes[0]，导致非管理员按 token 展开多前缀时，
+// 只有排序最小的那个 token 的文件可见，其余永久不可达。
+func listFilesFromOSS(prefixes []string, sessionID string, restrictToCaller bool, allowedTokenIDs map[int]struct{}) ([]TraceFileInfo, error) {
 	if ossClientCache == nil || ossBucketCache == nil {
-		return nil, "", fmt.Errorf("OSS client not initialized")
+		return nil, fmt.Errorf("OSS client not initialized")
 	}
 
 	files := []TraceFileInfo{}
 
-	// 简化实现：只列举第一个前缀的 pageSize 个对象
-	// 完整实现需要跨前缀游标管理，超出当前范围
-	prefix := prefixes[0]
-
-	lsRes, err := ossBucketCache.ListObjects(
-		oss.Prefix(prefix),
-		oss.Marker(marker),
-		oss.MaxKeys(pageSize),
-	)
-	if err != nil {
-		return nil, "", err
-	}
-
-	for _, obj := range lsRes.Objects {
-		if !strings.HasSuffix(obj.Key, ".jsonl") {
-			continue
-		}
-
-		// 解析对象键提取 token_id 和 session_id
-		objTokenID, objSessionID, err := parseTraceObjectKey(obj.Key)
-		if err != nil {
-			continue
-		}
-
-		// 授权检查：如果是受限调用者，验证 token 归属
-		if restrictToCaller {
-			if _, allowed := allowedTokenIDs[objTokenID]; !allowed {
-				continue // 跳过不属于自己的文件
+	for _, prefix := range prefixes {
+		marker := ""
+		for {
+			lsRes, err := ossBucketCache.ListObjects(
+				oss.Prefix(prefix),
+				oss.Marker(marker),
+				oss.MaxKeys(traceFileListMaxKeys),
+			)
+			if err != nil {
+				return nil, err
 			}
+
+			for _, obj := range lsRes.Objects {
+				// 目录占位对象与非轨迹文件直接跳过。
+				if !strings.HasSuffix(obj.Key, ".jsonl") {
+					continue
+				}
+
+				objTokenID, objSessionID, err := parseTraceObjectKey(obj.Key)
+				if err != nil {
+					continue
+				}
+
+				// 受限调用者只能看到自己 token 下的文件。
+				if restrictToCaller {
+					if _, allowed := allowedTokenIDs[objTokenID]; !allowed {
+						continue
+					}
+				}
+
+				// 前缀未编码 session 时（未指定 token_id）在此补过滤。
+				if sessionID != "" && !strings.Contains(objSessionID, sessionID) {
+					continue
+				}
+
+				files = append(files, TraceFileInfo{
+					Name:      filepath.Base(obj.Key),
+					FullPath:  obj.Key,
+					Size:      obj.Size,
+					CreatedAt: obj.LastModified.Format("2006-01-02 15:04:05"),
+					SessionID: objSessionID,
+					TokenID:   objTokenID,
+				})
+			}
+
+			if !lsRes.IsTruncated || len(files) >= traceFileListMaxFiles {
+				break
+			}
+			marker = lsRes.NextMarker
 		}
 
-		files = append(files, TraceFileInfo{
-			Name:      filepath.Base(obj.Key),
-			FullPath:  obj.Key,
-			Size:      obj.Size,
-			CreatedAt: obj.LastModified.Format("2006-01-02 15:04:05"),
-			SessionID: objSessionID,
-			TokenID:   objTokenID,
-		})
+		if len(files) >= traceFileListMaxFiles {
+			break
+		}
 	}
 
-	nextMarker := ""
-	if lsRes.IsTruncated {
-		nextMarker = lsRes.NextMarker
-	}
+	// 最新的会话排在前面，与使用日志的时间倒序习惯一致。
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].CreatedAt != files[j].CreatedAt {
+			return files[i].CreatedAt > files[j].CreatedAt
+		}
+		return files[i].FullPath < files[j].FullPath
+	})
 
-	return files, nextMarker, nil
+	return files, nil
 }
 
+// parseTraceObjectKey 从对象键还原 token_id 与 session_id。
+//
+// 键格式的唯一真相源是 common.TraceSessionObjectKey：traces/{token_id}/session_{session_id}.jsonl。
+// token 段是裸数字，没有 token_ 前缀 —— 此处曾错误地要求该前缀，导致所有真实键被判非法后跳过，
+// 文件列表恒为空。由 TestParseTraceObjectKeyMatchesUploaderKey 锁住两侧一致。
 func parseTraceObjectKey(key string) (tokenID int, sessionID string, err error) {
-	// key 格式: traces/token_{token_id}/session_{session_id}.jsonl
 	parts := strings.Split(key, "/")
 	if len(parts) < 3 {
 		return 0, "", fmt.Errorf("invalid key format: %s", key)
 	}
 
-	// 提取 token_id: "token_123" -> 123
-	tokenPart := parts[1]
-	if !strings.HasPrefix(tokenPart, "token_") {
-		return 0, "", fmt.Errorf("invalid token prefix in key: %s", key)
-	}
-	tokenIDStr := strings.TrimPrefix(tokenPart, "token_")
-	tokenID, err = strconv.Atoi(tokenIDStr)
+	tokenID, err = strconv.Atoi(parts[1])
 	if err != nil {
 		return 0, "", fmt.Errorf("invalid token_id in key: %s", key)
 	}
 
 	// 提取 session_id: "session_abc123.jsonl" -> "abc123"
-	fileName := parts[2]
+	fileName := parts[len(parts)-1]
+	if !strings.HasSuffix(fileName, ".jsonl") {
+		return 0, "", fmt.Errorf("invalid file suffix in key: %s", key)
+	}
 	sessionID = strings.TrimPrefix(strings.TrimSuffix(fileName, ".jsonl"), "session_")
 
 	return tokenID, sessionID, nil

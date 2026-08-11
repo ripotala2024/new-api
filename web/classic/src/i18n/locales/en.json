@@ -1,9 +1,15 @@
 {
   "translation": {
+    "下载": "Download",
+    "复制路径": "Copy path",
+    "当前条件下没有轨迹文件": "No trace files match the current filters",
+    "文件路径缺失": "File path is missing",
+    "暂无轨迹文件": "No trace files",
     "耗时": "Duration",
     "访问次数": "Requests",
     "详细统计": "Details",
     "收起详细": "Collapse",
+    "路径已复制": "Path copied",
     "错误码分布": "Error Codes",
     "管理员策略": "Admin Policy",
     "仅管理员可见：该密钥的速率限制与渠道绑定": "Admin-only: rate limit and channel binding for this key",

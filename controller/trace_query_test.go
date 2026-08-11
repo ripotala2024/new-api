@@ -592,21 +592,21 @@ func TestDownloadTraceFile_Authorization(t *testing.T) {
 			name:       "管理员可下载任意文件",
 			userID:     1,
 			role:       common.RoleAdminUser,
-			filePath:   "traces/token_901/session_abc123/20260810151415_flow_def789.jsonl",
+			filePath:   "traces/901/session_abc123.jsonl",
 			expectCode: http.StatusFound,
 		},
 		{
 			name:       "非管理员可下载自己的文件",
 			userID:     100,
 			role:       common.RoleCommonUser,
-			filePath:   "traces/token_100/session_xyz789/20260810151415_flow_def789.jsonl",
+			filePath:   "traces/100/session_xyz789.jsonl",
 			expectCode: http.StatusFound,
 		},
 		{
 			name:       "非管理员下载别人文件返回 403",
 			userID:     100,
 			role:       common.RoleCommonUser,
-			filePath:   "traces/token_901/session_abc123/20260810151415_flow_def789.jsonl",
+			filePath:   "traces/901/session_abc123.jsonl",
 			expectCode: http.StatusForbidden,
 		},
 		{
@@ -620,7 +620,7 @@ func TestDownloadTraceFile_Authorization(t *testing.T) {
 			name:       "路径校验：拒绝非 .jsonl 后缀",
 			userID:     1,
 			role:       common.RoleAdminUser,
-			filePath:   "traces/token_901/session_abc123/20260810151415_flow_def789.txt",
+			filePath:   "traces/901/session_abc123.txt",
 			expectCode: http.StatusBadRequest,
 		},
 	}
@@ -634,6 +634,53 @@ func TestDownloadTraceFile_Authorization(t *testing.T) {
 			router.ServeHTTP(w, req)
 
 			assert.Equal(t, tt.expectCode, w.Code)
+		})
+	}
+}
+
+// TestParseTraceObjectKeyMatchesUploaderKey 锁住写入侧与查询侧的键格式契约。
+//
+// 回归背景：parseTraceObjectKey 曾要求 token 段带 token_ 前缀，而
+// common.TraceSessionObjectKey 写出的是裸 token_id。结果 OSS 上每个真实对象
+// 都在列举时被判非法并 continue，/api/traces/files 恒返回空列表，
+// 而当时的授权测试因为关掉了 OSS 从未走进该分支，故未能发现。
+func TestParseTraceObjectKeyMatchesUploaderKey(t *testing.T) {
+	cases := []struct {
+		name      string
+		tokenID   int
+		sessionID string
+		wantSess  string
+	}{
+		{name: "普通 uuid session", tokenID: 471, sessionID: "e18b8a75-65bd-48d9-a38e-ed616278aa15", wantSess: "e18b8a75-65bd-48d9-a38e-ed616278aa15"},
+		{name: "session 缺失落到 unknown", tokenID: 471, sessionID: "", wantSess: "unknown"},
+		{name: "多位 token_id", tokenID: 1234567, sessionID: "abc", wantSess: "abc"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			key := common.TraceSessionObjectKey(tc.tokenID, tc.sessionID)
+
+			gotToken, gotSess, err := parseTraceObjectKey(key)
+			require.NoError(t, err, "写入侧键必须能被查询侧解析: %s", key)
+			assert.Equal(t, tc.tokenID, gotToken)
+			assert.Equal(t, tc.wantSess, gotSess)
+		})
+	}
+}
+
+// TestParseTraceObjectKeyRejectsMalformed 确认解析对畸形键 fail-closed，
+// 避免下载接口把无法归属的键放过去绕开授权。
+func TestParseTraceObjectKeyRejectsMalformed(t *testing.T) {
+	bad := []string{
+		"traces/session_abc.jsonl",           // 缺 token 段
+		"traces/notanumber/session_a.jsonl",  // token 段非数字
+		"traces/471/session_abc.txt",         // 后缀不对
+		"traces/token_471/session_abc.jsonl", // 旧的错误格式不应再被接受
+	}
+	for _, key := range bad {
+		t.Run(key, func(t *testing.T) {
+			_, _, err := parseTraceObjectKey(key)
+			assert.Error(t, err, "畸形键必须报错: %s", key)
 		})
 	}
 }
