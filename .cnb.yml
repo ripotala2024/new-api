@@ -105,9 +105,10 @@ $:
               docker push "${IMAGE}:latest"
 
 # 会话轨迹功能测试版 new-api：trace-session-* 标签触发。
-# 例: git tag trace-session-0.1.0 && git push origin trace-session-0.1.0
-# 产物: ${REGISTRY}/${REPO}:trace-session-0.1.0 与 :trace-session
-# 注意: 不覆盖正式 :latest，避免测试版冲掉生产最新镜像。
+# 例: git tag trace-session-0.1.7 && git push origin trace-session-0.1.7
+# 产物: ${REGISTRY}/${REPO}:trace-session-0.1.7（主镜像下的 tag，非独立子制品）
+# 注意: 测试版只推带 trace-session- 前缀的 tag，不推 :latest，
+#       避免冲掉生产最新镜像。
 "trace-session-*":
   tag_push:
     - runner:
@@ -122,16 +123,14 @@ $:
             - |
               set -eu
               export DOCKER_BUILDKIT=1
-              VERSION="${CNB_BRANCH#trace-session-}"
-              IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/trace-session"
-              printf '%s' "trace-session-${VERSION}" > VERSION
+              IMAGE_TAG="${CNB_BRANCH}"
+              IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
+              printf '%s' "${IMAGE_TAG}" > VERSION
               docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
               docker build --platform linux/amd64 -f ./Dockerfile \
-                -t "${IMAGE}:${VERSION}" \
-                -t "${IMAGE}:latest" \
+                -t "${IMAGE}:${IMAGE_TAG}" \
                 .
-              docker push "${IMAGE}:${VERSION}"
-              docker push "${IMAGE}:latest"
+              docker push "${IMAGE}:${IMAGE_TAG}"
 
 # trace-downloader 轨迹下载服务：trace-downloader-* 标签触发，amd64 单架构，独立镜像名。
 # 例: git tag trace-downloader-0.1.0 && git push origin trace-downloader-0.1.0
