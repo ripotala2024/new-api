@@ -133,7 +133,7 @@ $:
               docker push "${IMAGE}:${VERSION}"
               docker push "${IMAGE}:latest"
 
-# trace-downloader 轨迹下载服务：trace-downloader-* 标签触发，双架构，独立镜像名。
+# trace-downloader 轨迹下载服务：trace-downloader-* 标签触发，amd64 单架构，独立镜像名。
 # 例: git tag trace-downloader-0.1.0 && git push origin trace-downloader-0.1.0
 # 产物: ${REGISTRY}/${REPO}/trace-downloader:0.1.0 与 :latest
 # 提供 HTTP API，从阿里云 OSS 查询并下载轨迹文件。
@@ -142,26 +142,26 @@ $:
     - runner:
         tags: cnb:arch:amd64
       services:
-        - name: docker
-          options:
-            rootlessBuildkitd:
-              enabled: true
+        - docker
       docker:
         image: docker:24
       stages:
-        - name: build and push trace-downloader multi-arch image
+        - name: build and push trace-downloader amd64 image
           script:
             - |
               set -eu
+              export DOCKER_BUILDKIT=1
               VERSION="${CNB_BRANCH#trace-downloader-}"
               IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/trace-downloader"
               docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
-              docker buildx build --platform linux/amd64,linux/arm64 \
-                -f cmd/trace-downloader/Dockerfile \
-                -t "${IMAGE}:${VERSION}" -t "${IMAGE}:latest" \
-                --push .
+              docker build --platform linux/amd64 -f cmd/trace-downloader/Dockerfile \
+                -t "${IMAGE}:${VERSION}" \
+                -t "${IMAGE}:latest" \
+                .
+              docker push "${IMAGE}:${VERSION}"
+              docker push "${IMAGE}:latest"
 
-# trace-uploader 轨迹上传服务：trace-uploader-* 标签触发，双架构，独立镜像名。
+# trace-uploader 轨迹上传服务：trace-uploader-* 标签触发，amd64 单架构，独立镜像名。
 # 例: git tag trace-uploader-0.1.0 && git push origin trace-uploader-0.1.0
 # 产物: ${REGISTRY}/${REPO}/trace-uploader:0.1.0 与 :latest
 # 从 Redis 队列消费轨迹数据，聚合后上传到阿里云 OSS。
@@ -170,21 +170,21 @@ $:
     - runner:
         tags: cnb:arch:amd64
       services:
-        - name: docker
-          options:
-            rootlessBuildkitd:
-              enabled: true
+        - docker
       docker:
         image: docker:24
       stages:
-        - name: build and push trace-uploader multi-arch image
+        - name: build and push trace-uploader amd64 image
           script:
             - |
               set -eu
+              export DOCKER_BUILDKIT=1
               VERSION="${CNB_BRANCH#trace-uploader-}"
               IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/trace-uploader"
               docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
-              docker buildx build --platform linux/amd64,linux/arm64 \
-                -f cmd/trace-uploader/Dockerfile \
-                -t "${IMAGE}:${VERSION}" -t "${IMAGE}:latest" \
-                --push .
+              docker build --platform linux/amd64 -f cmd/trace-uploader/Dockerfile \
+                -t "${IMAGE}:${VERSION}" \
+                -t "${IMAGE}:latest" \
+                .
+              docker push "${IMAGE}:${VERSION}"
+              docker push "${IMAGE}:latest"
