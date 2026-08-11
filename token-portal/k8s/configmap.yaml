@@ -35,12 +35,17 @@
 # 参考配置：扩展服务（TP_SERVICES）
 # ============================================================
 # 格式 id|title|url[|icon]，多条用换行或分号分隔。
-# 单行写法（分号分隔）：
-#   TP_SERVICES: "image-mcp|生图服务|https://image.lingmiaoai.com|palette;web-mcp|联网服务|https://web.lingmiaoai.com|global"
-# 多行写法（YAML 块标量，推荐多条时用）：
+#
+# 灵妙站：
+#   TP_SERVICES: "image-mcp|生图服务|https://image-mcp.lingmiaoai.com|palette"
+#
+# 智源站：
+#   TP_SERVICES: "image-mcp|生图服务|https://image-mcp.xmsxb.com|palette"
+#
+# 多服务写法（YAML 块标量，推荐）：
 #   TP_SERVICES: |
-#     image-mcp|生图服务|https://image.lingmiaoai.com|palette
-#     web-mcp|联网服务|https://web.lingmiaoai.com|global
+#     image-mcp|生图服务|https://image-mcp.lingmiaoai.com|palette
+#     web-mcp|联网服务|https://web-mcp.lingmiaoai.com|global
 #
 # 注意：令牌不会通过 URL 传给 iframe，此处只注册菜单元数据。
 apiVersion: v1
