@@ -168,6 +168,8 @@ func TestShellRoutes(t *testing.T) {
 		{http.MethodGet, "/api/login", http.StatusNotFound, false}, // login 只收 POST
 		// 已注册的门户接口
 		{http.MethodGet, "/api/services", http.StatusOK, false},
+		// 首页模板路由
+		{http.MethodGet, "/prd-index.html", http.StatusOK, true},
 	}
 
 	for _, c := range cases {
