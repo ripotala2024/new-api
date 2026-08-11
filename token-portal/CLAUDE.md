@@ -214,6 +214,7 @@ TP_STATIONS=zy|智源业务站|https://zyapi.example.com|sk-xxx|1
 
 # 可选品牌（见 .env.example）
 # TP_BRAND_COMPANY / SHORT / PRODUCT / TAGLINE / HERO_TITLE / HERO_SUBTITLE / COPYRIGHT
+# TP_BRAND_DOCS_URL / TP_BRAND_PORTAL_URL（用于 GET /prd-index.html 首页渲染）
 
 # 可选，默认 3003
 TP_PORT=3003

@@ -1,10 +1,5 @@
 <meta charset="utf-8">
-<!-- 灵妙大模型网关-智源站 · 门户首页
-     用法：复制本文件全部内容 → new-api 后台 → 设置 → 通用设置 → 首页内容 → 粘贴保存
-     说明：
-       1. 全部样式收敛在 .lmg-portal 作用域内，不污染也不被宿主站点样式污染；
-       2. 顶栏与页脚由 new-api 框架提供，本页不重复渲染；
-       3. 按钮等交互元素的盒模型写成行内样式，防止宿主站点全局 CSS 覆盖。 -->
+<!-- token-portal 门户首页模板 — 由 TP_STATIONS / TP_BRAND_* 渲染，路由：GET /prd-index.html -->
 <style>
 .lmg-portal {
   --lmg-accent: #6366f1;
@@ -257,18 +252,18 @@
       <p class="lmg-hero-sub">一个基址、一把密钥，接通全球主流大模型。协议自动转译、失败自动重试、成本实时可见。</p>
 
       <div class="lmg-cta-row">
-        <a href="https://zyapi.xmsxb.com/console" class="lmg-btn lmg-btn-primary"
+        <a href="{{.ConsoleURL}}" class="lmg-btn lmg-btn-primary"
            style="display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:14px 32px;border-radius:999px;font-family:inherit;font-size:15px;font-weight:600;line-height:1.2;white-space:nowrap;text-decoration:none;">获取密钥</a>
-        <a href="https://docs.xmsxb.com" class="lmg-btn lmg-btn-ghost"
+        <a href="{{.DocsURL}}" class="lmg-btn lmg-btn-ghost"
            style="display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:14px 32px;border-radius:999px;font-family:inherit;font-size:15px;font-weight:600;line-height:1.2;white-space:nowrap;text-decoration:none;">查看文档</a>
       </div>
 
       <div class="lmg-base">
         <span class="lmg-base-label">Base URL</span>
-        <span class="lmg-base-url">https://zyapi.xmsxb.com</span>
+        <span class="lmg-base-url">{{.BaseURL}}</span>
         <button type="button" class="lmg-copy"
                 style="display:inline-flex;align-items:center;justify-content:center;padding:11px 22px;border-radius:999px;border:0;font-family:inherit;font-size:13px;font-weight:600;line-height:1.2;white-space:nowrap;cursor:pointer;"
-                onclick="var t=this;navigator.clipboard.writeText('https://zyapi.xmsxb.com').then(function(){t.textContent='已复制';setTimeout(function(){t.textContent='复制';},1500);});">复制</button>
+                onclick="var t=this;navigator.clipboard.writeText('{{.BaseURL}}').then(function(){t.textContent='已复制';setTimeout(function(){t.textContent='复制';},1500);});">复制</button>
       </div>
     </div>
   </section>
@@ -283,7 +278,7 @@
       </div>
 
       <div class="lmg-grid-3">
-        <a href="https://zyapi.xmsxb.com/console" class="lmg-card lmg-card-hi">
+        <a href="{{.ConsoleURL}}" class="lmg-card lmg-card-hi">
           <div class="lmg-card-head">
             <div class="lmg-ico">
               <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -304,7 +299,7 @@
           <span class="lmg-go">进入用户中心 <span>&rarr;</span></span>
         </a>
 
-        <a href="https://portal.xmsxb.com" class="lmg-card">
+        <a href="{{.PortalURL}}" class="lmg-card">
           <div class="lmg-card-head">
             <div class="lmg-ico">
               <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -326,7 +321,7 @@
           <span class="lmg-go">进入令牌中心 <span>&rarr;</span></span>
         </a>
 
-        <a href="https://docs.xmsxb.com" class="lmg-card">
+        <a href="{{.DocsURL}}" class="lmg-card">
           <div class="lmg-card-head">
             <div class="lmg-ico">
               <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
