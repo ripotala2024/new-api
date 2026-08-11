@@ -1,0 +1,25 @@
+# token-portal ConfigMap — 非敏感配置（品牌文案、URL）
+# TP_STATIONS（含 SK）在 Secret 里，不在此处。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: token-portal-config
+  namespace: token-portal
+data:
+  TP_PORT: "3003"
+
+  # 扩展服务（可选，格式：id|title|url[|icon]，多条换行或分号分隔）
+  TP_SERVICES: ""
+
+  # 品牌文案（可选，未填则用内置灵妙默认值）
+  TP_BRAND_COMPANY: ""
+  TP_BRAND_SHORT: ""
+  TP_BRAND_PRODUCT: ""
+  TP_BRAND_TAGLINE: ""
+  TP_BRAND_HERO_TITLE: ""
+  TP_BRAND_HERO_SUBTITLE: ""
+  TP_BRAND_COPYRIGHT: ""
+
+  # prd-index.html 首页渲染用（GET /prd-index.html）
+  TP_BRAND_DOCS_URL: ""
+  TP_BRAND_PORTAL_URL: ""
