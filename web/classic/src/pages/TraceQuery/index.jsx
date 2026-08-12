@@ -231,14 +231,13 @@ const TraceQuery = () => {
     [buildParams, t],
   );
 
-  // 下载走后端 302 到 OSS 预签名 URL，交给浏览器原生下载。
+  // 下载直接用后端返回的预签名 URL，无需再经过后端中转。
   const handleDownload = useCallback((item) => {
-    if (!item?.full_path) {
-      showError(t('文件路径缺失'));
+    if (!item?.download_url) {
+      showError(t('下载地址缺失'));
       return;
     }
-    const url = `/api/traces/download?file=${encodeURIComponent(item.full_path)}`;
-    window.open(url, '_blank', 'noopener');
+    window.open(item.download_url, '_blank', 'noopener');
   }, [t]);
 
   // 进入页面默认加载列表（StrictMode 下用 ref 避免开发态双请求）
