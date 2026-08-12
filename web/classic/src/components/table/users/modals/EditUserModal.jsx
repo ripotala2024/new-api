@@ -97,6 +97,7 @@ const EditUserModal = (props) => {
     tag: '',
     remark: '',
     record_ip_log: false,
+    record_trace: false,
   });
 
   const fetchGroups = async () => {
@@ -129,17 +130,20 @@ const EditUserModal = (props) => {
       data.quota_amount = Number(
         quotaToDisplayAmount(data.quota || 0).toFixed(6),
       );
-      // 解析 setting JSON 取 record_ip_log
+      // 解析 setting JSON 取 record_ip_log 和 record_trace
       let recordIpLog = false;
+      let recordTrace = false;
       if (data.setting) {
         try {
           const setting = JSON.parse(data.setting);
           recordIpLog = setting.record_ip_log ?? false;
+          recordTrace = setting.record_trace ?? false;
         } catch (e) {
           // JSON 解析失败，保持 false
         }
       }
       data.record_ip_log = recordIpLog;
+      data.record_trace = recordTrace;
       setInputs({ ...getInitValues(), ...data });
     } else {
       showError(message);
@@ -360,6 +364,14 @@ const EditUserModal = (props) => {
                         field='record_ip_log'
                         label={t('recordIpLog')}
                         extraText={t('recordIpLogHint')}
+                      />
+                    </Col>
+
+                    <Col span={24}>
+                      <Form.Switch
+                        field='record_trace'
+                        label={t('recordTrace')}
+                        extraText={t('recordTraceHint')}
                       />
                     </Col>
                   </Row>
