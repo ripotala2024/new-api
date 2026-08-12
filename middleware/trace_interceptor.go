@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -18,6 +19,16 @@ func TraceInterceptor() gin.HandlerFunc {
 		if !common.TraceEnabled() {
 			c.Next()
 			return
+		}
+
+		// 用户级别轨迹开关检查
+		userId := c.GetInt("id")
+		if userId > 0 {
+			userSetting, err := model.GetUserSetting(userId, false)
+			if err == nil && !userSetting.RecordTrace {
+				c.Next()
+				return
+			}
 		}
 
 		// Extract session ID early
