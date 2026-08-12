@@ -557,12 +557,13 @@ func toInt(v interface{}) int {
 // ---- Task 4: OSS 文件列表接口 ----
 
 type TraceFileInfo struct {
-	Name      string `json:"name"`
-	FullPath  string `json:"full_path"`
-	Size      int64  `json:"size"`
-	CreatedAt string `json:"created_at"`
-	SessionID string `json:"session_id"`
-	TokenID   int    `json:"token_id"`
+	Name        string `json:"name"`
+	FullPath    string `json:"full_path"`
+	Size        int64  `json:"size"`
+	CreatedAt   string `json:"created_at"`
+	SessionID   string `json:"session_id"`
+	TokenID     int    `json:"token_id"`
+	DownloadURL string `json:"download_url"`
 }
 
 func ListTraceFiles(c *gin.Context) {
@@ -714,13 +715,15 @@ func listFilesFromOSS(prefixes []string, sessionID string, restrictToCaller bool
 					continue
 				}
 
+				downloadURL, _ := ossBucketCache.SignURL(obj.Key, oss.HTTPGet, 3600)
 				files = append(files, TraceFileInfo{
-					Name:      filepath.Base(obj.Key),
-					FullPath:  obj.Key,
-					Size:      obj.Size,
-					CreatedAt: obj.LastModified.Format("2006-01-02 15:04:05"),
-					SessionID: objSessionID,
-					TokenID:   objTokenID,
+					Name:        filepath.Base(obj.Key),
+					FullPath:    obj.Key,
+					Size:        obj.Size,
+					CreatedAt:   obj.LastModified.Format("2006-01-02 15:04:05"),
+					SessionID:   objSessionID,
+					TokenID:     objTokenID,
+					DownloadURL: downloadURL,
 				})
 			}
 
