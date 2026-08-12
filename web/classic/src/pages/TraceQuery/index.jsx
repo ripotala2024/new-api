@@ -233,11 +233,17 @@ const TraceQuery = () => {
 
   // 下载直接用后端返回的预签名 URL，无需再经过后端中转。
   const handleDownload = useCallback((item) => {
+    console.log('[TraceQuery] 下载点击', { item, download_url: item?.download_url });
     if (!item?.download_url) {
       showError(t('下载地址缺失'));
       return;
     }
-    window.open(item.download_url, '_blank', 'noopener');
+    console.log('[TraceQuery] 准备打开下载链接:', item.download_url);
+    const opened = window.open(item.download_url, '_blank', 'noopener');
+    console.log('[TraceQuery] window.open 返回值:', opened);
+    if (!opened) {
+      showError(t('下载失败，浏览器可能拦截了弹窗'));
+    }
   }, [t]);
 
   // 进入页面默认加载列表（StrictMode 下用 ref 避免开发态双请求）
