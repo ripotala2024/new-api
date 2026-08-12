@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -54,20 +55,23 @@ func TestFrtMigration_RejectsNonPostgres(t *testing.T) {
 	require.ErrorIs(t, err, ErrFrtMigrationUnsupported, "建索引应拒绝非 PG")
 }
 
-// TestSumUsedQuota_FrtFallsBackToJSONWhenNotBackfilled 是本次退化的回归测试。
+// TestSumUsedQuota_FrtCountsOnlyMaterializedColumn 锁定首字统计的取值来源。
 //
-// 迁移是分周推进的，期间 frt_ms 必然处于「部分行已回填、部分行仍为 NULL」的混合态。
-// 若聚合只读物化列，未回填的历史行会被当成 0/NULL，导致统计塌陷。
-// 这里构造混合态：一条已写 frt_ms，一条仅有 Other.frt，断言两条都被统计到。
-func TestSumUsedQuota_FrtFallsBackToJSONWhenNotBackfilled(t *testing.T) {
+// 原实现用 COALESCE(frt_ms, Other.frt 提取) 兜住迁移期的混合态，代价是表达式引用
+// other 列，查询无法走 (created_at, frt_ms) 上的 Index Only Scan，被迫回表读整行：
+// 7 月全月单条聚合实测 3.0s，去掉兜底后 0.5s。回填完成后兜底已无保护对象，故移除。
+//
+// 契约：只有写入了 frt_ms 的行参与统计；frt_ms 为 NULL 的行整条排除，
+// 既不回退 JSON，也不被当作 0 拉低均值。
+func TestSumUsedQuota_FrtCountsOnlyMaterializedColumn(t *testing.T) {
 	setupLogTestDB(t)
 
-	backfilled := 400.0
+	materialized := 400.0
 	logs := []*Log{
-		// 已回填：frt_ms 有值，Other 也有 frt。
+		// 有物化列：计入。
 		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 10,
-			Other: buildFrtOther(t, backfilled), FrtMs: &backfilled},
-		// 未回填：frt_ms 为 NULL，只能从 Other.frt 取到 1200。
+			Other: buildFrtOther(t, materialized), FrtMs: &materialized},
+		// frt_ms 为 NULL（Other.frt 有值也不回退）：整条排除。
 		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 20,
 			Other: buildFrtOther(t, 1200)},
 	}
@@ -78,11 +82,37 @@ func TestSumUsedQuota_FrtFallsBackToJSONWhenNotBackfilled(t *testing.T) {
 	stat, err := SumUsedQuota(LogTypeConsume, 0, 0, "", "", "", 0, "", "")
 	require.NoError(t, err)
 
-	// 两条都要计入：avg=(400+1200)/2=800，min=400，max=1200。
-	// 若回退逻辑缺失，未回填那条会丢失，max 会退化成 400。
-	assert.InDelta(t, 800.0, stat.FrtAvg, 0.001, "混合回填态下平均值须涵盖未回填行")
-	assert.Equal(t, 400, stat.FrtMin, "最小值")
-	assert.Equal(t, 1200, stat.FrtMax, "最大值须来自未回填行，证明回退生效")
+	// 仅第一条计入。若 NULL 行被当作 0，avg 会塌成 200。
+	assert.InDelta(t, 400.0, stat.FrtAvg, 0.001, "NULL 行不得被当作 0 拉低均值")
+	assert.Equal(t, 400, stat.FrtMin, "最小值只能来自有物化列的行")
+	assert.Equal(t, 400, stat.FrtMax, "最大值不得来自未写物化列的行")
+}
+
+// TestSumUsedQuota_FrtExcludesSentinelValue 验证断流哨兵值不进统计。
+//
+// 上游在断流（客户端提前断开等）未测到首字时写 frt=-1000。它不是延迟观测值，
+// 计入会把低分位拉成负数。写入侧 RecordConsumeLog 以 frt > 0 为条件，
+// 故这类行的 frt_ms 恒为 NULL，本测试锁定该行为不被回退逻辑绕过。
+func TestSumUsedQuota_FrtExcludesSentinelValue(t *testing.T) {
+	setupLogTestDB(t)
+
+	valid := 600.0
+	logs := []*Log{
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 10,
+			Other: buildFrtOther(t, valid), FrtMs: &valid},
+		// 断流：Other.frt 为哨兵值 -1000，写入侧不落 frt_ms。
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 20,
+			Other: buildFrtOther(t, -1000)},
+	}
+	for _, l := range logs {
+		require.NoError(t, createLog(l))
+	}
+
+	stat, err := SumUsedQuota(LogTypeConsume, 0, 0, "", "", "", 0, "", "")
+	require.NoError(t, err)
+
+	assert.InDelta(t, 600.0, stat.FrtAvg, 0.001, "哨兵值不得参与均值")
+	assert.Equal(t, 600, stat.FrtMin, "最小值不得为负")
 }
 
 // TestSumUsedQuota_FrtPrefersBackfilledColumn 验证物化列优先于 JSON。
@@ -107,18 +137,20 @@ func TestSumUsedQuota_FrtPrefersBackfilledColumn(t *testing.T) {
 
 // TestSumUsedQuota_FrtIgnoresNonStreamAndEmptyOther 验证取值范围边界。
 //
-// 非流式请求没有首字概念，Other 为空的行也无 frt 可取，
-// 二者都不应污染统计（尤其不能被当成 0 拉低平均值）。
+// 非流式请求没有首字概念，即便 frt_ms 意外有值也不应计入（统计带 is_stream 过滤）；
+// 无首字可取的流式行不应被当成 0 拉低平均值。
 func TestSumUsedQuota_FrtIgnoresNonStreamAndEmptyOther(t *testing.T) {
 	setupLogTestDB(t)
 
+	streamFrt := 600.0
+	nonStreamFrt := 5000.0
 	logs := []*Log{
 		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 10,
-			Other: buildFrtOther(t, 600)},
-		// 非流式：即便 Other 带 frt 也不计入。
+			Other: buildFrtOther(t, streamFrt), FrtMs: &streamFrt},
+		// 非流式：即便物化列有值也不计入，靠 is_stream 过滤挡住。
 		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: false, UseTime: 20,
-			Other: buildFrtOther(t, 5000)},
-		// 流式但 Other 为空：无 frt 可取，不应被算作 0。
+			Other: buildFrtOther(t, nonStreamFrt), FrtMs: &nonStreamFrt},
+		// 流式但 Other 为空：无 frt 可取，frt_ms 为 NULL，不应被算作 0。
 		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 30, Other: ""},
 		// 流式但 Other 是空对象：同上。
 		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 40, Other: "{}"},
@@ -134,6 +166,74 @@ func TestSumUsedQuota_FrtIgnoresNonStreamAndEmptyOther(t *testing.T) {
 	assert.Equal(t, 600, stat.FrtMin, "空 Other 不得被当作 0")
 	assert.Equal(t, 600, stat.FrtMax, "非流式不得计入")
 }
+
+// TestNewArchivedLog_FillsFrtMsFromOther 验证跨站归档补齐物化列。
+//
+// 归档日志由源站整条投递，other 里含 frt，但 frt_ms 是本站物化列，源站不带。
+// 首字统计只认物化列，newArchivedLog 不填会让所有跨站流式日志被统计排除。
+func TestNewArchivedLog_FillsFrtMsFromOther(t *testing.T) {
+	cases := []struct {
+		name  string
+		other string
+		want  *float64
+	}{
+		{"正常首字", `{"frt":850}`, ptrFloat(850)},
+		{"断流哨兵值不落库", `{"frt":-1000}`, nil},
+		{"零值不落库", `{"frt":0}`, nil},
+		{"无 frt 键", `{"model_ratio":2.5}`, nil},
+		{"空对象", `{}`, nil},
+		{"空字符串", ``, nil},
+		{"畸形 JSON 不 panic", `{"frt":`, nil},
+		{"frt 非数值", `{"frt":"fast"}`, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := newArchivedLog(dto.LogBatchItem{Other: c.other}).FrtMs
+			if c.want == nil {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			assert.InDelta(t, *c.want, *got, 0.001)
+		})
+	}
+}
+
+func ptrFloat(v float64) *float64 { return &v }
+
+// TestNewArchivedLog_FillsStreamErrorFromOther 验证跨站归档补齐 stream_error 物化列。
+//
+// 与 frt_ms 同理：源站整条投递 other（含 stream_status），但物化列由本站派生。
+// 归档路径不填会让跨站日志的流异常在回填完成后被漏计——那时 LIKE 回退分支只对
+// stream_error IS NULL 生效，而归档行若一直为 NULL 就永远只能靠 LIKE 兜，
+// 拿不到物化列的性能收益。
+func TestNewArchivedLog_FillsStreamErrorFromOther(t *testing.T) {
+	cases := []struct {
+		name  string
+		other string
+		want  *bool
+	}{
+		{"流异常", `{"stream_status":{"status":"error"}}`, ptrBool(true)},
+		{"流正常", `{"stream_status":{"status":"ok"}}`, ptrBool(false)},
+		{"无 stream_status", `{"frt":850}`, nil},
+		{"空对象", `{}`, nil},
+		{"空字符串", ``, nil},
+		{"畸形 JSON 不 panic", `{"stream_status":`, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := newArchivedLog(dto.LogBatchItem{Other: c.other}).StreamError
+			if c.want == nil {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			assert.Equal(t, *c.want, *got)
+		})
+	}
+}
+
+func ptrBool(v bool) *bool { return &v }
 
 // TestClickHouseLogSchema_IncludesFrtMs 验证 ClickHouse 建表含 frt_ms 列。
 //

@@ -255,6 +255,71 @@ func BackfillFrtMsForWeek(weekStart, weekEnd string) error {
 	return LOG_DB.Exec(updateSQL, weekStart, weekStart).Error
 }
 
+// BackfillStreamErrorForWeek 回填一周内消费型流式日志的 stream_error 物化列。
+//
+// 取值口径必须与 StreamErrorFromOther 完全一致，否则回填后的历史数据与新写入数据
+// 统计口径不同：Other.stream_status.status = 'error' 判为 true，'ok' 判为 false，
+// 缺少 stream_status 的行保持 NULL（无流状态可判定，不参与流异常统计）。
+//
+// 幂等：只更新 stream_error IS NULL 的行，重复执行不会改写已回填结果，
+// 也不会覆盖新写入路径落库的值。
+func BackfillStreamErrorForWeek(weekStart, weekEnd string) error {
+	if err := ensureFrtMigrationSupported(); err != nil {
+		return err
+	}
+
+	// other::json->'stream_status'->>'status' 对应 StreamErrorFromOther 里的
+	// parsed["stream_status"]["status"]；该键不存在时 PG 返回 NULL，CASE 落到 ELSE NULL，
+	// 与 Go 侧返回 nil 一致。
+	updateSQL := `
+		UPDATE logs
+		SET stream_error = CASE
+			WHEN other != '' AND other != '{}'
+				AND other::json->'stream_status'->>'status' = 'error'
+			THEN true
+			WHEN other != '' AND other != '{}'
+				AND other::json->'stream_status'->>'status' IS NOT NULL
+			THEN false
+			ELSE NULL
+		END
+		WHERE is_stream = true
+			AND type = 2
+			AND stream_error IS NULL
+			AND created_at >= extract(epoch from ?::timestamp)
+			AND created_at < extract(epoch from (?::timestamp + INTERVAL '7 days'))
+	`
+	return LOG_DB.Exec(updateSQL, weekStart, weekStart).Error
+}
+
+// CreateStreamErrorIndex 建立流异常统计所需的部分索引。
+//
+// 索引只覆盖 stream_error = true 的行（全量约占流式日志的 1%），
+// 使 count(*) 走 Index Only Scan 而不必读取 7 GB 主表；
+// created_at 作为前导列支撑统计接口固定携带的时间范围过滤。
+func CreateStreamErrorIndex() error {
+	if err := ensureFrtMigrationSupported(); err != nil {
+		return err
+	}
+
+	const indexName = "idx_logs_stream_error_created"
+	exists, err := checkIndexExists(indexName)
+	if err != nil {
+		return err
+	}
+	if exists {
+		common.SysLog(fmt.Sprintf("索引 %s 已存在，跳过创建", indexName))
+		return nil
+	}
+
+	// CONCURRENTLY 避免锁表阻塞线上写入；索引名为编译期常量，无注入风险。
+	createSQL := fmt.Sprintf(`
+		CREATE INDEX CONCURRENTLY %s
+		ON logs (created_at)
+		WHERE stream_error = true
+	`, indexName)
+	return LOG_DB.Exec(createSQL).Error
+}
+
 func CreateFrtIndexForWeek(indexName, weekStart, weekEnd string) error {
 	if err := ensureFrtMigrationSupported(); err != nil {
 		return err

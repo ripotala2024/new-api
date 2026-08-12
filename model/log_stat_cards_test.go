@@ -178,6 +178,80 @@ func TestSumUsedQuota_StreamErrorCount(t *testing.T) {
 	assert.Equal(t, 1, stat.FailedCount, "失败=type5")
 }
 
+// TestStreamErrorFromOther 锁定物化列 stream_error 的取值口径。
+// 该函数是自产日志、跨站归档、历史回填三条写入路径的唯一真源，
+// 口径漂移会让同一份数据在不同写入路径下统计结果不同。
+func TestStreamErrorFromOther(t *testing.T) {
+	streamStatusOther := func(status string) string {
+		return common.MapToJsonStr(map[string]interface{}{
+			"stream_status": map[string]interface{}{"status": status},
+		})
+	}
+	trueVal, falseVal := true, false
+	cases := []struct {
+		name  string
+		other string
+		want  *bool
+	}{
+		{"流异常判为 true", streamStatusOther("error"), &trueVal},
+		{"流正常判为 false", streamStatusOther("ok"), &falseVal},
+		{"无 stream_status 保持 NULL", common.MapToJsonStr(map[string]interface{}{"frt": 100}), nil},
+		{"空 other 保持 NULL", "", nil},
+		{"空 JSON 保持 NULL", "{}", nil},
+		{"非法 JSON 保持 NULL 而非报错", "{not json", nil},
+		{"stream_status 非对象保持 NULL", `{"stream_status":"error"}`, nil},
+		{"status 缺失保持 NULL", `{"stream_status":{"end_reason":"eof"}}`, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := StreamErrorFromOther(tc.other)
+			if tc.want == nil {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			assert.Equal(t, *tc.want, *got)
+		})
+	}
+}
+
+// TestSumUsedQuota_StreamErrorCountMixedBackfill 验证回填期间的统计一致性。
+//
+// 物化列上线后存在三类行并存：已回填/新写入的行有 stream_error 值，
+// 未回填的历史行为 NULL 且只能靠 other LIKE 判定。统计必须把两类都数进来，
+// 否则回填完成前前端看到的流异常数会掉底。
+func TestSumUsedQuota_StreamErrorCountMixedBackfill(t *testing.T) {
+	setupLogTestDB(t)
+
+	streamErrOther := common.MapToJsonStr(map[string]interface{}{
+		"stream_status": map[string]interface{}{"status": "error"},
+	})
+	streamOKOther := common.MapToJsonStr(map[string]interface{}{
+		"stream_status": map[string]interface{}{"status": "ok"},
+	})
+	trueVal, falseVal := true, false
+	logs := []*Log{
+		// 已物化：直接命中 stream_error = true，不依赖 other。
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamErrOther, StreamError: &trueVal},
+		// 已物化为 false：即便 other 里含 error 子串也不应计入（物化列优先）。
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamOKOther, StreamError: &falseVal},
+		// 未回填的历史异常行：靠 other LIKE 兜住。
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamErrOther},
+		// 未回填的历史正常行：LIKE 不匹配，不计入。
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamOKOther},
+		// 非流式：不参与流异常统计。
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m"},
+	}
+	for _, l := range logs {
+		require.NoError(t, createLog(l))
+	}
+
+	stat, err := SumUsedQuota(LogTypeConsume, 0, 0, "", "", "", 0, "", "")
+	require.NoError(t, err)
+	assert.Equal(t, 2, stat.StreamErrorCount, "已物化的异常行 + 未回填的历史异常行")
+	assert.Equal(t, 5, stat.SuccessCount, "流异常仍计入成功=type2")
+}
+
 // TestSumErrorDetailByIP_ByStatusCode 普通错误码：按 IP 分组，错误=该码 type5，成功=该IP全部 type2。
 func TestSumErrorDetailByIP_ByStatusCode(t *testing.T) {
 	setupLogTestDB(t)
