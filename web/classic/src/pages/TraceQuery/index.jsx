@@ -36,7 +36,7 @@ import {
 } from '@douyinfe/semi-icons';
 import { ScrollText, FileText } from 'lucide-react';
 import CardPro from '../../components/common/ui/CardPro';
-import { API, copy, createCardProPagination, showError, showSuccess } from '../../helpers';
+import { API, copy, createCardProPagination, showError, showSuccess, getUserIdFromLocalStorage } from '../../helpers';
 import { useIsMobile } from '../../hooks/common/useIsMobile';
 
 const { Text } = Typography;
@@ -232,18 +232,36 @@ const TraceQuery = () => {
   );
 
   // 通过后端中转下载，后端设置 Content-Disposition 强制浏览器下载。
-  const handleDownload = useCallback((item) => {
+  const handleDownload = useCallback(async (item) => {
     if (!item?.full_path) {
       showError(t('文件路径缺失'));
       return;
     }
-    const downloadUrl = `/api/traces/download?file=${encodeURIComponent(item.full_path)}`;
-    const link = document.createElement('a');
-    link.href = downloadUrl;
-    link.download = item.name || 'trace.jsonl';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+
+    try {
+      const downloadUrl = `/api/traces/download?file=${encodeURIComponent(item.full_path)}`;
+      const response = await fetch(downloadUrl, {
+        headers: {
+          'New-API-User': getUserIdFromLocalStorage(),
+        },
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = item.name || 'trace.jsonl';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      showError(t('下载失败') + ': ' + err.message);
+    }
   }, [t]);
 
   // 进入页面默认加载列表（StrictMode 下用 ref 避免开发态双请求）
