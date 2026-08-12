@@ -720,7 +720,7 @@ func listFilesFromOSS(prefixes []string, sessionID string, restrictToCaller bool
 					Name:        filepath.Base(obj.Key),
 					FullPath:    obj.Key,
 					Size:        obj.Size,
-					CreatedAt:   obj.LastModified.Format("2006-01-02 15:04:05"),
+					CreatedAt:   obj.LastModified.Local().Format("2006-01-02 15:04:05"),
 					SessionID:   objSessionID,
 					TokenID:     objTokenID,
 					DownloadURL: downloadURL,
