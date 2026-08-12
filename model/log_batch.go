@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 )
 
@@ -201,5 +202,60 @@ func newArchivedLog(item dto.LogBatchItem) *Log {
 		Other:             item.Other,
 		Site:              item.Site,
 		SourceId:          item.SourceId,
+		FrtMs:             frtMsFromOther(item.Other),
+		StreamError:       StreamErrorFromOther(item.Other),
 	}
+}
+
+// frtMsFromOther 从归档日志的 other JSON 中取出首字延迟（毫秒）填入物化列。
+//
+// 归档日志由源站以整条记录投递，other 里已含 frt，但 frt_ms 是本站的物化列，
+// 源站不会带。首字统计只认物化列（见 buildFrtExprs），此处不填会让所有跨站
+// 归档的流式日志被统计排除。
+// 取值口径与 RecordConsumeLog 一致：仅 frt > 0 落库，断流哨兵值（-1000）与
+// 缺失一律为 NULL。
+func frtMsFromOther(other string) *float64 {
+	if other == "" || other == "{}" {
+		return nil
+	}
+	parsed := make(map[string]any)
+	if err := common.UnmarshalJsonStr(other, &parsed); err != nil {
+		// 解析失败不影响归档主流程：该条首字不参与统计，其余字段照常入库。
+		return nil
+	}
+	frt, ok := parsed["frt"].(float64)
+	if !ok || frt <= 0 {
+		return nil
+	}
+	return &frt
+}
+
+// StreamErrorFromOther 从 other JSON 中取出流异常标记填入物化列 stream_error。
+//
+// Other.stream_status 由 service/log_info_generate.go 的 appendStreamStatus 写入，
+// 仅流式请求才有，形如 {"status":"ok"|"error", "end_reason":...}。
+// 这里是该物化列的唯一取值口径：自产日志（RecordConsumeLog）、跨站归档
+// （newArchivedLog）、历史回填（BackfillStreamErrorForWeek 的 SQL 等价实现）都必须
+// 与之一致，否则统计口径会随写入路径漂移。
+// 返回 nil（列为 NULL）表示「本行无流状态可判定」：非流式请求、非消费日志、
+// other 缺失或解析失败。流异常统计以 stream_error = true 计数，NULL 行自然不计入。
+func StreamErrorFromOther(other string) *bool {
+	if other == "" || other == "{}" {
+		return nil
+	}
+	parsed := make(map[string]any)
+	if err := common.UnmarshalJsonStr(other, &parsed); err != nil {
+		// 解析失败不影响主流程：该条不参与流异常统计，其余字段照常入库。
+		return nil
+	}
+	streamStatus, ok := parsed["stream_status"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	status, ok := streamStatus["status"].(string)
+	if !ok {
+		return nil
+	}
+	isError := status == "error"
+	return &isError
 }

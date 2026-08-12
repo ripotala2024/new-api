@@ -30,10 +30,12 @@ func buildFrtOther(t *testing.T, frtMs float64) string {
 func TestSumUsedQuota_UseTimeAndFrtStats(t *testing.T) {
 	setupLogTestDB(t)
 
+	// 首字取值只认物化列 frt_ms（见 buildFrtExprs），故与生产写入路径一致地同时填列。
+	frtA, frtB, frtC := 500.0, 1500.0, 2500.0
 	logs := []*Log{
-		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 10, Other: buildFrtOther(t, 500)},
-		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 20, Other: buildFrtOther(t, 1500)},
-		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 30, Other: buildFrtOther(t, 2500)},
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 10, Other: buildFrtOther(t, frtA), FrtMs: &frtA},
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 20, Other: buildFrtOther(t, frtB), FrtMs: &frtB},
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 30, Other: buildFrtOther(t, frtC), FrtMs: &frtC},
 		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: false, UseTime: 40, Other: ""},
 	}
 	for _, l := range logs {
@@ -81,8 +83,9 @@ func TestSumUsedQuota_FrtRespectsStreamErrorFilter(t *testing.T) {
 		"frt":           float64(200),
 		"stream_status": map[string]interface{}{"status": "ok", "end_reason": "done"},
 	})
-	require.NoError(t, createLog(&Log{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 5, Other: errOther}))
-	require.NoError(t, createLog(&Log{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 7, Other: okOther}))
+	errFrt, okFrt := 800.0, 200.0
+	require.NoError(t, createLog(&Log{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 5, Other: errOther, FrtMs: &errFrt}))
+	require.NoError(t, createLog(&Log{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 7, Other: okOther, FrtMs: &okFrt}))
 
 	// 选中流异常：首字只应统计到 800 那条。
 	stat, err := SumUsedQuota(LogTypeConsume, 0, 0, "", "", "", 0, "", "error")
