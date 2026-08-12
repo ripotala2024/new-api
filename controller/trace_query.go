@@ -830,16 +830,26 @@ func DownloadTraceFile(c *gin.Context) {
 		return
 	}
 
-	// 5. 生成预签名 URL（有效期 1 小时）
-	signedURL, err := ossBucketCache.SignURL(filePath, oss.HTTPGet, 3600)
+	// 5. 从 OSS 获取文件对象
+	obj, err := ossBucketCache.GetObject(filePath)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"message": fmt.Sprintf("Failed to generate download URL: %v", err),
+			"message": fmt.Sprintf("Failed to get file from OSS: %v", err),
 		})
 		return
 	}
+	defer obj.Close()
 
-	// 6. 重定向到预签名 URL
-	c.Redirect(http.StatusFound, signedURL)
+	// 6. 设置响应头强制浏览器下载（而非打开）
+	fileName := filepath.Base(filePath)
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
+	c.Header("Content-Type", "application/octet-stream")
+	c.Header("Content-Transfer-Encoding", "binary")
+
+	// 7. 流式传输文件内容
+	c.Status(http.StatusOK)
+	if _, err := io.Copy(c.Writer, obj); err != nil {
+		common.SysError(fmt.Sprintf("Failed to stream trace file: %v", err))
+	}
 }

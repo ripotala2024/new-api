@@ -231,18 +231,16 @@ const TraceQuery = () => {
     [buildParams, t],
   );
 
-  // 下载直接用后端返回的预签名 URL，无需再经过后端中转。
-  // 使用 <a> 标签模拟点击避免浏览器弹窗拦截。
+  // 通过后端中转下载，后端设置 Content-Disposition 强制浏览器下载。
   const handleDownload = useCallback((item) => {
-    if (!item?.download_url) {
-      showError(t('下载地址缺失'));
+    if (!item?.full_path) {
+      showError(t('文件路径缺失'));
       return;
     }
+    const downloadUrl = `/api/traces/download?file=${encodeURIComponent(item.full_path)}`;
     const link = document.createElement('a');
-    link.href = item.download_url;
+    link.href = downloadUrl;
     link.download = item.name || 'trace.jsonl';
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
