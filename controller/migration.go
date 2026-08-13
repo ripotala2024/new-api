@@ -113,11 +113,19 @@ func ExecuteFrtMigrationWeek(c *gin.Context) {
 	})
 }
 
+// executeMigrationTask 按周回填两个统计物化列：frt_ms 与 stream_error。
+//
+// 两列必须同一周次一起回填。它们都是统计路径的唯一取值来源（兜底的 other JSON
+// 提取已移除），只回填一列会让另一项统计在该周漏数，且前端周状态是两列合并判定的，
+// 单列回填会一直停在 partial。
 func executeMigrationTask(weekNo int) error {
 	// 步骤1: 添加列（如果不存在）
 	updateStatus("adding_column", 10)
 	if err := model.EnsureFrtMsColumn(); err != nil {
 		return fmt.Errorf("添加 frt_ms 列失败: %w", err)
+	}
+	if err := model.EnsureStreamErrorColumn(); err != nil {
+		return fmt.Errorf("添加 stream_error 列失败: %w", err)
 	}
 
 	// 步骤2: 获取本周时间范围
@@ -127,20 +135,32 @@ func executeMigrationTask(weekNo int) error {
 		return fmt.Errorf("获取第 %d 周时间范围失败: %w", weekNo, err)
 	}
 
-	// 步骤3: 回填数据
-	updateStatus("backfilling", 40)
+	// 步骤3: 回填 frt_ms
+	updateStatus("backfilling", 35)
 	if err := model.BackfillFrtMsForWeek(weekInfo.WeekStart, weekInfo.WeekEnd); err != nil {
-		return fmt.Errorf("回填数据失败: %w", err)
+		return fmt.Errorf("回填 frt_ms 失败: %w", err)
 	}
 
-	// 步骤4: 创建索引
-	updateStatus("creating_index", 70)
+	// 步骤4: 回填 stream_error
+	updateStatus("backfilling_stream_error", 55)
+	if err := model.BackfillStreamErrorForWeek(weekInfo.WeekStart, weekInfo.WeekEnd); err != nil {
+		return fmt.Errorf("回填 stream_error 失败: %w", err)
+	}
+
+	// 步骤5: 创建 frt 分周索引
+	updateStatus("creating_index", 75)
 	indexName := model.FrtWeekIndexName(weekInfo.WeekStart)
 	if err := model.CreateFrtIndexForWeek(indexName, weekInfo.WeekStart, weekInfo.WeekEnd); err != nil {
 		return fmt.Errorf("创建索引失败: %w", err)
 	}
 
-	// 步骤5: 完成
+	// 步骤6: 创建流异常索引（全表单例，已存在则跳过）
+	updateStatus("creating_stream_error_index", 90)
+	if err := model.CreateStreamErrorIndex(); err != nil {
+		return fmt.Errorf("创建流异常索引失败: %w", err)
+	}
+
+	// 步骤7: 完成
 	updateStatus("completed", 100)
 	time.Sleep(1 * time.Second) // 保持完成状态1秒
 	return nil
