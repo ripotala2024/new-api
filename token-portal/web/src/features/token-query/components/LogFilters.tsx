@@ -8,8 +8,13 @@ const { RangePicker } = DatePicker;
 /** 快捷时间区间。custom 表示由 RangePicker 指定。 */
 export type RangeKey = 'today' | '7d' | '30d' | 'custom';
 
-/** 自定义区间最长跨度（天）。与后端 maxRangeDays 对齐。 */
-export const MAX_RANGE_DAYS = 60;
+/**
+ * 自定义区间最长跨度（天）。
+ *
+ * 比后端 maxRangeDays（60）更严：日志量大时 60 天跨度查询会明显拖慢主站，
+ * 前端先卡住 30 天，后端上限仅作兜底。
+ */
+export const MAX_RANGE_DAYS = 30;
 
 export interface FilterValue {
   range: RangeKey;
@@ -140,7 +145,7 @@ export default function LogFilters({ value, loading, onChange }: Props) {
             if (current.isAfter(dayjs(), 'day')) return true;
             const anchor = picking?.[0] ?? picking?.[1];
             if (!anchor) return false;
-            // 含首尾最多 MAX_RANGE_DAYS 个自然日：diff>=60 即第 61 天起禁用
+            // 含首尾最多 MAX_RANGE_DAYS 个自然日：diff>=30 即第 31 天起禁用
             return Math.abs(current.startOf('day').diff(anchor.startOf('day'), 'day')) >= MAX_RANGE_DAYS;
           }}
           placeholder={['开始日期', '结束日期']}
