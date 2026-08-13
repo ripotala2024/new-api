@@ -592,7 +592,8 @@ const EditTokenModal = (props) => {
                       showClear
                     />
                   </Col>
-                  <Col span={24}>
+                  {/* 因为可以用令牌多分组进行分配，所以不需要令牌分组了 */}
+                  <Col span={24} style={{ display: 'none' }}>
                     {groups.length > 0 ? (
                       <Form.Select
                         field='group'
