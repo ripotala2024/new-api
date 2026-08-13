@@ -83,9 +83,13 @@ func TestSumUsedQuota_FrtRespectsStreamErrorFilter(t *testing.T) {
 		"frt":           float64(200),
 		"stream_status": map[string]interface{}{"status": "ok", "end_reason": "done"},
 	})
+	// frt_ms 与 stream_error 两个物化列都按生产写入口径填充：首字取值只认 frt_ms
+	// （见 buildFrtExprs），流异常筛选只认 stream_error（见 streamErrorCond）。
 	errFrt, okFrt := 800.0, 200.0
-	require.NoError(t, createLog(&Log{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 5, Other: errOther, FrtMs: &errFrt}))
-	require.NoError(t, createLog(&Log{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 7, Other: okOther, FrtMs: &okFrt}))
+	require.NoError(t, createLog(&Log{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 5,
+		Other: errOther, FrtMs: &errFrt, StreamError: StreamErrorFromOther(errOther)}))
+	require.NoError(t, createLog(&Log{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, UseTime: 7,
+		Other: okOther, FrtMs: &okFrt, StreamError: StreamErrorFromOther(okOther)}))
 
 	// 选中流异常：首字只应统计到 800 那条。
 	stat, err := SumUsedQuota(LogTypeConsume, 0, 0, "", "", "", 0, "", "error")

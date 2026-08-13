@@ -46,13 +46,22 @@ func TestFrtMigration_RejectsNonPostgres(t *testing.T) {
 	require.ErrorIs(t, err, ErrFrtMigrationUnsupported, "周范围查询应拒绝非 PG")
 
 	err = EnsureFrtMsColumn()
-	require.ErrorIs(t, err, ErrFrtMigrationUnsupported, "补列应拒绝非 PG")
+	require.ErrorIs(t, err, ErrFrtMigrationUnsupported, "补 frt_ms 列应拒绝非 PG")
+
+	err = EnsureStreamErrorColumn()
+	require.ErrorIs(t, err, ErrFrtMigrationUnsupported, "补 stream_error 列应拒绝非 PG")
 
 	err = BackfillFrtMsForWeek("2026-03-16", "2026-03-22")
-	require.ErrorIs(t, err, ErrFrtMigrationUnsupported, "回填应拒绝非 PG")
+	require.ErrorIs(t, err, ErrFrtMigrationUnsupported, "回填 frt_ms 应拒绝非 PG")
+
+	err = BackfillStreamErrorForWeek("2026-03-16", "2026-03-22")
+	require.ErrorIs(t, err, ErrFrtMigrationUnsupported, "回填 stream_error 应拒绝非 PG")
 
 	err = CreateFrtIndexForWeek("idx_logs_frt_w20260316", "2026-03-16", "2026-03-22")
-	require.ErrorIs(t, err, ErrFrtMigrationUnsupported, "建索引应拒绝非 PG")
+	require.ErrorIs(t, err, ErrFrtMigrationUnsupported, "建 frt 索引应拒绝非 PG")
+
+	err = CreateStreamErrorIndex()
+	require.ErrorIs(t, err, ErrFrtMigrationUnsupported, "建流异常索引应拒绝非 PG")
 }
 
 // TestSumUsedQuota_FrtCountsOnlyMaterializedColumn 锁定首字统计的取值来源。

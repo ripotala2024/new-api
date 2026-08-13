@@ -251,7 +251,7 @@ const FrtMigrationSetting = () => {
             <Text strong>{t('迁移说明')}：</Text>
             <Text type="tertiary" style={{ display: 'block', marginTop: 8 }}>
               {t(
-                '本页面用于管理 FRT（首次响应时间）统计数据的性能优化迁移。每周的数据会单独回填到 frt_ms 物化列，并创建对应的索引。迁移完成后，FRT 统计查询性能将提升 3-7 倍。',
+                '本页面用于管理日志统计的性能优化迁移。每周的数据会回填到 frt_ms（首次响应时间）与 stream_error（流异常）两个物化列，并创建对应的索引。统计查询只读取物化列，不再解析 other JSON，因此某周未迁移完成前，该周的首字与流异常统计会漏数。',
               )}
             </Text>
           </div>

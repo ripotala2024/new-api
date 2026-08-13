@@ -18,31 +18,26 @@ import (
 	"gorm.io/gorm"
 )
 
-// streamErrorOtherPattern 匹配 Other JSON 中的流异常标记。
-// stream_status 由 service/log_info_generate.go 写入，异常时形如 {"status":"error",...}。
-// common.Marshal（标准库）对 map 的 key 按字母序输出且无空格，故子串稳定，跨 SQLite/MySQL/PG/ClickHouse 用 LIKE 匹配安全。
-const streamErrorOtherPattern = `%"status":"error"%`
-
-// streamErrorCond 判定流异常的统一条件，优先走物化列 stream_error，
-// 仅对尚未回填（stream_error IS NULL）的历史行回退到 other LIKE。
+// streamErrorCond 流异常判定的统一条件：只认物化列 stream_error = true。
 //
-// 保留 LIKE 回退分支是为了让统计值在回填期间保持正确：物化列上线时历史行全为
-// NULL，若直接改成 stream_error = true，未回填的行会被整体漏掉，前端看到的流异常
-// 数会突然掉底。回填完成后 NULL 行归零，该分支不再匹配任何行。
-// 三库通用（布尔比较用 GORM 参数绑定，规避 PG 的 true/false 与 MySQL 的 1/0 差异）。
-// streamErrorCond 流异常条件：只认物化列 stream_error=true，不回退 LIKE。
-// 回填完成后 NULL 行即「无流异常标记」，不应被 LIKE 再扫一遍（性能杀手）。
+// 不回退 other LIKE '%"status":"error"%'。回退分支会让查询无法走
+// idx_logs_stream_error_created，被迫全表扫描并对每行求值宽列 other 上的 LIKE。
+// 回填完成后 stream_error IS NULL 的语义即「本行无流状态可判定」（非流式请求、
+// 非消费日志、缺 stream_status），本就不该计入流异常，无需再 LIKE 扫一遍。
+// 取值口径由 StreamErrorFromOther 单点定义，写入路径（自产 / 跨站归档 / 历史回填）
+// 均与之对齐，故物化列是唯一可信来源。
+// 三库通用：布尔比较走 GORM 参数绑定，规避 PG 的 true/false 与 MySQL 的 1/0 差异。
 const streamErrorCond = "stream_error = ?"
 
-// applyStreamErrorCond 追加流异常判定条件，绑定 streamErrorCond 所需的两个参数。
+// applyStreamErrorCond 追加流异常判定条件，绑定 streamErrorCond 所需的参数。
 func applyStreamErrorCond(tx *gorm.DB) *gorm.DB {
 	return tx.Where(streamErrorCond, true)
 }
 
 // applyStreamStatusFilter 在 streamStatus=="error" 时追加流异常过滤。
-// column 为带库前缀的 other 列名（如 "logs.other" 或 "other"）。
-// 与 streamErrorCond 同口径：优先物化列，未回填的历史行回退 other LIKE。
-// 列名带前缀时物化列也要带同一前缀，否则多表查询下会歧义。
+// column 为带库前缀的 other 列名（如 "logs.other" 或 "other"），仅用于推导物化列
+// 的同名前缀——多表查询下 stream_error 不带前缀会歧义。
+// 与 streamErrorCond 同口径：只认物化列。
 func applyStreamStatusFilter(tx *gorm.DB, column string, streamStatus string) *gorm.DB {
 	if streamStatus != "error" {
 		return tx
@@ -51,8 +46,7 @@ func applyStreamStatusFilter(tx *gorm.DB, column string, streamStatus string) *g
 	if prefix := strings.TrimSuffix(column, "other"); prefix != column {
 		streamErrorColumn = prefix + "stream_error"
 	}
-	return tx.Where(fmt.Sprintf("(%s = ? OR (%s IS NULL AND %s LIKE ?))",
-		streamErrorColumn, streamErrorColumn, column), true, streamErrorOtherPattern)
+	return tx.Where(streamErrorColumn+" = ?", true)
 }
 
 func applyExplicitLogTextFilter(tx *gorm.DB, column string, value string) (*gorm.DB, error) {
@@ -851,25 +845,8 @@ func buildFrtExprs() (avgExpr, minExpr, maxExpr string) {
 // 计入会把低分位拉成负数。
 const frtMsPresentCond = "frt_ms IS NOT NULL"
 
-// buildFrtExtractExpr 返回带空值 guard 的 Other.frt（毫秒）提取表达式，
-// other 为空或 '{}' 时求值为 NULL，避免各库 JSON 解析报错。
-func buildFrtExtractExpr() string {
-	return fmt.Sprintf(`CASE WHEN other != '' AND other != '{}' THEN %s END`, frtRawExtractExpr())
-}
-
-// frtRawExtractExpr 返回跨库的 Other.frt（毫秒）原始提取表达式（不含空值 guard）。
-func frtRawExtractExpr() string {
-	if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
-		return `CAST(other::json->>'frt' AS DOUBLE PRECISION)`
-	} else if common.UsingLogDatabase(common.DatabaseTypeMySQL) {
-		return `CAST(JSON_EXTRACT(other, '$.frt') AS DECIMAL(20,3))`
-	}
-	// SQLite / ClickHouse
-	return `CAST(json_extract(other, '$.frt') AS REAL)`
-}
-
 // buildStatusCodeExtractExpr 构建跨库的 Other.status_code 提取表达式（整数）。
-// 方言分支同 buildFrtExprs；仅在 other 非空 JSON 时提取。
+// 仅在 other 非空 JSON 时提取，避免各库 JSON 解析报错。
 func buildStatusCodeExtractExpr() string {
 	var extract string
 	if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
@@ -930,13 +907,12 @@ func sumVisitCounts(stat *Stat, startTimestamp, endTimestamp int64,
 	// request_id 为空的历史/早期失败日志无法去重，逐条计数以免被折叠成 1 条。
 	// success 维持按行计数（一次成功仅落一条 type=2，无重复）；total 仅统计
 	// API 请求（type 2/5），排除充值/管理等非请求日志。
-	// stream_error_count 复用编译期常量 streamErrorOtherPattern，直接内联进 SQL。
 	//
-	// 这里刻意拆成三条查询而不是一条聚合：单条聚合的 WHERE 无法收窄 type，必须扫全表
-	// 并对每一行执行宽列 other LIKE；拆开后每条各自能把扫描范围压到最小——
-	// 主查询只扫 type IN (2,5)（约占全表 15%），流异常只扫 type=2 且 is_stream
-	// （"status":"error" 只会写在流式响应的 other 里），unknown 只做不取宽列的 COUNT。
-	// 实测 /api/log/stat 从 50.7s 降到 19.7s，各项计数与原单条聚合一致。
+	// 这里刻意拆成三条查询而不是一条聚合：单条聚合的 WHERE 无法收窄 type，必须扫全表；
+	// 拆开后每条各自能把扫描范围压到最小——主查询只扫 type IN (2,5)（约占全表 15%），
+	// 流异常只扫 type=2 且 is_stream 且 stream_error（走部分索引
+	// idx_logs_stream_error_created），unknown 只做不取宽列的 COUNT。
+	// 各项计数与原单条聚合一致。
 	totalDistinct := distinctRequestCountExpr(fmt.Sprintf("type IN (%d, %d)", LogTypeConsume, LogTypeError))
 	failedDistinct := distinctRequestCountExpr(fmt.Sprintf("type = %d", LogTypeError))
 	requestTypes := []int{LogTypeConsume, LogTypeError}
@@ -1030,9 +1006,14 @@ const errorDetailTopN = 50
 // 只由编译期常量与整数拼接，无用户输入，可安全内联进 SQL（与 sumErrorCodes 风格一致）。
 // code 为十进制错误码字符串，或特殊值 "stream_error"。
 // 供 SumErrorDetailByIP（聚合）与 ListErrorDetailLogs（下钻）共用，保证两处口径完全一致。
+//
+// 流异常与 streamErrorCond 同口径：只认物化列，不回退 other LIKE，否则明细页
+// 会比 stat 卡片的 stream_error_count 多出未回填行。此处条件被内联进 SELECT/HAVING，
+// 无法用 GORM 参数绑定布尔值，故直接把布尔列当条件用——PG/MySQL/SQLite/ClickHouse
+// 均支持，且避免 PG 的 true/false 与 MySQL 的 1/0 字面量差异。
 func buildErrorDetailCond(code string) (string, error) {
 	if code == "stream_error" {
-		return fmt.Sprintf("(type = %d AND other LIKE '%s')", LogTypeConsume, streamErrorOtherPattern), nil
+		return fmt.Sprintf("(type = %d AND stream_error)", LogTypeConsume), nil
 	}
 	codeInt, err := strconv.Atoi(code)
 	if err != nil {

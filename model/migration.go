@@ -92,36 +92,9 @@ func GetFrtMigrationWeeks() ([]MigrationWeek, error) {
 			}
 
 			if indexExists {
-				// 检查数据回填情况
-				var filledCount, totalCount int64
-				checkQuery := `
-					SELECT
-						COUNT(*) FILTER (WHERE frt_ms IS NOT NULL) AS filled_count,
-						COUNT(*) AS total_count
-					FROM logs
-					WHERE is_stream = true
-						AND type = 2
-						AND created_at >= extract(epoch from ?::timestamp)
-						AND created_at < extract(epoch from (?::timestamp + INTERVAL '7 days'))
-				`
-				var result struct {
-					FilledCount int64 `gorm:"column:filled_count"`
-					TotalCount  int64 `gorm:"column:total_count"`
-				}
-
-				if err := LOG_DB.Raw(checkQuery, weekStartStr, weekStartStr).Scan(&result).Error; err != nil {
+				status, err = weekBackfillStatus(weekStartStr)
+				if err != nil {
 					return nil, err
-				}
-
-				filledCount = result.FilledCount
-				totalCount = result.TotalCount
-
-				if filledCount == totalCount && totalCount > 0 {
-					status = "completed"
-				} else if filledCount > 0 {
-					status = "partial"
-				} else {
-					status = "pending"
 				}
 			}
 		}
@@ -136,6 +109,51 @@ func GetFrtMigrationWeeks() ([]MigrationWeek, error) {
 	}
 
 	return weeks, nil
+}
+
+// weekBackfillStatus 判定某周两个物化列的整体回填进度。
+//
+// frt_ms 与 stream_error 由同一次周迁移一起回填，任一列未填满该周就不算完成，
+// 否则前端会把只回填了一半的周显示为 completed，运维据此跳过、留下统计漏数。
+// 两列的「已填」口径不同：frt_ms 只在 frt > 0 时落值（断流哨兵与缺失均为 NULL），
+// stream_error 只在 other 带 stream_status 时落值，故都以「该列还有多少行可填但未填」
+// 而非「NULL 行数」来判断——用 NULL 行数会让永远填不满的周卡在 partial。
+func weekBackfillStatus(weekStart string) (string, error) {
+	checkQuery := `
+		SELECT
+			COUNT(*) FILTER (
+				WHERE frt_ms IS NULL
+					AND other != '' AND other != '{}'
+					AND CAST(other::json->>'frt' AS DOUBLE PRECISION) > 0
+			) AS frt_pending,
+			COUNT(*) FILTER (
+				WHERE stream_error IS NULL
+					AND other != '' AND other != '{}'
+					AND other::json->'stream_status'->>'status' IS NOT NULL
+			) AS stream_error_pending,
+			COUNT(*) FILTER (WHERE frt_ms IS NOT NULL OR stream_error IS NOT NULL) AS filled_count
+		FROM logs
+		WHERE is_stream = true
+			AND type = 2
+			AND created_at >= extract(epoch from ?::timestamp)
+			AND created_at < extract(epoch from (?::timestamp + INTERVAL '7 days'))
+	`
+	var result struct {
+		FrtPending         int64 `gorm:"column:frt_pending"`
+		StreamErrorPending int64 `gorm:"column:stream_error_pending"`
+		FilledCount        int64 `gorm:"column:filled_count"`
+	}
+	if err := LOG_DB.Raw(checkQuery, weekStart, weekStart).Scan(&result).Error; err != nil {
+		return "", err
+	}
+
+	if result.FrtPending == 0 && result.StreamErrorPending == 0 {
+		return "completed", nil
+	}
+	if result.FilledCount > 0 {
+		return "partial", nil
+	}
+	return "pending", nil
 }
 
 func checkIndexExists(indexName string) (bool, error) {
@@ -153,31 +171,41 @@ func checkIndexExists(indexName string) (bool, error) {
 }
 
 func EnsureFrtMsColumn() error {
+	return ensureLogColumn("frt_ms", "DOUBLE PRECISION")
+}
+
+// EnsureStreamErrorColumn 补齐流异常物化列。
+//
+// 与 frt_ms 同为统计路径的唯一取值来源（见 model/log.go 的 streamErrorCond），
+// 列缺失时回填与统计都会直接报错，故迁移任务每周执行前先补列。
+func EnsureStreamErrorColumn() error {
+	return ensureLogColumn("stream_error", "BOOLEAN")
+}
+
+// ensureLogColumn 幂等地为 logs 表补一列，已存在则跳过。
+//
+// columnName 与 columnType 均来自调用方的编译期常量，不接受外部输入，
+// 故可安全拼进 ALTER TABLE（PG 的 DDL 不支持参数绑定标识符与类型）。
+func ensureLogColumn(columnName, columnType string) error {
 	if err := ensureFrtMigrationSupported(); err != nil {
 		return err
 	}
 
-	// 检查列是否存在
 	var count int64
 	query := `
 		SELECT COUNT(*)
 		FROM information_schema.columns
-		WHERE table_name = 'logs' AND column_name = 'frt_ms'
+		WHERE table_name = 'logs' AND column_name = ?
 	`
 	// GORM 的 Raw(...).Count(&count) 不会执行原始 SQL，必须用 Scan 落值。
-	if err := LOG_DB.Raw(query).Scan(&count).Error; err != nil {
+	if err := LOG_DB.Raw(query, columnName).Scan(&count).Error; err != nil {
 		return err
 	}
-
 	if count > 0 {
 		return nil // 列已存在
 	}
 
-	// 添加列
-	alterSQL := `
-		ALTER TABLE logs ADD COLUMN frt_ms DOUBLE PRECISION
-	`
-	return LOG_DB.Exec(alterSQL).Error
+	return LOG_DB.Exec(fmt.Sprintf("ALTER TABLE logs ADD COLUMN %s %s", columnName, columnType)).Error
 }
 
 func GetWeekRange(weekNo int) (*MigrationWeek, error) {

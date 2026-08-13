@@ -160,10 +160,14 @@ func TestSumUsedQuota_StreamErrorCount(t *testing.T) {
 	streamOKOther := common.MapToJsonStr(map[string]interface{}{
 		"stream_status": map[string]interface{}{"status": "ok"},
 	})
+	// 物化列与生产写入路径一致地由 StreamErrorFromOther 推导：统计只认物化列。
 	logs := []*Log{
-		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamErrOther},
-		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamErrOther},
-		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamOKOther},
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamErrOther,
+			StreamError: StreamErrorFromOther(streamErrOther)},
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamErrOther,
+			StreamError: StreamErrorFromOther(streamErrOther)},
+		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamOKOther,
+			StreamError: StreamErrorFromOther(streamOKOther)},
 		{UserId: 1, Type: LogTypeConsume, ModelName: "m"},
 		{UserId: 1, Type: LogTypeError, ModelName: "m", Other: buildStatusOther(t, 500)},
 	}
@@ -215,12 +219,13 @@ func TestStreamErrorFromOther(t *testing.T) {
 	}
 }
 
-// TestSumUsedQuota_StreamErrorCountMixedBackfill 验证回填期间的统计一致性。
+// TestSumUsedQuota_StreamErrorCountOnlyMaterialized 锁定流异常统计只认物化列。
 //
-// 物化列上线后存在三类行并存：已回填/新写入的行有 stream_error 值，
-// 未回填的历史行为 NULL 且只能靠 other LIKE 判定。统计必须把两类都数进来，
-// 否则回填完成前前端看到的流异常数会掉底。
-func TestSumUsedQuota_StreamErrorCountMixedBackfill(t *testing.T) {
+// 兜底 other LIKE 已移除（会让查询无法走 idx_logs_stream_error_created）。
+// 这里固定三条契约：物化 true 计入；物化 false 即便 other 含 error 子串也不计入；
+// stream_error IS NULL 一律不计入，NULL 不得被当作异常。
+// 契约的前提是回填已完成——若未回填完就升级，历史异常行会漏统计。
+func TestSumUsedQuota_StreamErrorCountOnlyMaterialized(t *testing.T) {
 	setupLogTestDB(t)
 
 	streamErrOther := common.MapToJsonStr(map[string]interface{}{
@@ -231,13 +236,13 @@ func TestSumUsedQuota_StreamErrorCountMixedBackfill(t *testing.T) {
 	})
 	trueVal, falseVal := true, false
 	logs := []*Log{
-		// 已物化：直接命中 stream_error = true，不依赖 other。
+		// 已物化 true：命中，不依赖 other。
 		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamErrOther, StreamError: &trueVal},
-		// 已物化为 false：即便 other 里含 error 子串也不应计入（物化列优先）。
+		// 已物化 false 但 other 含 error 子串：物化列是唯一真源，不得命中。
 		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamOKOther, StreamError: &falseVal},
-		// 未回填的历史异常行：靠 other LIKE 兜住。
+		// 物化列 NULL 且 other 含 error 子串：不再 LIKE 兜底，不计入。
 		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamErrOther},
-		// 未回填的历史正常行：LIKE 不匹配，不计入。
+		// 物化列 NULL 且 other 正常：不计入。
 		{UserId: 1, Type: LogTypeConsume, ModelName: "m", IsStream: true, Other: streamOKOther},
 		// 非流式：不参与流异常统计。
 		{UserId: 1, Type: LogTypeConsume, ModelName: "m"},
@@ -248,7 +253,7 @@ func TestSumUsedQuota_StreamErrorCountMixedBackfill(t *testing.T) {
 
 	stat, err := SumUsedQuota(LogTypeConsume, 0, 0, "", "", "", 0, "", "")
 	require.NoError(t, err)
-	assert.Equal(t, 2, stat.StreamErrorCount, "已物化的异常行 + 未回填的历史异常行")
+	assert.Equal(t, 1, stat.StreamErrorCount, "只数 stream_error=true 那一条，NULL 行不兜底")
 	assert.Equal(t, 5, stat.SuccessCount, "流异常仍计入成功=type2")
 }
 
@@ -279,11 +284,16 @@ func TestSumErrorDetailByIP_ByStatusCode(t *testing.T) {
 	assert.Equal(t, 2, rows[1].SuccessCount)
 }
 
-// TestSumErrorDetailByIP_StreamError 流异常：错误=该IP type2且stream_status=error，成功=该IP全部type2。
+// TestSumErrorDetailByIP_StreamError 流异常：错误=该IP type2且 stream_error=true，成功=该IP全部type2。
+// 明细页与 stat 卡片的 stream_error_count 必须同口径（都只认物化列），
+// 否则点开卡片看到的行数会多于卡片数字。
 func TestSumErrorDetailByIP_StreamError(t *testing.T) {
 	setupLogTestDB(t)
 	serr := common.MapToJsonStr(map[string]interface{}{"stream_status": map[string]interface{}{"status": "error"}})
 	logs := []*Log{
+		{UserId: 1, Type: LogTypeConsume, Ip: "1.1.1.1", IsStream: true, Other: serr,
+			StreamError: StreamErrorFromOther(serr)},
+		// 物化列 NULL 但 other 含 error 子串：与 stat 卡片同口径，不计入。
 		{UserId: 1, Type: LogTypeConsume, Ip: "1.1.1.1", IsStream: true, Other: serr},
 		{UserId: 1, Type: LogTypeConsume, Ip: "1.1.1.1"},
 		{UserId: 1, Type: LogTypeError, Ip: "1.1.1.1", Other: buildStatusOther(t, 500)}, // 非流异常不计
@@ -294,8 +304,8 @@ func TestSumErrorDetailByIP_StreamError(t *testing.T) {
 	rows, err := SumErrorDetailByIP("stream_error", 0, 0, "", "", "", 0, "")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	assert.Equal(t, 1, rows[0].ErrorCount, "1条流异常")
-	assert.Equal(t, 2, rows[0].SuccessCount, "该IP全部type2=2条")
+	assert.Equal(t, 1, rows[0].ErrorCount, "只数物化为 true 的那条，NULL 行不兜底")
+	assert.Equal(t, 3, rows[0].SuccessCount, "该IP全部type2=3条")
 }
 
 // TestSumErrorDetailByIP_EmptyIP 空 IP 归为一行，不报错。
@@ -347,12 +357,16 @@ func TestListErrorDetailLogs_ByStatusCode(t *testing.T) {
 	assert.Equal(t, aggCount, len(rows), "下钻条数与聚合错误数口径一致")
 }
 
-// TestListErrorDetailLogs_StreamError 流异常下钻：只返回该 IP 的 type2+stream_status=error，status_code 归 0。
+// TestListErrorDetailLogs_StreamError 流异常下钻：只返回该 IP 的 type2+stream_error=true，status_code 归 0。
+// 下钻条数须与 SumErrorDetailByIP 的 error_count 一致（共用 buildErrorDetailCond）。
 func TestListErrorDetailLogs_StreamError(t *testing.T) {
 	setupLogTestDB(t)
 	serr := common.MapToJsonStr(map[string]interface{}{"stream_status": map[string]interface{}{"status": "error"}})
 	logs := []*Log{
-		{UserId: 1, Type: LogTypeConsume, Ip: "1.1.1.1", CreatedAt: 100, IsStream: true, Other: serr, Content: "s-err"},
+		{UserId: 1, Type: LogTypeConsume, Ip: "1.1.1.1", CreatedAt: 100, IsStream: true, Other: serr,
+			StreamError: StreamErrorFromOther(serr), Content: "s-err"},
+		// 物化列 NULL 但 other 含 error 子串：不再兜底，不返回。
+		{UserId: 1, Type: LogTypeConsume, Ip: "1.1.1.1", CreatedAt: 110, IsStream: true, Other: serr, Content: "s-err-nullcol"},
 		{UserId: 1, Type: LogTypeConsume, Ip: "1.1.1.1", CreatedAt: 120}, // 正常消费不返回
 		{UserId: 1, Type: LogTypeError, Ip: "1.1.1.1", CreatedAt: 130, Other: buildStatusOther(t, 500)}, // 非流异常不返回
 	}
@@ -365,6 +379,12 @@ func TestListErrorDetailLogs_StreamError(t *testing.T) {
 	assert.Equal(t, int64(100), rows[0].CreatedAt)
 	assert.Equal(t, 0, rows[0].StatusCode, "流异常无 status_code")
 	assert.Equal(t, "s-err", rows[0].Content)
+
+	// 与聚合口径对齐：同 IP 下钻条数 == 聚合 error_count。
+	agg, err := SumErrorDetailByIP("stream_error", 0, 0, "", "", "", 0, "")
+	require.NoError(t, err)
+	require.Len(t, agg, 1)
+	assert.Equal(t, len(rows), agg[0].ErrorCount, "下钻条数须与聚合错误数一致")
 }
 
 // TestListErrorDetailLogs_Errors 参数校验：空 IP 与非法错误码返回错误。
