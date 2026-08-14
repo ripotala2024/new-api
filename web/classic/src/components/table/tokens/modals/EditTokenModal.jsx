@@ -78,6 +78,9 @@ const EditTokenModal = (props) => {
   const [channelSearching, setChannelSearching] = useState(false);
   const [channelRouteOn, setChannelRouteOn] = useState(false);
   const channelSearchTimerRef = useRef(null);
+  // 多分组配置由 AvailableGroupsModal 负责编辑，本弹窗不展示这两个字段，
+  // 但必须原样透传：后端 UpdateToken 是无条件覆盖，缺字段会被写成零值。
+  const passthroughRef = useRef({ groups: '', smart_route_enabled: false });
 
   const getInitValues = () => ({
     name: '',
@@ -312,6 +315,10 @@ const EditTokenModal = (props) => {
       }
       data = resData;
     }
+    passthroughRef.current = {
+      groups: data.groups ?? '',
+      smart_route_enabled: Boolean(data.smart_route_enabled),
+    };
     if (data.expired_time !== -1) {
       data.expired_time = timestamp2string(data.expired_time);
     }
@@ -364,6 +371,7 @@ const EditTokenModal = (props) => {
       } else {
         formApiRef.current?.setValues(getInitValues());
         setChannelRouteOn(false);
+        passthroughRef.current = { groups: '', smart_route_enabled: false };
       }
       if (isAdminUser && channels.length === 0) {
         loadChannels('');
@@ -426,6 +434,7 @@ const EditTokenModal = (props) => {
       }
       let res = await API.put(adminView ? `/api/token/all` : `/api/token/`, {
         ...localInputs,
+        ...passthroughRef.current,
         id: parseInt(props.editingToken.id),
       });
       const { success, message } = res.data;
