@@ -39,7 +39,6 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
   const { t } = useTranslation();
   const [groupOptions, setGroupOptions] = useState([]);
   const [smartRoute, setSmartRoute] = useState(false);
-  const [baseGroup, setBaseGroup] = useState('');
   const [ordered, setOrdered] = useState([]);
   const [dragIndex, setDragIndex] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -78,10 +77,17 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
     loadGroups();
     // 开关状态读令牌自身的 smart_route_enabled，不再锚定 group==='auto'
     setSmartRoute(token.smart_route_enabled || false);
-    setBaseGroup(token.group || '');
     const parsed = parseGroups(token.groups);
-    // 空 groups → 用令牌默认分组带入（令牌分组默认显示在列表里）
-    setOrdered(parsed.length > 0 ? parsed : token.group ? [token.group] : []);
+    // group 未被 groups 吸纳时补进首位，与后端 NormalizeGroups 规则 1 一致
+    const merged =
+      token.group && !parsed.includes(token.group)
+        ? [token.group, ...parsed]
+        : parsed.length > 0
+        ? parsed
+        : token.group
+        ? [token.group]
+        : [];
+    setOrdered(merged);
   }, [visible, token?.id]);
 
   const addGroup = (vals) => {
@@ -115,9 +121,10 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
     try {
       const payload = {
         ...token,
-        group: baseGroup,
+        // 不变式：group 恒等于首位；列表清空则一并清空，令牌降级为跟随用户默认分组
+        group: ordered.length > 0 ? ordered[0] : '',
         smart_route_enabled: smartRoute,
-        groups: JSON.stringify(ordered),
+        groups: ordered.length > 0 ? JSON.stringify(ordered) : '',
       };
       const res = await API.put('/api/token/', payload);
       if (res.data.success) {
