@@ -83,6 +83,34 @@ func TestNormalizeGroups(t *testing.T) {
 	}
 }
 
+// TestTokenNeedsGroupsNormalization 锁定启动迁移的改写判定：
+// 哪些存量行会被 migrateTokenGroupsFirstGroup 改写。
+func TestTokenNeedsGroupsNormalization(t *testing.T) {
+	cases := []struct {
+		name   string
+		group  string
+		groups string
+		want   bool
+	}{
+		{"存量单组令牌需要补齐", "default", "", true},
+		{"group不在groups中需要补齐", "vip", `["cheap"]`, true},
+		{"groups顺序不对需要补齐", "cheap", `["vip","cheap"]`, true},
+		{"已满足不变式无需改写", "vip", `["vip","cheap"]`, false},
+		{"两者皆空无需改写", "", "", false},
+		{"group空但groups非空需要补齐", "", `["vip"]`, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			token := Token{Group: tc.group, Groups: tc.groups}
+			normalized := token
+			normalized.NormalizeGroups()
+			changed := normalized.Group != token.Group || normalized.Groups != token.Groups
+			assert.Equal(t, tc.want, changed)
+		})
+	}
+}
+
 func TestNormalizeGroupsIsIdempotent(t *testing.T) {
 	token := &Token{Group: "vip", Groups: `["cheap","default"]`}
 	token.NormalizeGroups()
