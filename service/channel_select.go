@@ -66,8 +66,9 @@ func (p *RetryParam) ResetRetryNextTry() {
 
 // buildTokenGroupCandidates 构造手动多分组路由的候选队列：
 // 保序去重 tokenGroups，再与用户可用分组取交集。
-// 顺序即优先级，完全由用户拖拽决定；不插入默认分组（默认分组的位置由前端
-// 决定并已写入 Groups）。越权分组被静默剔除。
+// 顺序即优先级，由用户拖拽决定。此处不拼接默认分组 Group —— 写侧
+// NormalizeGroups 已保证 Groups[0] == Group，Group 天然在首位。
+// 越权分组被静默剔除。
 func buildTokenGroupCandidates(tokenGroups []string, userGroup string, userTag string) []string {
 	usable := GetUserUsableGroups(userGroup, userTag)
 	seen := make(map[string]bool, len(tokenGroups))
