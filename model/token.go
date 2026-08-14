@@ -28,7 +28,7 @@ type Token struct {
 	UsedQuota          int     `json:"used_quota" gorm:"default:0"` // used quota
 	Group              string  `json:"group" gorm:"default:''"`
 	CrossGroupRetry    bool    `json:"cross_group_retry"`       // 跨分组重试，仅auto分组有效
-	Groups             string  `json:"groups" gorm:"type:text"` // 有序可用分组 JSON 数组，不含默认 Group；空=未启用多分组
+	Groups             string  `json:"groups" gorm:"type:text"` // 有序可用分组 JSON 数组，顺序即路由优先级；不变式：非空时 groups[0] == Group（由 NormalizeGroups 保证）
 	SmartRouteEnabled  bool    `json:"smart_route_enabled"`     // 智能路由开关：控制多分组令牌的跨组行为。true=组内渠道耗尽后跨到下一个支持该模型的分组降级重试；false=锁定首个匹配分组，组内耗尽即返回错误
 	DeptId             int     `json:"dept_id" gorm:"type:int;default:0;index"`
 	DeptName           string  `json:"dept_name" gorm:"-"`

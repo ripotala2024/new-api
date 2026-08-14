@@ -1,5 +1,7 @@
 # 设计文档：一令牌多分组（令牌级多分组 + 分组优先级路由）
 
+> **2026-08-14 修订**：字段关系由「读侧拼接 [Group]+Groups」改为「写侧归一化保证 Groups[0]==Group」，见 `docs/superpowers/plans/2026-08-14-token-group-groups-invariant.md`。
+>
 > 状态：设计已与用户确认，待 spec 复审 → 实施计划。
 > 关联：需求 `token令牌&分组优化.docx`；前置调研 `docs/superpowers/plans/2026-07-23-token-multi-group-discount-research.md`、`2026-07-24-token-multi-group-feasibility.md`。
 > 术语：本文「分组」= 渠道分组（决定命中哪些渠道 + 折扣倍率）。
@@ -29,7 +31,7 @@
 | 优先级表达 | **顺序即优先级**（有序数组，数组下标即优先级） |
 | 越权校验 | **令牌可用分组必须 ⊆ 用户可用分组**，路由时取交集静默剔除 |
 | 限流粒度 | **按令牌 / 默认分组限流**（现有逻辑不动） |
-| 字段关系 | `Groups` **不含**默认分组；路由候选队列 = `[Group] + Groups` |
+| 字段关系 | 不变式 `Groups[0] == Group`，由写侧 `NormalizeGroups()` 保证；路由候选队列 = `Groups` |
 
 ---
 
@@ -51,16 +53,15 @@ Groups string `json:"groups" gorm:"type:text"` // 有序可用分组 JSON 数组
 
 ## 三、路由候选队列构造
 
-核心规则：**候选分组队列 = 保序去重( [默认Group] + Groups )，再与用户可用分组取交集**
+核心规则：**候选队列 = Groups ∩ GetUserUsableGroups(userGroup)**
 
 ```
-候选队列 = dedup( [Group] ++ Groups )  ∩  GetUserUsableGroups(userGroup)
+候选队列 = Groups ∩ GetUserUsableGroups(userGroup)
 ```
 
-- 默认分组 `Group` 恒为**首位**（最高优先级），符合「保留默认分组」。
+- 写侧 `NormalizeGroups()` 已保证 `Groups[0] == Group`，默认分组天然在首位（最高优先级）。
 - **交集实现越权校验**：令牌绑定但用户已无权访问的分组被静默剔除（与现有 `auth.go:432` 单分组校验精神一致）。
-- 保序去重：`Groups` 中若重复了 `Group`，去重并保留首位。
-- 空 `Groups` → 候选队列退化为 `[Group]`，等价于老单分组行为。
+- `Groups` 为空仅出现在「无分组」令牌上（`Group` 也为空），此时令牌跟随用户默认分组。
 
 ---
 
