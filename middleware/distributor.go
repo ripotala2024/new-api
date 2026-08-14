@@ -98,6 +98,9 @@ func Distribute() func(c *gin.Context) {
 						}
 						usingGroup = playgroundRequest.Group
 						common.SetContextKey(c, constant.ContextKeyUsingGroup, usingGroup)
+						// playground 显式指定分组时清空多分组候选，否则 channel_select 的
+						// 多分组分支会忽略该指定（只看 TokenGroups，不看 usingGroup）
+						common.SetContextKey(c, constant.ContextKeyTokenGroups, []string{})
 					}
 				}
 
