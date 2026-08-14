@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Fixed
+- 修复编辑令牌会清空多分组配置的数据破坏：`EditTokenModal` 的 field 白名单不含 `groups`/`smart_route_enabled`，每次编辑令牌（改名、限额、过期时间等）都会把这两个字段吞成空串/false。现用 `passthroughRef` 在 `loadToken` 时捕获原值，`submit` 时展开进请求体透传。
+- 修复管理员编辑令牌会丢失智能路由开关：`UpdateTokenAdmin` 遗漏 `cleanToken.SmartRouteEnabled` 赋值（`UpdateToken` 已有此行），现已补齐。
+- 修复令牌 `group` 与 `groups` 字段语义不一致导致的路由缺失：建立不变式 `group == groups[0]`，写侧归一化（`NormalizeGroups()`）+ 启动迁移补齐存量，确保默认分组恒在候选队列首位。修复前 `groups` 不含 `group`，多分组路由只按 `TokenGroups` 构造候选（`channel_select.go:130`），`group` 指向的分组从不被尝试。
+- 修复 Task 3 迁移后 playground 分组选择器失效：迁移让全量令牌进入多分组分支（`groups` 全量非空），该分支只看 `TokenGroups` 不看 `usingGroup`，而 playground 选组正是靠改写 `usingGroup`。现在 playground 显式指定分组时清空 `ContextKeyTokenGroups`，令路由退回单组分支。
 - 修复管理员升级/降级用户角色（或禁用用户）后，权限需目标用户退出重登才生效的问题
   - 后端：`authHelper` 鉴权时不再只信任 gin session 中登录时写入的 role/status/group，
     改为按 `GetUserCache`（配合 `ManageUser` 已有的缓存失效）校准最新值；缓存读失败时
