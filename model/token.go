@@ -45,6 +45,52 @@ func (token *Token) Clean() {
 	token.Key = ""
 }
 
+// NormalizeGroups 建立不变式：Group 非空时 Groups[0] == Group。
+//
+// 规则（deduped = Groups 保序去重剔空后的结果）：
+//  1. Group 非空且不在 deduped 中 → 插入 deduped 首位
+//  2. deduped 非空 → Group = deduped[0]
+//  3. deduped 为空且 Group 非空 → deduped = [Group]
+//  4. 两者皆空 → 保持皆空（无分组，跟随用户默认分组）
+//
+// 副作用仅限内存字段（Group / Groups），是否持久化由调用方决定。幂等。
+func (token *Token) NormalizeGroups() {
+	groups := token.GetGroupsList()
+
+	// 保序去重并剔除空串，避免脏数据中的重复项干扰首位判断
+	deduped := make([]string, 0, len(groups)+1)
+	seen := make(map[string]bool, len(groups)+1)
+	for _, g := range groups {
+		if g == "" || seen[g] {
+			continue
+		}
+		seen[g] = true
+		deduped = append(deduped, g)
+	}
+
+	// 规则 1 与规则 3 合流：Group 未被吸纳时插入首位；deduped 为空时自然得到 [Group]
+	if token.Group != "" && !seen[token.Group] {
+		deduped = append([]string{token.Group}, deduped...)
+	}
+
+	// 规则 4
+	if len(deduped) == 0 {
+		token.Groups = ""
+		return
+	}
+
+	// 规则 2
+	token.Group = deduped[0]
+
+	encoded, err := common.Marshal(deduped)
+	if err != nil {
+		// 序列化失败时保留原 Groups，避免把已有配置写成空串
+		common.SysLog("failed to marshal token groups: " + err.Error())
+		return
+	}
+	token.Groups = string(encoded)
+}
+
 // GetGroupsList 解析 Groups JSON 数组；空或非法返回空切片。
 func (token *Token) GetGroupsList() []string {
 	result := make([]string, 0)
