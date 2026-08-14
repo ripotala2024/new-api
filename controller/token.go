@@ -266,6 +266,7 @@ func AddToken(c *gin.Context) {
 		Groups:              token.Groups,
 		SmartRouteEnabled:   token.SmartRouteEnabled,
 	}
+	cleanToken.NormalizeGroups()
 	err = cleanToken.Insert()
 	if err != nil {
 		common.ApiError(c, err)
@@ -370,6 +371,7 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.ChannelRouteEnabled = token.ChannelRouteEnabled
 		cleanToken.ChannelRouteId = token.ChannelRouteId
 		cleanToken.SmartRouteEnabled = token.SmartRouteEnabled
+		cleanToken.NormalizeGroups()
 	}
 	err = cleanToken.Update()
 	if err != nil {
@@ -693,6 +695,8 @@ func UpdateTokenAdmin(c *gin.Context) {
 		cleanToken.RPMLimit = token.RPMLimit
 		cleanToken.ChannelRouteEnabled = token.ChannelRouteEnabled
 		cleanToken.ChannelRouteId = token.ChannelRouteId
+		cleanToken.SmartRouteEnabled = token.SmartRouteEnabled
+		cleanToken.NormalizeGroups()
 	}
 
 	if err := cleanToken.Update(); err != nil {
