@@ -267,7 +267,7 @@ export default function OverviewPanel({ data, loading, error, rangeLabel }: Prop
           <Descriptions.Item label="状态">
             {statusTag(data.status, data.status_text)}
           </Descriptions.Item>
-          <Descriptions.Item label="所有者">{data.owner || '—'}</Descriptions.Item>
+          <Descriptions.Item label="所属用户">{data.owner || '—'}</Descriptions.Item>
           <Descriptions.Item label="所属部门">{data.dept || '—'}</Descriptions.Item>
           <Descriptions.Item label="分组">{data.group || '—'}</Descriptions.Item>
           <Descriptions.Item label="累计已用">
