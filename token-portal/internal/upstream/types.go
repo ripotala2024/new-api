@@ -30,7 +30,7 @@ type LogRow struct {
 	Group            string `json:"group"`
 	Content          string `json:"content"`
 	// Other 是主站写入的 JSON 文本，含倍率、缓存 token 等明细。
-	// 原样透传，由上层按需解析（见 CacheTokens）。
+	// 原样透传，由上层按需解析（见 CacheTokens、CacheCreationTokens）。
 	Other string `json:"other"`
 }
 
@@ -64,7 +64,7 @@ func (r LogRow) otherNumber(key string) (float64, bool) {
 	}
 }
 
-// CacheTokens 从 Other 里取命中缓存的 token 数（主站键名 cache_tokens）。
+// CacheTokens 从 Other 里取命中缓存读的 token 数（主站键名 cache_tokens）。
 //
 // 该值是 prompt_tokens 中命中缓存的部分，不是额外增量 —— 主站
 // service/text_quota.go 仅在 OpenRouter-Claude 计费分支才从 prompt_tokens
@@ -73,6 +73,22 @@ func (r LogRow) otherNumber(key string) (float64, bool) {
 // Other 缺失、非法或无此键时返回 0。
 func (r LogRow) CacheTokens() int64 {
 	v, ok := r.otherNumber("cache_tokens")
+	if !ok {
+		return 0
+	}
+	return int64(v)
+}
+
+// CacheCreationTokens 从 Other 里取缓存写入的 token 数（主站键名
+// cache_creation_tokens）。
+//
+// 与 CacheTokens（缓存读）是两笔独立用量：写入是首次建立缓存时的计费量，
+// 主站 model/log_usage_lookup.go 也按这两个键分别还原。5m/1h 分档
+// （cache_creation_tokens_5m / _1h）此处不拆，只取总量。
+//
+// Other 缺失、非法或无此键时返回 0。
+func (r LogRow) CacheCreationTokens() int64 {
+	v, ok := r.otherNumber("cache_creation_tokens")
 	if !ok {
 		return 0
 	}
