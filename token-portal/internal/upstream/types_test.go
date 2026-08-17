@@ -36,6 +36,50 @@ func TestLogRowCacheTokens(t *testing.T) {
 	}
 }
 
+func TestLogRowCacheCreationTokens(t *testing.T) {
+	cases := []struct {
+		name  string
+		other string
+		want  int64
+	}{
+		{
+			name:  "正常解析",
+			other: `{"cache_creation_tokens":2048,"cache_tokens":1024}`,
+			want:  2048,
+		},
+		{
+			name:  "浮点数取整",
+			other: `{"cache_creation_tokens":2048.0}`,
+			want:  2048,
+		},
+		{
+			// 只有缓存读时写入量为 0，两个键互不影响
+			name:  "仅有缓存读",
+			other: `{"cache_tokens":1024}`,
+			want:  0,
+		},
+		{
+			// 5m/1h 分档不参与总量回退，缺总量键就是 0
+			name:  "仅有分档不取总量",
+			other: `{"cache_creation_tokens_5m":512,"cache_creation_tokens_1h":256}`,
+			want:  0,
+		},
+		{name: "空字符串", other: ``, want: 0},
+		{name: "非法 JSON", other: `{broken`, want: 0},
+		{name: "类型不符", other: `{"cache_creation_tokens":"2048"}`, want: 0},
+		{name: "值为 null", other: `{"cache_creation_tokens":null}`, want: 0},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := LogRow{Other: c.other}.CacheCreationTokens()
+			if got != c.want {
+				t.Errorf("CacheCreationTokens() = %d，want %d", got, c.want)
+			}
+		})
+	}
+}
+
 func TestLogRowFrtMs(t *testing.T) {
 	cases := []struct {
 		name     string

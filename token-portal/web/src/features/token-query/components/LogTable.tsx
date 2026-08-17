@@ -66,13 +66,22 @@ function buildColumns(display: QuotaDisplay): ColumnsType<LogRow> {
       render: (n: number) => formatNumber(n),
     },
     {
-      // 缓存命中量是输入的一部分，不是额外增量，故紧随「输入」并弱化显示
-      title: '缓存',
+      // 缓存读命中量是输入的一部分，不是额外增量，故紧随「输入」并弱化显示
+      title: '缓存读取',
       dataIndex: 'cache_tokens',
       width: 92,
       align: 'right',
       render: (n: number) =>
         n ? <Text type="success">{formatNumber(n)}</Text> : <Text type="secondary">—</Text>,
+    },
+    {
+      // 缓存写入与缓存读是两笔独立用量，紧随「缓存读取」便于对照
+      title: '缓存创建',
+      dataIndex: 'cache_creation_tokens',
+      width: 92,
+      align: 'right',
+      render: (n: number) =>
+        n ? <Text type="warning">{formatNumber(n)}</Text> : <Text type="secondary">—</Text>,
     },
     {
       title: '输出',
