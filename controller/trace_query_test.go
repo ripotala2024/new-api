@@ -545,6 +545,102 @@ func TestListTraceFiles_Authorization(t *testing.T) {
 	}
 }
 
+// 会话轨迹文件列表的时间区间筛选曾完全失效：ListTraceFiles 不解析
+// start_time/end_time，listFilesFromOSS 也不接受区间，导致前端传了区间
+// 仍返回全量文件。这里锁住区间判定的闭区间语义与单端缺省行为。
+func TestTraceFileWithinTimeRange(t *testing.T) {
+	const start int64 = 1000
+	const end int64 = 2000
+
+	tests := []struct {
+		name       string
+		modifiedAt int64
+		filter     traceFilter
+		want       bool
+	}{
+		{
+			name:       "区间内命中",
+			modifiedAt: 1500,
+			filter:     traceFilter{StartTime: start, EndTime: end},
+			want:       true,
+		},
+		{
+			name:       "等于起点命中（闭区间）",
+			modifiedAt: start,
+			filter:     traceFilter{StartTime: start, EndTime: end},
+			want:       true,
+		},
+		{
+			name:       "等于终点命中（闭区间）",
+			modifiedAt: end,
+			filter:     traceFilter{StartTime: start, EndTime: end},
+			want:       true,
+		},
+		{
+			name:       "早于起点排除",
+			modifiedAt: start - 1,
+			filter:     traceFilter{StartTime: start, EndTime: end},
+			want:       false,
+		},
+		{
+			name:       "晚于终点排除",
+			modifiedAt: end + 1,
+			filter:     traceFilter{StartTime: start, EndTime: end},
+			want:       false,
+		},
+		{
+			name:       "仅给起点时不限上界",
+			modifiedAt: end + 100000,
+			filter:     traceFilter{StartTime: start},
+			want:       true,
+		},
+		{
+			name:       "仅给终点时不限下界",
+			modifiedAt: 1,
+			filter:     traceFilter{EndTime: end},
+			want:       true,
+		},
+		{
+			name:       "未给区间时全部放行",
+			modifiedAt: 1,
+			filter:     traceFilter{},
+			want:       true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, traceFileWithinTimeRange(tt.modifiedAt, tt.filter))
+		})
+	}
+}
+
+// 直接盯住本次 bug 现场：HTTP 层必须把 start_time/end_time 解析进 traceFilter。
+// 参数被丢弃时，下游无论如何实现都不可能生效。
+func TestParseTraceFileFilter_ParsesTimeRange(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	var captured traceFilter
+	router.GET("/test", func(c *gin.Context) {
+		c.Set("id", 1)
+		c.Set("role", common.RoleAdminUser)
+		captured = parseTraceFileFilter(c)
+		c.Status(http.StatusOK)
+	})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(
+		"GET",
+		"/test?start_time=1758528000&end_time=1759219200",
+		nil,
+	)
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, int64(1758528000), captured.StartTime, "start_time 必须被解析进 filter")
+	assert.Equal(t, int64(1759219200), captured.EndTime, "end_time 必须被解析进 filter")
+}
+
 func newTraceFilesAuthzRouter(userID, role int) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
