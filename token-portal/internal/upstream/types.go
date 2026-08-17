@@ -115,6 +115,10 @@ type TokenRow struct {
 	Key            string `json:"key"`
 	Status         int    `json:"status"` // 1启用 2禁用 3过期 4耗尽
 	Username       string `json:"username"`
+	// DeptName 是令牌所属部门名。主站 Token.DeptName 是 gorm:"-" 的派生字段，
+	// 仅管理员视图（buildMaskedTokenResponsesForAdmin）会按 dept_id 回填；
+	// 令牌未挂部门或部门已删时为空。
+	DeptName       string `json:"dept_name"`
 	Group          string `json:"group"`
 	RemainQuota    int64  `json:"remain_quota"`
 	UsedQuota      int64  `json:"used_quota"`

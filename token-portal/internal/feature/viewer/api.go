@@ -136,6 +136,10 @@ func (v *Viewer) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"token_name":    tk.Name,
 		"status":        tk.Status,
 		"status_text":   tokenStatusText(tk.Status),
+		// owner/dept 是令牌自身的归属信息，持有者本人查询自己的令牌，
+		// 不算越权外泄；主站未挂部门时 dept 为空，前端显示 —。
+		"owner":         tk.Username,
+		"dept":          tk.DeptName,
 		"group":         tk.Group,
 		"remark":        tk.Remark,
 		"symbol":        symbol,

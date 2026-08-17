@@ -36,6 +36,10 @@ export interface Overview {
   token_name: string;
   status: number;
   status_text: string;
+  /** 令牌所有者（主站 username） */
+  owner: string;
+  /** 所属部门名，未挂部门时为空串 */
+  dept: string;
   group: string;
   remark: string;
   /** 货币符号，TOKENS 模式为空串 */
