@@ -304,12 +304,13 @@ func TestClampRange(t *testing.T) {
 // queryFake 是覆盖 TokenSearch / status / log/stat / log list 的假主站。
 // 各路径独立计数，用于断言缓存 HIT 时不再打上游。
 type queryFake struct {
-	wantKey string
-	failLog bool // true 时 log 相关接口 500，用于「错误不缓存」
-	search  atomic.Int32
-	status  atomic.Int32
-	stat    atomic.Int32
-	list    atomic.Int32
+	wantKey  string
+	failLog  bool // true 时 log 相关接口 500，用于「错误不缓存」
+	omitDept bool // true 时令牌不带 dept_name，模拟未挂部门
+	search   atomic.Int32
+	status   atomic.Int32
+	stat     atomic.Int32
+	list     atomic.Int32
 }
 
 func (f *queryFake) start(t *testing.T) *httptest.Server {
@@ -321,10 +322,14 @@ func (f *queryFake) start(t *testing.T) *httptest.Server {
 			f.search.Add(1)
 			items := []map[string]any{}
 			if f.wantKey != "" && r.URL.Query().Get("token") == f.wantKey {
-				items = append(items, map[string]any{
+				row := map[string]any{
 					"id": 1, "name": "tok-" + f.wantKey, "status": tokenStatusEnabled,
 					"username": "u@example.com", "remain_quota": 1000, "used_quota": 200,
-				})
+				}
+				if !f.omitDept {
+					row["dept_name"] = "研发一部"
+				}
+				items = append(items, row)
 			}
 			writeUpstreamOK(w, map[string]any{"total": len(items), "items": items})
 		case strings.Contains(path, "/api/status"):
@@ -544,6 +549,54 @@ func TestQueryResponseCache(t *testing.T) {
 		}
 		if f.search.Load() <= s1 {
 			t.Fatal("过期后应再次 TokenSearch")
+		}
+	})
+}
+
+// TestOverviewOwnerAndDept 锁定概览下发令牌归属：owner 来自主站 username，
+// dept 来自管理员视图回填的 dept_name（未挂部门时为空串，由前端显示 —）。
+func TestOverviewOwnerAndDept(t *testing.T) {
+	t.Run("透传所有者与所属部门", func(t *testing.T) {
+		f := &queryFake{wantKey: "abc"}
+		v := newQueryViewer(t, f)
+		mux := http.NewServeMux()
+		v.Register(mux)
+
+		rec := postJSON(t, mux, "/api/overview", map[string]any{"token": "abc", "station": "s0"})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("overview = %d %s", rec.Code, rec.Body.String())
+		}
+		var got struct {
+			Owner string `json:"owner"`
+			Dept  string `json:"dept"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Owner != "u@example.com" {
+			t.Fatalf("owner = %q，want u@example.com", got.Owner)
+		}
+		if got.Dept != "研发一部" {
+			t.Fatalf("dept = %q，want 研发一部", got.Dept)
+		}
+	})
+
+	t.Run("主站未回 dept_name 时为空串", func(t *testing.T) {
+		f := &queryFake{wantKey: "abc", omitDept: true}
+		v := newQueryViewer(t, f)
+		mux := http.NewServeMux()
+		v.Register(mux)
+
+		rec := postJSON(t, mux, "/api/overview", map[string]any{"token": "abc", "station": "s0"})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("overview = %d", rec.Code)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["dept"] != "" {
+			t.Fatalf("dept = %v，缺失时应为空串", got["dept"])
 		}
 	})
 }
