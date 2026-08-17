@@ -46,6 +46,9 @@ const traceTokenScopeLimit = 200
 // All filters are optional — empty query returns recent records.
 // GET /api/traces?token_id=&token_name=&token_key=&session_id=&start_time=&end_time=&limit=
 func ListTraces(c *gin.Context) {
+	if !traceQueryAllowed(c) {
+		return
+	}
 	callerUserID, restrict := traceCallerScope(c)
 	filter := traceFilter{
 		TokenID:          parseOptionalInt(c.Query("token_id")),
@@ -67,9 +70,52 @@ func traceCallerScope(c *gin.Context) (userID int, restrictToCaller bool) {
 	return c.GetInt("id"), c.GetInt("role") < common.RoleAdminUser
 }
 
+// traceQueryAllowed 是会话轨迹查询类接口的统一授权闸门。
+//
+// 判定顺序（任一不满足即拒绝，fail-closed）：
+//  1. 全局开关 TRACE_ENABLED 必须开启；
+//  2. 调用者的用户级开关 setting.record_trace 必须为 true。
+//
+// 管理员不例外：轨迹里含有用户会话正文，用户级开关关闭即视为未授权采集，
+// 因此管理员同样被拒绝，避免绕过用户的显式选择。
+//
+// 返回 false 时已写入 403 响应，调用方只需直接 return。
+func traceQueryAllowed(c *gin.Context) bool {
+	if !common.TraceEnabled() {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"message": "会话轨迹功能未开启",
+		})
+		return false
+	}
+
+	userID := c.GetInt("id")
+	setting, err := model.GetUserSetting(userID, false)
+	if err != nil {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"message": "无法确认会话轨迹权限",
+		})
+		return false
+	}
+
+	if !setting.RecordTrace {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"message": "当前账号未开启会话轨迹",
+		})
+		return false
+	}
+
+	return true
+}
+
 // GetTraces keeps path-style detail query for a single session.
 // GET /api/traces/:token_id/:session_id?limit=N
 func GetTraces(c *gin.Context) {
+	if !traceQueryAllowed(c) {
+		return
+	}
 	tokenID, err := strconv.Atoi(c.Param("token_id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid token_id"})
@@ -603,6 +649,9 @@ func parseTraceFileFilter(c *gin.Context) traceFilter {
 }
 
 func ListTraceFiles(c *gin.Context) {
+	if !traceQueryAllowed(c) {
+		return
+	}
 	// 1. 解析参数（分页由前端本地切片完成，后端返回全量）
 	filter := parseTraceFileFilter(c)
 
@@ -820,6 +869,9 @@ func parseTraceObjectKey(key string) (tokenID int, sessionID string, err error) 
 
 
 func DownloadTraceFile(c *gin.Context) {
+	if !traceQueryAllowed(c) {
+		return
+	}
 	filePath := strings.TrimSpace(c.Query("file"))
 	if filePath == "" {
 		c.JSON(http.StatusBadRequest, gin.H{

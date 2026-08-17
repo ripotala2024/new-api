@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { getLucideIcon } from '../../helpers/render';
@@ -25,8 +25,9 @@ import { ChevronLeft } from 'lucide-react';
 import { useSidebarCollapsed } from '../../hooks/common/useSidebarCollapsed';
 import { useSidebar } from '../../hooks/common/useSidebar';
 import { useMinimumLoadingTime } from '../../hooks/common/useMinimumLoadingTime';
-import { isAdmin, isRoot, showError } from '../../helpers';
+import { isAdmin, isRoot, showError, isTraceVisible } from '../../helpers';
 import SkeletonWrapper from './components/SkeletonWrapper';
+import { UserContext } from '../../context/User';
 
 import { Nav, Divider, Button } from '@douyinfe/semi-ui';
 
@@ -57,6 +58,7 @@ const routerMap = {
 const SiderBar = ({ onNavigate = () => {} }) => {
   const { t } = useTranslation();
   const [collapsed, toggleCollapsed] = useSidebarCollapsed();
+  const [userState] = useContext(UserContext);
   const {
     isModuleVisible,
     hasSectionVisibleModules,
@@ -96,10 +98,9 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         text: t('会话轨迹'),
         itemKey: 'trace',
         to: '/trace',
-        className:
-          localStorage.getItem('enable_trace') === 'true'
-            ? ''
-            : 'tableHiddle',
+        // isTraceVisible 内部已判「全局开关 AND 用户级 record_trace」，与后端
+        // traceQueryAllowed 同口径，管理员不例外。
+        className: isTraceVisible(userState?.user) ? '' : 'tableHiddle',
       },
       {
         text: t('登录日志'),
@@ -141,6 +142,7 @@ const SiderBar = ({ onNavigate = () => {} }) => {
     localStorage.getItem('enable_drawing'),
     localStorage.getItem('enable_task'),
     localStorage.getItem('enable_trace'),
+    userState?.user?.setting,
     t,
     isModuleVisible,
   ]);

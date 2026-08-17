@@ -31,9 +31,9 @@ func TestTraceQuery_GetTraces_MissingParams(t *testing.T) {
 }
 
 func TestTraceQuery_GetTraces_InvalidTokenID(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	router.GET("/api/traces/:token_id/:session_id", GetTraces)
+	// 本用例测的是 token_id 路径参数校验，需要先穿过 traceQueryAllowed 闸门。
+	setupTraceQueryTestDB(t)
+	router := newTraceAuthzRouter(t, 1, common.RoleAdminUser)
 
 	req := httptest.NewRequest("GET", "/api/traces/invalid/sess-abc", nil)
 	w := httptest.NewRecorder()
@@ -62,6 +62,15 @@ func setupTraceQueryTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	model.DB = db
 	require.NoError(t, db.AutoMigrate(&model.Token{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}))
+
+	// traceQueryAllowed 是所有查询入口的前置闸门。下游用例要测的是 token 归属
+	// 授权和路径校验，所以这里默认把全局开关和用户级开关都置为开启，让请求能
+	// 落到被测层。需要验证闸门本身的用例请用 setupTraceGateTestDB。
+	traceWas := common.TraceEnabled()
+	common.SetTraceEnabled(true)
+	t.Cleanup(func() { common.SetTraceEnabled(traceWas) })
+
 	t.Cleanup(func() {
 		if sqlDB, err := db.DB(); err == nil {
 			_ = sqlDB.Close()
@@ -69,6 +78,30 @@ func setupTraceQueryTestDB(t *testing.T) *gorm.DB {
 		model.DB = nil
 	})
 	return db
+}
+
+// seedTraceEnabledUser 建一个 record_trace=true 的用户，让 traceQueryAllowed 放行。
+// 下游授权用例只关心 token 归属，不关心用户级开关，因此统一按开启播种。
+// 幂等：同一 userID 重复调用不报错，方便按子用例反复建 router。
+func seedTraceEnabledUser(t *testing.T, userID, role int) {
+	t.Helper()
+	if model.DB == nil {
+		return
+	}
+	var count int64
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", userID).Count(&count).Error)
+	if count > 0 {
+		return
+	}
+	require.NoError(t, model.DB.Create(&model.User{
+		Id:       userID,
+		Username: fmt.Sprintf("trace_user_%d", userID),
+		Password: "unused",
+		Role:     role,
+		Setting:  `{"record_trace":true}`,
+		// aff_code 上有唯一索引，留空会让第二个用户插入失败。
+		AffCode: fmt.Sprintf("aff%d", userID),
+	}).Error)
 }
 
 // resetTraceOSSClientCache 清掉包级 OSS 客户端缓存，否则同包内先建过客户端的
@@ -89,7 +122,7 @@ func TestTraceQuery_GetTraces_OSSNotConfiguredReturnsEmptyListNotError(t *testin
 	t.Setenv("TRACE_OSS_ACCESS_KEY_SECRET", "")
 
 	// 用管理员身份发起，让请求穿过授权检查落到存储分支，这里测的是存储未配置。
-	router := newTraceAuthzRouter(1, common.RoleAdminUser)
+	router := newTraceAuthzRouter(t, 1, common.RoleAdminUser)
 
 	req := httptest.NewRequest("GET", "/api/traces/123/sess-abc?limit=10", nil)
 	w := httptest.NewRecorder()
@@ -114,7 +147,7 @@ func TestTraceQuery_ResponseCarriesPendingArchiveHint(t *testing.T) {
 	t.Setenv("TRACE_OSS_ENDPOINT", "")
 	t.Setenv("TRACE_OSS_ACCESS_KEY_ID", "")
 
-	router := newTraceAuthzRouter(1, common.RoleAdminUser)
+	router := newTraceAuthzRouter(t, 1, common.RoleAdminUser)
 
 	req := httptest.NewRequest("GET", "/api/traces/123/sess-abc", nil)
 	w := httptest.NewRecorder()
@@ -400,7 +433,9 @@ func TestResolveTokenIndex_AdminBypassesUserScope(t *testing.T) {
 
 // newTraceAuthzRouter 挂真实 handler，并按 middleware/auth.go 的约定注入
 // 调用者身份，验证 HTTP 层确实读取了 role/id。
-func newTraceAuthzRouter(userID, role int) *gin.Engine {
+func newTraceAuthzRouter(t *testing.T, userID, role int) *gin.Engine {
+	t.Helper()
+	seedTraceEnabledUser(t, userID, role)
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
@@ -459,7 +494,7 @@ func TestTraceQuery_HTTPAuthzShortCircuitsBeforeStorage(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			resp := traceResponseSource(t, newTraceAuthzRouter(tc.userID, tc.role), tc.path)
+			resp := traceResponseSource(t, newTraceAuthzRouter(t, tc.userID, tc.role), tc.path)
 
 			assert.Equal(t, tc.wantSource, resp["source"])
 			if tc.wantSource == "none" {
@@ -514,7 +549,7 @@ func TestListTraceFiles_Authorization(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			router := newTraceFilesAuthzRouter(tt.userID, tt.role)
+			router := newTraceFilesAuthzRouter(t, tt.userID, tt.role)
 
 			w := httptest.NewRecorder()
 			req := httptest.NewRequest("GET", fmt.Sprintf("/api/traces/files?token_id=%d&page=1&page_size=20", tt.tokenID), nil)
@@ -641,7 +676,9 @@ func TestParseTraceFileFilter_ParsesTimeRange(t *testing.T) {
 	assert.Equal(t, int64(1759219200), captured.EndTime, "end_time 必须被解析进 filter")
 }
 
-func newTraceFilesAuthzRouter(userID, role int) *gin.Engine {
+func newTraceFilesAuthzRouter(t *testing.T, userID, role int) *gin.Engine {
+	t.Helper()
+	seedTraceEnabledUser(t, userID, role)
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
@@ -723,7 +760,7 @@ func TestDownloadTraceFile_Authorization(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			router := newTraceAuthzRouter(tt.userID, tt.role)
+			router := newTraceAuthzRouter(t, tt.userID, tt.role)
 
 			w := httptest.NewRecorder()
 			req := httptest.NewRequest("GET", fmt.Sprintf("/api/traces/download?file=%s", tt.filePath), nil)
@@ -779,4 +816,89 @@ func TestParseTraceObjectKeyRejectsMalformed(t *testing.T) {
 			assert.Error(t, err, "畸形键必须报错: %s", key)
 		})
 	}
+}
+
+// ---- Task 1: 后端授权闸门测试 ----
+
+func setupTraceGateTestDB(t *testing.T) {
+	t.Helper()
+	db := setupTraceQueryTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.User{}))
+}
+
+func seedTraceGateUser(t *testing.T, recordTrace bool) int {
+	t.Helper()
+	setting := fmt.Sprintf(`{"record_trace":%v}`, recordTrace)
+	user := &model.User{
+		Username: fmt.Sprintf("testuser_%d", common.GetRandomInt(9999)),
+		Password: "unused",
+		Role:     common.RoleCommonUser,
+		Setting:  setting,
+	}
+	require.NoError(t, model.DB.Create(user).Error)
+	return user.Id
+}
+
+func newTraceGateContext(userID, role int) (*gin.Context, *httptest.ResponseRecorder) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Set("id", userID)
+	c.Set("role", role)
+	return c, w
+}
+
+func TestTraceQueryAllowed_BothSwitchesOn_Allows(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setupTraceGateTestDB(t)
+	traceWas := common.TraceEnabled()
+	common.SetTraceEnabled(true)
+	t.Cleanup(func() { common.SetTraceEnabled(traceWas) })
+
+	userID := seedTraceGateUser(t, true)
+	c, w := newTraceGateContext(userID, common.RoleCommonUser)
+
+	assert.True(t, traceQueryAllowed(c))
+	assert.Equal(t, http.StatusOK, w.Code, "放行时不得写入任何错误响应")
+}
+
+func TestTraceQueryAllowed_UserSwitchOff_Denies(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setupTraceGateTestDB(t)
+	traceWas := common.TraceEnabled()
+	common.SetTraceEnabled(true)
+	t.Cleanup(func() { common.SetTraceEnabled(traceWas) })
+
+	userID := seedTraceGateUser(t, false)
+	c, w := newTraceGateContext(userID, common.RoleCommonUser)
+
+	assert.False(t, traceQueryAllowed(c))
+	assert.Equal(t, http.StatusForbidden, w.Code)
+}
+
+func TestTraceQueryAllowed_AdminWithSwitchOff_Denies(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setupTraceGateTestDB(t)
+	traceWas := common.TraceEnabled()
+	common.SetTraceEnabled(true)
+	t.Cleanup(func() { common.SetTraceEnabled(traceWas) })
+
+	userID := seedTraceGateUser(t, false)
+	c, w := newTraceGateContext(userID, common.RoleAdminUser)
+
+	assert.False(t, traceQueryAllowed(c))
+	assert.Equal(t, http.StatusForbidden, w.Code)
+}
+
+func TestTraceQueryAllowed_GlobalOff_DeniesEvenWithUserSwitchOn(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setupTraceGateTestDB(t)
+	traceWas := common.TraceEnabled()
+	common.SetTraceEnabled(false)
+	t.Cleanup(func() { common.SetTraceEnabled(traceWas) })
+
+	userID := seedTraceGateUser(t, true)
+	c, w := newTraceGateContext(userID, common.RoleCommonUser)
+
+	assert.False(t, traceQueryAllowed(c))
+	assert.Equal(t, http.StatusForbidden, w.Code)
 }
