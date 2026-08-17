@@ -566,24 +566,47 @@ type TraceFileInfo struct {
 	DownloadURL string `json:"download_url"`
 }
 
-func ListTraceFiles(c *gin.Context) {
-	// 1. 解析参数（分页由前端本地切片完成，后端返回全量）
+// parseTraceFileFilter 从 Gin Context 解析会话轨迹文件列表的筛选条件。
+//
+// 本函数抽取的直接原因是：时间区间筛选曾完全失效（前端传了参数后端不解析），
+// 测试如果不能独立调用解析逻辑验证参数确实被读取，就会写出「断言自己重复
+// 解析的结果」这种假测试，修了 bug 仍测不出来。
+func parseTraceFileFilter(c *gin.Context) traceFilter {
 	tokenIDStr := c.Query("token_id")
 	sessionID := strings.TrimSpace(c.Query("session_id"))
 	tokenName := strings.TrimSpace(c.Query("token_name"))
 	tokenKey := strings.TrimSpace(c.Query("token_key"))
+	// 时间区间与 ListTraces 共用 parseTimeQuery，接受秒/毫秒时间戳与常见日期布局。
+	startTime := parseTimeQuery(c.Query("start_time"))
+	endTime := parseTimeQuery(c.Query("end_time"))
 
 	var tokenID int
 	if tokenIDStr != "" {
 		tokenID, _ = strconv.Atoi(tokenIDStr)
 	}
 
-	// 2. 授权检查（复用 traceCallerScope）
+	// 授权检查（复用 traceCallerScope）
 	callerUserID := c.GetInt("id")
 	role := c.GetInt("role")
 	restrictToCaller := role < common.RoleAdminUser
 
-	// 3. OSS 可用性检查
+	return traceFilter{
+		TokenID:          tokenID,
+		TokenName:        tokenName,
+		TokenKey:         tokenKey,
+		SessionID:        sessionID,
+		StartTime:        startTime,
+		EndTime:          endTime,
+		CallerUserID:     callerUserID,
+		RestrictToCaller: restrictToCaller,
+	}
+}
+
+func ListTraceFiles(c *gin.Context) {
+	// 1. 解析参数（分页由前端本地切片完成，后端返回全量）
+	filter := parseTraceFileFilter(c)
+
+	// 2. OSS 可用性检查
 	if err := ensureOSSClient(); err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
@@ -597,15 +620,7 @@ func ListTraceFiles(c *gin.Context) {
 		return
 	}
 
-	// 4. 构建前缀列表（复用 buildTraceListPrefixes）
-	filter := traceFilter{
-		TokenID:          tokenID,
-		TokenName:        tokenName,
-		TokenKey:         tokenKey,
-		SessionID:        sessionID,
-		CallerUserID:     callerUserID,
-		RestrictToCaller: restrictToCaller,
-	}
+	// 3. 构建前缀列表（复用 buildTraceListPrefixes）
 
 	// 解析 token 索引以填充 AllowedTokenIDs
 	_, allowedTokenIDs, err := resolveTokenIndex(filter)
@@ -638,9 +653,10 @@ func ListTraceFiles(c *gin.Context) {
 	}
 
 	// 5. 全量列举文件（前端本地分页，需要完整集合来算总页数）
-	// sessionID 仍要透传：只有 token_id 同时给出时它才被编进前缀，
-	// 否则（如仅按名称筛选）必须在文件层面再过滤一次。
-	files, err := listFilesFromOSS(prefixes, sessionID, restrictToCaller, allowedTokenIDs)
+	// filter 整体透传：sessionID 只有在 token_id 同时给出时才被编进前缀，
+	// 否则（如仅按名称筛选）必须在文件层面再过滤一次；时间区间前缀无法表达，
+	// 只能逐对象比对 LastModified。
+	files, err := listFilesFromOSS(prefixes, filter)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
@@ -673,7 +689,11 @@ const traceFileListMaxFiles = 5000
 //
 // 早前的实现只取 prefixes[0]，导致非管理员按 token 展开多前缀时，
 // 只有排序最小的那个 token 的文件可见，其余永久不可达。
-func listFilesFromOSS(prefixes []string, sessionID string, restrictToCaller bool, allowedTokenIDs map[int]struct{}) ([]TraceFileInfo, error) {
+//
+// 时间区间按对象的 LastModified 判定，与返回给前端的 created_at 同源，
+// 保证界面上「时间」筛选条件和展示的创建时间列语义一致。改用记录内的
+// timestamp 会要求逐对象 GetObject，成本不可接受且与展示列对不上。
+func listFilesFromOSS(prefixes []string, f traceFilter) ([]TraceFileInfo, error) {
 	if ossClientCache == nil || ossBucketCache == nil {
 		return nil, fmt.Errorf("OSS client not initialized")
 	}
@@ -704,14 +724,21 @@ func listFilesFromOSS(prefixes []string, sessionID string, restrictToCaller bool
 				}
 
 				// 受限调用者只能看到自己 token 下的文件。
-				if restrictToCaller {
-					if _, allowed := allowedTokenIDs[objTokenID]; !allowed {
+				if f.RestrictToCaller {
+					if _, allowed := f.AllowedTokenIDs[objTokenID]; !allowed {
 						continue
 					}
 				}
 
 				// 前缀未编码 session 时（未指定 token_id）在此补过滤。
-				if sessionID != "" && !strings.Contains(objSessionID, sessionID) {
+				if f.SessionID != "" && !strings.Contains(objSessionID, f.SessionID) {
+					continue
+				}
+
+				// 时间区间过滤必须发生在 append 之前：traceFileListMaxFiles
+				// 约束的是命中数而非扫描数，否则大桶场景下会先被无关文件填满上限，
+				// 让区间内更早的文件永久不可达。
+				if !traceFileWithinTimeRange(obj.LastModified.Unix(), f) {
 					continue
 				}
 
@@ -747,6 +774,22 @@ func listFilesFromOSS(prefixes []string, sessionID string, restrictToCaller bool
 	})
 
 	return files, nil
+}
+
+// traceFileWithinTimeRange 判定某个轨迹文件的修改时间是否落在筛选区间内。
+//
+// 区间为闭区间，两端各自可缺省（0 表示不限）。这里与 matchTraceFilter 的
+// 时间判定刻意不同：后者作用于记录内的 timestamp，且当 ts 为 0（记录缺时间戳）
+// 时放行；对象存储的 LastModified 恒有值，一旦落在区间外就必须排除，
+// 否则用户设定的区间会失效。
+func traceFileWithinTimeRange(modifiedAt int64, f traceFilter) bool {
+	if f.StartTime > 0 && modifiedAt < f.StartTime {
+		return false
+	}
+	if f.EndTime > 0 && modifiedAt > f.EndTime {
+		return false
+	}
+	return true
 }
 
 // parseTraceObjectKey 从对象键还原 token_id 与 session_id。
