@@ -3737,6 +3737,11 @@
     "耗时分布": "Distribution de durée",
     "首字时间分布": "Distribution du premier token",
     "样本": "Échantillons",
-    "IP 地址": "Adresse IP"
+    "IP 地址": "Adresse IP",
+    "今天": "Aujourd'hui",
+    "近 7 天": "7 derniers jours",
+    "本周": "Cette semaine",
+    "近 30 天": "30 derniers jours",
+    "本月": "Ce mois-ci"
   }
 }
