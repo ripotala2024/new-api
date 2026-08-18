@@ -103,7 +103,9 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
     setOrdered(next);
   };
 
-  const removeGroup = (g) => setOrdered((prev) => prev.filter((x) => x !== g));
+  // 保底一个分组，不允许移除最后一项
+  const removeGroup = (g) =>
+    setOrdered((prev) => (prev.length <= 1 ? prev : prev.filter((x) => x !== g)));
 
   const onDrop = (targetIdx) => {
     if (dragIndex === null || dragIndex === targetIdx) return;
@@ -117,14 +119,19 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
   };
 
   const handleSave = async () => {
+    // 分组必填：空列表会让令牌降级为跟随用户默认分组，等同于丢失多分组配置
+    if (ordered.length === 0) {
+      showError(t('Select at least one group'));
+      return;
+    }
     setSaving(true);
     try {
       const payload = {
         ...token,
-        // 不变式：group 恒等于首位；列表清空则一并清空，令牌降级为跟随用户默认分组
-        group: ordered.length > 0 ? ordered[0] : '',
+        // 不变式：group 恒等于首位
+        group: ordered[0],
         smart_route_enabled: smartRoute,
-        groups: ordered.length > 0 ? JSON.stringify(ordered) : '',
+        groups: JSON.stringify(ordered),
       };
       const res = await API.put('/api/token/', payload);
       if (res.data.success) {
@@ -148,6 +155,7 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
       onCancel={onClose}
       onOk={handleSave}
       confirmLoading={saving}
+      okButtonProps={{ disabled: ordered.length === 0 }}
       width={560}
     >
       <Space vertical align='start' style={{ width: '100%' }} spacing='medium'>
@@ -179,12 +187,11 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
                 renderOptionItem={renderGroupOption}
                 onChange={addGroup}
                 style={{ width: '100%', marginTop: 8 }}
-                showClear
               />
             </div>
 
             <Text type='tertiary' size='small'>
-              {t('Order = group priority; smart routing decides channel ordering; the account default group is used when none selected.')}
+              {t('Order = group priority; smart routing decides channel ordering; at least one group is required.')}
             </Text>
             <Text type='warning' size='small'>
               {t('Binding too many groups amplifies retry latency')}
@@ -195,6 +202,13 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
                 <Text strong>{t('Current priority order')}</Text>
                 <Text type='tertiary' size='small'>{t('Drag to reorder')}</Text>
               </Space>
+              {ordered.length === 0 && (
+                <Banner
+                  type='danger'
+                  description={t('Select at least one group')}
+                  closeIcon={null}
+                />
+              )}
               {ordered.map((g, idx) => (
                 <div
                   key={g}
@@ -236,9 +250,13 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
                     {ratioOf(g) != null && <Tag>{ratioOf(g)}x</Tag>}
                   </span>
                   <Text
-                    link
+                    link={ordered.length > 1}
+                    type={ordered.length > 1 ? undefined : 'tertiary'}
                     onClick={() => removeGroup(g)}
-                    style={{ cursor: 'pointer', flexShrink: 0 }}
+                    style={{
+                      cursor: ordered.length > 1 ? 'pointer' : 'not-allowed',
+                      flexShrink: 0,
+                    }}
                   >
                     ✕
                   </Text>
