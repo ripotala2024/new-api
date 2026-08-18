@@ -213,15 +213,32 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
                     cursor: 'grab',
                   }}
                 >
-                  <Tag color='blue'>{t('Priority {{n}}', { n: idx + 1 })}</Tag>
-                  <Text strong>{descOf(g)}</Text>
-                  <span style={{ marginLeft: 'auto' }}>
+                  {/* 长描述会挤压兄弟节点，导致 Tag 内文字被 Semi 的 ellipsis 截断，
+                      故固定两端不收缩，仅让描述列伸缩并整行换行 */}
+                  <Tag
+                    color='blue'
+                    style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                  >
+                    {t('Priority {{n}}', { n: idx + 1 })}
+                  </Tag>
+                  <Text
+                    strong
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      whiteSpace: 'normal',
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    {descOf(g)}
+                  </Text>
+                  <span style={{ flexShrink: 0 }}>
                     {ratioOf(g) != null && <Tag>{ratioOf(g)}x</Tag>}
                   </span>
                   <Text
                     link
                     onClick={() => removeGroup(g)}
-                    style={{ cursor: 'pointer' }}
+                    style={{ cursor: 'pointer', flexShrink: 0 }}
                   >
                     ✕
                   </Text>
