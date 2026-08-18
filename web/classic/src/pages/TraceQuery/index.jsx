@@ -36,6 +36,7 @@ import {
 } from '@douyinfe/semi-icons';
 import { ScrollText, FileText } from 'lucide-react';
 import CardPro from '../../components/common/ui/CardPro';
+import { DATE_RANGE_PRESETS } from '../../constants/console.constants';
 import { API, copy, createCardProPagination, showError, showSuccess, getUserIdFromLocalStorage } from '../../helpers';
 import { useIsMobile } from '../../hooks/common/useIsMobile';
 
@@ -146,12 +147,24 @@ function TraceFileItem({ item, index, onDownload, t }) {
   );
 }
 
-const EMPTY_FILTERS = {
-  token_name: '',
-  token_key: '',
-  session_id: '',
-  time_range: [],
-};
+// 与使用日志页（useUsageLogsData）保持一致：默认查询当天 00:00 起至当前时刻 +1h。
+// +1h 给客户端与服务端的时钟/时区偏差留余量，避免刚写入的轨迹文件落在区间外。
+// 用函数而非常量：跨天后重置/兜底必须拿到新的当天区间，而不是页面加载那天的。
+// 值用 Date 而非字符串：toUnixSeconds 走 new Date(v)，字符串 'YYYY-MM-DD HH:mm:ss'
+// 在 Safari/iOS 上解析为 NaN。
+function buildDefaultFilters() {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  return {
+    token_name: '',
+    token_key: '',
+    session_id: '',
+    time_range: [start, new Date(Date.now() + 3600 * 1000)],
+  };
+}
+
+// 时间区间恒有默认值，不能算作用户主动施加的筛选条件。
+const TIME_PARAM_KEYS = ['start_time', 'end_time'];
 
 const DEFAULT_PAGE_SIZE = 20;
 
@@ -166,6 +179,8 @@ const TraceQuery = () => {
   const [activeFilters, setActiveFilters] = useState({});
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  // Form 的 initValues 只在挂载时生效，必须固定引用，否则每次 render 生成新 Date 会抖动。
+  const [initialFilters] = useState(buildDefaultFilters);
 
   const buildParams = useCallback((values) => {
     const v = values || {};
@@ -173,7 +188,11 @@ const TraceQuery = () => {
     if (String(v.token_name || '').trim()) params.token_name = String(v.token_name).trim();
     if (String(v.token_key || '').trim()) params.token_key = String(v.token_key).trim();
     if (String(v.session_id || '').trim()) params.session_id = String(v.session_id).trim();
-    const range = v.time_range || [];
+    // 用户用 showClear 清空区间后仍回落到当天默认值，避免退化成一次全桶扫描。
+    let range = Array.isArray(v.time_range) ? v.time_range : [];
+    if (!toUnixSeconds(range[0]) || !toUnixSeconds(range[1])) {
+      range = buildDefaultFilters().time_range;
+    }
     const start = toUnixSeconds(range[0]);
     const end = toUnixSeconds(range[1]);
     if (start) params.start_time = start;
@@ -269,18 +288,19 @@ const TraceQuery = () => {
   useEffect(() => {
     if (didInitRef.current) return;
     didInitRef.current = true;
-    fetchList(EMPTY_FILTERS);
+    fetchList(initialFilters);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleSearch = () => {
-    const values = formApi ? formApi.getValues() : EMPTY_FILTERS;
+    const values = formApi ? formApi.getValues() : buildDefaultFilters();
     fetchList(values);
   };
 
   const handleReset = () => {
-    formApi?.setValues(EMPTY_FILTERS);
-    fetchList(EMPTY_FILTERS);
+    const defaults = buildDefaultFilters();
+    formApi?.setValues(defaults);
+    fetchList(defaults);
   };
 
   const pageCount = files.length;
@@ -298,7 +318,7 @@ const TraceQuery = () => {
   const searchArea = (
     <Form
       getFormApi={setFormApi}
-      initValues={EMPTY_FILTERS}
+      initValues={initialFilters}
       labelPosition='inset'
       allowEmpty
       autoComplete='off'
@@ -334,6 +354,11 @@ const TraceQuery = () => {
             density='compact'
             style={{ width: '100%' }}
             showClear
+            presets={DATE_RANGE_PRESETS.map((preset) => ({
+              text: t(preset.text),
+              start: preset.start(),
+              end: preset.end(),
+            }))}
           />
         </div>
         <div className='flex items-center gap-2 flex-shrink-0'>
@@ -373,8 +398,10 @@ const TraceQuery = () => {
           source: {source}
         </Tag>
       ) : null}
-      {Object.keys(activeFilters).filter((k) => k !== 'limit' && activeFilters[k])
-        .length > 0 ? (
+      {Object.keys(activeFilters).filter(
+        (k) =>
+          k !== 'limit' && !TIME_PARAM_KEYS.includes(k) && activeFilters[k],
+      ).length > 0 ? (
         <Text type='tertiary' size='small'>
           {t('已应用筛选')}
         </Text>

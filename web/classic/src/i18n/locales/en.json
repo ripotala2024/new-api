@@ -4033,6 +4033,9 @@
     "错误时间分布": "Error Time Distribution",
     "时间跨度": "Time Span",
     "请求 ID": "Request ID",
-    "错误条数较多，仅显示最早的前 500 条": "Too many errors, showing only the first 500"
+    "错误条数较多，仅显示最早的前 500 条": "Too many errors, showing only the first 500",
+    "今天": "Today",
+    "近 7 天": "Last 7 Days",
+    "近 30 天": "Last 30 Days"
   }
 }
