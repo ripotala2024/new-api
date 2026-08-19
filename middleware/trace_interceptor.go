@@ -48,12 +48,10 @@ func TraceInterceptor() gin.HandlerFunc {
 		// Record start time
 		startTime := time.Now()
 
-		// Capture response writer. The cap bounds only the side copy; the client
-		// still receives every byte the relay forwards.
+		// Capture response writer
 		writer := &traceResponseWriter{
 			ResponseWriter: c.Writer,
 			body:           &bytes.Buffer{},
-			limit:          common.GetTraceConfig().ResponseMaxBytes,
 		}
 		c.Writer = writer
 
@@ -121,63 +119,18 @@ func truncateTraceBody(body string) string {
 	return body[:traceRawBodyLimit] + "...[truncated]"
 }
 
-// traceResponseWriter wraps gin.ResponseWriter to capture response body.
-//
-// The client's bytes are never affected: every write is forwarded first and the
-// forwarded count is what the caller sees. Only the side copy is capped, so an
-// oversized response bounds trace memory instead of corrupting user traffic.
-//
-// The wrapper keeps satisfying http.Flusher through the embedded interface,
-// which relay/helper's stream path type asserts on before sending SSE.
+// traceResponseWriter wraps gin.ResponseWriter to capture response body
 type traceResponseWriter struct {
 	gin.ResponseWriter
 	body *bytes.Buffer
-	// limit caps the side copy in bytes. Non-positive means unlimited, which
-	// keeps bare struct literals capturing normally.
-	limit int
-	// observed counts every byte forwarded, including those past the cap, so a
-	// marginally oversized body stays distinguishable from a runaway one.
-	observed  int64
-	truncated bool
 }
 
 func (w *traceResponseWriter) Write(b []byte) (int, error) {
-	// Forward first: a copy of bytes that never reached the client would make
-	// the trace disagree with what the caller actually received.
-	n, err := w.ResponseWriter.Write(b)
-	w.capture(b[:max(n, 0)])
-	return n, err
+	w.body.Write(b) // Capture
+	return w.ResponseWriter.Write(b)
 }
 
 func (w *traceResponseWriter) WriteString(s string) (int, error) {
-	n, err := w.ResponseWriter.WriteString(s)
-	w.capture([]byte(s[:max(n, 0)]))
-	return n, err
-}
-
-// capture copies as much of the forwarded bytes as the cap allows. The cap
-// applies to the running total, not per write: SSE arrives as many small writes,
-// and a per-write check would let an unbounded stream through one chunk at a
-// time.
-func (w *traceResponseWriter) capture(forwarded []byte) {
-	w.observed += int64(len(forwarded))
-
-	if w.limit <= 0 {
-		w.body.Write(forwarded)
-		return
-	}
-
-	remaining := w.limit - w.body.Len()
-	if remaining <= 0 {
-		if len(forwarded) > 0 {
-			w.truncated = true
-		}
-		return
-	}
-	if len(forwarded) > remaining {
-		w.body.Write(forwarded[:remaining])
-		w.truncated = true
-		return
-	}
-	w.body.Write(forwarded)
+	w.body.WriteString(s) // Capture
+	return w.ResponseWriter.WriteString(s)
 }
