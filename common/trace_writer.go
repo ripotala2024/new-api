@@ -2,6 +2,9 @@ package common
 
 import (
 	"context"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -10,15 +13,75 @@ import (
 	"github.com/panjf2000/ants/v2"
 )
 
-var traceWriterPool *ants.Pool
+var (
+	traceWriterPool     *ants.Pool
+	traceWriterPoolOnce sync.Once
 
-func init() {
-	// Initialize goroutine pool for async trace writing
-	var err error
-	traceWriterPool, err = ants.NewPool(100, ants.WithPreAlloc(true))
+	// traceDroppedCount accumulates records shed since the last log line. It is
+	// the only externally visible signal that trace is losing data.
+	traceDroppedCount int64
+	// traceDropLastLoggedUnixNano rate-limits the overload log. Overload arrives
+	// in bursts, so one line per window carrying the aggregate keeps the signal
+	// without turning the log itself into an incident. Zero means never logged.
+	traceDropLastLoggedUnixNano atomic.Int64
+)
+
+// traceDropLogInterval is the minimum gap between two overload log lines.
+const traceDropLogInterval = 10 * time.Second
+
+// traceWriterPoolInstance returns the shared worker pool, building it on first
+// use.
+//
+// Construction is deliberately lazy rather than done in init(): .env is loaded
+// from main(), which runs after package init, so sizing the pool at init time
+// would silently ignore TRACE_WORKER_POOL_SIZE set in .env.
+func traceWriterPoolInstance() *ants.Pool {
+	traceWriterPoolOnce.Do(func() {
+		traceWriterPool = newTraceWriterPool(GetTraceConfig().WorkerPoolSize)
+	})
+	return traceWriterPool
+}
+
+// newTraceWriterPool builds a nonblocking pool of the given size.
+//
+// Nonblocking is the load-shedding guarantee: with a blocking pool, a saturated
+// worker set parks the caller's goroutine until a slot frees, making a slow trace
+// Redis inflate user-visible request latency. Overload must drop traces instead.
+func newTraceWriterPool(size int) *ants.Pool {
+	pool, err := ants.NewPool(size, ants.WithPreAlloc(true), ants.WithNonblocking(true))
 	if err != nil {
 		SysError("Failed to create trace writer pool: " + err.Error())
+		return nil
 	}
+	return pool
+}
+
+// recordTraceDropped counts one shed record and returns the running total.
+func recordTraceDropped() int64 {
+	return atomic.AddInt64(&traceDroppedCount, 1)
+}
+
+// drainTraceDroppedCount atomically takes the accumulated total and resets it,
+// so a reported window is never counted twice.
+func drainTraceDroppedCount() int64 {
+	return atomic.SwapInt64(&traceDroppedCount, 0)
+}
+
+// logTraceDroppedIfNeeded emits at most one aggregated overload line per
+// interval, reporting whether it logged. Drops accumulated inside a window are
+// preserved for the next one rather than discarded.
+func logTraceDroppedIfNeeded() bool {
+	now := time.Now()
+	if last := traceDropLastLoggedUnixNano.Load(); last != 0 && now.Sub(time.Unix(0, last)) < traceDropLogInterval {
+		return false
+	}
+	dropped := drainTraceDroppedCount()
+	if dropped == 0 {
+		return false
+	}
+	traceDropLastLoggedUnixNano.Store(now.UnixNano())
+	SysError(fmt.Sprintf("Trace worker pool overloaded, dropped %d records since last report", dropped))
+	return true
 }
 
 // AsyncWriteTraceToRedis asynchronously writes trace record to Redis queue
@@ -48,8 +111,13 @@ func AsyncWriteTraceToRedis(
 	// Build trace record
 	record := buildTraceRecord(c, tokenID, sessionID, requestBody, responseBody, duration, status)
 
+	pool := traceWriterPoolInstance()
+	if pool == nil {
+		return
+	}
+
 	// Async write to Redis (non-blocking)
-	_ = traceWriterPool.Submit(func() {
+	err := pool.Submit(func() {
 		timeout := time.Duration(GetTraceConfig().TraceRedisWriteTimeoutMs) * time.Millisecond
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
@@ -66,6 +134,12 @@ func AsyncWriteTraceToRedis(
 			SysError("Failed to write trace to Redis: " + err.Error())
 		}
 	})
+	// Shedding the record is the intended outcome under overload; only the
+	// aggregate is worth reporting.
+	if err != nil {
+		recordTraceDropped()
+		logTraceDroppedIfNeeded()
+	}
 }
 
 // resolveTraceRedisClient picks the queue's Redis client, returning nil when no
