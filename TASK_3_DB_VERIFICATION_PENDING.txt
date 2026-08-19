@@ -1,0 +1,19 @@
+Task 3 DB 验证挂起状态（Docker 未运行）
+
+已完成：
+- 迁移函数 migrateTokenGroupsFirstGroup 已实现并挂入 migrateDB
+- 编译通过
+- 单元测试通过（TestTokenNeedsGroupsNormalization 锁定判定逻辑）
+
+待执行（需 Docker Desktop 启动后）：
+1. docker ps 找 postgres 容器
+2. 迁移前取基线：SELECT count(*) AS total, count(*) FILTER (WHERE groups = '' OR groups IS NULL) AS empty_groups FROM tokens;
+3. 备份：docker exec <容器> pg_dump -U postgres -d <库名> -t tokens > /tmp/tokens_backup.sql
+4. 启动服务触发迁移
+5. 验证不变式（应返回 0 行）：
+   SELECT id, "group", groups FROM tokens WHERE groups <> '' AND groups NOT LIKE '["' || "group" || '"%' LIMIT 20;
+6. 确认无残留空 groups：
+   SELECT count(*) FROM tokens WHERE "group" <> '' AND (groups = '' OR groups IS NULL);
+7. 重启验证幂等（日志不应再出现 "normalized token groups for N rows"，N > 0）
+
+提交：06309c1c0

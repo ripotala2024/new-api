@@ -514,7 +514,9 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 		common.SetContextKey(c, constant.ContextKeyTokenDeptId, tokenDept.Id)
 	}
 	common.SetContextKey(c, constant.ContextKeyTokenGroup, token.Group)
+	common.SetContextKey(c, constant.ContextKeyTokenGroups, token.GetGroupsList())
 	common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, token.CrossGroupRetry)
+	common.SetContextKey(c, constant.ContextKeyTokenSmartRoute, token.SmartRouteEnabled)
 	common.SetContextKey(c, constant.ContextKeyTokenRPMLimit, token.RPMLimit)
 	c.Set("token_rpm_limit", token.RPMLimit)
 	if len(parts) > 1 {

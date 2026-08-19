@@ -1,0 +1,60 @@
+# token-portal Deployment
+#
+# 镜像：registry.cnb.cool/lingmiaoai.com/cc/extends/new-api/token-portal:latest
+# 无状态，可随意水平扩缩，重启零成本。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: token-portal
+  namespace: token-portal
+  labels:
+    app: token-portal
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: token-portal
+  template:
+    metadata:
+      labels:
+        app: token-portal
+    spec:
+      containers:
+        - name: token-portal
+          image: registry.cnb.cool/lingmiaoai.com/cc/extends/new-api/token-portal:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 3003
+          envFrom:
+            - configMapRef:
+                name: token-portal-config
+            - secretRef:
+                name: token-portal-secret
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          livenessProbe:
+            httpGet:
+              path: /api/brand
+              port: 3003
+            initialDelaySeconds: 5
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /api/brand
+              port: 3003
+            initialDelaySeconds: 3
+            periodSeconds: 10
+      # 如果 cnb.cool registry 需要认证，在对应 namespace 创建 imagePullSecret：
+      #   kubectl create secret docker-registry cnb-registry \
+      #     -n token-portal \
+      #     --docker-server=registry.cnb.cool \
+      #     --docker-username=<用户名> \
+      #     --docker-password=<token>
+      # 然后取消下面的注释：
+      # imagePullSecrets:
+      #   - name: cnb-registry

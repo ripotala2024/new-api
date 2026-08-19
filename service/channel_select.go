@@ -22,6 +22,12 @@ type RetryParam struct {
 	// avoid re-selecting a just-failed channel. Request-scoped and independent
 	// of group switching (auto group). nil is treated as empty.
 	UsedChannelIds map[int]bool
+	// TokenGroups 是令牌绑定的有序可用分组（不含默认分组）。TokenGroup!="auto" 且非空时启用手动多分组路由。
+	// Request-scoped；独立于全局 auto 分组。
+	TokenGroups []string
+	// SmartRouteEnabled 智能路由开关，控制多分组令牌（len(TokenGroups)>1）的跨组行为。
+	// true=组内优先级耗尽后切下一个支持该模型的候选组；false=锁定首个匹配组，组内耗尽即返回错误。
+	SmartRouteEnabled bool
 }
 
 // MarkChannelUsed records a channel id as already tried in this request.
@@ -56,6 +62,27 @@ func (p *RetryParam) IncreaseRetry() {
 
 func (p *RetryParam) ResetRetryNextTry() {
 	p.resetNextTry = true
+}
+
+// buildTokenGroupCandidates 构造手动多分组路由的候选队列：
+// 保序去重 tokenGroups，再与用户可用分组取交集。
+// 顺序即优先级，由用户拖拽决定。此处不拼接默认分组 Group —— 写侧
+// NormalizeGroups 已保证 Groups[0] == Group，Group 天然在首位。
+// 越权分组被静默剔除。
+func buildTokenGroupCandidates(tokenGroups []string, userGroup string, userTag string) []string {
+	usable := GetUserUsableGroups(userGroup, userTag)
+	seen := make(map[string]bool, len(tokenGroups))
+	result := make([]string, 0, len(tokenGroups))
+	for _, g := range tokenGroups {
+		if g == "" || seen[g] {
+			continue
+		}
+		seen[g] = true
+		if _, ok := usable[g]; ok {
+			result = append(result, g)
+		}
+	}
+	return result
 }
 
 // CacheGetRandomSatisfiedChannel tries to get a random channel that satisfies the requirements.
@@ -99,11 +126,61 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	selectGroup := param.TokenGroup
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
 
-	if param.TokenGroup == "auto" {
+	if param.TokenGroup != "auto" && len(param.TokenGroups) > 0 {
+		userTag := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserTag)
+		candidates := buildTokenGroupCandidates(param.TokenGroups, userGroup, userTag)
+		if len(candidates) == 0 {
+			return nil, selectGroup, errors.New("no usable group for token multi-group routing")
+		}
+
+		startGroupIndex := 0
+		if lastGroupIndex, exists := common.GetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex); exists {
+			if idx, ok := lastGroupIndex.(int); ok {
+				startGroupIndex = idx
+			}
+		}
+
+		for i := startGroupIndex; i < len(candidates); i++ {
+			group := candidates[i]
+			priorityRetry := param.GetRetry()
+			if i > startGroupIndex {
+				priorityRetry = 0
+			}
+			channel, _ = model.GetRandomSatisfiedChannel(group, param.ModelName, priorityRetry, param.RequestPath, param.UsedChannelIds)
+			if channel == nil {
+				// 选组阶段：当前组无该模型可用渠道 → 跳下一组（开关两态均执行）
+				common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i+1)
+				param.SetRetry(0)
+				continue
+			}
+			common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroup, group)
+			selectGroup = group
+
+			if param.SmartRouteEnabled {
+				// 开：组内优先级耗尽 → 准备切下一组
+				if priorityRetry >= common.RetryTimes {
+					common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i+1)
+					param.SetRetry(0)
+					param.ResetRetryNextTry()
+				} else {
+					common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i)
+				}
+			} else {
+				// 关：锁定当前组，不切组；外层 retryLoop 耗尽后返回该组的错误
+				common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i)
+			}
+			break
+		}
+		// for 循环走完仍无渠道:候选组全部无该模型可用渠道 → 报错,不回退默认分组(契约2)
+		if channel == nil {
+			return nil, selectGroup, errors.New("no available channel in any token group for the model")
+		}
+	} else if param.TokenGroup == "auto" {
 		if len(setting.GetAutoGroups()) == 0 {
 			return nil, selectGroup, errors.New("auto groups is not enabled")
 		}
-		autoGroups := GetUserAutoGroup(userGroup)
+		userTag := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserTag)
+		autoGroups := GetUserAutoGroup(userGroup, userTag)
 
 		// startGroupIndex: the group index to start searching from
 		// startGroupIndex: 开始搜索的分组索引

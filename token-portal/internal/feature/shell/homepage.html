@@ -1,0 +1,503 @@
+<meta charset="utf-8">
+<!-- token-portal 门户首页模板 — 由 TP_STATIONS / TP_BRAND_* 渲染，路由：GET /prd-index.html -->
+<style>
+.lmg-portal {
+  --lmg-accent: #6366f1;
+  --lmg-accent-2: #22d3ee;
+  --lmg-accent-3: #a855f7;
+  --lmg-text-0: #0d1117;
+  --lmg-text-1: #4d5566;
+  --lmg-text-2: #6b7488;
+  --lmg-bg: #ffffff;
+  --lmg-bg-soft: #f7f8fc;
+  --lmg-bg-hover: #f2f4f8;
+  --lmg-border: rgba(13, 17, 23, 0.10);
+  --lmg-border-strong: rgba(13, 17, 23, 0.18);
+  --lmg-glow: rgba(99, 102, 241, 0.18);
+  --lmg-shadow: 0 20px 48px -28px rgba(13, 17, 23, 0.16);
+  --lmg-radius: 20px;
+  --lmg-pill: 999px;
+  --lmg-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --lmg-mono: 'SF Mono', Menlo, Monaco, Consolas, 'Courier New', monospace;
+
+  font-family: var(--lmg-font);
+  color: var(--lmg-text-0);
+  background: var(--lmg-bg);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+.lmg-portal *, .lmg-portal *::before, .lmg-portal *::after { box-sizing: border-box; }
+.lmg-portal h1, .lmg-portal h2, .lmg-portal h3, .lmg-portal p, .lmg-portal ul, .lmg-portal li { margin: 0; padding: 0; }
+.lmg-portal ul { list-style: none; }
+.lmg-portal a { text-decoration: none; color: inherit; }
+
+.lmg-portal .lmg-wrap { max-width: 1200px; margin: 0 auto; padding: 0 24px; }
+.lmg-portal .lmg-sec { padding: 88px 0; position: relative; }
+.lmg-portal .lmg-center { text-align: center; }
+
+.lmg-portal .lmg-eyebrow {
+  display: inline-flex; align-items: center; gap: 10px;
+  font-size: 12px; font-weight: 600; letter-spacing: 0.14em;
+  text-transform: uppercase; color: var(--lmg-text-2); margin-bottom: 16px;
+}
+.lmg-portal .lmg-eyebrow::before,
+.lmg-portal .lmg-eyebrow::after {
+  content: ''; width: 22px; height: 1px; background: var(--lmg-accent-2); opacity: 0.55;
+}
+.lmg-portal .lmg-h2 {
+  font-size: clamp(26px, 3.4vw, 40px); font-weight: 700;
+  letter-spacing: -0.01em; margin-bottom: 12px;
+}
+.lmg-portal .lmg-sub {
+  font-size: 16px; color: var(--lmg-text-1); line-height: 1.75;
+  max-width: 640px; margin: 0 auto 52px;
+}
+
+/* ---------- Hero ---------- */
+.lmg-portal .lmg-hero {
+  padding: 72px 0 88px; text-align: center;
+  background: linear-gradient(180deg, #ffffff 0%, #f6f7fd 100%);
+}
+.lmg-portal .lmg-badge {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 8px 18px; border-radius: var(--lmg-pill);
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(16, 185, 129, 0.20);
+  font-size: 13px; font-weight: 600; color: #059669; margin-bottom: 32px;
+}
+.lmg-portal .lmg-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.6);
+}
+.lmg-portal .lmg-h1 {
+  font-size: clamp(38px, 6vw, 74px); font-weight: 800;
+  letter-spacing: -0.03em; line-height: 1.15; margin-bottom: 24px;
+}
+.lmg-portal .lmg-grad {
+  background: linear-gradient(135deg, var(--lmg-accent), var(--lmg-accent-2), var(--lmg-accent-3));
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent; color: transparent;
+  display: inline-block;
+}
+.lmg-portal .lmg-hero-sub {
+  font-size: clamp(15px, 1.8vw, 18px); color: var(--lmg-text-1);
+  line-height: 1.75; max-width: 640px; margin: 0 auto 44px;
+}
+.lmg-portal .lmg-cta-row {
+  display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; margin-bottom: 52px;
+}
+
+/* 按钮：盒模型走行内样式，这里只负责配色与交互 */
+.lmg-portal .lmg-btn { transition: transform 0.2s, box-shadow 0.2s, background 0.2s, border-color 0.2s, color 0.2s; }
+.lmg-portal .lmg-btn-primary {
+  background: linear-gradient(135deg, var(--lmg-accent), var(--lmg-accent-2));
+  color: #fff; border: 1px solid transparent;
+  box-shadow: 0 4px 16px -4px var(--lmg-glow);
+}
+.lmg-portal .lmg-btn-primary:hover {
+  transform: translateY(-2px); box-shadow: 0 10px 26px -6px rgba(99, 102, 241, 0.42); color: #fff;
+}
+.lmg-portal .lmg-btn-ghost {
+  background: #fff; color: var(--lmg-text-0); border: 1px solid var(--lmg-border-strong);
+}
+.lmg-portal .lmg-btn-ghost:hover {
+  transform: translateY(-2px); background: var(--lmg-bg-hover);
+  border-color: var(--lmg-accent); color: var(--lmg-accent);
+}
+
+/* ---------- Base URL ---------- */
+.lmg-portal .lmg-base {
+  max-width: 720px; margin: 0 auto; display: flex; align-items: center; gap: 18px;
+  background: var(--lmg-bg-soft); border: 1px solid var(--lmg-border);
+  border-radius: var(--lmg-radius); padding: 16px 18px 16px 24px;
+}
+.lmg-portal .lmg-base-label {
+  font-size: 12px; font-weight: 700; letter-spacing: 0.10em;
+  text-transform: uppercase; color: var(--lmg-text-2); flex-shrink: 0;
+}
+.lmg-portal .lmg-base-url {
+  flex: 1; min-width: 0; text-align: left;
+  font-family: var(--lmg-mono); font-size: 15px; color: var(--lmg-accent);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.lmg-portal .lmg-copy {
+  flex-shrink: 0; background: var(--lmg-accent); color: #fff; border: 0; cursor: pointer;
+  font-family: var(--lmg-font); font-size: 13px; font-weight: 600;
+  transition: transform 0.2s, box-shadow 0.2s;
+}
+.lmg-portal .lmg-copy:hover { transform: translateY(-1px); box-shadow: 0 8px 20px -6px var(--lmg-glow); }
+
+/* ---------- 服务中心 ---------- */
+.lmg-portal .lmg-grid-3 {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px;
+}
+.lmg-portal .lmg-card {
+  display: block; text-align: left;
+  background: var(--lmg-bg-soft); border: 1px solid var(--lmg-border);
+  border-radius: var(--lmg-radius); padding: 32px;
+  transition: transform 0.25s, box-shadow 0.25s, border-color 0.25s, background 0.25s;
+}
+.lmg-portal .lmg-card:hover {
+  transform: translateY(-4px); border-color: var(--lmg-border-strong);
+  box-shadow: var(--lmg-shadow); background: #fff;
+}
+.lmg-portal .lmg-card-hi {
+  background: linear-gradient(150deg, rgba(99, 102, 241, 0.07), rgba(34, 211, 238, 0.04));
+  border-color: rgba(99, 102, 241, 0.18);
+}
+.lmg-portal .lmg-card-head { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+.lmg-portal .lmg-ico {
+  width: 46px; height: 46px; border-radius: 14px; flex-shrink: 0;
+  background: linear-gradient(135deg, var(--lmg-accent), var(--lmg-accent-2));
+  display: grid; place-items: center;
+}
+.lmg-portal .lmg-ico svg { width: 22px; height: 22px; stroke: #fff; }
+.lmg-portal .lmg-card-name { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+.lmg-portal .lmg-card-en {
+  font-size: 11px; color: var(--lmg-text-2);
+  text-transform: uppercase; letter-spacing: 0.10em; margin-top: 3px;
+}
+.lmg-portal .lmg-card-desc {
+  font-size: 14px; color: var(--lmg-text-1); line-height: 1.75; margin-bottom: 20px;
+}
+.lmg-portal .lmg-feats { margin-bottom: 24px; }
+.lmg-portal .lmg-feats li {
+  font-size: 13px; color: var(--lmg-text-1); padding: 5px 0 5px 20px; position: relative;
+}
+.lmg-portal .lmg-feats li::before {
+  content: ''; position: absolute; left: 0; top: 12px;
+  width: 6px; height: 6px; border-radius: 50%; background: var(--lmg-accent-2);
+}
+.lmg-portal .lmg-go {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 14px; font-weight: 600; color: var(--lmg-accent);
+}
+.lmg-portal .lmg-go span { transition: transform 0.22s; }
+.lmg-portal .lmg-card:hover .lmg-go span { transform: translateX(4px); }
+
+/* ---------- 能力 ---------- */
+.lmg-portal .lmg-caps { background: #fafbff; }
+.lmg-portal .lmg-grid-cap {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px;
+}
+.lmg-portal .lmg-cap {
+  background: #fff; border: 1px solid var(--lmg-border);
+  border-radius: 16px; padding: 26px; text-align: left;
+  transition: transform 0.2s, border-color 0.2s, box-shadow 0.2s;
+}
+.lmg-portal .lmg-cap:hover {
+  transform: translateY(-3px); border-color: var(--lmg-border-strong); box-shadow: var(--lmg-shadow);
+}
+.lmg-portal .lmg-cap-ico {
+  width: 38px; height: 38px; border-radius: 11px; margin-bottom: 16px;
+  background: rgba(99, 102, 241, 0.09); border: 1px solid rgba(99, 102, 241, 0.16);
+  display: grid; place-items: center;
+}
+.lmg-portal .lmg-cap-ico svg { width: 18px; height: 18px; stroke: var(--lmg-accent); }
+.lmg-portal .lmg-cap-name { font-size: 16px; font-weight: 700; margin-bottom: 8px; }
+.lmg-portal .lmg-cap-desc { font-size: 13.5px; color: var(--lmg-text-1); line-height: 1.7; }
+
+/* ---------- 供应商跑马灯 ---------- */
+.lmg-portal .lmg-vendors { padding: 88px 0 96px; }
+.lmg-portal .lmg-vgroup { margin-top: 40px; }
+.lmg-portal .lmg-vlabel {
+  text-align: center; font-size: 12px; font-weight: 700;
+  letter-spacing: 0.12em; color: var(--lmg-text-2); margin-bottom: 20px;
+}
+.lmg-portal .lmg-marquee {
+  overflow: hidden; padding: 6px 0;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
+          mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
+}
+.lmg-portal .lmg-track { display: flex; width: max-content; }
+.lmg-portal .lmg-row { display: flex; gap: 12px; padding-right: 12px; flex-shrink: 0; }
+.lmg-portal .lmg-track-l { animation: lmg-slide 46s linear infinite; }
+.lmg-portal .lmg-track-r { animation: lmg-slide 56s linear infinite reverse; }
+.lmg-portal .lmg-marquee:hover .lmg-track { animation-play-state: paused; }
+@keyframes lmg-slide { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+.lmg-portal .lmg-chip {
+  padding: 10px 20px; border-radius: var(--lmg-pill); white-space: nowrap; flex-shrink: 0;
+  background: var(--lmg-bg-soft); border: 1px solid var(--lmg-border);
+  font-size: 13.5px; font-weight: 600; color: var(--lmg-text-1);
+  transition: color 0.2s, border-color 0.2s, background 0.2s;
+}
+.lmg-portal .lmg-chip:hover {
+  color: var(--lmg-text-0); background: #fff; border-color: var(--lmg-border-strong);
+}
+
+@media (max-width: 768px) {
+  .lmg-portal .lmg-sec { padding: 60px 0; }
+  .lmg-portal .lmg-hero { padding: 52px 0 64px; }
+  .lmg-portal .lmg-vendors { padding: 60px 0 68px; }
+  .lmg-portal .lmg-base { flex-wrap: wrap; gap: 12px; padding: 18px; }
+  .lmg-portal .lmg-base-label { width: 100%; }
+  .lmg-portal .lmg-base-url { flex: 1 1 auto; font-size: 13px; }
+  .lmg-portal .lmg-grid-3, .lmg-portal .lmg-grid-cap { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lmg-portal .lmg-track { animation: none !important; }
+  .lmg-portal .lmg-btn:hover, .lmg-portal .lmg-card:hover,
+  .lmg-portal .lmg-cap:hover, .lmg-portal .lmg-copy:hover { transform: none !important; }
+}
+</style>
+
+<div class="lmg-portal">
+
+  <!-- ========== Hero ========== -->
+  <section class="lmg-hero">
+    <div class="lmg-wrap">
+      <div class="lmg-badge"><span class="lmg-dot"></span>全部服务运行正常 · 多线路智能调度</div>
+      <h1 class="lmg-h1">统一的<br><span class="lmg-grad">大模型接口网关</span></h1>
+      <p class="lmg-hero-sub">一个基址、一把密钥，接通全球主流大模型。协议自动转译、失败自动重试、成本实时可见。</p>
+
+      <div class="lmg-cta-row">
+        <a href="{{.ConsoleURL}}" class="lmg-btn lmg-btn-primary"
+           style="display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:14px 32px;border-radius:999px;font-family:inherit;font-size:15px;font-weight:600;line-height:1.2;white-space:nowrap;text-decoration:none;">获取密钥</a>
+        <a href="{{.DocsURL}}" class="lmg-btn lmg-btn-ghost"
+           style="display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:14px 32px;border-radius:999px;font-family:inherit;font-size:15px;font-weight:600;line-height:1.2;white-space:nowrap;text-decoration:none;">查看文档</a>
+      </div>
+
+      <div class="lmg-base">
+        <span class="lmg-base-label">Base URL</span>
+        <span class="lmg-base-url">{{.BaseURL}}</span>
+        <button type="button" class="lmg-copy"
+                style="display:inline-flex;align-items:center;justify-content:center;padding:11px 22px;border-radius:999px;border:0;font-family:inherit;font-size:13px;font-weight:600;line-height:1.2;white-space:nowrap;cursor:pointer;"
+                onclick="var t=this;navigator.clipboard.writeText('{{.BaseURL}}').then(function(){t.textContent='已复制';setTimeout(function(){t.textContent='复制';},1500);});">复制</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========== 服务中心 ========== -->
+  <section class="lmg-sec">
+    <div class="lmg-wrap">
+      <div class="lmg-center">
+        <div class="lmg-eyebrow">Service Centers</div>
+        <h2 class="lmg-h2">三大服务中心</h2>
+        <p class="lmg-sub">从注册到接入、从自查到排障，一站式服务体系。</p>
+      </div>
+
+      <div class="lmg-grid-3">
+        <a href="{{.ConsoleURL}}" target="_blank" class="lmg-card lmg-card-hi">
+          <div class="lmg-card-head">
+            <div class="lmg-ico">
+              <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/>
+              </svg>
+            </div>
+            <div>
+              <h3 class="lmg-card-name">用户服务中心</h3>
+              <div class="lmg-card-en">User Center</div>
+            </div>
+          </div>
+          <p class="lmg-card-desc">账号体系入口。注册后自助管理密钥、查看余额与调用明细、充值与开票。</p>
+          <ul class="lmg-feats">
+            <li>API 密钥创建与轮换</li>
+            <li>额度充值与消费明细</li>
+            <li>模型权限与分组</li>
+          </ul>
+          <span class="lmg-go">进入用户中心 <span>&rarr;</span></span>
+        </a>
+
+        <a href="{{.PortalURL}}" target="_blank" class="lmg-card">
+          <div class="lmg-card-head">
+            <div class="lmg-ico">
+              <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M15 7a5 5 0 1 1-4.6 3H3v4h3v3h4v-3h.4A5 5 0 0 0 15 7z"/>
+                <circle cx="16.5" cy="7.5" r="1.1" fill="#fff" stroke="none"/>
+              </svg>
+            </div>
+            <div>
+              <h3 class="lmg-card-name">令牌服务中心</h3>
+              <div class="lmg-card-en">Token Center</div>
+            </div>
+          </div>
+          <p class="lmg-card-desc">拿到令牌即可用，无需注册账号。适合分发给团队成员与下游用户自查。</p>
+          <ul class="lmg-feats">
+            <li>令牌余额与有效期自查</li>
+            <li>调用日志与失败原因</li>
+            <li>按模型的消耗排行</li>
+          </ul>
+          <span class="lmg-go">进入令牌中心 <span>&rarr;</span></span>
+        </a>
+
+        <a href="{{.DocsURL}}" target="_blank" class="lmg-card">
+          <div class="lmg-card-head">
+            <div class="lmg-ico">
+              <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 4h9a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H4z"/>
+                <path d="M20 4h-1a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h2z"/>
+              </svg>
+            </div>
+            <div>
+              <h3 class="lmg-card-name">文档服务中心</h3>
+              <div class="lmg-card-en">Docs Center</div>
+            </div>
+          </div>
+          <p class="lmg-card-desc">接口规范、协议差异、客户端接入指南与错误码，从零到上线的完整参考。</p>
+          <ul class="lmg-feats">
+            <li>各协议端点与参数对照</li>
+            <li>客户端与 SDK 接入示例</li>
+            <li>错误码与排障手册</li>
+          </ul>
+          <span class="lmg-go">查看文档 <span>&rarr;</span></span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========== 能力 ========== -->
+  <section class="lmg-sec lmg-caps">
+    <div class="lmg-wrap">
+      <div class="lmg-center">
+        <div class="lmg-eyebrow">Capabilities</div>
+        <h2 class="lmg-h2">协议转译、智能路由、弹性计费</h2>
+        <p class="lmg-sub">核心能力，开箱即用。</p>
+      </div>
+
+      <div class="lmg-grid-cap">
+        <div class="lmg-cap">
+          <div class="lmg-cap-ico">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 7h11l-3-3M20 17H9l3 3"/>
+            </svg>
+          </div>
+          <h3 class="lmg-cap-name">多协议兼容</h3>
+          <p class="lmg-cap-desc">OpenAI / Claude Messages / Gemini 三套协议双向互转，客户端不改代码即可切换底层模型。</p>
+        </div>
+
+        <div class="lmg-cap">
+          <div class="lmg-cap-ico">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3v18M7 8l5-5 5 5"/><circle cx="12" cy="17" r="3"/>
+            </svg>
+          </div>
+          <h3 class="lmg-cap-name">智能路由与故障转移</h3>
+          <p class="lmg-cap-desc">多线路多渠道分发，上游报错自动退避重试并切换，故障对调用方透明。</p>
+        </div>
+
+        <div class="lmg-cap">
+          <div class="lmg-cap-ico">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 17l6-6 4 4 7-7"/><path d="M14 8h6v6"/>
+            </svg>
+          </div>
+          <h3 class="lmg-cap-name">用量与费用透明</h3>
+          <p class="lmg-cap-desc">每次调用的 token 构成与实际扣费实时可查，缓存命中与阶梯价一并计入，无隐藏费用。</p>
+        </div>
+
+        <div class="lmg-cap">
+          <div class="lmg-cap-ico">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M8 15h8"/>
+            </svg>
+          </div>
+          <h3 class="lmg-cap-name">调用明细可追溯</h3>
+          <p class="lmg-cap-desc">耗时、首字延迟、失败原因逐条留痕，支持按用户、令牌、模型多维检索。</p>
+        </div>
+
+        <div class="lmg-cap">
+          <div class="lmg-cap-ico">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l8 4v5c0 5-3.4 8.3-8 9-4.6-.7-8-4-8-9V7z"/><path d="M9.5 12.5l1.8 1.8 3.7-3.7"/>
+            </svg>
+          </div>
+          <h3 class="lmg-cap-name">额度与限流可控</h3>
+          <p class="lmg-cap-desc">账号、令牌、模型三层额度独立管控，配合速率限制，杜绝失控消耗。</p>
+        </div>
+
+        <div class="lmg-cap">
+          <div class="lmg-cap-ico">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18"/>
+            </svg>
+          </div>
+          <h3 class="lmg-cap-name">多形态任务</h3>
+          <p class="lmg-cap-desc">对话、推理、向量、重排、绘图、语音合成与转写、视频生成，统一在一个基址下暴露。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========== 供应商 ========== -->
+  <section class="lmg-vendors">
+    <div class="lmg-wrap lmg-center">
+      <div class="lmg-eyebrow">Ecosystem</div>
+      <h2 class="lmg-h2">一处接入，全域可用</h2>
+      <p class="lmg-sub" style="margin-bottom:0;">境内与海外供应商双域覆盖，新增模型无需等待客户端更新。</p>
+    </div>
+
+    <div class="lmg-vgroup">
+      <div class="lmg-vlabel">境内供应商</div>
+      <div class="lmg-marquee">
+        <div class="lmg-track lmg-track-l">
+          <div class="lmg-row">
+            <span class="lmg-chip">阿里云百炼</span>
+            <span class="lmg-chip">智谱 AI</span>
+            <span class="lmg-chip">百度文心</span>
+            <span class="lmg-chip">讯飞星火</span>
+            <span class="lmg-chip">腾讯混元</span>
+            <span class="lmg-chip">字节豆包</span>
+            <span class="lmg-chip">MiniMax</span>
+            <span class="lmg-chip">月之暗面</span>
+            <span class="lmg-chip">零一万物</span>
+            <span class="lmg-chip">阶跃星辰</span>
+            <span class="lmg-chip">DeepSeek</span>
+            <span class="lmg-chip">硅基流动</span>
+          </div>
+          <div class="lmg-row" aria-hidden="true">
+            <span class="lmg-chip">阿里云百炼</span>
+            <span class="lmg-chip">智谱 AI</span>
+            <span class="lmg-chip">百度文心</span>
+            <span class="lmg-chip">讯飞星火</span>
+            <span class="lmg-chip">腾讯混元</span>
+            <span class="lmg-chip">字节豆包</span>
+            <span class="lmg-chip">MiniMax</span>
+            <span class="lmg-chip">月之暗面</span>
+            <span class="lmg-chip">零一万物</span>
+            <span class="lmg-chip">阶跃星辰</span>
+            <span class="lmg-chip">DeepSeek</span>
+            <span class="lmg-chip">硅基流动</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="lmg-vgroup">
+      <div class="lmg-vlabel">海外供应商</div>
+      <div class="lmg-marquee">
+        <div class="lmg-track lmg-track-r">
+          <div class="lmg-row">
+            <span class="lmg-chip">OpenAI</span>
+            <span class="lmg-chip">Anthropic</span>
+            <span class="lmg-chip">Google Gemini</span>
+            <span class="lmg-chip">AWS Bedrock</span>
+            <span class="lmg-chip">Azure OpenAI</span>
+            <span class="lmg-chip">Vertex AI</span>
+            <span class="lmg-chip">Mistral AI</span>
+            <span class="lmg-chip">Cohere</span>
+            <span class="lmg-chip">Perplexity</span>
+            <span class="lmg-chip">Meta Llama</span>
+            <span class="lmg-chip">Groq</span>
+            <span class="lmg-chip">Together AI</span>
+          </div>
+          <div class="lmg-row" aria-hidden="true">
+            <span class="lmg-chip">OpenAI</span>
+            <span class="lmg-chip">Anthropic</span>
+            <span class="lmg-chip">Google Gemini</span>
+            <span class="lmg-chip">AWS Bedrock</span>
+            <span class="lmg-chip">Azure OpenAI</span>
+            <span class="lmg-chip">Vertex AI</span>
+            <span class="lmg-chip">Mistral AI</span>
+            <span class="lmg-chip">Cohere</span>
+            <span class="lmg-chip">Perplexity</span>
+            <span class="lmg-chip">Meta Llama</span>
+            <span class="lmg-chip">Groq</span>
+            <span class="lmg-chip">Together AI</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>

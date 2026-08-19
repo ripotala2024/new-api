@@ -46,6 +46,8 @@ type Brand struct {
 	HeroTitle    string // 登录左侧主标题，可用 \n 换行
 	HeroSubtitle string // 登录左侧副文案
 	Copyright    string // 页脚 © 后主体；空则回落 Company
+	DocsURL      string // 文档站地址，用于 prd-index.html 首页渲染；空则不显示文档入口
+	PortalURL    string // 用户门户地址，用于 prd-index.html 首页渲染；空则不显示门户入口
 }
 
 // Config 是运行期配置。
@@ -125,6 +127,12 @@ func loadBrand() Brand {
 	}
 	if b.Copyright == "" {
 		b.Copyright = b.Company
+	}
+	if v := strings.TrimSpace(os.Getenv("TP_BRAND_DOCS_URL")); v != "" {
+		b.DocsURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TP_BRAND_PORTAL_URL")); v != "" {
+		b.PortalURL = v
 	}
 	return b
 }
