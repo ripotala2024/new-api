@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/gin-gonic/gin"
 )
@@ -55,24 +53,9 @@ func TestTraceEndToEnd(t *testing.T) {
 		t.Skip("Redis not enabled, skipping integration test")
 	}
 
-	// TRACE_ENABLED is read once into memory at startup, so setting the env var
-	// alone leaves the in-memory flag false and the interceptor short-circuits
-	// before writing anything — the queue assertion below would fail for a
-	// reason unrelated to the flow under test.
-	prevTrace := common.TraceEnabled()
-	common.SetTraceEnabled(true)
-	defer common.SetTraceEnabled(prevTrace)
-
 	// Step 1: Simulate API request through trace interceptor
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	// The interceptor reads the per-user switch from context, which TokenAuth
-	// publishes in production. This stands in for it so the e2e path exercises
-	// capture rather than the switch.
-	router.Use(func(c *gin.Context) {
-		common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{RecordTrace: true})
-		c.Next()
-	})
 	router.Use(middleware.TraceInterceptor())
 	router.POST("/v1/chat/completions", func(c *gin.Context) {
 		c.Set("token_id", 999)
