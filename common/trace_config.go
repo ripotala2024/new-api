@@ -13,6 +13,7 @@ var TraceRecordingEnabled = false
 // InitTraceFromEnv loads the initial value from TRACE_ENABLED (default false).
 func InitTraceFromEnv() {
 	TraceRecordingEnabled = GetEnvOrDefaultBool("TRACE_ENABLED", false)
+	startTraceDropReporter()
 }
 
 // TraceEnabled reports whether trace recording is currently enabled.

@@ -84,6 +84,30 @@ func logTraceDroppedIfNeeded() bool {
 	return true
 }
 
+// traceDropReporterOnce guards the background reporter so repeated
+// InitTraceFromEnv calls (tests, option reloads) cannot stack goroutines.
+var traceDropReporterOnce sync.Once
+
+// startTraceDropReporter periodically flushes stranded drop counts.
+//
+// Reporting used to be driven only by the next drop: a drop inside the rate-limit
+// window incremented the counter and returned early, so if the overload ended
+// inside that window nothing ever called the logger again and the tail of the
+// burst was never reported. Short bursts are the common shape of overload and
+// the drop count is the only external signal that trace is losing data, so the
+// tail is exactly what must not go missing.
+func startTraceDropReporter() {
+	traceDropReporterOnce.Do(func() {
+		go func() {
+			ticker := time.NewTicker(traceDropLogInterval)
+			defer ticker.Stop()
+			for range ticker.C {
+				logTraceDroppedIfNeeded()
+			}
+		}()
+	})
+}
+
 // AsyncWriteTraceToRedis asynchronously writes trace record to Redis queue
 // Failure only logs error, does not affect main request flow
 func AsyncWriteTraceToRedis(
