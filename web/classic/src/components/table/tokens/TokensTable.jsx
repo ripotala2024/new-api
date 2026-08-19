@@ -52,6 +52,7 @@ const TokensTable = (tokensData) => {
     groupRatios,
     view,
     t,
+    onOpenAvailableGroups,
   } = tokensData;
 
   const showOwner = view === 'all';
@@ -72,6 +73,7 @@ const TokensTable = (tokensData) => {
       setShowEdit,
       refresh,
       groupRatios,
+      onOpenAvailableGroups,
       showOwner,
     });
   }, [
@@ -88,6 +90,7 @@ const TokensTable = (tokensData) => {
     setShowEdit,
     refresh,
     groupRatios,
+    onOpenAvailableGroups,
     showOwner,
   ]);
 

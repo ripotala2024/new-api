@@ -327,6 +327,11 @@ func migrateDB() error {
 			return err
 		}
 	}
+	// 补齐令牌 groups 首位，建立 group == groups[0] 不变式
+	// 必须在 AutoMigrate 之后：groups 列可能是本次迁移才建的
+	if err := migrateTokenGroupsFirstGroup(); err != nil {
+		return err
+	}
 	// 首发 SQL 模板预置（OnConflict DoNothing，不覆盖手改）
 	if err := SeedSqlTemplates(); err != nil {
 		common.SysLog("sql_template seed failed: " + err.Error())
@@ -647,6 +652,63 @@ func migrateTokenModelLimitsToText() error {
 			return fmt.Errorf("failed to migrate %s.%s to text: %w", tableName, columnName, err)
 		}
 		common.SysLog(fmt.Sprintf("Successfully migrated %s.%s to text", tableName, columnName))
+	}
+	return nil
+}
+
+// migrateTokenGroupsFirstGroup 补齐令牌 groups 首位，建立 group == groups[0] 不变式。
+//
+// 存量数据的 groups 多为空串（从未启用多分组），归一化后变为 [group]，
+// 使全量令牌统一带上首位，为多分组路由提供一致的候选队列来源。
+//
+// 幂等：仅改写不满足不变式的行，重复运行无副作用。
+// 并发：调用方 migrateDB 前置了 IsMasterNode 判断，仅主节点执行，无需加锁。
+// 缓存：运行在 InitDB 阶段，此时 Redis 中尚无 token 缓存（按 key 懒加载），无需刷缓存。
+func migrateTokenGroupsFirstGroup() error {
+	if !DB.Migrator().HasTable(&Token{}) {
+		return nil
+	}
+	if !DB.Migrator().HasColumn(&Token{}, "groups") {
+		return nil
+	}
+
+	const batchSize = 500
+	lastId := 0
+	updated := 0
+	for {
+		var tokens []Token
+		// 按 id 游标分页：改写过程中 Offset 会因行序变化漏行
+		if err := DB.Where("id > ?", lastId).
+			Order("id asc").Limit(batchSize).Find(&tokens).Error; err != nil {
+			return fmt.Errorf("failed to scan tokens for groups migration: %w", err)
+		}
+		if len(tokens) == 0 {
+			break
+		}
+		for i := range tokens {
+			lastId = tokens[i].Id
+			originGroup, originGroups := tokens[i].Group, tokens[i].Groups
+			tokens[i].NormalizeGroups()
+			if tokens[i].Group == originGroup && tokens[i].Groups == originGroups {
+				continue
+			}
+			// 用 map 而非结构体：归一化可能产生空串（规则 4），结构体形式的 Updates 会跳过零值
+			if err := DB.Model(&Token{}).Where("id = ?", tokens[i].Id).
+				Updates(map[string]interface{}{
+					"group":  tokens[i].Group,
+					"groups": tokens[i].Groups,
+				}).Error; err != nil {
+				return fmt.Errorf("failed to normalize groups for token %d: %w", tokens[i].Id, err)
+			}
+			updated++
+		}
+		if len(tokens) < batchSize {
+			break
+		}
+	}
+
+	if updated > 0 {
+		common.SysLog(fmt.Sprintf("normalized token groups for %d rows", updated))
 	}
 	return nil
 }
