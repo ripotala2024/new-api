@@ -38,6 +38,8 @@ services:
       # 捕获上限，超出截断并标记；无上限时大请求体会放大主站内存占用
       - TRACE_REQUEST_MAX_BYTES=${TRACE_REQUEST_MAX_BYTES:-1048576}   # 1 MiB
       - TRACE_RESPONSE_MAX_BYTES=${TRACE_RESPONSE_MAX_BYTES:-1048576} # 1 MiB
+      # 队列键：主站写入侧与 uploader 消费侧必须一致，否则记录堆积无人消费
+      - TRACE_QUEUE_KEY=${TRACE_QUEUE_KEY:-trace:queue}
     depends_on:
       - redis
       - postgres

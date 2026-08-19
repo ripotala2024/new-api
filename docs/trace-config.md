@@ -9,6 +9,8 @@
 - **主站侧**：由 new-api 主服务读取，负责采集与写入 Redis 队列。
 - **Uploader 侧**：由 trace-uploader 读取，负责从队列消费、聚合并上传 OSS。
 
+唯一的例外是 `TRACE_QUEUE_KEY`，两侧都会读取，必须配置成相同值。
+
 ## 主站侧
 
 ### 全局开关
@@ -75,9 +77,11 @@
 
 现有部署配置中 `docker-compose.yml` 与 `deploy/k8s/trace-uploader.yaml` 都已设 512 MiB limit。
 
-### 队列键与实例标识
+### 队列键（两侧共读）与实例标识
 
-`TRACE_QUEUE_KEY`（默认 `trace:queue`）**必须与主站写入侧保持一致**，否则 uploader 消费不到任何记录——队列里持续堆积而上传侧完全空闲。`TRACE_SESSION_PREFIX` 默认 `trace:session:`。
+`TRACE_QUEUE_KEY`（默认 `trace:queue`）由**两侧共同读取**，是主站与 uploader 唯一的交汇点。两侧必须一致，只在一侧设置会让记录堆在写入侧的键上而无人消费，且查询侧看不到数据、日志也不报错。
+
+留空或只填空格会回落默认值，不会真的用空字符串作键——向 `""` 执行 RPUSH 是会成功的，那等于静默丢弃全部记录。
 
 `TRACE_INSTANCE_ID` 用于隔离 processing list 与存活心跳，留空则取容器 hostname。
 
