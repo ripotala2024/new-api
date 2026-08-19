@@ -2,7 +2,6 @@ package common
 
 import (
 	"os"
-	"strings"
 	"sync"
 )
 
@@ -78,11 +77,6 @@ type TraceConfig struct {
 	// TraceRedisWriteTimeoutMs bounds a single queue write so a stalled
 	// trace Redis cannot pin a worker indefinitely.
 	TraceRedisWriteTimeoutMs int
-	// QueueKey names the Redis list this process writes trace records to.
-	// The uploader reads TRACE_QUEUE_KEY for the same list, so a value set on
-	// only one side leaves the two pointed at different keys: records pile up
-	// on the write-side key with nothing consuming them.
-	QueueKey string
 }
 
 const (
@@ -91,9 +85,6 @@ const (
 	defaultTraceWorkerPoolSize      = 100
 	defaultTraceRedisPoolSize       = 10
 	defaultTraceRedisWriteTimeoutMs = 2000
-	// defaultTraceQueueKey must stay in sync with the uploader's own default
-	// for TRACE_QUEUE_KEY; the two sides only meet on this key.
-	defaultTraceQueueKey = "trace:queue"
 )
 
 var (
@@ -112,7 +103,6 @@ func GetTraceConfig() *TraceConfig {
 			TraceRedisConnString:     os.Getenv("TRACE_REDIS_CONN_STRING"),
 			TraceRedisPoolSize:       positiveEnvOrDefault("TRACE_REDIS_POOL_SIZE", defaultTraceRedisPoolSize),
 			TraceRedisWriteTimeoutMs: positiveEnvOrDefault("TRACE_REDIS_WRITE_TIMEOUT_MS", defaultTraceRedisWriteTimeoutMs),
-			QueueKey:                 nonEmptyEnvOrDefault("TRACE_QUEUE_KEY", defaultTraceQueueKey),
 		}
 	})
 	return traceConfig
@@ -130,16 +120,6 @@ func SetTraceConfigForTest(cfg TraceConfig) (restore func()) {
 	replacement := cfg
 	traceConfig = &replacement
 	return func() { traceConfig = previous }
-}
-
-// nonEmptyEnvOrDefault rejects a blank override. RPUSH to "" succeeds against a
-// key no consumer reads, so an empty value would silently discard every record
-// rather than fail loudly.
-func nonEmptyEnvOrDefault(env string, defaultValue string) string {
-	if value := strings.TrimSpace(os.Getenv(env)); value != "" {
-		return value
-	}
-	return defaultValue
 }
 
 // positiveEnvOrDefault rejects non-positive overrides. A cap of 0 would drop
