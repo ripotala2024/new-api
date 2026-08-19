@@ -59,6 +59,51 @@ Task 1-10 与 Task 12 已完成，Task 11（集成测试）按决策跳过，缺
 uploader 实际使用的是 `trace:queue`、`trace:processing:`、`trace:heartbeat:`、
 `trace:lock:` 四个常量。已移除，避免运维误以为可调整会话键前缀。
 
+## 代码评审发现并修复的问题
+
+实施完成后做了一轮代码评审，查出两个问题，均已修复（提交 `98c59f966`）。
+两者都需要驱动主循环或推进时间才能暴露，把函数单独拿出来测发现不了——
+与前述队列键 bug 同一成因。
+
+**串行上传阻塞心跳，活实例被误判为死亡**（严重）。高水位分支中
+`watermarkFlushTargets` 在无 stale 会话时返回 `GetAllSessions()`，数量无上限；
+`doUploadSessions` 串行遍历，每个上传 30s 超时。OSS 缓慢时单轮 `default`
+迭代最坏 N×30s，而 `heartbeatTTL` 仅 60s——三个慢会话就足以让心跳过期。
+
+心跳原先是 `select` 的一个 case。代码卡在 `doUploadSessions` 里就回不到
+`select`，ticker 到期只是让 channel ready，无人接收。`main.go` 原注释已识别
+「心跳过期会让活实例被 AdoptOrphans 误判」这一风险，并为此把心跳独立成
+自己的 ticker，但那个对策针对的是「间隔配得过长」，防不住同步阻塞。
+
+后果不止是重复上传：其他副本接管本实例的 processing list 时它仍在上传同一批
+记录，`errSessionLocked` 能挡住并发写坏同一对象，但 ack 归属已经错乱。
+这正是 Task 9 高水位要预防的 OOM 后重复消费，换了个触发路径又回来了。
+
+修法分两层。心跳移入独立 goroutine（`runHeartbeat`），不再依赖主循环调度，
+启动时先写一次——上一个实例的 key 可能已接近过期，等满一个间隔会留出
+误判窗口。这只是止血；根因是单轮 flush 无时长上限，主循环长期不回 `select`
+还会让 SIGTERM 响应变慢，因此给 `doUploadSessions` 加 15s 轮次预算
+（`uploadRoundBudget`），超出即中断本轮、下轮续传，未处理会话留在 aggregator
+与 processing list 中不丢数据。预算检查置于每次上传之前而非之后，且跳过
+`i == 0`：预算再小也必须尝试第一个会话，否则 OSS 一慢就永久停摆而非减速。
+
+`flushAllSessions` 有独立循环、不经 `doUploadSessions`，故关闭路径天然不受
+预算限制，仍会尽力传完全部会话，无需额外改动。
+
+**丢弃计数在限频窗口末尾滞留**（观测性）。`logTraceDroppedIfNeeded` 在窗口内
+提前 return，不调 `drainTraceDroppedCount`，计数留在全局变量里等下次一起报——
+这部分是对的。问题在于上报的唯一调用点位于「发生丢弃」的路径上，没有定时兜底：
+过载在窗口内结束、之后不再有丢弃，最后那批计数永不进日志。
+
+短促尖峰恰是过载最常见的形态，也最容易整批漏报，而该计数是代码注释自述的
+「唯一外部可见信号」——轨迹丢了没有别处能看出来。运维只见到 `dropped 1`，
+实际可能丢了 31 条。修法是新增后台上报器周期排空滞留计数，
+`sync.Once` 防止重复调用叠加 goroutine。
+
+**未采纳的一项**：`oss.New` 未设客户端级超时。查证 SDK v3.0.2 默认值后
+放弃改动——`ConnectTimeout` 30s、`ReadWriteTimeout` 60s 均有默认，
+不存在无限期阻塞，无需额外配置。
+
 ## 关键设计约束
 
 以下约束若被后续改动破坏，故障表现都不明显，改动前需确认：
@@ -75,6 +120,15 @@ pool size 为 0 会让 `ants.NewPool` 失败，等于静默禁用轨迹。
 
 worker pool 满时丢弃而非排队，是有意的取舍：轨迹是可丢的辅助数据，
 为保住它而拖慢真实请求不划算。因此轨迹在高负载下不保证不丢。
+
+`uploadRoundBudget`（15s）必须明显小于 `heartbeatInterval`（20s），使主循环每个
+心跳周期内能多次回到 `select`。心跳虽已独立于主循环，但 SIGTERM 与两个 ticker
+case 仍依赖主循环回到 `select`：预算调大到接近或超过上传总耗时，等于取消这道闸，
+关闭会显得卡死、周期上传检查也被推迟。
+
+不要把心跳挪回 `select` 的 case。它看起来更简洁，但主循环内的工作是同步的，
+任何一次长时间阻塞都会让心跳静默失效，进而触发 `AdoptOrphans` 误接管。
+ticker 按时触发不代表代码会执行它。
 
 ## 已知缺口
 
@@ -107,3 +161,18 @@ worker pool 满时丢弃而非排队，是有意的取舍：轨迹是可丢的�
 
 `docker compose config` 校验通过。K8s 清单经 YAML 解析核对，
 ConfigMap 9 个键与 env 引用完全对应，无悬空引用也无未使用键。
+
+评审修复的验证：轮次预算做了反向验证——把条件改为永假以模拟原先的无预算行为，
+测试耗时 0.25s（6 个会话 ×40ms 全部跑完）并失败；恢复后 0.08s 通过。
+时间相关测试连跑 5 次无偶发。
+
+`-race` 未能执行：本机无 gcc，`CGO_ENABLED=1` 下 cgo 构建失败。
+新增的两个 goroutine 改以人工审查确认并发安全——后台上报器仅访问
+`traceDroppedCount`（`atomic.AddInt64`/`SwapInt64`）与
+`traceDropLastLoggedUnixNano`（`atomic.Int64`），心跳 goroutine 仅读
+`Consumer` 的 `rdb` 与 `heartbeatKey` 两个不可变字段，go-redis 客户端自身
+并发安全。有 gcc 的环境值得补跑一次 `-race` 复核。
+
+`gofmt -l` 报告的 `common/constants.go`、`common/ssrf_protection.go`、
+`cmd/trace-uploader/consumer.go` 均为基线既有（后者缺文件末尾换行，
+已核对基线版本末字节为 `}`），本次未改动这三处格式。
