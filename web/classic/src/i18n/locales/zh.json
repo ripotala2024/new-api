@@ -2722,6 +2722,22 @@
     "错误时间分布": "错误时间分布",
     "时间跨度": "时间跨度",
     "请求 ID": "请求 ID",
-    "错误条数较多，仅显示最早的前 500 条": "错误条数较多，仅显示最早的前 500 条"
+    "错误条数较多，仅显示最早的前 500 条": "错误条数较多，仅显示最早的前 500 条",
+    "Available Groups": "可用分组",
+    "请设置可用分组": "请设置可用分组",
+    "Smart Routing": "智能路由",
+    "Smart routing off — requests will be routed by the manually selected groups below.": "智能路由已关闭 — 将按下方手动选择的分组路由请求。",
+    "Smart routing on — the system decides channel ordering automatically.": "智能路由已开启 — 由系统自动决定渠道排序。",
+    "Smart routing on — when a group's channels all fail, retry continues across the next matching groups in priority order.": "智能路由已开启 — 当某分组渠道全部失败时，按优先级顺序继续到下一个匹配分组重试。",
+    "Smart routing off — routes only within the highest-priority group that serves the model; returns error when that group is exhausted.": "智能路由已关闭 — 仅在优先级最高的匹配分组内路由；该分组渠道耗尽即返回错误。",
+    "Group priority selection": "分组优先级选择",
+    "Selected {{count}} groups": "已选择 {{count}} 个分组",
+    "Order = group priority; smart routing decides channel ordering; at least one group is required.": "选择顺序决定分组优先级；智能路由决定渠道排序；至少需要选择一个分组。",
+    "Select at least one group": "请至少选择一个分组",
+    "Current priority order": "当前优先级顺序",
+    "Drag to reorder": "拖拽调整顺序",
+    "Priority {{n}}": "优先级 {{n}}",
+    "Binding too many groups amplifies retry latency": "绑定过多分组会放大失败重试的延迟",
+    "Saved available groups": "可用分组已保存"
   }
 }

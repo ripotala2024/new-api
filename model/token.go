@@ -12,26 +12,28 @@ import (
 )
 
 type Token struct {
-	Id                 int            `json:"id"`
-	UserId             int            `json:"user_id" gorm:"index"`
-	Key                string         `json:"key" gorm:"type:varchar(128);uniqueIndex"`
-	Status             int            `json:"status" gorm:"default:1"`
-	Name               string         `json:"name" gorm:"index" `
-	CreatedTime        int64          `json:"created_time" gorm:"bigint"`
-	AccessedTime       int64          `json:"accessed_time" gorm:"bigint"`
-	ExpiredTime        int64          `json:"expired_time" gorm:"bigint;default:-1"` // -1 means never expired
-	RemainQuota        int            `json:"remain_quota" gorm:"default:0"`
-	UnlimitedQuota     bool           `json:"unlimited_quota"`
-	ModelLimitsEnabled bool           `json:"model_limits_enabled"`
-	ModelLimits        string         `json:"model_limits" gorm:"type:text"`
-	AllowIps           *string        `json:"allow_ips" gorm:"default:''"`
-	UsedQuota          int            `json:"used_quota" gorm:"default:0"` // used quota
-	Group              string         `json:"group" gorm:"default:''"`
-	CrossGroupRetry    bool           `json:"cross_group_retry"` // 跨分组重试，仅auto分组有效
-	DeptId             int            `json:"dept_id" gorm:"type:int;default:0;index"`
-	DeptName           string         `json:"dept_name" gorm:"-"`
-	Username           string         `json:"username" gorm:"-"`
-	Remark             string         `json:"remark" gorm:"type:varchar(200);default:''"`
+	Id                 int     `json:"id"`
+	UserId             int     `json:"user_id" gorm:"index"`
+	Key                string  `json:"key" gorm:"type:varchar(128);uniqueIndex"`
+	Status             int     `json:"status" gorm:"default:1"`
+	Name               string  `json:"name" gorm:"index" `
+	CreatedTime        int64   `json:"created_time" gorm:"bigint"`
+	AccessedTime       int64   `json:"accessed_time" gorm:"bigint"`
+	ExpiredTime        int64   `json:"expired_time" gorm:"bigint;default:-1"` // -1 means never expired
+	RemainQuota        int     `json:"remain_quota" gorm:"default:0"`
+	UnlimitedQuota     bool    `json:"unlimited_quota"`
+	ModelLimitsEnabled bool    `json:"model_limits_enabled"`
+	ModelLimits        string  `json:"model_limits" gorm:"type:text"`
+	AllowIps           *string `json:"allow_ips" gorm:"default:''"`
+	UsedQuota          int     `json:"used_quota" gorm:"default:0"` // used quota
+	Group              string  `json:"group" gorm:"default:''"`
+	CrossGroupRetry    bool    `json:"cross_group_retry"`       // 跨分组重试，仅auto分组有效
+	Groups             string  `json:"groups" gorm:"type:text"` // 有序可用分组 JSON 数组，顺序即路由优先级；不变式：非空时 groups[0] == Group（由 NormalizeGroups 保证）
+	SmartRouteEnabled  bool    `json:"smart_route_enabled"`     // 智能路由开关：控制多分组令牌的跨组行为。true=组内渠道耗尽后跨到下一个支持该模型的分组降级重试；false=锁定首个匹配分组，组内耗尽即返回错误
+	DeptId             int     `json:"dept_id" gorm:"type:int;default:0;index"`
+	DeptName           string  `json:"dept_name" gorm:"-"`
+	Username           string  `json:"username" gorm:"-"`
+	Remark             string  `json:"remark" gorm:"type:varchar(200);default:''"`
 	// 管理员令牌策略字段（仅 RoleAdminUser 及以上可写；零值即未启用）
 	RPMLimit            int            `json:"rpm_limit" gorm:"default:0"`
 	ChannelRouteEnabled bool           `json:"channel_route_enabled" gorm:"default:false"`
@@ -41,6 +43,64 @@ type Token struct {
 
 func (token *Token) Clean() {
 	token.Key = ""
+}
+
+// NormalizeGroups 建立不变式：Group 非空时 Groups[0] == Group。
+//
+// 规则（deduped = Groups 保序去重剔空后的结果）：
+//  1. Group 非空且不在 deduped 中 → 插入 deduped 首位
+//  2. deduped 非空 → Group = deduped[0]
+//  3. deduped 为空且 Group 非空 → deduped = [Group]
+//  4. 两者皆空 → 保持皆空（无分组，跟随用户默认分组）
+//
+// 副作用仅限内存字段（Group / Groups），是否持久化由调用方决定。幂等。
+func (token *Token) NormalizeGroups() {
+	groups := token.GetGroupsList()
+
+	// 保序去重并剔除空串，避免脏数据中的重复项干扰首位判断
+	deduped := make([]string, 0, len(groups)+1)
+	seen := make(map[string]bool, len(groups)+1)
+	for _, g := range groups {
+		if g == "" || seen[g] {
+			continue
+		}
+		seen[g] = true
+		deduped = append(deduped, g)
+	}
+
+	// 规则 1 与规则 3 合流：Group 未被吸纳时插入首位；deduped 为空时自然得到 [Group]
+	if token.Group != "" && !seen[token.Group] {
+		deduped = append([]string{token.Group}, deduped...)
+	}
+
+	// 规则 4
+	if len(deduped) == 0 {
+		token.Groups = ""
+		return
+	}
+
+	// 规则 2
+	token.Group = deduped[0]
+
+	encoded, err := common.Marshal(deduped)
+	if err != nil {
+		// 序列化失败时保留原 Groups，避免把已有配置写成空串
+		common.SysLog("failed to marshal token groups: " + err.Error())
+		return
+	}
+	token.Groups = string(encoded)
+}
+
+// GetGroupsList 解析 Groups JSON 数组；空或非法返回空切片。
+func (token *Token) GetGroupsList() []string {
+	result := make([]string, 0)
+	if token.Groups == "" {
+		return result
+	}
+	if err := common.Unmarshal([]byte(token.Groups), &result); err != nil {
+		return make([]string, 0)
+	}
+	return result
 }
 
 func MaskTokenKey(key string) string {
@@ -310,8 +370,8 @@ func (token *Token) Update() (err error) {
 		}
 	}()
 	err = DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
-		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "dept_id", "remark",
-		"rpm_limit", "channel_route_enabled", "channel_route_id").Updates(token).Error
+		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "groups", "dept_id", "remark",
+		"rpm_limit", "channel_route_enabled", "channel_route_id", "smart_route_enabled").Updates(token).Error
 	return err
 }
 
