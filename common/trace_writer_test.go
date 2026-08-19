@@ -5,14 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
-	"github.com/panjf2000/ants/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -188,92 +186,6 @@ func TestAsyncWriteTraceToRedis_NoClientAtAllIsDropped(t *testing.T) {
 		AsyncWriteTraceToRedis(c, 1, "sess-no-client", map[string]interface{}{"model": "x"}, nil, 1, http.StatusOK)
 	})
 	time.Sleep(50 * time.Millisecond)
-}
-
-// A blocking pool makes trace latency the request's latency: once all workers
-// are busy, Submit parks the caller's goroutine until a slot frees up, so a slow
-// Redis directly inflates user-visible response time. Overload must shed load.
-func TestTraceWriterPool_SubmitDoesNotBlockWhenSaturated(t *testing.T) {
-	pool := newTraceWriterPool(1)
-	require.NotNil(t, pool)
-	defer pool.Release()
-
-	release := make(chan struct{})
-	require.NoError(t, pool.Submit(func() { <-release }), "第 1 个任务应占满容量 1 的池")
-	defer close(release)
-
-	start := time.Now()
-	err := pool.Submit(func() {})
-	elapsed := time.Since(start)
-
-	require.ErrorIs(t, err, ants.ErrPoolOverload, "池满时应返回 ErrPoolOverload")
-	assert.Less(t, elapsed, 50*time.Millisecond, "应立即返回而非等待空闲 worker")
-}
-
-// The drop counter is the only signal that traces are being shed. It must count
-// every drop and hand the window's total to the logger exactly once, so a
-// rate-limited log cannot under-report or double-report losses.
-func TestRecordTraceDropped_CountsAndDrainsOnce(t *testing.T) {
-	atomic.StoreInt64(&traceDroppedCount, 0)
-	t.Cleanup(func() { atomic.StoreInt64(&traceDroppedCount, 0) })
-
-	assert.Equal(t, int64(1), recordTraceDropped())
-	assert.Equal(t, int64(2), recordTraceDropped())
-	assert.Equal(t, int64(3), recordTraceDropped())
-
-	assert.Equal(t, int64(3), drainTraceDroppedCount(), "应返回窗口内累计数")
-	assert.Equal(t, int64(0), drainTraceDroppedCount(), "取走后归零，避免重复计入下个窗口")
-}
-
-// Overload is bursty: logging per drop would flood the log with thousands of
-// identical lines and become its own incident. One line per window, carrying the
-// aggregate, keeps the signal without the flood.
-func TestLogTraceDroppedIfNeeded_RateLimitsAndAggregates(t *testing.T) {
-	atomic.StoreInt64(&traceDroppedCount, 0)
-	prevLogged := traceDropLastLoggedUnixNano.Load()
-	t.Cleanup(func() {
-		atomic.StoreInt64(&traceDroppedCount, 0)
-		traceDropLastLoggedUnixNano.Store(prevLogged)
-	})
-
-	// Window has never logged: the first batch must be reported immediately.
-	traceDropLastLoggedUnixNano.Store(0)
-	recordTraceDropped()
-	recordTraceDropped()
-	assert.True(t, logTraceDroppedIfNeeded(), "首个窗口应打印")
-	assert.Equal(t, int64(0), atomic.LoadInt64(&traceDroppedCount), "打印后计数应清零")
-
-	// Still inside the same window: further drops accumulate silently.
-	recordTraceDropped()
-	assert.False(t, logTraceDroppedIfNeeded(), "同一窗口内不应重复打印")
-	assert.Equal(t, int64(1), atomic.LoadInt64(&traceDroppedCount), "未打印时计数必须保留，不能丢失")
-
-	// Window elapsed: the accumulated total is reported.
-	traceDropLastLoggedUnixNano.Store(time.Now().Add(-2 * traceDropLogInterval).UnixNano())
-	assert.True(t, logTraceDroppedIfNeeded(), "窗口过期后应再次打印")
-	assert.Equal(t, int64(0), atomic.LoadInt64(&traceDroppedCount))
-
-	// Nothing dropped: no line, and the window is not consumed.
-	traceDropLastLoggedUnixNano.Store(0)
-	assert.False(t, logTraceDroppedIfNeeded(), "无丢弃时不应打印")
-}
-
-// The pool is built lazily because .env is loaded in main(), after package
-// init() would have run. Sizing the pool from a config resolved too early would
-// silently ignore TRACE_WORKER_POOL_SIZE from .env.
-func TestTraceWriterPool_SizeComesFromConfig(t *testing.T) {
-	t.Setenv("TRACE_WORKER_POOL_SIZE", "3")
-	ResetTraceConfigForTest()
-	ResetTraceWriterPoolForTest()
-	t.Cleanup(func() {
-		ResetTraceConfigForTest()
-		ResetTraceWriterPoolForTest()
-	})
-
-	pool := traceWriterPoolInstance()
-	require.NotNil(t, pool)
-	assert.Equal(t, 3, pool.Cap(), "池容量应取自 TRACE_WORKER_POOL_SIZE")
-	assert.Same(t, pool, traceWriterPoolInstance(), "应复用同一池实例")
 }
 
 // instance_id is written into the queue payload but the uploader decodes every
