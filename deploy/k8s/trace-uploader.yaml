@@ -10,6 +10,17 @@ data:
   upload-interval: "3600"
   session-timeout: "1800"
   redis-conn-string: "redis://:123456@redis:6379/0"
+  # 有界聚合：空闲超时曾是唯一上传条件，持续活跃的会话永不超时，
+  # 内存无界增长直到 OOMKill；OOMKill 又会让 processing list 记录得不到确认，
+  # 新 Pod 启动后重复消费。三项均只接受正整数，填 0 会回落默认值。
+  session-max-records: "50"
+  session-max-bytes: "4194304"        # 4 MiB
+  # 全局高水位：达到即暂停消费、优先上传。必须显著小于容器 memory limit
+  # （下方 512Mi）才能起到保护作用，也必须显著大于 session-max-bytes，
+  # 否则单个会话就能长期顶住高水位。
+  aggregator-max-bytes: "201326592"   # 192 MiB
+  # 必须与主站写入侧一致，否则 uploader 消费不到任何记录
+  queue-key: "trace:queue"
 
 ---
 apiVersion: v1
@@ -87,12 +98,43 @@ spec:
             configMapKeyRef:
               name: trace-uploader-config
               key: session-timeout
+        - name: TRACE_SESSION_MAX_RECORDS
+          valueFrom:
+            configMapKeyRef:
+              name: trace-uploader-config
+              key: session-max-records
+        - name: TRACE_SESSION_MAX_BYTES
+          valueFrom:
+            configMapKeyRef:
+              name: trace-uploader-config
+              key: session-max-bytes
+        - name: TRACE_AGGREGATOR_MAX_BYTES
+          valueFrom:
+            configMapKeyRef:
+              name: trace-uploader-config
+              key: aggregator-max-bytes
+        - name: TRACE_QUEUE_KEY
+          valueFrom:
+            configMapKeyRef:
+              name: trace-uploader-config
+              key: queue-key
+        # Deployment 每次重启都会换 Pod 名，旧 processing list 会被其他副本
+        # 当作「死实例遗留」接管——这是设计好的行为，在途记录不会丢。
+        # 若希望 Pod 重启后仍认领自己的在途记录，需改用 StatefulSet 并
+        # 将 TRACE_INSTANCE_ID 设为稳定的序号名。
+        - name: TRACE_INSTANCE_ID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
         - name: TZ
           value: "Asia/Shanghai"
         resources:
           requests:
             memory: "128Mi"
             cpu: "100m"
+          # limit 必须显著高于 aggregator-max-bytes（192 MiB）：高水位控制的是
+          # 聚合缓冲，OSS 上传缓冲、Go runtime 与 GC 尚未回收的对象都在其之外。
+          # 调高 aggregator-max-bytes 时必须同步调高这里，否则先 OOMKill 再触发高水位。
           limits:
             memory: "512Mi"
             cpu: "500m"
