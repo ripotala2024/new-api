@@ -78,15 +78,12 @@ func main() {
 	uploadTicker := time.NewTicker(time.Duration(cfg.UploadIntervalSeconds) * time.Second)
 	defer uploadTicker.Stop()
 
-	// Refresh the liveness heartbeat from a dedicated goroutine.
-	//
-	// A ticker case in the main select cannot keep this promise: the loop's own
-	// work is synchronous, and doUploadSessions walks its targets serially at up
-	// to 30s each. A handful of slow OSS uploads therefore blocks the select for
-	// longer than heartbeatTTL, the key expires, and AdoptOrphans steals the
-	// in-flight records of an instance that is still running. A ticker firing on
-	// time does not help while nothing is reading its channel.
-	go runHeartbeat(ctx, consumer)
+	// Refresh the liveness heartbeat on its own schedule. Tying it to
+	// uploadTicker would let the key expire whenever the upload interval grows
+	// past heartbeatTTL (e.g. the recommended 300s), and AdoptOrphans would then
+	// see a live instance as dead and steal its in-flight records.
+	heartbeatTicker := time.NewTicker(heartbeatInterval)
+	defer heartbeatTicker.Stop()
 
 	// Batch consume configuration
 	const (
@@ -112,6 +109,9 @@ func main() {
 			flushAllSessions(ctx, consumer, aggregator, uploader)
 			fmt.Println("Shutdown complete")
 			return
+
+		case <-heartbeatTicker.C:
+			consumer.Heartbeat(ctx)
 
 		case <-uploadTicker.C:
 			fmt.Println("Running periodic upload check...")
@@ -180,33 +180,6 @@ func main() {
 
 			// Check if any sessions are ready for upload after adding new records
 			uploadReadySessions(ctx, consumer, aggregator, uploader, cfg.SessionTimeoutSeconds)
-		}
-	}
-}
-
-// uploadRoundBudget caps how long one flush round keeps the main loop away from
-// its select. Heartbeats no longer depend on the loop, but SIGTERM handling and
-// the ticker cases still do: an unbudgeted round makes shutdown appear hung and
-// delays the periodic upload check. It is deliberately shorter than
-// heartbeatInterval so the loop cycles several times per heartbeat.
-const uploadRoundBudget = 15 * time.Second
-
-// runHeartbeat refreshes the liveness key until ctx is cancelled.
-//
-// It writes once before the first tick: the previous instance's key may already
-// be near expiry when this one starts, and waiting a full interval leaves a
-// window where a live instance looks dead.
-func runHeartbeat(ctx context.Context, consumer *Consumer) {
-	ticker := time.NewTicker(heartbeatInterval)
-	defer ticker.Stop()
-
-	consumer.Heartbeat(ctx)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			consumer.Heartbeat(ctx)
 		}
 	}
 }
@@ -315,28 +288,7 @@ func uploadStaleSessions(ctx context.Context, consumer *Consumer, aggregator *Ag
 // doUploadSessions uploads the given sessions and acks only the uploaded
 // records from the processing list (not the entire list).
 func doUploadSessions(ctx context.Context, consumer *Consumer, aggregator *Aggregator, uploader *Uploader, sessionIDs []string) {
-	doUploadSessionsWithBudget(ctx, consumer, aggregator, uploader, sessionIDs, uploadRoundBudget)
-}
-
-// doUploadSessionsWithBudget stops starting new uploads once budget is spent.
-//
-// The target list is unbounded — watermarkFlushTargets falls back to every live
-// session — and each upload can take up to 30s, so an unbudgeted round keeps the
-// caller blocked for len(targets)*30s. Leftover sessions are not lost: they stay
-// in the aggregator and in Redis's processing list, and the next round picks them
-// up. A budget of 0 or less means unlimited, which shutdown relies on.
-func doUploadSessionsWithBudget(ctx context.Context, consumer *Consumer, aggregator *Aggregator, uploader *Uploader, sessionIDs []string, budget time.Duration) {
-	started := time.Now()
-	for i, sessionID := range sessionIDs {
-		// Checked before each upload rather than after, so the budget bounds
-		// what this round *starts*; a single upload still runs to its own 30s
-		// timeout. i > 0 guarantees forward progress: with a tiny budget the
-		// first session must still be attempted or nothing ever uploads.
-		if budget > 0 && i > 0 && time.Since(started) >= budget {
-			fmt.Printf("Upload round budget spent after %d/%d sessions, resuming next round\n", i, len(sessionIDs))
-			return
-		}
-
+	for _, sessionID := range sessionIDs {
 		records := aggregator.Get(sessionID)
 		if len(records) == 0 {
 			aggregator.Remove(sessionID)
@@ -413,3 +365,4 @@ func flushAllSessions(ctx context.Context, consumer *Consumer, aggregator *Aggre
 		}
 	}
 }
+

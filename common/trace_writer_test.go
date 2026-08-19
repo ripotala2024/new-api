@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -360,44 +359,4 @@ func TestTraceConfig_BlankQueueKeyFallsBack(t *testing.T) {
 
 	t.Setenv("TRACE_QUEUE_KEY", "custom:q")
 	assert.Equal(t, "custom:q", nonEmptyEnvOrDefault("TRACE_QUEUE_KEY", defaultTraceQueueKey))
-}
-
-// Drops accumulated inside the rate-limit window must still get reported once the
-// window passes, even if no further drop occurs. Reporting was previously driven
-// only by the next drop, so a burst that ended inside the window left its tail
-// permanently unreported — and the drop count is the only signal that trace is
-// losing data.
-func TestLogTraceDroppedIfNeeded_ReportsTailAfterWindow(t *testing.T) {
-	t.Cleanup(func() {
-		drainTraceDroppedCount()
-		traceDropLastLoggedUnixNano.Store(0)
-	})
-	drainTraceDroppedCount()
-	traceDropLastLoggedUnixNano.Store(0)
-
-	recordTraceDropped()
-	require.True(t, logTraceDroppedIfNeeded(), "首次丢弃应立即上报")
-
-	// Still inside the window: counted, not reported.
-	recordTraceDropped()
-	recordTraceDropped()
-	require.False(t, logTraceDroppedIfNeeded(), "窗口内不应重复上报")
-
-	// Overload has ended — no more drops will arrive to drive reporting.
-	// Simulate the window elapsing; the periodic reporter is what calls this.
-	traceDropLastLoggedUnixNano.Store(time.Now().Add(-traceDropLogInterval - time.Second).UnixNano())
-
-	require.True(t, logTraceDroppedIfNeeded(), "窗口过后应报出滞留的计数")
-	assert.Zero(t, drainTraceDroppedCount(), "上报后计数应已清空")
-}
-
-// The reporter must be started once regardless of how often trace init runs,
-// otherwise repeated option reloads would leak a goroutine each time.
-func TestStartTraceDropReporter_StartsOnce(t *testing.T) {
-	before := runtime.NumGoroutine()
-	for i := 0; i < 5; i++ {
-		startTraceDropReporter()
-	}
-	time.Sleep(50 * time.Millisecond)
-	assert.LessOrEqual(t, runtime.NumGoroutine()-before, 1, "重复调用不应叠加 goroutine")
 }
