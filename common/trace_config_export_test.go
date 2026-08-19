@@ -9,3 +9,13 @@ func ResetTraceConfigForTest() {
 	traceConfig = nil
 	traceConfigOnce = sync.Once{}
 }
+
+// ResetTraceWriterPoolForTest releases the lazily built worker pool so a test can
+// observe a pool sized from a different config.
+func ResetTraceWriterPoolForTest() {
+	if traceWriterPool != nil {
+		traceWriterPool.Release()
+	}
+	traceWriterPool = nil
+	traceWriterPoolOnce = sync.Once{}
+}
