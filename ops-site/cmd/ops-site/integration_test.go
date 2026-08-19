@@ -20,6 +20,9 @@ var statefulFeatures = []struct {
 	{"benchmark", "bench_runs"},
 	{"datasource", "ds_operate_stations"},
 	{"authz", "ops_role"},
+	{"userbalance", "ub_watch"},
+	{"errmon", "error_event"},
+	{"logsync", "logsync_rule"},
 }
 
 // TestFeatureMigrations_CoversAllStatefulNS 校验每个有状态 NS 都登记了非空 DDL。

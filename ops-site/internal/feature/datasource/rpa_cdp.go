@@ -343,7 +343,12 @@ func cdpEvaluate(ctx context.Context, wsURL, expression string) (string, error) 
 					Value json.RawMessage `json:"value"`
 				} `json:"result"`
 				ExceptionDetails *struct {
-					Text string `json:"text"`
+					Text       string `json:"text"`
+					Exception  *struct {
+						Description string `json:"description"`
+					} `json:"exception"`
+					LineNumber   int `json:"lineNumber"`
+					ColumnNumber int `json:"columnNumber"`
 				} `json:"exceptionDetails"`
 			} `json:"result"`
 		}
@@ -354,7 +359,15 @@ func cdpEvaluate(ctx context.Context, wsURL, expression string) (string, error) 
 			continue
 		}
 		if msg.Result.ExceptionDetails != nil {
-			return "", fmt.Errorf("页面执行异常: %s", msg.Result.ExceptionDetails.Text)
+			ed := msg.Result.ExceptionDetails
+			errMsg := ed.Text
+			if ed.Exception != nil && ed.Exception.Description != "" {
+				errMsg = ed.Exception.Description
+			}
+			if ed.LineNumber > 0 || ed.ColumnNumber > 0 {
+				errMsg = fmt.Sprintf("%s (line %d, col %d)", errMsg, ed.LineNumber, ed.ColumnNumber)
+			}
+			return "", fmt.Errorf("页面执行异常: %s", errMsg)
 		}
 		// value 是被抽取 JS return 的字符串（本身是 JSON），去掉外层 JSON 字符串引号。
 		var s string
@@ -364,6 +377,19 @@ func cdpEvaluate(ctx context.Context, wsURL, expression string) (string, error) 
 		}
 		return s, nil
 	}
+}
+
+// isDefinitiveExtract 判定一次抽取结果是否已确定、无需再重试：
+//   - 登录态失效（no-token / auth-expired）：确定性失败，立即返回让上层报"需重登"。
+//   - 成功命中：一般直接接受；但 DOM 型 SPA（如 kimi）reload 后骨架期会短暂把余额渲染成
+//     "￥ 0" 占位，此时 ok:true 但 value==0 并非真实余额，视为未确定，继续重试等真实值。
+//     重试用尽仍为 0 由上层接受（真实 0 余额值得后续告警，多等几轮无妨）。
+//   - no-balance（余额元素未渲染）：未确定，继续重试。
+func isDefinitiveExtract(res rpaExtractResult, isDOM bool) bool {
+	if res.Err == "no-token" || res.Err == "auth-expired" {
+		return true
+	}
+	return res.OK && !(isDOM && res.Value == 0)
 }
 
 // extractWithRetry 执行抽取 JS 并解析结果。isDOM=true（DOM 型 SPA 站点）时带重试：
@@ -399,9 +425,8 @@ func extractWithRetry(ctx context.Context, wsURL, expr string, isDOM bool) (rpaE
 			continue
 		}
 		lastRes, lastErr = res, nil
-		// 成功命中，或确定性失败（登录态失效），无需再等——立即返回。
-		// 仅 no-balance（余额元素未渲染）值得重试。
-		if res.OK || res.Err == "no-token" || res.Err == "auth-expired" {
+		// 拿到确定性结果即返回，否则（no-balance / DOM 型可疑 0）落入下一轮重试。
+		if isDefinitiveExtract(res, isDOM) {
 			return res, nil
 		}
 	}

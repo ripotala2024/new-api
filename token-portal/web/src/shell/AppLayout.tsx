@@ -1,0 +1,152 @@
+import {
+  AppstoreOutlined,
+  KeyOutlined,
+  LogoutOutlined,
+} from '@ant-design/icons';
+import { Button, Layout, Menu, Space, Typography, theme } from 'antd';
+import type { MenuProps } from 'antd';
+import { useEffect, useMemo, useState } from 'react';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import Logo from '../components/Logo';
+import { fetchServices } from '../lib/api';
+import { BRAND } from '../lib/brand';
+import { useRequiredSession } from '../lib/session-context';
+import type { ServiceItem } from '../lib/types';
+
+const { Header, Sider, Content } = Layout;
+const { Text } = Typography;
+
+const SIDER_WIDTH = 200;
+
+export default function AppLayout() {
+  const { session, logout } = useRequiredSession();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { token: themeToken } = theme.useToken();
+  const [services, setServices] = useState<ServiceItem[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchServices()
+      .then((items) => {
+        if (!cancelled) setServices(items);
+      })
+      .catch(() => {
+        // 菜单扩展失败不阻断内置「令牌查询」
+        if (!cancelled) setServices([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const selectedKey = useMemo(() => {
+    if (location.pathname.startsWith('/app/services/')) {
+      const id = location.pathname.slice('/app/services/'.length).split('/')[0];
+      return id ? `svc:${id}` : 'token';
+    }
+    return 'token';
+  }, [location.pathname]);
+
+  const menuItems = useMemo(() => {
+    const items: MenuProps['items'] = [
+      {
+        type: 'group',
+        label: '内置服务',
+        children: [
+          {
+            key: 'token',
+            icon: <KeyOutlined />,
+            label: '令牌查询',
+          },
+        ],
+      },
+    ];
+    // 无扩展服务时隐藏整组，避免空分组占位
+    if (services.length > 0) {
+      items.push({
+        type: 'group',
+        label: '扩展服务',
+        children: services.map((s) => ({
+          key: `svc:${s.id}`,
+          icon: <AppstoreOutlined />,
+          label: s.title,
+        })),
+      });
+    }
+    return items;
+  }, [services]);
+
+  return (
+    <Layout style={{ minHeight: '100vh' }}>
+      <Header
+        style={{
+          height: 56,
+          lineHeight: 'normal',
+          padding: '0 20px',
+          background: '#fff',
+          borderBottom: `1px solid ${themeToken.colorBorderSecondary}`,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 16,
+          position: 'sticky',
+          top: 0,
+          zIndex: 20,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          <Logo size={26} />
+          <span style={{ fontSize: 15, fontWeight: 600, whiteSpace: 'nowrap' }}>
+            {BRAND.short}
+          </span>
+          <span style={{ color: '#d9d9d9' }}>/</span>
+          <span style={{ fontSize: 14, color: '#595959', whiteSpace: 'nowrap' }}>
+            {BRAND.product}
+          </span>
+        </div>
+        <Space size={12} wrap>
+          <Text type="secondary" style={{ fontSize: 13 }} ellipsis>
+            {session.stationName}
+            {session.tokenName ? ` · ${session.tokenName}` : ''}
+          </Text>
+          <Button size="small" icon={<LogoutOutlined />} onClick={logout}>
+            退出
+          </Button>
+        </Space>
+      </Header>
+
+      <Layout>
+        <Sider
+          width={SIDER_WIDTH}
+          breakpoint="md"
+          collapsedWidth={0}
+          style={{
+            background: '#fff',
+            borderRight: `1px solid ${themeToken.colorBorderSecondary}`,
+          }}
+        >
+          <Menu
+            mode="inline"
+            selectedKeys={[selectedKey]}
+            items={menuItems}
+            style={{ height: '100%', borderInlineEnd: 0, paddingTop: 8 }}
+            onClick={({ key }) => {
+              if (key === 'token') {
+                navigate('/app/token');
+                return;
+              }
+              if (key.startsWith('svc:')) {
+                navigate(`/app/services/${key.slice(4)}`);
+              }
+            }}
+          />
+        </Sider>
+
+        <Content style={{ background: '#f5f7fb', minHeight: 0 }}>
+          <Outlet />
+        </Content>
+      </Layout>
+    </Layout>
+  );
+}

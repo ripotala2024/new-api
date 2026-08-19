@@ -2,6 +2,146 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
+## [0.1.43] — 2026-08-08
+
+### Added
+- **`sub2api` 站点类型改走官方接口查余额**（`balance_job.go` 的 `QueryBalanceSub2API`）：`GET {BaseURL}/v1/usage`，鉴权 `Authorization: Bearer {SK}`。此前 sub2api 站点只能当 `rpa` 类型用 CDP 抓页面，现在不再依赖浏览器。
+  - **SK 用站点的网关 API Key（`sk-xxx`）而非面板 JWT**：sub2api 两套凭据不通用，面板 JWT 调 `/v1/usage` 返回 401 `INVALID_TOKEN`。
+  - 余额取 `balance`，缺失时回退 `remaining`（订阅模式只有后者）。余额单位为美元原值，不换算。
+  - **用 `*float64` 而非零值判断区分「字段缺失」与「余额为 0」**：余额恰为 0 是合法业务态（额度用完），不能当缺失回退到另一个字段。负余额（欠费）照常入库，只做对称限幅（10 亿美元）。
+  - `isValid=false` 表示 Key 已失效，此时余额不可信，记失败历史。
+  - **消耗字段（今日/近7天/本月/累计）一律留 `nil`，由余额差值推算**：响应里的 `usage.*` 是「本 API Key」维度（上游 `GatewayHandler.Usage` 按 `apiKey.ID` 过滤），只有 `balance` 是账户级。实测 onebool 账户级累计消耗 3466.99，而新建 key 的 `usage.total.actual_cost` 仅 0.06，直接填入会让累计消耗曲线断崖归零。
+  - **`/v1/usage` 实测忽略查询参数**：上游 handler 源码支持 `days` / `start_date` / `end_date`，但 onebool 实例对 5 组不同参数返回字节级相同响应，`daily_usage` 恒为 `[]`。接新站点时勿依赖日粒度数据。
+
+### Changed
+- **OneBool 站点从 `rpa` 迁到 `sub2api`**：`site_type` 改 `sub2api`、`base_url` 由 `https://onebool.com/dashboard` 改为站点根 `https://onebool.com`（需拼 `/v1/usage`）、SK 由 RPA 适配器名 `onebool` 换成网关 API Key。已实测余额 `411.18284165 USD`，与迁移前最后一个 RPA 成功采集点 `411.182842` 连续。
+  - 迁移动因：该站 RPA 链路近 7 天 883 个采集点仅成功 181 个（成功率 20.5%），且连续采集点数值逐位相同，疑似读到页面缓存而非实时值。
+  - 代价：失去页面直抓的近 7 天 / 本月精确值（241.83），换取余额采集不再依赖浏览器与前端 `localStorage` token。历史消耗数据保留不变，迁移后新数据点转为推算值。
+  - `rpa_adapter.go` 的 `onebool` 适配器保留未删，便于回退。
+
+### Docs
+- 新增 `docs/sub2api-balance-integration.md`：接入配置、SK 选择、接口契约、消耗口径差异与 RPA 迁移步骤。
+- `docs/balance-monitoring.md` 校正站点类型清单（原写 `new-api / sub2api / custom`，实际为 `new-api / sub2api / rpa / kimi`），并按类型挂各自取数方式与货币口径索引。
+
+## [0.1.42] — 2026-08-08
+
+### Fixed
+- **Neko 余额抓取修复**：站点 axios 拦截器强制 `X-Timestamp` / `X-Nonce` / `X-Sign` 签名头后，旧适配器只带 cookie 时接口仍 200 但 body 是 `{success:false,message:"未登录"}`，落到 `no-balance`。新抽取 JS 按前端协议补签：`SHA256(ts+nonce+"/usage/summary"+"nekoneko").hex[:16]`，`success:false` 映射 `auth-expired`。已连真实容器实测：`balance=3991.019563`、`month=853.76475`。
+
+## [0.1.41] — 2026-08-08
+
+### Added
+- **新增 UniAIX RPA 适配器**（`rpa_adapter.go` 的 `uniaix`）：UniAIX 已从 `www.uniaix.com` 迁到 `www.uniaix.ai`，前端换成 Vue3 自研站，不再是 new-api，原有采集方式失效。新适配器走两个 console 接口，余额与今日/近 7 天/本月/累计四个窗口齐全。
+  - 余额 `GET /api/console/wallet`，消耗 `GET /api/console/call-logs/statistics?start_time&end_time`（不传参即累计），鉴权 `Authorization: Bearer localStorage.token`。
+  - **消耗优先取 `total_cost_original`**（放大 1e9 的整数原值），仅在其缺失时退到两位小数的 `total_cost`，避免精度丢失。
+  - **双币种择一**：`wallet` 同时返回 `rmb_balance` 与 `usd_balance`，而 `rpa_currency` 是单值，故抽取 JS 自行选主用币种（余额非零优先，皆零则看累计消耗非零者，默认 usd），选中结果写入 `raw` 便于与配置比对。
+  - **日界显式按 UTC+8 计算**：RPA 容器时区为 `Etc/UTC`，若用浏览器本地时区，「今日」会错开 8 小时。
+  - 站点配置：`site_type=rpa`、`sk=uniaix`、`rpa_currency=USD`、`base_url=https://www.uniaix.ai/console/dashboard`。已连真实容器实测，四窗数值与页面一致。
+
+## [0.1.40] — 2026-08-07
+
+### Added
+- **渠道余额监控行内单站刷新**：监控列表每行「配置」前增加「刷新」，复用 `test-connection` 实时查余额，成功后回写当前余额 / 状态 / 最近检查，无需扫全表。
+
+## [Unreleased] — 修复报错监控页面整体失效
+
+### Fixed
+- **`errmon/ui/app.js` 语法错误导致页面所有脚本静默失效**：上一版移除手动回溯时删掉了函数体却漏删收尾的 `}`，留下孤立括号，整个文件解析失败。表现是站点筛选下拉只有「全部」、事件列表与统计区均不加载，但浏览器控制台外无任何提示。
+  - **新增括号配平守卫测试** `TestUIScriptsHaveBalancedBraces`：遍历内嵌的 `app.js`/`detail.js`，剔除字符串、模板串与注释后校验大括号配平，报出具体行号。已反向验证——注入孤立 `}` 后测试确实失败并指向第 286 行（即本次真实故障行）。
+  - 原有静态资源测试只断言文件内容含某些字符串、不解析 JS，故这类破损能在 Go 侧测试全绿的情况下溜过去。
+
+## [Unreleased] — 用户额度监控：排除禁用令牌，默认聚焦待处置对象
+
+### Changed
+- **已禁用令牌（`status=2`）不再参与采集**（`collect.go` 的 `fetchAllTokens`）：令牌被禁用后调用已被拒绝，余额高低与临期都不再是需要处置的事，留在列表里只会淹没真正要看的对象。在采集层过滤，使列表、汇总计数与告警三处口径一致。
+  - **仅令牌如此，用户不做同等处理**：被禁用的用户仍可能欠费需要跟进。
+  - **已过期（3）/已耗尽（4）令牌仍保留**：前者要提醒运维延期，后者正是余额告警的对象。
+  - 名单里的令牌被禁用后，`pollStation` 走「未参与采集」分支只记一条 warn，不告警、不 panic（原日志文案「名单对象在主站不存在」已不准确，改为「已删除或令牌已禁用」）。
+- **列表页新增「状态」筛选，默认「启用」**：复用既有的服务端 `status` 过滤参数（`handler.go` 的 `filterItems`，本次未改动后端）。选「全部」时不发 `status=` 空参数，避免无意义的查询噪音。
+- **「类型」筛选默认值由「用户 + 令牌」改为「仅用户」**：令牌数量远多于用户，混在一起看不清谁欠费；要看令牌显式切换。
+
+## [Unreleased] — 报错监控与事件归集（errmon）
+
+### Added
+- **新增「报错监控」功能页**（`/f/errmon/`，导航「监控」组，本地库 `data/errmon.db`）：定时拉业务站报错日志本地化，按合并键归集为「报错事件」供客服处置。设计文档见 `docs/superpowers/specs/2026-08-04-errmon-event-aggregation-design.md`。
+  - **只落业务站报错**（站点注册表中 `IsMain == false` 的站点）：业务站报错代表客户已感知失败，是需要处置的信号；主站/上游的中间态报错（渠道 A 失败降级 B 成功，客户无感）不入库，避免噪音工单。
+  - **拉取任务 `errmon.poll`** 走 `Feature.Jobs()`，默认 60s 一轮（`OPS_ERRMON_POLL_SEC` 可调），只拉 `type=5`。单站失败只记 log 并继续其他站，不中断调度。窗口右边界回退 10s 留上游落库缓冲；左边界取该站已入库最大 `created_at` 作游标且**不加 1 秒偏移**（同秒重复由 `(station_id, src_log_id)` 唯一索引兜住，加偏移会漏同秒日志）；单轮回溯上限 1 小时，防停机后一轮拉爆上游。
+  - **事件合并键分两档**：`status_code >= 500` 走公共故障档 `public|{station}|{channel_id}|{model}|{status}`（**故意剔除用户维度**，使一个渠道故障下所有受影响用户落进同一事件，「影响 N 个用户」才有非 1 的值）；其余走用户侧档 `user|{station}|{username}|{token_id}|{status}`（Token 失效/余额不足/风控天然只影响一人，聚合无价值）。`status_code` 缺失按用户档处理，不误并入公共故障。
+  - **一期错误特征只用 `status_code`**：上游 `LogRow` 无 `error_code`/`error_type` 字段，`content` 原文完整存 `error_log.content` 供二期归一化。代价是同状态码下不同成因会合并，可接受（处置动作通常相同）。
+  - **事件三态（未处理/已处理/不需要处理），只有未处理接收新日志**：靠部分唯一索引 `uq_event_open ON error_event(merge_key) WHERE status='unhandled'` 从数据层保证，不在应用层加锁。事件处置后自动脱离索引，同类问题再发生即新建独立事件，不带入历史处理结论。「改回未处理」遇同键已有未处理事件时返回 409 提示先处置那一个，避免两个并行未处理事件抢同一批日志；改回不迁回已进入其他事件的日志。
+  - **去重统计实时聚合不落列**：影响用户/令牌/IP/调用数查询时 `COUNT(DISTINCT ...)`，因为去重计数无法简单增量维护（同一用户报错 10 次不能加 10）。空 `ip`/`token_id` 不计入，不把「无数据」算成受影响对象。`log_count` 可直接累加故落列。
+  - **跨站链路复用日志归集能力**：不新建接口，前端拿日志的 `station_id` + `request_id` + `src_log_id` 调 `/f/logaggr/api/trace`，主站数据实时查、不落库；查不到显示占位提示而非报错。
+  - **站点筛选只列业务站**（`GET /f/errmon/api/stations`）：不复用外壳的 `/api/stations`（返回全部站点且不含 `is_main`），因为报错只从业务站采集，把主站列进筛选器会得到永远为空的结果。
+  - **不提供手动回溯**：开发期曾有 `POST /api/backfill?days=N`，上线前按需求方要求移除 —— 线上只需「从现在开始监控」，补历史会把早已过去、无人处置的报错灌成一堆未处理事件并触发钉钉告警。代价是停机超过 1 小时期间的报错永久丢失，有意接受（历史查询走日志归集）。
+  - 拉取走 `up.LogList(Type=5)` 而非 `ErrorLogList` —— 后者只解析 8 个字段，丢掉了合并键与链路追溯必需的 `TokenID`/`TokenName`/`IP`/`RequestID`/`UpstreamRequestID`。
+  - **监测到未处理事件时推钉钉告警**（本地表 `alert_state`）：每轮拉取结束后扫未处理事件，经收敛门控后推送。文案含数据站名、公共故障/用户侧档位、令牌、模型、渠道、报错内容（状态码 + 原文，超 120 字截断）与「快速处理」直达详情页的链接。
+    - **收敛节奏与 `userbalance` 完全一致**（首报立即 → 第 2 报距上次 ≥5min → 第 3 报 ≥30min → 静默），门槛常量同值：两处推同一个钉钉群，节奏不统一会让接收方无法形成稳定预期。
+    - **处置后不再发**：扫描范围限定 `status='unhandled'`，由过滤条件本身保证；同时「处置」与「改回未处理」都在同事务内删掉该事件的 `alert_state`，避免残留的已发满 3 报静默态让事件改回后不再告警。
+    - **告警链接需配 `OPS_SITE_BASE_URL`**（ops-site 自身的站外访问基址）。未配置时告警照发，链接退化为相对路径（钉钉里不可点，仅作页面提示）。
+    - **推送失败不影响采集**：只记 warn 日志，不回滚本轮入库与归集（对齐 `userbalance`：网络抖动不该挂掉采集）。未配 `OPS_DINGTALK_WEBHOOK` 时 sender 为 `notify.Noop`，门控照走但不实际发送。
+    - 单轮扫描上限 200 个未处理事件，防事件长期积压时一轮做上千次查询与推送。
+
+### Changed
+- **`station.Registry` 新增 `BusinessStations()`**：返回未标记为主站的站点子集（`MainStations()` 的补集），保持注册序。纯读方法，不改变任何既有行为；报错监控据此确定拉取范围。
+- **`alert` 包新增 `ErrorEventMarkdown`**：报错事件告警模板，与既有余额/临期/降级模板同风格（末尾渲染收敛次序）。既有模板与文案未改动。
+
+## [Unreleased] — RPA 余额采集失败重试
+
+### Changed
+- **RPA 类型渠道余额采集失败时自动重试最多 3 次**（`pollTarget` → 新增 `queryBalanceWithRetry`）：网络抖动导致的瞬时失败先重试（首次 + 最多 2 次，间隔 500ms），三次仍失败才写 `ok=false` history 并走既有钉钉告警 + 收敛逻辑。解决 RPA 站点余额刷新"报错频繁但易自愈"的体验问题，减少无谓告警。
+  - **仅作用于 RPA 类型**（`SiteType == "rpa"`）：HTTP API 类型站点保持首次失败即返回的原逻辑，不重试。
+  - **重试对上层完全透明**：`pollTarget` 的成功/失败语义、history 写入、告警分流（验证码 / 鉴权失效 / 通用失败）均不变；auth-expired、验证码等错误在重试耗尽后仍按原类型触发对应保护告警。
+  - **ctx 取消即中止**：重试等待期间响应 `ctx.Done()`，不阻塞外壳 job 调度。
+  - 每次重试记 warn 日志（含 attempt/max/err），重试后成功记 info 日志，便于排障区分"一次成功"与"重试后自愈"。
+
+## [Unreleased] — 渠道别名与余额监控页脱敏
+
+### Added
+- **上游站点新增「渠道别名」参数**（`ds_upstream_targets.alias`，增量 ADD COLUMN，默认空串）：设了别名后，「余额监控」页（`/f/datasource/monitor`）的列表、展开面板、监控配置弹窗标题、趋势接口一律只显示别名，钉钉告警文案（余额跌破/采集失败/验证码/鉴权失效）同样用别名，避免把真实供应商身份暴露给非登记场景。未设别名时全部回退真实站点名，存量库升级后行为不变。
+  - **别名的写语义用指针区分三态**（`*string`）：请求体缺省该字段 → 保留原别名（列表页只切启用开关等局部更新走此路径，不会误清）；显式空串 → 清除别名；非空 → 覆盖。store 层用 `alias=COALESCE(?, alias)` 表达，nil 绑定 SQL NULL 即保留。
+  - **「上游站点」登记页仍显示真实站点名**，名称下方加蓝色「别名：xxx」副标，编辑弹窗新增别名输入框（留空即清除）。登记与展示两套口径分离：运维在登记页核对真身，监控页只看代号。
+  - **导出 xlsx 新增独立「渠道别名」列**（在「站点名称」之后），真实站点名仍在首列，可直接回导。
+  - **导入按「表头是否有该列」决定别名是否参与更新**：老模板（无此列）回导时保留已设别名不动；带该列时按单元格值覆盖，留空即清除。导入预览表格新增「别名」列，明示「不变 / 清除 / 新值」三种结果，避免误清。
+
+### Changed
+- **RPA 类渠道的余额页全路径在「余额监控」页改为打码显示**：`List` 接口新增 `view=monitor` 视图，该视图下 RPA 站点的 `base_url` 与其他类型一样走 `maskBaseURL`（只留 scheme + `***.tld`），页面任何位置都不再出现真实主机名与路径。登记页视图保持明文以便编辑核对；适配器名（存于 SK 字段，不敏感）两处均明文。采集与鉴权逻辑完全不变，纯展示层脱敏。
+- 本地日志仍记录真实站点名（`"target", t.Name`），便于排障；脱敏只作用于页面与外发的钉钉文案。
+
+### Fixed
+- **表单模态高度封顶 + body 独立滚动**（`.ops-modal`，全站公共样式）：此前 `max-height` 仅在移动端断点设置，桌面小视口下字段较多的弹窗（如加了别名字段后的上游站点编辑框，高 902px）会把 footer 的「取消/保存」顶出视口导致点不到。现全断点默认 `max-height: calc(100vh - 48px)` 且 body 可滚动；内容不超高时形态与之前完全一致。`OpsUI.confirm` 用的 `.ops-confirm` 是独立类名，不受影响。
+
+## [Unreleased] — 用户余额监控（跨站用户/令牌额度与过期）
+
+### Added
+- **新增「用户余额监控」功能页**（`/f/userbalance/`，侧栏「监控」组）：跨**全部运营站点**采集主站用户额度与令牌额度/过期时间。与既有「余额监控」(`/f/datasource/monitor`，监控 ops 在**上游供应商**的账户余额) 数据源、告警对象、配置表完全不相交，故独立成 feature 而非扩展 datasource。
+  - **全量看板 + 名单告警**：列表展示全部站点所有用户/令牌（可排序筛选），但只对显式「加入监控」的对象推钉钉，避免主站上千用户造成告警风暴，同时保留全局可见性。
+  - **阈值两级**：站点级默认（用户档 / 令牌档 / 令牌临期天数）+ 单对象覆盖；对象覆盖优先，均未配则该项不告警。
+  - **额度显示口径对齐业务站**：页面与告警里的金额，按各站 `GET /api/status` 的 `quota_display_type`/`usd_exchange_rate`/`custom_currency_*` 换算，规则完全照搬主站前端 `currency.ts`（USD→$、CNY→¥×汇率、CUSTOM→自定义符号×汇率、TOKENS→原始 quota），与用户在业务站看到的金额一致。换算集中在 `upstream.CurrencyConfig.DisplayScale/QuotaToDisplay/DisplayToQuota` 单一入口。
+  - **阈值按显示货币填、按 quota 判定**：用户在页面按显示货币填阈值（如 ¥70），后端 `DisplayToQuota` 转成 quota 整数存储与比较——判定用整数精确且不受汇率漂移影响，回显再 `QuotaToDisplay` 反算。`unlimited_quota=true` 的令牌不参与余额告警，但仍参与临期告警。
+  - **令牌临期/已过期告警**：剩余天数进入窗口发「即将过期」，已过期发「已过期」，`soon → expired` 视为新事件再发一次。用户侧无过期概念（主站 `User` 模型只有 `status`/`created_at`/`last_login_at`，无过期字段），故用户行「过期时间」列显示 `—`，只展示状态与最后登录时间。
+  - **告警收敛对齐 datasource**：复用同一套节奏（第 1 报立即 → 第 2 报 ≥5min → 第 3 报 ≥30min → 静默），由本包 `alertGate` 实现，规则与门槛常量同 datasource，仅键不同（那边是单个 `target_id`，这里是 `(station_id, kind, object_id)`）。两处推同一个钉钉群，节奏不统一会让接收方无法判断告警之后还会不会再来。文案尾部统一渲染「第 N/3 次提醒」。
+  - 「无记录 = 首报」同时承担原边沿检测职责：条件消失时 `Resolve` 删记录，再次触发即新一轮首报；这也让「刚加入名单且已欠费」的对象立刻拿到第一条告警。余额与过期是两类独立告警（`alert_type`），各走各的三报，互不覆盖。
+  - **人工静默**：页面行内「🔕」按钮（`POST /api/ack/{id}`）提前停止后续提醒，条件恢复后自动重置；与 datasource 监控页语义一致。行内另显示「N/3」收敛进度徽标。
+- **新增本地库命名空间** `data/userbalance.db`（铁律 4，不与他人共库）：`ub_station_config` / `ub_watch` / `ub_alert_state` / `ub_check` 四表。`UNIQUE(station_id, kind, object_id)` 让同一 object_id 在不同站点互不冲突。`ub_check` 与收敛状态解耦——收敛记录会在条件消失时被删，但页面仍需展示最近检查时间。**移出名单时在同一事务连带清除收敛状态与采集记录**——只删名单会让重新加入时读到残留 `sent_count=3`，被判为已发满三报而永久静默，且无任何报错。
+- **新增周期任务** `userbalance.poll`（interval-only，铁律 3；默认 5 分钟，`OPS_USERBALANCE_POLL_SEC` 可调，非法/0/负值回落默认避免 ticker panic）：跳过无名单站点以免无谓全量拉取；单站采集失败只记 warn 不中断整轮；钉钉发送失败仍写回状态，避免下轮重复告警。
+- `internal/shell/upstream`：新增 `UserList` / `UserSearch`（官方 REST `GET /api/user/`、`GET /api/user/search`）与 `UserRow` / `UserFilter`，遵守 API 优先原则不走 `SQLExec`；抽出 `normalizePage` 统一 `TokenList`/`TokenSearch`/`UserList`/`UserSearch` 的分页收敛。**`UserSearch` 在 role/status 为 0 时省略参数**——主站用 `c.Query("role") != ""` 判断是否过滤，传 `role=0` 会被当成「角色 0」而查空。
+- `internal/feature/alert`：新增 `UserBalanceMarkdown` / `TokenBalanceMarkdown` / `TokenExpiryMarkdown` 三个模板，复用既有钉钉 webhook 通道，告警均带站点名（多站部署下缺站点名无法定位）。
+- 设计文档 `docs/superpowers/specs/2026-07-29-user-balance-monitor-design.md`。
+
+### Fixed
+- `userbalance.Feature.Mount` 在 `deps.LocalDB` 为 nil 时裸调导致 panic（注释写着「不 panic」但代码先崩）。已加判空；生产 `serve.go` 总会注入 `LocalDB` 故线上不触发，但任何不带完整 deps 挂载的路径都会崩。新增 `mount_test.go` 用真 `ServeMux` 覆盖该降级路径。
+
+### Notes
+- **`/api/overview` 局部降级**：某站采集失败时其余站数据照常返回，失败信息进 `errors` 字段、HTTP 仍 200，一个坏站不会让整个看板不可用。
+- **前端验证**：`qa/userbalance-ui/smoke.mjs` 用 jsdom 真实渲染页面 + 桩后端驱动交互，断言渲染结果与请求体、检查无 `undefined`/`NaN` 泄漏。属可选手工执行，不进 CI（ops-site 零前端构建链约定，不引入 node_modules 依赖），运行方式见同目录 README。
+- **上线需手动补权限**：`authz.NewStore` 只在首次建库（`ops_role` 为空）时播种 feature 权限，存量部署不会自动补 `userbalance`。需在「系统管理 → 用户与角色」为相关角色显式添加该权限，否则侧栏不可见。此为既有机制，本次未改动。
+- **主站压力**：每轮 job = 站点数 × 2 类型 × 页数次 REST 调用；单站单类型分页上限 50 页（5000 对象），触上限时页面卡片显示「数据可能不完整」而非静默截断。若某站用户上万，建议把 `OPS_USERBALANCE_POLL_SEC` 调到 900。
+## [Unreleased] — RPA 余额采集：kimi 改版适配 + SPA 占位 0 重试
+
+### Fixed
+- **kimi 余额采集失效（`no-balance`）**：kimi 开放平台账户页改版，DOM 结构变更导致旧抽取脚本双重落空——① 标签文字由 `余额（￥）`/`总消费（￥）` 改为 `可用余额`/`今日消费`/`总消费`（去掉 `（￥）` 后缀），精确匹配落空；② 金额与货币符号合并进同一叶子节点（形如 `￥ 28613`），旧脚本按「纯数字叶子」匹配也失败。重写为按新标签向上找容器内首个 `￥数字` 叶子取值，容忍货币符号/空格/千分位。真机验证 `value=28613, today=138, total=1401`，并新增拿到 `today`（今日消费）；旧版依赖的「本月已用」标签已被 kimi 移除，month 维度不再提供。
+- **DOM 型 SPA 骨架期占位 0 被当真余额**：`reloadAndWait` 仅保证 `readyState=complete`，但 SPA 余额是异步拉接口后再渲染，骨架期会短暂显示 `￥ 0`。旧重试逻辑抽到 `ok:true` 即返回，可能把占位 0 当真实余额入库。现对 DOM 型 `ok:true && value==0` 视为未确定继续重试等真实值渲染（重试用尽仍为 0 才接受，真实 0 余额值得后续告警）；API 型真实 0 余额仍立即接受。判定抽为纯函数 `isDefinitiveExtract` 并加 8 例表驱动回归测试。
+
 ## [Unreleased] — 余额监控：负余额显示 + 报警收敛
 
 ### Fixed

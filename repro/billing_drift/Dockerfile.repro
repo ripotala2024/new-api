@@ -1,0 +1,62 @@
+# 复现专用: 复用官方多阶段前端/后端构建, 仅替换运行阶段的 apt 源
+# (原 Dockerfile 换腾讯云源在本机网络不通, 这里改用 daocloud 镜像源)
+# 前面 3 个 builder 阶段与官方 Dockerfile 完全一致, 有构建缓存可复用。
+
+FROM oven/bun:latest AS builder
+
+WORKDIR /build/web
+COPY web/package.json web/bun.lock ./
+COPY web/default/package.json ./default/package.json
+COPY web/classic/package.json ./classic/package.json
+RUN echo '[install]' > bunfig.toml \
+    && echo 'registry = "https://registry.npmmirror.com/"' >> bunfig.toml \
+    && bun install --frozen-lockfile
+COPY ./web/default ./default
+COPY ./VERSION /build/VERSION
+RUN --mount=type=cache,target=/root/.bun/install/cache \
+    NODE_OPTIONS="--max-old-space-size=4096" \
+    cd default && DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$(cat /build/VERSION) bun run build
+
+FROM oven/bun:latest AS builder-classic
+
+WORKDIR /build/web
+COPY web/package.json web/bun.lock ./
+COPY web/default/package.json ./default/package.json
+COPY web/classic/package.json ./classic/package.json
+RUN echo '[install]' > bunfig.toml \
+    && echo 'registry = "https://registry.npmmirror.com/"' >> bunfig.toml \
+    && bun install --filter ./classic --frozen-lockfile
+COPY ./web/classic ./classic
+COPY ./VERSION /build/VERSION
+RUN cd classic && VITE_REACT_APP_VERSION=$(cat /build/VERSION) bun run build
+
+FROM library/golang:alpine AS builder2
+ENV GO111MODULE=on CGO_ENABLED=0 \
+    GOPROXY=https://goproxy.cn,direct
+
+ARG TARGETOS
+ARG TARGETARCH
+ENV GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64}
+ENV GOEXPERIMENT=greenteagc
+
+WORKDIR /build
+
+ADD go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
+
+COPY . .
+COPY --from=builder /build/web/default/dist ./web/default/dist
+COPY --from=builder-classic /build/web/classic/dist ./web/classic/dist
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    go build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(cat VERSION)'" -o new-api
+
+# 运行阶段: 用 alpine 避免 debian apt 源不通的问题
+FROM library/alpine:latest
+RUN sed -i 's|https://dl-cdn.alpinelinux.org|https://mirrors.tuna.tsinghua.edu.cn|g' /etc/apk/repositories \
+    && apk add --no-cache ca-certificates tzdata || true
+COPY --from=builder2 /build/new-api /
+COPY LICENSE NOTICE THIRD-PARTY-LICENSES.md /licenses/
+EXPOSE 3000
+WORKDIR /data
+ENTRYPOINT ["/new-api"]

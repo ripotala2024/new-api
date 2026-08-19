@@ -26,6 +26,7 @@ services:
       - ERROR_LOG_ENABLED=true
       - BATCH_UPDATE_ENABLED=true
       - NODE_NAME=new-api-node-1
+      - TRACE_ENABLED=false  # 启用轨迹追踪（需要配合 trace-uploader）
     depends_on:
       - redis
       - postgres
@@ -131,6 +132,32 @@ services:
       - log_lock_waits=${PG_LOG_LOCK_WAITS:-on}
     networks:
       - new-api-network
+
+  # trace-uploader 轨迹上传服务（可选）
+  # 从 Redis 队列消费轨迹数据，聚合后上传到阿里云 OSS
+  # 启用方式：
+  #   1. 设置 new-api 的 TRACE_ENABLED=true
+  #   2. 配置下方环境变量（OSS credentials）
+  #   3. docker compose up -d trace-uploader
+  trace-uploader:
+    image: ${REGISTRY_URL}/${REGISTRY_NAMESPACE}/trace-uploader:${TRACE_UPLOADER_TAG:-latest}
+    container_name: trace-uploader
+    restart: always
+    environment:
+      - REDIS_CONN_STRING=redis://:123456@redis:6379
+      - TRACE_OSS_ENDPOINT=${TRACE_OSS_ENDPOINT:-oss-cn-hangzhou.aliyuncs.com}
+      - TRACE_OSS_ACCESS_KEY_ID=${TRACE_OSS_ACCESS_KEY_ID}
+      - TRACE_OSS_ACCESS_KEY_SECRET=${TRACE_OSS_ACCESS_KEY_SECRET}
+      - TRACE_OSS_BUCKET=${TRACE_OSS_BUCKET:-new-api-traces}
+      - TRACE_UPLOAD_INTERVAL=${TRACE_UPLOAD_INTERVAL:-3600}  # 1小时
+      - TRACE_SESSION_TIMEOUT=${TRACE_SESSION_TIMEOUT:-1800}  # 30分钟
+      - TZ=Asia/Shanghai
+    depends_on:
+      - redis
+    networks:
+      - new-api-network
+    profiles:
+      - trace  # 默认不启动，使用 docker compose --profile trace up 启动
 
 #  mysql:
 #    image: mysql:8.2

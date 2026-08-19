@@ -16,6 +16,21 @@ import (
 var RDB *redis.Client
 var RedisEnabled = true
 
+// ErrRedisNotReady is returned instead of dereferencing a nil client.
+//
+// RedisEnabled starts out true and is only cleared once InitRedisClient runs, so
+// any code path reached before initialisation — or in a process that never
+// initialises Redis at all, such as a test binary — sees RedisEnabled == true
+// with RDB still nil. Callers already handle these functions returning an error
+// by falling back to the database, whereas a nil dereference panics on whatever
+// goroutine happened to make the call.
+var ErrRedisNotReady = errors.New("redis client is not initialized")
+
+// redisReady reports whether the shared client can be used.
+func redisReady() bool {
+	return RedisEnabled && RDB != nil
+}
+
 func RedisKeyCacheSeconds() int {
 	return SyncFrequency
 }
@@ -62,6 +77,9 @@ func ParseRedisOption() *redis.Options {
 }
 
 func RedisSet(key string, value string, expiration time.Duration) error {
+	if !redisReady() {
+		return ErrRedisNotReady
+	}
 	if DebugEnabled {
 		SysLog(fmt.Sprintf("Redis SET: key=%s, value=%s, expiration=%v", key, value, expiration))
 	}
@@ -70,6 +88,9 @@ func RedisSet(key string, value string, expiration time.Duration) error {
 }
 
 func RedisGet(key string) (string, error) {
+	if !redisReady() {
+		return "", ErrRedisNotReady
+	}
 	if DebugEnabled {
 		SysLog(fmt.Sprintf("Redis GET: key=%s", key))
 	}
@@ -89,6 +110,9 @@ func RedisGet(key string) (string, error) {
 //}
 
 func RedisDel(key string) error {
+	if !redisReady() {
+		return ErrRedisNotReady
+	}
 	if DebugEnabled {
 		SysLog(fmt.Sprintf("Redis DEL: key=%s", key))
 	}
@@ -97,6 +121,9 @@ func RedisDel(key string) error {
 }
 
 func RedisDelKey(key string) error {
+	if !redisReady() {
+		return ErrRedisNotReady
+	}
 	if DebugEnabled {
 		SysLog(fmt.Sprintf("Redis DEL Key: key=%s", key))
 	}
@@ -105,6 +132,9 @@ func RedisDelKey(key string) error {
 }
 
 func RedisHSetObj(key string, obj interface{}, expiration time.Duration) error {
+	if !redisReady() {
+		return ErrRedisNotReady
+	}
 	if DebugEnabled {
 		SysLog(fmt.Sprintf("Redis HSET: key=%s, obj=%+v, expiration=%v", key, obj, expiration))
 	}
@@ -159,6 +189,9 @@ func RedisHSetObj(key string, obj interface{}, expiration time.Duration) error {
 }
 
 func RedisHGetObj(key string, obj interface{}) error {
+	if !redisReady() {
+		return ErrRedisNotReady
+	}
 	if DebugEnabled {
 		SysLog(fmt.Sprintf("Redis HGETALL: key=%s", key))
 	}
@@ -240,6 +273,9 @@ func RedisHGetObj(key string, obj interface{}) error {
 
 // RedisIncr Add this function to handle atomic increments
 func RedisIncr(key string, delta int64) error {
+	if !redisReady() {
+		return ErrRedisNotReady
+	}
 	if DebugEnabled {
 		SysLog(fmt.Sprintf("Redis INCR: key=%s, delta=%d", key, delta))
 	}
@@ -273,6 +309,9 @@ func RedisIncr(key string, delta int64) error {
 }
 
 func RedisHIncrBy(key, field string, delta int64) error {
+	if !redisReady() {
+		return ErrRedisNotReady
+	}
 	if DebugEnabled {
 		SysLog(fmt.Sprintf("Redis HINCRBY: key=%s, field=%s, delta=%d", key, field, delta))
 	}
@@ -300,6 +339,9 @@ func RedisHIncrBy(key, field string, delta int64) error {
 }
 
 func RedisHSetField(key, field string, value interface{}) error {
+	if !redisReady() {
+		return ErrRedisNotReady
+	}
 	if DebugEnabled {
 		SysLog(fmt.Sprintf("Redis HSET field: key=%s, field=%s, value=%v", key, field, value))
 	}
@@ -330,7 +372,7 @@ func RedisHSetField(key, field string, value interface{}) error {
 // 用于粗粒度缓存失效场景（如分组改名后清理整组 token / user_group 缓存）。
 // Redis 未启用时直接返回 nil；大量 key 时可能阻塞，调用方应避免在高频路径调用。
 func RedisDelKeysByPattern(pattern string) error {
-	if !RedisEnabled || RDB == nil {
+	if !redisReady() {
 		return nil
 	}
 	ctx := context.Background()

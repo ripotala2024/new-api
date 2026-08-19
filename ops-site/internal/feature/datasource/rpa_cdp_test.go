@@ -3,6 +3,8 @@ package datasource
 import (
 	"os"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 )
 
 // TestRewriteWSHost 验证 CDP 返回的 ws 地址 host 被正确替换为 endpoint host。
@@ -50,6 +52,35 @@ func TestRewriteWSHost(t *testing.T) {
 			if got := rewriteWSHost(c.wsURL, c.endpoint); got != c.want {
 				t.Errorf("rewriteWSHost(%q, %q) = %q, 期望 %q", c.wsURL, c.endpoint, got, c.want)
 			}
+		})
+	}
+}
+
+// TestIsDefinitiveExtract 锁定抽取结果的"是否无需重试"契约：
+//   - 登录态失效恒立即返回（无论 ok/DOM）；
+//   - DOM 型成功但 value==0 视为骨架占位，须重试（返回 false），非 0 才接受；
+//   - API 型成功即接受，包括真实 0 余额（不重试）；
+//   - no-balance 须重试。
+// 该契约直接决定 kimi 等 SPA reload 后是否会把占位 "￥ 0" 误当真实余额，属真实行为回归点。
+func TestIsDefinitiveExtract(t *testing.T) {
+	cases := []struct {
+		name  string
+		res   rpaExtractResult
+		isDOM bool
+		want  bool
+	}{
+		{"DOM 成功非0 立即接受", rpaExtractResult{OK: true, Value: 28613}, true, true},
+		{"DOM 成功为0 视为占位须重试", rpaExtractResult{OK: true, Value: 0}, true, false},
+		{"API 成功非0 立即接受", rpaExtractResult{OK: true, Value: 12.5}, false, true},
+		{"API 成功为0 是真实余额 立即接受", rpaExtractResult{OK: true, Value: 0}, false, true},
+		{"no-balance 须重试(DOM)", rpaExtractResult{OK: false, Err: "no-balance"}, true, false},
+		{"no-balance 须重试(API)", rpaExtractResult{OK: false, Err: "no-balance"}, false, false},
+		{"no-token 恒立即返回(DOM)", rpaExtractResult{OK: false, Err: "no-token"}, true, true},
+		{"auth-expired 恒立即返回(API)", rpaExtractResult{OK: false, Err: "auth-expired"}, false, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			assert.Equal(t, c.want, isDefinitiveExtract(c.res, c.isDOM))
 		})
 	}
 }

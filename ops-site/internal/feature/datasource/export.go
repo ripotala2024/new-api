@@ -15,7 +15,7 @@ func dayTimeStringUpstream(sec int64) string {
 // exportHeader 是导出表格的列头（业务快照，非导入格式）。
 // SK 已打码不入表；base_url 用打码值（rpa 站点 buildTargetView 已明文透出）。
 var exportHeader = []string{
-	"站点名称", "站点类型", "币种", "接口地址", "余额", "状态",
+	"站点名称", "渠道别名", "站点类型", "币种", "接口地址", "余额", "状态",
 	"预警阈值", "今日消耗", "近7日消耗", "本月消耗", "累计消耗",
 	"最后检查", "启用", "用户ID", "联系方式", "联系人",
 }
@@ -77,6 +77,7 @@ func exportRow(v upstreamTargetView) []string {
 	}
 	return []string{
 		v.Name,
+		v.Alias,
 		siteTypeLabel(v.SiteType),
 		v.RPACurrency,
 		v.BaseURLMasked,

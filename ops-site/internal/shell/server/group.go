@@ -14,16 +14,20 @@ const (
 // featureGroup 是 feature id → 分组键 的映射。
 // 「渠道」组聚合渠道健康总览 → 渠道管理；渠道质量迁入「运营」组。
 // 日志降级迁入「运维」组（规则类设置），日志归集加入「监控」组。
+// 日志同步（logsync）归「运维」组：与 datasource 同为站点级配置类功能，紧邻其后。
 // datasource（原 station/balance/portal 三合一）迁入「运维」组：运营/上游/关联三类数据源统一在此维护。
 var featureGroup = map[string]string{
 	"dashboard":          groupChannel,
 	"channel":            groupChannel,
 	"logaggr":            groupMonitor,
+	"errmon":             groupMonitor,
 	"tokenaggr":          groupMonitor,
+	"userbalance":        groupMonitor,
 	"datasource-monitor": groupMonitor, // 虚拟项：余额监控，指向 datasource 的 /monitor 子页，复用 datasource 权限
 	"chquality":          groupOperate,
 	"datasource":         groupOps,
 	"logdegrade":         groupOps,
+	"logsync":            groupOps,
 	"sqltpl":             groupOps,
 	"modeltest":          groupTest,
 	"alert":              groupTest,

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>余额监控 · ops-site</title>
+<title>渠道余额监控 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
 <style>
 .page-hd{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:18px;}
@@ -99,7 +99,7 @@ tbody tr.is-testing{background:#fffbeb;border-left:3px solid #f59e0b;}
         <th class="sortable" data-k="month">本月 <span class="arr">▲▼</span></th>
         <th class="sortable" data-k="total">累计 <span class="arr">▲▼</span></th>
         <th class="sortable" data-k="checked">最近检查 <span class="arr">▲▼</span></th>
-        <th>状态</th><th style="text-align:right">配置</th>
+        <th>状态</th><th style="text-align:right">操作</th>
       </tr></thead>
       <tbody id="tbody"></tbody>
     </table>
@@ -199,6 +199,7 @@ function render(){
       <td class="ops-table-count">${checkedFmt}</td>
       <td><span class="ops-badge ${badge}">${badgeTxt}</span>${ackHtml?' '+ackHtml:''}</td>
       <td style="text-align:right" onclick="event.stopPropagation()">
+        <button class="ops-btn ops-btn-sm" title="立即刷新该渠道余额" onclick="refreshRow(${t.id},this)">刷新</button>
         <button class="ops-btn ops-btn-sm" onclick="openCfg(${t.id})">配置</button>
       </td></tr>`;
     if(expanded===t.id) h += detailRow(t);
@@ -334,7 +335,8 @@ async function toggle(id){
 // manual=true 为用户点刷新：清趋势缓存以拿最新曲线，展开行会自动重拉。
 async function load(manual){
   try{
-    const r = await fetch(P+'/upstream/targets', manual?{cache:'no-store'}:undefined);
+    // view=monitor：后端按监控页脱敏（名称用渠道别名、RPA 余额页地址一并打码）。
+    const r = await fetch(P+'/upstream/targets?view=monitor', manual?{cache:'no-store'}:undefined);
     const d = await r.json();
     if(!r.ok) throw new Error(d.error||'加载失败');
     targets = d.targets||[];
@@ -357,6 +359,70 @@ async function ackAlerts(id){
     OpsUI.toast('已确认静默');
     load();
   }catch(e){ OpsUI.toast(e.message, {type:'error'}); }
+}
+
+// 单行刷新：只测该 id，成功后把余额写回内存 targets 并重绘，避免 TestConn 不落库导致表格列不更新。
+async function refreshRow(id, btn){
+  const row = document.querySelector(`tr[data-row-id="${id}"]`);
+  const result = document.querySelector(`[data-test-result="${id}"]`);
+  if (btn) btn.disabled = true;
+  if (row) row.classList.add('is-testing');
+  if (result) {
+    clearTimeout(result._t);
+    result.style.opacity = '1';
+    result.innerHTML = '<span style="color:#94a3b8">刷新中…</span>';
+  }
+  try {
+    const r = await fetch(`${P}/upstream/test-connection`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({id})
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!d.ok) {
+      if (result) result.innerHTML = `<span style="color:#dc2626">✗ ${esc(d.error||'未知错误')}</span>`;
+      OpsUI.toast(d.error || '刷新失败', {type: 'error'});
+    } else {
+      const bal = Number(d.balance || 0);
+      const t = targets.find(x => x.id === id);
+      if (t) {
+        t.balance = bal;
+        t.last_checked = Math.floor(Date.now() / 1000);
+        t.state = bal < t.threshold ? 'below' : 'ok';
+      }
+      // 清趋势缓存；若行正展开则先拉新趋势，再一次 render，避免二次 render 冲掉行内反馈
+      delete trendCache[id];
+      if (expanded === id) {
+        try {
+          const tr = await fetch(`${P}/upstream/targets/${id}/trend`);
+          const td = await tr.json();
+          if (tr.ok) trendCache[id] = td;
+        } catch (_) { /* 趋势失败不阻断余额刷新 */ }
+      }
+      render();
+      const resultOk = document.querySelector(`[data-test-result="${id}"]`);
+      if (resultOk) {
+        resultOk.style.opacity = '1';
+        resultOk.innerHTML = `<span style="color:#16a34a">✓ 余额 $${bal.toFixed(2)}</span>`;
+      }
+      OpsUI.toast('已刷新');
+    }
+  } catch (e) {
+    if (result) result.innerHTML = '<span style="color:#dc2626">✗ 网络错误</span>';
+    OpsUI.toast('网络错误', {type: 'error'});
+  } finally {
+    if (btn) btn.disabled = false;
+    // render() 会重建 DOM，旧 row/result 引用可能失效；按 id 再取一次
+    const row2 = document.querySelector(`tr[data-row-id="${id}"]`);
+    if (row2) row2.classList.remove('is-testing');
+    const result2 = document.querySelector(`[data-test-result="${id}"]`);
+    if (result2 && result2.innerHTML) {
+      result2._t = setTimeout(() => {
+        result2.style.opacity = '0';
+        setTimeout(() => { result2.innerHTML = ''; result2.style.opacity = '1'; }, 300);
+      }, 5000);
+    }
+  }
 }
 
 // 刷新按钮：逐个调 test-connection 拉取最新余额，实时显示每条进度，失败时行内提示。

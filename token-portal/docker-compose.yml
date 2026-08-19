@@ -1,0 +1,24 @@
+services:
+  token-portal:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: token-portal:latest
+    container_name: token-portal
+    ports:
+      - "${TP_PORT:-3003}:3003"
+    # 无状态：站点与管理员 SK 经 TP_STATIONS 注入；TP_SERVICES / TP_BRAND_* 可选
+    environment:
+      - TP_PORT=3003
+      - TP_STATIONS=${TP_STATIONS:?需在 .env 配置 TP_STATIONS，格式见 .env.example}
+      - TP_SERVICES=${TP_SERVICES:-}
+      - TP_BRAND_COMPANY=${TP_BRAND_COMPANY:-}
+      - TP_BRAND_SHORT=${TP_BRAND_SHORT:-}
+      - TP_BRAND_PRODUCT=${TP_BRAND_PRODUCT:-}
+      - TP_BRAND_TAGLINE=${TP_BRAND_TAGLINE:-}
+      - TP_BRAND_HERO_TITLE=${TP_BRAND_HERO_TITLE:-}
+      - TP_BRAND_HERO_SUBTITLE=${TP_BRAND_HERO_SUBTITLE:-}
+      - TP_BRAND_COPYRIGHT=${TP_BRAND_COPYRIGHT:-}
+      - TP_BRAND_DOCS_URL=${TP_BRAND_DOCS_URL:-}
+      - TP_BRAND_PORTAL_URL=${TP_BRAND_PORTAL_URL:-}
+    restart: unless-stopped

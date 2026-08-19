@@ -49,6 +49,9 @@ func (f *fakeChannelCounts) SQLExec(_ context.Context, name string, _ map[string
 func (f *fakeChannelCounts) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
 	return upstream.SQLResult{}, nil
 }
+func (f *fakeChannelCounts) LogBatchInsert(context.Context, []upstream.LogRow) (int, int, error) {
+	return 0, 0, nil
+}
 func (f *fakeChannelCounts) DisableChannel(context.Context, int) error { return nil }
 func (f *fakeChannelCounts) EnableChannel(context.Context, int) error  { return nil }
 func (f *fakeChannelCounts) ChannelList(context.Context) ([]upstream.ChannelRow, error) {
@@ -81,5 +84,14 @@ func (f *fakeChannelCounts) TokenList(context.Context, int, int) ([]upstream.Tok
 }
 
 func (f *fakeChannelCounts) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+
+// UserList/UserSearch 是 Upstream 接口新增方法（userbalance 用），本 fake 不涉及，返回空。
+func (f *fakeChannelCounts) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {
+	return nil, 0, nil
+}
+
+func (f *fakeChannelCounts) UserSearch(context.Context, upstream.UserFilter, int, int) ([]upstream.UserRow, int64, error) {
 	return nil, 0, nil
 }

@@ -306,11 +306,13 @@ window.editRole = async function(id) {
 
 function buildPermMatrix(existingPerms) {
   const byFeature = {};
-  (existingPerms || []).forEach(p => { byFeature[p.FeatureID] = p.Level; });
+  (existingPerms || []).forEach(p => { byFeature[p.feature_id] = p.level; });
   return allFeatures.map(f => {
     const cur = byFeature[f.id] || 'none';
+    // datasource 权限同时控制「渠道余额监控」虚拟菜单，矩阵无独立条目，故在此标注。
+    const note = f.id === 'datasource' ? '<span class="ops-perm-note">（含「渠道余额监控」菜单）</span>' : '';
     return '<div class="ops-perm-row">' +
-      '<span class="ops-perm-label">' + esc(f.title) + '</span>' +
+      '<span class="ops-perm-label">' + esc(f.title) + note + '</span>' +
       '<label><input type="radio" name="perm-' + esc(f.id) + '" value="none"' + (cur==='none'?' checked':'') + '> 无</label>' +
       '<label><input type="radio" name="perm-' + esc(f.id) + '" value="read"' + (cur==='read'?' checked':'') + '> 只读</label>' +
       '<label><input type="radio" name="perm-' + esc(f.id) + '" value="write"' + (cur==='write'?' checked':'') + '> 读写</label>' +

@@ -6,7 +6,7 @@ import "testing"
 func TestFeatureGroupAssignsAll(t *testing.T) {
 	ids := []string{
 		"chquality", "dashboard", "channel",
-		"logaggr",
+		"logaggr", "userbalance",
 		"logdegrade", "sqltpl",
 		"modeltest", "alert", "benchmark",
 		"datasource",
@@ -27,6 +27,10 @@ func TestFeatureGroupAssignsAll(t *testing.T) {
 	// logaggr 属监控组
 	if groupOf("logaggr") != groupMonitor {
 		t.Errorf("logaggr 应属监控组，实际 %q", groupOf("logaggr"))
+	}
+	// userbalance（主站用户/令牌额度监控）属监控组
+	if groupOf("userbalance") != groupMonitor {
+		t.Errorf("userbalance 应属监控组，实际 %q", groupOf("userbalance"))
 	}
 	// chquality 迁入运营组
 	if groupOf("chquality") != groupOperate {

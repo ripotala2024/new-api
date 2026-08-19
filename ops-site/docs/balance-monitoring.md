@@ -14,9 +14,15 @@ ops-site 站点对上游 new-api 站点的用户配额进行轮询监控，三�
 
 推荐全程在前端 `/balance` 页面操作：
 
-1. **添加上游站点**：「新增站点」按钮 → 填写名称 / 类型（new-api、sub2api、custom）/
+1. **添加上游站点**：「新增站点」按钮 → 填写名称 / 类型（new-api、sub2api、rpa、kimi）/
    Base URL / 访问 token。token 明文仅在提交时传输，后端加密存入 secret_store
    （引用名 `upstream_station_token_<id>`），此后不再回显。
+
+   各类型的取数方式与货币口径不同，接入前先看对应说明：
+   - `new-api`：`/api/user/self` 的 `quota / 500000`，美元
+   - `sub2api`：`/v1/usage` 官方接口，美元 → `sub2api-balance-integration.md`
+   - `kimi`：Kimi 开放平台接口，人民币 → `kimi-balance-integration.md`
+   - `rpa`：无官方接口的站点，CDP 浏览器抓页面，货币由 `rpa_currency` 指定
 2. **验证 token**：站点行内「查询」按钮手动轮询一次（source=manual），无需等小时级 cron。
 3. **配置阈值**：站点行内「阈值」按钮设置 sufficient_min / warning_min。
 
@@ -79,7 +85,7 @@ VALUES (1, 100.0, 50.0);
 |----|------|------|
 | id | INTEGER PK | 自增主键 |
 | name | TEXT NOT NULL | 站点唯一名称 |
-| type | TEXT NOT NULL | new-api / sub2api / custom |
+| type | TEXT NOT NULL | new-api / sub2api / rpa / kimi（空值归一为 new-api） |
 | base_url | TEXT NOT NULL | 上游 API 根地址 |
 | user_token_ref | TEXT NOT NULL | secret_store 中的 key 名 |
 | enabled | INTEGER DEFAULT 1 | 是否参与轮询 |
