@@ -31,7 +31,7 @@ func TestAsyncWriteTraceToRedis(t *testing.T) {
 	reqBody := map[string]interface{}{"model": "gpt-4", "messages": []interface{}{}}
 	respBody := map[string]interface{}{"id": "chatcmpl-123", "choices": []interface{}{}}
 
-	AsyncWriteTraceToRedis(c, 123, "session-abc", reqBody, respBody, 1.5, http.StatusOK)
+	AsyncWriteTraceToRedis(c, 123, "session-abc", reqBody, respBody, 1.5, http.StatusOK, false)
 
 	// Give async goroutine time to execute
 	time.Sleep(100 * time.Millisecond)
@@ -65,7 +65,7 @@ func TestBuildTraceRecord(t *testing.T) {
 	record := buildTraceRecord(c, 123, "sess-abc",
 		map[string]interface{}{"model": "gpt-4"},
 		map[string]interface{}{"id": "msg-1"},
-		1.5, http.StatusOK)
+		1.5, http.StatusOK, false)
 
 	assert.Equal(t, 123, record["token_id"])
 	assert.Equal(t, "sess-abc", record["session_id"])
@@ -85,7 +85,7 @@ func TestTraceRecordTimestampWireFormat(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
 
-	record := buildTraceRecord(c, 471, "sess-wire", nil, nil, 1, http.StatusOK)
+	record := buildTraceRecord(c, 471, "sess-wire", nil, nil, 1, http.StatusOK, false)
 
 	payload, err := Marshal(record)
 	require.NoError(t, err)
@@ -95,6 +95,7 @@ func TestTraceRecordTimestampWireFormat(t *testing.T) {
 	assert.Equal(t, 471, decoded.TokenID)
 	assert.Equal(t, "sess-wire", decoded.SessionID)
 	assert.False(t, decoded.Timestamp.IsZero())
+	assert.False(t, decoded.RequestTruncated, "未截断时不应打标")
 }
 
 // AsyncWriteTraceToRedis guarded only on RedisEnabled, which defaults to true
@@ -118,7 +119,7 @@ func TestAsyncWriteTraceToRedis_NilClientIsSkippedNotPanicking(t *testing.T) {
 	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
 
 	require.NotPanics(t, func() {
-		AsyncWriteTraceToRedis(c, 1, "sess-nil-rdb", map[string]interface{}{"model": "x"}, nil, 1, http.StatusOK)
+		AsyncWriteTraceToRedis(c, 1, "sess-nil-rdb", map[string]interface{}{"model": "x"}, nil, 1, http.StatusOK, false)
 	})
 	// The pool submission is async; give a queued job the chance to fault.
 	time.Sleep(50 * time.Millisecond)
@@ -151,7 +152,7 @@ func TestAsyncWriteTraceToRedis_DedicatedClientIgnoresSharedRedisFlag(t *testing
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
 
-	AsyncWriteTraceToRedis(c, 7, "sess-dedicated", map[string]interface{}{"model": "claude"}, nil, 1.5, http.StatusOK)
+	AsyncWriteTraceToRedis(c, 7, "sess-dedicated", map[string]interface{}{"model": "claude"}, nil, 1.5, http.StatusOK, false)
 
 	require.Eventually(t, func() bool {
 		items, err := server.List("trace:queue")
@@ -185,7 +186,7 @@ func TestAsyncWriteTraceToRedis_NoClientAtAllIsDropped(t *testing.T) {
 	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
 
 	require.NotPanics(t, func() {
-		AsyncWriteTraceToRedis(c, 1, "sess-no-client", map[string]interface{}{"model": "x"}, nil, 1, http.StatusOK)
+		AsyncWriteTraceToRedis(c, 1, "sess-no-client", map[string]interface{}{"model": "x"}, nil, 1, http.StatusOK, false)
 	})
 	time.Sleep(50 * time.Millisecond)
 }
@@ -285,7 +286,7 @@ func TestTraceRecordInstanceIDSurvivesUploaderRoundTrip(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
 
-	record := buildTraceRecord(c, 471, "sess-instance", map[string]interface{}{"model": "x"}, nil, 1, http.StatusOK)
+	record := buildTraceRecord(c, 471, "sess-instance", map[string]interface{}{"model": "x"}, nil, 1, http.StatusOK, false)
 	require.NotEmpty(t, record["instance_id"])
 
 	payload, err := Marshal(record)

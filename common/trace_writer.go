@@ -94,6 +94,7 @@ func AsyncWriteTraceToRedis(
 	responseBody map[string]interface{},
 	duration float64,
 	status int,
+	requestTruncated bool,
 ) {
 	if !TraceEnabled() {
 		return
@@ -109,7 +110,7 @@ func AsyncWriteTraceToRedis(
 	}
 
 	// Build trace record
-	record := buildTraceRecord(c, tokenID, sessionID, requestBody, responseBody, duration, status)
+	record := buildTraceRecord(c, tokenID, sessionID, requestBody, responseBody, duration, status, requestTruncated)
 
 	pool := traceWriterPoolInstance()
 	if pool == nil {
@@ -169,13 +170,14 @@ func buildTraceRecord(
 	responseBody map[string]interface{},
 	duration float64,
 	status int,
+	requestTruncated bool,
 ) map[string]interface{} {
 	flowID := uuid.New().String()
 	if reqID := c.GetString("X-Request-Id"); reqID != "" {
 		flowID = reqID
 	}
 
-	return map[string]interface{}{
+	record := map[string]interface{}{
 		"request":     requestBody,
 		"response":    responseBody,
 		"flow_id":     flowID,
@@ -188,4 +190,12 @@ func buildTraceRecord(
 		// 整数会让 uploader 反序列化失败并丢弃整条记录
 		"timestamp": time.Now().Format(time.RFC3339),
 	}
+
+	// 只在真截断时写入，与 TraceRecord.RequestTruncated 的 omitempty 保持一致：
+	// 恒定写 false 会让每条记录都带该字段，标记也就失去了区分意义。
+	if requestTruncated {
+		record["request_truncated"] = true
+	}
+
+	return record
 }
