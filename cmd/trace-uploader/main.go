@@ -53,7 +53,7 @@ func main() {
 	defer cancel()
 
 	// Initialize components
-	consumer := NewConsumer(cfg.RedisURL, instanceID)
+	consumer := NewConsumer(cfg.RedisURL, instanceID, cfg.QueueKey)
 	aggregator := NewAggregator(cfg)
 	uploader := NewUploader(
 		newOSSObjectStore(newOSSBucket(cfg)),
@@ -87,9 +87,13 @@ func main() {
 
 	// Batch consume configuration
 	const (
-		batchSize  = 100
-		idleWait   = 2 * time.Second
+		batchSize = 100
+		idleWait  = 2 * time.Second
 	)
+
+	// The watermark branch runs on every loop iteration, so an unthrottled log
+	// would flood stderr and hide the flush progress it is meant to show.
+	var lastWatermarkLog time.Time
 
 	fmt.Println("Trace uploader started, waiting for records...")
 
@@ -114,6 +118,30 @@ func main() {
 			uploadStaleSessions(ctx, consumer, aggregator, uploader, cfg.SessionTimeoutSeconds)
 
 		default:
+			// Back-pressure: above the watermark, drain before taking more work.
+			// Claiming here would keep growing memory that is already at its
+			// ceiling; unclaimed records wait in Redis without loss.
+			if shouldPauseClaim(aggregator) {
+				logWatermarkPause(aggregator, cfg.AggregatorMaxBytes, &lastWatermarkLog)
+				targets := watermarkFlushTargets(aggregator, cfg.SessionTimeoutSeconds)
+				if len(targets) == 0 {
+					// Nothing to drain: bytes are accounted but no session holds
+					// them. Sleeping avoids a hot spin on an unresolvable state.
+					time.Sleep(idleWait)
+					continue
+				}
+				before := aggregator.TotalBytes()
+				doUploadSessions(ctx, consumer, aggregator, uploader, targets)
+				// Uploads can legitimately make no progress — every target may be
+				// locked by another instance. Without this check the loop would
+				// spin hot on the watermark, burning CPU and hammering Redis
+				// while waiting for the other instance to release the session.
+				if aggregator.TotalBytes() >= before {
+					time.Sleep(idleWait)
+				}
+				continue
+			}
+
 			// Batch consume from Redis
 			records, rawItems, err := consumer.ConsumeBatch(ctx, batchSize)
 			if err != nil {
@@ -128,18 +156,70 @@ func main() {
 			}
 
 			// Add all records to aggregator with their raw JSON for precise ack
+			// and collect sessions that hit a per-session bound. Without acting
+			// on the flag, a session under a steady stream would only flush on
+			// idle timeout and grow past its ceiling in the meantime.
+			readyByBound := make(map[string]struct{})
 			for i, record := range records {
 				raw := ""
 				if i < len(rawItems) {
 					raw = rawItems[i]
 				}
-				aggregator.Add(record, raw)
+				if aggregator.Add(record, raw) {
+					readyByBound[record.SessionID] = struct{}{}
+				}
+			}
+
+			if len(readyByBound) > 0 {
+				bounded := make([]string, 0, len(readyByBound))
+				for sessionID := range readyByBound {
+					bounded = append(bounded, sessionID)
+				}
+				doUploadSessions(ctx, consumer, aggregator, uploader, bounded)
 			}
 
 			// Check if any sessions are ready for upload after adding new records
 			uploadReadySessions(ctx, consumer, aggregator, uploader, cfg.SessionTimeoutSeconds)
 		}
 	}
+}
+
+// watermarkLogInterval throttles the back-pressure warning.
+const watermarkLogInterval = 10 * time.Second
+
+// logWatermarkPause reports back-pressure at most once per interval.
+func logWatermarkPause(aggregator *Aggregator, limit int64, last *time.Time) {
+	if time.Since(*last) < watermarkLogInterval {
+		return
+	}
+	*last = time.Now()
+	fmt.Fprintf(os.Stderr,
+		"WARNING: aggregator above watermark (%d/%d bytes), pausing claim to flush\n",
+		aggregator.TotalBytes(), limit)
+}
+
+// shouldPauseClaim reports whether the loop must stop pulling new records.
+//
+// The loop used to consume unconditionally, which left the aggregator's ceilings
+// as dead code: buffered memory grew past the watermark because nothing ever
+// applied back-pressure. Records stay safely in Redis while claim is paused.
+func shouldPauseClaim(aggregator *Aggregator) bool {
+	return aggregator.IsAboveWatermark()
+}
+
+// watermarkFlushTargets picks which sessions to drain while above the watermark.
+//
+// Pausing claim alone would deadlock: nothing drains the buffer, so the loop
+// would sit at the watermark forever. Stale sessions are preferred because they
+// are already due for upload, but at the watermark sessions are typically all
+// still active and the stale set is empty exactly when pressure is highest —
+// hence the drain-all fallback, which trades extra small OSS objects for
+// actually releasing memory.
+func watermarkFlushTargets(aggregator *Aggregator, timeout int) []string {
+	if stale := aggregator.GetStaleSessions(timeout); len(stale) > 0 {
+		return stale
+	}
+	return aggregator.GetAllSessions()
 }
 
 // recoverPending reclaims records left in the processing list from a previous crash.
