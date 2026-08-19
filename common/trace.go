@@ -19,6 +19,18 @@ type TraceRecord struct {
 	// from a successful one. Without it an upstream 5xx and a normal 200 produce
 	// records that look identical apart from the response body.
 	Status int `json:"status,omitempty"`
+	// RequestTruncated / ResponseTruncated mark a body that hit the capture cap.
+	// Without the marker a capped payload is indistinguishable from a genuinely
+	// short one, so anyone debugging from storage would read a partial exchange
+	// as complete. omitempty keeps untruncated records byte-identical to the
+	// records written before caps existed.
+	RequestTruncated  bool `json:"request_truncated,omitempty"`
+	ResponseTruncated bool `json:"response_truncated,omitempty"`
+	// ResponseObservedBytes is the response size actually seen upstream,
+	// including the part discarded by the cap. Clamping it to the cap would
+	// erase the difference between a marginally oversized body and a runaway
+	// one, which is the signal needed to tune the cap.
+	ResponseObservedBytes int64 `json:"response_observed_bytes,omitempty"`
 }
 
 // TraceRawResponseKey holds a response body that was not valid JSON (an upstream
