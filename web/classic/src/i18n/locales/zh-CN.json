@@ -3946,6 +3946,7 @@
     "首字时间分布": "首字时间分布",
     "样本": "样本",
     "Available Groups": "可用分组",
+    "请设置可用分组": "请设置可用分组",
     "Smart Routing": "智能路由",
     "Smart routing off — requests will be routed by the manually selected groups below.": "智能路由已关闭 — 将按下方手动选择的分组路由请求。",
     "Smart routing on — the system decides channel ordering automatically.": "智能路由已开启 — 由系统自动决定渠道排序。",

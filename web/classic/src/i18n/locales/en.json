@@ -4029,6 +4029,7 @@
     "请求 ID": "Request ID",
     "错误条数较多，仅显示最早的前 500 条": "Too many errors, showing only the first 500",
     "Available Groups": "Available Groups",
+    "请设置可用分组": "Please configure available groups",
     "Smart Routing": "Smart Routing",
     "Smart routing off — requests will be routed by the manually selected groups below.": "Smart routing off — requests will be routed by the manually selected groups below.",
     "Smart routing on — the system decides channel ordering automatically.": "Smart routing on — the system decides channel ordering automatically.",
