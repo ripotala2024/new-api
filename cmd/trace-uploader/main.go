@@ -54,7 +54,7 @@ func main() {
 
 	// Initialize components
 	consumer := NewConsumer(cfg.RedisURL, instanceID)
-	aggregator := NewAggregator(cfg)
+	aggregator := NewAggregator(cfg.SessionTimeoutSeconds)
 	uploader := NewUploader(
 		newOSSObjectStore(newOSSBucket(cfg)),
 		newRedisSessionLocker(consumer.Client()),
