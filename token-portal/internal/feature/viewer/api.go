@@ -33,8 +33,10 @@ type logView struct {
 	Quota            int64  `json:"quota"`
 	PromptTokens     int64  `json:"prompt_tokens"`
 	CompletionTokens int64  `json:"completion_tokens"`
-	CacheTokens      int64  `json:"cache_tokens"`
-	UseTime          int64  `json:"use_time"`
+	// CacheTokens 缓存读、CacheCreationTokens 缓存写入，两笔独立用量
+	CacheTokens         int64 `json:"cache_tokens"`
+	CacheCreationTokens int64 `json:"cache_creation_tokens"`
+	UseTime             int64 `json:"use_time"`
 	// Frt 首字延迟毫秒；仅流式且主站写入 other.frt 时 >0，非流为 0
 	Frt      int64  `json:"frt"`
 	IsStream bool   `json:"is_stream"`
@@ -136,6 +138,10 @@ func (v *Viewer) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"token_name":    tk.Name,
 		"status":        tk.Status,
 		"status_text":   tokenStatusText(tk.Status),
+		// owner/dept 是令牌自身的归属信息，持有者本人查询自己的令牌，
+		// 不算越权外泄；主站未挂部门时 dept 为空，前端显示 —。
+		"owner":         tk.Username,
+		"dept":          tk.DeptName,
 		"group":         tk.Group,
 		"remark":        tk.Remark,
 		"symbol":        symbol,
@@ -245,8 +251,9 @@ func (v *Viewer) handleLogs(w http.ResponseWriter, r *http.Request) {
 			Quota:            row.Quota,
 			PromptTokens:     row.PromptTokens,
 			CompletionTokens: row.CompletionTokens,
-			CacheTokens:      row.CacheTokens(),
-			UseTime:          row.UseTime,
+			CacheTokens:         row.CacheTokens(),
+			CacheCreationTokens: row.CacheCreationTokens(),
+			UseTime:             row.UseTime,
 			Frt:              row.FrtMs(),
 			IsStream:         row.IsStream,
 			Content:          row.Content,

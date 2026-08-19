@@ -52,10 +52,11 @@ export function CommonLogsStats() {
   const { t } = useTranslation()
   const isAdmin = useIsAdmin()
   const searchParams = route.useSearch()
-  const { sensitiveVisible } = useUsageLogsContext()
+  const { sensitiveVisible, statsVisible } = useUsageLogsContext()
 
   const { data: stats, isLoading } = useQuery({
     queryKey: ['usage-logs-stats', isAdmin, searchParams],
+    enabled: statsVisible,
     queryFn: async () => {
       const params = buildApiParams({
         page: 1,
@@ -75,6 +76,10 @@ export function CommonLogsStats() {
     },
     placeholderData: (previousData) => previousData,
   })
+
+  if (!statsVisible) {
+    return null
+  }
 
   if (isLoading) {
     return (

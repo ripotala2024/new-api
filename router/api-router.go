@@ -456,5 +456,13 @@ func SetApiRouter(router *gin.Engine) {
 			// 审计日志
 			sqlRoute.GET("/exec_logs", controller.ListSqlExecLogs)
 		}
+
+		migrationRoute := apiRouter.Group("/admin/migration")
+		migrationRoute.Use(middleware.AdminAuth())
+		{
+			migrationRoute.GET("/frt-weeks", controller.GetFrtMigrationWeeks)
+			migrationRoute.GET("/frt-weeks/status", controller.GetFrtMigrationStatus)
+			migrationRoute.POST("/frt-weeks/:weekNo/execute", controller.ExecuteFrtMigrationWeek)
+		}
 	}
 }

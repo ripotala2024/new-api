@@ -468,6 +468,13 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}
 
+	frtMs := 0.0
+	if frtValue, ok := other["frt"]; ok {
+		if frt, ok := frtValue.(float64); ok {
+			frtMs = frt
+		}
+	}
+
 	logParams := model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     summary.PromptTokens,
@@ -481,6 +488,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		IsStream:         relayInfo.IsStream,
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
+		FrtMs:            frtMs,
 	}
 	MaskInterceptedLogParams(ctx, &logParams)
 	model.RecordConsumeLog(ctx, relayInfo.UserId, logParams)

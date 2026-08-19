@@ -47,7 +47,24 @@ import {
   IconCopy,
   IconEyeOpened,
   IconEyeClosed,
+  IconAlertTriangle,
 } from '@douyinfe/semi-icons';
+
+// 令牌是否尚未配置可用分组。
+// 只有 groups 与 group 同时为空才算未配置：存量令牌可能只有单个 group 而 groups 未回填
+// （NormalizeGroups 的不变式仅在 Insert/Update 时建立），那批令牌是有分组的，不应告警。
+const isAvailableGroupsUnset = (record) => {
+  if (record?.group) return false;
+  const raw = record?.groups;
+  if (!raw) return true;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!Array.isArray(parsed)) return true;
+    return parsed.filter((g) => typeof g === 'string' && g).length === 0;
+  } catch (_) {
+    return true;
+  }
+};
 
 // progress color helper
 const getProgressColor = (pct) => {
@@ -360,6 +377,7 @@ const renderOperations = (
   manageToken,
   refresh,
   t,
+  onOpenAvailableGroups,
   showOwner = false,
 ) => {
   let chatsArray = [];
@@ -450,6 +468,24 @@ const renderOperations = (
         {t('编辑')}
       </Button>
 
+      {(() => {
+        const groupsUnset = isAvailableGroupsUnset(record);
+        const button = (
+          <Button
+            type={groupsUnset ? 'danger' : 'tertiary'}
+            size='small'
+            icon={groupsUnset ? <IconAlertTriangle /> : undefined}
+            onClick={() =>
+              onOpenAvailableGroups && onOpenAvailableGroups(record)
+            }
+          >
+            {t('Available Groups')}
+          </Button>
+        );
+        if (!groupsUnset) return button;
+        return <Tooltip content={t('请设置可用分组')}>{button}</Tooltip>;
+      })()}
+
       {!showOwner && (
         <Button
           type='danger'
@@ -488,6 +524,7 @@ export const getTokensColumns = ({
   setShowEdit,
   refresh,
   groupRatios = {},
+  onOpenAvailableGroups,
   showOwner = false,
 }) => {
   return [
@@ -521,7 +558,12 @@ export const getTokensColumns = ({
             dataIndex: 'username',
             key: 'username',
             render: (text) => {
-              if (!text) return <Tag color='grey' shape='circle'>-</Tag>;
+              if (!text)
+                return (
+                  <Tag color='grey' shape='circle'>
+                    -
+                  </Tag>
+                );
               return (
                 <Tag
                   color='violet'
@@ -550,7 +592,10 @@ export const getTokensColumns = ({
         if (!text) return '-';
         return (
           <Tooltip content={text} position='top'>
-            <Typography.Text ellipsis={{ showTooltip: false }} style={{ maxWidth: 120 }}>
+            <Typography.Text
+              ellipsis={{ showTooltip: false }}
+              style={{ maxWidth: 120 }}
+            >
               {text}
             </Typography.Text>
           </Tooltip>
@@ -580,9 +625,17 @@ export const getTokensColumns = ({
       key: 'token_group',
       render: (text) => {
         if (!text) {
-          return <Tag color='grey' shape='circle'>{t('无部门')}</Tag>;
+          return (
+            <Tag color='grey' shape='circle'>
+              {t('无部门')}
+            </Tag>
+          );
         }
-        return <Tag color='blue' shape='circle'>{text}</Tag>;
+        return (
+          <Tag color='blue' shape='circle'>
+            {text}
+          </Tag>
+        );
       },
     },
     {
@@ -650,6 +703,7 @@ export const getTokensColumns = ({
           manageToken,
           refresh,
           t,
+          onOpenAvailableGroups,
           showOwner,
         ),
     },

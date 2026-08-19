@@ -56,8 +56,8 @@ func GroupInUserUsableGroups(userGroup, groupName string) bool {
 }
 
 // GetUserAutoGroup 根据用户分组获取自动分组设置
-func GetUserAutoGroup(userGroup string) []string {
-	groups := GetUserUsableGroups(userGroup)
+func GetUserAutoGroup(userGroup string, userTag ...string) []string {
+	groups := GetUserUsableGroups(userGroup, userTag...)
 	autoGroups := make([]string, 0)
 	for _, group := range setting.GetAutoGroups() {
 		if _, ok := groups[group]; ok {

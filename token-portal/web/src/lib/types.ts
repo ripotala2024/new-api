@@ -36,6 +36,10 @@ export interface Overview {
   token_name: string;
   status: number;
   status_text: string;
+  /** 令牌所有者（主站 username） */
+  owner: string;
+  /** 所属部门名，未挂部门时为空串 */
+  dept: string;
   group: string;
   remark: string;
   /** 货币符号，TOKENS 模式为空串 */
@@ -83,8 +87,10 @@ export interface LogRow {
   quota: number;
   prompt_tokens: number;
   completion_tokens: number;
-  /** 输入中命中缓存的 token 数，是 prompt_tokens 的一部分而非额外增量 */
+  /** 缓存读：输入中命中缓存的 token 数，是 prompt_tokens 的一部分而非额外增量 */
   cache_tokens: number;
+  /** 缓存写入：首次建立缓存的 token 数，与缓存读是两笔独立用量 */
+  cache_creation_tokens: number;
   use_time: number;
   /**
    * 首字延迟毫秒。仅流式且主站写入 other.frt 时 >0；

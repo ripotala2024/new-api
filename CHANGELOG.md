@@ -20,7 +20,7 @@
 - `docs/trace-config.md`：21 个环境变量的完整配置参考，含高水位与容器 memory limit
   的联动约束、三项上限拒绝 0 值的原因，以及现象到配置项的排查对照表。
 
-### Changed
+### Changed (会话轨迹异步化加固)
 - `TraceRecord` 新增 `request_truncated` / `response_truncated` / `response_observed_bytes`
   三个字段，用 `omitempty` 保证未截断记录与旧格式逐字节一致，向后兼容。
   截断标记让查询侧能区分「内容本来就短」和「被截断了」。
@@ -32,7 +32,7 @@
 - `trace-uploader` 在 docker-compose 与 K8s 中均设 512 MiB memory limit。
   高水位默认 192 MiB 是按此值留足余量估的：无 limit 时容器可无限膨胀，高水位只是个数字。
 
-### Fixed
+### Fixed (会话轨迹异步化加固)
 - 主站轨迹写入侧硬编码 `trace:queue`，不读 `TRACE_QUEUE_KEY`，而 uploader 侧读取该变量。
   设置后两侧指向不同键：记录堆在写入侧键上无人消费，查询侧永远为空且两端都不报错。
   该键是两侧唯一交汇点，现已统一从配置读取；空值回落默认键——向 `""` 执行 RPUSH
@@ -52,6 +52,31 @@
 - trace Redis 故障或超时不再影响主业务响应。
 - OSS 长时间失败不再导致 uploader 内存无界增长直至 OOM。OOM 的后果不止进程重启——
   processing list 中的记录得不到确认，新实例启动后会重复消费并重复上传。
+
+### Added
+- 新增门户首页静态页面，覆盖 new-api 默认首页，无需改代码或重建镜像：
+  - `docs/prd/portal-lingmiao-prod.html`（灵妙站）与 `docs/prd/portal-zhiyuan-prod.html`（智源站），
+    两站仅域名与品牌文案不同，其余结构一致。
+  - 定位为「自投运网关的对外门户」：new-api 作为后端基础设施不在页面出现，
+    三大入口分别指向用户服务中心（`/console`）、令牌服务中心与文档服务中心。
+  - 样式全部收敛在 `.lmg-portal` 作用域内，按钮盒模型写成行内样式，
+    避免与宿主站点全局 CSS 互相污染；顶栏与页脚交由 new-api 框架渲染，页面不重复出现。
+  - 供应商展示按境内 / 海外分组，两条反向跑马灯并带边缘渐隐遮罩，
+    并遵循 `prefers-reduced-motion` 关闭动画。
+  - 部署方式：把 HTML 放到可公网访问的静态地址，后台「首页内容」填入该 URL
+    （该字段按 Markdown 渲染，直接粘贴 HTML 源码会被转义成纯文本）。
+- 新增门户首页原型 `docs/prototypes/portal-home.html` 及配置样例
+  （`portal.config.example.json` / `portal.env.example`），全站文案与入口由
+  `window.__PORTAL_CONFIG__` 注入，未注入时回落内置默认以便静态直开。
+
+### Changed
+- 旧版 UI 令牌管理页「可用分组」弹窗的分组改为必填，不再允许保存空分组：确定按钮在列表为空时置灰、`handleSave` 前置判空、拒绝移除最后一项分组、移除 `Select` 的 `showClear` 一键清空入口，空列表另有红色 Banner 提示。原「未选择时使用账号默认分组」的降级路径与对应文案随之移除。存量空分组令牌与后端校验语义未改动，此弹窗打开时若为空列表需先选一个分组才能保存。
+
+### Fixed
+- 修复编辑令牌会清空多分组配置的数据破坏：`EditTokenModal` 的 field 白名单不含 `groups`/`smart_route_enabled`，每次编辑令牌（改名、限额、过期时间等）都会把这两个字段吞成空串/false。现用 `passthroughRef` 在 `loadToken` 时捕获原值，`submit` 时展开进请求体透传。
+- 修复管理员编辑令牌会丢失智能路由开关：`UpdateTokenAdmin` 遗漏 `cleanToken.SmartRouteEnabled` 赋值（`UpdateToken` 已有此行），现已补齐。
+- 修复令牌 `group` 与 `groups` 字段语义不一致导致的路由缺失：建立不变式 `group == groups[0]`，写侧归一化（`NormalizeGroups()`）+ 启动迁移补齐存量，确保默认分组恒在候选队列首位。修复前 `groups` 不含 `group`，多分组路由只按 `TokenGroups` 构造候选（`channel_select.go:130`），`group` 指向的分组从不被尝试。
+- 修复 Task 3 迁移后 playground 分组选择器失效：迁移让全量令牌进入多分组分支（`groups` 全量非空），该分支只看 `TokenGroups` 不看 `usingGroup`，而 playground 选组正是靠改写 `usingGroup`。现在 playground 显式指定分组时清空 `ContextKeyTokenGroups`，令路由退回单组分支。
 - 修复管理员升级/降级用户角色（或禁用用户）后，权限需目标用户退出重登才生效的问题
   - 后端：`authHelper` 鉴权时不再只信任 gin session 中登录时写入的 role/status/group，
     改为按 `GetUserCache`（配合 `ManageUser` 已有的缓存失效）校准最新值；缓存读失败时
