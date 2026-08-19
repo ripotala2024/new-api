@@ -2,7 +2,46 @@
 
 ## [Unreleased]
 
+### Added (会话轨迹异步化加固)
+- 独立 trace Redis 客户端（`TRACE_REDIS_CONN_STRING`）：轨迹写入可与主业务 Redis 隔离，
+  避免轨迹量突增挤占连接池、拖慢计费与限流等关键路径。留空回退共享 Redis，
+  本地开发无需额外实例。写入超时（`TRACE_REDIS_WRITE_TIMEOUT_MS`，默认 2000ms）
+  防止 trace Redis 卡死时长期占用 worker。
+- 非阻塞 worker pool（`TRACE_WORKER_POOL_SIZE`，默认 100）：池满时直接丢弃记录并计数，
+  不排队、不阻塞请求。轨迹在高负载下是尽力而为——为保住轨迹而拖慢真实请求不划算。
+  丢弃日志限频到每 10 秒最多 1 条并附窗口累计数，避免过载时日志自身成为负担。
+- 请求/响应捕获上限（`TRACE_REQUEST_MAX_BYTES` / `TRACE_RESPONSE_MAX_BYTES`，各默认 1 MiB）：
+  请求体需全量进内存才能入队，无上限时单个大请求就能显著放大主站内存占用。
+- Uploader 有界聚合：`TRACE_SESSION_MAX_RECORDS`（50）与 `TRACE_SESSION_MAX_BYTES`（4 MiB）
+  给单会话设上限。两个维度都需要——少量长上下文记录可能比大量短记录更占内存。
+- Uploader 全局高水位（`TRACE_AGGREGATOR_MAX_BYTES`，默认 192 MiB）：单会话上限管不住进程总量，
+  多个会话同时活跃、各自都没超标时总量仍会一直涨。达到高水位后暂停从队列取新记录，
+  优先 flush 最大会话，腾出内存再恢复消费；暂停期间记录安全留在 Redis。
+- `docs/trace-config.md`：21 个环境变量的完整配置参考，含高水位与容器 memory limit
+  的联动约束、三项上限拒绝 0 值的原因，以及现象到配置项的排查对照表。
+
+### Changed
+- `TraceRecord` 新增 `request_truncated` / `response_truncated` / `response_observed_bytes`
+  三个字段，用 `omitempty` 保证未截断记录与旧格式逐字节一致，向后兼容。
+  截断标记让查询侧能区分「内容本来就短」和「被截断了」。
+- Uploader 三项聚合上限与主站三项数值配置均拒绝 0 和负数并回落默认值：
+  「上限为 0」等于取消上限，恰好恢复了要防的无界增长；pool size 为 0 还会让
+  `ants.NewPool` 直接失败，等于静默禁用轨迹而非限制它。
+- `.env.trace.example` 补齐至覆盖代码读取的全部环境变量，并按主站侧 / uploader 侧分段。
+  两侧读取的变量不同，配错位置不报错、只是不生效。
+- `trace-uploader` 在 docker-compose 与 K8s 中均设 512 MiB memory limit。
+  高水位默认 192 MiB 是按此值留足余量估的：无 limit 时容器可无限膨胀，高水位只是个数字。
+
 ### Fixed
+- 主站轨迹写入侧硬编码 `trace:queue`，不读 `TRACE_QUEUE_KEY`，而 uploader 侧读取该变量。
+  设置后两侧指向不同键：记录堆在写入侧键上无人消费，查询侧永远为空且两端都不报错。
+  该键是两侧唯一交汇点，现已统一从配置读取；空值回落默认键——向 `""` 执行 RPUSH
+  会成功，落在无人读取的列表上等于静默丢弃全部记录。
+- 移除死配置 `TRACE_SESSION_PREFIX`：曾被定义、读取并有测试断言默认值，
+  但无任何生产代码使用，留着会让运维以为可调整会话键前缀。
+- trace Redis 故障或超时不再影响主业务响应。
+- OSS 长时间失败不再导致 uploader 内存无界增长直至 OOM。OOM 的后果不止进程重启——
+  processing list 中的记录得不到确认，新实例启动后会重复消费并重复上传。
 - 修复管理员升级/降级用户角色（或禁用用户）后，权限需目标用户退出重登才生效的问题
   - 后端：`authHelper` 鉴权时不再只信任 gin session 中登录时写入的 role/status/group，
     改为按 `GetUserCache`（配合 `ManageUser` 已有的缓存失效）校准最新值；缓存读失败时
