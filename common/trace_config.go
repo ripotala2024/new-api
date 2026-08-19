@@ -108,6 +108,20 @@ func GetTraceConfig() *TraceConfig {
 	return traceConfig
 }
 
+// SetTraceConfigForTest overrides the resolved configuration and returns a
+// restore function.
+//
+// GetTraceConfig latches its result through sync.Once, so a test cannot reach
+// the caps by setting environment variables — the config may already be
+// resolved. Tests that need a small cap have no other way in.
+func SetTraceConfigForTest(cfg TraceConfig) (restore func()) {
+	traceConfigOnce.Do(func() {})
+	previous := traceConfig
+	replacement := cfg
+	traceConfig = &replacement
+	return func() { traceConfig = previous }
+}
+
 // positiveEnvOrDefault rejects non-positive overrides. A cap of 0 would drop
 // every body and a pool size of 0 makes ants.NewPool fail, either of which
 // disables trace silently instead of bounding it.

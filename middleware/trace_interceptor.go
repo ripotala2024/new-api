@@ -102,11 +102,46 @@ func TraceInterceptor() gin.HandlerFunc {
 			}
 		}
 
+		// Bound the request body before it reaches the queue.
+		requestBody, requestTruncated := capTraceRequest(requestBody, common.GetTraceConfig().RequestMaxBytes)
+
 		// Async write to Redis
 		if tid, ok := tokenID.(int); ok {
-			common.AsyncWriteTraceToRedis(c, tid, sessionID, requestBody, responseBody, duration, c.Writer.Status())
+			common.AsyncWriteTraceToRedis(c, tid, sessionID, requestBody, responseBody, duration, c.Writer.Status(), requestTruncated)
 		}
 	}
+}
+
+// capTraceRequest bounds a captured request body to limit bytes, reporting
+// whether it had to truncate.
+//
+// Without a cap an oversized request went into the Redis queue whole, where it
+// both occupies queue memory and still exceeds the query side's read cap — the
+// record is written but can never be read back.
+//
+// The body is already a map by the time it arrives here, so the cap cannot just
+// slice bytes off: a sliced JSON document fails to unmarshal and the uploader
+// discards the entire record, turning a partial trace into no trace. Oversized
+// bodies therefore degrade to the same _raw form used for unparseable
+// responses, which preserves content and marks it while staying valid JSON.
+func capTraceRequest(body map[string]interface{}, limit int) (map[string]interface{}, bool) {
+	if body == nil || limit <= 0 {
+		return body, false
+	}
+
+	encoded, err := common.Marshal(body)
+	if err != nil {
+		// Trace is a side channel: a body that cannot be marshalled here would
+		// also fail in the worker, and claiming truncation would misreport why.
+		return body, false
+	}
+	if len(encoded) <= limit {
+		return body, false
+	}
+
+	return map[string]interface{}{
+		common.TraceRawResponseKey: string(encoded[:limit]),
+	}, true
 }
 
 // traceRawBodyLimit caps the retained raw body. An unparseable payload can be an
