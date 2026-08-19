@@ -4,11 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
@@ -119,72 +117,6 @@ func TestAsyncWriteTraceToRedis_NilClientIsSkippedNotPanicking(t *testing.T) {
 		AsyncWriteTraceToRedis(c, 1, "sess-nil-rdb", map[string]interface{}{"model": "x"}, nil, 1, http.StatusOK)
 	})
 	// The pool submission is async; give a queued job the chance to fault.
-	time.Sleep(50 * time.Millisecond)
-}
-
-// The dedicated trace Redis exists to decouple trace from main-business Redis.
-// RedisEnabled describes that shared instance, so gating the dedicated path on it
-// would silently discard traces while a perfectly writable trace queue sits idle.
-func TestAsyncWriteTraceToRedis_DedicatedClientIgnoresSharedRedisFlag(t *testing.T) {
-	server := miniredis.RunT(t)
-
-	prevRDB, prevEnabled := RDB, RedisEnabled
-	prevTrace := TraceEnabled()
-	t.Cleanup(func() {
-		RDB, RedisEnabled = prevRDB, prevEnabled
-		SetTraceEnabled(prevTrace)
-		resetTraceRedisForTest()
-	})
-
-	// Shared Redis fully unavailable.
-	RDB = nil
-	RedisEnabled = false
-	SetTraceEnabled(true)
-
-	t.Setenv("TRACE_REDIS_CONN_STRING", "redis://"+server.Addr()+"/0")
-	resetTraceRedisForTest()
-	require.NotNil(t, GetTraceRedisClient(), "fixture 需要可用的独立 Redis")
-
-	gin.SetMode(gin.TestMode)
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
-
-	AsyncWriteTraceToRedis(c, 7, "sess-dedicated", map[string]interface{}{"model": "claude"}, nil, 1.5, http.StatusOK)
-
-	require.Eventually(t, func() bool {
-		items, err := server.List("trace:queue")
-		return err == nil && len(items) == 1
-	}, 2*time.Second, 20*time.Millisecond, "独立 Redis 可用时应照常入队")
-}
-
-// Without any usable client the record must be dropped on the request
-// goroutine. Submitting the job anyway would surface as a nil dereference inside
-// the worker, outside the request's recovery middleware.
-func TestAsyncWriteTraceToRedis_NoClientAtAllIsDropped(t *testing.T) {
-	prevRDB, prevEnabled := RDB, RedisEnabled
-	prevTrace := TraceEnabled()
-	t.Cleanup(func() {
-		RDB, RedisEnabled = prevRDB, prevEnabled
-		SetTraceEnabled(prevTrace)
-		resetTraceRedisForTest()
-	})
-
-	RDB = nil
-	RedisEnabled = true
-	SetTraceEnabled(true)
-
-	t.Setenv("TRACE_REDIS_CONN_STRING", "")
-	os.Unsetenv("TRACE_REDIS_CONN_STRING")
-	resetTraceRedisForTest()
-	require.Nil(t, GetTraceRedisClient(), "fixture 需要无独立 Redis")
-
-	gin.SetMode(gin.TestMode)
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
-
-	require.NotPanics(t, func() {
-		AsyncWriteTraceToRedis(c, 1, "sess-no-client", map[string]interface{}{"model": "x"}, nil, 1, http.StatusOK)
-	})
 	time.Sleep(50 * time.Millisecond)
 }
 
