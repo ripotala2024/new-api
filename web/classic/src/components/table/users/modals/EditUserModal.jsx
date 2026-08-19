@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useContext, useEffect, useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   API,
@@ -25,7 +25,9 @@ import {
   showSuccess,
   renderQuota,
   getCurrencyConfig,
+  setUserData,
 } from '../../../../helpers';
+import { UserContext } from '../../../../context/User';
 import {
   quotaToDisplayAmount,
   displayAmountToQuota,
@@ -62,6 +64,7 @@ const { Text, Title } = Typography;
 
 const EditUserModal = (props) => {
   const { t } = useTranslation();
+  const [userState, userDispatch] = useContext(UserContext);
   const userId = props.editingUser.id;
   const [loading, setLoading] = useState(true);
   const [adjustModalOpen, setAdjustModalOpen] = useState(false);
@@ -97,6 +100,7 @@ const EditUserModal = (props) => {
     tag: '',
     remark: '',
     record_ip_log: false,
+    record_trace: false,
   });
 
   const fetchGroups = async () => {
@@ -129,17 +133,20 @@ const EditUserModal = (props) => {
       data.quota_amount = Number(
         quotaToDisplayAmount(data.quota || 0).toFixed(6),
       );
-      // 解析 setting JSON 取 record_ip_log
+      // 解析 setting JSON 取 record_ip_log 和 record_trace
       let recordIpLog = false;
+      let recordTrace = false;
       if (data.setting) {
         try {
           const setting = JSON.parse(data.setting);
           recordIpLog = setting.record_ip_log ?? false;
+          recordTrace = setting.record_trace ?? false;
         } catch (e) {
           // JSON 解析失败，保持 false
         }
       }
       data.record_ip_log = recordIpLog;
+      data.record_trace = recordTrace;
       setInputs({ ...getInitValues(), ...data });
     } else {
       showError(message);
@@ -181,6 +188,22 @@ const EditUserModal = (props) => {
     const { success, message } = res.data;
     if (success) {
       showSuccess(t('用户信息更新成功！'));
+      // record_trace 决定「会话轨迹」菜单与路由是否可见，而菜单读的是 UserContext。
+      // props.refresh() 只刷用户列表，改自己的开关时菜单不会动 —— 这里补一次
+      // /api/user/self，让入口即时出现或消失，无需重新登录。
+      // 改别人时不刷：对方的页面得由对方自己刷新才会变。
+      const editedSelf = !userId || parseInt(userId) === userState?.user?.id;
+      if (editedSelf) {
+        try {
+          const selfRes = await API.get('/api/user/self');
+          if (selfRes.data.success && selfRes.data.data) {
+            userDispatch({ type: 'login', payload: selfRes.data.data });
+            setUserData(selfRes.data.data);
+          }
+        } catch (e) {
+          // 静默失败：开关已保存成功，刷新失败只影响入口何时更新
+        }
+      }
       props.refresh();
       props.handleClose();
     } else {
@@ -360,6 +383,14 @@ const EditUserModal = (props) => {
                         field='record_ip_log'
                         label={t('recordIpLog')}
                         extraText={t('recordIpLogHint')}
+                      />
+                    </Col>
+
+                    <Col span={24}>
+                      <Form.Switch
+                        field='record_trace'
+                        label={t('recordTrace')}
+                        extraText={t('recordTraceHint')}
                       />
                     </Col>
                   </Row>

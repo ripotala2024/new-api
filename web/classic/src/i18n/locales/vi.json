@@ -4270,6 +4270,11 @@
     "耗时分布": "Phân bố thời lượng",
     "首字时间分布": "Phân bố thời gian token đầu",
     "样本": "Mẫu",
-    "IP 地址": "Địa chỉ IP"
+    "IP 地址": "Địa chỉ IP",
+    "今天": "Hôm nay",
+    "近 7 天": "7 ngày qua",
+    "本周": "Tuần này",
+    "近 30 天": "30 ngày qua",
+    "本月": "Tháng này"
   }
 }

@@ -98,6 +98,8 @@ const OPERATIONS_SECTIONS = [
     build: (settings: OperationsSettings) => (
       <LogSettingsSection
         defaultEnabled={Boolean(settings.LogConsumeEnabled)}
+        defaultTraceEnabled={Boolean(settings.TraceEnabled)}
+        defaultTraceReadMaxBytes={Number(settings.TraceReadMaxBytes) || undefined}
       />
     ),
   },

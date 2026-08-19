@@ -1,0 +1,179 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: trace-uploader-config
+  namespace: newapi-master
+data:
+  oss-endpoint: "oss-cn-hangzhou.aliyuncs.com"
+  oss-bucket: "new-api-traces"
+  upload-interval: "3600"
+  session-timeout: "1800"
+  redis-conn-string: "redis://:123456@redis:6379/0"
+  # 有界聚合：空闲超时曾是唯一上传条件，持续活跃的会话永不超时，
+  # 内存无界增长直到 OOMKill；OOMKill 又会让 processing list 记录得不到确认，
+  # 新 Pod 启动后重复消费。三项均只接受正整数，填 0 会回落默认值。
+  session-max-records: "50"
+  session-max-bytes: "4194304"        # 4 MiB
+  # 全局高水位：达到即暂停消费、优先上传。必须显著小于容器 memory limit
+  # （下方 512Mi）才能起到保护作用，也必须显著大于 session-max-bytes，
+  # 否则单个会话就能长期顶住高水位。
+  aggregator-max-bytes: "201326592"   # 192 MiB
+  # 必须与主站写入侧一致，否则 uploader 消费不到任何记录
+  queue-key: "trace:queue"
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: trace-uploader-oss
+  namespace: newapi-master
+type: Opaque
+stringData:
+  access-key-id: "LTAI5txxxxxxxxxxxxxx"  # ⚠️ 替换为真实 AccessKeyID
+  access-key-secret: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"  # ⚠️ 替换为真实 AccessKeySecret
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trace-uploader
+  namespace: newapi-master
+  labels:
+    app: trace-uploader
+    component: trace
+spec:
+  replicas: 2  # 生产环境建议 2-3 个副本并行消费
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: trace-uploader
+  template:
+    metadata:
+      labels:
+        app: trace-uploader
+        component: trace
+    spec:
+      containers:
+      - name: trace-uploader
+        image: registry.cn-hangzhou.aliyuncs.com/lingmiaoai.com-cc-extends/new-api/trace-uploader:latest
+        imagePullPolicy: Always
+        env:
+        - name: REDIS_CONN_STRING
+          valueFrom:
+            configMapKeyRef:
+              name: trace-uploader-config
+              key: redis-conn-string
+        - name: TRACE_OSS_ENDPOINT
+          valueFrom:
+            configMapKeyRef:
+              name: trace-uploader-config
+              key: oss-endpoint
+        - name: TRACE_OSS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: trace-uploader-oss
+              key: access-key-id
+        - name: TRACE_OSS_ACCESS_KEY_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: trace-uploader-oss
+              key: access-key-secret
+        - name: TRACE_OSS_BUCKET
+          valueFrom:
+            configMapKeyRef:
+              name: trace-uploader-config
+              key: oss-bucket
+        - name: TRACE_UPLOAD_INTERVAL
+          valueFrom:
+            configMapKeyRef:
+              name: trace-uploader-config
+              key: upload-interval
+        - name: TRACE_SESSION_TIMEOUT
+          valueFrom:
+            configMapKeyRef:
+              name: trace-uploader-config
+              key: session-timeout
+        - name: TRACE_SESSION_MAX_RECORDS
+          valueFrom:
+            configMapKeyRef:
+              name: trace-uploader-config
+              key: session-max-records
+        - name: TRACE_SESSION_MAX_BYTES
+          valueFrom:
+            configMapKeyRef:
+              name: trace-uploader-config
+              key: session-max-bytes
+        - name: TRACE_AGGREGATOR_MAX_BYTES
+          valueFrom:
+            configMapKeyRef:
+              name: trace-uploader-config
+              key: aggregator-max-bytes
+        - name: TRACE_QUEUE_KEY
+          valueFrom:
+            configMapKeyRef:
+              name: trace-uploader-config
+              key: queue-key
+        # Deployment 每次重启都会换 Pod 名，旧 processing list 会被其他副本
+        # 当作「死实例遗留」接管——这是设计好的行为，在途记录不会丢。
+        # 若希望 Pod 重启后仍认领自己的在途记录，需改用 StatefulSet 并
+        # 将 TRACE_INSTANCE_ID 设为稳定的序号名。
+        - name: TRACE_INSTANCE_ID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: TZ
+          value: "Asia/Shanghai"
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          # limit 必须显著高于 aggregator-max-bytes（192 MiB）：高水位控制的是
+          # 聚合缓冲，OSS 上传缓冲、Go runtime 与 GC 尚未回收的对象都在其之外。
+          # 调高 aggregator-max-bytes 时必须同步调高这里，否则先 OOMKill 再触发高水位。
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        livenessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - ps aux | grep trace-uploader | grep -v grep
+          initialDelaySeconds: 10
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - ps aux | grep trace-uploader | grep -v grep
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+      restartPolicy: Always
+      # 如果使用私有镜像仓库，需要配置 imagePullSecrets
+      # imagePullSecrets:
+      # - name: registry-secret
+
+---
+# 可选：ServiceMonitor for Prometheus（如果后续添加 metrics 接口）
+# apiVersion: monitoring.coreos.com/v1
+# kind: ServiceMonitor
+# metadata:
+#   name: trace-uploader
+#   namespace: new-api
+# spec:
+#   selector:
+#     matchLabels:
+#       app: trace-uploader
+#   endpoints:
+#   - port: metrics
+#     interval: 30s

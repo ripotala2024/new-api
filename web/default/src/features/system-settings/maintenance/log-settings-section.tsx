@@ -80,12 +80,16 @@ import type { LogCleanupTask } from '../types'
 
 const logSettingsSchema = z.object({
   LogConsumeEnabled: z.boolean(),
+  TraceEnabled: z.boolean(),
+  TraceReadMaxMiB: z.coerce.number().int().min(1).max(128),
 })
 
 type LogSettingsFormValues = z.infer<typeof logSettingsSchema>
 
 type LogSettingsSectionProps = {
   defaultEnabled: boolean
+  defaultTraceEnabled?: boolean
+  defaultTraceReadMaxBytes?: number
 }
 
 type ServerLogInfo = {
@@ -141,13 +145,22 @@ function isActiveLogCleanupTask(task: LogCleanupTask | null) {
 
 export function LogSettingsSection({
   defaultEnabled,
+  defaultTraceEnabled = false,
+  defaultTraceReadMaxBytes = 8 * 1024 * 1024,
 }: LogSettingsSectionProps) {
+  // 界面按 MiB 填写，后端按字节存储
+  const defaultTraceReadMaxMiB = Math.max(
+    1,
+    Math.round(defaultTraceReadMaxBytes / 1024 / 1024)
+  )
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
   const form = useForm<LogSettingsFormValues>({
     resolver: zodResolver(logSettingsSchema),
     defaultValues: {
       LogConsumeEnabled: defaultEnabled,
+      TraceEnabled: defaultTraceEnabled,
+      TraceReadMaxMiB: defaultTraceReadMaxMiB,
     },
   })
 
@@ -174,8 +187,12 @@ export function LogSettingsSection({
   }, [])
 
   useEffect(() => {
-    form.reset({ LogConsumeEnabled: defaultEnabled })
-  }, [defaultEnabled, form])
+    form.reset({
+      LogConsumeEnabled: defaultEnabled,
+      TraceEnabled: defaultTraceEnabled,
+      TraceReadMaxMiB: defaultTraceReadMaxMiB,
+    })
+  }, [defaultEnabled, defaultTraceEnabled, defaultTraceReadMaxMiB, form])
 
   useEffect(() => {
     fetchServerLogInfo()
@@ -257,11 +274,33 @@ export function LogSettingsSection({
   }, [logCleanupActive, logCleanupTaskId, t])
 
   const onSubmit = async (values: LogSettingsFormValues) => {
-    if (values.LogConsumeEnabled === defaultEnabled) return
-    await updateOption.mutateAsync({
-      key: 'LogConsumeEnabled',
-      value: values.LogConsumeEnabled,
-    })
+    const jobs = []
+    if (values.LogConsumeEnabled !== defaultEnabled) {
+      jobs.push(
+        updateOption.mutateAsync({
+          key: 'LogConsumeEnabled',
+          value: values.LogConsumeEnabled,
+        })
+      )
+    }
+    if (values.TraceEnabled !== defaultTraceEnabled) {
+      jobs.push(
+        updateOption.mutateAsync({
+          key: 'TraceEnabled',
+          value: values.TraceEnabled,
+        })
+      )
+    }
+    if (values.TraceReadMaxMiB !== defaultTraceReadMaxMiB) {
+      jobs.push(
+        updateOption.mutateAsync({
+          key: 'TraceReadMaxBytes',
+          value: String(values.TraceReadMaxMiB * 1024 * 1024),
+        })
+      )
+    }
+    if (jobs.length === 0) return
+    await Promise.all(jobs)
   }
 
   const handleRequestCleanLogs = () => {
@@ -364,6 +403,57 @@ export function LogSettingsSection({
                 </FormControl>
                 <FormMessage />
               </SettingsSwitchItem>
+            )}
+          />
+
+          <FormField
+            control={form.control}
+            name='TraceEnabled'
+            render={({ field }) => (
+              <SettingsSwitchItem>
+                <SettingsSwitchContent>
+                  <FormLabel>{t('Enable session trajectory')}</FormLabel>
+                  <FormDescription>
+                    {t(
+                      'TRACE_ENABLED env is only the startup default. When off, stop capture and hide the session trajectory menu.'
+                    )}
+                  </FormDescription>
+                </SettingsSwitchContent>
+                <FormControl>
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+                <FormMessage />
+              </SettingsSwitchItem>
+            )}
+          />
+
+          <FormField
+            control={form.control}
+            name='TraceReadMaxMiB'
+            render={({ field }) => (
+              <SettingsControlGroup className='space-y-2'>
+                <FormLabel>
+                  {t('Trace read limit per file (MiB)')}
+                </FormLabel>
+                <FormDescription>
+                  {t(
+                    'Maximum bytes read from one trace object. A limit below the size of a single record truncates it and the trace becomes unqueryable. Minimum 1 MiB.'
+                  )}
+                </FormDescription>
+                <FormControl>
+                  <Input
+                    type='number'
+                    min={1}
+                    max={128}
+                    className='max-w-40'
+                    {...field}
+                  />
+                </FormControl>
+                <FormMessage />
+              </SettingsControlGroup>
             )}
           />
 

@@ -46,6 +46,8 @@ export default function SettingsLog(props) {
   const [loadingCleanHistoryLog, setLoadingCleanHistoryLog] = useState(false);
   const [inputs, setInputs] = useState({
     LogConsumeEnabled: false,
+    TraceEnabled: false,
+    TraceReadMaxBytes: 8,
     historyTimestamp: dayjs().subtract(1, 'month').toDate(),
   });
   const refForm = useRef();
@@ -61,6 +63,9 @@ export default function SettingsLog(props) {
       let value = '';
       if (typeof inputs[item.key] === 'boolean') {
         value = String(inputs[item.key]);
+      } else if (item.key === 'TraceReadMaxBytes') {
+        // 界面按 MiB 填写，后端按字节存储
+        value = String(Number(inputs[item.key]) * 1024 * 1024);
       } else {
         value = inputs[item.key];
       }
@@ -186,6 +191,12 @@ export default function SettingsLog(props) {
         currentInputs[key] = props.options[key];
       }
     }
+    if (currentInputs['TraceReadMaxBytes'] !== undefined) {
+      currentInputs['TraceReadMaxBytes'] = Math.max(
+        1,
+        Math.round(Number(currentInputs['TraceReadMaxBytes']) / 1024 / 1024),
+      );
+    }
     currentInputs['historyTimestamp'] = inputs.historyTimestamp;
     setInputs(Object.assign(inputs, currentInputs));
     setInputsRow(structuredClone(currentInputs));
@@ -212,6 +223,43 @@ export default function SettingsLog(props) {
                     setInputs({
                       ...inputs,
                       LogConsumeEnabled: value,
+                    });
+                  }}
+                />
+              </Col>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.Switch
+                  field={'TraceEnabled'}
+                  label={t('启用会话轨迹记录')}
+                  extraText={t(
+                    '环境变量 TRACE_ENABLED 仅作启动初始值；关闭后停止采集并隐藏「会话轨迹」入口',
+                  )}
+                  size='default'
+                  checkedText='｜'
+                  uncheckedText='〇'
+                  onChange={(value) => {
+                    setInputs({
+                      ...inputs,
+                      TraceEnabled: value,
+                    });
+                  }}
+                />
+              </Col>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.InputNumber
+                  field={'TraceReadMaxBytes'}
+                  label={t('轨迹单文件读取上限 (MiB)')}
+                  extraText={t(
+                    '查询会话轨迹时单个文件的最大读取量；低于单条记录大小会导致记录被截断而查不到，最小 1 MiB',
+                  )}
+                  min={1}
+                  max={128}
+                  step={1}
+                  disabled={!inputs.TraceEnabled}
+                  onChange={(value) => {
+                    setInputs({
+                      ...inputs,
+                      TraceReadMaxBytes: value,
                     });
                   }}
                 />

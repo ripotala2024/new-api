@@ -84,4 +84,8 @@ const (
 	// fallback in authHelper (finishAdminAudit) skips its record to avoid
 	// duplicate entries.
 	ContextKeyAuditLogged ContextKey = "audit_logged"
+
+	// ContextKeyModifiedRequest stores the modified upstream request after relay conversion.
+	// Used by trace_interceptor to capture the actual request sent to upstream providers.
+	ContextKeyModifiedRequest ContextKey = "modified_request"
 )

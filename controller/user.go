@@ -629,6 +629,7 @@ func GetUserModels(c *gin.Context) {
 type UpdateUserRequest struct {
 	model.User
 	RecordIpLog *bool `json:"record_ip_log,omitempty"` // 管理员设置用户的日志IP记录开关
+	RecordTrace *bool `json:"record_trace,omitempty"`  // 管理员设置用户的会话轨迹记录开关
 }
 
 func UpdateUser(c *gin.Context) {
@@ -665,13 +666,18 @@ func UpdateUser(c *gin.Context) {
 		updatedUser.Password = "" // rollback to what it should be
 	}
 	updatePassword := updatedUser.Password != ""
-	// 如果前端传了 record_ip_log，需要 read-modify-write Setting（避免误伤 webhook/bark 等字段）。
+	// 如果前端传了 record_ip_log 或 record_trace，需要 read-modify-write Setting（避免误伤 webhook/bark 等字段）。
 	// EditWithTx 只更新固定几个列，且末尾会用库中记录覆盖内存对象，因此这里预先算好 setting 字符串，
 	// 在事务内单独落库，而不是依赖 updatedUser.Setting（它不会被 EditWithTx 写入）。
 	var newSettingValue *string
-	if req.RecordIpLog != nil {
+	if req.RecordIpLog != nil || req.RecordTrace != nil {
 		setting := originUser.GetSetting()     // 读取现有 Setting
-		setting.RecordIpLog = *req.RecordIpLog // 只修改这一个字段
+		if req.RecordIpLog != nil {
+			setting.RecordIpLog = *req.RecordIpLog // 修改 IP 日志记录开关
+		}
+		if req.RecordTrace != nil {
+			setting.RecordTrace = *req.RecordTrace // 修改会话轨迹记录开关
+		}
 		settingBytes, err := common.Marshal(setting)
 		if err != nil {
 			common.ApiError(c, err)

@@ -1,0 +1,950 @@
+package controller
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/aliyun/aliyun-oss-go-sdk/oss"
+	"github.com/gin-gonic/gin"
+)
+
+var (
+	ossClientCache *oss.Client
+	ossBucketCache *oss.Bucket
+	ossClientMutex sync.Mutex
+)
+
+// errTraceOSSNotConfigured 表示部署方没开启轨迹存储，属于正常状态而非故障。
+// 调用方必须用 errors.Is 区分它与真正的 OSS 故障（凭证错误、endpoint 不可达），
+// 不要匹配错误文案。
+var errTraceOSSNotConfigured = errors.New("trace OSS storage is not configured")
+
+// errTraceTokenForbidden 表示调用者请求的 token 不在其可见范围内 —— 不存在，
+// 或者属于别的用户。为不泄漏「该 token 是否存在」，调用方按空结果响应而非 404/403。
+var errTraceTokenForbidden = errors.New("token is not visible to caller")
+
+// traceQueryPendingHint 提示调用方「查不到不等于没有」：记录要等会话静默
+// TRACE_SESSION_TIMEOUT 秒（默认 30 分钟）后才由 trace-uploader 归档进 OSS。
+const traceQueryPendingHint = "最近的记录需等会话静默后才归档到对象存储，可能尚未可见"
+
+// traceTokenScopeLimit 限制一次查询最多展开多少个本人 token 前缀，避免
+// token 极多的用户把一次列表查询放大成上千次 ListObjects。
+const traceTokenScopeLimit = 200
+
+// ListTraces returns session traces for admin/console query.
+// All filters are optional — empty query returns recent records.
+// GET /api/traces?token_id=&token_name=&token_key=&session_id=&start_time=&end_time=&limit=
+func ListTraces(c *gin.Context) {
+	if !traceQueryAllowed(c) {
+		return
+	}
+	callerUserID, restrict := traceCallerScope(c)
+	filter := traceFilter{
+		TokenID:          parseOptionalInt(c.Query("token_id")),
+		TokenName:        strings.TrimSpace(c.Query("token_name")),
+		TokenKey:         normalizeTokenKeyQuery(c.Query("token_key")),
+		SessionID:        strings.TrimSpace(c.Query("session_id")),
+		StartTime:        parseTimeQuery(c.Query("start_time")),
+		EndTime:          parseTimeQuery(c.Query("end_time")),
+		Limit:            parseTraceLimit(c.DefaultQuery("limit", "100")),
+		CallerUserID:     callerUserID,
+		RestrictToCaller: restrict,
+	}
+	respondTraceList(c, filter)
+}
+
+// traceCallerScope 读出鉴权中间件写入的调用者身份，决定本次查询的授权范围。
+// 轨迹记录含完整请求/响应体，非管理员只能看自己名下 token 的轨迹。
+func traceCallerScope(c *gin.Context) (userID int, restrictToCaller bool) {
+	return c.GetInt("id"), c.GetInt("role") < common.RoleAdminUser
+}
+
+// traceQueryAllowed 是会话轨迹查询类接口的统一授权闸门。
+//
+// 判定顺序（任一不满足即拒绝，fail-closed）：
+//  1. 全局开关 TRACE_ENABLED 必须开启；
+//  2. 调用者的用户级开关 setting.record_trace 必须为 true。
+//
+// 管理员不例外：轨迹里含有用户会话正文，用户级开关关闭即视为未授权采集，
+// 因此管理员同样被拒绝，避免绕过用户的显式选择。
+//
+// 返回 false 时已写入 403 响应，调用方只需直接 return。
+func traceQueryAllowed(c *gin.Context) bool {
+	if !common.TraceEnabled() {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"message": "会话轨迹功能未开启",
+		})
+		return false
+	}
+
+	userID := c.GetInt("id")
+	setting, err := model.GetUserSetting(userID, false)
+	if err != nil {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"message": "无法确认会话轨迹权限",
+		})
+		return false
+	}
+
+	if !setting.RecordTrace {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"message": "当前账号未开启会话轨迹",
+		})
+		return false
+	}
+
+	return true
+}
+
+// GetTraces keeps path-style detail query for a single session.
+// GET /api/traces/:token_id/:session_id?limit=N
+func GetTraces(c *gin.Context) {
+	if !traceQueryAllowed(c) {
+		return
+	}
+	tokenID, err := strconv.Atoi(c.Param("token_id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid token_id"})
+		return
+	}
+	sessionID := c.Param("session_id")
+	if sessionID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "session_id required"})
+		return
+	}
+	callerUserID, restrict := traceCallerScope(c)
+	respondTraceList(c, traceFilter{
+		TokenID:          tokenID,
+		SessionID:        sessionID,
+		Limit:            parseTraceLimit(c.DefaultQuery("limit", "100")),
+		CallerUserID:     callerUserID,
+		RestrictToCaller: restrict,
+	})
+}
+
+func respondTraceList(c *gin.Context, filter traceFilter) {
+	tokenIndex, matchedIDs, resolveErr := resolveTokenIndex(filter)
+	if resolveErr != nil {
+		// 越权请求按空结果收场，不回显目标 token 是否存在。
+		if errors.Is(resolveErr, errTraceTokenForbidden) {
+			respondEmptyTraceList(c, "none")
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": resolveErr.Error()})
+		return
+	}
+	if (filter.TokenName != "" || filter.TokenKey != "" || filter.RestrictToCaller) && len(matchedIDs) == 0 {
+		respondEmptyTraceList(c, "none")
+		return
+	}
+	if len(matchedIDs) > 0 {
+		filter.AllowedTokenIDs = matchedIDs
+	}
+
+	if err := ensureOSSClient(); err != nil {
+		// 未配置对象存储是有效的部署状态：返回空列表让前端提示「未配置」，
+		// 而不是把一次正常的空查询变成 500。
+		if errors.Is(err, errTraceOSSNotConfigured) {
+			c.JSON(http.StatusOK, gin.H{
+				"success":      true,
+				"traces":       []map[string]interface{}{},
+				"count":        0,
+				"source":       "unconfigured",
+				"message":      "轨迹对象存储未配置，无法查询历史轨迹",
+				"pending_hint": traceQueryPendingHint,
+			})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": fmt.Sprintf("OSS not available: %v", err),
+		})
+		return
+	}
+
+	traces, err := listTracesFromOSS(filter)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": fmt.Sprintf("Failed to list traces: %v", err),
+		})
+		return
+	}
+
+	sort.SliceStable(traces, func(i, j int) bool {
+		return traceTimestamp(traces[i]) > traceTimestamp(traces[j])
+	})
+	if len(traces) > filter.Limit {
+		traces = traces[:filter.Limit]
+	}
+
+	for i := range traces {
+		tid := toInt(traces[i]["token_id"])
+		if meta, ok := tokenIndex[tid]; ok {
+			traces[i]["token_name"] = meta.Name
+			traces[i]["token_key"] = model.MaskTokenKey(meta.Key)
+		} else if tid > 0 {
+			if t, err := model.GetTokenById(tid); err == nil && t != nil {
+				traces[i]["token_name"] = t.Name
+				traces[i]["token_key"] = t.GetMaskedKey()
+				tokenIndex[tid] = tokenMeta{Name: t.Name, Key: t.Key}
+			}
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success":      true,
+		"traces":       traces,
+		"count":        len(traces),
+		"source":       "oss",
+		"pending_hint": traceQueryPendingHint,
+	})
+}
+
+func respondEmptyTraceList(c *gin.Context, source string) {
+	c.JSON(http.StatusOK, gin.H{
+		"success":      true,
+		"traces":       []map[string]interface{}{},
+		"count":        0,
+		"source":       source,
+		"pending_hint": traceQueryPendingHint,
+	})
+}
+
+type traceFilter struct {
+	TokenID   int
+	TokenName string
+	TokenKey  string
+	SessionID string
+	StartTime int64
+	EndTime   int64
+	Limit     int
+	// CallerUserID 是发起查询的登录用户 id。RestrictToCaller 为 true 时它是
+	// 授权边界，不是可选的展示字段：为 0 会让本次查询匹配不到任何 token。
+	CallerUserID int
+	// RestrictToCaller 为 true 表示调用者不是管理员，本次查询必须收敛到
+	// CallerUserID 名下的 token。由 traceCallerScope 依据角色判定，
+	// 任何新增入口都必须显式设置，否则等于放开越权读取。
+	RestrictToCaller bool
+	// AllowedTokenIDs 是 resolveTokenIndex 解析出的最终可读 token 集合，
+	// 已经过授权过滤，下游前缀构造与记录过滤都以它为准。
+	AllowedTokenIDs map[int]struct{}
+}
+
+type tokenMeta struct {
+	Name string
+	Key  string
+}
+
+func resolveTokenIndex(f traceFilter) (map[int]tokenMeta, map[int]struct{}, error) {
+	index := make(map[int]tokenMeta)
+	matched := make(map[int]struct{})
+
+	if f.TokenID > 0 {
+		t, err := model.GetTokenById(f.TokenID)
+		switch {
+		case err == nil && t != nil && t.Id > 0:
+			// 非管理员请求别人的 token，与请求不存在的 token 同样对待。
+			if f.RestrictToCaller && t.UserId != f.CallerUserID {
+				return index, matched, errTraceTokenForbidden
+			}
+			index[t.Id] = tokenMeta{Name: t.Name, Key: t.Key}
+			matched[t.Id] = struct{}{}
+		case f.RestrictToCaller:
+			// token 查不到时无法证明归属，非管理员一律拒绝，不能放行到前缀构造。
+			return index, matched, errTraceTokenForbidden
+		default:
+			// 管理员保留原行为：token 记录已删除但 OSS 里仍有历史轨迹时可查。
+			matched[f.TokenID] = struct{}{}
+		}
+	}
+
+	needNameOrKey := f.TokenName != "" || f.TokenKey != ""
+	if !needNameOrKey && !(f.RestrictToCaller && f.TokenID == 0) {
+		return index, matched, nil
+	}
+
+	var tokens []model.Token
+	q := model.DB.Model(&model.Token{})
+	if f.RestrictToCaller {
+		q = q.Where("user_id = ?", f.CallerUserID)
+	}
+	if f.TokenName != "" {
+		q = q.Where("name LIKE ?", "%"+escapeLike(f.TokenName)+"%")
+	}
+	if f.TokenKey != "" {
+		q = q.Where(model.GetKeyCol()+" LIKE ?", "%"+escapeLike(f.TokenKey)+"%")
+	}
+	if f.TokenID > 0 {
+		q = q.Where("id = ?", f.TokenID)
+	}
+	if err := q.Limit(traceTokenScopeLimit).Find(&tokens).Error; err != nil {
+		return index, matched, err
+	}
+
+	if f.TokenID == 0 {
+		matched = make(map[int]struct{})
+	}
+	for _, t := range tokens {
+		index[t.Id] = tokenMeta{Name: t.Name, Key: t.Key}
+		matched[t.Id] = struct{}{}
+	}
+	return index, matched, nil
+}
+
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, "\\", "\\\\")
+	s = strings.ReplaceAll(s, "%", "\\%")
+	s = strings.ReplaceAll(s, "_", "\\_")
+	return s
+}
+
+func normalizeTokenKeyQuery(raw string) string {
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimPrefix(raw, "sk-")
+	raw = strings.TrimPrefix(raw, "SK-")
+	return raw
+}
+
+// buildTraceListPrefixes 把过滤条件收敛成尽可能窄的 ListObjects 前缀集合。
+// 单独成函数是为了让契约测试能走真实的查询侧构造路径，而不是在测试里复刻格式。
+func buildTraceListPrefixes(f traceFilter) []string {
+	// 受限调用者的 token 必须已通过 resolveTokenIndex 的归属校验才允许成为前缀，
+	// 这里再确认一次，让本函数自身 fail-closed 而不依赖调用顺序。
+	if f.RestrictToCaller && f.TokenID > 0 {
+		if _, ok := f.AllowedTokenIDs[f.TokenID]; !ok {
+			return nil
+		}
+	}
+	if f.TokenID > 0 && f.SessionID != "" {
+		return []string{common.TraceSessionObjectPrefix(f.TokenID, f.SessionID)}
+	}
+	if f.TokenID > 0 {
+		return []string{common.TraceTokenObjectPrefix(f.TokenID)}
+	}
+	// 受限调用者必须逐 token 展开前缀，哪怕数量超过管理员的收敛阈值：
+	// 退回 TraceObjectRoot 会让一次无过滤查询扫到全库用户的轨迹。
+	if len(f.AllowedTokenIDs) > 0 && (f.RestrictToCaller || len(f.AllowedTokenIDs) <= 20) {
+		prefixes := make([]string, 0, len(f.AllowedTokenIDs))
+		for id := range f.AllowedTokenIDs {
+			prefixes = append(prefixes, common.TraceTokenObjectPrefix(id))
+		}
+		sort.Strings(prefixes)
+		return prefixes
+	}
+	if f.RestrictToCaller {
+		return nil
+	}
+	return []string{common.TraceObjectRoot}
+}
+
+func listTracesFromOSS(f traceFilter) ([]map[string]interface{}, error) {
+	if ossBucketCache == nil {
+		return nil, fmt.Errorf("OSS not ready")
+	}
+
+	prefixes := buildTraceListPrefixes(f)
+
+	out := make([]map[string]interface{}, 0, f.Limit)
+	seenFiles := 0
+	const maxFiles = 50
+
+	for _, prefix := range prefixes {
+		marker := ""
+		for seenFiles < maxFiles && len(out) < f.Limit*2 {
+			lsRes, err := ossBucketCache.ListObjects(oss.Prefix(prefix), oss.Marker(marker), oss.MaxKeys(50))
+			if err != nil {
+				return out, err
+			}
+			objs := lsRes.Objects
+			sort.Slice(objs, func(i, j int) bool { return objs[i].Key > objs[j].Key })
+
+			for _, object := range objs {
+				if !strings.HasSuffix(object.Key, ".jsonl") {
+					continue
+				}
+				seenFiles++
+				recs, err := readTracesWithRange(object.Key, f.Limit)
+				if err != nil {
+					continue
+				}
+				for _, rec := range recs {
+					if matchTraceFilter(rec, f) {
+						out = append(out, rec)
+					}
+				}
+				if seenFiles >= maxFiles || len(out) >= f.Limit*2 {
+					break
+				}
+			}
+			if !lsRes.IsTruncated {
+				break
+			}
+			marker = lsRes.NextMarker
+		}
+	}
+	return out, nil
+}
+
+func matchTraceFilter(rec map[string]interface{}, f traceFilter) bool {
+	tid := toInt(rec["token_id"])
+	if f.TokenID > 0 && tid != f.TokenID {
+		return false
+	}
+	if f.AllowedTokenIDs != nil && len(f.AllowedTokenIDs) > 0 {
+		if _, ok := f.AllowedTokenIDs[tid]; !ok {
+			return false
+		}
+	}
+	if f.SessionID != "" {
+		sid, _ := rec["session_id"].(string)
+		if !strings.Contains(sid, f.SessionID) {
+			return false
+		}
+	}
+	ts := traceTimestamp(rec)
+	if f.StartTime > 0 && ts > 0 && ts < f.StartTime {
+		return false
+	}
+	if f.EndTime > 0 && ts > 0 && ts > f.EndTime {
+		return false
+	}
+	return true
+}
+
+func traceTimestamp(rec map[string]interface{}) int64 {
+	switch v := rec["timestamp"].(type) {
+	case float64:
+		if v > 1e12 {
+			return int64(v / 1000)
+		}
+		return int64(v)
+	case int64:
+		if v > 1e12 {
+			return v / 1000
+		}
+		return v
+	case int:
+		if v > 1e12 {
+			return int64(v / 1000)
+		}
+		return int64(v)
+	case string:
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			return t.Unix()
+		}
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			if n > 1e12 {
+				return n / 1000
+			}
+			return n
+		}
+	}
+	return 0
+}
+
+func parseTraceLimit(s string) int {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 {
+		return 100
+	}
+	if n > 1000 {
+		return 1000
+	}
+	return n
+}
+
+func parseOptionalInt(s string) int {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func parseTimeQuery(s string) int64 {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if n > 1e12 {
+			return n / 1000
+		}
+		return n
+	}
+	layouts := []string{
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+	}
+	for _, layout := range layouts {
+		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			return t.Unix()
+		}
+	}
+	return 0
+}
+
+func ensureOSSClient() error {
+	ossClientMutex.Lock()
+	defer ossClientMutex.Unlock()
+
+	if ossClientCache != nil && ossBucketCache != nil {
+		return nil
+	}
+
+	cfg := common.GetTraceOSSConfig()
+	if cfg.Endpoint == "" || cfg.AccessKeyID == "" {
+		return errTraceOSSNotConfigured
+	}
+
+	client, err := oss.New(cfg.Endpoint, cfg.AccessKeyID, cfg.AccessKeySecret)
+	if err != nil {
+		return fmt.Errorf("failed to create OSS client: %w", err)
+	}
+
+	bucket, err := client.Bucket(cfg.BucketName)
+	if err != nil {
+		return fmt.Errorf("failed to get OSS bucket: %w", err)
+	}
+
+	ossClientCache = client
+	ossBucketCache = bucket
+	return nil
+}
+
+func readTracesWithRange(ossPath string, limit int) ([]map[string]interface{}, error) {
+	maxBytes := common.GetTraceReadMaxBytes()
+
+	body, err := ossBucketCache.GetObject(ossPath, oss.NormalizedRange(fmt.Sprintf("-%d", maxBytes)))
+	if err == nil {
+		defer body.Close()
+		return scanTraceJSONL(io.LimitReader(body, maxBytes), limit, true)
+	}
+
+	body, err = ossBucketCache.GetObject(ossPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read OSS object: %w", err)
+	}
+	defer body.Close()
+
+	return scanTraceJSONL(io.LimitReader(body, maxBytes), limit, false)
+}
+
+func scanTraceJSONL(r io.Reader, limit int, skipFirstLine bool) ([]map[string]interface{}, error) {
+	maxBytes := common.GetTraceReadMaxBytes()
+
+	var traces []map[string]interface{}
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), int(maxBytes))
+
+	if skipFirstLine {
+		scanner.Scan()
+	}
+
+	for scanner.Scan() && len(traces) < limit {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var trace map[string]interface{}
+		if err := common.Unmarshal(line, &trace); err != nil {
+			common.SysError(fmt.Sprintf("Failed to parse trace line: %v", err))
+			continue
+		}
+		traces = append(traces, trace)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("failed to scan JSONL: %w", err)
+	}
+	return traces, nil
+}
+
+func toInt(v interface{}) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int32:
+		return int(n)
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	case float32:
+		return int(n)
+	case string:
+		i, _ := strconv.Atoi(n)
+		return i
+	default:
+		return 0
+	}
+}
+
+// ---- Task 4: OSS 文件列表接口 ----
+
+type TraceFileInfo struct {
+	Name        string `json:"name"`
+	FullPath    string `json:"full_path"`
+	Size        int64  `json:"size"`
+	CreatedAt   string `json:"created_at"`
+	SessionID   string `json:"session_id"`
+	TokenID     int    `json:"token_id"`
+	DownloadURL string `json:"download_url"`
+}
+
+// parseTraceFileFilter 从 Gin Context 解析会话轨迹文件列表的筛选条件。
+//
+// 本函数抽取的直接原因是：时间区间筛选曾完全失效（前端传了参数后端不解析），
+// 测试如果不能独立调用解析逻辑验证参数确实被读取，就会写出「断言自己重复
+// 解析的结果」这种假测试，修了 bug 仍测不出来。
+func parseTraceFileFilter(c *gin.Context) traceFilter {
+	tokenIDStr := c.Query("token_id")
+	sessionID := strings.TrimSpace(c.Query("session_id"))
+	tokenName := strings.TrimSpace(c.Query("token_name"))
+	tokenKey := strings.TrimSpace(c.Query("token_key"))
+	// 时间区间与 ListTraces 共用 parseTimeQuery，接受秒/毫秒时间戳与常见日期布局。
+	startTime := parseTimeQuery(c.Query("start_time"))
+	endTime := parseTimeQuery(c.Query("end_time"))
+
+	var tokenID int
+	if tokenIDStr != "" {
+		tokenID, _ = strconv.Atoi(tokenIDStr)
+	}
+
+	// 授权检查（复用 traceCallerScope）
+	callerUserID := c.GetInt("id")
+	role := c.GetInt("role")
+	restrictToCaller := role < common.RoleAdminUser
+
+	return traceFilter{
+		TokenID:          tokenID,
+		TokenName:        tokenName,
+		TokenKey:         tokenKey,
+		SessionID:        sessionID,
+		StartTime:        startTime,
+		EndTime:          endTime,
+		CallerUserID:     callerUserID,
+		RestrictToCaller: restrictToCaller,
+	}
+}
+
+func ListTraceFiles(c *gin.Context) {
+	if !traceQueryAllowed(c) {
+		return
+	}
+	// 1. 解析参数（分页由前端本地切片完成，后端返回全量）
+	filter := parseTraceFileFilter(c)
+
+	// 2. OSS 可用性检查
+	if err := ensureOSSClient(); err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"source":  "none",
+			"message": "OSS not configured",
+			"data": gin.H{
+				"files": []TraceFileInfo{},
+				"total": 0,
+			},
+		})
+		return
+	}
+
+	// 3. 构建前缀列表（复用 buildTraceListPrefixes）
+
+	// 解析 token 索引以填充 AllowedTokenIDs
+	_, allowedTokenIDs, err := resolveTokenIndex(filter)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"source":  "none",
+			"message": "Access denied",
+			"data": gin.H{
+				"files": []TraceFileInfo{},
+				"total": 0,
+			},
+		})
+		return
+	}
+
+	filter.AllowedTokenIDs = allowedTokenIDs
+	prefixes := buildTraceListPrefixes(filter)
+
+	if len(prefixes) == 0 {
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"source":  "none",
+			"data": gin.H{
+				"files": []TraceFileInfo{},
+				"total": 0,
+			},
+		})
+		return
+	}
+
+	// 5. 全量列举文件（前端本地分页，需要完整集合来算总页数）
+	// filter 整体透传：sessionID 只有在 token_id 同时给出时才被编进前缀，
+	// 否则（如仅按名称筛选）必须在文件层面再过滤一次；时间区间前缀无法表达，
+	// 只能逐对象比对 LastModified。
+	files, err := listFilesFromOSS(prefixes, filter)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": fmt.Sprintf("Failed to list files: %v", err),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"source":  "oss",
+		"data": gin.H{
+			"files": files,
+			"total": len(files),
+		},
+	})
+}
+
+// traceFileListMaxKeys 是单次 ListObjects 的批量大小。
+const traceFileListMaxKeys = 1000
+
+// traceFileListMaxFiles 给全量列举兜一个上限，避免桶膨胀后把内存和响应体拖垮。
+const traceFileListMaxFiles = 5000
+
+// listFilesFromOSS 跨全部前缀列举轨迹文件，按创建时间倒序返回。
+//
+// 这里刻意做全量列举而非游标分页：前端（classic TraceQuery）是本地切片分页，
+// 需要一次拿到完整集合才能算出总条数与总页数。OSS 侧的 marker 只能单向前进，
+// 无法支撑跳页，两者语义对不上。上限由 traceFileListMaxFiles 兜住。
+//
+// 早前的实现只取 prefixes[0]，导致非管理员按 token 展开多前缀时，
+// 只有排序最小的那个 token 的文件可见，其余永久不可达。
+//
+// 时间区间按对象的 LastModified 判定，与返回给前端的 created_at 同源，
+// 保证界面上「时间」筛选条件和展示的创建时间列语义一致。改用记录内的
+// timestamp 会要求逐对象 GetObject，成本不可接受且与展示列对不上。
+func listFilesFromOSS(prefixes []string, f traceFilter) ([]TraceFileInfo, error) {
+	if ossClientCache == nil || ossBucketCache == nil {
+		return nil, fmt.Errorf("OSS client not initialized")
+	}
+
+	files := []TraceFileInfo{}
+
+	for _, prefix := range prefixes {
+		marker := ""
+		for {
+			lsRes, err := ossBucketCache.ListObjects(
+				oss.Prefix(prefix),
+				oss.Marker(marker),
+				oss.MaxKeys(traceFileListMaxKeys),
+			)
+			if err != nil {
+				return nil, err
+			}
+
+			for _, obj := range lsRes.Objects {
+				// 目录占位对象与非轨迹文件直接跳过。
+				if !strings.HasSuffix(obj.Key, ".jsonl") {
+					continue
+				}
+
+				objTokenID, objSessionID, err := parseTraceObjectKey(obj.Key)
+				if err != nil {
+					continue
+				}
+
+				// 受限调用者只能看到自己 token 下的文件。
+				if f.RestrictToCaller {
+					if _, allowed := f.AllowedTokenIDs[objTokenID]; !allowed {
+						continue
+					}
+				}
+
+				// 前缀未编码 session 时（未指定 token_id）在此补过滤。
+				if f.SessionID != "" && !strings.Contains(objSessionID, f.SessionID) {
+					continue
+				}
+
+				// 时间区间过滤必须发生在 append 之前：traceFileListMaxFiles
+				// 约束的是命中数而非扫描数，否则大桶场景下会先被无关文件填满上限，
+				// 让区间内更早的文件永久不可达。
+				if !traceFileWithinTimeRange(obj.LastModified.Unix(), f) {
+					continue
+				}
+
+				downloadURL, _ := ossBucketCache.SignURL(obj.Key, oss.HTTPGet, 3600)
+				files = append(files, TraceFileInfo{
+					Name:        filepath.Base(obj.Key),
+					FullPath:    obj.Key,
+					Size:        obj.Size,
+					CreatedAt:   obj.LastModified.Local().Format("2006-01-02 15:04:05"),
+					SessionID:   objSessionID,
+					TokenID:     objTokenID,
+					DownloadURL: downloadURL,
+				})
+			}
+
+			if !lsRes.IsTruncated || len(files) >= traceFileListMaxFiles {
+				break
+			}
+			marker = lsRes.NextMarker
+		}
+
+		if len(files) >= traceFileListMaxFiles {
+			break
+		}
+	}
+
+	// 最新的会话排在前面，与使用日志的时间倒序习惯一致。
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].CreatedAt != files[j].CreatedAt {
+			return files[i].CreatedAt > files[j].CreatedAt
+		}
+		return files[i].FullPath < files[j].FullPath
+	})
+
+	return files, nil
+}
+
+// traceFileWithinTimeRange 判定某个轨迹文件的修改时间是否落在筛选区间内。
+//
+// 区间为闭区间，两端各自可缺省（0 表示不限）。这里与 matchTraceFilter 的
+// 时间判定刻意不同：后者作用于记录内的 timestamp，且当 ts 为 0（记录缺时间戳）
+// 时放行；对象存储的 LastModified 恒有值，一旦落在区间外就必须排除，
+// 否则用户设定的区间会失效。
+func traceFileWithinTimeRange(modifiedAt int64, f traceFilter) bool {
+	if f.StartTime > 0 && modifiedAt < f.StartTime {
+		return false
+	}
+	if f.EndTime > 0 && modifiedAt > f.EndTime {
+		return false
+	}
+	return true
+}
+
+// parseTraceObjectKey 从对象键还原 token_id 与 session_id。
+//
+// 键格式的唯一真相源是 common.TraceSessionObjectKey：traces/{token_id}/session_{session_id}.jsonl。
+// token 段是裸数字，没有 token_ 前缀 —— 此处曾错误地要求该前缀，导致所有真实键被判非法后跳过，
+// 文件列表恒为空。由 TestParseTraceObjectKeyMatchesUploaderKey 锁住两侧一致。
+func parseTraceObjectKey(key string) (tokenID int, sessionID string, err error) {
+	parts := strings.Split(key, "/")
+	if len(parts) < 3 {
+		return 0, "", fmt.Errorf("invalid key format: %s", key)
+	}
+
+	tokenID, err = strconv.Atoi(parts[1])
+	if err != nil {
+		return 0, "", fmt.Errorf("invalid token_id in key: %s", key)
+	}
+
+	// 提取 session_id: "session_abc123.jsonl" -> "abc123"
+	fileName := parts[len(parts)-1]
+	if !strings.HasSuffix(fileName, ".jsonl") {
+		return 0, "", fmt.Errorf("invalid file suffix in key: %s", key)
+	}
+	sessionID = strings.TrimPrefix(strings.TrimSuffix(fileName, ".jsonl"), "session_")
+
+	return tokenID, sessionID, nil
+}
+
+
+func DownloadTraceFile(c *gin.Context) {
+	if !traceQueryAllowed(c) {
+		return
+	}
+	filePath := strings.TrimSpace(c.Query("file"))
+	if filePath == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "file parameter required",
+		})
+		return
+	}
+
+	// 1. 路径校验
+	if !strings.HasPrefix(filePath, "traces/") || !strings.HasSuffix(filePath, ".jsonl") {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "Invalid file path",
+		})
+		return
+	}
+
+	// 2. 解析对象键提取 token_id
+	tokenID, _, err := parseTraceObjectKey(filePath)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "Invalid object key format",
+		})
+		return
+	}
+
+	// 3. 授权检查
+	callerUserID := c.GetInt("id")
+	role := c.GetInt("role")
+	restrictToCaller := role < common.RoleAdminUser
+
+	if restrictToCaller {
+		token, err := model.GetTokenById(tokenID)
+		if err != nil || token == nil || token.UserId != callerUserID {
+			c.JSON(http.StatusForbidden, gin.H{
+				"success": false,
+				"message": "You do not have permission to download this file",
+			})
+			return
+		}
+	}
+
+	// 4. OSS 可用性检查
+	if err := ensureOSSClient(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": "OSS not configured",
+		})
+		return
+	}
+
+	// 5. 从 OSS 获取文件对象
+	obj, err := ossBucketCache.GetObject(filePath)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"message": fmt.Sprintf("Failed to get file from OSS: %v", err),
+		})
+		return
+	}
+	defer obj.Close()
+
+	// 6. 设置响应头强制浏览器下载（而非打开）
+	fileName := filepath.Base(filePath)
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
+	c.Header("Content-Type", "application/octet-stream")
+	c.Header("Content-Transfer-Encoding", "binary")
+
+	// 7. 流式传输文件内容
+	c.Status(http.StatusOK)
+	if _, err := io.Copy(c.Writer, obj); err != nil {
+		common.SysError(fmt.Sprintf("Failed to stream trace file: %v", err))
+	}
+}
