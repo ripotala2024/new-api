@@ -21,7 +21,7 @@ import React, { lazy, Suspense, useContext, useMemo } from 'react';
 import { Route, Routes, useLocation, useParams } from 'react-router-dom';
 import Loading from './components/common/ui/Loading';
 import User from './pages/User';
-import { AuthRedirect, PrivateRoute, AdminRoute } from './helpers';
+import { AuthRedirect, PrivateRoute, AdminRoute, TraceRoute } from './helpers';
 import RegisterForm from './components/auth/RegisterForm';
 import LoginForm from './components/auth/LoginForm';
 import NotFound from './pages/NotFound';
@@ -37,6 +37,7 @@ import Redemption from './pages/Redemption';
 import TopUp from './pages/TopUp';
 import Log from './pages/Log';
 import LoginLog from './pages/LoginLog';
+import TraceQuery from './pages/TraceQuery';
 import Ranking from './pages/Ranking';
 import Chat from './pages/Chat';
 import Chat2Link from './pages/Chat2Link';
@@ -284,6 +285,16 @@ function App() {
           element={
             <PrivateRoute>
               <Log />
+            </PrivateRoute>
+          }
+        />
+        <Route
+          path='/console/trace'
+          element={
+            <PrivateRoute>
+              <TraceRoute>
+                <TraceQuery />
+              </TraceRoute>
             </PrivateRoute>
           }
         />

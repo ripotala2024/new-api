@@ -20,6 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
 import React from 'react';
 import { Navigate } from 'react-router-dom';
 import { history } from './history';
+import { isTraceVisible } from './trace';
 
 export function authHeader() {
   // return authorization header with jwt token
@@ -63,6 +64,25 @@ export function AdminRoute({ children }) {
     // ignore
   }
   return <Navigate to='/forbidden' replace />;
+}
+
+// 「会话轨迹」页面的路由守卫。菜单隐藏挡不住手输 URL，而后端此时会返回 403，
+// 页面只会渲染成一片空白 —— 直接把人送回控制台首页更明确。
+//
+// 不可见时不去 /forbidden：这不是权限不足，是功能没开，403 页面会误导用户。
+export function TraceRoute({ children }) {
+  const raw = localStorage.getItem('user');
+  if (!raw) {
+    return <Navigate to='/login' state={{ from: history.location }} />;
+  }
+  try {
+    if (isTraceVisible(JSON.parse(raw))) {
+      return children;
+    }
+  } catch (e) {
+    // 解析失败按不可见处理
+  }
+  return <Navigate to='/console' replace />;
 }
 
 export { PrivateRoute };

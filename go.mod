@@ -91,7 +91,10 @@ require (
 
 require (
 	github.com/alicebob/gopher-json v0.0.0-20200520072559-a9ecdc9d1d3a // indirect
+	github.com/aliyun/aliyun-oss-go-sdk v3.0.2+incompatible // indirect
+	github.com/panjf2000/ants/v2 v2.12.1 // indirect
 	github.com/yuin/gopher-lua v1.1.0 // indirect
+	golang.org/x/time v0.15.0 // indirect
 )
 
 require (

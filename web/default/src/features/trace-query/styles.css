@@ -1,0 +1,256 @@
+.trace-query-container {
+  padding: 24px;
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.trace-query-container h1 {
+  margin-bottom: 24px;
+  font-size: 24px;
+  font-weight: 600;
+}
+
+.query-form {
+  margin-bottom: 24px;
+}
+
+.form-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.form-row input {
+  flex: 1;
+  padding: 8px 12px;
+  border: 1px solid #e0e0e0;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.form-row input:disabled {
+  background-color: #f5f5f5;
+  cursor: not-allowed;
+}
+
+.form-row button {
+  padding: 8px 24px;
+  background-color: #1976d2;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.form-row button:hover:not(:disabled) {
+  background-color: #1565c0;
+}
+
+.form-row button:disabled {
+  background-color: #ccc;
+  cursor: not-allowed;
+}
+
+.form-row button:nth-child(6) {
+  background-color: #757575;
+}
+
+.form-row button:nth-child(6):hover:not(:disabled) {
+  background-color: #616161;
+}
+
+.pending-hint {
+  margin-bottom: 16px;
+  padding: 12px;
+  background-color: #fff3e0;
+  color: #e65100;
+  border-radius: 4px;
+  font-size: 14px;
+  border-left: 4px solid #ff9800;
+}
+
+.source-info {
+  margin-bottom: 16px;
+  padding: 8px 12px;
+  background-color: #e3f2fd;
+  color: #1565c0;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.error-message {
+  margin-bottom: 16px;
+  padding: 12px;
+  background-color: #ffebee;
+  color: #c62828;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.trace-list h2 {
+  margin-bottom: 16px;
+  font-size: 18px;
+  font-weight: 500;
+}
+
+.trace-items {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.trace-item {
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.trace-header {
+  display: flex;
+  align-items: center;
+  padding: 12px 16px;
+  background-color: #f5f5f5;
+  cursor: pointer;
+  gap: 16px;
+}
+
+.trace-header:hover {
+  background-color: #eeeeee;
+}
+
+.trace-time {
+  font-size: 12px;
+  color: #666;
+  min-width: 180px;
+}
+
+.trace-model {
+  flex: 1;
+  font-weight: 500;
+}
+
+.trace-duration {
+  font-size: 12px;
+  color: #1976d2;
+  min-width: 60px;
+  text-align: right;
+}
+
+.trace-status {
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 34px;
+  text-align: right;
+}
+
+/* Colour alone must not carry the success/failure signal, so the detail pane
+   also spells the status out as text. */
+.trace-status-ok {
+  color: #2e7d32;
+}
+
+.trace-status-error {
+  color: #c62828;
+}
+
+.trace-toggle {
+  width: 20px;
+  text-align: center;
+  color: #666;
+}
+
+.trace-token-name {
+  font-size: 12px;
+  color: #1976d2;
+  font-weight: 500;
+}
+
+.trace-token-key {
+  font-size: 11px;
+  color: #757575;
+  font-family: monospace;
+}
+
+.trace-download-btn {
+  padding: 4px 8px;
+  background-color: #4caf50;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  min-width: 32px;
+  transition: background-color 0.2s;
+}
+
+.trace-download-btn:hover {
+  background-color: #388e3c;
+}
+
+.trace-detail {
+  padding: 16px;
+  background-color: white;
+}
+
+.trace-meta {
+  display: flex;
+  gap: 24px;
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e0e0e0;
+}
+
+.meta-item {
+  font-size: 14px;
+}
+
+.meta-item strong {
+  color: #666;
+  margin-right: 8px;
+}
+
+.trace-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.trace-tabs .tab {
+  padding: 8px 16px;
+  border: 1px solid #e0e0e0;
+  background-color: white;
+  cursor: pointer;
+  border-radius: 4px 4px 0 0;
+  font-size: 14px;
+}
+
+.trace-tabs .tab:hover:not(.active) {
+  background-color: #f5f5f5;
+}
+
+.trace-tabs .tab.active {
+  background-color: #1976d2;
+  color: white;
+  border-color: #1976d2;
+}
+
+.trace-content {
+  background-color: #f8f8f8;
+  border: 1px solid #e0e0e0;
+  border-radius: 4px;
+  padding: 16px;
+  max-height: 500px;
+  overflow-y: auto;
+}
+
+.json-viewer {
+  margin: 0;
+  font-family: 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

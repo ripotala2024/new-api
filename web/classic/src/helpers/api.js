@@ -26,10 +26,27 @@ import {
 import axios from 'axios';
 import { MESSAGE_ROLES } from '../constants/playground.constants';
 
+// 开发态 VITE_REACT_APP_SERVER_URL 常为空，依赖 rsbuild 代理 /api。
+// 但 axios 在 baseURL 为空时，部分 adapter/环境下会把相对路径判成 Invalid URL。
+// 浏览器内回退到当前 origin，保证请求始终是合法绝对 URL（仍走同源代理）。
+function resolveApiBaseURL() {
+  const envUrl = import.meta.env.VITE_REACT_APP_SERVER_URL;
+  if (
+    typeof envUrl === 'string' &&
+    envUrl.trim() !== '' &&
+    envUrl !== 'undefined' &&
+    envUrl !== 'null'
+  ) {
+    return envUrl.replace(/\/$/, '');
+  }
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
+  }
+  return '';
+}
+
 export let API = axios.create({
-  baseURL: import.meta.env.VITE_REACT_APP_SERVER_URL
-    ? import.meta.env.VITE_REACT_APP_SERVER_URL
-    : '',
+  baseURL: resolveApiBaseURL(),
   headers: {
     'New-API-User': getUserIdFromLocalStorage(),
     'Cache-Control': 'no-store',
@@ -82,9 +99,7 @@ patchAPIInstance(API);
 
 export function updateAPI() {
   API = axios.create({
-    baseURL: import.meta.env.VITE_REACT_APP_SERVER_URL
-      ? import.meta.env.VITE_REACT_APP_SERVER_URL
-      : '',
+    baseURL: resolveApiBaseURL(),
     headers: {
       'New-API-User': getUserIdFromLocalStorage(),
       'Cache-Control': 'no-store',
@@ -92,19 +107,37 @@ export function updateAPI() {
   });
 
   patchAPIInstance(API);
+  attachResponseInterceptor(API);
 }
 
-API.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    // 如果请求配置中显式要求跳过全局错误处理，则不弹出默认错误提示
-    if (error.config && error.config.skipErrorHandler) {
+function attachResponseInterceptor(instance) {
+  instance.interceptors.response.use(
+    (response) => response,
+    (error) => {
+      // 如果请求配置中显式要求跳过全局错误处理，则不弹出默认错误提示
+      if (error.config && error.config.skipErrorHandler) {
+        return Promise.reject(error);
+      }
+      // 统一可读化 Invalid URL，避免弹出 axios 原始英文
+      if (
+        error?.code === 'ERR_INVALID_URL' ||
+        (typeof error?.message === 'string' &&
+          error.message.includes('Invalid URL'))
+      ) {
+        const method = (error.config?.method || 'GET').toUpperCase();
+        const path = error.config?.url || '';
+        showError(
+          `请求地址无效（${method} ${path}）。请确认前端已启动且 /api 代理到后端。`,
+        );
+        return Promise.reject(error);
+      }
+      showError(error);
       return Promise.reject(error);
-    }
-    showError(error);
-    return Promise.reject(error);
-  },
-);
+    },
+  );
+}
+
+attachResponseInterceptor(API);
 
 // playground
 

@@ -104,28 +104,86 @@ $:
               docker push "${IMAGE}:${VERSION}"
               docker push "${IMAGE}:latest"
 
-# trace-uploader 轨迹上传服务：trace-uploader-v* 标签触发，双架构，独立镜像名。
+# 会话轨迹功能测试版 new-api：trace-session-* 标签触发。
+# 例: git tag trace-session-0.1.7 && git push origin trace-session-0.1.7
+# 产物: ${REGISTRY}/${REPO}:trace-session-0.1.7（主镜像下的 tag，非独立子制品）
+# 注意: 测试版只推带 trace-session- 前缀的 tag，不推 :latest，
+#       避免冲掉生产最新镜像。
+"trace-session-*":
+  tag_push:
+    - runner:
+        tags: cnb:arch:amd64
+      services:
+        - docker
+      docker:
+        image: docker:24
+      stages:
+        - name: build and push trace-session new-api image
+          script:
+            - |
+              set -eu
+              export DOCKER_BUILDKIT=1
+              IMAGE_TAG="${CNB_BRANCH}"
+              IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
+              printf '%s' "${IMAGE_TAG}" > VERSION
+              docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
+              docker build --platform linux/amd64 -f ./Dockerfile \
+                -t "${IMAGE}:${IMAGE_TAG}" \
+                .
+              docker push "${IMAGE}:${IMAGE_TAG}"
+
+# trace-downloader 轨迹下载服务：trace-downloader-* 标签触发，amd64 单架构，独立镜像名。
+# 例: git tag trace-downloader-0.1.0 && git push origin trace-downloader-0.1.0
+# 产物: ${REGISTRY}/${REPO}/trace-downloader:0.1.0 与 :latest
+# 提供 HTTP API，从阿里云 OSS 查询并下载轨迹文件。
+"trace-downloader-*":
+  tag_push:
+    - runner:
+        tags: cnb:arch:amd64
+      services:
+        - docker
+      docker:
+        image: docker:24
+      stages:
+        - name: build and push trace-downloader amd64 image
+          script:
+            - |
+              set -eu
+              export DOCKER_BUILDKIT=1
+              VERSION="${CNB_BRANCH#trace-downloader-}"
+              IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/trace-downloader"
+              docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
+              docker build --platform linux/amd64 -f cmd/trace-downloader/Dockerfile \
+                -t "${IMAGE}:${VERSION}" \
+                -t "${IMAGE}:latest" \
+                .
+              docker push "${IMAGE}:${VERSION}"
+              docker push "${IMAGE}:latest"
+
+# trace-uploader 轨迹上传服务：trace-uploader-* 标签触发，amd64 单架构，独立镜像名。
+# 例: git tag trace-uploader-0.1.0 && git push origin trace-uploader-0.1.0
+# 产物: ${REGISTRY}/${REPO}/trace-uploader:0.1.0 与 :latest
 # 从 Redis 队列消费轨迹数据，聚合后上传到阿里云 OSS。
 "trace-uploader-*":
   tag_push:
     - runner:
         tags: cnb:arch:amd64
       services:
-        - name: docker
-          options:
-            rootlessBuildkitd:
-              enabled: true
+        - docker
       docker:
         image: docker:24
       stages:
-        - name: build and push trace-uploader multi-arch image
+        - name: build and push trace-uploader amd64 image
           script:
             - |
               set -eu
+              export DOCKER_BUILDKIT=1
               VERSION="${CNB_BRANCH#trace-uploader-}"
               IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/trace-uploader"
               docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
-              docker buildx build --platform linux/amd64,linux/arm64 \
-                -f cmd/trace-uploader/Dockerfile \
-                -t "${IMAGE}:${VERSION}" -t "${IMAGE}:latest" \
-                --push .
+              docker build --platform linux/amd64 -f cmd/trace-uploader/Dockerfile \
+                -t "${IMAGE}:${VERSION}" \
+                -t "${IMAGE}:latest" \
+                .
+              docker push "${IMAGE}:${VERSION}"
+              docker push "${IMAGE}:latest"

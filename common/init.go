@@ -84,6 +84,9 @@ func InitEnv() {
 	IsMasterNode = os.Getenv("NODE_TYPE") != "slave"
 	initNodeNameIdentity()
 	initSiteIdentity()
+	// 会话轨迹：env 作初始值，运行时可由系统设置 OptionMap 覆盖
+	InitTraceFromEnv()
+	InitTraceReadMaxBytesFromEnv()
 	TLSInsecureSkipVerify = GetEnvOrDefaultBool("TLS_INSECURE_SKIP_VERIFY", false)
 	if TLSInsecureSkipVerify {
 		if tr, ok := http.DefaultTransport.(*http.Transport); ok && tr != nil {
