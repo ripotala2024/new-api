@@ -27,19 +27,6 @@ services:
       - BATCH_UPDATE_ENABLED=true
       - NODE_NAME=new-api-node-1
       - TRACE_ENABLED=false  # 启用轨迹追踪（需要配合 trace-uploader）
-      # 以下 trace 项仅在 TRACE_ENABLED=true 时生效，留默认值即可。
-      # 生产建议配置独立 TRACE_REDIS_CONN_STRING：与主业务共用 Redis 时，
-      # 轨迹突增会挤占连接池，拖慢计费、限流等关键路径。留空则回退共用。
-      - TRACE_REDIS_CONN_STRING=${TRACE_REDIS_CONN_STRING:-}
-      - TRACE_REDIS_POOL_SIZE=${TRACE_REDIS_POOL_SIZE:-10}
-      - TRACE_REDIS_WRITE_TIMEOUT_MS=${TRACE_REDIS_WRITE_TIMEOUT_MS:-2000}
-      # worker 池满时直接丢弃并计数，不阻塞请求：轨迹是尽力而为，不保证不丢
-      - TRACE_WORKER_POOL_SIZE=${TRACE_WORKER_POOL_SIZE:-100}
-      # 捕获上限，超出截断并标记；无上限时大请求体会放大主站内存占用
-      - TRACE_REQUEST_MAX_BYTES=${TRACE_REQUEST_MAX_BYTES:-1048576}   # 1 MiB
-      - TRACE_RESPONSE_MAX_BYTES=${TRACE_RESPONSE_MAX_BYTES:-1048576} # 1 MiB
-      # 队列键：主站写入侧与 uploader 消费侧必须一致，否则记录堆积无人消费
-      - TRACE_QUEUE_KEY=${TRACE_QUEUE_KEY:-trace:queue}
     depends_on:
       - redis
       - postgres
@@ -164,28 +151,11 @@ services:
       - TRACE_OSS_BUCKET=${TRACE_OSS_BUCKET:-new-api-traces}
       - TRACE_UPLOAD_INTERVAL=${TRACE_UPLOAD_INTERVAL:-3600}  # 1小时
       - TRACE_SESSION_TIMEOUT=${TRACE_SESSION_TIMEOUT:-1800}  # 30分钟
-      # 有界聚合：空闲超时曾是唯一上传条件，持续活跃的会话永不超时，
-      # 内存无界增长直到 OOM；OOM 又会让 processing list 记录得不到确认，
-      # 重启后重复消费。以下三项为此设置，填 0 会被忽略并回落默认值。
-      - TRACE_SESSION_MAX_RECORDS=${TRACE_SESSION_MAX_RECORDS:-50}
-      - TRACE_SESSION_MAX_BYTES=${TRACE_SESSION_MAX_BYTES:-4194304}        # 4 MiB
-      - TRACE_AGGREGATOR_MAX_BYTES=${TRACE_AGGREGATOR_MAX_BYTES:-201326592} # 192 MiB
-      # 队列键名必须与主站写入侧一致，否则消费不到任何记录
-      - TRACE_QUEUE_KEY=${TRACE_QUEUE_KEY:-trace:queue}
       - TZ=Asia/Shanghai
     depends_on:
       - redis
     networks:
       - new-api-network
-    # 高水位（默认 192 MiB）需要一个内存上限作为参照才有意义：
-    # 没有 limit 时容器可无限膨胀，高水位只是个数字而非真实保护。
-    # 调高 TRACE_AGGREGATOR_MAX_BYTES 时请同步调高这里。
-    deploy:
-      resources:
-        limits:
-          memory: 512M
-        reservations:
-          memory: 128M
     profiles:
       - trace  # 默认不启动，使用 docker compose --profile trace up 启动
 

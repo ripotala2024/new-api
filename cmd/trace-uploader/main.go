@@ -53,8 +53,8 @@ func main() {
 	defer cancel()
 
 	// Initialize components
-	consumer := NewConsumer(cfg.RedisURL, instanceID, cfg.QueueKey)
-	aggregator := NewAggregator(cfg)
+	consumer := NewConsumer(cfg.RedisURL, instanceID)
+	aggregator := NewAggregator(cfg.SessionTimeoutSeconds)
 	uploader := NewUploader(
 		newOSSObjectStore(newOSSBucket(cfg)),
 		newRedisSessionLocker(consumer.Client()),
@@ -78,25 +78,18 @@ func main() {
 	uploadTicker := time.NewTicker(time.Duration(cfg.UploadIntervalSeconds) * time.Second)
 	defer uploadTicker.Stop()
 
-	// Refresh the liveness heartbeat from a dedicated goroutine.
-	//
-	// A ticker case in the main select cannot keep this promise: the loop's own
-	// work is synchronous, and doUploadSessions walks its targets serially at up
-	// to 30s each. A handful of slow OSS uploads therefore blocks the select for
-	// longer than heartbeatTTL, the key expires, and AdoptOrphans steals the
-	// in-flight records of an instance that is still running. A ticker firing on
-	// time does not help while nothing is reading its channel.
-	go runHeartbeat(ctx, consumer)
+	// Refresh the liveness heartbeat on its own schedule. Tying it to
+	// uploadTicker would let the key expire whenever the upload interval grows
+	// past heartbeatTTL (e.g. the recommended 300s), and AdoptOrphans would then
+	// see a live instance as dead and steal its in-flight records.
+	heartbeatTicker := time.NewTicker(heartbeatInterval)
+	defer heartbeatTicker.Stop()
 
 	// Batch consume configuration
 	const (
-		batchSize = 100
-		idleWait  = 2 * time.Second
+		batchSize  = 100
+		idleWait   = 2 * time.Second
 	)
-
-	// The watermark branch runs on every loop iteration, so an unthrottled log
-	// would flood stderr and hide the flush progress it is meant to show.
-	var lastWatermarkLog time.Time
 
 	fmt.Println("Trace uploader started, waiting for records...")
 
@@ -113,35 +106,14 @@ func main() {
 			fmt.Println("Shutdown complete")
 			return
 
+		case <-heartbeatTicker.C:
+			consumer.Heartbeat(ctx)
+
 		case <-uploadTicker.C:
 			fmt.Println("Running periodic upload check...")
 			uploadStaleSessions(ctx, consumer, aggregator, uploader, cfg.SessionTimeoutSeconds)
 
 		default:
-			// Back-pressure: above the watermark, drain before taking more work.
-			// Claiming here would keep growing memory that is already at its
-			// ceiling; unclaimed records wait in Redis without loss.
-			if shouldPauseClaim(aggregator) {
-				logWatermarkPause(aggregator, cfg.AggregatorMaxBytes, &lastWatermarkLog)
-				targets := watermarkFlushTargets(aggregator, cfg.SessionTimeoutSeconds)
-				if len(targets) == 0 {
-					// Nothing to drain: bytes are accounted but no session holds
-					// them. Sleeping avoids a hot spin on an unresolvable state.
-					time.Sleep(idleWait)
-					continue
-				}
-				before := aggregator.TotalBytes()
-				doUploadSessions(ctx, consumer, aggregator, uploader, targets)
-				// Uploads can legitimately make no progress — every target may be
-				// locked by another instance. Without this check the loop would
-				// spin hot on the watermark, burning CPU and hammering Redis
-				// while waiting for the other instance to release the session.
-				if aggregator.TotalBytes() >= before {
-					time.Sleep(idleWait)
-				}
-				continue
-			}
-
 			// Batch consume from Redis
 			records, rawItems, err := consumer.ConsumeBatch(ctx, batchSize)
 			if err != nil {
@@ -156,97 +128,18 @@ func main() {
 			}
 
 			// Add all records to aggregator with their raw JSON for precise ack
-			// and collect sessions that hit a per-session bound. Without acting
-			// on the flag, a session under a steady stream would only flush on
-			// idle timeout and grow past its ceiling in the meantime.
-			readyByBound := make(map[string]struct{})
 			for i, record := range records {
 				raw := ""
 				if i < len(rawItems) {
 					raw = rawItems[i]
 				}
-				if aggregator.Add(record, raw) {
-					readyByBound[record.SessionID] = struct{}{}
-				}
-			}
-
-			if len(readyByBound) > 0 {
-				bounded := make([]string, 0, len(readyByBound))
-				for sessionID := range readyByBound {
-					bounded = append(bounded, sessionID)
-				}
-				doUploadSessions(ctx, consumer, aggregator, uploader, bounded)
+				aggregator.Add(record, raw)
 			}
 
 			// Check if any sessions are ready for upload after adding new records
 			uploadReadySessions(ctx, consumer, aggregator, uploader, cfg.SessionTimeoutSeconds)
 		}
 	}
-}
-
-// uploadRoundBudget caps how long one flush round keeps the main loop away from
-// its select. Heartbeats no longer depend on the loop, but SIGTERM handling and
-// the ticker cases still do: an unbudgeted round makes shutdown appear hung and
-// delays the periodic upload check. It is deliberately shorter than
-// heartbeatInterval so the loop cycles several times per heartbeat.
-const uploadRoundBudget = 15 * time.Second
-
-// runHeartbeat refreshes the liveness key until ctx is cancelled.
-//
-// It writes once before the first tick: the previous instance's key may already
-// be near expiry when this one starts, and waiting a full interval leaves a
-// window where a live instance looks dead.
-func runHeartbeat(ctx context.Context, consumer *Consumer) {
-	ticker := time.NewTicker(heartbeatInterval)
-	defer ticker.Stop()
-
-	consumer.Heartbeat(ctx)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			consumer.Heartbeat(ctx)
-		}
-	}
-}
-
-// watermarkLogInterval throttles the back-pressure warning.
-const watermarkLogInterval = 10 * time.Second
-
-// logWatermarkPause reports back-pressure at most once per interval.
-func logWatermarkPause(aggregator *Aggregator, limit int64, last *time.Time) {
-	if time.Since(*last) < watermarkLogInterval {
-		return
-	}
-	*last = time.Now()
-	fmt.Fprintf(os.Stderr,
-		"WARNING: aggregator above watermark (%d/%d bytes), pausing claim to flush\n",
-		aggregator.TotalBytes(), limit)
-}
-
-// shouldPauseClaim reports whether the loop must stop pulling new records.
-//
-// The loop used to consume unconditionally, which left the aggregator's ceilings
-// as dead code: buffered memory grew past the watermark because nothing ever
-// applied back-pressure. Records stay safely in Redis while claim is paused.
-func shouldPauseClaim(aggregator *Aggregator) bool {
-	return aggregator.IsAboveWatermark()
-}
-
-// watermarkFlushTargets picks which sessions to drain while above the watermark.
-//
-// Pausing claim alone would deadlock: nothing drains the buffer, so the loop
-// would sit at the watermark forever. Stale sessions are preferred because they
-// are already due for upload, but at the watermark sessions are typically all
-// still active and the stale set is empty exactly when pressure is highest —
-// hence the drain-all fallback, which trades extra small OSS objects for
-// actually releasing memory.
-func watermarkFlushTargets(aggregator *Aggregator, timeout int) []string {
-	if stale := aggregator.GetStaleSessions(timeout); len(stale) > 0 {
-		return stale
-	}
-	return aggregator.GetAllSessions()
 }
 
 // recoverPending reclaims records left in the processing list from a previous crash.
@@ -315,28 +208,7 @@ func uploadStaleSessions(ctx context.Context, consumer *Consumer, aggregator *Ag
 // doUploadSessions uploads the given sessions and acks only the uploaded
 // records from the processing list (not the entire list).
 func doUploadSessions(ctx context.Context, consumer *Consumer, aggregator *Aggregator, uploader *Uploader, sessionIDs []string) {
-	doUploadSessionsWithBudget(ctx, consumer, aggregator, uploader, sessionIDs, uploadRoundBudget)
-}
-
-// doUploadSessionsWithBudget stops starting new uploads once budget is spent.
-//
-// The target list is unbounded — watermarkFlushTargets falls back to every live
-// session — and each upload can take up to 30s, so an unbudgeted round keeps the
-// caller blocked for len(targets)*30s. Leftover sessions are not lost: they stay
-// in the aggregator and in Redis's processing list, and the next round picks them
-// up. A budget of 0 or less means unlimited, which shutdown relies on.
-func doUploadSessionsWithBudget(ctx context.Context, consumer *Consumer, aggregator *Aggregator, uploader *Uploader, sessionIDs []string, budget time.Duration) {
-	started := time.Now()
-	for i, sessionID := range sessionIDs {
-		// Checked before each upload rather than after, so the budget bounds
-		// what this round *starts*; a single upload still runs to its own 30s
-		// timeout. i > 0 guarantees forward progress: with a tiny budget the
-		// first session must still be attempted or nothing ever uploads.
-		if budget > 0 && i > 0 && time.Since(started) >= budget {
-			fmt.Printf("Upload round budget spent after %d/%d sessions, resuming next round\n", i, len(sessionIDs))
-			return
-		}
-
+	for _, sessionID := range sessionIDs {
 		records := aggregator.Get(sessionID)
 		if len(records) == 0 {
 			aggregator.Remove(sessionID)
@@ -413,3 +285,4 @@ func flushAllSessions(ctx context.Context, consumer *Consumer, aggregator *Aggre
 		}
 	}
 }
+
