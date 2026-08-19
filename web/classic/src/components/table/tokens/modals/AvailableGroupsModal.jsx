@@ -47,9 +47,16 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
     const found = groupOptions.find((o) => o.value === g);
     return found ? found.ratio : undefined;
   };
+  // 名称口径与下拉选项 renderGroupOption 第一行一致，避免选择态与优先级列表两套称呼
+  const nameOf = (g) => {
+    const found = groupOptions.find((o) => o.value === g);
+    return found ? found.displayName || found.value : g;
+  };
+  // 非 tag 模式下后端把 display_name 塞进 desc，此时描述与名称同值，不重复渲染
   const descOf = (g) => {
     const found = groupOptions.find((o) => o.value === g);
-    return found ? found.desc || found.label : g;
+    if (!found || !found.desc) return '';
+    return found.desc === nameOf(g) ? '' : found.desc;
   };
 
   const loadGroups = async () => {
@@ -218,7 +225,8 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
                   onDrop={() => onDrop(idx)}
                   style={{
                     display: 'flex',
-                    alignItems: 'center',
+                    // 描述换行后行高不定，两端元素贴顶比居中更整齐
+                    alignItems: 'flex-start',
                     gap: 12,
                     padding: '8px 12px',
                     marginTop: 8,
@@ -228,24 +236,44 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
                   }}
                 >
                   {/* 长描述会挤压兄弟节点，导致 Tag 内文字被 Semi 的 ellipsis 截断，
-                      故固定两端不收缩，仅让描述列伸缩并整行换行 */}
+                      故固定两端不收缩，仅让文本列伸缩并整行换行 */}
                   <Tag
                     color='blue'
                     style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
                   >
                     {t('Priority {{n}}', { n: idx + 1 })}
                   </Tag>
-                  <Text
-                    strong
+                  <div
                     style={{
                       flex: 1,
                       minWidth: 0,
-                      whiteSpace: 'normal',
-                      wordBreak: 'break-word',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 2,
                     }}
                   >
-                    {descOf(g)}
-                  </Text>
+                    <Text
+                      strong
+                      style={{
+                        whiteSpace: 'normal',
+                        wordBreak: 'break-word',
+                      }}
+                    >
+                      {nameOf(g)}
+                    </Text>
+                    {descOf(g) && (
+                      <Text
+                        type='secondary'
+                        size='small'
+                        style={{
+                          whiteSpace: 'normal',
+                          wordBreak: 'break-word',
+                        }}
+                      >
+                        {descOf(g)}
+                      </Text>
+                    )}
+                  </div>
                   <span style={{ flexShrink: 0 }}>
                     {ratioOf(g) != null && <Tag>{ratioOf(g)}x</Tag>}
                   </span>
