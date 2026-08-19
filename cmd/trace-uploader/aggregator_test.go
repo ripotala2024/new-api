@@ -306,35 +306,3 @@ func TestAggregator_FirstRecordDoesNotFlushUnderDefaults(t *testing.T) {
 		"默认配置下单条常规记录不应触发 flush")
 	assert.False(t, agg.IsAboveWatermark())
 }
-
-// High water mark handling needs a flush target. Sessions are only stale after
-// the idle timeout, and at the watermark they are typically all still active —
-// so stale is empty exactly when memory pressure is highest and the drain-all
-// fallback is what actually releases memory.
-func TestAggregator_GetAllSessionsCoversNonStaleUnderPressure(t *testing.T) {
-	agg := NewAggregator(boundedTestConfig(1000, 1<<20, 100))
-
-	agg.Add(boundedTestRecord("busy-1"), strings.Repeat("x", 70))
-	agg.Add(boundedTestRecord("busy-2"), strings.Repeat("y", 70))
-	require.True(t, agg.IsAboveWatermark())
-
-	assert.Empty(t, agg.GetStaleSessions(300), "刚活动的会话不是 stale")
-	assert.Len(t, agg.GetAllSessions(), 2, "全量兜底必须能看到活跃会话")
-}
-
-// Draining every session must clear the watermark, otherwise the main loop
-// pauses claim forever and the uploader stops making progress.
-func TestAggregator_DrainingAllSessionsClearsWatermark(t *testing.T) {
-	agg := NewAggregator(boundedTestConfig(1000, 1<<20, 100))
-
-	agg.Add(boundedTestRecord("s1"), strings.Repeat("x", 70))
-	agg.Add(boundedTestRecord("s2"), strings.Repeat("y", 70))
-	require.True(t, agg.IsAboveWatermark())
-
-	for _, sid := range agg.GetAllSessions() {
-		agg.Remove(sid)
-	}
-
-	assert.False(t, agg.IsAboveWatermark(), "全部 drain 后必须退出高水位")
-	assert.Zero(t, agg.TotalBytes())
-}

@@ -27,20 +27,9 @@ type Consumer struct {
 	heartbeatKey  string // trace:heartbeat:{instanceID}
 }
 
-// defaultQueueKey is the fallback when no queue key is configured. An empty key
-// would make the consumer read from "" and consume nothing at all.
-const defaultQueueKey = "trace:queue"
-
-// NewConsumer creates a consumer bound to queueKey.
+// NewConsumer creates a new Redis queue consumer.
 // instanceID should uniquely identify this uploader process (e.g. hostname).
-//
-// The key used to be hardcoded, so TRACE_QUEUE_KEY had no effect: an operator
-// pointing the gateway at a custom queue would see the uploader consume nothing
-// while records accumulated in the configured key.
-func NewConsumer(redisConnString string, instanceID string, queueKey string) *Consumer {
-	if queueKey == "" {
-		queueKey = defaultQueueKey
-	}
+func NewConsumer(redisConnString string, instanceID string) *Consumer {
 	opt, err := redis.ParseURL(redisConnString)
 	if err != nil {
 		panic(fmt.Sprintf("Failed to parse Redis URL: %v", err))
@@ -57,7 +46,7 @@ func NewConsumer(redisConnString string, instanceID string, queueKey string) *Co
 
 	return &Consumer{
 		rdb:           rdb,
-		queueKey:      queueKey,
+		queueKey:      "trace:queue",
 		processingKey: "trace:processing:" + instanceID,
 		instanceID:    instanceID,
 		heartbeatKey:  "trace:heartbeat:" + instanceID,

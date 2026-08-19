@@ -370,25 +370,3 @@ func TestHeartbeatTTLOutlivesRefreshInterval(t *testing.T) {
 	assert.GreaterOrEqual(t, heartbeatTTL, 2*heartbeatInterval,
 		"TTL should survive at least one missed refresh")
 }
-
-// NewConsumer hardcoded "trace:queue", so TRACE_QUEUE_KEY silently had no
-// effect: an operator pointing the gateway at a custom queue would watch the
-// uploader consume nothing while records piled up in the configured key.
-func TestNewConsumer_UsesConfiguredQueueKey(t *testing.T) {
-	newTestRedis(t) // skips when Redis is unavailable; NewConsumer pings on construct
-
-	consumer := NewConsumer("redis://localhost:6379/0", "instance-1", "custom:trace:queue")
-
-	assert.Equal(t, "custom:trace:queue", consumer.queueKey)
-	assert.Equal(t, "trace:processing:instance-1", consumer.processingKey)
-}
-
-// An empty key must not produce a Consumer that reads from "" — falling back to
-// the default keeps a missing config from breaking consumption entirely.
-func TestNewConsumer_EmptyQueueKeyFallsBackToDefault(t *testing.T) {
-	newTestRedis(t)
-
-	consumer := NewConsumer("redis://localhost:6379/0", "instance-1", "")
-
-	assert.Equal(t, defaultQueueKey, consumer.queueKey)
-}
