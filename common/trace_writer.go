@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/google/uuid"
 	"github.com/panjf2000/ants/v2"
 )
@@ -31,10 +32,16 @@ func AsyncWriteTraceToRedis(
 	duration float64,
 	status int,
 ) {
-	// RedisEnabled defaults to true and is only cleared once InitRedisClient runs,
-	// so RDB can still be nil here. Dereferencing it inside the worker goroutine
-	// panics outside the request's recovery middleware.
-	if !TraceEnabled() || !RedisEnabled || RDB == nil {
+	if !TraceEnabled() {
+		return
+	}
+
+	// Prefer the dedicated trace Redis so a trace backlog cannot compete with
+	// token cache and quota state. Capture the client on the request goroutine:
+	// resolving it inside the worker would race with a nil RDB and panic outside
+	// the request's recovery middleware.
+	redisClient := resolveTraceRedisClient()
+	if redisClient == nil {
 		return
 	}
 
@@ -43,7 +50,8 @@ func AsyncWriteTraceToRedis(
 
 	// Async write to Redis (non-blocking)
 	_ = traceWriterPool.Submit(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		timeout := time.Duration(GetTraceConfig().TraceRedisWriteTimeoutMs) * time.Millisecond
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 
 		jsonBytes, err := Marshal(record)
@@ -53,11 +61,29 @@ func AsyncWriteTraceToRedis(
 		}
 
 		// RPUSH to Redis queue
-		err = RDB.RPush(ctx, "trace:queue", jsonBytes).Err()
+		err = redisClient.RPush(ctx, "trace:queue", jsonBytes).Err()
 		if err != nil {
 			SysError("Failed to write trace to Redis: " + err.Error())
 		}
 	})
+}
+
+// resolveTraceRedisClient picks the queue's Redis client, returning nil when no
+// usable client exists.
+//
+// The dedicated client bypasses RedisEnabled on purpose: that flag describes the
+// main-business Redis, and a configured trace instance stays writable even when
+// the shared one is disabled. The shared fallback still honours the flag, and
+// RedisEnabled defaults to true until InitRedisClient runs, so RDB must be
+// nil-checked rather than trusted.
+func resolveTraceRedisClient() *redis.Client {
+	if client := GetTraceRedisClient(); client != nil {
+		return client
+	}
+	if !RedisEnabled || RDB == nil {
+		return nil
+	}
+	return RDB
 }
 
 // buildTraceRecord constructs a trace record from request/response data
