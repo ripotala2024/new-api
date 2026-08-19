@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -97,6 +98,7 @@ func TestTraceInterceptor_DoesNotAlterResponseWhenTracingEnabled(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
+	router.Use(withTracedUser(true))
 	router.Use(TraceInterceptor())
 	router.POST("/v1/chat/completions", func(c *gin.Context) {
 		body, err := io.ReadAll(c.Request.Body)
@@ -166,6 +168,10 @@ func setUpTraceRedis(t *testing.T) *miniredis.Miniredis {
 func newTraceRelayRouter(relayDidRun func(c *gin.Context)) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
+	// The interceptor reads the per-user switch from context, which TokenAuth
+	// publishes in production. Standing in for it keeps these cases focused on
+	// request capture rather than on the switch.
+	router.Use(withTracedUser(true))
 	router.Use(TraceInterceptor())
 	router.POST("/v1/messages", func(c *gin.Context) {
 		// Records without a token id are dropped, so the fake auth result stands in.
@@ -176,6 +182,15 @@ func newTraceRelayRouter(relayDidRun func(c *gin.Context)) *gin.Engine {
 		c.String(http.StatusOK, `{"id":"msg_1"}`)
 	})
 	return router
+}
+
+// withTracedUser stands in for TokenAuth by publishing the user setting the
+// interceptor consults.
+func withTracedUser(recordTrace bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{RecordTrace: recordTrace})
+		c.Next()
+	}
 }
 
 // The client request is not what reaches the provider: model mapping, system
@@ -282,4 +297,105 @@ func TestTraceInterceptor_DisabledIsPassThrough(t *testing.T) {
 
 	assert.Equal(t, http.StatusAccepted, w.Code)
 	assert.Equal(t, "ok", w.Body.String())
+}
+
+// newTraceUserSwitchRouter mounts the interceptor behind a stand-in auth layer
+// that publishes (or withholds) the user setting, and reports whether the
+// interceptor installed its capturing writer.
+func newTraceUserSwitchRouter(auth gin.HandlerFunc, sawTraceWriter *bool) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	if auth != nil {
+		router.Use(auth)
+	}
+	router.Use(TraceInterceptor())
+	router.POST("/v1/messages", func(c *gin.Context) {
+		// Installing the wrapper is what makes the middleware start buffering the
+		// response, so its presence is the observable signal that trace is active.
+		_, wrapped := c.Writer.(*traceResponseWriter)
+		*sawTraceWriter = wrapped
+		common.SetContextKey(c, constant.ContextKeyTokenId, 42)
+		c.String(http.StatusOK, `{"id":"msg_1"}`)
+	})
+	return router
+}
+
+func doTraceUserSwitchRequest(t *testing.T, router *gin.Engine) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/v1/messages", bytes.NewBufferString(`{"model":"claude-3"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w
+}
+
+// A user who turned tracing off must cost nothing: the interceptor previously
+// hit model.GetUserSetting on every request to find that out, adding a
+// cache/DB lookup to the hot path just to decide to do nothing.
+func TestTraceInterceptor_UserDisabledSkipsCaptureEntirely(t *testing.T) {
+	prevTrace := common.TraceEnabled()
+	common.SetTraceEnabled(true)
+	t.Cleanup(func() { common.SetTraceEnabled(prevTrace) })
+
+	var sawTraceWriter bool
+	router := newTraceUserSwitchRouter(withTracedUser(false), &sawTraceWriter)
+
+	w := doTraceUserSwitchRequest(t, router)
+
+	assert.Equal(t, http.StatusOK, w.Code, "请求应正常放行")
+	assert.False(t, sawTraceWriter, "用户关闭时不应安装捕获 writer")
+}
+
+// The switch being on is what the whole feature hangs off; if the context value
+// is read with the wrong type or key the interceptor would silently never arm.
+func TestTraceInterceptor_UserEnabledInstallsCapture(t *testing.T) {
+	prevTrace := common.TraceEnabled()
+	common.SetTraceEnabled(true)
+	t.Cleanup(func() { common.SetTraceEnabled(prevTrace) })
+
+	var sawTraceWriter bool
+	router := newTraceUserSwitchRouter(withTracedUser(true), &sawTraceWriter)
+
+	w := doTraceUserSwitchRequest(t, router)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.True(t, sawTraceWriter, "用户开启时应安装捕获 writer")
+}
+
+// TokenAuth aborts when it cannot load the user, so a missing setting means the
+// request never went through authorization. Re-querying Redis/DB here would
+// reintroduce the very lookup this change removes, on an unauthenticated path.
+func TestTraceInterceptor_MissingUserSettingSkipsWithoutLookup(t *testing.T) {
+	prevTrace := common.TraceEnabled()
+	common.SetTraceEnabled(true)
+	t.Cleanup(func() { common.SetTraceEnabled(prevTrace) })
+
+	var sawTraceWriter bool
+	router := newTraceUserSwitchRouter(nil, &sawTraceWriter)
+
+	w := doTraceUserSwitchRequest(t, router)
+
+	assert.Equal(t, http.StatusOK, w.Code, "缺失时应放行请求")
+	assert.False(t, sawTraceWriter, "缺失时应跳过 trace，不补查 Redis/DB")
+}
+
+// A value stored under the key with an unexpected type must be treated as
+// absent rather than panicking the request through a failed assertion.
+func TestTraceInterceptor_UnexpectedUserSettingTypeIsTreatedAsMissing(t *testing.T) {
+	prevTrace := common.TraceEnabled()
+	common.SetTraceEnabled(true)
+	t.Cleanup(func() { common.SetTraceEnabled(prevTrace) })
+
+	var sawTraceWriter bool
+	poison := func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyUserSetting, "not-a-user-setting")
+		c.Next()
+	}
+	router := newTraceUserSwitchRouter(poison, &sawTraceWriter)
+
+	require.NotPanics(t, func() {
+		w := doTraceUserSwitchRequest(t, router)
+		assert.Equal(t, http.StatusOK, w.Code)
+	})
+	assert.False(t, sawTraceWriter, "类型不符应视为缺失并跳过")
 }

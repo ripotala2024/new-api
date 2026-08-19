@@ -7,7 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -21,14 +21,17 @@ func TraceInterceptor() gin.HandlerFunc {
 			return
 		}
 
-		// 用户级别轨迹开关检查
-		userId := c.GetInt("id")
-		if userId > 0 {
-			userSetting, err := model.GetUserSetting(userId, false)
-			if err == nil && !userSetting.RecordTrace {
-				c.Next()
-				return
-			}
+		// 用户级别轨迹开关:读 TokenAuth 已写入 context 的设置,不再自己查
+		// Redis/DB。原先每个请求都调 model.GetUserSetting,哪怕结论是"不采集",
+		// 等于给热路径白加一次查询。
+		//
+		// 缺失即跳过,且不回查:生产链路上 TokenAuth 必定写入该 key(取不到用户会
+		// 直接 abort),所以缺失意味着请求没走过鉴权,此时补查反而把这次查询搬到了
+		// 未授权路径上。
+		userSetting, ok := common.GetContextKeyType[dto.UserSetting](c, constant.ContextKeyUserSetting)
+		if !ok || !userSetting.RecordTrace {
+			c.Next()
+			return
 		}
 
 		// Extract session ID early
