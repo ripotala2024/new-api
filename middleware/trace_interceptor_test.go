@@ -62,6 +62,100 @@ func TestTraceResponseWriter_CapturesBodyWhilePassingItThrough(t *testing.T) {
 	assert.Equal(t, "part-one part-two", rec.written.String(), "client must still receive every byte")
 }
 
+// The cap exists to bound memory and the Redis record size, but it must never be
+// visible to the client: a capped trace still has to relay every byte upstream
+// sent. A cap that truncated the real response would corrupt user traffic.
+func TestTraceResponseWriter_CapBoundsCopyWithoutTouchingClientBytes(t *testing.T) {
+	rec := &fakeResponseWriter{header: http.Header{}}
+	w := &traceResponseWriter{ResponseWriter: rec, body: &bytes.Buffer{}, limit: 100}
+
+	payload := bytes.Repeat([]byte("x"), 200)
+	n, err := w.Write(payload)
+
+	require.NoError(t, err)
+	assert.Equal(t, 200, n, "必须返回透传的真实字节数")
+	assert.Equal(t, 200, rec.written.Len(), "客户端必须收到完整响应")
+	assert.Equal(t, 100, w.body.Len(), "旁路副本应停在 cap")
+	assert.True(t, w.truncated, "超限应打标")
+	assert.Equal(t, int64(200), w.observed, "应记录真实观察字节数而非 cap")
+}
+
+func TestTraceResponseWriter_UnderCapIsNotMarkedTruncated(t *testing.T) {
+	rec := &fakeResponseWriter{header: http.Header{}}
+	w := &traceResponseWriter{ResponseWriter: rec, body: &bytes.Buffer{}, limit: 1000}
+
+	_, err := w.Write([]byte("small response"))
+
+	require.NoError(t, err)
+	assert.Equal(t, "small response", w.body.String())
+	assert.False(t, w.truncated, "未超限不应打标")
+	assert.Equal(t, int64(len("small response")), w.observed)
+}
+
+// SSE arrives as many small writes, so the cap has to apply to the running total
+// rather than to any single write. Checking per-write would let an unbounded
+// stream through one chunk at a time.
+func TestTraceResponseWriter_CapAppliesAcrossWritesNotPerWrite(t *testing.T) {
+	rec := &fakeResponseWriter{header: http.Header{}}
+	w := &traceResponseWriter{ResponseWriter: rec, body: &bytes.Buffer{}, limit: 50}
+
+	_, err := w.Write(bytes.Repeat([]byte("a"), 30))
+	require.NoError(t, err)
+	assert.Equal(t, int64(30), w.observed)
+	assert.False(t, w.truncated, "首次未超限")
+
+	_, err = w.Write(bytes.Repeat([]byte("b"), 30))
+	require.NoError(t, err)
+
+	assert.Equal(t, int64(60), w.observed, "observed 应累计")
+	assert.True(t, w.truncated, "累计超限应打标")
+	assert.Equal(t, 50, w.body.Len(), "副本应停在 cap")
+	assert.Equal(t, 60, rec.written.Len(), "客户端仍收到全部字节")
+}
+
+// WriteString is a separate path on gin's interface; routing it around the cap
+// would leave streaming responses (which use it) unbounded.
+func TestTraceResponseWriter_WriteStringHonoursCap(t *testing.T) {
+	rec := &fakeResponseWriter{header: http.Header{}}
+	w := &traceResponseWriter{ResponseWriter: rec, body: &bytes.Buffer{}, limit: 10}
+
+	n, err := w.WriteString("0123456789abcdef")
+
+	require.NoError(t, err)
+	assert.Equal(t, 16, n, "应返回真实字节数")
+	assert.Equal(t, "0123456789", w.body.String(), "副本受 cap 约束")
+	assert.Equal(t, "0123456789abcdef", rec.written.String(), "客户端收到完整字符串")
+	assert.True(t, w.truncated)
+	assert.Equal(t, int64(16), w.observed)
+}
+
+// A non-positive limit would otherwise mean "copy nothing", silently disabling
+// capture. Config clamps to a positive value, so the writer treating limit<=0 as
+// unlimited keeps a bare struct literal (as in older tests) capturing normally.
+func TestTraceResponseWriter_NonPositiveLimitMeansUnlimited(t *testing.T) {
+	rec := &fakeResponseWriter{header: http.Header{}}
+	w := &traceResponseWriter{ResponseWriter: rec, body: &bytes.Buffer{}, limit: 0}
+
+	_, err := w.Write(bytes.Repeat([]byte("z"), 4096))
+
+	require.NoError(t, err)
+	assert.Equal(t, 4096, w.body.Len(), "limit<=0 应视为不限制")
+	assert.False(t, w.truncated)
+}
+
+// The writer must keep satisfying http.Flusher: relay/helper/common.go type
+// asserts c.Writer to it and returns a streaming error when the assertion
+// fails, which would break every SSE response while tracing is on.
+func TestTraceResponseWriter_RemainsFlusherForStreaming(t *testing.T) {
+	rec := &fakeResponseWriter{header: http.Header{}}
+	w := &traceResponseWriter{ResponseWriter: rec, body: &bytes.Buffer{}, limit: 100}
+
+	flusher, ok := interface{}(w).(http.Flusher)
+	require.True(t, ok, "SSE 依赖此断言成立")
+	require.NotPanics(t, func() { flusher.Flush() }, "Flush 应转发到底层 writer")
+	assert.True(t, rec.flushed, "应真正转发而非空实现")
+}
+
 // fakeResponseWriter is the minimal gin.ResponseWriter needed to prove the
 // wrapper forwards bytes; gin's own recorder would also buffer, hiding the bug.
 type fakeResponseWriter struct {
@@ -69,7 +163,13 @@ type fakeResponseWriter struct {
 	header  http.Header
 	written bytes.Buffer
 	status  int
+	flushed bool
 }
+
+// Flush records the forward. The embedded gin.ResponseWriter is nil here, so
+// without this the wrapper's Flush would nil-panic and the streaming test could
+// not tell a real forward from a swallowed one.
+func (f *fakeResponseWriter) Flush() { f.flushed = true }
 
 func (f *fakeResponseWriter) Header() http.Header { return f.header }
 
