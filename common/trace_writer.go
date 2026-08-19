@@ -129,8 +129,10 @@ func AsyncWriteTraceToRedis(
 			return
 		}
 
-		// RPUSH to Redis queue
-		err = redisClient.RPush(ctx, "trace:queue", jsonBytes).Err()
+		// RPUSH to Redis queue. The key must come from config: the uploader
+		// honours TRACE_QUEUE_KEY, so hardcoding here would send records to a
+		// key it never reads whenever that variable is set.
+		err = redisClient.RPush(ctx, GetTraceConfig().QueueKey, jsonBytes).Err()
 		if err != nil {
 			SysError("Failed to write trace to Redis: " + err.Error())
 		}

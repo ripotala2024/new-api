@@ -8,15 +8,14 @@ import (
 
 // Config holds configuration for trace uploader
 type Config struct {
-	RedisURL               string
-	OSSEndpoint            string
-	OSSAccessKeyID         string
-	OSSAccessKeySecret     string
-	OSSBucket              string
-	UploadIntervalSeconds  int
-	SessionTimeoutSeconds  int
-	QueueKey               string
-	SessionPrefix          string
+	RedisURL              string
+	OSSEndpoint           string
+	OSSAccessKeyID        string
+	OSSAccessKeySecret    string
+	OSSBucket             string
+	UploadIntervalSeconds int
+	SessionTimeoutSeconds int
+	QueueKey              string
 
 	// Bounded aggregation. Idle timeout used to be the only flush trigger, so a
 	// session that kept receiving records never went stale and the buffer grew
@@ -36,18 +35,17 @@ type Config struct {
 // LoadConfig loads configuration from environment variables
 func LoadConfig() (*Config, error) {
 	cfg := &Config{
-		RedisURL:               os.Getenv("REDIS_CONN_STRING"),
-		OSSEndpoint:            os.Getenv("TRACE_OSS_ENDPOINT"),
-		OSSAccessKeyID:         os.Getenv("TRACE_OSS_ACCESS_KEY_ID"),
-		OSSAccessKeySecret:     os.Getenv("TRACE_OSS_ACCESS_KEY_SECRET"),
-		OSSBucket:              os.Getenv("TRACE_OSS_BUCKET"),
-		UploadIntervalSeconds:  getEnvInt("TRACE_UPLOAD_INTERVAL", 3600),
-		SessionTimeoutSeconds:  getEnvInt("TRACE_SESSION_TIMEOUT", 1800),
-		QueueKey:               getEnvString("TRACE_QUEUE_KEY", "trace:queue"),
-		SessionPrefix:          getEnvString("TRACE_SESSION_PREFIX", "trace:session:"),
-		SessionMaxRecords:      positiveEnvInt("TRACE_SESSION_MAX_RECORDS", defaultSessionMaxRecords),
-		SessionMaxBytes:        positiveEnvInt64("TRACE_SESSION_MAX_BYTES", defaultSessionMaxBytes),
-		AggregatorMaxBytes:     positiveEnvInt64("TRACE_AGGREGATOR_MAX_BYTES", defaultAggregatorMaxBytes),
+		RedisURL:              os.Getenv("REDIS_CONN_STRING"),
+		OSSEndpoint:           os.Getenv("TRACE_OSS_ENDPOINT"),
+		OSSAccessKeyID:        os.Getenv("TRACE_OSS_ACCESS_KEY_ID"),
+		OSSAccessKeySecret:    os.Getenv("TRACE_OSS_ACCESS_KEY_SECRET"),
+		OSSBucket:             os.Getenv("TRACE_OSS_BUCKET"),
+		UploadIntervalSeconds: getEnvInt("TRACE_UPLOAD_INTERVAL", 3600),
+		SessionTimeoutSeconds: getEnvInt("TRACE_SESSION_TIMEOUT", 1800),
+		QueueKey:              getEnvString("TRACE_QUEUE_KEY", "trace:queue"),
+		SessionMaxRecords:     positiveEnvInt("TRACE_SESSION_MAX_RECORDS", defaultSessionMaxRecords),
+		SessionMaxBytes:       positiveEnvInt64("TRACE_SESSION_MAX_BYTES", defaultSessionMaxBytes),
+		AggregatorMaxBytes:    positiveEnvInt64("TRACE_AGGREGATOR_MAX_BYTES", defaultAggregatorMaxBytes),
 	}
 
 	// Validate required fields

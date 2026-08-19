@@ -52,10 +52,9 @@ func TestLoadConfig_Defaults(t *testing.T) {
 
 	cfg, err := LoadConfig()
 	assert.NoError(t, err)
-	assert.Equal(t, 3600, cfg.UploadIntervalSeconds)     // Default 1 hour
-	assert.Equal(t, 1800, cfg.SessionTimeoutSeconds)     // Default 30 min
-	assert.Equal(t, "trace:queue", cfg.QueueKey)         // Default queue key
-	assert.Equal(t, "trace:session:", cfg.SessionPrefix) // Default session prefix
+	assert.Equal(t, 3600, cfg.UploadIntervalSeconds) // Default 1 hour
+	assert.Equal(t, 1800, cfg.SessionTimeoutSeconds) // Default 30 min
+	assert.Equal(t, "trace:queue", cfg.QueueKey)     // Default queue key
 }
 
 func TestLoadConfig_MissingRequired(t *testing.T) {
