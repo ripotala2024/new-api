@@ -16,10 +16,13 @@ $:
               IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
               printf '%s' "${CNB_BRANCH}" > VERSION
               docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
+              # feat/log-sync 是日志同步特性分支，本分支 tag 构建不推 :latest：
+              # 会把生产 latest 覆盖成未合并的特性分支镜像。
+              # tag_push 读取 tag 所指 commit 的 .cnb.yml，故仅本分支去掉即可，
+              # main 的发布行为不受影响。
               docker build --platform linux/amd64 -f ./Dockerfile \
-                -t "${IMAGE}:${IMAGE_VERSION}" -t "${IMAGE}:latest" .
+                -t "${IMAGE}:${IMAGE_VERSION}" .
               docker push "${IMAGE}:${IMAGE_VERSION}"
-              docker push "${IMAGE}:latest"
 
 # ops-site 独立制品：ops-site-v* 标签触发，双架构，独立镜像名，与主站 $ 兜底互斥
 "ops-site-*":
@@ -41,11 +44,39 @@ $:
               VERSION="${CNB_BRANCH#ops-site-}"
               IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/ops-site"
               docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
+              # 同主站：本特性分支 tag 构建不推 :latest，避免覆盖生产 latest。
               docker buildx build --platform linux/amd64,linux/arm64 \
                 --build-arg VERSION="${VERSION}" \
                 -f ops-site/Dockerfile \
-                -t "${IMAGE}:${VERSION}" -t "${IMAGE}:latest" \
+                -t "${IMAGE}:${VERSION}" \
                 --push ops-site/
+
+# token-portal 独立制品：token-portal-v* 标签触发，双架构，独立镜像名。
+# 用户令牌自助查询站：前端 React/AntD 经 Dockerfile 内 bun 阶段构建后 embed 进
+# Go 二进制，故 context 给 token-portal/ 即可，无需预先构建前端。
+"token-portal-*":
+  tag_push:
+    - runner:
+        tags: cnb:arch:amd64
+      services:
+        - name: docker
+          options:
+            rootlessBuildkitd:
+              enabled: true
+      docker:
+        image: docker:24
+      stages:
+        - name: build and push token-portal multi-arch image
+          script:
+            - |
+              set -eu
+              VERSION="${CNB_BRANCH#token-portal-}"
+              IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/token-portal"
+              docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
+              docker buildx build --platform linux/amd64,linux/arm64 \
+                -f token-portal/Dockerfile \
+                -t "${IMAGE}:${VERSION}" -t "${IMAGE}:latest" \
+                --push token-portal/
 
 # browser-rpa CDP 容器：browser-rpa-v* 标签触发，amd64 单架构，独立镜像名。
 # 余额抓取用的有头 Chromium + CDP + noVNC，登录态持久化在容器 volume。
@@ -72,3 +103,29 @@ $:
                 ops-site/deploy/browser-rpa/
               docker push "${IMAGE}:${VERSION}"
               docker push "${IMAGE}:latest"
+
+# trace-uploader 轨迹上传服务：trace-uploader-v* 标签触发，双架构，独立镜像名。
+# 从 Redis 队列消费轨迹数据，聚合后上传到阿里云 OSS。
+"trace-uploader-*":
+  tag_push:
+    - runner:
+        tags: cnb:arch:amd64
+      services:
+        - name: docker
+          options:
+            rootlessBuildkitd:
+              enabled: true
+      docker:
+        image: docker:24
+      stages:
+        - name: build and push trace-uploader multi-arch image
+          script:
+            - |
+              set -eu
+              VERSION="${CNB_BRANCH#trace-uploader-}"
+              IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/trace-uploader"
+              docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
+              docker buildx build --platform linux/amd64,linux/arm64 \
+                -f cmd/trace-uploader/Dockerfile \
+                -t "${IMAGE}:${VERSION}" -t "${IMAGE}:latest" \
+                --push .

@@ -59,6 +59,10 @@ const (
 
 	ContextKeyLocalCountTokens ContextKey = "local_count_tokens"
 
+	// ContextKeyUsageBackfilledFromUpstream 标记本次用量是断流后回查上游取回的真实值，
+	// 而非本地估算。用于在日志中区分「上游回查补齐」与「本地计费」两种情况。
+	ContextKeyUsageBackfilledFromUpstream ContextKey = "usage_backfilled_from_upstream"
+
 	ContextKeySystemPromptOverride ContextKey = "system_prompt_override"
 
 	ContextKeyIntentIntercepted ContextKey = "intent_intercepted"

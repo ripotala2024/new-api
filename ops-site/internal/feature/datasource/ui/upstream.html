@@ -12,6 +12,7 @@ thead th.sortable:hover{color:#2563eb;background:#eef2ff;}
 th .arr{font-size:10px;color:#cbd5e1;margin-left:3px;}
 th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
 .site-name{font-weight:600;}.site-url{font-size:11px;color:#94a3b8;}
+.site-alias{font-size:11px;color:#2563eb;margin-top:2px;}
 .toggle{position:relative;width:36px;height:20px;background:#cbd5e1;border-radius:20px;cursor:pointer;display:inline-block;flex-shrink:0;transition:background .15s;}
 .toggle.on{background:#16a34a;}
 .toggle::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;background:#fff;border-radius:50%;transition:.15s;}
@@ -80,6 +81,8 @@ body.ops-embed{min-height:100vh;}
     <div class="ops-modal-body">
       <input type="hidden" id="f_id">
       <div class="fg"><label>站点名称 <span class="req">*</span></label><input id="f_name" placeholder="如：国内总站-主"></div>
+      <div class="fg"><label>渠道别名</label><input id="f_alias" placeholder="如：渠道A">
+        <div class="hint" style="font-size:12px;color:#94a3b8;margin-top:4px;">设置后「余额监控」页与钉钉告警只显示别名，遮蔽真实供应商；留空即清除别名，恢复显示站点名。</div></div>
       <div class="fg"><label>站点地址 (base_url) <span class="req">*</span></label><input id="f_url" placeholder="https://xxx.internal"></div>
       <div class="fg"><label>查余额 SK（编辑时留空=不修改）</label><input id="f_sk" placeholder="sk-..." type="password">
         <div class="sk-warn">⚠️ SK 明文存本地。请用只读余额权限 SK，勿用高权限 SK。</div></div>
@@ -100,8 +103,9 @@ body.ops-embed{min-height:100vh;}
             <option value="new-api">new-api</option>
             <option value="sub2api">sub2api</option>
             <option value="rpa">rpa</option>
+            <option value="kimi">kimi</option>
           </select>
-          <div class="hint" style="font-size:12px;color:#94a3b8;margin-top:4px;">仅 new-api 采集真实消耗，其余类型预留。</div>
+          <div class="hint" style="font-size:12px;color:#94a3b8;margin-top:4px;">仅 new-api 采集真实消耗，其余类型预留。kimi 走官方接口，只需填 SK（余额单位为人民币）。</div>
         </div>
         <div class="fg"><label>标星</label>
           <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">
@@ -129,7 +133,7 @@ body.ops-embed{min-height:100vh;}
         <div class="imp-links">
           <a href="/f/datasource/api/upstream/import/template?fmt=xlsx" download>下载 xlsx 模板</a>
         </div>
-        <div class="hint" style="margin-top:4px;">列：站点名称 / 接口地址 / 预警阈值 / 启用 / 用户ID / 联系方式 / 联系人 / 开票方式（唯一键为站点名称；启用列填 TRUE/1 表示开启）。导出的 xlsx 可直接回导，多余列自动忽略。不含 SK，密钥请在编辑页维护。</div>
+        <div class="hint" style="margin-top:4px;">列：站点名称 / 渠道别名 / 接口地址 / 预警阈值 / 启用 / 用户ID / 联系方式 / 联系人 / 开票方式（唯一键为站点名称；启用列填 TRUE/1 表示开启）。导出的 xlsx 可直接回导，多余列自动忽略。不含 SK，密钥请在编辑页维护。<br>渠道别名：表格带此列时按单元格值覆盖（留空即清除别名）；整列不存在（旧模板）则保留原别名不动。</div>
       </div>
       <div class="imp-step"><h4>② 选择文件并预览</h4>
         <input type="file" id="impFile" accept=".xlsx" onchange="doPreview()">
@@ -196,7 +200,7 @@ function render(){
   let h = '';
   sorted.forEach(t=>{
     h += `<tr style="${t.enabled?'':'opacity:.55;'}">
-      <td><div class="site-name">${t.star_marked?'<span title="重点渠道" style="color:#f59e0b">★</span> ':''}${esc(t.name)}</div></td>
+      <td><div class="site-name">${t.star_marked?'<span title="重点渠道" style="color:#f59e0b">★</span> ':''}${esc(t.name)}</div>${t.alias?`<div class="site-alias" title="余额监控页与告警只显示此别名">别名：${esc(t.alias)}</div>`:''}</td>
       <td class="site-url">${esc(t.base_url_masked||'')}<div class="row-test-result" data-rt="${t.id}"></div></td>
       <td class="site-url">${esc(t.sk_masked||'')}</td>
       <td><span class="ops-badge">${esc(t.site_type||'new-api')}</span></td>
@@ -217,6 +221,7 @@ async function toggleEnabled(id, el){
   const nowOn = el.classList.contains('on');
   const t = targets.find(x=>x.id===id); if(!t) return;
   try{
+    // 故意不传 alias：后端指针语义下字段缺省=保留原别名，避免只切开关就把别名清空。
     const r = await fetch(`${P}/targets/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({name:t.name,base_url:'',sk:'',enabled:!nowOn,user_id:t.user_id||0,site_type:t.site_type||'new-api',star_marked:!!t.star_marked})});
     if(!r.ok) throw new Error((await r.json()).error||'失败');
@@ -240,7 +245,7 @@ async function load(){
 // —— 新增/编辑 modal ——
 function openAdd(){
   $('#m-title').textContent='添加上游站点';
-  ['f_id','f_name','f_url','f_sk','f_user_id','f_login_url'].forEach(id=>document.getElementById(id).value='');
+  ['f_id','f_name','f_alias','f_url','f_sk','f_user_id','f_login_url'].forEach(id=>document.getElementById(id).value='');
   document.getElementById('f_enabled_toggle').classList.add('on');
   document.getElementById('f_site_type').value='new-api';
   document.getElementById('f_star_toggle').classList.remove('on');
@@ -254,6 +259,7 @@ function openEdit(id){
   $('#m-title').textContent='编辑：'+t.name;
   document.getElementById('f_id').value=t.id;
   document.getElementById('f_name').value=t.name;
+  document.getElementById('f_alias').value=t.alias||'';
   document.getElementById('f_url').value='';
   document.getElementById('f_url').placeholder='不修改请留空（当前已加密存储）';
   document.getElementById('f_sk').value='';
@@ -271,6 +277,8 @@ function closeModal(id){ document.getElementById(id).classList.remove('show'); }
 function payload(){
   return {
     name: document.getElementById('f_name').value.trim(),
+    // 别名恒发送字符串：空串即清除（后端指针语义：字段缺省才保留原值）。
+    alias: document.getElementById('f_alias').value.trim(),
     base_url: document.getElementById('f_url').value.trim(),
     sk: document.getElementById('f_sk').value.trim(),
     enabled: document.getElementById('f_enabled_toggle').classList.contains('on'),
@@ -371,10 +379,13 @@ function renderPreview(d){
   const pre=d.preview||{}, rows=d.rows||[], errs=pre.errors||[];
   $('#impIns').textContent=pre.insert||0; $('#impUpd').textContent=pre.update||0; $('#impErrN').textContent=errs.length;
   $('#impErrs').innerHTML=errs.map(e=>esc(e)).join('<br>');
-  const head='<thead><tr><th>动作</th><th>名称</th><th>Base URL</th><th>用户ID</th><th>阈值</th><th>监控</th></tr></thead>';
+  const head='<thead><tr><th>动作</th><th>名称</th><th>别名</th><th>Base URL</th><th>用户ID</th><th>阈值</th><th>监控</th></tr></thead>';
   const body=rows.map(r=>{
     const tag=r.action==='update'?'<span class="tag-upd">更新</span>':'<span class="tag-ins">新增</span>';
-    return `<tr><td>${tag}</td><td>${esc(r.name)}</td><td>${esc(r.base_url)}</td><td>${esc(String(r.user_id||''))}</td><td>$${(r.threshold||0).toFixed(2)}</td><td>${r.enabled?'启用':'停用'}</td></tr>`;
+    // alias 为 null/undefined = 该列缺失，保留原值；空串 = 将被清除。
+    const aliasCell = r.alias==null ? '<span style="color:#94a3b8">不变</span>'
+      : r.alias==='' ? '<span style="color:#b45309">清除</span>' : esc(r.alias);
+    return `<tr><td>${tag}</td><td>${esc(r.name)}</td><td>${aliasCell}</td><td>${esc(r.base_url)}</td><td>${esc(String(r.user_id||''))}</td><td>$${(r.threshold||0).toFixed(2)}</td><td>${r.enabled?'启用':'停用'}</td></tr>`;
   }).join('');
   $('#impTable').innerHTML=head+'<tbody>'+body+'</tbody>';
   $('#impResult').style.display='block'; $('#impCommitBtn').disabled=rows.length===0;

@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>日志同步 · ops-site</title>
+<link rel="stylesheet" href="/static/shell.css">
+<link rel="stylesheet" href="/f/logsync/ui/logsync.css">
+</head>
+<body class="ops-shell">
+<main class="ops-main">
+  <div class="ops-page-sub">
+    跨站日志归档 · 按规则定时把源站日志拉取并写入目标站，
+    按 <code>(site, request_id)</code> 幂等去重，重复投递不会产生重复记录
+  </div>
+
+  <div class="ops-card">
+    <div class="ops-table-head">
+      <div class="ops-table-title">
+        同步规则
+        <span class="ops-table-count" id="rule-count"></span>
+      </div>
+      <div class="ops-toolbar">
+        <button class="ops-btn-sm" id="btn-refresh">刷新</button>
+        <button class="ops-btn-primary ops-btn-sm" id="btn-new">新增规则</button>
+      </div>
+    </div>
+
+    <table class="ops-table">
+      <thead>
+        <tr>
+          <th>名称</th>
+          <th>同步方向</th>
+          <th>日志类型</th>
+          <th>状态</th>
+          <th>同步进度</th>
+          <th>累计条数</th>
+          <th>最近运行</th>
+          <th class="ls-col-ops">操作</th>
+        </tr>
+      </thead>
+      <tbody id="rule-rows">
+        <tr><td colspan="8" class="ops-table-empty">加载中…</td></tr>
+      </tbody>
+    </table>
+  </div>
+</main>
+
+<!-- 新增 / 编辑规则 -->
+<div class="ops-modal-overlay" id="rule-modal">
+  <div class="ops-modal">
+    <div class="ops-modal-header" id="rule-modal-title">新增同步规则</div>
+    <div class="ops-modal-body">
+      <div class="ops-login-field">
+        <label class="ops-field-label" for="f-name">规则名称</label>
+        <input class="ops-input" id="f-name" placeholder="例如：业务站 → 归档主站">
+      </div>
+      <div class="ops-login-field">
+        <label class="ops-field-label" for="f-src">源站（日志来源）</label>
+        <select class="ops-input" id="f-src"></select>
+      </div>
+      <div class="ops-login-field">
+        <label class="ops-field-label" for="f-dst">目标站（归档写入）</label>
+        <select class="ops-input" id="f-dst"></select>
+      </div>
+      <div class="ops-login-field">
+        <label class="ops-field-label" for="f-type">日志类型</label>
+        <select class="ops-input" id="f-type">
+          <option value="0">全部</option>
+          <option value="1">充值</option>
+          <option value="2" selected>消费</option>
+          <option value="3">管理</option>
+          <option value="4">系统</option>
+          <option value="5">错误</option>
+        </select>
+      </div>
+      <div class="ops-login-field ls-check">
+        <label><input type="checkbox" id="f-enabled" checked> 保存后立即启用</label>
+      </div>
+      <div class="warn">
+        目标站需开放 <code>POST /api/log/batch</code> 且所配 SK 具备 root 权限。
+        写入的日志会带上源站标识，与目标站自产日志共存于同一张表。
+      </div>
+    </div>
+    <div class="ops-modal-footer">
+      <button class="ops-btn-sm" id="btn-cancel">取消</button>
+      <button class="ops-btn-primary ops-btn-sm" id="btn-save">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 重置游标（回溯补数） -->
+<div class="ops-modal-overlay" id="reset-modal">
+  <div class="ops-modal">
+    <div class="ops-modal-header">重置同步位点</div>
+    <div class="ops-modal-body">
+      <div class="ops-login-field">
+        <label class="ops-field-label" for="f-reset-at">从该时刻起重新同步</label>
+        <input class="ops-input" id="f-reset-at" type="datetime-local">
+      </div>
+      <div class="warn">
+        已同步过的日志会被目标站按幂等键跳过，不会重复写入。
+        单轮回溯跨度上限 1 小时，位点置得较早时需多轮才能追平。
+        留空表示回到「首次运行」态（仅补最近 5 分钟）。
+      </div>
+    </div>
+    <div class="ops-modal-footer">
+      <button class="ops-btn-sm" id="btn-reset-cancel">取消</button>
+      <button class="ops-btn-danger ops-btn-sm" id="btn-reset-confirm">重置</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/shell-nav.js"></script>
+<script src="/f/logsync/ui/app.js"></script>
+</body>
+</html>

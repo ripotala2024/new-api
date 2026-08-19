@@ -234,6 +234,84 @@ func (c *Client) DeleteLogs(ctx context.Context, targetSec int64) (int64, error)
 // logListPageSize 是官方 GET /api/log/ 单页上限（主站 GetPageQuery 硬性 cap 100）。
 const logListPageSize = 100
 
+// LogBatchMaxSize 是 POST /api/log/batch 单次可投递的条数上限，与主站
+// model.LogBatchMaxSize 对齐；超过该值主站会整批拒绝。
+const LogBatchMaxSize = 1000
+
+// logBatchItem 是 POST /api/log/batch 的单条请求体，字段名与主站 dto.LogBatchItem 对齐。
+// 不含 id（目标库自增）与 channel_name（主站只读投影列，由 channel 表反查）。
+type logBatchItem struct {
+	// SourceID 是该日志在源站的主键，与 site 共同构成目标站的幂等键。
+	// 为 0 时目标站回落到 (site, request_id) 去重——那会让重试链上共用
+	// 同一 request_id 的多行只落地一行，故仅在源站 ID 不可信时才置 0。
+	SourceID          int64  `json:"source_id,omitempty"`
+	UserID            int64  `json:"user_id"`
+	CreatedAt         int64  `json:"created_at"`
+	Type              int    `json:"type"`
+	Content           string `json:"content"`
+	Username          string `json:"username"`
+	TokenName         string `json:"token_name"`
+	ModelName         string `json:"model_name"`
+	Quota             int64  `json:"quota"`
+	PromptTokens      int64  `json:"prompt_tokens"`
+	CompletionTokens  int64  `json:"completion_tokens"`
+	UseTime           int64  `json:"use_time"`
+	IsStream          bool   `json:"is_stream"`
+	ChannelID         int64  `json:"channel"`
+	TokenID           int64  `json:"token_id"`
+	Group             string `json:"group"`
+	IP                string `json:"ip"`
+	RequestID         string `json:"request_id"`
+	UpstreamRequestID string `json:"upstream_request_id"`
+	Other             string `json:"other"`
+	Site              string `json:"site"`
+}
+
+// LogBatchInsert 走 POST /api/log/batch 把归档日志写入目标站（需 root SK）。
+//
+// 主站按 (site, request_id) 幂等：同步侧用重叠时间窗口重复投递以保证不漏，
+// 故返回的 skipped > 0 是正常态而非异常。单次超过 LogBatchMaxSize 条主站会整批拒绝，
+// 调用方需自行分批。
+func (c *Client) LogBatchInsert(ctx context.Context, rows []LogRow) (inserted int, skipped int, err error) {
+	if len(rows) == 0 {
+		return 0, 0, nil
+	}
+	items := make([]logBatchItem, 0, len(rows))
+	for _, r := range rows {
+		// 源站 ID 为展示序号时不投递：ClickHouse 日志库无自增主键，列表接口返回的是
+		// 按页连续的序号，跨页会碰撞。此时目标站回落 request_id 去重。
+		sourceID := r.ID
+		if r.IDIsDisplayOnly {
+			sourceID = 0
+		}
+		items = append(items, logBatchItem{
+			SourceID: sourceID,
+			UserID:   r.UserID, CreatedAt: r.CreatedAt, Type: r.Type, Content: r.Content,
+			Username: r.Username, TokenName: r.TokenName, ModelName: r.ModelName,
+			Quota: r.Quota, PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens,
+			UseTime: r.UseTime, IsStream: r.IsStream, ChannelID: r.ChannelID, TokenID: r.TokenID,
+			Group: r.Group, IP: r.IP, RequestID: r.RequestID,
+			UpstreamRequestID: r.UpstreamRequestID, Other: r.Other, Site: r.Site,
+		})
+	}
+	body := struct {
+		Logs []logBatchItem `json:"logs"`
+	}{Logs: items}
+
+	data, err := c.do(ctx, http.MethodPost, "/api/log/batch", body)
+	if err != nil {
+		return 0, 0, err
+	}
+	var res struct {
+		Inserted int `json:"inserted"`
+		Skipped  int `json:"skipped"`
+	}
+	if err := json.Unmarshal(data, &res); err != nil {
+		return 0, 0, &UpstreamError{Station: c.station, Code: "decode", Msg: err.Error()}
+	}
+	return res.Inserted, res.Skipped, nil
+}
+
 // tokenListPageSize 是官方 GET /api/token/ 单页上限（主站 GetPageQuery 硬 cap 100）。
 const tokenListPageSize = 100
 
@@ -349,6 +427,9 @@ func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) (
 			UpstreamRequestID string `json:"upstream_request_id"`
 			Content           string `json:"content"`
 			Other             string `json:"other"`
+			UserID            int64  `json:"user_id"`
+			Site              string `json:"site"`
+			IDIsDisplayOnly   bool   `json:"id_is_display_only"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(data, &pg); err != nil {
@@ -364,6 +445,8 @@ func (c *Client) LogList(ctx context.Context, f LogFilter, page, pageSize int) (
 			UseTime: it.UseTime, IsStream: it.IsStream, Group: it.Group, IP: it.IP,
 			RequestID: it.RequestID, UpstreamRequestID: it.UpstreamRequestID,
 			Content: it.Content, Other: it.Other,
+			UserID: it.UserID, Site: it.Site,
+			IDIsDisplayOnly: it.IDIsDisplayOnly,
 		})
 	}
 	return out, pg.Total, nil
@@ -418,12 +501,7 @@ func (c *Client) CurrencyConfig(ctx context.Context) (CurrencyConfig, error) {
 
 // TokenList 走 GET /api/token/all 拉分页令牌（管理员全站视图，key 已脱敏）。
 func (c *Client) TokenList(ctx context.Context, page, pageSize int) ([]TokenRow, int64, error) {
-	if page <= 0 {
-		page = 1
-	}
-	if pageSize <= 0 || pageSize > tokenListPageSize {
-		pageSize = tokenListPageSize
-	}
+	page, pageSize = normalizePage(page, pageSize)
 	path := fmt.Sprintf("/api/token/all?p=%d&page_size=%d", page, pageSize)
 	data, err := c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -434,12 +512,7 @@ func (c *Client) TokenList(ctx context.Context, page, pageSize int) ([]TokenRow,
 
 // TokenSearch 走 GET /api/token/all/search 多维搜索令牌（key 已脱敏）。
 func (c *Client) TokenSearch(ctx context.Context, f TokenFilter, page, pageSize int) ([]TokenRow, int64, error) {
-	if page <= 0 {
-		page = 1
-	}
-	if pageSize <= 0 || pageSize > tokenListPageSize {
-		pageSize = tokenListPageSize
-	}
+	page, pageSize = normalizePage(page, pageSize)
 	q := url.Values{}
 	q.Set("p", strconv.Itoa(page))
 	q.Set("page_size", strconv.Itoa(pageSize))
@@ -455,6 +528,87 @@ func (c *Client) TokenSearch(ctx context.Context, f TokenFilter, page, pageSize 
 		return nil, 0, err
 	}
 	return decodeTokenPage(c.station, data)
+}
+
+// UserList 走 GET /api/user/ 拉分页用户（管理员全站视图）。
+func (c *Client) UserList(ctx context.Context, page, pageSize int) ([]UserRow, int64, error) {
+	page, pageSize = normalizePage(page, pageSize)
+	path := fmt.Sprintf("/api/user/?p=%d&page_size=%d", page, pageSize)
+	data, err := c.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	return decodeUserPage(c.station, data)
+}
+
+// UserSearch 走 GET /api/user/search 多维搜索用户。
+// Role/Status 为 0 时不传参：主站用 c.Query("role")!="" 判断是否过滤，传 0 会被解析成
+// role=0 这一不存在的角色而查空，故必须省略。
+func (c *Client) UserSearch(ctx context.Context, f UserFilter, page, pageSize int) ([]UserRow, int64, error) {
+	page, pageSize = normalizePage(page, pageSize)
+	q := url.Values{}
+	q.Set("p", strconv.Itoa(page))
+	q.Set("page_size", strconv.Itoa(pageSize))
+	setNonEmpty(q, "keyword", f.Keyword)
+	setNonEmpty(q, "group", f.Group)
+	if f.Role > 0 {
+		q.Set("role", strconv.Itoa(f.Role))
+	}
+	if f.Status > 0 {
+		q.Set("status", strconv.Itoa(f.Status))
+	}
+	data, err := c.do(ctx, http.MethodGet, "/api/user/search?"+q.Encode(), nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	return decodeUserPage(c.station, data)
+}
+
+// normalizePage 把 page/pageSize 收敛到主站可接受区间（page 从 1 起，单页不超过 cap）。
+func normalizePage(page, pageSize int) (int, int) {
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 || pageSize > tokenListPageSize {
+		pageSize = tokenListPageSize
+	}
+	return page, pageSize
+}
+
+// decodeUserPage 解析主站用户 PageInfo（{items,total}），归一化为 UserRow。
+// 主站 User.Quota/UsedQuota/RequestCount 为 int，此处统一提升为 int64 便于额度换算。
+func decodeUserPage(station string, data json.RawMessage) ([]UserRow, int64, error) {
+	var pg struct {
+		Total int64 `json:"total"`
+		Items []struct {
+			ID           int64  `json:"id"`
+			Username     string `json:"username"`
+			DisplayName  string `json:"display_name"`
+			Role         int    `json:"role"`
+			Status       int    `json:"status"`
+			Email        string `json:"email"`
+			Group        string `json:"group"`
+			Quota        int64  `json:"quota"`
+			UsedQuota    int64  `json:"used_quota"`
+			RequestCount int64  `json:"request_count"`
+			Remark       string `json:"remark"`
+			CreatedAt    int64  `json:"created_at"`
+			LastLoginAt  int64  `json:"last_login_at"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(data, &pg); err != nil {
+		return nil, 0, &UpstreamError{Station: station, Code: "decode", Msg: err.Error()}
+	}
+	out := make([]UserRow, 0, len(pg.Items))
+	for _, it := range pg.Items {
+		out = append(out, UserRow{
+			ID: it.ID, Username: it.Username, DisplayName: it.DisplayName,
+			Role: it.Role, Status: it.Status, Email: it.Email, Group: it.Group,
+			Quota: it.Quota, UsedQuota: it.UsedQuota, RequestCount: it.RequestCount,
+			Remark: it.Remark, CreatedAt: it.CreatedAt, LastLoginAt: it.LastLoginAt,
+		})
+	}
+	return out, pg.Total, nil
 }
 
 // decodeTokenPage 解析主站令牌 PageInfo（{items,total}），归一化为 TokenRow。

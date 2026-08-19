@@ -13,21 +13,33 @@ var ErrUpstreamNotFound = errors.New("上游站点不存在")
 
 // UpstreamTarget 是被监控的 newapi 上游站点登记项（迁自 balance.Target，SK 落库改加密）。
 type UpstreamTarget struct {
-	ID          int64
-	Name        string
-	BaseURL     string
-	SK          string
-	Threshold   float64
-	Enabled     bool
-	CreatedAt   int64
-	UserID      int64
-	ContactType string
-	Contact     string
-	InvoiceType string
-	StarMarked       bool   // 重点渠道，UI 标星 + 排序置顶
-	SiteType         string // 站点类型：new-api / sub2api / rpa，默认 new-api
-	RPACurrency      string // RPA 站点余额币种：CNY / USD，非 rpa 留空
-	LoginURLPattern  string // RPA 站点自定义登录页正则模式，留空走通用规则
+	ID              int64
+	Name            string
+	BaseURL         string
+	SK              string
+	Threshold       float64
+	Enabled         bool
+	CreatedAt       int64
+	UserID          int64
+	ContactType     string
+	Contact         string
+	InvoiceType     string
+	StarMarked      bool   // 重点渠道，UI 标星 + 排序置顶
+	SiteType        string // 站点类型：new-api / sub2api / rpa / kimi，默认 new-api
+	RPACurrency     string // RPA 站点余额币种：CNY / USD，非 rpa 留空
+	LoginURLPattern string // RPA 站点自定义登录页正则模式，留空走通用规则
+	// Alias 是渠道别名（余额监控页替代真实站点名展示）。
+	// 指针语义区分「未提供」与「显式清空」：nil=不修改（读取时也用于表达空值场景由调用方判断），
+	// 非 nil 且为 "" = 清除别名，非 nil 非空 = 设置别名。读路径恒为非 nil。
+	Alias *string
+}
+
+// AliasOrEmpty 返回别名字符串，nil 视为空串。供读路径统一取值。
+func (t UpstreamTarget) AliasOrEmpty() string {
+	if t.Alias == nil {
+		return ""
+	}
+	return *t.Alias
 }
 
 // normalizeRPACurrency 归一 RPA 币种：仅 CNY/USD 有效，其余（含空）归为空串。
@@ -40,10 +52,10 @@ func normalizeRPACurrency(cur string) string {
 	}
 }
 
-// normalizeSiteType 归一站点类型：仅 new-api/sub2api/rpa 有效，空/未知归为 new-api。
+// normalizeSiteType 归一站点类型：仅 new-api/sub2api/rpa/kimi 有效，空/未知归为 new-api。
 func normalizeSiteType(siteType string) string {
 	switch siteType {
-	case "new-api", "sub2api", "rpa":
+	case "new-api", "sub2api", "rpa", "kimi":
 		return siteType
 	default:
 		return "new-api"
@@ -75,16 +87,18 @@ type UpstreamDailyRow struct {
 	MinBalance   float64
 }
 
+// upstreamInsertSQL 是新建监控站的 INSERT 语句（CreateUpstream 与 CreateUpstreamTx 共用，保证列序一致）。
+const upstreamInsertSQL = `INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, enabled, created_at, user_id, star_marked, site_type, rpa_currency, login_url_pattern, alias)
+		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'), ?, ?, ?, ?, ?, ?)`
+
 // CreateUpstream 新建监控站，created_at 用库端 strftime 秒级；SK 加密后存 sk_cipher/sk_nonce。
 func (s *Store) CreateUpstream(ctx context.Context, t UpstreamTarget) (int64, error) {
 	ct, nonce, err := s.cipher.seal(t.SK)
 	if err != nil {
 		return 0, err
 	}
-	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, enabled, created_at, user_id, star_marked, site_type, rpa_currency, login_url_pattern)
-		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'), ?, ?, ?, ?, ?)`,
-		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), normalizeSiteType(t.SiteType), normalizeRPACurrency(t.RPACurrency), t.LoginURLPattern)
+	res, err := s.db.ExecContext(ctx, upstreamInsertSQL,
+		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), normalizeSiteType(t.SiteType), normalizeRPACurrency(t.RPACurrency), t.LoginURLPattern, t.AliasOrEmpty())
 	if err != nil {
 		return 0, err
 	}
@@ -98,10 +112,8 @@ func (s *Store) CreateUpstreamTx(ctx context.Context, tx *sql.Tx, t UpstreamTarg
 	if err != nil {
 		return 0, err
 	}
-	res, err := tx.ExecContext(ctx,
-		`INSERT INTO ds_upstream_targets(name, base_url, sk_cipher, sk_nonce, enabled, created_at, user_id, star_marked, site_type, rpa_currency, login_url_pattern)
-		 VALUES(?, ?, ?, ?, ?, strftime('%s','now'), ?, ?, ?, ?, ?)`,
-		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), normalizeSiteType(t.SiteType), normalizeRPACurrency(t.RPACurrency), t.LoginURLPattern)
+	res, err := tx.ExecContext(ctx, upstreamInsertSQL,
+		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), normalizeSiteType(t.SiteType), normalizeRPACurrency(t.RPACurrency), t.LoginURLPattern, t.AliasOrEmpty())
 	if err != nil {
 		return 0, err
 	}
@@ -114,23 +126,19 @@ func (s *Store) GetUpstream(ctx context.Context, id int64) (UpstreamTarget, erro
 	var ct, nonce []byte
 	var enabled int
 	var starMarked int
+	var alias string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT t.id, t.name, t.base_url, t.sk_cipher, t.sk_nonce,
-		        COALESCE(c.threshold,0), t.enabled, t.created_at, t.user_id,
-		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,''),
-		        t.star_marked, COALESCE(NULLIF(t.site_type,''),'new-api'), COALESCE(t.rpa_currency,''),
-		        COALESCE(t.login_url_pattern,'')
-		 FROM ds_upstream_targets t
-		 LEFT JOIN ds_balance_monitor_config c ON c.target_id = t.id
+		upstreamSelectCols+`
 		 WHERE t.id = ?`, id).
 		Scan(&t.ID, &t.Name, &t.BaseURL, &ct, &nonce, &t.Threshold, &enabled, &t.CreatedAt,
 			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType, &starMarked, &t.SiteType, &t.RPACurrency,
-			&t.LoginURLPattern)
+			&t.LoginURLPattern, &alias)
 	if err != nil {
 		return UpstreamTarget{}, err
 	}
 	t.Enabled = enabled != 0
 	t.StarMarked = starMarked != 0
+	t.Alias = &alias
 	t.SiteType = normalizeSiteType(t.SiteType)
 	t.RPACurrency = normalizeRPACurrency(t.RPACurrency)
 	if t.SK, err = s.cipher.open(ct, nonce); err != nil {
@@ -158,9 +166,15 @@ func (s *Store) UpdateUpstream(ctx context.Context, t UpstreamTarget) error {
 	if currency != "" {
 		currency = normalizeRPACurrency(currency)
 	}
+	// alias 用 NULL 而非空串表示“不修改”：空串是合法的清除语义，不能与 base_url 同构用 NULLIF。
+	// t.Alias==nil → 绑定 SQL NULL → COALESCE 保留原值；非 nil（含 ""）→ 原样写入。
+	var alias any
+	if t.Alias != nil {
+		alias = *t.Alias
+	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE ds_upstream_targets SET name=?, base_url=COALESCE(NULLIF(?, ''), base_url), sk_cipher=?, sk_nonce=?, enabled=?, user_id=?, star_marked=?, site_type=COALESCE(NULLIF(?, ''), site_type), rpa_currency=COALESCE(NULLIF(?, ''), rpa_currency), login_url_pattern=COALESCE(NULLIF(?, ''), login_url_pattern) WHERE id=?`,
-		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), siteType, currency, t.LoginURLPattern, t.ID)
+		`UPDATE ds_upstream_targets SET name=?, base_url=COALESCE(NULLIF(?, ''), base_url), sk_cipher=?, sk_nonce=?, enabled=?, user_id=?, star_marked=?, site_type=COALESCE(NULLIF(?, ''), site_type), rpa_currency=COALESCE(NULLIF(?, ''), rpa_currency), login_url_pattern=COALESCE(NULLIF(?, ''), login_url_pattern), alias=COALESCE(?, alias) WHERE id=?`,
+		t.Name, t.BaseURL, ct, nonce, boolToInt(t.Enabled), t.UserID, boolToInt(t.StarMarked), siteType, currency, t.LoginURLPattern, alias, t.ID)
 	if err != nil {
 		return err
 	}
@@ -197,29 +211,24 @@ func (s *Store) DeleteUpstream(ctx context.Context, id int64) error {
 	return err
 }
 
-// ListEnabledUpstream 列出启用的监控站（供 poll job），SK 解密。
-func (s *Store) ListEnabledUpstream(ctx context.Context) ([]UpstreamTarget, error) {
-	return s.queryUpstreamTargets(ctx,
-		`SELECT t.id, t.name, t.base_url, t.sk_cipher, t.sk_nonce,
+// upstreamSelectCols 是监控站读路径的公共 SELECT+JOIN 片段（列序与 scan 顺序绑定，三个读路径共用）。
+const upstreamSelectCols = `SELECT t.id, t.name, t.base_url, t.sk_cipher, t.sk_nonce,
 		        COALESCE(c.threshold,0), t.enabled, t.created_at, t.user_id,
 		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,''),
 		        t.star_marked, COALESCE(NULLIF(t.site_type,''),'new-api'), COALESCE(t.rpa_currency,''),
-		        COALESCE(t.login_url_pattern,'')
+		        COALESCE(t.login_url_pattern,''), COALESCE(t.alias,'')
 		 FROM ds_upstream_targets t
-		 LEFT JOIN ds_balance_monitor_config c ON c.target_id = t.id
+		 LEFT JOIN ds_balance_monitor_config c ON c.target_id = t.id`
+
+// ListEnabledUpstream 列出启用的监控站（供 poll job），SK 解密。
+func (s *Store) ListEnabledUpstream(ctx context.Context) ([]UpstreamTarget, error) {
+	return s.queryUpstreamTargets(ctx, upstreamSelectCols+`
 		 WHERE t.enabled = 1 ORDER BY t.id`)
 }
 
 // ListAllUpstream 列出全部监控站（供前台列表），SK 解密。
 func (s *Store) ListAllUpstream(ctx context.Context) ([]UpstreamTarget, error) {
-	return s.queryUpstreamTargets(ctx,
-		`SELECT t.id, t.name, t.base_url, t.sk_cipher, t.sk_nonce,
-		        COALESCE(c.threshold,0), t.enabled, t.created_at, t.user_id,
-		        COALESCE(c.contact_type,''), COALESCE(c.contact,''), COALESCE(c.invoice_type,''),
-		        t.star_marked, COALESCE(NULLIF(t.site_type,''),'new-api'), COALESCE(t.rpa_currency,''),
-		        COALESCE(t.login_url_pattern,'')
-		 FROM ds_upstream_targets t
-		 LEFT JOIN ds_balance_monitor_config c ON c.target_id = t.id
+	return s.queryUpstreamTargets(ctx, upstreamSelectCols+`
 		 ORDER BY t.id`)
 }
 
@@ -234,11 +243,14 @@ func (s *Store) queryUpstreamTargets(ctx context.Context, q string, args ...any)
 		var t UpstreamTarget
 		var ct, nonce []byte
 		var enabled, starMarked int
+		var alias string
 		if err := rows.Scan(&t.ID, &t.Name, &t.BaseURL, &ct, &nonce, &t.Threshold, &enabled, &t.CreatedAt,
-			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType, &starMarked, &t.SiteType, &t.RPACurrency, &t.LoginURLPattern); err != nil {
+			&t.UserID, &t.ContactType, &t.Contact, &t.InvoiceType, &starMarked, &t.SiteType, &t.RPACurrency,
+			&t.LoginURLPattern, &alias); err != nil {
 			return nil, err
 		}
 		t.StarMarked = starMarked != 0
+		t.Alias = &alias
 		t.SiteType = normalizeSiteType(t.SiteType)
 		t.RPACurrency = normalizeRPACurrency(t.RPACurrency)
 		t.Enabled = enabled != 0

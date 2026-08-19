@@ -1,15 +1,20 @@
 package middleware
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func withHeaderNavModules(t *testing.T, raw string) {
@@ -34,8 +39,47 @@ func withHeaderNavModules(t *testing.T, raw string) {
 	})
 }
 
+// withAuthenticatedUser backs the session user with real state. An authenticated
+// request reaches UserAuth -> authHelper -> model.GetUserCache, which needs either
+// Redis or the database; with neither the middleware package has no global setup,
+// so each test has to provide it.
+func withAuthenticatedUser(t *testing.T, userID int) {
+	t.Helper()
+
+	prevRedisEnabled, prevRDB := common.RedisEnabled, common.RDB
+	common.RedisEnabled = false
+	common.RDB = nil
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+
+	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	model.DB = db
+	require.NoError(t, db.AutoMigrate(&model.User{}))
+	require.NoError(t, db.Create(&model.User{
+		Id:       userID,
+		Username: "tester",
+		Password: "password",
+		Role:     common.RoleCommonUser,
+		Status:   common.UserStatusEnabled,
+		Group:    "default",
+	}).Error)
+
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+		model.DB = nil
+		common.RedisEnabled, common.RDB = prevRedisEnabled, prevRDB
+	})
+}
+
 func performHeaderNavRequest(t *testing.T, handler gin.HandlerFunc, authenticated bool) *httptest.ResponseRecorder {
 	t.Helper()
+
+	if authenticated {
+		withAuthenticatedUser(t, 1)
+	}
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()

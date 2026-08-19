@@ -85,17 +85,153 @@ func QueryBalance(ctx context.Context, baseURL, sk string, userID int64) (float6
 	return float64(rawQuota) / quotaPerUnit, nil
 }
 
+var (
+	kimiBalanceEndpoint = "https://api.moonshot.cn/v1/users/me/balance"
+)
+
+const (
+	maxKimiBalance = 10000000.0 // 1000万元人民币上限，防异常数据
+
+	// sub2apiUsagePath 是 sub2api 网关级用量端点（用站点 API Key 鉴权，非面板 JWT）。
+	sub2apiUsagePath = "/v1/usage"
+	// maxSub2APIBalance 为 10 亿美元上限，防异常数据（与 maxRawQuota 的 USD 口径一致）。
+	maxSub2APIBalance = 1e9
+)
+
+// QueryBalanceKimi 查询 Kimi 官方 API 余额（返回人民币原值）。
+// API: GET https://api.moonshot.cn/v1/users/me/balance
+// Auth: Authorization: Bearer {sk}
+// Response: {"code":0,"data":{"available_balance":49.58},"status":true}
+// baseURL 参数保留（兼容接口契约），实际忽略（Kimi 固定用官方域名）。
+// 返回值单位：人民币（RMB），不转换为美元。
+func QueryBalanceKimi(ctx context.Context, baseURL, sk string, userID int64) (float64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, kimiBalanceEndpoint, nil)
+	if err != nil {
+		return 0, fmt.Errorf("create request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+sk)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		return 0, fmt.Errorf("auth failed: status %d", resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("upstream status %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodySize))
+	if err != nil {
+		return 0, fmt.Errorf("read body: %w", err)
+	}
+
+	var kimiResp struct {
+		Code   int  `json:"code"`
+		Status bool `json:"status"`
+		Data   struct {
+			AvailableBalance float64 `json:"available_balance"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &kimiResp); err != nil {
+		return 0, fmt.Errorf("parse response: %w", err)
+	}
+
+	if kimiResp.Code != 0 || !kimiResp.Status {
+		return 0, fmt.Errorf("upstream returned code=%d status=%v", kimiResp.Code, kimiResp.Status)
+	}
+
+	balance := kimiResp.Data.AvailableBalance
+	// 防异常数据：按 1000万元人民币上限
+	if math.Abs(balance) > maxKimiBalance {
+		return 0, fmt.Errorf("invalid balance: %.2f RMB exceeds max", balance)
+	}
+
+	return balance, nil
+}
+
+// QueryBalanceSub2API 查询 sub2api 站点余额（USD 原值，不换算）。
+// API: GET {baseURL}/v1/usage
+// Auth: Authorization: Bearer {sk}（站点网关 API Key，形如 sk-xxx；面板 JWT 走 /api/v1/* 另一套，此处不用）
+// Response: {"balance":411.18,"remaining":411.18,"unit":"USD","mode":"unrestricted","usage":{...}}
+//
+// 仅取 balance/remaining（账户级钱包余额）。响应里的 usage.* 是「本 API Key」维度
+// （上游按 apiKey.ID 过滤），与账户级历史口径差几个数量级，故一律不取——调用方只填
+// RPASnapshot.Balance，消耗字段留 nil 交由展示层按余额差值推算。
+//
+// balance 缺失时回退 remaining：unrestricted 钱包模式两者同值，而订阅模式只有 remaining。
+// userID 参数保留以对齐 queryFn 接口契约，sub2api 鉴权只认 Bearer，实际忽略。
+func QueryBalanceSub2API(ctx context.Context, baseURL, sk string, userID int64) (float64, error) {
+	url := strings.TrimRight(baseURL, "/") + sub2apiUsagePath
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, fmt.Errorf("create request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+sk)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return 0, fmt.Errorf("auth failed: status %d", resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("upstream status %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodySize))
+	if err != nil {
+		return 0, fmt.Errorf("read body: %w", err)
+	}
+
+	// 指针区分「字段缺失」与「显式为 0」：余额恰为 0 是合法业务态，不能当缺失回退。
+	var usageResp struct {
+		Balance   *float64 `json:"balance"`
+		Remaining *float64 `json:"remaining"`
+		IsValid   *bool    `json:"isValid"`
+	}
+	if err := json.Unmarshal(body, &usageResp); err != nil {
+		return 0, fmt.Errorf("parse response: %w", err)
+	}
+
+	// isValid=false 表示 Key 失效/被禁用，此时余额不可信。
+	if usageResp.IsValid != nil && !*usageResp.IsValid {
+		return 0, fmt.Errorf("upstream reports key invalid")
+	}
+
+	balance := usageResp.Balance
+	if balance == nil {
+		balance = usageResp.Remaining
+	}
+	if balance == nil {
+		return 0, fmt.Errorf("no balance in response")
+	}
+
+	// 负余额 = 欠费，属合法业务态，照常入库；仅对称限幅拦截异常数据。
+	if math.Abs(*balance) > maxSub2APIBalance {
+		return 0, fmt.Errorf("invalid balance: %.2f USD exceeds max", *balance)
+	}
+
+	return *balance, nil
+}
+
 // PollJob 5min 采集：遍历 enabled target → 查余额 → 写 history → 状态边沿触发告警。
 // 迁自 balance.PollJob，store 调用改用 datasourcestore.Store 的 Upstream* 方法。
 type PollJob struct {
-	store    *datasourcestore.Store
-	notify   notify.DingTalk
-	gate     *alertGate // 告警收敛门控；nil 时放行（旧构造路径/部分测试）
-	queryFn  queryFunc
-	rpaFn    rpaQueryFunc // RPA 站点余额抓取（连 CDP）；nil 时 RPA 站点报错跳过
-	rpaCDPURL string      // CDP 端点（HTTP 基址）
-	now      nowFunc
-	logger   *slog.Logger
+	store     *datasourcestore.Store
+	notify    notify.DingTalk
+	gate      *alertGate // 告警收敛门控；nil 时放行（旧构造路径/部分测试）
+	queryFn   queryFunc
+	rpaFn     rpaQueryFunc // RPA 站点余额抓取（连 CDP）；nil 时 RPA 站点报错跳过
+	rpaCDPURL string       // CDP 端点（HTTP 基址）
+	now       nowFunc
+	logger    *slog.Logger
 }
 
 // rpaQueryFunc 抓取 RPA 站点快照：endpoint=CDP 基址，balanceURL=余额页，adapter=适配器名，
@@ -140,7 +276,7 @@ func (j *PollJob) pollTarget(ctx context.Context, t datasourcestore.UpstreamTarg
 	// 有过成功记录才发通用失败告警（对照 legacy：从未成功的新站不报失败）。
 	_, hadSuccess, _ := j.store.UpstreamLastSuccess(ctx, t.ID)
 
-	snap, qErr := j.queryBalance(ctx, t)
+	snap, qErr := j.queryBalanceWithRetry(ctx, t, 3)
 	if qErr != nil {
 		_ = j.store.InsertUpstreamHistory(ctx, datasourcestore.UpstreamHistory{
 			TargetID: t.ID, Balance: 0, OK: false, ErrMsg: qErr.Error(), CheckedAt: now,
@@ -192,14 +328,16 @@ func (j *PollJob) alertFailure(ctx context.Context, t datasourcestore.UpstreamTa
 	if !ok {
 		return
 	}
+	// 告警外发到钉钉群，用别名脱敏（设了别名就不露真实供应商）；本地日志仍记真实名便于排障。
+	shown := displayName(t)
 	var md string
 	switch alertType {
 	case alertTypeCaptcha:
-		md = alert.CaptchaMarkdown(t.Name, captchaErr.SiteURL, seq)
+		md = alert.CaptchaMarkdown(shown, captchaErr.SiteURL, seq)
 	case alertTypeAuthExpired:
-		md = alert.AuthExpiredMarkdown(t.Name, authErr.SiteURL, seq)
+		md = alert.AuthExpiredMarkdown(shown, authErr.SiteURL, seq)
 	default:
-		md = alert.QueryFailedMarkdown(t.Name, qErr.Error(), seq)
+		md = alert.QueryFailedMarkdown(shown, qErr.Error(), seq)
 	}
 	if err := j.notify.Send(ctx, md); err != nil && j.logger != nil {
 		j.logger.Warn("alert send failed", "target", t.Name, "type", alertType, "err", err)
@@ -222,7 +360,7 @@ func (j *PollJob) alertBalance(ctx context.Context, t datasourcestore.UpstreamTa
 	if !ok {
 		return
 	}
-	if err := j.notify.Send(ctx, alert.BalanceMarkdown(t.Name, bal, t.Threshold, seq)); err != nil && j.logger != nil {
+	if err := j.notify.Send(ctx, alert.BalanceMarkdown(displayName(t), bal, t.Threshold, seq)); err != nil && j.logger != nil {
 		j.logger.Warn("upstream alert send failed", "target", t.Name, "err", err)
 	}
 }
@@ -236,7 +374,8 @@ func (j *PollJob) allowAlert(ctx context.Context, targetID int64, alertType stri
 }
 
 // queryBalance 按站点类型分发余额抓取：rpa 走 CDP（BaseURL=余额页，SK=适配器名），
-// 其余走 HTTP API（queryFn）。RPA 抓取函数未注入时显式报错，便于定位配置缺失。
+// kimi/sub2api 走各自官方 API，其余走通用 HTTP API（queryFn）。
+// RPA 抓取函数未注入时显式报错，便于定位配置缺失。
 // RPA 站点检测登录态：URL 模式匹配或 auth-expired 错误码触发保护，暂停采集并告警。
 func (j *PollJob) queryBalance(ctx context.Context, t datasourcestore.UpstreamTarget) (RPASnapshot, error) {
 	if t.SiteType == "rpa" {
@@ -262,11 +401,68 @@ func (j *PollJob) queryBalance(ctx context.Context, t datasourcestore.UpstreamTa
 		}
 		return snap, nil
 	}
+
+	// Kimi 官方 API 分支
+	if t.SiteType == "kimi" {
+		bal, err := QueryBalanceKimi(ctx, t.BaseURL, t.SK, t.UserID)
+		if err != nil {
+			return RPASnapshot{}, err
+		}
+		return RPASnapshot{Balance: bal}, nil
+	}
+
+	// sub2api 官方 API 分支：只填余额，消耗字段留 nil。
+	// 上游 /v1/usage 的 usage.* 是本 Key 维度而非账户级，填进去会让累计消耗断崖归零，
+	// 故交由展示层按余额差值推算（RPASnapshot 消耗字段的 nil 语义即「未抓到，回退推算」）。
+	if t.SiteType == "sub2api" {
+		bal, err := QueryBalanceSub2API(ctx, t.BaseURL, t.SK, t.UserID)
+		if err != nil {
+			return RPASnapshot{}, err
+		}
+		return RPASnapshot{Balance: bal}, nil
+	}
+
+	// 默认：new-api 等 /api/user/self 口径的类型
 	bal, err := j.queryFn(ctx, t.BaseURL, t.SK, t.UserID)
 	if err != nil {
 		return RPASnapshot{}, err
 	}
 	return RPASnapshot{Balance: bal}, nil
+}
+
+// queryBalanceWithRetry RPA 类型站点查询包装，失败时自动重试最多 maxRetries 次。
+// 所有尝试均失败后返回最后一次错误。每次重试记录 warn 日志。
+func (j *PollJob) queryBalanceWithRetry(ctx context.Context, t datasourcestore.UpstreamTarget, maxRetries int) (RPASnapshot, error) {
+	if t.SiteType != "rpa" {
+		// 非 RPA 类型走原逻辑，不重试
+		return j.queryBalance(ctx, t)
+	}
+
+	// RPA 类型：重试逻辑
+	var lastErr error
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		snap, err := j.queryBalance(ctx, t)
+		if err == nil {
+			if attempt > 1 && j.logger != nil {
+				j.logger.Info("rpa query succeeded after retry", "target", t.Name, "attempt", attempt)
+			}
+			return snap, nil
+		}
+		lastErr = err
+		if j.logger != nil {
+			j.logger.Warn("rpa query failed, will retry", "target", t.Name, "attempt", attempt, "max", maxRetries, "err", err)
+		}
+		// 最后一次失败不等待
+		if attempt < maxRetries {
+			// 简单固定间隔 500ms，避免瞬时重试打满上游
+			select {
+			case <-ctx.Done():
+				return RPASnapshot{}, ctx.Err()
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+	}
+	return RPASnapshot{}, lastErr
 }
 
 // matchesLoginURL 判断当前 URL 是否匹配登录页模式（简单子串匹配，可扩展为正则）。

@@ -2,6 +2,10 @@ package datasource
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,6 +16,16 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/notify"
 )
+
+// newTestDB 创建内存 SQLite 测试数据库并应用 migrations。
+func newTestDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.NoError(t, datasourcestore.ApplyMigrations(db))
+	return db
+}
 
 // TestQueryBalanceNegativeQuota 验证欠费站点负 quota 正常换算为负 USD（回归主目标：负数不再报错）。
 func TestQueryBalanceNegativeQuota(t *testing.T) {
@@ -245,9 +259,447 @@ func TestPollJob_AlertUsesConfigThreshold(t *testing.T) {
 
 // TestStateOf 验证阈值二态判定（边沿告警去重已由 alertGate 的"无记录=首报"承担）。
 func TestStateOf(t *testing.T) {
-	assert.Equal(t, stateOK, StateOf(10, 0))   // 未配置阈值恒 ok
-	assert.Equal(t, stateBelow, StateOf(1, 5)) // 低于阈值
-	assert.Equal(t, stateOK, StateOf(5, 5))    // 等于阈值不算 below
+	assert.Equal(t, stateOK, StateOf(10, 0))    // 未配置阈值恒 ok
+	assert.Equal(t, stateBelow, StateOf(1, 5))  // 低于阈值
+	assert.Equal(t, stateOK, StateOf(5, 5))     // 等于阈值不算 below
 	assert.Equal(t, stateBelow, StateOf(-3, 5)) // 负余额（欠费）必然 below
 	assert.Equal(t, stateOK, StateOf(-3, 0))    // 阈值未配置时负余额也不告警（0=不告警语义）
+}
+
+func TestQueryBalanceWithRetry_RPAFailsAfter3Attempts(t *testing.T) {
+	callCount := 0
+	mockRPA := func(ctx context.Context, endpoint, balanceURL, adapter, loginURLPattern string) (RPASnapshot, error) {
+		callCount++
+		return RPASnapshot{}, fmt.Errorf("network timeout")
+	}
+
+	job := &PollJob{
+		rpaFn:     mockRPA,
+		rpaCDPURL: "http://localhost:9222",
+		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	target := datasourcestore.UpstreamTarget{
+		ID:       1,
+		Name:     "test-rpa",
+		SiteType: "rpa",
+		BaseURL:  "https://example.com/balance",
+		SK:       "adapter-a",
+	}
+
+	_, err := job.queryBalanceWithRetry(context.Background(), target, 3)
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "network timeout")
+	require.Equal(t, 3, callCount, "应该尝试 3 次（首次 + 2 次重试）")
+}
+
+func TestQueryBalanceWithRetry_RPASucceedsOnSecondAttempt(t *testing.T) {
+	callCount := 0
+	mockRPA := func(ctx context.Context, endpoint, balanceURL, adapter, loginURLPattern string) (RPASnapshot, error) {
+		callCount++
+		if callCount < 2 {
+			return RPASnapshot{}, fmt.Errorf("temporary network error")
+		}
+		return RPASnapshot{Balance: 123.45}, nil
+	}
+
+	job := &PollJob{
+		rpaFn:     mockRPA,
+		rpaCDPURL: "http://localhost:9222",
+		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	target := datasourcestore.UpstreamTarget{
+		ID:       1,
+		Name:     "test-rpa",
+		SiteType: "rpa",
+		BaseURL:  "https://example.com/balance",
+		SK:       "adapter-a",
+	}
+
+	snap, err := job.queryBalanceWithRetry(context.Background(), target, 3)
+
+	require.NoError(t, err)
+	require.Equal(t, 123.45, snap.Balance)
+	require.Equal(t, 2, callCount, "应该在第 2 次尝试成功")
+}
+
+func TestPollTarget_RPARetriesOnFailure(t *testing.T) {
+	db := newTestDB(t)
+	store, err := datasourcestore.New(db, []byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+
+	// 创建 RPA 类型 target
+	id, err := store.CreateUpstream(context.Background(), datasourcestore.UpstreamTarget{
+		Name:     "retry-test-rpa",
+		BaseURL:  "https://example.com/balance",
+		SK:       "adapter-a",
+		SiteType: "rpa",
+		Enabled:  true,
+	})
+	require.NoError(t, err)
+
+	callCount := 0
+	mockRPA := func(ctx context.Context, endpoint, balanceURL, adapter, loginURLPattern string) (RPASnapshot, error) {
+		callCount++
+		if callCount < 3 {
+			return RPASnapshot{}, fmt.Errorf("network flaky")
+		}
+		return RPASnapshot{Balance: 99.99}, nil
+	}
+
+	job := &PollJob{
+		store:     store,
+		rpaFn:     mockRPA,
+		rpaCDPURL: "http://localhost:9222",
+		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		now:       func() int64 { return 1000000000 },
+	}
+
+	target, _ := store.GetUpstream(context.Background(), id)
+	job.pollTarget(context.Background(), target)
+
+	// 验证第 3 次成功，history 记录了成功余额
+	hist, _ := store.UpstreamHistorySince(context.Background(), id, 0)
+	require.Len(t, hist, 1)
+	require.True(t, hist[0].OK)
+	require.Equal(t, 99.99, hist[0].Balance)
+	require.Equal(t, 3, callCount, "应该重试到第 3 次成功")
+}
+
+func TestQueryBalanceWithRetry_NonRPANoRetry(t *testing.T) {
+	callCount := 0
+	mockQuery := func(ctx context.Context, baseURL, sk string, userID int64) (float64, error) {
+		callCount++
+		return 0, fmt.Errorf("api error")
+	}
+
+	job := &PollJob{
+		queryFn: mockQuery,
+		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	target := datasourcestore.UpstreamTarget{
+		ID:       1,
+		Name:     "test-http",
+		SiteType: "http", // 非 RPA 类型
+		BaseURL:  "https://api.example.com",
+		SK:       "sk-123",
+		UserID:   456,
+	}
+
+	_, err := job.queryBalanceWithRetry(context.Background(), target, 3)
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "api error")
+	require.Equal(t, 1, callCount, "非 RPA 类型首次失败即返回，不重试")
+}
+
+// TestQueryBalanceKimi_Success 验证 Kimi API 成功查询（返回 RMB 原值）。
+func TestQueryBalanceKimi_Success(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodGet, r.Method)
+		require.Equal(t, "/v1/users/me/balance", r.URL.Path)
+		auth := r.Header.Get("Authorization")
+		require.Equal(t, "Bearer test-kimi-key", auth)
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0,"status":true,"data":{"available_balance":360.5,"voucher_balance":100.0,"cash_balance":260.5}}`))
+	}))
+	defer srv.Close()
+
+	// 临时替换 kimiBalanceEndpoint 为测试服务器
+	oldEndpoint := kimiBalanceEndpoint
+	kimiBalanceEndpoint = srv.URL + "/v1/users/me/balance"
+	defer func() { kimiBalanceEndpoint = oldEndpoint }()
+
+	ctx := context.Background()
+	balance, err := QueryBalanceKimi(ctx, "ignored-base-url", "test-kimi-key", 0)
+
+	require.NoError(t, err)
+	assert.InDelta(t, 360.5, balance, 0.01) // 返回 RMB 原值，不转换
+}
+
+// TestQueryBalanceKimi_AuthFailed 验证认证失败（401）正确报错。
+func TestQueryBalanceKimi_AuthFailed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"Invalid API key","type":"invalid_request_error"}}`))
+	}))
+	defer srv.Close()
+
+	oldEndpoint := kimiBalanceEndpoint
+	kimiBalanceEndpoint = srv.URL + "/v1/users/me/balance"
+	defer func() { kimiBalanceEndpoint = oldEndpoint }()
+
+	ctx := context.Background()
+	_, err := QueryBalanceKimi(ctx, "", "invalid-key", 0)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "auth failed")
+}
+
+// TestQueryBalanceKimi_InvalidResponse 验证业务错误（code ≠ 0）正确报错。
+func TestQueryBalanceKimi_InvalidResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":1001,"status":false,"data":{}}`))
+	}))
+	defer srv.Close()
+
+	oldEndpoint := kimiBalanceEndpoint
+	kimiBalanceEndpoint = srv.URL + "/v1/users/me/balance"
+	defer func() { kimiBalanceEndpoint = oldEndpoint }()
+
+	ctx := context.Background()
+	_, err := QueryBalanceKimi(ctx, "", "test-key", 0)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "code=1001")
+}
+
+// TestQueryBalanceKimi_ExceedsMaxBalance 验证余额超限拒绝（防异常数据）。
+func TestQueryBalanceKimi_ExceedsMaxBalance(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0,"status":true,"data":{"available_balance":20000000.0}}`))
+	}))
+	defer srv.Close()
+
+	oldEndpoint := kimiBalanceEndpoint
+	kimiBalanceEndpoint = srv.URL + "/v1/users/me/balance"
+	defer func() { kimiBalanceEndpoint = oldEndpoint }()
+
+	ctx := context.Background()
+	_, err := QueryBalanceKimi(ctx, "", "test-key", 0)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds max")
+}
+
+// TestPollJob_QueryBalanceRoutesKimi 验证 queryBalance 按 site_type=kimi 路由到 QueryBalanceKimi，
+// 不落到默认 queryFn（默认 queryFn 被打桩为报错，被调用即测试失败）。
+func TestPollJob_QueryBalanceRoutesKimi(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "Bearer test-kimi-key", r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"status":true,"data":{"available_balance":520.88}}`))
+	}))
+	defer srv.Close()
+
+	oldEndpoint := kimiBalanceEndpoint
+	kimiBalanceEndpoint = srv.URL + "/v1/users/me/balance"
+	defer func() { kimiBalanceEndpoint = oldEndpoint }()
+
+	job := &PollJob{
+		queryFn: func(context.Context, string, string, int64) (float64, error) {
+			return 0, fmt.Errorf("default queryFn must not be called for kimi")
+		},
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	target := datasourcestore.UpstreamTarget{
+		ID:       1,
+		Name:     "kimi-test",
+		SiteType: "kimi",
+		BaseURL:  "https://platform.kimi.com", // 被忽略，实际用官方 endpoint
+		SK:       "test-kimi-key",
+	}
+
+	snap, err := job.queryBalance(context.Background(), target)
+
+	require.NoError(t, err)
+	assert.InDelta(t, 520.88, snap.Balance, 0.01)
+}
+
+// TestPollJob_KimiFailureWritesFailedHistory 验证 kimi 查询失败时 pollTarget 落 ok=false 历史，
+// 与其他站点类型的故障隔离行为一致。
+func TestPollJob_KimiFailureWritesFailedHistory(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	oldEndpoint := kimiBalanceEndpoint
+	kimiBalanceEndpoint = srv.URL + "/v1/users/me/balance"
+	defer func() { kimiBalanceEndpoint = oldEndpoint }()
+
+	db, err := sql.Open("sqlite", "file:kimi_fail_test?mode=memory&cache=shared")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.NoError(t, datasourcestore.ApplyMigrations(db))
+	store, err := datasourcestore.New(db, []byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	id, err := store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{
+		Name: "kimi-bad", SiteType: "kimi", BaseURL: "https://platform.kimi.com", SK: "bad-key", Enabled: true,
+	})
+	require.NoError(t, err)
+
+	job := &PollJob{
+		store:  store,
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	require.NoError(t, job.runOnce(ctx))
+
+	_, ok, err := store.UpstreamLastSuccess(ctx, id)
+	require.NoError(t, err)
+	assert.False(t, ok, "认证失败不应产生成功记录")
+
+	// UpstreamHistorySince 只返回 ok=1 的点，失败记录直接查库断言。
+	var okFlag int
+	var errMsg string
+	require.NoError(t, db.QueryRow(
+		`SELECT ok, err_msg FROM ds_upstream_history WHERE target_id = ?`, id,
+	).Scan(&okFlag, &errMsg))
+	assert.Equal(t, 0, okFlag)
+	assert.Contains(t, errMsg, "auth failed")
+}
+
+// TestQueryBalanceSub2API 覆盖 sub2api /v1/usage 的响应解析契约。
+// 响应样例取自 onebool.com 实测（balance/remaining 同值、unit=USD、usage.* 为本 Key 维度）。
+func TestQueryBalanceSub2API(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		wantBal float64
+		wantErr string
+	}{
+		{
+			name:   "钱包模式取 balance",
+			status: http.StatusOK,
+			// usage.total.actual_cost 是本 Key 维度的消耗，必须不影响余额取值。
+			body: `{"balance":411.18284165,"remaining":411.18284165,"unit":"USD","mode":"unrestricted",
+			        "isValid":true,"planName":"钱包余额","daily_usage":[],
+			        "usage":{"today":{"actual_cost":0},"total":{"actual_cost":0.06,"requests":1}}}`,
+			wantBal: 411.18284165,
+		},
+		{
+			name:    "balance 缺失回退 remaining（订阅模式）",
+			status:  http.StatusOK,
+			body:    `{"remaining":88.5,"unit":"USD","mode":"unrestricted","isValid":true}`,
+			wantBal: 88.5,
+		},
+		{
+			name:    "余额为 0 是合法业务态，不可当缺失回退",
+			status:  http.StatusOK,
+			body:    `{"balance":0,"remaining":123.45,"isValid":true}`,
+			wantBal: 0,
+		},
+		{
+			name:    "负余额（欠费）照常返回",
+			status:  http.StatusOK,
+			body:    `{"balance":-12.5,"isValid":true}`,
+			wantBal: -12.5,
+		},
+		{
+			name:    "isValid=false 时余额不可信",
+			status:  http.StatusOK,
+			body:    `{"balance":411.18,"isValid":false}`,
+			wantErr: "key invalid",
+		},
+		{
+			name:    "两个余额字段都缺失",
+			status:  http.StatusOK,
+			body:    `{"unit":"USD","mode":"unrestricted"}`,
+			wantErr: "no balance in response",
+		},
+		{
+			name:    "余额超限幅拦截",
+			status:  http.StatusOK,
+			body:    `{"balance":1e12,"isValid":true}`,
+			wantErr: "exceeds max",
+		},
+		{
+			name:    "401 判定为鉴权失败",
+			status:  http.StatusUnauthorized,
+			body:    `{"code":"INVALID_TOKEN","message":"Invalid token"}`,
+			wantErr: "auth failed: status 401",
+		},
+		{
+			name:    "403 判定为鉴权失败",
+			status:  http.StatusForbidden,
+			body:    `{"code":"FORBIDDEN"}`,
+			wantErr: "auth failed: status 403",
+		},
+		{
+			name:    "5xx 归为上游故障",
+			status:  http.StatusBadGateway,
+			body:    `bad gateway`,
+			wantErr: "upstream status 502",
+		},
+		{
+			name:    "非 JSON 响应报解析错误",
+			status:  http.StatusOK,
+			body:    `<html>login</html>`,
+			wantErr: "parse response",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// 路径与鉴权头是与上游的接口契约，逐请求校验。
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/v1/usage", r.URL.Path)
+				assert.Equal(t, "Bearer sk-test-key", r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			// 带尾斜杠传入，同时验证 TrimRight 不会拼出 //v1/usage。
+			bal, err := QueryBalanceSub2API(context.Background(), srv.URL+"/", "sk-test-key", 0)
+
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				assert.Zero(t, bal, "报错时余额必须为零值，避免调用方误用")
+				return
+			}
+			require.NoError(t, err)
+			assert.InDelta(t, tc.wantBal, bal, 1e-9)
+		})
+	}
+}
+
+// TestPollJob_QueryBalanceRoutesSub2API 验证 site_type=sub2api 路由到官方 API，
+// 且消耗字段一律留 nil——上游 usage.* 是本 Key 维度，填入会让账户级累计消耗断崖归零。
+func TestPollJob_QueryBalanceRoutesSub2API(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1/usage", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"balance":411.18284165,"remaining":411.18284165,"isValid":true,
+		                        "usage":{"today":{"actual_cost":7.7},"total":{"actual_cost":0.06}}}`))
+	}))
+	defer srv.Close()
+
+	job := &PollJob{
+		queryFn: func(context.Context, string, string, int64) (float64, error) {
+			return 0, fmt.Errorf("default queryFn must not be called for sub2api")
+		},
+		rpaFn: func(context.Context, string, string, string, string) (RPASnapshot, error) {
+			return RPASnapshot{}, fmt.Errorf("rpaFn must not be called for sub2api")
+		},
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	target := datasourcestore.UpstreamTarget{
+		ID: 1, Name: "onebool-test", SiteType: "sub2api",
+		BaseURL: srv.URL, SK: "sk-test-key",
+	}
+
+	snap, err := job.queryBalance(context.Background(), target)
+
+	require.NoError(t, err)
+	assert.InDelta(t, 411.18284165, snap.Balance, 1e-9)
+	assert.Nil(t, snap.Today, "本 Key 维度的 today 不得写入账户级历史")
+	assert.Nil(t, snap.Week)
+	assert.Nil(t, snap.Month)
+	assert.Nil(t, snap.Total, "本 Key 维度的 total 不得写入账户级历史")
 }

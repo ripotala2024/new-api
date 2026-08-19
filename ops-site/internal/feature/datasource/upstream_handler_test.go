@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -118,6 +119,46 @@ func TestUpstreamTestConn_ExplicitURLNotFlagged(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	assert.Equal(t, "https://typed.internal", resp.BaseURL)
 	assert.False(t, resp.UsedSavedURL)
+}
+
+// TestUpstreamTestConn_KimiUsesOfficialAPI 验证 kimi 站点的"测试连接"走 Kimi 官方接口，
+// 而非默认 queryFn 的 new-api /api/user/self——否则会拿 Kimi SK 去打站点 base_url 得到 404。
+func TestUpstreamTestConn_KimiUsesOfficialAPI(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "Bearer sk-kimi-real", r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"status":true,"data":{"available_balance":88.5}}`))
+	}))
+	defer srv.Close()
+
+	oldEndpoint := kimiBalanceEndpoint
+	kimiBalanceEndpoint = srv.URL + "/v1/users/me/balance"
+	defer func() { kimiBalanceEndpoint = oldEndpoint }()
+
+	store := newDSStore(t)
+	ctx := context.Background()
+	uh := newUpstreamHandler(store, func(context.Context, string, string, int64) (float64, error) {
+		return 0, fmt.Errorf("default queryFn must not be called for kimi")
+	})
+	id, err := store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{
+		Name: "Kimi", SiteType: "kimi", BaseURL: "https://irrelevant.example.com",
+		SK: "sk-kimi-real", Enabled: true,
+	})
+	require.NoError(t, err)
+
+	body := strings.NewReader(`{"id":` + strconv.FormatInt(id, 10) + `,"base_url":"","sk":""}`)
+	rec := httptest.NewRecorder()
+	uh.TestConn(rec, httptest.NewRequest(http.MethodPost, "/api/upstream/test-connection", body))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		OK      bool    `json:"ok"`
+		Balance float64 `json:"balance"`
+		Error   string  `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.True(t, resp.OK, "kimi 测试连接应成功，实际错误：%s", resp.Error)
+	assert.InDelta(t, 88.5, resp.Balance, 0.01)
 }
 
 // TestUpstreamCreateEmptySKRejected 验证新建上游站点时 SK 必填，与运营站点 Upsert 的

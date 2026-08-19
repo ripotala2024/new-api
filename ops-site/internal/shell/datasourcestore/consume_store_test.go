@@ -136,3 +136,24 @@ func TestUpstreamAttrs_DefaultAndUnknownTypeBecomeNewAPI(t *testing.T) {
 		assert.Equal(t, "new-api", got.SiteType)
 	}
 }
+
+// TestUpstreamAttrs_KimiTypePersisted 锁住 kimi 属于合法站点类型：若被 normalizeSiteType
+// 降级成 new-api，采集会错误走 new-api 的 /api/user/self 而非 Kimi 官方接口。
+func TestUpstreamAttrs_KimiTypePersisted(t *testing.T) {
+	s := newConsumeTestStore(t)
+	ctx := context.Background()
+	id, err := s.CreateUpstream(ctx, UpstreamTarget{
+		Name: "kimi 站", BaseURL: "https://platform.kimi.com", SK: "sk-kimi",
+		Enabled: true, SiteType: "kimi",
+	})
+	require.NoError(t, err)
+
+	got, err := s.GetUpstream(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "kimi", got.SiteType)
+
+	enabled, err := s.ListEnabledUpstream(ctx)
+	require.NoError(t, err)
+	require.Len(t, enabled, 1)
+	assert.Equal(t, "kimi", enabled[0].SiteType)
+}

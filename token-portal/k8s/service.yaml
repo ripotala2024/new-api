@@ -1,0 +1,19 @@
+# token-portal Service — NodePort
+# 集群内通过 ClusterIP:3003 访问；集群外通过节点 IP:<nodePort> 访问。
+# nodePort 范围默认 30000-32767，按实际环境调整。
+apiVersion: v1
+kind: Service
+metadata:
+  name: token-portal
+  namespace: token-portal
+  labels:
+    app: token-portal
+spec:
+  type: NodePort
+  selector:
+    app: token-portal
+  ports:
+    - name: http
+      port: 3003
+      targetPort: 3003
+      nodePort: 30303   # 按需修改，或删除此行让 K8s 自动分配

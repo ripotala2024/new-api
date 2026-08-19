@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>报错监控 · ops-site</title>
+<link rel="stylesheet" href="/static/shell.css">
+<link rel="stylesheet" href="/f/errmon/ui/errmon.css">
+</head>
+<body class="ops-shell">
+<main class="ops-main">
+  <div class="ops-page-sub">
+    业务站报错日志本地归集 · 每分钟拉各业务站 <code>type=5</code> 错误日志，按合并键归为报错事件；
+    跨站链路实时查主站，不落本地表
+  </div>
+
+  <div class="em-kpi-grid">
+    <div class="ops-card em-kpi">
+      <div class="em-kpi-label">未处理事件</div>
+      <div class="em-kpi-value danger" id="kpi-unhandled">-</div>
+      <div class="em-kpi-sub">仍在接收新报错日志</div>
+    </div>
+    <div class="ops-card em-kpi">
+      <div class="em-kpi-label">公共故障（5xx）</div>
+      <div class="em-kpi-value" id="kpi-public">-</div>
+      <div class="em-kpi-sub">上游/网络侧，需切渠道</div>
+    </div>
+    <div class="ops-card em-kpi">
+      <div class="em-kpi-label">用户侧</div>
+      <div class="em-kpi-value" id="kpi-user">-</div>
+      <div class="em-kpi-sub">令牌/余额/权限，通知用户</div>
+    </div>
+    <div class="ops-card em-kpi">
+      <div class="em-kpi-label">受影响用户 / 令牌</div>
+      <div class="em-kpi-value" id="kpi-users">-</div>
+      <div class="em-kpi-sub" id="kpi-users-sub">未处理事件跨事件去重</div>
+    </div>
+  </div>
+
+  <div class="em-chart-grid">
+    <div class="ops-card em-chart-card">
+      <div class="em-chart-head">
+        <div>
+          <div class="em-chart-title">报错趋势</div>
+          <div class="em-chart-sub">公共故障（5xx）与用户侧分开统计，两者同时抬头更值得关注</div>
+        </div>
+        <select id="f-range" class="em-range-sel">
+          <option value="21600">最近 6 小时</option>
+          <option value="3600">最近 1 小时</option>
+          <option value="86400">最近 24 小时</option>
+          <option value="259200">最近 3 天</option>
+        </select>
+      </div>
+      <div id="trendChart" class="em-chart-body"></div>
+    </div>
+    <div class="ops-card em-chart-card">
+      <div class="em-chart-head">
+        <div class="em-chart-title">状态码分布</div>
+        <span class="em-chart-sub">按事件数</span>
+      </div>
+      <div id="distChart" class="em-chart-body"></div>
+    </div>
+  </div>
+
+  <div class="ops-card em-filter">
+    <span class="em-flabel">合并档</span>
+    <div class="em-pill active" data-kind="">全部 <span class="em-cnt" id="cnt-all">0</span></div>
+    <div class="em-pill" data-kind="public">公共故障 <span class="em-cnt" id="cnt-public">0</span></div>
+    <div class="em-pill" data-kind="user">用户侧 <span class="em-cnt" id="cnt-user">0</span></div>
+    <div class="em-divider"></div>
+    <span class="em-flabel">状态</span>
+    <div class="em-pill active" data-status="unhandled">未处理</div>
+    <div class="em-pill" data-status="">全部</div>
+    <div class="em-pill" data-status="handled">已处理</div>
+    <div class="em-pill" data-status="ignored">不需要处理</div>
+    <div class="em-divider"></div>
+    <span class="em-flabel">业务站</span>
+    <select id="f-station"><option value="">全部</option></select>
+    <span class="em-flabel">状态码</span>
+    <input type="number" id="f-code" placeholder="如 502">
+    <button class="ops-btn ops-btn-sm ops-btn-primary" id="btn-query">查询</button>
+    <span id="msg" style="margin-left:auto;font-size:12px;color:var(--em-t3)"></span>
+  </div>
+
+  <div class="em-list" id="listMount"></div>
+
+  <div class="ops-card ops-pager" style="display:flex;align-items:center;gap:12px;justify-content:flex-end;padding:14px 20px;margin-top:10px">
+    <button class="ops-btn ops-btn-sm" id="btn-prev">← 上一页</button>
+    <span class="em-flabel" id="pageInfo">第 1 页</span>
+    <button class="ops-btn ops-btn-sm" id="btn-next">下一页 →</button>
+  </div>
+</main>
+
+
+<div class="em-modal-overlay" id="handleModal">
+  <div class="em-modal">
+    <div class="em-modal-head" id="handleModalTitle">处置事件</div>
+    <div class="em-modal-body">
+      <div class="em-radio-row">
+        <label><input type="radio" name="hstatus" value="handled" checked> 已处理</label>
+        <label><input type="radio" name="hstatus" value="ignored"> 不需要处理</label>
+      </div>
+      <textarea id="h-resolution" placeholder="填写处理方案，或不需要处理的原因（必填）"></textarea>
+      <div class="em-modal-hint">
+        处置后该事件不再接收新报错日志；同类问题再次发生会新建独立事件，不带入本次结论。
+      </div>
+    </div>
+    <div class="em-modal-foot">
+      <button class="ops-btn ops-btn-sm" id="btn-h-cancel">取消</button>
+      <button class="ops-btn ops-btn-sm ops-btn-primary" id="btn-h-ok">确认</button>
+    </div>
+  </div>
+</div>
+
+<div class="ops-toast" id="toast"></div>
+<script src="/static/shell-nav.js"></script>
+<script src="/static/shell-table.js"></script>
+<script src="/f/errmon/ui/app.js"></script>
+</body>
+</html>

@@ -192,12 +192,14 @@ tbody tr:hover td { background: #f8fafc; }
 /* ---- 确认 modal ---- */
 .ops-modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 1000; display: none; align-items: center; justify-content: center; }
 .ops-modal-overlay.show { display: flex; }
-.ops-modal { background: var(--surface); border-radius: 16px; width: 100%; max-width: 480px; box-shadow: 0 20px 60px rgba(0,0,0,.15); }
-.ops-modal-header { padding: 18px 22px 14px; border-bottom: 1px solid var(--border); font-size: 16px; font-weight: 700; color: var(--fg-strong); }
-.ops-modal-body { padding: 18px 22px; font-size: 14px; color: #374151; line-height: 1.6; }
+/* 高度封顶 + body 独立滚动：字段多的表单模态在小视口下也保证 footer 的取消/保存可见可点。
+   内容不超高时形态与之前完全一致（flex 列 + auto 高度）。 */
+.ops-modal { background: var(--surface); border-radius: 16px; width: 100%; max-width: 480px; box-shadow: 0 20px 60px rgba(0,0,0,.15); max-height: calc(100vh - 48px); display: flex; flex-direction: column; }
+.ops-modal-header { padding: 18px 22px 14px; border-bottom: 1px solid var(--border); font-size: 16px; font-weight: 700; color: var(--fg-strong); flex: 0 0 auto; }
+.ops-modal-body { padding: 18px 22px; font-size: 14px; color: #374151; line-height: 1.6; flex: 1 1 auto; overflow-y: auto; min-height: 0; }
 .ops-modal-body .hl { font-weight: 600; color: var(--fg-strong); }
 .ops-modal-body .warn { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; font-size: 12px; padding: 10px 12px; border-radius: 8px; margin-top: 12px; }
-.ops-modal-footer { padding: 14px 22px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 10px; }
+.ops-modal-footer { padding: 14px 22px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 10px; flex: 0 0 auto; }
 
 /* ---- toast（右上角，topbar 下方）---- */
 .ops-toast { position: fixed; top: 76px; right: 24px; background: var(--fg-strong); color: #fff; padding: 11px 20px; border-radius: 10px; font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.16); z-index: 2000; opacity: 0; transform: translateX(16px); transition: opacity .25s, transform .25s; pointer-events: none; }
@@ -238,7 +240,8 @@ body.ops-modal-open { overflow: hidden; }
 .ops-modal form > label .ops-input,
 .ops-modal form > label > .ops-input { display: block; width: 100%; margin-top: 6px; }
 .ops-perm-row { display: flex; align-items: center; gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--border-soft); font-size: 13px; }
-.ops-perm-label { flex: 0 0 140px; font-weight: 500; color: var(--fg-strong); }
+.ops-perm-label { flex: 0 0 auto; min-width: 140px; font-weight: 500; color: var(--fg-strong); }
+.ops-perm-note { font-weight: 400; font-size: 11px; color: var(--fg-faint); margin-left: 4px; }
 .ops-perm-row label { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-muted); font-weight: 400; margin: 0; cursor: pointer; }
 
 /* 只读权限：被禁用的写按钮 —— 降透明度、禁用指针 */

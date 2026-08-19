@@ -34,6 +34,15 @@ func (f *fakeUp) TokenSearch(_ context.Context, flt upstream.TokenFilter, page, 
 	f.searchCalled, f.gotFilter, f.gotPage, f.gotPageSize = true, flt, page, pageSize
 	return f.rows, f.total, f.err
 }
+
+// UserList/UserSearch 是 Upstream 接口新增方法（userbalance 用），本 fake 不涉及，返回空。
+func (f *fakeUp) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {
+	return nil, 0, nil
+}
+
+func (f *fakeUp) UserSearch(context.Context, upstream.UserFilter, int, int) ([]upstream.UserRow, int64, error) {
+	return nil, 0, nil
+}
 func (f *fakeUp) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
 	return f.currency, f.currencyErr
 }
@@ -62,6 +71,9 @@ func (f *fakeUp) SQLExec(context.Context, string, map[string]any) (upstream.SQLR
 }
 func (f *fakeUp) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
 	return upstream.SQLResult{}, nil
+}
+func (f *fakeUp) LogBatchInsert(context.Context, []upstream.LogRow) (int, int, error) {
+	return 0, 0, nil
 }
 
 func TestQueryNoFilterUsesList(t *testing.T) {

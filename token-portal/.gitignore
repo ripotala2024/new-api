@@ -1,0 +1,22 @@
+.env
+*.log
+/token-portal
+.DS_Store
+
+# 开发脚本运行期文件（tp-dev.py 的 PID/日志目录）
+.tp-dev/
+
+# 前端构建产物（由 web/ 下 vite build 生成，embed 进二进制）
+/internal/feature/shell/static/*
+!/internal/feature/shell/static/.gitkeep
+
+# 前端依赖
+/web/node_modules/
+/web/dist/
+/web/*.tsbuildinfo
+
+# aib-flow-guard 的会话级状态（运行时产物，按会话分片，勿入库）
+.aib-session-state/
+
+# K8s Secret 文件含真实 SK，不入库
+k8s/secret.yaml

@@ -340,7 +340,7 @@ func (s *Server) handleNav(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		// 虚拟项复用 datasource 的 level，避免前端对其取不到权限而误禁用写按钮。
-		mon := navItem{ID: "datasource-monitor", Title: "余额监控", Path: "/f/datasource/monitor", Level: it.Level}
+		mon := navItem{ID: "datasource-monitor", Title: "渠道余额监控", Path: "/f/datasource/monitor", Level: it.Level}
 		g := groupOf(mon.ID)
 		grp, ok := byGroup[g]
 		if !ok {

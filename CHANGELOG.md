@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Added
+- 新增门户首页静态页面，覆盖 new-api 默认首页，无需改代码或重建镜像：
+  - `docs/prd/portal-lingmiao-prod.html`（灵妙站）与 `docs/prd/portal-zhiyuan-prod.html`（智源站），
+    两站仅域名与品牌文案不同，其余结构一致。
+  - 定位为「自投运网关的对外门户」：new-api 作为后端基础设施不在页面出现，
+    三大入口分别指向用户服务中心（`/console`）、令牌服务中心与文档服务中心。
+  - 样式全部收敛在 `.lmg-portal` 作用域内，按钮盒模型写成行内样式，
+    避免与宿主站点全局 CSS 互相污染；顶栏与页脚交由 new-api 框架渲染，页面不重复出现。
+  - 供应商展示按境内 / 海外分组，两条反向跑马灯并带边缘渐隐遮罩，
+    并遵循 `prefers-reduced-motion` 关闭动画。
+  - 部署方式：把 HTML 放到可公网访问的静态地址，后台「首页内容」填入该 URL
+    （该字段按 Markdown 渲染，直接粘贴 HTML 源码会被转义成纯文本）。
+- 新增门户首页原型 `docs/prototypes/portal-home.html` 及配置样例
+  （`portal.config.example.json` / `portal.env.example`），全站文案与入口由
+  `window.__PORTAL_CONFIG__` 注入，未注入时回落内置默认以便静态直开。
+
 ### Changed
 - 旧版 UI 令牌管理页「可用分组」弹窗的分组改为必填，不再允许保存空分组：确定按钮在列表为空时置灰、`handleSave` 前置判空、拒绝移除最后一项分组、移除 `Select` 的 `showClear` 一键清空入口，空列表另有红色 Banner 提示。原「未选择时使用账号默认分组」的降级路径与对应文案随之移除。存量空分组令牌与后端校验语义未改动，此弹窗打开时若为空列表需先选一个分组才能保存。
 

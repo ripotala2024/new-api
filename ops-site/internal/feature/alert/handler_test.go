@@ -133,11 +133,11 @@ func TestHandler_SendOverrideRejectsNonDingTalk(t *testing.T) {
 	called := false
 	h.senderFor = func(string, string) notify.DingTalk { called = true; return &spyNotify{} }
 	for _, bad := range []string{
-		`http://oapi.dingtalk.com/robot/send`,            // 非 https
-		`https://evil.com/robot/send`,                    // 非钉钉域
-		`https://oapi.dingtalk.com.evil.com/robot/send`,  // 同源前缀混淆
-		`https://127.0.0.1/robot/send`,                   // 内网
-		`not-a-url`,                                       // 非法 URL
+		`http://oapi.dingtalk.com/robot/send`,           // 非 https
+		`https://evil.com/robot/send`,                   // 非钉钉域
+		`https://oapi.dingtalk.com.evil.com/robot/send`, // 同源前缀混淆
+		`https://127.0.0.1/robot/send`,                  // 内网
+		`not-a-url`,                                     // 非法 URL
 	} {
 		rr := httptest.NewRecorder()
 		h.Send(rr, httptest.NewRequest("POST", "/api/send",

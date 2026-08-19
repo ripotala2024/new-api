@@ -311,9 +311,11 @@ function BillingBreakdown(props: {
   if (isAdmin && other.admin_info) {
     rows.push({
       label: t('Billing Source'),
-      value: other.admin_info.local_count_tokens
-        ? t('Local Billing')
-        : t('Upstream Response'),
+      value: other.admin_info.usage_backfilled_from_upstream
+        ? t('Upstream Backfill')
+        : other.admin_info.local_count_tokens
+          ? t('Local Billing')
+          : t('Upstream Response'),
     })
   }
 
@@ -984,15 +986,19 @@ export function DetailsDialog(props: DetailsDialogProps) {
               label={t('Billing Source')}
               value={
                 <span className='flex items-center gap-1'>
-                  {other.admin_info.local_count_tokens ? (
+                  {other.admin_info.usage_backfilled_from_upstream ? (
+                    <Cloud className='size-3 text-amber-500' />
+                  ) : other.admin_info.local_count_tokens ? (
                     <Monitor className='size-3 text-blue-500' />
                   ) : (
                     <Cloud className='size-3 text-emerald-500' />
                   )}
                   <span className='text-xs'>
-                    {other.admin_info.local_count_tokens
-                      ? t('Local Billing')
-                      : t('Upstream Response')}
+                    {other.admin_info.usage_backfilled_from_upstream
+                      ? t('Upstream Backfill')
+                      : other.admin_info.local_count_tokens
+                        ? t('Local Billing')
+                        : t('Upstream Response')}
                   </span>
                 </span>
               }

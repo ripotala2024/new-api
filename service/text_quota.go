@@ -321,6 +321,11 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 }
 
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []string) {
+	// 流式响应把真实 usage 放在最后一帧，断流（客户端断开 / 网络抖断 / 超时）时下游读不到它，
+	// 只能按本地估算计费，与上游真实用量不一致。这里在结算前用 upstream_request_id 回查上游真实用量。
+	// 结算尚未发生，补齐后即按真实值扣一次，无需事后冲正。回查失败则沿用既有估算兜底。
+	backfillUpstreamUsageIfEstimated(ctx, relayInfo, usage)
+
 	originUsage := usage
 	if usage == nil {
 		extraContent = append(extraContent, "上游无计费信息")
@@ -463,6 +468,13 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}
 
+	frtMs := 0.0
+	if frtValue, ok := other["frt"]; ok {
+		if frt, ok := frtValue.(float64); ok {
+			frtMs = frt
+		}
+	}
+
 	logParams := model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     summary.PromptTokens,
@@ -476,6 +488,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		IsStream:         relayInfo.IsStream,
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
+		FrtMs:            frtMs,
 	}
 	MaskInterceptedLogParams(ctx, &logParams)
 	model.RecordConsumeLog(ctx, relayInfo.UserId, logParams)

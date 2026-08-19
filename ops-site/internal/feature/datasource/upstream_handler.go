@@ -73,6 +73,8 @@ type upstreamTargetView struct {
 	SiteType      string   `json:"site_type"`
 	RPACurrency   string   `json:"rpa_currency"`
 	RPAAdapter    string   `json:"rpa_adapter"` // rpa 站点适配器名（明文，不敏感）；非 rpa 为空
+	// Alias 渠道别名原文，仅登记页视图下发（供编辑表单与副标展示）；监控页视图恒为空。
+	Alias string `json:"alias,omitempty"`
 	// Alerts 活跃告警收敛摘要（供监控页展示告警态/确认按钮）；无告警时省略。
 	Alerts []alertStateSummary `json:"alerts,omitempty"`
 }
@@ -120,6 +122,15 @@ func maskBaseURL(rawURL string) string {
 	return u.Scheme + "://" + host
 }
 
+// displayName 是站点对外展示名：设了渠道别名就只露别名，否则用真实站点名。
+// 用于余额监控页与钉钉告警文案，避免把真实供应商身份暴露给非登记场景。
+func displayName(t datasourcestore.UpstreamTarget) string {
+	if a := t.AliasOrEmpty(); a != "" {
+		return a
+	}
+	return t.Name
+}
+
 // nowSecUpstream 返回当前秒级 unix。
 func nowSecUpstream() int64 { return time.Now().Unix() }
 
@@ -128,7 +139,9 @@ func dayStringUpstream(sec int64) string {
 	return time.Unix(sec, 0).Format("2006-01-02")
 }
 
-// List GET /api/upstream/targets
+// List GET /api/upstream/targets[?view=monitor]
+// view=monitor 为余额监控页视图：站点名换成别名、rpa 地址一并打码，不下发别名原文。
+// 缺省为上游站点登记页视图：真实站点名 + 别名原文 + rpa 地址明文（供编辑核对）。
 func (h *upstreamHandler) List(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	targets, err := h.store.ListAllUpstream(ctx)
@@ -136,10 +149,11 @@ func (h *upstreamHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeUpstreamErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	monitorView := r.URL.Query().Get("view") == "monitor"
 	today := dayStringUpstream(nowSecUpstream())
 	views := make([]upstreamTargetView, 0, len(targets))
 	for _, t := range targets {
-		views = append(views, h.buildTargetView(ctx, t, today))
+		views = append(views, h.buildTargetView(ctx, t, today, monitorView))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"targets": views})
 }
@@ -155,7 +169,8 @@ func (h *upstreamHandler) Export(w http.ResponseWriter, r *http.Request) {
 	today := dayStringUpstream(nowSecUpstream())
 	views := make([]upstreamTargetView, 0, len(targets))
 	for _, t := range targets {
-		views = append(views, h.buildTargetView(ctx, t, today))
+		// 导出是登记态业务快照（可回导），用真实站点名 + 别名独立列，不走监控页脱敏。
+		views = append(views, h.buildTargetView(ctx, t, today, false))
 	}
 	buf, err := exportXLSX(views)
 	if err != nil {
@@ -169,18 +184,27 @@ func (h *upstreamHandler) Export(w http.ResponseWriter, r *http.Request) {
 }
 
 // buildTargetView 拼装单个 target 的列表视图（最近余额/状态/今日消耗/趋势）。
-func (h *upstreamHandler) buildTargetView(ctx context.Context, t datasourcestore.UpstreamTarget, today string) upstreamTargetView {
+// monitorView=true 走余额监控页脱敏：名称用别名、rpa 余额页地址一并打码、不下发别名原文。
+func (h *upstreamHandler) buildTargetView(ctx context.Context, t datasourcestore.UpstreamTarget, today string, monitorView bool) upstreamTargetView {
 	v := upstreamTargetView{
 		ID: t.ID, Name: t.Name, BaseURLMasked: maskBaseURL(t.BaseURL), SKMasked: maskSK(t.SK),
 		Threshold: t.Threshold, Enabled: t.Enabled, State: "unknown",
 		UserID: t.UserID, ContactType: t.ContactType, Contact: t.Contact, InvoiceType: t.InvoiceType,
 		StarMarked: t.StarMarked, SiteType: t.SiteType, RPACurrency: t.RPACurrency,
 	}
-	// rpa 站点：base_url=余额页、sk=适配器名，均不敏感，明文透出便于前端展示与编辑。
+	// rpa 站点：sk=适配器名，不敏感，明文透出供前端展示与编辑。
+	// base_url=余额页全路径，会暴露供应商身份，故只在登记页视图明文，监控页保持打码。
 	if t.SiteType == "rpa" {
-		v.BaseURLMasked = t.BaseURL
 		v.SKMasked = t.SK
 		v.RPAAdapter = t.SK
+		if !monitorView {
+			v.BaseURLMasked = t.BaseURL
+		}
+	}
+	if monitorView {
+		v.Name = displayName(t)
+	} else {
+		v.Alias = t.AliasOrEmpty()
 	}
 	var lastHist datasourcestore.UpstreamHistory
 	var haveLast bool
@@ -241,6 +265,9 @@ type upstreamTargetReq struct {
 	StarMarked  bool    `json:"star_marked"`
 	SiteType    string  `json:"site_type"`
 	RPACurrency string  `json:"rpa_currency"`
+	// Alias 指针语义：字段缺省 → nil → 保留原别名（供只改开关等局部更新用）；
+	// 显式给空串 → 清除别名；给非空串 → 设置别名。
+	Alias *string `json:"alias"`
 }
 
 // Create POST /api/upstream/targets
@@ -267,7 +294,7 @@ func (h *upstreamHandler) Create(w http.ResponseWriter, r *http.Request) {
 	id, err := h.store.CreateUpstream(r.Context(), datasourcestore.UpstreamTarget{
 		Name: req.Name, BaseURL: req.BaseURL, SK: req.SK, Threshold: req.Threshold, Enabled: req.Enabled,
 		UserID: req.UserID, ContactType: req.ContactType, Contact: req.Contact, InvoiceType: req.InvoiceType,
-		StarMarked: req.StarMarked, SiteType: req.SiteType, RPACurrency: req.RPACurrency,
+		StarMarked: req.StarMarked, SiteType: req.SiteType, RPACurrency: req.RPACurrency, Alias: req.Alias,
 	})
 	if err != nil {
 		writeUpstreamErr(w, http.StatusInternalServerError, err)
@@ -299,7 +326,7 @@ func (h *upstreamHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// 纯 UPDATE 语义：行不存在时 store 返回 ErrUpstreamNotFound，映射 404（避免带新 SK 更新不存在 id 静默成功）。
 	err = h.store.UpdateUpstream(r.Context(), datasourcestore.UpstreamTarget{
 		ID: id, Name: req.Name, BaseURL: req.BaseURL, SK: req.SK, Enabled: req.Enabled, UserID: req.UserID,
-		StarMarked: req.StarMarked, SiteType: req.SiteType, RPACurrency: req.RPACurrency,
+		StarMarked: req.StarMarked, SiteType: req.SiteType, RPACurrency: req.RPACurrency, Alias: req.Alias,
 	})
 	if errors.Is(err, datasourcestore.ErrUpstreamNotFound) {
 		writeUpstreamErr(w, http.StatusNotFound, err)
@@ -384,7 +411,8 @@ func buildTrendResp(t datasourcestore.UpstreamTarget, daily []datasourcestore.Up
 		pts = append(pts, trendPoint{TS: p.CheckedAt, Balance: p.Balance})
 	}
 	return map[string]any{
-		"name":            t.Name,
+		// trend 只被余额监控页调用，故名称走别名脱敏。
+		"name":            displayName(t),
 		"current_balance": curBal,
 		"today_consumed":  todayConsumed,
 		"avg_daily":       avgDaily,
@@ -490,7 +518,8 @@ func (h *upstreamHandler) TestCDP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// testConnQuery 按站点类型分流测试连接：rpa 走 CDP（baseURL=余额页、sk=适配器名），其余走 HTTP。
+// testConnQuery 按站点类型分流测试连接：rpa 走 CDP（baseURL=余额页、sk=适配器名），
+// kimi 走官方 API（baseURL 忽略），其余走 HTTP。分流规则须与 PollJob.queryBalance 保持一致。
 func (h *upstreamHandler) testConnQuery(ctx context.Context, siteType, baseURL, sk string, userID int64, loginURLPattern string) (float64, error) {
 	if siteType == "rpa" {
 		if h.rpaFn == nil {
@@ -501,6 +530,12 @@ func (h *upstreamHandler) testConnQuery(ctx context.Context, siteType, baseURL, 
 			return 0, err
 		}
 		return snap.Balance, nil
+	}
+	if siteType == "kimi" {
+		return QueryBalanceKimi(ctx, baseURL, sk, userID)
+	}
+	if siteType == "sub2api" {
+		return QueryBalanceSub2API(ctx, baseURL, sk, userID)
 	}
 	return h.queryFn(ctx, baseURL, sk, userID)
 }
@@ -546,6 +581,8 @@ type upstreamImportRowView struct {
 	Threshold float64 `json:"threshold"`
 	Enabled   bool    `json:"enabled"`
 	Action    string  `json:"action"` // insert | update
+	// Alias 透传导入行的别名意图：null=该列缺失（保留原值），""=清除，非空=设置。
+	Alias *string `json:"alias"`
 }
 
 func (h *upstreamHandler) existingNames(ctx context.Context) (map[string]bool, error) {
@@ -582,7 +619,7 @@ func (h *upstreamHandler) ImportPreview(w http.ResponseWriter, r *http.Request) 
 		}
 		views = append(views, upstreamImportRowView{
 			Name: row.Name, BaseURL: row.BaseURL, UserID: row.UserID,
-			Threshold: row.Threshold, Enabled: row.Enabled, Action: action,
+			Threshold: row.Threshold, Enabled: row.Enabled, Action: action, Alias: row.Alias,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"preview": pre, "rows": views})
@@ -640,7 +677,7 @@ func (h *upstreamHandler) commitRows(ctx context.Context, rows []ImportRow, name
 			if uerr := h.store.UpdateUpstream(ctx, datasourcestore.UpstreamTarget{
 				ID: id, Name: row.Name, BaseURL: row.BaseURL, SK: "",
 				Enabled: row.Enabled, UserID: row.UserID,
-				SiteType: row.SiteType, RPACurrency: row.RPACurrency,
+				SiteType: row.SiteType, RPACurrency: row.RPACurrency, Alias: row.Alias,
 			}); uerr != nil {
 				errs = append(errs, "更新「"+row.Name+"」失败: "+uerr.Error())
 				continue
@@ -668,7 +705,7 @@ func (h *upstreamHandler) commitRows(ctx context.Context, rows []ImportRow, name
 		newID, cerr := h.store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{
 			Name: row.Name, BaseURL: row.BaseURL, SK: "",
 			Enabled: row.Enabled, UserID: row.UserID,
-			SiteType: row.SiteType, RPACurrency: row.RPACurrency,
+			SiteType: row.SiteType, RPACurrency: row.RPACurrency, Alias: row.Alias,
 		})
 		if cerr != nil {
 			errs = append(errs, "新增「"+row.Name+"」失败: "+cerr.Error())

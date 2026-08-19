@@ -34,6 +34,9 @@ func (s *scriptedUpstream) SQLExec(_ context.Context, name string, _ map[string]
 func (s *scriptedUpstream) SQLQuery(context.Context, string, int) (upstream.SQLResult, error) {
 	return upstream.SQLResult{}, nil
 }
+func (s *scriptedUpstream) LogBatchInsert(context.Context, []upstream.LogRow) (int, int, error) {
+	return 0, 0, nil
+}
 func (s *scriptedUpstream) DisableChannel(context.Context, int) error { return nil }
 func (s *scriptedUpstream) EnableChannel(context.Context, int) error  { return nil }
 func (s *scriptedUpstream) ChannelList(context.Context) ([]upstream.ChannelRow, error) {
@@ -212,5 +215,14 @@ func (s *scriptedUpstream) TokenList(context.Context, int, int) ([]upstream.Toke
 }
 
 func (s *scriptedUpstream) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+
+// UserList/UserSearch 是 Upstream 接口新增方法（userbalance 用），本 fake 不涉及，返回空。
+func (s *scriptedUpstream) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {
+	return nil, 0, nil
+}
+
+func (s *scriptedUpstream) UserSearch(context.Context, upstream.UserFilter, int, int) ([]upstream.UserRow, int64, error) {
 	return nil, 0, nil
 }

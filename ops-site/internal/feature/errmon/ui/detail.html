@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>报错事件详情 · ops-site</title>
+<link rel="stylesheet" href="/static/shell.css">
+<link rel="stylesheet" href="/f/errmon/ui/errmon.css">
+</head>
+<body class="ops-shell">
+<main class="ops-main">
+  <div style="margin-bottom:10px">
+    <a class="em-back" href="/f/errmon/">← 返回报错列表</a>
+  </div>
+
+  <!-- 事件头：处置对象与操作入口 -->
+  <div class="ops-card em-head-card" id="headCard">
+    <div class="em-head-top">
+      <div style="min-width:0">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <span class="em-head-title" id="hTitle">加载中…</span>
+          <span id="hStatusTag"></span>
+          <span id="hLiveTag"></span>
+        </div>
+        <div class="em-head-meta" id="hMeta"></div>
+        <div class="em-head-note" id="hNote" style="display:none"></div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap">
+        <button class="ops-btn ops-btn-primary" id="btnHandle" style="display:none">处理</button>
+        <button class="ops-btn" id="btnReopen" style="display:none">改回未处理</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 影响范围统计 -->
+  <div class="ops-card em-dcard">
+    <div class="em-dcard-title">影响范围统计</div>
+    <div class="em-sgrid" id="statGrid"></div>
+  </div>
+
+  <!-- 四视角 Tab -->
+  <div class="ops-card em-dcard">
+    <div class="em-tabbar" id="tabbar">
+      <div class="em-tabbtn active" data-tab="t1">① 本次调用链</div>
+      <div class="em-tabbtn" data-tab="t2">② 当前用户合并</div>
+      <div class="em-tabbtn" data-tab="t3">③ 同类问题范围</div>
+      <div class="em-tabbtn" data-tab="t4">④ 渠道情况</div>
+    </div>
+
+    <div class="em-tabpanel active" id="panel-t1">
+      <div class="em-sub">
+        创建本事件的首次业务站调用及其跨站链路。上方为命中的站点节点，点击节点筛选下方日志；
+        主站数据由 <b>日志归集</b> 实时查询，不落本地表，查不到即显示占位而非报错。
+      </div>
+      <div id="t1Hops"></div>
+      <div id="t1Trace"></div>
+    </div>
+
+    <div class="em-tabpanel" id="panel-t2">
+      <div class="em-sub">
+        触发用户 <b id="t2User">—</b> 在本事件内的全部独立调用（各自 <b>request_id</b>，IP 与令牌可能不同），
+        按时间降序。同一次调用的同站重试合并为一行并记尝试次数，不重复计调用。
+      </div>
+      <div class="em-sgrid c4" id="t2Stats" style="margin-bottom:12px"></div>
+      <div class="em-tablewrap">
+        <table class="em-rtable">
+          <thead><tr>
+            <th>时间</th><th>request_id</th><th>IP</th><th>渠道 / 模型</th>
+            <th>状态码</th><th>尝试</th><th>报错内容</th><th></th>
+          </tr></thead>
+          <tbody id="t2Body"></tbody>
+        </table>
+      </div>
+      <div id="t2Trace" style="margin-top:12px"></div>
+    </div>
+
+    <div class="em-tabpanel" id="panel-t3">
+      <div class="em-sub" id="t3Sub">
+        本事件时间窗口内，除触发用户以外是否还有其他用户命中同一合并键。
+      </div>
+      <div class="em-sgrid c3" id="t3Stats" style="margin-bottom:12px"></div>
+      <div class="em-tablewrap">
+        <table class="em-rtable">
+          <thead><tr>
+            <th>用户</th><th>令牌</th><th>调用次数</th><th>报错条数</th><th>首次</th><th>最近</th>
+          </tr></thead>
+          <tbody id="t3Body"></tbody>
+        </table>
+      </div>
+      <div id="t3Calls" style="margin-top:12px"></div>
+    </div>
+
+    <div class="em-tabpanel" id="panel-t4">
+      <div class="em-sub">
+        本事件涉及的业务站路由渠道及其报错事实。
+      </div>
+      <div class="em-notice" style="margin-bottom:12px">
+        一期仅展示<b>业务站侧路由渠道</b>：上游实际承接渠道需跨站追溯获得（见 Tab①），未落本地表；
+        渠道在各分组中的优先级 / 权重需要「渠道配置快照」表，一期未采集，故不展示。
+        本页只回显报错事实，不推断未报错渠道是否正常。
+      </div>
+      <div class="em-tablewrap">
+        <table class="em-rtable">
+          <thead><tr>
+            <th>渠道</th><th>模型</th><th>状态码</th><th>报错条数</th>
+            <th>影响调用</th><th>影响用户</th><th>首次</th><th>最近</th>
+          </tr></thead>
+          <tbody id="t4Body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- 处理记录 -->
+  <div class="ops-card em-dcard">
+    <div class="em-dcard-title">处理记录</div>
+    <div class="em-tl" id="timeline"></div>
+  </div>
+</main>
+
+<div class="em-modal-overlay" id="handleModal">
+  <div class="em-modal">
+    <div class="em-modal-head" id="handleModalTitle">处置事件</div>
+    <div class="em-modal-body">
+      <div class="em-radio-row">
+        <label><input type="radio" name="hstatus" value="handled" checked> 已处理</label>
+        <label><input type="radio" name="hstatus" value="ignored"> 不需要处理</label>
+      </div>
+      <textarea id="h-resolution" placeholder="填写处理方案，或不需要处理的原因（必填）"></textarea>
+      <div class="em-modal-hint">
+        处置后该事件不再接收新报错日志；同类问题再次发生会新建独立事件，不带入本次结论。
+      </div>
+    </div>
+    <div class="em-modal-foot">
+      <button class="ops-btn ops-btn-sm" id="btn-h-cancel">取消</button>
+      <button class="ops-btn ops-btn-sm ops-btn-primary" id="btn-h-ok">确认</button>
+    </div>
+  </div>
+</div>
+
+<div class="ops-toast" id="toast"></div>
+<script src="/static/shell-nav.js"></script>
+<script src="/static/shell-table.js"></script>
+<script src="/f/errmon/ui/detail.js"></script>
+</body>
+</html>

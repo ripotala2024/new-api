@@ -294,9 +294,14 @@ func SetApiRouter(router *gin.Engine) {
 		}
 		logRoute := apiRouter.Group("/log")
 		logRoute.GET("/", middleware.AdminAuth(), controller.GetAllLogs)
+		// 供下游按 upstream_request_id 回查真实 usage：流式末帧丢失时下游据此避免回落本地估算。
+		// 用令牌鉴权且只能查回该令牌自己产生的日志。
+		logRoute.GET("/usage_by_request_id", middleware.TokenAuthReadOnly(), controller.GetConsumeUsageByRequestId)
 		// Legacy synchronous direct-delete route used only by the classic frontend.
 		// TODO: remove once the classic frontend is removed; the default frontend uses /system-task/log-cleanup.
 		logRoute.DELETE("/", middleware.RootAuth(), controller.DeleteHistoryLogs)
+		// 跨站日志归档写入：供 ops-site 日志同步任务调用，按 (site, request_id) 幂等。
+		logRoute.POST("/batch", middleware.RootAuth(), controller.BatchInsertLogs)
 		logRoute.GET("/stat", middleware.AdminAuth(), controller.GetLogsStat)
 		logRoute.GET("/stat/error_detail", middleware.AdminAuth(), controller.GetLogsErrorDetail)
 		logRoute.GET("/stat/error_detail/logs", middleware.AdminAuth(), controller.GetLogsErrorDetailLogs)
@@ -444,6 +449,14 @@ func SetApiRouter(router *gin.Engine) {
 
 			// 审计日志
 			sqlRoute.GET("/exec_logs", controller.ListSqlExecLogs)
+		}
+
+		migrationRoute := apiRouter.Group("/admin/migration")
+		migrationRoute.Use(middleware.AdminAuth())
+		{
+			migrationRoute.GET("/frt-weeks", controller.GetFrtMigrationWeeks)
+			migrationRoute.GET("/frt-weeks/status", controller.GetFrtMigrationStatus)
+			migrationRoute.POST("/frt-weeks/:weekNo/execute", controller.ExecuteFrtMigrationWeek)
 		}
 	}
 }

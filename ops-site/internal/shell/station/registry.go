@@ -83,3 +83,17 @@ func (r *Registry) MainStations() []Station {
 	}
 	return out
 }
+
+// BusinessStations 返回未被标记为主站的站点子集（即业务站），保持原有序。
+// 客户侧报错事件只由业务站日志创建，故报错监控的拉取范围是主站集合的补集。
+func (r *Registry) BusinessStations() []Station {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]Station, 0, len(r.stations))
+	for _, s := range r.stations {
+		if !s.IsMain {
+			out = append(out, s)
+		}
+	}
+	return out
+}

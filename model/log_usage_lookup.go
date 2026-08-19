@@ -1,0 +1,108 @@
+package model
+
+import (
+	"errors"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+
+	"gorm.io/gorm"
+)
+
+// UpstreamUsageLookup 是按 request_id 回查到的一条消费日志的真实 usage。
+// 供下游在流式末帧 usage 丢失时补齐计费用量，避免回落到本地估算。
+// 字段与 dto.Usage 的计费相关部分对应，缓存拆分从 logs.other 还原。
+type UpstreamUsageLookup struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	// CacheReadTokens 命中缓存读的 token（other.cache_tokens）
+	CacheReadTokens int `json:"cache_read_tokens"`
+	// CacheCreationTokens 缓存写入总量（other.cache_creation_tokens）
+	CacheCreationTokens   int `json:"cache_creation_tokens"`
+	CacheCreationTokens5m int `json:"cache_creation_tokens_5m"`
+	CacheCreationTokens1h int `json:"cache_creation_tokens_1h"`
+	// ImageTokens 图像输出 token（other.image_output）
+	ImageTokens int `json:"image_tokens"`
+	// AudioInputTokens 音频输入 token（other.audio_input_token_count）
+	AudioInputTokens int `json:"audio_input_tokens"`
+	// UsageSemantic 上游 usage 语义（anthropic 等），影响下游如何解释输入口径
+	UsageSemantic string `json:"usage_semantic,omitempty"`
+	// InputTokensTotal 上游归一化后的总输入（other.input_tokens_total），可能为 0
+	InputTokensTotal int `json:"input_tokens_total,omitempty"`
+}
+
+// ErrUsageLookupNotFound 表示按该 request_id 没有找到可用的消费日志。
+var ErrUsageLookupNotFound = errors.New("usage lookup: consume log not found")
+
+// GetConsumeUsageByRequestId 按 request_id 查询一条消费日志的真实 usage。
+//
+// tokenId > 0 时额外限定该日志必须由这个令牌产生，用于令牌鉴权场景下的越权防护：
+// 调用方只能查回自己发起的那次请求，不能借此枚举他人日志。
+//
+// 只返回本地计费之外的、真实来自上游的记录：带 local_count_tokens 标记的日志本身
+// 就是估算兜底的产物，用它回填毫无意义，因此直接排除。
+func GetConsumeUsageByRequestId(requestId string, tokenId int) (*UpstreamUsageLookup, error) {
+	if requestId == "" {
+		return nil, ErrUsageLookupNotFound
+	}
+
+	var logEntry Log
+	tx := LOG_DB.Where("type = ? AND request_id = ?", LogTypeConsume, requestId)
+	if tokenId > 0 {
+		tx = tx.Where("token_id = ?", tokenId)
+	}
+	if err := tx.Order("id DESC").First(&logEntry).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrUsageLookupNotFound
+		}
+		return nil, err
+	}
+
+	// 该条自身就是本地估算的产物，回填它等于把估算值再传一手
+	if strings.Contains(logEntry.Other, `"local_count_tokens":true`) {
+		return nil, ErrUsageLookupNotFound
+	}
+
+	result := &UpstreamUsageLookup{
+		PromptTokens:     logEntry.PromptTokens,
+		CompletionTokens: logEntry.CompletionTokens,
+	}
+
+	if logEntry.Other == "" {
+		return result, nil
+	}
+
+	other := make(map[string]any)
+	if err := common.UnmarshalJsonStr(logEntry.Other, &other); err != nil {
+		// other 解析失败不致命：prompt/completion 已经拿到，缓存拆分退化为 0
+		return result, nil
+	}
+
+	result.CacheReadTokens = otherInt(other, "cache_tokens")
+	result.CacheCreationTokens = otherInt(other, "cache_creation_tokens")
+	result.CacheCreationTokens5m = otherInt(other, "cache_creation_tokens_5m")
+	result.CacheCreationTokens1h = otherInt(other, "cache_creation_tokens_1h")
+	result.ImageTokens = otherInt(other, "image_output")
+	result.AudioInputTokens = otherInt(other, "audio_input_token_count")
+	result.InputTokensTotal = otherInt(other, "input_tokens_total")
+	if semantic, ok := other["usage_semantic"].(string); ok {
+		result.UsageSemantic = semantic
+	}
+
+	return result, nil
+}
+
+// otherInt 从 other map 中读取数值字段。
+// JSON 反序列化后数字可能是 float64，也可能因 json.Number 配置成其他形态，这里统一收敛。
+func otherInt(other map[string]any, key string) int {
+	switch v := other[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	default:
+		return 0
+	}
+}

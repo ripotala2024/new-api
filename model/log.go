@@ -93,7 +93,21 @@ type Log struct {
 	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
 	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
 	Other             string `json:"other"`
-	Site              string `json:"site" gorm:"index;size:64;default:''"`
+	Site              string `json:"site" gorm:"index;size:64;default:'';index:idx_logs_site_source,priority:1"`
+	// SourceId 是跨站归档日志在源站的主键，与 Site 组成幂等键 (site, source_id)。
+	// 本站自产日志恒为 0；仅经 POST /api/log/batch 写入的归档日志才有值。
+	// 组合索引供批量写入前的去重查询使用（详见 BatchInsertLogs）。
+	SourceId int64 `json:"source_id,omitempty" gorm:"default:0;index:idx_logs_site_source,priority:2"`
+	// FrtMs 是流式请求首次响应时间（First Response Time, 毫秒）。
+	// 物化列，从 Other JSON 中的 frt 字段提取，用于加速百分位统计查询。
+	// 仅流式请求（IsStream=true）有值；非流式请求或未记录 frt 时为 NULL。
+	FrtMs *float64 `json:"frt_ms,omitempty" gorm:"type:double precision"`
+	// IdIsDisplayOnly 标记本次响应里的 Id 是按页重排的展示序号而非真实主键。
+	// 日志库为 ClickHouse 时该表无自增主键，列表接口用 assignDisplayLogIds
+	// 填充连续序号供前端做 key。跨站同步据此判断能否把 Id 当作幂等键投递：
+	// 为 true 时不得投递，否则跨页序号碰撞会让目标站误吞不相关的日志。
+	// 仅出现在 API 响应中，不落库（gorm:"-"）。
+	IdIsDisplayOnly bool `json:"id_is_display_only,omitempty" gorm:"-"`
 }
 
 // don't use iota, avoid change log type value
@@ -126,9 +140,12 @@ func clickHouseLogOrder(prefix string) string {
 	return prefix + "created_at desc, " + prefix + "request_id desc"
 }
 
+// assignDisplayLogIds 为无自增主键的日志库（ClickHouse）填充按页连续的展示序号，
+// 并置 IdIsDisplayOnly 告知调用方该 Id 不是真实主键，不可用作跨站同步的幂等键。
 func assignDisplayLogIds(logs []*Log, startIdx int) {
 	for i := range logs {
 		logs[i].Id = startIdx + i + 1
+		logs[i].IdIsDisplayOnly = true
 	}
 }
 
@@ -363,6 +380,7 @@ type RecordConsumeLogParams struct {
 	IsStream         bool                   `json:"is_stream"`
 	Group            string                 `json:"group"`
 	Other            map[string]interface{} `json:"other"`
+	FrtMs            float64                `json:"frt_ms"`
 }
 
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
@@ -398,6 +416,13 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		UseTime:          params.UseTimeSeconds,
 		IsStream:         params.IsStream,
 		Group:            params.Group,
+		FrtMs: func() *float64 {
+			if params.FrtMs > 0 {
+				v := params.FrtMs
+				return &v
+			}
+			return nil
+		}(),
 		Ip: func() string {
 			if needRecordIp {
 				return c.ClientIP()
@@ -777,14 +802,19 @@ var statHistUpperBoundsSec = []float64{1, 2, 4, 8, 16, 32, 64}
 // 参照 buildRankingCacheExprs 的方言分支：PostgreSQL / MySQL / 其余（SQLite，
 // ClickHouse 同现有约定落入此分支）。仅在 other 非空 JSON 时提取，避免解析报错。
 func buildFrtExprs() (avgExpr, minExpr, maxExpr string) {
-	extract := frtRawExtractExpr()
-	guard := func(inner string) string {
-		return fmt.Sprintf(`CASE WHEN other != '' AND other != '{}' THEN %s END`, inner)
-	}
-	avgExpr = fmt.Sprintf(`COALESCE(AVG(%s), 0)`, guard(extract))
-	minExpr = fmt.Sprintf(`COALESCE(MIN(%s), 0)`, guard(extract))
-	maxExpr = fmt.Sprintf(`COALESCE(MAX(%s), 0)`, guard(extract))
+	// 优先取物化列 frt_ms（已建索引，免 JSON 解析）；该列仅覆盖新写入与已回填的
+	// 数据，历史行仍为 NULL，故回退到 Other.frt 提取，保证迁移期间统计不失真。
+	valueExpr := fmt.Sprintf(`COALESCE(frt_ms, %s)`, buildFrtExtractExpr())
+	avgExpr = fmt.Sprintf(`COALESCE(AVG(%s), 0)`, valueExpr)
+	minExpr = fmt.Sprintf(`COALESCE(MIN(%s), 0)`, valueExpr)
+	maxExpr = fmt.Sprintf(`COALESCE(MAX(%s), 0)`, valueExpr)
 	return
+}
+
+// buildFrtExtractExpr 返回带空值 guard 的 Other.frt（毫秒）提取表达式，
+// other 为空或 '{}' 时求值为 NULL，避免各库 JSON 解析报错。
+func buildFrtExtractExpr() string {
+	return fmt.Sprintf(`CASE WHEN other != '' AND other != '{}' THEN %s END`, frtRawExtractExpr())
 }
 
 // frtRawExtractExpr 返回跨库的 Other.frt（毫秒）原始提取表达式（不含空值 guard）。
@@ -1045,15 +1075,14 @@ func sumPercentiles(stat *Stat, logType int, startTimestamp, endTimestamp int64,
 		return err
 	}
 	stat.UseTimeP50, stat.UseTimeP95, stat.UseTimeP99 = utRow.UseTimeP50, utRow.UseTimeP95, utRow.UseTimeP99
-	// 首字百分位（毫秒）：仅流式且有 frt。
-	frtCol := `CAST(other::json->>'frt' AS DOUBLE PRECISION)`
+	// 首字百分位（毫秒）：仅流式且有 frt。物化列优先，NULL 时回退 JSON 提取。
+	frtValueExpr := fmt.Sprintf(`COALESCE(frt_ms, %s)`, buildFrtExtractExpr())
 	frtQ := LOG_DB.Table("logs").Select(fmt.Sprintf(
 		"COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY %s), 0) frt_p50, "+
 			"COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY %s), 0) frt_p95, "+
 			"COALESCE(percentile_cont(0.99) WITHIN GROUP (ORDER BY %s), 0) frt_p99",
-		frtCol, frtCol, frtCol)).
-		Where("is_stream = ?", true).
-		Where("other != '' AND other != '{}'")
+		frtValueExpr, frtValueExpr, frtValueExpr)).
+		Where("is_stream = ?", true)
 	frtQ = applyStreamStatusFilter(frtQ, "other", streamStatus)
 	if frtQ, err = applyStatScopeFilters(frtQ, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group); err != nil {
 		return err
@@ -1142,10 +1171,10 @@ func sumLatencyHistograms(stat *Stat, logType int, startTimestamp, endTimestamp 
 		return err
 	}
 	// 首字直方图（frt 毫秒 → 秒）：仅流式且写入 frt 的日志。
-	frtSecExpr := fmt.Sprintf("(%s) / 1000.0", frtRawExtractExpr())
+	// 与 buildFrtExprs 保持同一取值口径：物化列优先，NULL 回退 JSON 提取。
+	frtSecExpr := fmt.Sprintf("(COALESCE(frt_ms, %s)) / 1000.0", buildFrtExtractExpr())
 	frtQ := LOG_DB.Table("logs").Select(strings.Join(buildHistBucketExprs(frtSecExpr), ", ")).
-		Where("is_stream = ?", true).
-		Where("other != '' AND other != '{}'")
+		Where("is_stream = ?", true)
 	frtQ = applyStreamStatusFilter(frtQ, "other", streamStatus)
 	if frtQ, err = applyStatScopeFilters(frtQ, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group); err != nil {
 		return err
