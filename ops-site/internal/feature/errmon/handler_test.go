@@ -23,6 +23,7 @@ func newTestServer(t *testing.T, s *Store) *http.ServeMux {
 	mux.HandleFunc("GET /api/stations", h.Stations)
 	mux.HandleFunc("GET /api/overview", h.Overview)
 	mux.HandleFunc("GET /api/events/{id}/calls", h.ListEventCalls)
+	mux.HandleFunc("GET /api/events/{id}/logs/{logID}", h.GetEventLog)
 	mux.HandleFunc("GET /api/events/{id}/channels", h.ListEventChannels)
 	mux.HandleFunc("GET /api/events", h.ListEvents)
 	mux.HandleFunc("GET /api/events/{id}", h.GetEvent)
@@ -80,8 +81,30 @@ func TestListEventsResponseShape(t *testing.T) {
 	item := items[0].(map[string]any)
 	assert.EqualValues(t, 1, item["user_count"], "响应须含实时聚合的影响用户数")
 	assert.EqualValues(t, 1, item["call_count"])
-	assert.Equal(t, KindPublic, item["merge_kind"])
 	assert.Equal(t, StatusUnhandled, item["status"])
+	assert.NotEmpty(t, item["first_request_id"], "响应须含首条请求 ID 供列表展示")
+}
+
+// TestListEventsRequestIDFilter 验证 request_id 查询参数透传到反查逻辑：
+// 命中返回该事件，不命中返回空数组（而非 500 或全量）。两端都要测，
+// 只测命中的话「参数被忽略」这种 bug 会伪装成通过。
+func TestListEventsRequestIDFilter(t *testing.T) {
+	s := newTestStore(t)
+	mux := newTestServer(t, s)
+	seedEvent(t, s)
+
+	code, body := doJSON(t, mux, http.MethodGet, "/api/events?request_id=req-1", "")
+	require.Equal(t, http.StatusOK, code)
+	assert.EqualValues(t, 1, body["total"], "命中的请求 ID 须返回所属事件")
+
+	code, body = doJSON(t, mux, http.MethodGet, "/api/events?request_id=req-nope", "")
+	require.Equal(t, http.StatusOK, code)
+	assert.EqualValues(t, 0, body["total"], "不命中须返回空而非全量")
+
+	// 前后空格来自复制粘贴，须被容错掉，否则客服粘贴带空格的 ID 永远查不到。
+	code, body = doJSON(t, mux, http.MethodGet, "/api/events?request_id=%20req-1%20", "")
+	require.Equal(t, http.StatusOK, code)
+	assert.EqualValues(t, 1, body["total"], "请求 ID 首尾空格须被裁掉")
 }
 
 // TestListEventsPageSizeClamp 验证分页参数护栏：超上限被夹到 maxPageSize，
@@ -237,39 +260,20 @@ func TestOverviewEndpoint(t *testing.T) {
 	mux := newTestServer(t, s)
 	seedEvent(t, s)
 
-	code, body := doJSON(t, mux, http.MethodGet, "/api/overview?range=3600&bucket=300", "")
+	code, body := doJSON(t, mux, http.MethodGet, "/api/overview", "")
 	require.Equal(t, http.StatusOK, code)
 	assert.EqualValues(t, 1, body["unhandled"])
-	assert.EqualValues(t, 1, body["public"], "502 应计入公共故障档")
 	assert.EqualValues(t, 1, body["aff_users"])
-	assert.NotNil(t, body["trend"], "须返回趋势数组")
-	assert.NotNil(t, body["code_dist"], "须返回状态码分布")
+	assert.EqualValues(t, 1, body["aff_calls"])
+	// today_new 走真实 time.Now()，而 seed 的事件时间戳固定在 1970，
+	// 故此处只断言字段存在；口径本身由 TestOverviewTodayNew 用注入时间覆盖。
+	assert.Contains(t, body, "today_new")
 }
 
-// TestOverviewBucketClamp 验证桶数护栏：bucket=0 或区间/桶宽超上限时自动放大桶宽，
-// 防超长区间产出巨量数据点。
-func TestOverviewBucketClamp(t *testing.T) {
-	s := newTestStore(t)
-	mux := newTestServer(t, s)
-
-	for _, q := range []string{
-		"range=259200&bucket=0", // 前端默认传 0 让后端自选
-		"range=259200&bucket=1", // 3 天 / 1 秒 = 25.9 万点
-	} {
-		t.Run(q, func(t *testing.T) {
-			code, body := doJSON(t, mux, http.MethodGet, "/api/overview?"+q, "")
-			require.Equal(t, http.StatusOK, code)
-			trend, ok := body["trend"].([]any)
-			require.True(t, ok)
-			assert.LessOrEqual(t, len(trend), maxTrendBuckets+1,
-				"数据点数须被 maxTrendBuckets 限制")
-		})
-	}
-}
-
-// TestEventCallsEndpointScopes 验证 calls 接口按 scope 划分触发用户与其他用户，
-// 并回显 trigger_user 供前端标注 Tab② 的主体。
-func TestEventCallsEndpointScopes(t *testing.T) {
+// TestEventCallsEndpointReturnsAllUsers 验证 calls 接口返回事件内全部用户的调用。
+// 取消 scope 参数后不再按触发用户切分，前端「影响范围」一张表看全受影响面；
+// 每行须带 src_log_id，前端凭它从日志明细取回完整行打开详情弹窗。
+func TestEventCallsEndpointReturnsAllUsers(t *testing.T) {
 	s := newTestStore(t)
 	mux := newTestServer(t, s)
 	ctx := context.Background()
@@ -282,17 +286,24 @@ func TestEventCallsEndpointScopes(t *testing.T) {
 	require.NoError(t, err)
 
 	base := "/api/events/" + strconv.FormatInt(id, 10) + "/calls"
-
-	code, body := doJSON(t, mux, http.MethodGet, base+"?scope=same", "")
+	code, body := doJSON(t, mux, http.MethodGet, base, "")
 	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, "alice", body["trigger_user"])
-	require.Len(t, body["items"].([]any), 1)
 
+	items := body["items"].([]any)
+	require.Len(t, items, 2, "两个用户的调用都要返回")
+	users := map[string]bool{}
+	for _, it := range items {
+		m := it.(map[string]any)
+		users[m["username"].(string)] = true
+		assert.NotZero(t, m["src_log_id"], "须带 src_log_id 供前端打开详情弹窗")
+	}
+	assert.True(t, users["alice"])
+	assert.True(t, users["bob"])
+
+	// scope 参数已移除，带上它也不该改变结果（旧前端缓存或书签不至于查不到数据）。
 	code, body = doJSON(t, mux, http.MethodGet, base+"?scope=other", "")
 	require.Equal(t, http.StatusOK, code)
-	items := body["items"].([]any)
-	require.Len(t, items, 1)
-	assert.Equal(t, "bob", items[0].(map[string]any)["username"])
+	assert.Len(t, body["items"].([]any), 2, "残留的 scope 参数须被忽略")
 }
 
 // TestEventChannelsEndpoint 验证渠道视角接口返回聚合项。
@@ -367,4 +378,70 @@ func TestEventUsersEndpoint(t *testing.T) {
 
 	items := body["items"].([]any)
 	require.Len(t, items, 2, "两个用户受影响")
+}
+
+// TestGetEventLogEndpoint 验证详情弹窗的按需加载路径。
+//
+// 这是弹窗能否打开的唯一数据来源：事件下调用可达数百条而 /logs 单页上限 100，
+// 前端不能靠翻页拉全量再本地查找，必须能按上游日志 ID 精确取单条。
+func TestGetEventLogEndpoint(t *testing.T) {
+	s := newTestStore(t)
+	mux := newTestServer(t, s)
+	ctx := context.Background()
+
+	// src_log_id 用大值，与本地主键（1、2）明显区分，防两套 ID 混用。
+	_, err := s.IngestLog(ctx, logOf(func(l *ErrorLog) {
+		l.SrcLogID, l.RequestID = 7788991, "rq-real"
+		l.Quota, l.UseTime, l.PromptTokens = 12345, 7, 100
+	}))
+	require.NoError(t, err)
+
+	events, _, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	base := "/api/events/" + strconv.FormatInt(events[0].ID, 10) + "/logs/"
+
+	code, body := doJSON(t, mux, http.MethodGet, base+"7788991", "")
+	require.Equal(t, http.StatusOK, code)
+	assert.EqualValues(t, 7788991, body["src_log_id"])
+	assert.Equal(t, "rq-real", body["request_id"])
+	// 弹窗的计费/性能卡片依赖这几项，缺任一项卡片会静默显示 '-'。
+	assert.EqualValues(t, 12345, body["quota"])
+	assert.EqualValues(t, 7, body["use_time"])
+	assert.EqualValues(t, 100, body["prompt_tokens"])
+
+	code, _ = doJSON(t, mux, http.MethodGet, base+"999999", "")
+	assert.Equal(t, http.StatusNotFound, code, "不存在的日志须 404 而非空对象")
+
+	code, _ = doJSON(t, mux, http.MethodGet, base+"abc", "")
+	assert.Equal(t, http.StatusBadRequest, code, "非法 ID 须 400")
+}
+
+// TestGetEventLogScopedToEvent 验证按事件限定：不能用 A 事件的 ID 取到 B 事件的日志。
+// src_log_id 只在单个业务站内唯一，跨事件不加限定会取错行。
+func TestGetEventLogScopedToEvent(t *testing.T) {
+	s := newTestStore(t)
+	mux := newTestServer(t, s)
+	ctx := context.Background()
+
+	// 两条不同状态码的日志 → 两个独立事件。
+	_, err := s.IngestLog(ctx, logOf(func(l *ErrorLog) { l.SrcLogID, l.StatusCode = 5001, 500 }))
+	require.NoError(t, err)
+	_, err = s.IngestLog(ctx, logOf(func(l *ErrorLog) {
+		l.SrcLogID, l.StatusCode, l.RequestID = 4001, 400, "rq-b"
+	}))
+	require.NoError(t, err)
+
+	events, _, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	require.Len(t, events, 2)
+
+	byCode := map[int]int64{}
+	for _, e := range events {
+		byCode[e.StatusCode] = e.ID
+	}
+	// 拿 500 事件的 ID 去取属于 400 事件的日志，必须 404。
+	path := "/api/events/" + strconv.FormatInt(byCode[500], 10) + "/logs/4001"
+	code, _ := doJSON(t, mux, http.MethodGet, path, "")
+	assert.Equal(t, http.StatusNotFound, code, "不得跨事件取到日志")
 }

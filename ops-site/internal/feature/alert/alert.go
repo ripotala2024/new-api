@@ -124,12 +124,11 @@ func DegradeMarkdown(ruleName string, channelID int64, action string, actual int
 		ruleName, channelID, actual, actionText)
 }
 
-// ErrorEventArgs 是报错事件告警的文案字段。字段偏多（7 项业务维度 + 2 个时间 + 次序），
+// ErrorEventArgs 是报错事件告警的文案字段。字段偏多（6 项业务维度 + 2 个时间 + 次序），
 // 用结构体而非长参数列表，避免调用方顺序传错——都是 string，编译器挡不住。
 type ErrorEventArgs struct {
 	StationName string // 数据站名
-	Kind        string // public | user
-	Token       string // 令牌名，公共故障档可能为空
+	Token       string // 令牌名，上游未回令牌时可能为空
 	Model       string
 	Channel     string
 	Content     string // 状态码 + 报错原文（调用方已截断）
@@ -145,24 +144,16 @@ type ErrorEventArgs struct {
 // 时间同时给首次与最近两个：收敛到第 2、3 报时，接收方要判断「这问题从何时开始、
 // 最近一次是什么时候」，只给一个都不够。两者相同时（只报错过一次）折成一行。
 func ErrorEventMarkdown(a ErrorEventArgs) string {
-	kindText := map[string]string{
-		"public": "🔴 公共故障",
-		"user":   "🟠 用户侧",
-	}[a.Kind]
-	if kindText == "" {
-		kindText = a.Kind
-	}
 	return fmt.Sprintf(
 		"### ⚠️ 报错事件告警\n\n"+
 			"- 站点：**%s**\n"+
-			"- 档位：%s\n"+
 			"- 令牌：%s\n"+
 			"- 模型：%s\n"+
 			"- 渠道：%s\n"+
 			"- 报错：`%s`\n"+
 			"%s"+
 			"- [快速处理](%s)\n",
-		a.StationName, kindText, a.Token, a.Model, a.Channel, a.Content,
+		a.StationName, a.Token, a.Model, a.Channel, a.Content,
 		errorEventTimeLines(a.FirstSeen, a.LastSeen, a.LogCount),
 		a.DetailURL) + errorEventThrottleFooter(a.Seq)
 }

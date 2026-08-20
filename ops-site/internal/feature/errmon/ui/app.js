@@ -7,15 +7,16 @@ const $ = (s) => document.querySelector(s);
 
 let page = 1;
 const pageSize = 20;
-let filterKind = '';
-let filterStatus = 'unhandled';
+// 列表默认只看未处理——打开页面先看到要干的活。重置也回到这个值，
+// 故提为常量，避免初始值与重置目标各写一遍而漂移。
+const DEFAULT_STATUS = 'unhandled';
+let filterStatus = DEFAULT_STATUS;
 let handleTargetID = 0;
 // durTimer 驱动「持续中」事件的报错时长每秒走动；每次渲染重置，避免多个定时器叠加。
 let durTimer = null;
 
 const STATUS_TEXT = { unhandled: '未处理', handled: '已处理', ignored: '不需要处理' };
 const STATUS_TAG = { unhandled: 'em-tag-red', handled: 'em-tag-green', ignored: 'em-tag-gray' };
-const KIND_TEXT = { public: '公共故障', user: '用户侧' };
 
 function fmtTime(sec) {
   if (!sec) return '-';
@@ -45,18 +46,53 @@ async function loadStations() {
   }
 }
 
+// dtToSec 把 datetime-local 的值（形如 2026-08-20T14:07，无时区）转成秒级时间戳。
+// new Date(该字符串) 按**本地时区**解析，正是用户在输入框里看到的墙上时间，
+// 与列表展示的时间同一口径；若拼上 'Z' 会当成 UTC，差出一个时区。
+// 空值或非法输入返回 0，调用方据此跳过该端。
+function dtToSec(v) {
+  if (!v) return 0;
+  const ms = new Date(v).getTime();
+  return Number.isNaN(ms) ? 0 : Math.floor(ms / 1000);
+}
+
 function buildQuery(extra) {
   const q = new URLSearchParams(extra || {});
   const station = $('#f-station').value;
   const code = $('#f-code').value;
+  const reqID = $('#f-request').value.trim();
   if (station) q.set('station', station);
   if (code) q.set('status_code', code);
-  if (filterKind) q.set('kind', filterKind);
-  if (filterStatus) q.set('status', filterStatus);
+  if (reqID) q.set('request_id', reqID);
+  // 最近触发区间：两端都打在事件的 last_seen 上，任一端可留空表示不限。
+  const from = dtToSec($('#f-start').value);
+  const to = dtToSec($('#f-end').value);
+  if (from) q.set('last_from', String(from));
+  // 结束端补到该分钟的最后一秒：输入框精度到分钟，选 14:07 的人要的是
+  // 「14:07 这整分钟都算」，直接用 14:07:00 会漏掉 14:07:01~59 的事件。
+  if (to) q.set('last_to', String(to + 59));
+  // 按请求 ID 反查是「这条请求落在哪个事件」的精确定位，命中的事件可能已处置。
+  // 此时叠加状态过滤会让人以为查不到，故反查模式下不带 status。
+  if (filterStatus && !reqID) q.set('status', filterStatus);
   return q;
 }
 
+// 开始晚于结束时列表必然为空，直接提示而不发请求——否则用户只看到
+// 「暂无报错事件」，会以为是真没有数据而不是区间填反了。
+function timeRangeInvalid() {
+  const from = dtToSec($('#f-start').value);
+  const to = dtToSec($('#f-end').value);
+  return from > 0 && to > 0 && from > to;
+}
+
 async function load() {
+  if (timeRangeInvalid()) {
+    $('#msg').textContent = '';
+    $('#listMount').innerHTML =
+      `<div class="ops-card em-empty">开始时间晚于结束时间，请调整筛选区间。</div>`;
+    stopDurTicker();
+    return;
+  }
   $('#msg').textContent = '加载中…';
   try {
     const q = buildQuery({ p: page, page_size: pageSize });
@@ -73,12 +109,11 @@ async function load() {
   }
 }
 
-// loadOverview 拉 KPI + 趋势 + 状态码分布。
-// 走独立接口而非从列表推算：KPI 需要固定的「未处理」口径，且去重用户数必须跨事件去重，
-// 前端拿分页后的列表算不出正确值。
+// loadOverview 拉 KPI。走独立接口而非从列表推算：KPI 需要固定的「未处理」口径，
+// 且去重用户/调用数必须跨事件去重，前端拿分页后的列表算不出正确值。
 async function loadOverview() {
   try {
-    const q = new URLSearchParams({ range: $('#f-range').value, bucket: '0' });
+    const q = new URLSearchParams();
     const station = $('#f-station').value;
     if (station) q.set('station', station);
     const r = await fetch('/f/errmon/api/overview?' + q.toString());
@@ -86,80 +121,12 @@ async function loadOverview() {
     if (!r.ok) return;
 
     $('#kpi-unhandled').textContent = ov.unhandled;
-    $('#kpi-public').textContent = ov.public;
-    $('#kpi-user').textContent = ov.user;
+    $('#kpi-today').textContent = ov.today_new;
+    $('#kpi-calls').textContent = ov.aff_calls;
     $('#kpi-users').textContent = `${ov.aff_users} / ${ov.aff_tokens}`;
-    $('#kpi-users-sub').textContent = `今日新增 ${ov.today_new} 个事件`;
-    $('#cnt-all').textContent = ov.unhandled;
-    $('#cnt-public').textContent = ov.public;
-    $('#cnt-user').textContent = ov.user;
-
-    renderTrend(ov.trend || []);
-    renderDist(ov.code_dist || []);
   } catch (e) {
     /* 统计失败不影响列表 */
   }
-}
-
-// renderTrend 用纯 CSS 柱状图画趋势，避免为两张小图引入图表库。
-// 公共故障与用户侧堆叠在同一根柱上，高度按全局峰值归一。
-function renderTrend(points) {
-  const mount = $('#trendChart');
-  if (!points.length) {
-    mount.innerHTML = '<div class="em-empty" style="padding:40px 0">暂无数据</div>';
-    return;
-  }
-  const max = Math.max(1, ...points.map((p) => p.public + p.user));
-  const bars = points.map((p) => {
-    const total = p.public + p.user;
-    const pubH = (p.public / max) * 100;
-    const usrH = (p.user / max) * 100;
-    const tip = `${fmtTime(p.ts)} · 公共 ${p.public} / 用户侧 ${p.user}`;
-    return `<div class="em-bar-col" data-tip="${esc(tip)}">
-      ${p.public ? `<div class="em-bar pub" style="height:${pubH}%"></div>` : ''}
-      ${p.user ? `<div class="em-bar usr" style="height:${usrH}%"></div>` : ''}
-      ${total === 0 ? '<div class="em-bar" style="height:1px;background:#E7E9EF"></div>' : ''}
-    </div>`;
-  }).join('');
-  mount.innerHTML = `<div class="em-bars">${bars}</div>
-    <div class="em-bar-axis">
-      <span>${esc(fmtTime(points[0].ts))}</span>
-      <span>峰值 ${max} 条/桶</span>
-      <span>${esc(fmtTime(points[points.length - 1].ts))}</span>
-    </div>
-    <div class="em-legend">
-      <span><i style="background:var(--em-danger)"></i>公共故障（5xx）</span>
-      <span><i style="background:var(--em-warning)"></i>用户侧</span>
-    </div>`;
-}
-
-// renderDist 画状态码分布横条，点击即按该状态码筛选列表。
-function renderDist(items) {
-  const mount = $('#distChart');
-  if (!items.length) {
-    mount.innerHTML = '<div class="em-empty" style="padding:40px 0">暂无数据</div>';
-    return;
-  }
-  const max = Math.max(1, ...items.map((d) => d.events));
-  mount.innerHTML = `<div class="em-dist">` + items.slice(0, 6).map((d) => `
-    <div class="em-dist-row" onclick="filterByCode(${d.status_code})"
-         title="点击按 ${esc(d.status_code)} 筛选">
-      <div class="em-dist-top">
-        <span class="em-dist-code">${esc(d.status_code || '—')}
-          <span class="em-dist-n">${esc(KIND_TEXT[d.kind] || d.kind)}</span></span>
-        <span class="em-dist-n">${esc(d.events)} 事件 · ${esc(d.logs)} 条</span>
-      </div>
-      <div class="em-dist-track">
-        <div class="em-dist-fill ${esc(d.kind)}" style="width:${(d.events / max) * 100}%"></div>
-      </div>
-    </div>`).join('') + `</div>`;
-}
-
-// filterByCode 由分布图点击驱动：填入状态码并重查列表。
-function filterByCode(code) {
-  $('#f-code').value = code || '';
-  page = 1;
-  load();
 }
 
 function infoItem(label, value) {
@@ -167,22 +134,34 @@ function infoItem(label, value) {
          `<div class="em-info-value">${esc(value || '-')}</div></div>`;
 }
 
+/* requestIDRow 渲染首条日志的请求 ID。事件下有 N 条日志即 N 个请求 ID，
+   这里只展示首条；要按其他请求 ID 定位事件用筛选栏的「请求 ID」反查。
+   call_count > 1 时标注还有多少个请求，避免误读成事件只影响一次调用。 */
+function requestIDRow(ev) {
+  if (!ev.first_request_id && !ev.first_upstream_request_id) return '';
+  const more = ev.call_count > 1 ? `<span class="em-rid-more">等 ${esc(ev.call_count)} 个请求</span>` : '';
+  const up = ev.first_upstream_request_id
+    ? `<span>上游 <b class="em-mono em-rid" title="${esc(ev.first_upstream_request_id)}">` +
+      `${esc(ev.first_upstream_request_id)}</b></span>`
+    : '';
+  return `<div class="em-meta em-rid-row">
+    <span>请求ID <b class="em-mono em-rid" title="${esc(ev.first_request_id)}">` +
+      `${esc(ev.first_request_id || '—')}</b></span>
+    ${up}${more}
+  </div>`;
+}
+
 function eventCard(ev) {
-  const kind = ev.merge_kind || 'user';
-  const isPublic = kind === 'public';
   const statusTag =
     `<span class="em-tag ${STATUS_TAG[ev.status] || 'em-tag-gray'}">${esc(STATUS_TEXT[ev.status] || ev.status)}</span>`;
 
-  // 公共故障档展示影响面（键不含用户，可能多用户）；用户侧档展示具体令牌与 IP。
-  const info = isPublic
-    ? infoItem('触发用户', [ev.username, ev.token_name].filter(Boolean).join(' · ')) +
-      infoItem('影响用户', `${ev.user_count} 个`) +
-      infoItem('影响令牌', `${ev.token_count} 个`) +
-      infoItem('请求模型', ev.model_name)
-    : infoItem('用户', ev.username) +
-      infoItem('令牌', ev.token_name) +
-      infoItem('影响 IP', `${ev.ip_count} 个`) +
-      infoItem('请求模型', ev.model_name);
+  // 合并键为 站点+渠道+模型+状态码，不含用户维度，故一个事件可能跨多个用户：
+  // 触发用户是首条日志的归属者，影响面另给去重计数。
+  const info =
+    infoItem('触发用户', [ev.username, ev.token_name].filter(Boolean).join(' · ')) +
+    infoItem('影响令牌', `${ev.token_count} 个`) +
+    infoItem('请求模型', ev.model_name) +
+    infoItem('影响用户', `${ev.user_count} 个`);
 
   const liveHtml = ev.status === 'unhandled'
     ? `<div class="em-live"><span class="em-live-dot"></span>未处置</div>`
@@ -203,8 +182,9 @@ function eventCard(ev) {
     : ev.last_seen - ev.first_seen;
 
   return `
-  <div class="ops-card em-card">
-    <div class="em-sev-bar ${esc(kind)}"></div>
+  <div class="ops-card em-card em-card-click" data-event="${esc(ev.id)}"
+       role="link" tabindex="0" title="点击查看详情">
+    <div class="em-sev-bar"></div>
     <div class="em-card-inner">
       <div class="em-card-top">
         <div class="em-card-main">
@@ -212,15 +192,15 @@ function eventCard(ev) {
             <span class="em-title">${esc(ev.channel_name || '未记录渠道')}
               ${ev.channel_id ? `<span class="em-chid">(#${esc(ev.channel_id)})</span>` : ''}</span>
             <span class="em-tag em-tag-gray">${esc(ev.station_id)}</span>
-            <span class="em-tag ${isPublic ? 'em-tag-red' : 'em-tag-amber'}">${esc(KIND_TEXT[kind] || kind)}</span>
             ${statusTag}
-            ${isPublic && ev.user_count > 1 ? `<span class="em-tag em-tag-blue">影响 ${esc(ev.user_count)} 个用户</span>` : ''}
+            ${ev.user_count > 1 ? `<span class="em-tag em-tag-blue">影响 ${esc(ev.user_count)} 个用户</span>` : ''}
           </div>
           <div class="em-meta">
             <span>事件ID <b class="em-mono">${esc(ev.id)}</b></span>
             <span>影响调用 <b>${esc(ev.call_count)}</b></span>
             <span>累计报错 <b class="danger">${esc(ev.log_count)}</b></span>
           </div>
+          ${requestIDRow(ev)}
           <div class="em-info-grid">${info}</div>
           <div class="em-err-block">
             <div class="em-err-head">
@@ -243,7 +223,7 @@ function eventCard(ev) {
       </div>
       <div class="em-card-foot">
         <div style="min-width:0">${noteHtml}</div>
-        <div class="em-foot-btns">
+        <div class="em-foot-btns" onclick="event.stopPropagation()">
           ${btns}
           <button class="ops-btn ops-btn-sm" onclick="goDetail(${ev.id})">查看详情 →</button>
         </div>
@@ -262,6 +242,30 @@ function renderList(items) {
   }
   mount.innerHTML = items.map(eventCard).join('');
   startDurTicker();
+}
+
+// 卡片点击跳详情，用事件委托绑在容器上：列表每次刷新都重建 innerHTML，
+// 逐卡绑定会随刷新反复解绑重绑，委托只需绑一次。
+// 卡内按钮区已 stopPropagation，点「处理」不会连带跳转；
+// 另外放过文本选中——想复制 request_id 的人不该被弹走。
+function bindCardNav() {
+  const mount = $('#listMount');
+  mount.addEventListener('click', (e) => {
+    const card = e.target.closest('.em-card-click');
+    if (!card) return;
+    // 有选区说明用户在划词复制，不当作点击。
+    const sel = window.getSelection();
+    if (sel && String(sel).length > 0) return;
+    goDetail(card.dataset.event);
+  });
+  // 键盘可达：卡片有 tabindex，回车/空格等同点击。
+  mount.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const card = e.target.closest('.em-card-click');
+    if (!card) return;
+    e.preventDefault(); // 空格默认滚动页面
+    goDetail(card.dataset.event);
+  });
 }
 
 // startDurTicker 每秒刷新未处置事件的持续时长，让「还在发生」有直观体感。
@@ -347,16 +351,7 @@ async function reopen(id) {
 
 // ---- 事件绑定 ----
 
-// 档位与状态胶囊：同组内单选，点击即重置到第一页重查。
-document.querySelectorAll('.em-pill[data-kind]').forEach((el) => {
-  el.onclick = () => {
-    document.querySelectorAll('.em-pill[data-kind]').forEach((x) => x.classList.remove('active'));
-    el.classList.add('active');
-    filterKind = el.dataset.kind;
-    page = 1;
-    load();
-  };
-});
+// 状态胶囊：组内单选，点击即重置到第一页重查。
 document.querySelectorAll('.em-pill[data-status]').forEach((el) => {
   el.onclick = () => {
     document.querySelectorAll('.em-pill[data-status]').forEach((x) => x.classList.remove('active'));
@@ -368,11 +363,31 @@ document.querySelectorAll('.em-pill[data-status]').forEach((el) => {
 });
 
 $('#btn-query').onclick = () => { page = 1; load(); };
+
+// 重置回页面初始态：清空各输入框，状态回到「未处理」（默认值，不是「全部」），
+// 并把胶囊的 active 一起挪回去——只改变量不改样式会让高亮与实际筛选不一致。
+$('#btn-reset').onclick = () => {
+  $('#f-station').value = '';
+  $('#f-code').value = '';
+  $('#f-start').value = '';
+  $('#f-end').value = '';
+  $('#f-request').value = '';
+  filterStatus = DEFAULT_STATUS;
+  document.querySelectorAll('.em-pill[data-status]').forEach((x) =>
+    x.classList.toggle('active', x.dataset.status === DEFAULT_STATUS));
+  page = 1;
+  load();
+};
+// 时间改了立即查，省一次点「查询」。
+$('#f-start').onchange = () => { page = 1; load(); };
+$('#f-end').onchange = () => { page = 1; load(); };
+bindCardNav();
+// 请求 ID 多为粘贴输入，回车即查，省一次点按钮。
+$('#f-request').onkeydown = (e) => { if (e.key === 'Enter') { page = 1; load(); } };
+$('#f-code').onkeydown = (e) => { if (e.key === 'Enter') { page = 1; load(); } };
 $('#btn-prev').onclick = () => { if (page > 1) { page--; load(); } };
 $('#btn-next').onclick = () => { page++; load(); };
 $('#btn-h-cancel').onclick = closeHandle;
 $('#btn-h-ok').onclick = submitHandle;
-// 趋势区间切换只影响统计区，不动列表分页。
-$('#f-range').onchange = loadOverview;
 
 (async () => { await loadStations(); load(); })();

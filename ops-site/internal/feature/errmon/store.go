@@ -66,11 +66,13 @@ func (s *Store) IngestLog(ctx context.Context, lg ErrorLog) (bool, error) {
 		`INSERT OR IGNORE INTO error_log(
 			station_id, src_log_id, created_at, ingested_at, username, token_id, token_name,
 			ip, model_name, channel_id, channel_name, request_id, upstream_request_id,
-			status_code, content, other, event_id
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
+			status_code, content, other, event_id,
+			log_type, quota, prompt_tokens, completion_tokens, use_time, is_stream, user_group
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)`,
 		lg.StationID, lg.SrcLogID, lg.CreatedAt, lg.IngestedAt, lg.Username, lg.TokenID, lg.TokenName,
 		lg.IP, lg.ModelName, lg.ChannelID, lg.ChannelName, lg.RequestID, lg.UpstreamRequestID,
-		lg.StatusCode, lg.Content, lg.Other)
+		lg.StatusCode, lg.Content, lg.Other,
+		lg.LogType, lg.Quota, lg.PromptTokens, lg.CompletionTokens, lg.UseTime, lg.IsStream, lg.Group)
 	if err != nil {
 		return false, err
 	}
@@ -104,7 +106,7 @@ func (s *Store) IngestLog(ctx context.Context, lg ErrorLog) (bool, error) {
 // attachEvent 把日志归入当前合并键的未处理事件，无则新建；返回事件 id。
 // 只查 status='unhandled'，故已处理事件永不接收新日志，同类问题再发生即新建独立事件。
 func attachEvent(ctx context.Context, tx *sql.Tx, lg ErrorLog) (int64, error) {
-	kind, key := mergeKeyOf(lg)
+	key := mergeKeyOf(lg)
 
 	var (
 		eventID   int64
@@ -115,14 +117,22 @@ func attachEvent(ctx context.Context, tx *sql.Tx, lg ErrorLog) (int64, error) {
 		key, StatusUnhandled).Scan(&eventID, &firstSeen)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		// username / token_name / first_request_id 均取首条日志，代表「触发用户」与
+		// 首个请求；事件后续汇入的其他用户与请求经详情页与 request_id 反查可见。
+		//
+		// merge_kind 显式写空串：该列在存量库里是 NOT NULL 且无默认值，SQLite 不支持
+		// ALTER COLUMN 补默认值，省掉这一列会让旧库上的 INSERT 直接失败。取消分档后
+		// 它不再有语义，空串即「新规则产出」，也让迁移语句能靠它认出存量行。
 		res, insErr := tx.ExecContext(ctx,
 			`INSERT INTO error_event(
 				merge_key, merge_kind, station_id, status_code, channel_id, channel_name,
-				model_name, username, token_name, first_content, first_seen, last_seen,
+				model_name, username, token_name, first_content,
+				first_request_id, first_upstream_request_id, first_seen, last_seen,
 				log_count, status, created_at
-			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
-			key, kind, lg.StationID, lg.StatusCode, lg.ChannelID, lg.ChannelName,
-			lg.ModelName, lg.Username, lg.TokenName, lg.Content, lg.CreatedAt, lg.CreatedAt,
+			) VALUES (?,'',?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
+			key, lg.StationID, lg.StatusCode, lg.ChannelID, lg.ChannelName,
+			lg.ModelName, lg.Username, lg.TokenName, lg.Content,
+			lg.RequestID, lg.UpstreamRequestID, lg.CreatedAt, lg.CreatedAt,
 			StatusUnhandled, lg.IngestedAt)
 		if insErr != nil {
 			return 0, insErr
@@ -148,18 +158,28 @@ func attachEvent(ctx context.Context, tx *sql.Tx, lg ErrorLog) (int64, error) {
 
 // EventFilter 是事件列表的过滤条件。零值均表示不过滤。
 type EventFilter struct {
-	StationID  string
-	Status     string
-	MergeKind  string
+	StationID string
+	Status    string
+	// RequestID 按请求 ID 反查所属事件：匹配事件下任意一条日志的
+	// request_id 或 upstream_request_id，而非只比事件首条。
+	RequestID  string
 	StatusCode int
-	StartSec   int64
-	EndSec     int64
+	// StartSec/EndSec 按**存续期重叠**筛：区间内还活着的事件都算命中
+	// （last_seen>=start AND first_seen<=end）。用于「这段时间有哪些故障在发生」。
+	StartSec int64
+	EndSec   int64
+	// LastFromSec/LastToSec 按**最近一次触发时刻**筛，两端都打在 last_seen 上。
+	// 与上面那对语义不同：一个从上周持续至今的老事件，在存续期重叠下会被选中，
+	// 但若最近一次触发不在区间内，这里就不选。用于「最近还在报的是哪些」。
+	LastFromSec int64
+	LastToSec   int64
 }
 
 // eventCols 是事件表的固定选列，与 scanEvent 顺序严格对应。
-const eventCols = `id, merge_key, merge_kind, station_id, status_code, channel_id, channel_name,
+const eventCols = `id, merge_key, station_id, status_code, channel_id, channel_name,
 	model_name, username, token_name, first_content, first_seen, last_seen, log_count,
-	status, resolution, handled_by, handled_at, created_at`
+	status, resolution, handled_by, handled_at, created_at,
+	first_request_id, first_upstream_request_id`
 
 // ListEvents 分页查事件列表，并为每条事件实时聚合去重统计。
 // 去重统计不落列而是即时算，保证「影响用户数」永远准确（同一用户报错多次只计一次）。
@@ -237,10 +257,11 @@ type rowScanner interface {
 
 func scanEvent(sc rowScanner) (Event, error) {
 	var ev Event
-	err := sc.Scan(&ev.ID, &ev.MergeKey, &ev.MergeKind, &ev.StationID, &ev.StatusCode,
+	err := sc.Scan(&ev.ID, &ev.MergeKey, &ev.StationID, &ev.StatusCode,
 		&ev.ChannelID, &ev.ChannelName, &ev.ModelName, &ev.Username, &ev.TokenName,
 		&ev.FirstContent, &ev.FirstSeen, &ev.LastSeen, &ev.LogCount,
-		&ev.Status, &ev.Resolution, &ev.HandledBy, &ev.HandledAt, &ev.CreatedAt)
+		&ev.Status, &ev.Resolution, &ev.HandledBy, &ev.HandledAt, &ev.CreatedAt,
+		&ev.FirstRequestID, &ev.FirstUpstreamRequestID)
 	return ev, err
 }
 
@@ -255,9 +276,12 @@ func buildEventWhere(f EventFilter) (string, []any) {
 		conds = append(conds, "status=?")
 		args = append(args, f.Status)
 	}
-	if f.MergeKind != "" {
-		conds = append(conds, "merge_kind=?")
-		args = append(args, f.MergeKind)
+	if f.RequestID != "" {
+		// 反查：事件下任意一条日志命中即算，故走子查询而非比事件首条。
+		conds = append(conds,
+			`id IN (SELECT event_id FROM error_log
+			         WHERE request_id=? OR upstream_request_id=?)`)
+		args = append(args, f.RequestID, f.RequestID)
 	}
 	if f.StatusCode > 0 {
 		conds = append(conds, "status_code=?")
@@ -271,6 +295,16 @@ func buildEventWhere(f EventFilter) (string, []any) {
 		conds = append(conds, "first_seen<=?")
 		args = append(args, f.EndSec)
 	}
+	// 最近触发时刻区间：两端同打 last_seen，与上面的存续期重叠互不干扰，
+	// 同时传入则两组条件 AND 叠加。
+	if f.LastFromSec > 0 {
+		conds = append(conds, "last_seen>=?")
+		args = append(args, f.LastFromSec)
+	}
+	if f.LastToSec > 0 {
+		conds = append(conds, "last_seen<=?")
+		args = append(args, f.LastToSec)
+	}
 	if len(conds) == 0 {
 		return "", args
 	}
@@ -280,7 +314,8 @@ func buildEventWhere(f EventFilter) (string, []any) {
 // logCols 是日志表的固定选列，与 scanLog 顺序严格对应。
 const logCols = `id, station_id, src_log_id, created_at, ingested_at, username, token_id,
 	token_name, ip, model_name, channel_id, channel_name, request_id, upstream_request_id,
-	status_code, content, other, event_id`
+	status_code, content, other, event_id,
+	log_type, quota, prompt_tokens, completion_tokens, use_time, is_stream, user_group`
 
 // ListEventLogs 取某事件下的报错日志明细，按发生时间升序（即调用发生顺序）。
 func (s *Store) ListEventLogs(ctx context.Context, eventID int64, page, pageSize int) ([]ErrorLog, int64, error) {
@@ -310,12 +345,33 @@ func (s *Store) ListEventLogs(ctx context.Context, eventID int64, page, pageSize
 		if err := rows.Scan(&lg.ID, &lg.StationID, &lg.SrcLogID, &lg.CreatedAt, &lg.IngestedAt,
 			&lg.Username, &lg.TokenID, &lg.TokenName, &lg.IP, &lg.ModelName,
 			&lg.ChannelID, &lg.ChannelName, &lg.RequestID, &lg.UpstreamRequestID,
-			&lg.StatusCode, &lg.Content, &lg.Other, &lg.EventID); err != nil {
+			&lg.StatusCode, &lg.Content, &lg.Other, &lg.EventID,
+			&lg.LogType, &lg.Quota, &lg.PromptTokens, &lg.CompletionTokens,
+			&lg.UseTime, &lg.IsStream, &lg.Group); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, lg)
 	}
 	return out, total, rows.Err()
+}
+
+// GetEventLog 按事件 + 上游日志 ID 精确取一条日志明细，供详情弹窗按需加载。
+//
+// 不复用 ListEventLogs：事件下的日志可达数千条，翻页拉全量只为找一条既慢又可能
+// 拉不到（分页截断）。带 event_id 限定而非只按 src_log_id 查，避免跨事件取到
+// 同 ID 的日志——src_log_id 只在单个业务站内唯一。
+func (s *Store) GetEventLog(ctx context.Context, eventID, srcLogID int64) (ErrorLog, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT `+logCols+` FROM error_log WHERE event_id=? AND src_log_id=?`,
+		eventID, srcLogID)
+	var lg ErrorLog
+	err := row.Scan(&lg.ID, &lg.StationID, &lg.SrcLogID, &lg.CreatedAt, &lg.IngestedAt,
+		&lg.Username, &lg.TokenID, &lg.TokenName, &lg.IP, &lg.ModelName,
+		&lg.ChannelID, &lg.ChannelName, &lg.RequestID, &lg.UpstreamRequestID,
+		&lg.StatusCode, &lg.Content, &lg.Other, &lg.EventID,
+		&lg.LogType, &lg.Quota, &lg.PromptTokens, &lg.CompletionTokens,
+		&lg.UseTime, &lg.IsStream, &lg.Group)
+	return lg, err
 }
 
 // HandleEvent 置事件为已处理/不需要处理，并记处理说明与操作人。

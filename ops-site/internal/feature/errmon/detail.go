@@ -1,12 +1,12 @@
 package errmon
 
 // 事件详情的聚合查询：受影响用户、独立调用、渠道事实。
-// 供详情页四视角 Tab 消费；与 store.go 分离以控制单文件规模。
+// 供详情页三视角 Tab 消费；与 store.go 分离以控制单文件规模。
 
 import (
 	"context"
 	"database/sql"
-	"errors"
+	"strings"
 )
 
 // EventUserStat 是事件内单个受影响用户的汇总，用于详情页「影响了哪些用户」。
@@ -25,62 +25,78 @@ type EventCall struct {
 	RequestID         string `json:"request_id"`
 	UpstreamRequestID string `json:"upstream_request_id"`
 	StationID         string `json:"station_id"`
-	SrcLogID          int64  `json:"src_log_id"` // 该次调用的首条日志，供链路查询定位
-	Username          string `json:"username"`
-	TokenName         string `json:"token_name"`
-	IP                string `json:"ip"`
-	ModelName         string `json:"model_name"`
-	ChannelName       string `json:"channel_name"`
-	StatusCode        int    `json:"status_code"`
-	Content           string `json:"content"`
-	Attempts          int64  `json:"attempts"` // 该 request_id 下的报错日志条数（同站重试）
-	FirstSeen         int64  `json:"first_seen"`
-	LastSeen          int64  `json:"last_seen"`
+	// SrcLogID 是该次调用首条日志的**上游**日志 ID（error_log.src_log_id，非本地主键）。
+	// 与 /logs 接口的同名字段同源，前端凭它取回完整日志行打开详情弹窗。
+	SrcLogID    int64  `json:"src_log_id"`
+	Username    string `json:"username"`
+	TokenName   string `json:"token_name"`
+	IP          string `json:"ip"`
+	ModelName   string `json:"model_name"`
+	ChannelName string `json:"channel_name"`
+	StatusCode  int    `json:"status_code"`
+	Content     string `json:"content"`
+	Attempts    int64  `json:"attempts"` // 该 request_id 下的报错日志条数（同站重试）
+	FirstSeen   int64  `json:"first_seen"`
+	LastSeen    int64  `json:"last_seen"`
 }
 
-// callScope 限定 ListEventCalls 的取值范围。
-type callScope int
-
-const (
-	// scopeSameUser 取与触发用户相同的调用（Tab②）。
-	scopeSameUser callScope = iota
-	// scopeOtherUser 取触发用户之外的调用（Tab③ 展开）。
-	scopeOtherUser
-)
-
-// TriggerUser 返回事件的触发用户（首条日志的用户），用于划分 Tab②/③ 的边界。
-func (s *Store) TriggerUser(ctx context.Context, eventID int64) (string, error) {
-	var u string
-	err := s.db.QueryRowContext(ctx,
-		`SELECT username FROM error_log WHERE event_id=?
-		  ORDER BY created_at ASC, id ASC LIMIT 1`, eventID).Scan(&u)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return u, err
-}
-
-// ListEventCalls 按 request_id 聚合事件内的独立调用。
+// ListEventCalls 按 request_id 聚合事件内的独立调用，分页返回，不分用户。
 // 同一 request_id 下的多条日志是同站重试，合并为一行并记 attempts，不重复计调用。
 // 空 request_id 的日志无法归成调用（上游未记录），单独成行以免丢失证据。
-func (s *Store) ListEventCalls(ctx context.Context, eventID int64, scope callScope, triggerUser string) ([]EventCall, error) {
-	cmp := "="
-	if scope == scopeOtherUser {
-		cmp = "<>"
+//
+// 早先按触发用户分「同用户 / 其他用户」两档，是为了配合已删除的「当前用户合并」Tab。
+// 合并键取消用户维度后，一个事件就是一处故障的全部受影响面，按用户切开反而要
+// 来回对照两张表才能看全，故统一返回。
+// 分页而非全量：单个事件的调用可达数百上千条（实测有 684 条的），
+// 一次全拉前端要渲染同样多的 DOM 行，首屏明显变慢。
+// total 单独 COUNT，供前端显示总数与判断是否有下一页。
+//
+// reqID 非空时按 request_id / upstream_request_id 子串筛选。
+func (s *Store) ListEventCalls(
+	ctx context.Context, eventID int64, reqID string, page, pageSize int,
+) ([]EventCall, int64, error) {
+	if page < 1 {
+		page = 1
 	}
-	// MIN(id) 取该次调用的首条日志，用于链路查询定位；其余字段取同一条以保持一致。
+	// request_id 子串筛选。两个 ID 都比对：运维手里的单号有时是上游那个，
+	// 分不清是哪种也能查到。子串而非等值——只记得片段就能定位。
+	// 该条件必须同时进下面的 COUNT 与取数，且都作用在 GROUP BY 之前，
+	// 否则 total 与实际翻出的行数对不上，会多出空白页。
+	filter, fargs := "", []any{}
+	if reqID = strings.TrimSpace(reqID); reqID != "" {
+		filter = ` AND (request_id LIKE ? ESCAPE '\' OR upstream_request_id LIKE ? ESCAPE '\')`
+		like := "%" + escapeLike(reqID) + "%"
+		fargs = []any{like, like}
+	}
+
+	// 独立调用数 = 不同 request_id 的个数。与下方取数用同一个 GROUP BY request_id，
+	// 口径必须一致（含空 request_id 归成一组），否则总数与翻页出的行数对不上。
+	var total int64
+	countArgs := append([]any{eventID}, fargs...)
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM (SELECT request_id FROM error_log
+		   WHERE event_id=?`+filter+` GROUP BY request_id)`, countArgs...,
+	).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	// MIN(id) 定位该次调用的首条日志（本地主键单调，等价于最早入库那条）；
+	// 回传的 src_log_id 取 l.src_log_id 即**上游**日志 ID，与 /logs 接口同源——
+	// 前端凭它在日志明细里找回完整行打开详情弹窗，用本地主键会永远查不到。
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT l.request_id, l.upstream_request_id, l.station_id, l.id,
+		`SELECT l.request_id, l.upstream_request_id, l.station_id, l.src_log_id,
 		        l.username, l.token_name, l.ip, l.model_name, l.channel_name,
 		        l.status_code, l.content, g.attempts, g.first_seen, g.last_seen
 		   FROM error_log l
 		   JOIN (SELECT request_id, MIN(id) AS first_id, COUNT(*) AS attempts,
 		                MIN(created_at) AS first_seen, MAX(created_at) AS last_seen
-		           FROM error_log WHERE event_id=? AND username `+cmp+` ?
+		           FROM error_log WHERE event_id=?`+filter+`
 		          GROUP BY request_id) g ON g.first_id = l.id
-		  ORDER BY g.first_seen DESC`, eventID, triggerUser)
+		  ORDER BY g.first_seen DESC
+		  LIMIT ? OFFSET ?`,
+		append(append([]any{eventID}, fargs...), pageSize, (page-1)*pageSize)...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -90,11 +106,11 @@ func (s *Store) ListEventCalls(ctx context.Context, eventID int64, scope callSco
 		if err := rows.Scan(&c.RequestID, &c.UpstreamRequestID, &c.StationID, &c.SrcLogID,
 			&c.Username, &c.TokenName, &c.IP, &c.ModelName, &c.ChannelName,
 			&c.StatusCode, &c.Content, &c.Attempts, &c.FirstSeen, &c.LastSeen); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
 }
 
 // EventChannelStat 是事件内单个渠道的报错事实，供 Tab④ 渠道视角。
@@ -169,4 +185,14 @@ func (s *Store) ListEventUsers(ctx context.Context, eventID int64) ([]EventUserS
 		out = append(out, st)
 	}
 	return out, rows.Err()
+}
+
+// escapeLike 转义 LIKE 模式里的通配符，让用户输入按字面匹配。
+// 不转义时输入 % 会匹配任意串、_ 会匹配任意单字符，搜出一堆无关行。
+// 反斜杠本身先转义，否则它会把紧随的字符当成转义序列。
+// 需配合 SQL 里的 ESCAPE '\' 使用。
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, "%", `\%`)
+	return strings.ReplaceAll(s, "_", `\_`)
 }
