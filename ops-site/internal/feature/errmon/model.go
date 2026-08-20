@@ -13,16 +13,6 @@ const (
 	StatusIgnored   = "ignored"
 )
 
-// 合并档位。public=公共故障档（不含用户维度，可统计影响 N 个用户）；
-// user=用户侧档（含用户+令牌，这类问题天然只影响一个人）。
-const (
-	KindPublic = "public"
-	KindUser   = "user"
-)
-
-// publicStatusFloor 是判定公共故障档的状态码下界：>=500 视为上游/网络类故障。
-const publicStatusFloor = 500
-
 // 告警收敛门槛：第 2 报距上次 ≥5 分钟，第 3 报距上次 ≥30 分钟，之后静默。
 // 数值与 userbalance 一致——两处推同一个钉钉群，节奏不统一会让接收方无法形成稳定预期。
 const (
@@ -80,13 +70,22 @@ type ErrorLog struct {
 	Content           string `json:"content"`
 	Other             string `json:"other"`
 	EventID           int64  `json:"event_id"`
+
+	// 以下字段供日志详情弹窗复用日志归集的渲染逻辑。存量日志采集时无这些列，
+	// 故为零值；前端按「0/空即不展示」处理，不会印出误导性的 0 元、0ms。
+	LogType          int    `json:"type"`
+	Quota            int64  `json:"quota"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	UseTime          int64  `json:"use_time"`
+	IsStream         bool   `json:"is_stream"`
+	Group            string `json:"group"`
 }
 
 // Event 是合并后的报错事件。去重类统计由查询侧实时聚合填充，不落库。
 type Event struct {
 	ID           int64  `json:"id"`
 	MergeKey     string `json:"merge_key"`
-	MergeKind    string `json:"merge_kind"`
 	StationID    string `json:"station_id"`
 	StatusCode   int    `json:"status_code"`
 	ChannelID    int64  `json:"channel_id"`
@@ -104,6 +103,11 @@ type Event struct {
 	HandledAt    int64  `json:"handled_at"`
 	CreatedAt    int64  `json:"created_at"`
 
+	// 首条日志的请求 ID。事件下有 N 条日志即 N 个 request_id，列表只展示首条，
+	// 需要按任意一条请求 ID 定位事件时走 EventFilter.RequestID 反查 error_log。
+	FirstRequestID         string `json:"first_request_id"`
+	FirstUpstreamRequestID string `json:"first_upstream_request_id"`
+
 	// 以下为查询时实时聚合的去重统计（COUNT DISTINCT over error_log）。
 	UserCount  int64 `json:"user_count"`
 	TokenCount int64 `json:"token_count"`
@@ -111,23 +115,21 @@ type Event struct {
 	CallCount  int64 `json:"call_count"` // 去重 request_id 数 = 影响调用次数
 }
 
-// mergeKeyOf 计算一条日志的合并档位与合并键。
+// mergeKeyOf 计算一条日志的合并键：
+// {station}|{channel_id}|{model}|{status}|{errSig}。
 //
-// 一期错误特征只取 status_code（不做报错文案归一化），content 原文照存 error_log，
-// 二期升级归一化规则时历史数据仍在。
+// 单一合并维度，不按用户分档——事件本身已经通过详情页的「影响 N 个用户」
+// 与列表上的触发用户/令牌把用户维度表达清楚，再切一个「用户侧档」只会把
+// 同一渠道同一模型的故障拆成人均一条，反而看不出面。
 //
-//	status_code >= 500 → public|{station}|{channel_id}|{model}|{status}
-//	其余               → user|{station}|{username}|{token_id}|{status}
-//
-// 公共档故意剔除用户维度：一个渠道挂了，所有受影响用户的报错落进同一事件，
-// 详情页的「影响 N 个用户」才有非 1 的值。
-func mergeKeyOf(lg ErrorLog) (kind, key string) {
-	if lg.StatusCode >= publicStatusFloor {
-		return KindPublic, fmt.Sprintf("%s|%s|%d|%s|%d",
-			KindPublic, lg.StationID, lg.ChannelID, lg.ModelName, lg.StatusCode)
-	}
-	return KindUser, fmt.Sprintf("%s|%s|%s|%d|%d",
-		KindUser, lg.StationID, lg.Username, lg.TokenID, lg.StatusCode)
+// errSig 是报错文案的归一化特征。只取 status_code 是不够的：实测同一个
+// 500 里混着 upstream error: do request failed（上游挂了）和 field messages
+// is required（调用方参数错），处置动作完全不同，合成一条会让人按错方向查。
+// 归一化而非取 content 原值：原文末尾嵌着 request id，逐字比对会把同一个
+// 「该令牌无权访问模型」炸成 20 条单日志事件，比不拆更难看。
+func mergeKeyOf(lg ErrorLog) string {
+	return fmt.Sprintf("%s|%d|%s|%d|%s",
+		lg.StationID, lg.ChannelID, lg.ModelName, lg.StatusCode, errSignature(lg.Content))
 }
 
 // parseStatusFromOther 从上游 logs.other 的 JSON 文本里解析 status_code。

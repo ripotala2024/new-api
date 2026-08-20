@@ -1,21 +1,22 @@
 package errmon
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/station"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
 
 const (
 	defaultPageSize = 20
 	maxPageSize     = 100
-	// maxTrendBuckets 是趋势图的最大数据点数，防超长区间配极小桶宽产出巨量点。
-	maxTrendBuckets = 240
 )
 
 // Handler 承载 errmon 的 HTTP 接口。
@@ -23,11 +24,81 @@ const (
 type Handler struct {
 	store    *Store
 	stations *station.Registry
+	// backfill 是手动回溯入口，仅联调/补数据用。无上游或无站点注册表时为 nil，
+	// 此时对应接口返回 503 而非空指针崩溃。
+	backfill func(ctx context.Context, stationID string, from, to int64) (int, error)
+	// upFactory 按站点取上游客户端，供计费配置等实时查询。可为 nil。
+	upFactory func(stationID string) upstream.Upstream
 }
 
 // NewHandler 构造 handler。
 func NewHandler(store *Store, stations *station.Registry) *Handler {
 	return &Handler{store: store, stations: stations}
+}
+
+// WithBackfill 注入手动回溯能力。分开注入而非塞进构造函数：
+// 回溯依赖 PollJob，而 PollJob 只在有上游与站点注册表时才构造。
+func (h *Handler) WithBackfill(
+	fn func(ctx context.Context, stationID string, from, to int64) (int, error),
+) *Handler {
+	h.backfill = fn
+	return h
+}
+
+// WithUpstream 注入上游工厂，供计费配置等需要实时查上游的接口使用。
+func (h *Handler) WithUpstream(f func(stationID string) upstream.Upstream) *Handler {
+	h.upFactory = f
+	return h
+}
+
+// Backfill POST /f/errmon/api/backfill?station=<id>&days=3
+//
+// 手动回溯指定业务站最近 N 天的报错日志，用于联调与补数据。
+// 不读也不推进定时轮询的游标，与定时任务互不干扰；station 省略则回溯全部业务站。
+// days 缺省 3，上限 30（再长应直接查上游，不该由本地归集补）。
+func (h *Handler) Backfill(w http.ResponseWriter, r *http.Request) {
+	if h.backfill == nil {
+		writeErr(w, http.StatusServiceUnavailable,
+			errors.New("回溯不可用：未配置上游或站点注册表"))
+		return
+	}
+	days := atoi64Or(r.URL.Query().Get("days"), 3)
+	if days <= 0 || days > 30 {
+		writeErr(w, http.StatusBadRequest, errors.New("days 需在 1..30"))
+		return
+	}
+	to := time.Now().Unix()
+	from := to - days*86400
+
+	targets := []string{}
+	if st := r.URL.Query().Get("station"); st != "" {
+		targets = append(targets, st)
+	} else if h.stations != nil {
+		for _, st := range h.stations.BusinessStations() {
+			targets = append(targets, st.ID)
+		}
+	}
+	if len(targets) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("无可回溯的业务站"))
+		return
+	}
+
+	// 单站失败只记进结果不中断其他站，与定时轮询的容错口径一致。
+	results := make([]map[string]any, 0, len(targets))
+	total := 0
+	for _, id := range targets {
+		n, err := h.backfill(r.Context(), id, from, to)
+		total += n
+		item := map[string]any{"station": id, "inserted": n}
+		if err != nil {
+			item["error"] = err.Error()
+		}
+		results = append(results, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"from": from, "to": to, "days": days,
+		"inserted": total, "stations": results,
+	})
 }
 
 // Stations GET /f/errmon/api/stations
@@ -47,21 +118,11 @@ func (h *Handler) Stations(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"stations": out})
 }
 
-// Overview GET /f/errmon/api/overview?station=&range=21600&bucket=300
-// 列表页顶部统计：KPI 计数 + 报错趋势（公共/用户侧两条线）+ 状态码分布。
+// Overview GET /f/errmon/api/overview?station=
+// 列表页顶部 KPI 计数。
 func (h *Handler) Overview(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	rangeSec := atoi64Or(q.Get("range"), 6*3600)
-	bucketSec := atoi64Or(q.Get("bucket"), 300)
-	// 限制桶数，防超长区间配极小桶宽产出巨量数据点。
-	if bucketSec <= 0 || rangeSec/bucketSec > maxTrendBuckets {
-		bucketSec = rangeSec / maxTrendBuckets
-		if bucketSec <= 0 {
-			bucketSec = 60
-		}
-	}
-	ov, err := h.store.GetOverview(r.Context(), q.Get("station"),
-		time.Now().Unix(), rangeSec, bucketSec)
+	ov, err := h.store.GetOverview(r.Context(), r.URL.Query().Get("station"),
+		time.Now().Unix())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -69,30 +130,26 @@ func (h *Handler) Overview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ov)
 }
 
-// ListEventCalls GET /f/errmon/api/events/{id}/calls?scope=same|other
-// 按 request_id 聚合事件内的独立调用。scope=same 为触发用户（Tab②），
-// other 为其他用户（Tab③ 展开）。同站重试合并为一行并记 attempts。
+// ListEventCalls GET /f/errmon/api/events/{id}/calls?p=&page_size=&request_id=
+// 按 request_id 聚合事件内的独立调用（不分用户），同站重试合并为一行并记 attempts。
+// 分页返回：单事件调用数可达数百上千，全量拉会拖慢详情页首屏。
+// request_id 为子串筛选，同时比对 request_id 与 upstream_request_id。
 func (h *Handler) ListEventCalls(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
 	}
-	trigger, err := h.store.TriggerUser(r.Context(), id)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	scope := scopeSameUser
-	if r.URL.Query().Get("scope") == "other" {
-		scope = scopeOtherUser
-	}
-	items, err := h.store.ListEventCalls(r.Context(), id, scope, trigger)
+	q := r.URL.Query()
+	page := atoiOr(q.Get("p"), 1)
+	pageSize := clampPageSize(atoiOr(q.Get("page_size"), defaultPageSize))
+
+	items, total, err := h.store.ListEventCalls(r.Context(), id, q.Get("request_id"), page, pageSize)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items": items, "trigger_user": trigger,
+		"items": items, "total": total, "page": page, "page_size": pageSize,
 	})
 }
 
@@ -112,17 +169,21 @@ func (h *Handler) ListEventChannels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
-// ListEvents GET /f/errmon/api/events?station=&status=&kind=&status_code=&start=&end=&p=&page_size=
+// ListEvents GET /f/errmon/api/events?station=&status=&request_id=&status_code=&start=&end=&p=&page_size=
 // 返回报错事件列表（一行 = 一个合并后的事件），含实时聚合的影响用户/令牌/IP/调用数。
+// request_id 命中事件下任意一条日志即返回该事件，用于「这个请求属于哪个事件」。
 func (h *Handler) ListEvents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := EventFilter{
 		StationID:  q.Get("station"),
 		Status:     q.Get("status"),
-		MergeKind:  q.Get("kind"),
+		RequestID:  strings.TrimSpace(q.Get("request_id")),
 		StatusCode: atoiOr(q.Get("status_code"), 0),
 		StartSec:   atoi64Or(q.Get("start"), 0),
 		EndSec:     atoi64Or(q.Get("end"), 0),
+		// last_from/last_to 按最近一次触发时刻筛，供列表页「最近触发」筛选器用。
+		LastFromSec: atoi64Or(q.Get("last_from"), 0),
+		LastToSec:   atoi64Or(q.Get("last_to"), 0),
 	}
 	page := atoiOr(q.Get("p"), 1)
 	pageSize := clampPageSize(atoiOr(q.Get("page_size"), defaultPageSize))
@@ -175,6 +236,52 @@ func (h *Handler) ListEventLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items, "total": total, "page": page, "page_size": pageSize,
 	})
+}
+
+// GetEventLog GET /f/errmon/api/events/{id}/logs/{logID}
+// 按上游日志 ID 取单条日志明细，供详情弹窗按需加载。
+// 事件下日志可达数千条，弹窗不能依赖「先翻页拉全量再本地查找」。
+func (h *Handler) GetEventLog(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	logID, err := strconv.ParseInt(r.PathValue("logID"), 10, 64)
+	if err != nil || logID <= 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("非法日志 ID"))
+		return
+	}
+	lg, err := h.store.GetEventLog(r.Context(), id, logID)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeErr(w, http.StatusNotFound, errors.New("日志不存在"))
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, lg)
+}
+
+// Currency GET /f/errmon/api/currency?station=<id>
+// 取业务站的计费展示配置（quota→美元换算比、美元→人民币汇率），
+// 供详情抽屉把额度换算成人民币。失败时前端静默降级为 '-'，不猜汇率。
+func (h *Handler) Currency(w http.ResponseWriter, r *http.Request) {
+	if h.upFactory == nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("上游不可用"))
+		return
+	}
+	up := h.upFactory(r.URL.Query().Get("station"))
+	if up == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("未知业务站"))
+		return
+	}
+	cfg, err := up.CurrencyConfig(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
 }
 
 // ListEventUsers GET /f/errmon/api/events/{id}/users

@@ -3,6 +3,7 @@ package errmon
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	_ "github.com/glebarez/go-sqlite" // 注册纯 Go sqlite driver（名为 "sqlite"）
@@ -21,7 +22,7 @@ func newTestStore(t *testing.T) *Store {
 	return NewStore(db)
 }
 
-// logOf 造一条测试日志。默认值凑成公共故障档（502），调用方按需覆盖字段。
+// logOf 造一条测试日志（默认 502），调用方按需覆盖字段。
 func logOf(mut func(*ErrorLog)) ErrorLog {
 	lg := ErrorLog{
 		StationID: "biz1", SrcLogID: 1, CreatedAt: 1000, IngestedAt: 1000,
@@ -36,53 +37,75 @@ func logOf(mut func(*ErrorLog)) ErrorLog {
 	return lg
 }
 
-// TestMergeKeyOf 锁定两档合并键的分档边界与字段构成。
-// 公共档必须不含用户维度，否则详情页「影响 N 个用户」恒为 1。
+// TestMergeKeyOf 锁定合并键的字段构成：站点+渠道+模型+状态码+错误特征，
+// 不含用户与令牌——否则同一渠道故障会按人拆成 N 条事件，
+// 详情页「影响 N 个用户」恒为 1，看不出故障面。
+//
+// 断言键前缀而非全串：末段是报错文案的哈希特征，写死哈希值会让用例在
+// 归一化规则调整时集体失败，且失败信息读不出所以然。特征段的行为由
+// signature_test.go 专门覆盖。
 func TestMergeKeyOf(t *testing.T) {
 	tests := []struct {
-		name     string
-		log      ErrorLog
-		wantKind string
-		wantKey  string
+		name       string
+		log        ErrorLog
+		wantPrefix string
 	}{
 		{
-			name:     "502 走公共档，键不含用户与令牌",
-			log:      logOf(nil),
-			wantKind: KindPublic,
-			wantKey:  "public|biz1|7|gpt-4|502",
+			name:       "键以 站点|渠道|模型|状态码 开头，不含用户与令牌",
+			log:        logOf(nil),
+			wantPrefix: "biz1|7|gpt-4|502|",
 		},
 		{
-			name:     "500 是公共档下界，包含在内",
-			log:      logOf(func(l *ErrorLog) { l.StatusCode = 500 }),
-			wantKind: KindPublic,
-			wantKey:  "public|biz1|7|gpt-4|500",
+			name:       "换用户不改键：同渠道同模型同状态码同报错归同一事件",
+			log:        logOf(func(l *ErrorLog) { l.Username, l.TokenID = "bob", 22 }),
+			wantPrefix: "biz1|7|gpt-4|502|",
 		},
 		{
-			name:     "499 落用户档，键含用户与令牌、不含渠道模型",
-			log:      logOf(func(l *ErrorLog) { l.StatusCode = 499 }),
-			wantKind: KindUser,
-			wantKey:  "user|biz1|alice|11|499",
+			name:       "4xx 与 5xx 同规则，不再按 500 分档",
+			log:        logOf(func(l *ErrorLog) { l.StatusCode = 401 }),
+			wantPrefix: "biz1|7|gpt-4|401|",
 		},
 		{
-			name:     "401 令牌失效走用户档",
-			log:      logOf(func(l *ErrorLog) { l.StatusCode = 401 }),
-			wantKind: KindUser,
-			wantKey:  "user|biz1|alice|11|401",
+			name:       "状态码缺失(0)也按同一规则成键",
+			log:        logOf(func(l *ErrorLog) { l.StatusCode = 0 }),
+			wantPrefix: "biz1|7|gpt-4|0|",
 		},
 		{
-			name:     "状态码缺失(0)按用户档处理，避免归入公共故障",
-			log:      logOf(func(l *ErrorLog) { l.StatusCode = 0 }),
-			wantKind: KindUser,
-			wantKey:  "user|biz1|alice|11|0",
+			name:       "换渠道即另一个事件",
+			log:        logOf(func(l *ErrorLog) { l.ChannelID = 8 }),
+			wantPrefix: "biz1|8|gpt-4|502|",
+		},
+		{
+			name:       "换模型即另一个事件",
+			log:        logOf(func(l *ErrorLog) { l.ModelName = "gpt-4o" }),
+			wantPrefix: "biz1|7|gpt-4o|502|",
+		},
+		{
+			name:       "换站点即另一个事件",
+			log:        logOf(func(l *ErrorLog) { l.StationID = "biz2" }),
+			wantPrefix: "biz2|7|gpt-4|502|",
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			kind, key := mergeKeyOf(tc.log)
-			assert.Equal(t, tc.wantKind, kind)
-			assert.Equal(t, tc.wantKey, key)
+			key := mergeKeyOf(tc.log)
+			assert.True(t, strings.HasPrefix(key, tc.wantPrefix),
+				"键应以 %q 开头，实际为 %q", tc.wantPrefix, key)
 		})
 	}
+
+	// 同状态码但报错内容性质不同 → 必须是不同的键。这是本次改动的目的：
+	// 改动前同一个 502 会把「上游挂了」和「参数错」合成一条事件。
+	upstream := logOf(func(l *ErrorLog) { l.Content = "upstream error: do request failed" })
+	badParam := logOf(func(l *ErrorLog) { l.Content = "field messages is required" })
+	assert.NotEqual(t, mergeKeyOf(upstream), mergeKeyOf(badParam),
+		"同状态码下性质不同的报错必须分属不同事件")
+
+	// 同一种报错、仅 request id 不同 → 必须是同一个键，否则会散成单条事件。
+	a := logOf(func(l *ErrorLog) { l.Content = "status_code=502, upstream unavailable (request id: aaa-111)" })
+	b := logOf(func(l *ErrorLog) { l.Content = "status_code=502, upstream unavailable (request id: bbb-222)" })
+	assert.Equal(t, mergeKeyOf(a), mergeKeyOf(b),
+		"同一种报错不应因 request id 不同而分裂")
 }
 
 // TestPublicEventMergesAcrossUsers 是本功能的核心契约：
@@ -113,7 +136,6 @@ func TestPublicEventMergesAcrossUsers(t *testing.T) {
 	require.Len(t, events, 1)
 
 	ev := events[0]
-	assert.Equal(t, KindPublic, ev.MergeKind)
 	assert.EqualValues(t, 3, ev.LogCount, "累计日志数按条累加")
 	assert.EqualValues(t, 2, ev.UserCount, "影响用户去重后为 2")
 	assert.EqualValues(t, 2, ev.TokenCount)
@@ -122,11 +144,14 @@ func TestPublicEventMergesAcrossUsers(t *testing.T) {
 	assert.EqualValues(t, 1000, ev.FirstSeen)
 	assert.EqualValues(t, 1020, ev.LastSeen, "最近发生时间随新日志推进")
 	assert.Equal(t, "alice", ev.Username, "触发用户固定为首条日志的用户")
+	assert.Equal(t, "req-1", ev.FirstRequestID, "首个请求 ID 固定为首条日志的")
+	assert.Equal(t, "up-1", ev.FirstUpstreamRequestID)
 }
 
-// TestUserEventSplitsByUser 验证用户侧档按用户+令牌拆分，
-// 不会把两个人的余额不足/令牌失效错误合成一个大事件。
-func TestUserEventSplitsByUser(t *testing.T) {
+// Test4xxMergesAcrossUsers 是取消用户侧档后的核心契约反面：
+// 4xx 不再按用户拆事件，同渠道同模型同状态码的报错必须合并成一条，
+// 由「影响 N 个用户」体现面。
+func Test4xxMergesAcrossUsers(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 
@@ -137,6 +162,7 @@ func TestUserEventSplitsByUser(t *testing.T) {
 			base(l)
 			l.SrcLogID = 2
 			l.Username, l.TokenID = "bob", 22
+			l.RequestID = "req-2"
 		}),
 	} {
 		ok, err := s.IngestLog(ctx, lg)
@@ -144,20 +170,49 @@ func TestUserEventSplitsByUser(t *testing.T) {
 		require.True(t, ok)
 	}
 
-	_, total, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	events, total, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
 	require.NoError(t, err)
-	assert.EqualValues(t, 2, total, "不同用户的用户侧错误必须是两个独立事件")
+	require.EqualValues(t, 1, total, "4xx 不再按用户拆分，两人的同类报错合为一个事件")
+	require.Len(t, events, 1)
+	assert.EqualValues(t, 2, events[0].UserCount, "影响用户去重后为 2")
 }
 
-// TestSameUserDifferentTokenSplits 锁定用户档把令牌纳入键：
-// 同一用户换令牌后仍报同样的错，属于两个待处置对象（可能只有一个令牌配置有问题）。
-func TestSameUserDifferentTokenSplits(t *testing.T) {
+// TestSameUserDifferentTokenMerges 锁定令牌不再进合并键：
+// 同一用户换令牌报同样的错仍是同一个待处置对象（问题在渠道/模型侧，不在令牌）。
+func TestSameUserDifferentTokenMerges(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 
 	for _, lg := range []ErrorLog{
 		logOf(func(l *ErrorLog) { l.SrcLogID = 1; l.StatusCode = 403; l.TokenID = 11 }),
-		logOf(func(l *ErrorLog) { l.SrcLogID = 2; l.StatusCode = 403; l.TokenID = 12 }),
+		logOf(func(l *ErrorLog) {
+			l.SrcLogID = 2
+			l.StatusCode = 403
+			l.TokenID = 12
+			l.RequestID = "req-2"
+		}),
+	} {
+		ok, err := s.IngestLog(ctx, lg)
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+
+	events, total, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total, "令牌不进合并键，两个令牌的同类报错合为一个事件")
+	assert.EqualValues(t, 2, events[0].TokenCount)
+}
+
+// TestChannelOrModelSplitsEvents 验证渠道与模型仍是合并键的一部分：
+// 换渠道或换模型的同状态码报错是不同的待处置对象，不能并成一条。
+func TestChannelOrModelSplitsEvents(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	for _, lg := range []ErrorLog{
+		logOf(func(l *ErrorLog) { l.SrcLogID = 1 }),
+		logOf(func(l *ErrorLog) { l.SrcLogID = 2; l.ChannelID = 8; l.RequestID = "req-2" }),
+		logOf(func(l *ErrorLog) { l.SrcLogID = 3; l.ModelName = "gpt-4o"; l.RequestID = "req-3" }),
 	} {
 		ok, err := s.IngestLog(ctx, lg)
 		require.NoError(t, err)
@@ -166,7 +221,7 @@ func TestSameUserDifferentTokenSplits(t *testing.T) {
 
 	_, total, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
 	require.NoError(t, err)
-	assert.EqualValues(t, 2, total)
+	assert.EqualValues(t, 3, total, "渠道/模型不同即独立事件")
 }
 
 // TestIngestIdempotent 验证重复投递同一条上游日志不重复计数、不重复建事件。
@@ -359,6 +414,7 @@ func TestListEventsFilters(t *testing.T) {
 		l.SrcLogID = 2
 		l.StationID = "biz2"
 		l.StatusCode = 401
+		l.RequestID, l.UpstreamRequestID = "req-2", "up-2"
 	}))
 	require.NoError(t, err)
 
@@ -369,10 +425,12 @@ func TestListEventsFilters(t *testing.T) {
 	}{
 		{"不过滤取全部", EventFilter{}, 2},
 		{"按业务站过滤", EventFilter{StationID: "biz1"}, 1},
-		{"按合并档过滤", EventFilter{MergeKind: KindPublic}, 1},
 		{"按状态码过滤", EventFilter{StatusCode: 401}, 1},
 		{"按状态过滤（均未处理）", EventFilter{Status: StatusUnhandled}, 2},
-		{"站点与档位组合无交集", EventFilter{StationID: "biz2", MergeKind: KindPublic}, 0},
+		{"按请求 ID 反查", EventFilter{RequestID: "req-2"}, 1},
+		{"按上游请求 ID 反查", EventFilter{RequestID: "up-2"}, 1},
+		{"请求 ID 不存在返回空", EventFilter{RequestID: "req-nope"}, 0},
+		{"站点与状态码组合无交集", EventFilter{StationID: "biz2", StatusCode: 502}, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -381,6 +439,64 @@ func TestListEventsFilters(t *testing.T) {
 			assert.EqualValues(t, tc.want, total)
 		})
 	}
+}
+
+// TestFilterByNonFirstRequestID 是请求 ID 反查的核心契约：
+// 事件下有 N 条日志即 N 个请求 ID，用第 3 条的请求 ID 也必须能定位到该事件，
+// 而不是只匹配事件表快照里的首条——否则客服拿着用户给的请求 ID 多半查不到。
+func TestFilterByNonFirstRequestID(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	for i, lg := range []ErrorLog{
+		logOf(func(l *ErrorLog) { l.SrcLogID = 1; l.RequestID, l.UpstreamRequestID = "req-1", "up-1" }),
+		logOf(func(l *ErrorLog) { l.SrcLogID = 2; l.RequestID, l.UpstreamRequestID = "req-2", "up-2" }),
+		logOf(func(l *ErrorLog) {
+			l.SrcLogID = 3
+			l.Username = "bob"
+			l.RequestID, l.UpstreamRequestID = "req-3", "up-3"
+		}),
+	} {
+		ok, err := s.IngestLog(ctx, lg)
+		require.NoError(t, err, "第 %d 条入库失败", i+1)
+		require.True(t, ok)
+	}
+
+	events, total, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total, "三条同键日志应合并为一个事件")
+	wantID := events[0].ID
+	assert.Equal(t, "req-1", events[0].FirstRequestID, "事件快照存首条请求 ID")
+
+	for _, rid := range []string{"req-1", "req-2", "req-3", "up-2", "up-3"} {
+		t.Run("反查 "+rid, func(t *testing.T) {
+			got, n, qErr := s.ListEvents(ctx, EventFilter{RequestID: rid}, 1, 10)
+			require.NoError(t, qErr)
+			require.EqualValues(t, 1, n)
+			assert.Equal(t, wantID, got[0].ID)
+		})
+	}
+}
+
+// TestFilterByRequestIDFindsHandledEvent 锁定反查不受事件已处置影响：
+// 客服拿到请求 ID 时事件可能已经处理完，仍要能查到它归属哪个事件与结论。
+func TestFilterByRequestIDFindsHandledEvent(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	ok, err := s.IngestLog(ctx, logOf(func(l *ErrorLog) { l.SrcLogID = 1; l.RequestID = "req-x" }))
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	events, _, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.NoError(t, s.HandleEvent(ctx, events[0].ID, StatusHandled, "已切渠道", "ops", 2000))
+
+	got, n, err := s.ListEvents(ctx, EventFilter{RequestID: "req-x"}, 1, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n, "已处置事件仍可被请求 ID 反查到")
+	assert.Equal(t, StatusHandled, got[0].Status)
 }
 
 // TestListEventUsers 验证按用户聚合的影响面汇总。
@@ -511,4 +627,119 @@ func TestParseStatusFromOther(t *testing.T) {
 			assert.Equal(t, tc.want, parseStatusFromOther(tc.other))
 		})
 	}
+}
+
+// TestErrorLogCarriesDetailFields 锁定详情弹窗所需字段的存取往返。
+// 这些列（计费/tokens/耗时/流式/分组）本身不参与合并与告警，纯为详情弹窗复用
+// 日志归集的卡片渲染而采集；漏存任一列，弹窗对应卡片就会静默显示 '-'。
+func TestErrorLogCarriesDetailFields(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	_, err := s.IngestLog(ctx, logOf(func(l *ErrorLog) {
+		l.LogType, l.Quota, l.PromptTokens, l.CompletionTokens = 5, 12345, 100, 200
+		l.UseTime, l.IsStream, l.Group = 7, true, "vip"
+	}))
+	require.NoError(t, err)
+
+	events, _, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+
+	logs, _, err := s.ListEventLogs(ctx, events[0].ID, 1, 10)
+	require.NoError(t, err)
+	require.Len(t, logs, 1)
+
+	lg := logs[0]
+	assert.EqualValues(t, 5, lg.LogType)
+	assert.EqualValues(t, 12345, lg.Quota)
+	assert.EqualValues(t, 100, lg.PromptTokens)
+	assert.EqualValues(t, 200, lg.CompletionTokens)
+	assert.EqualValues(t, 7, lg.UseTime)
+	assert.True(t, lg.IsStream)
+	assert.Equal(t, "vip", lg.Group)
+}
+
+// TestErrorLogDetailFieldsDefaultZero 验证未采集这些字段的日志（存量数据）
+// 回读为零值而非报错——旧库 ADD COLUMN 的默认值必须能被正常 scan。
+func TestErrorLogDetailFieldsDefaultZero(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	_, err := s.IngestLog(ctx, logOf(nil))
+	require.NoError(t, err)
+
+	events, _, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	logs, _, err := s.ListEventLogs(ctx, events[0].ID, 1, 10)
+	require.NoError(t, err)
+	require.Len(t, logs, 1)
+
+	assert.Zero(t, logs[0].Quota)
+	assert.Zero(t, logs[0].UseTime)
+	assert.False(t, logs[0].IsStream)
+	assert.Empty(t, logs[0].Group)
+}
+
+// TestListEventsFiltersByLastSeen 锁定「最近触发」筛选与既有「存续期重叠」的语义差别。
+//
+// 两者容易混淆：一个从很早开始、至今仍在报的事件，在存续期重叠下命中，
+// 但若最近一次触发早于区间下界，「最近触发」就不该命中。这个差别正是筛选器的用途
+// （「最近还在报的是哪些」而非「这段时间有哪些在发生」），故用同一份数据对照验证。
+func TestListEventsFiltersByLastSeen(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	// 老事件：很早触发，最近一次也早（1000~1100）。
+	mustIngest(t, s, logOf(func(l *ErrorLog) {
+		l.SrcLogID = 1
+		l.RequestID = "old-1"
+		l.CreatedAt = 1000
+		l.ChannelID = 1
+	}))
+	mustIngest(t, s, logOf(func(l *ErrorLog) {
+		l.SrcLogID = 2
+		l.RequestID = "old-2"
+		l.CreatedAt = 1100
+		l.ChannelID = 1
+	}))
+	// 新事件：最近一次触发很晚（5000）。不同渠道以免与老事件合并。
+	mustIngest(t, s, logOf(func(l *ErrorLog) {
+		l.SrcLogID = 3
+		l.RequestID = "new-1"
+		l.CreatedAt = 5000
+		l.ChannelID = 2
+	}))
+
+	// last_from=2000：只有最近一次触发晚于 2000 的新事件命中。
+	got, _, err := s.ListEvents(ctx, EventFilter{LastFromSec: 2000}, 1, 10)
+	require.NoError(t, err)
+	require.Len(t, got, 1, "只应命中最近触发晚于 2000 的事件")
+	assert.EqualValues(t, 5000, got[0].LastSeen)
+
+	// 对照：同样的下界走存续期重叠（StartSec），老事件的 last_seen=1100 < 2000
+	// 也不命中——这里两者恰好一致，因为 StartSec 也是打在 last_seen 上。
+	// 真正的差别在上界：见下。
+	got, _, err = s.ListEvents(ctx, EventFilter{StartSec: 2000}, 1, 10)
+	require.NoError(t, err)
+	assert.Len(t, got, 1)
+
+	// 上界的差别：EndSec 打 first_seen，LastToSec 打 last_seen。
+	// 新事件 first_seen=last_seen=5000，老事件 first_seen=1000、last_seen=1100。
+	// end=1050：老事件 first_seen<=1050 命中（存续期与区间有重叠）。
+	got, _, err = s.ListEvents(ctx, EventFilter{EndSec: 1050}, 1, 10)
+	require.NoError(t, err)
+	require.Len(t, got, 1, "存续期重叠：老事件起始早于上界，命中")
+	assert.EqualValues(t, 1000, got[0].FirstSeen)
+
+	// last_to=1050：老事件 last_seen=1100 > 1050，不命中——最近一次触发晚于上界。
+	got, _, err = s.ListEvents(ctx, EventFilter{LastToSec: 1050}, 1, 10)
+	require.NoError(t, err)
+	assert.Empty(t, got, "最近触发筛选：老事件最近一次晚于上界，不该命中")
+
+	// 两端同时给，取交集。
+	got, _, err = s.ListEvents(ctx, EventFilter{LastFromSec: 1000, LastToSec: 2000}, 1, 10)
+	require.NoError(t, err)
+	require.Len(t, got, 1, "区间应框住老事件的最近触发时刻 1100")
+	assert.EqualValues(t, 1100, got[0].LastSeen)
 }

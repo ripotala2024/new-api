@@ -49,7 +49,6 @@ func TestThrottleFooter(t *testing.T) {
 func baseErrorEvent() ErrorEventArgs {
 	return ErrorEventArgs{
 		StationName: "智源业务站",
-		Kind:        "public",
 		Token:       "—",
 		Model:       "gpt-4o",
 		Channel:     "Azure-East",
@@ -67,7 +66,7 @@ func baseErrorEvent() ErrorEventArgs {
 func TestErrorEventMarkdownCarriesAllFields(t *testing.T) {
 	md := ErrorEventMarkdown(baseErrorEvent())
 	for _, want := range []string{
-		"智源业务站", "公共故障", "gpt-4o", "Azure-East", "502 bad gateway",
+		"智源业务站", "gpt-4o", "Azure-East", "502 bad gateway",
 		"2026-08-04 14:00:00", "2026-08-04 14:30:00", "累计 12 条",
 		"https://ops.example.com/f/errmon/detail?event=3",
 	} {
@@ -75,19 +74,14 @@ func TestErrorEventMarkdownCarriesAllFields(t *testing.T) {
 	}
 }
 
-// TestErrorEventKindText 验证两档位各有独立标识，未知档位如实透出而非静默丢失。
-func TestErrorEventKindText(t *testing.T) {
+// TestErrorEventTokenText 验证令牌名如实透出。合并键不含令牌，事件可能跨多个
+// 令牌，调用方传入的是首条日志的令牌名或占位符，两种都要照原样渲染。
+func TestErrorEventTokenText(t *testing.T) {
 	a := baseErrorEvent()
-	assert.Contains(t, ErrorEventMarkdown(a), "🔴 公共故障")
+	assert.Contains(t, ErrorEventMarkdown(a), "—", "无令牌时占位符照渲染")
 
-	a.Kind = "user"
 	a.Token = "生产令牌"
-	md := ErrorEventMarkdown(a)
-	assert.Contains(t, md, "🟠 用户侧")
-	assert.Contains(t, md, "生产令牌")
-
-	a.Kind = "weird"
-	assert.Contains(t, ErrorEventMarkdown(a), "weird")
+	assert.Contains(t, ErrorEventMarkdown(a), "生产令牌")
 }
 
 // TestErrorEventTimeLines 验证触发时间行的三种形态：

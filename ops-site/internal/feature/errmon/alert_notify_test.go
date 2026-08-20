@@ -38,7 +38,7 @@ func newNotifyFixture(t *testing.T, rows []upstream.LogRow, now int64) (*PollJob
 }
 
 // TestAlertContainsAllRequiredFields 验证钉钉文案含全部约定字段：
-// 令牌、模型、渠道、报错内容、数据站名、快速处理链接、公共/用户侧档位。
+// 令牌、模型、渠道、报错内容、数据站名、快速处理链接、触发时间。
 // 这是与需求方约定的告警内容契约，缺任一项接收方无法判断该找谁。
 func TestAlertContainsAllRequiredFields(t *testing.T) {
 	j, _, n := newNotifyFixture(t, []upstream.LogRow{{
@@ -58,7 +58,6 @@ func TestAlertContainsAllRequiredFields(t *testing.T) {
 	assert.Contains(t, md, "Azure-East", "缺渠道")
 	assert.Contains(t, md, "502", "缺状态码")
 	assert.Contains(t, md, "upstream returned 502 bad gateway", "缺报错内容")
-	assert.Contains(t, md, "公共故障", "缺档位标识")
 	assert.Contains(t, md, "https://ops.example.com/f/errmon/detail?event=", "缺快速处理链接")
 	assert.Contains(t, md, "触发时间", "缺触发时间")
 	// created_at=900 → 东八区 1970-01-01 08:15:00。固定时区而非跟随容器 TZ，
@@ -97,9 +96,10 @@ func TestFormatAlertTimeZeroReturnsEmpty(t *testing.T) {
 	assert.NotEmpty(t, formatAlertTime(1))
 }
 
-// TestAlertUserSideCarriesToken 验证用户侧档（<500）的告警带令牌名与用户侧标识。
-// 公共档不含令牌维度，用户侧档必须有——客服要凭令牌名找到具体客户。
-func TestAlertUserSideCarriesToken(t *testing.T) {
+// TestAlert4xxCarriesToken 验证 4xx 报错的告警带令牌名——客服要凭令牌名
+// 找到首个触发的客户。合并键取消分档后 4xx 与 5xx 走同一条文案路径，
+// 令牌取事件首条日志的快照。
+func TestAlert4xxCarriesToken(t *testing.T) {
 	j, _, n := newNotifyFixture(t, []upstream.LogRow{{
 		ID: 1, Type: 5, CreatedAt: 900, Username: "bob",
 		TokenID: 88, TokenName: "测试令牌", ModelName: "gpt-4",
@@ -109,8 +109,9 @@ func TestAlertUserSideCarriesToken(t *testing.T) {
 
 	require.NoError(t, j.runOnce(context.Background()))
 	require.Len(t, n.sent, 1)
-	assert.Contains(t, n.sent[0], "测试令牌", "用户侧档必须带令牌名")
-	assert.Contains(t, n.sent[0], "用户侧")
+	assert.Contains(t, n.sent[0], "测试令牌", "告警须带触发用户的令牌名")
+	assert.Contains(t, n.sent[0], "401", "须带状态码")
+	assert.Contains(t, n.sent[0], "invalid api key", "须带报错内容")
 }
 
 // TestHandledEventStopsAlerting 验证事件处置后不再推送——本次需求的核心约束。

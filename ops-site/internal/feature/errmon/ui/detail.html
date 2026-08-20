@@ -38,13 +38,12 @@
     <div class="em-sgrid" id="statGrid"></div>
   </div>
 
-  <!-- 四视角 Tab -->
+  <!-- 三视角 Tab -->
   <div class="ops-card em-dcard">
     <div class="em-tabbar" id="tabbar">
       <div class="em-tabbtn active" data-tab="t1">① 本次调用链</div>
-      <div class="em-tabbtn" data-tab="t2">② 当前用户合并</div>
-      <div class="em-tabbtn" data-tab="t3">③ 同类问题范围</div>
-      <div class="em-tabbtn" data-tab="t4">④ 渠道情况</div>
+      <div class="em-tabbtn" data-tab="t3">② 影响范围</div>
+      <div class="em-tabbtn" data-tab="t4">③ 渠道情况</div>
     </div>
 
     <div class="em-tabpanel active" id="panel-t1">
@@ -56,29 +55,14 @@
       <div id="t1Trace"></div>
     </div>
 
-    <div class="em-tabpanel" id="panel-t2">
-      <div class="em-sub">
-        触发用户 <b id="t2User">—</b> 在本事件内的全部独立调用（各自 <b>request_id</b>，IP 与令牌可能不同），
-        按时间降序。同一次调用的同站重试合并为一行并记尝试次数，不重复计调用。
-      </div>
-      <div class="em-sgrid c4" id="t2Stats" style="margin-bottom:12px"></div>
-      <div class="em-tablewrap">
-        <table class="em-rtable">
-          <thead><tr>
-            <th>时间</th><th>request_id</th><th>IP</th><th>渠道 / 模型</th>
-            <th>状态码</th><th>尝试</th><th>报错内容</th><th></th>
-          </tr></thead>
-          <tbody id="t2Body"></tbody>
-        </table>
-      </div>
-      <div id="t2Trace" style="margin-top:12px"></div>
-    </div>
-
     <div class="em-tabpanel" id="panel-t3">
-      <div class="em-sub" id="t3Sub">
-        本事件时间窗口内，除触发用户以外是否还有其他用户命中同一合并键。
+      <div class="em-sub">
+        本事件影响到的全部用户与全部报错调用。合并键不含用户维度，故同一处故障的
+        所有受影响用户都归在这里；点击任意一行看该次调用的完整日志详情。
       </div>
-      <div class="em-sgrid c3" id="t3Stats" style="margin-bottom:12px"></div>
+      <div class="em-sgrid c4" id="t3Stats" style="margin-bottom:12px"></div>
+
+      <div class="em-dcard-title">受影响用户</div>
       <div class="em-tablewrap">
         <table class="em-rtable">
           <thead><tr>
@@ -87,7 +71,30 @@
           <tbody id="t3Body"></tbody>
         </table>
       </div>
-      <div id="t3Calls" style="margin-top:12px"></div>
+
+      <div class="em-calls-head" style="margin-top:16px">
+        <div class="em-dcard-title" style="margin:0">全部报错调用（点击查看详情）</div>
+        <div class="em-calls-filter">
+          <input type="text" id="t3Req" class="em-input-req"
+                 placeholder="按 request_id / 上游请求 ID 筛选，支持片段">
+          <button class="ops-btn ops-btn-sm ops-btn-primary" id="t3ReqBtn">筛选</button>
+          <button class="ops-btn ops-btn-sm" id="t3ReqClear">清空</button>
+        </div>
+      </div>
+      <div class="em-tablewrap">
+        <table class="em-rtable">
+          <thead><tr>
+            <th>时间</th><th>用户</th><th>令牌</th><th>request_id</th><th>IP</th>
+            <th>渠道 / 模型</th><th>状态码</th><th>尝试</th><th>报错内容</th><th></th>
+          </tr></thead>
+          <tbody id="t3Calls"></tbody>
+        </table>
+      </div>
+      <div class="em-pager" id="t3Pager">
+        <button class="ops-btn ops-btn-sm" id="t3Prev">← 上一页</button>
+        <span class="em-flabel" id="t3PageInfo">第 1 页</span>
+        <button class="ops-btn ops-btn-sm" id="t3Next">下一页 →</button>
+      </div>
     </div>
 
     <div class="em-tabpanel" id="panel-t4">
@@ -95,7 +102,7 @@
         本事件涉及的业务站路由渠道及其报错事实。
       </div>
       <div class="em-notice" style="margin-bottom:12px">
-        一期仅展示<b>业务站侧路由渠道</b>：上游实际承接渠道需跨站追溯获得（见 Tab①），未落本地表；
+        一期仅展示<b>业务站侧路由渠道</b>：上游实际承接渠道需跨站追溯获得（见「本次调用链」），未落本地表；
         渠道在各分组中的优先级 / 权重需要「渠道配置快照」表，一期未采集，故不展示。
         本页只回显报错事实，不推断未报错渠道是否正常。
       </div>
@@ -138,9 +145,23 @@
   </div>
 </div>
 
+<!-- 日志详情抽屉：结构与「日志归集」一致，点任意报错调用即打开 -->
+<div class="ops-drawer-overlay" id="detailDrawer" style="display:none"
+     onclick="if(event.target===this)closeDetail()">
+  <div class="ops-drawer-panel">
+    <div class="ops-drawer-head">
+      <span class="ops-drawer-title">日志详情</span>
+      <button class="ops-btn ops-btn-sm" onclick="closeDetail()">关闭</button>
+    </div>
+    <div class="ops-drawer-body" id="detailBody"></div>
+  </div>
+</div>
+
 <div class="ops-toast" id="toast"></div>
 <script src="/static/shell-nav.js"></script>
 <script src="/static/shell-table.js"></script>
+<!-- log-drawer 先加载：detail.js 渲染表格时会调用它的 openDetail 与 logsById -->
+<script src="/f/errmon/ui/log-drawer.js"></script>
 <script src="/f/errmon/ui/detail.js"></script>
 </body>
 </html>

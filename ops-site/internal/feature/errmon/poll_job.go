@@ -2,6 +2,7 @@ package errmon
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"time"
@@ -148,6 +149,34 @@ func (j *PollJob) ingestWindow(ctx context.Context, stationID string, from, to i
 	return inserted, nil
 }
 
+// Backfill 手动回溯指定时间窗内的报错日志，用于联调与补数据。
+//
+// 与定时轮询完全隔离：不读也不推进游标，不受 maxCatchUpSec 单轮跨度限制，
+// 不触发告警推送。定时轮询的窗口推进逻辑保持原样，两者互不影响。
+// 复用 ingestWindow 保证入库与事件归集语义和定时轮询完全一致。
+//
+// 按天切片拉取：一次请求几天的日志会让上游单次扫描过大，切片后逐段推进，
+// 单段失败即返回已入库条数与错误，不影响此前已成功的段。
+func (j *PollJob) Backfill(ctx context.Context, stationID string, from, to int64) (int, error) {
+	if from >= to {
+		return 0, fmt.Errorf("时间窗非法: from=%d >= to=%d", from, to)
+	}
+	const sliceSec = 6 * 3600
+	total := 0
+	for start := from; start < to; start += sliceSec {
+		end := start + sliceSec
+		if end > to {
+			end = to
+		}
+		n, err := j.ingestWindow(ctx, stationID, start, end)
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
 // alertScanLimit 是单轮扫描的未处理事件上限。收敛门控让实际推送量远小于此，
 // 但事件积压时（长期无人处置）需要有界，避免一轮里做上千次查询与推送。
 const alertScanLimit = 200
@@ -192,7 +221,6 @@ func (j *PollJob) pushEvent(ctx context.Context, ev Event, seq int) error {
 	}
 	md := alert.ErrorEventMarkdown(alert.ErrorEventArgs{
 		StationName: stName,
-		Kind:        ev.MergeKind,
 		Token:       tokenLabel(ev.TokenName),
 		Model:       fallback(ev.ModelName),
 		Channel:     channelLabel(ev.ChannelID, ev.ChannelName),
@@ -289,5 +317,13 @@ func toErrorLog(stationID string, r upstream.LogRow, nowSec int64) ErrorLog {
 		StatusCode:        parseStatusFromOther(r.Other),
 		Content:           r.Content,
 		Other:             r.Other,
+		// 计费/性能字段原样透传，供详情弹窗复用日志归集的卡片渲染。
+		LogType:          r.Type,
+		Quota:            r.Quota,
+		PromptTokens:     r.PromptTokens,
+		CompletionTokens: r.CompletionTokens,
+		UseTime:          r.UseTime,
+		IsStream:         r.IsStream,
+		Group:            r.Group,
 	}
 }

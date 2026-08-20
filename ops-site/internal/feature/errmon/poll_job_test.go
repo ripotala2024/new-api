@@ -201,3 +201,58 @@ func TestToErrorLog(t *testing.T) {
 	assert.Equal(t, "upstream unavailable", got.Content)
 	assert.Equal(t, row.Other, got.Other, "原始 other 完整保留供后续排查")
 }
+
+// TestBackfillIgnoresCursorAndCatchUpLimit 是手动回溯与定时轮询的隔离契约。
+//
+// 定时轮询把窗口夹在 maxCatchUpSec（1 小时）内、且左边界取游标；回溯必须无视两者，
+// 否则「回溯最近 3 天」实际只会拉最近 1 小时——联调时表现为怎么拉都是 0 条。
+func TestBackfillIgnoresCursorAndCatchUpLimit(t *testing.T) {
+	const now = 3 * 86400
+	up := &fakeUpstream{}
+	j, s := newPollFixture(t, up, []station.Station{
+		{ID: "biz1", Name: "业务站1", IsMain: false},
+	}, now)
+	ctx := context.Background()
+
+	// 先塞一条「近期」日志把游标推到 now-100，定时轮询此后只会看最近 100 秒。
+	mustIngest(t, s, logOf(func(l *ErrorLog) {
+		l.StationID, l.SrcLogID, l.CreatedAt = "biz1", 1, now-100
+	}))
+
+	from, to := int64(now-3*86400), int64(now)
+	_, err := j.Backfill(ctx, "biz1", from, to)
+	require.NoError(t, err)
+	require.NotEmpty(t, up.calls, "回溯必须真的请求上游")
+
+	// 覆盖整个 3 天窗口，而非被游标或 maxCatchUpSec 夹到最近一小段。
+	var minStart, maxEnd int64 = 1 << 62, 0
+	for _, c := range up.calls {
+		if c.filter.StartSec < minStart {
+			minStart = c.filter.StartSec
+		}
+		if c.filter.EndSec > maxEnd {
+			maxEnd = c.filter.EndSec
+		}
+	}
+	assert.EqualValues(t, from, minStart, "左边界须是入参，不受游标影响")
+	assert.EqualValues(t, to, maxEnd, "右边界须是入参")
+	assert.Greater(t, maxEnd-minStart, int64(maxCatchUpSec),
+		"回溯跨度须超过定时轮询的单轮上限")
+
+	// 回溯后游标不该被回溯行为本身改动（仍是那条近期日志）。
+	cur, err := s.LatestLogTime(ctx, "biz1")
+	require.NoError(t, err)
+	assert.EqualValues(t, now-100, cur, "回溯不得回退定时轮询的游标")
+}
+
+// TestBackfillRejectsBadWindow 验证非法时间窗直接报错，不去打上游。
+func TestBackfillRejectsBadWindow(t *testing.T) {
+	up := &fakeUpstream{}
+	j, _ := newPollFixture(t, up, []station.Station{
+		{ID: "biz1", Name: "业务站1", IsMain: false},
+	}, 1000)
+
+	_, err := j.Backfill(context.Background(), "biz1", 1000, 1000)
+	require.Error(t, err)
+	assert.Empty(t, up.calls, "窗口非法时不该请求上游")
+}

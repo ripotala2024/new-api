@@ -82,17 +82,30 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		}}
 	}
 	h := NewHandler(store, deps.Stations)
+	// 手动回溯仅在拉取任务可用（有上游 + 站点注册表）时接线，否则接口返回 503。
+	if job != nil {
+		h = h.WithBackfill(job.Backfill)
+	}
+	if deps.Upstream != nil {
+		h = h.WithUpstream(deps.Upstream)
+	}
 
 	r.Handle(http.MethodGet, "/api/stations", h.Stations)
+	// 计费展示配置：详情抽屉把额度换算成人民币用。
+	r.Handle(http.MethodGet, "/api/currency", h.Currency)
 	r.Handle(http.MethodGet, "/api/overview", h.Overview)
 	r.Handle(http.MethodGet, "/api/events", h.ListEvents)
 	r.Handle(http.MethodGet, "/api/events/{id}", h.GetEvent)
 	r.Handle(http.MethodGet, "/api/events/{id}/logs", h.ListEventLogs)
+	// 单条日志明细：详情弹窗按需加载，避免为找一条而翻页拉全量。
+	r.Handle(http.MethodGet, "/api/events/{id}/logs/{logID}", h.GetEventLog)
 	r.Handle(http.MethodGet, "/api/events/{id}/users", h.ListEventUsers)
 	r.Handle(http.MethodGet, "/api/events/{id}/calls", h.ListEventCalls)
 	r.Handle(http.MethodGet, "/api/events/{id}/channels", h.ListEventChannels)
 	r.Handle(http.MethodPost, "/api/events/{id}/handle", h.HandleEvent)
 	r.Handle(http.MethodPost, "/api/events/{id}/reopen", h.ReopenEvent)
+	// 手动回溯：联调与补数据用，不影响定时轮询的游标推进。
+	r.Handle(http.MethodPost, "/api/backfill", h.Backfill)
 	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)

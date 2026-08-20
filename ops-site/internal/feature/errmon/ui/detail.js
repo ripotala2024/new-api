@@ -13,7 +13,6 @@ let durTimer = null;
 
 const STATUS_TEXT = { unhandled: '未处理', handled: '已处理', ignored: '不需要处理' };
 const STATUS_TAG = { unhandled: 'em-tag-red', handled: 'em-tag-green', ignored: 'em-tag-gray' };
-const KIND_TEXT = { public: '公共故障（5xx）', user: '用户侧' };
 
 function fmtTime(sec) {
   if (!sec) return '-';
@@ -61,18 +60,16 @@ async function loadAll() {
   renderStats();
   renderTimeline();
 
-  // 四个视角并行拉取；任一失败只让对应面板显示错误，不影响其他视角。
+  // 三个视角并行拉取；任一失败只让对应面板显示错误，不影响其他视角。
   loadTab1();
-  loadTab2();
   loadTab3();
   loadTab4();
 }
 
 function renderHead() {
-  const kind = ev.merge_kind || 'user';
-  $('#headCard').className = `ops-card em-head-card ${kind === 'user' ? 'user' : ''}`;
+  $('#headCard').className = 'ops-card em-head-card';
   $('#hTitle').innerHTML =
-    `${esc(ev.status_code || '—')} ${esc(KIND_TEXT[kind] || kind)}` +
+    `${esc(ev.status_code || '—')} 报错事件` +
     `<span class="em-cid"> （${esc(ev.channel_name || '未记录渠道')}` +
     `${ev.channel_id ? ` #${esc(ev.channel_id)}` : ''}）</span>`;
   $('#hStatusTag').innerHTML =
@@ -90,6 +87,7 @@ function renderHead() {
     `<span>请求模型 <b>${esc(ev.model_name || '-')}</b></span>` +
     `<span>首次报错 <b>${esc(fmtTime(ev.first_seen))}</b></span>` +
     `<span>持续时长 <b id="hDur">${fmtDur(durBase)}</b></span>` +
+    `<span>首个请求ID <b class="em-mono" style="font-size:11px">${esc(ev.first_request_id || '-')}</b></span>` +
     `<span>合并键 <b class="em-mono" style="font-size:11px">${esc(ev.merge_key)}</b></span>`;
 
   if (ev.status !== 'unhandled' && ev.resolution) {
@@ -139,6 +137,9 @@ async function loadTab1() {
       $('#t1Trace').innerHTML = '<div class="em-empty">暂无日志</div>';
       return;
     }
+    // 顺带预填详情抽屉的缓存：这批日志里的首条正是「本次调用链」展示的那次调用，
+    // 用户点它时可免一次请求。其余调用由 openLogDetail 按需拉。
+    logs.forEach((lg) => { window.logsById[lg.src_log_id] = lg; });
     // 首条日志即创建本事件的那次调用。
     const first = logs[0];
     renderHops(first);
@@ -246,131 +247,147 @@ function traceErrBox(errors) {
   return `<div class="em-notice" style="margin-top:10px">部分主站不可达：${esc(txt)}</div>`;
 }
 
-// ---- Tab② 当前用户合并 ----
-
-async function loadTab2() {
-  try {
-    const j = await api('/calls?scope=same');
-    triggerUser = j.trigger_user || '';
-    $('#t2User').textContent = triggerUser || '（未记录）';
-    const calls = j.items || [];
-
-    const attempts = calls.reduce((s, c) => s + c.attempts, 0);
-    const ips = new Set(calls.filter((c) => c.ip).map((c) => c.ip));
-    const tokens = new Set(calls.filter((c) => c.token_name).map((c) => c.token_name));
-    $('#t2Stats').innerHTML =
-      sitem(calls.length, '独立调用数') +
-      sitem(attempts, '报错条数', 'danger') +
-      sitem(tokens.size, '涉及令牌数') +
-      sitem(ips.size, '涉及 IP 数');
-
-    if (!calls.length) {
-      $('#t2Body').innerHTML = `<tr><td colspan="8"><div class="em-empty">暂无调用</div></td></tr>`;
-      return;
-    }
-    $('#t2Body').innerHTML = calls.map((c, i) => callRow(c, i, 't2')).join('');
-    selectCall('t2', 0, calls[0]);
-    window.__t2calls = calls;
-  } catch (e) {
-    $('#t2Body').innerHTML = `<tr><td colspan="8"><div class="em-empty">加载失败：${esc(e.message)}</div></td></tr>`;
-  }
+// tokenTags 把逗号分隔的令牌名渲染成一组 tag。
+// 一个用户常持多个令牌，逗号长串看不出边界也数不清个数，逐个成块更易区分。
+function tokenTags(names) {
+  const list = String(names || '').split(',').map((t) => t.trim()).filter(Boolean);
+  if (!list.length) return '<span class="em-faint">-</span>';
+  return `<div class="em-toks">` +
+    list.map((t) => `<span class="em-tok" title="${esc(t)}">${esc(t)}</span>`).join('') +
+    `</div>`;
 }
 
-function callRow(c, i, tab) {
-  return `<tr class="em-clickable" id="${tab}-row-${i}" onclick="pickCall('${tab}',${i})">
-    <td style="white-space:nowrap">${esc(fmtShort(c.first_seen))}</td>
-    <td class="em-mono" style="font-size:11px">${esc(c.request_id || '（缺失）')}</td>
-    <td class="em-mono">${esc(c.ip || '-')}</td>
-    <td>${esc(c.channel_name || '-')}<br><span class="em-faint">${esc(c.model_name || '-')}</span></td>
-    <td><span class="em-bad">${esc(c.status_code || '—')}</span></td>
-    <td>${esc(c.attempts)} 次</td>
-    <td><span class="em-clip" title="${esc(c.content)}">${esc(c.content || '-')}</span></td>
-    <td><span class="em-faint" style="font-size:11px">查看链路 →</span></td>
-  </tr>`;
-}
+// ---- Tab② 影响范围 ----
+// 展示事件影响到的全部用户与全部报错调用。合并键不含用户维度，一个事件即一处
+// 故障的完整受影响面，故不再按触发用户切成「当前用户 / 其他用户」两张表。
 
-// pickCall 点选某次调用 → 在该 Tab 下方渲染其跨站链路。
-function pickCall(tab, i) {
-  const calls = tab === 't2' ? window.__t2calls : window.__t3calls;
-  if (!calls || !calls[i]) return;
-  selectCall(tab, i, calls[i]);
-}
-
-function selectCall(tab, i, call) {
-  document.querySelectorAll(`#panel-${tab} .em-rtable tr.active`)
-    .forEach((el) => el.classList.remove('active'));
-  const tr = $(`#${tab}-row-${i}`);
-  if (tr) tr.classList.add('active');
-  loadTrace(tab === 't2' ? '#t2Trace' : '#t3Calls', {
-    station_id: call.station_id,
-    request_id: call.request_id,
-    upstream_request_id: call.upstream_request_id,
-    src_log_id: call.src_log_id,
-  });
-}
-
-// ---- Tab③ 同类问题范围 ----
+// 报错调用表的分页状态。调用数可达数百上千（实测 684 条），
+// 全量拉会渲染同样多的 DOM 行拖慢首屏，故按页取。
+let callsPage = 1;
+const callsPageSize = 20;
+// 当前生效的 request_id 筛选词。与输入框的即时值分开：只有点「筛选」或回车才
+// 落到这里并参与请求，避免边打字边发请求，也保证翻页时沿用同一筛选条件。
+let callsReq = '';
 
 async function loadTab3() {
   try {
-    const [usersRes, callsRes] = await Promise.all([api('/users'), api('/calls?scope=other')]);
+    const [usersRes, callsRes] = await Promise.all([api('/users'), fetchCalls(1)]);
     const users = usersRes.items || [];
-    const others = users.filter((u) => u.username !== triggerUser);
-    const calls = callsRes.items || [];
-    window.__t3calls = calls;
 
-    const tokens = new Set();
-    others.forEach((u) => (u.token_names || '').split(',').filter(Boolean).forEach((t) => tokens.add(t)));
-    const ips = new Set(calls.filter((c) => c.ip).map((c) => c.ip));
+    // 统计一律取事件级聚合（全局 ev 来自 /events/{id}，是全量 COUNT DISTINCT），
+    // 不能用当前页的 calls 算——分页后那只是一页的局部值。
+    const st = ev || {};
     $('#t3Stats').innerHTML =
-      sitem(others.length, '其他受影响用户数') +
-      sitem(tokens.size, '涉及令牌数') +
-      sitem(ips.size, '涉及 IP 数');
+      sitem(users.length, '受影响用户数') +
+      sitem(st.call_count, '报错调用数') +
+      sitem(st.token_count, '涉及令牌数') +
+      sitem(st.ip_count, '涉及 IP 数');
 
-    if (ev.merge_kind === 'user') {
-      $('#t3Sub').innerHTML =
-        '本事件属<b>用户侧档</b>，合并键含用户与令牌，因此不会包含其他用户 —— ' +
-        '这类问题（令牌失效、余额不足、被风控）天然只影响一个人。' +
-        '若要判断是否为渠道级公共问题，看 <b>公共故障档</b>的事件。';
-    }
-    if (!others.length) {
-      $('#t3Body').innerHTML =
-        `<tr><td colspan="6"><div class="em-empty">无其他用户命中同一合并键</div></td></tr>`;
-      $('#t3Calls').innerHTML = '';
-      return;
-    }
-    $('#t3Body').innerHTML = others.map((u) => `<tr>
-      <td>${esc(u.username || '-')}</td>
-      <td>${esc(u.token_names || '-')}</td>
-      <td>${esc(u.call_count)}</td>
-      <td><span class="em-bad">${esc(u.log_count)}</span></td>
-      <td style="white-space:nowrap">${esc(fmtShort(u.first_seen))}</td>
-      <td style="white-space:nowrap">${esc(fmtShort(u.last_seen))}</td>
-    </tr>`).join('');
+    $('#t3Body').innerHTML = users.length
+      ? users.map((u) => `<tr>
+          <td title="${esc(u.username || '')}">${esc(u.username || '-')}</td>
+          <td class="em-td-tokens">${tokenTags(u.token_names)}</td>
+          <td>${esc(u.call_count)}</td>
+          <td><span class="em-bad">${esc(u.log_count)}</span></td>
+          <td>${esc(fmtShort(u.first_seen))}</td>
+          <td>${esc(fmtShort(u.last_seen))}</td>
+        </tr>`).join('')
+      : `<tr><td colspan="6"><div class="em-empty">暂无用户记录</div></td></tr>`;
 
-    if (calls.length) {
-      $('#t3Calls').innerHTML = `<div class="em-dcard-title">其他用户的独立调用（点击查看链路）</div>
-        <div class="em-tablewrap"><table class="em-rtable">
-          <thead><tr><th>时间</th><th>用户</th><th>request_id</th><th>IP</th>
-            <th>状态码</th><th>尝试</th><th>报错内容</th></tr></thead>
-          <tbody>${calls.map((c, i) => `<tr class="em-clickable" id="t3-row-${i}"
-            onclick="pickCall('t3',${i})">
-            <td style="white-space:nowrap">${esc(fmtShort(c.first_seen))}</td>
-            <td>${esc(c.username || '-')}</td>
-            <td class="em-mono" style="font-size:11px">${esc(c.request_id || '（缺失）')}</td>
-            <td class="em-mono">${esc(c.ip || '-')}</td>
-            <td><span class="em-bad">${esc(c.status_code || '—')}</span></td>
-            <td>${esc(c.attempts)} 次</td>
-            <td><span class="em-clip" title="${esc(c.content)}">${esc(c.content || '-')}</span></td>
-          </tr>`).join('')}</tbody>
-        </table></div><div id="t3Trace" style="margin-top:12px"></div>`;
-    }
+    renderCallRows(callsRes.items || []);
   } catch (e) {
-    $('#t3Body').innerHTML = `<tr><td colspan="6"><div class="em-empty">加载失败：${esc(e.message)}</div></td></tr>`;
+    $('#t3Body').innerHTML =
+      `<tr><td colspan="6"><div class="em-empty">加载失败：${esc(e.message)}</div></td></tr>`;
   }
 }
 
-// ---- Tab④ 渠道情况 ----
+// fetchCalls 取第 page 页调用并刷新分页条。返回响应供调用方渲染表格。
+// 失败时把错误显示在表格里，分页条按单页处理（隐藏），不留下可点的坏按钮。
+async function fetchCalls(page) {
+  callsPage = page;
+  // 筛选走后端而非前端过滤当前页：表是分页的，只筛这 20 行会漏掉其余页里的命中。
+  const q = '/calls?p=' + page + '&page_size=' + callsPageSize +
+    (callsReq ? '&request_id=' + encodeURIComponent(callsReq) : '');
+  const res = await api(q);
+  renderCallsPager(res.total || 0);
+  return res;
+}
+
+// renderCallsPager 按总数刷新分页条：算总页数、禁用到头的按钮、单页时整条隐藏。
+function renderCallsPager(total) {
+  const pages = Math.max(1, Math.ceil(total / callsPageSize));
+  const pager = $('#t3Pager');
+  if (!pager) return;
+  pager.classList.toggle('is-hidden', pages <= 1);
+  $('#t3PageInfo').textContent = `第 ${callsPage} / ${pages} 页 · 共 ${total} 次调用`;
+  // 到头的按钮置灰，避免点出空页。
+  $('#t3Prev').disabled = callsPage <= 1;
+  $('#t3Next').disabled = callsPage >= pages;
+}
+
+// gotoCallsPage 翻页：只重拉调用表，用户表与统计不变，无需重复请求。
+async function gotoCallsPage(page) {
+  if (page < 1) return;
+  try {
+    const res = await fetchCalls(page);
+    renderCallRows(res.items || []);
+  } catch (e) {
+    $('#t3Calls').innerHTML =
+      `<tr><td colspan="10"><div class="em-empty">加载失败：${esc(e.message)}</div></td></tr>`;
+  }
+}
+
+// renderCallRows 渲染当前页的报错调用。每行带上游日志 ID，点击时由 openLogDetail
+// 按需拉该条明细再开抽屉——事件下调用可达数百条，不预加载全量。
+function renderCallRows(calls) {
+  const mount = $('#t3Calls');
+  if (!calls.length) {
+    // 区分「筛选没命中」与「本来就没数据」：都显示「暂无报错调用」的话，
+    // 筛错关键词的人会以为这个事件真的没有调用记录。
+    const empty = callsReq
+      ? `没有匹配「${esc(callsReq)}」的调用，试试更短的片段`
+      : '暂无报错调用';
+    mount.innerHTML = `<tr><td colspan="10"><div class="em-empty">${empty}</div></td></tr>`;
+    return;
+  }
+  mount.innerHTML = calls.map((c) => `<tr class="em-clickable" onclick="openLogDetail(${Number(c.src_log_id)})">
+    <td>${esc(fmtShort(c.first_seen))}</td>
+    <td title="${esc(c.username || '')}">${esc(c.username || '-')}</td>
+    <td>${c.token_name ? `<span class="em-tok" title="${esc(c.token_name)}">${esc(c.token_name)}</span>` : '<span class="em-faint">-</span>'}</td>
+    <td class="em-mono" style="font-size:11px" title="${esc(c.request_id || '')}">${esc(c.request_id || '（缺失）')}</td>
+    <td class="em-mono">${esc(c.ip || '-')}</td>
+    <td title="${esc((c.channel_name || '-') + ' / ' + (c.model_name || '-'))}">${esc(c.channel_name || '-')}
+      <span class="em-faint"> / ${esc(c.model_name || '-')}</span></td>
+    <td><span class="em-bad">${esc(c.status_code || '—')}</span></td>
+    <td>${esc(c.attempts)} 次</td>
+    <td class="em-td-wide" title="${esc(c.content)}">${esc(c.content || '-')}</td>
+    <td><span class="em-faint" style="font-size:11px">查看详情 →</span></td>
+  </tr>`).join('');
+}
+
+// openLogDetail 打开某次调用的日志详情抽屉。
+//
+// 按需拉单条而非预加载全量：事件下的调用可达数百上千条，而 /logs 单页上限 100，
+// 预加载既拉不全（分页截断）又与 calls 的排序相反，靠本地查找必然大面积落空。
+async function openLogDetail(srcLogID) {
+  if (!srcLogID) {
+    OpsUI.toast('该调用缺少上游日志 ID，无法查看详情', { type: 'warn' });
+    return;
+  }
+  if (window.logsById[srcLogID]) {
+    await openDetail(srcLogID);
+    return;
+  }
+  try {
+    const lg = await api('/logs/' + encodeURIComponent(srcLogID));
+    window.logsById[srcLogID] = lg;
+    await openDetail(srcLogID);
+  } catch (e) {
+    OpsUI.toast('日志明细加载失败：' + e.message, { type: 'err' });
+  }
+}
+
+// ---- Tab③ 渠道情况 ----
 
 async function loadTab4() {
   try {
@@ -381,15 +398,15 @@ async function loadTab4() {
       return;
     }
     $('#t4Body').innerHTML = items.map((c) => `<tr>
-      <td>${esc(c.channel_name || '未记录')}
+      <td title="${esc(c.channel_name || '未记录')}">${esc(c.channel_name || '未记录')}
         ${c.channel_id ? `<span class="em-faint em-mono"> #${esc(c.channel_id)}</span>` : ''}</td>
-      <td>${esc(c.model_name || '-')}</td>
+      <td title="${esc(c.model_name || '')}">${esc(c.model_name || '-')}</td>
       <td><span class="em-bad">${esc(c.status_code || '—')}</span></td>
       <td><span class="em-bad">${esc(c.log_count)}</span></td>
       <td>${esc(c.call_count)}</td>
       <td>${esc(c.user_count)}</td>
-      <td style="white-space:nowrap">${esc(fmtShort(c.first_seen))}</td>
-      <td style="white-space:nowrap">${esc(fmtShort(c.last_seen))}</td>
+      <td>${esc(fmtShort(c.first_seen))}</td>
+      <td>${esc(fmtShort(c.last_seen))}</td>
     </tr>`).join('');
   } catch (e) {
     $('#t4Body').innerHTML = `<tr><td colspan="8"><div class="em-empty">加载失败：${esc(e.message)}</div></td></tr>`;
@@ -499,5 +516,21 @@ $('#btnHandle').onclick = openHandle;
 $('#btnReopen').onclick = reopen;
 $('#btn-h-cancel').onclick = closeHandle;
 $('#btn-h-ok').onclick = submitHandle;
+// 报错调用表翻页：只重拉该表，不动用户表与统计。
+$('#t3Prev').onclick = () => gotoCallsPage(callsPage - 1);
+$('#t3Next').onclick = () => gotoCallsPage(callsPage + 1);
+
+// applyCallsFilter 提交筛选：必须回到第 1 页——筛选后结果变少，
+// 若仍停在原页码（比如第 5 页）很可能超出范围，只会看到空表。
+function applyCallsFilter(kw) {
+  callsReq = kw.trim();
+  gotoCallsPage(1);
+}
+$('#t3ReqBtn').onclick = () => applyCallsFilter($('#t3Req').value);
+$('#t3ReqClear').onclick = () => { $('#t3Req').value = ''; applyCallsFilter(''); };
+// 回车即筛选：输入框里敲完直接回车比移到按钮上点更顺手。
+$('#t3Req').onkeydown = (e) => {
+  if (e.key === 'Enter') applyCallsFilter($('#t3Req').value);
+};
 
 loadAll();
