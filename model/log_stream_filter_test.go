@@ -22,20 +22,26 @@ func buildStreamStatusOther(t *testing.T, status, endReason string) string {
 // seedStreamFilterLogs 写入三条日志：
 //   - 流异常的消费日志（应被流异常过滤命中）
 //   - 正常流的消费日志（不应命中）
-//   - 非消费类型但 Other 恰好含相同标记（用于验证 type=2 约束由调用方保证，
-//     applyStreamStatusFilter 本身只负责 Other LIKE，不越权限制 type）
+//   - 无 stream_status 的消费日志（物化列为 NULL，不应命中）
+//
+// 物化列 stream_error 与生产写入路径一致地由 StreamErrorFromOther 从 Other 推导：
+// 流异常过滤只认物化列（见 streamErrorCond），此处不填会让所有用例零命中。
 func seedStreamFilterLogs(t *testing.T) {
 	t.Helper()
-	logs := []*Log{
-		{UserId: 1, Type: LogTypeConsume, ModelName: "gpt-4o", Content: "err-stream",
-			Other: buildStreamStatusOther(t, "error", "client_gone")},
-		{UserId: 1, Type: LogTypeConsume, ModelName: "gpt-4o", Content: "ok-stream",
-			Other: buildStreamStatusOther(t, "ok", "done")},
-		{UserId: 1, Type: LogTypeConsume, ModelName: "gpt-4o", Content: "no-stream",
-			Other: ""},
+	others := []struct {
+		content string
+		other   string
+	}{
+		{"err-stream", buildStreamStatusOther(t, "error", "client_gone")},
+		{"ok-stream", buildStreamStatusOther(t, "ok", "done")},
+		{"no-stream", ""},
 	}
-	for _, l := range logs {
-		require.NoError(t, createLog(l))
+	for _, o := range others {
+		require.NoError(t, createLog(&Log{
+			UserId: 1, Type: LogTypeConsume, ModelName: "gpt-4o", IsStream: true,
+			Content: o.content, Other: o.other,
+			StreamError: StreamErrorFromOther(o.other),
+		}))
 	}
 }
 
@@ -75,10 +81,13 @@ func TestGetUserLogs_StreamStatusErrorFilter(t *testing.T) {
 
 func TestGetAllLogs_StreamStatusFilterDoesNotMatchOkOrEmpty(t *testing.T) {
 	setupLogTestDB(t)
-	// 仅写入正常流 + 无 Other，确认流异常过滤零命中，避免误伤。
-	require.NoError(t, createLog(&Log{UserId: 2, Type: LogTypeConsume, ModelName: "m",
-		Other: buildStreamStatusOther(t, "ok", "done")}))
-	require.NoError(t, createLog(&Log{UserId: 2, Type: LogTypeConsume, ModelName: "m", Other: ""}))
+	// 仅写入正常流（stream_error=false）+ 无 stream_status（NULL），
+	// 确认流异常过滤零命中：NULL 不应被当作异常，避免误伤未回填行。
+	okOther := buildStreamStatusOther(t, "ok", "done")
+	require.NoError(t, createLog(&Log{UserId: 2, Type: LogTypeConsume, ModelName: "m", IsStream: true,
+		Other: okOther, StreamError: StreamErrorFromOther(okOther)}))
+	require.NoError(t, createLog(&Log{UserId: 2, Type: LogTypeConsume, ModelName: "m", IsStream: true,
+		Other: "", StreamError: StreamErrorFromOther("")}))
 
 	_, total, err := GetAllLogs(LogTypeConsume, 0, 0, "", "", "", 0, 100, 0, "", "", "", "error", "")
 	require.NoError(t, err)

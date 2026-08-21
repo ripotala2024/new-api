@@ -430,8 +430,11 @@ func migrateClickHouseLogDB() error {
 		return err
 	}
 	// 升级路径：建表语句只对新库生效，已存在的 logs 表需显式补列，
-	// 否则 GORM 全字段插入会因 unknown column frt_ms 失败。
+	// 否则 GORM 全字段插入会因 unknown column frt_ms / stream_error 失败。
 	if err := LOG_DB.Exec("ALTER TABLE logs ADD COLUMN IF NOT EXISTS frt_ms Nullable(Float64)").Error; err != nil {
+		return err
+	}
+	if err := LOG_DB.Exec("ALTER TABLE logs ADD COLUMN IF NOT EXISTS stream_error Nullable(Bool)").Error; err != nil {
 		return err
 	}
 	return syncClickHouseLogTTL(ttlDays)
@@ -483,7 +486,8 @@ CREATE TABLE IF NOT EXISTS logs (
 	request_id String DEFAULT '',
 	upstream_request_id String DEFAULT '',
 	other String DEFAULT '',
-	frt_ms Nullable(Float64)
+	frt_ms Nullable(Float64),
+	stream_error Nullable(Bool)
 )
 ENGINE = MergeTree()
 PARTITION BY toYYYYMM(toDateTime(created_at))
