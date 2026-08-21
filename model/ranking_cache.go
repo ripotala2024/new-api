@@ -10,44 +10,77 @@ import (
 const rankingCacheTTL = 5 * time.Minute
 
 // buildRankingCacheKey 构建缓存键
-func buildRankingCacheKey(scope, period, startDate, endDate string, userId, limit int) string {
-	return fmt.Sprintf("ranking:%s:%s:%s:%s:%d:%d", scope, period, startDate, endDate, userId, limit)
+func buildRankingCacheKey(scope, period, startDate, endDate string, userId, limit, offset int, includeModels bool) string {
+	return fmt.Sprintf("ranking:%s:%s:%s:%s:%d:%d:%d:%t", scope, period, startDate, endDate, userId, limit, offset, includeModels)
 }
 
 // GetRankingWithCache 带缓存的排行榜查询
-func GetRankingWithCache(scope, period, startDate, endDate string, startTime, endTime int64, userId, limit int) ([]*RankingItem, error) {
-	cacheKey := buildRankingCacheKey(scope, period, startDate, endDate, userId, limit)
+// withCount 为 true 时返回分组总数（分页模式使用）
+func GetRankingWithCache(scope, period, startDate, endDate string, startTime, endTime int64, userId, limit, offset int, includeModels, withCount bool) ([]*RankingItem, int, error) {
+	cacheKey := buildRankingCacheKey(scope, period, startDate, endDate, userId, limit, offset, includeModels)
 
 	// 1. 尝试读缓存
 	if common.RedisEnabled {
 		cached, err := common.RedisGet(cacheKey)
 		if err == nil && cached != "" {
-			var items []*RankingItem
-			if err := common.Unmarshal([]byte(cached), &items); err == nil {
-				return items, nil
+			type CacheData struct {
+				Items []*RankingItem `json:"items"`
+				Total int            `json:"total"`
+			}
+			var data CacheData
+			if err := common.Unmarshal([]byte(cached), &data); err == nil {
+				return data.Items, data.Total, nil
 			}
 		}
 	}
 
 	// 2. 查数据库
 	var items []*RankingItem
+	var total int
 	var err error
 	if scope == "channel" {
-		items, err = GetRankingWithChannelNames(startTime, endTime, limit)
+		items, total, err = GetRankingWithChannelNames(startTime, endTime, limit, offset, withCount)
 	} else {
-		items, err = GetRanking(scope, startTime, endTime, userId, limit)
+		items, total, err = GetRanking(scope, startTime, endTime, userId, limit, offset, withCount)
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
-	// 3. 写缓存
+	// 3. 如果是 token scope 且需要模型明细，查询并填充
+	if scope == "token" && includeModels && len(items) > 0 {
+		tokenIds := make([]int, 0, len(items))
+		for _, item := range items {
+			tokenIds = append(tokenIds, item.ID)
+		}
+
+		modelDetailsMap, err := GetTokenModelDetails(tokenIds, startTime, endTime, userId)
+		if err != nil {
+			// 模型明细查询失败不影响主数据返回，只记录错误
+			common.SysError(fmt.Sprintf("failed to get token model details: %v", err))
+		} else {
+			// 按 (token_id, group) 取：同一 token 跨分组会拆成多行，
+			// 只按 token_id 匹配会让每行都拿到该 token 的全量明细。
+			for _, item := range items {
+				if details, ok := modelDetailsMap[TokenGroupKey{TokenID: item.ID, Group: item.Group}]; ok {
+					item.ModelDetails = details
+				}
+			}
+		}
+	}
+
+	// 4. 写缓存
 	if common.RedisEnabled {
-		data, marshalErr := common.Marshal(items)
+		type CacheData struct {
+			Items []*RankingItem `json:"items"`
+			Total int            `json:"total"`
+		}
+		cacheData := CacheData{Items: items, Total: total}
+		data, marshalErr := common.Marshal(cacheData)
 		if marshalErr == nil {
 			_ = common.RedisSet(cacheKey, string(data), rankingCacheTTL)
 		}
 	}
 
-	return items, nil
+	return items, total, nil
 }

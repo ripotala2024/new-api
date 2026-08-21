@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -85,6 +86,93 @@ func parseLimit(c *gin.Context) int {
 	return limit
 }
 
+// parsePage 解析页码参数（从 1 开始，0 表示不分页）
+func parsePage(c *gin.Context) int {
+	page, _ := strconv.Atoi(c.Query("page"))
+	if page < 0 {
+		page = 0
+	}
+	return page
+}
+
+// parsePageSize 解析每页大小参数（默认 50，最大 100）
+func parsePageSize(c *gin.Context) int {
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "50"))
+	if pageSize <= 0 {
+		pageSize = 50
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	return pageSize
+}
+
+// parsePagedTimeRange 解析并强校验分页模式下的时间范围。
+//
+// 分页会翻多页、且每页可能再叠加一次模型明细查询，因此必须把扫描量钉死在
+// 单日内：既避免 period 缺省/非法值静默退化成全量扫描，也保证 total 与
+// 各页顺序在整个翻页过程中对应同一个固定区间。
+//
+// 约束：start_date/end_date 必填，格式 YYYY-MM-DD 或 YYYY-MM-DD HH:mm:ss；
+// 起始必须是 00:00:00，跨度不得超过一天。结束允许 23:59:59 或次日 00:00:00
+// 两种写法，但统一归一到当日 23:59:59 —— 否则闭区间下相邻两天会把零点整
+// 那一秒的日志各计一次，客户按天翻页汇总时出现重复计数。
+func parsePagedTimeRange(c *gin.Context) (int64, int64, error) {
+	startDate := strings.TrimSpace(c.Query("start_date"))
+	endDate := strings.TrimSpace(c.Query("end_date"))
+	if startDate == "" || endDate == "" {
+		return 0, 0, fmt.Errorf("start_date and end_date are required when page is specified")
+	}
+
+	loc := time.Now().Location()
+	// dateOnly 用于区分两种 end_date 语义：纯日期 YYYY-MM-DD 表示"该日全天"，
+	// 而显式 00:00:00 才被视为边界时刻。否则 start=08-19&end=08-20 这种
+	// 跨两天的请求会被误当成 08-19 单日放行。
+	parse := func(field, v string) (t time.Time, dateOnly bool, err error) {
+		if t, err = time.ParseInLocation("2006-01-02 15:04:05", v, loc); err == nil {
+			return t, false, nil
+		}
+		if t, err = time.ParseInLocation("2006-01-02", v, loc); err == nil {
+			return t, true, nil
+		}
+		return time.Time{}, false, fmt.Errorf("invalid %s: expected YYYY-MM-DD or YYYY-MM-DD HH:mm:ss", field)
+	}
+
+	start, _, err := parse("start_date", startDate)
+	if err != nil {
+		return 0, 0, err
+	}
+	end, endDateOnly, err := parse("end_date", endDate)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	dayStart := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, loc)
+	if !start.Equal(dayStart) {
+		return 0, 0, fmt.Errorf("start_date must be at 00:00:00")
+	}
+
+	nextDayStart := dayStart.AddDate(0, 0, 1)
+	dayEnd := nextDayStart.Add(-time.Second) // 当日 23:59:59
+	if endDateOnly {
+		// 纯日期表示该日全天，展开到 23:59:59
+		end = time.Date(end.Year(), end.Month(), end.Day(), 23, 59, 59, 0, loc)
+	} else if end.Equal(nextDayStart) {
+		// 显式次日 00:00:00 归一到 23:59:59，避免相邻两天重复计入零点整那一秒
+		end = dayEnd
+	}
+
+	if !end.After(start) {
+		return 0, 0, fmt.Errorf("end_date must be after start_date")
+	}
+	if end.After(dayEnd) {
+		return 0, 0, fmt.Errorf("time range must not exceed one day: use %s 00:00:00 to %s 23:59:59",
+			dayStart.Format("2006-01-02"), dayStart.Format("2006-01-02"))
+	}
+
+	return start.Unix(), end.Unix(), nil
+}
+
 // validAdminScopes 管理员可用的 scope
 var validAdminScopes = map[string]bool{
 	"user": true, "token": true, "group": true, "model": true, "channel": true,
@@ -113,25 +201,57 @@ func GetRanking(c *gin.Context) {
 	period := c.DefaultQuery("period", "today")
 	startDate := c.Query("start_date")
 	endDate := c.Query("end_date")
-	limit := parseLimit(c)
+	includeModels := c.Query("include_models") == "true"
 
-	startTime, endTime := parsePeriodToTimeRange(period, startDate, endDate)
-
-	// "全部"时检查行数，超阈值自动回退到近180天
-	if period == "all" {
-		startTime, endTime = checkAndFallbackTimeRange(startTime, endTime)
+	// 分页参数
+	page := parsePage(c)
+	var limit, offset int
+	var startTime, endTime int64
+	if page > 0 {
+		// 分页模式：时间范围必填且限定单日，避免翻页放大扫描量
+		var err error
+		startTime, endTime, err = parsePagedTimeRange(c)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+			return
+		}
+		pageSize := parsePageSize(c)
+		limit = pageSize
+		offset = (page - 1) * pageSize
+	} else {
+		// 传统模式
+		limit = parseLimit(c)
+		offset = 0
+		startTime, endTime = parsePeriodToTimeRange(period, startDate, endDate)
+		// "全部"时检查行数，超阈值自动回退到近180天
+		if period == "all" {
+			startTime, endTime = checkAndFallbackTimeRange(startTime, endTime)
+		}
 	}
 
-	items, err := model.GetRankingWithCache(scope, period, startDate, endDate, startTime, endTime, 0, limit)
+	items, total, err := model.GetRankingWithCache(scope, period, startDate, endDate, startTime, endTime, 0, limit, offset, includeModels, page > 0)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	response := gin.H{
 		"success": true,
 		"data":    items,
-	})
+	}
+
+	// 分页模式返回分页信息
+	if page > 0 {
+		totalPages := (total + limit - 1) / limit
+		response["pagination"] = gin.H{
+			"page":        page,
+			"page_size":   limit,
+			"total":       total,
+			"total_pages": totalPages,
+		}
+	}
+
+	c.JSON(http.StatusOK, response)
 }
 
 // GetSelfRanking 用户排行榜（仅自己的数据）
@@ -153,20 +273,53 @@ func GetSelfRanking(c *gin.Context) {
 	period := c.DefaultQuery("period", "today")
 	startDate := c.Query("start_date")
 	endDate := c.Query("end_date")
-	limit := parseLimit(c)
+	includeModels := c.Query("include_models") == "true"
 
-	startTime, endTime := parsePeriodToTimeRange(period, startDate, endDate)
+	// 分页参数
+	page := parsePage(c)
+	var limit, offset int
+	var startTime, endTime int64
+	if page > 0 {
+		// 分页模式：时间范围必填且限定单日，避免翻页放大扫描量
+		var err error
+		startTime, endTime, err = parsePagedTimeRange(c)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+			return
+		}
+		pageSize := parsePageSize(c)
+		limit = pageSize
+		offset = (page - 1) * pageSize
+	} else {
+		// 传统模式
+		limit = parseLimit(c)
+		offset = 0
+		startTime, endTime = parsePeriodToTimeRange(period, startDate, endDate)
+	}
 
-	items, err := model.GetRankingWithCache(scope, period, startDate, endDate, startTime, endTime, userId, limit)
+	items, total, err := model.GetRankingWithCache(scope, period, startDate, endDate, startTime, endTime, userId, limit, offset, includeModels, page > 0)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	response := gin.H{
 		"success": true,
 		"data":    items,
-	})
+	}
+
+	// 分页模式返回分页信息
+	if page > 0 {
+		totalPages := (total + limit - 1) / limit
+		response["pagination"] = gin.H{
+			"page":        page,
+			"page_size":   limit,
+			"total":       total,
+			"total_pages": totalPages,
+		}
+	}
+
+	c.JSON(http.StatusOK, response)
 }
 
 // checkAndFallbackTimeRange 检查日志行数，超阈值自动回退到近180天
