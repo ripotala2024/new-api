@@ -1,0 +1,107 @@
+package controller
+
+import (
+	"encoding/csv"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
+)
+
+// validRankingExportScopes 限定支持导出的维度。
+// 只有令牌与分组两个维度有导出需求，其余维度显式拒绝而非静默返回空文件。
+var validRankingExportScopes = map[string]bool{
+	"token": true,
+	"group": true,
+}
+
+// buildRankingExportRows 生成排行导出的表头与数据行。
+//
+// 与 controller 解耦以便单测覆盖：金额列的折算口径必须与页面一致，
+// 这是最容易出错也最需要锁定的部分。
+// 即使 items 为空也返回表头，避免导出一个没有列名的空文件。
+func buildRankingExportRows(scope string, items []*model.RankingItem, symbol string, rate float64, displayType string) ([]string, [][]string) {
+	amount := func(quota int64) string {
+		return formatAmountForExport(float64(quota)/common.QuotaPerUnit, symbol, rate, displayType)
+	}
+
+	var header []string
+	if scope == "token" {
+		header = []string{"令牌名称", "所属用户", "分组", "消耗金额", "原价金额", "总Token"}
+	} else {
+		header = []string{"分组名称", "消耗金额", "原价金额", "总Token"}
+	}
+
+	rows := make([][]string, 0, len(items))
+	for _, it := range items {
+		if scope == "token" {
+			rows = append(rows, []string{
+				it.Name, it.UserName, it.Group,
+				amount(it.Quota), amount(it.OriginalQuota),
+				strconv.FormatInt(it.TotalTokens, 10),
+			})
+			continue
+		}
+		rows = append(rows, []string{
+			it.Name,
+			amount(it.Quota), amount(it.OriginalQuota),
+			strconv.FormatInt(it.TotalTokens, 10),
+		})
+	}
+	return header, rows
+}
+
+// ExportRankingCSV 导出当前筛选条件下的排行数据。
+//
+// 导出恒为全量（limit=0），不受页面 Top 档位截断——用户点导出是想拿到完整数据，
+// 而非屏幕上那 50 行。扫描量仍由时间范围与既有的查询超时/并发上限约束。
+//
+// 不走缓存：导出是低频操作，且 limit=0 的结果集通常远大于页面查询，
+// 写入 Redis 意义不大还会挤占缓存空间。
+func ExportRankingCSV(c *gin.Context) {
+	scope := c.Query("scope")
+	if !validRankingExportScopes[scope] {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "该维度不支持导出",
+		})
+		return
+	}
+
+	period := c.DefaultQuery("period", "today")
+	startDate := c.Query("start_date")
+	endDate := c.Query("end_date")
+	username := strings.TrimSpace(c.Query("username"))
+
+	startTime, endTime := parsePeriodToTimeRange(period, startDate, endDate)
+	if period == "all" {
+		startTime, endTime = checkAndFallbackTimeRange(startTime, endTime)
+	}
+
+	// limit=0：导出当前筛选条件下的全部聚合行
+	items, _, err := model.GetRanking(scope, startTime, endTime, 0, username, 0, 0, false)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	symbol, rate, displayType := getExportCurrencyConfig()
+	header, rows := buildRankingExportRows(scope, items, symbol, rate, displayType)
+
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=ranking_%s_export.csv", scope))
+	// UTF-8 BOM：否则 Excel 打开中文表头会乱码
+	_, _ = c.Writer.Write([]byte{0xEF, 0xBB, 0xBF})
+
+	writer := csv.NewWriter(c.Writer)
+	defer writer.Flush()
+
+	_ = writer.Write(header)
+	for _, row := range rows {
+		_ = writer.Write(row)
+	}
+}

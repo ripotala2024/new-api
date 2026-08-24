@@ -316,6 +316,7 @@ func SetApiRouter(router *gin.Engine) {
 		logRoute.GET("/login/self", middleware.UserAuth(), controller.GetUserLoginLogs)
 		logRoute.GET("/self/search", middleware.UserAuth(), middleware.SearchRateLimit(), controller.SearchUserLogs)
 		logRoute.GET("/ranking", middleware.AdminAuth(), controller.GetRanking)
+		logRoute.GET("/ranking/export", middleware.AdminAuth(), controller.ExportRankingCSV)
 		logRoute.GET("/self/ranking", middleware.UserAuth(), controller.GetSelfRanking)
 
 		systemTaskRoute := apiRouter.Group("/system-task")

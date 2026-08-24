@@ -8,11 +8,12 @@ import {
   Select,
   Input,
   Tag,
+  Button,
   Typography,
 } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
 import { API } from '../../helpers/api';
-import { isAdmin } from '../../helpers/utils';
+import { isAdmin, showError } from '../../helpers/utils';
 import { renderQuota, renderNumber } from '../../helpers/render';
 import CardTable from '../../components/common/ui/CardTable';
 
@@ -44,11 +45,17 @@ const PERIOD_OPTIONS = [
   { value: 'custom', labelKey: '自定义' },
 ];
 
+// value=0 表示「不限」：与其他档位同为一个筛选条件，只是不限条数，
+// 返回当前筛选条件下的全部聚合行。
 const LIMIT_OPTIONS = [
   { value: 50, label: 'Top 50' },
   { value: 100, label: 'Top 100' },
   { value: 200, label: 'Top 200' },
+  { value: 0, labelKey: '不限' },
 ];
+
+// 支持服务端用户名筛选与导出的维度。其他维度（用户/模型/渠道）无此需求。
+const USER_FILTER_SCOPES = ['token', 'group'];
 
 const ERROR_RATE_OPTIONS = [
   { value: 0, labelKey: '不限' },
@@ -104,6 +111,11 @@ const ExpandableTitle = ({ title, expanded, onToggle }) => (
   </span>
 );
 
+// 自定义时间范围的传参格式（YYYY-MM-DD）。查询与导出必须共用，
+// 否则两者的时间区间会错开，导出结果与页面对不上。
+const fmtRangeDate = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
 // 错误数渲染（非零红色）
 const renderErrorNumber = (val) => {
   const v = val ?? 0;
@@ -130,6 +142,26 @@ export default function Ranking() {
   const [filterErrorRate, setFilterErrorRate] = useState(0);
   const [filterMinQuota, setFilterMinQuota] = useState('');
   const [filterMinRequests, setFilterMinRequests] = useState('');
+  // 用户名筛选走服务端，与上面几个本地过滤器不同：
+  // usernameInput 跟随输入即时更新，filterUsername 防抖后才触发请求，
+  // 否则每敲一个字符都会打一次聚合查询。
+  const [usernameInput, setUsernameInput] = useState('');
+  const [filterUsername, setFilterUsername] = useState('');
+  const [exporting, setExporting] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setFilterUsername(usernameInput), 500);
+    return () => clearTimeout(timer);
+  }, [usernameInput]);
+
+  // 切换维度时清掉用户名筛选：用户/模型/渠道维度不支持该筛选，
+  // 残留的值会让用户以为筛选仍然生效。
+  useEffect(() => {
+    if (!USER_FILTER_SCOPES.includes(scope)) {
+      setUsernameInput('');
+      setFilterUsername('');
+    }
+  }, [scope]);
 
   // 列定义
   const columns = useMemo(() => {
@@ -175,6 +207,14 @@ export default function Ranking() {
       dataIndex: 'quota',
       sorter: (a, b) => (a.quota ?? 0) - (b.quota ?? 0),
       defaultSortOrder: 'descend',
+      render: (val) => renderQuota(val),
+    });
+
+    // 原价金额：未乘分组倍率的金额，与消耗金额并列便于对比折扣力度
+    baseColumns.push({
+      title: t('原价金额'),
+      dataIndex: 'original_quota',
+      sorter: (a, b) => (a.original_quota ?? 0) - (b.original_quota ?? 0),
       render: (val) => renderQuota(val),
     });
 
@@ -311,19 +351,29 @@ export default function Ranking() {
     return result;
   }, [data, filterName, filterErrorRate, filterMinQuota, filterMinRequests]);
 
+  // 查询参数（查询与导出共用，保证两者口径一致）
+  const buildQueryParams = useCallback(() => {
+    const params = { scope, period, limit };
+    if (period === 'custom' && customRange) {
+      const [start, end] = customRange;
+      params.start_date = fmtRangeDate(start);
+      params.end_date = fmtRangeDate(end);
+    }
+    // 用户名筛选走服务端：本地过滤只能筛已返回的 Top N，
+    // 想找的用户排不进 Top N 时会得到空结果。
+    // 仅管理员可用——普通用户接口恒按自身 userId 限定，传了也会被忽略。
+    if (admin && USER_FILTER_SCOPES.includes(scope) && filterUsername.trim()) {
+      params.username = filterUsername.trim();
+    }
+    return params;
+  }, [scope, period, limit, customRange, admin, filterUsername]);
+
   // 数据请求
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const params = { scope, period, limit };
-      if (period === 'custom' && customRange) {
-        const [start, end] = customRange;
-        const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        params.start_date = fmt(start);
-        params.end_date = fmt(end);
-      }
       const url = admin ? '/api/log/ranking' : '/api/log/self/ranking';
-      const res = await API.get(url, { params });
+      const res = await API.get(url, { params: buildQueryParams() });
       if (res.data.success) {
         setData(res.data.data || []);
       }
@@ -332,12 +382,41 @@ export default function Ranking() {
     } finally {
       setLoading(false);
     }
-  }, [scope, period, limit, customRange, admin]);
+  }, [admin, buildQueryParams]);
 
   useEffect(() => {
     if (period === 'custom' && !customRange) return;
     fetchData();
   }, [fetchData]);
+
+  // 导出 CSV。后端固定导出当前筛选条件下的全量行，不受 Top 档位截断，
+  // 因此这里不传 limit。
+  const handleExport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const { limit: _ignored, ...params } = buildQueryParams();
+      const res = await API.get('/api/log/ranking/export', {
+        params,
+        responseType: 'blob',
+      });
+      const blob = new Blob([res.data], { type: 'text/csv; charset=utf-8' });
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.download = 'ranking_export.csv';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(downloadUrl);
+    } catch (err) {
+      showError(err.message || t('导出失败'));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const canExport = admin && USER_FILTER_SCOPES.includes(scope);
 
   return (
     <div className='mt-[60px] px-2'>
@@ -385,8 +464,17 @@ export default function Ranking() {
           value={limit}
           onChange={setLimit}
           style={{ width: 120 }}
-          optionList={LIMIT_OPTIONS}
+          optionList={LIMIT_OPTIONS.map((o) => ({
+            value: o.value,
+            label: o.label || t(o.labelKey),
+          }))}
         />
+
+        {canExport && (
+          <Button onClick={handleExport} loading={exporting}>
+            {t('导出CSV')}
+          </Button>
+        )}
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', marginBottom: 16 }}>
@@ -407,6 +495,16 @@ export default function Ranking() {
             label: o.label || t(o.labelKey),
           }))}
         />
+        {admin && USER_FILTER_SCOPES.includes(scope) && (
+          <Input
+            prefix={t('用户名')}
+            placeholder={t('精确匹配')}
+            value={usernameInput}
+            onChange={setUsernameInput}
+            style={{ width: 180 }}
+            showClear
+          />
+        )}
         <Input
           prefix={t('最低消耗')}
           value={filterMinQuota}
