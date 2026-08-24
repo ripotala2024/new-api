@@ -233,7 +233,14 @@ const EditTokenModal = (props) => {
   };
 
   const loadGroups = async () => {
-    let res = await API.get(`/api/user/self/groups`);
+    // 管理员视图按令牌所有者取可用分组，与后端 UpdateTokenAdmin 的
+    // validateTokenGroups(令牌所有者 group/tag) 校验口径保持一致
+    const ownerId = props.editingToken?.user_id;
+    const groupsUrl =
+      adminView && ownerId
+        ? `/api/user/${ownerId}/groups`
+        : `/api/user/self/groups`;
+    let res = await API.get(groupsUrl);
     const { success, message, data, order } = res.data;
     if (success) {
       let localGroupOptions = Object.entries(data).map(([group, info]) => ({
@@ -359,7 +366,8 @@ const EditTokenModal = (props) => {
     }
     loadModels();
     loadGroups();
-  }, [props.editingToken.id]);
+    // owner 变化必须重取可用分组：不同用户的分组集合不同
+  }, [props.editingToken.id, props.editingToken.user_id, adminView]);
 
   useEffect(() => {
     if (props.visiable) {

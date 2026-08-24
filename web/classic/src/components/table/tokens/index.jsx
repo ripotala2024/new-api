@@ -411,6 +411,7 @@ function TokensPage() {
         token={agToken}
         onClose={() => setAgVisible(false)}
         onSaved={() => tokensData.refresh && tokensData.refresh()}
+        adminView={view === 'all'}
       />
 
       {userIsAdmin && (
