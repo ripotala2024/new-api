@@ -73,11 +73,11 @@
 
 **Interfaces:**
 - Consumes: `logOtherExport`（`controller/log.go:268`）、`formatAmountForExport`、`formatGroupRatioForExport`、`logTypeToString`、`getExportCurrencyConfig`，均为本文件已有符号
-- Produces: `buildLogExportRow(log *model.Log, symbol string, rate float64, displayType string) []string` — 返回与当前表头一一对应的 CSV 单行。**本 Task 产出 23 列**，Task 2 扩到 25 列。
+- Produces: `buildLogExportRow(log *model.Log, symbol string, rate float64, displayType string) []string` — 返回与当前表头一一对应的 CSV 单行。**本 Task 产出 21 列**，Task 2 扩到 23 列。（计划初稿写作 23→25，与代码基线不符：实际基线为 21 列，净增 2 列一致，此处按实现订正。）
 
 seam 在这里：把「一行由哪些字段组成」与「怎么遍历、怎么写响应」分开后，加列只需改 `buildLogExportRow` 与表头常量两处。
 
-- [ ] **Step 1: 写现有 23 列输出的表测试**
+- [x] **Step 1: 写现有 21 列输出的表测试**
 
 新建 `controller/log_export_test.go`。测试目标是锁住重构前的输出，因此断言按当前实现的实际行为写。
 
@@ -125,12 +125,12 @@ func TestBuildLogExportRow_RatioBilling(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `go test ./controller/ -run TestBuildLogExportRow -v`
 Expected: FAIL，`undefined: buildLogExportRow`
 
-- [ ] **Step 3: 把循环体整段搬进新函数**
+- [x] **Step 3: 把循环体整段搬进新函数**
 
 把 `controller/log.go` 中 `for _, log := range logs {` 内从 `// 时间格式化` 到 `row := []string{...}` 的全部逻辑原样移入新函数，`return row`。逻辑一行不改，只把 `log` 变成入参、`symbol/rate/displayType` 变成入参。
 
@@ -168,17 +168,17 @@ var logExportHeader = []string{
 }
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `go test ./controller/ -run TestBuildLogExportRow -v`
 Expected: PASS
 
-- [ ] **Step 5: 确认整体编译与既有测试未回归**
+- [x] **Step 5: 确认整体编译与既有测试未回归**
 
 Run: `go build ./... && go test ./controller/ ./model/`
 Expected: 全部 PASS
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add controller/log.go controller/log_export_test.go
@@ -195,7 +195,7 @@ git commit -m "refactor(log-export): 抽出 buildLogExportRow，输出保持不�
 
 **Interfaces:**
 - Consumes: Task 1 的 `buildLogExportRow` 与 `logExportHeader`
-- Produces: `buildLogExportRow` 返回 25 列；新列位置为 index 6（实际模型，紧跟「请求模型」）与 index 16（原价金额，紧跟「缓存创建花费」）
+- Produces: `buildLogExportRow` 返回 23 列；新列位置为 index 6（实际模型，紧跟「请求模型」）与 index 16（原价金额，紧跟「缓存创建花费」）
 
 **行为契约（这是本 Task 的验收标准，不是实现细节）：**
 
@@ -205,9 +205,9 @@ git commit -m "refactor(log-export): 抽出 buildLogExportRow，输出保持不�
 4. 仅倍率计费（`model_price < 0` 且 `model_ratio > 0`）的行有原价。按次计费与分层计费（`tiered_expr`）的行原价留空，与现有四列分项花费对这类日志留空的行为一致。
 5. 输入 tokens 的扣减规则与现有 `inputCost` 完全一致：Claude 语义（`other.claude` 为真或 `usage_semantic == "anthropic"`）不扣减缓存 tokens，其他语义要扣减，且下限截到 0。原价必须复用同一个 `inputTokens` 变量，不得重新推导。
 
-- [ ] **Step 1: 写新增两列的表测试**
+- [x] **Step 1: 写新增两列的表测试**
 
-追加到 `controller/log_export_test.go`。第一个用例的 `require.Len` 同步改为 25。
+追加到 `controller/log_export_test.go`。实现改用 `require.Len(t, row, len(logExportHeader))` 而非硬编码列数——表头增列时不必再改魔数。
 
 ```go
 func TestBuildLogExportRow_NewColumns(t *testing.T) {
@@ -282,12 +282,12 @@ func TestBuildLogExportRow_NewColumns(t *testing.T) {
 
 **关于测试里的期望值**：`formatAmountForExport` 在 `USD` 模式下输出 `symbol + "%.6f"`，所以 `$0.120750`。若实现后发现浮点末位有偏差，**不要**改测试去迁就实现，先核对是否复用了同一个 `inputTokens` 与 `basePrice`；确认算法一致后才允许把断言改为 `assert.InDelta` 对解析出的数值比较。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `go test ./controller/ -run TestBuildLogExportRow -v`
 Expected: FAIL，列数为 23 而非 25
 
-- [ ] **Step 3: 表头插入两列**
+- [x] **Step 3: 表头插入两列**
 
 ```go
 var logExportHeader = []string{
@@ -302,7 +302,7 @@ var logExportHeader = []string{
 }
 ```
 
-- [ ] **Step 4: 在 buildLogExportRow 内累加原价**
+- [x] **Step 4: 在 buildLogExportRow 内累加原价**
 
 与 `inputCost` 等并列声明 `originalCost := ""`，在既有的 `if other.ModelPrice < 0 && other.ModelRatio > 0` 分支末尾累加。必须复用分支内已算好的 `basePrice`、`inputTokens`、`groupRatio` 变量，不得重新推导——重新推导会在 Claude 语义判断上出现分叉。
 
@@ -323,12 +323,12 @@ originalCost = formatAmountForExport(originalUSD, symbol, rate, displayType)
 
 row 里按表头顺序插入：`log.ModelName` 之后加 `other.UpstreamModelName`，`cacheCreateCost` 之后加 `originalCost`。
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 Run: `go test ./controller/ -run TestBuildLogExportRow -v`
-Expected: PASS（含 Task 1 用例，其 `require.Len` 已改为 25）
+Expected: PASS（含 Task 1 用例，断言已改为与 `len(logExportHeader)` 对齐）
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add controller/log.go controller/log_export_test.go
