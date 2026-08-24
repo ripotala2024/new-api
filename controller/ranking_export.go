@@ -25,8 +25,8 @@ var validRankingExportScopes = map[string]bool{
 // 这是最容易出错也最需要锁定的部分。
 // 即使 items 为空也返回表头，避免导出一个没有列名的空文件。
 func buildRankingExportRows(scope string, items []*model.RankingItem, symbol string, rate float64, displayType string) ([]string, [][]string) {
-	amount := func(quota int64) string {
-		return formatAmountForExport(float64(quota)/common.QuotaPerUnit, symbol, rate, displayType)
+	amount := func(quota float64) string {
+		return formatAmountForExport(quota/common.QuotaPerUnit, symbol, rate, displayType)
 	}
 
 	var header []string
@@ -41,14 +41,14 @@ func buildRankingExportRows(scope string, items []*model.RankingItem, symbol str
 		if scope == "token" {
 			rows = append(rows, []string{
 				it.Name, it.UserName, it.Group,
-				amount(it.Quota), amount(it.OriginalQuota),
+				amount(float64(it.Quota)), amount(it.OriginalQuota),
 				strconv.FormatInt(it.TotalTokens, 10),
 			})
 			continue
 		}
 		rows = append(rows, []string{
 			it.Name,
-			amount(it.Quota), amount(it.OriginalQuota),
+			amount(float64(it.Quota)), amount(it.OriginalQuota),
 			strconv.FormatInt(it.TotalTokens, 10),
 		})
 	}
