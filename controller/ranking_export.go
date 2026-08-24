@@ -72,6 +72,18 @@ func ExportRankingCSV(c *gin.Context) {
 		return
 	}
 
+	// 与查询接口共用信号量：导出是 limit=0 的全量扫描，比页面查询更重，
+	// 不设限会和页面查询争数据库资源。
+	// 放在 scope 校验之后，避免非法请求白占一个并发额度。
+	if !acquireRankingSemaphore() {
+		c.JSON(http.StatusTooManyRequests, gin.H{
+			"success": false,
+			"message": "ranking query is busy, please try again later",
+		})
+		return
+	}
+	defer releaseRankingSemaphore()
+
 	period := c.DefaultQuery("period", "today")
 	startDate := c.Query("start_date")
 	endDate := c.Query("end_date")

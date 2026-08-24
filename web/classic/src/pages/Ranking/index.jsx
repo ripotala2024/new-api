@@ -142,17 +142,14 @@ export default function Ranking() {
   const [filterErrorRate, setFilterErrorRate] = useState(0);
   const [filterMinQuota, setFilterMinQuota] = useState('');
   const [filterMinRequests, setFilterMinRequests] = useState('');
-  // 用户名筛选走服务端，与上面几个本地过滤器不同：
-  // usernameInput 跟随输入即时更新，filterUsername 防抖后才触发请求，
-  // 否则每敲一个字符都会打一次聚合查询。
+  // usernameInput 是受控输入值，filterUsername 才是查询条件。
+  // 二者分离是刻意的：排行是服务端聚合查询，且并发被 RankingMaxConcurrent
+  // 限制为 2，逐字符（含防抖后的每次停顿）触发会把信号量打满导致页面卡顿。
+  // 仅回车 / 失焦时同步，不要改成受控即时查询或加防抖。
+  // 注意这与相邻的「搜索名称」不同——后者是纯本地过滤，即时生效。
   const [usernameInput, setUsernameInput] = useState('');
   const [filterUsername, setFilterUsername] = useState('');
   const [exporting, setExporting] = useState(false);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setFilterUsername(usernameInput), 500);
-    return () => clearTimeout(timer);
-  }, [usernameInput]);
 
   // 切换维度时清掉用户名筛选：用户/模型/渠道维度不支持该筛选，
   // 残留的值会让用户以为筛选仍然生效。
@@ -210,13 +207,8 @@ export default function Ranking() {
       render: (val) => renderQuota(val),
     });
 
-    // 原价金额：未乘分组倍率的金额，与消耗金额并列便于对比折扣力度
-    baseColumns.push({
-      title: t('原价金额'),
-      dataIndex: 'original_quota',
-      sorter: (a, b) => (a.original_quota ?? 0) - (b.original_quota ?? 0),
-      render: (val) => renderQuota(val),
-    });
+    // 原价金额刻意不作为表格列：需求方定为仅在 CSV 导出中提供，
+    // 页面表格列数已多，不再加宽。接口仍会返回 original_quota。
 
     // 总 Token（可折叠展开细分）
     baseColumns.push({
@@ -501,6 +493,8 @@ export default function Ranking() {
             placeholder={t('精确匹配')}
             value={usernameInput}
             onChange={setUsernameInput}
+            onEnterPress={() => setFilterUsername(usernameInput)}
+            onBlur={() => setFilterUsername(usernameInput)}
             style={{ width: 180 }}
             showClear
           />
