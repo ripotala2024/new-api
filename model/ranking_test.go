@@ -178,3 +178,44 @@ func TestGetRanking_OriginalQuotaGroupScope(t *testing.T) {
 	assert.Equal(t, int64(800), got["g2"], "g2 = 700 + 100，均为无倍率降级行")
 	assert.Equal(t, int64(400), got["g3"])
 }
+
+// TestGetTokenModelDetails_DeletedTokenCrossUser 锁定 token_id=0（令牌已删除）时
+// 模型明细不得跨用户混合。
+//
+// 主查询按 (token_id, token_name, username, group) 分组，明细查询按
+// (token_id, group) 分组。token_id 全为 0 时，不同用户的行在明细里会塌缩到
+// 同一个键上。管理员查询（userId=0）没有 l.user_id 兜底，因此筛选了 alice
+// 也可能把 bob 的明细填进 alice 的行，表现为「筛选失效」。
+func TestGetTokenModelDetails_DeletedTokenCrossUser(t *testing.T) {
+	setupLogTestDB(t)
+
+	rows := []Log{
+		{UserId: 1, Username: "alice", TokenId: 0, TokenName: "gone-a", Group: "g1", Type: 2,
+			Quota: 100, CreatedAt: 1755000000, RequestId: "d1", ModelName: "model-alice",
+			Other: `{"group_ratio":1}`},
+		{UserId: 2, Username: "bob", TokenId: 0, TokenName: "gone-b", Group: "g1", Type: 2,
+			Quota: 200, CreatedAt: 1755000000, RequestId: "d2", ModelName: "model-bob",
+			Other: `{"group_ratio":1}`},
+	}
+	require.NoError(t, LOG_DB.Create(&rows).Error)
+
+	// 管理员视角（userId=0）取 token_id=0 的明细
+	details, err := GetTokenModelDetails([]int{0}, 1754000000, 1756000000, 0)
+	require.NoError(t, err)
+
+	models := map[string]bool{}
+	for _, d := range details[TokenGroupKey{TokenID: 0, Group: "g1"}] {
+		models[d.ModelName] = true
+	}
+
+	// 当前实现下 alice 与 bob 的模型确实落在同一键上。
+	// 这里断言「缺口存在」而非「已修复」，是为了：
+	//   1) 把行为固化成可执行的文档，而不是只写在计划的风险清单里；
+	//   2) 一旦有人给 GetTokenModelDetails 加上 username / user_id 过滤，
+	//      本测试会失败并提示删除它——避免修好之后没人知道。
+	// 修复需要 GetTokenModelDetails 接 username 且把分组粒度对齐主查询的
+	// (token_id, token_name, username, group)，会改动 TokenGroupKey，
+	// 影响面超出本次范围，故未修。
+	assert.True(t, models["model-alice"] && models["model-bob"],
+		"若此断言失败说明跨用户混合已被修复，请删除本测试并更新计划的风险清单")
+}
