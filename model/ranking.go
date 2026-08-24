@@ -15,10 +15,9 @@ type RankingItem struct {
 	Group    string `json:"group,omitempty"`
 	Quota    int64  `json:"quota"`
 	// OriginalQuota 是未乘分组倍率的原价金额，由 SUM(quota / 生效倍率) 反推。
-	// 同一条日志内所有分项乘的是同一个倍率，故整体除法与「分项去倍率累加」
-	// 等价，差异仅来自 quota 落库为整数的舍入。倍率缺失或为 0 时按 quota
-	// 原值计入，既避免除零也保证不丢金额。
-	OriginalQuota       int64   `json:"original_quota"`
+	// SQL 做除法后结果为浮点数，因此用 float64 存储。
+	// 倍率缺失或为 0 时按 quota 原值计入，既避免除零也保证不丢金额。
+	OriginalQuota       float64 `json:"original_quota"`
 	PromptTokens        int64   `json:"prompt_tokens"`
 	CompletionTokens    int64   `json:"completion_tokens"`
 	CacheTokens         int64   `json:"cache_tokens"`

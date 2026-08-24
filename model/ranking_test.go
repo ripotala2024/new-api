@@ -52,16 +52,16 @@ func TestGetRanking_OriginalQuota(t *testing.T) {
 	items, _, err := GetRanking("token", 1754000000, 1756000000, 0, "", 50, 0, false)
 	require.NoError(t, err)
 
-	got := make(map[string]int64, len(items))
+	got := make(map[string]float64, len(items))
 	for _, it := range items {
 		got[it.Name] = it.OriginalQuota
 	}
 
-	assert.Equal(t, int64(1000), got["t1"], "user_group_ratio 优先")
-	assert.Equal(t, int64(500), got["t2"], "回退 group_ratio")
-	assert.Equal(t, int64(700), got["t3"], "other 空串降级为 quota 原值")
-	assert.Equal(t, int64(100), got["t4"], "无倍率字段降级为 quota 原值")
-	assert.Equal(t, int64(400), got["t5"], "倍率为 0 降级为 quota 原值，不除零")
+	assert.InDelta(t, float64(1000), got["t1"], 1.0, "user_group_ratio 优先")
+	assert.InDelta(t, float64(500),  got["t2"], 1.0, "回退 group_ratio")
+	assert.InDelta(t, float64(700),  got["t3"], 1.0, "other 空串降级为 quota 原值")
+	assert.InDelta(t, float64(100),  got["t4"], 1.0, "无倍率字段降级为 quota 原值")
+	assert.InDelta(t, float64(400),  got["t5"], 1.0, "倍率为 0 降级为 quota 原值，不除零")
 }
 
 // TestGetRanking_OriginalQuotaExcludesErrorLogs 确认原价只统计 type=2。
@@ -84,7 +84,7 @@ func TestGetRanking_OriginalQuotaExcludesErrorLogs(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 
-	assert.Equal(t, int64(600), items[0].OriginalQuota, "300 / 0.5，错误行不参与")
+	assert.InDelta(t, float64(600),  items[0].OriginalQuota, 1.0, "300 / 0.5，错误行不参与")
 	assert.Equal(t, int64(300), items[0].Quota)
 }
 
@@ -120,7 +120,7 @@ func TestGetRanking_UsernameFilterGroupScope(t *testing.T) {
 	require.Len(t, items, 1, "alice 只用过 g1")
 	assert.Equal(t, "g1", items[0].Name)
 	assert.Equal(t, int64(550), items[0].Quota, "300 + 250")
-	assert.Equal(t, int64(1500), items[0].OriginalQuota, "1000 + 500")
+	assert.InDelta(t, float64(1500), items[0].OriginalQuota, 1.0, "1000 + 500")
 }
 
 // TestGetRanking_UnlimitedTop 锁定 limit=0 的「不限」语义。
@@ -169,14 +169,14 @@ func TestGetRanking_OriginalQuotaGroupScope(t *testing.T) {
 	items, _, err := GetRanking("group", 1754000000, 1756000000, 0, "", 50, 0, false)
 	require.NoError(t, err)
 
-	got := make(map[string]int64, len(items))
+	got := make(map[string]float64, len(items))
 	for _, it := range items {
 		got[it.Name] = it.OriginalQuota
 	}
 
-	assert.Equal(t, int64(1500), got["g1"], "g1 = 1000 + 500")
-	assert.Equal(t, int64(800), got["g2"], "g2 = 700 + 100，均为无倍率降级行")
-	assert.Equal(t, int64(400), got["g3"])
+	assert.InDelta(t, float64(1500), got["g1"], 1.0, "g1 = 1000 + 500")
+	assert.InDelta(t, float64(800),  got["g2"], 1.0, "g2 = 700 + 100，均为无倍率降级行")
+	assert.InDelta(t, float64(400),  got["g3"], 1.0)
 }
 
 // TestGetTokenModelDetails_DeletedTokenCrossUser 锁定 token_id=0（令牌已删除）时
