@@ -369,9 +369,10 @@ func ExportLogsCSV(c *gin.Context) {
 // 严格一一对应。两者必须同步修改。
 var logExportHeader = []string{
 	"时间", "用户名", "令牌名称", "分组", "类型",
-	"请求模型",
+	"请求模型", "实际模型",
 	"输入tokens", "输出tokens", "缓存tokens", "缓存创建tokens",
 	"总花费", "输入花费", "输出花费", "缓存读取花费", "缓存创建花费",
+	"原价金额",
 	"专属倍率",
 	"用时(s)", "首字时间(s)", "流式",
 	"IP", "请求ID",
@@ -409,6 +410,9 @@ func buildLogExportRow(log *model.Log, symbol string, rate float64, displayType 
 	outputCost := ""
 	cacheReadCost := ""
 	cacheCreateCost := ""
+	// 原价金额：与四列分项花费同源，唯一差别是不乘 groupRatio。
+	// 仅倍率计费可分解出分项，按次计费与分层计费保持留空。
+	originalCost := ""
 
 	// model_price == -1 表示走倍率计费，此时才能计算分项花费
 	if other.ModelPrice < 0 && other.ModelRatio > 0 {
@@ -448,6 +452,20 @@ func buildLogExportRow(log *model.Log, symbol string, rate float64, displayType 
 			cacheCreateUSD := float64(other.CacheCreationTokens) / 1_000_000 * basePrice * other.CacheCreationRatio * groupRatio
 			cacheCreateCost = formatAmountForExport(cacheCreateUSD, symbol, rate, displayType)
 		}
+
+		// 原价金额：上面四项去掉 groupRatio 后重新累加。页面计费公式把倍率
+		// 作为整体乘数附在末尾，去掉它即为倍率前原价。刻意不用「总花费 /
+		// 倍率」反推——免费分组 groupRatio 可能为 0，除法非法。
+		// inputTokens 必须复用上面的变量，重新推导会在 Claude 语义判断上分叉。
+		originalUSD := float64(inputTokens) / 1_000_000 * basePrice
+		originalUSD += float64(log.CompletionTokens) / 1_000_000 * basePrice * other.CompletionRatio
+		if other.CacheTokens > 0 && other.CacheRatio > 0 {
+			originalUSD += float64(other.CacheTokens) / 1_000_000 * basePrice * other.CacheRatio
+		}
+		if other.CacheCreationTokens > 0 && other.CacheCreationRatio > 0 {
+			originalUSD += float64(other.CacheCreationTokens) / 1_000_000 * basePrice * other.CacheCreationRatio
+		}
+		originalCost = formatAmountForExport(originalUSD, symbol, rate, displayType)
 	}
 
 	// 专属倍率：优先专属，未命中回退普通分组倍率（与前端回显一致）
@@ -466,6 +484,10 @@ func buildLogExportRow(log *model.Log, symbol string, rate float64, displayType 
 		log.Group,
 		logTypeToString(log.Type),
 		log.ModelName,
+		// 实际模型：为空表示未发生模型映射。不回退填 log.ModelName，
+		// 否则「无映射」与「映射到同名模型」在 CSV 里无法区分（页面同样
+		// 只在 upstream_model_name 非空时才渲染实际模型标签）。
+		other.UpstreamModelName,
 		strconv.Itoa(log.PromptTokens),
 		strconv.Itoa(log.CompletionTokens),
 		cacheTokensStr,
@@ -475,6 +497,7 @@ func buildLogExportRow(log *model.Log, symbol string, rate float64, displayType 
 		outputCost,
 		cacheReadCost,
 		cacheCreateCost,
+		originalCost,
 		userGroupRatioStr,
 		strconv.Itoa(log.UseTime),
 		frtStr,

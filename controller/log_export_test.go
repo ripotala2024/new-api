@@ -61,6 +61,105 @@ func TestBuildLogExportRow_RatioBilling(t *testing.T) {
 	assert.Equal(t, "req-1", row[indexOfExportHeader(t, "请求ID")])
 }
 
+// TestBuildLogExportRow_NewColumns 锁定「实际模型」与「原价金额」两列的契约。
+//
+// 原价金额 = 与四列分项花费同源、但每项都不乘生效倍率的金额之和。页面计费
+// 公式把倍率作为整体乘数附在末尾（形如 ... * 专属倍率 0.3 = ¥0.326206），
+// 去掉该乘数即为倍率前原价。刻意不用「总花费 / 倍率」反推：免费分组倍率
+// 可能为 0，除法非法。
+func TestBuildLogExportRow_NewColumns(t *testing.T) {
+	upstreamIdx := indexOfExportHeader(t, "实际模型")
+	originalIdx := indexOfExportHeader(t, "原价金额")
+
+	cases := []struct {
+		name              string
+		other             string
+		promptTokens      int
+		completionTokens  int
+		wantUpstreamModel string
+		wantOriginal      string
+	}{
+		{
+			// basePrice = 17.25 * 2 = 34.5；输出单价 = 34.5 * 5 = 172.5
+			// 原价 = 1000/1M*34.5 + 500/1M*172.5 = 0.0345 + 0.08625 = 0.12075
+			name: "倍率计费且有模型映射：原价为分项去倍率之和",
+			other: `{"model_ratio":17.25,"completion_ratio":5,"group_ratio":1,` +
+				`"user_group_ratio":0.3,"model_price":-1,` +
+				`"upstream_model_name":"claude-opus-4-8-20250101"}`,
+			promptTokens:      1000,
+			completionTokens:  500,
+			wantUpstreamModel: "claude-opus-4-8-20250101",
+			wantOriginal:      "$0.120750",
+		},
+		{
+			name: "无模型映射：实际模型留空，不回退填请求模型",
+			other: `{"model_ratio":17.25,"completion_ratio":5,"group_ratio":1,` +
+				`"model_price":-1}`,
+			promptTokens:      1000,
+			completionTokens:  0,
+			wantUpstreamModel: "",
+			wantOriginal:      "$0.034500",
+		},
+		{
+			name:              "按次计费：原价留空",
+			other:             `{"model_price":0.05,"group_ratio":0.5}`,
+			promptTokens:      1000,
+			completionTokens:  500,
+			wantUpstreamModel: "",
+			wantOriginal:      "",
+		},
+		{
+			name: "倍率为 0 的免费分组：原价仍有值（分项重算不做除法）",
+			other: `{"model_ratio":17.25,"completion_ratio":5,"group_ratio":0,` +
+				`"model_price":-1}`,
+			promptTokens:      1000,
+			completionTokens:  0,
+			wantUpstreamModel: "",
+			wantOriginal:      "$0.034500",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			log := &model.Log{
+				CreatedAt:        1755000000,
+				Type:             2,
+				ModelName:        "claude-opus-4-8",
+				PromptTokens:     tc.promptTokens,
+				CompletionTokens: tc.completionTokens,
+				Other:            tc.other,
+			}
+
+			row := buildLogExportRow(log, "$", 1.0, "USD")
+
+			require.Len(t, row, len(logExportHeader))
+			assert.Equal(t, tc.wantUpstreamModel, row[upstreamIdx], "实际模型")
+			assert.Equal(t, tc.wantOriginal, row[originalIdx], "原价金额")
+		})
+	}
+}
+
+// TestBuildLogExportRow_OriginalQuotaClaudeSemantic 覆盖 Claude 语义下
+// 输入 tokens 不扣减缓存的分支：原价必须与「输入花费」用同一个 inputTokens，
+// 否则两列会在同一行上自相矛盾。
+func TestBuildLogExportRow_OriginalQuotaClaudeSemantic(t *testing.T) {
+	originalIdx := indexOfExportHeader(t, "原价金额")
+	inputCostIdx := indexOfExportHeader(t, "输入花费")
+
+	// Claude 语义：prompt_tokens 已不含缓存，不扣减。
+	// 原价输入项 = 1000/1M*34.5 = 0.0345；乘 0.5 倍率后输入花费 = 0.01725
+	claudeLog := &model.Log{
+		CreatedAt: 1755000000, Type: 2, PromptTokens: 1000,
+		Other: `{"model_ratio":17.25,"completion_ratio":1,"group_ratio":0.5,` +
+			`"model_price":-1,"cache_tokens":400,"usage_semantic":"anthropic"}`,
+	}
+
+	row := buildLogExportRow(claudeLog, "$", 1.0, "USD")
+
+	assert.Equal(t, "$0.017250", row[inputCostIdx], "输入花费按未扣减的 1000 tokens")
+	assert.Equal(t, "$0.034500", row[originalIdx], "原价同样按 1000 tokens，且不乘倍率")
+}
+
 // TestBuildLogExportRow_NonStreamNoFrt 覆盖非流式、未测到首字的行：
 // 首字时间必须留空而不是写 0，否则会污染下游对首字的统计。
 func TestBuildLogExportRow_NonStreamNoFrt(t *testing.T) {
