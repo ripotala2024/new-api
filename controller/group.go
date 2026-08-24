@@ -2,7 +2,9 @@ package controller
 
 import (
 	"net/http"
+	"strconv"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -20,13 +22,14 @@ func GetGroups(c *gin.Context) {
 	})
 }
 
-func GetUserGroups(c *gin.Context) {
+// buildUsableGroupsPayload 构造指定用户的可用分组视图（分组详情 map + 展示顺序）。
+// 口径必须与 validateTokenGroups 的校验依据保持一致：两者都以「令牌所有者」的
+// group/tag 推导 usable groups。管理员跨用户编辑令牌时若改用管理员自己的口径，
+// 会出现下拉可选项与后端校验不一致的问题。
+func buildUsableGroupsPayload(userId int) (map[string]map[string]interface{}, []string) {
 	usableGroups := make(map[string]map[string]interface{})
-	userGroup := ""
-	userTag := ""
-	userId := c.GetInt("id")
-	userGroup, _ = model.GetUserGroup(userId, false)
-	userTag, _ = model.GetUserTag(userId)
+	userGroup, _ := model.GetUserGroup(userId, false)
+	userTag, _ := model.GetUserTag(userId)
 	userUsableGroups := service.GetUserUsableGroups(userGroup, userTag)
 	// tag 模式：用户有 tag 且有配置，或者有 default 标签配置
 	effectiveTag := userTag
@@ -58,6 +61,33 @@ func GetUserGroups(c *gin.Context) {
 		}
 		order = append(order, "auto")
 	}
+	return usableGroups, order
+}
+
+func GetUserGroups(c *gin.Context) {
+	usableGroups, order := buildUsableGroupsPayload(c.GetInt("id"))
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    usableGroups,
+		"order":   order,
+	})
+}
+
+// GetUserGroupsByAdmin 管理员按用户 ID 查询该用户的可用分组。
+// 用于「所有令牌」视图下编辑他人令牌的分组：可选项必须来自令牌所有者，
+// 否则会与 UpdateTokenAdmin 的 validateTokenGroups 校验口径冲突。
+func GetUserGroupsByAdmin(c *gin.Context) {
+	userId, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if _, err := model.GetUserCache(userId); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	usableGroups, order := buildUsableGroupsPayload(userId)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
