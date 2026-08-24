@@ -21,7 +21,7 @@ import {
   Toast,
 } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
-import { API, showError, renderGroupOption } from '../../../../helpers';
+import { API, showError, renderGroupOption, isAdmin } from '../../../../helpers';
 
 const { Text } = Typography;
 
@@ -35,8 +35,17 @@ const parseGroups = (raw) => {
   }
 };
 
-const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
+const AvailableGroupsModal = ({
+  visible,
+  token,
+  onClose,
+  onSaved,
+  adminView = false,
+}) => {
   const { t } = useTranslation();
+  const isAdminUser = isAdmin();
+  // 管理员视图仅在确实具备管理员身份时生效，避免普通用户误打 admin 接口
+  const useAdminApi = !!adminView && isAdminUser;
   const [groupOptions, setGroupOptions] = useState([]);
   const [smartRoute, setSmartRoute] = useState(false);
   const [ordered, setOrdered] = useState([]);
@@ -60,7 +69,15 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
   };
 
   const loadGroups = async () => {
-    const res = await API.get('/api/user/self/groups');
+    // 可用分组必须按令牌所有者取，口径与后端 UpdateTokenAdmin 的
+    // validateTokenGroups(令牌所有者 group/tag) 一致。若用管理员自己的
+    // /self/groups，会出现「下拉里选得到但保存被判无权」或「所有者独有分组看不见」。
+    const ownerId = token?.user_id;
+    const url =
+      useAdminApi && ownerId
+        ? `/api/user/${ownerId}/groups`
+        : '/api/user/self/groups';
+    const res = await API.get(url);
     const { success, message, data } = res.data;
     if (!success) {
       showError(t(message));
@@ -95,7 +112,8 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
         ? [token.group]
         : [];
     setOrdered(merged);
-  }, [visible, token?.id]);
+    // owner 变化必须重取选项：不同用户的可用分组集合不同
+  }, [visible, token?.id, token?.user_id, useAdminApi]);
 
   const addGroup = (vals) => {
     // vals 来自多选；保持已有顺序，追加新选，去重
@@ -140,7 +158,12 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
         smart_route_enabled: smartRoute,
         groups: JSON.stringify(ordered),
       };
-      const res = await API.put('/api/token/', payload);
+      // /api/token/ 走 GetTokenByIds(id, 当前登录用户)，改他人令牌必然 record not found；
+      // 管理员视图须走 /api/token/all（GetTokenById，不带 user_id 约束）
+      const res = await API.put(
+        useAdminApi ? '/api/token/all' : '/api/token/',
+        payload,
+      );
       if (res.data.success) {
         Toast.success(t('Saved available groups'));
         onSaved && onSaved();
@@ -192,6 +215,15 @@ const AvailableGroupsModal = ({ visible, token, onClose, onSaved }) => {
                 value={ordered}
                 optionList={groupOptions}
                 renderOptionItem={renderGroupOption}
+                // 已选 chips 默认渲染 option.label，而 label 恒为 group key（见上方
+                // groupOptions 构造注释），会与下拉候选项、下方优先级列表的 tag 显示名
+                // 不一致。这里显式改为与 nameOf / renderGroupOption 同一口径。
+                // 不改 label：Semi 用 label 作 selection map 的 key，且移除 tag 也按
+                // label 定位（getTagItem 取 item[0]），显示名可能重名，改 label 会串台。
+                renderSelectedItem={(optionNode) => ({
+                  isRenderInTag: true,
+                  content: optionNode.displayName || optionNode.value,
+                })}
                 onChange={addGroup}
                 style={{ width: '100%', marginTop: 8 }}
               />
