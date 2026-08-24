@@ -10,14 +10,16 @@ import (
 const rankingCacheTTL = 5 * time.Minute
 
 // buildRankingCacheKey 构建缓存键
-func buildRankingCacheKey(scope, period, startDate, endDate string, userId, limit, offset int, includeModels bool) string {
-	return fmt.Sprintf("ranking:%s:%s:%s:%s:%d:%d:%d:%t", scope, period, startDate, endDate, userId, limit, offset, includeModels)
+// username 必须计入缓存键：否则不同用户名筛选共用同一条缓存，
+// A 的筛选结果会被 B 读到。
+func buildRankingCacheKey(scope, period, startDate, endDate string, userId int, username string, limit, offset int, includeModels bool) string {
+	return fmt.Sprintf("ranking:%s:%s:%s:%s:%d:%s:%d:%d:%t", scope, period, startDate, endDate, userId, username, limit, offset, includeModels)
 }
 
 // GetRankingWithCache 带缓存的排行榜查询
 // withCount 为 true 时返回分组总数（分页模式使用）
-func GetRankingWithCache(scope, period, startDate, endDate string, startTime, endTime int64, userId, limit, offset int, includeModels, withCount bool) ([]*RankingItem, int, error) {
-	cacheKey := buildRankingCacheKey(scope, period, startDate, endDate, userId, limit, offset, includeModels)
+func GetRankingWithCache(scope, period, startDate, endDate string, startTime, endTime int64, userId int, username string, limit, offset int, includeModels, withCount bool) ([]*RankingItem, int, error) {
+	cacheKey := buildRankingCacheKey(scope, period, startDate, endDate, userId, username, limit, offset, includeModels)
 
 	// 1. 尝试读缓存
 	if common.RedisEnabled {
@@ -39,9 +41,9 @@ func GetRankingWithCache(scope, period, startDate, endDate string, startTime, en
 	var total int
 	var err error
 	if scope == "channel" {
-		items, total, err = GetRankingWithChannelNames(startTime, endTime, limit, offset, withCount)
+		items, total, err = GetRankingWithChannelNames(startTime, endTime, username, limit, offset, withCount)
 	} else {
-		items, total, err = GetRanking(scope, startTime, endTime, userId, limit, offset, withCount)
+		items, total, err = GetRanking(scope, startTime, endTime, userId, username, limit, offset, withCount)
 	}
 	if err != nil {
 		return nil, 0, err
