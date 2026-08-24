@@ -77,13 +77,19 @@ func parsePeriodToTimeRange(period, startDate, endDate string) (int64, int64) {
 	return start.Unix(), end.Unix()
 }
 
-// parseLimit 解析并校验 limit 参数
+// parseLimit 解析并校验 limit 参数。
+//
+// limit=0 表示 Top「不限」：不做 LIMIT 截断，返回当前筛选条件下的全部聚合行。
+// 扫描量仍由时间范围、RankingQueryTimeout 与 RankingMaxConcurrent 约束，
+// 与 Top 50/100/200 走同一条查询路径。
 func parseLimit(c *gin.Context) int {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
-	if limit != 50 && limit != 100 && limit != 200 {
-		limit = 50
+	switch limit {
+	case 0, 50, 100, 200:
+		return limit
+	default:
+		return 50
 	}
-	return limit
 }
 
 // parsePage 解析页码参数（从 1 开始，0 表示不分页）
@@ -202,6 +208,7 @@ func GetRanking(c *gin.Context) {
 	startDate := c.Query("start_date")
 	endDate := c.Query("end_date")
 	includeModels := c.Query("include_models") == "true"
+	username := strings.TrimSpace(c.Query("username"))
 
 	// 分页参数
 	page := parsePage(c)
@@ -229,7 +236,7 @@ func GetRanking(c *gin.Context) {
 		}
 	}
 
-	items, total, err := model.GetRankingWithCache(scope, period, startDate, endDate, startTime, endTime, 0, limit, offset, includeModels, page > 0)
+	items, total, err := model.GetRankingWithCache(scope, period, startDate, endDate, startTime, endTime, 0, username, limit, offset, includeModels, page > 0)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
 		return
@@ -297,7 +304,9 @@ func GetSelfRanking(c *gin.Context) {
 		startTime, endTime = parsePeriodToTimeRange(period, startDate, endDate)
 	}
 
-	items, total, err := model.GetRankingWithCache(scope, period, startDate, endDate, startTime, endTime, userId, limit, offset, includeModels, page > 0)
+	// 恒传空 username：普通用户只能看自己的数据，范围已由 userId 限定。
+	// 接受客户端传来的 username 会让普通用户能窥探他人排行。
+	items, total, err := model.GetRankingWithCache(scope, period, startDate, endDate, startTime, endTime, userId, "", limit, offset, includeModels, page > 0)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
 		return
