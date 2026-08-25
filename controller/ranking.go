@@ -32,6 +32,21 @@ func releaseRankingSemaphore() {
 	<-rankingSemaphore
 }
 
+// parseRankingDate 解析排行查询的时间参数，兼容两种精度。
+//
+// 返回的 dateOnly 标志用于区分语义：纯日期 YYYY-MM-DD 表示「这一天」，
+// 由调用方决定展开成 00:00:00 还是 23:59:59；带时间的
+// YYYY-MM-DD HH:mm:ss 按字面值使用，不做任何补偏。
+func parseRankingDate(field, v string, loc *time.Location) (t time.Time, dateOnly bool, err error) {
+	if t, err = time.ParseInLocation("2006-01-02 15:04:05", v, loc); err == nil {
+		return t, false, nil
+	}
+	if t, err = time.ParseInLocation("2006-01-02", v, loc); err == nil {
+		return t, true, nil
+	}
+	return time.Time{}, false, fmt.Errorf("invalid %s: expected YYYY-MM-DD or YYYY-MM-DD HH:mm:ss", field)
+}
+
 // parsePeriodToTimeRange 将 period 参数转换为 Unix 时间戳范围
 func parsePeriodToTimeRange(period, startDate, endDate string) (int64, int64) {
 	now := time.Now()
@@ -60,14 +75,23 @@ func parsePeriodToTimeRange(period, startDate, endDate string) (int64, int64) {
 	case "all":
 		return 0, 0
 	case "custom":
+		// 解析失败时保持 start 为零值会让 start.Unix() 变成大负数，
+		// 等价于放开成全量扫描。因此非法格式一律退化到「今日」而非静默放行。
+		start = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 		if startDate != "" {
-			if t, err := time.ParseInLocation("2006-01-02", startDate, now.Location()); err == nil {
+			if t, _, err := parseRankingDate("start_date", startDate, now.Location()); err == nil {
 				start = t
 			}
 		}
 		if endDate != "" {
-			if t, err := time.ParseInLocation("2006-01-02", endDate, now.Location()); err == nil {
-				end = t.Add(24*time.Hour - time.Second)
+			if t, dateOnly, err := parseRankingDate("end_date", endDate, now.Location()); err == nil {
+				if dateOnly {
+					// 纯日期表示该日全天，展开到 23:59:59，保持旧客户端语义不变
+					end = t.Add(24*time.Hour - time.Second)
+				} else {
+					// 秒级精度按字面值使用，不再隐式补到当日末尾
+					end = t
+				}
 			}
 		}
 	default:
@@ -134,21 +158,11 @@ func parsePagedTimeRange(c *gin.Context) (int64, int64, error) {
 	// dateOnly 用于区分两种 end_date 语义：纯日期 YYYY-MM-DD 表示"该日全天"，
 	// 而显式 00:00:00 才被视为边界时刻。否则 start=08-19&end=08-20 这种
 	// 跨两天的请求会被误当成 08-19 单日放行。
-	parse := func(field, v string) (t time.Time, dateOnly bool, err error) {
-		if t, err = time.ParseInLocation("2006-01-02 15:04:05", v, loc); err == nil {
-			return t, false, nil
-		}
-		if t, err = time.ParseInLocation("2006-01-02", v, loc); err == nil {
-			return t, true, nil
-		}
-		return time.Time{}, false, fmt.Errorf("invalid %s: expected YYYY-MM-DD or YYYY-MM-DD HH:mm:ss", field)
-	}
-
-	start, _, err := parse("start_date", startDate)
+	start, _, err := parseRankingDate("start_date", startDate, loc)
 	if err != nil {
 		return 0, 0, err
 	}
-	end, endDateOnly, err := parse("end_date", endDate)
+	end, endDateOnly, err := parseRankingDate("end_date", endDate, loc)
 	if err != nil {
 		return 0, 0, err
 	}
