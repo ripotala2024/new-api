@@ -24,15 +24,23 @@ var validRankingExportScopes = map[string]bool{
 // 与 controller 解耦以便单测覆盖：金额列的折算口径必须与页面一致，
 // 这是最容易出错也最需要锁定的部分。
 // 即使 items 为空也返回表头，避免导出一个没有列名的空文件。
-func buildRankingExportRows(scope string, items []*model.RankingItem, symbol string, rate float64, displayType string) ([]string, [][]string) {
+//
+// username 为页面上的用户名筛选值。group 维度不按用户分组，用户信息只体现在
+// 过滤条件里，导出后无从判断数据归属；筛选生效时补一列「所属用户」回填该值
+// （精确匹配，故全部行都属于同一用户）。token 维度本身已有该列，不重复添加。
+func buildRankingExportRows(scope string, items []*model.RankingItem, symbol string, rate float64, displayType string, username string) ([]string, [][]string) {
 	amount := func(quota float64) string {
 		return formatAmountForExport(quota/common.QuotaPerUnit, symbol, rate, displayType)
 	}
 
 	var header []string
-	if scope == "token" {
+	groupScopeWithUser := scope == "group" && username != ""
+	switch {
+	case scope == "token":
 		header = []string{"令牌名称", "所属用户", "分组", "消耗金额", "原价金额", "总Token"}
-	} else {
+	case groupScopeWithUser:
+		header = []string{"分组名称", "所属用户", "消耗金额", "原价金额", "总Token"}
+	default:
 		header = []string{"分组名称", "消耗金额", "原价金额", "总Token"}
 	}
 
@@ -46,11 +54,15 @@ func buildRankingExportRows(scope string, items []*model.RankingItem, symbol str
 			})
 			continue
 		}
-		rows = append(rows, []string{
-			it.Name,
+		row := []string{it.Name}
+		if groupScopeWithUser {
+			row = append(row, username)
+		}
+		row = append(row,
 			amount(float64(it.Quota)), amount(it.OriginalQuota),
 			strconv.FormatInt(it.TotalTokens, 10),
-		})
+		)
+		rows = append(rows, row)
 	}
 	return header, rows
 }
@@ -102,7 +114,7 @@ func ExportRankingCSV(c *gin.Context) {
 	}
 
 	symbol, rate, displayType := getExportCurrencyConfig()
-	header, rows := buildRankingExportRows(scope, items, symbol, rate, displayType)
+	header, rows := buildRankingExportRows(scope, items, symbol, rate, displayType, username)
 
 	c.Header("Content-Type", "text/csv; charset=utf-8")
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=ranking_%s_export.csv", scope))

@@ -16,7 +16,7 @@ func TestBuildRankingExportRows_TokenScope(t *testing.T) {
 			Quota: 250000, OriginalQuota: 500000, TotalTokens: 12345},
 	}
 
-	header, rows := buildRankingExportRows("token", items, "$", 1.0, "USD")
+	header, rows := buildRankingExportRows("token", items, "$", 1.0, "USD", "")
 
 	assert.Equal(t,
 		[]string{"令牌名称", "所属用户", "分组", "消耗金额", "原价金额", "总Token"},
@@ -38,7 +38,7 @@ func TestBuildRankingExportRows_GroupScope(t *testing.T) {
 		{Name: "g1", Quota: 250000, OriginalQuota: 500000, TotalTokens: 999},
 	}
 
-	header, rows := buildRankingExportRows("group", items, "$", 1.0, "USD")
+	header, rows := buildRankingExportRows("group", items, "$", 1.0, "USD", "")
 
 	assert.Equal(t,
 		[]string{"分组名称", "消耗金额", "原价金额", "总Token"},
@@ -51,12 +51,56 @@ func TestBuildRankingExportRows_GroupScope(t *testing.T) {
 	assert.Equal(t, "999", rows[0][3])
 }
 
+// TestBuildRankingExportRows_GroupScopeWithUsername 回归：分组排行按用户名筛选时，
+// 导出必须带「所属用户」列并回填筛选值，否则导出文件无法区分数据归属。
+func TestBuildRankingExportRows_GroupScopeWithUsername(t *testing.T) {
+	items := []*model.RankingItem{
+		{Name: "g1", Quota: 250000, OriginalQuota: 500000, TotalTokens: 999},
+		{Name: "g2", Quota: 500000, OriginalQuota: 500000, TotalTokens: 1},
+	}
+
+	header, rows := buildRankingExportRows("group", items, "$", 1.0, "USD", "zl")
+
+	assert.Equal(t,
+		[]string{"分组名称", "所属用户", "消耗金额", "原价金额", "总Token"},
+		header)
+	require.Len(t, rows, 2)
+	for i, row := range rows {
+		require.Len(t, row, len(header), "第 %d 行列数必须与表头一致", i)
+		assert.Equal(t, "zl", row[1], "所属用户列回填筛选值")
+	}
+	assert.Equal(t, "g1", rows[0][0])
+	assert.Equal(t, "$0.500000", rows[0][2])
+	assert.Equal(t, "$1.000000", rows[0][3])
+	assert.Equal(t, "999", rows[0][4])
+	assert.Equal(t, "g2", rows[1][0])
+	assert.Equal(t, "$1.000000", rows[1][2])
+}
+
+// TestBuildRankingExportRows_TokenScopeIgnoresUsernameFilter token 维度自带
+// 「所属用户」列，筛选值不得导致重复列。
+func TestBuildRankingExportRows_TokenScopeIgnoresUsernameFilter(t *testing.T) {
+	items := []*model.RankingItem{
+		{Name: "tok-a", UserName: "zl", Group: "g1",
+			Quota: 250000, OriginalQuota: 500000, TotalTokens: 12345},
+	}
+
+	header, rows := buildRankingExportRows("token", items, "$", 1.0, "USD", "zl")
+
+	assert.Equal(t,
+		[]string{"令牌名称", "所属用户", "分组", "消耗金额", "原价金额", "总Token"},
+		header)
+	require.Len(t, rows, 1)
+	require.Len(t, rows[0], len(header))
+	assert.Equal(t, "zl", rows[0][1])
+}
+
 // TestBuildRankingExportRows_EmptyItems 空结果仍须返回表头，
 // 否则导出的 CSV 会是一个没有列名的空文件。
 func TestBuildRankingExportRows_EmptyItems(t *testing.T) {
 	for _, scope := range []string{"token", "group"} {
 		t.Run(scope, func(t *testing.T) {
-			header, rows := buildRankingExportRows(scope, nil, "$", 1.0, "USD")
+			header, rows := buildRankingExportRows(scope, nil, "$", 1.0, "USD", "")
 
 			assert.NotEmpty(t, header)
 			assert.Empty(t, rows)
