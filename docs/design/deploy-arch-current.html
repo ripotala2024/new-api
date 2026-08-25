@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>new-api 生产部署架构 — 现状</title>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #f5f5f5;
+    --paper-2: #ececec;
+    --ink: #2d3142;
+    --muted: #4f5d75;
+    --soft: #7a8399;
+    --rule: rgba(45, 49, 66, 0.12);
+    --rule-solid: #bfc0c0;
+    --accent: #eb6c36;
+    --link: #2e5aa8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 3rem 2rem 4rem;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: 'Geist', system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+  .eyebrow {
+    font-family: 'Geist Mono', monospace;
+    font-size: 8px;
+    font-weight: 500;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 0 0 0.75rem;
+  }
+  h1 {
+    font-family: 'Instrument Serif', serif;
+    font-size: 1.75rem;
+    font-weight: 400;
+    line-height: 1.2;
+    margin: 0 0 0.5rem;
+  }
+  .subtitle {
+    font-size: 13px;
+    color: var(--muted);
+    margin: 0 0 2.5rem;
+    max-width: 62ch;
+    line-height: 1.6;
+  }
+  svg { display: block; width: 100%; height: auto; }
+  .cards {
+    display: grid;
+    grid-template-columns: 1.1fr 1fr 0.9fr;
+    gap: 1rem;
+    margin-top: 2.5rem;
+  }
+  .card {
+    background: #ffffff;
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    padding: 1.25rem;
+  }
+  .card .eyebrow { margin-bottom: 0.5rem; }
+  .card-header { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
+  .card-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .card-dot.accent { background: var(--accent); }
+  .card-dot.ink { background: var(--ink); }
+  .card-dot.link { background: var(--link); }
+  .card h3 { font-size: 13px; font-weight: 600; margin: 0; }
+  .card ul { margin: 0; padding-left: 1.1rem; }
+  .card li { font-size: 12px; color: var(--muted); line-height: 1.7; }
+  .card li code {
+    font-family: 'Geist Mono', monospace;
+    font-size: 10px;
+    color: var(--ink);
+  }
+  footer {
+    margin-top: 3rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--rule);
+    font-family: 'Geist Mono', monospace;
+    font-size: 9px;
+    letter-spacing: 0.08em;
+    color: var(--soft);
+  }
+  @media (max-width: 860px) { .cards { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="eyebrow">Deployment Topology · Production · 2026-08</p>
+  <h1>new-api 生产部署架构 — 现状</h1>
+  <p class="subtitle">
+    单台阿里云 ECS，宿主机雷池 WAF 终结 TLS 并反代到自建 k3s 的 NodePort。应用、PostgreSQL、Redis 全部落在同一节点的 hostPath 上；只有会话轨迹的队列与归档使用了阿里云托管服务。
+  </p>
+
+  <svg viewBox="0 0 1152 736" role="img" aria-label="new-api 当前生产部署架构图">
+    <defs>
+      <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+        <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+      </marker>
+      <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+        <polygon points="0 0, 8 3, 0 6" fill="#eb6c36"/>
+      </marker>
+      <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+        <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+      </marker>
+    </defs>
+
+    <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+    <!-- ==================== 边界：阿里云 ECS 单节点 ==================== -->
+    <rect x="176" y="88" width="712" height="496" rx="8"
+          fill="rgba(235,108,54,0.05)" stroke="rgba(235,108,54,0.50)"
+          stroke-width="1" stroke-dasharray="4,4"/>
+    <rect x="196" y="80" width="252" height="16" fill="#f5f5f5"/>
+    <text x="200" y="92" fill="#eb6c36" font-size="8" font-weight="500"
+          font-family="'Geist Mono', monospace" letter-spacing="0.14em">ALIYUN ECS · 单节点 · 单一故障域</text>
+
+    <!-- ==================== 边界：k3s 集群 ==================== -->
+    <rect x="344" y="128" width="520" height="432" rx="8"
+          fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.20)"
+          stroke-width="1" stroke-dasharray="4,3"/>
+    <rect x="364" y="120" width="212" height="16" fill="#f5f5f5"/>
+    <text x="368" y="132" fill="#7a8399" font-size="8" font-weight="500"
+          font-family="'Geist Mono', monospace" letter-spacing="0.14em">K3S · ns/new-api · SERVER+AGENT 同机</text>
+
+    <!-- ==================== 箭头（先画，压在盒子下） ==================== -->
+    <!-- 客户端 → nginx -->
+    <path d="M 148 212 H 192" stroke="#2e5aa8" stroke-width="1" fill="none" marker-end="url(#arrow-link)"/>
+    <!-- nginx → new-api（NodePort） -->
+    <path d="M 316 212 H 368" stroke="#2e5aa8" stroke-width="1" fill="none" marker-end="url(#arrow-link)"/>
+    <!-- nginx → token-portal -->
+    <path d="M 256 248 V 332 H 368" stroke="#2e5aa8" stroke-width="1" fill="none" marker-end="url(#arrow-link)"/>
+    <!-- new-api → PostgreSQL -->
+    <path d="M 536 196 H 664" stroke="#4f5d75" stroke-width="1" fill="none" marker-end="url(#arrow)"/>
+    <!-- new-api → Redis -->
+    <path d="M 536 228 H 604 V 340 H 664" stroke="#4f5d75" stroke-width="1" fill="none" marker-end="url(#arrow)"/>
+    <!-- token-portal → new-api（内部 admin API） -->
+    <path d="M 456 292 V 264" stroke="#4f5d75" stroke-width="1" fill="none"
+          stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+    <!-- new-api → 阿里云 Redis（RPUSH 轨迹） -->
+    <path d="M 456 164 V 108 H 1024 V 412" stroke="#eb6c36" stroke-width="1" fill="none" marker-end="url(#arrow-accent)"/>
+    <!-- 阿里云 Redis → trace-uploader（BLPOP） -->
+    <path d="M 940 456 H 540" stroke="#eb6c36" stroke-width="1" fill="none" marker-end="url(#arrow-accent)"/>
+    <!-- trace-uploader → OSS -->
+    <path d="M 456 500 V 576 H 940" stroke="#eb6c36" stroke-width="1" fill="none" marker-end="url(#arrow-accent)"/>
+
+    <!-- 箭头标签（带遮罩） -->
+    <rect x="146" y="188" width="48" height="12" rx="2" fill="#f5f5f5"/>
+    <text x="170" y="197" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.06em">TLS 443</text>
+
+    <rect x="318" y="188" width="48" height="12" rx="2" fill="#f5f5f5"/>
+    <text x="342" y="197" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.06em">NODEPORT</text>
+
+    <rect x="288" y="320" width="44" height="12" rx="2" fill="#f5f5f5"/>
+    <text x="310" y="329" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.06em">PORTAL</text>
+
+    <rect x="572" y="184" width="56" height="12" rx="2" fill="#f5f5f5"/>
+    <text x="600" y="193" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.06em">GORM 5432</text>
+
+    <rect x="612" y="328" width="48" height="12" rx="2" fill="#f5f5f5"/>
+    <text x="636" y="337" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.06em">CACHE</text>
+
+    <rect x="464" y="268" width="60" height="12" rx="2" fill="#f5f5f5"/>
+    <text x="468" y="277" fill="#7a8399" font-size="8" font-family="'Geist Mono', monospace"
+          letter-spacing="0.06em">ADMIN API</text>
+
+    <rect x="676" y="100" width="96" height="12" rx="2" fill="#f5f5f5"/>
+    <text x="724" y="109" fill="#eb6c36" font-size="8" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.06em">RPUSH trace:queue</text>
+
+    <rect x="712" y="444" width="48" height="12" rx="2" fill="#f5f5f5"/>
+    <text x="736" y="453" fill="#eb6c36" font-size="8" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.06em">BLPOP</text>
+
+    <rect x="672" y="564" width="64" height="12" rx="2" fill="#f5f5f5"/>
+    <text x="704" y="573" fill="#eb6c36" font-size="8" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.06em">PUT jsonl</text>
+
+    <!-- ==================== 节点：客户端 ==================== -->
+    <rect x="24" y="176" width="120" height="72" rx="6" fill="#f5f5f5"/>
+    <rect x="24" y="176" width="120" height="72" rx="6"
+          fill="rgba(79,93,117,0.10)" stroke="#7a8399" stroke-width="1"/>
+    <rect x="32" y="182" width="40" height="12" rx="2" fill="transparent"
+          stroke="rgba(122,131,153,0.40)" stroke-width="0.8"/>
+    <text x="52" y="191" fill="#7a8399" font-size="7" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.08em">CLIENT</text>
+    <text x="84" y="216" fill="#2d3142" font-size="12" font-weight="600"
+          font-family="'Geist', sans-serif" text-anchor="middle">API 调用方</text>
+    <text x="84" y="234" fill="#4f5d75" font-size="9"
+          font-family="'Geist Mono', monospace" text-anchor="middle">zyapi.xmsxb.com</text>
+
+    <!-- ==================== 节点：宿主机 nginx ==================== -->
+    <rect x="200" y="176" width="116" height="72" rx="6" fill="#f5f5f5"/>
+    <rect x="200" y="176" width="116" height="72" rx="6"
+          fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <rect x="208" y="182" width="36" height="12" rx="2" fill="transparent"
+          stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+    <text x="226" y="191" fill="rgba(45,49,66,0.80)" font-size="7" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.08em">HOST</text>
+    <text x="258" y="216" fill="#2d3142" font-size="12" font-weight="600"
+          font-family="'Geist', sans-serif" text-anchor="middle">雷池 WAF</text>
+    <text x="258" y="234" fill="#4f5d75" font-size="9"
+          font-family="'Geist Mono', monospace" text-anchor="middle">TLS · 反代 · 防护</text>
+
+    <!-- ==================== 节点：new-api（FOCAL 单副本） ==================== -->
+    <rect x="376" y="168" width="160" height="88" rx="6" fill="#f5f5f5"/>
+    <rect x="376" y="168" width="160" height="88" rx="6"
+          fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1"/>
+    <rect x="384" y="176" width="60" height="12" rx="2" fill="transparent"
+          stroke="rgba(235,108,54,0.40)" stroke-width="0.8"/>
+    <text x="414" y="185" fill="#eb6c36" font-size="7" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.08em">DEPLOYMENT</text>
+    <text x="456" y="212" fill="#2d3142" font-size="12" font-weight="600"
+          font-family="'Geist', sans-serif" text-anchor="middle">new-api</text>
+    <text x="456" y="228" fill="#4f5d75" font-size="9"
+          font-family="'Geist Mono', monospace" text-anchor="middle">replicas=1 · :3000</text>
+    <text x="456" y="244" fill="#4f5d75" font-size="9"
+          font-family="'Geist Mono', monospace" text-anchor="middle">hostPath /data /logs</text>
+
+    <!-- ==================== 节点：token-portal ==================== -->
+    <rect x="376" y="296" width="160" height="72" rx="6" fill="#f5f5f5"/>
+    <rect x="376" y="296" width="160" height="72" rx="6"
+          fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <rect x="384" y="304" width="60" height="12" rx="2" fill="transparent"
+          stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+    <text x="414" y="313" fill="rgba(45,49,66,0.80)" font-size="7" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.08em">DEPLOYMENT</text>
+    <text x="456" y="338" fill="#2d3142" font-size="12" font-weight="600"
+          font-family="'Geist', sans-serif" text-anchor="middle">token-portal</text>
+    <text x="456" y="356" fill="#4f5d75" font-size="9"
+          font-family="'Geist Mono', monospace" text-anchor="middle">令牌门户 · 无状态</text>
+
+    <!-- ==================== 节点：trace-uploader ==================== -->
+    <rect x="376" y="416" width="160" height="84" rx="6" fill="#f5f5f5"/>
+    <rect x="376" y="416" width="160" height="84" rx="6"
+          fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <rect x="384" y="424" width="60" height="12" rx="2" fill="transparent"
+          stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+    <text x="414" y="433" fill="rgba(45,49,66,0.80)" font-size="7" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.08em">DEPLOYMENT</text>
+    <text x="456" y="460" fill="#2d3142" font-size="12" font-weight="600"
+          font-family="'Geist', sans-serif" text-anchor="middle">trace-uploader</text>
+    <text x="456" y="476" fill="#4f5d75" font-size="9"
+          font-family="'Geist Mono', monospace" text-anchor="middle">聚合 session</text>
+    <text x="456" y="492" fill="#4f5d75" font-size="9"
+          font-family="'Geist Mono', monospace" text-anchor="middle">单消费者</text>
+
+    <!-- ==================== 节点：PostgreSQL ==================== -->
+    <rect x="664" y="168" width="168" height="88" rx="6" fill="#f5f5f5"/>
+    <rect x="664" y="168" width="168" height="88" rx="6"
+          fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+    <rect x="672" y="176" width="60" height="12" rx="2" fill="transparent"
+          stroke="rgba(79,93,117,0.40)" stroke-width="0.8"/>
+    <text x="702" y="185" fill="rgba(79,93,117,0.90)" font-size="7" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.08em">STATEFULSET</text>
+    <text x="748" y="212" fill="#2d3142" font-size="12" font-weight="600"
+          font-family="'Geist', sans-serif" text-anchor="middle">PostgreSQL 15</text>
+    <text x="748" y="228" fill="#4f5d75" font-size="9"
+          font-family="'Geist Mono', monospace" text-anchor="middle">replicas=1 · 无从库</text>
+    <text x="748" y="244" fill="#4f5d75" font-size="9"
+          font-family="'Geist Mono', monospace" text-anchor="middle">hostPath 裸盘</text>
+
+    <!-- ==================== 节点：Redis（自建缓存） ==================== -->
+    <rect x="664" y="296" width="168" height="88" rx="6" fill="#f5f5f5"/>
+    <rect x="664" y="296" width="168" height="88" rx="6"
+          fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+    <rect x="672" y="304" width="60" height="12" rx="2" fill="transparent"
+          stroke="rgba(79,93,117,0.40)" stroke-width="0.8"/>
+    <text x="702" y="313" fill="rgba(79,93,117,0.90)" font-size="7" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.08em">STATEFULSET</text>
+    <text x="748" y="340" fill="#2d3142" font-size="12" font-weight="600"
+          font-family="'Geist', sans-serif" text-anchor="middle">Redis 自建</text>
+    <text x="748" y="356" fill="#4f5d75" font-size="9"
+          font-family="'Geist Mono', monospace" text-anchor="middle">缓存 · 限流 · 批更</text>
+    <text x="748" y="372" fill="#4f5d75" font-size="9"
+          font-family="'Geist Mono', monospace" text-anchor="middle">hostPath 裸盘</text>
+
+    <!-- 编辑性批注：hostPath 无备份 -->
+    <path d="M 748 388 V 412 H 700" stroke="rgba(45,49,66,0.30)" stroke-width="0.8"
+          fill="none" stroke-dasharray="3,3"/>
+    <text x="692" y="416" fill="#4f5d75" font-size="14"
+          font-family="'Instrument Serif', serif" font-style="italic" text-anchor="end">无 PVC、无快照、无 PITR</text>
+
+    <!-- ==================== 节点：阿里云 Redis（轨迹队列） ==================== -->
+    <rect x="944" y="412" width="160" height="88" rx="6" fill="#f5f5f5"/>
+    <rect x="944" y="412" width="160" height="88" rx="6"
+          fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+    <rect x="952" y="420" width="52" height="12" rx="2" fill="transparent"
+          stroke="rgba(45,49,66,0.30)" stroke-width="0.8"/>
+    <text x="978" y="429" fill="rgba(45,49,66,0.70)" font-size="7" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.08em">MANAGED</text>
+    <text x="1024" y="456" fill="#2d3142" font-size="12" font-weight="600"
+          font-family="'Geist', sans-serif" text-anchor="middle">云数据库 Redis</text>
+    <text x="1024" y="472" fill="#4f5d75" font-size="9"
+          font-family="'Geist Mono', monospace" text-anchor="middle">trace:queue</text>
+    <text x="1024" y="488" fill="#4f5d75" font-size="9"
+          font-family="'Geist Mono', monospace" text-anchor="middle">会话轨迹缓冲</text>
+
+    <!-- ==================== 节点：阿里云 OSS ==================== -->
+    <rect x="944" y="536" width="160" height="80" rx="6" fill="#f5f5f5"/>
+    <rect x="944" y="536" width="160" height="80" rx="6"
+          fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+    <rect x="952" y="544" width="52" height="12" rx="2" fill="transparent"
+          stroke="rgba(45,49,66,0.30)" stroke-width="0.8"/>
+    <text x="978" y="553" fill="rgba(45,49,66,0.70)" font-size="7" font-family="'Geist Mono', monospace"
+          text-anchor="middle" letter-spacing="0.08em">MANAGED</text>
+    <text x="1024" y="580" fill="#2d3142" font-size="12" font-weight="600"
+          font-family="'Geist', sans-serif" text-anchor="middle">对象存储 OSS</text>
+    <text x="1024" y="600" fill="#4f5d75" font-size="9"
+          font-family="'Geist Mono', monospace" text-anchor="middle">traces/{token}/{session}</text>
+
+    <!-- ==================== 图例 ==================== -->
+    <line x1="24" y1="656" x2="1128" y2="656" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+    <text x="24" y="676" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace"
+          letter-spacing="0.14em">LEGEND</text>
+
+    <rect x="112" y="668" width="14" height="10" rx="2"
+          fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1"/>
+    <text x="132" y="676" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace">单点核心</text>
+
+    <rect x="248" y="668" width="14" height="10" rx="2" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <text x="268" y="676" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace">无状态负载</text>
+
+    <rect x="400" y="668" width="14" height="10" rx="2"
+          fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+    <text x="420" y="676" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace">自建有状态 · hostPath</text>
+
+    <rect x="608" y="668" width="14" height="10" rx="2"
+          fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+    <text x="628" y="676" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace">阿里云托管</text>
+
+    <line x1="756" y1="672" x2="792" y2="672" stroke="#2e5aa8" stroke-width="1" marker-end="url(#arrow-link)"/>
+    <text x="800" y="676" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace">南北向流量</text>
+
+    <line x1="924" y1="672" x2="960" y2="672" stroke="#eb6c36" stroke-width="1" marker-end="url(#arrow-accent)"/>
+    <text x="968" y="676" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace">会话轨迹链路</text>
+  </svg>
+
+  <div class="cards">
+    <div class="card">
+      <p class="eyebrow">FAILURE DOMAIN</p>
+      <div class="card-header"><span class="card-dot accent"></span><h3>单一故障域</h3></div>
+      <ul>
+        <li>ECS 宕机 = 全站不可用，无第二可用区</li>
+        <li>宿主机雷池 WAF 是唯一入口，无 SLB 兜底</li>
+        <li>k3s server 与 agent 同机，etcd 无副本</li>
+        <li><code>new-api</code> 实际 <code>replicas=1</code>，滚动更新即中断</li>
+      </ul>
+    </div>
+    <div class="card">
+      <p class="eyebrow">STATE &amp; DURABILITY</p>
+      <div class="card-header"><span class="card-dot ink"></span><h3>状态与持久化</h3></div>
+      <ul>
+        <li>PG / Redis 均 <code>hostPath</code>，未走 PVC</li>
+        <li>PG 单实例、无流复制、无自动备份</li>
+        <li>Redis 落盘在同一块系统盘上</li>
+        <li>应用 <code>/data</code> 与 <code>/app/logs</code> 同样绑定宿主机路径</li>
+      </ul>
+    </div>
+    <div class="card">
+      <p class="eyebrow">TRACE PIPELINE</p>
+      <div class="card-header"><span class="card-dot link"></span><h3>轨迹链路</h3></div>
+      <ul>
+        <li>写入侧已解耦到云 Redis</li>
+        <li><code>trace-uploader</code> 单消费者，无并发保护</li>
+        <li>归档在 OSS，是唯一天然多副本的数据</li>
+      </ul>
+    </div>
+  </div>
+
+  <footer>
+    SOURCE · deploy/k3s/*.yaml · 雷池 WAF（SafeLine，用户口述） · docs/trace-feature.md &nbsp;·&nbsp;
+    镜像仓库 registry.cn-beijing.aliyuncs.com &nbsp;·&nbsp; HPA 已声明 min=1/max=5，实际稳定在 1 副本
+  </footer>
+</div>
+</body>
+</html>
