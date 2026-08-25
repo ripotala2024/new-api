@@ -13,10 +13,22 @@ import (
 )
 
 // validRankingExportScopes 限定支持导出的维度。
-// 只有令牌与分组两个维度有导出需求，其余维度显式拒绝而非静默返回空文件。
+// 用户排行按用户分组，页面「搜索名称」已等价于用户名筛选，导出无额外价值，
+// 故显式拒绝而非静默返回空文件。
 var validRankingExportScopes = map[string]bool{
-	"token": true,
-	"group": true,
+	"token":   true,
+	"group":   true,
+	"model":   true,
+	"channel": true,
+}
+
+// rankingExportIdentityCols 各维度导出的前置标识列表头。
+// channel 维度带上 ID：渠道名称允许重复，且页面同样以 ID + 名称两列展示。
+var rankingExportIdentityCols = map[string][]string{
+	"token":   {"令牌名称", "所属用户", "分组"},
+	"group":   {"分组名称"},
+	"model":   {"模型名称"},
+	"channel": {"渠道ID", "渠道名称"},
 }
 
 // buildRankingExportRows 生成排行导出的表头与数据行。
@@ -25,37 +37,35 @@ var validRankingExportScopes = map[string]bool{
 // 这是最容易出错也最需要锁定的部分。
 // 即使 items 为空也返回表头，避免导出一个没有列名的空文件。
 //
-// username 为页面上的用户名筛选值。group 维度不按用户分组，用户信息只体现在
-// 过滤条件里，导出后无从判断数据归属；筛选生效时补一列「所属用户」回填该值
-// （精确匹配，故全部行都属于同一用户）。token 维度本身已有该列，不重复添加。
+// username 为页面上的用户名筛选值。除 token 外的维度都不按用户分组，用户信息
+// 只体现在过滤条件里，导出后无从判断数据归属；筛选生效时补一列「所属用户」
+// 回填该值（精确匹配，故全部行都属于同一用户）。token 维度本身已有该列，
+// 不重复添加。
 func buildRankingExportRows(scope string, items []*model.RankingItem, symbol string, rate float64, displayType string, username string) ([]string, [][]string) {
 	amount := func(quota float64) string {
 		return formatAmountForExport(quota/common.QuotaPerUnit, symbol, rate, displayType)
 	}
 
-	var header []string
-	groupScopeWithUser := scope == "group" && username != ""
-	switch {
-	case scope == "token":
-		header = []string{"令牌名称", "所属用户", "分组", "消耗金额", "原价金额", "总Token"}
-	case groupScopeWithUser:
-		header = []string{"分组名称", "所属用户", "消耗金额", "原价金额", "总Token"}
-	default:
-		header = []string{"分组名称", "消耗金额", "原价金额", "总Token"}
+	withUserCol := scope != "token" && username != ""
+
+	header := append([]string{}, rankingExportIdentityCols[scope]...)
+	if withUserCol {
+		header = append(header, "所属用户")
 	}
+	header = append(header, "消耗金额", "原价金额", "总Token")
 
 	rows := make([][]string, 0, len(items))
 	for _, it := range items {
-		if scope == "token" {
-			rows = append(rows, []string{
-				it.Name, it.UserName, it.Group,
-				amount(float64(it.Quota)), amount(it.OriginalQuota),
-				strconv.FormatInt(it.TotalTokens, 10),
-			})
-			continue
+		var row []string
+		switch scope {
+		case "token":
+			row = []string{it.Name, it.UserName, it.Group}
+		case "channel":
+			row = []string{strconv.Itoa(it.ID), it.Name}
+		default:
+			row = []string{it.Name}
 		}
-		row := []string{it.Name}
-		if groupScopeWithUser {
+		if withUserCol {
 			row = append(row, username)
 		}
 		row = append(row,
@@ -106,8 +116,16 @@ func ExportRankingCSV(c *gin.Context) {
 		startTime, endTime = checkAndFallbackTimeRange(startTime, endTime)
 	}
 
-	// limit=0：导出当前筛选条件下的全部聚合行
-	items, _, err := model.GetRanking(scope, startTime, endTime, 0, username, 0, 0, false)
+	// limit=0：导出当前筛选条件下的全部聚合行。
+	// channel 维度的主查询只出 channel_id，名称需另查 channels 表回填，
+	// 否则导出的「渠道名称」列会全为空。
+	var items []*model.RankingItem
+	var err error
+	if scope == "channel" {
+		items, _, err = model.GetRankingWithChannelNames(startTime, endTime, username, 0, 0, false)
+	} else {
+		items, _, err = model.GetRanking(scope, startTime, endTime, 0, username, 0, 0, false)
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
