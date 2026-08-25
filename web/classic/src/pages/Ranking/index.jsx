@@ -54,8 +54,9 @@ const LIMIT_OPTIONS = [
   { value: 0, labelKey: '不限' },
 ];
 
-// 支持服务端用户名筛选与导出的维度。其他维度（用户/模型/渠道）无此需求。
-const USER_FILTER_SCOPES = ['token', 'group'];
+// 支持服务端用户名筛选与导出的维度。
+// 用户排行不在内：它本身按用户分组，服务端用户名筛选等价于已有的本地「搜索名称」。
+const USER_FILTER_SCOPES = ['token', 'group', 'model', 'channel'];
 
 const ERROR_RATE_OPTIONS = [
   { value: 0, labelKey: '不限' },
@@ -396,7 +397,8 @@ export default function Ranking() {
       const downloadUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = downloadUrl;
-      link.download = 'ranking_export.csv';
+      // 带上维度：四个维度都可导出，同名文件下载到一起无法区分
+      link.download = `ranking_${scope}_export.csv`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
