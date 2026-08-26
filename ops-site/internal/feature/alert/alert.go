@@ -188,3 +188,103 @@ func errorEventThrottleFooter(seq int) string {
 	}
 	return "> 第 3 报（距上次 ≥30 分钟），后续静默直至人工处置。\n"
 }
+
+// LatencyEventArgs 是延迟预警告警的文案字段（供 latmon poll job）。
+type LatencyEventArgs struct {
+	StationName  string // 主站名
+	Channel      string // 渠道「名称(#id)」，调用方已拼好
+	Model        string
+	ThresholdMs  int64 // 判定阈值（毫秒）
+	RatioPct     int   // 触发时实际超标占比
+	SampleHit    int64 // 窗口内超标条数
+	SampleTotal  int64 // 窗口内总有效调用数
+	MaxLatencyMs int64 // 历史最大延迟
+	AvgLatencyMs int64 // 命中样本平均延迟
+	HitCount     int64 // 事件累计命中样本数（跨轮累加，非本窗口值）
+	StreamHits   int64 // 命中里的流式条数
+	NonStreamHit int64 // 命中里的非流式条数
+	WindowSec    int   // 判定窗口（秒）
+	FirstSeen    string
+	LastSeen     string
+	DetailURL    string
+	Seq          int // 收敛次序 1..3
+}
+
+// LatencyEventMarkdown 渠道模型延迟预警告警。
+//
+// 占比与样本量同时给：只说「62% 超标」无从判断严重性，可能是 100 次里 62 次，
+// 也可能是 8 次里 5 次，后者更可能是抽样偶然。
+//
+// 流式/非流式命中数分列，因为两者口径不同——流式测的是首字延迟，非流式测的是
+// 整个请求耗时。全是非流式命中时，很可能只是长文本请求正常偏慢而非故障。
+func LatencyEventMarkdown(a LatencyEventArgs) string {
+	return fmt.Sprintf(
+		"### 🐢 延迟预警\n\n"+
+			"- 站点：**%s**\n"+
+			"- 渠道：%s\n"+
+			"- 模型：%s\n"+
+			"- 超标占比：**%d%%**（近 %s 内 %d/%d 次 ≥ %s）\n"+
+			"%s"+
+			"%s"+
+			"%s"+
+			"- [查看详情](%s)\n",
+		a.StationName, a.Channel, a.Model,
+		a.RatioPct, formatDurationSec(a.WindowSec), a.SampleHit, a.SampleTotal,
+		formatLatency(a.ThresholdMs),
+		latencyStatLine(a.MaxLatencyMs, a.AvgLatencyMs),
+		latencyStreamLine(a.StreamHits, a.NonStreamHit),
+		errorEventTimeLines(a.FirstSeen, a.LastSeen, a.HitCount),
+		a.DetailURL) + errorEventThrottleFooter(a.Seq)
+}
+
+// latencyStatLine 渲染最大/平均延迟行。两者都为 0（无样本）时整行省略，
+// 避免印出「最大 0ms」这种误导性文本。
+func latencyStatLine(maxMs, avgMs int64) string {
+	if maxMs <= 0 && avgMs <= 0 {
+		return ""
+	}
+	if avgMs <= 0 {
+		return fmt.Sprintf("- 最大延迟：%s\n", formatLatency(maxMs))
+	}
+	return fmt.Sprintf("- 延迟：最大 %s / 平均 %s\n",
+		formatLatency(maxMs), formatLatency(avgMs))
+}
+
+// latencyStreamLine 渲染流式/非流式命中构成。只有一类时不拆分，
+// 拆了也是「流式 5 / 非流式 0」这种半边为零的噪声。
+func latencyStreamLine(streamHits, nonStreamHits int64) string {
+	if streamHits > 0 && nonStreamHits > 0 {
+		return fmt.Sprintf("- 构成：流式首字 %d 次 / 非流式耗时 %d 次\n",
+			streamHits, nonStreamHits)
+	}
+	if streamHits > 0 {
+		return fmt.Sprintf("- 构成：流式首字 %d 次\n", streamHits)
+	}
+	if nonStreamHits > 0 {
+		return fmt.Sprintf("- 构成：非流式耗时 %d 次\n", nonStreamHits)
+	}
+	return ""
+}
+
+// formatLatency 把毫秒渲染成可读文本：≥1s 用秒（一位小数），否则用毫秒。
+// 阈值场景下的数值多在几十秒量级，「30.0s」比「30000ms」好读。
+func formatLatency(ms int64) string {
+	if ms <= 0 {
+		return "0ms"
+	}
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	return fmt.Sprintf("%.1fs", float64(ms)/1000)
+}
+
+// formatDurationSec 把秒渲染成可读窗口文本（整分钟折成「N 分钟」）。
+func formatDurationSec(sec int) string {
+	if sec <= 0 {
+		return "0 秒"
+	}
+	if sec%60 == 0 {
+		return fmt.Sprintf("%d 分钟", sec/60)
+	}
+	return fmt.Sprintf("%d 秒", sec)
+}
