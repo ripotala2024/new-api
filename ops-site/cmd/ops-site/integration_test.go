@@ -22,6 +22,7 @@ var statefulFeatures = []struct {
 	{"authz", "ops_role"},
 	{"userbalance", "ub_watch"},
 	{"errmon", "error_event"},
+	{"latmon", "lat_event"},
 	{"logsync", "logsync_rule"},
 }
 

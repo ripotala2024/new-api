@@ -1,0 +1,391 @@
+/* latmon 页面样式。
+ *
+ * 只补 shell.css 没有的部分：KPI 网格、筛选栏控件宽度、占比/延迟徽标、
+ * 弹窗与抽屉。基础卡片、按钮、表格、徽标全部复用 shell.css 的 .ops-* 类，
+ * 不复制 errmon.css——那份 26KB 的样式表里绝大多数规则与本页无关，
+ * 引用它会形成隐式依赖，改那边会莫名影响这边。
+ */
+
+:root {
+  --lm-t2: #64748b;
+  --lm-t3: #94a3b8;
+  --lm-line: #e2e8f0;
+  --lm-danger: #dc2626;
+  --lm-warn: #d97706;
+  --lm-ok: #059669;
+}
+
+/* ---- KPI ---- */
+
+/* 五张卡而非默认四列：延迟场景下「最大延迟」是判断紧急度的核心指标，
+ * 挤掉它去凑四列会让页面丢掉最有用的那个数。 */
+.lm-kpi-grid {
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+}
+
+.lm-kpi-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--lm-t3);
+}
+
+.lm-danger { color: var(--lm-danger); }
+
+/* ---- 规则栏 ---- */
+
+.lm-cfg-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 20px;
+  margin-top: 10px;
+}
+
+.lm-cfg-title {
+  font-size: 13px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+/* 规则摘要是一整句自然语言，容器压缩时允许换行而非截断——
+ * 判定规则被截断等于看不懂当前在按什么标准报警。 */
+.lm-cfg-text {
+  flex: 1;
+  font-size: 12px;
+  color: var(--lm-t2);
+  line-height: 1.6;
+}
+
+/* ---- 筛选栏 ---- */
+
+.lm-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 20px;
+  margin-top: 10px;
+}
+
+.lm-input-sm { width: 80px; }
+.lm-input-md { width: 160px; }
+.lm-input-dt { width: 190px; }
+
+.lm-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--lm-line);
+  margin: 0 4px;
+}
+
+.lm-msg {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--lm-t3);
+}
+
+/* 状态胶囊 */
+.lm-pill {
+  padding: 4px 12px;
+  border: 1px solid var(--lm-line);
+  border-radius: 999px;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: background .15s, border-color .15s;
+}
+
+.lm-pill:hover { border-color: #94a3b8; }
+
+.lm-pill.active {
+  background: #1e293b;
+  border-color: #1e293b;
+  color: #fff;
+}
+
+/* ---- 表格内元素 ---- */
+
+.lm-dim {
+  color: var(--lm-t3);
+  font-size: 12px;
+}
+
+.lm-ratio {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+/* 占比分三档着色：≥50% 红、≥30% 橙、其余中性。分档而非线性渐变，
+ * 是为了让人扫一眼就能分出「必须马上看」与「记录一下」。 */
+.lm-ratio-high { color: var(--lm-danger); }
+.lm-ratio-mid { color: var(--lm-warn); }
+.lm-ratio-low { color: var(--lm-t2); }
+
+.lm-ratio-sub {
+  display: block;
+  font-size: 11px;
+  color: var(--lm-t3);
+}
+
+.lm-lat-max {
+  font-weight: 600;
+  color: var(--lm-danger);
+}
+
+.lm-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.lm-tag-stream {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.lm-tag-nonstream {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.lm-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lm-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.lm-pager {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: flex-end;
+  padding: 14px 20px;
+  margin-top: 10px;
+}
+
+/* ---- 弹窗 ---- */
+
+.lm-modal-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, .45);
+  z-index: 1000;
+  align-items: center;
+  justify-content: center;
+}
+
+/* .show 由 JS 加类切换。用 display 而非 opacity 控制可见性，
+ * 避免隐藏时仍然拦截点击。 */
+.lm-modal-overlay.show { display: flex; }
+
+.lm-modal {
+  background: #fff;
+  border-radius: 10px;
+  width: 520px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 64px);
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 20px 40px rgba(15, 23, 42, .2);
+}
+
+.lm-modal-head {
+  padding: 16px 20px;
+  font-size: 15px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--lm-line);
+}
+
+.lm-modal-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+}
+
+.lm-modal-foot {
+  padding: 12px 20px;
+  border-top: 1px solid var(--lm-line);
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.lm-form-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.lm-form-row label {
+  width: 110px;
+  flex-shrink: 0;
+  font-size: 13px;
+  text-align: right;
+}
+
+.lm-form-row input {
+  width: 100px;
+  padding: 6px 10px;
+  border: 1px solid var(--lm-line);
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.lm-unit {
+  font-size: 12px;
+  color: var(--lm-t3);
+}
+
+.lm-modal-hint {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border-left: 3px solid #cbd5e1;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--lm-t2);
+}
+
+.lm-modal-err {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--lm-danger);
+  min-height: 16px;
+}
+
+.lm-radio-row {
+  display: flex;
+  gap: 20px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+.lm-radio-row label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.lm-modal-body textarea {
+  width: 100%;
+  min-height: 90px;
+  padding: 8px 10px;
+  border: 1px solid var(--lm-line);
+  border-radius: 6px;
+  font-size: 13px;
+  font-family: inherit;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+/* ---- 样本抽屉 ---- */
+
+.lm-drawer-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, .45);
+  z-index: 1000;
+}
+
+.lm-drawer-overlay.show { display: block; }
+
+.lm-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 860px;
+  max-width: 100vw;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  box-shadow: -8px 0 24px rgba(15, 23, 42, .18);
+}
+
+.lm-drawer-head {
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--lm-line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.lm-drawer-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 20px 0;
+  border-bottom: 1px solid var(--lm-line);
+}
+
+.lm-tab {
+  padding: 7px 14px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--lm-t2);
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+
+.lm-tab:hover {
+  color: #0f172a;
+}
+
+.lm-tab.is-active {
+  color: #2563eb;
+  border-bottom-color: #2563eb;
+  font-weight: 600;
+}
+
+.lm-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 20px;
+}
+
+.lm-drawer-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--lm-line);
+}
+
+.lm-drawer-note {
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--lm-t3);
+}
+
+.lm-sample-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.lm-sample-table th,
+.lm-sample-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--lm-line);
+  text-align: left;
+}
+
+.lm-sample-table th {
+  font-weight: 600;
+  color: var(--lm-t2);
+  background: #f8fafc;
+}
