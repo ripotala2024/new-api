@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/dashboard"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/datasource"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/errmon"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/latmon"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logaggr"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logdegrade"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logsync"
@@ -53,6 +54,7 @@ func allFeatures() []shell.Feature {
 		// 监控
 		logaggr.NewFeature(),
 		errmon.NewFeature(),
+		latmon.NewFeature(),
 		tokenaggr.NewFeature(),
 		userbalance.NewFeature(),
 		// 运维
@@ -82,6 +84,7 @@ func featureMigrations() map[string][]string {
 		authz.NS:       authz.Migrations(),
 		userbalance.NS: userbalance.Migrations(),
 		errmon.NS:      errmon.Migrations(),
+		latmon.NS:      latmon.Migrations(),
 	}
 }
 
