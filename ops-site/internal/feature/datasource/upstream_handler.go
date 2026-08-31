@@ -537,6 +537,9 @@ func (h *upstreamHandler) testConnQuery(ctx context.Context, siteType, baseURL, 
 	if siteType == "sub2api" {
 		return QueryBalanceSub2API(ctx, baseURL, sk, userID)
 	}
+	if siteType == "teamo" {
+		return QueryBalanceTeamo(ctx, baseURL, sk, userID)
+	}
 	return h.queryFn(ctx, baseURL, sk, userID)
 }
 

@@ -770,3 +770,156 @@ func TestBalanceHTTPClientFallsBackToIPv6(t *testing.T) {
 
 	assert.Equal(t, "ipv6-only", string(body))
 }
+
+// TestQueryBalanceTeamo 覆盖 TeamoRouter /v1/billing/balance 的响应解析契约。
+// 响应样例取自官方文档 https://teamorouter.cn/zh/docs/open-api。
+// 与 sub2api 的两点结构差异是本函数不能复用 QueryBalanceSub2API 的原因，故逐项锁定：
+//   - 余额嵌在 balance 对象里（balance.value），不是顶层标量；
+//   - value 是字符串（"85.320000"）而非数字，必须 ParseFloat。
+func TestQueryBalanceTeamo(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		wantBal float64
+		wantErr string
+	}{
+		{
+			name:    "文档标准响应",
+			status:  http.StatusOK,
+			body:    `{"balance":{"value":"85.320000","currency":"USD"}}`,
+			wantBal: 85.32,
+		},
+		{
+			name:    "余额为 0 是合法业务态",
+			status:  http.StatusOK,
+			body:    `{"balance":{"value":"0.000000","currency":"USD"}}`,
+			wantBal: 0,
+		},
+		{
+			name:    "负余额（欠费）照常返回",
+			status:  http.StatusOK,
+			body:    `{"balance":{"value":"-12.500000","currency":"USD"}}`,
+			wantBal: -12.5,
+		},
+		{
+			name:    "value 带空白也能解析",
+			status:  http.StatusOK,
+			body:    `{"balance":{"value":" 42.10 ","currency":"USD"}}`,
+			wantBal: 42.10,
+		},
+		{
+			name:    "balance 对象缺失",
+			status:  http.StatusOK,
+			body:    `{"currency":"USD"}`,
+			wantErr: "no balance in response",
+		},
+		{
+			name:    "balance.value 缺失",
+			status:  http.StatusOK,
+			body:    `{"balance":{"currency":"USD"}}`,
+			wantErr: "no balance in response",
+		},
+		{
+			name:    "value 非数字须报错，不可静默当 0",
+			status:  http.StatusOK,
+			body:    `{"balance":{"value":"N/A","currency":"USD"}}`,
+			wantErr: "parse balance value",
+		},
+		{
+			name:    "余额超限幅拦截",
+			status:  http.StatusOK,
+			body:    `{"balance":{"value":"1e12","currency":"USD"}}`,
+			wantErr: "exceeds max",
+		},
+		{
+			// 文档定义 401 有 missing_auth_credential / invalid_api_key 两种，均属 Key 不可用。
+			name:    "401 invalid_api_key 判定为鉴权失败",
+			status:  http.StatusUnauthorized,
+			body:    `{"error":{"code":"invalid_api_key","message":"API Key 无效"}}`,
+			wantErr: "auth failed: status 401",
+		},
+		{
+			name:    "403 判定为鉴权失败",
+			status:  http.StatusForbidden,
+			body:    `{"error":{"code":"forbidden"}}`,
+			wantErr: "auth failed: status 403",
+		},
+		{
+			name:    "429 限流归为上游故障",
+			status:  http.StatusTooManyRequests,
+			body:    `{"error":{"code":"rate_limit_exceeded"}}`,
+			wantErr: "upstream status 429",
+		},
+		{
+			name:    "5xx 归为上游故障",
+			status:  http.StatusBadGateway,
+			body:    `bad gateway`,
+			wantErr: "upstream status 502",
+		},
+		{
+			name:    "非 JSON 响应报解析错误",
+			status:  http.StatusOK,
+			body:    `<html>login</html>`,
+			wantErr: "parse response",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// 路径与鉴权头是与上游的接口契约，逐请求校验。
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/v1/billing/balance", r.URL.Path)
+				assert.Equal(t, "Bearer sk-teamo-test", r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			// 带尾斜杠传入，同时验证 TrimRight 不会拼出 //v1/billing/balance。
+			bal, err := QueryBalanceTeamo(context.Background(), srv.URL+"/", "sk-teamo-test", 0)
+
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				assert.Zero(t, bal, "报错时余额必须为零值，避免调用方误用")
+				return
+			}
+			require.NoError(t, err)
+			assert.InDelta(t, tc.wantBal, bal, 1e-9)
+		})
+	}
+}
+
+// TestPollJob_QueryBalanceRoutesTeamo 验证 site_type=teamo 路由到 TeamoRouter 官方接口，
+// 且消耗字段一律留 nil——该站 /v1/billing/costs 与 /v1/usage 都是「当前鉴权 API Key」
+// 维度而非账户级，填入会让账户级累计消耗失真（与 sub2api 同一问题）。
+func TestPollJob_QueryBalanceRoutesTeamo(t *testing.T) {
+	var gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotAuth = r.URL.Path, r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"balance":{"value":"85.320000","currency":"USD"}}`))
+	}))
+	defer srv.Close()
+
+	// queryFn 注入哨兵：若被调用说明分发错了分支（teamo 被当成 new-api）。
+	j := &PollJob{queryFn: func(context.Context, string, string, int64) (float64, error) {
+		t.Fatal("teamo 不得回落到通用 queryFn（new-api 口径）")
+		return 0, nil
+	}}
+
+	snap, err := j.queryBalance(context.Background(), datasourcestore.UpstreamTarget{
+		SiteType: "teamo", BaseURL: srv.URL, SK: "sk-teamo-test",
+	})
+	require.NoError(t, err)
+	assert.InDelta(t, 85.32, snap.Balance, 1e-9)
+	assert.Equal(t, "/v1/billing/balance", gotPath)
+	assert.Equal(t, "Bearer sk-teamo-test", gotAuth)
+	assert.Nil(t, snap.Today, "Key 维度消耗不可信，须留 nil 交展示层推算")
+	assert.Nil(t, snap.Week)
+	assert.Nil(t, snap.Month)
+	assert.Nil(t, snap.Total)
+}

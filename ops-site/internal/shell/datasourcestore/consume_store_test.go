@@ -157,3 +157,25 @@ func TestUpstreamAttrs_KimiTypePersisted(t *testing.T) {
 	require.Len(t, enabled, 1)
 	assert.Equal(t, "kimi", enabled[0].SiteType)
 }
+
+// TestUpstreamAttrs_TeamoTypePersisted 锁住 teamo 属于合法站点类型：若被 normalizeSiteType
+// 降级成 new-api，采集会错误走 new-api 的 /api/user/self 而非 TeamoRouter 的
+// /v1/billing/balance，且因鉴权头口径不同而静默取不到余额。
+func TestUpstreamAttrs_TeamoTypePersisted(t *testing.T) {
+	s := newConsumeTestStore(t)
+	ctx := context.Background()
+	id, err := s.CreateUpstream(ctx, UpstreamTarget{
+		Name: "teamo 站", BaseURL: "https://teamorouter.cn", SK: "sk-teamo-xxx",
+		Enabled: true, SiteType: "teamo",
+	})
+	require.NoError(t, err)
+
+	got, err := s.GetUpstream(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "teamo", got.SiteType)
+
+	enabled, err := s.ListEnabledUpstream(ctx)
+	require.NoError(t, err)
+	require.Len(t, enabled, 1)
+	assert.Equal(t, "teamo", enabled[0].SiteType)
+}

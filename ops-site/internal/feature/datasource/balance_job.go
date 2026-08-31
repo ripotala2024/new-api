@@ -130,6 +130,9 @@ const (
 	sub2apiUsagePath = "/v1/usage"
 	// maxSub2APIBalance 为 10 亿美元上限，防异常数据（与 maxRawQuota 的 USD 口径一致）。
 	maxSub2APIBalance = 1e9
+
+	// teamoBalancePath 是 TeamoRouter 官方开放接口的余额端点（用站点 API Key 鉴权）。
+	teamoBalancePath = "/v1/billing/balance"
 )
 
 // QueryBalanceKimi 查询 Kimi 官方 API 余额（返回人民币原值）。
@@ -253,6 +256,74 @@ func QueryBalanceSub2API(ctx context.Context, baseURL, sk string, userID int64) 
 	}
 
 	return *balance, nil
+}
+
+// QueryBalanceTeamo 查询 TeamoRouter 站点余额（返回接口给出的原值，不做币种换算）。
+// API: GET {baseURL}/v1/billing/balance
+// Auth: Authorization: Bearer {sk}（站点 API Key，形如 sk-teamo-xxx）
+// Response: {"balance":{"value":"85.320000","currency":"USD"}}
+//
+// 与 sub2api 的两点差异，是这里不能复用 QueryBalanceSub2API 的原因：
+//  1. 余额是嵌套对象（balance.value）而非顶层标量；
+//  2. value 是字符串而非数字，须显式 ParseFloat——用 float64 直解会 unmarshal 失败。
+//
+// 该站另有 /v1/billing/costs（区间账单）与 /v1/usage（区间 token 用量），但两者都是
+// 「当前鉴权 API Key」维度而非账户级，与 sub2api 同样的口径问题，故一律不取：调用方
+// 只填 RPASnapshot.Balance，消耗字段留 nil 交由展示层按余额差值推算。
+//
+// userID 参数保留以对齐 queryFn 接口契约，TeamoRouter 鉴权只认 Bearer，实际忽略。
+func QueryBalanceTeamo(ctx context.Context, baseURL, sk string, userID int64) (float64, error) {
+	url := strings.TrimRight(baseURL, "/") + teamoBalancePath
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, fmt.Errorf("create request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+sk)
+
+	resp, err := balanceHTTPClient.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	// 文档定义 401 有 missing_auth_credential / invalid_api_key 两种，均属 Key 不可用。
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return 0, fmt.Errorf("auth failed: status %d", resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("upstream status %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodySize))
+	if err != nil {
+		return 0, fmt.Errorf("read body: %w", err)
+	}
+
+	// 指针区分「字段缺失」与「显式空串」：余额恰为 "0" 是合法业务态，不能当缺失。
+	var balResp struct {
+		Balance *struct {
+			Value    *string `json:"value"`
+			Currency string  `json:"currency"`
+		} `json:"balance"`
+	}
+	if err := json.Unmarshal(body, &balResp); err != nil {
+		return 0, fmt.Errorf("parse response: %w", err)
+	}
+	if balResp.Balance == nil || balResp.Balance.Value == nil {
+		return 0, fmt.Errorf("no balance in response")
+	}
+
+	balance, err := strconv.ParseFloat(strings.TrimSpace(*balResp.Balance.Value), 64)
+	if err != nil {
+		return 0, fmt.Errorf("parse balance value %q: %w", *balResp.Balance.Value, err)
+	}
+
+	// 负余额 = 欠费，属合法业务态，照常入库；仅对称限幅拦截异常数据。
+	if math.Abs(balance) > maxSub2APIBalance {
+		return 0, fmt.Errorf("invalid balance: %.2f exceeds max", balance)
+	}
+
+	return balance, nil
 }
 
 // PollJob 5min 采集：遍历 enabled target → 查余额 → 写 history → 状态边沿触发告警。
@@ -450,6 +521,15 @@ func (j *PollJob) queryBalance(ctx context.Context, t datasourcestore.UpstreamTa
 	// 故交由展示层按余额差值推算（RPASnapshot 消耗字段的 nil 语义即「未抓到，回退推算」）。
 	if t.SiteType == "sub2api" {
 		bal, err := QueryBalanceSub2API(ctx, t.BaseURL, t.SK, t.UserID)
+		if err != nil {
+			return RPASnapshot{}, err
+		}
+		return RPASnapshot{Balance: bal}, nil
+	}
+
+	// TeamoRouter 官方开放接口分支：同 sub2api，消耗字段是 Key 维度不可用，留 nil。
+	if t.SiteType == "teamo" {
+		bal, err := QueryBalanceTeamo(ctx, t.BaseURL, t.SK, t.UserID)
 		if err != nil {
 			return RPASnapshot{}, err
 		}
