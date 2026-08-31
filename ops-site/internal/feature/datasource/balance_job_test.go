@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -702,4 +704,69 @@ func TestPollJob_QueryBalanceRoutesSub2API(t *testing.T) {
 	assert.Nil(t, snap.Week)
 	assert.Nil(t, snap.Month)
 	assert.Nil(t, snap.Total, "本 Key 维度的 total 不得写入账户级历史")
+}
+
+// TestBalanceHTTPClientDialsIPv4First 锁定 IPv4 优先契约：被监控站点同时有 A 与 AAAA 时，
+// 必须落到 IPv4。回归 onebool.com 类场景——Cloudflare IPv6 边缘在 TLS 握手阶段回 RST，
+// 而 TCP 握手成功，导致 Go 的双栈回退（只覆盖 TCP dial 层）不生效，采集间歇性失败。
+func TestBalanceHTTPClientDialsIPv4First(t *testing.T) {
+	// 双栈监听：分别在 127.0.0.1 与 [::1] 起服务，用响应体区分实际落到哪一栈。
+	ln4, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln4.Close()
+	port := ln4.Addr().(*net.TCPAddr).Port
+
+	ln6, err := net.Listen("tcp6", fmt.Sprintf("[::1]:%d", port))
+	if err != nil {
+		t.Skipf("无法在同端口起 IPv6 监听，跳过双栈断言: %v", err)
+	}
+	defer ln6.Close()
+
+	srv4 := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ipv4"))
+	})}
+	srv6 := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ipv6"))
+	})}
+	go func() { _ = srv4.Serve(ln4) }()
+	go func() { _ = srv6.Serve(ln6) }()
+	defer srv4.Close()
+	defer srv6.Close()
+
+	// localhost 同时解析到 127.0.0.1 与 ::1，故可验证选栈优先级。
+	client := &http.Client{Transport: newIPv4FirstTransport(), Timeout: 5 * time.Second}
+	resp, err := client.Get(fmt.Sprintf("http://localhost:%d/", port))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	assert.Equal(t, "ipv4", string(body), "双栈可达时必须优先走 IPv4")
+}
+
+// TestBalanceHTTPClientFallsBackToIPv6 锁定回退契约：IPv4 不可达时仍须能经 IPv6 连通，
+// 避免为修 Cloudflare 问题而牺牲纯 IPv6 站点。
+func TestBalanceHTTPClientFallsBackToIPv6(t *testing.T) {
+	ln6, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("本机无 IPv6 回环，跳过: %v", err)
+	}
+	defer ln6.Close()
+
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ipv6-only"))
+	})}
+	go func() { _ = srv.Serve(ln6) }()
+	defer srv.Close()
+
+	// 只在 [::1] 有监听，该端口上 127.0.0.1 无服务 => tcp4 必失败，须回退 tcp6。
+	port := ln6.Addr().(*net.TCPAddr).Port
+	client := &http.Client{Transport: newIPv4FirstTransport(), Timeout: 5 * time.Second}
+	resp, err := client.Get(fmt.Sprintf("http://localhost:%d/", port))
+	require.NoError(t, err, "IPv4 不可达时必须回退到 IPv6")
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	assert.Equal(t, "ipv6-only", string(body))
 }

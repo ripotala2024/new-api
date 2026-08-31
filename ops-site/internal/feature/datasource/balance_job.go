@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -31,6 +32,39 @@ const (
 	stateBelow = "below"
 )
 
+// balanceHTTPClient 是被监控站点余额查询专用客户端：IPv4 优先、IPv6 兜底。
+//
+// 起因：部分被监控站点（如 onebool.com）挂在 Cloudflare 上，其 IPv6 边缘会在 TLS
+// 握手阶段回 RST，而 TCP 握手本身是成功的。Go 的 Happy Eyeballs 双栈回退只覆盖
+// TCP dial 层——TCP 一连上就算 dial 成功，之后 TLS 阶段的 RST 已超出回退范围，
+// 不会再退回 IPv4。于是每轮采集按系统选到 A 还是 AAAA 五五开地失败，表现为
+// 「余额时有时无」而非彻底不可用。
+//
+// 故这里显式先试 tcp4，仅当 IPv4 不可用（无 A 记录或连不通）才回落 tcp6，
+// 既修掉 Cloudflare IPv6 的 RST，也不牺牲纯 IPv6 站点的可达性。
+var balanceHTTPClient = &http.Client{
+	Timeout:   30 * time.Second,
+	Transport: newIPv4FirstTransport(),
+}
+
+// newIPv4FirstTransport 克隆默认 Transport 并替换 DialContext 为 IPv4 优先策略。
+func newIPv4FirstTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+		d := &net.Dialer{Timeout: 10 * time.Second}
+		conn, err4 := d.DialContext(ctx, "tcp4", addr)
+		if err4 == nil {
+			return conn, nil
+		}
+		conn, err6 := d.DialContext(ctx, "tcp6", addr)
+		if err6 == nil {
+			return conn, nil
+		}
+		return nil, fmt.Errorf("dial %s failed (ipv4: %v; ipv6: %v)", addr, err4, err6)
+	}
+	return tr
+}
+
 // StateOf 二态判定。对照 _legacy >= 语义：balance >= threshold（且 threshold>0）为非告警。
 // threshold<=0 视为未配置阈值，恒为 ok。迁自 balance.StateOf，逻辑不变。
 func StateOf(balance, threshold float64) string {
@@ -53,7 +87,7 @@ func QueryBalance(ctx context.Context, baseURL, sk string, userID int64) (float6
 	}
 	req.Header.Set("Authorization", sk)
 	req.Header.Set("New-Api-User", strconv.FormatInt(userID, 10))
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := balanceHTTPClient.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("request: %w", err)
 	}
@@ -111,7 +145,7 @@ func QueryBalanceKimi(ctx context.Context, baseURL, sk string, userID int64) (fl
 	}
 	req.Header.Set("Authorization", "Bearer "+sk)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := balanceHTTPClient.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("request: %w", err)
 	}
@@ -172,7 +206,7 @@ func QueryBalanceSub2API(ctx context.Context, baseURL, sk string, userID int64) 
 	}
 	req.Header.Set("Authorization", "Bearer "+sk)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := balanceHTTPClient.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("request: %w", err)
 	}
