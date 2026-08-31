@@ -81,6 +81,18 @@ var rpaAdapters = map[string]rpaAdapter{
 	// "nekoneko"。只带 cookie 不带签名时接口仍 200 但 body 是 {success:false,message:"未登录"}，
 	// 旧适配器会落到 no-balance——故签名头是必须的。crypto.subtle 在 Chromium 页面上下文可用。
 	"neko": {Name: "neko", Extract: `(async()=>{try{const secret='nekoneko';const path='/usage/summary';const ts=Math.floor(Date.now()/1e3).toString();const chars='abcdefghijklmnopqrstuvwxyz0123456789';let nonce='';for(let i=0;i<8;i++)nonce+=chars[Math.floor(Math.random()*chars.length)];const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(ts+nonce+path+secret));const sign=Array.from(new Uint8Array(buf),b=>b.toString(16).padStart(2,'0')).join('').substring(0,16);const r=await fetch('/api/usage/summary',{credentials:'include',headers:{'X-Timestamp':ts,'X-Nonce':nonce,'X-Sign':sign}});if(r.status===401||r.status===403)return JSON.stringify({ok:false,err:'auth-expired'});const j=await r.json();if(j&&j.success===false)return JSON.stringify({ok:false,err:'auth-expired'});const d=j.data||j;const num=x=>x==null||x===''?null:parseFloat(x);const value=num(d.balance);if(value==null)return JSON.stringify({ok:false,err:'no-balance'});const todayStats=d.today&&d.today.stats&&d.today.stats[0];const today=todayStats?num(todayStats.total_quota):null;const month=d.month?num(d.month.total_quota):null;return JSON.stringify({ok:true,value,today,month,raw:'neko-api'})}catch(e){const m=String(e);return JSON.stringify({ok:false,err:/auth-expired/.test(m)?'auth-expired':m})}})()`},
+
+	// I Code Easy（icodeeasy.cc，Next.js 静态导出 + 自研 Go 后端，不属于 new-api/sub2api 任何一类）：
+	// 余额=/api/user/profile→balance（页面显示为「余额: ¥335.99」，即人民币，字段无货币后缀）；
+	// 今日/近7天/本月=/api/user/usage/daily→daily_stats 逐日 cost_rmb 聚合（date 形如 "08-31"，
+	// 固定回最近 30 天，无年份）。鉴权头 Authorization: Bearer localStorage.token（JWT，TTL 30 天）。
+	//
+	// daily_stats 同时给 cost_usd 与 cost_rmb，两者比率约 0.3——远离真实汇率，故并非同一笔钱的两种
+	// 计价：cost_rmb 与余额同币种（实际扣费），cost_usd 是上游原价参考值。此处取 cost_rmb 与余额口径一致。
+	// 累计消耗该接口不提供（daily 只回 30 天窗口），故省略 total。
+	// 本月按 UTC+8 的月份前缀显式匹配 date，不用浏览器本地时区——RPA 容器跑 Etc/UTC，跨月会错 8 小时。
+	// /api/user/usage 只有 token 数与请求数、无金额，不用于消耗口径。
+	"icodeeasy": {Name: "icodeeasy", Extract: `(async()=>{try{const tk=localStorage.getItem('token');if(!tk)return JSON.stringify({ok:false,err:'no-token'});const H={'Authorization':'Bearer '+tk};const q=async u=>{const r=await fetch(u,{headers:H,credentials:'include'});if(r.status===401||r.status===403)throw new Error('auth-expired');return await r.json()};const num=x=>x==null||x===''?null:parseFloat(x);const p=await q('/api/user/profile');const value=num(p.balance);if(value==null)return JSON.stringify({ok:false,err:'no-balance'});let today=null,week=null,month=null;try{const ds=(await q('/api/user/usage/daily')).daily_stats||[];if(ds.length){const c=r=>num(r.cost_rmb)||0;const pad=n=>String(n).padStart(2,'0');const d8=new Date(Date.now()+288e5);const mp=pad(d8.getUTCMonth()+1)+'-';today=+c(ds[ds.length-1]).toFixed(6);week=+ds.slice(-7).reduce((a,b)=>a+c(b),0).toFixed(6);month=+ds.filter(r=>String(r.date||'').startsWith(mp)).reduce((a,b)=>a+c(b),0).toFixed(6)}}catch(_){}return JSON.stringify({ok:true,value,today,week,month,raw:'icodeeasy-api'})}catch(e){const m=String(e);return JSON.stringify({ok:false,err:/auth-expired/.test(m)?'auth-expired':m})}})()`},
 }
 
 // rpaAdapterNames 返回全部内置适配器名（供前端下拉/校验）。

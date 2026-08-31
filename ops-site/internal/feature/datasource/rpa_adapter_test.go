@@ -79,3 +79,36 @@ func TestRPAAdapterNames_NotEmpty(t *testing.T) {
 	names := rpaAdapterNames()
 	assert.NotEmpty(t, names, "should have at least one adapter")
 }
+
+// TestLookupRPAAdapter_ICodeEasy 锁定 I Code Easy 抽取 JS 的实测协议契约。
+// icodeeasy.cc 是 Next.js 静态导出 + 自研 Go 后端，不属于 new-api / sub2api 任何一类，
+// 以下每一项都是连真实站点实测确认的，改错任一项都会让采集静默取到错值而非报错：
+//   - 余额与消耗走两个自研接口，非 DOM 抽取，故不得开 ReloadBeforeExtract；
+//   - 消耗必须取 cost_rmb 而非 cost_usd：两者比率约 0.3，远离真实汇率，说明 cost_usd 是
+//     上游原价参考值，只有 cost_rmb 与 balance 同币种（页面显示「余额: ¥」）。取错口径会
+//     让消耗虚高 3 倍且与余额差值对不上账；
+//   - 本月须按 UTC+8 的月份前缀匹配 date（形如 "08-31"，无年份），RPA 容器时区是 Etc/UTC，
+//     用本地时区跨月会错 8 小时。
+func TestLookupRPAAdapter_ICodeEasy(t *testing.T) {
+	adapter, ok := lookupRPAAdapter("icodeeasy")
+	require.True(t, ok, "icodeeasy adapter should exist")
+	assert.Equal(t, "icodeeasy", adapter.Name)
+	assert.False(t, adapter.ReloadBeforeExtract, "icodeeasy 走接口抽取，刷新页面只会拖慢采集")
+
+	js := adapter.Extract
+	assert.Contains(t, js, "/api/user/profile", "余额接口")
+	assert.Contains(t, js, "/api/user/usage/daily", "逐日消耗接口")
+	assert.Contains(t, js, "localStorage.getItem('token')", "鉴权取 localStorage.token（JWT）")
+	assert.Contains(t, js, "Bearer ", "鉴权头为 Bearer")
+	assert.Contains(t, js, "cost_rmb", "消耗须取与余额同币种的 cost_rmb")
+	assert.NotContains(t, js, "cost_usd", "cost_usd 是上游原价参考值，取它会让消耗虚高约 3 倍")
+	assert.Contains(t, js, "288e5", "本月月份前缀须按 UTC+8 显式计算")
+	// 会话失效须走 no-token/auth-expired 哨兵，queryRPABalance 才能识别成 RPAAuthExpiredError。
+	assert.Contains(t, js, "no-token")
+	assert.Contains(t, js, "auth-expired")
+}
+
+// TestRPAAdapterNames_ContainsICodeEasy 验证 icodeeasy 出现在适配器名单（前端下拉与 Create 校验都依赖它）。
+func TestRPAAdapterNames_ContainsICodeEasy(t *testing.T) {
+	assert.Contains(t, rpaAdapterNames(), "icodeeasy")
+}
