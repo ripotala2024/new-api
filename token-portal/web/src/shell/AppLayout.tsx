@@ -18,6 +18,9 @@ const { Text } = Typography;
 
 const SIDER_WIDTH = 200;
 
+/** 顶栏高度。Header 与 Sider 都要用它算 sticky 偏移，故提取为常量。 */
+const HEADER_HEIGHT = 56;
+
 export default function AppLayout() {
   const { session, logout } = useRequiredSession();
   const navigate = useNavigate();
@@ -81,7 +84,7 @@ export default function AppLayout() {
     <Layout style={{ minHeight: '100vh' }}>
       <Header
         style={{
-          height: 56,
+          height: HEADER_HEIGHT,
           lineHeight: 'normal',
           padding: '0 20px',
           background: '#fff',
@@ -124,6 +127,13 @@ export default function AppLayout() {
           style={{
             background: '#fff',
             borderRight: `1px solid ${themeToken.colorBorderSecondary}`,
+            // 侧栏钉在顶栏之下：不加这层定位时它是普通 flex 子项，会被
+            // Content 拉高并随页面一起滚出视口。高度扣掉顶栏，菜单项过多
+            // 时由侧栏内部滚动，不影响右侧内容区。
+            position: 'sticky',
+            top: HEADER_HEIGHT,
+            height: `calc(100vh - ${HEADER_HEIGHT}px)`,
+            overflow: 'auto',
           }}
         >
           <Menu
