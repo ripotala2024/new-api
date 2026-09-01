@@ -5,6 +5,7 @@ import "time"
 // TraceRecord represents a single trace record
 type TraceRecord struct {
 	TokenID   int                    `json:"token_id"`
+	TokenName string                 `json:"token_name"` // NEW: 令牌名称冗余字段，用于路径拼接
 	SessionID string                 `json:"session_id"`
 	FlowID    string                 `json:"flow_id"`
 	Timestamp time.Time              `json:"timestamp"`
