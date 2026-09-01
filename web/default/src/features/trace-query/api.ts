@@ -20,6 +20,9 @@ export async function fetchTraces(params: TraceListParams): Promise<TraceQueryRe
   return response.json();
 }
 
-export function getDownloadUrl(objectPath: string): string {
-  return `/api/trace/download?path=${encodeURIComponent(objectPath)}`;
+// 参数名必须是 file 且路由是 /api/traces/download —— 与 router/api-router.go
+// 注册的 DownloadTraceFile 一致。此处曾写成 /api/trace/download?path=，
+// 两处都不匹配，下载按钮从未成功过。
+export function getDownloadUrl(objectKey: string): string {
+  return `/api/traces/download?file=${encodeURIComponent(objectKey)}`;
 }

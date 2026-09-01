@@ -14,11 +14,14 @@ const TraceList: React.FC<TraceListProps> = ({ traces }) => {
     setExpandedIndex(expandedIndex === index ? null : index);
   };
 
+  // 对象键只能来自后端：新路径含令牌名称与月份目录，前端两者都不掌握。
+  // 早前这里按 traces/token_{id}/session_{sid}.jsonl 拼接，token_ 前缀是
+  // 写入侧从未产出过的格式，下载因此恒定失败。
   const handleDownload = (trace: TraceRecord) => {
-    // 构造 OSS 对象路径（假设后端在响应中返回了这个字段）
-    // 如果没有，需要根据 token_id 和 session_id 构造
-    const objectPath = `traces/token_${trace.token_id}/session_${trace.session_id}.jsonl`;
-    window.open(getDownloadUrl(objectPath), '_blank');
+    if (!trace.object_key) {
+      return;
+    }
+    window.open(getDownloadUrl(trace.object_key), '_blank');
   };
 
   return (
@@ -56,7 +59,12 @@ const TraceList: React.FC<TraceListProps> = ({ traces }) => {
                   e.stopPropagation();
                   handleDownload(trace);
                 }}
-                title="Download raw trace file"
+                disabled={!trace.object_key}
+                title={
+                  trace.object_key
+                    ? 'Download raw trace file'
+                    : 'Source object unavailable for this record'
+                }
               >
                 ⬇
               </button>
