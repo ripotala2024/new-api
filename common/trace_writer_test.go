@@ -146,3 +146,53 @@ func TestTraceRecordInstanceIDSurvivesUploaderRoundTrip(t *testing.T) {
 	require.NoError(t, Unmarshal(stored, &reread))
 	assert.Equal(t, record["instance_id"], reread["instance_id"])
 }
+
+// TestBuildTraceRecordWithTokenName verifies token_name is read from context
+// and included in the trace record map.
+func TestBuildTraceRecordWithTokenName(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("token_name", "test-token-name")
+
+	result := buildTraceRecord(c, 123, "sess-456", nil, nil, 1.5, http.StatusOK)
+
+	assert.Equal(t, "test-token-name", result["token_name"])
+	assert.Equal(t, 123, result["token_id"])
+}
+
+// TestBuildTraceRecordWithoutTokenName verifies empty token_name is handled gracefully
+func TestBuildTraceRecordWithoutTokenName(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	// 不设置 TokenName
+
+	result := buildTraceRecord(c, 123, "sess-456", nil, nil, 1.5, http.StatusOK)
+
+	assert.Equal(t, "", result["token_name"]) // 兜底空串
+}
+
+// TestTraceRecordTokenNameSurvivesRoundTrip verifies TokenName field survives
+// marshal → unmarshal → re-marshal cycle (writer → uploader → OSS).
+func TestTraceRecordTokenNameSurvivesRoundTrip(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("token_name", "my-api-token")
+
+	record := buildTraceRecord(c, 471, "sess-token-name", nil, nil, 1, http.StatusOK)
+	require.Equal(t, "my-api-token", record["token_name"])
+
+	payload, err := Marshal(record)
+	require.NoError(t, err)
+
+	var decoded TraceRecord
+	require.NoError(t, Unmarshal(payload, &decoded))
+	assert.Equal(t, "my-api-token", decoded.TokenName)
+
+	// Re-marshal to verify it lands in OSS JSONL
+	stored, err := Marshal(&decoded)
+	require.NoError(t, err)
+	var reread map[string]interface{}
+	require.NoError(t, Unmarshal(stored, &reread))
+	assert.Equal(t, "my-api-token", reread["token_name"])
+}
+
