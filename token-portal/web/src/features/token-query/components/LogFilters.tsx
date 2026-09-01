@@ -9,12 +9,15 @@ const { RangePicker } = DatePicker;
 export type RangeKey = 'today' | '7d' | '30d' | 'custom';
 
 /**
- * 自定义区间最长跨度（天）。
+ * 自定义区间最长跨度（含首尾的自然日数）。
  *
  * 比后端 maxRangeDays（60）更严：日志量大时 60 天跨度查询会明显拖慢主站，
- * 前端先卡住 30 天，后端上限仅作兜底。
+ * 前端先卡住，后端上限仅作兜底。
+ *
+ * 取 31 而非 30：大月有 31 天，卡在 30 会让「查完整的 1 月/3 月/8 月」
+ * 差最后一天选不上。
  */
-export const MAX_RANGE_DAYS = 30;
+export const MAX_RANGE_DAYS = 31;
 
 export interface FilterValue {
   range: RangeKey;
@@ -75,10 +78,8 @@ interface Props {
 }
 
 export default function LogFilters({ value, loading, onChange }: Props) {
-  // 模型名与日期用本地态：避免每敲一个字、每点一下日历就打一次上游查询
+  // 模型名用本地态：避免每敲一个字就打一次上游查询
   const [modelDraft, setModelDraft] = useState(value.modelName);
-  // RangePicker 选第一端后，限制第二端与之相距不超过 MAX_RANGE_DAYS
-  const [picking, setPicking] = useState<[Dayjs | null, Dayjs | null] | null>(null);
 
   function applyQuick(range: RangeKey) {
     if (range === 'custom') {
@@ -133,20 +134,23 @@ export default function LogFilters({ value, loading, onChange }: Props) {
         <RangePicker
           value={customValue}
           onChange={(dates) => applyDates(dates as [Dayjs | null, Dayjs | null] | null)}
-          onCalendarChange={(dates) =>
-            setPicking(dates as [Dayjs | null, Dayjs | null] | null)
-          }
           disabled={loading}
           allowClear={false}
           // 不允许选未来：日志不会有未来记录，放开只会查出空结果
           maxDate={dayjs()}
-          disabledDate={(current) => {
+          // info.from 是「已点的那一端」，由 antd 维护（5.14+）。
+          // 不要改回自存 anchor + onCalendarChange：那样每点一下日历都会
+          // 重渲染父级并用受控 value 覆盖掉未完成的选择，表现为刚选的起点
+          // 跳回上一次已提交的日期。
+          disabledDate={(current, { from }) => {
             if (!current) return false;
             if (current.isAfter(dayjs(), 'day')) return true;
-            const anchor = picking?.[0] ?? picking?.[1];
-            if (!anchor) return false;
-            // 含首尾最多 MAX_RANGE_DAYS 个自然日：diff>=30 即第 31 天起禁用
-            return Math.abs(current.startOf('day').diff(anchor.startOf('day'), 'day')) >= MAX_RANGE_DAYS;
+            if (!from) return false;
+            // 含首尾最多 MAX_RANGE_DAYS 个自然日：与已选端相距 31 天起禁用，
+            // 故 8-01 可选到 8-31（diff=30），9-01 起不可选
+            return (
+              Math.abs(current.startOf('day').diff(from.startOf('day'), 'day')) >= MAX_RANGE_DAYS
+            );
           }}
           placeholder={['开始日期', '结束日期']}
         />
