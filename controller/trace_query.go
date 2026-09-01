@@ -154,6 +154,7 @@ func respondTraceList(c *gin.Context, filter traceFilter) {
 	if len(matchedIDs) > 0 {
 		filter.AllowedTokenIDs = matchedIDs
 	}
+	filter.TokenIndex = tokenIndex
 
 	if err := ensureOSSClient(); err != nil {
 		// 未配置对象存储是有效的部署状态：返回空列表让前端提示「未配置」，
@@ -243,6 +244,9 @@ type traceFilter struct {
 	// AllowedTokenIDs 是 resolveTokenIndex 解析出的最终可读 token 集合，
 	// 已经过授权过滤，下游前缀构造与记录过滤都以它为准。
 	AllowedTokenIDs map[int]struct{}
+	// TokenIndex 是 resolveTokenIndex 解析出的 token 元数据索引，
+	// 用于构造新格式的对象路径（包含 token_name）。
+	TokenIndex map[int]tokenMeta
 }
 
 type tokenMeta struct {
@@ -330,26 +334,52 @@ func buildTraceListPrefixes(f traceFilter) []string {
 			return nil
 		}
 	}
-	if f.TokenID > 0 && f.SessionID != "" {
-		return []string{common.TraceSessionObjectPrefix(f.TokenID, f.SessionID)}
-	}
+
+	// token_id 给定时（含带 session_id 的场景）都收敛到 token 级前缀：
+	// 新路径把月份编进了目录，而查询侧不知道会话创建于哪个月，
+	// 只能靠 ListObjects 递归列举该 token 下的全部月份再逐对象过滤 session。
 	if f.TokenID > 0 {
-		return []string{common.TraceTokenObjectPrefix(f.TokenID)}
+		return tokenScopedPrefixes(f.TokenID, f.TokenIndex)
 	}
+
 	// 受限调用者必须逐 token 展开前缀，哪怕数量超过管理员的收敛阈值：
 	// 退回 TraceObjectRoot 会让一次无过滤查询扫到全库用户的轨迹。
 	if len(f.AllowedTokenIDs) > 0 && (f.RestrictToCaller || len(f.AllowedTokenIDs) <= 20) {
-		prefixes := make([]string, 0, len(f.AllowedTokenIDs))
+		prefixes := make([]string, 0, len(f.AllowedTokenIDs)*2)
 		for id := range f.AllowedTokenIDs {
-			prefixes = append(prefixes, common.TraceTokenObjectPrefix(id))
+			prefixes = append(prefixes, tokenScopedPrefixes(id, f.TokenIndex)...)
 		}
 		sort.Strings(prefixes)
 		return prefixes
 	}
+
 	if f.RestrictToCaller {
 		return nil
 	}
+
+	// 管理员无过滤查询：返回根前缀扫描全库。根前缀同时覆盖新旧两种布局，
+	// 不需要额外补旧前缀。
 	return []string{common.TraceObjectRoot}
+}
+
+// tokenScopedPrefixes 返回单个 token 的 ListObjects 前缀集合。
+//
+// token 在索引中就必须构造新前缀，名称为空也不例外：写入侧的
+// sanitizeTokenName 会把空名称落到 "unnamed"，跳过新前缀会让这批
+// 轨迹查不到。只有 token 完全不在索引里（已从数据库删除）才无从构造，
+// 此时仅靠旧前缀兜底。
+//
+// TODO(migration): 旧前缀是过渡期兼容。历史数据人工迁移完成后，
+// 删除 legacy 追加逻辑，只保留 common.TraceTokenObjectPrefix。
+func tokenScopedPrefixes(tokenID int, index map[int]tokenMeta) []string {
+	prefixes := make([]string, 0, 2)
+	if meta, ok := index[tokenID]; ok {
+		// 名称为空时交给 common 做 unnamed 归一，与写入侧同一套规则。
+		prefixes = append(prefixes, common.TraceTokenObjectPrefix(tokenID, meta.Name))
+	}
+	// TODO(migration): 迁移完成后删除这一行
+	prefixes = append(prefixes, common.TraceTokenObjectPrefixLegacy(tokenID))
+	return prefixes
 }
 
 func listTracesFromOSS(f traceFilter) ([]map[string]interface{}, error) {
@@ -362,6 +392,10 @@ func listTracesFromOSS(f traceFilter) ([]map[string]interface{}, error) {
 	out := make([]map[string]interface{}, 0, f.Limit)
 	seenFiles := 0
 	const maxFiles = 50
+
+	// 新旧路径共存期同一会话会被两个前缀各命中一次，读两遍会让记录翻倍。
+	// TODO(migration): 迁移完成并清理旧文件后可删除去重逻辑
+	seenSessions := make(map[string]struct{})
 
 	for _, prefix := range prefixes {
 		marker := ""
@@ -377,6 +411,18 @@ func listTracesFromOSS(f traceFilter) ([]map[string]interface{}, error) {
 				if !strings.HasSuffix(object.Key, ".jsonl") {
 					continue
 				}
+				// TODO(migration): 去重仅为新旧路径共存服务。
+				// 新路径对象一律保留（跨月拆分的多个对象都是有效数据）；
+				// 只有旧路径对象在同会话已有新路径对象时才跳过。
+				if tid, sid, err := parseTraceObjectKey(object.Key); err == nil {
+					dedupeKey := fmt.Sprintf("%d/%s", tid, sid)
+					if isLegacyTraceObjectKey(object.Key) {
+						if _, migrated := seenSessions[dedupeKey]; migrated {
+							continue
+						}
+					}
+					seenSessions[dedupeKey] = struct{}{}
+				}
 				seenFiles++
 				recs, err := readTracesWithRange(object.Key, f.Limit)
 				if err != nil {
@@ -384,6 +430,9 @@ func listTracesFromOSS(f traceFilter) ([]map[string]interface{}, error) {
 				}
 				for _, rec := range recs {
 					if matchTraceFilter(rec, f) {
+						// 回传源对象键：前端拼不出新路径（不知道 token 名称与月份），
+						// 下载必须复用后端列举时确定的真实键。
+						rec["object_key"] = object.Key
 						out = append(out, rec)
 					}
 				}
@@ -749,6 +798,14 @@ func listFilesFromOSS(prefixes []string, f traceFilter) ([]TraceFileInfo, error)
 
 	files := []TraceFileInfo{}
 
+	// 去重只针对「同一会话被迁移复制到新旧两处」，不能把跨月拆分的对象
+	// 也当成重复：会话聊到跨月时后续记录本就该落进新月份目录，两个对象
+	// 内容不同，都是有效数据。
+	//
+	// 因此键取 token+session，但仅在旧路径对象上生效——新路径对象一律保留。
+	// TODO(migration): 迁移完成并清理旧文件后可删除去重逻辑
+	seenSessions := make(map[string]struct{})
+
 	for _, prefix := range prefixes {
 		marker := ""
 		for {
@@ -772,6 +829,16 @@ func listFilesFromOSS(prefixes []string, f traceFilter) ([]TraceFileInfo, error)
 					continue
 				}
 
+				// TODO(migration): 去重仅为新旧路径共存服务。
+				// 新路径对象一律保留（跨月拆分的多个对象都是有效数据）；
+				// 只有旧路径对象在同会话已有新路径对象时才跳过。
+				dedupeKey := fmt.Sprintf("%d/%s", objTokenID, objSessionID)
+				if isLegacyTraceObjectKey(obj.Key) {
+					if _, migrated := seenSessions[dedupeKey]; migrated {
+						continue
+					}
+				}
+
 				// 受限调用者只能看到自己 token 下的文件。
 				if f.RestrictToCaller {
 					if _, allowed := f.AllowedTokenIDs[objTokenID]; !allowed {
@@ -790,6 +857,8 @@ func listFilesFromOSS(prefixes []string, f traceFilter) ([]TraceFileInfo, error)
 				if !traceFileWithinTimeRange(obj.LastModified.Unix(), f) {
 					continue
 				}
+
+				seenSessions[dedupeKey] = struct{}{}
 
 				downloadURL, _ := ossBucketCache.SignURL(obj.Key, oss.HTTPGet, 3600)
 				files = append(files, TraceFileInfo{
@@ -841,20 +910,50 @@ func traceFileWithinTimeRange(modifiedAt int64, f traceFilter) bool {
 	return true
 }
 
+// isLegacyTraceObjectKey 判断对象键是否为旧格式（无月份目录层）。
+// 新格式 traces/{name}_{id}/{YYYYMM}/session_{sid}.jsonl 为 4 段，
+// 旧格式 traces/{id}/session_{sid}.jsonl 为 3 段。
+//
+// TODO(migration): 历史数据人工迁移完成后删除。
+func isLegacyTraceObjectKey(key string) bool {
+	return len(strings.Split(key, "/")) == 3
+}
+
 // parseTraceObjectKey 从对象键还原 token_id 与 session_id。
 //
 // 键格式的唯一真相源是 common.TraceSessionObjectKey：traces/{token_id}/session_{session_id}.jsonl。
 // token 段是裸数字，没有 token_ 前缀 —— 此处曾错误地要求该前缀，导致所有真实键被判非法后跳过，
 // 文件列表恒为空。由 TestParseTraceObjectKeyMatchesUploaderKey 锁住两侧一致。
 func parseTraceObjectKey(key string) (tokenID int, sessionID string, err error) {
+	// 新格式: traces/{tokenName}_{tokenID}/{YYYYMM}/session_{sessionID}.jsonl
+	// 旧格式: traces/{tokenID}/session_{sessionID}.jsonl
 	parts := strings.Split(key, "/")
 	if len(parts) < 3 {
 		return 0, "", fmt.Errorf("invalid key format: %s", key)
 	}
 
-	tokenID, err = strconv.Atoi(parts[1])
-	if err != nil {
-		return 0, "", fmt.Errorf("invalid token_id in key: %s", key)
+	// parts[0] = "traces"
+	// parts[1] = "{tokenName}_{tokenID}" (新) 或 "{tokenID}" (旧)
+	// parts[2] = "{YYYYMM}" (新) 或 "session_{sessionID}.jsonl" (旧)
+	// parts[3] = "session_{sessionID}.jsonl" (新格式才有)
+
+	tokenDirPart := parts[1]
+
+	// 尝试提取 tokenID：新格式是 "{tokenName}_{tokenID}"，旧格式是 "{tokenID}"
+	// 找最后一个下划线后的数字
+	lastUnderscoreIdx := strings.LastIndex(tokenDirPart, "_")
+	if lastUnderscoreIdx > 0 {
+		// 新格式: 取最后下划线后的部分作为 tokenID
+		tokenID, err = strconv.Atoi(tokenDirPart[lastUnderscoreIdx+1:])
+		if err != nil {
+			return 0, "", fmt.Errorf("invalid token_id in key: %s", key)
+		}
+	} else {
+		// 旧格式: 整个 tokenDirPart 就是 tokenID
+		tokenID, err = strconv.Atoi(tokenDirPart)
+		if err != nil {
+			return 0, "", fmt.Errorf("invalid token_id in key: %s", key)
+		}
 	}
 
 	// 提取 session_id: "session_abc123.jsonl" -> "abc123"
