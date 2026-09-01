@@ -162,8 +162,10 @@ $:
 
 # trace-uploader 轨迹上传服务：trace-uploader-* 标签触发，amd64 单架构，独立镜像名。
 # 例: git tag trace-uploader-0.1.0 && git push origin trace-uploader-0.1.0
-# 产物: ${REGISTRY}/${REPO}/trace-uploader:0.1.0 与 :latest
+# 产物: ${REGISTRY}/${REPO}/trace-uploader:0.1.0
 # 从 Redis 队列消费轨迹数据，聚合后上传到阿里云 OSS。
+# 本特性分支 tag 构建不推 :latest，避免把生产 latest 覆盖成未合并代码。
+# tag_push 读取 tag 所指 commit 的 .cnb.yml，故仅本分支去掉即可，main 不受影响。
 "trace-uploader-*":
   tag_push:
     - runner:
@@ -183,7 +185,5 @@ $:
               docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
               docker build --platform linux/amd64 -f cmd/trace-uploader/Dockerfile \
                 -t "${IMAGE}:${VERSION}" \
-                -t "${IMAGE}:latest" \
                 .
               docker push "${IMAGE}:${VERSION}"
-              docker push "${IMAGE}:latest"
