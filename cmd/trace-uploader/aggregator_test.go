@@ -174,3 +174,45 @@ func TestAggregator_ConcurrentAccess(t *testing.T) {
 	records := aggregator.Get("sess-concurrent")
 	assert.Len(t, records, 10)
 }
+
+func TestAggregateBySessions(t *testing.T) {
+	t1 := time.Date(2026, 8, 15, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 8, 15, 10, 5, 0, 0, time.UTC)
+	t3 := time.Date(2026, 8, 15, 9, 50, 0, 0, time.UTC) // 最早
+
+	records := []*common.TraceRecord{
+		{TokenID: 1, TokenName: "token-a", SessionID: "sess-1", Timestamp: t1},
+		{TokenID: 1, TokenName: "token-a", SessionID: "sess-1", Timestamp: t2},
+		{TokenID: 1, TokenName: "token-a", SessionID: "sess-1", Timestamp: t3},
+		{TokenID: 1, TokenName: "token-a", SessionID: "sess-2", Timestamp: t1},
+		{TokenID: 2, TokenName: "token-b", SessionID: "sess-1", Timestamp: t2},
+	}
+
+	batches := aggregateBySessions(records)
+	require.Len(t, batches, 3) // 3 个不同会话
+
+	// 找 token1/sess-1 的 batch
+	var batch1 *sessionBatch
+	for i := range batches {
+		if batches[i].TokenID == 1 && batches[i].SessionID == "sess-1" {
+			batch1 = &batches[i]
+			break
+		}
+	}
+	require.NotNil(t, batch1)
+	assert.Equal(t, 3, len(batch1.Records))
+	assert.Equal(t, t3, batch1.SessionCreatedAt) // 最早时间
+	assert.Equal(t, "token-a", batch1.TokenName)
+}
+
+func TestAggregateBySessions_EmptyTokenName(t *testing.T) {
+	t1 := time.Date(2026, 8, 15, 10, 0, 0, 0, time.UTC)
+	records := []*common.TraceRecord{
+		{TokenID: 1, TokenName: "", SessionID: "sess-1", Timestamp: t1},
+	}
+
+	batches := aggregateBySessions(records)
+	require.Len(t, batches, 1)
+	assert.Equal(t, "", batches[0].TokenName) // 保留空串，转义逻辑在路径函数里
+}
+

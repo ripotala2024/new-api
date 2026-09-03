@@ -216,10 +216,19 @@ func doUploadSessions(ctx context.Context, consumer *Consumer, aggregator *Aggre
 		}
 
 		tokenID := records[0].TokenID
+		tokenName := records[0].TokenName
 		sessionKey := fmt.Sprintf("%d/%s", tokenID, sessionID)
 
+		// 计算会话创建时间为记录中最早的时间戳
+		sessionCreatedAt := records[0].Timestamp
+		for _, rec := range records {
+			if rec.Timestamp.Before(sessionCreatedAt) {
+				sessionCreatedAt = rec.Timestamp
+			}
+		}
+
 		uploadCtx, uploadCancel := context.WithTimeout(ctx, 30*time.Second)
-		err := uploader.Upload(uploadCtx, tokenID, sessionID, records)
+		err := uploader.Upload(uploadCtx, tokenID, tokenName, sessionCreatedAt, sessionID, records)
 		uploadCancel()
 
 		if err != nil {
@@ -260,10 +269,19 @@ func flushAllSessions(ctx context.Context, consumer *Consumer, aggregator *Aggre
 		}
 
 		tokenID := records[0].TokenID
+		tokenName := records[0].TokenName
 		sessionKey := fmt.Sprintf("%d/%s", tokenID, sessionID)
 
+		// 计算会话创建时间为记录中最早的时间戳
+		sessionCreatedAt := records[0].Timestamp
+		for _, rec := range records {
+			if rec.Timestamp.Before(sessionCreatedAt) {
+				sessionCreatedAt = rec.Timestamp
+			}
+		}
+
 		uploadCtx, uploadCancel := context.WithTimeout(ctx, 30*time.Second)
-		err := uploader.Upload(uploadCtx, tokenID, sessionID, records)
+		err := uploader.Upload(uploadCtx, tokenID, tokenName, sessionCreatedAt, sessionID, records)
 		uploadCancel()
 
 		if err != nil {
