@@ -32,6 +32,21 @@ func releaseRankingSemaphore() {
 	<-rankingSemaphore
 }
 
+// parseRankingDate 解析排行查询的时间参数，兼容两种精度。
+//
+// 返回的 dateOnly 标志用于区分语义：纯日期 YYYY-MM-DD 表示「这一天」，
+// 由调用方决定展开成 00:00:00 还是 23:59:59；带时间的
+// YYYY-MM-DD HH:mm:ss 按字面值使用，不做任何补偏。
+func parseRankingDate(field, v string, loc *time.Location) (t time.Time, dateOnly bool, err error) {
+	if t, err = time.ParseInLocation("2006-01-02 15:04:05", v, loc); err == nil {
+		return t, false, nil
+	}
+	if t, err = time.ParseInLocation("2006-01-02", v, loc); err == nil {
+		return t, true, nil
+	}
+	return time.Time{}, false, fmt.Errorf("invalid %s: expected YYYY-MM-DD or YYYY-MM-DD HH:mm:ss", field)
+}
+
 // parsePeriodToTimeRange 将 period 参数转换为 Unix 时间戳范围
 func parsePeriodToTimeRange(period, startDate, endDate string) (int64, int64) {
 	now := time.Now()
@@ -60,14 +75,23 @@ func parsePeriodToTimeRange(period, startDate, endDate string) (int64, int64) {
 	case "all":
 		return 0, 0
 	case "custom":
+		// 解析失败时保持 start 为零值会让 start.Unix() 变成大负数，
+		// 等价于放开成全量扫描。因此非法格式一律退化到「今日」而非静默放行。
+		start = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 		if startDate != "" {
-			if t, err := time.ParseInLocation("2006-01-02", startDate, now.Location()); err == nil {
+			if t, _, err := parseRankingDate("start_date", startDate, now.Location()); err == nil {
 				start = t
 			}
 		}
 		if endDate != "" {
-			if t, err := time.ParseInLocation("2006-01-02", endDate, now.Location()); err == nil {
-				end = t.Add(24*time.Hour - time.Second)
+			if t, dateOnly, err := parseRankingDate("end_date", endDate, now.Location()); err == nil {
+				if dateOnly {
+					// 纯日期表示该日全天，展开到 23:59:59，保持旧客户端语义不变
+					end = t.Add(24*time.Hour - time.Second)
+				} else {
+					// 秒级精度按字面值使用，不再隐式补到当日末尾
+					end = t
+				}
 			}
 		}
 	default:
@@ -77,13 +101,19 @@ func parsePeriodToTimeRange(period, startDate, endDate string) (int64, int64) {
 	return start.Unix(), end.Unix()
 }
 
-// parseLimit 解析并校验 limit 参数
+// parseLimit 解析并校验 limit 参数。
+//
+// limit=0 表示 Top「不限」：不做 LIMIT 截断，返回当前筛选条件下的全部聚合行。
+// 扫描量仍由时间范围、RankingQueryTimeout 与 RankingMaxConcurrent 约束，
+// 与 Top 50/100/200 走同一条查询路径。
 func parseLimit(c *gin.Context) int {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
-	if limit != 50 && limit != 100 && limit != 200 {
-		limit = 50
+	switch limit {
+	case 0, 50, 100, 200:
+		return limit
+	default:
+		return 50
 	}
-	return limit
 }
 
 // parsePage 解析页码参数（从 1 开始，0 表示不分页）
@@ -128,21 +158,11 @@ func parsePagedTimeRange(c *gin.Context) (int64, int64, error) {
 	// dateOnly 用于区分两种 end_date 语义：纯日期 YYYY-MM-DD 表示"该日全天"，
 	// 而显式 00:00:00 才被视为边界时刻。否则 start=08-19&end=08-20 这种
 	// 跨两天的请求会被误当成 08-19 单日放行。
-	parse := func(field, v string) (t time.Time, dateOnly bool, err error) {
-		if t, err = time.ParseInLocation("2006-01-02 15:04:05", v, loc); err == nil {
-			return t, false, nil
-		}
-		if t, err = time.ParseInLocation("2006-01-02", v, loc); err == nil {
-			return t, true, nil
-		}
-		return time.Time{}, false, fmt.Errorf("invalid %s: expected YYYY-MM-DD or YYYY-MM-DD HH:mm:ss", field)
-	}
-
-	start, _, err := parse("start_date", startDate)
+	start, _, err := parseRankingDate("start_date", startDate, loc)
 	if err != nil {
 		return 0, 0, err
 	}
-	end, endDateOnly, err := parse("end_date", endDate)
+	end, endDateOnly, err := parseRankingDate("end_date", endDate, loc)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -202,6 +222,7 @@ func GetRanking(c *gin.Context) {
 	startDate := c.Query("start_date")
 	endDate := c.Query("end_date")
 	includeModels := c.Query("include_models") == "true"
+	username := strings.TrimSpace(c.Query("username"))
 
 	// 分页参数
 	page := parsePage(c)
@@ -229,7 +250,7 @@ func GetRanking(c *gin.Context) {
 		}
 	}
 
-	items, total, err := model.GetRankingWithCache(scope, period, startDate, endDate, startTime, endTime, 0, limit, offset, includeModels, page > 0)
+	items, total, err := model.GetRankingWithCache(scope, period, startDate, endDate, startTime, endTime, 0, username, limit, offset, includeModels, page > 0)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
 		return
@@ -297,7 +318,9 @@ func GetSelfRanking(c *gin.Context) {
 		startTime, endTime = parsePeriodToTimeRange(period, startDate, endDate)
 	}
 
-	items, total, err := model.GetRankingWithCache(scope, period, startDate, endDate, startTime, endTime, userId, limit, offset, includeModels, page > 0)
+	// 恒传空 username：普通用户只能看自己的数据，范围已由 userId 限定。
+	// 接受客户端传来的 username 会让普通用户能窥探他人排行。
+	items, total, err := model.GetRankingWithCache(scope, period, startDate, endDate, startTime, endTime, userId, "", limit, offset, includeModels, page > 0)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
 		return

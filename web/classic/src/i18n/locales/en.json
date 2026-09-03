@@ -4050,7 +4050,10 @@
     "Drag to reorder": "Drag to reorder",
     "Priority {{n}}": "Priority {{n}}",
     "Binding too many groups amplifies retry latency": "Binding too many groups amplifies retry latency",
-    "Saved available groups": "Saved available groups"
+    "Saved available groups": "Saved available groups",
+    "原价金额": "Original Cost",
+    "精确匹配": "Exact match",
+    "导出失败": "Export failed"
   },
   "FRT 数据迁移管理": "FRT Data Migration",
   "迁移说明": "Migration Description",
