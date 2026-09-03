@@ -12,6 +12,8 @@ export interface TraceRecord {
   status?: number;
   token_name?: string;
   token_key?: string;
+  /** Source OSS object key, supplied by the backend so downloads never guess the path. */
+  object_key?: string;
 }
 
 export interface TraceQueryResponse {

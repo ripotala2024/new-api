@@ -31,13 +31,13 @@ func NewUploader(store traceObjectStore, locker sessionLocker, instanceID string
 // buildSessionObjectKey 把会话映射到唯一的对象键。
 // 格式的唯一真相源在 common.TraceSessionObjectKey，查询侧的 ListObjects 前缀
 // 由同一文件导出，两侧因此不可能各自漂移。
-func buildSessionObjectKey(tokenID int, sessionID string) string {
-	return common.TraceSessionObjectKey(tokenID, sessionID)
+func buildSessionObjectKey(tokenID int, tokenName string, sessionCreatedAt time.Time, sessionID string) string {
+	return common.TraceSessionObjectKey(tokenID, tokenName, sessionCreatedAt, sessionID)
 }
 
 // Upload 把 records 追加到会话对象末尾。
 // 拿不到锁时返回 errSessionLocked，调用方应跳过本轮而非视为失败。
-func (u *Uploader) Upload(ctx context.Context, tokenID int, sessionID string, records []*common.TraceRecord) error {
+func (u *Uploader) Upload(ctx context.Context, tokenID int, tokenName string, sessionCreatedAt time.Time, sessionID string, records []*common.TraceRecord) error {
 	if len(records) == 0 {
 		return nil
 	}
@@ -47,7 +47,7 @@ func (u *Uploader) Upload(ctx context.Context, tokenID int, sessionID string, re
 		return nil
 	}
 
-	key := buildSessionObjectKey(tokenID, sessionID)
+	key := buildSessionObjectKey(tokenID, tokenName, sessionCreatedAt, sessionID)
 
 	release, acquired := u.locker.Lock(ctx, fmt.Sprintf("%d/%s", tokenID, sessionID))
 	defer release()

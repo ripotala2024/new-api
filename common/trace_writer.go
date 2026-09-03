@@ -75,12 +75,21 @@ func buildTraceRecord(
 		flowID = reqID
 	}
 
+	// 从 context 读取令牌名称（优先用缓存的，缺失时兜底空串）
+	tokenName := ""
+	if nameRaw, exists := c.Get("token_name"); exists {
+		if name, ok := nameRaw.(string); ok {
+			tokenName = name
+		}
+	}
+
 	return map[string]interface{}{
 		"request":     requestBody,
 		"response":    responseBody,
 		"flow_id":     flowID,
 		"duration":    duration,
 		"token_id":    tokenID,
+		"token_name":  tokenName, // NEW: 令牌名称
 		"session_id":  sessionID,
 		"instance_id": GetInstanceID(),
 		"status":      status,

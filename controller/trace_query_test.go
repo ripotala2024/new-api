@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -240,22 +242,36 @@ func TestScanTraceJSONL_RespectsLimitAfterSkipping(t *testing.T) {
 // common.TraceSessionObjectKey 提供（cmd/trace-uploader 的 buildSessionObjectKey
 // 直接委托给它），查询侧的前缀由 buildTraceListPrefixes 构造。
 // 任一侧改格式而另一侧没跟上，本测试即失败。
+//
+// 新路径格式下，查询侧在不知道 sessionCreatedAt 的情况下，
+// 使用 token 级前缀扫描所有月份目录，依赖对象键中包含 session_ID 过滤。
 func TestBuildOSSPrefixMatchesUploaderKey(t *testing.T) {
+	testTime := time.Date(2026, 8, 15, 10, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name      string
 		tokenID   int
+		tokenName string
 		sessionID string
 	}{
-		{"普通会话", 123, "abc456"},
-		{"UUID 会话", 7, "866083c0-5036-4967-bf09-ddde403d2713"},
+		{"普通会话", 123, "test-token", "abc456"},
+		{"UUID 会话", 7, "my-api-key", "866083c0-5036-4967-bf09-ddde403d2713"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			uploaderKey := common.TraceSessionObjectKey(tc.tokenID, tc.sessionID)
+			uploaderKey := common.TraceSessionObjectKey(tc.tokenID, tc.tokenName, testTime, tc.sessionID)
 
-			prefixes := buildTraceListPrefixes(traceFilter{TokenID: tc.tokenID, SessionID: tc.sessionID})
-			require.Len(t, prefixes, 1, "token+session 全给定时应收敛到单一前缀")
+			// 查询侧不知道 sessionCreatedAt，使用 token 级前缀扫描所有月份
+			filter := traceFilter{
+				TokenID: tc.tokenID,
+				SessionID: tc.sessionID,
+				TokenIndex: map[int]tokenMeta{
+					tc.tokenID: {Name: tc.tokenName, Key: "sk-test"},
+				},
+				AllowedTokenIDs: map[int]struct{}{tc.tokenID: {}},
+			}
+			prefixes := buildTraceListPrefixes(filter)
+			require.Len(t, prefixes, 1, "token+session 查询应返回单一 token 级前缀")
 
 			assert.True(t, strings.HasPrefix(uploaderKey, prefixes[0]),
 				"uploader key %q 未被查询前缀 %q 命中", uploaderKey, prefixes[0])
@@ -266,14 +282,67 @@ func TestBuildOSSPrefixMatchesUploaderKey(t *testing.T) {
 // TestBuildTracePrefixMatchesTokenScopedKeys 锁住只给 token_id 时的前缀
 // 仍能命中该 token 下由写入侧产出的任意会话对象。
 func TestBuildTracePrefixMatchesTokenScopedKeys(t *testing.T) {
-	prefixes := buildTraceListPrefixes(traceFilter{TokenID: 123})
-	require.Len(t, prefixes, 1)
+	testTime := time.Date(2026, 8, 15, 10, 0, 0, 0, time.UTC)
+	tokenName := "test-token"
+
+	prefixes := buildTraceListPrefixes(traceFilter{
+		TokenID: 123,
+		TokenIndex: map[int]tokenMeta{
+			123: {Name: tokenName, Key: "sk-test"},
+		},
+	})
 
 	for _, sessionID := range []string{"abc456", "", "sess-with-dash"} {
-		key := common.TraceSessionObjectKey(123, sessionID)
-		assert.True(t, strings.HasPrefix(key, prefixes[0]),
-			"uploader key %q 未被 token 级前缀 %q 命中", key, prefixes[0])
+		key := common.TraceSessionObjectKey(123, tokenName, testTime, sessionID)
+		matched := false
+		for _, p := range prefixes {
+			if strings.HasPrefix(key, p) {
+				matched = true
+				break
+			}
+		}
+		assert.True(t, matched, "uploader key %q 未被任何前缀命中: %v", key, prefixes)
 	}
+}
+
+// TestBuildTraceListPrefixes_IncludesLegacyPrefix 锁住过渡期兼容：
+// 按 token 查询必须同时列举新旧两种布局，否则未迁移的历史轨迹不可达。
+//
+// TODO(migration): 历史数据人工迁移完成后，本测试应随 legacy 分支一起删除。
+func TestBuildTraceListPrefixes_IncludesLegacyPrefix(t *testing.T) {
+	prefixes := buildTraceListPrefixes(traceFilter{
+		TokenID: 123,
+		TokenIndex: map[int]tokenMeta{
+			123: {Name: "my-token", Key: "sk-test"},
+		},
+	})
+
+	assert.Contains(t, prefixes, common.TraceTokenObjectPrefix(123, "my-token"),
+		"新前缀必须存在")
+	assert.Contains(t, prefixes, common.TraceTokenObjectPrefixLegacy(123),
+		"旧前缀必须存在，否则未迁移数据查不到")
+}
+
+// TestBuildTraceListPrefixes_LegacyOnlyWhenTokenNameMissing 覆盖 token 已删除
+// 但 OSS 仍有历史轨迹的场景：拿不到名称时只能靠旧前缀，不能返回空。
+func TestBuildTraceListPrefixes_LegacyOnlyWhenTokenNameMissing(t *testing.T) {
+	prefixes := buildTraceListPrefixes(traceFilter{
+		TokenID:    999,
+		TokenIndex: map[int]tokenMeta{}, // 名称缺失
+	})
+
+	require.Len(t, prefixes, 1, "名称缺失时只应有旧前缀")
+	assert.Equal(t, common.TraceTokenObjectPrefixLegacy(999), prefixes[0])
+}
+
+// TestLegacyPrefixDoesNotBleedIntoAdjacentTokenIDs 锁住尾斜杠的作用：
+// traces/12/ 不得命中 traces/123/ 的对象，否则会跨 token 泄漏轨迹。
+func TestLegacyPrefixDoesNotBleedIntoAdjacentTokenIDs(t *testing.T) {
+	prefix12 := common.TraceTokenObjectPrefixLegacy(12)
+	key123 := common.TraceSessionObjectKeyLegacy(123, "sess-a")
+
+	assert.False(t, strings.HasPrefix(key123, prefix12),
+		"token 12 的前缀 %q 不得命中 token 123 的对象 %q", prefix12, key123)
 }
 
 // ---- 授权隔离 ----
@@ -341,19 +410,27 @@ func TestResolveTokenIndex_NonAdminEmptyFilterScopesToOwnTokens(t *testing.T) {
 
 	f := callerScope(traceOwnerUserID, false)
 
-	_, matched, err := resolveTokenIndex(f)
+	tokenIndex, matched, err := resolveTokenIndex(f)
 	require.NoError(t, err)
 	require.Equal(t, map[int]struct{}{traceOwnerTokenID: {}, 903: {}}, matched,
 		"空过滤应收敛到调用者名下全部 token")
 
 	f.AllowedTokenIDs = matched
+	f.TokenIndex = tokenIndex
 	prefixes := buildTraceListPrefixes(f)
-	require.Len(t, prefixes, 2)
 	assert.NotContains(t, prefixes, common.TraceObjectRoot, "非管理员空过滤绝不能落到全局根前缀")
-	assert.Equal(t, []string{
-		common.TraceTokenObjectPrefix(traceOwnerTokenID),
-		common.TraceTokenObjectPrefix(903),
-	}, prefixes)
+
+	// 两个 token 的新前缀都必须在；旧前缀由过渡期兼容附加（见
+	// TestBuildTraceListPrefixes_IncludesLegacyPrefix），此处只锁「本人 token 全覆盖」。
+	assert.Contains(t, prefixes, common.TraceTokenObjectPrefix(traceOwnerTokenID, tokenIndex[traceOwnerTokenID].Name))
+	assert.Contains(t, prefixes, common.TraceTokenObjectPrefix(903, tokenIndex[903].Name))
+
+	// 每个前缀都必须归属于本人 token，不得出现第三方 token 的前缀。
+	for _, p := range prefixes {
+		assert.True(t,
+			strings.Contains(p, strconv.Itoa(traceOwnerTokenID)) || strings.Contains(p, "903"),
+			"前缀 %q 不属于调用者名下任何 token", p)
+	}
 }
 
 // TestBuildTraceListPrefixes_NonAdminWithoutTokensYieldsNoPrefix 锁住无 token
@@ -368,14 +445,21 @@ func TestBuildTraceListPrefixes_NonAdminWithoutTokensYieldsNoPrefix(t *testing.T
 func TestBuildTraceListPrefixes_NonAdminManyTokensStillScoped(t *testing.T) {
 	f := callerScope(traceOwnerUserID, false)
 	f.AllowedTokenIDs = make(map[int]struct{}, 25)
+	f.TokenIndex = make(map[int]tokenMeta, 25)
 	for id := 1; id <= 25; id++ {
 		f.AllowedTokenIDs[id] = struct{}{}
+		f.TokenIndex[id] = tokenMeta{Name: fmt.Sprintf("token-%d", id), Key: "sk-test"}
 	}
 
 	prefixes := buildTraceListPrefixes(f)
 
-	assert.Len(t, prefixes, 25)
+	// 25 个 token 各自展开新旧两个前缀。数量本身不是契约，
+	// 契约是「逐 token 展开」且「绝不退回全局根前缀」。
 	assert.NotContains(t, prefixes, common.TraceObjectRoot)
+	for id := 1; id <= 25; id++ {
+		assert.Contains(t, prefixes, common.TraceTokenObjectPrefix(id, fmt.Sprintf("token-%d", id)),
+			"token %d 的新前缀缺失", id)
+	}
 }
 
 // TestResolveTokenIndex_NonAdminNameAndKeyMatchOnlyOwnTokens 覆盖泄漏路径 2：
@@ -424,7 +508,11 @@ func TestResolveTokenIndex_AdminBypassesUserScope(t *testing.T) {
 	assert.Equal(t, "owner-secret-token", index[traceOwnerTokenID].Name)
 
 	f.AllowedTokenIDs = matched
-	assert.Equal(t, []string{common.TraceTokenObjectPrefix(traceOwnerTokenID)}, buildTraceListPrefixes(f))
+	f.TokenIndex = index
+	adminPrefixes := buildTraceListPrefixes(f)
+	assert.Contains(t, adminPrefixes,
+		common.TraceTokenObjectPrefix(traceOwnerTokenID, index[traceOwnerTokenID].Name),
+		"管理员按 token_id 查询应命中该 token 的新前缀")
 
 	adminEmpty := callerScope(traceAttackerUserID, true)
 	assert.Equal(t, []string{common.TraceObjectRoot}, buildTraceListPrefixes(adminEmpty),
@@ -778,20 +866,22 @@ func TestDownloadTraceFile_Authorization(t *testing.T) {
 // 都在列举时被判非法并 continue，/api/traces/files 恒返回空列表，
 // 而当时的授权测试因为关掉了 OSS 从未走进该分支，故未能发现。
 func TestParseTraceObjectKeyMatchesUploaderKey(t *testing.T) {
+	testTime := time.Date(2026, 8, 15, 10, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name      string
 		tokenID   int
+		tokenName string
 		sessionID string
 		wantSess  string
 	}{
-		{name: "普通 uuid session", tokenID: 471, sessionID: "e18b8a75-65bd-48d9-a38e-ed616278aa15", wantSess: "e18b8a75-65bd-48d9-a38e-ed616278aa15"},
-		{name: "session 缺失落到 unknown", tokenID: 471, sessionID: "", wantSess: "unknown"},
-		{name: "多位 token_id", tokenID: 1234567, sessionID: "abc", wantSess: "abc"},
+		{name: "普通 uuid session", tokenID: 471, tokenName: "test-token", sessionID: "e18b8a75-65bd-48d9-a38e-ed616278aa15", wantSess: "e18b8a75-65bd-48d9-a38e-ed616278aa15"},
+		{name: "session 缺失落到 unknown", tokenID: 471, tokenName: "test-token", sessionID: "", wantSess: "unknown"},
+		{name: "多位 token_id", tokenID: 1234567, tokenName: "prod-key", sessionID: "abc", wantSess: "abc"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			key := common.TraceSessionObjectKey(tc.tokenID, tc.sessionID)
+			key := common.TraceSessionObjectKey(tc.tokenID, tc.tokenName, testTime, tc.sessionID)
 
 			gotToken, gotSess, err := parseTraceObjectKey(key)
 			require.NoError(t, err, "写入侧键必须能被查询侧解析: %s", key)
@@ -805,10 +895,11 @@ func TestParseTraceObjectKeyMatchesUploaderKey(t *testing.T) {
 // 避免下载接口把无法归属的键放过去绕开授权。
 func TestParseTraceObjectKeyRejectsMalformed(t *testing.T) {
 	bad := []string{
-		"traces/session_abc.jsonl",           // 缺 token 段
-		"traces/notanumber/session_a.jsonl",  // token 段非数字
-		"traces/471/session_abc.txt",         // 后缀不对
-		"traces/token_471/session_abc.jsonl", // 旧的错误格式不应再被接受
+		"traces/session_abc.jsonl",          // 缺 token 段
+		"traces/notanumber/session_a.jsonl", // token 段非数字（旧格式）
+		"traces/471/session_abc.txt",        // 后缀不对
+		"traces/badname_/202608/session_abc.jsonl",        // token_id 为空
+		"traces/badname_notnum/202608/session_abc.jsonl",  // token_id 非数字
 	}
 	for _, key := range bad {
 		t.Run(key, func(t *testing.T) {
@@ -901,4 +992,52 @@ func TestTraceQueryAllowed_GlobalOff_DeniesEvenWithUserSwitchOn(t *testing.T) {
 
 	assert.False(t, traceQueryAllowed(c))
 	assert.Equal(t, http.StatusForbidden, w.Code)
+}
+
+// TestResolveTraceQueryScope_SameNameTokensGetNewFormatPrefixes 锁住线上故障：
+// 两个同名 token（TAN/466、TAN/482）按名称筛选时，ListTraceFiles 只装配了
+// AllowedTokenIDs 而漏掉 TokenIndex，tokenScopedPrefixes 取不到名称，
+// 只生成旧前缀 traces/466/、traces/482/，而数据实际写在
+// traces/TAN_466/{YYYYMM}/ 下，导致筛选结果为空——且同名的两个 token
+// 一个都查不到。
+func TestResolveTraceQueryScope_SameNameTokensGetNewFormatPrefixes(t *testing.T) {
+	db := setupTraceQueryTestDB(t)
+	const (
+		userID  = 114
+		tokenA  = 466
+		tokenB  = 482
+		sameNam = "TAN"
+	)
+	require.NoError(t, db.Create(&[]model.Token{
+		{Id: tokenA, UserId: userID, Name: sameNam, Key: "tankey466000000000000000000000aa"},
+		{Id: tokenB, UserId: userID, Name: sameNam, Key: "tankey482000000000000000000000bb"},
+	}).Error)
+
+	f := callerScope(userID, false)
+	f.TokenName = sameNam
+
+	scoped, prefixes, err := resolveTraceQueryScope(f)
+	require.NoError(t, err)
+
+	// 两个同名 token 都必须进入授权集合，否则其中一个的轨迹永久不可见。
+	assert.Contains(t, scoped.AllowedTokenIDs, tokenA)
+	assert.Contains(t, scoped.AllowedTokenIDs, tokenB)
+
+	// 关键断言：新格式前缀必须存在。缺 TokenIndex 时这两条会消失。
+	assert.Contains(t, prefixes, common.TraceTokenObjectPrefix(tokenA, sameNam))
+	assert.Contains(t, prefixes, common.TraceTokenObjectPrefix(tokenB, sameNam))
+
+	// 写入侧产出的真实对象键必须被前缀命中，覆盖月份目录层。
+	created := time.Date(2026, 9, 2, 18, 48, 30, 0, time.UTC)
+	for _, tokenID := range []int{tokenA, tokenB} {
+		key := common.TraceSessionObjectKey(tokenID, sameNam, created, "sess-abc")
+		matched := false
+		for _, p := range prefixes {
+			if strings.HasPrefix(key, p) {
+				matched = true
+				break
+			}
+		}
+		assert.True(t, matched, "uploader key %q 未被任何前缀命中: %v", key, prefixes)
+	}
 }

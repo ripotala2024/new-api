@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -121,3 +122,49 @@ func (a *Aggregator) GetAllSessions() []string {
 
 	return sessions
 }
+
+// sessionBatch 是同一会话的轨迹记录批次，含会话创建时间用于路径拼接。
+type sessionBatch struct {
+	TokenID          int
+	TokenName        string
+	SessionID        string
+	SessionCreatedAt time.Time // 该会话最早记录的 Timestamp
+	Records          []*common.TraceRecord
+}
+
+// aggregateBySessions 把记录按 (tokenID, sessionID) 分组，每组计算最早时间作为会话创建时间。
+// 返回的 batch 列表可直接用于逐会话上传。
+func aggregateBySessions(records []*common.TraceRecord) []sessionBatch {
+	groups := make(map[string]*sessionBatch)
+
+	for _, rec := range records {
+		key := sessionKeyForBatch(rec.TokenID, rec.SessionID)
+		batch, exists := groups[key]
+		if !exists {
+			batch = &sessionBatch{
+				TokenID:          rec.TokenID,
+				TokenName:        rec.TokenName,
+				SessionID:        rec.SessionID,
+				SessionCreatedAt: rec.Timestamp,
+				Records:          []*common.TraceRecord{},
+			}
+			groups[key] = batch
+		}
+		batch.Records = append(batch.Records, rec)
+		// 取最早时间
+		if rec.Timestamp.Before(batch.SessionCreatedAt) {
+			batch.SessionCreatedAt = rec.Timestamp
+		}
+	}
+
+	result := make([]sessionBatch, 0, len(groups))
+	for _, batch := range groups {
+		result = append(result, *batch)
+	}
+	return result
+}
+
+func sessionKeyForBatch(tokenID int, sessionID string) string {
+	return fmt.Sprintf("%d/%s", tokenID, sessionID)
+}
+
