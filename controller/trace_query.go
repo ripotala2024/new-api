@@ -324,6 +324,23 @@ func normalizeTokenKeyQuery(raw string) string {
 	return raw
 }
 
+// resolveTraceQueryScope 把过滤条件解析成「授权后的过滤器 + ListObjects 前缀」。
+//
+// 之所以独立成函数：AllowedTokenIDs 与 TokenIndex 都是 buildTraceListPrefixes
+// 的必需输入，缺任一个都不会报错，只会静默少构造前缀。ListTraceFiles 曾漏填
+// TokenIndex，导致按 token 名称筛选时只生成旧前缀 traces/{id}/，新格式
+// traces/{name}_{id}/ 下的轨迹全部查不到——而这段装配当时嵌在 handler 里，
+// 没有测试能触及。收敛到一处后，装配契约可被直接测试锁住。
+func resolveTraceQueryScope(f traceFilter) (traceFilter, []string, error) {
+	tokenIndex, allowedTokenIDs, err := resolveTokenIndex(f)
+	if err != nil {
+		return f, nil, err
+	}
+	f.AllowedTokenIDs = allowedTokenIDs
+	f.TokenIndex = tokenIndex
+	return f, buildTraceListPrefixes(f), nil
+}
+
 // buildTraceListPrefixes 把过滤条件收敛成尽可能窄的 ListObjects 前缀集合。
 // 单独成函数是为了让契约测试能走真实的查询侧构造路径，而不是在测试里复刻格式。
 func buildTraceListPrefixes(f traceFilter) []string {
@@ -718,10 +735,8 @@ func ListTraceFiles(c *gin.Context) {
 		return
 	}
 
-	// 3. 构建前缀列表（复用 buildTraceListPrefixes）
-
-	// 解析 token 索引以填充 AllowedTokenIDs
-	_, allowedTokenIDs, err := resolveTokenIndex(filter)
+	// 3. 解析 token 授权范围并构建前缀列表
+	filter, prefixes, err := resolveTraceQueryScope(filter)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
@@ -734,9 +749,6 @@ func ListTraceFiles(c *gin.Context) {
 		})
 		return
 	}
-
-	filter.AllowedTokenIDs = allowedTokenIDs
-	prefixes := buildTraceListPrefixes(filter)
 
 	if len(prefixes) == 0 {
 		c.JSON(http.StatusOK, gin.H{

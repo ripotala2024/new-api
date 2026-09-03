@@ -993,3 +993,51 @@ func TestTraceQueryAllowed_GlobalOff_DeniesEvenWithUserSwitchOn(t *testing.T) {
 	assert.False(t, traceQueryAllowed(c))
 	assert.Equal(t, http.StatusForbidden, w.Code)
 }
+
+// TestResolveTraceQueryScope_SameNameTokensGetNewFormatPrefixes 锁住线上故障：
+// 两个同名 token（TAN/466、TAN/482）按名称筛选时，ListTraceFiles 只装配了
+// AllowedTokenIDs 而漏掉 TokenIndex，tokenScopedPrefixes 取不到名称，
+// 只生成旧前缀 traces/466/、traces/482/，而数据实际写在
+// traces/TAN_466/{YYYYMM}/ 下，导致筛选结果为空——且同名的两个 token
+// 一个都查不到。
+func TestResolveTraceQueryScope_SameNameTokensGetNewFormatPrefixes(t *testing.T) {
+	db := setupTraceQueryTestDB(t)
+	const (
+		userID  = 114
+		tokenA  = 466
+		tokenB  = 482
+		sameNam = "TAN"
+	)
+	require.NoError(t, db.Create(&[]model.Token{
+		{Id: tokenA, UserId: userID, Name: sameNam, Key: "tankey466000000000000000000000aa"},
+		{Id: tokenB, UserId: userID, Name: sameNam, Key: "tankey482000000000000000000000bb"},
+	}).Error)
+
+	f := callerScope(userID, false)
+	f.TokenName = sameNam
+
+	scoped, prefixes, err := resolveTraceQueryScope(f)
+	require.NoError(t, err)
+
+	// 两个同名 token 都必须进入授权集合，否则其中一个的轨迹永久不可见。
+	assert.Contains(t, scoped.AllowedTokenIDs, tokenA)
+	assert.Contains(t, scoped.AllowedTokenIDs, tokenB)
+
+	// 关键断言：新格式前缀必须存在。缺 TokenIndex 时这两条会消失。
+	assert.Contains(t, prefixes, common.TraceTokenObjectPrefix(tokenA, sameNam))
+	assert.Contains(t, prefixes, common.TraceTokenObjectPrefix(tokenB, sameNam))
+
+	// 写入侧产出的真实对象键必须被前缀命中，覆盖月份目录层。
+	created := time.Date(2026, 9, 2, 18, 48, 30, 0, time.UTC)
+	for _, tokenID := range []int{tokenA, tokenB} {
+		key := common.TraceSessionObjectKey(tokenID, sameNam, created, "sess-abc")
+		matched := false
+		for _, p := range prefixes {
+			if strings.HasPrefix(key, p) {
+				matched = true
+				break
+			}
+		}
+		assert.True(t, matched, "uploader key %q 未被任何前缀命中: %v", key, prefixes)
+	}
+}
