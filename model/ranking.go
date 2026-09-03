@@ -9,20 +9,24 @@ import (
 
 // RankingItem 排行榜单条记录
 type RankingItem struct {
-	ID                  int            `json:"id"`
-	Name                string         `json:"name"`
-	UserName            string         `json:"user_name,omitempty"`
-	Group               string         `json:"group,omitempty"`
-	Quota               int64          `json:"quota"`
-	PromptTokens        int64          `json:"prompt_tokens"`
-	CompletionTokens    int64          `json:"completion_tokens"`
-	CacheTokens         int64          `json:"cache_tokens"`
-	CacheCreationTokens int64          `json:"cache_creation_tokens"`
-	TotalTokens         int64          `json:"total_tokens"`
-	RequestCount        int64          `json:"request_count"`
-	ErrorCount          int64          `json:"error_count"`
-	ErrorRate           float64        `json:"error_rate"`
-	AvgUseTime          float64        `json:"avg_use_time"`
+	ID       int    `json:"id"`
+	Name     string `json:"name"`
+	UserName string `json:"user_name,omitempty"`
+	Group    string `json:"group,omitempty"`
+	Quota    int64  `json:"quota"`
+	// OriginalQuota 是未乘分组倍率的原价金额，由 SUM(quota / 生效倍率) 反推。
+	// SQL 做除法后结果为浮点数，因此用 float64 存储。
+	// 倍率缺失或为 0 时按 quota 原值计入，既避免除零也保证不丢金额。
+	OriginalQuota       float64 `json:"original_quota"`
+	PromptTokens        int64   `json:"prompt_tokens"`
+	CompletionTokens    int64   `json:"completion_tokens"`
+	CacheTokens         int64   `json:"cache_tokens"`
+	CacheCreationTokens int64   `json:"cache_creation_tokens"`
+	TotalTokens         int64   `json:"total_tokens"`
+	RequestCount        int64   `json:"request_count"`
+	ErrorCount          int64   `json:"error_count"`
+	ErrorRate           float64 `json:"error_rate"`
+	AvgUseTime          float64 `json:"avg_use_time"`
 	// 错误细分（所有维度均返回）
 	RetrySuccessCount int64 `json:"retry_success_count"` // 重试成功：该渠道失败但最终其他渠道成功
 	RetryFailedCount  int64 `json:"retry_failed_count"`  // 重试失败：该渠道失败且最终也失败
@@ -67,13 +71,66 @@ func buildRankingCacheExprs() (cacheExpr, cacheCreationExpr string) {
 	return
 }
 
+// buildRankingOriginalQuotaExpr 构建原价金额（未乘分组倍率）的跨库聚合表达式。
+//
+// 口径：原价 = SUM(quota / 生效倍率)，生效倍率取 user_group_ratio（>0 时）
+// 否则 group_ratio。三种情形降级为按 quota 原值计入——other 不是合法 JSON、
+// 两个倍率都取不到、取到的倍率为 0。降级而非跳过，是为了避免除零同时不丢金额。
+//
+// 只统计 type=2 与 quota 列口径一致：type=5 错误日志 quota 为 0，计入无意义。
+//
+// 与 buildRankingCacheExprs 不同，这里的列名直接写全 l. 前缀，调用方不再做
+// strings.Replace——表达式里已有 l.quota / l.type，再做整词替换会把 l.other
+// 误伤成 l.l.other。
+//
+// 非法 JSON 必须显式预筛：三种库的 JSON 取值函数遇到脏数据都是直接抛错中断
+// 整条查询，而不是返回 NULL（实测 SQLite 报 "malformed JSON"），仅判 other
+// 非空挡不住。SQLite 与 MySQL 用 json_valid() 精确判定；PostgreSQL 的
+// IS JSON 谓词需要 16+，为兼容旧版改用 jsonb 形态正则预筛。
+//
+// 注意：日志库为 ClickHouse 时会落到 SQLite 分支，语法大概率不兼容。这是
+// model/ranking.go 的既有缺口（buildRankingCacheExprs 同样未适配 ClickHouse），
+// 本函数沿用同样的限制，未单独处理。
+func buildRankingOriginalQuotaExpr() string {
+	// 取值表达式随库不同，但三库的 CASE 结构完全一致，用同一个模板拼装，
+	// 避免三份 SQL 各自演化后口径悄悄分叉。
+	const tmpl = `COALESCE(SUM(CASE WHEN l.type = 2 THEN
+		CASE
+			WHEN %s THEN l.quota
+			WHEN COALESCE(%s, 0) > 0 THEN l.quota / (%s)
+			WHEN COALESCE(%s, 0) > 0 THEN l.quota / (%s)
+			ELSE l.quota
+		END
+	ELSE 0 END), 0)`
+
+	var invalid, userRatio, groupRatio string
+	switch {
+	case common.UsingMainDatabase(common.DatabaseTypePostgreSQL) || common.UsingLogDatabase(common.DatabaseTypePostgreSQL):
+		invalid = `l.other IS NULL OR l.other !~ '^\s*\{.*\}\s*$'`
+		userRatio = `CAST(l.other::json->>'user_group_ratio' AS DOUBLE PRECISION)`
+		groupRatio = `CAST(l.other::json->>'group_ratio' AS DOUBLE PRECISION)`
+	case common.UsingMainDatabase(common.DatabaseTypeMySQL) || common.UsingLogDatabase(common.DatabaseTypeMySQL):
+		invalid = `l.other IS NULL OR l.other = '' OR NOT JSON_VALID(l.other)`
+		userRatio = `CAST(JSON_EXTRACT(l.other, '$.user_group_ratio') AS DECIMAL(20,6))`
+		groupRatio = `CAST(JSON_EXTRACT(l.other, '$.group_ratio') AS DECIMAL(20,6))`
+	default: // SQLite
+		invalid = `l.other IS NULL OR l.other = '' OR json_valid(l.other) = 0`
+		userRatio = `CAST(json_extract(l.other, '$.user_group_ratio') AS REAL)`
+		groupRatio = `CAST(json_extract(l.other, '$.group_ratio') AS REAL)`
+	}
+
+	return fmt.Sprintf(tmpl, invalid, userRatio, userRatio, groupRatio, groupRatio)
+}
+
 // buildRankingSQL 构建排行榜聚合 SQL（CTE + LEFT JOIN 修正 error_count）
 // scope: user/token/group/model/channel
 // whereClause: 时间范围和用户过滤条件（不含 WHERE 关键字）
 // timeFilter: 仅时间范围条件（用于 CTE 子查询，不含用户过滤）
 // withCount: 是否需要查询总数（分页时需要）
-func buildRankingSQL(scope string, whereClause string, timeFilter string, withCount bool) (mainSQL string, countSQL string, err error) {
+// unlimited: 为 true 时省略 LIMIT/OFFSET，返回全部聚合行（Top「不限」）
+func buildRankingSQL(scope string, whereClause string, timeFilter string, withCount, unlimited bool) (mainSQL string, countSQL string, err error) {
 	cacheExpr, cacheCreationExpr := buildRankingCacheExprs()
+	originalQuotaExpr := buildRankingOriginalQuotaExpr()
 
 	// error_count（错误率分子）：只计入最终失败，且按 request_id 去重。
 	// 一次客户端请求因重试会产生多条 type=5 日志，按行计数会放大失败数。
@@ -91,6 +148,7 @@ func buildRankingSQL(scope string, whereClause string, timeFilter string, withCo
 	// 公共聚合列
 	commonAgg := fmt.Sprintf(`
 		COALESCE(SUM(CASE WHEN l.type = 2 THEN l.quota ELSE 0 END), 0) AS quota,
+		%s AS original_quota,
 		COALESCE(SUM(l.prompt_tokens), 0) AS prompt_tokens,
 		COALESCE(SUM(l.completion_tokens), 0) AS completion_tokens,
 		%s AS cache_tokens,
@@ -98,6 +156,7 @@ func buildRankingSQL(scope string, whereClause string, timeFilter string, withCo
 		%s AS request_count,
 		%s AS error_count,
 		COALESCE(AVG(l.use_time), 0) AS avg_use_time`,
+		originalQuotaExpr,
 		// cache 表达式中的列名需要加 l. 前缀
 		strings.Replace(cacheExpr, "other", "l.other", -1),
 		strings.Replace(cacheCreationExpr, "other", "l.other", -1),
@@ -144,6 +203,12 @@ func buildRankingSQL(scope string, whereClause string, timeFilter string, withCo
 		WHERE type = 2 AND request_id <> '' AND %s
 	)`, timeFilter)
 
+	// Top「不限」时省略分页子句。不能用 LIMIT -1 表达无限制：MySQL 拒绝负数。
+	limitClause := "\n\t\tLIMIT ? OFFSET ?"
+	if unlimited {
+		limitClause = ""
+	}
+
 	mainSQL = fmt.Sprintf(`%s
 		SELECT %s
 		FROM logs l
@@ -151,9 +216,8 @@ func buildRankingSQL(scope string, whereClause string, timeFilter string, withCo
 			ON l.request_id = sr.request_id AND l.type = 5
 		WHERE l.type IN (2, 5) AND %s
 		GROUP BY %s
-		ORDER BY quota DESC
-		LIMIT ? OFFSET ?`,
-		cte, selectCols, whereClause, groupBy)
+		ORDER BY quota DESC%s`,
+		cte, selectCols, whereClause, groupBy, limitClause)
 
 	// 如果需要总数，构建 count SQL。
 	// 用子查询包裹 GROUP BY 再外层 COUNT(*)：groupBy 可能是多列，
@@ -177,7 +241,9 @@ func buildRankingSQL(scope string, whereClause string, timeFilter string, withCo
 // GetRanking 获取排行榜数据
 // withCount 为 true 时额外查询分组总数（分页模式使用）；
 // 不能用 offset > 0 推断，否则第一页（offset=0）拿不到 total。
-func GetRanking(scope string, startTime, endTime int64, userId, limit, offset int, withCount bool) ([]*RankingItem, int, error) {
+// username 非空时按精确用户名过滤（logs.username 已有索引）；
+// limit 为 0 表示 Top「不限」，返回当前筛选条件下的全部聚合行。
+func GetRanking(scope string, startTime, endTime int64, userId int, username string, limit, offset int, withCount bool) ([]*RankingItem, int, error) {
 	var whereClause string
 	var timeFilter string
 	var args []interface{}
@@ -202,7 +268,13 @@ func GetRanking(scope string, startTime, endTime int64, userId, limit, offset in
 		args = append(args, userId)
 	}
 
-	mainSQL, countSQL, err := buildRankingSQL(scope, whereClause, timeFilter, withCount)
+	if username != "" {
+		whereClause += " AND l.username = ?"
+		args = append(args, username)
+	}
+
+	unlimited := limit <= 0
+	mainSQL, countSQL, err := buildRankingSQL(scope, whereClause, timeFilter, withCount, unlimited)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -217,8 +289,14 @@ func GetRanking(scope string, startTime, endTime int64, userId, limit, offset in
 	}
 	// SQLite 已有内置 busy_timeout
 
-	// 查询主数据
-	mainArgs := append(args, limit, offset)
+	// 查询主数据。
+	// 显式拷贝而非 append(args, ...)：后者在 args 容量富余时会改写其底层数组，
+	// 污染下面 count 查询复用的 args。
+	mainArgs := make([]interface{}, 0, len(args)+2)
+	mainArgs = append(mainArgs, args...)
+	if !unlimited {
+		mainArgs = append(mainArgs, limit, offset)
+	}
 	var items []*RankingItem
 	err = db.Raw(mainSQL, mainArgs...).Scan(&items).Error
 	if err != nil {
@@ -250,8 +328,8 @@ func GetRanking(scope string, startTime, endTime int64, userId, limit, offset in
 }
 
 // GetRankingWithChannelNames 获取渠道排行并填充渠道名称
-func GetRankingWithChannelNames(startTime, endTime int64, limit, offset int, withCount bool) ([]*RankingItem, int, error) {
-	items, total, err := GetRanking("channel", startTime, endTime, 0, limit, offset, withCount)
+func GetRankingWithChannelNames(startTime, endTime int64, username string, limit, offset int, withCount bool) ([]*RankingItem, int, error) {
+	items, total, err := GetRanking("channel", startTime, endTime, 0, username, limit, offset, withCount)
 	if err != nil {
 		return nil, 0, err
 	}

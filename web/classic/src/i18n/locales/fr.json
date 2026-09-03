@@ -3742,6 +3742,9 @@
     "近 7 天": "7 derniers jours",
     "本周": "Cette semaine",
     "近 30 天": "30 derniers jours",
-    "本月": "Ce mois-ci"
+    "本月": "Ce mois-ci",
+    "原价金额": "Prix d'origine",
+    "精确匹配": "Correspondance exacte",
+    "导出失败": "Échec de l'export"
   }
 }

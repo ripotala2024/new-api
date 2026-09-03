@@ -8,11 +8,12 @@ import {
   Select,
   Input,
   Tag,
+  Button,
   Typography,
 } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
 import { API } from '../../helpers/api';
-import { isAdmin } from '../../helpers/utils';
+import { isAdmin, showError } from '../../helpers/utils';
 import { renderQuota, renderNumber } from '../../helpers/render';
 import CardTable from '../../components/common/ui/CardTable';
 
@@ -44,11 +45,18 @@ const PERIOD_OPTIONS = [
   { value: 'custom', labelKey: '自定义' },
 ];
 
+// value=0 表示「不限」：与其他档位同为一个筛选条件，只是不限条数，
+// 返回当前筛选条件下的全部聚合行。
 const LIMIT_OPTIONS = [
   { value: 50, label: 'Top 50' },
   { value: 100, label: 'Top 100' },
   { value: 200, label: 'Top 200' },
+  { value: 0, labelKey: '不限' },
 ];
+
+// 支持服务端用户名筛选与导出的维度。
+// 用户排行不在内：它本身按用户分组，服务端用户名筛选等价于已有的本地「搜索名称」。
+const USER_FILTER_SCOPES = ['token', 'group', 'model', 'channel'];
 
 const ERROR_RATE_OPTIONS = [
   { value: 0, labelKey: '不限' },
@@ -104,6 +112,17 @@ const ExpandableTitle = ({ title, expanded, onToggle }) => (
   </span>
 );
 
+// 自定义时间范围的传参格式（YYYY-MM-DD HH:mm:ss）。查询与导出必须共用，
+// 否则两者的时间区间会错开，导出结果与页面对不上。
+//
+// 秒级精度按用户选定值原样传给后端：起止都是字面值，不隐式补到当日
+// 00:00:00 / 23:59:59，与使用日志页的 dateTimeRange 口径一致。
+const pad2 = (n) => String(n).padStart(2, '0');
+
+const fmtRangeDate = (d) =>
+  `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ` +
+  `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+
 // 错误数渲染（非零红色）
 const renderErrorNumber = (val) => {
   const v = val ?? 0;
@@ -130,6 +149,23 @@ export default function Ranking() {
   const [filterErrorRate, setFilterErrorRate] = useState(0);
   const [filterMinQuota, setFilterMinQuota] = useState('');
   const [filterMinRequests, setFilterMinRequests] = useState('');
+  // usernameInput 是受控输入值，filterUsername 才是查询条件。
+  // 二者分离是刻意的：排行是服务端聚合查询，且并发被 RankingMaxConcurrent
+  // 限制为 2，逐字符（含防抖后的每次停顿）触发会把信号量打满导致页面卡顿。
+  // 仅回车 / 失焦时同步，不要改成受控即时查询或加防抖。
+  // 注意这与相邻的「搜索名称」不同——后者是纯本地过滤，即时生效。
+  const [usernameInput, setUsernameInput] = useState('');
+  const [filterUsername, setFilterUsername] = useState('');
+  const [exporting, setExporting] = useState(false);
+
+  // 切换维度时清掉用户名筛选：用户/模型/渠道维度不支持该筛选，
+  // 残留的值会让用户以为筛选仍然生效。
+  useEffect(() => {
+    if (!USER_FILTER_SCOPES.includes(scope)) {
+      setUsernameInput('');
+      setFilterUsername('');
+    }
+  }, [scope]);
 
   // 列定义
   const columns = useMemo(() => {
@@ -177,6 +213,9 @@ export default function Ranking() {
       defaultSortOrder: 'descend',
       render: (val) => renderQuota(val),
     });
+
+    // 原价金额刻意不作为表格列：需求方定为仅在 CSV 导出中提供，
+    // 页面表格列数已多，不再加宽。接口仍会返回 original_quota。
 
     // 总 Token（可折叠展开细分）
     baseColumns.push({
@@ -311,19 +350,38 @@ export default function Ranking() {
     return result;
   }, [data, filterName, filterErrorRate, filterMinQuota, filterMinRequests]);
 
+  // 清空选择器时 onChange 会回传空数组，它是 truthy，直接判 customRange
+  // 会漏放行一个不带时间参数的 custom 请求，后端只能退化到「今日」——
+  // 页面显示自定义区间、数据却是今日的静默错。
+  const hasCustomRange =
+    Array.isArray(customRange) &&
+    customRange.length === 2 &&
+    customRange[0] instanceof Date &&
+    customRange[1] instanceof Date;
+
+  // 查询参数（查询与导出共用，保证两者口径一致）
+  const buildQueryParams = useCallback(() => {
+    const params = { scope, period, limit };
+    if (period === 'custom' && hasCustomRange) {
+      const [start, end] = customRange;
+      params.start_date = fmtRangeDate(start);
+      params.end_date = fmtRangeDate(end);
+    }
+    // 用户名筛选走服务端：本地过滤只能筛已返回的 Top N，
+    // 想找的用户排不进 Top N 时会得到空结果。
+    // 仅管理员可用——普通用户接口恒按自身 userId 限定，传了也会被忽略。
+    if (admin && USER_FILTER_SCOPES.includes(scope) && filterUsername.trim()) {
+      params.username = filterUsername.trim();
+    }
+    return params;
+  }, [scope, period, limit, customRange, hasCustomRange, admin, filterUsername]);
+
   // 数据请求
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const params = { scope, period, limit };
-      if (period === 'custom' && customRange) {
-        const [start, end] = customRange;
-        const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        params.start_date = fmt(start);
-        params.end_date = fmt(end);
-      }
       const url = admin ? '/api/log/ranking' : '/api/log/self/ranking';
-      const res = await API.get(url, { params });
+      const res = await API.get(url, { params: buildQueryParams() });
       if (res.data.success) {
         setData(res.data.data || []);
       }
@@ -332,12 +390,43 @@ export default function Ranking() {
     } finally {
       setLoading(false);
     }
-  }, [scope, period, limit, customRange, admin]);
+  }, [admin, buildQueryParams]);
 
   useEffect(() => {
-    if (period === 'custom' && !customRange) return;
+    // 自定义区间未选全时不发请求：否则后端拿不到时间参数会退化到「今日」
+    if (period === 'custom' && !hasCustomRange) return;
     fetchData();
-  }, [fetchData]);
+  }, [fetchData, period, hasCustomRange]);
+
+  // 导出 CSV。后端固定导出当前筛选条件下的全量行，不受 Top 档位截断，
+  // 因此这里不传 limit。
+  const handleExport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const { limit: _ignored, ...params } = buildQueryParams();
+      const res = await API.get('/api/log/ranking/export', {
+        params,
+        responseType: 'blob',
+      });
+      const blob = new Blob([res.data], { type: 'text/csv; charset=utf-8' });
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      // 带上维度：四个维度都可导出，同名文件下载到一起无法区分
+      link.download = `ranking_${scope}_export.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(downloadUrl);
+    } catch (err) {
+      showError(err.message || t('导出失败'));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const canExport = admin && USER_FILTER_SCOPES.includes(scope);
 
   return (
     <div className='mt-[60px] px-2'>
@@ -374,10 +463,12 @@ export default function Ranking() {
 
         {period === 'custom' && (
           <DatePicker
-            type='dateRange'
+            type='dateTimeRange'
             density='compact'
+            showClear
+            placeholder={[t('开始时间'), t('结束时间')]}
             onChange={(dates) => setCustomRange(dates)}
-            style={{ width: 260 }}
+            style={{ width: 380 }}
           />
         )}
 
@@ -385,8 +476,17 @@ export default function Ranking() {
           value={limit}
           onChange={setLimit}
           style={{ width: 120 }}
-          optionList={LIMIT_OPTIONS}
+          optionList={LIMIT_OPTIONS.map((o) => ({
+            value: o.value,
+            label: o.label || t(o.labelKey),
+          }))}
         />
+
+        {canExport && (
+          <Button onClick={handleExport} loading={exporting}>
+            {t('导出CSV')}
+          </Button>
+        )}
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', marginBottom: 16 }}>
@@ -407,6 +507,18 @@ export default function Ranking() {
             label: o.label || t(o.labelKey),
           }))}
         />
+        {admin && USER_FILTER_SCOPES.includes(scope) && (
+          <Input
+            prefix={t('用户名')}
+            placeholder={t('精确匹配')}
+            value={usernameInput}
+            onChange={setUsernameInput}
+            onEnterPress={() => setFilterUsername(usernameInput)}
+            onBlur={() => setFilterUsername(usernameInput)}
+            style={{ width: 180 }}
+            showClear
+          />
+        )}
         <Input
           prefix={t('最低消耗')}
           value={filterMinQuota}
