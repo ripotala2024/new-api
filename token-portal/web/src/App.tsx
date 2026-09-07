@@ -3,6 +3,7 @@ import zhCN from 'antd/locale/zh_CN';
 import { useEffect, useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import IframePage from './features/iframe-service/IframePage';
+import TokenDetailPage from './features/token-detail/TokenDetailPage';
 import TokenQueryPage from './features/token-query/TokenQueryPage';
 import { fetchBrand } from './lib/api';
 import { applyBrand, BRAND_COLORS } from './lib/brand';
@@ -102,6 +103,7 @@ export default function App() {
               >
                 <Route index element={<Navigate to="token" replace />} />
                 <Route path="token" element={<TokenQueryPage />} />
+                <Route path="token-detail" element={<TokenDetailPage />} />
                 <Route path="services/:id" element={<IframePage />} />
               </Route>
               <Route path="*" element={<Navigate to="/" replace />} />

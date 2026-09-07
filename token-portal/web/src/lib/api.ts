@@ -1,5 +1,12 @@
 import type { BrandInfo } from './brand';
-import type { LoginResult, LogPage, Overview, ServiceItem, Session } from './types';
+import type {
+  LoginResult,
+  LogPage,
+  Overview,
+  ServiceItem,
+  Session,
+  TokenDetail,
+} from './types';
 
 /** 会话 key 从 tv 迁到 tp：旧 sessionStorage 会失效，需重新粘贴令牌 */
 const SESSION_KEY = 'tp';
@@ -76,6 +83,17 @@ export function fetchLogs(
     model_name: params.modelName,
     start_timestamp: params.startSec,
     end_timestamp: params.endSec,
+  });
+}
+
+/**
+ * 令牌档案与绑定分组。不接受时间筛选：分组绑定、倍率、模型清单都与区间无关，
+ * 服务端按令牌+站点缓存。
+ */
+export function fetchTokenDetail(s: Session): Promise<TokenDetail> {
+  return post<TokenDetail>('/api/token-detail', {
+    token: s.token,
+    station: s.station,
   });
 }
 

@@ -25,11 +25,27 @@ type fakeStation struct {
 	status  int    // 命中时返回的令牌状态，0 视为 1（启用）
 	fail    bool   // true 时返回 500，模拟站点故障
 	hits    atomic.Int32
+
+	// --- 以下仅详情接口用到 ---
+
+	// tokenExtra 合并进命中令牌行，用于给 groups / smart_route_enabled 等赋值
+	tokenExtra map[string]any
+	// groupMetas 是 /api/user/:id/groups 的 data；nil 表示该端点返回失败
+	groupMetas map[string]any
+	// modelItems 是 /api/pricing 返回的条目；nil 表示该端点返回失败
+	modelItems []map[string]any
+	// groupsHits / modelsHits 记录两个附属端点被访问次数
+	groupsHits atomic.Int32
+	modelsHits atomic.Int32
+	// wantUserID 非 0 时断言 /api/user/:id/groups 收到的 id
+	gotUserPath atomic.Value
 }
 
 func (f *fakeStation) start(t *testing.T) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/api/token/all/search", func(w http.ResponseWriter, r *http.Request) {
 		f.hits.Add(1)
 		if f.fail {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -42,19 +58,56 @@ func (f *fakeStation) start(t *testing.T) *httptest.Server {
 			if status == 0 {
 				status = tokenStatusEnabled
 			}
-			items = append(items, map[string]any{
+			row := map[string]any{
 				"id": 1, "name": "tok-" + f.wantKey, "status": status,
 				"username": "u@example.com", "remain_quota": 1000,
-			})
+			}
+			for k, val := range f.tokenExtra {
+				row[k] = val
+			}
+			items = append(items, row)
+		}
+		writeEnvelope(w, map[string]any{"total": len(items), "items": items})
+	})
+
+	// 分组元信息：order 与 data 平级，刻意还原主站的信封外字段
+	mux.HandleFunc("/api/user/", func(w http.ResponseWriter, r *http.Request) {
+		f.groupsHits.Add(1)
+		f.gotUserPath.Store(r.URL.Path)
+		if f.groupMetas == nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, "no groups")
+			return
+		}
+		order := make([]string, 0, len(f.groupMetas))
+		for k := range f.groupMetas {
+			order = append(order, k)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"success": true,
-			"data":    map[string]any{"total": len(items), "items": items},
+			"success": true, "data": f.groupMetas, "order": order,
 		})
-	}))
+	})
+
+	mux.HandleFunc("/api/pricing", func(w http.ResponseWriter, _ *http.Request) {
+		f.modelsHits.Add(1)
+		if f.modelItems == nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, "no pricing")
+			return
+		}
+		// pricing 一次性全量返回，data 直接是数组，无分页
+		writeEnvelope(w, f.modelItems)
+	})
+
+	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func writeEnvelope(w http.ResponseWriter, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": data})
 }
 
 // newViewer 用若干假站构造 Viewer，站点 id 依次为 s0、s1…（顺序即优先级）。
@@ -281,18 +334,18 @@ func TestClampRange(t *testing.T) {
 	})
 
 	t.Run("跨度超上限时收窄", func(t *testing.T) {
-			start := now - 5*365*day
-			s, e := clampRange(start, now)
-			if s != start {
-				t.Errorf("下界被改动 = %d，want %d", s, start)
-			}
-			wantEnd := start + int64(maxRangeDays)*day
-			if e != wantEnd {
-				t.Errorf("上界 = %d，want %d（起点 + %d 天）", e, wantEnd, maxRangeDays)
-			}
-		})
+		start := now - 5*365*day
+		s, e := clampRange(start, now)
+		if s != start {
+			t.Errorf("下界被改动 = %d，want %d", s, start)
+		}
+		wantEnd := start + int64(maxRangeDays)*day
+		if e != wantEnd {
+			t.Errorf("上界 = %d，want %d（起点 + %d 天）", e, wantEnd, maxRangeDays)
+		}
+	})
 
-		t.Run("正常区间原样返回", func(t *testing.T) {
+	t.Run("正常区间原样返回", func(t *testing.T) {
 		start, end := now-7*day, now
 		s, e := clampRange(start, end)
 		if s != start || e != end {

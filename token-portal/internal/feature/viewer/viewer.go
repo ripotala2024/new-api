@@ -29,6 +29,7 @@ type Viewer struct {
 	stations []config.Station            // 保持 TP_STATIONS 的声明顺序，即查找优先级
 	clients  map[string]*upstream.Client // key = station id
 	cache    *responseCache              // overview/logs 成功响应短 TTL，少打主站
+	locates  *locateCache                // 令牌 → 站点/身份，省 TokenSearch 配额
 	logger   *slog.Logger
 }
 
@@ -42,6 +43,7 @@ func New(stations []config.Station, logger *slog.Logger) *Viewer {
 		stations: stations,
 		clients:  clients,
 		cache:    newResponseCache(defaultCacheTTL, defaultCacheMaxSize),
+		locates:  newLocateCache(defaultLocateTTL, defaultLocateMaxSize),
 		logger:   logger,
 	}
 }
@@ -52,6 +54,7 @@ func (v *Viewer) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/login", v.handleLogin)
 	mux.HandleFunc("POST /api/overview", v.handleOverview)
 	mux.HandleFunc("POST /api/logs", v.handleLogs)
+	mux.HandleFunc("POST /api/token-detail", v.handleTokenDetail)
 }
 
 // located 是一次令牌定位的结果：命中的站点及其令牌记录。
@@ -75,6 +78,58 @@ type located struct {
 // 聚合统计 —— 见 handleLogs 与 handleOverview 的拆分：翻页只拉日志，
 // 不重复触发 /api/log/stat。
 
+// locateCached 是 locate 的带缓存入口，用于压低 SearchRateLimit 消耗。
+//
+// needFresh 决定命中缓存后是否仍回源：
+//   - false：只需要身份字段（token_name / username / user_id）作过滤条件，
+//     直接用缓存。日志与详情走这条 —— 它们展示的数据来自各自的上游接口，
+//     令牌记录本身只是拿来定位的。
+//   - true：调用方要展示令牌记录里的可变字段（余额、状态），必须回源。
+//     概览走这条：额度卡显示的就是 remain_quota，给个几分钟前的值不可接受。
+//
+// 即便 needFresh 为 true 也不是白缓存：命中时能把站点直接定到位，
+// 多站部署下省掉对其余站的遍历。
+func (v *Viewer) locateCached(ctx context.Context, token, preferred string, needFresh bool) (located, error) {
+	if stationID, row, ok := v.locates.Get(token); ok {
+		if s, client, found := v.stationByID(stationID); found {
+			if !needFresh {
+				return located{station: s, client: client, token: row}, nil
+			}
+			// 需要实时字段：只借缓存把站点定到位，仍回源取最新记录。
+			preferred = stationID
+		}
+	}
+
+	found, err := v.locate(ctx, token, preferred)
+	if err != nil {
+		// 定位失败不写缓存。同时清掉可能存在的旧条目：令牌刚被删除时，
+		// 不清会让用户在整个 TTL 内继续命中一个已失效的定位。
+		v.locates.Invalidate(token)
+		return located{}, err
+	}
+	v.locates.Set(token, found.station.ID, found.token)
+	return found, nil
+}
+
+// stationByID 按 id 取站点及其客户端。station id 来自缓存而非请求，
+// 但仍校验存在性：配置可能在缓存写入后被改过（站点删除/改名）。
+func (v *Viewer) stationByID(id string) (config.Station, *upstream.Client, bool) {
+	if id == "" {
+		return config.Station{}, nil, false
+	}
+	for _, s := range v.stations {
+		if s.ID != id {
+			continue
+		}
+		client := v.clients[s.ID]
+		if client == nil {
+			return config.Station{}, nil, false
+		}
+		return s, client, true
+	}
+	return config.Station{}, nil, false
+}
+
 // locate 在站点集合内定位令牌。
 //
 // preferred 非空时先查该站（来自前端的命中缓存，省去重复遍历）；未命中再按声明
@@ -83,6 +138,9 @@ type located struct {
 // 单站查询出错（网络/鉴权）不终止遍历：某站挂了不该让其他站的用户查不了。
 // 但若所有站都出错且无一命中，返回最后一个上游错误而非「不存在」，
 // 否则会把「主站故障」误报成「令牌无效」，让人白折腾。
+//
+// 直接调用会每次都打主站 TokenSearch。除「必须回源」的场合外，
+// 优先用 locateCached。
 func (v *Viewer) locate(ctx context.Context, token, preferred string) (located, error) {
 	key := normalizeKey(token)
 	if key == "" {

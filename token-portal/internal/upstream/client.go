@@ -53,6 +53,30 @@ func (e *Error) Error() string { return e.Station + ": " + e.Code + ": " + e.Msg
 
 // do 发 GET 并剥离主站信封。非 2xx 与 success=false 都转成 *Error。
 func (c *Client) do(ctx context.Context, path string) (json.RawMessage, error) {
+	raw, err := c.doRaw(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		Success bool            `json:"success"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, &Error{Station: c.station, Code: "decode", Msg: err.Error()}
+	}
+	if !env.Success {
+		return nil, &Error{Station: c.station, Code: "upstream_error", Msg: env.Message}
+	}
+	return env.Data, nil
+}
+
+// doRaw 发 GET 并返回完整响应体，只做传输层与 success 校验，不剥 data。
+//
+// 给那些把字段放在信封外的接口用（如 /api/user/:id/groups 的 order 与 data
+// 平级）。绝大多数接口应当用 do —— 它剥掉 data 后调用方不必再套一层，
+// 主站信封只剥一层是本项目的既有约定。
+func (c *Client) doRaw(ctx context.Context, path string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
 		return nil, &Error{Station: c.station, Code: "request", Msg: err.Error()}
@@ -85,10 +109,11 @@ func (c *Client) do(ctx context.Context, path string) (json.RawMessage, error) {
 		return nil, &Error{Station: c.station, Code: "http", Msg: msg}
 	}
 
+	// 只校验 success，不剥 data —— 剥壳交给 do。主站少数接口（如
+	// /api/user/:id/groups 的 order）把字段放在 data 之外，剥掉就丢了。
 	var env struct {
-		Success bool            `json:"success"`
-		Message string          `json:"message"`
-		Data    json.RawMessage `json:"data"`
+		Success bool   `json:"success"`
+		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, &Error{Station: c.station, Code: "decode", Msg: err.Error()}
@@ -96,5 +121,5 @@ func (c *Client) do(ctx context.Context, path string) (json.RawMessage, error) {
 	if !env.Success {
 		return nil, &Error{Station: c.station, Code: "upstream_error", Msg: env.Message}
 	}
-	return env.Data, nil
+	return raw, nil
 }

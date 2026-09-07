@@ -52,11 +52,14 @@ function buildColumns(display: QuotaDisplay): ColumnsType<LogRow> {
       },
     },
     {
+      // 定宽 180：模型名多在 20 字符内，超出由 ellipsis 截断并靠 title 兜底。
+      // 不留成弹性列——宽屏下剩余空间会全灌给它一列，比定宽还宽。
       title: '模型',
       dataIndex: 'model_name',
-      width: 220,
+      width: 180,
       ellipsis: true,
-      render: (name: string) => name || '—',
+      // 截断后靠原生 title 看全名，比 Tooltip 轻，长列表里不额外挂组件
+      render: (name: string) => (name ? <span title={name}>{name}</span> : '—'),
     },
     {
       title: '输入',
@@ -175,7 +178,11 @@ export default function LogTable({
         dataSource={rows}
         loading={loading}
         size="small"
-        scroll={{ x: 'max-content' }}
+        /* 11 列定宽合计 1178px，作为横向滚动的触发阈值：
+           窄于此滚动，宽于此则由 tableLayout:fixed 把富余宽度按比例
+           摊给各列——不留弹性列，免得空间全灌进模型列。 */
+        scroll={{ x: 1178 }}
+        tableLayout="fixed"
         pagination={{
           current: page,
           pageSize,
