@@ -1,6 +1,6 @@
-import { ReloadOutlined } from '@ant-design/icons';
-import { Alert, App, Button, Card, Space, Typography } from 'antd';
+import { Alert, App, Button, Card, Typography } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Icon } from '../../components/Icon';
 import LogFilters, {
   defaultFilter,
   rangeLabel,
@@ -14,10 +14,6 @@ import { useRequiredSession } from '../../lib/session-context';
 import { LogType, type LogPage, type Overview } from '../../lib/types';
 
 const { Text } = Typography;
-
-/** 内容区限宽，与原先 Dashboard Content 对齐 */
-const CONTENT_MAX_WIDTH = 1280;
-const CONTENT_PADDING = 24;
 
 /**
  * 令牌查询功能页：只负责筛选/概览/日志。
@@ -125,36 +121,18 @@ export default function TokenQueryPage() {
   }
 
   return (
-    <div
-      style={{
-        padding: CONTENT_PADDING,
-        maxWidth: CONTENT_MAX_WIDTH,
-        margin: '0 auto',
-        width: '100%',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          marginBottom: 16,
-        }}
-      >
-        <Text strong style={{ fontSize: 16 }}>
-          令牌查询
-        </Text>
-        <Space>
-          <Button
-            size="small"
-            icon={<ReloadOutlined />}
-            onClick={refreshAll}
-            loading={overviewLoading || logLoading}
-          >
-            刷新
-          </Button>
-        </Space>
+    <div className="tp-page">
+      <div className="page-head">
+        <h1 className="page-title">令牌查询</h1>
+        <span className="spacer" />
+        <Button
+          size="small"
+          icon={<Icon name="refresh" size="sm" />}
+          onClick={refreshAll}
+          loading={overviewLoading || logLoading}
+        >
+          刷新
+        </Button>
       </div>
 
       <OverviewPanel

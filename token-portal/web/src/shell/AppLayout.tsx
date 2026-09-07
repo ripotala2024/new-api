@@ -1,5 +1,6 @@
 import {
   AppstoreOutlined,
+  FileTextOutlined,
   KeyOutlined,
   LogoutOutlined,
 } from '@ant-design/icons';
@@ -48,6 +49,7 @@ export default function AppLayout() {
       const id = location.pathname.slice('/app/services/'.length).split('/')[0];
       return id ? `svc:${id}` : 'token';
     }
+    if (location.pathname.startsWith('/app/token-detail')) return 'token-detail';
     return 'token';
   }, [location.pathname]);
 
@@ -61,6 +63,11 @@ export default function AppLayout() {
             key: 'token',
             icon: <KeyOutlined />,
             label: '令牌查询',
+          },
+          {
+            key: 'token-detail',
+            icon: <FileTextOutlined />,
+            label: '令牌详情',
           },
         ],
       },
@@ -144,6 +151,10 @@ export default function AppLayout() {
             onClick={({ key }) => {
               if (key === 'token') {
                 navigate('/app/token');
+                return;
+              }
+              if (key === 'token-detail') {
+                navigate('/app/token-detail');
                 return;
               }
               if (key.startsWith('svc:')) {

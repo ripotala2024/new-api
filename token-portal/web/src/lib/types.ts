@@ -101,6 +101,66 @@ export interface LogRow {
   content: string;
 }
 
+/** 模型类型，与后端 upstream.ModelType* 对齐 */
+export const ModelType = {
+  Chat: 'chat',
+  Embedding: 'embedding',
+  Image: 'image',
+} as const;
+
+/** 分组下的一个可用模型 */
+export interface GroupModel {
+  name: string;
+  /** chat / embedding / image，后端按端点配置推断 */
+  type: string;
+}
+
+/** 令牌绑定的一个分组。rank 由 groups 数组下标推出，1 即首选。 */
+export interface TokenGroup {
+  name: string;
+  rank: number;
+  /** 计费倍率。上游分组元信息取不到时为 null */
+  ratio: number | null;
+  description: string;
+  /** 同 model_limits：Go 侧 nil 切片会成 null，读 .length 前必须判空 */
+  models: GroupModel[] | null;
+}
+
+/** POST /api/token-detail 返回体 */
+export interface TokenDetail {
+  station: string;
+  station_name: string;
+  token_name: string;
+  status: number;
+  status_text: string;
+  owner: string;
+  dept: string;
+  remark: string;
+  rpm_limit: number;
+  /** -1 表示永不过期 */
+  expired_time: number;
+  created_time: number;
+  /** 0 表示从未使用 */
+  accessed_time: number;
+  /**
+   * true 表示令牌走主站自动路由（group == "auto"），此时 groups 为空 ——
+   * 由主站按用户可用分组自动择优，没有固定的优先级列表。
+   */
+  auto_route: boolean;
+  /** 智能路由：组内渠道耗尽后是否可跨到下一分组降级重试 */
+  smart_route_enabled: boolean;
+  /** 跨分组重试，仅 auto_route 时有效 */
+  cross_group_retry: boolean;
+  /**
+   * 令牌级模型白名单。为空表示不限，非空时与分组可用模型取交集。
+   *
+   * 标 null 是如实描述而非防御性宽松：Go 侧 nil 切片会序列化成 null，
+   * 曾因此让详情页整页白屏。标出来后 TS 会强制调用方判空。
+   */
+  model_limits: string[] | null;
+  groups: TokenGroup[] | null;
+}
+
 export interface LogPage {
   logs: LogRow[];
   total: number;

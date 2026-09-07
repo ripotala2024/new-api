@@ -121,6 +121,15 @@ func overviewCacheKey(token, station, model string, startSec, endSec int64) stri
 		tokenHash(token), station, model, cacheTimeBucket(startSec), cacheTimeBucket(endSec))
 }
 
+// detailCacheKey 是令牌详情的缓存键。
+//
+// 不含时间与筛选：分组绑定、倍率、模型清单都与时间区间无关，同一令牌在 TTL 内
+// 复用同一份。分组元信息与模型清单是全站共享数据，若不缓存，每次进详情页都要
+// 让主站算一遍全量定价。
+func detailCacheKey(token, station string) string {
+	return fmt.Sprintf("detail:v1:%s:%s", tokenHash(token), station)
+}
+
 func logsCacheKey(token, station, model string, typ int, startSec, endSec int64, page, pageSize int) string {
 	if page < 1 {
 		page = 1

@@ -1,0 +1,711 @@
+/* ============================================================
+   令牌页视觉规范（迁移自原型 assets/theme.css + monitor.css）
+   只保留「令牌查询」与「令牌详情」两页用到的部分，管理端与模型监测相关
+   段落未迁入。类名与原型一比一保持，便于对照原型核对。
+
+   与 antd 的分工：本文件负责卡片/指标/分组这些自绘块，antd 只用于
+   Segmented、DatePicker、Table 这类交互控件，故不覆盖 antd 的类。
+   ============================================================ */
+
+:root {
+  /* 品牌与中性色。--brand 对齐 lib/brand.ts 的 BRAND_COLORS.primary，
+     两处必须一致：自绘块读这里，antd 控件读 ConfigProvider。 */
+  --brand: #6d3bef;
+  --brand-weak: #f1edff;
+  --bg: #f6f7fb;
+  --bg-elev: #ffffff;
+  --bg-sunken: #fafbfe;
+  --border: #e8eaf2;
+  --border-strong: #d7dae6;
+  --text: #1d2033;
+  --text-sub: #5b6079;
+  --text-dim: #8d92a8;
+
+  /* 状态色 */
+  --st-full: #0f9d58;
+  --st-up: #21c25b;
+  --st-warn: #f1c40f;
+  --st-mid: #f2870d;
+  --st-down: #e5484d;
+  --st-none: #d3d6e0;
+  --st-info: #3b82f6;
+
+  --shadow: 0 1px 2px rgba(29, 32, 51, 0.05), 0 8px 24px rgba(29, 32, 51, 0.06);
+  --radius: 12px;
+  --radius-sm: 8px;
+}
+
+/* ---------- 通用块 ---------- */
+
+/* 铺满侧栏右侧的全部宽度，对齐原型的 .main（flex:1 + 同一组 padding）。
+   不设 max-width：原型没有限宽，加了会在宽屏两侧留出大片空白，
+   而顶部三卡与日志表的 11 列都指望横向空间。 */
+.tp-page {
+  padding: 24px 28px 64px;
+  width: 100%;
+  min-width: 0;
+}
+
+.page-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.page-title {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0;
+}
+.page-head .spacer {
+  flex: 1;
+}
+
+.card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  margin-bottom: 18px;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.card-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.card-head .spacer {
+  flex: 1;
+}
+.card-body {
+  padding: 16px 18px;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  color: var(--text-sub);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.tag.up {
+  color: var(--st-up);
+  border-color: color-mix(in srgb, var(--st-up) 40%, transparent);
+}
+.tag.degraded {
+  color: var(--st-mid);
+  border-color: color-mix(in srgb, var(--st-mid) 40%, transparent);
+}
+.tag.down {
+  color: var(--st-down);
+  border-color: color-mix(in srgb, var(--st-down) 40%, transparent);
+}
+.tag.unknown {
+  color: var(--text-dim);
+}
+
+.muted {
+  color: var(--text-dim);
+}
+.mono {
+  font-family: 'SFMono-Regular', Consolas, monospace;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.row > .spacer {
+  flex: 1;
+}
+.nowrap {
+  white-space: nowrap;
+}
+
+/* ---------- 扁平图标 ----------
+   线性 SVG，描边取 currentColor：颜色由外层 .ico 色类或文字色决定。 */
+.ic {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ic.sm {
+  width: 15px;
+  height: 15px;
+}
+.ic.lg {
+  width: 26px;
+  height: 26px;
+  stroke-width: 1.5;
+}
+
+/* 承托方块：底色由 currentColor 混出 12%，改色类时图标与底色一起变 */
+.ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 9px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.ico.sm {
+  width: 26px;
+  height: 26px;
+  flex-basis: 26px;
+  border-radius: 7px;
+}
+.ico.lg {
+  width: 42px;
+  height: 42px;
+  flex-basis: 42px;
+  border-radius: 12px;
+}
+.ico.brand {
+  color: var(--brand);
+}
+.ico.info {
+  color: var(--st-info);
+}
+.ico.up {
+  color: var(--st-up);
+}
+.ico.warn {
+  color: var(--st-mid);
+}
+.ico.dim {
+  color: var(--text-dim);
+}
+
+/* ---------- 空态 ---------- */
+.empty {
+  padding: 56px 20px;
+  text-align: center;
+  color: var(--text-dim);
+}
+.empty .icon .ic {
+  width: 40px;
+  height: 40px;
+  stroke-width: 1.3;
+}
+.empty .icon {
+  opacity: 0.75;
+  color: var(--text-dim);
+  line-height: 0;
+}
+.empty .txt {
+  margin-top: 10px;
+}
+
+/* ============================================================
+   令牌查询页顶部两列
+   左列档案+额度上下堆叠，右列调用质量通高。
+   ============================================================ */
+
+.token-layout {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+/* 左列档案+额度为自动堆叠容器，右列调用质量通高 */
+.token-layout > .col-left {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.token-layout > .card {
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- 卡内小标题：图标 + 文字 + 口径标签 ---------- */
+.tk-cap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 18px 12px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.tk-cap .t {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+/* 口径标签属于整卡而非某一行，故紧贴标题右侧 */
+.tk-cap .tag {
+  height: 18px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+.tk-cap .spacer {
+  flex: 1;
+}
+
+/* ---------- 令牌名称：本页最该先被看到的一行 ----------
+   等宽字体是因为令牌名要被逐字核对，比例字体下 l/1/I 难分。 */
+.tk-name {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 18px 4px;
+  padding: 12px 14px;
+  background: var(--brand-weak);
+  border-radius: var(--radius-sm);
+}
+.tk-name .ico {
+  background: color-mix(in srgb, var(--brand) 16%, transparent);
+}
+.tk-name .txt {
+  min-width: 0;
+}
+.tk-name .k {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-sub);
+}
+.tk-name .v {
+  display: block;
+  max-width: 100%;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 26px;
+  line-height: 34px;
+  font-weight: 700;
+  color: var(--brand);
+  letter-spacing: 0.3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 卡内条目列表：图标 + 标签 + 右侧值 ---------- */
+.stat-list {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 2px 18px 10px;
+}
+
+/* flex:1 让各行均摊卡片剩余高度，三卡等高时行距自动撑开而非底部留白 */
+.stat-row {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 52px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.stat-row:last-child {
+  border-bottom: 0;
+}
+.stat-row .lb {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+.stat-row .val {
+  font-size: 21px;
+  line-height: 26px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 金额走品牌色，与「次数 / 耗时」这类中性数字区分 */
+.stat-row .val.brand {
+  color: var(--brand);
+}
+/* 身份类字段：常规字号，不与指标数字同重量 */
+.stat-row .val.text {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+  max-width: 60%;
+}
+.stat-row .val .ok {
+  color: var(--st-up);
+}
+.stat-row .val .bad {
+  color: var(--st-down);
+}
+.stat-row .val .zero {
+  color: var(--text-dim);
+}
+.stat-row .val .sep {
+  color: var(--text-dim);
+  font-weight: 400;
+  margin: 0 2px;
+}
+.stat-row .val .unit {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-dim);
+  margin-left: 2px;
+}
+
+/* 调用质量卡有五行，52px 最小行高会把它顶得比另两卡高一截 */
+.token-layout .stat-list {
+  padding: 2px 18px 12px;
+}
+.token-layout .stat-row {
+  min-height: 46px;
+}
+
+/* ---------- 额度卡 ---------- */
+.money-card {
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+}
+.money-card .mc-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.money-card .mc-head .t {
+  font-size: 13px;
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+.money-card .mc-head .tag {
+  height: 18px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+.money-card .mc-head .spacer {
+  flex: 1;
+}
+.money-card .mc-val {
+  font-size: 30px;
+  line-height: 38px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--brand);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.money-card .mc-val .zero {
+  color: var(--text-dim);
+}
+
+/* 余额卡是中列主卡，纵向两层：金额 → 已消耗小字。
+   视线从「还剩多少」往下走到注脚。 */
+.money-card.lead {
+  gap: 10px;
+}
+.money-card.lead .mc-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.money-card.lead .mc-body .mc-val {
+  font-size: 38px;
+  line-height: 46px;
+}
+
+/* 累计已消耗：与余额同卡，但不参与「大数字」层级 —— 它是余额的注脚 */
+.mc-sub {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-sub .k {
+  margin-right: 4px;
+}
+.mc-sub .v {
+  font-weight: 600;
+  color: var(--text-sub);
+}
+
+/* ============================================================
+   令牌详情页
+   ============================================================ */
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px 32px;
+}
+.detail-grid .item {
+  display: flex;
+  gap: 10px;
+  font-size: 13px;
+}
+.detail-grid .item .k {
+  color: var(--text-dim);
+  flex: 0 0 76px;
+}
+.detail-grid .item .v {
+  color: var(--text);
+  min-width: 0;
+  word-break: break-word;
+}
+
+/* 路由行为提示条：解释智能路由开关对失败重试的实际影响。
+   用左侧色条而非整块填充，避免在分组列表上方抢掉主内容的视线。 */
+.route-note {
+  display: flex;
+  gap: 8px;
+  margin: 12px 18px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-sub);
+  background: var(--bg-sunken);
+  border-radius: 8px;
+  border-left: 3px solid var(--st-mid);
+}
+.route-note.on {
+  border-left-color: var(--st-up);
+}
+.route-note .ic {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+}
+
+.grp-list {
+  padding: 2px 0;
+}
+.grp-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.grp-row:last-child {
+  border-bottom: 0;
+}
+.grp-row:hover {
+  background: var(--bg-sunken);
+}
+
+/* 命中顺序徽标：写「优先级 N」而非裸序号，免得被误读成分组编号 */
+.grp-row .rank {
+  flex: 0 0 auto;
+  height: 22px;
+  margin-top: 1px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 999px;
+  white-space: nowrap;
+  color: var(--brand);
+  background: var(--brand-weak);
+}
+.grp-row .body {
+  flex: 1;
+  min-width: 0;
+}
+.grp-row .name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  flex-wrap: wrap;
+}
+.grp-row .name .spacer {
+  flex: 1;
+}
+.grp-row .name .count {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-dim);
+}
+
+/* 计费倍率：等宽数字紧跟分组名，不用 .tag 的胶囊底色，
+   免得与左侧「优先级 N」徽标撞成两坨色块 */
+.grp-row .name .rate {
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brand);
+}
+.grp-row .desc {
+  margin-top: 5px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-sub);
+}
+.grp-row .model-chips {
+  margin-top: 10px;
+}
+
+.model-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: help;
+}
+.model-chip:hover {
+  border-color: var(--brand);
+}
+.model-chip .nm {
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 12px;
+}
+
+/* ---------- 窄屏 ----------
+   一行三卡在 1100px 以下每格不足 300px，令牌名与金额都会被截，改竖排。 */
+@media (max-width: 1100px) {
+  .token-layout {
+    grid-template-columns: 1fr;
+  }
+  .money-card.lead .mc-body .mc-val {
+    font-size: 32px;
+    line-height: 40px;
+  }
+  .token-layout .stat-row {
+    min-height: 52px;
+  }
+}
+
+@media (max-width: 820px) {
+  .detail-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .tp-page {
+    padding: 16px 14px 48px;
+  }
+}
+
+@media (max-width: 560px) {
+  .detail-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- 档案卡横排三字段 ---------- */
+.tk-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 6px 18px 16px;
+}
+/* 列之间用 1px 竖线断句：横排后三组「标签 + 值」紧邻，只靠间距会读成一句话。
+   竖线只加在第二、三列左侧，padding 让文字不贴线。 */
+.tk-f {
+  min-width: 0;
+  padding: 2px 14px;
+}
+.tk-f:first-child {
+  padding-left: 0;
+}
+.tk-f + .tk-f {
+  border-left: 1px solid var(--border);
+}
+.tk-f .k {
+  display: block;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-dim);
+}
+/* 值维持 14px 常规体，和右侧质量卡的指标数字不同重量（那些是要横向比对的数，
+   这三个只是身份说明）。整列可能装不下长部门名，溢出省略并留 title。 */
+.tk-f .v {
+  display: block;
+  max-width: 100%;
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 名称块下缘贴紧字段区 */
+.token-layout .col-left > .card:first-child .tk-name {
+  margin-bottom: 2px;
+}
+
+/* 右列质量卡由 grid 的 align-items:stretch 拉到左列两卡之和的高度，
+   五行均摊富余高度（stat-row 的 flex:1）。左列收缩后每行落在 65px 左右，
+   96px 上限只是防内容再变时行距松到读不出「这五行是同一张卡」，正常不触发。 */
+.token-layout > .card .stat-row {
+  max-height: 96px;
+}
+
+/* 窄屏：两列改为竖排，左列内部堆叠保持 */
+@media (max-width: 1100px) {
+  .token-layout {
+    grid-template-columns: 1fr;
+  }
+  .money-card.lead .mc-body .mc-val {
+    font-size: 32px;
+    line-height: 40px;
+  }
+  /* 竖排后不再需要靠行高凑等高 */
+  .token-layout .stat-row {
+    min-height: 52px;
+  }
+  /* 档案三字段收成单列 */
+  .tk-fields {
+    grid-template-columns: 1fr;
+    padding: 4px 18px 12px;
+  }
+  .tk-f {
+    padding: 6px 0;
+  }
+  .tk-f:first-child {
+    padding-left: 0;
+  }
+  .tk-f + .tk-f {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+  }
+}

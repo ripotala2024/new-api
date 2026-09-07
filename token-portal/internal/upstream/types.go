@@ -1,6 +1,9 @@
 package upstream
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // LogFilter 承载官方 GET /api/log/ 的过滤条件。
 // 零值语义：Type=0 全部类型；字符串空不过滤；时间戳 0 不设边界。
@@ -126,25 +129,157 @@ type LogStatData struct {
 
 // TokenRow 是令牌的一行（官方 GET /api/token/all/search 返回对象的子集，key 已脱敏）。
 type TokenRow struct {
-	ID             int64  `json:"id"`
-	Name           string `json:"name"`
-	Key            string `json:"key"`
-	Status         int    `json:"status"` // 1启用 2禁用 3过期 4耗尽
-	Username       string `json:"username"`
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Key      string `json:"key"`
+	Status   int    `json:"status"` // 1启用 2禁用 3过期 4耗尽
+	Username string `json:"username"`
+	// UserID 是令牌所有者。查分组倍率必须以所有者为口径（主站
+	// GetUserGroupsByAdmin 的注释写明了这点），用管理员自己的 uid 会拿到
+	// 另一套可用分组，与令牌实际能路由到的分组不一致。
+	UserID int `json:"user_id"`
 	// DeptName 是令牌所属部门名。主站 Token.DeptName 是 gorm:"-" 的派生字段，
 	// 仅管理员视图（buildMaskedTokenResponsesForAdmin）会按 dept_id 回填；
 	// 令牌未挂部门或部门已删时为空。
-	DeptName       string `json:"dept_name"`
-	Group          string `json:"group"`
-	RemainQuota    int64  `json:"remain_quota"`
-	UsedQuota      int64  `json:"used_quota"`
-	UnlimitedQuota bool   `json:"unlimited_quota"`
-	ExpiredTime    int64  `json:"expired_time"` // -1 永不过期
-	CreatedTime    int64  `json:"created_time"`
-	AccessedTime   int64  `json:"accessed_time"`
-	RPMLimit       int64  `json:"rpm_limit"`
-	Remark         string `json:"remark"`
+	DeptName string `json:"dept_name"`
+	Group    string `json:"group"`
+	// Groups 是主站写入的有序分组 JSON 数组文本，顺序即路由优先级。
+	// 主站 Token.NormalizeGroups 保证非空时 groups[0] == Group。
+	// 原样透传，由 GroupsList 解析。
+	Groups string `json:"groups"`
+	// SmartRouteEnabled 智能路由：true 表示组内渠道耗尽后可跨到下一个支持该
+	// 模型的分组降级重试；false 表示锁定首个匹配分组，组内耗尽即报错。
+	SmartRouteEnabled bool `json:"smart_route_enabled"`
+	// CrossGroupRetry 跨分组重试，仅 Group == "auto" 时有效。
+	CrossGroupRetry bool `json:"cross_group_retry"`
+	// ModelLimitsEnabled / ModelLimits 是令牌级模型白名单（逗号分隔）。
+	// 启用时令牌只能调用名单内的模型，与分组可用模型是交集关系。
+	ModelLimitsEnabled bool   `json:"model_limits_enabled"`
+	ModelLimits        string `json:"model_limits"`
+	RemainQuota        int64  `json:"remain_quota"`
+	UsedQuota          int64  `json:"used_quota"`
+	UnlimitedQuota     bool   `json:"unlimited_quota"`
+	ExpiredTime        int64  `json:"expired_time"` // -1 永不过期
+	CreatedTime        int64  `json:"created_time"`
+	AccessedTime       int64  `json:"accessed_time"`
+	RPMLimit           int64  `json:"rpm_limit"`
+	Remark             string `json:"remark"`
 }
+
+// GroupAuto 是主站的自动路由分组名。Group == GroupAuto 时不看 Groups 列表，
+// 由主站按用户可用分组自动择优（见主站 service/channel_select.go）。
+const GroupAuto = "auto"
+
+// GroupsList 解析 Groups JSON 数组，返回有序分组名。
+//
+// 口径对齐主站 Token.GetGroupsList + NormalizeGroups：保序去重剔空，且
+// Group 非空但不在数组内时补到首位 —— 存量数据可能早于
+// migrateTokenGroupsFirstGroup 迁移，Groups 为空而 Group 有值。
+//
+// Group == "auto" 时返回空切片：自动路由不走令牌分组列表，列出来会误导。
+func (r TokenRow) GroupsList() []string {
+	if r.Group == GroupAuto {
+		return nil
+	}
+
+	var raw []string
+	if r.Groups != "" {
+		if err := json.Unmarshal([]byte(r.Groups), &raw); err != nil {
+			raw = nil
+		}
+	}
+
+	ordered := make([]string, 0, len(raw)+1)
+	seen := make(map[string]bool, len(raw)+1)
+	for _, g := range raw {
+		if g == "" || seen[g] {
+			continue
+		}
+		seen[g] = true
+		ordered = append(ordered, g)
+	}
+	if r.Group != "" && !seen[r.Group] {
+		ordered = append([]string{r.Group}, ordered...)
+	}
+	return ordered
+}
+
+// ModelLimitsList 解析令牌级模型白名单。未启用或为空时返回 nil。
+// 返回空切片而非 nil：本方法的结果会直接进 JSON 响应，nil 会序列化成
+// null，前端读 .length 即崩。未启用白名单是绝大多数令牌的常态，
+// 不能让它产出一个需要调用方额外判空的值。
+func (r TokenRow) ModelLimitsList() []string {
+	if !r.ModelLimitsEnabled || r.ModelLimits == "" {
+		return []string{}
+	}
+	parts := strings.Split(r.ModelLimits, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// GroupMeta 是单个分组的展示信息（官方 GET /api/user/:id/groups 的 data 值）。
+//
+// Ratio 是 any：主站对普通分组回数字倍率，对 auto 分组回字符串「自动」。
+type GroupMeta struct {
+	Ratio       any    `json:"ratio"`
+	Desc        string `json:"desc"`
+	DisplayName string `json:"display_name"`
+}
+
+// RatioValue 返回数值倍率。字符串型（auto 的「自动」）或缺失时 ok=false。
+func (m GroupMeta) RatioValue() (float64, bool) {
+	switch v := m.Ratio.(type) {
+	case float64:
+		return v, true
+	case int64:
+		return float64(v), true
+	case int:
+		return float64(v), true
+	default:
+		return 0, false
+	}
+}
+
+// PricingRow 是 GET /api/pricing 的一条模型定价（只取门户用到的字段）。
+//
+// 与 ModelMetaRow 的区别是数据源：本类型背后是 abilities 表（渠道实际启用的
+// 分组×模型），能反映真实可路由范围；ModelMetaRow 背后是 models 元数据表，
+// 只含已登记的模型。详见 GroupModels 的说明。
+type PricingRow struct {
+	ModelName    string   `json:"model_name"`
+	EnableGroups []string `json:"enable_groups"`
+	// SupportedEndpointTypes 是端点类型数组，如 ["anthropic","openai"]。
+	// 用于推断模型类型（对话/向量/生图）。
+	SupportedEndpointTypes []string `json:"supported_endpoint_types"`
+}
+
+// ModelType 按端点类型推断模型类型，无法判断时归为对话（占绝大多数）。
+//
+// 端点常量对齐主站 constant/endpoint_type.go。绝大多数模型都带 openai 端点，
+// 故只认 embeddings / image-generation 这两个有区分度的，其余归对话。
+func (p PricingRow) ModelType() string {
+	for _, et := range p.SupportedEndpointTypes {
+		switch et {
+		case "embeddings":
+			return ModelTypeEmbedding
+		case "image-generation":
+			return ModelTypeImage
+		}
+	}
+	return ModelTypeChat
+}
+
+// 模型类型。原型按对话/向量/生图三类给模型胶囊分组，这里用端点反推。
+const (
+	ModelTypeChat      = "chat"
+	ModelTypeEmbedding = "embedding"
+	ModelTypeImage     = "image"
+)
 
 // CurrencyConfig 是主站 GET /api/status 的计费展示配置子集，字段含义与主站前端
 // web/default/src/lib/currency.ts 的 getCurrencyDisplay 一致：

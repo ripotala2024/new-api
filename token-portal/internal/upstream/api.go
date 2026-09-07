@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -59,6 +60,101 @@ func (c *Client) LogStat(ctx context.Context, f LogFilter) (LogStatData, error) 
 		return LogStatData{}, &Error{Station: c.station, Code: "decode", Msg: err.Error()}
 	}
 	return stat, nil
+}
+
+// UserGroups 走官方 GET /api/user/{id}/groups 取指定用户的可用分组。
+//
+// 必须传令牌所有者的 uid，不是 TP_STATIONS 里配的管理员 uid：主站
+// GetUserGroupsByAdmin 以「令牌所有者」推导 usable groups，与它自己的
+// validateTokenGroups 校验口径一致。用管理员 uid 会拿到另一套分组，
+// 令牌实际绑的分组可能不在其中，倍率与描述就全部缺失。
+//
+// 返回 map[分组名]元信息 与主站给出的展示顺序（order）。
+func (c *Client) UserGroups(ctx context.Context, userID int) (map[string]GroupMeta, []string, error) {
+	if userID <= 0 {
+		return nil, nil, &Error{Station: c.station, Code: "request", Msg: "用户 id 无效"}
+	}
+
+	// order 与 data 平级，不在信封的 data 内，故这里要读原始响应体。
+	raw, err := c.doRaw(ctx, "/api/user/"+strconv.Itoa(userID)+"/groups")
+	if err != nil {
+		return nil, nil, err
+	}
+	var body struct {
+		Data  map[string]GroupMeta `json:"data"`
+		Order []string             `json:"order"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, nil, &Error{Station: c.station, Code: "decode", Msg: err.Error()}
+	}
+	return body.Data, body.Order, nil
+}
+
+// GroupModels 拉全量可用模型并反转成「分组 → 模型清单」。
+//
+// 数据源是 GET /api/pricing，而不是 /api/models/。这个选择是踩过坑的：
+//
+// /api/models/ 是模型元数据表，主站 buildPricing 只收录「已在 models 表登记
+// 且 status==1」的模型（见 model/pricing.go 里 meta.Status != 1 的 continue）。
+// 渠道上实际配了、用户真能调通、但没登记元数据的模型全部不在其中。实测某站
+// /api/models/ 只有 13 条，而 /api/pricing 有 105 条 —— 差的 90 多个模型
+// 在渠道 abilities 里是启用状态。用 models 表建映射会让大量分组显示成
+// 「0 个模型」，看起来像分组没配模型，实际是数据源缺了。
+//
+// /api/pricing 的 enable_groups 来自 abilities 表（渠道实际启用的分组×模型），
+// 与路由真正的可用性同源，这才是「该分组能调什么」的权威答案。
+//
+// 关于分组过滤：主站 filterPricingByUsableGroups 按 New-API-User 头指定的用户
+// 口径过滤。门户用管理员 SK，只能配管理员 uid（配他人 uid 会 401），拿到的是
+// 管理员可用分组的超集。这里要的正是超集 —— 令牌自己的分组列表由
+// UserGroups(tk.UserID) 单独取（那是令牌所有者口径，含 tag 映射），本方法只
+// 负责提供「分组 → 模型」的查询底表，按名字取用即可。
+//
+// 因为口径是超集，调用方不能反过来用本方法的键集判断「用户能用哪些分组」。
+func (c *Client) GroupModels(ctx context.Context) (map[string][]GroupModel, error) {
+	byGroup := make(map[string][]GroupModel)
+	// 同一模型可能在多条 pricing 里出现，按 分组+模型名 去重
+	seen := make(map[string]bool)
+
+	data, err := c.do(ctx, "/api/pricing")
+	if err != nil {
+		return nil, err
+	}
+	// pricing 是一次性全量返回，没有分页
+	var rows []PricingRow
+	if err := json.Unmarshal(data, &rows); err != nil {
+		return nil, &Error{Station: c.station, Code: "decode", Msg: err.Error()}
+	}
+
+	for _, m := range rows {
+		if m.ModelName == "" || len(m.EnableGroups) == 0 {
+			continue
+		}
+		kind := m.ModelType()
+		for _, g := range m.EnableGroups {
+			key := g + "|" + m.ModelName
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			byGroup[g] = append(byGroup[g], GroupModel{Name: m.ModelName, Type: kind})
+		}
+	}
+
+	// 模型名排序：主站按 id DESC 返回，翻页顺序对用户无意义，
+	// 字典序至少让同系列模型相邻，两次查询结果也稳定。
+	for g := range byGroup {
+		sort.Slice(byGroup[g], func(i, j int) bool {
+			return byGroup[g][i].Name < byGroup[g][j].Name
+		})
+	}
+	return byGroup, nil
+}
+
+// GroupModel 是分组下的一个可用模型。
+type GroupModel struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
 }
 
 // CurrencyConfig 走公开端点 GET /api/status 取计费展示配置。

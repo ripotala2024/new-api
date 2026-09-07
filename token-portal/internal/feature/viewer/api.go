@@ -66,7 +66,9 @@ func (v *Viewer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), v.lookupTimeout())
 	defer cancel()
 
-	found, err := v.locate(ctx, req.Token, req.Station)
+	// 登录必须回源：下面要按实时 status 判断令牌是否被禁用/过期，
+	// 拿几分钟前的缓存值会把已封禁的令牌放进来。
+	found, err := v.locateCached(ctx, req.Token, req.Station, true)
 	if err != nil {
 		v.writeLocateErr(w, err)
 		return
@@ -115,7 +117,9 @@ func (v *Viewer) handleOverview(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), v.lookupTimeout())
 	defer cancel()
 
-	found, err := v.locate(ctx, req.Token, req.Station)
+	// 概览必须回源：额度卡直接展示 remain_quota / used_quota，
+	// 这两个值每次调用都在变，缓存值会让用户看到过期余额。
+	found, err := v.locateCached(ctx, req.Token, req.Station, true)
 	if err != nil {
 		v.writeLocateErr(w, err)
 		return
@@ -133,11 +137,11 @@ func (v *Viewer) handleOverview(w http.ResponseWriter, r *http.Request) {
 	scale, symbol, isTokens := cur.DisplayScale()
 
 	resp := map[string]any{
-		"station":       found.station.ID,
-		"station_name":  found.station.Name,
-		"token_name":    tk.Name,
-		"status":        tk.Status,
-		"status_text":   tokenStatusText(tk.Status),
+		"station":      found.station.ID,
+		"station_name": found.station.Name,
+		"token_name":   tk.Name,
+		"status":       tk.Status,
+		"status_text":  tokenStatusText(tk.Status),
 		// owner/dept 是令牌自身的归属信息，持有者本人查询自己的令牌，
 		// 不算越权外泄；主站未挂部门时 dept 为空，前端显示 —。
 		"owner":         tk.Username,
@@ -213,7 +217,10 @@ func (v *Viewer) handleLogs(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), v.lookupTimeout())
 	defer cancel()
 
-	found, err := v.locate(ctx, body.Token, body.Station)
+	// 日志可用缓存定位：下面只取 Name / Username / ID 作过滤条件，全是不变
+	// 字段，日志内容本身来自 /api/log/。翻页是最高频操作，这里省下的
+	// TokenSearch 配额最多。
+	found, err := v.locateCached(ctx, body.Token, body.Station, false)
 	if err != nil {
 		v.writeLocateErr(w, err)
 		return
@@ -244,19 +251,19 @@ func (v *Viewer) handleLogs(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		filtered = append(filtered, logView{
-			ID:               row.ID,
-			Type:             row.Type,
-			CreatedAt:        row.CreatedAt,
-			ModelName:        row.ModelName,
-			Quota:            row.Quota,
-			PromptTokens:     row.PromptTokens,
-			CompletionTokens: row.CompletionTokens,
+			ID:                  row.ID,
+			Type:                row.Type,
+			CreatedAt:           row.CreatedAt,
+			ModelName:           row.ModelName,
+			Quota:               row.Quota,
+			PromptTokens:        row.PromptTokens,
+			CompletionTokens:    row.CompletionTokens,
 			CacheTokens:         row.CacheTokens(),
 			CacheCreationTokens: row.CacheCreationTokens(),
 			UseTime:             row.UseTime,
-			Frt:              row.FrtMs(),
-			IsStream:         row.IsStream,
-			Content:          row.Content,
+			Frt:                 row.FrtMs(),
+			IsStream:            row.IsStream,
+			Content:             row.Content,
 		})
 	}
 
@@ -267,6 +274,135 @@ func (v *Viewer) handleLogs(w http.ResponseWriter, r *http.Request) {
 		"page_size": body.PageSize,
 		"station":   found.station.ID,
 	})
+}
+
+// groupView 是下发给前端的一个绑定分组。
+//
+// Rank 由 Groups 数组下标推出（1 起）：主站的 groups 数组本身有序，顺序即路由
+// 优先级，没有独立的 priority 数字字段。
+type groupView struct {
+	Name string `json:"name"`
+	Rank int    `json:"rank"`
+	// Ratio 是计费倍率。分组元信息取不到时为 nil，前端显示 —。
+	Ratio       *float64              `json:"ratio"`
+	Description string                `json:"description"`
+	Models      []upstream.GroupModel `json:"models"`
+}
+
+// handleTokenDetail 返回令牌档案与其绑定分组、各分组可用模型。
+//
+// 与 overview 的分工：overview 答「还剩多少、这段时间调得怎样」，本接口答
+// 「这个令牌是什么、能调哪些模型」。分组元信息与模型清单都与时间筛选无关，
+// 故不接受筛选参数，缓存 key 只含令牌与站点。
+//
+// 降级策略：分组元信息（倍率/描述）与模型清单任一失败都不阻断响应 —— 分组名
+// 与优先级来自令牌记录本身，那是本页的主干信息，不该被附属数据拖垮。
+func (v *Viewer) handleTokenDetail(w http.ResponseWriter, r *http.Request) {
+	var req tokenRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if req.Token == "" {
+		writeErr(w, http.StatusBadRequest, "请填写令牌")
+		return
+	}
+
+	cacheKey := detailCacheKey(req.Token, req.Station)
+	if body, ok := v.cache.Get(cacheKey); ok {
+		writeJSONBytes(w, http.StatusOK, body)
+		return
+	}
+
+	// 比 lookupTimeout 再宽一档：locate 之后还要拉分组元信息与全量模型清单
+	// （后者可能翻多页），共用 locate 的预算会让模型清单频繁降级为空。
+	ctx, cancel := context.WithTimeout(r.Context(), v.detailTimeout())
+	defer cancel()
+
+	// 详情回源：本页展示 status 与 accessed_time（「最后使用」），
+	// 叠加 locate 缓存会让这两项明显滞后。响应本身已有 60s 缓存兜住频次。
+	found, err := v.locateCached(ctx, req.Token, req.Station, true)
+	if err != nil {
+		v.writeLocateErr(w, err)
+		return
+	}
+	tk := found.token
+
+	resp := map[string]any{
+		"station":       found.station.ID,
+		"station_name":  found.station.Name,
+		"token_name":    tk.Name,
+		"status":        tk.Status,
+		"status_text":   tokenStatusText(tk.Status),
+		"owner":         tk.Username,
+		"dept":          tk.DeptName,
+		"remark":        tk.Remark,
+		"rpm_limit":     tk.RPMLimit,
+		"expired_time":  tk.ExpiredTime,
+		"created_time":  tk.CreatedTime,
+		"accessed_time": tk.AccessedTime,
+		// auto 分组不列分组清单，前端据此改文案（自动路由由主站择优）
+		"auto_route":          tk.Group == upstream.GroupAuto,
+		"smart_route_enabled": tk.SmartRouteEnabled,
+		"cross_group_retry":   tk.CrossGroupRetry,
+		"model_limits":        tk.ModelLimitsList(),
+	}
+
+	names := tk.GroupsList()
+	groups := make([]groupView, 0, len(names))
+	if len(names) > 0 {
+		// 分组元信息以令牌所有者为口径，不是管理员口径（见 UserGroups 注释）。
+		metas, _, err := found.client.UserGroups(ctx, tk.UserID)
+		if err != nil {
+			v.logger.Warn("取分组元信息失败，倍率与描述降级",
+				"station", found.station.ID, "user_id", tk.UserID, "err", err)
+		}
+		// 模型清单拉全量后按分组取用；失败时分组仍列出，只是没有模型胶囊。
+		modelsByGroup, err := found.client.GroupModels(ctx)
+		if err != nil {
+			v.logger.Warn("取模型清单失败，分组模型清单降级",
+				"station", found.station.ID, "err", err)
+		}
+
+		limits := tk.ModelLimitsList()
+		for i, name := range names {
+			g := groupView{Name: name, Rank: i + 1, Models: []upstream.GroupModel{}}
+			if meta, ok := metas[name]; ok {
+				if ratio, ok := meta.RatioValue(); ok {
+					g.Ratio = &ratio
+				}
+				// display_name 仅 tag 模式下有值，此时 desc 才是真正的说明文案
+				g.Description = meta.Desc
+			}
+			// 令牌级白名单与分组可用模型是交集：只列真正调得通的
+			g.Models = filterByModelLimits(modelsByGroup[name], limits)
+			groups = append(groups, g)
+		}
+	}
+	resp["groups"] = groups
+
+	writeJSONCached(w, v.cache, cacheKey, resp)
+}
+
+// filterByModelLimits 按令牌级模型白名单收窄分组可用模型。
+// limits 为空表示未启用白名单，原样返回。
+func filterByModelLimits(models []upstream.GroupModel, limits []string) []upstream.GroupModel {
+	if len(models) == 0 {
+		return []upstream.GroupModel{}
+	}
+	if len(limits) == 0 {
+		return models
+	}
+	allowed := make(map[string]bool, len(limits))
+	for _, l := range limits {
+		allowed[l] = true
+	}
+	out := make([]upstream.GroupModel, 0, len(models))
+	for _, m := range models {
+		if allowed[m.Name] {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // maxRangeDays 是允许查询的最长时间跨度。
@@ -310,6 +446,19 @@ func (v *Viewer) lookupTimeout() time.Duration {
 	}
 	if budget < perStation {
 		return perStation
+	}
+	return budget
+}
+
+// detailTimeout 给详情接口的预算：locate 之后还有分组元信息与全量模型清单两趟
+// 调用，后者按 100/页翻页。在 lookupTimeout 之上加固定余量，上限同样兜住，
+// 免得主站慢时前端长时间空转。
+func (v *Viewer) detailTimeout() time.Duration {
+	const extra = 20 * time.Second
+	const ceiling = 90 * time.Second
+	budget := v.lookupTimeout() + extra
+	if budget > ceiling {
+		return ceiling
 	}
 	return budget
 }
