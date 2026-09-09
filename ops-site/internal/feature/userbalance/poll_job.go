@@ -96,7 +96,7 @@ func (j *PollJob) pollStation(ctx context.Context, st station.Station, ws []Watc
 }
 
 // evaluate 对单个对象做余额 + 临期两项判定，各自经 gate 收敛后告警。
-// 条件消失时 Resolve 删掉对应收敛记录，下次再触发重新走三报。
+// 条件消失时 Resolve 删掉对应收敛记录，下次再触发重新首报。
 // cur 用于把 quota 阈值/余额换算成告警文案里的显示金额。
 func (j *PollJob) evaluate(ctx context.Context, st station.Station, w Watch,
 	obj ObjectView, cfg StationConfig, cur upstream.CurrencyConfig, key stateKey, now int64) {

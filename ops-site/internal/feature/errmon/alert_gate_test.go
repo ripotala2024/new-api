@@ -24,40 +24,32 @@ func TestNextSendAcked(t *testing.T) {
 	assert.Equal(t, 0, seq)
 }
 
-// TestNextSendMaxSends 验证已发满 3 报后静默。
-func TestNextSendMaxSends(t *testing.T) {
-	st := AlertState{SentCount: 3, LastAt: 1000}
-	ok, seq := NextSend(st, true, 9999)
-	assert.False(t, ok)
-	assert.Equal(t, 0, seq)
-}
-
-// TestNextSendGapThreshold 验证第 2 报门槛 5 分钟、第 3 报门槛 30 分钟。
-func TestNextSendGapThreshold(t *testing.T) {
+// TestNextSendOnlyOnce 验证每个事件只告警一次：已有收敛记录时，
+// 无论过去多久、已发几次，一律静默。恢复发送只能靠 Resolve 删记录。
+func TestNextSendOnlyOnce(t *testing.T) {
 	cases := []struct {
-		name    string
-		sent    int
-		lastAt  int64
-		now     int64
-		wantOK  bool
-		wantSeq int
+		name   string
+		sent   int
+		lastAt int64
+		now    int64
 	}{
-		{"第2报未到5分钟", 1, 1000, 1000 + 299, false, 0},
-		{"第2报满5分钟", 1, 1000, 1000 + 300, true, 2},
-		{"第3报未到30分钟", 2, 1000, 1000 + 1799, false, 0},
-		{"第3报满30分钟", 2, 1000, 1000 + 1800, true, 3},
+		{"刚发过", 1, 1000, 1000},
+		{"过了5分钟", 1, 1000, 1000 + 300},
+		{"过了30分钟", 1, 1000, 1000 + 1800},
+		{"过了很久", 1, 1000, 1000 + 999999},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			st := AlertState{SentCount: tc.sent, LastAt: tc.lastAt}
 			ok, seq := NextSend(st, true, tc.now)
-			assert.Equal(t, tc.wantOK, ok)
-			assert.Equal(t, tc.wantSeq, seq)
+			assert.False(t, ok, "已发过就不该再发")
+			assert.Equal(t, 0, seq)
 		})
 	}
 }
 
-// TestAlertGateAllowAndResolve 端到端验证：Allow 放行时更新状态，Resolve 删记录重置。
+// TestAlertGateAllowAndResolve 端到端验证：Allow 首报放行并写状态，
+// 此后一律静默，Resolve 删记录后重新允许首报。
 func TestAlertGateAllowAndResolve(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
@@ -75,19 +67,13 @@ func TestAlertGateAllowAndResolve(t *testing.T) {
 	assert.EqualValues(t, 1, st.SentCount)
 	assert.EqualValues(t, 1000, st.LastAt)
 
-	// 未到 5 分钟：静默。
-	nowSec = 1200
-	ok, _ = g.Allow(ctx, 1)
-	assert.False(t, ok)
-
-	// 满 5 分钟：第 2 报放行。
+	// 此后无论过去多久都静默。
 	nowSec = 1300
-	ok, seq = g.Allow(ctx, 1)
-	assert.True(t, ok)
-	assert.Equal(t, 2, seq)
-	st, _, _ = s.GetAlertState(ctx, 1)
-	assert.EqualValues(t, 2, st.SentCount)
-	assert.EqualValues(t, 1300, st.LastAt)
+	ok, _ = g.Allow(ctx, 1)
+	assert.False(t, ok, "满 5 分钟也不该重发")
+	nowSec = 999999
+	ok, _ = g.Allow(ctx, 1)
+	assert.False(t, ok, "过再久也不该重发")
 
 	// 处置后 Resolve 删记录。
 	g.Resolve(ctx, 1)
@@ -95,8 +81,8 @@ func TestAlertGateAllowAndResolve(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, found, "记录应被删除")
 
-	// 同事件再触发：从 1 重新开始。
-	nowSec = 2000
+	// 同事件再触发：视为新一轮首报。
+	nowSec = 1000000
 	ok, seq = g.Allow(ctx, 1)
 	assert.True(t, ok)
 	assert.Equal(t, 1, seq)

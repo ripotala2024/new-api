@@ -44,7 +44,7 @@ func TestTokenExpiryMarkdownDistinguishesExpired(t *testing.T) {
 }
 
 // TestUserbalanceTemplatesRenderThrottleFooter 三个新模板必须和既有四类告警一样渲染
-// 收敛尾注：两处监控推同一个钉钉群，只有一半消息带「第 N/3 报」会让接收方无法判断
+// 收敛尾注：两处监控推同一个钉钉群，只有一半消息带「仅提醒一次」会让接收方无法判断
 // 还会不会再来。seq<=0（gate 读库失败降级）时不加尾注。
 func TestUserbalanceTemplatesRenderThrottleFooter(t *testing.T) {
 	cases := []struct {
@@ -58,10 +58,9 @@ func TestUserbalanceTemplatesRenderThrottleFooter(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			assert.Contains(t, c.fn(1), "第 1/3 次提醒")
-			assert.Contains(t, c.fn(3), "第 3/3 次提醒")
-			assert.NotContains(t, c.fn(0), "次提醒", "seq=0 降级路径不应加尾注")
-			assert.NotContains(t, c.fn(-1), "次提醒")
+			assert.Contains(t, c.fn(1), "仅提醒一次")
+			assert.NotContains(t, c.fn(0), "仅提醒一次", "seq=0 降级路径不应加尾注")
+			assert.NotContains(t, c.fn(-1), "仅提醒一次")
 		})
 	}
 }
@@ -81,5 +80,5 @@ func TestUpstreamBalanceMarkdownUnchanged(t *testing.T) {
 	assert.Contains(t, md, "余额不足告警")
 	assert.NotContains(t, md, "用户额度")
 	assert.NotContains(t, md, "令牌额度")
-	assert.Contains(t, md, "第 1/3 次提醒", "既有模板的收敛尾注不应丢失")
+	assert.Contains(t, md, "仅提醒一次", "既有模板的收敛尾注不应丢失")
 }

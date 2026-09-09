@@ -410,7 +410,7 @@ func (s *Store) HandleEvent(ctx context.Context, id int64, status, resolution, o
 // 若该合并键此刻已存在另一个未处理事件，部分唯一索引会拒绝本次改回，返回冲突错误。
 //
 // 同时清掉告警收敛状态：改回未处理意味着问题重新进入待处置，
-// 告警应从首报重新计次，而不是沿用上一轮已发满 3 报的静默态。
+// 告警应从首报重新计次，而不是沿用上一轮已发过的静默态。
 func (s *Store) ReopenEvent(ctx context.Context, id int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

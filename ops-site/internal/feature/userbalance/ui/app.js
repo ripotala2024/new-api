@@ -159,7 +159,7 @@ function renderTable() {
     if (it.watched && it.alert_sent_count > 0) {
       ackHtml = it.alert_acked
         ? ` <span class="ops-badge ops-badge-gray" title="告警已人工确认，条件恢复后自动重置">已确认</span>`
-        : ` <span class="seq-tag" title="已发送 ${it.alert_sent_count}/3 次提醒">${it.alert_sent_count}/3</span>` +
+        : ` <span class="seq-tag" title="已发送提醒，恢复或人工确认前不再重发">已提醒</span>` +
           ` <button class="ops-btn ops-btn-sm" data-ops-write title="静默该对象当前全部告警，恢复后自动重置" onclick="ackAlerts(${it.watch_id})">🔕</button>`;
     }
 
@@ -338,7 +338,7 @@ async function addWatch(key) {
   }
 }
 
-// 人工静默：提前停止后续提醒；条件恢复后由 job 自动重置，下次再触发重新走三报。
+// 人工静默：提前停止提醒；条件恢复后由 job 自动重置，下次再触发重新首报。
 async function ackAlerts(watchID) {
   const yes = await OpsUI.confirm('确认静默该对象当前全部告警？条件恢复后自动重置，下次再触发会重新提醒。');
   if (!yes) return;

@@ -1,6 +1,6 @@
 // Package alert 把业务事件渲染成统一钉钉 Markdown，供 balance/logdegrade job 复用。
 // 不重建 webhook（复用 P0 notify.DingTalk）；收敛去重由 datasource.alertGate 负责，
-// 本包只在文案尾部渲染第 N/3 报次序（seq<=0 时不加，兼容 gate 降级路径）。
+// 本包只在文案尾部渲染收敛尾注（seq<=0 时不加，兼容 gate 降级路径）。
 package alert
 
 import "fmt"
@@ -47,12 +47,13 @@ func QueryFailedMarkdown(targetName, errMsg string, seq int) string {
 		targetName, errMsg) + throttleFooter(seq)
 }
 
-// throttleFooter 渲染收敛次序尾注；seq<=0（次序未知/降级）不加。
+// throttleFooter 渲染收敛尾注；seq<=0（次序未知/降级）不加。
+// 每个告警只发一次，恢复或人工确认前不再重发。
 func throttleFooter(seq int) string {
 	if seq <= 0 {
 		return ""
 	}
-	return fmt.Sprintf("\n> 第 %d/3 次提醒，此后静默至恢复或人工确认。\n", seq)
+	return "\n> 仅提醒一次，恢复或人工确认前不再重发。\n"
 }
 
 // UserBalanceMarkdown 主站用户额度跌破阈值告警（供 userbalance poll job）。seq 为收敛次序 1..3。
@@ -141,8 +142,8 @@ type ErrorEventArgs struct {
 
 // ErrorEventMarkdown 业务站报错事件告警（供 errmon poll job）。
 //
-// 时间同时给首次与最近两个：收敛到第 2、3 报时，接收方要判断「这问题从何时开始、
-// 最近一次是什么时候」，只给一个都不够。两者相同时（只报错过一次）折成一行。
+// 时间同时给首次与最近两个：一个持续存在的事件只告警一次，接收方要从这条消息
+// 判断「这问题从何时开始、最近一次是什么时候」，只给一个都不够。两者相同时（只报错过一次）折成一行。
 func ErrorEventMarkdown(a ErrorEventArgs) string {
 	return fmt.Sprintf(
 		"### ⚠️ 报错事件告警\n\n"+
@@ -176,17 +177,13 @@ func errorEventTimeLines(firstSeen, lastSeen string, logCount int64) string {
 		firstSeen, lastSeen, logCount)
 }
 
+// errorEventThrottleFooter 渲染事件类告警的收敛尾注。
+// 只发一次，故不再区分报次；seq<=0（gate 降级，次序未知）不加。
 func errorEventThrottleFooter(seq int) string {
-	if seq < 1 || seq > 3 {
+	if seq < 1 {
 		return ""
 	}
-	if seq == 1 {
-		return "> 首次上报，后续 5 分钟内不再重发。\n"
-	}
-	if seq == 2 {
-		return "> 第 2 报（距上次 ≥5 分钟），后续 30 分钟内不再重发。\n"
-	}
-	return "> 第 3 报（距上次 ≥30 分钟），后续静默直至人工处置。\n"
+	return "> 仅提醒一次，处置或恢复前不再重发。\n"
 }
 
 // LatencyEventArgs 是延迟预警告警的文案字段（供 latmon poll job）。

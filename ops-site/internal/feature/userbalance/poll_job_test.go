@@ -155,7 +155,7 @@ func TestPollAlertsUserBelowThreshold(t *testing.T) {
 	assert.Contains(t, f.notify.sent[0], "alice")
 	assert.Contains(t, f.notify.sent[0], "中国站", "告警应带站点名，多站部署下必需")
 
-	assert.Contains(t, f.notify.sent[0], "第 1/3 次提醒", "首报应带收敛尾注")
+	assert.Contains(t, f.notify.sent[0], "仅提醒一次", "首报应带收敛尾注")
 
 	st, found, err := f.store.GetAlertState(ctx, stateKey{"cn", KindUser, 1}, AlertTypeBalance)
 	require.NoError(t, err)
@@ -168,9 +168,9 @@ func TestPollAlertsUserBelowThreshold(t *testing.T) {
 	assert.Equal(t, stateBelow, checks[stateKey{"cn", KindUser, 1}].State)
 }
 
-// TestPollConvergesToThreeReports 持续 below 时按 1 → +5min → +30min → 静默收敛。
-// 这是本功能与 datasource 对齐后的核心节奏契约：既不刷屏，也不会只报一次就永久沉默。
-func TestPollConvergesToThreeReports(t *testing.T) {
+// TestPollAlertsOnlyOnce 持续 below 时只报一次，此后永久静默直至条件消失或人工确认。
+// 这是本功能与 datasource 对齐后的核心节奏契约：一个持续存在的问题不该反复刷屏。
+func TestPollAlertsOnlyOnce(t *testing.T) {
 	f := newJobFixture(t, &fakeUpstream{
 		users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: poorQuota, Status: 1}},
 	})
@@ -183,35 +183,16 @@ func TestPollConvergesToThreeReports(t *testing.T) {
 	require.NoError(t, f.job.runOnce(ctx))
 	require.Len(t, f.notify.sent, 1)
 
-	// 5 分钟内连续轮询不再发（job 每 5min 一轮，这里模拟同轮期内多次触发）。
-	f.advance(299)
-	require.NoError(t, f.job.runOnce(ctx))
-	assert.Len(t, f.notify.sent, 1, "未到 5 分钟门槛不应发第 2 报")
-
-	// 第 2 报：距上次 ≥5min。
-	f.advance(1)
-	require.NoError(t, f.job.runOnce(ctx))
-	require.Len(t, f.notify.sent, 2)
-	assert.Contains(t, f.notify.sent[1], "第 2/3 次提醒")
-
-	// 第 3 报门槛是 30min，中途不发。
-	f.advance(1799)
-	require.NoError(t, f.job.runOnce(ctx))
-	assert.Len(t, f.notify.sent, 2, "未到 30 分钟门槛不应发第 3 报")
-
-	f.advance(1)
-	require.NoError(t, f.job.runOnce(ctx))
-	require.Len(t, f.notify.sent, 3)
-	assert.Contains(t, f.notify.sent[2], "第 3/3 次提醒")
-
-	// 之后永久静默，直到条件消失或人工确认。
-	f.advance(100000)
-	require.NoError(t, f.job.runOnce(ctx))
-	require.NoError(t, f.job.runOnce(ctx))
-	assert.Len(t, f.notify.sent, 3, "发满三报后应静默")
+	// 此后无论轮询多少次、过去多久，都不再重发。
+	for _, gap := range []int64{299, 1, 1799, 1, 100000} {
+		f.advance(gap)
+		require.NoError(t, f.job.runOnce(ctx))
+		assert.Len(t, f.notify.sent, 1, "条件持续存在时只应告警一次")
+	}
 }
 
-// TestPollAckSilencesFurtherReports 人工确认后即刻静默，不再等三报发完。
+// TestPollAckSilencesFurtherReports 人工确认后即刻静默。
+// 首报本就只发一次，这条锁的是「Ack 不会意外重置收敛记录导致重发」。
 func TestPollAckSilencesFurtherReports(t *testing.T) {
 	f := newJobFixture(t, &fakeUpstream{
 		users: []upstream.UserRow{{ID: 1, Username: "alice", Quota: poorQuota, Status: 1}},
@@ -226,7 +207,7 @@ func TestPollAckSilencesFurtherReports(t *testing.T) {
 	require.Len(t, f.notify.sent, 1)
 
 	require.NoError(t, f.store.AckAlertStates(ctx, key))
-	f.advance(alertSecondGapSec + 1)
+	f.advance(301)
 	require.NoError(t, f.job.runOnce(ctx))
 	assert.Len(t, f.notify.sent, 1, "已人工确认应不再提醒")
 }
@@ -255,7 +236,7 @@ func TestPollReAlertsAfterRecovery(t *testing.T) {
 	require.NoError(t, f.job.runOnce(ctx))
 
 	require.Len(t, f.notify.sent, 2, "恢复后再跌破应重新告警")
-	assert.Contains(t, f.notify.sent[1], "第 1/3 次提醒", "重置后应从第 1 报重新计数")
+	assert.Contains(t, f.notify.sent[1], "仅提醒一次", "重置后应作为新一轮首报")
 }
 
 // TestPollObjectThresholdOverridesStation 对象覆盖阈值优先于站点默认。

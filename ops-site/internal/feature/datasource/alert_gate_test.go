@@ -33,8 +33,8 @@ func gateAt(t *testing.T, clock *int64) *alertGate {
 	return g
 }
 
-// TestAlertGateThrottle 验证收敛节奏：第 1 报立即、第 2 报距上次 ≥5 分钟、
-// 第 3 报距上次 ≥30 分钟、3 次封顶永远静默。
+// TestAlertGateThrottle 验证收敛策略：第 1 报立即放行，此后无论过去多久
+// 一律静默，直到 Resolve 删记录或人工 Ack。
 func TestAlertGateThrottle(t *testing.T) {
 	ctx := context.Background()
 	now := int64(1000)
@@ -45,36 +45,13 @@ func TestAlertGateThrottle(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, 1, seq)
 
-	// 同一时刻再问：拦
-	ok, _ = g.Allow(ctx, 1, alertTypeBalance)
-	assert.False(t, ok)
-
-	// +299s（<5m）：拦
-	now = 1299
-	ok, _ = g.Allow(ctx, 1, alertTypeBalance)
-	assert.False(t, ok)
-
-	// +300s：第 2 报放行
-	now = 1300
-	ok, seq = g.Allow(ctx, 1, alertTypeBalance)
-	assert.True(t, ok)
-	assert.Equal(t, 2, seq)
-
-	// 第 2 报后 +1799s（<30m）：拦
-	now = 1300 + 1799
-	ok, _ = g.Allow(ctx, 1, alertTypeBalance)
-	assert.False(t, ok)
-
-	// +1800s：第 3 报放行
-	now = 1300 + 1800
-	ok, seq = g.Allow(ctx, 1, alertTypeBalance)
-	assert.True(t, ok)
-	assert.Equal(t, 3, seq)
-
-	// 3 次封顶：此后永远拦
-	now += 999999
-	ok, _ = g.Allow(ctx, 1, alertTypeBalance)
-	assert.False(t, ok)
+	// 此后无论过去多久都拦
+	for _, gap := range []int64{0, 299, 300, 1800, 999999} {
+		now = 1000 + gap
+		ok, seq = g.Allow(ctx, 1, alertTypeBalance)
+		assert.False(t, ok, "首报之后一律静默（+%ds）", gap)
+		assert.Equal(t, 0, seq)
+	}
 }
 
 // TestAlertGateResolveResets 验证 Resolve 删记录后重新首报（条件消失自动重置）。

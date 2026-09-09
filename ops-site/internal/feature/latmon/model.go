@@ -15,14 +15,8 @@ const (
 	StatusIgnored   = "ignored"
 )
 
-// 告警收敛门槛：第 2 报距上次 ≥5 分钟，第 3 报距上次 ≥30 分钟，之后静默。
-// 数值与 errmon / userbalance 一致——三处推同一个钉钉群，节奏不统一会让
-// 接收方无法形成稳定预期。
-const (
-	alertSecondGapSec = 300
-	alertThirdGapSec  = 1800
-	alertMaxSends     = 3
-)
+// 收敛策略：每个事件只发一次。与 errmon / userbalance / datasource 一致——
+// 四处推同一个钉钉群，节奏不统一会让接收方无法形成稳定预期。
 
 // 配置默认值。lat_config 各列为 0 表示未配置，读取侧回落到这里。
 // 阈值默认 30s 是首字延迟的业务痛点线；占比默认 20% 而非更低，是因为
@@ -110,24 +104,14 @@ type AlertState struct {
 	Acked     bool  `json:"acked"`
 }
 
-// NextSend 决定本次是否放行发送，返回 (放行, 序号 1..3)。
-// 规则与 errmon.NextSend 一致：未见过 → 首报；已人工确认或满 3 报 → 静默；
-// 未到间隔门槛 → 静默。第 2 报门槛 5 分钟，第 3 报门槛 30 分钟。
-func NextSend(st AlertState, found bool, now int64) (bool, int) {
+// NextSend 决定本次是否放行发送，返回 (放行, 序号)。
+// 规则与 errmon.NextSend 一致：未见过 → 首报放行；已有记录 → 一律静默。
+// 事件处置或条件消失时记录被删，再次触发即视为新一轮首报。
+func NextSend(st AlertState, found bool, _ int64) (bool, int) {
 	if !found {
 		return true, 1
 	}
-	if st.Acked || st.SentCount >= alertMaxSends {
-		return false, 0
-	}
-	gap := int64(alertSecondGapSec)
-	if st.SentCount == 2 {
-		gap = alertThirdGapSec
-	}
-	if now-st.LastAt < gap {
-		return false, 0
-	}
-	return true, st.SentCount + 1
+	return false, 0
 }
 
 // Sample 是一条命中样本（延迟 ≥ 阈值的调用）的本地副本。

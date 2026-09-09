@@ -169,7 +169,7 @@ func pollAt(t *testing.T, store *datasourcestore.Store, n notify.DingTalk, bal *
 		queryFn: func(context.Context, string, string, int64) (float64, error) { return *bal, nil }}
 }
 
-// TestPollTargetBalanceThrottle 验证 below 持续期只发 3 条（立即/+5m/+30m），恢复 ok 再跌破重新三报。
+// TestPollTargetBalanceThrottle 验证 below 持续期只发 1 条，恢复 ok 再跌破重新首报。
 // 用隔离内存库：本测试创建 enabled+threshold 站点，入共享库会污染其它测试的 runOnce 遍历。
 func TestPollTargetBalanceThrottle(t *testing.T) {
 	store := newIsolatedDSStore(t)
@@ -183,12 +183,12 @@ func TestPollTargetBalanceThrottle(t *testing.T) {
 	n := &recordNotify{}
 	poll := pollAt(t, store, n, &bal, &clock)
 
-	// 模拟 5 分钟轮询 10 轮 = 50 分钟：t0 首报、t0+5m 第 2 报、t0+35m 第 3 报
+	// 模拟 5 分钟轮询 10 轮 = 50 分钟：只在 t0 发一条
 	for i := 0; i < 10; i++ {
 		require.NoError(t, poll.runOnce(ctx))
 		clock += 300
 	}
-	assert.Equal(t, 3, n.sent, "below 持续 10 轮只发 3 条：t0 / t0+5m / t0+35m")
+	assert.Equal(t, 1, n.sent, "below 持续 10 轮只发 1 条")
 
 	// 恢复 ok 一轮（Resolve），再跌破 → 重新首报
 	bal = 100
@@ -196,7 +196,7 @@ func TestPollTargetBalanceThrottle(t *testing.T) {
 	clock += 300
 	bal = -1
 	require.NoError(t, poll.runOnce(ctx))
-	assert.Equal(t, 4, n.sent, "恢复后再跌破重新首报")
+	assert.Equal(t, 2, n.sent, "恢复后再跌破重新首报")
 }
 
 // TestPollTargetQueryFailedThrottleAndResolve 验证失败告警收敛 + 采集恢复后 Resolve 重置。
@@ -226,14 +226,14 @@ func TestPollTargetQueryFailedThrottleAndResolve(t *testing.T) {
 		require.NoError(t, poll.runOnce(ctx))
 		clock += 300
 	}
-	assert.Equal(t, 3, n.sent, "失败告警从无限发变为最多 3 条")
+	assert.Equal(t, 1, n.sent, "失败告警从无限发变为只发 1 条")
 
 	failing = false // 恢复成功 → Resolve
 	require.NoError(t, poll.runOnce(ctx))
 	clock += 300
 	failing = true // 再失败 → 重新首报
 	require.NoError(t, poll.runOnce(ctx))
-	assert.Equal(t, 4, n.sent)
+	assert.Equal(t, 2, n.sent)
 }
 
 // TestPollJob_AlertUsesConfigThreshold 验证阈值拆到 ds_balance_monitor_config 后，

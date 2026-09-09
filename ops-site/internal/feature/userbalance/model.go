@@ -61,14 +61,9 @@ const (
 	AlertTypeExpiry  = "expiry"
 )
 
-// 收敛门槛：第 2 报距上次 ≥5 分钟，第 3 报距上次 ≥30 分钟，之后静默。
-// 数值与 datasource.alertSecondGapSec/alertThirdGapSec/alertMaxSends 一致——
-// 两处监控推同一个钉钉群，节奏不统一会让接收方无法形成稳定预期。
-const (
-	alertSecondGapSec = 300
-	alertThirdGapSec  = 1800
-	alertMaxSends     = 3
-)
+// 收敛策略：每个 (对象, 告警类型) 只发一次，直到条件消失或人工确认。
+// 与 datasource / errmon / latmon 一致——四处监控推同一个钉钉群，
+// 节奏不统一会让接收方无法形成稳定预期。
 
 // AlertState 是 (对象, 告警类型) 的收敛状态：已发次数、时间与人工确认位。
 type AlertState struct {
@@ -144,29 +139,18 @@ func ExpiryStateOf(expiredAt, nowSec int64, days int) string {
 	return expiryOK
 }
 
-// NextSend 依据当前收敛状态决定此刻是否放行发送，放行时返回第几报（1..3）。
+// NextSend 依据当前收敛状态决定此刻是否放行发送，放行时返回第几报（恒为 1）。
 // 纯函数，不碰存储，便于直接测；调用方（alertGate）负责读写状态。
 //
 // 语义与 datasource.alertGate.Allow 一致：
 //   - 无记录（found=false）→ 首报放行，返回 1。这同时承担了原「边沿检测」的职责：
 //     条件消失时记录被删，再次触发即视为新一轮首报。
-//   - 已人工确认（Acked）或已发满 alertMaxSends → 静默。
-//   - 未到间隔门槛 → 静默。第 2 报门槛 5 分钟，第 3 报门槛 30 分钟。
-func NextSend(st AlertState, found bool, now int64) (bool, int) {
+//   - 已有记录 → 一律静默。每个告警只发一次，直到条件消失或人工处置。
+func NextSend(st AlertState, found bool, _ int64) (bool, int) {
 	if !found {
 		return true, 1
 	}
-	if st.Acked || st.SentCount >= alertMaxSends {
-		return false, 0
-	}
-	gap := int64(alertSecondGapSec)
-	if st.SentCount == 2 {
-		gap = alertThirdGapSec
-	}
-	if now-st.LastAt < gap {
-		return false, 0
-	}
-	return true, st.SentCount + 1
+	return false, 0
 }
 
 // AlertTypeOf 把判定态映射到告警类型；返回空串表示该态无需告警。

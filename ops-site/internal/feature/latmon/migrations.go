@@ -106,7 +106,7 @@ func Migrations() []string {
 		`CREATE INDEX IF NOT EXISTS idx_lat_event_created ON lat_event(created_at)`,
 
 		// lat_alert_state：事件维度告警收敛状态，语义与 errmon.alert_state 完全一致
-		// （第 1 报立即、第 2 报 ≥5min、第 3 报 ≥30min、之后静默；处置后删记录即重置）。
+		// （首报立即发出，此后静默；处置后删记录即重置）。
 		// 两处推同一个钉钉群，节奏不统一会让接收方无法形成稳定预期。
 		`CREATE TABLE IF NOT EXISTS lat_alert_state (
 			event_id   INTEGER PRIMARY KEY,
