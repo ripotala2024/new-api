@@ -7,7 +7,7 @@ import (
 )
 
 // alertGate 是事件维度的告警收敛状态机，规则与 errmon / userbalance 一致
-// （1 报立即 → +5min → +30min → 静默）。三处推同一个钉钉群，节奏必须统一。
+// （只发一次，直到处置或条件消失）。三处推同一个钉钉群，节奏必须统一。
 // SQLite 读写失败记 log 后放行（宁多报不漏报），不中断轮询。
 type alertGate struct {
 	store  *Store
@@ -26,7 +26,7 @@ func (g *alertGate) nowSec() int64 {
 	return time.Now().Unix()
 }
 
-// Allow 决定该事件告警此刻是否放行发送；放行时返回 (true, 第几报 1..3)。
+// Allow 决定该事件告警此刻是否放行发送；放行时返回 (true, 1)。
 // seq=0 表示次序未知（读库失败降级），文案不加尾注。
 func (g *alertGate) Allow(ctx context.Context, eventID int64) (bool, int) {
 	now := g.nowSec()
@@ -50,7 +50,7 @@ func (g *alertGate) Allow(ctx context.Context, eventID int64) (bool, int) {
 	return true, seq
 }
 
-// Resolve 事件处置后删记录=重置，下次再触发重新走 1→2→3。
+// Resolve 事件处置后删记录=重置，下次再触发重新首报。
 func (g *alertGate) Resolve(ctx context.Context, eventID int64) {
 	if err := g.store.DeleteAlertState(ctx, eventID); err != nil {
 		g.warn("alert gate resolve failed", eventID, err)

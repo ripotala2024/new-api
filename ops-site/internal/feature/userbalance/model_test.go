@@ -81,29 +81,27 @@ func TestNextSendFirstReportWhenNoRecord(t *testing.T) {
 	assert.Equal(t, 1, seq)
 }
 
-// TestNextSendRespectsGaps 锁定收敛节奏：第 2 报门槛 5 分钟、第 3 报门槛 30 分钟。
-// 门槛数值必须与 datasource 一致——两处推同一个钉钉群。
-func TestNextSendRespectsGaps(t *testing.T) {
+// TestNextSendOnlyOnce 锁定收敛策略：每个告警只发一次。已有记录时无论
+// 过去多久、已发几次、是否人工确认，一律静默；恢复发送只能靠 Resolve 删记录。
+// 策略必须与 datasource / errmon / latmon 一致——四处推同一个钉钉群。
+func TestNextSendOnlyOnce(t *testing.T) {
 	const base = int64(10_000)
 	cases := []struct {
-		name    string
-		st      AlertState
-		now     int64
-		wantOK  bool
-		wantSeq int
+		name string
+		st   AlertState
+		now  int64
 	}{
-		{"第2报未到5分钟", AlertState{SentCount: 1, LastAt: base}, base + 299, false, 0},
-		{"第2报恰好5分钟", AlertState{SentCount: 1, LastAt: base}, base + 300, true, 2},
-		{"第3报未到30分钟", AlertState{SentCount: 2, LastAt: base}, base + 1799, false, 0},
-		{"第3报恰好30分钟", AlertState{SentCount: 2, LastAt: base}, base + 1800, true, 3},
-		{"已发满3报永久静默", AlertState{SentCount: 3, LastAt: base}, base + 999999, false, 0},
-		{"人工确认后静默", AlertState{SentCount: 1, LastAt: base, Acked: true}, base + 999999, false, 0},
+		{"刚发过", AlertState{SentCount: 1, LastAt: base}, base},
+		{"过了5分钟", AlertState{SentCount: 1, LastAt: base}, base + 300},
+		{"过了30分钟", AlertState{SentCount: 1, LastAt: base}, base + 1800},
+		{"过了很久", AlertState{SentCount: 1, LastAt: base}, base + 999999},
+		{"人工确认后静默", AlertState{SentCount: 1, LastAt: base, Acked: true}, base + 999999},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			ok, seq := NextSend(c.st, true, c.now)
-			assert.Equal(t, c.wantOK, ok)
-			assert.Equal(t, c.wantSeq, seq)
+			assert.False(t, ok, "已发过就不该再发")
+			assert.Equal(t, 0, seq)
 		})
 	}
 }
@@ -116,13 +114,6 @@ func TestAlertTypeOf(t *testing.T) {
 	assert.Equal(t, []string{AlertTypeBalance, AlertTypeExpiry},
 		AlertTypeOf(stateBelow, expirySoon), "两类可同时触发")
 	assert.Empty(t, AlertTypeOf(stateOK, expiryOK), "都正常时无告警")
-}
-
-// TestConvergenceGapsMatchDatasource 门槛常量本身即契约，被改动应当有人察觉。
-func TestConvergenceGapsMatchDatasource(t *testing.T) {
-	assert.Equal(t, 300, alertSecondGapSec, "第 2 报门槛应为 5 分钟")
-	assert.Equal(t, 1800, alertThirdGapSec, "第 3 报门槛应为 30 分钟")
-	assert.Equal(t, 3, alertMaxSends, "最多三报")
 }
 
 // TestGroupInt 锁定千分位分组边界：负额度（欠费）不能把负号也当数字分组。

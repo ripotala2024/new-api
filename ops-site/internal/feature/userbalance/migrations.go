@@ -44,7 +44,7 @@ func Migrations() []string {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_ub_watch_station ON ub_watch(station_id, kind)`,
 		// ub_alert_state 是 (对象, 告警类型) 维度的收敛状态，语义与 datasource.alert_state
-		// 对齐（第 1 报立即、第 2 报 ≥5min、第 3 报 ≥30min、之后静默；条件消失删记录即重置）。
+		// 对齐（首报立即发出，此后静默；条件消失删记录即重置）。
 		// 键比 datasource 多两列：那边对象是单个 target_id，这里是 (station, kind, object_id)。
 		`CREATE TABLE IF NOT EXISTS ub_alert_state (
 			station_id  TEXT    NOT NULL,

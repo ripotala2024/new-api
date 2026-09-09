@@ -7,9 +7,9 @@ import (
 
 // alertGate 是 (监控对象, 告警类型) 维度的收敛状态机。
 //
-// 与 datasource.alertGate 同规则、同门槛（1 → +5min → +30min → 静默），差别只在键：
-// 那边对象是单个 target_id，这里是 (station_id, kind, object_id)。两处推同一个钉钉群，
-// 故节奏必须一致，否则接收方无法形成稳定预期。
+// 与 datasource.alertGate 同规则、同门槛（只发一次，直到条件消失或人工确认），
+// 差别只在键：那边对象是单个 target_id，这里是 (station_id, kind, object_id)。
+// 两处推同一个钉钉群，故节奏必须一致，否则接收方无法形成稳定预期。
 //
 // 出错策略同样对齐：SQLite 读写失败记 log 后放行（宁多报不漏报），不中断轮询。
 type alertGate struct {
@@ -29,7 +29,7 @@ func (g *alertGate) nowSec() int64 {
 	return nowSec()
 }
 
-// Allow 决定该告警此刻是否放行发送；放行时返回 (true, 第几报 1..3)。
+// Allow 决定该告警此刻是否放行发送；放行时返回 (true, 1)。
 // seq=0 表示次序未知（读库失败降级），文案不加尾注。
 // detail 是触发时的判定态（below/soon/expired），随状态一起存供页面展示。
 func (g *alertGate) Allow(ctx context.Context, k stateKey, alertType, detail string) (bool, int) {
@@ -56,7 +56,7 @@ func (g *alertGate) Allow(ctx context.Context, k stateKey, alertType, detail str
 	return true, seq
 }
 
-// Resolve 条件消失，删记录=重置，下次触发重新走 1→2→3。
+// Resolve 条件消失，删记录=重置，下次触发重新首报。
 func (g *alertGate) Resolve(ctx context.Context, k stateKey, alertType string) {
 	if err := g.store.DeleteAlertState(ctx, k, alertType); err != nil {
 		g.warn("alert gate resolve failed", k, alertType, err)

@@ -144,7 +144,7 @@ func (h *Handler) toItem(obj ObjectView, cfg StationConfig, cur upstream.Currenc
 	if c, ok := checks[key]; ok {
 		it.LastCheckedAt = c.CheckedAt
 	}
-	// 收敛摘要：取两类告警里已发次数最多的一条，供页面显示「第 N/3 报」与静默态。
+	// 收敛摘要：取两类告警里已发次数最多的一条，供页面显示「已提醒」与静默态。
 	for _, at := range []string{AlertTypeBalance, AlertTypeExpiry} {
 		a, ok := states[alertKey{key, at}]
 		if !ok {

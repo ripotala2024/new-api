@@ -27,22 +27,22 @@ func TestDegradeMarkdown(t *testing.T) {
 	}
 }
 
-// TestThrottleFooter 验证收敛尾注：seq>0 标注第 N/3 次，seq<=0 不加（gate 降级路径），
+// TestThrottleFooter 验证收敛尾注：seq>0 标注只提醒一次，seq<=0 不加（gate 降级路径），
 // 负余额如实渲染。
 func TestThrottleFooter(t *testing.T) {
-	// seq>0 时尾注含次序；负余额如实显示
-	md := BalanceMarkdown("站A", -3.5, 10, 2)
+	// seq>0 时带尾注；负余额如实显示
+	md := BalanceMarkdown("站A", -3.5, 10, 1)
 	assert.Contains(t, md, "-3.50")
-	assert.Contains(t, md, "第 2/3 次提醒")
+	assert.Contains(t, md, "仅提醒一次")
 
 	// seq<=0 不加尾注（gate 读库失败降级路径）
 	md0 := QueryFailedMarkdown("站A", "boom", 0)
-	assert.NotContains(t, md0, "次提醒")
+	assert.NotContains(t, md0, "仅提醒一次")
 
 	// 4 类都带尾注
-	assert.Contains(t, CaptchaMarkdown("站A", "https://x", 1), "第 1/3 次提醒")
-	assert.Contains(t, AuthExpiredMarkdown("站A", "https://x", 3), "第 3/3 次提醒")
-	assert.Contains(t, QueryFailedMarkdown("站A", "boom", 2), "第 2/3 次提醒")
+	assert.Contains(t, CaptchaMarkdown("站A", "https://x", 1), "仅提醒一次")
+	assert.Contains(t, AuthExpiredMarkdown("站A", "https://x", 1), "仅提醒一次")
+	assert.Contains(t, QueryFailedMarkdown("站A", "boom", 1), "仅提醒一次")
 }
 
 // baseErrorEvent 是报错事件告警的基准入参，各用例按需覆盖单个字段。
@@ -104,19 +104,14 @@ func TestErrorEventTimeLines(t *testing.T) {
 	assert.Contains(t, md, "智源业务站", "其余字段仍在")
 }
 
-// TestErrorEventThrottleFooter 验证收敛尾注随次序变化，越界（含 gate 降级的 0）不加。
+// TestErrorEventThrottleFooter 验证收敛尾注：seq>=1 提示只发一次，
+// gate 降级路径（seq=0）不加。
 func TestErrorEventThrottleFooter(t *testing.T) {
 	a := baseErrorEvent()
 	a.Seq = 1
-	assert.Contains(t, ErrorEventMarkdown(a), "首次上报")
-	a.Seq = 2
-	assert.Contains(t, ErrorEventMarkdown(a), "第 2 报")
-	a.Seq = 3
-	assert.Contains(t, ErrorEventMarkdown(a), "第 3 报")
+	assert.Contains(t, ErrorEventMarkdown(a), "仅提醒一次")
 
-	// seq 越界不加尾注。断言「不再重发」而非「报」——后者在标题「报错事件告警」里就有。
+	// seq=0 不加尾注。断言「不再重发」而非「报」——后者在标题「报错事件告警」里就有。
 	a.Seq = 0
 	assert.NotContains(t, ErrorEventMarkdown(a), "不再重发", "gate 降级路径不加尾注")
-	a.Seq = 4
-	assert.NotContains(t, ErrorEventMarkdown(a), "不再重发")
 }

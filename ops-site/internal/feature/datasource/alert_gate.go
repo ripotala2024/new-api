@@ -15,12 +15,7 @@ const (
 	alertTypeAuthExpired = "auth_expired"
 )
 
-// 收敛门槛：第 2 报距上次 ≥5 分钟，第 3 报距上次 ≥30 分钟，之后静默。
-const (
-	alertSecondGapSec = 300
-	alertThirdGapSec  = 1800
-	alertMaxSends     = 3
-)
+// 收敛策略：每个 (站点, 告警类型) 只发一次，直到 Resolve 删记录或人工 Ack。
 
 // alertGate 是 (站点, 告警类型) 维度的收敛状态机。
 // 调用方只拿 (放行?, 第几报)，全部节奏规则内聚于 Allow。
@@ -42,8 +37,9 @@ func (g *alertGate) nowSec() int64 {
 	return nowSecUpstream()
 }
 
-// Allow 决定该告警此刻是否放行发送；放行时返回 (true, 第几报 1..3)。
+// Allow 决定该告警此刻是否放行发送；放行时返回 (true, 1)。
 // seq=0 表示次序未知（gate 读库失败降级），文案不加尾注。
+// 每个 (站点, 告警类型) 只发一次，直到 Resolve 删记录或人工 Ack。
 func (g *alertGate) Allow(ctx context.Context, targetID int64, alertType string) (bool, int) {
 	now := g.nowSec()
 	st, found, err := g.store.GetAlertState(ctx, targetID, alertType)
@@ -51,33 +47,18 @@ func (g *alertGate) Allow(ctx context.Context, targetID int64, alertType string)
 		g.warn("alert gate read failed", targetID, alertType, err)
 		return true, 0
 	}
-	if !found {
-		st = datasourcestore.AlertState{TargetID: targetID, AlertType: alertType,
-			FirstAt: now, LastAt: now, SentCount: 1}
-		if err := g.store.UpsertAlertState(ctx, st); err != nil {
-			g.warn("alert gate write failed", targetID, alertType, err)
-		}
-		return true, 1
-	}
-	if st.Acked || st.SentCount >= alertMaxSends {
+	if found {
 		return false, 0
 	}
-	gap := int64(alertSecondGapSec)
-	if st.SentCount == 2 {
-		gap = alertThirdGapSec
-	}
-	if now-st.LastAt < gap {
-		return false, 0
-	}
-	st.SentCount++
-	st.LastAt = now
+	st = datasourcestore.AlertState{TargetID: targetID, AlertType: alertType,
+		FirstAt: now, LastAt: now, SentCount: 1}
 	if err := g.store.UpsertAlertState(ctx, st); err != nil {
 		g.warn("alert gate write failed", targetID, alertType, err)
 	}
-	return true, st.SentCount
+	return true, 1
 }
 
-// Resolve 条件消失，删记录=重置，下次触发重新走 1→2→3。
+// Resolve 条件消失，删记录=重置，下次触发重新首报。
 func (g *alertGate) Resolve(ctx context.Context, targetID int64, alertType string) {
 	if err := g.store.DeleteAlertState(ctx, targetID, alertType); err != nil {
 		g.warn("alert gate resolve failed", targetID, alertType, err)

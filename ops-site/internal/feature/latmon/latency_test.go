@@ -145,9 +145,9 @@ func TestValidateConfig(t *testing.T) {
 	}
 }
 
-// TestNextSend_ConvergenceSchedule 告警收敛节奏 1 报立即 → +5min → +30min → 静默。
-// 与 errmon / userbalance 必须完全一致（三处推同一个钉钉群）。
-func TestNextSend_ConvergenceSchedule(t *testing.T) {
+// TestNextSend_OnlyOnce 告警收敛策略：首次必发，此后一律静默直至人工处置。
+// 与 errmon / userbalance / datasource 必须完全一致（四处推同一个钉钉群）。
+func TestNextSend_OnlyOnce(t *testing.T) {
 	const t0 = int64(10_000)
 
 	ok, seq := NextSend(AlertState{}, false, t0)
@@ -155,24 +155,11 @@ func TestNextSend_ConvergenceSchedule(t *testing.T) {
 	assert.Equal(t, 1, seq, "首次必发")
 
 	st := AlertState{EventID: 1, FirstAt: t0, LastAt: t0, SentCount: 1}
-	ok, _ = NextSend(st, true, t0+299)
-	assert.False(t, ok, "第 1 报后 5 分钟内静默")
-
-	ok, seq = NextSend(st, true, t0+300)
-	require.True(t, ok)
-	assert.Equal(t, 2, seq)
-
-	st.SentCount, st.LastAt = 2, t0+300
-	ok, _ = NextSend(st, true, t0+300+1799)
-	assert.False(t, ok, "第 2 报后 30 分钟内静默")
-
-	ok, seq = NextSend(st, true, t0+300+1800)
-	require.True(t, ok)
-	assert.Equal(t, 3, seq)
-
-	st.SentCount, st.LastAt = 3, t0+300+1800
-	ok, _ = NextSend(st, true, t0+999_999)
-	assert.False(t, ok, "第 3 报后永久静默直至人工处置")
+	for _, gap := range []int64{0, 299, 300, 1800, 999_999} {
+		ok, seq = NextSend(st, true, t0+gap)
+		assert.False(t, ok, "首报之后一律静默（+%ds）", gap)
+		assert.Equal(t, 0, seq)
+	}
 }
 
 // TestNextSend_AckedStaysSilent 已确认的事件不再推送。
