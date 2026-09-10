@@ -2,6 +2,7 @@ package authz
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ type AuditEntry struct {
 	Path       string
 	Station    string
 	StatusCode int
+	Detail     string // 可选：操作详情 JSON（如额度调整的金额、前后余额等）
 }
 
 type AuditFilter struct {
@@ -28,14 +30,14 @@ type AuditFilter struct {
 
 func (s *Store) WriteAudit(e AuditEntry) error {
 	_, err := s.db.Exec(
-		`INSERT INTO ops_audit(ts, username, feature_id, method, path, station, status_code)
-		 VALUES(?,?,?,?,?,?,?)`,
-		e.TS, e.Username, e.FeatureID, e.Method, e.Path, e.Station, e.StatusCode)
+		`INSERT INTO ops_audit(ts, username, feature_id, method, path, station, status_code, detail)
+		 VALUES(?,?,?,?,?,?,?,?)`,
+		e.TS, e.Username, e.FeatureID, e.Method, e.Path, e.Station, e.StatusCode, e.Detail)
 	return err
 }
 
 func (s *Store) ListAudit(f AuditFilter) ([]AuditEntry, error) {
-	q := `SELECT ts, username, feature_id, method, path, station, status_code FROM ops_audit`
+	q := `SELECT ts, username, feature_id, method, path, station, status_code, detail FROM ops_audit`
 	var conds []string
 	var args []any
 	if f.Username != "" {
@@ -67,10 +69,14 @@ func (s *Store) ListAudit(f AuditFilter) ([]AuditEntry, error) {
 	for rows.Next() {
 		var e AuditEntry
 		var fid, station string
-		if err := rows.Scan(&e.TS, &e.Username, &fid, &e.Method, &e.Path, &station, &e.StatusCode); err != nil {
+		var detail sql.NullString
+		if err := rows.Scan(&e.TS, &e.Username, &fid, &e.Method, &e.Path, &station, &e.StatusCode, &detail); err != nil {
 			return nil, err
 		}
 		e.FeatureID, e.Station = fid, station
+		if detail.Valid {
+			e.Detail = detail.String
+		}
 		out = append(out, e)
 	}
 	return out, rows.Err()

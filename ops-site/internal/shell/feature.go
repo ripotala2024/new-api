@@ -36,8 +36,13 @@ type Deps struct {
 	LocalDB  func(ns string) *sql.DB                  // 按功能命名空间取本地 SQLite
 	Notify   notify.DingTalk                          // 钉钉 webhook 共享组件
 	Logger   *slog.Logger
-	RPACDPURL        string                                  // RPA 余额抓取的 CDP 端点（HTTP 基址）
-	RPABookmarksPath string                                  // Chromium 书签文件路径，空则跳过收藏夹查找
+	// Audit 写细粒度审计日志（含 detail JSON）。featureID 为当前功能模块 ID，
+	// detail 为操作详情 JSON 字符串（如额度调整的金额、前后余额等），
+	// r 用于提取当前登录用户、请求路径、station 参数等上下文。
+	// 功能模块调用前必须判空（Audit 可能为 nil）。
+	Audit            func(featureID, detail string, r *http.Request)
+	RPACDPURL        string // RPA 余额抓取的 CDP 端点（HTTP 基址）
+	RPABookmarksPath string // Chromium 书签文件路径，空则跳过收藏夹查找
 }
 
 // Router 抽象包一层 *http.ServeMux，便于前缀挂载与测试。

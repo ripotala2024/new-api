@@ -54,6 +54,40 @@ func (f *fakeUpstream) ErrorLogList(_ context.Context, channelID int, startSec i
 	return f.errLogs, nil
 }
 
+// 补齐 Upstream 接口的其他方法（channel feature 用不到，空实现）
+func (f *fakeUpstream) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
+	return upstream.CurrencyConfig{}, nil
+}
+func (f *fakeUpstream) TokenList(context.Context, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) TokenGetByID(context.Context, int64) (upstream.TokenRow, error) {
+	return upstream.TokenRow{}, nil
+}
+func (f *fakeUpstream) TokenUpdateQuota(context.Context, upstream.TokenRow, int64) error {
+	return nil
+}
+func (f *fakeUpstream) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) UserSearch(context.Context, upstream.UserFilter, int, int) ([]upstream.UserRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) LogStat(context.Context, upstream.LogFilter) (upstream.LogStatData, error) {
+	return upstream.LogStatData{}, nil
+}
+func (f *fakeUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
+	return upstream.SqlExecStatus{}, nil
+}
+func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error     { return nil }
+func (f *fakeUpstream) SetSqlExecWhitelist(context.Context, string) error { return nil }
+
 // TestListAggregatesCountsViaSQL 验证成功数/错误数/错误率走 SQL 聚合模板
 // dashboard.rank_by_channel（出参 dim_id/dim_name/calls/quota/tokens/errors）：
 // channel 1 有 970 成功 + 30 错误（错误率 3.0%）、channel 2 有 200 成功 + 0 错误（0%）。

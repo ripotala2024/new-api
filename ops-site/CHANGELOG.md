@@ -2,6 +2,26 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
+## [Unreleased] — tokenaggr 管理员调整令牌额度
+
+### Added
+- **tokenaggr 新增管理员调整令牌额度功能**：详情滑窗内新增「额度调整」区，管理员可按金额（人民币/美元等）增加/扣减单个令牌额度。
+  - **交互单位是金额**：前端输入金额，后端二次换算成 quota（不信任前端算的 quota）。TOKENS 显示模式下金额语义不成立，此时直接按 quota 整数处理，单位标注从「元」改为「quota」。
+  - **二次确认 + 权限门**：点击增加/扣减按钮走 `OpsUI.confirm({danger:true})`，文案明示令牌名、增减方向、金额、前后余额。read 级账号前端自动禁用调整按钮（`data-ops-write` + `OpsPerm.applyReadonly`），后端 authz 门自动拦截。
+  - **校验规则**：delta ≤ 0 拒绝；无限额度令牌拒绝；扣减导致余额 < 0 拒绝并提示当前余额；金额绝对值上限跟随主站 `1000000000 * QuotaPerUnit`。
+  - **细粒度审计**：`ops_audit` 表新增 `detail` 列（nullable TEXT），成功后写入 JSON 详情：`{"token_id":123,"token_name":"...","username":"...","delta_amount":10,"currency":"¥","delta_quota":714285,"before_quota":1000000,"after_quota":1714285,"station":"cn"}`。`/admin/` 审计页新增「详情」列展示金额变更。
+  - **已知残余风险（不隐瞒）**：主站写通道复用现有 `PUT /api/token/all` 覆写端点（零主站改动），read-modify-write 路径存在竞态——调整期间令牌若有消费，消费扣减会被覆写抹掉。已采取收窄措施：读到写之间无额外网络往返；审计 detail 同时记录 `before_quota` / `after_quota` 供事后对账。该风险已写入代码注释。
+
+### Changed
+- **upstream 层补齐 6 个可写字段解析**（防覆写打零值）：`TokenRow` 新增 `Groups` / `SmartRouteEnabled` / `CrossGroupRetry` / `ChannelRouteEnabled` / `ChannelRouteID` / `DeptID`，`decodeTokenPage` 补解析。若不补，覆写时会把多分组令牌降级单分组、智能路由关闭、定向渠道路由丢失、令牌脱离部门。
+- **upstream 接口新增两个方法**：`TokenGetByID(ctx, id int64) (TokenRow, error)` 按 ID 精确读取单令牌（内部走 `TokenSearch` 翻页定位）；`TokenUpdateQuota(ctx, row TokenRow, newQuota int64) error` 按完整字段构造 PUT body，仅 `remain_quota` 换成 `newQuota`。
+- **shell.Deps 新增 `Audit` 审计入口**：`Audit func(featureID, detail string, r *http.Request)`，feature 侧可写带 detail JSON 的细粒度审计。`serve.go` 后置注入闭包（闭包内取当前登录用户 + 写 `authzStore.WriteAudit`）。nil 安全，feature 侧判空后调用。
+- **authz 包扩表幂等**：`Migrations()` 尾部追加 `ALTER TABLE ops_audit ADD COLUMN detail TEXT`（`localstore.DB` 已容忍 duplicate column，天然幂等）。`AuditEntry` 加 `Detail string`，`ListAudit` 扫描时用 `sql.NullString` 归一化旧行（旧行 detail 为 NULL）。
+
+### Technical Notes
+- 碰横切外壳的理由：审计粒度需求要求 feature 能自写带 detail 的审计，故需扩 `shell.Deps`（符合铁律「改外壳要有充分理由」的例外）。
+- 核心回归用例（防字段打零值）：`upstream/client_test.go` 的 `TokenUpdateQuota` 必须断言 PUT body 含全部 6 个字段原值 + 正确 `remain_quota`。
+
 ## [0.1.44] — 2026-09-09
 
 ### Changed

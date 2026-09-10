@@ -73,7 +73,7 @@
 .ops-tag-red    { background: #fee2e2; color: #dc2626; }
 /* 额度双行单元格 */
 .ops-quota-cell { display: flex; flex-direction: column; gap: 2px; font-variant-numeric: tabular-nums; }
-.ops-quota-cny { font-size: 11px; color: #b45309; font-weight: 600; }
+.ops-quota-cny { font-size: 13px; color: var(--fg); font-weight: 500; }
 /* 等宽 key 列 */
 .ops-key-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--fg); }
 /* 表格行可点击 */
@@ -156,12 +156,12 @@ function fmtQuota(q) {
 }
 // 计费展示配置（来自主站 /api/status，按 station 拉取）。
 // quota_per_unit：多少 quota = 1 美元；usd_exchange_rate：1 美元兑人民币。
-let curCurrency = { quota_per_unit: 0, usd_exchange_rate: 0 };
+let curCfg = { quota_per_unit: 0, usd_exchange_rate: 0, quota_display_type: "USD" };
 // fmtQuotaCNY：把额度 quota 换算成人民币展示。配置缺失/为 0 时返回 ''（调用方回退原始 quota）。
 function fmtQuotaCNY(q) {
   q = Number(q) || 0;
-  const per = Number(curCurrency.quota_per_unit) || 0;
-  const rate = Number(curCurrency.usd_exchange_rate) || 0;
+  const per = Number(curCfg.quota_per_unit) || 0;
+  const rate = Number(curCfg.usd_exchange_rate) || 0;
   if (per <= 0 || rate <= 0) return '';
   const cny = (q / per) * rate;
   return '¥' + cny.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -175,7 +175,7 @@ function quotaCell(q) {
   const raw = fmtQuota(q);
   const cny = fmtQuotaCNY(q);
   return cny
-    ? `<div class="ops-quota-cell"><span>${esc(raw)}</span><span class="ops-quota-cny">${esc(cny)}</span></div>`
+    ? `<div class="ops-quota-cell"><span class="ops-quota-cny">${esc(cny)}</span></div>`
     : `<div class="ops-quota-cell"><span>${esc(raw)}</span></div>`;
 }
 // remainCell：剩余额度，无限额度显示「无限」，否则走额度换算。
@@ -231,8 +231,8 @@ function buildParams() {
   return p;
 }
 
-async function fetchJSON(url) {
-  const r = await fetch(url);
+async function fetchJSON(url, options = {}) {
+  const r = await fetch(url, options);
   const j = await r.json().catch(() => ({}));
   if (!r.ok || j.error) throw new Error(j.error || '请求失败');
   return j;
@@ -241,15 +241,17 @@ async function fetchJSON(url) {
 // loadCurrency：按当前 station 拉主站计费配置，供额度→人民币换算。
 // 失败静默（人民币行不显示），不阻塞主查询。
 async function loadCurrency(station) {
-  if (!station) { curCurrency = { quota_per_unit: 0, usd_exchange_rate: 0 }; return; }
+  if (!station) { curCfg = { quota_per_unit: 0, usd_exchange_rate: 0, quota_display_type: "USD" }; return; }
   try {
     const j = await fetchJSON('/f/tokenaggr/api/currency?station=' + encodeURIComponent(station));
-    curCurrency = {
+    curCfg = {
       quota_per_unit: Number(j.quota_per_unit) || 0,
       usd_exchange_rate: Number(j.usd_exchange_rate) || 0,
+      quota_display_type: j.quota_display_type || "USD",
+      quota_display_type: j.quota_display_type || "USD",
     };
   } catch (e) {
-    curCurrency = { quota_per_unit: 0, usd_exchange_rate: 0 };
+    curCfg = { quota_per_unit: 0, usd_exchange_rate: 0, quota_display_type: "USD" };
   }
 }
 
@@ -312,7 +314,7 @@ function row(k, v) {
 }
 function quotaDetail(q) {
   const cny = fmtQuotaCNY(q);
-  return `<span class="hl-quota">${esc(fmtQuota(q))}</span>` + (cny ? `<span class="hl-cny">${esc(cny)}</span>` : '');
+  return cny ? `<span class="hl-cny">${esc(cny)}</span>` : `<span class="hl-quota">${esc(fmtQuota(q))}</span>`;
 }
 function openDetail(id) {
   const t = rowsById[id];
@@ -336,15 +338,119 @@ function openDetail(id) {
     row('备注', esc(dash(t.remark))),
     row('部门', esc(dash(t.dept_name))),
   ].join('');
-  $('#detailBody').innerHTML = `<div class="ops-card ops-detail-card"><div class="ops-detail-card-title">令牌信息</div>${rows}</div>`;
+  $('#detailBody').innerHTML = `<div class="ops-card ops-detail-card"><div class="ops-detail-card-title">令牌信息</div>${rows}</div>
+    <div class="ops-card ops-detail-card" id="quotaAdjustCard">
+      <div class="ops-detail-card-title">额度调整</div>
+      <div style="padding:12px 16px">
+        <label style="display:block;margin-bottom:8px">调整金额
+          <input type="number" id="adjustAmount" step="0.01" min="0.01" placeholder="输入金额" class="ops-input" style="width:160px;margin-left:8px">
+          <span id="adjustUnit" style="margin-left:4px;color:var(--fg-faint)"></span>
+        </label>
+        <div style="margin-bottom:12px;font-size:12px;color:var(--fg-faint)">
+          调整后预计余额：<span id="adjustPreview">-</span>
+        </div>
+        <button class="ops-btn ops-btn-primary" id="btnIncrease" data-ops-write style="margin-right:8px">增加</button>
+        <button class="ops-btn" id="btnDecrease" data-ops-write>扣减</button>
+      </div>
+    </div>`;
   const overlay = $('#detailDrawer');
   overlay.style.display = 'flex';
   requestAnimationFrame(() => overlay.classList.add('show'));
+
+  // 初始化调整区（金额单位 + 预览 + 按钮事件）
+  initQuotaAdjust(t);
+  if (window.OpsPerm) OpsPerm.applyReadonly('#detailBody', 'tokenaggr');
 }
 function closeDetail() {
   const overlay = $('#detailDrawer');
   overlay.classList.remove('show');
   setTimeout(() => { overlay.style.display = 'none'; }, 250);
+}
+
+// initQuotaAdjust 初始化额度调整区：单位标注 + 预览 + 按钮绑定。
+function initQuotaAdjust(token) {
+  const amountInput = $('#adjustAmount');
+  const unitSpan = $('#adjustUnit');
+  const previewSpan = $('#adjustPreview');
+  const btnIncrease = $('#btnIncrease');
+  const btnDecrease = $('#btnDecrease');
+
+  // 无限额度令牌隐藏调整区
+  if (token.unlimited_quota) {
+    $('#quotaAdjustCard').style.display = 'none';
+    return;
+  }
+
+  // 单位标注（TOKENS 模式下改为 "quota"）
+  const isTokens = curCfg.quota_display_type === 'TOKENS';
+  unitSpan.textContent = isTokens ? 'quota' : '元';
+
+  // 实时预览
+  const updatePreview = () => {
+    const val = parseFloat(amountInput.value);
+    if (!val || val <= 0) {
+      previewSpan.textContent = '-';
+      return;
+    }
+    const deltaQuota = isTokens ? Math.floor(val) : curCfg.quota_per_unit > 0
+      ? Math.round((val / (curCfg.usd_exchange_rate || 1)) * curCfg.quota_per_unit)
+      : 0;
+    const afterInc = token.remain_quota + deltaQuota;
+    const afterDec = token.remain_quota - deltaQuota;
+    const fmtInc = isTokens ? afterInc : fmtQuotaCNY(afterInc);
+    const fmtDec = isTokens ? afterDec : fmtQuotaCNY(afterDec);
+    previewSpan.innerHTML = `增加后 <strong>${esc(fmtInc)}</strong> / 扣减后 <strong>${esc(fmtDec)}</strong>`;
+  };
+  amountInput.addEventListener('input', updatePreview);
+
+  // 增加按钮
+  btnIncrease.onclick = () => adjustQuota(token, 'increase');
+  // 扣减按钮
+  btnDecrease.onclick = () => adjustQuota(token, 'decrease');
+}
+
+// adjustQuota 执行额度调整：二次确认 + 请求 + 刷新。
+async function adjustQuota(token, direction) {
+  const amountInput = $('#adjustAmount');
+  const amount = parseFloat(amountInput.value);
+  if (!amount || amount <= 0) {
+    OpsUI.toast('请输入有效金额', {type:'err'});
+    return;
+  }
+
+  const isTokens = curCfg.quota_display_type === 'TOKENS';
+  const deltaQuota = isTokens ? Math.floor(amount) : curCfg.quota_per_unit > 0
+    ? Math.round((amount / (curCfg.usd_exchange_rate || 1)) * curCfg.quota_per_unit)
+    : 0;
+  const afterQuota = direction === 'increase'
+    ? token.remain_quota + deltaQuota
+    : token.remain_quota - deltaQuota;
+
+  const verb = direction === 'increase' ? '增加' : '扣减';
+  const unit = isTokens ? 'quota' : '元';
+  const beforeDisp = isTokens ? token.remain_quota : fmtQuotaCNY(token.remain_quota);
+  const afterDisp = isTokens ? afterQuota : fmtQuotaCNY(afterQuota);
+
+  const confirmed = await OpsUI.confirm({
+    title: `确认${verb}额度`,
+    message: `令牌：${token.name}\n${verb}：${amount} ${unit}\n调整前：${beforeDisp}\n调整后：${afterDisp}`,
+    danger: true
+  });
+  if (!confirmed) return;
+
+  const station = $('#station') ? $('#station').value : '';
+  try {
+    await fetchJSON(`/f/tokenaggr/api/quota-delta?station=${encodeURIComponent(station)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({token_id: token.id, delta_amount: amount, direction})
+    });
+    OpsUI.toast(`${verb}成功`, {type:'ok'});
+    closeDetail();
+    load(); // 刷新列表
+  } catch (e) {
+    OpsUI.toast(`${verb}失败：` + e.message, {type:'err'});
+  }
 }
 
 function updatePager() {

@@ -48,6 +48,38 @@ func (f *fakeUpstream) ErrorLogList(_ context.Context, _ int, _ int64, _ int) ([
 	}
 	return f.logs, nil
 }
+func (f *fakeUpstream) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
+	return upstream.CurrencyConfig{}, nil
+}
+func (f *fakeUpstream) TokenList(context.Context, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) TokenGetByID(context.Context, int64) (upstream.TokenRow, error) {
+	return upstream.TokenRow{}, nil
+}
+func (f *fakeUpstream) TokenUpdateQuota(context.Context, upstream.TokenRow, int64) error {
+	return nil
+}
+func (f *fakeUpstream) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) UserSearch(context.Context, upstream.UserFilter, int, int) ([]upstream.UserRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) LogStat(context.Context, upstream.LogFilter) (upstream.LogStatData, error) {
+	return upstream.LogStatData{}, nil
+}
+func (f *fakeUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
+	return upstream.SqlExecStatus{}, nil
+}
+func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error     { return nil }
+func (f *fakeUpstream) SetSqlExecWhitelist(context.Context, string) error { return nil }
 
 type spyNotify struct {
 	mu    sync.Mutex
@@ -211,38 +243,6 @@ func TestRunOnceCodeRegexWindowDisables(t *testing.T) {
 	}
 }
 
-func (f *fakeUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
-	return upstream.SqlExecStatus{}, nil
-}
-func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error     { return nil }
-func (f *fakeUpstream) SetSqlExecWhitelist(context.Context, string) error { return nil }
-func (f *fakeUpstream) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
-	return nil, 0, nil
-}
-func (f *fakeUpstream) LogStat(context.Context, upstream.LogFilter) (upstream.LogStatData, error) {
-	return upstream.LogStatData{}, nil
-}
-func (f *fakeUpstream) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
-	return upstream.CurrencyConfig{}, nil
-}
-
-func (f *fakeUpstream) TokenList(context.Context, int, int) ([]upstream.TokenRow, int64, error) {
-	return nil, 0, nil
-}
-
-func (f *fakeUpstream) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
-	return nil, 0, nil
-}
-
-// UserList/UserSearch 是 Upstream 接口新增方法（userbalance 用），本 fake 不涉及，返回空。
-func (f *fakeUpstream) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {
-	return nil, 0, nil
-}
-
-func (f *fakeUpstream) UserSearch(context.Context, upstream.UserFilter, int, int) ([]upstream.UserRow, int64, error) {
-	return nil, 0, nil
-}
-
 // fakeUp 是 failure_rate / recover 集成测试用的最小上游 fake：
 // 只实现 LogStat/ChannelList/DisableChannel/EnableChannel 的真实行为，其余方法返回零值。
 type fakeUp struct {
@@ -253,10 +253,10 @@ type fakeUp struct {
 	statByCh map[int]upstream.LogStatData // 按渠道返回不同 stat（恢复测试用）
 }
 
-func (f *fakeUp) LogStat(_ context.Context, ff upstream.LogFilter) (upstream.LogStatData, error) {
-	if f.statByCh != nil {
-		if s, ok := f.statByCh[ff.ChannelID]; ok {
-			return s, nil
+func (f *fakeUp) LogStat(_ context.Context, flt upstream.LogFilter) (upstream.LogStatData, error) {
+	if f.statByCh != nil && flt.ChannelID > 0 {
+		if st, ok := f.statByCh[flt.ChannelID]; ok {
+			return st, nil
 		}
 	}
 	return f.stat, nil
@@ -280,6 +280,22 @@ func (f *fakeUp) LogList(context.Context, upstream.LogFilter, int, int) ([]upstr
 func (f *fakeUp) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
 	return upstream.CurrencyConfig{}, nil
 }
+func (f *fakeUp) TokenList(context.Context, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUp) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUp) TokenGetByID(context.Context, int64) (upstream.TokenRow, error) {
+	return upstream.TokenRow{}, nil
+}
+func (f *fakeUp) TokenUpdateQuota(context.Context, upstream.TokenRow, int64) error { return nil }
+func (f *fakeUp) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUp) UserSearch(context.Context, upstream.UserFilter, int, int) ([]upstream.UserRow, int64, error) {
+	return nil, 0, nil
+}
 func (f *fakeUp) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
 	return upstream.SqlExecStatus{}, nil
 }
@@ -293,21 +309,6 @@ func (f *fakeUp) SQLQuery(context.Context, string, int) (upstream.SQLResult, err
 }
 func (f *fakeUp) LogBatchInsert(context.Context, []upstream.LogRow) (int, int, error) {
 	return 0, 0, nil
-}
-func (f *fakeUp) TokenList(context.Context, int, int) ([]upstream.TokenRow, int64, error) {
-	return nil, 0, nil
-}
-func (f *fakeUp) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
-	return nil, 0, nil
-}
-
-// UserList/UserSearch 是 Upstream 接口新增方法（userbalance 用），本 fake 不涉及，返回空。
-func (f *fakeUp) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {
-	return nil, 0, nil
-}
-
-func (f *fakeUp) UserSearch(context.Context, upstream.UserFilter, int, int) ([]upstream.UserRow, int64, error) {
-	return nil, 0, nil
 }
 
 // testRegistry 构造单站点注册表，供 failure_rate/recover 集成测试用。

@@ -54,7 +54,7 @@
   </div>
   <table class="ops-table" id="audit-table">
     <thead><tr>
-      <th>时间</th><th>用户</th><th>功能</th><th>方法</th><th>路径</th><th>站点</th><th>状态码</th>
+      <th>时间</th><th>用户</th><th>功能</th><th>方法</th><th>路径</th><th>站点</th><th>状态码</th><th>详情</th>
     </tr></thead>
     <tbody id="audit-tbody"></tbody>
   </table>
@@ -390,8 +390,24 @@ async function loadAudit() {
 
 function renderAudit(entries) {
   const tb = $('audit-tbody');
-  if (!entries.length) { tb.innerHTML = '<tr><td colspan="7" class="ops-table-empty">暂无记录</td></tr>'; return; }
-  tb.innerHTML = entries.map(e => `
+  if (!entries.length) { tb.innerHTML = '<tr><td colspan="8" class="ops-table-empty">暂无记录</td></tr>'; return; }
+  tb.innerHTML = entries.map(e => {
+    let detailCell = '-';
+    if (e.Detail) {
+      try {
+        const d = JSON.parse(e.Detail);
+        // 额度调整：简洁展示
+        if (d.token_name && d.delta_amount !== undefined) {
+          const sign = d.delta_quota >= 0 ? '+' : '';
+          detailCell = `<span style="font-size:11px">${esc(d.token_name)} ${sign}${d.delta_amount} ${esc(d.currency || '')}</span>`;
+        } else {
+          detailCell = `<span style="font-size:11px" title="${esc(e.Detail)}">${esc(e.Detail.slice(0,40))}…</span>`;
+        }
+      } catch(_) {
+        detailCell = `<span style="font-size:11px">${esc(e.Detail.slice(0,40))}</span>`;
+      }
+    }
+    return `
     <tr>
       <td>${esc(fmtTime(e.TS))}</td>
       <td>${esc(e.Username)}</td>
@@ -400,7 +416,9 @@ function renderAudit(entries) {
       <td class="ops-mono">${esc(e.Path)}</td>
       <td>${esc(e.Station)}</td>
       <td>${esc(e.StatusCode)}</td>
-    </tr>`).join('');
+      <td>${detailCell}</td>
+    </tr>`;
+  }).join('');
 }
 
 $('btn-audit-search').addEventListener('click', loadAudit);

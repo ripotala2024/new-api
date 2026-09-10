@@ -34,6 +34,17 @@ func (f *fakeUp) TokenSearch(_ context.Context, flt upstream.TokenFilter, page, 
 	f.searchCalled, f.gotFilter, f.gotPage, f.gotPageSize = true, flt, page, pageSize
 	return f.rows, f.total, f.err
 }
+func (f *fakeUp) TokenGetByID(_ context.Context, id int64) (upstream.TokenRow, error) {
+	for _, row := range f.rows {
+		if row.ID == id {
+			return row, nil
+		}
+	}
+	return upstream.TokenRow{}, &upstream.UpstreamError{Code: "not_found", Msg: "token not found"}
+}
+func (f *fakeUp) TokenUpdateQuota(_ context.Context, row upstream.TokenRow, newQuota int64) error {
+	return f.err
+}
 
 // UserList/UserSearch 是 Upstream 接口新增方法（userbalance 用），本 fake 不涉及，返回空。
 func (f *fakeUp) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {
@@ -78,7 +89,7 @@ func (f *fakeUp) LogBatchInsert(context.Context, []upstream.LogRow) (int, int, e
 
 func TestQueryNoFilterUsesList(t *testing.T) {
 	fu := &fakeUp{rows: []upstream.TokenRow{{ID: 1, Status: 1, Name: "t1"}}, total: 5}
-	h := New(func(string) upstream.Upstream { return fu })
+	h := New(func(string) upstream.Upstream { return fu }, nil)
 	req := httptest.NewRequest(http.MethodGet, "/f/tokenaggr/api/query?station=cn", nil)
 	rec := httptest.NewRecorder()
 	h.Query(rec, req)
@@ -95,7 +106,7 @@ func TestQueryNoFilterUsesList(t *testing.T) {
 
 func TestQueryWithFilterUsesSearch(t *testing.T) {
 	fu := &fakeUp{}
-	h := New(func(string) upstream.Upstream { return fu })
+	h := New(func(string) upstream.Upstream { return fu }, nil)
 	req := httptest.NewRequest(http.MethodGet,
 		"/f/tokenaggr/api/query?station=cn&keyword=k&username=u&group=g&status=2&p=3&page_size=50", nil)
 	rec := httptest.NewRecorder()
@@ -114,7 +125,7 @@ func TestQueryWithFilterUsesSearch(t *testing.T) {
 
 func TestQueryPagingBounds(t *testing.T) {
 	fu := &fakeUp{}
-	h := New(func(string) upstream.Upstream { return fu })
+	h := New(func(string) upstream.Upstream { return fu }, nil)
 	req := httptest.NewRequest(http.MethodGet, "/f/tokenaggr/api/query?station=cn&p=0&page_size=999", nil)
 	rec := httptest.NewRecorder()
 	h.Query(rec, req)
@@ -125,7 +136,7 @@ func TestQueryPagingBounds(t *testing.T) {
 
 func TestCurrencyProxies(t *testing.T) {
 	fu := &fakeUp{currency: upstream.CurrencyConfig{QuotaPerUnit: 500000, USDExchangeRate: 6.9}}
-	h := New(func(string) upstream.Upstream { return fu })
+	h := New(func(string) upstream.Upstream { return fu }, nil)
 	req := httptest.NewRequest(http.MethodGet, "/f/tokenaggr/api/currency?station=cn", nil)
 	rec := httptest.NewRecorder()
 	h.Currency(rec, req)
@@ -136,7 +147,7 @@ func TestCurrencyProxies(t *testing.T) {
 }
 
 func TestInvalidStationReturns502NotPanic(t *testing.T) {
-	h := New(func(string) upstream.Upstream { return nil })
+	h := New(func(string) upstream.Upstream { return nil }, nil)
 	for _, p := range []string{"/f/tokenaggr/api/query?station=bad", "/f/tokenaggr/api/currency?station=bad"} {
 		req := httptest.NewRequest(http.MethodGet, p, nil)
 		rec := httptest.NewRecorder()
