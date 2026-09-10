@@ -168,6 +168,19 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 	return deps, store, nil
 }
 
+// getUserFromRequest 从 cookie 解析当前登录用户名，失败返回空串。
+func getUserFromRequest(r *http.Request, authMgr *auth.Manager) string {
+	ck, err := r.Cookie(auth.CookieName)
+	if err != nil {
+		return ""
+	}
+	u, ok := authMgr.Verify(ck.Value)
+	if !ok {
+		return ""
+	}
+	return u
+}
+
 // runServe 启动 HTTP 服务与后台任务，阻塞至收到终止信号。
 func runServe(cfg *config.Config) error {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -194,6 +207,22 @@ func runServe(cfg *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("init authz store: %w", err)
 	}
+
+	// 后置注入 deps.Audit：闭包内取当前登录用户并写细粒度审计。
+	deps.Audit = func(featureID, detail string, r *http.Request) {
+		user := getUserFromRequest(r, authMgr)
+		_ = authzStore.WriteAudit(authz.AuditEntry{
+			TS:         time.Now().Unix(),
+			Username:   user,
+			FeatureID:  featureID,
+			Method:     r.Method,
+			Path:       r.URL.Path,
+			Station:    r.URL.Query().Get("station"),
+			StatusCode: http.StatusOK, // feature 侧成功后才调 Audit，故固定 200
+			Detail:     detail,
+		})
+	}
+
 	srv := server.New(server.Options{
 		Logger:        logger,
 		Auth:          authMgr,

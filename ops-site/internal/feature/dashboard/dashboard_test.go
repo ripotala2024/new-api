@@ -42,6 +42,42 @@ func (f *fakeUpstream) ChannelList(context.Context) ([]upstream.ChannelRow, erro
 	}
 	return f.channels, nil
 }
+func (f *fakeUpstream) DeleteLogs(context.Context, int64) (int64, error) { return 0, nil }
+func (f *fakeUpstream) ErrorLogList(context.Context, int, int64, int) ([]upstream.LogRow, error) {
+	return nil, nil
+}
+func (f *fakeUpstream) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) LogStat(context.Context, upstream.LogFilter) (upstream.LogStatData, error) {
+	return upstream.LogStatData{}, nil
+}
+func (f *fakeUpstream) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
+	return upstream.CurrencyConfig{}, nil
+}
+func (f *fakeUpstream) TokenList(context.Context, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) TokenGetByID(context.Context, int64) (upstream.TokenRow, error) {
+	return upstream.TokenRow{}, nil
+}
+func (f *fakeUpstream) TokenUpdateQuota(context.Context, upstream.TokenRow, int64) error {
+	return nil
+}
+func (f *fakeUpstream) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) UserSearch(context.Context, upstream.UserFilter, int, int) ([]upstream.UserRow, int64, error) {
+	return nil, 0, nil
+}
+func (f *fakeUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
+	return upstream.SqlExecStatus{}, nil
+}
+func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error     { return nil }
+func (f *fakeUpstream) SetSqlExecWhitelist(context.Context, string) error { return nil }
 
 func newTestDB(t *testing.T) *sql.DB {
 	t.Helper()
@@ -195,42 +231,4 @@ func TestAggJob_UpstreamErrorSwallowed(t *testing.T) {
 	if _, err := store.LatestSnapshot(context.Background()); err != sql.ErrNoRows {
 		t.Fatal("nothing should be persisted on upstream failure")
 	}
-}
-
-func (f *fakeUpstream) DeleteLogs(context.Context, int64) (int64, error) { return 0, nil }
-
-func (f *fakeUpstream) ErrorLogList(context.Context, int, int64, int) ([]upstream.LogRow, error) {
-	return nil, nil
-}
-
-func (f *fakeUpstream) GetSqlExecStatus(context.Context) (upstream.SqlExecStatus, error) {
-	return upstream.SqlExecStatus{}, nil
-}
-func (f *fakeUpstream) SetSqlExecEnabled(context.Context, bool) error     { return nil }
-func (f *fakeUpstream) SetSqlExecWhitelist(context.Context, string) error { return nil }
-func (f *fakeUpstream) LogList(context.Context, upstream.LogFilter, int, int) ([]upstream.LogRow, int64, error) {
-	return nil, 0, nil
-}
-func (f *fakeUpstream) LogStat(context.Context, upstream.LogFilter) (upstream.LogStatData, error) {
-	return upstream.LogStatData{}, nil
-}
-func (f *fakeUpstream) CurrencyConfig(context.Context) (upstream.CurrencyConfig, error) {
-	return upstream.CurrencyConfig{}, nil
-}
-
-func (f *fakeUpstream) TokenList(context.Context, int, int) ([]upstream.TokenRow, int64, error) {
-	return nil, 0, nil
-}
-
-func (f *fakeUpstream) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
-	return nil, 0, nil
-}
-
-// UserList/UserSearch 是 Upstream 接口新增方法（userbalance 用），本 fake 不涉及，返回空。
-func (f *fakeUpstream) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {
-	return nil, 0, nil
-}
-
-func (f *fakeUpstream) UserSearch(context.Context, upstream.UserFilter, int, int) ([]upstream.UserRow, int64, error) {
-	return nil, 0, nil
 }

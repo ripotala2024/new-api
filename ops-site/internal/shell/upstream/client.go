@@ -613,28 +613,35 @@ func decodeUserPage(station string, data json.RawMessage) ([]UserRow, int64, err
 
 // decodeTokenPage 解析主站令牌 PageInfo（{items,total}），归一化为 TokenRow。
 // allow_ips 主站为 *string，nil 归空。
+// 补齐 groups / smart_route_enabled 等字段以支持覆写回填（不补会打成零值，破坏多分组路由）。
 func decodeTokenPage(station string, data json.RawMessage) ([]TokenRow, int64, error) {
 	var pg struct {
 		Total int64 `json:"total"`
 		Items []struct {
-			ID                 int64   `json:"id"`
-			Name               string  `json:"name"`
-			Key                string  `json:"key"`
-			Status             int     `json:"status"`
-			Username           string  `json:"username"`
-			Group              string  `json:"group"`
-			RemainQuota        int64   `json:"remain_quota"`
-			UsedQuota          int64   `json:"used_quota"`
-			UnlimitedQuota     bool    `json:"unlimited_quota"`
-			ExpiredTime        int64   `json:"expired_time"`
-			CreatedTime        int64   `json:"created_time"`
-			AccessedTime       int64   `json:"accessed_time"`
-			RPMLimit           int64   `json:"rpm_limit"`
-			ModelLimitsEnabled bool    `json:"model_limits_enabled"`
-			ModelLimits        string  `json:"model_limits"`
-			AllowIps           *string `json:"allow_ips"`
-			Remark             string  `json:"remark"`
-			DeptName           string  `json:"dept_name"`
+			ID                  int64   `json:"id"`
+			Name                string  `json:"name"`
+			Key                 string  `json:"key"`
+			Status              int     `json:"status"`
+			Username            string  `json:"username"`
+			Group               string  `json:"group"`
+			RemainQuota         int64   `json:"remain_quota"`
+			UsedQuota           int64   `json:"used_quota"`
+			UnlimitedQuota      bool    `json:"unlimited_quota"`
+			ExpiredTime         int64   `json:"expired_time"`
+			CreatedTime         int64   `json:"created_time"`
+			AccessedTime        int64   `json:"accessed_time"`
+			RPMLimit            int64   `json:"rpm_limit"`
+			ModelLimitsEnabled  bool    `json:"model_limits_enabled"`
+			ModelLimits         string  `json:"model_limits"`
+			AllowIps            *string `json:"allow_ips"`
+			Remark              string  `json:"remark"`
+			DeptName            string  `json:"dept_name"`
+			Groups              string  `json:"groups"`
+			SmartRouteEnabled   bool    `json:"smart_route_enabled"`
+			CrossGroupRetry     bool    `json:"cross_group_retry"`
+			ChannelRouteEnabled bool    `json:"channel_route_enabled"`
+			ChannelRouteID      int64   `json:"channel_route_id"`
+			DeptID              int64   `json:"dept_id"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(data, &pg); err != nil {
@@ -649,6 +656,8 @@ func decodeTokenPage(station string, data json.RawMessage) ([]TokenRow, int64, e
 			ExpiredTime: it.ExpiredTime, CreatedTime: it.CreatedTime, AccessedTime: it.AccessedTime,
 			RPMLimit: it.RPMLimit, ModelLimitsEnabled: it.ModelLimitsEnabled, ModelLimits: it.ModelLimits,
 			Remark: it.Remark, DeptName: it.DeptName,
+			Groups: it.Groups, SmartRouteEnabled: it.SmartRouteEnabled, CrossGroupRetry: it.CrossGroupRetry,
+			ChannelRouteEnabled: it.ChannelRouteEnabled, ChannelRouteID: it.ChannelRouteID, DeptID: it.DeptID,
 		}
 		if it.AllowIps != nil {
 			row.AllowIps = *it.AllowIps
@@ -656,6 +665,61 @@ func decodeTokenPage(station string, data json.RawMessage) ([]TokenRow, int64, e
 		out = append(out, row)
 	}
 	return out, pg.Total, nil
+}
+
+// TokenGetByID 按 ID 精确读取单个令牌。内部走 TokenSearch 翻页定位并精确匹配 ID。
+// 未命中返回 UpstreamError{Code:"not_found"}。
+func (c *Client) TokenGetByID(ctx context.Context, id int64) (TokenRow, error) {
+	// 用一个足够大的 pageSize 减少翻页次数；主站 search 上限通常 1000+。
+	const pageSize = 500
+	page := 1
+	for {
+		rows, total, err := c.TokenSearch(ctx, TokenFilter{}, page, pageSize)
+		if err != nil {
+			return TokenRow{}, err
+		}
+		for _, row := range rows {
+			if row.ID == id {
+				return row, nil
+			}
+		}
+		// 已读完所有页，未找到
+		if int64(page*pageSize) >= total {
+			return TokenRow{}, &UpstreamError{
+				Station: c.station,
+				Code:    "not_found",
+				Msg:     "token not found",
+			}
+		}
+		page++
+	}
+}
+
+// TokenUpdateQuota 更新令牌额度。按 row 完整字段构造 PUT body，仅 remain_quota 换成 newQuota。
+// 注意：这是 read-modify-write 路径，调整期间令牌若有消费会被覆写抹掉（已知残余风险）。
+func (c *Client) TokenUpdateQuota(ctx context.Context, row TokenRow, newQuota int64) error {
+	body := map[string]any{
+		"id":                    row.ID,
+		"name":                  row.Name,
+		"status":                row.Status,
+		"expired_time":          row.ExpiredTime,
+		"remain_quota":          newQuota, // 唯一变更字段
+		"unlimited_quota":       row.UnlimitedQuota,
+		"model_limits_enabled":  row.ModelLimitsEnabled,
+		"model_limits":          row.ModelLimits,
+		"allow_ips":             row.AllowIps,
+		"group":                 row.Group,
+		"cross_group_retry":     row.CrossGroupRetry,
+		"groups":                row.Groups,
+		"dept_id":               row.DeptID,
+		"remark":                row.Remark,
+		"rpm_limit":             row.RPMLimit,
+		"channel_route_enabled": row.ChannelRouteEnabled,
+		"channel_route_id":      row.ChannelRouteID,
+		"smart_route_enabled":   row.SmartRouteEnabled,
+	}
+	_, err := c.do(ctx, http.MethodPut, "/api/token/all", body)
+	return err
 }
 
 // setNonEmpty 仅在 val 非空时写入查询参数。

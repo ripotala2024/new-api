@@ -50,6 +50,13 @@ type Upstream interface {
 	// TokenSearch 走 GET /api/token/all/search 多维搜索令牌（key 已脱敏）。
 	// 复用分页语义（page 从 1 起），返回该页行 + total。
 	TokenSearch(ctx context.Context, f TokenFilter, page, pageSize int) ([]TokenRow, int64, error)
+	// TokenGetByID 按 ID 精确读取单个令牌（管理员全站视图，key 已脱敏）。
+	// 内部走 TokenSearch 翻页定位并精确匹配 ID；未命中返回 UpstreamError{Code:"not_found"}。
+	TokenGetByID(ctx context.Context, id int64) (TokenRow, error)
+	// TokenUpdateQuota 更新令牌额度（管理员操作，走 PUT /api/token/all 覆写）。
+	// 按 row 完整字段构造 PUT body，仅 remain_quota 换成 newQuota。
+	// 注意：这是 read-modify-write 路径，调整期间令牌若有消费会被覆写抹掉（已知残余风险）。
+	TokenUpdateQuota(ctx context.Context, row TokenRow, newQuota int64) error
 	// UserList 走 GET /api/user/ 拉分页用户（管理员全站视图，password/access_token 主站已 Omit）。
 	// page 从 1 起。返回该页行 + total 总数。全程官方 REST。
 	UserList(ctx context.Context, page, pageSize int) ([]UserRow, int64, error)
@@ -268,24 +275,30 @@ type LogFilter struct {
 
 // TokenRow 是令牌的一行（对应主站 GET /api/token/all 返回的 Token 对象子集，key 已脱敏）。
 type TokenRow struct {
-	ID                 int64
-	Name               string
-	Key                string // 主站已脱敏（前4+**********+后4）
-	Status             int    // 1启用 2禁用 3过期 4耗尽
-	Username           string
-	Group              string
-	RemainQuota        int64
-	UsedQuota          int64
-	UnlimitedQuota     bool
-	ExpiredTime        int64 // -1 永不过期
-	CreatedTime        int64
-	AccessedTime       int64
-	RPMLimit           int64
-	ModelLimitsEnabled bool
-	ModelLimits        string
-	AllowIps           string // 主站 *string，nil 归一化为空
-	Remark             string
-	DeptName           string
+	ID                  int64
+	Name                string
+	Key                 string // 主站已脱敏（前4+**********+后4）
+	Status              int    // 1启用 2禁用 3过期 4耗尽
+	Username            string
+	Group               string
+	RemainQuota         int64
+	UsedQuota           int64
+	UnlimitedQuota      bool
+	ExpiredTime         int64 // -1 永不过期
+	CreatedTime         int64
+	AccessedTime        int64
+	RPMLimit            int64
+	ModelLimitsEnabled  bool
+	ModelLimits         string
+	AllowIps            string // 主站 *string，nil 归一化为空
+	Remark              string
+	DeptName            string
+	Groups              string // 有序可用分组 JSON 数组（主站 groups 字段）
+	SmartRouteEnabled   bool   // 智能路由开关
+	CrossGroupRetry     bool   // 跨分组重试（auto 分组）
+	ChannelRouteEnabled bool   // 渠道路由开关
+	ChannelRouteID      int64  // 渠道路由 ID
+	DeptID              int64  // 部门 ID
 }
 
 // TokenFilter 承载官方 GET /api/token/all/search 的过滤条件。

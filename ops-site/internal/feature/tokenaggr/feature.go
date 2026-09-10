@@ -20,9 +20,10 @@ func (f *Feature) Title() string { return "令牌归集" }
 
 // Mount 挂载 API + 内嵌 UI。pattern 相对于外壳注入的 /f/tokenaggr 前缀。
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
-	f.h = New(deps.Upstream)
+	f.h = New(deps.Upstream, deps.Audit)
 	r.Handle(http.MethodGet, "/api/query", f.h.Query)
 	r.Handle(http.MethodGet, "/api/currency", f.h.Currency)
+	r.Handle(http.MethodPost, "/api/quota-delta", f.h.QuotaDelta)
 	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)

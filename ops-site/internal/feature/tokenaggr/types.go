@@ -49,3 +49,20 @@ type QueryResult struct {
 	Page     int         `json:"page"`
 	PageSize int         `json:"page_size"`
 }
+
+// QuotaDeltaReq 是 POST /api/quota-delta 的请求体。
+type QuotaDeltaReq struct {
+	TokenID     int64   `json:"token_id"`
+	DeltaAmount float64 `json:"delta_amount"` // 金额（人民币/美元/自定义货币，视主站配置）
+	Direction   string  `json:"direction"`    // "increase" 或 "decrease"
+}
+
+// QuotaDeltaResp 是 POST /api/quota-delta 的响应体。
+type QuotaDeltaResp struct {
+	TokenID     int64  `json:"token_id"`
+	TokenName   string `json:"token_name"`
+	BeforeQuota int64  `json:"before_quota"` // 调整前 quota
+	AfterQuota  int64  `json:"after_quota"`  // 调整后 quota
+	DeltaQuota  int64  `json:"delta_quota"`  // 实际变化的 quota（带符号）
+	Currency    string `json:"currency"`     // 货币符号（¥/$等，供前端展示）
+}
