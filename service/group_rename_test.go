@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/model"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // requirePG 跳过非 PG 集成模式（SQL_DSN 未设或 DB 未初始化）。
@@ -398,4 +401,84 @@ func TestRenameGroup_NewNameConflict(t *testing.T) {
 	if count != 2 {
 		t.Fatalf("expected 2 tokens with group=%s, got %d", newName, count)
 	}
+}
+
+// TestRenameTokenGroups_NonPrimaryPosition_PG 覆盖本次修复的核心场景：
+// 旧名位于 groups 数组的非首位（主分组是别的分组），改名前该行完全不被
+// WHERE group = oldName 命中，导致 groups 里残留悬空的旧分组名。
+func TestRenameTokenGroups_NonPrimaryPosition_PG(t *testing.T) {
+	requirePG(t)
+	suffix := uniqueSuffix()
+	groupPrimary := "primary" + suffix
+	groupOld := "legacy" + suffix
+	groupNew := "renamed" + suffix
+
+	cleanupRenameRows(t, groupPrimary, groupOld, groupNew)
+	t.Cleanup(func() { cleanupRenameRows(t, groupPrimary, groupOld, groupNew) })
+
+	tk := &model.Token{
+		UserId: 1,
+		Key:    "pg-groups-nonprimary" + suffix,
+		Name:   "tk_nonprimary" + suffix,
+		Group:  groupPrimary,
+		Groups: `["` + groupPrimary + `","` + groupOld + `"]`,
+	}
+	require.NoError(t, model.DB.Create(tk).Error, "seed token")
+	t.Cleanup(func() {
+		_ = model.DB.Exec("DELETE FROM tokens WHERE id = ?", tk.Id).Error
+	})
+
+	tx := model.DB.Begin()
+	defer tx.Rollback()
+
+	affected, err := renameTokenGroups(tx, groupOld, groupNew)
+	require.NoError(t, err, "renameTokenGroups")
+	require.EqualValues(t, 1, affected, "旧名在 groups 非首位时应命中该行")
+
+	var got model.Token
+	require.NoError(t, tx.First(&got, "id = ?", tk.Id).Error, "reload token")
+
+	assert.Equal(t, []string{groupPrimary, groupNew}, got.GetGroupsList(),
+		"groups 中的旧名应替换为新名且保持原顺序")
+	assert.Equal(t, groupPrimary, got.Group,
+		"旧名不在首位时主分组不应被改动")
+}
+
+// TestRenameTokenGroups_PrefixNoFalseMatch_PG 验证前缀相近的分组名不被误伤。
+// 线上存在 "1-Claude专属-测试" 与 "1-Claude专属-测试2" 这类命名，
+// 若用 SQL REPLACE 或字符串级替换会同时改掉后者。
+func TestRenameTokenGroups_PrefixNoFalseMatch_PG(t *testing.T) {
+	requirePG(t)
+	suffix := uniqueSuffix()
+	groupShort := "team" + suffix       // 待改名
+	groupLong := "team" + suffix + "-x" // 以 groupShort 为前缀，不应被改
+	groupNew := "squad" + suffix
+
+	cleanupRenameRows(t, groupShort, groupLong, groupNew)
+	t.Cleanup(func() { cleanupRenameRows(t, groupShort, groupLong, groupNew) })
+
+	tk := &model.Token{
+		UserId: 1,
+		Key:    "pg-groups-prefix" + suffix,
+		Name:   "tk_prefix" + suffix,
+		Group:  groupLong,
+		Groups: `["` + groupLong + `"]`,
+	}
+	require.NoError(t, model.DB.Create(tk).Error, "seed token")
+	t.Cleanup(func() {
+		_ = model.DB.Exec("DELETE FROM tokens WHERE id = ?", tk.Id).Error
+	})
+
+	tx := model.DB.Begin()
+	defer tx.Rollback()
+
+	// groupShort 是 groupLong 的前缀，LIKE 会粗筛命中，但精确比对应判定为不变更
+	affected, err := renameTokenGroups(tx, groupShort, groupNew)
+	require.NoError(t, err, "renameTokenGroups")
+	assert.EqualValues(t, 0, affected, "仅前缀相同不应命中")
+
+	var got model.Token
+	require.NoError(t, tx.First(&got, "id = ?", tk.Id).Error, "reload token")
+	assert.Equal(t, []string{groupLong}, got.GetGroupsList(), "前缀相近的分组名不应被改写")
+	assert.Equal(t, groupLong, got.Group, "主分组不应被改写")
 }
