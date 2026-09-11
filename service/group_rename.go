@@ -157,6 +157,50 @@ func renameChannelGroup(tx *gorm.DB, oldName, newName string) (int64, error) {
 	return affected, nil
 }
 
+// renameTokenGroups 处理 tokens.groups 的 JSON 数组多值，逐行 SELECT-UPDATE。
+// 返回受影响（值真正变更）的令牌行数。
+//
+// Why 逐行改写而非 SQL REPLACE：分组名之间可能互为前缀（如 "A-测试" 与 "A-测试2"），
+// 字符串级替换会误伤。必须解析成数组后按元素精确比对。
+//
+// 同时写 group 与 groups 两列：groups 首元素被改名时 group 必须同步，
+// 否则破坏 Token 的 groups[0] == group 不变式。收敛交给 NormalizeGroups。
+func renameTokenGroups(tx *gorm.DB, oldName, newName string) (int64, error) {
+	var tokens []model.Token
+	if err := tx.Where("groups LIKE ?", "%"+oldName+"%").Find(&tokens).Error; err != nil {
+		return 0, err
+	}
+	var affected int64
+	for i := range tokens {
+		token := &tokens[i]
+		groups := token.GetGroupsList()
+		changed := false
+		for j, g := range groups {
+			if g == oldName {
+				groups[j] = newName
+				changed = true
+			}
+		}
+		if !changed {
+			// LIKE 粗筛命中但无精确匹配元素（旧名只是其他分组名的子串）
+			continue
+		}
+		encoded, err := common.Marshal(groups)
+		if err != nil {
+			return affected, err
+		}
+		token.Groups = string(encoded)
+		// 重建不变式并保序去重（覆盖 groups 同时含新旧名的情况）
+		token.NormalizeGroups()
+		if err := tx.Model(&model.Token{}).Where("id = ?", token.Id).
+			Updates(map[string]any{"group": token.Group, "groups": token.Groups}).Error; err != nil {
+			return affected, err
+		}
+		affected++
+	}
+	return affected, nil
+}
+
 // renameOptionGroups 遍历所有 option key rewriter，按需改写并 UPDATE option 表。
 // 返回 (实际更新的 option key 列表, 同步用于内存回写的 patch 列表, 错误)。
 // 单个 option 改写函数失败仅记日志、跳过；DB 写入失败则中断并回滚。
@@ -206,11 +250,17 @@ func RenameGroup(oldName, newName string, dryRun bool) (*RenameGroupResult, erro
 	var optionPatches []optionPatch
 
 	txErr := model.DB.Transaction(func(tx *gorm.DB) error {
+		// 先改 groups 数组（内部会同步该行的 group 列以维护不变式），
+		// 再兜底处理 groups 为空、仅 group 命中的行。
+		nTokenGroups, err := renameTokenGroups(tx, oldName, newName)
+		if err != nil {
+			return err
+		}
 		n1, err := renameSingleValueColumn(tx, "tokens", oldName, newName)
 		if err != nil {
 			return err
 		}
-		result.Tokens = int(n1)
+		result.Tokens = int(n1 + nTokenGroups)
 
 		n2, err := renameSingleValueColumn(tx, "users", oldName, newName)
 		if err != nil {
