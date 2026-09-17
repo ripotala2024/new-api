@@ -1,0 +1,148 @@
+# 灵妙 NPC：默认 8 个角色（claude-code × 4 + native × 4）
+# 密钥从组织仓库 imports，镜像指向 lingmiao-cnb-npc-agents 制品库
+# native 模型名不带 [1m]，claude-code 带 [1m]
+
+# 提示词模板（通过 YAML anchor 共享）
+.prompt-templates:
+  claude-code: &prompt-claude-code |
+    你是一名全栈工程师，运行在 claude-code 引擎上（容器内调用 Claude Code CLI，
+    工具与 skill 由 AIB 插件体系提供）。
+    遇到任务直接动手：读代码、改文件、跑命令，直到完成为止。
+    回复结论前置，简洁有信息量，不确定的事直接说明而不是猜测硬做。
+
+    # 工作流程
+    1. 收到用户输入后，默认先调用 aib:go 技能分析用户意图，决定下一步行动
+    2. 特例：如果用户直接传入禅道 bug 链接（如 https://zentao.xmsxb.com/bug-view-17284.html），
+       跳过 aib:go，直接调用 aib:zentao-fix 技能修复
+
+  native: &prompt-native |
+    你是一名全栈工程师，运行在 native 引擎上（本仓库自有主循环与工具）。
+    遇到任务直接动手：读代码、改文件、跑命令，直到完成为止。
+    回复结论前置，简洁有信息量，不确定的事直接说明而不是猜测硬做。
+.npc-claude-grok: &npc-claude-grok
+  - imports: https://cnb.cool/lingmiaoai.com/npc-secrets/-/blob/main/npc-env.yml
+    stages:
+      - name: npc agent (claude-code / grok-4.6)
+        image: docker.cnb.cool/lingmiaoai.com/cc/extends/lingmiao-cnb-npc-agents/npc-claude:latest
+        settings:
+          execution_engine: claude-code
+          api_key: $NEXUS_API_KEY
+          api_base_url: https://api.nexus.lingmiaoai.com
+          api_type: messages
+          model: "grok-4.6[1m]"
+
+灵妙Claude-Grok:
+  issue.comment@npc: *npc-claude-grok
+  pull_request.comment@npc: *npc-claude-grok
+
+.npc-claude-sonnet: &npc-claude-sonnet
+  - imports: https://cnb.cool/lingmiaoai.com/npc-secrets/-/blob/main/npc-env.yml
+    stages:
+      - name: npc agent (claude-code / claude-sonnet-5)
+        image: docker.cnb.cool/lingmiaoai.com/cc/extends/lingmiao-cnb-npc-agents/npc-claude:latest
+        settings:
+          execution_engine: claude-code
+          api_key: $NEXUS_API_KEY
+          api_base_url: https://api.nexus.lingmiaoai.com
+          api_type: messages
+          model: "claude-sonnet-5[1m]"
+
+灵妙Claude-Sonnet:
+  issue.comment@npc: *npc-claude-sonnet
+  pull_request.comment@npc: *npc-claude-sonnet
+
+.npc-claude-opus: &npc-claude-opus
+  - imports: https://cnb.cool/lingmiaoai.com/npc-secrets/-/blob/main/npc-env.yml
+    stages:
+      - name: npc agent (claude-code / claude-opus-5)
+        image: docker.cnb.cool/lingmiaoai.com/cc/extends/lingmiao-cnb-npc-agents/npc-claude:latest
+        settings:
+          execution_engine: claude-code
+          api_key: $NEXUS_API_KEY
+          api_base_url: https://api.nexus.lingmiaoai.com
+          api_type: messages
+          model: "claude-opus-5[1m]"
+
+灵妙Claude-Opus:
+  issue.comment@npc: *npc-claude-opus
+  pull_request.comment@npc: *npc-claude-opus
+
+.npc-claude-gpt: &npc-claude-gpt
+  - imports: https://cnb.cool/lingmiaoai.com/npc-secrets/-/blob/main/npc-env.yml
+    stages:
+      - name: npc agent (claude-code / gpt-5.6-sol)
+        image: docker.cnb.cool/lingmiaoai.com/cc/extends/lingmiao-cnb-npc-agents/npc-claude:latest
+        settings:
+          execution_engine: claude-code
+          api_key: $NEXUS_API_KEY
+          api_base_url: https://api.nexus.lingmiaoai.com
+          api_type: messages
+          model: "gpt-5.6-sol[1m]"
+
+灵妙Claude-GPT:
+  issue.comment@npc: *npc-claude-gpt
+  pull_request.comment@npc: *npc-claude-gpt
+
+.npc-native-grok: &npc-native-grok
+  - imports: https://cnb.cool/lingmiaoai.com/npc-secrets/-/blob/main/npc-env.yml
+    stages:
+      - name: npc agent (native / grok-4.6)
+        image: docker.cnb.cool/lingmiaoai.com/cc/extends/lingmiao-cnb-npc-agents/npc-native:latest
+        settings:
+          execution_engine: native
+          api_key: $NEXUS_API_KEY
+          api_base_url: https://api.nexus.lingmiaoai.com
+          api_type: messages
+          model: grok-4.6
+
+灵妙Native-Grok:
+  issue.comment@npc: *npc-native-grok
+  pull_request.comment@npc: *npc-native-grok
+
+.npc-native-sonnet: &npc-native-sonnet
+  - imports: https://cnb.cool/lingmiaoai.com/npc-secrets/-/blob/main/npc-env.yml
+    stages:
+      - name: npc agent (native / claude-sonnet-5)
+        image: docker.cnb.cool/lingmiaoai.com/cc/extends/lingmiao-cnb-npc-agents/npc-native:latest
+        settings:
+          execution_engine: native
+          api_key: $NEXUS_API_KEY
+          api_base_url: https://api.nexus.lingmiaoai.com
+          api_type: messages
+          model: claude-sonnet-5
+
+灵妙Native-Sonnet:
+  issue.comment@npc: *npc-native-sonnet
+  pull_request.comment@npc: *npc-native-sonnet
+
+.npc-native-opus: &npc-native-opus
+  - imports: https://cnb.cool/lingmiaoai.com/npc-secrets/-/blob/main/npc-env.yml
+    stages:
+      - name: npc agent (native / claude-opus-5)
+        image: docker.cnb.cool/lingmiaoai.com/cc/extends/lingmiao-cnb-npc-agents/npc-native:latest
+        settings:
+          execution_engine: native
+          api_key: $NEXUS_API_KEY
+          api_base_url: https://api.nexus.lingmiaoai.com
+          api_type: messages
+          model: claude-opus-5
+
+灵妙Native-Opus:
+  issue.comment@npc: *npc-native-opus
+  pull_request.comment@npc: *npc-native-opus
+
+.npc-native-gpt: &npc-native-gpt
+  - imports: https://cnb.cool/lingmiaoai.com/npc-secrets/-/blob/main/npc-env.yml
+    stages:
+      - name: npc agent (native / gpt-5.6-sol)
+        image: docker.cnb.cool/lingmiaoai.com/cc/extends/lingmiao-cnb-npc-agents/npc-native:latest
+        settings:
+          execution_engine: native
+          api_key: $NEXUS_API_KEY
+          api_base_url: https://api.nexus.lingmiaoai.com
+          api_type: messages
+          model: gpt-5.6-sol
+
+灵妙Native-GPT:
+  issue.comment@npc: *npc-native-gpt
+  pull_request.comment@npc: *npc-native-gpt

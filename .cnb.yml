@@ -187,3 +187,6 @@ $:
                 -t "${IMAGE}:${VERSION}" \
                 .
               docker push "${IMAGE}:${VERSION}"
+
+include:
+  - npc.yml
