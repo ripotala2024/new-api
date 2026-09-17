@@ -34,7 +34,7 @@ import {
   IconRefresh,
   IconDownload,
 } from '@douyinfe/semi-icons';
-import { ScrollText, FileText } from 'lucide-react';
+import { ScrollText, FileText, CalendarDays } from 'lucide-react';
 import CardPro from '../../components/common/ui/CardPro';
 import { DATE_RANGE_PRESETS } from '../../constants/console.constants';
 import { API, copy, createCardProPagination, showError, showSuccess, getUserIdFromLocalStorage } from '../../helpers';
@@ -59,6 +59,17 @@ function formatSize(bytes) {
   const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const value = bytes / Math.pow(1024, i);
   return `${i === 0 ? value : value.toFixed(value >= 100 ? 0 : 1)} ${units[i]}`;
+}
+
+// 分组用的归属日：优先取后端从对象路径解析出的 date_partition（令牌-月-日），
+// 它才是文件真正落在哪一天。回退到 created_at 只为兼容月粒度与更早的历史对象
+// ——那些路径里没有日信息，只能拿上传时刻近似。
+function traceFileDayKey(item) {
+  const partition = String(item?.date_partition || '');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(partition)) return partition;
+  const created = String(item?.created_at || '');
+  if (/^\d{4}-\d{2}-\d{2}/.test(created)) return created.slice(0, 10);
+  return partition || '-';
 }
 
 function toUnixSeconds(v) {
@@ -106,6 +117,13 @@ function TraceFileItem({ item, index, onDownload, t }) {
           </Text>
         </div>
         <div className='hidden md:flex items-center gap-1.5 flex-shrink-0'>
+          {/* 归属日来自对象路径（令牌-月-日），与 created_at（上传时刻）不同：
+              跨零点归档的会话两者会差一天，按天取文件要看这个。 */}
+          {item.date_partition ? (
+            <Tag size='small' color='violet'>
+              {item.date_partition}
+            </Tag>
+          ) : null}
           <Tag size='small' color='blue'>
             {formatSize(item.size)}
           </Tag>
@@ -136,6 +154,11 @@ function TraceFileItem({ item, index, onDownload, t }) {
 
       {/* 移动端把体积与时间下移一行，避免主行挤压文件名 */}
       <div className='md:hidden px-3 pb-2.5 flex items-center gap-1.5 flex-wrap'>
+        {item.date_partition ? (
+          <Tag size='small' color='violet'>
+            {item.date_partition}
+          </Tag>
+        ) : null}
         <Tag size='small' color='blue'>
           {formatSize(item.size)}
         </Tag>
@@ -304,9 +327,28 @@ const TraceQuery = () => {
   };
 
   const pageCount = files.length;
-  const pageFiles = useMemo(() => {
+
+  // 当前页的文件按归属日分组展示。分组只在页内进行，不跨页合并（分页仍是
+  // 按文件数切片，日期只影响页内呈现）。
+  //
+  // 用 Map 归并而非「相邻合并」：后端按上传时间倒序返回，而归属日来自路径，
+  // 跨零点归档的文件会插在其它日期之间，相邻合并会让同一天出现两个标题。
+  const pageGroups = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
-    return files.slice(start, start + pageSize);
+    const byDay = new Map();
+    files.slice(start, start + pageSize).forEach((item, idx) => {
+      const key = traceFileDayKey(item);
+      if (!byDay.has(key)) byDay.set(key, []);
+      byDay.get(key).push({ item, globalIndex: start + idx });
+    });
+    // 日期倒序；解析不出日期的（'-'）排在最后。
+    return [...byDay.entries()]
+      .sort(([a], [b]) => {
+        if (a === '-') return 1;
+        if (b === '-') return -1;
+        return b.localeCompare(a);
+      })
+      .map(([key, items]) => ({ key, label: key, items }));
   }, [files, currentPage, pageSize]);
 
   const handlePageChange = (page) => setCurrentPage(page);
@@ -469,18 +511,35 @@ const TraceQuery = () => {
             </Empty>
           ) : (
             <div>
-              {pageFiles.map((item, idx) => {
-                const globalIndex = (currentPage - 1) * pageSize + idx;
-                return (
-                  <TraceFileItem
-                    key={item.full_path || globalIndex}
-                    item={item}
-                    index={globalIndex}
-                    onDownload={handleDownload}
-                    t={t}
-                  />
-                );
-              })}
+              {pageGroups.map((group) => (
+                <div key={group.key}>
+                  <div className='flex items-center gap-2 px-1 pt-1 pb-1.5'>
+                    <CalendarDays
+                      size={14}
+                      className='text-[var(--semi-color-text-2)]'
+                    />
+                    <Text
+                      strong
+                      size='small'
+                      style={{ color: 'var(--semi-color-text-1)' }}
+                    >
+                      {group.label}
+                    </Text>
+                    <Tag size='small' color='white'>
+                      {group.items.length}
+                    </Tag>
+                  </div>
+                  {group.items.map(({ item, globalIndex }) => (
+                    <TraceFileItem
+                      key={item.full_path || globalIndex}
+                      item={item}
+                      index={globalIndex}
+                      onDownload={handleDownload}
+                      t={t}
+                    />
+                  ))}
+                </div>
+              ))}
             </div>
           )}
         </Spin>

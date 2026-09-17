@@ -147,13 +147,14 @@ kubectl logs -n newapi-master -l app=trace-uploader --tail=50 -f
 
 ```bash
 # 使用 ossutil
-ossutil ls oss://new-api-traces/traces/{token_id}/{session_id}/
+# 按天列举：traces/{令牌名称}_{token_id}/{YYYYMM}/{DD}/
+ossutil ls oss://new-api-traces/traces/prod-key_123/202609/17/
 
 # 下载文件
-ossutil cp oss://new-api-traces/traces/123/sess-abc/2026-08-05-15-hostname.jsonl ./
+ossutil cp oss://new-api-traces/traces/prod-key_123/202609/17/session_sess-abc.jsonl ./
 
 # 查看内容（JSONL 格式，每行一个 JSON）
-cat 2026-08-05-15-hostname.jsonl | jq .
+cat session_sess-abc.jsonl | jq .
 ```
 
 ### API 查询

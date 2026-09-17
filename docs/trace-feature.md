@@ -68,14 +68,23 @@ Web 查询页面
 
 ### OSS 路径结构
 
+按「令牌 → 月 → 日」分目录，一个会话在同一天内对应一个 JSONL 对象
+（多轮上传以 AppendObject 追加）。日期取会话最早记录的时间戳。
+
 ```
 traces/
-  ├── {token_id}/
-  │   ├── {session_id}/
-  │   │   ├── 2026-08-05-10-instance1.jsonl
-  │   │   ├── 2026-08-05-11-instance1.jsonl
-  │   │   └── 2026-08-05-12-instance2.jsonl
+  ├── {令牌名称}_{token_id}/
+  │   ├── 202609/
+  │   │   ├── 16/
+  │   │   │   └── session_sess-abc.jsonl
+  │   │   └── 17/
+  │   │       ├── session_sess-def.jsonl
+  │   │       └── session_sess-ghi.jsonl
 ```
+
+格式的唯一真相源是 `common.TraceSessionObjectKey`。写入侧不再产出的历史布局
+（月粒度 `…/{YYYYMM}/session_*.jsonl`、最早的 `traces/{token_id}/session_*.jsonl`）
+查询侧仍然兼容。
 
 ## 配置指南
 
