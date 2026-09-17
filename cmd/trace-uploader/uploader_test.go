@@ -50,14 +50,14 @@ func testRecords(sessionID string, flowIDs ...string) []*common.TraceRecord {
 func TestBuildSessionObjectKey_OneFilePerSession(t *testing.T) {
 	key := buildSessionObjectKey(7, "test-token", testSessionCreatedAt, "866083c0-5036-4967-bf09-ddde403d2713")
 
-	assert.Equal(t, "traces/test-token_7/202608/session_866083c0-5036-4967-bf09-ddde403d2713.jsonl", key)
+	assert.Equal(t, "traces/test-token_7/202608/15/session_866083c0-5036-4967-bf09-ddde403d2713.jsonl", key)
 	assert.Equal(t, key, buildSessionObjectKey(7, "test-token", testSessionCreatedAt, "866083c0-5036-4967-bf09-ddde403d2713"),
 		"同一会话必须始终解析到同一个对象")
 }
 
 func TestBuildSessionObjectKey_EmptySessionFallsBackToUnknown(t *testing.T) {
 	// 丢数据比路径难看更糟：session_id 缺失时仍要落盘。
-	assert.Equal(t, "traces/test-token_7/202608/session_unknown.jsonl",
+	assert.Equal(t, "traces/test-token_7/202608/15/session_unknown.jsonl",
 		buildSessionObjectKey(7, "test-token", testSessionCreatedAt, ""))
 }
 
@@ -71,7 +71,7 @@ func TestUpload_TwoBatchesLandInOneObjectAsSeparateLines(t *testing.T) {
 	require.NoError(t, uploader.Upload(ctx, 7, "test-token", testSessionCreatedAt, "sess-a", testRecords("sess-a", "f2", "f3")))
 
 	require.Len(t, store.objects, 1, "两批记录必须落进同一个对象")
-	content := string(store.objects["traces/test-token_7/202608/session_sess-a.jsonl"])
+	content := string(store.objects["traces/test-token_7/202608/15/session_sess-a.jsonl"])
 	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
 
 	require.Len(t, lines, 3, "三条记录应为三行")
@@ -87,7 +87,7 @@ func TestUpload_RecordRetainsMetadataFields(t *testing.T) {
 
 	require.NoError(t, uploader.Upload(context.Background(), 7, "test-token", testSessionCreatedAt, "sess-a", testRecords("sess-a", "f1")))
 
-	line := string(store.objects["traces/test-token_7/202608/session_sess-a.jsonl"])
+	line := string(store.objects["traces/test-token_7/202608/15/session_sess-a.jsonl"])
 	// 查询侧的过滤/排序/去重依赖这些字段，裁掉它们会让 trace_query 失效。
 	assert.Contains(t, line, `"token_id":7`)
 	assert.Contains(t, line, `"session_id":"sess-a"`)
@@ -128,7 +128,7 @@ func TestUpload_PositionMismatchIsRetriedAfterRefetch(t *testing.T) {
 	require.NoError(t, err, "位置冲突必须重取位置后重试成功，而不是丢弃本批")
 	assert.Equal(t, 2, store.appendCall, "应恰好重试一次")
 	assert.Equal(t, 2, store.sizeCalls, "重试前必须重新查询位置")
-	assert.Contains(t, string(store.objects["traces/test-token_7/202608/session_sess-a.jsonl"]), `"flow_id":"f1"`)
+	assert.Contains(t, string(store.objects["traces/test-token_7/202608/15/session_sess-a.jsonl"]), `"flow_id":"f1"`)
 }
 
 func TestUpload_PersistentPositionMismatchFailsWithoutLosingRecords(t *testing.T) {

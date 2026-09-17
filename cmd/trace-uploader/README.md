@@ -21,7 +21,7 @@ Aggregator (aggregator.go)
     ↓ 按 session_id 聚合到内存
 Uploader (uploader.go)
     ↓ 生成 JSONL + 追加写入
-阿里云 OSS (traces/{token_id}/session_{session_id}.jsonl)
+阿里云 OSS (traces/{令牌名称}_{token_id}/{YYYYMM}/{DD}/session_{session_id}.jsonl)
 ```
 
 ## 编译
@@ -150,11 +150,28 @@ docker logs trace-uploader --tail 50
 
 ### 输出（OSS JSONL 文件）
 
-路径: `traces/{token_id}/session_{session_id}.jsonl`
+路径: `traces/{令牌名称}_{token_id}/{YYYYMM}/{DD}/session_{session_id}.jsonl`
 
-示例: `traces/123/session_sess-abc.jsonl`
+示例: `traces/prod-key_123/202609/17/session_sess-abc.jsonl`
 
-一个会话对应一个对象，多轮上传以 AppendObject 追加到同一对象末尾。键格式的唯一真相源是 `common.TraceSessionObjectKey`（`common/trace_object_key.go`），查询侧的 ListObjects 前缀由同一文件导出。
+按「令牌 → 月 → 日」三层分目录，日期取该批记录中最早的时间戳（即会话开始那天），
+因此按天下载只需列举一个日目录。令牌名称中的 `/`、空格、`: \ ? #` 会被转义成
+`-` / `_`，空名称落到 `unnamed`。
+
+一个会话在同一天内对应一个对象，多轮上传以 AppendObject 追加到同一对象末尾；
+会话跨天（或跨月）后，后续批次落进新的日目录，同一 `session_id` 因此可能有多个
+对象，各自内容不同，查询侧都会列出。
+
+键格式的唯一真相源是 `common.TraceSessionObjectKey`（`common/trace_object_key.go`），
+查询侧的 ListObjects 前缀由同一文件导出。
+
+历史布局仍可查询（写入侧不再产出）：
+
+| 布局 | 路径 |
+| --- | --- |
+| 当前（日粒度） | `traces/{名称}_{id}/{YYYYMM}/{DD}/session_{sid}.jsonl` |
+| 月粒度 | `traces/{名称}_{id}/{YYYYMM}/session_{sid}.jsonl` |
+| 最早（无分层） | `traces/{id}/session_{sid}.jsonl` |
 
 文件内容（JSONL 格式，每行一个 JSON 对象）:
 ```
@@ -263,7 +280,7 @@ go test -run TestUploader_Upload -v
 Starting trace uploader, upload interval: 3600 seconds
 Trace uploader started, waiting for records...
 Uploading session: 123/sess-abc
-Appended 5 records to OSS: traces/123/session_sess-abc.jsonl (position 0)
+Appended 5 records to OSS: traces/prod-key_123/202609/17/session_sess-abc.jsonl (position 0)
 Successfully uploaded 5 records for session 123/sess-abc
 ```
 

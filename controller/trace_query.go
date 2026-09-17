@@ -352,21 +352,38 @@ func buildTraceListPrefixes(f traceFilter) []string {
 		}
 	}
 
-	// token_id 给定时（含带 session_id 的场景）都收敛到 token 级前缀：
-	// 新路径把月份编进了目录，而查询侧不知道会话创建于哪个月，
-	// 只能靠 ListObjects 递归列举该 token 下的全部月份再逐对象过滤 session。
+	// 时间区间够窄时把前缀收敛到具体日目录，否则退回 token 级递归列举。
+	days := traceScopedDays(f)
+
+	// token_id 给定时（含带 session_id 的场景）都收敛到 token 级或日级前缀：
+	// 路径把日期编进了目录，而查询侧不知道会话创建于哪一天，
+	// 没有日期区间时只能靠 ListObjects 递归列举该 token 下的全部日期再逐对象过滤。
 	if f.TokenID > 0 {
-		return tokenScopedPrefixes(f.TokenID, f.TokenIndex)
+		return tokenScopedPrefixes(f.TokenID, f.TokenIndex, days)
 	}
 
 	// 受限调用者必须逐 token 展开前缀，哪怕数量超过管理员的收敛阈值：
 	// 退回 TraceObjectRoot 会让一次无过滤查询扫到全库用户的轨迹。
 	if len(f.AllowedTokenIDs) > 0 && (f.RestrictToCaller || len(f.AllowedTokenIDs) <= 20) {
-		prefixes := make([]string, 0, len(f.AllowedTokenIDs)*2)
-		for id := range f.AllowedTokenIDs {
-			prefixes = append(prefixes, tokenScopedPrefixes(id, f.TokenIndex)...)
+		// token 数与天数相乘会把前缀数放大到几百个，每个都要发一次
+		// ListObjects。超预算就放弃按日收敛，退回 token 级递归列举。
+		if len(days)*len(f.AllowedTokenIDs) > traceDayPrefixBudget {
+			days = nil
 		}
-		sort.Strings(prefixes)
+
+		// 按 token id 升序输出，保证前缀顺序稳定；单个 token 内部的顺序
+		// 由 tokenScopedPrefixes 决定（日目录从新到旧），不能被整体重排打乱，
+		// 否则 listTracesFromOSS 的 maxFiles 预算会先被最老的一天吃掉。
+		ids := make([]int, 0, len(f.AllowedTokenIDs))
+		for id := range f.AllowedTokenIDs {
+			ids = append(ids, id)
+		}
+		sort.Ints(ids)
+
+		prefixes := make([]string, 0, len(ids)*2)
+		for _, id := range ids {
+			prefixes = append(prefixes, tokenScopedPrefixes(id, f.TokenIndex, days)...)
+		}
 		return prefixes
 	}
 
@@ -381,22 +398,117 @@ func buildTraceListPrefixes(f traceFilter) []string {
 
 // tokenScopedPrefixes 返回单个 token 的 ListObjects 前缀集合。
 //
-// token 在索引中就必须构造新前缀，名称为空也不例外：写入侧的
-// sanitizeTokenName 会把空名称落到 "unnamed"，跳过新前缀会让这批
-// 轨迹查不到。只有 token 完全不在索引里（已从数据库删除）才无从构造，
-// 此时仅靠旧前缀兜底。
+// days 非空时收敛到具体日目录（外加同月的月粒度历史前缀），否则退回
+// token 级前缀让 ListObjects 递归整个 token 目录。
 //
-// TODO(migration): 旧前缀是过渡期兼容。历史数据人工迁移完成后，
-// 删除 legacy 追加逻辑，只保留 common.TraceTokenObjectPrefix。
-func tokenScopedPrefixes(tokenID int, index map[int]tokenMeta) []string {
-	prefixes := make([]string, 0, 2)
+// token 在索引中就必须构造带名称的前缀，名称为空也不例外：写入侧的
+// sanitizeTokenName 会把空名称落到 "unnamed"，跳过它会让这批轨迹查不到。
+// 只有 token 完全不在索引里（已从数据库删除）才无从构造，此时仅靠旧前缀兜底。
+//
+// TODO(migration): 旧前缀与月粒度前缀都是过渡期兼容。历史数据人工迁移完成后，
+// 删除 legacy 与 monthly 追加逻辑。
+func tokenScopedPrefixes(tokenID int, index map[int]tokenMeta, days []time.Time) []string {
+	prefixes := make([]string, 0, len(days)+3)
 	if meta, ok := index[tokenID]; ok {
-		// 名称为空时交给 common 做 unnamed 归一，与写入侧同一套规则。
-		prefixes = append(prefixes, common.TraceTokenObjectPrefix(tokenID, meta.Name))
+		if len(days) == 0 {
+			prefixes = append(prefixes, common.TraceTokenObjectPrefix(tokenID, meta.Name))
+		} else {
+			for _, day := range days {
+				prefixes = append(prefixes, common.TraceDayObjectPrefix(tokenID, meta.Name, day))
+			}
+			// TODO(migration): 月粒度历史对象直接挂在月目录下，日前缀命中不到它们。
+			for _, month := range traceDistinctMonths(days) {
+				prefixes = append(prefixes, common.TraceMonthlySessionObjectPrefix(tokenID, meta.Name, month))
+			}
+		}
 	}
-	// TODO(migration): 迁移完成后删除这一行
+	// TODO(migration): 迁移完成后删除这一行。
+	// 最早的旧对象路径不含任何日期信息，无法按日收敛，只能整体列举。
 	prefixes = append(prefixes, common.TraceTokenObjectPrefixLegacy(tokenID))
 	return prefixes
+}
+
+// 日前缀收敛的约束。
+//
+// 收敛的前提是路径日期与筛选口径能对上，而两者并不同源：区间筛的是对象的
+// LastModified（归档时刻），路径日期取的是该批记录里最早的时间戳。会话要
+// 静默 TRACE_SESSION_TIMEOUT 才归档，两者因此天然错位，必须靠 lookback 补齐。
+const (
+	// traceDayPrefixMaxSpan 是日前缀集合的天数上限。
+	// 它同时决定收敛只对多窄的区间生效：lookback + lookahead 已占去 8 天，
+	// 实际可收敛的查询区间是 1-2 天，也就是「下载今天/昨天的轨迹」这个高频场景。
+	// 更宽的区间退回 token 级递归列举 —— 那时逐日发请求也不再划算。
+	traceDayPrefixMaxSpan = 10
+	// traceDayPrefixBudget 限制「token 数 × 天数」展开出的日前缀总量。
+	// 多 token 场景（非管理员逐 token 展开）下两者会相乘放大，
+	// 每个前缀都要一次 ListObjects。
+	traceDayPrefixBudget = 40
+	// traceDayPrefixLookback 是日前缀集合向更早方向的补偿天数。
+	//
+	// 覆盖两种错位：跨零点归档（路径是昨天、归档在今天），以及持续活跃
+	// 数日的会话 —— 它一直不静默就一直不归档，整批记录最终落进批次起始
+	// 那天的目录，而归档时刻在多天之后。
+	//
+	// 已知残余限制：连续活跃超过 7 天（期间无 30 分钟以上间隔）的会话，
+	// 其文件的路径日期会早于 lookback 范围，按「今天」这类窄区间查询时
+	// 列举不到，需要放宽时间区间（超过 maxSpan 即退回 token 级列举，
+	// 那条路径不受此限）。
+	traceDayPrefixLookback = 7
+	// traceDayPrefixLookahead 给时钟/时区偏差留一天余量。
+	traceDayPrefixLookahead = 1
+)
+
+// traceScopedDays 把时间区间换算成需要列举的日目录集合（按日期倒序）。
+//
+// 返回 nil 表示无法收敛，调用方应退回 token 级前缀。倒序是为了让
+// listTracesFromOSS 的 maxFiles 预算优先花在更近的日期上。
+func traceScopedDays(f traceFilter) []time.Time {
+	// 缺开始时间就没有下界，硬要收敛只能从纪元开始枚举。
+	if f.StartTime <= 0 {
+		return nil
+	}
+	end := time.Now()
+	if f.EndTime > 0 {
+		end = time.Unix(f.EndTime, 0)
+	}
+
+	// 日期按本地时区计算：写入侧的时间戳带 API 实例的本地偏移，
+	// parseTimeQuery 解析日期串同样用 time.Local，三者必须一致。
+	first := startOfLocalDay(time.Unix(f.StartTime, 0)).AddDate(0, 0, -traceDayPrefixLookback)
+	last := startOfLocalDay(end).AddDate(0, 0, traceDayPrefixLookahead)
+	if last.Before(first) {
+		return nil
+	}
+
+	days := make([]time.Time, 0, traceDayPrefixMaxSpan)
+	for day := last; !day.Before(first); day = day.AddDate(0, 0, -1) {
+		if len(days) >= traceDayPrefixMaxSpan {
+			return nil
+		}
+		days = append(days, day)
+	}
+	return days
+}
+
+func startOfLocalDay(t time.Time) time.Time {
+	local := t.In(time.Local)
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local)
+}
+
+// traceDistinctMonths 取日期集合覆盖的月份（去重，保持入参顺序）。
+// TODO(migration): 只服务月粒度历史前缀，迁移完成后删除。
+func traceDistinctMonths(days []time.Time) []time.Time {
+	months := make([]time.Time, 0, 2)
+	seen := make(map[string]struct{}, 2)
+	for _, day := range days {
+		key := day.Format("200601")
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		months = append(months, day)
+	}
+	return months
 }
 
 func listTracesFromOSS(f traceFilter) ([]map[string]interface{}, error) {
@@ -429,10 +541,10 @@ func listTracesFromOSS(f traceFilter) ([]map[string]interface{}, error) {
 					continue
 				}
 				// TODO(migration): 去重仅为新旧路径共存服务。
-				// 新路径对象一律保留（跨月拆分的多个对象都是有效数据）；
-				// 只有旧路径对象在同会话已有新路径对象时才跳过。
-				if tid, sid, err := parseTraceObjectKey(object.Key); err == nil {
-					dedupeKey := fmt.Sprintf("%d/%s", tid, sid)
+				// 带日期分层的对象一律保留（跨天/跨月拆分的多个对象都是有效数据）；
+				// 只有最早的无分层旧对象在同会话已有新对象时才跳过。
+				if parsed, err := parseTraceObjectKey(object.Key); err == nil {
+					dedupeKey := fmt.Sprintf("%d/%s", parsed.TokenID, parsed.SessionID)
 					if isLegacyTraceObjectKey(object.Key) {
 						if _, migrated := seenSessions[dedupeKey]; migrated {
 							continue
@@ -669,13 +781,17 @@ func toInt(v interface{}) int {
 // ---- Task 4: OSS 文件列表接口 ----
 
 type TraceFileInfo struct {
-	Name        string `json:"name"`
-	FullPath    string `json:"full_path"`
-	Size        int64  `json:"size"`
-	CreatedAt   string `json:"created_at"`
-	SessionID   string `json:"session_id"`
-	TokenID     int    `json:"token_id"`
-	DownloadURL string `json:"download_url"`
+	Name      string `json:"name"`
+	FullPath  string `json:"full_path"`
+	Size      int64  `json:"size"`
+	CreatedAt string `json:"created_at"`
+	SessionID string `json:"session_id"`
+	TokenID   int    `json:"token_id"`
+	// DatePartition 是对象所在的日期目录（日粒度 "2006-01-02"，月粒度历史对象
+	// 为 "2006-01"，最早的无分层对象为空）。前端据此按天分组展示，
+	// 不用再从 created_at（对象最后修改时间）反推归属日。
+	DatePartition string `json:"date_partition,omitempty"`
+	DownloadURL   string `json:"download_url"`
 }
 
 // parseTraceFileFilter 从 Gin Context 解析会话轨迹文件列表的筛选条件。
@@ -836,15 +952,15 @@ func listFilesFromOSS(prefixes []string, f traceFilter) ([]TraceFileInfo, error)
 					continue
 				}
 
-				objTokenID, objSessionID, err := parseTraceObjectKey(obj.Key)
+				parsed, err := parseTraceObjectKey(obj.Key)
 				if err != nil {
 					continue
 				}
 
 				// TODO(migration): 去重仅为新旧路径共存服务。
-				// 新路径对象一律保留（跨月拆分的多个对象都是有效数据）；
-				// 只有旧路径对象在同会话已有新路径对象时才跳过。
-				dedupeKey := fmt.Sprintf("%d/%s", objTokenID, objSessionID)
+				// 带日期分层的对象一律保留（跨天/跨月拆分的多个对象都是有效数据）；
+				// 只有最早的无分层旧对象在同会话已有新对象时才跳过。
+				dedupeKey := fmt.Sprintf("%d/%s", parsed.TokenID, parsed.SessionID)
 				if isLegacyTraceObjectKey(obj.Key) {
 					if _, migrated := seenSessions[dedupeKey]; migrated {
 						continue
@@ -853,13 +969,13 @@ func listFilesFromOSS(prefixes []string, f traceFilter) ([]TraceFileInfo, error)
 
 				// 受限调用者只能看到自己 token 下的文件。
 				if f.RestrictToCaller {
-					if _, allowed := f.AllowedTokenIDs[objTokenID]; !allowed {
+					if _, allowed := f.AllowedTokenIDs[parsed.TokenID]; !allowed {
 						continue
 					}
 				}
 
 				// 前缀未编码 session 时（未指定 token_id）在此补过滤。
-				if f.SessionID != "" && !strings.Contains(objSessionID, f.SessionID) {
+				if f.SessionID != "" && !strings.Contains(parsed.SessionID, f.SessionID) {
 					continue
 				}
 
@@ -874,13 +990,14 @@ func listFilesFromOSS(prefixes []string, f traceFilter) ([]TraceFileInfo, error)
 
 				downloadURL, _ := ossBucketCache.SignURL(obj.Key, oss.HTTPGet, 3600)
 				files = append(files, TraceFileInfo{
-					Name:        filepath.Base(obj.Key),
-					FullPath:    obj.Key,
-					Size:        obj.Size,
-					CreatedAt:   obj.LastModified.Local().Format("2006-01-02 15:04:05"),
-					SessionID:   objSessionID,
-					TokenID:     objTokenID,
-					DownloadURL: downloadURL,
+					Name:          filepath.Base(obj.Key),
+					FullPath:      obj.Key,
+					Size:          obj.Size,
+					CreatedAt:     obj.LastModified.Local().Format("2006-01-02 15:04:05"),
+					SessionID:     parsed.SessionID,
+					TokenID:       parsed.TokenID,
+					DatePartition: parsed.DatePartition,
+					DownloadURL:   downloadURL,
 				})
 			}
 
@@ -922,62 +1039,89 @@ func traceFileWithinTimeRange(modifiedAt int64, f traceFilter) bool {
 	return true
 }
 
-// isLegacyTraceObjectKey 判断对象键是否为旧格式（无月份目录层）。
-// 新格式 traces/{name}_{id}/{YYYYMM}/session_{sid}.jsonl 为 4 段，
-// 旧格式 traces/{id}/session_{sid}.jsonl 为 3 段。
+// isLegacyTraceObjectKey 判断对象键是否为最早的无日期分层格式。
+// 当前格式 traces/{name}_{id}/{YYYYMM}/{DD}/session_{sid}.jsonl 为 5 段，
+// 月粒度历史格式 traces/{name}_{id}/{YYYYMM}/session_{sid}.jsonl 为 4 段，
+// 最早的旧格式 traces/{id}/session_{sid}.jsonl 为 3 段。
 //
 // TODO(migration): 历史数据人工迁移完成后删除。
 func isLegacyTraceObjectKey(key string) bool {
 	return len(strings.Split(key, "/")) == 3
 }
 
-// parseTraceObjectKey 从对象键还原 token_id 与 session_id。
+// traceObjectKey 是对象键解析出的结构化信息。
+type traceObjectKey struct {
+	TokenID   int
+	SessionID string
+	// DatePartition 是路径里的日期分层，日粒度为 "2006-01-02"，
+	// 月粒度历史对象为 "2006-01"，最早的无分层旧对象为空串。
+	// 仅用于展示与按日归类，授权判定只依赖 TokenID。
+	DatePartition string
+}
+
+// parseTraceObjectKey 从对象键还原 token_id、session_id 与日期分区。
 //
-// 键格式的唯一真相源是 common.TraceSessionObjectKey：traces/{token_id}/session_{session_id}.jsonl。
-// token 段是裸数字，没有 token_ 前缀 —— 此处曾错误地要求该前缀，导致所有真实键被判非法后跳过，
-// 文件列表恒为空。由 TestParseTraceObjectKeyMatchesUploaderKey 锁住两侧一致。
-func parseTraceObjectKey(key string) (tokenID int, sessionID string, err error) {
-	// 新格式: traces/{tokenName}_{tokenID}/{YYYYMM}/session_{sessionID}.jsonl
-	// 旧格式: traces/{tokenID}/session_{sessionID}.jsonl
+// 键格式的唯一真相源是 common.TraceSessionObjectKey：
+// traces/{tokenName}_{tokenID}/{YYYYMM}/{DD}/session_{sessionID}.jsonl。
+// token 段的 id 是最后一个下划线之后的裸数字 —— 此处曾错误地要求 token_ 前缀，
+// 导致所有真实键被判非法后跳过，文件列表恒为空。
+// 由 TestParseTraceObjectKeyMatchesUploaderKey 锁住两侧一致。
+//
+// 日期段解析失败不算错误，只是留空 DatePartition：授权与去重都不依赖它，
+// 因日期段畸形而拒绝一个 token 归属明确的对象，只会让历史数据凭空不可下载。
+func parseTraceObjectKey(key string) (traceObjectKey, error) {
 	parts := strings.Split(key, "/")
 	if len(parts) < 3 {
-		return 0, "", fmt.Errorf("invalid key format: %s", key)
+		return traceObjectKey{}, fmt.Errorf("invalid key format: %s", key)
 	}
 
 	// parts[0] = "traces"
-	// parts[1] = "{tokenName}_{tokenID}" (新) 或 "{tokenID}" (旧)
-	// parts[2] = "{YYYYMM}" (新) 或 "session_{sessionID}.jsonl" (旧)
-	// parts[3] = "session_{sessionID}.jsonl" (新格式才有)
-
+	// parts[1] = "{tokenName}_{tokenID}"（含日期分层）或 "{tokenID}"（最早旧格式）
+	// 末段 = "session_{sessionID}.jsonl"
+	// 中间段 = "{YYYYMM}" [+ "{DD}"]
 	tokenDirPart := parts[1]
 
-	// 尝试提取 tokenID：新格式是 "{tokenName}_{tokenID}"，旧格式是 "{tokenID}"
-	// 找最后一个下划线后的数字
-	lastUnderscoreIdx := strings.LastIndex(tokenDirPart, "_")
-	if lastUnderscoreIdx > 0 {
-		// 新格式: 取最后下划线后的部分作为 tokenID
-		tokenID, err = strconv.Atoi(tokenDirPart[lastUnderscoreIdx+1:])
-		if err != nil {
-			return 0, "", fmt.Errorf("invalid token_id in key: %s", key)
-		}
-	} else {
-		// 旧格式: 整个 tokenDirPart 就是 tokenID
-		tokenID, err = strconv.Atoi(tokenDirPart)
-		if err != nil {
-			return 0, "", fmt.Errorf("invalid token_id in key: %s", key)
-		}
+	// 新旧格式的差别只在 token 段有没有名称前缀：有下划线就取其后的数字。
+	tokenIDPart := tokenDirPart
+	if idx := strings.LastIndex(tokenDirPart, "_"); idx > 0 {
+		tokenIDPart = tokenDirPart[idx+1:]
+	}
+	tokenID, err := strconv.Atoi(tokenIDPart)
+	if err != nil {
+		return traceObjectKey{}, fmt.Errorf("invalid token_id in key: %s", key)
 	}
 
-	// 提取 session_id: "session_abc123.jsonl" -> "abc123"
 	fileName := parts[len(parts)-1]
 	if !strings.HasSuffix(fileName, ".jsonl") {
-		return 0, "", fmt.Errorf("invalid file suffix in key: %s", key)
+		return traceObjectKey{}, fmt.Errorf("invalid file suffix in key: %s", key)
 	}
-	sessionID = strings.TrimPrefix(strings.TrimSuffix(fileName, ".jsonl"), "session_")
 
-	return tokenID, sessionID, nil
+	return traceObjectKey{
+		TokenID:       tokenID,
+		SessionID:     strings.TrimPrefix(strings.TrimSuffix(fileName, ".jsonl"), "session_"),
+		DatePartition: traceKeyDatePartition(parts[2 : len(parts)-1]),
+	}, nil
 }
 
+// traceKeyDatePartition 把对象键里的日期段拼成可读分区标识。
+// segments 是 token 段与文件名之间的部分：日粒度为 ["YYYYMM", "DD"]，
+// 月粒度为 ["YYYYMM"]，最早的旧格式为空。
+func traceKeyDatePartition(segments []string) string {
+	if len(segments) == 0 || len(segments[0]) != 6 {
+		return ""
+	}
+	if _, err := strconv.Atoi(segments[0]); err != nil {
+		return ""
+	}
+	month := segments[0][:4] + "-" + segments[0][4:]
+	if len(segments) < 2 || len(segments[1]) != 2 {
+		return month
+	}
+	if _, err := strconv.Atoi(segments[1]); err != nil {
+		return month
+	}
+	return month + "-" + segments[1]
+}
 
 func DownloadTraceFile(c *gin.Context) {
 	if !traceQueryAllowed(c) {
@@ -1002,7 +1146,7 @@ func DownloadTraceFile(c *gin.Context) {
 	}
 
 	// 2. 解析对象键提取 token_id
-	tokenID, _, err := parseTraceObjectKey(filePath)
+	parsed, err := parseTraceObjectKey(filePath)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
@@ -1017,7 +1161,7 @@ func DownloadTraceFile(c *gin.Context) {
 	restrictToCaller := role < common.RoleAdminUser
 
 	if restrictToCaller {
-		token, err := model.GetTokenById(tokenID)
+		token, err := model.GetTokenById(parsed.TokenID)
 		if err != nil || token == nil || token.UserId != callerUserID {
 			c.JSON(http.StatusForbidden, gin.H{
 				"success": false,
