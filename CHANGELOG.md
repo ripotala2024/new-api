@@ -36,6 +36,7 @@
 
 ### Fixed
 - 修复管理员「所有令牌」按分组查询只能命中优先级 1 分组的问题；查询现可精确匹配令牌 `groups` 中任一分组，同时避免相似名称误命中。
+- 修复多分组令牌的错误日志仍显示主分组：错误落库现优先使用渠道选择实际写入的 `auto_group`，与成功日志的 `relayInfo.UsingGroup` 口径一致；未发生跨分组选路时仍回退原 `group`。
 - 修复编辑令牌会清空多分组配置的数据破坏：`EditTokenModal` 的 field 白名单不含 `groups`/`smart_route_enabled`，每次编辑令牌（改名、限额、过期时间等）都会把这两个字段吞成空串/false。现用 `passthroughRef` 在 `loadToken` 时捕获原值，`submit` 时展开进请求体透传。
 - 修复管理员编辑令牌会丢失智能路由开关：`UpdateTokenAdmin` 遗漏 `cleanToken.SmartRouteEnabled` 赋值（`UpdateToken` 已有此行），现已补齐。
 - 修复令牌 `group` 与 `groups` 字段语义不一致导致的路由缺失：建立不变式 `group == groups[0]`，写侧归一化（`NormalizeGroups()`）+ 启动迁移补齐存量，确保默认分组恒在候选队列首位。修复前 `groups` 不含 `group`，多分组路由只按 `TokenGroups` 构造候选（`channel_select.go:130`），`group` 指向的分组从不被尝试。
