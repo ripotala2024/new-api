@@ -12,9 +12,11 @@ import {
   Typography,
 } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
+import dayjs from 'dayjs';
 import { API } from '../../helpers/api';
 import { isAdmin, showError } from '../../helpers/utils';
 import { renderQuota, renderNumber } from '../../helpers/render';
+import { DATE_RANGE_PRESETS } from '../../constants/console.constants';
 import CardTable from '../../components/common/ui/CardTable';
 
 const { Text } = Typography;
@@ -123,6 +125,13 @@ const fmtRangeDate = (d) =>
   `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ` +
   `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 
+// 切到「自定义」时的默认区间：当天 00:00:00 - 23:59:59。
+// 不给默认值时选择器为空，用户必须把起止的时、分、秒六个位逐个点满才能出数据。
+const defaultCustomRange = () => [
+  dayjs().startOf('day').toDate(),
+  dayjs().endOf('day').toDate(),
+];
+
 // 错误数渲染（非零红色）
 const renderErrorNumber = (val) => {
   const v = val ?? 0;
@@ -140,7 +149,10 @@ export default function Ranking() {
   const [scope, setScope] = useState(tabs[0].key);
   const [period, setPeriod] = useState('today');
   const [limit, setLimit] = useState(50);
-  const [customRange, setCustomRange] = useState(null);
+  // customRange 只在点「确定」时更新（见下方 DatePicker 的 onConfirm）。
+  // 不接 onChange：dateTimeRange 的 onChange 在起止都有值后，每改一个时/分/秒
+  // 位都会重新触发一次，会把排行查询打成六连发（禅道 #17087）。
+  const [customRange, setCustomRange] = useState(defaultCustomRange);
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(false);
   const [showTokenDetail, setShowTokenDetail] = useState(false);
@@ -350,7 +362,7 @@ export default function Ranking() {
     return result;
   }, [data, filterName, filterErrorRate, filterMinQuota, filterMinRequests]);
 
-  // 清空选择器时 onChange 会回传空数组，它是 truthy，直接判 customRange
+  // 清空选择器时会回传空数组，它是 truthy，直接判 customRange
   // 会漏放行一个不带时间参数的 custom 请求，后端只能退化到「今日」——
   // 页面显示自定义区间、数据却是今日的静默错。
   const hasCustomRange =
@@ -393,10 +405,19 @@ export default function Ranking() {
   }, [admin, buildQueryParams]);
 
   useEffect(() => {
-    // 自定义区间未选全时不发请求：否则后端拿不到时间参数会退化到「今日」
+    // 自定义区间被清空时不发请求：否则后端拿不到时间参数会退化到「今日」
     if (period === 'custom' && !hasCustomRange) return;
     fetchData();
   }, [fetchData, period, hasCustomRange]);
+
+  // 切到「自定义」时把区间重置为当天全天：上次清空过的话这里要把默认值补回来，
+  // 否则切过去是空区间、不发请求，页面停在旧数据上。
+  const handlePeriodChange = (next) => {
+    if (next === 'custom' && !hasCustomRange) {
+      setCustomRange(defaultCustomRange());
+    }
+    setPeriod(next);
+  };
 
   // 导出 CSV。后端固定导出当前筛选条件下的全量行，不受 Top 档位截断，
   // 因此这里不传 limit。
@@ -452,7 +473,7 @@ export default function Ranking() {
         <RadioGroup
           type='button'
           value={period}
-          onChange={(e) => setPeriod(e.target.value)}
+          onChange={(e) => handlePeriodChange(e.target.value)}
         >
           {PERIOD_OPTIONS.map((opt) => (
             <Radio key={opt.value} value={opt.value}>
@@ -466,8 +487,16 @@ export default function Ranking() {
             type='dateTimeRange'
             density='compact'
             showClear
+            needConfirm
             placeholder={[t('开始时间'), t('结束时间')]}
-            onChange={(dates) => setCustomRange(dates)}
+            defaultValue={customRange ?? undefined}
+            presets={DATE_RANGE_PRESETS.map((preset) => ({
+              text: t(preset.text),
+              start: preset.start(),
+              end: preset.end(),
+            }))}
+            onConfirm={(dates) => setCustomRange(dates)}
+            onClear={() => setCustomRange(null)}
             style={{ width: 380 }}
           />
         )}
