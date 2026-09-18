@@ -35,6 +35,7 @@
 - 旧版 UI 令牌管理页「可用分组」弹窗的分组改为必填，不再允许保存空分组：确定按钮在列表为空时置灰、`handleSave` 前置判空、拒绝移除最后一项分组、移除 `Select` 的 `showClear` 一键清空入口，空列表另有红色 Banner 提示。原「未选择时使用账号默认分组」的降级路径与对应文案随之移除。存量空分组令牌与后端校验语义未改动，此弹窗打开时若为空列表需先选一个分组才能保存。
 
 ### Fixed
+- 修复管理员「所有令牌」按分组查询只能命中优先级 1 分组的问题；查询现可精确匹配令牌 `groups` 中任一分组，同时避免相似名称误命中。
 - 修复编辑令牌会清空多分组配置的数据破坏：`EditTokenModal` 的 field 白名单不含 `groups`/`smart_route_enabled`，每次编辑令牌（改名、限额、过期时间等）都会把这两个字段吞成空串/false。现用 `passthroughRef` 在 `loadToken` 时捕获原值，`submit` 时展开进请求体透传。
 - 修复管理员编辑令牌会丢失智能路由开关：`UpdateTokenAdmin` 遗漏 `cleanToken.SmartRouteEnabled` 赋值（`UpdateToken` 已有此行），现已补齐。
 - 修复令牌 `group` 与 `groups` 字段语义不一致导致的路由缺失：建立不变式 `group == groups[0]`，写侧归一化（`NormalizeGroups()`）+ 启动迁移补齐存量，确保默认分组恒在候选队列首位。修复前 `groups` 不含 `group`，多分组路由只按 `TokenGroups` 构造候选（`channel_select.go:130`），`group` 指向的分组从不被尝试。
