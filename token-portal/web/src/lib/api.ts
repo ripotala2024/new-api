@@ -133,6 +133,7 @@ export async function fetchBrand(): Promise<BrandInfo> {
     heroTitle: str('hero_title'),
     heroSubtitle: str('hero_subtitle'),
     copyright: str('copyright'),
+    faqUrl: str('faq_url'),
   };
 }
 

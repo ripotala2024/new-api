@@ -48,6 +48,7 @@ type Brand struct {
 	Copyright    string // 页脚 © 后主体；空则回落 Company
 	DocsURL      string // 文档站地址，用于 prd-index.html 首页渲染；空则不显示文档入口
 	PortalURL    string // 用户门户地址，用于 prd-index.html 首页渲染；空则不显示门户入口
+	FaqURL       string // 常见问题地址，iframe 打开
 }
 
 // Config 是运行期配置。
@@ -67,6 +68,7 @@ var defaultBrand = Brand{
 	HeroTitle:    "令牌配套服务\n一站到达",
 	HeroSubtitle: "无需账号体系。粘贴 API 令牌即可进入服务中心：查询额度与日志，并打开扩展服务。",
 	Copyright:    "", // 空 → 用 Company
+	FaqURL:       "https://website.lingmiaoai.com/projects/portal/faq/faq.html",
 }
 
 // Load 解析环境变量。站点缺失或格式错误直接失败，避免起一个查不了任何东西的站。
@@ -133,6 +135,9 @@ func loadBrand() Brand {
 	}
 	if v := strings.TrimSpace(os.Getenv("TP_BRAND_PORTAL_URL")); v != "" {
 		b.PortalURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TP_BRAND_FAQ_URL")); v != "" {
+		b.FaqURL = v
 	}
 	return b
 }

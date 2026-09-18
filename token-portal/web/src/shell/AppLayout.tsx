@@ -3,6 +3,7 @@ import {
   FileTextOutlined,
   KeyOutlined,
   LogoutOutlined,
+  QuestionCircleOutlined,
 } from '@ant-design/icons';
 import { Button, Layout, Menu, Space, Typography, theme } from 'antd';
 import type { MenuProps } from 'antd';
@@ -50,6 +51,7 @@ export default function AppLayout() {
       return id ? `svc:${id}` : 'token';
     }
     if (location.pathname.startsWith('/app/token-detail')) return 'token-detail';
+    if (location.pathname.startsWith('/app/faq')) return 'faq';
     return 'token';
   }, [location.pathname]);
 
@@ -84,6 +86,17 @@ export default function AppLayout() {
         })),
       });
     }
+    items.push({
+      type: 'group',
+      label: '帮助与支持',
+      children: [
+        {
+          key: 'faq',
+          icon: <QuestionCircleOutlined />,
+          label: '常见问题',
+        },
+      ],
+    });
     return items;
   }, [services]);
 
@@ -155,6 +168,10 @@ export default function AppLayout() {
               }
               if (key === 'token-detail') {
                 navigate('/app/token-detail');
+                return;
+              }
+              if (key === 'faq') {
+                navigate('/app/faq');
                 return;
               }
               if (key.startsWith('svc:')) {

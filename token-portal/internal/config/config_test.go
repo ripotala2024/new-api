@@ -112,7 +112,7 @@ func TestLoadBrandDefaults(t *testing.T) {
 	keys := []string{
 		"TP_BRAND_COMPANY", "TP_BRAND_SHORT", "TP_BRAND_PRODUCT",
 		"TP_BRAND_TAGLINE", "TP_BRAND_HERO_TITLE", "TP_BRAND_HERO_SUBTITLE",
-		"TP_BRAND_COPYRIGHT",
+		"TP_BRAND_COPYRIGHT", "TP_BRAND_FAQ_URL",
 	}
 	for _, k := range keys {
 		t.Setenv(k, "")
@@ -129,6 +129,9 @@ func TestLoadBrandDefaults(t *testing.T) {
 	if b.Copyright != b.Company {
 		t.Errorf("copyright = %q，want company %q", b.Copyright, b.Company)
 	}
+	if b.FaqURL != defaultBrand.FaqURL {
+		t.Errorf("faq_url = %q，want %q", b.FaqURL, defaultBrand.FaqURL)
+	}
 }
 
 func TestLoadBrandOverrides(t *testing.T) {
@@ -140,6 +143,7 @@ func TestLoadBrandOverrides(t *testing.T) {
 	t.Setenv("TP_BRAND_HERO_TITLE", `业务配套\n服务门户`)
 	t.Setenv("TP_BRAND_HERO_SUBTITLE", "副文案")
 	t.Setenv("TP_BRAND_COPYRIGHT", "智源科技有限公司")
+	t.Setenv("TP_BRAND_FAQ_URL", "https://custom-faq.example.com/faq.html")
 
 	b := loadBrand()
 	if b.Company != "智源业务站" || b.Short != "智源" || b.Product != "智源令牌中心" {
@@ -153,5 +157,8 @@ func TestLoadBrandOverrides(t *testing.T) {
 	}
 	if b.Tagline != "登录后使用配套服务" || b.HeroSubtitle != "副文案" {
 		t.Errorf("tagline/subtitle: %+v", b)
+	}
+	if b.FaqURL != "https://custom-faq.example.com/faq.html" {
+		t.Errorf("faq_url = %q", b.FaqURL)
 	}
 }

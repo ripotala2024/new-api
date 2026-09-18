@@ -697,9 +697,22 @@ func SearchAllTokensForAdmin(params AdminTokenSearchParams, offset int, limit in
 		baseQuery = baseQuery.Where("status = ?", *params.Status)
 	}
 
-	// 分组精确匹配（group 是保留字，使用 commonGroupCol）
+	// 同时匹配优先级 1 的 Group 与 Groups 中的任一完整分组名。
+	// Groups 是 JSON 数组文本，匹配带引号的 JSON 字符串可避免 "vip" 误命中 "vip-plus"。
 	if params.Group != "" {
-		baseQuery = baseQuery.Where(commonGroupCol+" = ?", params.Group)
+		encodedGroup, err := common.Marshal(params.Group)
+		if err != nil {
+			return nil, 0, err
+		}
+		groupPattern := string(encodedGroup)
+		groupPattern = strings.ReplaceAll(groupPattern, "!", "!!")
+		groupPattern = strings.ReplaceAll(groupPattern, "%", "!%")
+		groupPattern = strings.ReplaceAll(groupPattern, "_", "!_")
+		baseQuery = baseQuery.Where(
+			"("+commonGroupCol+" = ? OR groups LIKE ? ESCAPE '!')",
+			params.Group,
+			"%"+groupPattern+"%",
+		)
 	}
 
 	// 统计总数

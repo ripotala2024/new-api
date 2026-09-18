@@ -21,4 +21,5 @@ services:
       - TP_BRAND_COPYRIGHT=${TP_BRAND_COPYRIGHT:-}
       - TP_BRAND_DOCS_URL=${TP_BRAND_DOCS_URL:-}
       - TP_BRAND_PORTAL_URL=${TP_BRAND_PORTAL_URL:-}
+      - TP_BRAND_FAQ_URL=${TP_BRAND_FAQ_URL:-}
     restart: unless-stopped
