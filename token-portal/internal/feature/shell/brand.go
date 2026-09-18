@@ -18,6 +18,7 @@ func handleBrand(b config.Brand) http.HandlerFunc {
 		"hero_title":    b.HeroTitle,
 		"hero_subtitle": b.HeroSubtitle,
 		"copyright":     b.Copyright,
+		"faq_url":       b.FaqURL,
 	}
 	return func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, payload)
