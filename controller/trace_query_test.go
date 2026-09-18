@@ -243,8 +243,10 @@ func TestScanTraceJSONL_RespectsLimitAfterSkipping(t *testing.T) {
 // 直接委托给它），查询侧的前缀由 buildTraceListPrefixes 构造。
 // 任一侧改格式而另一侧没跟上，本测试即失败。
 //
-// 新路径格式下，查询侧在不知道 sessionCreatedAt 的情况下，
-// 使用 token 级前缀扫描所有月份目录，依赖对象键中包含 session_ID 过滤。
+// 路径含日期目录，而查询侧不知道 sessionCreatedAt；无时间区间时只能用
+// token 级前缀递归列举全部日期目录，再靠对象键里的 session_ID 过滤。
+// 前缀集合还包含过渡期的旧前缀（见 TestBuildTraceListPrefixes_IncludesLegacyPrefix），
+// 因此契约是「存在某个前缀命中写入侧的键」，不是「只有一个前缀」。
 func TestBuildOSSPrefixMatchesUploaderKey(t *testing.T) {
 	testTime := time.Date(2026, 8, 15, 10, 0, 0, 0, time.UTC)
 	cases := []struct {
@@ -261,9 +263,8 @@ func TestBuildOSSPrefixMatchesUploaderKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			uploaderKey := common.TraceSessionObjectKey(tc.tokenID, tc.tokenName, testTime, tc.sessionID)
 
-			// 查询侧不知道 sessionCreatedAt，使用 token 级前缀扫描所有月份
 			filter := traceFilter{
-				TokenID: tc.tokenID,
+				TokenID:   tc.tokenID,
 				SessionID: tc.sessionID,
 				TokenIndex: map[int]tokenMeta{
 					tc.tokenID: {Name: tc.tokenName, Key: "sk-test"},
@@ -271,10 +272,17 @@ func TestBuildOSSPrefixMatchesUploaderKey(t *testing.T) {
 				AllowedTokenIDs: map[int]struct{}{tc.tokenID: {}},
 			}
 			prefixes := buildTraceListPrefixes(filter)
-			require.Len(t, prefixes, 1, "token+session 查询应返回单一 token 级前缀")
+			require.NotEmpty(t, prefixes, "token+session 查询必须构造出前缀")
 
-			assert.True(t, strings.HasPrefix(uploaderKey, prefixes[0]),
-				"uploader key %q 未被查询前缀 %q 命中", uploaderKey, prefixes[0])
+			matched := false
+			for _, p := range prefixes {
+				if strings.HasPrefix(uploaderKey, p) {
+					matched = true
+					break
+				}
+			}
+			assert.True(t, matched,
+				"uploader key %q 未被任何查询前缀命中: %v", uploaderKey, prefixes)
 		})
 	}
 }
@@ -333,6 +341,119 @@ func TestBuildTraceListPrefixes_LegacyOnlyWhenTokenNameMissing(t *testing.T) {
 
 	require.Len(t, prefixes, 1, "名称缺失时只应有旧前缀")
 	assert.Equal(t, common.TraceTokenObjectPrefixLegacy(999), prefixes[0])
+}
+
+// ---- 按日前缀收敛 ----
+
+// TestTraceScopedDays_TodayRangeCoversLookback 锁住默认「今天」区间展开出的
+// 日期集合：必须含今天与明天（时钟余量），并向前补足 lookback 天，
+// 否则跨零点归档的会话（路径日期是昨天）会查不到。
+func TestTraceScopedDays_TodayRangeCoversLookback(t *testing.T) {
+	now := time.Now()
+	days := traceScopedDays(traceFilter{
+		StartTime: startOfLocalDay(now).Unix(),
+		EndTime:   now.Unix(),
+	})
+
+	require.NotEmpty(t, days, "有开始时间就必须能收敛到日目录")
+
+	got := make(map[string]bool, len(days))
+	for _, d := range days {
+		got[d.Format("2006-01-02")] = true
+	}
+	for offset := -traceDayPrefixLookback; offset <= traceDayPrefixLookahead; offset++ {
+		want := startOfLocalDay(now).AddDate(0, 0, offset).Format("2006-01-02")
+		assert.True(t, got[want], "日期集合缺少 %s，实际: %v", want, got)
+	}
+
+	// 倒序保证 listTracesFromOSS 的扫描预算优先花在更近的日期上。
+	for i := 1; i < len(days); i++ {
+		assert.True(t, days[i].Before(days[i-1]), "日期必须按倒序排列: %v", days)
+	}
+}
+
+// TestTraceScopedDays_NoStartTimeFallsBack 覆盖无下界的情况：
+// 不给 start_time 就没法枚举日期，必须退回 token 级递归列举而不是从纪元枚举。
+func TestTraceScopedDays_NoStartTimeFallsBack(t *testing.T) {
+	assert.Nil(t, traceScopedDays(traceFilter{EndTime: time.Now().Unix()}))
+}
+
+// TestTraceScopedDays_WideRangeFallsBack 覆盖跨度过大的情况：
+// 几十个日前缀各发一次 ListObjects 比一次递归列举更慢，超阈值就放弃收敛。
+func TestTraceScopedDays_WideRangeFallsBack(t *testing.T) {
+	now := time.Now()
+	assert.Nil(t, traceScopedDays(traceFilter{
+		StartTime: now.AddDate(0, 0, -90).Unix(),
+		EndTime:   now.Unix(),
+	}), "90 天跨度必须退回 token 级列举")
+}
+
+// TestBuildTraceListPrefixes_DayScopedIncludesMonthlyAndLegacy 锁住按日收敛时
+// 三种布局的前缀都在：日目录（当前）、同月的月粒度历史、无分层旧对象。
+// 只加日前缀会让历史数据整体不可见。
+func TestBuildTraceListPrefixes_DayScopedIncludesMonthlyAndLegacy(t *testing.T) {
+	const tokenID = 123
+	const tokenName = "my-token"
+	now := time.Now()
+
+	prefixes := buildTraceListPrefixes(traceFilter{
+		TokenID:    tokenID,
+		StartTime:  startOfLocalDay(now).Unix(),
+		EndTime:    now.Unix(),
+		TokenIndex: map[int]tokenMeta{tokenID: {Name: tokenName, Key: "sk-test"}},
+	})
+
+	assert.Contains(t, prefixes, common.TraceDayObjectPrefix(tokenID, tokenName, now),
+		"当天的日前缀必须存在")
+	assert.Contains(t, prefixes, common.TraceMonthlySessionObjectPrefix(tokenID, tokenName, now),
+		"同月的月粒度历史前缀必须存在")
+	assert.Contains(t, prefixes, common.TraceTokenObjectPrefixLegacy(tokenID),
+		"无分层旧对象没有日期信息，只能整体列举")
+	assert.NotContains(t, prefixes, common.TraceTokenObjectPrefix(tokenID, tokenName),
+		"有区间时不该再退回 token 级递归列举")
+}
+
+// TestBuildTraceListPrefixes_ManyTokensDropDayScoping 锁住前缀预算：
+// token 数 × 天数会把前缀放大到几百个，每个都要一次 ListObjects。
+// 超预算时必须退回 token 级前缀，而不是硬发那么多请求。
+func TestBuildTraceListPrefixes_ManyTokensDropDayScoping(t *testing.T) {
+	now := time.Now()
+	f := callerScope(traceOwnerUserID, false)
+	f.StartTime = startOfLocalDay(now).Unix()
+	f.EndTime = now.Unix()
+	f.AllowedTokenIDs = make(map[int]struct{}, 30)
+	f.TokenIndex = make(map[int]tokenMeta, 30)
+	for id := 1; id <= 30; id++ {
+		f.AllowedTokenIDs[id] = struct{}{}
+		f.TokenIndex[id] = tokenMeta{Name: fmt.Sprintf("token-%d", id), Key: "sk-test"}
+	}
+
+	prefixes := buildTraceListPrefixes(f)
+
+	assert.NotContains(t, prefixes, common.TraceObjectRoot, "绝不能退化成扫全库")
+	for id := 1; id <= 30; id++ {
+		assert.Contains(t, prefixes, common.TraceTokenObjectPrefix(id, fmt.Sprintf("token-%d", id)),
+			"超预算时应退回 token %d 的 token 级前缀", id)
+	}
+}
+
+// TestBuildTraceListPrefixes_SingleTokenKeepsDayScopingWithRange 与上一个用例
+// 互为边界：单 token 时天数不会被放大，按日收敛必须真的生效。
+func TestBuildTraceListPrefixes_SingleTokenKeepsDayScopingWithRange(t *testing.T) {
+	const tokenID = 55
+	const tokenName = "solo-token"
+	now := time.Now()
+
+	f := callerScope(traceOwnerUserID, false)
+	f.StartTime = startOfLocalDay(now).Unix()
+	f.EndTime = now.Unix()
+	f.AllowedTokenIDs = map[int]struct{}{tokenID: {}}
+	f.TokenIndex = map[int]tokenMeta{tokenID: {Name: tokenName, Key: "sk-test"}}
+
+	prefixes := buildTraceListPrefixes(f)
+
+	assert.Contains(t, prefixes, common.TraceDayObjectPrefix(tokenID, tokenName, now))
+	assert.NotContains(t, prefixes, common.TraceTokenObjectPrefix(tokenID, tokenName))
 }
 
 // TestLegacyPrefixDoesNotBleedIntoAdjacentTokenIDs 锁住尾斜杠的作用：
@@ -777,7 +898,6 @@ func newTraceFilesAuthzRouter(t *testing.T, userID, role int) *gin.Engine {
 	return router
 }
 
-
 func TestDownloadTraceFile_Authorization(t *testing.T) {
 	db := setupTraceQueryTestDB(t)
 	resetTraceOSSClientCache(t)
@@ -802,47 +922,68 @@ func TestDownloadTraceFile_Authorization(t *testing.T) {
 	ossClientCache = mockClient
 	ossBucketCache = mockBucket
 
+	// 被拒的用例断言确切状态码；放行的用例只断言「没被闸门拦下」——
+	// mock bucket 里并没有真实对象，取流必然失败，具体错误码不是本测试的契约。
 	tests := []struct {
 		name       string
 		userID     int
 		role       int
 		filePath   string
-		expectCode int
+		rejectCode int // 0 表示应通过授权闸门
 	}{
 		{
-			name:       "管理员可下载任意文件",
-			userID:     1,
-			role:       common.RoleAdminUser,
-			filePath:   "traces/901/session_abc123.jsonl",
-			expectCode: http.StatusFound,
+			name:     "管理员可下载任意文件",
+			userID:   1,
+			role:     common.RoleAdminUser,
+			filePath: "traces/test-token-901_901/202608/15/session_abc123.jsonl",
 		},
 		{
-			name:       "非管理员可下载自己的文件",
-			userID:     100,
-			role:       common.RoleCommonUser,
-			filePath:   "traces/100/session_xyz789.jsonl",
-			expectCode: http.StatusFound,
+			name:     "非管理员可下载自己的文件",
+			userID:   100,
+			role:     common.RoleCommonUser,
+			filePath: "traces/test-token-100_100/202608/15/session_xyz789.jsonl",
+		},
+		{
+			// 月粒度历史对象与最早的无分层旧对象都必须仍可下载。
+			name:     "非管理员可下载自己的月粒度历史文件",
+			userID:   100,
+			role:     common.RoleCommonUser,
+			filePath: "traces/test-token-100_100/202608/session_xyz789.jsonl",
+		},
+		{
+			name:     "非管理员可下载自己的无分层旧文件",
+			userID:   100,
+			role:     common.RoleCommonUser,
+			filePath: "traces/100/session_xyz789.jsonl",
 		},
 		{
 			name:       "非管理员下载别人文件返回 403",
 			userID:     100,
 			role:       common.RoleCommonUser,
-			filePath:   "traces/901/session_abc123.jsonl",
-			expectCode: http.StatusForbidden,
+			filePath:   "traces/test-token-901_901/202608/15/session_abc123.jsonl",
+			rejectCode: http.StatusForbidden,
+		},
+		{
+			// 日目录不能成为绕过授权的新入口：token 段仍是唯一归属依据。
+			name:       "非管理员用日粒度路径下载别人文件仍返回 403",
+			userID:     100,
+			role:       common.RoleCommonUser,
+			filePath:   "traces/test-token-901_901/202609/03/session_other.jsonl",
+			rejectCode: http.StatusForbidden,
 		},
 		{
 			name:       "路径校验：拒绝非 traces/ 前缀",
 			userID:     1,
 			role:       common.RoleAdminUser,
 			filePath:   "hacked/path.jsonl",
-			expectCode: http.StatusBadRequest,
+			rejectCode: http.StatusBadRequest,
 		},
 		{
 			name:       "路径校验：拒绝非 .jsonl 后缀",
 			userID:     1,
 			role:       common.RoleAdminUser,
-			filePath:   "traces/901/session_abc123.txt",
-			expectCode: http.StatusBadRequest,
+			filePath:   "traces/test-token-901_901/202608/15/session_abc123.txt",
+			rejectCode: http.StatusBadRequest,
 		},
 	}
 
@@ -854,7 +995,12 @@ func TestDownloadTraceFile_Authorization(t *testing.T) {
 			req := httptest.NewRequest("GET", fmt.Sprintf("/api/traces/download?file=%s", tt.filePath), nil)
 			router.ServeHTTP(w, req)
 
-			assert.Equal(t, tt.expectCode, w.Code)
+			if tt.rejectCode != 0 {
+				assert.Equal(t, tt.rejectCode, w.Code)
+				return
+			}
+			assert.NotEqual(t, http.StatusForbidden, w.Code, "有权访问的文件不得被判越权")
+			assert.NotEqual(t, http.StatusBadRequest, w.Code, "合法对象键不得被判路径非法")
 		})
 	}
 }
@@ -883,10 +1029,39 @@ func TestParseTraceObjectKeyMatchesUploaderKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			key := common.TraceSessionObjectKey(tc.tokenID, tc.tokenName, testTime, tc.sessionID)
 
-			gotToken, gotSess, err := parseTraceObjectKey(key)
+			parsed, err := parseTraceObjectKey(key)
 			require.NoError(t, err, "写入侧键必须能被查询侧解析: %s", key)
-			assert.Equal(t, tc.tokenID, gotToken)
-			assert.Equal(t, tc.wantSess, gotSess)
+			assert.Equal(t, tc.tokenID, parsed.TokenID)
+			assert.Equal(t, tc.wantSess, parsed.SessionID)
+			assert.Equal(t, "2026-08-15", parsed.DatePartition,
+				"日粒度键必须解析出归属日，前端据此按天分组")
+		})
+	}
+}
+
+// TestParseTraceObjectKeyDatePartitionAcrossLayouts 锁住三种共存布局解析出的
+// 日期分区：日粒度给到天，月粒度历史对象只能给到月，最早的无分层对象为空。
+//
+// 这个字段是前端「按天归类」的唯一依据，落到空串就会让文件退回按对象
+// 最后修改时间分组 —— 跨天归档的会话会被归到错误的日子。
+func TestParseTraceObjectKeyDatePartitionAcrossLayouts(t *testing.T) {
+	createdAt := time.Date(2026, 9, 3, 8, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name string
+		key  string
+		want string
+	}{
+		{"日粒度", common.TraceSessionObjectKey(471, "prod-key", createdAt, "sess-a"), "2026-09-03"},
+		{"月粒度历史", common.TraceSessionObjectKeyMonthly(471, "prod-key", createdAt, "sess-a"), "2026-09"},
+		{"最早无分层", common.TraceSessionObjectKeyLegacy(471, "sess-a"), ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed, err := parseTraceObjectKey(tc.key)
+			require.NoError(t, err)
+			assert.Equal(t, 471, parsed.TokenID)
+			assert.Equal(t, "sess-a", parsed.SessionID)
+			assert.Equal(t, tc.want, parsed.DatePartition)
 		})
 	}
 }
@@ -895,16 +1070,35 @@ func TestParseTraceObjectKeyMatchesUploaderKey(t *testing.T) {
 // 避免下载接口把无法归属的键放过去绕开授权。
 func TestParseTraceObjectKeyRejectsMalformed(t *testing.T) {
 	bad := []string{
-		"traces/session_abc.jsonl",          // 缺 token 段
-		"traces/notanumber/session_a.jsonl", // token 段非数字（旧格式）
-		"traces/471/session_abc.txt",        // 后缀不对
-		"traces/badname_/202608/session_abc.jsonl",        // token_id 为空
-		"traces/badname_notnum/202608/session_abc.jsonl",  // token_id 非数字
+		"traces/session_abc.jsonl",                          // 缺 token 段
+		"traces/notanumber/session_a.jsonl",                 // token 段非数字（旧格式）
+		"traces/471/session_abc.txt",                        // 后缀不对
+		"traces/badname_/202608/15/session_abc.jsonl",       // token_id 为空
+		"traces/badname_notnum/202608/15/session_abc.jsonl", // token_id 非数字
+		"traces/badname_471/202608/15/session_abc.txt",      // 日粒度但后缀不对
 	}
 	for _, key := range bad {
 		t.Run(key, func(t *testing.T) {
-			_, _, err := parseTraceObjectKey(key)
+			_, err := parseTraceObjectKey(key)
 			assert.Error(t, err, "畸形键必须报错: %s", key)
+		})
+	}
+}
+
+// TestParseTraceObjectKeyTolerantOfBadDateSegment 锁住日期段的宽容边界：
+// token 归属明确时，日期段畸形只让 DatePartition 留空，不能整键判非法 ——
+// 那会让人工上传或历史遗留的对象凭空不可列举、不可下载。
+func TestParseTraceObjectKeyTolerantOfBadDateSegment(t *testing.T) {
+	for _, key := range []string{
+		"traces/prod-key_471/notadate/session_abc.jsonl",
+		"traces/prod-key_471/202608/xx/session_abc.jsonl",
+		"traces/prod-key_471/2026/08/15/session_abc.jsonl",
+	} {
+		t.Run(key, func(t *testing.T) {
+			parsed, err := parseTraceObjectKey(key)
+			require.NoError(t, err, "日期段畸形不该让对象不可达: %s", key)
+			assert.Equal(t, 471, parsed.TokenID)
+			assert.Equal(t, "abc", parsed.SessionID)
 		})
 	}
 }

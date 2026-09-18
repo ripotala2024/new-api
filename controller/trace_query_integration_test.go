@@ -47,27 +47,27 @@ func collectViaPrefixes(t *testing.T, allKeys []string, f traceFilter) map[strin
 	t.Helper()
 
 	prefixes := buildTraceListPrefixes(f)
-	visible := make(map[string]string)     // 对象键 -> "tokenID/sessionID"
-	seen := make(map[string]struct{})      // 已见到新路径对象的会话
+	visible := make(map[string]string) // 对象键 -> "tokenID/sessionID"
+	seen := make(map[string]struct{})  // 已见到新路径对象的会话
 
 	for _, prefix := range prefixes {
 		for _, key := range simulateListObjects(allKeys, prefix) {
 			if !strings.HasSuffix(key, ".jsonl") {
 				continue
 			}
-			tid, sid, err := parseTraceObjectKey(key)
+			parsed, err := parseTraceObjectKey(key)
 			if err != nil {
 				continue
 			}
 			if f.RestrictToCaller {
-				if _, allowed := f.AllowedTokenIDs[tid]; !allowed {
+				if _, allowed := f.AllowedTokenIDs[parsed.TokenID]; !allowed {
 					continue
 				}
 			}
-			// 与 listFilesFromOSS 一致：新路径对象一律保留（跨月拆分的
-			// 多个对象都是有效数据），只有旧路径对象在同会话已有新路径
-			// 对象时才跳过。
-			dedupeKey := fmt.Sprintf("%d/%s", tid, sid)
+			// 与 listFilesFromOSS 一致：带日期分层的对象一律保留（跨天/跨月
+			// 拆分的多个对象都是有效数据），只有最早的无分层旧对象在同会话
+			// 已有新对象时才跳过。
+			dedupeKey := fmt.Sprintf("%d/%s", parsed.TokenID, parsed.SessionID)
 			if isLegacyTraceObjectKey(key) {
 				if _, migrated := seen[dedupeKey]; migrated {
 					continue
@@ -96,11 +96,12 @@ func TestIntegration_NewFormatWriteThenQuery(t *testing.T) {
 	const tokenID = 471
 	const tokenName = "prod-key"
 
-	// 写入侧在三个不同月份产出会话，模拟长期运行。
+	// 写入侧在不同月份、同月不同天各产出会话，模拟长期运行。
 	writtenKeys := []string{
 		common.TraceSessionObjectKey(tokenID, tokenName, time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC), "sess-june"),
 		common.TraceSessionObjectKey(tokenID, tokenName, time.Date(2026, 7, 15, 9, 0, 0, 0, time.UTC), "sess-july"),
-		common.TraceSessionObjectKey(tokenID, tokenName, time.Date(2026, 8, 31, 23, 59, 0, 0, time.UTC), "sess-august"),
+		common.TraceSessionObjectKey(tokenID, tokenName, time.Date(2026, 8, 1, 9, 0, 0, 0, time.UTC), "sess-august-1st"),
+		common.TraceSessionObjectKey(tokenID, tokenName, time.Date(2026, 8, 31, 23, 59, 0, 0, time.UTC), "sess-august-31st"),
 	}
 
 	visible := collectViaPrefixes(t, writtenKeys, traceFilter{
@@ -108,11 +109,142 @@ func TestIntegration_NewFormatWriteThenQuery(t *testing.T) {
 		TokenIndex: map[int]tokenMeta{tokenID: {Name: tokenName, Key: "sk-x"}},
 	})
 
-	// token 级前缀依赖 ListObjects 递归，必须跨越全部月份目录。
-	require.Len(t, visible, 3, "三个月份的会话都应可见，实际: %v", visible)
+	// token 级前缀依赖 ListObjects 递归，必须跨越全部月份与日目录。
+	require.Len(t, visible, 4, "各月各日的会话都应可见，实际: %v", visible)
 	assert.Contains(t, sessionsOf(visible), fmt.Sprintf("%d/sess-june", tokenID))
 	assert.Contains(t, sessionsOf(visible), fmt.Sprintf("%d/sess-july", tokenID))
-	assert.Contains(t, sessionsOf(visible), fmt.Sprintf("%d/sess-august", tokenID))
+	assert.Contains(t, sessionsOf(visible), fmt.Sprintf("%d/sess-august-1st", tokenID))
+	assert.Contains(t, sessionsOf(visible), fmt.Sprintf("%d/sess-august-31st", tokenID))
+}
+
+// TestIntegration_MonthlyLayoutStillQueryable 覆盖过渡期：分日之前写下的
+// 月粒度对象（traces/{name}_{id}/{YYYYMM}/session_*.jsonl）必须继续可查。
+// 桶里这类对象量很大，前缀构造漏掉它们等于历史轨迹整体不可见。
+//
+// TODO(migration): 历史对象重整到日目录后删除。
+func TestIntegration_MonthlyLayoutStillQueryable(t *testing.T) {
+	const tokenID = 471
+	const tokenName = "prod-key"
+	createdAt := time.Date(2026, 8, 15, 10, 0, 0, 0, time.UTC)
+
+	allKeys := []string{
+		common.TraceSessionObjectKeyMonthly(tokenID, tokenName, createdAt, "sess-monthly"),
+		common.TraceSessionObjectKey(tokenID, tokenName, createdAt, "sess-daily"),
+	}
+
+	visible := collectViaPrefixes(t, allKeys, traceFilter{
+		TokenID:    tokenID,
+		TokenIndex: map[int]tokenMeta{tokenID: {Name: tokenName, Key: "sk-x"}},
+	})
+
+	require.Len(t, visible, 2, "月粒度与日粒度对象都应可见，实际: %v", visible)
+	assert.Contains(t, sessionsOf(visible), fmt.Sprintf("%d/sess-monthly", tokenID))
+	assert.Contains(t, sessionsOf(visible), fmt.Sprintf("%d/sess-daily", tokenID))
+}
+
+// TestIntegration_DayScopedPrefixesCoverAllLayouts 覆盖按日收敛的前缀集合：
+// 给定时间区间时前缀收窄到日目录，但同月的月粒度历史对象与最早的
+// 无分层旧对象都不能因此丢失。
+//
+// 这是本次分日改造最容易出错的地方：只加日前缀会让历史对象整体不可见。
+func TestIntegration_DayScopedPrefixesCoverAllLayouts(t *testing.T) {
+	const tokenID = 471
+	const tokenName = "prod-key"
+
+	// 区间取「今天」，与前端默认筛选一致。
+	now := time.Now()
+	dayKey := common.TraceSessionObjectKey(tokenID, tokenName, now, "sess-today")
+	monthlyKey := common.TraceSessionObjectKeyMonthly(tokenID, tokenName, now, "sess-monthly")
+	legacyKey := common.TraceSessionObjectKeyLegacy(tokenID, "sess-ancient")
+
+	f := traceFilter{
+		TokenID:    tokenID,
+		StartTime:  startOfLocalDay(now).Unix(),
+		EndTime:    now.Unix(),
+		TokenIndex: map[int]tokenMeta{tokenID: {Name: tokenName, Key: "sk-x"}},
+	}
+
+	prefixes := buildTraceListPrefixes(f)
+	assert.NotContains(t, prefixes, common.TraceTokenObjectPrefix(tokenID, tokenName),
+		"有时间区间时不该退回 token 级递归列举")
+
+	visible := collectViaPrefixes(t, []string{dayKey, monthlyKey, legacyKey}, f)
+
+	require.Len(t, visible, 3, "三种布局的对象都应可见，实际: %v", visible)
+	assert.Contains(t, visible, dayKey)
+	assert.Contains(t, visible, monthlyKey)
+	assert.Contains(t, visible, legacyKey)
+}
+
+// TestIntegration_DayScopedPrefixesExcludeOtherDays 锁住按日收敛真的收窄了范围：
+// 区间外的日目录不该被列举，否则「分到天」只是换个路径，下载仍要扫全月。
+func TestIntegration_DayScopedPrefixesExcludeOtherDays(t *testing.T) {
+	const tokenID = 471
+	const tokenName = "prod-key"
+
+	now := time.Now()
+	todayKey := common.TraceSessionObjectKey(tokenID, tokenName, now, "sess-today")
+	// 30 天前远超 lookback 补偿，必须落在收敛范围之外。
+	oldKey := common.TraceSessionObjectKey(tokenID, tokenName, now.AddDate(0, 0, -30), "sess-old")
+
+	visible := collectViaPrefixes(t, []string{todayKey, oldKey}, traceFilter{
+		TokenID:    tokenID,
+		StartTime:  startOfLocalDay(now).Unix(),
+		EndTime:    now.Unix(),
+		TokenIndex: map[int]tokenMeta{tokenID: {Name: tokenName, Key: "sk-x"}},
+	})
+
+	assert.Contains(t, visible, todayKey, "当天对象必须可见")
+	assert.NotContains(t, visible, oldKey, "区间外的日目录不该被列举")
+}
+
+// TestIntegration_OvernightSessionVisibleInTodayRange 锁住跨零点会话的可见性。
+//
+// 会话要静默 TRACE_SESSION_TIMEOUT 才归档，路径日期取会话最早记录的时间戳。
+// 因此一个 23:50 开始、次日 00:30 归档的会话，文件在「昨天」的日目录里，
+// 而用户按默认的「今天」区间查询 —— 若日前缀不向前补偿天数，这个文件就查不到。
+func TestIntegration_OvernightSessionVisibleInTodayRange(t *testing.T) {
+	const tokenID = 471
+	const tokenName = "prod-key"
+
+	now := time.Now()
+	yesterdayLate := startOfLocalDay(now).Add(-10 * time.Minute) // 昨天 23:50
+	overnightKey := common.TraceSessionObjectKey(tokenID, tokenName, yesterdayLate, "sess-overnight")
+
+	visible := collectViaPrefixes(t, []string{overnightKey}, traceFilter{
+		TokenID:    tokenID,
+		StartTime:  startOfLocalDay(now).Unix(),
+		EndTime:    now.Unix(),
+		TokenIndex: map[int]tokenMeta{tokenID: {Name: tokenName, Key: "sk-x"}},
+	})
+
+	require.Contains(t, visible, overnightKey,
+		"跨零点会话落在昨天的日目录，按今天查询仍必须可见")
+}
+
+// TestIntegration_CrossDaySessionKeepsBothObjects 覆盖跨天会话：后续记录落进
+// 新的日目录，产生同 sessionID 的两个对象。两者内容不同、都是有效数据，
+// 不可被 token+session 去重折叠。
+func TestIntegration_CrossDaySessionKeepsBothObjects(t *testing.T) {
+	const tokenID = 471
+	const tokenName = "prod-key"
+	const sessionID = "sess-overnight"
+
+	beforeKey := common.TraceSessionObjectKey(tokenID, tokenName,
+		time.Date(2026, 8, 15, 23, 50, 0, 0, time.UTC), sessionID)
+	afterKey := common.TraceSessionObjectKey(tokenID, tokenName,
+		time.Date(2026, 8, 16, 0, 20, 0, 0, time.UTC), sessionID)
+	require.NotEqual(t, beforeKey, afterKey, "跨天应产出不同对象键")
+
+	visible := collectViaPrefixes(t, []string{beforeKey, afterKey}, traceFilter{
+		TokenID:    tokenID,
+		TokenIndex: map[int]tokenMeta{tokenID: {Name: tokenName, Key: "sk-x"}},
+	})
+
+	require.Len(t, visible, 2,
+		"跨天拆分的两个对象都应可见，不可被去重折叠，实际: %v", visible)
+	assert.Contains(t, visible, beforeKey, "零点前那段记录不可丢失")
+	assert.Contains(t, visible, afterKey, "零点后那段记录不可丢失")
 }
 
 // TestIntegration_LegacyAndNewCoexist 覆盖过渡期核心场景：
@@ -349,9 +481,9 @@ func TestIntegration_SessionScopedQueryAcrossMonths(t *testing.T) {
 	visible := collectViaPrefixes(t, allKeys, f)
 	filtered := make(map[string]string)
 	for objKey, sess := range visible {
-		_, sid, err := parseTraceObjectKey(objKey)
+		parsed, err := parseTraceObjectKey(objKey)
 		require.NoError(t, err)
-		if strings.Contains(sid, f.SessionID) {
+		if strings.Contains(parsed.SessionID, f.SessionID) {
 			filtered[objKey] = sess
 		}
 	}

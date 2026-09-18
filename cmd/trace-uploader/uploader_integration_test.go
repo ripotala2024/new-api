@@ -51,21 +51,22 @@ func TestIntegration_UploadProducesQueryableKey(t *testing.T) {
 	assert.Equal(t, "flow-2", lines[1]["flow_id"])
 }
 
-// TestIntegration_MonthlyPartitioning 确认分月目录真的按会话创建时间分层，
-// 不同月份的会话落在不同目录，同月份的落在同一目录。
-func TestIntegration_MonthlyPartitioning(t *testing.T) {
+// TestIntegration_DailyPartitioning 确认日期目录真的按会话创建时间分到天，
+// 不同天的会话落在不同目录，同一天的落在同一目录。
+func TestIntegration_DailyPartitioning(t *testing.T) {
 	store := newFakeObjectStore()
 	uploader := NewUploader(store, &stubLocker{grant: true}, "inst-1")
 
 	cases := []struct {
 		sessionID string
 		createdAt time.Time
-		wantMonth string
+		wantDay   string
 	}{
-		{"sess-jun", time.Date(2026, 6, 30, 23, 59, 59, 0, time.UTC), "202606"},
-		{"sess-jul", time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC), "202607"},
-		{"sess-jul-2", time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC), "202607"},
-		{"sess-jan", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), "202701"},
+		{"sess-jun-30", time.Date(2026, 6, 30, 23, 59, 59, 0, time.UTC), "202606/30"},
+		{"sess-jul-01", time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC), "202607/01"},
+		{"sess-jul-01-b", time.Date(2026, 7, 1, 18, 30, 0, 0, time.UTC), "202607/01"},
+		{"sess-jul-20", time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC), "202607/20"},
+		{"sess-jan-01", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), "202701/01"},
 	}
 
 	for _, tc := range cases {
@@ -74,16 +75,26 @@ func TestIntegration_MonthlyPartitioning(t *testing.T) {
 			testRecords(tc.sessionID, "flow-x")))
 	}
 
-	require.Len(t, store.objects, 4, "四个会话应产出四个对象")
+	require.Len(t, store.objects, 5, "五个会话应产出五个对象")
 
 	for _, tc := range cases {
 		key := common.TraceSessionObjectKey(7, "test-token", tc.createdAt, tc.sessionID)
 		require.Contains(t, store.objects, key)
-		assert.Contains(t, key, "/"+tc.wantMonth+"/",
-			"会话 %s 应落在 %s 月目录，实际键 %q", tc.sessionID, tc.wantMonth, key)
+		assert.Contains(t, key, "/"+tc.wantDay+"/",
+			"会话 %s 应落在 %s 日目录，实际键 %q", tc.sessionID, tc.wantDay, key)
 	}
 
-	// 同月两个会话必须共享目录前缀，跨月的不共享。
+	// 同一天两个会话必须共享日目录，跨天的不共享 —— 这是「按天下载」的前提。
+	dayPrefix := common.TraceDayObjectPrefix(7, "test-token", time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC))
+	dayCount := 0
+	for key := range store.objects {
+		if strings.HasPrefix(key, dayPrefix) {
+			dayCount++
+		}
+	}
+	assert.Equal(t, 2, dayCount, "7 月 1 日目录下应有两个会话，前缀 %q", dayPrefix)
+
+	// 月前缀仍要能一次拿到整月（7 月共 3 个会话），日目录不该让月级列举失效。
 	julPrefix := fmt.Sprintf("%s202607/", common.TraceTokenObjectPrefix(7, "test-token"))
 	julCount := 0
 	for key := range store.objects {
@@ -91,7 +102,7 @@ func TestIntegration_MonthlyPartitioning(t *testing.T) {
 			julCount++
 		}
 	}
-	assert.Equal(t, 2, julCount, "七月目录下应有两个会话")
+	assert.Equal(t, 3, julCount, "七月目录下应有三个会话")
 }
 
 // TestIntegration_MultipleBatchesAppendToSameObject 确认同一会话分多批上传时
@@ -113,6 +124,29 @@ func TestIntegration_MultipleBatchesAppendToSameObject(t *testing.T) {
 	require.Len(t, lines, 3, "三批各一条记录应产出三行")
 	assert.Equal(t, "flow-1", lines[0]["flow_id"])
 	assert.Equal(t, "flow-3", lines[2]["flow_id"])
+}
+
+// TestIntegration_CrossDaySessionSplitsIntoTwoObjects 锁住跨天会话的落盘行为：
+// 会话聊过零点后，下一批记录的最早时间戳落在新的一天，因此写进新的日目录。
+// 同一 sessionID 由此对应两个对象，两者内容不同、都是有效数据。
+// 查询侧对应的「不可被去重折叠」断言在
+// controller/trace_query_integration_test.go。
+func TestIntegration_CrossDaySessionSplitsIntoTwoObjects(t *testing.T) {
+	store := newFakeObjectStore()
+	uploader := NewUploader(store, &stubLocker{grant: true}, "inst-1")
+
+	const sessionID = "sess-overnight"
+	before := time.Date(2026, 8, 15, 23, 50, 0, 0, time.UTC)
+	after := time.Date(2026, 8, 16, 0, 20, 0, 0, time.UTC)
+
+	require.NoError(t, uploader.Upload(
+		context.Background(), 7, "test-token", before, sessionID, testRecords(sessionID, "flow-late")))
+	require.NoError(t, uploader.Upload(
+		context.Background(), 7, "test-token", after, sessionID, testRecords(sessionID, "flow-early")))
+
+	require.Len(t, store.objects, 2, "跨天应落成两个对象，实际: %v", keysOf(store.objects))
+	assert.Contains(t, store.objects, common.TraceSessionObjectKey(7, "test-token", before, sessionID))
+	assert.Contains(t, store.objects, common.TraceSessionObjectKey(7, "test-token", after, sessionID))
 }
 
 // TestIntegration_TokenNameSanitizedInPath 确认含特殊字符的令牌名称
@@ -144,9 +178,9 @@ func TestIntegration_TokenNameSanitizedInPath(t *testing.T) {
 			require.Len(t, store.objects, 1)
 			key := keysOf(store.objects)[0]
 
-			// traces/{name}_{id}/{YYYYMM}/session_{sid}.jsonl 恰好 4 段。
+			// traces/{name}_{id}/{YYYYMM}/{DD}/session_{sid}.jsonl 恰好 5 段。
 			segments := strings.Split(key, "/")
-			assert.Len(t, segments, 4,
+			assert.Len(t, segments, 5,
 				"令牌名 %q 未被转义成单层目录，键: %q", tc.tokenName, key)
 			assert.Equal(t, "traces", segments[0])
 			assert.True(t, strings.HasSuffix(segments[1], "_7"),

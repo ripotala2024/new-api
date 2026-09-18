@@ -23,7 +23,7 @@ trace-uploader (独立 Pod, replicas: 2-3)
   4. 生成 JSONL
   5. 上传到 OSS
   ↓
-阿里云 OSS (traces/{token_id}/{session_id}/{YYYY-MM-DD-HH}-{instance_id}.jsonl)
+阿里云 OSS (traces/{令牌名称}_{token_id}/{YYYYMM}/{DD}/session_{session_id}.jsonl)
   ←
 Web 查询页面 (OSS Range 请求 - 只读前 N 行)
 ```
@@ -196,13 +196,15 @@ git push origin trace-uploader-v0.1.0
 ### OSS 路径规则
 
 ```
-traces/{token_id}/{session_id}/{YYYY-MM-DD-HH}-{instance_id}.jsonl
+traces/{令牌名称}_{token_id}/{YYYYMM}/{DD}/session_{session_id}.jsonl
 ```
 
 示例：
 ```
-traces/123/sess-abc/2026-08-05-14-new-api-pod-xyz.jsonl
+traces/prod-key_123/202609/17/session_sess-abc.jsonl
 ```
+
+日期取会话最早记录的时间戳。历史布局（月粒度、最早的无分层格式）查询侧仍兼容。
 
 ## ⚙️ 配置说明
 
@@ -298,11 +300,11 @@ TRACE_SESSION_TIMEOUT=30 \
 go run .
 
 # 6. 等待 30 秒（会话超时）
-# 预期日志: "Uploaded 1 records to OSS: traces/xxx/test-session-e2e/2026-08-05-15-hostname.jsonl"
+# 预期日志: "Appended 1 records to OSS: traces/test-token_123/202609/17/session_test-session-e2e.jsonl (position 0)"
 
 # 7. 验证 OSS 文件
 ossutil ls oss://test-bucket/traces/
-ossutil cat oss://test-bucket/traces/xxx/test-session-e2e/2026-08-05-15-hostname.jsonl
+ossutil cat oss://test-bucket/traces/test-token_123/202609/17/session_test-session-e2e.jsonl
 ```
 
 ## 📚 相关文档
