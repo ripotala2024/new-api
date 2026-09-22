@@ -7,7 +7,7 @@ import {
   formatQuota,
   formatSeconds,
 } from '../../../lib/format';
-import { TokenStatus, type Overview } from '../../../lib/types';
+import type { Overview } from '../../../lib/types';
 
 interface Props {
   data: Overview | null;
@@ -66,21 +66,6 @@ function StatRow({
   );
 }
 
-/** 状态胶囊。用原型的 .tag 而非 antd Tag，与卡内其余自绘块同一套描边。 */
-function statusTag(status: number, text: string) {
-  const tone =
-    status === TokenStatus.Enabled
-      ? 'up'
-      : status === TokenStatus.Exhausted
-        ? 'degraded'
-        : 'down';
-  return (
-    <span className={`tag ${tone}`}>
-      {status === TokenStatus.Enabled ? '✓' : '✕'} {text}
-    </span>
-  );
-}
-
 export default function OverviewPanel({ data, loading, error, rangeLabel }: Props) {
   if (error) {
     return <Alert type="error" message="概览加载失败" description={error} showIcon />;
@@ -99,62 +84,40 @@ export default function OverviewPanel({ data, loading, error, rangeLabel }: Prop
   return (
     <>
       <div className="token-layout">
-        <div className="col-left">
-          <section className="card">
-            <div className="tk-name">
-              <IconBox name="key" />
-              <span className="txt">
-                <span className="k">令牌名称</span>
-                <span className="v" title={data.token_name || undefined}>
-                  {data.token_name || '—'}
-                </span>
+        <section className="card token-summary-card">
+          <div className="tk-name">
+            <IconBox name="key" />
+            <span className="txt">
+              <span className="k">令牌名称</span>
+              <span className="v" title={data.token_name || undefined}>
+                {data.token_name || '—'}
               </span>
-            </div>
-            <div className="tk-fields">
-              <div className="tk-f">
-                <span className="k">状态</span>
-                <span className="v">{statusTag(data.status, data.status_text)}</span>
-              </div>
-              <div className="tk-f">
-                <span className="k">所属用户</span>
-                <span className="v" title={data.owner || undefined}>
-                  {data.owner || '—'}
-                </span>
-              </div>
-              <div className="tk-f">
-                <span className="k">所属部门</span>
-                <span className="v" title={data.dept || undefined}>
-                  {data.dept || '—'}
-                </span>
-              </div>
-            </div>
-          </section>
+            </span>
+          </div>
 
-          <section className="card">
-            <div className="money-card lead">
-              <div className="mc-head">
-                <IconBox name="wallet" size="sm" />
-                <span className="t">剩余额度</span>
-                <span className="spacer" />
+          <div className="money-card lead">
+            <div className="mc-head">
+              <IconBox name="wallet" size="sm" />
+              <span className="t">剩余额度</span>
+              <span className="spacer" />
+            </div>
+            <div className="mc-body">
+              <div className="mc-val">
+                {data.unlimited ? (
+                  '无限'
+                ) : (
+                  <span className={data.remain <= 0 ? 'zero' : undefined}>
+                    {formatQuota(data.remain, symbol, isTokens)}
+                  </span>
+                )}
               </div>
-              <div className="mc-body">
-                <div className="mc-val">
-                  {data.unlimited ? (
-                    '无限'
-                  ) : (
-                    <span className={data.remain <= 0 ? 'zero' : undefined}>
-                      {formatQuota(data.remain, symbol, isTokens)}
-                    </span>
-                  )}
-                </div>
-                <div className="mc-sub">
-                  <span className="k">累计已消耗</span>
-                  <span className="v">{formatQuota(data.used, symbol, isTokens)}</span>
-                </div>
+              <div className="mc-sub">
+                <span className="k">累计已消耗</span>
+                <span className="v">{formatQuota(data.used, symbol, isTokens)}</span>
               </div>
             </div>
-          </section>
-        </div>
+          </div>
+        </section>
 
         <section className="card">
           <CardCap icon="activity" title="调用质量" range={rangeLabel} />

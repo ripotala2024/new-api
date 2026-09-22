@@ -218,7 +218,7 @@
 
 /* ============================================================
    令牌查询页顶部两列
-   左列档案+额度上下堆叠，右列调用质量通高。
+   左列令牌概览，右列调用质量。
    ============================================================ */
 
 .token-layout {
@@ -227,12 +227,6 @@
   gap: 16px;
 }
 
-/* 左列档案+额度为自动堆叠容器，右列调用质量通高 */
-.token-layout > .col-left {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
 .token-layout > .card {
   margin-bottom: 0;
   display: flex;
@@ -269,8 +263,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 14px 18px 4px;
-  padding: 12px 14px;
+  margin: 16px 18px 0;
+  padding: 14px 16px;
   background: var(--brand-weak);
   border-radius: var(--radius-sm);
 }
@@ -387,6 +381,10 @@
   flex-direction: column;
   gap: 12px;
   flex: 1;
+}
+.token-summary-card .money-card {
+  margin-top: 16px;
+  border-top: 1px solid var(--border);
 }
 .money-card .mc-head {
   display: flex;
@@ -629,57 +627,12 @@
   }
 }
 
-/* ---------- 档案卡横排三字段 ---------- */
-.tk-fields {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  padding: 6px 18px 16px;
-}
-/* 列之间用 1px 竖线断句：横排后三组「标签 + 值」紧邻，只靠间距会读成一句话。
-   竖线只加在第二、三列左侧，padding 让文字不贴线。 */
-.tk-f {
-  min-width: 0;
-  padding: 2px 14px;
-}
-.tk-f:first-child {
-  padding-left: 0;
-}
-.tk-f + .tk-f {
-  border-left: 1px solid var(--border);
-}
-.tk-f .k {
-  display: block;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--text-dim);
-}
-/* 值维持 14px 常规体，和右侧质量卡的指标数字不同重量（那些是要横向比对的数，
-   这三个只是身份说明）。整列可能装不下长部门名，溢出省略并留 title。 */
-.tk-f .v {
-  display: block;
-  max-width: 100%;
-  font-size: 14px;
-  line-height: 22px;
-  font-weight: 500;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* 名称块下缘贴紧字段区 */
-.token-layout .col-left > .card:first-child .tk-name {
-  margin-bottom: 2px;
-}
-
-/* 右列质量卡由 grid 的 align-items:stretch 拉到左列两卡之和的高度，
-   五行均摊富余高度（stat-row 的 flex:1）。左列收缩后每行落在 65px 左右，
-   96px 上限只是防内容再变时行距松到读不出「这五行是同一张卡」，正常不触发。 */
+/* 两列卡片等高时，五行均摊调用质量卡的富余高度。 */
 .token-layout > .card .stat-row {
   max-height: 96px;
 }
 
-/* 窄屏：两列改为竖排，左列内部堆叠保持 */
+/* 窄屏：两张卡改为竖排。 */
 @media (max-width: 1100px) {
   .token-layout {
     grid-template-columns: 1fr;
@@ -691,21 +644,5 @@
   /* 竖排后不再需要靠行高凑等高 */
   .token-layout .stat-row {
     min-height: 52px;
-  }
-  /* 档案三字段收成单列 */
-  .tk-fields {
-    grid-template-columns: 1fr;
-    padding: 4px 18px 12px;
-  }
-  .tk-f {
-    padding: 6px 0;
-  }
-  .tk-f:first-child {
-    padding-left: 0;
-  }
-  .tk-f + .tk-f {
-    border-left: 0;
-    border-top: 1px solid var(--border);
-    padding-top: 10px;
   }
 }

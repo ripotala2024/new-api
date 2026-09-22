@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Client Info": "客户端信息",
+    "Client": "客户端",
+    "Client Headers": "客户端特征头",
+    "User Agent": "User Agent",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

@@ -33,6 +33,41 @@ func appendRequestPath(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other
 	}
 }
 
+// appendClientInfo 提取客户端信息（UA + 版本头白名单）写入 other["client_info"]。
+// 用于分析客户端类型/版本分布，辅助 API 兼容性决策与客户端问题定位。
+func appendClientInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
+	if other == nil {
+		return
+	}
+	userAgent := ""
+	if ctx != nil && ctx.Request != nil {
+		userAgent = ctx.Request.UserAgent()
+	}
+	if userAgent == "" && relayInfo != nil && relayInfo.RequestHeaders != nil {
+		userAgent = relayInfo.RequestHeaders["User-Agent"]
+	}
+	if userAgent == "" {
+		return
+	}
+
+	var headers map[string]string
+	if relayInfo != nil && len(relayInfo.RequestHeaders) > 0 {
+		headers = relayInfo.RequestHeaders
+	} else if ctx != nil && ctx.Request != nil && len(ctx.Request.Header) > 0 {
+		headers = make(map[string]string, len(ctx.Request.Header))
+		for k := range ctx.Request.Header {
+			if val := ctx.Request.Header.Get(k); val != "" {
+				headers[k] = val
+			}
+		}
+	}
+
+	clientInfo := ExtractClientInfo(userAgent, headers)
+	if len(clientInfo) > 0 {
+		other["client_info"] = clientInfo
+	}
+}
+
 func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelRatio, groupRatio, completionRatio float64,
 	cacheTokens int, cacheRatio float64, modelPrice float64, userGroupRatio float64) map[string]interface{} {
 	other := make(map[string]interface{})
@@ -79,6 +114,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 
 	other["admin_info"] = adminInfo
 	appendRequestPath(ctx, relayInfo, other)
+	appendClientInfo(ctx, relayInfo, other)
 	appendRequestConversionChain(relayInfo, other)
 	appendFinalRequestFormat(relayInfo, other)
 	appendBillingInfo(relayInfo, other)
@@ -267,6 +303,7 @@ func GenerateMjOtherInfo(relayInfo *relaycommon.RelayInfo, priceData types.Price
 		other["user_group_ratio"] = priceData.GroupRatioInfo.GroupSpecialRatio
 	}
 	appendRequestPath(nil, relayInfo, other)
+	appendClientInfo(nil, relayInfo, other)
 	return other
 }
 
