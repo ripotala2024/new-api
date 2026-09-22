@@ -50,6 +50,24 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 		other["is_model_mapped"] = true
 		other["upstream_model_name"] = info.UpstreamModelName
 	}
+	// 采集客户端信息（任务类 relay 也走同一记账链路，防御空指针并采集请求头）
+	if c != nil && c.Request != nil {
+		if userAgent := c.Request.UserAgent(); userAgent != "" {
+			var headers map[string]string
+			if len(c.Request.Header) > 0 {
+				headers = make(map[string]string, len(c.Request.Header))
+				for k := range c.Request.Header {
+					if val := c.Request.Header.Get(k); val != "" {
+						headers[k] = val
+					}
+				}
+			}
+			clientInfo := ExtractClientInfo(userAgent, headers)
+			if len(clientInfo) > 0 {
+				other["client_info"] = clientInfo
+			}
+		}
+	}
 	logParams := model.RecordConsumeLogParams{
 		ChannelId: info.ChannelId,
 		ModelName: info.OriginModelName,

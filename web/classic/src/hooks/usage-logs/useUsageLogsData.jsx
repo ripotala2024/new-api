@@ -676,6 +676,45 @@ export const useLogsData = () => {
           value: other.request_path,
         });
       }
+      const clientInfo = other?.client_info || (other?.user_agent ? { user_agent: other.user_agent } : null);
+      if (clientInfo) {
+        let clientDesc = '';
+        if (clientInfo.client_name) {
+          clientDesc = clientInfo.client_name;
+          if (clientInfo.client_version) {
+            clientDesc += ` / ${clientInfo.client_version}`;
+          }
+          if (clientInfo.sdk_version) {
+            clientDesc += ` (SDK: ${clientInfo.sdk_version})`;
+          }
+        }
+        if (clientDesc) {
+          expandDataLocal.push({
+            key: t('客户端'),
+            value: clientDesc,
+          });
+        }
+        if (clientInfo.user_agent) {
+          expandDataLocal.push({
+            key: t('User Agent'),
+            value: (
+              <div style={{ maxWidth: 800, whiteSpace: 'normal', wordBreak: 'break-all', fontFamily: 'monospace', fontSize: '12px' }}>
+                {clientInfo.user_agent}
+              </div>
+            ),
+          });
+        }
+        if (clientInfo.client_headers && Object.keys(clientInfo.client_headers).length > 0) {
+          expandDataLocal.push({
+            key: t('客户端特征头'),
+            value: (
+              <div style={{ maxWidth: 800, whiteSpace: 'pre-line', wordBreak: 'break-all', fontFamily: 'monospace', fontSize: '11px', background: 'rgba(0,0,0,0.03)', padding: '6px 8px', borderRadius: '4px' }}>
+                {Object.entries(clientInfo.client_headers).map(([k, v]) => `${k}: ${v}`).join('\n')}
+              </div>
+            ),
+          });
+        }
+      }
       if (isAdminUser && other?.stream_status) {
         const ss = other.stream_status;
         const isOk = ss.status === 'ok';

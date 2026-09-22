@@ -96,7 +96,16 @@ export interface ChannelAffinityInfo {
   using_group?: string
 }
 
+export interface ClientInfoData {
+  client_name?: string
+  client_version?: string
+  sdk_version?: string
+  user_agent?: string
+  client_headers?: Record<string, string>
+}
+
 export interface LogOtherData {
+  client_info?: ClientInfoData
   admin_info?: {
     is_multi_key?: boolean
     multi_key_index?: number

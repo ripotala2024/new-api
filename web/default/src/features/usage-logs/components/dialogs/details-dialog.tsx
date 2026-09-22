@@ -30,6 +30,7 @@ import {
   UserCog,
   Info,
   LogIn,
+  Laptop,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -537,6 +538,13 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const channelChain =
     useChannel && useChannel.length > 0 ? useChannel.join(' → ') : undefined
 
+  const clientInfo =
+    other?.client_info ||
+    (other?.user_agent ? { user_agent: other.user_agent } : undefined)
+  const clientDisplayName = clientInfo?.client_name
+    ? `${clientInfo.client_name}${clientInfo.client_version ? ` / ${clientInfo.client_version}` : ''}`
+    : undefined
+
   return (
     <Dialog
       open={props.open}
@@ -665,6 +673,82 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
         </div>
+
+        {/* Client info (User-Agent, client name/version, SDK version, headers) */}
+        {clientInfo && (
+          <DetailSection
+            icon={<Laptop className='size-3.5' aria-hidden='true' />}
+            label={t('Client Info')}
+          >
+            <div className='min-w-0 space-y-1.5'>
+              {clientDisplayName && (
+                <DetailRow
+                  label={t('Client')}
+                  value={
+                    <span className='font-medium'>
+                      {clientDisplayName}
+                      {clientInfo.sdk_version && (
+                        <span className='text-muted-foreground font-normal'>
+                          {' '}
+                          (SDK: {clientInfo.sdk_version})
+                        </span>
+                      )}
+                    </span>
+                  }
+                  mono
+                />
+              )}
+              {clientInfo.user_agent && (
+                <div className='relative min-w-0'>
+                  <Button
+                    variant='ghost'
+                    size='sm'
+                    className='absolute top-0 right-0 h-5 w-5 p-0'
+                    onClick={() => copyToClipboard(clientInfo.user_agent!)}
+                    title={t('Copy to clipboard')}
+                    aria-label={t('Copy to clipboard')}
+                  >
+                    {copiedText === clientInfo.user_agent ? (
+                      <Check className='size-3 text-green-600' />
+                    ) : (
+                      <Copy className='size-3' />
+                    )}
+                  </Button>
+                  <div className='pr-6'>
+                    <DetailRow
+                      label={t('User Agent')}
+                      value={clientInfo.user_agent}
+                      mono
+                    />
+                  </div>
+                </div>
+              )}
+              {clientInfo.client_headers &&
+                Object.keys(clientInfo.client_headers).length > 0 && (
+                  <div className='space-y-1 pt-1'>
+                    <span className='text-muted-foreground text-xs'>
+                      {t('Client Headers')}
+                    </span>
+                    <div className='bg-background/60 space-y-0.5 rounded border p-2 font-mono text-[11px] leading-relaxed'>
+                      {Object.entries(clientInfo.client_headers).map(
+                        ([key, val]) => (
+                          <div
+                            key={key}
+                            className='flex min-w-0 items-start gap-2 break-all'
+                          >
+                            <span className='text-muted-foreground shrink-0 select-none'>
+                              {key}:
+                            </span>
+                            <span>{val}</span>
+                          </div>
+                        )
+                      )}
+                    </div>
+                  </div>
+                )}
+            </div>
+          </DetailSection>
+        )}
 
         {/* Request conversion (admin only, not for refund) */}
         {showConversion && (
