@@ -174,14 +174,6 @@ export default function TokenDetailPage() {
                 <span className="v">{statusTag(data.status, data.status_text)}</span>
               </div>
               <div className="item">
-                <span className="k">所属用户</span>
-                <span className="v">{data.owner || '—'}</span>
-              </div>
-              <div className="item">
-                <span className="k">所属部门</span>
-                <span className="v">{data.dept || '—'}</span>
-              </div>
-              <div className="item">
                 <span className="k">RPM 限制</span>
                 <span className="v">
                   {data.rpm_limit > 0 ? formatNumber(data.rpm_limit) : '不限'}
