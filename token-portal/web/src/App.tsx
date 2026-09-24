@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import FaqPage from './features/faq/FaqPage';
 import IframePage from './features/iframe-service/IframePage';
+import NoticePage from './features/notice/NoticePage';
 import TokenDetailPage from './features/token-detail/TokenDetailPage';
 import TokenQueryPage from './features/token-query/TokenQueryPage';
 import { fetchBrand } from './lib/api';
@@ -106,6 +107,7 @@ export default function App() {
                 <Route path="token" element={<TokenQueryPage />} />
                 <Route path="token-detail" element={<TokenDetailPage />} />
                 <Route path="faq" element={<FaqPage />} />
+                <Route path="notice" element={<NoticePage />} />
                 <Route path="services/:id" element={<IframePage />} />
               </Route>
               <Route path="*" element={<Navigate to="/" replace />} />

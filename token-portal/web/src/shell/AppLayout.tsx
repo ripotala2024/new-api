@@ -3,6 +3,7 @@ import {
   FileTextOutlined,
   KeyOutlined,
   LogoutOutlined,
+  NotificationOutlined,
   QuestionCircleOutlined,
 } from '@ant-design/icons';
 import { Button, Layout, Menu, Space, Typography, theme } from 'antd';
@@ -52,6 +53,7 @@ export default function AppLayout() {
     }
     if (location.pathname.startsWith('/app/token-detail')) return 'token-detail';
     if (location.pathname.startsWith('/app/faq')) return 'faq';
+    if (location.pathname.startsWith('/app/notice')) return 'notice';
     return 'token';
   }, [location.pathname]);
 
@@ -94,6 +96,11 @@ export default function AppLayout() {
           key: 'faq',
           icon: <QuestionCircleOutlined />,
           label: '常见问题',
+        },
+        {
+          key: 'notice',
+          icon: <NotificationOutlined />,
+          label: '站点公告',
         },
       ],
     });
@@ -172,6 +179,10 @@ export default function AppLayout() {
               }
               if (key === 'faq') {
                 navigate('/app/faq');
+                return;
+              }
+              if (key === 'notice') {
+                navigate('/app/notice');
                 return;
               }
               if (key.startsWith('svc:')) {
