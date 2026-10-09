@@ -100,7 +100,7 @@ export default function AppLayout() {
         {
           key: 'notice',
           icon: <NotificationOutlined />,
-          label: '站点公告',
+          label: '平台公告',
         },
       ],
     });
