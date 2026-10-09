@@ -28,12 +28,12 @@ export default function NoticePage() {
             zIndex: 10,
           }}
         >
-          <Spin size="large" tip="加载站点公告..." />
+          <Spin size="large" tip="加载平台公告..." />
         </div>
       )}
       <iframe
         src={NOTICE_URL}
-        title="站点公告"
+        title="平台公告"
         style={{
           border: 0,
           width: '100%',
