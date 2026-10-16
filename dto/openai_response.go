@@ -225,6 +225,7 @@ type Usage struct {
 	CompletionTokens     int    `json:"completion_tokens"`
 	TotalTokens          int    `json:"total_tokens"`
 	PromptCacheHitTokens int    `json:"prompt_cache_hit_tokens,omitempty"`
+	CacheCreationTokens  int    `json:"cache_creation_tokens,omitempty"`
 	UsageSemantic        string `json:"usage_semantic,omitempty"`
 	UsageSource          string `json:"usage_source,omitempty"`
 
@@ -242,6 +243,29 @@ type Usage struct {
 	Cost any `json:"cost,omitempty"`
 }
 
+// GetCacheCreationTokens normalizes upstream aliases for the same cache write
+// bucket. Prefer token details and never add aliases together.
+func (u *Usage) GetCacheCreationTokens() int {
+	if u == nil {
+		return 0
+	}
+	if u.PromptTokensDetails.CachedCreationTokens != 0 {
+		return u.PromptTokensDetails.CachedCreationTokens
+	}
+	if u.PromptTokensDetails.CacheWriteTokens != 0 {
+		return u.PromptTokensDetails.CacheWriteTokens
+	}
+	if u.InputTokensDetails != nil {
+		if u.InputTokensDetails.CachedCreationTokens != 0 {
+			return u.InputTokensDetails.CachedCreationTokens
+		}
+		if u.InputTokensDetails.CacheWriteTokens != 0 {
+			return u.InputTokensDetails.CacheWriteTokens
+		}
+	}
+	return u.CacheCreationTokens
+}
+
 type OpenAIVideoResponse struct {
 	Id        string `json:"id" example:"file-abc123"`
 	Object    string `json:"object" example:"file"`
@@ -255,6 +279,7 @@ type OpenAIVideoResponse struct {
 type InputTokenDetails struct {
 	CachedTokens         int `json:"cached_tokens"`
 	CachedCreationTokens int `json:"cached_creation_tokens,omitempty"`
+	CacheWriteTokens     int `json:"cache_write_tokens,omitempty"`
 	TextTokens           int `json:"text_tokens"`
 	AudioTokens          int `json:"audio_tokens"`
 	ImageTokens          int `json:"image_tokens"`
