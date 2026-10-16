@@ -8,7 +8,11 @@ import (
 )
 
 func applyUsagePostProcessing(info *relaycommon.RelayInfo, usage *dto.Usage, responseBody []byte) {
-	if info == nil || usage == nil {
+	if usage == nil {
+		return
+	}
+	usage.PromptTokensDetails.CachedCreationTokens = usage.GetCacheCreationTokens()
+	if info == nil {
 		return
 	}
 
