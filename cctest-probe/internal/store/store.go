@@ -213,7 +213,9 @@ func (s *Store) CompleteRun(ctx context.Context, id int64, res *cctest.CheckResu
 		   swap_suspected=?, scores_json=?, token_audit_json=?,
 		   attribution_json=?, raw_json=?, finished_at=?
 		 WHERE id=?`,
-		status, failureKind, res.Error, res.Mode,
+		// DisplayMode 而非裸 Mode：深测响应不含 mode 字段，
+		// 裸存会在历史表留空白格
+		status, failureKind, res.Error, res.DisplayMode(),
 		verdictOf(status, res.VerdictKey), totalScore, res.ResponseModel,
 		res.StreamChannel, res.NonStreamChannel, latencyMs,
 		swapSuspected, string(scoresJSON), string(res.TokenAudit),

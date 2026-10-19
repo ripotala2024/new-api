@@ -112,6 +112,20 @@ vim .env
 
 浅测的回报比预期高：`swapSuspected` 是明确的布尔结论，驱动"是否被换"的判断比用分数靠谱。
 
+两套响应的字段差异（2026-10-19 用真实 key 对打确认）：
+
+| 字段 | 浅测 | 深测 |
+|------|------|------|
+| `mode` | `"attribution"` | **不存在** |
+| `provider` | `"claude"` / `"codex"` | **不存在** |
+| `latencyMs` / 任何延迟字段 | **不存在** | ✅ |
+| `streamChannel` / `nonStreamChannel` | **不存在** | ✅ |
+| `tokenAudit` / `tokenBaseline` | **不存在** | ✅ |
+| `infoChecks` / `hasVertex` / `metrics` | 不存在 | ✅（文档未提） |
+| `scores` 维数 | 1 | 11 |
+
+两处连带影响：`IsDeep()` 靠"深测无 mode"成立（空串归深测）；浅测记录的延迟列永远为空，详情页标注了"仅深测提供"以免被当成故障。
+
 ### 3. `/api/v1/status` 不是文档说的那个
 
 文档称它返回账号级检测聚合（totalChecks、avgScore、successRate…）。实测它返回的是**上游厂商状态镜像**（OpenAI / Claude / Gemini 的 status 页），而且**不需要鉴权**——不带 key、带错误 key 都返回 200 同样内容。

@@ -35,6 +35,10 @@ const (
 // modeAttribution 是浅测的 mode 值，用于区分两套响应体系。
 const modeAttribution = "attribution"
 
+// modeFull 是我们给深测补的 mode 值。cctest 深测响应不含 mode 字段，
+// 这个值由 DisplayMode() 合成，不来自上游。
+const modeFull = "full"
+
 // CheckRequest 是发起检测的请求体。
 //
 // Provider 不带 omitempty：它必须始终出现。实测表明 cctest 在 provider 缺失
@@ -79,9 +83,14 @@ type Attribution struct {
 // VerdictKey 不做枚举校验：spec §12 记录了浅测可能存在未观测到的第三种取值，
 // 且 cctest 可能新增判定。未知值原样保留，由展示层降级处理。
 type CheckResult struct {
-	Status        string         `json:"status"`
-	Mode          string         `json:"mode"`
-	Provider      string         `json:"provider"`
+	Status string `json:"status"`
+
+	// Mode 与 Provider 只有浅测响应才有（2026-10-19 实测确认）：
+	// 浅测返回 mode:"attribution" + provider:"claude"/"codex"，
+	// 深测**两个字段都不存在**，故二者在深测结果里恒为空串。
+	// 不要据此认为解析出错——IsDeep() 正是靠这个差异判定的。
+	Mode     string `json:"mode"`
+	Provider string `json:"provider"`
 	Step          int            `json:"step"`
 	StepName      string         `json:"stepName"`
 	Progress      float64        `json:"progress"`
@@ -136,7 +145,22 @@ func (r *CheckResult) IsTerminal() bool {
 	return r.Status == StatusDone || r.Status == StatusError
 }
 
-// IsDeep 判断这是否为完整检测的结果。浅测的 mode 是 "attribution"。
+// IsDeep 判断这是否为完整检测的结果。
+//
+// 浅测 mode == "attribution"，深测**不返回 mode 字段**（实测确认），
+// 故空串归入深测。判定用 mode 而非 scores 长度：某一维检测失败时
+// scores 可能不足 11 项，按长度判会把失败的深测误判成浅测。
 func (r *CheckResult) IsDeep() bool {
 	return r.Mode != modeAttribution
+}
+
+// DisplayMode 返回用于展示与落库的归一化 mode。
+//
+// 深测的 mode 字段不存在，直接存空串会让历史表出现空白格；
+// 这里补成 "full"，与浅测的 "attribution" 对称。
+func (r *CheckResult) DisplayMode() string {
+	if r.Mode == "" {
+		return modeFull
+	}
+	return r.Mode
 }
