@@ -1,0 +1,263 @@
+// Package config 读取并校验 probe.yaml，把密钥占位符展开成真实值。
+//
+// # 为什么 yaml 管结构、env 管密钥
+//
+// 档位、模型清单、cron 这类多行结构塞进环境变量会退化成逗号分隔串，难读难
+// review；而密钥进仓是硬伤。故 probe.yaml 进仓但只写 ${VAR} 占位符，真实值
+// 走 .env。展开只作用于 cctest.api_key 与 tiers[].sk 两处——其他字段不该引
+// env，全文档展开会让配置行为难以预测。
+//
+// # 为什么 fail fast
+//
+// 这个服务的检测会花真金白银（每次深测约 $0.3 + 1 credit）。配置错误若等到
+// 第一次 cron 触发才暴露，要么白烧 credit，要么静默不检测而运维以为在跑。
+// 故全部校验在启动时做完，任一不过即退出。
+package config
+
+import (
+	"fmt"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// 默认值。省略这些字段时若取零值，轮询会变成忙等（interval=0）、任务会立刻
+// 超时（timeout=0）、调度器会永远拿不到并发令牌（concurrency=0）。
+const (
+	defaultBaseURL      = "https://cctest.ai"
+	defaultPollInterval = 3 * time.Second
+	defaultTaskTimeout  = 15 * time.Minute
+	defaultMaxRetries   = 2
+	defaultConcurrency  = 1
+	defaultRetentionDay = 90
+)
+
+// Config 是 probe.yaml 的完整结构。
+type Config struct {
+	TargetURL     string         `yaml:"target_url"`
+	CCTest        CCTestConfig   `yaml:"cctest"`
+	Schedule      ScheduleConfig `yaml:"schedule"`
+	DefaultModels []string       `yaml:"default_models"`
+	Tiers         []Tier         `yaml:"tiers"`
+	Public        PublicConfig   `yaml:"public"`
+}
+
+// CCTestConfig 是 cctest.ai 的接入参数。
+type CCTestConfig struct {
+	APIKey       string        `yaml:"api_key"`
+	BaseURL      string        `yaml:"base_url"`
+	PollInterval time.Duration `yaml:"poll_interval"`
+	TaskTimeout  time.Duration `yaml:"task_timeout"`
+	MaxRetries   int           `yaml:"max_retries"`
+}
+
+// ScheduleConfig 是两档节奏与并发闸门。
+type ScheduleConfig struct {
+	Shallow     RhythmConfig `yaml:"shallow"`
+	Deep        RhythmConfig `yaml:"deep"`
+	Concurrency int          `yaml:"concurrency"`
+}
+
+// RhythmConfig 是单档节奏：何时跑、跑多深。
+//
+// AttributionOnly 与 CheckTokenUsage 直接对应 cctest 的请求参数：前者 3 轮
+// 只做指纹归因，后者 11 轮完整检测加 token 用量审计。两者的响应结构不同且
+// 总分不可比（见 spec §3.7）。
+type RhythmConfig struct {
+	Cron            string `yaml:"cron"`
+	AttributionOnly bool   `yaml:"attribution_only"`
+	CheckTokenUsage bool   `yaml:"check_token_usage"`
+	Enabled         bool   `yaml:"enabled"`
+}
+
+// PublicConfig 约束对外公开页。RetentionDays 只限制公开页回溯范围，不删数据。
+type PublicConfig struct {
+	Enabled       bool `yaml:"enabled"`
+	RetentionDays int  `yaml:"retention_days"`
+}
+
+// Tier 是一个档位：一个 sk，一组待检模型。
+type Tier struct {
+	ID     string   `yaml:"id"`
+	Name   string   `yaml:"name"`
+	SK     string   `yaml:"sk"`
+	Models []string `yaml:"models"`
+}
+
+// EffectiveModels 返回该档位实际要检测的模型：自身 Models 非空则用之，
+// 否则回落到全局 default_models。
+func (t Tier) EffectiveModels(defaults []string) []string {
+	if len(t.Models) > 0 {
+		return t.Models
+	}
+	return defaults
+}
+
+// placeholderRe 匹配 ${VAR} 形式的环境变量占位符。
+var placeholderRe = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$`)
+
+// Load 读取 yamlPath，展开密钥占位符，补默认值，然后校验。
+// 任一校验不过即返回 error，调用方应当据此终止启动。
+func Load(yamlPath string) (*Config, error) {
+	raw, err := os.ReadFile(yamlPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取配置 %s: %w", yamlPath, err)
+	}
+
+	var cfg Config
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		return nil, fmt.Errorf("解析配置 %s: %w", yamlPath, err)
+	}
+
+	if err := cfg.expandSecrets(); err != nil {
+		return nil, err
+	}
+	cfg.applyDefaults()
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+// expandSecrets 把 cctest.api_key 与各 tier 的 sk 中的 ${VAR} 换成环境变量值。
+// 变量未设置时报错并点名该变量——否则用户只会看到"sk 为空"而不知该设哪个。
+func (c *Config) expandSecrets() error {
+	expanded, err := expandPlaceholder(c.CCTest.APIKey, "cctest.api_key")
+	if err != nil {
+		return err
+	}
+	c.CCTest.APIKey = expanded
+
+	for i := range c.Tiers {
+		where := fmt.Sprintf("tier %q 的 sk", c.Tiers[i].ID)
+		expanded, err := expandPlaceholder(c.Tiers[i].SK, where)
+		if err != nil {
+			return err
+		}
+		c.Tiers[i].SK = expanded
+	}
+	return nil
+}
+
+// expandPlaceholder 展开单个值。非占位符形式的值原样返回（支持内联密钥，
+// 便于本地调试）。
+func expandPlaceholder(value, where string) (string, error) {
+	m := placeholderRe.FindStringSubmatch(strings.TrimSpace(value))
+	if m == nil {
+		return value, nil
+	}
+	name := m[1]
+	got, ok := os.LookupEnv(name)
+	if !ok || got == "" {
+		return "", fmt.Errorf("%s 引用了环境变量 %s，但该变量未设置或为空", where, name)
+	}
+	return got, nil
+}
+
+// applyDefaults 补齐可省略字段。
+func (c *Config) applyDefaults() {
+	if c.CCTest.BaseURL == "" {
+		c.CCTest.BaseURL = defaultBaseURL
+	}
+	if c.CCTest.PollInterval <= 0 {
+		c.CCTest.PollInterval = defaultPollInterval
+	}
+	if c.CCTest.TaskTimeout <= 0 {
+		c.CCTest.TaskTimeout = defaultTaskTimeout
+	}
+	if c.CCTest.MaxRetries < 0 {
+		c.CCTest.MaxRetries = defaultMaxRetries
+	}
+	if c.Schedule.Concurrency <= 0 {
+		c.Schedule.Concurrency = defaultConcurrency
+	}
+	if c.Public.RetentionDays <= 0 {
+		c.Public.RetentionDays = defaultRetentionDay
+	}
+}
+
+// validate 执行 spec §4.5 的全部启动校验。
+func (c *Config) validate() error {
+	if err := validateTargetURL(c.TargetURL); err != nil {
+		return err
+	}
+	if err := validateAPIKey(c.CCTest.APIKey); err != nil {
+		return err
+	}
+	return c.validateTiers()
+}
+
+func validateTargetURL(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return fmt.Errorf("target_url 不能为空")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("target_url 不是合法 URL: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("target_url 必须是 http(s) 绝对地址，当前为 %q", raw)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("target_url 缺少主机名: %q", raw)
+	}
+	return nil
+}
+
+func validateAPIKey(key string) error {
+	if strings.TrimSpace(key) == "" {
+		return fmt.Errorf("cctest.api_key 不能为空")
+	}
+	// cctest 控制台生成的 key 统一是 cct- 前缀。在本地拦住比等上游返回
+	// 401 Invalid API key 更早暴露配错。
+	if !strings.HasPrefix(key, "cct-") {
+		return fmt.Errorf("cctest.api_key 必须以 cct- 开头")
+	}
+	return nil
+}
+
+func (c *Config) validateTiers() error {
+	if len(c.Tiers) == 0 {
+		return fmt.Errorf("至少需要配置一个 tier")
+	}
+	seenID := make(map[string]bool, len(c.Tiers))
+	for _, t := range c.Tiers {
+		if strings.TrimSpace(t.ID) == "" {
+			return fmt.Errorf("tier 的 id 不能为空")
+		}
+		if seenID[t.ID] {
+			return fmt.Errorf("tier id %q 重复", t.ID)
+		}
+		seenID[t.ID] = true
+
+		if strings.TrimSpace(t.SK) == "" {
+			return fmt.Errorf("tier %q 的 sk 不能为空", t.ID)
+		}
+		if err := validateTierModels(t, c.DefaultModels); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateTierModels(t Tier, defaults []string) error {
+	models := t.EffectiveModels(defaults)
+	if len(models) == 0 {
+		return fmt.Errorf("tier %q 没有待检测模型：既无 models 也无 default_models", t.ID)
+	}
+	seen := make(map[string]bool, len(models))
+	for _, m := range models {
+		if strings.TrimSpace(m) == "" {
+			return fmt.Errorf("tier %q 含空模型名", t.ID)
+		}
+		if seen[m] {
+			return fmt.Errorf("tier %q 的模型 %q 重复", t.ID, m)
+		}
+		seen[m] = true
+	}
+	return nil
+}
