@@ -25,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/httpapi"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/scheduler"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/settings"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/web"
 )
@@ -67,29 +68,35 @@ func run() error {
 		return errors.New("CCP_ADMIN_PASSWORD 不能为空")
 	}
 
-	logConfigSummary(logger, cfg)
-
 	st, err := store.Open(envOr("CCP_DB_PATH", defaultDBPath))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = st.Close() }()
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// live 把 yaml 基线与库里的管理员覆盖合成"当前生效配置"。
+	// 下游一律读它而不读 cfg，否则配置页改完要重启才生效。
+	live, err := settings.New(ctx, cfg, st, logger)
+	if err != nil {
+		return err
+	}
+	logConfigSummary(logger, live.Current())
+
 	client := cctest.New(cfg.CCTest.BaseURL, cfg.CCTest.APIKey,
 		&http.Client{Timeout: httpClientTimeout})
-	runner := scheduler.NewRunner(client, st, cfg, logger)
-	sched, err := scheduler.NewScheduler(runner, cfg, logger)
+	runner := scheduler.NewRunner(client, st, live, logger)
+	sched, err := scheduler.NewScheduler(runner, live, logger)
 	if err != nil {
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	sched.Start(ctx)
 
 	auth := httpapi.NewAuth(adminPassword, logger)
-	handler := httpapi.NewServerWithStatic(cfg, st, sched, auth, logger, web.Handler())
+	handler := httpapi.NewServerWithStatic(live, st, sched, auth, logger, web.Handler())
 
 	srv := &http.Server{
 		Addr:              ":" + envOr("CCP_PORT", defaultPort),
@@ -124,12 +131,18 @@ func run() error {
 	return nil
 }
 
-// logConfigSummary 打印已加载的配置概要。
+// logConfigSummary 打印当前生效配置的概要。
+//
+// 打的是生效值（yaml 叠加管理员覆盖后）而非 yaml 原样：这份日志的用处就是
+// 排查"实际在按什么跑"，打原样会在有覆盖时给出误导。revision 字段标明是
+// 哪一版覆盖，0 为纯 yaml。
 //
 // **绝不打印 sk 与 cct- key 的值**，只打长度——日志常被收集到第三方平台，
 // 凭据一旦进去就难以收回。
-func logConfigSummary(logger *slog.Logger, cfg *config.Config) {
+func logConfigSummary(logger *slog.Logger, snap *settings.Snapshot) {
+	cfg := snap.Cfg
 	logger.Info("已加载配置",
+		"settings_revision", snap.Revision,
 		"target_url", cfg.TargetURL,
 		"cctest_base", cfg.CCTest.BaseURL,
 		"cctest_key_len", len(cfg.CCTest.APIKey),
@@ -139,16 +152,27 @@ func logConfigSummary(logger *slog.Logger, cfg *config.Config) {
 		"deep_token_audit", cfg.Schedule.Deep.CheckTokenUsage,
 		"concurrency", cfg.Schedule.Concurrency)
 
+	now := time.Now()
 	for _, t := range cfg.Tiers {
 		models := t.EffectiveModels(cfg.DefaultModels)
 		// 打生效后的 cron 而非原始字段：档位没配时原始值为空，
 		// 日志里看着像"该档不检测"，而实际是回落到了全局节奏。
-		logger.Info("已加载档位",
+		//
+		// next_run 一并打出来：cron 对不对不容易一眼看出，而"下次 03:00"
+		// 一看就知道是否符合预期。为空表示该档确实永不触发。
+		attrs := []any{
 			"id", t.ID, "name", t.Name,
 			"sk_len", len(t.SK),
 			"cron", t.EffectiveCron(cfg.Schedule.Deep.Cron),
 			"model_count", len(models),
-			"models", models)
+			"models", models,
+		}
+		if next, ok := snap.NextRun(t.ID, now); ok {
+			attrs = append(attrs, "next_run", next.Format(time.RFC3339))
+		} else {
+			attrs = append(attrs, "next_run", "无（该档当前不会触发）")
+		}
+		logger.Info("已加载档位", attrs...)
 	}
 }
 

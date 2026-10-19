@@ -4,6 +4,8 @@ import type {
   OverviewResponse,
   RunsResponse,
   SessionResponse,
+  SettingsOverride,
+  SettingsResponse,
 } from './types';
 
 /** 后端错误响应统一是 {"error": "..."} */
@@ -85,6 +87,21 @@ export const triggerProbeAll = () =>
     ok: number;
     results: { tier_id: string; model: string; ok: boolean; error?: string }[];
   }>('/api/probe-all', { method: 'POST' });
+
+export const fetchSettings = () => request<SettingsResponse>('/api/settings');
+
+/**
+ * 保存配置覆盖。热生效，无需重启。
+ *
+ * 传入的 override 是一份全量覆盖意图而非增量补丁：省略的字段会回落到
+ * probe.yaml 初值。故调用方必须提交完整的当前编辑状态，只传改动的那
+ * 一个字段会把其他项一并重置。
+ */
+export const saveSettings = (override: SettingsOverride, note: string) =>
+  request<{ status: string; revision: number }>('/api/settings', {
+    method: 'POST',
+    body: JSON.stringify({ note, override }),
+  });
 
 /** 原始 JSON 不走 request：它返回 cctest 原文而非我们的包装结构。 */
 export async function fetchRunRaw(id: number): Promise<string> {

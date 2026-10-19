@@ -125,7 +125,7 @@ func newRunnerFixture(t *testing.T, stub *stubServer, tweak func(*config.Config)
 	now.Store(1000)
 
 	client := cctest.New(cfg.CCTest.BaseURL, cfg.CCTest.APIKey, srv.Client())
-	r := NewRunner(client, st, cfg, slog.New(slog.DiscardHandler))
+	r := NewRunner(client, st, liveOf(cfg), slog.New(slog.DiscardHandler))
 	r.now = func() int64 { return now.Load() }
 	r.sleep = func(context.Context, time.Duration) error { return nil }
 

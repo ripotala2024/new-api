@@ -96,3 +96,77 @@ export interface SessionResponse {
 }
 
 export type Depth = 'shallow' | 'deep';
+
+/**
+ * 配置页视图。每个可改项都配一个 *_yaml 兄弟字段，存的是 probe.yaml 里的初值。
+ *
+ * 并排显示两者是刻意的：这类"文件给初值、库为准"的设计最容易踩的坑是运维
+ * 改了 yaml、重启、没反应、查不出原因。把覆盖关系摆在界面上，这件事就不会发生。
+ */
+export interface SettingsResponse {
+  /** 0 表示全部用 probe.yaml 初值，没有任何页面改动 */
+  revision: number;
+  note: string;
+  updated_at: number;
+  /** 非空表示库里的覆盖没生效，当前跑的是 yaml 初值，页面必须显眼提示 */
+  override_error?: string;
+  schedule: ScheduleSettings;
+  tiers: TierSettings[];
+  history: SettingsRevision[];
+}
+
+export interface ScheduleSettings {
+  deep_cron: string;
+  deep_cron_yaml: string;
+  deep_enabled: boolean;
+  deep_enabled_yaml: boolean;
+  check_token_usage: boolean;
+  check_token_usage_yaml: boolean;
+  retention_days: number;
+  retention_days_yaml: number;
+  public_enabled: boolean;
+  public_enabled_yaml: boolean;
+  /** 只读：并发闸门是固定容量的 channel，热改要换实现 */
+  concurrency: number;
+}
+
+export interface TierSettings {
+  id: string;
+  name: string;
+  name_yaml: string;
+  /** 空串表示回落到 schedule.deep_cron 兜底节奏 */
+  cron: string;
+  cron_yaml: string;
+  effective_cron: string;
+  models: string[];
+  models_yaml: string[];
+  /** 0 表示该档当前永不触发（定时停用），页面须明示 */
+  next_run: number;
+}
+
+export interface SettingsRevision {
+  id: number;
+  note: string;
+  created_at: number;
+}
+
+/**
+ * 配置覆盖请求体。省略的字段表示"不覆盖，用 yaml 初值"。
+ *
+ * 全部可选是这个结构的关键：传 `{}` 就是把所有项恢复成 yaml 初值，
+ * 而传 `{deep_cron: "..."}` 只动那一项。
+ */
+export interface SettingsOverride {
+  deep_cron?: string;
+  deep_enabled?: boolean;
+  check_token_usage?: boolean;
+  retention_days?: number;
+  public_enabled?: boolean;
+  tiers?: Record<string, TierOverride>;
+}
+
+export interface TierOverride {
+  name?: string;
+  cron?: string;
+  models?: string[];
+}

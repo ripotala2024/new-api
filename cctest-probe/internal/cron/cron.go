@@ -100,6 +100,33 @@ func (s *Schedule) Due(t time.Time) bool {
 	return s.dayMatches(t)
 }
 
+// nextSearchLimit 是 Next 向前搜索的分钟数上限，约 400 天。
+//
+// 必须有上限：`0 0 30 2 *`（2 月 30 日）这类表达式永不触发，无上限的逐分钟
+// 搜索会变成死循环。400 天足以覆盖所有可触发的表达式——最稀疏的合法表达式
+// 是"某年某月某日"，而本实现不支持年字段，故任何可触发的表达式周期都 ≤ 1 年。
+const nextSearchLimit = 400 * 24 * 60
+
+// Next 返回严格晚于 from 的下一个触发时刻（精度到分钟），
+// 第二个返回值为 false 表示该表达式在搜索窗口内永不触发。
+//
+// 严格大于而非大于等于：调用方拿它渲染"下次检测时间"，若 from 恰好是触发点
+// 就返回 from，页面上会一直显示"就是现在"而不前进。
+//
+// 逐分钟试而非按字段回溯求解：这个方法只在渲染页面与打启动日志时调用，
+// 每次最多几十万次 map 查询，远不值得为此引入字段回溯那种易错的算法。
+func (s *Schedule) Next(from time.Time) (time.Time, bool) {
+	// 截到整分并前进一分钟，保证严格大于且不受秒/纳秒影响。
+	t := from.Truncate(time.Minute).Add(time.Minute)
+	for i := 0; i < nextSearchLimit; i++ {
+		if s.Due(t) {
+			return t, true
+		}
+		t = t.Add(time.Minute)
+	}
+	return time.Time{}, false
+}
+
 // dayMatches 实现日/周的 POSIX 并集语义：
 // 两者都是 * → 任意日；只有一个被限制 → 按那一个；都被限制 → 并集。
 func (s *Schedule) dayMatches(t time.Time) bool {

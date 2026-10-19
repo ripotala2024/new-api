@@ -16,7 +16,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/settings"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
 )
 
@@ -24,8 +24,8 @@ import (
 //
 // 用标准库 ServeMux：Go 1.22+ 支持方法前缀与路径参数，这个规模的路由表
 // 不需要第三方 router。
-func NewServer(cfg *config.Config, st *store.Store, trigger Trigger, auth *Auth, logger *slog.Logger) http.Handler {
-	s := &Server{cfg: cfg, store: st, trigger: trigger, auth: auth, logger: logger}
+func NewServer(live *settings.Live, st *store.Store, trigger Trigger, auth *Auth, logger *slog.Logger) http.Handler {
+	s := &Server{live: live, store: st, trigger: trigger, auth: auth, logger: logger}
 
 	mux := http.NewServeMux()
 
@@ -46,6 +46,10 @@ func NewServer(cfg *config.Config, st *store.Store, trigger Trigger, auth *Auth,
 	mux.Handle("GET /api/runs/{id}/raw", auth.RequireAdmin(http.HandlerFunc(s.handleRunRaw)))
 	mux.Handle("POST /api/probe", auth.RequireAdmin(http.HandlerFunc(s.handleProbe)))
 	mux.Handle("POST /api/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleProbeAll)))
+	// 配置页读写。GET 也要鉴权：它回传档位节奏、模型清单与变更历史，
+	// 而这些对公开面没有用处，只会多暴露一层内部结构。
+	mux.Handle("GET /api/settings", auth.RequireAdmin(http.HandlerFunc(s.handleGetSettings)))
+	mux.Handle("POST /api/settings", auth.RequireAdmin(http.HandlerFunc(s.handleSaveSettings)))
 
 	// 未注册的 /api/* 一律 404，不要落到 SPA fallback 去——
 	// 否则前端拿到一份 HTML 当 JSON 解析，错误信息会毫无头绪。
@@ -60,9 +64,9 @@ func NewServer(cfg *config.Config, st *store.Store, trigger Trigger, auth *Auth,
 //
 // 与 NewServer 分开是为了让端点测试不依赖前端构建产物：
 // 测试用 NewServer，生产用这个。
-func NewServerWithStatic(cfg *config.Config, st *store.Store, trigger Trigger, auth *Auth,
+func NewServerWithStatic(live *settings.Live, st *store.Store, trigger Trigger, auth *Auth,
 	logger *slog.Logger, static http.Handler) http.Handler {
-	api := NewServer(cfg, st, trigger, auth, logger)
+	api := NewServer(live, st, trigger, auth, logger)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(r.URL.Path) >= 4 && r.URL.Path[:4] == "/api" {

@@ -24,16 +24,27 @@ vim .env
 
 ## 配置
 
-分两处，边界清晰：
+分三处，边界清晰：
 
-| 文件 | 管什么 | 进仓 |
+| 来源 | 管什么 | 进仓 |
 |------|--------|------|
-| `probe.yaml` | 档位、模型清单、cron、检测深度 | ✅ 进仓，**不得含密钥** |
+| `probe.yaml` | 档位骨架、模型清单、cron、检测深度的**初值** | ✅ 进仓，**不得含密钥** |
 | `.env` | cctest key、各档 sk、管理密码 | ❌ 不进仓 |
+| 配置页（`/settings`） | 节奏、模型清单、保留天数、公开开关的**运行时覆盖** | 存 SQLite |
 
 多行结构（模型列表、cron）塞进环境变量会退化成逗号串，难读难 review；而密钥进仓是硬伤。所以拆开各管一段。
 
 `probe.yaml` 里的 `sk` 支持两种写法：直接内联（本地调试），或 `${CCP_SK_TIER1}` 从 env 取（生产）。
+
+### yaml 与配置页的优先级
+
+**库里的覆盖赢。** `probe.yaml` 给的是初值，管理员在配置页改过的项以库为准，改完即时生效、不必重启。
+
+这类设计最容易踩的坑是运维改了 yaml、重启、没反应、查不出原因。两个措施挡它：配置页上每个被覆盖的项都并排显示 yaml 初值；启动日志打的是生效值并带 `settings_revision`（0 为纯 yaml）。
+
+**档位 id 与 sk 只能来自 yaml 与环境变量**，配置页改不了，也不能新增档位。sk 是凭据，不入库也不过浏览器。引用了 yaml 里不存在的档位的覆盖会被拒——留着它只会在真发起检测时才炸，而页面上看着一切正常。
+
+若 yaml 改动后与已存的覆盖冲突（例如删掉了被覆盖引用的档位），服务**仍按 yaml 初值正常启动**，并在配置页顶部红条标明覆盖未生效。不这么做的话，一次 yaml 手改就能让服务起不来，而这个服务的价值恰在于持续运行。
 
 ### 当前配置
 
@@ -138,7 +149,8 @@ vim .env
 
 ```
 cmd/cctest-probe/     装配：.env → config → store → scheduler → http
-internal/config/      probe.yaml 解析、env 占位符展开、启动校验、provider 归类
+internal/config/      probe.yaml 解析、env 占位符展开、启动校验、provider 归类、覆盖叠加
+internal/settings/    yaml 基线 + 库内覆盖 → 当前生效配置快照（热更新单一出口）
 internal/cron/        5 字段 cron 解析与触发判定（独立成包避免循环依赖）
 internal/cctest/      cctest.ai API client（仅标准库）
 internal/store/       SQLite schema、迁移、读写
@@ -155,7 +167,9 @@ data/                 SQLite 文件（挂卷）
 
 ### 几个有意的设计取舍
 
-**档位与模型不入库**，只在 `probe.yaml` 里。代价是改配置要重启，换来的是配置单一来源，不必维护"库里的档位"与"文件里的档位"的一致性。
+**档位骨架留在 yaml，可调项入库**。sk 必须来自环境变量，故档位的存在性只能由 yaml 定义；而节奏与模型清单是运维要反复调的东西，锁在文件里意味着每次调整都得改文件再重启。于是只让后者入库，前者仍是单一来源，不必维护"库里的档位"与"文件里的档位"的一致性。
+
+代价是多了一层优先级关系要解释，用配置页上并排显示 yaml 初值来摊平。
 
 **失败分三类**，这是 UI 正确性的基础：
 
@@ -197,11 +211,14 @@ for ep in /api/overview '/api/detail?tier=tier1&model=claude-opus-5-5' \
   curl -s "$B$ep" | grep -cE 'sk-|cct-|scores|token_audit|error_message'
 done
 
-# 这三个必须 401
-for ep in /api/history /api/runs/1/raw; do
+# 这些必须 401
+# /api/settings 的 GET 也要挡：它回传档位节奏、模型清单与变更历史。
+for ep in /api/history /api/runs/1/raw /api/settings; do
   curl -s -o /dev/null -w '%{http_code}\n' "$B$ep"
 done
-curl -s -o /dev/null -w '%{http_code}\n' -X POST "$B/api/probe"
+for ep in /api/probe /api/settings; do
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST "$B$ep"
+done
 ```
 
 脱敏在服务端执行（`internal/httpapi/sanitize.go` 是唯一允许产出对外记录的出口），单测也覆盖了端点级遍历。但装配环节——中间件顺序、路由注册——正是单测照不到而最容易出错的地方，所以这一步要在真实镜像上做。
@@ -211,9 +228,9 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST "$B/api/probe"
 ## 测试
 
 ```bash
-go test ./...                      # 后端，201 个用例
+go test ./...                      # 后端，270 个用例
 cd web && bun run typecheck        # 前端类型检查
 cd web && bun run build            # 前端构建
 ```
 
-测试重点守四件事：失败三分类正确（直接决定 UI 正确性）、脱敏不漏（用键存在性断言而非零值比较）、重启不重发已付费任务、cron 边界（月末、闰日、周日 0/7 双形式）。
+测试重点守五件事：失败三分类正确（直接决定 UI 正确性）、脱敏不漏（用键存在性断言而非零值比较）、重启不重发已付费任务、cron 边界（月末、闰日、周日 0/7 双形式）、配置覆盖的热生效与隔离（校验失败不留版本、非法覆盖不拖垮启动、调度器读到的是新节奏）。

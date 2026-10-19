@@ -26,7 +26,7 @@ const backoffBase = time.Second
 type Runner struct {
 	client *cctest.Client
 	store  *store.Store
-	cfg    *config.Config
+	live   SnapshotSource
 	logger *slog.Logger
 
 	// now 与 sleep 可注入，让超时与退避在测试中确定可控。
@@ -35,16 +35,26 @@ type Runner struct {
 }
 
 // NewRunner 构造 Runner。
-func NewRunner(c *cctest.Client, s *store.Store, cfg *config.Config, logger *slog.Logger) *Runner {
+//
+// 取 SnapshotSource 而非固定 Config：档位模型清单与 token 审计开关可被
+// 管理员改动，一次检测要用发起那一刻的配置。
+func NewRunner(c *cctest.Client, s *store.Store, live SnapshotSource, logger *slog.Logger) *Runner {
 	return &Runner{
 		client: c,
 		store:  s,
-		cfg:    cfg,
+		live:   live,
 		logger: logger,
 		now:    func() int64 { return time.Now().Unix() },
 		sleep:  sleepCtx,
 	}
 }
+
+// cfg 返回当前生效配置。
+//
+// 单次检测内多次调用会各自取快照，中途被改动的话参数可能不一致。实践上
+// 可接受：这些参数（超时、轮询间隔、重试次数）都不在可覆盖范围内，
+// 而可覆盖的那些（模型、节奏）在检测开始时就已取定。
+func (r *Runner) cfg() *config.Config { return r.live.Current().Cfg }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
 	select {
@@ -97,8 +107,9 @@ func (r *Runner) RunOnce(ctx context.Context, tierID, model, depth string) error
 
 // startWithRetry 发起检测，平台侧失败按指数退避重试到 MaxRetries 次。
 func (r *Runner) startWithRetry(ctx context.Context, tier config.Tier, model, provider, depth string) (string, error) {
+	cfg := r.cfg()
 	req := cctest.CheckRequest{
-		URL:      r.cfg.TargetURL,
+		URL:      cfg.TargetURL,
 		APIKey:   tier.SK,
 		Model:    model,
 		Provider: provider,
@@ -109,13 +120,13 @@ func (r *Runner) startWithRetry(ctx context.Context, tier config.Tier, model, pr
 	case store.DepthDeep:
 		// 跟随配置而非恒为 true：token 审计要多跑一轮请求，
 		// 关掉时 cctest 不返回 tokenAudit，页面上倍率/缓存命中也不显示。
-		req.CheckTokenUsage = r.cfg.Schedule.Deep.CheckTokenUsage
+		req.CheckTokenUsage = cfg.Schedule.Deep.CheckTokenUsage
 	default:
 		return "", fmt.Errorf("未知检测深度 %q", depth)
 	}
 
 	var lastErr error
-	for attempt := 0; attempt <= r.cfg.CCTest.MaxRetries; attempt++ {
+	for attempt := 0; attempt <= cfg.CCTest.MaxRetries; attempt++ {
 		if attempt > 0 {
 			if err := r.sleep(ctx, backoffBase<<uint(attempt-1)); err != nil {
 				return "", err
@@ -146,12 +157,13 @@ func isRetryable(err error) bool {
 
 // pollUntilTerminal 轮询到任务终态，按 §5.3 分类落库。
 func (r *Runner) pollUntilTerminal(ctx context.Context, runID int64, taskID string, startedAt int64) error {
-	deadline := startedAt + int64(r.cfg.CCTest.TaskTimeout.Seconds())
+	cfg := r.cfg()
+	deadline := startedAt + int64(cfg.CCTest.TaskTimeout.Seconds())
 	consecutiveErrs := 0
 
 	for {
 		if r.now() >= deadline {
-			msg := fmt.Sprintf("任务 %s 超过 %s 未完成", taskID, r.cfg.CCTest.TaskTimeout)
+			msg := fmt.Sprintf("任务 %s 超过 %s 未完成", taskID, cfg.CCTest.TaskTimeout)
 			if err := r.store.FailRun(ctx, runID, store.FailureTimeout, msg, r.now()); err != nil {
 				return err
 			}
@@ -168,7 +180,7 @@ func (r *Runner) pollUntilTerminal(ctx context.Context, runID int64, taskID stri
 					fmt.Sprintf("任务 %s 在 cctest 侧已不存在", taskID), r.now())
 			}
 			consecutiveErrs++
-			if consecutiveErrs > r.cfg.CCTest.MaxRetries {
+			if consecutiveErrs > cfg.CCTest.MaxRetries {
 				return r.store.FailRun(ctx, runID, store.FailurePlatform, err.Error(), r.now())
 			}
 			if serr := r.sleep(ctx, backoffBase<<uint(consecutiveErrs-1)); serr != nil {
@@ -181,7 +193,7 @@ func (r *Runner) pollUntilTerminal(ctx context.Context, runID int64, taskID stri
 		if res.IsTerminal() {
 			return r.store.CompleteRun(ctx, runID, res, r.now())
 		}
-		if err := r.sleep(ctx, r.cfg.CCTest.PollInterval); err != nil {
+		if err := r.sleep(ctx, cfg.CCTest.PollInterval); err != nil {
 			return err
 		}
 	}
@@ -193,7 +205,7 @@ func (r *Runner) pollUntilTerminal(ctx context.Context, runID int64, taskID stri
 // 白花一次钱，而结果本来是能取回的。
 func (r *Runner) Resume(ctx context.Context) error {
 	// 先清上次进程被 kill 留下的悬挂记录，避免对它们做无意义的轮询。
-	cutoff := r.now() - int64(r.cfg.CCTest.TaskTimeout.Seconds())
+	cutoff := r.now() - int64(r.cfg().CCTest.TaskTimeout.Seconds())
 	staleIDs, err := r.store.StaleRunningIDs(ctx, cutoff)
 	if err != nil {
 		return err
@@ -235,7 +247,7 @@ func (r *Runner) Resume(ctx context.Context) error {
 }
 
 func (r *Runner) findTier(tierID string) (config.Tier, bool) {
-	for _, t := range r.cfg.Tiers {
+	for _, t := range r.cfg().Tiers {
 		if t.ID == tierID {
 			return t, true
 		}

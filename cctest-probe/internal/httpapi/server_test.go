@@ -17,6 +17,7 @@ import (
 
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/scheduler"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/settings"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
 )
 
@@ -54,6 +55,7 @@ type serverFixture struct {
 	store   *store.Store
 	trigger *fakeTrigger
 	auth    *Auth
+	live    *settings.Live
 }
 
 func newServerFixture(t *testing.T) *serverFixture {
@@ -64,8 +66,12 @@ func newServerFixture(t *testing.T) *serverFixture {
 	t.Cleanup(func() { _ = st.Close() })
 
 	cfg := &config.Config{
-		TargetURL:     "https://api.example.com",
-		CCTest:        config.CCTestConfig{APIKey: "cct-secret-key-value", BaseURL: "https://cctest.ai"},
+		TargetURL: "https://api.example.com",
+		CCTest:    config.CCTestConfig{APIKey: "cct-secret-key-value", BaseURL: "https://cctest.ai"},
+		Schedule: config.ScheduleConfig{
+			Deep:        config.RhythmConfig{Cron: "0 */4 * * *", Enabled: true},
+			Concurrency: 2,
+		},
 		DefaultModels: []string{"claude-opus-5-5", "gpt-6.1-sol"},
 		Tiers: []config.Tier{
 			{ID: "tier1", Name: "1 档", SK: "sk-tier1-secret-value"},
@@ -74,11 +80,15 @@ func newServerFixture(t *testing.T) *serverFixture {
 		Public: config.PublicConfig{Enabled: true, RetentionDays: 90},
 	}
 
-	trigger := &fakeTrigger{}
-	auth := NewAuth(testPassword, slog.New(slog.DiscardHandler))
-	h := NewServer(cfg, st, trigger, auth, slog.New(slog.DiscardHandler))
+	logger := slog.New(slog.DiscardHandler)
+	live, err := settings.New(context.Background(), cfg, st, logger)
+	require.NoError(t, err)
 
-	return &serverFixture{handler: h, store: st, trigger: trigger, auth: auth}
+	trigger := &fakeTrigger{}
+	auth := NewAuth(testPassword, logger)
+	h := NewServer(live, st, trigger, auth, logger)
+
+	return &serverFixture{handler: h, store: st, trigger: trigger, auth: auth, live: live}
 }
 
 // seedCompletedRun 插入一条带全部敏感字段的完成记录。

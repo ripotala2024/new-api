@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/cron"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/settings"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
 )
 
@@ -31,19 +32,29 @@ type Prober interface {
 	Resume(ctx context.Context) error
 }
 
+// SnapshotSource 提供当前生效配置。管理员可在页面上改档位节奏与模型清单，
+// 故配置不是构造时固定的，每次用前都要重新取。
+type SnapshotSource interface {
+	Current() *settings.Snapshot
+}
+
 // Scheduler 按 cron 节奏派发检测任务。深测的节奏按档位划分。
+//
+// 配置可在运行时被管理员改动，故本类型不缓存任何配置派生状态（档位列表、
+// cron 解析结果）：缓存就要处理失效，而每个 tick 重新取一次快照的成本
+// 是一次原子指针读。
 type Scheduler struct {
 	prober Prober
-	cfg    *config.Config
+	live   SnapshotSource
 	logger *slog.Logger
 
 	shallow *cron.Schedule
-	// deepByTier 是每档位的深测节奏，键为 tier ID。档位未配 cron 时这里
-	// 存的是全局 schedule.deep 的解析结果，故查表不必再回落。
-	deepByTier map[string]*cron.Schedule
 
 	// sem 是并发闸门。定时派发与手工触发共用同一个：若手工触发另开通道，
 	// 运维连点就能绕过闸门把目标站打满，读数也会互相干扰。
+	//
+	// 容量在构造时固定，不随配置热更新——channel 容量不可变，要热调就得
+	// 换成可伸缩实现，为一个几乎不动的参数不值当。
 	sem chan struct{}
 
 	mu          sync.Mutex
@@ -57,12 +68,15 @@ type Scheduler struct {
 	wg  sync.WaitGroup
 }
 
-// NewScheduler 构造调度器。cron 在此解析，表达式非法即报错——
-// 不能等到运行时才发现某档永远不触发。
-func NewScheduler(p Prober, cfg *config.Config, logger *slog.Logger) (*Scheduler, error) {
+// NewScheduler 构造调度器。
+//
+// 浅测节奏在此解析（它是全局的，且已停用）；深测节奏由快照提供，因为管理员
+// 可在运行时改各档 cron，解析结果必须跟着换。
+func NewScheduler(p Prober, live SnapshotSource, logger *slog.Logger) (*Scheduler, error) {
+	cfg := live.Current().Cfg
 	s := &Scheduler{
 		prober:      p,
-		cfg:         cfg,
+		live:        live,
 		logger:      logger,
 		sem:         make(chan struct{}, max(cfg.Schedule.Concurrency, 1)),
 		lastTrigger: map[string]int64{},
@@ -75,20 +89,6 @@ func NewScheduler(p Prober, cfg *config.Config, logger *slog.Logger) (*Scheduler
 			return nil, fmt.Errorf("schedule.shallow 的 cron 无效: %w", err)
 		}
 		s.shallow = sc
-	}
-	// 深测按档位各自排节奏：档位写了 cron 就用自己的，否则回落全局。
-	// 在构造时逐档解析，这样坏表达式立刻报错并点名档位——放过去的代价是
-	// 该档永远不触发，而日志里什么都看不到。
-	if cfg.Schedule.Deep.Enabled {
-		s.deepByTier = make(map[string]*cron.Schedule, len(cfg.Tiers))
-		for _, tier := range cfg.Tiers {
-			expr := tier.EffectiveCron(cfg.Schedule.Deep.Cron)
-			sched, err := cron.Parse(expr)
-			if err != nil {
-				return nil, fmt.Errorf("tier %q 的 cron %q 无效: %w", tier.ID, expr, err)
-			}
-			s.deepByTier[tier.ID] = sched
-		}
 	}
 	return s, nil
 }
@@ -127,23 +127,28 @@ func (s *Scheduler) Wait() { s.wg.Wait() }
 // 浅测（已停用，仅历史配置可能启用）是全局一个节奏；深测按档位各自判定，
 // 因为各档重要度不同，查得勤不勤本就是档位属性。
 func (s *Scheduler) tick(ctx context.Context, now time.Time) {
+	// 每个 tick 取一次快照，整轮判定都用这一份：中途换配置会让
+	// "哪些档位到点了"的判断前后不一致。
+	snap := s.live.Current()
+
 	var wg sync.WaitGroup
 	if s.shallow != nil && s.shallow.Due(now) {
-		for _, tier := range s.cfg.Tiers {
-			s.dispatchTier(ctx, &wg, tier, store.DepthShallow)
+		for _, tier := range snap.Cfg.Tiers {
+			s.dispatchTier(ctx, &wg, snap, tier, store.DepthShallow)
 		}
 	}
-	for _, tier := range s.cfg.Tiers {
-		if sched, ok := s.deepByTier[tier.ID]; ok && sched.Due(now) {
-			s.dispatchTier(ctx, &wg, tier, store.DepthDeep)
+	for _, tier := range snap.Cfg.Tiers {
+		if sched := snap.DeepSchedule(tier.ID); sched != nil && sched.Due(now) {
+			s.dispatchTier(ctx, &wg, snap, tier, store.DepthDeep)
 		}
 	}
 	wg.Wait()
 }
 
 // dispatchTier 派发单个档位的全部模型。
-func (s *Scheduler) dispatchTier(ctx context.Context, wg *sync.WaitGroup, tier config.Tier, depth string) {
-	for _, model := range tier.EffectiveModels(s.cfg.DefaultModels) {
+func (s *Scheduler) dispatchTier(ctx context.Context, wg *sync.WaitGroup,
+	snap *settings.Snapshot, tier config.Tier, depth string) {
+	for _, model := range tier.EffectiveModels(snap.Cfg.DefaultModels) {
 		wg.Add(1)
 		go func(tierID, model string) {
 			defer wg.Done()
@@ -207,10 +212,11 @@ func (s *Scheduler) TriggerAll(ctx context.Context, depth string) ([]ComboResult
 		return nil, fmt.Errorf("未知检测深度 %q", depth)
 	}
 
+	snap := s.live.Current()
 	type job struct{ tierID, model string }
 	var jobs []job
-	for _, tier := range s.cfg.Tiers {
-		for _, model := range tier.EffectiveModels(s.cfg.DefaultModels) {
+	for _, tier := range snap.Cfg.Tiers {
+		for _, model := range tier.EffectiveModels(snap.Cfg.DefaultModels) {
 			jobs = append(jobs, job{tier.ID, model})
 		}
 	}
@@ -309,11 +315,12 @@ func (s *Scheduler) claimTrigger(tierID, model, depth string) error {
 }
 
 func (s *Scheduler) isConfigured(tierID, model string) bool {
-	for _, t := range s.cfg.Tiers {
+	cfg := s.live.Current().Cfg
+	for _, t := range cfg.Tiers {
 		if t.ID != tierID {
 			continue
 		}
-		for _, m := range t.EffectiveModels(s.cfg.DefaultModels) {
+		for _, m := range t.EffectiveModels(cfg.DefaultModels) {
 			if m == model {
 				return true
 			}

@@ -9,6 +9,7 @@ import Detail from './pages/Detail';
 import History from './pages/History';
 import Login from './pages/Login';
 import Overview from './pages/Overview';
+import Settings from './pages/Settings';
 
 export default function App() {
   return (
@@ -68,6 +69,15 @@ export default function App() {
               element={
                 <RequireAdmin>
                   <History />
+                </RequireAdmin>
+              }
+            />
+            {/* 配置页能改检测节奏，直接影响花费，守卫与 /history 同级。 */}
+            <Route
+              path="/settings"
+              element={
+                <RequireAdmin>
+                  <Settings />
                 </RequireAdmin>
               }
             />

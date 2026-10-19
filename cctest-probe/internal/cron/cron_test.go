@@ -197,3 +197,54 @@ func TestParse_AcceptsProductionExpressions(t *testing.T) {
 		require.NoError(t, err, "生产配置里的 %q 必须可解析", expr)
 	}
 }
+
+func TestNext_FindsUpcomingTrigger(t *testing.T) {
+	cases := []struct {
+		name string
+		expr string
+		from string
+		want string
+	}{
+		{"当天稍后", "0 3 * * *", "2026-10-19 01:30", "2026-10-19 03:00"},
+		{"今天已过要跨天", "0 3 * * *", "2026-10-19 04:00", "2026-10-20 03:00"},
+		{"每 4 小时", "0 */4 * * *", "2026-10-19 05:10", "2026-10-19 08:00"},
+		{"每 2 小时", "0 */2 * * *", "2026-10-19 23:30", "2026-10-20 00:00"},
+		{"每分钟", "* * * * *", "2026-10-19 10:00", "2026-10-19 10:01"},
+		{"跨月", "0 0 1 * *", "2026-10-19 10:00", "2026-11-01 00:00"},
+		{"按周", "0 9 * * 1", "2026-10-19 10:00", "2026-10-26 09:00"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := Parse(tc.expr)
+			require.NoError(t, err)
+			next, ok := s.Next(at(t, tc.from))
+			require.True(t, ok, "应当能算出下次触发时间")
+			assert.Equal(t, at(t, tc.want), next)
+		})
+	}
+}
+
+// Next 必须给出严格大于 from 的时刻。否则调度器用它渲染"下次检测时间"时，
+// 恰好落在触发点上的那一分钟会显示成"就是现在"并永远不前进。
+func TestNext_IsStrictlyAfterFrom(t *testing.T) {
+	s, err := Parse("0 3 * * *")
+	require.NoError(t, err)
+
+	from := at(t, "2026-10-19 03:00")
+	require.True(t, s.Due(from), "前置条件：from 本身就是触发点")
+
+	next, ok := s.Next(from)
+	require.True(t, ok)
+	assert.Equal(t, at(t, "2026-10-20 03:00"), next)
+}
+
+// 2 月 30 日永不存在。返回 false 而不是死循环或给一个错的日期——
+// 调度器据此在页面上标"该表达式永不触发"，这正是最该被看见的配置错误。
+func TestNext_ReportsUnreachableExpression(t *testing.T) {
+	s, err := Parse("0 0 30 2 *")
+	require.NoError(t, err)
+
+	_, ok := s.Next(at(t, "2026-10-19 10:00"))
+	assert.False(t, ok, "2 月 30 日不存在，应当报告无下次触发")
+}
