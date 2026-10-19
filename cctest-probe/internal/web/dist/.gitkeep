@@ -1,7 +1,10 @@
 # 占位文件。
 #
-# 前端构建产物（Task 11 的 web/dist）会拷进这个目录，由 embed.go 的
-# //go:embed all:dist 嵌入二进制。没有这个占位文件时 embed 指令会因
-# 目录不存在而编译失败，使后端无法在前端构建之前独立编译。
+# 前端构建产物（web/ 的 vite build）落到这个目录，由 embed.go 的
+# //go:embed all:dist 嵌入二进制。没有占位文件时 embed 指令会因目录
+# 不存在而编译失败，使后端无法在前端构建之前独立编译。
+#
+# 注意 vite 的 emptyOutDir 会清空本目录，包括这个文件——
+# 若 go build 报 "pattern all:dist: no matching files"，重建此文件即可。
 #
 # .gitignore 忽略本目录下的其他内容，只保留此文件。
