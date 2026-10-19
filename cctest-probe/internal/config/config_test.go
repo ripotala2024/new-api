@@ -208,6 +208,30 @@ func TestLoad_ValidationFailures(t *testing.T) {
 	}
 }
 
+func TestLoad_RejectsInvalidCron(t *testing.T) {
+	y := replaceFirst(minimalYAML, `cron: "0 3 * * *"`, `cron: "0 25 * * *"`)
+	_, err := Load(writeTempYAML(t, y))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "schedule.deep")
+}
+
+func TestLoad_RejectsInvalidShallowCron(t *testing.T) {
+	y := replaceFirst(minimalYAML, `cron: "0 */4 * * *"`, `cron: "bad expr"`)
+	_, err := Load(writeTempYAML(t, y))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "schedule.shallow")
+}
+
+func TestLoad_IgnoresCronOfDisabledRhythm(t *testing.T) {
+	// 禁用的档位留着坏表达式不该阻断启动——运维临时关掉深测时
+	// 不必先把 cron 改成合法值。
+	y := replaceFirst(minimalYAML,
+		`deep: {cron: "0 3 * * *", check_token_usage: true, enabled: true}`,
+		`deep: {cron: "nonsense", check_token_usage: true, enabled: false}`)
+	_, err := Load(writeTempYAML(t, y))
+	require.NoError(t, err)
+}
+
 func TestLoad_RejectsUnparseableYAML(t *testing.T) {
 	_, err := Load(writeTempYAML(t, "target_url: [unclosed"))
 	require.Error(t, err)

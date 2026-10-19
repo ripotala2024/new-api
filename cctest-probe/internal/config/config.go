@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/QuantumNous/new-api/cctest-probe/internal/cron"
 )
 
 // 默认值。省略这些字段时若取零值，轮询会变成忙等（interval=0）、任务会立刻
@@ -188,7 +190,31 @@ func (c *Config) validate() error {
 	if err := validateAPIKey(c.CCTest.APIKey); err != nil {
 		return err
 	}
+	if err := c.validateSchedule(); err != nil {
+		return err
+	}
 	return c.validateTiers()
+}
+
+// validateSchedule 校验两档节奏的 cron 可解析。
+// 只校验启用的档位——禁用的档位留着一个坏表达式不该阻断启动。
+func (c *Config) validateSchedule() error {
+	rhythms := []struct {
+		name string
+		cfg  RhythmConfig
+	}{
+		{"schedule.shallow", c.Schedule.Shallow},
+		{"schedule.deep", c.Schedule.Deep},
+	}
+	for _, r := range rhythms {
+		if !r.cfg.Enabled {
+			continue
+		}
+		if _, err := cron.Parse(r.cfg.Cron); err != nil {
+			return fmt.Errorf("%s 的 cron 无效: %w", r.name, err)
+		}
+	}
+	return nil
 }
 
 func validateTargetURL(raw string) error {
