@@ -1,0 +1,16 @@
+# 密钥
+.env
+
+# SQLite 数据（挂卷）
+data/
+
+# 前端构建产物与依赖
+web/dist/
+web/node_modules/
+
+# 嵌入目录的构建产物（.gitkeep 保留目录本身）
+internal/web/dist/*
+!internal/web/dist/.gitkeep
+
+# 编译产物
+cctest-probe
