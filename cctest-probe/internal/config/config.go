@@ -82,12 +82,16 @@ type PublicConfig struct {
 	RetentionDays int  `yaml:"retention_days"`
 }
 
-// Tier 是一个档位：一个 sk，一组待检模型。
+// Tier 是一个档位：一个 sk，一组待检模型，一个可选的独立节奏。
+//
+// Cron 让各档位按自身重要度排节奏——高价档位值得查得勤，低价档位每天一次
+// 就够。写在档位上而非全局，是因为"多久查一次"本就是档位属性。
 type Tier struct {
 	ID     string   `yaml:"id"`
 	Name   string   `yaml:"name"`
 	SK     string   `yaml:"sk"`
 	Models []string `yaml:"models"`
+	Cron   string   `yaml:"cron"`
 }
 
 // EffectiveModels 返回该档位实际要检测的模型：自身 Models 非空则用之，
@@ -97,6 +101,15 @@ func (t Tier) EffectiveModels(defaults []string) []string {
 		return t.Models
 	}
 	return defaults
+}
+
+// EffectiveCron 返回该档位实际生效的 cron：自身 Cron 非空则用之，
+// 否则回落到传入的全局节奏。
+func (t Tier) EffectiveCron(global string) string {
+	if strings.TrimSpace(t.Cron) != "" {
+		return t.Cron
+	}
+	return global
 }
 
 // placeholderRe 匹配 ${VAR} 形式的环境变量占位符。
@@ -262,6 +275,13 @@ func (c *Config) validateTiers() error {
 
 		if strings.TrimSpace(t.SK) == "" {
 			return fmt.Errorf("tier %q 的 sk 不能为空", t.ID)
+		}
+		// 档位 cron 在启动时就校验：留到运行时才发现等于该档静默不检测，
+		// 而运维以为它在跑。空值不校验——那表示回落到全局节奏。
+		if strings.TrimSpace(t.Cron) != "" {
+			if _, err := cron.Parse(t.Cron); err != nil {
+				return fmt.Errorf("tier %q 的 cron 无效: %w", t.ID, err)
+			}
 		}
 		if err := validateTierModels(t, c.DefaultModels); err != nil {
 			return err

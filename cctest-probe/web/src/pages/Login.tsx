@@ -30,9 +30,9 @@ export default function Login() {
       <div className="login-card">
         <h1 className="login-title">管理员登录</h1>
         <p className="login-sub">
-          登录后可见 11 维评分明细、Token 用量审计、完整失败原因，并可手工发起检测。
+          登录后可见交付渠道、完整失败原因与原始报文，并可手工发起检测。
           <br />
-          未登录也能查看各档位的判定与趋势。
+          未登录也能查看判定、趋势、指纹归因与各维度评分明细。
         </p>
         <Input.Password
           placeholder="管理密码"

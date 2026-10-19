@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import VerdictTag from '../components/VerdictTag';
 import { fetchHistory } from '../lib/api';
-import { formatLatency, formatRatio, formatScore, formatTime } from '../lib/format';
+import { formatLatency, formatScore, formatTime } from '../lib/format';
 import type { RunView } from '../lib/types';
 import { DEPTH_LABELS } from '../lib/verdict';
 
@@ -46,7 +46,8 @@ export default function History() {
     { title: '判定', key: 'verdict', render: (_, r) => <VerdictTag run={r} /> },
     { title: '总分', dataIndex: 'total_score', key: 'score', render: (v?: number) => formatScore(v) },
     { title: '延迟', dataIndex: 'latency_ms', key: 'latency', render: (v?: number) => formatLatency(v) },
-    { title: '倍率', key: 'ratio', render: (_, r) => formatRatio(r.token_audit?.overallRatio) },
+    // 倍率列已移除：深测关掉了 check_token_usage，cctest 不再返回 tokenAudit，
+    // 这列对所有新记录恒为空。与 Detail 页保持一致。
     {
       title: '失败原因',
       dataIndex: 'error_message',

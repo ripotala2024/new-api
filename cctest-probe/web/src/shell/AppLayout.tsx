@@ -77,7 +77,7 @@ export default function AppLayout() {
           ◈
         </span>
         <Text strong style={{ fontSize: 15 }}>
-          模型探测监控
+          模型质量监控
         </Text>
         <div style={{ flex: 1 }} />
         {isAdmin ? (

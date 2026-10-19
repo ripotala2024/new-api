@@ -3,12 +3,14 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/scheduler"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
 )
 
@@ -21,8 +23,12 @@ const (
 )
 
 // Trigger 是 handler 对调度器的要求。抽成接口让端点测试不必起真实调度器。
+//
+// TriggerAll 的返回类型取自 scheduler 包，故这里有一个指向 scheduler 的
+// 类型依赖。不构成环（scheduler 不依赖 httpapi），接口本身仍是测试缝。
 type Trigger interface {
 	TriggerManual(ctx context.Context, tierID, model, depth string) error
+	TriggerAll(ctx context.Context, depth string) ([]scheduler.ComboResult, error)
 }
 
 // Server 持有端点依赖。
@@ -50,6 +56,23 @@ type comboModelView struct {
 // handleSession 告知前端当前是否为管理员，决定渲染哪一层。
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"is_admin": s.auth.IsAdmin(r)})
+}
+
+// handleHealthz 是 k8s 探针端点。
+//
+// 真对库做一次 ping 而不只回 200：只检查进程活着的探针，在 SQLite 文件
+// 损坏或挂卷掉了的情况下仍会报健康，于是 k8s 把一个读不出数据的 Pod
+// 留在 Service 后面继续接流量。
+//
+// 响应体刻意只有一个 status 字段——探针端点免鉴权，任何配置信息
+// （档位、target_url、key 长度）都不该从这里漏出去。
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.DB().PingContext(r.Context()); err != nil {
+		s.logger.Error("健康检查失败：数据库不可用", "err", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "db_unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // handleConfig 下发档位与模型清单供前端渲染骨架。
@@ -194,7 +217,10 @@ func (s *Server) handleRunRaw(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(run.RawJSON)
 }
 
-// handleProbe 手工触发一次检测。仅管理员。
+// handleProbe 手工触发单个组合的一次深测。仅管理员。
+//
+// depth 仍接受但只允许 deep：浅测已停用（拿不到 11 维明细），
+// 保留参数是为了让老客户端的显式 "deep" 请求继续可用。
 func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Tier  string `json:"tier"`
@@ -211,8 +237,12 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "该档位未配置此模型")
 		return
 	}
-	if body.Depth != store.DepthShallow && body.Depth != store.DepthDeep {
-		writeJSONError(w, http.StatusBadRequest, "depth 只能是 shallow 或 deep")
+	// 不传 depth 视为深测；显式传 shallow 则拒绝，避免调用方以为跑了浅测。
+	if body.Depth == "" {
+		body.Depth = store.DepthDeep
+	}
+	if body.Depth != store.DepthDeep {
+		writeJSONError(w, http.StatusBadRequest, "浅测已停用，depth 只能是 deep")
 		return
 	}
 
@@ -222,6 +252,36 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// handleProbeAll 一键深测全部 8 个组合，并发跑完后返回逐组合结果。仅管理员。
+//
+// 整体返回 200 即使部分组合失败：失败详情在 results 里逐条给出，
+// 让前端能标出"哪两个没测成"，而不是把整批当成失败。
+func (s *Server) handleProbeAll(w http.ResponseWriter, r *http.Request) {
+	results, err := s.trigger.TriggerAll(r.Context(), store.DepthDeep)
+	if err != nil {
+		// 409 专指"上一轮还在跑"：前端据此提示等待，而不是报成参数错误。
+		if errors.Is(err, scheduler.ErrBatchRunning) {
+			writeJSONError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	okCount := 0
+	for _, res := range results {
+		if res.OK {
+			okCount++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"total":   len(results),
+		"ok":      okCount,
+		"results": results,
+	})
 }
 
 // retentionFloor 返回查询的时间下界。公开面按 public.retention_days 回溯，

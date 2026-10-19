@@ -38,10 +38,15 @@ type RunView struct {
 	TotalScore *int   `json:"total_score,omitempty"`
 	LatencyMs  *int   `json:"latency_ms,omitempty"`
 
-	// SwapSuspected 与 Attribution 对两种角色都开放：它们是"我们交付的是不是
-	// 真模型"的直接证据，正是公开页作为信任背书的意义所在。
+	// SwapSuspected、Attribution、Scores 对两种角色都开放：它们是"我们交付的
+	// 是不是真模型"的直接证据，正是公开页作为信任背书的意义所在。
+	//
+	// Scores 一度被当成管理员专属，但那让公开页只剩一个光秃秃的分数——
+	// 看到 82 分却说不出哪一维扣的分，等于要求用户无条件信任这个数字，
+	// 与"全量照实"的产品前提相悖。维度名与得分本身不含凭据，可公开。
 	SwapSuspected *bool           `json:"swap_suspected,omitempty"`
 	Attribution   json.RawMessage `json:"attribution,omitempty"`
+	Scores        json.RawMessage `json:"scores,omitempty"`
 
 	// FailureClass 是归并后的失败分类，只在未登录时给。
 	FailureClass string `json:"failure_class,omitempty"`
@@ -52,7 +57,6 @@ type RunView struct {
 	ResponseModel    *string         `json:"response_model,omitempty"`
 	StreamChannel    *string         `json:"stream_channel,omitempty"`
 	NonStreamChannel *string         `json:"non_stream_channel,omitempty"`
-	Scores           json.RawMessage `json:"scores,omitempty"`
 	TokenAudit       json.RawMessage `json:"token_audit,omitempty"`
 	Provider         string          `json:"provider,omitempty"`
 }
@@ -76,6 +80,7 @@ func SanitizeRun(r store.Run, isAdmin bool) RunView {
 		LatencyMs:     r.LatencyMs,
 		SwapSuspected: r.SwapSuspected,
 		Attribution:   r.AttributionJSON,
+		Scores:        r.ScoresJSON,
 	}
 
 	if !isAdmin {
@@ -85,7 +90,6 @@ func SanitizeRun(r store.Run, isAdmin bool) RunView {
 
 	v.Provider = r.Provider
 	v.FailureKind = r.FailureKind
-	v.Scores = r.ScoresJSON
 	v.TokenAudit = r.TokenAuditJSON
 	// 即便是管理员，错因里的凭据也要脱敏：cctest 转述目标站报文时会带上
 	// 我们的 sk，没有理由把它渲染到页面上。

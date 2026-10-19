@@ -1,46 +1,56 @@
-import { ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import { Button, Dropdown, Spin, message } from 'antd';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { LoadingOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { Button, Popconfirm, Spin, message } from 'antd';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import ScoreTooltip from '../components/ScoreTooltip';
 import Sparkline from '../components/Sparkline';
 import VerdictTag from '../components/VerdictTag';
-import { fetchDetail, fetchOverview, triggerProbe } from '../lib/api';
-import { formatAgo, formatLatency, formatScore } from '../lib/format';
+import { ApiError, fetchDetail, fetchOverview, triggerProbe, triggerProbeAll } from '../lib/api';
+import { formatAgo, formatScore } from '../lib/format';
 import { useSession } from '../lib/session-context';
-import type { Depth, RunView, TierView } from '../lib/types';
+import type { ComboModel, RunView, TierView } from '../lib/types';
 import { runTone } from '../lib/verdict';
 
 export default function Overview() {
-  const { isAdmin } = useSession();
+  const { isAdmin, embedded } = useSession();
   const [tiers, setTiers] = useState<TierView[]>([]);
   const [trends, setTrends] = useState<Record<string, RunView[]>>({});
   const [loading, setLoading] = useState(true);
   const [probing, setProbing] = useState<string | null>(null);
+  const [probingAll, setProbingAll] = useState(false);
+  const [lastCheck, setLastCheck] = useState(0);
 
-  const load = useCallback(async () => {
+  // silent 用于后台自刷：失败时不弹 toast。iframe 里冒出一条红色报错
+  // 很突兀，而下一轮 5 分钟后会再试，上一轮的数据仍在显示。
+  const load = useCallback(async (silent = false) => {
     setLoading(true);
     try {
       const { tiers } = await fetchOverview();
       setTiers(tiers);
+      setLastCheck(
+        Math.max(0, ...tiers.flatMap((t) => t.models.map((m) => m.latest?.started_at ?? 0))),
+      );
 
-      // 趋势需要逐组合取（后端按组合分深度返回），与主看板数据并行拉。
-      // 只取浅测序列画缩略趋势：浅测频率高、点更密，且与深测分数不可混比。
+      // 趋势要逐组合取（overview 只给最新一次状态）。
+      // 只跑深测，故趋势画的就是深测序列。
       const entries = await Promise.all(
         tiers.flatMap((t) =>
           t.models.map(async (m) => {
             try {
               const d = await fetchDetail(t.id, m.model);
-              return [`${t.id}|${m.model}`, d.shallow_trend] as const;
+              return [`${t.id}|${m.model}`, d.deep_trend] as const;
             } catch {
-              return [`${t.id}|${m.model}`, []] as const;
+              // 单个组合取趋势失败不该让整页空掉，退化成"无趋势"
+              return [`${t.id}|${m.model}`, [] as RunView[]] as const;
             }
           }),
         ),
       );
       setTrends(Object.fromEntries(entries));
     } catch (e) {
-      message.error(e instanceof Error ? e.message : '加载失败');
+      if (!silent) {
+        message.error(e instanceof Error ? e.message : '加载失败');
+      }
     } finally {
       setLoading(false);
     }
@@ -50,14 +60,21 @@ export default function Overview() {
     void load();
   }, [load]);
 
-  const stats = useMemo(() => computeStats(tiers), [tiers]);
+  // 嵌入页定时自刷：iframe 常年挂在宿主页上没人手动刷，不自刷就会一直
+  // 显示打开那一刻的数据。5 分钟足够——检测本身最密也是每 2 小时一轮。
+  // 非嵌入模式不开：那里有刷新按钮，而后台轮询会打断正在看的页面。
+  useEffect(() => {
+    if (!embedded) return;
+    const timer = setInterval(() => void load(true), 5 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [embedded, load]);
 
-  const handleProbe = async (tier: string, model: string, depth: Depth) => {
-    const key = `${tier}|${model}|${depth}`;
+  const handleProbe = async (tier: string, model: string) => {
+    const key = `${tier}|${model}`;
     setProbing(key);
     try {
-      await triggerProbe(tier, model, depth);
-      message.success('检测已完成，正在刷新');
+      await triggerProbe(tier, model);
+      message.success('深测完成，正在刷新');
       await load();
     } catch (e) {
       message.error(e instanceof Error ? e.message : '触发失败');
@@ -65,6 +82,38 @@ export default function Overview() {
       setProbing(null);
     }
   };
+
+  // 8 个组合并发跑，后端跑完才返回，故这里要等上一整轮深测的时间。
+  const handleProbeAll = async () => {
+    setProbingAll(true);
+    try {
+      const res = await triggerProbeAll();
+      const failed = res.results.filter((r) => !r.ok);
+      if (failed.length === 0) {
+        message.success(`${res.total} 个组合全部检测完成`);
+      } else {
+        // 逐条列出失败组合：全量深测花的是真 credit，哪个没测成必须说清楚
+        message.warning(
+          `${res.ok}/${res.total} 成功，失败：${failed.map((r) => `${r.tier_id}/${r.model}`).join('、')}`,
+          6,
+        );
+      }
+      await load();
+      setProbingAll(false);
+    } catch (e) {
+      // 409 = 另有一轮正在跑（常见于刷新过页面、或另开了标签）。
+      // 这一支**故意不**解除禁用：解除了按钮就又能点，而那一轮确实还在跑。
+      // 本页无从得知它何时结束，所以提示运维刷新页面来重新同步状态。
+      if (e instanceof ApiError && e.status === 409) {
+        message.warning(`${e.message}。完成后刷新页面即可恢复`, 6);
+        return;
+      }
+      message.error(e instanceof Error ? e.message : '一键检测失败');
+      setProbingAll(false);
+    }
+  };
+
+  const comboCount = tiers.reduce((n, t) => n + t.models.length, 0);
 
   if (loading && tiers.length === 0) {
     return (
@@ -77,239 +126,178 @@ export default function Overview() {
   return (
     <div className="ccp-page">
       <div className="page-head">
-        <h2 className="page-title">总览看板</h2>
-        <span className="muted">{stats.lastCheck ? `${formatAgo(stats.lastCheck)}更新` : '暂无数据'}</span>
+        <h2 className="page-title">模型质量监控</h2>
+        <span className="muted">{lastCheck ? `${formatAgo(lastCheck)}更新` : '暂无数据'}</span>
         <span className="spacer" />
-        <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()}>
-          刷新
-        </Button>
-      </div>
-
-      <div className="kpis">
-        <Kpi
-          label="官方认定率"
-          value={stats.total > 0 ? `${Math.round((stats.official / stats.total) * 100)}` : '—'}
-          unit={stats.total > 0 ? '%' : undefined}
-          sub={`${stats.official} / ${stats.total} 组合`}
-          tone={stats.total > 0 && stats.official === stats.total ? 'up' : undefined}
-        />
-        <Kpi
-          label="平均总分"
-          value={stats.avgScore === null ? '—' : stats.avgScore.toFixed(1)}
-          sub="仅计入已完成的检测"
-        />
-        <Kpi
-          label="异常组合"
-          value={String(stats.abnormal)}
-          sub={stats.abnormalNames.join('、') || '无'}
-          tone={stats.abnormal > 0 ? 'mid' : undefined}
-        />
-        <Kpi label="无数据组合" value={String(stats.noData)} sub="未测到或从未检测" />
+        {isAdmin && (
+          // disabled 必须加在 Popconfirm 上而非只靠 Button 的 loading：
+          // loading 只吞掉 Button 自身的 onClick，Popconfirm 的弹窗触发
+          // 仍会响应点击，确认框一弹就能发起第二轮。
+          <Popconfirm
+            title={`一键深测 ${comboCount} 个组合`}
+            description={`并发执行，约消耗 ${comboCount} credit，需等全部跑完。`}
+            okText="开始"
+            cancelText="取消"
+            disabled={probingAll || probing !== null}
+            onConfirm={() => void handleProbeAll()}
+          >
+            <Button
+              size="small"
+              type="primary"
+              icon={<ThunderboltOutlined />}
+              loading={probingAll}
+              disabled={probing !== null}
+            >
+              {probingAll ? `检测中（${comboCount} 个组合）` : '全部深测'}
+            </Button>
+          </Popconfirm>
+        )}
+        {/* 嵌入页不给刷新按钮：iframe 的刷新由宿主页掌握，
+            这里多一个按钮只是噪音。数据靠下面的轮询自动更新。 */}
+        {!embedded && (
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            onClick={() => void load(false)}
+            disabled={probingAll}
+          >
+            刷新
+          </Button>
+        )}
       </div>
 
       {tiers.map((tier) => (
-        <TierCard
-          key={tier.id}
-          tier={tier}
-          trends={trends}
-          isAdmin={isAdmin}
-          probing={probing}
-          onProbe={handleProbe}
-        />
+        <section className="tier-section" key={tier.id}>
+          <div className="tier-head">
+            <span className="tag tier">{tier.name}</span>
+            <span className="tier-id">{tier.id}</span>
+          </div>
+
+          {/* 每档一个卡片网格：四个模型宽屏一行铺开，窄屏自动折行 */}
+          <div className="model-grid">
+            {tier.models.map((m) => (
+              <ModelCard
+                key={m.model}
+                tierID={tier.id}
+                view={m}
+                trend={trends[`${tier.id}|${m.model}`] ?? []}
+                isAdmin={isAdmin}
+                busy={probing === `${tier.id}|${m.model}` || probingAll}
+                locked={probing !== null || probingAll}
+                inBatch={probingAll}
+                onProbe={handleProbe}
+              />
+            ))}
+          </div>
+        </section>
       ))}
     </div>
   );
 }
 
-function TierCard({
-  tier,
-  trends,
-  isAdmin,
-  probing,
-  onProbe,
-}: {
-  tier: TierView;
-  trends: Record<string, RunView[]>;
-  isAdmin: boolean;
-  probing: string | null;
-  onProbe: (tier: string, model: string, depth: Depth) => void;
-}) {
-  const done = tier.models.filter((m) => m.latest?.status === 'done');
-  const officialCount = done.filter((m) => runTone(m.latest) === 'up').length;
-  const avg =
-    done.length > 0
-      ? done.reduce((sum, m) => sum + (m.latest?.total_score ?? 0), 0) / done.length
-      : null;
-
-  return (
-    <div className="card">
-      <div className="card-head">
-        <span className="tag tier">{tier.name}</span>
-        <span className="card-title" style={{ fontFamily: 'var(--mono)', fontSize: 13 }}>
-          {tier.id}
-        </span>
-        {done.length > 0 && (
-          <span className={`tag ${officialCount === done.length ? 'up' : 'mid'}`}>
-            {officialCount}/{done.length} 官方
-          </span>
-        )}
-        <span className="spacer" />
-        {avg !== null && <span className="muted">均分 {avg.toFixed(1)}</span>}
-      </div>
-
-      <div className="card-body flush">
-        {tier.models.map((m) => (
-          <ComboRow
-            key={m.model}
-            tierID={tier.id}
-            model={m.model}
-            run={m.latest}
-            trend={trends[`${tier.id}|${m.model}`] ?? []}
-            isAdmin={isAdmin}
-            probing={probing}
-            onProbe={onProbe}
-          />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function ComboRow({
+/**
+ * 模型卡片。信息层级自上而下：
+ *   模型名 → 大号总分 + 判定标签 → 上次检测时间 → 趋势条
+ *
+ * 分数做成主体，因为它是唯一能横向比较的量；判定标签负责给分数定性
+ * （73 分可能是"官方·有瑕疵"，也可能是"归因存疑"）。
+ * 维度明细与归因挂在分数的 hover 气泡里，不占卡片版面。
+ */
+function ModelCard({
   tierID,
-  model,
-  run,
+  view,
   trend,
   isAdmin,
-  probing,
+  busy,
+  locked,
+  inBatch,
   onProbe,
 }: {
   tierID: string;
-  model: string;
-  run: RunView | null;
+  view: ComboModel;
   trend: RunView[];
   isAdmin: boolean;
-  probing: string | null;
-  onProbe: (tier: string, model: string, depth: Depth) => void;
+  busy: boolean;
+  locked: boolean;
+  /** 整轮一键深测进行中。每张卡都要显示，因为 8 个组合是并发跑的 */
+  inBatch: boolean;
+  onProbe: (tier: string, model: string) => void;
 }) {
+  const run = view.latest;
+  const model = view.model;
   const tone = runTone(run);
-  const rowClass =
-    run?.status === 'failed'
-      ? run.failure_class === 'abnormal' || run.failure_kind === 'target_error'
-        ? 'combo-row failed'
-        : 'combo-row'
-      : tone === 'mid' || tone === 'down'
-        ? 'combo-row abnormal'
-        : 'combo-row';
 
-  const busy = probing?.startsWith(`${tierID}|${model}|`) ?? false;
-
-  return (
-    <div className={rowClass}>
-      <span className="combo-model">{model}</span>
-      <VerdictTag run={run} />
-      <ScoreTooltip run={run} isAdmin={isAdmin}>
-        <span className={`combo-score score-${tone}`}>{formatScore(run?.total_score)}</span>
-      </ScoreTooltip>
-      <Sparkline runs={trend} />
-      <span className="spacer" />
-      {run?.latency_ms !== undefined && (
-        <span className="muted">{formatLatency(run.latency_ms)}</span>
-      )}
-      <span className="muted">{formatAgo(run?.started_at)}</span>
-
-      {/* 普通用户不渲染该按钮（不是置灰） */}
-      {isAdmin && (
-        <Dropdown
-          disabled={busy}
-          menu={{
-            items: [
-              { key: 'shallow', label: '浅测（约 $0.08 · 1 credit）' },
-              { key: 'deep', label: '深测（约 $0.30 · 1 credit）' },
-            ],
-            onClick: ({ key }) => onProbe(tierID, model, key as Depth),
-          }}
-        >
-          <Button size="small" icon={<ThunderboltOutlined />} loading={busy}>
-            立即检测
-          </Button>
-        </Dropdown>
-      )}
-
-      <Link className="detail-link" to={`/detail/${tierID}/${encodeURIComponent(model)}`}>
-        详情 ›
-      </Link>
-    </div>
-  );
-}
-
-function Kpi({
-  label,
-  value,
-  unit,
-  sub,
-  tone,
-}: {
-  label: string;
-  value: string;
-  unit?: string;
-  sub?: string;
-  tone?: 'up' | 'mid' | 'down';
-}) {
-  const color = tone ? `var(--st-${tone})` : undefined;
-  return (
-    <div className="kpi">
-      <div className="kpi-label">{label}</div>
-      <div className="kpi-value" style={{ color }}>
-        {value}
-        {unit && <span className="kpi-unit">{unit}</span>}
-      </div>
-      {sub && <div className="kpi-sub">{sub}</div>}
-    </div>
-  );
-}
-
-function computeStats(tiers: TierView[]) {
-  let total = 0;
-  let official = 0;
-  let abnormal = 0;
-  let noData = 0;
-  let scoreSum = 0;
-  let scoreCount = 0;
-  let lastCheck = 0;
-  const abnormalNames: string[] = [];
-
-  for (const tier of tiers) {
-    for (const m of tier.models) {
-      const run = m.latest;
-      if (!run || run.status !== 'done') {
-        noData++;
-        if (run?.started_at) lastCheck = Math.max(lastCheck, run.started_at);
-        continue;
-      }
-      total++;
-      lastCheck = Math.max(lastCheck, run.started_at);
-
-      const tone = runTone(run);
-      if (tone === 'up') official++;
-      else {
-        abnormal++;
-        abnormalNames.push(`${tier.name}/${m.model}`);
-      }
-      if (run.total_score !== undefined) {
-        scoreSum += run.total_score;
-        scoreCount++;
-      }
+  // 左侧色条的四态。异常与"未测到"必须能一眼区分：
+  // 前者是目标站真的有问题，后者只是我们没拿到数据，不该一起标红。
+  const state = (() => {
+    if (!run) return 'void';
+    if (run.status === 'failed') {
+      return run.failure_class === 'abnormal' ? 'bad' : 'void';
     }
-  }
+    if (run.status !== 'done') return 'void';
+    if (tone === 'up') return 'good';
+    if (tone === 'mid') return 'warn';
+    return 'bad';
+  })();
 
-  return {
-    total,
-    official,
-    abnormal,
-    noData,
-    abnormalNames,
-    avgScore: scoreCount > 0 ? scoreSum / scoreCount : null,
-    lastCheck: lastCheck || null,
-  };
+  return (
+    <div className={`mcard ${state}${busy ? ' probing' : ''}`}>
+      <div className="mcard-top">
+        {/* 详情页含检测历史与原始报文入口，仅管理员可进。
+            公开页渲染成纯文本而非置灰链接：置灰会引出"为什么点不了"，
+            也暴露了路由的存在。 */}
+        {isAdmin ? (
+          <Link className="mcard-model" to={`/detail/${tierID}/${encodeURIComponent(model)}`}>
+            {model}
+          </Link>
+        ) : (
+          <span className="mcard-model static">{model}</span>
+        )}
+        {isAdmin && (
+          <Button
+            className="mcard-probe"
+            size="small"
+            type="text"
+            icon={<ThunderboltOutlined />}
+            loading={busy}
+            disabled={locked && !busy}
+            onClick={() => onProbe(tierID, model)}
+            title="立即深测"
+          />
+        )}
+      </div>
+
+      <ScoreTooltip run={run} isAdmin={isAdmin}>
+        <div className="mcard-score-wrap">
+          <span className={`mcard-score score-${tone}`}>{formatScore(run?.total_score)}</span>
+          <VerdictTag run={run} />
+        </div>
+      </ScoreTooltip>
+
+      {/* 检测进行中时盖掉时间戳：此刻"12 分钟前检测"指的是上一轮的旧结果，
+          与卡上同时转着的 loading 并排会让人以为新结果已经出来了。 */}
+      <div className="mcard-meta">
+        {busy ? (
+          <span className="mcard-running">
+            <LoadingOutlined spin />
+            {inBatch ? '正在进行新一轮检测' : '正在检测'}
+          </span>
+        ) : (
+          <span>{run?.started_at ? `${formatAgo(run.started_at)}检测` : '从未检测'}</span>
+        )}
+      </div>
+
+      {/* 趋势条贴卡片底部，与分数共享同一张卡的视觉范围 */}
+      <div className="mcard-trend">
+        {trend.length > 1 ? (
+          <>
+            <Sparkline runs={trend} />
+            <span className="mcard-trend-note">近 {trend.length} 次深测</span>
+          </>
+        ) : (
+          <span className="mcard-trend-note dim">趋势需至少两次检测</span>
+        )}
+      </div>
+    </div>
+  );
 }

@@ -1,16 +1,31 @@
-import { Tooltip } from 'antd';
+import { Popover } from 'antd';
 import type { ReactNode } from 'react';
-import { Link } from 'react-router-dom';
-import { formatPercent, formatRatio } from '../lib/format';
 import type { RunView } from '../lib/types';
-import { DEPTH_LABELS, DIMENSION_LABELS, dimensionTone, resolveVerdict } from '../lib/verdict';
+import { formatFullTime, formatLatency } from '../lib/format';
+import {
+  DIMENSION_LABELS,
+  dimensionMax,
+  dimensionTone,
+  failureLabel,
+  FAMILY_LABELS,
+  PROVIDER_LABELS,
+  resolveVerdict,
+} from '../lib/verdict';
 
 /**
- * 分数气泡。内容随记录类型与角色变化：
+ * 得分明细气泡——看板卡片的完整详情出口。
  *
- * - 浅测：两种角色都看归因结论（预测模型 + 概率分布 + swapSuspected + reason）。
- *   浅测本来就没有 11 维与 tokenAudit，故两种角色内容相同。
- * - 深测：普通用户看判定与归因；管理员额外看扣分维度、实际倍率、缓存命中。
+ * 用 Popover 而非 Tooltip：要装下判定、归因、交付渠道、全部维度明细，
+ * Tooltip 的窄版式装不下，且 Tooltip 不能把鼠标移进去读。
+ *
+ * 气泡内**不再提供跳转**：详情在这里一次看全，不让人为了看扣分项再翻一页。
+ *
+ * 核心诉求是"看出问题出在哪"，所以维度全部列出而非只列扣分项：
+ * 只列扣分项的话看不到总共测了多少维、哪些是稳的，扣分维度缺少参照。
+ *
+ * 角色差异只剩交付渠道与错因原文（后端不向未登录下发这些键）。
+ * 维度明细对两种角色都给——公开页只摆一个总分而不说哪维扣分，
+ * 是在要求用户无条件信任那个数字。
  */
 export default function ScoreTooltip({
   run,
@@ -21,117 +36,214 @@ export default function ScoreTooltip({
   isAdmin: boolean;
   children: ReactNode;
 }) {
-  if (!run || run.status !== 'done') return <>{children}</>;
+  if (!run) return <>{children}</>;
 
   return (
-    <Tooltip title={<TooltipBody run={run} isAdmin={isAdmin} />} placement="right">
+    <Popover
+      content={<PopoverBody run={run} isAdmin={isAdmin} />}
+      placement="right"
+      mouseEnterDelay={0.15}
+      overlayClassName="score-pop"
+      trigger="hover"
+    >
       {children}
-    </Tooltip>
+    </Popover>
   );
 }
 
-function TooltipBody({ run, isAdmin }: { run: RunView; isAdmin: boolean }) {
+function PopoverBody({ run, isAdmin }: { run: RunView; isAdmin: boolean }) {
   const verdict = resolveVerdict(run.verdict_key);
+  const scores = run.scores ?? {};
+  // 浅测只有 model_attribution 一维，列成"明细"没有意义
+  const hasDimensions = Object.keys(scores).length > 1;
+  const failed = run.status === 'failed';
 
   return (
     <div className="pop">
       <div className="pop-head">
-        <span>
-          {run.total_score ?? '—'} 分 · {verdict.label}
+        <span className={`pop-score score-${failed ? 'none' : verdict.tone}`}>
+          {failed ? '—' : (run.total_score ?? '—')}
         </span>
-        <span className="spacer" />
-        <span style={{ opacity: 0.7, fontWeight: 400 }}>{DEPTH_LABELS[run.depth] ?? run.depth}</span>
+        <span className="pop-verdict">
+          <b>{failed ? (failureLabel(run) ?? '检测失败') : verdict.label}</b>
+          <i>
+            {formatFullTime(run.started_at)}
+            {run.latency_ms !== undefined && ` · 首字 ${formatLatency(run.latency_ms)}`}
+          </i>
+        </span>
       </div>
+
+      {/* 失败态也要给出详情：卡片上只写"未测到"说明不了是谁的问题 */}
+      {failed && <FailureBlock run={run} isAdmin={isAdmin} />}
 
       {run.attribution && <AttributionBlock run={run} />}
 
-      {/* 深测 + 管理员才有维度与倍率。未登录时后端不下发这些键。 */}
-      {isAdmin && run.scores && Object.keys(run.scores).length > 1 && (
-        <LowDimensions scores={run.scores} />
-      )}
-      {isAdmin && run.token_audit && (
-        <>
-          <div className="pop-row">
-            <span className="k">实际倍率</span>
-            <span>{formatRatio(run.token_audit.overallRatio)}</span>
-          </div>
-          <div className="pop-row">
-            <span className="k">缓存命中</span>
-            <span>{formatPercent(run.token_audit.cacheHitRate)}</span>
-          </div>
-        </>
-      )}
+      {/* 交付渠道仍限管理员：响应模型名与上游渠道标识是掺假物证，
+          不是公开面该暴露的运营细节。 */}
+      {isAdmin && !failed && <DeliveryBlock run={run} />}
 
-      <div className="pop-reason">
-        <Link to={`/detail/${run.tier_id}/${encodeURIComponent(run.model)}`}>
-          查看完整详情 ›
-        </Link>
+      {/* 维度明细对两种角色都给：只给总分不给扣分项，等于让人无条件
+          信任那个数字。 */}
+      {hasDimensions && <DimensionDetail scores={scores} />}
+
+      {/* 倍率与缓存命中不再显示：深测已关掉 check_token_usage，
+          cctest 不返回 tokenAudit。历史记录里的旧数据同样不展示，
+          避免看板上一半组合有、一半没有。 */}
+
+      {/* 浅测已停用，但历史里还有浅测记录，要说明为何没有明细 */}
+      {!failed && !hasDimensions && run.depth === 'shallow' && (
+        <div className="pop-note">历史浅测记录只做指纹归因，无维度明细</div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 失败详情。失败分两类且含义相反：平台侧失败是我们的监控没跑成，
+ * 目标站失败才是本站真有问题，混在一起会把自家服务误伤成异常。
+ */
+function FailureBlock({ run, isAdmin }: { run: RunView; isAdmin: boolean }) {
+  return (
+    <div className="pop-attr">
+      <div className="pop-row">
+        <span className="k">失败类型</span>
+        <span className={run.failure_class === 'abnormal' ? 'warn' : ''}>
+          {failureLabel(run) ?? '未测到'}
+        </span>
+      </div>
+      {isAdmin && run.failure_kind && (
+        <div className="pop-row">
+          <span className="k">失败来源</span>
+          <span className="mono">{run.failure_kind}</span>
+        </div>
+      )}
+      {isAdmin && run.error_message && <div className="pop-reason">{run.error_message}</div>}
+    </div>
+  );
+}
+
+/** 归因结论：两种角色都可见，是"这到底是不是声称的模型"的直接答案 */
+function AttributionBlock({ run }: { run: RunView }) {
+  const attr = run.attribution;
+  if (!attr) return null;
+
+  const matched = attr.prediction === run.model;
+
+  return (
+    <div className="pop-attr">
+      <div className="pop-row">
+        <span className="k">指纹归因</span>
+        <span className={`mono ${matched ? '' : 'warn'}`}>{attr.prediction}</span>
+        <span className="pct">{attr.probability}%</span>
+      </div>
+      <div className="pop-row">
+        <span className="k">家族判定</span>
+        <span>{FAMILY_LABELS[attr.family] ?? attr.family}</span>
+        <span className="pct">{attr.familyProbability}%</span>
+      </div>
+      <div className="pop-row">
+        <span className="k">是否被换</span>
+        <span className={attr.swapSuspected ? 'warn' : 'ok'}>
+          {attr.swapSuspected ? '疑似被替换' : '未发现替换'}
+        </span>
+      </div>
+      {attr.top.filter((t) => t.probability > 0).length > 1 && (
+        <div className="pop-row">
+          <span className="k">概率分布</span>
+          <span className="pop-dist">
+            {attr.top
+              .filter((t) => t.probability > 0)
+              .map((t) => (
+                <i key={t.model}>
+                  {t.model} <b>{t.probability}%</b>
+                </i>
+              ))}
+          </span>
+        </div>
+      )}
+      {/* 采样次数决定归因可信度：1 次采样的 100% 和 3 次的 100% 不等价 */}
+      <div className="pop-row">
+        <span className="k">归因依据</span>
+        <span>
+          采样 {attr.usedOutputs} 次输出 · {attr.claimedInBank ? '声称模型在指纹库内' : '声称模型不在指纹库'}
+        </span>
+      </div>
+      {attr.reason && <div className="pop-reason">{attr.reason}</div>}
+    </div>
+  );
+}
+
+/**
+ * 交付渠道。响应模型名与上游渠道标识是掺假的直接物证
+ * （声称 opus 实际回 sonnet、或渠道标识不是 anthropic），
+ * 故仅管理员可见。cctest 未必每次都返回，缺的用 — 占位而非隐藏整块，
+ * 否则无法区分"没返回"和"渠道正常"。
+ */
+function DeliveryBlock({ run }: { run: RunView }) {
+  const mismatched = run.response_model !== undefined && run.response_model !== run.model;
+
+  return (
+    <div className="pop-attr">
+      <div className="pop-row">
+        <span className="k">响应模型</span>
+        <span className={`mono ${mismatched ? 'warn' : ''}`}>{run.response_model ?? '—'}</span>
+      </div>
+      <div className="pop-row">
+        <span className="k">流式渠道</span>
+        <span className="mono">{run.stream_channel || '—'}</span>
+      </div>
+      <div className="pop-row">
+        <span className="k">非流渠道</span>
+        <span className="mono">{run.non_stream_channel || '—'}</span>
+      </div>
+      <div className="pop-row">
+        <span className="k">检测协议</span>
+        <span>{run.provider ? (PROVIDER_LABELS[run.provider] ?? run.provider) : '—'}</span>
       </div>
     </div>
   );
 }
 
-/** 归因结论：普通用户理解"得分怎么来的"的核心 */
-function AttributionBlock({ run }: { run: RunView }) {
-  const attr = run.attribution;
-  if (!attr) return null;
+/**
+ * 维度明细，全部列出并按得分率升序——扣分的排在最上面，
+ * 一眼就能看到问题出在哪，不用在满分项里找。
+ */
+function DimensionDetail({ scores }: { scores: Record<string, number> }) {
+  // 按得分率排序而非绝对分：behavior_probes 的 24/25 比 model_attribution
+  // 的 10/10 分数高，但前者才是扣了分的那一维。
+  const rows = Object.entries(scores)
+    .map(([key, score]) => ({ key, score, max: dimensionMax(key) }))
+    .sort((a, b) => a.score / a.max - b.score / b.max || a.key.localeCompare(b.key));
+  const lost = rows.filter((r) => r.score < r.max).length;
 
   return (
-    <>
-      <div className="pop-row">
-        <span className="k">指纹归因</span>
-        <span style={{ fontFamily: 'var(--mono)' }}>{attr.prediction}</span>
-        <span style={{ opacity: 0.7 }}>{attr.probability}%</span>
+    <div className="pop-dims">
+      <div className="pop-dims-head">
+        <span>得分明细</span>
+        <span className="spacer" />
+        {lost > 0 ? (
+          <span className="warn">{lost} 维扣分</span>
+        ) : (
+          <span className="ok">全维满分</span>
+        )}
       </div>
-      <div className="pop-row">
-        <span className="k">家族判定</span>
-        <span>
-          {attr.family} {attr.familyProbability}%
-        </span>
-      </div>
-      <div className="pop-row">
-        <span className="k">是否被换</span>
-        <span>{attr.swapSuspected ? '疑似被替换' : '未发现替换'}</span>
-      </div>
-      {attr.top.length > 1 && (
-        <div className="pop-row" style={{ alignItems: 'flex-start' }}>
-          <span className="k">概率分布</span>
-          <span>
-            {attr.top
-              .filter((t) => t.probability > 0)
-              .map((t) => `${t.model} ${t.probability}%`)
-              .join(' · ')}
+      {rows.map(({ key, score, max }) => (
+        <div
+          className={`pop-dim ${score === 0 ? 'zero' : score < max ? 'partial' : ''}`}
+          key={key}
+        >
+          <span className="pop-dim-name">{DIMENSION_LABELS[key] ?? key}</span>
+          <span className="pop-dim-bar">
+            {/* 按满分归一，否则 behavior_probes 的 24 分会画成 240% */}
+            <b
+              className={dimensionTone(score, max)}
+              style={{ width: `${(score / max) * 100}%` }}
+            />
           </span>
-        </div>
-      )}
-      {attr.reason && <div className="pop-reason">{attr.reason}</div>}
-    </>
-  );
-}
-
-/** 只列扣分的维度，满分的折成一行——气泡装不下 11 行 */
-function LowDimensions({ scores }: { scores: Record<string, number> }) {
-  const entries = Object.entries(scores);
-  const low = entries.filter(([, v]) => v < 10).sort((a, b) => a[1] - b[1]);
-  const full = entries.length - low.length;
-
-  return (
-    <>
-      {low.map(([key, score]) => (
-        <div className="pop-row" key={key}>
-          <span className="k">{DIMENSION_LABELS[key] ?? key}</span>
-          <span className="dim-bar" style={{ maxWidth: 70 }}>
-            <b className={dimensionTone(score)} style={{ width: `${score * 10}%` }} />
-          </span>
-          <span>{score}/10</span>
+          {/* 非 10 分制的维度标出分母，不然 15 分看着像超了满分 */}
+          <span className="pop-dim-val">{max === 10 ? score : `${score}/${max}`}</span>
         </div>
       ))}
-      {full > 0 && (
-        <div className="pop-row" style={{ opacity: 0.6 }}>
-          <span className="k">其余 {full} 维</span>
-          <span>满分</span>
-        </div>
-      )}
-    </>
+    </div>
   );
 }

@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -11,6 +12,10 @@ import (
 	"github.com/QuantumNous/new-api/cctest-probe/internal/cron"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
 )
+
+// ErrBatchRunning 表示上一轮一键全测还没跑完。做成哨兵错误是为了让
+// HTTP 层能映射成 409 而非 400——这不是请求有问题，是时机冲突。
+var ErrBatchRunning = errors.New("上一轮全量深测尚未完成，请等待其结束")
 
 // dedupeWindow 是手工触发的去重窗口：同一 tier+model+depth 在此期间内
 // 只接受一次。防的是运维手抖连点——每次点击都真实消耗 credit 和目标站 token。
@@ -26,14 +31,16 @@ type Prober interface {
 	Resume(ctx context.Context) error
 }
 
-// Scheduler 按两档 cron 节奏派发检测任务。
+// Scheduler 按 cron 节奏派发检测任务。深测的节奏按档位划分。
 type Scheduler struct {
 	prober Prober
 	cfg    *config.Config
 	logger *slog.Logger
 
 	shallow *cron.Schedule
-	deep    *cron.Schedule
+	// deepByTier 是每档位的深测节奏，键为 tier ID。档位未配 cron 时这里
+	// 存的是全局 schedule.deep 的解析结果，故查表不必再回落。
+	deepByTier map[string]*cron.Schedule
 
 	// sem 是并发闸门。定时派发与手工触发共用同一个：若手工触发另开通道，
 	// 运维连点就能绕过闸门把目标站打满，读数也会互相干扰。
@@ -41,6 +48,10 @@ type Scheduler struct {
 
 	mu          sync.Mutex
 	lastTrigger map[string]int64 // tier|model|depth → 上次触发的 unix 秒
+	// batchRunning 是一键全测的单飞闸门。前端的按钮禁用只在当前页面有效，
+	// 刷新页面或另开标签就绕过去了，所以必须在服务端拦：
+	// 一整轮是 8 次真实付费深测，重入一次就白烧一轮 credit。
+	batchRunning bool
 
 	now func() int64
 	wg  sync.WaitGroup
@@ -65,12 +76,19 @@ func NewScheduler(p Prober, cfg *config.Config, logger *slog.Logger) (*Scheduler
 		}
 		s.shallow = sc
 	}
+	// 深测按档位各自排节奏：档位写了 cron 就用自己的，否则回落全局。
+	// 在构造时逐档解析，这样坏表达式立刻报错并点名档位——放过去的代价是
+	// 该档永远不触发，而日志里什么都看不到。
 	if cfg.Schedule.Deep.Enabled {
-		dc, err := cron.Parse(cfg.Schedule.Deep.Cron)
-		if err != nil {
-			return nil, fmt.Errorf("schedule.deep 的 cron 无效: %w", err)
+		s.deepByTier = make(map[string]*cron.Schedule, len(cfg.Tiers))
+		for _, tier := range cfg.Tiers {
+			expr := tier.EffectiveCron(cfg.Schedule.Deep.Cron)
+			sched, err := cron.Parse(expr)
+			if err != nil {
+				return nil, fmt.Errorf("tier %q 的 cron %q 无效: %w", tier.ID, expr, err)
+			}
+			s.deepByTier[tier.ID] = sched
 		}
-		s.deep = dc
 	}
 	return s, nil
 }
@@ -104,28 +122,33 @@ func (s *Scheduler) Start(ctx context.Context) {
 // Wait 等调度协程与所有在跑的任务结束。
 func (s *Scheduler) Wait() { s.wg.Wait() }
 
-// tick 判定两档节奏是否到点，到点则派发该档的全部组合。
+// tick 判定各节奏是否到点，到点则派发对应组合。
+//
+// 浅测（已停用，仅历史配置可能启用）是全局一个节奏；深测按档位各自判定，
+// 因为各档重要度不同，查得勤不勤本就是档位属性。
 func (s *Scheduler) tick(ctx context.Context, now time.Time) {
 	var wg sync.WaitGroup
 	if s.shallow != nil && s.shallow.Due(now) {
-		s.dispatch(ctx, &wg, store.DepthShallow)
+		for _, tier := range s.cfg.Tiers {
+			s.dispatchTier(ctx, &wg, tier, store.DepthShallow)
+		}
 	}
-	if s.deep != nil && s.deep.Due(now) {
-		s.dispatch(ctx, &wg, store.DepthDeep)
+	for _, tier := range s.cfg.Tiers {
+		if sched, ok := s.deepByTier[tier.ID]; ok && sched.Due(now) {
+			s.dispatchTier(ctx, &wg, tier, store.DepthDeep)
+		}
 	}
 	wg.Wait()
 }
 
-// dispatch 为指定深度派发全部 tier×model 组合。
-func (s *Scheduler) dispatch(ctx context.Context, wg *sync.WaitGroup, depth string) {
-	for _, tier := range s.cfg.Tiers {
-		for _, model := range tier.EffectiveModels(s.cfg.DefaultModels) {
-			wg.Add(1)
-			go func(tierID, model string) {
-				defer wg.Done()
-				s.runGated(ctx, tierID, model, depth)
-			}(tier.ID, model)
-		}
+// dispatchTier 派发单个档位的全部模型。
+func (s *Scheduler) dispatchTier(ctx context.Context, wg *sync.WaitGroup, tier config.Tier, depth string) {
+	for _, model := range tier.EffectiveModels(s.cfg.DefaultModels) {
+		wg.Add(1)
+		go func(tierID, model string) {
+			defer wg.Done()
+			s.runGated(ctx, tierID, model, depth)
+		}(tier.ID, model)
 	}
 }
 
@@ -167,6 +190,107 @@ func (s *Scheduler) TriggerManual(ctx context.Context, tierID, model, depth stri
 	defer s.wg.Done()
 	s.runGated(ctx, tierID, model, depth)
 	return nil
+}
+
+// TriggerAll 一键检测全部 tier×model 组合，并发执行并等全部结束。
+//
+// 与 TriggerManual 的差别：
+//   - 不受去重窗口约束。一键检测是管理员的明确意图，若因某个组合刚被
+//     单独触发过就整批拒绝，这个按钮会变得不可预期。
+//   - 返回每个组合的结果而非首个错误：8 个里 1 个失败时，其余 7 个的
+//     结果仍然有效，调用方需要知道具体是哪个失败了。
+//
+// 同步执行同 TriggerManual：调用方据此知道任务是否真被受理。
+// 并发由 schedule.concurrency 闸门控制，当前配置为 8，即一次全开。
+func (s *Scheduler) TriggerAll(ctx context.Context, depth string) ([]ComboResult, error) {
+	if depth != store.DepthShallow && depth != store.DepthDeep {
+		return nil, fmt.Errorf("未知检测深度 %q", depth)
+	}
+
+	type job struct{ tierID, model string }
+	var jobs []job
+	for _, tier := range s.cfg.Tiers {
+		for _, model := range tier.EffectiveModels(s.cfg.DefaultModels) {
+			jobs = append(jobs, job{tier.ID, model})
+		}
+	}
+	if len(jobs) == 0 {
+		return nil, fmt.Errorf("没有配置任何 tier×model 组合")
+	}
+
+	// 占闸门。上一轮没跑完就直接拒绝，而不是排队——排队等于把重复点击
+	// 累积成好几轮，运维等的时候看不出自己已经排了三轮。
+	if err := s.claimBatch(); err != nil {
+		return nil, err
+	}
+	defer s.releaseBatch()
+
+	results := make([]ComboResult, len(jobs))
+	var wg sync.WaitGroup
+	s.wg.Add(1)
+	defer s.wg.Done()
+
+	for i, j := range jobs {
+		wg.Add(1)
+		go func(idx int, tierID, model string) {
+			defer wg.Done()
+			results[idx] = ComboResult{TierID: tierID, Model: model}
+
+			// 记入去重窗口：一键检测后紧接着点单卡触发会被正常拦下。
+			s.markTriggered(tierID, model, depth)
+
+			select {
+			case s.sem <- struct{}{}:
+			case <-ctx.Done():
+				results[idx].Error = "已取消"
+				return
+			}
+			defer func() { <-s.sem }()
+
+			if err := s.prober.RunOnce(ctx, tierID, model, depth); err != nil {
+				results[idx].Error = err.Error()
+				s.logger.Warn("一键检测中单个组合失败",
+					"tier", tierID, "model", model, "depth", depth, "err", err)
+				return
+			}
+			results[idx].OK = true
+		}(i, j.tierID, j.model)
+	}
+	wg.Wait()
+
+	return results, nil
+}
+
+// ComboResult 是一键检测中单个组合的结果。
+type ComboResult struct {
+	TierID string `json:"tier_id"`
+	Model  string `json:"model"`
+	OK     bool   `json:"ok"`
+	Error  string `json:"error,omitempty"`
+}
+
+// markTriggered 无条件记录触发时刻，不做窗口判断。
+// claimBatch 占用一键全测的单飞闸门，已在跑则报错。
+func (s *Scheduler) claimBatch() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.batchRunning {
+		return ErrBatchRunning
+	}
+	s.batchRunning = true
+	return nil
+}
+
+func (s *Scheduler) releaseBatch() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.batchRunning = false
+}
+
+func (s *Scheduler) markTriggered(tierID, model, depth string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastTrigger[tierID+"|"+model+"|"+depth] = s.now()
 }
 
 // claimTrigger 在去重窗口内占用一个组合，已被占用则报错。
