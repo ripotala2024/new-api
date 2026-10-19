@@ -15,3 +15,6 @@ internal/web/dist/*
 
 # 编译产物
 cctest-probe
+
+# dev 脚本运行时产物
+.ccp-dev/

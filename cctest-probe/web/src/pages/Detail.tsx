@@ -86,7 +86,13 @@ export default function Detail() {
           value={isAdmin ? formatPercent(latestDeep?.token_audit?.cacheHitRate) : '—'}
           sub={isAdmin ? undefined : '登录后可见'}
         />
-        <Kpi label="首字延迟" value={formatLatency(latest?.latency_ms)} />
+        {/* 浅测响应不含任何延迟字段（实测确认），故这里对浅测恒为 —。
+            标出"仅深测提供"避免被当成故障。 */}
+        <Kpi
+          label="首字延迟"
+          value={formatLatency(latest?.latency_ms)}
+          sub={latest?.latency_ms === undefined ? '仅深测提供' : undefined}
+        />
       </div>
 
       {/* 浅深必须分成两张图：浅测 100 只代表归因一维满分，
