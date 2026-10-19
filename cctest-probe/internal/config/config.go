@@ -258,6 +258,12 @@ func validateTierModels(t Tier, defaults []string) error {
 			return fmt.Errorf("tier %q 的模型 %q 重复", t.ID, m)
 		}
 		seen[m] = true
+
+		// 启动时就要求每个模型都能定出 provider。留到运行时发现的代价是
+		// 整档检测静默走错流程（cctest 在 provider 缺失时默认按 claude 处理）。
+		if _, _, err := ResolveProvider(m); err != nil {
+			return fmt.Errorf("tier %q: %w", t.ID, err)
+		}
 	}
 	return nil
 }
