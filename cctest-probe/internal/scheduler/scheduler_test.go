@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/settings"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
 )
 
@@ -89,9 +90,18 @@ func twoTierFourModelConfig() *config.Config {
 	}
 }
 
+// staticLive 把一份固定配置当成"当前快照"，用于不需要热更新的测试。
+type staticLive struct{ snap *settings.Snapshot }
+
+func (s staticLive) Current() *settings.Snapshot { return s.snap }
+
+func liveOf(cfg *config.Config) staticLive {
+	return staticLive{snap: settings.Static(cfg)}
+}
+
 func newTestScheduler(t *testing.T, cfg *config.Config, probe *fakeProbe) *Scheduler {
 	t.Helper()
-	s, err := NewScheduler(probe, cfg, slog.New(slog.DiscardHandler))
+	s, err := NewScheduler(probe, liveOf(cfg), slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	return s
 }
@@ -247,15 +257,22 @@ func TestTick_TierWithoutCronFallsBackToGlobal(t *testing.T) {
 	assert.Equal(t, "tier2", calls[0].tier, "04:00 命中全局节奏，1 档的每日节奏未到")
 }
 
-func TestNewScheduler_RejectsInvalidTierCron(t *testing.T) {
-	// 坏表达式必须在构造时就拒绝。放过去的代价是该档永远不触发，
-	// 而日志里什么都看不到。
+// 坏表达式的档位不该被派发。表达式本身的拒绝在 config 层（启动校验）与
+// ApplyOverride（保存校验）完成，调度器只负责"没有节奏就不触发"——
+// 两者都放行的话该档会按错误节奏跑，而那比不跑更难察觉。
+func TestTick_SkipsTierWithUnparsableCron(t *testing.T) {
 	cfg := twoTierFourModelConfig()
 	cfg.Tiers[0].Cron = "77 * * * *"
+	cfg.Tiers[1].Cron = "0 3 * * *"
+	cfg.Schedule.Shallow.Enabled = false
 
-	_, err := NewScheduler(&fakeProbe{}, cfg, slog.New(slog.DiscardHandler))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "tier1", "错误要点名是哪个档位")
+	probe := &fakeProbe{}
+	s := newTestScheduler(t, cfg, probe)
+	s.tick(context.Background(), at(t, "2026-10-19 03:00"))
+
+	for _, c := range probe.snapshot() {
+		assert.NotEqual(t, "tier1", c.tier, "cron 无法解析的档位不得被派发")
+	}
 }
 
 func TestTick_UsesTierSpecificModels(t *testing.T) {
@@ -422,7 +439,7 @@ func TestStart_ResumesBeforeFirstTick(t *testing.T) {
 func TestNewScheduler_RejectsInvalidCron(t *testing.T) {
 	cfg := twoTierFourModelConfig()
 	cfg.Schedule.Shallow.Cron = "bad"
-	_, err := NewScheduler(&fakeProbe{}, cfg, slog.New(slog.DiscardHandler))
+	_, err := NewScheduler(&fakeProbe{}, liveOf(cfg), slog.New(slog.DiscardHandler))
 	require.Error(t, err)
 }
 

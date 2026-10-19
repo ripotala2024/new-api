@@ -1,0 +1,175 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"time"
+
+	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
+)
+
+// settingsHistoryLimit 是配置变更时间线的取条数。
+const settingsHistoryLimit = 20
+
+// settingsView 是配置页的完整视图。
+//
+// **刻意不含 sk、cctest.api_key、target_url**：前三者是凭据或不可改项，
+// 混进这个结构就等于把它们发给了浏览器。这个结构体本身就是
+// "配置页能看到什么"的边界，新增字段时要照着这条线判断。
+type settingsView struct {
+	// Revision 是当前生效的配置版本，0 表示全部用 probe.yaml 初值。
+	Revision  int64  `json:"revision"`
+	Note      string `json:"note"`
+	UpdatedAt int64  `json:"updated_at"`
+
+	// OverrideError 非空表示库里存着的覆盖没能生效（通常是 probe.yaml
+	// 改动后覆盖变得不合法），当前跑的是 yaml 初值。页面必须显眼地提示：
+	// 否则运维会以为自己的设置还在生效。
+	OverrideError string `json:"override_error,omitempty"`
+
+	Schedule scheduleView       `json:"schedule"`
+	Tiers    []tierSettingsView `json:"tiers"`
+	History  []revisionView     `json:"history"`
+}
+
+// scheduleView 的每一项都配一个 *_yaml 兄弟字段。
+//
+// 这是这类"文件给初值、库为准"设计的经典翻车点：运维改了 probe.yaml、重启、
+// 没反应、查不出原因。让 yaml 初值与当前生效值并排显示，覆盖关系就是可见的。
+type scheduleView struct {
+	DeepCron        string `json:"deep_cron"`
+	DeepCronYAML    string `json:"deep_cron_yaml"`
+	DeepEnabled     bool   `json:"deep_enabled"`
+	DeepEnabledYAML bool   `json:"deep_enabled_yaml"`
+	CheckTokenUsage bool   `json:"check_token_usage"`
+	// CheckTokenUsageYAML 同上，用于标注"已改过"。
+	CheckTokenUsageYAML bool `json:"check_token_usage_yaml"`
+	RetentionDays       int  `json:"retention_days"`
+	RetentionDaysYAML   int  `json:"retention_days_yaml"`
+	PublicEnabled       bool `json:"public_enabled"`
+	PublicEnabledYAML   bool `json:"public_enabled_yaml"`
+
+	// Concurrency 只读。并发闸门是固定容量的 channel，热改要换实现。
+	Concurrency int `json:"concurrency"`
+}
+
+// tierSettingsView 是单个档位的可调项。
+type tierSettingsView struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	NameYAML string `json:"name_yaml"`
+
+	// Cron 为空表示回落到 schedule.deep.cron 兜底节奏。
+	Cron          string `json:"cron"`
+	CronYAML      string `json:"cron_yaml"`
+	EffectiveCron string `json:"effective_cron"`
+
+	Models     []string `json:"models"`
+	ModelsYAML []string `json:"models_yaml"`
+
+	// NextRun 是下次深测的 Unix 秒，0 表示该档当前永不触发（停用或
+	// 表达式不可达）。页面据此让"检测已停"这件事看得见。
+	NextRun int64 `json:"next_run"`
+}
+
+type revisionView struct {
+	ID        int64  `json:"id"`
+	Note      string `json:"note"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+// handleGetSettings 返回配置页视图。仅管理员。
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	snap := s.live.Current()
+	base := s.live.Base()
+	now := time.Now()
+
+	view := settingsView{
+		Revision:      snap.Revision,
+		Note:          snap.Note,
+		UpdatedAt:     snap.UpdatedAt,
+		OverrideError: snap.OverrideError,
+		Schedule: scheduleView{
+			DeepCron:            snap.Cfg.Schedule.Deep.Cron,
+			DeepCronYAML:        base.Schedule.Deep.Cron,
+			DeepEnabled:         snap.Cfg.Schedule.Deep.Enabled,
+			DeepEnabledYAML:     base.Schedule.Deep.Enabled,
+			CheckTokenUsage:     snap.Cfg.Schedule.Deep.CheckTokenUsage,
+			CheckTokenUsageYAML: base.Schedule.Deep.CheckTokenUsage,
+			RetentionDays:       snap.Cfg.Public.RetentionDays,
+			RetentionDaysYAML:   base.Public.RetentionDays,
+			PublicEnabled:       snap.Cfg.Public.Enabled,
+			PublicEnabledYAML:   base.Public.Enabled,
+			Concurrency:         snap.Cfg.Schedule.Concurrency,
+		},
+		Tiers: make([]tierSettingsView, 0, len(snap.Cfg.Tiers)),
+	}
+
+	baseTiers := make(map[string]config.Tier, len(base.Tiers))
+	for _, t := range base.Tiers {
+		baseTiers[t.ID] = t
+	}
+
+	for _, t := range snap.Cfg.Tiers {
+		bt := baseTiers[t.ID]
+		tv := tierSettingsView{
+			ID:            t.ID,
+			Name:          t.Name,
+			NameYAML:      bt.Name,
+			Cron:          t.Cron,
+			CronYAML:      bt.Cron,
+			EffectiveCron: t.EffectiveCron(snap.Cfg.Schedule.Deep.Cron),
+			Models:        t.EffectiveModels(snap.Cfg.DefaultModels),
+			ModelsYAML:    bt.EffectiveModels(base.DefaultModels),
+		}
+		if next, ok := snap.NextRun(t.ID, now); ok {
+			tv.NextRun = next.Unix()
+		}
+		view.Tiers = append(view.Tiers, tv)
+	}
+
+	history, err := s.store.SettingsHistory(r.Context(), settingsHistoryLimit)
+	if err != nil {
+		s.fail(w, "查询配置变更历史", err)
+		return
+	}
+	view.History = make([]revisionView, 0, len(history))
+	for _, rev := range history {
+		view.History = append(view.History,
+			revisionView{ID: rev.ID, Note: rev.Note, CreatedAt: rev.CreatedAt})
+	}
+
+	writeJSON(w, http.StatusOK, view)
+}
+
+// handleSaveSettings 校验并应用一份配置覆盖。仅管理员。
+//
+// 校验失败回 400 并原样带上 config 层的错误：那些错误已经点名了具体档位与
+// 字段（"档位 tier1 的 cron 无效"），重新包装只会丢掉定位信息。
+func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Note     string           `json:"note"`
+		Override *config.Override `json:"override"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "请求体格式错误")
+		return
+	}
+	// nil 覆盖等于"全部回落 yaml 初值"，是合法且有用的操作
+	// （配置页上的"恢复初值"按钮）。但要区分"没传 override 字段"
+	// 这种大概率是客户端 bug 的情况，故要求显式传 {}。
+	if body.Override == nil {
+		writeJSONError(w, http.StatusBadRequest, "缺少 override 字段")
+		return
+	}
+
+	rev, err := s.live.Save(r.Context(), body.Override, body.Note)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":   "ok",
+		"revision": rev.ID,
+	})
+}

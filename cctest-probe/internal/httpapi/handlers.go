@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/scheduler"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/settings"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
 )
 
@@ -33,12 +34,18 @@ type Trigger interface {
 
 // Server 持有端点依赖。
 type Server struct {
-	cfg     *config.Config
+	live    *settings.Live
 	store   *store.Store
 	trigger Trigger
 	auth    *Auth
 	logger  *slog.Logger
 }
+
+// cfg 返回当前生效配置。
+//
+// 不缓存成字段：管理员可在配置页改档位与节奏，缓存就意味着看板还画着旧模型
+// 而检测已按新清单在跑。每次取是一次原子指针读，代价可忽略。
+func (s *Server) cfg() *config.Config { return s.live.Current().Cfg }
 
 // tierView 是 /api/config 与 /api/overview 共用的档位骨架。
 // 绝不含 sk —— 这个结构体就是"对外能说什么"的边界。
@@ -79,15 +86,16 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tiers":      s.tierSkeleton(),
-		"target_url": s.cfg.TargetURL,
+		"target_url": s.cfg().TargetURL,
 	})
 }
 
 // tierSkeleton 返回不含任何检测数据的档位骨架。
 func (s *Server) tierSkeleton() []tierView {
-	out := make([]tierView, 0, len(s.cfg.Tiers))
-	for _, t := range s.cfg.Tiers {
-		models := t.EffectiveModels(s.cfg.DefaultModels)
+	cfg := s.cfg()
+	out := make([]tierView, 0, len(cfg.Tiers))
+	for _, t := range cfg.Tiers {
+		models := t.EffectiveModels(cfg.DefaultModels)
 		mv := make([]comboModelView, 0, len(models))
 		for _, m := range models {
 			mv = append(mv, comboModelView{Model: m})
@@ -287,10 +295,11 @@ func (s *Server) handleProbeAll(w http.ResponseWriter, r *http.Request) {
 // retentionFloor 返回查询的时间下界。公开面按 public.retention_days 回溯，
 // 管理员不限。数据本身不删。
 func (s *Server) retentionFloor(isAdmin bool) int64 {
-	if isAdmin || s.cfg.Public.RetentionDays <= 0 {
+	days := s.cfg().Public.RetentionDays
+	if isAdmin || days <= 0 {
 		return 0
 	}
-	return time.Now().AddDate(0, 0, -s.cfg.Public.RetentionDays).Unix()
+	return time.Now().AddDate(0, 0, -days).Unix()
 }
 
 func (s *Server) pageLimit(r *http.Request) int {
@@ -302,11 +311,12 @@ func (s *Server) pageLimit(r *http.Request) int {
 }
 
 func (s *Server) isConfigured(tierID, model string) bool {
-	for _, t := range s.cfg.Tiers {
+	cfg := s.cfg()
+	for _, t := range cfg.Tiers {
 		if t.ID != tierID {
 			continue
 		}
-		for _, m := range t.EffectiveModels(s.cfg.DefaultModels) {
+		for _, m := range t.EffectiveModels(cfg.DefaultModels) {
 			if m == model {
 				return true
 			}

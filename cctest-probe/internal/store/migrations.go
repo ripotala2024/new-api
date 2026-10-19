@@ -55,5 +55,25 @@ func Migrations() []string {
 		`CREATE INDEX IF NOT EXISTS idx_runs_status ON probe_runs(status)`,
 		// 历史页与保留窗口过滤按时间。
 		`CREATE INDEX IF NOT EXISTS idx_runs_started ON probe_runs(started_at)`,
+
+		// settings_revisions：管理员在页面上改过的配置覆盖项，一次保存一行。
+		//
+		// 为什么只追加不更新：分数断层的常见成因是"改了档位/换了节奏/换了 key"
+		// 而非质量真的变差。只存当前值的话，看板上一条分数台阶就无从解释；
+		// 有了版本流，把变更时刻与分数曲线对齐即可判断。
+		// 代价是表会一直长——但一行是几百字节且只在人工保存时产生，
+		// 比"改配置的历史查不到"便宜得多。
+		//
+		// 为什么当前配置就是 MAX(id) 那一行而不另立"当前"标记：
+		// 两处状态就有不一致的可能，而"最新一行即生效"无法不一致。
+		//
+		// 为什么整份覆盖存成 JSON 而非 diff：回放 diff 链才能得到当前值，
+		// 一旦中间某行损坏后面全废；整份快照任取一行都能独立解读。
+		`CREATE TABLE IF NOT EXISTS settings_revisions (
+			id           INTEGER PRIMARY KEY AUTOINCREMENT,
+			payload_json TEXT    NOT NULL,
+			note         TEXT    NOT NULL DEFAULT '',
+			created_at   INTEGER NOT NULL
+		)`,
 	}
 }

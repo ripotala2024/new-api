@@ -1,0 +1,2 @@
+# aib-flow-guard 的会话级状态（运行时产物，按会话分片，勿入库）
+.aib-session-state/

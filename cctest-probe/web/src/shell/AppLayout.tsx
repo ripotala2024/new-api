@@ -1,4 +1,10 @@
-import { DashboardOutlined, HistoryOutlined, LoginOutlined, LogoutOutlined } from '@ant-design/icons';
+import {
+  DashboardOutlined,
+  HistoryOutlined,
+  LoginOutlined,
+  LogoutOutlined,
+  SettingOutlined,
+} from '@ant-design/icons';
 import { Button, Layout, Menu, Typography, message } from 'antd';
 import type { MenuProps } from 'antd';
 import { useMemo } from 'react';
@@ -12,6 +18,13 @@ const { Text } = Typography;
 const SIDER_WIDTH = 190;
 const HEADER_HEIGHT = 56;
 
+/** 菜单 key → 路由。未命中回总览，这样新增菜单项忘了登记也不会跳到空白页。 */
+const MENU_PATHS: Record<string, string> = {
+  overview: '/',
+  history: '/history',
+  settings: '/settings',
+};
+
 export default function AppLayout() {
   const { isAdmin, refresh } = useSession();
   const navigate = useNavigate();
@@ -19,6 +32,7 @@ export default function AppLayout() {
 
   const selectedKey = useMemo(() => {
     if (location.pathname.startsWith('/history')) return 'history';
+    if (location.pathname.startsWith('/settings')) return 'settings';
     return 'overview';
   }, [location.pathname]);
 
@@ -30,6 +44,7 @@ export default function AppLayout() {
     ];
     if (isAdmin) {
       items.push({ key: 'history', icon: <HistoryOutlined />, label: '检测历史' });
+      items.push({ key: 'settings', icon: <SettingOutlined />, label: '检测配置' });
     }
     return items;
   }, [isAdmin]);
@@ -117,7 +132,7 @@ export default function AppLayout() {
             selectedKeys={[selectedKey]}
             items={menuItems}
             style={{ borderInlineEnd: 'none', paddingTop: 10 }}
-            onClick={({ key }) => navigate(key === 'history' ? '/history' : '/')}
+            onClick={({ key }) => navigate(MENU_PATHS[key] ?? '/')}
           />
         </Sider>
 
