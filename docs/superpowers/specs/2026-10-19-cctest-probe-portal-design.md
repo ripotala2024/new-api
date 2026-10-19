@@ -289,7 +289,7 @@ cctest.ai 只提供 REST API，不提供任何语言的 SDK。用户原始需求
 ```
 go 1.25.1
 
-modernc.org/sqlite         v1.40.1   纯 Go，免 CGO
+github.com/glebarez/go-sqlite  v1.21.2   纯 Go 免 CGO，driver 名 "sqlite"（与 ops-site 一致）
 gopkg.in/yaml.v3           v3.0.1    配置解析
 github.com/joho/godotenv   v1.5.1    .env 加载
 github.com/stretchr/testify v1.11.1  测试
