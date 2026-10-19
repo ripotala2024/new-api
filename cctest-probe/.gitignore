@@ -1,5 +1,7 @@
 # 密钥
 .env
+# 填好值的 k8s Secret。只有 .example 模板进仓。
+deploy/k8s/20-secret.yaml
 
 # SQLite 数据（挂卷）
 data/
@@ -13,8 +15,10 @@ web/tsconfig.tsbuildinfo
 internal/web/dist/*
 !internal/web/dist/.gitkeep
 
-# 编译产物
-cctest-probe
+# 编译产物。必须加 / 前缀锚定到本目录：
+# 无锚点的 `cctest-probe` 会匹配任意层级的同名文件**和目录**，
+# 于是新增的子目录可能被静默忽略（已跟踪文件不受影响，所以不易察觉）。
+/cctest-probe
 
 # dev 脚本运行时产物
 .ccp-dev/

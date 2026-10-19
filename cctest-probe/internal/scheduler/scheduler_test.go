@@ -189,6 +189,75 @@ func TestTick_RespectsDisabledRhythm(t *testing.T) {
 	}
 }
 
+func TestTick_PerTierCronDispatchesOnlyDueTiers(t *testing.T) {
+	// 各档位节奏不同：1 档每天 03:00，2 档每 4 小时，3 档每 2 小时。
+	// 到点的档位才派发，没到点的一个组合都不该发——这是档位独立节奏的核心。
+	cfg := twoTierFourModelConfig()
+	cfg.Schedule.Shallow.Enabled = false
+	cfg.Tiers = []config.Tier{
+		{ID: "tier1", SK: "sk-1", Cron: "0 3 * * *", Models: []string{"gpt-6.1-sol"}},
+		{ID: "tier2", SK: "sk-2", Cron: "0 */4 * * *", Models: []string{"gpt-6.1-sol"}},
+		{ID: "tier3", SK: "sk-3", Cron: "0 */2 * * *", Models: []string{"gpt-6.1-sol"}},
+	}
+
+	cases := []struct {
+		at        string
+		wantTiers []string
+		why       string
+	}{
+		{"2026-10-19 03:00", []string{"tier1"}, "03:00 只有 1 档的每日节奏命中（2/3 档要偶数小时）"},
+		{"2026-10-19 04:00", []string{"tier2", "tier3"}, "04:00 同时命中每 4 小时与每 2 小时"},
+		{"2026-10-19 02:00", []string{"tier3"}, "02:00 只有每 2 小时命中"},
+		{"2026-10-19 05:00", nil, "奇数小时且非 03:00，无档位命中"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.at, func(t *testing.T) {
+			probe := &fakeProbe{}
+			s := newTestScheduler(t, cfg, probe)
+			s.tick(context.Background(), at(t, tc.at))
+
+			var got []string
+			for _, c := range probe.snapshot() {
+				assert.Equal(t, store.DepthDeep, c.depth)
+				got = append(got, c.tier)
+			}
+			assert.ElementsMatch(t, tc.wantTiers, got, tc.why)
+		})
+	}
+}
+
+func TestTick_TierWithoutCronFallsBackToGlobal(t *testing.T) {
+	// 档位没写 cron 就跟全局走，否则新增档位必须记得配 cron 才会被检测，
+	// 漏配的后果是静默不检测。
+	cfg := twoTierFourModelConfig()
+	cfg.Schedule.Shallow.Enabled = false
+	cfg.Schedule.Deep.Cron = "0 */4 * * *"
+	cfg.Tiers = []config.Tier{
+		{ID: "tier1", SK: "sk-1", Cron: "0 3 * * *", Models: []string{"gpt-6.1-sol"}},
+		{ID: "tier2", SK: "sk-2", Models: []string{"gpt-6.1-sol"}}, // 未配，回落
+	}
+
+	probe := &fakeProbe{}
+	s := newTestScheduler(t, cfg, probe)
+	s.tick(context.Background(), at(t, "2026-10-19 04:00"))
+
+	calls := probe.snapshot()
+	require.Len(t, calls, 1)
+	assert.Equal(t, "tier2", calls[0].tier, "04:00 命中全局节奏，1 档的每日节奏未到")
+}
+
+func TestNewScheduler_RejectsInvalidTierCron(t *testing.T) {
+	// 坏表达式必须在构造时就拒绝。放过去的代价是该档永远不触发，
+	// 而日志里什么都看不到。
+	cfg := twoTierFourModelConfig()
+	cfg.Tiers[0].Cron = "77 * * * *"
+
+	_, err := NewScheduler(&fakeProbe{}, cfg, slog.New(slog.DiscardHandler))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "tier1", "错误要点名是哪个档位")
+}
+
 func TestTick_UsesTierSpecificModels(t *testing.T) {
 	// 某档用 models 覆盖 default_models。
 	cfg := twoTierFourModelConfig()
@@ -274,6 +343,36 @@ func TestTriggerManual_DifferentCombosNotAffected(t *testing.T) {
 	require.NoError(t, s.TriggerManual(ctx, "tier1", "claude-opus-5-5", store.DepthDeep))
 
 	assert.Len(t, probe.snapshot(), 4)
+}
+
+// 第二轮必须被拒而不是排队：前端按钮禁用只在当前页面有效，刷新页面
+// 或另开标签就能再发一次，而一整轮是 8 次真实付费深测。
+func TestTriggerAll_RejectsSecondRoundWhileRunning(t *testing.T) {
+	probe := &fakeProbe{block: make(chan struct{})}
+	s := newTestScheduler(t, twoTierFourModelConfig(), probe)
+	ctx := context.Background()
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := s.TriggerAll(ctx, store.DepthDeep)
+		firstDone <- err
+	}()
+
+	// 等第一轮真正占住闸门再发第二轮，否则测的是调度竞争而非拒绝逻辑
+	require.Eventually(t, func() bool { return len(probe.snapshot()) > 0 },
+		2*time.Second, 5*time.Millisecond)
+
+	_, err := s.TriggerAll(ctx, store.DepthDeep)
+	require.ErrorIs(t, err, ErrBatchRunning,
+		"上一轮未完成时第二轮应被拒绝，避免重复烧一整轮 credit")
+
+	close(probe.block)
+	require.NoError(t, <-firstDone)
+
+	// 闸门必须释放：否则一轮跑完后再也发不起第二轮
+	probe.block = nil
+	_, err = s.TriggerAll(ctx, store.DepthDeep)
+	require.NoError(t, err, "上一轮结束后闸门应已释放")
 }
 
 func TestTriggerManual_RejectsUnknownTierOrModel(t *testing.T) {

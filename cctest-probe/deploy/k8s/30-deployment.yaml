@@ -1,0 +1,101 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cctest-probe
+  namespace: cctest-probe
+  labels:
+    app.kubernetes.io/name: cctest-probe
+spec:
+  # 必须是 1，不要调大。两个原因：
+  #   1. SQLite 不支持多写入者，两个副本写同一个 hostPath 文件会损坏库
+  #   2. 调度器在每个副本里各跑一份 cron，N 个副本就是 N 倍的付费检测
+  replicas: 1
+
+  # Recreate 而非默认的 RollingUpdate：滚动更新会让新旧 Pod 短暂共存，
+  # 而它们要写同一个 SQLite 文件。宁可有几秒不可用。
+  strategy:
+    type: Recreate
+
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cctest-probe
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cctest-probe
+    spec:
+      # hostPath 把数据绑在某一台节点的本地磁盘上，Pod 必须每次都调度回
+      # 同一个节点，否则会在新节点上建一个空库、丢掉全部历史。
+      # 多节点集群务必取消注释并填上节点名；单节点集群可不管。
+      # nodeSelector:
+      #   kubernetes.io/hostname: <节点名>
+
+      containers:
+        - name: cctest-probe
+          # 换成实际镜像地址与版本。不要用 :latest——
+          # 配合 Recreate 策略时，latest 让你无从判断正在跑的是哪个构建。
+          image: cctest-probe:0.1.0
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: http
+              containerPort: 3100
+
+          # 非敏感配置来自 ConfigMap，密钥来自 Secret。
+          # 两者都用 envFrom 整体注入，新增变量只改对应资源，不动这里。
+          envFrom:
+            - configMapRef:
+                name: cctest-probe-env
+            - secretRef:
+                name: cctest-probe-secret
+
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+
+          # 存活探针：进程卡死时重启。
+          # 给 30s 宽限期——启动要读配置、跑迁移、恢复在途任务。
+          livenessProbe:
+            httpGet:
+              path: /api/healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          # 就绪探针：库不可用时摘出 Service。
+          # /api/healthz 会真对 SQLite 做一次 ping，所以挂卷掉了能被发现；
+          # 只回 200 的探针在那种情况下仍报健康。
+          readinessProbe:
+            httpGet:
+              path: /api/healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              # 不设 CPU limit：深测期间要并发轮询 8 个任务，
+              # 被限流只会拖长本已数分钟的检测，而这个服务平时近乎空载。
+              memory: 256Mi
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            # 刻意不加 runAsNonRoot：hostPath 目录在 /root 下，属主是 root，
+            # 换非 root 用户跑会写不进去。要收紧就得换挂载点并调目录属主。
+
+      volumes:
+        - name: data
+          hostPath:
+            # 节点上的宿主目录。DirectoryOrCreate 会在不存在时自动创建，
+            # 省去登录节点手工 mkdir。
+            path: /root/cctest-probe/data
+            type: DirectoryOrCreate

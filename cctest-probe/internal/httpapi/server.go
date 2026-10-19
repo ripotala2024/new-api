@@ -29,6 +29,9 @@ func NewServer(cfg *config.Config, st *store.Store, trigger Trigger, auth *Auth,
 
 	mux := http.NewServeMux()
 
+	// 健康检查。免鉴权是刚性要求：k8s 探针不带 cookie。
+	mux.HandleFunc("GET /api/healthz", s.handleHealthz)
+
 	// 无需鉴权（内容按角色脱敏）
 	mux.HandleFunc("POST /api/login", auth.Login)
 	mux.HandleFunc("POST /api/logout", auth.Logout)
@@ -42,6 +45,7 @@ func NewServer(cfg *config.Config, st *store.Store, trigger Trigger, auth *Auth,
 	mux.Handle("GET /api/history", auth.RequireAdmin(http.HandlerFunc(s.handleHistory)))
 	mux.Handle("GET /api/runs/{id}/raw", auth.RequireAdmin(http.HandlerFunc(s.handleRunRaw)))
 	mux.Handle("POST /api/probe", auth.RequireAdmin(http.HandlerFunc(s.handleProbe)))
+	mux.Handle("POST /api/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleProbeAll)))
 
 	// 未注册的 /api/* 一律 404，不要落到 SPA fallback 去——
 	// 否则前端拿到一份 HTML 当 JSON 解析，错误信息会毫无头绪。

@@ -107,7 +107,9 @@ func (r *Runner) startWithRetry(ctx context.Context, tier config.Tier, model, pr
 	case store.DepthShallow:
 		req.AttributionOnly = true
 	case store.DepthDeep:
-		req.CheckTokenUsage = true
+		// 跟随配置而非恒为 true：token 审计要多跑一轮请求，
+		// 关掉时 cctest 不返回 tokenAudit，页面上倍率/缓存命中也不显示。
+		req.CheckTokenUsage = r.cfg.Schedule.Deep.CheckTokenUsage
 	default:
 		return "", fmt.Errorf("未知检测深度 %q", depth)
 	}

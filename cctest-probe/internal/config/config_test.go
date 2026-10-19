@@ -256,6 +256,48 @@ func TestEffectiveModels_FallsBackToDefaults(t *testing.T) {
 	})
 }
 
+func TestEffectiveCron_PerTierOverride(t *testing.T) {
+	// 各档位节奏不同（1 档每天、2 档每 4 小时、3 档每 2 小时），
+	// 故档位可覆盖全局 cron；未写则回落，避免每档都得重复一遍。
+	global := "0 */4 * * *"
+
+	t.Run("档位未配时回落全局", func(t *testing.T) {
+		assert.Equal(t, global, Tier{ID: "tier2"}.EffectiveCron(global))
+	})
+
+	t.Run("档位配了就用自己的", func(t *testing.T) {
+		tier := Tier{ID: "tier3", Cron: "0 */2 * * *"}
+		assert.Equal(t, "0 */2 * * *", tier.EffectiveCron(global))
+	})
+}
+
+func TestLoad_ParsesPerTierCron(t *testing.T) {
+	y := replaceFirst(minimalYAML,
+		`  - {id: tier1, name: "1 档", sk: "sk-inline"}`,
+		`  - {id: tier1, name: "1 档", sk: "sk-a", cron: "0 3 * * *"}
+  - {id: tier2, name: "2 档", sk: "sk-b"}`)
+
+	got, err := Load(writeTempYAML(t, y))
+	require.NoError(t, err)
+	require.Len(t, got.Tiers, 2)
+
+	assert.Equal(t, "0 3 * * *", got.Tiers[0].Cron)
+	assert.Equal(t, "0 3 * * *", got.Tiers[0].EffectiveCron(got.Schedule.Deep.Cron))
+	// 2 档没写，回落到 schedule.deep 的全局节奏
+	assert.Equal(t, "0 3 * * *", got.Tiers[1].EffectiveCron(got.Schedule.Deep.Cron))
+}
+
+func TestLoad_RejectsInvalidTierCron(t *testing.T) {
+	// 档位 cron 必须在启动时就校验。留到运行时才发现等于该档静默不检测，
+	// 而运维以为它在跑。
+	y := replaceFirst(minimalYAML,
+		`sk: "sk-inline"}`, `sk: "sk-inline", cron: "99 * * * *"}`)
+
+	_, err := Load(writeTempYAML(t, y))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "tier1", "错误要点名是哪个档位")
+}
+
 // replaceFirst 只替换首个匹配，避免测试里的字符串替换意外波及多处。
 func replaceFirst(s, old, new string) string {
 	i := indexOf(s, old)

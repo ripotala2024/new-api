@@ -16,18 +16,37 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/scheduler"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
 )
 
 // fakeTrigger 记录手工触发调用，替代真实调度器。
 type fakeTrigger struct {
-	calls []string
-	err   error
+	calls      []string
+	err        error
+	allErr     error
+	allResults []scheduler.ComboResult
 }
 
 func (f *fakeTrigger) TriggerManual(ctx context.Context, tierID, model, depth string) error {
 	f.calls = append(f.calls, tierID+"|"+model+"|"+depth)
 	return f.err
+}
+
+// TriggerAll 模拟一键检测：把配置里的组合全部记为已调用。
+// allResults 非空时原样返回，便于构造"部分失败"的场景。
+func (f *fakeTrigger) TriggerAll(ctx context.Context, depth string) ([]scheduler.ComboResult, error) {
+	f.calls = append(f.calls, "ALL|"+depth)
+	if f.allErr != nil {
+		return nil, f.allErr
+	}
+	if f.allResults != nil {
+		return f.allResults, nil
+	}
+	return []scheduler.ComboResult{
+		{TierID: "tier1", Model: "claude-opus-5-5", OK: true},
+		{TierID: "tier1", Model: "gpt-6.1-sol", OK: true},
+	}, nil
 }
 
 type serverFixture struct {
@@ -116,7 +135,8 @@ func TestAdminOnlyEndpointsReturn401(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/history", ""},
 		{http.MethodGet, "/api/runs/" + itoa(id) + "/raw", ""},
-		{http.MethodPost, "/api/probe", `{"tier":"tier1","model":"claude-opus-5-5","depth":"shallow"}`},
+		{http.MethodPost, "/api/probe", `{"tier":"tier1","model":"claude-opus-5-5","depth":"deep"}`},
+		{http.MethodPost, "/api/probe-all", ""},
 	}
 
 	for _, tc := range cases {
@@ -131,6 +151,36 @@ func TestAdminOnlyEndpointsReturn401(t *testing.T) {
 	assert.Empty(t, f.trigger.calls, "未鉴权不该触发检测")
 }
 
+func TestHealthz_NoAuthAndChecksDB(t *testing.T) {
+	// k8s 探针要用这个端点，三条硬要求：
+	//   1. 免鉴权——探针不带 cookie
+	//   2. 真查一次库——只回 200 而不碰依赖的探针，在库损坏时仍报健康
+	//   3. 不泄漏任何配置
+	f := newServerFixture(t)
+
+	rec := f.do(t, http.MethodGet, "/api/healthz", "", false)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	assert.Equal(t, "ok", body["status"])
+
+	text := rec.Body.String()
+	for _, needle := range []string{"cct-", "sk-", "api.example.com"} {
+		assert.NotContains(t, text, needle, "健康检查不得泄漏 %q", needle)
+	}
+}
+
+func TestHealthz_FailsWhenStoreClosed(t *testing.T) {
+	// 库不可用时必须报 503，否则 k8s 会把一个读不了数据的 Pod 留在
+	// Service 后面继续接流量。
+	f := newServerFixture(t)
+	require.NoError(t, f.store.Close())
+
+	rec := f.do(t, http.MethodGet, "/api/healthz", "", false)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+}
+
 func TestAllRunReturningEndpointsSanitize(t *testing.T) {
 	// Review Focus #1 的端点级守卫：将来新增端点若忘记过 sanitize，这里会红。
 	f := newServerFixture(t)
@@ -142,8 +192,10 @@ func TestAllRunReturningEndpointsSanitize(t *testing.T) {
 		"/api/runs?tier=tier1&model=claude-opus-5-5",
 		"/api/config",
 	}
+	// scores 刻意不在禁列：维度得分是公开面解释分数的唯一依据。
+	// 禁的是上游物证、错因原文与计费信息。
 	forbidden := []string{
-		"scores", "token_audit", "error_message",
+		"token_audit", "error_message",
 		"response_model", "stream_channel", "non_stream_channel",
 		"sk-", "cct-",
 	}
@@ -262,7 +314,7 @@ func TestDetail_RejectsUnconfiguredCombo(t *testing.T) {
 
 func TestProbe_ManualTriggerRequiresAdmin(t *testing.T) {
 	f := newServerFixture(t)
-	body := `{"tier":"tier1","model":"claude-opus-5-5","depth":"shallow"}`
+	body := `{"tier":"tier1","model":"claude-opus-5-5","depth":"deep"}`
 
 	rec := f.do(t, http.MethodPost, "/api/probe", body, false)
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
@@ -270,15 +322,34 @@ func TestProbe_ManualTriggerRequiresAdmin(t *testing.T) {
 
 	rec = f.do(t, http.MethodPost, "/api/probe", body, true)
 	require.Equal(t, http.StatusOK, rec.Code)
-	assert.Equal(t, []string{"tier1|claude-opus-5-5|shallow"}, f.trigger.calls)
+	assert.Equal(t, []string{"tier1|claude-opus-5-5|deep"}, f.trigger.calls)
+}
+
+// 不传 depth 时按深测处理：前端单卡触发只发 tier+model。
+func TestProbe_DefaultsToDeep(t *testing.T) {
+	f := newServerFixture(t)
+	rec := f.do(t, http.MethodPost, "/api/probe",
+		`{"tier":"tier1","model":"claude-opus-5-5"}`, true)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, []string{"tier1|claude-opus-5-5|deep"}, f.trigger.calls)
+}
+
+// 浅测已停用，显式请求要被拒而不是静默跑成深测——
+// 否则调用方会以为自己花的是浅测的钱。
+func TestProbe_RejectsShallow(t *testing.T) {
+	f := newServerFixture(t)
+	rec := f.do(t, http.MethodPost, "/api/probe",
+		`{"tier":"tier1","model":"claude-opus-5-5","depth":"shallow"}`, true)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Empty(t, f.trigger.calls)
 }
 
 func TestProbe_RejectsUnknownTierOrModel(t *testing.T) {
 	// 不校验就等于把我们的 sk 和 credit 变成公开检测服务。
 	f := newServerFixture(t)
 	cases := []string{
-		`{"tier":"nope","model":"claude-opus-5-5","depth":"shallow"}`,
-		`{"tier":"tier1","model":"not-configured","depth":"shallow"}`,
+		`{"tier":"nope","model":"claude-opus-5-5","depth":"deep"}`,
+		`{"tier":"tier1","model":"not-configured","depth":"deep"}`,
 		`{"tier":"tier1","model":"claude-opus-5-5","depth":"weird"}`,
 		`{"tier":"","model":"","depth":""}`,
 	}
@@ -287,6 +358,61 @@ func TestProbe_RejectsUnknownTierOrModel(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, rec.Code, "body=%s", body)
 	}
 	assert.Empty(t, f.trigger.calls)
+}
+
+func TestProbeAll_RequiresAdmin(t *testing.T) {
+	f := newServerFixture(t)
+
+	rec := f.do(t, http.MethodPost, "/api/probe-all", "", false)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Empty(t, f.trigger.calls)
+
+	rec = f.do(t, http.MethodPost, "/api/probe-all", "", true)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, []string{"ALL|deep"}, f.trigger.calls)
+
+	var got struct {
+		Total int `json:"total"`
+		OK    int `json:"ok"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, 2, got.Total)
+	assert.Equal(t, 2, got.OK)
+}
+
+// 部分组合失败仍返回 200：失败详情逐条给出，让前端标出是哪几个没测成，
+// 而不是把整批当失败丢掉其余成功结果。
+func TestProbeAll_PartialFailureStillReturnsResults(t *testing.T) {
+	f := newServerFixture(t)
+	f.trigger.allResults = []scheduler.ComboResult{
+		{TierID: "tier1", Model: "claude-opus-5-5", OK: true},
+		{TierID: "tier1", Model: "gpt-6.1-sol", OK: false, Error: "目标站 502"},
+	}
+
+	rec := f.do(t, http.MethodPost, "/api/probe-all", "", true)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var got struct {
+		Total   int                     `json:"total"`
+		OK      int                     `json:"ok"`
+		Results []scheduler.ComboResult `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, 2, got.Total)
+	assert.Equal(t, 1, got.OK)
+	require.Len(t, got.Results, 2)
+	assert.Equal(t, "目标站 502", got.Results[1].Error)
+}
+
+// "上一轮还在跑"要回 409 而不是 400：前端据此提示等待，
+// 400 会被当成参数错误，运维看到的提示就对不上了。
+func TestProbeAll_BatchRunningReturns409(t *testing.T) {
+	f := newServerFixture(t)
+	f.trigger.allErr = scheduler.ErrBatchRunning
+
+	rec := f.do(t, http.MethodPost, "/api/probe-all", "", true)
+	require.Equal(t, http.StatusConflict, rec.Code)
+	assert.Contains(t, rec.Body.String(), "尚未完成")
 }
 
 func TestConfig_NeverExposesSK(t *testing.T) {

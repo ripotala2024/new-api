@@ -170,29 +170,59 @@ func TestRunOnce_SendsResolvedProvider(t *testing.T) {
 	assert.Equal(t, "sk-tier1", stub.lastPostBody()["apiKey"])
 }
 
+// checkTokenUsage 跟随 schedule.deep.check_token_usage 而非恒为 true：
+// 当前线上配置关掉了它（倍率/缓存命中不在关注范围），若这里回归成硬编码，
+// 每次深测会白跑一轮 token 审计请求。
 func TestRunOnce_PassesDepthFlags(t *testing.T) {
 	cases := []struct {
-		depth       string
-		wantKey     string
-		unwantedKey string
+		name            string
+		depth           string
+		checkTokenUsage bool
+		wantKeys        map[string]bool // 期望出现且为 true 的键
+		unwantedKeys    []string        // 期望完全不出现的键
 	}{
-		{store.DepthShallow, "attributionOnly", "checkTokenUsage"},
-		{store.DepthDeep, "checkTokenUsage", "attributionOnly"},
+		{
+			name:         "浅测只带 attributionOnly",
+			depth:        store.DepthShallow,
+			wantKeys:     map[string]bool{"attributionOnly": true},
+			unwantedKeys: []string{"checkTokenUsage"},
+		},
+		{
+			name:            "深测开启 token 审计",
+			depth:           store.DepthDeep,
+			checkTokenUsage: true,
+			wantKeys:        map[string]bool{"checkTokenUsage": true},
+			unwantedKeys:    []string{"attributionOnly"},
+		},
+		{
+			// omitempty 让 false 不出现在请求体里，等价于不请求审计
+			name:            "深测关闭 token 审计时两个标记都不出现",
+			depth:           store.DepthDeep,
+			checkTokenUsage: false,
+			wantKeys:        nil,
+			unwantedKeys:    []string{"attributionOnly", "checkTokenUsage"},
+		},
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.depth, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			stub := &stubServer{
 				postResponse: stubResponse{body: `{"taskId":"task-1"}`},
 				getResponses: []stubResponse{{body: shallowAttrMatchFixture}},
 			}
-			f := newRunnerFixture(t, stub, nil)
+			f := newRunnerFixture(t, stub, func(c *config.Config) {
+				c.Schedule.Deep.CheckTokenUsage = tc.checkTokenUsage
+			})
 			require.NoError(t, f.runner.RunOnce(context.Background(), "tier1", "claude-opus-5-5", tc.depth))
 
 			body := stub.lastPostBody()
-			assert.Equal(t, true, body[tc.wantKey], "%s 应当设置 %s", tc.depth, tc.wantKey)
-			_, exists := body[tc.unwantedKey]
-			assert.False(t, exists, "%s 不应出现 %s", tc.depth, tc.unwantedKey)
+			for key, want := range tc.wantKeys {
+				assert.Equal(t, want, body[key], "%s 应当设置 %s", tc.name, key)
+			}
+			for _, key := range tc.unwantedKeys {
+				_, exists := body[key]
+				assert.False(t, exists, "%s 不应出现 %s", tc.name, key)
+			}
 		})
 	}
 }

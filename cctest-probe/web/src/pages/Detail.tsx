@@ -3,20 +3,12 @@ import type { ColumnsType } from 'antd/es/table';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import DimensionBars from '../components/DimensionBars';
-import TokenAuditTable from '../components/TokenAuditTable';
 import VerdictTag from '../components/VerdictTag';
 import { fetchDetail, fetchRunRaw } from '../lib/api';
-import {
-  formatFullTime,
-  formatLatency,
-  formatPercent,
-  formatRatio,
-  formatScore,
-  formatTime,
-} from '../lib/format';
+import { formatFullTime, formatLatency, formatScore, formatTime } from '../lib/format';
 import { useSession } from '../lib/session-context';
 import type { DetailResponse, RunView } from '../lib/types';
-import { DEPTH_LABELS, runTone } from '../lib/verdict';
+import { DEPTH_LABELS, FAMILY_LABELS, runTone } from '../lib/verdict';
 
 export default function Detail() {
   const { tier = '', model = '' } = useParams();
@@ -55,7 +47,7 @@ export default function Detail() {
     );
   }
 
-  // 最新的深测记录提供 11 维与 tokenAudit；最新的浅测提供归因。
+  // 最新的深测记录提供维度明细；最新的浅测提供归因。
   const latestDeep = data.deep_trend[0] ?? null;
   const latestShallow = data.shallow_trend[0] ?? null;
   const latest = data.recent[0] ?? null;
@@ -74,19 +66,11 @@ export default function Detail() {
         <VerdictTag run={latest} />
       </div>
 
+      {/* 倍率与缓存命中两项已移除：深测关掉了 check_token_usage，
+          cctest 不再返回 tokenAudit。 */}
       <div className="kpis">
         <Kpi label="最新总分" value={formatScore(latest?.total_score)} sub={latest ? DEPTH_LABELS[latest.depth] : undefined} />
-        <Kpi
-          label="实际倍率"
-          value={isAdmin ? formatRatio(latestDeep?.token_audit?.overallRatio) : '—'}
-          sub={isAdmin ? '仅深测提供' : '登录后可见'}
-        />
-        <Kpi
-          label="缓存命中率"
-          value={isAdmin ? formatPercent(latestDeep?.token_audit?.cacheHitRate) : '—'}
-          sub={isAdmin ? undefined : '登录后可见'}
-        />
-        {/* 浅测响应不含任何延迟字段（实测确认），故这里对浅测恒为 —。
+        {/* 浅测响应不含任何延迟字段（实测确认），故对历史浅测记录恒为 —。
             标出"仅深测提供"避免被当成故障。 */}
         <Kpi
           label="首字延迟"
@@ -95,18 +79,15 @@ export default function Detail() {
         />
       </div>
 
-      {/* 浅深必须分成两张图：浅测 100 只代表归因一维满分，
-          深测 100 是 11 维满分，画在一起会误导 */}
       <TrendCard
-        title="浅测趋势（指纹归因）"
-        note="仅反映模型是否被替换，满分代表归因与声称一致"
-        runs={data.shallow_trend}
-      />
-      <TrendCard
-        title="深测趋势（11 维综合）"
-        note="满分代表 11 个维度全部通过，与浅测分数不可直接比较"
+        title="深测趋势（全维度综合）"
+        note="满分代表全部维度通过"
         runs={data.deep_trend}
       />
+
+      {/* 浅测趋势图已移除：浅测已停用，且浅测 100 只代表归因一维满分、
+          深测 100 是全维度满分，两条线放在同一页会被当成同一尺度来读。
+          历史浅测记录仍保留在下方的检测记录表里。 */}
 
       {latestShallow?.attribution && (
         <div className="card">
@@ -126,7 +107,9 @@ export default function Detail() {
             <div className="dim-row">
               <span className="dim-name">家族判定</span>
               <span>
-                {latestShallow.attribution.family} · {latestShallow.attribution.familyProbability}%
+                {FAMILY_LABELS[latestShallow.attribution.family] ??
+                  latestShallow.attribution.family}{' '}
+                · {latestShallow.attribution.familyProbability}%
               </span>
             </div>
             <div className="dim-row">
@@ -153,25 +136,18 @@ export default function Detail() {
         </div>
       )}
 
-      {/* 以下两张卡仅管理员：未登录时后端不下发 scores / token_audit，
-          故这里按"键不存在就不渲染"处理，不做默认值兜底 */}
-      {isAdmin && latestDeep?.scores && (
+      {/* 仅管理员：未登录时后端不下发 scores，
+          故这里按"键不存在就不渲染"处理，不做默认值兜底。
+          Token 用量审计卡已移除（深测关掉了 check_token_usage）。 */}
+      {/* 维度明细不再限管理员：扣分项是公开面解释总分的唯一依据 */}
+      {latestDeep?.scores && (
         <div className="card">
           <div className="card-head">
-            <span className="card-title">11 维评分明细</span>
+            <span className="card-title">各维度评分明细</span>
             <span className="spacer" />
             <span className="muted">{formatFullTime(latestDeep.started_at)}</span>
           </div>
           <DimensionBars scores={latestDeep.scores} />
-        </div>
-      )}
-
-      {isAdmin && latestDeep?.token_audit && (
-        <div className="card">
-          <div className="card-head">
-            <span className="card-title">Token 用量审计</span>
-          </div>
-          <TokenAuditTable audit={latestDeep.token_audit} />
         </div>
       )}
 
@@ -260,13 +236,7 @@ function HistoryCard({
       key: 'latency',
       render: (v?: number) => formatLatency(v),
     },
-    {
-      // 浅测没有 tokenAudit，这一列对浅测行天然为空。
-      // 这是 cctest 的硬约束，不是数据缺失。
-      title: '倍率',
-      key: 'ratio',
-      render: (_, r) => formatRatio(r.token_audit?.overallRatio),
-    },
+    // 倍率列已移除：深测不再请求 token 审计，该列会对所有新记录为空
   ];
 
   if (isAdmin) {

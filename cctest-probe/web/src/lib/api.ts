@@ -1,7 +1,6 @@
 import type {
   ConfigResponse,
   DetailResponse,
-  Depth,
   OverviewResponse,
   RunsResponse,
   SessionResponse,
@@ -63,12 +62,29 @@ export const login = (password: string) =>
 
 export const logout = () => request<SessionResponse>('/api/logout', { method: 'POST' });
 
-/** 手工触发检测。会真实消耗 credit 与目标站 token，调用方须提示成本。 */
-export const triggerProbe = (tier: string, model: string, depth: Depth) =>
+/**
+ * 单个组合触发深测。会真实消耗 credit 与目标站 token，调用方须提示成本。
+ * 浅测已停用，故不再传 depth（后端默认深测）。
+ */
+export const triggerProbe = (tier: string, model: string) =>
   request<{ status: string }>('/api/probe', {
     method: 'POST',
-    body: JSON.stringify({ tier, model, depth }),
+    body: JSON.stringify({ tier, model }),
   });
+
+/**
+ * 一键深测全部组合。后端并发跑完才返回，故耗时约等于单次深测。
+ *
+ * 部分失败也返回 200：results 里逐条标明，调用方据此提示
+ * "8 个里 6 个成功"而非笼统报错。
+ */
+export const triggerProbeAll = () =>
+  request<{
+    status: string;
+    total: number;
+    ok: number;
+    results: { tier_id: string; model: string; ok: boolean; error?: string }[];
+  }>('/api/probe-all', { method: 'POST' });
 
 /** 原始 JSON 不走 request：它返回 cctest 原文而非我们的包装结构。 */
 export async function fetchRunRaw(id: number): Promise<string> {

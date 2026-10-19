@@ -13,8 +13,12 @@ import (
 
 // sensitiveKeys 是绝不能出现在未登录响应里的字段。
 // 新增字段若属敏感类，必须同时加进这个清单——它是 Review Focus #1 的闸门。
+//
+// scores 不在此列：维度得分是"分数怎么来的"的唯一解释，属于公开面的
+// 信任背书。真正要藏的是上游物证（response_model / *_channel 能看出
+// 掺假细节）、错因原文（可能带凭据）与计费信息。
 var sensitiveKeys = []string{
-	"scores", "token_audit", "error_message",
+	"token_audit", "error_message",
 	"response_model", "stream_channel", "non_stream_channel",
 }
 
@@ -67,10 +71,11 @@ func TestSanitizeRun_NonAdminOmitsSensitiveKeys(t *testing.T) {
 		assert.False(t, exists, "敏感字段 %s 不应出现在未登录响应中", k)
 	}
 
-	// 必须保留的：判定与归因是"我们交付的是不是真模型"的直接证据，该对外。
+	// 必须保留的：判定、归因与维度得分是"我们交付的是不是真模型"的直接证据，
+	// 该对外。缺了 scores，公开页就只剩一个无从解释的数字。
 	for _, k := range []string{
 		"tier_id", "model", "depth", "mode", "verdict_key",
-		"total_score", "latency_ms", "started_at", "attribution",
+		"total_score", "latency_ms", "started_at", "attribution", "scores",
 	} {
 		_, exists := keys[k]
 		assert.True(t, exists, "字段 %s 应当对普通用户可见", k)
@@ -172,6 +177,18 @@ func TestSanitizeRun_PreservesAttributionForBothRoles(t *testing.T) {
 	}
 }
 
+func TestSanitizeRun_PreservesScoresForBothRoles(t *testing.T) {
+	// 维度得分对两种角色都开放。公开页只给一个总分却不给扣分明细，
+	// 等于要求用户无条件信任这个数字；维度名与得分不含凭据，可公开。
+	for _, isAdmin := range []bool{false, true} {
+		v := SanitizeRun(fullRun(), isAdmin)
+		require.NotNil(t, v.Scores, "isAdmin=%v", isAdmin)
+		var scores map[string]int
+		require.NoError(t, json.Unmarshal(v.Scores, &scores))
+		assert.Equal(t, 4, scores["signature_proto"], "扣分维度要能被看见")
+	}
+}
+
 func TestSanitizeRun_ShallowRunHasNoScoresEvenForAdmin(t *testing.T) {
 	// 浅测本来就没有 11 维与 tokenAudit，不该凭空造出空对象。
 	r := fullRun()
@@ -192,8 +209,9 @@ func TestSanitizeRuns_AppliesToEachElement(t *testing.T) {
 	views := SanitizeRuns(runs, false)
 	require.Len(t, views, 2)
 	for _, v := range views {
-		assert.Nil(t, v.Scores)
-		assert.Nil(t, v.TokenAudit)
+		assert.Nil(t, v.TokenAudit, "计费信息不对外")
+		assert.Nil(t, v.ResponseModel, "上游物证不对外")
+		assert.NotNil(t, v.Scores, "维度得分对两种角色都开放")
 	}
 }
 
