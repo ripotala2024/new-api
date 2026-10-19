@@ -1,0 +1,263 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
+)
+
+const (
+	// trendPointLimit 是趋势图取点数。原型用 7 点，这里多取一些让前端有余量
+	// 按屏宽裁剪。
+	trendPointLimit = 30
+	// historyPageLimit 是历史记录单页条数。
+	historyPageLimit = 50
+)
+
+// Trigger 是 handler 对调度器的要求。抽成接口让端点测试不必起真实调度器。
+type Trigger interface {
+	TriggerManual(ctx context.Context, tierID, model, depth string) error
+}
+
+// Server 持有端点依赖。
+type Server struct {
+	cfg     *config.Config
+	store   *store.Store
+	trigger Trigger
+	auth    *Auth
+	logger  *slog.Logger
+}
+
+// tierView 是 /api/config 与 /api/overview 共用的档位骨架。
+// 绝不含 sk —— 这个结构体就是"对外能说什么"的边界。
+type tierView struct {
+	ID     string            `json:"id"`
+	Name   string            `json:"name"`
+	Models []comboModelView  `json:"models"`
+}
+
+type comboModelView struct {
+	Model  string   `json:"model"`
+	Latest *RunView `json:"latest"`
+}
+
+// handleSession 告知前端当前是否为管理员，决定渲染哪一层。
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"is_admin": s.auth.IsAdmin(r)})
+}
+
+// handleConfig 下发档位与模型清单供前端渲染骨架。
+func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tiers":      s.tierSkeleton(),
+		"target_url": s.cfg.TargetURL,
+	})
+}
+
+// tierSkeleton 返回不含任何检测数据的档位骨架。
+func (s *Server) tierSkeleton() []tierView {
+	out := make([]tierView, 0, len(s.cfg.Tiers))
+	for _, t := range s.cfg.Tiers {
+		models := t.EffectiveModels(s.cfg.DefaultModels)
+		mv := make([]comboModelView, 0, len(models))
+		for _, m := range models {
+			mv = append(mv, comboModelView{Model: m})
+		}
+		out = append(out, tierView{ID: t.ID, Name: t.Name, Models: mv})
+	}
+	return out
+}
+
+// handleOverview 返回主看板数据：按配置顺序分组的档位，每个模型的最新判定。
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
+	isAdmin := s.auth.IsAdmin(r)
+
+	latest, err := s.store.LatestPerCombo(r.Context())
+	if err != nil {
+		s.fail(w, "查询最新状态", err)
+		return
+	}
+	byCombo := make(map[string]store.Run, len(latest))
+	for _, run := range latest {
+		byCombo[run.TierID+"|"+run.Model] = run
+	}
+
+	// 以配置为骨架而非以数据为骨架：从未检测过的组合也要出现，
+	// 否则页面"少一行"，看不出是没测还是没配。
+	tiers := s.tierSkeleton()
+	for ti := range tiers {
+		for mi := range tiers[ti].Models {
+			key := tiers[ti].ID + "|" + tiers[ti].Models[mi].Model
+			if run, ok := byCombo[key]; ok {
+				view := SanitizeRun(run, isAdmin)
+				tiers[ti].Models[mi].Latest = &view
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tiers": tiers})
+}
+
+// handleDetail 返回单个组合的详情：浅深分离的趋势 + 历史记录。
+func (s *Server) handleDetail(w http.ResponseWriter, r *http.Request) {
+	tierID := r.URL.Query().Get("tier")
+	model := r.URL.Query().Get("model")
+	if !s.isConfigured(tierID, model) {
+		writeJSONError(w, http.StatusNotFound, "该档位未配置此模型")
+		return
+	}
+	isAdmin := s.auth.IsAdmin(r)
+	notBefore := s.retentionFloor(isAdmin)
+
+	// 浅测与深测必须分成两个序列：前者的 100 只代表归因一维，后者的 100
+	// 是 11 维满分，画在一条线上会得出错误结论。
+	shallow, err := s.store.TrendPoints(r.Context(), tierID, model, store.DepthShallow, trendPointLimit)
+	if err != nil {
+		s.fail(w, "查询浅测趋势", err)
+		return
+	}
+	deep, err := s.store.TrendPoints(r.Context(), tierID, model, store.DepthDeep, trendPointLimit)
+	if err != nil {
+		s.fail(w, "查询深测趋势", err)
+		return
+	}
+	recent, err := s.store.RunsByCombo(r.Context(), tierID, model, historyPageLimit, 0, notBefore)
+	if err != nil {
+		s.fail(w, "查询历史记录", err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tier":          tierID,
+		"model":         model,
+		"shallow_trend": SanitizeRuns(shallow, isAdmin),
+		"deep_trend":    SanitizeRuns(deep, isAdmin),
+		"recent":        SanitizeRuns(recent, isAdmin),
+	})
+}
+
+// handleRuns 分页返回某组合的历史记录，供详情页翻页。
+func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
+	tierID := r.URL.Query().Get("tier")
+	model := r.URL.Query().Get("model")
+	if !s.isConfigured(tierID, model) {
+		writeJSONError(w, http.StatusNotFound, "该档位未配置此模型")
+		return
+	}
+	isAdmin := s.auth.IsAdmin(r)
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+
+	runs, err := s.store.RunsByCombo(r.Context(), tierID, model,
+		s.pageLimit(r), before, s.retentionFloor(isAdmin))
+	if err != nil {
+		s.fail(w, "查询历史记录", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": SanitizeRuns(runs, isAdmin)})
+}
+
+// handleHistory 是管理员的全局记录流，跨档位。
+func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	runs, err := s.store.AllRuns(r.Context(), s.pageLimit(r), before, 0)
+	if err != nil {
+		s.fail(w, "查询全部记录", err)
+		return
+	}
+	// 走到这里已过 RequireAdmin，故 isAdmin 恒为 true。
+	writeJSON(w, http.StatusOK, map[string]any{"runs": SanitizeRuns(runs, true)})
+}
+
+// handleRunRaw 返回 cctest 的原始响应。仅管理员，且**有意不脱敏**——
+// 这个端点存在的意义就是查证原文。
+func (s *Server) handleRunRaw(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的记录 id")
+		return
+	}
+	run, err := s.store.RunByID(r.Context(), id)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, "记录不存在")
+		return
+	}
+	if len(run.RawJSON) == 0 {
+		writeJSONError(w, http.StatusNotFound, "该记录没有原始响应")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write(run.RawJSON)
+}
+
+// handleProbe 手工触发一次检测。仅管理员。
+func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Tier  string `json:"tier"`
+		Model string `json:"model"`
+		Depth string `json:"depth"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "请求体格式错误")
+		return
+	}
+	// 只允许配置里声明过的组合。不校验就等于把我们的 sk 与 credit
+	// 变成一个任人调用的公开检测服务。
+	if !s.isConfigured(body.Tier, body.Model) {
+		writeJSONError(w, http.StatusBadRequest, "该档位未配置此模型")
+		return
+	}
+	if body.Depth != store.DepthShallow && body.Depth != store.DepthDeep {
+		writeJSONError(w, http.StatusBadRequest, "depth 只能是 shallow 或 deep")
+		return
+	}
+
+	if err := s.trigger.TriggerManual(r.Context(), body.Tier, body.Model, body.Depth); err != nil {
+		// 去重窗口内重复触发也走这里，对调用方是正常的拒绝而非服务故障。
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// retentionFloor 返回查询的时间下界。公开面按 public.retention_days 回溯，
+// 管理员不限。数据本身不删。
+func (s *Server) retentionFloor(isAdmin bool) int64 {
+	if isAdmin || s.cfg.Public.RetentionDays <= 0 {
+		return 0
+	}
+	return time.Now().AddDate(0, 0, -s.cfg.Public.RetentionDays).Unix()
+}
+
+func (s *Server) pageLimit(r *http.Request) int {
+	n, err := strconv.Atoi(r.URL.Query().Get("limit"))
+	if err != nil || n <= 0 || n > historyPageLimit {
+		return historyPageLimit
+	}
+	return n
+}
+
+func (s *Server) isConfigured(tierID, model string) bool {
+	for _, t := range s.cfg.Tiers {
+		if t.ID != tierID {
+			continue
+		}
+		for _, m := range t.EffectiveModels(s.cfg.DefaultModels) {
+			if m == model {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// fail 记录内部错误并回一个不泄漏细节的响应。
+func (s *Server) fail(w http.ResponseWriter, what string, err error) {
+	s.logger.Error("请求处理失败", "what", what, "err", err)
+	writeJSONError(w, http.StatusInternalServerError, what+"失败")
+}
