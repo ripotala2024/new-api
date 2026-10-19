@@ -89,13 +89,17 @@ const targetErrorJSON = `{
 }`
 
 // deepFullJSON 是深测的完整 11 维响应。结构按 spec §3.2 的官方文档字段清单
-// 构造 —— 本轮实测只打了浅测（深测每次约 $0.3），故这份 fixture 的字段名
-// 来自文档而非实测，spec §12 第 7 条记录了这一待验证项。
+// 2026-10-19 实测校正：原先这份 fixture 的字段名来自文档，含
+// "mode":"full" 与 "provider":"claude"。真实深测响应**这两个字段都不存在**
+// ——它们只出现在浅测响应里。深测另有文档未提的 infoChecks、hasVertex、
+// metrics、tokenBaseline 四个顶层键。
+//
+// 这个差异不是小事：IsDeep() 靠"深测无 mode"成立，若哪天 cctest 给深测
+// 补上 mode 字段且取值不是 "attribution"，判定仍然正确；但若取值恰为
+// "attribution" 则会反转。保留此 fixture 的无 mode 形态即是锁住该契约。
 const deepFullJSON = `{
   "status": "done",
-  "mode": "full",
-  "provider": "claude",
-  "step": 10,
+  "step": 12,
   "stepName": "evaluate",
   "progress": 1,
   "checkTokenUsage": true,

@@ -195,7 +195,13 @@ func TestGetResult_ParsesDeepElevenDimensions(t *testing.T) {
 	assert.Empty(t, got.NonStreamChannel, "源 JSON 里是 null")
 	assert.Equal(t, 3400, got.LatencyMs)
 	require.NotNil(t, got.TokenAudit)
+
+	// 实测契约：深测响应不含 mode / provider，二者恒为空串。
+	// IsDeep() 正是靠这个差异判定，故一并锁住。
+	assert.Empty(t, got.Mode, "深测响应不返回 mode 字段")
+	assert.Empty(t, got.Provider, "深测响应不返回 provider 字段")
 	assert.True(t, got.IsDeep())
+	assert.Equal(t, "full", got.DisplayMode(), "空 mode 归一为 full，避免历史表空白格")
 }
 
 func TestGetResult_TargetErrorStatus(t *testing.T) {
