@@ -51,6 +51,28 @@
   margin-bottom: 18px;
 }
 
+/* 配置页的操作栏吸顶。
+   分 tab 已经缩短了单段长度，但"各档位"那段仍可能长过一屏，
+   而保存按钮滚出视野是这个页面原本最主要的抱怨。 */
+.settings-page {
+  /* 吸顶元素需要一个滚动祖先；页面本身的 padding-top 交给 bar 承担 */
+  padding-top: 0;
+}
+
+.settings-bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 0 14px;
+  margin-bottom: 4px;
+  /* 不透明底色：内容会从下面滚过去，半透明会让文字叠在一起 */
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
 .page-title {
   font-size: 20px;
   font-weight: 600;
