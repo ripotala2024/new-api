@@ -60,9 +60,9 @@ func (s *Server) cfg() *config.Config { return s.live.Current().Cfg }
 // tierView 是 /api/config 与 /api/overview 共用的档位骨架。
 // 绝不含 sk —— 这个结构体就是"对外能说什么"的边界。
 type tierView struct {
-	ID     string            `json:"id"`
-	Name   string            `json:"name"`
-	Models []comboModelView  `json:"models"`
+	ID     string           `json:"id"`
+	Name   string           `json:"name"`
+	Models []comboModelView `json:"models"`
 }
 
 type comboModelView struct {

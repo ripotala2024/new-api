@@ -34,14 +34,17 @@ type ProbeState struct {
 	UpdatedAt int64
 }
 
-// IsTargetFailure 判断一个探针结果是否算"客户遇到的故障"。
+// IsTargetFailure 判断一个探针结果本身是否算"客户遇到的故障"。
 //
-// 四态里只有 transport_error 不算：它可能是我们自己的网络、DNS、容器
-// 出口的问题。把它算成目标站故障，会在目标站完全健康时让整个看板变红。
+// 三种失败全算，**包括 transport_error**：连不上就是客户此刻用不了，
+// 这正是本功能要发现的东西。
 //
-// 这个判定同时是 store.UptimeStats 排除分母的依据，两处必须一致。
+// 「这次失败该不该归到目标站头上」是**轮级**判定，不在这个函数里：
+// 由 IsProbeSideRound 按整轮结果决定，再传给 ApplyProbe。早先把
+// transport_error 在此处无条件豁免，等于让目标站连不上这一整类故障
+// 永久不可见——而那是最常见的宕机形态。
 func IsTargetFailure(o Outcome) bool {
-	return o == OutcomeHTTPError || o == OutcomeBadResponse
+	return o == OutcomeHTTPError || o == OutcomeBadResponse || o == OutcomeTransportError
 }
 
 // IsProbeSideRound 判断一轮探针是否整体判为探针侧异常。
@@ -71,21 +74,27 @@ func IsProbeSideRound(outcomes []Outcome) bool {
 //
 // prev 为 nil 表示这个组合还没有状态（新加的模型）。
 //
+// probeSide 由调用方按**整轮**结果给出（见 IsProbeSideRound）：为 true
+// 时这次探针既不计入连败，也不打断连胜，只更新 UpdatedAt。含义是"本轮
+// 没有带来关于目标站的任何信息"——当它不存在，而不是当它成功（后者会
+// 把真实的 down 洗成绿灯）。
+//
+// 关键是这个豁免**必须由轮判定驱动**，不能按 outcome 写死：单个组合
+// 连不上而同轮其他组合正常，说明网络通着、那个模型是真问题，要如实报
+// 故障（spec §3.2.1）。
+//
 // 纯函数：不碰库、不看时钟，时刻由调用方传入。这让全部状态迁移都能用
 // 表驱动测试穷举，而状态机正是这个功能最该被穷举的部分。
-//
-// transport_error 的处理是整个函数的要点：它既不计入连败，也不打断连胜，
-// 只更新 UpdatedAt。含义是"这次探针没有带来关于目标站的任何信息"——
-// 当它不存在，而不是当它成功（后者会把真实的 down 洗成绿灯）。
-func ApplyProbe(prev *ProbeState, outcome Outcome, at int64, failThreshold, recoverThreshold int) ProbeState {
+func ApplyProbe(prev *ProbeState, outcome Outcome, at int64,
+	probeSide bool, failThreshold, recoverThreshold int) ProbeState {
 	next := ProbeState{Status: StatusUnknown, ChangedAt: at}
 	if prev != nil {
 		next = *prev
 	}
 	next.UpdatedAt = at
 
-	// 探针侧异常：计数与状态一概不动。
-	if outcome == OutcomeTransportError {
+	// 探针侧异常轮：计数与状态一概不动。
+	if probeSide {
 		return next
 	}
 

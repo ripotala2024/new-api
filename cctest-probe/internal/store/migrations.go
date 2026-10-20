@@ -100,8 +100,20 @@ func Migrations() []string {
 			-- scheduled / manual。都计入状态机，但排障时要能区分
 			-- 某条记录是人点出来的还是自己跑的。
 			source        TEXT    NOT NULL DEFAULT 'scheduled',
+			-- 该轮的整体判定。空串 = 正常轮；'probe_side' = 同轮 >= 2 个组合
+			-- 全部 transport_error，判为探针侧异常。
+			--
+			-- 必须标在行上而非只算在内存里：它是"这次失败是我们的还是他们的"
+			-- 的唯一依据。不落库的话历史数据永久失去这个区分，而公开面的
+			-- outcome 归并（failed vs no_data）也就没了依据。
+			round_verdict TEXT    NOT NULL DEFAULT '',
 			probed_at     INTEGER NOT NULL
 		)`,
+
+		// 旧库补列：CREATE TABLE IF NOT EXISTS 对已存在的表不生效，
+		// 故 round_verdict 要单独 ADD COLUMN。重复执行会报 duplicate column，
+		// applyMigrations 已按幂等忽略。
+		`ALTER TABLE availability_probes ADD COLUMN round_verdict TEXT NOT NULL DEFAULT ''`,
 
 		// 看板取"每组合最新一条"、详情页取趋势、可用率统计按组合+时间窗，
 		// 三者都走这个复合索引。

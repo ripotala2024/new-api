@@ -135,23 +135,51 @@ func TestUptimeStats(t *testing.T) {
 	assert.InDelta(t, 80.0, st.UptimePercent, 0.001)
 }
 
-func TestUptimeStats_ExcludesProbeSideFailures(t *testing.T) {
-	// transport_error 可能是我们自己的网络问题，不该计入客户看到的可用率。
-	// 把它算成"不可用"会凭空抹黑自己的服务质量。
+func TestUptimeStats_ExcludesProbeSideRounds(t *testing.T) {
+	// 探针侧异常轮不计入客户看到的可用率：那是我们自己的网络问题，
+	// 算成"不可用"会凭空抹黑自己的服务质量。
+	//
+	// 排除判据是 round_verdict 而非 outcome——见下一条测试。
 	s := openTestStore(t)
 	ctx := context.Background()
 
 	_, err := s.InsertProbe(ctx, newProbe("tier1", "gpt-6.1-sol", OutcomeOK, 1000))
 	require.NoError(t, err)
+	ps := newProbe("tier1", "gpt-6.1-sol", OutcomeTransportError, 2000)
+	ps.RoundVerdict = RoundProbeSide
+	_, err = s.InsertProbe(ctx, ps)
+	require.NoError(t, err)
+
+	st, err := s.UptimeStats(ctx, "tier1", "gpt-6.1-sol", 0)
+	require.NoError(t, err)
+	assert.Equal(t, 1, st.Total, "探针侧异常轮不计入分母")
+	assert.Equal(t, 1, st.OKCount)
+	assert.InDelta(t, 100.0, st.UptimePercent, 0.001)
+	assert.Equal(t, 1, st.ProbeSideCount, "但要单独计数，让运维看见探针自身的健康")
+}
+
+func TestUptimeStats_CountsTransportErrorInNormalRound(t *testing.T) {
+	// 正常轮里的 transport_error **要**进分母：客户此刻确实连不上，
+	// 这正是可用率要反映的东西。
+	//
+	// 这条与上一条配对，守的是整条修复的核心区分：排除的是「轮」，
+	// 不是「结果类型」。按 outcome 排除会让目标站连不上这一整类故障
+	// 永久不进分母，可用率显示 100% 而服务其实是挂的。
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	_, err := s.InsertProbe(ctx, newProbe("tier1", "gpt-6.1-sol", OutcomeOK, 1000))
+	require.NoError(t, err)
+	// round_verdict 为空 = 正常轮。
 	_, err = s.InsertProbe(ctx, newProbe("tier1", "gpt-6.1-sol", OutcomeTransportError, 2000))
 	require.NoError(t, err)
 
 	st, err := s.UptimeStats(ctx, "tier1", "gpt-6.1-sol", 0)
 	require.NoError(t, err)
-	assert.Equal(t, 1, st.Total, "探针侧失败不计入分母")
+	assert.Equal(t, 2, st.Total, "正常轮的连不上要进分母")
 	assert.Equal(t, 1, st.OKCount)
-	assert.InDelta(t, 100.0, st.UptimePercent, 0.001)
-	assert.Equal(t, 1, st.ProbeSideCount, "但要单独计数，让运维看见探针自身的健康")
+	assert.InDelta(t, 50.0, st.UptimePercent, 0.001)
+	assert.Zero(t, st.ProbeSideCount)
 }
 
 func TestUptimeStats_NoDataIsNotZeroPercent(t *testing.T) {
@@ -310,4 +338,74 @@ func TestInsertProbe_StoresErrorMessage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "no available channel for model", got.ErrorMessage)
 	assert.Equal(t, 503, got.HTTPStatus)
+}
+
+func TestUptimeStatsPerCombo_MatchesSingleQuery(t *testing.T) {
+	// 批量与单个必须同口径：两套 SQL 分别演化会让看板与详情页显示
+	// 不同的可用率，而那种不一致极难被发现。
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	seed := []struct {
+		tier, model, outcome, verdict string
+		at                            int64
+	}{
+		{"tier1", "gpt-6.1-sol", OutcomeOK, "", 1000},
+		{"tier1", "gpt-6.1-sol", OutcomeHTTPError, "", 2000},
+		{"tier1", "gpt-6.1-sol", OutcomeTransportError, "", 3000},
+		{"tier1", "gpt-6.1-sol", OutcomeTransportError, RoundProbeSide, 4000},
+		{"tier2", "claude-opus-5-5", OutcomeOK, "", 1500},
+		{"tier2", "claude-opus-5-5", OutcomeOK, "", 2500},
+	}
+	for _, sd := range seed {
+		p := newProbe(sd.tier, sd.model, sd.outcome, sd.at)
+		p.RoundVerdict = sd.verdict
+		_, err := s.InsertProbe(ctx, p)
+		require.NoError(t, err)
+	}
+
+	batch, err := s.UptimeStatsPerCombo(ctx, 0)
+	require.NoError(t, err)
+	require.Len(t, batch, 2)
+
+	for _, combo := range []struct{ tier, model string }{
+		{"tier1", "gpt-6.1-sol"},
+		{"tier2", "claude-opus-5-5"},
+	} {
+		single, err := s.UptimeStats(ctx, combo.tier, combo.model, 0)
+		require.NoError(t, err)
+		got := batch[combo.tier+"|"+combo.model]
+		assert.Equal(t, single, got, "%s/%s 两种查询口径必须一致", combo.tier, combo.model)
+	}
+
+	// 具体数值：tier1 有 3 条正常轮（1 OK + 2 失败）+ 1 条探针侧。
+	t1 := batch["tier1|gpt-6.1-sol"]
+	assert.Equal(t, 3, t1.Total)
+	assert.Equal(t, 1, t1.OKCount)
+	assert.Equal(t, 1, t1.ProbeSideCount)
+	assert.InDelta(t, 33.33, t1.UptimePercent, 0.01)
+}
+
+func TestUptimeStatsPerCombo_NeverProbedComboAbsent(t *testing.T) {
+	// 没有记录的组合不出现在 map 里，调用方取零值即"没数据"。
+	// 这样端点不必为每个配置组合都查一次。
+	s := openTestStore(t)
+	batch, err := s.UptimeStatsPerCombo(context.Background(), 0)
+	require.NoError(t, err)
+	assert.Empty(t, batch)
+
+	zero := batch["tier1|never-probed"]
+	assert.Zero(t, zero.Total, "零值即没数据")
+}
+
+func TestUptimeStatsPerCombo_HonorsWindow(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	for _, at := range []int64{1000, 5000} {
+		_, err := s.InsertProbe(ctx, newProbe("tier1", "gpt-6.1-sol", OutcomeOK, at))
+		require.NoError(t, err)
+	}
+	batch, err := s.UptimeStatsPerCombo(ctx, 3000)
+	require.NoError(t, err)
+	assert.Equal(t, 1, batch["tier1|gpt-6.1-sol"].Total, "窗口外的样本不计入")
 }

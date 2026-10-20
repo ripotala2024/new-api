@@ -19,23 +19,39 @@ export type AvailDisplayState = 'up' | 'down' | 'never' | 'probing' | 'watching'
  * 回答"这个结论可信吗"。连败中但未达阈值（watching）与探针侧异常
  * （probing）在 status 里都是 unknown 或旧值，但页面上该各有说法。
  */
-export function availDisplayState(m: AvailModel): AvailDisplayState {
-  // 最新一条是探针侧失败 → 我们此刻对目标站无知。
+export function availDisplayState(m: AvailModel, failThreshold: number): AvailDisplayState {
+  // 最新一条属探针侧异常轮 → 我们此刻对目标站无知。
   // 优先于 status：status 可能还停在上一次的有效结论上。
-  if (m.latest && isProbeSideOutcome(m.latest.outcome)) return 'probing';
+  if (m.latest && isProbeSideProbe(m.latest)) return 'probing';
+
+  // 没有任何记录 → 从未探测。先判这个：unknown + 无记录是冷启动，
+  // 与"正在累积判定"是两回事。
+  if (!m.latest) return 'never';
+
+  // 连败中但未达阈值 → 观察中。
+  //
+  // **必须在 up/down 之前判**：稳定运行的模型刚开始失败时 status 仍是
+  // up（计数未达阈值不翻转），若先判 status 就会显示纯绿「正常」而没有
+  // 任何预警——而这恰是最该预警的时刻。恢复中同理。
+  if (m.consecutive_fails > 0 && m.consecutive_fails < failThreshold) return 'watching';
 
   if (m.status === 'down') return 'down';
   if (m.status === 'up') return 'up';
 
-  // status 是 unknown：分"真的没数据"与"正在累积判定"。
-  if (!m.latest) return 'never';
-  if (m.consecutive_fails > 0) return 'watching';
+  // status 是 unknown 且没在连败：冷启动期正在累积连胜。
   return 'never';
 }
 
-/** isProbeSideOutcome 覆盖管理员视角的 transport_error 与公开视角的 no_data。 */
-function isProbeSideOutcome(outcome: string): boolean {
-  return outcome === 'transport_error' || outcome === 'no_data';
+/**
+ * isProbeSideProbe 判断一条探针是否属探针侧异常轮。
+ *
+ * 判据是 round_verdict（管理员）或归并后的 no_data（未登录）——
+ * **不能看 outcome**：正常轮里的 transport_error 是真故障，看 outcome
+ * 会把目标站连不上误标成"我们的网络有问题"，并引导运维去查错方向。
+ */
+function isProbeSideProbe(p: ProbeView): boolean {
+  if (p.round_verdict) return p.round_verdict === 'probe_side';
+  return p.outcome === 'no_data';
 }
 
 /** 展示态 → 卡片色条。复用质量看板的四色类名，视觉保持一致。 */
@@ -83,15 +99,21 @@ export const PROBE_OUTCOME_LABELS: Record<string, string> = {
   transport_error: '连接失败',
   failed: '失败',
   no_data: '无有效观测',
+  probe_side: '探针侧异常',
 };
 
 export const probeOutcomeLabel = (outcome: string): string =>
   PROBE_OUTCOME_LABELS[outcome] ?? outcome;
 
-/** 单条探针的色调，用于气泡里的序列。 */
-export function probeTone(outcome: string): Tone {
-  if (outcome === 'ok') return 'up';
-  if (isProbeSideOutcome(outcome)) return 'none';
+/**
+ * 单条探针的色调，用于气泡里的序列。
+ *
+ * 收整条记录而非只收 outcome：探针侧异常要靠 round_verdict 判，
+ * 而正常轮的 transport_error 是真失败该标红。
+ */
+export function probeTone(p: ProbeView): Tone {
+  if (p.outcome === 'ok') return 'up';
+  if (isProbeSideProbe(p)) return 'none';
   return 'down';
 }
 

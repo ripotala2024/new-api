@@ -23,6 +23,14 @@ const (
 	ProbeSourceManual    = "manual"
 )
 
+// RoundProbeSide 标记该轮判为探针侧异常（同轮 >= 2 个组合全部连不上）。
+// 正常轮的 round_verdict 为空串。
+//
+// 这一列决定了失败的归属：正常轮的 transport_error 是目标站失败（客户
+// 确实用不了），探针侧轮的则是我们自己的网络问题，不该计入客户看到的
+// 可用率，也不该标红。
+const RoundProbeSide = "probe_side"
+
 // 可用性状态机的三态。
 const (
 	// StatusUp 正常。
@@ -47,6 +55,8 @@ type Probe struct {
 	LatencyMs    int64
 	ErrorMessage string
 	Source       string
+	// RoundVerdict 空串 = 正常轮，RoundProbeSide = 探针侧异常轮。
+	RoundVerdict string
 
 	ProbedAt int64
 }
@@ -84,10 +94,11 @@ type UptimeStats struct {
 func (s *Store) InsertProbe(ctx context.Context, p *Probe) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO availability_probes
-			(tier_id, model, provider, outcome, http_status, latency_ms, error_message, source, probed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(tier_id, model, provider, outcome, http_status, latency_ms,
+			 error_message, source, round_verdict, probed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.TierID, p.Model, p.Provider, p.Outcome, p.HTTPStatus,
-		p.LatencyMs, p.ErrorMessage, p.Source, p.ProbedAt)
+		p.LatencyMs, p.ErrorMessage, p.Source, p.RoundVerdict, p.ProbedAt)
 	if err != nil {
 		return 0, fmt.Errorf("写入探针记录: %w", err)
 	}
@@ -99,12 +110,13 @@ func (s *Store) InsertProbe(ctx context.Context, p *Probe) (int64, error) {
 }
 
 const probeColumns = `id, tier_id, model, provider, outcome, http_status,
-	latency_ms, error_message, source, probed_at`
+	latency_ms, error_message, source, round_verdict, probed_at`
 
 func scanProbe(sc interface{ Scan(...any) error }) (Probe, error) {
 	var p Probe
 	err := sc.Scan(&p.ID, &p.TierID, &p.Model, &p.Provider, &p.Outcome,
-		&p.HTTPStatus, &p.LatencyMs, &p.ErrorMessage, &p.Source, &p.ProbedAt)
+		&p.HTTPStatus, &p.LatencyMs, &p.ErrorMessage, &p.Source,
+		&p.RoundVerdict, &p.ProbedAt)
 	return p, err
 }
 
@@ -170,10 +182,56 @@ func collectProbes(rows *sql.Rows) ([]Probe, error) {
 	return out, nil
 }
 
+// UptimeStatsPerCombo 一次查出全部组合的可用率统计。
+//
+// 看板首屏要每个组合的可用率。逐个调 UptimeStats 是 N+1：8 个组合就是
+// 8 次聚合扫描，而这是个公开免鉴权端点且嵌入页每分钟自刷，单次请求放大
+// 成 N 次全表聚合构成一个廉价的放大面。
+//
+// 返回 map 的键是 tierID + "|" + model。没有任何探针记录的组合不出现在
+// 结果里，调用方取到零值即"没数据"。
+func (s *Store) UptimeStatsPerCombo(ctx context.Context, notBefore int64) (map[string]UptimeStats, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT tier_id, model,
+			COALESCE(SUM(CASE WHEN round_verdict != ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN round_verdict != ? AND outcome = ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN round_verdict =  ? THEN 1 ELSE 0 END), 0)
+		FROM availability_probes
+		WHERE (? = 0 OR probed_at >= ?)
+		GROUP BY tier_id, model`,
+		RoundProbeSide, RoundProbeSide, OutcomeOK, RoundProbeSide,
+		notBefore, notBefore)
+	if err != nil {
+		return nil, fmt.Errorf("批量统计可用率: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := map[string]UptimeStats{}
+	for rows.Next() {
+		var tierID, model string
+		var st UptimeStats
+		if err := rows.Scan(&tierID, &model, &st.Total, &st.OKCount, &st.ProbeSideCount); err != nil {
+			return nil, fmt.Errorf("扫描可用率统计: %w", err)
+		}
+		if st.Total > 0 {
+			st.UptimePercent = float64(st.OKCount) / float64(st.Total) * 100
+		}
+		out[tierID+"|"+model] = st
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历可用率统计: %w", err)
+	}
+	return out, nil
+}
+
 // UptimeStats 统计一个组合在 notBefore 之后的可用率。notBefore 为 0 表示全部。
 //
-// transport_error 不计入分母：它可能是我们自己的网络问题，算成"不可用"
-// 会凭空抹黑服务质量。但单独计数返回，让运维看见探针自身的健康。
+// 排除分母的判据是 **round_verdict 而非 outcome**：只有被判为探针侧异常
+// 的那些轮才是"我们自己的网络问题"，正常轮里的 transport_error 是实打实
+// 的目标站失败——客户此刻连不上，这正是要统计的东西。
+//
+// 按 outcome 排除（曾经的写法）会让目标站连不上这一整类故障永久不进
+// 分母，可用率显示 100% 或无数据，而服务其实是挂的。
 func (s *Store) UptimeStats(ctx context.Context, tierID, model string, notBefore int64) (UptimeStats, error) {
 	var st UptimeStats
 	// COALESCE 不可省：窗口内零行时 SUM 返回 NULL 而非 0，扫进 int 会报
@@ -181,12 +239,12 @@ func (s *Store) UptimeStats(ctx context.Context, tierID, model string, notBefore
 	// 新加的模型、刚清理完的库、刚重启的服务都会落在这里。
 	err := s.db.QueryRowContext(ctx, `
 		SELECT
-			COALESCE(SUM(CASE WHEN outcome != ? THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN outcome = ?  THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN outcome = ?  THEN 1 ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN round_verdict != ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN round_verdict != ? AND outcome = ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN round_verdict =  ? THEN 1 ELSE 0 END), 0)
 		FROM availability_probes
 		WHERE tier_id = ? AND model = ? AND (? = 0 OR probed_at >= ?)`,
-		OutcomeTransportError, OutcomeOK, OutcomeTransportError,
+		RoundProbeSide, RoundProbeSide, OutcomeOK, RoundProbeSide,
 		tierID, model, notBefore, notBefore,
 	).Scan(&st.Total, &st.OKCount, &st.ProbeSideCount)
 	if err != nil {

@@ -2,6 +2,7 @@ package availability
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -14,6 +15,24 @@ import (
 
 // tickInterval 是调度器的基准节拍。cron 精度到分钟，故每分钟唤醒一次。
 const tickInterval = time.Minute
+
+// dedupeWindow 是手工触发的去重窗口。
+//
+// 比质量侧的 1 分钟短——探针免费且秒级，不该让运维等太久。但必须有：
+// 并发闸门只限制同时在飞数，不限制总量，连点 20 次就是 20 次真实请求，
+// 而探针在主站侧是完整计费业务请求（扣额度、写消费日志，见 spec §2.4.1）。
+const dedupeWindow = 10 * time.Second
+
+// ErrTriggerTooSoon 表示该组合在去重窗口内已被触发过。
+//
+// 做成哨兵错误是为了让 HTTP 层能映射成 409 而非 400——这不是请求有问题，
+// 是时机冲突。
+var ErrTriggerTooSoon = errors.New("该组合刚探测过，请稍后再试")
+
+// ErrAvailabilityDisabled 表示可用性检测总开关已关闭。
+//
+// 手工触发时返回它而非静默成功：管理员点了按钮就该得到一个答案。
+var ErrAvailabilityDisabled = errors.New("可用性检测已停用")
 
 // ProbeExecutor 是调度器对探针的要求。抽成接口让调度逻辑（到点判定、
 // 并发闸门、同轮判定）能脱离真实 HTTP 来测。
@@ -47,8 +66,20 @@ type Scheduler struct {
 	// 一个尖峰。容量构造时固定（channel 容量不可变），故不开放运行时覆盖。
 	sem chan struct{}
 
+	// mu 保护 lastTrigger。定时派发不走去重（cron 自带节奏），
+	// 只有手工触发需要。
+	mu          sync.Mutex
+	lastTrigger map[string]int64 // tier|model（或 allTriggerKey）→ 上次触发的 unix 秒
+
+	// now 可注入，让去重窗口在测试中确定可控。
+	now func() int64
+
 	wg sync.WaitGroup
 }
+
+// allTriggerKey 是一键全探的去重键。与单组合分开：全探刚跑完不该挡住
+// 对某个具体组合的复查。
+const allTriggerKey = "\x00ALL"
 
 // NewScheduler 构造可用性调度器。
 func NewScheduler(exec ProbeExecutor, st *store.Store, live SnapshotSource, logger *slog.Logger) *Scheduler {
@@ -57,12 +88,26 @@ func NewScheduler(exec ProbeExecutor, st *store.Store, live SnapshotSource, logg
 		conc = 1
 	}
 	return &Scheduler{
-		exec:   exec,
-		store:  st,
-		live:   live,
-		logger: logger,
-		sem:    make(chan struct{}, conc),
+		exec:        exec,
+		store:       st,
+		live:        live,
+		logger:      logger,
+		sem:         make(chan struct{}, conc),
+		lastTrigger: map[string]int64{},
+		now:         func() int64 { return time.Now().Unix() },
 	}
+}
+
+// claimTrigger 在去重窗口内占用一个触发键，已被占用则返回 ErrTriggerTooSoon。
+func (s *Scheduler) claimTrigger(key string) error {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if last, ok := s.lastTrigger[key]; ok && now-last < int64(dedupeWindow.Seconds()) {
+		return fmt.Errorf("%w（%d 秒前刚触发）", ErrTriggerTooSoon, now-last)
+	}
+	s.lastTrigger[key] = now
+	return nil
 }
 
 // Start 起每分钟节拍。非阻塞，用 Wait 等待收尾。
@@ -154,6 +199,12 @@ func (s *Scheduler) RunRound(ctx context.Context, tiers []config.Tier, at int64,
 // 探测服务。
 func (s *Scheduler) ProbeCombo(ctx context.Context, tierID, model string, at int64) error {
 	snap := s.live.Current()
+	// 总开关关掉后手工触发也不该发请求，且要明确报错而非静默成功——
+	// 管理员点了按钮就该得到一个答案。三个入口语义必须一致。
+	if !snap.Cfg.Availability.Enabled {
+		return ErrAvailabilityDisabled
+	}
+
 	tier, ok := findTier(snap.Cfg.Tiers, tierID)
 	if !ok {
 		return fmt.Errorf("档位 %q 不存在", tierID)
@@ -162,6 +213,11 @@ func (s *Scheduler) ProbeCombo(ctx context.Context, tierID, model string, at int
 	// 能被手工触发绕过。
 	if !containsModel(tier.EffectiveAvailabilityModels(), model) {
 		return fmt.Errorf("档位 %q 的可用性清单中没有模型 %q", tierID, model)
+	}
+	// 去重在校验之后：无效请求不该占用窗口，否则打错一次组合名会把
+	// 正确的那次也挡住。
+	if err := s.claimTrigger(tierID + "|" + model); err != nil {
+		return err
 	}
 
 	res, err := s.probeOne(ctx, snap.Cfg, tier, model)
@@ -173,7 +229,14 @@ func (s *Scheduler) ProbeCombo(ctx context.Context, tierID, model string, at int
 
 // ProbeAll 手工探全部组合，走完整的一轮（含同轮判定）。
 func (s *Scheduler) ProbeAll(ctx context.Context, at int64) error {
-	return s.RunRound(ctx, s.live.Current().Cfg.Tiers, at, store.ProbeSourceManual)
+	snap := s.live.Current()
+	if !snap.Cfg.Availability.Enabled {
+		return ErrAvailabilityDisabled
+	}
+	if err := s.claimTrigger(allTriggerKey); err != nil {
+		return err
+	}
+	return s.RunRound(ctx, snap.Cfg.Tiers, at, store.ProbeSourceManual)
 }
 
 // probeAll 并发探测给定档位的全部可用性组合，受并发闸门约束。
@@ -267,15 +330,22 @@ func (s *Scheduler) persistRound(ctx context.Context, cfg *config.Config, result
 
 // persistOne 落库单条探针结果并更新状态。
 //
-// probeSide 为 true 时，无论本条的实际 outcome 是什么，状态机都按
-// transport_error 处理——整轮已判为探针侧异常，本条结果不构成关于目标站
-// 的信息。记录本身仍按实际 outcome 落库，留痕要如实。
+// probeSide 同时落进 round_verdict 列并传给状态机：前者让"这次失败是
+// 我们的还是他们的"在历史数据上可回答（可用率统计与公开面归并都靠它），
+// 后者决定本次是否计入连败。
+//
+// outcome 一律按实际结果落库，不因 probeSide 改写——留痕要如实。
 func (s *Scheduler) persistOne(ctx context.Context, r comboResult, at int64,
 	source string, probeSide bool, failT, recoverT int) error {
 	provider, _, err := config.ResolveProvider(r.model)
 	if err != nil {
 		// probeOne 已经校验过，走到这里说明配置在两次调用之间被改了。
 		return fmt.Errorf("定出 provider: %w", err)
+	}
+
+	verdict := ""
+	if probeSide {
+		verdict = store.RoundProbeSide
 	}
 
 	if _, err := s.store.InsertProbe(ctx, &store.Probe{
@@ -287,6 +357,7 @@ func (s *Scheduler) persistOne(ctx context.Context, r comboResult, at int64,
 		LatencyMs:    r.result.LatencyMs,
 		ErrorMessage: r.result.ErrorMessage,
 		Source:       source,
+		RoundVerdict: verdict,
 		ProbedAt:     at,
 	}); err != nil {
 		return err
@@ -297,11 +368,7 @@ func (s *Scheduler) persistOne(ctx context.Context, r comboResult, at int64,
 		return err
 	}
 
-	effective := r.result.Outcome
-	if probeSide {
-		effective = OutcomeTransportError
-	}
-	next := ApplyProbe(FromStore(prevStored), effective, at, failT, recoverT)
+	next := ApplyProbe(FromStore(prevStored), r.result.Outcome, at, probeSide, failT, recoverT)
 	return s.store.UpsertProbeState(ctx, next.ToStore(r.tier.ID, r.model))
 }
 

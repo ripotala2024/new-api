@@ -25,14 +25,14 @@ const (
 // 消失**。这比"置零值"更强——前端拿不到键就不可能误渲染，而零值字段容易被
 // 当成"值为 0"而显示出来。
 type RunView struct {
-	ID       int64  `json:"id"`
-	TierID   string `json:"tier_id"`
-	Model    string `json:"model"`
-	Depth    string `json:"depth"`
-	Mode     string `json:"mode"`
-	Status   string `json:"status"`
-	StartedAt  int64 `json:"started_at"`
-	FinishedAt int64 `json:"finished_at,omitempty"`
+	ID         int64  `json:"id"`
+	TierID     string `json:"tier_id"`
+	Model      string `json:"model"`
+	Depth      string `json:"depth"`
+	Mode       string `json:"mode"`
+	Status     string `json:"status"`
+	StartedAt  int64  `json:"started_at"`
+	FinishedAt int64  `json:"finished_at,omitempty"`
 
 	VerdictKey string `json:"verdict_key,omitempty"`
 	TotalScore *int   `json:"total_score,omitempty"`

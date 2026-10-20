@@ -2,8 +2,11 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
+
+	"github.com/QuantumNous/new-api/cctest-probe/internal/availability"
 
 	"github.com/QuantumNous/new-api/cctest-probe/internal/redact"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/settings"
@@ -54,6 +57,9 @@ type ProbeView struct {
 	ErrorMessage *string `json:"error_message,omitempty"`
 	Provider     string  `json:"provider,omitempty"`
 	Source       string  `json:"source,omitempty"`
+	// RoundVerdict 不下发给未登录：它是内部判据，公开面的 no_data
+	// 已经把结论说完了。
+	RoundVerdict string `json:"round_verdict,omitempty"`
 }
 
 // SanitizeProbe 是**唯一**允许产出对外探针记录的函数。
@@ -69,12 +75,13 @@ func SanitizeProbe(p store.Probe, isAdmin bool) ProbeView {
 		ProbedAt:  p.ProbedAt,
 	}
 	if !isAdmin {
-		v.Outcome = publicProbeClass(p.Outcome)
+		v.Outcome = publicProbeClass(p.Outcome, p.RoundVerdict)
 		return v
 	}
 
 	v.Provider = p.Provider
 	v.Source = p.Source
+	v.RoundVerdict = p.RoundVerdict
 	if p.HTTPStatus != 0 {
 		status := p.HTTPStatus
 		v.HTTPStatus = &status
@@ -95,14 +102,22 @@ func SanitizeProbes(probes []store.Probe, isAdmin bool) []ProbeView {
 }
 
 // publicProbeClass 把四态归并成公开面的三类。
-func publicProbeClass(outcome string) string {
+//
+// no_data 的判据是 **round_verdict 而非 outcome**：只有被判为探针侧异常
+// 的那些轮才是"我们没有有效观测"。正常轮里的 transport_error 是实打实的
+// 目标站失败，对外必须显示 failed——客户此刻确实连不上。
+//
+// 按 outcome 归并（曾经的写法）会在目标站连不上时对客户显示"无有效观测"，
+// 把一次真实故障粉饰成监控缺数据。
+func publicProbeClass(outcome, roundVerdict string) string {
+	if roundVerdict == store.RoundProbeSide {
+		return ProbeClassNoData
+	}
 	switch outcome {
 	case store.OutcomeOK:
 		return ProbeClassOK
-	case store.OutcomeHTTPError, store.OutcomeBadResponse:
+	case store.OutcomeHTTPError, store.OutcomeBadResponse, store.OutcomeTransportError:
 		return ProbeClassFailed
-	case store.OutcomeTransportError:
-		return ProbeClassNoData
 	default:
 		// 未知 outcome（将来新增的判定）归成 no_data 而非 failed：
 		// 不认识的结果不该被当成"服务挂了"。
@@ -175,6 +190,15 @@ func (s *Server) handleAvailability(w http.ResponseWriter, r *http.Request) {
 		stateByCombo[st.TierID+"|"+st.Model] = st
 	}
 
+	// 一次查出全部组合的可用率，而非每个组合一次聚合扫描。
+	// 这是个公开免鉴权端点且嵌入页每分钟自刷，N+1 会把单次请求放大成
+	// N 次全表聚合。
+	statsByCombo, err := s.store.UptimeStatsPerCombo(r.Context(), since)
+	if err != nil {
+		s.fail(w, "统计可用率", err)
+		return
+	}
+
 	tiers := make([]availTierView, 0, len(cfg.Tiers))
 	for _, tier := range cfg.Tiers {
 		models := tier.EffectiveAvailabilityModels()
@@ -182,29 +206,25 @@ func (s *Server) handleAvailability(w http.ResponseWriter, r *http.Request) {
 		// "该档位未配置可用性检测"，而不是让档位整个消失。
 		mv := make([]availModelView, 0, len(models))
 		for _, model := range models {
-			view, err := s.buildAvailModelView(r, tier.ID, model, isAdmin,
-				byCombo, stateByCombo, snap, now, since)
-			if err != nil {
-				s.fail(w, "统计可用率", err)
-				return
-			}
-			mv = append(mv, view)
+			mv = append(mv, buildAvailModelView(tier.ID, model, isAdmin,
+				byCombo, stateByCombo, statsByCombo, snap, now))
 		}
 		tiers = append(tiers, availTierView{ID: tier.ID, Name: tier.Name, Models: mv})
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"enabled":          cfg.Availability.Enabled,
-		"uptime_window_h":  int(uptimeWindow.Hours()),
-		"fail_threshold":   cfg.Availability.EffectiveFailThreshold(),
+		"enabled":           cfg.Availability.Enabled,
+		"uptime_window_h":   int(uptimeWindow.Hours()),
+		"fail_threshold":    cfg.Availability.EffectiveFailThreshold(),
 		"recover_threshold": cfg.Availability.EffectiveRecoverThreshold(),
-		"tiers":            tiers,
+		"tiers":             tiers,
 	})
 }
 
-func (s *Server) buildAvailModelView(r *http.Request, tierID, model string, isAdmin bool,
+func buildAvailModelView(tierID, model string, isAdmin bool,
 	byCombo map[string]store.Probe, stateByCombo map[string]store.ProbeState,
-	snap *settings.Snapshot, now time.Time, since int64) (availModelView, error) {
+	statsByCombo map[string]store.UptimeStats,
+	snap *settings.Snapshot, now time.Time) availModelView {
 	key := tierID + "|" + model
 	view := availModelView{Model: model, Status: store.StatusUnknown}
 
@@ -222,17 +242,15 @@ func (s *Server) buildAvailModelView(r *http.Request, tierID, model string, isAd
 		view.NextProbe = next.Unix()
 	}
 
-	stats, err := s.store.UptimeStats(r.Context(), tierID, model, since)
-	if err != nil {
-		return availModelView{}, err
-	}
+	// 组合从未探测过时 map 里没有这个键，零值即"没数据"。
+	stats := statsByCombo[key]
 	view.SampleCount = stats.Total
 	view.ProbeSideCount = stats.ProbeSideCount
 	if stats.Total > 0 {
 		pct := stats.UptimePercent
 		view.UptimePercent = &pct
 	}
-	return view, nil
+	return view
 }
 
 // handleAvailabilityProbes 返回某组合的近期探针序列，供详情气泡展示。
@@ -271,12 +289,22 @@ func (s *Server) handleAvailabilityProbe(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	// 组合合法性由调度器按可用性清单校验（它持有当前快照）。
-	// 拒绝是请求问题而非服务故障，故回 400。
 	if err := s.availTrigger.ProbeCombo(r.Context(), body.Tier, body.Model, time.Now().Unix()); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeJSONError(w, availTriggerStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// availTriggerStatus 把触发错误映射成状态码。
+//
+// 去重窗口内重复触发是**时机冲突**而非请求有问题，故 409——前端据此
+// 提示"稍后再试"而不是报成参数错误。
+func availTriggerStatus(err error) int {
+	if errors.Is(err, availability.ErrTriggerTooSoon) {
+		return http.StatusConflict
+	}
+	return http.StatusBadRequest
 }
 
 // handleAvailabilityProbeAll 手工探全部组合。仅管理员。
@@ -285,7 +313,7 @@ func (s *Server) handleAvailabilityProbe(w http.ResponseWriter, r *http.Request)
 // 代价远低于一轮 8 次付费深测。并发由闸门控制。
 func (s *Server) handleAvailabilityProbeAll(w http.ResponseWriter, r *http.Request) {
 	if err := s.availTrigger.ProbeAll(r.Context(), time.Now().Unix()); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeJSONError(w, availTriggerStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
