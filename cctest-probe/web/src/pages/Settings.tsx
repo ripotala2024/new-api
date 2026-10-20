@@ -6,11 +6,11 @@ import {
   Divider,
   Input,
   InputNumber,
-  Select,
   Space,
   Spin,
   Switch,
   Table,
+  Tabs,
   Tag,
   Tooltip,
   Typography,
@@ -18,9 +18,11 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { fetchSettings, saveSettings } from '../lib/api';
+import { ModelSelect } from '../components/ModelSelect';
+import { fetchModelCatalog, fetchSettings, saveSettings } from '../lib/api';
 import { formatFullTime } from '../lib/format';
 import type {
+  CatalogTier,
   SettingsOverride,
   SettingsResponse,
   SettingsRevision,
@@ -125,6 +127,36 @@ export function sameModels(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
+/**
+ * 分段脏标记。
+ *
+ * 分 tab 之后必须有这个：保存是一次性全量提交，而改动可能躺在另一个
+ * 没在看的 tab 里。不在标签上标出来的话，"我明明改了"与"保存按钮亮着
+ * 但不知道改了哪"会同时发生。
+ */
+interface DirtyMap {
+  quality: boolean;
+  avail: boolean;
+  any: boolean;
+}
+
+function diffSections(draft: Draft, data: SettingsResponse): DirtyMap {
+  const base = toDraft(data);
+  // 用 JSON 比对而非逐字段：与整页 dirty 用的是同一套折算结果，
+  // 新增字段时不会漏掉一处。
+  const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+  const quality =
+    !eq(
+      [draft.deepCron, draft.deepEnabled, draft.checkTokenUsage, draft.retentionDays, draft.publicEnabled],
+      [base.deepCron, base.deepEnabled, base.checkTokenUsage, base.retentionDays, base.publicEnabled],
+    ) || !eq(draft.tiers, base.tiers);
+
+  const avail = !eq(draft.avail, base.avail);
+
+  return { quality, avail, any: quality || avail };
+}
+
 /** 配置页。仅管理员可见，由 RequireAdmin 守卫。 */
 export default function Settings() {
   const [data, setData] = useState<SettingsResponse | null>(null);
@@ -132,6 +164,9 @@ export default function Settings() {
   const [note, setNote] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  /** 按档位 id 索引的候选清单。缺键表示该档候选不可用，退化为手输。 */
+  const [catalog, setCatalog] = useState<Record<string, CatalogTier>>({});
+  const [tab, setTab] = useState('quality');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -151,18 +186,38 @@ export default function Settings() {
     void load();
   }, [load]);
 
+  // 候选清单与配置分开加载，且**不进 loading 态**：它要向目标站发 N 个
+  // 请求（N = 档位数），挂在 Spin 上会让配置页为一个纯锦上添花的下拉
+  // 提示白等几秒。拉不到就保持 undefined，模型框退化为纯手输。
+  useEffect(() => {
+    let alive = true;
+    fetchModelCatalog()
+      .then((r) => {
+        if (!alive) return;
+        const byTier: Record<string, CatalogTier> = {};
+        for (const t of r.tiers) byTier[t.tier_id] = t;
+        setCatalog(byTier);
+      })
+      .catch(() => {
+        // 静默：这是提示性功能，弹错条会让人以为配置页坏了
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const override = useMemo(
     () => (data && draft ? toOverride(draft, data) : null),
     [data, draft],
   );
 
-  // 有没有改动，直接看折算出的覆盖是否与当前生效的那份一致。
-  // 这比逐字段比 draft 可靠：两者用的是同一套折算逻辑。
-  const dirty = useMemo(() => {
-    if (!data || !draft) return false;
-    const current = toDraft(data);
-    return JSON.stringify(draft) !== JSON.stringify(current);
-  }, [data, draft]);
+  // 分段脏标记。整页是否有改动取 .any——与分段用同一套折算，
+  // 不会出现"保存按钮亮着但没有任何 tab 标脏"的矛盾状态。
+  const sectionDirty = useMemo(
+    () => (data && draft ? diffSections(draft, data) : { quality: false, avail: false, any: false }),
+    [data, draft],
+  );
+  const dirty = sectionDirty.any;
 
   const handleSave = async () => {
     if (!override) return;
@@ -187,7 +242,6 @@ export default function Settings() {
     );
   }
 
-  const sc = data.schedule;
   const patchAvail = (patch: Partial<AvailDraft>) =>
     setDraft((d) => (d ? { ...d, avail: { ...d.avail, ...patch } } : d));
 
@@ -208,15 +262,27 @@ export default function Settings() {
     setDraft({ ...draft, tiers: { ...draft.tiers, [id]: { ...draft.tiers[id], ...patch } } });
 
   return (
-    <div className="ccp-page">
-      <div className="page-head">
+    <div className="ccp-page settings-page">
+      {/* 操作栏吸顶而非跟随内容：分 tab 缩短了单段长度，但各档位那段
+          仍可能长过一屏，保存按钮滚出视野是原本最主要的抱怨。 */}
+      <div className="settings-bar">
         <div>
           <h2 style={{ margin: 0, fontSize: 17 }}>检测配置</h2>
           <Text type="secondary" style={{ fontSize: 12 }}>
             改动即时生效，无需重启。档位与 sk 仍只能在 probe.yaml 与环境变量里定义。
           </Text>
         </div>
+        <div className="spacer" />
         <Space>
+          {/* 改动可能在另一个 tab 里，所以要说清总共改了哪几段 */}
+          {dirty && (
+            <Text type="warning" style={{ fontSize: 12 }}>
+              未保存：
+              {[sectionDirty.quality && '质量检测', sectionDirty.avail && '可用性检测']
+                .filter(Boolean)
+                .join('、')}
+            </Text>
+          )}
           {dirty && (
             <Button icon={<UndoOutlined />} onClick={() => setDraft(toDraft(data))}>
               放弃改动
@@ -247,6 +313,88 @@ export default function Settings() {
         />
       )}
 
+      <Tabs
+        activeKey={tab}
+        onChange={setTab}
+        items={[
+          {
+            key: 'quality',
+            label: <TabLabel text="质量检测" dirty={sectionDirty.quality} />,
+            children: (
+              <QualityCards
+                data={data}
+                draft={draft}
+                setDraft={setDraft}
+                catalog={catalog}
+                patchTier={patchTier}
+              />
+            ),
+          },
+          {
+            key: 'avail',
+            label: <TabLabel text="可用性检测" dirty={sectionDirty.avail} />,
+            children: (
+              <AvailabilitySection
+                data={data}
+                draft={draft.avail}
+                catalog={catalog}
+                onPatch={patchAvail}
+                onPatchTier={patchAvailTier}
+              />
+            ),
+          },
+          {
+            key: 'history',
+            label: '变更记录',
+            children: (
+              <>
+                <Card size="small" title="本次改动备注" style={{ marginBottom: 14 }}>
+                  <Input
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="例如：1 档改成每 2 小时，排查夜间掺假"
+                    maxLength={200}
+                  />
+                  <Text type="secondary" style={{ fontSize: 12, marginTop: 6, display: 'block' }}>
+                    备注会记进下方的变更时间线。看板上的分数断层常常源自改了节奏或模型清单，
+                    写一句能省掉以后的反复排查。
+                  </Text>
+                </Card>
+
+                <Card size="small" title="变更时间线">
+                  <HistoryTable rows={data.history} />
+                </Card>
+              </>
+            ),
+          },
+        ]}
+      />
+    </div>
+  );
+}
+
+/**
+ * 页面骨架结束。以下是质量段的两张卡片，拆成独立组件只为把 Tabs 的
+ * items 数组保持在可读长度内。
+ */
+function QualityCards({
+  data,
+  draft,
+  setDraft,
+  catalog,
+  patchTier,
+}: {
+  data: SettingsResponse;
+  draft: Draft;
+  setDraft: (d: Draft) => void;
+  catalog: Record<string, CatalogTier>;
+  patchTier: (id: string, patch: Partial<Draft['tiers'][string]>) => void;
+}) {
+  const sc = data.schedule;
+  return (
+    <>
+      {/* 这条只关乎质量检测，故放在本 tab 内而非页头：挂在外面会在看
+          可用性 tab 时显示一条与当前内容无关的警告。 */}
       {!sc.deep_enabled && (
         <Alert
           type="warning"
@@ -400,13 +548,11 @@ export default function Settings() {
                         : `probe.yaml: ${t.models_yaml.join(', ') || '（空）'}`
                     }
                   >
-                    <Select
-                      mode="tags"
+                    <ModelSelect
                       value={d.models}
-                      onChange={(v: string[]) => patchTier(t.id, { models: v })}
-                      placeholder="输入模型名后回车"
-                      style={{ width: '100%', maxWidth: 560 }}
-                      tokenSeparators={[',', ' ']}
+                      onChange={(v) => patchTier(t.id, { models: v })}
+                      catalog={catalog[t.id]}
+                      placeholder="从候选里选，或输入模型名后回车"
                     />
                   </Field>
                 </Space>
@@ -416,30 +562,30 @@ export default function Settings() {
         </Space>
       </Card>
 
-      <AvailabilitySection
-        data={data}
-        draft={draft.avail}
-        onPatch={patchAvail}
-        onPatchTier={patchAvailTier}
-      />
+    </>
+  );
+}
 
-      <Card size="small" title="本次改动备注" style={{ marginBottom: 14 }}>
-        <Input
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder="例如：1 档改成每 2 小时，排查夜间掺假"
-          maxLength={200}
+/** tab 标签：带未保存标记。 */
+function TabLabel({ text, dirty }: { text: string; dirty: boolean }) {
+  return (
+    <Space size={6}>
+      <span>{text}</span>
+      {/* 一个小圆点而非 Badge 数字：这里要表达的是"这段有改动"，
+          而不是"有几处改动"——后者数不准反而会让人不敢信。 */}
+      {dirty && (
+        <span
+          aria-label="有未保存改动"
+          style={{
+            width: 6,
+            height: 6,
+            borderRadius: '50%',
+            background: 'var(--st-mid)',
+            display: 'inline-block',
+          }}
         />
-        <Text type="secondary" style={{ fontSize: 12, marginTop: 6, display: 'block' }}>
-          备注会记进下方的变更时间线。看板上的分数断层常常源自改了节奏或模型清单，
-          写一句能省掉以后的反复排查。
-        </Text>
-      </Card>
-
-      <Card size="small" title="变更时间线">
-        <HistoryTable rows={data.history} />
-      </Card>
-    </div>
+      )}
+    </Space>
   );
 }
 

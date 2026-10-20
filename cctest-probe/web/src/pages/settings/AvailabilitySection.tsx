@@ -1,6 +1,7 @@
-import { Alert, Card, Input, InputNumber, Select, Space, Switch, Tag, Typography } from 'antd';
+import { Alert, Card, Input, InputNumber, Space, Switch, Tag, Typography } from 'antd';
+import { ModelSelect } from '../../components/ModelSelect';
 import { formatFullTime } from '../../lib/format';
-import type { SettingsResponse } from '../../lib/types';
+import type { CatalogTier, SettingsResponse } from '../../lib/types';
 import { Field, sameModels, yamlHintBool, yamlHintText } from '../Settings';
 
 const { Text } = Typography;
@@ -39,11 +40,14 @@ export function toAvailDraft(s: SettingsResponse): AvailDraft {
 export default function AvailabilitySection({
   data,
   draft,
+  catalog,
   onPatch,
   onPatchTier,
 }: {
   data: SettingsResponse;
   draft: AvailDraft;
+  /** 与质量段共用同一份候选：清单来自档位 sk，与检测维度无关 */
+  catalog: Record<string, CatalogTier>;
   onPatch: (patch: Partial<AvailDraft>) => void;
   onPatchTier: (id: string, patch: Partial<AvailDraft['tiers'][string]>) => void;
 }) {
@@ -210,13 +214,11 @@ export default function AvailabilitySection({
                     }
                   >
                     <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                      <Select
-                        mode="tags"
+                      <ModelSelect
                         value={d.models}
-                        onChange={(v: string[]) => onPatchTier(t.id, { models: v })}
-                        placeholder="输入模型名后回车；留空则该档不做可用性检测"
-                        style={{ width: '100%', maxWidth: 560 }}
-                        tokenSeparators={[',', ' ']}
+                        onChange={(v) => onPatchTier(t.id, { models: v })}
+                        catalog={catalog[t.id]}
+                        placeholder="从候选里选或手输；留空则该档不做可用性检测"
                       />
                       {/* 清空是合法操作，但后果要说清楚——否则运维会以为是 bug */}
                       {d.models.length === 0 && (
