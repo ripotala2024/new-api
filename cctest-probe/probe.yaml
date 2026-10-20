@@ -59,12 +59,23 @@ tiers:
     models:
       - gpt-6.1-sol
       - gpt-6-astra
+    # 可用性清单必须与该档实际供应的模型一致：配上该档无权的模型会得到
+    # 503 model_not_found 的持续 down，而成因是配置错而非上游故障
+    # （见 docs/probe-contract.md §4）。
+    availability_models:
+      - gpt-6.1-sol
+      - gpt-6-astra
   - id: tier2
     name: 2 档
     sk: ${CCP_SK_TIER2}
     cron: "0 */4 * * *" # 每 4 小时 1 次，每天 6 次
     # 2 档不提供 gpt-6-astra，换成 gpt-5.6-sol。
     models:
+      - claude-opus-5-5
+      - claude-sonnet-5-5
+      - gpt-6.1-sol
+      - gpt-5.6-sol
+    availability_models:
       - claude-opus-5-5
       - claude-sonnet-5-5
       - gpt-6.1-sol
@@ -76,6 +87,39 @@ tiers:
     models:
       - gpt-5.6-sol
       - gpt-6.1-sol
+    availability_models:
+      - gpt-5.6-sol
+      - gpt-6.1-sol
+
+# 可用性检测：自己直连 target_url 发最小请求，回答"此刻通不通"。
+#
+# 与上面的质量检测（cctest + schedule）完全独立。不复用 tiers[].cron 的理由：
+# 那是"多久查一次掺假"（小时/天级，每次烧 cctest credit），这是"多久问一次
+# 通不通"（分钟级，免费）。共用一个节奏，要么可用性迟钝到没有意义，要么质量
+# 检测把 credit 烧穿。
+availability:
+  enabled: true
+
+  # 兜底节奏，各档可用 availability_cron 覆盖。
+  cron: "*/5 * * * *"
+
+  # 单次探针超时。校验会拒绝它大于等于任一档的探测间隔——
+  # 上一轮没回下一轮就该发了，表现是探针堆积而非故障，页面上看不出来。
+  probe_timeout: 30s
+
+  fail_threshold: 2 # 连续失败多少次置为故障。1 会让看板因单次抖动频闪
+  # 连续成功多少次恢复正常。取 2 而非 1 是因为手工探针也计入状态机：
+  # 取 1 的话，排障时手点一次碰巧成功就把真实的 down 洗成绿灯。
+  recover_threshold: 2
+
+  # 明细保留天数，这个是真删（与 public.retention_days 不同，后者只约束
+  # 公开页回溯范围）。分钟级探针按每天约 4000 行增长，不删库会一直长。
+  # 显式写 0 表示不清理。
+  retention_days: 30
+
+  # 并发闸门。独立于 schedule.concurrency：质量是数分钟级长任务，可用性是
+  # 秒级短请求，共用一个闸门会让一轮质量深测把可用性探针全堵住。
+  concurrency: 4
 
 # 对外公开页
 public:
