@@ -39,12 +39,13 @@ export default function AppLayout() {
     return 'overview';
   }, [location.pathname]);
 
-  // 普通用户只有「总览看板」一项。「检测历史」整项不渲染而非置灰：
+  // 普通用户只有「模型质量」一项。「检测历史」整项不渲染而非置灰：
   // 置灰会引出"为什么点不了"的疑问，也给了端点线索。
   const menuItems = useMemo<MenuProps['items']>(() => {
-    // 可用性对两种角色都可见，与总览同级：可用率是对外的信任背书。
+    // 可用性对两种角色都可见，与质量同级：可用率是对外的信任背书。
+    // 两项都点明检测的是哪个维度——并列之后，"总览"不再说明它总览什么。
     const items: MenuProps['items'] = [
-      { key: 'overview', icon: <DashboardOutlined />, label: '总览看板' },
+      { key: 'overview', icon: <DashboardOutlined />, label: '模型质量' },
       { key: 'availability', icon: <HeartOutlined />, label: '可用性' },
     ];
     if (isAdmin) {

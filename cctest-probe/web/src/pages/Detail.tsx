@@ -55,7 +55,7 @@ export default function Detail() {
   return (
     <div className="ccp-page">
       <div className="breadcrumb">
-        <Link to="/">总览看板</Link> › {tier} / {model}
+        <Link to="/">模型质量</Link> › {tier} / {model}
       </div>
 
       <div className="page-head">
