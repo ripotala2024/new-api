@@ -19,6 +19,7 @@ func availBase() *Config {
 			Concurrency: 1,
 		},
 		Availability: AvailabilityConfig{
+			BaseURL:          "https://zyapi.example.com",
 			Enabled:          true,
 			Cron:             "*/5 * * * *",
 			ProbeTimeout:     30 * time.Second,
@@ -26,14 +27,16 @@ func availBase() *Config {
 			RecoverThreshold: &recover,
 			RetentionDays:    &retention,
 			Concurrency:      4,
+			Groups: []Group{
+				{ID: "tier1-g1", Tier: "tier1", Name: "一档分组一", SK: "sk-g1",
+					Models: []string{"gpt-6.1-sol"}},
+				{ID: "tier2-g1", Tier: "tier2", Name: "二档分组一", SK: "sk-g2",
+					Models: []string{"claude-opus-5-5"}},
+			},
 		},
 		Tiers: []Tier{
-			{ID: "tier1", Name: "1 档", SK: "sk-x",
-				Models:             []string{"gpt-6.1-sol"},
-				AvailabilityModels: []string{"gpt-6.1-sol"}},
-			{ID: "tier2", Name: "2 档", SK: "sk-y",
-				Models:             []string{"claude-opus-5-5"},
-				AvailabilityModels: []string{"claude-opus-5-5"}},
+			{ID: "tier1", Name: "1 档", SK: "sk-x", Models: []string{"gpt-6.1-sol"}},
+			{ID: "tier2", Name: "2 档", SK: "sk-y", Models: []string{"claude-opus-5-5"}},
 		},
 		Public: PublicConfig{Enabled: true, RetentionDays: 90},
 	}
@@ -48,12 +51,12 @@ func TestAvailOverride_EmptyModelsIsAccepted(t *testing.T) {
 	// 这是本功能与质量侧最容易被"顺手统一"掉的差异。
 	empty := []string{}
 	out, err := ApplyOverride(availBase(), &Override{
-		Tiers: map[string]TierOverride{
-			"tier1": {AvailabilityModels: &empty},
+		AvailGroups: map[string]GroupOverride{
+			"tier1-g1": {Models: &empty},
 		},
 	})
 	require.NoError(t, err)
-	assert.Empty(t, out.Tiers[0].EffectiveAvailabilityModels())
+	assert.Empty(t, out.Availability.Groups[0].Models)
 	// 质量清单不受影响。
 	assert.Equal(t, []string{"gpt-6.1-sol"}, out.Tiers[0].Models)
 }
@@ -73,46 +76,29 @@ func TestQualityModelsEmptyStillRejected(t *testing.T) {
 func TestAvailOverride_ModelsReplaced(t *testing.T) {
 	models := []string{"gpt-5.6-sol", "claude-sonnet-5-5"}
 	out, err := ApplyOverride(availBase(), &Override{
-		Tiers: map[string]TierOverride{
-			"tier1": {AvailabilityModels: &models},
+		AvailGroups: map[string]GroupOverride{
+			"tier1-g1": {Models: &models},
 		},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, models, out.Tiers[0].EffectiveAvailabilityModels())
+	assert.Equal(t, models, out.Availability.Groups[0].Models)
 }
 
-func TestAvailOverride_RejectsUnresolvableModel(t *testing.T) {
-	// 覆盖后仍要过完整校验：归类不出 provider 的模型名会让探针无法构造请求。
-	bad := []string{"weird-model-xyz"}
+func TestAvailOverride_RejectsUnknownGroup(t *testing.T) {
+	// 孤儿覆盖直接拒绝：yaml 里已删的分组没有 sk，留着它只会在真发起
+	// 探针时才炸，而页面上看着一切正常。
+	//
+	// 替代了旧的「归类不出 provider 的模型被拒」——可用性侧改为三路分流后
+	// 不再要求模型能归类（gemini/qwen/deepseek 等 75 个都归类不出但可探通，
+	// 见 availability-site-contract.md §2.3）。
+	models := []string{"gpt-6.1-sol"}
 	_, err := ApplyOverride(availBase(), &Override{
-		Tiers: map[string]TierOverride{
-			"tier1": {AvailabilityModels: &bad},
+		AvailGroups: map[string]GroupOverride{
+			"tier9-g9": {Models: &models},
 		},
 	})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "tier1")
-}
-
-func TestAvailOverride_CronEmptyFallsBackToGlobal(t *testing.T) {
-	out, err := ApplyOverride(availBase(), &Override{
-		Tiers: map[string]TierOverride{
-			"tier1": {AvailabilityCron: strPtr("  ")},
-		},
-	})
-	require.NoError(t, err)
-	assert.Empty(t, out.Tiers[0].AvailabilityCron)
-	assert.Equal(t, "*/5 * * * *",
-		out.Tiers[0].EffectiveAvailabilityCron(out.Availability.Cron))
-}
-
-func TestAvailOverride_RejectsInvalidTierCron(t *testing.T) {
-	_, err := ApplyOverride(availBase(), &Override{
-		Tiers: map[string]TierOverride{
-			"tier2": {AvailabilityCron: strPtr("not-a-cron")},
-		},
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "tier2")
+	assert.Contains(t, err.Error(), "tier9-g9")
 }
 
 func TestAvailOverride_ScalarFields(t *testing.T) {
@@ -186,22 +172,22 @@ func TestAvailOverride_DoesNotMutateBase(t *testing.T) {
 	models := []string{"gpt-5.6-sol"}
 	_, err := ApplyOverride(base, &Override{
 		AvailCron: strPtr("*/30 * * * *"),
-		Tiers: map[string]TierOverride{
-			"tier1": {AvailabilityModels: &models},
+		AvailGroups: map[string]GroupOverride{
+			"tier1-g1": {Models: &models},
 		},
 	})
 	require.NoError(t, err)
 
 	assert.Equal(t, "*/5 * * * *", base.Availability.Cron, "base 的全局节奏不该被改")
-	assert.Equal(t, []string{"gpt-6.1-sol"}, base.Tiers[0].AvailabilityModels,
-		"base 的档位清单不该被改")
+	assert.Equal(t, []string{"gpt-6.1-sol"}, base.Availability.Groups[0].Models,
+		"base 的分组清单不该被改")
 }
 
 func TestAvailOverride_OrphanTierRejected(t *testing.T) {
-	models := []string{"gpt-6.1-sol"}
+	// 档位覆盖的孤儿检查仍在（质量侧用它）。
 	_, err := ApplyOverride(availBase(), &Override{
 		Tiers: map[string]TierOverride{
-			"nonexistent": {AvailabilityModels: &models},
+			"nonexistent": {Name: strPtr("x")},
 		},
 	})
 	require.Error(t, err)
@@ -217,9 +203,7 @@ func TestAvailOverride_RoundTripsThroughJSON(t *testing.T) {
 		AvailRecoverThreshold: intPtr(2),
 		AvailRetentionDays:    intPtr(0),
 		AvailProbeTimeoutSec:  intPtr(20),
-		Tiers: map[string]TierOverride{
-			"tier1": {AvailabilityCron: strPtr("*/20 * * * *")},
-		},
+		AvailTierCron:         map[string]string{"tier1": "*/20 * * * *"},
 	}
 	payload, err := ov.Encode()
 	require.NoError(t, err)
@@ -233,22 +217,22 @@ func TestAvailOverride_RoundTripsThroughJSON(t *testing.T) {
 	assert.Equal(t, ov.AvailRetentionDays, back.AvailRetentionDays,
 		"0 要能往返，不能被 omitempty 吃掉")
 	assert.Equal(t, ov.AvailProbeTimeoutSec, back.AvailProbeTimeoutSec)
-	assert.Equal(t, ov.Tiers["tier1"].AvailabilityCron, back.Tiers["tier1"].AvailabilityCron)
+	assert.Equal(t, ov.AvailTierCron, back.AvailTierCron)
 }
 
 func TestAvailOverride_EmptyModelsRoundTripsThroughJSON(t *testing.T) {
 	// 空切片与 nil 的区别必须活过 JSON 往返：前者是"清空"，后者是"没覆盖"。
 	// 若 omitempty 把空切片吃掉，清空操作保存后就会悄悄失效。
 	empty := []string{}
-	ov := &Override{Tiers: map[string]TierOverride{
-		"tier1": {AvailabilityModels: &empty},
+	ov := &Override{AvailGroups: map[string]GroupOverride{
+		"tier1-g1": {Models: &empty},
 	}}
 	payload, err := ov.Encode()
 	require.NoError(t, err)
 
 	back, err := ParseOverride(payload)
 	require.NoError(t, err)
-	got := back.Tiers["tier1"].AvailabilityModels
+	got := back.AvailGroups["tier1-g1"].Models
 	require.NotNil(t, got, "指针不该变成 nil")
 	assert.Empty(t, *got)
 }

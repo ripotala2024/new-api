@@ -53,6 +53,7 @@ func TestAvailabilityValidation(t *testing.T) {
 		{
 			name: "enabled 但 cron 不可解析",
 			body: `availability:
+  base_url: https://zyapi.example.com
   enabled: true
   cron: "not-a-cron"
 tiers:
@@ -62,6 +63,7 @@ tiers:
 		{
 			name: "停用时坏 cron 不阻断启动",
 			body: `availability:
+  base_url: https://zyapi.example.com
   enabled: false
   cron: "not-a-cron"
 tiers:
@@ -69,62 +71,82 @@ tiers:
 			wantErrContains: "",
 		},
 		{
-			name: "档位 availability_cron 不可解析",
+			name: "档位 tier_cron 不可解析",
 			body: `availability:
+  base_url: https://zyapi.example.com
   enabled: true
   cron: "*/5 * * * *"
+  tier_cron: {tier2: "bogus"}
+  groups:
+    - {id: tier2-g1, tier: tier2, name: G, sk: sk-g, models: [gpt-6.1-sol]}
 tiers:
-  - {id: tier2, name: "2 档", sk: "sk-x", models: [gpt-6.1-sol], availability_models: [gpt-6.1-sol], availability_cron: "bogus"}`,
+  - {id: tier2, name: "2 档", sk: "sk-x", models: [gpt-6.1-sol]}`,
 			wantErrContains: "tier2",
 		},
 		{
-			name: "档位 availability_cron 为空合法（回落兜底）",
+			name: "档位无 tier_cron 合法（回落兜底）",
 			body: `availability:
+  base_url: https://zyapi.example.com
   enabled: true
   cron: "*/5 * * * *"
+  groups:
+    - {id: tier1-g1, tier: tier1, name: G, sk: sk-g, models: [gpt-6.1-sol]}
 tiers:
-  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol], availability_models: [gpt-6.1-sol]}`,
+  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol]}`,
 			wantErrContains: "",
 		},
 		{
-			name: "availability_models 含无法归类的模型名",
+			name: "分组模型归类不出 provider 也合法（三路分流，见契约 §2.3）",
 			body: `availability:
+  base_url: https://zyapi.example.com
   enabled: true
   cron: "*/5 * * * *"
+  groups:
+    - {id: tier1-g1, tier: tier1, name: G, sk: sk-g, models: [gemini-4-argon, qwen3-max, deepseek-v4-pro]}
 tiers:
-  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol], availability_models: [weird-model-xyz]}`,
-			wantErrContains: "tier1",
+  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol]}`,
+			wantErrContains: "",
 		},
 		{
-			name: "availability_models 含重复模型",
+			name: "分组模型清单含重复模型",
 			body: `availability:
+  base_url: https://zyapi.example.com
   enabled: true
   cron: "*/5 * * * *"
+  groups:
+    - {id: tier1-g1, tier: tier1, name: G, sk: sk-g, models: [gpt-6.1-sol, gpt-6.1-sol]}
 tiers:
-  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol], availability_models: [gpt-6.1-sol, gpt-6.1-sol]}`,
+  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol]}`,
 			wantErrContains: "重复",
 		},
 		{
-			name: "availability_models 含空模型名",
+			name: "分组模型清单含空模型名",
 			body: `availability:
+  base_url: https://zyapi.example.com
   enabled: true
   cron: "*/5 * * * *"
+  groups:
+    - {id: tier1-g1, tier: tier1, name: G, sk: sk-g, models: ["", gpt-6.1-sol]}
 tiers:
-  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol], availability_models: ["", gpt-6.1-sol]}`,
+  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol]}`,
 			wantErrContains: "空模型名",
 		},
 		{
-			name: "availability_models 为空合法（该档不做可用性检测）",
+			name: "分组模型清单为空合法（该分组不做可用性检测）",
 			body: `availability:
+  base_url: https://zyapi.example.com
   enabled: true
   cron: "*/5 * * * *"
+  groups:
+    - {id: tier1-g1, tier: tier1, name: G, sk: sk-g, models: []}
 tiers:
-  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol], availability_models: []}`,
+  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol]}`,
 			wantErrContains: "",
 		},
 		{
 			name: "fail_threshold 为 0 被拒",
 			body: `availability:
+  base_url: https://zyapi.example.com
   enabled: true
   cron: "*/5 * * * *"
   fail_threshold: 0
@@ -135,6 +157,7 @@ tiers:
 		{
 			name: "recover_threshold 为 0 被拒",
 			body: `availability:
+  base_url: https://zyapi.example.com
   enabled: true
   cron: "*/5 * * * *"
   recover_threshold: 0
@@ -145,6 +168,7 @@ tiers:
 		{
 			name: "probe_timeout 为负被拒",
 			body: `availability:
+  base_url: https://zyapi.example.com
   enabled: true
   cron: "*/5 * * * *"
   probe_timeout: -1s
@@ -155,21 +179,27 @@ tiers:
 		{
 			name: "probe_timeout 不小于该档 cron 最小间隔被拒",
 			body: `availability:
+  base_url: https://zyapi.example.com
   enabled: true
   cron: "*/5 * * * *"
   probe_timeout: 10m
+  groups:
+    - {id: tier3-g1, tier: tier3, name: G, sk: sk-g, models: [gpt-6.1-sol]}
 tiers:
-  - {id: tier3, name: "3 档", sk: "sk-x", models: [gpt-6.1-sol], availability_models: [gpt-6.1-sol]}`,
+  - {id: tier3, name: "3 档", sk: "sk-x", models: [gpt-6.1-sol]}`,
 			wantErrContains: "tier3",
 		},
 		{
 			name: "probe_timeout 小于间隔则通过",
 			body: `availability:
+  base_url: https://zyapi.example.com
   enabled: true
   cron: "*/5 * * * *"
   probe_timeout: 30s
+  groups:
+    - {id: tier1-g1, tier: tier1, name: G, sk: sk-g, models: [gpt-6.1-sol]}
 tiers:
-  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol], availability_models: [gpt-6.1-sol]}`,
+  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol]}`,
 			wantErrContains: "",
 		},
 	}
@@ -190,6 +220,7 @@ tiers:
 func TestAvailabilityDefaults(t *testing.T) {
 	// 省略全部可选字段，只给必填的 cron。
 	cfg, err := Load(availYAML(t, `availability:
+  base_url: https://zyapi.example.com
   enabled: true
   cron: "0 */1 * * *"
 tiers:
@@ -207,6 +238,7 @@ func TestAvailabilityRetentionZeroMeansNoCleanup(t *testing.T) {
 	// 0 是「不清理」的明确意图，不该被默认值覆盖掉。
 	// 与 probe_timeout 等字段的默认值语义不同，故单独一条。
 	cfg, err := Load(availYAML(t, `availability:
+  base_url: https://zyapi.example.com
   enabled: true
   cron: "0 */1 * * *"
   retention_days: 0
@@ -214,40 +246,4 @@ tiers:
   - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol]}`))
 	require.NoError(t, err)
 	assert.Equal(t, 0, cfg.Availability.EffectiveRetentionDays())
-}
-
-func TestEffectiveAvailabilityModels_NoFallback(t *testing.T) {
-	// 关键行为：可用性清单为空就是空，**不回落** Models 或 DefaultModels。
-	// 回落意味着管理员清空后探针仍按质量清单跑，而页面显示为空。
-	tier := Tier{
-		ID:                 "tier1",
-		Models:             []string{"claude-opus-5-5"},
-		AvailabilityModels: nil,
-	}
-	assert.Empty(t, tier.EffectiveAvailabilityModels())
-
-	tier.AvailabilityModels = []string{"gpt-6.1-sol"}
-	assert.Equal(t, []string{"gpt-6.1-sol"}, tier.EffectiveAvailabilityModels())
-}
-
-func TestEffectiveAvailabilityCron_FallsBackToGlobal(t *testing.T) {
-	tier := Tier{ID: "tier1"}
-	assert.Equal(t, "*/5 * * * *", tier.EffectiveAvailabilityCron("*/5 * * * *"))
-
-	tier.AvailabilityCron = "*/10 * * * *"
-	assert.Equal(t, "*/10 * * * *", tier.EffectiveAvailabilityCron("*/5 * * * *"))
-
-	// 只有空白的也算空，回落。
-	tier.AvailabilityCron = "   "
-	assert.Equal(t, "*/5 * * * *", tier.EffectiveAvailabilityCron("*/5 * * * *"))
-}
-
-func TestAvailabilityCloneIsolatesModels(t *testing.T) {
-	// clone 必须真拷贝 AvailabilityModels，否则覆盖会写回基线。
-	base := &Config{
-		Tiers: []Tier{{ID: "tier1", AvailabilityModels: []string{"gpt-6.1-sol"}}},
-	}
-	cp := base.clone()
-	cp.Tiers[0].AvailabilityModels[0] = "mutated"
-	assert.Equal(t, "gpt-6.1-sol", base.Tiers[0].AvailabilityModels[0])
 }

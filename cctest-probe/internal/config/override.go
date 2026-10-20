@@ -59,8 +59,30 @@ type Override struct {
 	AvailRetentionDays    *int    `json:"avail_retention_days,omitempty"`
 	AvailProbeTimeoutSec  *int    `json:"avail_probe_timeout_sec,omitempty"`
 
+	// AvailTierCron 按档位覆盖可用性节奏。空串表示回落全局 cron。
+	//
+	// 用普通 map 而非指针 map：缺键即"没覆盖"，空 map 与 nil 在这里等价，
+	// 不存在需要区分的第三态（与 GroupOverride.Models 不同）。
+	AvailTierCron map[string]string `json:"avail_tier_cron,omitempty"`
+
+	// AvailGroups 按分组 id 索引。只能覆盖 yaml 里已存在的分组。
+	AvailGroups map[string]GroupOverride `json:"avail_groups,omitempty"`
+
 	// Tiers 按档位 id 索引。只能覆盖 yaml 里已存在的档位。
 	Tiers map[string]TierOverride `json:"tiers,omitempty"`
+}
+
+// GroupOverride 是单个分组的可覆盖项。
+//
+// **只有 Models 可热改。** id / tier / sk 是结构与凭据，client_profile 是
+// 目标站策略——四者都只能改 probe.yaml：前三者改了要重新装配探针，后者
+// 改错会让整个分组被上游拒掉，而两种错误在页面上都看不出来。
+//
+// Models 用 *[]string 区分"没覆盖"（nil）与"清空"（指向空切片），且
+// **清空是允许的**：可用性清单为空表示该分组不做检测，是合法的明确意图。
+// 这与质量侧 TierOverride.Models 清空被拒绝相反，不要"顺手统一"。
+type GroupOverride struct {
+	Models *[]string `json:"models,omitempty"`
 }
 
 // TierOverride 是单个档位的可覆盖项。
@@ -118,6 +140,9 @@ func ApplyOverride(base *Config, ov *Override) (*Config, error) {
 	if err := applyTierOverrides(out, ov.Tiers); err != nil {
 		return nil, err
 	}
+	if err := applyGroupOverrides(out, ov.AvailGroups); err != nil {
+		return nil, err
+	}
 
 	out.applyDefaults()
 	if err := out.validate(); err != nil {
@@ -166,6 +191,40 @@ func applyAvailabilityOverrides(out *Config, ov *Override) {
 	if ov.AvailProbeTimeoutSec != nil {
 		out.Availability.ProbeTimeout = time.Duration(*ov.AvailProbeTimeoutSec) * time.Second
 	}
+	// 整表替换而非逐键合并：页面提交的是一份完整覆盖意图，缺键即"回落
+	// yaml 初值"。逐键合并会让删掉某档的覆盖无法表达。
+	if ov.AvailTierCron != nil {
+		out.Availability.TierCron = make(map[string]string, len(ov.AvailTierCron))
+		for k, v := range ov.AvailTierCron {
+			out.Availability.TierCron[k] = strings.TrimSpace(v)
+		}
+	}
+}
+
+// applyGroupOverrides 按 id 把分组覆盖写进 out。未知 id 报错。
+//
+// 孤儿覆盖直接拒绝，理由同 applyTierOverrides：yaml 里已删的分组没有 sk，
+// 留着它只会在真发起探针时才炸，而页面上看着一切正常。
+func applyGroupOverrides(out *Config, groups map[string]GroupOverride) error {
+	for id, go_ := range groups {
+		idx := -1
+		for i := range out.Availability.Groups {
+			if out.Availability.Groups[i].ID == id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return fmt.Errorf(
+				"配置覆盖引用了不存在的分组 %q（分组需先在 probe.yaml 中定义，因为 sk 只能来自环境变量）", id)
+		}
+		// 刻意**不**检查长度：清空表示"该分组不做可用性检测"，是合法的
+		// 明确意图。与质量侧 Models 清空被拒的处理相反，见 GroupOverride 注释。
+		if go_.Models != nil {
+			out.Availability.Groups[idx].Models = append([]string(nil), *go_.Models...)
+		}
+	}
+	return nil
 }
 
 // applyTierOverrides 按 id 把档位覆盖写进 out。未知 id 报错。
@@ -203,21 +262,8 @@ func applyTierOverrides(out *Config, tiers map[string]TierOverride) error {
 			}
 			out.Tiers[idx].Models = append([]string(nil), *to.Models...)
 		}
-		if to.AvailabilityCron != nil {
-			expr := strings.TrimSpace(*to.AvailabilityCron)
-			// 空串是合法的"回落到兜底节奏"，不校验。
-			if expr != "" {
-				if _, err := cron.Parse(expr); err != nil {
-					return fmt.Errorf("档位 %q 的 availability_cron 无效: %w", id, err)
-				}
-			}
-			out.Tiers[idx].AvailabilityCron = expr
-		}
-		// 刻意**不**检查长度：清空可用性清单表示"该档不做可用性检测"，
-		// 是合法的明确意图。与上面 Models 的处理相反，见 TierOverride 注释。
-		if to.AvailabilityModels != nil {
-			out.Tiers[idx].AvailabilityModels = append([]string(nil), *to.AvailabilityModels...)
-		}
+		// 可用性的模型清单与节奏不再是档位属性：清单挂在分组上
+		// （见 applyGroupOverrides），节奏挂在 availability.tier_cron 上。
 	}
 	return nil
 }
@@ -229,8 +275,20 @@ func (c *Config) clone() *Config {
 	out.Tiers = make([]Tier, len(c.Tiers))
 	for i, t := range c.Tiers {
 		t.Models = append([]string(nil), c.Tiers[i].Models...)
-		t.AvailabilityModels = append([]string(nil), c.Tiers[i].AvailabilityModels...)
 		out.Tiers[i] = t
+	}
+	// 分组列表与每个分组的模型清单都要真拷贝：运行时覆盖会改 Models，
+	// 共享底层数组就会写回 yaml 基线，让"恢复初值"恢复不出真正的初值。
+	out.Availability.Groups = make([]Group, len(c.Availability.Groups))
+	for i, g := range c.Availability.Groups {
+		g.Models = append([]string(nil), c.Availability.Groups[i].Models...)
+		out.Availability.Groups[i] = g
+	}
+	if c.Availability.TierCron != nil {
+		out.Availability.TierCron = make(map[string]string, len(c.Availability.TierCron))
+		for k, v := range c.Availability.TierCron {
+			out.Availability.TierCron[k] = v
+		}
 	}
 	// 可用性的三个阈值是指针，浅拷贝会让覆盖写回基线。
 	out.Availability.RetentionDays = copyIntPtr(c.Availability.RetentionDays)
