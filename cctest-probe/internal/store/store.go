@@ -125,7 +125,9 @@ func applyMigrations(db *sql.DB) error {
 			return fmt.Errorf("执行迁移: %w", err)
 		}
 	}
-	return nil
+	// 一次性清空必须在建表之后：它要 DROP 并重建 availability_state，
+	// 而那张表的存在性由上面的 DDL 保证。
+	return resetAvailabilityForV2(db)
 }
 
 // CreateRun 插入一条 pending 记录并回填 ID。
