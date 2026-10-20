@@ -7,10 +7,7 @@
 package availability
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -82,7 +79,13 @@ type Prober struct {
 	client    *http.Client
 }
 
-// NewProber 构造探针。client 由调用方提供，便于测试注入与超时控制。
+// NewProber 构造探针。
+//
+// targetURL 必须是 availability.base_url（可用性专用站），**不是**
+// config.TargetURL（质量检测站）。两者是不同的站点，装配时传错会让
+// 可用性看板报告另一个站的状态，而页面上看不出来。
+//
+// client 由调用方提供，便于测试注入与超时控制。
 func NewProber(targetURL string, client *http.Client) *Prober {
 	return &Prober{
 		targetURL: strings.TrimRight(targetURL, "/"),
@@ -94,15 +97,12 @@ func NewProber(targetURL string, client *http.Client) *Prober {
 //
 // timeout 作用于单次请求的完整往返。ctx 取消会让在途请求立即返回，
 // 结果是 transport_error——关停时不该让 Wait() 卡住。
-func (p *Prober) Probe(ctx context.Context, tier config.Tier, model string, timeout time.Duration) (Result, error) {
-	provider, cleanModel, err := config.ResolveProvider(model)
-	if err != nil {
-		// 归类不出 provider 就无法构造请求。这是配置错误而非探针结果，
-		// 不该落库成一次"失败的探针"。
-		return Result{}, fmt.Errorf("无法为模型 %q 定出 provider: %w", model, err)
-	}
+func (p *Prober) Probe(ctx context.Context, g config.Group, model string, timeout time.Duration) (Result, error) {
+	// 协议按模型名前缀定，归类不出的走兼容端点——不返回 error。
+	// 这与质量侧 config.ResolveProvider 的语义相反，理由见 ProtoKind 注释。
+	proto := ResolveProto(model)
 
-	req, err := p.buildRequest(ctx, provider, cleanModel, tier.SK)
+	req, err := BuildProbeRequest(ctx, p.targetURL, g, model)
 	if err != nil {
 		return Result{}, err
 	}
@@ -146,7 +146,7 @@ func (p *Prober) Probe(ctx context.Context, tier config.Tier, model string, time
 		}, nil
 	}
 
-	if msg := validateBody(provider, body); msg != "" {
+	if msg := validateBody(proto, body); msg != "" {
 		return Result{
 			Outcome:      OutcomeBadResponse,
 			HTTPStatus:   resp.StatusCode,
@@ -165,79 +165,6 @@ func (p *Prober) Probe(ctx context.Context, tier config.Tier, model string, time
 // maxResponseBytes 限制读取的响应体大小。只用于判断结构是否符合预期，
 // 不需要完整内容。
 const maxResponseBytes = 64 << 10
-
-// buildRequest 按 provider 构造请求。两套协议的端点、认证头、响应结构
-// 都不同，但请求体的字段名一致（实测 codex 侧 max_tokens 与
-// max_completion_tokens 都被接受，取前者与 claude 同名）。
-func (p *Prober) buildRequest(ctx context.Context, provider, cleanModel, sk string) (*http.Request, error) {
-	payload := map[string]any{
-		"model":      cleanModel,
-		"max_tokens": probeMaxTokens,
-		"messages": []map[string]string{
-			{"role": "user", "content": probePrompt},
-		},
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("构造探针请求体: %w", err)
-	}
-
-	var path string
-	switch provider {
-	case config.ProviderClaude:
-		path = claudePath
-	case config.ProviderCodex:
-		path = codexPath
-	default:
-		// ResolveProvider 只会返回这两种，走到这里说明它变了而这里没跟上。
-		return nil, fmt.Errorf("未知 provider %q，无法选择探针端点", provider)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.targetURL+path, bytes.NewReader(raw))
-	if err != nil {
-		return nil, fmt.Errorf("构造探针请求: %w", err)
-	}
-	req.Header.Set("content-type", "application/json")
-	if provider == config.ProviderClaude {
-		req.Header.Set("x-api-key", sk)
-		req.Header.Set("anthropic-version", anthropicVersion)
-	} else {
-		req.Header.Set("authorization", "Bearer "+sk)
-	}
-	return req, nil
-}
-
-// validateBody 检查 2xx 响应的结构是否符合该 provider 的预期。
-// 返回空串表示通过，否则返回判为 bad_response 的原因。
-//
-// 判据照实测的成功响应形状（docs/probe-contract.md §1）：claude 看
-// content 数组，codex 看 choices 数组。只要求非空，不校验内容——
-// 内容对不对是质量检测的事。
-func validateBody(provider string, body []byte) string {
-	if provider == config.ProviderClaude {
-		var parsed struct {
-			Content []json.RawMessage `json:"content"`
-		}
-		if err := json.Unmarshal(body, &parsed); err != nil {
-			return "响应体不是合法 JSON: " + err.Error()
-		}
-		if len(parsed.Content) == 0 {
-			return "响应 content 为空"
-		}
-		return ""
-	}
-
-	var parsed struct {
-		Choices []json.RawMessage `json:"choices"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return "响应体不是合法 JSON: " + err.Error()
-	}
-	if len(parsed.Choices) == 0 {
-		return "响应 choices 为空"
-	}
-	return ""
-}
 
 // sanitize 把文本整理成可入库的错因：抹凭据，压空白，截断。
 //

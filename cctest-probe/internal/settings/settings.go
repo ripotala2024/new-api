@@ -257,7 +257,7 @@ func (s *Snapshot) parseAvailSchedules(cfg *config.Config) {
 	}
 	s.availByTier = make(map[string]*cron.Schedule, len(cfg.Tiers))
 	for _, tier := range cfg.Tiers {
-		expr := tier.EffectiveAvailabilityCron(cfg.Availability.Cron)
+		expr := cfg.EffectiveAvailabilityCron(tier.ID)
 		sched, err := cron.Parse(expr)
 		if err != nil {
 			continue

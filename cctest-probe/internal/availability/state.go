@@ -47,18 +47,37 @@ func IsTargetFailure(o Outcome) bool {
 	return o == OutcomeHTTPError || o == OutcomeBadResponse || o == OutcomeTransportError
 }
 
-// IsProbeSideRound 判断一轮探针是否整体判为探针侧异常。
+// ProbeSideGroups 判断一轮里哪些**分组**整体判为探针侧异常。
 //
-// 判据：组合数 >= 2 且全部为 transport_error。
+// 入参按分组分片，返回 map[分组 id]是否豁免。
 //
-// 为什么要 >= 2：只配了一个组合时，无法区分"我们的网络挂了"与"这一个
-// 模型连不上"。此时按目标站失败处理——宁可误报一次，也不要让单组合配置
-// 永远不标红。
+// # 为什么粒度是分组而不是整轮
+//
+// 一轮现在是 349 个组合跨 23 个分组。当前成功率 63.9%（契约 §6），
+// "整轮全是 transport_error" 几乎永不触发，那条豁免在实践中等于失效。
+// 而故障的实际边界就是分组：渠道按分组配置，一个分组的上游挂了只影响
+// 它自己。
+//
+// 全部分组都被判为探针侧时，效果与原来的整轮判定一致（我们自己断网），
+// 不需要额外的全局分支。
+//
+// # 判据：该分组组合数 >= 2 且全部为 transport_error
+//
+// 为什么要 >= 2：分组内只有一个组合时，无法区分"我们连不上"与"这一个
+// 模型连不上"。此时按目标站失败处理——宁可误报一次，也不要让单组合
+// 分组永远不标红（那正是上期 C1 那类永久漏报）。
 //
 // 为什么混入任何其他结果就不算：哪怕只有一个 http_error，也证明网络是
-// 通的、我们能到达目标站，那些 transport_error 就是真的在连不上
-// 某些上游。
-func IsProbeSideRound(outcomes []Outcome) bool {
+// 通的、我们能到达目标站，那些 transport_error 就是真的在连不上某些上游。
+func ProbeSideGroups(byGroup map[string][]Outcome) map[string]bool {
+	out := make(map[string]bool, len(byGroup))
+	for gid, outcomes := range byGroup {
+		out[gid] = isProbeSideGroup(outcomes)
+	}
+	return out
+}
+
+func isProbeSideGroup(outcomes []Outcome) bool {
 	if len(outcomes) < 2 {
 		return false
 	}
@@ -74,14 +93,15 @@ func IsProbeSideRound(outcomes []Outcome) bool {
 //
 // prev 为 nil 表示这个组合还没有状态（新加的模型）。
 //
-// probeSide 由调用方按**整轮**结果给出（见 IsProbeSideRound）：为 true
+// probeSide 由调用方按**该分组本轮**的结果给出（见 ProbeSideGroups）：为 true
 // 时这次探针既不计入连败，也不打断连胜，只更新 UpdatedAt。含义是"本轮
 // 没有带来关于目标站的任何信息"——当它不存在，而不是当它成功（后者会
 // 把真实的 down 洗成绿灯）。
 //
 // 关键是这个豁免**必须由轮判定驱动**，不能按 outcome 写死：单个组合
-// 连不上而同轮其他组合正常，说明网络通着、那个模型是真问题，要如实报
-// 故障（spec §3.2.1）。
+// 连不上而同分组其他组合正常，说明网络通着、那个模型是真问题，要如实报
+// 故障。按 outcome 写死正是上期 C1 的根因——那让目标站整站连不上这一类
+// 故障永久显示「从未探测」。
 //
 // 纯函数：不碰库、不看时钟，时刻由调用方传入。这让全部状态迁移都能用
 // 表驱动测试穷举，而状态机正是这个功能最该被穷举的部分。
@@ -133,9 +153,10 @@ func FromStore(st *store.ProbeState) *ProbeState {
 }
 
 // ToStore 把领域状态转成持久化状态。组合键由调用方补。
-func (s ProbeState) ToStore(tierID, model string) *store.ProbeState {
+func (s ProbeState) ToStore(tierID, groupID, model string) *store.ProbeState {
 	return &store.ProbeState{
 		TierID:           tierID,
+		GroupID:          groupID,
 		Model:            model,
 		Status:           s.Status,
 		ConsecutiveFails: s.ConsecutiveFails,

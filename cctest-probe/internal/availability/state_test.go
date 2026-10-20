@@ -190,16 +190,18 @@ func TestRoundVerdict(t *testing.T) {
 		want     bool
 	}{
 		{"全部 transport_error（多组合）", []Outcome{OutcomeTransportError, OutcomeTransportError, OutcomeTransportError}, true},
-		{"单组合 transport_error 不判探针侧", []Outcome{OutcomeTransportError}, false},
+		{"分组内单组合 transport_error 不判探针侧", []Outcome{OutcomeTransportError}, false},
 		{"混有成功", []Outcome{OutcomeTransportError, OutcomeOK}, false},
 		{"混有目标站失败说明网络是通的", []Outcome{OutcomeTransportError, OutcomeHTTPError}, false},
 		{"混有 bad_response 说明网络是通的", []Outcome{OutcomeTransportError, OutcomeBadResponse}, false},
-		{"空轮", nil, false},
-		{"两组合全 transport_error", []Outcome{OutcomeTransportError, OutcomeTransportError}, true},
+		{"空分组", nil, false},
+		{"分组内两组合全 transport_error", []Outcome{OutcomeTransportError, OutcomeTransportError}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, IsProbeSideRound(tc.outcomes))
+			// 单分组视角：把该分组的结果喂进去，取它的判定。
+			got := ProbeSideGroups(map[string][]Outcome{"g1": tc.outcomes})
+			assert.Equal(t, tc.want, got["g1"])
 		})
 	}
 }

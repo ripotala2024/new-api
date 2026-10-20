@@ -1,0 +1,172 @@
+package availability
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
+)
+
+func TestResolveProto_NeverErrorsOnUnclassifiableModels(t *testing.T) {
+	// Review Focus 3：这些模型用质量侧的 config.ResolveProvider 会返 error，
+	// 而实测它们全部可探通（契约 §2.3：116 个模型里 75 个归类不出）。
+	// 可用性探针必须有自己的分流，否则这 75 个模型一个都探不出去。
+	for _, m := range []string{
+		"gemini-4-argon", "gemini-2.5-pro", "qwen3-max", "qwen-plus",
+		"deepseek-v4-pro", "deepseek-flash", "glm-5.3", "kimi-k2.5",
+		"grok-4.7", "minimax-m3", "doubao-seed-2.0-pro",
+		"mco-4", "mcs-1", "mch-1", "mgg-1", "mog-3",
+		"text-embedding-3-small",
+	} {
+		assert.Equal(t, ProtoChatCompletions, ResolveProto(m), "model=%s", m)
+	}
+}
+
+func TestResolveProto_ClaudeAndGptGetNativeProtocols(t *testing.T) {
+	assert.Equal(t, ProtoAnthropic, ResolveProto("claude-opus-5-5"))
+	assert.Equal(t, ProtoAnthropic, ResolveProto("claude-haiku-4-5-20251001"))
+	assert.Equal(t, ProtoResponses, ResolveProto("gpt-6.1-sol"))
+	assert.Equal(t, ProtoResponses, ResolveProto("codex-auto-review"))
+
+	// gemini 走兼容端点而非原生：原生 generateContent 在该网关返
+	// 500 not implemented，四种写法（v1beta/v1 × Bearer/x-goog-api-key）
+	// 全部验证过（契约 §2.1）。这不是疏漏。
+	assert.Equal(t, ProtoChatCompletions, ResolveProto("gemini-3.5-flash"))
+}
+
+// bodyOf 取出请求体的 JSON。
+func bodyOf(t *testing.T, g config.Group, model string) (string, map[string]any) {
+	t.Helper()
+	req, err := BuildProbeRequest(context.Background(), "https://zy.example.com", g, model)
+	require.NoError(t, err)
+	raw, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal(raw, &m))
+	return req.URL.Path, m
+}
+
+func TestBuildProbeRequest_PerProtocolShape(t *testing.T) {
+	g := config.Group{ID: "g1", SK: "sk-test"}
+
+	tests := []struct {
+		model         string
+		wantPath      string
+		wantTokensKey string
+		wantTokens    float64
+	}{
+		{"claude-opus-5-5", "/v1/messages", "max_tokens", 1},
+		{"gpt-6.1-sol", "/v1/responses", "max_output_tokens", 16},
+		{"gemini-4-argon", "/v1/chat/completions", "max_tokens", 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.model, func(t *testing.T) {
+			path, body := bodyOf(t, g, tc.model)
+			assert.Equal(t, tc.wantPath, path)
+			assert.Equal(t, tc.model, body["model"])
+			assert.EqualValues(t, tc.wantTokens, body[tc.wantTokensKey])
+		})
+	}
+}
+
+func TestBuildProbeRequest_AuthHeaderPerProtocol(t *testing.T) {
+	g := config.Group{ID: "g1", SK: "sk-secret"}
+
+	anth, err := BuildProbeRequest(context.Background(), "https://x", g, "claude-opus-5-5")
+	require.NoError(t, err)
+	assert.Equal(t, "sk-secret", anth.Header.Get("x-api-key"))
+	assert.Equal(t, anthropicVersion, anth.Header.Get("anthropic-version"))
+	assert.Empty(t, anth.Header.Get("authorization"), "anthropic 协议不用 Bearer")
+
+	oai, err := BuildProbeRequest(context.Background(), "https://x", g, "gpt-6.1-sol")
+	require.NoError(t, err)
+	assert.Equal(t, "Bearer sk-secret", oai.Header.Get("authorization"))
+	assert.Empty(t, oai.Header.Get("x-api-key"))
+}
+
+func TestBuildProbeRequest_ResponsesMinimumIs16(t *testing.T) {
+	// 实测：传 1 返 400 integer_below_min_value，下限是 16（契约 §2.2）。
+	// 这是三路请求体无法统一成最省形态的唯一原因。
+	_, body := bodyOf(t, config.Group{SK: "sk-x"}, "gpt-6.1-sol")
+	assert.EqualValues(t, 16, body["max_output_tokens"])
+	assert.NotContains(t, body, "max_tokens", "responses 协议没有 max_tokens 字段")
+}
+
+func TestBuildProbeRequest_ResponsesUsesInputNotMessages(t *testing.T) {
+	_, body := bodyOf(t, config.Group{SK: "sk-x"}, "gpt-6.1-sol")
+	assert.Equal(t, probePrompt, body["input"])
+	assert.NotContains(t, body, "messages")
+}
+
+func TestBuildProbeRequest_TrailingSlashInBaseURL(t *testing.T) {
+	// probe.yaml 里的 base_url 可能带尾斜杠，拼出 //v1/messages 会 404。
+	req, err := BuildProbeRequest(context.Background(), "https://zy.example.com/",
+		config.Group{SK: "sk-x"}, "claude-opus-5-5")
+	require.NoError(t, err)
+	assert.Equal(t, "/v1/messages", req.URL.Path)
+}
+
+func TestValidateBody_EmptyContentIsSuccess(t *testing.T) {
+	// Review Focus 4：max_tokens:1 会让成功响应的内容体为空——
+	// anthropic 回 content:[]、兼容端点回 content:""（都因截断）。
+	// 以"有内容"为判据会把**全部**成功探针判成 bad_response。
+	//
+	// 实测形状见契约 §3。
+	tests := []struct {
+		name  string
+		proto ProtoKind
+		body  string
+	}{
+		{"anthropic 空 content 数组 + stop_reason=max_tokens", ProtoAnthropic,
+			`{"type":"message","role":"assistant","content":[],"stop_reason":"max_tokens"}`},
+		{"anthropic 有内容", ProtoAnthropic,
+			`{"type":"message","content":[{"type":"text","text":"Hi"}]}`},
+		{"兼容端点空 content 串 + finish_reason=length", ProtoChatCompletions,
+			`{"choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","content":""}}]}`},
+		{"兼容端点有内容", ProtoChatCompletions,
+			`{"choices":[{"message":{"content":"Hi"}}]}`},
+		{"responses 完成态", ProtoResponses,
+			`{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Hi"}]}]}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Empty(t, validateBody(tc.proto, []byte(tc.body)),
+				"2xx + 结构符合即成功，不得要求内容非空")
+		})
+	}
+}
+
+func TestValidateBody_StructurallyWrongIsBadResponse(t *testing.T) {
+	// 「通了但没给出可用的回答」仍要判失败——否则目标站回个空壳 JSON
+	// 也会被当成可用。
+	tests := []struct {
+		name  string
+		proto ProtoKind
+		body  string
+	}{
+		{"anthropic 缺 content 键", ProtoAnthropic, `{"type":"message"}`},
+		{"anthropic 非 JSON", ProtoAnthropic, `<html>502 Bad Gateway</html>`},
+		{"兼容端点 choices 为空数组", ProtoChatCompletions, `{"choices":[]}`},
+		{"兼容端点缺 choices", ProtoChatCompletions, `{"id":"x"}`},
+		{"responses 非完成态", ProtoResponses, `{"status":"failed"}`},
+		{"responses 缺 output 且非 completed", ProtoResponses, `{"id":"x"}`},
+		{"responses 非 JSON", ProtoResponses, `oops`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.NotEmpty(t, validateBody(tc.proto, []byte(tc.body)))
+		})
+	}
+}
+
+func TestValidateBody_AnthropicNullContentIsBad(t *testing.T) {
+	// content:null 与 content:[] 不同：前者是结构不对（键在但不是数组），
+	// 后者是被 max_tokens 截断的正常成功。
+	assert.NotEmpty(t, validateBody(ProtoAnthropic, []byte(`{"type":"message","content":null}`)))
+	assert.Empty(t, validateBody(ProtoAnthropic, []byte(`{"type":"message","content":[]}`)))
+}

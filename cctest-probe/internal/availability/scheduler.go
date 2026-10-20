@@ -39,7 +39,7 @@ var ErrAvailabilityDisabled = errors.New("可用性检测已停用")
 //
 // 签名与 (*Prober).Probe 逐字相同，*Prober 隐式满足它。
 type ProbeExecutor interface {
-	Probe(ctx context.Context, tier config.Tier, model string, timeout time.Duration) (Result, error)
+	Probe(ctx context.Context, g config.Group, model string, timeout time.Duration) (Result, error)
 }
 
 // SnapshotSource 提供当前生效配置。
@@ -138,10 +138,10 @@ func (s *Scheduler) Wait() { s.wg.Wait() }
 
 // comboResult 是一个组合在本轮的探针结果。
 type comboResult struct {
-	tier   config.Tier
+	group  config.Group
 	model  string
 	result Result
-	// skipped 表示前置错误（provider 归类失败），此时 result 无意义。
+	// skipped 表示前置错误（请求构造失败），此时 result 无意义。
 	// 这类组合不落库、不建状态、也不参与同轮判定——它根本没探成。
 	skipped bool
 }
@@ -161,16 +161,17 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 	for _, id := range dueTierIDs(snap, now) {
 		due[id] = true
 	}
-	var tiers []config.Tier
-	for _, t := range snap.Cfg.Tiers {
-		if due[t.ID] {
-			tiers = append(tiers, t)
+	// 到点判定按档位，但派发单位是分组——分组归属档位，节奏跟档位走。
+	var groups []config.Group
+	for _, g := range snap.Cfg.Availability.Groups {
+		if due[g.Tier] {
+			groups = append(groups, g)
 		}
 	}
-	if len(tiers) == 0 {
+	if len(groups) == 0 {
 		return nil
 	}
-	return s.RunRound(ctx, tiers, now.Unix(), store.ProbeSourceScheduled)
+	return s.RunRound(ctx, groups, now.Unix(), store.ProbeSourceScheduled)
 }
 
 // RunRound 对给定档位跑一轮：并发探测其全部可用性组合，攒齐结果后统一落库。
@@ -178,26 +179,26 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 // at 是本轮的逻辑时刻（Unix 秒），全部记录共用它，便于按轮聚合查询。
 // source 区分定时与手工，两者都计入状态机（spec §7.1.1）。
 //
-// 攒齐再落库是硬要求：同轮判定（IsProbeSideRound）要全部结果才能定。
-func (s *Scheduler) RunRound(ctx context.Context, tiers []config.Tier, at int64, source string) error {
+// 攒齐再落库是硬要求：分组级判定（ProbeSideGroups）要全部结果才能定。
+func (s *Scheduler) RunRound(ctx context.Context, groups []config.Group, at int64, source string) error {
 	snap := s.live.Current()
 	if !snap.Cfg.Availability.Enabled {
 		return nil
 	}
 
-	results := s.probeAll(ctx, snap.Cfg, tiers)
+	results := s.probeAll(ctx, snap.Cfg, groups)
 	if len(results) == 0 {
 		return nil
 	}
 	return s.persistRound(ctx, snap.Cfg, results, at, source)
 }
 
-// ProbeCombo 手工探一个组合。
+// ProbeCombo 手工探一个 (档位, 分组, 模型) 组合。
 //
-// 单组合不适用同轮判定（组合数为 1，见 IsProbeSideRound 的边界说明）。
+// 单组合不适用分组级判定（见 ProbeSideGroups 的单组合边界）。
 // 只允许配置里声明过的组合——不校验就等于把我们的 sk 变成一个任人调用的
 // 探测服务。
-func (s *Scheduler) ProbeCombo(ctx context.Context, tierID, model string, at int64) error {
+func (s *Scheduler) ProbeCombo(ctx context.Context, tierID, groupID, model string, at int64) error {
 	snap := s.live.Current()
 	// 总开关关掉后手工触发也不该发请求，且要明确报错而非静默成功——
 	// 管理员点了按钮就该得到一个答案。三个入口语义必须一致。
@@ -205,22 +206,26 @@ func (s *Scheduler) ProbeCombo(ctx context.Context, tierID, model string, at int
 		return ErrAvailabilityDisabled
 	}
 
-	tier, ok := findTier(snap.Cfg.Tiers, tierID)
+	g, ok := findGroup(snap.Cfg.Availability.Groups, groupID)
 	if !ok {
-		return fmt.Errorf("档位 %q 不存在", tierID)
+		return fmt.Errorf("分组 %q 不存在", groupID)
 	}
-	// 按可用性清单校验而非质量清单：否则"该档不做可用性检测"这个配置意图
-	// 能被手工触发绕过。
-	if !containsModel(tier.EffectiveAvailabilityModels(), model) {
-		return fmt.Errorf("档位 %q 的可用性清单中没有模型 %q", tierID, model)
+	if g.Tier != tierID {
+		return fmt.Errorf("分组 %q 不属于档位 %q", groupID, tierID)
 	}
+	if !containsModel(g.Models, model) {
+		return fmt.Errorf("分组 %q 的模型清单中没有 %q", groupID, model)
+	}
+	// 去重键必须含 group：否则探了 g1 的 m 会挡住 g2 的 m，而那是两条
+	// 不同线路上的两个独立组合。
+	//
 	// 去重在校验之后：无效请求不该占用窗口，否则打错一次组合名会把
 	// 正确的那次也挡住。
-	if err := s.claimTrigger(tierID + "|" + model); err != nil {
+	if err := s.claimTrigger(store.ComboKey(tierID, groupID, model)); err != nil {
 		return err
 	}
 
-	res, err := s.probeOne(ctx, snap.Cfg, tier, model)
+	res, err := s.probeOne(ctx, snap.Cfg, g, model)
 	if err != nil {
 		return err
 	}
@@ -236,20 +241,20 @@ func (s *Scheduler) ProbeAll(ctx context.Context, at int64) error {
 	if err := s.claimTrigger(allTriggerKey); err != nil {
 		return err
 	}
-	return s.RunRound(ctx, snap.Cfg.Tiers, at, store.ProbeSourceManual)
+	return s.RunRound(ctx, snap.Cfg.Availability.Groups, at, store.ProbeSourceManual)
 }
 
-// probeAll 并发探测给定档位的全部可用性组合，受并发闸门约束。
-func (s *Scheduler) probeAll(ctx context.Context, cfg *config.Config, tiers []config.Tier) []comboResult {
+// probeAll 并发探测给定分组的全部组合，受并发闸门约束。
+func (s *Scheduler) probeAll(ctx context.Context, cfg *config.Config, groups []config.Group) []comboResult {
 	type job struct {
-		tier  config.Tier
+		group config.Group
 		model string
 	}
 	var jobs []job
-	for _, t := range tiers {
-		// 清单为空 = 该档不做可用性检测。
-		for _, m := range t.EffectiveAvailabilityModels() {
-			jobs = append(jobs, job{tier: t, model: m})
+	for _, g := range groups {
+		// 清单为空 = 该分组不做可用性检测。
+		for _, m := range g.Models {
+			jobs = append(jobs, job{group: g, model: m})
 		}
 	}
 	if len(jobs) == 0 {
@@ -260,16 +265,16 @@ func (s *Scheduler) probeAll(ctx context.Context, cfg *config.Config, tiers []co
 	var wg sync.WaitGroup
 	for i, j := range jobs {
 		wg.Add(1)
-		go func(idx int, tier config.Tier, model string) {
+		go func(idx int, g config.Group, model string) {
 			defer wg.Done()
-			res, err := s.probeOne(ctx, cfg, tier, model)
+			res, err := s.probeOne(ctx, cfg, g, model)
 			if err != nil {
-				s.logger.Warn("跳过探针", "tier", tier.ID, "model", model, "err", err)
-				results[idx] = comboResult{tier: tier, model: model, skipped: true}
+				s.logger.Warn("跳过探针", "group", g.ID, "model", model, "err", err)
+				results[idx] = comboResult{group: g, model: model, skipped: true}
 				return
 			}
 			results[idx] = res
-		}(i, j.tier, j.model)
+		}(i, j.group, j.model)
 	}
 	wg.Wait()
 	return results
@@ -277,21 +282,21 @@ func (s *Scheduler) probeAll(ctx context.Context, cfg *config.Config, tiers []co
 
 // probeOne 取并发令牌后探一次。
 //
-// 返回 error 仅表示前置错误（provider 归类失败）——那是配置问题，调用方
+// 返回 error 仅表示前置错误（请求构造失败）——那是配置问题，调用方
 // 不该把它当成一次失败的探针落库。探针本身的失败在 Result.Outcome 里。
-func (s *Scheduler) probeOne(ctx context.Context, cfg *config.Config, tier config.Tier, model string) (comboResult, error) {
+func (s *Scheduler) probeOne(ctx context.Context, cfg *config.Config, g config.Group, model string) (comboResult, error) {
 	select {
 	case s.sem <- struct{}{}:
 	case <-ctx.Done():
-		return comboResult{tier: tier, model: model, skipped: true}, nil
+		return comboResult{group: g, model: model, skipped: true}, nil
 	}
 	defer func() { <-s.sem }()
 
-	res, err := s.exec.Probe(ctx, tier, model, cfg.Availability.ProbeTimeout)
+	res, err := s.exec.Probe(ctx, g, model, cfg.Availability.ProbeTimeout)
 	if err != nil {
-		return comboResult{}, fmt.Errorf("探测 %s/%s: %w", tier.ID, model, err)
+		return comboResult{}, fmt.Errorf("探测 %s/%s: %w", g.ID, model, err)
 	}
-	return comboResult{tier: tier, model: model, result: res}, nil
+	return comboResult{group: g, model: model, result: res}, nil
 }
 
 // persistRound 落库一轮结果：先判同轮判定，再逐条写记录与状态。
@@ -300,17 +305,22 @@ func (s *Scheduler) probeOne(ctx context.Context, cfg *config.Config, tier confi
 // 不是成功也不是传输失败，是根本没探，把它算进"全部 transport_error"
 // 会让一个配错的模型名把整轮染成探针侧异常。
 func (s *Scheduler) persistRound(ctx context.Context, cfg *config.Config, results []comboResult, at int64, source string) error {
-	var outcomes []Outcome
+	// 按分组分片：豁免的粒度是分组而非整轮。一轮 349 个组合跨 23 个分组，
+	// 而故障的实际边界是分组——渠道按分组配置，一个分组的上游挂了只影响
+	// 它自己。整轮判定在 63.9% 的成功率下几乎永不触发，等于失效。
+	byGroup := map[string][]Outcome{}
+	any := false
 	for _, r := range results {
 		if r.skipped {
 			continue
 		}
-		outcomes = append(outcomes, r.result.Outcome)
+		byGroup[r.group.ID] = append(byGroup[r.group.ID], r.result.Outcome)
+		any = true
 	}
-	if len(outcomes) == 0 {
+	if !any {
 		return nil
 	}
-	probeSide := IsProbeSideRound(outcomes)
+	probeSideGroups := ProbeSideGroups(byGroup)
 
 	failT := cfg.Availability.EffectiveFailThreshold()
 	recoverT := cfg.Availability.EffectiveRecoverThreshold()
@@ -319,10 +329,11 @@ func (s *Scheduler) persistRound(ctx context.Context, cfg *config.Config, result
 		if r.skipped {
 			continue
 		}
-		if err := s.persistOne(ctx, r, at, source, probeSide, failT, recoverT); err != nil {
+		if err := s.persistOne(ctx, r, at, source,
+			probeSideGroups[r.group.ID], failT, recoverT); err != nil {
 			// 单条失败不该让整轮丢掉，其余组合的结果仍然有效。
 			s.logger.Error("落库探针结果失败",
-				"tier", r.tier.ID, "model", r.model, "err", err)
+				"group", r.group.ID, "model", r.model, "err", err)
 		}
 	}
 	return nil
@@ -337,21 +348,18 @@ func (s *Scheduler) persistRound(ctx context.Context, cfg *config.Config, result
 // outcome 一律按实际结果落库，不因 probeSide 改写——留痕要如实。
 func (s *Scheduler) persistOne(ctx context.Context, r comboResult, at int64,
 	source string, probeSide bool, failT, recoverT int) error {
-	provider, _, err := config.ResolveProvider(r.model)
-	if err != nil {
-		// probeOne 已经校验过，走到这里说明配置在两次调用之间被改了。
-		return fmt.Errorf("定出 provider: %w", err)
-	}
-
 	verdict := ""
 	if probeSide {
 		verdict = store.RoundProbeSide
 	}
 
 	if _, err := s.store.InsertProbe(ctx, &store.Probe{
-		TierID:       r.tier.ID,
-		Model:        r.model,
-		Provider:     provider,
+		TierID:  r.group.Tier,
+		GroupID: r.group.ID,
+		Model:   r.model,
+		// provider 记的是探针用的协议，不再是 cctest 的 provider 分类——
+		// 后者对这个站上 75 个模型都归类不出（契约 §2.3）。
+		Provider:     ResolveProto(r.model).String(),
 		Outcome:      string(r.result.Outcome),
 		HTTPStatus:   r.result.HTTPStatus,
 		LatencyMs:    r.result.LatencyMs,
@@ -363,13 +371,13 @@ func (s *Scheduler) persistOne(ctx context.Context, r comboResult, at int64,
 		return err
 	}
 
-	prevStored, err := s.store.ProbeState(ctx, r.tier.ID, r.model)
+	prevStored, err := s.store.ProbeState(ctx, r.group.Tier, r.group.ID, r.model)
 	if err != nil {
 		return err
 	}
 
 	next := ApplyProbe(FromStore(prevStored), r.result.Outcome, at, probeSide, failT, recoverT)
-	return s.store.UpsertProbeState(ctx, next.ToStore(r.tier.ID, r.model))
+	return s.store.UpsertProbeState(ctx, next.ToStore(r.group.Tier, r.group.ID, r.model))
 }
 
 // dueTierIDs 返回在 now 这一刻到点的档位 id。
@@ -384,13 +392,13 @@ func dueTierIDs(snap *settings.Snapshot, now time.Time) []string {
 	return out
 }
 
-func findTier(tiers []config.Tier, id string) (config.Tier, bool) {
-	for _, t := range tiers {
-		if t.ID == id {
-			return t, true
+func findGroup(groups []config.Group, id string) (config.Group, bool) {
+	for _, g := range groups {
+		if g.ID == id {
+			return g, true
 		}
 	}
-	return config.Tier{}, false
+	return config.Group{}, false
 }
 
 func containsModel(models []string, model string) bool {
