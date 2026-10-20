@@ -318,3 +318,34 @@ func TestGroups_CloneIsolatesGroupSlice(t *testing.T) {
 	assert.Equal(t, []string{"claude-opus-4-6", "gpt-6.1-sol"},
 		cfg.Availability.Groups[0].Models)
 }
+
+func TestOverride_LegacyTierAvailabilityKeysAreRejected(t *testing.T) {
+	// 回归（final review Finding 5）：库里可能存着改造前的 revision，
+	// 带 availability_models / availability_cron 两个档位级键。
+	//
+	// 那两个字段已从 Config 移除，若 Override 上还留着 JSON 标签，旧
+	// revision 会**解析成功并被静默丢弃**——运维升级后发现自己配的档位
+	// 节奏没了，而页面上一切正常、日志里一个字都没有。
+	//
+	// 这正是 applyTierOverrides/applyGroupOverrides 对孤儿 id 特意要报错
+	// 的那一类失效（"留着它只会在真发起探针时才炸"）。
+	for _, payload := range []string{
+		`{"tiers":{"tier1":{"availability_models":["gpt-6.1-sol"]}}}`,
+		`{"tiers":{"tier1":{"availability_cron":"*/30 * * * *"}}}`,
+	} {
+		ov, err := ParseOverride(payload)
+		require.NoError(t, err, "解析本身不该失败——未知键是合法 JSON")
+		require.NotNil(t, ov)
+
+		_, err = ApplyOverride(minimalGroupsConfig(t), ov)
+		require.Error(t, err, "payload=%s 必须被拒而非静默丢弃", payload)
+		assert.Contains(t, err.Error(), "avail_",
+			"错误要指出新键名，否则运维不知道该改成什么")
+	}
+}
+
+// minimalGroupsConfig 加载一份带分组的最小配置。
+func minimalGroupsConfig(t *testing.T) *Config {
+	t.Helper()
+	return loadGroups(t)
+}

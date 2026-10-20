@@ -240,3 +240,48 @@ func TestProbe_ClaudeDoesNotFallBack(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, calls)
 }
+
+func TestProbe_ResultCarriesEffectiveProto(t *testing.T) {
+	// 回退后 Result 必须带上**实际用成的**协议。
+	//
+	// 调度器用它填 provider 列，而那一列按 Task 3 的约定记的是探针协议。
+	// 若在落库处用 ResolveProto(model) 重算，回退过的组合会记成
+	// "responses"——一个对该模型明确失败过的协议，而且管理员在气泡里
+	// 看得到。调试"这个 gpt 模型怎么了"的人会被指向错的方向。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == pathResponses {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"code":"convert_request_failed","message":"not implemented"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"length","message":{"content":""}}]}`))
+	}))
+	defer srv.Close()
+
+	p := NewProber(srv.URL, srv.Client())
+	res, err := p.Probe(context.Background(),
+		config.Group{ID: "g1", SK: "sk-x"}, "gpt-6-astra", 5*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, OutcomeOK, res.Outcome)
+	assert.Equal(t, ProtoChatCompletions, res.Proto,
+		"回退成功后 Proto 应是实际用成的 chat_completions，不是失败的 responses")
+}
+
+func TestProbe_ResultProtoWithoutFallback(t *testing.T) {
+	// 没有回退时 Proto 就是首选协议。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"completed","output":[{"type":"message"}]}`))
+	}))
+	defer srv.Close()
+
+	p := NewProber(srv.URL, srv.Client())
+	res, err := p.Probe(context.Background(),
+		config.Group{ID: "g1", SK: "sk-x"}, "gpt-6.1-sol", 5*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, ProtoResponses, res.Proto)
+
+	res2, err := p.Probe(context.Background(),
+		config.Group{ID: "g1", SK: "sk-x"}, "gemini-4-argon", 5*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, ProtoChatCompletions, res2.Proto)
+}

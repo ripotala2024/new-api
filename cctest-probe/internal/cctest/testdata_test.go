@@ -6,7 +6,8 @@ package cctest
 
 // shallowAttrMatchJSON 是浅测归因一致的真实响应。
 // 请求：POST /api/v1/check {url, apiKey, model: gpt-6.1-sol, provider: codex,
-//                           attributionOnly: true}
+//
+//	attributionOnly: true}
 const shallowAttrMatchJSON = `{
   "status": "done",
   "mode": "attribution",

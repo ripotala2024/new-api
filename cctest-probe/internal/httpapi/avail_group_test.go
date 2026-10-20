@@ -22,11 +22,13 @@ type availBody struct {
 		ID     string `json:"id"`
 		Name   string `json:"name"`
 		Groups []struct {
-			GroupID   string `json:"group_id"`
-			GroupName string `json:"group_name"`
-			UpCount   int    `json:"up_count"`
-			DownCount int    `json:"down_count"`
-			Models    []struct {
+			GroupID       string   `json:"group_id"`
+			GroupName     string   `json:"group_name"`
+			UpCount       int      `json:"up_count"`
+			DownCount     int      `json:"down_count"`
+			UnknownCount  int      `json:"unknown_count"`
+			UptimePercent *float64 `json:"uptime_percent"`
+			Models        []struct {
 				Model         string   `json:"model"`
 				Status        string   `json:"status"`
 				UptimePercent *float64 `json:"uptime_percent"`
@@ -225,4 +227,77 @@ func TestAvailProbeTrigger_PassesGroupThrough(t *testing.T) {
 		`{"tier":"tier1","group":"tier1-g1","model":"`+sharedModel+`"}`, true)
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, []string{"tier1|tier1-g1|" + sharedModel}, fx.availTrigger.combos)
+}
+
+func TestAvailability_GroupUptimeNoFloatTruncation(t *testing.T) {
+	// 回归（final review Critical）：分组可用率曾从各模型的**百分比**
+	// 反推 OK 数——float64 除过再乘回来，int() 截断，最坏腰斩一半。
+	//
+	// 这个 fixture 用不可终止小数：3 个模型各 2/3 成功，真实分组可用率
+	// 66.67%。旧实现算成 33.33%（2/3*100=66.666...，×3/100=1.999... → 1）。
+	//
+	// 用 50%/100% 这类"算得准"的 fixture 测不出来——那正是它当初漏过去的
+	// 原因。任何算百分比的聚合都要用不可终止小数做 fixture。
+	fx := newServerFixture(t)
+	now := time.Now().Unix()
+
+	// tier1-g1 有 claude-opus-5-5 与 gpt-6.1-sol 两个模型。
+	// 每个各 3 条样本、2 条成功。
+	for _, m := range []string{sharedModel, "gpt-6.1-sol"} {
+		seedProbe(t, fx.store, "tier1", "tier1-g1", m, store.OutcomeOK, now-900)
+		seedProbe(t, fx.store, "tier1", "tier1-g1", m, store.OutcomeOK, now-600)
+		seedProbe(t, fx.store, "tier1", "tier1-g1", m, store.OutcomeHTTPError, now-300)
+	}
+
+	body := getAvail(t, fx, true)
+	var got *float64
+	var models []float64
+	for _, tr := range body.Tiers {
+		for _, g := range tr.Groups {
+			if g.GroupID != "tier1-g1" {
+				continue
+			}
+			got = g.UptimePercent
+			for _, m := range g.Models {
+				if m.UptimePercent != nil {
+					models = append(models, *m.UptimePercent)
+				}
+			}
+		}
+	}
+	require.NotNil(t, got, "有样本时分组可用率不该为 null")
+	// 4 OK / 6 样本 = 66.67%
+	assert.InDelta(t, 66.67, *got, 0.01,
+		"分组可用率必须按整数样本数合并，不能从百分比反推")
+	// 每个模型自身也是 66.67%——分组值不该比成员值低
+	for _, mv := range models {
+		assert.InDelta(t, 66.67, mv, 0.01)
+		assert.LessOrEqual(t, *got, mv+0.01, "分组值不该低于成员值")
+	}
+}
+
+func TestAvailability_GroupUptimeWeightsBySamples(t *testing.T) {
+	// 分组可用率按样本合并而非对各模型百分比取平均：后者会让探过 1 次
+	// 与探过 100 次的模型等权。
+	//
+	// A: 1 条样本全成功(100%)；B: 3 条样本全失败(0%)
+	// 按样本合并 = 1/4 = 25%；按百分比平均 = 50%。
+	fx := newServerFixture(t)
+	now := time.Now().Unix()
+	seedProbe(t, fx.store, "tier1", "tier1-g1", sharedModel, store.OutcomeOK, now-600)
+	for i := int64(1); i <= 3; i++ {
+		seedProbe(t, fx.store, "tier1", "tier1-g1", "gpt-6.1-sol",
+			store.OutcomeHTTPError, now-100*i)
+	}
+
+	body := getAvail(t, fx, true)
+	for _, tr := range body.Tiers {
+		for _, g := range tr.Groups {
+			if g.GroupID == "tier1-g1" {
+				require.NotNil(t, g.UptimePercent)
+				assert.InDelta(t, 25.0, *g.UptimePercent, 0.01,
+					"按样本加权，不是对百分比取平均（那会得 50%%）")
+			}
+		}
+	}
 }

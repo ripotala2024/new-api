@@ -95,11 +95,16 @@ type TierOverride struct {
 	Cron   *string   `json:"cron,omitempty"`
 	Models *[]string `json:"models,omitempty"`
 
-	// AvailabilityModels 与 Models 同样用 *[]string 区分"没覆盖"与"清空"，
-	// 但**清空是允许的**：可用性清单为空表示"该档不做可用性检测"，是合法
-	// 的明确意图。这与 Models 清空被拒绝相反，不要"顺手统一"。
-	AvailabilityModels *[]string `json:"availability_models,omitempty"`
-	AvailabilityCron   *string   `json:"availability_cron,omitempty"`
+	// 以下两个是**已废弃**的档位级可用性字段，保留仅为了能识别并拒绝
+	// 改造前存下的 revision。
+	//
+	// 可用性清单已改挂分组（AvailGroups），节奏已改挂 AvailTierCron。
+	// 直接删掉这两个字段的话，旧 revision 会因"JSON 忽略未知键"而解析
+	// 成功并被静默丢弃——运维升级后发现配的东西没了，而页面正常、日志
+	// 无声。留着它们并在 applyTierOverrides 里报错，才能给出一句能照着
+	// 改的提示。
+	DeprecatedAvailabilityModels *[]string `json:"availability_models,omitempty"`
+	DeprecatedAvailabilityCron   *string   `json:"availability_cron,omitempty"`
 }
 
 // Encode 把覆盖项序列化成入库用的 JSON。
@@ -262,8 +267,16 @@ func applyTierOverrides(out *Config, tiers map[string]TierOverride) error {
 			}
 			out.Tiers[idx].Models = append([]string(nil), *to.Models...)
 		}
-		// 可用性的模型清单与节奏不再是档位属性：清单挂在分组上
-		// （见 applyGroupOverrides），节奏挂在 availability.tier_cron 上。
+		// 废弃键要报错而非静默忽略：旧 revision 里带着它们，而静默丢弃
+		// 等于让运维的配置凭空消失。错误里点明新键名。
+		if to.DeprecatedAvailabilityModels != nil {
+			return fmt.Errorf(
+				"档位 %q 的覆盖使用了已废弃的 availability_models：可用性清单现在按分组配置，请改用 avail_groups[<分组 id>].models", id)
+		}
+		if to.DeprecatedAvailabilityCron != nil {
+			return fmt.Errorf(
+				"档位 %q 的覆盖使用了已废弃的 availability_cron：请改用 avail_tier_cron[%q]", id, id)
+		}
 	}
 	return nil
 }

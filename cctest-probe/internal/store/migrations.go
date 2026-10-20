@@ -129,6 +129,10 @@ func Migrations() []string {
 		// 看板取"每组合最新一条"、详情页取趋势、可用率统计按组合+时间窗，
 		// 三者都走这个复合索引。三元版本替代旧的二元索引。
 		`CREATE INDEX IF NOT EXISTS idx_probes_combo3 ON availability_probes(tier_id, group_id, model, probed_at DESC)`,
+		// 旧的二元索引要丢掉：所有读路径现在都带 group_id，它一条查询都
+		// 用不上，但每次插入仍要维护。按 349 组合 × 96 轮/天约 33k 行/天算，
+		// 留着它纯粹是写放大加磁盘占用。
+		`DROP INDEX IF EXISTS idx_probes_combo`,
 		// 到期清理按时间全表扫，没索引会随表增长越来越慢。
 		`CREATE INDEX IF NOT EXISTS idx_probes_probed ON availability_probes(probed_at)`,
 

@@ -177,6 +177,13 @@ export default function Availability() {
             <Collapse
               // 23 个分组、349 张卡片一屏铺不开，默认折叠。
               // 展开态记进 URL，便于把某条线路的视图发给别人。
+              //
+              // 每个档位一个 Collapse，但共用同一份 activeKey。这依赖
+              // rc-collapse 的一个前提：onItemClick 基于传入的**受控**
+              // activeKey 增删（Collapse.js:57-70），不按本实例的面板集
+              // 裁剪——所以跨档位的展开态不会互相清除。实测三档位三分组
+              // 可同时展开。若将来该行为变了，表现是展开第二个档位时第一个
+              // 悄悄折叠。
               activeKey={expanded}
               onChange={(keys) => setExpanded(Array.isArray(keys) ? keys : [keys])}
               items={tier.groups.map((g) => ({
