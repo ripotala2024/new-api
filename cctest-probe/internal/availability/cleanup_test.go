@@ -49,7 +49,7 @@ func TestCleanup_DeletesOnlyExpired(t *testing.T) {
 	// 31 天前（过期）与 29 天前（未过期）各一条。
 	for _, d := range []int{31, 29} {
 		_, err := st.InsertProbe(ctx, &store.Probe{
-			TierID: "tier1", Model: "gpt-6.1-sol", Outcome: store.OutcomeOK,
+			TierID: "tier1", GroupID: testGroupID, Model: "gpt-6.1-sol", Outcome: store.OutcomeOK,
 			Source: store.ProbeSourceScheduled, ProbedAt: daysAgo(now, d),
 		})
 		require.NoError(t, err)
@@ -59,7 +59,7 @@ func TestCleanup_DeletesOnlyExpired(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, n)
 
-	left, err := st.ProbesByCombo(ctx, "tier1", "gpt-6.1-sol", 100, 0)
+	left, err := st.ProbesByCombo(ctx, "tier1", testGroupID, "gpt-6.1-sol", 100, 0)
 	require.NoError(t, err)
 	require.Len(t, left, 1)
 	assert.Equal(t, daysAgo(now, 29), left[0].ProbedAt, "留下的是未过期那条")
@@ -83,7 +83,7 @@ func TestCleanup_NeverTouchesProbeRuns(t *testing.T) {
 	require.NoError(t, err)
 	// 一条同样老的探针记录。
 	_, err = st.InsertProbe(ctx, &store.Probe{
-		TierID: "tier1", Model: "gpt-6.1-sol", Outcome: store.OutcomeOK,
+		TierID: "tier1", GroupID: testGroupID, Model: "gpt-6.1-sol", Outcome: store.OutcomeOK,
 		Source: store.ProbeSourceScheduled, ProbedAt: daysAgo(now, 365),
 	})
 	require.NoError(t, err)
@@ -105,7 +105,7 @@ func TestCleanup_ZeroRetentionDeletesNothing(t *testing.T) {
 	now := time.Now()
 
 	_, err := st.InsertProbe(ctx, &store.Probe{
-		TierID: "tier1", Model: "gpt-6.1-sol", Outcome: store.OutcomeOK,
+		TierID: "tier1", GroupID: testGroupID, Model: "gpt-6.1-sol", Outcome: store.OutcomeOK,
 		Source: store.ProbeSourceScheduled, ProbedAt: daysAgo(now, 999),
 	})
 	require.NoError(t, err)
@@ -114,7 +114,7 @@ func TestCleanup_ZeroRetentionDeletesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, n)
 
-	left, err := st.ProbesByCombo(ctx, "tier1", "gpt-6.1-sol", 100, 0)
+	left, err := st.ProbesByCombo(ctx, "tier1", testGroupID, "gpt-6.1-sol", 100, 0)
 	require.NoError(t, err)
 	assert.Len(t, left, 1, "一条都不该删")
 }
@@ -127,7 +127,7 @@ func TestCleanup_UsesDefaultWhenUnset(t *testing.T) {
 	now := time.Now()
 
 	_, err := st.InsertProbe(ctx, &store.Probe{
-		TierID: "tier1", Model: "gpt-6.1-sol", Outcome: store.OutcomeOK,
+		TierID: "tier1", GroupID: testGroupID, Model: "gpt-6.1-sol", Outcome: store.OutcomeOK,
 		Source: store.ProbeSourceScheduled, ProbedAt: daysAgo(now, 40),
 	})
 	require.NoError(t, err)
@@ -154,14 +154,14 @@ func TestCleanup_StartRunsImmediately(t *testing.T) {
 	now := time.Now()
 
 	_, err := st.InsertProbe(ctx, &store.Probe{
-		TierID: "tier1", Model: "gpt-6.1-sol", Outcome: store.OutcomeOK,
+		TierID: "tier1", GroupID: testGroupID, Model: "gpt-6.1-sol", Outcome: store.OutcomeOK,
 		Source: store.ProbeSourceScheduled, ProbedAt: daysAgo(now, 60),
 	})
 	require.NoError(t, err)
 
 	c.Start(ctx)
 	require.Eventually(t, func() bool {
-		left, err := st.ProbesByCombo(ctx, "tier1", "gpt-6.1-sol", 100, 0)
+		left, err := st.ProbesByCombo(ctx, "tier1", testGroupID, "gpt-6.1-sol", 100, 0)
 		return err == nil && len(left) == 0
 	}, 2*time.Second, 10*time.Millisecond, "Start 应立刻清理一次")
 

@@ -44,13 +44,34 @@ func okClaude(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte(`{"content":[{"text":"Hell","type":"text"}],"stop_reason":"max_tokens"}`))
 }
 
+// okCodex 回 /v1/responses 的成功形状（实测：status=completed + output[]）。
 func okCodex(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("content-type", "application/json")
-	_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"Hi"},"finish_reason":"stop"}]}`))
+	_, _ = w.Write([]byte(`{"status":"completed","output":[{"type":"message",` +
+		`"content":[{"type":"output_text","text":"Hi"}]}]}`))
 }
 
-func tier(sk string) config.Tier {
-	return config.Tier{ID: "tier2", Name: "2 档", SK: sk}
+// okCompat 回 OpenAI 兼容端点的成功形状。注意 content 是**空串**——
+// max_tokens:1 截断后的真实样子（契约 §3）。
+func okCompat(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("content-type", "application/json")
+	_, _ = w.Write([]byte(`{"choices":[{"index":0,"finish_reason":"length",` +
+		`"message":{"role":"assistant","content":""}}]}`))
+}
+
+// testGroupID / testTierID 是测试统一使用的组合键。
+//
+// 刻意让 id 与所属档位对得上（tier1 的分组叫 tier1-gX）：对不上的 fixture
+// 在读的时候会让人以为分组可以跨档位，而配置校验其实拒绝那种写法。
+const (
+	testTierID  = "tier1"
+	testGroupID = "tier1-g1"
+)
+
+// group 构造一个测试分组。既有测试测的是探针的请求形状与结果判定，
+// 分组只是凭据与归属的载体。
+func group(sk string) config.Group {
+	return config.Group{ID: testGroupID, Tier: testTierID, Name: "一档分组一", SK: sk}
 }
 
 func TestProbeClaude_RequestShape(t *testing.T) {
@@ -58,7 +79,7 @@ func TestProbeClaude_RequestShape(t *testing.T) {
 	// 真实目标站会拒绝，而单测仍然会过——故逐字段断言。
 	p, cap := newTestProber(t, okClaude)
 
-	res, err := p.Probe(context.Background(), tier("sk-secret-aaaaaa"), "claude-sonnet-5-5", 5*time.Second)
+	res, err := p.Probe(context.Background(), group("sk-secret-aaaaaa"), "claude-sonnet-5-5", 5*time.Second)
 	require.NoError(t, err)
 	assert.Equal(t, OutcomeOK, res.Outcome)
 
@@ -82,28 +103,22 @@ func TestProbeClaude_RequestShape(t *testing.T) {
 func TestProbeCodex_RequestShape(t *testing.T) {
 	p, cap := newTestProber(t, okCodex)
 
-	res, err := p.Probe(context.Background(), tier("sk-secret-bbbbbb"), "gpt-6.1-sol", 5*time.Second)
+	res, err := p.Probe(context.Background(), group("sk-secret-bbbbbb"), "gpt-6.1-sol", 5*time.Second)
 	require.NoError(t, err)
 	assert.Equal(t, OutcomeOK, res.Outcome)
 
-	assert.Equal(t, "/v1/chat/completions", cap.path)
+	// gpt-* 走原生 Responses API，不是 chat/completions（契约 §2）。
+	assert.Equal(t, "/v1/responses", cap.path)
 	assert.Equal(t, "Bearer sk-secret-bbbbbb", cap.headers.Get("authorization"))
-	// codex 协议不该带 claude 专属头。
+	// responses 协议不该带 anthropic 专属头。
 	assert.Empty(t, cap.headers.Get("x-api-key"))
 	assert.Empty(t, cap.headers.Get("anthropic-version"))
 
 	assert.Equal(t, "gpt-6.1-sol", cap.body["model"])
-	// 实测三种参数名都被接受，选 max_tokens 与 claude 侧同名。
-	assert.EqualValues(t, 1, cap.body["max_tokens"])
-}
-
-func TestProbeSendsCleanModelName(t *testing.T) {
-	// 配置写 gpt-6.1-sol@codex 时，发给目标站的必须是净名 gpt-6.1-sol。
-	// 带 @codex 后缀发出去会得到 model_not_found，表现为该模型常红。
-	p, cap := newTestProber(t, okCodex)
-	_, err := p.Probe(context.Background(), tier("sk-x-aaaaaa"), "gpt-6.1-sol@codex", 5*time.Second)
-	require.NoError(t, err)
-	assert.Equal(t, "gpt-6.1-sol", cap.body["model"])
+	// 字段名与另两路都不同：input 而非 messages，max_output_tokens 而非
+	// max_tokens，且下限是 16（传 1 会 400，契约 §2.2）。
+	assert.Equal(t, probePrompt, cap.body["input"])
+	assert.EqualValues(t, 16, cap.body["max_output_tokens"])
 }
 
 func TestProbeOutcomeClassification(t *testing.T) {
@@ -122,7 +137,7 @@ func TestProbeOutcomeClassification(t *testing.T) {
 			wantStatus:  200,
 		},
 		{
-			name:        "codex 2xx 且 choices 非空 → ok",
+			name:        "responses 2xx 且 status=completed → ok",
 			model:       "gpt-6.1-sol",
 			handler:     okCodex,
 			wantOutcome: OutcomeOK,
@@ -149,12 +164,15 @@ func TestProbeOutcomeClassification(t *testing.T) {
 			wantStatus:  503,
 		},
 		{
-			name:  "claude 2xx 但 content 为空数组 → bad_response",
+			name:  "claude 2xx 且 content 为空数组 → ok（截断的正常成功）",
 			model: "claude-sonnet-5-5",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(`{"content":[],"stop_reason":"end_turn"}`))
+				// max_tokens:1 下这就是成功的真实样子（契约 §3）。
+				// 要求内容非空会把**全部**成功探针判成 bad_response，
+				// 可用率归零而服务其实好着。
+				_, _ = w.Write([]byte(`{"type":"message","content":[],"stop_reason":"max_tokens"}`))
 			},
-			wantOutcome: OutcomeBadResponse,
+			wantOutcome: OutcomeOK,
 			wantStatus:  200,
 		},
 		{
@@ -167,8 +185,8 @@ func TestProbeOutcomeClassification(t *testing.T) {
 			wantStatus:  200,
 		},
 		{
-			name:  "codex 2xx 但 choices 为空 → bad_response",
-			model: "gpt-6.1-sol",
+			name:  "兼容端点 2xx 但 choices 为空 → bad_response",
+			model: "gemini-4-argon",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte(`{"choices":[]}`))
 			},
@@ -177,7 +195,7 @@ func TestProbeOutcomeClassification(t *testing.T) {
 		},
 		{
 			name:  "2xx 但响应体不是合法 JSON → bad_response",
-			model: "gpt-6.1-sol",
+			model: "gemini-4-argon",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte(`<html>502 Bad Gateway</html>`))
 			},
@@ -189,7 +207,7 @@ func TestProbeOutcomeClassification(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _ := newTestProber(t, tc.handler)
-			res, err := p.Probe(context.Background(), tier("sk-x-aaaaaa"), tc.model, 5*time.Second)
+			res, err := p.Probe(context.Background(), group("sk-x-aaaaaa"), tc.model, 5*time.Second)
 			require.NoError(t, err, "分类失败不该返回 error，错误信息应落在 Result 里")
 			assert.Equal(t, tc.wantOutcome, res.Outcome)
 			assert.Equal(t, tc.wantStatus, res.HTTPStatus)
@@ -205,7 +223,7 @@ func TestProbeTimeoutIsTransportError(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 		okCodex(w, nil)
 	})
-	res, err := p.Probe(context.Background(), tier("sk-x-aaaaaa"), "gpt-6.1-sol", 50*time.Millisecond)
+	res, err := p.Probe(context.Background(), group("sk-x-aaaaaa"), "gpt-6.1-sol", 50*time.Millisecond)
 	require.NoError(t, err)
 	assert.Equal(t, OutcomeTransportError, res.Outcome)
 	assert.Zero(t, res.HTTPStatus, "传输层失败没有 HTTP 状态码")
@@ -214,7 +232,7 @@ func TestProbeTimeoutIsTransportError(t *testing.T) {
 func TestProbeUnreachableHostIsTransportError(t *testing.T) {
 	// 端口上没有监听者 → 连接被拒，属传输层。
 	p := NewProber("http://127.0.0.1:1", http.DefaultClient)
-	res, err := p.Probe(context.Background(), tier("sk-x-aaaaaa"), "gpt-6.1-sol", 2*time.Second)
+	res, err := p.Probe(context.Background(), group("sk-x-aaaaaa"), "gpt-6.1-sol", 2*time.Second)
 	require.NoError(t, err)
 	assert.Equal(t, OutcomeTransportError, res.Outcome)
 	assert.NotEmpty(t, res.ErrorMessage)
@@ -228,7 +246,7 @@ func TestProbeNeverLeaksSKInErrorMessage(t *testing.T) {
 		// 构造一个会回显凭据的目标站。
 		_, _ = w.Write([]byte(`{"error":{"message":"invalid key sk-leaked-999888777 rejected"}}`))
 	})
-	res, err := p.Probe(context.Background(), tier("sk-leaked-999888777"), "gpt-6.1-sol", 5*time.Second)
+	res, err := p.Probe(context.Background(), group("sk-leaked-999888777"), "gpt-6.1-sol", 5*time.Second)
 	require.NoError(t, err)
 	assert.NotContains(t, res.ErrorMessage, "sk-leaked-999888777")
 	assert.Contains(t, res.ErrorMessage, "[已脱敏]")
@@ -241,7 +259,7 @@ func TestProbeErrorMessageIsBounded(t *testing.T) {
 		w.WriteHeader(500)
 		_, _ = w.Write([]byte(strings.Repeat("x", 100_000)))
 	})
-	res, err := p.Probe(context.Background(), tier("sk-x-aaaaaa"), "gpt-6.1-sol", 5*time.Second)
+	res, err := p.Probe(context.Background(), group("sk-x-aaaaaa"), "gpt-6.1-sol", 5*time.Second)
 	require.NoError(t, err)
 	assert.LessOrEqual(t, len(res.ErrorMessage), maxErrorMessageBytes+64,
 		"错因长度应有上界（允许截断标记的少量余量）")
@@ -252,7 +270,7 @@ func TestProbeRecordsLatency(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		okCodex(w, nil)
 	})
-	res, err := p.Probe(context.Background(), tier("sk-x-aaaaaa"), "gpt-6.1-sol", 5*time.Second)
+	res, err := p.Probe(context.Background(), group("sk-x-aaaaaa"), "gpt-6.1-sol", 5*time.Second)
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, res.LatencyMs, int64(20))
 }
@@ -262,18 +280,10 @@ func TestProbeLatencyRecordedOnFailure(t *testing.T) {
 	p, _ := newTestProber(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(503)
 	})
-	res, err := p.Probe(context.Background(), tier("sk-x-aaaaaa"), "gpt-6.1-sol", 5*time.Second)
+	res, err := p.Probe(context.Background(), group("sk-x-aaaaaa"), "gpt-6.1-sol", 5*time.Second)
 	require.NoError(t, err)
 	assert.Equal(t, OutcomeHTTPError, res.Outcome)
 	assert.GreaterOrEqual(t, res.LatencyMs, int64(0))
-}
-
-func TestProbeRejectsUnresolvableModel(t *testing.T) {
-	// 归类不出 provider 就无法构造请求。这是调用方的错，返回 error
-	// 而非一个 Result——不该落库成一次"失败的探针"。
-	p, _ := newTestProber(t, okCodex)
-	_, err := p.Probe(context.Background(), tier("sk-x-aaaaaa"), "weird-model-xyz", 5*time.Second)
-	require.Error(t, err)
 }
 
 func TestProbeHonorsCancelledContext(t *testing.T) {
@@ -284,7 +294,7 @@ func TestProbeHonorsCancelledContext(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	res, err := p.Probe(ctx, tier("sk-x-aaaaaa"), "gpt-6.1-sol", 5*time.Second)
+	res, err := p.Probe(ctx, group("sk-x-aaaaaa"), "gpt-6.1-sol", 5*time.Second)
 	require.NoError(t, err)
 	assert.Equal(t, OutcomeTransportError, res.Outcome)
 }
