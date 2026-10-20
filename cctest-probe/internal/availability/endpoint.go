@@ -86,7 +86,15 @@ func ResolveProto(model string) ProtoKind {
 // 请求形状是契约而非策略，可配置只会让"为什么这个分组探不通"多一个
 // 需要排查的变量。
 func BuildProbeRequest(ctx context.Context, baseURL string, g config.Group, model string) (*http.Request, error) {
-	proto := ResolveProto(model)
+	return buildProbeRequestWithProto(ctx, ResolveProto(model), baseURL, g, model)
+}
+
+// buildProbeRequestWithProto 按**指定**协议构造请求。
+//
+// 单独一个入口是为了支持回退：responses 协议对部分模型返回
+// not implemented，此时要用兼容端点重发一次（见 Prober.Probe）。
+func buildProbeRequestWithProto(ctx context.Context, proto ProtoKind,
+	baseURL string, g config.Group, model string) (*http.Request, error) {
 	path, payload := protoShape(proto, model)
 
 	// client_profile 在请求体上也要加字段（metadata.user_id 是四信号之一），

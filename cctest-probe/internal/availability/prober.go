@@ -102,7 +102,38 @@ func (p *Prober) Probe(ctx context.Context, g config.Group, model string, timeou
 	// 这与质量侧 config.ResolveProvider 的语义相反，理由见 ProtoKind 注释。
 	proto := ResolveProto(model)
 
-	req, err := BuildProbeRequest(ctx, p.targetURL, g, model)
+	res, err := p.probeWith(ctx, proto, g, model, timeout)
+	if err != nil {
+		return Result{}, err
+	}
+
+	// responses 协议的回退：并非所有 gpt-* 都支持 /v1/responses，部分模型
+	// 返回 500 convert_request_failed / not implemented——与 gemini 原生
+	// 路径同一个错误，而它们走兼容端点是 200（实测 46 个组合里 4 个如此）。
+	//
+	// 不回退会把它们报成持续故障，而那是我们的协议选择造成的，不是目标站
+	// 的问题。只对 not implemented 回退：503 无可用渠道是真故障，回退只会
+	// 多打一次请求换同一个结论。
+	if proto == ProtoResponses && isProtoUnsupported(res) {
+		return p.probeWith(ctx, ProtoChatCompletions, g, model, timeout)
+	}
+	return res, nil
+}
+
+// isProtoUnsupported 判断失败是否源自"该协议此模型不支持"。
+//
+// 判据是 500 + 响应体含 not implemented。只认这一种组合——放宽到所有 5xx
+// 会让真实的网关错误也触发回退，那等于把每次探针的成本翻倍。
+func isProtoUnsupported(res Result) bool {
+	return res.Outcome == OutcomeHTTPError &&
+		res.HTTPStatus == http.StatusInternalServerError &&
+		strings.Contains(res.ErrorMessage, "not implemented")
+}
+
+// probeWith 按指定协议发一次探针。
+func (p *Prober) probeWith(ctx context.Context, proto ProtoKind,
+	g config.Group, model string, timeout time.Duration) (Result, error) {
+	req, err := buildProbeRequestWithProto(ctx, proto, p.targetURL, g, model)
 	if err != nil {
 		return Result{}, err
 	}
