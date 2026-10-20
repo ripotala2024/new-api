@@ -78,16 +78,29 @@ func newServerFixture(t *testing.T) *serverFixture {
 		},
 		DefaultModels: []string{"claude-opus-5-5", "gpt-6.1-sol"},
 		Availability: config.AvailabilityConfig{
+			BaseURL:      "https://zyapi.example.com",
 			Enabled:      true,
 			Cron:         "*/5 * * * *",
 			ProbeTimeout: 30 * time.Second,
 			Concurrency:  4,
+			// tier1 刻意配两个分组且共享 claude-opus-5-5：分组隔离是这次
+			// 改造的核心，fixture 必须能表达它。
+			Groups: []config.Group{
+				{ID: "tier1-g1", Tier: "tier1", Name: "1-Claude专属1-AWS直连",
+					SK: "sk-avail-g1-secret", Models: []string{"claude-opus-5-5", "gpt-6.1-sol"}},
+				{ID: "tier1-g2", Tier: "tier1", Name: "1-Claude专属1-Anthropic直连",
+					SK: "sk-avail-g2-secret", Models: []string{"claude-opus-5-5"}},
+				{ID: "tier2-g1", Tier: "tier2", Name: "1-Claude专属2-CC专用",
+					SK: "sk-avail-g3-secret", ClientProfile: config.ClientProfileClaudeCode,
+					Models: []string{"gpt-6.1-sol"}},
+			},
 		},
+		// 质量侧两个档位都**不配** Models，走 DefaultModels 回落——
+		// 这是原 fixture 的形状，多条既有测试依赖它（"档位应列出全部配置
+		// 模型"断言每档 2 个）。可用性清单改挂分组后，质量侧不该受影响。
 		Tiers: []config.Tier{
-			{ID: "tier1", Name: "1 档", SK: "sk-tier1-secret-value",
-				AvailabilityModels: []string{"claude-opus-5-5"}},
-			{ID: "tier2", Name: "2 档", SK: "sk-tier2-secret-value",
-				AvailabilityModels: []string{"gpt-6.1-sol"}},
+			{ID: "tier1", Name: "1 档", SK: "sk-tier1-secret-value"},
+			{ID: "tier2", Name: "2 档", SK: "sk-tier2-secret-value"},
 		},
 		Public: config.PublicConfig{Enabled: true, RetentionDays: 90},
 	}
@@ -131,8 +144,8 @@ type fakeAvailTrigger struct {
 	allErr    error
 }
 
-func (f *fakeAvailTrigger) ProbeCombo(ctx context.Context, tierID, model string, at int64) error {
-	f.combos = append(f.combos, tierID+"|"+model)
+func (f *fakeAvailTrigger) ProbeCombo(ctx context.Context, tierID, groupID, model string, at int64) error {
+	f.combos = append(f.combos, store.ComboKey(tierID, groupID, model))
 	return f.comboErr
 }
 

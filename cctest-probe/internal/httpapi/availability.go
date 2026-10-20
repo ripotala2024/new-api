@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/cctest-probe/internal/availability"
-
+	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/redact"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/settings"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
@@ -46,7 +46,9 @@ const probeListLimit = 20
 // http_status=0 很容易被当成一个真实状态码显示出来。
 type ProbeView struct {
 	TierID string `json:"tier_id"`
-	Model  string `json:"model"`
+	// GroupID 对两种角色都下发：公开页靠它分区。它是结构信息而非凭据。
+	GroupID string `json:"group_id"`
+	Model   string `json:"model"`
 	// Outcome 对未登录是归并后的三类，对管理员是四态原值。
 	Outcome   string `json:"outcome"`
 	LatencyMs int64  `json:"latency_ms"`
@@ -69,6 +71,7 @@ type ProbeView struct {
 func SanitizeProbe(p store.Probe, isAdmin bool) ProbeView {
 	v := ProbeView{
 		TierID:    p.TierID,
+		GroupID:   p.GroupID,
 		Model:     p.Model,
 		Outcome:   p.Outcome,
 		LatencyMs: p.LatencyMs,
@@ -153,10 +156,34 @@ type availModelView struct {
 	NextProbe int64 `json:"next_probe"`
 }
 
+// availGroupView 是看板的分组层：一条上游线路。
+//
+// 聚合字段（UpCount/DownCount/UnknownCount/UptimePercent）在服务端算：
+// 前端折叠头要显示它们，23 个分组各在前端遍历一遍不划算，而两端各算
+// 一遍迟早会漂移。
+type availGroupView struct {
+	GroupID string `json:"group_id"`
+	// GroupName 是中文分组名，对两种角色都下发——客户需要看懂自己用的
+	// 是哪条线路，而这正是他们在商务沟通里听到的那个名字。
+	GroupName string `json:"group_name"`
+	// ClientProfile 非空表示该分组需要特殊客户端特征才能探通。只对
+	// 管理员下发：它是我们的探针实现细节，对客户没有意义。
+	ClientProfile string `json:"client_profile,omitempty"`
+
+	Models []availModelView `json:"models"`
+
+	// 折叠头用的聚合。
+	UpCount      int `json:"up_count"`
+	DownCount    int `json:"down_count"`
+	UnknownCount int `json:"unknown_count"`
+	// UptimePercent 是该分组全部样本的合并可用率，nil 表示没有有效样本。
+	UptimePercent *float64 `json:"uptime_percent"`
+}
+
 type availTierView struct {
 	ID     string           `json:"id"`
 	Name   string           `json:"name"`
-	Models []availModelView `json:"models"`
+	Groups []availGroupView `json:"groups"`
 }
 
 // handleAvailability 返回可用性看板数据。
@@ -177,7 +204,7 @@ func (s *Server) handleAvailability(w http.ResponseWriter, r *http.Request) {
 	}
 	byCombo := make(map[string]store.Probe, len(latest))
 	for _, p := range latest {
-		byCombo[p.TierID+"|"+p.Model] = p
+		byCombo[store.ComboKey(p.TierID, p.GroupID, p.Model)] = p
 	}
 
 	states, err := s.store.AllProbeStates(r.Context())
@@ -187,7 +214,7 @@ func (s *Server) handleAvailability(w http.ResponseWriter, r *http.Request) {
 	}
 	stateByCombo := make(map[string]store.ProbeState, len(states))
 	for _, st := range states {
-		stateByCombo[st.TierID+"|"+st.Model] = st
+		stateByCombo[store.ComboKey(st.TierID, st.GroupID, st.Model)] = st
 	}
 
 	// 一次查出全部组合的可用率，而非每个组合一次聚合扫描。
@@ -199,17 +226,19 @@ func (s *Server) handleAvailability(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 以配置为骨架：库里可能留着已从 yaml 删掉的分组的状态行，那些不该
+	// 显示——否则删一个分组后它会永远挂在页面上，状态不再更新。
 	tiers := make([]availTierView, 0, len(cfg.Tiers))
 	for _, tier := range cfg.Tiers {
-		models := tier.EffectiveAvailabilityModels()
-		// 清单为空的档位仍然出现在响应里，但没有模型行——页面据此显示
-		// "该档位未配置可用性检测"，而不是让档位整个消失。
-		mv := make([]availModelView, 0, len(models))
-		for _, model := range models {
-			mv = append(mv, buildAvailModelView(tier.ID, model, isAdmin,
+		groups := cfg.GroupsByTier(tier.ID)
+		gv := make([]availGroupView, 0, len(groups))
+		for _, g := range groups {
+			gv = append(gv, buildAvailGroupView(g, isAdmin,
 				byCombo, stateByCombo, statsByCombo, snap, now))
 		}
-		tiers = append(tiers, availTierView{ID: tier.ID, Name: tier.Name, Models: mv})
+		// 没有分组的档位仍然出现，但没有分组行——页面据此显示
+		// "该档位未配置可用性检测"，而不是让档位整个消失。
+		tiers = append(tiers, availTierView{ID: tier.ID, Name: tier.Name, Groups: gv})
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -221,11 +250,49 @@ func (s *Server) handleAvailability(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func buildAvailModelView(tierID, model string, isAdmin bool,
+// buildAvailGroupView 组装一个分组，顺带算折叠头要的聚合。
+func buildAvailGroupView(g config.Group, isAdmin bool,
+	byCombo map[string]store.Probe, stateByCombo map[string]store.ProbeState,
+	statsByCombo map[string]store.UptimeStats,
+	snap *settings.Snapshot, now time.Time) availGroupView {
+	view := availGroupView{GroupID: g.ID, GroupName: g.Name}
+	if isAdmin {
+		view.ClientProfile = g.ClientProfile
+	}
+
+	view.Models = make([]availModelView, 0, len(g.Models))
+	var okTotal, sampleTotal int
+	for _, model := range g.Models {
+		mv := buildAvailModelView(g.Tier, g.ID, model, isAdmin,
+			byCombo, stateByCombo, statsByCombo, snap, now)
+		switch mv.Status {
+		case store.StatusUp:
+			view.UpCount++
+		case store.StatusDown:
+			view.DownCount++
+		default:
+			view.UnknownCount++
+		}
+		// 分组可用率按样本合并，而不是对各模型的百分比取平均——后者会让
+		// 一个只探过 1 次的模型与探过 100 次的模型等权。
+		sampleTotal += mv.SampleCount
+		if mv.UptimePercent != nil {
+			okTotal += int(float64(mv.SampleCount) * *mv.UptimePercent / 100)
+		}
+		view.Models = append(view.Models, mv)
+	}
+	if sampleTotal > 0 {
+		pct := float64(okTotal) / float64(sampleTotal) * 100
+		view.UptimePercent = &pct
+	}
+	return view
+}
+
+func buildAvailModelView(tierID, groupID, model string, isAdmin bool,
 	byCombo map[string]store.Probe, stateByCombo map[string]store.ProbeState,
 	statsByCombo map[string]store.UptimeStats,
 	snap *settings.Snapshot, now time.Time) availModelView {
-	key := tierID + "|" + model
+	key := store.ComboKey(tierID, groupID, model)
 	view := availModelView{Model: model, Status: store.StatusUnknown}
 
 	if p, ok := byCombo[key]; ok {
@@ -256,16 +323,26 @@ func buildAvailModelView(tierID, model string, isAdmin bool,
 // handleAvailabilityProbes 返回某组合的近期探针序列，供详情气泡展示。
 func (s *Server) handleAvailabilityProbes(w http.ResponseWriter, r *http.Request) {
 	tierID := r.URL.Query().Get("tier")
+	groupID := r.URL.Query().Get("group")
 	model := r.URL.Query().Get("model")
+
+	// group 缺失必须拒绝而非猜一个：同名模型在多个分组里都存在，猜错会
+	// 把另一条线路的探针序列显示成这条的。
+	if groupID == "" {
+		writeJSONError(w, http.StatusBadRequest, "缺少 group 参数")
+		return
+	}
 	// 只允许配置里声明过的组合：不校验就等于一个可以枚举我们配置的
 	// 公开接口。
-	if !s.isAvailabilityConfigured(tierID, model) {
-		writeJSONError(w, http.StatusNotFound, "该档位的可用性清单中没有此模型")
+	// 未配置的组合回 404 而非 400：400 暗示"请求格式不对"，会引导调用方
+	// 去改参数再试；404 不确认该组合是否存在，对一个公开端点更合适。
+	if !s.isAvailabilityConfigured(tierID, groupID, model) {
+		writeJSONError(w, http.StatusNotFound, "该分组的模型清单中没有此模型")
 		return
 	}
 	isAdmin := s.auth.IsAdmin(r)
 
-	probes, err := s.store.ProbesByCombo(r.Context(), tierID, model,
+	probes, err := s.store.ProbesByCombo(r.Context(), tierID, groupID, model,
 		probeListLimit, s.retentionFloor(isAdmin))
 	if err != nil {
 		s.fail(w, "查询探针记录", err)
@@ -273,6 +350,7 @@ func (s *Server) handleAvailabilityProbes(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tier":   tierID,
+		"group":  groupID,
 		"model":  model,
 		"probes": SanitizeProbes(probes, isAdmin),
 	})
@@ -282,14 +360,19 @@ func (s *Server) handleAvailabilityProbes(w http.ResponseWriter, r *http.Request
 func (s *Server) handleAvailabilityProbe(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Tier  string `json:"tier"`
+		Group string `json:"group"`
 		Model string `json:"model"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "请求体格式错误")
 		return
 	}
-	// 组合合法性由调度器按可用性清单校验（它持有当前快照）。
-	if err := s.availTrigger.ProbeCombo(r.Context(), body.Tier, body.Model, time.Now().Unix()); err != nil {
+	if body.Group == "" {
+		writeJSONError(w, http.StatusBadRequest, "缺少 group 字段")
+		return
+	}
+	// 组合合法性由调度器按分组清单校验（它持有当前快照）。
+	if err := s.availTrigger.ProbeCombo(r.Context(), body.Tier, body.Group, body.Model, time.Now().Unix()); err != nil {
 		writeJSONError(w, availTriggerStatus(err), err.Error())
 		return
 	}
@@ -319,16 +402,16 @@ func (s *Server) handleAvailabilityProbeAll(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// isAvailabilityConfigured 判断组合是否在某档的可用性清单里。
+// isAvailabilityConfigured 判断 (档位, 分组, 模型) 是否在配置里。
 //
-// 按可用性清单而非质量清单：否则"该档不做可用性检测"这个配置意图能被
-// 查询接口绕过（虽然查不到数据，但会暴露组合的存在）。
-func (s *Server) isAvailabilityConfigured(tierID, model string) bool {
-	for _, t := range s.cfg().Tiers {
-		if t.ID != tierID {
+// 三者都要对得上：分组属于该档位、模型在该分组的清单里。只校验模型名
+// 会让 /probes?tier=tier1&group=tier2-g1 这种跨档位组合查出数据。
+func (s *Server) isAvailabilityConfigured(tierID, groupID, model string) bool {
+	for _, g := range s.cfg().Availability.Groups {
+		if g.ID != groupID || g.Tier != tierID {
 			continue
 		}
-		for _, m := range t.EffectiveAvailabilityModels() {
+		for _, m := range g.Models {
 			if m == model {
 				return true
 			}

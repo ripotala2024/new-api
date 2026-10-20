@@ -30,7 +30,7 @@ var publicReadEndpoints = []string{
 	"/api/detail?tier=tier1&model=claude-opus-5-5",
 	"/api/runs?tier=tier1&model=claude-opus-5-5",
 	"/api/availability",
-	"/api/availability/probes?tier=tier1&model=claude-opus-5-5",
+	"/api/availability/probes?tier=tier1&group=tier1-g1&model=claude-opus-5-5",
 }
 
 func TestPublicDisabled_BlocksPublicReadEndpoints(t *testing.T) {
