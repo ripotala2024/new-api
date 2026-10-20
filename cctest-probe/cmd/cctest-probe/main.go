@@ -107,7 +107,9 @@ func run() error {
 	// 即便 availability.enabled 为 false 也照常启动：开关在每轮开头判，
 	// 这样运维在配置页上打开后不必重启。清理任务同理——过期数据该清的
 	// 还得清。
-	prober := availability.NewProber(cfg.TargetURL, &http.Client{Timeout: httpClientTimeout})
+	// 探针打可用性专用站，**不是** cfg.TargetURL（那是质量检测的站）。
+	prober := availability.NewProber(cfg.Availability.BaseURL,
+		&http.Client{Timeout: httpClientTimeout})
 	availSched := availability.NewScheduler(prober, st, live, logger)
 	availSched.Start(ctx)
 
@@ -216,27 +218,32 @@ func logAvailabilitySummary(logger *slog.Logger, snap *settings.Snapshot, now ti
 		return
 	}
 
+	// base_url 必须打：它与质量检测的 target_url 是两个不同的站，而
+	// "探针打到了错误的站"这种错误在看板上完全看不出来。
 	logger.Info("已加载可用性配置",
+		"base_url", a.BaseURL,
 		"cron_fallback", a.Cron,
 		"probe_timeout", a.ProbeTimeout,
 		"fail_threshold", a.EffectiveFailThreshold(),
 		"recover_threshold", a.EffectiveRecoverThreshold(),
 		"retention_days", a.EffectiveRetentionDays(),
-		"concurrency", a.Concurrency)
+		"concurrency", a.Concurrency,
+		"group_count", len(a.Groups),
+		"combo_count", availComboCount(a.Groups))
 
 	for _, t := range snap.Cfg.Tiers {
-		models := t.EffectiveAvailabilityModels()
-		// 清单为空是合法配置（该档不做可用性检测），但必须说出来：
+		groups := snap.Cfg.GroupsByTier(t.ID)
+		// 没有分组是合法配置（该档不做可用性检测），但必须说出来：
 		// 否则"为什么这个档位没有可用性数据"要翻配置才知道。
-		if len(models) == 0 {
+		if len(groups) == 0 {
 			logger.Info("档位未配置可用性检测", "id", t.ID)
 			continue
 		}
 		attrs := []any{
 			"id", t.ID,
-			"cron", t.EffectiveAvailabilityCron(a.Cron),
-			"model_count", len(models),
-			"models", models,
+			"cron", snap.Cfg.EffectiveAvailabilityCron(t.ID),
+			"group_count", len(groups),
+			"combo_count", availComboCount(groups),
 		}
 		if next, ok := snap.AvailNextRun(t.ID, now); ok {
 			attrs = append(attrs, "next_probe", next.Format(time.RFC3339))
@@ -244,7 +251,30 @@ func logAvailabilitySummary(logger *slog.Logger, snap *settings.Snapshot, now ti
 			attrs = append(attrs, "next_probe", "无（该档当前不会触发）")
 		}
 		logger.Info("已加载档位可用性", attrs...)
+
+		// 逐分组一行：23 条线路各自的模型数与是否需要特殊客户端特征。
+		// **不打 sk 的任何部分**，连后缀都不打。
+		for _, g := range groups {
+			gattrs := []any{"group", g.ID, "name", g.Name, "model_count", len(g.Models)}
+			if g.ClientProfile != "" {
+				gattrs = append(gattrs, "client_profile", g.ClientProfile)
+			}
+			if len(g.Models) == 0 {
+				logger.Info("分组未配置模型（不探测）", gattrs...)
+				continue
+			}
+			logger.Info("已加载分组", gattrs...)
+		}
 	}
+}
+
+// availComboCount 数 (分组, 模型) 组合总数。
+func availComboCount(groups []config.Group) int {
+	n := 0
+	for _, g := range groups {
+		n += len(g.Models)
+	}
+	return n
 }
 
 func envOr(key, fallback string) string {

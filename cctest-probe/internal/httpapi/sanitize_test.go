@@ -98,8 +98,8 @@ func TestSanitizeRun_AdminKeepsEverything(t *testing.T) {
 
 func TestSanitizeRun_CollapsesFailureKind(t *testing.T) {
 	cases := []struct {
-		name      string
-		kind      string
+		name       string
+		kind       string
 		wantPublic string
 	}{
 		{"平台失败归并为未测到", store.FailurePlatform, FailureClassNoData},

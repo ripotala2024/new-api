@@ -37,7 +37,7 @@ type Trigger interface {
 // 与 Trigger 分开：两类检测的触发语义不同（可用性没有 depth 概念，也不
 // 需要返回逐组合结果——探针免费且秒级，失败下一轮就重试）。
 type AvailTrigger interface {
-	ProbeCombo(ctx context.Context, tierID, model string, at int64) error
+	ProbeCombo(ctx context.Context, tierID, groupID, model string, at int64) error
 	ProbeAll(ctx context.Context, at int64) error
 }
 

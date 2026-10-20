@@ -27,15 +27,22 @@ type availSettingsResp struct {
 		RetentionDays        int    `json:"retention_days"`
 		RetentionDaysYAML    int    `json:"retention_days_yaml"`
 		Concurrency          int    `json:"concurrency"`
+		BaseURL              string `json:"base_url"`
+		Groups               []struct {
+			ID            string   `json:"id"`
+			Tier          string   `json:"tier"`
+			Name          string   `json:"name"`
+			ClientProfile string   `json:"client_profile"`
+			Models        []string `json:"models"`
+			ModelsYAML    []string `json:"models_yaml"`
+		} `json:"groups"`
 	} `json:"availability"`
 	Tiers []struct {
-		ID                        string   `json:"id"`
-		AvailabilityModels        []string `json:"availability_models"`
-		AvailabilityModelsYAML    []string `json:"availability_models_yaml"`
-		AvailabilityCron          string   `json:"availability_cron"`
-		AvailabilityCronYAML      string   `json:"availability_cron_yaml"`
-		EffectiveAvailabilityCron string   `json:"effective_availability_cron"`
-		AvailNextRun              int64    `json:"avail_next_run"`
+		ID                        string `json:"id"`
+		AvailabilityCron          string `json:"availability_cron"`
+		AvailabilityCronYAML      string `json:"availability_cron_yaml"`
+		EffectiveAvailabilityCron string `json:"effective_availability_cron"`
+		AvailNextRun              int64  `json:"avail_next_run"`
 	} `json:"tiers"`
 }
 
@@ -60,7 +67,10 @@ func TestSettingsView_ExposesAvailabilityFields(t *testing.T) {
 	assert.Equal(t, 4, resp.Availability.Concurrency)
 
 	require.NotEmpty(t, resp.Tiers)
-	assert.Equal(t, []string{"claude-opus-5-5"}, resp.Tiers[0].AvailabilityModels)
+	// 清单现在挂在分组上。tier1-g1 配了两个模型。
+	require.NotEmpty(t, resp.Availability.Groups)
+	assert.Equal(t, "tier1-g1", resp.Availability.Groups[0].ID)
+	assert.Equal(t, []string{"claude-opus-5-5", "gpt-6.1-sol"}, resp.Availability.Groups[0].Models)
 	assert.Equal(t, "*/5 * * * *", resp.Tiers[0].EffectiveAvailabilityCron,
 		"档位没写自身节奏时显示回落后的生效值")
 	assert.Positive(t, resp.Tiers[0].AvailNextRun, "启用时应有下次探测时刻")
@@ -87,22 +97,25 @@ func TestSettingsView_AvailabilityYAMLBaselineShowsOverride(t *testing.T) {
 	assert.Equal(t, 2, resp.Availability.FailThresholdYAML)
 }
 
-func TestSettingsView_TierAvailabilityOverrideVisible(t *testing.T) {
+func TestSettingsView_GroupAvailabilityOverrideVisible(t *testing.T) {
+	// 覆盖分组清单后，页面要同时看到生效值与 yaml 初值——
+	// 否则"改了 yaml 没反应"查不出原因。
 	f := newServerFixture(t)
 
 	models := []string{"gpt-6.1-sol", "claude-sonnet-5-5"}
 	tierCron := "*/30 * * * *"
 	_, err := f.live.Save(context.Background(), &config.Override{
-		Tiers: map[string]config.TierOverride{
-			"tier1": {AvailabilityModels: &models, AvailabilityCron: &tierCron},
+		AvailTierCron: map[string]string{"tier1": tierCron},
+		AvailGroups: map[string]config.GroupOverride{
+			"tier1-g1": {Models: &models},
 		},
-	}, "test: override tier avail")
+	}, "test: override group avail")
 	require.NoError(t, err)
 
 	resp := fetchAvailSettings(t, f)
 	require.NotEmpty(t, resp.Tiers)
-	assert.Equal(t, models, resp.Tiers[0].AvailabilityModels)
-	assert.Equal(t, []string{"claude-opus-5-5"}, resp.Tiers[0].AvailabilityModelsYAML,
+	assert.Equal(t, models, resp.Availability.Groups[0].Models)
+	assert.Equal(t, []string{"claude-opus-5-5", "gpt-6.1-sol"}, resp.Availability.Groups[0].ModelsYAML,
 		"yaml 初值不被覆盖影响")
 	assert.Equal(t, "*/30 * * * *", resp.Tiers[0].AvailabilityCron)
 	assert.Empty(t, resp.Tiers[0].AvailabilityCronYAML)
@@ -116,13 +129,14 @@ func TestSettingsView_EmptyAvailabilityModelsIsVisible(t *testing.T) {
 
 	empty := []string{}
 	_, err := f.live.Save(context.Background(), &config.Override{
-		Tiers: map[string]config.TierOverride{"tier1": {AvailabilityModels: &empty}},
+		AvailGroups: map[string]config.GroupOverride{"tier1-g1": {Models: &empty}},
 	}, "test: clear avail models")
 	require.NoError(t, err)
 
 	resp := fetchAvailSettings(t, f)
-	assert.Empty(t, resp.Tiers[0].AvailabilityModels)
-	assert.Equal(t, []string{"claude-opus-5-5"}, resp.Tiers[0].AvailabilityModelsYAML)
+	assert.Empty(t, resp.Availability.Groups[0].Models, "清空后生效值为空")
+	assert.Equal(t, []string{"claude-opus-5-5", "gpt-6.1-sol"},
+		resp.Availability.Groups[0].ModelsYAML, "yaml 初值仍在，页面据此显示「已清空」")
 }
 
 func TestSettingsView_EmptyModelListsSerializeAsArrayNotNull(t *testing.T) {
@@ -135,7 +149,7 @@ func TestSettingsView_EmptyModelListsSerializeAsArrayNotNull(t *testing.T) {
 
 	empty := []string{}
 	_, err := f.live.Save(context.Background(), &config.Override{
-		Tiers: map[string]config.TierOverride{"tier1": {AvailabilityModels: &empty}},
+		AvailGroups: map[string]config.GroupOverride{"tier1-g1": {Models: &empty}},
 	}, "test: clear avail models")
 	require.NoError(t, err)
 
@@ -145,30 +159,42 @@ func TestSettingsView_EmptyModelListsSerializeAsArrayNotNull(t *testing.T) {
 	// 直接看原始 JSON：解进 []string 会把 null 和 [] 都变成空切片，
 	// 测不出区别。
 	var raw struct {
-		Tiers []map[string]json.RawMessage `json:"tiers"`
+		Tiers        []map[string]json.RawMessage `json:"tiers"`
+		Availability struct {
+			Groups []map[string]json.RawMessage `json:"groups"`
+		} `json:"availability"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
 	require.NotEmpty(t, raw.Tiers)
+	require.NotEmpty(t, raw.Availability.Groups)
 
+	// 质量侧的两个清单。
 	for i, tier := range raw.Tiers {
-		for _, key := range []string{
-			"availability_models", "availability_models_yaml", "models", "models_yaml",
-		} {
+		for _, key := range []string{"models", "models_yaml"} {
 			got, ok := tier[key]
 			require.True(t, ok, "tier[%d] 缺少 %s", i, key)
 			assert.NotEqual(t, "null", string(got),
 				"tier[%d].%s 不能是 null——前端展开会抛异常", i, key)
 		}
 	}
+	// 可用性侧的分组清单——被清空的那个分组正是最容易变成 null 的。
+	for i, g := range raw.Availability.Groups {
+		for _, key := range []string{"models", "models_yaml"} {
+			got, ok := g[key]
+			require.True(t, ok, "groups[%d] 缺少 %s", i, key)
+			assert.NotEqual(t, "null", string(got),
+				"groups[%d].%s 不能是 null——前端展开会抛异常", i, key)
+		}
+	}
 }
 
 func TestAvailabilityOverview_EmptyModelsSerializeAsArray(t *testing.T) {
-	// 看板端点同理：tier.models 为 null 会让 .map() 抛异常，整页白屏。
+	// 看板端点同理：groups[].models 为 null 会让 .map() 抛异常，整页白屏。
 	f := newServerFixture(t)
 
 	empty := []string{}
 	_, err := f.live.Save(context.Background(), &config.Override{
-		Tiers: map[string]config.TierOverride{"tier1": {AvailabilityModels: &empty}},
+		AvailGroups: map[string]config.GroupOverride{"tier1-g1": {Models: &empty}},
 	}, "test: clear avail models")
 	require.NoError(t, err)
 
@@ -176,14 +202,19 @@ func TestAvailabilityOverview_EmptyModelsSerializeAsArray(t *testing.T) {
 	require.Equal(t, 200, rec.Code)
 
 	var raw struct {
-		Tiers []map[string]json.RawMessage `json:"tiers"`
+		Tiers []struct {
+			Groups []map[string]json.RawMessage `json:"groups"`
+		} `json:"tiers"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
 	require.NotEmpty(t, raw.Tiers)
-	for i, tier := range raw.Tiers {
-		got, ok := tier["models"]
-		require.True(t, ok)
-		assert.NotEqual(t, "null", string(got), "tiers[%d].models 不能是 null", i)
+	for i, tr := range raw.Tiers {
+		for j, g := range tr.Groups {
+			got, ok := g["models"]
+			require.True(t, ok, "tiers[%d].groups[%d] 缺少 models", i, j)
+			assert.NotEqual(t, "null", string(got),
+				"tiers[%d].groups[%d].models 不能是 null", i, j)
+		}
 	}
 }
 
@@ -224,7 +255,7 @@ func TestSaveSettings_AcceptsAvailabilityOverride(t *testing.T) {
 		"deep_cron":"0 */6 * * *",
 		"avail_cron":"*/20 * * * *",
 		"avail_fail_threshold":3,
-		"tiers":{"tier1":{"availability_cron":"*/10 * * * *"}}
+		"avail_tier_cron":{"tier1":"*/10 * * * *"}
 	}}`
 	rec := f.do(t, "POST", "/api/settings", body, true)
 	require.Equal(t, 200, rec.Code)

@@ -57,6 +57,32 @@ type availabilityView struct {
 
 	// Concurrency 只读，理由同 scheduleView.Concurrency。
 	Concurrency int `json:"concurrency"`
+
+	// BaseURL 只读：换目标站要重新装配探针，不能热改。
+	// 展示出来是为了让人在配置页上一眼看到「这是在探哪个站」——
+	// 它与质量检测的 target_url 是两个不同的站。
+	BaseURL string `json:"base_url"`
+
+	// Groups 是 23 条线路的编辑态。
+	Groups []availGroupSettingsView `json:"groups"`
+}
+
+// availGroupSettingsView 是配置页上的一个分组。
+//
+// 只有 Models 可编辑。id / tier / sk / client_profile 只读：前三者是结构
+// 与凭据（改了要重新装配探针），后者是目标站策略（改错会让整个分组被
+// 上游拒掉）——两种错误在页面上都看不出来。
+//
+// **sk 不在这里**，与整个 settingsView 的边界一致：凭据不过浏览器。
+type availGroupSettingsView struct {
+	ID   string `json:"id"`
+	Tier string `json:"tier"`
+	Name string `json:"name"`
+	// ClientProfile 空串表示不需要特殊客户端特征。
+	ClientProfile string `json:"client_profile"`
+
+	Models     []string `json:"models"`
+	ModelsYAML []string `json:"models_yaml"`
 }
 
 // scheduleView 的每一项都配一个 *_yaml 兄弟字段。
@@ -100,10 +126,9 @@ type tierSettingsView struct {
 
 	// 可用性专属。清单为空是合法状态（该档不做可用性检测），页面要能
 	// 把"空"显示出来，否则运维分不清是配空了还是没加载到。
-	AvailabilityModels     []string `json:"availability_models"`
-	AvailabilityModelsYAML []string `json:"availability_models_yaml"`
 
 	// AvailabilityCron 为空表示回落到 availability.cron 兜底节奏。
+	// 来自 availability.tier_cron，不再是档位自身的字段。
 	AvailabilityCron          string `json:"availability_cron"`
 	AvailabilityCronYAML      string `json:"availability_cron_yaml"`
 	EffectiveAvailabilityCron string `json:"effective_availability_cron"`
@@ -149,7 +174,37 @@ func availabilityViewOf(cur, base config.AvailabilityConfig) availabilityView {
 		RetentionDays:        cur.EffectiveRetentionDays(),
 		RetentionDaysYAML:    base.EffectiveRetentionDays(),
 		Concurrency:          cur.Concurrency,
+		BaseURL:              cur.BaseURL,
+		Groups:               availGroupViews(cur.Groups, base.Groups),
 	}
+}
+
+// availGroupViews 以**生效配置**为骨架组装分组编辑态，yaml 初值按 id 查。
+//
+// 以生效配置为骨架而非 yaml：覆盖只能改已存在分组的 models，不能增删
+// 分组，故两边的分组集合一致；但万一 yaml 改了而覆盖没跟上，以生效的
+// 那份为准才是页面该显示的东西。
+func availGroupViews(cur, base []config.Group) []availGroupSettingsView {
+	baseByID := make(map[string]config.Group, len(base))
+	for _, g := range base {
+		baseByID[g.ID] = g
+	}
+
+	out := make([]availGroupSettingsView, 0, len(cur))
+	for _, g := range cur {
+		out = append(out, availGroupSettingsView{
+			ID:            g.ID,
+			Tier:          g.Tier,
+			Name:          g.Name,
+			ClientProfile: g.ClientProfile,
+			// emptyIfNil：Go nil slice 出 JSON 是 null，而前端对它做
+			// [...x] 会抛 "not iterable"。空清单是合法状态（该分组不检测），
+			// 必须序列化成 []。
+			Models:     emptyIfNil(g.Models),
+			ModelsYAML: emptyIfNil(baseByID[g.ID].Models),
+		})
+	}
+	return out
 }
 
 // handleGetSettings 返回配置页视图。仅管理员。
@@ -201,11 +256,10 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 			tv.NextRun = next.Unix()
 		}
 
-		tv.AvailabilityModels = emptyIfNil(t.EffectiveAvailabilityModels())
-		tv.AvailabilityModelsYAML = emptyIfNil(bt.EffectiveAvailabilityModels())
-		tv.AvailabilityCron = t.AvailabilityCron
-		tv.AvailabilityCronYAML = bt.AvailabilityCron
-		tv.EffectiveAvailabilityCron = t.EffectiveAvailabilityCron(snap.Cfg.Availability.Cron)
+		// 节奏改挂 availability.tier_cron；模型清单改挂分组（见 Availability.Groups）。
+		tv.AvailabilityCron = snap.Cfg.Availability.TierCron[t.ID]
+		tv.AvailabilityCronYAML = base.Availability.TierCron[t.ID]
+		tv.EffectiveAvailabilityCron = snap.Cfg.EffectiveAvailabilityCron(t.ID)
 		if next, ok := snap.AvailNextRun(t.ID, now); ok {
 			tv.AvailNextRun = next.Unix()
 		}
