@@ -168,7 +168,20 @@ func (c *Config) clone() *Config {
 	out.Tiers = make([]Tier, len(c.Tiers))
 	for i, t := range c.Tiers {
 		t.Models = append([]string(nil), c.Tiers[i].Models...)
+		t.AvailabilityModels = append([]string(nil), c.Tiers[i].AvailabilityModels...)
 		out.Tiers[i] = t
 	}
+	// 可用性的三个阈值是指针，浅拷贝会让覆盖写回基线。
+	out.Availability.RetentionDays = copyIntPtr(c.Availability.RetentionDays)
+	out.Availability.FailThreshold = copyIntPtr(c.Availability.FailThreshold)
+	out.Availability.RecoverThreshold = copyIntPtr(c.Availability.RecoverThreshold)
 	return &out
+}
+
+func copyIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }

@@ -36,16 +36,61 @@ const (
 	defaultMaxRetries   = 2
 	defaultConcurrency  = 1
 	defaultRetentionDay = 90
+
+	// 可用性检测默认值（spec §5.3）。
+	defaultProbeTimeout = 30 * time.Second
+	// fail 与 recover 都取 2：单次失败即判故障会让看板频闪；而 recover 取 1
+	// 会让排障时手点一次碰巧成功就把 down 洗成绿灯（手工探针计入状态机）。
+	defaultFailThreshold      = 2
+	defaultRecoverThreshold   = 2
+	defaultAvailRetentionDays = 30
+	defaultAvailConcurrency   = 4
 )
 
 // Config 是 probe.yaml 的完整结构。
 type Config struct {
-	TargetURL     string         `yaml:"target_url"`
-	CCTest        CCTestConfig   `yaml:"cctest"`
-	Schedule      ScheduleConfig `yaml:"schedule"`
-	DefaultModels []string       `yaml:"default_models"`
-	Tiers         []Tier         `yaml:"tiers"`
-	Public        PublicConfig   `yaml:"public"`
+	TargetURL     string             `yaml:"target_url"`
+	CCTest        CCTestConfig       `yaml:"cctest"`
+	Schedule      ScheduleConfig     `yaml:"schedule"`
+	Availability  AvailabilityConfig `yaml:"availability"`
+	DefaultModels []string           `yaml:"default_models"`
+	Tiers         []Tier             `yaml:"tiers"`
+	Public        PublicConfig       `yaml:"public"`
+}
+
+// AvailabilityConfig 是可用性检测的全局参数。
+//
+// 与质量检测（CCTest + Schedule）完全独立：那边经 cctest.ai 做掺假/降智判定，
+// 这边自己直连目标站回答"此刻通不通"。两者节奏差两个数量级（分钟 vs 小时），
+// 故不复用 ScheduleConfig。
+//
+// Cron 是兜底节奏，各档位可用 Tier.AvailabilityCron 覆盖。
+type AvailabilityConfig struct {
+	Enabled      bool          `yaml:"enabled"`
+	Cron         string        `yaml:"cron"`
+	ProbeTimeout time.Duration `yaml:"probe_timeout"`
+	// FailThreshold / RecoverThreshold 是连败/连胜阈值。两者都默认 2：
+	// 单次失败即判故障会让看板频闪，而 recover 取 1 会让排障时手点一次
+	// 碰巧成功就把 down 洗成绿灯（手工探针计入状态机，见 spec §7.1.1）。
+	//
+	// 用指针的理由同 RetentionDays：缺省要补 2，而显式写 0 是配错且必须被
+	// 拒绝（spec §5.3：0 会让状态机永远判故障 / 永远无法恢复）。int 零值
+	// 两者不分，补了默认值就再也拦不住配错的 0。
+	//
+	// 读取一律经 EffectiveFailThreshold() / EffectiveRecoverThreshold()。
+	FailThreshold    *int `yaml:"fail_threshold"`
+	RecoverThreshold *int `yaml:"recover_threshold"`
+	// RetentionDays 到期清理天数。
+	//
+	// 用指针是因为 spec §5.3 要求两件 Go 零值无法同时表达的事：字段缺省时
+	// 默认 30，而显式写 0 表示不清理（与 Public.RetentionDays 的"0 = 不限"
+	// 语义一致）。int 的零值区分不了"没写"和"写了 0"，指针能。
+	//
+	// 读取一律经 EffectiveRetentionDays()，不要直接解引用。
+	RetentionDays *int `yaml:"retention_days"`
+	// Concurrency 探针并发闸门，独立于 Schedule.Concurrency。
+	// 不开放运行时覆盖：channel 容量构造后不可变。
+	Concurrency int `yaml:"concurrency"`
 }
 
 // CCTestConfig 是 cctest.ai 的接入参数。
@@ -92,6 +137,12 @@ type Tier struct {
 	SK     string   `yaml:"sk"`
 	Models []string `yaml:"models"`
 	Cron   string   `yaml:"cron"`
+	// AvailabilityModels 是该档位的可用性检测清单，与 Models 各配一份。
+	// 两者口径不同：质量检测挑代表性模型抽查就够（每次要烧 credit），
+	// 可用性要覆盖客户实际会用的每个模型（免费且是"能不能用"的直接回答）。
+	AvailabilityModels []string `yaml:"availability_models"`
+	// AvailabilityCron 该档位的可用性节奏，空则回落 Availability.Cron。
+	AvailabilityCron string `yaml:"availability_cron"`
 }
 
 // EffectiveModels 返回该档位实际要检测的模型：自身 Models 非空则用之，
@@ -108,6 +159,54 @@ func (t Tier) EffectiveModels(defaults []string) []string {
 func (t Tier) EffectiveCron(global string) string {
 	if strings.TrimSpace(t.Cron) != "" {
 		return t.Cron
+	}
+	return global
+}
+
+// 三个 Effective* 方法把"nil 当默认值"这条规则收在一处。applyDefaults
+// 之后不该再出现 nil，这里兜一手是为了让未经 Load 构造的 Config（测试、
+// 覆盖层中间态）也有确定行为。
+
+// EffectiveRetentionDays 返回生效的保留天数。0 表示不清理。
+func (a AvailabilityConfig) EffectiveRetentionDays() int {
+	if a.RetentionDays == nil {
+		return defaultAvailRetentionDays
+	}
+	return *a.RetentionDays
+}
+
+// EffectiveFailThreshold 返回生效的连败阈值。
+func (a AvailabilityConfig) EffectiveFailThreshold() int {
+	if a.FailThreshold == nil {
+		return defaultFailThreshold
+	}
+	return *a.FailThreshold
+}
+
+// EffectiveRecoverThreshold 返回生效的连胜阈值。
+func (a AvailabilityConfig) EffectiveRecoverThreshold() int {
+	if a.RecoverThreshold == nil {
+		return defaultRecoverThreshold
+	}
+	return *a.RecoverThreshold
+}
+
+// EffectiveAvailabilityModels 返回该档位的可用性检测清单。
+//
+// 刻意**不回落** Models 或 DefaultModels：清单为空就是"该档不做可用性检测"，
+// 是合法的明确意图。回落会造成最坏的一类不一致——探针按质量清单在跑、
+// 页面却按可用性清单显示为空，运维看不出到底在检测什么。
+//
+// 这与 EffectiveModels 的回落语义相反，是有意的差异，不要"顺手统一"。
+func (t Tier) EffectiveAvailabilityModels() []string {
+	return t.AvailabilityModels
+}
+
+// EffectiveAvailabilityCron 返回该档位实际生效的可用性 cron：
+// 自身非空则用之，否则回落到传入的兜底节奏。
+func (t Tier) EffectiveAvailabilityCron(global string) string {
+	if strings.TrimSpace(t.AvailabilityCron) != "" {
+		return t.AvailabilityCron
 	}
 	return global
 }
@@ -193,6 +292,28 @@ func (c *Config) applyDefaults() {
 	if c.Public.RetentionDays <= 0 {
 		c.Public.RetentionDays = defaultRetentionDay
 	}
+	if c.Availability.ProbeTimeout == 0 {
+		c.Availability.ProbeTimeout = defaultProbeTimeout
+	}
+	// 三个指针字段缺省时补默认值；显式写出的值（含 0）保持原样交给 validate
+	// 判断，这样配错的 0 拦得住，而"写 0 表示不清理"也表达得出来。
+	if c.Availability.FailThreshold == nil {
+		d := defaultFailThreshold
+		c.Availability.FailThreshold = &d
+	}
+	if c.Availability.RecoverThreshold == nil {
+		d := defaultRecoverThreshold
+		c.Availability.RecoverThreshold = &d
+	}
+	if c.Availability.Concurrency <= 0 {
+		c.Availability.Concurrency = defaultAvailConcurrency
+	}
+	// Availability.RetentionDays 是指针，缺省（nil）时补 30；显式写 0 保持 0
+	// 表示不清理。负值是配错而非意图，validate 里拦。
+	if c.Availability.RetentionDays == nil {
+		d := defaultAvailRetentionDays
+		c.Availability.RetentionDays = &d
+	}
 }
 
 // validate 执行 spec §4.5 的全部启动校验。
@@ -206,7 +327,94 @@ func (c *Config) validate() error {
 	if err := c.validateSchedule(); err != nil {
 		return err
 	}
+	if err := c.validateAvailability(); err != nil {
+		return err
+	}
 	return c.validateTiers()
+}
+
+// validateAvailability 执行 spec §5.3 的可用性校验。
+//
+// 停用时只校验与数据安全相关的项（保留天数），节奏与阈值一概不校验——
+// 停用的功能留着一个坏 cron 不该阻断启动，这与 validateSchedule 对
+// 禁用档位的处理一致。
+func (c *Config) validateAvailability() error {
+	a := c.Availability
+
+	if a.RetentionDays != nil && *a.RetentionDays < 0 {
+		return fmt.Errorf("availability.retention_days 不能为负，当前为 %d", *a.RetentionDays)
+	}
+	if !a.Enabled {
+		return nil
+	}
+
+	if ft := a.EffectiveFailThreshold(); ft < 1 {
+		return fmt.Errorf("availability.fail_threshold 必须 >= 1，当前为 %d", ft)
+	}
+	if rt := a.EffectiveRecoverThreshold(); rt < 1 {
+		return fmt.Errorf("availability.recover_threshold 必须 >= 1，当前为 %d", rt)
+	}
+	if a.ProbeTimeout <= 0 {
+		return fmt.Errorf("availability.probe_timeout 必须为正，当前为 %s", a.ProbeTimeout)
+	}
+
+	global, err := cron.Parse(a.Cron)
+	if err != nil {
+		return fmt.Errorf("availability.cron 无效: %w", err)
+	}
+
+	// 逐档校验自身 cron 与超时的关系。超时不小于探测间隔会让上一轮还没回来
+	// 下一轮就该发了，表现为探针堆积而非故障——很难从页面上看出来。
+	for _, t := range c.Tiers {
+		sched := global
+		if strings.TrimSpace(t.AvailabilityCron) != "" {
+			sched, err = cron.Parse(t.AvailabilityCron)
+			if err != nil {
+				return fmt.Errorf("tier %q 的 availability_cron 无效: %w", t.ID, err)
+			}
+		}
+		// 没有可用性清单的档位不会被派发，其节奏与超时的关系无意义。
+		if len(t.EffectiveAvailabilityModels()) == 0 {
+			continue
+		}
+		interval, ok := minInterval(sched)
+		if !ok {
+			continue
+		}
+		if a.ProbeTimeout >= interval {
+			return fmt.Errorf(
+				"tier %q: availability.probe_timeout (%s) 不得大于等于该档探测间隔 (%s)，否则上一轮未回下一轮已到",
+				t.ID, a.ProbeTimeout, interval)
+		}
+	}
+	return nil
+}
+
+// minInterval 求一个 cron 的最小触发间隔：从一个固定基准时刻起连取三次
+// 触发点，取相邻差的较小者。
+//
+// 不解析表达式语义——那要处理 */n、区间、列表、月末等全部分支，而我们只
+// 需要一个用于比较超时的下界。采样两段足以覆盖 */n 这类等间隔表达式，也
+// 能让"每小时第 0 和第 5 分钟"这种不等间隔表达式取到较小的那段。
+func minInterval(s *cron.Schedule) (time.Duration, bool) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	first, ok := s.Next(base)
+	if !ok {
+		return 0, false
+	}
+	second, ok := s.Next(first)
+	if !ok {
+		return 0, false
+	}
+	third, ok := s.Next(second)
+	if !ok {
+		return second.Sub(first), true
+	}
+	d1, d2 := second.Sub(first), third.Sub(second)
+	if d2 < d1 {
+		return d2, true
+	}
+	return d1, true
 }
 
 // validateSchedule 校验两档节奏的 cron 可解析。
@@ -285,6 +493,33 @@ func (c *Config) validateTiers() error {
 		}
 		if err := validateTierModels(t, c.DefaultModels); err != nil {
 			return err
+		}
+		if err := validateTierAvailabilityModels(t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateTierAvailabilityModels 校验可用性清单。
+//
+// 与 validateTierModels 的关键差异：空清单**合法**（该档不做可用性检测），
+// 而质量侧空清单要报错。这是有意的，不要统一。
+func validateTierAvailabilityModels(t Tier) error {
+	models := t.EffectiveAvailabilityModels()
+	seen := make(map[string]bool, len(models))
+	for _, m := range models {
+		if strings.TrimSpace(m) == "" {
+			return fmt.Errorf("tier %q 的 availability_models 含空模型名", t.ID)
+		}
+		if seen[m] {
+			return fmt.Errorf("tier %q 的 availability_models 中模型 %q 重复", t.ID, m)
+		}
+		seen[m] = true
+
+		// 探针按 provider 选端点与请求体格式，归类不出就无法构造请求。
+		if _, _, err := ResolveProvider(m); err != nil {
+			return fmt.Errorf("tier %q 的 availability_models: %w", t.ID, err)
 		}
 	}
 	return nil
