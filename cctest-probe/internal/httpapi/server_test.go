@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -51,11 +52,12 @@ func (f *fakeTrigger) TriggerAll(ctx context.Context, depth string) ([]scheduler
 }
 
 type serverFixture struct {
-	handler http.Handler
-	store   *store.Store
-	trigger *fakeTrigger
-	auth    *Auth
-	live    *settings.Live
+	handler      http.Handler
+	store        *store.Store
+	trigger      *fakeTrigger
+	availTrigger *fakeAvailTrigger
+	auth         *Auth
+	live         *settings.Live
 }
 
 func newServerFixture(t *testing.T) *serverFixture {
@@ -73,9 +75,17 @@ func newServerFixture(t *testing.T) *serverFixture {
 			Concurrency: 2,
 		},
 		DefaultModels: []string{"claude-opus-5-5", "gpt-6.1-sol"},
+		Availability: config.AvailabilityConfig{
+			Enabled:      true,
+			Cron:         "*/5 * * * *",
+			ProbeTimeout: 30 * time.Second,
+			Concurrency:  4,
+		},
 		Tiers: []config.Tier{
-			{ID: "tier1", Name: "1 档", SK: "sk-tier1-secret-value"},
-			{ID: "tier2", Name: "2 档", SK: "sk-tier2-secret-value"},
+			{ID: "tier1", Name: "1 档", SK: "sk-tier1-secret-value",
+				AvailabilityModels: []string{"claude-opus-5-5"}},
+			{ID: "tier2", Name: "2 档", SK: "sk-tier2-secret-value",
+				AvailabilityModels: []string{"gpt-6.1-sol"}},
 		},
 		Public: config.PublicConfig{Enabled: true, RetentionDays: 90},
 	}
@@ -85,10 +95,38 @@ func newServerFixture(t *testing.T) *serverFixture {
 	require.NoError(t, err)
 
 	trigger := &fakeTrigger{}
+	availTrigger := &fakeAvailTrigger{}
 	auth := NewAuth(testPassword, logger)
-	h := NewServer(live, st, trigger, auth, logger)
+	h := NewServer(live, st, trigger, availTrigger, auth, logger)
 
-	return &serverFixture{handler: h, store: st, trigger: trigger, auth: auth, live: live}
+	return &serverFixture{handler: h, store: st, trigger: trigger,
+		availTrigger: availTrigger, auth: auth, live: live}
+}
+
+// fakeAvailTrigger 记录可用性手工触发调用。
+type fakeAvailTrigger struct {
+	combos    []string
+	comboErr  error
+	allCalled bool
+	allErr    error
+}
+
+func (f *fakeAvailTrigger) ProbeCombo(ctx context.Context, tierID, model string, at int64) error {
+	f.combos = append(f.combos, tierID+"|"+model)
+	return f.comboErr
+}
+
+func (f *fakeAvailTrigger) ProbeAll(ctx context.Context, at int64) error {
+	f.allCalled = true
+	return f.allErr
+}
+
+// disableAvailability 把可用性总开关关掉，模拟运维在配置页上的操作。
+func (f *serverFixture) disableAvailability() error {
+	enabled := false
+	_, err := f.live.Save(context.Background(),
+		&config.Override{AvailEnabled: &enabled}, "test: disable availability")
+	return err
 }
 
 // seedCompletedRun 插入一条带全部敏感字段的完成记录。

@@ -24,8 +24,10 @@ import (
 //
 // 用标准库 ServeMux：Go 1.22+ 支持方法前缀与路径参数，这个规模的路由表
 // 不需要第三方 router。
-func NewServer(live *settings.Live, st *store.Store, trigger Trigger, auth *Auth, logger *slog.Logger) http.Handler {
-	s := &Server{live: live, store: st, trigger: trigger, auth: auth, logger: logger}
+func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
+	availTrigger AvailTrigger, auth *Auth, logger *slog.Logger) http.Handler {
+	s := &Server{live: live, store: st, trigger: trigger,
+		availTrigger: availTrigger, auth: auth, logger: logger}
 
 	mux := http.NewServeMux()
 
@@ -40,12 +42,18 @@ func NewServer(live *settings.Live, st *store.Store, trigger Trigger, auth *Auth
 	mux.HandleFunc("GET /api/overview", s.handleOverview)
 	mux.HandleFunc("GET /api/detail", s.handleDetail)
 	mux.HandleFunc("GET /api/runs", s.handleRuns)
+	// 可用性看板与探针序列同为双角色：可用率是对外的信任背书，
+	// 内部细节（错因、状态码、上游协议）由 SanitizeProbe 挡住。
+	mux.HandleFunc("GET /api/availability", s.handleAvailability)
+	mux.HandleFunc("GET /api/availability/probes", s.handleAvailabilityProbes)
 
 	// 仅管理员
 	mux.Handle("GET /api/history", auth.RequireAdmin(http.HandlerFunc(s.handleHistory)))
 	mux.Handle("GET /api/runs/{id}/raw", auth.RequireAdmin(http.HandlerFunc(s.handleRunRaw)))
 	mux.Handle("POST /api/probe", auth.RequireAdmin(http.HandlerFunc(s.handleProbe)))
 	mux.Handle("POST /api/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleProbeAll)))
+	mux.Handle("POST /api/availability/probe", auth.RequireAdmin(http.HandlerFunc(s.handleAvailabilityProbe)))
+	mux.Handle("POST /api/availability/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleAvailabilityProbeAll)))
 	// 配置页读写。GET 也要鉴权：它回传档位节奏、模型清单与变更历史，
 	// 而这些对公开面没有用处，只会多暴露一层内部结构。
 	mux.Handle("GET /api/settings", auth.RequireAdmin(http.HandlerFunc(s.handleGetSettings)))
@@ -64,9 +72,10 @@ func NewServer(live *settings.Live, st *store.Store, trigger Trigger, auth *Auth
 //
 // 与 NewServer 分开是为了让端点测试不依赖前端构建产物：
 // 测试用 NewServer，生产用这个。
-func NewServerWithStatic(live *settings.Live, st *store.Store, trigger Trigger, auth *Auth,
+func NewServerWithStatic(live *settings.Live, st *store.Store, trigger Trigger,
+	availTrigger AvailTrigger, auth *Auth,
 	logger *slog.Logger, static http.Handler) http.Handler {
-	api := NewServer(live, st, trigger, auth, logger)
+	api := NewServer(live, st, trigger, availTrigger, auth, logger)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(r.URL.Path) >= 4 && r.URL.Path[:4] == "/api" {

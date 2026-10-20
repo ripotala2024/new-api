@@ -32,13 +32,23 @@ type Trigger interface {
 	TriggerAll(ctx context.Context, depth string) ([]scheduler.ComboResult, error)
 }
 
+// AvailTrigger 是 handler 对可用性调度器的要求。
+//
+// 与 Trigger 分开：两类检测的触发语义不同（可用性没有 depth 概念，也不
+// 需要返回逐组合结果——探针免费且秒级，失败下一轮就重试）。
+type AvailTrigger interface {
+	ProbeCombo(ctx context.Context, tierID, model string, at int64) error
+	ProbeAll(ctx context.Context, at int64) error
+}
+
 // Server 持有端点依赖。
 type Server struct {
-	live    *settings.Live
-	store   *store.Store
-	trigger Trigger
-	auth    *Auth
-	logger  *slog.Logger
+	live         *settings.Live
+	store        *store.Store
+	trigger      Trigger
+	availTrigger AvailTrigger
+	auth         *Auth
+	logger       *slog.Logger
 }
 
 // cfg 返回当前生效配置。
