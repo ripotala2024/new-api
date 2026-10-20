@@ -1,0 +1,188 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
+)
+
+// availSettingsResp 只取本测试关心的字段。
+type availSettingsResp struct {
+	Availability struct {
+		Enabled              bool   `json:"enabled"`
+		EnabledYAML          bool   `json:"enabled_yaml"`
+		Cron                 string `json:"cron"`
+		CronYAML             string `json:"cron_yaml"`
+		ProbeTimeoutSec      int    `json:"probe_timeout_sec"`
+		ProbeTimeoutSecYAML  int    `json:"probe_timeout_sec_yaml"`
+		FailThreshold        int    `json:"fail_threshold"`
+		FailThresholdYAML    int    `json:"fail_threshold_yaml"`
+		RecoverThreshold     int    `json:"recover_threshold"`
+		RecoverThresholdYAML int    `json:"recover_threshold_yaml"`
+		RetentionDays        int    `json:"retention_days"`
+		RetentionDaysYAML    int    `json:"retention_days_yaml"`
+		Concurrency          int    `json:"concurrency"`
+	} `json:"availability"`
+	Tiers []struct {
+		ID                         string   `json:"id"`
+		AvailabilityModels         []string `json:"availability_models"`
+		AvailabilityModelsYAML     []string `json:"availability_models_yaml"`
+		AvailabilityCron           string   `json:"availability_cron"`
+		AvailabilityCronYAML       string   `json:"availability_cron_yaml"`
+		EffectiveAvailabilityCron  string   `json:"effective_availability_cron"`
+		AvailNextRun               int64    `json:"avail_next_run"`
+	} `json:"tiers"`
+}
+
+func fetchAvailSettings(t *testing.T, f *serverFixture) availSettingsResp {
+	t.Helper()
+	rec := f.do(t, "GET", "/api/settings", "", true)
+	require.Equal(t, 200, rec.Code)
+	var resp availSettingsResp
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	return resp
+}
+
+func TestSettingsView_ExposesAvailabilityFields(t *testing.T) {
+	f := newServerFixture(t)
+	resp := fetchAvailSettings(t, f)
+
+	assert.True(t, resp.Availability.Enabled)
+	assert.Equal(t, "*/5 * * * *", resp.Availability.Cron)
+	assert.Equal(t, 30, resp.Availability.ProbeTimeoutSec)
+	assert.Equal(t, 2, resp.Availability.FailThreshold)
+	assert.Equal(t, 2, resp.Availability.RecoverThreshold)
+	assert.Equal(t, 4, resp.Availability.Concurrency)
+
+	require.NotEmpty(t, resp.Tiers)
+	assert.Equal(t, []string{"claude-opus-5-5"}, resp.Tiers[0].AvailabilityModels)
+	assert.Equal(t, "*/5 * * * *", resp.Tiers[0].EffectiveAvailabilityCron,
+		"档位没写自身节奏时显示回落后的生效值")
+	assert.Positive(t, resp.Tiers[0].AvailNextRun, "启用时应有下次探测时刻")
+}
+
+func TestSettingsView_AvailabilityYAMLBaselineShowsOverride(t *testing.T) {
+	// 这类"文件给初值、库为准"设计的经典翻车点：运维改了 probe.yaml、
+	// 重启、没反应、查不出原因。yaml 初值与当前生效值并排显示，
+	// 覆盖关系才是可见的。
+	f := newServerFixture(t)
+
+	cron := "*/15 * * * *"
+	fail := 5
+	_, err := f.live.Save(context.Background(), &config.Override{
+		AvailCron:          &cron,
+		AvailFailThreshold: &fail,
+	}, "test: override avail")
+	require.NoError(t, err)
+
+	resp := fetchAvailSettings(t, f)
+	assert.Equal(t, "*/15 * * * *", resp.Availability.Cron, "当前生效值是覆盖后的")
+	assert.Equal(t, "*/5 * * * *", resp.Availability.CronYAML, "yaml 初值保持原样")
+	assert.Equal(t, 5, resp.Availability.FailThreshold)
+	assert.Equal(t, 2, resp.Availability.FailThresholdYAML)
+}
+
+func TestSettingsView_TierAvailabilityOverrideVisible(t *testing.T) {
+	f := newServerFixture(t)
+
+	models := []string{"gpt-6.1-sol", "claude-sonnet-5-5"}
+	tierCron := "*/30 * * * *"
+	_, err := f.live.Save(context.Background(), &config.Override{
+		Tiers: map[string]config.TierOverride{
+			"tier1": {AvailabilityModels: &models, AvailabilityCron: &tierCron},
+		},
+	}, "test: override tier avail")
+	require.NoError(t, err)
+
+	resp := fetchAvailSettings(t, f)
+	require.NotEmpty(t, resp.Tiers)
+	assert.Equal(t, models, resp.Tiers[0].AvailabilityModels)
+	assert.Equal(t, []string{"claude-opus-5-5"}, resp.Tiers[0].AvailabilityModelsYAML,
+		"yaml 初值不被覆盖影响")
+	assert.Equal(t, "*/30 * * * *", resp.Tiers[0].AvailabilityCron)
+	assert.Empty(t, resp.Tiers[0].AvailabilityCronYAML)
+	assert.Equal(t, "*/30 * * * *", resp.Tiers[0].EffectiveAvailabilityCron)
+}
+
+func TestSettingsView_EmptyAvailabilityModelsIsVisible(t *testing.T) {
+	// 清空可用性清单是合法操作（该档不做可用性检测）。配置页必须能
+	// 显示出"空"这个状态，否则运维看不出是配空了还是没加载到。
+	f := newServerFixture(t)
+
+	empty := []string{}
+	_, err := f.live.Save(context.Background(), &config.Override{
+		Tiers: map[string]config.TierOverride{"tier1": {AvailabilityModels: &empty}},
+	}, "test: clear avail models")
+	require.NoError(t, err)
+
+	resp := fetchAvailSettings(t, f)
+	assert.Empty(t, resp.Tiers[0].AvailabilityModels)
+	assert.Equal(t, []string{"claude-opus-5-5"}, resp.Tiers[0].AvailabilityModelsYAML)
+}
+
+func TestSettingsView_AvailNextRunZeroWhenDisabled(t *testing.T) {
+	// 停用时下次探测时刻为 0，页面据此显示"已停用"而不是一个永远不到的
+	// 时间。节奏被改成永不触发时同理。
+	f := newServerFixture(t)
+	require.NoError(t, f.disableAvailability())
+
+	resp := fetchAvailSettings(t, f)
+	assert.False(t, resp.Availability.Enabled)
+	for _, tr := range resp.Tiers {
+		assert.Zero(t, tr.AvailNextRun, "档位 %s", tr.ID)
+	}
+}
+
+func TestSettingsView_NeverLeaksSecrets(t *testing.T) {
+	// settingsView 这个结构体本身就是"配置页能看到什么"的边界。
+	// 新增可用性字段后再验一遍：sk 与 cctest key 一个都不能出现。
+	f := newServerFixture(t)
+	rec := f.do(t, "GET", "/api/settings", "", true)
+	require.Equal(t, 200, rec.Code)
+
+	body := rec.Body.String()
+	assert.NotContains(t, body, "sk-tier1-secret-value")
+	assert.NotContains(t, body, "sk-tier2-secret-value")
+	assert.NotContains(t, body, "cct-secret-key-value")
+	assert.NotContains(t, body, "api_key")
+	assert.NotContains(t, body, `"sk"`)
+}
+
+func TestSaveSettings_AcceptsAvailabilityOverride(t *testing.T) {
+	// 配置页保存走的是同一个端点、同一份 revision。可用性段与质量段
+	// 必须能在一次请求里一起提交——拆成两个保存会互相覆盖。
+	f := newServerFixture(t)
+
+	body := `{"note":"both sections","override":{
+		"deep_cron":"0 */6 * * *",
+		"avail_cron":"*/20 * * * *",
+		"avail_fail_threshold":3,
+		"tiers":{"tier1":{"availability_cron":"*/10 * * * *"}}
+	}}`
+	rec := f.do(t, "POST", "/api/settings", body, true)
+	require.Equal(t, 200, rec.Code)
+
+	resp := fetchAvailSettings(t, f)
+	assert.Equal(t, "*/20 * * * *", resp.Availability.Cron)
+	assert.Equal(t, 3, resp.Availability.FailThreshold)
+	assert.Equal(t, "*/10 * * * *", resp.Tiers[0].AvailabilityCron)
+}
+
+func TestSaveSettings_RejectsInvalidAvailabilityOverride(t *testing.T) {
+	// 坏覆盖必须在保存时就被拒，且现用配置不受影响——否则库里会留下一份
+	// 服务器下次启动会拒绝的配置。
+	f := newServerFixture(t)
+
+	rec := f.do(t, "POST", "/api/settings",
+		`{"note":"bad","override":{"avail_fail_threshold":0}}`, true)
+	require.Equal(t, 400, rec.Code)
+	assert.Contains(t, rec.Body.String(), "fail_threshold")
+
+	resp := fetchAvailSettings(t, f)
+	assert.Equal(t, 2, resp.Availability.FailThreshold, "现用配置未被破坏")
+}

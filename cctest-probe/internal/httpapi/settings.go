@@ -27,9 +27,36 @@ type settingsView struct {
 	// 否则运维会以为自己的设置还在生效。
 	OverrideError string `json:"override_error,omitempty"`
 
-	Schedule scheduleView       `json:"schedule"`
-	Tiers    []tierSettingsView `json:"tiers"`
-	History  []revisionView     `json:"history"`
+	Schedule     scheduleView       `json:"schedule"`
+	Availability availabilityView   `json:"availability"`
+	Tiers        []tierSettingsView `json:"tiers"`
+	History      []revisionView     `json:"history"`
+}
+
+// availabilityView 是可用性段的可调项，每项同样配 *_yaml 兄弟字段。
+//
+// ProbeTimeout 用整数秒而非 duration 字符串：页面上是数字输入框，
+// 而覆盖项（Override.AvailProbeTimeoutSec）本来就用秒。
+type availabilityView struct {
+	Enabled             bool   `json:"enabled"`
+	EnabledYAML         bool   `json:"enabled_yaml"`
+	Cron                string `json:"cron"`
+	CronYAML            string `json:"cron_yaml"`
+	ProbeTimeoutSec     int    `json:"probe_timeout_sec"`
+	ProbeTimeoutSecYAML int    `json:"probe_timeout_sec_yaml"`
+
+	FailThreshold        int `json:"fail_threshold"`
+	FailThresholdYAML    int `json:"fail_threshold_yaml"`
+	RecoverThreshold     int `json:"recover_threshold"`
+	RecoverThresholdYAML int `json:"recover_threshold_yaml"`
+
+	// RetentionDays 为 0 表示不清理。与 scheduleView.RetentionDays
+	// （只约束公开页回溯范围）不是一回事——这个是真删。
+	RetentionDays     int `json:"retention_days"`
+	RetentionDaysYAML int `json:"retention_days_yaml"`
+
+	// Concurrency 只读，理由同 scheduleView.Concurrency。
+	Concurrency int `json:"concurrency"`
 }
 
 // scheduleView 的每一项都配一个 *_yaml 兄弟字段。
@@ -70,12 +97,44 @@ type tierSettingsView struct {
 	// NextRun 是下次深测的 Unix 秒，0 表示该档当前永不触发（停用或
 	// 表达式不可达）。页面据此让"检测已停"这件事看得见。
 	NextRun int64 `json:"next_run"`
+
+	// 可用性专属。清单为空是合法状态（该档不做可用性检测），页面要能
+	// 把"空"显示出来，否则运维分不清是配空了还是没加载到。
+	AvailabilityModels     []string `json:"availability_models"`
+	AvailabilityModelsYAML []string `json:"availability_models_yaml"`
+
+	// AvailabilityCron 为空表示回落到 availability.cron 兜底节奏。
+	AvailabilityCron          string `json:"availability_cron"`
+	AvailabilityCronYAML      string `json:"availability_cron_yaml"`
+	EffectiveAvailabilityCron string `json:"effective_availability_cron"`
+
+	// AvailNextRun 下次可用性探测的 Unix 秒，0 表示永不触发。
+	AvailNextRun int64 `json:"avail_next_run"`
 }
 
 type revisionView struct {
 	ID        int64  `json:"id"`
 	Note      string `json:"note"`
 	CreatedAt int64  `json:"created_at"`
+}
+
+// availabilityViewOf 把当前生效配置与 yaml 基线并排装进视图。
+func availabilityViewOf(cur, base config.AvailabilityConfig) availabilityView {
+	return availabilityView{
+		Enabled:              cur.Enabled,
+		EnabledYAML:          base.Enabled,
+		Cron:                 cur.Cron,
+		CronYAML:             base.Cron,
+		ProbeTimeoutSec:      int(cur.ProbeTimeout.Seconds()),
+		ProbeTimeoutSecYAML:  int(base.ProbeTimeout.Seconds()),
+		FailThreshold:        cur.EffectiveFailThreshold(),
+		FailThresholdYAML:    base.EffectiveFailThreshold(),
+		RecoverThreshold:     cur.EffectiveRecoverThreshold(),
+		RecoverThresholdYAML: base.EffectiveRecoverThreshold(),
+		RetentionDays:        cur.EffectiveRetentionDays(),
+		RetentionDaysYAML:    base.EffectiveRetentionDays(),
+		Concurrency:          cur.Concurrency,
+	}
 }
 
 // handleGetSettings 返回配置页视图。仅管理员。
@@ -102,7 +161,8 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 			PublicEnabledYAML:   base.Public.Enabled,
 			Concurrency:         snap.Cfg.Schedule.Concurrency,
 		},
-		Tiers: make([]tierSettingsView, 0, len(snap.Cfg.Tiers)),
+		Availability: availabilityViewOf(snap.Cfg.Availability, base.Availability),
+		Tiers:        make([]tierSettingsView, 0, len(snap.Cfg.Tiers)),
 	}
 
 	baseTiers := make(map[string]config.Tier, len(base.Tiers))
@@ -125,6 +185,16 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		if next, ok := snap.NextRun(t.ID, now); ok {
 			tv.NextRun = next.Unix()
 		}
+
+		tv.AvailabilityModels = t.EffectiveAvailabilityModels()
+		tv.AvailabilityModelsYAML = bt.EffectiveAvailabilityModels()
+		tv.AvailabilityCron = t.AvailabilityCron
+		tv.AvailabilityCronYAML = bt.AvailabilityCron
+		tv.EffectiveAvailabilityCron = t.EffectiveAvailabilityCron(snap.Cfg.Availability.Cron)
+		if next, ok := snap.AvailNextRun(t.ID, now); ok {
+			tv.AvailNextRun = next.Unix()
+		}
+
 		view.Tiers = append(view.Tiers, tv)
 	}
 
