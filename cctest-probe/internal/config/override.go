@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/cctest-probe/internal/cron"
 )
@@ -43,6 +44,21 @@ type Override struct {
 	RetentionDays   *int    `json:"retention_days,omitempty"`
 	PublicEnabled   *bool   `json:"public_enabled,omitempty"`
 
+	// 可用性检测的可覆盖项。
+	//
+	// AvailProbeTimeoutSec 用整数秒而非 duration 字符串：JSON 里没有
+	// duration 类型，存字符串就要在覆盖层再做一次解析与校验，而页面上
+	// 本来就是一个数字输入框。
+	//
+	// availability.concurrency 刻意不开放：并发闸门是固定容量的 channel，
+	// 热改需要换实现，为一个几乎不动的参数不值当（同 schedule.concurrency）。
+	AvailEnabled          *bool   `json:"avail_enabled,omitempty"`
+	AvailCron             *string `json:"avail_cron,omitempty"`
+	AvailFailThreshold    *int    `json:"avail_fail_threshold,omitempty"`
+	AvailRecoverThreshold *int    `json:"avail_recover_threshold,omitempty"`
+	AvailRetentionDays    *int    `json:"avail_retention_days,omitempty"`
+	AvailProbeTimeoutSec  *int    `json:"avail_probe_timeout_sec,omitempty"`
+
 	// Tiers 按档位 id 索引。只能覆盖 yaml 里已存在的档位。
 	Tiers map[string]TierOverride `json:"tiers,omitempty"`
 }
@@ -56,6 +72,12 @@ type TierOverride struct {
 	Name   *string   `json:"name,omitempty"`
 	Cron   *string   `json:"cron,omitempty"`
 	Models *[]string `json:"models,omitempty"`
+
+	// AvailabilityModels 与 Models 同样用 *[]string 区分"没覆盖"与"清空"，
+	// 但**清空是允许的**：可用性清单为空表示"该档不做可用性检测"，是合法
+	// 的明确意图。这与 Models 清空被拒绝相反，不要"顺手统一"。
+	AvailabilityModels *[]string `json:"availability_models,omitempty"`
+	AvailabilityCron   *string   `json:"availability_cron,omitempty"`
 }
 
 // Encode 把覆盖项序列化成入库用的 JSON。
@@ -120,6 +142,30 @@ func applyScalarOverrides(out *Config, ov *Override) {
 	if ov.PublicEnabled != nil {
 		out.Public.Enabled = *ov.PublicEnabled
 	}
+	applyAvailabilityOverrides(out, ov)
+}
+
+func applyAvailabilityOverrides(out *Config, ov *Override) {
+	if ov.AvailEnabled != nil {
+		out.Availability.Enabled = *ov.AvailEnabled
+	}
+	if ov.AvailCron != nil {
+		out.Availability.Cron = *ov.AvailCron
+	}
+	// 三个阈值字段在 Config 侧是指针（nil = 用默认值）。覆盖时拷一份新值
+	// 而非直接存 ov 的指针：ov 可能被调用方复用或改动。
+	if ov.AvailFailThreshold != nil {
+		out.Availability.FailThreshold = copyIntPtr(ov.AvailFailThreshold)
+	}
+	if ov.AvailRecoverThreshold != nil {
+		out.Availability.RecoverThreshold = copyIntPtr(ov.AvailRecoverThreshold)
+	}
+	if ov.AvailRetentionDays != nil {
+		out.Availability.RetentionDays = copyIntPtr(ov.AvailRetentionDays)
+	}
+	if ov.AvailProbeTimeoutSec != nil {
+		out.Availability.ProbeTimeout = time.Duration(*ov.AvailProbeTimeoutSec) * time.Second
+	}
 }
 
 // applyTierOverrides 按 id 把档位覆盖写进 out。未知 id 报错。
@@ -156,6 +202,21 @@ func applyTierOverrides(out *Config, tiers map[string]TierOverride) error {
 				return fmt.Errorf("档位 %q 的模型清单不能为空：清空等于让该档静默停止检测", id)
 			}
 			out.Tiers[idx].Models = append([]string(nil), *to.Models...)
+		}
+		if to.AvailabilityCron != nil {
+			expr := strings.TrimSpace(*to.AvailabilityCron)
+			// 空串是合法的"回落到兜底节奏"，不校验。
+			if expr != "" {
+				if _, err := cron.Parse(expr); err != nil {
+					return fmt.Errorf("档位 %q 的 availability_cron 无效: %w", id, err)
+				}
+			}
+			out.Tiers[idx].AvailabilityCron = expr
+		}
+		// 刻意**不**检查长度：清空可用性清单表示"该档不做可用性检测"，
+		// 是合法的明确意图。与上面 Models 的处理相反，见 TierOverride 注释。
+		if to.AvailabilityModels != nil {
+			out.Tiers[idx].AvailabilityModels = append([]string(nil), *to.AvailabilityModels...)
 		}
 	}
 	return nil
