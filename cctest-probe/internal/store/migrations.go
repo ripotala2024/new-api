@@ -75,5 +75,60 @@ func Migrations() []string {
 			note         TEXT    NOT NULL DEFAULT '',
 			created_at   INTEGER NOT NULL
 		)`,
+
+		// availability_probes：一次可用性探针一行。
+		//
+		// 与 probe_runs 分表而非共用：两者的字段几乎不重叠（这边没有分数、
+		// 没有 cctest 任务 id、没有判定键），而共表会让 probe_runs 的每一行
+		// 多出一半恒为空的列。更要紧的是保留策略不同——探针按天删，
+		// 质量检测历史是付费产生的，一行都不删。
+		//
+		// 为什么 outcome 不加 CHECK 约束：同 verdict_key。将来加一种判定时
+		// 约束会让写入失败，等于丢掉一次已发生的探测。
+		//
+		// 为什么 http_status 允许 0：传输层失败没有状态码。用 0 而非 NULL
+		// 是因为查询里要按它分组，NULL 在 SQL 里的传染性比一个哨兵值麻烦。
+		`CREATE TABLE IF NOT EXISTS availability_probes (
+			id            INTEGER PRIMARY KEY AUTOINCREMENT,
+			tier_id       TEXT    NOT NULL,
+			model         TEXT    NOT NULL,
+			provider      TEXT    NOT NULL DEFAULT '',
+			outcome       TEXT    NOT NULL,
+			http_status   INTEGER NOT NULL DEFAULT 0,
+			latency_ms    INTEGER NOT NULL DEFAULT 0,
+			error_message TEXT    NOT NULL DEFAULT '',
+			-- scheduled / manual。都计入状态机，但排障时要能区分
+			-- 某条记录是人点出来的还是自己跑的。
+			source        TEXT    NOT NULL DEFAULT 'scheduled',
+			probed_at     INTEGER NOT NULL
+		)`,
+
+		// 看板取"每组合最新一条"、详情页取趋势、可用率统计按组合+时间窗，
+		// 三者都走这个复合索引。
+		`CREATE INDEX IF NOT EXISTS idx_probes_combo ON availability_probes(tier_id, model, probed_at DESC)`,
+		// 到期清理按时间全表扫，没索引会随表增长越来越慢。
+		`CREATE INDEX IF NOT EXISTS idx_probes_probed ON availability_probes(probed_at)`,
+
+		// availability_state：每个 tier×model 的当前状态，一组合一行。
+		//
+		// 为什么单独存而不是每次从 availability_probes 现算：连败/连胜计数
+		// 是状态机的内部状态，现算要回溯到上一次状态翻转，而那个边界本身
+		// 就要靠计数确定——会绕回来。存一行当前状态，每次探针后增量更新。
+		//
+		// 为什么 changed_at 与 updated_at 都存：前者是状态翻转的时刻
+		// （"已故障 2 小时"要用它算），后者是最后一次探针的时刻
+		// （"5 分钟没更新"说明调度器停了）。合成一个就丢掉一个信号。
+		`CREATE TABLE IF NOT EXISTS availability_state (
+			tier_id           TEXT    NOT NULL,
+			model             TEXT    NOT NULL,
+			status            TEXT    NOT NULL,
+			consecutive_fails INTEGER NOT NULL DEFAULT 0,
+			consecutive_oks   INTEGER NOT NULL DEFAULT 0,
+			-- 状态翻转时刻。用于"已故障多久"。
+			changed_at        INTEGER NOT NULL,
+			-- 最后一次探针时刻。用于判断调度器是否还在跑。
+			updated_at        INTEGER NOT NULL,
+			PRIMARY KEY (tier_id, model)
+		)`,
 	}
 }
