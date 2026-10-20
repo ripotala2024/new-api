@@ -1,5 +1,6 @@
 import {
   DashboardOutlined,
+  HeartOutlined,
   HistoryOutlined,
   LoginOutlined,
   LogoutOutlined,
@@ -21,6 +22,7 @@ const HEADER_HEIGHT = 56;
 /** 菜单 key → 路由。未命中回总览，这样新增菜单项忘了登记也不会跳到空白页。 */
 const MENU_PATHS: Record<string, string> = {
   overview: '/',
+  availability: '/availability',
   history: '/history',
   settings: '/settings',
 };
@@ -31,6 +33,7 @@ export default function AppLayout() {
   const location = useLocation();
 
   const selectedKey = useMemo(() => {
+    if (location.pathname.startsWith('/availability')) return 'availability';
     if (location.pathname.startsWith('/history')) return 'history';
     if (location.pathname.startsWith('/settings')) return 'settings';
     return 'overview';
@@ -39,8 +42,10 @@ export default function AppLayout() {
   // 普通用户只有「总览看板」一项。「检测历史」整项不渲染而非置灰：
   // 置灰会引出"为什么点不了"的疑问，也给了端点线索。
   const menuItems = useMemo<MenuProps['items']>(() => {
+    // 可用性对两种角色都可见，与总览同级：可用率是对外的信任背书。
     const items: MenuProps['items'] = [
       { key: 'overview', icon: <DashboardOutlined />, label: '总览看板' },
+      { key: 'availability', icon: <HeartOutlined />, label: '可用性' },
     ];
     if (isAdmin) {
       items.push({ key: 'history', icon: <HistoryOutlined />, label: '检测历史' });

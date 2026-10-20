@@ -1,7 +1,9 @@
 import type {
+  AvailabilityResponse,
   ConfigResponse,
   DetailResponse,
   OverviewResponse,
+  ProbesResponse,
   RunsResponse,
   SessionResponse,
   SettingsOverride,
@@ -109,3 +111,29 @@ export async function fetchRunRaw(id: number): Promise<string> {
   if (!resp.ok) throw new ApiError(`获取原始响应失败（${resp.status}）`, resp.status);
   return JSON.stringify(await resp.json(), null, 2);
 }
+
+/* ===== 可用性检测 ===== */
+
+export const fetchAvailability = () => request<AvailabilityResponse>('/api/availability');
+
+export const fetchProbes = (tier: string, model: string) =>
+  request<ProbesResponse>(
+    `/api/availability/probes?tier=${encodeURIComponent(tier)}&model=${encodeURIComponent(model)}`,
+  );
+
+/**
+ * 手工探一个组合。探针免费（不花 cctest credit），但会真实打到目标站，
+ * 故仍计入该档位令牌的额度与主站消费日志。
+ */
+export const triggerAvailProbe = (tier: string, model: string) =>
+  request<{ status: string }>('/api/availability/probe', {
+    method: 'POST',
+    body: JSON.stringify({ tier, model }),
+  });
+
+/**
+ * 手工探全部组合。走完整一轮（含"同轮全失败判为探针侧异常"的判定），
+ * 故与逐个点一遍不等价——后者每次只有一个组合，判不出探针侧异常。
+ */
+export const triggerAvailProbeAll = () =>
+  request<{ status: string }>('/api/availability/probe-all', { method: 'POST' });

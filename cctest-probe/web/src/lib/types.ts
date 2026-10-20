@@ -111,6 +111,7 @@ export interface SettingsResponse {
   /** 非空表示库里的覆盖没生效，当前跑的是 yaml 初值，页面必须显眼提示 */
   override_error?: string;
   schedule: ScheduleSettings;
+  availability: AvailabilitySettings;
   tiers: TierSettings[];
   history: SettingsRevision[];
 }
@@ -142,6 +143,16 @@ export interface TierSettings {
   models_yaml: string[];
   /** 0 表示该档当前永不触发（定时停用），页面须明示 */
   next_run: number;
+
+  /** 空数组是合法状态：该档不做可用性检测。页面要把"空"显示出来 */
+  availability_models: string[];
+  availability_models_yaml: string[];
+  /** 空串表示回落到 availability.cron 兜底节奏 */
+  availability_cron: string;
+  availability_cron_yaml: string;
+  effective_availability_cron: string;
+  /** 0 表示该档可用性探测永不触发 */
+  avail_next_run: number;
 }
 
 export interface SettingsRevision {
@@ -162,6 +173,15 @@ export interface SettingsOverride {
   check_token_usage?: boolean;
   retention_days?: number;
   public_enabled?: boolean;
+
+  avail_enabled?: boolean;
+  avail_cron?: string;
+  avail_fail_threshold?: number;
+  avail_recover_threshold?: number;
+  /** 0 表示不清理，是合法意图而非"未设置" */
+  avail_retention_days?: number;
+  avail_probe_timeout_sec?: number;
+
   tiers?: Record<string, TierOverride>;
 }
 
@@ -169,4 +189,100 @@ export interface TierOverride {
   name?: string;
   cron?: string;
   models?: string[];
+  /**
+   * 空数组表示"清空"（该档不做可用性检测），是允许的。
+   * 这与 models 清空被后端拒绝相反，不要对齐两者。
+   */
+  availability_models?: string[];
+  availability_cron?: string;
+}
+
+/* ===== 可用性检测 ===== */
+
+/**
+ * 可用性状态三态。
+ *
+ * unknown 与 down 必须在页面上区分开：前者是"还没攒够样本"（新加的模型、
+ * 刚重启的服务、刚清理完的库），后者是"确实挂了"。把 unknown 画成红色
+ * 等于凭空抹黑自己的服务。
+ */
+export type AvailStatus = 'up' | 'down' | 'unknown';
+
+/**
+ * 后端 ProbeView 的镜像。
+ *
+ * outcome 对两种角色取值域不同：未登录拿到归并后的三类
+ * （ok / failed / no_data），管理员拿到四态原值。前端按字符串处理，
+ * 不要穷举——新增一种判定时不该让页面崩。
+ *
+ * 管理员专属字段全部可选，理由同 RunView：后端不下发而非置空。
+ */
+export interface ProbeView {
+  tier_id: string;
+  model: string;
+  outcome: string;
+  latency_ms: number;
+  probed_at: number;
+
+  /* 以下仅管理员可见 */
+  http_status?: number;
+  error_message?: string;
+  provider?: string;
+  source?: 'scheduled' | 'manual';
+}
+
+export interface AvailModel {
+  model: string;
+  status: AvailStatus;
+  latest: ProbeView | null;
+  /** null 表示窗口内没有有效样本——页面要显示"—"而不是 0% */
+  uptime_percent: number | null;
+  sample_count: number;
+  /** 被排除出可用率的探针侧失败数。偏高说明我们自己的监控有问题 */
+  probe_side_count: number;
+  consecutive_fails: number;
+  consecutive_oks: number;
+  /** 状态翻转时刻，供显示"已故障多久" */
+  changed_at: number;
+  /** 0 表示永不触发（停用或节奏被改坏），页面须明示 */
+  next_probe: number;
+}
+
+export interface AvailTier {
+  id: string;
+  name: string;
+  /** 空数组表示该档未配置可用性检测，页面要显示空态而非隐藏档位 */
+  models: AvailModel[];
+}
+
+export interface AvailabilityResponse {
+  enabled: boolean;
+  uptime_window_h: number;
+  fail_threshold: number;
+  recover_threshold: number;
+  tiers: AvailTier[];
+}
+
+export interface ProbesResponse {
+  tier: string;
+  model: string;
+  probes: ProbeView[];
+}
+
+export interface AvailabilitySettings {
+  enabled: boolean;
+  enabled_yaml: boolean;
+  cron: string;
+  cron_yaml: string;
+  probe_timeout_sec: number;
+  probe_timeout_sec_yaml: number;
+  fail_threshold: number;
+  fail_threshold_yaml: number;
+  recover_threshold: number;
+  recover_threshold_yaml: number;
+  /** 0 表示不清理 */
+  retention_days: number;
+  retention_days_yaml: number;
+  /** 只读，理由同 ScheduleSettings.concurrency */
+  concurrency: number;
 }

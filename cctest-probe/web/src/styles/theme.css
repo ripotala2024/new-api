@@ -796,3 +796,93 @@
   margin-bottom: 18px;
   line-height: 1.6;
 }
+
+/* ===== 可用性看板 ===== */
+
+/* 状态做成卡片主体。字号比质量看板的分数小一档——
+   "正常/故障"是文字，占宽比两位数大得多。 */
+.avail-state {
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+}
+
+.avail-uptime {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  margin-left: auto;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.avail-uptime i {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+/* 档位空态。不让档位整个消失——消失会让人以为配置丢了。 */
+.empty-hint {
+  padding: 18px 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  color: var(--text-dim);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* 气泡内的探针序列 */
+.probe-row {
+  display: grid;
+  grid-template-columns: 64px 72px auto 1fr;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 0;
+  font-size: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.probe-row:first-of-type {
+  border-top: none;
+}
+
+.probe-time {
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.probe-outcome {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.probe-status,
+.probe-latency {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.probe-src {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+/* 错因可能很长，单行截断并用 title 兜住全文 */
+.probe-err {
+  grid-column: 1 / -1;
+  color: var(--st-down);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tone-up { color: var(--st-up); }
+.tone-mid { color: var(--st-mid); }
+.tone-down { color: var(--st-down); }
+.tone-none { color: var(--text-dim); }
