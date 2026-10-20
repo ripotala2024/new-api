@@ -33,10 +33,21 @@ export default function Availability() {
   const [probingAll, setProbingAll] = useState(false);
 
   // 展开的分组记进 URL：23 条线路默认全折叠，而"把某条线路的视图发给
-  // 同事"是排障时的常见动作。嵌入页不写 URL——那是客户的 iframe。
+  // 同事"是排障时的常见动作。
+  //
+  // 嵌入页**不写** URL，只读：那是客户页面里的 iframe，我们改它的地址栏
+  // 等于往别人的浏览历史里塞我们的 UI 状态。读仍然允许——运维可以用
+  // /embed/availability?g=xxx 直接嵌一个默认展开某条线路的视图。
   const [params, setParams] = useSearchParams();
-  const expanded = params.get('g')?.split(',').filter(Boolean) ?? [];
+  const [localExpanded, setLocalExpanded] = useState<string[]>(
+    () => params.get('g')?.split(',').filter(Boolean) ?? [],
+  );
+  const expanded = embedded ? localExpanded : (params.get('g')?.split(',').filter(Boolean) ?? []);
   const setExpanded = (keys: string[]) => {
+    if (embedded) {
+      setLocalExpanded(keys);
+      return;
+    }
     const next = new URLSearchParams(params);
     if (keys.length === 0) next.delete('g');
     else next.set('g', keys.join(','));
