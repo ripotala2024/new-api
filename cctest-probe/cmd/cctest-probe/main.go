@@ -21,6 +21,7 @@ import (
 
 	"github.com/joho/godotenv"
 
+	"github.com/QuantumNous/new-api/cctest-probe/internal/availability"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/cctest"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/httpapi"
@@ -95,8 +96,20 @@ func run() error {
 
 	sched.Start(ctx)
 
+	// 可用性检测：自己直连目标站，不经 cctest。
+	//
+	// 即便 availability.enabled 为 false 也照常启动：开关在每轮开头判，
+	// 这样运维在配置页上打开后不必重启。清理任务同理——过期数据该清的
+	// 还得清。
+	prober := availability.NewProber(cfg.TargetURL, &http.Client{Timeout: httpClientTimeout})
+	availSched := availability.NewScheduler(prober, st, live, logger)
+	availSched.Start(ctx)
+
+	cleaner := availability.NewCleaner(st, live, logger)
+	cleaner.Start(ctx)
+
 	auth := httpapi.NewAuth(adminPassword, logger)
-	handler := httpapi.NewServerWithStatic(live, st, sched, auth, logger, web.Handler())
+	handler := httpapi.NewServerWithStatic(live, st, sched, availSched, auth, logger, web.Handler())
 
 	srv := &http.Server{
 		Addr:              ":" + envOr("CCP_PORT", defaultPort),
@@ -128,6 +141,9 @@ func run() error {
 	// 等调度器把在跑的检测收尾：中途掐断会留下 running 状态的记录，
 	// 虽然下次启动会清理，但白白浪费已付费的那次检测。
 	sched.Wait()
+	// 可用性探针没有付费损失，但等它收尾能避免 SQLite 在写入中途被关掉。
+	availSched.Wait()
+	cleaner.Wait()
 	return nil
 }
 
