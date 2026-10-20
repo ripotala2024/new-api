@@ -89,8 +89,8 @@ type CheckResult struct {
 	// 浅测返回 mode:"attribution" + provider:"claude"/"codex"，
 	// 深测**两个字段都不存在**，故二者在深测结果里恒为空串。
 	// 不要据此认为解析出错——IsDeep() 正是靠这个差异判定的。
-	Mode     string `json:"mode"`
-	Provider string `json:"provider"`
+	Mode          string         `json:"mode"`
+	Provider      string         `json:"provider"`
 	Step          int            `json:"step"`
 	StepName      string         `json:"stepName"`
 	Progress      float64        `json:"progress"`

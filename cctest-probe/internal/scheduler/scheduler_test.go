@@ -22,7 +22,7 @@ type fakeProbe struct {
 	calls []probeCall
 
 	// block 非 nil 时每次调用都等它，用于观测并发峰值。
-	block   chan struct{}
+	block    chan struct{}
 	inFlight atomic.Int32
 	peak     atomic.Int32
 

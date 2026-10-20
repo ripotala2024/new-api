@@ -67,6 +67,11 @@ type Result struct {
 	LatencyMs  int64
 	// ErrorMessage 已脱敏且已截断，可直接入库。成功时为空。
 	ErrorMessage string
+	// Proto 是**实际用成的**协议，不是按模型名重算的首选协议。
+	//
+	// 回退过的组合（responses → chat_completions）必须带着真正用成的那个
+	// 走：落库处重算会记成一个对该模型失败过的协议，而它是管理员可见的。
+	Proto ProtoKind
 }
 
 // Prober 对目标站发单次最小请求。
@@ -122,12 +127,22 @@ func (p *Prober) Probe(ctx context.Context, g config.Group, model string, timeou
 
 // isProtoUnsupported 判断失败是否源自"该协议此模型不支持"。
 //
-// 判据是 500 + 响应体含 not implemented。只认这一种组合——放宽到所有 5xx
-// 会让真实的网关错误也触发回退，那等于把每次探针的成本翻倍。
+// 判据是 500 加上两个标志之一：错因含 not implemented（大小写不敏感），
+// 或网关的稳定错误码 convert_request_failed。
+//
+// 只认 500——放宽到所有 5xx 会让真实的网关错误也触发回退，那等于把每次
+// 失败探针的成本翻倍。503/502/超时都过不了这一关，所以真故障不会被探两次。
+//
+// 认两个标志而非一个：错因入库前会被压缩并截断到 512 字节（见 sanitize），
+// 网关哪天把这句话包得更深、或改成 Not Implemented，单看一个子串就会
+// 静默失效——而失效的表现是那几个模型变成持续红色，与真故障同形。
 func isProtoUnsupported(res Result) bool {
-	return res.Outcome == OutcomeHTTPError &&
-		res.HTTPStatus == http.StatusInternalServerError &&
-		strings.Contains(res.ErrorMessage, "not implemented")
+	if res.Outcome != OutcomeHTTPError || res.HTTPStatus != http.StatusInternalServerError {
+		return false
+	}
+	msg := strings.ToLower(res.ErrorMessage)
+	return strings.Contains(msg, "not implemented") ||
+		strings.Contains(msg, "convert_request_failed")
 }
 
 // probeWith 按指定协议发一次探针。
@@ -151,6 +166,7 @@ func (p *Prober) probeWith(ctx context.Context, proto ProtoKind,
 			Outcome:      OutcomeTransportError,
 			LatencyMs:    time.Since(start).Milliseconds(),
 			ErrorMessage: sanitize(err.Error()),
+			Proto:        proto,
 		}, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -165,6 +181,7 @@ func (p *Prober) probeWith(ctx context.Context, proto ProtoKind,
 			HTTPStatus:   resp.StatusCode,
 			LatencyMs:    latency,
 			ErrorMessage: sanitize(string(body)),
+			Proto:        proto,
 		}, nil
 	}
 	if readErr != nil {
@@ -174,6 +191,7 @@ func (p *Prober) probeWith(ctx context.Context, proto ProtoKind,
 			HTTPStatus:   resp.StatusCode,
 			LatencyMs:    latency,
 			ErrorMessage: sanitize(readErr.Error()),
+			Proto:        proto,
 		}, nil
 	}
 
@@ -183,6 +201,7 @@ func (p *Prober) probeWith(ctx context.Context, proto ProtoKind,
 			HTTPStatus:   resp.StatusCode,
 			LatencyMs:    latency,
 			ErrorMessage: sanitize(msg),
+			Proto:        proto,
 		}, nil
 	}
 
@@ -190,6 +209,7 @@ func (p *Prober) probeWith(ctx context.Context, proto ProtoKind,
 		Outcome:    OutcomeOK,
 		HTTPStatus: resp.StatusCode,
 		LatencyMs:  latency,
+		Proto:      proto,
 	}, nil
 }
 

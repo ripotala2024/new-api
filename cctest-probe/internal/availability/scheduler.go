@@ -357,9 +357,13 @@ func (s *Scheduler) persistOne(ctx context.Context, r comboResult, at int64,
 		TierID:  r.group.Tier,
 		GroupID: r.group.ID,
 		Model:   r.model,
-		// provider 记的是探针用的协议，不再是 cctest 的 provider 分类——
-		// 后者对这个站上 75 个模型都归类不出（契约 §2.3）。
-		Provider:     ResolveProto(r.model).String(),
+		// provider 记的是**实际用成的**探针协议，不是按模型名重算的首选
+		// 协议——回退过的组合（responses → chat_completions）重算会记成
+		// 一个对该模型失败过的协议，而它在管理员气泡里看得到。
+		//
+		// 也不再是 cctest 的 provider 分类：后者对这个站上 75 个模型都
+		// 归类不出（契约 §2.3）。
+		Provider:     r.result.Proto.String(),
 		Outcome:      string(r.result.Outcome),
 		HTTPStatus:   r.result.HTTPStatus,
 		LatencyMs:    r.result.LatencyMs,

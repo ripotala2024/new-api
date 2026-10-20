@@ -141,6 +141,12 @@ type availModelView struct {
 	// （新加的模型、刚清理完的库、刚重启的服务）。
 	UptimePercent *float64 `json:"uptime_percent"`
 	SampleCount   int      `json:"sample_count"`
+	// okCount 不下发，只供分组聚合用。
+	//
+	// 必须带着整数走：从 UptimePercent 反推 OK 数要先除再乘，int() 截断，
+	// 最坏把分组可用率腰斩（3 个模型各 2/3 会算成 33% 而非 67%）。
+	// UptimePercent 是展示值，不是真相的来源。
+	okCount int
 	// ProbeSideCount 被排除出可用率的探针侧失败数。这个数字高说明我们
 	// 自己的监控有问题，而不是目标站有问题。
 	ProbeSideCount int `json:"probe_side_count"`
@@ -178,6 +184,11 @@ type availGroupView struct {
 	UnknownCount int `json:"unknown_count"`
 	// UptimePercent 是该分组全部样本的合并可用率，nil 表示没有有效样本。
 	UptimePercent *float64 `json:"uptime_percent"`
+	// ProbeSideCount 被排除出可用率的探针侧失败数。
+	//
+	// 折叠态下这是唯一能看出"分母被削薄"的信号——client_profile 失效会让
+	// 整个分组被判探针侧异常，而那时的可用率不是"服务好着"而是"没在看"。
+	ProbeSideCount int `json:"probe_side_count"`
 }
 
 type availTierView struct {
@@ -273,12 +284,14 @@ func buildAvailGroupView(g config.Group, isAdmin bool,
 		default:
 			view.UnknownCount++
 		}
-		// 分组可用率按样本合并，而不是对各模型的百分比取平均——后者会让
-		// 一个只探过 1 次的模型与探过 100 次的模型等权。
+		// 分组可用率按**整数样本数**合并。
+		//
+		// 两件事都要避开：对各模型的百分比取平均会让只探过 1 次的模型与
+		// 探过 100 次的等权；而从百分比反推 OK 数（先除再乘后 int 截断）
+		// 会系统性低报——3 个模型各 2/3 会算成 33% 而非 67%。
 		sampleTotal += mv.SampleCount
-		if mv.UptimePercent != nil {
-			okTotal += int(float64(mv.SampleCount) * *mv.UptimePercent / 100)
-		}
+		okTotal += mv.okCount
+		view.ProbeSideCount += mv.ProbeSideCount
 		view.Models = append(view.Models, mv)
 	}
 	if sampleTotal > 0 {
@@ -312,6 +325,7 @@ func buildAvailModelView(tierID, groupID, model string, isAdmin bool,
 	// 组合从未探测过时 map 里没有这个键，零值即"没数据"。
 	stats := statsByCombo[key]
 	view.SampleCount = stats.Total
+	view.okCount = stats.OKCount
 	view.ProbeSideCount = stats.ProbeSideCount
 	if stats.Total > 0 {
 		pct := stats.UptimePercent
