@@ -29,11 +29,13 @@ import type { AvailModel, ProbeView } from '../lib/types';
 export default function ProbeTooltip({
   tierID,
   view,
+  failThreshold,
   isAdmin,
   children,
 }: {
   tierID: string;
   view: AvailModel;
+  failThreshold: number;
   isAdmin: boolean;
   children: ReactNode;
 }) {
@@ -56,7 +58,15 @@ export default function ProbeTooltip({
 
   return (
     <Popover
-      content={<PopBody view={view} isAdmin={isAdmin} probes={probes} loading={loading} />}
+      content={
+        <PopBody
+          view={view}
+          failThreshold={failThreshold}
+          isAdmin={isAdmin}
+          probes={probes}
+          loading={loading}
+        />
+      }
       placement="right"
       mouseEnterDelay={0.15}
       overlayClassName="score-pop"
@@ -70,21 +80,23 @@ export default function ProbeTooltip({
 
 function PopBody({
   view,
+  failThreshold,
   isAdmin,
   probes,
   loading,
 }: {
   view: AvailModel;
+  failThreshold: number;
   isAdmin: boolean;
   probes: ProbeView[] | null;
   loading: boolean;
 }) {
-  const state = availDisplayState(view);
+  const state = availDisplayState(view, failThreshold);
 
   return (
     <div className="pop">
       <div className="pop-head">
-        <span className={`pop-score score-${probeTone(view.latest?.outcome ?? '')}`}>
+        <span className={`pop-score score-${view.latest ? probeTone(view.latest) : 'none'}`}>
           {formatUptime(view.uptime_percent)}
         </span>
         <span className="pop-verdict">
@@ -171,7 +183,7 @@ function RecentProbes({
 }
 
 function ProbeRow({ probe, isAdmin }: { probe: ProbeView; isAdmin: boolean }) {
-  const tone = probeTone(probe.outcome);
+  const tone = probeTone(probe);
   return (
     <div className={`probe-row tone-${tone}`}>
       <span className="probe-time">{formatAgo(probe.probed_at)}</span>

@@ -3,8 +3,11 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
+
+	"github.com/QuantumNous/new-api/cctest-probe/internal/availability"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,11 +79,13 @@ func TestSanitizeProbe_AdminSeesEverything(t *testing.T) {
 func TestSanitizeProbe_PublicOutcomeMerging(t *testing.T) {
 	// 公开面只给三类。细分类型本身在泄漏架构信息：bad_response 告诉外人
 	// 我们前面有个会改写响应的中间层，transport_error 暴露网络拓扑特征。
+	//
+	// 正常轮的失败一律 failed——**包括连不上**。客户此刻用不了就是用不了。
 	cases := map[string]string{
 		store.OutcomeOK:             ProbeClassOK,
 		store.OutcomeHTTPError:      ProbeClassFailed,
 		store.OutcomeBadResponse:    ProbeClassFailed,
-		store.OutcomeTransportError: ProbeClassNoData,
+		store.OutcomeTransportError: ProbeClassFailed,
 	}
 	for internal, public := range cases {
 		v := SanitizeProbe(store.Probe{Outcome: internal}, false)
@@ -88,12 +93,38 @@ func TestSanitizeProbe_PublicOutcomeMerging(t *testing.T) {
 	}
 }
 
-func TestSanitizeProbe_TransportErrorIsNoDataNotFailed(t *testing.T) {
-	// 单拎出来：transport_error 可能是我们自己的网络问题。
-	// 对公开面报 failed 等于凭空指控自己的服务挂了。
-	v := SanitizeProbe(store.Probe{Outcome: store.OutcomeTransportError}, false)
+func TestSanitizeProbe_ProbeSideRoundIsNoDataNotFailed(t *testing.T) {
+	// 探针侧异常轮对公开面是 no_data：那是我们自己的网络问题，
+	// 报 failed 等于凭空指控自己的服务挂了。
+	//
+	// 判据是 round_verdict 而非 outcome——这个区分是整条修复的核心。
+	// 按 outcome 判会让目标站连不上时对客户显示"无有效观测"，
+	// 把一次真实故障粉饰成监控缺数据。
+	v := SanitizeProbe(store.Probe{
+		Outcome:      store.OutcomeTransportError,
+		RoundVerdict: store.RoundProbeSide,
+	}, false)
 	assert.Equal(t, ProbeClassNoData, v.Outcome)
-	assert.NotEqual(t, ProbeClassFailed, v.Outcome)
+
+	// 同一个 outcome，正常轮 → failed。
+	v = SanitizeProbe(store.Probe{Outcome: store.OutcomeTransportError}, false)
+	assert.Equal(t, ProbeClassFailed, v.Outcome, "正常轮连不上是真故障")
+}
+
+func TestSanitizeProbe_RoundVerdictNotLeakedToPublic(t *testing.T) {
+	// round_verdict 是内部判据，公开面的 no_data 已把结论说完。
+	p := store.Probe{
+		Outcome:      store.OutcomeTransportError,
+		RoundVerdict: store.RoundProbeSide,
+	}
+	raw, err := json.Marshal(SanitizeProbe(p, false))
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "round_verdict")
+
+	// 管理员要看到它：排障时需要知道这次失败算谁的。
+	raw, err = json.Marshal(SanitizeProbe(p, true))
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "round_verdict")
 }
 
 func TestSanitizeProbe_AdminKeepsRawOutcome(t *testing.T) {
@@ -302,4 +333,35 @@ func TestAvailabilityOverview_DisabledStillReturnsSkeleton(t *testing.T) {
 			assert.Zero(t, m.NextProbe, "停用时没有下次探测时刻")
 		}
 	}
+}
+
+func TestTriggerAvailProbe_DedupeReturns409(t *testing.T) {
+	// 去重窗口内重复触发是**时机冲突**而非请求有问题：前端据此提示
+	// "稍后再试"，而 400 会被当成参数错误去查请求体。
+	f := newServerFixture(t)
+	f.availTrigger.comboErr = fmt.Errorf("包装: %w", availability.ErrTriggerTooSoon)
+
+	rec := f.do(t, "POST", "/api/availability/probe",
+		`{"tier":"tier1","model":"claude-opus-5-5"}`, true)
+	assert.Equal(t, 409, rec.Code)
+}
+
+func TestTriggerAvailProbeAll_DedupeReturns409(t *testing.T) {
+	f := newServerFixture(t)
+	f.availTrigger.allErr = availability.ErrTriggerTooSoon
+
+	rec := f.do(t, "POST", "/api/availability/probe-all", "", true)
+	assert.Equal(t, 409, rec.Code)
+}
+
+func TestTriggerAvailProbe_DisabledReturns400(t *testing.T) {
+	// 总开关关掉时报 400 而非 409：这不是时机问题，是功能被停用了，
+	// 等多久都不会变。
+	f := newServerFixture(t)
+	f.availTrigger.comboErr = availability.ErrAvailabilityDisabled
+
+	rec := f.do(t, "POST", "/api/availability/probe",
+		`{"tier":"tier1","model":"claude-opus-5-5"}`, true)
+	assert.Equal(t, 400, rec.Code)
+	assert.Contains(t, rec.Body.String(), "已停用")
 }

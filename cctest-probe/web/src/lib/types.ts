@@ -229,6 +229,11 @@ export interface ProbeView {
   error_message?: string;
   provider?: string;
   source?: 'scheduled' | 'manual';
+  /**
+   * 空串/缺失 = 正常轮，'probe_side' = 探针侧异常轮。
+   * 仅管理员可见；未登录靠归并后的 outcome='no_data' 得到同一结论。
+   */
+  round_verdict?: string;
 }
 
 export interface AvailModel {

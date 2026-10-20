@@ -29,13 +29,13 @@ type availSettingsResp struct {
 		Concurrency          int    `json:"concurrency"`
 	} `json:"availability"`
 	Tiers []struct {
-		ID                         string   `json:"id"`
-		AvailabilityModels         []string `json:"availability_models"`
-		AvailabilityModelsYAML     []string `json:"availability_models_yaml"`
-		AvailabilityCron           string   `json:"availability_cron"`
-		AvailabilityCronYAML       string   `json:"availability_cron_yaml"`
-		EffectiveAvailabilityCron  string   `json:"effective_availability_cron"`
-		AvailNextRun               int64    `json:"avail_next_run"`
+		ID                        string   `json:"id"`
+		AvailabilityModels        []string `json:"availability_models"`
+		AvailabilityModelsYAML    []string `json:"availability_models_yaml"`
+		AvailabilityCron          string   `json:"availability_cron"`
+		AvailabilityCronYAML      string   `json:"availability_cron_yaml"`
+		EffectiveAvailabilityCron string   `json:"effective_availability_cron"`
+		AvailNextRun              int64    `json:"avail_next_run"`
 	} `json:"tiers"`
 }
 

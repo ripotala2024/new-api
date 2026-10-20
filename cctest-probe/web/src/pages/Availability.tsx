@@ -151,6 +151,7 @@ export default function Availability() {
                   key={m.model}
                   tierID={tier.id}
                   view={m}
+                  failThreshold={data.fail_threshold}
                   isAdmin={isAdmin}
                   busy={probing === `${tier.id}|${m.model}` || probingAll}
                   locked={probing !== null || probingAll}
@@ -176,6 +177,7 @@ export default function Availability() {
 function AvailCard({
   tierID,
   view,
+  failThreshold,
   isAdmin,
   busy,
   locked,
@@ -183,12 +185,13 @@ function AvailCard({
 }: {
   tierID: string;
   view: AvailModel;
+  failThreshold: number;
   isAdmin: boolean;
   busy: boolean;
   locked: boolean;
   onProbe: (tier: string, model: string) => void;
 }) {
-  const state = availDisplayState(view);
+  const state = availDisplayState(view, failThreshold);
   const tone = availTone(state);
 
   return (
@@ -209,7 +212,7 @@ function AvailCard({
         )}
       </div>
 
-      <ProbeTooltip tierID={tierID} view={view} isAdmin={isAdmin}>
+      <ProbeTooltip tierID={tierID} view={view} failThreshold={failThreshold} isAdmin={isAdmin}>
         <div className="mcard-score-wrap">
           <span className={`avail-state score-${tone}`}>{AVAIL_STATE_LABELS[state]}</span>
           <span className="avail-uptime">
