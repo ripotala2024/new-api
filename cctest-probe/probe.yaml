@@ -62,9 +62,6 @@ tiers:
     # 可用性清单必须与该档实际供应的模型一致：配上该档无权的模型会得到
     # 503 model_not_found 的持续 down，而成因是配置错而非上游故障
     # （见 docs/probe-contract.md §4）。
-    availability_models:
-      - gpt-6.1-sol
-      - gpt-6-astra
   - id: tier2
     name: 2 档
     sk: ${CCP_SK_TIER2}
@@ -75,19 +72,11 @@ tiers:
       - claude-sonnet-5-5
       - gpt-6.1-sol
       - gpt-5.6-sol
-    availability_models:
-      - claude-opus-5-5
-      - claude-sonnet-5-5
-      - gpt-6.1-sol
-      - gpt-5.6-sol
   - id: tier3
     name: 3 档
     sk: ${CCP_SK_TIER3}
     cron: "0 */2 * * *" # 每 2 小时 1 次，每天 12 次
     models:
-      - gpt-5.6-sol
-      - gpt-6.1-sol
-    availability_models:
       - gpt-5.6-sol
       - gpt-6.1-sol
 
@@ -100,12 +89,29 @@ tiers:
 availability:
   enabled: true
 
-  # 兜底节奏，各档可用 availability_cron 覆盖。
-  cron: "*/5 * * * *"
+  # 可用性检测的目标站。**与上面的 target_url（质量检测）是两个站**。
+  #
+  # 启用时必须显式配置，不回落 target_url：回落会让一次配置遗漏变成
+  # "对着错误的站点报告可用率"，而那种错误在看板上看不出来。
+  base_url: https://zyapi.xmsxb.com
+
+  # 兜底节奏，各档可用 tier_cron 覆盖。
+  #
+  # 15 分钟而非 5 分钟：一轮 349 个组合并发 16 实测跑 113 秒，*/5 的余量
+  # 太薄（见 docs/availability-site-contract.md §5）。
+  cron: "*/15 * * * *"
+
+  # 按档位覆盖节奏。缺键则用上面的 cron。
+  # 分组不单独配节奏——分组是渠道边界而非运营关注粒度，23 个独立节奏
+  # 没人维护得过来。
+  tier_cron: {}
 
   # 单次探针超时。校验会拒绝它大于等于任一档的探测间隔——
   # 上一轮没回下一轮就该发了，表现是探针堆积而非故障，页面上看不出来。
-  probe_timeout: 30s
+  #
+  # 90 秒而非 30 秒：实测延迟 p95 11.5s、max 60.5s，30 秒会把"慢但可用"
+  # 判成失败（契约 §5）。
+  probe_timeout: 90s
 
   fail_threshold: 2 # 连续失败多少次置为故障。1 会让看板因单次抖动频闪
   # 连续成功多少次恢复正常。取 2 而非 1 是因为手工探针也计入状态机：
@@ -119,7 +125,483 @@ availability:
 
   # 并发闸门。独立于 schedule.concurrency：质量是数分钟级长任务，可用性是
   # 秒级短请求，共用一个闸门会让一轮质量深测把可用性探针全堵住。
-  concurrency: 4
+  #
+  # 16 是实测值：一轮 349 个组合跑 113 秒。并发 8 时约 4 分钟。
+  concurrency: 16
+
+  # 23 条线路。顺序即看板分区与派发顺序。
+  #
+  # sk 一律走 env 占位符：凭据不入仓、不入库、不过浏览器。
+  # 有一对分组（tier2-g2 与 tier2-g6）在目标站共用同一个 sk，这里仍给
+  # 各自独立的变量名——共用一个变量会让以后换其中一个时误改另一个。
+  groups:
+    - id: tier1-g1
+      tier: tier1
+      name: 最新模型尝鲜测试
+      sk: ${CCP_AVAIL_SK_TIER1_G1}
+      models:
+        - claude-fable-5
+        - claude-fable-5-thinking
+        - claude-opus-5-5
+        - claude-haiku-5-5
+        - gpt-6.1-sol
+        - gpt-6-astra
+        - gpt-6-luna
+        - gpt-6-sol
+        - gemini-4-argon
+    - id: tier1-g2
+      tier: tier1
+      name: 1-Claude专属1-AWS直连
+      sk: ${CCP_AVAIL_SK_TIER1_G2}
+      models:
+        - claude-opus-4-6
+        - mco-4
+        - claude-opus-4-7
+        - claude-opus-4-8
+        - mco-7
+        - mco-8
+        - claude-haiku-4-5
+        - claude-sonnet-4-5-20250929
+        - claude-sonnet-4-6
+        - claude-opus-4-5
+        - claude-sonnet-4-5
+        - claude-haiku-4-5-20251001
+        - claude-opus-4-5-20251101
+        - claude-sonnet-5
+        - mcs-1
+        - mco-1
+        - mcs-5
+        - mch-1
+        - claude-fable-5
+        - claude-opus-5
+        - claude-opus-5-5
+        - claude-sonnet-5-5
+    - id: tier1-g3
+      tier: tier1
+      name: 1-Claude专属1-Anthropic直连
+      sk: ${CCP_AVAIL_SK_TIER1_G3}
+      models:
+        - claude-opus-4-6
+        - claude-sonnet-4-6
+        - claude-haiku-4-5-20251001
+        - claude-haiku-4-5
+        - mcs-5
+        - mch-1
+        - mco-4
+        - claude-opus-4-7
+        - mco-7
+        - claude-opus-4-8
+        - mco-8
+        - claude-sonnet-5
+        - claude-fable-5
+        - claude-opus-5
+        - claude-opus-5-5
+        - claude-sonnet-5-5
+        - claude-haiku-5-5
+    - id: tier1-g4
+      tier: tier1
+      name: 2-Gemini专用1-稳定
+      sk: ${CCP_AVAIL_SK_TIER1_G4}
+      models:
+        - gemini-2.5-flash
+        - gemini-2.5-pro
+        - gemini-3-flash-preview
+        - gemini-3-pro-image
+        - gemini-3.1-flash-image
+        - gemini-3.1-flash-lite
+        - gemini-3.1-pro-preview
+        - gemini-3.5-flash
+        - gemini-3.5-flash-lite
+        - gemini-3.6-flash
+        - gemini-3.7-flash
+        - gemini-3.8-flash
+        - mgg-1
+        - mgg-2
+        - mgg-6
+        - mgg-7
+    - id: tier1-g5
+      tier: tier1
+      name: 3-OpenAI专用1-优质
+      sk: ${CCP_AVAIL_SK_TIER1_G5}
+      models:
+        - gpt-6.1-sol
+        - gpt-6-sol
+        - gpt-6-luna
+        - gpt-6-astra
+        - gpt-5.6-terra
+        - gpt-5.6-sol
+        - gpt-5.6-luna
+        - gpt-5.5-pro
+        - gpt-5.5
+        - gpt-5.4-pro
+        - gpt-5.4-nano
+        - gpt-5.2-codex
+        - gpt-5.2
+        - gpt-5.1-codex
+        - gpt-5.1
+        - gpt-5-codex
+        - gpt-5
+    - id: tier1-g6
+      tier: tier1
+      name: 5-企业级国产大模型-优质-原价直连
+      sk: ${CCP_AVAIL_SK_TIER1_G6}
+      models:
+        - deepseek-flash
+        - deepseek-v4-flash
+        - deepseek-v4-pro
+        - deepseek-v4.1-flash
+        - glm-5.3
+        - kimi-k2.5
+        - kimi-k2.6
+        - kimi-k2.7-code
+        - kimi-k2.7-code-highspeed
+        - kimi-k3
+    - id: tier1-g7
+      tier: tier1
+      name: 5-企业级国产大模型-优质-智谱官网
+      sk: ${CCP_AVAIL_SK_TIER1_G7}
+      models:
+        - glm-4.7
+        - glm-5
+        - glm-5.1
+        - glm-5.2
+        - glm-5.3
+        - glm-5.3-flash
+    - id: tier1-g8
+      tier: tier1
+      name: 5-火山引擎大模型-优质
+      sk: ${CCP_AVAIL_SK_TIER1_G8}
+      models:
+        - deepseek-v4-pro
+        - deepseek-v4-pro-0813
+        - deepseek-v4.1-flash
+        - glm-5.2
+    - id: tier1-g9
+      tier: tier1
+      name: 5-腾讯云大模型-优质
+      sk: ${CCP_AVAIL_SK_TIER1_G9}
+      models:
+        - deepseek-flash
+        - deepseek-v4-flash
+        - deepseek-v4-flash-0731
+        - deepseek-v4-pro
+        - deepseek-v4-pro-0813
+        - deepseek-v4.1-flash
+        - glm-5
+        - glm-5.1
+        - glm-5.2
+        - glm-5.3
+        - glm-5.3-flash
+    - id: tier1-g10
+      tier: tier1
+      name: 5-阿里云大模型-优质
+      sk: ${CCP_AVAIL_SK_TIER1_G10}
+      models:
+        - deepseek-v4-flash-0731
+        - deepseek-v4-pro-0813
+        - glm-5.2
+        - qwen-plus
+        - qwen3-max
+        - qwen3-max-preview
+        - qwen3.5-flash
+        - qwen3.5-plus
+        - qwen3.6-flash
+        - qwen3.6-max-preview
+        - qwen3.6-plus
+        - qwen3.7-flash
+        - qwen3.7-max
+        - qwen3.7-plus
+        - qwen3.8-max
+    - id: tier1-g11
+      tier: tier1
+      name: 5-DeepSeek模型-优质
+      sk: ${CCP_AVAIL_SK_TIER1_G11}
+      models:
+        - deepseek-flash
+        - deepseek-v4-flash
+        - deepseek-v4-flash-vision-exp
+        - deepseek-v4-pro
+        - deepseek-v4.1-flash
+    - id: tier1-g12
+      tier: tier1
+      name: 5-企业级国产大模型-优质
+      sk: ${CCP_AVAIL_SK_TIER1_G12}
+      models:
+        - qwen3-vl-plus
+        - qwen3-vl-flash
+        - qwen3-max-preview
+        - qwen3-max-2026-01-23
+        - qwen3-max
+        - minimax-m3
+        - kimi-k2.6
+        - kimi-k2.5
+        - glm-5.3-flash
+        - glm-5.3
+        - glm-5.2
+        - glm-5.1
+        - glm-5
+        - glm-4.7
+        - deepseek-v4.1-flash
+        - deepseek-v4-pro
+        - deepseek-v3.2
+        - deepseek-v3.1
+        - deepseek-v3
+        - deepseek-r1
+    - id: tier2-g1
+      tier: tier2
+      name: 1-Claude专属2-CC专用
+      sk: ${CCP_AVAIL_SK_TIER2_G1}
+      # 该分组配了客户端白名单，只放行 Claude Code。四信号缺一即
+      # 400 Client not allowed，详见 docs/availability-site-contract.md §4。
+      client_profile: claude_code
+      models:
+        - claude-fable-5
+        - claude-haiku-4-5
+        - claude-haiku-4-5-20251001
+        - claude-opus-4-5
+        - claude-opus-4-5-20251101
+        - claude-opus-4-6
+        - claude-opus-4-7
+        - claude-opus-4-8
+        - claude-opus-5
+        - claude-opus-5-5
+        - claude-sonnet-4-5
+        - claude-sonnet-4-5-20250929
+        - claude-sonnet-5
+        - claude-sonnet-5-5
+        - mch-1
+        - mco-1
+        - mco-4
+        - mco-7
+        - mcs-1
+        - mcs-5
+    - id: tier2-g2
+      tier: tier2
+      name: 1-Claude专属2-稳定性强
+      sk: ${CCP_AVAIL_SK_TIER2_G2}
+      models:
+        - claude-fable-5
+        - claude-haiku-4-5
+        - claude-haiku-4-5-20251001
+        - claude-haiku-5-5
+        - claude-opus-4-5-20251101
+        - claude-opus-4-6
+        - claude-opus-4-7
+        - claude-opus-4-8
+        - claude-opus-5
+        - claude-opus-5-5
+        - claude-sonnet-4-5-20250929
+        - claude-sonnet-4-6
+        - claude-sonnet-5
+        - claude-sonnet-5-5
+        - mco-4
+        - mco-7
+        - mco-8
+        - mcs-5
+    - id: tier2-g3
+      tier: tier2
+      name: 1-Claude专属2-稳定性适中
+      sk: ${CCP_AVAIL_SK_TIER2_G3}
+      models:
+        - claude-fable-5
+        - claude-haiku-4-5
+        - claude-haiku-4-5-20251001
+        - claude-haiku-5-5
+        - claude-opus-4-5
+        - claude-opus-4-5-20251101
+        - claude-opus-4-6
+        - claude-opus-4-7
+        - claude-opus-4-8
+        - claude-opus-5
+        - claude-opus-5-5
+        - claude-sonnet-4-5
+        - claude-sonnet-4-5-20250929
+        - claude-sonnet-4-6
+        - claude-sonnet-5
+        - claude-sonnet-5-5
+        - grok-4.5
+        - grok-4.6
+        - grok-4.7
+        - mco-4
+        - mco-7
+        - mco-8
+        - mcs-5
+    - id: tier2-g4
+      tier: tier2
+      name: 1-Claude专属2-精品-通用
+      sk: ${CCP_AVAIL_SK_TIER2_G4}
+      models:
+        - claude-fable-5
+        - claude-haiku-4-5
+        - claude-haiku-4-5-20251001
+        - claude-haiku-5-5
+        - claude-opus-4-6
+        - claude-opus-4-7
+        - claude-opus-4-8
+        - claude-opus-5
+        - claude-opus-5-5
+        - claude-sonnet-4-6
+        - claude-sonnet-5
+        - claude-sonnet-5-5
+        - mco-4
+        - mco-7
+        - mco-8
+        - mcs-5
+    - id: tier2-g5
+      tier: tier2
+      name: 2-Gemini专用2-普通
+      sk: ${CCP_AVAIL_SK_TIER2_G5}
+      models:
+        - gemini-2.5-flash
+        - gemini-2.5-pro
+        - gemini-3-flash-preview
+        - gemini-3-pro-image-preview
+        - gemini-3-pro-preview
+        - gemini-3.1-flash-image-preview
+        - gemini-3.1-flash-lite
+        - gemini-3.1-flash-lite-preview
+        - gemini-3.1-pro-preview
+        - gemini-3.5-flash
+        - gemini-3.5-flash-lite
+        - gemini-3.6-flash
+        - gemini-3.7-flash
+        - gemini-3.8-flash
+        - mgg-1
+        - mgg-2
+        - mgg-6
+        - mgg-7
+    - id: tier2-g6
+      tier: tier2
+      name: 3-OpenAI专用2-普通
+      sk: ${CCP_AVAIL_SK_TIER2_G6}
+      models:
+        - gpt-4-1106-preview
+        - gpt-4.1-mini
+        - gpt-5.4
+        - gpt-5.4-mini
+        - gpt-5.5
+        - gpt-5.6-luna
+        - gpt-5.6-sol
+        - gpt-5.6-terra
+        - gpt-6-luna
+        - gpt-6-sol
+        - gpt-6.1-sol
+        - gpt-image-2
+        - gpt-image-2-pro
+        - codex-auto-review
+        - mog-3
+        - text-embedding-3-large
+        - text-embedding-3-small
+        - text-embedding-ada-002
+    - id: tier2-g7
+      tier: tier2
+      name: 5-企业级国产大模型-普通
+      sk: ${CCP_AVAIL_SK_TIER2_G7}
+      models:
+        - deepseek-v4-flash
+        - deepseek-v4-pro
+        - doubao-seed-2.0-pro
+        - glm-4.7
+        - glm-5.1
+        - glm-5.2
+        - glm-5.3
+        - glm-5.3-flash
+        - kimi-k2.5
+        - kimi-k2.6
+        - kimi-k2.7
+        - kimi-k2.7-code
+        - kimi-k3
+        - qwen3.7-flash
+        - qwen3.7-max
+        - qwen3.7-plus
+        - qwen3.8-max
+    - id: tier3-g1
+      tier: tier3
+      name: 1-Claude专属3-单独通道
+      sk: ${CCP_AVAIL_SK_TIER3_G1}
+      models:
+        - claude-fable-5
+        - claude-haiku-4-5
+        - claude-haiku-4-5-20251001
+        - claude-opus-4-5
+        - claude-opus-4-5-20251101
+        - claude-opus-4-6
+        - claude-opus-4-7
+        - claude-opus-4-8
+        - claude-opus-5-5
+        - claude-sonnet-4-5
+        - claude-sonnet-4-5-20250929
+        - claude-sonnet-4-6
+        - claude-sonnet-5
+        - mch-1
+        - mco-1
+        - mco-4
+        - mco-7
+        - mco-8
+        - mcs-1
+        - mcs-5
+    - id: tier3-g2
+      tier: tier3
+      name: 1-Claude专属3-特价
+      sk: ${CCP_AVAIL_SK_TIER3_G2}
+      models:
+        - claude-fable-5
+        - claude-haiku-4-5
+        - claude-haiku-4-5-20251001
+        - claude-opus-4-5
+        - claude-opus-4-5-20251101
+        - claude-opus-4-6
+        - claude-opus-4-7
+        - claude-opus-4-8
+        - claude-opus-5
+        - claude-opus-5-5
+        - claude-sonnet-4-5
+        - claude-sonnet-4-5-20250929
+        - claude-sonnet-4-6
+        - claude-sonnet-5
+        - claude-sonnet-5-5
+        - mch-1
+        - mco-1
+        - mco-4
+        - mcs-1
+        - mcs-5
+    - id: tier3-g3
+      tier: tier3
+      name: 1-Claude专属3-独享
+      sk: ${CCP_AVAIL_SK_TIER3_G3}
+      models:
+        - claude-haiku-4-5
+        - claude-haiku-4-5-20251001
+        - claude-opus-4-6
+        - claude-opus-4-7
+        - claude-opus-4-8
+        - claude-opus-5
+        - claude-sonnet-4-6
+        - claude-sonnet-5
+        - mco-4
+        - mco-7
+        - mco-8
+        - mcs-5
+    - id: tier3-g4
+      tier: tier3
+      name: 3-OpenAI专用3-特价
+      sk: ${CCP_AVAIL_SK_TIER3_G4}
+      models:
+        - gpt-4.1-mini
+        - gpt-5.4
+        - gpt-5.4-mini
+        - gpt-5.6-luna
+        - gpt-5.6-sol
+        - gpt-5.6-terra
+        - gpt-6.1-sol
+        - gpt-image-2
+        - gpt-image-2-pro
+        - codex-auto-review
+        - mog-3
+        - text-embedding-3-large
+        - text-embedding-3-small
+        - text-embedding-ada-002
+        - gpt-6-luna
 
 # 对外公开页
 public:

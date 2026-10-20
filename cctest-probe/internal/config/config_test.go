@@ -175,8 +175,10 @@ func TestLoad_ValidationFailures(t *testing.T) {
 			wantMsg: "id",
 		},
 		{
-			name:    "生效模型集合为空",
-			mutate:  func(y string) string { return replaceFirst(y, "default_models: [claude-opus-5-5]", "default_models: []") },
+			name: "生效模型集合为空",
+			mutate: func(y string) string {
+				return replaceFirst(y, "default_models: [claude-opus-5-5]", "default_models: []")
+			},
 			wantMsg: "模型",
 		},
 		{
