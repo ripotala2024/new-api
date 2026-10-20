@@ -26,6 +26,7 @@ import type {
   SettingsRevision,
   TierOverride,
 } from '../lib/types';
+import AvailabilitySection, { type AvailDraft, toAvailDraft } from './settings/AvailabilitySection';
 
 const { Text, Paragraph } = Typography;
 
@@ -44,6 +45,8 @@ interface Draft {
   retentionDays: number;
   publicEnabled: boolean;
   tiers: Record<string, { name: string; cron: string; models: string[] }>;
+  /** 可用性段的编辑态。与质量段共用同一次保存——底层是同一份 revision。 */
+  avail: AvailDraft;
 }
 
 function toDraft(s: SettingsResponse): Draft {
@@ -58,6 +61,7 @@ function toDraft(s: SettingsResponse): Draft {
     retentionDays: s.schedule.retention_days,
     publicEnabled: s.schedule.public_enabled,
     tiers,
+    avail: toAvailDraft(s),
   };
 }
 
@@ -79,6 +83,19 @@ function toOverride(draft: Draft, base: SettingsResponse): SettingsOverride {
   if (draft.retentionDays !== sc.retention_days_yaml) ov.retention_days = draft.retentionDays;
   if (draft.publicEnabled !== sc.public_enabled_yaml) ov.public_enabled = draft.publicEnabled;
 
+  const av = base.availability;
+  const ad = draft.avail;
+  if (ad.enabled !== av.enabled_yaml) ov.avail_enabled = ad.enabled;
+  if (ad.cron !== av.cron_yaml) ov.avail_cron = ad.cron;
+  if (ad.failThreshold !== av.fail_threshold_yaml) ov.avail_fail_threshold = ad.failThreshold;
+  if (ad.recoverThreshold !== av.recover_threshold_yaml) {
+    ov.avail_recover_threshold = ad.recoverThreshold;
+  }
+  if (ad.retentionDays !== av.retention_days_yaml) ov.avail_retention_days = ad.retentionDays;
+  if (ad.probeTimeoutSec !== av.probe_timeout_sec_yaml) {
+    ov.avail_probe_timeout_sec = ad.probeTimeoutSec;
+  }
+
   const tiers: Record<string, TierOverride> = {};
   for (const t of base.tiers) {
     const d = draft.tiers[t.id];
@@ -87,6 +104,15 @@ function toOverride(draft: Draft, base: SettingsResponse): SettingsOverride {
     if (d.name !== t.name_yaml) to.name = d.name;
     if (d.cron !== t.cron_yaml) to.cron = d.cron;
     if (!sameModels(d.models, t.models_yaml)) to.models = d.models;
+
+    const da = draft.avail.tiers[t.id];
+    if (da) {
+      if (!sameModels(da.models, t.availability_models_yaml)) {
+        // 空数组要显式提交：它表示"清空"，省略会被当成"没覆盖"而回落 yaml。
+        to.availability_models = da.models;
+      }
+      if (da.cron !== t.availability_cron_yaml) to.availability_cron = da.cron;
+    }
     if (Object.keys(to).length > 0) tiers[t.id] = to;
   }
   if (Object.keys(tiers).length > 0) ov.tiers = tiers;
@@ -95,7 +121,7 @@ function toOverride(draft: Draft, base: SettingsResponse): SettingsOverride {
 }
 
 /** 顺序敏感：模型顺序决定检测派发顺序，调序也算改动。 */
-function sameModels(a: string[], b: string[]): boolean {
+export function sameModels(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
@@ -162,6 +188,22 @@ export default function Settings() {
   }
 
   const sc = data.schedule;
+  const patchAvail = (patch: Partial<AvailDraft>) =>
+    setDraft((d) => (d ? { ...d, avail: { ...d.avail, ...patch } } : d));
+
+  const patchAvailTier = (id: string, patch: Partial<AvailDraft['tiers'][string]>) =>
+    setDraft((d) =>
+      d
+        ? {
+            ...d,
+            avail: {
+              ...d.avail,
+              tiers: { ...d.avail.tiers, [id]: { ...d.avail.tiers[id], ...patch } },
+            },
+          }
+        : d,
+    );
+
   const patchTier = (id: string, patch: Partial<Draft['tiers'][string]>) =>
     setDraft({ ...draft, tiers: { ...draft.tiers, [id]: { ...draft.tiers[id], ...patch } } });
 
@@ -263,13 +305,22 @@ export default function Settings() {
 
           <Field
             label="公开页"
-            help="关闭后未登录访客看不到任何检测结果。"
+            help="关闭后未登录访客看不到任何检测结果：质量看板、可用性看板与两个嵌入页一律返回 404。管理员登录后不受影响。"
             yamlHint={yamlHintBool(sc.public_enabled_yaml, draft.publicEnabled)}
           >
-            <Switch
-              checked={draft.publicEnabled}
-              onChange={(v) => setDraft({ ...draft, publicEnabled: v })}
-            />
+            <Space>
+              <Switch
+                checked={draft.publicEnabled}
+                onChange={(v) => setDraft({ ...draft, publicEnabled: v })}
+              />
+              {/* 这个开关此前不生效（只存不读），现在真的会挡住公开端点。
+                  误关的后果从"无"变成"客户 iframe 全部白屏"，故要显眼警示。 */}
+              {!draft.publicEnabled && (
+                <Text type="warning" style={{ fontSize: 12 }}>
+                  关闭后所有嵌入页对客户不可见
+                </Text>
+              )}
+            </Space>
           </Field>
 
           <Field
@@ -365,6 +416,13 @@ export default function Settings() {
         </Space>
       </Card>
 
+      <AvailabilitySection
+        data={data}
+        draft={draft.avail}
+        onPatch={patchAvail}
+        onPatchTier={patchAvailTier}
+      />
+
       <Card size="small" title="本次改动备注" style={{ marginBottom: 14 }}>
         <Input
           value={note}
@@ -386,7 +444,7 @@ export default function Settings() {
 }
 
 /** 一行设置项：标签、控件、yaml 初值提示。 */
-function Field({
+export function Field({
   label,
   help,
   yamlHint,
@@ -423,12 +481,12 @@ function Field({
   );
 }
 
-function yamlHintText(yaml: string, current: string): string | null {
+export function yamlHintText(yaml: string, current: string): string | null {
   if (yaml === current) return null;
   return `probe.yaml: ${yaml || '（空）'}`;
 }
 
-function yamlHintBool(yaml: boolean, current: boolean): string | null {
+export function yamlHintBool(yaml: boolean, current: boolean): string | null {
   if (yaml === current) return null;
   return `probe.yaml: ${yaml ? '开' : '关'}`;
 }

@@ -118,6 +118,21 @@ type revisionView struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
+// emptyIfNil 保证切片序列化成 [] 而非 null。
+//
+// Go 的 nil slice 出 JSON 是 null，而前端对清单做展开（[...list]）与
+// .map() 都会在 null 上抛异常——清空可用性清单后刷新配置页会直接白屏。
+// 配置里 models 与 default_models 同时为空时，质量清单也会走到这条路径。
+//
+// 不改 EffectiveAvailabilityModels 的返回值：那里的 nil 正是"未配置"的
+// 语义表达，调度器靠它判断是否派发。只在对外序列化这一层兜住。
+func emptyIfNil(list []string) []string {
+	if list == nil {
+		return []string{}
+	}
+	return list
+}
+
 // availabilityViewOf 把当前生效配置与 yaml 基线并排装进视图。
 func availabilityViewOf(cur, base config.AvailabilityConfig) availabilityView {
 	return availabilityView{
@@ -179,15 +194,15 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 			Cron:          t.Cron,
 			CronYAML:      bt.Cron,
 			EffectiveCron: t.EffectiveCron(snap.Cfg.Schedule.Deep.Cron),
-			Models:        t.EffectiveModels(snap.Cfg.DefaultModels),
-			ModelsYAML:    bt.EffectiveModels(base.DefaultModels),
+			Models:        emptyIfNil(t.EffectiveModels(snap.Cfg.DefaultModels)),
+			ModelsYAML:    emptyIfNil(bt.EffectiveModels(base.DefaultModels)),
 		}
 		if next, ok := snap.NextRun(t.ID, now); ok {
 			tv.NextRun = next.Unix()
 		}
 
-		tv.AvailabilityModels = t.EffectiveAvailabilityModels()
-		tv.AvailabilityModelsYAML = bt.EffectiveAvailabilityModels()
+		tv.AvailabilityModels = emptyIfNil(t.EffectiveAvailabilityModels())
+		tv.AvailabilityModelsYAML = emptyIfNil(bt.EffectiveAvailabilityModels())
 		tv.AvailabilityCron = t.AvailabilityCron
 		tv.AvailabilityCronYAML = bt.AvailabilityCron
 		tv.EffectiveAvailabilityCron = t.EffectiveAvailabilityCron(snap.Cfg.Availability.Cron)

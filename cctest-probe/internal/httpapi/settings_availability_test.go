@@ -125,6 +125,68 @@ func TestSettingsView_EmptyAvailabilityModelsIsVisible(t *testing.T) {
 	assert.Equal(t, []string{"claude-opus-5-5"}, resp.Tiers[0].AvailabilityModelsYAML)
 }
 
+func TestSettingsView_EmptyModelListsSerializeAsArrayNotNull(t *testing.T) {
+	// 空清单必须序列化成 [] 而非 null。
+	//
+	// Go 的 nil slice 出 JSON 是 null，而配置页做 [...t.availability_models]
+	// 会在 null 上抛 "not iterable"——清空清单后刷新配置页直接白屏。
+	// 这个 bug 在端到端验收时真实发生过。
+	f := newServerFixture(t)
+
+	empty := []string{}
+	_, err := f.live.Save(context.Background(), &config.Override{
+		Tiers: map[string]config.TierOverride{"tier1": {AvailabilityModels: &empty}},
+	}, "test: clear avail models")
+	require.NoError(t, err)
+
+	rec := f.do(t, "GET", "/api/settings", "", true)
+	require.Equal(t, 200, rec.Code)
+
+	// 直接看原始 JSON：解进 []string 会把 null 和 [] 都变成空切片，
+	// 测不出区别。
+	var raw struct {
+		Tiers []map[string]json.RawMessage `json:"tiers"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	require.NotEmpty(t, raw.Tiers)
+
+	for i, tier := range raw.Tiers {
+		for _, key := range []string{
+			"availability_models", "availability_models_yaml", "models", "models_yaml",
+		} {
+			got, ok := tier[key]
+			require.True(t, ok, "tier[%d] 缺少 %s", i, key)
+			assert.NotEqual(t, "null", string(got),
+				"tier[%d].%s 不能是 null——前端展开会抛异常", i, key)
+		}
+	}
+}
+
+func TestAvailabilityOverview_EmptyModelsSerializeAsArray(t *testing.T) {
+	// 看板端点同理：tier.models 为 null 会让 .map() 抛异常，整页白屏。
+	f := newServerFixture(t)
+
+	empty := []string{}
+	_, err := f.live.Save(context.Background(), &config.Override{
+		Tiers: map[string]config.TierOverride{"tier1": {AvailabilityModels: &empty}},
+	}, "test: clear avail models")
+	require.NoError(t, err)
+
+	rec := f.do(t, "GET", "/api/availability", "", false)
+	require.Equal(t, 200, rec.Code)
+
+	var raw struct {
+		Tiers []map[string]json.RawMessage `json:"tiers"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	require.NotEmpty(t, raw.Tiers)
+	for i, tier := range raw.Tiers {
+		got, ok := tier["models"]
+		require.True(t, ok)
+		assert.NotEqual(t, "null", string(got), "tiers[%d].models 不能是 null", i)
+	}
+}
+
 func TestSettingsView_AvailNextRunZeroWhenDisabled(t *testing.T) {
 	// 停用时下次探测时刻为 0，页面据此显示"已停用"而不是一个永远不到的
 	// 时间。节奏被改成永不触发时同理。
