@@ -144,9 +144,6 @@ export interface TierSettings {
   /** 0 表示该档当前永不触发（定时停用），页面须明示 */
   next_run: number;
 
-  /** 空数组是合法状态：该档不做可用性检测。页面要把"空"显示出来 */
-  availability_models: string[];
-  availability_models_yaml: string[];
   /** 空串表示回落到 availability.cron 兜底节奏 */
   availability_cron: string;
   availability_cron_yaml: string;
@@ -181,6 +178,10 @@ export interface SettingsOverride {
   /** 0 表示不清理，是合法意图而非"未设置" */
   avail_retention_days?: number;
   avail_probe_timeout_sec?: number;
+  /** 按档位覆盖可用性节奏。缺键即回落 avail_cron */
+  avail_tier_cron?: Record<string, string>;
+  /** 按分组 id 覆盖模型清单 */
+  avail_groups?: Record<string, GroupOverride>;
 
   tiers?: Record<string, TierOverride>;
 }
@@ -189,12 +190,14 @@ export interface TierOverride {
   name?: string;
   cron?: string;
   models?: string[];
+}
+
+export interface GroupOverride {
   /**
-   * 空数组表示"清空"（该档不做可用性检测），是允许的。
-   * 这与 models 清空被后端拒绝相反，不要对齐两者。
+   * 空数组表示"清空"（该分组不做可用性检测），是允许的。
+   * 这与质量侧 TierOverride.models 清空被后端拒绝相反，不要对齐两者。
    */
-  availability_models?: string[];
-  availability_cron?: string;
+  models?: string[];
 }
 
 /* ===== 可用性检测 ===== */
@@ -219,6 +222,8 @@ export type AvailStatus = 'up' | 'down' | 'unknown';
  */
 export interface ProbeView {
   tier_id: string;
+  /** 分组 id。两种角色都下发——公开页靠它分区 */
+  group_id: string;
   model: string;
   outcome: string;
   latency_ms: number;
@@ -253,11 +258,32 @@ export interface AvailModel {
   next_probe: number;
 }
 
+/**
+ * 一个分组：一条上游线路。
+ *
+ * group_name 是中文名（如「1-Claude专属1-AWS直连」），对两种角色都下发——
+ * 客户需要看懂自己用的是哪条线路。
+ */
+export interface AvailGroup {
+  group_id: string;
+  group_name: string;
+  /** 仅管理员可见。非空表示该分组需要特殊客户端特征才能探通 */
+  client_profile?: string;
+  /** 空数组表示该分组未配置模型，页面要显示空态而非隐藏分组 */
+  models: AvailModel[];
+  /** 折叠头用的聚合，服务端算好 */
+  up_count: number;
+  down_count: number;
+  unknown_count: number;
+  /** null 表示该分组窗口内没有有效样本 */
+  uptime_percent: number | null;
+}
+
 export interface AvailTier {
   id: string;
   name: string;
-  /** 空数组表示该档未配置可用性检测，页面要显示空态而非隐藏档位 */
-  models: AvailModel[];
+  /** 空数组表示该档未配置任何分组，页面要显示空态而非隐藏档位 */
+  groups: AvailGroup[];
 }
 
 export interface AvailabilityResponse {
@@ -270,6 +296,7 @@ export interface AvailabilityResponse {
 
 export interface ProbesResponse {
   tier: string;
+  group: string;
   model: string;
   probes: ProbeView[];
 }
@@ -290,6 +317,26 @@ export interface AvailabilitySettings {
   retention_days_yaml: number;
   /** 只读，理由同 ScheduleSettings.concurrency */
   concurrency: number;
+  /** 只读：换目标站要重新装配探针。展示它让人一眼看到在探哪个站 */
+  base_url: string;
+  /** 23 条线路 */
+  groups: AvailGroupSettings[];
+}
+
+/**
+ * 配置页上的一个分组。
+ *
+ * 只有 models 可编辑：id/tier/sk/client_profile 都只能改 probe.yaml，
+ * 前三者是结构与凭据，后者是目标站策略。sk 根本不在这个结构里。
+ */
+export interface AvailGroupSettings {
+  id: string;
+  tier: string;
+  name: string;
+  /** 空串表示不需要特殊客户端特征 */
+  client_profile: string;
+  models: string[];
+  models_yaml: string[];
 }
 
 /* ===== 模型候选清单 ===== */

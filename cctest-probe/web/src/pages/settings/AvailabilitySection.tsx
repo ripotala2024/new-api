@@ -1,4 +1,5 @@
-import { Alert, Card, Input, InputNumber, Space, Switch, Tag, Typography } from 'antd';
+import { Alert, Card, Collapse, Input, InputNumber, Select, Space, Switch, Tag, Typography } from 'antd';
+import { useMemo, useState } from 'react';
 import { ModelSelect } from '../../components/ModelSelect';
 import { formatFullTime } from '../../lib/format';
 import type { CatalogTier, SettingsResponse } from '../../lib/types';
@@ -18,13 +19,20 @@ export interface AvailDraft {
   failThreshold: number;
   recoverThreshold: number;
   retentionDays: number;
-  tiers: Record<string, { models: string[]; cron: string }>;
+  /** 按档位的节奏覆盖。空串表示回落全局 cron */
+  tierCron: Record<string, string>;
+  /** 按分组 id 的模型清单。只有清单可编辑 */
+  groups: Record<string, { models: string[] }>;
 }
 
 export function toAvailDraft(s: SettingsResponse): AvailDraft {
-  const tiers: AvailDraft['tiers'] = {};
+  const tierCron: AvailDraft['tierCron'] = {};
   for (const t of s.tiers) {
-    tiers[t.id] = { models: [...t.availability_models], cron: t.availability_cron };
+    tierCron[t.id] = t.availability_cron;
+  }
+  const groups: AvailDraft['groups'] = {};
+  for (const g of s.availability.groups) {
+    groups[g.id] = { models: [...g.models] };
   }
   return {
     enabled: s.availability.enabled,
@@ -33,7 +41,8 @@ export function toAvailDraft(s: SettingsResponse): AvailDraft {
     failThreshold: s.availability.fail_threshold,
     recoverThreshold: s.availability.recover_threshold,
     retentionDays: s.availability.retention_days,
-    tiers,
+    tierCron,
+    groups,
   };
 }
 
@@ -42,16 +51,25 @@ export default function AvailabilitySection({
   draft,
   catalog,
   onPatch,
-  onPatchTier,
+  onPatchTierCron,
+  onPatchGroup,
 }: {
   data: SettingsResponse;
   draft: AvailDraft;
-  /** 与质量段共用同一份候选：清单来自档位 sk，与检测维度无关 */
+  /** 候选按**分组**索引：清单要用分组 sk 打可用性站拉 */
   catalog: Record<string, CatalogTier>;
   onPatch: (patch: Partial<AvailDraft>) => void;
-  onPatchTier: (id: string, patch: Partial<AvailDraft['tiers'][string]>) => void;
+  onPatchTierCron: (tierID: string, cron: string) => void;
+  onPatchGroup: (groupID: string, patch: Partial<AvailDraft['groups'][string]>) => void;
 }) {
   const a = data.availability;
+
+  // 23 条线路按档位筛选。空串表示不筛。
+  const [tierFilter, setTierFilter] = useState('');
+  const shownGroups = useMemo(
+    () => (tierFilter ? a.groups.filter((g) => g.tier === tierFilter) : a.groups),
+    [a.groups, tierFilter],
+  );
 
   return (
     <>
@@ -180,79 +198,115 @@ export default function AvailabilitySection({
         </Space>
       </Card>
 
-      <Card size="small" title="各档位的可用性清单" style={{ marginBottom: 14 }}>
-        <Space direction="vertical" size={16} style={{ width: '100%' }}>
-          {data.tiers.map((t) => {
-            const d = draft.tiers[t.id];
-            if (!d) return null;
-            return (
-              <div key={t.id}>
-                <Space align="center" style={{ marginBottom: 8 }}>
-                  <Tag style={{ fontFamily: 'var(--mono)' }}>{t.id}</Tag>
-                  <Text style={{ fontSize: 13 }}>{t.name}</Text>
-                  {/* 0 表示永不触发。必须说出来：改坏了节奏或关掉开关之后，
-                      页面上仍挂着旧状态是最坏的失效模式。 */}
-                  {t.avail_next_run > 0 ? (
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      下次探测 {formatFullTime(t.avail_next_run)}
-                    </Text>
-                  ) : (
-                    <Text type="warning" style={{ fontSize: 12 }}>
-                      当前不会触发
-                    </Text>
-                  )}
-                </Space>
-
-                <Space direction="vertical" size={10} style={{ width: '100%', paddingLeft: 2 }}>
-                  <Field
-                    label="模型"
-                    help="清空表示该档不做可用性检测（与质量清单不同，那边清空会被拒）。清单必须与该档实际供应的模型一致，否则会得到成因为配置错误的持续故障。"
-                    yamlHint={
-                      sameModels(d.models, t.availability_models_yaml)
-                        ? null
-                        : `probe.yaml: ${t.availability_models_yaml.join(', ') || '（空）'}`
-                    }
-                  >
-                    <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                      <ModelSelect
-                        value={d.models}
-                        onChange={(v) => onPatchTier(t.id, { models: v })}
-                        catalog={catalog[t.id]}
-                        placeholder="从候选里选或手输；留空则该档不做可用性检测"
-                      />
-                      {/* 清空是合法操作，但后果要说清楚——否则运维会以为是 bug */}
-                      {d.models.length === 0 && (
-                        <Text type="warning" style={{ fontSize: 12 }}>
-                          已清空：保存后该档位不再做可用性检测
-                        </Text>
-                      )}
-                    </Space>
-                  </Field>
-
-                  <Field
-                    label="节奏"
-                    help="留空则用上方的兜底节奏。"
-                    yamlHint={yamlHintText(t.availability_cron_yaml, d.cron)}
-                  >
-                    <Space>
-                      <Input
-                        value={d.cron}
-                        onChange={(e) => onPatchTier(t.id, { cron: e.target.value })}
-                        placeholder={`留空 → ${draft.cron}`}
-                        style={{ width: 200, fontFamily: 'var(--mono)' }}
-                      />
-                      {!d.cron && (
-                        <Text type="secondary" style={{ fontSize: 12 }}>
-                          生效 {t.effective_availability_cron}
-                        </Text>
-                      )}
-                    </Space>
-                  </Field>
-                </Space>
-              </div>
-            );
-          })}
+      <Card size="small" title="各档位节奏" style={{ marginBottom: 14 }}>
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          {data.tiers.map((t) => (
+            <Field
+              key={t.id}
+              label={t.name}
+              help="留空则用上方的兜底节奏。分组不单独配节奏——分组是渠道边界而非运营粒度。"
+              yamlHint={yamlHintText(t.availability_cron_yaml, draft.tierCron[t.id] ?? '')}
+            >
+              <Space wrap>
+                <Input
+                  value={draft.tierCron[t.id] ?? ''}
+                  onChange={(e) => onPatchTierCron(t.id, e.target.value)}
+                  placeholder={`留空 → ${draft.cron}`}
+                  style={{ width: 200, fontFamily: 'var(--mono)' }}
+                />
+                {!draft.tierCron[t.id] && (
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    生效 {t.effective_availability_cron}
+                  </Text>
+                )}
+                {/* 0 表示永不触发。必须说出来：改坏了节奏或关掉开关之后，
+                    页面上仍挂着旧状态是最坏的失效模式。 */}
+                {t.avail_next_run > 0 ? (
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    下次探测 {formatFullTime(t.avail_next_run)}
+                  </Text>
+                ) : (
+                  <Text type="warning" style={{ fontSize: 12 }}>
+                    当前不会触发
+                  </Text>
+                )}
+              </Space>
+            </Field>
+          ))}
         </Space>
+      </Card>
+
+      <Card
+        size="small"
+        title={`各分组的模型清单（${data.availability.groups.length} 条线路）`}
+        style={{ marginBottom: 14 }}
+        extra={
+          <Space size={8}>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              按档位筛选
+            </Text>
+            <Select
+              size="small"
+              value={tierFilter}
+              onChange={setTierFilter}
+              style={{ width: 120 }}
+              options={[
+                { value: '', label: '全部' },
+                ...data.tiers.map((t) => ({ value: t.id, label: t.name })),
+              ]}
+            />
+          </Space>
+        }
+      >
+        {/* 23 个分组必须折叠并可筛选，否则配置页又会变成滚不到底的形状。 */}
+        <Collapse
+          items={shownGroups.map((g) => {
+            const d = draft.groups[g.id];
+            return {
+              key: g.id,
+              label: (
+                <Space size={8} wrap>
+                  <Tag style={{ fontFamily: 'var(--mono)' }}>{g.id}</Tag>
+                  <Text style={{ fontSize: 13 }}>{g.name}</Text>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    {d?.models.length ?? 0} 个模型
+                  </Text>
+                  {g.client_profile && <Tag color="processing">CC 专用客户端</Tag>}
+                  {d && d.models.length === 0 && <Tag color="warning">未配置</Tag>}
+                </Space>
+              ),
+              children: !d ? null : (
+                <Field
+                  label="模型"
+                  help="清空表示该分组不做可用性检测（与质量清单不同，那边清空会被拒）。清单必须与该分组实际供应的模型一致，否则会得到成因为配置错误的持续故障。"
+                  yamlHint={
+                    sameModels(d.models, g.models_yaml)
+                      ? null
+                      : `probe.yaml: ${g.models_yaml.join(', ') || '（空）'}`
+                  }
+                >
+                  <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                    <ModelSelect
+                      value={d.models}
+                      onChange={(v) => onPatchGroup(g.id, { models: v })}
+                      catalog={catalog[g.id]}
+                      placeholder="从候选里选或手输；留空则该分组不做可用性检测"
+                    />
+                    {/* 清空是合法操作，但后果要说清楚——否则运维会以为是 bug */}
+                    {d.models.length === 0 && (
+                      <Text type="warning" style={{ fontSize: 12 }}>
+                        已清空：保存后该分组不再做可用性检测
+                      </Text>
+                    )}
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      归属 {g.tier} · sk 与 client_profile 只能改 probe.yaml
+                    </Text>
+                  </Space>
+                </Field>
+              ),
+            };
+          })}
+        />
       </Card>
     </>
   );

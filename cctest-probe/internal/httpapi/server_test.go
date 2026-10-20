@@ -124,8 +124,9 @@ func newServerFixture(t *testing.T) *serverFixture {
 // 不走网络：这个端点值得测的是"失败也回 200"与鉴权，而不是 HTTP 客户端
 // （那些在 internal/catalog 里测过了）。
 type fakeCatalog struct {
-	result []catalog.TierModels
-	gotIDs []string
+	result      []catalog.TierModels
+	groupResult []catalog.TierModels
+	gotIDs      []string
 }
 
 func (f *fakeCatalog) Fetch(_ context.Context, tiers []config.Tier) []catalog.TierModels {
@@ -134,6 +135,14 @@ func (f *fakeCatalog) Fetch(_ context.Context, tiers []config.Tier) []catalog.Ti
 		f.gotIDs = append(f.gotIDs, t.ID)
 	}
 	return f.result
+}
+
+func (f *fakeCatalog) FetchGroups(_ context.Context, groups []config.Group) []catalog.TierModels {
+	f.gotIDs = nil
+	for _, g := range groups {
+		f.gotIDs = append(f.gotIDs, g.ID)
+	}
+	return f.groupResult
 }
 
 // fakeAvailTrigger 记录可用性手工触发调用。

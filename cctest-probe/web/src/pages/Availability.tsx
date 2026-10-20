@@ -1,6 +1,7 @@
 import { LoadingOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import { Alert, Button, Spin, message } from 'antd';
+import { Alert, Button, Collapse, Spin, Tag, Tooltip, message } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import ProbeTooltip from '../components/ProbeTooltip';
 import { fetchAvailability, triggerAvailProbe, triggerAvailProbeAll } from '../lib/api';
 import {
@@ -11,7 +12,7 @@ import {
 } from '../lib/availability';
 import { formatAgo, formatLatency } from '../lib/format';
 import { useSession } from '../lib/session-context';
-import type { AvailModel, AvailabilityResponse } from '../lib/types';
+import type { AvailGroup, AvailModel, AvailabilityResponse } from '../lib/types';
 
 /** 嵌入页自刷间隔。可用性是分钟级数据，比质量看板（5 分钟）更勤。 */
 const EMBED_REFRESH_MS = 60 * 1000;
@@ -30,6 +31,17 @@ export default function Availability() {
   const [loading, setLoading] = useState(true);
   const [probing, setProbing] = useState<string | null>(null);
   const [probingAll, setProbingAll] = useState(false);
+
+  // 展开的分组记进 URL：23 条线路默认全折叠，而"把某条线路的视图发给
+  // 同事"是排障时的常见动作。嵌入页不写 URL——那是客户的 iframe。
+  const [params, setParams] = useSearchParams();
+  const expanded = params.get('g')?.split(',').filter(Boolean) ?? [];
+  const setExpanded = (keys: string[]) => {
+    const next = new URLSearchParams(params);
+    if (keys.length === 0) next.delete('g');
+    else next.set('g', keys.join(','));
+    setParams(next, { replace: true });
+  };
 
   // silent 用于后台自刷：失败时不弹 toast。iframe 里冒出一条红色报错
   // 很突兀，而下一轮一分钟后会再试，上一轮的数据仍在显示。
@@ -54,11 +66,11 @@ export default function Availability() {
     return () => clearInterval(timer);
   }, [embedded, load]);
 
-  const handleProbe = async (tier: string, model: string) => {
-    const key = `${tier}|${model}`;
+  const handleProbe = async (tier: string, group: string, model: string) => {
+    const key = `${tier}|${group}|${model}`;
     setProbing(key);
     try {
-      await triggerAvailProbe(tier, model);
+      await triggerAvailProbe(tier, group, model);
       await load();
     } catch (e) {
       message.error(e instanceof Error ? e.message : '探测失败');
@@ -81,7 +93,9 @@ export default function Availability() {
 
   const lastProbe = Math.max(
     0,
-    ...(data?.tiers.flatMap((t) => t.models.map((m) => m.latest?.probed_at ?? 0)) ?? [0]),
+    ...(data?.tiers.flatMap((t) =>
+      t.groups.flatMap((g) => g.models.map((m) => m.latest?.probed_at ?? 0)),
+    ) ?? [0]),
   );
 
   if (loading && !data) {
@@ -139,30 +153,83 @@ export default function Availability() {
           <div className="tier-head">
             <span className="tag tier">{tier.name}</span>
             <span className="tier-id">{tier.id}</span>
+            <span className="muted" style={{ fontSize: 12 }}>
+              {tier.groups.length} 条线路 ·{' '}
+              {tier.groups.reduce((n, g) => n + g.models.length, 0)} 个组合
+            </span>
           </div>
 
-          {tier.models.length === 0 ? (
+          {tier.groups.length === 0 ? (
             // 空态要说清楚，不能让档位整个消失——消失会让人以为配置丢了。
             <div className="empty-hint">该档位未配置可用性检测</div>
           ) : (
-            <div className="model-grid">
-              {tier.models.map((m) => (
-                <AvailCard
-                  key={m.model}
-                  tierID={tier.id}
-                  view={m}
-                  failThreshold={data.fail_threshold}
-                  isAdmin={isAdmin}
-                  busy={probing === `${tier.id}|${m.model}` || probingAll}
-                  locked={probing !== null || probingAll}
-                  onProbe={handleProbe}
-                />
-              ))}
-            </div>
+            <Collapse
+              // 23 个分组、349 张卡片一屏铺不开，默认折叠。
+              // 展开态记进 URL，便于把某条线路的视图发给别人。
+              activeKey={expanded}
+              onChange={(keys) => setExpanded(Array.isArray(keys) ? keys : [keys])}
+              items={tier.groups.map((g) => ({
+                key: g.group_id,
+                label: <GroupHeader group={g} />,
+                children:
+                  g.models.length === 0 ? (
+                    <div className="empty-hint">该分组未配置模型</div>
+                  ) : (
+                    <div className="model-grid">
+                      {g.models.map((m) => (
+                        <AvailCard
+                          key={m.model}
+                          tierID={tier.id}
+                          groupID={g.group_id}
+                          view={m}
+                          failThreshold={data.fail_threshold}
+                          isAdmin={isAdmin}
+                          busy={
+                            probing === `${tier.id}|${g.group_id}|${m.model}` || probingAll
+                          }
+                          locked={probing !== null || probingAll}
+                          onProbe={handleProbe}
+                        />
+                      ))}
+                    </div>
+                  ),
+              }))}
+            />
           )}
         </section>
       ))}
     </div>
+  );
+}
+
+/**
+ * 分组折叠头：线路名 + 聚合状态。
+ *
+ * 聚合由服务端算好（见 availGroupView）——折叠状态下这是唯一能看到的
+ * 信息，必须一眼看出这条线路有没有问题。
+ */
+function GroupHeader({ group }: { group: AvailGroup }) {
+  const total = group.models.length;
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+      <strong style={{ fontSize: 13 }}>{group.group_name || group.group_id}</strong>
+      <span className="muted" style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
+        {group.group_id}
+      </span>
+      {group.down_count > 0 && <Tag color="error">{group.down_count} 故障</Tag>}
+      {group.up_count > 0 && <Tag color="success">{group.up_count} 正常</Tag>}
+      {group.unknown_count > 0 && <Tag>{group.unknown_count} 未知</Tag>}
+      <span className="muted" style={{ fontSize: 12 }}>
+        {total} 个模型 · 可用率 {formatUptime(group.uptime_percent)}
+      </span>
+      {/* 仅管理员可见。标出来是因为这条线路的探针形状与其他不同，
+          排障时需要知道。 */}
+      {group.client_profile && (
+        <Tooltip title="该线路要求 Claude Code 客户端特征，探针已按需附加">
+          <Tag color="processing">CC 专用</Tag>
+        </Tooltip>
+      )}
+    </span>
   );
 }
 
@@ -176,6 +243,7 @@ export default function Availability() {
  */
 function AvailCard({
   tierID,
+  groupID,
   view,
   failThreshold,
   isAdmin,
@@ -184,12 +252,13 @@ function AvailCard({
   onProbe,
 }: {
   tierID: string;
+  groupID: string;
   view: AvailModel;
   failThreshold: number;
   isAdmin: boolean;
   busy: boolean;
   locked: boolean;
-  onProbe: (tier: string, model: string) => void;
+  onProbe: (tier: string, group: string, model: string) => void;
 }) {
   const state = availDisplayState(view, failThreshold);
   const tone = availTone(state);
@@ -206,13 +275,19 @@ function AvailCard({
             icon={<ThunderboltOutlined />}
             loading={busy}
             disabled={locked && !busy}
-            onClick={() => onProbe(tierID, view.model)}
+            onClick={() => onProbe(tierID, groupID, view.model)}
             title="立即探测"
           />
         )}
       </div>
 
-      <ProbeTooltip tierID={tierID} view={view} failThreshold={failThreshold} isAdmin={isAdmin}>
+      <ProbeTooltip
+        tierID={tierID}
+        groupID={groupID}
+        view={view}
+        failThreshold={failThreshold}
+        isAdmin={isAdmin}
+      >
         <div className="mcard-score-wrap">
           <span className={`avail-state score-${tone}`}>{AVAIL_STATE_LABELS[state]}</span>
           <span className="avail-uptime">

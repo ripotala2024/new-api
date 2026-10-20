@@ -103,6 +103,15 @@ export const fetchSettings = () => request<SettingsResponse>('/api/settings');
 export const fetchModelCatalog = () => request<ModelCatalogResponse>('/api/model-catalog');
 
 /**
+ * 可用性侧的候选清单：用**分组 sk** 打**可用性站**，键是分组 id。
+ *
+ * 与质量侧是两套数据：不同的站、不同的凭据、不同的键空间。实测该站的
+ * /v1/models 与配置完全一致（9/9），比质量侧可信，但仍保留手输。
+ */
+export const fetchAvailModelCatalog = () =>
+  request<ModelCatalogResponse>('/api/model-catalog?scope=availability');
+
+/**
  * 保存配置覆盖。热生效，无需重启。
  *
  * 传入的 override 是一份全量覆盖意图而非增量补丁：省略的字段会回落到
@@ -126,19 +135,20 @@ export async function fetchRunRaw(id: number): Promise<string> {
 
 export const fetchAvailability = () => request<AvailabilityResponse>('/api/availability');
 
-export const fetchProbes = (tier: string, model: string) =>
+export const fetchProbes = (tier: string, group: string, model: string) =>
   request<ProbesResponse>(
-    `/api/availability/probes?tier=${encodeURIComponent(tier)}&model=${encodeURIComponent(model)}`,
+    `/api/availability/probes?tier=${encodeURIComponent(tier)}` +
+      `&group=${encodeURIComponent(group)}&model=${encodeURIComponent(model)}`,
   );
 
 /**
  * 手工探一个组合。探针免费（不花 cctest credit），但会真实打到目标站，
  * 故仍计入该档位令牌的额度与主站消费日志。
  */
-export const triggerAvailProbe = (tier: string, model: string) =>
+export const triggerAvailProbe = (tier: string, group: string, model: string) =>
   request<{ status: string }>('/api/availability/probe', {
     method: 'POST',
-    body: JSON.stringify({ tier, model }),
+    body: JSON.stringify({ tier, group, model }),
   });
 
 /**
