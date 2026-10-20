@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/QuantumNous/new-api/cctest-probe/internal/catalog"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/scheduler"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/settings"
@@ -56,6 +57,7 @@ type serverFixture struct {
 	store        *store.Store
 	trigger      *fakeTrigger
 	availTrigger *fakeAvailTrigger
+	catalog      *fakeCatalog
 	auth         *Auth
 	live         *settings.Live
 }
@@ -96,11 +98,29 @@ func newServerFixture(t *testing.T) *serverFixture {
 
 	trigger := &fakeTrigger{}
 	availTrigger := &fakeAvailTrigger{}
+	cat := &fakeCatalog{}
 	auth := NewAuth(testPassword, logger)
-	h := NewServer(live, st, trigger, availTrigger, auth, logger)
+	h := NewServer(live, st, trigger, availTrigger, cat, auth, logger)
 
 	return &serverFixture{handler: h, store: st, trigger: trigger,
-		availTrigger: availTrigger, auth: auth, live: live}
+		availTrigger: availTrigger, catalog: cat, auth: auth, live: live}
+}
+
+// fakeCatalog 替掉真实的 /v1/models 拉取。
+//
+// 不走网络：这个端点值得测的是"失败也回 200"与鉴权，而不是 HTTP 客户端
+// （那些在 internal/catalog 里测过了）。
+type fakeCatalog struct {
+	result []catalog.TierModels
+	gotIDs []string
+}
+
+func (f *fakeCatalog) Fetch(_ context.Context, tiers []config.Tier) []catalog.TierModels {
+	f.gotIDs = nil
+	for _, t := range tiers {
+		f.gotIDs = append(f.gotIDs, t.ID)
+	}
+	return f.result
 }
 
 // fakeAvailTrigger 记录可用性手工触发调用。

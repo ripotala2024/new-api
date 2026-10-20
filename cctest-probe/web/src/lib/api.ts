@@ -2,6 +2,7 @@ import type {
   AvailabilityResponse,
   ConfigResponse,
   DetailResponse,
+  ModelCatalogResponse,
   OverviewResponse,
   ProbesResponse,
   RunsResponse,
@@ -91,6 +92,15 @@ export const triggerProbeAll = () =>
   }>('/api/probe-all', { method: 'POST' });
 
 export const fetchSettings = () => request<SettingsResponse>('/api/settings');
+
+/**
+ * 各档位可见的模型清单，仅用于模型输入框的候选提示。
+ *
+ * **不是白名单**：目标站的 /v1/models 与实际可调用集合不一致（实测 tier3
+ * 的清单里没有它正在正常探通的 gpt-6.1-sol）。所以模型框必须保留手输，
+ * 这个接口失败时静默降级即可，不要拦保存。
+ */
+export const fetchModelCatalog = () => request<ModelCatalogResponse>('/api/model-catalog');
 
 /**
  * 保存配置覆盖。热生效，无需重启。

@@ -25,9 +25,9 @@ import (
 // 用标准库 ServeMux：Go 1.22+ 支持方法前缀与路径参数，这个规模的路由表
 // 不需要第三方 router。
 func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
-	availTrigger AvailTrigger, auth *Auth, logger *slog.Logger) http.Handler {
+	availTrigger AvailTrigger, cat Catalog, auth *Auth, logger *slog.Logger) http.Handler {
 	s := &Server{live: live, store: st, trigger: trigger,
-		availTrigger: availTrigger, auth: auth, logger: logger}
+		availTrigger: availTrigger, catalog: cat, auth: auth, logger: logger}
 
 	mux := http.NewServeMux()
 
@@ -63,6 +63,8 @@ func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
 	mux.Handle("POST /api/availability/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleAvailabilityProbeAll)))
 	// 配置页读写。GET 也要鉴权：它回传档位节奏、模型清单与变更历史，
 	// 而这些对公开面没有用处，只会多暴露一层内部结构。
+	// 模型候选清单。配置页专用，拿档位 sk 从目标站换来，不进公开面。
+	mux.Handle("GET /api/model-catalog", auth.RequireAdmin(http.HandlerFunc(s.handleModelCatalog)))
 	mux.Handle("GET /api/settings", auth.RequireAdmin(http.HandlerFunc(s.handleGetSettings)))
 	mux.Handle("POST /api/settings", auth.RequireAdmin(http.HandlerFunc(s.handleSaveSettings)))
 
@@ -112,9 +114,9 @@ func (s *Server) publicGate(next http.Handler) http.Handler {
 // 与 NewServer 分开是为了让端点测试不依赖前端构建产物：
 // 测试用 NewServer，生产用这个。
 func NewServerWithStatic(live *settings.Live, st *store.Store, trigger Trigger,
-	availTrigger AvailTrigger, auth *Auth,
+	availTrigger AvailTrigger, cat Catalog, auth *Auth,
 	logger *slog.Logger, static http.Handler) http.Handler {
-	api := NewServer(live, st, trigger, availTrigger, auth, logger)
+	api := NewServer(live, st, trigger, availTrigger, cat, auth, logger)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(r.URL.Path) >= 4 && r.URL.Path[:4] == "/api" {

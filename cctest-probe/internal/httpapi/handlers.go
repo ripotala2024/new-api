@@ -47,6 +47,7 @@ type Server struct {
 	store        *store.Store
 	trigger      Trigger
 	availTrigger AvailTrigger
+	catalog      Catalog
 	auth         *Auth
 	logger       *slog.Logger
 }

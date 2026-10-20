@@ -22,6 +22,7 @@ import (
 	"github.com/joho/godotenv"
 
 	"github.com/QuantumNous/new-api/cctest-probe/internal/availability"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/catalog"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/cctest"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/httpapi"
@@ -39,6 +40,11 @@ const (
 	// httpClientTimeout 覆盖单次 cctest 调用。轮询是逐次短请求，
 	// 深测的长耗时由 task_timeout 控制而非单请求超时。
 	httpClientTimeout = 60 * time.Second
+
+	// catalogClientTimeout 覆盖 /v1/models 拉取。比 httpClientTimeout 短，
+	// 因为它在交互路径上：管理员打开配置页时在等它，而失败只是少个候选
+	// 下拉（模型框仍可手输）。
+	catalogClientTimeout = 10 * time.Second
 
 	shutdownGrace = 15 * time.Second
 )
@@ -108,8 +114,12 @@ func run() error {
 	cleaner := availability.NewCleaner(st, live, logger)
 	cleaner.Start(ctx)
 
+	// 模型候选清单。超时取得比探针短：这是个交互路径，管理员在等页面，
+	// 而拉不到的后果只是少个下拉提示，没必要让配置页卡 60 秒。
+	cat := catalog.New(cfg.TargetURL, &http.Client{Timeout: catalogClientTimeout})
+
 	auth := httpapi.NewAuth(adminPassword, logger)
-	handler := httpapi.NewServerWithStatic(live, st, sched, availSched, auth, logger, web.Handler())
+	handler := httpapi.NewServerWithStatic(live, st, sched, availSched, cat, auth, logger, web.Handler())
 
 	srv := &http.Server{
 		Addr:              ":" + envOr("CCP_PORT", defaultPort),
