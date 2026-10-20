@@ -52,6 +52,8 @@ type Snapshot struct {
 
 	// deepByTier 是每档位预解析好的深测节奏。深测停用时为 nil map。
 	deepByTier map[string]*cron.Schedule
+	// availByTier 是每档位预解析好的可用性节奏。可用性停用时为 nil map。
+	availByTier map[string]*cron.Schedule
 }
 
 // DeepSchedule 返回某档位的深测节奏。深测停用或档位不存在时返回 nil。
@@ -60,6 +62,29 @@ func (s *Snapshot) DeepSchedule(tierID string) *cron.Schedule {
 		return nil
 	}
 	return s.deepByTier[tierID]
+}
+
+// AvailSchedule 返回某档位的可用性节奏。可用性停用或档位不存在时返回 nil。
+//
+// 清单为空的档位仍然返回节奏对象："要不要派发"由调度器按清单判断。
+// 两处都判会让"为什么这档没探"有两个答案。
+func (s *Snapshot) AvailSchedule(tierID string) *cron.Schedule {
+	if s.availByTier == nil {
+		return nil
+	}
+	return s.availByTier[tierID]
+}
+
+// AvailNextRun 返回某档位的下次可用性探测时刻。
+//
+// 页面必须显示这个：节奏一旦可在页面上改，就有"被改成永不触发"或"被关掉"
+// 的可能，而挂着一个停止更新的绿灯是最坏的失效模式。
+func (s *Snapshot) AvailNextRun(tierID string, from time.Time) (time.Time, bool) {
+	sched := s.AvailSchedule(tierID)
+	if sched == nil {
+		return time.Time{}, false
+	}
+	return sched.Next(from)
 }
 
 // NextRun 返回某档位的下次深测时刻。
@@ -203,10 +228,15 @@ func newSnapshot(cfg *config.Config, revision int64, note string, updatedAt int6
 		Override:      ov,
 		OverrideError: overrideErr,
 	}
-	if !cfg.Schedule.Deep.Enabled {
-		return s
-	}
+	s.parseDeepSchedules(cfg)
+	s.parseAvailSchedules(cfg)
+	return s
+}
 
+func (s *Snapshot) parseDeepSchedules(cfg *config.Config) {
+	if !cfg.Schedule.Deep.Enabled {
+		return
+	}
 	s.deepByTier = make(map[string]*cron.Schedule, len(cfg.Tiers))
 	for _, tier := range cfg.Tiers {
 		expr := tier.EffectiveCron(cfg.Schedule.Deep.Cron)
@@ -216,5 +246,22 @@ func newSnapshot(cfg *config.Config, revision int64, note string, updatedAt int6
 		}
 		s.deepByTier[tier.ID] = sched
 	}
-	return s
+}
+
+// parseAvailSchedules 预解析各档位的可用性节奏，理由同 deepByTier：
+// 每分钟 tick 里对每个档位现解析不仅做无用功，更要紧的是坏表达式会在
+// 运行时才暴露，而那时的表现是"该档静默不探测"。
+func (s *Snapshot) parseAvailSchedules(cfg *config.Config) {
+	if !cfg.Availability.Enabled {
+		return
+	}
+	s.availByTier = make(map[string]*cron.Schedule, len(cfg.Tiers))
+	for _, tier := range cfg.Tiers {
+		expr := tier.EffectiveAvailabilityCron(cfg.Availability.Cron)
+		sched, err := cron.Parse(expr)
+		if err != nil {
+			continue
+		}
+		s.availByTier[tier.ID] = sched
+	}
 }
