@@ -44,8 +44,13 @@ const (
 
 // Probe 是一条可用性探针记录。
 type Probe struct {
-	ID       int64
-	TierID   string
+	ID     int64
+	TierID string
+	// GroupID 是分组（一条上游线路）的结构化短名，如 tier1-g1。
+	//
+	// 同一个模型在不同分组里绑不同上游渠道，可用性彼此独立——没有这一列
+	// 就无法区分它们，看板会显示最后写入的那个分组的状态。
+	GroupID  string
 	Model    string
 	Provider string
 
@@ -63,9 +68,10 @@ type Probe struct {
 
 // ProbeState 是一个组合的当前可用性状态。
 type ProbeState struct {
-	TierID string
-	Model  string
-	Status string
+	TierID  string
+	GroupID string
+	Model   string
+	Status  string
 
 	ConsecutiveFails int
 	ConsecutiveOKs   int
@@ -94,10 +100,10 @@ type UptimeStats struct {
 func (s *Store) InsertProbe(ctx context.Context, p *Probe) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO availability_probes
-			(tier_id, model, provider, outcome, http_status, latency_ms,
+			(tier_id, group_id, model, provider, outcome, http_status, latency_ms,
 			 error_message, source, round_verdict, probed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.TierID, p.Model, p.Provider, p.Outcome, p.HTTPStatus,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.TierID, p.GroupID, p.Model, p.Provider, p.Outcome, p.HTTPStatus,
 		p.LatencyMs, p.ErrorMessage, p.Source, p.RoundVerdict, p.ProbedAt)
 	if err != nil {
 		return 0, fmt.Errorf("写入探针记录: %w", err)
@@ -109,12 +115,12 @@ func (s *Store) InsertProbe(ctx context.Context, p *Probe) (int64, error) {
 	return id, nil
 }
 
-const probeColumns = `id, tier_id, model, provider, outcome, http_status,
+const probeColumns = `id, tier_id, group_id, model, provider, outcome, http_status,
 	latency_ms, error_message, source, round_verdict, probed_at`
 
 func scanProbe(sc interface{ Scan(...any) error }) (Probe, error) {
 	var p Probe
-	err := sc.Scan(&p.ID, &p.TierID, &p.Model, &p.Provider, &p.Outcome,
+	err := sc.Scan(&p.ID, &p.TierID, &p.GroupID, &p.Model, &p.Provider, &p.Outcome,
 		&p.HTTPStatus, &p.LatencyMs, &p.ErrorMessage, &p.Source,
 		&p.RoundVerdict, &p.ProbedAt)
 	return p, err
@@ -134,7 +140,7 @@ func (s *Store) ProbeByID(ctx context.Context, id int64) (*Probe, error) {
 	return &p, nil
 }
 
-// LatestProbePerCombo 返回每个 tier×model 组合的最新一条探针记录。
+// LatestProbePerCombo 返回每个 (tier, group, model) 组合的最新一条探针记录。
 //
 // 用窗口函数而非 GROUP BY + MAX：后者在 SQLite 里取"最大行的其余列"
 // 依赖非标准行为，换个引擎或版本就可能返回任意行。
@@ -142,11 +148,11 @@ func (s *Store) LatestProbePerCombo(ctx context.Context) ([]Probe, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+probeColumns+` FROM (
 			SELECT *, ROW_NUMBER() OVER (
-				PARTITION BY tier_id, model ORDER BY probed_at DESC, id DESC
+				PARTITION BY tier_id, group_id, model ORDER BY probed_at DESC, id DESC
 			) AS rn
 			FROM availability_probes
 		) WHERE rn = 1
-		ORDER BY tier_id, model`)
+		ORDER BY tier_id, group_id, model`)
 	if err != nil {
 		return nil, fmt.Errorf("查询各组合最新探针: %w", err)
 	}
@@ -154,14 +160,14 @@ func (s *Store) LatestProbePerCombo(ctx context.Context) ([]Probe, error) {
 }
 
 // ProbesByCombo 按组合倒序取探针记录。notBefore 为 0 表示不限下界。
-func (s *Store) ProbesByCombo(ctx context.Context, tierID, model string, limit int, notBefore int64) ([]Probe, error) {
+func (s *Store) ProbesByCombo(ctx context.Context, tierID, groupID, model string, limit int, notBefore int64) ([]Probe, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+probeColumns+` FROM availability_probes
-		WHERE tier_id = ? AND model = ? AND (? = 0 OR probed_at >= ?)
+		WHERE tier_id = ? AND group_id = ? AND model = ? AND (? = 0 OR probed_at >= ?)
 		ORDER BY probed_at DESC, id DESC
-		LIMIT ?`, tierID, model, notBefore, notBefore, limit)
+		LIMIT ?`, tierID, groupID, model, notBefore, notBefore, limit)
 	if err != nil {
-		return nil, fmt.Errorf("查询组合 %s/%s 的探针: %w", tierID, model, err)
+		return nil, fmt.Errorf("查询组合 %s/%s/%s 的探针: %w", tierID, groupID, model, err)
 	}
 	return collectProbes(rows)
 }
@@ -188,17 +194,17 @@ func collectProbes(rows *sql.Rows) ([]Probe, error) {
 // 8 次聚合扫描，而这是个公开免鉴权端点且嵌入页每分钟自刷，单次请求放大
 // 成 N 次全表聚合构成一个廉价的放大面。
 //
-// 返回 map 的键是 tierID + "|" + model。没有任何探针记录的组合不出现在
-// 结果里，调用方取到零值即"没数据"。
+// 返回 map 的键由 ComboKey 拼。没有任何探针记录的组合不出现在结果里，
+// 调用方取到零值即"没数据"。
 func (s *Store) UptimeStatsPerCombo(ctx context.Context, notBefore int64) (map[string]UptimeStats, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT tier_id, model,
+		SELECT tier_id, group_id, model,
 			COALESCE(SUM(CASE WHEN round_verdict != ? THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN round_verdict != ? AND outcome = ? THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN round_verdict =  ? THEN 1 ELSE 0 END), 0)
 		FROM availability_probes
 		WHERE (? = 0 OR probed_at >= ?)
-		GROUP BY tier_id, model`,
+		GROUP BY tier_id, group_id, model`,
 		RoundProbeSide, RoundProbeSide, OutcomeOK, RoundProbeSide,
 		notBefore, notBefore)
 	if err != nil {
@@ -208,15 +214,15 @@ func (s *Store) UptimeStatsPerCombo(ctx context.Context, notBefore int64) (map[s
 
 	out := map[string]UptimeStats{}
 	for rows.Next() {
-		var tierID, model string
+		var tierID, groupID, model string
 		var st UptimeStats
-		if err := rows.Scan(&tierID, &model, &st.Total, &st.OKCount, &st.ProbeSideCount); err != nil {
+		if err := rows.Scan(&tierID, &groupID, &model, &st.Total, &st.OKCount, &st.ProbeSideCount); err != nil {
 			return nil, fmt.Errorf("扫描可用率统计: %w", err)
 		}
 		if st.Total > 0 {
 			st.UptimePercent = float64(st.OKCount) / float64(st.Total) * 100
 		}
-		out[tierID+"|"+model] = st
+		out[ComboKey(tierID, groupID, model)] = st
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("遍历可用率统计: %w", err)
@@ -232,7 +238,7 @@ func (s *Store) UptimeStatsPerCombo(ctx context.Context, notBefore int64) (map[s
 //
 // 按 outcome 排除（曾经的写法）会让目标站连不上这一整类故障永久不进
 // 分母，可用率显示 100% 或无数据，而服务其实是挂的。
-func (s *Store) UptimeStats(ctx context.Context, tierID, model string, notBefore int64) (UptimeStats, error) {
+func (s *Store) UptimeStats(ctx context.Context, tierID, groupID, model string, notBefore int64) (UptimeStats, error) {
 	var st UptimeStats
 	// COALESCE 不可省：窗口内零行时 SUM 返回 NULL 而非 0，扫进 int 会报
 	// "converting NULL to int"。而"没数据"恰恰是最常走到的分支——
@@ -243,12 +249,12 @@ func (s *Store) UptimeStats(ctx context.Context, tierID, model string, notBefore
 			COALESCE(SUM(CASE WHEN round_verdict != ? AND outcome = ? THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN round_verdict =  ? THEN 1 ELSE 0 END), 0)
 		FROM availability_probes
-		WHERE tier_id = ? AND model = ? AND (? = 0 OR probed_at >= ?)`,
+		WHERE tier_id = ? AND group_id = ? AND model = ? AND (? = 0 OR probed_at >= ?)`,
 		RoundProbeSide, RoundProbeSide, OutcomeOK, RoundProbeSide,
-		tierID, model, notBefore, notBefore,
+		tierID, groupID, model, notBefore, notBefore,
 	).Scan(&st.Total, &st.OKCount, &st.ProbeSideCount)
 	if err != nil {
-		return UptimeStats{}, fmt.Errorf("统计组合 %s/%s 的可用率: %w", tierID, model, err)
+		return UptimeStats{}, fmt.Errorf("统计组合 %s/%s/%s 的可用率: %w", tierID, groupID, model, err)
 	}
 	if st.Total > 0 {
 		st.UptimePercent = float64(st.OKCount) / float64(st.Total) * 100
@@ -277,44 +283,45 @@ func (s *Store) DeleteProbesBefore(ctx context.Context, before int64) (int64, er
 func (s *Store) UpsertProbeState(ctx context.Context, st *ProbeState) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO availability_state
-			(tier_id, model, status, consecutive_fails, consecutive_oks, changed_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(tier_id, model) DO UPDATE SET
+			(tier_id, group_id, model, status, consecutive_fails, consecutive_oks, changed_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(tier_id, group_id, model) DO UPDATE SET
 			status            = excluded.status,
 			consecutive_fails = excluded.consecutive_fails,
 			consecutive_oks   = excluded.consecutive_oks,
 			changed_at        = excluded.changed_at,
 			updated_at        = excluded.updated_at`,
-		st.TierID, st.Model, st.Status, st.ConsecutiveFails, st.ConsecutiveOKs,
+		st.TierID, st.GroupID, st.Model, st.Status, st.ConsecutiveFails, st.ConsecutiveOKs,
 		st.ChangedAt, st.UpdatedAt)
 	if err != nil {
-		return fmt.Errorf("写入组合 %s/%s 的状态: %w", st.TierID, st.Model, err)
+		return fmt.Errorf("写入组合 %s/%s/%s 的状态: %w", st.TierID, st.GroupID, st.Model, err)
 	}
 	return nil
 }
 
-const stateColumns = `tier_id, model, status, consecutive_fails,
+const stateColumns = `tier_id, group_id, model, status, consecutive_fails,
 	consecutive_oks, changed_at, updated_at`
 
 func scanState(sc interface{ Scan(...any) error }) (ProbeState, error) {
 	var st ProbeState
-	err := sc.Scan(&st.TierID, &st.Model, &st.Status, &st.ConsecutiveFails,
+	err := sc.Scan(&st.TierID, &st.GroupID, &st.Model, &st.Status, &st.ConsecutiveFails,
 		&st.ConsecutiveOKs, &st.ChangedAt, &st.UpdatedAt)
 	return st, err
 }
 
 // ProbeState 取一个组合的当前状态。组合还没有状态时返回 nil, nil——
 // "还没探测过"是正常情况（新加的模型），不是错误。
-func (s *Store) ProbeState(ctx context.Context, tierID, model string) (*ProbeState, error) {
+func (s *Store) ProbeState(ctx context.Context, tierID, groupID, model string) (*ProbeState, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT `+stateColumns+` FROM availability_state WHERE tier_id = ? AND model = ?`,
-		tierID, model)
+		`SELECT `+stateColumns+` FROM availability_state
+		 WHERE tier_id = ? AND group_id = ? AND model = ?`,
+		tierID, groupID, model)
 	st, err := scanState(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("读取组合 %s/%s 的状态: %w", tierID, model, err)
+		return nil, fmt.Errorf("读取组合 %s/%s/%s 的状态: %w", tierID, groupID, model, err)
 	}
 	return &st, nil
 }
@@ -322,7 +329,7 @@ func (s *Store) ProbeState(ctx context.Context, tierID, model string) (*ProbeSta
 // AllProbeStates 返回全部组合的当前状态。
 func (s *Store) AllProbeStates(ctx context.Context) ([]ProbeState, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+stateColumns+` FROM availability_state ORDER BY tier_id, model`)
+		`SELECT `+stateColumns+` FROM availability_state ORDER BY tier_id, group_id, model`)
 	if err != nil {
 		return nil, fmt.Errorf("查询全部组合状态: %w", err)
 	}
@@ -340,4 +347,13 @@ func (s *Store) AllProbeStates(ctx context.Context) ([]ProbeState, error) {
 		return nil, fmt.Errorf("遍历组合状态: %w", err)
 	}
 	return out, nil
+}
+
+// ComboKey 拼 (档位, 分组, 模型) 的字符串键。
+//
+// 这是键拼接的**唯一出口**：UptimeStatsPerCombo 的 map 键、看板的查找、
+// 调度器的去重键三处用的是同一拼法，各写一遍必然漂移——而漂移的表现是
+// 看板查不到统计（显示「—」）或去重误挡，两者都不会报错。
+func ComboKey(tierID, groupID, model string) string {
+	return tierID + "|" + groupID + "|" + model
 }

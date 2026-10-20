@@ -1,5 +1,11 @@
 package store
 
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
 // Migrations 返回幂等 DDL。本服务私有 SQLite，不受主站三库兼容约束，
 // 可以放心用 SQLite 特性。
 func Migrations() []string {
@@ -115,9 +121,14 @@ func Migrations() []string {
 		// applyMigrations 已按幂等忽略。
 		`ALTER TABLE availability_probes ADD COLUMN round_verdict TEXT NOT NULL DEFAULT ''`,
 
+		// group_id 同理。可用性检测从「档位 → 模型」改为「档位 → 分组 → 模型」
+		// 之后，同一个模型在不同分组里绑不同上游渠道，可用性彼此独立——
+		// 不带分组的记录无法区分它们。
+		`ALTER TABLE availability_probes ADD COLUMN group_id TEXT NOT NULL DEFAULT ''`,
+
 		// 看板取"每组合最新一条"、详情页取趋势、可用率统计按组合+时间窗，
-		// 三者都走这个复合索引。
-		`CREATE INDEX IF NOT EXISTS idx_probes_combo ON availability_probes(tier_id, model, probed_at DESC)`,
+		// 三者都走这个复合索引。三元版本替代旧的二元索引。
+		`CREATE INDEX IF NOT EXISTS idx_probes_combo3 ON availability_probes(tier_id, group_id, model, probed_at DESC)`,
 		// 到期清理按时间全表扫，没索引会随表增长越来越慢。
 		`CREATE INDEX IF NOT EXISTS idx_probes_probed ON availability_probes(probed_at)`,
 
@@ -130,8 +141,11 @@ func Migrations() []string {
 		// 为什么 changed_at 与 updated_at 都存：前者是状态翻转的时刻
 		// （"已故障 2 小时"要用它算），后者是最后一次探针的时刻
 		// （"5 分钟没更新"说明调度器停了）。合成一个就丢掉一个信号。
+		// 主键是三元 (tier_id, group_id, model)：分组是渠道边界，同一个
+		// 模型在不同分组里的状态必须各存一行。
 		`CREATE TABLE IF NOT EXISTS availability_state (
 			tier_id           TEXT    NOT NULL,
+			group_id          TEXT    NOT NULL DEFAULT '',
 			model             TEXT    NOT NULL,
 			status            TEXT    NOT NULL,
 			consecutive_fails INTEGER NOT NULL DEFAULT 0,
@@ -140,7 +154,81 @@ func Migrations() []string {
 			changed_at        INTEGER NOT NULL,
 			-- 最后一次探针时刻。用于判断调度器是否还在跑。
 			updated_at        INTEGER NOT NULL,
-			PRIMARY KEY (tier_id, model)
+			PRIMARY KEY (tier_id, group_id, model)
+		)`,
+
+		// schema_meta 记一次性迁移的完成标记。
+		//
+		// 没有它的话下面那次清空会在**每次启动**执行，看板于是在每次部署后
+		// 变空——而"空"与"冷启动"在页面上同形（都是灰色「从未探测」），
+		// 没人会立刻发现数据在反复丢。
+		`CREATE TABLE IF NOT EXISTS schema_meta (
+			key   TEXT PRIMARY KEY,
+			value TEXT NOT NULL
 		)`,
 	}
+}
+
+// availV2ResetKey 标记「可用性表已按三元主键重建」。
+const availV2ResetKey = "avail_v2_reset"
+
+// resetAvailabilityForV2 把两层时代的可用性数据清空一次。
+//
+// # 为什么清空而不迁移
+//
+// 旧记录推断不出真实分组（那时根本没有分组这个概念），留着就得在每个
+// 查询里排除 group_id = ”，而它们的分析价值为零：目标站都换了，旧站的
+// 可用率说明不了新站的任何事。
+//
+// # 为什么顺带 DROP 再建 state 表
+//
+// SQLite 不支持 ALTER 主键，二元主键的旧表加不上 group_id 作为主键成分。
+// 既然数据要清空，DROP 再 CREATE 比建新表搬数据简单得多。
+//
+// # 质量检测的数据一行不动
+//
+// probe_runs 等表不在此函数触及范围内——那是付费产生的，与本次改造无关。
+// 这个函数刻意不接受表名参数，就是为了让它永远只能动这两张表。
+func resetAvailabilityForV2(db *sql.DB) error {
+	var done string
+	err := db.QueryRow(`SELECT value FROM schema_meta WHERE key = ?`, availV2ResetKey).Scan(&done)
+	if err == nil {
+		return nil // 已执行过
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("读取迁移标记: %w", err)
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("开启清空事务: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// state 表直接重建：旧表可能是二元主键，加不上三元。
+	for _, stmt := range []string{
+		`DROP TABLE IF EXISTS availability_state`,
+		`CREATE TABLE availability_state (
+			tier_id           TEXT    NOT NULL,
+			group_id          TEXT    NOT NULL DEFAULT '',
+			model             TEXT    NOT NULL,
+			status            TEXT    NOT NULL,
+			consecutive_fails INTEGER NOT NULL DEFAULT 0,
+			consecutive_oks   INTEGER NOT NULL DEFAULT 0,
+			changed_at        INTEGER NOT NULL,
+			updated_at        INTEGER NOT NULL,
+			PRIMARY KEY (tier_id, group_id, model)
+		)`,
+		`DELETE FROM availability_probes`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("清空可用性数据: %w", err)
+		}
+	}
+
+	if _, err := tx.Exec(
+		`INSERT INTO schema_meta (key, value) VALUES (?, ?)`, availV2ResetKey, "1"); err != nil {
+		return fmt.Errorf("写入迁移标记: %w", err)
+	}
+	return tx.Commit()
 }

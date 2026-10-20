@@ -8,10 +8,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// testGroupID 是既有测试统一使用的分组。
+//
+// 这些测试测的是探针记录与状态的读写语义，不是分组隔离——后者由
+// avail_group_test.go 专门覆盖。统一一个分组让它们的断言保持原样。
+const testGroupID = "g1"
+
 // newProbe 构造一条待写入的探针记录。
 func newProbe(tier, model string, outcome string, at int64) *Probe {
 	return &Probe{
 		TierID:    tier,
+		GroupID:   testGroupID,
 		Model:     model,
 		Provider:  "codex",
 		Outcome:   outcome,
@@ -94,7 +101,7 @@ func TestProbesByCombo_OrderAndLimit(t *testing.T) {
 	_, err := s.InsertProbe(ctx, newProbe("tier1", "gpt-5.6-sol", OutcomeOK, 5000))
 	require.NoError(t, err)
 
-	got, err := s.ProbesByCombo(ctx, "tier1", "gpt-6.1-sol", 2, 0)
+	got, err := s.ProbesByCombo(ctx, "tier1", testGroupID, "gpt-6.1-sol", 2, 0)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	// 倒序：最新的在前。
@@ -109,7 +116,7 @@ func TestProbesByCombo_NotBeforeFilter(t *testing.T) {
 		_, err := s.InsertProbe(ctx, newProbe("tier1", "gpt-6.1-sol", OutcomeOK, at))
 		require.NoError(t, err)
 	}
-	got, err := s.ProbesByCombo(ctx, "tier1", "gpt-6.1-sol", 100, 2000)
+	got, err := s.ProbesByCombo(ctx, "tier1", testGroupID, "gpt-6.1-sol", 100, 2000)
 	require.NoError(t, err)
 	require.Len(t, got, 2, "notBefore 应为闭区间下界")
 	assert.Equal(t, int64(3000), got[0].ProbedAt)
@@ -128,7 +135,7 @@ func TestUptimeStats(t *testing.T) {
 	_, err := s.InsertProbe(ctx, newProbe("tier1", "gpt-6.1-sol", OutcomeHTTPError, 5000))
 	require.NoError(t, err)
 
-	st, err := s.UptimeStats(ctx, "tier1", "gpt-6.1-sol", 0)
+	st, err := s.UptimeStats(ctx, "tier1", testGroupID, "gpt-6.1-sol", 0)
 	require.NoError(t, err)
 	assert.Equal(t, 5, st.Total)
 	assert.Equal(t, 4, st.OKCount)
@@ -150,7 +157,7 @@ func TestUptimeStats_ExcludesProbeSideRounds(t *testing.T) {
 	_, err = s.InsertProbe(ctx, ps)
 	require.NoError(t, err)
 
-	st, err := s.UptimeStats(ctx, "tier1", "gpt-6.1-sol", 0)
+	st, err := s.UptimeStats(ctx, "tier1", testGroupID, "gpt-6.1-sol", 0)
 	require.NoError(t, err)
 	assert.Equal(t, 1, st.Total, "探针侧异常轮不计入分母")
 	assert.Equal(t, 1, st.OKCount)
@@ -174,7 +181,7 @@ func TestUptimeStats_CountsTransportErrorInNormalRound(t *testing.T) {
 	_, err = s.InsertProbe(ctx, newProbe("tier1", "gpt-6.1-sol", OutcomeTransportError, 2000))
 	require.NoError(t, err)
 
-	st, err := s.UptimeStats(ctx, "tier1", "gpt-6.1-sol", 0)
+	st, err := s.UptimeStats(ctx, "tier1", testGroupID, "gpt-6.1-sol", 0)
 	require.NoError(t, err)
 	assert.Equal(t, 2, st.Total, "正常轮的连不上要进分母")
 	assert.Equal(t, 1, st.OKCount)
@@ -186,7 +193,7 @@ func TestUptimeStats_NoDataIsNotZeroPercent(t *testing.T) {
 	// 没有任何探针记录时，可用率不该是 0%——那会在页面上显示成"全挂"。
 	// 用 Total=0 让调用方区分"没数据"与"真的 0%"。
 	s := openTestStore(t)
-	st, err := s.UptimeStats(context.Background(), "tier1", "nonexistent", 0)
+	st, err := s.UptimeStats(context.Background(), "tier1", testGroupID, "nonexistent", 0)
 	require.NoError(t, err)
 	assert.Zero(t, st.Total)
 	assert.Zero(t, st.OKCount)
@@ -204,7 +211,7 @@ func TestDeleteProbesBefore(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, n)
 
-	left, err := s.ProbesByCombo(ctx, "tier1", "gpt-6.1-sol", 100, 0)
+	left, err := s.ProbesByCombo(ctx, "tier1", testGroupID, "gpt-6.1-sol", 100, 0)
 	require.NoError(t, err)
 	require.Len(t, left, 1)
 	assert.Equal(t, int64(3000), left[0].ProbedAt)
@@ -241,7 +248,7 @@ func TestDeleteProbesBefore_ZeroCutoffDeletesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, n)
 
-	left, err := s.ProbesByCombo(ctx, "tier1", "gpt-6.1-sol", 100, 0)
+	left, err := s.ProbesByCombo(ctx, "tier1", testGroupID, "gpt-6.1-sol", 100, 0)
 	require.NoError(t, err)
 	assert.Len(t, left, 1)
 }
@@ -251,17 +258,16 @@ func TestProbeStateRoundTrip(t *testing.T) {
 	ctx := context.Background()
 
 	// 初始无状态。
-	st, err := s.ProbeState(ctx, "tier1", "gpt-6.1-sol")
+	st, err := s.ProbeState(ctx, "tier1", testGroupID, "gpt-6.1-sol")
 	require.NoError(t, err)
 	assert.Nil(t, st, "没探测过的组合没有状态")
 
-	require.NoError(t, s.UpsertProbeState(ctx, &ProbeState{
-		TierID: "tier1", Model: "gpt-6.1-sol",
+	require.NoError(t, s.UpsertProbeState(ctx, &ProbeState{TierID: "tier1", GroupID: testGroupID, Model: "gpt-6.1-sol",
 		Status: StatusUp, ConsecutiveFails: 0, ConsecutiveOKs: 3,
 		ChangedAt: 1000, UpdatedAt: 1000,
 	}))
 
-	st, err = s.ProbeState(ctx, "tier1", "gpt-6.1-sol")
+	st, err = s.ProbeState(ctx, "tier1", testGroupID, "gpt-6.1-sol")
 	require.NoError(t, err)
 	require.NotNil(t, st)
 	assert.Equal(t, StatusUp, st.Status)
@@ -274,16 +280,14 @@ func TestUpsertProbeState_OverwritesSameCombo(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 
-	require.NoError(t, s.UpsertProbeState(ctx, &ProbeState{
-		TierID: "tier1", Model: "gpt-6.1-sol", Status: StatusUp,
+	require.NoError(t, s.UpsertProbeState(ctx, &ProbeState{TierID: "tier1", GroupID: testGroupID, Model: "gpt-6.1-sol", Status: StatusUp,
 		ConsecutiveOKs: 1, ChangedAt: 1000, UpdatedAt: 1000,
 	}))
-	require.NoError(t, s.UpsertProbeState(ctx, &ProbeState{
-		TierID: "tier1", Model: "gpt-6.1-sol", Status: StatusDown,
+	require.NoError(t, s.UpsertProbeState(ctx, &ProbeState{TierID: "tier1", GroupID: testGroupID, Model: "gpt-6.1-sol", Status: StatusDown,
 		ConsecutiveFails: 2, ChangedAt: 2000, UpdatedAt: 2000,
 	}))
 
-	st, err := s.ProbeState(ctx, "tier1", "gpt-6.1-sol")
+	st, err := s.ProbeState(ctx, "tier1", testGroupID, "gpt-6.1-sol")
 	require.NoError(t, err)
 	assert.Equal(t, StatusDown, st.Status)
 	assert.Equal(t, 2, st.ConsecutiveFails)
@@ -298,12 +302,8 @@ func TestUpsertProbeState_OverwritesSameCombo(t *testing.T) {
 func TestAllProbeStates(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
-	require.NoError(t, s.UpsertProbeState(ctx, &ProbeState{
-		TierID: "tier1", Model: "gpt-6.1-sol", Status: StatusUp, ChangedAt: 1000, UpdatedAt: 1000,
-	}))
-	require.NoError(t, s.UpsertProbeState(ctx, &ProbeState{
-		TierID: "tier2", Model: "claude-opus-5-5", Status: StatusDown, ChangedAt: 2000, UpdatedAt: 2000,
-	}))
+	require.NoError(t, s.UpsertProbeState(ctx, &ProbeState{TierID: "tier1", GroupID: testGroupID, Model: "gpt-6.1-sol", Status: StatusUp, ChangedAt: 1000, UpdatedAt: 1000}))
+	require.NoError(t, s.UpsertProbeState(ctx, &ProbeState{TierID: "tier2", GroupID: testGroupID, Model: "claude-opus-5-5", Status: StatusDown, ChangedAt: 2000, UpdatedAt: 2000}))
 
 	all, err := s.AllProbeStates(ctx)
 	require.NoError(t, err)
@@ -372,14 +372,14 @@ func TestUptimeStatsPerCombo_MatchesSingleQuery(t *testing.T) {
 		{"tier1", "gpt-6.1-sol"},
 		{"tier2", "claude-opus-5-5"},
 	} {
-		single, err := s.UptimeStats(ctx, combo.tier, combo.model, 0)
+		single, err := s.UptimeStats(ctx, combo.tier, testGroupID, combo.model, 0)
 		require.NoError(t, err)
-		got := batch[combo.tier+"|"+combo.model]
+		got := batch[ComboKey(combo.tier, testGroupID, combo.model)]
 		assert.Equal(t, single, got, "%s/%s 两种查询口径必须一致", combo.tier, combo.model)
 	}
 
 	// 具体数值：tier1 有 3 条正常轮（1 OK + 2 失败）+ 1 条探针侧。
-	t1 := batch["tier1|gpt-6.1-sol"]
+	t1 := batch[ComboKey("tier1", testGroupID, "gpt-6.1-sol")]
 	assert.Equal(t, 3, t1.Total)
 	assert.Equal(t, 1, t1.OKCount)
 	assert.Equal(t, 1, t1.ProbeSideCount)
@@ -407,5 +407,5 @@ func TestUptimeStatsPerCombo_HonorsWindow(t *testing.T) {
 	}
 	batch, err := s.UptimeStatsPerCombo(ctx, 3000)
 	require.NoError(t, err)
-	assert.Equal(t, 1, batch["tier1|gpt-6.1-sol"].Total, "窗口外的样本不计入")
+	assert.Equal(t, 1, batch[ComboKey("tier1", testGroupID, "gpt-6.1-sol")].Total, "窗口外的样本不计入")
 }
