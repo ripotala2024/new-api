@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -169,4 +172,71 @@ func TestValidateBody_AnthropicNullContentIsBad(t *testing.T) {
 	// 后者是被 max_tokens 截断的正常成功。
 	assert.NotEmpty(t, validateBody(ProtoAnthropic, []byte(`{"type":"message","content":null}`)))
 	assert.Empty(t, validateBody(ProtoAnthropic, []byte(`{"type":"message","content":[]}`)))
+}
+
+func TestProbe_ResponsesNotImplementedFallsBackToCompat(t *testing.T) {
+	// 实机发现（Task 12 验收）：并非所有 gpt-* 都支持 /v1/responses。
+	// 部分模型返回 500 convert_request_failed / not implemented——与 gemini
+	// 原生路径同一个错误，而它们走 /v1/chat/completions 是 200。
+	//
+	// 实测 46 个 responses 组合里有 4 个如此。不回退会把它们报成持续故障，
+	// 而那是我们的协议选择造成的，不是目标站的问题。
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path == pathResponses {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"code":"convert_request_failed","message":"not implemented"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"length","message":{"content":""}}]}`))
+	}))
+	defer srv.Close()
+
+	p := NewProber(srv.URL, srv.Client())
+	res, err := p.Probe(context.Background(),
+		config.Group{ID: "g1", SK: "sk-x"}, "gpt-6-astra", 5*time.Second)
+	require.NoError(t, err)
+
+	assert.Equal(t, OutcomeOK, res.Outcome, "回退到兼容端点后应判成功")
+	assert.Equal(t, []string{pathResponses, pathChatCompletions}, paths,
+		"先试原生，失败后才回退")
+}
+
+func TestProbe_ResponsesRealFailureDoesNotFallBack(t *testing.T) {
+	// 只对 not implemented 回退。503 无可用渠道是真故障，回退会让它在
+	// 兼容端点上再失败一次——两倍的请求换同一个结论。
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":{"message":"Failed to get available channel"}}`))
+	}))
+	defer srv.Close()
+
+	p := NewProber(srv.URL, srv.Client())
+	res, err := p.Probe(context.Background(),
+		config.Group{ID: "g1", SK: "sk-x"}, "gpt-6.1-sol", 5*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, OutcomeHTTPError, res.Outcome)
+	assert.Equal(t, 503, res.HTTPStatus)
+	assert.Equal(t, 1, calls, "真故障不该重试")
+}
+
+func TestProbe_ClaudeDoesNotFallBack(t *testing.T) {
+	// 回退只针对 responses 协议。anthropic 侧实测全部可用，加回退只会
+	// 在真故障时多打一次请求。
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"message":"not implemented"}}`))
+	}))
+	defer srv.Close()
+
+	p := NewProber(srv.URL, srv.Client())
+	_, err := p.Probe(context.Background(),
+		config.Group{ID: "g1", SK: "sk-x"}, "claude-opus-5-5", 5*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls)
 }
