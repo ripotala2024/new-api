@@ -85,6 +85,20 @@ func New(targetURL string, client *http.Client) *Fetcher {
 	}
 }
 
+// FetchGroups 返回给定分组的候选清单，按分组各自缓存。
+//
+// 与 Fetch 的区别只在凭据与目标站来自分组而非档位——可用性侧的
+// /v1/models 实测与配置完全一致（9/9 命中），比质量侧可信，但前端仍
+// 保留手输，两站共用同一个组件。
+func (f *Fetcher) FetchGroups(ctx context.Context, groups []config.Group) []TierModels {
+	out := make([]TierModels, 0, len(groups))
+	for _, g := range groups {
+		models, errMsg := f.fetchOne(ctx, g.ID, g.SK)
+		out = append(out, TierModels{TierID: g.ID, Models: models, Error: errMsg})
+	}
+	return out
+}
+
 // Fetch 返回给定档位的候选清单，按档位各自缓存。
 //
 // 不并发拉取：档位只有个位数，而串行能让缓存命中的档位直接跳过网络。
@@ -103,11 +117,17 @@ func (f *Fetcher) Fetch(ctx context.Context, tiers []config.Tier) []TierModels {
 // 失败也进缓存：目标站挂着的时候，每次打开配置页都重试一遍只会让页面
 // 卡在那个超时上。缓存失败态让后续打开立刻退回手输。
 func (f *Fetcher) fetchTier(ctx context.Context, tier config.Tier) ([]Model, string) {
-	if models, errMsg, ok := f.lookup(tier.ID); ok {
+	return f.fetchOne(ctx, tier.ID, tier.SK)
+}
+
+// fetchOne 按缓存键取一份清单。键是档位 id 或分组 id——两者不会重名
+// （分组 id 形如 tierN-gM），故可共用一个缓存。
+func (f *Fetcher) fetchOne(ctx context.Context, cacheKey, sk string) ([]Model, string) {
+	if models, errMsg, ok := f.lookup(cacheKey); ok {
 		return models, errMsg
 	}
 
-	models, err := f.request(ctx, tier.SK)
+	models, err := f.request(ctx, sk)
 	errMsg := ""
 	if err != nil {
 		errMsg = truncate(err.Error())
@@ -115,7 +135,7 @@ func (f *Fetcher) fetchTier(ctx context.Context, tier config.Tier) ([]Model, str
 	}
 
 	f.mu.Lock()
-	f.cache[tier.ID] = cacheEntry{models: models, err: errMsg, at: f.nowFn()}
+	f.cache[cacheKey] = cacheEntry{models: models, err: errMsg, at: f.nowFn()}
 	f.mu.Unlock()
 
 	return models, errMsg

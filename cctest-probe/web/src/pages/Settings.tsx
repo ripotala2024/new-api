@@ -19,10 +19,16 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ModelSelect } from '../components/ModelSelect';
-import { fetchModelCatalog, fetchSettings, saveSettings } from '../lib/api';
+import {
+  fetchAvailModelCatalog,
+  fetchModelCatalog,
+  fetchSettings,
+  saveSettings,
+} from '../lib/api';
 import { formatFullTime } from '../lib/format';
 import type {
   CatalogTier,
+  GroupOverride,
   SettingsOverride,
   SettingsResponse,
   SettingsRevision,
@@ -107,17 +113,30 @@ function toOverride(draft: Draft, base: SettingsResponse): SettingsOverride {
     if (d.cron !== t.cron_yaml) to.cron = d.cron;
     if (!sameModels(d.models, t.models_yaml)) to.models = d.models;
 
-    const da = draft.avail.tiers[t.id];
-    if (da) {
-      if (!sameModels(da.models, t.availability_models_yaml)) {
-        // 空数组要显式提交：它表示"清空"，省略会被当成"没覆盖"而回落 yaml。
-        to.availability_models = da.models;
-      }
-      if (da.cron !== t.availability_cron_yaml) to.availability_cron = da.cron;
-    }
     if (Object.keys(to).length > 0) tiers[t.id] = to;
   }
   if (Object.keys(tiers).length > 0) ov.tiers = tiers;
+
+  // 可用性的档位节奏改挂 avail_tier_cron。
+  const tierCron: Record<string, string> = {};
+  for (const t of base.tiers) {
+    const cur = draft.avail.tierCron[t.id] ?? '';
+    if (cur !== (t.availability_cron_yaml ?? '')) tierCron[t.id] = cur;
+  }
+  if (Object.keys(tierCron).length > 0) ov.avail_tier_cron = tierCron;
+
+  // 分组模型清单。
+  const groups: Record<string, GroupOverride> = {};
+  for (const g of base.availability.groups) {
+    const d = draft.avail.groups[g.id];
+    if (!d) continue;
+    if (!sameModels(d.models, g.models_yaml)) {
+      // 空数组要显式提交：它表示"清空"（该分组不做检测），省略会被
+      // 当成"没覆盖"而回落 yaml 初值。
+      groups[g.id] = { models: d.models };
+    }
+  }
+  if (Object.keys(groups).length > 0) ov.avail_groups = groups;
 
   return ov;
 }
@@ -164,8 +183,10 @@ export default function Settings() {
   const [note, setNote] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  /** 按档位 id 索引的候选清单。缺键表示该档候选不可用，退化为手输。 */
+  /** 按档位 id 索引的质量侧候选。缺键表示该档候选不可用，退化为手输。 */
   const [catalog, setCatalog] = useState<Record<string, CatalogTier>>({});
+  /** 按分组 id 索引的可用性侧候选。两套数据不能混——键空间不同。 */
+  const [availCatalog, setAvailCatalog] = useState<Record<string, CatalogTier>>({});
   const [tab, setTab] = useState('quality');
 
   const load = useCallback(async () => {
@@ -191,16 +212,21 @@ export default function Settings() {
   // 提示白等几秒。拉不到就保持 undefined，模型框退化为纯手输。
   useEffect(() => {
     let alive = true;
+    const index = (r: { tiers: CatalogTier[] }) => {
+      const byID: Record<string, CatalogTier> = {};
+      for (const t of r.tiers) byID[t.tier_id] = t;
+      return byID;
+    };
+    // 两套候选分别拉：质量侧按档位、可用性侧按分组。任一失败只影响
+    // 它自己那一侧的下拉，另一侧照常可用。
     fetchModelCatalog()
-      .then((r) => {
-        if (!alive) return;
-        const byTier: Record<string, CatalogTier> = {};
-        for (const t of r.tiers) byTier[t.tier_id] = t;
-        setCatalog(byTier);
-      })
+      .then((r) => alive && setCatalog(index(r)))
       .catch(() => {
         // 静默：这是提示性功能，弹错条会让人以为配置页坏了
       });
+    fetchAvailModelCatalog()
+      .then((r) => alive && setAvailCatalog(index(r)))
+      .catch(() => {});
     return () => {
       alive = false;
     };
@@ -245,14 +271,21 @@ export default function Settings() {
   const patchAvail = (patch: Partial<AvailDraft>) =>
     setDraft((d) => (d ? { ...d, avail: { ...d.avail, ...patch } } : d));
 
-  const patchAvailTier = (id: string, patch: Partial<AvailDraft['tiers'][string]>) =>
+  const patchAvailTierCron = (tierID: string, cron: string) =>
+    setDraft((d) =>
+      d
+        ? { ...d, avail: { ...d.avail, tierCron: { ...d.avail.tierCron, [tierID]: cron } } }
+        : d,
+    );
+
+  const patchAvailGroup = (groupID: string, patch: Partial<AvailDraft['groups'][string]>) =>
     setDraft((d) =>
       d
         ? {
             ...d,
             avail: {
               ...d.avail,
-              tiers: { ...d.avail.tiers, [id]: { ...d.avail.tiers[id], ...patch } },
+              groups: { ...d.avail.groups, [groupID]: { ...d.avail.groups[groupID], ...patch } },
             },
           }
         : d,
@@ -337,9 +370,10 @@ export default function Settings() {
               <AvailabilitySection
                 data={data}
                 draft={draft.avail}
-                catalog={catalog}
+                catalog={availCatalog}
                 onPatch={patchAvail}
-                onPatchTier={patchAvailTier}
+                onPatchTierCron={patchAvailTierCron}
+                onPatchGroup={patchAvailGroup}
               />
             ),
           },

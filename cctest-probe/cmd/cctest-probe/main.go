@@ -118,7 +118,12 @@ func run() error {
 
 	// 模型候选清单。超时取得比探针短：这是个交互路径，管理员在等页面，
 	// 而拉不到的后果只是少个下拉提示，没必要让配置页卡 60 秒。
-	cat := catalog.New(cfg.TargetURL, &http.Client{Timeout: catalogClientTimeout})
+	// 两套候选源共用一个 Fetcher 实例不行：base_url 是构造参数。
+	// 质量侧打 target_url，可用性侧打 availability.base_url。
+	cat := catalog.NewDual(
+		catalog.New(cfg.TargetURL, &http.Client{Timeout: catalogClientTimeout}),
+		catalog.New(cfg.Availability.BaseURL, &http.Client{Timeout: catalogClientTimeout}),
+	)
 
 	auth := httpapi.NewAuth(adminPassword, logger)
 	handler := httpapi.NewServerWithStatic(live, st, sched, availSched, cat, auth, logger, web.Handler())

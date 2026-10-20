@@ -28,12 +28,14 @@ import type { AvailModel, ProbeView } from '../lib/types';
  */
 export default function ProbeTooltip({
   tierID,
+  groupID,
   view,
   failThreshold,
   isAdmin,
   children,
 }: {
   tierID: string;
+  groupID: string;
   view: AvailModel;
   failThreshold: number;
   isAdmin: boolean;
@@ -46,14 +48,16 @@ export default function ProbeTooltip({
     (open: boolean) => {
       if (!open || probes !== null || loading) return;
       setLoading(true);
-      fetchProbes(tierID, view.model)
+      fetchProbes(tierID, groupID, view.model)
         .then((r) => setProbes(r.probes))
         // 拉不到序列不该让气泡空着：头部的状态与可用率仍然有效，
         // 故退化成空列表而非报错。
         .catch(() => setProbes([]))
         .finally(() => setLoading(false));
     },
-    [tierID, view.model, probes, loading],
+    // groupID 必须进依赖：同名模型在多个分组里都存在，漏掉它会让两个
+    // 分组的卡片共用同一份已缓存的探针序列。
+    [tierID, groupID, view.model, probes, loading],
   );
 
   return (
