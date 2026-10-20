@@ -190,6 +190,51 @@ func logConfigSummary(logger *slog.Logger, snap *settings.Snapshot) {
 		}
 		logger.Info("已加载档位", attrs...)
 	}
+
+	logAvailabilitySummary(logger, snap, now)
+}
+
+// logAvailabilitySummary 打印可用性配置摘要。
+//
+// 与质量侧分开打：两者的字段完全不重叠，混在一行会让人分不清
+// "cron" 指的是哪个。而不打的后果是运维看不出可用性到底在不在跑——
+// 一个每 5 分钟真实打目标站的任务，不该在日志里没有痕迹。
+func logAvailabilitySummary(logger *slog.Logger, snap *settings.Snapshot, now time.Time) {
+	a := snap.Cfg.Availability
+	if !a.Enabled {
+		logger.Info("可用性检测已停用（不发起任何探针）")
+		return
+	}
+
+	logger.Info("已加载可用性配置",
+		"cron_fallback", a.Cron,
+		"probe_timeout", a.ProbeTimeout,
+		"fail_threshold", a.EffectiveFailThreshold(),
+		"recover_threshold", a.EffectiveRecoverThreshold(),
+		"retention_days", a.EffectiveRetentionDays(),
+		"concurrency", a.Concurrency)
+
+	for _, t := range snap.Cfg.Tiers {
+		models := t.EffectiveAvailabilityModels()
+		// 清单为空是合法配置（该档不做可用性检测），但必须说出来：
+		// 否则"为什么这个档位没有可用性数据"要翻配置才知道。
+		if len(models) == 0 {
+			logger.Info("档位未配置可用性检测", "id", t.ID)
+			continue
+		}
+		attrs := []any{
+			"id", t.ID,
+			"cron", t.EffectiveAvailabilityCron(a.Cron),
+			"model_count", len(models),
+			"models", models,
+		}
+		if next, ok := snap.AvailNextRun(t.ID, now); ok {
+			attrs = append(attrs, "next_probe", next.Format(time.RFC3339))
+		} else {
+			attrs = append(attrs, "next_probe", "无（该档当前不会触发）")
+		}
+		logger.Info("已加载档位可用性", attrs...)
+	}
 }
 
 func envOr(key, fallback string) string {
