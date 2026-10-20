@@ -34,18 +34,25 @@ func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
 	// 健康检查。免鉴权是刚性要求：k8s 探针不带 cookie。
 	mux.HandleFunc("GET /api/healthz", s.handleHealthz)
 
-	// 无需鉴权（内容按角色脱敏）
+	// 无需鉴权，且**不受** public.enabled 约束。
+	//
+	// 这三个端点必须恒可达：healthz 被挡会让 k8s 探针判 Pod 不健康而反复
+	// 重启（一个本该只影响对外展示的开关变成服务不可用）；login/session
+	// 被挡会把管理员锁在门外，没有任何方式把开关改回来。
 	mux.HandleFunc("POST /api/login", auth.Login)
 	mux.HandleFunc("POST /api/logout", auth.Logout)
 	mux.HandleFunc("GET /api/session", s.handleSession)
-	mux.HandleFunc("GET /api/config", s.handleConfig)
-	mux.HandleFunc("GET /api/overview", s.handleOverview)
-	mux.HandleFunc("GET /api/detail", s.handleDetail)
-	mux.HandleFunc("GET /api/runs", s.handleRuns)
+
+	// 公开读端点：内容按角色脱敏，整体受 public.enabled 约束。
+	//
 	// 可用性看板与探针序列同为双角色：可用率是对外的信任背书，
 	// 内部细节（错因、状态码、上游协议）由 SanitizeProbe 挡住。
-	mux.HandleFunc("GET /api/availability", s.handleAvailability)
-	mux.HandleFunc("GET /api/availability/probes", s.handleAvailabilityProbes)
+	mux.Handle("GET /api/config", s.publicGate(http.HandlerFunc(s.handleConfig)))
+	mux.Handle("GET /api/overview", s.publicGate(http.HandlerFunc(s.handleOverview)))
+	mux.Handle("GET /api/detail", s.publicGate(http.HandlerFunc(s.handleDetail)))
+	mux.Handle("GET /api/runs", s.publicGate(http.HandlerFunc(s.handleRuns)))
+	mux.Handle("GET /api/availability", s.publicGate(http.HandlerFunc(s.handleAvailability)))
+	mux.Handle("GET /api/availability/probes", s.publicGate(http.HandlerFunc(s.handleAvailabilityProbes)))
 
 	// 仅管理员
 	mux.Handle("GET /api/history", auth.RequireAdmin(http.HandlerFunc(s.handleHistory)))
@@ -66,6 +73,38 @@ func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
 	})
 
 	return mux
+}
+
+// publicGate 在 public.enabled 为 false 时对非管理员回 404。
+//
+// # 为什么这个开关此前是死的
+//
+// public.enabled 一直存在于 probe.yaml、覆盖项与配置视图里，配置页上能改，
+// 但没有任何端点检查它——关掉什么都不会发生。新增两个免鉴权的可用性端点
+// 之后，这种错位变得不可接受：运维的心智是"关掉就不对外了"，而实际行为
+// 是照样全部可读。
+//
+// 只补可用性侧会更糟：同一个开关在质量页与可用性页上行为不一致，比两边
+// 都不生效更难排查。故一并补上——这是本次改动唯一触及质量侧既有行为的
+// 地方。
+//
+// # 为什么 404 而非 403
+//
+// 403 等于确认"这里有东西，但不给你看"，而关掉公开页的意图是让它整个
+// 不存在。404 不泄漏端点的存在。
+//
+// # 每次请求现取
+//
+// 开关可在配置页改，构造时读死会让改完要重启。读一次快照是一次原子
+// 指针读，代价可忽略。
+func (s *Server) publicGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.cfg().Public.Enabled && !s.auth.IsAdmin(r) {
+			writeJSONError(w, http.StatusNotFound, "接口不存在")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // NewServerWithStatic 在 API 之外挂载前端静态资源。
