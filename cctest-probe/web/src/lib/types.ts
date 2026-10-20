@@ -291,3 +291,28 @@ export interface AvailabilitySettings {
   /** 只读，理由同 ScheduleSettings.concurrency */
   concurrency: number;
 }
+
+/* ===== 模型候选清单 ===== */
+
+/**
+ * 一个候选模型。
+ *
+ * provider 为空表示 ResolveProvider 归类不出（如 text-embedding-3-small、
+ * mog-1）。这类模型探针无法构造请求，直接选中保存会被后端拒掉，故要在
+ * 下拉里标灰区分。
+ */
+export interface CatalogModel {
+  id: string;
+  provider?: string;
+}
+
+/** 单档拉取结果。error 非空时 models 为空，但其他档位可能正常。 */
+export interface CatalogTier {
+  tier_id: string;
+  models: CatalogModel[];
+  error?: string;
+}
+
+export interface ModelCatalogResponse {
+  tiers: CatalogTier[];
+}
