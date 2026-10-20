@@ -5,6 +5,7 @@ import { SessionProvider } from './lib/session-context';
 import AppLayout from './shell/AppLayout';
 import EmbedLayout from './shell/EmbedLayout';
 import RequireAdmin from './shell/RequireAdmin';
+import Availability from './pages/Availability';
 import Detail from './pages/Detail';
 import History from './pages/History';
 import Login from './pages/Login';
@@ -38,6 +39,13 @@ export default function App() {
           }
         >
           <Route index element={<Overview />} />
+          {/* 可用性的独立嵌入页。一个页面一条嵌入路由：宿主页决定嵌哪个，
+              两个嵌入页之间刻意不互相链接（嵌入页没有导航）。
+              /embed 的地址不动——嵌入方已经在用它。
+
+              **必须排在下面的通配之前**：排在后面会被吞掉并静默跳回质量
+              总览，表现像"路由没生效"而让人去改别的地方。 */}
+          <Route path="availability" element={<Availability />} />
           {/* /embed 下的任何子路径都收回嵌入总览。不加这条会落到最外层的
               通配路由跳 "/"，于是嵌入方拼错一个子路径，客户页面上就冒出
               顶栏和「管理员登录」按钮。 */}
@@ -54,6 +62,9 @@ export default function App() {
           <Route path="/login" element={<Login />} />
           <Route element={<AppLayout />}>
             <Route path="/" element={<Overview />} />
+            {/* 可用性看板是双角色页面，与总览同级，不加 RequireAdmin：
+                可用率是对外的信任背书，内部细节由服务端脱敏挡住。 */}
+            <Route path="/availability" element={<Availability />} />
             {/* 详情页含检测历史与原始报文入口，故与 /history 同样加守卫：
                 卡片上不渲染链接挡不住直接敲 URL。 */}
             <Route
