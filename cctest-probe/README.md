@@ -187,6 +187,27 @@ data/                 SQLite 文件（挂卷）
 
 ## 部署
 
+### CNB 构建
+
+仓库根目录的 `.cnb.yml` 已配置独立构建流水线。先提交并推送包含该配置的代码，再在仓库根目录推送版本标签：
+
+```bash
+git tag cctest-probe-v0.1.0
+git push origin cctest-probe-v0.1.0
+```
+
+CNB 使用 `cctest-probe/` 作为构建上下文，通过现有 Dockerfile 构建前端并嵌入 Go 二进制，发布 `linux/amd64` 和 `linux/arm64` 镜像到当前仓库的 Docker 制品库：
+
+```text
+${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/cctest-probe:0.1.0
+```
+
+镜像只发布对应版本标签。部署时将 `deploy/k8s/30-deployment.yaml` 中的 `image` 替换为实际制品地址和版本。构建使用 CNB 内置凭据，运行所需的 `CCP_*` 密钥通过部署环境注入。
+
+### 本地构建
+
+在 `cctest-probe/` 目录下执行：
+
 ```bash
 docker build -t cctest-probe:latest .
 docker run -d \
