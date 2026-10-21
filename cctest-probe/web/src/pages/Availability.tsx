@@ -1,5 +1,5 @@
 import { LoadingOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import { Alert, Button, Collapse, Spin, Tag, Tooltip, message } from 'antd';
+import { Alert, Button, Spin, Tabs, Tag, Tooltip, message } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import ProbeTooltip from '../components/ProbeTooltip';
@@ -9,10 +9,11 @@ import {
   availDisplayState,
   availTone,
   formatUptime,
+  sortAvailModels,
 } from '../lib/availability';
 import { formatAgo, formatLatency } from '../lib/format';
 import { useSession } from '../lib/session-context';
-import type { AvailGroup, AvailModel, AvailabilityResponse } from '../lib/types';
+import type { AvailGroup, AvailModel, AvailTier, AvailabilityResponse } from '../lib/types';
 
 /** 嵌入页自刷间隔。可用性是分钟级数据，比质量看板（5 分钟）更勤。 */
 const EMBED_REFRESH_MS = 60 * 1000;
@@ -32,25 +33,30 @@ export default function Availability() {
   const [probing, setProbing] = useState<string | null>(null);
   const [probingAll, setProbingAll] = useState(false);
 
-  // 展开的分组记进 URL：23 条线路默认全折叠，而"把某条线路的视图发给
-  // 同事"是排障时的常见动作。
+  // 选中的档位与分组记进 URL（?t=&g=）：一次只看一条线路，而"把某条线路
+  // 的视图发给同事"是排障时的常见动作。
   //
   // 嵌入页**不写** URL，只读：那是客户页面里的 iframe，我们改它的地址栏
   // 等于往别人的浏览历史里塞我们的 UI 状态。读仍然允许——运维可以用
-  // /embed/availability?g=xxx 直接嵌一个默认展开某条线路的视图。
+  // /embed/availability?t=tier2&g=tier2-g1 直接嵌一条指定线路的视图。
   const [params, setParams] = useSearchParams();
-  const [localExpanded, setLocalExpanded] = useState<string[]>(
-    () => params.get('g')?.split(',').filter(Boolean) ?? [],
-  );
-  const expanded = embedded ? localExpanded : (params.get('g')?.split(',').filter(Boolean) ?? []);
-  const setExpanded = (keys: string[]) => {
+  const [local, setLocal] = useState<{ t: string | null; g: string | null }>(() => ({
+    t: params.get('t'),
+    g: params.get('g'),
+  }));
+  const wantTier = embedded ? local.t : params.get('t');
+  const wantGroup = embedded ? local.g : params.get('g');
+  const select = (tierID: string, groupID: string | null) => {
     if (embedded) {
-      setLocalExpanded(keys);
+      setLocal({ t: tierID, g: groupID });
       return;
     }
     const next = new URLSearchParams(params);
-    if (keys.length === 0) next.delete('g');
-    else next.set('g', keys.join(','));
+    next.set('t', tierID);
+    // 切档位时清掉 g。留着上一档的 g 虽然渲染上会回落到首个分组，
+    // 但地址栏里那个 id 就成了假信息，复制出去的链接会骗人。
+    if (groupID) next.set('g', groupID);
+    else next.delete('g');
     setParams(next, { replace: true });
   };
 
@@ -109,6 +115,16 @@ export default function Availability() {
     ) ?? [0]),
   );
 
+  // 档位由 ?t= 定，但 ?g= 可以单独出现：分组 id 全局唯一，带着它就能反推
+  // 档位。这样"只贴了分组链接"也能直接落到对的位置。两者都缺或都对不上
+  // 时回落首档——Tab 式导航不能出现"什么都没选中"的状态。
+  const tiers = data?.tiers ?? [];
+  const tier =
+    tiers.find((t) => t.id === wantTier) ??
+    (wantGroup ? tiers.find((t) => t.groups.some((g) => g.group_id === wantGroup)) : undefined) ??
+    tiers[0];
+  const group = tier?.groups.find((g) => g.group_id === wantGroup) ?? tier?.groups[0];
+
   if (loading && !data) {
     return (
       <div className="ccp-page" style={{ display: 'grid', placeItems: 'center', minHeight: 300 }}>
@@ -159,81 +175,101 @@ export default function Availability() {
         />
       )}
 
-      {data?.tiers.map((tier) => (
-        <section className="tier-section" key={tier.id}>
-          <div className="tier-head">
-            <span className="tag tier">{tier.name}</span>
-            <span className="tier-id">{tier.id}</span>
-            <span className="muted" style={{ fontSize: 12 }}>
-              {tier.groups.length} 条线路 ·{' '}
-              {tier.groups.reduce((n, g) => n + g.models.length, 0)} 个组合
-            </span>
-          </div>
+      {/* 两层 Tab：档位 → 线路。23 条线路、349 张卡片，折叠列表要滚很久
+          才找得到目标，而一次只看一条线路是实际的使用方式。
+          两层都做成受控、内容自己渲染（不走 items.children），省掉切
+          Tab 时把另外 22 条线路的卡片一并挂进 DOM。 */}
+      {tiers.length > 0 && (
+        <Tabs
+          className="avail-tier-tabs"
+          activeKey={tier?.id}
+          onChange={(id) => select(id, null)}
+          items={tiers.map((t) => ({ key: t.id, label: <TierTabLabel tier={t} /> }))}
+        />
+      )}
 
-          {tier.groups.length === 0 ? (
-            // 空态要说清楚，不能让档位整个消失——消失会让人以为配置丢了。
-            <div className="empty-hint">该档位未配置可用性检测</div>
+      {tier && tier.groups.length === 0 && (
+        // 空态要说清楚，不能让档位整个消失——消失会让人以为配置丢了。
+        <div className="empty-hint">该档位未配置可用性检测</div>
+      )}
+
+      {/* 第二层不用 antd Tabs：线路名是长中文，12 条就要 2353px，实测一行
+          只放得下 5 条，其余躲进滑动条——那只是把"要滚很久才找到"从竖向
+          搬成横向。换行的 pill 行能让一档的全部线路一屏可见。
+          语义仍是 tab，所以保留 tablist/tab 角色与键盘可达的 button。 */}
+      {tier && tier.groups.length > 0 && (
+        <div className="avail-lines" role="tablist" aria-label="线路">
+          {tier.groups.map((g) => (
+            <button
+              key={g.group_id}
+              type="button"
+              role="tab"
+              aria-selected={g.group_id === group?.group_id}
+              className={`avail-line${g.group_id === group?.group_id ? ' active' : ''}`}
+              onClick={() => select(tier.id, g.group_id)}
+            >
+              {g.group_name || g.group_id}
+              {/* 只标故障数：pill 要窄，而"有没有问题"是未选中态唯一
+                  需要看见的信息。完整聚合在下方 GroupHeader 里。 */}
+              {g.down_count > 0 && <Tag color="error">{g.down_count}</Tag>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {data && group && (
+        <div role="tabpanel" aria-label={group.group_name || group.group_id}>
+          <GroupHeader group={group} />
+          {group.models.length === 0 ? (
+            <div className="empty-hint">该分组未配置模型</div>
           ) : (
-            <Collapse
-              // 23 个分组、349 张卡片一屏铺不开，默认折叠。
-              // 展开态记进 URL，便于把某条线路的视图发给别人。
-              //
-              // 每个档位一个 Collapse，但共用同一份 activeKey。这依赖
-              // rc-collapse 的一个前提：onItemClick 基于传入的**受控**
-              // activeKey 增删（Collapse.js:57-70），不按本实例的面板集
-              // 裁剪——所以跨档位的展开态不会互相清除。实测三档位三分组
-              // 可同时展开。若将来该行为变了，表现是展开第二个档位时第一个
-              // 悄悄折叠。
-              activeKey={expanded}
-              onChange={(keys) => setExpanded(Array.isArray(keys) ? keys : [keys])}
-              items={tier.groups.map((g) => ({
-                key: g.group_id,
-                label: <GroupHeader group={g} />,
-                children:
-                  g.models.length === 0 ? (
-                    <div className="empty-hint">该分组未配置模型</div>
-                  ) : (
-                    <div className="model-grid">
-                      {g.models.map((m) => (
-                        <AvailCard
-                          key={m.model}
-                          tierID={tier.id}
-                          groupID={g.group_id}
-                          view={m}
-                          failThreshold={data.fail_threshold}
-                          isAdmin={isAdmin}
-                          busy={
-                            probing === `${tier.id}|${g.group_id}|${m.model}` || probingAll
-                          }
-                          locked={probing !== null || probingAll}
-                          onProbe={handleProbe}
-                        />
-                      ))}
-                    </div>
-                  ),
-              }))}
-            />
+            <div className="model-grid">
+              {sortAvailModels(group.models, data.fail_threshold).map((m) => (
+                <AvailCard
+                  key={m.model}
+                  tierID={tier.id}
+                  groupID={group.group_id}
+                  view={m}
+                  failThreshold={data.fail_threshold}
+                  isAdmin={isAdmin}
+                  busy={probing === `${tier.id}|${group.group_id}|${m.model}` || probingAll}
+                  locked={probing !== null || probingAll}
+                  onProbe={handleProbe}
+                />
+              ))}
+            </div>
           )}
-        </section>
-      ))}
+        </div>
+      )}
     </div>
   );
 }
 
+/** 档位 Tab 标签：档名 + 规模。规模放这儿是因为切档前就想知道有多少条线路。 */
+function TierTabLabel({ tier }: { tier: AvailTier }) {
+  const down = tier.groups.reduce((n, g) => n + g.down_count, 0);
+  return (
+    <span className="avail-tab-label">
+      <strong>{tier.name}</strong>
+      <span className="muted">{tier.groups.length} 条线路</span>
+      {/* 故障数上提到档位标签：不切过去也能看出哪一档出了事。 */}
+      {down > 0 && <Tag color="error">{down}</Tag>}
+    </span>
+  );
+}
+
+
 /**
- * 分组折叠头：线路名 + 聚合状态。
+ * 当前线路的概况条：线路 id + 聚合状态。
  *
- * 聚合由服务端算好（见 availGroupView）——折叠状态下这是唯一能看到的
- * 信息，必须一眼看出这条线路有没有问题。
+ * 聚合由服务端算好（见 availGroupView）。线路名已在 Tab 上，这里补的是
+ * Tab 放不下的部分——id（排障要拿它查日志）和逐项计数。
  */
 function GroupHeader({ group }: { group: AvailGroup }) {
   const total = group.models.length;
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-      <strong style={{ fontSize: 13 }}>{group.group_name || group.group_id}</strong>
-      <span className="muted" style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
-        {group.group_id}
-      </span>
+    <div className="group-head">
+      <span className="tier-id">{group.group_id}</span>
       {group.down_count > 0 && <Tag color="error">{group.down_count} 故障</Tag>}
       {group.up_count > 0 && <Tag color="success">{group.up_count} 正常</Tag>}
       {group.unknown_count > 0 && <Tag>{group.unknown_count} 未知</Tag>}
@@ -247,7 +283,7 @@ function GroupHeader({ group }: { group: AvailGroup }) {
           <Tag color="processing">CC 专用</Tag>
         </Tooltip>
       )}
-    </span>
+    </div>
   );
 }
 

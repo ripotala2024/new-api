@@ -274,6 +274,100 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ---------- 可用性两层导航 ----------
+   第一层（档位）用 antd Tabs，第二层（线路）自绘换行 pill。
+   覆盖 antd 的 .ant-tabs-nav 外边距是本文件少有的破例：两层叠在一起时
+   默认的 16px 会让它们看着像两个不相干的控件，而层级关系（档位 → 该档
+   的线路）必须从间距上读出来。 */
+
+.avail-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.avail-tab-label .ant-tag {
+  margin-inline-end: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.avail-tab-label .muted {
+  font-size: 11px;
+}
+
+/* 第一层贴着第二层，中间不留空 */
+.avail-tier-tabs.ant-tabs > .ant-tabs-nav {
+  margin-bottom: 0;
+}
+
+/* 线路 pill 行。换行而非横向滚动：一档最多 12 条，长中文名横排一行只
+   放得下 5 条，剩下的藏进滑动条等于没解决"找不到"。 */
+.avail-lines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px;
+  margin-bottom: 14px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+
+.avail-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-sub);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.avail-line:hover {
+  color: var(--brand);
+  border-color: var(--brand);
+}
+
+.avail-line.active {
+  color: #fff;
+  background: var(--brand);
+  border-color: var(--brand);
+  font-weight: 600;
+}
+
+.avail-line .ant-tag {
+  margin-inline-end: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 选中态下 error Tag 压在紫底上，浅红底会糊掉；换成反白描边 */
+.avail-line.active .ant-tag {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.avail-line:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+/* 选中线路的概况条 */
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
 /* ---------- 模型卡片 ---------- */
 
 /* auto-fit + minmax：四卡在 ≥1200px 一行铺开，窄屏自动降到 2 列再到 1 列，

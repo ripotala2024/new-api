@@ -78,6 +78,41 @@ export const AVAIL_STATE_LABELS: Record<AvailDisplayState, string> = {
 };
 
 /**
+ * 卡片排序权重：正常在前，故障在后。
+ *
+ * 一条线路最多 23 张卡片、四色混排，红绿交错时"这条线路坏了几个"
+ * 要靠逐张数。按态聚堆后扫一眼就知道，红色块的起点就是分界线。
+ *
+ * 中间三态排在二者之间，按"要不要管"递减：watching 是正在恶化的
+ * 正常模型（最该先看），probing 是我们自己的问题，never 等下一轮
+ * 就有了。
+ */
+const AVAIL_STATE_ORDER: Record<AvailDisplayState, number> = {
+  up: 0,
+  watching: 1,
+  probing: 2,
+  never: 3,
+  down: 4,
+};
+
+/**
+ * 按展示态排序模型卡片，不改原数组。
+ *
+ * 同态内保持后端下发的顺序（即配置里的模型清单顺序）——那是运维自己
+ * 排的，卡片位置在相邻两轮之间不该无故跳动。Array.sort 在 ES2019 起
+ * 保证稳定，故只比权重即可。
+ */
+export function sortAvailModels(models: AvailModel[], failThreshold: number): AvailModel[] {
+  return models
+    .slice()
+    .sort(
+      (a, b) =>
+        AVAIL_STATE_ORDER[availDisplayState(a, failThreshold)] -
+        AVAIL_STATE_ORDER[availDisplayState(b, failThreshold)],
+    );
+}
+
+/**
  * 展示态的一句话说明，挂在卡片与气泡上。
  *
  * probing 与 never 的文案刻意点明"不是目标站的问题"——否则灰色卡片
