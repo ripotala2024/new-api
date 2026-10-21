@@ -46,6 +46,13 @@ var auditContentTemplates = map[string]string{
 	"channel.upstream_apply_all": "Applied upstream model changes to ${count} channels",
 
 	"redemption.create": "Created ${count} redemption codes named ${name} (${quota} each)",
+
+	// 令牌余额调整刻意写成中文而非英文兜底：旧版 UI（classic）对管理日志
+	// （type=3）不走 op 模板本地化，直接显示 Log.Content 原文，英文模板会在
+	// 中文界面里直出英文。新版 UI 的 op 模板另见
+	// web/default/src/features/usage-logs/lib/format.ts。
+	"token.quota_add":      "令牌「${name}」(ID: ${id}) 增加额度 ${quota}，余额 ${from} → ${to}",
+	"token.quota_subtract": "令牌「${name}」(ID: ${id}) 扣减额度 ${quota}，余额 ${from} → ${to}",
 }
 
 // auditContentEN 按 action 模板渲染英文兜底文本；未登记的 action 退回 action 本身。

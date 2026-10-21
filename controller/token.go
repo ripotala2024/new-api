@@ -357,7 +357,8 @@ func UpdateToken(c *gin.Context) {
 		}
 		cleanToken.Name = token.Name
 		cleanToken.ExpiredTime = token.ExpiredTime
-		cleanToken.RemainQuota = token.RemainQuota
+		// 刻意不接受请求体里的 remain_quota，理由同 UpdateTokenAdmin：
+		// 余额改动一律走 AdjustTokenQuota，避免表单旧快照覆盖并发扣费。
 		cleanToken.UnlimitedQuota = token.UnlimitedQuota
 		cleanToken.ModelLimitsEnabled = token.ModelLimitsEnabled
 		cleanToken.ModelLimits = token.ModelLimits
@@ -682,7 +683,8 @@ func UpdateTokenAdmin(c *gin.Context) {
 		}
 		cleanToken.Name = token.Name
 		cleanToken.ExpiredTime = token.ExpiredTime
-		cleanToken.RemainQuota = token.RemainQuota
+		// 刻意不接受请求体里的 remain_quota：余额改动一律走 AdjustTokenQuota
+		// （POST /api/token/all/:id/quota），以免表单旧快照覆盖并发扣费。
 		cleanToken.UnlimitedQuota = token.UnlimitedQuota
 		cleanToken.ModelLimitsEnabled = token.ModelLimitsEnabled
 		cleanToken.ModelLimits = token.ModelLimits
@@ -708,6 +710,115 @@ func UpdateTokenAdmin(c *gin.Context) {
 		"success": true,
 		"message": "",
 		"data":    buildMaskedTokenResponse(cleanToken),
+	})
+}
+
+// AdjustTokenQuotaRequest 是令牌余额调整的请求体。
+// Mode 取 add / subtract，Value 始终为正数（方向由 Mode 决定），避免
+// 「负数 + subtract」这类双重否定在前后端之间产生歧义。
+type AdjustTokenQuotaRequest struct {
+	Mode   string `json:"mode"`
+	Value  int    `json:"value"`
+	Remark string `json:"remark"`
+}
+
+// AdjustTokenQuotaAdmin 管理员调整令牌余额（原子增量 + 审计）。
+//
+// 独立于 UpdateTokenAdmin 存在的原因：编辑接口是「整个表单整值覆盖」语义，
+// 而余额是并发热字段，表单里的值是页面加载时的旧快照。管理员填写期间若发生
+// 扣费，覆盖写会把这笔扣费抹掉（少扣费）。这里只接受增量，由数据库在行锁内
+// 完成 remain_quota = remain_quota + delta，与并发扣费天然不冲突。
+func AdjustTokenQuotaAdmin(c *gin.Context) {
+	if !requireAdmin(c) {
+		return
+	}
+
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	var req AdjustTokenQuotaRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if req.Value <= 0 {
+		common.ApiErrorI18n(c, i18n.MsgUserQuotaChangeZero)
+		return
+	}
+
+	delta := req.Value
+	switch req.Mode {
+	case "add":
+		// delta 保持正数
+	case "subtract":
+		delta = -req.Value
+	default:
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+
+	token, err := model.GetTokenById(id)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if token.UnlimitedQuota {
+		common.ApiError(c, fmt.Errorf("该令牌为无限额度，调整余额无意义"))
+		return
+	}
+
+	if delta > 0 {
+		maxQuotaValue := int((1000000000 * common.QuotaPerUnit))
+		if token.RemainQuota+delta > maxQuotaValue {
+			common.ApiErrorI18n(c, i18n.MsgTokenQuotaExceedMax, map[string]any{"Max": maxQuotaValue})
+			return
+		}
+		// 部门额度校验与编辑路径同源：调整后的目标余额同样受部门上限约束，
+		// 否则这个新接口会成为绕过部门限额的后门。
+		if token.DeptId > 0 {
+			if err := validateTokenQuotaAgainstDept(c, token.DeptId, token.Id, token.RemainQuota+delta); err != nil {
+				return
+			}
+		}
+	}
+
+	result, err := model.AdjustTokenQuota(id, token.Key, delta)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	action := "token.quota_add"
+	if delta < 0 {
+		action = "token.quota_subtract"
+	}
+	// 用 FormatQuota 而非 LogQuota：后者会附加「额度」后缀，拼进句子会得到
+	// 「增加额度 ＄100.000000 额度」这样的重复表述。
+	params := map[string]interface{}{
+		"id":    token.Id,
+		"name":  token.Name,
+		"quota": logger.FormatQuota(req.Value),
+		"from":  logger.FormatQuota(result.Before),
+		"to":    logger.FormatQuota(result.After),
+	}
+	if req.Remark != "" {
+		params["remark"] = req.Remark
+	}
+	// 日志归属于令牌所有者，便于在该用户的使用日志里看到余额变动；
+	// 操作者身份由 recordManageAuditFor 写入 Other.admin_info。
+	recordManageAuditFor(c, token.UserId, action, params)
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data": gin.H{
+			"remain_quota": result.After,
+			"before":       result.Before,
+			"delta":        result.Delta,
+		},
 	})
 }
 

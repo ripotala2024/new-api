@@ -362,14 +362,30 @@ func (token *Token) Update() (err error) {
 	defer func() {
 		if shouldUpdateRedis(true, err) {
 			gopool.Go(func() {
-				err := cacheSetToken(*token)
-				if err != nil {
+				// cacheSetToken 整值覆盖 Redis hash，而 token 里的额度字段是调用方
+				// 读取时的旧快照；若直接写入会把期间的并发扣费从缓存里抹掉（DB 侧已
+				// 通过 Select 白名单排除额度字段，缓存侧必须同样防护）。
+				cached := *token
+				if quota, usedQuota, qErr := getTokenQuotaFields(token.Id); qErr == nil {
+					cached.RemainQuota = quota
+					cached.UsedQuota = usedQuota
+				} else {
+					// 读不到权威值时宁可让缓存失效回源，也不写入可能过期的额度
+					if dErr := cacheDeleteToken(token.Key); dErr != nil {
+						common.SysLog("failed to invalidate token cache: " + dErr.Error())
+					}
+					return
+				}
+				if err := cacheSetToken(cached); err != nil {
 					common.SysLog("failed to update token cache: " + err.Error())
 				}
 			})
 		}
 	}()
-	err = DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
+	// 刻意不含 remain_quota：余额是并发热字段（扣费走 increase/decreaseTokenQuota
+	// 的原子增量），若在此整值覆盖，会把「读表单 → 管理员填写 → 保存」窗口内发生的
+	// 扣费全部抹掉，造成少扣费。余额调整必须走 AdjustTokenQuota。
+	err = DB.Model(token).Select("name", "status", "expired_time", "unlimited_quota",
 		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "groups", "dept_id", "remark",
 		"rpm_limit", "channel_route_enabled", "channel_route_id", "smart_route_enabled").Updates(token).Error
 	return err
@@ -513,6 +529,80 @@ func decreaseTokenQuota(id int, quota int) (err error) {
 		},
 	).Error
 	return err
+}
+
+// getTokenQuotaFields 直读数据库中的权威额度值，绕过缓存。
+func getTokenQuotaFields(id int) (remainQuota int, usedQuota int, err error) {
+	var row struct {
+		RemainQuota int `gorm:"column:remain_quota"`
+		UsedQuota   int `gorm:"column:used_quota"`
+	}
+	err = DB.Model(&Token{}).Select("remain_quota", "used_quota").
+		Where("id = ?", id).Take(&row).Error
+	return row.RemainQuota, row.UsedQuota, err
+}
+
+// TokenQuotaAdjustResult 描述一次余额调整的前后值，供审计日志记录真实变化量。
+type TokenQuotaAdjustResult struct {
+	Before int
+	After  int
+	Delta  int
+}
+
+// AdjustTokenQuota 以原子增量方式调整令牌余额，用于管理员手工充值/扣减。
+//
+// 与 Increase/DecreaseTokenQuota 的区别：那两者服务于计费路径，会反向调整
+// used_quota（扣费时已用额度上升）。管理员调整余额属于外部注资，不是消费，
+// 因此这里只动 remain_quota，保持「已用额度」统计不失真。
+//
+// delta 为正表示增加、为负表示扣减。写入使用 remain_quota = remain_quota + ?
+// 的 SQL 表达式，而非读改写，因此与并发扣费不会互相覆盖。
+// 扣减时附加 remain_quota >= -delta 条件，使余额不足的请求影响 0 行并报错，
+// 避免把余额改成负数（该条件由数据库在行锁内判定，并发下同样成立）。
+//
+// key 用于同步 Redis 缓存，同样走 HIncrBy 原子增量而非整值覆盖。刻意不接入
+// BatchUpdateEnabled 的延迟聚合：管理员调整额度需要立即生效并立即回显结果。
+func AdjustTokenQuota(id int, key string, delta int) (result TokenQuotaAdjustResult, err error) {
+	if delta == 0 {
+		return result, errors.New("调整额度不能为 0！")
+	}
+	before, _, err := getTokenQuotaFields(id)
+	if err != nil {
+		return result, err
+	}
+
+	tx := DB.Model(&Token{}).Where("id = ?", id)
+	if delta < 0 {
+		tx = tx.Where("remain_quota >= ?", -delta)
+	}
+	res := tx.Updates(map[string]interface{}{
+		"remain_quota": gorm.Expr("remain_quota + ?", delta),
+	})
+	if res.Error != nil {
+		return result, res.Error
+	}
+	if res.RowsAffected == 0 {
+		if delta < 0 {
+			return result, errors.New("令牌余额不足，无法扣减！")
+		}
+		return result, errors.New("令牌不存在！")
+	}
+
+	if common.RedisEnabled && key != "" {
+		// 同步失败不回滚 DB：DB 已是权威值，缓存删除后下次鉴权回源即可自愈。
+		if cErr := cacheIncrTokenQuota(key, int64(delta)); cErr != nil {
+			common.SysLog("failed to sync token quota cache, invalidating: " + cErr.Error())
+			if dErr := cacheDeleteToken(key); dErr != nil {
+				common.SysLog("failed to invalidate token cache: " + dErr.Error())
+			}
+		}
+	}
+
+	after, _, err := getTokenQuotaFields(id)
+	if err != nil {
+		return result, err
+	}
+	return TokenQuotaAdjustResult{Before: before, After: after, Delta: delta}, nil
 }
 
 // CountUserTokens returns total number of tokens for the given user, used for pagination

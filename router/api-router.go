@@ -249,6 +249,7 @@ func SetApiRouter(router *gin.Engine) {
 			tokenAdminRoute.GET("/all", controller.GetAllTokensAdmin)
 			tokenAdminRoute.GET("/all/search", middleware.SearchRateLimit(), controller.SearchAllTokensAdmin)
 			tokenAdminRoute.PUT("/all", controller.UpdateTokenAdmin)
+			tokenAdminRoute.POST("/all/:id/quota", middleware.CriticalRateLimit(), controller.AdjustTokenQuotaAdmin)
 			tokenAdminRoute.DELETE("/all/:id", controller.DeleteTokenAdmin)
 			tokenAdminRoute.POST("/all/:id/key", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.GetTokenKeyAdmin)
 			tokenAdminRoute.POST("/all/batch/keys", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.GetTokenKeysBatchAdmin)
