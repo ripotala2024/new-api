@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Added
+- 管理员「所有令牌」新增「调整余额」入口与接口 `POST /api/token/all/:id/quota`：
+  按增量（`mode=add|subtract` + 正数 `value`）调整令牌余额，支持可选备注。
+  刻意不提供「改为某个值」模式——该语义必须先读后写，而读到的值在填写期间可能已被
+  扣费改变，覆盖写会抹掉这笔扣费。无限额度令牌入口置灰；加额仍受部门额度上限约束
+  （与编辑路径同源校验），避免新接口成为绕过限额的后门。
 - 新增门户首页静态页面，覆盖 new-api 默认首页，无需改代码或重建镜像：
   - `docs/prd/portal-lingmiao-prod.html`（灵妙站）与 `docs/prd/portal-zhiyuan-prod.html`（智源站），
     两站仅域名与品牌文案不同，其余结构一致。
@@ -40,6 +45,24 @@
 - 旧版 UI 令牌管理页「可用分组」弹窗的分组改为必填，不再允许保存空分组：确定按钮在列表为空时置灰、`handleSave` 前置判空、拒绝移除最后一项分组、移除 `Select` 的 `showClear` 一键清空入口，空列表另有红色 Banner 提示。原「未选择时使用账号默认分组」的降级路径与对应文案随之移除。存量空分组令牌与后端校验语义未改动，此弹窗打开时若为空列表需先选一个分组才能保存。
 
 ### Fixed
+- 修复令牌余额编辑覆盖并发扣费导致少扣费的问题。原因：`Token.Update()` 的字段白名单
+  含 `remain_quota`，编辑令牌是「整个表单整值覆盖」语义，而表单里的余额是打开弹窗那
+  一刻的旧快照——管理员填写期间发生的扣费会被这次覆盖写抹掉。修复分三处：
+  - `Token.Update()` 白名单移除 `remain_quota`，编辑接口不再写该列；其 Redis 回写也
+    改为先读 DB 权威额度再入缓存（原先用内存旧快照整值覆盖 hash，缓存侧有同样的竞态），
+    读不到时删除缓存让下次鉴权回源自愈。
+  - 新增 `model.AdjustTokenQuota`，用 `remain_quota = remain_quota + ?` 的 SQL 表达式
+    做原子增量，与并发扣费不冲突；扣减附加 `remain_quota >= -delta` 条件，余额不足时
+    影响 0 行并报错，不会把余额改成负数。刻意只动 `remain_quota` 不动 `used_quota`：
+    管理员调额是外部注资而非消费，复用计费路径的 `Increase/DecreaseTokenQuota` 会反向
+    改「已用额度」致统计失真。
+  - 前端编辑弹窗的余额输入框在编辑态改为只读并提示改用「调整余额」，提交时不再发送
+    `remain_quota`；原先编辑态的 `remain_quota <= 0` 校验同时被移除，余额耗尽的令牌
+    此前连改名都会被拦住。
+- 新增令牌余额调整的操作审计：管理员调额落 `logs` 表（`type=LogTypeManage`，action
+  `token.quota_add` / `token.quota_subtract`），在使用日志菜单可见，记录令牌名/ID、
+  调整量、调整前后余额与可选备注；日志归属令牌所有者，操作者身份写入 `Other.admin_info`。
+  此前管理员改余额没有任何记录。
 - 修复管理员「所有令牌」按分组查询只能命中优先级 1 分组的问题；查询现可精确匹配令牌 `groups` 中任一分组，同时避免相似名称误命中。
 - 修复多分组令牌的错误日志仍显示主分组：错误落库现优先使用渠道选择实际写入的 `auto_group`，与成功日志的 `relayInfo.UsingGroup` 口径一致；未发生跨分组选路时仍回退原 `group`。
 - 修复编辑令牌会清空多分组配置的数据破坏：`EditTokenModal` 的 field 白名单不含 `groups`/`smart_route_enabled`，每次编辑令牌（改名、限额、过期时间等）都会把这两个字段吞成空串/false。现用 `passthroughRef` 在 `loadToken` 时捕获原值，`submit` 时展开进请求体透传。
