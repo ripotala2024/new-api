@@ -110,6 +110,8 @@ export interface SettingsResponse {
   updated_at: number;
   /** 非空表示库里的覆盖没生效，当前跑的是 yaml 初值，页面必须显眼提示 */
   override_error?: string;
+  /** 质量检测的目标站，只读。与 availability.base_url 是两个不同的站 */
+  target_url: string;
   schedule: ScheduleSettings;
   availability: AvailabilitySettings;
   tiers: TierSettings[];
@@ -342,16 +344,27 @@ export interface AvailGroupSettings {
 /* ===== 模型候选清单 ===== */
 
 /**
- * 一个候选模型。
- *
- * provider 为空表示 ResolveProvider 归类不出（如 text-embedding-3-small、
- * mog-1）。这类模型探针无法构造请求，直接选中保存会被后端拒掉，故要在
- * 下拉里标灰区分。
+ * 一个候选模型。两个归类字段分属两套检测，各自只在对应的配置段里用。
  */
 export interface CatalogModel {
   id: string;
+  /**
+   * 质量检测的 cctest provider。为空表示归类不出（如 text-embedding-3-small、
+   * mog-1）：cctest 只支持 claude / codex 两类，这类模型配进质量档位保存会被
+   * 后端拒掉，故质量段要标灰区分。
+   *
+   * **可用性段不要用它** —— 那边归类不出照样探得通，看 proto。
+   */
   provider?: string;
+  /**
+   * 可用性探针实际走的协议：anthropic / responses / chat_completions。
+   * 恒非空，兼容端点是兜底。
+   */
+  proto: ProbeProto;
 }
+
+/** 可用性探针的三路协议，与后端 availability.ProtoKind.String() 对应。 */
+export type ProbeProto = 'anthropic' | 'responses' | 'chat_completions';
 
 /** 单档拉取结果。error 非空时 models 为空，但其他档位可能正常。 */
 export interface CatalogTier {

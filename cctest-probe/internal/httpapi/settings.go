@@ -13,9 +13,14 @@ const settingsHistoryLimit = 20
 
 // settingsView 是配置页的完整视图。
 //
-// **刻意不含 sk、cctest.api_key、target_url**：前三者是凭据或不可改项，
-// 混进这个结构就等于把它们发给了浏览器。这个结构体本身就是
-// "配置页能看到什么"的边界，新增字段时要照着这条线判断。
+// **刻意不含 sk 与 cctest.api_key**：它们是凭据，混进这个结构就等于把它们
+// 发给了浏览器。这个结构体本身就是"配置页能看到什么"的边界，新增字段时要
+// 照着这条线判断。
+//
+// target_url 与 availability.base_url 则是只读展示项：两者都不是凭据
+// （target_url 本来就从公开的 /api/config 下发），而"这是在探哪个站"是
+// 看配置页的人第一个要确认的事。不可改不等于不可见——藏起来只会让人去翻
+// 容器里的 probe.yaml。
 type settingsView struct {
 	// Revision 是当前生效的配置版本，0 表示全部用 probe.yaml 初值。
 	Revision  int64  `json:"revision"`
@@ -26,6 +31,10 @@ type settingsView struct {
 	// 改动后覆盖变得不合法），当前跑的是 yaml 初值。页面必须显眼地提示：
 	// 否则运维会以为自己的设置还在生效。
 	OverrideError string `json:"override_error,omitempty"`
+
+	// TargetURL 是质量检测的目标站，只读。与 availability.base_url
+	// （可用性检测站）是两个不同的站。
+	TargetURL string `json:"target_url"`
 
 	Schedule     scheduleView       `json:"schedule"`
 	Availability availabilityView   `json:"availability"`
@@ -218,6 +227,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		Note:          snap.Note,
 		UpdatedAt:     snap.UpdatedAt,
 		OverrideError: snap.OverrideError,
+		TargetURL:     snap.Cfg.TargetURL,
 		Schedule: scheduleView{
 			DeepCron:            snap.Cfg.Schedule.Deep.Cron,
 			DeepCronYAML:        base.Schedule.Deep.Cron,

@@ -31,6 +31,50 @@ const realShapeBody = `{
   ]
 }`
 
+// 可用性候选的协议必须恒非空，哪怕质量侧归类不出。
+//
+// 这是回归测试：此前配置页的可用性段借用 Provider 字段渲染，把 gemini /
+// deepseek / glm 等实测探得通的模型标成"无法归类 provider"，看着像不可用。
+// 协议一旦出现空值，那个误导就会从前端的兜底逻辑里重新长出来。
+func TestFetchGroups_ProtoAlwaysResolvedEvenWhenProviderIsNot(t *testing.T) {
+	body := `{"object":"list","success":true,"data":[
+		{"id":"gemini-3.8-flash"},{"id":"deepseek-v4-pro"},{"id":"glm-5.3"},
+		{"id":"text-embedding-3-small"},{"id":"claude-opus-5-5"},{"id":"gpt-6.1-sol"}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	got := New(srv.URL, srv.Client()).FetchGroups(context.Background(),
+		[]config.Group{{ID: "tier1-g4", SK: "sk-g4"}})
+	require.Len(t, got, 1)
+	require.Empty(t, got[0].Error)
+	require.Len(t, got[0].Models, 6)
+
+	wantProto := map[string]string{
+		"claude-opus-5-5":        "anthropic",
+		"gpt-6.1-sol":            "responses",
+		"gemini-3.8-flash":       "chat_completions",
+		"deepseek-v4-pro":        "chat_completions",
+		"glm-5.3":                "chat_completions",
+		"text-embedding-3-small": "chat_completions",
+	}
+	for _, m := range got[0].Models {
+		assert.Equal(t, wantProto[m.ID], m.Proto, "模型 %s 的探针协议", m.ID)
+		assert.NotEmpty(t, m.Proto, "协议不得为空：兼容端点是兜底，任何模型都有协议可走")
+	}
+
+	// 同一份清单里，质量侧该归类不出的仍然归类不出——两个字段互不影响。
+	byID := make(map[string]Model, len(got[0].Models))
+	for _, m := range got[0].Models {
+		byID[m.ID] = m
+	}
+	assert.Empty(t, byID["gemini-3.8-flash"].Provider)
+	assert.Empty(t, byID["glm-5.3"].Provider)
+	assert.Equal(t, config.ProviderClaude, byID["claude-opus-5-5"].Provider)
+}
+
 func tiers(ids ...string) []config.Tier {
 	out := make([]config.Tier, 0, len(ids))
 	for _, id := range ids {
@@ -53,13 +97,17 @@ func TestFetch_ParsesRealShapeAndClassifiesProvider(t *testing.T) {
 	require.Len(t, got, 1)
 	require.Empty(t, got[0].Error)
 
-	// 按 ID 排序，且 provider 按 ResolveProvider 归类；归类不出的留空而
-	// 非被丢弃——运维可以用 名字@provider 把它配上去。
+	// 按 ID 排序，两套归类各自独立：
+	//   Provider（质量侧）归类不出时留空，但不丢弃该项——运维可以用
+	//     名字@provider 把它配上去；
+	//   Proto（可用性侧）恒非空，归类不出的走 OpenAI 兼容端点。
+	// mog-3 与 text-embedding 两项同时体现这两条：质量侧配不了，
+	// 可用性侧探得通。
 	assert.Equal(t, []Model{
-		{ID: "claude-opus-5-5", Provider: config.ProviderClaude},
-		{ID: "gpt-6.1-sol", Provider: config.ProviderCodex},
-		{ID: "mog-3"},
-		{ID: "text-embedding-3-small"},
+		{ID: "claude-opus-5-5", Provider: config.ProviderClaude, Proto: "anthropic"},
+		{ID: "gpt-6.1-sol", Provider: config.ProviderCodex, Proto: "responses"},
+		{ID: "mog-3", Proto: "chat_completions"},
+		{ID: "text-embedding-3-small", Proto: "chat_completions"},
 	}, got[0].Models)
 }
 

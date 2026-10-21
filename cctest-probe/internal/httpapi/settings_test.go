@@ -71,9 +71,35 @@ func TestGetSettings_NeverLeaksCredentials(t *testing.T) {
 	for _, secret := range []string{"sk-tier1-secret-value", "sk-tier2-secret-value", "cct-secret-key-value"} {
 		assert.NotContains(t, body, secret)
 	}
-	for _, key := range []string{`"sk"`, `"api_key"`, `"target_url"`} {
+	for _, key := range []string{`"sk"`, `"api_key"`} {
 		assert.NotContains(t, body, key, "配置视图不得包含 %s", key)
 	}
+}
+
+// 两个目标站都要在配置视图里，且必须是**两个不同的站**。
+//
+// 它们不是凭据（target_url 本来就从公开的 /api/config 下发），而"在探哪个站"
+// 是看配置页的人第一个要确认的事。此前质量侧的 target_url 被归进"不得泄漏"
+// 一类挡在视图外，运维只能去翻容器里的 probe.yaml。
+func TestGetSettings_ExposesBothTargetSites(t *testing.T) {
+	f := newServerFixture(t)
+
+	rec := f.do(t, http.MethodGet, "/api/settings", "", true)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var view struct {
+		TargetURL    string `json:"target_url"`
+		Availability struct {
+			BaseURL string `json:"base_url"`
+		} `json:"availability"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &view))
+
+	base := f.live.Base()
+	assert.Equal(t, base.TargetURL, view.TargetURL)
+	assert.Equal(t, base.Availability.BaseURL, view.Availability.BaseURL)
+	assert.NotEqual(t, view.TargetURL, view.Availability.BaseURL,
+		"两个站本就不同，相等说明视图里有一侧取错了字段")
 }
 
 func TestPostSettings_AppliesAndPersists(t *testing.T) {
