@@ -188,5 +188,31 @@ $:
                 .
               docker push "${IMAGE}:${VERSION}"
 
+# cctest-probe 模型探测监控：cctest-probe-v* 标签触发，双架构，独立镜像名。
+# 例: git tag cctest-probe-v0.1.0 && git push origin cctest-probe-v0.1.0
+# 产物: ${REGISTRY}/${REPO}/cctest-probe:0.1.0
+# 仅推送版本标签，避免特性分支构建覆盖 latest。
+"cctest-probe-v*":
+  tag_push:
+    - runner:
+        tags: cnb:arch:amd64
+      services:
+        - docker
+      docker:
+        image: docker:24
+      stages:
+        - name: build and push cctest-probe multi-arch image
+          script:
+            - |
+              set -eu
+              VERSION="${CNB_BRANCH#cctest-probe-v}"
+              IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/cctest-probe"
+              printf '%s' "${CNB_TOKEN}" | docker login \
+                --username "${CNB_TOKEN_USER_NAME}" --password-stdin "${CNB_DOCKER_REGISTRY}"
+              docker buildx build --platform linux/amd64,linux/arm64 \
+                -f cctest-probe/Dockerfile \
+                -t "${IMAGE}:${VERSION}" \
+                --push cctest-probe/
+
 include:
   - npc.yml

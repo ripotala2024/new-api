@@ -1,0 +1,1004 @@
+/* ============================================================
+   模型探测监控视觉规范
+   变量体系与自绘块样式对齐 token-portal/web/src/styles/prototype.css，
+   只取本项目用到的段落（卡片、标签、指标、行、趋势条、维度条）。
+
+   与 antd 的分工：本文件负责卡片/指标/分组这些自绘块，antd 只用于
+   Tooltip、Table、Segmented、DatePicker 这类交互控件，故不覆盖 antd 的类。
+   ============================================================ */
+
+:root {
+  /* 品牌与中性色，与 token-portal 一致 */
+  --brand: #6d3bef;
+  --brand-weak: #f1edff;
+  --bg: #f6f7fb;
+  --bg-elev: #ffffff;
+  --bg-sunken: #fafbfe;
+  --border: #e8eaf2;
+  --border-strong: #d7dae6;
+  --text: #1d2033;
+  --text-sub: #5b6079;
+  --text-dim: #8d92a8;
+
+  /* 状态色。判定映射：official→up，official_flawed/attr_uncertain→mid，
+     unofficial/reversed/not_claude→down，无数据→none */
+  --st-up: #21c25b;
+  --st-warn: #f1c40f;
+  --st-mid: #f2870d;
+  --st-down: #e5484d;
+  --st-none: #d3d6e0;
+  --st-info: #3b82f6;
+
+  --shadow: 0 1px 2px rgba(29, 32, 51, 0.05), 0 8px 24px rgba(29, 32, 51, 0.06);
+  --radius: 12px;
+  --radius-sm: 8px;
+
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* ---------- 页面骨架 ---------- */
+
+.ccp-page {
+  padding: 24px 28px 64px;
+  width: 100%;
+  min-width: 0;
+}
+
+.page-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+/* 配置页的操作栏吸顶。
+   分 tab 已经缩短了单段长度，但"各档位"那段仍可能长过一屏，
+   而保存按钮滚出视野是这个页面原本最主要的抱怨。 */
+.settings-page {
+  /* 吸顶元素需要一个滚动祖先；页面本身的 padding-top 交给 bar 承担 */
+  padding-top: 0;
+}
+
+.settings-bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 0 14px;
+  margin-bottom: 4px;
+  /* 不透明底色：内容会从下面滚过去，半透明会让文字叠在一起 */
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.page-title {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.breadcrumb {
+  font-size: 12.5px;
+  color: var(--text-dim);
+  margin-bottom: 10px;
+}
+
+.breadcrumb a {
+  color: var(--brand);
+  text-decoration: none;
+}
+
+/* ---------- 卡片 ---------- */
+
+.card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  margin-bottom: 18px;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.card-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.card-body {
+  padding: 16px 18px;
+}
+
+.card-body.flush {
+  padding: 0;
+}
+
+/* ---------- 标签 ---------- */
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  color: var(--text-sub);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.tag.up {
+  color: var(--st-up);
+  background: rgba(33, 194, 91, 0.07);
+  border-color: rgba(33, 194, 91, 0.4);
+}
+
+.tag.mid {
+  color: var(--st-mid);
+  background: rgba(242, 135, 13, 0.07);
+  border-color: rgba(242, 135, 13, 0.4);
+}
+
+.tag.down {
+  color: var(--st-down);
+  background: rgba(229, 72, 77, 0.08);
+  border-color: rgba(229, 72, 77, 0.4);
+}
+
+.tag.none {
+  color: var(--text-dim);
+}
+
+.tag.tier {
+  color: var(--brand);
+  background: var(--brand-weak);
+  border-color: rgba(109, 59, 239, 0.25);
+  font-weight: 600;
+}
+
+/* ---------- KPI（详情页仍在用） ---------- */
+
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.kpi {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 14px 16px;
+}
+
+.kpi-label {
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-bottom: 6px;
+}
+
+.kpi-value {
+  font-size: 24px;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.kpi-unit {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.kpi-sub {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  margin-top: 4px;
+}
+
+/* ---------- 概览条 ---------- */
+
+/* 主看板的总计信息压成一行：卡片才是主角，这里只要不抢视线。 */
+.summary {
+  display: flex;
+  gap: 28px;
+  align-items: baseline;
+  padding: 12px 18px;
+  margin-bottom: 20px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.summary-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.summary-label {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.summary-value {
+  font-size: 17px;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 档位分区 ---------- */
+
+.tier-section {
+  margin-bottom: 24px;
+}
+
+.tier-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.tier-id {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.tier-summary {
+  display: flex;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.tier-summary b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 可用性两层导航 ----------
+   第一层（档位）用 antd Tabs，第二层（线路）自绘换行 pill。
+   覆盖 antd 的 .ant-tabs-nav 外边距是本文件少有的破例：两层叠在一起时
+   默认的 16px 会让它们看着像两个不相干的控件，而层级关系（档位 → 该档
+   的线路）必须从间距上读出来。 */
+
+.avail-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.avail-tab-label .ant-tag {
+  margin-inline-end: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.avail-tab-label .muted {
+  font-size: 11px;
+}
+
+/* 第一层贴着第二层，中间不留空 */
+.avail-tier-tabs.ant-tabs > .ant-tabs-nav {
+  margin-bottom: 0;
+}
+
+/* 线路 pill 行。换行而非横向滚动：一档最多 12 条，长中文名横排一行只
+   放得下 5 条，剩下的藏进滑动条等于没解决"找不到"。 */
+.avail-lines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px;
+  margin-bottom: 14px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+
+.avail-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-sub);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.avail-line:hover {
+  color: var(--brand);
+  border-color: var(--brand);
+}
+
+.avail-line.active {
+  color: #fff;
+  background: var(--brand);
+  border-color: var(--brand);
+  font-weight: 600;
+}
+
+.avail-line .ant-tag {
+  margin-inline-end: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 选中态下 error Tag 压在紫底上，浅红底会糊掉；换成反白描边 */
+.avail-line.active .ant-tag {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.avail-line:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+/* 选中线路的概况条 */
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+/* ---------- 模型卡片 ---------- */
+
+/* auto-fit + minmax：四卡在 ≥1200px 一行铺开，窄屏自动降到 2 列再到 1 列，
+   不用写断点。minmax 下限 224px 是放得下最长模型名的宽度。 */
+/* 固定四列。用 auto-fit 的话 2 模型的档位会把卡片拉成全宽的一半，
+   同一页里各档卡片宽度不一，看着像排版错乱。
+   列数固定后不足四个就左对齐留空，与上下档位对齐。 */
+.model-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+/* 窄屏逐级降列。固定 4 列在平板上会把卡片压得读不了数字。 */
+@media (max-width: 1100px) {
+  .model-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 820px) {
+  .model-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .model-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.mcard {
+  position: relative;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 14px 16px 0;
+  display: flex;
+  flex-direction: column;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.mcard:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 7%);
+}
+
+/* 状态靠左侧色条表达，而非整卡染色：染色在网格里会糊成一片，
+   色条既能扫到又不影响读数字。
+   good=官方认定 warn=有扣分 bad=异常/不合格 void=未测到（灰，不是红） */
+.mcard::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--border-strong);
+}
+
+.mcard.good::before { background: var(--st-up); }
+.mcard.warn::before { background: var(--st-mid); }
+.mcard.bad::before { background: var(--st-down); }
+.mcard.void::before { background: var(--border-strong); }
+
+.mcard-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-height: 22px;
+}
+
+.mcard-model {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: none;
+  line-height: 1.35;
+  word-break: break-all;
+  flex: 1;
+}
+
+/* 只有可点的链接才响应 hover：公开页是纯文本，变色会让人以为能点 */
+.mcard-model:not(.static):hover {
+  color: var(--brand);
+}
+
+/* 触发按钮常驻但低调，hover 卡片时才提亮——避免八个卡片上八个亮按钮 */
+.mcard-probe {
+  opacity: 0.35;
+  transition: opacity 0.15s;
+  flex-shrink: 0;
+}
+
+.mcard:hover .mcard-probe,
+.mcard-probe:focus-visible {
+  opacity: 1;
+}
+
+/* 分数区可 hover 出气泡，给个 help 光标暗示 */
+.mcard-score-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 10px 0 2px;
+  cursor: help;
+  width: fit-content;
+}
+
+.mcard-score {
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.5px;
+}
+
+.mcard-meta {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  margin-bottom: 10px;
+}
+
+/* 检测进行中的卡片：品牌色描边 + 转圈文案。
+   一键深测时 8 张卡同时进入该状态，故只用描边不加背景——
+   8 张卡一起染色会把整页糊成一片。 */
+.mcard.probing {
+  border-color: var(--brand);
+}
+
+.mcard-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--brand);
+  font-weight: 500;
+}
+
+/* 趋势条在卡片底部，与上方信息用分隔线划开 */
+.mcard-trend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 10px;
+  border-top: 1px solid var(--border);
+  margin-top: auto;
+}
+
+.mcard-trend-note {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.mcard-trend-note.dim {
+  opacity: 0.6;
+}
+
+.score-up { color: var(--st-up); }
+.score-mid { color: var(--st-mid); }
+.score-down { color: var(--st-down); }
+.score-none { color: var(--text-dim); }
+
+.muted {
+  color: var(--text-dim);
+  font-size: 11.5px;
+}
+
+.detail-link {
+  color: var(--brand);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+/* ---------- 趋势条（自绘，不引图表库） ---------- */
+
+.sparkline {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 26px;
+  width: 100px;
+}
+
+.sparkline i {
+  flex: 1;
+  display: block;
+  border-radius: 1px;
+  background: var(--st-none);
+  min-height: 2px;
+}
+
+.sparkline i.up { background: var(--st-up); }
+.sparkline i.mid { background: var(--st-mid); }
+.sparkline i.down { background: var(--st-down); }
+
+/* 大趋势图：详情页用，浅深各一张 */
+.trend {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 96px;
+  padding: 14px 18px 0;
+}
+
+.trend i {
+  flex: 1;
+  display: block;
+  border-radius: 2px 2px 0 0;
+  background: var(--st-none);
+  min-height: 2px;
+}
+
+.trend i.up { background: var(--st-up); }
+.trend i.mid { background: var(--st-mid); }
+.trend i.down { background: var(--st-down); }
+
+.trend-axis {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 18px 14px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+/* ---------- 维度条（维度明细） ---------- */
+
+.dim-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 24px;
+  padding: 14px 18px;
+}
+
+.dim-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  padding: 3px 0;
+}
+
+.dim-name {
+  width: 96px;
+  flex: none;
+  color: var(--text-sub);
+}
+
+.dim-bar {
+  flex: 1;
+  height: 6px;
+  background: var(--bg-sunken);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+/* 同气泡里的处理：0 分条宽为 0，空轨道要染色才能和"无数据"区分 */
+.dim-row.zero .dim-bar {
+  background: rgba(229, 72, 77, 0.14);
+}
+
+.dim-row.zero .dim-name {
+  color: var(--st-down);
+  font-weight: 600;
+}
+
+.dim-bar > b {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--st-up);
+}
+
+.dim-bar > b.mid { background: var(--st-mid); }
+.dim-bar > b.down { background: var(--st-down); }
+
+.dim-value {
+  width: 34px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 620;
+  font-size: 11.5px;
+}
+
+.dim-value.mid { color: var(--st-mid); }
+.dim-value.down { color: var(--st-down); }
+
+/* ---------- 得分明细气泡 ---------- */
+
+/* 从 Tooltip 换成 Popover：维度明细 + 归因 + 渠道装不进 Tooltip 的窄版式，
+   且 Tooltip 不能把鼠标移进去读。配色随之从深底改为浅底。 */
+.score-pop .ant-popover-inner {
+  padding: 0;
+}
+
+.pop {
+  width: 316px;
+  font-size: 11.5px;
+  color: var(--text);
+  /* 气泡现在承载全部详情（判定+归因+渠道+全维度），矮屏放不下时
+     让气泡自己滚，而不是被 viewport 截断成看不到扣分项 */
+  max-height: 76vh;
+  overflow-y: auto;
+}
+
+/* 滚动时钉住：往下翻维度明细时还得知道当前看的是哪个分数 */
+.pop-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.pop-score {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.pop-verdict {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pop-verdict b {
+  font-size: 12.5px;
+  font-weight: 620;
+}
+
+.pop-verdict i {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.pop-attr {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pop-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2.5px 0;
+}
+
+.pop-row .k {
+  min-width: 56px;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.pop-row .mono {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.pop-row .pct {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  margin-left: auto;
+}
+
+.pop-row .ok { color: var(--st-up); }
+.pop-row .warn { color: var(--st-mid); font-weight: 600; }
+
+.pop-dist {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pop-dist i {
+  font-style: normal;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.pop-dist i b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.pop-reason {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  line-height: 1.55;
+  color: var(--text-dim);
+}
+
+/* --- 维度明细 --- */
+
+.pop-dims {
+  padding: 10px 14px;
+}
+
+.pop-dims-head {
+  display: flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 620;
+  margin-bottom: 7px;
+}
+
+.pop-dims-head .warn { color: var(--st-mid); }
+.pop-dims-head .ok { color: var(--st-up); }
+
+.pop-dim {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.pop-dim-name {
+  min-width: 68px;
+  white-space: nowrap;
+  color: var(--text-dim);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+/* 零分维度加粗标红：这是"问题出在哪"的直接答案 */
+.pop-dim.zero .pop-dim-name,
+.pop-dim.zero .pop-dim-val {
+  color: var(--st-down);
+  font-weight: 620;
+}
+
+.pop-dim.partial .pop-dim-name,
+.pop-dim.partial .pop-dim-val {
+  color: var(--st-mid);
+}
+
+.pop-dim-bar {
+  flex: 1;
+  height: 5px;
+  background: var(--bg-sunken);
+  border-radius: 3px;
+  overflow: hidden;
+  position: relative;
+}
+
+.pop-dim-bar > b {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--st-up);
+  border-radius: 3px;
+}
+
+.pop-dim-bar > b.mid { background: var(--st-mid); }
+.pop-dim-bar > b.down { background: var(--st-down); }
+
+/* 0 分的条宽度为 0，空轨道和"无数据"长得一样。
+   给零分行的轨道染淡红，让"测了但一分没得"可被识别。 */
+.pop-dim.zero .pop-dim-bar {
+  background: rgba(229, 72, 77, 0.14);
+}
+
+/* 容得下 "24/25" 这种带分母的值：codex 体系有三个非 10 分制维度 */
+.pop-dim-val {
+  min-width: 34px;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
+/* .pop-audit 已删除：深测关掉 check_token_usage，不再有倍率/缓存命中可显示。
+   .pop-foot 已删除：气泡内不再提供"完整详情"跳转，详情在气泡里看全。 */
+
+.pop-note {
+  padding: 9px 14px;
+  color: var(--text-dim);
+  border-top: 1px solid var(--border);
+}
+
+/* ---------- 提示块 ---------- */
+
+.notebox {
+  margin: 14px 18px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1.7;
+  background: rgba(242, 135, 13, 0.07);
+  border: 1px solid rgba(242, 135, 13, 0.3);
+  color: #8a4b00;
+}
+
+.empty {
+  padding: 36px 18px;
+  text-align: center;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+/* ---------- 登录页 ---------- */
+
+.login-wrap {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+}
+
+.login-card {
+  width: 340px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 28px 26px;
+}
+
+.login-title {
+  font-size: 17px;
+  font-weight: 650;
+  margin: 0 0 6px;
+}
+
+.login-sub {
+  font-size: 12.5px;
+  color: var(--text-dim);
+  margin-bottom: 18px;
+  line-height: 1.6;
+}
+
+/* ===== 可用性看板 ===== */
+
+/* 状态做成卡片主体。字号比质量看板的分数小一档——
+   "正常/故障"是文字，占宽比两位数大得多。 */
+.avail-state {
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+}
+
+.avail-uptime {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  margin-left: auto;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.avail-uptime i {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+/* 档位空态。不让档位整个消失——消失会让人以为配置丢了。 */
+.empty-hint {
+  padding: 18px 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  color: var(--text-dim);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* 气泡内的探针序列 */
+.probe-row {
+  display: grid;
+  grid-template-columns: 64px 72px auto 1fr;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 0;
+  font-size: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.probe-row:first-of-type {
+  border-top: none;
+}
+
+.probe-time {
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.probe-outcome {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.probe-status,
+.probe-latency {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.probe-src {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+/* 错因可能很长，单行截断并用 title 兜住全文 */
+.probe-err {
+  grid-column: 1 / -1;
+  color: var(--st-down);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tone-up { color: var(--st-up); }
+.tone-mid { color: var(--st-mid); }
+.tone-down { color: var(--st-down); }
+.tone-none { color: var(--text-dim); }
