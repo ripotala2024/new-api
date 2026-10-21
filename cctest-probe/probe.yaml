@@ -141,7 +141,6 @@ availability:
       sk: ${CCP_AVAIL_SK_TIER1_G1}
       models:
         - claude-fable-5
-        - claude-fable-5-thinking
         - claude-opus-5-5
         - claude-haiku-5-5
         - gpt-6.1-sol
@@ -155,11 +154,8 @@ availability:
       sk: ${CCP_AVAIL_SK_TIER1_G2}
       models:
         - claude-opus-4-6
-        - mco-4
         - claude-opus-4-7
         - claude-opus-4-8
-        - mco-7
-        - mco-8
         - claude-haiku-4-5
         - claude-sonnet-4-5-20250929
         - claude-sonnet-4-6
@@ -168,10 +164,6 @@ availability:
         - claude-haiku-4-5-20251001
         - claude-opus-4-5-20251101
         - claude-sonnet-5
-        - mcs-1
-        - mco-1
-        - mcs-5
-        - mch-1
         - claude-fable-5
         - claude-opus-5
         - claude-opus-5-5
@@ -185,13 +177,8 @@ availability:
         - claude-sonnet-4-6
         - claude-haiku-4-5-20251001
         - claude-haiku-4-5
-        - mcs-5
-        - mch-1
-        - mco-4
         - claude-opus-4-7
-        - mco-7
         - claude-opus-4-8
-        - mco-8
         - claude-sonnet-5
         - claude-fable-5
         - claude-opus-5
@@ -215,10 +202,6 @@ availability:
         - gemini-3.6-flash
         - gemini-3.7-flash
         - gemini-3.8-flash
-        - mgg-1
-        - mgg-2
-        - mgg-6
-        - mgg-7
     - id: tier1-g5
       tier: tier1
       name: 3-OpenAI专用1-优质
@@ -369,12 +352,6 @@ availability:
         - claude-sonnet-4-5-20250929
         - claude-sonnet-5
         - claude-sonnet-5-5
-        - mch-1
-        - mco-1
-        - mco-4
-        - mco-7
-        - mcs-1
-        - mcs-5
     - id: tier2-g2
       tier: tier2
       name: 1-Claude专属2-稳定性强
@@ -394,10 +371,6 @@ availability:
         - claude-sonnet-4-6
         - claude-sonnet-5
         - claude-sonnet-5-5
-        - mco-4
-        - mco-7
-        - mco-8
-        - mcs-5
     - id: tier2-g3
       tier: tier2
       name: 1-Claude专属2-稳定性适中
@@ -422,10 +395,6 @@ availability:
         - grok-4.5
         - grok-4.6
         - grok-4.7
-        - mco-4
-        - mco-7
-        - mco-8
-        - mcs-5
     - id: tier2-g4
       tier: tier2
       name: 1-Claude专属2-精品-通用
@@ -443,10 +412,6 @@ availability:
         - claude-sonnet-4-6
         - claude-sonnet-5
         - claude-sonnet-5-5
-        - mco-4
-        - mco-7
-        - mco-8
-        - mcs-5
     - id: tier2-g5
       tier: tier2
       name: 2-Gemini专用2-普通
@@ -466,10 +431,6 @@ availability:
         - gemini-3.6-flash
         - gemini-3.7-flash
         - gemini-3.8-flash
-        - mgg-1
-        - mgg-2
-        - mgg-6
-        - mgg-7
     - id: tier2-g6
       tier: tier2
       name: 3-OpenAI专用2-普通
@@ -489,7 +450,6 @@ availability:
         - gpt-image-2
         - gpt-image-2-pro
         - codex-auto-review
-        - mog-3
         - text-embedding-3-large
         - text-embedding-3-small
         - text-embedding-ada-002
@@ -533,13 +493,6 @@ availability:
         - claude-sonnet-4-5-20250929
         - claude-sonnet-4-6
         - claude-sonnet-5
-        - mch-1
-        - mco-1
-        - mco-4
-        - mco-7
-        - mco-8
-        - mcs-1
-        - mcs-5
     - id: tier3-g2
       tier: tier3
       name: 1-Claude专属3-特价
@@ -560,11 +513,6 @@ availability:
         - claude-sonnet-4-6
         - claude-sonnet-5
         - claude-sonnet-5-5
-        - mch-1
-        - mco-1
-        - mco-4
-        - mcs-1
-        - mcs-5
     - id: tier3-g3
       tier: tier3
       name: 1-Claude专属3-独享
@@ -578,10 +526,6 @@ availability:
         - claude-opus-5
         - claude-sonnet-4-6
         - claude-sonnet-5
-        - mco-4
-        - mco-7
-        - mco-8
-        - mcs-5
     - id: tier3-g4
       tier: tier3
       name: 3-OpenAI专用3-特价
@@ -597,7 +541,6 @@ availability:
         - gpt-image-2
         - gpt-image-2-pro
         - codex-auto-review
-        - mog-3
         - text-embedding-3-large
         - text-embedding-3-small
         - text-embedding-ada-002
