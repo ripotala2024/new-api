@@ -51,6 +51,7 @@ export default defineConfig({
       { text: '使用指南', link: '/guide/welcome' },
       { text: '工具配置', link: '/tools/claude-code/windows' },
       { text: 'API 文档', link: '/api/overview' },
+      { text: '省 Token 专题', link: '/token-saving/' },
       { text: 'FAQ', link: '/faq/common-errors' },
     ],
 
@@ -149,6 +150,18 @@ export default defineConfig({
               { text: 'generateContent', link: '/api/gemini/generate' },
             ],
           },
+        ],
+      },
+      {
+        text: '省 Token 专题',
+        collapsed: false,
+        items: [
+          { text: '专题总览', link: '/token-saving/' },
+          { text: '不靠插件的省 Token 习惯', link: '/token-saving/habits' },
+          { text: '成本核算与实测方法', link: '/token-saving/measurement' },
+          { text: '工具横向对比', link: '/token-saving/tools-comparison' },
+          { text: 'rtk（Rust Token Killer）', link: '/token-saving/rtk' },
+          { text: 'context-mode', link: '/token-saving/context-mode' },
         ],
       },
       {
