@@ -1,0 +1,27 @@
+# 密钥
+.env
+# 填好值的 k8s Secret。只有 .example 模板进仓。
+deploy/k8s/20-secret.yaml
+
+# SQLite 数据（挂卷）
+data/
+
+# 前端构建产物与依赖
+web/dist/
+web/node_modules/
+web/tsconfig.tsbuildinfo
+
+# 嵌入目录的构建产物（.gitkeep 保留目录本身）
+internal/web/dist/*
+!internal/web/dist/.gitkeep
+
+# 编译产物。必须加 / 前缀锚定到本目录：
+# 无锚点的 `cctest-probe` 会匹配任意层级的同名文件**和目录**，
+# 于是新增的子目录可能被静默忽略（已跟踪文件不受影响，所以不易察觉）。
+/cctest-probe
+
+# dev 脚本运行时产物
+.ccp-dev/
+
+# aib-flow-guard 的会话级状态（运行时产物，按会话分片，勿入库）
+.aib-session-state/

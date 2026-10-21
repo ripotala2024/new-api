@@ -1,0 +1,365 @@
+/**
+ * 后端 RunView 的镜像。
+ *
+ * 敏感字段全部可选：后端对未登录用户**不下发这些键**（而非置空），
+ * 所以前端必须按"键不存在就不渲染"处理，不要给默认值兜底——
+ * 兜底会让脱敏后的页面显示出 0 分、空对象这类误导性内容。
+ */
+export interface RunView {
+  id: number;
+  tier_id: string;
+  model: string;
+  depth: 'shallow' | 'deep';
+  mode: string;
+  status: 'pending' | 'running' | 'done' | 'failed';
+  started_at: number;
+  finished_at?: number;
+
+  verdict_key?: string;
+  total_score?: number;
+  latency_ms?: number;
+
+  /** 归因结论对两种角色都开放，是"得分怎么来的"的核心证据 */
+  swap_suspected?: boolean;
+  attribution?: Attribution;
+
+  /** 未登录时的归并失败分类 */
+  failure_class?: 'no_data' | 'abnormal';
+
+  /* 以下仅管理员可见 */
+  failure_kind?: string;
+  error_message?: string;
+  response_model?: string;
+  stream_channel?: string;
+  non_stream_channel?: string;
+  scores?: Record<string, number>;
+  token_audit?: TokenAudit;
+  provider?: string;
+}
+
+export interface Attribution {
+  prediction: string;
+  probability: number;
+  family: string;
+  familyProbability: number;
+  claimedInBank: boolean;
+  usedOutputs: number;
+  swapSuspected: boolean;
+  top: Array<{ model: string; probability: number }>;
+  reason: string;
+}
+
+export interface TokenAudit {
+  rows?: Array<Record<string, number | string>>;
+  totalCost?: number;
+  baselineTotalCost?: number;
+  overallRatio?: number;
+  cacheHitRate?: number;
+  anomalies?: string[];
+}
+
+export interface ComboModel {
+  model: string;
+  latest: RunView | null;
+}
+
+export interface TierView {
+  id: string;
+  name: string;
+  models: ComboModel[];
+}
+
+export interface OverviewResponse {
+  tiers: TierView[];
+}
+
+export interface ConfigResponse {
+  tiers: TierView[];
+  target_url: string;
+}
+
+export interface DetailResponse {
+  tier: string;
+  model: string;
+  /** 浅测与深测分开：两者 total 不可比，不能画在一条线上 */
+  shallow_trend: RunView[];
+  deep_trend: RunView[];
+  recent: RunView[];
+}
+
+export interface RunsResponse {
+  runs: RunView[];
+}
+
+export interface SessionResponse {
+  is_admin: boolean;
+}
+
+export type Depth = 'shallow' | 'deep';
+
+/**
+ * 配置页视图。每个可改项都配一个 *_yaml 兄弟字段，存的是 probe.yaml 里的初值。
+ *
+ * 并排显示两者是刻意的：这类"文件给初值、库为准"的设计最容易踩的坑是运维
+ * 改了 yaml、重启、没反应、查不出原因。把覆盖关系摆在界面上，这件事就不会发生。
+ */
+export interface SettingsResponse {
+  /** 0 表示全部用 probe.yaml 初值，没有任何页面改动 */
+  revision: number;
+  note: string;
+  updated_at: number;
+  /** 非空表示库里的覆盖没生效，当前跑的是 yaml 初值，页面必须显眼提示 */
+  override_error?: string;
+  schedule: ScheduleSettings;
+  availability: AvailabilitySettings;
+  tiers: TierSettings[];
+  history: SettingsRevision[];
+}
+
+export interface ScheduleSettings {
+  deep_cron: string;
+  deep_cron_yaml: string;
+  deep_enabled: boolean;
+  deep_enabled_yaml: boolean;
+  check_token_usage: boolean;
+  check_token_usage_yaml: boolean;
+  retention_days: number;
+  retention_days_yaml: number;
+  public_enabled: boolean;
+  public_enabled_yaml: boolean;
+  /** 只读：并发闸门是固定容量的 channel，热改要换实现 */
+  concurrency: number;
+}
+
+export interface TierSettings {
+  id: string;
+  name: string;
+  name_yaml: string;
+  /** 空串表示回落到 schedule.deep_cron 兜底节奏 */
+  cron: string;
+  cron_yaml: string;
+  effective_cron: string;
+  models: string[];
+  models_yaml: string[];
+  /** 0 表示该档当前永不触发（定时停用），页面须明示 */
+  next_run: number;
+
+  /** 空串表示回落到 availability.cron 兜底节奏 */
+  availability_cron: string;
+  availability_cron_yaml: string;
+  effective_availability_cron: string;
+  /** 0 表示该档可用性探测永不触发 */
+  avail_next_run: number;
+}
+
+export interface SettingsRevision {
+  id: number;
+  note: string;
+  created_at: number;
+}
+
+/**
+ * 配置覆盖请求体。省略的字段表示"不覆盖，用 yaml 初值"。
+ *
+ * 全部可选是这个结构的关键：传 `{}` 就是把所有项恢复成 yaml 初值，
+ * 而传 `{deep_cron: "..."}` 只动那一项。
+ */
+export interface SettingsOverride {
+  deep_cron?: string;
+  deep_enabled?: boolean;
+  check_token_usage?: boolean;
+  retention_days?: number;
+  public_enabled?: boolean;
+
+  avail_enabled?: boolean;
+  avail_cron?: string;
+  avail_fail_threshold?: number;
+  avail_recover_threshold?: number;
+  /** 0 表示不清理，是合法意图而非"未设置" */
+  avail_retention_days?: number;
+  avail_probe_timeout_sec?: number;
+  /** 按档位覆盖可用性节奏。缺键即回落 avail_cron */
+  avail_tier_cron?: Record<string, string>;
+  /** 按分组 id 覆盖模型清单 */
+  avail_groups?: Record<string, GroupOverride>;
+
+  tiers?: Record<string, TierOverride>;
+}
+
+export interface TierOverride {
+  name?: string;
+  cron?: string;
+  models?: string[];
+}
+
+export interface GroupOverride {
+  /**
+   * 空数组表示"清空"（该分组不做可用性检测），是允许的。
+   * 这与质量侧 TierOverride.models 清空被后端拒绝相反，不要对齐两者。
+   */
+  models?: string[];
+}
+
+/* ===== 可用性检测 ===== */
+
+/**
+ * 可用性状态三态。
+ *
+ * unknown 与 down 必须在页面上区分开：前者是"还没攒够样本"（新加的模型、
+ * 刚重启的服务、刚清理完的库），后者是"确实挂了"。把 unknown 画成红色
+ * 等于凭空抹黑自己的服务。
+ */
+export type AvailStatus = 'up' | 'down' | 'unknown';
+
+/**
+ * 后端 ProbeView 的镜像。
+ *
+ * outcome 对两种角色取值域不同：未登录拿到归并后的三类
+ * （ok / failed / no_data），管理员拿到四态原值。前端按字符串处理，
+ * 不要穷举——新增一种判定时不该让页面崩。
+ *
+ * 管理员专属字段全部可选，理由同 RunView：后端不下发而非置空。
+ */
+export interface ProbeView {
+  tier_id: string;
+  /** 分组 id。两种角色都下发——公开页靠它分区 */
+  group_id: string;
+  model: string;
+  outcome: string;
+  latency_ms: number;
+  probed_at: number;
+
+  /* 以下仅管理员可见 */
+  http_status?: number;
+  error_message?: string;
+  provider?: string;
+  source?: 'scheduled' | 'manual';
+  /**
+   * 空串/缺失 = 正常轮，'probe_side' = 探针侧异常轮。
+   * 仅管理员可见；未登录靠归并后的 outcome='no_data' 得到同一结论。
+   */
+  round_verdict?: string;
+}
+
+export interface AvailModel {
+  model: string;
+  status: AvailStatus;
+  latest: ProbeView | null;
+  /** null 表示窗口内没有有效样本——页面要显示"—"而不是 0% */
+  uptime_percent: number | null;
+  sample_count: number;
+  /** 被排除出可用率的探针侧失败数。偏高说明我们自己的监控有问题 */
+  probe_side_count: number;
+  consecutive_fails: number;
+  consecutive_oks: number;
+  /** 状态翻转时刻，供显示"已故障多久" */
+  changed_at: number;
+  /** 0 表示永不触发（停用或节奏被改坏），页面须明示 */
+  next_probe: number;
+}
+
+/**
+ * 一个分组：一条上游线路。
+ *
+ * group_name 是中文名（如「1-Claude专属1-AWS直连」），对两种角色都下发——
+ * 客户需要看懂自己用的是哪条线路。
+ */
+export interface AvailGroup {
+  group_id: string;
+  group_name: string;
+  /** 仅管理员可见。非空表示该分组需要特殊客户端特征才能探通 */
+  client_profile?: string;
+  /** 空数组表示该分组未配置模型，页面要显示空态而非隐藏分组 */
+  models: AvailModel[];
+  /** 折叠头用的聚合，服务端算好 */
+  up_count: number;
+  down_count: number;
+  unknown_count: number;
+  /** null 表示该分组窗口内没有有效样本 */
+  uptime_percent: number | null;
+}
+
+export interface AvailTier {
+  id: string;
+  name: string;
+  /** 空数组表示该档未配置任何分组，页面要显示空态而非隐藏档位 */
+  groups: AvailGroup[];
+}
+
+export interface AvailabilityResponse {
+  enabled: boolean;
+  uptime_window_h: number;
+  fail_threshold: number;
+  recover_threshold: number;
+  tiers: AvailTier[];
+}
+
+export interface ProbesResponse {
+  tier: string;
+  group: string;
+  model: string;
+  probes: ProbeView[];
+}
+
+export interface AvailabilitySettings {
+  enabled: boolean;
+  enabled_yaml: boolean;
+  cron: string;
+  cron_yaml: string;
+  probe_timeout_sec: number;
+  probe_timeout_sec_yaml: number;
+  fail_threshold: number;
+  fail_threshold_yaml: number;
+  recover_threshold: number;
+  recover_threshold_yaml: number;
+  /** 0 表示不清理 */
+  retention_days: number;
+  retention_days_yaml: number;
+  /** 只读，理由同 ScheduleSettings.concurrency */
+  concurrency: number;
+  /** 只读：换目标站要重新装配探针。展示它让人一眼看到在探哪个站 */
+  base_url: string;
+  /** 23 条线路 */
+  groups: AvailGroupSettings[];
+}
+
+/**
+ * 配置页上的一个分组。
+ *
+ * 只有 models 可编辑：id/tier/sk/client_profile 都只能改 probe.yaml，
+ * 前三者是结构与凭据，后者是目标站策略。sk 根本不在这个结构里。
+ */
+export interface AvailGroupSettings {
+  id: string;
+  tier: string;
+  name: string;
+  /** 空串表示不需要特殊客户端特征 */
+  client_profile: string;
+  models: string[];
+  models_yaml: string[];
+}
+
+/* ===== 模型候选清单 ===== */
+
+/**
+ * 一个候选模型。
+ *
+ * provider 为空表示 ResolveProvider 归类不出（如 text-embedding-3-small、
+ * mog-1）。这类模型探针无法构造请求，直接选中保存会被后端拒掉，故要在
+ * 下拉里标灰区分。
+ */
+export interface CatalogModel {
+  id: string;
+  provider?: string;
+}
+
+/** 单档拉取结果。error 非空时 models 为空，但其他档位可能正常。 */
+export interface CatalogTier {
+  tier_id: string;
+  models: CatalogModel[];
+  error?: string;
+}
+
+export interface ModelCatalogResponse {
+  tiers: CatalogTier[];
+}

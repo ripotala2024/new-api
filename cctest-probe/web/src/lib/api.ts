@@ -1,0 +1,159 @@
+import type {
+  AvailabilityResponse,
+  ConfigResponse,
+  DetailResponse,
+  ModelCatalogResponse,
+  OverviewResponse,
+  ProbesResponse,
+  RunsResponse,
+  SessionResponse,
+  SettingsOverride,
+  SettingsResponse,
+} from './types';
+
+/** 后端错误响应统一是 {"error": "..."} */
+interface ErrorPayload {
+  error?: string;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(path, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...init?.headers },
+  });
+
+  if (!resp.ok) {
+    let msg = `请求失败（${resp.status}）`;
+    try {
+      const payload = (await resp.json()) as ErrorPayload;
+      if (payload.error) msg = payload.error;
+    } catch {
+      // 响应体不是 JSON 时保留默认消息
+    }
+    throw new ApiError(msg, resp.status);
+  }
+  return (await resp.json()) as T;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+export const fetchSession = () => request<SessionResponse>('/api/session');
+
+export const fetchConfig = () => request<ConfigResponse>('/api/config');
+
+export const fetchOverview = () => request<OverviewResponse>('/api/overview');
+
+export const fetchDetail = (tier: string, model: string) =>
+  request<DetailResponse>(
+    `/api/detail?tier=${encodeURIComponent(tier)}&model=${encodeURIComponent(model)}`,
+  );
+
+export const fetchHistory = (before?: number) =>
+  request<RunsResponse>(`/api/history${before ? `?before=${before}` : ''}`);
+
+export const login = (password: string) =>
+  request<SessionResponse>('/api/login', {
+    method: 'POST',
+    body: JSON.stringify({ password }),
+  });
+
+export const logout = () => request<SessionResponse>('/api/logout', { method: 'POST' });
+
+/**
+ * 单个组合触发深测。会真实消耗 credit 与目标站 token，调用方须提示成本。
+ * 浅测已停用，故不再传 depth（后端默认深测）。
+ */
+export const triggerProbe = (tier: string, model: string) =>
+  request<{ status: string }>('/api/probe', {
+    method: 'POST',
+    body: JSON.stringify({ tier, model }),
+  });
+
+/**
+ * 一键深测全部组合。后端并发跑完才返回，故耗时约等于单次深测。
+ *
+ * 部分失败也返回 200：results 里逐条标明，调用方据此提示
+ * "8 个里 6 个成功"而非笼统报错。
+ */
+export const triggerProbeAll = () =>
+  request<{
+    status: string;
+    total: number;
+    ok: number;
+    results: { tier_id: string; model: string; ok: boolean; error?: string }[];
+  }>('/api/probe-all', { method: 'POST' });
+
+export const fetchSettings = () => request<SettingsResponse>('/api/settings');
+
+/**
+ * 各档位可见的模型清单，仅用于模型输入框的候选提示。
+ *
+ * **不是白名单**：目标站的 /v1/models 与实际可调用集合不一致（实测 tier3
+ * 的清单里没有它正在正常探通的 gpt-6.1-sol）。所以模型框必须保留手输，
+ * 这个接口失败时静默降级即可，不要拦保存。
+ */
+export const fetchModelCatalog = () => request<ModelCatalogResponse>('/api/model-catalog');
+
+/**
+ * 可用性侧的候选清单：用**分组 sk** 打**可用性站**，键是分组 id。
+ *
+ * 与质量侧是两套数据：不同的站、不同的凭据、不同的键空间。实测该站的
+ * /v1/models 与配置完全一致（9/9），比质量侧可信，但仍保留手输。
+ */
+export const fetchAvailModelCatalog = () =>
+  request<ModelCatalogResponse>('/api/model-catalog?scope=availability');
+
+/**
+ * 保存配置覆盖。热生效，无需重启。
+ *
+ * 传入的 override 是一份全量覆盖意图而非增量补丁：省略的字段会回落到
+ * probe.yaml 初值。故调用方必须提交完整的当前编辑状态，只传改动的那
+ * 一个字段会把其他项一并重置。
+ */
+export const saveSettings = (override: SettingsOverride, note: string) =>
+  request<{ status: string; revision: number }>('/api/settings', {
+    method: 'POST',
+    body: JSON.stringify({ note, override }),
+  });
+
+/** 原始 JSON 不走 request：它返回 cctest 原文而非我们的包装结构。 */
+export async function fetchRunRaw(id: number): Promise<string> {
+  const resp = await fetch(`/api/runs/${id}/raw`);
+  if (!resp.ok) throw new ApiError(`获取原始响应失败（${resp.status}）`, resp.status);
+  return JSON.stringify(await resp.json(), null, 2);
+}
+
+/* ===== 可用性检测 ===== */
+
+export const fetchAvailability = () => request<AvailabilityResponse>('/api/availability');
+
+export const fetchProbes = (tier: string, group: string, model: string) =>
+  request<ProbesResponse>(
+    `/api/availability/probes?tier=${encodeURIComponent(tier)}` +
+      `&group=${encodeURIComponent(group)}&model=${encodeURIComponent(model)}`,
+  );
+
+/**
+ * 手工探一个组合。探针免费（不花 cctest credit），但会真实打到目标站，
+ * 故仍计入该档位令牌的额度与主站消费日志。
+ */
+export const triggerAvailProbe = (tier: string, group: string, model: string) =>
+  request<{ status: string }>('/api/availability/probe', {
+    method: 'POST',
+    body: JSON.stringify({ tier, group, model }),
+  });
+
+/**
+ * 手工探全部组合。走完整一轮（含"同轮全失败判为探针侧异常"的判定），
+ * 故与逐个点一遍不等价——后者每次只有一个组合，判不出探针侧异常。
+ */
+export const triggerAvailProbeAll = () =>
+  request<{ status: string }>('/api/availability/probe-all', { method: 'POST' });
