@@ -26,4 +26,9 @@ features:
   - icon: 💰
     title: 按量计费
     details: 灵活透明的计费方式，用多少付多少，无月费无绑定
+  - icon: 📉
+    title: 省 Token 专题
+    details: 哪些省 token 手段真有效、哪些是营销话术，以及如何用配对 A/B 实测验证
+    link: /token-saving/
+    linkText: 进入专题
 ---
