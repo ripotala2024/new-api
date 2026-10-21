@@ -329,6 +329,20 @@ func formatGroupRatioForExport(other logOtherExport) string {
 	return ""
 }
 
+// formatChannelForExport 返回导出「渠道」列的文本，形如 `渠道名(12)`。
+// 渠道名由 model.GetAllLogsForExport 回填（渠道已删除时取不到，退化为纯 ID）；
+// channel_id 为 0 的充值/管理/系统日志没有渠道，留空。
+// 这里只反映真正计费的那个渠道，重试链路（other.admin_info.use_channel）不展开。
+func formatChannelForExport(log *model.Log) string {
+	if log.ChannelId == 0 {
+		return ""
+	}
+	if log.ChannelName == "" {
+		return strconv.Itoa(log.ChannelId)
+	}
+	return fmt.Sprintf("%s(%d)", log.ChannelName, log.ChannelId)
+}
+
 func ExportLogsCSV(c *gin.Context) {
 	logType, _ := strconv.Atoi(c.Query("type"))
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
@@ -368,7 +382,7 @@ func ExportLogsCSV(c *gin.Context) {
 // logExportHeader 是使用日志 CSV 的表头，与 buildLogExportRow 的返回值
 // 严格一一对应。两者必须同步修改。
 var logExportHeader = []string{
-	"时间", "用户名", "令牌名称", "分组", "类型",
+	"时间", "渠道", "用户名", "令牌名称", "分组", "类型",
 	"请求模型", "实际模型",
 	"输入tokens", "输出tokens", "缓存tokens", "缓存创建tokens",
 	"总花费", "输入花费", "输出花费", "缓存读取花费", "缓存创建花费",
@@ -479,6 +493,7 @@ func buildLogExportRow(log *model.Log, symbol string, rate float64, displayType 
 
 	return []string{
 		timeStr,
+		formatChannelForExport(log),
 		log.Username,
 		log.TokenName,
 		log.Group,
