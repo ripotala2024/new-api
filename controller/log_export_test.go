@@ -27,6 +27,8 @@ func indexOfExportHeader(t *testing.T, name string) int {
 func TestBuildLogExportRow_RatioBilling(t *testing.T) {
 	log := &model.Log{
 		CreatedAt:        1755000000,
+		ChannelId:        12,
+		ChannelName:      "官转-A",
 		Username:         "alice",
 		TokenName:        "tok-a",
 		Group:            "default",
@@ -47,6 +49,7 @@ func TestBuildLogExportRow_RatioBilling(t *testing.T) {
 	row := buildLogExportRow(log, "$", 1.0, "USD")
 
 	require.Len(t, row, len(logExportHeader), "行列数必须与表头一致")
+	assert.Equal(t, "官转-A(12)", row[indexOfExportHeader(t, "渠道")])
 	assert.Equal(t, "alice", row[indexOfExportHeader(t, "用户名")])
 	assert.Equal(t, "tok-a", row[indexOfExportHeader(t, "令牌名称")])
 	assert.Equal(t, "default", row[indexOfExportHeader(t, "分组")])
@@ -170,6 +173,39 @@ func TestBuildLogExportRow_NonStreamNoFrt(t *testing.T) {
 	require.Len(t, row, len(logExportHeader))
 	assert.Equal(t, "否", row[indexOfExportHeader(t, "流式")])
 	assert.Equal(t, "", row[indexOfExportHeader(t, "首字时间(s)")])
+}
+
+// TestFormatChannelForExport 锁定导出「渠道」列的三种形态：
+// 渠道名已回填时带 ID 一并导出，渠道被删除导致取不到名字时退化为纯 ID，
+// 无渠道的充值/管理/系统日志留空（不能写 0，否则会被当成真实渠道 ID）。
+func TestFormatChannelForExport(t *testing.T) {
+	tests := []struct {
+		name string
+		log  *model.Log
+		want string
+	}{
+		{
+			name: "有渠道名：名称带 ID",
+			log:  &model.Log{ChannelId: 12, ChannelName: "官转-A"},
+			want: "官转-A(12)",
+		},
+		{
+			name: "渠道已删除取不到名字：退化为纯 ID",
+			log:  &model.Log{ChannelId: 12},
+			want: "12",
+		},
+		{
+			name: "无渠道的日志：留空而非 0",
+			log:  &model.Log{ChannelId: 0, ChannelName: "不该被用到"},
+			want: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, formatChannelForExport(tt.log))
+		})
+	}
 }
 
 // TestFormatGroupRatioForExport 锁定导出「专属倍率」列的回退契约：

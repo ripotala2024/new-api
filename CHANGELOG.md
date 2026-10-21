@@ -19,6 +19,11 @@
   `window.__PORTAL_CONFIG__` 注入，未注入时回落内置默认以便静态直开。
 
 ### Changed
+- 使用日志 CSV 导出新增「渠道」列（位于「时间」之后），格式为 `渠道名(ID)`。
+  数据层 `GetAllLogsForExport` 原本已回填 `channel_name`，只是导出表头从未包含该列。
+  渠道已删除导致取不到名字时退化为纯 ID；`channel_id` 为 0 的充值/管理/系统日志留空，
+  不写 0 以免被当成真实渠道 ID。该列只反映实际计费的渠道，重试链路
+  （`other.admin_info.use_channel`）不展开。
 - 会话轨迹 OSS 路径分层从「令牌 + 月」细化到「令牌 + 月 + 日」：
   `traces/{令牌名称}_{token_id}/{YYYYMM}/{DD}/session_{session_id}.jsonl`。
   日期取该批记录中最早的时间戳（会话开始那天），按天下载只需列举一个日目录。
