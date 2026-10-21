@@ -87,6 +87,17 @@ export default function AvailabilitySection({
         />
 
         <Space direction="vertical" size={10} style={{ width: '100%' }}>
+          {/* 放在最前：它与质量检测的目标站是两个不同的站，不写出来没人
+              能从页面上分辨自己在看哪个站的可用率。 */}
+          <Field
+            label="目标站"
+            help="只读。可用性探针直连这个站，与上方质量检测的目标站是两个不同的站。换站要重新装配探针，只能改 probe.yaml 的 availability.base_url 并重启。"
+          >
+            <Text copyable style={{ fontFamily: 'var(--mono)' }}>
+              {a.base_url}
+            </Text>
+          </Field>
+
           <Field
             label="启用"
             help="关闭后不再发起任何探针，看板上的状态停在最后一次结果。"
@@ -291,6 +302,7 @@ export default function AvailabilitySection({
                       onChange={(v) => onPatchGroup(g.id, { models: v })}
                       catalog={catalog[g.id]}
                       placeholder="从候选里选或手输；留空则该分组不做可用性检测"
+                      scope="availability"
                     />
                     {/* 清空是合法操作，但后果要说清楚——否则运维会以为是 bug */}
                     {d.models.length === 0 && (

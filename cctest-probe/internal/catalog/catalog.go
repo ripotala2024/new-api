@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/QuantumNous/new-api/cctest-probe/internal/availability"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
 )
 
@@ -39,14 +40,29 @@ const cacheTTL = 15 * time.Minute
 const maxErrorBytes = 256
 
 // Model 是一个候选模型。
+//
+// 两个归类字段服务于**两套不同的检测**，不要以为其中一个是另一个的冗余：
+// 质量检测受 cctest 约束，只能跑 claude / codex 两类；可用性检测直连目标站，
+// 任何模型都有协议可走。同一个模型名在两边的结论不同是正常的。
 type Model struct {
 	ID string `json:"id"`
 	// Provider 是 config.ResolveProvider 的归类结果；归类不出时为空。
 	//
-	// 必须回给前端：目标站清单里混着 text-embedding-3-small、mog-1 这类
-	// 探针根本无法构造请求的模型，选中后保存必被 validate 拒掉。前端按
-	// 这个字段分组，把不可用的那批标灰，省掉一次"保存失败"的往返。
+	// **只对质量检测有意义。** cctest 仅支持 claude / codex 两类，归类不出的
+	// 模型配进质量档位会被 validateTier 拒掉，故前端在质量段按这个字段标灰，
+	// 省掉一次"保存失败"的往返。
+	//
+	// 可用性段不要用它判断可用：那边归类不出照样能探通（见 Proto）。
 	Provider string `json:"provider,omitempty"`
+
+	// Proto 是可用性探针实际会走的协议，取值见 availability.ProtoKind.String()：
+	// anthropic / responses / chat_completions。
+	//
+	// **恒非空**：兼容端点是兜底，任何模型都有协议可走。此前可用性段借用
+	// Provider 显示"无法归类 provider"，把 gemini / deepseek / glm 等 75 个
+	// 实际探得通的模型标成了不可用（契约 §2.3）——那是质量侧的约束被搬错了
+	// 地方。
+	Proto string `json:"proto"`
 }
 
 // TierModels 是单个档位的拉取结果。
@@ -201,7 +217,7 @@ func (f *Fetcher) request(ctx context.Context, sk string) ([]Model, error) {
 	return toModels(parsed), nil
 }
 
-// toModels 把响应项转成候选，顺带按 ResolveProvider 归类并按 ID 排序。
+// toModels 把响应项转成候选，顺带做两套归类并按 ID 排序。
 //
 // 排序是因为目标站返回的顺序没有规律（实测 tier1 的 26 项既非字母序也非
 // created 序），而下拉列表抖动会让人找不到上次选的那一项。
@@ -212,13 +228,19 @@ func toModels(parsed modelsResponse) []Model {
 		if id == "" {
 			continue
 		}
-		// 归类失败不丢弃该项：运维可以用 模型名@provider 的写法把它配上
-		// 去，前端标灰但仍让人看见它存在。
+		// 归类失败不丢弃该项：质量侧运维可以用 模型名@provider 的写法把它
+		// 配上去，前端标灰但仍让人看见它存在。
 		provider, _, err := config.ResolveProvider(id)
 		if err != nil {
 			provider = ""
 		}
-		models = append(models, Model{ID: id, Provider: provider})
+		// 可用性侧的协议恒能定出（兼容端点兜底），故不处理错误——
+		// ResolveProto 刻意不返回 error，理由见该函数注释。
+		models = append(models, Model{
+			ID:       id,
+			Provider: provider,
+			Proto:    availability.ResolveProto(id).String(),
+		})
 	}
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
 	return models

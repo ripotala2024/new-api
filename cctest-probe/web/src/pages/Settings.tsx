@@ -452,6 +452,19 @@ function QualityCards({
         }
       >
         <Space direction="vertical" size={14} style={{ width: '100%' }}>
+          {/* 放在最前：看配置页的人第一个要确认的是"在探哪个站"，
+              而它与可用性检测的目标站是两个不同的站。 */}
+          <Field
+            label="目标站"
+            help="只读。质量检测打这个站，cctest 会自动追加 /v1/messages。换站等于换掉「我们交付的」指代对象，改前改后的历史分数不可比，故只能改 probe.yaml 的 target_url 并重启。"
+          >
+            <Text copyable style={{ fontFamily: 'var(--mono)' }}>
+              {data.target_url}
+            </Text>
+          </Field>
+
+          <Divider style={{ margin: '2px 0' }} />
+
           <Field label="定时检测" yamlHint={yamlHintBool(sc.deep_enabled_yaml, draft.deepEnabled)}>
             <Switch
               checked={draft.deepEnabled}
@@ -587,6 +600,7 @@ function QualityCards({
                       onChange={(v) => patchTier(t.id, { models: v })}
                       catalog={catalog[t.id]}
                       placeholder="从候选里选，或输入模型名后回车"
+                      scope="quality"
                     />
                   </Field>
                 </Space>
