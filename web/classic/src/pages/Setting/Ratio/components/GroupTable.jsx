@@ -5,13 +5,16 @@ import {
   InputNumber,
   Checkbox,
   Typography,
-  Popconfirm,
   Tooltip,
 } from '@douyinfe/semi-ui';
 import { IconPlus, IconDelete, IconEdit } from '@douyinfe/semi-icons';
 import { useTranslation } from 'react-i18next';
 import CardTable from '../../../../components/common/ui/CardTable';
 import RenameGroupModal from './RenameGroupModal';
+import GroupImpactModal, {
+  IMPACT_KIND_DELETE,
+  IMPACT_KIND_UNSELECT,
+} from './GroupImpactModal';
 
 const { Text } = Typography;
 
@@ -63,11 +66,14 @@ export function serializeGroupTable(rows) {
   };
 }
 
+const RESERVED_GROUPS = ['default', 'auto'];
+
 export default function GroupTable({
   groupRatio,
   userUsableGroups,
   onChange,
   onRenamed,
+  onDeleted,
 }) {
   const { t } = useTranslation();
 
@@ -77,6 +83,13 @@ export default function GroupTable({
 
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameOriginal, setRenameOriginal] = useState('');
+  // 影响确认弹窗：删除与取消勾选共用，kind 决定文案与是否调后端
+  const [impactState, setImpactState] = useState({
+    open: false,
+    groupName: '',
+    kind: IMPACT_KIND_DELETE,
+    rowId: null,
+  });
 
   // Use functional setRows to keep updateRow/addRow/removeRow referentially
   // stable, preventing columns useMemo from rebuilding on every keystroke
@@ -118,6 +131,10 @@ export default function GroupTable({
           ratio: 1,
           selectable: true,
           description: '',
+          // 标记本会话内新增、尚未保存到服务端的行。不能靠「名字是否在
+          // groupRatio prop 中」判断：父组件会把本组件 onChange 的结果回传为
+          // prop，新增行同样会出现在其中。
+          _isNew: true,
         },
       ];
     });
@@ -129,6 +146,59 @@ export default function GroupTable({
     },
     [emitAndSet],
   );
+
+  // 新增但尚未保存的分组不存在于服务端，无令牌可引用，直接本地删行即可。
+  // 已存在的分组必须走影响确认 + 后端级联，否则令牌侧会残留失效分组名，
+  // 导致编辑令牌报「无权将令牌分配到分组 X」。
+  const handleDeleteClick = useCallback(
+    (record) => {
+      if (record._isNew) {
+        removeRow(record._id);
+        return;
+      }
+      setImpactState({
+        open: true,
+        groupName: record.name,
+        kind: IMPACT_KIND_DELETE,
+        rowId: record._id,
+      });
+    },
+    [removeRow],
+  );
+
+  // 勾选「用户可选」是放开权限，无需预警；取消勾选会让令牌失去该分组，
+  // 需先告知影响。分组本身保留，故只预警不级联。
+  const handleSelectableChange = useCallback(
+    (record, checked) => {
+      // 勾选是放开权限；新增行还不存在于服务端，无令牌可引用
+      if (checked || record._isNew) {
+        updateRow(record._id, 'selectable', checked);
+        return;
+      }
+      setImpactState({
+        open: true,
+        groupName: record.name,
+        kind: IMPACT_KIND_UNSELECT,
+        rowId: record._id,
+      });
+    },
+    [updateRow],
+  );
+
+  const closeImpact = useCallback(
+    () => setImpactState((prev) => ({ ...prev, open: false })),
+    [],
+  );
+
+  const handleImpactConfirmed = useCallback(() => {
+    const { kind, rowId } = impactState;
+    if (kind === IMPACT_KIND_DELETE) {
+      // 后端已级联并回写内存配置，重载 options 让表格与服务端一致
+      onDeleted && onDeleted();
+      return;
+    }
+    updateRow(rowId, 'selectable', false);
+  }, [impactState, onDeleted, updateRow]);
 
   const groupNames = useMemo(() => rows.map((r) => r.name), [rows]);
 
@@ -195,9 +265,7 @@ export default function GroupTable({
         render: (_, record) => (
           <Checkbox
             checked={record.selectable}
-            onChange={(e) =>
-              updateRow(record._id, 'selectable', e.target.checked)
-            }
+            onChange={(e) => handleSelectableChange(record, e.target.checked)}
           />
         ),
       },
@@ -224,7 +292,7 @@ export default function GroupTable({
         key: 'actions',
         width: 90,
         render: (_, record) => {
-          const reserved = ['default', 'auto'].includes(record.name);
+          const reserved = RESERVED_GROUPS.includes(record.name);
           return (
             <div style={{ display: 'flex', gap: 4, justifyContent: 'flex-end' }}>
               <Tooltip
@@ -247,24 +315,32 @@ export default function GroupTable({
                   }}
                 />
               </Tooltip>
-              <Popconfirm
-                title={t('确认删除该分组？')}
-                onConfirm={() => removeRow(record._id)}
-                position='left'
+              {/* 保留分组不可删除：default 是 users.group 的回落目标与系统默认分组，
+                  auto 是多分组路由的特殊标记，删除任一都会让大量令牌与用户失去兜底。
+                  后端 validateDelete 同样守卫，此处仅为提前阻断。 */}
+              <Tooltip
+                content={
+                  reserved
+                    ? t('Cannot delete reserved group')
+                    : t('Delete group with impact preview')
+                }
+                position='top'
               >
                 <Button
                   icon={<IconDelete />}
                   type='danger'
                   theme='borderless'
                   size='small'
+                  disabled={reserved || !record.name}
+                  onClick={() => handleDeleteClick(record)}
                 />
-              </Popconfirm>
+              </Tooltip>
             </div>
           );
         },
       },
     ],
-    [t, updateRow, removeRow],
+    [t, updateRow, handleDeleteClick, handleSelectableChange],
   );
 
   return (
@@ -297,6 +373,13 @@ export default function GroupTable({
             onRenamed();
           }
         }}
+      />
+      <GroupImpactModal
+        visible={impactState.open}
+        groupName={impactState.groupName}
+        kind={impactState.kind}
+        onClose={closeImpact}
+        onConfirmed={handleImpactConfirmed}
       />
     </div>
   );

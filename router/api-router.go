@@ -353,6 +353,9 @@ func SetApiRouter(router *gin.Engine) {
 			groupRoute.GET("/", controller.GetGroups)
 			groupRoute.GET("/rename/preview", controller.PreviewRenameGroup)
 			groupRoute.POST("/rename", controller.RenameGroup)
+			groupRoute.GET("/impact", controller.GetGroupImpact)
+			groupRoute.GET("/delete/preview", controller.PreviewDeleteGroup)
+			groupRoute.POST("/delete", controller.DeleteGroup)
 		}
 
 		tagRoute := apiRouter.Group("/tag")

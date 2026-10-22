@@ -197,6 +197,7 @@ export default function GroupRatioSettings(props) {
           userUsableGroups={inputs.UserUsableGroups}
           onChange={handleGroupTableChange}
           onRenamed={() => props.refresh && props.refresh()}
+          onDeleted={() => props.refresh && props.refresh()}
         />
       </Form.Section>
 
