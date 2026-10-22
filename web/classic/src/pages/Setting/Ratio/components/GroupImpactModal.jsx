@@ -202,10 +202,11 @@ export default function GroupImpactModal({
   const renderCritical = () => {
     const rows = impact?.critical || [];
     if (rows.length === 0) return null;
+    const remainOthers = impact?.tokens_remain_others ?? 0;
 
     const columns = [
       {
-        title: t('令牌名称'),
+        title: t('需关注的令牌'),
         dataIndex: 'name',
         render: (text) => text || <Text type='tertiary'>-</Text>,
       },
@@ -234,7 +235,7 @@ export default function GroupImpactModal({
         >
           {expanded
             ? t('收起受影响令牌')
-            : t('展开受影响令牌（{{count}}）', { count: rows.length })}
+            : t('展开需关注的令牌（{{count}}）', { count: rows.length })}
         </Button>
         <Collapsible isOpen={expanded} keepDOM>
           <div style={{ marginTop: 8 }}>
@@ -246,6 +247,19 @@ export default function GroupImpactModal({
               pagination={false}
               scroll={{ y: 240 }}
             />
+            {/* 明确交代未列出的那部分去哪了：列表只含后果重的两类，
+                仅失去一个降级目标的令牌不逐条列出，否则数字对不上会让人以为漏了 */}
+            {remainOthers > 0 && (
+              <Text
+                type='tertiary'
+                size='small'
+                style={{ marginTop: 6, display: 'block' }}
+              >
+                {t('其余 {{count}} 个令牌仍有其他可用分组，不受影响', {
+                  count: remainOthers,
+                })}
+              </Text>
+            )}
             {impact?.critical_truncated && (
               <Text
                 type='tertiary'
