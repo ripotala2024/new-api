@@ -19,8 +19,9 @@ var reservedGroupNames = map[string]struct{}{
 	"auto":    {},
 }
 
-// renameMutex 进程内串行化分组改名（多实例分布式锁不在本期范围）
-var renameMutex sync.Mutex
+// groupMutationMutex 进程内串行化分组结构变更（改名 / 删除共用一把锁：
+// 并发改名与删除会相互破坏级联结果）。多实例分布式锁不在本期范围。
+var groupMutationMutex sync.Mutex
 
 const maxGroupNameLen = 64
 
@@ -243,8 +244,8 @@ func RenameGroup(oldName, newName string, dryRun bool) (*RenameGroupResult, erro
 		return nil, err
 	}
 
-	renameMutex.Lock()
-	defer renameMutex.Unlock()
+	groupMutationMutex.Lock()
+	defer groupMutationMutex.Unlock()
 
 	var result RenameGroupResult
 	var optionPatches []optionPatch
@@ -252,15 +253,21 @@ func RenameGroup(oldName, newName string, dryRun bool) (*RenameGroupResult, erro
 	txErr := model.DB.Transaction(func(tx *gorm.DB) error {
 		// 先改 groups 数组（内部会同步该行的 group 列以维护不变式），
 		// 再兜底处理 groups 为空、仅 group 命中的行。
-		nTokenGroups, err := renameTokenGroups(tx, oldName, newName)
+		// 统计口径与 PreviewRenameGroup 同源：先按 id 去重数出真实受影响令牌数，
+		// 再执行改写。两个改写函数各自的 RowsAffected 不能相加——同时命中
+		// group 与 groups[0] 的令牌会被重复计数。
+		tokenCount, err := countTokensReferencingGroupTx(tx, oldName)
 		if err != nil {
 			return err
 		}
-		n1, err := renameSingleValueColumn(tx, "tokens", oldName, newName)
-		if err != nil {
+		result.Tokens = tokenCount
+
+		if _, err := renameTokenGroups(tx, oldName, newName); err != nil {
 			return err
 		}
-		result.Tokens = int(n1 + nTokenGroups)
+		if _, err := renameSingleValueColumn(tx, "tokens", oldName, newName); err != nil {
+			return err
+		}
 
 		n2, err := renameSingleValueColumn(tx, "users", oldName, newName)
 		if err != nil {
@@ -394,10 +401,14 @@ func PreviewRenameGroup(oldName, newName string) (*RenameGroupPreview, error) {
 
 	if oldName != "" {
 		var n int64
-		if err := model.DB.Table("tokens").Where(groupCol+" = ?", oldName).Count(&n).Error; err != nil {
+		// 口径必须与 RenameGroup 执行侧一致：同时覆盖 group 单值列与 groups JSON 数组，
+		// 并按 token.id 去重。此前这里只查 group 列，导致 groups=["A","X"] 这类
+		// 非首位命中的令牌预览数不到、执行时却会被改写。
+		tokenCount, err := CountTokensReferencingGroup(oldName)
+		if err != nil {
 			return nil, err
 		}
-		preview.Affected.Tokens = int(n)
+		preview.Affected.Tokens = tokenCount
 
 		if err := model.DB.Table("users").Where(groupCol+" = ?", oldName).Count(&n).Error; err != nil {
 			return nil, err
