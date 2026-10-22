@@ -174,25 +174,14 @@ func renameTokenGroups(tx *gorm.DB, oldName, newName string) (int64, error) {
 	var affected int64
 	for i := range tokens {
 		token := &tokens[i]
-		groups := token.GetGroupsList()
-		changed := false
-		for j, g := range groups {
-			if g == oldName {
-				groups[j] = newName
-				changed = true
-			}
+		changed, err := applyGroupRenameToToken(token, oldName, newName)
+		if err != nil {
+			return affected, err
 		}
 		if !changed {
 			// LIKE 粗筛命中但无精确匹配元素（旧名只是其他分组名的子串）
 			continue
 		}
-		encoded, err := common.Marshal(groups)
-		if err != nil {
-			return affected, err
-		}
-		token.Groups = string(encoded)
-		// 重建不变式并保序去重（覆盖 groups 同时含新旧名的情况）
-		token.NormalizeGroups()
 		if err := tx.Model(&model.Token{}).Where("id = ?", token.Id).
 			Updates(map[string]any{"group": token.Group, "groups": token.Groups}).Error; err != nil {
 			return affected, err
@@ -200,6 +189,43 @@ func renameTokenGroups(tx *gorm.DB, oldName, newName string) (int64, error) {
 		affected++
 	}
 	return affected, nil
+}
+
+// applyGroupRenameToToken 把一次分组改名应用到单个令牌的 Group / Groups 字段，
+// 并重建「Groups[0] == Group」不变式。仅改内存字段，是否持久化由调用方决定。
+// 返回是否发生变更。
+//
+// Why 两列必须同步改：NormalizeGroups 规则 1 是「Group 非空且不在 Groups 中
+// → 插入首位」。若只改 Groups 数组而把 Group 留作旧名，收敛时旧名会被当成
+// 「漏填的首位」塞回数组——["X","A"] 改名 X→Y 会得到 ["X","Y","A"]，
+// 新名加进去了、旧名没删掉，令牌随后因残留的失效分组名在
+// validateTokenGroups 报「无权将令牌分配到分组 X」。
+func applyGroupRenameToToken(token *model.Token, oldName, newName string) (bool, error) {
+	groups := token.GetGroupsList()
+	changed := false
+	for i, g := range groups {
+		if g == oldName {
+			groups[i] = newName
+			changed = true
+		}
+	}
+	if token.Group == oldName {
+		token.Group = newName
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	if len(groups) > 0 {
+		encoded, err := common.Marshal(groups)
+		if err != nil {
+			return false, err
+		}
+		token.Groups = string(encoded)
+	}
+	// 重建不变式并保序去重（覆盖 groups 同时含新旧名的情况）
+	token.NormalizeGroups()
+	return true, nil
 }
 
 // renameOptionGroups 遍历所有 option key rewriter，按需改写并 UPDATE option 表。

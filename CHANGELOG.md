@@ -40,6 +40,22 @@
     残留组名不构成故障源，保留则重建同名分组即可恢复。
 
 ### Fixed
+- 修复分组重命名后令牌残留旧分组名：`renameTokenGroups` 只改写 `tokens.groups`
+  数组而未同步 `tokens.group` 单值列，`NormalizeGroups` 规则 1（`group` 非空且不在
+  `groups` 中则插入首位）随后把旧名当成「漏填的首位」塞回数组——`["X","A"]` 改名
+  X→Y 得到 `["X","Y","A"]`，新名加进去了、旧名没删掉。残留的失效分组名使之后编辑
+  该令牌报「无权将令牌分配到分组 X」，relay 侧则被 `middleware/auth.go` 拒绝。
+  仅影响把被改名分组排在 `groups` 首位的令牌（非首位时 `group` 已在数组中、规则 1
+  不触发），这是该问题长期未暴露的原因。
+- 启动时清理令牌中已不存在的分组名（`migrateCleanupTokenGroupResidue`）。
+  残留来源不限一种：上述改名缺陷、早期版本删除分组时未级联、以及直接改库等旁路写入。
+  清理后由 `NormalizeGroups` 重建「`group == groups[0]`」不变式，剩余分组顶替首位；
+  全部失效时置空，退化为与新建令牌一致的无分组态（跟随所属用户默认分组，
+  令牌列表页会亮起「请设置可用分组」提示）。
+  - 分组全集从 `option` 表直读 `GroupRatio`，**不能**用 `ratio_setting.ContainsGroupRatio`：
+    迁移运行在 `InitDB` 阶段，而 `InitOptionMap()` 在 `main.go` 中位于其后，此刻内存配置
+    仍是代码内置默认值（仅 `default` / `vip`），据此判定会把所有自定义分组误判为失效并清空。
+  - `GroupRatio` 缺失、为空或 JSON 损坏时整体跳过，绝不按「全部失效」处理。
 - 修正分组重命名预览的受影响令牌数：此前预览只统计 `tokens.group` 单值列，
   而执行时是「`groups` JSON 数组扫描 + `group` 单值扫描」两者相加，导致
   `groups=["A","X"]` 这类把目标分组排在非首位的令牌预览数不到、执行时却会被改写，
