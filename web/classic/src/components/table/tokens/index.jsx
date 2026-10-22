@@ -42,6 +42,7 @@ import TokensDescription from './TokensDescription';
 import EditTokenModal from './modals/EditTokenModal';
 import CCSwitchModal from './modals/CCSwitchModal';
 import AvailableGroupsModal from './modals/AvailableGroupsModal';
+import AdjustQuotaModal from './modals/AdjustQuotaModal';
 import { useTokensData } from '../../../hooks/tokens/useTokensData';
 import { useIsMobile } from '../../../hooks/common/useIsMobile';
 import { createCardProPagination } from '../../../helpers/utils';
@@ -74,6 +75,12 @@ function TokensPage() {
   const openAvailableGroups = (record) => {
     setAgToken(record);
     setAgVisible(true);
+  };
+  const [adjustVisible, setAdjustVisible] = useState(false);
+  const [adjustToken, setAdjustToken] = useState(null);
+  const openAdjustQuota = (record) => {
+    setAdjustToken(record);
+    setAdjustVisible(true);
   };
 
   // Keep latest data for handlers inside notifications
@@ -414,6 +421,13 @@ function TokensPage() {
         adminView={view === 'all'}
       />
 
+      <AdjustQuotaModal
+        visible={adjustVisible}
+        token={adjustToken}
+        onClose={() => setAdjustVisible(false)}
+        onSaved={() => tokensData.refresh && tokensData.refresh()}
+      />
+
       {userIsAdmin && (
         <Tabs
           type='line'
@@ -473,6 +487,7 @@ function TokensPage() {
         <TokensTable
           {...tokensData}
           onOpenAvailableGroups={openAvailableGroups}
+          onOpenAdjustQuota={openAdjustQuota}
         />
       </CardPro>
     </>

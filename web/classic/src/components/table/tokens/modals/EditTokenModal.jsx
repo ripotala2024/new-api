@@ -405,15 +405,10 @@ const EditTokenModal = (props) => {
   const submit = async (values) => {
     setLoading(true);
     if (isEdit) {
-      let { tokenCount: _tc, ...localInputs } = values;
-      localInputs.remain_quota = localInputs.unlimited_quota
-        ? 0
-        : displayAmountToQuota(localInputs.remain_amount);
-      if (!localInputs.unlimited_quota && localInputs.remain_quota <= 0) {
-        showError(t('请输入金额'));
-        setLoading(false);
-        return;
-      }
+      let { tokenCount: _tc, remain_quota: _rq, remain_amount: _ra, ...localInputs } = values;
+      // 编辑态不提交余额：余额是并发热字段，表单里的值是打开弹窗那一刻的旧快照，
+      // 整值提交会抹掉填写期间发生的扣费。改余额请走「调整」入口（增量语义）。
+      // 后端同样忽略编辑接口里的 remain_quota，此处删除只是不发无效字段。
       if (localInputs.expired_time !== -1) {
         let time = Date.parse(localInputs.expired_time);
         if (isNaN(time)) {
@@ -773,7 +768,9 @@ const EditTokenModal = (props) => {
                       prefix={getCurrencyConfig().symbol}
                       placeholder={t('输入金额')}
                       precision={6}
-                      disabled={values.unlimited_quota}
+                      // 编辑态只读：余额是并发热字段，表单值为打开弹窗那一刻的旧
+                      // 快照，整值提交会抹掉填写期间的扣费。改余额请用「调整余额」。
+                      disabled={isEdit || values.unlimited_quota}
                       min={0}
                       step={0.000001}
                       onChange={(val) => {
@@ -785,7 +782,12 @@ const EditTokenModal = (props) => {
                         );
                       }}
                       style={{ width: '100%' }}
-                      showClear
+                      showClear={!isEdit}
+                      extraText={
+                        isEdit
+                          ? t('余额不在此处修改，请使用「调整余额」以免覆盖并发扣费')
+                          : undefined
+                      }
                     />
                   </Col>
                   <Col span={24}>
@@ -803,11 +805,11 @@ const EditTokenModal = (props) => {
                         field='remain_quota'
                         label={t('额度')}
                         placeholder={t('输入额度')}
-                        disabled={values.unlimited_quota}
+                        disabled={isEdit || values.unlimited_quota}
                         min={0}
                         step={500000}
                         rules={
-                          values.unlimited_quota
+                          isEdit || values.unlimited_quota
                             ? []
                             : [{ required: true, message: t('请输入额度') }]
                         }

@@ -3,7 +3,7 @@
     "Client Info": "客户端信息",
     "Client": "客户端",
     "Client Headers": "客户端特征头",
-    "User Agent": "User Agent",
+    "User Agent": "用户代理",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
@@ -4726,7 +4726,6 @@
     "Used:": "已使用：",
     "User": "用户",
     "User {{id}}": "用户 {{id}}",
-    "User Agent": "用户代理",
     "User Agreement": "用户协议",
     "User Analytics": "用户统计",
     "User Consumption Ranking": "用户消耗排行",
@@ -5144,6 +5143,8 @@
     "Search channel by name or id...": "按 ID 或名称搜索...",
     "No channel found.": "未找到渠道。",
     "Record Request and Error Log IP": "记录请求与错误日志IP",
-    "When enabled, the user's IP will be recorded in request and error logs": "开启后，该用户的请求和错误日志将记录IP地址"
+    "When enabled, the user's IP will be recorded in request and error logs": "开启后，该用户的请求和错误日志将记录IP地址",
+    "Increased quota of token {{name}} (ID: {{id}}) by {{quota}}, balance {{from}} -> {{to}}": "令牌「{{name}}」（ID: {{id}}）增加额度 {{quota}}，余额 {{from}} → {{to}}",
+    "Decreased quota of token {{name}} (ID: {{id}}) by {{quota}}, balance {{from}} -> {{to}}": "令牌「{{name}}」（ID: {{id}}）扣减额度 {{quota}}，余额 {{from}} → {{to}}"
   }
 }
