@@ -379,6 +379,7 @@ const renderOperations = (
   t,
   onOpenAvailableGroups,
   showOwner = false,
+  onOpenAdjustQuota,
 ) => {
   let chatsArray = [];
   try {
@@ -468,6 +469,19 @@ const renderOperations = (
         {t('编辑')}
       </Button>
 
+      {/* 调整余额走 admin-only 的增量接口，故仅在管理员「所有令牌」视图出现。
+          无限额度令牌没有余额概念，入口置灰。 */}
+      {showOwner && (
+        <Button
+          type='tertiary'
+          size='small'
+          disabled={!!record.unlimited_quota}
+          onClick={() => onOpenAdjustQuota && onOpenAdjustQuota(record)}
+        >
+          {t('调整余额')}
+        </Button>
+      )}
+
       {(() => {
         const groupsUnset = isAvailableGroupsUnset(record);
         const button = (
@@ -525,6 +539,7 @@ export const getTokensColumns = ({
   refresh,
   groupRatios = {},
   onOpenAvailableGroups,
+  onOpenAdjustQuota,
   showOwner = false,
 }) => {
   return [
@@ -705,6 +720,7 @@ export const getTokensColumns = ({
           t,
           onOpenAvailableGroups,
           showOwner,
+          onOpenAdjustQuota,
         ),
     },
   ];
