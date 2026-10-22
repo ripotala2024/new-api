@@ -131,6 +131,88 @@ func PreviewRenameGroup(c *gin.Context) {
 	})
 }
 
+// GetGroupImpact GET /api/group/impact?group_name=&kind=delete|unselect
+// 只读分析「某分组按指定方式失效」会影响哪些令牌与用户，供前端在管理员
+// 执行删除 / 取消勾选「用户可选」前展示二次确认信息。
+func GetGroupImpact(c *gin.Context) {
+	groupName := c.Query("group_name")
+	if groupName == "" {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "group_name 必填",
+		})
+		return
+	}
+	kind := service.GroupImpactKind(c.DefaultQuery("kind", string(service.GroupImpactDelete)))
+	if kind != service.GroupImpactDelete && kind != service.GroupImpactUnselect {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "kind 仅支持 delete 或 unselect",
+		})
+		return
+	}
+	impact, err := service.AnalyzeGroupImpact(groupName, kind)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    impact,
+	})
+}
+
+// PreviewDeleteGroup GET /api/group/delete/preview?group_name=
+// 与 /api/group/impact?kind=delete 等价，保留独立路径以便与 rename 的
+// preview/execute 成对结构保持一致。
+func PreviewDeleteGroup(c *gin.Context) {
+	groupName := c.Query("group_name")
+	if groupName == "" {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "group_name 必填",
+		})
+		return
+	}
+	impact, err := service.AnalyzeGroupImpact(groupName, service.GroupImpactDelete)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    impact,
+	})
+}
+
+// DeleteGroup POST /api/group/delete  Body: {group_name, dry_run?}
+// 级联删除分组：摘掉令牌引用、用户分组回落 default、清理相关 option。
+func DeleteGroup(c *gin.Context) {
+	var req struct {
+		GroupName string `json:"group_name"`
+		DryRun    bool   `json:"dry_run"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "参数解析失败：" + err.Error(),
+		})
+		return
+	}
+	res, err := service.DeleteGroup(req.GroupName, req.DryRun)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": err.Error(),
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    res,
+	})
+}
+
 // RenameGroup POST /api/group/rename  Body: {old_name, new_name, dry_run?}
 func RenameGroup(c *gin.Context) {
 	var req struct {
