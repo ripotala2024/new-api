@@ -332,6 +332,11 @@ func migrateDB() error {
 	if err := migrateTokenGroupsFirstGroup(); err != nil {
 		return err
 	}
+	// 清理令牌中已不存在的分组名（改名残留 / 早期删除未级联 / 旁路写入）
+	// 必须在 migrateTokenGroupsFirstGroup 之后：先建立首位不变式再按全集过滤
+	if err := migrateCleanupTokenGroupResidue(); err != nil {
+		return err
+	}
 	// 首发 SQL 模板预置（OnConflict DoNothing，不覆盖手改）
 	if err := SeedSqlTemplates(); err != nil {
 		common.SysLog("sql_template seed failed: " + err.Error())
@@ -715,6 +720,174 @@ func migrateTokenGroupsFirstGroup() error {
 		common.SysLog(fmt.Sprintf("normalized token groups for %d rows", updated))
 	}
 	return nil
+}
+
+// loadKnownGroupNamesFromDB 从 option 表直读 GroupRatio，返回系统当前存在的分组名集合。
+//
+// Why 不用 ratio_setting.ContainsGroupRatio：本函数运行在 InitDB 阶段，而
+// model.InitOptionMap() 在 main.go 中是 InitDB 之后才调用的，此刻内存里的
+// GroupRatio 仍是代码内置默认值（仅 default / vip）。若用它判断存在性，
+// 所有自定义分组都会被误判为失效并被清空——这是数据损坏级别的后果。
+//
+// 返回空集合（nil, false）表示无法可靠判定（option 缺失或 JSON 损坏），
+// 调用方必须据此跳过清理，绝不可按「全部失效」处理。
+func loadKnownGroupNamesFromDB() (map[string]bool, bool) {
+	if !DB.Migrator().HasTable(&Option{}) {
+		return nil, false
+	}
+	var opt Option
+	err := DB.Where(commonKeyCol+" = ?", "GroupRatio").First(&opt).Error
+	if err != nil {
+		// 记录不存在：全新部署，尚未配置分组倍率，无存量令牌需要清理
+		return nil, false
+	}
+	if strings.TrimSpace(opt.Value) == "" {
+		return nil, false
+	}
+	parsed := make(map[string]any)
+	if err := common.Unmarshal([]byte(opt.Value), &parsed); err != nil {
+		common.SysLog("skip token group residue cleanup: GroupRatio is not valid JSON: " + err.Error())
+		return nil, false
+	}
+	if len(parsed) == 0 {
+		return nil, false
+	}
+	known := make(map[string]bool, len(parsed)+1)
+	for name := range parsed {
+		known[name] = true
+	}
+	// auto 是多分组路由的特殊标记，不出现在 GroupRatio 中但是合法的令牌分组值
+	known["auto"] = true
+	return known, true
+}
+
+// migrateCleanupTokenGroupResidue 清理令牌中已不存在的分组名。
+//
+// 残留来源不限一种：分组改名曾因 group 列未同步而把旧名塞回 groups 首位
+// （见 service.applyGroupRenameToToken 的注释）、早期版本删除分组时没有级联、
+// 以及直接改库等旁路写入。无论来源，残留的失效分组名都会让后续编辑令牌在
+// validateTokenGroups 报「无权将令牌分配到分组 X」，并在 relay 侧被
+// middleware/auth.go 拒绝。
+//
+// 清理后由 NormalizeGroups 重建「group == groups[0]」不变式：剩余分组自动顶替
+// 首位，令牌继续可用；全部失效时置空，退化为与新建令牌一致的无分组态
+// （跟随所属用户默认分组，令牌列表页会亮起「请设置可用分组」提示）。
+//
+// 幂等：仅改写确有残留的行。
+// 并发：调用方 migrateDB 前置了 IsMasterNode 判断，仅主节点执行。
+// 安全：无法可靠判定分组全集时整体跳过，不做任何改写。
+func migrateCleanupTokenGroupResidue() error {
+	if !DB.Migrator().HasTable(&Token{}) {
+		return nil
+	}
+	if !DB.Migrator().HasColumn(&Token{}, "groups") {
+		return nil
+	}
+	known, ok := loadKnownGroupNamesFromDB()
+	if !ok {
+		return nil
+	}
+
+	const batchSize = 500
+	lastId := 0
+	updated := 0
+	clearedAll := 0
+	for {
+		var tokens []Token
+		// 按 id 游标分页：改写过程中 Offset 会因行序变化漏行
+		if err := DB.Where("id > ?", lastId).
+			Order("id asc").Limit(batchSize).Find(&tokens).Error; err != nil {
+			return fmt.Errorf("failed to scan tokens for group residue cleanup: %w", err)
+		}
+		if len(tokens) == 0 {
+			break
+		}
+		for i := range tokens {
+			token := &tokens[i]
+			lastId = token.Id
+			originGroup, originGroups := token.Group, token.Groups
+
+			changed, err := stripUnknownTokenGroups(token, known)
+			if err != nil {
+				return fmt.Errorf("failed to clean group residue for token %d: %w", token.Id, err)
+			}
+			if !changed {
+				continue
+			}
+			if token.Group == "" && token.Groups == "" {
+				clearedAll++
+			}
+			if token.Group == originGroup && token.Groups == originGroups {
+				continue
+			}
+			// 用 map 而非结构体：清理可能产生空串，结构体形式的 Updates 会跳过零值
+			if err := DB.Model(&Token{}).Where("id = ?", token.Id).
+				Updates(map[string]interface{}{
+					"group":  token.Group,
+					"groups": token.Groups,
+				}).Error; err != nil {
+				return fmt.Errorf("failed to clean group residue for token %d: %w", token.Id, err)
+			}
+			updated++
+		}
+		if len(tokens) < batchSize {
+			break
+		}
+	}
+
+	if updated > 0 {
+		common.SysLog(fmt.Sprintf(
+			"cleaned stale group names from %d tokens (%d left with no group, now following owner's default group)",
+			updated, clearedAll))
+	}
+	return nil
+}
+
+// stripUnknownTokenGroups 剔除令牌分组中不在 known 集合内的名字，并重建
+// 「Groups[0] == Group」不变式。仅改内存字段，返回是否发生变更。
+//
+// 全部失效时置空：无分组是合法态，等同于新建令牌的默认状态，运行时跟随
+// 所属用户的默认分组（middleware/auth.go 对空值直接跳过可用性校验）。
+func stripUnknownTokenGroups(token *Token, known map[string]bool) (bool, error) {
+	// group 列未被 groups 吸纳时视作首位，与 NormalizeGroups 规则 1 一致
+	ordered := token.GetGroupsList()
+	if token.Group != "" {
+		found := false
+		for _, g := range ordered {
+			if g == token.Group {
+				found = true
+				break
+			}
+		}
+		if !found {
+			ordered = append([]string{token.Group}, ordered...)
+		}
+	}
+
+	kept := make([]string, 0, len(ordered))
+	for _, g := range ordered {
+		if g == "" || !known[g] {
+			continue
+		}
+		kept = append(kept, g)
+	}
+	if len(kept) == len(ordered) {
+		return false, nil
+	}
+
+	if len(kept) == 0 {
+		token.Group = ""
+		token.Groups = ""
+		return true, nil
+	}
+	encoded, err := common.Marshal(kept)
+	if err != nil {
+		return false, err
+	}
+	token.Group = kept[0]
+	token.Groups = string(encoded)
+	token.NormalizeGroups()
+	return true, nil
 }
 
 // migrateSubscriptionPlanPriceAmount migrates price_amount column from float/double to decimal(10,6)
