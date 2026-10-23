@@ -56,6 +56,14 @@ type Group struct {
 	// Models 为空表示该分组暂不做可用性检测。**这是合法的明确意图**，
 	// 与质量侧 models 清空被拒相反，不要「顺手统一」。
 	Models []string `yaml:"models"`
+	// Disabled 为 true 表示这条线路已停用：不派发探针，客户侧看板不显示它。
+	//
+	// 与「Models 清空」分开而不是复用它：清空会丢掉清单本身，恢复要重配
+	// 一遍；停用是可逆开关，清单原样留着。两者表达的也是两种意图——
+	// 清空是「这条线路暂时不检测哪些模型」，停用是「这条线路不提供了」。
+	//
+	// 可在配置页热改（见 GroupOverride.Disabled）。写进 yaml 则是初值。
+	Disabled bool `yaml:"disabled"`
 	// ClientProfile 为空或 ClientProfileClaudeCode。
 	//
 	// 做成分组级可选而非对所有 claude 分组无条件附加：判据是目标站策略会变，
@@ -141,10 +149,28 @@ func (c *Config) EffectiveAvailabilityCron(tierID string) string {
 }
 
 // GroupsByTier 返回归属该档位的分组，保持 yaml 里的顺序。
+//
+// **含已停用的分组**：配置页与管理员看板要显示它们，否则停用等于让一条
+// 线路从页面上凭空消失，而管理员会以为配置丢了。派发侧请用 ActiveGroups。
 func (c *Config) GroupsByTier(tierID string) []Group {
 	var out []Group
 	for _, g := range c.Availability.Groups {
 		if g.Tier == tierID {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// ActiveGroups 返回未停用的分组，保持 yaml 里的顺序。
+//
+// 这是**派发与候选拉取的唯一入口**：探针调度、一键全探、候选清单都只认
+// 这一份。各处自己写一遍 `if g.Disabled { continue }` 的话，漏一处的表现
+// 是「停用了却还在打上游 sk」——而那在页面上看不出来。
+func (a AvailabilityConfig) ActiveGroups() []Group {
+	out := make([]Group, 0, len(a.Groups))
+	for _, g := range a.Groups {
+		if !g.Disabled {
 			out = append(out, g)
 		}
 	}
@@ -250,8 +276,13 @@ func (c *Config) validateGroups() error {
 		if !tierIDs[strings.TrimSpace(g.Tier)] {
 			return fmt.Errorf("分组 %q 的 tier %q 在 tiers 里不存在", id, g.Tier)
 		}
-		if strings.TrimSpace(g.SK) == "" {
-			return fmt.Errorf("分组 %q 缺少 sk", id)
+		// 停用中的分组不要求 sk：线路下线后 env 变量通常一并回收。
+		// 这条校验因而同时成了"重新启用"的闸门——从配置页打开开关会重跑
+		// 整条校验（ApplyOverride → validate），sk 没补回来就在那一刻被拒，
+		// 而不是等到第一轮探针换来一串 401。
+		if !g.Disabled && strings.TrimSpace(g.SK) == "" {
+			return fmt.Errorf(
+				"分组 %q 缺少 sk（若是刚重新启用：sk 只能来自 probe.yaml 的 env 占位符，需先补回环境变量并重启）", id)
 		}
 		if g.ClientProfile != ClientProfileNone && g.ClientProfile != ClientProfileClaudeCode {
 			return fmt.Errorf(
@@ -314,11 +345,15 @@ func (c *Config) validateAvailTimeouts() error {
 	return nil
 }
 
-// tierAvailModelCount 数该档位全部分组的模型总数。
+// tierAvailModelCount 数该档位**待检**模型总数，已停用的分组不计。
+//
+// 跳过停用分组是因为这个计数只服务 validateAvailTimeouts：停用的分组不会
+// 被派发，它的模型数与"超时是否大于探测间隔"无关。不跳过的话，一个全部
+// 线路都已停用的档位仍会被要求满足超时约束。
 func (c *Config) tierAvailModelCount(tierID string) int {
 	n := 0
 	for _, g := range c.Availability.Groups {
-		if g.Tier == tierID {
+		if g.Tier == tierID && !g.Disabled {
 			n += len(g.Models)
 		}
 	}

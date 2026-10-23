@@ -173,12 +173,24 @@ func (c *Config) expandSecrets() error {
 	// 分组 sk 同走占位符。23 个分组各一个变量——有一对分组复用同一个 sk，
 	// 仍给独立变量名：共用一个变量会让以后换其中一个时误改另一个。
 	for i := range c.Availability.Groups {
-		where := fmt.Sprintf("分组 %q 的 sk", c.Availability.Groups[i].ID)
-		expanded, err := expandPlaceholder(c.Availability.Groups[i].SK, where)
-		if err != nil {
-			return err
+		g := &c.Availability.Groups[i]
+		where := fmt.Sprintf("分组 %q 的 sk", g.ID)
+		expanded, err := expandPlaceholder(g.SK, where)
+		if err == nil {
+			g.SK = expanded
+			continue
 		}
-		c.Availability.Groups[i].SK = expanded
+		// 已停用的分组容许 sk 缺失：线路下线后 env 变量通常一并回收，强制
+		// 保留只会让人为一条不再探测的线路养着一个废弃变量。
+		//
+		// 置空而非保留字面占位符：后者会在重新启用时被当成真 sk 发给上游，
+		// 换来一串 401。重新启用由 validateGroups 拦住——它只对启用中的
+		// 分组要求 sk 非空。
+		if g.Disabled {
+			g.SK = ""
+			continue
+		}
+		return err
 	}
 	return nil
 }

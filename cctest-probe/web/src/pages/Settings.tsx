@@ -125,16 +125,22 @@ function toOverride(draft: Draft, base: SettingsResponse): SettingsOverride {
   }
   if (Object.keys(tierCron).length > 0) ov.avail_tier_cron = tierCron;
 
-  // 分组模型清单。
+  // 分组的模型清单与停用开关。两项各自与 yaml 初值比对，只提交不同的那些。
   const groups: Record<string, GroupOverride> = {};
   for (const g of base.availability.groups) {
     const d = draft.avail.groups[g.id];
     if (!d) continue;
+    const go: GroupOverride = {};
     if (!sameModels(d.models, g.models_yaml)) {
       // 空数组要显式提交：它表示"清空"（该分组不做检测），省略会被
       // 当成"没覆盖"而回落 yaml 初值。
-      groups[g.id] = { models: d.models };
+      go.models = d.models;
     }
+    // false 同样要显式提交：那是"把 yaml 里停用的线路重新启用"，
+    // 省略会回落成 yaml 的 true。
+    if (d.disabled !== g.disabled_yaml) go.disabled = d.disabled;
+
+    if (Object.keys(go).length > 0) groups[g.id] = go;
   }
   if (Object.keys(groups).length > 0) ov.avail_groups = groups;
 

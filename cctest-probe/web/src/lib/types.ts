@@ -200,6 +200,13 @@ export interface GroupOverride {
    * 这与质量侧 TierOverride.models 清空被后端拒绝相反，不要对齐两者。
    */
   models?: string[];
+  /**
+   * 停用这条线路：不派发探针，客户侧看板不显示它。
+   *
+   * 与 models 清空是两件事：清空会丢掉清单，恢复要重配；停用是可逆开关，
+   * 清单原样留着。
+   */
+  disabled?: boolean;
 }
 
 /* ===== 可用性检测 ===== */
@@ -271,6 +278,11 @@ export interface AvailGroup {
   group_name: string;
   /** 仅管理员可见。非空表示该分组需要特殊客户端特征才能探通 */
   client_profile?: string;
+  /**
+   * 这条线路已停用。**只会出现在管理员的响应里**——客户侧的停用分组
+   * 整个不下发，所以前端不必为客户角色处理这个状态。
+   */
+  disabled?: boolean;
   /** 空数组表示该分组未配置模型，页面要显示空态而非隐藏分组 */
   models: AvailModel[];
   /** 折叠头用的聚合，服务端算好 */
@@ -328,8 +340,8 @@ export interface AvailabilitySettings {
 /**
  * 配置页上的一个分组。
  *
- * 只有 models 可编辑：id/tier/sk/client_profile 都只能改 probe.yaml，
- * 前三者是结构与凭据，后者是目标站策略。sk 根本不在这个结构里。
+ * 只有 models 与 disabled 可编辑：id/tier/sk/client_profile 都只能改
+ * probe.yaml，前三者是结构与凭据，后者是目标站策略。sk 不在这个结构里。
  */
 export interface AvailGroupSettings {
   id: string;
@@ -339,6 +351,17 @@ export interface AvailGroupSettings {
   client_profile: string;
   models: string[];
   models_yaml: string[];
+  /** 已停用：不派发探针，客户侧看板不显示它 */
+  disabled: boolean;
+  disabled_yaml: boolean;
+  /**
+   * 该分组当前没有可用的 sk（env 变量已回收）。只有停用中的分组才可能
+   * 为 true——启用中缺 sk 配置根本加载不出来。
+   *
+   * 页面据此在「启用」开关上提前警示：否则打开开关、点保存，才被一句
+   * 校验错误挡回来，而原因在 env 里。
+   */
+  sk_missing: boolean;
 }
 
 /* ===== 模型候选清单 ===== */

@@ -176,6 +176,14 @@ type availGroupView struct {
 	// 管理员下发：它是我们的探针实现细节，对客户没有意义。
 	ClientProfile string `json:"client_profile,omitempty"`
 
+	// Disabled 表示这条线路已停用。**只会出现在管理员的响应里**——
+	// 客户侧的停用分组整个不下发（见 handleAvailability），对客户来说
+	// "这条线路不提供了"，挂一条灰条只会引起询问。
+	//
+	// 管理员这边要留痕：不显示的话排障时看不出"这条线路曾经在探、现在被
+	// 人停了"，而那正是"为什么它不更新了"的答案。
+	Disabled bool `json:"disabled,omitempty"`
+
 	Models []availModelView `json:"models"`
 
 	// 折叠头用的聚合。
@@ -244,6 +252,12 @@ func (s *Server) handleAvailability(w http.ResponseWriter, r *http.Request) {
 		groups := cfg.GroupsByTier(tier.ID)
 		gv := make([]availGroupView, 0, len(groups))
 		for _, g := range groups {
+			// 停用的线路对客户整个不下发：对他们来说这条线路不提供了，
+			// 挂一条灰条只会引起询问。管理员那边照常下发并带 disabled 标记，
+			// 否则排障时看不出"这条线路是被人停了"而非"监控坏了"。
+			if g.Disabled && !isAdmin {
+				continue
+			}
 			gv = append(gv, buildAvailGroupView(g, isAdmin,
 				byCombo, stateByCombo, statsByCombo, snap, now))
 		}
@@ -266,7 +280,7 @@ func buildAvailGroupView(g config.Group, isAdmin bool,
 	byCombo map[string]store.Probe, stateByCombo map[string]store.ProbeState,
 	statsByCombo map[string]store.UptimeStats,
 	snap *settings.Snapshot, now time.Time) availGroupView {
-	view := availGroupView{GroupID: g.ID, GroupName: g.Name}
+	view := availGroupView{GroupID: g.ID, GroupName: g.Name, Disabled: g.Disabled}
 	if isAdmin {
 		view.ClientProfile = g.ClientProfile
 	}
@@ -276,6 +290,11 @@ func buildAvailGroupView(g config.Group, isAdmin bool,
 	for _, model := range g.Models {
 		mv := buildAvailModelView(g.Tier, g.ID, model, isAdmin,
 			byCombo, stateByCombo, statsByCombo, snap, now)
+		// 停用的线路不会再被派发，下次探测时刻必须归零——留着一个未来
+		// 时间点等于告诉管理员"它还会更新"，而那是停用最坏的失效模式。
+		if g.Disabled {
+			mv.NextProbe = 0
+		}
 		switch mv.Status {
 		case store.StatusUp:
 			view.UpCount++
@@ -350,11 +369,11 @@ func (s *Server) handleAvailabilityProbes(w http.ResponseWriter, r *http.Request
 	// 公开接口。
 	// 未配置的组合回 404 而非 400：400 暗示"请求格式不对"，会引导调用方
 	// 去改参数再试；404 不确认该组合是否存在，对一个公开端点更合适。
-	if !s.isAvailabilityConfigured(tierID, groupID, model) {
+	isAdmin := s.auth.IsAdmin(r)
+	if !s.isAvailabilityConfigured(tierID, groupID, model, isAdmin) {
 		writeJSONError(w, http.StatusNotFound, "该分组的模型清单中没有此模型")
 		return
 	}
-	isAdmin := s.auth.IsAdmin(r)
 
 	probes, err := s.store.ProbesByCombo(r.Context(), tierID, groupID, model,
 		probeListLimit, s.retentionFloor(isAdmin))
@@ -401,7 +420,73 @@ func availTriggerStatus(err error) int {
 	if errors.Is(err, availability.ErrTriggerTooSoon) {
 		return http.StatusConflict
 	}
+	// 停用也是状态冲突而非参数错误：请求本身没问题，是这条线路当前不接受
+	// 探测。前端据此提示"先启用这条线路"，而不是让人去怀疑参数。
+	if errors.Is(err, availability.ErrGroupDisabled) {
+		return http.StatusConflict
+	}
 	return http.StatusBadRequest
+}
+
+// handleAvailabilityGroupPurge 清除一个分组的全部探针历史与状态。仅管理员。
+//
+// # 为什么与"停用"分成两个动作
+//
+// 停用可逆、随时能开回来；清历史不可逆。绑在一个按钮上，一次误点就同时
+// 失去了这条线路的全部历史，而那是排查"它当初为什么挂"的唯一依据。
+//
+// # 为什么不要求先停用
+//
+// 换过模型清单的分组，旧组合的历史已无意义，清掉它不必让整条线路下线。
+// 要求先停用会逼人为一次数据清理制造一段监控空窗。
+func (s *Server) handleAvailabilityGroupPurge(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Tier  string `json:"tier"`
+		Group string `json:"group"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "请求体格式错误")
+		return
+	}
+	if body.Group == "" || body.Tier == "" {
+		writeJSONError(w, http.StatusBadRequest, "缺少 tier 或 group 字段")
+		return
+	}
+	// 只允许清配置里声明过的分组。不校验就等于一个能按任意 id 删数据的
+	// 端点——而 tier/group 对不上时删掉的是零行，调用方分不清"删完了"与
+	// "打错了名字"。
+	//
+	// 校验含停用的分组：清历史的典型时机正是刚把一条线路停用之后。
+	if !s.isGroupConfigured(body.Tier, body.Group) {
+		writeJSONError(w, http.StatusNotFound, "分组不存在或不属于该档位")
+		return
+	}
+
+	deleted, err := s.store.DeleteGroupData(r.Context(), body.Tier, body.Group)
+	if err != nil {
+		s.fail(w, "清除分组历史数据", err)
+		return
+	}
+	s.logger.Info("已清除分组的可用性历史数据",
+		"tier", body.Tier, "group", body.Group, "deleted", deleted)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"deleted": deleted,
+	})
+}
+
+// isGroupConfigured 判断 (档位, 分组) 在配置里且归属关系对得上。
+//
+// 与 isAvailabilityConfigured 分开而不是给它加一个"不校验模型"的开关：
+// 那个函数服务公开端点、要按角色闭合停用分组；这个只服务管理员的清理
+// 动作、刻意含停用分组。合并会让两套判据缠在一组布尔参数里。
+func (s *Server) isGroupConfigured(tierID, groupID string) bool {
+	for _, g := range s.cfg().Availability.Groups {
+		if g.ID == groupID {
+			return g.Tier == tierID
+		}
+	}
+	return false
 }
 
 // handleAvailabilityProbeAll 手工探全部组合。仅管理员。
@@ -420,10 +505,17 @@ func (s *Server) handleAvailabilityProbeAll(w http.ResponseWriter, r *http.Reque
 //
 // 三者都要对得上：分组属于该档位、模型在该分组的清单里。只校验模型名
 // 会让 /probes?tier=tier1&group=tier2-g1 这种跨档位组合查出数据。
-func (s *Server) isAvailabilityConfigured(tierID, groupID, model string) bool {
+//
+// isAdmin 决定停用的线路算不算"配置过"：客户侧看板已经看不到这些分组，
+// 探针序列端点也必须跟着闭合，否则一个被下线的线路仍可按 id 查出历史。
+// 管理员那边照常可查——灰显的那条线路要能点开看最后发生了什么。
+func (s *Server) isAvailabilityConfigured(tierID, groupID, model string, isAdmin bool) bool {
 	for _, g := range s.cfg().Availability.Groups {
 		if g.ID != groupID || g.Tier != tierID {
 			continue
+		}
+		if g.Disabled && !isAdmin {
+			return false
 		}
 		for _, m := range g.Models {
 			if m == model {

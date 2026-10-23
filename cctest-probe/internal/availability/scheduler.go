@@ -34,6 +34,12 @@ var ErrTriggerTooSoon = errors.New("该组合刚探测过，请稍后再试")
 // 手工触发时返回它而非静默成功：管理员点了按钮就该得到一个答案。
 var ErrAvailabilityDisabled = errors.New("可用性检测已停用")
 
+// ErrGroupDisabled 表示该分组（线路）已停用。
+//
+// 与 ErrAvailabilityDisabled 分开：两者的修复动作不同（打开总开关 vs
+// 启用这条线路），而合并成一句"已停用"会让管理员去改错的那个开关。
+var ErrGroupDisabled = errors.New("该线路已停用")
+
 // ProbeExecutor 是调度器对探针的要求。抽成接口让调度逻辑（到点判定、
 // 并发闸门、同轮判定）能脱离真实 HTTP 来测。
 //
@@ -162,6 +168,7 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 		due[id] = true
 	}
 	// 到点判定按档位，但派发单位是分组——分组归属档位，节奏跟档位走。
+	// 停用的分组不在这里筛掉，统一由 probeAll 过滤（见那里的注释）。
 	var groups []config.Group
 	for _, g := range snap.Cfg.Availability.Groups {
 		if due[g.Tier] {
@@ -210,6 +217,12 @@ func (s *Scheduler) ProbeCombo(ctx context.Context, tierID, groupID, model strin
 	if !ok {
 		return fmt.Errorf("分组 %q 不存在", groupID)
 	}
+	// 停用的线路连手工探针也不发，理由同总开关：管理员点了按钮要得到一个
+	// 答案，而静默成功会让人以为这条线路还在被监控。停用后 sk 可能已被
+	// 回收，真发出去只会换来一串 401。
+	if g.Disabled {
+		return fmt.Errorf("%w：分组 %q", ErrGroupDisabled, groupID)
+	}
 	if g.Tier != tierID {
 		return fmt.Errorf("分组 %q 不属于档位 %q", groupID, tierID)
 	}
@@ -241,7 +254,7 @@ func (s *Scheduler) ProbeAll(ctx context.Context, at int64) error {
 	if err := s.claimTrigger(allTriggerKey); err != nil {
 		return err
 	}
-	return s.RunRound(ctx, snap.Cfg.Availability.Groups, at, store.ProbeSourceManual)
+	return s.RunRound(ctx, snap.Cfg.Availability.ActiveGroups(), at, store.ProbeSourceManual)
 }
 
 // probeAll 并发探测给定分组的全部组合，受并发闸门约束。
@@ -252,6 +265,12 @@ func (s *Scheduler) probeAll(ctx context.Context, cfg *config.Config, groups []c
 	}
 	var jobs []job
 	for _, g := range groups {
+		// 停用的线路一律不派发。筛在这里而非各调用点：这是唯一的 job
+		// 构造处，RunRound 的三条入口（定时 Tick、一键全探、测试）都经此，
+		// 各自判一遍必然漏掉一条——而漏掉的表现是"停用了却还在打上游 sk"。
+		if g.Disabled {
+			continue
+		}
 		// 清单为空 = 该分组不做可用性检测。
 		for _, m := range g.Models {
 			jobs = append(jobs, job{group: g, model: m})

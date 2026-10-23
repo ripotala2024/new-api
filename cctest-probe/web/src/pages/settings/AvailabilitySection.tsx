@@ -1,8 +1,24 @@
-import { Alert, Card, Collapse, Input, InputNumber, Select, Space, Switch, Tag, Typography } from 'antd';
+import { DeleteOutlined } from '@ant-design/icons';
+import {
+  Alert,
+  Button,
+  Card,
+  Collapse,
+  Input,
+  InputNumber,
+  Popconfirm,
+  Select,
+  Space,
+  Switch,
+  Tag,
+  Typography,
+  message,
+} from 'antd';
 import { useMemo, useState } from 'react';
 import { ModelSelect } from '../../components/ModelSelect';
+import { purgeAvailGroup } from '../../lib/api';
 import { formatFullTime } from '../../lib/format';
-import type { CatalogTier, SettingsResponse } from '../../lib/types';
+import type { AvailGroupSettings, CatalogTier, SettingsResponse } from '../../lib/types';
 import { Field, sameModels, yamlHintBool, yamlHintText } from '../Settings';
 
 const { Text } = Typography;
@@ -21,8 +37,8 @@ export interface AvailDraft {
   retentionDays: number;
   /** 按档位的节奏覆盖。空串表示回落全局 cron */
   tierCron: Record<string, string>;
-  /** 按分组 id 的模型清单。只有清单可编辑 */
-  groups: Record<string, { models: string[] }>;
+  /** 按分组 id 的可编辑项：模型清单与停用开关 */
+  groups: Record<string, { models: string[]; disabled: boolean }>;
 }
 
 export function toAvailDraft(s: SettingsResponse): AvailDraft {
@@ -32,7 +48,7 @@ export function toAvailDraft(s: SettingsResponse): AvailDraft {
   }
   const groups: AvailDraft['groups'] = {};
   for (const g of s.availability.groups) {
-    groups[g.id] = { models: [...g.models] };
+    groups[g.id] = { models: [...g.models], disabled: g.disabled };
   }
   return {
     enabled: s.availability.enabled,
@@ -69,6 +85,12 @@ export default function AvailabilitySection({
   const shownGroups = useMemo(
     () => (tierFilter ? a.groups.filter((g) => g.tier === tierFilter) : a.groups),
     [a.groups, tierFilter],
+  );
+  // 按草稿而非响应计数：开关刚拨过还没保存时，标题上的数字要跟着动，
+  // 否则"我明明停了一条"与标题对不上。
+  const disabledCount = useMemo(
+    () => Object.values(draft.groups).filter((g) => g.disabled).length,
+    [draft.groups],
   );
 
   return (
@@ -249,7 +271,9 @@ export default function AvailabilitySection({
 
       <Card
         size="small"
-        title={`各分组的模型清单（${data.availability.groups.length} 条线路）`}
+        title={`各分组的模型清单（${data.availability.groups.length} 条线路${
+          disabledCount > 0 ? `，${disabledCount} 条已停用` : ''
+        }）`}
         style={{ marginBottom: 14 }}
         extra={
           <Space size={8}>
@@ -278,48 +302,155 @@ export default function AvailabilitySection({
               label: (
                 <Space size={8} wrap>
                   <Tag style={{ fontFamily: 'var(--mono)' }}>{g.id}</Tag>
-                  <Text style={{ fontSize: 13 }}>{g.name}</Text>
+                  <Text
+                    style={{ fontSize: 13 }}
+                    // 停用的线路名打删除线：23 条折叠行里，一个标签不足以
+                    // 让"这条不在跑了"在扫视中立刻成立。
+                    delete={d?.disabled}
+                    type={d?.disabled ? 'secondary' : undefined}
+                  >
+                    {g.name}
+                  </Text>
                   <Text type="secondary" style={{ fontSize: 12 }}>
                     {d?.models.length ?? 0} 个模型
                   </Text>
+                  {d?.disabled && <Tag>已停用</Tag>}
                   {g.client_profile && <Tag color="processing">CC 专用客户端</Tag>}
-                  {d && d.models.length === 0 && <Tag color="warning">未配置</Tag>}
+                  {/* 停用时不再提"未配置"：清单为空对一条停了的线路无意义，
+                      两个警示叠在一起只会让人分不清该修哪个。 */}
+                  {d && !d.disabled && d.models.length === 0 && <Tag color="warning">未配置</Tag>}
                 </Space>
               ),
               children: !d ? null : (
-                <Field
-                  label="模型"
-                  help="清空表示该分组不做可用性检测（与质量清单不同，那边清空会被拒）。清单必须与该分组实际供应的模型一致，否则会得到成因为配置错误的持续故障。"
-                  yamlHint={
-                    sameModels(d.models, g.models_yaml)
-                      ? null
-                      : `probe.yaml: ${g.models_yaml.join(', ') || '（空）'}`
-                  }
-                >
-                  <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                    <ModelSelect
-                      value={d.models}
-                      onChange={(v) => onPatchGroup(g.id, { models: v })}
-                      catalog={catalog[g.id]}
-                      placeholder="从候选里选或手输；留空则该分组不做可用性检测"
-                      scope="availability"
-                    />
-                    {/* 清空是合法操作，但后果要说清楚——否则运维会以为是 bug */}
-                    {d.models.length === 0 && (
-                      <Text type="warning" style={{ fontSize: 12 }}>
-                        已清空：保存后该分组不再做可用性检测
-                      </Text>
-                    )}
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      归属 {g.tier} · sk 与 client_profile 只能改 probe.yaml
-                    </Text>
-                  </Space>
-                </Field>
+                <GroupEditor
+                  group={g}
+                  draft={d}
+                  catalog={catalog[g.id]}
+                  onPatch={(patch) => onPatchGroup(g.id, patch)}
+                />
               ),
             };
           })}
         />
       </Card>
     </>
+  );
+}
+
+/**
+ * 单条线路的编辑区：停用开关、模型清单、清除历史数据。
+ *
+ * 拆成组件是因为"清除历史"要自己的 loading 与结果态，而那是本地状态——
+ * 挂在父组件上就得按分组 id 索引一张 map。
+ */
+function GroupEditor({
+  group,
+  draft,
+  catalog,
+  onPatch,
+}: {
+  group: AvailGroupSettings;
+  draft: { models: string[]; disabled: boolean };
+  catalog?: CatalogTier;
+  onPatch: (patch: Partial<{ models: string[]; disabled: boolean }>) => void;
+}) {
+  const [purging, setPurging] = useState(false);
+
+  // 启用一个 sk 已回收的分组保存时会被后端拒。提前在开关旁说出来，
+  // 省掉"拨开关 → 保存 → 报错 → 不知道去哪补"这一圈。
+  const blockedByMissingSK = group.sk_missing && draft.disabled;
+
+  const handlePurge = async () => {
+    setPurging(true);
+    try {
+      const r = await purgeAvailGroup(group.tier, group.id);
+      message.success(
+        r.deleted > 0 ? `已清除 ${r.deleted} 条探针记录` : '该线路没有历史记录可清除',
+      );
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '清除失败');
+    } finally {
+      setPurging(false);
+    }
+  };
+
+  return (
+    <Space direction="vertical" size={10} style={{ width: '100%' }}>
+      <Field
+        label="启用"
+        help="关闭后这条线路不再被探测，客户侧看板也不再显示它；管理员仍能看到它与最后一次结果。模型清单原样保留，随时可以开回来。"
+        yamlHint={yamlHintBool(!group.disabled_yaml, !draft.disabled)}
+      >
+        <Space wrap>
+          <Switch checked={!draft.disabled} onChange={(v) => onPatch({ disabled: !v })} />
+          {draft.disabled && (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              已停用：保存后不再探测，客户看不到这条线路
+            </Text>
+          )}
+          {blockedByMissingSK && (
+            <Text type="warning" style={{ fontSize: 12 }}>
+              这条线路当前没有 sk，重新启用前需先在环境变量里补回并重启，否则保存会被拒
+            </Text>
+          )}
+        </Space>
+      </Field>
+
+      <Field
+        label="模型"
+        help="清空表示该分组不做可用性检测（与质量清单不同，那边清空会被拒）。清单必须与该分组实际供应的模型一致，否则会得到成因为配置错误的持续故障。"
+        yamlHint={
+          sameModels(draft.models, group.models_yaml)
+            ? null
+            : `probe.yaml: ${group.models_yaml.join(', ') || '（空）'}`
+        }
+      >
+        <Space direction="vertical" size={4} style={{ width: '100%' }}>
+          <ModelSelect
+            value={draft.models}
+            onChange={(v) => onPatch({ models: v })}
+            catalog={catalog}
+            placeholder="从候选里选或手输；留空则该分组不做可用性检测"
+            scope="availability"
+          />
+          {/* 清空是合法操作，但后果要说清楚——否则运维会以为是 bug。
+              停用时不提：那条线路整个不探，清单为不为空都无差别。 */}
+          {!draft.disabled && draft.models.length === 0 && (
+            <Text type="warning" style={{ fontSize: 12 }}>
+              已清空：保存后该分组不再做可用性检测
+            </Text>
+          )}
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            归属 {group.tier} · sk 与 client_profile 只能改 probe.yaml
+          </Text>
+        </Space>
+      </Field>
+
+      <Field
+        label="历史数据"
+        help="删除这条线路的全部探针记录与可用性状态。不可逆，且与上方的开关无关——停用不会删数据，清除也不会停用。"
+      >
+        <Space wrap>
+          {/* 立即生效、不进保存草稿：它是一次数据操作而非配置覆盖，
+              混进"保存"按钮会让一次误点的撤销路径变成"别点保存"，
+              而那在拨过其他开关之后是做不到的。 */}
+          <Popconfirm
+            title="清除这条线路的历史数据？"
+            description={`${group.name} 的全部探针记录与可用性状态将被删除，不可恢复。此操作立即生效，不需要点保存。`}
+            okText="确认清除"
+            okButtonProps={{ danger: true }}
+            cancelText="取消"
+            onConfirm={() => void handlePurge()}
+          >
+            <Button danger size="small" icon={<DeleteOutlined />} loading={purging}>
+              清除历史数据
+            </Button>
+          </Popconfirm>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            立即生效，与保存无关
+          </Text>
+        </Space>
+      </Field>
+    </Space>
   );
 }

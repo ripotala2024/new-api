@@ -74,15 +74,28 @@ type Override struct {
 
 // GroupOverride 是单个分组的可覆盖项。
 //
-// **只有 Models 可热改。** id / tier / sk 是结构与凭据，client_profile 是
-// 目标站策略——四者都只能改 probe.yaml：前三者改了要重新装配探针，后者
-// 改错会让整个分组被上游拒掉，而两种错误在页面上都看不出来。
+// **只有 Models 与 Disabled 可热改。** id / tier / sk 是结构与凭据，
+// client_profile 是目标站策略——四者都只能改 probe.yaml：前三者改了要重新
+// 装配探针，后者改错会让整个分组被上游拒掉，而两种错误在页面上都看不出来。
 //
 // Models 用 *[]string 区分"没覆盖"（nil）与"清空"（指向空切片），且
 // **清空是允许的**：可用性清单为空表示该分组不做检测，是合法的明确意图。
 // 这与质量侧 TierOverride.Models 清空被拒绝相反，不要"顺手统一"。
 type GroupOverride struct {
 	Models *[]string `json:"models,omitempty"`
+
+	// Disabled 停用这条线路：不派发探针，客户侧看板不显示它。
+	//
+	// 为什么它可以热改，而 id/tier/sk 不行：停用不需要重新装配任何东西，
+	// 派发侧每轮都现读快照（ActiveGroups），关掉下一轮就不发了。
+	//
+	// 为什么不复用"Models 清空"：清空会丢掉清单，恢复要重配一遍；而这是
+	// 一个可逆开关，清单原样留着。两者表达的意图也不同——清空是"这条线路
+	// 暂时不检测哪些模型"，停用是"这条线路不提供了"。
+	//
+	// 指针区分"没覆盖"（nil，用 yaml 初值）与"显式设成 false"
+	// （指向 false，即在页面上把 yaml 里停用的分组重新启用）。
+	Disabled *bool `json:"disabled,omitempty"`
 }
 
 // TierOverride 是单个档位的可覆盖项。
@@ -227,6 +240,11 @@ func applyGroupOverrides(out *Config, groups map[string]GroupOverride) error {
 		// 明确意图。与质量侧 Models 清空被拒的处理相反，见 GroupOverride 注释。
 		if go_.Models != nil {
 			out.Availability.Groups[idx].Models = append([]string(nil), *go_.Models...)
+		}
+		// 重新启用一个 sk 已被回收的分组会在 validateGroups 那一步被拒，
+		// 不在这里重复判断：那条校验同时覆盖 yaml 直接改与页面覆盖两条路径。
+		if go_.Disabled != nil {
+			out.Availability.Groups[idx].Disabled = *go_.Disabled
 		}
 	}
 	return nil

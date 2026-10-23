@@ -157,3 +157,15 @@ export const triggerAvailProbe = (tier: string, group: string, model: string) =>
  */
 export const triggerAvailProbeAll = () =>
   request<{ status: string }>('/api/availability/probe-all', { method: 'POST' });
+
+/**
+ * 清除一个分组的全部探针历史与状态。**不可逆**，调用方必须二次确认。
+ *
+ * 与停用是两个独立动作：停用随时能开回来，这个删掉就没了。返回删除的
+ * 记录条数，供提示"已清除 N 条"——0 条也是正常结果（从未探测过）。
+ */
+export const purgeAvailGroup = (tier: string, group: string) =>
+  request<{ status: string; deleted: number }>('/api/availability/group-purge', {
+    method: 'POST',
+    body: JSON.stringify({ tier, group }),
+  });

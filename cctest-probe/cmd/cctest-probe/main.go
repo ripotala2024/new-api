@@ -233,8 +233,11 @@ func logAvailabilitySummary(logger *slog.Logger, snap *settings.Snapshot, now ti
 		"recover_threshold", a.EffectiveRecoverThreshold(),
 		"retention_days", a.EffectiveRetentionDays(),
 		"concurrency", a.Concurrency,
+		// 两个计数都打：group_count 是配置里有多少条线路，active 是真的在
+		// 探几条。只打前者会让"停用了 5 条"这件事在启动日志里完全无痕。
 		"group_count", len(a.Groups),
-		"combo_count", availComboCount(a.Groups))
+		"active_group_count", len(a.ActiveGroups()),
+		"combo_count", availComboCount(a.ActiveGroups()))
 
 	for _, t := range snap.Cfg.Tiers {
 		groups := snap.Cfg.GroupsByTier(t.ID)
@@ -244,11 +247,13 @@ func logAvailabilitySummary(logger *slog.Logger, snap *settings.Snapshot, now ti
 			logger.Info("档位未配置可用性检测", "id", t.ID)
 			continue
 		}
+		active := activeOf(groups)
 		attrs := []any{
 			"id", t.ID,
 			"cron", snap.Cfg.EffectiveAvailabilityCron(t.ID),
 			"group_count", len(groups),
-			"combo_count", availComboCount(groups),
+			"active_group_count", len(active),
+			"combo_count", availComboCount(active),
 		}
 		if next, ok := snap.AvailNextRun(t.ID, now); ok {
 			attrs = append(attrs, "next_probe", next.Format(time.RFC3339))
@@ -263,6 +268,12 @@ func logAvailabilitySummary(logger *slog.Logger, snap *settings.Snapshot, now ti
 			gattrs := []any{"group", g.ID, "name", g.Name, "model_count", len(g.Models)}
 			if g.ClientProfile != "" {
 				gattrs = append(gattrs, "client_profile", g.ClientProfile)
+			}
+			// 停用优先于"未配置模型"：停用的分组清单通常还留着，
+			// 按清单报一行"已加载"会让人以为它还在探。
+			if g.Disabled {
+				logger.Info("分组已停用（不探测）", gattrs...)
+				continue
 			}
 			if len(g.Models) == 0 {
 				logger.Info("分组未配置模型（不探测）", gattrs...)
@@ -280,6 +291,20 @@ func availComboCount(groups []config.Group) int {
 		n += len(g.Models)
 	}
 	return n
+}
+
+// activeOf 滤掉停用的分组。
+//
+// 不复用 AvailabilityConfig.ActiveGroups：那个方法从整份配置出发，而这里
+// 要过滤的是已按档位切好的子集。
+func activeOf(groups []config.Group) []config.Group {
+	out := make([]config.Group, 0, len(groups))
+	for _, g := range groups {
+		if !g.Disabled {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 func envOr(key, fallback string) string {

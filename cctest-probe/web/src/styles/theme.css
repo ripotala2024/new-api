@@ -347,6 +347,38 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 已停用的线路：只有管理员看得到（客户侧整个不下发）。
+   灰显 + 删除线而非隐藏——藏起来排障时就看不出"这条线路是被人停了"。
+   仍然可点：要能打开看停用前最后发生了什么。 */
+.avail-line.disabled {
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--border);
+  border-style: dashed;
+  text-decoration: line-through;
+}
+
+.avail-line.disabled:hover {
+  color: var(--text-sub);
+  border-color: var(--border-strong);
+}
+
+/* active 要赢过 disabled：选中态是"你正在看哪条"，与它是否停用无关。
+   顺序上 .active 在前，故这里显式重申一次。 */
+.avail-line.disabled.active {
+  color: #fff;
+  background: var(--muted);
+  border-color: var(--muted);
+  border-style: solid;
+}
+
+/* 停用线路的详情面板整体降饱和：卡片上那一屏绿灯是停用前的旧数据，
+   与在跑的线路同样鲜亮会被读成现状。不用 opacity——那会让 Alert 里的
+   说明文字一起变淡，而那句话恰恰是此刻最该读清的。 */
+.avail-panel-disabled .model-grid {
+  filter: grayscale(0.85);
+}
+
 /* 选中态下 error Tag 压在紫底上，浅红底会糊掉；换成反白描边 */
 .avail-line.active .ant-tag {
   color: #fff;
