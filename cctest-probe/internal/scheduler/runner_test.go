@@ -31,6 +31,10 @@ type stubServer struct {
 	// getResponses 按调用序返回；超出长度后重复最后一个。
 	getResponses []stubResponse
 	postResponse stubResponse
+
+	// postResponses 非空时按调用序返回（超出长度后重复最后一个），
+	// 优先于 postResponse。测"前几次发起失败、之后恢复"要靠它。
+	postResponses []stubResponse
 }
 
 type stubResponse struct {
@@ -41,15 +45,14 @@ type stubResponse struct {
 func (s *stubServer) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
-			n := atomic.AddInt32(&s.postCount, 1)
+			n := int(atomic.AddInt32(&s.postCount, 1))
 			raw, _ := io.ReadAll(r.Body)
 			s.mu.Lock()
 			body := map[string]any{}
 			_ = json.Unmarshal(raw, &body)
 			s.postBody = body
 			s.mu.Unlock()
-			_ = n
-			writeStub(w, s.postResponse)
+			writeStub(w, s.postResponseFor(n))
 			return
 		}
 		n := int(atomic.AddInt32(&s.getCount, 1))
@@ -73,6 +76,17 @@ func writeStub(w http.ResponseWriter, r stubResponse) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write([]byte(r.body))
+}
+
+// postResponseFor 返回第 n 次（从 1 起）发起请求的响应。
+func (s *stubServer) postResponseFor(n int) stubResponse {
+	if len(s.postResponses) == 0 {
+		return s.postResponse
+	}
+	if n > len(s.postResponses) {
+		n = len(s.postResponses)
+	}
+	return s.postResponses[n-1]
 }
 
 func (s *stubServer) posts() int { return int(atomic.LoadInt32(&s.postCount)) }
@@ -236,14 +250,21 @@ func TestRunOnce_PlatformErrorOnPostFailure(t *testing.T) {
 	err := f.runner.RunOnce(context.Background(), "tier1", "claude-opus-5-5", store.DepthShallow)
 	require.Error(t, err)
 
-	// 1 次首发 + MaxRetries 次重试
-	assert.Equal(t, 3, stub.posts(), "重试次数必须有上限，否则无预算控制会放大成烧钱")
+	// 两层重试相乘，且都必须有上限——无预算控制会把"某档 sk 失效"放大成
+	// 持续烧钱。外层 1+platformRetryMax 次整检测，每次内含 1+MaxRetries
+	// 次发起尝试。
+	assert.Equal(t, (1+platformRetryMax)*3, stub.posts(),
+		"外层重试 × 发起重试，两者都要有上限")
 
+	// 每次尝试各落一行：一次尝试就是一个独立的 cctest 任务，复用同一行
+	// 会让"这个组合失败过几次"在历史上消失。
 	runs, err := f.store.AllRuns(context.Background(), 10, 0, 0)
 	require.NoError(t, err)
-	require.Len(t, runs, 1)
-	assert.Equal(t, store.StatusFailed, runs[0].Status)
-	assert.Equal(t, store.FailurePlatform, runs[0].FailureKind)
+	require.Len(t, runs, 1+platformRetryMax)
+	for i, run := range runs {
+		assert.Equal(t, store.StatusFailed, run.Status, "第 %d 条", i)
+		assert.Equal(t, store.FailurePlatform, run.FailureKind, "第 %d 条", i)
+	}
 }
 
 func TestRunOnce_TargetErrorFromCCTest(t *testing.T) {
