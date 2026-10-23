@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
@@ -92,6 +93,20 @@ type availGroupSettingsView struct {
 
 	Models     []string `json:"models"`
 	ModelsYAML []string `json:"models_yaml"`
+
+	// Disabled 为 true 表示这条线路已停用：不派发探针，客户侧看板不显示它。
+	// 可编辑，与 Models 一样走覆盖热生效。
+	Disabled     bool `json:"disabled"`
+	DisabledYAML bool `json:"disabled_yaml"`
+
+	// SKMissing 表示该分组当前没有可用的 sk（env 变量已回收）。
+	//
+	// 只对停用中的分组可能为 true——启用中缺 sk 会被 validateGroups 拒掉，
+	// 配置根本加载不出来。页面要据此在"启用"开关上提前警示：否则管理员
+	// 打开开关、点保存，才被一句校验错误挡回来，而原因在 env 里。
+	//
+	// **只报有无，不报值**，与整个 settingsView 的边界一致。
+	SKMissing bool `json:"sk_missing"`
 }
 
 // scheduleView 的每一项都配一个 *_yaml 兄弟字段。
@@ -209,8 +224,13 @@ func availGroupViews(cur, base []config.Group) []availGroupSettingsView {
 			// emptyIfNil：Go nil slice 出 JSON 是 null，而前端对它做
 			// [...x] 会抛 "not iterable"。空清单是合法状态（该分组不检测），
 			// 必须序列化成 []。
-			Models:     emptyIfNil(g.Models),
-			ModelsYAML: emptyIfNil(baseByID[g.ID].Models),
+			Models:       emptyIfNil(g.Models),
+			ModelsYAML:   emptyIfNil(baseByID[g.ID].Models),
+			Disabled:     g.Disabled,
+			DisabledYAML: baseByID[g.ID].Disabled,
+			// 以生效配置的 sk 判空，而非 yaml 基线：两者在这一项上恒等
+			// （sk 不可覆盖），取生效的那份才与"现在能不能探"对齐。
+			SKMissing: strings.TrimSpace(g.SK) == "",
 		})
 	}
 	return out

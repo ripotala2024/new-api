@@ -123,7 +123,13 @@ export default function Availability() {
     tiers.find((t) => t.id === wantTier) ??
     (wantGroup ? tiers.find((t) => t.groups.some((g) => g.group_id === wantGroup)) : undefined) ??
     tiers[0];
-  const group = tier?.groups.find((g) => g.group_id === wantGroup) ?? tier?.groups[0];
+  // 默认选中首条**在跑**的线路，而不是配置里的第一条：后者若已停用，
+  // 切到这一档的第一眼就是一屏不再更新的旧数据。显式带 ?g= 时仍然照跳——
+  // 停用的线路要能按链接打开查看。
+  const group =
+    tier?.groups.find((g) => g.group_id === wantGroup) ??
+    tier?.groups.find((g) => !g.disabled) ??
+    tier?.groups[0];
 
   if (loading && !data) {
     return (
@@ -205,21 +211,45 @@ export default function Availability() {
               type="button"
               role="tab"
               aria-selected={g.group_id === group?.group_id}
-              className={`avail-line${g.group_id === group?.group_id ? ' active' : ''}`}
+              className={`avail-line${g.group_id === group?.group_id ? ' active' : ''}${
+                g.disabled ? ' disabled' : ''
+              }`}
               onClick={() => select(tier.id, g.group_id)}
             >
               {g.group_name || g.group_id}
-              {/* 只标故障数：pill 要窄，而"有没有问题"是未选中态唯一
-                  需要看见的信息。完整聚合在下方 GroupHeader 里。 */}
-              {g.down_count > 0 && <Tag color="error">{g.down_count}</Tag>}
+              {/* 只标故障数与停用：pill 要窄，而"有没有问题"是未选中态唯一
+                  需要看见的信息。完整聚合在下方 GroupHeader 里。
+                  停用的线路不标故障数——它的状态停在最后一次结果，把那个
+                  红数字摆出来会让人去查一个已经不在服务的线路。 */}
+              {g.disabled ? (
+                <Tag>已停用</Tag>
+              ) : (
+                g.down_count > 0 && <Tag color="error">{g.down_count}</Tag>
+              )}
             </button>
           ))}
         </div>
       )}
 
       {data && group && (
-        <div role="tabpanel" aria-label={group.group_name || group.group_id}>
+        <div
+          role="tabpanel"
+          aria-label={group.group_name || group.group_id}
+          className={group.disabled ? 'avail-panel-disabled' : undefined}
+        >
           <GroupHeader group={group} />
+          {/* 停用的线路只有管理员看得到（客户侧整个不下发），所以这条提示
+              不必判角色。必须有：下方的卡片全是停用前的旧状态，而一屏绿灯
+              会被读成"现在是好的"。 */}
+          {group.disabled && (
+            <Alert
+              type="info"
+              showIcon
+              message="这条线路已停用"
+              description="不再派发探针，客户侧看板也看不到它。下方是停用前最后一次探测的结果，不再更新。在检测配置页可以重新启用或清除它的历史数据。"
+              style={{ marginBottom: 16 }}
+            />
+          )}
           {group.models.length === 0 ? (
             <div className="empty-hint">该分组未配置模型</div>
           ) : (
@@ -231,7 +261,9 @@ export default function Availability() {
                   groupID={group.group_id}
                   view={m}
                   failThreshold={data.fail_threshold}
-                  isAdmin={isAdmin}
+                  // 停用的线路不给手工探测按钮：后端会回 409，摆一个必然
+                  // 失败的按钮只是在邀请人去撞那条错误。
+                  isAdmin={isAdmin && !group.disabled}
                   busy={probing === `${tier.id}|${group.group_id}|${m.model}` || probingAll}
                   locked={probing !== null || probingAll}
                   onProbe={handleProbe}
@@ -247,11 +279,18 @@ export default function Availability() {
 
 /** 档位 Tab 标签：档名 + 规模。规模放这儿是因为切档前就想知道有多少条线路。 */
 function TierTabLabel({ tier }: { tier: AvailTier }) {
-  const down = tier.groups.reduce((n, g) => n + g.down_count, 0);
+  // 停用的线路不计入故障数与线路数：这两个数字回答的是"这一档现在有多少
+  // 条线在跑、其中几条出了事"，把已下线的线路算进去会让档位标签长期挂着
+  // 一个查不出所以然的红数字。
+  const active = tier.groups.filter((g) => !g.disabled);
+  const down = active.reduce((n, g) => n + g.down_count, 0);
+  const disabled = tier.groups.length - active.length;
   return (
     <span className="avail-tab-label">
       <strong>{tier.name}</strong>
-      <span className="muted">{tier.groups.length} 条线路</span>
+      <span className="muted">
+        {active.length} 条线路{disabled > 0 ? ` · 停用 ${disabled}` : ''}
+      </span>
       {/* 故障数上提到档位标签：不切过去也能看出哪一档出了事。 */}
       {down > 0 && <Tag color="error">{down}</Tag>}
     </span>
@@ -270,6 +309,9 @@ function GroupHeader({ group }: { group: AvailGroup }) {
   return (
     <div className="group-head">
       <span className="tier-id">{group.group_id}</span>
+      {/* 停用标记放在最前：下方的状态与可用率都是停用前的旧数据，
+          不先说清这件事，那些数字会被当成现状读。 */}
+      {group.disabled && <Tag>已停用</Tag>}
       {group.down_count > 0 && <Tag color="error">{group.down_count} 故障</Tag>}
       {group.up_count > 0 && <Tag color="success">{group.up_count} 正常</Tag>}
       {group.unknown_count > 0 && <Tag>{group.unknown_count} 未知</Tag>}

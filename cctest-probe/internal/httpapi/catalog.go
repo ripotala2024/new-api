@@ -38,7 +38,9 @@ func (s *Server) handleModelCatalog(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfg()
 	var out []catalog.TierModels
 	if r.URL.Query().Get("scope") == "availability" {
-		out = s.catalog.FetchGroups(r.Context(), cfg.Availability.Groups)
+		// 只拉未停用的线路：停用后 sk 可能已被回收，为一条不再检测的线路
+		// 发请求换一串 401 没有意义。配置页在停用分组上不显示候选下拉。
+		out = s.catalog.FetchGroups(r.Context(), cfg.Availability.ActiveGroups())
 	} else {
 		out = s.catalog.Fetch(r.Context(), cfg.Tiers)
 	}

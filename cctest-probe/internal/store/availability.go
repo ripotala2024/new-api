@@ -279,6 +279,45 @@ func (s *Store) DeleteProbesBefore(ctx context.Context, before int64) (int64, er
 	return n, nil
 }
 
+// DeleteGroupData 删除一个分组的全部探针记录与状态行，返回删除的记录数。
+//
+// 两张表必须在同一个事务里清：只删 probes 会留下孤儿 state 行，看板以
+// 配置为骨架读 state，于是该分组会显示一个永不更新的旧状态而没有任何
+// 历史能解释它；只删 state 则下一次探测会从零重新累计连败，把一条已知
+// 故障的线路洗成 unknown。
+//
+// 返回的是 probes 的行数而非两表之和：对管理员有意义的是"删掉了多少条
+// 历史记录"，state 行数恒等于组合数，混进总数只会让这个数字说不清。
+//
+// 不可逆。调用方须在 UI 上二次确认。
+func (s *Store) DeleteGroupData(ctx context.Context, tierID, groupID string) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("开启事务: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx,
+		`DELETE FROM availability_probes WHERE tier_id = ? AND group_id = ?`, tierID, groupID)
+	if err != nil {
+		return 0, fmt.Errorf("清除分组 %s/%s 的探针记录: %w", tierID, groupID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("取清除行数: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM availability_state WHERE tier_id = ? AND group_id = ?`, tierID, groupID); err != nil {
+		return 0, fmt.Errorf("清除分组 %s/%s 的状态: %w", tierID, groupID, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("提交清除分组 %s/%s: %w", tierID, groupID, err)
+	}
+	return n, nil
+}
+
 // UpsertProbeState 写入或更新一个组合的当前状态。
 func (s *Store) UpsertProbeState(ctx context.Context, st *ProbeState) error {
 	_, err := s.db.ExecContext(ctx, `

@@ -61,6 +61,8 @@ func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
 	mux.Handle("POST /api/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleProbeAll)))
 	mux.Handle("POST /api/availability/probe", auth.RequireAdmin(http.HandlerFunc(s.handleAvailabilityProbe)))
 	mux.Handle("POST /api/availability/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleAvailabilityProbeAll)))
+	// 清除一个分组的探针历史与状态。不可逆，前端须二次确认。
+	mux.Handle("POST /api/availability/group-purge", auth.RequireAdmin(http.HandlerFunc(s.handleAvailabilityGroupPurge)))
 	// 配置页读写。GET 也要鉴权：它回传档位节奏、模型清单与变更历史，
 	// 而这些对公开面没有用处，只会多暴露一层内部结构。
 	// 模型候选清单。配置页专用，拿档位 sk 从目标站换来，不进公开面。
