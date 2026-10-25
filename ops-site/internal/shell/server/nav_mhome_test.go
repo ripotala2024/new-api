@@ -169,3 +169,63 @@ func TestMobileHomeHiddenFromReadOnlyUserNav(t *testing.T) {
 	assert.NotContains(t, string(body), `"id":"mhome"`, "普通用户 nav 同样不应含 mhome")
 	assert.True(t, strings.Contains(string(body), `"id":"channel"`), "普通用户应看到有权限的 channel")
 }
+
+// TestNavFiltersByPermForMobileHome 验证首页网格赖以渲染的 /api/nav 在两种权限边界下的输出：
+// 只读用户拿到的项带 level=read（网格据此正常可点，页面自己禁用写按钮）；
+// 无任何权限的用户拿到 200 + 空分组而非 500 或 null——网格据此渲染空态而非白屏（Review Focus #2）。
+func TestNavFiltersByPermForMobileHome(t *testing.T) {
+	db := newAuthzDB(t)
+	// NewStore 预置的「只读」角色对 allFeatureIDs 全授 read。
+	store, err := authz.NewStore(db, []string{"channel", "logaggr"})
+	require.NoError(t, err)
+	roles, err := store.ListRoles()
+	require.NoError(t, err)
+	require.NoError(t, store.CreateUser("reader", "secret123", roles[0].ID))
+
+	// 无权角色：显式建一个零权限角色，其成员应拿到空 nav。
+	noneRoleID, err := store.CreateRole("无权", nil)
+	require.NoError(t, err)
+	require.NoError(t, store.CreateUser("nobody", "secret123", noneRoleID))
+
+	m := auth.New([]byte("0123456789abcdef0123456789abcdef"))
+	srv := New(Options{
+		Auth: m, AdminUser: "ops", AdminPass: "pw", Authz: store,
+		AllFeatures:   []shell.Feature{mhome.NewFeature(), fakeFeature{id: "channel"}, fakeFeature{id: "logaggr"}},
+		AllFeatureIDs: []string{"channel", "logaggr"},
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	t.Run("只读用户的项带 level=read", func(t *testing.T) {
+		resp := authedGetAs(t, ts, m, "reader", "/api/nav")
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		var groups []navGroupView
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&groups))
+
+		levels := map[string]string{}
+		for _, g := range groups {
+			for _, it := range g.Items {
+				levels[it.ID] = it.Level
+			}
+		}
+		assert.Equal(t, authz.LevelRead, levels["channel"], "只读用户的 channel 项应为 read")
+		assert.Equal(t, authz.LevelRead, levels["logaggr"], "只读用户的 logaggr 项应为 read")
+		assert.NotContains(t, levels, "mhome")
+	})
+
+	t.Run("无权用户拿到 200 + 空分组而非 500", func(t *testing.T) {
+		resp := authedGetAs(t, ts, m, "nobody", "/api/nav")
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode, "无权用户不应触发 500")
+
+		raw, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		// 空数组而非 null：前端 `(await r.json()).forEach` 对 null 会抛错变白屏。
+		assert.Equal(t, "[]", strings.TrimSpace(string(raw)), "无权用户应返回空数组而非 null")
+
+		var groups []navGroupView
+		require.NoError(t, json.Unmarshal(raw, &groups))
+		assert.Empty(t, groups)
+	})
+}
