@@ -74,6 +74,9 @@ func Migrations() []string {
 		// category 走增量 ADD COLUMN：区分 linked（关联系统，默认）与 ops（运维系统）。
 		// 存量行升级后默认落 'linked'，关联系统语义无感不变。
 		`ALTER TABLE ds_linked_sites ADD COLUMN category TEXT NOT NULL DEFAULT 'linked'`,
+		// purpose 走增量 ADD COLUMN：显式用途标记（见 linked_store.go 的 Purpose* 常量），
+		// 供移动端「监控」tab 定位要内嵌的外站。默认空串=无用途，存量行升级后行为不变。
+		`ALTER TABLE ds_linked_sites ADD COLUMN purpose TEXT NOT NULL DEFAULT ''`,
 		`CREATE TABLE IF NOT EXISTS ds_upstream_targets (
 			id           INTEGER PRIMARY KEY AUTOINCREMENT,
 			name         TEXT    NOT NULL,

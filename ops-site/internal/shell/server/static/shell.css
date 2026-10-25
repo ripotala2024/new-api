@@ -13,6 +13,14 @@
   --accent-soft: rgba(37, 99, 235, .1);
   --sidebar-w: 240px;
   --topbar-h: 60px;
+  /* 移动端尺寸（仅被 @media (max-width:768px) 内的规则消费，PC 路径不读）。
+     色彩/字体/圆角一律沿用上方既有变量，不为移动端分叉设计 token。 */
+  --m-topbar-h: 52px;
+  --m-subbar-h: 52px;
+  --m-tabbar-h: 56px;
+  --m-tap: 40px;
+  --m-gap: 10px;
+  --m-pad: 12px;
 }
 * { margin: 0; padding: 0; box-sizing: border-box; }
 body {
@@ -262,6 +270,17 @@ body.ops-modal-open { overflow: hidden; }
    桌面态 display:none；窄屏打开时 JS 切 display（滚动锁按 display 判定可见性）。 */
 .ops-nav-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 99; display: none; }
 
+/* 底部 tab 栏与二级分段条：桌面 display:none（DOM 仍在，高度为 0，不占布局）。
+   显隐全交媒体查询——JS 若按 matchMedia 增删 DOM，跨断点会残留错位的 fixed 元素。
+   .ops-subbar 缺这条基线时会在桌面变成 body(display:flex) 的 static 兄弟，
+   凭空插出一列把内容区整体右推并压窄，且按钮被侧栏盖住点不到。 */
+.ops-tabbar, .ops-subbar { display: none; }
+
+/* 子视图挂载点与「页面原生内容」的互斥显隐同样交给媒体查询。
+   body.ops-subview-alt 表示当前停在非 keep 子视图上：窄屏隐藏原生内容、显示挂载点。
+   桌面不参与该规则 —— 跨断点回到宽屏时原生内容自动恢复，无需 JS 清理状态。 */
+.ops-subview-host { display: none; }
+
 /* ---- 外壳骨架占位（消除 FOUC 闪屏）----
    服务端 HTML 的 body 仅含 <main>，侧栏/顶栏由 shell-nav.js 拉完 /api/nav 才注入。
    注入前 main 已按 margin-left/top 定位绘制，左侧/顶部留白 → 每次整页跳转闪一下。
@@ -284,14 +303,17 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
   /* ---- 外壳：侧栏变抽屉 ---- */
   .ops-sidebar { transform: translateX(-100%); transition: transform .2s ease; z-index: 200; }
   .ops-sidebar.open { transform: translateX(0); }
-  .ops-topbar { left: 0; padding: 0 12px; gap: 8px; }
-  .ops-main { margin-left: 0; width: 100%; padding: 14px 12px; }
+  /* 顶栏降到 52px（桌面 60px）：首屏被壳吃掉的比例是本期核心指标，
+     mockup 真值为顶栏 52 + 分段条 52 = 壳 104px。 */
+  .ops-topbar { left: 0; padding: 0 12px; gap: 8px; height: var(--m-topbar-h); }
+  .ops-main { margin-left: 0; width: 100%; padding: 14px 12px; margin-top: var(--m-topbar-h); min-height: calc(100vh - var(--m-topbar-h)); }
   .ops-hamburger { display: inline-flex; }
   #ops-clock { display: none; }
 
   /* 骨架：窄屏侧栏是抽屉（默认隐藏），故隐藏侧栏骨架、顶栏骨架贴左 */
   body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::before { display: none; }
-  body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after { left: 0; }
+  /* 骨架高度须与窄屏真顶栏同高，否则真壳注入瞬间内容跳一下 */
+  body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after { left: 0; height: var(--m-topbar-h); }
   .ops-topbar-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
   /* title + TAB 并排时：title 既不吃满剩余空间（会把 TAB 挤成零宽），也不被 TAB 压缩到
      不可读（flex-shrink:0）；超长才用 max-width 截断。让位的一方是 TAB 区——它本就横向可滚。 */
@@ -303,6 +325,173 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
   .ops-card table, .ops-tab-panel table { min-width: max-content; }
   thead th { padding: 9px 10px; }
   tbody td { padding: 10px 10px; }
+
+  /* ---- 表格卡片态（shell-table.js 窄屏分支）---- */
+  /* 卡片态不横滑：横滑是表格态的妥协，卡片态横滑说明有列没折进去，是缺陷不是特性。 */
+  .ops-card-list { overflow-x: visible; padding: var(--m-pad); }
+  .ops-card-item {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 11px 12px; margin-bottom: 8px;
+  }
+  .ops-card-item:last-child { margin-bottom: 0; }
+  .ops-card-top { display: flex; align-items: flex-start; gap: var(--m-gap); }
+  .ops-card-id { flex: 1; min-width: 0; }
+  .ops-card-name {
+    font-size: 14px; font-weight: 600; color: var(--fg-strong);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .ops-card-sub { font-size: 11px; color: var(--fg-faint); margin-top: 2px; }
+  .ops-card-val { text-align: right; flex-shrink: 0; }
+  .ops-card-val .n { font-size: 16px; font-weight: 700; color: var(--fg-strong); line-height: 1.25; }
+  .ops-card-val .u { font-size: 10px; color: var(--fg-faint); }
+  .ops-card-meta {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+    margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft);
+  }
+  .ops-card-tag { font-size: 11px; color: var(--fg-muted); display: inline-flex; align-items: center; gap: 4px; }
+  .ops-card-acts { display: flex; gap: 6px; margin-top: 9px; }
+  .ops-card-more {
+    flex: 1; min-height: var(--m-tap); border-radius: 8px;
+    border: 1px solid var(--border); background: var(--surface);
+    color: var(--fg); font-size: 13px; cursor: pointer;
+  }
+  .ops-card-more:active { background: var(--border-soft); }
+  .ops-card-detail {
+    display: none; margin-top: 9px; padding-top: 9px;
+    border-top: 1px solid var(--border-soft);
+    grid-template-columns: repeat(2, 1fr); gap: 8px;
+  }
+  .ops-card-detail.open { display: grid; }
+  .ops-card-detail .l { font-size: 10px; color: var(--fg-faint); }
+  .ops-card-detail .v { font-size: 12px; color: var(--fg); font-weight: 500; margin-top: 2px; word-break: break-word; }
+
+/* ---- 移动端二级分段条（余额/报错/监控三 tab 共用）---- */
+  /* 条高 52px，内层按钮净高 44px。按钮不靠 ::before 外扩热区——.ops-subseg 需
+     overflow:hidden 做圆角裁剪，会把伪元素外扩裁掉（骨架 mockup 实测命中高度
+     等于视觉高度），故直接给足高度。 */
+  /* 窄屏才显示分段条（桌面基线是 display:none，见上方） */
+  .ops-subbar {
+    position: fixed; left: 0; right: 0; top: var(--m-topbar-h); z-index: 98;
+    height: var(--m-subbar-h); background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; padding: 0 var(--m-pad);
+  }
+  .ops-subseg {
+    display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+    gap: 1px; background: var(--border); border: 1px solid var(--border);
+    border-radius: 7px; overflow: hidden; flex: 1; height: 44px;
+  }
+  .ops-subseg button {
+    border: 0; background: var(--surface); cursor: pointer;
+    font-size: 12px; color: var(--fg-muted); font-family: inherit;
+    display: flex; align-items: center; justify-content: center; gap: 4px;
+    min-height: 44px;
+  }
+  .ops-subseg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .ops-subseg button .c {
+    min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+    background: #dc2626; color: #fff; font-size: 9px; font-weight: 600;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  /* 有分段条时内容区再让出一条的高度，否则首屏内容被分段条压住。 */
+  body.ops-has-subbar .ops-main {
+    margin-top: calc(var(--m-topbar-h) + var(--m-subbar-h));
+    min-height: calc(100vh - var(--m-topbar-h) - var(--m-subbar-h));
+  }
+  /* 停在非 keep 子视图时：隐藏页面原生内容、显示子视图挂载点。
+     用 class + 媒体查询而非 JS 写 inline display，有两个好处：
+     ① 跨断点回桌面时原生内容自动恢复，不会被 JS 的残留状态永久藏住；
+     ② 不会清掉作者在 HTML 里写的 inline display（如 errmon 分页条的 display:flex）。 */
+  body.ops-subview-alt .ops-main > *:not(.ops-subview-host) { display: none; }
+  body.ops-subview-alt .ops-subview-host { display: block; }
+  .ops-subview-loading { padding: 24px 0; text-align: center; font-size: 12px; color: var(--fg-muted); }
+  .ops-subview-error {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 28px 20px; text-align: center;
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+  }
+  .ops-subview-error .t { font-size: 14px; font-weight: 600; color: #dc2626; }
+  .ops-subview-error .s { font-size: 12px; color: var(--fg-muted); line-height: 1.5; }
+
+  /* ---- 移动端底部 tab 栏 ---- */
+  /* 六项等分（390px 下每格 65px，骨架 mockup 实测文字无截断）。
+     安全区（iPhone 底部横条）叠加在 tab 高度之上，否则末项被横条压住。 */
+  .ops-tabbar {
+    display: grid; grid-template-columns: repeat(6, 1fr);
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 150;
+    height: calc(var(--m-tabbar-h) + env(safe-area-inset-bottom));
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--surface); border-top: 1px solid var(--border);
+  }
+  .ops-tabbar-item {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    text-decoration: none; color: var(--fg-faint); font-size: 10px; position: relative;
+  }
+  .ops-tabbar-item .ic { font-size: 19px; line-height: 1; }
+  .ops-tabbar-item .tx { line-height: 1.2; }
+  .ops-tabbar-item.active { color: var(--accent); }
+  .ops-tabbar-item.soon { opacity: .45; }
+  /* 内容区为 tab 栏留底，否则末行内容被固定定位的 tab 遮住。 */
+  .ops-main { padding-bottom: calc(var(--m-tabbar-h) + env(safe-area-inset-bottom) + 14px); }
+
+  /* ---- 移动端首页：功能入口网格（mhome）---- */
+  /* 替代 PC 侧栏的「开抽屉 → 找分组 → 点」三步，网格压成一步。
+     分组与排序一律由 /api/nav 给出，这里只负责排版。 */
+  .ops-msec-hd {
+    font-size: 12px; font-weight: 600; color: var(--fg-muted);
+    margin: 4px 0 8px; padding-left: 2px;
+  }
+  .ops-msec-hd:not(:first-child) { margin-top: 16px; }
+  .ops-mgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .ops-mgrid a {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 11px 4px 9px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+    text-decoration: none; color: var(--fg); position: relative;
+    min-height: 68px;
+  }
+  .ops-mgrid a:active { background: var(--border-soft); }
+  .ops-mgrid a .ic { font-size: 21px; line-height: 1; }
+  .ops-mgrid a .tx {
+    font-size: 11px; color: var(--fg-muted); text-align: center;
+    line-height: 1.25; max-width: 100%;
+  }
+  .ops-mempty {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 32px 20px; text-align: center;
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+  }
+  .ops-mempty .ic { font-size: 28px; }
+  .ops-mempty .t { font-size: 14px; font-weight: 600; color: var(--fg-strong); }
+  .ops-mempty .s { font-size: 12px; color: var(--fg-muted); line-height: 1.5; }
+  .ops-mempty .ops-btn { margin-top: 4px; }
+
+  /* ---- 系统图标网格（关联系统窄屏视图）---- */
+  /* 3 列而非首页的 4 列：站点名比功能名长（含区域后缀），4 列会截断。 */
+  .ops-sysgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .ops-sysgrid a {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px 6px 10px; min-height: 78px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    text-decoration: none; color: var(--fg);
+  }
+  .ops-sysgrid a:active { background: var(--border-soft); }
+  .ops-sysgrid a .ic { font-size: 22px; line-height: 1; }
+  .ops-sysgrid a .tx { font-size: 11px; color: var(--fg); text-align: center; line-height: 1.25; }
+  .ops-sysgrid a .rg { font-size: 9px; color: var(--fg-faint); }
+
+  /* ---- 监控聚合页：外站内嵌 + 逃生门 ---- */
+  .mm-escape {
+    position: absolute; top: 8px; right: 8px; z-index: 3;
+    min-height: var(--m-tap); padding: 0 12px;
+    display: inline-flex; align-items: center;
+    background: var(--surface); box-shadow: 0 1px 4px rgba(0,0,0,.12);
+  }
+  .mm-tip {
+    position: absolute; top: 8px; left: 8px; right: 92px; z-index: 2;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; font-size: 11px; color: var(--fg-muted); line-height: 1.45;
+  }
 
   /* ---- 筛选栏 ---- */
   .ops-filter-bar { padding: 10px 12px; gap: 8px; }
@@ -328,6 +517,17 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
 
   /* ---- 触控目标 ---- */
   button, .ops-btn { min-height: 40px; }
-  .ops-btn-sm, .ops-win-btn, .ops-tab { min-height: 32px; }
+  /* 撤销原 32px 豁免：小按钮与时间窗按钮直接给足 40px（它们在文档流里，
+     抬高不影响别处布局）。 */
+  .ops-btn-sm, .ops-win-btn { min-height: 40px; }
+  /* .ops-tab 是顶栏 pill：顶栏总高只有 52px，直接给 40px 会让它贴满上下边。
+     改为容器撑满 40px 命中热区、视觉仍是 28px 的胶囊——与分段条/开关同一手法。
+     注意不能用 ::before 外扩：.ops-topbar-tabs 是 overflow-x:auto 的滚动容器，
+     会把外扩热区裁掉（骨架 mockup 实测过这个坑）。 */
+  .ops-tab { min-height: var(--m-tap); padding-top: 6px; padding-bottom: 6px; height: auto; }
+  /* 表单控件同样是触控目标：原豁免只覆盖了 button 类，各页自带样式的
+     select / input 普遍落在 30-34px。统一抬到 40px。 */
+  select, input[type="text"], input[type="number"], input[type="date"],
+  input[type="search"], input[type="password"], .ops-search { min-height: var(--m-tap); }
   .ops-hamburger { min-height: 0; }
 }

@@ -61,6 +61,43 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
 .fg input:focus{border-color:#2563eb;}
 .fg .hint{font-size:11px;color:#94a3b8;margin-top:4px;}
 .fg-row{display:flex;gap:12px;}.fg-row .fg{flex:1;}
+/* 筛选抽屉的触发按钮、取消按钮与遮罩：PC 一律不渲染，仅窄屏出现 */
+.ub-filter-trigger,.ub-filter-cancel,.ub-filter-overlay{display:none;}
+.ub-count-line{margin-top:10px;text-align:right;}
+.ub-pager-card{margin-top:10px;}
+
+@media (max-width:768px){
+  /* 筛选栏收进底部抽屉：9 个条件在 390px 下平铺会吃掉整个首屏。
+     抽屉承载用户输入，点遮罩一律不关（铁律 12），只能点「取消」或「查询」。 */
+  .ub-filter-trigger{display:flex;width:100%;justify-content:center;min-height:var(--m-tap);margin-bottom:var(--m-gap);}
+  .ub-filter-cancel{display:flex;justify-content:center;min-height:var(--m-tap);}
+  .ub-filter-overlay{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:300;display:none;}
+  body.ub-filter-open .ub-filter-overlay{display:block;}
+  /* width:100vw + max-width 双写：仅靠 left:0;right:0 时，内部不可收缩的子项
+     （查询按钮等）会把 fixed 元素撑过视口宽，连带整页横向溢出。 */
+  .ops-filter-bar#filterBar{
+    position:fixed;left:0;right:0;bottom:0;z-index:301;
+    /* 用 100vw 而非 100%：fixed 元素的 100% 相对初始包含块，而页面若已有横向
+       溢出（如顶栏 TAB 条），ICB 会被撑宽，抽屉跟着变宽。100vw 锚定视口。 */
+    width:100vw;max-width:100vw;
+    flex-direction:column;align-items:stretch;gap:10px;
+    max-height:82vh;overflow-y:auto;overflow-x:hidden;
+    padding:16px 16px calc(16px + env(safe-area-inset-bottom));
+    border-radius:14px 14px 0 0;
+    transform:translateY(102%);transition:transform .2s ease;
+  }
+  .ops-filter-bar#filterBar>*{min-width:0;max-width:100%;flex:0 0 auto;}
+  body.ub-filter-open .ops-filter-bar#filterBar{transform:translateY(0);}
+  #filterBar select,#filterBar input[type=text]{width:100%;min-height:var(--m-tap);}
+  /* checkbox 本体保持小视觉，热区由包裹它的 label 撑满 40px —— 直接放大
+     input 会让勾选框变形，而点 label 等效于点 input。 */
+  #filterBar .ck{min-height:var(--m-tap);display:flex;align-items:center;gap:8px;width:100%;}
+  #filterBar .ck input[type=checkbox]{width:20px;height:20px;flex:0 0 auto;}
+  #filterBar #btn-query{min-height:var(--m-tap);}
+  #filterBar #msg{margin-left:0!important;}
+  /* 操作列在卡片里是徽章行的一项，按钮需保持可点高度 */
+  .ops-card-tag .ops-btn-sm{min-height:var(--m-tap);}
+}
 </style>
 </head>
 <body class="ops-shell">
@@ -77,7 +114,10 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
 
   <div class="ub-cards" id="cards"></div>
 
-  <div class="ops-filter-bar">
+  <!-- 窄屏：筛选栏收进底部抽屉，这里只留一个触发按钮（CSS 控显隐，PC 不显示）。 -->
+  <button type="button" class="ops-btn ub-filter-trigger" id="btn-filter-open">⚙ 筛选条件</button>
+
+  <div class="ops-filter-bar" id="filterBar">
     <span class="ops-field-label">站点</span>
     <select id="f-station"><option value="">全部站点</option></select>
     <span class="ops-field-label">类型</span>
@@ -104,28 +144,19 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
     <label class="ck"><input type="checkbox" id="f-watched">仅已监控</label>
     <label class="ck"><input type="checkbox" id="f-below">仅告警</label>
     <button class="ops-btn ops-btn-primary" id="btn-query">查询</button>
+    <!-- 窄屏抽屉内的「取消」：唯一的关闭入口（铁律 12，点遮罩不关）。PC 隐藏。 -->
+    <button type="button" class="ops-btn ub-filter-cancel" id="btn-filter-cancel">取消</button>
     <span id="msg" style="margin-left:auto"></span>
   </div>
+  <!-- 筛选抽屉遮罩：承载用户输入，点它一律不关闭（铁律 12），只吞事件。 -->
+  <div class="ub-filter-overlay" id="filterOverlay"></div>
 
-  <div class="ops-card">
-    <div class="ops-table-head">
-      <span class="ops-table-title">监控对象</span>
-      <span class="ops-table-count" id="cnt">—</span>
-    </div>
-    <table>
-      <thead><tr>
-        <th class="sortable" data-k="name">对象 <span class="arr">▲▼</span></th>
-        <th>类型</th>
-        <th class="sortable" data-k="station">站点 <span class="arr">▲▼</span></th>
-        <th class="sortable" data-k="balance" title="按各站显示口径换算，与用户在业务站看到的金额一致">剩余额度 <span class="arr">▼</span></th>
-        <th class="sortable" data-k="used">已用 <span class="arr">▲▼</span></th>
-        <th class="sortable" data-k="threshold">生效阈值 <span class="arr">▲▼</span></th>
-        <th class="sortable" data-k="expire">过期时间 <span class="arr">▲▼</span></th>
-        <th>状态</th>
-        <th style="text-align:right">监控</th>
-      </tr></thead>
-      <tbody id="tbody"></tbody>
-    </table>
+  <!-- 表格由 OpsTable.render 渲染（窄屏自动转三层卡片）；分页条与总数在组件外，
+       不随重渲染重建。总数是「过滤后全部对象数」，与组件自带的「共 N 条」（当前页
+       切片数）语义不同，故独立保留。 -->
+  <div id="tableMount"></div>
+  <div class="ub-count-line"><span class="ops-table-count" id="cnt">—</span></div>
+  <div class="ops-card ub-pager-card">
     <div class="ops-pager">
       <button class="ops-btn ops-btn-sm" id="btn-prev">← 上一页</button>
       <span class="ops-field-label" id="pageInfo">第 1 页</span>
@@ -180,6 +211,7 @@ th.sort-asc .arr,th.sort-desc .arr{color:#2563eb;}
 <!-- OPS_ACTIVE 必须在 shell-nav.js 之前赋值：nav 在 DOMContentLoaded/立即 init 时读它做侧栏高亮。 -->
 <script>window.OPS_ACTIVE = "userbalance";</script>
 <script src="/static/shell-nav.js"></script>
+<script src="/static/shell-table.js"></script>
 <script src="/f/userbalance/ui/app.js"></script>
 </body>
 </html>

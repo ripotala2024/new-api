@@ -96,6 +96,10 @@ func New(opts Options) *Server {
 			rm.MountRoot(muxRouter{mux: s.mux, prefix: ""}, opts.Deps)
 		}
 		s.jobs = append(s.jobs, f.Jobs()...)
+		// navExcluded 的 feature 路由已挂、鉴权照走，只是不进导航列表（见 group.go）。
+		if navExcluded(f.ID()) {
+			continue
+		}
 		s.nav = append(s.nav, navItem{ID: f.ID(), Title: f.Title(), Path: "/f/" + f.ID() + "/"})
 	}
 	// 首页：重定向到首个已启用 feature（无 feature 时返回提示页）。
@@ -165,6 +169,13 @@ func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
 	featureID, ok := authz.FeatureIDFromPath(r.URL.Path)
 	if !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	// 鉴权豁免项（见 group.go 的 authzExemptIDs）：无权限行也放行读请求。
+	// 写请求不豁免——豁免名单的前提就是该 feature 没有写接口，若将来加了写接口，
+	// 它会落到下面的 PermLevel 校验上而非被静默放行。
+	if authzExempt(featureID) && !isWrite {
+		s.mux.ServeHTTP(w, r)
 		return
 	}
 	level, userOK := s.opts.Authz.PermLevel(user, featureID)

@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpsSubview 分段条自断言页</title>
+<!-- 测试夹具：打桩 fetch，断言分段条渲染 / 切换 / 触控命中 / 失败态不留陈旧数据。
+     运行：agent-browser set device "iPhone 12"
+          agent-browser open "file://$PWD/shell-nav-subview.test.html"
+          agent-browser eval 'JSON.stringify(window.__RESULTS__)' -->
+<link rel="stylesheet" href="shell.css">
+<style>pre{padding:12px;font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap}</style>
+</head>
+<body class="ops-shell">
+<main class="ops-main"><div id="host"></div><pre id="out">running…</pre></main>
+<script>
+window.OPS_ACTIVE = "datasource-monitor";
+// FETCH_LOG 记录 OpsSubview 实际请求了哪些 api；FAIL_SET 控制哪些 api 返回 500。
+window.FETCH_LOG = [];
+window.FAIL_SET = new Set();
+window.fetch = function (u) {
+  const s = String(u);
+  window.FETCH_LOG.push(s);
+  if (s.includes("/api/nav")) {
+    return Promise.resolve(new Response(JSON.stringify([
+      { group: "监控", order: 2, items: [
+        { id: "datasource-monitor", title: "渠道余额监控", path: "/f/datasource/monitor", level: "write" },
+      ] },
+    ]), { headers: { "content-type": "application/json" } }));
+  }
+  if (window.FAIL_SET.has(s)) {
+    return Promise.resolve(new Response('{"error":"boom"}', { status: 500, headers: { "content-type": "application/json" } }));
+  }
+  if (s.indexOf("/viewA") >= 0) {
+    return Promise.resolve(new Response(JSON.stringify({ rows: ["AAA-渠道余额-独有数据"] }), { headers: { "content-type": "application/json" } }));
+  }
+  if (s.indexOf("/viewB") >= 0) {
+    return Promise.resolve(new Response(JSON.stringify({ rows: ["BBB-用户余额-独有数据"] }), { headers: { "content-type": "application/json" } }));
+  }
+  return Promise.resolve(new Response("[]", { headers: { "content-type": "application/json" } }));
+};
+</script>
+<script src="shell-nav.js"></script>
+<script>
+(function () {
+  const R = [];
+  // skipped 是独立字段，不折进 pass —— 否则「视口不对而跳过」在输出里与「真的通过」
+  // 无法区分，调用方看到的是全绿。调用方应要求 0 failed 且 0 skipped。
+  const ok = (name, pass, detail) => R.push({ name, pass: !!pass, skipped: false, detail: detail || "" });
+  const skip = (name, why) => R.push({ name, pass: false, skipped: true, detail: why });
+  const finish = () => {
+    window.__RESULTS__ = R;
+    document.getElementById("out").textContent = JSON.stringify(R, null, 2);
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // hitH：elementFromPoint 实测真实命中高度（祖先 overflow:hidden 会裁掉外扩热区，
+  // 只看 CSS 声明值查不出来——全局约束要求实测）。
+  function hitH(el) {
+    const b = el.getBoundingClientRect(), cx = b.left + b.width / 2;
+    let t = b.top, bo = b.bottom;
+    for (let y = b.top; y > b.top - 14; y--) {
+      const e = document.elementFromPoint(cx, y);
+      if (e === el || el.contains(e)) t = y; else break;
+    }
+    for (let y = b.bottom; y < b.bottom + 14; y++) {
+      const e = document.elementFromPoint(cx, y);
+      if (e === el || el.contains(e)) bo = y; else break;
+    }
+    return Math.round(bo - t);
+  }
+
+  const VIEWS = [
+    { label: "渠道余额", api: "/f/test/viewA", render: (d, host) => { host.innerHTML = "<div class='rows'>" + d.rows.join("") + "</div>"; } },
+    { label: "用户余额", api: "/f/test/viewB", render: (d, host) => { host.innerHTML = "<div class='rows'>" + d.rows.join("") + "</div>"; } },
+  ];
+
+  async function run() {
+    if (!window.OpsSubview || typeof window.OpsSubview.init !== "function") {
+      ["t1_renders_segbar", "t2_switch_calls_api", "t3_tap_target_40",
+       "t4_api_500_shows_error_not_stale", "t5_api_500_other_view_still_usable"]
+        .forEach((n) => ok(n, false, "window.OpsSubview.init 未定义"));
+      return finish();
+    }
+
+    window.OpsSubview.init({ tabKey: "balance", views: VIEWS, mount: "#host" });
+    await sleep(300);
+
+    const seg = document.querySelector(".ops-subseg");
+    const btns = seg ? [...seg.querySelectorAll("button")] : [];
+
+    // t1：分段条渲染，按钮数 === views.length，左项带 .on
+    ok("t1_renders_segbar",
+      !!seg && btns.length === VIEWS.length && btns[0].classList.contains("on") && !btns[1].classList.contains("on"),
+      "seg=" + !!seg + " btns=" + btns.length + " on0=" + (btns[0] ? btns[0].classList.contains("on") : "n/a"));
+
+    if (!btns.length) return finish();
+
+    // 首项必须已加载（默认左项）
+    const afterDefault = document.querySelector("#host").textContent;
+
+    // t2：点第二项 → fetch 收到第二个 view 的 api
+    window.FETCH_LOG = [];
+    btns[1].click();
+    await sleep(300);
+    ok("t2_switch_calls_api",
+      window.FETCH_LOG.some((u) => u.indexOf("/viewB") >= 0) && btns[1].classList.contains("on") && !btns[0].classList.contains("on"),
+      "log=" + JSON.stringify(window.FETCH_LOG) + " on1=" + btns[1].classList.contains("on"));
+
+    // t3：分段按钮真实命中高度 ≥40（实测，非 CSS 声明值）
+    const hs = btns.map(hitH);
+    ok("t3_tap_target_40", hs.every((h) => h >= 40), "hitHeights=" + JSON.stringify(hs));
+
+    // t4：先回到首项加载成功，再让第二项 500 → 必须显示错误态且首项数据不残留
+    btns[0].click();
+    await sleep(300);
+    const goodText = document.querySelector("#host").textContent;
+    const hadA = goodText.indexOf("AAA-渠道余额-独有数据") >= 0;
+
+    window.FAIL_SET.add("/f/test/viewB");
+    btns[1].click();
+    await sleep(300);
+    const failText = document.querySelector("#host").textContent;
+    ok("t4_api_500_shows_error_not_stale",
+      hadA
+      && failText.indexOf("AAA-渠道余额-独有数据") < 0   // 陈旧数据必须清掉
+      && !!document.querySelector("#host .ops-subview-error") // 有可理解错误态
+      && !!document.querySelector("#host .ops-subview-retry"), // 有重试入口
+      "hadA=" + hadA + " stale=" + (failText.indexOf("AAA-渠道余额-独有数据") >= 0) +
+      " errBox=" + !!document.querySelector("#host .ops-subview-error") +
+      " text=[" + failText.replace(/\s+/g, " ").trim().slice(0, 60) + "]");
+
+    // t5：一侧失败不影响另一侧——切回首项仍能正常加载
+    btns[0].click();
+    await sleep(300);
+    const backText = document.querySelector("#host").textContent;
+    ok("t5_api_500_other_view_still_usable",
+      backText.indexOf("AAA-渠道余额-独有数据") >= 0 && !document.querySelector("#host .ops-subview-error"),
+      "text=[" + backText.replace(/\s+/g, " ").trim().slice(0, 60) + "]");
+
+    await crossBreakpoint();
+    finish();
+  }
+
+  // t6/t7：跨断点（窄→宽）后分段条必须不占布局，且页面原生内容必须回来。
+  // 这是 Review Focus #4 在分段条上的形态：.ops-subbar 若无桌面基线，会在
+  // body(display:flex) 下变成 static 兄弟，凭空插一列把内容区右推并压窄；
+  // 而被隐藏的原生内容若靠 JS 的 inline display 控制，回桌面后永久藏住，
+  // 且唯一能恢复它的分段按钮已被侧栏盖住点不到——无页内恢复路径。
+  async function crossBreakpoint() {
+    const fr = document.createElement("iframe");
+    fr.style.cssText = "position:fixed;left:-9999px;top:0;border:0;width:390px;height:600px";
+    document.body.appendChild(fr);
+    const doc = fr.contentDocument;
+    doc.open();
+    doc.write(
+      '<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width">' +
+      '<link rel="stylesheet" href="shell.css"></head><body class="ops-shell">' +
+      '<main class="ops-main"><div id="nativeBlock">原生内容</div></main>' +
+      '<script>window.OPS_ACTIVE="datasource-monitor";window.fetch=' + String(window.fetch) + ';<\/script>' +
+      '<script src="shell-nav.js"><\/script></body></html>'
+    );
+    doc.close();
+    await sleep(500);
+
+    const w = fr.contentWindow;
+    // 在 iframe 内装分段条，并切到第二个（非 keep）子视图
+    w.OpsSubview.init({
+      tabKey: "balance",
+      views: [
+        { label: "原生", keep: true },
+        { label: "子视图", api: "/f/test/viewB", render: (d, h) => { h.innerHTML = "子视图内容"; } },
+      ],
+    });
+    await sleep(300);
+    w.OpsSubview.select(1);
+    await sleep(300);
+
+    const d = fr.contentDocument;
+    const narrowOK = !!d.querySelector(".ops-subbar")
+      && Math.round(d.querySelector(".ops-subbar").getBoundingClientRect().height) > 0;
+
+    // 拖到桌面宽度
+    fr.style.width = "1280px";
+    await sleep(400);
+
+    const bar = d.querySelector(".ops-subbar");
+    const barH = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+    const barW = bar ? Math.round(bar.getBoundingClientRect().width) : 0;
+    const main = d.querySelector(".ops-main");
+    const mainX = Math.round(main.getBoundingClientRect().left);
+    ok("t6_subbar_no_desktop_residue",
+      narrowOK && barH === 0 && barW === 0 && mainX <= 240,
+      "narrowOK=" + narrowOK + " desktop: subbarH=" + barH + " subbarW=" + barW + " mainX=" + mainX);
+
+    // 原生内容必须自动恢复（不依赖用户再点分段按钮）
+    const nb = d.getElementById("nativeBlock");
+    const nbVisible = !!nb && d.defaultView.getComputedStyle(nb).display !== "none";
+    ok("t7_native_restored_after_crossing",
+      nbVisible,
+      "nativeBlock display=" + (nb ? d.defaultView.getComputedStyle(nb).display : "missing"));
+
+    fr.remove();
+  }
+
+  const waitShell = (n) => {
+    if (document.body.classList.contains("ops-shell-ready") || n <= 0) return run();
+    setTimeout(() => waitShell(n - 1), 60);
+  };
+  waitShell(40);
+})();
+</script>
+</body>
+</html>

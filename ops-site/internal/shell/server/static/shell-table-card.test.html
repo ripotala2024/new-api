@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>shell-table 卡片态自断言页</title>
+<!-- 本页不是产物，是测试夹具：无 JS 测试框架（零构建链），用自断言页 + agent-browser 读 window.__RESULTS__。
+     运行：agent-browser set device "iPhone 12" && agent-browser open "file://$PWD/shell-table-card.test.html"
+          && agent-browser eval 'JSON.stringify(window.__RESULTS__)' -->
+<link rel="stylesheet" href="shell.css">
+<style>pre{padding:12px;font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap}</style>
+</head>
+<body>
+<div id="m1"></div>
+<div id="m2"></div>
+<div id="m3"></div>
+<pre id="out"></pre>
+<script src="shell-table.js"></script>
+<script>
+(function () {
+  const R = [];
+  // skipped 是独立字段，不折进 pass —— 否则「视口不对而跳过」在输出里与「真的通过」
+  // 无法区分，调用方看到的是全绿。调用方应要求 0 failed 且 0 skipped。
+  const ok = (name, pass, detail) => R.push({ name, pass: !!pass, skipped: false, detail: detail || "" });
+  const skip = (name, why) => R.push({ name, pass: false, skipped: true, detail: why });
+
+  const narrow = window.matchMedia("(max-width: 768px)").matches;
+
+  // ---- 夹具 1：带 mobile 标注的三层列 ----
+  const layeredCols = [
+    { key: "name", title: "渠道名", mobile: "primary" },
+    { key: "rate", title: "错误率", mobile: "primary" },
+    { key: "type", title: "类型", mobile: "secondary" },
+    { key: "grp", title: "分组", mobile: "secondary" },
+    { key: "succ", title: "成功数", mobile: "fold" },
+    { key: "err", title: "错误数", mobile: "fold" },
+  ];
+  const layeredRows = [
+    { name: "OpenAI-主力", rate: "18.6%", type: "OpenAI", grp: "default", succ: "1284", err: "293" },
+    { name: "Claude-备用", rate: "7.2%", type: "Claude", grp: "vip", succ: "3106", err: "241" },
+  ];
+
+  // ---- 夹具 2：全不带 mobile 的列（既有页面的现状）----
+  const bareCols = [
+    { key: "c1", title: "甲列" },
+    { key: "c2", title: "乙列" },
+    { key: "c3", title: "丙列" },
+    { key: "c4", title: "丁列" },
+  ];
+  const bareRows = [{ c1: "值甲", c2: "值乙", c3: "值丙", c4: "值丁" }];
+
+  OpsTable.render("#m1", { title: "三层列", columns: layeredCols, rows: layeredRows });
+  OpsTable.render("#m2", { title: "裸列", columns: bareCols, rows: bareRows });
+  OpsTable.render("#m3", { title: "空态", columns: layeredCols, rows: [], empty: "暂无数据" });
+
+  const m1 = document.querySelector("#m1");
+  const m2 = document.querySelector("#m2");
+  const m3 = document.querySelector("#m3");
+
+  // t1_wide_unchanged：宽屏必须仍渲染 <table>（PC 零回归）。窄屏下该断言不适用，跳过记 pass。
+  if (narrow) {
+    skip("t1_wide_unchanged", "needs viewport >=769px");
+  } else {
+    ok("t1_wide_unchanged", !!m1.querySelector("table"), "table=" + !!m1.querySelector("table"));
+  }
+
+  if (!narrow) {
+    ["t2_narrow_renders_card", "t3_mobile_layering", "t4_missing_mobile_all_fold", "t5_empty_state"]
+      .forEach((n) => skip(n, "needs viewport <=768px"));
+  } else {
+    // t2：窄屏渲染卡片，不再有 table
+    ok(
+      "t2_narrow_renders_card",
+      !!m1.querySelector(".ops-card-top") && !m1.querySelector("table"),
+      "top=" + !!m1.querySelector(".ops-card-top") + " table=" + !!m1.querySelector("table")
+    );
+
+    // t3：primary/secondary/fold 三类分别落 .ops-card-top / .ops-card-meta / .ops-card-detail
+    const top = m1.querySelector(".ops-card-top");
+    const meta = m1.querySelector(".ops-card-meta");
+    const detail = m1.querySelector(".ops-card-detail");
+    const txt = (el) => (el ? el.textContent : "");
+    const layering =
+      !!top && !!meta && !!detail &&
+      txt(top).includes("OpenAI-主力") && txt(top).includes("18.6%") &&
+      txt(meta).includes("OpenAI") && txt(meta).includes("default") &&
+      txt(detail).includes("1284") && txt(detail).includes("293") &&
+      // 反向：fold 的值不得同时出现在主行
+      !txt(top).includes("1284");
+    ok("t3_mobile_layering", layering, "top=[" + txt(top) + "] meta=[" + txt(meta) + "] detail=[" + txt(detail) + "]");
+
+    // t4：columns 全不带 mobile 时一列不丢 —— Review Focus #5
+    const m2txt = m2.textContent;
+    const missing = [];
+    bareCols.forEach((c) => {
+      if (!m2txt.includes(c.title)) missing.push("title:" + c.title);
+      if (!m2txt.includes(bareRows[0][c.key])) missing.push("value:" + bareRows[0][c.key]);
+    });
+    ok("t4_missing_mobile_all_fold", missing.length === 0, missing.length ? "missing " + missing.join(",") : "all 4 cols present");
+
+    // t5：空态仍可理解（卡片态也要有空态，不是空容器）
+    ok("t5_empty_state", m3.textContent.includes("暂无数据"), "text=[" + m3.textContent.trim().slice(0, 40) + "]");
+  }
+
+  // t6：跨断点自动重渲染。窄屏渲染的卡片若留在桌面上，.ops-card-detail 的
+  // display:none 在媒体查询内会失效，折叠区全部摊开——形态与内容双错。
+  // 用真实改宽度的 iframe 验证，不靠伪造 matchMedia。
+  const fr = document.createElement("iframe");
+  fr.style.cssText = "position:fixed;left:-9999px;top:0;border:0;width:390px;height:600px";
+  document.body.appendChild(fr);
+  const fdoc = fr.contentDocument;
+  fdoc.open();
+  fdoc.write('<!DOCTYPE html><html><head><link rel="stylesheet" href="shell.css"></head>'
+    + '<body><div id="m"></div><script src="shell-table.js"><\/script></body></html>');
+  fdoc.close();
+
+  setTimeout(() => {
+    const w = fr.contentWindow;
+    w.OpsTable.render("#m", { title: "跨断点", columns: layeredCols, rows: layeredRows });
+    const narrowCards = fr.contentDocument.querySelectorAll(".ops-card-top").length;
+    fr.style.width = "1280px";
+    setTimeout(() => {
+      const d2 = fr.contentDocument;
+      ok("t6_rerender_on_breakpoint",
+        narrowCards > 0 && !!d2.querySelector("#m table") && d2.querySelectorAll(".ops-card-top").length === 0,
+        "narrowCards=" + narrowCards + " -> desktop table=" + !!d2.querySelector("#m table")
+          + " cards=" + d2.querySelectorAll(".ops-card-top").length);
+      fr.remove();
+      window.__RESULTS__ = R;
+      document.querySelector("#out").textContent = JSON.stringify(R, null, 2);
+    }, 250);
+  }, 150);
+})();
+</script>
+</body>
+</html>
