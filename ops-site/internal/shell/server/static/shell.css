@@ -296,14 +296,17 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
   /* ---- 外壳：侧栏变抽屉 ---- */
   .ops-sidebar { transform: translateX(-100%); transition: transform .2s ease; z-index: 200; }
   .ops-sidebar.open { transform: translateX(0); }
-  .ops-topbar { left: 0; padding: 0 12px; gap: 8px; }
-  .ops-main { margin-left: 0; width: 100%; padding: 14px 12px; }
+  /* 顶栏降到 52px（桌面 60px）：首屏被壳吃掉的比例是本期核心指标，
+     mockup 真值为顶栏 52 + 分段条 52 = 壳 104px。 */
+  .ops-topbar { left: 0; padding: 0 12px; gap: 8px; height: var(--m-topbar-h); }
+  .ops-main { margin-left: 0; width: 100%; padding: 14px 12px; margin-top: var(--m-topbar-h); min-height: calc(100vh - var(--m-topbar-h)); }
   .ops-hamburger { display: inline-flex; }
   #ops-clock { display: none; }
 
   /* 骨架：窄屏侧栏是抽屉（默认隐藏），故隐藏侧栏骨架、顶栏骨架贴左 */
   body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::before { display: none; }
-  body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after { left: 0; }
+  /* 骨架高度须与窄屏真顶栏同高，否则真壳注入瞬间内容跳一下 */
+  body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after { left: 0; height: var(--m-topbar-h); }
   .ops-topbar-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
   /* title + TAB 并排时：title 既不吃满剩余空间（会把 TAB 挤成零宽），也不被 TAB 压缩到
      不可读（flex-shrink:0）；超长才用 max-width 截断。让位的一方是 TAB 区——它本就横向可滚。 */
@@ -354,6 +357,47 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
   .ops-card-detail.open { display: grid; }
   .ops-card-detail .l { font-size: 10px; color: var(--fg-faint); }
   .ops-card-detail .v { font-size: 12px; color: var(--fg); font-weight: 500; margin-top: 2px; word-break: break-word; }
+
+/* ---- 移动端二级分段条（余额/报错/监控三 tab 共用）---- */
+  /* 条高 52px，内层按钮净高 44px。按钮不靠 ::before 外扩热区——.ops-subseg 需
+     overflow:hidden 做圆角裁剪，会把伪元素外扩裁掉（骨架 mockup 实测命中高度
+     等于视觉高度），故直接给足高度。 */
+  .ops-subbar {
+    position: fixed; left: 0; right: 0; top: var(--m-topbar-h); z-index: 98;
+    height: var(--m-subbar-h); background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; padding: 0 var(--m-pad);
+  }
+  .ops-subseg {
+    display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+    gap: 1px; background: var(--border); border: 1px solid var(--border);
+    border-radius: 7px; overflow: hidden; flex: 1; height: 44px;
+  }
+  .ops-subseg button {
+    border: 0; background: var(--surface); cursor: pointer;
+    font-size: 12px; color: var(--fg-muted); font-family: inherit;
+    display: flex; align-items: center; justify-content: center; gap: 4px;
+    min-height: 44px;
+  }
+  .ops-subseg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .ops-subseg button .c {
+    min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+    background: #dc2626; color: #fff; font-size: 9px; font-weight: 600;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  /* 有分段条时内容区再让出一条的高度，否则首屏内容被分段条压住。 */
+  body.ops-has-subbar .ops-main {
+    margin-top: calc(var(--m-topbar-h) + var(--m-subbar-h));
+    min-height: calc(100vh - var(--m-topbar-h) - var(--m-subbar-h));
+  }
+  .ops-subview-loading { padding: 24px 0; text-align: center; font-size: 12px; color: var(--fg-muted); }
+  .ops-subview-error {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 28px 20px; text-align: center;
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+  }
+  .ops-subview-error .t { font-size: 14px; font-weight: 600; color: #dc2626; }
+  .ops-subview-error .s { font-size: 12px; color: var(--fg-muted); line-height: 1.5; }
 
   /* ---- 移动端底部 tab 栏 ---- */
   /* 六项等分（390px 下每格 65px，骨架 mockup 实测文字无截断）。

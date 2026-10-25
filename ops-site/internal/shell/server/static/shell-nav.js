@@ -188,6 +188,115 @@
     return PORTALS.find((p) => active === p.prefix || active.startsWith(p.prefix + ":")) || null;
   }
 
+  // ---- 移动端二级分段条 + 子视图局部替换 ----
+  // 余额/报错/监控三个 tab 共用同一范式，不各自发明交互。
+  // 切换只换内容区，不整页跳转、不 pushState——刷新回默认子视图，与 tab 语义一致。
+  const OpsSubview = (function () {
+    let state = null; // { views, host, bar, buttons, seq }
+
+    // 不复用外壳的 fetchJSON：它把失败吞成 null，而子视图必须区分「空数据」与
+    // 「加载失败」——前者渲染空态，后者必须显式报错并清掉陈旧数据。
+    async function fetchStrict(url) {
+      const r = await fetch(url, { credentials: "same-origin" });
+      if (!r.ok) throw new Error("接口返回 " + r.status);
+      return r.json();
+    }
+
+    function showError(host, msg, onRetry) {
+      // 先清空再写：任何失败路径都不得留下上一个子视图的数据——运维按旧数据
+      // 做处置是真实伤害（Review Focus #3）。
+      host.innerHTML =
+        `<div class="ops-subview-error">` +
+          `<div class="t">加载失败</div>` +
+          `<div class="s">${escapeHTML(msg)}</div>` +
+          `<button type="button" class="ops-btn ops-subview-retry">重试</button>` +
+        `</div>`;
+      const btn = host.querySelector(".ops-subview-retry");
+      if (btn) btn.addEventListener("click", onRetry);
+    }
+
+    // showNative 切换「页面原有内容」与「子视图挂载点」的显隐。
+    // keep:true 的 view 代表承载页自身（如余额 tab 的渠道余额就是 monitor 页本体）：
+    // 它不 fetch 也不重绘，切走时只隐藏、切回时原样恢复，页面状态（排序、展开行）不丢。
+    function showNative(on) {
+      if (!state || !state.native.length) return;
+      state.native.forEach((n) => { n.style.display = on ? "" : "none"; });
+      state.host.style.display = on ? "none" : "";
+    }
+
+    async function select(i) {
+      if (!state) return;
+      const { views, host, buttons } = state;
+      const view = views[i];
+      if (!view) return;
+      buttons.forEach((b, j) => b.classList.toggle("on", j === i));
+      // seq 防竞态：慢请求回来时若已切走，丢弃其结果，避免把 A 的数据画进 B。
+      const mySeq = ++state.seq;
+      if (view.keep) {
+        host.innerHTML = "";
+        showNative(true);
+        return;
+      }
+      showNative(false);
+      host.innerHTML = `<div class="ops-subview-loading">加载中…</div>`;
+      try {
+        const data = view.api ? await fetchStrict(view.api) : null;
+        if (mySeq !== state.seq) return;
+        host.innerHTML = "";
+        view.render(data, host);
+      } catch (e) {
+        if (mySeq !== state.seq) return;
+        showError(host, (e && e.message) || "网络错误", () => select(i));
+      }
+    }
+
+    // init({ tabKey, views, mount }) —— views 为 [{label, api, badge, render}]，左项为默认。
+    // 分段条插在顶栏之后、内容区之前；mount 省略时在内容区内自建挂载点。
+    function init(opts) {
+      const views = (opts && opts.views) || [];
+      if (!views.length) return;
+      // 分段条是移动端构件：宽屏一律不装（PC 零回归）。opts.force 仅供测试夹具用。
+      if (!opts.force && !window.matchMedia("(max-width: 768px)").matches) return;
+      if (state) return; // 幂等：重复 init 不叠加第二条分段条
+      const main = document.querySelector(".ops-main");
+      let host = null;
+      if (opts.mount) {
+        host = typeof opts.mount === "string" ? document.querySelector(opts.mount) : opts.mount;
+      }
+      // native 是页面自身的内容节点，切到非 keep 子视图时整体隐藏（不销毁，故可原样恢复）。
+      const native = host || !main ? [] : [...main.children];
+      if (!host) {
+        host = el(`<div class="ops-subview-host"></div>`);
+        if (main) main.appendChild(host);
+      }
+
+      const segHTML = views.map((v, i) =>
+        `<button type="button" class="${i === 0 ? "on" : ""}" data-subview-index="${i}">` +
+          `${escapeHTML(v.label)}` +
+          (v.badge ? `<span class="c">${escapeHTML(String(v.badge))}</span>` : "") +
+        `</button>`
+      ).join("");
+      const bar = el(`<div class="ops-subbar"><div class="ops-subseg">${segHTML}</div></div>`);
+      if (main && main.parentNode) main.parentNode.insertBefore(bar, main);
+      else document.body.prepend(bar);
+      // 有分段条时内容区顶部需多让出 --m-subbar-h（.ops-main 的 top 由 CSS 按该 class 算）。
+      document.body.classList.add("ops-has-subbar");
+
+      const buttons = [...bar.querySelectorAll("button")];
+      state = { views, host, bar, buttons, native, seq: 0 };
+      bar.addEventListener("click", (e) => {
+        const b = e.target.closest("button[data-subview-index]");
+        if (!b) return;
+        select(Number(b.getAttribute("data-subview-index")));
+      });
+      select(0);
+      return { select };
+    }
+
+    return { init, select: (i) => select(i) };
+  })();
+  window.OpsSubview = OpsSubview;
+
   // ---- 移动端底部 tab 栏 ----
   // 这是全站共用外壳构件（每个窄屏页面都要出现），故放外壳而非单个 feature——
   // 放 feature 里会导致 24 个页面各自引入一遍。
