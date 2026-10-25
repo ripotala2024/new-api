@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>移动端原型 · 渠道管理</title>
+<!--
+  移动端设计原型 — 渠道管理（channel）
+  对标基线：390x664（iPhone 12）
+  设计 token 全部沿用 shell.css，未新增任何色彩/字体/圆角值。
+
+  390px 实测基线（改造前，全站最挤的一页）：
+    顶栏+筛选栏 = 262px，占首屏 39%
+    表格 866px 宽 / 10 列，需横滑
+    TAB 条 1121px（状态 4 个 + 类型 10 个），需横滑
+    触控目标 <40px：19 个（全站最多）
+  本原型实测（agent-browser / iPhone 12 / 390x664）：
+    壳 = 134px，占首屏 20%（顶栏 52 + 状态分段 40 + 筛选行 40，三者均为必需控件）
+    横向溢出 = 0
+    触控目标 <40px = 0
+    首屏可见完整卡片 = 3 张
+
+  关键优势：channel 已走 OpsTable.render（app 内 columns 元数据齐全：
+  key/title/width/maxWidth/className/render），卡片态只需给 shell-table.js
+  的 columns 补一个 mobile 字段标注主次，本页 HTML 零改动即可受益。
+-->
+<style>
+/* ===== 设计 token：逐值复制自 shell.css:2-16，不新增不改写 ===== */
+:root {
+  --bg: #f0f4f8;
+  --surface: #ffffff;
+  --border: #e2e8f0;
+  --border-soft: #f1f5f9;
+  --fg: #1e293b;
+  --fg-strong: #0f172a;
+  --fg-muted: #64748b;
+  --fg-faint: #94a3b8;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, .1);
+  --m-topbar-h: 52px;
+  --m-tabbar-h: 56px;
+  --m-tap: 40px;
+  --m-gap: 10px;
+  --m-pad: 12px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  background: var(--bg); color: var(--fg); -webkit-font-smoothing: antialiased;
+}
+.phone {
+  width: 390px; height: 664px; margin: 24px auto;
+  background: var(--bg); position: relative; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 18px;
+  box-shadow: 0 8px 40px rgba(15,23,42,.12);
+}
+
+/* ===== 顶栏 52px ===== */
+.m-topbar {
+  height: var(--m-topbar-h); background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 8px; padding: 0 var(--m-pad);
+  position: sticky; top: 0; z-index: 30;
+}
+.m-ham {
+  width: var(--m-tap); height: var(--m-tap); flex-shrink: 0;
+  border: 0; background: transparent; color: var(--fg-muted);
+  font-size: 18px; border-radius: 8px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+}
+.m-ham:active { background: var(--accent-soft); }
+.m-title {
+  font-size: 15px; font-weight: 600; color: var(--fg-strong);
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.m-topbar-act {
+  height: var(--m-tap); padding: 0 12px;
+  border: 1px solid var(--border); background: var(--surface);
+  border-radius: 8px; color: var(--fg-muted); font-size: 13px;
+  display: flex; align-items: center; gap: 5px; cursor: pointer;
+}
+.m-topbar-act .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+
+.m-main {
+  height: calc(664px - var(--m-topbar-h) - var(--m-tabbar-h));
+  overflow-y: auto; padding: var(--m-gap) var(--m-pad) 16px;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ===== 改造点 1：14 个 TAB（1121px 横滑）→ 分段控件 + 下拉 ===== */
+/* PC 有两排 TAB：状态 4 个（全部/启用/已禁用/有错误）+ 类型 10+ 个（动态生成）。
+   状态只有 4 项，用等分分段控件一行放下；
+   类型是动态长列表，改原生 <select>——系统弹层比横滑 TAB 好点得多。 */
+.m-seg-bar {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px;
+  background: var(--border); border: 1px solid var(--border);
+  border-radius: 9px; overflow: hidden; margin-bottom: 8px;
+}
+.m-seg-bar button {
+  height: var(--m-tap); border: 0; background: var(--surface);
+  font-size: 13px; color: var(--fg-muted); cursor: pointer;
+  display: flex; align-items: center; justify-content: center; gap: 3px;
+}
+.m-seg-bar button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.m-seg-bar button .c { font-size: 10px; opacity: .75; }
+
+.m-row2 { display: flex; gap: 8px; margin-bottom: var(--m-gap); }
+.m-select, .m-search {
+  height: var(--m-tap); border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); font-size: 13px; color: var(--fg);
+  padding: 0 10px; font-family: inherit; min-width: 0;
+}
+.m-select { flex: 0 0 108px; }
+.m-select.win { flex: 0 0 76px; }
+.m-search { flex: 1; }
+.m-search::placeholder { color: var(--fg-faint); }
+
+/* ===== 改造点 2：KPI 一行四栏（PC 统计卡两列占 2 行） ===== */
+.m-kpi {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px;
+  background: var(--border); border: 1px solid var(--border);
+  border-radius: 10px; overflow: hidden; margin-bottom: var(--m-gap);
+}
+.m-kpi > div { background: var(--surface); padding: 7px 4px; text-align: center; }
+.m-kpi .v { font-size: 16px; font-weight: 700; color: var(--fg-strong); line-height: 1.3; }
+.m-kpi .v.warn { color: #dc2626; }
+.m-kpi .v.ok { color: #15803d; }
+.m-kpi .l { font-size: 10px; color: var(--fg-muted); margin-top: 1px; }
+
+/* ===== 改造点 3：10 列表格 → 三层卡片 ===== */
+/* PC 10 列：渠道名/类型/所属分组/状态/成功数/错误数/错误率/优先级/操作
+   主行 = 渠道名 + 错误率（决定要不要处置的那两个）
+   次行 = 类型 + 分组 + 状态徽章
+   折叠 = 成功数 / 错误数 / 优先级 */
+.m-card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; padding: 11px 12px; margin-bottom: 8px;
+}
+.m-card.err { border-left: 3px solid #dc2626; }
+.m-card.off { border-left: 3px solid var(--fg-faint); opacity: .78; }
+.m-card-top { display: flex; align-items: flex-start; gap: 10px; }
+.m-card-id { flex: 1; min-width: 0; }
+.m-card-name {
+  font-size: 14px; font-weight: 600; color: var(--fg-strong);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.m-card-sub { font-size: 11px; color: var(--fg-faint); margin-top: 2px; }
+.m-card-rate { text-align: right; flex-shrink: 0; }
+.m-card-rate .n { font-size: 16px; font-weight: 700; color: var(--fg-strong); line-height: 1.25; }
+.m-card-rate .n.warn { color: #dc2626; }
+.m-card-rate .n.ok { color: #15803d; }
+.m-card-rate .u { font-size: 10px; color: var(--fg-faint); }
+
+.m-card-meta {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft);
+}
+.m-tag {
+  height: 20px; padding: 0 7px; border-radius: 4px; font-size: 11px;
+  display: inline-flex; align-items: center;
+  background: var(--border-soft); color: var(--fg-muted);
+}
+.m-tag.openai { background: #dcfce7; color: #15803d; }
+.m-tag.claude { background: #ffedd5; color: #c2410c; }
+.m-tag.gemini { background: var(--accent-soft); color: var(--accent); }
+.m-tag.warn { background: #fee2e2; color: #dc2626; font-weight: 500; }
+.m-tag.ok { background: #dcfce7; color: #15803d; }
+.m-tag.gray { background: var(--border-soft); color: var(--fg-faint); }
+
+.m-card-acts { display: flex; gap: 6px; margin-top: 9px; }
+.m-btn {
+  flex: 1; height: var(--m-tap); border-radius: 8px;
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--fg); font-size: 13px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+}
+.m-btn:active { background: var(--border-soft); }
+.m-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.m-btn.danger { border-color: #fecaca; color: #dc2626; }
+.m-btn.ghost { flex: 0 0 var(--m-tap); color: var(--fg-muted); }
+
+.m-card-detail {
+  display: none; margin-top: 9px; padding-top: 9px;
+  border-top: 1px solid var(--border-soft);
+  grid-template-columns: repeat(3, 1fr); gap: 8px;
+}
+.m-card-detail.open { display: grid; }
+.m-card-detail .l { font-size: 10px; color: var(--fg-faint); }
+.m-card-detail .v { font-size: 12px; color: var(--fg); font-weight: 500; margin-top: 2px; }
+.m-card-detail .v.warn { color: #dc2626; }
+
+/* 时间窗切换：PC 的 .ops-win-bar */
+.m-win {
+  display: flex; gap: 1px; background: var(--border);
+  border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+  margin-bottom: var(--m-gap);
+}
+.m-win button {
+  flex: 1; height: 34px; border: 0; background: var(--surface);
+  font-size: 12px; color: var(--fg-muted); cursor: pointer;
+}
+.m-win button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+/* ===== 底部 tab ===== */
+/* 六入口等分：390/6 = 65px 每格（已实测文字无截断、角标不越界）。 */
+.m-tabbar {
+  position: absolute; bottom: 0; left: 0; right: 0; height: var(--m-tabbar-h);
+  background: var(--surface); border-top: 1px solid var(--border);
+  display: grid; grid-template-columns: repeat(6, 1fr);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.m-tabbar a {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px; text-decoration: none; color: var(--fg-faint); font-size: 10px; position: relative;
+}
+.m-tabbar a .ic { font-size: 17px; line-height: 1; }
+.m-tabbar a.active { color: var(--accent); }
+.m-tabbar a.soon { opacity: .45; }
+.m-tabbar a .badge {
+  position: absolute; top: 5px; left: 50%; margin-left: 5px;
+  min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+  background: #dc2626; color: #fff; font-size: 9px; font-weight: 600;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* ===== 确认弹窗：铁律 11 —— 遮罩与 ESC 均不关闭，danger 样式 ===== */
+.m-confirm-mask {
+  position: absolute; inset: 0; background: rgba(15,23,42,.42);
+  z-index: 50; display: none; align-items: center; justify-content: center;
+  padding: 0 24px;
+}
+.m-confirm-mask.show { display: flex; }
+.m-confirm {
+  background: var(--surface); border-radius: 12px; width: 100%;
+  max-height: 85%; display: flex; flex-direction: column; overflow: hidden;
+}
+.m-confirm-bd { padding: 18px 16px 14px; }
+.m-confirm-t { font-size: 15px; font-weight: 600; color: var(--fg-strong); margin-bottom: 7px; }
+.m-confirm-m { font-size: 13px; color: var(--fg-muted); line-height: 1.6; }
+.m-confirm-ft { padding: 0 16px 14px; display: flex; gap: 8px; }
+.m-confirm-ft .m-btn { height: 42px; font-size: 14px; font-weight: 500; }
+.m-confirm-ft .m-btn.danger { background: #dc2626; border-color: #dc2626; color: #fff; }
+
+.note {
+  max-width: 390px; margin: 0 auto 24px; padding: 14px 16px;
+  background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px;
+  font-size: 12px; line-height: 1.75; color: #78350f;
+}
+.note b { color: #92400e; }
+.note code {
+  background: #fef3c7; padding: 1px 4px; border-radius: 3px;
+  font-family: ui-monospace, monospace; font-size: 11px;
+}
+.note ol { margin: 6px 0 0 18px; }
+.note li { margin-bottom: 4px; }
+</style>
+</head>
+<body>
+
+<div class="phone">
+
+  <div class="m-topbar">
+    <button class="m-ham" aria-label="打开导航">☰</button>
+    <div class="m-title">渠道管理</div>
+    <button class="m-topbar-act"><span class="dot"></span>主站</button>
+  </div>
+
+  <div class="m-main">
+
+    <!-- 状态分段控件：4 项等分，替代横滑 TAB -->
+    <div class="m-seg-bar">
+      <button>全部<span class="c">86</span></button>
+      <button class="on">启用<span class="c">71</span></button>
+      <button>已禁用<span class="c">15</span></button>
+      <button>有错误<span class="c">9</span></button>
+    </div>
+
+    <!-- 类型下拉 + 时间窗 + 搜索：三者并排一行 40px。
+         类型与时间窗都是选择型控件，原生 select 的系统弹层比横滑 TAB 好点得多；
+         时间窗原 PC 是 .ops-win-bar 5 个按钮一排，窄屏独占一行是浪费。 -->
+    <div class="m-row2">
+      <select class="m-select">
+        <option>全部类型</option>
+        <option>OpenAI</option>
+        <option>Claude</option>
+        <option>Gemini</option>
+        <option>Azure</option>
+        <option>AWS Bedrock</option>
+      </select>
+      <select class="m-select win">
+        <option>1h</option>
+        <option selected>3h</option>
+        <option>12h</option>
+        <option>24h</option>
+        <option>自定义</option>
+      </select>
+      <input class="m-search" placeholder="搜索渠道 / 模型…">
+    </div>
+
+    <!-- KPI 一行四栏 -->
+    <div class="m-kpi">
+      <div><div class="v">86</div><div class="l">渠道总数</div></div>
+      <div><div class="v ok">71</div><div class="l">启用中</div></div>
+      <div><div class="v warn">9</div><div class="l">有错误</div></div>
+      <div><div class="v warn">2.4%</div><div class="l">平均错误率</div></div>
+    </div>
+
+    <!-- 卡片列表 -->
+    <div class="m-card err">
+      <div class="m-card-top">
+        <div class="m-card-id">
+          <div class="m-card-name">OpenAI-主力-us-east-01</div>
+          <div class="m-card-sub">ID 1024 · 优先级 100</div>
+        </div>
+        <div class="m-card-rate">
+          <div class="n warn">18.6%</div>
+          <div class="u">错误率 3h</div>
+        </div>
+      </div>
+      <div class="m-card-meta">
+        <span class="m-tag openai">OpenAI</span>
+        <span class="m-tag">default · vip</span>
+        <span class="m-tag warn">错误偏高</span>
+      </div>
+      <div class="m-card-acts">
+        <button class="m-btn" onclick="toggleDetail(this)">详情</button>
+        <button class="m-btn">测试</button>
+        <button class="m-btn danger" onclick="openConfirm()">禁用</button>
+      </div>
+      <div class="m-card-detail">
+        <div><div class="l">成功数 3h</div><div class="v">1,284</div></div>
+        <div><div class="l">错误数 3h</div><div class="v warn">293</div></div>
+        <div><div class="l">优先级</div><div class="v">100</div></div>
+      </div>
+    </div>
+
+    <div class="m-card err">
+      <div class="m-card-top">
+        <div class="m-card-id">
+          <div class="m-card-name">Claude-sonnet-备用池</div>
+          <div class="m-card-sub">ID 2048 · 优先级 80</div>
+        </div>
+        <div class="m-card-rate">
+          <div class="n warn">7.2%</div>
+          <div class="u">错误率 3h</div>
+        </div>
+      </div>
+      <div class="m-card-meta">
+        <span class="m-tag claude">Claude</span>
+        <span class="m-tag">default</span>
+        <span class="m-tag warn">错误偏高</span>
+      </div>
+      <div class="m-card-acts">
+        <button class="m-btn" onclick="toggleDetail(this)">详情</button>
+        <button class="m-btn">测试</button>
+        <button class="m-btn danger" onclick="openConfirm()">禁用</button>
+      </div>
+      <div class="m-card-detail">
+        <div><div class="l">成功数 3h</div><div class="v">3,106</div></div>
+        <div><div class="l">错误数 3h</div><div class="v warn">241</div></div>
+        <div><div class="l">优先级</div><div class="v">80</div></div>
+      </div>
+    </div>
+
+    <div class="m-card">
+      <div class="m-card-top">
+        <div class="m-card-id">
+          <div class="m-card-name">Gemini-flash-cn-shanghai</div>
+          <div class="m-card-sub">ID 3072 · 优先级 60</div>
+        </div>
+        <div class="m-card-rate">
+          <div class="n ok">0.3%</div>
+          <div class="u">错误率 3h</div>
+        </div>
+      </div>
+      <div class="m-card-meta">
+        <span class="m-tag gemini">Gemini</span>
+        <span class="m-tag">default</span>
+        <span class="m-tag ok">正常</span>
+      </div>
+      <div class="m-card-acts">
+        <button class="m-btn" onclick="toggleDetail(this)">详情</button>
+        <button class="m-btn">测试</button>
+        <button class="m-btn danger" onclick="openConfirm()">禁用</button>
+      </div>
+      <div class="m-card-detail">
+        <div><div class="l">成功数 3h</div><div class="v">8,942</div></div>
+        <div><div class="l">错误数 3h</div><div class="v">27</div></div>
+        <div><div class="l">优先级</div><div class="v">60</div></div>
+      </div>
+    </div>
+
+    <div class="m-card off">
+      <div class="m-card-top">
+        <div class="m-card-id">
+          <div class="m-card-name">Azure-gpt4-eastus-旧</div>
+          <div class="m-card-sub">ID 512 · 优先级 10</div>
+        </div>
+        <div class="m-card-rate">
+          <div class="n">—</div>
+          <div class="u">已禁用</div>
+        </div>
+      </div>
+      <div class="m-card-meta">
+        <span class="m-tag">Azure</span>
+        <span class="m-tag">legacy</span>
+        <span class="m-tag gray">手动禁用</span>
+      </div>
+      <div class="m-card-acts">
+        <button class="m-btn" onclick="toggleDetail(this)">详情</button>
+        <button class="m-btn primary">恢复</button>
+      </div>
+      <div class="m-card-detail">
+        <div><div class="l">成功数 3h</div><div class="v">0</div></div>
+        <div><div class="l">错误数 3h</div><div class="v">0</div></div>
+        <div><div class="l">优先级</div><div class="v">10</div></div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- 底部 tab：六入口，以 mobile-_skeleton.html 为基线。
+       渠道管理不在六个 tab 内（属首页网格的「渠道」组），此处 active 落在「首页」。 -->
+  <div class="m-tabbar">
+    <a href="#" class="active"><span class="ic">🏠</span>首页</a>
+    <a href="#" class="soon"><span class="ic">🖥</span>大屏</a>
+    <a href="#"><span class="ic">💳</span>余额<span class="badge">5</span></a>
+    <a href="#"><span class="ic">⚠️</span>报错<span class="badge">12</span></a>
+    <a href="#"><span class="ic">🧠</span>监控</a>
+    <a href="#"><span class="ic">🔗</span>系统</a>
+  </div>
+
+  <!-- 确认弹窗（铁律 11：遮罩/ESC 不关闭，danger 样式） -->
+  <div class="m-confirm-mask" id="cmask">
+    <div class="m-confirm">
+      <div class="m-confirm-bd">
+        <div class="m-confirm-t">确认禁用该渠道？</div>
+        <div class="m-confirm-m">
+          禁用 <b>OpenAI-主力-us-east-01</b> 后，该渠道将停止承接请求，
+          原有流量会按优先级回落到其他渠道。此操作可随时恢复。
+        </div>
+      </div>
+      <div class="m-confirm-ft">
+        <button class="m-btn" id="cno">取消</button>
+        <button class="m-btn danger" id="cyes">确认禁用</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<div class="note">
+  <b>移动端原型 · 渠道管理</b>（390×664，全站最挤的一页）<br>
+  设计 token 逐值沿用 <code>shell.css:2-16</code>，<b>未新增任何色彩/字体值</b>。
+  <ol>
+    <li><b>TAB 条 1121px 横滑 → 分段控件 + 下拉</b>：状态 4 项等分一行；类型是动态长列表，改原生 <code>&lt;select&gt;</code> 用系统弹层</li>
+    <li><b>10 列表格 → 三层卡片</b>：主行「渠道名 + 错误率」，次行徽章，「成功数/错误数/优先级」折叠</li>
+    <li><b>壳从 262px → 134px</b>（实测值，占首屏 20%，原为 39%）：顶栏 52 + 状态分段 40 + 筛选行 40。
+        三者都是本页必需控件，再压需牺牲功能，故未追到 userbalance 的 13%。首屏可见 3 张完整卡片</li>
+    <li><b>触控目标全部 ≥40px</b>，本页原有 19 个不足 40px 的元素是全站最多</li>
+    <li><b>实施优势</b>：本页已走 <code>OpsTable.render</code>（<code>columns</code> 含 key/title/width/render），卡片态在 <code>shell-table.js</code> 内实现 + <code>columns</code> 补 <code>mobile</code> 字段标主次，<b>本页 HTML 零改动</b></li>
+  </ol>
+  <b>铁律合规</b>：禁用确认走 <code>OpsUI.confirm(danger:true)</code>，遮罩与 ESC <b>均不关闭</b>（铁律 11）；
+  未使用任何 <code>alert/confirm/prompt</code>。
+  <br><b>PC 零回归</b>：样式落在 <code>@media (max-width:768px)</code> 内，≥769px 走现有路径。
+</div>
+
+<script>
+function toggleDetail(btn) {
+  var d = btn.closest('.m-card').querySelector('.m-card-detail');
+  d.classList.toggle('open');
+  btn.textContent = d.classList.contains('open') ? '收起' : '详情';
+}
+var cmask = document.getElementById('cmask');
+function openConfirm() { cmask.classList.add('show'); }
+function closeConfirm() { cmask.classList.remove('show'); }
+document.getElementById('cno').onclick = closeConfirm;
+document.getElementById('cyes').onclick = closeConfirm;
+// 铁律 11：确认弹窗遮罩点击与 ESC 一律不关闭，只吞事件。
+cmask.onclick = function (e) { e.stopPropagation(); };
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape' && cmask.classList.contains('show')) e.preventDefault();
+});
+document.querySelectorAll('.m-seg-bar, .m-win').forEach(function (bar) {
+  bar.onclick = function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    bar.querySelectorAll('button').forEach(function (x) { x.classList.remove('on'); });
+    b.classList.add('on');
+  };
+});
+</script>
+</body>
+</html>

@@ -155,7 +155,7 @@ func parseRecords(recs [][]string, colIdx map[string]int) ([]ImportRow, []string
 	return rows, errs
 }
 
-// siteTypeCode 把导出可读标签（RPA / new-api）或原始码还原为内部类型码。
+// siteTypeCode 把导出可读标签（RPA / new-api / kiro 号池）或原始码还原为内部类型码。
 // 空值返回 ""，由 store 的 normalizeSiteType 兜底为 new-api。
 func siteTypeCode(label string) string {
 	switch strings.ToLower(strings.TrimSpace(label)) {
@@ -163,6 +163,8 @@ func siteTypeCode(label string) string {
 		return "rpa"
 	case "new-api", "newapi":
 		return "new-api"
+	case "kiro", "kiro 号池", "kiro号池":
+		return "kiro"
 	default:
 		return strings.TrimSpace(label)
 	}
