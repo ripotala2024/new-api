@@ -102,18 +102,17 @@ function sortVal(it, k) {
   return 0;
 }
 
-$('thead').onclick = e => {
+// 表头排序：委托绑在挂载点上而非 thead——OpsTable.render 每次重建 thead，
+// 直绑会在第一次重渲染后失效。箭头与升降序 class 由组件按 opts.sort 渲染。
+$('#tableMount').addEventListener('click', e => {
   const th = e.target.closest('th[data-k]');
   if (!th) return;
   const k = th.dataset.k;
   sortDir = sortKey === k ? (sortDir === 'asc' ? 'desc' : 'asc') : 'asc';
   sortKey = k;
-  $$('thead th').forEach(t => t.classList.remove('sort-asc', 'sort-desc'));
-  th.classList.add(sortDir === 'asc' ? 'sort-asc' : 'sort-desc');
-  th.querySelector('.arr').textContent = sortDir === 'asc' ? '▲' : '▼';
   page = 1;
   renderTable();
-};
+});
 
 // —— 表格 ——
 function renderTable() {
@@ -126,16 +125,14 @@ function renderTable() {
   if (page > totalPages) page = totalPages;
   const slice = sorted.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
-  let h = '';
-  slice.forEach(it => {
-    const key = `${it.station_id}|${it.kind}|${it.object_id}`;
-    let balHtml;
-    if (it.unlimited) {
-      balHtml = '<span class="bal bal-inf">无限额度</span>';
-    } else {
-      const cls = it.state === 'below' ? 'bal-warn' : 'bal-ok';
-      balHtml = `<span class="bal ${cls}">${money(it.balance_display, it.quota)}</span>`;
-    }
+  // 单元格构造函数：原 <tr> 拼接里的逻辑逐个提出来，供 columns[].render 复用。
+  // 窄屏卡片态与宽屏表格态共用同一套，两态内容不会分叉。
+  const balCell = (it) => {
+    if (it.unlimited) return '<span class="bal bal-inf">无限额度</span>';
+    const cls = it.state === 'below' ? 'bal-warn' : 'bal-ok';
+    return `<span class="bal ${cls}">${money(it.balance_display, it.quota)}</span>`;
+  };
+  const badgeCell = (it) => {
     const badges = [];
     if (it.state === 'below') badges.push('<span class="ops-badge ops-badge-red">⚠ 额度不足</span>');
     if (it.expiry_state === 'expired') badges.push('<span class="ops-badge ops-badge-red">已过期</span>');
@@ -145,16 +142,20 @@ function renderTable() {
         ? '<span class="ops-badge ops-badge-green">正常</span>'
         : `<span class="ops-badge ops-badge-gray">${esc(it.status_name)}</span>`);
     }
-    const thTxt = it.effective_threshold > 0
-      ? money(it.threshold_display, it.effective_threshold) + (it.override_threshold > 0 ? ' <span class="obj-sub">(覆盖)</span>' : '')
-      : '<span class="obj-sub">未设</span>';
-    // 已监控时把「状态」与「可点的动作」拆开：原先只有一个「已监控」按钮，
-    // 看着像状态标识，没人知道点它能改阈值。
+    return badges.join(' ');
+  };
+  const thresholdCell = (it) => it.effective_threshold > 0
+    ? money(it.threshold_display, it.effective_threshold) + (it.override_threshold > 0 ? ' <span class="obj-sub">(覆盖)</span>' : '')
+    : '<span class="obj-sub">未设</span>';
+  // 监控列：已监控时把「状态」与「可点的动作」拆开——原先只有一个「已监控」按钮，
+  // 看着像状态标识，没人知道点它能改阈值。
+  // 告警收敛摘要：已发过报且未静默 → 静默按钮；已静默 → 灰标。与 datasource 监控页一致。
+  const watchCell = (it) => {
+    const key = `${it.station_id}|${it.kind}|${it.object_id}`;
     const btn = it.watched
       ? `<span class="watched-tag" title="已加入告警名单"><span class="star">★</span> 已监控</span>` +
         ` <button class="ops-btn ops-btn-sm" data-ops-write title="设置该对象的独立阈值，或移出监控" onclick="openWatch('${key}')">阈值…</button>`
       : `<button class="ops-btn ops-btn-sm" data-ops-write onclick="addWatch('${key}')">加入监控</button>`;
-    // 告警收敛摘要：已发过报且未静默 → 静默按钮；已静默 → 灰标。与 datasource 监控页一致。
     let ackHtml = '';
     if (it.watched && it.alert_sent_count > 0) {
       ackHtml = it.alert_acked
@@ -162,20 +163,38 @@ function renderTable() {
         : ` <span class="seq-tag" title="已发送提醒，恢复或人工确认前不再重发">已提醒</span>` +
           ` <button class="ops-btn ops-btn-sm" data-ops-write title="静默该对象当前全部告警，恢复后自动重置" onclick="ackAlerts(${it.watch_id})">🔕</button>`;
     }
+    return btn + ackHtml;
+  };
 
-    h += `<tr>
-      <td><div class="obj-name">${esc(it.name)}</div>${it.owner ? `<div class="obj-sub">所属 ${esc(it.owner)}</div>` : ''}</td>
-      <td><span class="kind-tag kind-${it.kind}">${it.kind === 'user' ? '用户' : '令牌'}</span></td>
-      <td>${esc(it.station_name)}<div class="obj-sub">${esc(it.group || '')}</div></td>
-      <td>${balHtml}</td>
-      <td>${money(it.used_display, it.used_quota)}</td>
-      <td>${thTxt}</td>
-      <td>${expireCell(it)}</td>
-      <td>${badges.join(' ')}</td>
-      <td style="text-align:right">${btn}${ackHtml}</td>
-    </tr>`;
+  OpsTable.render('#tableMount', {
+    title: '监控对象',
+    empty: '没有匹配的对象',
+    sort: { key: sortKey, dir: sortDir },
+    // 列顺序严格保持改造前的 PC 表头顺序（零回归）；移动端的三层归属由
+    // mobile 字段表达，与列顺序无关——卡片态按 primary/secondary/fold 分层取用。
+    columns: [
+      { key: 'name', title: '对象', sortKey: 'name', mobile: 'primary',
+        render: (v, it) => `<div class="obj-name">${esc(it.name)}</div>`
+          + (it.owner ? `<div class="obj-sub">所属 ${esc(it.owner)}</div>` : '') },
+      { key: 'kind', title: '类型', mobile: 'secondary',
+        render: (v, it) => `<span class="kind-tag kind-${it.kind}">${it.kind === 'user' ? '用户' : '令牌'}</span>` },
+      { key: 'station_name', title: '站点', sortKey: 'station', mobile: 'secondary',
+        render: (v, it) => esc(it.station_name) + `<div class="obj-sub">${esc(it.group || '')}</div>` },
+      { key: 'quota', title: '剩余额度', sortKey: 'balance', mobile: 'primary',
+        titleAttr: '按各站显示口径换算，与用户在业务站看到的金额一致',
+        render: (v, it) => balCell(it) },
+      { key: 'used_quota', title: '已用', sortKey: 'used', mobile: 'fold',
+        render: (v, it) => money(it.used_display, it.used_quota) },
+      { key: 'effective_threshold', title: '生效阈值', sortKey: 'threshold', mobile: 'fold',
+        render: (v, it) => thresholdCell(it) },
+      { key: 'expired_time', title: '过期时间', sortKey: 'expire', mobile: 'fold',
+        render: (v, it) => expireCell(it) },
+      { key: 'state', title: '状态', mobile: 'secondary', render: (v, it) => badgeCell(it) },
+      { key: 'watched', title: '监控', mobile: 'secondary', className: 'ub-col-act',
+        render: (v, it) => watchCell(it) },
+    ],
+    rows: slice,
   });
-  $('#tbody').innerHTML = h || `<tr><td colspan="9"><div class="ops-empty">没有匹配的对象</div></td></tr>`;
   $('#cnt').textContent = `共 ${sorted.length} 个对象`;
   $('#pageInfo').textContent = `第 ${page} / ${totalPages} 页`;
   $('#btn-prev').disabled = page <= 1;
@@ -241,7 +260,17 @@ function fillGroups() {
     .map(g => `<option value="${esc(g)}">`).join('');
 }
 
-$('#btn-query').onclick = () => { page = 1; load(); };
+$('#btn-query').onclick = () => { page = 1; closeFilter(); load(); };
+
+// —— 窄屏筛选抽屉 ——
+// 它承载用户输入（名称、分组等），故点遮罩一律不关闭（铁律 12），
+// 只能点「取消」或「查询」收起——否则手指划到屏边就丢掉已填条件。
+function openFilter() { document.body.classList.add('ub-filter-open'); }
+function closeFilter() { document.body.classList.remove('ub-filter-open'); }
+$('#btn-filter-open').onclick = openFilter;
+$('#btn-filter-cancel').onclick = closeFilter;
+// 遮罩只吞事件，不关闭。
+$('#filterOverlay').addEventListener('click', (e) => { e.stopPropagation(); });
 $('#f-station').onchange = () => { page = 1; load(); };
 $('#f-kind').onchange = () => { page = 1; load(); };
 $('#f-status').onchange = () => { page = 1; load(); };

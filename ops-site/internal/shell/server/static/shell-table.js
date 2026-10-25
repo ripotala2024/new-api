@@ -137,11 +137,38 @@
       return s.length ? ` style="${s.join(";")}"` : "";
     };
     // colClass：列可选 className，附加到 th/td（如 ops-cell-wrap 允许换行）。
-    const colClass = (c) => (c.className ? ` class="${esc(c.className)}"` : "");
+    // sortKey 列额外带 .sortable + data-k，与各页既有表头排序 DOM 契约一致。
+    const colClass = (c) => {
+      const cs = [];
+      if (c.className) cs.push(c.className);
+      if (c.sortKey) cs.push("sortable");
+      return cs.length ? ` class="${esc(cs.join(" "))}"` : "";
+    };
+
+    // sortKey/sort：可选的表头排序支持。组件只渲染 DOM（.sortable + data-k + 箭头
+    // 与升降序 class），交互逻辑留在页内——排序口径（字段取值、空值归位）是业务知识。
+    const sort = opts.sort || {};
+    const thSort = (c) => {
+      if (!c.sortKey) return { attr: "", cls: "", arr: "" };
+      const on = sort.key === c.sortKey;
+      const asc = sort.dir === "asc";
+      return {
+        attr: ` data-k="${esc(c.sortKey)}"`,
+        cls: on ? (asc ? " sort-asc" : " sort-desc") : "",
+        arr: ` <span class="arr">${on ? (asc ? "▲" : "▼") : "▲▼"}</span>`,
+      };
+    };
 
     const thead =
       `<thead><tr>` +
-      cols.map((c) => `<th${colClass(c)}${colStyle(c)}>${esc(c.title)}</th>`).join("") +
+      cols.map((c) => {
+        const s = thSort(c);
+        // th 的 class 由 colClass 产出，升降序 class 需合并进同一属性，故此处重拼。
+        const base = colClass(c).replace(/^ class="|"$/g, "");
+        const clsAttr = base || s.cls ? ` class="${esc((base + s.cls).trim())}"` : "";
+        const titleAttr = c.titleAttr ? ` title="${esc(c.titleAttr)}"` : "";
+        return `<th${clsAttr}${colStyle(c)}${s.attr}${titleAttr}>${esc(c.title)}${s.arr}</th>`;
+      }).join("") +
       `</tr></thead>`;
 
     // rowKey：可选，指定行主键字段名。启用后 <tr> 带 data-row-key + 可点击样式，
