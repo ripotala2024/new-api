@@ -503,6 +503,17 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
 
   /* ---- 触控目标 ---- */
   button, .ops-btn { min-height: 40px; }
-  .ops-btn-sm, .ops-win-btn, .ops-tab { min-height: 32px; }
+  /* 撤销原 32px 豁免：小按钮与时间窗按钮直接给足 40px（它们在文档流里，
+     抬高不影响别处布局）。 */
+  .ops-btn-sm, .ops-win-btn { min-height: 40px; }
+  /* .ops-tab 是顶栏 pill：顶栏总高只有 52px，直接给 40px 会让它贴满上下边。
+     改为容器撑满 40px 命中热区、视觉仍是 28px 的胶囊——与分段条/开关同一手法。
+     注意不能用 ::before 外扩：.ops-topbar-tabs 是 overflow-x:auto 的滚动容器，
+     会把外扩热区裁掉（骨架 mockup 实测过这个坑）。 */
+  .ops-tab { min-height: var(--m-tap); padding-top: 6px; padding-bottom: 6px; height: auto; }
+  /* 表单控件同样是触控目标：原豁免只覆盖了 button 类，各页自带样式的
+     select / input 普遍落在 30-34px。统一抬到 40px。 */
+  select, input[type="text"], input[type="number"], input[type="date"],
+  input[type="search"], input[type="password"], .ops-search { min-height: var(--m-tap); }
   .ops-hamburger { min-height: 0; }
 }
