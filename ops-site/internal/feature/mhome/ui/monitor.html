@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>监控 · ops-site</title>
+<link rel="stylesheet" href="/static/shell.css">
+<style>
+/* 本页是「一个外站占满可用高度」的形态（与 view.html 的 portal-view 同构）。
+   子视图由 OpsSubview 渲染进它自建的 .ops-subview-host，故高度规则下在那个节点上。 */
+/* padding-bottom 保留 tab 栏高度：本页内容是 flex 撑满的 iframe，若清零 padding
+   （如写 padding:0），iframe 底部 56px 会被固定定位的底部 tab 栏压住。 */
+.ops-main.mm-main {
+  padding: 0 0 calc(var(--m-tabbar-h) + env(safe-area-inset-bottom));
+  display: flex; flex-direction: column;
+}
+.ops-main.mm-main .ops-subview-host {
+  position: relative; flex: 1 1 auto; min-height: 0; background: var(--bg);
+}
+.ops-main.mm-main .ops-subview-host > iframe {
+  position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff;
+}
+/* 引导态/错误态是普通文档流内容，不受上面的绝对定位影响 */
+.ops-main.mm-main .ops-subview-error { margin: var(--m-pad); }
+</style>
+</head>
+<body class="ops-shell">
+<!-- 内容区留空：两个子视图都由 OpsSubview 渲染进它自建的挂载点。 -->
+<main class="ops-main mm-main"></main>
+
+<script src="/static/shell-nav.js"></script>
+<script>
+// 监控聚合页：底部 tab「监控」的落点。两个子视图内嵌外部测评站，
+// 站点地址取自关联站点表（铁律 6：寻址单一来源），不在代码里写死 URL。
+window.OPS_ACTIVE = 'mhome:monitor';
+
+const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// SITE_MATCH：按站点名/URL 关键词在关联站点表里定位目标站，命中后取其 url。
+// 未登记时渲染引导态而非白屏——用户去 /f/datasource/linked 登记后本页自动生效。
+const SITE_MATCH = ['cctest', '测评', '智力'];
+
+function matchSite(sites) {
+  return sites.find((s) => {
+    const hay = ((s.name || '') + ' ' + (s.url || '')).toLowerCase();
+    return SITE_MATCH.some((k) => hay.indexOf(k.toLowerCase()) >= 0);
+  }) || null;
+}
+
+// frameSrc 与 view.html 的 computeSiteSrc 同口径：http + IP 站点走服务端反代
+// （避免 https 页面内嵌 http 的混合内容拦截）；https 或域名站点直接内嵌原 URL。
+function frameSrc(site, path) {
+  let u;
+  try { u = new URL(site.url); } catch (_) { return site.url; }
+  const isIP = /^\d{1,3}(\.\d{1,3}){3}$/.test(u.hostname) || u.hostname.indexOf(':') >= 0;
+  if (u.protocol === 'http:' && isIP) {
+    return '/f/datasource/proxy/' + encodeURIComponent(site.id) + '/' + String(path || '').replace(/^\//, '');
+  }
+  u.pathname = path || '/';
+  return u.href;
+}
+
+// renderFrame 内嵌目标站并提供「新窗口」逃生门——外站自身的移动端适配不属
+// ops-site 范围，窄屏体验不佳时用户得能跳出去。
+function renderFrame(site, path, host) {
+  const src = frameSrc(site, path);
+  host.innerHTML =
+    `<iframe id="mmFrame" title="${esc(site.name)}" src="${esc(src)}" referrerpolicy="no-referrer"></iframe>` +
+    `<a class="mm-escape ops-btn" href="${esc(src)}" target="_blank" rel="noopener">↗ 新窗口</a>`;
+  // iframe 被外站 X-Frame-Options 拒绝时不会触发 error，只能靠超时兜底提示。
+  const fr = host.querySelector('#mmFrame');
+  let loaded = false;
+  fr.addEventListener('load', () => { loaded = true; });
+  setTimeout(() => {
+    if (loaded || !host.contains(fr)) return;
+    host.insertAdjacentHTML('afterbegin',
+      `<div class="mm-tip">该站点加载较慢或禁止内嵌显示，可点右上角「新窗口」直接打开。</div>`);
+  }, 8000);
+}
+
+function renderMissing(host) {
+  host.innerHTML =
+    `<div class="ops-subview-error" style="margin:var(--m-pad)">` +
+      `<div class="t">测评站点未登记</div>` +
+      `<div class="s">本视图的站点地址取自关联站点表，不在代码里写死。` +
+      `请到「数据源设置 → 关联系统」登记测评站（站点名含 cctest / 测评 / 智力），登记后本页自动生效。</div>` +
+      `<a class="ops-btn" href="/f/datasource/linked">去登记</a>` +
+    `</div>`;
+}
+
+OpsSubview.init({
+  tabKey: 'monitor',
+  force: true, // 本页只在移动端 tab 里访问，分段条是它的主结构
+  views: [
+    {
+      label: '模型智力',
+      api: '/f/datasource/api/linked/sites',
+      render: (d, host) => {
+        const site = matchSite((d && d.sites) || []);
+        if (!site) return renderMissing(host);
+        renderFrame(site, '/', host);
+      },
+    },
+    {
+      label: '可用性',
+      api: '/f/datasource/api/linked/sites',
+      render: (d, host) => {
+        const site = matchSite((d && d.sites) || []);
+        if (!site) return renderMissing(host);
+        renderFrame(site, '/availability', host);
+      },
+    },
+  ],
+});
+</script>
+</body>
+</html>
