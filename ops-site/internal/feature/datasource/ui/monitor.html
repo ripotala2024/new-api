@@ -128,6 +128,8 @@ tbody tr.is-testing{background:#fffbeb;border-left:3px solid #f59e0b;}
 </div>
 
 <script src="/static/shell-nav.js"></script>
+<!-- shell-table.js：移动端「用户余额」子视图用其卡片态渲染（本页主表仍是手写 table）。 -->
+<script src="/static/shell-table.js"></script>
 <script>
 window.OPS_ACTIVE = "datasource-monitor"; // 与 nav 虚拟项 ID 一致，侧栏高亮
 const P = '/f/datasource/api';
@@ -522,6 +524,46 @@ $('#cfgSave').onclick = async () => {
 
 load();
 if (window.OpsPerm) OpsPerm.applyReadonly();
+
+// —— 移动端「余额」tab 的二级分段条（窄屏专属；OpsSubview.init 自带宽屏守卫）——
+// 左项 keep:true 即本页自身（渠道余额），不重绘、切回不丢排序与展开行；
+// 右项拉用户余额名单，用 OpsTable 的窄屏卡片态渲染。
+OpsSubview.init({
+  tabKey: 'balance',
+  views: [
+    { label: '渠道余额', keep: true },
+    {
+      label: '用户余额',
+      api: '/f/userbalance/api/watches',
+      render: (d, host) => {
+        const rows = (d && d.watches) || [];
+        const KIND = { user: '用户', token: '令牌' };
+        OpsTable.render(host, {
+          title: '用户余额监控',
+          empty: '暂无监控名单。到「用户余额监控」页添加对象后在此查看。',
+          columns: [
+            { key: 'object_name', title: '对象', mobile: 'primary' },
+            { key: 'balance_display', title: '余额', mobile: 'primary',
+              render: (v, r) => OpsTable.esc(v || (r.balance != null ? String(r.balance) : '—')) },
+            { key: 'kind', title: '类型', mobile: 'secondary', render: (v) => OpsTable.esc(KIND[v] || v) },
+            { key: 'station_id', title: '站点', mobile: 'secondary' },
+            { key: 'state', title: '状态', mobile: 'secondary', render: (v) => {
+                const cls = v === 'below' ? 'ops-badge-red' : v === 'ok' ? 'ops-badge-green' : 'ops-badge-gray';
+                const txt = { ok: '正常', below: '⚠ 低于阈值' }[v] || (v || '未知');
+                return `<span class="ops-badge ${cls}">${OpsTable.esc(txt)}</span>`;
+              } },
+            { key: 'threshold_display', title: '阈值', mobile: 'fold', render: (v) => OpsTable.esc(v || '未设置') },
+            { key: 'owner', title: '归属', mobile: 'fold', render: (v) => OpsTable.esc(v || '—') },
+            { key: 'expiry_state', title: '过期', mobile: 'fold', render: (v) => OpsTable.esc(v || '—') },
+            { key: 'last_checked_at', title: '最近检查', mobile: 'fold',
+              render: (v) => OpsTable.esc(v ? new Date(v * 1000).toLocaleString('zh-CN') : '—') },
+          ],
+          rows,
+        });
+      },
+    },
+  ],
+});
 </script>
 </body>
 </html>

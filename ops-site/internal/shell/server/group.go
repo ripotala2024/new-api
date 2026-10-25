@@ -35,6 +35,32 @@ var featureGroup = map[string]string{
 	"benchmark":          groupTest,
 }
 
+// navExcludedIDs 登记挂载了路由但不进导航列表的 feature。
+// 排除只影响 /api/nav 与 /api/features 的列表内容——路由挂载与鉴权一概不受影响。
+// mhome 是移动端入口页（底部 tab 的「首页」），出现在 PC 侧栏只是一项无意义跳转。
+var navExcludedIDs = map[string]bool{
+	"mhome": true,
+}
+
+// navExcluded 判断 feature 是否不进导航列表。
+func navExcluded(id string) bool { return navExcludedIDs[id] }
+
+// authzExemptIDs 登记不要求 RBAC 权限行的 feature（登录仍然必需）。
+//
+// 只有同时满足三条的 feature 才可登记：自身不持有数据、没有写接口、页面内容完全来自
+// 已过权限过滤的其它接口。mhome 是典型——它只是渲染 /api/nav 的入口网格与一个外站
+// iframe 聚合页，看得见什么完全由用户自己的 nav 权限决定。
+//
+// 不登记的后果不是「更安全」而是「不可用」：mhome 被 navExcluded 排除出 nav 与
+// features 列表，运维不会为它单独授权；而既有角色也拿不到新 feature 的权限行
+// （authz.NewStore 只在 ops_role 为空时播种），于是所有非超管账号在移动端首页上拿 403。
+var authzExemptIDs = map[string]bool{
+	"mhome": true,
+}
+
+// authzExempt 判断 feature 是否免 RBAC 权限行校验。
+func authzExempt(id string) bool { return authzExemptIDs[id] }
+
 // groupOrderMap 决定分组在侧栏的先后；未知组落最后。
 // 顺序：渠道 → 监控 → 运营 → 入口 → 运维 → 测试。
 var groupOrderMap = map[string]int{

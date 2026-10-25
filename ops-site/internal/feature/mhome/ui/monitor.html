@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>监控 · ops-site</title>
+<link rel="stylesheet" href="/static/shell.css">
+<style>
+/* 本页是「一个外站占满可用高度」的形态（与 view.html 的 portal-view 同构）。
+   子视图由 OpsSubview 渲染进它自建的 .ops-subview-host，故高度规则下在那个节点上。 */
+/* padding-bottom 保留 tab 栏高度：本页内容是 flex 撑满的 iframe，若清零 padding
+   （如写 padding:0），iframe 底部 56px 会被固定定位的底部 tab 栏压住。 */
+.ops-main.mm-main {
+  padding: 0 0 calc(var(--m-tabbar-h) + env(safe-area-inset-bottom));
+  display: flex; flex-direction: column;
+}
+/* 本页两个子视图都非 keep，挂载点始终是唯一内容；display 需显式写（基线是 none），
+   且要 flex 撑满而非 block —— 外壳给的是 block。 */
+.ops-main.mm-main .ops-subview-host {
+  display: block; position: relative; flex: 1 1 auto; min-height: 0; background: var(--bg);
+}
+.ops-main.mm-main .ops-subview-host > iframe {
+  position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff;
+}
+/* 引导态/错误态是普通文档流内容，不受上面的绝对定位影响 */
+.ops-main.mm-main .ops-subview-error { margin: var(--m-pad); }
+</style>
+</head>
+<body class="ops-shell">
+<!-- 内容区留空：两个子视图都由 OpsSubview 渲染进它自建的挂载点。 -->
+<main class="ops-main mm-main"></main>
+
+<script src="/static/shell-nav.js"></script>
+<script>
+// 监控聚合页：底部 tab「监控」的落点。两个子视图内嵌外部测评站，
+// 站点地址取自关联站点表（铁律 6：寻址单一来源），不在代码里写死 URL。
+window.OPS_ACTIVE = 'mhome:monitor';
+
+const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// 站点按 purpose（用途标记）精确定位，不猜站点名——名称是给人看的、随时会改，
+// 不该承担功能寻址职责。用途在「数据源设置 → 关联系统」的站点表单里标注。
+// 值与后端 datasourcestore 的 Purpose* 常量一致（铁律 6：寻址单一来源，不硬编码地址）。
+const PURPOSE_MODEL_INTEL = 'model_intel';
+const PURPOSE_AVAILABILITY = 'availability';
+
+// pickByPurpose 取带该用途且已上线的首个站点；无则返回 null（渲染引导态）。
+function pickByPurpose(sites, purpose) {
+  return sites.find((s) => s.purpose === purpose && s.enabled !== false && s.enabled !== 0) || null;
+}
+
+// frameSrc 与 view.html 的 computeSiteSrc 同口径：http + IP 站点走服务端反代
+// （避免 https 页面内嵌 http 的混合内容拦截）；https 或域名站点直接内嵌原 URL。
+// 路径完全取自登记的 URL，不在代码里拼子路径——要指向 /availability 就把它写进 URL。
+function frameSrc(site) {
+  let u;
+  try { u = new URL(site.url); } catch (_) { return site.url; }
+  const isIP = /^\d{1,3}(\.\d{1,3}){3}$/.test(u.hostname) || u.hostname.indexOf(':') >= 0;
+  if (u.protocol === 'http:' && isIP) {
+    const tail = (u.pathname + u.search).replace(/^\//, '');
+    return '/f/datasource/proxy/' + encodeURIComponent(site.id) + '/' + tail;
+  }
+  return u.href;
+}
+
+// renderFrame 内嵌目标站并提供「新窗口」逃生门——外站自身的移动端适配不属
+// ops-site 范围，窄屏体验不佳时用户得能跳出去。
+function renderFrame(site, host) {
+  const src = frameSrc(site);
+  host.innerHTML =
+    `<iframe id="mmFrame" title="${esc(site.name)}" src="${esc(src)}" referrerpolicy="no-referrer"></iframe>` +
+    `<a class="mm-escape ops-btn" href="${esc(src)}" target="_blank" rel="noopener">↗ 新窗口</a>`;
+  // iframe 被外站 X-Frame-Options 拒绝时不会触发 error，只能靠超时兜底提示。
+  const fr = host.querySelector('#mmFrame');
+  let loaded = false;
+  fr.addEventListener('load', () => { loaded = true; });
+  setTimeout(() => {
+    if (loaded || !host.contains(fr)) return;
+    host.insertAdjacentHTML('afterbegin',
+      `<div class="mm-tip">该站点加载较慢或禁止内嵌显示，可点右上角「新窗口」直接打开。</div>`);
+  }, 8000);
+}
+
+// renderMissing 的文案要说清「去哪、标什么」——用户看到它时唯一该做的事就是去
+// 关联系统表里给某个站点标上这个用途，标完本页自动生效，不需要改代码或重启。
+function renderMissing(host, purpose) {
+  const label = PURPOSE_LABEL[purpose] || purpose;
+  host.innerHTML =
+    `<div class="ops-subview-error" style="margin:var(--m-pad)">` +
+      `<div class="t">尚无「${esc(label)}」站点</div>` +
+      `<div class="s">本视图的站点地址取自关联站点表，不在代码里写死。请到` +
+      `「数据源设置 → 关联系统」新增或编辑站点，把「用途」设为「${esc(label)}」并保持上线，` +
+      `登记后本页自动生效。</div>` +
+      `<a class="ops-btn" href="/f/datasource/linked">去登记</a>` +
+    `</div>`;
+}
+
+// 两个子视图各取自己用途的站点：可用性不再写死成模型智力站的 /availability 子路径，
+// 两者可以是同一个站（登记两行、URL 各自带路径）也可以是完全独立的站。
+const PURPOSE_LABEL = {
+  [PURPOSE_MODEL_INTEL]: '模型智力监控',
+  [PURPOSE_AVAILABILITY]: '可用性监控',
+};
+
+function subviewFor(label, purpose) {
+  return {
+    label,
+    api: '/f/datasource/api/linked/sites',
+    render: (d, host) => {
+      const site = pickByPurpose((d && d.sites) || [], purpose);
+      if (!site) return renderMissing(host, purpose);
+      renderFrame(site, host);
+    },
+  };
+}
+
+OpsSubview.init({
+  tabKey: 'monitor',
+  force: true, // 本页只在移动端 tab 里访问，分段条是它的主结构
+  views: [
+    subviewFor('模型智力', PURPOSE_MODEL_INTEL),
+    subviewFor('可用性', PURPOSE_AVAILABILITY),
+  ],
+});
+</script>
+</body>
+</html>

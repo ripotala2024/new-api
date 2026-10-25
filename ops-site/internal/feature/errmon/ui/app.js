@@ -391,3 +391,42 @@ $('#btn-h-cancel').onclick = closeHandle;
 $('#btn-h-ok').onclick = submitHandle;
 
 (async () => { await loadStations(); load(); })();
+
+// —— 移动端「报错」tab 的二级分段条（窄屏专属；OpsSubview.init 自带宽屏守卫）——
+// 左项 keep:true 即本页自身（报错监控），切回不丢筛选与分页；
+// 右项拉延迟预警事件，用 OpsTable 的窄屏卡片态渲染。
+OpsSubview.init({
+  tabKey: 'errors',
+  views: [
+    { label: '报错监控', keep: true },
+    {
+      label: '延迟预警',
+      api: '/f/latmon/api/events?page_size=50',
+      render: (d, host) => {
+        const items = (d && d.items) || [];
+        const ms = (v) => (v == null ? '—' : v + ' ms');
+        const ts = (v) => (v ? new Date(v * 1000).toLocaleString('zh-CN') : '—');
+        OpsTable.render(host, {
+          title: '延迟预警事件',
+          empty: '暂无延迟预警事件。采样未触发阈值时此处为空。',
+          columns: [
+            { key: 'model_name', title: '模型', mobile: 'primary' },
+            { key: 'max_latency_ms', title: '峰值延迟', mobile: 'primary', render: ms },
+            { key: 'channel_name', title: '渠道', mobile: 'secondary' },
+            { key: 'station_id', title: '站点', mobile: 'secondary' },
+            { key: 'status', title: '状态', mobile: 'secondary', render: (v) => {
+                const cls = v === 'open' ? 'ops-badge-red' : 'ops-badge-gray';
+                const txt = { open: '⚠ 未处理', handled: '已处理' }[v] || (v || '未知');
+                return `<span class="ops-badge ${cls}">${OpsTable.esc(txt)}</span>`;
+              } },
+            { key: 'threshold_ms', title: '阈值', mobile: 'fold', render: ms },
+            { key: 'hit_count', title: '命中次数', mobile: 'fold' },
+            { key: 'sample_total', title: '采样总数', mobile: 'fold' },
+            { key: 'last_seen', title: '最近发生', mobile: 'fold', render: ts },
+          ],
+          rows: items,
+        });
+      },
+    },
+  ],
+});

@@ -45,6 +45,11 @@
 .res-err{font-size:12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:8px 11px;color:#b91c1c;font-family:monospace;}
 /* 自定义确认框 */
 .confirm-modal-msg{color:#475569;font-size:14px;line-height:1.6;margin-bottom:4px;}
+
+@media (max-width:768px){
+  /* 左栏固定 380px + 右栏 1fr 在 390px 下塞不下，折成单列。 */
+  .layout{grid-template-columns:1fr;}
+}
 </style>
 </head>
 <body class="ops-shell">
