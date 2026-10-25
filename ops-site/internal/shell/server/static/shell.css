@@ -13,6 +13,14 @@
   --accent-soft: rgba(37, 99, 235, .1);
   --sidebar-w: 240px;
   --topbar-h: 60px;
+  /* 移动端尺寸（仅被 @media (max-width:768px) 内的规则消费，PC 路径不读）。
+     色彩/字体/圆角一律沿用上方既有变量，不为移动端分叉设计 token。 */
+  --m-topbar-h: 52px;
+  --m-subbar-h: 52px;
+  --m-tabbar-h: 56px;
+  --m-tap: 40px;
+  --m-gap: 10px;
+  --m-pad: 12px;
 }
 * { margin: 0; padding: 0; box-sizing: border-box; }
 body {
@@ -303,6 +311,45 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
   .ops-card table, .ops-tab-panel table { min-width: max-content; }
   thead th { padding: 9px 10px; }
   tbody td { padding: 10px 10px; }
+
+  /* ---- 表格卡片态（shell-table.js 窄屏分支）---- */
+  /* 卡片态不横滑：横滑是表格态的妥协，卡片态横滑说明有列没折进去，是缺陷不是特性。 */
+  .ops-card-list { overflow-x: visible; padding: var(--m-pad); }
+  .ops-card-item {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 11px 12px; margin-bottom: 8px;
+  }
+  .ops-card-item:last-child { margin-bottom: 0; }
+  .ops-card-top { display: flex; align-items: flex-start; gap: var(--m-gap); }
+  .ops-card-id { flex: 1; min-width: 0; }
+  .ops-card-name {
+    font-size: 14px; font-weight: 600; color: var(--fg-strong);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .ops-card-sub { font-size: 11px; color: var(--fg-faint); margin-top: 2px; }
+  .ops-card-val { text-align: right; flex-shrink: 0; }
+  .ops-card-val .n { font-size: 16px; font-weight: 700; color: var(--fg-strong); line-height: 1.25; }
+  .ops-card-val .u { font-size: 10px; color: var(--fg-faint); }
+  .ops-card-meta {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+    margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft);
+  }
+  .ops-card-tag { font-size: 11px; color: var(--fg-muted); display: inline-flex; align-items: center; gap: 4px; }
+  .ops-card-acts { display: flex; gap: 6px; margin-top: 9px; }
+  .ops-card-more {
+    flex: 1; min-height: var(--m-tap); border-radius: 8px;
+    border: 1px solid var(--border); background: var(--surface);
+    color: var(--fg); font-size: 13px; cursor: pointer;
+  }
+  .ops-card-more:active { background: var(--border-soft); }
+  .ops-card-detail {
+    display: none; margin-top: 9px; padding-top: 9px;
+    border-top: 1px solid var(--border-soft);
+    grid-template-columns: repeat(2, 1fr); gap: 8px;
+  }
+  .ops-card-detail.open { display: grid; }
+  .ops-card-detail .l { font-size: 10px; color: var(--fg-faint); }
+  .ops-card-detail .v { font-size: 12px; color: var(--fg); font-weight: 500; margin-top: 2px; word-break: break-word; }
 
   /* ---- 筛选栏 ---- */
   .ops-filter-bar { padding: 10px 12px; gap: 8px; }
