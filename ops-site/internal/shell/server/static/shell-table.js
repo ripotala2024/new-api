@@ -6,11 +6,105 @@
 //     title: "渠道列表",
 //     empty: "暂无数据",
 //   });
+//
+// 窄屏（<=768px）自动渲染三层卡片而非表格，列的归属由可选字段 columns[].mobile 决定：
+//   "primary"   → 卡片主行（首个作标题，其余靠右作数值）
+//   "secondary" → 徽章行
+//   "fold"（缺省）→ 「详情」折叠区
+// 缺省是 fold 而非丢弃：既有页面的 columns 全不带 mobile，一列不丢是硬契约。
 (function () {
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
     }[c]));
+  }
+
+  function isNarrow() {
+    return window.matchMedia("(max-width: 768px)").matches;
+  }
+
+  // cellHTML：取单元格 HTML。render 返回的是已构造好的片段（调用方负责转义），
+  // 无 render 时按文本转义 row[key]。表格态与卡片态共用，保证两态内容一致。
+  function cellHTML(c, row) {
+    return c.render ? c.render(row[c.key], row) : esc(row[c.key]);
+  }
+
+  // layer：把列按 mobile 字段分三层。无 primary 时（既有页面都没标注）把首列升为标题，
+  // 其余留在折叠区——卡片必须有可识别的标题，但一列都不能丢。
+  function layer(cols) {
+    const primary = cols.filter((c) => c.mobile === "primary");
+    const secondary = cols.filter((c) => c.mobile === "secondary");
+    const fold = cols.filter((c) => c.mobile !== "primary" && c.mobile !== "secondary");
+    if (primary.length) return { primary, secondary, fold, titleFromFold: false };
+    return { primary: fold.slice(0, 1), secondary, fold: fold.slice(1), titleFromFold: true };
+  }
+
+  function cardsHTML(cols, rows, empty) {
+    if (!rows.length) return `<div class="ops-empty">${esc(empty)}</div>`;
+    const L = layer(cols);
+    const titleCol = L.primary[0];
+    const valueCols = L.primary.slice(1);
+
+    return rows
+      .map((row) => {
+        // 主行：标题列在左（无标注时额外显示列名，避免「1024」这种裸值无从理解），
+        // 其余 primary 列靠右作数值，每个带列名做单位行。
+        const titleCell = titleCol
+          ? `<div class="ops-card-id">` +
+            `<div class="ops-card-name">${cellHTML(titleCol, row)}</div>` +
+            (L.titleFromFold ? `<div class="ops-card-sub">${esc(titleCol.title)}</div>` : "") +
+            `</div>`
+          : "";
+        const valueCells = valueCols
+          .map(
+            (c) =>
+              `<div class="ops-card-val">` +
+              `<div class="n">${cellHTML(c, row)}</div>` +
+              `<div class="u">${esc(c.title)}</div>` +
+              `</div>`
+          )
+          .join("");
+        const top = `<div class="ops-card-top">${titleCell}${valueCells}</div>`;
+
+        const meta = L.secondary.length
+          ? `<div class="ops-card-meta">` +
+            L.secondary.map((c) => `<span class="ops-card-tag">${cellHTML(c, row)}</span>`).join("") +
+            `</div>`
+          : "";
+
+        const acts = L.fold.length
+          ? `<div class="ops-card-acts"><button type="button" class="ops-card-more">详情</button></div>`
+          : "";
+        const detail = L.fold.length
+          ? `<div class="ops-card-detail">` +
+            L.fold
+              .map(
+                (c) =>
+                  `<div><div class="l">${esc(c.title)}</div><div class="v">${cellHTML(c, row)}</div></div>`
+              )
+              .join("") +
+            `</div>`
+          : "";
+
+        return `<div class="ops-card-item">${top}${meta}${acts}${detail}</div>`;
+      })
+      .join("");
+  }
+
+  // 折叠交互用事件委托绑在 host 上（每个 host 只绑一次），重渲染后不泄漏监听。
+  const delegated = new WeakSet();
+  function bindFold(host) {
+    if (delegated.has(host)) return;
+    delegated.add(host);
+    host.addEventListener("click", (e) => {
+      const btn = e.target.closest(".ops-card-more");
+      if (!btn || !host.contains(btn)) return;
+      const item = btn.closest(".ops-card-item");
+      const detail = item && item.querySelector(".ops-card-detail");
+      if (!detail) return;
+      const open = detail.classList.toggle("open");
+      btn.textContent = open ? "收起" : "详情";
+    });
   }
 
   function render(mount, opts) {
@@ -26,6 +120,13 @@
       `<span class="ops-table-title">${esc(title)}</span>` +
       `<span class="ops-table-count">${rows.length ? "共 " + rows.length + " 条" : ""}</span>` +
       `</div>`;
+
+    if (isNarrow()) {
+      host.innerHTML =
+        `<div class="ops-card ops-card-list">${head}${cardsHTML(cols, rows, empty)}</div>`;
+      bindFold(host);
+      return;
+    }
 
     // colStyle：把列的可选 width / maxWidth 汇成内联 style（用于列宽约束 + 换行）。
     // width 固定列宽；maxWidth 上限（超出触发单元格内换行，配合 CSS white-space)。
@@ -56,12 +157,7 @@
         rows
           .map((row) => {
             const tds = cols
-              .map((c) => {
-                // render 返回的是已构造好的 HTML 片段，调用方负责转义；
-                // 无 render 时默认按文本转义 row[c.key]。
-                const cell = c.render ? c.render(row[c.key], row) : esc(row[c.key]);
-                return `<td${colClass(c)}${colStyle(c)}>${cell}</td>`;
-              })
+              .map((c) => `<td${colClass(c)}${colStyle(c)}>${cellHTML(c, row)}</td>`)
               .join("");
             const trAttr = rowKey
               ? ` class="ops-row-click" data-row-key="${esc(row[rowKey])}"`
