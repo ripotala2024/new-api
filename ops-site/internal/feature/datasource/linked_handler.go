@@ -26,26 +26,6 @@ func normalizeRegion(region string) (string, bool) {
 	return region, linkedRegions[region]
 }
 
-// linkedPurposes 是允许的用途标记白名单；空字符串亦合法（绝大多数站点无用途）。
-var linkedPurposes = map[string]bool{
-	datasourcestore.PurposeModelIntel:   true,
-	datasourcestore.PurposeAvailability: true,
-}
-
-// normalizePurpose 去空白并校验用途白名单。空值合法（无用途）。
-// 用途只对 category=="linked" 有意义——ops（运维系统）不参与移动端监控 tab 的寻址，
-// 给它标用途是配置错误，故此处连带校验 category。
-func normalizePurpose(purpose, category string) (string, bool) {
-	purpose = strings.TrimSpace(purpose)
-	if purpose == "" {
-		return "", true
-	}
-	if category != "linked" {
-		return "", false
-	}
-	return purpose, linkedPurposes[purpose]
-}
-
 // normalizeCategory 去空白并校验数据源分类；空值默认 "linked"（关联系统），
 // 非法值返回 ok=false。合法值仅 "linked"（关联系统）与 "ops"（运维系统）。
 func normalizeCategory(category string) (string, bool) {
@@ -107,12 +87,6 @@ func (h *linkedHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row.Category = category
-	purpose, purOK := normalizePurpose(row.Purpose, row.Category)
-	if !purOK {
-		http.Error(w, "purpose 非法：仅支持 model_intel / availability 或留空，且仅 category=linked 可标注", http.StatusBadRequest)
-		return
-	}
-	row.Purpose = purpose
 	row.Icon = strings.TrimSpace(row.Icon)
 	if row.Icon == "" {
 		row.Icon = guessIcon(row.Name, row.URL)
@@ -149,12 +123,6 @@ func (h *linkedHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row.Category = category
-	purpose, purOK := normalizePurpose(row.Purpose, row.Category)
-	if !purOK {
-		http.Error(w, "purpose 非法：仅支持 model_intel / availability 或留空，且仅 category=linked 可标注", http.StatusBadRequest)
-		return
-	}
-	row.Purpose = purpose
 	row.Icon = strings.TrimSpace(row.Icon)
 	if row.Icon == "" {
 		row.Icon = guessIcon(row.Name, row.URL)

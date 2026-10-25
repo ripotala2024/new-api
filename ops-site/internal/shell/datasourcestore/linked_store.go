@@ -5,18 +5,13 @@ import (
 	"time"
 )
 
-// 用途标记（Purpose）取值。空串表示「无用途」，绝大多数站点都是空。
-//
-// 用途是显式的功能寻址标记，与 Name 解耦：移动端「监控」tab 靠它定位要内嵌的外站。
-// 早先的实现按站点名关键词（cctest/测评/智力）猜，站点一改名就失配，
-// 而名称是给人看的、随时会改，不该承担寻址职责。
-const (
-	PurposeModelIntel   = "model_intel"  // 模型智力监控（移动端「监控」tab 默认子视图）
-	PurposeAvailability = "availability" // 可用性监控（移动端「监控」tab 第二子视图）
-)
-
 // LinkedSite 是一个关联系统书签（无凭据，明文存储）。Region 标识站点所属地域，可空。
-// Purpose 是可选的用途标记，取值见上方常量；只对 Category=="linked" 有意义。
+//
+// Purpose 是已废弃的用途标记：它曾让这张表兼职「移动端监控 tab 的寻址表」，
+// 代价是校验要连带判 category、表格要多一列只对少数行有意义的字段。
+// 监控站点已迁至独立的 ds_monitor_sites（见 monitor_site_store.go）。
+// 此字段保留只为给 MigrateMonitorSitesFromLinked 读存量标注，不再参与寻址，
+// 也不再由 API 写入——故不带 json tag（不进出响应体）。
 type LinkedSite struct {
 	ID       int64  `json:"id"`
 	Name     string `json:"name"`
@@ -26,7 +21,7 @@ type LinkedSite struct {
 	Sort     int    `json:"sort"`
 	Enabled  bool   `json:"enabled"`
 	Category string `json:"category"`
-	Purpose  string `json:"purpose"`
+	Purpose  string `json:"-"`
 }
 
 // ListLinked 返回指定 category 的书签，按 sort,id 升序。category 传 "linked" 或 "ops"。
@@ -82,9 +77,11 @@ func (s *Store) CreateLinkedTx(tx *sql.Tx, site LinkedSite) (int64, error) {
 }
 
 // UpdateLinked 按 id 更新关联系统书签；第二返回值表示是否命中行。
+// 不更新 purpose 列：该字段已废弃、API 不再接收它，若跟着写就会把存量标注清空，
+// 让还没跑过迁移的部署失去迁移源（用户只要在升级前编辑过一次站点就丢）。
 func (s *Store) UpdateLinked(site LinkedSite) (bool, error) {
-	res, err := s.db.Exec(`UPDATE ds_linked_sites SET name=?,url=?,icon=?,region=?,sort=?,enabled=?,category=?,purpose=?,updated_at=? WHERE id=?`,
-		site.Name, site.URL, site.Icon, site.Region, site.Sort, site.Enabled, site.Category, site.Purpose, time.Now().Unix(), site.ID)
+	res, err := s.db.Exec(`UPDATE ds_linked_sites SET name=?,url=?,icon=?,region=?,sort=?,enabled=?,category=?,updated_at=? WHERE id=?`,
+		site.Name, site.URL, site.Icon, site.Region, site.Sort, site.Enabled, site.Category, time.Now().Unix(), site.ID)
 	if err != nil {
 		return false, err
 	}

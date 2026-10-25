@@ -78,7 +78,8 @@ window.fetch = function (u) {
   async function run() {
     if (!window.OpsSubview || typeof window.OpsSubview.init !== "function") {
       ["t1_renders_segbar", "t2_switch_calls_api", "t3_tap_target_40",
-       "t4_api_500_shows_error_not_stale", "t5_api_500_other_view_still_usable"]
+       "t4_api_500_shows_error_not_stale", "t5_api_500_other_view_still_usable",
+       "t8_long_label_truncates"]
         .forEach((n) => ok(n, false, "window.OpsSubview.init 未定义"));
       return finish();
     }
@@ -89,12 +90,27 @@ window.fetch = function (u) {
     const seg = document.querySelector(".ops-subseg");
     const btns = seg ? [...seg.querySelectorAll("button")] : [];
 
-    // t1：分段条渲染，按钮数 === views.length，左项带 .on
-    ok("t1_renders_segbar",
-      !!seg && btns.length === VIEWS.length && btns[0].classList.contains("on") && !btns[1].classList.contains("on"),
-      "seg=" + !!seg + " btns=" + btns.length + " on0=" + (btns[0] ? btns[0].classList.contains("on") : "n/a"));
+    // init 不传 force 时宽屏一律不装分段条（PC 零回归，见 shell-nav.js 的 matchMedia
+    // 守卫）。没装出来就是没有被测对象，必须如实 skip —— 之前这些用例在 1280 档会报
+    // 一串 FAIL，调用方分不清「真坏了」还是「视口不对」，是虚假信号。
+    //
+    // 判据用「分段条是否真的在 DOM 里」而非预判 matchMedia：测试页在 DOMContentLoaded
+    // 就跑，而外部工具设视口的时机可能晚于脚本执行，预判会把窄屏也误判成宽屏（踩过）。
+    if (!seg || !btns.length) {
+      ["t1_renders_segbar", "t2_switch_calls_api", "t3_tap_target_40",
+       "t4_api_500_shows_error_not_stale", "t5_api_500_other_view_still_usable",
+       "t8_long_label_truncates"]
+        .forEach((n) => skip(n, "宽屏视口下不装分段条，无被测对象"));
+      await crossBreakpoint();
+      return finish();
+    }
 
-    if (!btns.length) return finish();
+    // t1：分段条渲染，按钮数 === views.length，左项带 .on
+    // （seg/btns 非空已由上方守卫保证，这里断言的是「数量对、默认选中左项」）
+    ok("t1_renders_segbar",
+      btns.length === VIEWS.length && btns[0].classList.contains("on") && !btns[1].classList.contains("on"),
+      "btns=" + btns.length + "/" + VIEWS.length + " on0=" + btns[0].classList.contains("on") +
+        " on1=" + btns[1].classList.contains("on"));
 
     // 首项必须已加载（默认左项）
     const afterDefault = document.querySelector("#host").textContent;
@@ -110,6 +126,37 @@ window.fetch = function (u) {
     // t3：分段按钮真实命中高度 ≥40（实测，非 CSS 声明值）
     const hs = btns.map(hitH);
     ok("t3_tap_target_40", hs.every((h) => h >= 40), "hitHeights=" + JSON.stringify(hs));
+
+    // t8：长标签必须截断而非折行撑破按钮。分段数与标签都由数据驱动（监控站点表），
+    // 段宽随段数等分缩小到 72px 时，不截断的 8 字标签会折成 3 行、文字高 49px
+    // 超出 44px 的按钮，底行被压到按钮外。这里在窄屏下塞 5 个长标签实测。
+    {
+      const probe = document.createElement("div");
+      probe.className = "ops-subbar";
+      probe.style.cssText = "position:static";
+      probe.innerHTML = '<div class="ops-subseg">' +
+        Array.from({ length: 5 }, () =>
+          '<button type="button"><span class="t">一二三四五六七八</span></button>').join("") +
+        "</div>";
+      document.body.appendChild(probe);
+      const pbtns = [...probe.querySelectorAll("button")];
+      // 折行判据用 scrollHeight 对比单行行高，不用 Range.getClientRects().length：
+      // 被 overflow:hidden 裁剪的单行文本也会返回「可见段 + 裁剪段」两个矩形，
+      // 用矩形数判折行会把正常截断误报成折行（实测踩过）。
+      const bad = pbtns.filter((b) => {
+        const sp = b.querySelector(".t");
+        const lh = parseFloat(getComputedStyle(sp).lineHeight) || 15;
+        return sp.scrollHeight > Math.ceil(lh) + 2 ||
+          sp.getBoundingClientRect().height > b.getBoundingClientRect().height;
+      });
+      const span0 = pbtns[0].querySelector(".t");
+      ok("t8_long_label_truncates",
+        bad.length === 0 && span0.scrollWidth > span0.clientWidth,
+        "折行/溢出的段数=" + bad.length + " 截断生效=" +
+          (span0.scrollWidth > span0.clientWidth) +
+          " (scrollW=" + span0.scrollWidth + " clientW=" + span0.clientWidth + ")");
+      probe.remove();
+    }
 
     // t4：先回到首项加载成功，再让第二项 500 → 必须显示错误态且首项数据不残留
     btns[0].click();

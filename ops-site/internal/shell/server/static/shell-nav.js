@@ -271,9 +271,11 @@
         if (main) main.appendChild(host);
       }
 
+      // 标签包进 .t：段宽随段数等分缩小，长标签要能截断成省略号而不折行撑破按钮
+      // （规则在 shell.css 的 @media 内）。角标留在 .t 外，不参与截断。
       const segHTML = views.map((v, i) =>
         `<button type="button" class="${i === 0 ? "on" : ""}" data-subview-index="${i}">` +
-          `${escapeHTML(v.label)}` +
+          `<span class="t">${escapeHTML(v.label)}</span>` +
           (v.badge ? `<span class="c">${escapeHTML(String(v.badge))}</span>` : "") +
         `</button>`
       ).join("");
