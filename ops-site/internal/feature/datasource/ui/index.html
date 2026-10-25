@@ -13,7 +13,7 @@
 .ds-frame-wrap iframe{position:absolute;inset:14px 20px 20px;width:calc(100% - 40px);height:calc(100% - 34px);border:0;background:transparent;}
 
 @media (max-width:768px){
-  /* 四个 tab 共需 398px，390px 视口下 nowrap + overflow:visible 溢出 8px。
+  /* 五个 tab 合计宽度远超 390px 视口（四个时已溢出 8px）。
      承接分段条范式：横向可滚而非换行——换行会把 iframe 可用高度再压一行。 */
   .ds-tabbar{overflow-x:auto;-webkit-overflow-scrolling:touch;padding:10px 12px 0;}
   .ds-tabbar .ops-tab{flex:0 0 auto;}
@@ -31,6 +31,7 @@
     <button class="ops-tab" data-tab="upstream">上游站点</button>
     <button class="ops-tab" data-tab="linked">关联系统</button>
     <button class="ops-tab" data-tab="ops-linked">运维系统</button>
+    <button class="ops-tab" data-tab="monitor-sites">监控站点</button>
   </div>
   <div class="ds-frame-wrap">
     <iframe id="dsFrame" title="数据源设置"></iframe>
@@ -41,7 +42,7 @@
 <script>
 window.OPS_ACTIVE = "datasource";
 
-var TABS = ["operate", "upstream", "linked", "ops-linked"];
+var TABS = ["operate", "upstream", "linked", "ops-linked", "monitor-sites"];
 var frame = document.getElementById("dsFrame");
 var tabBtns = document.querySelectorAll("#dsTabs .ops-tab");
 
