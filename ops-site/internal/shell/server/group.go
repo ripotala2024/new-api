@@ -35,6 +35,16 @@ var featureGroup = map[string]string{
 	"benchmark":          groupTest,
 }
 
+// navExcludedIDs 登记挂载了路由但不进导航列表的 feature。
+// 排除只影响 /api/nav 与 /api/features 的列表内容——路由挂载与鉴权一概不受影响。
+// mhome 是移动端入口页（底部 tab 的「首页」），出现在 PC 侧栏只是一项无意义跳转。
+var navExcludedIDs = map[string]bool{
+	"mhome": true,
+}
+
+// navExcluded 判断 feature 是否不进导航列表。
+func navExcluded(id string) bool { return navExcludedIDs[id] }
+
 // groupOrderMap 决定分组在侧栏的先后；未知组落最后。
 // 顺序：渠道 → 监控 → 运营 → 入口 → 运维 → 测试。
 var groupOrderMap = map[string]int{
