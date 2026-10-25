@@ -33,7 +33,10 @@ window.fetch = function (u) {
 <script>
 (function () {
   const R = [];
-  const ok = (name, pass, detail) => R.push({ name, pass: !!pass, detail: detail || "" });
+  // skipped 是独立字段，不折进 pass —— 否则「视口不对而跳过」在输出里与「真的通过」
+  // 无法区分，调用方看到的是全绿。调用方应要求 0 failed 且 0 skipped。
+  const ok = (name, pass, detail) => R.push({ name, pass: !!pass, skipped: false, detail: detail || "" });
+  const skip = (name, why) => R.push({ name, pass: false, skipped: true, detail: why });
   const h = (el) => (el ? Math.round(el.getBoundingClientRect().height) : -1);
 
   function run() {
@@ -46,12 +49,14 @@ window.fetch = function (u) {
       ok("t1_narrow_injects_tabbar", !!bar && links.length === 6 && h(bar) > 0,
         "bar=" + !!bar + " links=" + links.length + " h=" + h(bar));
     } else {
-      ok("t1_narrow_injects_tabbar", true, "skipped: viewport is wide");
+      skip("t1_narrow_injects_tabbar", "needs viewport <=768px");
     }
 
-    // t2：宽屏不占据布局高度（DOM 可以在，但高度必须为 0）
+    // t2：宽屏不占据布局高度（DOM 可以在，但高度必须为 0）。
+    // 窄屏运行时这条只能跳过——但 t4 的 iframe 会真正拖到 1280px 验证同一性质，
+    // 故桌面抑制不会因为这里跳过而失去保护。
     if (narrow) {
-      ok("t2_wide_no_tabbar", true, "skipped: viewport is narrow");
+      skip("t2_wide_no_tabbar", "needs viewport >=769px; desktop suppression also covered by t4");
     } else {
       ok("t2_wide_no_tabbar", !bar || h(bar) === 0, "bar=" + !!bar + " h=" + h(bar));
     }
@@ -63,7 +68,7 @@ window.fetch = function (u) {
         act.length === 1 && act[0].getAttribute("data-tab-key") === "errors",
         "activeCount=" + act.length + " key=" + (act[0] ? act[0].getAttribute("data-tab-key") : "none"));
     } else {
-      ok("t3_active_from_OPS_ACTIVE", true, "skipped: viewport is wide");
+      skip("t3_active_from_OPS_ACTIVE", "needs viewport <=768px");
     }
 
     // t4：跨断点三次切换后，宽屏态高度必须回到 0 —— Review Focus #4
@@ -102,9 +107,13 @@ window.fetch = function (u) {
       // t5：大屏 tab 不得指向会 404 的真实路径
       const big = links.find((a) => a.getAttribute("data-tab-key") === "bigscreen");
       const href = big ? big.getAttribute("href") : null;
-      ok("t5_bigscreen_no_dead_link",
-        narrow ? (!!big && (href === null || href === "" || href === "#" || href === "javascript:void(0)")) : true,
-        narrow ? "href=" + JSON.stringify(href) : "skipped: viewport is wide");
+      if (narrow) {
+        ok("t5_bigscreen_no_dead_link",
+          !!big && (href === null || href === "" || href === "#" || href === "javascript:void(0)"),
+          "href=" + JSON.stringify(href));
+      } else {
+        skip("t5_bigscreen_no_dead_link", "needs viewport <=768px");
+      }
 
       window.__RESULTS__ = R;
       document.getElementById("out").textContent = JSON.stringify(R, null, 2);

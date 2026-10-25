@@ -142,6 +142,55 @@ func TestMobileHomeNavExcludedOnlyCoversRegistered(t *testing.T) {
 	assert.False(t, navExcluded(""), "空 id 不得被排除")
 }
 
+// TestMobileHomeReachableByNonSuperAdmin 验证无 mhome 权限行的普通用户仍能打开移动端首页。
+//
+// mhome 被 navExcluded 排除出 /api/nav 与 /api/features，因此运维不会、也不该为它单独授权；
+// 而 authzGate 对 /f/ 路径一律要求 PermLevel 非空，普通角色命中空 level → 403。
+// 结果是本期的移动端入口对所有非超管账号不可用（含本分支之前就已存在的角色——
+// NewStore 只在 ops_role 为空时播种权限，既有角色永远拿不到新 feature 的权限行）。
+//
+// mhome 自身不持数据、无写接口，页面内容由已过权限过滤的 /api/nav 决定，
+// 故按「鉴权豁免」处理：登录仍必需（见 TestMobileHomeStillGuardedByAuth），但不要求权限行。
+func TestMobileHomeReachableByNonSuperAdmin(t *testing.T) {
+	db := newAuthzDB(t)
+	// 刻意只对 channel 建权限，模拟「mhome 上线前就存在的角色」。
+	store, err := authz.NewStore(db, []string{"channel"})
+	require.NoError(t, err)
+	roles, err := store.ListRoles()
+	require.NoError(t, err)
+	require.NoError(t, store.CreateUser("reader", "secret123", roles[0].ID))
+
+	m := auth.New([]byte("0123456789abcdef0123456789abcdef"))
+	srv := New(Options{
+		Auth: m, AdminUser: "ops", AdminPass: "pw", Authz: store,
+		AllFeatures:   []shell.Feature{mhome.NewFeature(), fakeFeature{id: "channel"}},
+		AllFeatureIDs: []string{"channel"},
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	for _, path := range []string{"/f/mhome/", "/f/mhome/monitor"} {
+		resp := authedGetAs(t, ts, m, "reader", path)
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		assert.Equal(t, http.StatusOK, resp.StatusCode,
+			"%s 对无 mhome 权限行的普通用户应 200，实际 %d body=%q", path, resp.StatusCode, string(body))
+	}
+
+	// 豁免不得扩散：没有 datasource 权限的同一用户，访问 datasource 仍须 403。
+	resp := authedGetAs(t, ts, m, "reader", "/f/datasource/")
+	defer resp.Body.Close()
+	assert.NotEqual(t, http.StatusOK, resp.StatusCode, "豁免只对登记项生效，不得放行其它 feature")
+}
+
+// TestAuthzExemptOnlyCoversRegistered 锁住豁免名单的边界。
+func TestAuthzExemptOnlyCoversRegistered(t *testing.T) {
+	assert.True(t, authzExempt("mhome"), "mhome 须登记为鉴权豁免项")
+	assert.False(t, authzExempt("channel"), "普通 feature 不得豁免鉴权")
+	assert.False(t, authzExempt("datasource"), "普通 feature 不得豁免鉴权")
+	assert.False(t, authzExempt(""), "空 id 不得豁免鉴权")
+}
+
 // TestMobileHomeHiddenFromReadOnlyUserNav 验证非超管用户的 nav 同样不含 mhome。
 // visibleNav 对普通用户走 PermLevel 分支，排除必须在两条分支上都生效。
 func TestMobileHomeHiddenFromReadOnlyUserNav(t *testing.T) {

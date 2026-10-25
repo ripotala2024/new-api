@@ -107,9 +107,28 @@
     });
   }
 
+  // lastRender 记住每个挂载点最近一次的入参，供跨断点自动重渲染。
+  // 不这样做的话，拖窗/旋屏跨过 768px 后形态会卡在旧的一侧：窄屏渲染的卡片留在
+  // 桌面上，而 .ops-card-detail 的 display:none 在媒体查询内，折叠区会全部摊开。
+  const lastRender = new WeakMap();
+  let breakpointBound = false;
+  function bindBreakpoint() {
+    if (breakpointBound) return;
+    breakpointBound = true;
+    window.matchMedia("(max-width: 768px)").addEventListener("change", () => {
+      document.querySelectorAll("[data-ops-table]").forEach((h) => {
+        const last = lastRender.get(h);
+        if (last) render(h, last);
+      });
+    });
+  }
+
   function render(mount, opts) {
     const host = typeof mount === "string" ? document.querySelector(mount) : mount;
     if (!host) return;
+    host.setAttribute("data-ops-table", "");
+    lastRender.set(host, opts);
+    bindBreakpoint();
     const cols = opts.columns || [];
     const rows = opts.rows || [];
     const title = opts.title || "";

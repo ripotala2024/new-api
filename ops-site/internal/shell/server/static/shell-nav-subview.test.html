@@ -44,7 +44,10 @@ window.fetch = function (u) {
 <script>
 (function () {
   const R = [];
-  const ok = (name, pass, detail) => R.push({ name, pass: !!pass, detail: detail || "" });
+  // skipped 是独立字段，不折进 pass —— 否则「视口不对而跳过」在输出里与「真的通过」
+  // 无法区分，调用方看到的是全绿。调用方应要求 0 failed 且 0 skipped。
+  const ok = (name, pass, detail) => R.push({ name, pass: !!pass, skipped: false, detail: detail || "" });
+  const skip = (name, why) => R.push({ name, pass: false, skipped: true, detail: why });
   const finish = () => {
     window.__RESULTS__ = R;
     document.getElementById("out").textContent = JSON.stringify(R, null, 2);
@@ -135,7 +138,69 @@ window.fetch = function (u) {
       backText.indexOf("AAA-渠道余额-独有数据") >= 0 && !document.querySelector("#host .ops-subview-error"),
       "text=[" + backText.replace(/\s+/g, " ").trim().slice(0, 60) + "]");
 
+    await crossBreakpoint();
     finish();
+  }
+
+  // t6/t7：跨断点（窄→宽）后分段条必须不占布局，且页面原生内容必须回来。
+  // 这是 Review Focus #4 在分段条上的形态：.ops-subbar 若无桌面基线，会在
+  // body(display:flex) 下变成 static 兄弟，凭空插一列把内容区右推并压窄；
+  // 而被隐藏的原生内容若靠 JS 的 inline display 控制，回桌面后永久藏住，
+  // 且唯一能恢复它的分段按钮已被侧栏盖住点不到——无页内恢复路径。
+  async function crossBreakpoint() {
+    const fr = document.createElement("iframe");
+    fr.style.cssText = "position:fixed;left:-9999px;top:0;border:0;width:390px;height:600px";
+    document.body.appendChild(fr);
+    const doc = fr.contentDocument;
+    doc.open();
+    doc.write(
+      '<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width">' +
+      '<link rel="stylesheet" href="shell.css"></head><body class="ops-shell">' +
+      '<main class="ops-main"><div id="nativeBlock">原生内容</div></main>' +
+      '<script>window.OPS_ACTIVE="datasource-monitor";window.fetch=' + String(window.fetch) + ';<\/script>' +
+      '<script src="shell-nav.js"><\/script></body></html>'
+    );
+    doc.close();
+    await sleep(500);
+
+    const w = fr.contentWindow;
+    // 在 iframe 内装分段条，并切到第二个（非 keep）子视图
+    w.OpsSubview.init({
+      tabKey: "balance",
+      views: [
+        { label: "原生", keep: true },
+        { label: "子视图", api: "/f/test/viewB", render: (d, h) => { h.innerHTML = "子视图内容"; } },
+      ],
+    });
+    await sleep(300);
+    w.OpsSubview.select(1);
+    await sleep(300);
+
+    const d = fr.contentDocument;
+    const narrowOK = !!d.querySelector(".ops-subbar")
+      && Math.round(d.querySelector(".ops-subbar").getBoundingClientRect().height) > 0;
+
+    // 拖到桌面宽度
+    fr.style.width = "1280px";
+    await sleep(400);
+
+    const bar = d.querySelector(".ops-subbar");
+    const barH = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+    const barW = bar ? Math.round(bar.getBoundingClientRect().width) : 0;
+    const main = d.querySelector(".ops-main");
+    const mainX = Math.round(main.getBoundingClientRect().left);
+    ok("t6_subbar_no_desktop_residue",
+      narrowOK && barH === 0 && barW === 0 && mainX <= 240,
+      "narrowOK=" + narrowOK + " desktop: subbarH=" + barH + " subbarW=" + barW + " mainX=" + mainX);
+
+    // 原生内容必须自动恢复（不依赖用户再点分段按钮）
+    const nb = d.getElementById("nativeBlock");
+    const nbVisible = !!nb && d.defaultView.getComputedStyle(nb).display !== "none";
+    ok("t7_native_restored_after_crossing",
+      nbVisible,
+      "nativeBlock display=" + (nb ? d.defaultView.getComputedStyle(nb).display : "missing"));
+
+    fr.remove();
   }
 
   const waitShell = (n) => {

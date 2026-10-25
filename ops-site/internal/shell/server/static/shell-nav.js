@@ -218,10 +218,13 @@
     // showNative 切换「页面原有内容」与「子视图挂载点」的显隐。
     // keep:true 的 view 代表承载页自身（如余额 tab 的渠道余额就是 monitor 页本体）：
     // 它不 fetch 也不重绘，切走时只隐藏、切回时原样恢复，页面状态（排序、展开行）不丢。
+    //
+    // 显隐只切 body 上的一个 class，实际规则在 shell.css 的 @media 块内。不写 inline
+    // display 有两个理由：① 跨断点拖到桌面宽度时，媒体查询自动失效、原生内容自动回来，
+    // 不会被残留状态永久藏住（这是 Review Focus #4 的失效模式）；② 不会清掉作者在
+    // HTML 里写的 inline display（errmon 的分页条就带 style="display:flex"）。
     function showNative(on) {
-      if (!state || !state.native.length) return;
-      state.native.forEach((n) => { n.style.display = on ? "" : "none"; });
-      state.host.style.display = on ? "none" : "";
+      document.body.classList.toggle("ops-subview-alt", !on);
     }
 
     async function select(i) {
@@ -263,8 +266,6 @@
       if (opts.mount) {
         host = typeof opts.mount === "string" ? document.querySelector(opts.mount) : opts.mount;
       }
-      // native 是页面自身的内容节点，切到非 keep 子视图时整体隐藏（不销毁，故可原样恢复）。
-      const native = host || !main ? [] : [...main.children];
       if (!host) {
         host = el(`<div class="ops-subview-host"></div>`);
         if (main) main.appendChild(host);
@@ -283,7 +284,7 @@
       document.body.classList.add("ops-has-subbar");
 
       const buttons = [...bar.querySelectorAll("button")];
-      state = { views, host, bar, buttons, native, seq: 0 };
+      state = { views, host, bar, buttons, seq: 0 };
       bar.addEventListener("click", (e) => {
         const b = e.target.closest("button[data-subview-index]");
         if (!b) return;
