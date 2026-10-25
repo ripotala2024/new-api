@@ -351,6 +351,38 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
   .ops-card-detail .l { font-size: 10px; color: var(--fg-faint); }
   .ops-card-detail .v { font-size: 12px; color: var(--fg); font-weight: 500; margin-top: 2px; word-break: break-word; }
 
+  /* ---- 移动端首页：功能入口网格（mhome）---- */
+  /* 替代 PC 侧栏的「开抽屉 → 找分组 → 点」三步，网格压成一步。
+     分组与排序一律由 /api/nav 给出，这里只负责排版。 */
+  .ops-msec-hd {
+    font-size: 12px; font-weight: 600; color: var(--fg-muted);
+    margin: 4px 0 8px; padding-left: 2px;
+  }
+  .ops-msec-hd:not(:first-child) { margin-top: 16px; }
+  .ops-mgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .ops-mgrid a {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 11px 4px 9px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+    text-decoration: none; color: var(--fg); position: relative;
+    min-height: 68px;
+  }
+  .ops-mgrid a:active { background: var(--border-soft); }
+  .ops-mgrid a .ic { font-size: 21px; line-height: 1; }
+  .ops-mgrid a .tx {
+    font-size: 11px; color: var(--fg-muted); text-align: center;
+    line-height: 1.25; max-width: 100%;
+  }
+  .ops-mempty {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 32px 20px; text-align: center;
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+  }
+  .ops-mempty .ic { font-size: 28px; }
+  .ops-mempty .t { font-size: 14px; font-weight: 600; color: var(--fg-strong); }
+  .ops-mempty .s { font-size: 12px; color: var(--fg-muted); line-height: 1.5; }
+  .ops-mempty .ops-btn { margin-top: 4px; }
+
   /* ---- 筛选栏 ---- */
   .ops-filter-bar { padding: 10px 12px; gap: 8px; }
   .ops-search { width: auto; flex: 1 1 140px; min-width: 0; }

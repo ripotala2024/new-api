@@ -8,7 +8,7 @@
 </head>
 <body class="ops-shell">
 <main class="ops-main">
-  <div id="grid"></div>
+  <div id="grid" class="ops-mgrid-wrap"></div>
 </main>
 
 <div class="ops-toast" id="toast"></div>
@@ -16,6 +16,65 @@
 <script src="/static/shell-nav.js"></script>
 <script>
 window.OPS_ACTIVE = 'mhome';
+
+const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ICON 是 feature id → emoji 的展示映射。未登记的 id 落 DEFAULT_ICON，
+// 绝不因缺图标而丢项——新增 feature 时首页必须自动出现。
+const ICON = {
+  dashboard: '📊', channel: '🔌', chquality: '⭐', 'datasource-monitor': '💳',
+  errmon: '⚠️', latmon: '⏱', userbalance: '💰', logaggr: '📑', tokenaggr: '🎫',
+  datasource: '🗄', logdegrade: '📉', logsync: '🔄', sqltpl: '📝',
+  modeltest: '🧪', benchmark: '🚀', alert: '🔔', admin: '👥',
+};
+const DEFAULT_ICON = '🧩';
+
+function renderGroups(groups){
+  const host = document.getElementById('grid');
+  if (!groups.length) {
+    host.innerHTML = `<div class="ops-mempty">`
+      + `<div class="ic">🔒</div>`
+      + `<div class="t">暂无可访问的功能</div>`
+      + `<div class="s">当前账号未被授予任何功能权限，请联系管理员分配角色。</div>`
+      + `</div>`;
+    return;
+  }
+  // 分组与排序完全由 /api/nav 决定，前端不重排、不硬编码分组名。
+  host.innerHTML = groups.map(g => {
+    const items = (g.items || []).map(it =>
+      `<a href="${esc(it.path)}">`
+      + `<span class="ic">${ICON[it.id] || DEFAULT_ICON}</span>`
+      + `<span class="tx">${esc(it.title)}</span>`
+      + `</a>`
+    ).join('');
+    if (!items) return '';
+    return `<div class="ops-msec-hd">${esc(g.group)}</div><div class="ops-mgrid">${items}</div>`;
+  }).join('');
+}
+
+function renderError(msg){
+  document.getElementById('grid').innerHTML =
+    `<div class="ops-mempty">`
+    + `<div class="ic">📡</div>`
+    + `<div class="t">功能列表加载失败</div>`
+    + `<div class="s">${esc(msg)}</div>`
+    + `<button type="button" class="ops-btn" id="retry">重试</button>`
+    + `</div>`;
+  document.getElementById('retry').onclick = load;
+}
+
+async function load(){
+  try {
+    const r = await fetch('/api/nav');
+    if (!r.ok) throw new Error('接口返回 ' + r.status);
+    const groups = await r.json();
+    renderGroups(Array.isArray(groups) ? groups : []);
+  } catch (e) {
+    renderError(e.message || '网络错误');
+  }
+}
+
+load();
 </script>
 </body>
 </html>
