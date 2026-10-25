@@ -452,6 +452,33 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
   .ops-mempty .s { font-size: 12px; color: var(--fg-muted); line-height: 1.5; }
   .ops-mempty .ops-btn { margin-top: 4px; }
 
+  /* ---- 系统图标网格（关联系统窄屏视图）---- */
+  /* 3 列而非首页的 4 列：站点名比功能名长（含区域后缀），4 列会截断。 */
+  .ops-sysgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .ops-sysgrid a {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px 6px 10px; min-height: 78px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    text-decoration: none; color: var(--fg);
+  }
+  .ops-sysgrid a:active { background: var(--border-soft); }
+  .ops-sysgrid a .ic { font-size: 22px; line-height: 1; }
+  .ops-sysgrid a .tx { font-size: 11px; color: var(--fg); text-align: center; line-height: 1.25; }
+  .ops-sysgrid a .rg { font-size: 9px; color: var(--fg-faint); }
+
+  /* ---- 监控聚合页：外站内嵌 + 逃生门 ---- */
+  .mm-escape {
+    position: absolute; top: 8px; right: 8px; z-index: 3;
+    min-height: var(--m-tap); padding: 0 12px;
+    display: inline-flex; align-items: center;
+    background: var(--surface); box-shadow: 0 1px 4px rgba(0,0,0,.12);
+  }
+  .mm-tip {
+    position: absolute; top: 8px; left: 8px; right: 92px; z-index: 2;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; font-size: 11px; color: var(--fg-muted); line-height: 1.45;
+  }
+
   /* ---- 筛选栏 ---- */
   .ops-filter-bar { padding: 10px 12px; gap: 8px; }
   .ops-search { width: auto; flex: 1 1 140px; min-width: 0; }

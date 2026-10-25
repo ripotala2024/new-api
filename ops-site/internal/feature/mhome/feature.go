@@ -24,10 +24,16 @@ func (f *Feature) Title() string        { return "移动端首页" }
 func (f *Feature) Jobs() []jobs.Job     { return nil }
 func (f *Feature) Migrations() []string { return nil }
 
-// Mount 只挂内嵌 UI；数据全部来自外壳的 /api/nav。
+// Mount 挂内嵌 UI：/ 是入口网格，/monitor 是「监控」tab 的外站聚合页。
+// 两页的数据都来自外壳既有接口（/api/nav、/f/datasource/api/linked/sites），本包无自有 API。
 func (f *Feature) Mount(r shell.Router, _ shell.Deps) {
-	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {
+	r.Handle(http.MethodGet, "/", servePage(indexHTML))
+	r.Handle(http.MethodGet, "/monitor", servePage(monitorHTML))
+}
+
+func servePage(body []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(indexHTML)
-	})
+		_, _ = w.Write(body)
+	}
 }

@@ -37,7 +37,15 @@ body.ops-embed{min-height:100vh;}
 
 <div class="ops-toast" id="toast"></div>
 
-<script>window.OPS_EMBED_NO_CHROME = true;</script>
+<script>
+// 本页有两种身份：PC 上是「数据源设置」页的 iframe 子文档（需跳过外壳避免双层 chrome），
+// 窄屏上是底部 tab「系统」的落点、独立访问（需外壳与底部 tab）。
+// 自顶层窗口打开即判定为后者。
+window.OPS_MOBILE_STANDALONE = window.top === window.self
+  && window.matchMedia("(max-width: 768px)").matches;
+window.OPS_EMBED_NO_CHROME = !window.OPS_MOBILE_STANDALONE;
+if (window.OPS_MOBILE_STANDALONE) document.body.classList.remove("ops-embed");
+</script>
 <script src="/static/shell-nav.js"></script>
 <script src="/static/shell-table.js"></script>
 <script>
@@ -60,7 +68,32 @@ function toast(text){
 function setMsg(text, isErr){
   const m = $('#msg'); m.className = isErr ? 'ops-err' : 'ops-table-count'; m.textContent = text || '';
 }
+// renderSysGrid 是窄屏独立访问时的形态：3 列图标网格，点击直接在新标签打开站点。
+// 不沿用 PC 的 iframe 标签页机制——窄屏里 iframe 套 iframe 没有可用性。
+// 图标沿用后端 linked_icon.go 写入的 icon 字段（与 PC 同源），为空时留一个通用图标。
+function renderSysGrid(){
+  const rows = [...allRows]
+    .filter(s => s.enabled !== false && s.enabled !== 0)
+    .sort((a,b)=>(a.sort||0)-(b.sort||0));
+  $('#rowCount').textContent = rows.length;
+  const host = $('#tableMount');
+  if(!rows.length){
+    host.innerHTML = `<div class="ops-mempty"><div class="ic">🗂</div>`
+      + `<div class="t">暂无上线站点</div>`
+      + `<div class="s">到 PC 端「数据源设置 → 关联系统」新增并上线站点后在此显示。</div></div>`;
+    return;
+  }
+  host.innerHTML = `<div class="ops-sysgrid">`
+    + rows.map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener">`
+      + `<span class="ic">${esc(s.icon || '🔗')}</span>`
+      + `<span class="tx">${esc(s.name)}</span>`
+      + (s.region ? `<span class="rg">${esc(s.region)}</span>` : '')
+      + `</a>`).join('')
+    + `</div>`;
+}
+
 function renderTable(){
+  if (window.OPS_MOBILE_STANDALONE) return renderSysGrid();
   const rows = [...allRows].sort((a,b)=>(a.sort||0)-(b.sort||0));
   $('#rowCount').textContent = allRows.length;
   OpsTable.render('#tableMount', {
@@ -179,6 +212,12 @@ async function doDelete(id, name){
 $('#refresh').onclick = load;
 $('#addBtn').onclick = openAdd;
 $('#m-save').onclick = doSave;
+// 窄屏独立访问是「访问入口」而非「维护页」：新增/编辑表单在手机上不可用，
+// 整条筛选栏隐藏，站点维护仍在 PC 端「数据源设置」做。
+if (window.OPS_MOBILE_STANDALONE) {
+  document.querySelector('.ops-filter-bar').style.display = 'none';
+  document.querySelector('.ops-page-sub').textContent = '点击卡片在新标签打开对应系统';
+}
 load();
 if (window.OpsPerm) OpsPerm.applyReadonly();
 </script>
