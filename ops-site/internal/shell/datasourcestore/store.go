@@ -74,9 +74,23 @@ func Migrations() []string {
 		// category 走增量 ADD COLUMN：区分 linked（关联系统，默认）与 ops（运维系统）。
 		// 存量行升级后默认落 'linked'，关联系统语义无感不变。
 		`ALTER TABLE ds_linked_sites ADD COLUMN category TEXT NOT NULL DEFAULT 'linked'`,
-		// purpose 走增量 ADD COLUMN：显式用途标记（见 linked_store.go 的 Purpose* 常量），
-		// 供移动端「监控」tab 定位要内嵌的外站。默认空串=无用途，存量行升级后行为不变。
+		// purpose 列已废弃（监控站点迁至独立的 ds_monitor_sites 表，见 monitor_site_store.go）。
+		// 保留这条 DDL 只为两件事：① 让存量库的该列继续存在，避免 SELECT 报错；
+		// ② 给 MigrateMonitorSitesFromLinked 提供可读的源数据。SQLite 不支持 DROP COLUMN
+		// （3.35 前）也不该在升级路径上删用户数据，故列留着、代码不再读写它做寻址。
 		`ALTER TABLE ds_linked_sites ADD COLUMN purpose TEXT NOT NULL DEFAULT ''`,
+		// 监控站点表：移动端「监控」tab 的分段条由此表驱动，一行一段（按 sort 排序）。
+		// 与 ds_linked_sites 分表的理由见 monitor_site_store.go 的 MonitorSite 注释。
+		// 不存任何凭据——只是被内嵌的检测页地址（铁律 8 范围外，同 linked 站点）。
+		`CREATE TABLE IF NOT EXISTS ds_monitor_sites (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			name       TEXT    NOT NULL,
+			url        TEXT    NOT NULL,
+			note       TEXT    NOT NULL DEFAULT '',
+			sort       INTEGER NOT NULL DEFAULT 0,
+			enabled    INTEGER NOT NULL DEFAULT 1,
+			updated_at INTEGER NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS ds_upstream_targets (
 			id           INTEGER PRIMARY KEY AUTOINCREMENT,
 			name         TEXT    NOT NULL,
