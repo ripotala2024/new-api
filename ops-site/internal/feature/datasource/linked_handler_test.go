@@ -218,3 +218,84 @@ func TestLinkedListCategoryDefault(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "linked", got)
 }
+
+// TestLinkedPurposeRoundTrip 验证 purpose（用途标记）可写入并读回。
+//
+// 用途标记的存在意义：移动端「监控」tab 需要定位「模型智力监控」与「可用性监控」
+// 两个外站。此前靠站点名关键词（cctest/测评/智力）猜，名称一改就失配——而名称是
+// 给人看的、随时会改，不该承担功能寻址职责。
+func TestLinkedPurposeRoundTrip(t *testing.T) {
+	store := newLinkedTestStore(t)
+	lh := &linkedHandler{store: store}
+
+	body, err := json.Marshal(datasourcestore.LinkedSite{
+		Name: "模型测评站", URL: "https://cctest.example", Purpose: datasourcestore.PurposeModelIntel,
+	})
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	lh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/linked/sites", bytes.NewReader(body)))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	sites, err := store.ListLinked("linked")
+	require.NoError(t, err)
+	require.Equal(t, 1, len(sites))
+	assert.Equal(t, datasourcestore.PurposeModelIntel, sites[0].Purpose)
+}
+
+// TestLinkedPurposeValidation 覆盖 purpose 白名单：非法值 400、空值放行（绝大多数站点无用途）。
+func TestLinkedPurposeValidation(t *testing.T) {
+	lh := &linkedHandler{store: newLinkedTestStore(t)}
+
+	bad, err := json.Marshal(datasourcestore.LinkedSite{Name: "X", URL: "https://x", Purpose: "随便写的"})
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	lh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/linked/sites", bytes.NewReader(bad)))
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "非法 purpose 必须 400")
+
+	ok, err := json.Marshal(datasourcestore.LinkedSite{Name: "Y", URL: "https://y"})
+	require.NoError(t, err)
+	rec = httptest.NewRecorder()
+	lh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/linked/sites", bytes.NewReader(ok)))
+	assert.Equal(t, http.StatusOK, rec.Code, "空 purpose 合法——绝大多数站点不承担任何用途")
+}
+
+// TestLinkedPurposeUpdatePreserved 验证 PUT 能改 purpose，且不会被静默丢弃。
+// 这条防的是「只在 Create 路径接了新字段、Update 路径忘了」这类半截改动。
+func TestLinkedPurposeUpdatePreserved(t *testing.T) {
+	store := newLinkedTestStore(t)
+	lh := &linkedHandler{store: store}
+
+	id, err := store.CreateLinked(datasourcestore.LinkedSite{
+		Name: "测评站", URL: "https://t.example", Enabled: true, Category: "linked",
+	})
+	require.NoError(t, err)
+
+	body, err := json.Marshal(datasourcestore.LinkedSite{
+		ID: id, Name: "测评站", URL: "https://t.example",
+		Enabled: true, Category: "linked", Purpose: datasourcestore.PurposeAvailability,
+	})
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	lh.Update(rec, httptest.NewRequest(http.MethodPut, "/api/linked/sites", bytes.NewReader(body)))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	got, found, err := store.GetLinked(id)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, datasourcestore.PurposeAvailability, got.Purpose)
+}
+
+// TestLinkedPurposeOnlyForLinkedCategory 验证用途标记只对 category=linked 有意义。
+// ops（运维系统）不参与移动端监控 tab 的寻址，给它标用途是配置错误。
+func TestLinkedPurposeOnlyForLinkedCategory(t *testing.T) {
+	lh := &linkedHandler{store: newLinkedTestStore(t)}
+
+	body, err := json.Marshal(datasourcestore.LinkedSite{
+		Name: "运维站", URL: "https://ops.example",
+		Category: "ops", Purpose: datasourcestore.PurposeModelIntel,
+	})
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	lh.Create(rec, httptest.NewRequest(http.MethodPost, "/api/linked/sites", bytes.NewReader(body)))
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "ops 分类不得标用途")
+}
