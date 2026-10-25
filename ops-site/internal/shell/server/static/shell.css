@@ -385,7 +385,14 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
     border: 0; background: var(--surface); cursor: pointer;
     font-size: 12px; color: var(--fg-muted); font-family: inherit;
     display: flex; align-items: center; justify-content: center; gap: 4px;
-    min-height: 44px;
+    min-height: 44px; padding: 0 4px; overflow: hidden;
+  }
+  /* 分段数由数据驱动（监控站点表一行一段），段宽随段数等分缩小：390px 下 5 段只剩
+     72px/段。标签不截断时会折行，3 行文字高 49px 撑破 44px 的按钮、底行被压到按钮外
+     （实测）。故标签单独成 span 在它上面截断——截在 span 而非 button 上，是为了不影响
+     角标（.c）的 flex 布局。min-width:0 让 flex item 可以收缩到内容宽度以下。 */
+  .ops-subseg button .t {
+    min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   }
   .ops-subseg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
   .ops-subseg button .c {

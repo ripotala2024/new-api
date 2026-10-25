@@ -18,10 +18,27 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
 )
 
-// proxyMountPrefix 是反代路由的完整外部前缀。路径形如 /f/datasource/proxy/{id}/{path...}。
+// proxyMountPrefix 是关联站点反代路由的完整外部前缀。路径形如 /f/datasource/proxy/{id}/{path...}。
 const proxyMountPrefix = "/f/datasource/proxy/"
 
-// linkedProxyHandler 为「http 协议 + host 为 IP」的关联站点提供服务端反向代理，
+// monitorProxyMountPrefix 是监控站点反代路由的前缀。与 linked 分开挂载而非共用一条路由：
+// 两张表的 id 空间各自独立（linked 的 1 与 monitor 的 1 是完全不同的站），
+// 共用前缀会让 id 撞车时串站。
+const monitorProxyMountPrefix = "/f/datasource/monitor-proxy/"
+
+// proxySource 描述一类可反代的站点来源（关联站点表 / 监控站点表）。
+//
+// cookieTag 进入 cookie 与 localStorage 的命名空间前缀：两表 id 独立，若不区分来源，
+// linked#1 与 monitor#1 会共用 __p1_ 命名空间互相覆盖登录态。linked 的 tag 为空串，
+// 保持既有 __p{id}_ 格式不变（存量浏览器里的 cookie 不失效）。
+type proxySource struct {
+	mountPrefix string
+	cookieTag   string
+	// lookupURL 按 id 返回站点 URL；found=false 表示不存在（非错误）。
+	lookupURL func(id int64) (url string, found bool, err error)
+}
+
+// linkedProxyHandler 为「http 协议 + host 为 IP」的站点提供服务端反向代理，
 // 解决 https 页面内嵌 http iframe 的混合内容拦截。仅反代表内登记站点（SSRF 白名单）。
 type linkedProxyHandler struct {
 	store  *datasourcestore.Store
@@ -35,6 +52,30 @@ func newLinkedProxyHandler(store *datasourcestore.Store, logger *slog.Logger) *l
 	return &linkedProxyHandler{store: store, logger: logger}
 }
 
+// linkedSource 是关联站点来源。cookieTag 为空串以保持既有 __p{id}_ 命名空间不变。
+func (h *linkedProxyHandler) linkedSource() proxySource {
+	return proxySource{
+		mountPrefix: proxyMountPrefix,
+		cookieTag:   "",
+		lookupURL: func(id int64) (string, bool, error) {
+			site, found, err := h.store.GetLinked(id)
+			return site.URL, found, err
+		},
+	}
+}
+
+// monitorSource 是监控站点来源（移动端「监控」tab 内嵌的内部检测站多为 http + 内网 IP）。
+func (h *linkedProxyHandler) monitorSource() proxySource {
+	return proxySource{
+		mountPrefix: monitorProxyMountPrefix,
+		cookieTag:   "m",
+		lookupURL: func(id int64) (string, bool, error) {
+			site, found, err := h.store.GetMonitorSite(id)
+			return site.URL, found, err
+		},
+	}
+}
+
 // isProxyableIPHTTP 判定 URL 是否应走服务端反代：scheme==http 且主机名是 IP。
 // https 站点或 http+域名站点返回 false（保持直接 iframe）。
 func isProxyableIPHTTP(u *url.URL) bool {
@@ -44,39 +85,78 @@ func isProxyableIPHTTP(u *url.URL) bool {
 	return net.ParseIP(u.Hostname()) != nil
 }
 
-// Serve 处理 GET/POST/... /f/datasource/proxy/{id}/{path...}。
+// Serve 处理 GET/POST/... /f/datasource/proxy/{id}/{path...}（关联站点）。
 func (h *linkedProxyHandler) Serve(w http.ResponseWriter, r *http.Request) {
+	h.serveWithSource(w, r, h.linkedSource())
+}
+
+// ServeMonitor 处理 /f/datasource/monitor-proxy/{id}/{path...}（监控站点）。
+func (h *linkedProxyHandler) ServeMonitor(w http.ResponseWriter, r *http.Request) {
+	h.serveWithSource(w, r, h.monitorSource())
+}
+
+func (h *linkedProxyHandler) serveWithSource(w http.ResponseWriter, r *http.Request, src proxySource) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		http.Error(w, "bad site id", http.StatusBadRequest)
 		return
 	}
-	h.serveProxy(w, r, id, r.PathValue("path"))
+	h.serveProxy(w, r, src, id, r.PathValue("path"))
 }
 
-// refererSiteIDRe 从 Referer 路径提取代理站点 id：
+// refererSiteIDRe 从 Referer 路径提取关联站点 id：
 // /f/datasource/proxy/{id}/、view?id={id} 或 ops-view?id={id}。
 var refererSiteIDRe = regexp.MustCompile(`/f/datasource/(?:proxy/(\d+)(?:/|$)|(?:ops-)?view\?id=(\d+))`)
+
+// refererMonitorSiteIDRe 同上，但匹配监控站点的反代前缀。两条正则分开而非合并出
+// 一个可选分支：合并后无法区分命中的是哪张表，而两表 id 空间独立、取错表就串站。
+var refererMonitorSiteIDRe = regexp.MustCompile(`/f/datasource/monitor-proxy/(\d+)(?:/|$)`)
 
 // linkedSiteCookie 记录「最近经代理访问的站点 id」。SPA 客户端导航后地址栏是裸路径
 // （不 patch history，见 runtimePatchScript 注释），后续裸 /_next/ 请求的 Referer
 // 无法关联站点，此 cookie 是兜底关联手段。会话级、HttpOnly。
 const linkedSiteCookie = "ops_linked_site"
 
+// monitorCookieMarker 前缀标记 cookie 值属于监控站点表。裸数字（无前缀）仍是关联站点，
+// 保证升级后存量浏览器里已有的 cookie 继续按原语义解析。
+//
+// FIXME(已知边界，非本次引入)：linkedSiteCookie 是「最近经代理访问的站点」单槽记录，
+// 裸 /_next/ 请求靠它兜底关联。单槽意味着交错访问会错配：先逛 A 站（cookie=A）、
+// 再逛 B 站（cookie=B），然后回到 iframe 里仍活着的 A 站页面继续点击 —— A 的 SPA
+// 导航后发出的裸 /_next/ 会按 B 回源，chunk 拿到 404/HTML 导致 hydration 卡死。
+// 分表没有改变这个缺陷的性质（单表时代同样会 A/B 互串），但把它从「串到另一个关联站」
+// 扩大到「串到另一张表」，而两表 id 都从 1 自增、几乎必然重叠，命中率上升。
+// 已实测可复现。根治要让 cookie 变成 per-site（名字含站点标识、Path 收敛到各自代理
+// 前缀），但那样根路由 /_next/* 就收不到任何 cookie，需连带改造兜底策略——超出本次
+// 改动范围，故记在此处而非当作已隔离。
+const monitorCookieMarker = "m:"
+
 // ServeRootNext 处理根路径 GET/HEAD /_next/{path...} 兜底。
 // turbopack runtime 硬编码 "/_next/" 加载 chunk，代理页内产生的裸 /_next/ 请求会打到
-// 站点根。优先从 Referer 解析出发起页所属的代理站点 id；SPA 客户端导航后 Referer
-// 变成裸路径无法关联，退回读 ops_linked_site cookie（serveProxy 种下）。
+// 站点根。优先从 Referer 解析出发起页所属的代理站点 id（含表归属）；SPA 客户端导航后
+// Referer 变成裸路径无法关联，退回读 ops_linked_site cookie（serveProxy 种下）。
 // 两者都无法关联时 404（不猜默认站点，避免串站）。
 func (h *linkedProxyHandler) ServeRootNext(w http.ResponseWriter, r *http.Request) {
-	raw := ""
-	if m := refererSiteIDRe.FindStringSubmatch(r.Header.Get("Referer")); m != nil {
+	raw, src := "", h.linkedSource()
+	ref := r.Header.Get("Referer")
+	switch {
+	case refererMonitorSiteIDRe.MatchString(ref):
+		raw = refererMonitorSiteIDRe.FindStringSubmatch(ref)[1]
+		src = h.monitorSource()
+	case refererSiteIDRe.MatchString(ref):
+		m := refererSiteIDRe.FindStringSubmatch(ref)
 		raw = m[1]
 		if raw == "" {
 			raw = m[2]
 		}
-	} else if c, err := r.Cookie(linkedSiteCookie); err == nil {
-		raw = c.Value
+	default:
+		if c, err := r.Cookie(linkedSiteCookie); err == nil {
+			raw = c.Value
+			if strings.HasPrefix(raw, monitorCookieMarker) {
+				raw = strings.TrimPrefix(raw, monitorCookieMarker)
+				src = h.monitorSource()
+			}
+		}
 	}
 	if raw == "" {
 		http.Error(w, "no proxy site referer", http.StatusNotFound)
@@ -87,12 +167,12 @@ func (h *linkedProxyHandler) ServeRootNext(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "bad referer site id", http.StatusNotFound)
 		return
 	}
-	h.serveProxy(w, r, id, "_next/"+r.PathValue("path"))
+	h.serveProxy(w, r, src, id, "_next/"+r.PathValue("path"))
 }
 
-// serveProxy 校验站点并把请求（tail 为上游相对路径）反代到站点 id 对应上游。
-func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, id int64, tail string) {
-	site, found, err := h.store.GetLinked(id)
+// serveProxy 校验站点并把请求（tail 为上游相对路径）反代到 src 表中 id 对应上游。
+func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, src proxySource, id int64, tail string) {
+	siteURL, found, err := src.lookupURL(id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -101,7 +181,7 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "site not found", http.StatusNotFound)
 		return
 	}
-	target, err := url.Parse(site.URL)
+	target, err := url.Parse(siteURL)
 	if err != nil {
 		http.Error(w, "bad site url", http.StatusBadRequest)
 		return
@@ -112,7 +192,7 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	pubPrefix := proxyMountPrefix + strconv.FormatInt(id, 10) + "/"
+	pubPrefix := src.mountPrefix + strconv.FormatInt(id, 10) + "/"
 
 	// injectPrefix 供运行时注入脚本改写「裸绝对路径」请求（如 kiro 号池 axios 的
 	// baseURL=/api/admin）。号池上游按 location 首段数字识别坑位（/{slot}/admin/），
@@ -139,10 +219,15 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 	}
 
 	// 种「最近代理站点」cookie：SPA 客户端导航后 Referer 变裸路径，ServeRootNext
-	// 靠它兜底关联站点。会话级、HttpOnly、SameSite=Lax（同站 iframe 内请求会携带）。
+	// 靠它兜底关联站点。值带表归属标记（监控站点加 "m:" 前缀），否则两表 id 撞车时
+	// 会按错的表查站。会话级、HttpOnly、SameSite=Lax（同站 iframe 内请求会携带）。
+	cookieVal := strconv.FormatInt(id, 10)
+	if src.cookieTag != "" {
+		cookieVal = monitorCookieMarker + cookieVal
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     linkedSiteCookie,
-		Value:    strconv.FormatInt(id, 10),
+		Value:    cookieVal,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
@@ -161,7 +246,7 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 			}
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 			pr.Out.Host = target.Host
-			rewriteOutboundCookies(pr.Out, id)
+			rewriteOutboundCookies(pr.Out, src.cookieTag, id)
 			// 仅 HTML 文档请求删客户端 Accept-Encoding：删掉后 http.Transport 会自动补
 			// "gzip" 并对响应透明解压，令 rewriteHTML 拿到明文以注入 <base> 与 patch 脚本。
 			// 静态资源（JS/CSS/字体）透传客户端原值，压缩体原样回程由浏览器解压，省掉
@@ -173,14 +258,14 @@ func (h *linkedProxyHandler) serveProxy(w http.ResponseWriter, r *http.Request, 
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del("X-Frame-Options")
 			relaxFrameAncestors(resp.Header)
-			rewriteSetCookie(resp, id, pubPrefix)
+			rewriteSetCookie(resp, src.cookieTag, id, pubPrefix)
 			rewriteLocation(resp, target, pubPrefix)
 			rewriteLinkHeader(resp, pubPrefix)
-			rewriteHTML(resp, pubPrefix, injectPrefix, cookiePrefixFor(id), target.Host, baseHref)
+			rewriteHTML(resp, pubPrefix, injectPrefix, cookiePrefixFor(src.cookieTag, id), target.Host, baseHref)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, e error) {
-			h.logger.Warn("linked proxy: upstream error", "site_id", id, "url", site.URL, "err", e)
+			h.logger.Warn("linked proxy: upstream error", "site_id", id, "url", siteURL, "err", e)
 			http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		},
 	}
@@ -214,12 +299,17 @@ func singleJoiningSlash(base, tail string) string {
 	return base + "/" + tail
 }
 
-// cookiePrefixFor 生成某代理站点的 cookie 名前缀。被代理站点（尤其同栈业务站）常下发
-// Path=/、名为 ops_session 的会话 cookie，若原样透传会覆盖 ops-site 外壳会话，导致
-// 点击任意链接被 Auth.Require 判失效而弹回登录页。故对入站 Set-Cookie 统一加此前缀 +
-// 限定 Path 到代理前缀做命名空间隔离；出站请求再还原真名发上游，二者对称。
-func cookiePrefixFor(id int64) string {
-	return "__p" + strconv.FormatInt(id, 10) + "_"
+// cookiePrefixFor 生成某代理站点的 cookie 名前缀，形如 __p{tag}{id}_。被代理站点
+// （尤其同栈业务站）常下发 Path=/、名为 ops_session 的会话 cookie，若原样透传会覆盖
+// ops-site 外壳会话，导致点击任意链接被 Auth.Require 判失效而弹回登录页。故对入站
+// Set-Cookie 统一加此前缀 + 限定 Path 到代理前缀做命名空间隔离；出站请求再还原真名
+// 发上游，二者对称。
+//
+// tag 区分站点来源：关联站点为空串（保持既有 __p{id}_ 格式，存量 cookie 不失效），
+// 监控站点为 "m"。两张表的 id 空间独立，不区分来源会让同号站点共用命名空间、
+// 互相覆盖登录态。
+func cookiePrefixFor(tag string, id int64) string {
+	return "__p" + tag + strconv.FormatInt(id, 10) + "_"
 }
 
 // rewriteOutboundCookies 处理发往上游的 Cookie：
@@ -227,12 +317,12 @@ func cookiePrefixFor(id int64) string {
 //  2. 把浏览器回传的、带本站点前缀的 cookie 还原成上游真名（与 rewriteSetCookie 对称）。
 //
 // 只还原本站点前缀的 cookie，其它站点前缀（__pN_）一律丢弃，防止跨站点串味。
-func rewriteOutboundCookies(out *http.Request, id int64) {
+func rewriteOutboundCookies(out *http.Request, tag string, id int64) {
 	cookies := out.Cookies()
 	if len(cookies) == 0 {
 		return
 	}
-	prefix := cookiePrefixFor(id)
+	prefix := cookiePrefixFor(tag, id)
 	out.Header.Del("Cookie")
 	for _, c := range cookies {
 		switch {
@@ -253,12 +343,12 @@ func rewriteOutboundCookies(out *http.Request, id int64) {
 //   - Path 收敛到代理前缀，令浏览器只在访问本代理站点时回传，配合 rewriteOutboundCookies 还原。
 //
 // Domain 一律清除（cookie 属于 ops-site 域，不能带上游域），Secure 保持上游原值。
-func rewriteSetCookie(resp *http.Response, id int64, pubPrefix string) {
+func rewriteSetCookie(resp *http.Response, tag string, id int64, pubPrefix string) {
 	vals := resp.Header.Values("Set-Cookie")
 	if len(vals) == 0 {
 		return
 	}
-	prefix := cookiePrefixFor(id)
+	prefix := cookiePrefixFor(tag, id)
 	// 借 http.Response.Cookies() 解析，避免手写 Set-Cookie 语法解析。
 	parsed := (&http.Response{Header: http.Header{"Set-Cookie": vals}}).Cookies()
 	resp.Header.Del("Set-Cookie")

@@ -42,6 +42,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	var ph *linkedProxyHandler
 	var uh *upstreamHandler
 	var mh *monitorHandler
+	var msh *monitorSiteHandler
 	db := deps.LocalDB(NS)
 	secret := []byte(os.Getenv("OPS_SECRET_KEY"))
 	if db != nil {
@@ -60,21 +61,34 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 				return queryRPABalance(ctx, endpoint, balanceURL, adapter, deps.RPABookmarksPath, loginURLPattern)
 			}, deps.RPACDPURL)
 			mh = newMonitorHandler(store)
+			msh = newMonitorSiteHandler(store)
 			if err := store.BackfillMonitorConfig(context.Background()); err != nil && deps.Logger != nil {
 				deps.Logger.Warn("datasource backfill monitor config failed", "err", err)
+			}
+			// 一次性把 purpose 时期标注的站点搬进 ds_monitor_sites（新表非空即跳过），
+			// 让升级的部署无需重新录入监控站点。失败只记日志——登记页仍可手工补录。
+			if n, err := store.MigrateMonitorSitesFromLinked(); err != nil {
+				if deps.Logger != nil {
+					deps.Logger.Warn("datasource migrate monitor sites failed", "err", err)
+				}
+			} else if n > 0 && deps.Logger != nil {
+				deps.Logger.Info("datasource migrated monitor sites from linked purpose", "rows", n)
 			}
 			f.wireJobs(uh, store, deps)
 		}
 	}
 	f.mountUI(r)
-	if oh == nil || lh == nil || ph == nil || uh == nil || mh == nil {
+	if oh == nil || lh == nil || ph == nil || uh == nil || mh == nil || msh == nil {
 		r.Handle(http.MethodGet, "/api/operate/stations", unavailable)
 		r.Handle(http.MethodGet, "/api/linked/sites", unavailable)
+		r.Handle(http.MethodGet, "/api/monitor-sites", unavailable)
 		r.Handle(http.MethodGet, "/api/upstream/targets", unavailable)
-		mountLinkedProxyRoutes(r, unavailable)
+		mountProxyRoutes(r, "/proxy", unavailable)
+		mountProxyRoutes(r, "/monitor-proxy", unavailable)
 		return
 	}
-	mountLinkedProxyRoutes(r, ph.Serve)
+	mountProxyRoutes(r, "/proxy", ph.Serve)
+	mountProxyRoutes(r, "/monitor-proxy", ph.ServeMonitor)
 	r.Handle(http.MethodGet, "/api/operate/stations", oh.List)
 	r.Handle(http.MethodPost, "/api/operate/stations", oh.Upsert)
 	r.Handle(http.MethodDelete, "/api/operate/stations", oh.Delete)
@@ -86,6 +100,10 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodPost, "/api/linked/sites", lh.Create)
 	r.Handle(http.MethodPut, "/api/linked/sites", lh.Update)
 	r.Handle(http.MethodDelete, "/api/linked/sites", lh.Delete)
+	r.Handle(http.MethodGet, "/api/monitor-sites", msh.List)
+	r.Handle(http.MethodPost, "/api/monitor-sites", msh.Create)
+	r.Handle(http.MethodPut, "/api/monitor-sites", msh.Update)
+	r.Handle(http.MethodDelete, "/api/monitor-sites", msh.Delete)
 	r.Handle(http.MethodGet, "/api/upstream/targets", uh.List)
 	r.Handle(http.MethodPost, "/api/upstream/targets", uh.Create)
 	r.Handle(http.MethodPut, "/api/upstream/targets/{id}", uh.Update)
@@ -122,15 +140,15 @@ func (f *Feature) wireJobs(uh *upstreamHandler, store *datasourcestore.Store, de
 	}
 }
 
-// mountLinkedProxyRoutes 为 /proxy/{id}/{path...} 挂载各 HTTP 方法，全部指向同一 handler。
-// {path...} 尾段通配（Go 1.22+）可匹配空串，故 /proxy/{id}/ 亦命中。
-func mountLinkedProxyRoutes(r shell.Router, h http.HandlerFunc) {
+// mountProxyRoutes 为 {prefix}/{id}/{path...} 挂载各 HTTP 方法，全部指向同一 handler。
+// {path...} 尾段通配（Go 1.22+）可匹配空串，故 {prefix}/{id}/ 亦命中。
+func mountProxyRoutes(r shell.Router, prefix string, h http.HandlerFunc) {
 	methods := []string{
 		http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete,
 		http.MethodPatch, http.MethodHead, http.MethodOptions,
 	}
 	for _, m := range methods {
-		r.Handle(m, "/proxy/{id}/{path...}", h)
+		r.Handle(m, prefix+"/{id}/{path...}", h)
 	}
 }
 
@@ -156,6 +174,7 @@ func (f *Feature) mountUI(r shell.Router) {
 	r.Handle(http.MethodGet, "/linked", servePage("ui/linked.html"))
 	r.Handle(http.MethodGet, "/view", servePage("ui/view.html"))
 	r.Handle(http.MethodGet, "/ops-linked", servePage("ui/ops-linked.html"))
+	r.Handle(http.MethodGet, "/monitor-sites", servePage("ui/monitor-sites.html"))
 	r.Handle(http.MethodGet, "/ops-view", servePage("ui/ops-view.html"))
 	r.Handle(http.MethodGet, "/monitor", servePage("ui/monitor.html"))
 }
