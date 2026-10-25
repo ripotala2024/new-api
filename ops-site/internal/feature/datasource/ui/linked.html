@@ -121,6 +121,12 @@ function renderTable(){
       { key:"icon", title:"图标" },
       { key:"name", title:"名称" },
       { key:"region", title:"区域", render:(v)=>v?esc(v):'—' },
+      { key:"purpose", title:"用途", render:(v)=>{
+          if(!v) return '<span class="ops-badge ops-badge-gray">—</span>';
+          const label = (PURPOSES.find(p=>p.v===v)||{}).t || v;
+          // 去掉括号后缀，表格里只显示短名
+          return `<span class="ops-badge" style="background:var(--accent-soft);color:var(--accent)">${esc(label.replace(/（.*$/,''))}</span>`;
+        } },
       { key:"enabled", title:"状态", render:(v,row)=>{
           const up = v !== false && v !== 0;
           return `<button class="ops-btn ops-btn-sm${up?'':' ops-btn-danger'}" `
@@ -158,17 +164,29 @@ function regionSelect(id, val){
     .concat(REGIONS.map(r=>`<option value="${esc(r)}"${r===val?' selected':''}>${esc(r)}</option>`));
   return `<select id="${id}" style="width:100%;padding:7px 12px;border:1px solid var(--border);border-radius:8px;font-size:13px;margin-top:4px">${opts.join('')}</select>`;
 }
+// 用途标记：显式声明该站点被哪个功能消费，与站点名解耦（改名不影响寻址）。
+// 值与后端 datasourcestore 的 Purpose* 常量、normalizePurpose 白名单一致。
+const PURPOSES = [
+  { v:'model_intel',  t:'模型智力监控（移动端「监控」tab）' },
+  { v:'availability', t:'可用性监控（移动端「监控」tab）' },
+];
+function purposeSelect(id, val){
+  const opts = ['<option value="">（无 · 普通站点）</option>']
+    .concat(PURPOSES.map(p=>`<option value="${esc(p.v)}"${p.v===val?' selected':''}>${esc(p.t)}</option>`));
+  return `<select id="${id}" style="width:100%;padding:7px 12px;border:1px solid var(--border);border-radius:8px;font-size:13px;margin-top:4px">${opts.join('')}</select>`;
+}
 function boolSwitch(id, checked){
   return `<label style="display:inline-flex;align-items:center;gap:8px;margin-top:6px;cursor:pointer">`
     + `<input id="${id}" type="checkbox"${checked?' checked':''}>`
     + `<span>${checked?'上线':'下线'}</span></label>`;
 }
 function renderModalBody(){
-  const s = editing || { id:0, name:'', url:'', icon:'', region:'', sort:0, enabled:true };
+  const s = editing || { id:0, name:'', url:'', icon:'', region:'', sort:0, enabled:true, purpose:'' };
   $('#m-body').innerHTML =
     fieldRow('名称 <span style="color:#dc2626">*</span>', textInput('f-name', s.name)) +
     fieldRow('URL <span style="color:#dc2626">*</span>', textInput('f-url', s.url, 'placeholder="https://..."')) +
     fieldRow('区域（所属地域）', regionSelect('f-region', s.region||'')) +
+    fieldRow('用途（被哪个功能消费，可空）', purposeSelect('f-purpose', s.purpose||'')) +
     fieldRow('图标（可空，保存时自动生成）', textInput('f-icon', s.icon)) +
     fieldRow('状态', boolSwitch('f-enabled', s.enabled !== false && s.enabled !== 0)) +
     fieldRow('排序', textInput('f-sort', s.sort==null?0:s.sort, 'type="number"'));
@@ -188,7 +206,7 @@ function readForm(){
     id: editing ? editing.id : 0,
     name: $('#f-name').value.trim(), url: $('#f-url').value.trim(),
     region: $('#f-region').value, icon: $('#f-icon').value.trim(), sort: parseInt($('#f-sort').value, 10) || 0,
-    enabled: $('#f-enabled').checked,
+    enabled: $('#f-enabled').checked, purpose: $('#f-purpose').value,
   };
 }
 async function doSave(){
