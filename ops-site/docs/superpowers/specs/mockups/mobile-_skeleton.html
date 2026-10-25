@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>移动端骨架基线 · ops-site</title>
+<!--
+  ops-site 移动端骨架基线（对应 PC 的 _skeleton.html）
+  对标视口：390x664（iPhone 12）
+
+  这份是移动端的「设计语言基线」，定义全站共用的壳：
+    顶栏 52px + 内容区 + 底部 tab 56px
+  六个 tab 的归属与可切换子视图在此定稿，各功能页的移动端原型
+  （mobile-userbalance.html / mobile-channel.html 等）在此骨架内填内容。
+
+  设计 token 逐值沿用 shell.css:2-16，未新增任何色彩/字体/圆角值。
+  分叉的只有布局范式（--m-* 系列为移动端专有尺寸）。
+
+  === 六个底部 tab（用户 2026-10-25 定稿）===
+  1 首页   功能入口网格，点图标跳对应功能页（替代 PC 侧栏 16 项 7 分组）
+  2 大屏   未开发，占位（点击提示「开发中」，不做死链）
+  3 余额   子视图切换：渠道余额（默认）/ 用户余额
+           渠道余额 = /f/datasource/monitor（标题「渠道余额监控」，nav 虚拟项 datasource-monitor）
+           用户余额 = /f/userbalance/
+           注：两者是不同 feature，切换需跨 feature 取数
+  4 报错   子视图切换：报错监控（默认）/ 延迟预警
+           /f/errmon/ + /f/latmon/，同属 nav「监控」组
+  5 监控   子视图切换：模型智力监控（默认）/ 可用性监控
+           cctest.lingmiaoai.com 与 /availability 两个外站
+           走现成的 linked_proxy.go iframe 反代 + SSRF 白名单，不新建机制
+  6 系统   关联系统图标网格，点图标快速跳转（/f/datasource/linked 的移动视图）
+
+  可切换的三个 tab（余额/报错/监控）共用同一个二级分段控件范式：
+  顶栏下方 36px 分段条，左项为默认。切换不改路由层级，只换子视图数据源。
+-->
+<style>
+/* ===== 设计 token：逐值复制自 shell.css:2-16 ===== */
+:root {
+  --bg: #f0f4f8;
+  --surface: #ffffff;
+  --border: #e2e8f0;
+  --border-soft: #f1f5f9;
+  --fg: #1e293b;
+  --fg-strong: #0f172a;
+  --fg-muted: #64748b;
+  --fg-faint: #94a3b8;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, .1);
+  /* 移动端专有尺寸（PC 的 --sidebar-w / --topbar-h 在此不适用） */
+  --m-topbar-h: 52px;
+  --m-subbar-h: 52px;   /* 二级分段条（可切换 tab 专用） */
+  --m-tabbar-h: 56px;
+  --m-tap: 40px;        /* 触控目标下限 */
+  --m-gap: 10px;
+  --m-pad: 12px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  background: #e8edf3; color: var(--fg); -webkit-font-smoothing: antialiased;
+  padding: 24px 12px;
+}
+.wrap {
+  display: flex; flex-wrap: wrap; gap: 20px;
+  justify-content: center; align-items: flex-start;
+}
+.phone-box { width: 390px; }
+.phone-cap {
+  font-size: 12px; font-weight: 600; color: var(--fg-strong);
+  margin-bottom: 6px; padding-left: 2px;
+}
+.phone-cap span { font-weight: 400; color: var(--fg-muted); }
+.phone {
+  width: 390px; height: 664px; background: var(--bg);
+  position: relative; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 18px;
+  box-shadow: 0 8px 40px rgba(15,23,42,.12);
+}
+
+/* ===== 顶栏 52px（全站统一） ===== */
+.m-topbar {
+  height: var(--m-topbar-h); background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 8px; padding: 0 var(--m-pad);
+}
+.m-ham {
+  width: var(--m-tap); height: var(--m-tap); flex-shrink: 0;
+  border: 0; background: transparent; color: var(--fg-muted);
+  font-size: 18px; border-radius: 8px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+}
+.m-title {
+  font-size: 15px; font-weight: 600; color: var(--fg-strong);
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.m-topbar-act {
+  height: var(--m-tap); padding: 0 12px;
+  border: 1px solid var(--border); background: var(--surface);
+  border-radius: 8px; color: var(--fg-muted); font-size: 13px;
+  display: flex; align-items: center; gap: 5px; cursor: pointer;
+}
+.m-topbar-act .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+
+/* ===== 二级分段条 36px（余额/报错/监控 三个 tab 共用） ===== */
+/* 这是骨架的关键构件：三个可切换 tab 用同一个范式，不各自发明。
+   左项为默认（渠道余额 / 报错监控 / 模型智力监控）。 */
+.m-subbar {
+  height: var(--m-subbar-h); background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; padding: 0 var(--m-pad); gap: 0;
+}
+.m-subseg {
+  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+  gap: 1px; background: var(--border); border: 1px solid var(--border);
+  border-radius: 7px; overflow: hidden; flex: 1; height: 44px;
+}
+/* 分段按钮高度 40px：.m-subseg 的 overflow:hidden 会裁掉 ::before 外扩热区
+   （实测 elementFromPoint 命中高度仍为视觉高度），故直接给足高度而非靠伪元素。 */
+.m-subseg button {
+  border: 0; background: var(--surface); cursor: pointer;
+  font-size: 12px; color: var(--fg-muted); font-family: inherit;
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+}
+.m-subseg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.m-subseg button .c {
+  min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+  background: #dc2626; color: #fff; font-size: 9px; font-weight: 600;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+
+/* ===== 内容区 ===== */
+.m-main {
+  height: calc(664px - var(--m-topbar-h) - var(--m-tabbar-h));
+  overflow-y: auto; padding: var(--m-gap) var(--m-pad) 16px;
+  -webkit-overflow-scrolling: touch;
+}
+.m-main.has-sub { height: calc(664px - var(--m-topbar-h) - var(--m-subbar-h) - var(--m-tabbar-h)); }
+
+/* ===== 首页：功能入口网格 ===== */
+/* 替代 PC 侧栏的 16 项 7 分组。手机上「开抽屉→找分组→点」是三步，
+   网格把它压成一步。分组标题保留，沿用 group.go 的 7 组口径。 */
+.m-sec-hd {
+  font-size: 12px; font-weight: 600; color: var(--fg-muted);
+  margin: 4px 0 8px; padding-left: 2px;
+}
+.m-sec-hd:not(:first-child) { margin-top: 16px; }
+.m-grid {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+}
+.m-grid a {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; padding: 11px 4px 9px;
+  display: flex; flex-direction: column; align-items: center; gap: 5px;
+  text-decoration: none; color: var(--fg); position: relative;
+  min-height: 68px; justify-content: center;
+}
+.m-grid a:active { background: var(--border-soft); }
+.m-grid a .ic { font-size: 21px; line-height: 1; }
+.m-grid a .tx {
+  font-size: 11px; color: var(--fg-muted); text-align: center;
+  line-height: 1.25; max-width: 100%;
+}
+.m-grid a .bd {
+  position: absolute; top: 5px; right: 5px;
+  min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+  background: #dc2626; color: #fff; font-size: 9px; font-weight: 600;
+  display: flex; align-items: center; justify-content: center;
+}
+.m-grid a.soon { opacity: .5; }
+.m-grid a.soon .tx::after { content: " ·未开发"; color: var(--fg-faint); }
+
+/* 首页顶部总览条 */
+.m-overview {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px;
+  background: var(--border); border: 1px solid var(--border);
+  border-radius: 10px; overflow: hidden; margin-bottom: 14px;
+}
+.m-overview > div { background: var(--surface); padding: 9px 4px; text-align: center; }
+.m-overview .v { font-size: 17px; font-weight: 700; color: var(--fg-strong); line-height: 1.3; }
+.m-overview .v.warn { color: #dc2626; }
+.m-overview .v.ok { color: #15803d; }
+.m-overview .l { font-size: 10px; color: var(--fg-muted); margin-top: 1px; }
+
+/* ===== 系统 tab：关联系统图标网格 ===== */
+/* /f/datasource/linked 的移动视图。PC 是列表 + iframe 内嵌标签页，
+   手机上改图标网格直接跳转——窄屏里 iframe 套 iframe 没有可用性。 */
+.m-sys-grid {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+}
+.m-sys-grid a {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; padding: 14px 6px 11px;
+  display: flex; flex-direction: column; align-items: center; gap: 7px;
+  text-decoration: none; min-height: 92px; justify-content: center;
+}
+.m-sys-grid a:active { background: var(--border-soft); }
+.m-sys-ic {
+  width: 38px; height: 38px; border-radius: 9px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 17px; font-weight: 700; color: #fff;
+}
+.m-sys-grid a .tx {
+  font-size: 11px; color: var(--fg); text-align: center; line-height: 1.3;
+  font-weight: 500;
+}
+.m-sys-grid a .sub { font-size: 9px; color: var(--fg-faint); }
+
+/* ===== 占位视图（大屏 tab） ===== */
+.m-empty-state {
+  display: flex; flex-direction: column; align-items: center;
+  justify-content: center; height: 100%; gap: 10px; padding: 0 32px;
+  text-align: center;
+}
+.m-empty-state .ic { font-size: 40px; opacity: .3; }
+.m-empty-state .t { font-size: 14px; font-weight: 600; color: var(--fg-muted); }
+.m-empty-state .d { font-size: 12px; color: var(--fg-faint); line-height: 1.7; }
+
+/* ===== 底部 tab 栏 56px：六个入口 ===== */
+/* 六个等分，390px / 6 = 65px 每格，图标 17px + 文字 10px 放得下。
+   角标只在「有待处置」时出现（余额告警 / 报错事件 / 可用性异常）。 */
+.m-tabbar {
+  position: absolute; bottom: 0; left: 0; right: 0; height: var(--m-tabbar-h);
+  background: var(--surface); border-top: 1px solid var(--border);
+  display: grid; grid-template-columns: repeat(6, 1fr);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.m-tabbar a {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px; text-decoration: none; color: var(--fg-faint);
+  font-size: 10px; position: relative;
+}
+.m-tabbar a .ic { font-size: 17px; line-height: 1; }
+.m-tabbar a.active { color: var(--accent); }
+.m-tabbar a.soon { opacity: .45; }
+.m-tabbar a .badge {
+  position: absolute; top: 5px; left: 50%; margin-left: 5px;
+  min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+  background: #dc2626; color: #fff; font-size: 9px; font-weight: 600;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* ===== 汉堡抽屉：16 项全量导航（兜底） ===== */
+/* 底部 tab 覆盖高频，低频 10 余项仍需入口。抽屉沿用现有 group.go 的
+   7 分组 + shell-nav.js 的折叠逻辑，不另发明。 */
+.m-drawer-mask {
+  position: absolute; inset: 0; background: rgba(15,23,42,.42);
+  z-index: 40; display: none;
+}
+.m-drawer-mask.show { display: block; }
+.m-drawer {
+  position: absolute; top: 0; left: 0; bottom: 0; width: 260px; z-index: 41;
+  background: var(--surface); border-right: 1px solid var(--border);
+  transform: translateX(-100%); transition: transform .2s ease;
+  display: flex; flex-direction: column;
+}
+.m-drawer.show { transform: translateX(0); }
+.m-drawer-logo {
+  padding: 14px 16px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 10px;
+}
+.m-drawer-logo .ic {
+  width: 32px; height: 32px; flex-shrink: 0; border-radius: 8px;
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  display: flex; align-items: center; justify-content: center;
+  color: #fff; font-weight: 700; font-size: 14px;
+}
+.m-drawer-logo .t { font-size: 14px; font-weight: 600; color: var(--fg-strong); }
+.m-drawer-logo .s { font-size: 10px; color: var(--fg-muted); margin-top: 1px; }
+.m-drawer-nav { flex: 1; overflow-y: auto; padding: 8px 0; }
+.m-drawer-gh {
+  padding: 9px 16px 5px; font-size: 11px; font-weight: 600;
+  color: var(--fg-faint); display: flex; align-items: center; gap: 5px;
+}
+.m-drawer-nav a {
+  display: flex; align-items: center; gap: 9px; padding: 0 16px;
+  height: var(--m-tap); color: var(--fg-muted); font-size: 13px;
+  text-decoration: none;
+}
+.m-drawer-nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.m-drawer-nav a:active { background: var(--border-soft); }
+.m-drawer-nav a .ic { font-size: 14px; width: 18px; text-align: center; }
+
+.note {
+  max-width: 820px; margin: 24px auto 0; padding: 16px 18px;
+  background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px;
+  font-size: 12px; line-height: 1.8; color: #78350f;
+}
+.note b { color: #92400e; }
+.note code {
+  background: #fef3c7; padding: 1px 4px; border-radius: 3px;
+  font-family: ui-monospace, monospace; font-size: 11px;
+}
+.note table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 11px; }
+.note th, .note td {
+  border: 1px solid #fde68a; padding: 5px 7px; text-align: left; vertical-align: top;
+}
+.note th { background: #fef3c7; font-weight: 600; }
+.note ol { margin: 6px 0 0 18px; }
+.note li { margin-bottom: 5px; }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+
+<!-- ============ 视图 1：首页（功能入口网格） ============ -->
+<div class="phone-box">
+  <div class="phone-cap">① 首页 <span>— 功能入口网格，替代 PC 侧栏 16 项</span></div>
+  <div class="phone">
+    <div class="m-topbar">
+      <button class="m-ham" onclick="openDrawer()" aria-label="打开导航">☰</button>
+      <div class="m-title">运管平台</div>
+      <button class="m-topbar-act"><span class="dot"></span>主站</button>
+    </div>
+    <div class="m-main">
+
+      <div class="m-overview">
+        <div><div class="v warn">3</div><div class="l">余额告警</div></div>
+        <div><div class="v warn">12</div><div class="l">报错事件</div></div>
+        <div><div class="v">9</div><div class="l">渠道异常</div></div>
+        <div><div class="v ok">71</div><div class="l">渠道在线</div></div>
+      </div>
+
+      <div class="m-sec-hd">渠道</div>
+      <div class="m-grid">
+        <a href="#"><span class="ic">📊</span><span class="tx">渠道健康</span></a>
+        <a href="#"><span class="ic">🔌</span><span class="tx">渠道管理</span><span class="bd">9</span></a>
+        <a href="#"><span class="ic">⭐</span><span class="tx">渠道质量</span></a>
+        <a href="#"><span class="ic">💳</span><span class="tx">渠道余额</span><span class="bd">2</span></a>
+      </div>
+
+      <div class="m-sec-hd">监控</div>
+      <div class="m-grid">
+        <a href="#"><span class="ic">⚠️</span><span class="tx">报错监控</span><span class="bd">12</span></a>
+        <a href="#"><span class="ic">⏱</span><span class="tx">延迟预警</span></a>
+        <a href="#"><span class="ic">💰</span><span class="tx">用户余额</span><span class="bd">3</span></a>
+        <a href="#"><span class="ic">📑</span><span class="tx">日志归集</span></a>
+        <a href="#"><span class="ic">🎫</span><span class="tx">令牌归集</span></a>
+        <a href="#"><span class="ic">🧠</span><span class="tx">智力监控</span></a>
+        <a href="#"><span class="ic">🟢</span><span class="tx">可用性</span></a>
+      </div>
+
+      <div class="m-sec-hd">运维</div>
+      <div class="m-grid">
+        <a href="#"><span class="ic">🗄</span><span class="tx">数据源</span></a>
+        <a href="#"><span class="ic">📉</span><span class="tx">日志降级</span></a>
+        <a href="#"><span class="ic">🔄</span><span class="tx">日志同步</span></a>
+        <a href="#"><span class="ic">🧹</span><span class="tx">数据维护</span></a>
+      </div>
+
+      <div class="m-sec-hd">测试</div>
+      <div class="m-grid">
+        <a href="#"><span class="ic">🧪</span><span class="tx">模型测试</span></a>
+        <a href="#"><span class="ic">🚀</span><span class="tx">性能压测</span></a>
+        <a href="#"><span class="ic">🔔</span><span class="tx">告警测试</span></a>
+        <a href="#"><span class="ic">📝</span><span class="tx">SQL 模板</span></a>
+      </div>
+
+    </div>
+    <div class="m-tabbar">
+      <a href="#" class="active"><span class="ic">🏠</span>首页</a>
+      <a href="#" class="soon"><span class="ic">🖥</span>大屏</a>
+      <a href="#"><span class="ic">💳</span>余额<span class="badge">5</span></a>
+      <a href="#"><span class="ic">⚠️</span>报错<span class="badge">12</span></a>
+      <a href="#"><span class="ic">🧠</span>监控</a>
+      <a href="#"><span class="ic">🔗</span>系统</a>
+    </div>
+
+    <!-- 汉堡抽屉（兜底全量导航） -->
+    <div class="m-drawer-mask" id="dmask" onclick="closeDrawer()"></div>
+    <div class="m-drawer" id="drawer">
+      <div class="m-drawer-logo">
+        <div class="ic">运</div>
+        <div><div class="t">运管平台</div><div class="s">ops-site</div></div>
+      </div>
+      <div class="m-drawer-nav">
+        <div class="m-drawer-gh">▾ 渠道</div>
+        <a href="#"><span class="ic">📊</span>渠道健康</a>
+        <a href="#"><span class="ic">🔌</span>渠道管理</a>
+        <div class="m-drawer-gh">▾ 监控</div>
+        <a href="#"><span class="ic">📑</span>日志归集</a>
+        <a href="#" class="active"><span class="ic">⚠️</span>报错监控</a>
+        <a href="#"><span class="ic">⏱</span>延迟预警</a>
+        <a href="#"><span class="ic">🎫</span>令牌归集</a>
+        <a href="#"><span class="ic">💰</span>用户余额监控</a>
+        <a href="#"><span class="ic">💳</span>渠道余额监控</a>
+        <div class="m-drawer-gh">▾ 运营</div>
+        <a href="#"><span class="ic">⭐</span>渠道质量</a>
+        <div class="m-drawer-gh">▾ 运维</div>
+        <a href="#"><span class="ic">🗄</span>数据源设置</a>
+        <a href="#"><span class="ic">📉</span>日志降级</a>
+        <a href="#"><span class="ic">🔄</span>日志同步</a>
+        <a href="#"><span class="ic">🧹</span>数据维护</a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 视图 2：余额（子视图可切换） ============ -->
+<div class="phone-box">
+  <div class="phone-cap">③ 余额 <span>— 渠道余额（默认）/ 用户余额 可切换</span></div>
+  <div class="phone">
+    <div class="m-topbar">
+      <button class="m-ham" aria-label="打开导航">☰</button>
+      <div class="m-title">余额监控</div>
+      <button class="m-topbar-act"><span class="dot"></span>主站</button>
+    </div>
+    <div class="m-subbar">
+      <div class="m-subseg">
+        <button class="on">渠道余额<span class="c">2</span></button>
+        <button>用户余额<span class="c">3</span></button>
+      </div>
+    </div>
+    <div class="m-main has-sub">
+      <div class="m-overview">
+        <div><div class="v warn">2</div><div class="l">低于阈值</div></div>
+        <div><div class="v warn">1</div><div class="l">已欠费</div></div>
+        <div><div class="v">38</div><div class="l">已监控</div></div>
+        <div><div class="v ok">36</div><div class="l">正常</div></div>
+      </div>
+      <div class="m-sec-hd">渠道余额 · 低位优先</div>
+      <div style="background:var(--surface);border:1px solid var(--border);border-left:3px solid #dc2626;border-radius:10px;padding:11px 12px;margin-bottom:8px;">
+        <div style="display:flex;align-items:flex-start;gap:10px;">
+          <div style="flex:1;min-width:0;">
+            <div style="font-size:14px;font-weight:600;color:var(--fg-strong);">OpenAI-主力-us-east-01</div>
+            <div style="font-size:11px;color:var(--fg-faint);margin-top:2px;">剩余 0.4 天 · 日消耗 ¥ 182</div>
+          </div>
+          <div style="text-align:right;flex-shrink:0;">
+            <div style="font-size:16px;font-weight:700;color:#dc2626;line-height:1.25;">¥ 73.20</div>
+            <div style="font-size:10px;color:var(--fg-faint);">阈值 ¥ 200</div>
+          </div>
+        </div>
+      </div>
+      <div style="background:var(--surface);border:1px solid var(--border);border-left:3px solid #dc2626;border-radius:10px;padding:11px 12px;margin-bottom:8px;">
+        <div style="display:flex;align-items:flex-start;gap:10px;">
+          <div style="flex:1;min-width:0;">
+            <div style="font-size:14px;font-weight:600;color:var(--fg-strong);">Azure-gpt4-eastus</div>
+            <div style="font-size:11px;color:var(--fg-faint);">已欠费 · 日消耗 ¥ 64</div>
+          </div>
+          <div style="text-align:right;flex-shrink:0;">
+            <div style="font-size:16px;font-weight:700;color:#dc2626;line-height:1.25;">¥ -12.80</div>
+            <div style="font-size:10px;color:var(--fg-faint);">阈值 ¥ 100</div>
+          </div>
+        </div>
+      </div>
+      <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:11px 12px;margin-bottom:8px;">
+        <div style="display:flex;align-items:flex-start;gap:10px;">
+          <div style="flex:1;min-width:0;">
+            <div style="font-size:14px;font-weight:600;color:var(--fg-strong);">Claude-sonnet-备用池</div>
+            <div style="font-size:11px;color:var(--fg-faint);">剩余 42 天 · 日消耗 ¥ 31</div>
+          </div>
+          <div style="text-align:right;flex-shrink:0;">
+            <div style="font-size:16px;font-weight:700;color:var(--fg-strong);line-height:1.25;">¥ 1,302</div>
+            <div style="font-size:10px;color:var(--fg-faint);">阈值 ¥ 300</div>
+          </div>
+        </div>
+      </div>
+      <div style="font-size:11px;color:var(--fg-faint);text-align:center;padding:8px 0;">
+        完整列表与 7 日趋势见 mobile-userbalance.html 卡片范式
+      </div>
+    </div>
+    <div class="m-tabbar">
+      <a href="#"><span class="ic">🏠</span>首页</a>
+      <a href="#" class="soon"><span class="ic">🖥</span>大屏</a>
+      <a href="#" class="active"><span class="ic">💳</span>余额<span class="badge">5</span></a>
+      <a href="#"><span class="ic">⚠️</span>报错<span class="badge">12</span></a>
+      <a href="#"><span class="ic">🧠</span>监控</a>
+      <a href="#"><span class="ic">🔗</span>系统</a>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 视图 3：监控（外站 iframe 切换） ============ -->
+<div class="phone-box">
+  <div class="phone-cap">⑤ 监控 <span>— 模型智力（默认）/ 可用性 可切换，走 linked_proxy 反代</span></div>
+  <div class="phone">
+    <div class="m-topbar">
+      <button class="m-ham" aria-label="打开导航">☰</button>
+      <div class="m-title">模型监控</div>
+      <button class="m-topbar-act">↗ 新窗口</button>
+    </div>
+    <div class="m-subbar">
+      <div class="m-subseg">
+        <button class="on">模型智力</button>
+        <button>可用性</button>
+      </div>
+    </div>
+    <div class="m-main has-sub" style="padding:0;">
+      <div style="height:100%;background:var(--surface);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:0 28px;text-align:center;">
+        <div style="font-size:38px;opacity:.3;">🧠</div>
+        <div style="font-size:13px;font-weight:600;color:var(--fg-muted);">cctest.lingmiaoai.com</div>
+        <div style="font-size:11px;color:var(--fg-faint);line-height:1.7;">
+          外站以 iframe 内嵌，走现成的 <code style="background:var(--border-soft);padding:1px 4px;border-radius:3px;">linked_proxy.go</code>
+          反代 + SSRF 白名单，不新建机制。<br>
+          外站自身的移动端适配不在 ops-site 范围内；<br>
+          若其窄屏体验不佳，顶栏「↗ 新窗口」提供逃生门。
+        </div>
+      </div>
+    </div>
+    <div class="m-tabbar">
+      <a href="#"><span class="ic">🏠</span>首页</a>
+      <a href="#" class="soon"><span class="ic">🖥</span>大屏</a>
+      <a href="#"><span class="ic">💳</span>余额<span class="badge">5</span></a>
+      <a href="#"><span class="ic">⚠️</span>报错<span class="badge">12</span></a>
+      <a href="#" class="active"><span class="ic">🧠</span>监控</a>
+      <a href="#"><span class="ic">🔗</span>系统</a>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 视图 4：系统（关联系统图标网格） ============ -->
+<div class="phone-box">
+  <div class="phone-cap">⑥ 系统 <span>— 关联系统图标网格，点击直接跳转</span></div>
+  <div class="phone">
+    <div class="m-topbar">
+      <button class="m-ham" aria-label="打开导航">☰</button>
+      <div class="m-title">关联系统</div>
+    </div>
+    <div class="m-main">
+      <div class="m-sec-hd">业务站点</div>
+      <div class="m-sys-grid">
+        <a href="#"><div class="m-sys-ic" style="background:linear-gradient(135deg,#2563eb,#1d4ed8)">主</div><span class="tx">主站</span><span class="sub">new-api</span></a>
+        <a href="#"><div class="m-sys-ic" style="background:linear-gradient(135deg,#059669,#047857)">号</div><span class="tx">号池</span><span class="sub">pool</span></a>
+        <a href="#"><div class="m-sys-ic" style="background:linear-gradient(135deg,#d97706,#b45309)">令</div><span class="tx">令牌门户</span><span class="sub">token</span></a>
+      </div>
+      <div class="m-sec-hd">监控与测评</div>
+      <div class="m-sys-grid">
+        <a href="#"><div class="m-sys-ic" style="background:linear-gradient(135deg,#7c3aed,#6d28d9)">智</div><span class="tx">智力监控</span><span class="sub">cctest</span></a>
+        <a href="#"><div class="m-sys-ic" style="background:linear-gradient(135deg,#0891b2,#0e7490)">可</div><span class="tx">可用性</span><span class="sub">availability</span></a>
+        <a href="#"><div class="m-sys-ic" style="background:linear-gradient(135deg,#dc2626,#b91c1c)">探</div><span class="tx">掺假探测</span><span class="sub">probe</span></a>
+      </div>
+      <div class="m-sec-hd">文档与日志</div>
+      <div class="m-sys-grid">
+        <a href="#"><div class="m-sys-ic" style="background:linear-gradient(135deg,#475569,#334155)">文</div><span class="tx">文档站</span><span class="sub">docs</span></a>
+        <a href="#"><div class="m-sys-ic" style="background:linear-gradient(135deg,#65a30d,#4d7c0f)">日</div><span class="tx">日志站</span><span class="sub">log</span></a>
+      </div>
+      <div style="font-size:11px;color:var(--fg-faint);text-align:center;padding:14px 8px 0;line-height:1.7;">
+        图标与底色由 <code style="background:var(--border-soft);padding:1px 4px;border-radius:3px;">linked_icon.go</code>
+        的规则自动推导，与 PC 版同源。<br>PC 的 iframe 标签页机制在窄屏不适用（iframe 套 iframe 无可用性），改直接跳转。
+      </div>
+    </div>
+    <div class="m-tabbar">
+      <a href="#"><span class="ic">🏠</span>首页</a>
+      <a href="#" class="soon"><span class="ic">🖥</span>大屏</a>
+      <a href="#"><span class="ic">💳</span>余额<span class="badge">5</span></a>
+      <a href="#"><span class="ic">⚠️</span>报错<span class="badge">12</span></a>
+      <a href="#"><span class="ic">🧠</span>监控</a>
+      <a href="#" class="active"><span class="ic">🔗</span>系统</a>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 视图 5：大屏（占位） ============ -->
+<div class="phone-box">
+  <div class="phone-cap">② 大屏 <span>— 未开发，占位视图（不做死链）</span></div>
+  <div class="phone">
+    <div class="m-topbar">
+      <button class="m-ham" aria-label="打开导航">☰</button>
+      <div class="m-title">数据大屏</div>
+    </div>
+    <div class="m-main">
+      <div class="m-empty-state">
+        <div class="ic">🖥</div>
+        <div class="t">数据大屏开发中</div>
+        <div class="d">
+          该入口已在骨架中预留位置，功能尚未实现。<br>
+          tab 保持可见但置灰（<code>opacity:.45</code>），点击显示本提示而非跳 404——
+          预留位置比上线后再插入导航更省事。
+        </div>
+      </div>
+    </div>
+    <div class="m-tabbar">
+      <a href="#"><span class="ic">🏠</span>首页</a>
+      <a href="#" class="active soon" style="opacity:1;"><span class="ic">🖥</span>大屏</a>
+      <a href="#"><span class="ic">💳</span>余额<span class="badge">5</span></a>
+      <a href="#"><span class="ic">⚠️</span>报错<span class="badge">12</span></a>
+      <a href="#"><span class="ic">🧠</span>监控</a>
+      <a href="#"><span class="ic">🔗</span>系统</a>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 视图 6：报错（子视图可切换） ============ -->
+<div class="phone-box">
+  <div class="phone-cap">④ 报错 <span>— 报错监控（默认）/ 延迟预警 可切换</span></div>
+  <div class="phone">
+    <div class="m-topbar">
+      <button class="m-ham" aria-label="打开导航">☰</button>
+      <div class="m-title">报错与延迟</div>
+      <button class="m-topbar-act"><span class="dot"></span>主站</button>
+    </div>
+    <div class="m-subbar">
+      <div class="m-subseg">
+        <button class="on">报错监控<span class="c">12</span></button>
+        <button>延迟预警</button>
+      </div>
+    </div>
+    <div class="m-main has-sub">
+      <div class="m-overview">
+        <div><div class="v warn">12</div><div class="l">活跃事件</div></div>
+        <div><div class="v warn">3</div><div class="l">未确认</div></div>
+        <div><div class="v">486</div><div class="l">3h 报错数</div></div>
+        <div><div class="v">7</div><div class="l">涉及渠道</div></div>
+      </div>
+      <div class="m-sec-hd">报错事件 · 最新优先</div>
+      <div style="background:var(--surface);border:1px solid var(--border);border-left:3px solid #dc2626;border-radius:10px;padding:11px 12px;margin-bottom:8px;">
+        <div style="display:flex;align-items:flex-start;gap:10px;">
+          <div style="flex:1;min-width:0;">
+            <div style="font-size:13px;font-weight:600;color:var(--fg-strong);line-height:1.4;">429 Too Many Requests</div>
+            <div style="font-size:11px;color:var(--fg-faint);margin-top:3px;">OpenAI-主力-us-east-01 · gpt-4o</div>
+          </div>
+          <div style="text-align:right;flex-shrink:0;">
+            <div style="font-size:15px;font-weight:700;color:#dc2626;line-height:1.25;">218</div>
+            <div style="font-size:10px;color:var(--fg-faint);">次 · 3h</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:5px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border-soft);flex-wrap:wrap;">
+          <span style="height:20px;padding:0 7px;border-radius:4px;font-size:11px;display:inline-flex;align-items:center;background:#fee2e2;color:#dc2626;font-weight:500;">限流</span>
+          <span style="height:20px;padding:0 7px;border-radius:4px;font-size:11px;display:inline-flex;align-items:center;background:var(--border-soft);color:var(--fg-faint);">已提醒 ×2</span>
+          <span style="height:20px;padding:0 7px;border-radius:4px;font-size:11px;display:inline-flex;align-items:center;background:var(--border-soft);color:var(--fg-muted);">14:32 首现</span>
+        </div>
+      </div>
+      <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:11px 12px;margin-bottom:8px;">
+        <div style="display:flex;align-items:flex-start;gap:10px;">
+          <div style="flex:1;min-width:0;">
+            <div style="font-size:13px;font-weight:600;color:var(--fg-strong);line-height:1.4;">upstream timeout</div>
+            <div style="font-size:11px;color:var(--fg-faint);margin-top:3px;">Claude-sonnet-备用池 · claude-sonnet-4</div>
+          </div>
+          <div style="text-align:right;flex-shrink:0;">
+            <div style="font-size:15px;font-weight:700;color:var(--fg-strong);line-height:1.25;">47</div>
+            <div style="font-size:10px;color:var(--fg-faint);">次 · 3h</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:5px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border-soft);flex-wrap:wrap;">
+          <span style="height:20px;padding:0 7px;border-radius:4px;font-size:11px;display:inline-flex;align-items:center;background:#ffedd5;color:#c2410c;">超时</span>
+          <span style="height:20px;padding:0 7px;border-radius:4px;font-size:11px;display:inline-flex;align-items:center;background:#dcfce7;color:#15803d;">已确认</span>
+        </div>
+      </div>
+      <div style="font-size:11px;color:var(--fg-faint);text-align:center;padding:8px 0;">
+        errmon 页已是卡片范式（<code style="background:var(--border-soft);padding:1px 4px;border-radius:3px;">app.js:154 eventCard()</code>），移动端复用即可
+      </div>
+    </div>
+    <div class="m-tabbar">
+      <a href="#"><span class="ic">🏠</span>首页</a>
+      <a href="#" class="soon"><span class="ic">🖥</span>大屏</a>
+      <a href="#"><span class="ic">💳</span>余额<span class="badge">5</span></a>
+      <a href="#" class="active"><span class="ic">⚠️</span>报错<span class="badge">12</span></a>
+      <a href="#"><span class="ic">🧠</span>监控</a>
+      <a href="#"><span class="ic">🔗</span>系统</a>
+    </div>
+  </div>
+</div>
+
+</div>
+
+<div class="note">
+  <b>ops-site 移动端骨架基线</b>（对应 PC 的 <code>_skeleton.html</code>，视口 390×664）<br>
+  设计 token 逐值沿用 <code>shell.css:2-16</code>，<b>未新增任何色彩/字体/圆角值</b>；分叉的只有布局范式。
+
+  <table>
+    <tr><th>#</th><th>Tab</th><th>内容</th><th>可切换子视图</th><th>路由</th></tr>
+    <tr><td>1</td><td>首页</td><td>功能入口网格 + 总览条</td><td>—</td><td><code>/f/mhome/</code></td></tr>
+    <tr><td>2</td><td>大屏</td><td>占位（置灰，点击提示开发中）</td><td>—</td><td>未开发</td></tr>
+    <tr><td>3</td><td>余额</td><td>余额监控</td><td><b>渠道余额</b>（默认）/ 用户余额</td><td><code>/f/datasource/monitor</code> + <code>/f/userbalance/</code></td></tr>
+    <tr><td>4</td><td>报错</td><td>报错与延迟</td><td><b>报错监控</b>（默认）/ 延迟预警</td><td><code>/f/errmon/</code> + <code>/f/latmon/</code></td></tr>
+    <tr><td>5</td><td>监控</td><td>外站 iframe</td><td><b>模型智力</b>（默认）/ 可用性</td><td>cctest.lingmiaoai.com + <code>/availability</code></td></tr>
+    <tr><td>6</td><td>系统</td><td>关联系统图标网格</td><td>—</td><td><code>/f/datasource/linked</code> 移动视图</td></tr>
+  </table>
+
+  <b>骨架的五条约定</b>
+  <ol>
+    <li><b>三层壳</b>：顶栏 52px + （可选）二级分段条 52px + 底部 tab 56px。
+        <b>实测</b>：无分段条壳 52px（8%），内容区 556px；有分段条壳 104px（16%），内容区 504px。
+        分段条 52px 而非更紧凑的 36px，是因为 <code>.m-subseg</code> 的 <code>overflow:hidden</code>（圆角裁剪需要）
+        会裁掉 <code>::before</code> 外扩热区——实测 <code>elementFromPoint</code> 命中高度等于视觉高度，
+        故按钮必须直接给足 40px。</li>
+    <li><b>可切换 tab 共用一个范式</b>：余额/报错/监控三者都用顶栏下方的 36px 分段条，左项为默认，<b>不各自发明交互</b>。切换只换子视图数据源，不改路由层级。</li>
+    <li><b>底部 tab 覆盖高频，汉堡抽屉兜底全量</b>：六个 tab 之外还有 10 余项低频功能（SQL 模板、数据维护、性能压测等），抽屉沿用现有 <code>group.go</code> 的 7 分组与 <code>shell-nav.js:336</code> 的折叠逻辑，不另发明。</li>
+    <li><b>角标只在有待处置时出现</b>：余额告警数、报错事件数、可用性异常数。无待办不显示，避免角标常驻失去意义。</li>
+    <li><b>触控目标 ≥40px</b>（<code>--m-tap</code>），撤销 <code>shell.css:331</code> 对 <code>.ops-btn-sm</code> / <code>.ops-tab</code> 的 32px 豁免。
+        <b>验收必须用 <code>elementFromPoint</code> 实测真实命中高度，不能只看 CSS 声明值</b>——
+        本骨架开发过程中有两处（分段按钮、开关）CSS 看起来达标但热区被裁剪，只有实测才暴露。
+        开关一类必须保持小视觉的控件，做法是容器撑满 40px、视觉胶囊用 <code>::before</code> 居中绘制。</li>
+  </ol>
+
+  <b>三件决策已定</b>（2026-10-25 用户确认）
+  <ol>
+    <li><b>首页路由 → 新建 Feature</b> <code>/f/mhome/</code>，符合铁律 5「新增功能 = 新增一个实现 Feature 的包」，不动横切外壳。</li>
+    <li><b>跨 feature 切换 → 局部替换</b>：fetch 子视图数据后换内容区，不整页跳转（无白屏）。所需 JSON API 全部已存在：
+      渠道余额 <code>/f/datasource/api/upstream/targets</code>、用户余额 <code>/f/userbalance/api/watches</code>、
+      报错 <code>/f/errmon/api/events</code>、延迟 <code>/f/latmon/api/events</code>，<b>零新建</b>。</li>
+    <li><b>首页网格分组 → 沿用 <code>group.go</code> 口径</b>（渠道 4 / 监控 7 / 运维 4 / 测试 4），不另分组。</li>
+  </ol>
+
+  <b>首页网格的数据源已存在</b>：<code>/api/nav</code>（<code>server.go:325</code> 的 <code>handleNav</code>）
+  已按 <code>group.go</code> 的 7 分组聚合、已过权限过滤（<code>visibleNav</code>）、已注入渠道余额虚拟项（<code>datasource-monitor</code>）。
+  首页网格直接消费它，<b>权限自动继承，不新造鉴权</b>。
+
+  <b>监控 tab 的外站适配边界</b>：cctest 两站自身的移动端适配不属 ops-site 范围。
+  若其窄屏体验不佳，顶栏「↗ 新窗口」是逃生门；是否要求 cctest 侧同步适配属另一个项目的范围。
+
+  <b>铁律合规</b>：抽屉导航点遮罩可关（导航组件，非表单，与铁律 12 不冲突）；
+  表单型模态与确认弹窗仍遵铁律 11/12（遮罩与 ESC 不关闭）。
+  <br><b>PC 零回归</b>：全部样式落在 <code>@media (max-width: 768px)</code> 内，≥769px 走现有代码路径。
+</div>
+
+<script>
+function openDrawer() {
+  document.getElementById('dmask').classList.add('show');
+  document.getElementById('drawer').classList.add('show');
+}
+function closeDrawer() {
+  document.getElementById('dmask').classList.remove('show');
+  document.getElementById('drawer').classList.remove('show');
+}
+// 分段条切换演示
+document.querySelectorAll('.m-subseg').forEach(function (seg) {
+  seg.onclick = function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    seg.querySelectorAll('button').forEach(function (x) { x.classList.remove('on'); });
+    b.classList.add('on');
+  };
+});
+</script>
+</body>
+</html>
