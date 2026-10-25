@@ -79,6 +79,18 @@
 .tk-label{font-size:11px;color:#94a3b8;margin-bottom:4px;}
 .tk-val{font-size:17px;font-weight:700;}
 .dash-loading{font-size:12px;color:#94a3b8;padding:14px 18px;}
+
+@media (max-width:768px){
+  /* 健康卡三列在 390px 下每列约 110px，.hc-head 的「标题 + 计数 + 链接」横排
+     放不下就把卡片撑破（实测 right=449，是本页横向溢出的根源）。改单列。 */
+  .dash-health{grid-template-columns:1fr;}
+  .health-card{min-width:0;}
+  .hc-head{flex-wrap:wrap;}
+  .hc-title,.hc-cnt,.hc-link{min-width:0;}
+  /* 「去恢复 →」等行内链接实测命中仅 16px。靠 padding 撑热区而非放大字号，
+     视觉保持原样（这是卡片头部的次要操作，放大会抢标题的注意力）。 */
+  .hc-link{margin-left:auto;min-height:var(--m-tap);display:inline-flex;align-items:center;padding:0 4px;}
+}
 </style>
 </head>
 <body class="ops-shell">
