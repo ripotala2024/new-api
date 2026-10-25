@@ -11,126 +11,77 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// kiroStubServer 起一个假号池 Admin API，按路径返回两份响应体，并回传收到的鉴权头。
-func kiroStubServer(t *testing.T, credsBody, balBody string, status int) (*httptest.Server, *string) {
-	t.Helper()
-	var gotAuth string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("x-api-key")
-		w.Header().Set("Content-Type", "application/json")
-		if status != 0 && status != http.StatusOK {
-			w.WriteHeader(status)
-			_, _ = w.Write([]byte(`{"error":{"type":"authentication_error"}}`))
-			return
-		}
-		switch r.URL.Path {
-		case kiroCredentialsPath:
-			_, _ = w.Write([]byte(credsBody))
-		case kiroCachedBalancePath:
-			_, _ = w.Write([]byte(balBody))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return srv, &gotAuth
-}
-
-// TestQueryBalanceKiro 锁定号池余额汇总口径：只累加「未禁用且未冷却」坑位的 remaining。
-// 这是本功能的核心业务不变量——禁用/冷却号计入会掩盖号池可用性下滑，而阈值告警正是为抓它。
+// TestQueryBalanceKiro 锁定号池余额汇总口径：累加聚合面板给出的非 null 坑位 remaining。
+//
+// 这里的核心回归是「数据源必须是聚合面板而非单实例」：号池是 haproxy + 10 个 kiro-rs
+// 实例的架构，打单实例的 /api/admin/credentials 只能看到一个坑位，实测北美站那条路径
+// 会汇总出 0 而面板实际有 13206.40。
 func TestQueryBalanceKiro(t *testing.T) {
 	tests := []struct {
-		name      string
-		credsBody string
-		balBody   string
-		wantBal   float64
-		wantErr   string
+		name    string
+		body    string
+		wantBal float64
+		wantErr string
 	}{
 		{
-			name:      "三坑全可用，余额累加",
-			credsBody: `{"total":3,"available":3,"credentials":[{"id":1,"disabled":false},{"id":2,"disabled":false},{"id":3,"disabled":false}]}`,
-			balBody:   `{"balances":[{"id":1,"remaining":100.5,"ttlSecs":1800},{"id":2,"remaining":50.25,"ttlSecs":600},{"id":3,"remaining":9.25,"ttlSecs":86400}]}`,
-			wantBal:   160.0,
+			// 取自北美站实测响应形态：10 坑位中 2 个有可用凭据。
+			name:    "多坑位累加，null 坑位跳过",
+			body:    `{"balances":{"0":null,"1":null,"2":{"remaining":3254.71,"usageLimit":10000,"usagePercentage":67.45},"3":{"remaining":9951.69,"usageLimit":10000,"usagePercentage":0.48},"4":null,"5":null,"6":null,"7":null,"8":null,"9":null}}`,
+			wantBal: 13206.40,
 		},
 		{
-			name:      "禁用坑位的余额不计入",
-			credsBody: `{"credentials":[{"id":1,"disabled":false},{"id":2,"disabled":true}]}`,
-			balBody:   `{"balances":[{"id":1,"remaining":100,"ttlSecs":1800},{"id":2,"remaining":900,"ttlSecs":1800}]}`,
-			wantBal:   100,
+			name:    "单坑位有额度",
+			body:    `{"balances":{"0":{"remaining":4933.95,"usageLimit":10000,"usagePercentage":50.66},"1":null}}`,
+			wantBal: 4933.95,
 		},
 		{
-			name:      "冷却中坑位的余额不计入",
-			credsBody: `{"credentials":[{"id":1,"disabled":false},{"id":2,"disabled":false,"cooldown":{"reason":"rate_limit","remainingMs":60000,"triggerCount":2}}]}`,
-			balBody:   `{"balances":[{"id":1,"remaining":100,"ttlSecs":1800},{"id":2,"remaining":900,"ttlSecs":1800}]}`,
-			wantBal:   100,
+			name:    "坑位余额恰为 0 是合法业务态，须计入而非当 null 跳过",
+			body:    `{"balances":{"0":{"remaining":0,"usageLimit":10000,"usagePercentage":100},"1":null}}`,
+			wantBal: 0,
 		},
 		{
-			name:      "可用坑位数为 0 返回 0，是合法业务态须让阈值告警触发",
-			credsBody: `{"credentials":[{"id":1,"disabled":true},{"id":2,"disabled":false,"cooldown":{"reason":"quota_exhausted"}}]}`,
-			balBody:   `{"balances":[{"id":1,"remaining":500,"ttlSecs":1800},{"id":2,"remaining":500,"ttlSecs":1800}]}`,
-			wantBal:   0,
+			name:    "部分坑位额度耗尽，与有额度坑位一并累加",
+			body:    `{"balances":{"0":{"remaining":0,"usageLimit":10000},"1":{"remaining":500.5,"usageLimit":10000}}}`,
+			wantBal: 500.5,
 		},
 		{
-			name:      "号池空（无坑位）返回 0",
-			credsBody: `{"total":0,"available":0,"credentials":[]}`,
-			balBody:   `{"balances":[]}`,
-			wantBal:   0,
+			// 实测正价号池（us-t-kiro）即此态：6 个凭据全不可用，面板 10 坑位全 null。
+			// 此时返回 0 会让告警指向「该充值」，而真实问题是号池不可用，故须报错。
+			name:    "全部坑位无可用凭据须报错，不可静默返回 0",
+			body:    `{"balances":{"0":null,"1":null,"2":null,"3":null,"4":null,"5":null,"6":null,"7":null,"8":null,"9":null}}`,
+			wantErr: "均无可用凭据",
 		},
 		{
-			// 上游对未初始化缓存填 remaining=0 + ttlSecs=0，与「余额真为 0」同形，
-			// 全未初始化时必须报错而非返回 0，否则号池刚重启就误报低余额告警。
-			name:      "可用坑位缓存全未初始化须报错",
-			credsBody: `{"credentials":[{"id":1,"disabled":false},{"id":2,"disabled":false}]}`,
-			balBody:   `{"balances":[{"id":1,"remaining":0,"ttlSecs":0},{"id":2,"remaining":0,"ttlSecs":0}]}`,
-			wantErr:   "均未初始化",
+			name:    "balances 字段缺失（多半是 base_url 指向了单实例）",
+			body:    `{"title":"自建东京号池"}`,
+			wantErr: "no balances in response",
 		},
 		{
-			name:      "部分坑位缓存未初始化，只累加可信值",
-			credsBody: `{"credentials":[{"id":1,"disabled":false},{"id":2,"disabled":false}]}`,
-			balBody:   `{"balances":[{"id":1,"remaining":77,"ttlSecs":1800},{"id":2,"remaining":0,"ttlSecs":0}]}`,
-			wantBal:   77,
+			name:    "balances 为空对象",
+			body:    `{"balances":{}}`,
+			wantErr: "均无可用凭据",
 		},
 		{
-			name:      "坑位在余额响应中缺失时跳过，不当 0 累加",
-			credsBody: `{"credentials":[{"id":1,"disabled":false},{"id":9,"disabled":false}]}`,
-			balBody:   `{"balances":[{"id":1,"remaining":42,"ttlSecs":1800}]}`,
-			wantBal:   42,
+			name:    "汇总超限幅拦截",
+			body:    `{"balances":{"0":{"remaining":1e9,"usageLimit":1e9}}}`,
+			wantErr: "exceeds max",
 		},
 		{
-			name:      "余额缓存含已删除坑位时不计入",
-			credsBody: `{"credentials":[{"id":1,"disabled":false}]}`,
-			balBody:   `{"balances":[{"id":1,"remaining":30,"ttlSecs":1800},{"id":99,"remaining":9999,"ttlSecs":1800}]}`,
-			wantBal:   30,
-		},
-		{
-			name:      "单坑余额恰为 0 是合法业务态",
-			credsBody: `{"credentials":[{"id":1,"disabled":false}]}`,
-			balBody:   `{"balances":[{"id":1,"remaining":0,"ttlSecs":86400}]}`,
-			wantBal:   0,
-		},
-		{
-			name:      "汇总超限幅拦截",
-			credsBody: `{"credentials":[{"id":1,"disabled":false}]}`,
-			balBody:   `{"balances":[{"id":1,"remaining":1e9,"ttlSecs":1800}]}`,
-			wantErr:   "exceeds max",
-		},
-		{
-			name:      "坑位列表响应非法 JSON",
-			credsBody: `not-json`,
-			balBody:   `{"balances":[]}`,
-			wantErr:   "坑位列表",
-		},
-		{
-			name:      "余额响应非法 JSON",
-			credsBody: `{"credentials":[{"id":1,"disabled":false}]}`,
-			balBody:   `not-json`,
-			wantErr:   "坑位余额",
+			name:    "非法 JSON",
+			body:    `not-json`,
+			wantErr: "parse response",
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, gotAuth := kiroStubServer(t, tc.credsBody, tc.balBody, http.StatusOK)
+			var gotPath, gotAuth string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath, gotAuth = r.URL.Path, r.Header.Get("x-api-key")
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
 
 			bal, err := QueryBalanceKiro(context.Background(), srv.URL+"/", "kiro-admin-key", 0)
 
@@ -142,15 +93,19 @@ func TestQueryBalanceKiro(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.InDelta(t, tc.wantBal, bal, 1e-9)
-			assert.Equal(t, "kiro-admin-key", *gotAuth, "须用 x-api-key 头鉴权")
+			assert.Equal(t, kiroSlotBalancesPath, gotPath, "须查聚合面板，不得打单实例 admin 接口")
+			assert.Equal(t, "kiro-admin-key", gotAuth, "须用 x-api-key 头鉴权")
 		})
 	}
 }
 
 // TestQueryBalanceKiro_AuthFailure 验证 401 被判定为鉴权失败（而非笼统的上游错误），
-// 让运维能从告警文案直接看出是 adminApiKey 配错，不必翻日志。
+// 让运维能从告警文案直接看出是 API Key 配错，不必翻日志。
 func TestQueryBalanceKiro_AuthFailure(t *testing.T) {
-	srv, _ := kiroStubServer(t, "", "", http.StatusUnauthorized)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
 
 	bal, err := QueryBalanceKiro(context.Background(), srv.URL, "wrong-key", 0)
 
@@ -159,19 +114,14 @@ func TestQueryBalanceKiro_AuthFailure(t *testing.T) {
 	assert.Zero(t, bal)
 }
 
-// TestPollJob_QueryBalanceRoutesKiro 验证 site_type=kiro 路由到号池 Admin API，
-// 且消耗字段留 nil——号池只给额度余额，不给账户级消耗，填入会让累计消耗失真。
+// TestPollJob_QueryBalanceRoutesKiro 验证 site_type=kiro 路由到号池聚合面板，
+// 且消耗字段留 nil——面板只给额度余额，不给账户级消耗，填入会让累计消耗失真。
 func TestPollJob_QueryBalanceRoutesKiro(t *testing.T) {
-	var hitPaths []string
+	var gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hitPaths = append(hitPaths, r.URL.Path)
+		gotPath = r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case kiroCredentialsPath:
-			_, _ = w.Write([]byte(`{"credentials":[{"id":1,"disabled":false}]}`))
-		default:
-			_, _ = w.Write([]byte(`{"balances":[{"id":1,"remaining":123.5,"ttlSecs":1800}]}`))
-		}
+		_, _ = w.Write([]byte(`{"balances":{"0":{"remaining":123.5,"usageLimit":10000},"1":null}}`))
 	}))
 	defer srv.Close()
 
@@ -186,9 +136,8 @@ func TestPollJob_QueryBalanceRoutesKiro(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.InDelta(t, 123.5, snap.Balance, 1e-9)
-	assert.Equal(t, []string{kiroCredentialsPath, kiroCachedBalancePath}, hitPaths,
-		"须批量取缓存余额，不得逐号实时查")
-	assert.Nil(t, snap.Today, "号池不给账户级消耗，须留 nil 交展示层推算")
+	assert.Equal(t, kiroSlotBalancesPath, gotPath)
+	assert.Nil(t, snap.Today, "面板不给账户级消耗，须留 nil 交展示层推算")
 	assert.Nil(t, snap.Week)
 	assert.Nil(t, snap.Month)
 	assert.Nil(t, snap.Total)
