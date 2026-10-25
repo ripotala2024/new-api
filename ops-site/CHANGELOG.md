@@ -2,9 +2,16 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
-## [Unreleased] — tokenaggr 管理员调整令牌额度
+## [Unreleased] — tokenaggr 管理员调整令牌额度 / datasource 新增 kiro 号池站点类型
 
 ### Added
+- **余额监控新增 `kiro` 站点类型，查自建 kiro 号池额度**（`balance_kiro.go` 的 `QueryBalanceKiro`）：Base URL 填号池地址，SK 填号池的 `adminApiKey`，鉴权走 `x-api-key` 头。
+  - **两个接口 join 后汇总**：`GET /api/admin/credentials` 取各坑位启用/冷却态，`GET /api/admin/credentials/balances/cached` 取各坑位缓存余额，按 id 对齐。口径与号池 portal 首页一致（其 `dashboard.tsx` 同样是这两个接口 join）。
+  - **只累加「未禁用且未冷却」坑位的 `remaining`**：禁用/冷却中的号当下取不到额度，计入会让阈值告警迟钝，掩盖号池可用性下滑——而可用性下滑正是这个监控要抓的事。
+  - **不逐号实时查 `/credentials/{id}/balance`**：号池后台已有缓存刷新机制，N 个坑位就是 N 次上游请求，每轮采集都这么打会压垮 kiro 上游。
+  - **两类「余额为 0」必须分开**：可用坑位数为 0（全禁用/冷却）→ 返回 0，是合法业务态，让阈值告警照常触发；可用坑位缓存全未初始化（`ttlSecs=0`）→ 报错，因为上游对未初始化缓存填的是 `remaining=0`（见 kiro.rs `token_manager` 的 `initialized` 字段），与「余额真为 0」同形，照搬会让号池刚重启就误报低余额。
+  - **余额单位是额度数（credits）而非货币**，页面沿用 `$` 前缀展示，数值即额度原值，不做换算。消耗字段一律留 `nil`——号池只给额度余额，不给账户级消耗。
+  - 实测东京号池（1 坑位）返回 4933.97，与 `balances/cached` 原值一致。
 - **tokenaggr 新增管理员调整令牌额度功能**：详情滑窗内新增「额度调整」区，管理员可按金额（人民币/美元等）增加/扣减单个令牌额度。
   - **交互单位是金额**：前端输入金额，后端二次换算成 quota（不信任前端算的 quota）。TOKENS 显示模式下金额语义不成立，此时直接按 quota 整数处理，单位标注从「元」改为「quota」。
   - **二次确认 + 权限门**：点击增加/扣减按钮走 `OpsUI.confirm({danger:true})`，文案明示令牌名、增减方向、金额、前后余额。read 级账号前端自动禁用调整按钮（`data-ops-write` + `OpsPerm.applyReadonly`），后端 authz 门自动拦截。
