@@ -37,6 +37,8 @@ func siteTypeLabel(t string) string {
 	switch t {
 	case "rpa":
 		return "RPA"
+	case "kiro":
+		return "kiro 号池"
 	case "new-api", "":
 		return "new-api"
 	default:

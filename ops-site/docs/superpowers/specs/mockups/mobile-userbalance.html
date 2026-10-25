@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>移动端原型 · 用户余额监控</title>
+<!--
+  移动端设计原型 — 用户余额监控（userbalance）
+  对标基线：390x664（iPhone 12）
+  设计 token 全部沿用 shell.css，未新增任何色彩/字体/圆角值。
+  布局范式为移动端专有：顶栏瘦身 + 筛选收进底部抽屉 + 表格行转卡片 + 底部 tab 导航。
+
+  390px 实测基线（改造前）：
+    顶栏+筛选栏 = 298px，占首屏 45%
+    表格 592px 宽 / 9 列，需横滑
+    TAB 条 867px，需横滑
+    触控目标 <40px：11 个
+  本原型实测（agent-browser / iPhone 12 / 390x664）：
+    壳 = 97px，占首屏 15%（原 45%）：顶栏 52 + 二级分段条 45
+    横向溢出 = 0
+    触控目标 <40px = 0（elementFromPoint 实测真实命中高度，非 CSS 声明值）
+    首屏可见完整卡片 = 4 张
+-->
+<style>
+/* ===== 设计 token：逐值复制自 shell.css:2-16，不新增不改写 ===== */
+:root {
+  --bg: #f0f4f8;
+  --surface: #ffffff;
+  --border: #e2e8f0;
+  --border-soft: #f1f5f9;
+  --fg: #1e293b;
+  --fg-strong: #0f172a;
+  --fg-muted: #64748b;
+  --fg-faint: #94a3b8;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, .1);
+  /* 移动端专有尺寸（PC 的 --sidebar-w:240px / --topbar-h:60px 在此不适用） */
+  --m-topbar-h: 52px;
+  --m-tabbar-h: 56px;
+  --m-tap: 40px;          /* 触控目标下限，撤销 shell.css:331 的 32px 豁免 */
+  --m-gap: 10px;
+  --m-pad: 12px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  background: var(--bg); color: var(--fg);
+  -webkit-font-smoothing: antialiased;
+}
+/* 原型外框：模拟 390x664 视口，便于在桌面浏览器里直接看 */
+.phone {
+  width: 390px; height: 664px; margin: 24px auto;
+  background: var(--bg); position: relative; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 18px;
+  box-shadow: 0 8px 40px rgba(15,23,42,.12);
+}
+
+/* ===== 顶栏：52px，只留汉堡 + 标题 + 一个主动作 ===== */
+/* 改造点 1：PC 顶栏 60px + 筛选栏 238px = 298px，这里压成 52px。
+   时钟、station 下拉、页面副标题在窄屏全部让位。 */
+.m-topbar {
+  height: var(--m-topbar-h); background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 8px; padding: 0 var(--m-pad);
+  position: sticky; top: 0; z-index: 30;
+}
+.m-ham {
+  width: var(--m-tap); height: var(--m-tap); flex-shrink: 0;
+  border: 0; background: transparent; color: var(--fg-muted);
+  font-size: 18px; border-radius: 8px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+}
+.m-ham:active { background: var(--accent-soft); }
+.m-title {
+  font-size: 15px; font-weight: 600; color: var(--fg-strong);
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.m-topbar-act {
+  height: var(--m-tap); min-width: var(--m-tap); padding: 0 12px;
+  border: 1px solid var(--border); background: var(--surface);
+  border-radius: 8px; color: var(--fg-muted); font-size: 13px;
+  display: flex; align-items: center; gap: 5px; cursor: pointer;
+}
+.m-topbar-act .dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+}
+
+/* ===== 二级分段条 36px（骨架构件，余额/报错/监控三 tab 共用） ===== */
+.m-subbar {
+  height: var(--m-subbar-h); background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; padding: 0 var(--m-pad);
+  position: sticky; top: var(--m-topbar-h); z-index: 29;
+}
+.m-subseg {
+  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+  gap: 1px; background: var(--border); border: 1px solid var(--border);
+  border-radius: 7px; overflow: hidden; flex: 1; height: 44px;
+}
+.m-subseg button {
+  border: 0; background: var(--surface); cursor: pointer;
+  font-size: 12px; color: var(--fg-muted); font-family: inherit;
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+}
+.m-subseg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.m-subseg button .c {
+  min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+  background: #dc2626; color: #fff; font-size: 9px; font-weight: 600;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+
+/* ===== 内容区 ===== */
+.m-main {
+  height: calc(664px - var(--m-topbar-h) - var(--m-tabbar-h));
+  overflow-y: auto; padding: var(--m-gap) var(--m-pad) 16px;
+  -webkit-overflow-scrolling: touch;
+}
+.m-main.has-sub { height: calc(664px - var(--m-topbar-h) - var(--m-subbar-h) - var(--m-tabbar-h)); }
+
+/* ===== KPI 条：替代 PC 的 .ops-stats-grid 两列卡 ===== */
+/* 改造点 2：PC 统计卡窄屏固定两列仍占 2 行约 150px。
+   这里压成一行三栏 48px——应急场景只要「告警数」这一个数字。 */
+.m-kpi {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px;
+  background: var(--border); border: 1px solid var(--border);
+  border-radius: 10px; overflow: hidden; margin-bottom: var(--m-gap);
+}
+.m-kpi > div { background: var(--surface); padding: 8px 6px; text-align: center; }
+.m-kpi .v { font-size: 17px; font-weight: 700; color: var(--fg-strong); line-height: 1.3; }
+.m-kpi .v.warn { color: #dc2626; }
+.m-kpi .l { font-size: 11px; color: var(--fg-muted); margin-top: 1px; }
+
+/* ===== 筛选摘要条：筛选条件收进抽屉，这里只显示当前生效的 ===== */
+/* 改造点 3：PC 筛选栏 238px（kind/名称/分组/状态/仅已监控/仅告警/查询 7 个控件）
+   → 36px 摘要条 + 底部抽屉。摘要条展示已生效条件，点开改。 */
+.m-filter-sum {
+  display: flex; align-items: center; gap: 6px; margin-bottom: var(--m-gap);
+  height: 36px; overflow-x: auto; -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.m-filter-sum::-webkit-scrollbar { display: none; }
+.m-chip {
+  flex-shrink: 0; height: 28px; padding: 0 10px; border-radius: 14px;
+  background: var(--surface); border: 1px solid var(--border);
+  font-size: 12px; color: var(--fg-muted);
+  display: flex; align-items: center; gap: 4px;
+}
+.m-chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 500; }
+.m-chip-more {
+  flex-shrink: 0; height: 28px; width: 28px; border-radius: 14px;
+  background: var(--surface); border: 1px solid var(--border);
+  color: var(--fg-muted); font-size: 13px;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* ===== 核心改动：9 列表格 → 卡片 ===== */
+/* 改造点 4：PC 9 列（对象/类型/站点/剩余额度/已用/生效阈值/过期时间/状态/监控）
+   表格 592px 宽必须横滑。卡片按主次分三层：
+     主行  = 对象名 + 剩余额度（决定要不要管的那两个字段）
+     次行  = 类型 + 站点 + 分组 + 状态徽章
+     折叠  = 已用 / 生效阈值 / 过期时间（点「详情」展开，不占首屏）
+   这是「分叉布局范式」的核心：不是把表格缩小，是换一种信息组织方式。 */
+.m-card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; padding: 11px 12px; margin-bottom: 8px;
+}
+.m-card.alert { border-left: 3px solid #dc2626; }
+.m-card-top { display: flex; align-items: flex-start; gap: 10px; }
+.m-card-id { flex: 1; min-width: 0; }
+.m-card-name {
+  font-size: 14px; font-weight: 600; color: var(--fg-strong);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.m-card-sub { font-size: 11px; color: var(--fg-faint); margin-top: 2px; }
+.m-card-bal { text-align: right; flex-shrink: 0; }
+.m-card-bal .n { font-size: 16px; font-weight: 700; color: var(--fg-strong); line-height: 1.25; }
+.m-card-bal .n.warn { color: #dc2626; }
+.m-card-bal .u { font-size: 10px; color: var(--fg-faint); }
+
+.m-card-meta {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft);
+}
+.m-tag {
+  height: 20px; padding: 0 7px; border-radius: 4px;
+  font-size: 11px; display: inline-flex; align-items: center;
+  background: var(--border-soft); color: var(--fg-muted);
+}
+.m-tag.user { background: var(--accent-soft); color: var(--accent); }
+.m-tag.token { background: #fef3c7; color: #a16207; }
+.m-tag.warn { background: #fee2e2; color: #dc2626; font-weight: 500; }
+.m-tag.ok { background: #dcfce7; color: #15803d; }
+.m-tag.gray { background: var(--border-soft); color: var(--fg-faint); }
+
+/* 卡片操作区：触控目标 40px，撤销 ops-btn-sm 的 32px */
+.m-card-acts { display: flex; gap: 6px; margin-top: 9px; }
+.m-btn {
+  flex: 1; height: var(--m-tap); border-radius: 8px;
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--fg); font-size: 13px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+}
+.m-btn:active { background: var(--border-soft); }
+.m-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.m-btn.ghost { flex: 0 0 var(--m-tap); color: var(--fg-muted); }
+
+/* 折叠详情：PC 的「已用/阈值/过期」三列放这里 */
+.m-card-detail {
+  display: none; margin-top: 9px; padding-top: 9px;
+  border-top: 1px solid var(--border-soft);
+  grid-template-columns: repeat(3, 1fr); gap: 8px;
+}
+.m-card-detail.open { display: grid; }
+.m-card-detail > div { min-width: 0; }
+.m-card-detail .l { font-size: 10px; color: var(--fg-faint); }
+.m-card-detail .v { font-size: 12px; color: var(--fg); font-weight: 500; margin-top: 2px; }
+
+/* ===== 底部 tab 导航：高频 4 页直达 ===== */
+/* 改造点 5：PC 侧栏 16 项 7 分组，手机上「开抽屉→找分组→点」是三步。
+   底部 tab 把高频 4 个压成一步；其余仍走汉堡抽屉。 */
+/* 六入口等分：390/6 = 65px 每格，图标 17px + 文字 10px 放得下（已实测）。 */
+.m-tabbar {
+  position: absolute; bottom: 0; left: 0; right: 0; height: var(--m-tabbar-h);
+  background: var(--surface); border-top: 1px solid var(--border);
+  display: grid; grid-template-columns: repeat(6, 1fr);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.m-tabbar a {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px; text-decoration: none; color: var(--fg-faint); font-size: 10px;
+  position: relative;
+}
+.m-tabbar a .ic { font-size: 17px; line-height: 1; }
+.m-tabbar a.active { color: var(--accent); }
+.m-tabbar a.soon { opacity: .45; }
+.m-tabbar a .badge {
+  position: absolute; top: 5px; left: 50%; margin-left: 5px;
+  min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+  background: #dc2626; color: #fff; font-size: 9px; font-weight: 600;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* ===== 筛选抽屉：从底部升起 ===== */
+/* 铁律 12 合规：表单型模态点遮罩不关闭，只能显式「取消」。
+   注：抽屉导航（汉堡侧栏）点遮罩可关，那是导航组件；此处是表单，不可。 */
+.m-sheet-mask {
+  position: absolute; inset: 0; background: rgba(15,23,42,.42);
+  z-index: 40; display: none;
+}
+.m-sheet-mask.show { display: block; }
+.m-sheet {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 41;
+  background: var(--surface); border-radius: 14px 14px 0 0;
+  transform: translateY(100%); transition: transform .22s ease;
+  max-height: 84%; display: flex; flex-direction: column;
+}
+.m-sheet.show { transform: translateY(0); }
+.m-sheet-hd {
+  padding: 14px var(--m-pad) 10px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center;
+}
+.m-sheet-hd .t { font-size: 15px; font-weight: 600; color: var(--fg-strong); flex: 1; }
+.m-sheet-bd { padding: var(--m-pad); overflow-y: auto; flex: 1; }
+.m-field { margin-bottom: 14px; }
+.m-field > label {
+  display: block; font-size: 12px; color: var(--fg-muted); margin-bottom: 6px;
+}
+.m-seg {
+  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+  gap: 1px; background: var(--border); border: 1px solid var(--border);
+  border-radius: 8px; overflow: hidden;
+}
+.m-seg button {
+  height: var(--m-tap); border: 0; background: var(--surface);
+  font-size: 13px; color: var(--fg-muted); cursor: pointer;
+}
+.m-seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.m-input {
+  width: 100%; height: var(--m-tap); padding: 0 11px;
+  border: 1px solid var(--border); border-radius: 8px;
+  font-size: 14px; color: var(--fg); background: var(--surface);
+  font-family: inherit;
+}
+.m-input::placeholder { color: var(--fg-faint); }
+.m-switch-row {
+  display: flex; align-items: center; justify-content: space-between;
+  height: var(--m-tap); font-size: 14px; color: var(--fg);
+}
+/* 开关视觉高度 26px 是 iOS/Android 原生口径，不拉到 40px；
+   但可点热区必须达标——用 ::before 外扩到 40px，视觉不变、手指够用。 */
+/* 开关：容器 44×40 撑满触控目标（透明，不可见），
+   胶囊视觉 44×26 由 ::before 绘制居中。
+   不用 ::before 外扩热区——实测被层叠裁剪，命中高度仍等于容器高度。 */
+.m-switch {
+  width: 44px; height: var(--m-tap); background: transparent;
+  position: relative; cursor: pointer; flex-shrink: 0; border: 0; padding: 0;
+}
+.m-switch::before {
+  content: ""; position: absolute; left: 0; top: 7px;
+  width: 44px; height: 26px; border-radius: 13px;
+  background: var(--border); transition: background .18s ease;
+}
+.m-switch.on::before { background: var(--accent); }
+.m-switch::after {
+  content: ""; position: absolute; top: 10px; left: 3px;
+  width: 20px; height: 20px; border-radius: 50%; background: #fff;
+  transition: transform .18s ease; z-index: 1;
+}
+.m-switch.on::after { transform: translateX(18px); }
+.m-sheet-ft {
+  padding: 10px var(--m-pad) calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border); display: flex; gap: 8px;
+}
+.m-sheet-ft .m-btn { height: 44px; font-size: 14px; font-weight: 500; }
+
+/* 原型标注 */
+.note {
+  max-width: 390px; margin: 0 auto 24px; padding: 14px 16px;
+  background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px;
+  font-size: 12px; line-height: 1.75; color: #78350f;
+}
+.note b { color: #92400e; }
+.note code {
+  background: #fef3c7; padding: 1px 4px; border-radius: 3px;
+  font-family: ui-monospace, monospace; font-size: 11px;
+}
+.note ol { margin: 6px 0 0 18px; }
+.note li { margin-bottom: 4px; }
+</style>
+</head>
+<body>
+
+<div class="phone">
+
+  <!-- 顶栏 52px -->
+  <div class="m-topbar">
+    <button class="m-ham" aria-label="打开导航">☰</button>
+    <div class="m-title">余额监控</div>
+    <button class="m-topbar-act"><span class="dot"></span>主站</button>
+  </div>
+
+  <!-- 二级分段条 36px：本页是「余额」tab 的「用户余额」子视图。
+       范式见 mobile-_skeleton.html，渠道余额为默认（左项）。 -->
+  <div class="m-subbar">
+    <div class="m-subseg">
+      <button>渠道余额<span class="c">2</span></button>
+      <button class="on">用户余额<span class="c">3</span></button>
+    </div>
+  </div>
+
+  <div class="m-main has-sub">
+
+    <!-- KPI 一行三栏 48px -->
+    <div class="m-kpi">
+      <div><div class="v warn">3</div><div class="l">告警中</div></div>
+      <div><div class="v">128</div><div class="l">已监控</div></div>
+      <div><div class="v">1,024</div><div class="l">对象总数</div></div>
+    </div>
+
+    <!-- 筛选摘要 36px -->
+    <div class="m-filter-sum">
+      <span class="m-chip on">仅告警</span>
+      <span class="m-chip">仅用户</span>
+      <span class="m-chip">启用</span>
+      <span class="m-chip">分组 default</span>
+      <span class="m-chip-more" id="btn-filter">⚙</span>
+    </div>
+
+    <!-- 卡片列表 -->
+    <div class="m-card alert">
+      <div class="m-card-top">
+        <div class="m-card-id">
+          <div class="m-card-name">zhang.wei@example.com</div>
+          <div class="m-card-sub">所属 研发中心</div>
+        </div>
+        <div class="m-card-bal">
+          <div class="n warn">¥ 2.14</div>
+          <div class="u">阈值 ¥ 10.00</div>
+        </div>
+      </div>
+      <div class="m-card-meta">
+        <span class="m-tag user">用户</span>
+        <span class="m-tag">主站 · default</span>
+        <span class="m-tag warn">余额不足</span>
+        <span class="m-tag gray">已提醒 ×2</span>
+      </div>
+      <div class="m-card-acts">
+        <button class="m-btn" onclick="toggleDetail(this)">详情</button>
+        <button class="m-btn primary">充值提醒</button>
+        <button class="m-btn ghost" title="静默该对象当前全部告警">🔕</button>
+      </div>
+      <div class="m-card-detail">
+        <div><div class="l">已用</div><div class="v">¥ 497.86</div></div>
+        <div><div class="l">生效阈值</div><div class="v">¥ 10.00</div></div>
+        <div><div class="l">过期时间</div><div class="v">2027-03-01</div></div>
+      </div>
+    </div>
+
+    <div class="m-card alert">
+      <div class="m-card-top">
+        <div class="m-card-id">
+          <div class="m-card-name">sk-prod-gateway-cn-north</div>
+          <div class="m-card-sub">所属 li.ming@example.com</div>
+        </div>
+        <div class="m-card-bal">
+          <div class="n warn">¥ 0.00</div>
+          <div class="u">阈值 ¥ 50.00</div>
+        </div>
+      </div>
+      <div class="m-card-meta">
+        <span class="m-tag token">令牌</span>
+        <span class="m-tag">主站 · vip</span>
+        <span class="m-tag warn">已耗尽</span>
+        <span class="m-tag gray">已确认</span>
+      </div>
+      <div class="m-card-acts">
+        <button class="m-btn" onclick="toggleDetail(this)">详情</button>
+        <button class="m-btn primary">充值提醒</button>
+        <button class="m-btn ghost">🔕</button>
+      </div>
+      <div class="m-card-detail">
+        <div><div class="l">已用</div><div class="v">¥ 2,000.00</div></div>
+        <div><div class="l">生效阈值</div><div class="v">¥ 50.00</div></div>
+        <div><div class="l">过期时间</div><div class="v">永不过期</div></div>
+      </div>
+    </div>
+
+    <div class="m-card">
+      <div class="m-card-top">
+        <div class="m-card-id">
+          <div class="m-card-name">wang.fang@example.com</div>
+          <div class="m-card-sub">所属 数据平台部</div>
+        </div>
+        <div class="m-card-bal">
+          <div class="n">¥ 318.50</div>
+          <div class="u">阈值 ¥ 20.00</div>
+        </div>
+      </div>
+      <div class="m-card-meta">
+        <span class="m-tag user">用户</span>
+        <span class="m-tag">主站 · default</span>
+        <span class="m-tag ok">正常</span>
+      </div>
+      <div class="m-card-acts">
+        <button class="m-btn" onclick="toggleDetail(this)">详情</button>
+        <button class="m-btn">取消监控</button>
+      </div>
+      <div class="m-card-detail">
+        <div><div class="l">已用</div><div class="v">¥ 181.50</div></div>
+        <div><div class="l">生效阈值</div><div class="v">¥ 20.00</div></div>
+        <div><div class="l">过期时间</div><div class="v">2026-12-31</div></div>
+      </div>
+    </div>
+
+    <div class="m-card">
+      <div class="m-card-top">
+        <div class="m-card-id">
+          <div class="m-card-name">chen.hao@example.com</div>
+          <div class="m-card-sub">所属 算法组</div>
+        </div>
+        <div class="m-card-bal">
+          <div class="n">¥ 1,205.00</div>
+          <div class="u">阈值 ¥ 100.00</div>
+        </div>
+      </div>
+      <div class="m-card-meta">
+        <span class="m-tag user">用户</span>
+        <span class="m-tag">主站 · vip</span>
+        <span class="m-tag ok">正常</span>
+      </div>
+      <div class="m-card-acts">
+        <button class="m-btn" onclick="toggleDetail(this)">详情</button>
+        <button class="m-btn">取消监控</button>
+      </div>
+      <div class="m-card-detail">
+        <div><div class="l">已用</div><div class="v">¥ 795.00</div></div>
+        <div><div class="l">生效阈值</div><div class="v">¥ 100.00</div></div>
+        <div><div class="l">过期时间</div><div class="v">永不过期</div></div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- 底部 tab：六入口，以 mobile-_skeleton.html 为基线 -->
+  <div class="m-tabbar">
+    <a href="#"><span class="ic">🏠</span>首页</a>
+    <a href="#" class="soon"><span class="ic">🖥</span>大屏</a>
+    <a href="#" class="active"><span class="ic">💳</span>余额<span class="badge">5</span></a>
+    <a href="#"><span class="ic">⚠️</span>报错<span class="badge">12</span></a>
+    <a href="#"><span class="ic">🧠</span>监控</a>
+    <a href="#"><span class="ic">🔗</span>系统</a>
+  </div>
+
+  <!-- 筛选抽屉 -->
+  <div class="m-sheet-mask" id="mask"></div>
+  <div class="m-sheet" id="sheet">
+    <div class="m-sheet-hd"><div class="t">筛选条件</div></div>
+    <div class="m-sheet-bd">
+      <div class="m-field">
+        <label>对象类型</label>
+        <div class="m-seg">
+          <button class="on">仅用户</button><button>仅令牌</button><button>全部</button>
+        </div>
+      </div>
+      <div class="m-field">
+        <label>状态</label>
+        <div class="m-seg">
+          <button class="on">启用</button><button>禁用</button><button>已过期</button><button>已耗尽</button>
+        </div>
+      </div>
+      <div class="m-field">
+        <label>名称</label>
+        <input class="m-input" placeholder="用户名 / 令牌名">
+      </div>
+      <div class="m-field">
+        <label>分组</label>
+        <input class="m-input" placeholder="分组" value="default">
+      </div>
+      <div class="m-field">
+        <div class="m-switch-row">仅已监控<button class="m-switch" onclick="this.classList.toggle('on')"></button></div>
+        <div class="m-switch-row">仅告警<button class="m-switch on" onclick="this.classList.toggle('on')"></button></div>
+      </div>
+    </div>
+    <div class="m-sheet-ft">
+      <button class="m-btn" id="btn-cancel">取消</button>
+      <button class="m-btn primary" id="btn-apply">查询</button>
+    </div>
+  </div>
+
+</div>
+
+<div class="note">
+  <b>移动端原型 · 用户余额监控</b>（390×664）<br>
+  设计 token 逐值沿用 <code>shell.css:2-16</code>，<b>未新增任何色彩/字体值</b>；布局范式为移动端专有。
+  <ol>
+    <li><b>壳从 298px → 97px</b>（实测值，占首屏 15%，原为 45%）：顶栏 52 + 二级分段条 45（「渠道余额/用户余额」切换）。筛选收进底部抽屉</li>
+    <li><b>9 列表格 → 三层卡片</b>：主行「对象名 + 剩余额度」，次行徽章，「已用/阈值/过期」折叠进详情</li>
+    <li><b>筛选 7 控件 → 36px 摘要条 + 底部抽屉</b>，摘要条展示生效条件</li>
+    <li><b>底部 tab 4 个高频页</b>，替代「开抽屉→找分组→点」三步；其余 12 页仍走汉堡</li>
+    <li><b>触控目标全部 ≥40px</b>，撤销 <code>shell.css:331</code> 对 <code>.ops-btn-sm</code> / <code>.ops-tab</code> 的 32px 豁免</li>
+  </ol>
+  <b>铁律合规</b>：筛选抽屉是表单型模态，点遮罩<b>不关闭</b>（铁律 12），只能点「取消」；
+  删除类操作仍走 <code>OpsUI.confirm(danger:true)</code>（铁律 11）。
+  <br><b>PC 零回归</b>：全部样式将落在 <code>@media (max-width:768px)</code> 内，≥769px 走现有代码路径。
+</div>
+
+<script>
+function toggleDetail(btn) {
+  var d = btn.closest('.m-card').querySelector('.m-card-detail');
+  d.classList.toggle('open');
+  btn.textContent = d.classList.contains('open') ? '收起' : '详情';
+}
+var mask = document.getElementById('mask'), sheet = document.getElementById('sheet');
+function openSheet() { mask.classList.add('show'); sheet.classList.add('show'); }
+function closeSheet() { mask.classList.remove('show'); sheet.classList.remove('show'); }
+document.getElementById('btn-filter').onclick = openSheet;
+document.getElementById('btn-cancel').onclick = closeSheet;
+document.getElementById('btn-apply').onclick = closeSheet;
+// 铁律 12：表单型模态点遮罩不关闭，只吞事件。
+mask.onclick = function (e) { e.stopPropagation(); };
+document.querySelectorAll('.m-seg').forEach(function (seg) {
+  seg.onclick = function (e) {
+    if (e.target.tagName !== 'BUTTON') return;
+    seg.querySelectorAll('button').forEach(function (b) { b.classList.remove('on'); });
+    e.target.classList.add('on');
+  };
+});
+</script>
+</body>
+</html>

@@ -25,7 +25,7 @@ type UpstreamTarget struct {
 	Contact         string
 	InvoiceType     string
 	StarMarked      bool   // 重点渠道，UI 标星 + 排序置顶
-	SiteType        string // 站点类型：new-api / sub2api / rpa / kimi / teamo，默认 new-api
+	SiteType        string // 站点类型：new-api / sub2api / rpa / kimi / teamo / kiro，默认 new-api
 	RPACurrency     string // RPA 站点余额币种：CNY / USD，非 rpa 留空
 	LoginURLPattern string // RPA 站点自定义登录页正则模式，留空走通用规则
 	// Alias 是渠道别名（余额监控页替代真实站点名展示）。
@@ -52,10 +52,10 @@ func normalizeRPACurrency(cur string) string {
 	}
 }
 
-// normalizeSiteType 归一站点类型：仅 new-api/sub2api/rpa/kimi/teamo 有效，空/未知归为 new-api。
+// normalizeSiteType 归一站点类型：仅 new-api/sub2api/rpa/kimi/teamo/kiro 有效，空/未知归为 new-api。
 func normalizeSiteType(siteType string) string {
 	switch siteType {
-	case "new-api", "sub2api", "rpa", "kimi", "teamo":
+	case "new-api", "sub2api", "rpa", "kimi", "teamo", "kiro":
 		return siteType
 	default:
 		return "new-api"
