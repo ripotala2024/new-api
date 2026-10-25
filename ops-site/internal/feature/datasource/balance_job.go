@@ -479,7 +479,7 @@ func (j *PollJob) allowAlert(ctx context.Context, targetID int64, alertType stri
 }
 
 // queryBalance 按站点类型分发余额抓取：rpa 走 CDP（BaseURL=余额页，SK=适配器名），
-// kimi/sub2api 走各自官方 API，其余走通用 HTTP API（queryFn）。
+// kimi/sub2api/teamo/kiro 走各自官方 API，其余走通用 HTTP API（queryFn）。
 // RPA 抓取函数未注入时显式报错，便于定位配置缺失。
 // RPA 站点检测登录态：URL 模式匹配或 auth-expired 错误码触发保护，暂停采集并告警。
 func (j *PollJob) queryBalance(ctx context.Context, t datasourcestore.UpstreamTarget) (RPASnapshot, error) {
@@ -530,6 +530,15 @@ func (j *PollJob) queryBalance(ctx context.Context, t datasourcestore.UpstreamTa
 	// TeamoRouter 官方开放接口分支：同 sub2api，消耗字段是 Key 维度不可用，留 nil。
 	if t.SiteType == "teamo" {
 		bal, err := QueryBalanceTeamo(ctx, t.BaseURL, t.SK, t.UserID)
+		if err != nil {
+			return RPASnapshot{}, err
+		}
+		return RPASnapshot{Balance: bal}, nil
+	}
+
+	// 自建 kiro 号池分支：汇总各坑位可用额度，号池不给账户级消耗，消耗字段留 nil。
+	if t.SiteType == "kiro" {
+		bal, err := QueryBalanceKiro(ctx, t.BaseURL, t.SK, t.UserID)
 		if err != nil {
 			return RPASnapshot{}, err
 		}

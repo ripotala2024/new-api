@@ -2,6 +2,7 @@ package datasourcestore
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -198,6 +199,35 @@ func TestListUpstream_NoConfigMeansZeroThreshold(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, all, 1)
 	assert.Equal(t, 0.0, all[0].Threshold) // 无 config = 不告警
+}
+
+// TestUpstreamSiteTypeNormalization 锁定 site_type 白名单的落库语义：
+// 已支持类型原样保留，未知类型（含拼写变体）兜底为 new-api。
+// 新增类型若漏加白名单，站点会静默按 new-api 口径采集余额且界面无任何提示，故在 store 层直接锁。
+func TestUpstreamSiteTypeNormalization(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	cases := []struct{ in, want string }{
+		{"kiro", "kiro"},
+		{"new-api", "new-api"},
+		{"sub2api", "sub2api"},
+		{"rpa", "rpa"},
+		{"kimi", "kimi"},
+		{"teamo", "teamo"},
+		{"", "new-api"},
+		{"KIRO", "new-api"},    // 大小写变体不在白名单，兜底
+		{"unknown", "new-api"}, // 未知类型兜底
+	}
+	for i, c := range cases {
+		id, err := s.CreateUpstream(ctx, UpstreamTarget{
+			Name: fmt.Sprintf("site-%d", i), BaseURL: "https://x.com", SK: "sk-x", Enabled: true, SiteType: c.in,
+		})
+		require.NoError(t, err)
+		got, err := s.GetUpstream(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, c.want, got.SiteType, "input %q", c.in)
+	}
 }
 
 // TestUpstreamHistoryScrapedRoundTrip 验证页面直抓消耗字段写入 history 后可原样读回，
