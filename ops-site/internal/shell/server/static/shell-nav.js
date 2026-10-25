@@ -188,6 +188,46 @@
     return PORTALS.find((p) => active === p.prefix || active.startsWith(p.prefix + ":")) || null;
   }
 
+  // ---- 移动端底部 tab 栏 ----
+  // 这是全站共用外壳构件（每个窄屏页面都要出现），故放外壳而非单个 feature——
+  // 放 feature 里会导致 24 个页面各自引入一遍。
+  // activeFor 列出该 tab 应高亮的 OPS_ACTIVE 值；空数组表示永不高亮（如未开发的大屏）。
+  const MOBILE_TABS = [
+    { key: "mhome", label: "首页", icon: "🏠", href: "/f/mhome/", activeFor: ["mhome"] },
+    { key: "bigscreen", label: "大屏", icon: "🖥", href: null, soon: "数据大屏开发中", activeFor: [] },
+    { key: "balance", label: "余额", icon: "💳", href: "/f/datasource/monitor", activeFor: ["datasource-monitor", "userbalance"] },
+    { key: "errors", label: "报错", icon: "⚠️", href: "/f/errmon/", activeFor: ["errmon", "latmon"] },
+    { key: "monitor", label: "监控", icon: "🧠", href: "/f/mhome/monitor", activeFor: ["mhome:monitor"] },
+    { key: "linked", label: "系统", icon: "🗂", href: "/f/datasource/linked", activeFor: ["datasource:linked", "linked-sites"] },
+  ];
+
+  // renderTabbar 注入底部 tab 栏。显隐一律由 CSS 媒体查询负责，JS 只注入一次并设 .active——
+  // 若靠 JS 按 matchMedia 增删 DOM，跨断点（旋屏 / 拖窗）会残留错位的 fixed 元素遮挡内容。
+  function renderTabbar(active) {
+    const links = MOBILE_TABS.map((t) => {
+      const on = t.activeFor.indexOf(active) >= 0;
+      // 未开发的 tab 不给 href：避免点出 404。点击走 OpsUI.toast（铁律 11）。
+      const href = t.href ? ` href="${t.href}"` : "";
+      return `<a${href} class="ops-tabbar-item${on ? " active" : ""}${t.soon ? " soon" : ""}` +
+        `" data-tab-key="${escapeHTML(t.key)}">` +
+        `<span class="ic">${t.icon}</span><span class="tx">${escapeHTML(t.label)}</span></a>`;
+    }).join("");
+    const bar = el(`<nav class="ops-tabbar" aria-label="移动端主导航">${links}</nav>`);
+    document.body.appendChild(bar);
+
+    // 事件委托：未开发项提示而不跳转。
+    bar.addEventListener("click", (e) => {
+      const a = e.target.closest(".ops-tabbar-item");
+      if (!a) return;
+      const tab = MOBILE_TABS.find((t) => t.key === a.getAttribute("data-tab-key"));
+      if (tab && tab.soon) {
+        e.preventDefault();
+        OpsUI.toast(tab.soon);
+      }
+    });
+    return bar;
+  }
+
   // 与后端 linked_icon.go 的 iconRules 保持一致（顺序即优先级）。仅在站点 icon 为空时兜底。
   const LINKED_ICON_RULES = [
     { kw: ["北京", "中国", "cn"], icon: "🇨🇳" },
@@ -411,6 +451,8 @@
 
     document.body.prepend(topbar);
     document.body.prepend(sidebar);
+    // 底部 tab 栏：DOM 始终注入，宽屏由 CSS 隐藏（见 renderTabbar 注释）。
+    renderTabbar(active);
     // 真壳已注入：隐藏 CSS 骨架占位（shell.css 的 ::before/::after），真壳无缝盖上，消除 FOUC。
     document.body.classList.add("ops-shell-ready");
 

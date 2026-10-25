@@ -270,6 +270,10 @@ body.ops-modal-open { overflow: hidden; }
    桌面态 display:none；窄屏打开时 JS 切 display（滚动锁按 display 判定可见性）。 */
 .ops-nav-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 99; display: none; }
 
+/* 底部 tab 栏：桌面 display:none（DOM 仍在，高度为 0，不占布局）。
+   显隐全交媒体查询——JS 若按 matchMedia 增删 DOM，跨断点会残留错位的 fixed 元素。 */
+.ops-tabbar { display: none; }
+
 /* ---- 外壳骨架占位（消除 FOUC 闪屏）----
    服务端 HTML 的 body 仅含 <main>，侧栏/顶栏由 shell-nav.js 拉完 /api/nav 才注入。
    注入前 main 已按 margin-left/top 定位绘制，左侧/顶部留白 → 每次整页跳转闪一下。
@@ -350,6 +354,27 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
   .ops-card-detail.open { display: grid; }
   .ops-card-detail .l { font-size: 10px; color: var(--fg-faint); }
   .ops-card-detail .v { font-size: 12px; color: var(--fg); font-weight: 500; margin-top: 2px; word-break: break-word; }
+
+  /* ---- 移动端底部 tab 栏 ---- */
+  /* 六项等分（390px 下每格 65px，骨架 mockup 实测文字无截断）。
+     安全区（iPhone 底部横条）叠加在 tab 高度之上，否则末项被横条压住。 */
+  .ops-tabbar {
+    display: grid; grid-template-columns: repeat(6, 1fr);
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 150;
+    height: calc(var(--m-tabbar-h) + env(safe-area-inset-bottom));
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--surface); border-top: 1px solid var(--border);
+  }
+  .ops-tabbar-item {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    text-decoration: none; color: var(--fg-faint); font-size: 10px; position: relative;
+  }
+  .ops-tabbar-item .ic { font-size: 19px; line-height: 1; }
+  .ops-tabbar-item .tx { line-height: 1.2; }
+  .ops-tabbar-item.active { color: var(--accent); }
+  .ops-tabbar-item.soon { opacity: .45; }
+  /* 内容区为 tab 栏留底，否则末行内容被固定定位的 tab 遮住。 */
+  .ops-main { padding-bottom: calc(var(--m-tabbar-h) + env(safe-area-inset-bottom) + 14px); }
 
   /* ---- 移动端首页：功能入口网格（mhome）---- */
   /* 替代 PC 侧栏的「开抽屉 → 找分组 → 点」三步，网格压成一步。
