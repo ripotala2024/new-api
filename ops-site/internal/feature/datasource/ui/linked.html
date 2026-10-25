@@ -8,11 +8,22 @@
 <style>
 body.ops-embed{min-height:100vh;}
 .ops-embed .ops-main{margin:0;padding:0;width:100%;min-height:100vh;}
+
+/* 窄屏且顶层打开（底部 tab「系统」的落点）时本页是访问入口而非维护页：
+   隐藏站点维护 UI、换一句面向访问的说明。两者都用媒体查询而非 JS 改 DOM，
+   拖回桌面宽度时自动恢复成完整的维护页。 */
+.lk-sub-mobile{display:none;}
+@media (max-width:768px){
+  body.lk-standalone .ops-filter-bar{display:none;}
+  body.lk-standalone .lk-sub-pc{display:none;}
+  body.lk-standalone .lk-sub-mobile{display:block;}
+}
 </style>
 </head>
 <body class="ops-shell ops-embed">
 <main class="ops-main">
-  <div class="ops-page-sub">关联系统站点维护，供侧栏「关联系统」顶部 TAB 内嵌导航；仅存名称/URL/图标/区域/排序/状态，无凭据</div>
+  <div class="ops-page-sub lk-sub-pc">关联系统站点维护，供侧栏「关联系统」顶部 TAB 内嵌导航；仅存名称/URL/图标/区域/排序/状态，无凭据</div>
+  <div class="ops-page-sub lk-sub-mobile">点击卡片在新标签打开对应系统</div>
 
   <div class="ops-filter-bar">
     <span class="ops-field-label">共 <span id="rowCount">0</span> 个站点</span>
@@ -40,11 +51,16 @@ body.ops-embed{min-height:100vh;}
 <script>
 // 本页有两种身份：PC 上是「数据源设置」页的 iframe 子文档（需跳过外壳避免双层 chrome），
 // 窄屏上是底部 tab「系统」的落点、独立访问（需外壳与底部 tab）。
-// 自顶层窗口打开即判定为后者。
-window.OPS_MOBILE_STANDALONE = window.top === window.self
-  && window.matchMedia("(max-width: 768px)").matches;
-window.OPS_EMBED_NO_CHROME = !window.OPS_MOBILE_STANDALONE;
-if (window.OPS_MOBILE_STANDALONE) document.body.classList.remove("ops-embed");
+//
+// 「是否顶层窗口」在文档生命周期内不会变，可以锁定；但「是否窄屏」会随旋屏/拖窗变化，
+// 故 isMobileStandalone() 每次调用都重算，renderTable 按当时的宽度决定形态——
+// 否则拖到桌面宽度后仍停在 3 列图标网格且站点维护 UI 被藏着，刷新也回不来。
+window.OPS_TOP_LEVEL = window.top === window.self;
+window.isMobileStandalone = () =>
+  window.OPS_TOP_LEVEL && window.matchMedia("(max-width: 768px)").matches;
+// 外壳渲染是一次性的，只能按首帧判定（它决定是否注入侧栏/顶栏/底部 tab）。
+window.OPS_EMBED_NO_CHROME = !window.isMobileStandalone();
+if (window.isMobileStandalone()) document.body.classList.remove("ops-embed");
 </script>
 <script src="/static/shell-nav.js"></script>
 <script src="/static/shell-table.js"></script>
@@ -93,7 +109,8 @@ function renderSysGrid(){
 }
 
 function renderTable(){
-  if (window.OPS_MOBILE_STANDALONE) return renderSysGrid();
+  // 每次重算而非读锁定的标志：旋屏/拖窗后形态要跟着当前宽度走。
+  if (window.isMobileStandalone()) return renderSysGrid();
   const rows = [...allRows].sort((a,b)=>(a.sort||0)-(b.sort||0));
   $('#rowCount').textContent = allRows.length;
   OpsTable.render('#tableMount', {
@@ -214,10 +231,13 @@ $('#addBtn').onclick = openAdd;
 $('#m-save').onclick = doSave;
 // 窄屏独立访问是「访问入口」而非「维护页」：新增/编辑表单在手机上不可用，
 // 整条筛选栏隐藏，站点维护仍在 PC 端「数据源设置」做。
-if (window.OPS_MOBILE_STANDALONE) {
-  document.querySelector('.ops-filter-bar').style.display = 'none';
-  document.querySelector('.ops-page-sub').textContent = '点击卡片在新标签打开对应系统';
-}
+// 隐藏交给 CSS（body.lk-standalone + 媒体查询）：拖回桌面宽度时媒体查询自动失效、
+// 维护 UI 自己回来，不会被 inline style 永久藏住。
+if (window.OPS_TOP_LEVEL) document.body.classList.add('lk-standalone');
+// 旋屏/拖窗跨断点时切换形态（表格 ⇄ 图标网格）。
+window.matchMedia('(max-width: 768px)').addEventListener('change', () => {
+  if (allRows.length || window.isMobileStandalone()) renderTable();
+});
 load();
 if (window.OpsPerm) OpsPerm.applyReadonly();
 </script>

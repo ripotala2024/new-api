@@ -270,9 +270,16 @@ body.ops-modal-open { overflow: hidden; }
    桌面态 display:none；窄屏打开时 JS 切 display（滚动锁按 display 判定可见性）。 */
 .ops-nav-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 99; display: none; }
 
-/* 底部 tab 栏：桌面 display:none（DOM 仍在，高度为 0，不占布局）。
-   显隐全交媒体查询——JS 若按 matchMedia 增删 DOM，跨断点会残留错位的 fixed 元素。 */
-.ops-tabbar { display: none; }
+/* 底部 tab 栏与二级分段条：桌面 display:none（DOM 仍在，高度为 0，不占布局）。
+   显隐全交媒体查询——JS 若按 matchMedia 增删 DOM，跨断点会残留错位的 fixed 元素。
+   .ops-subbar 缺这条基线时会在桌面变成 body(display:flex) 的 static 兄弟，
+   凭空插出一列把内容区整体右推并压窄，且按钮被侧栏盖住点不到。 */
+.ops-tabbar, .ops-subbar { display: none; }
+
+/* 子视图挂载点与「页面原生内容」的互斥显隐同样交给媒体查询。
+   body.ops-subview-alt 表示当前停在非 keep 子视图上：窄屏隐藏原生内容、显示挂载点。
+   桌面不参与该规则 —— 跨断点回到宽屏时原生内容自动恢复，无需 JS 清理状态。 */
+.ops-subview-host { display: none; }
 
 /* ---- 外壳骨架占位（消除 FOUC 闪屏）----
    服务端 HTML 的 body 仅含 <main>，侧栏/顶栏由 shell-nav.js 拉完 /api/nav 才注入。
@@ -362,6 +369,7 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
   /* 条高 52px，内层按钮净高 44px。按钮不靠 ::before 外扩热区——.ops-subseg 需
      overflow:hidden 做圆角裁剪，会把伪元素外扩裁掉（骨架 mockup 实测命中高度
      等于视觉高度），故直接给足高度。 */
+  /* 窄屏才显示分段条（桌面基线是 display:none，见上方） */
   .ops-subbar {
     position: fixed; left: 0; right: 0; top: var(--m-topbar-h); z-index: 98;
     height: var(--m-subbar-h); background: var(--surface);
@@ -390,6 +398,12 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
     margin-top: calc(var(--m-topbar-h) + var(--m-subbar-h));
     min-height: calc(100vh - var(--m-topbar-h) - var(--m-subbar-h));
   }
+  /* 停在非 keep 子视图时：隐藏页面原生内容、显示子视图挂载点。
+     用 class + 媒体查询而非 JS 写 inline display，有两个好处：
+     ① 跨断点回桌面时原生内容自动恢复，不会被 JS 的残留状态永久藏住；
+     ② 不会清掉作者在 HTML 里写的 inline display（如 errmon 分页条的 display:flex）。 */
+  body.ops-subview-alt .ops-main > *:not(.ops-subview-host) { display: none; }
+  body.ops-subview-alt .ops-subview-host { display: block; }
   .ops-subview-loading { padding: 24px 0; text-align: center; font-size: 12px; color: var(--fg-muted); }
   .ops-subview-error {
     background: var(--surface); border: 1px solid var(--border); border-radius: 12px;

@@ -254,6 +254,11 @@ func (s *Server) handleAdminListFeatures(w http.ResponseWriter, r *http.Request)
 	}
 	views := make([]featureView, 0, len(s.opts.AllFeatures))
 	for _, f := range s.opts.AllFeatures {
+		// 鉴权豁免项不出现在角色编辑器里：为它勾权限没有任何效果（authzGate 在
+		// PermLevel 之前就放行了），摆个无意义的复选框只会误导运维。
+		if authzExempt(f.ID()) {
+			continue
+		}
 		views = append(views, featureView{ID: f.ID(), Title: f.Title()})
 	}
 	writeJSON(w, map[string]any{"features": views})

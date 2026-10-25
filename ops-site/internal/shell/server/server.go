@@ -171,6 +171,13 @@ func (s *Server) authzGate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	// 鉴权豁免项（见 group.go 的 authzExemptIDs）：无权限行也放行读请求。
+	// 写请求不豁免——豁免名单的前提就是该 feature 没有写接口，若将来加了写接口，
+	// 它会落到下面的 PermLevel 校验上而非被静默放行。
+	if authzExempt(featureID) && !isWrite {
+		s.mux.ServeHTTP(w, r)
+		return
+	}
 	level, userOK := s.opts.Authz.PermLevel(user, featureID)
 	if !userOK {
 		// 用户不存在或已禁用：重定向登录。

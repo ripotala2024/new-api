@@ -14,8 +14,10 @@
   padding: 0 0 calc(var(--m-tabbar-h) + env(safe-area-inset-bottom));
   display: flex; flex-direction: column;
 }
+/* 本页两个子视图都非 keep，挂载点始终是唯一内容；display 需显式写（基线是 none），
+   且要 flex 撑满而非 block —— 外壳给的是 block。 */
 .ops-main.mm-main .ops-subview-host {
-  position: relative; flex: 1 1 auto; min-height: 0; background: var(--bg);
+  display: block; position: relative; flex: 1 1 auto; min-height: 0; background: var(--bg);
 }
 .ops-main.mm-main .ops-subview-host > iframe {
   position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff;

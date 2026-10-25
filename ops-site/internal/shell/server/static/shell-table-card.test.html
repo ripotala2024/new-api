@@ -19,7 +19,10 @@
 <script>
 (function () {
   const R = [];
-  const ok = (name, pass, detail) => R.push({ name, pass: !!pass, detail: detail || "" });
+  // skipped 是独立字段，不折进 pass —— 否则「视口不对而跳过」在输出里与「真的通过」
+  // 无法区分，调用方看到的是全绿。调用方应要求 0 failed 且 0 skipped。
+  const ok = (name, pass, detail) => R.push({ name, pass: !!pass, skipped: false, detail: detail || "" });
+  const skip = (name, why) => R.push({ name, pass: false, skipped: true, detail: why });
 
   const narrow = window.matchMedia("(max-width: 768px)").matches;
 
@@ -56,15 +59,14 @@
 
   // t1_wide_unchanged：宽屏必须仍渲染 <table>（PC 零回归）。窄屏下该断言不适用，跳过记 pass。
   if (narrow) {
-    ok("t1_wide_unchanged", true, "skipped: viewport is narrow");
+    skip("t1_wide_unchanged", "needs viewport >=769px");
   } else {
     ok("t1_wide_unchanged", !!m1.querySelector("table"), "table=" + !!m1.querySelector("table"));
   }
 
   if (!narrow) {
-    // 宽屏运行时，窄屏专属断言无法判定——标 fail 并说明，强制在手机视口下跑。
     ["t2_narrow_renders_card", "t3_mobile_layering", "t4_missing_mobile_all_fold", "t5_empty_state"]
-      .forEach((n) => ok(n, false, "must run at viewport <=768px"));
+      .forEach((n) => skip(n, "needs viewport <=768px"));
   } else {
     // t2：窄屏渲染卡片，不再有 table
     ok(
@@ -100,8 +102,34 @@
     ok("t5_empty_state", m3.textContent.includes("暂无数据"), "text=[" + m3.textContent.trim().slice(0, 40) + "]");
   }
 
-  window.__RESULTS__ = R;
-  document.querySelector("#out").textContent = JSON.stringify(R, null, 2);
+  // t6：跨断点自动重渲染。窄屏渲染的卡片若留在桌面上，.ops-card-detail 的
+  // display:none 在媒体查询内会失效，折叠区全部摊开——形态与内容双错。
+  // 用真实改宽度的 iframe 验证，不靠伪造 matchMedia。
+  const fr = document.createElement("iframe");
+  fr.style.cssText = "position:fixed;left:-9999px;top:0;border:0;width:390px;height:600px";
+  document.body.appendChild(fr);
+  const fdoc = fr.contentDocument;
+  fdoc.open();
+  fdoc.write('<!DOCTYPE html><html><head><link rel="stylesheet" href="shell.css"></head>'
+    + '<body><div id="m"></div><script src="shell-table.js"><\/script></body></html>');
+  fdoc.close();
+
+  setTimeout(() => {
+    const w = fr.contentWindow;
+    w.OpsTable.render("#m", { title: "跨断点", columns: layeredCols, rows: layeredRows });
+    const narrowCards = fr.contentDocument.querySelectorAll(".ops-card-top").length;
+    fr.style.width = "1280px";
+    setTimeout(() => {
+      const d2 = fr.contentDocument;
+      ok("t6_rerender_on_breakpoint",
+        narrowCards > 0 && !!d2.querySelector("#m table") && d2.querySelectorAll(".ops-card-top").length === 0,
+        "narrowCards=" + narrowCards + " -> desktop table=" + !!d2.querySelector("#m table")
+          + " cards=" + d2.querySelectorAll(".ops-card-top").length);
+      fr.remove();
+      window.__RESULTS__ = R;
+      document.querySelector("#out").textContent = JSON.stringify(R, null, 2);
+    }, 250);
+  }, 150);
 })();
 </script>
 </body>
