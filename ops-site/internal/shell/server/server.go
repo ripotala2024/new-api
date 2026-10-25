@@ -96,6 +96,10 @@ func New(opts Options) *Server {
 			rm.MountRoot(muxRouter{mux: s.mux, prefix: ""}, opts.Deps)
 		}
 		s.jobs = append(s.jobs, f.Jobs()...)
+		// navExcluded 的 feature 路由已挂、鉴权照走，只是不进导航列表（见 group.go）。
+		if navExcluded(f.ID()) {
+			continue
+		}
 		s.nav = append(s.nav, navItem{ID: f.ID(), Title: f.Title(), Path: "/f/" + f.ID() + "/"})
 	}
 	// 首页：重定向到首个已启用 feature（无 feature 时返回提示页）。

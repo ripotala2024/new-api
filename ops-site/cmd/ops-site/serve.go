@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logdegrade"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/logsync"
 	// "github.com/QuantumNous/new-api/ops-site/internal/feature/maintenance" // 暂时下线：数据维护操作过于危险，路由不挂载（Task 6：菜单调整）
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/mhome"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/modeltest"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/sqltpl"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/tokenaggr"
@@ -66,6 +67,8 @@ func allFeatures() []shell.Feature {
 		modeltest.NewFeature(),
 		alert.NewFeature(),
 		benchmark.NewFeature(),
+		// 移动端入口：挂载序不影响展示，它被 group.go 的 navExcluded 排除出侧栏。
+		mhome.NewFeature(),
 	}
 }
 
