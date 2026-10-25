@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>shell-nav 底部 tab 栏自断言页</title>
+<!-- 测试夹具：打桩 /api/nav 让 shell-nav.js 的 render() 跑完，再断言 tab 栏。
+     运行：agent-browser set device "iPhone 12"
+          agent-browser open "file://$PWD/shell-nav-tabbar.test.html"
+          agent-browser eval 'JSON.stringify(window.__RESULTS__)' -->
+<link rel="stylesheet" href="shell.css">
+<style>pre{padding:12px;font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap}</style>
+</head>
+<body class="ops-shell">
+<main class="ops-main"><pre id="out">running…</pre></main>
+<script>
+// 必须在 shell-nav.js 之前：它在 DOMContentLoaded/立即执行时就会 fetch。
+window.OPS_ACTIVE = "errmon";
+window.fetch = function (u) {
+  const s = String(u);
+  if (s.includes("/api/nav")) {
+    return Promise.resolve(new Response(JSON.stringify([
+      { group: "监控", order: 2, items: [
+        { id: "errmon", title: "报错监控", path: "/f/errmon/", level: "write" },
+        { id: "latmon", title: "延迟预警", path: "/f/latmon/", level: "write" },
+      ] },
+    ]), { headers: { "content-type": "application/json" } }));
+  }
+  return Promise.resolve(new Response("[]", { headers: { "content-type": "application/json" } }));
+};
+</script>
+<script src="shell-nav.js"></script>
+<script>
+(function () {
+  const R = [];
+  const ok = (name, pass, detail) => R.push({ name, pass: !!pass, detail: detail || "" });
+  const h = (el) => (el ? Math.round(el.getBoundingClientRect().height) : -1);
+
+  function run() {
+    const narrow = window.matchMedia("(max-width: 768px)").matches;
+    const bar = document.querySelector(".ops-tabbar");
+    const links = bar ? [...bar.querySelectorAll("a")] : [];
+
+    // t1：窄屏注入 .ops-tabbar，6 个 <a> 且可见
+    if (narrow) {
+      ok("t1_narrow_injects_tabbar", !!bar && links.length === 6 && h(bar) > 0,
+        "bar=" + !!bar + " links=" + links.length + " h=" + h(bar));
+    } else {
+      ok("t1_narrow_injects_tabbar", true, "skipped: viewport is wide");
+    }
+
+    // t2：宽屏不占据布局高度（DOM 可以在，但高度必须为 0）
+    if (narrow) {
+      ok("t2_wide_no_tabbar", true, "skipped: viewport is narrow");
+    } else {
+      ok("t2_wide_no_tabbar", !bar || h(bar) === 0, "bar=" + !!bar + " h=" + h(bar));
+    }
+
+    // t3：OPS_ACTIVE="errmon" 命中「报错」tab
+    if (narrow) {
+      const act = links.filter((a) => a.classList.contains("active"));
+      ok("t3_active_from_OPS_ACTIVE",
+        act.length === 1 && act[0].getAttribute("data-tab-key") === "errors",
+        "activeCount=" + act.length + " key=" + (act[0] ? act[0].getAttribute("data-tab-key") : "none"));
+    } else {
+      ok("t3_active_from_OPS_ACTIVE", true, "skipped: viewport is wide");
+    }
+
+    // t4：跨断点三次切换后，宽屏态高度必须回到 0 —— Review Focus #4
+    // JS 不该增删 tab 栏 DOM，显隐全交 CSS 媒体查询；此处用 iframe 真实改宽度验证。
+    const fr = document.createElement("iframe");
+    fr.style.cssText = "position:fixed;left:-9999px;top:0;border:0;width:390px;height:600px";
+    document.body.appendChild(fr);
+    const doc = fr.contentDocument;
+    doc.open();
+    doc.write(
+      '<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width">' +
+      '<link rel="stylesheet" href="shell.css"></head><body class="ops-shell">' +
+      '<main class="ops-main"></main>' +
+      '<script>window.OPS_ACTIVE="errmon";window.fetch=' + String(window.fetch) + ';<\/script>' +
+      '<script src="shell-nav.js"><\/script></body></html>'
+    );
+    doc.close();
+
+    const widths = [1280, 390, 1280];
+    let i = 0;
+    const step = () => {
+      const fbar = () => fr.contentDocument.querySelector(".ops-tabbar");
+      if (i < widths.length) {
+        fr.style.width = widths[i] + "px";
+        i++;
+        setTimeout(step, 120);
+        return;
+      }
+      // 最终停在 1280（宽屏）：高度必须为 0，且不得有残留的 fixed 元素遮挡
+      const b = fbar();
+      const barH = b ? Math.round(b.getBoundingClientRect().height) : 0;
+      const mainPad = parseInt(getComputedStyle(fr.contentDocument.querySelector(".ops-main")).paddingBottom, 10) || 0;
+      ok("t4_cross_breakpoint_cleanup", barH === 0 && mainPad < 56,
+        "after 宽→窄→宽: tabbarH=" + barH + " mainPaddingBottom=" + mainPad);
+
+      // t5：大屏 tab 不得指向会 404 的真实路径
+      const big = links.find((a) => a.getAttribute("data-tab-key") === "bigscreen");
+      const href = big ? big.getAttribute("href") : null;
+      ok("t5_bigscreen_no_dead_link",
+        narrow ? (!!big && (href === null || href === "" || href === "#" || href === "javascript:void(0)")) : true,
+        narrow ? "href=" + JSON.stringify(href) : "skipped: viewport is wide");
+
+      window.__RESULTS__ = R;
+      document.getElementById("out").textContent = JSON.stringify(R, null, 2);
+      fr.remove();
+    };
+    step();
+  }
+
+  // shell-nav.js 的 render() 是 async，等它把外壳注入完再断言。
+  const waitShell = (n) => {
+    if (document.body.classList.contains("ops-shell-ready") || n <= 0) return run();
+    setTimeout(() => waitShell(n - 1), 60);
+  };
+  waitShell(40);
+})();
+</script>
+</body>
+</html>
