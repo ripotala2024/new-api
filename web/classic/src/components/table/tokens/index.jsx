@@ -426,6 +426,7 @@ function TokensPage() {
         token={adjustToken}
         onClose={() => setAdjustVisible(false)}
         onSaved={() => tokensData.refresh && tokensData.refresh()}
+        adminView={view === 'all'}
       />
 
       {userIsAdmin && (

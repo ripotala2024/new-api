@@ -469,18 +469,18 @@ const renderOperations = (
         {t('编辑')}
       </Button>
 
-      {/* 调整余额走 admin-only 的增量接口，故仅在管理员「所有令牌」视图出现。
+      {/* 两个视图都提供：令牌额度是用户给自己设的消费上限而非钱（真正的门槛是
+          账户额度），用户建令牌时本就能任意填写，故自己也能调。「所有令牌」视图
+          走 admin 接口（可跨用户），「我的令牌」走 self 接口（限定 user_id）。
           无限额度令牌没有余额概念，入口置灰。 */}
-      {showOwner && (
-        <Button
-          type='tertiary'
-          size='small'
-          disabled={!!record.unlimited_quota}
-          onClick={() => onOpenAdjustQuota && onOpenAdjustQuota(record)}
-        >
-          {t('调整余额')}
-        </Button>
-      )}
+      <Button
+        type='tertiary'
+        size='small'
+        disabled={!!record.unlimited_quota}
+        onClick={() => onOpenAdjustQuota && onOpenAdjustQuota(record)}
+      >
+        {t('调整余额')}
+      </Button>
 
       {(() => {
         const groupsUnset = isAvailableGroupsUnset(record);

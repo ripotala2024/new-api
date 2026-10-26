@@ -27,6 +27,7 @@ import {
   showSuccess,
   getCurrencyConfig,
   renderQuota,
+  isAdmin,
 } from '../../../../helpers';
 import { displayAmountToQuota } from '../../../../helpers/quota';
 
@@ -40,8 +41,17 @@ const { Text } = Typography;
  * 覆盖写会把这笔扣费抹掉（少扣费）。增量语义由后端用 SQL 原子表达式落库，
  * 与并发扣费天然不冲突。
  */
-const AdjustQuotaModal = ({ visible, token, onClose, onSaved }) => {
+const AdjustQuotaModal = ({
+  visible,
+  token,
+  onClose,
+  onSaved,
+  adminView = false,
+}) => {
   const { t } = useTranslation();
+  const isAdminUser = isAdmin();
+  // 管理员视图仅在确实具备管理员身份时生效，避免普通用户误打 admin 接口
+  const useAdminApi = !!adminView && isAdminUser;
   const [mode, setMode] = useState('add');
   const [amount, setAmount] = useState(null);
   const [remark, setRemark] = useState('');
@@ -69,11 +79,16 @@ const AdjustQuotaModal = ({ visible, token, onClose, onSaved }) => {
 
     setSaving(true);
     try {
-      const res = await API.post(`/api/token/all/${token.id}/quota`, {
-        mode,
-        value,
-        remark,
-      });
+      const res = await API.post(
+        useAdminApi
+          ? `/api/token/all/${token.id}/quota`
+          : `/api/token/${token.id}/quota`,
+        {
+          mode,
+          value,
+          remark,
+        },
+      );
       const { success, message, data } = res.data;
       if (!success) {
         showError(message);
