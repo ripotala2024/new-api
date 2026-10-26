@@ -2,9 +2,14 @@
 #
 # 本文件进仓，不得含任何密钥。sk 与 API key 一律写 ${CCP_*} 占位符，
 # 实际值放 .env（不进仓）。
+#
+# 两个目标站地址（target_url 与 availability.base_url）同样走占位符，
+# 但它们不是密钥：同一份镜像要能打生产站与联调站，写死在进仓文件里会让
+# 换站变成改代码提交。放 .env 或 k8s ConfigMap 皆可，不必进 Secret。
+# 占位符与字面量两种写法都支持，本地调试直接写 https://... 也行。
 
-# 被检测的目标站。cctest 会自动追加 /v1/messages
-target_url: https://api.lingmiaoai.com
+# 质量（智力）检测的目标站。cctest 会自动追加 /v1/messages
+target_url: ${CCP_TARGET_URL}
 
 # cctest.ai 接入
 cctest:
@@ -89,11 +94,12 @@ tiers:
 availability:
   enabled: true
 
-  # 可用性检测的目标站。**与上面的 target_url（质量检测）是两个站**。
+  # 可用性检测的目标站。**与上面的 target_url（质量检测）是两个站**，
+  # 故用两个独立的环境变量，不共用一个。
   #
   # 启用时必须显式配置，不回落 target_url：回落会让一次配置遗漏变成
   # "对着错误的站点报告可用率"，而那种错误在看板上看不出来。
-  base_url: https://zyapi.xmsxb.com
+  base_url: ${CCP_AVAIL_BASE_URL}
 
   # 兜底节奏，各档可用 tier_cron 覆盖。
   #

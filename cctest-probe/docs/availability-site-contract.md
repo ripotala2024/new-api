@@ -7,7 +7,8 @@
 
 ## 为什么要单独一份
 
-可用性检测改为直连 `https://zyapi.xmsxb.com`，与质量检测的 lingmiaoai
+可用性检测改为直连 `https://zyapi.xmsxb.com`（`availability.base_url`，取自
+环境变量 `CCP_AVAIL_BASE_URL`），与质量检测的 lingmiaoai
 完全分离：base_url、sk、模型清单、分组维度都不共享。两站的行为差异大到
 不能靠一份契约覆盖——下面每一节都是两者不同的地方。
 
