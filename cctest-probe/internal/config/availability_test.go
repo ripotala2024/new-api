@@ -217,6 +217,66 @@ tiers:
 	}
 }
 
+// 可用性目标站与质量目标站用两个独立变量：共用一个会让换其中一个时
+// 静默把另一个也换掉，而"探针打到了错误的站"在看板上看不出来。
+func TestAvailabilityExpandsBaseURLPlaceholder(t *testing.T) {
+	t.Setenv("CCP_TARGET_URL", "https://quality.example.com")
+	t.Setenv("CCP_AVAIL_BASE_URL", "https://avail.example.com")
+	cfg, err := Load(availYAML(t, `availability:
+  base_url: ${CCP_AVAIL_BASE_URL}
+  enabled: true
+  cron: "0 */1 * * *"
+tiers:
+  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol]}`))
+	require.NoError(t, err)
+	assert.Equal(t, "https://avail.example.com", cfg.Availability.BaseURL)
+	assert.Equal(t, "https://api.example.com", cfg.TargetURL,
+		"质量侧目标站不受可用性变量影响")
+}
+
+func TestAvailabilityRejectsMissingBaseURLEnvVarWhenEnabled(t *testing.T) {
+	_, err := Load(availYAML(t, `availability:
+  base_url: ${CCP_AVAIL_BASE_URL_NOPE}
+  enabled: true
+  cron: "0 */1 * * *"
+tiers:
+  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol]}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "CCP_AVAIL_BASE_URL_NOPE",
+		"必须点名缺失的变量，否则只看到「base_url 不能为空」")
+}
+
+// 停用时容许变量缺失：关掉可用性后 env 变量常一并回收，强制保留一个
+// 用不到的地址只会让「关掉」变麻烦。且必须置空而非留下字面占位符——
+// 后者会被当成一个缺主机名的地址，把排查方向带到语法上。
+func TestAvailabilityDisabledToleratesMissingBaseURLEnvVar(t *testing.T) {
+	cfg, err := Load(availYAML(t, `availability:
+  base_url: ${CCP_AVAIL_BASE_URL_NOPE}
+  enabled: false
+  cron: "0 */1 * * *"
+tiers:
+  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol]}`))
+	require.NoError(t, err)
+	assert.Empty(t, cfg.Availability.BaseURL)
+}
+
+// 停用期间攒下的空 base_url，在页面上重新打开开关的那一刻就要被拒，
+// 而不是等第一轮探针打到一个空地址。
+func TestAvailabilityReenableRejectsEmptyBaseURL(t *testing.T) {
+	cfg, err := Load(availYAML(t, `availability:
+  base_url: ${CCP_AVAIL_BASE_URL_NOPE}
+  enabled: false
+  cron: "0 */1 * * *"
+tiers:
+  - {id: tier1, name: "1 档", sk: "sk-x", models: [gpt-6.1-sol]}`))
+	require.NoError(t, err)
+
+	on := true
+	_, err = ApplyOverride(cfg, &Override{AvailEnabled: &on})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "base_url")
+}
+
 func TestAvailabilityDefaults(t *testing.T) {
 	// 省略全部可选字段，只给必填的 cron。
 	cfg, err := Load(availYAML(t, `availability:
