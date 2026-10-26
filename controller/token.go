@@ -722,49 +722,33 @@ type AdjustTokenQuotaRequest struct {
 	Remark string `json:"remark"`
 }
 
-// AdjustTokenQuotaAdmin 管理员调整令牌余额（原子增量 + 审计）。
-//
-// 独立于 UpdateTokenAdmin 存在的原因：编辑接口是「整个表单整值覆盖」语义，
-// 而余额是并发热字段，表单里的值是页面加载时的旧快照。管理员填写期间若发生
-// 扣费，覆盖写会把这笔扣费抹掉（少扣费）。这里只接受增量，由数据库在行锁内
-// 完成 remain_quota = remain_quota + delta，与并发扣费天然不冲突。
-func AdjustTokenQuotaAdmin(c *gin.Context) {
-	if !requireAdmin(c) {
-		return
-	}
-
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-
-	var req AdjustTokenQuotaRequest
+// parseTokenQuotaAdjustDelta 解析并校验调整请求，返回带符号的增量。
+// 请求体用「正数 value + mode 方向」而非带符号数值，故方向在此转成符号。
+// 校验失败时已向客户端写入响应，调用方直接返回即可。
+func parseTokenQuotaAdjustDelta(c *gin.Context) (delta int, req AdjustTokenQuotaRequest, ok bool) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ApiError(c, err)
-		return
+		return 0, req, false
 	}
 	if req.Value <= 0 {
 		common.ApiErrorI18n(c, i18n.MsgUserQuotaChangeZero)
-		return
+		return 0, req, false
 	}
-
-	delta := req.Value
 	switch req.Mode {
 	case "add":
-		// delta 保持正数
+		return req.Value, req, true
 	case "subtract":
-		delta = -req.Value
+		return -req.Value, req, true
 	default:
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
-		return
+		return 0, req, false
 	}
+}
 
-	token, err := model.GetTokenById(id)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
+// applyTokenQuotaAdjust 执行一次余额调整：上限校验 → 原子增量 → 审计 → 响应。
+// 管理员与用户两条路径的差别仅在于「如何取到 token」（是否限定 user_id），
+// 取到之后的调整语义完全相同，故收敛到这里，避免两份实现各自漂移。
+func applyTokenQuotaAdjust(c *gin.Context, token *model.Token, delta int, req AdjustTokenQuotaRequest) {
 	if token.UnlimitedQuota {
 		common.ApiError(c, fmt.Errorf("该令牌为无限额度，调整余额无意义"))
 		return
@@ -785,7 +769,7 @@ func AdjustTokenQuotaAdmin(c *gin.Context) {
 		}
 	}
 
-	result, err := model.AdjustTokenQuota(id, token.Key, delta)
+	result, err := model.AdjustTokenQuota(token.Id, token.Key, delta)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -807,9 +791,15 @@ func AdjustTokenQuotaAdmin(c *gin.Context) {
 	if req.Remark != "" {
 		params["remark"] = req.Remark
 	}
-	// 日志归属于令牌所有者，便于在该用户的使用日志里看到余额变动；
-	// 操作者身份由 recordManageAuditFor 写入 Other.admin_info。
-	recordManageAuditFor(c, token.UserId, action, params)
+	// 日志一律归属令牌所有者，便于在该用户的使用日志里看到余额变动。
+	// 操作者是否为管理员决定走哪个审计入口：管理员代操作要留下 admin_info
+	// （谁动了别人的额度），用户调自己的令牌没有「管理员操作者」，写 admin_info
+	// 会凭空造出一个管理员身份。
+	if c.GetInt("id") == token.UserId {
+		recordUserSecurityAudit(c, token.UserId, action, params)
+	} else {
+		recordManageAuditFor(c, token.UserId, action, params)
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -820,6 +810,65 @@ func AdjustTokenQuotaAdmin(c *gin.Context) {
 			"delta":        result.Delta,
 		},
 	})
+}
+
+// AdjustTokenQuotaAdmin 管理员调整任意用户的令牌余额（原子增量 + 审计）。
+//
+// 独立于 UpdateTokenAdmin 存在的原因：编辑接口是「整个表单整值覆盖」语义，
+// 而余额是并发热字段，表单里的值是页面加载时的旧快照。管理员填写期间若发生
+// 扣费，覆盖写会把这笔扣费抹掉（少扣费）。这里只接受增量，由数据库在行锁内
+// 完成 remain_quota = remain_quota + delta，与并发扣费天然不冲突。
+func AdjustTokenQuotaAdmin(c *gin.Context) {
+	if !requireAdmin(c) {
+		return
+	}
+
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	delta, req, ok := parseTokenQuotaAdjustDelta(c)
+	if !ok {
+		return
+	}
+
+	// 跨用户读取（不带 userId 约束）
+	token, err := model.GetTokenById(id)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	applyTokenQuotaAdjust(c, token, delta, req)
+}
+
+// AdjustTokenQuotaSelf 用户调整自己令牌的余额。
+//
+// 放开给普通用户的依据：令牌额度不是钱，而是用户给自己设的消费上限。真正的
+// 门槛是账户额度（users.quota），每次消费都查，用户改不了；令牌额度与它是两个
+// 独立计数器（见 service.PostConsumeQuota，一次消费各扣一笔，无划转关系）。
+// 用户建令牌时本就能任意填写额度、甚至直接勾「无限额度」取消闸门，故编辑时
+// 不让调只是不一致，没有安全收益。
+//
+// 归属校验走 GetTokenByIds 强制带 user_id 条件，越权改他人令牌会查不到记录。
+func AdjustTokenQuotaSelf(c *gin.Context) {
+	userId := c.GetInt("id")
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	delta, req, ok := parseTokenQuotaAdjustDelta(c)
+	if !ok {
+		return
+	}
+
+	token, err := model.GetTokenByIds(id, userId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	applyTokenQuotaAdjust(c, token, delta, req)
 }
 
 // DeleteTokenAdmin 管理员跨用户删除令牌

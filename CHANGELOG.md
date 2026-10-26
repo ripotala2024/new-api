@@ -3,11 +3,23 @@
 ## [Unreleased]
 
 ### Added
-- 管理员「所有令牌」新增「调整余额」入口与接口 `POST /api/token/all/:id/quota`：
-  按增量（`mode=add|subtract` + 正数 `value`）调整令牌余额，支持可选备注。
+- 令牌管理新增「调整余额」入口，按增量（`mode=add|subtract` + 正数 `value`）调整
+  令牌余额，支持可选备注。两个视图均可用，接口按权限分离：
+  - 「我的令牌」→ `POST /api/token/:id/quota`（`UserAuth`），归属校验走
+    `GetTokenByIds(id, userId)` 强制带 `user_id` 条件，越权改他人令牌查不到记录。
+  - 「所有令牌」→ `POST /api/token/all/:id/quota`（`AdminAuth`），可跨用户。
+  放开给普通用户的依据：令牌额度不是钱，而是用户给自己设的消费上限。真正的门槛是
+  账户额度（`users.quota`，每次消费都查、用户改不了），两者是独立计数器——
+  `service.PostConsumeQuota` 一次消费各扣一笔，无划转关系；创建令牌也不扣账户额度。
+  用户建令牌时本就能任意填写额度甚至直接勾「无限额度」取消闸门，故编辑时不让调
+  只是不一致，没有安全收益。刻意不加「不超过账户额度」校验：它是伪约束（勾无限额度
+  即绕过），且账户额度随消费变动会造成「昨天能调今天不能调」。
   刻意不提供「改为某个值」模式——该语义必须先读后写，而读到的值在填写期间可能已被
-  扣费改变，覆盖写会抹掉这笔扣费。无限额度令牌入口置灰；加额仍受部门额度上限约束
-  （与编辑路径同源校验），避免新接口成为绕过限额的后门。
+  扣费改变，覆盖写会抹掉这笔扣费。无限额度令牌入口置灰；加额仍受单令牌最大值与
+  部门额度上限约束（与编辑路径同源校验），避免新接口成为绕过限额的后门。
+  审计按操作者分流：用户调自己的令牌走 `recordUserSecurityAudit`（不写
+  `admin_info`，否则会凭空造出一个管理员身份），管理员代操作走
+  `recordManageAuditFor` 留下操作者身份；两者都落 `logs` 表且归属令牌所有者。
 - 新增门户首页静态页面，覆盖 new-api 默认首页，无需改代码或重建镜像：
   - `docs/prd/portal-lingmiao-prod.html`（灵妙站）与 `docs/prd/portal-zhiyuan-prod.html`（智源站），
     两站仅域名与品牌文案不同，其余结构一致。
@@ -146,10 +158,10 @@
   - 前端编辑弹窗的余额输入框在编辑态改为只读并提示改用「调整余额」，提交时不再发送
     `remain_quota`；原先编辑态的 `remain_quota <= 0` 校验同时被移除，余额耗尽的令牌
     此前连改名都会被拦住。
-- 新增令牌余额调整的操作审计：管理员调额落 `logs` 表（`type=LogTypeManage`，action
+- 新增令牌余额调整的操作审计：调额落 `logs` 表（`type=LogTypeManage`，action
   `token.quota_add` / `token.quota_subtract`），在使用日志菜单可见，记录令牌名/ID、
-  调整量、调整前后余额与可选备注；日志归属令牌所有者，操作者身份写入 `Other.admin_info`。
-  此前管理员改余额没有任何记录。
+  调整量、调整前后余额与可选备注；日志归属令牌所有者，管理员代操作时另把操作者身份
+  写入 `Other.admin_info`。此前改余额没有任何记录。
 - 修复管理员「所有令牌」按分组查询只能命中优先级 1 分组的问题；查询现可精确匹配令牌 `groups` 中任一分组，同时避免相似名称误命中。
 - 修复多分组令牌的错误日志仍显示主分组：错误落库现优先使用渠道选择实际写入的 `auto_group`，与成功日志的 `relayInfo.UsingGroup` 口径一致；未发生跨分组选路时仍回退原 `group`。
 - 修复编辑令牌会清空多分组配置的数据破坏：`EditTokenModal` 的 field 白名单不含 `groups`/`smart_route_enabled`，每次编辑令牌（改名、限额、过期时间等）都会把这两个字段吞成空串/false。现用 `passthroughRef` 在 `loadToken` 时捕获原值，`submit` 时展开进请求体透传。
