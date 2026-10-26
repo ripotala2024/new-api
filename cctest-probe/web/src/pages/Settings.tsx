@@ -462,7 +462,7 @@ function QualityCards({
               而它与可用性检测的目标站是两个不同的站。 */}
           <Field
             label="目标站"
-            help="只读。质量检测打这个站，cctest 会自动追加 /v1/messages。换站等于换掉「我们交付的」指代对象，改前改后的历史分数不可比，故只能改 probe.yaml 的 target_url 并重启。"
+            help="只读。质量检测打这个站，cctest 会自动追加 /v1/messages。换站等于换掉「我们交付的」指代对象，改前改后的历史分数不可比，故只能改环境变量 CCP_TARGET_URL 并重启。"
           >
             <Text copyable style={{ fontFamily: 'var(--mono)' }}>
               {data.target_url}

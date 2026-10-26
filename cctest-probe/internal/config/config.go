@@ -1,11 +1,18 @@
 // Package config 读取并校验 probe.yaml，把密钥占位符展开成真实值。
 //
-// # 为什么 yaml 管结构、env 管密钥
+// # 为什么 yaml 管结构、env 管密钥与目标站
 //
 // 档位、模型清单、cron 这类多行结构塞进环境变量会退化成逗号分隔串，难读难
 // review；而密钥进仓是硬伤。故 probe.yaml 进仓但只写 ${VAR} 占位符，真实值
-// 走 .env。展开只作用于 cctest.api_key 与 tiers[].sk 两处——其他字段不该引
-// env，全文档展开会让配置行为难以预测。
+// 走 .env。
+//
+// 展开只作用于这几处：cctest.api_key、tiers[].sk、availability.groups[].sk
+// （凭据，不能进仓），以及 target_url 与 availability.base_url（两个目标站，
+// 要随部署环境切换）。其余字段不该引 env——全文档展开会让配置行为难以预测。
+//
+// 两个目标站地址纳入展开而非只认字面量：同一份镜像要能打生产站与联调站，
+// 把站点写死在进仓文件里会让换站变成改代码提交。它们不是密钥，故 .env 与
+// k8s ConfigMap 都可以放，不必进 Secret。
 //
 // # 为什么 fail fast
 //
@@ -142,7 +149,7 @@ func Load(yamlPath string) (*Config, error) {
 		return nil, fmt.Errorf("解析配置 %s: %w", yamlPath, err)
 	}
 
-	if err := cfg.expandSecrets(); err != nil {
+	if err := cfg.expandPlaceholders(); err != nil {
 		return nil, err
 	}
 	cfg.applyDefaults()
@@ -152,14 +159,18 @@ func Load(yamlPath string) (*Config, error) {
 	return &cfg, nil
 }
 
-// expandSecrets 把 cctest.api_key 与各 tier 的 sk 中的 ${VAR} 换成环境变量值。
+// expandPlaceholders 把凭据与两个目标站地址里的 ${VAR} 换成环境变量值。
 // 变量未设置时报错并点名该变量——否则用户只会看到"sk 为空"而不知该设哪个。
-func (c *Config) expandSecrets() error {
+func (c *Config) expandPlaceholders() error {
 	expanded, err := expandPlaceholder(c.CCTest.APIKey, "cctest.api_key")
 	if err != nil {
 		return err
 	}
 	c.CCTest.APIKey = expanded
+
+	if err := c.expandTargetURLs(); err != nil {
+		return err
+	}
 
 	for i := range c.Tiers {
 		where := fmt.Sprintf("tier %q 的 sk", c.Tiers[i].ID)
@@ -192,6 +203,36 @@ func (c *Config) expandSecrets() error {
 		}
 		return err
 	}
+	return nil
+}
+
+// expandTargetURLs 展开两个目标站地址。
+//
+// 与 sk 不同，这两个值不是密钥，允许直接写字面量——expandPlaceholder 对非
+// 占位符的值原样返回，所以 probe.yaml 里既可以写 ${CCP_TARGET_URL} 也可以
+// 写 https://... 。合法性仍由 validate 一关统一判，这里只管取值。
+func (c *Config) expandTargetURLs() error {
+	expanded, err := expandPlaceholder(c.TargetURL, "target_url")
+	if err != nil {
+		return err
+	}
+	c.TargetURL = expanded
+
+	expanded, err = expandPlaceholder(c.Availability.BaseURL, "availability.base_url")
+	if err != nil {
+		// 可用性停用时容许变量缺失，理由同停用分组的 sk：关掉可用性检测后
+		// env 变量常一并回收，强制保留一个用不到的地址只会让"关掉"变麻烦。
+		//
+		// 置空而非保留字面占位符：后者会被 validateAvailBaseURL 当成一个缺
+		// 主机名的地址，错误信息指向语法而非"变量没设"，排查方向被带偏。
+		// 重新启用由该校验拦住——它只在 Enabled 时要求 base_url 非空。
+		if !c.Availability.Enabled {
+			c.Availability.BaseURL = ""
+			return nil
+		}
+		return err
+	}
+	c.Availability.BaseURL = expanded
 	return nil
 }
 

@@ -113,7 +113,7 @@ export default function AvailabilitySection({
               能从页面上分辨自己在看哪个站的可用率。 */}
           <Field
             label="目标站"
-            help="只读。可用性探针直连这个站，与上方质量检测的目标站是两个不同的站。换站要重新装配探针，只能改 probe.yaml 的 availability.base_url 并重启。"
+            help="只读。可用性探针直连这个站，与上方质量检测的目标站是两个不同的站。换站要重新装配探针，只能改环境变量 CCP_AVAIL_BASE_URL 并重启。"
           >
             <Text copyable style={{ fontFamily: 'var(--mono)' }}>
               {a.base_url}

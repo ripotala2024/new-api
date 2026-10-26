@@ -93,6 +93,33 @@ func TestLoad_ExpandsAPIKeyPlaceholder(t *testing.T) {
 	assert.Equal(t, "cct-from-env", got.CCTest.APIKey)
 }
 
+// 目标站走 env 是为了让同一份镜像能打生产站与联调站。展开后仍要过
+// validateTargetURL——否则一个拼错的变量值会一路带到真实请求上。
+func TestLoad_ExpandsTargetURLPlaceholder(t *testing.T) {
+	t.Setenv("CCP_TARGET_URL", "https://from-env.example.com")
+	got, err := Load(writeTempYAML(t,
+		replaceFirst(minimalYAML, "target_url: https://api.example.com", "target_url: ${CCP_TARGET_URL}")))
+	require.NoError(t, err)
+	assert.Equal(t, "https://from-env.example.com", got.TargetURL)
+}
+
+func TestLoad_RejectsMissingTargetURLEnvVar(t *testing.T) {
+	y := replaceFirst(minimalYAML, "target_url: https://api.example.com", "target_url: ${CCP_TARGET_URL_NOPE}")
+	_, err := Load(writeTempYAML(t, y))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "CCP_TARGET_URL_NOPE",
+		"必须点名缺失的变量，否则只看到「target_url 不能为空」而不知该设哪个")
+}
+
+// 展开后的值照样要过校验：env 里填了个非 URL 的值，启动就该停住。
+func TestLoad_RejectsInvalidTargetURLFromEnv(t *testing.T) {
+	t.Setenv("CCP_TARGET_URL", "not-a-url")
+	y := replaceFirst(minimalYAML, "target_url: https://api.example.com", "target_url: ${CCP_TARGET_URL}")
+	_, err := Load(writeTempYAML(t, y))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "target_url")
+}
+
 func TestLoad_InlineSKAlsoWorks(t *testing.T) {
 	got, err := Load(writeTempYAML(t, minimalYAML))
 	require.NoError(t, err)
