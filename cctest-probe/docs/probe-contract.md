@@ -1,7 +1,7 @@
 # 可用性探针请求体契约（实测记录）
 
 - 实测日期：2026-10-20
-- 目标站：`https://api.lingmiaoai.com`（`probe.yaml` 的 `target_url`）
+- 目标站：`https://api.lingmiaoai.com`（`target_url`，取自环境变量 `CCP_TARGET_URL`）
 - 实测用 sk：各档位真实 sk（本文件**不含任何密钥**）
 - 对应设计文档：`docs/superpowers/specs/2026-10-20-cctest-probe-availability-design.md` §3.1
 

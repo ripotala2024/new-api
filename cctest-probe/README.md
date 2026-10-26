@@ -29,12 +29,27 @@ vim .env
 | 来源 | 管什么 | 进仓 |
 |------|--------|------|
 | `probe.yaml` | 档位骨架、模型清单、cron、检测深度的**初值** | ✅ 进仓，**不得含密钥** |
-| `.env` | cctest key、各档 sk、管理密码 | ❌ 不进仓 |
+| `.env` | cctest key、各档 sk、管理密码、两个检测的目标站 | ❌ 不进仓 |
 | 配置页（`/settings`） | 节奏、模型清单、保留天数、公开开关的**运行时覆盖** | 存 SQLite |
 
 多行结构（模型列表、cron）塞进环境变量会退化成逗号串，难读难 review；而密钥进仓是硬伤。所以拆开各管一段。
 
 `probe.yaml` 里的 `sk` 支持两种写法：直接内联（本地调试），或 `${CCP_SK_TIER1}` 从 env 取（生产）。
+
+### 两个目标站
+
+质量（智力）检测与可用性检测打的是**两个不同的站**，各由一个环境变量给出：
+
+| 变量 | 对应 yaml | 谁在打 |
+|------|-----------|--------|
+| `CCP_TARGET_URL` | `target_url` | cctest 用各档 sk 打它，产生真实计费 |
+| `CCP_AVAIL_BASE_URL` | `availability.base_url` | 探针用分组 sk 直连，不花 credit |
+
+走 env 而非写死在 yaml 里，是为了让同一份镜像能打生产站与联调站——写死会让换站变成改代码提交。两者都不是凭据，`.env` 与 k8s ConfigMap 都可以放，不必进 Secret。字面量写法仍然支持，本地调试直接在 yaml 里写 `https://...` 也行。
+
+**不要把两个变量填成同一个站。** 可用性侧刻意不回落质量侧的地址：回落会把一次配置遗漏变成"对着错误的站点报告可用率"，而那种错误在看板上看不出来。变量缺失时启动直接失败并点名是哪个。例外是 `availability.enabled: false`——关掉可用性后 env 变量常一并回收，此时容许 `CCP_AVAIL_BASE_URL` 缺失；想从配置页再打开，得先把变量补回来并重启。
+
+两个地址都是配置页上的**只读**项：它们是探针与候选源的构造参数，热改要重新装配，故改完必须重启。
 
 ### yaml 与配置页的优先级
 
@@ -59,7 +74,7 @@ vim .env
 
 ### 环境变量
 
-全部以 `CCP_` 为前缀，见 `.env.example`。必填：`CCP_ADMIN_PASSWORD`、`CCP_CCTEST_KEY`、`CCP_SK_TIER1`、`CCP_SK_TIER2`。
+全部以 `CCP_` 为前缀，见 `.env.example`。必填：`CCP_ADMIN_PASSWORD`、`CCP_CCTEST_KEY`、`CCP_SK_TIER1`、`CCP_SK_TIER2`、`CCP_TARGET_URL`、`CCP_AVAIL_BASE_URL`（后者在可用性停用时可省）。
 
 ## 两档节奏与成本
 

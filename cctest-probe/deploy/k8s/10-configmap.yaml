@@ -23,4 +23,14 @@ data:
   # probe.yaml 路径。镜像里自带一份，挂 ConfigMap 覆盖时也是这个路径。
   CCP_CONFIG: /app/probe.yaml
 
+  # 两个检测的目标站。**这两个是不同的站，不要填成同一个。**
+  #
+  # 在 ConfigMap 而非 Secret：站点地址不是凭据，泄漏它拿不到任何东西，
+  # 而放进 Secret 会让"换个联调站"也要走密钥变更流程。
+  #
+  # probe.yaml 里是 ${CCP_TARGET_URL} / ${CCP_AVAIL_BASE_URL} 占位符，
+  # 缺这两个变量会启动失败并点名是哪个——比对着错误的站点报可用率好。
+  CCP_TARGET_URL: https://api.lingmiaoai.com
+  CCP_AVAIL_BASE_URL: https://zyapi.xmsxb.com
+
   TZ: Asia/Shanghai
