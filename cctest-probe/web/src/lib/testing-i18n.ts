@@ -10,6 +10,19 @@ void testingI18n.init({
   resources: {
     en: {
       translation: {
+        'Recovering checks': 'Restoring previously submitted checks. Please wait.',
+        'Batch started': 'Checks are queued in the background. You can leave this page.',
+        'Batch already running':
+          'Checks are still running in the background. A second batch will not be submitted.',
+        'Batch finished':
+          'Background checks finished: {{completed}}/{{total}}, execution errors: {{failed}}.',
+        'Background checking': 'Checks in progress',
+        'Batch progress':
+          'Completed {{completed}}/{{total}} · Running {{active}} · Queued {{queued}}',
+        'Queued for checking': 'Queued for checking',
+        'Background batch help':
+          'About {{count}} credits. Checks continue in the background after refreshing or closing this page.',
+
         testing_disabled: 'Testing disabled',
         model_excluded: 'Excluded from testing',
         quality_unsupported: 'Quality testing unsupported',
@@ -30,6 +43,16 @@ void testingI18n.init({
     },
     zh: {
       translation: {
+        'Recovering checks': '后台正在恢复已提交的检测任务，请等待。',
+        'Batch started': '已加入后台检测队列，可以离开或刷新页面。',
+        'Batch already running': '后台还有检测任务进行中，不会重复提交，请等待完成。',
+        'Batch finished': '后台检测已完成 {{completed}}/{{total}}，执行失败 {{failed}} 个。',
+        'Background checking': '后台检测进行中',
+        'Batch progress': '已完成 {{completed}}/{{total}} · 检测中 {{active}} · 排队中 {{queued}}',
+        'Queued for checking': '排队等待检测',
+        'Background batch help':
+          '约消耗 {{count}} credit。任务在后台排队执行，刷新或关闭页面后继续。',
+
         testing_disabled: '未启用检测',
         model_excluded: '已排除检测',
         quality_unsupported: '暂不支持质量检测',
@@ -46,6 +69,17 @@ void testingI18n.init({
     },
     fr: {
       translation: {
+        'Recovering checks': 'Restauration des tests déjà envoyés. Veuillez patienter.',
+        'Batch started': 'Tests ajoutés à la file en arrière-plan. Vous pouvez quitter cette page.',
+        'Batch already running': 'Des tests sont en cours. Aucun nouveau lot ne sera envoyé.',
+        'Batch finished': 'Tests terminés : {{completed}}/{{total}}, erreurs : {{failed}}.',
+        'Background checking': 'Tests en cours',
+        'Batch progress':
+          'Terminés {{completed}}/{{total}} · En cours {{active}} · En attente {{queued}}',
+        'Queued for checking': 'En attente de test',
+        'Background batch help':
+          'Environ {{count}} crédits. Les tests continuent après actualisation ou fermeture de la page.',
+
         testing_disabled: 'Tests désactivés',
         model_excluded: 'Exclu des tests',
         quality_unsupported: 'Test de qualité non pris en charge',
@@ -66,6 +100,16 @@ void testingI18n.init({
     },
     ja: {
       translation: {
+        'Recovering checks': '送信済みの検査を復元しています。お待ちください。',
+        'Batch started': 'バックグラウンドの検査キューに追加しました。ページを離れても続行します。',
+        'Batch already running': '検査が進行中のため、重複送信しません。完了をお待ちください。',
+        'Batch finished': '検査完了 {{completed}}/{{total}}、実行エラー {{failed}} 件。',
+        'Background checking': 'バックグラウンド検査中',
+        'Batch progress': '完了 {{completed}}/{{total}} · 実行中 {{active}} · 待機中 {{queued}}',
+        'Queued for checking': '検査待機中',
+        'Background batch help':
+          '約 {{count}} クレジット。ページの再読み込みや終了後も検査は続行します。',
+
         testing_disabled: '検査無効',
         model_excluded: '検査対象外',
         quality_unsupported: '品質検査非対応',
@@ -85,6 +129,17 @@ void testingI18n.init({
     },
     ru: {
       translation: {
+        'Recovering checks': 'Восстановление отправленных проверок. Подождите.',
+        'Batch started': 'Проверки добавлены в фоновую очередь. Страницу можно закрыть.',
+        'Batch already running': 'Проверки ещё выполняются. Повторная отправка не производится.',
+        'Batch finished': 'Завершено {{completed}}/{{total}}, ошибок выполнения: {{failed}}.',
+        'Background checking': 'Идут фоновые проверки',
+        'Batch progress':
+          'Завершено {{completed}}/{{total}} · Выполняется {{active}} · В очереди {{queued}}',
+        'Queued for checking': 'В очереди на проверку',
+        'Background batch help':
+          'Около {{count}} кредитов. Проверки продолжатся после обновления или закрытия страницы.',
+
         testing_disabled: 'Проверки отключены',
         model_excluded: 'Исключено из проверок',
         quality_unsupported: 'Проверка качества не поддерживается',
@@ -106,6 +161,17 @@ void testingI18n.init({
     },
     vi: {
       translation: {
+        'Recovering checks': 'Đang khôi phục các kiểm tra đã gửi. Vui lòng đợi.',
+        'Batch started': 'Đã thêm vào hàng đợi kiểm tra nền. Bạn có thể rời trang.',
+        'Batch already running': 'Kiểm tra nền vẫn đang chạy. Sẽ không gửi thêm đợt trùng lặp.',
+        'Batch finished': 'Đã hoàn tất {{completed}}/{{total}}, lỗi thực thi: {{failed}}.',
+        'Background checking': 'Đang kiểm tra nền',
+        'Batch progress':
+          'Hoàn tất {{completed}}/{{total}} · Đang chạy {{active}} · Đang đợi {{queued}}',
+        'Queued for checking': 'Đang đợi kiểm tra',
+        'Background batch help':
+          'Khoảng {{count}} credit. Kiểm tra vẫn tiếp tục sau khi tải lại hoặc đóng trang.',
+
         testing_disabled: 'Đã tắt kiểm tra',
         model_excluded: 'Đã loại khỏi kiểm tra',
         quality_unsupported: 'Chưa hỗ trợ kiểm tra chất lượng',

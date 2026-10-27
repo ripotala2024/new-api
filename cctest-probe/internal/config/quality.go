@@ -54,10 +54,6 @@ func (s QualityScope) SkipReason(model string) string {
 	if reason := s.Group.ProbeSkipReason(model); reason != "" {
 		return reason
 	}
-	// cctest cannot attach the client signals required by this route.
-	if s.Group.ClientProfile != ClientProfileNone {
-		return "client_profile_unsupported"
-	}
 	if strings.Contains(strings.ToLower(model), "image") {
 		return "quality_unsupported"
 	}

@@ -5,6 +5,25 @@
  * 所以前端必须按"键不存在就不渲染"处理，不要给默认值兜底——
  * 兜底会让脱敏后的页面显示出 0 分、空对象这类误导性内容。
  */
+export interface QualityBatch {
+  recovering: boolean;
+  id: number;
+  running: boolean;
+  total: number;
+  queued: number;
+  active: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  started_at: number;
+  finished_at: number;
+  jobs: Array<{
+    tier_id: string;
+    model: string;
+    state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+  }> | null;
+}
+
 export interface RunView {
   id: number;
   tier_id: string;

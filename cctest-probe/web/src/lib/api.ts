@@ -1,4 +1,5 @@
 import type {
+  QualityBatch,
   AvailabilityResponse,
   ConfigResponse,
   DetailResponse,
@@ -77,19 +78,9 @@ export const triggerProbe = (tier: string, model: string) =>
     body: JSON.stringify({ tier, model }),
   });
 
-/**
- * 一键深测全部组合。后端并发跑完才返回，故耗时约等于单次深测。
- *
- * 部分失败也返回 200：results 里逐条标明，调用方据此提示
- * "8 个里 6 个成功"而非笼统报错。
- */
-export const triggerProbeAll = () =>
-  request<{
-    status: string;
-    total: number;
-    ok: number;
-    results: { tier_id: string; model: string; ok: boolean; error?: string }[];
-  }>('/api/probe-all', { method: 'POST' });
+/** Accept a service-owned background batch; poll its status separately. */
+export const triggerProbeAll = () => request<QualityBatch>('/api/probe-all', { method: 'POST' });
+export const fetchBatchStatus = () => request<QualityBatch>('/api/probe-all');
 
 export const fetchSettings = () => request<SettingsResponse>('/api/settings');
 
