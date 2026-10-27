@@ -30,7 +30,7 @@ func TestQualityGroupsScheduledBatchAndManualExclusions(t *testing.T) {
 			case "scheduled":
 				s.tick(ctx, at(t, "2026-10-27 03:00"))
 			case "batch":
-				results, err := s.TriggerAll(ctx, store.DepthDeep)
+				results, err := s.TriggerAll(ctx, store.DepthDeep, "")
 				require.NoError(t, err)
 				assert.Len(t, results, 3)
 			case "manual":
@@ -51,6 +51,40 @@ func TestQualityGroupsScheduledBatchAndManualExclusions(t *testing.T) {
 			}, probe.snapshot())
 		})
 	}
+}
+
+// 指定 scopeID 的批量检测只能落在该分组上：看板按 Tab 批量检测，
+// 范围没生效就会把其他分组一起测掉，每个组合都是一次真实付费深测。
+// 被排除的模型同样不得入选——范围过滤不能绕开 TestModels 的排除规则。
+func TestTriggerAllScopedToOneGroup(t *testing.T) {
+	cfg := twoTierFourModelConfig()
+	cfg.QualityByGroup = true
+	cfg.GroupQualityTargetURL = "https://groups.example.com"
+	cfg.Availability.Groups = []config.Group{
+		{ID: "tier1-g1", Tier: "tier1", SK: "sk-a",
+			Models: []string{"gpt-6.1-sol", "gemini-3"}, ExcludedModels: []string{"gemini-3"}},
+		{ID: "tier1-g2", Tier: "tier1", SK: "sk-c",
+			Models: []string{"gemini-3"}, ExcludedModels: []string{"gemini-3"}},
+		{ID: "tier2-g1", Tier: "tier2", SK: "sk-b", Models: []string{"gpt-6.1-sol"}},
+	}
+	probe := &fakeProbe{}
+	s := newTestScheduler(t, cfg, probe)
+	ctx := context.Background()
+
+	results, err := s.TriggerAll(ctx, store.DepthDeep, "tier1-g1")
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, []probeCall{{"tier1-g1", "gpt-6.1-sol", store.DepthDeep}}, probe.snapshot())
+
+	// 未知范围要报错而不是静默退化成全量：全量是几十次付费深测。
+	_, err = s.TriggerAll(ctx, store.DepthDeep, "tier9-g9")
+	require.Error(t, err)
+	assert.Len(t, probe.snapshot(), 1, "未知范围不得触发任何检测")
+
+	// 范围存在但模型全被排除：同样报错，不得当成全量
+	_, err = s.TriggerAll(ctx, store.DepthDeep, "tier1-g2")
+	require.Error(t, err)
+	assert.Len(t, probe.snapshot(), 1)
 }
 
 func TestQualityGroupUsesItsOwnTargetKeyAndHistory(t *testing.T) {

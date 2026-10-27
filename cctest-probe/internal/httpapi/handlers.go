@@ -29,7 +29,7 @@ const (
 // 类型依赖。不构成环（scheduler 不依赖 httpapi），接口本身仍是测试缝。
 type Trigger interface {
 	TriggerManual(ctx context.Context, tierID, model, depth string) error
-	StartBatch(depth string) (scheduler.BatchStatus, error)
+	StartBatch(depth, scopeID string) (scheduler.BatchStatus, error)
 	BatchStatus() scheduler.BatchStatus
 }
 
@@ -284,8 +284,11 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleProbeAll accepts background work and returns before any long polling.
+//
+// scope 查询参数限定只测一个检测范围（看板上的一个分组 Tab）；省略则测全部，
+// 老客户端不带这个参数时语义不变。
 func (s *Server) handleProbeAll(w http.ResponseWriter, r *http.Request) {
-	status, err := s.trigger.StartBatch(store.DepthDeep)
+	status, err := s.trigger.StartBatch(store.DepthDeep, r.URL.Query().Get("scope"))
 	if err != nil {
 		if errors.Is(err, scheduler.ErrBatchRunning) {
 			writeJSONError(w, http.StatusConflict, err.Error())

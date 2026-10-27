@@ -78,8 +78,16 @@ export const triggerProbe = (tier: string, model: string) =>
     body: JSON.stringify({ tier, model }),
   });
 
-/** Accept a service-owned background batch; poll its status separately. */
-export const triggerProbeAll = () => request<QualityBatch>('/api/probe-all', { method: 'POST' });
+/**
+ * Accept a service-owned background batch; poll its status separately.
+ *
+ * scope 传检测范围 id（看板上的一个分组 Tab）时只测该范围，省略则测全部。
+ * 按 Tab 测是常态：一轮全量是几十次付费检测，而运维通常只关心眼前这一组。
+ */
+export const triggerProbeAll = (scope?: string) =>
+  request<QualityBatch>(`/api/probe-all${scope ? `?scope=${encodeURIComponent(scope)}` : ''}`, {
+    method: 'POST',
+  });
 export const fetchBatchStatus = () => request<QualityBatch>('/api/probe-all');
 
 export const fetchSettings = () => request<SettingsResponse>('/api/settings');
