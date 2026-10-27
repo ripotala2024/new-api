@@ -18,13 +18,10 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { testingI18n } from '../lib/testing-i18n';
 import { ModelSelect } from '../components/ModelSelect';
-import {
-  fetchAvailModelCatalog,
-  fetchModelCatalog,
-  fetchSettings,
-  saveSettings,
-} from '../lib/api';
+import { fetchAvailModelCatalog, fetchModelCatalog, fetchSettings, saveSettings } from '../lib/api';
 import { formatFullTime } from '../lib/format';
 import type {
   CatalogTier,
@@ -139,6 +136,9 @@ function toOverride(draft: Draft, base: SettingsResponse): SettingsOverride {
     // false 同样要显式提交：那是"把 yaml 里停用的线路重新启用"，
     // 省略会回落成 yaml 的 true。
     if (d.disabled !== g.disabled_yaml) go.disabled = d.disabled;
+    if (d.testingDisabled !== g.testing_disabled_yaml) go.testing_disabled = d.testingDisabled;
+    if (!sameModels(d.excludedModels, g.excluded_models_yaml))
+      go.excluded_models = d.excludedModels;
 
     if (Object.keys(go).length > 0) groups[g.id] = go;
   }
@@ -173,9 +173,23 @@ function diffSections(draft: Draft, data: SettingsResponse): DirtyMap {
 
   const quality =
     !eq(
-      [draft.deepCron, draft.deepEnabled, draft.checkTokenUsage, draft.retentionDays, draft.publicEnabled],
-      [base.deepCron, base.deepEnabled, base.checkTokenUsage, base.retentionDays, base.publicEnabled],
-    ) || !eq(draft.tiers, base.tiers);
+      [
+        draft.deepCron,
+        draft.deepEnabled,
+        draft.checkTokenUsage,
+        draft.retentionDays,
+        draft.publicEnabled,
+      ],
+      [
+        base.deepCron,
+        base.deepEnabled,
+        base.checkTokenUsage,
+        base.retentionDays,
+        base.publicEnabled,
+      ],
+    ) ||
+    !eq(draft.tiers, base.tiers) ||
+    (data.quality_by_group && !eq(draft.avail.groups, base.avail.groups));
 
   const avail = !eq(draft.avail, base.avail);
 
@@ -194,6 +208,7 @@ export default function Settings() {
   /** 按分组 id 索引的可用性侧候选。两套数据不能混——键空间不同。 */
   const [availCatalog, setAvailCatalog] = useState<Record<string, CatalogTier>>({});
   const [tab, setTab] = useState('quality');
+  const qualityByGroup = data?.quality_by_group;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -217,6 +232,7 @@ export default function Settings() {
   // 请求（N = 档位数），挂在 Spin 上会让配置页为一个纯锦上添花的下拉
   // 提示白等几秒。拉不到就保持 undefined，模型框退化为纯手输。
   useEffect(() => {
+    if (qualityByGroup === undefined) return;
     let alive = true;
     const index = (r: { tiers: CatalogTier[] }) => {
       const byID: Record<string, CatalogTier> = {};
@@ -225,28 +241,26 @@ export default function Settings() {
     };
     // 两套候选分别拉：质量侧按档位、可用性侧按分组。任一失败只影响
     // 它自己那一侧的下拉，另一侧照常可用。
-    fetchModelCatalog()
-      .then((r) => alive && setCatalog(index(r)))
-      .catch(() => {
-        // 静默：这是提示性功能，弹错条会让人以为配置页坏了
-      });
+    if (!qualityByGroup) {
+      fetchModelCatalog()
+        .then((r) => alive && setCatalog(index(r)))
+        .catch(() => {});
+    }
     fetchAvailModelCatalog()
       .then((r) => alive && setAvailCatalog(index(r)))
       .catch(() => {});
     return () => {
       alive = false;
     };
-  }, []);
+  }, [qualityByGroup]);
 
-  const override = useMemo(
-    () => (data && draft ? toOverride(draft, data) : null),
-    [data, draft],
-  );
+  const override = useMemo(() => (data && draft ? toOverride(draft, data) : null), [data, draft]);
 
   // 分段脏标记。整页是否有改动取 .any——与分段用同一套折算，
   // 不会出现"保存按钮亮着但没有任何 tab 标脏"的矛盾状态。
   const sectionDirty = useMemo(
-    () => (data && draft ? diffSections(draft, data) : { quality: false, avail: false, any: false }),
+    () =>
+      data && draft ? diffSections(draft, data) : { quality: false, avail: false, any: false },
     [data, draft],
   );
   const dirty = sectionDirty.any;
@@ -279,9 +293,7 @@ export default function Settings() {
 
   const patchAvailTierCron = (tierID: string, cron: string) =>
     setDraft((d) =>
-      d
-        ? { ...d, avail: { ...d.avail, tierCron: { ...d.avail.tierCron, [tierID]: cron } } }
-        : d,
+      d ? { ...d, avail: { ...d.avail, tierCron: { ...d.avail.tierCron, [tierID]: cron } } } : d,
     );
 
   const patchAvailGroup = (groupID: string, patch: Partial<AvailDraft['groups'][string]>) =>
@@ -360,13 +372,26 @@ export default function Settings() {
             key: 'quality',
             label: <TabLabel text="质量检测" dirty={sectionDirty.quality} />,
             children: (
-              <QualityCards
-                data={data}
-                draft={draft}
-                setDraft={setDraft}
-                catalog={catalog}
-                patchTier={patchTier}
-              />
+              <>
+                <QualityCards
+                  data={data}
+                  draft={draft}
+                  setDraft={setDraft}
+                  catalog={catalog}
+                  patchTier={patchTier}
+                />
+                {data.quality_by_group && (
+                  <AvailabilitySection
+                    groupsOnly
+                    data={data}
+                    draft={draft.avail}
+                    catalog={availCatalog}
+                    onPatch={patchAvail}
+                    onPatchTierCron={patchAvailTierCron}
+                    onPatchGroup={patchAvailGroup}
+                  />
+                )}
+              </>
             ),
           },
           {
@@ -430,9 +455,18 @@ function QualityCards({
   catalog: Record<string, CatalogTier>;
   patchTier: (id: string, patch: Partial<Draft['tiers'][string]>) => void;
 }) {
+  const { t: translate } = useTranslation(undefined, { i18n: testingI18n });
   const sc = data.schedule;
   return (
     <>
+      {data.quality_by_group && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 14 }}
+          message={translate('Quality groups help')}
+        />
+      )}
       {/* 这条只关乎质量检测，故放在本 tab 内而非页头：挂在外面会在看
           可用性 tab 时显示一条与当前内容无关的警告。 */}
       {!sc.deep_enabled && (
@@ -460,10 +494,7 @@ function QualityCards({
         <Space direction="vertical" size={14} style={{ width: '100%' }}>
           {/* 放在最前：看配置页的人第一个要确认的是"在探哪个站"，
               而它与可用性检测的目标站是两个不同的站。 */}
-          <Field
-            label="目标站"
-            help="只读。质量检测打这个站，cctest 会自动追加 /v1/messages。换站等于换掉「我们交付的」指代对象，改前改后的历史分数不可比，故只能改环境变量 CCP_TARGET_URL 并重启。"
-          >
+          <Field label="目标站" help={translate('Target help')}>
             <Text copyable style={{ fontFamily: 'var(--mono)' }}>
               {data.target_url}
             </Text>
@@ -592,30 +623,31 @@ function QualityCards({
                     </Space>
                   </Field>
 
-                  <Field
-                    label="模型"
-                    help="顺序即检测派发顺序。模型名须能定出 provider（如 claude- / gpt- 前缀），否则保存会被拒。"
-                    yamlHint={
-                      sameModels(d.models, t.models_yaml)
-                        ? null
-                        : `probe.yaml: ${t.models_yaml.join(', ') || '（空）'}`
-                    }
-                  >
-                    <ModelSelect
-                      value={d.models}
-                      onChange={(v) => patchTier(t.id, { models: v })}
-                      catalog={catalog[t.id]}
-                      placeholder="从候选里选，或输入模型名后回车"
-                      scope="quality"
-                    />
-                  </Field>
+                  {!data.quality_by_group && (
+                    <Field
+                      label="模型"
+                      help="顺序即检测派发顺序。模型名须能定出 provider（如 claude- / gpt- 前缀），否则保存会被拒。"
+                      yamlHint={
+                        sameModels(d.models, t.models_yaml)
+                          ? null
+                          : `probe.yaml: ${t.models_yaml.join(', ') || '（空）'}`
+                      }
+                    >
+                      <ModelSelect
+                        value={d.models}
+                        onChange={(v) => patchTier(t.id, { models: v })}
+                        catalog={catalog[t.id]}
+                        placeholder="从候选里选，或输入模型名后回车"
+                        scope="quality"
+                      />
+                    </Field>
+                  )}
                 </Space>
               </div>
             );
           })}
         </Space>
       </Card>
-
     </>
   );
 }

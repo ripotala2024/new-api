@@ -42,7 +42,13 @@ func (s *Server) handleModelCatalog(w http.ResponseWriter, r *http.Request) {
 		// 发请求换一串 401 没有意义。配置页在停用分组上不显示候选下拉。
 		out = s.catalog.FetchGroups(r.Context(), cfg.Availability.ActiveGroups())
 	} else {
-		out = s.catalog.Fetch(r.Context(), cfg.Tiers)
+		var tiers []config.Tier
+		for _, scope := range cfg.QualityScopes() {
+			if len(scope.TestModels(cfg.DefaultModels)) > 0 {
+				tiers = append(tiers, scope.Tier)
+			}
+		}
+		out = s.catalog.Fetch(r.Context(), tiers)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tiers": out})
 }

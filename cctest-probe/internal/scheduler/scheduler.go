@@ -133,11 +133,11 @@ func (s *Scheduler) tick(ctx context.Context, now time.Time) {
 
 	var wg sync.WaitGroup
 	if s.shallow != nil && s.shallow.Due(now) {
-		for _, tier := range snap.Cfg.Tiers {
+		for _, tier := range snap.Cfg.QualityScopes() {
 			s.dispatchTier(ctx, &wg, snap, tier, store.DepthShallow)
 		}
 	}
-	for _, tier := range snap.Cfg.Tiers {
+	for _, tier := range snap.Cfg.QualityScopes() {
 		if sched := snap.DeepSchedule(tier.ID); sched != nil && sched.Due(now) {
 			s.dispatchTier(ctx, &wg, snap, tier, store.DepthDeep)
 		}
@@ -147,8 +147,8 @@ func (s *Scheduler) tick(ctx context.Context, now time.Time) {
 
 // dispatchTier 派发单个档位的全部模型。
 func (s *Scheduler) dispatchTier(ctx context.Context, wg *sync.WaitGroup,
-	snap *settings.Snapshot, tier config.Tier, depth string) {
-	for _, model := range tier.EffectiveModels(snap.Cfg.DefaultModels) {
+	snap *settings.Snapshot, tier config.QualityScope, depth string) {
+	for _, model := range tier.TestModels(snap.Cfg.DefaultModels) {
 		wg.Add(1)
 		go func(tierID, model string) {
 			defer wg.Done()
@@ -215,8 +215,8 @@ func (s *Scheduler) TriggerAll(ctx context.Context, depth string) ([]ComboResult
 	snap := s.live.Current()
 	type job struct{ tierID, model string }
 	var jobs []job
-	for _, tier := range snap.Cfg.Tiers {
-		for _, model := range tier.EffectiveModels(snap.Cfg.DefaultModels) {
+	for _, tier := range snap.Cfg.QualityScopes() {
+		for _, model := range tier.TestModels(snap.Cfg.DefaultModels) {
 			jobs = append(jobs, job{tier.ID, model})
 		}
 	}
@@ -316,11 +316,11 @@ func (s *Scheduler) claimTrigger(tierID, model, depth string) error {
 
 func (s *Scheduler) isConfigured(tierID, model string) bool {
 	cfg := s.live.Current().Cfg
-	for _, t := range cfg.Tiers {
+	for _, t := range cfg.QualityScopes() {
 		if t.ID != tierID {
 			continue
 		}
-		for _, m := range t.EffectiveModels(cfg.DefaultModels) {
+		for _, m := range t.TestModels(cfg.DefaultModels) {
 			if m == model {
 				return true
 			}

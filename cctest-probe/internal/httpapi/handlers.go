@@ -61,14 +61,17 @@ func (s *Server) cfg() *config.Config { return s.live.Current().Cfg }
 // tierView 是 /api/config 与 /api/overview 共用的档位骨架。
 // 绝不含 sk —— 这个结构体就是"对外能说什么"的边界。
 type tierView struct {
-	ID     string           `json:"id"`
-	Name   string           `json:"name"`
-	Models []comboModelView `json:"models"`
+	ParentTierID   string           `json:"parent_tier_id,omitempty"`
+	ParentTierName string           `json:"parent_tier_name,omitempty"`
+	ID             string           `json:"id"`
+	Name           string           `json:"name"`
+	Models         []comboModelView `json:"models"`
 }
 
 type comboModelView struct {
-	Model  string   `json:"model"`
-	Latest *RunView `json:"latest"`
+	SkipReason string   `json:"skip_reason,omitempty"`
+	Model      string   `json:"model"`
+	Latest     *RunView `json:"latest"`
 }
 
 // handleSession 告知前端当前是否为管理员，决定渲染哪一层。
@@ -97,7 +100,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tiers":      s.tierSkeleton(),
-		"target_url": s.cfg().TargetURL,
+		"target_url": s.cfg().QualityTargetURL(),
 	})
 }
 
@@ -105,13 +108,13 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) tierSkeleton() []tierView {
 	cfg := s.cfg()
 	out := make([]tierView, 0, len(cfg.Tiers))
-	for _, t := range cfg.Tiers {
-		models := t.EffectiveModels(cfg.DefaultModels)
+	for _, t := range cfg.QualityScopes() {
+		models := t.CatalogModels(cfg.DefaultModels)
 		mv := make([]comboModelView, 0, len(models))
 		for _, m := range models {
-			mv = append(mv, comboModelView{Model: m})
+			mv = append(mv, comboModelView{Model: m, SkipReason: t.SkipReason(m)})
 		}
-		out = append(out, tierView{ID: t.ID, Name: t.Name, Models: mv})
+		out = append(out, tierView{ID: t.ID, Name: t.Name, Models: mv, ParentTierID: t.ParentTierID, ParentTierName: t.ParentTierName})
 	}
 	return out
 }
@@ -265,6 +268,12 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	for _, scope := range s.cfg().QualityScopes() {
+		if scope.ID == body.Tier && scope.SkipReason(body.Model) != "" {
+			writeJSONError(w, http.StatusBadRequest, "该模型未启用质量检测或检测接口不支持")
+			return
+		}
+	}
 	if err := s.trigger.TriggerManual(r.Context(), body.Tier, body.Model, body.Depth); err != nil {
 		// 去重窗口内重复触发也走这里，对调用方是正常的拒绝而非服务故障。
 		writeJSONError(w, http.StatusConflict, err.Error())
@@ -323,11 +332,11 @@ func (s *Server) pageLimit(r *http.Request) int {
 
 func (s *Server) isConfigured(tierID, model string) bool {
 	cfg := s.cfg()
-	for _, t := range cfg.Tiers {
+	for _, t := range cfg.QualityScopes() {
 		if t.ID != tierID {
 			continue
 		}
-		for _, m := range t.EffectiveModels(cfg.DefaultModels) {
+		for _, m := range t.CatalogModels(cfg.DefaultModels) {
 			if m == model {
 				return true
 			}

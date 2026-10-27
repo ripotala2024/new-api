@@ -130,8 +130,9 @@ func publicProbeClass(outcome, roundVerdict string) string {
 
 // availModelView 是看板上一个组合的完整状态。
 type availModelView struct {
-	Model  string `json:"model"`
-	Status string `json:"status"`
+	SkipReason string `json:"skip_reason,omitempty"`
+	Model      string `json:"model"`
+	Status     string `json:"status"`
 
 	Latest *ProbeView `json:"latest"`
 
@@ -292,7 +293,13 @@ func buildAvailGroupView(g config.Group, isAdmin bool,
 			byCombo, stateByCombo, statsByCombo, snap, now)
 		// 停用的线路不会再被派发，下次探测时刻必须归零——留着一个未来
 		// 时间点等于告诉管理员"它还会更新"，而那是停用最坏的失效模式。
-		if g.Disabled {
+		mv.SkipReason = g.ProbeSkipReason(model)
+		if mv.SkipReason != "" {
+			mv.Status = store.StatusUnknown
+			mv.UptimePercent = nil
+			mv.SampleCount = 0
+			mv.okCount = 0
+			mv.ProbeSideCount = 0
 			mv.NextProbe = 0
 		}
 		switch mv.Status {

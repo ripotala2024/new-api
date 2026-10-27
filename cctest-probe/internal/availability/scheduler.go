@@ -220,8 +220,11 @@ func (s *Scheduler) ProbeCombo(ctx context.Context, tierID, groupID, model strin
 	// 停用的线路连手工探针也不发，理由同总开关：管理员点了按钮要得到一个
 	// 答案，而静默成功会让人以为这条线路还在被监控。停用后 sk 可能已被
 	// 回收，真发出去只会换来一串 401。
-	if g.Disabled {
+	if g.Disabled || g.TestingDisabled {
 		return fmt.Errorf("%w：分组 %q", ErrGroupDisabled, groupID)
+	}
+	if reason := g.ProbeSkipReason(model); reason != "" {
+		return fmt.Errorf("检测已跳过: %s", reason)
 	}
 	if g.Tier != tierID {
 		return fmt.Errorf("分组 %q 不属于档位 %q", groupID, tierID)
@@ -272,7 +275,7 @@ func (s *Scheduler) probeAll(ctx context.Context, cfg *config.Config, groups []c
 			continue
 		}
 		// 清单为空 = 该分组不做可用性检测。
-		for _, m := range g.Models {
+		for _, m := range g.ProbeModels() {
 			jobs = append(jobs, job{group: g, model: m})
 		}
 	}

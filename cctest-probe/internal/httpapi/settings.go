@@ -23,6 +23,7 @@ const settingsHistoryLimit = 20
 // 看配置页的人第一个要确认的事。不可改不等于不可见——藏起来只会让人去翻
 // 容器里的 probe.yaml。
 type settingsView struct {
+	QualityByGroup bool `json:"quality_by_group"`
 	// Revision 是当前生效的配置版本，0 表示全部用 probe.yaml 初值。
 	Revision  int64  `json:"revision"`
 	Note      string `json:"note"`
@@ -85,9 +86,13 @@ type availabilityView struct {
 //
 // **sk 不在这里**，与整个 settingsView 的边界一致：凭据不过浏览器。
 type availGroupSettingsView struct {
-	ID   string `json:"id"`
-	Tier string `json:"tier"`
-	Name string `json:"name"`
+	TestingDisabled     bool     `json:"testing_disabled"`
+	TestingDisabledYAML bool     `json:"testing_disabled_yaml"`
+	ExcludedModels      []string `json:"excluded_models"`
+	ExcludedModelsYAML  []string `json:"excluded_models_yaml"`
+	ID                  string   `json:"id"`
+	Tier                string   `json:"tier"`
+	Name                string   `json:"name"`
 	// ClientProfile 空串表示不需要特殊客户端特征。
 	ClientProfile string `json:"client_profile"`
 
@@ -217,10 +222,14 @@ func availGroupViews(cur, base []config.Group) []availGroupSettingsView {
 	out := make([]availGroupSettingsView, 0, len(cur))
 	for _, g := range cur {
 		out = append(out, availGroupSettingsView{
-			ID:            g.ID,
-			Tier:          g.Tier,
-			Name:          g.Name,
-			ClientProfile: g.ClientProfile,
+			TestingDisabled:     g.TestingDisabled,
+			TestingDisabledYAML: baseByID[g.ID].TestingDisabled,
+			ExcludedModels:      emptyIfNil(g.ExcludedModels),
+			ExcludedModelsYAML:  emptyIfNil(baseByID[g.ID].ExcludedModels),
+			ID:                  g.ID,
+			Tier:                g.Tier,
+			Name:                g.Name,
+			ClientProfile:       g.ClientProfile,
 			// emptyIfNil：Go nil slice 出 JSON 是 null，而前端对它做
 			// [...x] 会抛 "not iterable"。空清单是合法状态（该分组不检测），
 			// 必须序列化成 []。
@@ -243,11 +252,12 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 
 	view := settingsView{
-		Revision:      snap.Revision,
-		Note:          snap.Note,
-		UpdatedAt:     snap.UpdatedAt,
-		OverrideError: snap.OverrideError,
-		TargetURL:     snap.Cfg.TargetURL,
+		QualityByGroup: snap.Cfg.QualityByGroup,
+		Revision:       snap.Revision,
+		Note:           snap.Note,
+		UpdatedAt:      snap.UpdatedAt,
+		OverrideError:  snap.OverrideError,
+		TargetURL:      snap.Cfg.QualityTargetURL(),
 		Schedule: scheduleView{
 			DeepCron:            snap.Cfg.Schedule.Deep.Cron,
 			DeepCronYAML:        base.Schedule.Deep.Cron,
