@@ -371,7 +371,7 @@ func TestTriggerAll_RejectsSecondRoundWhileRunning(t *testing.T) {
 
 	firstDone := make(chan error, 1)
 	go func() {
-		_, err := s.TriggerAll(ctx, store.DepthDeep)
+		_, err := s.TriggerAll(ctx, store.DepthDeep, "")
 		firstDone <- err
 	}()
 
@@ -379,7 +379,7 @@ func TestTriggerAll_RejectsSecondRoundWhileRunning(t *testing.T) {
 	require.Eventually(t, func() bool { return len(probe.snapshot()) > 0 },
 		2*time.Second, 5*time.Millisecond)
 
-	_, err := s.TriggerAll(ctx, store.DepthDeep)
+	_, err := s.TriggerAll(ctx, store.DepthDeep, "")
 	require.ErrorIs(t, err, ErrBatchRunning,
 		"上一轮未完成时第二轮应被拒绝，避免重复烧一整轮 credit")
 
@@ -388,7 +388,7 @@ func TestTriggerAll_RejectsSecondRoundWhileRunning(t *testing.T) {
 
 	// 闸门必须释放：否则一轮跑完后再也发不起第二轮
 	probe.block = nil
-	_, err = s.TriggerAll(ctx, store.DepthDeep)
+	_, err = s.TriggerAll(ctx, store.DepthDeep, "")
 	require.NoError(t, err, "上一轮结束后闸门应已释放")
 }
 

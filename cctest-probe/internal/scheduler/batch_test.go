@@ -64,7 +64,7 @@ func TestBackgroundBatchQueuesBeyondEightAndRejectsDuplicate(t *testing.T) {
 		}
 		s.Wait()
 	})
-	accepted, err := s.StartBatch(store.DepthDeep)
+	accepted, err := s.StartBatch(store.DepthDeep, "")
 	require.NoError(t, err)
 	assert.True(t, accepted.Running)
 	assert.Equal(t, 9, accepted.Queued)
@@ -81,7 +81,7 @@ func TestBackgroundBatchQueuesBeyondEightAndRejectsDuplicate(t *testing.T) {
 	assert.Equal(t, 8, status.Active)
 	assert.Equal(t, 1, status.Queued)
 	assert.Zero(t, status.Completed)
-	_, err = s.StartBatch(store.DepthDeep)
+	_, err = s.StartBatch(store.DepthDeep, "")
 	require.ErrorIs(t, err, ErrBatchRunning)
 	require.ErrorIs(t, s.TriggerManual(context.Background(), "tier1", "gpt-6.1-sol", store.DepthDeep), ErrBatchRunning)
 	s.tick(context.Background(), at(t, "2026-10-27 03:00"))
@@ -117,7 +117,7 @@ func TestBackgroundBatchStopsOnlyWithServiceLifecycle(t *testing.T) {
 	t.Cleanup(stop)
 	s.Start(ctx)
 	require.Eventually(t, func() bool { return !s.BatchStatus().Recovering }, time.Second, time.Millisecond)
-	_, err = s.StartBatch(store.DepthDeep)
+	_, err = s.StartBatch(store.DepthDeep, "")
 	require.NoError(t, err)
 	select {
 	case <-probe.started:
@@ -131,7 +131,7 @@ func TestBackgroundBatchStopsOnlyWithServiceLifecycle(t *testing.T) {
 	assert.Equal(t, 8, status.Cancelled)
 	assert.Zero(t, status.Failed, "shutdown cancellation must not be reported as a model failure")
 	assert.Zero(t, status.Queued)
-	_, err = s.StartBatch(store.DepthDeep)
+	_, err = s.StartBatch(store.DepthDeep, "")
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -159,7 +159,7 @@ func TestSingleCheckSurvivesRequestAndBlocksAnotherBatch(t *testing.T) {
 		require.FailNow(t, "single check did not start")
 	}
 	assert.Equal(t, 1, s.BatchStatus().Active)
-	_, err = s.StartBatch(store.DepthDeep)
+	_, err = s.StartBatch(store.DepthDeep, "")
 	require.ErrorIs(t, err, ErrBatchRunning)
 	close(probe.release)
 	require.NoError(t, <-done)
@@ -174,7 +174,7 @@ func TestBackgroundBatchWaitsForRestartRecovery(t *testing.T) {
 	t.Cleanup(func() { stop(); s.Wait() })
 	s.Start(ctx)
 	assert.True(t, s.BatchStatus().Recovering)
-	_, err = s.StartBatch(store.DepthDeep)
+	_, err = s.StartBatch(store.DepthDeep, "")
 	require.ErrorIs(t, err, ErrBatchRunning)
 	close(probe.resume)
 	require.Eventually(t, func() bool { return !s.BatchStatus().Recovering }, time.Second, time.Millisecond)

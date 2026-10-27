@@ -240,8 +240,9 @@ func (s *Scheduler) TriggerManual(ctx context.Context, tierID, model, depth stri
 
 // TriggerAll is the synchronous scheduler entry point, also used by tests.
 // HTTP handlers use StartBatch so their request context never owns paid work.
-func (s *Scheduler) TriggerAll(ctx context.Context, depth string) ([]ComboResult, error) {
-	jobs, err := s.prepareBatch(depth)
+// scopeID 语义同 StartBatch：空串为全部范围。
+func (s *Scheduler) TriggerAll(ctx context.Context, depth, scopeID string) ([]ComboResult, error) {
+	jobs, err := s.prepareBatch(depth, scopeID)
 	if err != nil {
 		return nil, err
 	}

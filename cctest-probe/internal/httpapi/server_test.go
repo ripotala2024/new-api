@@ -36,8 +36,8 @@ func (f *fakeTrigger) TriggerManual(ctx context.Context, tierID, model, depth st
 	return f.err
 }
 
-func (f *fakeTrigger) StartBatch(depth string) (scheduler.BatchStatus, error) {
-	f.calls = append(f.calls, "ALL|"+depth)
+func (f *fakeTrigger) StartBatch(depth, scopeID string) (scheduler.BatchStatus, error) {
+	f.calls = append(f.calls, "ALL|"+depth+"|"+scopeID)
 	if f.allErr != nil {
 		return scheduler.BatchStatus{}, f.allErr
 	}
@@ -460,12 +460,22 @@ func TestProbeAll_RequiresAdminAndReturnsAccepted(t *testing.T) {
 	assert.Empty(t, f.trigger.calls)
 	rec := f.do(t, http.MethodPost, "/api/probe-all", "", true)
 	require.Equal(t, http.StatusAccepted, rec.Code)
-	assert.Equal(t, []string{"ALL|deep"}, f.trigger.calls)
+	assert.Equal(t, []string{"ALL|deep|"}, f.trigger.calls)
 	var got scheduler.BatchStatus
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	assert.True(t, got.Running)
 	assert.Equal(t, 2, got.Total)
 	assert.Equal(t, 2, got.Queued)
+}
+
+// scope 参数必须原样透给调度器：看板上的批量检测只测当前 Tab，
+// 丢掉它就变成全站一轮，多烧掉运维没打算付的 credit。
+func TestProbeAll_PassesScopeThrough(t *testing.T) {
+	f := newServerFixture(t)
+
+	rec := f.do(t, http.MethodPost, "/api/probe-all?scope=tier1-g1", "", true)
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	assert.Equal(t, []string{"ALL|deep|tier1-g1"}, f.trigger.calls)
 }
 
 func TestProbeAllStatusReportsProgressAndPartialFailures(t *testing.T) {

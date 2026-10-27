@@ -57,8 +57,11 @@ func (s *Scheduler) BatchStatus() BatchStatus {
 
 // StartBatch reserves the whole batch before returning. Work belongs to the
 // service lifecycle, never to the HTTP request which accepted it.
-func (s *Scheduler) StartBatch(depth string) (BatchStatus, error) {
-	jobs, err := s.prepareBatch(depth)
+//
+// scopeID 限定只测一个检测范围（看板上的一个分组 Tab）；空串表示全部范围。
+// 运维点按钮时关心的通常是眼前这一组，而一轮全量是几十次真实付费检测。
+func (s *Scheduler) StartBatch(depth, scopeID string) (BatchStatus, error) {
+	jobs, err := s.prepareBatch(depth, scopeID)
 	if err != nil {
 		return s.BatchStatus(), err
 	}
@@ -74,16 +77,26 @@ func (s *Scheduler) StartBatch(depth string) (BatchStatus, error) {
 	return status, nil
 }
 
-func (s *Scheduler) prepareBatch(depth string) ([]BatchJob, error) {
+func (s *Scheduler) prepareBatch(depth, scopeID string) ([]BatchJob, error) {
 	if depth != store.DepthShallow && depth != store.DepthDeep {
 		return nil, fmt.Errorf("未知检测深度 %q", depth)
 	}
 	cfg := s.live.Current().Cfg
 	var jobs []BatchJob
+	scopeFound := scopeID == ""
 	for _, scope := range cfg.QualityScopes() {
+		if scopeID != "" && scope.ID != scopeID {
+			continue
+		}
+		scopeFound = true
 		for _, model := range scope.TestModels(cfg.DefaultModels) {
 			jobs = append(jobs, BatchJob{TierID: scope.ID, Model: model, State: "queued"})
 		}
+	}
+	// 范围不存在要报错而不是静默退化成全量：退化一次就是几十次付费检测。
+	// 与"范围内模型全被排除"分开报——运维的下一步动作不同。
+	if !scopeFound {
+		return nil, fmt.Errorf("未配置检测范围 %q", scopeID)
 	}
 	if len(jobs) == 0 {
 		return nil, fmt.Errorf("没有配置任何可检测的分组模型")

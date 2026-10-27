@@ -129,10 +129,11 @@ export default function Overview() {
     }
   };
 
-  const handleProbeAll = async () => {
+  // scope 为空才是全站；分组模式下只测当前 Tab。
+  const handleProbeAll = async (scope: string) => {
     setSubmittingBatch(true);
     try {
-      const current = await triggerProbeAll();
+      const current = await triggerProbeAll(scope);
       lastBatch.current = current;
       setBatch(current);
       messageApi.success(t('Batch started'));
@@ -168,12 +169,12 @@ export default function Overview() {
   const parentID = parents.some(([id]) => id === selectedParent) ? selectedParent : parents[0]?.[0];
   const groups = tiers.filter((scope) => (scope.parent_tier_id ?? scope.id) === parentID);
   const activeGroup = groups.find((scope) => scope.id === selectedGroup) ?? groups[0];
-  const visibleScopes = tiers.some((scope) => scope.parent_tier_id)
-    ? activeGroup
-      ? [activeGroup]
-      : []
-    : tiers;
-  const comboCount = tiers.reduce(
+  const groupMode = tiers.some((scope) => scope.parent_tier_id);
+  const visibleScopes = groupMode ? (activeGroup ? [activeGroup] : []) : tiers;
+  // 批量检测只覆盖当前 Tab。一轮全量是几十次付费检测，而运维点按钮时
+  // 关心的是眼前这一组；组合数与 credit 预估也必须跟实际要测的范围一致。
+  const batchScope = groupMode ? (activeGroup?.id ?? '') : '';
+  const comboCount = visibleScopes.reduce(
     (n, scope) => n + scope.models.filter((model) => !model.skip_reason).length,
     0,
   );
@@ -181,7 +182,7 @@ export default function Overview() {
   useEffect(() => {
     if (!isAdmin || !activeGroup) return;
     let active = true;
-    const scopes = tiers.some((scope) => scope.parent_tier_id) ? [activeGroup] : tiers;
+    const scopes = groupMode ? [activeGroup] : tiers;
     void Promise.all(
       scopes.flatMap((scope) =>
         scope.models
@@ -219,34 +220,48 @@ export default function Overview() {
         <h2 className="page-title">模型质量监控</h2>
         <span className="muted">{lastCheck ? `${formatAgo(lastCheck)}更新` : '暂无数据'}</span>
         <span className="spacer" />
+        {/* 只重新拉数据，不发起检测。这个位置原先只有一个写着"刷新"的
+            批量检测按钮，想看最新结果就得先付一轮 credit，故拆成两个。
+            嵌入页自带 5 分钟轮询，不需要它。 */}
+        {!embedded && (
+          <Button
+            size="small"
+            type="text"
+            icon={<ReloadOutlined />}
+            loading={loading}
+            onClick={() => void load()}
+          >
+            刷新
+          </Button>
+        )}
         {isAdmin &&
           !embedded &&
           (probingAll ? (
             <Button
               size="small"
               type="primary"
-              icon={<ReloadOutlined />}
+              icon={<ThunderboltOutlined />}
               onClick={() => messageApi.info(t('Batch already running'))}
             >
               {t('Background checking')}
             </Button>
           ) : (
             <Popconfirm
-              title={`一键深测 ${comboCount} 个组合`}
+              title={`批量深测${batchScope ? `「${activeGroup?.name}」` : ''} ${comboCount} 个模型`}
               description={t('Background batch help', { count: comboCount })}
               okText="开始"
               cancelText="取消"
-              disabled={probingAll || submittingBatch || probing !== null || comboCount === 0}
-              onConfirm={() => void handleProbeAll()}
+              disabled={submittingBatch || probing !== null || comboCount === 0}
+              onConfirm={() => void handleProbeAll(batchScope)}
             >
               <Button
                 size="small"
                 type="primary"
-                icon={<ReloadOutlined />}
+                icon={<ThunderboltOutlined />}
                 loading={submittingBatch}
                 disabled={submittingBatch || probing !== null || comboCount === 0}
               >
-                刷新
+                批量检测（{comboCount}）
               </Button>
             </Popconfirm>
           ))}
@@ -264,7 +279,7 @@ export default function Overview() {
               })}
         </div>
       )}
-      {tiers.some((scope) => scope.parent_tier_id) && (
+      {groupMode && (
         <>
           <Tabs
             activeKey={parentID}
@@ -390,7 +405,10 @@ function ModelCard({
         )}
       </div>
 
-      <ScoreTooltip run={run} isAdmin={isAdmin}>
+      {/* 不支持检测的模型不给气泡：历史里可能还留着启用期的记录，但它描述的
+          已经不是当前状态，摆出来等于让人按一份作废的分数判断线路。
+          卡面只留"暂不支持质量检测"一个结论，hover 不响应。 */}
+      <ScoreTooltip run={view.skip_reason ? null : run} isAdmin={isAdmin}>
         <div className="mcard-score-wrap">
           <span className={`mcard-score score-${tone}`}>
             {view.skip_reason ? '—' : formatScore(run?.total_score)}
