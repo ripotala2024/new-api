@@ -79,6 +79,9 @@ function toUnixSeconds(v) {
   return Math.floor(d.getTime() / 1000);
 }
 
+// 前端暂时隐藏下载入口，后端 /api/traces/download 仍保留；需要放开时改为 true。
+const SHOW_DOWNLOAD_BUTTON = false;
+
 function TraceFileItem({ item, index, onDownload, t }) {
   const copyPath = async () => {
     const ok = await copy(item.full_path || '');
@@ -140,15 +143,17 @@ function TraceFileItem({ item, index, onDownload, t }) {
             onClick={copyPath}
             aria-label={t('复制路径')}
           />
-          <Button
-            size='small'
-            theme='solid'
-            type='primary'
-            icon={<IconDownload />}
-            onClick={() => onDownload(item)}
-          >
-            {t('下载')}
-          </Button>
+          {SHOW_DOWNLOAD_BUTTON ? (
+            <Button
+              size='small'
+              theme='solid'
+              type='primary'
+              icon={<IconDownload />}
+              onClick={() => onDownload(item)}
+            >
+              {t('下载')}
+            </Button>
+          ) : null}
         </div>
       </div>
 
