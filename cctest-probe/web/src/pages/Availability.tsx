@@ -1,6 +1,8 @@
 import { LoadingOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { Alert, Button, Spin, Tabs, Tag, Tooltip, message } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { testingI18n } from '../lib/testing-i18n';
 import { useSearchParams } from 'react-router-dom';
 import ProbeTooltip from '../components/ProbeTooltip';
 import { fetchAvailability, triggerAvailProbe, triggerAvailProbeAll } from '../lib/api';
@@ -297,7 +299,6 @@ function TierTabLabel({ tier }: { tier: AvailTier }) {
   );
 }
 
-
 /**
  * 当前线路的概况条：线路 id + 聚合状态。
  *
@@ -356,6 +357,7 @@ function AvailCard({
   locked: boolean;
   onProbe: (tier: string, group: string, model: string) => void;
 }) {
+  const { t } = useTranslation(undefined, { i18n: testingI18n });
   const state = availDisplayState(view, failThreshold);
   const tone = availTone(state);
 
@@ -370,7 +372,7 @@ function AvailCard({
             type="text"
             icon={<ThunderboltOutlined />}
             loading={busy}
-            disabled={locked && !busy}
+            disabled={!!view.skip_reason || (locked && !busy)}
             onClick={() => onProbe(tierID, groupID, view.model)}
             title="立即探测"
           />
@@ -385,9 +387,11 @@ function AvailCard({
         isAdmin={isAdmin}
       >
         <div className="mcard-score-wrap">
-          <span className={`avail-state score-${tone}`}>{AVAIL_STATE_LABELS[state]}</span>
+          <span className={`avail-state score-${tone}`}>
+            {view.skip_reason ? t(view.skip_reason) : AVAIL_STATE_LABELS[state]}
+          </span>
           <span className="avail-uptime">
-            {formatUptime(view.uptime_percent)}
+            {view.skip_reason ? '—' : formatUptime(view.uptime_percent)}
             <i>24h</i>
           </span>
         </div>

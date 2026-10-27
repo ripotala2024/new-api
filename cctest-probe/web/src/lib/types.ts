@@ -59,11 +59,14 @@ export interface TokenAudit {
 }
 
 export interface ComboModel {
+  skip_reason?: string;
   model: string;
   latest: RunView | null;
 }
 
 export interface TierView {
+  parent_tier_id?: string;
+  parent_tier_name?: string;
   id: string;
   name: string;
   models: ComboModel[];
@@ -104,6 +107,7 @@ export type Depth = 'shallow' | 'deep';
  * 改了 yaml、重启、没反应、查不出原因。把覆盖关系摆在界面上，这件事就不会发生。
  */
 export interface SettingsResponse {
+  quality_by_group: boolean;
   /** 0 表示全部用 probe.yaml 初值，没有任何页面改动 */
   revision: number;
   note: string;
@@ -195,6 +199,8 @@ export interface TierOverride {
 }
 
 export interface GroupOverride {
+  testing_disabled?: boolean;
+  excluded_models?: string[];
   /**
    * 空数组表示"清空"（该分组不做可用性检测），是允许的。
    * 这与质量侧 TierOverride.models 清空被后端拒绝相反，不要对齐两者。
@@ -251,6 +257,7 @@ export interface ProbeView {
 }
 
 export interface AvailModel {
+  skip_reason?: string;
   model: string;
   status: AvailStatus;
   latest: ProbeView | null;
@@ -344,6 +351,10 @@ export interface AvailabilitySettings {
  * probe.yaml，前三者是结构与凭据，后者是目标站策略。sk 不在这个结构里。
  */
 export interface AvailGroupSettings {
+  testing_disabled: boolean;
+  testing_disabled_yaml: boolean;
+  excluded_models: string[];
+  excluded_models_yaml: string[];
   id: string;
   tier: string;
   name: string;

@@ -51,11 +51,14 @@ load_env() {
   local missing=()
   [[ -n "${CCP_ADMIN_PASSWORD:-}" ]] || missing+=("CCP_ADMIN_PASSWORD")
   [[ -n "${CCP_CCTEST_KEY:-}" ]] || missing+=("CCP_CCTEST_KEY")
-  [[ -n "${CCP_SK_TIER1:-}" ]] || missing+=("CCP_SK_TIER1")
-  [[ -n "${CCP_SK_TIER2:-}" ]] || missing+=("CCP_SK_TIER2")
+  if ! grep -Eq '^quality_by_group:[[:space:]]*true([[:space:]]|$)' "${CCP_CONFIG:-probe.yaml}"; then
+    [[ -n "${CCP_SK_TIER1:-}" ]] || missing+=("CCP_SK_TIER1")
+    [[ -n "${CCP_SK_TIER2:-}" ]] || missing+=("CCP_SK_TIER2")
+    [[ -n "${CCP_SK_TIER3:-}" ]] || missing+=("CCP_SK_TIER3")
+    [[ -n "${CCP_TARGET_URL:-}" ]] || missing+=("CCP_TARGET_URL")
+  fi
   # 两个目标站。不列 CCP_AVAIL_BASE_URL 的话，漏配的表现是 Go 侧
   # 启动报错，而本地常见的场景恰是刚 git pull 完 .env 还没补。
-  [[ -n "${CCP_TARGET_URL:-}" ]] || missing+=("CCP_TARGET_URL")
   [[ -n "${CCP_AVAIL_BASE_URL:-}" ]] || missing+=("CCP_AVAIL_BASE_URL")
 
   if ((${#missing[@]} > 0)); then

@@ -22,6 +22,7 @@ export type AvailDisplayState = 'up' | 'down' | 'never' | 'probing' | 'watching'
 export function availDisplayState(m: AvailModel, failThreshold: number): AvailDisplayState {
   // 最新一条属探针侧异常轮 → 我们此刻对目标站无知。
   // 优先于 status：status 可能还停在上一次的有效结论上。
+  if (m.skip_reason) return 'never';
   if (m.latest && isProbeSideProbe(m.latest)) return 'probing';
 
   // 没有任何记录 → 从未探测。先判这个：unknown + 无记录是冷启动，

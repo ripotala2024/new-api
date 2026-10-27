@@ -56,13 +56,15 @@ const (
 
 // Config 是 probe.yaml 的完整结构。
 type Config struct {
-	TargetURL     string             `yaml:"target_url"`
-	CCTest        CCTestConfig       `yaml:"cctest"`
-	Schedule      ScheduleConfig     `yaml:"schedule"`
-	Availability  AvailabilityConfig `yaml:"availability"`
-	DefaultModels []string           `yaml:"default_models"`
-	Tiers         []Tier             `yaml:"tiers"`
-	Public        PublicConfig       `yaml:"public"`
+	QualityByGroup        bool               `yaml:"quality_by_group"`
+	GroupQualityTargetURL string             `yaml:"group_quality_target_url"`
+	TargetURL             string             `yaml:"target_url"`
+	CCTest                CCTestConfig       `yaml:"cctest"`
+	Schedule              ScheduleConfig     `yaml:"schedule"`
+	Availability          AvailabilityConfig `yaml:"availability"`
+	DefaultModels         []string           `yaml:"default_models"`
+	Tiers                 []Tier             `yaml:"tiers"`
+	Public                PublicConfig       `yaml:"public"`
 }
 
 // CCTestConfig 是 cctest.ai 的接入参数。
@@ -168,11 +170,24 @@ func (c *Config) expandPlaceholders() error {
 	}
 	c.CCTest.APIKey = expanded
 
+	if c.QualityByGroup {
+		expanded, err := expandPlaceholder(c.GroupQualityTargetURL, "group_quality_target_url")
+		if err != nil {
+			return err
+		}
+		c.GroupQualityTargetURL = expanded
+		if err := validateTargetURL(expanded); err != nil {
+			return fmt.Errorf("group_quality_target_url: %w", err)
+		}
+	}
 	if err := c.expandTargetURLs(); err != nil {
 		return err
 	}
 
 	for i := range c.Tiers {
+		if c.QualityByGroup {
+			continue
+		}
 		where := fmt.Sprintf("tier %q 的 sk", c.Tiers[i].ID)
 		expanded, err := expandPlaceholder(c.Tiers[i].SK, where)
 		if err != nil {
@@ -212,7 +227,11 @@ func (c *Config) expandPlaceholders() error {
 // 占位符的值原样返回，所以 probe.yaml 里既可以写 ${CCP_TARGET_URL} 也可以
 // 写 https://... 。合法性仍由 validate 一关统一判，这里只管取值。
 func (c *Config) expandTargetURLs() error {
-	expanded, err := expandPlaceholder(c.TargetURL, "target_url")
+	expanded := c.TargetURL
+	var err error
+	if !c.QualityByGroup {
+		expanded, err = expandPlaceholder(c.TargetURL, "target_url")
+	}
 	if err != nil {
 		return err
 	}
@@ -297,8 +316,16 @@ func (c *Config) applyDefaults() {
 
 // validate 执行 spec §4.5 的全部启动校验。
 func (c *Config) validate() error {
-	if err := validateTargetURL(c.TargetURL); err != nil {
+	if err := validateTargetURL(c.QualityTargetURL()); err != nil {
 		return err
+	}
+	if c.QualityByGroup {
+		if err := validateTargetURL(c.GroupQualityTargetURL); err != nil {
+			return fmt.Errorf("group_quality_target_url: %w", err)
+		}
+		if err := c.validateGroups(); err != nil {
+			return err
+		}
 	}
 	if err := validateAPIKey(c.CCTest.APIKey); err != nil {
 		return err
@@ -403,7 +430,7 @@ func (c *Config) validateTiers() error {
 		}
 		seenID[t.ID] = true
 
-		if strings.TrimSpace(t.SK) == "" {
+		if !c.QualityByGroup && strings.TrimSpace(t.SK) == "" {
 			return fmt.Errorf("tier %q 的 sk 不能为空", t.ID)
 		}
 		// 档位 cron 在启动时就校验：留到运行时才发现等于该档静默不检测，
@@ -413,7 +440,7 @@ func (c *Config) validateTiers() error {
 				return fmt.Errorf("tier %q 的 cron 无效: %w", t.ID, err)
 			}
 		}
-		if err := validateTierModels(t, c.DefaultModels); err != nil {
+		if err := validateTierModels(t, c.DefaultModels); !c.QualityByGroup && err != nil {
 			return err
 		}
 		// 可用性清单不再挂在档位上：它现在是分组属性，由

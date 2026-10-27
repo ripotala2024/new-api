@@ -62,7 +62,7 @@ type serverFixture struct {
 	live         *settings.Live
 }
 
-func newServerFixture(t *testing.T) *serverFixture {
+func newServerFixture(t *testing.T, tweaks ...func(*config.Config)) *serverFixture {
 	t.Helper()
 
 	st, err := store.Open(filepath.Join(t.TempDir(), "probe.db"))
@@ -105,6 +105,9 @@ func newServerFixture(t *testing.T) *serverFixture {
 		Public: config.PublicConfig{Enabled: true, RetentionDays: 90},
 	}
 
+	for _, tweak := range tweaks {
+		tweak(cfg)
+	}
 	logger := slog.New(slog.DiscardHandler)
 	live, err := settings.New(context.Background(), cfg, st, logger)
 	require.NoError(t, err)

@@ -1,5 +1,7 @@
 import { LoadingOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import { Button, Popconfirm, Spin, message } from 'antd';
+import { Button, Popconfirm, Spin, Tabs, Tag, message } from 'antd';
+import { useTranslation } from 'react-i18next';
+import { testingI18n } from '../lib/testing-i18n';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import ScoreTooltip from '../components/ScoreTooltip';
@@ -13,6 +15,8 @@ import { runTone } from '../lib/verdict';
 
 export default function Overview() {
   const { isAdmin, embedded } = useSession();
+  const [selectedParent, setSelectedParent] = useState('');
+  const [selectedGroup, setSelectedGroup] = useState('');
   const [tiers, setTiers] = useState<TierView[]>([]);
   const [trends, setTrends] = useState<Record<string, RunView[]>>({});
   const [loading, setLoading] = useState(true);
@@ -30,23 +34,6 @@ export default function Overview() {
       setLastCheck(
         Math.max(0, ...tiers.flatMap((t) => t.models.map((m) => m.latest?.started_at ?? 0))),
       );
-
-      // 趋势要逐组合取（overview 只给最新一次状态）。
-      // 只跑深测，故趋势画的就是深测序列。
-      const entries = await Promise.all(
-        tiers.flatMap((t) =>
-          t.models.map(async (m) => {
-            try {
-              const d = await fetchDetail(t.id, m.model);
-              return [`${t.id}|${m.model}`, d.deep_trend] as const;
-            } catch {
-              // 单个组合取趋势失败不该让整页空掉，退化成"无趋势"
-              return [`${t.id}|${m.model}`, [] as RunView[]] as const;
-            }
-          }),
-        ),
-      );
-      setTrends(Object.fromEntries(entries));
     } catch (e) {
       if (!silent) {
         message.error(e instanceof Error ? e.message : '加载失败');
@@ -83,7 +70,7 @@ export default function Overview() {
     }
   };
 
-  // 8 个组合并发跑，后端跑完才返回，故这里要等上一整轮深测的时间。
+  // 后端按并发上限执行所有可检测的分组模型，完成后返回整轮结果。
   const handleProbeAll = async () => {
     setProbingAll(true);
     try {
@@ -101,11 +88,9 @@ export default function Overview() {
       await load();
       setProbingAll(false);
     } catch (e) {
-      // 409 = 另有一轮正在跑（常见于刷新过页面、或另开了标签）。
-      // 这一支**故意不**解除禁用：解除了按钮就又能点，而那一轮确实还在跑。
-      // 本页无从得知它何时结束，所以提示运维刷新页面来重新同步状态。
       if (e instanceof ApiError && e.status === 409) {
-        message.warning(`${e.message}。完成后刷新页面即可恢复`, 6);
+        message.warning(e.message, 6);
+        setProbingAll(false);
         return;
       }
       message.error(e instanceof Error ? e.message : '一键检测失败');
@@ -113,7 +98,51 @@ export default function Overview() {
     }
   };
 
-  const comboCount = tiers.reduce((n, t) => n + t.models.length, 0);
+  const parents = Array.from(
+    new Map(
+      tiers.map((scope) => [
+        scope.parent_tier_id ?? scope.id,
+        scope.parent_tier_name ?? scope.name,
+      ]),
+    ),
+  );
+  const parentID = parents.some(([id]) => id === selectedParent) ? selectedParent : parents[0]?.[0];
+  const groups = tiers.filter((scope) => (scope.parent_tier_id ?? scope.id) === parentID);
+  const activeGroup = groups.find((scope) => scope.id === selectedGroup) ?? groups[0];
+  const visibleScopes = tiers.some((scope) => scope.parent_tier_id)
+    ? activeGroup
+      ? [activeGroup]
+      : []
+    : tiers;
+  const comboCount = tiers.reduce(
+    (n, scope) => n + scope.models.filter((model) => !model.skip_reason).length,
+    0,
+  );
+
+  useEffect(() => {
+    if (!isAdmin || !activeGroup) return;
+    let active = true;
+    const scopes = tiers.some((scope) => scope.parent_tier_id) ? [activeGroup] : tiers;
+    void Promise.all(
+      scopes.flatMap((scope) =>
+        scope.models
+          .filter((m) => !m.skip_reason)
+          .map(async (m) => {
+            const key = `${scope.id}|${m.model}`;
+            try {
+              return [key, (await fetchDetail(scope.id, m.model)).deep_trend] as const;
+            } catch {
+              return [key, [] as RunView[]] as const;
+            }
+          }),
+      ),
+    ).then((entries) => {
+      if (active) setTrends(Object.fromEntries(entries));
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeGroup, isAdmin, tiers]);
 
   if (loading && tiers.length === 0) {
     return (
@@ -129,7 +158,7 @@ export default function Overview() {
         <h2 className="page-title">模型质量监控</h2>
         <span className="muted">{lastCheck ? `${formatAgo(lastCheck)}更新` : '暂无数据'}</span>
         <span className="spacer" />
-        {isAdmin && (
+        {isAdmin && !embedded && (
           // disabled 必须加在 Popconfirm 上而非只靠 Button 的 loading：
           // loading 只吞掉 Button 自身的 onClick，Popconfirm 的弹窗触发
           // 仍会响应点击，确认框一弹就能发起第二轮。
@@ -138,35 +167,40 @@ export default function Overview() {
             description={`并发执行，约消耗 ${comboCount} credit，需等全部跑完。`}
             okText="开始"
             cancelText="取消"
-            disabled={probingAll || probing !== null}
+            disabled={probingAll || probing !== null || comboCount === 0}
             onConfirm={() => void handleProbeAll()}
           >
             <Button
               size="small"
               type="primary"
-              icon={<ThunderboltOutlined />}
+              icon={<ReloadOutlined />}
               loading={probingAll}
-              disabled={probing !== null}
+              disabled={probing !== null || comboCount === 0}
             >
-              {probingAll ? `检测中（${comboCount} 个组合）` : '全部深测'}
+              {probingAll ? `检测中（${comboCount} 个组合）` : '刷新'}
             </Button>
           </Popconfirm>
         )}
-        {/* 嵌入页不给刷新按钮：iframe 的刷新由宿主页掌握，
-            这里多一个按钮只是噪音。数据靠下面的轮询自动更新。 */}
-        {!embedded && (
-          <Button
-            size="small"
-            icon={<ReloadOutlined />}
-            onClick={() => void load(false)}
-            disabled={probingAll}
-          >
-            刷新
-          </Button>
-        )}
       </div>
 
-      {tiers.map((tier) => (
+      {tiers.some((scope) => scope.parent_tier_id) && (
+        <>
+          <Tabs
+            activeKey={parentID}
+            onChange={(id) => {
+              setSelectedParent(id);
+              setSelectedGroup('');
+            }}
+            items={parents.map(([key, label]) => ({ key, label }))}
+          />
+          <Tabs
+            activeKey={activeGroup?.id}
+            onChange={setSelectedGroup}
+            items={groups.map((scope) => ({ key: scope.id, label: scope.name }))}
+          />
+        </>
+      )}
+      {visibleScopes.map((tier) => (
         <section className="tier-section" key={tier.id}>
           <div className="tier-head">
             <span className="tag tier">{tier.name}</span>
@@ -182,7 +216,7 @@ export default function Overview() {
                 view={m}
                 trend={trends[`${tier.id}|${m.model}`] ?? []}
                 isAdmin={isAdmin}
-                busy={probing === `${tier.id}|${m.model}` || probingAll}
+                busy={!m.skip_reason && (probing === `${tier.id}|${m.model}` || probingAll)}
                 locked={probing !== null || probingAll}
                 inBatch={probingAll}
                 onProbe={handleProbe}
@@ -223,6 +257,7 @@ function ModelCard({
   inBatch: boolean;
   onProbe: (tier: string, model: string) => void;
 }) {
+  const { t } = useTranslation(undefined, { i18n: testingI18n });
   const run = view.latest;
   const model = view.model;
   const tone = runTone(run);
@@ -230,7 +265,7 @@ function ModelCard({
   // 左侧色条的四态。异常与"未测到"必须能一眼区分：
   // 前者是目标站真的有问题，后者只是我们没拿到数据，不该一起标红。
   const state = (() => {
-    if (!run) return 'void';
+    if (view.skip_reason || !run) return 'void';
     if (run.status === 'failed') {
       return run.failure_class === 'abnormal' ? 'bad' : 'void';
     }
@@ -260,7 +295,7 @@ function ModelCard({
             type="text"
             icon={<ThunderboltOutlined />}
             loading={busy}
-            disabled={locked && !busy}
+            disabled={!!view.skip_reason || (locked && !busy)}
             onClick={() => onProbe(tierID, model)}
             title="立即深测"
           />
@@ -269,8 +304,10 @@ function ModelCard({
 
       <ScoreTooltip run={run} isAdmin={isAdmin}>
         <div className="mcard-score-wrap">
-          <span className={`mcard-score score-${tone}`}>{formatScore(run?.total_score)}</span>
-          <VerdictTag run={run} />
+          <span className={`mcard-score score-${tone}`}>
+            {view.skip_reason ? '—' : formatScore(run?.total_score)}
+          </span>
+          <>{view.skip_reason ? <Tag>{t('quality_unsupported')}</Tag> : <VerdictTag run={run} />}</>
         </div>
       </ScoreTooltip>
 

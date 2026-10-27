@@ -15,6 +15,8 @@ import {
   message,
 } from 'antd';
 import { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { testingI18n } from '../../lib/testing-i18n';
 import { ModelSelect } from '../../components/ModelSelect';
 import { purgeAvailGroup } from '../../lib/api';
 import { formatFullTime } from '../../lib/format';
@@ -38,7 +40,10 @@ export interface AvailDraft {
   /** 按档位的节奏覆盖。空串表示回落全局 cron */
   tierCron: Record<string, string>;
   /** 按分组 id 的可编辑项：模型清单与停用开关 */
-  groups: Record<string, { models: string[]; disabled: boolean }>;
+  groups: Record<
+    string,
+    { models: string[]; disabled: boolean; testingDisabled: boolean; excludedModels: string[] }
+  >;
 }
 
 export function toAvailDraft(s: SettingsResponse): AvailDraft {
@@ -48,7 +53,12 @@ export function toAvailDraft(s: SettingsResponse): AvailDraft {
   }
   const groups: AvailDraft['groups'] = {};
   for (const g of s.availability.groups) {
-    groups[g.id] = { models: [...g.models], disabled: g.disabled };
+    groups[g.id] = {
+      models: [...g.models],
+      disabled: g.disabled,
+      testingDisabled: g.testing_disabled,
+      excludedModels: [...g.excluded_models],
+    };
   }
   return {
     enabled: s.availability.enabled,
@@ -69,7 +79,9 @@ export default function AvailabilitySection({
   onPatch,
   onPatchTierCron,
   onPatchGroup,
+  groupsOnly = false,
 }: {
+  groupsOnly?: boolean;
   data: SettingsResponse;
   draft: AvailDraft;
   /** 候选按**分组**索引：清单要用分组 sk 打可用性站拉 */
@@ -78,6 +90,7 @@ export default function AvailabilitySection({
   onPatchTierCron: (tierID: string, cron: string) => void;
   onPatchGroup: (groupID: string, patch: Partial<AvailDraft['groups'][string]>) => void;
 }) {
+  const { t } = useTranslation(undefined, { i18n: testingI18n });
   const a = data.availability;
 
   // 23 条线路按档位筛选。空串表示不筛。
@@ -95,180 +108,180 @@ export default function AvailabilitySection({
 
   return (
     <>
-      <Card size="small" title="可用性检测" style={{ marginBottom: 14 }}>
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 14 }}
-          message="与质量检测相互独立"
-          description={
-            '可用性检测自己直连目标站发最小请求，不经 cctest、不花 credit，' +
-            '故可以跑在分钟级。它只回答「此刻通不通」，不判断模型是否被换。' +
-            '探针仍会真实打到目标站，计入该档位令牌的额度与主站消费日志。'
-          }
-        />
+      {!groupsOnly && (
+        <>
+          <Card size="small" title="可用性检测" style={{ marginBottom: 14 }}>
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 14 }}
+              message="与质量检测相互独立"
+              description={
+                '可用性检测自己直连目标站发最小请求，不经 cctest、不花 credit，' +
+                '故可以跑在分钟级。它只回答「此刻通不通」，不判断模型是否被换。' +
+                '探针仍会真实打到目标站，计入该档位令牌的额度与主站消费日志。'
+              }
+            />
 
-        <Space direction="vertical" size={10} style={{ width: '100%' }}>
-          {/* 放在最前：它与质量检测的目标站是两个不同的站，不写出来没人
+            <Space direction="vertical" size={10} style={{ width: '100%' }}>
+              {/* 放在最前：它与质量检测的目标站是两个不同的站，不写出来没人
               能从页面上分辨自己在看哪个站的可用率。 */}
-          <Field
-            label="目标站"
-            help="只读。可用性探针直连这个站，与上方质量检测的目标站是两个不同的站。换站要重新装配探针，只能改环境变量 CCP_AVAIL_BASE_URL 并重启。"
-          >
-            <Text copyable style={{ fontFamily: 'var(--mono)' }}>
-              {a.base_url}
-            </Text>
-          </Field>
-
-          <Field
-            label="启用"
-            help="关闭后不再发起任何探针，看板上的状态停在最后一次结果。"
-            yamlHint={yamlHintBool(a.enabled_yaml, draft.enabled)}
-          >
-            <Switch checked={draft.enabled} onChange={(v) => onPatch({ enabled: v })} />
-          </Field>
-
-          <Field
-            label="兜底节奏"
-            help="没写自身节奏的档位用这个。分钟级 cron，5 字段。"
-            yamlHint={yamlHintText(a.cron_yaml, draft.cron)}
-          >
-            <Input
-              value={draft.cron}
-              onChange={(e) => onPatch({ cron: e.target.value })}
-              style={{ width: 200, fontFamily: 'var(--mono)' }}
-            />
-          </Field>
-
-          <Field
-            label="探针超时"
-            help="单次请求的超时秒数。必须小于探测间隔，否则上一轮未回下一轮已到，保存会被拒。"
-            yamlHint={
-              a.probe_timeout_sec_yaml === draft.probeTimeoutSec
-                ? null
-                : `probe.yaml: ${a.probe_timeout_sec_yaml} 秒`
-            }
-          >
-            <InputNumber
-              min={1}
-              max={600}
-              value={draft.probeTimeoutSec}
-              onChange={(v) => onPatch({ probeTimeoutSec: v ?? 1 })}
-              addonAfter="秒"
-              style={{ width: 140 }}
-            />
-          </Field>
-
-          <Field
-            label="故障阈值"
-            help="连续失败多少次才判故障。取 1 会让看板因单次抖动频闪。"
-            yamlHint={
-              a.fail_threshold_yaml === draft.failThreshold
-                ? null
-                : `probe.yaml: ${a.fail_threshold_yaml}`
-            }
-          >
-            <InputNumber
-              min={1}
-              max={10}
-              value={draft.failThreshold}
-              onChange={(v) => onPatch({ failThreshold: v ?? 1 })}
-              addonAfter="次"
-              style={{ width: 140 }}
-            />
-          </Field>
-
-          <Field
-            label="恢复阈值"
-            help="连续成功多少次才判恢复。手工探针也计入，取 1 的话排障时手点一次碰巧成功就会把故障洗成正常。"
-            yamlHint={
-              a.recover_threshold_yaml === draft.recoverThreshold
-                ? null
-                : `probe.yaml: ${a.recover_threshold_yaml}`
-            }
-          >
-            <InputNumber
-              min={1}
-              max={10}
-              value={draft.recoverThreshold}
-              onChange={(v) => onPatch({ recoverThreshold: v ?? 1 })}
-              addonAfter="次"
-              style={{ width: 140 }}
-            />
-          </Field>
-
-          <Field
-            label="保留天数"
-            help="探针明细的保留天数，到期真删。0 表示不清理。注意这与上方「公开页回溯」不是一回事，后者不删数据。"
-            yamlHint={
-              a.retention_days_yaml === draft.retentionDays
-                ? null
-                : `probe.yaml: ${a.retention_days_yaml} 天`
-            }
-          >
-            <Space>
-              <InputNumber
-                min={0}
-                max={3650}
-                value={draft.retentionDays}
-                onChange={(v) => onPatch({ retentionDays: v ?? 0 })}
-                addonAfter="天"
-                style={{ width: 140 }}
-              />
-              {draft.retentionDays === 0 && (
-                <Text type="warning" style={{ fontSize: 12 }}>
-                  不清理，库会一直增长
+              <Field label="目标站" help={t('Target help')}>
+                <Text copyable style={{ fontFamily: 'var(--mono)' }}>
+                  {a.base_url}
                 </Text>
-              )}
-            </Space>
-          </Field>
+              </Field>
 
-          <Field label="并发" help="只读。并发闸门是固定容量的通道，热改要换实现。">
-            <Text type="secondary" style={{ fontFamily: 'var(--mono)' }}>
-              {a.concurrency}
-            </Text>
-          </Field>
-        </Space>
-      </Card>
+              <Field
+                label="启用"
+                help="关闭后不再发起任何探针，看板上的状态停在最后一次结果。"
+                yamlHint={yamlHintBool(a.enabled_yaml, draft.enabled)}
+              >
+                <Switch checked={draft.enabled} onChange={(v) => onPatch({ enabled: v })} />
+              </Field>
 
-      <Card size="small" title="各档位节奏" style={{ marginBottom: 14 }}>
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          {data.tiers.map((t) => (
-            <Field
-              key={t.id}
-              label={t.name}
-              help="留空则用上方的兜底节奏。分组不单独配节奏——分组是渠道边界而非运营粒度。"
-              yamlHint={yamlHintText(t.availability_cron_yaml, draft.tierCron[t.id] ?? '')}
-            >
-              <Space wrap>
+              <Field
+                label="兜底节奏"
+                help="没写自身节奏的档位用这个。分钟级 cron，5 字段。"
+                yamlHint={yamlHintText(a.cron_yaml, draft.cron)}
+              >
                 <Input
-                  value={draft.tierCron[t.id] ?? ''}
-                  onChange={(e) => onPatchTierCron(t.id, e.target.value)}
-                  placeholder={`留空 → ${draft.cron}`}
+                  value={draft.cron}
+                  onChange={(e) => onPatch({ cron: e.target.value })}
                   style={{ width: 200, fontFamily: 'var(--mono)' }}
                 />
-                {!draft.tierCron[t.id] && (
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    生效 {t.effective_availability_cron}
-                  </Text>
-                )}
-                {/* 0 表示永不触发。必须说出来：改坏了节奏或关掉开关之后，
-                    页面上仍挂着旧状态是最坏的失效模式。 */}
-                {t.avail_next_run > 0 ? (
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    下次探测 {formatFullTime(t.avail_next_run)}
-                  </Text>
-                ) : (
-                  <Text type="warning" style={{ fontSize: 12 }}>
-                    当前不会触发
-                  </Text>
-                )}
-              </Space>
-            </Field>
-          ))}
-        </Space>
-      </Card>
+              </Field>
 
+              <Field
+                label="探针超时"
+                help="单次请求的超时秒数。必须小于探测间隔，否则上一轮未回下一轮已到，保存会被拒。"
+                yamlHint={
+                  a.probe_timeout_sec_yaml === draft.probeTimeoutSec
+                    ? null
+                    : `probe.yaml: ${a.probe_timeout_sec_yaml} 秒`
+                }
+              >
+                <InputNumber
+                  min={1}
+                  max={600}
+                  value={draft.probeTimeoutSec}
+                  onChange={(v) => onPatch({ probeTimeoutSec: v ?? 1 })}
+                  addonAfter="秒"
+                  style={{ width: 140 }}
+                />
+              </Field>
+
+              <Field
+                label="故障阈值"
+                help="连续失败多少次才判故障。取 1 会让看板因单次抖动频闪。"
+                yamlHint={
+                  a.fail_threshold_yaml === draft.failThreshold
+                    ? null
+                    : `probe.yaml: ${a.fail_threshold_yaml}`
+                }
+              >
+                <InputNumber
+                  min={1}
+                  max={10}
+                  value={draft.failThreshold}
+                  onChange={(v) => onPatch({ failThreshold: v ?? 1 })}
+                  addonAfter="次"
+                  style={{ width: 140 }}
+                />
+              </Field>
+
+              <Field
+                label="恢复阈值"
+                help="连续成功多少次才判恢复。手工探针也计入，取 1 的话排障时手点一次碰巧成功就会把故障洗成正常。"
+                yamlHint={
+                  a.recover_threshold_yaml === draft.recoverThreshold
+                    ? null
+                    : `probe.yaml: ${a.recover_threshold_yaml}`
+                }
+              >
+                <InputNumber
+                  min={1}
+                  max={10}
+                  value={draft.recoverThreshold}
+                  onChange={(v) => onPatch({ recoverThreshold: v ?? 1 })}
+                  addonAfter="次"
+                  style={{ width: 140 }}
+                />
+              </Field>
+
+              <Field
+                label="保留天数"
+                help="探针明细的保留天数，到期真删。0 表示不清理。注意这与上方「公开页回溯」不是一回事，后者不删数据。"
+                yamlHint={
+                  a.retention_days_yaml === draft.retentionDays
+                    ? null
+                    : `probe.yaml: ${a.retention_days_yaml} 天`
+                }
+              >
+                <Space>
+                  <InputNumber
+                    min={0}
+                    max={3650}
+                    value={draft.retentionDays}
+                    onChange={(v) => onPatch({ retentionDays: v ?? 0 })}
+                    addonAfter="天"
+                    style={{ width: 140 }}
+                  />
+                  {draft.retentionDays === 0 && (
+                    <Text type="warning" style={{ fontSize: 12 }}>
+                      不清理，库会一直增长
+                    </Text>
+                  )}
+                </Space>
+              </Field>
+
+              <Field label="并发" help="只读。并发闸门是固定容量的通道，热改要换实现。">
+                <Text type="secondary" style={{ fontFamily: 'var(--mono)' }}>
+                  {a.concurrency}
+                </Text>
+              </Field>
+            </Space>
+          </Card>
+
+          <Card size="small" title="各档位节奏" style={{ marginBottom: 14 }}>
+            <Space direction="vertical" size={12} style={{ width: '100%' }}>
+              {data.tiers.map((t) => (
+                <Field
+                  key={t.id}
+                  label={t.name}
+                  help="留空则用上方的兜底节奏。分组不单独配节奏——分组是渠道边界而非运营粒度。"
+                  yamlHint={yamlHintText(t.availability_cron_yaml, draft.tierCron[t.id] ?? '')}
+                >
+                  <Space wrap>
+                    <Input
+                      value={draft.tierCron[t.id] ?? ''}
+                      onChange={(e) => onPatchTierCron(t.id, e.target.value)}
+                      placeholder={`留空 → ${draft.cron}`}
+                      style={{ width: 200, fontFamily: 'var(--mono)' }}
+                    />
+                    {!draft.tierCron[t.id] && (
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        生效 {t.effective_availability_cron}
+                      </Text>
+                    )}
+                    {/* 0 表示永不触发。必须说出来：改坏了节奏或关掉开关之后，
+                    页面上仍挂着旧状态是最坏的失效模式。 */}
+                    {t.avail_next_run > 0 ? (
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        下次探测 {formatFullTime(t.avail_next_run)}
+                      </Text>
+                    ) : (
+                      <Text type="warning" style={{ fontSize: 12 }}>
+                        当前不会触发
+                      </Text>
+                    )}
+                  </Space>
+                </Field>
+              ))}
+            </Space>
+          </Card>
+        </>
+      )}
       <Card
         size="small"
         title={`各分组的模型清单（${data.availability.groups.length} 条线路${
@@ -323,6 +336,7 @@ export default function AvailabilitySection({
               ),
               children: !d ? null : (
                 <GroupEditor
+                  showHistory={!groupsOnly}
                   group={g}
                   draft={d}
                   catalog={catalog[g.id]}
@@ -344,20 +358,35 @@ export default function AvailabilitySection({
  * 挂在父组件上就得按分组 id 索引一张 map。
  */
 function GroupEditor({
+  showHistory = true,
   group,
   draft,
   catalog,
   onPatch,
 }: {
+  showHistory?: boolean;
   group: AvailGroupSettings;
-  draft: { models: string[]; disabled: boolean };
+  draft: {
+    models: string[];
+    disabled: boolean;
+    testingDisabled: boolean;
+    excludedModels: string[];
+  };
   catalog?: CatalogTier;
-  onPatch: (patch: Partial<{ models: string[]; disabled: boolean }>) => void;
+  onPatch: (
+    patch: Partial<{
+      models: string[];
+      disabled: boolean;
+      testingDisabled: boolean;
+      excludedModels: string[];
+    }>,
+  ) => void;
 }) {
   const [purging, setPurging] = useState(false);
 
   // 启用一个 sk 已回收的分组保存时会被后端拒。提前在开关旁说出来，
   // 省掉"拨开关 → 保存 → 报错 → 不知道去哪补"这一圈。
+  const { t } = useTranslation(undefined, { i18n: testingI18n });
   const blockedByMissingSK = group.sk_missing && draft.disabled;
 
   const handlePurge = async () => {
@@ -397,8 +426,27 @@ function GroupEditor({
       </Field>
 
       <Field
+        label={t('Testing enabled')}
+        help={t('Testing help')}
+        yamlHint={yamlHintBool(!group.testing_disabled_yaml, !draft.testingDisabled)}
+      >
+        <Switch
+          checked={!draft.testingDisabled}
+          onChange={(value) => onPatch({ testingDisabled: !value })}
+        />
+      </Field>
+      <Field label={t('Excluded models')} help={t('Excluded help')}>
+        <Select
+          mode="multiple"
+          style={{ width: '100%' }}
+          value={draft.excludedModels}
+          options={draft.models.map((model) => ({ value: model, label: model }))}
+          onChange={(excludedModels) => onPatch({ excludedModels })}
+        />
+      </Field>
+      <Field
         label="模型"
-        help="清空表示该分组不做可用性检测（与质量清单不同，那边清空会被拒）。清单必须与该分组实际供应的模型一致，否则会得到成因为配置错误的持续故障。"
+        help={t('Group models help')}
         yamlHint={
           sameModels(draft.models, group.models_yaml)
             ? null
@@ -408,7 +456,12 @@ function GroupEditor({
         <Space direction="vertical" size={4} style={{ width: '100%' }}>
           <ModelSelect
             value={draft.models}
-            onChange={(v) => onPatch({ models: v })}
+            onChange={(v) =>
+              onPatch({
+                models: v,
+                excludedModels: draft.excludedModels.filter((model) => v.includes(model)),
+              })
+            }
             catalog={catalog}
             placeholder="从候选里选或手输；留空则该分组不做可用性检测"
             scope="availability"
@@ -426,31 +479,33 @@ function GroupEditor({
         </Space>
       </Field>
 
-      <Field
-        label="历史数据"
-        help="删除这条线路的全部探针记录与可用性状态。不可逆，且与上方的开关无关——停用不会删数据，清除也不会停用。"
-      >
-        <Space wrap>
-          {/* 立即生效、不进保存草稿：它是一次数据操作而非配置覆盖，
+      {showHistory && (
+        <Field
+          label="历史数据"
+          help="删除这条线路的全部探针记录与可用性状态。不可逆，且与上方的开关无关——停用不会删数据，清除也不会停用。"
+        >
+          <Space wrap>
+            {/* 立即生效、不进保存草稿：它是一次数据操作而非配置覆盖，
               混进"保存"按钮会让一次误点的撤销路径变成"别点保存"，
               而那在拨过其他开关之后是做不到的。 */}
-          <Popconfirm
-            title="清除这条线路的历史数据？"
-            description={`${group.name} 的全部探针记录与可用性状态将被删除，不可恢复。此操作立即生效，不需要点保存。`}
-            okText="确认清除"
-            okButtonProps={{ danger: true }}
-            cancelText="取消"
-            onConfirm={() => void handlePurge()}
-          >
-            <Button danger size="small" icon={<DeleteOutlined />} loading={purging}>
-              清除历史数据
-            </Button>
-          </Popconfirm>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            立即生效，与保存无关
-          </Text>
-        </Space>
-      </Field>
+            <Popconfirm
+              title="清除这条线路的历史数据？"
+              description={`${group.name} 的全部探针记录与可用性状态将被删除，不可恢复。此操作立即生效，不需要点保存。`}
+              okText="确认清除"
+              okButtonProps={{ danger: true }}
+              cancelText="取消"
+              onConfirm={() => void handlePurge()}
+            >
+              <Button danger size="small" icon={<DeleteOutlined />} loading={purging}>
+                清除历史数据
+              </Button>
+            </Popconfirm>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              立即生效，与保存无关
+            </Text>
+          </Space>
+        </Field>
+      )}
     </Space>
   );
 }

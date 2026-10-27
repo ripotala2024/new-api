@@ -55,7 +55,7 @@ const (
 // Run 是一条检测记录。
 type Run struct {
 	ID       int64
-	TierID   string
+	TierID   string // Quality scope ID: legacy tier ID, or group ID in group mode.
 	Model    string
 	Depth    string
 	Mode     string
