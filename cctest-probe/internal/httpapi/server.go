@@ -58,6 +58,7 @@ func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
 	mux.Handle("GET /api/history", auth.RequireAdmin(http.HandlerFunc(s.handleHistory)))
 	mux.Handle("GET /api/runs/{id}/raw", auth.RequireAdmin(http.HandlerFunc(s.handleRunRaw)))
 	mux.Handle("POST /api/probe", auth.RequireAdmin(http.HandlerFunc(s.handleProbe)))
+	mux.Handle("GET /api/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleBatchStatus)))
 	mux.Handle("POST /api/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleProbeAll)))
 	mux.Handle("POST /api/availability/probe", auth.RequireAdmin(http.HandlerFunc(s.handleAvailabilityProbe)))
 	mux.Handle("POST /api/availability/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleAvailabilityProbeAll)))

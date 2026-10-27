@@ -29,7 +29,8 @@ const (
 // 类型依赖。不构成环（scheduler 不依赖 httpapi），接口本身仍是测试缝。
 type Trigger interface {
 	TriggerManual(ctx context.Context, tierID, model, depth string) error
-	TriggerAll(ctx context.Context, depth string) ([]scheduler.ComboResult, error)
+	StartBatch(depth string) (scheduler.BatchStatus, error)
+	BatchStatus() scheduler.BatchStatus
 }
 
 // AvailTrigger 是 handler 对可用性调度器的要求。
@@ -282,14 +283,10 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// handleProbeAll 一键深测全部 8 个组合，并发跑完后返回逐组合结果。仅管理员。
-//
-// 整体返回 200 即使部分组合失败：失败详情在 results 里逐条给出，
-// 让前端能标出"哪两个没测成"，而不是把整批当成失败。
+// handleProbeAll accepts background work and returns before any long polling.
 func (s *Server) handleProbeAll(w http.ResponseWriter, r *http.Request) {
-	results, err := s.trigger.TriggerAll(r.Context(), store.DepthDeep)
+	status, err := s.trigger.StartBatch(store.DepthDeep)
 	if err != nil {
-		// 409 专指"上一轮还在跑"：前端据此提示等待，而不是报成参数错误。
 		if errors.Is(err, scheduler.ErrBatchRunning) {
 			writeJSONError(w, http.StatusConflict, err.Error())
 			return
@@ -297,19 +294,11 @@ func (s *Server) handleProbeAll(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	writeJSON(w, http.StatusAccepted, status)
+}
 
-	okCount := 0
-	for _, res := range results {
-		if res.OK {
-			okCount++
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "ok",
-		"total":   len(results),
-		"ok":      okCount,
-		"results": results,
-	})
+func (s *Server) handleBatchStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.trigger.BatchStatus())
 }
 
 // retentionFloor 返回查询的时间下界。公开面按 public.retention_days 回溯，

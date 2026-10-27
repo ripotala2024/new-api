@@ -2,50 +2,109 @@ import { LoadingOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-desig
 import { Button, Popconfirm, Spin, Tabs, Tag, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { testingI18n } from '../lib/testing-i18n';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import ScoreTooltip from '../components/ScoreTooltip';
 import Sparkline from '../components/Sparkline';
 import VerdictTag from '../components/VerdictTag';
-import { ApiError, fetchDetail, fetchOverview, triggerProbe, triggerProbeAll } from '../lib/api';
+import {
+  ApiError,
+  fetchBatchStatus,
+  fetchDetail,
+  fetchOverview,
+  triggerProbe,
+  triggerProbeAll,
+} from '../lib/api';
 import { formatAgo, formatScore } from '../lib/format';
 import { useSession } from '../lib/session-context';
-import type { ComboModel, RunView, TierView } from '../lib/types';
+import type { ComboModel, QualityBatch, RunView, TierView } from '../lib/types';
 import { runTone } from '../lib/verdict';
 
 export default function Overview() {
   const { isAdmin, embedded } = useSession();
+  const [messageApi, messageHolder] = message.useMessage();
+  const { t } = useTranslation(undefined, { i18n: testingI18n });
   const [selectedParent, setSelectedParent] = useState('');
   const [selectedGroup, setSelectedGroup] = useState('');
   const [tiers, setTiers] = useState<TierView[]>([]);
   const [trends, setTrends] = useState<Record<string, RunView[]>>({});
   const [loading, setLoading] = useState(true);
   const [probing, setProbing] = useState<string | null>(null);
-  const [probingAll, setProbingAll] = useState(false);
+  const [submittingBatch, setSubmittingBatch] = useState(false);
+  const [batch, setBatch] = useState<QualityBatch | null>(null);
+  const lastBatch = useRef<QualityBatch | null>(null);
+  const probingAll = batch?.running ?? false;
   const [lastCheck, setLastCheck] = useState(0);
 
   // silent 用于后台自刷：失败时不弹 toast。iframe 里冒出一条红色报错
   // 很突兀，而下一轮 5 分钟后会再试，上一轮的数据仍在显示。
-  const load = useCallback(async (silent = false) => {
-    setLoading(true);
-    try {
-      const { tiers } = await fetchOverview();
-      setTiers(tiers);
-      setLastCheck(
-        Math.max(0, ...tiers.flatMap((t) => t.models.map((m) => m.latest?.started_at ?? 0))),
-      );
-    } catch (e) {
-      if (!silent) {
-        message.error(e instanceof Error ? e.message : '加载失败');
+  const load = useCallback(
+    async (silent = false) => {
+      setLoading(true);
+      try {
+        const { tiers } = await fetchOverview();
+        setTiers(tiers);
+        setLastCheck(
+          Math.max(0, ...tiers.flatMap((t) => t.models.map((m) => m.latest?.started_at ?? 0))),
+        );
+      } catch (e) {
+        if (!silent) {
+          messageApi.error(e instanceof Error ? e.message : '加载失败');
+        }
+      } finally {
+        setLoading(false);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [messageApi],
+  );
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Keep status independent of the initiating request, including after a reload.
+  useEffect(() => {
+    if (!isAdmin) {
+      setBatch(null);
+      lastBatch.current = null;
+      return;
+    }
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const current = await fetchBatchStatus();
+        if (stopped) return;
+        const previous = lastBatch.current;
+        lastBatch.current = current;
+        setBatch(current);
+        if (current.running || previous?.running) await load(true);
+        if (
+          previous?.running &&
+          previous.id > 0 &&
+          !current.running &&
+          previous.id === current.id
+        ) {
+          messageApi.info(
+            t('Batch finished', {
+              completed: current.completed,
+              total: current.total,
+              failed: current.failed,
+            }),
+          );
+        }
+      } catch {
+        /* A temporary disconnect does not stop background work. */
+      } finally {
+        if (!stopped) timer = setTimeout(poll, 3000);
+      }
+    };
+    void poll();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [isAdmin, load, t, messageApi]);
 
   // 嵌入页定时自刷：iframe 常年挂在宿主页上没人手动刷，不自刷就会一直
   // 显示打开那一刻的数据。5 分钟足够——检测本身最密也是每 2 小时一轮。
@@ -61,43 +120,43 @@ export default function Overview() {
     setProbing(key);
     try {
       await triggerProbe(tier, model);
-      message.success('深测完成，正在刷新');
+      messageApi.success('深测完成，正在刷新');
       await load();
     } catch (e) {
-      message.error(e instanceof Error ? e.message : '触发失败');
+      messageApi.error(e instanceof Error ? e.message : '触发失败');
     } finally {
       setProbing(null);
     }
   };
 
-  // 后端按并发上限执行所有可检测的分组模型，完成后返回整轮结果。
   const handleProbeAll = async () => {
-    setProbingAll(true);
+    setSubmittingBatch(true);
     try {
-      const res = await triggerProbeAll();
-      const failed = res.results.filter((r) => !r.ok);
-      if (failed.length === 0) {
-        message.success(`${res.total} 个组合全部检测完成`);
-      } else {
-        // 逐条列出失败组合：全量深测花的是真 credit，哪个没测成必须说清楚
-        message.warning(
-          `${res.ok}/${res.total} 成功，失败：${failed.map((r) => `${r.tier_id}/${r.model}`).join('、')}`,
-          6,
-        );
-      }
-      await load();
-      setProbingAll(false);
+      const current = await triggerProbeAll();
+      lastBatch.current = current;
+      setBatch(current);
+      messageApi.success(t('Batch started'));
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
-        message.warning(e.message, 6);
-        setProbingAll(false);
-        return;
+        messageApi.info(t('Batch already running'));
+        try {
+          const current = await fetchBatchStatus();
+          lastBatch.current = current;
+          setBatch(current);
+        } catch {
+          /* retry by polling */
+        }
+      } else {
+        messageApi.error(e instanceof Error ? e.message : '一键检测失败');
       }
-      message.error(e instanceof Error ? e.message : '一键检测失败');
-      setProbingAll(false);
+    } finally {
+      setSubmittingBatch(false);
     }
   };
 
+  const batchJobs = new Map(
+    (batch?.jobs ?? []).map((job) => [`${job.tier_id}|${job.model}`, job.state]),
+  );
   const parents = Array.from(
     new Map(
       tiers.map((scope) => [
@@ -142,11 +201,12 @@ export default function Overview() {
     return () => {
       active = false;
     };
-  }, [activeGroup, isAdmin, tiers]);
+  }, [activeGroup?.id, isAdmin, probingAll, probing]);
 
   if (loading && tiers.length === 0) {
     return (
       <div className="ccp-page" style={{ display: 'grid', placeItems: 'center', minHeight: 300 }}>
+        {messageHolder}
         <Spin />
       </div>
     );
@@ -154,35 +214,56 @@ export default function Overview() {
 
   return (
     <div className="ccp-page">
+      {messageHolder}
       <div className="page-head">
         <h2 className="page-title">模型质量监控</h2>
         <span className="muted">{lastCheck ? `${formatAgo(lastCheck)}更新` : '暂无数据'}</span>
         <span className="spacer" />
-        {isAdmin && !embedded && (
-          // disabled 必须加在 Popconfirm 上而非只靠 Button 的 loading：
-          // loading 只吞掉 Button 自身的 onClick，Popconfirm 的弹窗触发
-          // 仍会响应点击，确认框一弹就能发起第二轮。
-          <Popconfirm
-            title={`一键深测 ${comboCount} 个组合`}
-            description={`并发执行，约消耗 ${comboCount} credit，需等全部跑完。`}
-            okText="开始"
-            cancelText="取消"
-            disabled={probingAll || probing !== null || comboCount === 0}
-            onConfirm={() => void handleProbeAll()}
-          >
+        {isAdmin &&
+          !embedded &&
+          (probingAll ? (
             <Button
               size="small"
               type="primary"
               icon={<ReloadOutlined />}
-              loading={probingAll}
-              disabled={probing !== null || comboCount === 0}
+              onClick={() => messageApi.info(t('Batch already running'))}
             >
-              {probingAll ? `检测中（${comboCount} 个组合）` : '刷新'}
+              {t('Background checking')}
             </Button>
-          </Popconfirm>
-        )}
+          ) : (
+            <Popconfirm
+              title={`一键深测 ${comboCount} 个组合`}
+              description={t('Background batch help', { count: comboCount })}
+              okText="开始"
+              cancelText="取消"
+              disabled={probingAll || submittingBatch || probing !== null || comboCount === 0}
+              onConfirm={() => void handleProbeAll()}
+            >
+              <Button
+                size="small"
+                type="primary"
+                icon={<ReloadOutlined />}
+                loading={submittingBatch}
+                disabled={submittingBatch || probing !== null || comboCount === 0}
+              >
+                刷新
+              </Button>
+            </Popconfirm>
+          ))}
       </div>
 
+      {isAdmin && batch?.running && (
+        <div className="muted" role="status" style={{ marginBottom: 16 }}>
+          {batch.recovering
+            ? t('Recovering checks')
+            : t('Batch progress', {
+                completed: batch.completed,
+                total: batch.total,
+                active: batch.active,
+                queued: batch.queued,
+              })}
+        </div>
+      )}
       {tiers.some((scope) => scope.parent_tier_id) && (
         <>
           <Tabs
@@ -216,9 +297,14 @@ export default function Overview() {
                 view={m}
                 trend={trends[`${tier.id}|${m.model}`] ?? []}
                 isAdmin={isAdmin}
-                busy={!m.skip_reason && (probing === `${tier.id}|${m.model}` || probingAll)}
+                busy={
+                  !m.skip_reason &&
+                  (probing === `${tier.id}|${m.model}` ||
+                    (probingAll && batchJobs.get(`${tier.id}|${m.model}`) === 'running'))
+                }
+                queued={probingAll && batchJobs.get(`${tier.id}|${m.model}`) === 'queued'}
                 locked={probing !== null || probingAll}
-                inBatch={probingAll}
+                inBatch={probingAll && (batch?.id ?? 0) > 0}
                 onProbe={handleProbe}
               />
             ))}
@@ -245,6 +331,7 @@ function ModelCard({
   busy,
   locked,
   inBatch,
+  queued,
   onProbe,
 }: {
   tierID: string;
@@ -255,6 +342,7 @@ function ModelCard({
   locked: boolean;
   /** 整轮一键深测进行中。每张卡都要显示，因为 8 个组合是并发跑的 */
   inBatch: boolean;
+  queued: boolean;
   onProbe: (tier: string, model: string) => void;
 }) {
   const { t } = useTranslation(undefined, { i18n: testingI18n });
@@ -314,7 +402,9 @@ function ModelCard({
       {/* 检测进行中时盖掉时间戳：此刻"12 分钟前检测"指的是上一轮的旧结果，
           与卡上同时转着的 loading 并排会让人以为新结果已经出来了。 */}
       <div className="mcard-meta">
-        {busy ? (
+        {queued ? (
+          <span>{t('Queued for checking')}</span>
+        ) : busy ? (
           <span className="mcard-running">
             <LoadingOutlined spin />
             {inBatch ? '正在进行新一轮检测' : '正在检测'}

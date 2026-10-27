@@ -32,20 +32,22 @@ func TestQualityGroupsScheduledBatchAndManualExclusions(t *testing.T) {
 			case "batch":
 				results, err := s.TriggerAll(ctx, store.DepthDeep)
 				require.NoError(t, err)
-				assert.Len(t, results, 2)
+				assert.Len(t, results, 3)
 			case "manual":
 				for _, excluded := range []struct{ group, model string }{
 					{"tier1-g1", "gpt-image-2"}, {"tier1-g1", "gemini-3"},
-					{"tier1-g2", "claude-opus-5-5"}, {"tier2-g2", "claude-opus-5-5"},
+					{"tier1-g2", "claude-opus-5-5"},
 				} {
 					require.Error(t, s.TriggerManual(ctx, excluded.group, excluded.model, store.DepthDeep))
 				}
 				require.NoError(t, s.TriggerManual(ctx, "tier1-g1", "gpt-6.1-sol", store.DepthDeep))
 				require.NoError(t, s.TriggerManual(ctx, "tier2-g1", "gpt-6.1-sol", store.DepthDeep))
+				require.NoError(t, s.TriggerManual(ctx, "tier2-g2", "claude-opus-5-5", store.DepthDeep))
 			}
 			assert.ElementsMatch(t, []probeCall{
 				{"tier1-g1", "gpt-6.1-sol", store.DepthDeep},
 				{"tier2-g1", "gpt-6.1-sol", store.DepthDeep},
+				{"tier2-g2", "claude-opus-5-5", store.DepthDeep},
 			}, probe.snapshot())
 		})
 	}
