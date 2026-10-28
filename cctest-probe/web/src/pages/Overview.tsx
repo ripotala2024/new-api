@@ -300,7 +300,6 @@ export default function Overview() {
         <section className="tier-section" key={tier.id}>
           <div className="tier-head">
             <span className="tag tier">{tier.name}</span>
-            <span className="tier-id">{tier.id}</span>
           </div>
 
           {/* 每档一个卡片网格：四个模型宽屏一行铺开，窄屏自动折行 */}
@@ -336,7 +335,7 @@ export default function Overview() {
  *
  * 分数做成主体，因为它是唯一能横向比较的量；判定标签负责给分数定性
  * （73 分可能是"官方·有瑕疵"，也可能是"归因存疑"）。
- * 维度明细与归因挂在分数的 hover 气泡里，不占卡片版面。
+ * 维度明细挂在分数的 hover 气泡里，不占卡片版面。
  */
 function ModelCard({
   tierID,
