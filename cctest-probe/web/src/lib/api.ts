@@ -1,5 +1,6 @@
 import type {
   QualityBatch,
+  QualityTrendResponse,
   AvailabilityResponse,
   ConfigResponse,
   DetailResponse,
@@ -51,6 +52,12 @@ export const fetchSession = () => request<SessionResponse>('/api/session');
 export const fetchConfig = () => request<ConfigResponse>('/api/config');
 
 export const fetchOverview = () => request<OverviewResponse>('/api/overview');
+
+export const fetchQualityTrend = (tier: string, model: string, signal: AbortSignal) =>
+  request<QualityTrendResponse>(
+    `/api/quality/trend?tier=${encodeURIComponent(tier)}&model=${encodeURIComponent(model)}`,
+    { signal },
+  );
 
 export const fetchDetail = (tier: string, model: string) =>
   request<DetailResponse>(

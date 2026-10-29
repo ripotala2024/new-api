@@ -4,20 +4,18 @@ import { useTranslation } from 'react-i18next';
 import { testingI18n } from '../lib/testing-i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import ScoreTooltip from '../components/ScoreTooltip';
-import Sparkline from '../components/Sparkline';
+import QualityTrendLine from '../components/QualityTrendLine';
 import VerdictTag from '../components/VerdictTag';
 import {
   ApiError,
   fetchBatchStatus,
-  fetchDetail,
   fetchOverview,
   triggerProbe,
   triggerProbeAll,
 } from '../lib/api';
-import { formatAgo, formatScore } from '../lib/format';
+import { formatFullTime, formatScore } from '../lib/format';
 import { useSession } from '../lib/session-context';
-import type { ComboModel, QualityBatch, RunView, TierView } from '../lib/types';
+import type { ComboModel, QualityBatch, TierView } from '../lib/types';
 import { runTone } from '../lib/verdict';
 
 export default function Overview() {
@@ -27,14 +25,12 @@ export default function Overview() {
   const [selectedParent, setSelectedParent] = useState('');
   const [selectedGroup, setSelectedGroup] = useState('');
   const [tiers, setTiers] = useState<TierView[]>([]);
-  const [trends, setTrends] = useState<Record<string, RunView[]>>({});
   const [loading, setLoading] = useState(true);
   const [probing, setProbing] = useState<string | null>(null);
   const [submittingBatch, setSubmittingBatch] = useState(false);
   const [batch, setBatch] = useState<QualityBatch | null>(null);
   const lastBatch = useRef<QualityBatch | null>(null);
   const probingAll = batch?.running ?? false;
-  const [lastCheck, setLastCheck] = useState(0);
 
   // silent 用于后台自刷：失败时不弹 toast。iframe 里冒出一条红色报错
   // 很突兀，而下一轮 5 分钟后会再试，上一轮的数据仍在显示。
@@ -44,9 +40,6 @@ export default function Overview() {
       try {
         const { tiers } = await fetchOverview();
         setTiers(tiers);
-        setLastCheck(
-          Math.max(0, ...tiers.flatMap((t) => t.models.map((m) => m.latest?.started_at ?? 0))),
-        );
       } catch (e) {
         if (!silent) {
           messageApi.error(e instanceof Error ? e.message : '加载失败');
@@ -179,30 +172,6 @@ export default function Overview() {
     0,
   );
 
-  useEffect(() => {
-    if (!isAdmin || !activeGroup) return;
-    let active = true;
-    const scopes = groupMode ? [activeGroup] : tiers;
-    void Promise.all(
-      scopes.flatMap((scope) =>
-        scope.models
-          .filter((m) => !m.skip_reason)
-          .map(async (m) => {
-            const key = `${scope.id}|${m.model}`;
-            try {
-              return [key, (await fetchDetail(scope.id, m.model)).deep_trend] as const;
-            } catch {
-              return [key, [] as RunView[]] as const;
-            }
-          }),
-      ),
-    ).then((entries) => {
-      if (active) setTrends(Object.fromEntries(entries));
-    });
-    return () => {
-      active = false;
-    };
-  }, [activeGroup?.id, isAdmin, probingAll, probing]);
 
   if (loading && tiers.length === 0) {
     return (
@@ -218,12 +187,12 @@ export default function Overview() {
       {messageHolder}
       <div className="page-head">
         <h2 className="page-title">模型质量监控</h2>
-        <span className="muted">{lastCheck ? `${formatAgo(lastCheck)}更新` : '暂无数据'}</span>
+        <span className="muted">{t('We pay cctest to assess model quality')}</span>
         <span className="spacer" />
         {/* 只重新拉数据，不发起检测。这个位置原先只有一个写着"刷新"的
             批量检测按钮，想看最新结果就得先付一轮 credit，故拆成两个。
             嵌入页自带 5 分钟轮询，不需要它。 */}
-        {!embedded && (
+        {isAdmin && !embedded && (
           <Button
             size="small"
             type="text"
@@ -298,9 +267,11 @@ export default function Overview() {
       )}
       {visibleScopes.map((tier) => (
         <section className="tier-section" key={tier.id}>
-          <div className="tier-head">
-            <span className="tag tier">{tier.name}</span>
-          </div>
+          {!groupMode && (
+            <div className="tier-head">
+              <span className="tag tier">{tier.name}</span>
+            </div>
+          )}
 
           {/* 每档一个卡片网格：四个模型宽屏一行铺开，窄屏自动折行 */}
           <div className="model-grid">
@@ -309,7 +280,9 @@ export default function Overview() {
                 key={m.model}
                 tierID={tier.id}
                 view={m}
-                trend={trends[`${tier.id}|${m.model}`] ?? []}
+                unsupportedMessage={
+                  tier.name === '1-Claude专属1-AWS直连' ? 'Bedrock quality unsupported' : undefined
+                }
                 isAdmin={isAdmin}
                 busy={
                   !m.skip_reason &&
@@ -335,12 +308,12 @@ export default function Overview() {
  *
  * 分数做成主体，因为它是唯一能横向比较的量；判定标签负责给分数定性
  * （73 分可能是"官方·有瑕疵"，也可能是"归因存疑"）。
- * 维度明细挂在分数的 hover 气泡里，不占卡片版面。
+ * 趋势条直接展示，点击检测记录查看该次维度明细。
  */
 function ModelCard({
   tierID,
   view,
-  trend,
+  unsupportedMessage,
   isAdmin,
   busy,
   locked,
@@ -350,7 +323,7 @@ function ModelCard({
 }: {
   tierID: string;
   view: ComboModel;
-  trend: RunView[];
+  unsupportedMessage?: string;
   isAdmin: boolean;
   busy: boolean;
   locked: boolean;
@@ -407,14 +380,18 @@ function ModelCard({
       {/* 不支持检测的模型不给气泡：历史里可能还留着启用期的记录，但它描述的
           已经不是当前状态，摆出来等于让人按一份作废的分数判断线路。
           卡面只留"暂不支持质量检测"一个结论，hover 不响应。 */}
-      <ScoreTooltip run={view.skip_reason ? null : run} isAdmin={isAdmin}>
-        <div className="mcard-score-wrap">
-          <span className={`mcard-score score-${tone}`}>
-            {view.skip_reason ? '—' : formatScore(run?.total_score)}
-          </span>
-          <>{view.skip_reason ? <Tag>{t('quality_unsupported')}</Tag> : <VerdictTag run={run} />}</>
-        </div>
-      </ScoreTooltip>
+      <div className="mcard-score-wrap">
+        <span className={`mcard-score score-${tone}`}>
+          {view.skip_reason ? '—' : formatScore(run?.total_score)}
+        </span>
+        {view.skip_reason ? (
+          <Tag style={{ whiteSpace: 'normal', minWidth: 0 }}>
+            {t(unsupportedMessage ?? 'quality_unsupported')}
+          </Tag>
+        ) : (
+          <VerdictTag run={run} />
+        )}
+      </div>
 
       {/* 检测进行中时盖掉时间戳：此刻"12 分钟前检测"指的是上一轮的旧结果，
           与卡上同时转着的 loading 并排会让人以为新结果已经出来了。 */}
@@ -427,21 +404,11 @@ function ModelCard({
             {inBatch ? '正在进行新一轮检测' : '正在检测'}
           </span>
         ) : (
-          <span>{run?.started_at ? `${formatAgo(run.started_at)}检测` : '从未检测'}</span>
+          <span>{run?.started_at ? t('Latest check time', { time: formatFullTime(run.started_at) }) : t('Never checked')}</span>
         )}
       </div>
 
-      {/* 趋势条贴卡片底部，与分数共享同一张卡的视觉范围 */}
-      <div className="mcard-trend">
-        {trend.length > 1 ? (
-          <>
-            <Sparkline runs={trend} />
-            <span className="mcard-trend-note">近 {trend.length} 次深测</span>
-          </>
-        ) : (
-          <span className="mcard-trend-note dim">趋势需至少两次检测</span>
-        )}
-      </div>
+      {!view.skip_reason && <QualityTrendLine tierID={tierID} model={model} run={run} isAdmin={isAdmin} />}
     </div>
   );
 }

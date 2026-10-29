@@ -95,6 +95,12 @@ export interface OverviewResponse {
   tiers: TierView[];
 }
 
+export interface QualityTrendResponse {
+  from: number;
+  to: number;
+  runs: RunView[];
+}
+
 export interface ConfigResponse {
   tiers: TierView[];
   target_url: string;

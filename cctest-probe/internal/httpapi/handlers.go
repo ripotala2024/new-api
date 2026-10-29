@@ -149,6 +149,25 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"tiers": tiers})
 }
 
+func (s *Server) handleQualityTrend(w http.ResponseWriter, r *http.Request) {
+	tierID, model := r.URL.Query().Get("tier"), r.URL.Query().Get("model")
+	if !s.isConfigured(tierID, model) {
+		writeJSONError(w, http.StatusNotFound, "该档位未配置此模型")
+		return
+	}
+	isAdmin := s.auth.IsAdmin(r)
+	to := time.Now().Unix()
+	from := s.retentionFloor(isAdmin)
+	runs, err := s.store.QualityTrend(r.Context(), tierID, model, from, to)
+	if err != nil {
+		s.fail(w, "查询最近七次质量趋势", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"from": from, "to": to, "runs": SanitizeRuns(runs, isAdmin),
+	})
+}
+
 // handleDetail 返回单个组合的详情：浅深分离的趋势 + 历史记录。
 func (s *Server) handleDetail(w http.ResponseWriter, r *http.Request) {
 	tierID := r.URL.Query().Get("tier")
