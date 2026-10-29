@@ -8,7 +8,7 @@ import type { QualityTrendResponse, RunView } from '../lib/types';
 import { runTone } from '../lib/verdict';
 import ScoreDetails from './ScoreDetails';
 
-/** 最近七次检测以折线直接展示在卡片底部，详情只由点击触发。 */
+/** 最近七次有效检测以折线展示，悬浮或聚焦数据点查看详情。 */
 export default function QualityTrendLine({ tierID, model, run, isAdmin }: {
   tierID: string;
   model: string;
@@ -42,26 +42,18 @@ export default function QualityTrendLine({ tierID, model, run, isAdmin }: {
       {error ? <Button type="link" size="small" onClick={() => setRetry(retry + 1)}>{t('Retry trend')}</Button> : <Spin size="small" />}
     </div>
   );
-  if (data.runs.length === 0) return null;
+  const scoredRuns = data.runs.filter((point) => point.status === 'done' && typeof point.total_score === 'number').slice(-7);
+  if (scoredRuns.length === 0) return null;
 
   const left = 26, right = 286, top = 12, bottom = 80, chartHeight = 100;
-  const points = data.runs.map((point, index) => ({
+  const points = scoredRuns.map((point, index) => ({
     run: point,
-    hasScore: point.status === 'done' && point.total_score !== undefined,
-    x: data.runs.length === 1 ? right : left + (index / (data.runs.length - 1)) * (right - left),
-    y: point.status === 'done' && point.total_score !== undefined
-      ? bottom - (Math.min(100, Math.max(0, point.total_score)) / 100) * (bottom - top)
-      : bottom + 8,
+    score: point.total_score ?? 0,
+    x: scoredRuns.length === 1 ? right : left + (index / (scoredRuns.length - 1)) * (right - left),
+    y: bottom - (Math.min(100, Math.max(0, point.total_score ?? 0)) / 100) * (bottom - top),
   }));
-  const segments: Array<typeof points> = [];
-  for (let index = 0; index < points.length; index++) {
-    const point = points[index];
-    if (!point.hasScore) continue;
-    if (index > 0 && points[index - 1].hasScore) segments[segments.length - 1].push(point);
-    else segments.push([point]);
-  }
-  const line = segments.map((segment) => segment.map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`).join(' ')).join(' ');
-  const area = segments.map((segment) => `M${segment[0].x},${bottom} ${segment.map((point) => `L${point.x},${point.y}`).join(' ')} L${segment[segment.length - 1].x},${bottom} Z`).join(' ');
+  const line = points.map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`).join(' ');
+  const area = `M${points[0].x},${bottom} ${points.map((point) => `L${point.x},${point.y}`).join(' ')} L${points[points.length - 1].x},${bottom} Z`;
 
   return (
     <div className="mcard-trend quality-line-section">
@@ -96,13 +88,14 @@ export default function QualityTrendLine({ tierID, model, run, isAdmin }: {
           <span>{formatTime(points[points.length - 1].run.started_at)}</span>
         </div>
         {points.map((point) => (
-          <Popover key={point.run.id} trigger="click" placement="right" overlayClassName="score-pop"
+          <Popover key={point.run.id} trigger={['hover', 'focus']} placement="right" overlayClassName="score-pop"
+            mouseEnterDelay={0.12} mouseLeaveDelay={0.15}
             open={selectedID === point.run.id}
             onOpenChange={(open) => setSelectedID((current) => open ? point.run.id : current === point.run.id ? null : current)}
             content={<ScoreDetails run={point.run} isAdmin={isAdmin} />}>
             <button type="button" className="quality-line-hit"
               style={{ left: `${point.x / 3}%`, top: `${point.y / chartHeight * 100}%` }}
-              aria-label={t('Trend point', { time: formatFullTime(point.run.started_at), score: point.hasScore ? point.run.total_score : t('Check failed') })} />
+              aria-label={t('Trend point', { time: formatFullTime(point.run.started_at), score: point.score })} />
           </Popover>
         ))}
       </div>
