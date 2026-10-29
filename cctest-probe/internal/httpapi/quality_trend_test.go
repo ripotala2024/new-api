@@ -26,17 +26,25 @@ func TestQualityTrendLatestSevenAndPublicDetails(t *testing.T) {
 		TierID: "tier1", Model: "claude-opus-5-5", Depth: store.DepthDeep, StartedAt: now - 60,
 	})
 	require.NoError(t, err)
-	// Only the newest seven completed checks are returned, oldest first.
+	// Invalid records must not occupy any of the seven scored history slots.
 	var expected []int64
 	for i := 0; i < 10; i++ {
 		expected = append(expected, seedCompletedRun(t, f.store, "tier1", "claude-opus-5-5", store.DepthDeep, now-6*86400+int64(i)*3600))
 	}
-	failed, err := f.store.CreateRun(context.Background(), &store.Run{
-		TierID: "tier1", Model: "claude-opus-5-5", Depth: store.DepthDeep, StartedAt: now - 30,
+	failed := seedCompletedRun(t, f.store, "tier1", "claude-opus-5-5", store.DepthDeep, now-30)
+	require.NoError(t, f.store.FailRun(context.Background(), failed, store.FailureTarget, "sk-private-error", now))
+	running, err := f.store.CreateRun(context.Background(), &store.Run{
+		TierID: "tier1", Model: "claude-opus-5-5", Depth: store.DepthDeep, Status: store.StatusRunning, StartedAt: now - 20,
 	})
 	require.NoError(t, err)
-	require.NoError(t, f.store.FailRun(context.Background(), failed, store.FailureTarget, "sk-private-error", now))
-	expected = append(expected, failed)
+	// An actual zero is a valid result; a completed record with no score is not.
+	zero := seedCompletedRun(t, f.store, "tier1", "claude-opus-5-5", store.DepthDeep, now-10)
+	_, err = f.store.DB().Exec("UPDATE probe_runs SET total_score=0 WHERE id=?", zero)
+	require.NoError(t, err)
+	expected = append(expected, zero)
+	noScore := seedCompletedRun(t, f.store, "tier1", "claude-opus-5-5", store.DepthDeep, now-5)
+	_, err = f.store.DB().Exec("UPDATE probe_runs SET total_score=NULL WHERE id=?", noScore)
+	require.NoError(t, err)
 	for _, admin := range []bool{false, true} {
 		rec := f.do(t, http.MethodGet, "/api/quality/trend?tier=tier1&model=claude-opus-5-5", "", admin)
 		require.Equal(t, http.StatusOK, rec.Code)
@@ -52,7 +60,10 @@ func TestQualityTrendLatestSevenAndPublicDetails(t *testing.T) {
 			ids = append(ids, run.ID)
 		}
 		assert.Equal(t, expected[len(expected)-7:], ids)
-		for _, excluded := range []int64{old, shallow, other, future, pending} {
+		require.NotEmpty(t, response.Runs)
+		require.NotNil(t, response.Runs[len(response.Runs)-1].TotalScore)
+		assert.Zero(t, *response.Runs[len(response.Runs)-1].TotalScore)
+		for _, excluded := range []int64{old, shallow, other, future, pending, failed, running, noScore} {
 			assert.NotContains(t, ids, excluded)
 		}
 		assert.Contains(t, rec.Body.String(), `"scores"`)
