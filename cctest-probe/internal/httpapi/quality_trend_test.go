@@ -108,3 +108,47 @@ func TestQualityTrendUsesCheckCountAndRespectsPublicRetention(t *testing.T) {
 		}
 	}
 }
+
+func TestOverviewKeepsLastScoredDeepResult(t *testing.T) {
+	f := newServerFixture(t)
+	now := time.Now().Unix()
+	ctx := context.Background()
+	seedCompletedRun(t, f.store, "tier1", "claude-opus-5-5", store.DepthDeep, now-600)
+	latest := seedCompletedRun(t, f.store, "tier1", "claude-opus-5-5", store.DepthDeep, now-600)
+	seedCompletedRun(t, f.store, "tier1", "claude-opus-5-5", store.DepthShallow, now-400)
+	failed := seedCompletedRun(t, f.store, "tier1", "claude-opus-5-5", store.DepthDeep, now-300)
+	require.NoError(t, f.store.FailRun(ctx, failed, store.FailureTarget, "upstream failed", now-290))
+	noScore := seedCompletedRun(t, f.store, "tier1", "claude-opus-5-5", store.DepthDeep, now-200)
+	_, err := f.store.DB().Exec("UPDATE probe_runs SET total_score=NULL WHERE id=?", noScore)
+	require.NoError(t, err)
+	_, err = f.store.CreateRun(ctx, &store.Run{TierID: "tier1", Model: "claude-opus-5-5", Depth: store.DepthDeep, StartedAt: now - 100})
+	require.NoError(t, err)
+	failedOnly, err := f.store.CreateRun(ctx, &store.Run{TierID: "tier1", Model: "gpt-6.1-sol", Depth: store.DepthDeep, StartedAt: now - 50})
+	require.NoError(t, err)
+	require.NoError(t, f.store.FailRun(ctx, failedOnly, store.FailureTarget, "upstream failed", now-40))
+	for _, admin := range []bool{false, true} {
+		rec := f.do(t, http.MethodGet, "/api/overview", "", admin)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var response struct {
+			Tiers []tierView `json:"tiers"`
+		}
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&response))
+		require.NotEmpty(t, response.Tiers)
+		models := response.Tiers[0].Models
+		require.Len(t, models, 2)
+		require.NotNil(t, models[0].Latest)
+		assert.Equal(t, latest, models[0].Latest.ID)
+		assert.Equal(t, now-600, models[0].Latest.StartedAt)
+		assert.Equal(t, store.StatusDone, models[0].Latest.Status)
+		require.NotNil(t, models[0].Latest.TotalScore)
+		assert.Equal(t, 82, *models[0].Latest.TotalScore)
+		assert.Nil(t, models[1].Latest, "没有有效评分时显示无数据，不能用失败记录顶替")
+	}
+	history, err := f.store.RunsByCombo(ctx, "tier1", "claude-opus-5-5", 50, 0, 0)
+	require.NoError(t, err)
+	var ids []int64
+	for _, run := range history {
+		ids = append(ids, run.ID)
+	}
+	assert.Contains(t, ids, failed, "历史记录仍保留失败，供管理员排查")
+}
