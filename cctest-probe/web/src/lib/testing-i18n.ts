@@ -10,6 +10,17 @@ void testingI18n.init({
   resources: {
     en: {
       translation: {
+        'We pay cctest to assess model quality': 'We pay cctest to assess model quality',
+        'Recent deep checks': 'Last {{count}} deep checks',
+        'Latest seven checks': 'Latest 7 quality checks',
+        'Latest check time': 'Latest check: {{time}}',
+        'Never checked': 'Never checked',
+        'Trend load failed': 'Unable to load the trend.',
+        'Retry trend': 'Retry',
+        'Trend point': '{{time}} · {{score}}',
+        'Check failed': 'Check failed',
+        'Trend interaction help': 'Click a point to view that check. Failed checks appear below the score axis.',
+        'No checks in seven days': 'No checks in the last 7 days.',
         'Recovering checks': 'Restoring previously submitted checks. Please wait.',
         'Batch started': 'Checks are queued in the background. You can leave this page.',
         'Batch already running':
@@ -26,6 +37,7 @@ void testingI18n.init({
         testing_disabled: 'Testing disabled',
         model_excluded: 'Excluded from testing',
         quality_unsupported: 'Quality testing unsupported',
+        'Bedrock quality unsupported': 'This resource is provided by AWS Bedrock and does not currently support model intelligence testing.',
         client_profile_unsupported: 'Quality testing requires an unsupported client profile',
         'Testing enabled': 'Testing enabled',
         'Testing help':
@@ -43,6 +55,17 @@ void testingI18n.init({
     },
     zh: {
       translation: {
+        'We pay cctest to assess model quality': '本站付费委托 cctest 进行模型质量检测',
+        'Recent deep checks': '近 {{count}} 次深测',
+        'Latest seven checks': '最近 7 次质量检测',
+        'Latest check time': '最近一次检测：{{time}}',
+        'Never checked': '从未检测',
+        'Trend load failed': '趋势加载失败',
+        'Retry trend': '重试',
+        'Trend point': '{{time}} · {{score}}',
+        'Check failed': '检测失败',
+        'Trend interaction help': '点击数据点查看该次详情；失败记录显示在分数轴下方。',
+        'No checks in seven days': '最近 7 天暂无检测记录',
         'Recovering checks': '后台正在恢复已提交的检测任务，请等待。',
         'Batch started': '已加入后台检测队列，可以离开或刷新页面。',
         'Batch already running': '后台还有检测任务进行中，不会重复提交，请等待完成。',
@@ -56,6 +79,7 @@ void testingI18n.init({
         testing_disabled: '未启用检测',
         model_excluded: '已排除检测',
         quality_unsupported: '暂不支持质量检测',
+        'Bedrock quality unsupported': '资源来自AWS的Bedrock，该资源暂不支持模型智力检测',
         client_profile_unsupported: '质量检测不支持该线路的客户端限制',
         'Testing enabled': '启用检测',
         'Testing help': '关闭后保留分组和模型展示，不发起质量检测或可用性探针。',
@@ -69,6 +93,17 @@ void testingI18n.init({
     },
     fr: {
       translation: {
+        'We pay cctest to assess model quality': 'Notre site rémunère cctest pour évaluer la qualité des modèles',
+        'Recent deep checks': '{{count}} derniers tests approfondis',
+        'Latest seven checks': 'Les 7 derniers tests de qualité',
+        'Latest check time': 'Dernier test : {{time}}',
+        'Never checked': 'Jamais testé',
+        'Trend load failed': 'Impossible de charger la courbe.',
+        'Retry trend': 'Réessayer',
+        'Trend point': '{{time}} · {{score}}',
+        'Check failed': 'Échec du test',
+        'Trend interaction help': 'Cliquez sur un point pour voir ses détails. Les échecs apparaissent sous l’axe des scores.',
+        'No checks in seven days': 'Aucun test au cours des 7 derniers jours.',
         'Recovering checks': 'Restauration des tests déjà envoyés. Veuillez patienter.',
         'Batch started': 'Tests ajoutés à la file en arrière-plan. Vous pouvez quitter cette page.',
         'Batch already running': 'Des tests sont en cours. Aucun nouveau lot ne sera envoyé.',
@@ -83,6 +118,7 @@ void testingI18n.init({
         testing_disabled: 'Tests désactivés',
         model_excluded: 'Exclu des tests',
         quality_unsupported: 'Test de qualité non pris en charge',
+        'Bedrock quality unsupported': 'Cette ressource provient d’AWS Bedrock et ne prend pas encore en charge les tests d’intelligence des modèles.',
         client_profile_unsupported: 'Profil client de cette route non pris en charge',
         'Testing enabled': 'Activer les tests',
         'Testing help':
@@ -100,6 +136,17 @@ void testingI18n.init({
     },
     ja: {
       translation: {
+        'We pay cctest to assess model quality': '当サイトは cctest に有料でモデル品質検査を委託しています',
+        'Recent deep checks': '直近 {{count}} 回の詳細検査',
+        'Latest seven checks': '直近7回の品質検査',
+        'Latest check time': '最終検査：{{time}}',
+        'Never checked': '未検査',
+        'Trend load failed': '推移を読み込めませんでした。',
+        'Retry trend': '再試行',
+        'Trend point': '{{time}} · {{score}}',
+        'Check failed': '検査失敗',
+        'Trend interaction help': '点をクリックすると詳細が表示されます。失敗した検査はスコア軸の下に表示されます。',
+        'No checks in seven days': '過去7日間の検査記録はありません。',
         'Recovering checks': '送信済みの検査を復元しています。お待ちください。',
         'Batch started': 'バックグラウンドの検査キューに追加しました。ページを離れても続行します。',
         'Batch already running': '検査が進行中のため、重複送信しません。完了をお待ちください。',
@@ -113,6 +160,7 @@ void testingI18n.init({
         testing_disabled: '検査無効',
         model_excluded: '検査対象外',
         quality_unsupported: '品質検査非対応',
+        'Bedrock quality unsupported': 'このリソースは AWS Bedrock から提供されており、現在モデルの知能評価には対応していません。',
         client_profile_unsupported: 'この経路のクライアント制限には品質検査が非対応です',
         'Testing enabled': '検査を有効化',
         'Testing help':
@@ -129,6 +177,17 @@ void testingI18n.init({
     },
     ru: {
       translation: {
+        'We pay cctest to assess model quality': 'Наш сайт оплачивает проверку качества моделей сервисом cctest',
+        'Recent deep checks': 'Последние глубокие проверки: {{count}}',
+        'Latest seven checks': 'Последние 7 проверок качества',
+        'Latest check time': 'Последняя проверка: {{time}}',
+        'Never checked': 'Проверок ещё не было',
+        'Trend load failed': 'Не удалось загрузить график.',
+        'Retry trend': 'Повторить',
+        'Trend point': '{{time}} · {{score}}',
+        'Check failed': 'Ошибка проверки',
+        'Trend interaction help': 'Нажмите на точку для просмотра деталей. Ошибки показаны под осью оценок.',
+        'No checks in seven days': 'За последние 7 дней проверок не было.',
         'Recovering checks': 'Восстановление отправленных проверок. Подождите.',
         'Batch started': 'Проверки добавлены в фоновую очередь. Страницу можно закрыть.',
         'Batch already running': 'Проверки ещё выполняются. Повторная отправка не производится.',
@@ -143,6 +202,7 @@ void testingI18n.init({
         testing_disabled: 'Проверки отключены',
         model_excluded: 'Исключено из проверок',
         quality_unsupported: 'Проверка качества не поддерживается',
+        'Bedrock quality unsupported': 'Этот ресурс предоставляется AWS Bedrock и пока не поддерживает оценку интеллекта модели.',
         client_profile_unsupported:
           'Проверка качества не поддерживает ограничения клиента этого маршрута',
         'Testing enabled': 'Включить проверки',
@@ -161,6 +221,17 @@ void testingI18n.init({
     },
     vi: {
       translation: {
+        'We pay cctest to assess model quality': 'Trang web của chúng tôi trả phí cho cctest để kiểm tra chất lượng mô hình',
+        'Recent deep checks': '{{count}} lần kiểm tra chuyên sâu gần nhất',
+        'Latest seven checks': '7 lần kiểm tra chất lượng gần nhất',
+        'Latest check time': 'Lần kiểm tra gần nhất: {{time}}',
+        'Never checked': 'Chưa kiểm tra',
+        'Trend load failed': 'Không tải được biểu đồ.',
+        'Retry trend': 'Thử lại',
+        'Trend point': '{{time}} · {{score}}',
+        'Check failed': 'Kiểm tra thất bại',
+        'Trend interaction help': 'Nhấp vào một điểm để xem chi tiết. Các lần kiểm tra thất bại nằm dưới trục điểm.',
+        'No checks in seven days': 'Không có lần kiểm tra nào trong 7 ngày qua.',
         'Recovering checks': 'Đang khôi phục các kiểm tra đã gửi. Vui lòng đợi.',
         'Batch started': 'Đã thêm vào hàng đợi kiểm tra nền. Bạn có thể rời trang.',
         'Batch already running': 'Kiểm tra nền vẫn đang chạy. Sẽ không gửi thêm đợt trùng lặp.',
@@ -175,6 +246,7 @@ void testingI18n.init({
         testing_disabled: 'Đã tắt kiểm tra',
         model_excluded: 'Đã loại khỏi kiểm tra',
         quality_unsupported: 'Chưa hỗ trợ kiểm tra chất lượng',
+        'Bedrock quality unsupported': 'Tài nguyên này được cung cấp bởi AWS Bedrock và hiện chưa hỗ trợ đánh giá trí tuệ mô hình.',
         client_profile_unsupported:
           'Kiểm tra chất lượng không hỗ trợ giới hạn ứng dụng của tuyến này',
         'Testing enabled': 'Bật kiểm tra',

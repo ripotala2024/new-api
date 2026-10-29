@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 )
 
 // LatestPerCombo 返回每个 tier×model 组合的最新一条记录。
@@ -41,6 +42,22 @@ func (s *Store) TrendPoints(ctx context.Context, tierID, model, depth string, li
 	}
 	defer func() { _ = rows.Close() }()
 	return scanRuns(rows)
+}
+
+// QualityTrend returns the latest seven completed deep checks in chronological
+// order. The lower bound only enforces the public history retention policy.
+func (s *Store) QualityTrend(ctx context.Context, tierID, model string, from, to int64) ([]Run, error) {
+	rows, err := s.db.QueryContext(ctx, runSelectColumns+` FROM probe_runs
+		 WHERE tier_id=? AND model=? AND depth=? AND started_at>=? AND started_at<=?
+		   AND status IN (?,?) ORDER BY started_at DESC, id DESC LIMIT 7`,
+		tierID, model, DepthDeep, from, to, StatusDone, StatusFailed)
+	if err != nil {
+		return nil, fmt.Errorf("查询最近七次质量趋势: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	runs, err := scanRuns(rows)
+	slices.Reverse(runs)
+	return runs, err
 }
 
 // RunsByCombo 分页取某组合的历史记录。

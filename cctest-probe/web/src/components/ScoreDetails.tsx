@@ -1,5 +1,3 @@
-import { Popover } from 'antd';
-import type { ReactNode } from 'react';
 import type { RunView } from '../lib/types';
 import { formatFullTime, formatLatency } from '../lib/format';
 import {
@@ -11,46 +9,8 @@ import {
   resolveVerdict,
 } from '../lib/verdict';
 
-/**
- * 得分明细气泡——看板卡片的完整详情出口。
- *
- * 用 Popover 而非 Tooltip：要装下判定、交付渠道、全部维度明细，
- * Tooltip 的窄版式装不下，且 Tooltip 不能把鼠标移进去读。
- *
- * 气泡内**不再提供跳转**：详情在这里一次看全，不让人为了看扣分项再翻一页。
- *
- * 核心诉求是"看出问题出在哪"，所以维度全部列出而非只列扣分项：
- * 只列扣分项的话看不到总共测了多少维、哪些是稳的，扣分维度缺少参照。
- *
- * 角色差异只剩交付渠道与错因原文（后端不向未登录下发这些键）。
- * 维度明细对两种角色都给——公开页只摆一个总分而不说哪维扣分，
- * 是在要求用户无条件信任那个数字。
- */
-export default function ScoreTooltip({
-  run,
-  isAdmin,
-  children,
-}: {
-  run: RunView | null;
-  isAdmin: boolean;
-  children: ReactNode;
-}) {
-  if (!run) return <>{children}</>;
-
-  return (
-    <Popover
-      content={<PopoverBody run={run} isAdmin={isAdmin} />}
-      placement="right"
-      mouseEnterDelay={0.15}
-      overlayClassName="score-pop"
-      trigger="hover"
-    >
-      {children}
-    </Popover>
-  );
-}
-
-function PopoverBody({ run, isAdmin }: { run: RunView; isAdmin: boolean }) {
+/** 单次检测详情，供七天趋势中的选中数据点展示。 */
+export default function ScoreDetails({ run, isAdmin }: { run: RunView; isAdmin: boolean }) {
   const verdict = resolveVerdict(run.verdict_key);
   const scores = run.scores ?? {};
   // 浅测只有 model_attribution 一维，列成"明细"没有意义

@@ -503,13 +503,13 @@
   opacity: 1;
 }
 
-/* 分数区可 hover 出气泡，给个 help 光标暗示 */
+/* 分数区保持静态，检测详情由底部趋势条点击打开。 */
 .mcard-score-wrap {
   display: flex;
   align-items: baseline;
   gap: 10px;
   margin: 10px 0 2px;
-  cursor: help;
+  cursor: default;
   width: fit-content;
 }
 
@@ -1034,3 +1034,22 @@
 .tone-mid { color: var(--st-mid); }
 .tone-down { color: var(--st-down); }
 .tone-none { color: var(--text-dim); }
+
+/* 卡片内最近七次检测：柔和填充、轻网格、最新点光晕。 */
+.quality-line-section { display: block; padding: 8px 0 2px; }
+.quality-line-chart { position: relative; width: 100%; }
+.quality-line-chart svg { display: block; width: 100%; overflow: visible; }
+.quality-line-chart text { fill: var(--text-dim); font-size: 9px; font-variant-numeric: tabular-nums; }
+.quality-line-grid { stroke: var(--border); stroke-dasharray: 2 5; stroke-opacity: .65; }
+.quality-line-axis { stroke: var(--border); stroke-width: .8; }
+.quality-line-path { stroke: var(--st-up); stroke-width: 2.3; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.quality-line-dot { fill: currentColor; stroke: var(--bg-elev); stroke-width: 1.7; }
+.quality-line-halo { fill: currentColor; opacity: .14; }
+.quality-line-hit { position: absolute; transform: translate(-50%, -50%); width: 20px; height: 20px; border-radius: 50%; background: transparent; border: none; padding: 0; cursor: pointer; }
+.quality-line-hit:hover { background: rgb(28 192 99 / 10%); }
+.quality-line-hit:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.quality-line-section .mcard-trend-note { display: block; text-align: right; margin-top: 1px; font-size: 10px; }
+
+.quality-line-ticks { position: absolute; inset: 0 auto 0 0; width: 6%; color: var(--text-dim); font-size: 9px; font-variant-numeric: tabular-nums; pointer-events: none; }
+.quality-line-ticks span { position: absolute; right: 0; transform: translateY(-50%); }
+.quality-line-dates { position: absolute; left: 8.667%; right: 4.667%; top: calc(80% + 5px); display: flex; justify-content: space-between; gap: 6px; color: var(--text-dim); font-size: 9px; line-height: 12px; font-variant-numeric: tabular-nums; pointer-events: none; }
