@@ -24,6 +24,23 @@ func (s *Store) LatestPerCombo(ctx context.Context) ([]Run, error) {
 	return scanRuns(rows)
 }
 
+// LatestScoredPerCombo keeps dashboard cards on their last valid deep result.
+// Failed or incomplete attempts remain in history without replacing a score.
+func (s *Store) LatestScoredPerCombo(ctx context.Context) ([]Run, error) {
+	rows, err := s.db.QueryContext(ctx, runSelectColumns+` FROM probe_runs r
+		 WHERE r.id = (
+		     SELECT id FROM probe_runs
+		      WHERE tier_id=r.tier_id AND model=r.model AND depth=?
+		        AND status=? AND total_score IS NOT NULL
+		      ORDER BY started_at DESC, id DESC LIMIT 1
+		 ) ORDER BY tier_id, model`, DepthDeep, StatusDone)
+	if err != nil {
+		return nil, fmt.Errorf("查询各组合最近有效评分: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanRuns(rows)
+}
+
 // TrendPoints 取某个组合在指定深度下的近期记录，用于趋势图。
 //
 // depth 是必需参数而非可选：浅测与深测的 total 不可比（浅测的 100 只代表归因

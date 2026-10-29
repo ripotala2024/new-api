@@ -120,11 +120,11 @@ func (s *Server) tierSkeleton() []tierView {
 	return out
 }
 
-// handleOverview 返回主看板数据：按配置顺序分组的档位，每个模型的最新判定。
+// handleOverview 返回主看板数据：每个模型最近一次有评分的成功深测。
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	isAdmin := s.auth.IsAdmin(r)
 
-	latest, err := s.store.LatestPerCombo(r.Context())
+	latest, err := s.store.LatestScoredPerCombo(r.Context())
 	if err != nil {
 		s.fail(w, "查询最新状态", err)
 		return
