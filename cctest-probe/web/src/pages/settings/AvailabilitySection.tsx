@@ -42,7 +42,7 @@ export interface AvailDraft {
   /** 按分组 id 的可编辑项：模型清单与停用开关 */
   groups: Record<
     string,
-    { models: string[]; disabled: boolean; testingDisabled: boolean; excludedModels: string[] }
+    { models: string[]; disabled: boolean; testingDisabled: boolean; excludedModels: string[]; publicHidden: boolean; hiddenModels: string[] }
   >;
 }
 
@@ -58,6 +58,8 @@ export function toAvailDraft(s: SettingsResponse): AvailDraft {
       disabled: g.disabled,
       testingDisabled: g.testing_disabled,
       excludedModels: [...g.excluded_models],
+      publicHidden: g.public_hidden,
+      hiddenModels: [...g.hidden_models],
     };
   }
   return {
@@ -366,20 +368,10 @@ function GroupEditor({
 }: {
   showHistory?: boolean;
   group: AvailGroupSettings;
-  draft: {
-    models: string[];
-    disabled: boolean;
-    testingDisabled: boolean;
-    excludedModels: string[];
-  };
+  draft: AvailDraft['groups'][string];
   catalog?: CatalogTier;
   onPatch: (
-    patch: Partial<{
-      models: string[];
-      disabled: boolean;
-      testingDisabled: boolean;
-      excludedModels: string[];
-    }>,
+    patch: Partial<AvailDraft['groups'][string]>,
   ) => void;
 }) {
   const [purging, setPurging] = useState(false);
@@ -435,13 +427,11 @@ function GroupEditor({
           onChange={(value) => onPatch({ testingDisabled: !value })}
         />
       </Field>
-      <Field label={t('Excluded models')} help={t('Excluded help')}>
-        <Select
-          mode="multiple"
-          style={{ width: '100%' }}
-          value={draft.excludedModels}
-          options={draft.models.map((model) => ({ value: model, label: model }))}
-          onChange={(excludedModels) => onPatch({ excludedModels })}
+      <Field label={t('Public visibility')} help={t('Public visibility help')}>
+        <Switch
+          aria-label={t('Group public visibility')}
+          checked={!draft.publicHidden}
+          onChange={(value) => onPatch({ publicHidden: !value })}
         />
       </Field>
       <Field
@@ -460,6 +450,7 @@ function GroupEditor({
               onPatch({
                 models: v,
                 excludedModels: draft.excludedModels.filter((model) => v.includes(model)),
+                hiddenModels: draft.hiddenModels.filter((model) => v.includes(model)),
               })
             }
             catalog={catalog}
@@ -478,6 +469,40 @@ function GroupEditor({
           </Text>
         </Space>
       </Field>
+
+      {draft.models.length > 0 && (
+        <Field label={t('Model controls')} help={t('Model controls help')}>
+          <div style={{ display: 'grid', gap: 10, width: '100%' }}>
+            {draft.models.map((model) => (
+              <div key={model} style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
+                <Text style={{ fontFamily: 'var(--mono)', flex: '1 1 240px', overflowWrap: 'anywhere' }}>{model}</Text>
+                <Space>
+                  <Text>{t('Public visibility')}</Text>
+                  <Switch
+                    aria-label={`${model} ${t('Public visibility')}`}
+                    checked={!draft.hiddenModels.includes(model)}
+                    disabled={draft.disabled || draft.publicHidden}
+                    onChange={(visible) => onPatch({ hiddenModels: visible
+                      ? draft.hiddenModels.filter((name) => name !== model)
+                      : [...draft.hiddenModels, model] })}
+                  />
+                </Space>
+                <Space>
+                  <Text>{t('Testing enabled')}</Text>
+                  <Switch
+                    aria-label={`${model} ${t('Testing enabled')}`}
+                    checked={!draft.excludedModels.includes(model)}
+                    disabled={draft.disabled || draft.testingDisabled}
+                    onChange={(testing) => onPatch({ excludedModels: testing
+                      ? draft.excludedModels.filter((name) => name !== model)
+                      : [...draft.excludedModels, model] })}
+                  />
+                </Space>
+              </div>
+            ))}
+          </div>
+        </Field>
+      )}
 
       {showHistory && (
         <Field

@@ -51,7 +51,7 @@ export const fetchSession = () => request<SessionResponse>('/api/session');
 
 export const fetchConfig = () => request<ConfigResponse>('/api/config');
 
-export const fetchOverview = () => request<OverviewResponse>('/api/overview');
+export const fetchOverview = (signal?: AbortSignal) => request<OverviewResponse>('/api/overview', { signal });
 
 export const fetchQualityTrend = (tier: string, model: string, signal: AbortSignal) =>
   request<QualityTrendResponse>(

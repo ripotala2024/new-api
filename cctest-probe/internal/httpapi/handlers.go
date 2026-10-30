@@ -100,19 +100,25 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 // handleConfig 下发档位与模型清单供前端渲染骨架。
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tiers":      s.tierSkeleton(),
+		"tiers":      s.tierSkeleton(s.auth.IsAdmin(r)),
 		"target_url": s.cfg().QualityTargetURL(),
 	})
 }
 
 // tierSkeleton 返回不含任何检测数据的档位骨架。
-func (s *Server) tierSkeleton() []tierView {
+func (s *Server) tierSkeleton(isAdmin bool) []tierView {
 	cfg := s.cfg()
 	out := make([]tierView, 0, len(cfg.Tiers))
-	for _, t := range cfg.QualityScopes() {
+	for _, t := range cfg.QualityCatalogScopes() {
+		if t.Group != nil && (t.Group.Disabled || t.Group.PublicHidden) && !isAdmin {
+			continue
+		}
 		models := t.CatalogModels(cfg.DefaultModels)
 		mv := make([]comboModelView, 0, len(models))
 		for _, m := range models {
+			if !isAdmin && t.Group != nil && !t.Group.PubliclyVisible(m) {
+				continue
+			}
 			mv = append(mv, comboModelView{Model: m, SkipReason: t.SkipReason(m)})
 		}
 		out = append(out, tierView{ID: t.ID, Name: t.Name, Models: mv, ParentTierID: t.ParentTierID, ParentTierName: t.ParentTierName})
@@ -136,7 +142,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 	// 以配置为骨架而非以数据为骨架：从未检测过的组合也要出现，
 	// 否则页面"少一行"，看不出是没测还是没配。
-	tiers := s.tierSkeleton()
+	tiers := s.tierSkeleton(isAdmin)
 	for ti := range tiers {
 		for mi := range tiers[ti].Models {
 			key := tiers[ti].ID + "|" + tiers[ti].Models[mi].Model
@@ -151,7 +157,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleQualityTrend(w http.ResponseWriter, r *http.Request) {
 	tierID, model := r.URL.Query().Get("tier"), r.URL.Query().Get("model")
-	if !s.isConfigured(tierID, model) {
+	if !s.isConfigured(tierID, model, s.auth.IsAdmin(r)) {
 		writeJSONError(w, http.StatusNotFound, "该档位未配置此模型")
 		return
 	}
@@ -172,7 +178,7 @@ func (s *Server) handleQualityTrend(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDetail(w http.ResponseWriter, r *http.Request) {
 	tierID := r.URL.Query().Get("tier")
 	model := r.URL.Query().Get("model")
-	if !s.isConfigured(tierID, model) {
+	if !s.isConfigured(tierID, model, s.auth.IsAdmin(r)) {
 		writeJSONError(w, http.StatusNotFound, "该档位未配置此模型")
 		return
 	}
@@ -210,7 +216,7 @@ func (s *Server) handleDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 	tierID := r.URL.Query().Get("tier")
 	model := r.URL.Query().Get("model")
-	if !s.isConfigured(tierID, model) {
+	if !s.isConfigured(tierID, model, s.auth.IsAdmin(r)) {
 		writeJSONError(w, http.StatusNotFound, "该档位未配置此模型")
 		return
 	}
@@ -275,7 +281,7 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	// 只允许配置里声明过的组合。不校验就等于把我们的 sk 与 credit
 	// 变成一个任人调用的公开检测服务。
-	if !s.isConfigured(body.Tier, body.Model) {
+	if !s.isConfigured(body.Tier, body.Model, true) {
 		writeJSONError(w, http.StatusBadRequest, "该档位未配置此模型")
 		return
 	}
@@ -288,7 +294,7 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	for _, scope := range s.cfg().QualityScopes() {
+	for _, scope := range s.cfg().QualityCatalogScopes() {
 		if scope.ID == body.Tier && scope.SkipReason(body.Model) != "" {
 			writeJSONError(w, http.StatusBadRequest, "该模型未启用质量检测或检测接口不支持")
 			return
@@ -341,15 +347,15 @@ func (s *Server) pageLimit(r *http.Request) int {
 	return n
 }
 
-func (s *Server) isConfigured(tierID, model string) bool {
+func (s *Server) isConfigured(tierID, model string, isAdmin bool) bool {
 	cfg := s.cfg()
-	for _, t := range cfg.QualityScopes() {
+	for _, t := range cfg.QualityCatalogScopes() {
 		if t.ID != tierID {
 			continue
 		}
 		for _, m := range t.CatalogModels(cfg.DefaultModels) {
 			if m == model {
-				return true
+				return isAdmin || t.Group == nil || t.Group.PubliclyVisible(model)
 			}
 		}
 		return false

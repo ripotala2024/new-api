@@ -23,6 +23,14 @@ func (c *Config) QualityTargetURL() string {
 }
 
 func (c *Config) QualityScopes() []QualityScope {
+	return slices.DeleteFunc(c.QualityCatalogScopes(), func(scope QualityScope) bool {
+		return scope.Group != nil && scope.Group.Disabled
+	})
+}
+
+// QualityCatalogScopes includes disabled groups for administrator inspection.
+// Scheduling continues to use QualityScopes and never runs disabled groups.
+func (c *Config) QualityCatalogScopes() []QualityScope {
 	var scopes []QualityScope
 	for _, tier := range c.Tiers {
 		if !c.QualityByGroup {
@@ -30,9 +38,6 @@ func (c *Config) QualityScopes() []QualityScope {
 			continue
 		}
 		for _, group := range c.GroupsByTier(tier.ID) {
-			if group.Disabled {
-				continue
-			}
 			scopes = append(scopes, QualityScope{
 				Tier:         Tier{ID: group.ID, Name: group.Name, SK: group.SK, Models: group.Models, Cron: tier.Cron},
 				ParentTierID: tier.ID, ParentTierName: tier.Name, Group: &group,
@@ -88,6 +93,11 @@ func (g Group) ProbeSkipReason(model string) string {
 		return "model_excluded"
 	}
 	return ""
+}
+
+// PubliclyVisible applies to both dashboards and their history endpoints.
+func (g Group) PubliclyVisible(model string) bool {
+	return !g.Disabled && !g.PublicHidden && !slices.Contains(g.HiddenModels, model)
 }
 
 func (g Group) ProbeModels() []string {

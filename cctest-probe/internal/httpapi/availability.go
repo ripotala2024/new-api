@@ -256,7 +256,7 @@ func (s *Server) handleAvailability(w http.ResponseWriter, r *http.Request) {
 			// 停用的线路对客户整个不下发：对他们来说这条线路不提供了，
 			// 挂一条灰条只会引起询问。管理员那边照常下发并带 disabled 标记，
 			// 否则排障时看不出"这条线路是被人停了"而非"监控坏了"。
-			if g.Disabled && !isAdmin {
+			if (g.Disabled || g.PublicHidden) && !isAdmin {
 				continue
 			}
 			gv = append(gv, buildAvailGroupView(g, isAdmin,
@@ -289,6 +289,9 @@ func buildAvailGroupView(g config.Group, isAdmin bool,
 	view.Models = make([]availModelView, 0, len(g.Models))
 	var okTotal, sampleTotal int
 	for _, model := range g.Models {
+		if !isAdmin && !g.PubliclyVisible(model) {
+			continue
+		}
 		mv := buildAvailModelView(g.Tier, g.ID, model, isAdmin,
 			byCombo, stateByCombo, statsByCombo, snap, now)
 		// 停用的线路不会再被派发，下次探测时刻必须归零——留着一个未来
@@ -521,7 +524,7 @@ func (s *Server) isAvailabilityConfigured(tierID, groupID, model string, isAdmin
 		if g.ID != groupID || g.Tier != tierID {
 			continue
 		}
-		if g.Disabled && !isAdmin {
+		if !isAdmin && !g.PubliclyVisible(model) {
 			return false
 		}
 		for _, m := range g.Models {

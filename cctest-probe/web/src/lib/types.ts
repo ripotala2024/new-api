@@ -224,6 +224,8 @@ export interface TierOverride {
 }
 
 export interface GroupOverride {
+	public_hidden?: boolean;
+	hidden_models?: string[];
   testing_disabled?: boolean;
   excluded_models?: string[];
   /**
@@ -376,6 +378,10 @@ export interface AvailabilitySettings {
  * probe.yaml，前三者是结构与凭据，后者是目标站策略。sk 不在这个结构里。
  */
 export interface AvailGroupSettings {
+	public_hidden: boolean;
+	public_hidden_yaml: boolean;
+	hidden_models: string[];
+	hidden_models_yaml: string[];
   testing_disabled: boolean;
   testing_disabled_yaml: boolean;
   excluded_models: string[];

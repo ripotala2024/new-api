@@ -18,9 +18,9 @@ func TestQualityGroupsScheduledBatchAndManualExclusions(t *testing.T) {
 			cfg.QualityByGroup = true
 			cfg.GroupQualityTargetURL = "https://groups.example.com"
 			cfg.Availability.Groups = []config.Group{
-				{ID: "tier1-g1", Tier: "tier1", SK: "sk-a", Models: []string{"gpt-6.1-sol", "gpt-image-2", "gemini-3"}, ExcludedModels: []string{"gpt-image-2"}},
+				{ID: "tier1-g1", Tier: "tier1", SK: "sk-a", Models: []string{"gpt-6.1-sol", "gpt-image-2", "gemini-3"}, ExcludedModels: []string{"gpt-image-2"}, HiddenModels: []string{"gpt-6.1-sol"}},
 				{ID: "tier1-g2", Tier: "tier1", SK: "sk-aws", Models: []string{"claude-opus-5-5"}, TestingDisabled: true},
-				{ID: "tier2-g1", Tier: "tier2", SK: "sk-b", Models: []string{"gpt-6.1-sol"}},
+				{ID: "tier2-g1", Tier: "tier2", SK: "sk-b", Models: []string{"gpt-6.1-sol"}, PublicHidden: true},
 				{ID: "tier2-g2", Tier: "tier2", SK: "sk-cc", Models: []string{"claude-opus-5-5"}, ClientProfile: config.ClientProfileClaudeCode},
 			}
 			probe := &fakeProbe{}

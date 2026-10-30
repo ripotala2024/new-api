@@ -19,12 +19,13 @@ import type { ComboModel, QualityBatch, TierView } from '../lib/types';
 import { runTone } from '../lib/verdict';
 
 export default function Overview() {
-  const { isAdmin, embedded } = useSession();
+  const { isAdmin, embedded, loading: sessionLoading } = useSession();
   const [messageApi, messageHolder] = message.useMessage();
   const { t } = useTranslation(undefined, { i18n: testingI18n });
   const [selectedParent, setSelectedParent] = useState('');
   const [selectedGroup, setSelectedGroup] = useState('');
-  const [tiers, setTiers] = useState<TierView[]>([]);
+  const [catalog, setCatalog] = useState<{ isAdmin: boolean; tiers: TierView[] } | null>(null);
+  const tiers = !sessionLoading && catalog?.isAdmin === isAdmin ? catalog.tiers : [];
   const [loading, setLoading] = useState(true);
   const [probing, setProbing] = useState<string | null>(null);
   const [submittingBatch, setSubmittingBatch] = useState(false);
@@ -35,25 +36,28 @@ export default function Overview() {
   // silent 用于后台自刷：失败时不弹 toast。iframe 里冒出一条红色报错
   // 很突兀，而下一轮 5 分钟后会再试，上一轮的数据仍在显示。
   const load = useCallback(
-    async (silent = false) => {
+    async (silent = false, signal?: AbortSignal) => {
       setLoading(true);
       try {
-        const { tiers } = await fetchOverview();
-        setTiers(tiers);
+        const { tiers } = await fetchOverview(signal);
+        if (!signal?.aborted) setCatalog({ isAdmin, tiers });
       } catch (e) {
-        if (!silent) {
+        if (!silent && !signal?.aborted) {
           messageApi.error(e instanceof Error ? e.message : '加载失败');
         }
       } finally {
-        setLoading(false);
+        if (!signal?.aborted) setLoading(false);
       }
     },
-    [messageApi],
+    [messageApi, isAdmin],
   );
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (sessionLoading) return;
+    const controller = new AbortController();
+    void load(false, controller.signal);
+    return () => controller.abort();
+  }, [load, sessionLoading]);
 
   // Keep status independent of the initiating request, including after a reload.
   useEffect(() => {
@@ -173,7 +177,7 @@ export default function Overview() {
   );
 
 
-  if (loading && tiers.length === 0) {
+  if ((loading || sessionLoading) && tiers.length === 0) {
     return (
       <div className="ccp-page" style={{ display: 'grid', placeItems: 'center', minHeight: 300 }}>
         {messageHolder}
@@ -408,7 +412,7 @@ function ModelCard({
         )}
       </div>
 
-      {!view.skip_reason && <QualityTrendLine tierID={tierID} model={model} run={run} isAdmin={isAdmin} />}
+      {(isAdmin || !view.skip_reason) && <QualityTrendLine tierID={tierID} model={model} run={run} isAdmin={isAdmin} />}
     </div>
   );
 }

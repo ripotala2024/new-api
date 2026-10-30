@@ -10,6 +10,11 @@ void testingI18n.init({
   resources: {
     en: {
       translation: {
+        'Public visibility': 'Public visibility',
+        'Group public visibility': 'Group public visibility',
+        'Public visibility help': 'Hide this group from visitors while retaining administrator access and testing. Applies to both dashboards.',
+        'Model controls': 'Model controls',
+        'Model controls help': 'Visibility and testing are independent. Hidden models can still be tested and viewed by administrators. Group switches take precedence; unsupported models remain excluded from quality checks.',
         'We pay cctest to assess model quality': 'We pay cctest to assess model quality',
         'Recent deep checks': 'Last {{count}} deep checks',
         'Latest seven checks': 'Latest 7 quality checks',
@@ -55,6 +60,11 @@ void testingI18n.init({
     },
     zh: {
       translation: {
+        'Public visibility': '公开显示',
+        'Group public visibility': '分组公开显示',
+        'Public visibility help': '关闭后，访客看不到该分组，管理员仍可查看，检测照常运行。对质量与可用性看板同时生效。',
+        'Model controls': '模型开关',
+        'Model controls help': '公开显示与参与检测独立控制，可只检测、不公开；管理员始终能查看模型和历史结果。分组开关优先，不支持质量检测的模型仍会跳过。',
         'We pay cctest to assess model quality': '本站付费委托 cctest 进行模型质量检测',
         'Recent deep checks': '近 {{count}} 次深测',
         'Latest seven checks': '最近 7 次质量检测',
@@ -93,6 +103,11 @@ void testingI18n.init({
     },
     fr: {
       translation: {
+        'Public visibility': 'Affichage public',
+        'Group public visibility': 'Affichage public du groupe',
+        'Public visibility help': 'Masque le groupe aux visiteurs sans bloquer les tests ni l’accès administrateur. S’applique aux deux tableaux de bord.',
+        'Model controls': 'Contrôles des modèles',
+        'Model controls help': 'Affichage et tests sont indépendants. Les administrateurs peuvent tester et consulter les modèles masqués. Les réglages du groupe sont prioritaires ; les modèles incompatibles restent exclus des tests de qualité.',
         'We pay cctest to assess model quality': 'Notre site rémunère cctest pour évaluer la qualité des modèles',
         'Recent deep checks': '{{count}} derniers tests approfondis',
         'Latest seven checks': 'Les 7 derniers tests de qualité',
@@ -136,6 +151,11 @@ void testingI18n.init({
     },
     ja: {
       translation: {
+        'Public visibility': '一般公開',
+        'Group public visibility': 'グループの一般公開',
+        'Public visibility help': 'オフにすると訪問者には非表示になります。管理者の閲覧と検査は継続します。両方のダッシュボードに適用されます。',
+        'Model controls': 'モデルの設定',
+        'Model controls help': '公開と検査は個別に設定できます。非公開モデルも管理者は検査と履歴の閲覧が可能です。グループ設定が優先され、品質検査に非対応のモデルは引き続きスキップされます。',
         'We pay cctest to assess model quality': '当サイトは cctest に有料でモデル品質検査を委託しています',
         'Recent deep checks': '直近 {{count}} 回の詳細検査',
         'Latest seven checks': '直近7回の品質検査',
@@ -177,6 +197,11 @@ void testingI18n.init({
     },
     ru: {
       translation: {
+        'Public visibility': 'Публичный показ',
+        'Group public visibility': 'Публичный показ группы',
+        'Public visibility help': 'Скрывает группу от посетителей, сохраняя проверки и доступ администратора. Действует на обеих панелях.',
+        'Model controls': 'Настройки моделей',
+        'Model controls help': 'Показ и проверки независимы. Администратор может проверять скрытые модели и просматривать историю. Настройки группы имеют приоритет; неподдерживаемые модели по-прежнему исключены из проверок качества.',
         'We pay cctest to assess model quality': 'Наш сайт оплачивает проверку качества моделей сервисом cctest',
         'Recent deep checks': 'Последние глубокие проверки: {{count}}',
         'Latest seven checks': 'Последние 7 проверок качества',
@@ -221,6 +246,11 @@ void testingI18n.init({
     },
     vi: {
       translation: {
+        'Public visibility': 'Hiển thị công khai',
+        'Group public visibility': 'Hiển thị công khai nhóm',
+        'Public visibility help': 'Ẩn nhóm với khách nhưng vẫn kiểm tra và cho quản trị viên xem. Áp dụng cho cả hai bảng theo dõi.',
+        'Model controls': 'Tùy chọn mô hình',
+        'Model controls help': 'Hiển thị và kiểm tra độc lập. Quản trị viên vẫn có thể kiểm tra và xem lịch sử mô hình ẩn. Cài đặt nhóm được ưu tiên; mô hình không tương thích vẫn được bỏ qua khi kiểm tra chất lượng.',
         'We pay cctest to assess model quality': 'Trang web của chúng tôi trả phí cho cctest để kiểm tra chất lượng mô hình',
         'Recent deep checks': '{{count}} lần kiểm tra chuyên sâu gần nhất',
         'Latest seven checks': '7 lần kiểm tra chất lượng gần nhất',

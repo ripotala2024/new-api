@@ -86,6 +86,10 @@ type availabilityView struct {
 //
 // **sk 不在这里**，与整个 settingsView 的边界一致：凭据不过浏览器。
 type availGroupSettingsView struct {
+	PublicHidden        bool     `json:"public_hidden"`
+	PublicHiddenYAML    bool     `json:"public_hidden_yaml"`
+	HiddenModels        []string `json:"hidden_models"`
+	HiddenModelsYAML    []string `json:"hidden_models_yaml"`
 	TestingDisabled     bool     `json:"testing_disabled"`
 	TestingDisabledYAML bool     `json:"testing_disabled_yaml"`
 	ExcludedModels      []string `json:"excluded_models"`
@@ -226,6 +230,10 @@ func availGroupViews(cur, base []config.Group) []availGroupSettingsView {
 			TestingDisabledYAML: baseByID[g.ID].TestingDisabled,
 			ExcludedModels:      emptyIfNil(g.ExcludedModels),
 			ExcludedModelsYAML:  emptyIfNil(baseByID[g.ID].ExcludedModels),
+			PublicHidden:        g.PublicHidden,
+			PublicHiddenYAML:    baseByID[g.ID].PublicHidden,
+			HiddenModels:        emptyIfNil(g.HiddenModels),
+			HiddenModelsYAML:    emptyIfNil(baseByID[g.ID].HiddenModels),
 			ID:                  g.ID,
 			Tier:                g.Tier,
 			Name:                g.Name,

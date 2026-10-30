@@ -82,6 +82,8 @@ type Override struct {
 // **清空是允许的**：可用性清单为空表示该分组不做检测，是合法的明确意图。
 // 这与质量侧 TierOverride.Models 清空被拒绝相反，不要"顺手统一"。
 type GroupOverride struct {
+	PublicHidden    *bool     `json:"public_hidden,omitempty"`
+	HiddenModels    *[]string `json:"hidden_models,omitempty"`
 	TestingDisabled *bool     `json:"testing_disabled,omitempty"`
 	ExcludedModels  *[]string `json:"excluded_models,omitempty"`
 	Models          *[]string `json:"models,omitempty"`
@@ -251,6 +253,12 @@ func applyGroupOverrides(out *Config, groups map[string]GroupOverride) error {
 		if go_.ExcludedModels != nil {
 			out.Availability.Groups[idx].ExcludedModels = append([]string(nil), (*go_.ExcludedModels)...)
 		}
+		if go_.PublicHidden != nil {
+			out.Availability.Groups[idx].PublicHidden = *go_.PublicHidden
+		}
+		if go_.HiddenModels != nil {
+			out.Availability.Groups[idx].HiddenModels = append([]string(nil), (*go_.HiddenModels)...)
+		}
 		if go_.Disabled != nil {
 			out.Availability.Groups[idx].Disabled = *go_.Disabled
 		}
@@ -322,6 +330,7 @@ func (c *Config) clone() *Config {
 	for i, g := range c.Availability.Groups {
 		g.Models = append([]string(nil), c.Availability.Groups[i].Models...)
 		g.ExcludedModels = append([]string(nil), c.Availability.Groups[i].ExcludedModels...)
+		g.HiddenModels = append([]string(nil), c.Availability.Groups[i].HiddenModels...)
 		out.Availability.Groups[i] = g
 	}
 	if c.Availability.TierCron != nil {

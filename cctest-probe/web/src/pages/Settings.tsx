@@ -137,6 +137,8 @@ function toOverride(draft: Draft, base: SettingsResponse): SettingsOverride {
     // 省略会回落成 yaml 的 true。
     if (d.disabled !== g.disabled_yaml) go.disabled = d.disabled;
     if (d.testingDisabled !== g.testing_disabled_yaml) go.testing_disabled = d.testingDisabled;
+    if (d.publicHidden !== g.public_hidden_yaml) go.public_hidden = d.publicHidden;
+    if (!sameModels(d.hiddenModels, g.hidden_models_yaml)) go.hidden_models = d.hiddenModels;
     if (!sameModels(d.excludedModels, g.excluded_models_yaml))
       go.excluded_models = d.excludedModels;
 

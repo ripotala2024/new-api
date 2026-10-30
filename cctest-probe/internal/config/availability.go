@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,6 +68,9 @@ type Group struct {
 	// TestingDisabled retains the route in both dashboards without issuing requests.
 	TestingDisabled bool     `yaml:"testing_disabled"`
 	ExcludedModels  []string `yaml:"excluded_models"`
+	// Visibility never changes scheduling; hidden models remain available to admins.
+	PublicHidden bool     `yaml:"public_hidden"`
+	HiddenModels []string `yaml:"hidden_models"`
 	// ClientProfile 为空或 ClientProfileClaudeCode。
 	//
 	// 做成分组级可选而非对所有 claude 分组无条件附加：判据是目标站策略会变，
@@ -296,6 +300,14 @@ func (c *Config) validateGroups() error {
 		}
 		if err := validateGroupModels(id, g.ExcludedModels); err != nil {
 			return err
+		}
+		if err := validateGroupModels(id, g.HiddenModels); err != nil {
+			return err
+		}
+		for _, model := range g.HiddenModels {
+			if !slices.Contains(g.Models, model) {
+				return fmt.Errorf("分组 %q 的隐藏模型 %q 不在模型清单中", id, model)
+			}
 		}
 		for _, excluded := range g.ExcludedModels {
 			found := false
