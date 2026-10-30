@@ -5,14 +5,17 @@ import {
   LogoutOutlined,
   NotificationOutlined,
   QuestionCircleOutlined,
+  SafetyCertificateOutlined,
 } from '@ant-design/icons';
 import { Button, Layout, Menu, Space, Typography, theme } from 'antd';
 import type { MenuProps } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import Logo from '../components/Logo';
 import { fetchServices } from '../lib/api';
 import { BRAND } from '../lib/brand';
+import { portalI18n } from '../lib/i18n';
 import { useRequiredSession } from '../lib/session-context';
 import type { ServiceItem } from '../lib/types';
 
@@ -25,6 +28,7 @@ const SIDER_WIDTH = 200;
 const HEADER_HEIGHT = 56;
 
 export default function AppLayout() {
+  const { t } = useTranslation(undefined, { i18n: portalI18n });
   const { session, logout } = useRequiredSession();
   const navigate = useNavigate();
   const location = useLocation();
@@ -54,15 +58,26 @@ export default function AppLayout() {
     if (location.pathname.startsWith('/app/token-detail')) return 'token-detail';
     if (location.pathname.startsWith('/app/faq')) return 'faq';
     if (location.pathname.startsWith('/app/notice')) return 'notice';
+    if (location.pathname.startsWith('/app/model-quality')) return 'model-quality';
     return 'token';
   }, [location.pathname]);
 
   const menuItems = useMemo(() => {
     const items: MenuProps['items'] = [
       {
+        key: 'notice',
+        icon: <NotificationOutlined />,
+        label: '平台公告',
+      },
+      {
         type: 'group',
         label: '内置服务',
         children: [
+          {
+            key: 'model-quality',
+            icon: <SafetyCertificateOutlined />,
+            label: t('Model quality'),
+          },
           {
             key: 'token',
             icon: <KeyOutlined />,
@@ -97,15 +112,10 @@ export default function AppLayout() {
           icon: <QuestionCircleOutlined />,
           label: '常见问题',
         },
-        {
-          key: 'notice',
-          icon: <NotificationOutlined />,
-          label: '平台公告',
-        },
       ],
     });
     return items;
-  }, [services]);
+  }, [services, t]);
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
@@ -183,6 +193,10 @@ export default function AppLayout() {
               }
               if (key === 'notice') {
                 navigate('/app/notice');
+                return;
+              }
+              if (key === 'model-quality') {
+                navigate('/app/model-quality');
                 return;
               }
               if (key.startsWith('svc:')) {

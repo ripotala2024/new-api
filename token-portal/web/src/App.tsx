@@ -5,6 +5,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import FaqPage from './features/faq/FaqPage';
 import IframePage from './features/iframe-service/IframePage';
 import NoticePage from './features/notice/NoticePage';
+import ModelQualityPage from './features/model-quality/ModelQualityPage';
 import TokenDetailPage from './features/token-detail/TokenDetailPage';
 import TokenQueryPage from './features/token-query/TokenQueryPage';
 import { fetchBrand } from './lib/api';
@@ -16,12 +17,12 @@ import RequireAuth from './shell/RequireAuth';
 
 function RootRedirect() {
   const { session } = useSession();
-  return <Navigate to={session ? '/app/token' : '/login'} replace />;
+  return <Navigate to={session ? '/app/notice' : '/login'} replace />;
 }
 
 function LoginRoute() {
   const { session, loginSuccess, expiredMessage, clearExpiredMessage } = useSession();
-  if (session) return <Navigate to="/app/token" replace />;
+  if (session) return <Navigate to="/app/notice" replace />;
   return (
     <Login
       initialError={expiredMessage}
@@ -103,11 +104,12 @@ export default function App() {
                   </RequireAuth>
                 }
               >
-                <Route index element={<Navigate to="token" replace />} />
+                <Route index element={<Navigate to="notice" replace />} />
                 <Route path="token" element={<TokenQueryPage />} />
                 <Route path="token-detail" element={<TokenDetailPage />} />
                 <Route path="faq" element={<FaqPage />} />
                 <Route path="notice" element={<NoticePage />} />
+                <Route path="model-quality" element={<ModelQualityPage />} />
                 <Route path="services/:id" element={<IframePage />} />
               </Route>
               <Route path="*" element={<Navigate to="/" replace />} />

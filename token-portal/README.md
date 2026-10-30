@@ -93,8 +93,10 @@ web-mcp|联网服务|https://web.example.com|global"
 **门户壳**
 
 - 登录页品牌「令牌服务中心」
-- 登录后顶栏 + 侧栏：内置「令牌查询」；`TP_SERVICES` 有配置时显示扩展菜单
-- 路由：`/login`、`/app/token`、`/app/services/:id`
+- 登录后默认进入「平台公告」，公告菜单固定在侧栏最上方；「帮助与支持」仅保留常见问题。
+- 内置服务包含「令牌查询」「令牌详情」「模型质量」；`TP_SERVICES` 有配置时显示扩展菜单。
+  「模型质量」通过 iframe 嵌入 `https://cctest.lingmiaoai.com/embed`，不传递令牌。
+- 路由：`/login`、`/app/notice`（首页）、`/app/token`、`/app/token-detail`、`/app/model-quality`、`/app/services/:id`
 
 **令牌查询（内置）**
 
@@ -201,7 +203,7 @@ CI 镜像标签：`token-portal-vX.Y.Z`（见仓库根 `.cnb.yml`），镜像名
 1. 镜像改为 `…/token-portal`（旧：`…/token-viewer`）
 2. CI 标签改为 `token-portal-vX.Y.Z`（旧：`token-viewer-vX.Y.Z`）
 3. 环境变量：`TV_STATIONS`→`TP_STATIONS`，`TV_PORT`→`TP_PORT`
-4. 可选：`TP_SERVICES=id|标题|url|icon`（扩展侧栏；不配则仅内置令牌查询）
+4. 可选：`TP_SERVICES=id|标题|url|icon`（扩展侧栏；不配则保留平台公告、内置服务与帮助入口）
 5. 本地脚本：`./tp-dev.sh`（原 `tv-dev.sh`）；运行目录 `.tp-dev/`（原 `.tv-dev/`）
 6. 浏览器会话 key 改为 `tp`，旧 `tv` 会话失效，用户需重新粘贴令牌登录
 7. 部署目录/compose 服务名由 `token-viewer` 改为 `token-portal`；构建 context 指向 `token-portal/`
