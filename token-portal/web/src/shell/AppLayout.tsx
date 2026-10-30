@@ -74,11 +74,6 @@ export default function AppLayout() {
         label: '内置服务',
         children: [
           {
-            key: 'model-quality',
-            icon: <SafetyCertificateOutlined />,
-            label: t('Model quality'),
-          },
-          {
             key: 'token',
             icon: <KeyOutlined />,
             label: '令牌查询',
@@ -87,6 +82,11 @@ export default function AppLayout() {
             key: 'token-detail',
             icon: <FileTextOutlined />,
             label: '令牌详情',
+          },
+          {
+            key: 'model-quality',
+            icon: <SafetyCertificateOutlined />,
+            label: t('Model quality (testing)'),
           },
         ],
       },
