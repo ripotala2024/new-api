@@ -46,11 +46,12 @@ availability:
 			live, err := New(ctx, base, st, logger)
 			require.NoError(t, err)
 			disabled := true
+			hiddenModels := models[:min(1, len(models))]
 			cron := "0 */6 * * *"
 			revision, err := live.Save(ctx, &config.Override{
 				DeepCron: &cron,
 				AvailGroups: map[string]config.GroupOverride{
-					"tier1-g1": {Models: &models, TestingDisabled: &disabled},
+					"tier1-g1": {Models: &models, TestingDisabled: &disabled, PublicHidden: &disabled, HiddenModels: &hiddenModels},
 				},
 			}, "persist group settings")
 			require.NoError(t, err)
@@ -73,6 +74,10 @@ availability:
 			assert.NotContains(t, snap.Cfg.QualityScopes()[0].Models, "claude-haiku-5-5")
 			assert.NotContains(t, snap.Cfg.QualityScopes()[0].Models, "gemini-4-argon")
 			assert.True(t, snap.Cfg.QualityScopes()[0].Group.TestingDisabled)
+			assert.True(t, snap.Cfg.QualityScopes()[0].Group.PublicHidden)
+			assert.ElementsMatch(t, hiddenModels, snap.Cfg.QualityScopes()[0].Group.HiddenModels)
+			assert.False(t, restored.Base().Availability.Groups[0].PublicHidden)
+			assert.Empty(t, restored.Base().Availability.Groups[0].HiddenModels)
 			assert.Len(t, restored.Base().Availability.Groups[0].Models, 8)
 		})
 	}
