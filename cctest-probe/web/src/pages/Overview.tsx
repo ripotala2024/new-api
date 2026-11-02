@@ -192,6 +192,9 @@ export default function Overview() {
       <div className="page-head">
         <h2 className="page-title">模型质量监控</h2>
         <span className="muted">{t('We pay cctest to assess model quality')}</span>
+        <a href="https://cctest.ai/" target="_blank" rel="noopener noreferrer">
+          {t('Visit cctest to test model quality')} <span aria-hidden="true">↗</span>
+        </a>
         <span className="spacer" />
         {/* 只重新拉数据，不发起检测。这个位置原先只有一个写着"刷新"的
             批量检测按钮，想看最新结果就得先付一轮 credit，故拆成两个。
