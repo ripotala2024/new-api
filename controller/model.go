@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -104,6 +105,23 @@ func init() {
 		adaptor := relay.GetAdaptor(apiType)
 		adaptor.Init(meta)
 		channelId2Models[i] = adaptor.GetModelList()
+	}
+	// 纯视频渠道（Kling/Vidu/豆包视频/Sora）未注册同步 APIType，上面的循环会 continue 掉，
+	// 导致 channelId2Models 完全缺键、管理界面模型下拉为空。即梦虽注册了 APIType，
+	// 但取到的是图像适配器的列表，视频模型同样缺失。
+	//
+	// 判定范围严格限定为「APIType 未注册」+ 即梦：多个任务渠道与同步 relay 渠道共用编号
+	// （OpenAI/Sora、Gemini/Vertex/veo、Ali/wan、MiniMax/hailuo、VolcEngine/豆包视频），
+	// 对全部非 nil 的 TaskAdaptor 无条件并集会把视频模型灌进这些主力渠道。
+	for i := 1; i <= constant.ChannelTypeDummy; i++ {
+		if _, registered := common.ChannelType2APIType(i); registered && i != constant.ChannelTypeJimeng {
+			continue
+		}
+		taskAdaptor := relay.GetTaskAdaptor(constant.TaskPlatform(strconv.Itoa(i)))
+		if taskAdaptor == nil {
+			continue
+		}
+		channelId2Models[i] = lo.Uniq(append(channelId2Models[i], taskAdaptor.GetModelList()...))
 	}
 	openAIModels = lo.UniqBy(openAIModels, func(m dto.OpenAIModels) string {
 		return m.Id
