@@ -31,34 +31,32 @@
   `seed`/`fps`/`n`（DTO 里根本不声明）、图片提取函数不接受 `*RelayInfo` 以消除
   `EstimateBilling` 的 nil 解引用 panic、分辨率按**短边**选档（原实现 `854x480` 误判
   720p、480p 档永不命中）、`duration` 用 `*int` 保留显式零值。
-- 豆包 seedance 2.5 与 2.0-mini，含 1080p 价格分档。16 个单价已对火山方舟官方刊例价
-  核实 16/16 一致，模型 ID 在官方模型列表中逐字存在。刻意**不**配 mini 的 1080p/4k
-  与 2.5 的 4k —— 这是官方分档边界，`GetVideoInputRatio` 对未配置组合回退基准倍率 `1.0`
-  并返回 `ok == true`（不是返回 0、不是 panic），该语义沿用不改，有回归用例钉死。
-  另：既有条目中 `doubao-seedance-2-0-260128` 的 4k 单价（26.0）低于 720p（46.0）
-  是官方真实定价，不得「修正」—— 方舟按 token 计费，token 用量约等于
-  `(输入视频时长 + 输出视频时长) × 输出宽 × 输出高 × 帧率 / 1024`，4k 像素面积是
-  1080p 的 4 倍、用量约 4 倍，故把单价压到约一半使单条视频总价约翻倍而非翻 4 倍。
 
 ### Fixed
-- seedance 基准价缺失导致的静默错扣。`defaultModelRatio` 此前无任何 seedance 条目，
-  而 seedance 上游返回 `usage.completion_tokens` 走按量口径：预扣按 `GetModelRatio`
-  的兜底值 `37.5/2` 扣一笔，完成后 `RecalculateTaskQuotaByTokens`
-  （`service/task_billing.go`）因 `hasRatioSetting == false` 直接 `return`，
-  **那笔错误的预扣永久保留且无任何日志**。不是不扣钱，是扣错钱且无声。
-  已补 6 个可用模型的基准价（`ratio = 元每百万token ÷ 7.3 ÷ 2`，取 480p/720p
-  基准档、不含视频输入），原始单价保留作行尾注释便于日后比对官方调价。
 - grok 的 tick 换算率按实测修正为 `1 USD = 1e10 ticks`。原先依据的第三方标注
   「`500000000` ticks = $0.50」把 480p 的 1 秒单价误当成了 $0.50，按 `1e9` 结算
   **每笔会超收 10 倍**。实测 6 组数据（`grok-imagine-video` 的 1s/6s 480p 与 1s 720p、
   `-1.5` 的 1s 480p、`-1.5-lite` 的 1s 480p/720p）按 `1e10` 折算后与官方头条价
   （480p $0.05 / $0.08，720p $0.07）全部吻合到分位，且 480p 的 1s/6s 严格线性、
   720p/480p = 1.4 与代码倍率表逐位一致。
-- doubao `duration` 字段被静默忽略。`TaskSubmitReq` 定义了 `Duration int` +
+- 豆包视频渠道的 `duration` 字段被静默忽略。`TaskSubmitReq` 定义了 `Duration int` +
   `json:"duration,omitempty"`，但 `convertToRequestPayload` 此前只读 `req.Seconds`，
   客户端按文档传 `duration` 时该值被丢弃、上游回退默认时长。改为优先 `duration`、
   回退 `seconds`。注意 `TaskSubmitReq.Duration` 是非指针 `int`，客户端不传即为 `0`，
   必须用 `<= 0` 判断而非 `!= 0`，否则 `seconds` 回退路径会失效。
+  该修复对全部现有 seedance 模型生效，与模型清单和定价无关。
+- 异步任务差额结算与退款后 `tasks.quota` 不落库。`RecalculateTaskQuota` 把
+  `task.Quota` 改成实际结算额度、`RefundTaskQuota` 退款后本应清零，但两处赋值都没有
+  写库 —— 任务状态的落库（`updateVideoSingleTask` 的 `UpdateWithStatus`）发生在结算
+  之前，结算时的赋值没有第二次写入机会。用户余额、令牌额度、`logs` 表此前都是对的
+  （资金调整走 `taskAdjustFunding` / `taskAdjustTokenQuota`，与该字段无关），
+  错的只有任务列表/详情显示的扣费金额：按量计费的视频任务预扣只占实际额度的一小部分
+  （如 grok 1 秒 720p 预扣 $0.0175、实际 $0.07，偏差 4 倍），退款路径更明显 ——
+  全额退还后该字段仍是原值，看起来像「失败了还扣了钱」。
+  新增 `Task.PersistQuota` 只更新 `quota` 一列：带上 `status` 会绕过
+  `UpdateWithStatus` 的 CAS 保护、把并发进程已推进的状态覆盖回去；用单列 `Update`
+  而非 `Updates(struct)` 使退款清零不被 GORM 零值省略规则跳过。
+  历史数据不回填（可从 `logs` 表的 `pre_consumed_quota` / `actual_quota` 还原）。
 - Gemini veo 响应补 `generatedSamples` 字段。`GenerateVideoResponse` 此前只声明了
   SDK 风格的 `generatedVideos`，而 Gemini REST 实际返回 `generatedSamples`，导致
   `ParseTaskResult` 的 `RemoteUrl` 恒为空、那段提取代码不可达。
@@ -69,39 +67,42 @@
   每次都退到第 3 层兜底多发一次请求）。两个字段并存互为回退。
 
 ### 视频模型部署注意事项
-- **不得把 `grok-imagine-video*` 或任何 seedance 模型名加入 `TaskPricePatches`
-  环境变量**（`constant/env.go`）。该变量会让 `controller/relay.go` 给任务打上
+- **不得把 `grok-imagine-video*` 加入 `TaskPricePatches` 环境变量**
+  （`constant/env.go`）。该变量会让 `controller/relay.go` 给任务打上
   `PerCallBilling` 标记，而 `settleTaskBillingOnComplete`
   （`service/task_polling.go`）的 `PerCallBilling` 判定在**第 0 档、早于一切结算逻辑**，
-  命中即 `return`。后果是 grok 的按实际花费结算与 seedance 的按 token 重算双双失效，
-  不管生成 4 秒还是 30 秒、480p 还是 1080p 都收同一个价。同理，这两个 provider 的定价
-  必须配在 `defaultModelRatio`（按量）而非 `defaultModelPrice`（按次）——
-  `sora-2`/`veo-*` 在按次表里，照抄会踩同一个坑。两处都有护栏测试断言
-  `GetModelPrice` 查不到。
+  命中即 `return`。后果是 grok 的按实际花费结算失效，不管生成 4 秒还是 30 秒、
+  480p 还是 1080p 都收同一个价。同理 grok 的定价必须配在 `defaultModelRatio`（按量）
+  而非 `defaultModelPrice`（按次）—— `sora-2`/`veo-*` 在按次表里，照抄会踩同一个坑，
+  有护栏测试断言 `GetModelPrice` 查不到。
+  这条约束对任何「靠 `AdjustBillingOnComplete` 或 token 重算决定最终额度」的
+  provider 都成立，接新渠道时需留意。
 - grok 审核拦截（`respect_moderation == false`）的任务在平台记为**成功但无可用视频**，
   计费按上游实际花费、不退款。这偏离了 spec 原文的「失败态 + 仍按 cost 结算」，
   理由是本仓库的 `TaskStatusFailure` 分支无条件 `shouldRefund = true` 走全额退款，
   且 `settleTaskBillingOnComplete` 只在 SUCCESS 分支被调用 —— 返回 FAILURE 会让
   `AdjustBillingOnComplete` 根本不执行，变成「xAI 已收费而平台退款」的净亏。
   该处置**尚无实测支撑**（未能触发到真实的审核拦截响应），若实际形态与假设不符需修正。
-- seedance 两个 lite 模型（`doubao-seedance-1-0-lite-t2v` / `-i2v`）**已被官方关停**
-  （模型下线公告 2025，处置动作为「关停」，替换模型指向 `doubao-Seedance-1.0-pro-250528`）。
-  本次保留在 `ModelList` 中但不配基准价，故它们不可用。注意本仓库的写法不带 `-250428`
-  日期后缀，与官方 ID 本就不一致。
-- seedance 的 `resolution` 缺省时按 480p/720p 基准档计费。`EstimateBilling` 从
-  `req.Metadata["resolution"]` 取输出分辨率，客户端未传时取到空串；而 doubao adaptor
-  嵌入 `taskcommon.BaseBilling`、其 `AdjustBillingOnSubmit` 返回 nil 且未覆写，
-  所以上游实际使用的分辨率不会回修计费。后果是上游若按模型默认值实际产出 1080p，
-  平台少收 `77/70` 或 `46/42` 的差额。本次不改行为（改为按最高档预扣会对正常请求
-  过度收费，属产品决策），只补测试固定当前口径。
+- **seedance 的计费仍是未修复状态。** `defaultModelRatio` 无任何 seedance 条目，
+  而 seedance 上游返回 `usage.completion_tokens` 走按量口径：预扣按 `GetModelRatio`
+  的兜底值 `37.5/2` 扣一笔，完成后 `RecalculateTaskQuotaByTokens`
+  （`service/task_billing.go`）因 `hasRatioSetting == false` 直接 `return`，
+  **那笔错误的预扣永久保留且无任何日志** —— 不是不扣钱，是扣错钱且无声。
+  本次曾补过基准价与两个新模型（2.5 / 2.0-mini），但因该能力改由其他方案实现而撤回，
+  见下方开放项。使用 seedance 前需先在「系统设置 → 分组与模型定价设置」中
+  为用到的模型配置 `ModelRatio`（按量口径，**不要**配进 `ModelPrice`）。
 
 ### 视频模型开放项
-- **seedance**：含视频输入的最低 token 用量下限未实现（官方对 2.0 系列与 2.5 有该下限，
-  估算用量低于下限时按下限计价，短视频 + 视频输入的请求可能预扣不足）；
-  1.5-pro 的有声/无声 2 倍差价（16.00 vs 8.00）未建模，而该模型现役、计费当前是偏的；
-  Draft 折算系数未实现（1.5-pro 无声 0.7 / 有声 0.6）；两个关停的 lite 模型是否从
-  `ModelList` 移除（移除会使长度 8→6）；`doubao-seedance-1-0-pro-fast-251015`
-  （4.20 元/百万 token）本仓库没有，是否新增。
+- **seedance（本次撤回，另案处理）**：基准价缺失导致的静默错扣未修；
+  2.5 与 2.0-mini 两个模型未纳入 `ModelList`；两个 lite 模型
+  （`doubao-seedance-1-0-lite-t2v` / `-i2v`）已被官方关停（模型下线公告 2025，
+  处置动作为「关停」，替换模型指向 `doubao-Seedance-1.0-pro-250528`）但仍列在
+  `ModelList` 中、且本仓库写法不带 `-250428` 日期后缀与官方 ID 不一致；
+  `resolution` 缺省时按基准档计费而上游实际分辨率不回修（`AdjustBillingOnSubmit`
+  返回 nil 且未覆写），上游若实际产出 1080p 平台会少收差额；含视频输入的最低 token
+  用量下限、1.5-pro 的有声/无声 2 倍差价、Draft 折算系数均未实现。
+  这些结论来自本次调研（单价已对火山方舟官方刊例价核实 16/16 一致），
+  留给接手方案参考。
 - **grok**：`/v1/videos/edits` 与 `/v1/videos/extensions` 未实现（需路由层新增端点、
   源视频输入处理、以及读 MP4 文件头确定输出分辨率 —— xAI 对这两个模式既不在请求也不在
   响应里报告分辨率，约 400-600 行）；Files API（`file_id` 输入形式）未实现；
