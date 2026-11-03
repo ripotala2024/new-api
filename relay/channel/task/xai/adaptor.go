@@ -77,10 +77,14 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, in
 	}
 
 	var meta struct {
-		Resolution    string `json:"resolution"`
-		AspectRatio   string `json:"aspect_ratio"`
-		GenerateAudio *bool  `json:"generate_audio"`
-		User          string `json:"user"`
+		Resolution      string     `json:"resolution"`
+		AspectRatio     string     `json:"aspect_ratio"`
+		GenerateAudio   *bool      `json:"generate_audio"`
+		User            string     `json:"user"`
+		ReferenceImages []mediaRef `json:"reference_images"`
+		LastFrame       *mediaRef  `json:"last_frame"`
+		Keyframes       []keyframe `json:"keyframes"`
+		ReferenceAudios []audioRef `json:"reference_audios"`
 	}
 	if err := taskcommon.UnmarshalMetadata(req.Metadata, &meta); err != nil {
 		return nil, errors.Wrap(err, "invalid_metadata")
@@ -96,8 +100,43 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, in
 	payload.GenerateAudio = meta.GenerateAudio
 	payload.User = meta.User
 	payload.Image = ExtractImageRef(req)
+	payload.ReferenceImages = truncate(meta.ReferenceImages, maxReferenceImages)
+
+	// 超限一律截断不报错，与 duration 超上限的处置一致：让上游按合法值出片
+	// 优于拒绝用户请求。
+	if supportsExclusiveFields(info.UpstreamModelName) {
+		payload.LastFrame = meta.LastFrame
+		payload.Keyframes = truncate(validKeyframes(meta.Keyframes, payload.Duration), maxKeyframes)
+		payload.ReferenceAudios = truncate(meta.ReferenceAudios, maxReferenceAudios)
+	}
 
 	return payload, nil
+}
+
+// validKeyframes 丢弃违反官方约束 0 < timestamp_s < duration 的条目。
+// duration 未指定时只校验下界。
+func validKeyframes(keyframes []keyframe, duration *int) []keyframe {
+	valid := make([]keyframe, 0, len(keyframes))
+	for _, kf := range keyframes {
+		if kf.TimestampS <= 0 {
+			continue
+		}
+		if duration != nil && kf.TimestampS >= float64(*duration) {
+			continue
+		}
+		valid = append(valid, kf)
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	return valid
+}
+
+func truncate[T any](items []T, limit int) []T {
+	if len(items) > limit {
+		return items[:limit]
+	}
+	return items
 }
 
 func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (*http.Response, error) {

@@ -201,6 +201,133 @@ func TestEstimateBillingDefaultsWhenUnspecified(t *testing.T) {
 	assert.InDelta(t, 1.0, ratios["resolution"], 1e-6)
 }
 
+// exclusiveMetadata 是 1.5 独占的三个字段的合法输入，两个过滤测试共用。
+func exclusiveMetadata() map[string]any {
+	return map[string]any{
+		"duration":   float64(10),
+		"last_frame": map[string]any{"url": "https://example.com/last.png"},
+		"keyframes": []any{
+			map[string]any{"image": map[string]any{"url": "https://example.com/k1.png"}, "timestamp_s": float64(3)},
+		},
+		"reference_audios": []any{
+			map[string]any{"voice_id": "voice-a"},
+		},
+	}
+}
+
+func TestBuildRequestBodyDropsExclusiveFieldsForBaseModel(t *testing.T) {
+	a, info := newTestAdaptor("grok-imagine-video")
+	c := newTestContext(t, relaycommon.TaskSubmitReq{Prompt: "a cat", Metadata: exclusiveMetadata()})
+
+	body := buildBodyMap(t, a, c, info)
+
+	for _, exclusive := range []string{"last_frame", "keyframes", "reference_audios"} {
+		assert.NotContains(t, body, exclusive, "基础版不支持 %q，发了会被上游拒", exclusive)
+	}
+}
+
+func TestBuildRequestBodyKeepsExclusiveFieldsFor15Model(t *testing.T) {
+	a, info := newTestAdaptor("grok-imagine-video-1.5")
+	c := newTestContext(t, relaycommon.TaskSubmitReq{Prompt: "a cat", Metadata: exclusiveMetadata()})
+
+	body := buildBodyMap(t, a, c, info)
+
+	lastFrame, ok := body["last_frame"].(map[string]any)
+	require.True(t, ok, "last_frame must be an object, got %T", body["last_frame"])
+	assert.Equal(t, "https://example.com/last.png", lastFrame["url"])
+
+	keyframes, ok := body["keyframes"].([]any)
+	require.True(t, ok, "keyframes must be an array, got %T", body["keyframes"])
+	require.Len(t, keyframes, 1)
+	kf := keyframes[0].(map[string]any)
+	assert.Equal(t, "https://example.com/k1.png", kf["image"].(map[string]any)["url"])
+	assert.InDelta(t, 3.0, kf["timestamp_s"], 1e-6)
+
+	audios, ok := body["reference_audios"].([]any)
+	require.True(t, ok, "reference_audios must be an array, got %T", body["reference_audios"])
+	require.Len(t, audios, 1)
+	assert.Equal(t, "voice-a", audios[0].(map[string]any)["voice_id"])
+}
+
+// 超限一律截断不报错，与 duration 超上限的处置一致：让上游按合法值出片
+// 优于拒绝用户请求。上限取自官方 protobuf 约束。
+func TestBuildRequestBodyEnforcesExclusiveFieldLimits(t *testing.T) {
+	manyKeyframes := make([]any, 0, 6)
+	for i := 1; i <= 6; i++ {
+		manyKeyframes = append(manyKeyframes, map[string]any{
+			"image":       map[string]any{"url": "https://example.com/k.png"},
+			"timestamp_s": float64(i),
+		})
+	}
+	manyAudios := make([]any, 0, 5)
+	for i := 0; i < 5; i++ {
+		manyAudios = append(manyAudios, map[string]any{"voice_id": "voice"})
+	}
+	manyImages := make([]any, 0, 9)
+	for i := 0; i < 9; i++ {
+		manyImages = append(manyImages, map[string]any{"url": "https://example.com/r.png"})
+	}
+
+	cases := []struct {
+		name     string
+		metadata map[string]any
+		field    string
+		wantLen  int
+	}{
+		{"keyframes 超 4 个截断到 4",
+			map[string]any{"duration": float64(10), "keyframes": manyKeyframes}, "keyframes", 4},
+		{"reference_audios 超 3 个截断到 3",
+			map[string]any{"reference_audios": manyAudios}, "reference_audios", 3},
+		{"reference_images 超 7 个截断到 7",
+			map[string]any{"reference_images": manyImages}, "reference_images", 7},
+		// 官方约束 0 < timestamp_s < duration，越界条目丢弃。
+		{"timestamp_s 超出 duration 的条目被丢弃",
+			map[string]any{"duration": float64(5), "keyframes": []any{
+				map[string]any{"image": map[string]any{"url": "https://e/a.png"}, "timestamp_s": float64(3)},
+				map[string]any{"image": map[string]any{"url": "https://e/b.png"}, "timestamp_s": float64(9)},
+			}}, "keyframes", 1},
+		{"timestamp_s 为 0 的条目被丢弃",
+			map[string]any{"duration": float64(5), "keyframes": []any{
+				map[string]any{"image": map[string]any{"url": "https://e/a.png"}, "timestamp_s": float64(0)},
+				map[string]any{"image": map[string]any{"url": "https://e/b.png"}, "timestamp_s": float64(2)},
+			}}, "keyframes", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, info := newTestAdaptor("grok-imagine-video-1.5")
+			c := newTestContext(t, relaycommon.TaskSubmitReq{Prompt: "a cat", Metadata: tc.metadata})
+
+			body := buildBodyMap(t, a, c, info)
+
+			items, ok := body[tc.field].([]any)
+			require.True(t, ok, "%s must be an array, got %T", tc.field, body[tc.field])
+			assert.Len(t, items, tc.wantLen)
+		})
+	}
+}
+
+// R2V 模式官方最高 720p。降级必须同时作用于请求体与 EstimateBilling，
+// 否则预扣按 3.125 倍而实际出 720p。
+func TestBuildRequestBodyR2VCapsResolutionAt720p(t *testing.T) {
+	a, info := newTestAdaptor("grok-imagine-video-1.5")
+	req := relaycommon.TaskSubmitReq{
+		Prompt: "a cat",
+		Metadata: map[string]any{
+			"resolution":       "1080p",
+			"duration":         float64(6),
+			"reference_images": []any{map[string]any{"url": "https://example.com/r.png"}},
+		},
+	}
+	c := newTestContext(t, req)
+
+	body := buildBodyMap(t, a, c, info)
+	assert.Equal(t, "720p", body["resolution"])
+
+	ratios := a.EstimateBilling(c, info)
+	require.NotNil(t, ratios)
+	assert.InDelta(t, 1.75, ratios["resolution"], 1e-6, "R2V 须按 720p 倍率而非 1080p 的 3.125")
+}
+
 // xAI 的错误响应有三种 union 形式（来自 @ai-sdk/xai 的 src/xai-error.ts），
 // 且 code 可能是 string 或 number。
 func TestExtractErrorMessage(t *testing.T) {

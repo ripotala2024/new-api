@@ -17,6 +17,10 @@ const (
 
 	maxDurationSeconds = 15
 	defaultAspectRatio = "16:9"
+
+	maxKeyframes       = 4
+	maxReferenceAudios = 3
+	maxReferenceImages = 7
 )
 
 // officialAspectRatios 是官方 VideoAspectRatio 的 7 个枚举值及其宽高比。
