@@ -77,7 +77,6 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, in
 	}
 
 	var meta struct {
-		Duration      *int   `json:"duration"`
 		Resolution    string `json:"resolution"`
 		AspectRatio   string `json:"aspect_ratio"`
 		GenerateAudio *bool  `json:"generate_audio"`
@@ -87,11 +86,13 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, in
 		return nil, errors.Wrap(err, "invalid_metadata")
 	}
 
-	payload.Duration = meta.Duration
-	payload.Resolution = meta.Resolution
-	payload.AspectRatio = meta.AspectRatio
+	// resolution / aspect_ratio 优先用客户端显式指定的 metadata 值，未指定时从 req.Size 推导。
+	payload.Resolution = taskcommon.DefaultString(meta.Resolution, SizeToResolution(req.Size))
+	payload.AspectRatio = taskcommon.DefaultString(meta.AspectRatio, ResolveAspectRatio(req.Size))
+	payload.Duration = ResolveDuration(req)
 	payload.GenerateAudio = meta.GenerateAudio
 	payload.User = meta.User
+	payload.Image = ExtractImageRef(req)
 
 	return payload, nil
 }
