@@ -296,7 +296,14 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq) (*
 		return nil, errors.Wrap(err, "unmarshal metadata failed")
 	}
 
-	if sec, _ := strconv.Atoi(req.Seconds); sec > 0 {
+	// 优先 duration（文档声明的字段），缺省或非正时回退 seconds。
+	// TaskSubmitReq.Duration 是非指针 int，客户端不传即为 0，故必须用 <= 0 判断
+	// 而非 != 0，否则 seconds 回退路径会失效。
+	sec := req.Duration
+	if sec <= 0 {
+		sec, _ = strconv.Atoi(req.Seconds)
+	}
+	if sec > 0 {
 		r.Duration = lo.ToPtr(dto.IntValue(sec))
 	}
 
