@@ -184,7 +184,15 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) {
 	// 2. 退还令牌额度
 	taskAdjustTokenQuota(ctx, task, -quota)
 
-	// 3. 记录日志
+	// 3. 清零并落库任务扣费额度。
+	// 任务状态已在 updateVideoSingleTask 中落库，本次赋值需要单独持久化，
+	// 否则 tasks.quota 会永久停在已退还的预扣值，与用户实际余额不一致。
+	task.Quota = 0
+	if err := task.PersistQuota(); err != nil {
+		logger.LogWarn(ctx, fmt.Sprintf("退款后持久化 task %s 额度失败: %s", task.TaskID, err.Error()))
+	}
+
+	// 4. 记录日志
 	other := taskBillingOther(task)
 	other["task_id"] = task.TaskID
 	other["reason"] = reason
@@ -234,7 +242,13 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	// 调整令牌额度
 	taskAdjustTokenQuota(ctx, task, quotaDelta)
 
+	// 任务状态已在 updateVideoSingleTask 中落库（早于本函数），所以这次赋值必须
+	// 单独持久化，否则 tasks.quota 会永久停在预扣值 —— 用户余额扣对了，
+	// 但任务列表/详情显示的扣费偏小。
 	task.Quota = actualQuota
+	if err := task.PersistQuota(); err != nil {
+		logger.LogWarn(ctx, fmt.Sprintf("差额结算后持久化 task %s 额度失败: %s", task.TaskID, err.Error()))
+	}
 
 	var logType int
 	var logQuota int
