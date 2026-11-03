@@ -151,6 +151,56 @@ func TestBuildRequestBodyRejectsClientStorageOptions(t *testing.T) {
 	assert.NotContains(t, body, "storage_options")
 }
 
+func TestBuildRequestBodyDowngrades1080pForBaseModel(t *testing.T) {
+	a, info := newTestAdaptor("grok-imagine-video")
+	c := newTestContext(t, relaycommon.TaskSubmitReq{
+		Prompt:   "a cat",
+		Metadata: map[string]any{"resolution": "1080p"},
+	})
+
+	body := buildBodyMap(t, a, c, info)
+
+	assert.Equal(t, "720p", body["resolution"], "基础版不支持 1080p，须降级发往上游")
+}
+
+func TestBuildRequestBodyKeeps1080pFor15Model(t *testing.T) {
+	a, info := newTestAdaptor("grok-imagine-video-1.5")
+	c := newTestContext(t, relaycommon.TaskSubmitReq{
+		Prompt:   "a cat",
+		Metadata: map[string]any{"resolution": "1080p"},
+	})
+
+	body := buildBodyMap(t, a, c, info)
+
+	assert.Equal(t, "1080p", body["resolution"])
+}
+
+func TestEstimateBillingReturnsSecondsAndResolution(t *testing.T) {
+	a, info := newTestAdaptor("grok-imagine-video-1.5")
+	c := newTestContext(t, relaycommon.TaskSubmitReq{
+		Prompt:   "a cat",
+		Metadata: map[string]any{"duration": float64(6), "resolution": "720p"},
+	})
+
+	ratios := a.EstimateBilling(c, info)
+
+	require.NotNil(t, ratios)
+	assert.InDelta(t, 6.0, ratios["seconds"], 1e-6)
+	assert.InDelta(t, 1.75, ratios["resolution"], 1e-6)
+}
+
+func TestEstimateBillingDefaultsWhenUnspecified(t *testing.T) {
+	a, info := newTestAdaptor("grok-imagine-video")
+	c := newTestContext(t, relaycommon.TaskSubmitReq{Prompt: "a cat"})
+
+	ratios := a.EstimateBilling(c, info)
+
+	require.NotNil(t, ratios)
+	// 服务端默认 6 秒为 [低] 可信度的第三方说法，待真实请求实测校正。
+	assert.InDelta(t, 6.0, ratios["seconds"], 1e-6)
+	assert.InDelta(t, 1.0, ratios["resolution"], 1e-6)
+}
+
 func TestParseTaskResultStatusMapping(t *testing.T) {
 	cases := []struct {
 		name         string
