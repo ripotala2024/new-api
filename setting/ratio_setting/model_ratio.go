@@ -263,6 +263,21 @@ var defaultModelRatio = map[string]float64{
 	"grok-imagine-video":          0.025, // $0.05/s @480p
 	"grok-imagine-video-1.5":      0.040, // $0.08/s @480p
 	"grok-imagine-video-1.5-lite": 0.010, // $0.02/s @480p
+	// doubao seedance 视频：上游返回 usage.completion_tokens，走按量口径。
+	// ratio = 元每百万token ÷ USD2RMB(7.3) ÷ 2，取 480p/720p 基准档、不含视频输入；
+	// 分辨率与是否含视频输入的倍率由 relay/channel/task/doubao 的 GetVideoInputRatio
+	// 作为 OtherRatio 乘入。原始单价保留作行尾注释，便于日后比对官方调价。
+	//
+	// 同样必须留在本表：配进 defaultModelPrice 会打上 PerCallBilling 标记、跳过
+	// 按 token 重算，不管生成 4 秒还是 30 秒都收同一个价。
+	//
+	// 两个 lite 模型（-1-0-lite-t2v / -i2v）已被官方关停，刻意不配价。
+	"doubao-seedance-2-5-260628":      4.7945, // ￥70/1M tokens
+	"doubao-seedance-2-0-260128":      3.1507, // ￥46/1M tokens
+	"doubao-seedance-2-0-fast-260128": 2.5342, // ￥37/1M tokens
+	"doubao-seedance-2-0-mini-260615": 1.5753, // ￥23/1M tokens
+	"doubao-seedance-1-5-pro-251215":  0.5479, // ￥8/1M tokens（无声）
+	"doubao-seedance-1-0-pro-250528":  1.0274, // ￥15/1M tokens
 	// submodel
 	"NousResearch/Hermes-4-405B-FP8":          0.8,
 	"Qwen/Qwen3-235B-A22B-Thinking-2507":      0.6,
