@@ -259,8 +259,10 @@ var defaultModelRatio = map[string]float64{
 	//
 	// 必须留在本表（按量口径）而不是 defaultModelPrice（按次）：命中按次表会打上
 	// PerCallBilling 标记，使差额结算在第 0 档直接 return、AdjustBillingOnComplete 永不执行。
-	"grok-imagine-video":     0.025, // $0.05/s @480p
-	"grok-imagine-video-1.5": 0.040, // $0.08/s @480p
+	// 三个 480p 单价均已由真实请求实测确认（usage.cost_in_usd_ticks ÷ 1e10 ÷ 秒数）。
+	"grok-imagine-video":          0.025, // $0.05/s @480p
+	"grok-imagine-video-1.5":      0.040, // $0.08/s @480p
+	"grok-imagine-video-1.5-lite": 0.010, // $0.02/s @480p
 	// submodel
 	"NousResearch/Hermes-4-405B-FP8":          0.8,
 	"Qwen/Qwen3-235B-A22B-Thinking-2507":      0.6,

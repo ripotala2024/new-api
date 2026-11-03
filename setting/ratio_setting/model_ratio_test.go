@@ -31,8 +31,16 @@ func TestGrokImagineVideoUsesModelRatioNotModelPrice(t *testing.T) {
 	require.True(t, ok15, "grok-imagine-video-1.5 必须配置 ModelRatio（按量口径）")
 	assert.InDelta(t, 0.040, ratio15, 1e-6)
 
-	_, usePrice := GetModelPrice("grok-imagine-video", false)
-	assert.False(t, usePrice, "grok-imagine-video 不得配进 ModelPrice（按次口径）")
-	_, usePrice15 := GetModelPrice("grok-imagine-video-1.5", false)
-	assert.False(t, usePrice15, "grok-imagine-video-1.5 不得配进 ModelPrice（按次口径）")
+	ratioLite, okLite, _ := GetModelRatio("grok-imagine-video-1.5-lite")
+	require.True(t, okLite, "grok-imagine-video-1.5-lite 必须配置 ModelRatio（按量口径）")
+	assert.InDelta(t, 0.010, ratioLite, 1e-6)
+
+	for _, name := range []string{
+		"grok-imagine-video",
+		"grok-imagine-video-1.5",
+		"grok-imagine-video-1.5-lite",
+	} {
+		_, usePrice := GetModelPrice(name, false)
+		assert.False(t, usePrice, "%s 不得配进 ModelPrice（按次口径）", name)
+	}
 }
