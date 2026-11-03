@@ -119,7 +119,9 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	}
 
 	if submitResp.RequestID == "" {
-		taskErr = service.TaskErrorWrapper(fmt.Errorf("request_id is empty"), "invalid_response", http.StatusInternalServerError)
+		// 带上上游的真实原因，便于用户看到「prompt too long」而不只是「request_id is empty」。
+		reason := firstNonEmpty(extractErrorMessage(responseBody), "request_id is empty")
+		taskErr = service.TaskErrorWrapper(fmt.Errorf("%s", reason), "invalid_response", http.StatusInternalServerError)
 		return
 	}
 
@@ -173,10 +175,10 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		}
 	case "failed":
 		taskResult.Status = model.TaskStatusFailure
-		taskResult.Reason = "task failed"
+		taskResult.Reason = firstNonEmpty(extractErrorMessage(respBody), "task failed")
 	case "expired":
 		taskResult.Status = model.TaskStatusFailure
-		taskResult.Reason = "task expired"
+		taskResult.Reason = firstNonEmpty(extractErrorMessage(respBody), "task expired")
 	default:
 		// status 字段可能完全缺失（Vercel 官方 SDK 实现了同样的兜底；上游 PR #5927
 		// 记录 sora 逻辑曾因此把刚提交的 xAI 任务误判为 FAILURE）。
@@ -220,6 +222,13 @@ func isModerationBlocked(resp *videoStatusResponse) bool {
 	return resp.Video != nil &&
 		resp.Video.RespectModeration != nil &&
 		!*resp.Video.RespectModeration
+}
+
+func firstNonEmpty(primary, fallback string) string {
+	if primary != "" {
+		return primary
+	}
+	return fallback
 }
 
 func (a *TaskAdaptor) GetModelList() []string {
