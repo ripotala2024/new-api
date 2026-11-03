@@ -201,6 +201,66 @@ func TestEstimateBillingDefaultsWhenUnspecified(t *testing.T) {
 	assert.InDelta(t, 1.0, ratios["resolution"], 1e-6)
 }
 
+// xAI 的错误响应有三种 union 形式（来自 @ai-sdk/xai 的 src/xai-error.ts），
+// 且 code 可能是 string 或 number。
+func TestExtractErrorMessage(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"对象形式带 message",
+			`{"error":{"message":"prompt too long","type":"invalid_request","code":"invalid_argument"}}`,
+			"prompt too long"},
+		// 若把 code 声明为 string，common.Unmarshal 对 429 会整体报错，
+		// 连 message 都提取不到 —— 这是必须用 map[string]any 解析的原因。
+		{"对象形式 code 为数字",
+			`{"error":{"message":"rate limited","code":429}}`,
+			"rate limited"},
+		{"顶层 code + error 字符串",
+			`{"code":"invalid_argument","error":"duration must be 1-15"}`,
+			"duration must be 1-15"},
+		{"error 为裸字符串",
+			`{"error":"speed must be between 0.7 and 1.5"}`,
+			"speed must be between 0.7 and 1.5"},
+		{"无错误字段",
+			`{"status":"done"}`,
+			""},
+		{"body 不是 JSON",
+			`<html>502 Bad Gateway</html>`,
+			""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, extractErrorMessage([]byte(tc.body)))
+		})
+	}
+}
+
+func TestParseTaskResultFailureUsesExtractedMessage(t *testing.T) {
+	a := &TaskAdaptor{}
+
+	// 裸字符串形式，与状态映射表里的对象形式互补：确认 failed 分支走的是 union 兼容路径。
+	got, err := a.ParseTaskResult([]byte(`{"status":"failed","error":"duration must be 1-15"}`))
+
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, model.TaskStatusFailure, got.Status)
+	assert.Equal(t, "duration must be 1-15", got.Reason)
+}
+
+func TestParseTaskResultFailureWithObjectError(t *testing.T) {
+	a := &TaskAdaptor{}
+
+	got, err := a.ParseTaskResult([]byte(
+		`{"status":"failed","error":{"code":"invalid_argument","message":"prompt too long"}}`))
+
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, model.TaskStatusFailure, got.Status)
+	assert.Equal(t, "prompt too long", got.Reason)
+}
+
 func TestParseTaskResultStatusMapping(t *testing.T) {
 	cases := []struct {
 		name         string

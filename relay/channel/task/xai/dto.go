@@ -1,5 +1,7 @@
 package xai
 
+import "github.com/QuantumNous/new-api/common"
+
 // mediaRef 是官方 image / last_frame / reference_images 共用的媒体引用结构。
 // url 可为公网 URL 或 data:image/jpeg;base64,... 形式。
 type mediaRef struct {
@@ -29,6 +31,32 @@ type videoGenerationRequest struct {
 // submitResponse 是提交响应。官方 schema 只有这一个字段，缺失即报错。
 type submitResponse struct {
 	RequestID string `json:"request_id"`
+}
+
+// extractErrorMessage 从 xAI 的三种错误体 union 形式中提取可读信息，提取不到返回空串。
+//
+//	{ "error": { "message": "...", "type": "...", "param": null, "code": "..." } }
+//	{ "code": "...", "error": "..." }
+//	{ "error": "speed must be between 0.7 and 1.5" }
+//
+// 刻意解成 map[string]any 而不声明错误 DTO：code 可能是 string 也可能是 number，
+// 声明为具体类型会让数字 code 导致整体解析失败、连 message 都提取不到。
+// code 本身不参与消息提取，所以不需要为它定类型 —— 这正是绕开 union 的办法。
+func extractErrorMessage(respBody []byte) string {
+	var body map[string]any
+	if err := common.Unmarshal(respBody, &body); err != nil {
+		return ""
+	}
+
+	switch errField := body["error"].(type) {
+	case string:
+		return errField
+	case map[string]any:
+		if msg, ok := errField["message"].(string); ok {
+			return msg
+		}
+	}
+	return ""
 }
 
 // videoStatusResponse 是 GET /v1/videos/{request_id} 的轮询响应。
