@@ -97,6 +97,43 @@ func TestBuildRequestBodyTextToVideo(t *testing.T) {
 	assert.NotContains(t, body, "image", "pure text-to-video must not carry an image")
 }
 
+func TestBuildRequestBodyImageToVideo(t *testing.T) {
+	a, info := newTestAdaptor("grok-imagine-video")
+	c := newTestContext(t, relaycommon.TaskSubmitReq{
+		Prompt: "make it move",
+		Images: []string{"https://example.com/first-frame.png"},
+	})
+
+	body := buildBodyMap(t, a, c, info)
+
+	image, ok := body["image"].(map[string]any)
+	require.True(t, ok, "image must be an object, got %T", body["image"])
+	assert.Equal(t, "https://example.com/first-frame.png", image["url"])
+}
+
+// 缺陷 1 的端到端护栏：PR #4217 的 EstimateBilling 在图片输入时必 panic。
+func TestEstimateBillingDoesNotPanicWithImageInput(t *testing.T) {
+	a, info := newTestAdaptor("grok-imagine-video")
+	c := newTestContext(t, relaycommon.TaskSubmitReq{
+		Prompt:         "make it move",
+		InputReference: "data:image/jpeg;base64,AAAA",
+		Images:         []string{"data:image/jpeg;base64,AAAA"},
+	})
+
+	require.NotPanics(t, func() { a.EstimateBilling(c, info) })
+}
+
+func TestEstimateBillingDoesNotPanicWithoutTaskRequest(t *testing.T) {
+	a, info := newTestAdaptor("grok-imagine-video")
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos/generations", nil)
+
+	var ratios map[string]float64
+	require.NotPanics(t, func() { ratios = a.EstimateBilling(c, info) })
+	assert.Nil(t, ratios)
+}
+
 // storage_options 会在网关自己的 xAI 账号里产生存储计费，不得透传客户端传入的值。
 func TestBuildRequestBodyRejectsClientStorageOptions(t *testing.T) {
 	a, info := newTestAdaptor("grok-imagine-video")
