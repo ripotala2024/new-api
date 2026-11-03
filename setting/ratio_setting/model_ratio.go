@@ -252,6 +252,15 @@ var defaultModelRatio = map[string]float64{
 	"grok-vision-beta":      2.5,
 	"grok-3-fast-beta":      2.5,
 	"grok-3-mini-fast-beta": 0.3,
+	// grok imagine 视频：按秒计价，不存在 token。这里的 ratio 只是预扣估算的刻度，
+	// 取「$每秒 ÷ 2」使 ratio × QuotaPerUnit 对应到美元；分辨率倍率由
+	// relay/channel/task/xai 的 ResolutionRatio 作为 OtherRatio 乘入，
+	// 最终额度由 AdjustBillingOnComplete 用上游 usage.cost_in_usd_ticks 覆盖。
+	//
+	// 必须留在本表（按量口径）而不是 defaultModelPrice（按次）：命中按次表会打上
+	// PerCallBilling 标记，使差额结算在第 0 档直接 return、AdjustBillingOnComplete 永不执行。
+	"grok-imagine-video":     0.025, // $0.05/s @480p
+	"grok-imagine-video-1.5": 0.040, // $0.08/s @480p
 	// submodel
 	"NousResearch/Hermes-4-405B-FP8":          0.8,
 	"Qwen/Qwen3-235B-A22B-Thinking-2507":      0.6,

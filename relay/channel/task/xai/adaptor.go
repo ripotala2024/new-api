@@ -87,7 +87,10 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, in
 	}
 
 	// resolution / aspect_ratio 优先用客户端显式指定的 metadata 值，未指定时从 req.Size 推导。
-	payload.Resolution = taskcommon.DefaultString(meta.Resolution, SizeToResolution(req.Size))
+	// resolution 必须经 effectiveResolution 推导后再发出，与 EstimateBilling 共用同一入口，
+	// 否则会出现「按 1080p 预扣而实发 720p」的计费漂移。
+	requested := taskcommon.DefaultString(meta.Resolution, SizeToResolution(req.Size))
+	payload.Resolution = effectiveResolution(info.UpstreamModelName, requested, hasReferenceImages(req))
 	payload.AspectRatio = taskcommon.DefaultString(meta.AspectRatio, ResolveAspectRatio(req.Size))
 	payload.Duration = ResolveDuration(req)
 	payload.GenerateAudio = meta.GenerateAudio
