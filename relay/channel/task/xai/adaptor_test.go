@@ -5,10 +5,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -147,4 +149,58 @@ func TestBuildRequestBodyRejectsClientStorageOptions(t *testing.T) {
 	body := buildBodyMap(t, a, c, info)
 
 	assert.NotContains(t, body, "storage_options")
+}
+
+func TestParseTaskResultStatusMapping(t *testing.T) {
+	cases := []struct {
+		name         string
+		body         string
+		wantStatus   string
+		wantURL      string
+		reasonSubstr string // 空串表示不检查
+	}{
+		{"pending 继续轮询",
+			`{"status":"pending","progress":30}`,
+			model.TaskStatusQueued, "", ""},
+		{"done 且有 url",
+			`{"status":"done","progress":100,"video":{"url":"https://x/v.mp4","duration":8,"respect_moderation":true}}`,
+			model.TaskStatusSuccess, "https://x/v.mp4", ""},
+		// 审核拦截：xAI 仍收费，记为已收费终态而非失败态 —— 返回 FAILURE 会触发
+		// 无条件全额退款且 AdjustBillingOnComplete 根本不会被调用（见 ParseTaskResult 注释）。
+		{"done 但审核拦截",
+			`{"status":"done","video":{"respect_moderation":false}}`,
+			model.TaskStatusSuccess, "", "moderation"},
+		// error.message 的提取由错误体 union 兼容负责，见 TestExtractErrorMessage
+		// 与 TestParseTaskResultFailureUsesExtractedMessage。
+		{"failed 不留空状态",
+			`{"status":"failed"}`,
+			model.TaskStatusFailure, "", ""},
+		{"expired 当失败",
+			`{"status":"expired"}`,
+			model.TaskStatusFailure, "", ""},
+		// status 可能完全缺失（Vercel 官方 SDK 有同样兜底，上游 PR #5927
+		// 记录 sora 逻辑曾因此误判 FAILURE）。
+		{"status 缺失但有 url 视为完成",
+			`{"video":{"url":"https://x/v.mp4","duration":6,"respect_moderation":true}}`,
+			model.TaskStatusSuccess, "https://x/v.mp4", ""},
+		{"status 缺失且无 url 不得留空状态",
+			`{"progress":10}`,
+			model.TaskStatusInProgress, "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &TaskAdaptor{}
+			got, err := a.ParseTaskResult([]byte(tc.body))
+
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.Equal(t, tc.wantStatus, got.Status)
+			assert.Equal(t, tc.wantURL, got.Url)
+			if tc.reasonSubstr != "" {
+				assert.Contains(t, strings.ToLower(got.Reason), tc.reasonSubstr)
+			}
+			// 空状态会让轮询走 FailTaskInfo 路径 → 全额退款，所以这不只是洁癖。
+			assert.NotEmpty(t, got.Status, "状态不得为空，否则任务永不终结")
+		})
+	}
 }

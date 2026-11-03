@@ -152,6 +152,14 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 
 	taskResult := relaycommon.TaskInfo{Code: 0}
 
+	// 审核拦截的判定必须在「有 url 即成功」之前：被拦截的内容即便上游同时给了 url
+	// 也不应作为成功交付。
+	if isModerationBlocked(&resp) {
+		taskResult.Status = model.TaskStatusSuccess
+		taskResult.Reason = "video did not respect moderation rules; url is not available (charged by upstream)"
+		return &taskResult, nil
+	}
+
 	switch resp.Status {
 	case "pending":
 		taskResult.Status = model.TaskStatusQueued
@@ -166,6 +174,17 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 	case "expired":
 		taskResult.Status = model.TaskStatusFailure
 		taskResult.Reason = "task expired"
+	default:
+		// status 字段可能完全缺失（Vercel 官方 SDK 实现了同样的兜底；上游 PR #5927
+		// 记录 sora 逻辑曾因此把刚提交的 xAI 任务误判为 FAILURE）。
+		//
+		// 绝不留空状态：轮询对空状态会尝试按错误格式解析并最终置为 FailTaskInfo → 全额退款。
+		if resp.Video != nil && resp.Video.URL != "" {
+			taskResult.Status = model.TaskStatusSuccess
+			taskResult.Url = resp.Video.URL
+		} else {
+			taskResult.Status = model.TaskStatusInProgress
+		}
 	}
 
 	if resp.Progress > 0 && resp.Progress < 100 {
@@ -173,6 +192,31 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 	}
 
 	return &taskResult, nil
+}
+
+// isModerationBlocked 判定内容审核拦截。
+//
+// 官方语义：HTTP 200、status 为 done、但 video.url 不可用，而 xAI 照样收费
+// （上游官方插件注释称 "Usage Guidelines Violation Fee"）。
+//
+// 处置为「已收费的终态」：返回 TaskStatusSuccess 而非 FAILURE。这偏离了 spec 原文的
+// 「失败态 + 仍按 cost 结算」，因为本仓库做不到 ——
+//   - service/task_polling.go 的 TaskStatusFailure 分支无条件 shouldRefund = true，
+//     走 RefundTaskQuota 全额退款；
+//   - settleTaskBillingOnComplete（含 AdjustBillingOnComplete 调用）只在 shouldSettle
+//     为真时执行，而 shouldSettle 只在 TaskStatusSuccess 分支置位。
+//
+// 即返回 FAILURE ⇒ 必定全额退款且 AdjustBillingOnComplete 根本不会被调用，
+// 正是「xAI 已收费而平台退款、净亏」要防的情形。
+//
+// 返回 Success 且 Url 留空后，轮询会落 taskcommon.BuildProxyURL(task.TaskID)，
+// 用户取视频时拿到代理 URL 而上游无内容，行为与「生成失败但已计费」一致。
+//
+// 用 *bool 区分「上游未返回该字段」（nil，不触发）与「显式 false」。
+func isModerationBlocked(resp *videoStatusResponse) bool {
+	return resp.Video != nil &&
+		resp.Video.RespectModeration != nil &&
+		!*resp.Video.RespectModeration
 }
 
 func (a *TaskAdaptor) GetModelList() []string {
