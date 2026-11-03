@@ -21,7 +21,9 @@ func TestResolutionRatio(t *testing.T) {
 		{"grok-imagine-video-1.5", "480p", 1.0},
 		{"grok-imagine-video-1.5", "720p", 1.75},   // 0.14/0.08
 		{"grok-imagine-video-1.5", "1080p", 3.125}, // 0.25/0.08
-		{"unknown-model", "720p", 1.0},             // 未知模型回退基准，不 panic 不返回 0
+		{"grok-imagine-video-1.5-lite", "480p", 1.0},
+		{"grok-imagine-video-1.5-lite", "720p", 1.5}, // 0.03/0.02，已实测
+		{"unknown-model", "720p", 1.0},               // 未知模型回退基准，不 panic 不返回 0
 	}
 	for _, tc := range cases {
 		assert.InDelta(t, tc.want, ResolutionRatio(tc.model, tc.resolution), 1e-6,
@@ -41,6 +43,9 @@ func TestEffectiveResolutionDowngrades1080pForBaseModel(t *testing.T) {
 		{"grok-imagine-video", "720p", "720p"},
 		{"grok-imagine-video", "", "480p"}, // 缺省
 		{"grok-imagine-video-1.5", "1080p", "1080p"},
+		// 1.5-lite 实测只有 480p/720p 两个价档，没有 1080p，同样要降级。
+		{"grok-imagine-video-1.5-lite", "1080p", "720p"},
+		{"grok-imagine-video-1.5-lite", "720p", "720p"},
 	}
 	for _, tc := range cases {
 		assert.Equal(t, tc.want, effectiveResolution(tc.model, tc.requested, false),
@@ -58,16 +63,18 @@ func TestAdjustBillingOnCompleteFromCostTicks(t *testing.T) {
 		groupRatio float64
 		want       int
 	}{
-		{"0.40 美元按 groupRatio 1.0",
-			`{"status":"done","video":{"url":"https://x/v.mp4","duration":8},"usage":{"cost_in_usd_ticks":400000000}}`,
-			1.0, int(0.40 * common.QuotaPerUnit)},
-		{"0.50 美元按 groupRatio 0.5",
-			`{"status":"done","video":{"url":"https://x/v.mp4"},"usage":{"cost_in_usd_ticks":500000000}}`,
-			0.5, int(0.50 * common.QuotaPerUnit * 0.5)},
+		// ticks 换算率为 1e10，已由真实请求实测确立（见 billing.go 的 ticksPerUSD 注释）。
+		// 下面三例的 ticks 取自实测响应：5e8 = 1 秒 480p = $0.05。
+		{"1 秒 480p（$0.05）按 groupRatio 1.0",
+			`{"status":"done","video":{"url":"https://x/v.mp4","duration":1},"usage":{"cost_in_usd_ticks":500000000}}`,
+			1.0, int(0.05 * common.QuotaPerUnit)},
+		{"6 秒 480p（$0.30）按 groupRatio 0.5",
+			`{"status":"done","video":{"url":"https://x/v.mp4","duration":6},"usage":{"cost_in_usd_ticks":3000000000}}`,
+			0.5, int(0.30 * common.QuotaPerUnit * 0.5)},
 		// 审核拦截时 xAI 仍收费，必须按实际花费结算而不是退款，否则平台净亏。
 		{"审核拦截仍按实际花费结算不退款",
-			`{"status":"done","video":{"respect_moderation":false},"usage":{"cost_in_usd_ticks":400000000}}`,
-			1.0, int(0.40 * common.QuotaPerUnit)},
+			`{"status":"done","video":{"respect_moderation":false},"usage":{"cost_in_usd_ticks":800000000}}`,
+			1.0, int(0.08 * common.QuotaPerUnit)},
 		// 返回 0 时 settleTaskBillingOnComplete 落到第 2 档（TotalTokens > 0，
 		// grok 不设置故不触发）再到第 3 档保持预扣。
 		{"usage 缺失则返回 0 保持预扣",

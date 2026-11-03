@@ -11,13 +11,29 @@ import (
 
 // ticksPerUSD —— xAI usage.cost_in_usd_ticks 的换算率。
 //
-// 可信度 [低]：取自第三方实测标注（500000000 ticks = $0.50、400000000 = $0.40，两处自洽），
-// 官方文档本机不可达未能直接核对。须经真实请求与 xAI console 计费对照校准；
-// 若不符，改为让 AdjustBillingOnComplete 返回 0（退回纯按分辨率预扣估算）。
-const ticksPerUSD = 1_000_000_000
+// 已由真实请求实测确立（2026-11-03，经一个透传 xAI 原始 usage 的中转站）：
+//
+//	grok-imagine-video            1s 480p →  500000000 ticks → $0.05/s
+//	grok-imagine-video            6s 480p → 3000000000 ticks → $0.05/s（严格线性）
+//	grok-imagine-video            1s 720p →  700000000 ticks → $0.07/s（/480p = 1.4）
+//	grok-imagine-video-1.5        1s 480p →  800000000 ticks → $0.08/s
+//	grok-imagine-video-1.5-lite   1s 480p →  200000000 ticks → $0.02/s
+//	grok-imagine-video-1.5-lite   1s 720p →  300000000 ticks → $0.03/s（/480p = 1.5）
+//
+// 全部按 1e10 折算后与官方头条价（480p $0.05 / $0.08，720p $0.07）吻合到分位。
+//
+// 图片输入额外计费：1s 480p 带 image 首帧为 520000000 ticks，即 +$0.002。
+// 本实现不为图片数量单独建模 —— 按实际花费结算会自动覆盖这个维度。
+//
+// 注意不是 1e9：spec 引用的第三方标注「500000000 ticks = $0.50」把 480p 的
+// 1 秒单价误当成 $0.50，按 1e9 结算会超收 10 倍。
+const ticksPerUSD = 10_000_000_000
 
 // defaultEstimateSeconds 是请求未指定时长时的预扣估算秒数。
-// 第三方称服务端默认 6 秒，可信度 [低]，待真实请求实测校正。
+//
+// 实测 xAI 对 resolution 是必填（不传报 "resolution is required"），duration 未实测到
+// 服务端默认值。保留 6 秒作为预扣估算的保守取值 —— 预扣偏差由 AdjustBillingOnComplete
+// 按实际花费结算消除。
 const defaultEstimateSeconds = 6
 
 // resolutionRatios 分辨率倍率，相对各模型 480p 基准档。
@@ -31,12 +47,16 @@ const defaultEstimateSeconds = 6
 var resolutionRatios = map[string]map[string]float64{
 	"grok-imagine-video": {
 		resolution480p: 1.0,
-		resolution720p: 1.4, // $0.07 / $0.05
+		resolution720p: 1.4, // $0.07 / $0.05 —— 已实测确认（7e8 / 5e8 ticks）
 	},
 	"grok-imagine-video-1.5": {
 		resolution480p:  1.0,
 		resolution720p:  1.75,  // $0.14 / $0.08
 		resolution1080p: 3.125, // $0.25 / $0.08
+	},
+	"grok-imagine-video-1.5-lite": {
+		resolution480p: 1.0,
+		resolution720p: 1.5, // $0.03 / $0.02 —— 已实测确认（3e8 / 2e8 ticks）
 	},
 }
 
@@ -67,18 +87,30 @@ func effectiveResolution(modelName, requested string, hasReferenceImages bool) s
 		resolution = resolution480p
 	}
 
-	if resolution == resolution1080p && (!supportsExclusiveFields(modelName) || hasReferenceImages) {
+	if resolution == resolution1080p && (!supports1080p(modelName) || hasReferenceImages) {
 		return resolution720p
 	}
 	return resolution
 }
 
-// supportsExclusiveFields 判定是否为 1.5 版本。
+// supports1080p 判定模型是否支持 1080p 输出。
 //
-// 1.5 独占 1080p、last_frame、keyframes、reference_audios 四项能力，
-// 「是否 1.5」是个稳定的领域概念，分辨率降级与独占字段过滤共用这一个判定。
+// 只有 grok-imagine-video-1.5 支持：基础版官方最高 720p；1.5-lite 实测只有
+// 480p/720p 两个价档，同样没有 1080p。
+func supports1080p(modelName string) bool {
+	return supportsExclusiveFields(modelName) && !isLiteVariant(modelName)
+}
+
+// supportsExclusiveFields 判定是否为 1.5 系列。
+//
+// 1.5 系列独占 last_frame、keyframes、reference_audios 三项能力。
+// 「是否 1.5」是个稳定的领域概念，独占字段过滤与分辨率上限判定共用这一个基础判定。
 func supportsExclusiveFields(modelName string) bool {
 	return strings.Contains(modelName, "1.5")
+}
+
+func isLiteVariant(modelName string) bool {
+	return strings.HasSuffix(modelName, "-lite")
 }
 
 func normalizeResolution(resolution string) string {
