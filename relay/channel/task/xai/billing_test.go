@@ -46,6 +46,9 @@ func TestEffectiveResolutionDowngrades1080pForBaseModel(t *testing.T) {
 		assert.Equal(t, tc.want, effectiveResolution(tc.model, tc.requested, false),
 			"model=%s requested=%s", tc.model, tc.requested)
 	}
+
+	// R2V 模式（reference_images 非空）官方最高 720p，1.5 也要压档。
+	assert.Equal(t, "720p", effectiveResolution("grok-imagine-video-1.5", "1080p", true))
 }
 
 func TestAdjustBillingOnCompleteFromCostTicks(t *testing.T) {

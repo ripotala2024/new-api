@@ -26,6 +26,22 @@ type videoGenerationRequest struct {
 	GenerateAudio   *bool      `json:"generate_audio,omitempty"`
 	ReferenceImages []mediaRef `json:"reference_images,omitempty"`
 	User            string     `json:"user,omitempty"`
+
+	// 以下三项仅 grok-imagine-video-1.5 支持，基础版请求中一律丢弃。
+	LastFrame       *mediaRef  `json:"last_frame,omitempty"`
+	Keyframes       []keyframe `json:"keyframes,omitempty"`
+	ReferenceAudios []audioRef `json:"reference_audios,omitempty"`
+}
+
+// keyframe 钉死指定时间点的画面。官方约束：最多 4 个，0 < timestamp_s < duration。
+type keyframe struct {
+	Image      mediaRef `json:"image"`
+	TimestampS float64  `json:"timestamp_s"`
+}
+
+// audioRef 引用预置音色。官方约束：最多 3 个。
+type audioRef struct {
+	VoiceID string `json:"voice_id"`
 }
 
 // submitResponse 是提交响应。官方 schema 只有这一个字段，缺失即报错。
