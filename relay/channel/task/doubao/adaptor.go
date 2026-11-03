@@ -52,18 +52,15 @@ type requestPayload struct {
 	Tools                 []struct {
 		Type string `json:"type,omitempty"`
 	} `json:"tools,omitempty"`
-	SafetyIdentifier string        `json:"safety_identifier,omitempty"`
-	Priority         *dto.IntValue `json:"priority,omitempty"`
-	Resolution       string        `json:"resolution,omitempty"`
-	Ratio            string        `json:"ratio,omitempty"`
-	// OutputFormat 为可选字符串，空串与缺省语义等价，故用非指针 string + omitempty。
-	// AGENTS.md 的上游 DTO 指针规则针对的是标量数值与布尔的零值歧义，字符串不在其列。
-	OutputFormat string         `json:"output_format,omitempty"`
-	Duration     *dto.IntValue  `json:"duration,omitempty"`
-	Frames       *dto.IntValue  `json:"frames,omitempty"`
-	Seed         *dto.IntValue  `json:"seed,omitempty"`
-	CameraFixed  *dto.BoolValue `json:"camera_fixed,omitempty"`
-	Watermark    *dto.BoolValue `json:"watermark,omitempty"`
+	SafetyIdentifier string         `json:"safety_identifier,omitempty"`
+	Priority         *dto.IntValue  `json:"priority,omitempty"`
+	Resolution       string         `json:"resolution,omitempty"`
+	Ratio            string         `json:"ratio,omitempty"`
+	Duration         *dto.IntValue  `json:"duration,omitempty"`
+	Frames           *dto.IntValue  `json:"frames,omitempty"`
+	Seed             *dto.IntValue  `json:"seed,omitempty"`
+	CameraFixed      *dto.BoolValue `json:"camera_fixed,omitempty"`
+	Watermark        *dto.BoolValue `json:"watermark,omitempty"`
 }
 
 type responsePayload struct {
