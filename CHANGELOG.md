@@ -3,6 +3,129 @@
 ## [Unreleased]
 
 ### Added
+- 视频渠道（Kling / Vidu / 豆包视频 / Sora / 即梦）的内置模型列表填充，管理界面模型
+  下拉不再为空、无需手敲模型名。缺陷链是：`ChannelType2APIType` 未注册 50/52/54/55
+  这四个纯视频渠道（它们没有对应的同步 relay APIType），`controller/model.go` 的
+  `channelId2Models` 构造循环在 `!success` 时 `continue`，于是这四个键完全不存在，
+  而前端 `getChannelModels(type)` 查不到就返回 `[]` 且无兜底。即梦(51) 是另一种形态：
+  它注册了 APIType，但那条路径取到的是图像适配器的列表，视频模型 `jimeng_vgfm_t2v_l20` 缺失。
+  填充范围严格限定为「APIType 未注册」+ 即梦，**不对全部非 nil 的 TaskAdaptor 无条件并集** ——
+  多个任务渠道与同步 relay 渠道共用编号（OpenAI/Sora、Gemini/Vertex/veo、Ali/wan、
+  MiniMax/hailuo、VolcEngine/豆包视频），无条件并集会把视频模型灌进这些主力渠道的下拉。
+  刻意不改 `common/api_type.go`：给视频渠道编造 APIType 会污染 `relay.GetAdaptor` 的分发，
+  并让按 `APITypeDummy` 遍历的 `openAIModels` 构造循环把视频模型混进 `/v1/models`。
+  三条护栏测试在填充改动前后都为绿，其中两条的断言选材有坑：`sora-2` / `veo-*` /
+  `doubao-seedance-1-0-pro-250528` 本来就在对应渠道的**同步** `ModelList` 里，
+  拿它们做 `NotContains` 在改动前就会 FAIL、护栏形同虚设，所以改用仅存在于 TaskAdaptor
+  的模型名，三个同名重合的渠道则改断言「列表与同步 `ModelList` 全等」。
+- xAI Grok Imagine 视频接入：`grok-imagine-video`、`grok-imagine-video-1.5`、
+  `grok-imagine-video-1.5-lite`。此前是「广告了但不能用」—— 模型名只登记在
+  `relay/channel/xai/constants.go`，`relay/channel/task/` 下无 xai 目录、
+  `GetTaskAdaptor` 无 `ChannelTypeXai` 分支，一调用就报 `invalid api platform: 48`
+  （对应上游 issue #6358、#7352）。渠道号沿用 48，使其成为双适配器共用渠道
+  （同步文本走 `APITypeXai`，视频走 TaskAdaptor），与 Gemini(24)/VolcEngine(45) 同构。
+  计费走「预扣按秒数 × 分辨率倍率估算，完成时用上游 `usage.cost_in_usd_ticks`
+  换算的真实额度覆盖」，好处是不依赖第三方分辨率分档价做最终结算、自动跟随 xAI 调价、
+  自动处理「实际秒数 ≠ 请求秒数」与审核拦截时 xAI 仍收费的情况。
+  实现吸收上游 PR #4217 的结构但逐条修掉其 6 个缺陷：不发官方明确不支持的
+  `seed`/`fps`/`n`（DTO 里根本不声明）、图片提取函数不接受 `*RelayInfo` 以消除
+  `EstimateBilling` 的 nil 解引用 panic、分辨率按**短边**选档（原实现 `854x480` 误判
+  720p、480p 档永不命中）、`duration` 用 `*int` 保留显式零值。
+- 豆包 seedance 2.5 与 2.0-mini，含 1080p 价格分档。16 个单价已对火山方舟官方刊例价
+  核实 16/16 一致，模型 ID 在官方模型列表中逐字存在。刻意**不**配 mini 的 1080p/4k
+  与 2.5 的 4k —— 这是官方分档边界，`GetVideoInputRatio` 对未配置组合回退基准倍率 `1.0`
+  并返回 `ok == true`（不是返回 0、不是 panic），该语义沿用不改，有回归用例钉死。
+  另：既有条目中 `doubao-seedance-2-0-260128` 的 4k 单价（26.0）低于 720p（46.0）
+  是官方真实定价，不得「修正」—— 方舟按 token 计费，token 用量约等于
+  `(输入视频时长 + 输出视频时长) × 输出宽 × 输出高 × 帧率 / 1024`，4k 像素面积是
+  1080p 的 4 倍、用量约 4 倍，故把单价压到约一半使单条视频总价约翻倍而非翻 4 倍。
+
+### Fixed
+- seedance 基准价缺失导致的静默错扣。`defaultModelRatio` 此前无任何 seedance 条目，
+  而 seedance 上游返回 `usage.completion_tokens` 走按量口径：预扣按 `GetModelRatio`
+  的兜底值 `37.5/2` 扣一笔，完成后 `RecalculateTaskQuotaByTokens`
+  （`service/task_billing.go`）因 `hasRatioSetting == false` 直接 `return`，
+  **那笔错误的预扣永久保留且无任何日志**。不是不扣钱，是扣错钱且无声。
+  已补 6 个可用模型的基准价（`ratio = 元每百万token ÷ 7.3 ÷ 2`，取 480p/720p
+  基准档、不含视频输入），原始单价保留作行尾注释便于日后比对官方调价。
+- grok 的 tick 换算率按实测修正为 `1 USD = 1e10 ticks`。原先依据的第三方标注
+  「`500000000` ticks = $0.50」把 480p 的 1 秒单价误当成了 $0.50，按 `1e9` 结算
+  **每笔会超收 10 倍**。实测 6 组数据（`grok-imagine-video` 的 1s/6s 480p 与 1s 720p、
+  `-1.5` 的 1s 480p、`-1.5-lite` 的 1s 480p/720p）按 `1e10` 折算后与官方头条价
+  （480p $0.05 / $0.08，720p $0.07）全部吻合到分位，且 480p 的 1s/6s 严格线性、
+  720p/480p = 1.4 与代码倍率表逐位一致。
+- doubao `duration` 字段被静默忽略。`TaskSubmitReq` 定义了 `Duration int` +
+  `json:"duration,omitempty"`，但 `convertToRequestPayload` 此前只读 `req.Seconds`，
+  客户端按文档传 `duration` 时该值被丢弃、上游回退默认时长。改为优先 `duration`、
+  回退 `seconds`。注意 `TaskSubmitReq.Duration` 是非指针 `int`，客户端不传即为 `0`，
+  必须用 `<= 0` 判断而非 `!= 0`，否则 `seconds` 回退路径会失效。
+- Gemini veo 响应补 `generatedSamples` 字段。`GenerateVideoResponse` 此前只声明了
+  SDK 风格的 `generatedVideos`，而 Gemini REST 实际返回 `generatedSamples`，导致
+  `ParseTaskResult` 的 `RemoteUrl` 恒为空、那段提取代码不可达。
+  **用户可见行为此前不受影响** —— 取视频有三层兜底且每层读的都是 `generatedSamples`
+  （`task.Data` 存的是原始 operation、`extractGeminiVideoURLFromTaskData` 与
+  `extractGeminiVideoURLFromPayload` 都读它），所以这是死字段清理而非功能修复。
+  清理价值是让 `video_proxy_gemini.go` 的 `RemoteUrl` 快路径真正生效（此前恒落空、
+  每次都退到第 3 层兜底多发一次请求）。两个字段并存互为回退。
+
+### 视频模型部署注意事项
+- **不得把 `grok-imagine-video*` 或任何 seedance 模型名加入 `TaskPricePatches`
+  环境变量**（`constant/env.go`）。该变量会让 `controller/relay.go` 给任务打上
+  `PerCallBilling` 标记，而 `settleTaskBillingOnComplete`
+  （`service/task_polling.go`）的 `PerCallBilling` 判定在**第 0 档、早于一切结算逻辑**，
+  命中即 `return`。后果是 grok 的按实际花费结算与 seedance 的按 token 重算双双失效，
+  不管生成 4 秒还是 30 秒、480p 还是 1080p 都收同一个价。同理，这两个 provider 的定价
+  必须配在 `defaultModelRatio`（按量）而非 `defaultModelPrice`（按次）——
+  `sora-2`/`veo-*` 在按次表里，照抄会踩同一个坑。两处都有护栏测试断言
+  `GetModelPrice` 查不到。
+- grok 审核拦截（`respect_moderation == false`）的任务在平台记为**成功但无可用视频**，
+  计费按上游实际花费、不退款。这偏离了 spec 原文的「失败态 + 仍按 cost 结算」，
+  理由是本仓库的 `TaskStatusFailure` 分支无条件 `shouldRefund = true` 走全额退款，
+  且 `settleTaskBillingOnComplete` 只在 SUCCESS 分支被调用 —— 返回 FAILURE 会让
+  `AdjustBillingOnComplete` 根本不执行，变成「xAI 已收费而平台退款」的净亏。
+  该处置**尚无实测支撑**（未能触发到真实的审核拦截响应），若实际形态与假设不符需修正。
+- seedance 两个 lite 模型（`doubao-seedance-1-0-lite-t2v` / `-i2v`）**已被官方关停**
+  （模型下线公告 2025，处置动作为「关停」，替换模型指向 `doubao-Seedance-1.0-pro-250528`）。
+  本次保留在 `ModelList` 中但不配基准价，故它们不可用。注意本仓库的写法不带 `-250428`
+  日期后缀，与官方 ID 本就不一致。
+- seedance 的 `resolution` 缺省时按 480p/720p 基准档计费。`EstimateBilling` 从
+  `req.Metadata["resolution"]` 取输出分辨率，客户端未传时取到空串；而 doubao adaptor
+  嵌入 `taskcommon.BaseBilling`、其 `AdjustBillingOnSubmit` 返回 nil 且未覆写，
+  所以上游实际使用的分辨率不会回修计费。后果是上游若按模型默认值实际产出 1080p，
+  平台少收 `77/70` 或 `46/42` 的差额。本次不改行为（改为按最高档预扣会对正常请求
+  过度收费，属产品决策），只补测试固定当前口径。
+
+### 视频模型开放项
+- **seedance**：含视频输入的最低 token 用量下限未实现（官方对 2.0 系列与 2.5 有该下限，
+  估算用量低于下限时按下限计价，短视频 + 视频输入的请求可能预扣不足）；
+  1.5-pro 的有声/无声 2 倍差价（16.00 vs 8.00）未建模，而该模型现役、计费当前是偏的；
+  Draft 折算系数未实现（1.5-pro 无声 0.7 / 有声 0.6）；两个关停的 lite 模型是否从
+  `ModelList` 移除（移除会使长度 8→6）；`doubao-seedance-1-0-pro-fast-251015`
+  （4.20 元/百万 token）本仓库没有，是否新增。
+- **grok**：`/v1/videos/edits` 与 `/v1/videos/extensions` 未实现（需路由层新增端点、
+  源视频输入处理、以及读 MP4 文件头确定输出分辨率 —— xAI 对这两个模式既不在请求也不在
+  响应里报告分辨率，约 400-600 行）；Files API（`file_id` 输入形式）未实现；
+  `grok-imagine-image*` 图像模型同样只登记未实现，其中 `grok-imagine-image-pro`
+  的官方性存疑（不在官方 SDK 的 Literal 列表，实测的中转站 `/models` 也没有它，
+  该站列出的是 `grok-imagine-image` / `-2.0` / `-quality` 三个，与官方 SDK 一致）；
+  `grok-imagine-video-1.5` 的 1080p 与 3.125 倍率未经实测（实测用的中转站对 1080p
+  有本地校验拦截）。
+- **veo**：计费口径分歧未决 —— `VeoResolutionRatio` 只区分「4k / 非 4k」，1080p 与
+  720p 同价且 4K 倍率取 Vertex 口径，而 ai.google.dev 口径认为 1080p 应独立档、
+  fast 基准价应从 0.15 降到 0.10。这是官方价目口径分歧（Vertex AI 定价 vs
+  Gemini API 定价），不是实现 bug —— 渠道 24（Gemini）与 41（Vertex）共用同一套倍率表
+  而两家官方价目本身不同，是否分别配价需决策。另 `generate_audio` 计费维度缺失
+  （上游 vertex-ai 插件有有/无音频分档，本仓库 `EstimateBilling` 只返回
+  `seconds` + `resolution` 两维）。
+- **公共**：上游视频链路的 8 个加固提交未吸收。其中两个高优先级项已核对结论 ——
+  `d6b5ce99d`（HTTP/2 流重置后透明重试）的核心 `req.GetBody` 本仓库
+  `relay/channel/api_request.go` 已存在，无需吸收；`df087b022`（SSRF 防护）本仓库
+  已有基础层（`common/ssrf_protection.go` 355 行、`video_proxy.go` 的请求前 URL 校验、
+  `checkRedirect` 的重定向校验），上游该提交加的是拨号时逐 IP 校验的进阶层
+  （新增 `service/protected_fetch_client.go` 239 行 + 测试 317 行，另改 7 个文件），
+  范围超出视频改动、应单独立项评审，本次未应用。
+
+### Added
 - 令牌管理新增「调整余额」入口，按增量（`mode=add|subtract` + 正数 `value`）调整
   令牌余额，支持可选备注。两个视图均可用，接口按权限分离：
   - 「我的令牌」→ `POST /api/token/:id/quota`（`UserAuth`），归属校验走
