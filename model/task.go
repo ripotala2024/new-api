@@ -420,6 +420,19 @@ func (Task *Task) Update() error {
 	return err
 }
 
+// PersistQuota writes only the quota column.
+//
+// 差额结算与退款在任务状态已落库之后才改 task.Quota，那次赋值没有第二次写入机会，
+// 需要单独持久化。刻意只更新 quota 一列：带上 status 会绕过 UpdateWithStatus 的
+// CAS 保护，把并发进程已推进的状态覆盖回去。
+//
+// 用单列 Update 而非 Updates(struct)，使 quota 为 0（全额退款）时不被 GORM 的
+// 零值省略规则跳过。
+func (t *Task) PersistQuota() error {
+	return DB.Model(&Task{}).Where("id = ?", t.ID).
+		Update("quota", t.Quota).Error
+}
+
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
 // Returns (true, nil) if this caller won the update, (false, nil) if
 // another process already moved the task out of fromStatus.
