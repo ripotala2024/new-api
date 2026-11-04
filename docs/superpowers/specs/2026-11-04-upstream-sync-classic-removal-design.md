@@ -75,7 +75,7 @@ git rev-list --left-right --count HEAD...upstream/main → 2085  627
 
 ### 3.3 冲突规模（`git merge-tree --write-tree` 预演）
 
-197 个冲突文件，342 条冲突记录：
+197 个冲突文件，201 条冲突记录：
 
 | 冲突类型 | 条数 | 性质 |
 |---|---|---|

@@ -107,7 +107,7 @@ web/package.json             # Task 10：workspace 拆解、catalog 去除
 - [ ] 记录上游关键提交供溯源：`31d70fca3`（2026-07-20，删 classic + `web/default/`→`web/`）
 
 **Verification:**
-- [ ] 台账的 4 类条数之和 = 342 条冲突记录
+- [ ] 台账的 4 类条数之和 = 201 条冲突记录
 - [ ] 台账覆盖的文件数 = 197
 - [ ] 每条 `file location` 都有明确目标路径，无"待定"
 

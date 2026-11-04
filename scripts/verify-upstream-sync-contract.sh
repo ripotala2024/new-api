@@ -129,7 +129,8 @@ done
 echo
 echo "== consumer builds =="
 if command -v go >/dev/null 2>&1; then
-  if go build ./cmd/... 2>/tmp/vusc_go.err; then
+  # -o /dev/null: a bare `go build ./cmd/...` drops binaries in the repo root.
+  if go build -o /dev/null ./cmd/... 2>/tmp/vusc_go.err; then
     ok "go build ./cmd/... (trace-uploader symbol contract holds)"
   else
     bad "go build ./cmd/... failed:"; sed 's/^/      /' /tmp/vusc_go.err | head -15
