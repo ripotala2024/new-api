@@ -777,6 +777,9 @@ type TaskInfo struct {
 	Progress         string `json:"progress,omitempty"`
 	CompletionTokens int    `json:"completion_tokens,omitempty"` // 用于按倍率计费
 	TotalTokens      int    `json:"total_tokens,omitempty"`      // 用于按倍率计费
+	// UsageFacts 是任务完成时上游回传的真实用量事实（如 tokens、resolution），
+	// 用于覆盖提交时的估算事实并重新求值用量表达式。
+	UsageFacts map[string]any `json:"usage_facts,omitempty"`
 }
 
 func FailTaskInfo(reason string) *TaskInfo {

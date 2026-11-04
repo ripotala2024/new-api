@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,12 +14,15 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -176,30 +180,10 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		info.PublicTaskID = model.GenerateTaskID()
 	}
 
-	// 4. 价格计算：基础模型价格
+	// 4. 根据模型的计费模式计算预扣，表达式模式不依赖旧价格或倍率。
 	info.OriginModelName = modelName
-	priceData, err := helper.ModelPriceHelperPerCall(c, info)
-	if err != nil {
+	if err := prepareTaskBilling(c, info, adaptor); err != nil {
 		return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest)
-	}
-	info.PriceData = priceData
-
-	// 5. 计费估算：让适配器根据用户请求提供 OtherRatios（时长、分辨率等）
-	//    必须在 ModelPriceHelperPerCall 之后调用（它会重建 PriceData）。
-	//    ResolveOriginTask 可能已在 remix 路径中预设了 OtherRatios，此处合并。
-	if estimatedRatios := adaptor.EstimateBilling(c, info); len(estimatedRatios) > 0 {
-		for k, v := range estimatedRatios {
-			info.PriceData.AddOtherRatio(k, v)
-		}
-	}
-
-	// 6. 将 OtherRatios 应用到基础额度
-	if !common.StringsContains(constant.TaskPricePatches, modelName) {
-		for _, ra := range info.PriceData.OtherRatios {
-			if ra != 1.0 {
-				info.PriceData.Quota = int(float64(info.PriceData.Quota) * ra)
-			}
-		}
 	}
 
 	// 7. 预扣费（仅首次 — 重试时 info.Billing 已存在，跳过）
@@ -242,7 +226,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 
 	// 11. 提交后计费调整：让适配器根据上游实际返回调整 OtherRatios
 	finalQuota := info.PriceData.Quota
-	if adjustedRatios := adaptor.AdjustBillingOnSubmit(info, taskData); len(adjustedRatios) > 0 {
+	if adjustedRatios := adaptor.AdjustBillingOnSubmit(info, taskData); len(adjustedRatios) > 0 && info.TieredBillingSnapshot == nil {
 		// 基于调整后的 ratios 重新计算 quota
 		finalQuota = recalcQuotaFromRatios(info, adjustedRatios)
 		info.PriceData.OtherRatios = adjustedRatios
@@ -257,8 +241,82 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}, nil
 }
 
-// recalcQuotaFromRatios 根据 adjustedRatios 重新计算 quota。
-// 公式: baseQuota × ∏(ratio) — 其中 baseQuota 是不含 OtherRatios 的基础额度。
+// prepareTaskBilling 按配置选择任务表达式或传统价格，供提交前预扣使用。
+func prepareTaskBilling(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.TaskAdaptor) error {
+	info.TieredBillingSnapshot = nil
+	if billing_setting.GetBillingMode(info.OriginModelName) == billing_setting.BillingModeTieredExpr {
+		info.PriceData = types.PriceData{
+			ModelPrice:     -1,
+			GroupRatioInfo: helper.HandleGroupRatio(c, info),
+		}
+		facts := adaptor.EstimateUsageFacts(c, info)
+		if len(facts) == 0 {
+			return fmt.Errorf("model %s uses task expression billing but the adaptor provided no usage facts", info.OriginModelName)
+		}
+		snapshot, quota, err := buildTaskUsageSnapshot(info, facts)
+		if err != nil {
+			return err
+		}
+		info.TieredBillingSnapshot = snapshot
+		info.PriceData.Quota = quota
+		info.PriceData.FreeModel = quota == 0
+		return nil
+	}
+
+	priceData, err := helper.ModelPriceHelperPerCall(c, info)
+	if err != nil {
+		return err
+	}
+	info.PriceData = priceData
+	for key, ratio := range adaptor.EstimateBilling(c, info) {
+		info.PriceData.AddOtherRatio(key, ratio)
+	}
+	if !common.StringsContains(constant.TaskPricePatches, info.OriginModelName) {
+		for _, ratio := range info.PriceData.OtherRatios {
+			info.PriceData.Quota = int(float64(info.PriceData.Quota) * ratio)
+		}
+	}
+	return nil
+}
+
+// buildTaskUsageSnapshot 用提交时的用量事实求值任务表达式，返回冻结快照与预扣额度。
+// 模型未配置表达式时返回 (nil, 0, nil)，调用方据此回退到倍率计费。
+// 与 token 计费的关键区别：任务表达式的输出已经是本次请求的美元成本，
+// 不做 $/1M token 的缩放（见 billingexpr.quotaConversion）。
+func buildTaskUsageSnapshot(info *relaycommon.RelayInfo, facts map[string]any) (*billingexpr.BillingSnapshot, int, error) {
+	if billing_setting.GetBillingMode(info.OriginModelName) != billing_setting.BillingModeTieredExpr {
+		return nil, 0, nil
+	}
+	exprStr, ok := billing_setting.GetBillingExpr(info.OriginModelName)
+	if !ok || strings.TrimSpace(exprStr) == "" {
+		return nil, 0, fmt.Errorf("model %s uses task expression billing but has no billing expression", info.OriginModelName)
+	}
+	groupRatio := info.PriceData.GroupRatioInfo.GroupRatio
+	snapshot := &billingexpr.BillingSnapshot{
+		BillingMode:      billing_setting.BillingModeTieredExpr,
+		ModelName:        info.OriginModelName,
+		ExprString:       exprStr,
+		ExprHash:         billingexpr.ExprHashString(exprStr),
+		GroupRatio:       groupRatio,
+		QuotaPerUnit:     common.QuotaPerUnit,
+		ExprVersion:      billingexpr.ExprVersion(exprStr),
+		TaskUsageBilling: true,
+		UsageFacts:       facts,
+	}
+	result, err := billingexpr.ComputeTieredQuotaWithRequest(snapshot, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: facts})
+	if err != nil {
+		return nil, 0, err
+	}
+	if math.IsNaN(result.ActualQuotaBeforeGroup) || math.IsInf(result.ActualQuotaBeforeGroup, 0) || result.ActualQuotaBeforeGroup < 0 || result.ActualQuotaAfterGroup < 0 {
+		return nil, 0, fmt.Errorf("model %s task billing expression produced an invalid cost", info.OriginModelName)
+	}
+	snapshot.EstimatedQuotaBeforeGroup = result.ActualQuotaBeforeGroup
+	snapshot.EstimatedQuotaAfterGroup = result.ActualQuotaAfterGroup
+	snapshot.EstimatedTier = result.MatchedTier
+	return snapshot, result.ActualQuotaAfterGroup, nil
+}
+
+// recalcQuotaFromRatios 以不含 OtherRatios 的基础额度重新应用倍率。
 func recalcQuotaFromRatios(info *relaycommon.RelayInfo, ratios map[string]float64) int {
 	// 从 PriceData 获取不含 OtherRatios 的基础价格
 	baseQuota := info.PriceData.Quota

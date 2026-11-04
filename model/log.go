@@ -491,6 +491,10 @@ type RecordTaskBillingLogParams struct {
 	Group     string
 	Other     map[string]interface{}
 	NodeName  string // 任务发起节点；为空时回退当前节点
+	// PromptTokens/CompletionTokens 是上游回传的真实 token 用量。
+	// 任务类计费按 token 结算，但此前未落库，使用日志的 Tokens 列恒显示为 "-"。
+	PromptTokens     int
+	CompletionTokens int
 }
 
 func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
@@ -506,18 +510,20 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 	}
 	createdAt := common.GetTimestamp()
 	log := &Log{
-		UserId:    params.UserId,
-		Username:  username,
-		CreatedAt: createdAt,
-		Type:      params.LogType,
-		Content:   params.Content,
-		TokenName: tokenName,
-		ModelName: params.ModelName,
-		Quota:     params.Quota,
-		ChannelId: params.ChannelId,
-		TokenId:   params.TokenId,
-		Group:     params.Group,
-		Other:     common.MapToJsonStr(params.Other),
+		UserId:           params.UserId,
+		Username:         username,
+		CreatedAt:        createdAt,
+		Type:             params.LogType,
+		Content:          params.Content,
+		TokenName:        tokenName,
+		ModelName:        params.ModelName,
+		Quota:            params.Quota,
+		PromptTokens:     params.PromptTokens,
+		CompletionTokens: params.CompletionTokens,
+		ChannelId:        params.ChannelId,
+		TokenId:          params.TokenId,
+		Group:            params.Group,
+		Other:            common.MapToJsonStr(params.Other),
 	}
 	err := createLog(log)
 	if err != nil {
@@ -1129,8 +1135,8 @@ func sumPercentiles(stat *Stat, logType int, startTimestamp, endTimestamp int64,
 	// is_stream 与 frt_ms IS NOT NULL 同时给出，与部分索引
 	// idx_logs_frt_created (created_at, frt_ms) WHERE is_stream AND frt_ms IS NOT NULL 对齐。
 	frtQ := LOG_DB.Table("logs").Select(
-		"COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY frt_ms), 0) frt_p50, " +
-			"COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY frt_ms), 0) frt_p95, " +
+		"COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY frt_ms), 0) frt_p50, "+
+			"COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY frt_ms), 0) frt_p95, "+
 			"COALESCE(percentile_cont(0.99) WITHIN GROUP (ORDER BY frt_ms), 0) frt_p99").
 		Where("is_stream = ?", true).
 		Where(frtMsPresentCond)
