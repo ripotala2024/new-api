@@ -626,25 +626,44 @@ func truncateBase64(s string) string {
 }
 
 // settleTaskBillingOnComplete 任务完成时的统一计费调整。
-// 优先级：1. adaptor.AdjustBillingOnComplete 返回正数 → 使用 adaptor 计算的额度
+// 优先级：1. 用量表达式快照 → 2. adaptor 调整 → 3. token 重算 → 4. 保持预扣。
 //
-//  2. taskResult.TotalTokens > 0 → 按 token 重算
-//  3. 都不满足 → 保持预扣额度不变
+// 表达式求值失败保留预扣额度，避免把求值错误当成「无消耗」而错误全退。
 func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
-	// 0. 按次计费的任务不做差额结算
+	// 1. 用量表达式结算（仅适用于成功任务；失败任务由调用方全额退款）
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.TieredSnapshot != nil {
+		if task.Status == model.TaskStatusFailure {
+			return
+		}
+		result, usageFacts, err := EvaluateTaskCompletionUsage(bc.TieredSnapshot, taskResult.UsageFacts)
+		if err != nil {
+			logger.LogWarn(ctx, fmt.Sprintf("任务 %s 用量表达式结算失败，保留预扣额度：%v", task.TaskID, err))
+			return
+		}
+		bc.TieredSnapshot.UsageFacts = usageFacts
+		bc.TieredSnapshot.EstimatedTier = result.MatchedTier
+		RecalculateTaskQuota(ctx, task, result.ActualQuotaAfterGroup, "用量表达式结算", taskResult)
+		return
+	}
+	// 2. 按次计费的任务不做差额结算
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.PerCallBilling {
 		logger.LogInfo(ctx, fmt.Sprintf("任务 %s 按次计费，跳过差额结算", task.TaskID))
 		return
 	}
-	// 1. 优先让 adaptor 决定最终额度
+	// 3. 优先让 adaptor 决定最终额度
 	if actualQuota := adaptor.AdjustBillingOnComplete(task, taskResult); actualQuota > 0 {
-		RecalculateTaskQuota(ctx, task, actualQuota, "adaptor计费调整")
+		RecalculateTaskQuota(ctx, task, actualQuota, "adaptor计费调整", taskResult)
 		return
 	}
-	// 2. 回退到 token 重算
-	if taskResult.TotalTokens > 0 {
-		RecalculateTaskQuotaByTokens(ctx, task, taskResult.TotalTokens)
+	// 4. 回退到 token 重算。上游可能只回传 completion_tokens（豆包纯文生视频常见），
+	//    此时 TotalTokens 为 0，必须回退到 CompletionTokens，否则定额预扣会成为最终扣费。
+	tokens := taskResult.TotalTokens
+	if tokens == 0 && taskResult.CompletionTokens > 0 {
+		tokens = taskResult.CompletionTokens
+	}
+	if tokens > 0 {
+		RecalculateTaskQuotaByTokens(ctx, task, tokens, taskResult)
 		return
 	}
-	// 3. 无调整，保持预扣额度
+	// 5. 无调整，保持预扣额度
 }

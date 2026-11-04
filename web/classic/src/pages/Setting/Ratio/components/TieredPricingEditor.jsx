@@ -892,7 +892,13 @@ function RawExprEditor({ exprString, onChange, t }) {
               <code>max(a, b)</code>, <code>min(a, b)</code>,{' '}
               <code>ceil(x)</code>, <code>floor(x)</code>,{' '}
               <code>abs(x)</code>, <code>header(name)</code>,{' '}
-              <code>param(path)</code>, <code>has(source, text)</code>
+              <code>param(path)</code>, <code>has(source, text)</code>,{' '}
+              <code>u(field)</code>
+            </div>
+            <div>
+              {t(
+                'u(field) 读取任务用量事实（如 tokens、resolution）。任务表达式返回本次请求的美元成本，不除以 100 万。',
+              )}
             </div>
           </div>
         }
@@ -964,7 +970,37 @@ function CacheTokenEstimatorInputs({
 // Cost estimator (works with any Expr string)
 // ---------------------------------------------------------------------------
 
-function evalExprLocally(exprStr, p, c, extraTokenValues) {
+// extractUsageFactMeta 解析表达式里引用的 u("字段")，按出现顺序去重，并识别出
+// 被拿去和字符串字面量比较的字段（枚举型，如 resolution）及其候选值。
+// 枚举型留空应当落到默认档；数值型留空按 0 计算，避免 undefined 参与运算得到 NaN。
+function extractUsageFactMeta(exprStr) {
+  if (!exprStr) return [];
+  const order = [];
+  const enumValues = {};
+  const refPattern = /\bu\(\s*(['"])([^'"]+)\1\s*\)/g;
+  let match = refPattern.exec(exprStr);
+  while (match !== null) {
+    const key = match[2].trim();
+    if (key && !order.includes(key)) order.push(key);
+    match = refPattern.exec(exprStr);
+  }
+  // 形如 u("resolution") == "1080p"（或反向书写）的比较即视为枚举取值。
+  const cmpPattern =
+    /\bu\(\s*(['"])([^'"]+)\1\s*\)\s*[=!]=\s*(['"])([^'"]*)\3|(['"])([^'"]*)\5\s*[=!]=\s*\bu\(\s*(['"])([^'"]+)\7\s*\)/g;
+  match = cmpPattern.exec(exprStr);
+  while (match !== null) {
+    const key = (match[2] || match[8] || '').trim();
+    const value = match[4] !== undefined ? match[4] : match[6];
+    if (key && value !== undefined && value !== '') {
+      if (!enumValues[key]) enumValues[key] = [];
+      if (!enumValues[key].includes(value)) enumValues[key].push(value);
+    }
+    match = cmpPattern.exec(exprStr);
+  }
+  return order.map((key) => ({ key, enumValues: enumValues[key] || null }));
+}
+
+function evalExprLocally(exprStr, p, c, extraTokenValues, usageFacts) {
   try {
     let matchedTier = '';
     const tierFn = (name, value) => {
@@ -975,7 +1011,19 @@ function evalExprLocally(exprStr, p, c, extraTokenValues) {
     const cacheCreateTokens = extraTokenValues.cacheCreateTokens || 0;
     const cacheCreate1hTokens = extraTokenValues.cacheCreate1hTokens || 0;
     const len = p + cacheReadTokens + cacheCreateTokens + cacheCreate1hTokens;
-    const env = { p, c, len, tier: tierFn, max: Math.max, min: Math.min, abs: Math.abs, ceil: Math.ceil, floor: Math.floor };
+    const env = {
+      p, c, len, tier: tierFn,
+      // 任务用量事实。未提供的事实返回 undefined，使分档条件落到默认分支，
+      // 与后端「事实缺失按基准档」的行为一致。
+      u: (name) => (usageFacts ? usageFacts[String(name).trim()] : undefined),
+      // header/param/has 只有真实请求才有上下文；估算器下返回空值，
+      // 保证引用它们的表达式能求值而不是报 "not defined"。
+      header: () => '',
+      param: () => null,
+      has: (source, substr) =>
+        source != null && substr !== '' && String(source).includes(substr),
+      max: Math.max, min: Math.min, abs: Math.abs, ceil: Math.ceil, floor: Math.floor,
+    };
     for (const field of EXTRA_ESTIMATOR_FIELDS) {
       env[field.var] = extraTokenValues[field.stateKey] || 0;
     }
@@ -1268,10 +1316,24 @@ p 和 c 是兜底变量，代表所有没有被表达式单独定价的 token。
 - param(path) — 读取请求体 JSON 路径（gjson 语法）
 - has(source, substr) — 子字符串检查
 - hour(tz)、minute(tz)、weekday(tz)、month(tz)、day(tz) — 时间函数，tz 为时区如 "Asia/Shanghai"
+- u(field) — 读取任务用量事实（视频/图片等异步任务），如 u("tokens")、u("resolution")
+
+### 任务用量变量（仅异步任务模型，如 doubao-seedance 视频）
+
+- u("tokens") — 上游计费 token 数。提交时按请求参数估算，完成时用真实用量覆盖
+- u("resolution") — 输出分辨率档，如 "480p"、"720p"、"1080p"、"4k"
+- u("video_input") — 是否含参考视频输入，取值 "none" / "video"
+- u("generate_audio") — 是否生成音频（仅部分模型单独计价）
+
+注意：分辨率同时影响 token 数量和单价。1080p 的 token 量约为 720p 的 2.25 倍，
+因此总费用差异是「token 量倍数 × 单价倍数」的乘积，不要只调单价。
 
 ### 价格系数
 
 表达式中的数字系数是 $/1M tokens 的价格。例如 p * 2.5 表示输入 $2.50/1M tokens。
+
+任务用量表达式是例外：它返回本次请求的美元成本，引擎不再除以 100 万。
+所以 token 单价要自己写成 u("tokens") * <$/1M 单价> / 1000000。
 
 ## 表达式示例
 
@@ -1288,6 +1350,15 @@ len <= 200000
 
 图片模型：
 tier("base", p * 2 + c * 8 + img * 2.5)
+
+视频任务按分辨率与参考视频分档（注意 / 1000000）：
+u("resolution") == "1080p"
+  ? (u("video_input") == "video"
+      ? tier("1080p_v2v", u("tokens") * 4.98 / 1000000)
+      : tier("1080p", u("tokens") * 8.19 / 1000000))
+  : u("resolution") == "4k"
+    ? tier("4k", u("tokens") * 4.18 / 1000000)
+    : tier("base", u("tokens") * 7.39 / 1000000)
 
 多模态含音频：
 tier("base", p * 0.43 + c * 3.06 + img * 0.78 + ai * 3.81 + ao * 15.11)
@@ -1386,6 +1457,8 @@ export default function TieredPricingEditor({ model, onExprChange, requestRuleEx
   const [imageOutputTokens, setImageOutputTokens] = useState(0);
   const [audioInputTokens, setAudioInputTokens] = useState(0);
   const [audioOutputTokens, setAudioOutputTokens] = useState(0);
+  // 任务用量事实的估算输入（如 resolution / tokens），键名来自表达式里的 u("字段")。
+  const [usageFactInputs, setUsageFactInputs] = useState({});
 
   const currentRequestRuleExpr = requestRuleExpr || '';
   const parsedRequestRuleGroups = useMemo(
@@ -1503,16 +1576,56 @@ export default function TieredPricingEditor({ model, onExprChange, requestRuleEx
     audioOutputTokens: setAudioOutputTokens,
   };
 
+  const usageFactMeta = useMemo(
+    () => extractUsageFactMeta(effectiveExpr),
+    [effectiveExpr],
+  );
+  const usageFactKeys = useMemo(
+    () => usageFactMeta.map((item) => item.key),
+    [usageFactMeta],
+  );
+
+  const usageFacts = useMemo(() => {
+    const facts = {};
+    for (const { key, enumValues } of usageFactMeta) {
+      const raw = usageFactInputs[key];
+      const text = raw === undefined ? '' : String(raw).trim();
+      if (enumValues) {
+        // 枚举型：留空即「上游未上报」，交给表达式的默认分支。
+        if (text !== '') facts[key] = text;
+        continue;
+      }
+      // 数值型：留空按 0 参与运算，不能留 undefined，否则乘法得到 NaN。
+      const asNumber = Number(text);
+      facts[key] = text !== '' && !Number.isNaN(asNumber) ? asNumber : 0;
+    }
+    return facts;
+  }, [usageFactMeta, usageFactInputs]);
+
   const evalResult = useMemo(() => {
-      const result = evalExprLocally(effectiveExpr, promptTokens, completionTokens, extraTokenValues);
+      const result = evalExprLocally(effectiveExpr, promptTokens, completionTokens, extraTokenValues, usageFacts);
       if (!result.error) {
-        result.cost = result.cost / 1000000 * (parseFloat(localStorage.getItem('quota_per_unit')) || 500000);
+        const quotaPerUnit = parseFloat(localStorage.getItem('quota_per_unit')) || 500000;
+        // 任务用量表达式的输出已经是本次请求的美元成本，不做 $/1M token 的缩放；
+        // token 计费的系数是 $/1M，必须先除以 100 万。
+        const scaled = usageFactKeys.length > 0
+          ? result.cost * quotaPerUnit
+          : result.cost / 1000000 * quotaPerUnit;
+        // 表达式可能对缺失事实做出非数值运算（如 undefined * 单价）。
+        // 兜住非有限值，避免把 NaN 当成费用展示。
+        if (Number.isFinite(scaled)) {
+          result.cost = scaled;
+        } else {
+          result.cost = 0;
+          result.error = t('表达式对当前用量事实求值得到非数值，请检查字段名与取值');
+        }
       }
       return result;
     },
     [effectiveExpr, promptTokens, completionTokens,
       cacheReadTokens, cacheCreateTokens, cacheCreate1hTokens,
-      imageTokens, imageOutputTokens, audioInputTokens, audioOutputTokens],
+      imageTokens, imageOutputTokens, audioInputTokens, audioOutputTokens,
+      usageFacts, usageFactKeys, t],
   );
 
   return (
@@ -1649,6 +1762,55 @@ export default function TieredPricingEditor({ model, onExprChange, requestRuleEx
           extraTokenSetters={extraTokenSetters}
           t={t}
         />
+        {/* Task usage facts — shown when the expression reads u("field") */}
+        {usageFactKeys.length > 0 && (
+          <div style={{ marginBottom: 12 }}>
+            <Text size='small' type='tertiary' style={{ display: 'block', marginBottom: 8 }}>
+              {t('上游回传的任务用量事实（如 resolution）。留空则落到默认档。')}
+            </Text>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: 12,
+              }}
+            >
+              {usageFactMeta.map(({ key, enumValues }) => (
+                <div key={key}>
+                  <Text size='small' className='mb-1' style={{ display: 'block' }}>
+                    <code>{key}</code>
+                  </Text>
+                  {enumValues ? (
+                    <Select
+                      value={usageFactInputs[key] ?? ''}
+                      onChange={(val) =>
+                        setUsageFactInputs((prev) => ({ ...prev, [key]: val }))
+                      }
+                      placeholder={t('默认档')}
+                      style={{ width: '100%' }}
+                    >
+                      <Select.Option value=''>{t('默认档')}</Select.Option>
+                      {enumValues.map((value) => (
+                        <Select.Option key={value} value={value}>
+                          {value}
+                        </Select.Option>
+                      ))}
+                    </Select>
+                  ) : (
+                    <InputNumber
+                      value={usageFactInputs[key] ?? 0}
+                      min={0}
+                      onChange={(val) =>
+                        setUsageFactInputs((prev) => ({ ...prev, [key]: val ?? 0 }))
+                      }
+                      style={{ width: '100%' }}
+                    />
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         <div
           style={{
             padding: '10px 14px',

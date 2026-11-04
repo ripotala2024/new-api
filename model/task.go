@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	commonRelay "github.com/QuantumNous/new-api/relay/common"
 )
 
@@ -116,6 +117,9 @@ type TaskBillingContext struct {
 	OtherRatios     map[string]float64 `json:"other_ratios,omitempty"`      // 附加倍率（时长、分辨率等）
 	OriginModelName string             `json:"origin_model_name,omitempty"` // 模型名称，必须为OriginModelName
 	PerCallBilling  bool               `json:"per_call_billing,omitempty"`  // 按次计费：跳过轮询阶段的差额结算
+	// TieredSnapshot 冻结提交时的用量表达式与事实。非空表示该任务按用量表达式结算，
+	// 完成时用真实事实覆盖估算事实后重新求值，优先级高于 adaptor 调整与 token 重算。
+	TieredSnapshot *billingexpr.BillingSnapshot `json:"tiered_snapshot,omitempty"`
 }
 
 // GetUpstreamTaskID 获取上游真实 task ID（用于与 provider 通信）
@@ -446,6 +450,15 @@ func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
 		return false, result.Error
 	}
 	return result.RowsAffected > 0, nil
+}
+
+// UpdateQuota 持久化结算后的额度与计费上下文。
+// 差额结算和退款只改内存会让重启或多节点轮询重复结算，必须回写。
+// 只写这两列，避免覆盖轮询中并发更新的状态字段。
+func (t *Task) UpdateQuota() error {
+	return DB.Model(&Task{}).Where("id = ?", t.ID).
+		Select("quota", "private_data").
+		Updates(map[string]any{"quota": t.Quota, "private_data": t.PrivateData}).Error
 }
 
 // TaskBulkUpdate performs an unconditional bulk UPDATE by upstream task_id strings.

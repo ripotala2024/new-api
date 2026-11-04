@@ -3,12 +3,15 @@ package service
 import (
 	"context"
 	"fmt"
+	"maps"
+	"math"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -184,13 +187,9 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) {
 	// 2. 退还令牌额度
 	taskAdjustTokenQuota(ctx, task, -quota)
 
-	// 3. 清零并落库任务扣费额度。
-	// 任务状态已在 updateVideoSingleTask 中落库，本次赋值需要单独持久化，
-	// 否则 tasks.quota 会永久停在已退还的预扣值，与用户实际余额不一致。
-	task.Quota = 0
-	if err := task.PersistQuota(); err != nil {
-		logger.LogWarn(ctx, fmt.Sprintf("退款后持久化 task %s 额度失败: %s", task.TaskID, err.Error()))
-	}
+	// 3. 回减预扣时累计的用户和渠道用量；请求次数保持不变（请求确实发生过）
+	model.UpdateUserUsedQuota(task.UserId, -quota)
+	model.UpdateChannelUsedQuota(task.ChannelId, -quota)
 
 	// 4. 记录日志
 	other := taskBillingOther(task)
@@ -207,12 +206,18 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) {
 		Group:     task.Group,
 		Other:     other,
 	})
+
+	// 5. 资金退款完成后再清零持久化标记，避免重启后重复退款。
+	task.Quota = 0
+	if err := task.UpdateQuota(); err != nil {
+		logger.LogError(ctx, fmt.Sprintf("退款成功但清零任务额度失败 task %s: %s", task.TaskID, err.Error()))
+	}
 }
 
 // RecalculateTaskQuota 通用的异步差额结算。
 // actualQuota 是任务完成后的实际应扣额度，与预扣额度 (task.Quota) 做差额结算。
 // reason 用于日志记录（例如 "token重算" 或 "adaptor调整"）。
-func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int, reason string) {
+func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int, reason string, usage ...*relaycommon.TaskInfo) {
 	if actualQuota <= 0 {
 		return
 	}
@@ -246,17 +251,19 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	// 单独持久化，否则 tasks.quota 会永久停在预扣值 —— 用户余额扣对了，
 	// 但任务列表/详情显示的扣费偏小。
 	task.Quota = actualQuota
-	if err := task.PersistQuota(); err != nil {
-		logger.LogWarn(ctx, fmt.Sprintf("差额结算后持久化 task %s 额度失败: %s", task.TaskID, err.Error()))
+	if err := task.UpdateQuota(); err != nil {
+		logger.LogError(ctx, fmt.Sprintf("回写结算后的任务额度失败 task %s: %s", task.TaskID, err.Error()))
 	}
+
+	// 提交阶段已累计过一次请求，结算只修正金额（含退还方向的负 delta），不再累加请求次数。
+	model.UpdateUserUsedQuota(task.UserId, quotaDelta)
+	model.UpdateChannelUsedQuota(task.ChannelId, quotaDelta)
 
 	var logType int
 	var logQuota int
 	if quotaDelta > 0 {
 		logType = model.LogTypeConsume
 		logQuota = quotaDelta
-		model.UpdateUserUsedQuotaAndRequestCount(task.UserId, quotaDelta)
-		model.UpdateChannelUsedQuota(task.ChannelId, quotaDelta)
 	} else {
 		logType = model.LogTypeRefund
 		logQuota = -quotaDelta
@@ -265,24 +272,51 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	other["task_id"] = task.TaskID
 	other["pre_consumed_quota"] = preConsumedQuota
 	other["actual_quota"] = actualQuota
+	// 上游回传的真实 token 落到日志的 token 列，供使用日志展示。
+	promptTokens, completionTokens := 0, 0
+	if len(usage) > 0 && usage[0] != nil {
+		completionTokens = usage[0].CompletionTokens
+		if total := usage[0].TotalTokens; total > completionTokens {
+			promptTokens = total - completionTokens
+		}
+	}
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-		UserId:    task.UserId,
-		LogType:   logType,
-		Content:   reason,
-		ChannelId: task.ChannelId,
-		ModelName: taskModelName(task),
-		Quota:     logQuota,
-		TokenId:   task.PrivateData.TokenId,
-		Group:     task.Group,
-		Other:     other,
-		NodeName:  task.PrivateData.NodeName,
+		UserId:           task.UserId,
+		LogType:          logType,
+		Content:          reason,
+		ChannelId:        task.ChannelId,
+		ModelName:        taskModelName(task),
+		Quota:            logQuota,
+		PromptTokens:     promptTokens,
+		CompletionTokens: completionTokens,
+		TokenId:          task.PrivateData.TokenId,
+		Group:            task.Group,
+		Other:            other,
+		NodeName:         task.PrivateData.NodeName,
 	})
+}
+
+// EvaluateTaskCompletionUsage 用完成事实覆盖提交时冻结的估算事实后重新求值。
+// 返回结算结果与合并后的事实（供回写快照，便于对账时复现）。
+// 覆盖是逐键的：完成钩子未上报的事实保留提交时的估算值。
+func EvaluateTaskCompletionUsage(snap *billingexpr.BillingSnapshot, facts map[string]any) (billingexpr.TieredResult, map[string]any, error) {
+	if snap == nil {
+		return billingexpr.TieredResult{}, nil, fmt.Errorf("task billing snapshot is missing")
+	}
+	usage := make(map[string]any, len(snap.UsageFacts)+len(facts))
+	maps.Copy(usage, snap.UsageFacts)
+	maps.Copy(usage, facts)
+	result, err := billingexpr.ComputeTieredQuotaWithRequest(snap, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: usage})
+	if err == nil && (result.ActualQuotaBeforeGroup < 0 || math.IsNaN(result.ActualQuotaBeforeGroup)) {
+		err = fmt.Errorf("task completion expression produced an invalid cost")
+	}
+	return result, usage, err
 }
 
 // RecalculateTaskQuotaByTokens 根据实际 token 消耗重新计费（异步差额结算）。
 // 当任务成功且返回了 totalTokens 时，根据模型倍率和分组倍率重新计算实际扣费额度，
 // 与预扣费的差额进行补扣或退还。支持钱包和订阅计费来源。
-func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTokens int) {
+func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTokens int, usage ...*relaycommon.TaskInfo) {
 	if totalTokens <= 0 {
 		return
 	}
@@ -332,5 +366,5 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	actualQuota := int(float64(totalTokens) * modelRatio * finalGroupRatio * otherMultiplier)
 
 	reason := fmt.Sprintf("token重算：tokens=%d, modelRatio=%.2f, groupRatio=%.2f, otherMultiplier=%.4f", totalTokens, modelRatio, finalGroupRatio, otherMultiplier)
-	RecalculateTaskQuota(ctx, task, actualQuota, reason)
+	RecalculateTaskQuota(ctx, task, actualQuota, reason, usage...)
 }
