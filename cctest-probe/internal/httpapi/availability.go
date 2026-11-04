@@ -130,8 +130,9 @@ func publicProbeClass(outcome, roundVerdict string) string {
 
 // availModelView 是看板上一个组合的完整状态。
 type availModelView struct {
-	Model  string `json:"model"`
-	Status string `json:"status"`
+	SkipReason string `json:"skip_reason,omitempty"`
+	Model      string `json:"model"`
+	Status     string `json:"status"`
 
 	Latest *ProbeView `json:"latest"`
 
@@ -255,7 +256,7 @@ func (s *Server) handleAvailability(w http.ResponseWriter, r *http.Request) {
 			// 停用的线路对客户整个不下发：对他们来说这条线路不提供了，
 			// 挂一条灰条只会引起询问。管理员那边照常下发并带 disabled 标记，
 			// 否则排障时看不出"这条线路是被人停了"而非"监控坏了"。
-			if g.Disabled && !isAdmin {
+			if (g.Disabled || g.PublicHidden) && !isAdmin {
 				continue
 			}
 			gv = append(gv, buildAvailGroupView(g, isAdmin,
@@ -288,11 +289,20 @@ func buildAvailGroupView(g config.Group, isAdmin bool,
 	view.Models = make([]availModelView, 0, len(g.Models))
 	var okTotal, sampleTotal int
 	for _, model := range g.Models {
+		if !isAdmin && !g.PubliclyVisible(model) {
+			continue
+		}
 		mv := buildAvailModelView(g.Tier, g.ID, model, isAdmin,
 			byCombo, stateByCombo, statsByCombo, snap, now)
 		// 停用的线路不会再被派发，下次探测时刻必须归零——留着一个未来
 		// 时间点等于告诉管理员"它还会更新"，而那是停用最坏的失效模式。
-		if g.Disabled {
+		mv.SkipReason = g.ProbeSkipReason(model)
+		if mv.SkipReason != "" {
+			mv.Status = store.StatusUnknown
+			mv.UptimePercent = nil
+			mv.SampleCount = 0
+			mv.okCount = 0
+			mv.ProbeSideCount = 0
 			mv.NextProbe = 0
 		}
 		switch mv.Status {
@@ -514,7 +524,7 @@ func (s *Server) isAvailabilityConfigured(tierID, groupID, model string, isAdmin
 		if g.ID != groupID || g.Tier != tierID {
 			continue
 		}
-		if g.Disabled && !isAdmin {
+		if !isAdmin && !g.PubliclyVisible(model) {
 			return false
 		}
 		for _, m := range g.Models {

@@ -61,8 +61,12 @@ type Scheduler struct {
 	lastTrigger map[string]int64 // tier|model|depth → 上次触发的 unix 秒
 	// batchRunning 是一键全测的单飞闸门。前端的按钮禁用只在当前页面有效，
 	// 刷新页面或另开标签就绕过去了，所以必须在服务端拦：
-	// 一整轮是 8 次真实付费深测，重入一次就白烧一轮 credit。
+	// 每个组合都可能产生真实付费检测，重复提交会重复消耗 credit。
+	work         map[string]BatchJob
+	recovering   bool
 	batchRunning bool
+	batch        BatchStatus
+	lifecycle    context.Context
 
 	now func() int64
 	wg  sync.WaitGroup
@@ -80,6 +84,8 @@ func NewScheduler(p Prober, live SnapshotSource, logger *slog.Logger) (*Schedule
 		logger:      logger,
 		sem:         make(chan struct{}, max(cfg.Schedule.Concurrency, 1)),
 		lastTrigger: map[string]int64{},
+		work:        map[string]BatchJob{},
+		lifecycle:   context.Background(),
 		now:         func() int64 { return time.Now().Unix() },
 	}
 
@@ -98,6 +104,10 @@ func NewScheduler(p Prober, live SnapshotSource, logger *slog.Logger) (*Schedule
 // 恢复必须在任何 cron 派发之前：否则重启后可能先发新任务再恢复旧任务，
 // 同时加剧并发与花费。
 func (s *Scheduler) Start(ctx context.Context) {
+	s.mu.Lock()
+	s.lifecycle = ctx
+	s.recovering = true
+	s.mu.Unlock()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -105,6 +115,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 		if err := s.prober.Resume(ctx); err != nil {
 			s.logger.Warn("恢复在途检测失败", "err", err)
 		}
+		s.mu.Lock()
+		s.recovering = false
+		s.mu.Unlock()
 
 		ticker := time.NewTicker(tickInterval)
 		defer ticker.Stop()
@@ -127,17 +140,23 @@ func (s *Scheduler) Wait() { s.wg.Wait() }
 // 浅测（已停用，仅历史配置可能启用）是全局一个节奏；深测按档位各自判定，
 // 因为各档重要度不同，查得勤不勤本就是档位属性。
 func (s *Scheduler) tick(ctx context.Context, now time.Time) {
+	s.mu.Lock()
+	running := s.batchRunning
+	s.mu.Unlock()
+	if running {
+		return
+	}
 	// 每个 tick 取一次快照，整轮判定都用这一份：中途换配置会让
 	// "哪些档位到点了"的判断前后不一致。
 	snap := s.live.Current()
 
 	var wg sync.WaitGroup
 	if s.shallow != nil && s.shallow.Due(now) {
-		for _, tier := range snap.Cfg.Tiers {
+		for _, tier := range snap.Cfg.QualityScopes() {
 			s.dispatchTier(ctx, &wg, snap, tier, store.DepthShallow)
 		}
 	}
-	for _, tier := range snap.Cfg.Tiers {
+	for _, tier := range snap.Cfg.QualityScopes() {
 		if sched := snap.DeepSchedule(tier.ID); sched != nil && sched.Due(now) {
 			s.dispatchTier(ctx, &wg, snap, tier, store.DepthDeep)
 		}
@@ -147,8 +166,8 @@ func (s *Scheduler) tick(ctx context.Context, now time.Time) {
 
 // dispatchTier 派发单个档位的全部模型。
 func (s *Scheduler) dispatchTier(ctx context.Context, wg *sync.WaitGroup,
-	snap *settings.Snapshot, tier config.Tier, depth string) {
-	for _, model := range tier.EffectiveModels(snap.Cfg.DefaultModels) {
+	snap *settings.Snapshot, tier config.QualityScope, depth string) {
+	for _, model := range tier.TestModels(snap.Cfg.DefaultModels) {
 		wg.Add(1)
 		go func(tierID, model string) {
 			defer wg.Done()
@@ -158,17 +177,35 @@ func (s *Scheduler) dispatchTier(ctx context.Context, wg *sync.WaitGroup,
 }
 
 // runGated 取并发令牌后执行检测。
-func (s *Scheduler) runGated(ctx context.Context, tierID, model, depth string) {
+func (s *Scheduler) runGated(ctx context.Context, tierID, model, depth string) error {
+	key := tierID + "|" + model + "|" + depth
+	s.mu.Lock()
+	if _, busy := s.work[key]; busy || s.batchRunning || s.recovering {
+		s.mu.Unlock()
+		return ErrBatchRunning
+	}
+	s.work[key] = BatchJob{TierID: tierID, Model: model, State: "queued"}
+	s.mu.Unlock()
+	defer func() { s.mu.Lock(); delete(s.work, key); s.mu.Unlock() }()
 	select {
 	case s.sem <- struct{}{}:
 	case <-ctx.Done():
-		return
+		return ctx.Err()
 	}
 	defer func() { <-s.sem }()
-
-	if err := s.prober.RunOnce(ctx, tierID, model, depth); err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	job := s.work[key]
+	job.State = "running"
+	s.work[key] = job
+	s.mu.Unlock()
+	err := s.prober.RunOnce(ctx, tierID, model, depth)
+	if err != nil {
 		s.logger.Warn("检测失败", "tier", tierID, "model", model, "depth", depth, "err", err)
 	}
+	return err
 }
 
 // TriggerManual 供管理员手工发起一次检测。
@@ -176,6 +213,12 @@ func (s *Scheduler) runGated(ctx context.Context, tierID, model, depth string) {
 // 受与定时派发相同的并发闸门约束，并额外做短窗去重。调用方必须已校验
 // 管理员身份——本方法只校验 tier/model/depth 是否在配置中。
 func (s *Scheduler) TriggerManual(ctx context.Context, tierID, model, depth string) error {
+	s.mu.Lock()
+	running, lifecycle := s.batchRunning || s.recovering, s.lifecycle
+	s.mu.Unlock()
+	if running {
+		return ErrBatchRunning
+	}
 	if depth != store.DepthShallow && depth != store.DepthDeep {
 		return fmt.Errorf("未知检测深度 %q", depth)
 	}
@@ -188,83 +231,24 @@ func (s *Scheduler) TriggerManual(ctx context.Context, tierID, model, depth stri
 		return err
 	}
 
-	// 同步执行：HTTP 调用方需要知道任务是否真被受理。异步返回 202 会让
-	// 管理员无从判断"点了没反应"是排队中还是配置错了。
-	// 并发闸门保证这不会压垮目标站；深测耗时较长，调用方应设足够的超时。
+	// 单卡接口仍等待结果，但实际检测使用服务生命周期：浏览器断开不取消。
+	// work 中保留排队/运行状态，重新打开页面后仍可查询，且不会重复提交。
 	s.wg.Add(1)
 	defer s.wg.Done()
-	s.runGated(ctx, tierID, model, depth)
-	return nil
+	return s.runGated(lifecycle, tierID, model, depth)
 }
 
-// TriggerAll 一键检测全部 tier×model 组合，并发执行并等全部结束。
-//
-// 与 TriggerManual 的差别：
-//   - 不受去重窗口约束。一键检测是管理员的明确意图，若因某个组合刚被
-//     单独触发过就整批拒绝，这个按钮会变得不可预期。
-//   - 返回每个组合的结果而非首个错误：8 个里 1 个失败时，其余 7 个的
-//     结果仍然有效，调用方需要知道具体是哪个失败了。
-//
-// 同步执行同 TriggerManual：调用方据此知道任务是否真被受理。
-// 并发由 schedule.concurrency 闸门控制，当前配置为 8，即一次全开。
-func (s *Scheduler) TriggerAll(ctx context.Context, depth string) ([]ComboResult, error) {
-	if depth != store.DepthShallow && depth != store.DepthDeep {
-		return nil, fmt.Errorf("未知检测深度 %q", depth)
-	}
-
-	snap := s.live.Current()
-	type job struct{ tierID, model string }
-	var jobs []job
-	for _, tier := range snap.Cfg.Tiers {
-		for _, model := range tier.EffectiveModels(snap.Cfg.DefaultModels) {
-			jobs = append(jobs, job{tier.ID, model})
-		}
-	}
-	if len(jobs) == 0 {
-		return nil, fmt.Errorf("没有配置任何 tier×model 组合")
-	}
-
-	// 占闸门。上一轮没跑完就直接拒绝，而不是排队——排队等于把重复点击
-	// 累积成好几轮，运维等的时候看不出自己已经排了三轮。
-	if err := s.claimBatch(); err != nil {
+// TriggerAll is the synchronous scheduler entry point, also used by tests.
+// HTTP handlers use StartBatch so their request context never owns paid work.
+// scopeID 语义同 StartBatch：空串为全部范围。
+func (s *Scheduler) TriggerAll(ctx context.Context, depth, scopeID string) ([]ComboResult, error) {
+	jobs, err := s.prepareBatch(depth, scopeID)
+	if err != nil {
 		return nil, err
 	}
-	defer s.releaseBatch()
-
-	results := make([]ComboResult, len(jobs))
-	var wg sync.WaitGroup
 	s.wg.Add(1)
 	defer s.wg.Done()
-
-	for i, j := range jobs {
-		wg.Add(1)
-		go func(idx int, tierID, model string) {
-			defer wg.Done()
-			results[idx] = ComboResult{TierID: tierID, Model: model}
-
-			// 记入去重窗口：一键检测后紧接着点单卡触发会被正常拦下。
-			s.markTriggered(tierID, model, depth)
-
-			select {
-			case s.sem <- struct{}{}:
-			case <-ctx.Done():
-				results[idx].Error = "已取消"
-				return
-			}
-			defer func() { <-s.sem }()
-
-			if err := s.prober.RunOnce(ctx, tierID, model, depth); err != nil {
-				results[idx].Error = err.Error()
-				s.logger.Warn("一键检测中单个组合失败",
-					"tier", tierID, "model", model, "depth", depth, "err", err)
-				return
-			}
-			results[idx].OK = true
-		}(i, j.tierID, j.model)
-	}
-	wg.Wait()
-
-	return results, nil
+	return s.runBatch(ctx, jobs, depth), nil
 }
 
 // ComboResult 是一键检测中单个组合的结果。
@@ -273,24 +257,6 @@ type ComboResult struct {
 	Model  string `json:"model"`
 	OK     bool   `json:"ok"`
 	Error  string `json:"error,omitempty"`
-}
-
-// markTriggered 无条件记录触发时刻，不做窗口判断。
-// claimBatch 占用一键全测的单飞闸门，已在跑则报错。
-func (s *Scheduler) claimBatch() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.batchRunning {
-		return ErrBatchRunning
-	}
-	s.batchRunning = true
-	return nil
-}
-
-func (s *Scheduler) releaseBatch() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.batchRunning = false
 }
 
 func (s *Scheduler) markTriggered(tierID, model, depth string) {
@@ -316,11 +282,11 @@ func (s *Scheduler) claimTrigger(tierID, model, depth string) error {
 
 func (s *Scheduler) isConfigured(tierID, model string) bool {
 	cfg := s.live.Current().Cfg
-	for _, t := range cfg.Tiers {
+	for _, t := range cfg.QualityScopes() {
 		if t.ID != tierID {
 			continue
 		}
-		for _, m := range t.EffectiveModels(cfg.DefaultModels) {
+		for _, m := range t.TestModels(cfg.DefaultModels) {
 			if m == model {
 				return true
 			}

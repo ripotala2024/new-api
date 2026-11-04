@@ -117,20 +117,21 @@ export function dimensionTone(score: number, max: number): Tone {
 }
 
 /**
- * 维度中文名。claude 与 codex 是两套不相交的维度体系，这里合并收录。
+ * 维度展示名，与官网检测结果的指标名称保持一致。
+ * claude 与 codex 是两套不相交的维度体系，这里合并收录。
  * 未列出的维度原样显示键名，不隐藏——cctest 新增维度时至少能看到它存在。
  */
 export const DIMENSION_LABELS: Record<string, string> = {
   // claude 体系（11 维）
-  tag_check: '标签检测',
+  tag_check: 'Token 注入',
   stream_structure: '流结构校验',
-  non_stream: '非流校验',
-  websearch: '联网搜索',
-  signature_proto: '签名协议',
+  non_stream: '非流结构校验',
+  websearch: 'WebSearch',
+  signature_proto: '签名校验',
   output_config: '结构化输出',
-  server_tool: '服务端工具',
+  server_tool: '工具调用',
   knowledge: '知识库检测',
-  model_attribution: '指纹归因',
+  model_attribution: 'LLM 指纹验证',
   doc_recognition: '文档识别',
   image_recognition: '图片识别',
   // codex 体系（8 维）：前四项为 claude 体系没有的维度

@@ -49,6 +49,7 @@ func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
 	// 内部细节（错因、状态码、上游协议）由 SanitizeProbe 挡住。
 	mux.Handle("GET /api/config", s.publicGate(http.HandlerFunc(s.handleConfig)))
 	mux.Handle("GET /api/overview", s.publicGate(http.HandlerFunc(s.handleOverview)))
+	mux.Handle("GET /api/quality/trend", s.publicGate(http.HandlerFunc(s.handleQualityTrend)))
 	mux.Handle("GET /api/detail", s.publicGate(http.HandlerFunc(s.handleDetail)))
 	mux.Handle("GET /api/runs", s.publicGate(http.HandlerFunc(s.handleRuns)))
 	mux.Handle("GET /api/availability", s.publicGate(http.HandlerFunc(s.handleAvailability)))
@@ -58,6 +59,7 @@ func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
 	mux.Handle("GET /api/history", auth.RequireAdmin(http.HandlerFunc(s.handleHistory)))
 	mux.Handle("GET /api/runs/{id}/raw", auth.RequireAdmin(http.HandlerFunc(s.handleRunRaw)))
 	mux.Handle("POST /api/probe", auth.RequireAdmin(http.HandlerFunc(s.handleProbe)))
+	mux.Handle("GET /api/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleBatchStatus)))
 	mux.Handle("POST /api/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleProbeAll)))
 	mux.Handle("POST /api/availability/probe", auth.RequireAdmin(http.HandlerFunc(s.handleAvailabilityProbe)))
 	mux.Handle("POST /api/availability/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleAvailabilityProbeAll)))

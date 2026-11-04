@@ -49,7 +49,7 @@ export default function Login({ onSuccess, initialError = '' }: Props) {
       };
       // sessionStorage 由 SessionProvider.loginSuccess 统一写入
       onSuccess(session);
-      navigate('/app/token', { replace: true });
+      navigate('/app/notice', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : '查询失败');
     } finally {

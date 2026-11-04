@@ -93,6 +93,20 @@ func (s *Snapshot) AvailNextRun(tierID string, from time.Time) (time.Time, bool)
 // 可能。而公开页是信任背书，停了却还挂着旧的「官方」判定是最坏的失效模式。
 func (s *Snapshot) NextRun(tierID string, from time.Time) (time.Time, bool) {
 	sched := s.DeepSchedule(tierID)
+	if sched == nil && s.Cfg.QualityByGroup {
+		var earliest time.Time
+		for _, scope := range s.Cfg.QualityScopes() {
+			if scope.ParentTierID != tierID {
+				continue
+			}
+			if schedule := s.DeepSchedule(scope.ID); schedule != nil {
+				if next, ok := schedule.Next(from); ok && (earliest.IsZero() || next.Before(earliest)) {
+					earliest = next
+				}
+			}
+		}
+		return earliest, !earliest.IsZero()
+	}
 	if sched == nil {
 		return time.Time{}, false
 	}
@@ -238,7 +252,10 @@ func (s *Snapshot) parseDeepSchedules(cfg *config.Config) {
 		return
 	}
 	s.deepByTier = make(map[string]*cron.Schedule, len(cfg.Tiers))
-	for _, tier := range cfg.Tiers {
+	for _, tier := range cfg.QualityScopes() {
+		if len(tier.TestModels(cfg.DefaultModels)) == 0 {
+			continue
+		}
 		expr := tier.EffectiveCron(cfg.Schedule.Deep.Cron)
 		sched, err := cron.Parse(expr)
 		if err != nil {

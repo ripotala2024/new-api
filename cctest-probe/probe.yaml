@@ -11,6 +11,11 @@
 # 质量（智力）检测的目标站。cctest 会自动追加 /v1/messages
 target_url: ${CCP_TARGET_URL}
 
+# 按分组检测质量，使用本列表对应站点的分组令牌。
+# 旧的档位检测记录保留；新记录按分组 ID 独立存储，不混用旧评分。
+quality_by_group: true
+group_quality_target_url: ${CCP_AVAIL_BASE_URL}
+
 # cctest.ai 接入
 cctest:
   api_key: ${CCP_CCTEST_KEY}
@@ -19,83 +24,37 @@ cctest:
   task_timeout: 15m # 单任务上限，深测 11 轮可能数分钟
   max_retries: 2 # 平台侧失败（5xx/网络）的重试次数
 
-# 只跑深测。节奏按档位排，见下面 tiers[].cron。
-#
-# 浅测（attribution_only）已停用：它拿不到各维度明细，看板上只能显示一个
-# 归因结论，判断不了"问题出在哪"。既然每次检测都占 1 credit，
-# 不如一律深测拿全量信息。
-# shallow 的解析与落库代码保留（cctest 仍支持，历史记录里也还有浅测数据），
-# 只是不再由调度器发起。
+# 模型质量仅跑深测。分组继承所属档位的节奏，使用分组自己的 sk。
+# schedule.deep.cron 是未单独配置档位时的兜底节奏。
 schedule:
   deep:
-    # 这里是**兜底节奏**，只对没写 cron 的档位生效。
-    # 实际各档节奏写在下面 tiers[].cron，按档位重要度分别排。
     cron: "0 */4 * * *"
-    # 不跑 token 用量审计：倍率与缓存命中不在关注范围内，
-    # 关掉可少一轮额外请求。关掉后 cctest 不返回 tokenAudit，
-    # 页面上倍率/缓存命中两项也随之不显示。
     check_token_usage: false
     enabled: true
-
-  # 并发闸门。取 8 是为了容下一键全测（2+4+2=8 个组合齐发）。
-  # 定时任务的峰值更低：2 档与 3 档在 00:00/04:00/08:00… 重叠时 4+2=6 个，
-  # 1 档的 03:00 与谁都不撞。
-  #
-  # 用量：1 档 2×1 + 2 档 4×6 + 3 档 2×12 = 每天 50 次深测（约 50 credit）。
-  # 每条深测内部跑 11 轮请求，都会真实打到目标站并计费。
-  # 改档位模型数或节奏后记得回来核一遍这个数。
   concurrency: 8
 
-# 档位。顺序即页面展示顺序。
-# models 可混配 claude-* 与 gpt-*，两类检测都要覆盖。
-# provider 由模型名前缀自动归类（claude-* → claude，gpt-*/codex-* → codex），
-# 命名不规则时可写成 "模型名@provider" 显式覆盖，例如 my-alias@codex
-#
-# default_models 刻意留空：三档的模型集合各不相同，没有公共子集可抽。
-# 留着一份谁都不用的默认值，下次改它的人会以为生效了。
-# 新增档位时若与某档相同，直接把 models 抄一遍比重建默认值更清楚。
-
+# 档位是看板分类与调度节奏；分组模式不再使用档位级 sk 或模型清单。
+# 分组及全部模型统一在 availability.groups 中维护。
 tiers:
   - id: tier1
     name: 1 档
-    sk: ${CCP_SK_TIER1}
-    cron: "0 3 * * *" # 每天 1 次（凌晨 3 点，错开整点高峰）
-    # 1 档只供 gpt，不含 claude。
-    models:
-      - gpt-6.1-sol
-      - gpt-6-astra
-    # 可用性清单必须与该档实际供应的模型一致：配上该档无权的模型会得到
-    # 503 model_not_found 的持续 down，而成因是配置错而非上游故障
-    # （见 docs/probe-contract.md §4）。
+    cron: "0 3 * * *" # 每天凌晨 3 点
   - id: tier2
     name: 2 档
-    sk: ${CCP_SK_TIER2}
-    cron: "0 */4 * * *" # 每 4 小时 1 次，每天 6 次
-    # 2 档不提供 gpt-6-astra，换成 gpt-5.6-sol。
-    models:
-      - claude-opus-5-5
-      - claude-sonnet-5-5
-      - gpt-6.1-sol
-      - gpt-5.6-sol
+    cron: "0 */4 * * *" # 每 4 小时
   - id: tier3
     name: 3 档
-    sk: ${CCP_SK_TIER3}
-    cron: "0 */2 * * *" # 每 2 小时 1 次，每天 12 次
-    models:
-      - gpt-5.6-sol
-      - gpt-6.1-sol
+    cron: "0 */2 * * *" # 每 2 小时
 
-# 可用性检测：自己直连 target_url 发最小请求，回答"此刻通不通"。
-#
-# 与上面的质量检测（cctest + schedule）完全独立。不复用 tiers[].cron 的理由：
-# 那是"多久查一次掺假"（小时/天级，每次烧 cctest credit），这是"多久问一次
-# 通不通"（分钟级，免费）。共用一个节奏，要么可用性迟钝到没有意义，要么质量
-# 检测把 credit 烧穿。
+# 可用性检测直接发最小请求，不经 cctest.ai；节奏独立于质量检测。
+# 两个看板共用分组模型清单、testing_disabled 与 excluded_models。
+# testing_disabled: true 保留展示，整组不检测；disabled: true 则隐藏已下线线路。
+# excluded_models 保留模型展示，仅排除检测；图片模型默认加入该列表。
 availability:
   enabled: true
 
-  # 可用性检测的目标站。**与上面的 target_url（质量检测）是两个站**，
-  # 故用两个独立的环境变量，不共用一个。
+  # 可用性检测的目标站。当前 group_quality_target_url 显式引用同一个变量，
+  # 分组质量检测因此使用本站分组令牌；旧 target_url 仅用于旧档位模式。
   #
   # 启用时必须显式配置，不回落 target_url：回落会让一次配置遗漏变成
   # "对着错误的站点报告可用率"，而那种错误在看板上看不出来。
@@ -152,6 +111,7 @@ availability:
       sk: ${CCP_AVAIL_SK_TIER1_G1}
       models:
         - claude-fable-5
+        - claude-fable-5-thinking
         - claude-opus-5-5
         - claude-haiku-5-5
         - gpt-6.1-sol
@@ -163,18 +123,20 @@ availability:
       tier: tier1
       name: 1-Claude专属1-AWS直连
       sk: ${CCP_AVAIL_SK_TIER1_G2}
+      # AWS 直连默认不检测，保留分组及模型展示；配置页可开启。
+      testing_disabled: true
       models:
         - claude-opus-4-6
+        - mco-4
         - claude-opus-4-7
         - claude-opus-4-8
+        - mco-7
+        - mco-8
         - claude-haiku-4-5
-        - claude-sonnet-4-5-20250929
         - claude-sonnet-4-6
-        - claude-opus-4-5
-        - claude-sonnet-4-5
-        - claude-haiku-4-5-20251001
-        - claude-opus-4-5-20251101
         - claude-sonnet-5
+        - mcs-5
+        - mch-1
         - claude-fable-5
         - claude-opus-5
         - claude-opus-5-5
@@ -186,10 +148,12 @@ availability:
       models:
         - claude-opus-4-6
         - claude-sonnet-4-6
-        - claude-haiku-4-5-20251001
-        - claude-haiku-4-5
+        - mcs-5
+        - mco-4
         - claude-opus-4-7
+        - mco-7
         - claude-opus-4-8
+        - mco-8
         - claude-sonnet-5
         - claude-fable-5
         - claude-opus-5
@@ -200,9 +164,12 @@ availability:
       tier: tier1
       name: 2-Gemini专用1-稳定
       sk: ${CCP_AVAIL_SK_TIER1_G4}
+      # 图片模型默认只展示，配置页可调整排除清单。
+      excluded_models:
+        - gemini-3-pro-image
+        - gemini-3.1-flash-image
       models:
         - gemini-2.5-flash
-        - gemini-2.5-pro
         - gemini-3-flash-preview
         - gemini-3-pro-image
         - gemini-3.1-flash-image
@@ -213,10 +180,18 @@ availability:
         - gemini-3.6-flash
         - gemini-3.7-flash
         - gemini-3.8-flash
+        - mgg-2
+        - mgg-7
     - id: tier1-g5
       tier: tier1
       name: 3-OpenAI专用1-优质
       sk: ${CCP_AVAIL_SK_TIER1_G5}
+      # 图片模型默认只展示，配置页可调整排除清单。
+      excluded_models:
+        - gpt-image-1.5
+        - gpt-image-2
+        - gpt-image-2.5-flare
+        - gpt-image-2.5-sunburst
       models:
         - gpt-6.1-sol
         - gpt-6-sol
@@ -225,16 +200,20 @@ availability:
         - gpt-5.6-terra
         - gpt-5.6-sol
         - gpt-5.6-luna
-        - gpt-5.5-pro
         - gpt-5.5
         - gpt-5.4-pro
         - gpt-5.4-nano
-        - gpt-5.2-codex
         - gpt-5.2
-        - gpt-5.1-codex
-        - gpt-5.1
-        - gpt-5-codex
-        - gpt-5
+        - gpt-5.3-codex
+        - gpt-5.4
+        - gpt-5.4-mini
+        - gpt-image-1.5
+        - gpt-image-2
+        - gpt-image-2.5-flare
+        - gpt-image-2.5-sunburst
+        - codex-auto-review
+        - mog-2
+        - mog-3
     - id: tier1-g6
       tier: tier1
       name: 5-企业级国产大模型-优质-原价直连
@@ -245,7 +224,6 @@ availability:
         - deepseek-v4-pro
         - deepseek-v4.1-flash
         - glm-5.3
-        - kimi-k2.5
         - kimi-k2.6
         - kimi-k2.7-code
         - kimi-k2.7-code-highspeed
@@ -281,8 +259,6 @@ availability:
         - deepseek-v4-pro
         - deepseek-v4-pro-0813
         - deepseek-v4.1-flash
-        - glm-5
-        - glm-5.1
         - glm-5.2
         - glm-5.3
         - glm-5.3-flash
@@ -295,12 +271,9 @@ availability:
         - deepseek-v4-pro-0813
         - glm-5.2
         - qwen-plus
-        - qwen3-max
-        - qwen3-max-preview
         - qwen3.5-flash
         - qwen3.5-plus
         - qwen3.6-flash
-        - qwen3.6-max-preview
         - qwen3.6-plus
         - qwen3.7-flash
         - qwen3.7-max
@@ -321,26 +294,23 @@ availability:
       name: 5-企业级国产大模型-优质
       sk: ${CCP_AVAIL_SK_TIER1_G12}
       models:
-        - qwen3-vl-plus
-        - qwen3-vl-flash
-        - qwen3-max-preview
-        - qwen3-max-2026-01-23
-        - qwen3-max
-        - minimax-m3
-        - kimi-k2.6
-        - kimi-k2.5
-        - glm-5.3-flash
-        - glm-5.3
-        - glm-5.2
-        - glm-5.1
-        - glm-5
-        - glm-4.7
-        - deepseek-v4.1-flash
         - deepseek-v4-pro
-        - deepseek-v3.2
-        - deepseek-v3.1
-        - deepseek-v3
-        - deepseek-r1
+        - deepseek-v4.1-flash
+        - glm-5
+        - glm-5.1
+        - glm-5.2
+        - glm-5.3
+        - glm-5.3-flash
+        - kimi-k2.6
+        - minimax-m3
+        - qwen3.5-flash
+        - qwen3.5-plus
+        - qwen3.6-flash
+        - qwen3.6-plus
+        - qwen3.7-flash
+        - qwen3.7-max
+        - qwen3.7-plus
+        - qwen3.8-max
     - id: tier2-g1
       tier: tier2
       name: 1-Claude专属2-CC专用
@@ -361,8 +331,12 @@ availability:
         - claude-opus-5-5
         - claude-sonnet-4-5
         - claude-sonnet-4-5-20250929
-        - claude-sonnet-5
         - claude-sonnet-5-5
+        - mch-1
+        - mco-1
+        - mco-4
+        - mco-7
+        - mcs-1
     - id: tier2-g2
       tier: tier2
       name: 1-Claude专属2-稳定性强
@@ -382,6 +356,10 @@ availability:
         - claude-sonnet-4-6
         - claude-sonnet-5
         - claude-sonnet-5-5
+        - mco-4
+        - mco-7
+        - mco-8
+        - mcs-5
     - id: tier2-g3
       tier: tier2
       name: 1-Claude专属2-稳定性适中
@@ -391,21 +369,21 @@ availability:
         - claude-haiku-4-5
         - claude-haiku-4-5-20251001
         - claude-haiku-5-5
-        - claude-opus-4-5
-        - claude-opus-4-5-20251101
         - claude-opus-4-6
         - claude-opus-4-7
         - claude-opus-4-8
         - claude-opus-5
         - claude-opus-5-5
-        - claude-sonnet-4-5
-        - claude-sonnet-4-5-20250929
         - claude-sonnet-4-6
         - claude-sonnet-5
         - claude-sonnet-5-5
         - grok-4.5
         - grok-4.6
         - grok-4.7
+        - mco-4
+        - mco-7
+        - mco-8
+        - mcs-5
     - id: tier2-g4
       tier: tier2
       name: 1-Claude专属2-精品-通用
@@ -423,15 +401,20 @@ availability:
         - claude-sonnet-4-6
         - claude-sonnet-5
         - claude-sonnet-5-5
+        - mco-4
+        - mco-7
+        - mco-8
+        - mcs-5
     - id: tier2-g5
       tier: tier2
       name: 2-Gemini专用2-普通
       sk: ${CCP_AVAIL_SK_TIER2_G5}
+      # 图片模型默认只展示，配置页可调整排除清单。
+      excluded_models:
+        - gemini-3.1-flash-image-preview
       models:
-        - gemini-2.5-flash
         - gemini-2.5-pro
         - gemini-3-flash-preview
-        - gemini-3-pro-image-preview
         - gemini-3-pro-preview
         - gemini-3.1-flash-image-preview
         - gemini-3.1-flash-lite
@@ -442,16 +425,19 @@ availability:
         - gemini-3.6-flash
         - gemini-3.7-flash
         - gemini-3.8-flash
+        - mgg-1
+        - mgg-2
+        - mgg-7
     - id: tier2-g6
       tier: tier2
       name: 3-OpenAI专用2-普通
       sk: ${CCP_AVAIL_SK_TIER2_G6}
+      # 图片模型默认只展示，配置页可调整排除清单。
+      excluded_models:
+        - gpt-image-2
       models:
         - gpt-4-1106-preview
         - gpt-4.1-mini
-        - gpt-5.4
-        - gpt-5.4-mini
-        - gpt-5.5
         - gpt-5.6-luna
         - gpt-5.6-sol
         - gpt-5.6-terra
@@ -459,11 +445,7 @@ availability:
         - gpt-6-sol
         - gpt-6.1-sol
         - gpt-image-2
-        - gpt-image-2-pro
         - codex-auto-review
-        - text-embedding-3-large
-        - text-embedding-3-small
-        - text-embedding-ada-002
     - id: tier2-g7
       tier: tier2
       name: 5-企业级国产大模型-普通
@@ -472,8 +454,6 @@ availability:
         - deepseek-v4-flash
         - deepseek-v4-pro
         - doubao-seed-2.0-pro
-        - glm-4.7
-        - glm-5.1
         - glm-5.2
         - glm-5.3
         - glm-5.3-flash
@@ -482,7 +462,6 @@ availability:
         - kimi-k2.7
         - kimi-k2.7-code
         - kimi-k3
-        - qwen3.7-flash
         - qwen3.7-max
         - qwen3.7-plus
         - qwen3.8-max
@@ -504,6 +483,11 @@ availability:
         - claude-sonnet-4-5-20250929
         - claude-sonnet-4-6
         - claude-sonnet-5
+        - mch-1
+        - mco-1
+        - mco-4
+        - mcs-1
+        - mcs-5
     - id: tier3-g2
       tier: tier3
       name: 1-Claude专属3-特价
@@ -524,6 +508,11 @@ availability:
         - claude-sonnet-4-6
         - claude-sonnet-5
         - claude-sonnet-5-5
+        - mch-1
+        - mco-1
+        - mco-4
+        - mcs-1
+        - mcs-5
     - id: tier3-g3
       tier: tier3
       name: 1-Claude专属3-独享
@@ -537,24 +526,25 @@ availability:
         - claude-opus-5
         - claude-sonnet-4-6
         - claude-sonnet-5
+        - mco-4
+        - mco-7
+        - mco-8
+        - mcs-5
     - id: tier3-g4
       tier: tier3
       name: 3-OpenAI专用3-特价
       sk: ${CCP_AVAIL_SK_TIER3_G4}
+      # 图片模型默认只展示，配置页可调整排除清单。
+      excluded_models:
+        - gpt-image-2
       models:
         - gpt-4.1-mini
-        - gpt-5.4
-        - gpt-5.4-mini
         - gpt-5.6-luna
         - gpt-5.6-sol
         - gpt-5.6-terra
         - gpt-6.1-sol
         - gpt-image-2
-        - gpt-image-2-pro
         - codex-auto-review
-        - text-embedding-3-large
-        - text-embedding-3-small
-        - text-embedding-ada-002
         - gpt-6-luna
 
 # 对外公开页

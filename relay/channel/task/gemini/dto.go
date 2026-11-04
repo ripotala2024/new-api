@@ -58,6 +58,13 @@ type operationResponse struct {
 		Encoding              string           `json:"encoding"`
 		Video                 string           `json:"video"`
 		GenerateVideoResponse struct {
+			// Gemini REST 实际返回 generatedSamples；generatedVideos 是 SDK 风格。
+			// 两者并存互为回退 —— Vertex 路径与上游将来的改名都兜得住，保留成本为零。
+			GeneratedSamples []struct {
+				Video struct {
+					URI string `json:"uri"`
+				} `json:"video"`
+			} `json:"generatedSamples"`
 			GeneratedVideos []struct {
 				Video struct {
 					URI string `json:"uri"`

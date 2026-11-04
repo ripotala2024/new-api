@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,6 +65,12 @@ type Group struct {
 	//
 	// 可在配置页热改（见 GroupOverride.Disabled）。写进 yaml 则是初值。
 	Disabled bool `yaml:"disabled"`
+	// TestingDisabled retains the route in both dashboards without issuing requests.
+	TestingDisabled bool     `yaml:"testing_disabled"`
+	ExcludedModels  []string `yaml:"excluded_models"`
+	// Visibility never changes scheduling; hidden models remain available to admins.
+	PublicHidden bool     `yaml:"public_hidden"`
+	HiddenModels []string `yaml:"hidden_models"`
 	// ClientProfile 为空或 ClientProfileClaudeCode。
 	//
 	// 做成分组级可选而非对所有 claude 分组无条件附加：判据是目标站策略会变，
@@ -170,7 +177,7 @@ func (c *Config) GroupsByTier(tierID string) []Group {
 func (a AvailabilityConfig) ActiveGroups() []Group {
 	out := make([]Group, 0, len(a.Groups))
 	for _, g := range a.Groups {
-		if !g.Disabled {
+		if !g.Disabled && !g.TestingDisabled {
 			out = append(out, g)
 		}
 	}
@@ -288,6 +295,32 @@ func (c *Config) validateGroups() error {
 			return fmt.Errorf(
 				"分组 %q 的 client_profile %q 非法，只能为空或 %q", id, g.ClientProfile, ClientProfileClaudeCode)
 		}
+		if c.QualityByGroup && tierIDs[id] {
+			return fmt.Errorf("分组 id %q 不能与档位 id 相同", id)
+		}
+		if err := validateGroupModels(id, g.ExcludedModels); err != nil {
+			return err
+		}
+		if err := validateGroupModels(id, g.HiddenModels); err != nil {
+			return err
+		}
+		for _, model := range g.HiddenModels {
+			if !slices.Contains(g.Models, model) {
+				return fmt.Errorf("分组 %q 的隐藏模型 %q 不在模型清单中", id, model)
+			}
+		}
+		for _, excluded := range g.ExcludedModels {
+			found := false
+			for _, model := range g.Models {
+				if model == excluded {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("分组 %q 的排除模型 %q 不在模型清单中", id, excluded)
+			}
+		}
 		if err := validateGroupModels(id, g.Models); err != nil {
 			return err
 		}
@@ -354,7 +387,7 @@ func (c *Config) tierAvailModelCount(tierID string) int {
 	n := 0
 	for _, g := range c.Availability.Groups {
 		if g.Tier == tierID && !g.Disabled {
-			n += len(g.Models)
+			n += len(g.ProbeModels())
 		}
 	}
 	return n

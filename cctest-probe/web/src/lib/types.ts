@@ -5,6 +5,25 @@
  * 所以前端必须按"键不存在就不渲染"处理，不要给默认值兜底——
  * 兜底会让脱敏后的页面显示出 0 分、空对象这类误导性内容。
  */
+export interface QualityBatch {
+  recovering: boolean;
+  id: number;
+  running: boolean;
+  total: number;
+  queued: number;
+  active: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  started_at: number;
+  finished_at: number;
+  jobs: Array<{
+    tier_id: string;
+    model: string;
+    state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+  }> | null;
+}
+
 export interface RunView {
   id: number;
   tier_id: string;
@@ -59,11 +78,14 @@ export interface TokenAudit {
 }
 
 export interface ComboModel {
+  skip_reason?: string;
   model: string;
   latest: RunView | null;
 }
 
 export interface TierView {
+  parent_tier_id?: string;
+  parent_tier_name?: string;
   id: string;
   name: string;
   models: ComboModel[];
@@ -71,6 +93,12 @@ export interface TierView {
 
 export interface OverviewResponse {
   tiers: TierView[];
+}
+
+export interface QualityTrendResponse {
+  from: number;
+  to: number;
+  runs: RunView[];
 }
 
 export interface ConfigResponse {
@@ -104,6 +132,7 @@ export type Depth = 'shallow' | 'deep';
  * 改了 yaml、重启、没反应、查不出原因。把覆盖关系摆在界面上，这件事就不会发生。
  */
 export interface SettingsResponse {
+  quality_by_group: boolean;
   /** 0 表示全部用 probe.yaml 初值，没有任何页面改动 */
   revision: number;
   note: string;
@@ -195,6 +224,10 @@ export interface TierOverride {
 }
 
 export interface GroupOverride {
+	public_hidden?: boolean;
+	hidden_models?: string[];
+  testing_disabled?: boolean;
+  excluded_models?: string[];
   /**
    * 空数组表示"清空"（该分组不做可用性检测），是允许的。
    * 这与质量侧 TierOverride.models 清空被后端拒绝相反，不要对齐两者。
@@ -251,6 +284,7 @@ export interface ProbeView {
 }
 
 export interface AvailModel {
+  skip_reason?: string;
   model: string;
   status: AvailStatus;
   latest: ProbeView | null;
@@ -344,6 +378,14 @@ export interface AvailabilitySettings {
  * probe.yaml，前三者是结构与凭据，后者是目标站策略。sk 不在这个结构里。
  */
 export interface AvailGroupSettings {
+	public_hidden: boolean;
+	public_hidden_yaml: boolean;
+	hidden_models: string[];
+	hidden_models_yaml: string[];
+  testing_disabled: boolean;
+  testing_disabled_yaml: boolean;
+  excluded_models: string[];
+  excluded_models_yaml: string[];
   id: string;
   tier: string;
   name: string;

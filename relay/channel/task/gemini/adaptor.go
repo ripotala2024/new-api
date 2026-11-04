@@ -234,10 +234,13 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 
 	ti.TaskID = taskcommon.EncodeLocalTaskID(op.Name)
 
-	if len(op.Response.GenerateVideoResponse.GeneratedVideos) > 0 {
-		if uri := op.Response.GenerateVideoResponse.GeneratedVideos[0].Video.URI; uri != "" {
-			ti.RemoteUrl = uri
-		}
+	// 优先 generatedSamples（Gemini REST 的实际字段名），空则回退 generatedVideos（SDK 风格）。
+	gvr := op.Response.GenerateVideoResponse
+	if len(gvr.GeneratedSamples) > 0 {
+		ti.RemoteUrl = gvr.GeneratedSamples[0].Video.URI
+	}
+	if ti.RemoteUrl == "" && len(gvr.GeneratedVideos) > 0 {
+		ti.RemoteUrl = gvr.GeneratedVideos[0].Video.URI
 	}
 
 	return ti, nil

@@ -178,8 +178,11 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 	properties := Properties{}
 	privateData := TaskPrivateData{}
 	if relayInfo != nil && relayInfo.ChannelMeta != nil {
+		// 这些渠道的轮询需要与提交时同一个 key：轮询默认用 ch.Key，仅当 privateData.Key
+		// 非空才覆盖；渠道配多 key 轮换时不持久化会导致轮询用错 key 查不到任务。
 		if relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeGemini ||
-			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi {
+			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi ||
+			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeXai {
 			privateData.Key = relayInfo.ChannelMeta.ApiKey
 		}
 		if relayInfo.UpstreamModelName != "" {
@@ -419,6 +422,19 @@ func (Task *Task) Update() error {
 	var err error
 	err = DB.Save(Task).Error
 	return err
+}
+
+// PersistQuota writes only the quota column.
+//
+// 差额结算与退款在任务状态已落库之后才改 task.Quota，那次赋值没有第二次写入机会，
+// 需要单独持久化。刻意只更新 quota 一列：带上 status 会绕过 UpdateWithStatus 的
+// CAS 保护，把并发进程已推进的状态覆盖回去。
+//
+// 用单列 Update 而非 Updates(struct)，使 quota 为 0（全额退款）时不被 GORM 的
+// 零值省略规则跳过。
+func (t *Task) PersistQuota() error {
+	return DB.Model(&Task{}).Where("id = ?", t.ID).
+		Update("quota", t.Quota).Error
 }
 
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).

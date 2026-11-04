@@ -112,6 +112,9 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 func (r *Runner) RunOnce(ctx context.Context, tierID, model, depth string) error {
 	var lastErr error
 	for attempt := 0; attempt <= platformRetryMax; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if attempt > 0 {
 			wait := platformRetryBase << uint(attempt-1)
 			r.logger.Info("平台侧失败，等待后重新发起检测",
@@ -146,6 +149,9 @@ func (r *Runner) runAttempt(ctx context.Context, tierID, model, depth string) (s
 	tier, ok := r.findTier(tierID)
 	if !ok {
 		return "", fmt.Errorf("未知档位 %q", tierID)
+	}
+	if reason := tier.SkipReason(model); reason != "" {
+		return "", fmt.Errorf("检测已跳过: %s", reason)
 	}
 	// 在花钱之前定出 provider：无法归类说明配置有问题，此时发起检测
 	// 只会得到按 claude 流程测 GPT 模型这种失真结果。
@@ -185,10 +191,10 @@ func (r *Runner) runAttempt(ctx context.Context, tierID, model, depth string) (s
 }
 
 // startWithRetry 发起检测，平台侧失败按指数退避重试到 MaxRetries 次。
-func (r *Runner) startWithRetry(ctx context.Context, tier config.Tier, model, provider, depth string) (string, error) {
+func (r *Runner) startWithRetry(ctx context.Context, tier config.QualityScope, model, provider, depth string) (string, error) {
 	cfg := r.cfg()
 	req := cctest.CheckRequest{
-		URL:      cfg.TargetURL,
+		URL:      tier.TargetURL,
 		APIKey:   tier.SK,
 		Model:    model,
 		Provider: provider,
@@ -248,6 +254,9 @@ func (r *Runner) pollUntilTerminal(ctx context.Context, runID int64, taskID stri
 	consecutiveErrs := 0
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		if r.now() >= deadline {
 			msg := fmt.Sprintf("任务 %s 超过 %s 未完成", taskID, cfg.CCTest.TaskTimeout)
 			if err := r.store.FailRun(ctx, runID, store.FailureTimeout, msg, r.now()); err != nil {
@@ -257,6 +266,9 @@ func (r *Runner) pollUntilTerminal(ctx context.Context, runID int64, taskID stri
 		}
 
 		res, err := r.client.GetResult(ctx, taskID)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		if err != nil {
 			var apiErr *cctest.APIError
 			// taskID 失效：cctest 侧已无此任务，继续轮询没有意义。
@@ -344,11 +356,11 @@ func (r *Runner) Resume(ctx context.Context) error {
 	return nil
 }
 
-func (r *Runner) findTier(tierID string) (config.Tier, bool) {
-	for _, t := range r.cfg().Tiers {
+func (r *Runner) findTier(tierID string) (config.QualityScope, bool) {
+	for _, t := range r.cfg().QualityScopes() {
 		if t.ID == tierID {
 			return t, true
 		}
 	}
-	return config.Tier{}, false
+	return config.QualityScope{}, false
 }

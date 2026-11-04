@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 )
 
 // LatestPerCombo 返回每个 tier×model 组合的最新一条记录。
@@ -18,6 +19,23 @@ func (s *Store) LatestPerCombo(ctx context.Context) ([]Run, error) {
 		 ORDER BY tier_id, model, id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("查询各组合最新记录: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanRuns(rows)
+}
+
+// LatestScoredPerCombo keeps dashboard cards on their last valid deep result.
+// Failed or incomplete attempts remain in history without replacing a score.
+func (s *Store) LatestScoredPerCombo(ctx context.Context) ([]Run, error) {
+	rows, err := s.db.QueryContext(ctx, runSelectColumns+` FROM probe_runs r
+		 WHERE r.id = (
+		     SELECT id FROM probe_runs
+		      WHERE tier_id=r.tier_id AND model=r.model AND depth=?
+		        AND status=? AND total_score IS NOT NULL
+		      ORDER BY started_at DESC, id DESC LIMIT 1
+		 ) ORDER BY tier_id, model`, DepthDeep, StatusDone)
+	if err != nil {
+		return nil, fmt.Errorf("查询各组合最近有效评分: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	return scanRuns(rows)
@@ -41,6 +59,23 @@ func (s *Store) TrendPoints(ctx context.Context, tierID, model, depth string, li
 	}
 	defer func() { _ = rows.Close() }()
 	return scanRuns(rows)
+}
+
+// QualityTrend returns the latest seven successful, scored deep checks in chronological
+// order. The lower bound only enforces the public history retention policy.
+func (s *Store) QualityTrend(ctx context.Context, tierID, model string, from, to int64) ([]Run, error) {
+	rows, err := s.db.QueryContext(ctx, runSelectColumns+` FROM probe_runs
+		 WHERE tier_id=? AND model=? AND depth=? AND started_at>=? AND started_at<=?
+		   AND status=? AND total_score IS NOT NULL
+		 ORDER BY started_at DESC, id DESC LIMIT 7`,
+		tierID, model, DepthDeep, from, to, StatusDone)
+	if err != nil {
+		return nil, fmt.Errorf("查询最近七次质量趋势: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	runs, err := scanRuns(rows)
+	slices.Reverse(runs)
+	return runs, err
 }
 
 // RunsByCombo 分页取某组合的历史记录。

@@ -29,7 +29,8 @@ const (
 // 类型依赖。不构成环（scheduler 不依赖 httpapi），接口本身仍是测试缝。
 type Trigger interface {
 	TriggerManual(ctx context.Context, tierID, model, depth string) error
-	TriggerAll(ctx context.Context, depth string) ([]scheduler.ComboResult, error)
+	StartBatch(depth, scopeID string) (scheduler.BatchStatus, error)
+	BatchStatus() scheduler.BatchStatus
 }
 
 // AvailTrigger 是 handler 对可用性调度器的要求。
@@ -61,14 +62,17 @@ func (s *Server) cfg() *config.Config { return s.live.Current().Cfg }
 // tierView 是 /api/config 与 /api/overview 共用的档位骨架。
 // 绝不含 sk —— 这个结构体就是"对外能说什么"的边界。
 type tierView struct {
-	ID     string           `json:"id"`
-	Name   string           `json:"name"`
-	Models []comboModelView `json:"models"`
+	ParentTierID   string           `json:"parent_tier_id,omitempty"`
+	ParentTierName string           `json:"parent_tier_name,omitempty"`
+	ID             string           `json:"id"`
+	Name           string           `json:"name"`
+	Models         []comboModelView `json:"models"`
 }
 
 type comboModelView struct {
-	Model  string   `json:"model"`
-	Latest *RunView `json:"latest"`
+	SkipReason string   `json:"skip_reason,omitempty"`
+	Model      string   `json:"model"`
+	Latest     *RunView `json:"latest"`
 }
 
 // handleSession 告知前端当前是否为管理员，决定渲染哪一层。
@@ -96,31 +100,37 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 // handleConfig 下发档位与模型清单供前端渲染骨架。
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tiers":      s.tierSkeleton(),
-		"target_url": s.cfg().TargetURL,
+		"tiers":      s.tierSkeleton(s.auth.IsAdmin(r)),
+		"target_url": s.cfg().QualityTargetURL(),
 	})
 }
 
 // tierSkeleton 返回不含任何检测数据的档位骨架。
-func (s *Server) tierSkeleton() []tierView {
+func (s *Server) tierSkeleton(isAdmin bool) []tierView {
 	cfg := s.cfg()
 	out := make([]tierView, 0, len(cfg.Tiers))
-	for _, t := range cfg.Tiers {
-		models := t.EffectiveModels(cfg.DefaultModels)
+	for _, t := range cfg.QualityCatalogScopes() {
+		if t.Group != nil && (t.Group.Disabled || t.Group.PublicHidden) && !isAdmin {
+			continue
+		}
+		models := t.CatalogModels(cfg.DefaultModels)
 		mv := make([]comboModelView, 0, len(models))
 		for _, m := range models {
-			mv = append(mv, comboModelView{Model: m})
+			if !isAdmin && t.Group != nil && !t.Group.PubliclyVisible(m) {
+				continue
+			}
+			mv = append(mv, comboModelView{Model: m, SkipReason: t.SkipReason(m)})
 		}
-		out = append(out, tierView{ID: t.ID, Name: t.Name, Models: mv})
+		out = append(out, tierView{ID: t.ID, Name: t.Name, Models: mv, ParentTierID: t.ParentTierID, ParentTierName: t.ParentTierName})
 	}
 	return out
 }
 
-// handleOverview 返回主看板数据：按配置顺序分组的档位，每个模型的最新判定。
+// handleOverview 返回主看板数据：每个模型最近一次有评分的成功深测。
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	isAdmin := s.auth.IsAdmin(r)
 
-	latest, err := s.store.LatestPerCombo(r.Context())
+	latest, err := s.store.LatestScoredPerCombo(r.Context())
 	if err != nil {
 		s.fail(w, "查询最新状态", err)
 		return
@@ -132,7 +142,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 	// 以配置为骨架而非以数据为骨架：从未检测过的组合也要出现，
 	// 否则页面"少一行"，看不出是没测还是没配。
-	tiers := s.tierSkeleton()
+	tiers := s.tierSkeleton(isAdmin)
 	for ti := range tiers {
 		for mi := range tiers[ti].Models {
 			key := tiers[ti].ID + "|" + tiers[ti].Models[mi].Model
@@ -145,11 +155,30 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"tiers": tiers})
 }
 
+func (s *Server) handleQualityTrend(w http.ResponseWriter, r *http.Request) {
+	tierID, model := r.URL.Query().Get("tier"), r.URL.Query().Get("model")
+	if !s.isConfigured(tierID, model, s.auth.IsAdmin(r)) {
+		writeJSONError(w, http.StatusNotFound, "该档位未配置此模型")
+		return
+	}
+	isAdmin := s.auth.IsAdmin(r)
+	to := time.Now().Unix()
+	from := s.retentionFloor(isAdmin)
+	runs, err := s.store.QualityTrend(r.Context(), tierID, model, from, to)
+	if err != nil {
+		s.fail(w, "查询最近七次质量趋势", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"from": from, "to": to, "runs": SanitizeRuns(runs, isAdmin),
+	})
+}
+
 // handleDetail 返回单个组合的详情：浅深分离的趋势 + 历史记录。
 func (s *Server) handleDetail(w http.ResponseWriter, r *http.Request) {
 	tierID := r.URL.Query().Get("tier")
 	model := r.URL.Query().Get("model")
-	if !s.isConfigured(tierID, model) {
+	if !s.isConfigured(tierID, model, s.auth.IsAdmin(r)) {
 		writeJSONError(w, http.StatusNotFound, "该档位未配置此模型")
 		return
 	}
@@ -187,7 +216,7 @@ func (s *Server) handleDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 	tierID := r.URL.Query().Get("tier")
 	model := r.URL.Query().Get("model")
-	if !s.isConfigured(tierID, model) {
+	if !s.isConfigured(tierID, model, s.auth.IsAdmin(r)) {
 		writeJSONError(w, http.StatusNotFound, "该档位未配置此模型")
 		return
 	}
@@ -252,7 +281,7 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	// 只允许配置里声明过的组合。不校验就等于把我们的 sk 与 credit
 	// 变成一个任人调用的公开检测服务。
-	if !s.isConfigured(body.Tier, body.Model) {
+	if !s.isConfigured(body.Tier, body.Model, true) {
 		writeJSONError(w, http.StatusBadRequest, "该档位未配置此模型")
 		return
 	}
@@ -265,6 +294,12 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	for _, scope := range s.cfg().QualityCatalogScopes() {
+		if scope.ID == body.Tier && scope.SkipReason(body.Model) != "" {
+			writeJSONError(w, http.StatusBadRequest, "该模型未启用质量检测或检测接口不支持")
+			return
+		}
+	}
 	if err := s.trigger.TriggerManual(r.Context(), body.Tier, body.Model, body.Depth); err != nil {
 		// 去重窗口内重复触发也走这里，对调用方是正常的拒绝而非服务故障。
 		writeJSONError(w, http.StatusConflict, err.Error())
@@ -273,14 +308,13 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// handleProbeAll 一键深测全部 8 个组合，并发跑完后返回逐组合结果。仅管理员。
+// handleProbeAll accepts background work and returns before any long polling.
 //
-// 整体返回 200 即使部分组合失败：失败详情在 results 里逐条给出，
-// 让前端能标出"哪两个没测成"，而不是把整批当成失败。
+// scope 查询参数限定只测一个检测范围（看板上的一个分组 Tab）；省略则测全部，
+// 老客户端不带这个参数时语义不变。
 func (s *Server) handleProbeAll(w http.ResponseWriter, r *http.Request) {
-	results, err := s.trigger.TriggerAll(r.Context(), store.DepthDeep)
+	status, err := s.trigger.StartBatch(store.DepthDeep, r.URL.Query().Get("scope"))
 	if err != nil {
-		// 409 专指"上一轮还在跑"：前端据此提示等待，而不是报成参数错误。
 		if errors.Is(err, scheduler.ErrBatchRunning) {
 			writeJSONError(w, http.StatusConflict, err.Error())
 			return
@@ -288,19 +322,11 @@ func (s *Server) handleProbeAll(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	writeJSON(w, http.StatusAccepted, status)
+}
 
-	okCount := 0
-	for _, res := range results {
-		if res.OK {
-			okCount++
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "ok",
-		"total":   len(results),
-		"ok":      okCount,
-		"results": results,
-	})
+func (s *Server) handleBatchStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.trigger.BatchStatus())
 }
 
 // retentionFloor 返回查询的时间下界。公开面按 public.retention_days 回溯，
@@ -321,15 +347,15 @@ func (s *Server) pageLimit(r *http.Request) int {
 	return n
 }
 
-func (s *Server) isConfigured(tierID, model string) bool {
+func (s *Server) isConfigured(tierID, model string, isAdmin bool) bool {
 	cfg := s.cfg()
-	for _, t := range cfg.Tiers {
+	for _, t := range cfg.QualityCatalogScopes() {
 		if t.ID != tierID {
 			continue
 		}
-		for _, m := range t.EffectiveModels(cfg.DefaultModels) {
+		for _, m := range t.CatalogModels(cfg.DefaultModels) {
 			if m == model {
-				return true
+				return isAdmin || t.Group == nil || t.Group.PubliclyVisible(model)
 			}
 		}
 		return false
