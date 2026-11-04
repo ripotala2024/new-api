@@ -8,6 +8,9 @@ import (
 type RequestInput struct {
 	Headers map[string]string
 	Body    []byte
+	// Usage carries task usage facts for u("<field>") lookups. Submission
+	// freezes request-derived estimates; settlement overlays measured facts.
+	Usage map[string]any
 }
 
 // TokenParams holds all token dimensions passed into an Expr evaluation.
@@ -49,6 +52,13 @@ type BillingSnapshot struct {
 	EstimatedTier             string  `json:"estimated_tier"`
 	QuotaPerUnit              float64 `json:"quota_per_unit"`
 	ExprVersion               int     `json:"expr_version"`
+	// TaskUsageBilling marks a task usage expression, whose output is already
+	// the request's dollar cost and must not be divided by one million.
+	TaskUsageBilling bool `json:"task_usage_billing,omitempty"`
+	// UsageFacts are the facts frozen at submission. Completion facts overlay
+	// these key by key, so measured values replace estimates while facts the
+	// completion hook omits retain their submission values.
+	UsageFacts map[string]any `json:"usage_facts,omitempty"`
 }
 
 // TieredResult holds everything needed after running tiered settlement.

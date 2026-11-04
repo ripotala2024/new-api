@@ -45,6 +45,13 @@ type TaskAdaptor interface {
 	// Return nil to use the base model price without extra ratios.
 	EstimateBilling(c *gin.Context, info *relaycommon.RelayInfo) map[string]float64
 
+	// EstimateUsageFacts returns submit-time usage facts for expression-based
+	// task billing (e.g. {"tokens": 8e6, "resolution": "1080p"}). The facts are
+	// frozen in the billing snapshot and later overlaid by completion facts.
+	// Return nil when the adaptor has no usage expression support. Models
+	// explicitly configured for expression billing must then reject submission.
+	EstimateUsageFacts(c *gin.Context, info *relaycommon.RelayInfo) map[string]any
+
 	// AdjustBillingOnSubmit returns adjusted OtherRatios from the upstream
 	// submit response. Called after a successful DoResponse.
 	// If the upstream returned actual parameters that differ from the estimate
