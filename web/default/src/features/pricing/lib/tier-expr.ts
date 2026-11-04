@@ -272,7 +272,8 @@ export function evalExprLocally(
   exprStr: string,
   promptTokens: number,
   completionTokens: number,
-  extraTokenValues: ExtraTokenValues
+  extraTokenValues: ExtraTokenValues,
+  usageFacts?: Record<string, unknown>
 ): EvalResult {
   try {
     if (!exprStr || !exprStr.trim()) {
@@ -293,6 +294,15 @@ export function evalExprLocally(
       c: completionTokens,
       len,
       tier: tierFn,
+      // 任务用量事实。预览器拿不到真实请求，未提供的事实返回 undefined，
+      // 使分档条件落到默认分支，与后端「事实缺失按基准档」的行为一致。
+      u: (name: string) => usageFacts?.[String(name).trim()],
+      // header/param/has 在真实计费时才有请求上下文；预览器下返回空值，
+      // 保证引用它们的表达式能求值而不是报 "not defined"。
+      header: () => '',
+      param: () => null,
+      has: (source: unknown, substr: string) =>
+        source != null && substr !== '' && String(source).includes(substr),
       max: Math.max,
       min: Math.min,
       abs: Math.abs,
@@ -312,6 +322,21 @@ export function evalExprLocally(
     const message = e instanceof Error ? e.message : String(e)
     return { cost: 0, matchedTier: '', error: message }
   }
+}
+
+// extractUsageFactKeys 解析表达式里引用的 u("字段") 名称，按出现顺序去重。
+// 用于给预览器按需生成用量事实输入框。
+export function extractUsageFactKeys(exprStr: string): string[] {
+  if (!exprStr) return []
+  const keys: string[] = []
+  const pattern = /\bu\(\s*(['"])([^'"]+)\1\s*\)/g
+  let match = pattern.exec(exprStr)
+  while (match !== null) {
+    const key = match[2].trim()
+    if (key && !keys.includes(key)) keys.push(key)
+    match = pattern.exec(exprStr)
+  }
+  return keys
 }
 
 export function exprUsesExtraVars(exprStr: string): boolean {

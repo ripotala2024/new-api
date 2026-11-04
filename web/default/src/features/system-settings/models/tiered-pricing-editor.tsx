@@ -92,6 +92,7 @@ import {
   type VisualTier,
   createDefaultVisualConfig,
   evalExprLocally,
+  extractUsageFactKeys,
   exprUsesExtraVars,
   generateExprFromVisualConfig,
   getTierCacheMode,
@@ -896,7 +897,13 @@ function RawExprEditor({ exprString, onChange }: RawExprEditorProps) {
             {t('Functions')}: <code>tier(name, value)</code>, <code>max</code>,{' '}
             <code>min</code>, <code>ceil</code>, <code>floor</code>,{' '}
             <code>abs</code>, <code>header(name)</code>,{' '}
-            <code>param(path)</code>, <code>has(source, text)</code>
+            <code>param(path)</code>, <code>has(source, text)</code>,{' '}
+            <code>u(field)</code>
+          </div>
+          <div className='text-muted-foreground'>
+            {t(
+              'u(field) reads task usage facts such as tokens and resolution. Task expressions return the request cost in USD and are not divided by one million.'
+            )}
           </div>
         </AlertDescription>
       </Alert>
@@ -1377,11 +1384,55 @@ function CostEstimator({ effectiveExpr }: EstimatorProps) {
     [effectiveExpr]
   )
 
+  // 任务用量事实：从表达式里解析出引用的 u("字段")，为每个字段提供一个输入框，
+  // 这样分辨率这类分档条件可以在保存前直接试出命中的档位。
+  const usageFactKeys = useMemo(
+    () => extractUsageFactKeys(effectiveExpr),
+    [effectiveExpr]
+  )
+  const [usageFactInputs, setUsageFactInputs] = useState<
+    Record<string, string>
+  >({})
+
+  const usageFacts = useMemo(() => {
+    const facts: Record<string, unknown> = {}
+    for (const key of usageFactKeys) {
+      const text = (usageFactInputs[key] ?? '').trim()
+      const asNumber = Number(text)
+      if (text !== '' && !Number.isNaN(asNumber)) {
+        facts[key] = asNumber
+      } else if (text !== '') {
+        facts[key] = text
+      }
+      // 留空的事实不写入：枚举型落到表达式默认分支。
+    }
+    return facts
+  }, [usageFactKeys, usageFactInputs])
+
   const result = useMemo(
     () =>
-      evalExprLocally(effectiveExpr, promptTokens, completionTokens, extras),
-    [effectiveExpr, promptTokens, completionTokens, extras]
+      evalExprLocally(
+        effectiveExpr,
+        promptTokens,
+        completionTokens,
+        extras,
+        usageFacts
+      ),
+    [effectiveExpr, promptTokens, completionTokens, extras, usageFacts]
   )
+
+  // 表达式可能对缺失事实做出非数值运算（如 undefined * 单价）。
+  // 兜住非有限值，避免把 NaN 当成费用展示。
+  const displayResult = useMemo(() => {
+    if (result.error || Number.isFinite(result.cost)) return result
+    return {
+      ...result,
+      cost: 0,
+      error: t(
+        'The expression produced a non-numeric cost for the current usage facts. Check the field names and values.'
+      ),
+    }
+  }, [result, t])
 
   return (
     <div className='bg-muted/30 space-y-3 rounded-md border p-3'>
@@ -1440,26 +1491,51 @@ function CostEstimator({ effectiveExpr }: EstimatorProps) {
           })}
         </div>
       )}
+      {usageFactKeys.length > 0 && (
+        <div className='space-y-2'>
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Task usage facts reported by the provider (for example resolution). Leave blank to fall back to the default tier.'
+            )}
+          </p>
+          <div className='grid grid-cols-2 gap-3'>
+            {usageFactKeys.map((key) => (
+              <div key={key} className='space-y-1'>
+                <Label className='text-xs font-mono'>{key}</Label>
+                <Input
+                  value={usageFactInputs[key] ?? ''}
+                  onChange={(event) =>
+                    setUsageFactInputs((prev) => ({
+                      ...prev,
+                      [key]: event.target.value,
+                    }))
+                  }
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       <div
         className={cn(
           'rounded-md border p-3 text-sm',
-          result.error
+          displayResult.error
             ? 'border-destructive/50 bg-destructive/10 text-destructive'
             : 'border-primary/50 bg-primary/10'
         )}
       >
-        {result.error ? (
+        {displayResult.error ? (
           <span>
-            {t('Expression error')}: {result.error}
+            {t('Expression error')}: {displayResult.error}
           </span>
         ) : (
           <div className='flex items-center gap-2'>
             <span className='font-medium'>
-              {t('Estimated quota cost')}: {result.cost.toLocaleString()}
+              {t('Estimated quota cost')}: {displayResult.cost.toLocaleString()}
             </span>
-            {result.matchedTier && (
+            {displayResult.matchedTier && (
               <Badge variant='outline' className='text-xs'>
-                {t('Hit tier')}: {result.matchedTier}
+                {t('Hit tier')}: {displayResult.matchedTier}
               </Badge>
             )}
           </div>

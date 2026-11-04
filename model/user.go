@@ -1097,6 +1097,17 @@ func UpdateUserUsedQuotaAndRequestCount(id int, quota int) {
 	updateUserUsedQuotaAndRequestCount(id, quota, 1)
 }
 
+// UpdateUserUsedQuota 只调整累计用量，不增加请求次数。
+// 用于任务类的差额结算与失败退款：请求次数在提交阶段已经记过一次，
+// 结算只应修正金额，退款应把预扣的用量回减掉（quota 传负值）。
+func UpdateUserUsedQuota(id int, quota int) {
+	if common.BatchUpdateEnabled {
+		addNewRecord(BatchUpdateTypeUsedQuota, id, quota)
+		return
+	}
+	updateUserUsedQuotaAndRequestCount(id, quota, 0)
+}
+
 func updateUserUsedQuotaAndRequestCount(id int, quota int, count int) {
 	err := DB.Model(&User{}).Where("id = ?", id).Updates(
 		map[string]interface{}{

@@ -637,7 +637,10 @@ func RelayTask(c *gin.Context) {
 			ModelRatio:      relayInfo.PriceData.ModelRatio,
 			OtherRatios:     relayInfo.PriceData.OtherRatios,
 			OriginModelName: relayInfo.OriginModelName,
-			PerCallBilling:  common.StringsContains(constant.TaskPricePatches, relayInfo.OriginModelName) || relayInfo.PriceData.UsePrice,
+			// 用量表达式接管结算时不能再走按次计费分支，否则会跳过差额结算。
+			PerCallBilling: relayInfo.TieredBillingSnapshot == nil &&
+				(common.StringsContains(constant.TaskPricePatches, relayInfo.OriginModelName) || relayInfo.PriceData.UsePrice),
+			TieredSnapshot: relayInfo.TieredBillingSnapshot,
 		}
 		task.Quota = result.Quota
 		task.Data = result.TaskData

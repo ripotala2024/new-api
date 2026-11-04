@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -147,6 +148,53 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 		return nil
 	}
 	return map[string]float64{"video_input": ratio}
+}
+
+// EstimateUsageFacts 产出提交阶段的计费事实，供用量表达式求值与预扣。
+// 事实对所有 Seedance 模型都产出（含未登记的新版本），因此新模型只要在后台
+// 配好表达式即可计费，无需改代码。
+func (a *TaskAdaptor) EstimateUsageFacts(c *gin.Context, info *relaycommon.RelayInfo) map[string]any {
+	req, err := relaycommon.GetTaskRequest(c)
+	if err != nil {
+		return nil
+	}
+	if !IsSeedanceModel(info.OriginModelName) {
+		return nil
+	}
+	profile := GetVideoProfile(info.OriginModelName)
+	metadata := req.Metadata
+
+	stated, _ := metadata["duration"].(float64)
+	if sec, convErr := strconv.Atoi(req.Seconds); convErr == nil && sec > 0 {
+		stated = float64(sec)
+	}
+	if req.Duration > 0 {
+		stated = float64(req.Duration)
+	}
+	frames, _ := metadata["frames"].(float64)
+	seconds := ResolveSeconds(stated, int(frames), profile)
+
+	requested, _ := metadata["resolution"].(string)
+	resolution := ResolveResolution(requested, profile)
+
+	facts := map[string]any{
+		"tokens":     EstimateTokens(seconds, resolution),
+		"resolution": resolution,
+	}
+	// 所有模型都上报 video_input：早先声明该字段时保存的表达式才能继续命中无视频档。
+	if hasVideoInMetadata(metadata) {
+		facts["video_input"] = "video"
+	} else {
+		facts["video_input"] = "none"
+	}
+	if profile.audio {
+		generateAudio := true
+		if v, ok := metadata["generate_audio"].(bool); ok {
+			generateAudio = v
+		}
+		facts["generate_audio"] = generateAudio
+	}
+	return facts
 }
 
 // hasVideoInMetadata 直接检查 metadata 的 content 数组是否包含 video_url 条目，
@@ -338,6 +386,20 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		// 解析 usage 信息用于按倍率计费
 		taskResult.CompletionTokens = resTask.Usage.CompletionTokens
 		taskResult.TotalTokens = resTask.Usage.TotalTokens
+		// 用上游回传的真实用量覆盖提交时的估算事实。
+		// 只放入确实拿到的键：未上报的事实应保留估算值，不能被零值冲掉。
+		facts := map[string]any{}
+		if tokens := resTask.Usage.TotalTokens; tokens > 0 {
+			facts["tokens"] = float64(tokens)
+		} else if tokens := resTask.Usage.CompletionTokens; tokens > 0 {
+			facts["tokens"] = float64(tokens)
+		}
+		if res := strings.TrimSpace(resTask.Resolution); res != "" {
+			facts["resolution"] = strings.ToLower(res)
+		}
+		if len(facts) > 0 {
+			taskResult.UsageFacts = facts
+		}
 	case "failed":
 		taskResult.Status = model.TaskStatusFailure
 		taskResult.Progress = "100%"

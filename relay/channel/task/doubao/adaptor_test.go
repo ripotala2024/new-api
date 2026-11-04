@@ -1,10 +1,12 @@
 package doubao
 
 import (
+	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -43,6 +45,16 @@ func TestConvertToRequestPayloadDuration(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, payload)
 			assert.Equal(t, tc.want, payload.Duration)
+			if tc.want != nil {
+				ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+				tc.req.Metadata = map[string]any{"resolution": "720p", "duration": 12.0}
+				ctx.Set("task_request", tc.req)
+				facts := a.EstimateUsageFacts(ctx, &relaycommon.RelayInfo{
+					OriginModelName: "doubao-seedance-2-0-260128",
+				})
+				assert.Equal(t, EstimateTokens(float64(*tc.want), "720p"), facts["tokens"],
+					"预扣时长必须与转发上游的时长一致")
+			}
 		})
 	}
 }
