@@ -1,4 +1,6 @@
 import type {
+  QualityBatch,
+  QualityTrendResponse,
   AvailabilityResponse,
   ConfigResponse,
   DetailResponse,
@@ -49,7 +51,13 @@ export const fetchSession = () => request<SessionResponse>('/api/session');
 
 export const fetchConfig = () => request<ConfigResponse>('/api/config');
 
-export const fetchOverview = () => request<OverviewResponse>('/api/overview');
+export const fetchOverview = (signal?: AbortSignal) => request<OverviewResponse>('/api/overview', { signal });
+
+export const fetchQualityTrend = (tier: string, model: string, signal: AbortSignal) =>
+  request<QualityTrendResponse>(
+    `/api/quality/trend?tier=${encodeURIComponent(tier)}&model=${encodeURIComponent(model)}`,
+    { signal },
+  );
 
 export const fetchDetail = (tier: string, model: string) =>
   request<DetailResponse>(
@@ -78,18 +86,16 @@ export const triggerProbe = (tier: string, model: string) =>
   });
 
 /**
- * 一键深测全部组合。后端并发跑完才返回，故耗时约等于单次深测。
+ * Accept a service-owned background batch; poll its status separately.
  *
- * 部分失败也返回 200：results 里逐条标明，调用方据此提示
- * "8 个里 6 个成功"而非笼统报错。
+ * scope 传检测范围 id（看板上的一个分组 Tab）时只测该范围，省略则测全部。
+ * 按 Tab 测是常态：一轮全量是几十次付费检测，而运维通常只关心眼前这一组。
  */
-export const triggerProbeAll = () =>
-  request<{
-    status: string;
-    total: number;
-    ok: number;
-    results: { tier_id: string; model: string; ok: boolean; error?: string }[];
-  }>('/api/probe-all', { method: 'POST' });
+export const triggerProbeAll = (scope?: string) =>
+  request<QualityBatch>(`/api/probe-all${scope ? `?scope=${encodeURIComponent(scope)}` : ''}`, {
+    method: 'POST',
+  });
+export const fetchBatchStatus = () => request<QualityBatch>('/api/probe-all');
 
 export const fetchSettings = () => request<SettingsResponse>('/api/settings');
 

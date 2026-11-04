@@ -28,7 +28,7 @@ type fakeTrigger struct {
 	calls      []string
 	err        error
 	allErr     error
-	allResults []scheduler.ComboResult
+	batchState scheduler.BatchStatus
 }
 
 func (f *fakeTrigger) TriggerManual(ctx context.Context, tierID, model, depth string) error {
@@ -36,20 +36,18 @@ func (f *fakeTrigger) TriggerManual(ctx context.Context, tierID, model, depth st
 	return f.err
 }
 
-// TriggerAll 模拟一键检测：把配置里的组合全部记为已调用。
-// allResults 非空时原样返回，便于构造"部分失败"的场景。
-func (f *fakeTrigger) TriggerAll(ctx context.Context, depth string) ([]scheduler.ComboResult, error) {
-	f.calls = append(f.calls, "ALL|"+depth)
+func (f *fakeTrigger) StartBatch(depth, scopeID string) (scheduler.BatchStatus, error) {
+	f.calls = append(f.calls, "ALL|"+depth+"|"+scopeID)
 	if f.allErr != nil {
-		return nil, f.allErr
+		return scheduler.BatchStatus{}, f.allErr
 	}
-	if f.allResults != nil {
-		return f.allResults, nil
+	return scheduler.BatchStatus{ID: 1, Running: true, Total: 2, Queued: 2}, nil
+}
+func (f *fakeTrigger) BatchStatus() scheduler.BatchStatus {
+	if f.batchState.ID != 0 {
+		return f.batchState
 	}
-	return []scheduler.ComboResult{
-		{TierID: "tier1", Model: "claude-opus-5-5", OK: true},
-		{TierID: "tier1", Model: "gpt-6.1-sol", OK: true},
-	}, nil
+	return scheduler.BatchStatus{ID: 1, Running: true, Total: 2, Queued: 1, Active: 1}
 }
 
 type serverFixture struct {
@@ -62,7 +60,7 @@ type serverFixture struct {
 	live         *settings.Live
 }
 
-func newServerFixture(t *testing.T) *serverFixture {
+func newServerFixture(t *testing.T, tweaks ...func(*config.Config)) *serverFixture {
 	t.Helper()
 
 	st, err := store.Open(filepath.Join(t.TempDir(), "probe.db"))
@@ -105,6 +103,9 @@ func newServerFixture(t *testing.T) *serverFixture {
 		Public: config.PublicConfig{Enabled: true, RetentionDays: 90},
 	}
 
+	for _, tweak := range tweaks {
+		tweak(cfg)
+	}
 	logger := slog.New(slog.DiscardHandler)
 	live, err := settings.New(context.Background(), cfg, st, logger)
 	require.NoError(t, err)
@@ -450,48 +451,49 @@ func TestProbe_RejectsUnknownTierOrModel(t *testing.T) {
 	assert.Empty(t, f.trigger.calls)
 }
 
-func TestProbeAll_RequiresAdmin(t *testing.T) {
+func TestProbeAll_RequiresAdminAndReturnsAccepted(t *testing.T) {
 	f := newServerFixture(t)
-
-	rec := f.do(t, http.MethodPost, "/api/probe-all", "", false)
-	require.Equal(t, http.StatusUnauthorized, rec.Code)
-	assert.Empty(t, f.trigger.calls)
-
-	rec = f.do(t, http.MethodPost, "/api/probe-all", "", true)
-	require.Equal(t, http.StatusOK, rec.Code)
-	assert.Equal(t, []string{"ALL|deep"}, f.trigger.calls)
-
-	var got struct {
-		Total int `json:"total"`
-		OK    int `json:"ok"`
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		rec := f.do(t, method, "/api/probe-all", "", false)
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
 	}
+	assert.Empty(t, f.trigger.calls)
+	rec := f.do(t, http.MethodPost, "/api/probe-all", "", true)
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	assert.Equal(t, []string{"ALL|deep|"}, f.trigger.calls)
+	var got scheduler.BatchStatus
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.True(t, got.Running)
 	assert.Equal(t, 2, got.Total)
-	assert.Equal(t, 2, got.OK)
+	assert.Equal(t, 2, got.Queued)
 }
 
-// 部分组合失败仍返回 200：失败详情逐条给出，让前端标出是哪几个没测成，
-// 而不是把整批当失败丢掉其余成功结果。
-func TestProbeAll_PartialFailureStillReturnsResults(t *testing.T) {
+// scope 参数必须原样透给调度器：看板上的批量检测只测当前 Tab，
+// 丢掉它就变成全站一轮，多烧掉运维没打算付的 credit。
+func TestProbeAll_PassesScopeThrough(t *testing.T) {
 	f := newServerFixture(t)
-	f.trigger.allResults = []scheduler.ComboResult{
-		{TierID: "tier1", Model: "claude-opus-5-5", OK: true},
-		{TierID: "tier1", Model: "gpt-6.1-sol", OK: false, Error: "目标站 502"},
-	}
 
-	rec := f.do(t, http.MethodPost, "/api/probe-all", "", true)
+	rec := f.do(t, http.MethodPost, "/api/probe-all?scope=tier1-g1", "", true)
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	assert.Equal(t, []string{"ALL|deep|tier1-g1"}, f.trigger.calls)
+}
+
+func TestProbeAllStatusReportsProgressAndPartialFailures(t *testing.T) {
+	f := newServerFixture(t)
+	f.trigger.batchState = scheduler.BatchStatus{ID: 7, Total: 2, Completed: 2, Failed: 1, Jobs: []scheduler.BatchJob{
+		{TierID: "tier1", Model: "claude-opus-5-5", State: "done"},
+		{TierID: "tier1", Model: "gpt-6.1-sol", State: "failed"},
+	}}
+	rec := f.do(t, http.MethodGet, "/api/probe-all", "", true)
 	require.Equal(t, http.StatusOK, rec.Code)
-
-	var got struct {
-		Total   int                     `json:"total"`
-		OK      int                     `json:"ok"`
-		Results []scheduler.ComboResult `json:"results"`
-	}
+	var got scheduler.BatchStatus
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-	assert.Equal(t, 2, got.Total)
-	assert.Equal(t, 1, got.OK)
-	require.Len(t, got.Results, 2)
-	assert.Equal(t, "目标站 502", got.Results[1].Error)
+	assert.False(t, got.Running)
+	assert.Equal(t, 2, got.Completed)
+	assert.Equal(t, 1, got.Failed)
+	require.Len(t, got.Jobs, 2)
+	assert.Equal(t, "failed", got.Jobs[1].State)
+	assert.Empty(t, f.trigger.calls, "status polling must never submit checks")
 }
 
 // "上一轮还在跑"要回 409 而不是 400：前端据此提示等待，

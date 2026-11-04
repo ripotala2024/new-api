@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+data/
+.ccp-dev/
+.aib-session-state/
+web/node_modules/
+web/dist/
+web/tsconfig.tsbuildinfo
+internal/web/dist/
+*.exe
+*.log
+deploy/k8s/20-secret.yaml

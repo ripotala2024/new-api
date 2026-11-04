@@ -13,8 +13,10 @@
     "@ant-design/icons": "5.5.2",
     "antd": "5.22.5",
     "dayjs": "1.11.13",
+    "i18next": "^26.5.11",
     "react": "19.0.0",
     "react-dom": "19.0.0",
+    "react-i18next": "^17.1.9",
     "react-router-dom": "6.28.0"
   },
   "devDependencies": {

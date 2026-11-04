@@ -27,6 +27,7 @@ RUN bun run build
 FROM --platform=$BUILDPLATFORM golang:alpine AS builder
 
 ARG TARGETARCH=amd64
+ARG GOPROXY
 
 ENV CGO_ENABLED=0 \
     GOOS=linux \
@@ -44,6 +45,10 @@ COPY internal/ ./internal/
 COPY --from=web /internal/web/dist/ ./internal/web/dist/
 
 RUN go build -ldflags "-s -w" -o cctest-probe ./cmd/cctest-probe
+
+# 可独立运行的容器测试阶段：docker build --target test .
+FROM builder AS test
+RUN go test ./...
 
 # ============================================================
 # Stage 3: 运行时镜像

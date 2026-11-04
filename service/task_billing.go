@@ -247,6 +247,9 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	// 调整令牌额度
 	taskAdjustTokenQuota(ctx, task, quotaDelta)
 
+	// 任务状态已在 updateVideoSingleTask 中落库（早于本函数），所以这次赋值必须
+	// 单独持久化，否则 tasks.quota 会永久停在预扣值 —— 用户余额扣对了，
+	// 但任务列表/详情显示的扣费偏小。
 	task.Quota = actualQuota
 	if err := task.UpdateQuota(); err != nil {
 		logger.LogError(ctx, fmt.Sprintf("回写结算后的任务额度失败 task %s: %s", task.TaskID, err.Error()))

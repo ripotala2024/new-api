@@ -121,7 +121,7 @@ func run() error {
 	// 两套候选源共用一个 Fetcher 实例不行：base_url 是构造参数。
 	// 质量侧打 target_url，可用性侧打 availability.base_url。
 	cat := catalog.NewDual(
-		catalog.New(cfg.TargetURL, &http.Client{Timeout: catalogClientTimeout}),
+		catalog.New(cfg.QualityTargetURL(), &http.Client{Timeout: catalogClientTimeout}),
 		catalog.New(cfg.Availability.BaseURL, &http.Client{Timeout: catalogClientTimeout}),
 	)
 
@@ -176,7 +176,7 @@ func logConfigSummary(logger *slog.Logger, snap *settings.Snapshot) {
 	cfg := snap.Cfg
 	logger.Info("已加载配置",
 		"settings_revision", snap.Revision,
-		"target_url", cfg.TargetURL,
+		"target_url", cfg.QualityTargetURL(),
 		"cctest_base", cfg.CCTest.BaseURL,
 		"cctest_key_len", len(cfg.CCTest.APIKey),
 		// 浅测已停用，不再打印其字段（恒为空值，只会让日志看着像配错了）
@@ -186,8 +186,8 @@ func logConfigSummary(logger *slog.Logger, snap *settings.Snapshot) {
 		"concurrency", cfg.Schedule.Concurrency)
 
 	now := time.Now()
-	for _, t := range cfg.Tiers {
-		models := t.EffectiveModels(cfg.DefaultModels)
+	for _, t := range cfg.QualityScopes() {
+		models := t.CatalogModels(cfg.DefaultModels)
 		// 打生效后的 cron 而非原始字段：档位没配时原始值为空，
 		// 日志里看着像"该档不检测"，而实际是回落到了全局节奏。
 		//
@@ -198,6 +198,8 @@ func logConfigSummary(logger *slog.Logger, snap *settings.Snapshot) {
 			"sk_len", len(t.SK),
 			"cron", t.EffectiveCron(cfg.Schedule.Deep.Cron),
 			"model_count", len(models),
+			"test_model_count", len(t.TestModels(cfg.DefaultModels)),
+			"parent_tier", t.ParentTierID,
 			"models", models,
 		}
 		if next, ok := snap.NextRun(t.ID, now); ok {
