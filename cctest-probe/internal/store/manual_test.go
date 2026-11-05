@@ -102,7 +102,8 @@ func TestUpdateManualTestMeta_NoRecord(t *testing.T) {
 	ctx := context.Background()
 	st := newManualStore(t)
 
-	err := st.UpdateManualTestMeta(ctx, "tier1", "claude-opus-5-5", "新结论", "2026-11-05", true, 9000)
+	err := st.UpdateManualTestMeta(ctx, "tier1", "claude-opus-5-5", "新结论", "2026-11-05", true,
+		ManualScoreUnset, 9000)
 	assert.True(t, errors.Is(err, sql.ErrNoRows),
 		"没有记录时必须可识别地失败，否则「只改结论」会静默无效，期望 sql.ErrNoRows，实际 %v", err)
 }
@@ -115,7 +116,8 @@ func TestUpdateManualTestMeta_KeepsImageFields(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, st.UpdateManualTestMeta(ctx,
-		"tier1", "claude-opus-5-5", "换了结论", "2026-10-01", false, 7000))
+		"tier1", "claude-opus-5-5", "换了结论", "2026-10-01", false,
+		ManualScoreUnset, 7000))
 
 	got, err := st.ManualTestByCombo(ctx, "tier1", "claude-opus-5-5")
 	require.NoError(t, err)

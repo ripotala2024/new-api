@@ -58,6 +58,7 @@ void testingI18n.init({
         'Target help':
           'Read-only. Change the target in probe.yaml or its environment variable, then restart.',
         'Manual test': 'Manual test',
+        'Manual test group scored': 'With manual test results',
         'Manual test of model': '{{model}} · manual test',
         'Manual test screenshot': '{{model}} manual test screenshot',
         'Manual test date': 'Tested on {{date}}',
@@ -116,6 +117,7 @@ void testingI18n.init({
           '下方可配置各分组的模型和检测开关。这些设置与可用性检测共用，修改后同时生效。',
         'Target help': '只读。修改 probe.yaml 中对应的目标站或其环境变量后重启。',
         'Manual test': '人工实测',
+        'Manual test group scored': '含人工实测',
         'Manual test of model': '{{model}} · 人工实测',
         'Manual test screenshot': '{{model}} 人工实测结果截图',
         'Manual test date': '实测日期 {{date}}',
@@ -177,6 +179,7 @@ void testingI18n.init({
         'Target help':
           'Lecture seule. Modifiez la cible dans probe.yaml ou sa variable d’environnement, puis redémarrez.',
         'Manual test': 'Test manuel',
+        'Manual test group scored': 'Avec test manuel',
         'Manual test of model': '{{model}} · test manuel',
         'Manual test screenshot': 'Capture du test manuel de {{model}}',
         'Manual test date': 'Testé le {{date}}',
@@ -238,6 +241,7 @@ void testingI18n.init({
         'Target help':
           '読み取り専用です。probe.yaml または環境変数の対象アドレスを変更して再起動してください。',
         'Manual test': '手動テスト',
+        'Manual test group scored': '人手評価あり',
         'Manual test of model': '{{model}} · 手動テスト',
         'Manual test screenshot': '{{model}} の手動テスト結果のスクリーンショット',
         'Manual test date': 'テスト日 {{date}}',
@@ -300,6 +304,7 @@ void testingI18n.init({
         'Target help':
           'Только чтение. Измените адрес в probe.yaml или переменной окружения и перезапустите сервис.',
         'Manual test': 'Ручная проверка',
+        'Manual test group scored': 'С результатами ручной проверки',
         'Manual test of model': '{{model}} · ручная проверка',
         'Manual test screenshot': 'Снимок ручной проверки {{model}}',
         'Manual test date': 'Дата проверки {{date}}',
@@ -364,6 +369,7 @@ void testingI18n.init({
         'Target help':
           'Chỉ đọc. Đổi địa chỉ trong probe.yaml hoặc biến môi trường tương ứng, rồi khởi động lại.',
         'Manual test': 'Kiểm tra thủ công',
+        'Manual test group scored': 'Có kết quả kiểm tra tay',
         'Manual test of model': '{{model}} · kiểm tra thủ công',
         'Manual test screenshot': 'Ảnh chụp kết quả kiểm tra thủ công của {{model}}',
         'Manual test date': 'Ngày kiểm tra {{date}}',

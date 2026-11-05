@@ -42,16 +42,34 @@ const multipartSlack = 1 << 20
 // testedOnLayout 是人工测试日期的格式。只有日期，没有时刻。
 const testedOnLayout = "2006-01-02"
 
+// thumbSizeParam 是图片端点请求缩略图的 size 取值。
+const thumbSizeParam = "thumb"
+
+// thumbMIME 是缩略图的类型。manualimg 一律把缩略图编码成 JPEG，
+// 故这里是定值，不查库里的 image_type（那是原图的类型）。
+const thumbMIME = "image/jpeg"
+
+// manualScoreMax 是人工实测分的上限。0 分合法，故下限是 0 而非 1。
+const manualScoreMax = 100
+
 // ManualTestView 是对外的人工实测视图。
 //
 // PublicVisible 用指针 + omitempty：isAdmin=false 时置 nil，序列化后键整个
 // 消失。访客根本拿不到不可见的条目，这个字段对他们恒为 true，给出来只会
 // 让人以为还有别的状态。
 type ManualTestView struct {
-	ImageURL      string `json:"image_url"`
-	Conclusion    string `json:"conclusion"`
-	TestedOn      string `json:"tested_on"`
-	PublicVisible *bool  `json:"public_visible,omitempty"`
+	ImageURL string `json:"image_url"`
+	// ThumbURL 是卡面缩略图地址。缩略图文件缺失时为空串——旧记录在补生成
+	// 之前就是这个状态，前端据此回退到不显示缩略图（原图仍可点开看）。
+	ThumbURL   string `json:"thumb_url,omitempty"`
+	Conclusion string `json:"conclusion"`
+	TestedOn   string `json:"tested_on"`
+	// Score 是人工给的 0-100 分，没填时为 nil（键消失）。
+	//
+	// 用指针而非 0 值：0 分是合法取值（"完全答错"），而 omitempty 对
+	// int 0 同样会抹掉键——那会让一个真实的 0 分记录在前端显示成"没填分"。
+	Score         *int  `json:"score,omitempty"`
+	PublicVisible *bool `json:"public_visible,omitempty"`
 }
 
 // manualTestRow 是管理员总览的一行。仅管理员可见，故不需要指针脱敏。
@@ -64,6 +82,11 @@ type manualTestRow struct {
 	Conclusion     string `json:"conclusion"`
 	TestedOn       string `json:"tested_on"`
 	PublicVisible  bool   `json:"public_visible"`
+	// Score 是 store.ManualScoreUnset(-1) 或 0-100。
+	//
+	// 这张表只给管理员，故不用指针脱敏，-1 原样下发——Settings 的表格
+	// 要把它显示成「未填」，而前端判 -1 比判 undefined 少一个分支。
+	Score int `json:"score"`
 	// ImageMissing 为真表示库里有记录但文件不在（只恢复了库、或有人手工
 	// 删过）。页面要标出来并给删除入口，而不是显示成破图。
 	ImageMissing bool `json:"image_missing"`
@@ -97,6 +120,15 @@ func (s *Server) SanitizeManualTest(m store.ManualTest, isAdmin bool) *ManualTes
 		Conclusion: m.Conclusion,
 		TestedOn:   m.TestedOn,
 	}
+	// 缩略图是后加的：已存在的记录没有这个文件，补生成之前要让卡面
+	// 优雅退化成「只有按钮、没有缩略图」，而不是挂一个 404 的 <img>。
+	if s.images.Exists(manualimg.ThumbName(m.TierID, m.Model)) {
+		view.ThumbURL = s.manualThumbPath(m.TierID, m.Model)
+	}
+	if m.Score != store.ManualScoreUnset {
+		score := m.Score
+		view.Score = &score
+	}
 	if isAdmin {
 		visible := m.PublicVisible
 		view.PublicVisible = &visible
@@ -127,6 +159,7 @@ func (s *Server) handleManualTests(w http.ResponseWriter, r *http.Request) {
 			Conclusion:    m.Conclusion,
 			TestedOn:      m.TestedOn,
 			PublicVisible: m.PublicVisible,
+			Score:         m.Score,
 			ImageMissing:  !s.images.Exists(m.ImageName),
 			UpdatedAt:     m.UpdatedAt,
 		}
@@ -163,6 +196,30 @@ func manualImagePath(tierID, model string, updatedAt, imageSize int64) string {
 	return "/api/manual-tests/image?" + q.Encode()
 }
 
+// manualThumbPath 构造缩略图地址。
+//
+// 与原图同一个端点，只多一个 size=thumb。
+//
+// # 为什么 v 不能跟原图共用
+//
+// 原本这里复用了原图的 v（updated_at-image_size），理由是「缩略图由原图
+// 生成，原图换了缩略图必然跟着换」。那个推理漏了一种情况：**裁剪逻辑
+// 本身会变**。改了裁剪规则后重新生成缩略图时，原图没动、库里 updated_at
+// 也没动，于是 URL 一个字节都不变——而响应带着 immutable，浏览器根本
+// 不会回源，用户只能一直看到旧裁剪的图，清缓存才看得到新的。
+//
+// 现在用缩略图文件自己的 mtime 与大小做 v：它只要被重写过，URL 就变。
+// 代价是每次构造要 stat 一次文件（读路径上多一次 syscall，可忽略）。
+func (s *Server) manualThumbPath(tierID, model string) string {
+	q := url.Values{
+		"tier":  {tierID},
+		"model": {model},
+		"size":  {thumbSizeParam},
+		"v":     {s.images.ThumbVersion(tierID, model)},
+	}
+	return "/api/manual-tests/image?" + q.Encode()
+}
+
 // manualSaveInput 是一次上传或元数据更新的已校验输入。
 type manualSaveInput struct {
 	tierID        string
@@ -173,6 +230,11 @@ type manualSaveInput struct {
 	// publicVisibleSet 为 false 表示表单里没带这个字段：新建时默认不对外，
 	// 更新时保持原值。
 	publicVisibleSet bool
+	// score 为 store.ManualScoreUnset 表示「清空分数」，
+	// 与 scoreSet=false 的「没带这个字段」是两回事——前者要写进库，
+	// 后者要保持原值。把清空与未提交混成一个值会让「填了分又想删掉」无法表达。
+	score    int
+	scoreSet bool
 	// image 为 nil 表示只改元数据，不动图片。
 	image []byte
 }
@@ -222,7 +284,14 @@ func (s *Server) handleManualTestImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f, info, err := s.images.Open(entry.ImageName)
+	// 缩略图与原图走同一个端点，故也共用上面两道可见性闸门。
+	// 分两个端点会让「加了新端点但忘了抄闸门」成为一次数据泄漏。
+	name, mime := entry.ImageName, entry.ImageType
+	if r.URL.Query().Get("size") == thumbSizeParam {
+		name, mime = manualimg.ThumbName(tierID, model), thumbMIME
+	}
+
+	f, info, err := s.images.Open(name)
 	if err != nil {
 		// 文件缺失不是服务故障：只恢复了库没恢复图、或有人手工删过。
 		// 回 404 让页面降级成「没有截图」，而不是弹一个 500。
@@ -236,7 +305,7 @@ func (s *Server) handleManualTestImage(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = f.Close() }()
 
 	// Content-Type 取库里嗅探过的值，不让 ServeContent 按扩展名猜。
-	w.Header().Set("Content-Type", entry.ImageType)
+	w.Header().Set("Content-Type", mime)
 	// 吐的是用户上传的字节，必须禁掉浏览器按内容猜类型——否则就把一条
 	// 绕过上传时嗅探校验的路留着了。
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -248,7 +317,7 @@ func (s *Server) handleManualTestImage(w http.ResponseWriter, r *http.Request) {
 	if modtime.IsZero() {
 		modtime = time.Unix(entry.UpdatedAt, 0)
 	}
-	http.ServeContent(w, r, entry.ImageName, modtime, f)
+	http.ServeContent(w, r, name, modtime, f)
 }
 
 // handleManualTestSave 创建或更新一条人工实测记录。仅管理员。
@@ -299,13 +368,32 @@ func (s *Server) handleManualTestSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 缩略图失败不阻断上传：原图已落盘且可用，卡面退化成「只有按钮」，
+	// 点开弹窗仍然能看原图。为一张缩略图回滚整次上传是不成比例的。
+	if _, err := s.images.SaveThumb(in.tierID, in.model, in.image); err != nil {
+		s.logger.Error("生成缩略图失败", "tier", in.tierID, "model", in.model, "err", err)
+	}
+
+	// 没带 score 就保持原值，与 public_visible 同构：Settings 里只换一张图
+	// 不该把已填的分数抹掉。
+	score := in.score
+	if !in.scoreSet {
+		score = store.ManualScoreUnset
+		if existing, err := s.store.ManualTestByCombo(r.Context(), in.tierID, in.model); err != nil {
+			s.fail(w, "查询人工实测记录", err)
+			return
+		} else if existing != nil {
+			score = existing.Score
+		}
+	}
+
 	now := time.Now().Unix()
 	oldName, err := s.store.UpsertManualTest(r.Context(), &store.ManualTest{
 		TierID: in.tierID, Model: in.model,
 		ImageName: name, ImageType: mime, ImageSize: int64(len(in.image)),
 		Conclusion: in.conclusion, TestedOn: in.testedOn,
-		PublicVisible: visible,
-		CreatedAt:     now, UpdatedAt: now,
+		PublicVisible: visible, Score: score,
+		CreatedAt: now, UpdatedAt: now,
 	})
 	if err != nil {
 		// 库写失败时把刚落的文件撤掉，否则它成了没人引用的孤儿。
@@ -344,8 +432,14 @@ func (s *Server) updateManualTestMeta(w http.ResponseWriter, r *http.Request, in
 	if in.publicVisibleSet {
 		visible = in.publicVisible
 	}
+	// score 同理。注意 in.scoreSet 为真而 in.score 为 Unset 是「清空」，
+	// 要照写进库，不能回落到 existing.Score。
+	score := existing.Score
+	if in.scoreSet {
+		score = in.score
+	}
 	if err := s.store.UpdateManualTestMeta(r.Context(), in.tierID, in.model,
-		in.conclusion, in.testedOn, visible, time.Now().Unix()); err != nil {
+		in.conclusion, in.testedOn, visible, score, time.Now().Unix()); err != nil {
 		s.fail(w, "更新人工实测记录", err)
 		return
 	}
@@ -416,6 +510,25 @@ func (s *Server) parseManualSave(w http.ResponseWriter, r *http.Request) (manual
 		in.publicVisible, in.publicVisibleSet = visible, true
 	}
 
+	// score 的三态：字段不在（保持原值）、空串（清空）、数字（设值）。
+	//
+	// 空串必须当「清空」而非「没带」：前端的数字输入框被清空后提交的
+	// 就是空串，若按「没带」处理，管理员会发现分数删不掉。
+	in.score = store.ManualScoreUnset
+	if raw, ok := manualFormValue(r, "score"); ok {
+		in.scoreSet = true
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			score, err := strconv.Atoi(trimmed)
+			if err != nil {
+				return in, http.StatusBadRequest, "分数应为整数"
+			}
+			if score < 0 || score > manualScoreMax {
+				return in, http.StatusBadRequest, "分数应在 0 到 100 之间"
+			}
+			in.score = score
+		}
+	}
+
 	file, _, err := r.FormFile("image")
 	if err != nil {
 		// 没有文件字段是合法的：只改元数据。
@@ -459,8 +572,29 @@ func (s *Server) handleManualTestDelete(w http.ResponseWriter, r *http.Request) 
 		if err := s.images.Remove(imageName); err != nil {
 			s.logger.Error("删除截图文件失败", "name", imageName, "err", err)
 		}
+		// 缩略图要显式删：它的名字由组合推导，不等于 imageName。
+		if err := s.images.RemoveThumb(tierID, model); err != nil {
+			s.logger.Error("删除缩略图失败", "tier", tierID, "model", model, "err", err)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// manualFormValue 取一个表单字段，第二个返回值报告它是否存在。
+//
+// 不能用 r.FormValue：它对「字段不存在」与「字段存在但是空串」都返回 ""，
+// 而 score 必须区分这两者（没带=保持原值，空串=清空分数）。
+// ParseMultipartForm 已在调用前执行，故这里直接读 r.Form / r.MultipartForm。
+func manualFormValue(r *http.Request, key string) (string, bool) {
+	if r.MultipartForm != nil {
+		if vs, ok := r.MultipartForm.Value[key]; ok && len(vs) > 0 {
+			return vs[0], true
+		}
+	}
+	if vs, ok := r.Form[key]; ok && len(vs) > 0 {
+		return vs[0], true
+	}
+	return "", false
 }
 
 // isRequestTooLarge 识别 MaxBytesReader 的超限错误。

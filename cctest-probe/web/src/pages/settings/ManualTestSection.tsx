@@ -158,6 +158,16 @@ export default function ManualTestSection() {
         // 管理员要据此判断是重传还是删掉。
         render: (v: string) => v || <span className="muted">{t('Manual test no conclusion')}</span>,
       },
+      {
+        title: '分数',
+        dataIndex: 'score',
+        key: 'score',
+        width: 72,
+        // 后端对这张表原样下发 -1 哨兵值（表格只给管理员，不脱敏）。
+        // 判 < 0 而非真值：0 分是合法取值，要显示成 0 而不是「未填」。
+        render: (v: number) =>
+          v < 0 ? <span className="muted">未填</span> : <span>{v}</span>,
+      },
       { title: '实测日期', dataIndex: 'tested_on', key: 'tested_on' },
       {
         title: '对外展示',

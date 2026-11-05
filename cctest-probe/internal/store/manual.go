@@ -27,9 +27,19 @@ type ManualTest struct {
 	// PublicVisible 为 false 时访客侧完全看不到这条（含图片端点）。
 	PublicVisible bool
 
+	// Score 是人工给的 0-100 分。ManualScoreUnset(-1) 表示没填。
+	// 用哨兵而非 *int：读路径要落进非指针字段，指针会让每个消费点先判空。
+	Score int
+
 	CreatedAt int64
 	UpdatedAt int64
 }
+
+// ManualScoreUnset 是「没填分数」的哨兵值，落在合法区间 [0,100] 之外。
+//
+// 导出是因为 httpapi 与模板层都要判断「填了没」，各写一个 -1 字面量
+// 会让这个约定散在三处。
+const ManualScoreUnset = -1
 
 // manualTestColumns 是读路径共用的列顺序。
 //
@@ -37,7 +47,7 @@ type ManualTest struct {
 // 严格对应，而两份各自维护的列表迟早会错开一列——那种错误不会报错，
 // 只会让 conclusion 里出现日期。
 const manualTestColumns = `tier_id, model, image_name, image_type, image_size,
-	conclusion, tested_on, public_visible, created_at, updated_at`
+	conclusion, tested_on, public_visible, manual_score, created_at, updated_at`
 
 // UpsertManualTest 写入或更新一条，返回被这次写入替换掉的旧 ImageName。
 // 无旧记录时返回空串；新旧同名时返回该名字（调用方据此判断不必删文件）。
@@ -67,8 +77,9 @@ func (s *Store) UpsertManualTest(ctx context.Context, m *ManualTest) (string, er
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO manual_tests
 			(tier_id, model, image_name, image_type, image_size,
-			 conclusion, tested_on, public_visible, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 conclusion, tested_on, public_visible, manual_score,
+			 created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(tier_id, model) DO UPDATE SET
 			image_name     = excluded.image_name,
 			image_type     = excluded.image_type,
@@ -76,9 +87,10 @@ func (s *Store) UpsertManualTest(ctx context.Context, m *ManualTest) (string, er
 			conclusion     = excluded.conclusion,
 			tested_on      = excluded.tested_on,
 			public_visible = excluded.public_visible,
+			manual_score   = excluded.manual_score,
 			updated_at     = excluded.updated_at`,
 		m.TierID, m.Model, m.ImageName, m.ImageType, m.ImageSize,
-		m.Conclusion, m.TestedOn, boolToInt(m.PublicVisible),
+		m.Conclusion, m.TestedOn, boolToInt(m.PublicVisible), m.Score,
 		m.CreatedAt, m.UpdatedAt); err != nil {
 		return "", fmt.Errorf("写入人工实测记录: %w", err)
 	}
@@ -94,12 +106,14 @@ func (s *Store) UpsertManualTest(ctx context.Context, m *ManualTest) (string, er
 // 对应「只改结论」与「只拨开关」两个用例。无记录时返回 sql.ErrNoRows——
 // 静默无操作会让管理员以为改动已生效。
 func (s *Store) UpdateManualTestMeta(ctx context.Context, tierID, model,
-	conclusion, testedOn string, publicVisible bool, updatedAt int64) error {
+	conclusion, testedOn string, publicVisible bool, score int, updatedAt int64) error {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE manual_tests
-		SET conclusion = ?, tested_on = ?, public_visible = ?, updated_at = ?
+		SET conclusion = ?, tested_on = ?, public_visible = ?,
+		    manual_score = ?, updated_at = ?
 		WHERE tier_id = ? AND model = ?`,
-		conclusion, testedOn, boolToInt(publicVisible), updatedAt, tierID, model)
+		conclusion, testedOn, boolToInt(publicVisible), score, updatedAt,
+		tierID, model)
 	if err != nil {
 		return fmt.Errorf("更新人工实测元数据: %w", err)
 	}
@@ -158,6 +172,33 @@ func (s *Store) AllManualTests(ctx context.Context) ([]ManualTest, error) {
 	return out, nil
 }
 
+// ManualTestImageNames 返回每条记录的「档位、模型、原图文件名」。
+//
+// 给缩略图补生成用（manualimg.BackfillSource）。只取这三列而不复用
+// AllManualTests：补生成要在启动期跑，而结论字段可能很长——拉回整行
+// 只为读一个文件名，在记录多起来之后是一笔没必要的内存开销。
+func (s *Store) ManualTestImageNames(ctx context.Context) ([][3]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT tier_id, model, image_name FROM manual_tests`)
+	if err != nil {
+		return nil, fmt.Errorf("查询人工实测图片名: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([][3]string, 0)
+	for rows.Next() {
+		var tierID, model, imageName string
+		if err := rows.Scan(&tierID, &model, &imageName); err != nil {
+			return nil, fmt.Errorf("读取人工实测图片名: %w", err)
+		}
+		out = append(out, [3]string{tierID, model, imageName})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历人工实测图片名: %w", err)
+	}
+	return out, nil
+}
+
 // DeleteManualTest 删一条记录，返回它引用的图片名供调用方删文件。
 // 幂等：无记录时返回 ("", nil)。
 func (s *Store) DeleteManualTest(ctx context.Context, tierID, model string) (string, error) {
@@ -198,7 +239,8 @@ func scanManualTest(sc rowScanner) (*ManualTest, error) {
 	var m ManualTest
 	var publicVisible int
 	if err := sc.Scan(&m.TierID, &m.Model, &m.ImageName, &m.ImageType, &m.ImageSize,
-		&m.Conclusion, &m.TestedOn, &publicVisible, &m.CreatedAt, &m.UpdatedAt); err != nil {
+		&m.Conclusion, &m.TestedOn, &publicVisible, &m.Score,
+		&m.CreatedAt, &m.UpdatedAt); err != nil {
 		return nil, err
 	}
 	m.PublicVisible = publicVisible != 0

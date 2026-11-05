@@ -92,6 +92,10 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// 给缩略图上线前的旧截图补生成缩略图。稳定态下是一轮纯 stat，
+	// 失败不致命（详见 manualimg.Backfill 的注释）。
+	images.Backfill(ctx, st, logger)
+
 	// live 把 yaml 基线与库里的管理员覆盖合成"当前生效配置"。
 	// 下游一律读它而不读 cfg，否则配置页改完要重启才生效。
 	live, err := settings.New(ctx, cfg, st, logger)

@@ -85,8 +85,17 @@ export interface TokenAudit {
  */
 export interface ManualTestView {
   image_url: string;
+  /** 卡面缩略图。缩略图文件缺失时字段消失（旧记录补生成之前就是这样）。 */
+  thumb_url?: string;
   conclusion: string;
   tested_on: string;
+  /**
+   * 人工给的 0-100 分。没填时字段消失。
+   *
+   * 判「有没有填」必须用 `score !== undefined` 而不是真值判断：
+   * 0 分是合法取值，`if (score)` 会把它当成没填。
+   */
+  score?: number;
   public_visible?: boolean;
 }
 
@@ -107,6 +116,8 @@ export interface ManualTestRow {
   conclusion: string;
   tested_on: string;
   public_visible: boolean;
+  /** 0-100，或 -1 表示未填（这张表只给管理员，故原样下发哨兵值）。 */
+  score: number;
   /** 库里有记录但图片文件不在。页面要标出来并给删除入口，不能显示破图。 */
   image_missing: boolean;
   /** 该组合已不在当前配置里（yaml 删了档位或移出了模型）。 */
