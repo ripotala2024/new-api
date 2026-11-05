@@ -5,11 +5,13 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/manualimg"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
 )
@@ -38,6 +40,121 @@ const multipartSlack = 1 << 20
 
 // testedOnLayout 是人工测试日期的格式。只有日期，没有时刻。
 const testedOnLayout = "2006-01-02"
+
+// ManualTestView 是对外的人工实测视图。
+//
+// PublicVisible 用指针 + omitempty：isAdmin=false 时置 nil，序列化后键整个
+// 消失。访客根本拿不到不可见的条目，这个字段对他们恒为 true，给出来只会
+// 让人以为还有别的状态。
+type ManualTestView struct {
+	ImageURL      string `json:"image_url"`
+	Conclusion    string `json:"conclusion"`
+	TestedOn      string `json:"tested_on"`
+	PublicVisible *bool  `json:"public_visible,omitempty"`
+}
+
+// manualTestRow 是管理员总览的一行。仅管理员可见，故不需要指针脱敏。
+type manualTestRow struct {
+	TierID         string `json:"tier_id"`
+	TierName       string `json:"tier_name"`
+	ParentTierName string `json:"parent_tier_name,omitempty"`
+	Model          string `json:"model"`
+	ImageURL       string `json:"image_url"`
+	Conclusion     string `json:"conclusion"`
+	TestedOn       string `json:"tested_on"`
+	PublicVisible  bool   `json:"public_visible"`
+	// ImageMissing 为真表示库里有记录但文件不在（只恢复了库、或有人手工
+	// 删过）。页面要标出来并给删除入口，而不是显示成破图。
+	ImageMissing bool `json:"image_missing"`
+	// Orphan 为真表示该组合已不在当前配置里（yaml 删了档位/移出了模型）。
+	// 这类记录仍要下发——管理员正需要在这里看见并删掉它。
+	Orphan    bool  `json:"orphan"`
+	UpdatedAt int64 `json:"updated_at"`
+}
+
+// SanitizeManualTest 是**唯一**允许产出对外人工实测视图的函数。
+//
+// 所有下发人工实测数据的 handler 都必须经此出口，理由同 SanitizeRun：
+// 在每个 handler 里各写一遍可见性判断，漏一处就是一次数据泄漏。
+//
+// 返回 nil 表示"这个组合对该角色不存在"，调用方据此不下发该字段。
+// 三种情况都返回 nil：开关关着（对访客）、组合对访客不可见、图片文件缺失。
+//
+// 是 Server 的方法而非包级函数（与 SanitizeRun 不同）：要查文件是否存在
+// 和 isConfigured，两者都需要 Server 的依赖。
+func (s *Server) SanitizeManualTest(m store.ManualTest, isAdmin bool) *ManualTestView {
+	// 文件缺失对两种角色都降级成"没配过"：显示破图比什么都不显示更糟。
+	if !s.images.Exists(m.ImageName) {
+		return nil
+	}
+	if !isAdmin && (!m.PublicVisible || !s.isConfigured(m.TierID, m.Model, false)) {
+		return nil
+	}
+
+	view := &ManualTestView{
+		ImageURL:   manualImagePath(m.TierID, m.Model, m.UpdatedAt),
+		Conclusion: m.Conclusion,
+		TestedOn:   m.TestedOn,
+	}
+	if isAdmin {
+		visible := m.PublicVisible
+		view.PublicVisible = &visible
+	}
+	return view
+}
+
+// handleManualTests 返回全部人工实测记录，供 Settings 的总览表格使用。仅管理员。
+func (s *Server) handleManualTests(w http.ResponseWriter, r *http.Request) {
+	entries, err := s.store.AllManualTests(r.Context())
+	if err != nil {
+		s.fail(w, "查询人工实测记录", err)
+		return
+	}
+
+	// 一次建好 id → scope 的索引，避免每行都遍历一遍 scopes。
+	scopes := make(map[string]config.QualityScope)
+	for _, scope := range s.cfg().QualityCatalogScopes() {
+		scopes[scope.ID] = scope
+	}
+
+	rows := make([]manualTestRow, 0, len(entries))
+	for _, m := range entries {
+		row := manualTestRow{
+			TierID:        m.TierID,
+			Model:         m.Model,
+			ImageURL:      manualImagePath(m.TierID, m.Model, m.UpdatedAt),
+			Conclusion:    m.Conclusion,
+			TestedOn:      m.TestedOn,
+			PublicVisible: m.PublicVisible,
+			ImageMissing:  !s.images.Exists(m.ImageName),
+			UpdatedAt:     m.UpdatedAt,
+		}
+		scope, ok := scopes[m.TierID]
+		if !ok {
+			// 孤儿记录：展示名回落为原始 id，让管理员能对上库里的值。
+			row.Orphan, row.TierName = true, m.TierID
+		} else {
+			row.TierName, row.ParentTierName = scope.Name, scope.ParentTierName
+			// 档位还在，但模型可能已被移出清单——同样是孤儿。
+			row.Orphan = !s.isConfigured(m.TierID, m.Model, true)
+		}
+		rows = append(rows, row)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": rows})
+}
+
+// manualImagePath 构造图片端点地址。
+//
+// 必经 url.Values：模型名含 "/"、点号与冒号，手拼 query 会在路由层就错开。
+// v 参数是缓存键——替换图片必然改 updated_at，于是 URL 变化、旧缓存失效。
+func manualImagePath(tierID, model string, updatedAt int64) string {
+	q := url.Values{
+		"tier":  {tierID},
+		"model": {model},
+		"v":     {strconv.FormatInt(updatedAt, 10)},
+	}
+	return "/api/manual-tests/image?" + q.Encode()
+}
 
 // manualSaveInput 是一次上传或元数据更新的已校验输入。
 type manualSaveInput struct {

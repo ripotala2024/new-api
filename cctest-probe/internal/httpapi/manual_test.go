@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -311,6 +312,227 @@ func TestManualTestImage_MissingParamsIs404(t *testing.T) {
 			assert.Equal(t, 404, f.do(t, "GET", target, "", true).Code)
 		})
 	}
+}
+
+// overviewModel 从 /api/overview 响应里挖出某个组合的模型对象。
+//
+// 解成 map 而非结构体：要断言「manual_test 这个键整个不存在」，
+// 而解进结构体后缺键与零值无法区分。
+func overviewModel(t *testing.T, f *serverFixture, asAdmin bool, tier, model string) map[string]any {
+	t.Helper()
+	rec := f.do(t, "GET", "/api/overview", "", asAdmin)
+	require.Equal(t, 200, rec.Code)
+
+	var payload struct {
+		Tiers []struct {
+			ID     string           `json:"id"`
+			Models []map[string]any `json:"models"`
+		} `json:"tiers"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+
+	for _, tv := range payload.Tiers {
+		if tv.ID != tier {
+			continue
+		}
+		for _, mv := range tv.Models {
+			if mv["model"] == model {
+				return mv
+			}
+		}
+	}
+	t.Fatalf("overview 里没有组合 %s|%s", tier, model)
+	return nil
+}
+
+// manualTestRows 取管理员总览的全部行。
+func manualTestRows(t *testing.T, f *serverFixture) []map[string]any {
+	t.Helper()
+	rec := f.do(t, "GET", "/api/manual-tests", "", true)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+
+	var payload struct {
+		Items []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
+	return payload.Items
+}
+
+func TestOverview_VisibleManualTestForVisitor(t *testing.T) {
+	f := newServerFixture(t)
+	seedManualTest(t, f, "tier1", "claude-opus-5-5", true)
+
+	mv := overviewModel(t, f, false, "tier1", "claude-opus-5-5")
+	manual, ok := mv["manual_test"].(map[string]any)
+	require.True(t, ok, "访客应拿到 manual_test，实际 %v", mv["manual_test"])
+
+	assert.NotEmpty(t, manual["image_url"])
+	assert.Equal(t, "数学推理与官方表现一致", manual["conclusion"])
+	assert.Equal(t, "2026-11-05", manual["tested_on"])
+
+	// public_visible 对访客无意义（他们拿不到不可见的条目），
+	// 键必须整个消失而不是为 true。
+	_, has := manual["public_visible"]
+	assert.False(t, has, "访客不该看到 public_visible 键")
+}
+
+func TestOverview_HiddenManualTestOmittedForVisitor(t *testing.T) {
+	f := newServerFixture(t)
+	seedManualTest(t, f, "tier1", "claude-opus-5-5", false)
+
+	visitor := overviewModel(t, f, false, "tier1", "claude-opus-5-5")
+	_, has := visitor["manual_test"]
+	assert.False(t, has, "开关关着时访客侧整块不该存在")
+
+	// 管理员要能看出「配了但没开」。
+	admin := overviewModel(t, f, true, "tier1", "claude-opus-5-5")
+	manual, ok := admin["manual_test"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, false, manual["public_visible"])
+}
+
+func TestOverview_MissingImageFileOmitted(t *testing.T) {
+	// 「只恢复了库、没恢复图」：页面要降级成「没配过」，不能显示破图。
+	f := newServerFixture(t)
+	seedManualTest(t, f, "tier1", "claude-opus-5-5", true)
+
+	got, err := f.store.ManualTestByCombo(context.Background(), "tier1", "claude-opus-5-5")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.NoError(t, f.images.Remove(got.ImageName))
+
+	for _, asAdmin := range []bool{false, true} {
+		mv := overviewModel(t, f, asAdmin, "tier1", "claude-opus-5-5")
+		_, has := mv["manual_test"]
+		assert.False(t, has, "文件缺失时不该下发 manual_test（isAdmin=%v）", asAdmin)
+	}
+
+	// 正向对照：没有它，这个测试在「功能根本没实现」时也会通过，
+	// 于是证明不了任何事。换一个文件齐全的组合，manual_test 必须出现。
+	seedManualTest(t, f, "tier1", "gpt-6.1-sol", true)
+	healthy := overviewModel(t, f, false, "tier1", "gpt-6.1-sol")
+	_, has := healthy["manual_test"]
+	require.True(t, has, "文件齐全的组合必须下发 manual_test")
+}
+
+func TestOverview_ManualTestDoesNotAffectScore(t *testing.T) {
+	// 人工实测是并列的第二个证据来源，不是机器分数的修正项。
+	withManual := newServerFixture(t)
+	seedCompletedRun(t, withManual.store, "tier1", "claude-opus-5-5", store.DepthDeep, 1700000000)
+	seedManualTest(t, withManual, "tier1", "claude-opus-5-5", true)
+
+	without := newServerFixture(t)
+	seedCompletedRun(t, without.store, "tier1", "claude-opus-5-5", store.DepthDeep, 1700000000)
+
+	a := overviewModel(t, withManual, false, "tier1", "claude-opus-5-5")
+	b := overviewModel(t, without, false, "tier1", "claude-opus-5-5")
+
+	latestA, ok := a["latest"].(map[string]any)
+	require.True(t, ok)
+	latestB, ok := b["latest"].(map[string]any)
+	require.True(t, ok)
+
+	assert.Equal(t, latestB["total_score"], latestA["total_score"])
+	assert.Equal(t, latestB["verdict_key"], latestA["verdict_key"])
+}
+
+func TestOverview_ManualTestIgnoresRetentionWindow(t *testing.T) {
+	// 机器检测受 public.retention_days 约束，人工实测不受：
+	// 它是人主动放上去的一张名片，什么时候下架是人的判断。
+	// 自动过期会制造「明明传了、开关也开着，访客侧却没有」这类难查的现象。
+	f := newServerFixture(t)
+	seedManualTest(t, f, "tier1", "claude-opus-5-5", true)
+
+	oldDate := time.Now().AddDate(-1, 0, 0).Format("2006-01-02")
+	require.NoError(t, f.store.UpdateManualTestMeta(context.Background(),
+		"tier1", "claude-opus-5-5", "一年前的实测", oldDate, true, 1))
+
+	mv := overviewModel(t, f, false, "tier1", "claude-opus-5-5")
+	manual, ok := mv["manual_test"].(map[string]any)
+	require.True(t, ok, "一年前的截图仍应对访客可见")
+	assert.Equal(t, oldDate, manual["tested_on"])
+}
+
+func TestManualTests_ListsConfiguredEntries(t *testing.T) {
+	f := newServerFixture(t)
+	seedManualTest(t, f, "tier1", "claude-opus-5-5", true)
+
+	rows := manualTestRows(t, f)
+	require.Len(t, rows, 1)
+	row := rows[0]
+
+	// tier_name 要是展示名，不是裸 id——Settings 页不一定加载过 overview，
+	// 不能让前端自己去 join。
+	assert.Equal(t, "1 档", row["tier_name"])
+	assert.Equal(t, "claude-opus-5-5", row["model"])
+	assert.Equal(t, false, row["image_missing"])
+	assert.Equal(t, false, row["orphan"])
+	assert.Equal(t, true, row["public_visible"])
+	assert.NotEmpty(t, row["image_url"])
+}
+
+func TestManualTests_FlagsMissingImage(t *testing.T) {
+	f := newServerFixture(t)
+	seedManualTest(t, f, "tier1", "claude-opus-5-5", true)
+
+	got, err := f.store.ManualTestByCombo(context.Background(), "tier1", "claude-opus-5-5")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.NoError(t, f.images.Remove(got.ImageName))
+
+	rows := manualTestRows(t, f)
+	require.Len(t, rows, 1)
+	assert.Equal(t, true, rows[0]["image_missing"])
+	// 结论与日期是人写的，还有价值，照常下发供管理员判断要不要重传。
+	assert.Equal(t, "数学推理与官方表现一致", rows[0]["conclusion"])
+	assert.Equal(t, "2026-11-05", rows[0]["tested_on"])
+}
+
+func TestManualTests_FlagsOrphan(t *testing.T) {
+	// yaml 里删掉档位后，库里的记录成了孤儿。接口不能因此报错——
+	// 管理员正需要在这里看见并删掉它。
+	f := newServerFixture(t)
+	seedManualTest(t, f, "tier-removed", "claude-opus-5-5", true)
+
+	rows := manualTestRows(t, f)
+	require.Len(t, rows, 1)
+	assert.Equal(t, true, rows[0]["orphan"])
+	assert.Equal(t, "tier-removed", rows[0]["tier_name"], "孤儿行的档位名回落为原始 id")
+}
+
+func TestManualTests_RequiresAdmin(t *testing.T) {
+	f := newServerFixture(t)
+	seedManualTest(t, f, "tier1", "claude-opus-5-5", true)
+
+	rec := f.do(t, "GET", "/api/manual-tests", "", false)
+	assert.Equal(t, 401, rec.Code)
+}
+
+func TestManualTests_ImageURLEncodesModelName(t *testing.T) {
+	const model = "anthropic/claude-opus-5-5"
+	f := newServerFixture(t, func(cfg *config.Config) {
+		cfg.Tiers[0].Models = []string{model}
+	})
+	want := seedManualTest(t, f, "tier1", model, true)
+
+	rows := manualTestRows(t, f)
+	require.Len(t, rows, 1)
+	imageURL, ok := rows[0]["image_url"].(string)
+	require.True(t, ok)
+
+	// 直接拿下发的 URL 请求必须能取到图：手拼 query 会在这里断掉。
+	rec := f.do(t, "GET", imageURL, "", true)
+	require.Equal(t, 200, rec.Code, "image_url=%q", imageURL)
+	assert.Equal(t, want, rec.Body.Bytes())
+}
+
+func TestManualTests_EmptyListIsEmptyArray(t *testing.T) {
+	// 前端拿 items.map 渲染，null 会直接抛。
+	f := newServerFixture(t)
+
+	rec := f.do(t, "GET", "/api/manual-tests", "", true)
+	require.Equal(t, 200, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"items":[]`)
 }
 
 func TestManualTestSave_CreatesEntry(t *testing.T) {
