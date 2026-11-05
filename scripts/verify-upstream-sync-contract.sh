@@ -130,14 +130,16 @@ echo
 echo "== consumer builds =="
 if command -v go >/dev/null 2>&1; then
   # -o /dev/null: a bare `go build ./cmd/...` drops binaries in the repo root.
-  if go build -o /dev/null ./cmd/... 2>/tmp/vusc_go.err; then
+  # -mod=mod would rewrite go.mod/go.sum as a side effect, which can block a
+  # subsequent `git merge`; -mod=readonly keeps the build read-only.
+  if go build -mod=readonly -o /dev/null ./cmd/... 2>/tmp/vusc_go.err; then
     ok "go build ./cmd/... (trace-uploader symbol contract holds)"
   else
     bad "go build ./cmd/... failed:"; sed 's/^/      /' /tmp/vusc_go.err | head -15
   fi
   for svc in ops-site cctest-probe token-portal; do
     [ -f "$svc/go.mod" ] || { warn "$svc has no go.mod"; continue; }
-    if (cd "$svc" && go build ./... 2>/tmp/vusc_$svc.err); then
+    if (cd "$svc" && go build -mod=readonly -o /dev/null ./... 2>/tmp/vusc_$svc.err); then
       ok "go build ./... in $svc"
     else
       bad "go build failed in $svc:"; sed 's/^/      /' "/tmp/vusc_$svc.err" | head -10

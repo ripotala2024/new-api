@@ -1,9 +1,8 @@
-WEB_DIR = ./web/default
-WEB_CLASSIC_DIR = ./web/classic
+WEB_DIR = ./web
 API_DIR = .
 DOCS_DIR = ./docs-site
-DEV_WEB_DEFAULT_PORT ?= 5173
-DEV_WEB_CLASSIC_PORT ?= 5174
+# 单前端后只需一个端口：classic 已随上游删除，DEV_WEB_CLASSIC_PORT 不再有用。
+DEV_WEB_PORT ?= 5173
 DEV_COMPOSE_FILE = docker-compose.dev.yml
 DEV_POSTGRES_SERVICE = postgres
 DEV_API_SERVICE = new-api
@@ -11,21 +10,18 @@ DEV_POSTGRES_DB = new-api
 DEV_POSTGRES_USER = root
 DEV_SQLITE_PATH ?= one-api.db
 
-.PHONY: all build-web build-web-classic build-all-web build-docs start-api dev dev-api dev-api-rebuild dev-web dev-web-classic reset-setup benchmark-build benchmark-test benchmark-it benchmark-lint
+# 去掉 build-web-classic / dev-web-classic（classic 已下线，无对应 target 体），
+# 保留我方 build-docs 与 benchmark-* 系列，并取上游新增的 test。
+.PHONY: all build-web build-all-web build-docs start-api dev dev-api dev-api-rebuild dev-web reset-setup test benchmark-build benchmark-test benchmark-it benchmark-lint
 
 all: build-all-web build-docs start-api
 
 build-web:
-	@echo "Building default web..."
-	@cd ./web && bun install --frozen-lockfile
-	@cd $(WEB_DIR) && DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$(cat ../../VERSION) bun run build
+	@echo "Building web frontend..."
+	@cd $(WEB_DIR) && bun install --frozen-lockfile
+	@cd $(WEB_DIR) && DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$$(cat ../VERSION) bun run build
 
-build-web-classic:
-	@echo "Building classic web..."
-	@cd ./web && bun install --frozen-lockfile
-	@cd $(WEB_CLASSIC_DIR) && VITE_REACT_APP_VERSION=$(cat ../../VERSION) bun run build
-
-build-all-web: build-web build-web-classic
+build-all-web: build-web
 
 build-docs:
 	@echo "Building docs site..."
@@ -44,17 +40,23 @@ dev-api-rebuild:
 	@docker compose -f $(DEV_COMPOSE_FILE) up -d --build $(DEV_API_SERVICE)
 
 dev-web:
-	@echo "Starting default web dev server..."
-	@echo "Default web: http://localhost:$(DEV_WEB_DEFAULT_PORT)"
-	@cd ./web && bun install --filter ./default
-	@cd $(WEB_DIR) && bun run dev -- --host 0.0.0.0 --port $(DEV_WEB_DEFAULT_PORT)
-
-dev-web-classic:
-	@echo "Starting classic web dev server..."
-	@cd ./web && bun install --filter ./classic
-	@cd $(WEB_CLASSIC_DIR) && bun run dev -- --host 0.0.0.0 --port $(DEV_WEB_CLASSIC_PORT)
+	@echo "Starting web frontend dev server..."
+	@echo "Web frontend: http://localhost:$(DEV_WEB_PORT)"
+	@cd $(WEB_DIR) && bun install
+	@cd $(WEB_DIR) && bun run dev -- --host 0.0.0.0 --port $(DEV_WEB_PORT)
 
 dev: dev-api dev-web
+
+# The main package embeds the ignored web/dist output and is covered after build-web.
+test:
+	@echo "Testing root Go module..."
+	@root_module=$$(GOWORK=off go list -m); \
+		root_packages=$$(GOWORK=off go list -e ./... | grep -vxF "$$root_module"); \
+		GOWORK=off go test $$root_packages
+	@echo "Testing relaykit Go module..."
+	@cd relaykit && GOWORK=off go test ./...
+	@echo "Testing tokenkit Go module..."
+	@cd tokenkit && GOWORK=off go test ./...
 
 reset-setup:
 	@echo "Resetting local setup wizard state..."

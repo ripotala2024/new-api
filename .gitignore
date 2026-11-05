@@ -1,4 +1,5 @@
 .idea
+.review
 .vscode
 .zed
 .history
@@ -7,11 +8,11 @@ upload
 *.db
 build
 *.db-journal
+*.db-shm
+*.db-wal
 logs
-web/default/dist
-web/classic/dist
-web/node_modules
 web/dist
+web/node_modules
 .env
 one-api
 new-api
@@ -33,6 +34,9 @@ web/bun.lock
 
 benchmark/bin/
 benchmark/data/
+.plans
+# 不采用上游的裸 `.claude`：它会盖掉上面 .claude/* + ! 白名单，
+# 使已入库的 .claude/skills/** 变成不可见。上面的规则已覆盖同样意图。
 .cursor
 
 electron/node_modules
@@ -73,7 +77,6 @@ pgvector_data/
 
 # Cursor Rules 自动生成文件（灵妙AI开发助手自动添加）
 .cursor/rules/AIB_BASE_RULE.mdc
-.cursor/rules/root-prompt.mdc
 .cursor/rules/root-prompt.md
 
 # Claude-Mem Cursor 集成文件（灵妙AI开发助手自动添加）
@@ -108,6 +111,9 @@ ssl/
 
 # 测试生成的图片
 tests/**/*.jpg
+/data/
+.gocache-temp
+.gopath
 .test
 token_estimator_test.go
 skills-lock.json
@@ -141,7 +147,7 @@ __pycache__/
 
 # Local-only live probes and scratch test workspaces.
 .local-tests/
-service/relayconvert/chat_responses_live_local_test.go
+relaykit/relayconvert/chat_responses_live_local_test.go
 service/openaicompat/chat_responses_live_local_test.go
 
 # 灵妙项目级临时产物（灵妙 AI 桥自动添加）
@@ -156,7 +162,6 @@ stream_abnormal_*.csv
 # 排查探测的真实渠道密钥配置（仅保留 .example 模板入库）
 repro/probe_config.json
 repro/frames.log
-*.sql.gz
 
 # opsx 注入的项目级 schema 副本（源在插件内，勿入库）
 openspec/schemas/
@@ -166,3 +171,5 @@ openspec/schemas/
 
 # aib 会话状态（各层级工作区本地产物，勿入库）
 .aib-session-state/
+go.work
+go.work.sum

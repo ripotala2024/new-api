@@ -55,8 +55,8 @@ func buildUsableGroupsPayload(userId int) (map[string]map[string]interface{}, []
 		}
 	}
 	if _, ok := userUsableGroups["auto"]; ok {
-		usableGroups["auto"] = map[string]interface{}{
-			"ratio": "自动",
+		usableGroups["auto"] = map[string]any{
+			"ratio": "auto",
 			"desc":  setting.GetUsableGroupDescription("auto"),
 		}
 		order = append(order, "auto")
