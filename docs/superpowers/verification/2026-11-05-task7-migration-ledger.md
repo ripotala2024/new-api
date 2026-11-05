@@ -7,8 +7,9 @@
 > `docs/superpowers/plans/2026-11-04-upstream-sync-classic-removal.md` 里的复选框
 > 从未勾选过，已失效，不要据此判断进度。
 >
-> 当前：第 1 项令牌部门已完成（`064787c1b`），第 2 项 FRT 周迁移已完成，
-> 第 3 项分组影响预警 + 标签重命名为**下一个任务**。
+> 当前：第 1 项令牌部门已完成（`064787c1b`），第 2 项 FRT 周迁移已完成（`1e6bfa7ce`），
+> 第 3 项分组影响预警 + 标签重命名已完成（未提交）。
+> **Task 7 剩余：计划要求的批量核对（见文末），以及三项均未做的真实浏览器验收。**
 
 参照码来源：`web/src/components/table/token-groups/*.jsx`（8 个 Semi Design 文件，
 运行时死代码但保留未删，Task 7 完成前不得删除）；更早版本可从 `1fec5ea9b` 取。
@@ -234,7 +235,7 @@ API 封装在 `system-settings/api.ts`，响应类型在 `system-settings/types.
    （7 文件 +175 行），唯一的"删除"行是上一个末尾条目补回尾逗号。zh 为真实译文，
    其余 6 语言沿用英文原串 —— 与第 1 项一致。
 
-## 第 3 项：分组影响预警 + 标签重命名 —— 部分完成
+## 第 3 项：分组影响预警 + 标签重命名 —— 已完成
 
 **修正 FINDING-3 的端点清单。** 原记录称缺 `/api/tag/rename{,/preview}` 前端，
 且未提分组重命名其实已有前端。逐条对照已提交的树重新核验：
@@ -243,18 +244,60 @@ API 封装在 `system-settings/api.ts`，响应类型在 `system-settings/types.
 |---|---|---|---|
 | GET `/api/group/rename/preview` | `:423` | `features/system-settings/models/rename-group-dialog.tsx`（231 行，preview + 执行两条 mutation，经 `rename-group-api.ts`） | **已迁移**，非缺口 |
 | POST `/api/group/rename` | `:424` | 同上 | **已迁移**，非缺口 |
-| GET `/api/group/impact` | `:425` | 无 | **待迁移** |
-| GET `/api/group/delete/preview` | `:426` | 无 | **待迁移** |
-| POST `/api/group/delete` | `:427` | 无 | **待迁移** |
-| GET `/api/tag/rename/preview` | `:434` | 无 | **待迁移** |
-| POST `/api/tag/rename` | `:435` | 无 | **待迁移** |
+| GET `/api/group/impact` | `:425` | `models/group-impact-dialog.tsx`（经 `group-impact-api.ts`） | **已迁移** |
+| GET `/api/group/delete/preview` | `:426` | 无 —— 见下「刻意未接入」 | **确认不接入** |
+| POST `/api/group/delete` | `:427` | 同 `group-impact-dialog.tsx` | **已迁移** |
+| GET `/api/tag/rename/preview` | `:434` | `models/rename-tag-dialog.tsx`（经 `rename-tag-api.ts`） | **已迁移** |
+| POST `/api/tag/rename` | `:435` | 同上 | **已迁移** |
 
 即真实缺口是「分组删除影响分析 + 标签重命名」，不是 FINDING-3 记的那个组合。
-`rename-group-dialog.tsx` 可作为标签重命名的实现参照（同样的 preview → 执行两步形态）。
 
-**5 个待迁移端点的零消费方状态已于 2026-11-05 复核**（`grep -rl` 扫 `web/src` 的
-`.ts`/`.tsx`，三组路径均无命中），即第 1、2 项的实现没有顺带覆盖掉它们。
-**这是下一个任务。**
+### 分组侧实现（已完成）
+
+`group-impact-dialog.tsx` + `group-impact-api.ts`，挂在分组倍率可视化编辑器
+（`group-ratio-visual-editor.tsx`）的两个既有入口上：
+
+- **删除按钮**（原先只删本地行、不调后端）→ 已持久化的分组走影响预览 + 后端级联；
+  本会话新增、尚未保存的行（`persistedName === ''`）直接本地删，不查后端
+- **「用户可选」复选框**取消勾选 → 走 `kind=unselect` 预警，**确认后只改本地状态**，
+  随页面保存统一提交。勾选（放宽权限）与新增行不预警
+- `default` / `auto` 的删除按钮补了禁用态。后端 `validateDelete` 本就会拒，
+  但不禁用的话管理员会看完影响、点确认、才吃一个报错 toast
+
+**`/api/group/delete/preview` 刻意不接入**：它与 `/api/group/impact?kind=delete`
+返回同一个 `*GroupImpact`（`controller/group.go:166` 的注释说明它只是为了与 rename 的
+preview/execute 成对结构保持一致）。前端统一走 `impact` 一条路径，避免两个等价端点
+各写一遍。记为「确认不接入」而非缺口。
+
+### 标签侧实现（已完成）
+
+**原计划外的发现：标签重命名在新版 UI 没有宿主。** `TagUsableGroups` 在 `web/src` 里
+完全不可编辑，唯一引用是 `src/pages/Setting/Ratio/GroupRatioSettings.jsx` —— 而它是
+无人引用的死代码（即本项第三个复选框列的「遗留零散文件」之一）。classic 的
+`TagRenameModal` 挂在 `TagUsableGroupRules.jsx`（250 行）里，那个宿主也从未迁移。
+
+故本轮先补宿主再挂改名（经用户确认走此路径）：
+
+- `tag-usable-groups-editor.tsx` —— 标签可用分组规则编辑器。按 `map[tag]map[group]desc`
+  （`setting/tag_usable_groups.go:9`）扁平化/回写，形态对齐既有的
+  `group-special-usable-editor.tsx`；挂在「分组可见性」tab 下
+- `rename-tag-dialog.tsx` + `rename-tag-api.ts` —— preview → 执行两步，
+  形态对齐 `rename-group-dialog.tsx`
+- `default` 标签的改名按钮禁用（`reservedTagNames` 会拒），并标注「对无标签用户生效」
+- 新增 `TagUsableGroups` 贯穿表单链路：`types.ts` 两处 settings 类型、
+  `billing/section-registry.tsx` 的 `getGroupDefaults`、`ratio-settings-card.tsx`
+  的 schema/normalize/reset/save 四处、`group-ratio-form.tsx` 的 `GroupFormValues`
+
+### 验收
+
+- 新增测试 13 项（`group-impact.test.tsx` 6 + `tag-usable-groups.test.tsx` 7），
+  全部经变异验证：删除按钮绕过弹窗 → 2 项转红；保留分组/标签放开禁用 → 各 1 项转红；
+  `canConfirm` 忽略 `new_conflict` → 1 项转红
+- `npx tsc -b` 仅剩 3 个预存错误（已 `git stash` 比对确认与本改动无关）
+- 前端全量测试通过；oxlint 与 oxfmt 在本项文件上干净
+- i18n 46 个键 × 7 语言，zh / zh-TW 实译，其余 4 语言留英文原串（仓库既有惯例）
+- **未做真实浏览器验收** —— 计划 Task 7 的 Verification 要求用 `agent-browser` 走一遍，
+  本项仅 jsdom 组件测试覆盖，级联的真实数据表现与弹窗交互手感均未实测
 
 ## 计划要求的批量核对 —— 未开始
 

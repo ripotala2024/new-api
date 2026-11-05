@@ -84,8 +84,15 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
 import { safeJsonParse } from '../utils/json-parser'
+import {
+  GROUP_IMPACT_DELETE,
+  GROUP_IMPACT_UNSELECT,
+  type GroupImpactKind,
+} from './group-impact-api'
+import { GroupImpactDialog } from './group-impact-dialog'
 import { GroupSpecialUsableRulesEditor } from './group-special-usable-editor'
 import { RenameGroupDialog } from './rename-group-dialog'
+import { TagUsableGroupsEditor } from './tag-usable-groups-editor'
 
 export type GroupSettingsSection =
   | 'pricing'
@@ -104,6 +111,7 @@ type GroupRatioVisualEditorProps = {
   autoGroups: string
   maxTokenAutoGroupsField: ReactNode
   groupSpecialUsableGroup: string
+  tagUsableGroups: string
   onChange: (field: string, value: string) => void
 }
 
@@ -126,6 +134,18 @@ type GroupPricingRow = {
 type RegistryEntry = {
   name: string
   ratio: number
+}
+
+/**
+ * A pending impact confirmation. `rowId` is carried so the 'unselect' branch
+ * can flip the right row locally after the admin agrees; the 'delete' branch
+ * ignores it because the backend has already rewritten the options and the
+ * reloaded form supplies the new rows.
+ */
+type GroupImpactRequest = {
+  groupName: string
+  kind: GroupImpactKind
+  rowId: string
 }
 
 const sectionCardClassName = 'min-w-0 shadow-none'
@@ -287,6 +307,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   autoGroups,
   maxTokenAutoGroupsField,
   groupSpecialUsableGroup,
+  tagUsableGroups,
   onChange,
 }: GroupRatioVisualEditorProps) {
   const { t, i18n } = useTranslation()
@@ -398,11 +419,18 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         />
       </TabsContent>
       <TabsContent value='visibility' keepMounted>
-        <GroupSpecialUsableRulesEditor
-          value={groupSpecialUsableGroup}
-          groupOptions={registryNames}
-          onChange={(value) => onChange('GroupSpecialUsableGroup', value)}
-        />
+        <div className='flex min-w-0 flex-col gap-5'>
+          <GroupSpecialUsableRulesEditor
+            value={groupSpecialUsableGroup}
+            groupOptions={registryNames}
+            onChange={(value) => onChange('GroupSpecialUsableGroup', value)}
+          />
+          <TagUsableGroupsEditor
+            value={tagUsableGroups}
+            groupOptions={registryNames}
+            onChange={(value) => onChange('TagUsableGroups', value)}
+          />
+        </div>
       </TabsContent>
       <TabsContent value='auto' keepMounted>
         <Card className={sectionCardClassName}>
@@ -513,6 +541,9 @@ function GroupPricingTable({
 }: GroupPricingTableProps) {
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
+  const [impactRequest, setImpactRequest] = useState<GroupImpactRequest | null>(
+    null
+  )
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
     buildGroupPricingRows(groupRatio, userUsableGroups, topupGroupRatio)
   )
@@ -588,6 +619,52 @@ function GroupPricingTable({
     },
     [emitRows, rows]
   )
+
+  // A row added in this session does not exist server-side, so no token can
+  // reference it and dropping it locally is enough. An already-persisted group
+  // must go through impact confirmation + the backend cascade, otherwise tokens
+  // keep a dangling group name and editing them later fails with
+  // "no permission to assign token to group X".
+  const handleDeleteRow = useCallback(
+    (row: GroupPricingRow) => {
+      if (row.persistedName === '') {
+        removeRow(row._id)
+        return
+      }
+      setImpactRequest({
+        groupName: row.persistedName,
+        kind: GROUP_IMPACT_DELETE,
+        rowId: row._id,
+      })
+    },
+    [removeRow]
+  )
+
+  // Checking the box widens access, so it needs no warning. Unchecking takes a
+  // group away from tokens and must be previewed first. The group itself stays,
+  // so this only warns and never cascades.
+  const handleSelectableChange = useCallback(
+    (row: GroupPricingRow, checked: boolean) => {
+      if (checked || row.persistedName === '') {
+        updateRow(row._id, 'selectable', checked)
+        return
+      }
+      setImpactRequest({
+        groupName: row.persistedName,
+        kind: GROUP_IMPACT_UNSELECT,
+        rowId: row._id,
+      })
+    },
+    [updateRow]
+  )
+
+  const handleImpactConfirmed = useCallback(() => {
+    if (!impactRequest) return
+    // Delete already cascaded server-side; the invalidated system-options
+    // refetch drives the rows, so touching local state here would fight it.
+    if (impactRequest.kind === GROUP_IMPACT_DELETE) return
+    updateRow(impactRequest.rowId, 'selectable', false)
+  }, [impactRequest, updateRow])
 
   const duplicateNames = useMemo(() => {
     const counts = new Map<string, number>()
@@ -738,7 +815,7 @@ function GroupPricingTable({
                     <Checkbox
                       checked={row.selectable}
                       onCheckedChange={(checked) =>
-                        updateRow(row._id, 'selectable', checked === true)
+                        handleSelectableChange(row, checked === true)
                       }
                       aria-label={t('User selectable')}
                     />
@@ -807,14 +884,30 @@ function GroupPricingTable({
                         </Button>
                       )
                     })()}
-                    <Button
-                      variant='ghost'
-                      size='sm'
-                      onClick={() => removeRow(row._id)}
-                      aria-label={t('Delete')}
-                    >
-                      <Trash2 className='h-4 w-4' />
-                    </Button>
+                    {(() => {
+                      // service/group_delete.go validateDelete rejects these
+                      // outright, so without the guard the admin would preview
+                      // the impact, confirm, and only then get an error toast.
+                      const isReserved = ['default', 'auto'].includes(
+                        row.persistedName.trim() || row.name.trim()
+                      )
+                      return (
+                        <Button
+                          variant='ghost'
+                          size='sm'
+                          disabled={isReserved}
+                          title={
+                            isReserved
+                              ? t('Reserved groups cannot be deleted')
+                              : t('Delete')
+                          }
+                          onClick={() => handleDeleteRow(row)}
+                          aria-label={t('Delete')}
+                        >
+                          <Trash2 className='h-4 w-4' />
+                        </Button>
+                      )
+                    })()}
                   </div>
                 ),
               },
@@ -830,6 +923,16 @@ function GroupPricingTable({
           )}
         </div>
       </CardContent>
+
+      <GroupImpactDialog
+        open={impactRequest !== null}
+        onOpenChange={(open) => {
+          if (!open) setImpactRequest(null)
+        }}
+        groupName={impactRequest?.groupName ?? ''}
+        kind={impactRequest?.kind ?? GROUP_IMPACT_DELETE}
+        onConfirmed={handleImpactConfirmed}
+      />
     </Card>
   )
 }

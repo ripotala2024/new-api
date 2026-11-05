@@ -179,6 +179,15 @@
     判断，删除按钮可直接删掉 `default`。
   - 渠道与 abilities 的分组引用刻意不清理：分组从 `GroupRatio` 消失后流量已被拦截，
     残留组名不构成故障源，保留则重建同名分组即可恢复。
+- 上述影响预警与级联清理同步到新版 UI（合流删除 `web/classic` 后的唯一前端）：
+  分组倍率可视化编辑器的删除按钮与「用户可选」复选框接上 `/api/group/impact`
+  与 `/api/group/delete`，语义与旧版一致（删除级联、取消勾选只预警不级联、
+  `default` / `auto` 按钮禁用）；本会话新增尚未保存的分组行仍直接本地删除，不查后端。
+- 新增「标签可用分组」规则编辑器与标签改名（新版 UI）。此前 `TagUsableGroups` 在新版
+  UI 完全不可编辑，`/api/tag/rename{,/preview}` 也无前端消费方 —— 旧版的宿主
+  `TagUsableGroupRules.jsx` 从未迁移，随 `web/classic` 一并删除。
+  改名走 preview → 执行两步，同步更新持有该标签的用户与配置里的对应键；
+  `default` 标签为无标签用户的兜底，其改名按钮禁用（后端 `reservedTagNames` 同样拒绝）。
 - cctest-probe 两个检测的目标站改由环境变量给出，不再写死在进仓的 `probe.yaml` 里：
   - `CCP_TARGET_URL` 对应 `target_url`（质量/智力检测，cctest 用各档 sk 打它，产生真实计费），
     `CCP_AVAIL_BASE_URL` 对应 `availability.base_url`（可用性检测，探针用分组 sk 直连）。
