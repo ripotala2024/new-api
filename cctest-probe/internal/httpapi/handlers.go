@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/manualimg"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/scheduler"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/settings"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
@@ -50,7 +51,10 @@ type Server struct {
 	availTrigger AvailTrigger
 	catalog      Catalog
 	auth         *Auth
-	logger       *slog.Logger
+	// images 是人工实测截图的文件存储。路径由 main 从 CCP_DB_PATH 推导，
+	// 本包不关心它落在哪——换成对象存储时这里一行都不用改。
+	images *manualimg.Store
+	logger *slog.Logger
 }
 
 // cfg 返回当前生效配置。
