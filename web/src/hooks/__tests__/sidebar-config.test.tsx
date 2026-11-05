@@ -202,6 +202,51 @@ describe('audit log sidebar entry', () => {
   })
 })
 
+describe('consumption rankings sidebar entry', () => {
+  // 回归：浏览器验收发现未配置过边栏的站点看不到该入口。
+  // 原因是 DEFAULT_SIDEBAR_MODULES.console 漏了 ranking 键，而
+  // isModuleEnabled 按 `=== true` 判定，undefined 一律视为关闭。
+  // 站点只要没存过 SidebarModulesAdmin（全新装机即如此），
+  // 页面与路由都在、却无从进入。
+  it('sites without a stored admin configuration still see Consumption Rankings', () => {
+    const { result } = sidebarFor(undefined, undefined)
+    expect(
+      result.current
+        .flatMap((group) => group.items)
+        .map((item) => item.title)
+    ).toContain('Consumption Rankings')
+  })
+
+  // 后端 generateDefaultSidebarConfig 的 console 段同样含 ranking:true。
+  // 存了部分键的老配置经 mergeWithDefaultSidebarModules 补全后也要可见。
+  it('legacy admin configurations missing the ranking key fall back to visible', () => {
+    const { result } = sidebarFor({
+      console: { enabled: true, detail: true, token: true, log: true },
+    })
+    expect(
+      result.current
+        .flatMap((group) => group.items)
+        .map((item) => item.title)
+    ).toContain('Consumption Rankings')
+  })
+
+  it.each([
+    [{ console: { enabled: true, ranking: false } }, undefined],
+    [{ console: { enabled: false } }, { console: { ranking: true } }],
+    [undefined, { console: { enabled: true, ranking: false } }],
+  ])(
+    'explicit admin or user disablement still hides Consumption Rankings (%j, %j)',
+    (admin, user) => {
+      const { result } = sidebarFor(admin, user)
+      expect(
+        result.current
+          .flatMap((group) => group.items)
+          .some((item) => item.title === 'Consumption Rankings')
+      ).toBe(false)
+    }
+  )
+})
+
 describe('model pricing badge', () => {
   function issue(modelName: string, pluginKey: string): ModelPricingIssue {
     return {

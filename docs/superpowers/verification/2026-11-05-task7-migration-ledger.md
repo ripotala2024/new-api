@@ -9,8 +9,10 @@
 >
 > 当前：第 1 项令牌部门已完成（`064787c1b`），第 2 项 FRT 周迁移已完成（`1e6bfa7ce`），
 > 第 3 项分组影响预警 + 标签重命名已完成（`4d8b19bd3`）。
-> 批量核对已完成（2026-11-05），产出见冲突台账第十节，**挖出 4 个新缺口**。
-> **Task 7 剩余：4 个缺口待决（范围由用户定），以及三项均未做的真实浏览器验收。**
+> 批量核对已完成（2026-11-05），产出见冲突台账第十节，挖出 4 个缺口 + 1 个待拍板项，
+> 用户决定全补，已完成（`f4368fcee`）。
+> **真实浏览器验收已完成（2026-11-06，见文末）—— 挖出 1 个真 bug（排行榜入口
+> 在新装站点不可见），已修并补回归测试。Task 7 至此全部收口。**
 
 参照码来源：`web/src/components/table/token-groups/` 的 **6 个** Semi Design `.jsx`
 （运行时死代码，第 1 项已完成，现在可删）。全仓共 8 个遗留 `.jsx` = 这 6 个 +
@@ -776,3 +778,77 @@ classic 版 `fetchData` 只在 `res.data.success` 为真时 `setData`，
 **存量库 `theme=classic` 白屏兜底迁移**）在合流后均已不存在或已改好，带测试。
 Task 8 实际剩余只有 legacy 路由删除、两处注释清理、三库白屏实测。
 详见冲突台账第十节末尾。
+
+## 真实浏览器验收 —— 已完成（2026-11-06）
+
+计划 Task 7 与 Task 8 都要求用 `agent-browser` 实测而非读码推断，本节是其产出。
+**此前所有条目都标着「未做真实浏览器验收」，现已全部走完。**
+
+### 环境
+
+`docker-compose.dev.yml` 的 PG15 + Redis7 容器 + 本机编译二进制（`go build -o /tmp/na-verify`）。
+数据库全新空库，经 setup 向导建 root 账号，覆盖「新装机」这一最常见起点。
+
+### 踩到的三个环境坑（都不是产品缺陷，但都会把验收引向错误结论）
+
+1. **`go run` 的 embed 快照会过期。** 改前端后重跑 `go run main.go`，服务端仍发旧
+   bundle hash。表现是「修复明明在产物里却不生效」，极易误判为代码没写对。
+   可靠做法：`go build -o <bin>` 再跑，并用 `strings <bin> | grep index\.` 核对
+   嵌入的 hash 与 `web/dist` 一致。
+2. **旧进程占端口不被 `pkill -f "go run main.go"` 命中。** `go run` 实际执行的是
+   `~/Library/Caches/go-build/.../main`，模式对不上，于是新进程启动失败而旧进程
+   继续服务。必须 `lsof -nP -iTCP:3000 -sTCP:LISTEN` 看真实 PID。
+3. **rsbuild 的构建缓存会吃掉源码改动。** 连续两次 build 产物 hash 不变、
+   内容仍是旧的。`rm -rf node_modules/.cache dist` 后才正确。
+
+另：`GLOBAL_API_RATE_LIMIT=1000` 在反复登录调试下会被打满，表现为登录接口返回
+空响应体、UI 停在 `/sign-in` 且无报错。验收期调到 100000 并 `redis-cli FLUSHALL`。
+
+### 逐项实测结果
+
+| 项 | 实测内容 | 结果 |
+|---|---|---|
+| 第 1 项 令牌部门 | 列表空态文案、建部门「验收部门A」、`quota_limit=0` 显示为 Unlimited（非「零额度」）、Diagnose All 返回 No issues found | 通过 |
+| 第 2 项 FRT 周迁移 | `/system-settings/operations/frt-migration` 渲染说明、进度条、前置条件清单（仅 PG、单周、CONCURRENTLY 建索引、幂等）、空库「No weeks need migrating」 | 通过 |
+| 第 3 项 分组影响预警 | `/system-settings/billing/group-pricing` 四个 tab；default 行的 Details 弹窗列出 ratio / 充值倍率 / 可选性 / auto 顺序 / 三类覆盖规则；Rename group with cascade 按钮在位（default 组按设计禁用） | 通过 |
+| GAP-1 余额调整 | 菜单项「Adjust balance」；弹窗只有 Add/Deduct 无「设为」，文案写明增量原因；空值时 Confirm 禁用；+$5 后 `remain_quota` 5000000 → 7500000；`audit_logs` 落 `token.quota_add`「余额 ＄10.000000 → ＄15.000000」 | 通过 |
+| GAP-2 手动多分组 | 单分组时提示「Add another group to enable fallback」且无开关；加第二组后出现 Smart routing 开关，文案准确描述 off=锁定首组；落库 `group=vip` / `groups=["vip","default"]` / `smart_route_enabled=t`，首位与 group 一致（`NormalizeGroups` 不变式） | 通过 |
+| GAP-3 消耗排行榜 | 侧栏入口（修复后，见下）；管理员 5 个 tab（Users/API keys/Groups/Models/Channels）；Users tab 无导出按钮、API keys tab 有 Export CSV —— 与后端三套白名单一致；空数据提示正确 | 通过 |
+| GAP-4 补全倍率锁定 | `gpt-4o-2024-05-13` 编辑面板显示锁定横幅「fixed at 3 by the backend」、Completion price 的 disabledReason「Fixed by the backend at ratio 3」、预览 $15 = $5 × 3 | 通过 |
+| GAP-5 upstream_bind_client_context | 「Upstream Request Lifecycle」独立成块、双态描述含「safe fallback behaviour」；开启并保存后 `options` 表落 `true` | 通过 |
+| Task 8 路由兜底 | `/api/nonexistent-xyz` 与 `/v1/nonexistent-xyz` 返回 404 + `application/json`（RelayNotFound），`/` 返回 200 + `text/html` | 通过 |
+| Task 8 白屏兜底（PG 实库） | 空库启动落 `theme.frontend=default`；手工改为 `classic` 后重启自动改回 `default`，首页正常渲染 | 通过 |
+
+### 🔴 验收挖出 1 个真 bug：消耗排行榜入口在新装站点不可见
+
+**只有真实浏览器能发现这条 —— 38 个 jsdom 用例、tsc、lint、build 全绿。**
+
+`web/src/hooks/use-sidebar-config.ts` 的 `DEFAULT_SIDEBAR_MODULES.console` 漏了
+`ranking` 键。`isModuleEnabled` 按 `adminSection[module] === true` 判定，
+`undefined` 一律视为关闭，于是：
+
+- `option` 表没有 `SidebarModulesAdmin` 记录时（**全新装机即如此**），
+  前端退回 `DEFAULT_SIDEBAR_MODULES`，`console.ranking` 读到 `undefined` → 入口隐藏
+- 后端 `generateDefaultSidebarConfig`（`controller/user.go:574`）的 console 段
+  **有** `ranking: true`，两侧默认值不一致
+- 页面、路由、API 全部正常，只是无从进入 —— 这类缺陷在代码审查里几乎看不出来
+
+修复：补 `ranking: true` 并注明与后端对齐的理由。
+
+**回归测试** `consumption rankings sidebar entry`（3 个用例，`sidebar-config.test.tsx`）：
+无存储配置时可见 / 老配置缺键经 merge 后可见 / 显式关闭仍隐藏（admin 与 user 两层）。
+变异验证：删掉 `ranking: true` 后前 2 个用例立刻转红。
+
+**顺带记录（本次不改）**：`DEFAULT_SIDEBAR_MODULES` 与
+`features/system-settings/maintenance/config.ts` 的 `SIDEBAR_MODULES_DEFAULT`
+是两份独立的同形默认值，前者管运行时可见性、后者管设置页表单重置。
+两者与后端那份共三处，键集合互有出入（后端有 `loginLog`，前端两份都没有；
+前者有 `trace`，后者没有）。本次只修 `ranking` 这一条已确认有用户可见影响的，
+三处对齐属独立议题。
+
+### 仍未验的部分（需要真实上游渠道，本地无法构造）
+
+- 排行榜在**有数据**时的排序、Top-N 截断、`period=all` 被后端收窄到 180 天的提示
+- 429（`RankingMaxConcurrent` 打满）的繁忙态渲染
+- FRT 周迁移的**实际执行**（需要存量日志周数据）
+- 余额调整在部门额度约束下（`DeptId > 0`）的后端拒绝路径

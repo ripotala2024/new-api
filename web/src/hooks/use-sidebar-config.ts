@@ -49,6 +49,11 @@ const DEFAULT_SIDEBAR_MODULES: SidebarModulesAdminConfig = {
     log: true,
     trace: true,
     audit: true,
+    // 对齐后端 generateDefaultSidebarConfig（controller/user.go）的 console.ranking。
+    // 缺这一键时 isModuleEnabled 读到 undefined、按 !== true 判为不可见，
+    // 于是未配置过边栏的站点（option 表无 SidebarModulesAdmin 记录）
+    // 看不到消耗排行榜入口 —— 页面和路由都在，只是无从进入。
+    ranking: true,
     midjourney: true,
     task: true,
   },
