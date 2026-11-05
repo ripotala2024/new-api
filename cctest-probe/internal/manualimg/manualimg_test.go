@@ -217,6 +217,22 @@ func TestSave_UnwritableDir(t *testing.T) {
 		"这是文件系统错误，不该被归成类型错误：%v", err)
 }
 
+// TestSave_DirPathOccupiedByFile 与上面同一件事，但不靠权限位。
+//
+// 上面那条在 root 下会 skip，而容器里的 go test 正是 root 跑的——
+// 也就是 docker build --target test 从来没验过「落盘失败必须报错」。
+// 把目录路径占成普通文件，MkdirAll 拿 ENOTDIR，任何身份下都成立。
+func TestSave_DirPathOccupiedByFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "manual-tests")
+	require.NoError(t, os.WriteFile(path, []byte("占位"), 0o600))
+
+	s := New(path)
+	_, _, err := s.Save("tier1", "claude-opus-5-5", pngBytes(t))
+	require.Error(t, err, "落盘失败必须报错，不能静默丢图")
+	assert.False(t, errors.Is(err, ErrUnsupportedType),
+		"这是文件系统错误，不该被归成类型错误：%v", err)
+}
+
 func TestOpen_MissingFile(t *testing.T) {
 	s, _ := newTestStore(t)
 
