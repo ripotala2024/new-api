@@ -161,6 +161,45 @@ func Migrations() []string {
 			PRIMARY KEY (tier_id, group_id, model)
 		)`,
 
+		// manual_tests：人工智力测试截图，一个「档位×模型」一行。
+		//
+		// 为什么与 probe_runs 分表：两者的产生方式与生命周期都不同。
+		// probe_runs 是付费机器检测的连续流，一行都不删；这张表是人主动放上去
+		// 的一张名片，只保留最新一张，重传即替换。更要紧的是它不参与评分——
+		// 共表会让「总分」这一列对人工记录恒为空，而那正是最容易被误读成
+		// 「这个模型没测出分」的形状。
+		//
+		// 为什么主键是 (tier_id, model) 而不是自增 id：一个组合只能有一条，
+		// 用复合主键让这个约束由数据库保证，而不是靠每个写入路径各自先查后写。
+		// availability_state 用的是同一个模式。
+		//
+		// tier_id 的口径与 probe_runs 一致：分组模式下它是分组 id，
+		// 否则是档位 id（见 store.Run.TierID 注释）。
+		`CREATE TABLE IF NOT EXISTS manual_tests (
+			tier_id       TEXT    NOT NULL,
+			model         TEXT    NOT NULL,
+			-- 相对 manual-tests/ 的文件名，不含目录。
+			-- 存相对名而非绝对路径：挂卷在宿主与容器里的绝对路径不同，
+			-- 存绝对路径会让一份库换个部署方式就全部指向不存在的位置。
+			image_name    TEXT    NOT NULL,
+			image_type    TEXT    NOT NULL,
+			image_size    INTEGER NOT NULL,
+			-- 人工给的一行结论。长度上限在应用层校验（按 rune 计，不是字节）。
+			conclusion    TEXT    NOT NULL DEFAULT '',
+			-- 人工测试发生的日期，存 YYYY-MM-DD 字符串。
+			-- 为什么不存 unix 时间戳：它是人填的一个日历日期，没有时刻语义。
+			-- 存时间戳就要选一个时区来解释它，而「2026-11-05」在哪个时区都该
+			-- 显示成同一天。
+			tested_on     TEXT    NOT NULL,
+			-- 对外可见开关。关闭时访客侧完全看不到这条（含图片端点）。
+			-- 默认 0：刚传一张草稿图直接上公开面是不可逆的（访客可能已经看到），
+			-- 而多点一次开关是可逆的。
+			public_visible INTEGER NOT NULL DEFAULT 0,
+			created_at    INTEGER NOT NULL,
+			updated_at    INTEGER NOT NULL,
+			PRIMARY KEY (tier_id, model)
+		)`,
+
 		// schema_meta 记一次性迁移的完成标记。
 		//
 		// 没有它的话下面那次清空会在**每次启动**执行，看板于是在每次部署后
