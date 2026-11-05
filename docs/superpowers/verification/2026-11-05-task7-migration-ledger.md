@@ -126,6 +126,12 @@ classic 的**令牌编辑弹窗**自带部门选择器（`EditTokenModal.jsx:638
       经变异验证），仍建议人工点一遍确认视觉与交互手感
 - [x] 提交：`064787c1b`（41 文件）
 
+### 参照码可删（本项完成后）
+
+`web/src/components/table/token-groups/` 6 个 Semi Design `.jsx` 是令牌部门的旧实现，
+已被本项取代，现在可以删。另 2 个保留的 `.jsx`（`pages/Ranking`、
+`pages/Setting/Ratio/GroupRatioSettings`）仍需按计划先做覆盖核对再决定去留。
+
 ### 本轮测试的变异验证记录
 
 所有新增测试都做了「改坏源码确认转红」：
@@ -141,7 +147,37 @@ classic 的**令牌编辑弹窗**自带部门选择器（`EditTokenModal.jsx:638
 
 ## 第 2 项：FRT 周迁移 —— 未开始
 
-## 第 3 项：分组影响预警 + 标签重命名 —— 未开始
+后端三个路由已存在且前端零消费方（已核验）：
+
+| 方法 | 路径 | router 位置 |
+|---|---|---|
+| GET | `/api/admin/migration/frt-weeks` | `:541` |
+| GET | `/api/admin/migration/frt-weeks/status` | `:542` |
+| POST | `/api/admin/migration/frt-weeks/:weekNo/execute` | `:543` |
+
+参照码（classic 已删，需从合流前取）：
+`git show 1fec5ea9b:web/classic/src/components/settings/FrtMigrationSetting.jsx`（9.3K）。
+落点：系统设置下的一个 section，注册进对应 `section-registry.tsx`。
+
+三项里边界最清楚的一项，建议作为下一个任务。
+
+## 第 3 项：分组影响预警 + 标签重命名 —— 部分完成
+
+**修正 FINDING-3 的端点清单。** 原记录称缺 `/api/tag/rename{,/preview}` 前端，
+且未提分组重命名其实已有前端。逐条对照已提交的树重新核验：
+
+| 端点 | router 位置 | 前端消费方 | 结论 |
+|---|---|---|---|
+| GET `/api/group/rename/preview` | `:423` | `features/system-settings/models/rename-group-dialog.tsx`（231 行，preview + 执行两条 mutation，经 `rename-group-api.ts`） | **已迁移**，非缺口 |
+| POST `/api/group/rename` | `:424` | 同上 | **已迁移**，非缺口 |
+| GET `/api/group/impact` | `:425` | 无 | **待迁移** |
+| GET `/api/group/delete/preview` | `:426` | 无 | **待迁移** |
+| POST `/api/group/delete` | `:427` | 无 | **待迁移** |
+| GET `/api/tag/rename/preview` | `:434` | 无 | **待迁移** |
+| POST `/api/tag/rename` | `:435` | 无 | **待迁移** |
+
+即真实缺口是「分组删除影响分析 + 标签重命名」，不是 FINDING-3 记的那个组合。
+`rename-group-dialog.tsx` 可作为标签重命名的实现参照（同样的 preview → 执行两步形态）。
 
 ## 计划要求的批量核对 —— 未开始
 
