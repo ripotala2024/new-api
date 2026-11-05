@@ -1,9 +1,15 @@
-import { LoadingOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import {
+  LoadingOutlined,
+  PictureOutlined,
+  ReloadOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons';
 import { Button, Popconfirm, Spin, Tabs, Tag, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { testingI18n } from '../lib/testing-i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import ManualTestForm from '../components/ManualTestForm';
 import ManualTestModal from '../components/ManualTestModal';
 import QualityTrendLine from '../components/QualityTrendLine';
 import VerdictTag from '../components/VerdictTag';
@@ -31,6 +37,10 @@ export default function Overview() {
   const [probing, setProbing] = useState<string | null>(null);
   const [submittingBatch, setSubmittingBatch] = useState(false);
   const [batch, setBatch] = useState<QualityBatch | null>(null);
+  // 正在编辑人工实测的组合。null 表示表单关着。
+  // 提到页面级而非卡片级：一次只该有一个表单开着，而卡片各自持有状态
+  // 就要靠额外协调才能保证这件事。
+  const [editingManual, setEditingManual] = useState<{ tier: string; model: string } | null>(null);
   const lastBatch = useRef<QualityBatch | null>(null);
   const probingAll = batch?.running ?? false;
 
@@ -301,13 +311,39 @@ export default function Overview() {
                 locked={probing !== null || probingAll}
                 inBatch={probingAll && (batch?.id ?? 0) > 0}
                 onProbe={handleProbe}
+                onEditManual={
+                  isAdmin
+                    ? (tier, model) => setEditingManual({ tier, model })
+                    : undefined
+                }
               />
             ))}
           </div>
         </section>
       ))}
+
+      {/* 表单挂在页面级：卡片只负责发起，不持有表单状态。 */}
+      {editingManual && (
+        <ManualTestForm
+          tierID={editingManual.tier}
+          model={editingManual.model}
+          current={manualTestOf(tiers, editingManual.tier, editingManual.model)}
+          open
+          onClose={() => setEditingManual(null)}
+          // 必须重新拉数据而不是改本地 state：image_url 的 v 参数由服务端
+          // 按新 updated_at 生成，本地拼不出来，拼错就会继续显示旧图的缓存。
+          onSaved={() => void load()}
+        />
+      )}
     </div>
   );
+}
+
+/** 从已加载的看板数据里取某组合当前的人工实测结果。 */
+function manualTestOf(tiers: TierView[], tier: string, model: string) {
+  return tiers
+    .find((t) => t.id === tier)
+    ?.models.find((m) => m.model === model)?.manual_test;
 }
 
 /**
@@ -386,6 +422,18 @@ function ModelCard({
             disabled={!!view.skip_reason || (locked && !busy)}
             onClick={() => onProbe(tierID, model)}
             title="立即深测"
+          />
+        )}
+        {/* 上传入口恒在（与查看按钮不同，后者只在已配置时出现）。
+            刻意不受 skip_reason 约束：机器测不了的模型恰恰最需要人工实测。 */}
+        {isAdmin && onEditManual && (
+          <Button
+            className="mcard-probe"
+            size="small"
+            type="text"
+            icon={<PictureOutlined />}
+            onClick={() => onEditManual(tierID, model)}
+            title={manual ? '编辑人工实测结果' : '上传人工实测结果'}
           />
         )}
       </div>
