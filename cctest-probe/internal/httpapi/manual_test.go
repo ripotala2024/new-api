@@ -106,6 +106,10 @@ type manualForm struct {
 	testedOn   string
 	// publicVisible 为 nil 时表单里不带这个字段——用于验「默认不对外」。
 	publicVisible *bool
+	// score 为 nil 时不带这个字段（保持原值）；指向空串表示「清空分数」。
+	// 用 *string 而非 *int：要能构造 "abc"、"101" 这类非法输入，
+	// 也要能表达空串与「不带」的区别，而 *int 两者都做不到。
+	score *string
 	// img 为 nil 时不带文件字段，走「只改元数据」分支。
 	img []byte
 	// imgName 与 imgType 是 part 头里声称的值。服务端应当忽略它们，
@@ -130,6 +134,9 @@ func postManualTest(t *testing.T, f *serverFixture, form manualForm, asAdmin boo
 	}
 	if form.publicVisible != nil {
 		require.NoError(t, mw.WriteField("public_visible", strconv.FormatBool(*form.publicVisible)))
+	}
+	if form.score != nil {
+		require.NoError(t, mw.WriteField("score", *form.score))
 	}
 	if form.img != nil {
 		name := form.imgName
@@ -167,14 +174,39 @@ func postManualTest(t *testing.T, f *serverFixture, form manualForm, asAdmin boo
 }
 
 // countImages 数图片目录下的全部条目（含临时文件）。
+// countImages 数原图个数，**不含缩略图**。
+//
+// 把两者分开数而不是数总数：这些断言要守的是「旧文件被删掉了」，
+// 而一张图现在对应两个文件（原图 + 缩略图）。数总数会让断言值变成
+// 一个需要心算的 2，下次再加一种派生文件又要全改一遍，
+// 而「原图只剩一个」才是它们真正想说的。
 func countImages(t *testing.T, f *serverFixture) int {
+	t.Helper()
+	return len(listImages(t, f, false))
+}
+
+// countThumbs 数缩略图个数。
+func countThumbs(t *testing.T, f *serverFixture) int {
+	t.Helper()
+	return len(listImages(t, f, true))
+}
+
+func listImages(t *testing.T, f *serverFixture, thumbs bool) []string {
 	t.Helper()
 	entries, err := os.ReadDir(f.images.Dir())
 	if os.IsNotExist(err) {
-		return 0
+		return nil
 	}
 	require.NoError(t, err)
-	return len(entries)
+
+	var out []string
+	for _, e := range entries {
+		isThumb := strings.Contains(e.Name(), ".thumb.")
+		if isThumb == thumbs {
+			out = append(out, e.Name())
+		}
+	}
+	return out
 }
 
 // today 与 tomorrow 按本地时区取，与服务端的日期校验口径一致。
@@ -458,7 +490,8 @@ func TestOverview_ManualTestIgnoresRetentionWindow(t *testing.T) {
 
 	oldDate := time.Now().AddDate(-1, 0, 0).Format("2006-01-02")
 	require.NoError(t, f.store.UpdateManualTestMeta(context.Background(),
-		"tier1", "claude-opus-5-5", "一年前的实测", oldDate, true, 1))
+		"tier1", "claude-opus-5-5", "一年前的实测", oldDate, true,
+		store.ManualScoreUnset, 1))
 
 	mv := overviewModel(t, f, false, "tier1", "claude-opus-5-5")
 	manual, ok := mv["manual_test"].(map[string]any)
@@ -960,4 +993,176 @@ func TestManualTestSave_UnstorableImageLeavesNoRow(t *testing.T) {
 	got, err := f.store.ManualTestByCombo(context.Background(), "tier1", "claude-opus-5-5")
 	require.NoError(t, err)
 	assert.Nil(t, got, "截图没落盘成功就不能留下记录，否则页面永久显示图片缺失")
+}
+
+// --- 人工实测分数与缩略图 ---
+
+// strPtr 让表格驱动的用例能表达「不带字段」与「带空串」的区别。
+func strPtr(s string) *string { return &s }
+
+func TestManualTestSave_StoresScore(t *testing.T) {
+	f := newServerFixture(t)
+
+	require.Equal(t, 200, postManualTest(t, f, manualForm{
+		tier: "tier1", model: "claude-opus-5-5",
+		conclusion: "答得不错", testedOn: today(),
+		score: strPtr("91"), img: pngBytes(t),
+	}, true).Code)
+
+	got, err := f.store.ManualTestByCombo(context.Background(), "tier1", "claude-opus-5-5")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, 91, got.Score)
+}
+
+func TestManualTestSave_RejectsOutOfRangeScore(t *testing.T) {
+	for _, raw := range []string{"101", "-1", "abc", "9.5"} {
+		t.Run(raw, func(t *testing.T) {
+			f := newServerFixture(t)
+			rec := postManualTest(t, f, manualForm{
+				tier: "tier1", model: "claude-opus-5-5",
+				conclusion: "x", testedOn: today(),
+				score: strPtr(raw), img: pngBytes(t),
+			}, true)
+			assert.Equal(t, 400, rec.Code,
+				"非法分数 %q 必须被拒，否则库里会出现超出 0-100 的值而前端照着渲染", raw)
+		})
+	}
+}
+
+// 0 分是合法取值，不能被当成「没填」。这两者在卡面上的文案完全不同。
+func TestManualTestSave_ZeroScoreIsKept(t *testing.T) {
+	f := newServerFixture(t)
+
+	require.Equal(t, 200, postManualTest(t, f, manualForm{
+		tier: "tier1", model: "claude-opus-5-5",
+		conclusion: "全错", testedOn: today(),
+		score: strPtr("0"), img: pngBytes(t),
+	}, true).Code)
+
+	mv := overviewModel(t, f, true, "tier1", "claude-opus-5-5")
+	manual, ok := mv["manual_test"].(map[string]any)
+	require.True(t, ok)
+	score, ok := manual["score"]
+	require.True(t, ok, "0 分必须下发 score 键，缺键会让前端显示成「没填分」")
+	assert.Equal(t, float64(0), score)
+}
+
+func TestManualTestSave_OmittedScoreKeepsExisting(t *testing.T) {
+	f := newServerFixture(t)
+
+	require.Equal(t, 200, postManualTest(t, f, manualForm{
+		tier: "tier1", model: "claude-opus-5-5",
+		conclusion: "初版", testedOn: today(),
+		score: strPtr("88"), img: pngBytes(t),
+	}, true).Code)
+
+	// 只改结论，不带 score：分数要留着。
+	require.Equal(t, 200, postManualTest(t, f, manualForm{
+		tier: "tier1", model: "claude-opus-5-5",
+		conclusion: "改了结论", testedOn: today(),
+	}, true).Code)
+
+	got, err := f.store.ManualTestByCombo(context.Background(), "tier1", "claude-opus-5-5")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, 88, got.Score, "没带 score 的保存不该抹掉已填的分数")
+}
+
+func TestManualTestSave_EmptyScoreClearsIt(t *testing.T) {
+	f := newServerFixture(t)
+
+	require.Equal(t, 200, postManualTest(t, f, manualForm{
+		tier: "tier1", model: "claude-opus-5-5",
+		conclusion: "初版", testedOn: today(),
+		score: strPtr("88"), img: pngBytes(t),
+	}, true).Code)
+
+	require.Equal(t, 200, postManualTest(t, f, manualForm{
+		tier: "tier1", model: "claude-opus-5-5",
+		conclusion: "初版", testedOn: today(),
+		score: strPtr(""),
+	}, true).Code)
+
+	got, err := f.store.ManualTestByCombo(context.Background(), "tier1", "claude-opus-5-5")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, store.ManualScoreUnset, got.Score,
+		"提交空串是「清空分数」，若按「没带」处理管理员就删不掉分数")
+
+	mv := overviewModel(t, f, true, "tier1", "claude-opus-5-5")
+	manual, ok := mv["manual_test"].(map[string]any)
+	require.True(t, ok)
+	_, hasScore := manual["score"]
+	assert.False(t, hasScore, "没填分数时 score 键应当整个消失")
+}
+
+func TestManualTestSave_GeneratesThumb(t *testing.T) {
+	f := newServerFixture(t)
+
+	require.Equal(t, 200, postManualTest(t, f, manualForm{
+		tier: "tier1", model: "claude-opus-5-5",
+		conclusion: "x", testedOn: today(), img: pngBytes(t),
+	}, true).Code)
+
+	assert.Equal(t, 1, countThumbs(t, f), "上传必须同时生成一张缩略图")
+
+	mv := overviewModel(t, f, true, "tier1", "claude-opus-5-5")
+	manual, ok := mv["manual_test"].(map[string]any)
+	require.True(t, ok)
+	thumb, _ := manual["thumb_url"].(string)
+	require.NotEmpty(t, thumb, "有缩略图时必须下发 thumb_url")
+	assert.Contains(t, thumb, "size=thumb")
+}
+
+func TestManualTestImage_ServesThumb(t *testing.T) {
+	f := newServerFixture(t)
+
+	visible := true
+	require.Equal(t, 200, postManualTest(t, f, manualForm{
+		tier: "tier1", model: "claude-opus-5-5",
+		conclusion: "x", testedOn: today(),
+		publicVisible: &visible, img: pngBytes(t),
+	}, true).Code)
+
+	rec := f.do(t, "GET",
+		"/api/manual-tests/image?tier=tier1&model=claude-opus-5-5&size=thumb", "", false)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, "image/jpeg", rec.Header().Get("Content-Type"),
+		"缩略图一律编码成 JPEG，不跟随原图类型")
+	assert.NotEmpty(t, rec.Body.Bytes())
+}
+
+// 缩略图必须和原图共用那两道可见性闸门。漏掉这条等于留了一个
+// 「知道组合名就能看到不对外截图」的旁路。
+func TestManualTestImage_ThumbHiddenFromVisitor(t *testing.T) {
+	f := newServerFixture(t)
+
+	hidden := false
+	require.Equal(t, 200, postManualTest(t, f, manualForm{
+		tier: "tier1", model: "claude-opus-5-5",
+		conclusion: "草稿", testedOn: today(),
+		publicVisible: &hidden, img: pngBytes(t),
+	}, true).Code)
+
+	rec := f.do(t, "GET",
+		"/api/manual-tests/image?tier=tier1&model=claude-opus-5-5&size=thumb", "", false)
+	assert.Equal(t, 404, rec.Code, "public_visible=false 的缩略图不能对访客吐出")
+}
+
+func TestManualTestDelete_RemovesThumb(t *testing.T) {
+	f := newServerFixture(t)
+
+	require.Equal(t, 200, postManualTest(t, f, manualForm{
+		tier: "tier1", model: "claude-opus-5-5",
+		conclusion: "x", testedOn: today(), img: pngBytes(t),
+	}, true).Code)
+	require.Equal(t, 1, countThumbs(t, f))
+
+	rec := f.do(t, "DELETE",
+		"/api/manual-tests?tier=tier1&model=claude-opus-5-5", "", true)
+	require.Equal(t, 200, rec.Code)
+
+	assert.Equal(t, 0, countThumbs(t, f), "删记录必须连缩略图一起删，否则挂卷留孤儿文件")
+	assert.Equal(t, 0, countImages(t, f))
 }

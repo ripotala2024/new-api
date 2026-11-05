@@ -3,6 +3,7 @@ import {
   Button,
   DatePicker,
   Input,
+  InputNumber,
   Modal,
   Popconfirm,
   Switch,
@@ -44,6 +45,8 @@ export default function ManualTestForm({
   const [conclusion, setConclusion] = useState('');
   const [testedOn, setTestedOn] = useState<Dayjs | null>(dayjs());
   const [publicVisible, setPublicVisible] = useState(false);
+  // null 表示没填分数。与 0 必须分开：0 分是合法取值。
+  const [score, setScore] = useState<number | null>(null);
   const [fileList, setFileList] = useState<UploadFile[]>([]);
   const [saving, setSaving] = useState(false);
 
@@ -55,6 +58,8 @@ export default function ManualTestForm({
     setTestedOn(current?.tested_on ? dayjs(current.tested_on) : dayjs());
     // 新建默认不对外：草稿图直接上公开面不可逆，多拨一次开关是可逆的。
     setPublicVisible(current?.public_visible ?? false);
+    // ?? 而非 ||：current.score 为 0 时 || 会错误地回落到 null（显示成未填）。
+    setScore(current?.score ?? null);
     setFileList([]);
   }, [open, current]);
 
@@ -75,6 +80,9 @@ export default function ManualTestForm({
     form.set('conclusion', conclusion);
     form.set('tested_on', testedOn.format('YYYY-MM-DD'));
     form.set('public_visible', String(publicVisible));
+    // 分数恒附字段：空串对后端是「清空」，这正是清掉输入框后该发生的事。
+    // 省略字段会让后端保持原值，于是分数删不掉。
+    form.set('score', score === null ? '' : String(score));
     // 没选新图就不附 image：后端据此保留原图只改文本与开关。
     if (picked) form.set('image', picked);
 
@@ -174,6 +182,22 @@ export default function ManualTestForm({
           showCount
           placeholder="一句话说明这次实测的结果（可留空）"
         />
+      </div>
+
+      <div className="manual-form-field">
+        <label>人工实测分数</label>
+        <InputNumber
+          value={score}
+          onChange={setScore}
+          min={0}
+          max={100}
+          precision={0}
+          style={{ width: 160 }}
+          placeholder="0-100，可留空"
+        />
+        <p className="muted manual-form-hint">
+          填了就在卡片上显示「该模型人工实测为 {score ?? 'N'} 分」，留空则只显示「人工实测」。
+        </p>
       </div>
 
       <div className="manual-form-field">

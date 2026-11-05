@@ -195,10 +195,26 @@ func Migrations() []string {
 			-- 默认 0：刚传一张草稿图直接上公开面是不可逆的（访客可能已经看到），
 			-- 而多点一次开关是可逆的。
 			public_visible INTEGER NOT NULL DEFAULT 0,
+			-- 人工给的 0-100 分，选填。-1 表示没填。
+			--
+			-- 为什么用 -1 而不是 NULL 表达「没填」：这一列的读路径要在
+			-- scanManualTest 里落进非指针的 int，NULL 得多一层 sql.NullInt64
+			-- 转换，而每个写入点都要记得构造它。-1 落在合法区间 [0,100] 之外，
+			-- 单个哨兵值就能表达，且 NOT NULL DEFAULT 让旧行自动有值。
+			--
+			-- 为什么与 probe_runs.total_score 分开存：那是 11 维机器评分
+			-- （满分 110 折算），这是人看完回答后给的印象分。两者口径不同，
+			-- 混进一列会让趋势图把人工分和机器分连成一条线。
+			manual_score  INTEGER NOT NULL DEFAULT -1,
 			created_at    INTEGER NOT NULL,
 			updated_at    INTEGER NOT NULL,
 			PRIMARY KEY (tier_id, model)
 		)`,
+
+		// 旧库补列。manual_tests 在上一个版本就已建表，CREATE TABLE
+		// IF NOT EXISTS 不会给它加 manual_score——本地库里那条已配好的
+		// 记录正是这种情况。applyMigrations 按幂等忽略 duplicate column。
+		`ALTER TABLE manual_tests ADD COLUMN manual_score INTEGER NOT NULL DEFAULT -1`,
 
 		// schema_meta 记一次性迁移的完成标记。
 		//
