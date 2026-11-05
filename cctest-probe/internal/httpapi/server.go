@@ -67,6 +67,10 @@ func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
 	mux.Handle("POST /api/probe", auth.RequireAdmin(http.HandlerFunc(s.handleProbe)))
 	mux.Handle("GET /api/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleBatchStatus)))
 	mux.Handle("POST /api/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleProbeAll)))
+	// 人工实测写路径。POST 同时承担创建与更新（省略 image 即只改文本与开关），
+	// 故 Settings 里拨开关也走它，不另开 PATCH。
+	mux.Handle("POST /api/manual-tests", auth.RequireAdmin(http.HandlerFunc(s.handleManualTestSave)))
+	mux.Handle("DELETE /api/manual-tests", auth.RequireAdmin(http.HandlerFunc(s.handleManualTestDelete)))
 	mux.Handle("POST /api/availability/probe", auth.RequireAdmin(http.HandlerFunc(s.handleAvailabilityProbe)))
 	mux.Handle("POST /api/availability/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleAvailabilityProbeAll)))
 	// 清除一个分组的探针历史与状态。不可逆，前端须二次确认。
