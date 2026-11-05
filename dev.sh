@@ -55,16 +55,18 @@ _check_env() {
         export TZ="Asia/Shanghai"
     fi
 
-    # 前端占位文件
-    mkdir -p web/default/dist web/classic/dist
-    [ -f "web/default/dist/index.html" ] || echo '<!doctype html><title>dev</title>use frontend dev server' > web/default/dist/index.html
-    [ -f "web/classic/dist/index.html" ] || echo '<!doctype html><title>dev</title>use frontend dev server' > web/classic/dist/index.html
+    # 前端占位文件：main.go 用 go:embed web/dist，产物不存在时编译就失败。
+    # 上游合流后前端统一到单树 web/，web/default 与 web/classic 都已删除。
+    mkdir -p web/dist
+    [ -f "web/dist/index.html" ] || echo '<!doctype html><title>dev</title>use frontend dev server' > web/dist/index.html
 }
 
 cmd_start() {
-    local theme="${1:-${FRONTEND_THEME:-classic}}"
-    if [ "$theme" != "default" ] && [ "$theme" != "classic" ]; then
-        echo -e "${RED}✗ 无效主题: $theme (可选: default, classic)${NC}"; exit 1
+    # 主题参数已随 classic 下线移除：只剩一份前端，theme 只能是 default。
+    # 仍接受一个位置参数是为了兼容 `./dev.sh start classic` 这类旧调用 ——
+    # 直接报错会让习惯旧用法的人卡住，这里只提示一句然后照常启动。
+    if [ -n "${1:-}" ]; then
+        echo -e "${YELLOW}[dev] 主题参数已废弃（classic 已下线，只有一份前端），忽略 '$1'${NC}"
     fi
 
     if _running "$BACKEND_PID_FILE" && _running "$FRONTEND_PID_FILE"; then
@@ -72,7 +74,7 @@ cmd_start() {
         return
     fi
 
-    echo -e "${BLUE}== New-API 开发环境启动 (主题: $theme) ==${NC}"
+    echo -e "${BLUE}== New-API 开发环境启动 ==${NC}"
 
     echo -e "${YELLOW}[1/5]${NC} 释放端口 ${DEV_PORTS[*]}..."
     for port in "${DEV_PORTS[@]}"; do kill_port "$port"; done
@@ -85,8 +87,8 @@ cmd_start() {
         go build -o new-api . || { echo -e "${RED}✗ 后端编译失败${NC}"; exit 1; }
     fi
 
-    echo -e "${YELLOW}[4/5]${NC} 启动前端 ($theme)..."
-    nohup bash -c "cd 'web/$theme' && exec bun run dev" >"$FRONTEND_LOG" 2>&1 &
+    echo -e "${YELLOW}[4/5]${NC} 启动前端..."
+    nohup bash -c "cd web && exec bun run dev" >"$FRONTEND_LOG" 2>&1 &
     echo $! > "$FRONTEND_PID_FILE"
     sleep 3
     if ! _running "$FRONTEND_PID_FILE"; then
@@ -133,7 +135,7 @@ cmd_status() {
     _running "$FRONTEND_PID_FILE" && fe="运行中 (pid=$(_pid "$FRONTEND_PID_FILE"))"
     echo -e "${BLUE}----------------------------------------${NC}"
     echo -e "  后端:   ${BLUE}http://localhost:3000${NC}  [$be]"
-    echo -e "  前端:   ${BLUE}http://localhost:5173${NC}  (classic) / ${BLUE}:3001${NC} (default)  [$fe]"
+    echo -e "  前端:   ${BLUE}http://localhost:5173${NC}  [$fe]"
     echo -e "  日志:   后端 $BACKEND_LOG | 前端 $FRONTEND_LOG"
     echo -e "${BLUE}----------------------------------------${NC}"
 }
@@ -148,16 +150,16 @@ cmd_log() {
 
 _usage() {
     cat <<EOF
-用法: dev.sh <command> [theme]
+用法: dev.sh <command>
 
 命令:
-  start [theme]    后台启动前后端（theme: classic[默认] | default），打印状态即返回
+  start            后台启动前后端，打印状态即返回
   stop             停止前后端
-  restart [theme]  重启
+  restart          重启
   status           查看运行状态
   log [be|fe]      实时查看日志（默认前后端都看）
 
-也可用环境变量 FRONTEND_THEME 指定主题。
+主题参数与 FRONTEND_THEME 已废弃：classic 已随上游合流下线，只剩一份前端。
 EOF
 }
 
@@ -167,7 +169,7 @@ case "${1:-}" in
     restart) shift; cmd_restart "$@" ;;
     status)  cmd_status ;;
     log)     shift; cmd_log "$@" ;;
-    classic|default)  cmd_start "$1" ;;   # 兼容旧用法 ./dev.sh classic
+    classic|default)  cmd_start "$1" ;;   # 兼容旧用法 ./dev.sh classic（参数被忽略）
     "")      cmd_start ;;                  # 无参数默认 start
     *)       _usage ;;
 esac
