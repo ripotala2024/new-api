@@ -82,7 +82,7 @@ export default function ManualTestSection() {
    * 拨对外开关。复用保存端点（不带 image 字段即只改元数据），
    * 故不需要新增 PATCH 路由。
    */
-  const toggleVisible = async (row: ManualTestRow, next: boolean) => {
+  const toggleVisible = useCallback(async (row: ManualTestRow, next: boolean) => {
     const key = `${row.tier_id}|${row.model}`;
     setTogglingKey(key);
     try {
@@ -99,17 +99,20 @@ export default function ManualTestSection() {
     } finally {
       setTogglingKey(null);
     }
-  };
+  }, [load]);
 
-  const handleDelete = async (row: ManualTestRow) => {
-    try {
-      await deleteManualTest(row.tier_id, row.model);
-      message.success('已删除');
-      await load();
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '删除失败');
-    }
-  };
+  const handleDelete = useCallback(
+    async (row: ManualTestRow) => {
+      try {
+        await deleteManualTest(row.tier_id, row.model);
+        message.success('已删除');
+        await load();
+      } catch (e) {
+        message.error(e instanceof Error ? e.message : '删除失败');
+      }
+    },
+    [load],
+  );
 
   const columns = useMemo<ColumnsType<ManualTestRow>>(
     () => [
@@ -219,7 +222,7 @@ export default function ManualTestSection() {
         ),
       },
     ],
-    [t, togglingKey],
+    [t, togglingKey, toggleVisible, handleDelete],
   );
 
   if (loading && rows.length === 0) {
@@ -266,10 +269,25 @@ export default function ManualTestSection() {
       <ComboPicker
         open={picking}
         tiers={tiers}
+        configured={rows}
         onCancel={() => setPicking(false)}
         onPick={(tier, model) => {
           setPicking(false);
-          setEditing({ tier, model });
+          // 选到已配置的组合要按"编辑"开，不能按"新建"开——后者会让表单
+          // 空着打开，保存即覆盖掉已有的结论与截图，且不给任何提示。
+          const existing = rows.find((r) => r.tier_id === tier && r.model === model);
+          setEditing({
+            tier,
+            model,
+            current: existing
+              ? {
+                  image_url: existing.image_url,
+                  conclusion: existing.conclusion,
+                  tested_on: existing.tested_on,
+                  public_visible: existing.public_visible,
+                }
+              : undefined,
+          });
         }}
       />
 
@@ -291,11 +309,14 @@ export default function ManualTestSection() {
 function ComboPicker({
   open,
   tiers,
+  configured,
   onCancel,
   onPick,
 }: {
   open: boolean;
   tiers: TierView[];
+  /** 已配置的条目。用于在选项上标注，避免误选后覆盖。 */
+  configured: ManualTestRow[];
   onCancel: () => void;
   onPick: (tier: string, model: string) => void;
 }) {
@@ -311,6 +332,8 @@ function ComboPicker({
   }, [open]);
 
   const models = tiers.find((t) => t.id === tier)?.models ?? [];
+  const alreadyConfigured =
+    !!tier && !!model && configured.some((r) => r.tier_id === tier && r.model === model);
 
   return (
     <Modal
@@ -352,9 +375,24 @@ function ComboPicker({
           disabled={!tier}
           value={model}
           onChange={setModel}
-          options={models.map((m) => ({ value: m.model, label: m.model }))}
+          // 已配置的标出来：几百个组合里选中一个已有条目很容易，
+          // 而选完直接进表单的话，"这是新建还是编辑"看不出来。
+          options={models.map((m) => {
+            const taken = configured.some((r) => r.tier_id === tier && r.model === m.model);
+            return {
+              value: m.model,
+              label: taken ? `${m.model}（已配置，将打开编辑）` : m.model,
+            };
+          })}
         />
       </div>
+      {alreadyConfigured && (
+        <Alert
+          type="info"
+          showIcon
+          message="该组合已有人工实测结果，下一步将打开它的编辑表单，不会新建。"
+        />
+      )}
     </Modal>
   );
 }

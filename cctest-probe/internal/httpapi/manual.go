@@ -18,8 +18,9 @@ import (
 
 // imageCacheControl 让浏览器长期缓存截图。
 //
-// 可以这么激进是因为 URL 带了 v=<updated_at>：替换图片必然改 updated_at，
-// 于是 URL 变化、旧缓存自然失效。
+// 可以这么激进是因为 URL 带了 v=<updated_at>-<image_size>：替换图片必然
+// 改 updated_at（多半也改字节数），于是 URL 变化、旧缓存自然失效。
+// 详见 manualImagePath 里为什么不能只用 updated_at。
 //
 // private 不可省：不可见的图不该被任何共享缓存（CDN / 反代）存下来，
 // 而这个端点对管理员与访客返回的是同一个路径。
@@ -92,7 +93,7 @@ func (s *Server) SanitizeManualTest(m store.ManualTest, isAdmin bool) *ManualTes
 	}
 
 	view := &ManualTestView{
-		ImageURL:   manualImagePath(m.TierID, m.Model, m.UpdatedAt),
+		ImageURL:   manualImagePath(m.TierID, m.Model, m.UpdatedAt, m.ImageSize),
 		Conclusion: m.Conclusion,
 		TestedOn:   m.TestedOn,
 	}
@@ -122,7 +123,7 @@ func (s *Server) handleManualTests(w http.ResponseWriter, r *http.Request) {
 		row := manualTestRow{
 			TierID:        m.TierID,
 			Model:         m.Model,
-			ImageURL:      manualImagePath(m.TierID, m.Model, m.UpdatedAt),
+			ImageURL:      manualImagePath(m.TierID, m.Model, m.UpdatedAt, m.ImageSize),
 			Conclusion:    m.Conclusion,
 			TestedOn:      m.TestedOn,
 			PublicVisible: m.PublicVisible,
@@ -147,11 +148,17 @@ func (s *Server) handleManualTests(w http.ResponseWriter, r *http.Request) {
 //
 // 必经 url.Values：模型名含 "/"、点号与冒号，手拼 query 会在路由层就错开。
 // v 参数是缓存键——替换图片必然改 updated_at，于是 URL 变化、旧缓存失效。
-func manualImagePath(tierID, model string, updatedAt int64) string {
+// manualImagePath 拼出带缓存键的图片 URL。
+//
+// v 同时掺进 updated_at 与 image_size：updated_at 只有秒级精度，同一秒内
+// 重传（脚本化重试会撞上）会算出一样的 v，而响应又带 immutable，
+// 浏览器从此不再回源，管理员只能一直看到旧图。掺上字节数后，
+// 要撞上得同时满足「同一秒」且「两张图字节数完全一致」。
+func manualImagePath(tierID, model string, updatedAt, imageSize int64) string {
 	q := url.Values{
 		"tier":  {tierID},
 		"model": {model},
-		"v":     {strconv.FormatInt(updatedAt, 10)},
+		"v":     {strconv.FormatInt(updatedAt, 10) + "-" + strconv.FormatInt(imageSize, 10)},
 	}
 	return "/api/manual-tests/image?" + q.Encode()
 }
@@ -267,6 +274,20 @@ func (s *Server) handleManualTestSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 没带 public_visible 就保持原值（spec §8.3）：只换一张图不该把
+	// 已对外的条目悄悄撤下来。查库要在落盘之前——落盘失败时本就该直接回错，
+	// 不该先留下一个文件再去查。
+	visible := in.publicVisible
+	if !in.publicVisibleSet {
+		existing, err := s.store.ManualTestByCombo(r.Context(), in.tierID, in.model)
+		if err != nil {
+			s.fail(w, "查询人工实测记录", err)
+			return
+		}
+		// 新建时取 false（不对外），与只改文本那条路一致。
+		visible = existing != nil && existing.PublicVisible
+	}
+
 	name, mime, err := s.images.Save(in.tierID, in.model, in.image)
 	if err != nil {
 		// 类型不对是用户送错了东西，不是我们坏了。
@@ -283,7 +304,7 @@ func (s *Server) handleManualTestSave(w http.ResponseWriter, r *http.Request) {
 		TierID: in.tierID, Model: in.model,
 		ImageName: name, ImageType: mime, ImageSize: int64(len(in.image)),
 		Conclusion: in.conclusion, TestedOn: in.testedOn,
-		PublicVisible: in.publicVisible,
+		PublicVisible: visible,
 		CreatedAt:     now, UpdatedAt: now,
 	})
 	if err != nil {
