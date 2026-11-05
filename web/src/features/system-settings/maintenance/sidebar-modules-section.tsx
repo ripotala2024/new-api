@@ -114,6 +114,16 @@ export function SidebarModulesSection({
         title: t('Audit Logs'),
         description: t('Login, security and access records'),
       },
+      ranking: {
+        title: t('Consumption Rankings'),
+        description: t('Spend leaderboards by key, group, model or user.'),
+      },
+      trace: {
+        title: t('Session Trajectory'),
+        description: t(
+          'Request trace lookup. The entry also requires trace recording to be enabled.'
+        ),
+      },
       midjourney: {
         title: t('Drawing logs'),
         description: t('History of MjProxy-style image tasks.'),

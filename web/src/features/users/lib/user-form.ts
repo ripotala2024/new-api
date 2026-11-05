@@ -42,6 +42,7 @@ export const userFormSchema = z.object({
   group: z.string().optional(),
   remark: z.string().optional(),
   record_ip_log: z.boolean().optional(),
+  record_trace: z.boolean().optional(),
   admin_permissions: z
     .record(z.string(), z.record(z.string(), z.boolean()))
     .optional(),
@@ -62,6 +63,7 @@ export const USER_FORM_DEFAULT_VALUES: UserFormValues = {
   group: DEFAULT_GROUP,
   remark: '',
   record_ip_log: false,
+  record_trace: false,
   // Filled against the backend catalog at render time; see UsersMutateDrawer.
   admin_permissions: {},
 }
@@ -104,6 +106,10 @@ export function transformFormDataToPayload(
     payload.group = data.group
     payload.remark = data.remark || undefined
     payload.record_ip_log = data.record_ip_log
+    // record_trace 门控 /api/traces：后端 ListTraces 在 !setting.RecordTrace 时
+    // 直接 403「当前账号未开启会话轨迹」。缺这一行，会话轨迹页对任何用户都永久
+    // 不可用 —— 页面迁过来了，但管理员没有任何办法开启它。
+    payload.record_trace = data.record_trace
     payload.id = userId
   }
 
@@ -116,12 +122,14 @@ export function transformFormDataToPayload(
  * the catalog at render time in UsersMutateDrawer.
  */
 export function transformUserToFormDefaults(user: User): UserFormValues {
-  // 解析 user.setting JSON 取 record_ip_log
+  // 解析 user.setting JSON 取 record_ip_log 与 record_trace
   let recordIpLog = false
+  let recordTrace = false
   if (user.setting) {
     try {
       const setting = JSON.parse(user.setting)
       recordIpLog = setting.record_ip_log ?? false
+      recordTrace = setting.record_trace ?? false
     } catch {
       // JSON 解析失败，保持 false
     }
@@ -136,6 +144,7 @@ export function transformUserToFormDefaults(user: User): UserFormValues {
     group: user.group || DEFAULT_GROUP,
     remark: user.remark || '',
     record_ip_log: recordIpLog,
+    record_trace: recordTrace,
     admin_permissions: user.admin_permissions ?? {},
   }
 }

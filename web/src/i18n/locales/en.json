@@ -7760,6 +7760,11 @@
     "The ranking service is handling other queries right now. This is temporary.": "The ranking service is handling other queries right now. This is temporary.",
     "To": "To",
     "Token breakdown": "Token breakdown",
-    "When the log table is very large, the backend narrows \"All time\" to the last 180 days to keep the query responsive.": "When the log table is very large, the backend narrows \"All time\" to the last 180 days to keep the query responsive."
+    "When the log table is very large, the backend narrows \"All time\" to the last 180 days to keep the query responsive.": "When the log table is very large, the backend narrows \"All time\" to the last 180 days to keep the query responsive.",
+    "Spend leaderboards by key, group, model or user.": "Spend leaderboards by key, group, model or user.",
+    "Session Trajectory": "Session Trajectory",
+    "Request trace lookup. The entry also requires trace recording to be enabled.": "Request trace lookup. The entry also requires trace recording to be enabled.",
+    "Record Session Trajectory": "Record Session Trajectory",
+    "When enabled, this user may query request traces. The Session Trajectory page returns 403 for users without it.": "When enabled, this user may query request traces. The Session Trajectory page returns 403 for users without it."
   }
 }

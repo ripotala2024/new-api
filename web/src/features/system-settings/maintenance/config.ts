@@ -65,6 +65,11 @@ export const SIDEBAR_MODULES_DEFAULT: SidebarModulesAdminConfig = {
     token: true,
     log: true,
     audit: true,
+    // ranking 与 trace 必须与 use-sidebar-config 的 DEFAULT_SIDEBAR_MODULES 对齐。
+    // 设置页按 sectionConfig 的键动态渲染开关，缺键就没有开关 ——
+    // 入口照常显示（运行时 merge 会补默认值），但管理员没有任何办法关掉它。
+    ranking: true,
+    trace: true,
     midjourney: true,
     task: true,
   },

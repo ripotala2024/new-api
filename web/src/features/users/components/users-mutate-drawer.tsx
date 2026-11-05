@@ -522,6 +522,29 @@ export function UsersMutateDrawer({
                       </FormItem>
                     )}
                   />
+
+                  <FormField
+                    control={form.control}
+                    name='record_trace'
+                    render={({ field }) => (
+                      <FormItem className='flex items-start gap-3'>
+                        <FormControl>
+                          <Checkbox
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                          />
+                        </FormControl>
+                        <div className='space-y-1'>
+                          <FormLabel>{t('Record Session Trajectory')}</FormLabel>
+                          <FormDescription>
+                            {t(
+                              'When enabled, this user may query request traces. The Session Trajectory page returns 403 for users without it.'
+                            )}
+                          </FormDescription>
+                        </div>
+                      </FormItem>
+                    )}
+                  />
                 </SideDrawerSection>
               )}
 

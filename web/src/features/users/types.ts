@@ -127,6 +127,7 @@ export interface UserFormData {
   group?: string // Only used when updating user
   remark?: string // Only used when updating user
   record_ip_log?: boolean // Only used when updating user
+  record_trace?: boolean // Only used when updating user
   admin_permissions?: AdminPermissionMatrix
 }
 

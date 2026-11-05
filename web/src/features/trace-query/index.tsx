@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { getServerErrorMessage } from '@/lib/server-error-message';
 import { fetchTraces } from './api';
 import type { TraceQueryResponse, TraceListParams } from './types';
 import TraceList from './components/TraceList';
@@ -18,7 +19,9 @@ const TraceQueryPage: React.FC = () => {
       const result = await fetchTraces(filters);
       setData(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unknown error');
+      // 提取服务端文案而不是 err.message：原先一律显示「Failed to fetch traces」，
+      // 把「未鉴权」「OSS 未配置」「对象列举超限」全都压成同一句，排障时无从下手。
+      setError(getServerErrorMessage(err, 'Failed to fetch traces'));
     } finally {
       setLoading(false);
     }

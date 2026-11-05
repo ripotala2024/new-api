@@ -7767,6 +7767,11 @@
     "The ranking service is handling other queries right now. This is temporary.": "排行服务正在处理其他查询，这是暂时的。",
     "To": "结束",
     "Token breakdown": "Token 细分",
-    "When the log table is very large, the backend narrows \"All time\" to the last 180 days to keep the query responsive.": "日志表很大时，后端会把「全部」收窄到近 180 天以保证查询响应。"
+    "When the log table is very large, the backend narrows \"All time\" to the last 180 days to keep the query responsive.": "日志表很大时，后端会把「全部」收窄到近 180 天以保证查询响应。",
+    "Spend leaderboards by key, group, model or user.": "按令牌、分组、模型或用户维度的消耗排行。",
+    "Session Trajectory": "会话轨迹",
+    "Request trace lookup. The entry also requires trace recording to be enabled.": "请求轨迹查询。该入口还需开启轨迹记录才会显示。",
+    "Record Session Trajectory": "记录会话轨迹",
+    "When enabled, this user may query request traces. The Session Trajectory page returns 403 for users without it.": "开启后该用户可查询请求轨迹。未开启的用户访问会话轨迹页会收到 403。"
   }
 }

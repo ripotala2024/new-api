@@ -247,6 +247,86 @@ describe('consumption rankings sidebar entry', () => {
   )
 })
 
+describe('settings form can toggle every runtime console module', () => {
+  // 回归：设置页按 sectionConfig 的键动态渲染开关，所以表单默认值
+  // (SIDEBAR_MODULES_DEFAULT) 缺的键就没有开关。入口照常显示 ——
+  // 运行时的 mergeWithDefaultSidebarModules 会补默认值 ——
+  // 但管理员没有任何办法关掉它。实测保存后 option 表里确实没有这两个键。
+  it.each(['ranking', 'trace'])(
+    'the %s module has a form toggle, so an admin can turn it off',
+    (moduleKey) => {
+      const defaults = parseSidebarModulesAdmin('')
+      expect(defaults.console[moduleKey]).toBe(true)
+    }
+  )
+
+  it('turning ranking off in the settings form actually hides Consumption Rankings', () => {
+    const config = parseSidebarModulesAdmin('')
+    config.console.ranking = false
+    const saved = parseSidebarModulesAdmin(serializeSidebarModulesAdmin(config))
+    const { result } = sidebarFor(saved)
+    expect(
+      result.current
+        .flatMap((group) => group.items)
+        .some((item) => item.title === 'Consumption Rankings')
+    ).toBe(false)
+  })
+
+  // Session Trajectory 另有一层 hidden 条件：localStorage 的 status.enable_trace
+  // 必须为 true。默认 stub 让 getItem 返回 null，入口本就不可见，
+  // 不先把 enable_trace 打开，「关掉后隐藏」的断言会恒真 —— 一个虚假覆盖。
+  // （首版就是这样写的，注入「parse 强制 true」的变异后 ranking 转红而 trace 不转，
+  // 才发现断言压根没触达 module 判定。）
+  it('turning trace off in the settings form actually hides Session Trajectory', () => {
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) =>
+        k === 'status' ? JSON.stringify({ enable_trace: true }) : null,
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    })
+
+    const enabled = sidebarFor(parseSidebarModulesAdmin(''))
+    expect(
+      enabled.result.current
+        .flatMap((group) => group.items)
+        .some((item) => item.title === 'Session Trajectory')
+    ).toBe(true)
+    cleanup()
+    useAuthStore.getState().auth.reset()
+
+    const config = parseSidebarModulesAdmin('')
+    config.console.trace = false
+    const saved = parseSidebarModulesAdmin(serializeSidebarModulesAdmin(config))
+    const { result } = sidebarFor(saved)
+    expect(
+      result.current
+        .flatMap((group) => group.items)
+        .some((item) => item.title === 'Session Trajectory')
+    ).toBe(false)
+  })
+
+  // 表单默认值与运行时默认值的 console 段必须键集合一致：
+  // 运行时多出的键 = 关不掉的入口；表单多出的键 = 存了一个没人消费的开关。
+  it('form defaults and runtime defaults expose the same console modules', () => {
+    const formKeys = Object.keys(parseSidebarModulesAdmin('').console).sort()
+    // 运行时默认值不直接导出，用「空 admin 配置下可见的 console 入口」反推不可靠
+    // （部分入口另有 hidden 条件），所以直接断言表单侧包含运行时在判定的那几个。
+    for (const key of [
+      'enabled',
+      'detail',
+      'token',
+      'log',
+      'audit',
+      'ranking',
+      'trace',
+      'midjourney',
+      'task',
+    ]) {
+      expect(formKeys).toContain(key)
+    }
+  })
+})
+
 describe('model pricing badge', () => {
   function issue(modelName: string, pluginKey: string): ModelPricingIssue {
     return {
