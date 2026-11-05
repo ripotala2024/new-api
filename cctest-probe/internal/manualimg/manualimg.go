@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 // ErrUnsupportedType 表示嗅探出的内容不是允许的三种图片之一。
@@ -148,6 +149,38 @@ func (s *Store) Open(name string) (*os.File, os.FileInfo, error) {
 	return f, info, nil
 }
 
+// readImage 把一整张图读进内存，供缩略图补生成用。
+//
+// 文件最大 MaxBytes（5 MiB），一次读完比流式解码简单，且补生成是
+// 启动期的串行操作，不会同时持有多张。
+func (s *Store) readImage(name string) ([]byte, error) {
+	if err := validName(name); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(s.dir, name))
+}
+
+// ThumbVersion 返回缩略图的缓存键：它自己的 mtime 与字节数。
+//
+// 不复用原图的 updated_at：裁剪规则改动后重新生成缩略图时，原图与库里的
+// 时间戳都没变，共用原图的键会让 URL 不变，而缩略图响应带 immutable，
+// 浏览器永远不回源（见 httpapi.manualThumbPath 的注释）。
+//
+// 文件不存在时返回 "0"：调用方只在 Exists 为真时才拼 URL，走到这里就是
+// 竞态（刚被删），给个确定值比返回错误让调用方多一条分支简单。
+func (s *Store) ThumbVersion(tierID, model string) string {
+	name := ThumbName(tierID, model)
+	if err := validName(name); err != nil {
+		return "0"
+	}
+	info, err := os.Stat(filepath.Join(s.dir, name))
+	if err != nil {
+		return "0"
+	}
+	return strconv.FormatInt(info.ModTime().UnixNano(), 10) +
+		"-" + strconv.FormatInt(info.Size(), 10)
+}
+
 // Exists 报告一张图是否还在。
 //
 // 给读路径用：overview 要对「库里有行、文件没了」降级成「没配过」，
@@ -169,6 +202,16 @@ func (s *Store) Remove(name string) error {
 		return fmt.Errorf("删除截图: %w", err)
 	}
 	return nil
+}
+
+// RemoveThumb 删一个组合的缩略图。文件已不存在视为成功。
+//
+// 独立于 Remove 而非在其中顺手删：Remove 的入参是**原图文件名**，
+// 而缩略图名由组合推导（扩展名恒为 .jpg，与原图不一定相同）。
+// 换图类型时 Remove(旧原图名) 删不到缩略图，它会被同名覆盖；
+// 而删整条记录时必须显式删掉它，否则挂卷里留一个没人引用的孤儿。
+func (s *Store) RemoveThumb(tierID, model string) error {
+	return s.Remove(ThumbName(tierID, model))
 }
 
 // comboName 把一个组合映射成稳定的文件名主干。
