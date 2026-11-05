@@ -67,6 +67,9 @@ func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
 	mux.Handle("POST /api/probe", auth.RequireAdmin(http.HandlerFunc(s.handleProbe)))
 	mux.Handle("GET /api/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleBatchStatus)))
 	mux.Handle("POST /api/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleProbeAll)))
+	// 人工实测总览，供 Settings 表格使用。GET 也要鉴权：它下发孤儿条目与
+	// 文件缺失标记，对公开面没有用处，只会多暴露一层内部状态。
+	mux.Handle("GET /api/manual-tests", auth.RequireAdmin(http.HandlerFunc(s.handleManualTests)))
 	// 人工实测写路径。POST 同时承担创建与更新（省略 image 即只改文本与开关），
 	// 故 Settings 里拨开关也走它，不另开 PATCH。
 	mux.Handle("POST /api/manual-tests", auth.RequireAdmin(http.HandlerFunc(s.handleManualTestSave)))

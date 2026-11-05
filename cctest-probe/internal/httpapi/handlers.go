@@ -77,6 +77,12 @@ type comboModelView struct {
 	SkipReason string   `json:"skip_reason,omitempty"`
 	Model      string   `json:"model"`
 	Latest     *RunView `json:"latest"`
+	// ManualTest 是人工实测结果。不可见、未配置或图片文件缺失时为 nil，
+	// 序列化后键整个消失——前端据此决定渲不渲染那个按钮。
+	//
+	// 它与 Latest 并列而非嵌进去：人工实测不参与机器评分，
+	// 嵌套会让人以为它是分数的一部分。
+	ManualTest *ManualTestView `json:"manual_test,omitempty"`
 }
 
 // handleSession 告知前端当前是否为管理员，决定渲染哪一层。
@@ -144,6 +150,21 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		byCombo[run.TierID+"|"+run.Model] = run
 	}
 
+	// 人工实测与机器检测分开取：两者的生命周期无关，而全量取回只是一次
+	// 查询（一个组合一行，配过的是个位数到几十）。
+	//
+	// 刻意**不**经 retentionFloor：公开回溯窗口防的是"拿一条很旧的自动记录
+	// 当现状"，而人工实测是人主动放上去的一张名片，何时下架是人的判断。
+	manuals, err := s.store.AllManualTests(r.Context())
+	if err != nil {
+		s.fail(w, "查询人工实测记录", err)
+		return
+	}
+	manualByCombo := make(map[string]store.ManualTest, len(manuals))
+	for _, m := range manuals {
+		manualByCombo[m.TierID+"|"+m.Model] = m
+	}
+
 	// 以配置为骨架而非以数据为骨架：从未检测过的组合也要出现，
 	// 否则页面"少一行"，看不出是没测还是没配。
 	tiers := s.tierSkeleton(isAdmin)
@@ -153,6 +174,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			if run, ok := byCombo[key]; ok {
 				view := SanitizeRun(run, isAdmin)
 				tiers[ti].Models[mi].Latest = &view
+			}
+			if manual, ok := manualByCombo[key]; ok {
+				tiers[ti].Models[mi].ManualTest = s.SanitizeManualTest(manual, isAdmin)
 			}
 		}
 	}
