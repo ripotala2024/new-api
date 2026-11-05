@@ -2,9 +2,16 @@ package httpapi
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/QuantumNous/new-api/cctest-probe/internal/manualimg"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
 )
 
 // imageCacheControl 让浏览器长期缓存截图。
@@ -15,6 +22,36 @@ import (
 // private 不可省：不可见的图不该被任何共享缓存（CDN / 反代）存下来，
 // 而这个端点对管理员与访客返回的是同一个路径。
 const imageCacheControl = "private, max-age=31536000, immutable"
+
+// maxConclusionRunes 是一行结论的上限。
+//
+// 按 rune 计而非字节：中文结论按字节算 120 只剩 40 字，而卡片与弹窗上的
+// 实际约束是显示宽度。
+const maxConclusionRunes = 120
+
+// multipartSlack 是给 multipart 头部留的余量。
+//
+// 表单边界、文件名、其余文本字段都算在请求体里。把闸门掐死在 MaxBytes
+// 会让一张 4.9 MiB 的图因为表单开销被误拒，而用户看到的只是一句
+// "图片过大"——对着一张明明小于 5 MiB 的图。
+const multipartSlack = 1 << 20
+
+// testedOnLayout 是人工测试日期的格式。只有日期，没有时刻。
+const testedOnLayout = "2006-01-02"
+
+// manualSaveInput 是一次上传或元数据更新的已校验输入。
+type manualSaveInput struct {
+	tierID        string
+	model         string
+	conclusion    string
+	testedOn      string
+	publicVisible bool
+	// publicVisibleSet 为 false 表示表单里没带这个字段：新建时默认不对外，
+	// 更新时保持原值。
+	publicVisibleSet bool
+	// image 为 nil 表示只改元数据，不动图片。
+	image []byte
+}
 
 // handleManualTestImage 吐一张人工实测截图。
 //
@@ -88,4 +125,223 @@ func (s *Server) handleManualTestImage(w http.ResponseWriter, r *http.Request) {
 		modtime = time.Unix(entry.UpdatedAt, 0)
 	}
 	http.ServeContent(w, r, entry.ImageName, modtime, f)
+}
+
+// handleManualTestSave 创建或更新一条人工实测记录。仅管理员。
+//
+// 一个端点承担创建与更新：image 字段省略时只改文本与开关，对应
+// 「只改结论」与「只拨开关」两个用例（Settings 的开关就走这条路）。
+//
+// # 落盘与写库的顺序
+//
+// images.Save → UpsertManualTest（拿回旧文件名）→ 删旧文件。
+// 反序（先写库后落盘）会在落盘失败时留下指向不存在文件的记录。
+// 旧文件名必须由写库那一步在事务内返回，不能在开头先查一次——
+// 并发上传同一组合时，先查到的"旧名"可能正是另一个请求刚写进去的新名。
+func (s *Server) handleManualTestSave(w http.ResponseWriter, r *http.Request) {
+	in, status, msg := s.parseManualSave(w, r)
+	if status != 0 {
+		writeJSONError(w, status, msg)
+		return
+	}
+
+	if in.image == nil {
+		s.updateManualTestMeta(w, r, in)
+		return
+	}
+
+	name, mime, err := s.images.Save(in.tierID, in.model, in.image)
+	if err != nil {
+		// 类型不对是用户送错了东西，不是我们坏了。
+		if errors.Is(err, manualimg.ErrUnsupportedType) {
+			writeJSONError(w, http.StatusBadRequest, "只支持 PNG / JPEG / WebP 格式的截图")
+			return
+		}
+		s.fail(w, "保存人工实测截图", err)
+		return
+	}
+
+	now := time.Now().Unix()
+	oldName, err := s.store.UpsertManualTest(r.Context(), &store.ManualTest{
+		TierID: in.tierID, Model: in.model,
+		ImageName: name, ImageType: mime, ImageSize: int64(len(in.image)),
+		Conclusion: in.conclusion, TestedOn: in.testedOn,
+		PublicVisible: in.publicVisible,
+		CreatedAt:     now, UpdatedAt: now,
+	})
+	if err != nil {
+		// 库写失败时把刚落的文件撤掉，否则它成了没人引用的孤儿。
+		if rmErr := s.images.Remove(name); rmErr != nil {
+			s.logger.Error("回滚新截图失败", "name", name, "err", rmErr)
+		}
+		s.fail(w, "保存人工实测记录", err)
+		return
+	}
+
+	// 换了图片类型就会换文件名，旧文件要删掉，否则挂卷越积越多。
+	if oldName != "" && oldName != name {
+		if err := s.images.Remove(oldName); err != nil {
+			// 删不掉只是留了个孤儿文件，不该让这次保存失败——
+			// 库已经指向新文件，页面是对的。
+			s.logger.Error("删除旧截图失败", "name", oldName, "err", err)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// updateManualTestMeta 处理不带图片的保存。
+func (s *Server) updateManualTestMeta(w http.ResponseWriter, r *http.Request, in manualSaveInput) {
+	existing, err := s.store.ManualTestByCombo(r.Context(), in.tierID, in.model)
+	if err != nil {
+		s.fail(w, "查询人工实测记录", err)
+		return
+	}
+	if existing == nil {
+		writeJSONError(w, http.StatusBadRequest, "首次配置人工实测结果必须上传截图")
+		return
+	}
+
+	// 没带 public_visible 就保持原值：Settings 里只改结论时不该顺手动开关。
+	visible := existing.PublicVisible
+	if in.publicVisibleSet {
+		visible = in.publicVisible
+	}
+	if err := s.store.UpdateManualTestMeta(r.Context(), in.tierID, in.model,
+		in.conclusion, in.testedOn, visible, time.Now().Unix()); err != nil {
+		s.fail(w, "更新人工实测记录", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// parseManualSave 解析并校验表单。返回的 status 非 0 表示该直接回错。
+//
+// 校验顺序不能换：isConfigured 必须在读请求体之前，否则一个未配置组合的
+// 5 MiB 上传会被完整读进内存才拒掉。
+func (s *Server) parseManualSave(w http.ResponseWriter, r *http.Request) (manualSaveInput, int, string) {
+	var in manualSaveInput
+
+	// 先从 query 还是 form 取 tier/model 是个两难：要校验组合就得先解析表单，
+	// 而解析表单就得先读请求体。折中办法是让 multipart 的内存上限兜住这一步
+	// ——ParseMultipartForm 只把前 maxMemory 字节留在内存，其余落临时文件，
+	// 而我们随后立刻校验并在不合法时返回，临时文件由 net/http 自行清理。
+	r.Body = http.MaxBytesReader(w, r.Body, manualimg.MaxBytes+multipartSlack)
+	if err := r.ParseMultipartForm(manualimg.MaxBytes + multipartSlack); err != nil {
+		// 超限与格式错要分开：前者是 413（图太大，换一张），
+		// 后者是 400（请求根本不是 multipart，通常是调用方写错了）。
+		if isRequestTooLarge(err) {
+			return in, http.StatusRequestEntityTooLarge, "截图过大，上限 5 MiB"
+		}
+		return in, http.StatusBadRequest, "请求格式错误：上传需使用 multipart/form-data"
+	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+
+	in.tierID = r.FormValue("tier")
+	in.model = r.FormValue("model")
+	if in.tierID == "" || in.model == "" {
+		return in, http.StatusBadRequest, "缺少档位或模型"
+	}
+	// 只允许配置里声明过的组合。
+	//
+	// 刻意**不**照搬 handleProbe 的第二道校验（它还拒绝 SkipReason 非空的
+	// 组合）：Bedrock 组、图片模型、testing_disabled 的分组恰恰是机器测不了
+	// 的那些，而"机器测不了所以要人测"正是本功能的由来。两个入口的规则
+	// 不一致是有意的，不要"顺手统一"。
+	if !s.isConfigured(in.tierID, in.model, true) {
+		return in, http.StatusBadRequest, "该档位未配置此模型"
+	}
+
+	in.conclusion = strings.TrimSpace(r.FormValue("conclusion"))
+	if utf8.RuneCountInString(in.conclusion) > maxConclusionRunes {
+		return in, http.StatusBadRequest, "结论过长，最多 120 字"
+	}
+
+	in.testedOn = strings.TrimSpace(r.FormValue("tested_on"))
+	tested, err := time.ParseInLocation(testedOnLayout, in.testedOn, time.Local)
+	if err != nil {
+		return in, http.StatusBadRequest, "测试日期格式应为 YYYY-MM-DD"
+	}
+	// 未来日期一定是手误，而它会让卡上显示一个还没发生的测试日期。
+	if tested.After(todayLocal()) {
+		return in, http.StatusBadRequest, "测试日期不能晚于今天"
+	}
+
+	if raw := r.FormValue("public_visible"); raw != "" {
+		visible, err := strconv.ParseBool(raw)
+		if err != nil {
+			return in, http.StatusBadRequest, "public_visible 应为 true 或 false"
+		}
+		in.publicVisible, in.publicVisibleSet = visible, true
+	}
+
+	file, _, err := r.FormFile("image")
+	if err != nil {
+		// 没有文件字段是合法的：只改元数据。
+		return in, 0, ""
+	}
+	defer func() { _ = file.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(file, manualimg.MaxBytes+1))
+	if err != nil {
+		return in, http.StatusBadRequest, "读取截图失败"
+	}
+	if len(data) > manualimg.MaxBytes {
+		return in, http.StatusRequestEntityTooLarge, "截图过大，上限 5 MiB"
+	}
+	if len(data) == 0 {
+		return in, http.StatusBadRequest, "截图内容为空"
+	}
+	in.image = data
+	return in, 0, ""
+}
+
+// handleManualTestDelete 删一条记录及其截图。仅管理员。幂等。
+//
+// 先删库再删文件，与上传相反：先删文件后删库，中途失败就是库里挂着破图
+// 引用；先删库后删文件，中途失败只是多一个孤儿文件。
+func (s *Server) handleManualTestDelete(w http.ResponseWriter, r *http.Request) {
+	tierID := r.URL.Query().Get("tier")
+	model := r.URL.Query().Get("model")
+	if tierID == "" || model == "" {
+		writeJSONError(w, http.StatusBadRequest, "缺少档位或模型")
+		return
+	}
+
+	// 刻意不校验 isConfigured：yaml 里已删的组合留下的孤儿记录正需要被删掉。
+	imageName, err := s.store.DeleteManualTest(r.Context(), tierID, model)
+	if err != nil {
+		s.fail(w, "删除人工实测记录", err)
+		return
+	}
+	if imageName != "" {
+		if err := s.images.Remove(imageName); err != nil {
+			s.logger.Error("删除截图文件失败", "name", imageName, "err", err)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// isRequestTooLarge 识别 MaxBytesReader 的超限错误。
+//
+// net/http 在 1.19 之后用 *http.MaxBytesError 表达它，但 multipart 解析会把
+// 它包一层，故同时认类型与文案——只认类型会漏掉包装过的那条路径。
+func isRequestTooLarge(err error) bool {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		return true
+	}
+	return strings.Contains(err.Error(), "too large")
+}
+
+// todayLocal 返回本地时区今天的零点。
+//
+// 与 tested_on 的解析口径一致：那是个日历日期，比较也必须按日历日做，
+// 否则"今天"在 00:30 上传会因为时刻比较而被判成未来。
+func todayLocal() time.Time {
+	now := time.Now()
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
 }
