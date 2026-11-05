@@ -57,6 +57,14 @@ void testingI18n.init({
           'Configure group models and testing switches below. These settings are shared with availability checks.',
         'Target help':
           'Read-only. Change the target in probe.yaml or its environment variable, then restart.',
+        'Manual test': 'Manual test',
+        'Manual test of model': '{{model}} · manual test',
+        'Manual test screenshot': '{{model}} manual test screenshot',
+        'Manual test date': 'Tested on {{date}}',
+        'Manual test not public': 'Not public',
+        'Manual test not public help':
+          'Configured but hidden from visitors. Only administrators can see it.',
+        'Manual test no conclusion': 'No written conclusion',
       },
     },
     zh: {
@@ -101,6 +109,13 @@ void testingI18n.init({
         'Quality groups help':
           '下方可配置各分组的模型和检测开关。这些设置与可用性检测共用，修改后同时生效。',
         'Target help': '只读。修改 probe.yaml 中对应的目标站或其环境变量后重启。',
+        'Manual test': '人工实测',
+        'Manual test of model': '{{model}} · 人工实测',
+        'Manual test screenshot': '{{model}} 人工实测结果截图',
+        'Manual test date': '实测日期 {{date}}',
+        'Manual test not public': '未对外',
+        'Manual test not public help': '已配置但访客看不到，只有管理员可见。',
+        'Manual test no conclusion': '未填写结论',
       },
     },
     fr: {
@@ -150,6 +165,14 @@ void testingI18n.init({
           'Configurez les modèles et les tests des groupes ci-dessous. Ces réglages sont partagés avec les tests de disponibilité.',
         'Target help':
           'Lecture seule. Modifiez la cible dans probe.yaml ou sa variable d’environnement, puis redémarrez.',
+        'Manual test': 'Test manuel',
+        'Manual test of model': '{{model}} · test manuel',
+        'Manual test screenshot': 'Capture du test manuel de {{model}}',
+        'Manual test date': 'Testé le {{date}}',
+        'Manual test not public': 'Non public',
+        'Manual test not public help':
+          'Configuré mais masqué aux visiteurs. Seuls les administrateurs le voient.',
+        'Manual test no conclusion': 'Aucune conclusion rédigée',
       },
     },
     ja: {
@@ -197,6 +220,13 @@ void testingI18n.init({
           '下でグループのモデルと検査設定を変更できます。可用性検査と設定を共有します。',
         'Target help':
           '読み取り専用です。probe.yaml または環境変数の対象アドレスを変更して再起動してください。',
+        'Manual test': '手動テスト',
+        'Manual test of model': '{{model}} · 手動テスト',
+        'Manual test screenshot': '{{model}} の手動テスト結果のスクリーンショット',
+        'Manual test date': 'テスト日 {{date}}',
+        'Manual test not public': '非公開',
+        'Manual test not public help': '設定済みですが訪問者には表示されません。管理者のみ閲覧できます。',
+        'Manual test no conclusion': '結論は未記入',
       },
     },
     ru: {
@@ -247,6 +277,14 @@ void testingI18n.init({
           'Настройте модели и проверки групп ниже. Эти настройки общие с проверками доступности.',
         'Target help':
           'Только чтение. Измените адрес в probe.yaml или переменной окружения и перезапустите сервис.',
+        'Manual test': 'Ручная проверка',
+        'Manual test of model': '{{model}} · ручная проверка',
+        'Manual test screenshot': 'Снимок ручной проверки {{model}}',
+        'Manual test date': 'Дата проверки {{date}}',
+        'Manual test not public': 'Не публично',
+        'Manual test not public help':
+          'Настроено, но скрыто от посетителей. Видно только администраторам.',
+        'Manual test no conclusion': 'Заключение не заполнено',
       },
     },
     vi: {
@@ -297,6 +335,14 @@ void testingI18n.init({
           'Cấu hình mô hình và tùy chọn kiểm tra nhóm bên dưới. Các cài đặt này dùng chung với kiểm tra khả dụng.',
         'Target help':
           'Chỉ đọc. Đổi địa chỉ trong probe.yaml hoặc biến môi trường tương ứng, rồi khởi động lại.',
+        'Manual test': 'Kiểm tra thủ công',
+        'Manual test of model': '{{model}} · kiểm tra thủ công',
+        'Manual test screenshot': 'Ảnh chụp kết quả kiểm tra thủ công của {{model}}',
+        'Manual test date': 'Ngày kiểm tra {{date}}',
+        'Manual test not public': 'Chưa công khai',
+        'Manual test not public help':
+          'Đã cấu hình nhưng khách không thấy. Chỉ quản trị viên xem được.',
+        'Manual test no conclusion': 'Chưa ghi kết luận',
       },
     },
   },
