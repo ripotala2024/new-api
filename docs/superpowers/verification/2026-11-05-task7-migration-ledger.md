@@ -892,3 +892,40 @@ main 仍在 `aab2de0ea`，与分支相差 643 个提交、零落后。
 上次合流基于上游 `ba5f73677`，此后上游的新提交未追。合回 main 前若要追，
 注意仍须 `--no-ff`，禁 squash/rebase（否则 merge-base 断裂，下次同步退化成
 「无共同祖先」）。
+
+## Task 11 子服务测试核验（2026-11-06 补做）
+
+计划 Task 11 的验收项「各子服务测试通过：`go test ./ops-site/... ./cctest-probe/...
+./token-portal/...`」**实测不通过**，但**全部失败都是预存的** —— 在合流前的
+`1fec5ea9b` 上逐项复跑，失败集合完全一致，与本次合流无关。
+
+| 包 | 失败形态 | 在 `1fec5ea9b` 上 |
+|---|---|---|
+| `ops-site/internal/feature/{logsync,maintenance,userbalance}` | build failed —— 测试里的 `fakeUpstream` / `fakeSrc` 没实现 `upstream.Upstream` 接口的新方法 | **同样 build failed，同样这 3 个包** |
+| `ops-site/internal/feature/datasource` | `copy balance_target` 把 `threshold` 的 `"not-a-number"` 扫进 float64 报错 | **同样 FAIL** |
+| `token-portal/internal/feature/shell` | `index.html not found — 需先执行前端构建`，3 个路由断言 500 ≠ 200 | **同样 FAIL**（需要先跑前端构建才能绿） |
+| `panel/internal/handler` | `TestGetServices` 期望 1 个 service 得到 3、`TestGetServices_Error` 期望 500 得到 200 | **同样 FAIL** |
+| `cctest-probe` | 无失败 | — |
+| `cmd/...`（含 trace-uploader） | build + test 通过 | — |
+
+**结论**：这条验收项从未成立过，不是本次合流打破的。四类都属
+[[upstream-sync-defopen-test-harness-gaps]] 记的「fixture / 接口 / 构建产物」
+三类坑，修它们是独立的债务清理，不在上游同步的范围内。
+按「不改产品码、不扩大范围」的原则，本轮只做核验与披露，不动这些测试。
+
+### 同时复核过的其他 Task 验收项（均通过）
+
+| Task | 项 | 结果 |
+|---|---|---|
+| 3 / 4 | `go test ./relay/... ./service/... ./setting/... ./types/... ./dto/...` + relaykit + tokenkit | 全绿 |
+| 9 | 定开路由在 `routeTree.gen.ts` 在册：`trace-query` / `degradation-rules` / `token-depts` / `consumption-rankings` | 4/4 在册 |
+| 9 | i18n 七语言键数：本轮各语言均匀 +181，我方新增键 7 语言全覆盖 | 通过 |
+| 10 | `web/package.json` 的 `workspaces` / `catalog:` 已清零 | 通过 |
+| 10 | git 里只有一个小写 `makefile`（大写 `Makefile` 是 macOS 文件系统别名，非重复文件） | 通过 |
+| 10 | `main.go` 的 embed 路径为 `web/dist`；`Dockerfile` 等无 classic 构建阶段 | 通过 |
+| 10 | 上游新增六目录 `.agents` / `assets` / `e2e` / `plugins` / `relaykit` / `tokenkit` 均在 | 通过 |
+
+### 预存但与合流无关的 i18n 现象
+
+`zh-TW` 比其他语言少约 200 键（HEAD: 7555 vs en 7761）。合流时即如此
+（`aab414854`: 7374 vs en 7580），是上游自带的翻译缺口，不是本次漏同步。
