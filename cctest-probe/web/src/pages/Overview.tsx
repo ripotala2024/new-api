@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { testingI18n } from '../lib/testing-i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import ManualTestModal from '../components/ManualTestModal';
 import QualityTrendLine from '../components/QualityTrendLine';
 import VerdictTag from '../components/VerdictTag';
 import {
@@ -327,6 +328,7 @@ function ModelCard({
   inBatch,
   queued,
   onProbe,
+  onEditManual,
 }: {
   tierID: string;
   view: ComboModel;
@@ -338,11 +340,15 @@ function ModelCard({
   inBatch: boolean;
   queued: boolean;
   onProbe: (tier: string, model: string) => void;
+  /** 管理员才传。打开上传/编辑表单。 */
+  onEditManual?: (tier: string, model: string) => void;
 }) {
   const { t } = useTranslation(undefined, { i18n: testingI18n });
+  const [manualOpen, setManualOpen] = useState(false);
   const run = view.latest;
   const model = view.model;
   const tone = runTone(run);
+  const manual = view.manual_test;
 
   // 左侧色条的四态。异常与"未测到"必须能一眼区分：
   // 前者是目标站真的有问题，后者只是我们没拿到数据，不该一起标红。
@@ -398,7 +404,42 @@ function ModelCard({
         ) : (
           <VerdictTag run={run} />
         )}
+        {/* 人工实测入口。只在该组合配过时出现——没配过的卡与改动前
+            逐像素一致，这是硬要求（卡片是等高网格，多一块会撑高同行其他卡）。 */}
+        {manual && (
+          <button
+            type="button"
+            className="mcard-manual-btn"
+            onClick={() => setManualOpen(true)}
+            title={
+              manual.public_visible === false
+                ? t('Manual test not public help')
+                : undefined
+            }
+          >
+            {t('Manual test')}
+            {/* 管理员要能在看板上一眼看出哪些配了但没开，不必逐个点开。 */}
+            {manual.public_visible === false && <span className="manual-dot" />}
+          </button>
+        )}
       </div>
+
+      {manual && (
+        <ManualTestModal
+          model={model}
+          view={manual}
+          open={manualOpen}
+          onClose={() => setManualOpen(false)}
+          onEdit={
+            onEditManual
+              ? () => {
+                  setManualOpen(false);
+                  onEditManual(tierID, model);
+                }
+              : undefined
+          }
+        />
+      )}
 
       {/* 检测进行中时盖掉时间戳：此刻"12 分钟前检测"指的是上一轮的旧结果，
           与卡上同时转着的 loading 并排会让人以为新结果已经出来了。 */}

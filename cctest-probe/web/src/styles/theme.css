@@ -521,6 +521,65 @@
   letter-spacing: -0.5px;
 }
 
+/* 人工实测按钮。紧邻判定标签，故**刻意不用** score-* / st-* 那套随分数
+   变色的配色——那一行整体是「机器评级」的语义，套上同样的绿/黄/红会被
+   读成评级的一部分，而人工实测没有分数。
+
+   高度必须压在判定标签以内：这一行是 baseline 对齐，按钮一旦更高就会把
+   卡片整体撑高，而同行其他卡会跟着变高（.model-grid 默认 stretch）。 */
+.mcard-manual-btn {
+  font-size: 11.5px;
+  line-height: 18px;
+  height: 18px;
+  padding: 0 7px;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.mcard-manual-btn:hover {
+  color: var(--text);
+  border-color: var(--text-dim);
+}
+
+/* 「配了但没开」的提示点。只有管理员能看到这个状态。 */
+.mcard-manual-btn .manual-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  vertical-align: middle;
+}
+
+.manual-modal-conclusion {
+  font-size: 14px;
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.manual-modal-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+
+/* 长图是主力用例：限高加纵向滚动，而不是整张缩进视口。 */
+.manual-modal-shot {
+  max-height: 70vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
 .mcard-meta {
   font-size: 11.5px;
   color: var(--text-dim);
