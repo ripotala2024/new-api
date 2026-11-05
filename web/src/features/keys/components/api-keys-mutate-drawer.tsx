@@ -58,6 +58,13 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
   Sheet,
   SheetClose,
   SheetContent,
@@ -69,6 +76,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { RelatedPolicyLink } from '@/features/system-settings/request-policies/related-policy-link'
+import { getAllUserTokenDepts } from '@/features/token-depts/api'
 import { useStatus } from '@/hooks/use-status'
 import { getUserModels, getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
@@ -162,6 +170,14 @@ export function ApiKeysMutateDrawer({
     staleTime: 0,
   })
 
+  // 部门列表供归属选择器使用。失败不阻塞表单：选择器退化为只显示当前值。
+  const { data: deptsData } = useQuery({
+    queryKey: ['token-depts', 'all'],
+    queryFn: getAllUserTokenDepts,
+    enabled: open,
+    staleTime: 0,
+  })
+
   const {
     data: autoGroupsData,
     isFetched: autoGroupsFetched,
@@ -185,6 +201,23 @@ export function ApiKeysMutateDrawer({
     [groupsData, t]
   )
   const backendHasAuto = groups.some((g) => g.value === 'auto')
+
+  // 部门选项。编辑一个归属于已停用/已删部门的令牌时，该部门不在列表里；
+  // 若不补一条占位项，Select 会显示空值，保存就把归属静默清掉了。
+  const deptOptions = useMemo(() => {
+    const options = (deptsData ?? []).map((dept) => ({
+      value: dept.id,
+      label: dept.name,
+    }))
+    const boundId = currentRow?.dept_id ?? 0
+    if (boundId > 0 && !options.some((o) => o.value === boundId)) {
+      options.unshift({
+        value: boundId,
+        label: currentRow?.dept_name || `#${boundId}`,
+      })
+    }
+    return options
+  }, [deptsData, currentRow])
   const availableAutoGroupNames = useMemo(
     () => groups.filter((group) => group.value !== 'auto').map((g) => g.value),
     [groups]
@@ -452,6 +485,57 @@ export function ApiKeysMutateDrawer({
                         placeholder={t('Select a group')}
                       />
                     </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name='dept_id'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Dept')}</FormLabel>
+                    <FormControl>
+                      <Select
+                        value={String(field.value ?? 0)}
+                        onValueChange={(value) =>
+                          field.onChange(Number(value) || 0)
+                        }
+                      >
+                        <SelectTrigger>
+                          {/*
+                            base-ui 的 Select.Value 默认渲染 value 本身，而这里
+                            value 是部门 id，直接用会在按钮上显示 "3" 而不是部门名。
+                            所以必须显式把 id 映射回名称。
+                          */}
+                          <SelectValue placeholder={t('No Dept')}>
+                            {(value) => {
+                              const id = Number(value) || 0
+                              if (id === 0) return t('No Dept')
+                              return (
+                                deptOptions.find((d) => d.value === id)
+                                  ?.label ?? `#${id}`
+                              )
+                            }}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value='0'>{t('No Dept')}</SelectItem>
+                          {deptOptions.map((dept) => (
+                            <SelectItem
+                              key={dept.value}
+                              value={String(dept.value)}
+                            >
+                              {dept.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </FormControl>
+                    <FormDescription>
+                      {t('A dept caps the total quota of the keys in it.')}
+                    </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}

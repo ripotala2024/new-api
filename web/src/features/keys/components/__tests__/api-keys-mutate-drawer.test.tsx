@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { ApiKey } from '../../types'
@@ -58,6 +59,9 @@ const apiClient = api as unknown as MockableApi
 const originalGet = apiClient.get
 const originalPost = apiClient.post
 let renderedDrawer: RenderedDrawer | null = null
+// Depts served by the fixture for /api/token-dept/. Tests that need a key bound
+// to a dept outside this list (disabled or deleted) override per-test.
+let deptFixtures: Array<{ id: number; name: string }> = []
 
 function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
   apiClient.get = async (url) => {
@@ -82,6 +86,13 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
           data: {
             success: true,
             data: { groups: ['vip', 'default'], max_count: 3 },
+          },
+        }
+      case '/api/token-dept/':
+        return {
+          data: {
+            success: true,
+            data: { items: deptFixtures, total: deptFixtures.length },
           },
         }
       default:
@@ -164,7 +175,7 @@ function findButton(text: string, required = true): HTMLButtonElement | null {
 }
 
 function getControlByLabel(labelText: 'Name' | 'Quantity'): HTMLInputElement
-function getControlByLabel(labelText: 'Group'): HTMLButtonElement
+function getControlByLabel(labelText: 'Group' | 'Dept'): HTMLButtonElement
 function getControlByLabel(labelText: 'Auto group order'): HTMLElement
 function getControlByLabel(labelText: string): HTMLElement {
   const label = [...document.querySelectorAll<HTMLLabelElement>('label')].find(
@@ -208,6 +219,7 @@ function selectComboboxOption(
 afterEach(() => {
   apiClient.get = originalGet
   apiClient.post = originalPost
+  deptFixtures = []
   localStorage.clear()
   if (renderedDrawer) {
     renderedDrawer.queryClient.clear()
@@ -437,5 +449,194 @@ describe('API keys mutate drawer user quota query switch', () => {
     fireEvent.click(findButton('Save changes', true))
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]?.allow_user_quota_query).toBe(false)
+  })
+})
+
+describe('API keys mutate drawer dept selector', () => {
+  function keyBoundTo(deptId: number, deptName = ''): ApiKey {
+    return {
+      id: 1,
+      name: 'bound',
+      key: '',
+      status: 1,
+      remain_quota: 0,
+      used_quota: 0,
+      unlimited_quota: true,
+      expired_time: -1,
+      created_time: 1,
+      accessed_time: 0,
+      group: 'default',
+      auto_groups: [],
+      cross_group_retry: false,
+      model_limits_enabled: false,
+      model_limits: '',
+      allow_ips: '',
+      allow_user_quota_query: true,
+      dept_id: deptId,
+      dept_name: deptName,
+      rpm_limit: 0,
+      channel_route_enabled: false,
+      channel_route_id: 0,
+      user_id: 0,
+      username: null,
+    } as unknown as ApiKey
+  }
+
+  /** Renders the drawer in edit mode and resolves once it is interactive. */
+  async function renderEditDrawer(currentRow: ApiKey) {
+    const getFixture = apiClient.get
+    vi.spyOn(apiClient, 'get').mockImplementation((url) => {
+      if (url === `/api/token/${currentRow.id}`) {
+        return Promise.resolve({ data: { success: true, data: currentRow } })
+      }
+      return getFixture(url)
+    })
+    const put = vi.spyOn(api, 'put').mockResolvedValue({
+      data: { success: true },
+    })
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    renderedDrawer = { queryClient }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <ApiKeysProvider>
+            <ApiKeysMutateDrawer
+              open
+              currentRow={currentRow}
+              onOpenChange={() => undefined}
+            />
+          </ApiKeysProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+    await waitFor(() => expect(findButton('Save changes', true)).toBeEnabled())
+    return { put }
+  }
+
+  const deptTrigger = () =>
+    getControlByLabel('Dept') as unknown as HTMLButtonElement
+
+  const deptOptionNodes = () => [
+    ...document.querySelectorAll<HTMLElement>('[data-slot="select-item"]'),
+  ]
+
+  async function openDeptOptions() {
+    // base-ui's Select only commits on a full pointer sequence, which
+    // fireEvent.click does not produce — drive it with userEvent.
+    await userEvent.click(deptTrigger())
+    await waitFor(() => expect(deptOptionNodes().length).toBeGreaterThan(0))
+    return deptOptionNodes
+  }
+
+  async function pickDept(label: string) {
+    const options = await openDeptOptions()
+    const option = options().find((o) => o.textContent?.trim() === label)
+    if (!option) {
+      throw new Error(
+        `Expected dept option "${label}", saw: ${options()
+          .map((o) => o.textContent?.trim())
+          .join(', ')}`
+      )
+    }
+    await userEvent.click(option)
+  }
+
+  test('reflects the current dept when opened for an assigned key', async () => {
+    deptFixtures = [
+      { id: 3, name: 'ops' },
+      { id: 4, name: 'research' },
+    ]
+    installApiFixtures([])
+    await renderEditDrawer(keyBoundTo(3, 'ops'))
+
+    await waitFor(() => expect(deptTrigger().textContent).toContain('ops'))
+  })
+
+  test('offers No Dept alongside every loaded dept', async () => {
+    deptFixtures = [
+      { id: 3, name: 'ops' },
+      { id: 4, name: 'research' },
+    ]
+    installApiFixtures([])
+    await renderEditDrawer(keyBoundTo(3, 'ops'))
+
+    const options = await openDeptOptions()
+    expect(options().map((o) => o.textContent?.trim())).toEqual([
+      'No Dept',
+      'ops',
+      'research',
+    ])
+  })
+
+  test('submits the chosen dept when reassigned', async () => {
+    deptFixtures = [
+      { id: 3, name: 'ops' },
+      { id: 4, name: 'research' },
+    ]
+    installApiFixtures([])
+    const { put } = await renderEditDrawer(keyBoundTo(3, 'ops'))
+
+    await pickDept('research')
+    fireEvent.click(findButton('Save changes', true))
+
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    expect(put.mock.calls[0][1]).toMatchObject({ id: 1, dept_id: 4 })
+  })
+
+  // The wire value for "no dept" is an explicit 0; the backend reads a MISSING
+  // dept_id as "keep the current dept", so unassigning must still send 0.
+  test('submits an explicit 0 when unassigned via No Dept', async () => {
+    deptFixtures = [{ id: 3, name: 'ops' }]
+    installApiFixtures([])
+    const { put } = await renderEditDrawer(keyBoundTo(3, 'ops'))
+
+    await pickDept('No Dept')
+    fireEvent.click(findButton('Save changes', true))
+
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    expect(put.mock.calls[0][1]).toMatchObject({ id: 1, dept_id: 0 })
+  })
+
+  // A key can be bound to a dept that is disabled or deleted, so the dept list
+  // will not contain it. Without a placeholder row the Select shows a blank and
+  // a save of an untouched form silently clears the binding.
+  test('keeps a binding to a dept missing from the list, and preserves it on save', async () => {
+    deptFixtures = [{ id: 3, name: 'ops' }]
+    installApiFixtures([])
+    const { put } = await renderEditDrawer(keyBoundTo(99, 'archived-dept'))
+
+    await waitFor(() =>
+      expect(deptTrigger().textContent).toContain('archived-dept')
+    )
+
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    expect(put.mock.calls[0][1]).toMatchObject({ id: 1, dept_id: 99 })
+  })
+
+  // Same situation, but the row carries no dept_name; the placeholder falls
+  // back to the id so the control is never blank.
+  test('falls back to the dept id when the name is unknown', async () => {
+    deptFixtures = []
+    installApiFixtures([])
+    await renderEditDrawer(keyBoundTo(42))
+
+    await waitFor(() => expect(deptTrigger().textContent).toContain('#42'))
+  })
+
+  test('creates an unassigned key as dept_id 0 by default', async () => {
+    deptFixtures = [{ id: 3, name: 'ops' }]
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderCreateDrawer()
+
+    changeInput(getControlByLabel('Name'), 'no-dept-key')
+    fireEvent.click(findButton('Save changes', true))
+
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.dept_id).toBe(0)
   })
 })

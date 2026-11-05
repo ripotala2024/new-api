@@ -38,6 +38,32 @@ type tokenRequest struct {
 	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
 	AllowUserQuotaQuery *bool `json:"allow_user_quota_query"`
+	// 同上，指针区分“未传”和显式 0。内嵌 model.Token 上的 DeptId 是值类型，
+	// 缺字段会解成 0，直接赋值会把令牌静默踢出部门；显式 0 才是“移出部门”。
+	// 由 TestUpdateToken_PreservesDeptWhenFieldOmitted 锁定。
+	//
+	// 注意：该字段**遮蔽**了内嵌 model.Token.DeptId 的 json tag，解码后内嵌值恒为 0。
+	// 读取一律走 tokenOf() / resolveDeptId()，不要直接读 request.Token.DeptId。
+	DeptId *int `json:"dept_id"`
+}
+
+// tokenOf 取出内嵌 Token 并把被遮蔽的 dept_id 回填，供「创建」语义使用
+// （未传 = 不归属任何部门 = 0）。
+func (r tokenRequest) tokenOf() model.Token {
+	token := r.Token
+	if r.DeptId != nil {
+		token.DeptId = *r.DeptId
+	}
+	return token
+}
+
+// resolveDeptId 供「更新」语义使用：未传 dept_id 则保留 current 的原归属，
+// 传了就按传入值（含显式 0 = 移出部门）。
+func (r tokenRequest) resolveDeptId(current int) int {
+	if r.DeptId != nil {
+		return *r.DeptId
+	}
+	return current
 }
 
 type tokenResponse struct {
@@ -326,7 +352,8 @@ func AddToken(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	token := request.Token
+	// tokenOf 回填被 request.DeptId 遮蔽的 dept_id；创建语义下未传即 0。
+	token := request.tokenOf()
 	if len(token.Name) > 50 {
 		common.ApiErrorT(c, "Token name is too long")
 		return
@@ -499,11 +526,9 @@ func UpdateToken(c *gin.Context) {
 		if !applyAdminTokenPolicy(c, &token) {
 			return
 		}
+		// 未带 dept_id 时保留原归属；带了就按传入值（显式 0 = 移出部门）。
+		deptId := request.resolveDeptId(cleanToken.DeptId)
 		// 部门额度校验
-		deptId := token.DeptId
-		if deptId == 0 {
-			deptId = cleanToken.DeptId
-		}
 		if deptId > 0 && !token.UnlimitedQuota && token.RemainQuota > 0 {
 			if err := validateTokenQuotaAgainstDept(c, deptId, cleanToken.Id, token.RemainQuota); err != nil {
 				return
@@ -531,7 +556,7 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry
 		cleanToken.Groups = token.Groups
-		cleanToken.DeptId = token.DeptId
+		cleanToken.DeptId = deptId
 		cleanToken.Remark = token.Remark
 		cleanToken.RPMLimit = token.RPMLimit
 		cleanToken.ChannelRouteEnabled = token.ChannelRouteEnabled
@@ -839,11 +864,14 @@ func UpdateTokenAdmin(c *gin.Context) {
 	}
 
 	statusOnly := c.Query("status_only")
-	token := model.Token{}
-	if err := c.ShouldBindJSON(&token); err != nil {
+	// 绑到 tokenRequest 而非裸 model.Token：需要 DeptId 指针区分“未传”和显式 0，
+	// 否则不带 dept_id 的管理员编辑会把令牌静默踢出部门（同 UpdateToken）。
+	request := tokenRequest{}
+	if err := c.ShouldBindJSON(&request); err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	token := request.Token
 
 	if len(token.Name) > 50 {
 		common.ApiErrorI18n(c, i18n.MsgTokenNameTooLong)
@@ -887,11 +915,9 @@ func UpdateTokenAdmin(c *gin.Context) {
 		if !applyAdminTokenPolicy(c, &token) {
 			return
 		}
+		// 未带 dept_id 时保留原归属；带了就按传入值（显式 0 = 移出部门）。
+		deptId := request.resolveDeptId(cleanToken.DeptId)
 		// 部门额度校验
-		deptId := token.DeptId
-		if deptId == 0 {
-			deptId = cleanToken.DeptId
-		}
 		if deptId > 0 && !token.UnlimitedQuota && token.RemainQuota > 0 {
 			if err := validateTokenQuotaAgainstDept(c, deptId, cleanToken.Id, token.RemainQuota); err != nil {
 				return
@@ -914,7 +940,7 @@ func UpdateTokenAdmin(c *gin.Context) {
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry
 		cleanToken.Groups = token.Groups
-		cleanToken.DeptId = token.DeptId
+		cleanToken.DeptId = deptId
 		cleanToken.Remark = token.Remark
 		cleanToken.RPMLimit = token.RPMLimit
 		cleanToken.ChannelRouteEnabled = token.ChannelRouteEnabled

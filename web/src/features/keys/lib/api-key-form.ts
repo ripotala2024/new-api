@@ -45,6 +45,9 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
       auto_groups_mode: z.enum(['inherit', 'custom']),
       auto_groups: z.array(z.string()),
       cross_group_retry: z.boolean().optional(),
+      // 0 = 不归属任何部门。必须始终随表单回传：后端把缺失的 dept_id 当作
+      // “保留原值”，所以漏传不会清空归属，但传了才能真正改派。
+      dept_id: z.number().int().nonnegative(),
       tokenCount: z.number().min(1).optional(),
       // ----- 管理员策略字段（仅管理员视角填写）-----
       rpm_limit: z.number().int().min(0).optional(),
@@ -120,6 +123,7 @@ export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
   auto_groups_mode: 'inherit',
   auto_groups: [],
   cross_group_retry: true,
+  dept_id: 0,
   tokenCount: 1,
   rpm_limit: 0,
   channel_route_enabled: false,
@@ -167,6 +171,7 @@ export function transformFormDataToPayload(
         ? data.auto_groups
         : [],
     cross_group_retry: data.group === 'auto' ? !!data.cross_group_retry : false,
+    dept_id: Math.max(0, Math.floor(data.dept_id ?? 0)),
     rpm_limit: Math.max(0, Math.floor(data.rpm_limit ?? 0)),
     channel_route_enabled: !!data.channel_route_enabled,
     // 当未启用绑定时强制 0，避免脏 ID 上送被后端拒绝
@@ -208,6 +213,7 @@ export function transformApiKeyToFormDefaults(
     auto_groups_mode: autoGroupsMode,
     auto_groups: autoGroups,
     cross_group_retry: !!apiKey.cross_group_retry,
+    dept_id: apiKey.dept_id ?? 0,
     tokenCount: 1,
     rpm_limit: apiKey.rpm_limit ?? 0,
     channel_route_enabled: !!apiKey.channel_route_enabled,

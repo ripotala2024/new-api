@@ -188,6 +188,23 @@ export function useApiKeysColumns(
         meta: { mobileHidden: true },
       },
       {
+        accessorKey: 'dept_name',
+        header: t('Dept'),
+        cell: ({ row }) => {
+          const { dept_id: deptId, dept_name: deptName } = row.original
+          if (!deptId) {
+            return <span className='text-muted-foreground text-xs'>-</span>
+          }
+          // dept_name is backfilled from dept_id and can be empty if the dept
+          // was deleted while keys still point at it.
+          return (
+            <StatusBadge variant='blue' label={deptName || t('Unknown dept')} />
+          )
+        },
+        enableSorting: false,
+        meta: { label: t('Dept'), mobileHidden: true },
+      },
+      {
         id: 'model_limits',
         accessorKey: 'model_limits',
         header: t('Models'),

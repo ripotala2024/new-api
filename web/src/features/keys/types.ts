@@ -47,6 +47,11 @@ export const apiKeySchema = z.object({
   model_limits: z.string().nullish().default(''),
   allow_ips: z.string().nullish().default(''),
   allow_user_quota_query: z.boolean().optional().default(false),
+  // ----- 令牌部门（号池）-----
+  // 0 表示未归属任何部门。dept_name 由后端按 dept_id 回填（gorm:"-"），
+  // 部门被删除时可能为空，此时回退显示"无部门"。
+  dept_id: z.number().int().nonnegative().optional().default(0),
+  dept_name: z.string().nullish().default(''),
   // ----- 管理员策略字段（仅管理员可见/可改） -----
   rpm_limit: z.number().int().nonnegative().optional().default(0),
   channel_route_enabled: z.boolean().optional().default(false),
@@ -103,6 +108,8 @@ export interface ApiKeyFormData {
   group: string
   auto_groups: string[]
   cross_group_retry: boolean
+  // 0 = 不归属任何部门。后端把缺失的 dept_id 视为“保留原值”，故总是显式回传。
+  dept_id: number
   // 管理员策略字段（普通用户提交时这些字段会被后端清零，前端只在管理员视角下展示/写入）
   rpm_limit?: number
   channel_route_enabled?: boolean

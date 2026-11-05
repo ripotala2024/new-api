@@ -23,6 +23,7 @@ import {
   CreditCard,
   FileText,
   FlaskConical,
+  FolderKey,
   Key,
   LayoutDashboard,
   ListTodo,
@@ -89,6 +90,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('API Keys'),
             url: '/keys',
             icon: Key,
+          },
+          {
+            title: t('Key Depts'),
+            url: '/token-depts',
+            icon: FolderKey,
           },
           {
             title: t('Usage Logs'),
