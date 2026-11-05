@@ -157,8 +157,10 @@ echo "== live HTTP checks =="
 if [ -z "${BASE_URL:-}" ]; then
   warn "BASE_URL unset -- skipping (static checks above are the merge gate)"
 else
-  hdr=()
-  [ -n "${TOKEN:-}" ] && hdr=(-H "Authorization: Bearer ${TOKEN}")
+  # 脚本跑在 set -u 下，空数组的 "${hdr[@]}" 会直接报 unbound variable，
+  # 于是鉴权头一个都发不出去、所有受保护端点都返回 401。先给个无害占位元素。
+  hdr=(-sS)
+  [ -n "${TOKEN:-}" ] && hdr+=(-H "Authorization: Bearer ${TOKEN}")
   check_live() { # path, description
     code=$(curl -s -o /tmp/vusc_body -w '%{http_code}' -m 10 \
              "${hdr[@]}" "${BASE_URL}$1" 2>/dev/null)
@@ -173,10 +175,16 @@ else
   done
   # FINDING-1 is a structural check, not a status-code check: /api/token/all
   # returns 200 either way. Assert the payload is a list, not a single token.
+  #
+  # 该端点走 AdminAuth，没有 TOKEN 时必然 401 —— 此时拿不到 payload，判不了结构，
+  # 只能跳过。把 401 当成「被 /api/token/:id 遮蔽」是错的结论：真被遮蔽时
+  # 响应是单个令牌对象而非鉴权错误。静态段的字面量注册检查已独立覆盖 FINDING-1。
   code=$(curl -s -o /tmp/vusc_tok -w '%{http_code}' -m 10 \
            "${hdr[@]}" "${BASE_URL}/api/token/all?p=1&page_size=1" 2>/dev/null)
   if [ "$code" = "404" ] || [ "$code" = "000" ]; then
     bad "GET /api/token/all -> $code"
+  elif [ "$code" = "401" ] || [ "$code" = "403" ]; then
+    warn "GET /api/token/all -> $code (admin auth required; set TOKEN to assert the payload shape)"
   elif grep -qE '"data"[[:space:]]*:[[:space:]]*(\[|\{[[:space:]]*"items")' /tmp/vusc_tok 2>/dev/null; then
     ok "GET /api/token/all -> $code, payload is a collection"
   else
