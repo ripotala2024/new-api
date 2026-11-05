@@ -909,8 +909,8 @@ const traceFileListMaxFiles = 5000
 
 // listFilesFromOSS 跨全部前缀列举轨迹文件，按创建时间倒序返回。
 //
-// 这里刻意做全量列举而非游标分页：前端（classic TraceQuery）是本地切片分页，
-// 需要一次拿到完整集合才能算出总条数与总页数。OSS 侧的 marker 只能单向前进，
+// 这里刻意做全量列举而非游标分页：前端（features/trace-query）按 limit 取一批后
+// 本地渲染并自行算总条数，需要一次拿到完整集合。OSS 侧的 marker 只能单向前进，
 // 无法支撑跳页，两者语义对不上。上限由 traceFileListMaxFiles 兜住。
 //
 // 早前的实现只取 prefixes[0]，导致非管理员按 token 展开多前缀时，

@@ -355,9 +355,12 @@ func GetLogsSelfStat(c *gin.Context) {
 }
 
 // DeleteHistoryLogs is the legacy synchronous log cleanup endpoint (DELETE /api/log/).
-// It deletes directly instead of going through the async system task. It is kept only
-// for the classic frontend; the default frontend uses POST /api/system-task/log-cleanup.
-// TODO: remove this handler (and its route) once the classic frontend is removed.
+// It deletes directly instead of going through the async system task, which the web UI
+// uses via POST /api/system-task/log-cleanup.
+//
+// 原 TODO 写的是「classic 下线后连同路由一起删」，该前提已不成立：ops-site 的
+// internal/shell/upstream/client.go DeleteLogs 仍在发 DELETE /api/log/。
+// 删除前必须先改掉 ops-site 的调用方，否则跨站日志清理静默失效。
 func DeleteHistoryLogs(c *gin.Context) {
 	targetTimestamp, _ := strconv.ParseInt(c.Query("target_timestamp"), 10, 64)
 	if targetTimestamp == 0 {

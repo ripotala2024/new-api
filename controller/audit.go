@@ -70,10 +70,10 @@ var auditContentTemplates = map[string]string{
 	"redemption.create":       "Created ${count} redemption codes named ${name} (${quota} each)",
 	"redemption.delete_batch": "Batch deleted ${count} redemption codes",
 
-	// 令牌余额调整刻意写成中文而非英文兜底：旧版 UI（classic）对管理日志
-	// （type=3）不走 op 模板本地化，直接显示 Log.Content 原文，英文模板会在
-	// 中文界面里直出英文。新版 UI 的 op 模板另见
-	// web/default/src/features/usage-logs/lib/format.ts。
+	// 令牌余额调整这两条保持中文：原因（旧版 UI 直显 Log.Content 原文）随 classic
+	// 下线已消失——新版 UI 走 op 模板本地化（web/src/features/usage-logs/lib/format.ts
+	// 已有这两个 key）。但存量日志的 Content 已是中文，改成英文模板只会让新旧行
+	// 原文分裂，而 UI 两边都按模板渲染、本就看不到 Content，改了无收益。
 	"token.quota_add":      "令牌「${name}」(ID: ${id}) 增加额度 ${quota}，余额 ${from} → ${to}",
 	"token.quota_subtract": "令牌「${name}」(ID: ${id}) 扣减额度 ${quota}，余额 ${from} → ${to}",
 

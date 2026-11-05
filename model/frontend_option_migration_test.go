@@ -2,13 +2,17 @@ package model
 
 import (
 	"fmt"
+	"os"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
 
 func useFrontendOptionMigrationDB(t *testing.T) *gorm.DB {
@@ -165,6 +169,92 @@ func TestMigrateRetiredFrontendOptionsKeepsEmptyAuthoritativeTargets(t *testing.
 	for _, key := range []string{"ApiInfo", "UptimeKumaUrl", "UptimeKumaSlug"} {
 		requireOptionMissing(t, db, key)
 	}
+}
+
+// TestRetiredThemeOptionNormalizationDatabaseMatrix 覆盖 classic 下线后的白屏兜底：
+// 存量库里 theme.frontend 可能是 classic（或任何非 default 值），启动迁移必须把它
+// 改写为 default，否则前端拿到一个已不存在的主题名、首页直接白屏。
+//
+// 三库都验的理由：这段逻辑走 GORM 事务 + First/Create/Update，三库对
+// 「按结构体条件查询」与「空表 Create」的行为并不等价（PG 对未初始化列更严格），
+// 只在 SQLite 上绿不足以说明存量库升级安全。
+func TestRetiredThemeOptionNormalizationDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			db := useRetiredThemeMatrixDB(t, dialect)
+
+			// 存量库：theme.frontend = classic
+			t.Run("rewrites retired value", func(t *testing.T) {
+				require.NoError(t, db.Where("1 = 1").Delete(&Option{}).Error)
+				require.NoError(t, db.Create(&Option{Key: retiredThemeOptionKey, Value: "classic"}).Error)
+
+				require.NoError(t, MigrateRetiredFrontendOptions())
+				assert.Equal(t, "default", requireOptionValue(t, db, retiredThemeOptionKey))
+
+				// 幂等：再跑一次不应改变取值，也不应产生第二行
+				require.NoError(t, MigrateRetiredFrontendOptions())
+				var count int64
+				require.NoError(t, db.Model(&Option{}).Where(&Option{Key: retiredThemeOptionKey}).Count(&count).Error)
+				assert.EqualValues(t, 1, count)
+				assert.Equal(t, "default", requireOptionValue(t, db, retiredThemeOptionKey))
+			})
+
+			// 空库：记录缺失时必须建出 default，而不是留空让前端读到空字符串
+			t.Run("seeds default when missing", func(t *testing.T) {
+				require.NoError(t, db.Where("1 = 1").Delete(&Option{}).Error)
+
+				require.NoError(t, MigrateRetiredFrontendOptions())
+				assert.Equal(t, "default", requireOptionValue(t, db, retiredThemeOptionKey))
+			})
+
+			// 非 classic 的任意陈旧主题名同样要归一（历史上存过 berry/air 等）
+			t.Run("rewrites any non-default value", func(t *testing.T) {
+				require.NoError(t, db.Where("1 = 1").Delete(&Option{}).Error)
+				require.NoError(t, db.Create(&Option{Key: retiredThemeOptionKey, Value: "berry"}).Error)
+
+				require.NoError(t, MigrateRetiredFrontendOptions())
+				assert.Equal(t, "default", requireOptionValue(t, db, retiredThemeOptionKey))
+			})
+		})
+	}
+}
+
+func useRetiredThemeMatrixDB(t *testing.T, dialect string) *gorm.DB {
+	t.Helper()
+	var driver gorm.Dialector
+	switch dialect {
+	case "sqlite":
+		driver = sqlite.Open(":memory:")
+	case "mysql":
+		dsn := os.Getenv("TEST_MYSQL_DSN")
+		if dsn == "" {
+			t.Skip("TEST_MYSQL_DSN is not configured")
+		}
+		driver = mysql.Open(dsn)
+	case "postgres":
+		dsn := os.Getenv("TEST_POSTGRES_DSN")
+		if dsn == "" {
+			t.Skip("TEST_POSTGRES_DSN is not configured")
+		}
+		driver = postgres.Open(dsn)
+	}
+	// 表前缀隔离，避免与真实 options 表或其他矩阵测试互相污染
+	db, err := gorm.Open(driver, &gorm.Config{
+		NamingStrategy: schema.NamingStrategy{TablePrefix: "theme_norm_test_"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&Option{}))
+
+	previousDB := DB
+	previousType := common.MainDatabaseType()
+	DB = db
+	common.SetMainDatabaseType(common.DatabaseType(dialect))
+	t.Cleanup(func() {
+		assert.NoError(t, db.Migrator().DropTable(&Option{}))
+		DB = previousDB
+		common.SetMainDatabaseType(previousType)
+	})
+	return db
 }
 
 func TestRetiredThemeOptionIsPersistedButNotPublished(t *testing.T) {
