@@ -90,8 +90,12 @@ func TestSave_PNGRoundTrip(t *testing.T) {
 	assert.Equal(t, want, readBack(t, s, name))
 }
 
-func TestSave_SniffsRealTypeIgnoringNothing(t *testing.T) {
-	// 类型由内容决定，与调用方声称的任何东西无关。
+// TestSave_SniffsTypeFromContent 验类型与扩展名都由字节内容决定。
+//
+// 这一层拿不到调用方声称的文件名与 Content-Type（签名里就没有），所以
+// 「不信任声称值」那条要在 httpapi 层测——见
+// TestManualTestSave_RejectsNonImage，它会送一个谎报 .png 的脚本。
+func TestSave_SniffsTypeFromContent(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		data     []byte

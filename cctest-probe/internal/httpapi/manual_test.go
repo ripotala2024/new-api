@@ -8,11 +8,13 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"log/slog"
 	"mime/multipart"
 	"net/http/httptest"
 	"net/textproto"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/manualimg"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
 )
 
@@ -35,6 +38,16 @@ func pngBytes(t *testing.T) []byte {
 	img.Set(0, 0, color.RGBA{R: 1, G: 2, B: 3, A: 255})
 	var buf bytes.Buffer
 	require.NoError(t, png.Encode(&buf, img))
+	return buf.Bytes()
+}
+
+// jpegBytes 用于「换图」场景：换个类型就会换文件名后缀，顺带覆盖旧文件清理。
+func jpegBytes(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.RGBA{R: 9, G: 8, B: 7, A: 255})
+	var buf bytes.Buffer
+	require.NoError(t, jpeg.Encode(&buf, img, nil))
 	return buf.Bytes()
 }
 
@@ -853,4 +866,96 @@ func TestManualTestDelete_RequiresAdmin(t *testing.T) {
 	got, err := f.store.ManualTestByCombo(context.Background(), "tier1", "claude-opus-5-5")
 	require.NoError(t, err)
 	assert.NotNil(t, got, "未登录的删除请求不能动数据")
+}
+
+// TestManualTestSave_OmittedPublicVisibleKeepsExistingValue 验 spec §8.3 的
+// 「更新时未传 public_visible 则保持原值」，两条保存路径都要守住。
+//
+// 带图那条路尤其要测：只换一张截图却把条目悄悄从公开面撤下来，管理员
+// 不会收到任何提示——他以为换了张图，实际上客户已经看不到了。
+func TestManualTestSave_OmittedPublicVisibleKeepsExistingValue(t *testing.T) {
+	visible := true
+
+	for _, tc := range []struct {
+		name    string
+		withImg bool
+	}{
+		{"只改文本", false},
+		{"同时换图", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newServerFixture(t)
+
+			// 先建一条并打开对外开关。
+			require.Equal(t, 200, postManualTest(t, f, manualForm{
+				tier: "tier1", model: "claude-opus-5-5",
+				conclusion: "初版", testedOn: today(),
+				img: pngBytes(t), publicVisible: &visible,
+			}, true).Code)
+
+			form := manualForm{
+				tier: "tier1", model: "claude-opus-5-5",
+				conclusion: "改过", testedOn: today(),
+				// publicVisible 刻意留 nil：表单里不带这个字段。
+			}
+			if tc.withImg {
+				form.img = jpegBytes(t)
+			}
+			rec := postManualTest(t, f, form, true)
+			require.Equal(t, 200, rec.Code, rec.Body.String())
+
+			got, err := f.store.ManualTestByCombo(context.Background(), "tier1", "claude-opus-5-5")
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.True(t, got.PublicVisible,
+				"没传 public_visible 时必须保持原值，不能当成 false")
+			assert.Equal(t, "改过", got.Conclusion, "该改的还是要改")
+		})
+	}
+}
+
+// TestManualTestSave_NewEntryWithoutPublicVisibleDefaultsPrivate 守住同一段
+// spec 的另一半：新建时未传则为 0。保持原值的实现不能把默认值带成 true。
+func TestManualTestSave_NewEntryWithoutPublicVisibleDefaultsPrivate(t *testing.T) {
+	f := newServerFixture(t)
+
+	require.Equal(t, 200, postManualTest(t, f, manualForm{
+		tier: "tier1", model: "claude-opus-5-5",
+		conclusion: "草稿", testedOn: today(), img: pngBytes(t),
+	}, true).Code)
+
+	got, err := f.store.ManualTestByCombo(context.Background(), "tier1", "claude-opus-5-5")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.False(t, got.PublicVisible, "新建默认不对外：草稿图上公开面不可逆")
+}
+
+// TestManualTestSave_UnwritableImageDirLeavesNoRow 验「落盘失败 → 500 且库里不留记录」。
+//
+// manualimg 层已经测过 Save 在只读目录上报错；这里测的是上一层的后果：
+// 先落盘再写库的顺序意味着落盘失败时根本不该碰库。反序的话库里会留下
+// 一条指向不存在文件的记录，页面上就是一个永久的「图片文件缺失」。
+func TestManualTestSave_UnwritableImageDirLeavesNoRow(t *testing.T) {
+	f := newServerFixture(t)
+
+	// 把图片目录建成只读。必须先建出来——Save 对不存在的目录会 MkdirAll，
+	// 那样就测不到写失败了。
+	dir := filepath.Join(t.TempDir(), "readonly")
+	require.NoError(t, os.MkdirAll(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	f.handler = NewServer(f.live, f.store, f.trigger, f.availTrigger, f.catalog,
+		f.auth, manualimg.New(dir), slog.New(slog.DiscardHandler))
+
+	rec := postManualTest(t, f, manualForm{
+		tier: "tier1", model: "claude-opus-5-5",
+		conclusion: "落盘应当失败", testedOn: today(), img: pngBytes(t),
+	}, true)
+
+	require.Equal(t, 500, rec.Code, rec.Body.String())
+	// 错误回包不该把文件系统路径吐给调用方。
+	assert.NotContains(t, rec.Body.String(), dir)
+
+	got, err := f.store.ManualTestByCombo(context.Background(), "tier1", "claude-opus-5-5")
+	require.NoError(t, err)
+	assert.Nil(t, got, "截图没落盘成功就不能留下记录，否则页面永久显示图片缺失")
 }
