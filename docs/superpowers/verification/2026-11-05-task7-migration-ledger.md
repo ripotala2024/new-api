@@ -929,3 +929,136 @@ main 仍在 `aab2de0ea`，与分支相差 643 个提交、零落后。
 
 `zh-TW` 比其他语言少约 200 键（HEAD: 7555 vs en 7761）。合流时即如此
 （`aab414854`: 7374 vs en 7580），是上游自带的翻译缺口，不是本次漏同步。
+
+## 第二轮真实浏览器验收（2026-11-06）—— 全页扫描 + 交互落库
+
+第一轮只验了三项迁移与五个缺口。本轮按「确保合并上游与迁移定开 UI 都顺利完成」
+的要求，把**所有页面**扫了一遍，再对定开功能做交互与落库验证。
+
+### 渲染扫描：73 个页面/区段全部通过
+
+- 32 个顶层页面（含 `/trace-query`、`/degradation-rules`、`/consumption-rankings`
+  等定开页，以及 dashboard 三个 section、usage-logs 四个 tab）
+- 41 个 `system-settings` section（auth 5 / billing 6 / content 7 / models 5 /
+  operations 8 / request-policies 3 / security 3 / site 4）
+
+判据：`main` 的文本长度 + 关键错误串（`Something went wrong` / `error boundary`
+/ `Failed to load` / `Not Found`）。零命中。
+
+### 🔴 交互验证挖出 3 个渲染扫描抓不到的缺陷（已修，`eccb7e55a`）
+
+#### 1. 会话轨迹页查询恒定 401 —— 该页自迁移起就不可用
+
+`features/trace-query/api.ts` 用裸 `fetch`。**鉴权是内存里的
+`Authorization: Bearer <accessToken>`（`lib/auth-session.ts` 的
+`getCommonHeaders`），不是 cookie** —— 裸 `fetch` 一个头都不带，
+而 `/api/traces` 走 `middleware.UserAuth()`。
+
+发现过程：页面显示「Error: Failed to fetch traces」，一开始以为是没配 OSS。
+在浏览器里 hook `window.fetch` 抓到实际请求 `hasAuth: false` 才定性。
+**这句笼统的错误文案本身也是缺陷** —— 它把「未鉴权」「OSS 未配置」
+「列举超限」压成同一句。
+
+下载按钮同病：`window.open` 是新的导航请求，带不上内存里的头。
+
+修复：改走 `@/lib/api`；下载取 blob 再触发；错误改用 `getServerErrorMessage`。
+修完页面显示的是后端真实原因（「轨迹对象存储未配置」+「最近记录需等归档」）。
+
+**全树复查**：其余 3 处裸 `fetch` 调自家 `/api` 的都正确 ——
+`usage-logs/api.ts`（流式导出）与 `ollama-models-dialog.tsx`（SSE）因 api 客户端
+不支持流式而用裸 fetch，但都显式调了 `getFreshAuthHeaders()`；
+`system-update/api.ts` 打 GitHub 外部 API，`credentials: 'omit'` 正确。
+非系统性问题。
+
+#### 2. 管理员无法为用户开启会话轨迹（GAP-6）
+
+`record_trace` 是**用户级**开关，门控 `/api/traces`（`!setting.RecordTrace`
+直接 403）。后端完整支持 —— `controller/user.go` 的 `UpdateUserRequest` 含
+read-modify-write 的细致处理（避免误伤 webhook/bark 字段）；classic 的
+`EditUserModal.jsx` 有这个开关；**新版前端零落点**。
+
+于是轨迹页对任何用户都永久 403 —— 页面、路由、后端全在，管理员却没有
+任何办法开启。对比：`record_ip_log` 在新版有 7 处落点。
+
+注意两层开关不是一回事，别混：站点级 `enable_trace`（`TRACE_ENABLED` 环境变量）
+门控侧栏入口可见性，用户级 `record_trace` 门控能否查询。新版侧栏读前者没错。
+
+修复：`user-form.ts` 的 schema/defaults/payload/transform 四处 + 抽屉复选框。
+实测勾选后 `users.setting` 落 `{"record_trace":true}`，轨迹页随即可用。
+
+#### 3. 侧栏设置页无法关闭排行榜与会话轨迹入口
+
+设置页按 `sectionConfig` 的键动态渲染开关，`SIDEBAR_MODULES_DEFAULT` 缺
+`ranking` / `trace` 两键就没有开关。入口照常显示（运行时
+`mergeWithDefaultSidebarModules` 会补默认值），但管理员关不掉。
+实测保存后 `options.SidebarModulesAdmin` 的 console 段确实没有这两个键。
+
+三处同形默认值的 console 段键集合（这是第一轮台账记为「独立议题」的那条，
+本轮核实它有真实用户影响）：
+
+| 键 | runtime | form | backend | 后果 |
+|---|---|---|---|---|
+| `ranking` | ✅ | ❌→✅ | ✅ | 关不掉（已修） |
+| `trace` | ✅ | ❌→✅ | ❌ | 关不掉（已修） |
+| `loginLog` | ❌ | ❌ | ✅ | 后端有键但无人消费（登录日志入口走 `log`，无影响） |
+
+### 定开功能的交互与落库验证（全部通过）
+
+| 功能 | 实测动作 | 落库核验 |
+|---|---|---|
+| 令牌部门 | 建部门、Diagnose All | `token_depts` 有记录，`quota_limit=0` 显示 Unlimited |
+| 余额调整 | +$5 | `remain_quota` 5000000→7500000，`audit_logs` 落 `token.quota_add`「余额 ＄10 → ＄15」 |
+| 手动多分组 | 加 vip+default、开智能路由 | `group=vip` / `groups=["vip","default"]` / `smart_route_enabled=t`，首位与 group 一致 |
+| 补全倍率锁定 | 查 `gpt-4o-2024-05-13` | 锁定横幅 + disabledReason + 预览 $15 = $5 × 3 |
+| upstream_bind_client_context | 开启并保存 | `options` 落 `true` |
+| 侧栏模块 | 关 Drawing logs 并保存 | `SidebarModulesAdmin` 落 `midjourney:false`，`/usage-logs/drawing` 从侧栏消失 |
+| 分组影响预警 | default 组 Details | 弹窗列出 ratio / 充值倍率 / 可选性 / auto 顺序 / 三类覆盖规则 |
+| FRT 周迁移 | 打开 section | 说明、进度条、前置条件清单、空库提示均正常 |
+| 消耗排行榜 | 切 5 个 tab | Users 无导出按钮 / API keys 有 Export CSV —— 与后端三套白名单一致 |
+| 会话轨迹 | 开 record_trace 后查询 | 返回两条准确后端提示（未配 OSS、新记录待归档） |
+| record_trace 开关 | 勾选并保存 | `users.setting` 落 `{"record_trace":true}` |
+
+### 🔴 发现 1 个预存缺陷（合流前后都坏，本轮不改）
+
+**`/degradation-rules` 页面调的后端路由不存在。**
+
+- 前端 `features/degradation-rules/api.ts` 调 `/api/degradation-rules`（5 个方法）
+- 主站 `router/api-router.go` **零注册**，全仓 `*.go` 搜不到该路由
+- 实测 `GET /api/degradation-rules` → **404**，但页面显示「No degradation rules
+  found」而非报错 —— **静默失败，比报错更糟**：管理员以为没配规则，
+  实际是功能不存在。新建规则点保存后列表仍空、弹窗不关。
+
+**合流前的 `1fec5ea9b` 上完全一样**（`web/default/src/features/degradation-rules/api.ts`
+调同一路由，`router/api-router.go` 同样零注册），所以不是本次合流打破的。
+
+功能的真实实现在 **`ops-site/internal/feature/logdegrade/`**（独立子服务，
+有完整实现 + 测试 + UI）。主站侧只有 `internal/repo/opsdb/degradation_rule_repo.go`
+与 models 两个文件，**合流前后都没有任何消费方** —— 一直是孤岛代码。
+
+处置建议（三选一，由你定）：删掉主站这个前端页面与路由入口、补主站后端路由、
+或把入口改为跳转 ops-site。本轮按不扩大范围的原则只披露。
+
+### 合流遗留：三个脚本指向已删目录（已修，`7e691e303`）
+
+全仓搜 `web/classic` / `web/default` 残留，三处会实际失败：
+
+| 脚本 | 问题 |
+|---|---|
+| `scripts/registry.sh` | 镜像构建分别 `cd` 进 `web/default` 与 `web/classic` 各构建一次 —— **整个镜像构建起不来** |
+| `dev.sh` | 占位文件写 `web/{default,classic}/dist`（`main.go` 实际 embed `web/dist`，写错位置等于没写）；前端启动 `cd 'web/$theme'`；主题参数机制整套失效 |
+| `ops-site/ops-dev.py` | `main-frontend` 的 `cwd` 指向 `web/classic`，`up main` 失败 |
+
+剩余四处核实无害：`Dockerfile.logsync.dockerignore` 列已不存在的路径不影响构建、
+`scripts/merge-state.sh` 是归类正则的无效分支、`repro/billing_drift` 是一次性
+复现脚本、`token-portal` 一处注释（已顺手改）。
+
+### 这一轮的方法教训
+
+**渲染扫描过不了关。** 73 个页面全部「正常渲染」，但三个真缺陷都在交互与落库层：
+两个是请求根本发不出去/发不对，一个是开关不存在。
+下次验收仍要「渲染 → 交互 → 落库」三层都走，不能停在第一层。
+
+**环境干扰会伪造缺陷。** 批量扫页面时 `/consumption-rankings` 曾命中 `Error`，
+复验是会话掉线导致的误报。掉线根因是 `CRITICAL_RATE_LIMIT`（默认 20 次 /
+20 分钟，管登录等敏感操作）被反复登录调试打满 —— 这是正常的安全设计。
+验收期需 `CRITICAL_RATE_LIMIT=10000`，与 `GLOBAL_API_RATE_LIMIT` 是两个独立限流器。
