@@ -852,3 +852,43 @@ Task 8 实际剩余只有 legacy 路由删除、两处注释清理、三库白�
 - 429（`RankingMaxConcurrent` 打满）的繁忙态渲染
 - FRT 周迁移的**实际执行**（需要存量日志周数据）
 - 余额调整在部门额度约束下（`DeptId > 0`）的后端拒绝路径
+
+## Task 12 状态（2026-11-06）—— 验证门已过，合回 main 未做
+
+**用户决定：先不合回 main，自行复核后再定。** 分支停在
+`sync/upstream-2026-11`，HEAD `bd1e2e7ce`，工作区干净。
+main 仍在 `aab2de0ea`，与分支相差 643 个提交、零落后。
+
+### 已过的验证门
+
+| 项 | 结果 |
+|---|---|
+| `scripts/verify-upstream-sync-contract.sh` | 静态 22 项全绿；带 `BASE_URL` 的 live 段 26 pass / 0 fail / 1 skip，CONTRACT HOLDS（脚本自身两处缺陷已修，见 `2f908edcb`） |
+| `go build ./...` + `go vet ./...` | 通过 |
+| `go test ./...` | 全绿 |
+| 前端 `vitest run` 全量 | 216 文件 / 2645 用例，1 个预存失败（见下） |
+| 前端 `rsbuild build` | 退出 0 |
+| 真实浏览器验收 | 十项逐条通过（见上一节） |
+| PG 三库之一的完整启动 | 空库 + 存量库（`theme=classic`）两轮均通过 |
+| `CHANGELOG.md` | 已补 classic 下线与主题固定为 default 的行为变更（`bd1e2e7ce`） |
+| 临时文件清理 | `/tmp` 中间产物已删 |
+
+### 🔴 用户决定跳过、此处明确披露的两项未验
+
+1. **MySQL 与 SQLite 的完整站点启动未做。** 只有 PostgreSQL 起过真实站点。
+   白屏兜底迁移逻辑本身有三库矩阵测试（真实 PG16 + MySQL8 容器，
+   `TestRetiredThemeOptionNormalizationDatabaseMatrix`），但「整站在 MySQL /
+   SQLite 下能起来并正常渲染」这件事**没有实测过**。
+2. **relay 实链路未打通。** 计划要求「至少打通 OpenAI 格式与 Claude 格式各一个
+   真实渠道，核对返回与账单」—— 需要真实 key 与真实扣费，本地无法构造。
+   本轮改动不触碰 relay 层，但这条验收门确实空着。
+
+两项都不阻塞代码正确性判断，但**合回 main 前应由你在真实环境确认**，
+尤其第 1 项：MySQL/SQLite 用户的升级路径没有被任何实测覆盖过。
+
+### 追上游增量也未做
+
+计划 Task 12 第一条要求再 `git fetch upstream && git merge upstream/main` 一次。
+上次合流基于上游 `ba5f73677`，此后上游的新提交未追。合回 main 前若要追，
+注意仍须 `--no-ff`，禁 squash/rebase（否则 merge-base 断裂，下次同步退化成
+「无共同祖先」）。
