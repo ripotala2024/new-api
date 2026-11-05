@@ -65,6 +65,12 @@ void testingI18n.init({
         'Manual test not public help':
           'Configured but hidden from visitors. Only administrators can see it.',
         'Manual test no conclusion': 'No written conclusion',
+        'No manual test results configured yet':
+          'No manual test results yet. Most models do not need one — add it only where a human actually ran the test.',
+        'Manual test applies immediately':
+          'Changes on this tab take effect immediately. No need to save.',
+        'Manual test image missing': 'Image file missing',
+        'Manual test orphan': 'No longer in configuration',
       },
     },
     zh: {
@@ -116,6 +122,11 @@ void testingI18n.init({
         'Manual test not public': '未对外',
         'Manual test not public help': '已配置但访客看不到，只有管理员可见。',
         'Manual test no conclusion': '未填写结论',
+        'No manual test results configured yet':
+          '还没有配置人工实测结果。多数模型不需要——只在确实人工测过的那几个上添加即可。',
+        'Manual test applies immediately': '此页改动立即生效，不需要保存。',
+        'Manual test image missing': '图片文件缺失',
+        'Manual test orphan': '该组合已不在配置中',
       },
     },
     fr: {
@@ -173,6 +184,12 @@ void testingI18n.init({
         'Manual test not public help':
           'Configuré mais masqué aux visiteurs. Seuls les administrateurs le voient.',
         'Manual test no conclusion': 'Aucune conclusion rédigée',
+        'No manual test results configured yet':
+          'Aucun test manuel pour le moment. La plupart des modèles n’en ont pas besoin : ajoutez-en uniquement là où un test humain a réellement eu lieu.',
+        'Manual test applies immediately':
+          'Les modifications de cet onglet prennent effet immédiatement. Aucun enregistrement requis.',
+        'Manual test image missing': 'Fichier image manquant',
+        'Manual test orphan': 'Absent de la configuration',
       },
     },
     ja: {
@@ -227,6 +244,11 @@ void testingI18n.init({
         'Manual test not public': '非公開',
         'Manual test not public help': '設定済みですが訪問者には表示されません。管理者のみ閲覧できます。',
         'Manual test no conclusion': '結論は未記入',
+        'No manual test results configured yet':
+          '手動テストの結果はまだありません。ほとんどのモデルには不要です。実際に人が試したモデルにだけ追加してください。',
+        'Manual test applies immediately': 'このタブの変更は即時反映されます。保存は不要です。',
+        'Manual test image missing': '画像ファイルがありません',
+        'Manual test orphan': '現在の設定に存在しません',
       },
     },
     ru: {
@@ -285,6 +307,12 @@ void testingI18n.init({
         'Manual test not public help':
           'Настроено, но скрыто от посетителей. Видно только администраторам.',
         'Manual test no conclusion': 'Заключение не заполнено',
+        'No manual test results configured yet':
+          'Ручных проверок пока нет. Большинству моделей они не нужны — добавляйте только там, где проверку действительно проводил человек.',
+        'Manual test applies immediately':
+          'Изменения на этой вкладке применяются сразу. Сохранять не нужно.',
+        'Manual test image missing': 'Файл изображения отсутствует',
+        'Manual test orphan': 'Отсутствует в конфигурации',
       },
     },
     vi: {
@@ -343,6 +371,12 @@ void testingI18n.init({
         'Manual test not public help':
           'Đã cấu hình nhưng khách không thấy. Chỉ quản trị viên xem được.',
         'Manual test no conclusion': 'Chưa ghi kết luận',
+        'No manual test results configured yet':
+          'Chưa có kết quả kiểm tra thủ công. Phần lớn mô hình không cần — chỉ thêm ở những mô hình thực sự được người kiểm tra.',
+        'Manual test applies immediately':
+          'Thay đổi ở tab này có hiệu lực ngay. Không cần lưu.',
+        'Manual test image missing': 'Thiếu tệp ảnh',
+        'Manual test orphan': 'Không còn trong cấu hình',
       },
     },
   },

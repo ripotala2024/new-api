@@ -557,6 +557,22 @@
   vertical-align: middle;
 }
 
+/* Settings 表格里的缩略图。限高而非限宽：长图是主力用例，
+   按宽度缩放会让一张 900x2200 的图把行撑到几百像素高。 */
+.manual-row-thumb {
+  display: block;
+  max-width: 64px;
+  max-height: 40px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+
+/* 缺图与孤儿行：整行标出来，让需要处理的条目一眼可辨。 */
+.manual-row-warn > td {
+  background: rgba(240, 173, 78, 0.08);
+}
+
 .manual-form-field {
   margin-bottom: 16px;
 }
