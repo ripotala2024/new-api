@@ -1,0 +1,225 @@
+package qiniuvideo
+
+import (
+	"net/http/httptest"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+)
+
+func TestBuildRequestURL(t *testing.T) {
+	a := &TaskAdaptor{baseURL: "https://api.qnaigc.com"}
+	url, err := a.BuildRequestURL(newInfo("https://api.qnaigc.com", "veo3.1"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if url != "https://api.qnaigc.com/queue/fal-ai/veo3.1" {
+		t.Fatalf("got %s", url)
+	}
+
+	if _, err := a.BuildRequestURL(newInfo("https://api.qnaigc.com", "")); err == nil {
+		t.Fatal("空模型名应报错")
+	}
+}
+
+// newInfo 构造带 ChannelMeta 的 RelayInfo。ChannelMeta 是指针嵌入，
+// 相关字段无法在 RelayInfo 字面量里直接赋值。
+func newInfo(baseURL, modelName string) *relaycommon.RelayInfo {
+	return &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelBaseUrl:    baseURL,
+			UpstreamModelName: modelName,
+			ApiKey:            "test-key",
+		},
+	}
+}
+
+// baseURL 带尾斜杠时不能拼出双斜杠，否则上游 404。
+func TestBuildRequestURLTrimsSlash(t *testing.T) {
+	a := &TaskAdaptor{}
+	a.Init(newInfo("https://api.qnaigc.com/", "veo3.1"))
+	url, err := a.BuildRequestURL(newInfo("https://api.qnaigc.com/", "veo3.1"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if url != "https://api.qnaigc.com/queue/fal-ai/veo3.1" {
+		t.Fatalf("got %s", url)
+	}
+}
+
+// generate_audio 必须始终出现在请求体里。缺省时上游默认生成音轨并按有声档
+// 计费，而 resolveTier 对 nil 同样按有声预扣 —— 两处同源才不会净亏。
+func TestBuildRequestPayloadAlwaysSendsAudioFlag(t *testing.T) {
+	req := relaycommon.TaskSubmitReq{Prompt: "a cat", Duration: 1, Size: "1280x720"}
+	payload := buildRequestPayload(&req)
+	if payload.GenerateAudio == nil {
+		t.Fatal("generate_audio 不应为 nil")
+	}
+	if *payload.GenerateAudio != true {
+		t.Fatal("未表态时应跟随上游默认 true")
+	}
+	// 上游只接受 4s/6s/8s，1 秒必须向上吸附到 4s 而不是原样下发（原样会被 400 拒）。
+	if payload.Duration != "4s" {
+		t.Fatalf("duration = %q, want 4s", payload.Duration)
+	}
+	if payload.Resolution != "720p" {
+		t.Fatalf("resolution = %s, want 720p", payload.Resolution)
+	}
+}
+
+func TestBuildRequestPayloadSilent(t *testing.T) {
+	req := relaycommon.TaskSubmitReq{
+		Prompt:   "a cat",
+		Duration: 1,
+		Metadata: map[string]any{"generate_audio": false, "resolution": "720p"},
+	}
+	payload := buildRequestPayload(&req)
+	if payload.GenerateAudio == nil || *payload.GenerateAudio != false {
+		t.Fatal("显式无声未透传")
+	}
+}
+
+func TestBuildRequestPayloadImageToVideo(t *testing.T) {
+	req := relaycommon.TaskSubmitReq{Prompt: "move", Image: "https://example.com/a.png"}
+	if got := buildRequestPayload(&req).ImageURL; got != "https://example.com/a.png" {
+		t.Fatalf("image_url = %s", got)
+	}
+	req2 := relaycommon.TaskSubmitReq{Prompt: "move", Images: []string{"https://example.com/b.png"}}
+	if got := buildRequestPayload(&req2).ImageURL; got != "https://example.com/b.png" {
+		t.Fatalf("images[0] 未被采用: %s", got)
+	}
+}
+
+func TestParseTaskResultCompleted(t *testing.T) {
+	body := []byte(`{"video":{"url":"https://cdn/1.mp4","duration":8,"content_type":"video/mp4"}}`)
+	a := &TaskAdaptor{}
+	info, err := a.ParseTaskResult(body)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if info.Status != model.TaskStatusSuccess {
+		t.Fatalf("status = %s", info.Status)
+	}
+	if info.Url != "https://cdn/1.mp4" {
+		t.Fatalf("url = %s", info.Url)
+	}
+}
+
+func TestParseTaskResultInQueue(t *testing.T) {
+	a := &TaskAdaptor{}
+	info, err := a.ParseTaskResult([]byte(`{"status":"IN_QUEUE","queue_position":3}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if info.Status != model.TaskStatusQueued {
+		t.Fatalf("status = %s", info.Status)
+	}
+}
+
+func TestParseTaskResultInProgress(t *testing.T) {
+	a := &TaskAdaptor{}
+	info, _ := a.ParseTaskResult([]byte(`{"status":"IN_PROGRESS","queue_position":0}`))
+	if info.Status != model.TaskStatusInProgress {
+		t.Fatalf("status = %s", info.Status)
+	}
+}
+
+func TestParseTaskResultFailed(t *testing.T) {
+	a := &TaskAdaptor{}
+	info, _ := a.ParseTaskResult([]byte(`{"status":"FAILED","error":{"message":"content policy"}}`))
+	if info.Status != model.TaskStatusFailure {
+		t.Fatalf("status = %s", info.Status)
+	}
+	if info.Reason != "content policy" {
+		t.Fatalf("reason = %s", info.Reason)
+	}
+}
+
+// COMPLETED 但没有 url 时必须留在进行中：置 SUCCESS 会以空地址终结任务，
+// 置 FAILURE 会触发全额退款而上游已经计费。
+func TestParseTaskResultCompletedWithoutURL(t *testing.T) {
+	a := &TaskAdaptor{}
+	info, _ := a.ParseTaskResult([]byte(`{"status":"COMPLETED"}`))
+	if info.Status != model.TaskStatusInProgress {
+		t.Fatalf("status = %s, want IN_PROGRESS", info.Status)
+	}
+}
+
+// 状态字段缺失不能留空：轮询对空状态会按错误路径处理并最终全额退款。
+func TestParseTaskResultUnknownStatus(t *testing.T) {
+	a := &TaskAdaptor{}
+	info, _ := a.ParseTaskResult([]byte(`{"foo":"bar"}`))
+	if info.Status != model.TaskStatusInProgress {
+		t.Fatalf("status = %s, want IN_PROGRESS", info.Status)
+	}
+}
+
+func TestFetchTaskRequiresModel(t *testing.T) {
+	a := &TaskAdaptor{}
+	if _, err := a.FetchTask("https://api.qnaigc.com", "k", map[string]any{"task_id": "qvideo-1"}, ""); err == nil {
+		t.Fatal("缺模型名应报错")
+	}
+	if _, err := a.FetchTask("https://api.qnaigc.com", "k", map[string]any{"model": "veo3.1"}, ""); err == nil {
+		t.Fatal("缺 task_id 应报错")
+	}
+}
+
+// 上游只接受 4s/6s/8s 三档。向上吸附而非就近取整：上游会出更长的片并按更长
+// 时长收费，向下取整会让预扣低于实际成本。
+func TestSnapDurationSeconds(t *testing.T) {
+	cases := []struct{ in, want int }{
+		{0, 8}, // 缺省走 defaultDurationSeconds
+		{1, 4}, {4, 4},
+		{5, 6}, {6, 6},
+		{7, 8}, {8, 8},
+		{20, 8}, // 超出封顶
+	}
+	for _, c := range cases {
+		if got := snapDurationSeconds(c.in); got != c.want {
+			t.Errorf("snapDurationSeconds(%d) = %d, want %d", c.in, got, c.want)
+		}
+	}
+}
+
+// 提交路径把变体折成子路径，查询路径必须剥回基础模型名。
+// 实测：POST /queue/fal-ai/veo3.1-fast 返回 404；提交成功后上游给出的
+// response_url 指向 veo3.1 而非 veo3.1/fast。
+func TestModelVariantPaths(t *testing.T) {
+	if got := submitModelPath("veo3.1-fast"); got != "veo3.1/fast" {
+		t.Errorf("submitModelPath(veo3.1-fast) = %s, want veo3.1/fast", got)
+	}
+	if got := submitModelPath("veo3.1"); got != "veo3.1" {
+		t.Errorf("submitModelPath(veo3.1) = %s, want veo3.1", got)
+	}
+	if got := queryModelPath("veo3.1-fast"); got != "veo3.1" {
+		t.Errorf("queryModelPath(veo3.1-fast) = %s, want veo3.1", got)
+	}
+	if got := queryModelPath("veo3.1"); got != "veo3.1" {
+		t.Errorf("queryModelPath(veo3.1) = %s, want veo3.1", got)
+	}
+}
+
+// 计费秒数必须与实际下发给上游的档位一致，否则预扣与成本脱钩。
+func TestBillingUsesSnappedDuration(t *testing.T) {
+	req := relaycommon.TaskSubmitReq{Prompt: "a cat", Duration: 5, Size: "1280x720"}
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	// EstimateBilling 从 context 缓存键读请求，不重新解析 body。
+	c.Set("task_request", req)
+
+	a := &TaskAdaptor{}
+	ratios := a.EstimateBilling(c, newInfo("https://api.qnaigc.com", "veo3.1"))
+	if ratios == nil {
+		t.Fatal("EstimateBilling 返回 nil")
+	}
+	if ratios["seconds"] != 6 {
+		t.Fatalf("billing seconds = %v, want 6 (5s 吸附到 6s)", ratios["seconds"])
+	}
+	if payload := buildRequestPayload(&req); payload.Duration != "6s" {
+		t.Fatalf("payload duration = %q, want 6s", payload.Duration)
+	}
+}

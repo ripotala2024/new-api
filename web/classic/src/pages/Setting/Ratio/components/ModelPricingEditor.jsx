@@ -45,6 +45,7 @@ import {
   PAGE_SIZE,
   PRICE_SUFFIX,
   buildSummaryText,
+  isPerCallModel,
   hasValue,
   useModelPricingEditorState,
 } from '../hooks/useModelPricingEditorState';
@@ -442,12 +443,28 @@ export default function ModelPricingEditor({
 
                 {selectedModel.billingMode === 'per-request' ? (
                   <PriceInput
-                    label={t('固定价格')}
+                    label={
+                      isPerCallModel(selectedModel.name)
+                        ? t('固定价格')
+                        : t('每秒基准单价')
+                    }
                     value={selectedModel.fixedPrice}
-                    placeholder={t('输入每次调用价格')}
-                    suffix={t('$/次')}
+                    placeholder={
+                      isPerCallModel(selectedModel.name)
+                        ? t('输入每次调用价格')
+                        : t('输入每秒无声单价')
+                    }
+                    suffix={
+                      isPerCallModel(selectedModel.name) ? t('$/次') : t('$/秒')
+                    }
                     onChange={(value) => handleNumericFieldChange('fixedPrice', value)}
-                    extraText={t('适合 MJ / 任务类等按次收费模型。')}
+                    extraText={
+                      isPerCallModel(selectedModel.name)
+                        ? t('适合 MJ / 任务类等按次收费模型。')
+                        : t(
+                            '此处填「每秒无声单价」。实际扣费 = 单价 × 时长秒数 × 档位倍率（有声/4K 倍率按上游官方价目表内置）。请勿填单次总价，否则会按秒数再乘一遍。',
+                          )
+                    }
                   />
                 ) : selectedModel.billingMode === 'tiered_expr' ? (
                   <TieredPricingEditor

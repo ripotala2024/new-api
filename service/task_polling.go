@@ -452,6 +452,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	resp, err := adaptor.FetchTask(baseURL, key, map[string]any{
 		"task_id": task.GetUpstreamTaskID(),
 		"action":  task.Action,
+		// 七牛 fal 队列协议把模型名编码在查询路径里（/queue/fal-ai/{model}/requests/{id}），
+		// 仅凭 task_id 无法拼出地址。其余适配器忽略该键。
+		"model": task.Properties.UpstreamModelName,
 	}, proxy)
 	if err != nil {
 		return fmt.Errorf("fetchTask failed for task %s: %w", taskId, err)
