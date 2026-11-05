@@ -81,6 +81,7 @@ const perfSchema = z.object({
     monitor_cpu_threshold: z.coerce.number().min(0),
     monitor_memory_threshold: z.coerce.number().min(0).max(100),
     monitor_disk_threshold: z.coerce.number().min(0).max(100),
+    upstream_bind_client_context: z.boolean(),
   }),
 })
 
@@ -96,6 +97,7 @@ type FlatPerfDefaults = {
   'performance_setting.monitor_cpu_threshold': number
   'performance_setting.monitor_memory_threshold': number
   'performance_setting.monitor_disk_threshold': number
+  'performance_setting.upstream_bind_client_context': boolean
 }
 
 const buildFormDefaults = (defaults: FlatPerfDefaults): PerfFormInput => ({
@@ -113,6 +115,10 @@ const buildFormDefaults = (defaults: FlatPerfDefaults): PerfFormInput => ({
       defaults['performance_setting.monitor_memory_threshold'],
     monitor_disk_threshold:
       defaults['performance_setting.monitor_disk_threshold'],
+    // 后端默认 false（A/B 对照的安全回退项），缺值时不得回落成 true：
+    // 真开启会让客户端断开级联 cancel 上游，是行为变更而非显示差异
+    upstream_bind_client_context:
+      defaults['performance_setting.upstream_bind_client_context'] ?? false,
   },
 })
 
@@ -133,6 +139,8 @@ const normalizeFormValues = (values: PerfFormValues): FlatPerfDefaults => ({
     values.performance_setting.monitor_memory_threshold,
   'performance_setting.monitor_disk_threshold':
     values.performance_setting.monitor_disk_threshold,
+  'performance_setting.upstream_bind_client_context':
+    values.performance_setting.upstream_bind_client_context,
 })
 
 function formatBytes(bytes: number, decimals = 2): string {
@@ -444,6 +452,47 @@ export function PerformanceSection(props: Props) {
               )}
             />
           )}
+
+          <Separator />
+
+          {/* Upstream request lifecycle */}
+          <div>
+            <h4 className='font-medium'>{t('Upstream Request Lifecycle')}</h4>
+            <p className='text-muted-foreground mt-1 text-xs'>
+              {t(
+                'Controls whether an upstream request is cancelled when the client disconnects. This changes relay behaviour, not just reporting.'
+              )}
+            </p>
+          </div>
+
+          <FormField
+            control={form.control}
+            name='performance_setting.upstream_bind_client_context'
+            render={({ field }) => (
+              <SettingsSwitchItem>
+                <SettingsSwitchContent>
+                  <FormLabel>
+                    {t('Bind upstream requests to client context')}
+                  </FormLabel>
+                  <FormDescription>
+                    {field.value
+                      ? t(
+                          'On: when the client disconnects, the upstream request is cancelled as well. Saves upstream cost on abandoned requests, but a flaky client connection can abort requests that would have succeeded.'
+                        )
+                      : t(
+                          'Off (default): the upstream request uses an independent context and runs to completion even if the client disconnects. This is the safe fallback behaviour.'
+                        )}
+                  </FormDescription>
+                </SettingsSwitchContent>
+                <FormControl>
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </SettingsSwitchItem>
+            )}
+          />
 
           <Separator />
 

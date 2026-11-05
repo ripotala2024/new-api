@@ -92,6 +92,7 @@ import { cn } from '@/lib/utils'
 import { usePricingPreferencesStore } from '@/stores/pricing-preferences-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
+import type { CompletionRatioInfo } from './completion-ratio-meta'
 import {
   EMPTY_LANE_ENABLED,
   EMPTY_LANE_PRICES,
@@ -125,6 +126,11 @@ type ModelPricingSheetProps = {
   usageSchema?: BillingUsageSchema
   pluginVariants?: ModelPricingPluginVariant[]
   onDirtyChange?: (dirty: boolean) => void
+  /**
+   * 该模型的补全倍率元数据（后端合成，只读）。`locked` 为真时后端用硬编码倍率
+   * 结算，补全价格字段必须禁用并说明原因 —— 否则管理员填的值会被静默忽略。
+   */
+  completionRatioInfo?: CompletionRatioInfo
 }
 
 type ModelPricingEditorPanelProps = Omit<
@@ -155,6 +161,7 @@ export const ModelPricingSheet = forwardRef<
     usageSchema,
     pluginVariants,
     onDirtyChange,
+    completionRatioInfo,
   },
   ref
 ) {
@@ -178,6 +185,7 @@ export const ModelPricingSheet = forwardRef<
           usageSchema={usageSchema}
           pluginVariants={pluginVariants}
           onDirtyChange={onDirtyChange}
+          completionRatioInfo={completionRatioInfo}
           onSave={onSave}
           isSaving={isSaving}
           className='h-full rounded-none border-0'
@@ -199,6 +207,7 @@ export const ModelPricingEditorPanel = forwardRef<
     usageSchema,
     pluginVariants,
     onDirtyChange,
+    completionRatioInfo,
     embedded = false,
     scrollHeader,
   },
@@ -244,6 +253,11 @@ export const ModelPricingEditorPanel = forwardRef<
     string | null
   >(null)
   const autoSwitchedForRef = useRef<string | null>(null)
+  // 只有后端明确标记 locked 时才锁；未知模型按未锁处理，否则新增模型的
+  // 补全价格会被误禁（后端只为出现在倍率表里的模型下发条目）。
+  const completionLocked = completionRatioInfo?.locked === true
+  const lockedCompletionRatio = completionRatioInfo?.ratio || '-'
+
   const isEditMode = !!editData
   const hasLegacyPricing =
     editData &&
@@ -1025,6 +1039,17 @@ export const ModelPricingEditorPanel = forwardRef<
                       value='per-token'
                       className='@container/pricing-fields min-w-0 pt-0'
                     >
+                      {completionLocked && (
+                        <Alert className='mb-4' data-slot='completion-locked'>
+                          <AlertTriangle />
+                          <AlertDescription className='text-xs'>
+                            {t(
+                              'The completion ratio for this model is fixed at {{ratio}} by the backend. The completion price cannot be changed here.',
+                              { ratio: lockedCompletionRatio }
+                            )}
+                          </AlertDescription>
+                        </Alert>
+                      )}
                       {taskUsageSchema &&
                         Object.keys(taskUsageSchema).length > 0 && (
                           <Alert className='mb-4'>
@@ -1097,10 +1122,26 @@ export const ModelPricingEditorPanel = forwardRef<
                         </Field>
 
                         {laneConfigs.map((lane) => {
-                          const disabled =
+                          // 补全倍率被后端硬编码表固定时，这一路的价格由后端
+                          // 决定；放开输入会让管理员填的值被静默忽略。
+                          const lockedByBackend =
+                            lane.key === 'completion' && completionLocked
+                          const needsAudioInput =
                             lane.key === 'audioOutput' &&
                             (!laneEnabled.audioInput ||
                               !hasValue(lanePrices.audioInput))
+                          const disabled = lockedByBackend || needsAudioInput
+                          let disabledReason: string | undefined
+                          if (lockedByBackend) {
+                            disabledReason = t(
+                              'Fixed by the backend at ratio {{ratio}}. This field only shows the converted price.',
+                              { ratio: lockedCompletionRatio }
+                            )
+                          } else if (needsAudioInput) {
+                            disabledReason = t(
+                              'Audio output price requires an audio input price.'
+                            )
+                          }
                           return (
                             <PriceLane
                               currency={currency}
@@ -1112,13 +1153,7 @@ export const ModelPricingEditorPanel = forwardRef<
                               value={lanePrices[lane.key]}
                               enabled={laneEnabled[lane.key]}
                               disabled={disabled}
-                              disabledReason={
-                                disabled
-                                  ? t(
-                                      'Audio output price requires an audio input price.'
-                                    )
-                                  : undefined
-                              }
+                              disabledReason={disabledReason}
                               onEnabledChange={(checked) =>
                                 handleLaneToggle(lane.key, checked)
                               }

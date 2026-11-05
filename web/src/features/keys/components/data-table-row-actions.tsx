@@ -27,6 +27,7 @@ import {
   Copy,
   Link,
   Loader2,
+  Wallet,
 } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -292,6 +293,25 @@ export function DataTableRowActions<TData>({
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )}
+        <DropdownMenuSeparator />
+        {/*
+         * 无限额度令牌没有余额可调，后端 applyTokenQuotaAdjust 会直接拒。
+         * 禁用而不是隐藏：操作者能看到这个能力存在，只是对本令牌不适用。
+         */}
+        <DropdownMenuItem
+          disabled={apiKey.unlimited_quota}
+          onClick={() => {
+            setCurrentRow(apiKey)
+            setOpen('adjust-quota')
+          }}
+        >
+          {apiKey.unlimited_quota
+            ? t('Adjust balance (unlimited quota)')
+            : t('Adjust balance')}
+          <DropdownMenuShortcut>
+            <Wallet size={16} />
+          </DropdownMenuShortcut>
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onClick={() => {

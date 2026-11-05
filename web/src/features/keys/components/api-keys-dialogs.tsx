@@ -19,10 +19,19 @@ For commercial licensing, please contact support@quantumnous.com
 import { ApiKeysDeleteDialog } from './api-keys-delete-dialog'
 import { ApiKeysMutateDrawer } from './api-keys-mutate-drawer'
 import { useApiKeys } from './api-keys-provider'
+import { AdjustQuotaDialog } from './dialogs/adjust-quota-dialog'
 import { CCSwitchDialog } from './dialogs/cc-switch-dialog'
 
 export function ApiKeysDialogs() {
-  const { open, setOpen, currentRow, resolvedKey } = useApiKeys()
+  const {
+    open,
+    setOpen,
+    currentRow,
+    resolvedKey,
+    view,
+    isAdmin,
+    triggerRefresh,
+  } = useApiKeys()
 
   return (
     <>
@@ -36,6 +45,15 @@ export function ApiKeysDialogs() {
         open={open === 'cc-switch'}
         onOpenChange={(isOpen) => !isOpen && setOpen(null)}
         tokenKey={resolvedKey}
+      />
+      <AdjustQuotaDialog
+        open={open === 'adjust-quota'}
+        onOpenChange={(isOpen) => !isOpen && setOpen(null)}
+        apiKey={currentRow}
+        // 与 classic 同样的双重判定：仅"所有令牌"视图且确实是管理员时才打
+        // admin 端点。普通用户在自己的列表里改自己的令牌走 /api/token/:id/quota。
+        useAdminEndpoint={view === 'all' && isAdmin}
+        onAdjusted={triggerRefresh}
       />
     </>
   )

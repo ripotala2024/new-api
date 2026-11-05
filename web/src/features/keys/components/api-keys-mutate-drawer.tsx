@@ -109,6 +109,7 @@ import {
 } from './api-key-group-combobox'
 import { useApiKeys } from './api-keys-provider'
 import { AutoGroupOrderEditor } from './auto-group-order-editor'
+import { ManualGroupOrderEditor } from './manual-group-order-editor'
 import { TokenChannelCombobox } from './token-channel-combobox'
 
 type ApiKeyMutateDrawerProps = {
@@ -414,6 +415,9 @@ export function ApiKeysMutateDrawer({
     ? t('Enter quota in tokens')
     : t('Enter quota in {{currency}}', { currency: currencyLabel })
   const autoGroupsMode = form.watch('auto_groups_mode')
+  // 智能路由开关只在多于一个候选分组时才有行为意义（后端
+  // `channel_select` 只对 len(TokenGroups)>1 分流），单分组下不渲染。
+  const manualGroupCount = form.watch('manual_groups').length
   const unlimitedQuota = form.watch('unlimited_quota')
 
   return (
@@ -476,11 +480,31 @@ export function ApiKeysMutateDrawer({
                             form.setValue('cross_group_retry', true, {
                               shouldDirty: true,
                             })
+                            // Auto 与手动多分组互斥，切到 auto 时清掉手动侧，
+                            // 否则 toPayload 虽会清零 groups，表单里仍留着
+                            // 一段看得见但不生效的配置。
+                            form.setValue('manual_groups', [], {
+                              shouldDirty: true,
+                            })
+                            form.setValue('smart_route_enabled', false, {
+                              shouldDirty: true,
+                            })
                             return
                           }
                           form.setValue('cross_group_retry', false, {
                             shouldDirty: true,
                           })
+                          // 维持 groups[0] === group：主分组变了就改写首位，
+                          // 否则后端 NormalizeGroups 会反过来用 groups[0]
+                          // 覆盖 group，把操作者刚选的分组静默换掉。
+                          const manual = form.getValues('manual_groups')
+                          if (manual.length > 1) {
+                            form.setValue(
+                              'manual_groups',
+                              [group, ...manual.filter((g) => g !== group)],
+                              { shouldDirty: true, shouldValidate: true }
+                            )
+                          }
                         }}
                         placeholder={t('Select a group')}
                       />
@@ -596,6 +620,84 @@ export function ApiKeysMutateDrawer({
                           {t(
                             'When enabled, if channels in the current group fail, it will try channels in the next group in order.'
                           )}
+                          <RelatedPolicyLink section='routing' />
+                        </FormDescription>
+                      </div>
+                      <FormControl>
+                        <Switch
+                          checked={!!field.value}
+                          onCheckedChange={field.onChange}
+                        />
+                      </FormControl>
+                    </FormItem>
+                  )}
+                />
+              )}
+
+              {/*
+               * 手动多分组（我方定开 `model.Token.Groups`）。与上面的 auto 两块
+               * 互斥：后端按 group == "auto" 分流，两套能力的消费方不同
+               * （见 model/token.go:31-36）。
+               */}
+              {selectedGroup !== 'auto' && (
+                <FormField
+                  control={form.control}
+                  name='manual_groups'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Routing group order')}</FormLabel>
+                      <FormDescription>
+                        {t(
+                          'Order additional groups this API key may fall back to.'
+                        )}
+                      </FormDescription>
+                      <FormControl>
+                        <ManualGroupOrderEditor
+                          value={field.value}
+                          primaryGroup={selectedGroup || ''}
+                          options={groups}
+                          onChange={(next) => {
+                            field.onChange(next)
+                            // 首位即主分组：拖动改变首位时同步 group，
+                            // 不然后端会用 groups[0] 覆盖 group。
+                            if (next.length > 0 && next[0] !== selectedGroup) {
+                              form.setValue('group', next[0], {
+                                shouldDirty: true,
+                                shouldValidate: true,
+                              })
+                            }
+                            if (next.length <= 1) {
+                              form.setValue('smart_route_enabled', false, {
+                                shouldDirty: true,
+                              })
+                            }
+                          }}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              )}
+
+              {selectedGroup !== 'auto' && manualGroupCount > 1 && (
+                <FormField
+                  control={form.control}
+                  name='smart_route_enabled'
+                  render={({ field }) => (
+                    <FormItem className={sideDrawerSwitchItemClassName()}>
+                      <div className='flex flex-col gap-0.5'>
+                        <FormLabel className='text-sm'>
+                          {t('Smart routing')}
+                        </FormLabel>
+                        <FormDescription className='line-clamp-2 text-xs sm:line-clamp-none'>
+                          {field.value
+                            ? t(
+                                'On: when every channel in a group is exhausted, retry continues into the next matching group in order.'
+                              )
+                            : t(
+                                'Off: routing locks onto the first matching group. If its channels are exhausted the request fails instead of falling back.'
+                              )}
                           <RelatedPolicyLink section='routing' />
                         </FormDescription>
                       </div>

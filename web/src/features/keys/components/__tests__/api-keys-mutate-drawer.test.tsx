@@ -176,7 +176,9 @@ function findButton(text: string, required = true): HTMLButtonElement | null {
 
 function getControlByLabel(labelText: 'Name' | 'Quantity'): HTMLInputElement
 function getControlByLabel(labelText: 'Group' | 'Dept'): HTMLButtonElement
-function getControlByLabel(labelText: 'Auto group order'): HTMLElement
+function getControlByLabel(
+  labelText: 'Auto group order' | 'Routing group order'
+): HTMLElement
 function getControlByLabel(labelText: string): HTMLElement {
   const label = [...document.querySelectorAll<HTMLLabelElement>('label')].find(
     (candidate) => candidate.textContent?.trim() === labelText
@@ -638,5 +640,228 @@ describe('API keys mutate drawer dept selector', () => {
 
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]?.dept_id).toBe(0)
+  })
+})
+
+describe('API keys mutate drawer manual multi-group routing', () => {
+  // Manual routing (`model.Token.Groups`) and Auto routing are mutually
+  // exclusive: the backend dispatches on `group == "auto"`. These tests pin
+  // the drawer-level coupling, which the pure form tests cannot see.
+  const addRoutingGroup = (optionDescription: string): void => {
+    const editor = getControlByLabel('Routing group order')
+    const trigger = editor.querySelector<HTMLButtonElement>(
+      'button[role="combobox"]'
+    )
+    if (!trigger) throw new Error('Expected the routing group combobox')
+    selectComboboxOption(trigger, optionDescription)
+  }
+
+  test('switching off auto reveals the routing editor and hides the auto one', async () => {
+    installApiFixtures([])
+    await renderCreateDrawer()
+
+    expect(document.body.textContent?.includes('Auto group order')).toBe(true)
+
+    selectComboboxOption(getControlByLabel('Group'), 'Standard access')
+
+    await waitFor(() => {
+      expect(document.body.textContent?.includes('Routing group order')).toBe(
+        true
+      )
+    })
+    expect(document.body.textContent?.includes('Auto group order')).toBe(false)
+  })
+
+  test('the smart routing switch only appears once a second group is added', async () => {
+    installApiFixtures([])
+    await renderCreateDrawer()
+
+    selectComboboxOption(getControlByLabel('Group'), 'Standard access')
+    await waitFor(() => {
+      expect(document.body.textContent?.includes('Routing group order')).toBe(
+        true
+      )
+    })
+
+    // A single group cannot fall back anywhere, so the switch would be a
+    // no-op control; the backend also ignores it for len(groups) <= 1.
+    expect(document.body.textContent?.includes('Smart routing')).toBe(false)
+
+    addRoutingGroup('Priority access')
+
+    await waitFor(() => {
+      expect(document.body.textContent?.includes('Smart routing')).toBe(true)
+    })
+  })
+
+  test('a manual chain is submitted as an ordered JSON string with the switch', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderCreateDrawer()
+
+    changeInput(getControlByLabel('Name'), 'manual-routing-key')
+    selectComboboxOption(getControlByLabel('Group'), 'Standard access')
+    await waitFor(() => {
+      expect(document.body.textContent?.includes('Routing group order')).toBe(
+        true
+      )
+    })
+    addRoutingGroup('Priority access')
+    await waitFor(() => {
+      expect(document.body.textContent?.includes('Smart routing')).toBe(true)
+    })
+
+    fireEvent.click(findButton('Save changes', true))
+
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.groups).toBe('["default","vip"]')
+    expect(createdPayloads[0]?.group).toBe('default')
+    // Auto fields must stay cleared, otherwise the key would be routed by the
+    // other mechanism as well.
+    expect(createdPayloads[0]?.auto_groups).toEqual([])
+    expect(createdPayloads[0]?.cross_group_retry).toBe(false)
+  })
+
+  test('switching back to auto clears the manual chain from the payload', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderCreateDrawer()
+
+    changeInput(getControlByLabel('Name'), 'flip-back-key')
+    selectComboboxOption(getControlByLabel('Group'), 'Standard access')
+    await waitFor(() => {
+      expect(document.body.textContent?.includes('Routing group order')).toBe(
+        true
+      )
+    })
+    addRoutingGroup('Priority access')
+    await waitFor(() => {
+      expect(document.body.textContent?.includes('Smart routing')).toBe(true)
+    })
+
+    selectComboboxOption(getControlByLabel('Group'), 'Automatic routing')
+    await waitFor(() => {
+      expect(document.body.textContent?.includes('Routing group order')).toBe(
+        false
+      )
+    })
+
+    fireEvent.click(findButton('Save changes', true))
+
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.groups).toBe('')
+    expect(createdPayloads[0]?.smart_route_enabled).toBe(false)
+    expect(createdPayloads[0]?.group).toBe('auto')
+  })
+
+  test('changing the primary group rewrites the first routing entry', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderCreateDrawer()
+
+    changeInput(getControlByLabel('Name'), 'reanchor-key')
+    selectComboboxOption(getControlByLabel('Group'), 'Standard access')
+    await waitFor(() => {
+      expect(document.body.textContent?.includes('Routing group order')).toBe(
+        true
+      )
+    })
+    addRoutingGroup('Priority access')
+    await waitFor(() => {
+      expect(document.body.textContent?.includes('Smart routing')).toBe(true)
+    })
+
+    // Re-anchoring must keep groups[0] === group. If the drawer left the old
+    // first entry in place, the backend's NormalizeGroups would rewrite
+    // `group` from groups[0] and silently undo this selection.
+    selectComboboxOption(getControlByLabel('Group'), 'Priority access')
+
+    fireEvent.click(findButton('Save changes', true))
+
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.group).toBe('vip')
+    expect(createdPayloads[0]?.groups).toBe('["vip","default"]')
+  })
+})
+
+describe('API keys mutate drawer manual routing state hygiene', () => {
+  const routingEditor = () => getControlByLabel('Routing group order')
+  const addRoutingGroup = (optionDescription: string): void => {
+    const trigger = routingEditor().querySelector<HTMLButtonElement>(
+      'button[role="combobox"]'
+    )
+    if (!trigger) throw new Error('Expected the routing group combobox')
+    selectComboboxOption(trigger, optionDescription)
+  }
+
+  async function buildManualChain(): Promise<void> {
+    selectComboboxOption(getControlByLabel('Group'), 'Standard access')
+    await waitFor(() => {
+      expect(document.body.textContent?.includes('Routing group order')).toBe(
+        true
+      )
+    })
+    addRoutingGroup('Priority access')
+    await waitFor(() => {
+      expect(document.body.textContent?.includes('Smart routing')).toBe(true)
+    })
+  }
+
+  test('a round trip through auto leaves no stale chain behind in the form', async () => {
+    installApiFixtures([])
+    await renderCreateDrawer()
+    await buildManualChain()
+
+    selectComboboxOption(getControlByLabel('Group'), 'Automatic routing')
+    await waitFor(() => {
+      expect(document.body.textContent?.includes('Routing group order')).toBe(
+        false
+      )
+    })
+
+    // Coming back must start from an empty chain. toPayload would drop a stale
+    // one on submit, but until then the operator sees a routing chain that is
+    // not in effect — and a later save would silently re-enable it.
+    selectComboboxOption(getControlByLabel('Group'), 'Standard access')
+    await waitFor(() => {
+      expect(document.body.textContent?.includes('Routing group order')).toBe(
+        true
+      )
+    })
+
+    expect(document.body.textContent?.includes('Smart routing')).toBe(false)
+    expect(
+      routingEditor().querySelectorAll('[data-slot="manual-group-primary"]')
+    ).toHaveLength(0)
+  })
+
+  test('reordering the chain re-anchors the primary group', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderCreateDrawer()
+
+    changeInput(getControlByLabel('Name'), 'reordered-key')
+    await buildManualChain()
+
+    // Promoting the second entry changes groups[0]; `group` has to follow or
+    // the backend rewrites it from groups[0] and the displayed main group
+    // stops matching what was saved.
+    const moveUp = [
+      ...routingEditor().querySelectorAll<HTMLButtonElement>('button'),
+    ].find((button) =>
+      button.getAttribute('aria-label')?.startsWith('Move vip up')
+    )
+    if (!moveUp) throw new Error('Expected a move-up control for vip')
+    fireEvent.click(moveUp)
+
+    await waitFor(() => {
+      expect(getControlByLabel('Group').textContent?.includes('vip')).toBe(true)
+    })
+
+    fireEvent.click(findButton('Save changes', true))
+
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.groups).toBe('["vip","default"]')
+    expect(createdPayloads[0]?.group).toBe('vip')
   })
 })

@@ -304,6 +304,11 @@ export type ModelSettings = {
   ImageRatio: string
   AudioRatio: string
   AudioCompletionRatio: string
+  // 只读：后端在 GetOptions 里按 8 个倍率 key 收集模型名后合成下发
+  // （controller/option.go:106）。形状是 {model: {ratio, locked}}，
+  // `locked` 表示补全倍率被后端硬编码表固定，前端改了也不生效。
+  // 不可写回：它不是 option 表里的真实记录。
+  CompletionRatioMeta: string
   ExposeRatioEnabled: boolean
   'billing_setting.billing_mode': string
   'billing_setting.billing_expr': string
@@ -346,6 +351,11 @@ export type BillingSettings = {
   ImageRatio: string
   AudioRatio: string
   AudioCompletionRatio: string
+  // 只读：后端在 GetOptions 里按 8 个倍率 key 收集模型名后合成下发
+  // （controller/option.go:106）。形状是 {model: {ratio, locked}}，
+  // `locked` 表示补全倍率被后端硬编码表固定，前端改了也不生效。
+  // 不可写回：它不是 option 表里的真实记录。
+  CompletionRatioMeta: string
   ExposeRatioEnabled: boolean
   'billing_setting.billing_mode': string
   'billing_setting.billing_expr': string
@@ -446,6 +456,7 @@ export type OperationsSettings = {
   'performance_setting.monitor_cpu_threshold': number
   'performance_setting.monitor_memory_threshold': number
   'performance_setting.monitor_disk_threshold': number
+  'performance_setting.upstream_bind_client_context': boolean
   'perf_metrics_setting.enabled': boolean
   'perf_metrics_setting.flush_interval': number
   'perf_metrics_setting.bucket_time': 'hour' | 'minute' | '5min'

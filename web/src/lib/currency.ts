@@ -635,3 +635,51 @@ export function formatLocalCurrencyAmount(
 
   return formatCurrencyValue(amount, merged, meta)
 }
+
+/**
+ * Convert an amount the operator typed in the *displayed* unit back into raw
+ * quota units, i.e. the inverse of {@link formatQuotaWithCurrency}.
+ *
+ * Needed whenever a form sends an operator-entered amount to an endpoint that
+ * expects raw quota (token balance adjustment, for example). Formatting helpers
+ * only go quota → display, so without this the entered number would be sent
+ * verbatim and silently mean a different amount under every display type other
+ * than TOKENS.
+ *
+ * Returns `null` for input that is not a finite number, so callers can
+ * distinguish "nothing entered / not parseable" from a legitimate zero.
+ *
+ * @example
+ * // quotaDisplayType: 'USD', quotaPerUnit: 500000
+ * displayAmountToQuota(2) → 1000000
+ *
+ * @example
+ * // quotaDisplayType: 'CNY', usdExchangeRate: 7, quotaPerUnit: 500000
+ * displayAmountToQuota(7) → 500000
+ *
+ * @example
+ * // quotaDisplayType: 'TOKENS' — already raw quota, only rounded
+ * displayAmountToQuota(1234.6) → 1235
+ */
+export function displayAmountToQuota(
+  amount: number | string | null | undefined
+): number | null {
+  if (amount == null || amount === '') return null
+  const value = typeof amount === 'number' ? amount : Number(amount)
+  if (!Number.isFinite(value)) return null
+  if (value === 0) return 0
+
+  const { config, meta } = getCurrencyDisplay()
+
+  // TOKENS displays raw quota directly, so there is no USD round-trip to undo.
+  if (meta.kind === 'tokens') return Math.round(value)
+
+  // Preserve the sign through the absolute-value conversion: rounding a
+  // negative product would bias toward zero differently than the positive one.
+  const sign = Math.sign(value)
+  const abs = Math.abs(value)
+  const rate = meta.exchangeRate || 1
+  const amountUSD = abs / rate
+
+  return sign * Math.round(amountUSD * config.quotaPerUnit)
+}

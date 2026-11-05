@@ -57,6 +57,7 @@ import { splitPluginBillingExprKey } from '@/features/pricing/lib/plugin-pricing
 import { useMediaQuery } from '@/hooks'
 
 import { safeJsonParse } from '../utils/json-parser'
+import { parseCompletionRatioMeta } from './completion-ratio-meta'
 import type { PricingMode } from './model-pricing-core'
 import {
   ModelPricingEditorPanel,
@@ -100,6 +101,8 @@ type ModelRatioVisualEditorProps = {
   billingMode: string
   billingExpr: string
   pluginBillingExpr?: string
+  /** 只读的 `CompletionRatioMeta`（后端合成，标记哪些模型的补全倍率被固定）。 */
+  completionRatioMeta?: string
   candidateModelNames?: string[]
   candidateModelsLoading?: boolean
   filterMode?: 'all' | 'unset'
@@ -141,6 +144,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     billingMode,
     billingExpr,
     pluginBillingExpr = '{}',
+    completionRatioMeta,
     candidateModelNames,
     candidateModelsLoading,
     filterMode = 'all',
@@ -240,6 +244,12 @@ const ModelRatioVisualEditorComponent = forwardRef<
     }
     return byModel
   }, [pricingIssuesQuery.data])
+
+  // 后端合成的只读元数据，与 saved/draft 对称结构无关，故单独解析一次。
+  const completionMeta = useMemo(
+    () => parseCompletionRatioMeta(completionRatioMeta),
+    [completionRatioMeta]
+  )
 
   const models = useMemo(() => {
     const savedRows = buildModelSnapshots({
@@ -788,6 +798,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
             <ModelPricingEditorPanel
               ref={editorPanelRef}
               editData={editData}
+              completionRatioInfo={
+                editData ? completionMeta[editData.name] : undefined
+              }
               pluginVariants={
                 pricingConfig.data?.entries.find(
                   (entry) => entry.model_name === editData?.name
@@ -838,6 +851,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
           open={sheetOpen}
           onOpenChange={setSheetOpen}
           editData={editData}
+          completionRatioInfo={
+            editData ? completionMeta[editData.name] : undefined
+          }
           pluginVariants={
             pricingConfig.data?.entries.find(
               (entry) => entry.model_name === editData?.name

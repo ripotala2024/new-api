@@ -106,6 +106,8 @@ const URL_TO_CONFIG_MAP: Record<string, { section: string; module: string }> = {
   '/keys': { section: 'console', module: 'token' },
   '/token-depts': { section: 'console', module: 'token' },
   '/token-depts/': { section: 'console', module: 'token' },
+  '/consumption-rankings': { section: 'console', module: 'ranking' },
+  '/consumption-rankings/': { section: 'console', module: 'ranking' },
   '/usage-logs': { section: 'console', module: 'log' },
   '/usage-logs/common': { section: 'console', module: 'log' },
   '/trace-query': { section: 'console', module: 'trace' },

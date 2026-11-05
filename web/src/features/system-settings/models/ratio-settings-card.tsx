@@ -161,6 +161,11 @@ type RatioSettingsCardProps = {
   modelDefaults: ModelFormValues
   groupDefaults: GroupFormValues
   toolPricesDefault: string
+  /**
+   * 只读的 `CompletionRatioMeta`。刻意不进 `createModelSchema`：它由后端合成下发
+   * （非 option 表记录），放进表单 schema 会被当成可写字段并在保存时回传。
+   */
+  completionRatioMeta?: string
   titleKey?: string
   visibleTabs?: RatioTabId[]
 }
@@ -169,6 +174,7 @@ export function RatioSettingsCard({
   modelDefaults: initialModelDefaults,
   groupDefaults,
   toolPricesDefault,
+  completionRatioMeta,
   titleKey = 'Pricing Ratios',
   visibleTabs = ['models', 'groups', 'tool-prices', 'upstream-sync'],
 }: RatioSettingsCardProps) {
@@ -510,6 +516,7 @@ export function RatioSettingsCard({
             isSaving={updateOption.isPending || savePricing.isPending}
             isResetting={resetMutation.isPending}
             variant={tab === 'unset-models' ? 'unset' : 'default'}
+            completionRatioMeta={completionRatioMeta}
           />
         </>
       )

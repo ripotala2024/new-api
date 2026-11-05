@@ -36,6 +36,7 @@ import {
   Settings,
   ShieldCheck,
   Ticket,
+  Trophy,
   User,
   Users,
   Wallet,
@@ -95,6 +96,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Key Depts'),
             url: '/token-depts',
             icon: FolderKey,
+          },
+          {
+            title: t('Consumption Rankings'),
+            url: '/consumption-rankings',
+            icon: Trophy,
           },
           {
             title: t('Usage Logs'),

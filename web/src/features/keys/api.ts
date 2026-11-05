@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { api } from '@/lib/api'
 
 import type {
+  AdjustApiKeyQuotaRequest,
+  AdjustApiKeyQuotaResult,
   ApiKey,
   ApiResponse,
   GetApiKeysParams,
@@ -206,5 +208,28 @@ export async function fetchTokenKeysBatchAdmin(ids: number[]): Promise<{
   data?: { keys: Record<number, string> }
 }> {
   const res = await api.post('/api/token/all/batch/keys', { ids })
+  return res.data
+}
+
+/**
+ * 调整令牌余额。
+ *
+ * 刻意只有增量语义（`add` / `subtract`）而没有「改为某个值」：余额是并发热字段，
+ * 「改为」要先读当前值再写回，而读到的值在操作者填写期间就可能被扣费改变，
+ * 覆盖写会把那笔扣费抹掉（少扣费）。后端用 SQL 原子表达式
+ * `remain_quota = remain_quota + delta` 落库，与并发扣费天然不冲突。
+ * 详见 `controller/token.go` 的 `AdjustTokenQuotaAdmin` 注释。
+ *
+ * `value` 是 quota 原始单位的正数，方向由 `mode` 表达，不要传负数。
+ */
+export async function adjustApiKeyQuota(
+  id: number,
+  payload: AdjustApiKeyQuotaRequest,
+  useAdminEndpoint: boolean
+): Promise<ApiResponse<AdjustApiKeyQuotaResult>> {
+  const res = await api.post(
+    useAdminEndpoint ? `/api/token/all/${id}/quota` : `/api/token/${id}/quota`,
+    payload
+  )
   return res.data
 }

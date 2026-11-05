@@ -139,6 +139,9 @@ const OPERATIONS_SECTIONS = [
             settings['performance_setting.monitor_memory_threshold'] ?? 90,
           'performance_setting.monitor_disk_threshold':
             settings['performance_setting.monitor_disk_threshold'] ?? 95,
+          'performance_setting.upstream_bind_client_context':
+            settings['performance_setting.upstream_bind_client_context'] ??
+            false,
         }}
       />
     ),

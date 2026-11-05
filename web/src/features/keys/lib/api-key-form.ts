@@ -45,6 +45,10 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
       auto_groups_mode: z.enum(['inherit', 'custom']),
       auto_groups: z.array(z.string()),
       cross_group_retry: z.boolean().optional(),
+      // 手动多分组（group != 'auto' 时生效）。与上面的 auto_groups 系列互斥，
+      // 由 toPayload 按 group 的取值二选一地清零另一侧。
+      manual_groups: z.array(z.string()),
+      smart_route_enabled: z.boolean().optional(),
       // 0 = 不归属任何部门。必须始终随表单回传：后端把缺失的 dept_id 当作
       // “保留原值”，所以漏传不会清空归属，但传了才能真正改派。
       dept_id: z.number().int().nonnegative(),
@@ -86,6 +90,28 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
             message: t('Auto groups must not contain duplicates'),
           })
         }
+      } else if (data.manual_groups.length > 0) {
+        // 手动多分组只在非 auto 下校验。空列表是合法的（表示单分组路由，
+        // 由 group 字段独自决定），所以这里不强制至少一项。
+        if (new Set(data.manual_groups).size !== data.manual_groups.length) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['manual_groups'],
+            message: t('Routing groups must not contain duplicates'),
+          })
+        }
+
+        // 不变式 groups[0] == group（后端 NormalizeGroups 会强制）：首位不符时
+        // 后端会反向改写 group，用户选的主分组被静默替换。这里拦在提交前。
+        if (data.group && data.manual_groups[0] !== data.group) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['manual_groups'],
+            message: t(
+              'The first routing group must match the selected group.'
+            ),
+          })
+        }
       }
 
       if (data.unlimited_quota) {
@@ -123,6 +149,10 @@ export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
   auto_groups_mode: 'inherit',
   auto_groups: [],
   cross_group_retry: true,
+  manual_groups: [],
+  // 默认关：开启会让请求在组内耗尽后跨组降级，是路由行为变更，
+  // 应由操作者显式选择（与后端 `SmartRouteEnabled` 的零值一致）。
+  smart_route_enabled: false,
   dept_id: 0,
   tokenCount: 1,
   rpm_limit: 0,
@@ -139,6 +169,8 @@ export function getApiKeyFormDefaultValues(
     auto_groups_mode: 'inherit',
     auto_groups: [],
     cross_group_retry: defaultUseAutoGroup,
+    manual_groups: [],
+    smart_route_enabled: false,
   }
 }
 
@@ -171,6 +203,20 @@ export function transformFormDataToPayload(
         ? data.auto_groups
         : [],
     cross_group_retry: data.group === 'auto' ? !!data.cross_group_retry : false,
+    // 手动多分组与 auto 互斥：auto 下清空 groups，否则后端 NormalizeGroups 会
+    // 把 groups[0] 写回 group，把刚选的 'auto' 覆盖掉。
+    // 后端按 JSON 字符串接收（`model.Token.Groups`），单分组时发空串表示不启用
+    // 多分组路由，而不是发 ["x"] —— 后者会让该令牌进入多分组代码路径。
+    groups:
+      data.group !== 'auto' && data.manual_groups.length > 1
+        ? JSON.stringify(data.manual_groups)
+        : '',
+    // 只有多于一个分组时这个开关才有行为意义，单分组下一律发 false，
+    // 避免留下与 groups 不一致的脏状态。
+    smart_route_enabled:
+      data.group !== 'auto' && data.manual_groups.length > 1
+        ? !!data.smart_route_enabled
+        : false,
     dept_id: Math.max(0, Math.floor(data.dept_id ?? 0)),
     rpm_limit: Math.max(0, Math.floor(data.rpm_limit ?? 0)),
     channel_route_enabled: !!data.channel_route_enabled,
@@ -196,6 +242,10 @@ export function transformApiKeyToFormDefaults(
     .slice(0, Math.max(0, maxAutoGroups))
   const autoGroupsMode = storedAutoGroups.length > 0 ? 'custom' : 'inherit'
 
+  // `apiKey.groups` 经 apiKeySchema 的 preprocess 已是 string[]（后端存的是
+  // JSON 字符串）。旧数据可能整个字段缺失，故仍要兜一次。
+  const manualGroups = apiKey.groups ?? []
+
   return {
     name: apiKey.name,
     remain_quota_dollars: apiKey.unlimited_quota
@@ -213,6 +263,11 @@ export function transformApiKeyToFormDefaults(
     auto_groups_mode: autoGroupsMode,
     auto_groups: autoGroups,
     cross_group_retry: !!apiKey.cross_group_retry,
+    // zod 已把后端的 JSON 字符串解析成数组（见 types.ts 的 preprocess）。
+    // 不按可用分组过滤：手动多分组里的分组可能已被管理员下线，过滤掉会让
+    // 操作者在不知情的情况下丢掉一段路由配置；保留原值让其可见、可手动删。
+    manual_groups: manualGroups,
+    smart_route_enabled: !!apiKey.smart_route_enabled,
     dept_id: apiKey.dept_id ?? 0,
     tokenCount: 1,
     rpm_limit: apiKey.rpm_limit ?? 0,

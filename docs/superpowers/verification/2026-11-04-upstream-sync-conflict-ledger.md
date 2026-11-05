@@ -269,8 +269,15 @@ web/default/AGENTS.md -> 上游重命名为 web/AGENTS.md，我方已删
 Task 8（`git rm` classic 47+2 个文件）的前置从「Task 7 两项验收通过」改为
 **三项全部验收通过**。
 
-配额调整（`/api/token/*/quota`）新版 UI 已有 2 个消费方，Task 7 需核对功能
-是否等价（classic 侧 `AdjustQuotaModal` 的批量语义是否已覆盖），不等价则补。
+~~配额调整（`/api/token/*/quota`）新版 UI 已有 2 个消费方，Task 7 需核对功能
+是否等价（classic 侧 `AdjustQuotaModal` 的批量语义是否已覆盖），不等价则补。~~
+
+**上面这段已订正（2026-11-05 批量核对）。** 「2 个消费方」是误记：在 `1fec5ea9b`
+上按端点字面量复核，命中的两个文件是
+`web/default/src/features/system-settings/billing/section-registry.tsx` 与
+`web/default/src/lib/currency.ts` —— 两者都只是出现 `/quota` 子串，**均不调用**
+`/api/token/:id/quota`。新版 UI 对该端点的真实消费方是 **0**。
+故配额调整是缺口，不是「待核对等价性」。详见第十节 GAP-1。
 
 ## 八、与后续 Task 的衔接
 
@@ -295,3 +302,198 @@ worktree: .claude/worktrees/upstream-sync
 ```
 
 恢复干净状态：`git merge --abort`（本台账与契约脚本已提交，不受影响）。
+
+> **注：第九节已过期。** merge 早已落地为 `aab414854`，HEAD 现为 `4d8b19bd3`，
+> 工作区干净。保留此节仅作当时状态的记录。
+
+## 十、classic 功能 → 新版 UI 对照表（Task 7 批量核对，2026-11-05）
+
+计划 Task 7 要求的批量核对，本节即其产出。**每条标注「已迁移 / 上游已覆盖 /
+确认废弃 / 缺口」，无「待定」。**
+
+### 核对方法
+
+classic 源码已不在工作区，参照码取自 `1fec5ea9b`。核对不逐行读 jsx（63.7K 的
+`SystemSetting.jsx` 读一遍既慢又漏），而是**以 option key 为对比维度** —— classic
+与新版设置页最终都落到后端 `option` 表的同一批 key，key 的有无即功能的有无。
+
+1. 从 `components/settings/`（17 文件）+ `pages/Setting/`（51 文件）抽 classic
+   读写的 key：`useState({...})` 声明、`field=` / `name=`、`updateOption('X')`、
+   `key: 'X'` 四种形态 → **384 个唯一 key**
+2. 从 `web/src` 全树抽新版暴露的 key：`settings.X` / `settings['x.y']`、嵌套 key
+   字面量、类型声明里的 `X: string|boolean|number`、`key: 'X'`、`name="X"`
+   → **645 个 key**
+3. 差集 → 逐条在 `web/src` 全树 grep 复核（排除 `__tests__`），零命中的再逐条
+   读 classic 原码定性 + 查后端是否仍在支持
+4. `pages/`（27 目录）与 `App.jsx`（37 条 `path=`）另行逐条映射到 `web/src/routes`
+   的 71 个路由文件
+
+**易错点（踩过）**：classic 的表单 `field` 名常与后端字段名不同（例如
+`notificationEmail` → `notification_email`、`warningType` → `notify_type`），
+差集里的「零命中」必须换成**后端字段名**再查一遍，否则会把已迁移的判成缺口。
+PersonalSetting 的 7 个 key 全部属于这种情况。
+
+**另一处易错点**：classic 把 option key 藏在模块级常量里（`LEGAL_PRIVACY_POLICY_KEY
+= 'legal.privacy_policy'`、`KEY_RULES = 'channel_affinity_setting.rules'` 等 7 个），
+抽出来的是常量名而非 key 值，必须回原文解析。这 7 条解析后全部已覆盖。
+
+### 核对范围与结论汇总
+
+| 维度 | 数量 | 结论 |
+|---|---|---|
+| classic option key | 384 | 380 有落点，**4 个缺口**（见下） |
+| `pages/` 目录 | 27 | 全部有落点（含 8 个需人工定性的，已逐个确认） |
+| `App.jsx` 路由 | 37 | 全部有落点 |
+| 大设置文件 | 3 | SystemSetting / CustomOAuthSetting / PersonalSetting 全部已覆盖 |
+| 其余设置文件 | 13 + `pages/Setting/` 51 | 已覆盖，除缺口 GAP-4 |
+| 遗留 `web/src` `.jsx` | 8 | 6 可删 / 1 可删 / **1 不可删**（见下） |
+
+### 4 个缺口（后端活着，新版 UI 零入口）
+
+#### GAP-1 令牌余额调整 —— 缺口
+
+| 项 | 内容 |
+|---|---|
+| 后端 | `POST /api/token/:id/quota`（`api-router.go:296`，`AdjustTokenQuotaSelf`）<br>`POST /api/token/all/:id/quota`（`:308`，`AdjustTokenQuotaAdmin`） |
+| classic | `components/table/tokens/modals/AdjustQuotaModal.jsx`（4.5K） |
+| 新版 UI | **0** —— `features/keys/` 24 个文件无任何 `/quota` 的 POST |
+| 判定 | **缺口** |
+
+**关键语义（补实现时必须跟随）**：classic 的注释明写「刻意只提供增加/扣减而没有
+改为某个值」—— 余额是并发热字段，「改为」语义要先读当前值再写回，读到的值在管理员
+填写期间可能被扣费改变，覆盖写会把那笔扣费抹掉（少扣费）。增量语义由后端用 SQL
+原子表达式落库，与并发扣费天然不冲突。**补 UI 时不得改成「设为」输入框。**
+
+请求体 `{mode: 'add'|'subtract', value, remark}`，`value` 是 quota 原始单位
+（classic 经 `displayAmountToQuota` 换算）。前端两道校验：`value > 0`；
+`subtract` 模式下不超过 `remain_quota`。响应 `data.remain_quota` 是调整后余额。
+
+管理员视图走 `/all/:id/quota`，且 classic 额外用 `adminView && isAdmin()` 双重
+判定，避免普通用户误打 admin 接口。
+
+#### GAP-2 智能路由开关 `smart_route_enabled` —— 缺口
+
+| 项 | 内容 |
+|---|---|
+| 后端 | `model/token.go:36` 字段 + `:400` Update 白名单（注释标「为我方」）+ `service/channel_select.go:58,193` 真在用 + `controller/token.go:435,564,948` 三处回传 |
+| classic | `components/table/tokens/modals/AvailableGroupsModal.jsx:158` 的 Switch |
+| 新版 UI | **0** |
+| 判定 | **缺口** |
+
+**这是 4 个里影响最隐蔽的一个。** 语义（`channel_select.go:58-60` 原文）：控制
+多分组令牌（`len(TokenGroups)>1`）的跨组行为 —— `true` = 组内优先级耗尽后切下一个
+支持该模型的候选组；`false` = **锁定首个匹配组，组内耗尽即返回错误**。
+
+字段默认 `false`。于是在新版 UI 建出来的多分组令牌一律是「锁定首组」行为，
+用户没有任何办法开启降级重试，而这恰是配多分组的主要动机。
+
+新版的 `features/keys/components/auto-group-order-editor.tsx` 只管 `auto_groups`
+的成员与顺序，**不含这个开关** —— 两者不是一回事，不能互相替代。
+
+#### GAP-3 消耗排行榜 —— 缺口
+
+| 项 | 内容 |
+|---|---|
+| 后端 | `GET /api/log/ranking`（`api-router.go:385`，AdminAuth）<br>`GET /api/log/ranking/export`（`:386`，AdminAuth，CSV 导出）<br>`GET /api/log/self/ranking`（`:387`，UserAuth）<br>实现 `controller/ranking.go`（含 `rankingSemaphore` 并发闸） |
+| classic | `pages/Ranking/index.jsx`，路由 `/console/ranking`（`App.jsx:310`） |
+| 新版 UI | **0** —— 三个端点在 `web/src` 全树零命中 |
+| 判定 | **缺口** |
+
+**易混点，务必注意**：新版有 `features/rankings/` + 路由 `/rankings`，但它调的是
+**上游的 `GET /api/rankings`**（`api-router.go:45`，`controller.GetRankings`），
+是「模型热度榜 / 市场份额」那种站点公开榜单。我方这三个端点是**管理员与用户的
+消耗额排行**（按令牌/用户维度列消耗金额、总 Token、输入/输出/缓存读取），
+两者数据源、鉴权、用途全不同。看到 `features/rankings/` 存在就判「已覆盖」是错的。
+
+因此 `web/src/pages/Ranking/index.jsx` **是本缺口的唯一现存实现与唯一参照码，
+本缺口关闭前不得删除**（修正台账原先「可删」的表述）。
+
+#### GAP-4 补全倍率锁定 `CompletionRatioMeta` —— 缺口
+
+| 项 | 内容 |
+|---|---|
+| 后端 | `controller/option.go:106` 在 `GetOptions` 里合成下发（由 `buildCompletionRatioMetaValue` 从 8 个倍率 key 收集模型名，逐个取 `ratio_setting.GetCompletionRatioInfo`）<br>`setting/ratio_setting/model_ratio.go:451` `CompletionRatioInfo{Ratio, Locked}`，`Locked` 来自 `getHardcodedCompletionModelRatio` 的硬编码表 |
+| classic | `pages/Setting/Ratio/hooks/useModelPricingEditorState.js:110,143` 解析 → `components/ModelPricingEditor.jsx:480-530` 渲染锁定横幅、禁用开关与输入框、`extraText` 提示固定倍率值 |
+| 新版 UI | **0** —— `models/model-pricing-{core,sheet,snapshots}.ts*` 全树无 `locked` |
+| 判定 | **缺口** |
+
+后果：对硬编码锁定补全倍率的模型（如 `gpt-4o-2024-05-13` 锁 3），新版定价表单
+既不禁用补全价格输入、也不提示倍率被后端固定。管理员填进去的值会被后端在计费时
+**默默忽略**，而 UI 上看起来像是保存成功了。属于「静默失效」类问题。
+
+classic 侧的三处表现都要跟随：锁定横幅、`disabled` 态、以及「后端固定倍率：X。
+该字段仅展示换算后的价格」的说明文案。
+
+### 已迁移 / 上游已覆盖（逐块核实，非推测）
+
+| classic 来源 | 新版落点 | 判定 |
+|---|---|---|
+| `PersonalSetting.jsx` 全部通知项（`notificationEmail` / `warningType` / `warningThreshold` / `acceptUnsetModelRatioModel` / `upstreamModelUpdateNotifyEnabled` / `webhookUrl` / `webhookSecret` / `barkUrl` / `gotify*` / `recordIpLog`） | `features/profile/{types.ts,lib/user-settings.ts,components/tabs/notification-tab.tsx}` | 已迁移 |
+| `PersonalSetting.jsx` 账号操作（改密 `original_password` / `set_new_password*`、删号 `self_account_deletion_confirmation`、邮箱/微信验证码绑定） | `features/security/components/dialogs/{change-password,delete-account,email-bind,wechat-bind}-dialog.tsx` | 已迁移 |
+| `pages/ModelDeployment/` + `ModelDeploymentSetting.jsx`（io.net 集群管理） | `features/models/components/deployments-table.tsx` + `features/models/api.ts`（15 个 `/api/deployments/*` 调用，与 `api-router.go:487-502` 对齐） | 已迁移 |
+| `OtherSetting.jsx` 的 `legal.user_agreement` / `legal.privacy_policy`（藏在模块常量里） | `web/src` 4 文件 + 路由 `/user-agreement`、`/privacy-policy` | 已迁移 |
+| `SettingsChannelAffinity.jsx` 的 5 个 `channel_affinity_setting.*`（藏在 `KEY_*` 常量里） | `web/src` 4 文件 | 已迁移 |
+| `pages/Setting/Ratio/` 的 `GroupRatio` / `UserUsableGroups` / `TagUsableGroups` / `GroupGroupRatio` / `AutoGroups` / `group_ratio_setting.group_special_usable_group` | `features/system-settings/models/` 下 7–22 个文件分别消费；`TagUsableGroups` 的编辑宿主由 Task 7 第 3 项新建（`tag-usable-groups-editor.tsx`） | 已迁移 |
+| `AvailableGroupsModal.jsx` 的多分组成员与顺序 | `features/keys/components/auto-group-order-editor.tsx`（**仅成员与顺序**，开关部分见 GAP-2） | 部分已迁移 |
+| `pages/{Forbidden,NotFound}/` | `routes/(errors)/{403,404}.tsx`（另有 401/500/503） | 上游已覆盖 |
+| `pages/{Home,Pricing,Setup,About,Chat,Chat2Link,Playground,Dashboard}/` | 同名 `features/` + 对应路由 | 上游已覆盖 |
+| `pages/LoginLog/` | `features/usage-logs/`（4 文件含 login-log 维度） | 上游已覆盖 |
+| `pages/Midjourney/` | `features/usage-logs/components/columns/drawing-logs-columns.tsx` | 上游已覆盖 |
+| `pages/TraceQuery/` | `features/trace-query/` + `routes/_authenticated/trace-query/` | 已迁移（Task 9 归位） |
+| `ApiInfo` / `Announcements` / `FAQ` / `UptimeKumaUrl` / `UptimeKumaSlug` | 后端 `model/frontend_option_migration.go` 启动时自动迁为 `console_setting.*`（含 FAQ 的 `title/content` → `question/answer` 字段改名、50 条截断、Uptime 的 URL+slug 合并为 groups 数组）；新版消费 `console_setting.*` | 上游已覆盖 + 后端自动迁移 |
+
+### 确认废弃
+
+| key | 依据 |
+|---|---|
+| `CheckUpdate` | classic `OtherSetting.jsx:84` 的本地 loading 旗标，不是 option。全仓 `*.go` 零命中 |
+| `FrontendTheme` | 同上（`:85`）。全仓 `*.go` 零命中 |
+| `PreConsumedQuota` | 后端 `common/constants.go:139` 注释原文：「retained for old option clients; token reservations now use `quota_setting.pre_consume_multiplier` and the estimated input cost」。新版已暴露 `quota_setting.pre_consume_multiplier`（`models/index.tsx` 附近）。旧 key 仅为老客户端兼容保留，不应在新 UI 暴露 |
+| `theme.frontend` | classic 已删，后端 `controller/option.go:265` 已改为只接受 `default`，`model/frontend_option_migration.go` 启动时把存量非 default 值改写为 default |
+| `historyTimestamp` / `okText` / `preset` / `default` / `tag_name` 等 | 抽取噪声，非 option key（表单本地 state、Modal 配置项、组件 prop） |
+
+### 待你拍板 1 条
+
+| key | 情况 | 我的倾向 |
+|---|---|---|
+| `performance_setting.upstream_bind_client_context` | 后端字段活着（`setting/performance_setting/config.go:31`，`relay/channel/api_request.go:343,374` 在用），classic `SettingsPerformance.jsx:396` 有开关，新版 performance section 只暴露 8 个 key、不含它 | **确认不接入**。后端注释原文「默认 false，作为 A/B 对照的安全回退项，需手动开启才级联 cancel 上游」—— 这是运维侧的灰度回退开关，不是面向用户的功能项，留 option 层手工改即可。若你认为运维需要 UI，再补 |
+
+### 遗留 `web/src` 8 个 `.jsx` 的去留
+
+| 文件 | 判定 |
+|---|---|
+| `components/table/token-groups/` 6 个 | **可删** —— 已被 `features/token-depts/`（Task 7 第 1 项，`064787c1b`）完整取代 |
+| `pages/Setting/Ratio/GroupRatioSettings.jsx` | **可删** —— 管的 6 个 key 全部已在 `features/system-settings/models/` 下有落点（逐个 grep 确认：7–22 个消费文件） |
+| `pages/Ranking/index.jsx` | **不可删** —— 见 GAP-3，它是消耗排行榜的唯一现存实现与参照码 |
+
+注：`copyright:check` 会报后两个文件缺版权头，属基线预存问题，与去留判定无关。
+
+### 对 Task 8 的影响：后端下线项上游已基本完成
+
+核对期间的意外发现 —— 计划 Task 8 列的后端改动，合流 `aab414854` 后多数已不存在
+或已改好，**Task 8 剩余工作量远小于计划描述**：
+
+| 计划项 | 实际状态 |
+|---|---|
+| `setting/system_setting/theme.go:13` 默认主题改 default | **文件已删** |
+| `common/constants.go:25` `themeValue.Store("classic")` + `:33-35` `ValidateTheme` | **已无此代码** |
+| `main.go` 删 `classicBuildFS` / `classicIndexPage` embed 与装配、两处 analytics 注入 | **已无 classic 引用** |
+| `common/embed-file-system.go` 删 `themeAwareFileSystem` / `NewThemeAwareFS` | **已无 classic 引用** |
+| `router/web-router.go` 去主题分流 | **已无 classic 引用** |
+| `controller/option.go` theme 校验去 classic 分支 | **已改好** —— `:265` 改为只接受 `default`，带 `controller/theme_compat_test.go` 锁定 |
+| **老库兜底迁移**（存量 `theme=classic` 改写，否则升级白屏） | **已有** —— `model/frontend_option_migration.go` 的 `normalizeRetiredThemeOption()`：缺记录则建 default、非 default 则改写；带 `model/frontend_option_migration_test.go`（fixture 用 `Value: "classic"`） |
+| `git rm -r web/classic/` | 已提前执行（计划记作 SEQUENCING ERROR） |
+
+全仓 `grep -rn --include='*.go' -i classic` 仅剩 **7 个文件**，全为注释或测试数据：
+`plugins/xai_responses_test.go`（测试用例名里的 "classic model"，与前端无关）、
+`controller/option.go:267`（错误文案）、`controller/log.go:359-360`（TODO 注释）、
+`controller/audit.go:73`（注释）、`controller/theme_compat_test.go`、
+`controller/trace_query.go:912`（注释）、`model/frontend_option_migration_test.go`。
+
+**Task 8 实际剩余**：
+1. 删 legacy 路由 —— `controller/log.go:243` 附近的同步直删 handler（`:359-360`
+   已有 TODO 标注「remove once the classic frontend is removed」）+ `api-router.go`
+   对应路由。删前须确认 Task 1 台账的 FINDING-2（`DELETE /api/log/` 不可删）
+2. 清理 `controller/trace_query.go:912` 的注释，并确认全量列举在新版 UI 下仍成立
+3. 三库白屏回归实测（迁移逻辑已有，但未实测）
+4. `go build ./...` + 路由兜底验证

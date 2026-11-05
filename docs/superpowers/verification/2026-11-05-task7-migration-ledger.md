@@ -8,11 +8,14 @@
 > 从未勾选过，已失效，不要据此判断进度。
 >
 > 当前：第 1 项令牌部门已完成（`064787c1b`），第 2 项 FRT 周迁移已完成（`1e6bfa7ce`），
-> 第 3 项分组影响预警 + 标签重命名已完成（未提交）。
-> **Task 7 剩余：计划要求的批量核对（见文末），以及三项均未做的真实浏览器验收。**
+> 第 3 项分组影响预警 + 标签重命名已完成（`4d8b19bd3`）。
+> 批量核对已完成（2026-11-05），产出见冲突台账第十节，**挖出 4 个新缺口**。
+> **Task 7 剩余：4 个缺口待决（范围由用户定），以及三项均未做的真实浏览器验收。**
 
-参照码来源：`web/src/components/table/token-groups/*.jsx`（8 个 Semi Design 文件，
-运行时死代码但保留未删，Task 7 完成前不得删除）；更早版本可从 `1fec5ea9b` 取。
+参照码来源：`web/src/components/table/token-groups/` 的 **6 个** Semi Design `.jsx`
+（运行时死代码，第 1 项已完成，现在可删）。全仓共 8 个遗留 `.jsx` = 这 6 个 +
+`pages/Ranking/index.jsx` + `pages/Setting/Ratio/GroupRatioSettings.jsx`，后两者
+的去留判定见冲突台账第十节。classic 更早版本可从 `1fec5ea9b` 取。
 
 ---
 
@@ -137,8 +140,13 @@ classic 的**令牌编辑弹窗**自带部门选择器（`EditTokenModal.jsx:638
 ### 参照码可删（本项完成后）
 
 `web/src/components/table/token-groups/` 6 个 Semi Design `.jsx` 是令牌部门的旧实现，
-已被本项取代，现在可以删。另 2 个保留的 `.jsx`（`pages/Ranking`、
-`pages/Setting/Ratio/GroupRatioSettings`）仍需按计划先做覆盖核对再决定去留。
+已被本项取代，现在可以删。
+
+另 2 个 `.jsx` 的覆盖核对**已于 2026-11-05 完成**（冲突台账第十节）：
+- `pages/Setting/Ratio/GroupRatioSettings.jsx` —— 6 个 key 全部有落点，**可删**
+- `pages/Ranking/index.jsx` —— **不可删**，它是消耗排行榜（GAP-3）的唯一现存实现
+  与参照码。注意别被 `features/rankings/` 误导：后者调上游 `/api/rankings`
+  （站点公开榜单），与我方 `/api/log/ranking`（消耗额排行）不是同一功能
 
 ### 本轮测试的变异验证记录
 
@@ -299,7 +307,472 @@ preview/execute 成对结构保持一致）。前端统一走 `impact` 一条路
 - **未做真实浏览器验收** —— 计划 Task 7 的 Verification 要求用 `agent-browser` 走一遍，
   本项仅 jsdom 组件测试覆盖，级联的真实数据表现与弹窗交互手感均未实测
 
-## 计划要求的批量核对 —— 未开始
+## 第 4 项：5 个缺口补齐（2026-11-05 起，用户决定全补）
 
-3 个大设置文件（SystemSetting 63.7K / CustomOAuthSetting 34.5K / PersonalSetting 21.7K）、
-13 个设置文件、26 个 `pages/`、`App.jsx` 37 条路由。
+批量核对挖出的 4 个缺口 + 1 个待拍板项，用户决定**全部本轮补齐**，
+`upstream_bind_client_context` 也接入 UI。实施顺序由小到大，早暴露工具链问题：
+GAP-5 → GAP-1 → GAP-2 → GAP-4 → GAP-3。
+
+### GAP-5 `upstream_bind_client_context` —— 已完成
+
+挂在 `maintenance/performance-section.tsx`，自成一块「Upstream Request Lifecycle」，
+不并入磁盘缓存或性能监控（它改的是中转行为，不是观测项）。
+
+链路 4 处：`perfSchema` + `FlatPerfDefaults` + `buildFormDefaults` +
+`normalizeFormValues`（该文件刻意用嵌套对象建模再扁平化回服务端 key，
+文件头注释说明了原因：react-hook-form 7 把带点的 name 当嵌套路径，
+用字面扁平 key 会让表单态与 zod 校验脱节、保存静默变成 no-op）。
+另接 `types.ts` / `operations/index.tsx` / `operations/section-registry.tsx`。
+
+保存走既有的 `Object.keys(normalized)` 差异比对，新 key 自动纳入，无需改 onSubmit。
+
+**双态描述**：开=客户端断开时一并取消上游请求（省成本，但连接不稳会掐掉本可成功的
+请求）；关（默认）=上游用独立 context 跑完。后端注释明写这是 A/B 对照的安全回退项，
+故文案必须让运维看出这是行为变更而非显示差异。
+
+#### 变异验证（4 项，1 项首轮存活）
+
+| 注入的缺陷 | 首轮结果 | 处置 |
+|---|---|---|
+| `normalizeFormValues` 丢掉该 key | 转红（2 用例） | — |
+| 双态描述塌缩成单一文案 | 转红 | — |
+| `Switch` 的 `onCheckedChange` 改空函数 | 转红（3 用例） | — |
+| `buildFormDefaults` 缺值回落改 `?? true` | **存活** | 补用例 |
+
+**「缺值回落」为何没被抓到**：6 个用例全都显式传了这个 key，从没测过「后端没下发
+该 key」——而那恰是老库升级后的真实状态（`option` 表里没有这条记录）。
+回落成 `true` 会在运维从未要求的部署上静默开启级联 cancel。
+补了 `omitKey` 用例（从 defaults 里真删掉这个键）后转红。
+
+与前两项同形的教训再次出现：**缺省态/错误态要单独测，happy path 覆盖不到。**
+
+#### 验收
+
+- 7 个 jsdom 用例全绿，经上述 4 项变异验证
+- `npx tsc -b` 仍为 3 个预存错误（未新增）
+- oxlint 5 个改动文件逐个 clean；oxfmt 已格式化
+- i18n 5 个键 × 7 语言，zh / zh-TW 实译，fr/ja/ru/vi 留英文原串。
+  手工精确追加（未跑 `i18n:sync`），diff 为 7 文件各 +6/−1，
+  唯一「删除」行是上一个末尾条目补尾逗号
+- **未做真实浏览器验收** —— 留到 5 项全部完成后一起做，避免重复起栈
+
+#### 本项踩到的工具链问题（记下以免重复）
+
+- `SettingsPageFormActions` 的保存按钮文案是 **`Save Changes`**，不是 `Save`
+- `updateSystemOption` 只给 `api.put` 传两个实参（url + body），
+  断言里多写 `expect.anything()` 第三参会假红
+- `oxlint` / `oxfmt` 一次传多个文件时会报「No files found to lint」，
+  **必须逐文件跑**（多文件参数在本机 shell 下不被正确接收）
+- `npx vitest` 必须在 `web/` 目录下跑；`cd web` 之后若 shell cwd 被重置回 worktree
+  根，vitest 会扫全仓并挂起
+
+### GAP-1 令牌余额调整 —— 已完成
+
+`features/keys/components/dialogs/adjust-quota-dialog.tsx`，挂进
+`api-keys-dialogs.tsx`，`ApiKeysDialogType` 加 `'adjust-quota'`，入口在行操作菜单。
+
+**只增减、不设值**（classic 的刻意设计，已在代码注释里写明原因）：余额是并发热字段，
+「改为某值」要先读后写，覆盖写会抹掉操作者填写期间发生的扣费。后端用
+`remain_quota = remain_quota + delta` 原子落库。
+
+#### 后端比 classic 时期多出的约束（前端已跟随）
+
+- `UnlimitedQuota` 令牌直接拒（`controller/token.go:1000`）→ 菜单项对无限额度令牌
+  **禁用而非隐藏**，并把原因写进菜单文案（「调整余额（无限额度）」）
+- `DeptId > 0` 时受部门上限约束（`:1013`）→ 前端不预判，交后端报错
+- 上限 `1000000000 * QuotaPerUnit`（`:1006`）
+- 响应比 classic 读的多两个字段：`{remain_quota, before, delta}` →
+  成功提示显示「从 X 调整为 Y」。显示 before 的理由：并发扣费会让结果与操作者的
+  心算不符，给出轨迹能让这种情况自解释
+
+#### 新增 `displayAmountToQuota()`（`lib/currency.ts`）
+
+仓库原先只有 quota → 显示单位的格式化，**没有反向换算**。缺它的话操作者输入的
+数字会被原样当成 raw quota 发走，在 TOKENS 之外的任何显示类型下都是错的金额。
+
+比 classic 的同名函数多覆盖 `CUSTOM` 分支（classic 只有 USD/CNY/TOKENS），
+且返回 `number | null` 而非 `0` —— 调用方需要区分「没填 / 填了非法值」与「真填了 0」，
+回落成 0 会让空输入也通过提交校验。
+
+#### 变异验证（12 项，3 项首轮存活）
+
+弹窗侧 7 项：
+
+| 注入的缺陷 | 首轮结果 | 处置 |
+|---|---|---|
+| `subtract` 超额校验去掉 | 转红 | — |
+| admin 端点判定取反 | 转红（5 用例） | — |
+| `success:false` 当成功 | 转红 | — |
+| TOKENS 分支也乘 `quotaPerUnit` | 转红 | — |
+| 换算不除汇率 | 转红 | — |
+| 成功分支无条件读 `data.before` | **存活** | 补用例 |
+| 弹窗重开不重置表单 | **存活** | 补用例 |
+
+换算函数侧 5 项（`display-amount-to-quota.test.ts`，12 用例）：
+NaN 回落 0 / 空串当 0 / CUSTOM 走 usdExchangeRate / 丢符号 —— 4 项全部转红；
+第 5 项「NaN 回落 0」在**弹窗**测试里存活（被 `canSubmit` 的 `> 0` 兜住），
+故给换算函数单独建了单元测试直接锁这个契约。
+
+**两个存活缺陷的共性，与前三项一致**：都只在「响应不是标准成功形态」或
+「组件不是首次挂载」时显形。
+- `data` 缺失：端点正常返回三个字段，但代理或后续改版可能只回 `{success:true}`，
+  此时无条件读 `data.before` 会在成功路径里抛错 —— 调整已经生效，操作者却看到
+  一个坏掉的弹窗
+- 表单不重置：首次打开时状态本就是空的，测试看不出差别。危险场景是操作者
+  关掉弹窗、换另一个令牌再打开，陈旧金额还在，一次 Confirm 就按旧数字执行
+
+#### 验收
+
+- 11 个弹窗用例 + 12 个换算用例，全部经上述变异验证
+- `keys` feature 全量 10 文件 / 105 用例绿
+- `npx tsc -b` 仍为 3 个预存错误
+- oxlint 8 个改动文件逐个 clean；oxfmt 已格式化
+- i18n 17 个键 × 7 语言（其中 1 个已存在，复用现有译文）
+- **未做真实浏览器验收** —— 与其余项一起留到最后
+
+#### 🔴 范围订正：GAP-2 的实际缺口比本台账原先记的大
+
+原记「缺一个 `smart_route_enabled` 开关」。实际核完是**整个手动多分组能力在新版
+UI 都没有入口**：`ApiKey` 类型里既没有 `groups` 也没有 `smart_route_enabled`，
+抽屉里的 `AutoGroupOrderEditor` 与 `cross_group_retry` 都只在
+`selectedGroup === 'auto'` 时渲染。
+
+**易混点：`cross_group_retry` 不是 `smart_route_enabled`。** 两者并存且互斥，
+后端注释写得很清楚（`model/token.go:30-36`）：
+
+| | `AutoGroups` + `CrossGroupRetry` | `Groups` + `SmartRouteEnabled` |
+|---|---|---|
+| 归属 | 上游 | 我方定开 |
+| 生效条件 | `group == "auto"` | `group != "auto"` 且 `Groups` 非空 |
+| 消费方 | `GetRequestAutoGroups` | `channel_select` 的 `TokenGroups` |
+
+看到新版已有 `cross_group_retry` 就判「已覆盖」是错的 —— 两者管的是不同路由模式。
+
+#### 🔴 本项发现的严重问题：GAP-5 的 i18n 曾写错层级
+
+locale 文件**不是扁平 JSON**，顶层只有一个 `translation` 键，7693 条文案都在它下面。
+台账此前「flat JSON，keys are English source strings」的描述只对 `translation`
+内部成立，容易误读。
+
+GAP-5 第一版把 5 条文案追加到了**顶层**（与 `translation` 平级），
+JSON 合法、diff 看着也正常，但 i18next 运行时根本读不到 —— UI 会直接显示英文原串，
+且因为 key 本身就是英文原文，**肉眼完全看不出故障**。
+
+发现过程：GAP-1 比对文案时，`Cancel` / `Confirm` / `Add` 这类必然已存在的常用词
+全部报告为「NEW」，才反查出结构问题。
+
+已 `git checkout -- src/i18n/locales/` 回滚重写，两项文案一并写进 `translation` 层，
+并加了结构断言（顶层必须恰为 `['translation']`）。
+
+**教训**：往 locale 追加前必须先验证顶层结构，不能假设扁平。这类错误没有任何
+报错信号 —— typecheck、lint、测试、build 全部照常通过。
+
+### GAP-2 手动多分组 + 智能路由开关 —— 已完成
+
+范围见上面的「范围订正」：补的是整套手动多分组能力，不只一个开关。
+
+#### 实现决策：新建组件，不改上游的 `auto-group-order-editor.tsx`
+
+`auto-group-order-editor.tsx` 与 `auto-group-order-item.tsx` 都是**上游文件**
+（`d904b9700`，作者 CaIon，commit 名 "improve group configuration UX and drag
+sorting" —— 上游正在动这块）。改它们等于每次合流多一处手工冲突。
+
+故新建 `features/keys/components/manual-group-order-editor.tsx`，**复用**上游的
+`AutoGroupOrderItem`（纯展示件，props 只有 `group/index/count/onMove/onRemove`，
+无 auto 语义耦合），两个上游编辑器文件零改动。抽屉 `api-keys-mutate-drawer.tsx`
+本来就已被我方改过（`064787c1b`），加挂载点不增加冲突面。
+
+代价是两个编辑器有部分相似逻辑。可接受：业务规则本就不同（auto 有
+`inherit/custom` 双模式与全局继承，手动多分组没有；上限来源也不同），
+强行合并要全程按 mode 分支，复杂度未必更低。
+
+#### 必须守住的不变式：`groups[0] == group`
+
+后端 `NormalizeGroups()`（`model/token.go:87`）强制此约束，**8 处调用**
+（3 个 controller 路径 + `model/main.go` 两处迁移 + `service/group_rename.go` +
+`service/group_delete.go`）。前端若只改 `groups` 不同步 `group`，后端会用
+`groups[0]` 反向覆盖 `group` —— **操作者选的主分组被静默改掉**。
+
+三条路径都要维持，缺一不可：
+1. 改主分组下拉 → 改写 `manual_groups` 首位
+2. 拖拽/上下移动改变首位 → 同步 `group`
+3. 列表为空时首次添加 → 自动把主分组 seed 到首位（操作者无需知道这个约束）
+
+#### 其他跟随后端的语义
+
+- **单分组发空串，不发 `["x"]`**：一元数组会让令牌进入 `channel_select` 的
+  多分组代码路径。`manual_groups.length <= 1` 时 `groups` 发 `''`
+- **`smart_route_enabled` 在单分组下强制 false**，避免与 `groups` 不一致的脏状态；
+  开关也只在 `manualGroupCount > 1` 时渲染（后端只对 `len(TokenGroups)>1` 分流）
+- **切到 auto 时清空手动侧**（含表单状态，不只是 payload）
+- **加载已有密钥时不按可用分组过滤 `groups`**：链条里的分组可能已被管理员下线，
+  过滤掉会让操作者在不知情下丢一段路由配置。保留原值使其可见、可手动删
+- `groups` 后端存 JSON 字符串，故 `apiKeySchema` 用 preprocess 解析，
+  且对非法 JSON / 非数组 / 缺失三种情况兜底为 `[]` —— 解析抛错会连带打挂整个
+  密钥列表，不只是路由列
+
+#### 变异验证（15 项，2 项首轮存活）
+
+表单/类型层 9 项，全部转红：单分组也发 JSON 数组 / auto 下不清空 groups /
+不变式校验去掉 / 加分组不 seed 主分组 / JSON 解析失败不兜底 / 非数组不兜底 /
+删到一个不清空 / 候选不排除 auto / 加载时按可用分组过滤。
+
+抽屉联动层 4 项：
+
+| 注入的缺陷 | 首轮结果 | 处置 |
+|---|---|---|
+| 切主分组不改写首位 | 转红 | — |
+| 开关渲染条件放宽到 `>= 0` | 转红 | — |
+| 切到 auto 不清手动侧表单状态 | **存活** | 补用例 |
+| 编辑器 `onChange` 不同步 `group` | **存活** | 补用例 |
+
+**两个存活缺陷的共性（与前几项同形）**：都不在「一次性正向操作」路径上。
+- 不清手动侧：`toPayload` 提交时会清零，所以提交断言看不出问题。真实危害在
+  **往返**——切到 auto 再切回来，旧链条还在表单里，操作者看到一段不生效的配置，
+  而下一次保存会把它静默重新启用。补了「auto 往返后链条必须为空」用例
+- `onChange` 不同步 `group`：下拉改主分组的路径已被覆盖，但**拖拽重排**改变首位
+  是另一条路径，之前完全没测。补了「上移第二项后 `group` 跟随」用例
+
+#### 验收
+
+- 新增 18（表单）+ 9（编辑器）+ 7（抽屉联动）= 34 个用例
+- `keys` feature 全量 11 文件 / 127 用例绿；连同 GAP-1/GAP-5 共 15 文件 / 165 用例绿
+- `npx tsc -b` 3 个预存错误（**比对方式见下**）
+- oxlint 7 个改动文件 clean，唯一 warning（`prefer-number-properties`）
+  经基线确认为预存
+- i18n 12 个键 × 7 语言，zh / zh-TW 实译；结构断言已加（顶层必须恰为
+  `['translation']`）
+- **未做真实浏览器验收** —— 与其余项一起留到最后
+
+#### ⚠️ typecheck 基线比对方式更正
+
+**`git stash push -- web/src` 比对基线的做法不可靠。** stash 只收已跟踪文件，
+新建的测试文件留在工作区、却引用被 stash 掉的新增代码，于是基线侧报出 24 个
+错误 —— 全是假错误，无法判断。
+
+可靠做法：把 HEAD 导到临时目录，软链 `node_modules` 后在那里跑 tsc：
+
+```
+git archive HEAD web pkg | tar -x -C /tmp/baseline-web
+ln -s "$PWD/web/node_modules" /tmp/baseline-web/web/node_modules
+cd /tmp/baseline-web/web && npx tsc -b
+```
+
+**`pkg` 必须一起导出**：`features/pricing/lib/__tests__/billing-expression.test.ts`
+会 import `pkg/billingexpr/testdata/frontend_simulation.json`，只导 `web` 会多出
+2 个找不到模块的假错误（我第一次就这样误判基线是 5 个）。
+
+实测基线 = 3 个，与改动后一致、同一批文件（`api-keys-mutate-drawer.test.tsx`
+与 `auto-group-form.test.ts` 的 fixture 缺字段、`token-dept-usage-cell.tsx`
+的 `asChild`）。注意这两个 fixture 现在还多缺 `groups` / `smart_route_enabled`
+——错误条数不变，但内容变了，只看条数会漏判。
+
+#### 本项中途引入并修掉的 2 个类型错误
+
+往 `api-keys-mutate-drawer.test.tsx` 追加用例时，`getControlByLabel` 的重载签名
+没加 `'Routing group order'`，tsc 从 3 升到 5。已在重载里补上该字面量类型。
+**教训**：这个辅助函数用字面量联合类型做重载，新增 label 必须同步签名，
+否则报的是 "No overload matches this call" 而非缺字段，容易看错方向。
+
+### GAP-4 补全倍率锁定 `CompletionRatioMeta` —— 已完成
+
+新建 `features/system-settings/models/completion-ratio-meta.ts`（解析 + 查询），
+在 `model-pricing-sheet.tsx` 的 per-token tab 消费：锁定横幅 + 禁用 completion
+lane + `disabledReason` 说明固定倍率值。
+
+#### 关键设计：只读通道，不进表单 schema
+
+`CompletionRatioMeta` **不是 option 表里的记录** —— 后端在 `GetOptions` 里按 8 个
+倍率 key 收集模型名，逐个走 `ratio_setting.GetCompletionRatioInfo` 合成下发
+（`controller/option.go:106`）。
+
+所以刻意**不放进 `createModelSchema`**，而是作为独立只读 prop 穿过
+`section-registry → RatioSettingsCard → ModelRatioForm → ModelRatioVisualEditor
+→ ModelPricingSheet/EditorPanel`。放进表单 schema 会被当成可写字段、保存时回传一个
+后端不存在的 key。同理也没进 `buildModelSnapshots` 的 saved/draft 对称结构。
+
+#### 跟随后端的语义
+
+- `locked` 来自 `getHardcodedCompletionModelRatio` 的硬编码表
+  （`setting/ratio_setting/model_ratio.go:494`），**前端照搬后端下发值，不自己判**。
+  后端另有一条例外：模型名含 `/` 且已配置时直接返回不锁（`:469`）—— 自己实现判断
+  必然漏掉这类分支
+- **只有显式 `locked === true` 才锁**：非布尔真值（如 `"yes"`）不算，避免类型意外
+  禁掉定价输入
+- **未知模型按未锁处理**：后端只为出现在倍率表里的模型下发条目，新增模型必然缺条目，
+  默认锁定会让它的补全价格永久不可编辑
+- **`ratio: 0` 必须保留**：0 是合法的固定倍率（免费补全），当缺失处理会让横幅显示
+  `-` 而隐藏真实值
+- **ratio 不可读时仍保留 `locked`**：`locked` 才是门控 UI 的字段，因为 ratio 读不出
+  就丢掉整条会重新放开一个后端会忽略的输入框
+- 解析失败一律兜底空 map：抛错会打挂整个定价编辑器，比丢掉锁定提示严重得多
+
+#### 变异验证（9 项，全部转红，无存活）
+
+解析层 4 项：`locked` 改真值判断 / 未知模型默认锁定 / `ratio: 0` 当缺失 /
+ratio 不可读丢掉 `locked`。
+
+UI 层 4 项：不禁用 completion lane（4 用例转红）/ 去掉锁定横幅（2 用例）/
+`disabledReason` 回落通用文案 / 锁定态误扩散到所有 lane（2 用例）。
+
+另 1 项「非法 JSON 直接 `JSON.parse` 抛出」在解析层转红。
+
+#### 验收
+
+- 13（解析）+ 7（UI）= 20 个新用例
+- `system-settings` + `keys` + currency 全量 39 文件 / 419 用例绿
+- `npx tsc -b` 3 个预存错误（用 `git archive` 法比对）
+- oxlint 11 个改动文件 clean；oxfmt 已格式化
+- i18n 2 个键 × 7 语言，zh / zh-TW 实译
+- **未做真实浏览器验收** —— 与其余项一起留到最后
+
+#### 本项踩到的测试定位问题
+
+1. **`PriceLane` 的开关渲染为裸 `input[type=checkbox]`，没有可访问名**，
+   既不是 `role="switch"` 也无 `aria-label`（lane 上的 `aria-label` 是给
+   `PriceInput` 的）。`getByRole('switch', {name})` 一律查不到。可用写法：
+   标题文本 → `closest('div')?.parentElement` → 其内唯一的 `input[type=checkbox]`
+2. **lane 标题不是想当然的那几个**：实际为 `Cache read price` /
+   `Cache write price` / `Image input price` / `Audio input price` /
+   `Audio output price`（见 `model-pricing-core.ts:156-186`），没有 `Cache price`
+3. **vitest 会吞掉 `console.log`**，探针调试拿不到输出。改用
+   `expect(JSON.stringify(x)).toBe('SHOW_ME')` 故意失败，从 diff 里读实际值
+4. `no-nested-ternary` 会拦嵌套三元 —— `disabledReason` 的三态判断必须抽成
+   `let` 赋值或小组件（台账既有记录，本项再次命中）
+
+### GAP-3 消耗排行榜 —— 已完成
+
+新建 `features/consumption-rankings/`（7 文件）+ 路由
+`/consumption-rankings` + 侧栏入口。参照码取自 classic 版
+（`/tmp` 展开的 `1fec5ea9b`），比 `web/src/pages/Ranking/index.jsx` 新，含 CSV 导出。
+
+**命名刻意避开 `features/rankings/`** —— 后者是上游的站点公开榜单
+（`GET /api/rankings`，模型热度/市场份额），与本功能数据源、鉴权、用途全不同。
+
+#### 侧栏模块复用既有开关
+
+后端 `controller/user.go:574` 已有 `console.ranking` 模块且默认 `true` ——
+就是给这个页面用的，无需新增模块键。侧栏按 `{ section: 'console', module: 'ranking' }`
+接入 `use-sidebar-config.ts`。
+
+#### 三套 scope 白名单不可混用（后端原文）
+
+| 白名单 | 取值 | 位置 |
+|---|---|---|
+| 管理员查询 `validAdminScopes` | user / token / group / model / channel | `ranking.go:197` |
+| 用户查询 `validUserScopes` | token / group / model | `:202` |
+| CSV 导出 `validRankingExportScopes` | token / group / model / **channel** | `ranking_export.go:18` |
+
+**导出不含 `user`，而管理员查询含**。前端按角色切 tab 集合，并对非导出维度隐藏导出
+按钮——否则必然吃 400。
+
+另有第四套：`USERNAME_FILTER_SCOPES`（token/group/model/channel）。它含 channel
+而 `validUserScopes` 不含，初看像矛盾，实则不是：username 筛选只在管理员分支生效
+（`:321` 注释明写普通用户恒传空 username，否则能窥探他人排行），而管理员可用 channel。
+
+#### 其他跟随后端的语义
+
+- **429 是可渲染状态，不是失败**：信号量 `RankingMaxConcurrent` 满时返回 429
+  （`:216`）。专门定义 `RankingBusyError`，UI 渲染「服务繁忙 + 重试按钮」，
+  而不是塌缩成通用报错——查询根本没跑，告诉操作者「失败」是错的
+- **`success:false` 走 HTTP 200**（`:255`），必须读 payload 而非捕获异常。
+  与 FRT 周迁移那条同形
+- **`period=all` 可能被后端静默收窄到近 180 天**（`checkAndFallbackTimeRange`，
+  超 `RankingMaxRows` 时触发）。**后端不回传任何回退信号**，故 UI 只能静态提示
+  「可能收窄」，不能声称「已收窄」。另注意该回退**只在管理员分支调用**（`:249`），
+  self 版没有
+- **导出不传 `limit`**：后端固定 `limit=0` 导出全量行，传了 Top-N 值会让操作者
+  误以为文件被截断
+- **`username` 只在回车/失焦提交**：信号量只有 2，逐字符触发会打满导致页面卡顿。
+  classic 的注释特意标了「不要改成受控即时查询或加防抖」，照搬
+- **`custom` 空区间不发请求**：后端 custom 分支拿不到日期参数会退化到「今日」
+  （`parsePeriodToTimeRange`），页面显示自定义区间、数据却是今日的**静默错**。
+  清空选择器回传 `[]` 是 truthy，必须逐元素判 `instanceof Date`
+- **日期格式用本地时间**，不能用 `toISOString()`（会按 UTC 偏移，可能差一天）
+
+#### 修掉的 classic 缺陷
+
+classic 版 `fetchData` 只在 `res.data.success` 为真时 `setData`，
+`success:false` 时**不报错也不清空**——页面静默停在旧数据上。新实现把它渲染成
+明确的错误条。
+
+#### 变异验证（11 项，3 项首轮存活）
+
+| 注入的缺陷 | 首轮结果 | 处置 |
+|---|---|---|
+| 普通用户也给 admin scopes | 转红 | — |
+| 普通用户也打 admin 端点 | 转红 | — |
+| 导出按钮不按白名单隐藏 | 转红 | — |
+| `success:false` 不显示 | 转红 | — |
+| 导出带上 `limit` | 转红 | — |
+| 429 不识别 | 转红 | — |
+| `all` 提示去掉 | 转红 | — |
+| `formatRangeDate` 改 `toISOString` | 转红（3 用例） | — |
+| `canQuery` 恒真（custom 空区间也查） | **存活** | 抽纯函数 + 补测 |
+| 切 custom 不 seed 默认区间 | **存活** | 补测 |
+| username 改即时查询 | **存活** | 补测 |
+
+#### ⚠️ 变异验证本身的一个陷阱（本项踩到，值得记住）
+
+「username 改即时查询」这条，我第一次注入的变异是把
+`buildRankingQueryParams({ username })` 改成 `username: usernameInput`，
+测试不转红。差点据此认为测试无效、或功能本就没保障。
+
+实际是**变异本身失效**：那段在 `useMemo` 里，依赖数组仍是 `[..., username, ...]`,
+改了 body 不改依赖，memo 不重算，行为完全没变。用探针打印请求次数才发现
+正常码与变异码都是 `before=2, after=2`。
+
+把依赖数组一并改掉后立刻转红（2 用例）。同理「切 custom 不 seed」那条，
+原变异 `if (false)` 走不到真实分支（初始区间本就有值），换成「离开 custom 时清空区间」
+才触达。
+
+**教训：变异不转红时，先确认变异真的改变了行为**，否则会把有效的测试误判为无效，
+或反过来给自己一个虚假的「已覆盖」。对 `useMemo` / `useCallback` 里的代码，
+改 body 必须同时改依赖数组。
+
+#### 验收
+
+- 新增 23（`query.ts` 纯函数）+ 15（页面集成）= 38 个用例
+- **全量测试 216 文件 / 2640 用例绿**
+- `npx tsc -b` 3 个预存错误
+- `npx rsbuild build` 退出 0（路由树 `routeTree.gen.ts` 由 rsbuild 插件在
+  build 时自动生成，新增路由后必须跑一次 build 否则 tsc 报
+  "not assignable to parameter of type keyof FileRoutesByPath"）
+- oxlint 11 个改动文件 clean；oxfmt 已格式化
+- i18n 38 个键 × 7 语言，zh / zh-TW 实译
+- **未做真实浏览器验收** —— 见下节
+
+## 计划要求的批量核对 —— 已完成（2026-11-05）
+
+**产出写入冲突台账第十节**（`2026-11-04-upstream-sync-conflict-ledger.md`），
+含核对方法、范围汇总、4 个缺口详情、已迁移/已覆盖/确认废弃逐条清单。
+
+实际核对范围（修正计划里的两处计数）：
+- 3 个大设置文件（SystemSetting 63.7K / CustomOAuthSetting 34.5K / PersonalSetting 21.7K）
+- 其余 13 个 `components/settings/` 文件 + **51 个 `pages/Setting/` 文件**
+  （计划未列 `pages/Setting/`，但 classic 的设置实现主体在这里）
+- **27 个** `pages/` 目录（计划记作 26，实际 `git ls-tree -d` 返回 27）
+- `App.jsx` 37 条路由
+
+共 **384 个 classic option key** 对 **645 个新版 key**。
+
+### 结论：4 个缺口
+
+| 编号 | 缺口 | 严重度 |
+|---|---|---|
+| GAP-1 | 令牌余额调整（`/api/token/:id/quota` + admin 版） | 功能完全缺失 |
+| GAP-2 | 智能路由开关 `smart_route_enabled` | 隐蔽 —— 多分组令牌默认锁首组，无法开降级重试 |
+| GAP-3 | 消耗排行榜（`/api/log/ranking` + export + self） | 整页缺失 |
+| GAP-4 | 补全倍率锁定 `CompletionRatioMeta` | 静默失效 —— 锁定模型的改动被后端忽略但 UI 显示成功 |
+
+详情（后端位置、classic 参照码、必须跟随的语义、易错点）见冲突台账第十节。
+
+**待用户决定**：4 个缺口补哪些、本轮补还是另起；以及
+`performance_setting.upstream_bind_client_context` 是否接入 UI（倾向不接入）。
+
+### 顺带发现：Task 8 后端下线上游已基本完成
+
+计划 Task 8 的后端改动项（默认主题、去 embed、去主题分流、theme 校验、
+**存量库 `theme=classic` 白屏兜底迁移**）在合流后均已不存在或已改好，带测试。
+Task 8 实际剩余只有 legacy 路由删除、两处注释清理、三库白屏实测。
+详见冲突台账第十节末尾。
