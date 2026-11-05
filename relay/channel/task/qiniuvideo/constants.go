@@ -31,50 +31,41 @@ const (
 	statusError      = "ERROR"
 )
 
-// 计费档位标识，与七牛模型广场公布的四档单价一一对应。
+// 计费档位按音频与分辨率拆分；SD 标识保留用于 720p。
 const (
-	tierAudioSD  = "audio_sd"  // 有声 720p/1080p
-	tierSilentSD = "silent_sd" // 无声 720p/1080p
-	tierAudio4K  = "audio_4k"  // 有声 4K
-	tierSilent4K = "silent_4k" // 无声 4K
+	tierAudioSD     = "audio_sd"
+	tierSilentSD    = "silent_sd"
+	tierAudio1080p  = "audio_1080p"
+	tierSilent1080p = "silent_1080p"
+	tierAudio4K     = "audio_4k"
+	tierSilent4K    = "silent_4k"
 )
 
-// 四档相对倍率，按模型分表。以各自「无声 SD」为 1，取自七牛模型广场 USD 价目表。
-//
-// 这里只存倍率、不存绝对单价：基准单价由渠道的 ModelPrice 提供，可在后台
-// 「运营设置 > 倍率设置」随时调整，无需改代码重新编译。
-// 最终扣费 = ModelPrice × seconds × tier。
-//
-// 必须按模型分表，不能共用一张：两档的倍率结构不同，不只是基准价差一个系数。
-// fast 的有声是 1.5 倍、4K 无声是 3 倍；标准档的有声是 2 倍、4K 无声只有 2 倍。
-// 早期版本把 fast 的倍率套用到标准档，导致标准档 4 秒有声只收 $0.60，
-// 而上游实收 $1.60（¥11.04），每笔净亏 $1.00。
-//
-// 官方价目表（USD/秒）与本表倍率的对应关系：
-//
-//	veo-3.1-fast-generate-001   无声SD 0.10  有声SD 0.15  无声4K 0.30  有声4K 0.35
-//	veo-3.1-generate-001        无声SD 0.20  有声SD 0.40  无声4K 0.40  有声4K 0.60
-//
-// 因此 ModelPrice 应填各模型的无声 SD 单价：fast 0.10、标准 0.20。
+// 倍率以各模型的无声 720p 为基准，按 Google 官方 USD 价目表计算：
+// https://cloud.google.com/model-garden/pricing#veo
+// fast：无声 720p/1080p/4K = $0.08/$0.10/$0.25，有声 = $0.10/$0.12/$0.30。
+// 标准：无声 720p/1080p/4K = $0.20/$0.20/$0.40，有声 = $0.40/$0.40/$0.60。
+// 最终扣费 = 后台 ModelPrice × seconds × tier；对齐官方价时基准填 fast 0.08、标准 0.20。
 var tierRatiosByModel = map[string]map[string]float64{
 	"veo3.1-fast": {
-		tierSilentSD: 1.0,
-		tierAudioSD:  1.5,
-		tierSilent4K: 3.0,
-		tierAudio4K:  3.5,
+		tierSilentSD:    1.0,
+		tierAudioSD:     1.25,
+		tierSilent1080p: 1.25,
+		tierAudio1080p:  1.5,
+		tierSilent4K:    3.125,
+		tierAudio4K:     3.75,
 	},
 	"veo3.1": {
-		tierSilentSD: 1.0,
-		tierAudioSD:  2.0,
-		tierSilent4K: 2.0,
-		tierAudio4K:  3.0,
+		tierSilentSD:    1.0,
+		tierAudioSD:     2.0,
+		tierSilent1080p: 1.0,
+		tierAudio1080p:  2.0,
+		tierSilent4K:    2.0,
+		tierAudio4K:     3.0,
 	},
 }
 
-// 未知模型回落到 fast 档倍率。
-//
-// 选 fast 而非标准档是刻意的保守取向：fast 的有声/4K 倍率更高（1.5/3.0 对
-// 2.0/2.0），对未知模型按更高倍率预扣，宁可多收后退费也不要静默亏损。
+// 未登记模型沿用 fast 倍率；新增模型必须同步登记自己的倍率表。
 var fallbackTierRatios = tierRatiosByModel["veo3.1-fast"]
 
 // defaultDurationSeconds 是上游在请求未显式指定时长时的实际出片时长。
