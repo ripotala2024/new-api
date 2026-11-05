@@ -23,9 +23,9 @@ import (
 // TaskAdaptor 对接七牛 AI 推理平台的 fal.ai 兼容队列协议。
 //
 // 与仓库内其他视频适配器的三处结构性差异：
-//   1. 模型名拼在 URL 路径里（/queue/fal-ai/{model}），不在请求体
-//   2. Authorization 头不带 Bearer 前缀（上游同时接受裸值与 Bearer，取裸值以对齐官方示例）
-//   3. 状态与结果分属两个地址：{id}/status 查进度，{id} 取结果
+//  1. 模型名拼在 URL 路径里（/queue/fal-ai/{model}），不在请求体
+//  2. Authorization 头不带 Bearer 前缀（上游同时接受裸值与 Bearer，取裸值以对齐官方示例）
+//  3. 状态与结果分属两个地址：{id}/status 查进度，{id} 取结果
 type TaskAdaptor struct {
 	taskcommon.BaseBilling
 	ChannelType int
@@ -40,7 +40,39 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 }
 
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
-	return relaycommon.ValidateBasicTaskRequest(c, info, constant.TaskActionTextGenerate)
+	if taskErr := relaycommon.ValidateBasicTaskRequest(c, info, constant.TaskActionTextGenerate); taskErr != nil {
+		return taskErr
+	}
+	return validateUpstreamEnums(c)
+}
+
+// validateUpstreamEnums 前置拦截上游有枚举校验的参数。
+//
+// 这两个值由客户端经 metadata 原样透传给上游，非法值上游会在提交阶段 400。
+// 那种失败不生成 task_id，既不落 tasks 表也不产生消费日志，客户报障时后台
+// 查不到任何痕迹（实测 aspect_ratio='INVALID' 即如此）。在本地拦下可以省掉
+// 一次无效上游往返，并给出比上游英文报错更明确的提示。
+func validateUpstreamEnums(c *gin.Context) *dto.TaskError {
+	var req relaycommon.TaskSubmitReq
+	if err := common.UnmarshalBodyReusable(c, &req); err != nil {
+		// 请求体解析失败交由后续环节处理，此处不重复报错。
+		return nil
+	}
+	if ratio := resolveAspectRatio(&req); ratio != "" &&
+		!common.StringsContains(supportedAspectRatios, ratio) {
+		return service.TaskErrorWrapperLocal(
+			fmt.Errorf("aspect_ratio 仅支持 %s，收到 %q",
+				strings.Join(supportedAspectRatios, "、"), ratio),
+			"invalid_aspect_ratio", http.StatusBadRequest)
+	}
+	if res := resolveResolution(&req); res != "" &&
+		!common.StringsContains(supportedResolutions, res) {
+		return service.TaskErrorWrapperLocal(
+			fmt.Errorf("resolution 仅支持 %s，收到 %q",
+				strings.Join(supportedResolutions, "、"), res),
+			"invalid_resolution", http.StatusBadRequest)
+	}
+	return nil
 }
 
 // BuildRequestURL 把模型名拼进路径。

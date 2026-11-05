@@ -99,6 +99,19 @@ const resolution4KThreshold = 3000
 // （上游 response_url 里不含 /fast），所以提交与查询必须分开拼。
 var modelVariantSuffixes = []string{"-fast"}
 
+// supportedAspectRatios 是上游接受的全部画面比例。
+//
+// 非法值上游会直接 400（"aspect_ratio must be one of: 16:9, 9:16"），且该
+// 失败发生在提交阶段、不会生成 task_id，因此必须在本地拦截——否则请求白跑
+// 一趟上游，排查时也只能翻容器日志。
+var supportedAspectRatios = []string{"16:9", "9:16"}
+
+// supportedResolutions 是上游接受的全部分辨率写法（小写）。
+//
+// 计费只区分是否 4K（见 tierRatiosByModel），但上游对取值本身有枚举校验，
+// 同样需要本地前置拦截。
+var supportedResolutions = []string{"720p", "1080p", "4k"}
+
 // PerSecondBillingModels 返回按「每秒单价 × 档位倍率」计费的模型名，已排序。
 //
 // 供 /api/status 暴露给前端判断价格输入框的单位文案。必须由本包导出而非前端

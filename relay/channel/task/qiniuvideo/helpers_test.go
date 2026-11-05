@@ -3,6 +3,7 @@ package qiniuvideo
 import (
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 )
 
@@ -193,5 +194,35 @@ func TestPerSecondBillingModels(t *testing.T) {
 	// 必须与倍率表同源，避免新增模型时漏同步。
 	if len(got) != len(tierRatiosByModel) {
 		t.Errorf("清单长度 %d 与倍率表 %d 不一致", len(got), len(tierRatiosByModel))
+	}
+}
+
+// 上游对 aspect_ratio / resolution 有枚举校验，非法值必须本地拦截：
+// 那种失败发生在提交阶段、不生成 task_id，后台无任何痕迹。
+func TestUpstreamEnumsCoverUpstreamContract(t *testing.T) {
+	// 合法值必须全部放行，否则会误拦正常请求。
+	for _, r := range supportedAspectRatios {
+		if !common.StringsContains(supportedAspectRatios, r) {
+			t.Errorf("合法比例 %q 被拦截", r)
+		}
+	}
+	// 上游报错文案枚举的就是这两个值，保持同步。
+	want := []string{"16:9", "9:16"}
+	if len(supportedAspectRatios) != len(want) {
+		t.Fatalf("比例清单 = %v, want %v", supportedAspectRatios, want)
+	}
+	for i := range want {
+		if supportedAspectRatios[i] != want[i] {
+			t.Errorf("比例[%d] = %q, want %q", i, supportedAspectRatios[i], want[i])
+		}
+	}
+	// resolution 清单必须覆盖 sizeToResolution 的全部输出，否则合法尺寸
+	// 换算出的值会被自己的校验拦掉。
+	for _, size := range []string{"1280x720", "1920x1080", "3840x2160"} {
+		got := sizeToResolution(size)
+		if !common.StringsContains(supportedResolutions, got) {
+			t.Errorf("sizeToResolution(%q)=%q 不在 supportedResolutions %v 中",
+				size, got, supportedResolutions)
+		}
 	}
 }

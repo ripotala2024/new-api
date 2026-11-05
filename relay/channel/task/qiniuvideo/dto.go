@@ -34,18 +34,18 @@ type submitResponse struct {
 
 // statusResponse 是 {status_url} 的响应体。
 type statusResponse struct {
-	Status        string   `json:"status"`
-	QueuePosition int      `json:"queue_position"`
-	Logs          []any    `json:"logs"`
+	Status        string    `json:"status"`
+	QueuePosition int       `json:"queue_position"`
+	Logs          []any     `json:"logs"`
 	Error         *falError `json:"error,omitempty"`
-	Detail        string   `json:"detail,omitempty"`
+	Detail        string    `json:"detail,omitempty"`
 }
 
 // resultResponse 是 {response_url} 的响应体，仅在任务完成后有内容。
 type resultResponse struct {
-	Video *videoPayload `json:"video,omitempty"`
-	Error *falError     `json:"error,omitempty"`
-	Detail string       `json:"detail,omitempty"`
+	Video  *videoPayload `json:"video,omitempty"`
+	Error  *falError     `json:"error,omitempty"`
+	Detail string        `json:"detail,omitempty"`
 }
 
 type videoPayload struct {
