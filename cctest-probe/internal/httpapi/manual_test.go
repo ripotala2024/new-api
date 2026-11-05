@@ -930,19 +930,21 @@ func TestManualTestSave_NewEntryWithoutPublicVisibleDefaultsPrivate(t *testing.T
 	assert.False(t, got.PublicVisible, "新建默认不对外：草稿图上公开面不可逆")
 }
 
-// TestManualTestSave_UnwritableImageDirLeavesNoRow 验「落盘失败 → 500 且库里不留记录」。
+// TestManualTestSave_UnstorableImageLeavesNoRow 验「落盘失败 → 500 且库里不留记录」。
 //
-// manualimg 层已经测过 Save 在只读目录上报错；这里测的是上一层的后果：
-// 先落盘再写库的顺序意味着落盘失败时根本不该碰库。反序的话库里会留下
-// 一条指向不存在文件的记录，页面上就是一个永久的「图片文件缺失」。
-func TestManualTestSave_UnwritableImageDirLeavesNoRow(t *testing.T) {
+// manualimg 层已经测过 Save 落盘出错；这里测的是上一层的后果：先落盘再写库的
+// 顺序意味着落盘失败时根本不该碰库。反序的话库里会留下一条指向不存在文件的
+// 记录，页面上就是一个永久的「图片文件缺失」。
+//
+// 制造失败的手法：把截图目录那个路径占成一个普通文件，于是 Save 里的
+// MkdirAll 拿到 ENOTDIR。刻意不用「只读目录」——容器里 go test 以 root 跑，
+// root 无视权限位照样写得进去，那版测试在本机绿、在 docker build --target test
+// 里红。权限能被身份绕过，文件类型不能。
+func TestManualTestSave_UnstorableImageLeavesNoRow(t *testing.T) {
 	f := newServerFixture(t)
 
-	// 把图片目录建成只读。必须先建出来——Save 对不存在的目录会 MkdirAll，
-	// 那样就测不到写失败了。
-	dir := filepath.Join(t.TempDir(), "readonly")
-	require.NoError(t, os.MkdirAll(dir, 0o500))
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	dir := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(dir, []byte("占位"), 0o600))
 	f.handler = NewServer(f.live, f.store, f.trigger, f.availTrigger, f.catalog,
 		f.auth, manualimg.New(dir), slog.New(slog.DiscardHandler))
 
