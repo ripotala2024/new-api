@@ -1,13 +1,15 @@
 package qiniuvideo
 
+import "sort"
+
 // 七牛 AI 推理平台的 fal.ai 兼容队列协议常量。
 //
 // 七牛同时暴露了三套互不相通的视频路由，veo 只能走 fal 队列这一套：
 //   - /v1/videos             厂商白名单，只接受 sora / kling 前缀的模型，veo 报
-//                            "unsupported model vendor"
+//     "unsupported model vendor"
 //   - /v1/videos/generations  接受 veo 的 Vertex 风格请求体并返回 chatvideo- 前缀的
-//                            任务 ID，但任务永久停留在 Queued，且会占满并发槽导致后续
-//                            提交 429
+//     任务 ID，但任务永久停留在 Queued，且会占满并发槽导致后续
+//     提交 429
 //   - /queue/fal-ai/{model}   本适配器使用的路径，返回 qvideo- 前缀 ID，正常出片
 const (
 	// queuePathPrefix 是 fal 队列的提交路径前缀，模型名直接拼在后面。
@@ -31,10 +33,10 @@ const (
 
 // 计费档位标识，与七牛模型广场公布的四档单价一一对应。
 const (
-	tierAudioSD   = "audio_sd"   // 有声 720p/1080p
-	tierSilentSD  = "silent_sd"  // 无声 720p/1080p
-	tierAudio4K   = "audio_4k"   // 有声 4K
-	tierSilent4K  = "silent_4k"  // 无声 4K
+	tierAudioSD  = "audio_sd"  // 有声 720p/1080p
+	tierSilentSD = "silent_sd" // 无声 720p/1080p
+	tierAudio4K  = "audio_4k"  // 有声 4K
+	tierSilent4K = "silent_4k" // 无声 4K
 )
 
 // 四档相对倍率，按模型分表。以各自「无声 SD」为 1，取自七牛模型广场 USD 价目表。
@@ -96,3 +98,17 @@ const resolution4KThreshold = 3000
 // 写成 veo3.1-fast 会 404。而任务查询路径只认基础模型名 veo3.1
 // （上游 response_url 里不含 /fast），所以提交与查询必须分开拼。
 var modelVariantSuffixes = []string{"-fast"}
+
+// PerSecondBillingModels 返回按「每秒单价 × 档位倍率」计费的模型名，已排序。
+//
+// 供 /api/status 暴露给前端判断价格输入框的单位文案。必须由本包导出而非前端
+// 猜测：前端早期用「不在 TASK_PRICE_PATCH 白名单内即按秒」反推，会把其他渠道
+// 真按次的模型（如 veo-3.0-*）也误标成按秒乘倍率。
+func PerSecondBillingModels() []string {
+	models := make([]string, 0, len(tierRatiosByModel))
+	for name := range tierRatiosByModel {
+		models = append(models, name)
+	}
+	sort.Strings(models)
+	return models
+}

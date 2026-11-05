@@ -177,3 +177,21 @@ func TestExtractErrorMessage(t *testing.T) {
 		}
 	}
 }
+
+// 导出清单必须与倍率表同源且已排序，前端据此判断价格单位文案。
+func TestPerSecondBillingModels(t *testing.T) {
+	got := PerSecondBillingModels()
+	want := []string{"veo3.1", "veo3.1-fast"}
+	if len(got) != len(want) {
+		t.Fatalf("清单 = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("清单[%d] = %q, want %q（需排序）", i, got[i], want[i])
+		}
+	}
+	// 必须与倍率表同源，避免新增模型时漏同步。
+	if len(got) != len(tierRatiosByModel) {
+		t.Errorf("清单长度 %d 与倍率表 %d 不一致", len(got), len(tierRatiosByModel))
+	}
+}
