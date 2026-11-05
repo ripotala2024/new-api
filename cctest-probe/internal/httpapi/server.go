@@ -57,6 +57,9 @@ func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
 	mux.Handle("GET /api/runs", s.publicGate(http.HandlerFunc(s.handleRuns)))
 	mux.Handle("GET /api/availability", s.publicGate(http.HandlerFunc(s.handleAvailability)))
 	mux.Handle("GET /api/availability/probes", s.publicGate(http.HandlerFunc(s.handleAvailabilityProbes)))
+	// 人工实测截图。内容按角色脱敏，且 handler 内对非管理员另有两道
+	// 可见性闸门（条目开关 + 分组可见性），见 handleManualTestImage。
+	mux.Handle("GET /api/manual-tests/image", s.publicGate(http.HandlerFunc(s.handleManualTestImage)))
 
 	// 仅管理员
 	mux.Handle("GET /api/history", auth.RequireAdmin(http.HandlerFunc(s.handleHistory)))
