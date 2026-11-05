@@ -11,7 +11,8 @@ import (
 // EstimateBilling 把「秒数 × 档位倍率」交给计费层。
 //
 // 渠道侧 ModelPrice 只需填无声档的每秒单价（$0.10），四档差异由 tier 倍率表达：
-//   无声 SD = 1.0   有声 SD = 1.5   无声 4K = 3.0   有声 4K = 3.5
+//
+//	无声 SD = 1.0   有声 SD = 1.5   无声 4K = 3.0   有声 4K = 3.5
 //
 // 最终扣费 = ModelPrice × seconds × tier。
 //
