@@ -81,7 +81,11 @@ func GetStatus(c *gin.Context) {
 		"enable_drawing":                common.DrawingEnabled,
 		"enable_task":                   common.TaskEnabled,
 		"enable_data_export":            common.DataExportEnabled,
-			"enable_trace":                  common.TraceEnabled(),
+		"enable_trace":                  common.TraceEnabled(),
+		// 真按次计费的任务模型白名单。不在此列表的任务类模型，ModelPrice 是
+		// 基准单价而非单次总价，最终扣费还要乘 EstimateBilling 返回的
+		// OtherRatios（时长、分辨率、音轨等），前端据此区分文案。
+		"task_price_patches":            constant.TaskPricePatches,
 		"data_export_default_time":      common.DataExportDefaultTime,
 		"default_collapse_sidebar":      common.DefaultCollapseSidebar,
 		"mj_notify_enabled":             setting.MjNotifyEnabled,

@@ -34,6 +34,10 @@ services:
       # 开发环境放宽限流：60 秒内最多 1000 次请求（每秒约 16 次）
       - GLOBAL_API_RATE_LIMIT=1000
       - GLOBAL_API_RATE_LIMIT_DURATION=60
+      # 任务类模型强制按次计费：跳过 seconds/resolution 等 OtherRatio 相乘。
+      # veo_3_1* 上游（中转站 Sora 协议）是按次固定价，不随时长变化；
+      # 不配此项会让 ModelPrice × seconds 把 4 秒请求收成 4 倍。
+      - TASK_PRICE_PATCH=veo_3_1,veo_3_1-fast,veo_3_1-components
       # 轨迹追踪：写 Redis 队列 trace:queue（配合本机/K8s 的 trace-uploader）
       - TRACE_ENABLED=true
       - TRACE_OSS_ENDPOINT=${TRACE_OSS_ENDPOINT:-}

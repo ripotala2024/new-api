@@ -288,6 +288,30 @@ export const getModelWarnings = (model, t) => {
   return warnings;
 };
 
+/**
+ * 判断某模型是否为「真按次」计费。
+ *
+ * ModelPrice 字段在后端是双用的：
+ *   - 真按次模型（MJ、中转站 Sora 协议等）：ModelPrice 就是单次总价
+ *   - 任务类视频模型（Veo 等）：ModelPrice 是基准单价，最终扣费还要乘适配器
+ *     EstimateBilling 返回的 OtherRatios（时长、分辨率、音轨）
+ *
+ * 后端用环境变量 TASK_PRICE_PATCH 白名单区分两者，并通过 /api/status 的
+ * task_price_patches 暴露。只有在白名单里的才是单次总价，否则填「每次总价」
+ * 会被按秒数再乘一遍，4 秒请求收成 4 倍。
+ */
+export const isPerCallModel = (modelName) => {
+  if (!modelName) return false;
+  try {
+    const status = JSON.parse(localStorage.getItem('status') || '{}');
+    const patches = status.task_price_patches;
+    if (!Array.isArray(patches)) return false;
+    return patches.includes(modelName);
+  } catch {
+    return false;
+  }
+};
+
 export const buildSummaryText = (model, t) => {
   const requestRuleSuffix =
     model.billingMode === 'tiered_expr' && model.requestRuleExpr
@@ -304,6 +328,11 @@ export const buildSummaryText = (model, t) => {
   }
 
   if (model.billingMode === 'per-request' && hasValue(model.fixedPrice)) {
+    // 非白名单的任务类模型，这个价格是基准单价而非单次总价，
+    // 标成「/ 次」会诱导按单次总价填写，导致收费翻数倍。
+    if (!isPerCallModel(model.name)) {
+      return `$${model.fixedPrice} / ${t('秒')} × ${t('档位倍率')}${requestRuleSuffix}`;
+    }
     return `${t('按次')} $${model.fixedPrice} / ${t('次')}${requestRuleSuffix}`;
   }
 
