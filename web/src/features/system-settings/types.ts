@@ -140,6 +140,57 @@ export type SystemTaskFilters = {
   offset?: number
 }
 
+/**
+ * Per-week state of the FRT materialized-column backfill.
+ *
+ * Only these four values are ever produced by the backend (`model/migration.go`):
+ * `no_data` when the week has no stream rows, `pending` when its index is missing,
+ * and `completed` / `partial` from the two-column fill check. There is no
+ * `running` or `failed` week state — an in-flight week is identified by matching
+ * its `weekNo` against `runningWeekNo` from the status endpoint.
+ */
+export type FrtMigrationWeekStatus =
+  | 'pending'
+  | 'partial'
+  | 'completed'
+  | 'no_data'
+
+/** Field names are camelCase here because the backend struct declares them so. */
+export type FrtMigrationWeek = {
+  weekNo: number
+  weekStart: string
+  weekEnd: string
+  recordCount: number
+  status: FrtMigrationWeekStatus
+}
+
+export type FrtMigrationWeeksResponse = {
+  success: boolean
+  message?: string
+  data?: FrtMigrationWeek[]
+}
+
+/**
+ * The status endpoint puts its payload at the TOP LEVEL, not under `data`
+ * (`controller/migration.go:47`). Do not fold this into `SystemTaskResponse`.
+ *
+ * `runningWeekNo` is -1 when idle. `status` is the execution stage
+ * (`starting` / `adding_column` / ... / `completed`, or `failed`), which is a
+ * different vocabulary from the per-week `FrtMigrationWeekStatus` above.
+ */
+export type FrtMigrationStatusResponse = {
+  success: boolean
+  message?: string
+  runningWeekNo: number
+  status: string
+  progress: number
+}
+
+export type FrtMigrationExecuteResponse = {
+  success: boolean
+  message?: string
+}
+
 export type SiteSettings = {
   Notice: string
   SystemName: string

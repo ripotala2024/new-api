@@ -21,6 +21,9 @@ import { api } from '@/lib/api'
 import type {
   ConfirmPaymentComplianceResponse,
   FetchUpstreamRatiosRequest,
+  FrtMigrationExecuteResponse,
+  FrtMigrationStatusResponse,
+  FrtMigrationWeeksResponse,
   LogCleanupTask,
   SystemOptionsResponse,
   SystemTaskListResponse,
@@ -101,6 +104,27 @@ export async function listSystemTasks(
   const res = await api.get<SystemTaskListResponse>('/api/system-task/list', {
     params: { limit, ...filters },
   })
+  return res.data
+}
+
+export async function getFrtMigrationWeeks() {
+  const res = await api.get<FrtMigrationWeeksResponse>(
+    '/api/admin/migration/frt-weeks'
+  )
+  return res.data
+}
+
+export async function getFrtMigrationStatus() {
+  const res = await api.get<FrtMigrationStatusResponse>(
+    '/api/admin/migration/frt-weeks/status'
+  )
+  return res.data
+}
+
+export async function executeFrtMigrationWeek(weekNo: number) {
+  const res = await api.post<FrtMigrationExecuteResponse>(
+    `/api/admin/migration/frt-weeks/${weekNo}/execute`
+  )
   return res.data
 }
 

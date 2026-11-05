@@ -3,6 +3,13 @@
 合流 commit `aab414854` 已删除 `web/classic`。本台账逐项记录 Task 7 三项迁移的
 **契约核对 → 实现 → 验收**，每条标注「已迁移 / 上游已覆盖 / 确认废弃 / 待决」。
 
+> **本台账是 Task 7 的进度来源。** 计划文件
+> `docs/superpowers/plans/2026-11-04-upstream-sync-classic-removal.md` 里的复选框
+> 从未勾选过，已失效，不要据此判断进度。
+>
+> 当前：第 1 项令牌部门已完成（`064787c1b`），第 2 项 FRT 周迁移已完成，
+> 第 3 项分组影响预警 + 标签重命名为**下一个任务**。
+
 参照码来源：`web/src/components/table/token-groups/*.jsx`（8 个 Semi Design 文件，
 运行时死代码但保留未删，Task 7 完成前不得删除）；更早版本可从 `1fec5ea9b` 取。
 
@@ -145,21 +152,87 @@ classic 的**令牌编辑弹窗**自带部门选择器（`EditTokenModal.jsx:638
 `fireEvent.click` **打不开也提交不了** base-ui 的 `Select`（需完整 pointer 序列），
 必须用 `userEvent.click`。踩过一次，2 个用例因此假红。
 
-## 第 2 项：FRT 周迁移 —— 未开始
+## 第 2 项：FRT 周迁移 —— 已完成
 
-后端三个路由已存在且前端零消费方（已核验）：
+### 后端契约（已核对，`controller/migration.go` + `model/migration.go`）
 
-| 方法 | 路径 | router 位置 |
+| 方法 | 路径 | router 位置 | 鉴权 |
+|---|---|---|---|
+| GET | `/api/admin/migration/frt-weeks` | `:541` | AdminAuth |
+| GET | `/api/admin/migration/frt-weeks/status` | `:542` | AdminAuth |
+| POST | `/api/admin/migration/frt-weeks/:weekNo/execute` | `:543` | AdminAuth |
+
+参照码：`git show 1fec5ea9b:web/classic/src/components/settings/FrtMigrationSetting.jsx`（9.3K）。
+
+关键后端语义（前端必须跟随，不能自行发明）：
+- **列表与执行接口在非 PG 日志库时返回 HTTP 200 + `success: false`**
+  （`controller/migration.go:57`），不是 HTTP 错误。前端若 `throw`，这条「本部署不支持
+  迁移」的原因就会塌缩成通用报错，操作者只看到一张空表。故列表查询把它当**可渲染状态**
+  处理，而非请求失败。
+- **status 接口的 payload 在顶层，不在 `data` 下**（`controller/migration.go:47`）。
+  与 `SystemTaskResponse` 形状不同，不可复用。
+- `runningWeekNo` 空闲时为 `-1`（不是 `0`，也不是 `null`）。
+- **两套状态词汇不可混用**：周状态只有 4 个值 `pending` / `partial` / `completed` /
+  `no_data`（`model/migration.go:82,86,151,154,156`）；执行状态是
+  `starting` / `adding_column` / ... / `completed` / `failed`。后端**不存在**
+  `running` 或 `failed` 的周状态 —— 正在执行的周靠 `weekNo === runningWeekNo` 识别。
+- 执行端点只用互斥锁 + PG 判断拦截，**接受任意周次**（`controller/migration.go:75-88`），
+  不校验该周是否已完成。故 `partial` 周可续跑，`completed` 周重跑也幂等。
+- 失败状态由后台 goroutine **保持 3 秒**供前端显示（`controller/migration.go:106`），
+  之后 `runningWeekNo` 归 `-1`。前端必须在这 3 秒窗口内把 `failed` 渲染出来。
+
+### 实现
+
+`web/src/features/system-settings/maintenance/frt-migration-section.tsx`：按周表格
+（周次 / 日期区间 / 记录数 / 状态）+ 每行执行按钮 + 整体完成进度 + 注意事项列表。
+以 `Database migration` 标题注册进 `operations/section-registry.tsx`；
+API 封装在 `system-settings/api.ts`，响应类型在 `system-settings/types.ts`。
+
+### 变异验证记录
+
+写完 12 个用例后注入 5 个似真缺陷，确认测试能转红。**3 个立刻被抓，2 个存活** ——
+存活的两个才是这轮的真正收获：
+
+| 注入的缺陷 | 首轮结果 | 处置 |
 |---|---|---|
-| GET | `/api/admin/migration/frt-weeks` | `:541` |
-| GET | `/api/admin/migration/frt-weeks/status` | `:542` |
-| POST | `/api/admin/migration/frt-weeks/:weekNo/execute` | `:543` |
+| `success:false` 改成 `throw` | 转红 | — |
+| 去掉 POST 成功后的状态种子 | 转红（2 用例） | — |
+| 删 `failed` 分支渲染 | 转红 | — |
+| POST 被拒后不清 `startingWeekNo` | **存活** | 补用例 |
+| 轮询守卫改回 `?.` 可选链 | **存活** | 补用例 |
 
-参照码（classic 已删，需从合流前取）：
-`git show 1fec5ea9b:web/classic/src/components/settings/FrtMigrationSetting.jsx`（9.3K）。
-落点：系统设置下的一个 section，注册进对应 `section-registry.tsx`。
+- **「按钮卡死」为何没被抓到**：完成态 effect 会顺带把 `startingWeekNo` 清掉，
+  掩盖了缺失的重置。只有 status 接口**自身失败**（query 永远没有 data、effect 跑不了）
+  时才暴露。补了「status 接口挂掉时 POST 被拒」用例。
+- **「无限轮询」为何没被抓到**：挂载后的首次请求一旦落地，`data` 在两种写法下都有值，
+  `?.` 与显式 `data ? ... : false` 不再分歧。真正分歧在 status 接口**报错**时 ——
+  `data` 恒为 `undefined`，`undefined !== -1` 为真 → 判定为"正在运行" → 每 2 秒重试，
+  只要标签页开着就永不停。补了 fake timer 用例锁定。
 
-三项里边界最清楚的一项，建议作为下一个任务。
+教训与第 1 项同形：**只测 happy path 的错误分支会漏掉"错误态下的错误态"**。
+两个存活缺陷都只在「依赖的查询本身失败」时才显形。
+
+### 进度
+
+- [x] 后端契约核对（3 路由 + 6 条关键语义，逐条读 Go 源码确认，非推测）
+- [x] 实现 `frt-migration-section.tsx` + section 注册 + API/类型封装
+- [x] i18n（24 个文案键 × 7 语言全覆盖）
+- [x] 12 个 jsdom 用例，经 5 项变异验证（2 项存活 → 补测至全红）
+- [x] 验收：`npx tsc --noEmit` 干净、`bun run build` 退出 0、前端全量测试绿
+      （205 文件 / 2505 用例）
+- [x] oxlint 在本项 5 个文件上退出 0
+
+### 两处预存问题（已确认与本项无关，未改动）
+
+1. `bun run lint` 在**干净基线**上即失败（`scripts/sync-i18n.mjs` 等文件的预存 error）。
+   已用 `git stash -u` 验证基线 `exit=1`。
+2. `bun run i18n:sync` 在干净检出上会重排 **zh-TW 约 5100 行**（`JSON.parse` 把
+   `"360"` / `"1000"` 这类整数形 key 提到前面），并把 `footer.newapi.*` 重新转义成
+   `footer.newapi.*`。同样已在基线复现。
+
+   故本项 24 个 key 采用**文本追加**写入 7 个语言文件，保持其余字节不变：diff 为纯新增
+   （7 文件 +175 行），唯一的"删除"行是上一个末尾条目补回尾逗号。zh 为真实译文，
+   其余 6 语言沿用英文原串 —— 与第 1 项一致。
 
 ## 第 3 项：分组影响预警 + 标签重命名 —— 部分完成
 
@@ -178,6 +251,10 @@ classic 的**令牌编辑弹窗**自带部门选择器（`EditTokenModal.jsx:638
 
 即真实缺口是「分组删除影响分析 + 标签重命名」，不是 FINDING-3 记的那个组合。
 `rename-group-dialog.tsx` 可作为标签重命名的实现参照（同样的 preview → 执行两步形态）。
+
+**5 个待迁移端点的零消费方状态已于 2026-11-05 复核**（`grep -rl` 扫 `web/src` 的
+`.ts`/`.tsx`，三组路径均无命中），即第 1、2 项的实现没有顺带覆盖掉它们。
+**这是下一个任务。**
 
 ## 计划要求的批量核对 —— 未开始
 
