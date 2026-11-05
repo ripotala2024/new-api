@@ -166,3 +166,6 @@ openspec/schemas/
 
 # aib 会话状态（各层级工作区本地产物，勿入库）
 .aib-session-state/
+
+# 本地调试用的 compose 覆盖（含前端构建的镜像），不应提交
+docker-compose.override.yml
