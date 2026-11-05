@@ -238,6 +238,20 @@
   同时命中两列的令牌又被重复计数。现统一走按 `token.id` 去重的单一扫描函数。
 
 ### Changed
+- **classic 前端下线，主题固定为 `default`。** 上游统一到单前端树 `web/src`，
+  我方接受该删除并把 classic 独有的定开功能迁了过去。对使用者的直接影响：
+  - `theme.frontend` 只接受 `default`。存量库里的 `classic`（或任何其他历史主题名）
+    由启动迁移 `normalizeRetiredThemeOption` 自动改写为 `default`，记录缺失时建出
+    `default` —— 不改写会让升级后的站点首页白屏。SQLite / MySQL / PostgreSQL 三库
+    均有矩阵测试覆盖「改写 / 空库 seed / 幂等」。
+  - 设置页若尝试把主题存成别的值，接口直接拒绝并提示 classic 已移除。
+  - 迁过来的定开功能：令牌部门（号池）、FRT 周迁移、分组影响预警与标签可用分组、
+    令牌余额调整、手动多分组路由与智能路由开关、消耗排行榜、补全倍率锁定提示、
+    上游请求生命周期开关。其中消耗排行榜刻意不并入上游的 `features/rankings/`
+    —— 后者是站点公开的模型热度榜（`GET /api/rankings`），与我方的管理员/用户
+    消耗额排行（`GET /api/log/ranking`）数据源、鉴权、用途都不同。
+  - `DELETE /api/log/` 这条同步直删日志的 legacy 路由**保留**：虽然新版 UI 走
+    `POST /api/system-task/log-cleanup`，但 ops-site 的日志清理仍在调用它。
 - cctest-probe 质量检测在「未测到（检测平台不可用）」时自动重发：30 秒起指数退避
   （30s → 60s → 120s），最多 3 次重试。此前整次检测一旦收尾为 `platform_error`
   就停在那里，看板上留一个数据空洞直到下一个 cron 周期。
