@@ -651,8 +651,54 @@ func RelayTask(c *gin.Context) {
 	}
 
 	if taskErr != nil {
+		logTaskSubmitFailure(c, relayInfo, taskErr)
 		respondTaskError(c, taskErr)
 	}
+}
+
+// logTaskSubmitFailure 为提交阶段失败的任务写一条 error 日志。
+//
+// 提交失败不会生成 task_id，因此不落 tasks 表、也不走 LogTaskConsumption，
+// 后台「日志」页此前完全查不到这类请求——客户报障时只能翻容器日志。此处补齐
+// 留痕，使失败与成功在日志页同样可查。
+//
+// 不计费：quota 恒为 0，预扣已由调用方 defer Refund 退还。
+func logTaskSubmitFailure(c *gin.Context, info *relaycommon.RelayInfo, taskErr *dto.TaskError) {
+	if taskErr == nil {
+		return
+	}
+	modelName := info.OriginModelName
+	if modelName == "" {
+		modelName = info.UpstreamModelName
+	}
+	other := map[string]interface{}{
+		"is_task":      true,
+		"task_failed":  true,
+		"error_code":   taskErr.Code,
+		"status_code":  taskErr.StatusCode,
+		"local_error":  taskErr.LocalError,
+		"request_path": c.Request.URL.Path,
+	}
+	if info.PriceData.GroupRatioInfo.GroupRatio > 0 {
+		other["group_ratio"] = info.PriceData.GroupRatioInfo.GroupRatio
+	}
+	// 与成功日志一致地采集客户端信息，便于定位是哪个调用方传了非法参数。
+	if c.Request != nil {
+		if userAgent := c.Request.UserAgent(); userAgent != "" {
+			headers := make(map[string]string, len(c.Request.Header))
+			for k := range c.Request.Header {
+				if val := c.Request.Header.Get(k); val != "" {
+					headers[k] = val
+				}
+			}
+			if clientInfo := service.ExtractClientInfo(userAgent, headers); len(clientInfo) > 0 {
+				other["client_info"] = clientInfo
+			}
+		}
+	}
+	model.RecordErrorLog(c, info.UserId, info.ChannelId, modelName,
+		c.GetString("token_name"), fmt.Sprintf("任务提交失败：%s", taskErr.Message),
+		info.TokenId, 0, false, info.UsingGroup, other)
 }
 
 // respondTaskError 统一输出 Task 错误响应（含 429 限流提示改写）

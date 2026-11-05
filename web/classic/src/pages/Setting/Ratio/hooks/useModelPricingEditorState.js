@@ -288,6 +288,29 @@ export const getModelWarnings = (model, t) => {
   return warnings;
 };
 
+/**
+ * 判断某模型是否按「每秒单价 × 档位倍率」计费。
+ *
+ * 这类模型（目前是七牛视频渠道的 veo3.1 系列）的 ModelPrice 是每秒基准单价，
+ * 实际扣费还要乘适配器 EstimateBilling 返回的档位倍率（时长、分辨率、音轨）。
+ * 填单次总价会被按秒数再乘一遍。
+ *
+ * 清单由后端适配器导出（/api/status 的 per_second_billing_models），不能用
+ * 「不在 TASK_PRICE_PATCH 白名单内」取反推导：那会把其他渠道真按次的模型
+ * （如 veo-3.0-generate-001）也误标成按秒乘倍率。
+ */
+export const isPerSecondModel = (modelName) => {
+  if (!modelName) return false;
+  try {
+    const status = JSON.parse(localStorage.getItem('status') || '{}');
+    const models = status.per_second_billing_models;
+    if (!Array.isArray(models)) return false;
+    return models.includes(modelName);
+  } catch {
+    return false;
+  }
+};
+
 export const buildSummaryText = (model, t) => {
   const requestRuleSuffix =
     model.billingMode === 'tiered_expr' && model.requestRuleExpr
@@ -304,6 +327,11 @@ export const buildSummaryText = (model, t) => {
   }
 
   if (model.billingMode === 'per-request' && hasValue(model.fixedPrice)) {
+    // 非白名单的任务类模型，这个价格是基准单价而非单次总价，
+    // 标成「/ 次」会诱导按单次总价填写，导致收费翻数倍。
+    if (isPerSecondModel(model.name)) {
+      return `$${model.fixedPrice} / ${t('秒')} × ${t('档位倍率')}${requestRuleSuffix}`;
+    }
     return `${t('按次')} $${model.fixedPrice} / ${t('次')}${requestRuleSuffix}`;
   }
 
