@@ -1,8 +1,12 @@
 package qiniuvideo
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/gin-gonic/gin"
 
@@ -221,5 +225,75 @@ func TestBillingUsesSnappedDuration(t *testing.T) {
 	}
 	if payload := buildRequestPayload(&req); payload.Duration != "6s" {
 		t.Fatalf("payload duration = %q, want 6s", payload.Duration)
+	}
+}
+
+// 从请求参数到预扣倍率校验六档单价，同时确保标准版价格保持不变。
+func TestBillingResolutionPrices(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, model := range []string{"veo3.1-fast", "veo3.1"} {
+		basePrice := 0.08
+		if model == "veo3.1" {
+			basePrice = 0.20
+		}
+		for _, tc := range []struct {
+			resolution    string
+			audio         bool
+			fastPrice     float64
+			standardPrice float64
+		}{
+			{"720p", false, 0.08, 0.20},
+			{"720p", true, 0.10, 0.40},
+			{"1080p", false, 0.10, 0.20},
+			{"1080p", true, 0.12, 0.40},
+			{"4k", false, 0.25, 0.40},
+			{"4k", true, 0.30, 0.60},
+		} {
+			t.Run(fmt.Sprintf("%s/%s/audio=%t", model, tc.resolution, tc.audio), func(t *testing.T) {
+				req := relaycommon.TaskSubmitReq{Duration: 4, Metadata: map[string]any{
+					"resolution": tc.resolution, "generate_audio": tc.audio,
+				}}
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Set("task_request", req)
+				ratios := (&TaskAdaptor{}).EstimateBilling(c, newInfo("https://api.qnaigc.com", model))
+				require.NotNil(t, ratios)
+				assert.Equal(t, 4.0, ratios["seconds"])
+				want := tc.fastPrice
+				if model == "veo3.1" {
+					want = tc.standardPrice
+				}
+				assert.InDelta(t, want*4, basePrice*ratios["seconds"]*ratios["tier"], 1e-9)
+			})
+		}
+	}
+}
+
+// 分辨率的别名、尺寸和 metadata 优先级必须在上游请求与计费中保持一致。
+func TestBillingResolutionMapping(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name       string
+		size       string
+		metadata   map[string]any
+		resolution string
+		ratio      float64
+	}{
+		{"默认720p有声", "", nil, "", 1.25},
+		{"尺寸1080p", "1920x1080", nil, "1080p", 1.5},
+		{"竖屏1080p", "1080x1920", nil, "1080p", 1.5},
+		{"metadata优先", "1920x1080", map[string]any{"resolution": "720p"}, "720p", 1.25},
+		{"metadata尺寸", "", map[string]any{"resolution": "1920x1080"}, "1080p", 1.5},
+		{"quality别名", "", map[string]any{"quality": " 1080P ", "generate_audio": false}, "1080p", 1.25},
+		{"4K别名", "", map[string]any{"resolution": "2160"}, "4k", 3.75},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := relaycommon.TaskSubmitReq{Size: tc.size, Metadata: tc.metadata}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Set("task_request", req)
+			ratios := (&TaskAdaptor{}).EstimateBilling(c, newInfo("https://api.qnaigc.com", "veo3.1-fast"))
+			require.NotNil(t, ratios)
+			assert.Equal(t, tc.ratio, ratios["tier"])
+			assert.Equal(t, tc.resolution, buildRequestPayload(&req).Resolution)
+		})
 	}
 }

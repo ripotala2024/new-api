@@ -117,7 +117,7 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 // buildRequestPayload 构造上游请求体。
 //
 // generate_audio 一律显式下传：上游在该字段缺失时默认生成音轨并按有声档
-// （有声档，fast 1.5 倍 / 标准 2.0 倍）计费，而计费侧 resolveTier 对 nil 同样按有声处理。两处必须同源，
+// 计费，而计费侧 resolveTier 对 nil 同样按有声处理。两处必须同源，
 // 否则会出现「按无声价预扣、按有声出片」的净亏。
 func buildRequestPayload(req *relaycommon.TaskSubmitReq) *submitRequest {
 	payload := &submitRequest{

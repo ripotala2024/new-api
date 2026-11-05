@@ -3,6 +3,8 @@ package qiniuvideo
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 )
@@ -82,6 +84,9 @@ func TestResolveTier(t *testing.T) {
 	}{
 		{nil, "720p", tierAudioSD},
 		{&tr, "720p", tierAudioSD},
+		{nil, "1080p", tierAudio1080p},
+		{&f, "1920x1080", tierSilent1080p},
+		{&tr, "1080x1920", tierAudio1080p},
 		{&f, "720p", tierSilentSD},
 		{&tr, "4k", tierAudio4K},
 		{&f, "4k", tierSilent4K},
@@ -94,75 +99,10 @@ func TestResolveTier(t *testing.T) {
 	}
 }
 
-// fast 与标准档的倍率结构不同，必须分别验证。共用一张表曾导致标准档
-// 4 秒有声只收 $0.60，而上游实收 $1.60。
-func TestTierRatio(t *testing.T) {
-	cases := map[string]map[string]float64{
-		"veo3.1-fast": {
-			tierSilentSD: 1.0,
-			tierAudioSD:  1.5,
-			tierSilent4K: 3.0,
-			tierAudio4K:  3.5,
-		},
-		"veo3.1": {
-			tierSilentSD: 1.0,
-			tierAudioSD:  2.0,
-			tierSilent4K: 2.0,
-			tierAudio4K:  3.0,
-		},
-	}
-	for model, tiers := range cases {
-		for tier, want := range tiers {
-			got := tierRatio(model, tier)
-			if diff := got - want; diff > 1e-9 || diff < -1e-9 {
-				t.Errorf("%s/%s ratio = %v, want %v", model, tier, got, want)
-			}
-		}
-	}
-
-	// 两档的有声倍率必须不同，否则说明分表没生效。
-	if tierRatio("veo3.1-fast", tierAudioSD) == tierRatio("veo3.1", tierAudioSD) {
-		t.Error("fast 与标准档有声倍率不应相同")
-	}
-
-	if got := tierRatio("veo3.1-fast", "unknown"); got != 1 {
-		t.Errorf("未知档位应回落 1, got %v", got)
-	}
-	// 未知模型回落 fast 倍率：取更高的有声倍率，宁可多收也不静默亏损。
-	if got := tierRatio("some-new-model", tierAudioSD); got != 1.5 {
-		t.Errorf("未知模型应回落 fast 倍率 1.5, got %v", got)
-	}
-}
-
-// 官方 USD 价目表与「ModelPrice × tier」的还原关系。ModelPrice 填无声 SD
-// 单价后，四档都应还原成官方价；对不上就是倍率表错了。
-func TestTierRatioReproducesOfficialPrices(t *testing.T) {
-	official := map[string]struct {
-		basePrice float64 // 应配的 ModelPrice（无声 SD 单价）
-		tiers     map[string]float64
-	}{
-		"veo3.1-fast": {0.10, map[string]float64{
-			tierSilentSD: 0.10, tierAudioSD: 0.15,
-			tierSilent4K: 0.30, tierAudio4K: 0.35,
-		}},
-		"veo3.1": {0.20, map[string]float64{
-			tierSilentSD: 0.20, tierAudioSD: 0.40,
-			tierSilent4K: 0.40, tierAudio4K: 0.60,
-		}},
-	}
-	for model, exp := range official {
-		for tier, wantPrice := range exp.tiers {
-			got := exp.basePrice * tierRatio(model, tier)
-			if diff := got - wantPrice; diff > 1e-9 || diff < -1e-9 {
-				t.Errorf("%s/%s = $%.4f/秒, want $%.4f/秒", model, tier, got, wantPrice)
-			}
-		}
-	}
-
-	// 标准档 4 秒有声必须还原成 $1.60（= ¥11.04），这是实测对账锚点。
-	if got := 0.20 * tierRatio("veo3.1", tierAudioSD) * 4; got != 1.60 {
-		t.Errorf("标准档 4 秒有声 = $%.4f, want $1.60", got)
-	}
+// 未知模型、未知档位继续沿用既有回落策略。
+func TestTierRatioFallback(t *testing.T) {
+	assert.Equal(t, 1.0, tierRatio("veo3.1-fast", "unknown"))
+	assert.Equal(t, 1.25, tierRatio("some-new-model", tierAudioSD))
 }
 
 func TestExtractErrorMessage(t *testing.T) {

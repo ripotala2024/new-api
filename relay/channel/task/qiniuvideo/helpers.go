@@ -121,7 +121,7 @@ func resolveResolution(req *relaycommon.TaskSubmitReq) string {
 		for _, key := range []string{"resolution", "quality"} {
 			if v, ok := req.Metadata[key].(string); ok {
 				if s := strings.ToLower(strings.TrimSpace(v)); s != "" {
-					return s
+					return sizeToResolution(s)
 				}
 			}
 		}
@@ -137,11 +137,27 @@ func sizeToResolution(size string) string {
 	}
 	parts := strings.SplitN(s, "x", 2)
 	if len(parts) != 2 {
+		switch s {
+		case "720", "720p":
+			return "720p"
+		case "1080", "1080p":
+			return "1080p"
+		case "2160", "2160p", "4k":
+			return "4k"
+		}
 		return s
 	}
 	w, err := strconv.Atoi(strings.TrimSpace(parts[0]))
 	if err != nil {
 		return s
+	}
+	h, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err != nil {
+		return s
+	}
+	// 用长边识别档位，横屏与竖屏采用相同的分辨率计费。
+	if h > w {
+		w = h
 	}
 	switch {
 	case w >= resolution4KThreshold:
@@ -169,22 +185,24 @@ func is4K(resolution string) bool {
 	return false
 }
 
-// resolveTier 把音频与分辨率两个维度映射成四档计费标识。
-//
-// audioEnabled 为 nil 时按「上游默认生成音频」处理，落到有声档，与
-// buildRequestPayload 显式下传 false 的行为保持一致：两处必须同源，
-// 否则会出现「按无声计费、按有声出片」的净亏。
+// resolveTier 按音频与 720p/1080p/4K 解析六档计费。
+// audioEnabled 为 nil 时跟随上游默认有声，与 buildRequestPayload 一致。
 func resolveTier(audioEnabled *bool, resolution string) string {
 	audio := true
 	if audioEnabled != nil {
 		audio = *audioEnabled
 	}
+	resolution = sizeToResolution(resolution)
 	fourK := is4K(resolution)
 	switch {
 	case audio && fourK:
 		return tierAudio4K
 	case !audio && fourK:
 		return tierSilent4K
+	case audio && resolution == "1080p":
+		return tierAudio1080p
+	case resolution == "1080p":
+		return tierSilent1080p
 	case audio:
 		return tierAudioSD
 	default:
@@ -192,13 +210,7 @@ func resolveTier(audioEnabled *bool, resolution string) string {
 	}
 }
 
-// tierRatio 返回档位相对该模型基准档（无声 SD）的倍率。
-//
-// 以无声 SD 为 1，渠道侧的 ModelPrice 直接填「每秒无声单价」即可在后台调价，
-// 其余三档由本倍率推导，配置项只需维护一个数字。
-//
-// 必须传模型名：fast 与标准档的倍率结构不同（有声 1.5 对 2.0，4K 无声
-// 3.0 对 2.0），共用一张表会让其中一档系统性算错。
+// tierRatio 返回相对该模型无声 720p 基准单价的倍率。
 func tierRatio(modelName string, tier string) float64 {
 	ratios, ok := tierRatiosByModel[strings.TrimSpace(modelName)]
 	if !ok {
