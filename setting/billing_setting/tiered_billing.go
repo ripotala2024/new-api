@@ -13,6 +13,9 @@ const (
 	BillingModeTieredExpr = "tiered_expr"
 	BillingModeField      = "billing_mode"
 	BillingExprField      = "billing_expr"
+	YunwuGrokLiteModel    = "grok-imagine-video1.5-lite"
+	// Task expressions return USD per request. Prices here come from the Yunwu group quote.
+	YunwuGrokLiteExpr = `tier("yunwu", (u("seconds") ?? 0) * (u("resolution") == "1080p" ? 0.0618 : u("resolution") == "720p" ? 0.0132 : 0.00882) + (u("input_images") ?? 0) * 0.00441)`
 )
 
 // BillingSetting is managed by config.GlobalConfig.Register.
@@ -39,20 +42,26 @@ func GetBillingMode(model string) string {
 	if mode, ok := billingSetting.BillingMode[model]; ok {
 		return mode
 	}
+	if model == YunwuGrokLiteModel {
+		return BillingModeTieredExpr
+	}
 	return BillingModeRatio
 }
 
 func GetBillingExpr(model string) (string, bool) {
 	expr, ok := billingSetting.BillingExpr[model]
+	if !ok && model == YunwuGrokLiteModel {
+		return YunwuGrokLiteExpr, true
+	}
 	return expr, ok
 }
 
 func GetBillingModeCopy() map[string]string {
-	return lo.Assign(billingSetting.BillingMode)
+	return lo.Assign(map[string]string{YunwuGrokLiteModel: BillingModeTieredExpr}, billingSetting.BillingMode)
 }
 
 func GetBillingExprCopy() map[string]string {
-	return lo.Assign(billingSetting.BillingExpr)
+	return lo.Assign(map[string]string{YunwuGrokLiteModel: YunwuGrokLiteExpr}, billingSetting.BillingExpr)
 }
 
 func GetPricingSyncData(base map[string]any) map[string]any {

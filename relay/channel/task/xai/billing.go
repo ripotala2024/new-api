@@ -6,6 +6,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -95,10 +96,41 @@ func effectiveResolution(modelName, requested string, hasReferenceImages bool) s
 
 // supports1080p 判定模型是否支持 1080p 输出。
 //
-// 只有 grok-imagine-video-1.5 支持：基础版官方最高 720p；1.5-lite 实测只有
+// 云雾专用别名允许 1080p；其他模型只有 grok-imagine-video-1.5 支持：基础版最高 720p；1.5-lite 实测只有
 // 480p/720p 两个价档，同样没有 1080p。
 func supports1080p(modelName string) bool {
+	if modelName == billing_setting.YunwuGrokLiteModel {
+		return true
+	}
 	return supportsExclusiveFields(modelName) && !isLiteVariant(modelName)
+}
+
+// EstimateUsageFacts uses the transmitted payload, so truncated references and duration
+// are billed once, and aliases/model mappings cannot change the pricing identity.
+func (a *TaskAdaptor) EstimateUsageFacts(c *gin.Context, info *relaycommon.RelayInfo) map[string]any {
+	if info.OriginModelName != billing_setting.YunwuGrokLiteModel {
+		return nil
+	}
+	req, err := relaycommon.GetTaskRequest(c)
+	if err != nil {
+		return nil
+	}
+	payload, err := a.convertToRequestPayload(&req, info)
+	if err != nil {
+		return nil
+	}
+	seconds := defaultEstimateSeconds
+	if payload.Duration != nil {
+		seconds = *payload.Duration
+	}
+	images := len(payload.ReferenceImages) + len(payload.Keyframes)
+	if payload.Image != nil && payload.Image.URL != "" {
+		images++
+	}
+	if payload.LastFrame != nil && payload.LastFrame.URL != "" {
+		images++
+	}
+	return map[string]any{"seconds": float64(seconds), "resolution": payload.Resolution, "input_images": float64(images)}
 }
 
 // supportsExclusiveFields 判定是否为 1.5 系列。
