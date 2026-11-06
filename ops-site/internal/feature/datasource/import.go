@@ -165,6 +165,8 @@ func siteTypeCode(label string) string {
 		return "new-api"
 	case "kiro", "kiro 号池", "kiro号池":
 		return "kiro"
+	case "tinsura", "tinsura 万数", "tinsura万数", "万数":
+		return "tinsura"
 	default:
 		return strings.TrimSpace(label)
 	}

@@ -39,6 +39,8 @@ func siteTypeLabel(t string) string {
 		return "RPA"
 	case "kiro":
 		return "kiro 号池"
+	case "tinsura":
+		return "tinsura 万数"
 	case "new-api", "":
 		return "new-api"
 	default:

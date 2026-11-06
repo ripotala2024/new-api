@@ -52,10 +52,10 @@ func normalizeRPACurrency(cur string) string {
 	}
 }
 
-// normalizeSiteType 归一站点类型：仅 new-api/sub2api/rpa/kimi/teamo/kiro 有效，空/未知归为 new-api。
+// normalizeSiteType 归一站点类型：仅 new-api/sub2api/rpa/kimi/teamo/kiro/tinsura 有效，空/未知归为 new-api。
 func normalizeSiteType(siteType string) string {
 	switch siteType {
-	case "new-api", "sub2api", "rpa", "kimi", "teamo", "kiro":
+	case "new-api", "sub2api", "rpa", "kimi", "teamo", "kiro", "tinsura":
 		return siteType
 	default:
 		return "new-api"
