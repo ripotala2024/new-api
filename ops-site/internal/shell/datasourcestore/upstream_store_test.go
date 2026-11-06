@@ -210,6 +210,7 @@ func TestUpstreamSiteTypeNormalization(t *testing.T) {
 
 	cases := []struct{ in, want string }{
 		{"kiro", "kiro"},
+		{"tinsura", "tinsura"},
 		{"new-api", "new-api"},
 		{"sub2api", "sub2api"},
 		{"rpa", "rpa"},

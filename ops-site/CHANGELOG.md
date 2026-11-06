@@ -2,9 +2,17 @@
 
 本文件记录 ops-site 子站的行为变更。格式参考 Keep a Changelog，版本对应 benchmark 式重构阶段。
 
-## [Unreleased] — tokenaggr 管理员调整令牌额度 / datasource 新增 kiro 号池站点类型
+## [Unreleased] — tokenaggr 管理员调整令牌额度 / datasource 新增 kiro 号池与 tinsura 万数站点类型
 
 ### Added
+- **余额监控新增 `tinsura`（万数）站点类型，查账户级可用余额**（`balance_tinsura.go` 的 `QueryBalanceTinsura`）：Base URL 填 `https://console.tinsura.com`，SK 填 `sk-prov-` 前缀的 Management 管理密钥，鉴权走 `Authorization: Bearer` 头（非 `x-api-key`，与 kiro 不同）。
+  - **取 `available_balance_usd` 而非 `balance_usd`**：前者已扣除 `reserved_usd` / `in_flight_usd` / `pending_settlement_usd`，是「还能发多少请求」的真实口径，与余额告警「够不够继续跑」的语义一致。后者是账面值，有大额在途结算时会显著高于可用额，拿它做阈值判断会漏报低余额。`available` 字段缺失时回退 `balance_usd`，避免上游改版后直接采集失败。
+  - **余额是字符串而非数字**（实测形如 `"0.000000000"`），用 `float64` 直解会 unmarshal 失败，须 `ParseFloat`——与 teamo 同坑。用 `*string` 而非零值判断区分「字段缺失」与「显式 `"0"`」，后者是账户空仓，属合法业务态。
+  - **消耗字段一律留 `nil`**：该站 `/api/v1/usage` 不存在（实测 404），可用的只有 `/api/v1/transactions`（单 Key 维度流水）与 `/api/v1/keys`，都不是账户级消耗口径。与 sub2api/teamo 同样的问题——填进去会让累计消耗断崖，故交由展示层按余额差值推算。
+  - 负余额（欠费）照常入库，仅对称限幅拦异常数据（复用 `maxSub2APIBalance` 的 USD 口径）。
+  - **此前万数走 RPA 抓取，换账号必须进 browser-rpa 的 noVNC 手动登录**（RPA 类型的 `sk` 存适配器名，真账号是浏览器 profile 里的登录态，改库无效）。改走 Management API 后，key 可在「上游站点登记」页在线编辑，编辑时 SK 留空即保留原密文。
+  - 实测连通：`GET /api/v1/balance` 返回 200，「测试连接」与首轮采集均落点成功。
+
 - **余额监控新增 `kiro` 站点类型，查自建 kiro 号池额度**（`balance_kiro.go` 的 `QueryBalanceKiro`）：Base URL 填号池**聚合面板**地址，SK 填面板的 `ADMIN_API_KEY`，鉴权走 `x-api-key` 头。
   - **数据源是聚合面板的 `GET /api/slots/balances`，不是单实例的 `/api/admin/credentials`**：号池是「haproxy + 10 个 kiro-rs 实例」的多实例架构，一个坑位就是一个独立实例。打单实例 admin 接口只会被 haproxy 转到其中某一个实例，拿到单坑视角而非全池——实测北美站走那条路径汇总出 0，而面板实际有 13206.40。聚合面板会并发问全部坑位，口径与面板卡片一致。
   - 响应形如 `{"balances":{"0":null,"2":{"remaining":3254.71,"usageLimit":10000},...}}`，key 为坑位号，value 为 `null` 表示该坑位无可用凭据（面板侧已按「未禁用且失败计数为 0」过滤）或实例不可达。累加非 `null` 坑位的 `remaining` 即全池可用额度。
