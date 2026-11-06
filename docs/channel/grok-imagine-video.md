@@ -2,6 +2,9 @@
 
 本文面向在测试/生产环境配置 `grok-imagine-video` 系列模型的运维人员。
 
+云雾独立报价请使用 `grok-imagine-video1.5-lite`，配置见
+[云雾 Grok Lite 独立配置](yunwu-grok-lite.md)。该别名使用独立表达式，不采用本文的原始 ticks 结算规则。
+
 - **渠道类型**：48（界面显示为 `xAI`）
 - **协议**：xAI 原生异步视频接口，**不是** OpenAI `/v1/videos` 那套
 - **计费口径**：按量（`ModelRatio`）+ 完成后按上游实际花费结算

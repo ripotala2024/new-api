@@ -1,5 +1,7 @@
 package xai
 
+import "github.com/QuantumNous/new-api/setting/billing_setting"
+
 // ModelList 前两个 ID 取自官方 xai_sdk/types/model.py 的 VideoGenerationModel Literal，
 // 与 @ai-sdk/xai 的 index.d.ts 一致。
 //
@@ -10,6 +12,7 @@ var ModelList = []string{
 	"grok-imagine-video",
 	"grok-imagine-video-1.5",
 	"grok-imagine-video-1.5-lite",
+	billing_setting.YunwuGrokLiteModel,
 }
 
 var ChannelName = "xai-video"

@@ -14,6 +14,7 @@ import (
 	taskcommon "github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
@@ -58,6 +59,9 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, err
 	}
+	if info.UpstreamModelName == billing_setting.YunwuGrokLiteModel {
+		info.UpstreamModelName = payload.Model
+	}
 
 	body, err := common.Marshal(payload)
 	if err != nil {
@@ -74,6 +78,9 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, in
 	payload := &videoGenerationRequest{
 		Model:  info.UpstreamModelName,
 		Prompt: req.Prompt,
+	}
+	if payload.Model == billing_setting.YunwuGrokLiteModel {
+		payload.Model = "grok-imagine-video-1.5-lite"
 	}
 
 	var meta struct {
@@ -94,9 +101,27 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, in
 	// resolution 必须经 effectiveResolution 推导后再发出，与 EstimateBilling 共用同一入口，
 	// 否则会出现「按 1080p 预扣而实发 720p」的计费漂移。
 	requested := taskcommon.DefaultString(meta.Resolution, SizeToResolution(req.Size))
-	payload.Resolution = effectiveResolution(info.UpstreamModelName, requested, hasReferenceImages(req))
+	capabilityModel := info.UpstreamModelName
+	if info.OriginModelName == billing_setting.YunwuGrokLiteModel {
+		capabilityModel = billing_setting.YunwuGrokLiteModel
+	}
+	payload.Resolution = effectiveResolution(capabilityModel, requested, hasReferenceImages(req))
 	payload.AspectRatio = taskcommon.DefaultString(meta.AspectRatio, ResolveAspectRatio(req.Size))
 	payload.Duration = ResolveDuration(req)
+	if info.OriginModelName == billing_setting.YunwuGrokLiteModel {
+		if payload.Duration == nil {
+			seconds := defaultEstimateSeconds
+			payload.Duration = &seconds
+		}
+		if *payload.Duration <= 0 {
+			return nil, fmt.Errorf("duration must be positive")
+		}
+		switch payload.Resolution {
+		case resolution480p, resolution720p, resolution1080p:
+		default:
+			return nil, fmt.Errorf("resolution must be 480p, 720p or 1080p")
+		}
+	}
 	payload.GenerateAudio = meta.GenerateAudio
 	payload.User = meta.User
 	payload.Image = ExtractImageRef(req)
@@ -104,7 +129,7 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq, in
 
 	// 超限一律截断不报错，与 duration 超上限的处置一致：让上游按合法值出片
 	// 优于拒绝用户请求。
-	if supportsExclusiveFields(info.UpstreamModelName) {
+	if supportsExclusiveFields(capabilityModel) {
 		payload.LastFrame = meta.LastFrame
 		payload.Keyframes = truncate(validKeyframes(meta.Keyframes, payload.Duration), maxKeyframes)
 		payload.ReferenceAudios = truncate(meta.ReferenceAudios, maxReferenceAudios)
@@ -195,6 +220,9 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 	}
 
 	taskResult := relaycommon.TaskInfo{Code: 0}
+	if resp.Video != nil && resp.Video.Duration > 0 {
+		taskResult.UsageFacts = map[string]any{"seconds": float64(resp.Video.Duration)}
+	}
 
 	// 审核拦截的判定必须在「有 url 即成功」之前：被拦截的内容即便上游同时给了 url
 	// 也不应作为成功交付。
