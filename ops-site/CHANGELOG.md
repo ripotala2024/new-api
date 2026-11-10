@@ -5,6 +5,7 @@
 ## [Unreleased] — tokenaggr 管理员调整令牌额度 / datasource 新增 kiro 号池与 tinsura 万数站点类型
 
 ### Added
+- **tokenaggr 支持按当前站点和筛选条件导出全部令牌**：新增 UTF-8 BOM CSV 下载，自动遍历所有分页，导出包含 `TokenRow` 的非敏感字段；Key 仍仅使用主站返回的脱敏值，上游分页失败时不生成半截文件。
 - **余额监控新增 `tinsura`（万数）站点类型，查账户级可用余额**（`balance_tinsura.go` 的 `QueryBalanceTinsura`）：Base URL 填 `https://console.tinsura.com`，SK 填 `sk-prov-` 前缀的 Management 管理密钥，鉴权走 `Authorization: Bearer` 头（非 `x-api-key`，与 kiro 不同）。
   - **取 `available_balance_usd` 而非 `balance_usd`**：前者已扣除 `reserved_usd` / `in_flight_usd` / `pending_settlement_usd`，是「还能发多少请求」的真实口径，与余额告警「够不够继续跑」的语义一致。后者是账面值，有大额在途结算时会显著高于可用额，拿它做阈值判断会漏报低余额。`available` 字段缺失时回退 `balance_usd`，避免上游改版后直接采集失败。
   - **余额是字符串而非数字**（实测形如 `"0.000000000"`），用 `float64` 直解会 unmarshal 失败，须 `ParseFloat`——与 teamo 同坑。用 `*string` 而非零值判断区分「字段缺失」与「显式 `"0"`」，后者是账户空仓，属合法业务态。
