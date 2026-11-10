@@ -4,6 +4,7 @@ import type {
   AvailabilityResponse,
   ConfigResponse,
   DetailResponse,
+  ManualTestRow,
   ModelCatalogResponse,
   OverviewResponse,
   ProbesResponse,
@@ -19,9 +20,14 @@ interface ErrorPayload {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  // FormData 必须让浏览器自己填 Content-Type：multipart 的 boundary 由它生成，
+  // 手设 application/json 会把 boundary 冲掉，服务端随即解析失败。
+  const isForm = init?.body instanceof FormData;
   const resp = await fetch(path, {
     ...init,
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
+    headers: isForm
+      ? { ...init?.headers }
+      : { 'Content-Type': 'application/json', ...init?.headers },
   });
 
   if (!resp.ok) {
@@ -175,3 +181,23 @@ export const purgeAvailGroup = (tier: string, group: string) =>
     method: 'POST',
     body: JSON.stringify({ tier, group }),
   });
+
+/** 人工实测总览。仅管理员可取。 */
+export const fetchManualTests = () =>
+  request<{ items: ManualTestRow[] }>('/api/manual-tests');
+
+/**
+ * 保存一条人工实测结果。创建与更新共用这一个端点。
+ *
+ * form 不带 image 字段时只改结论、日期与开关（Settings 里拨开关走的就是
+ * 这条路），库里没有该组合则服务端回 400。
+ */
+export const saveManualTest = (form: FormData) =>
+  request<{ status: string }>('/api/manual-tests', { method: 'POST', body: form });
+
+/** 删一条人工实测结果及其截图。幂等。 */
+export const deleteManualTest = (tier: string, model: string) => {
+  // 必经 URLSearchParams：模型名含 "/"，手拼 query 会在路由层就错开。
+  const q = new URLSearchParams({ tier, model });
+  return request<{ status: string }>(`/api/manual-tests?${q}`, { method: 'DELETE' });
+};

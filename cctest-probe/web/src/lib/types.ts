@@ -77,10 +77,52 @@ export interface TokenAudit {
   anomalies?: string[];
 }
 
+/**
+ * 人工智力测试结果。只在该组合配过截图、且（对访客）开关打开时存在。
+ *
+ * public_visible 只对管理员下发：访客拿不到不可见的条目，这个字段对他们
+ * 恒为 true，给出来只会让人以为还有别的状态。
+ */
+export interface ManualTestView {
+  image_url: string;
+  /** 卡面缩略图。缩略图文件缺失时字段消失（旧记录补生成之前就是这样）。 */
+  thumb_url?: string;
+  conclusion: string;
+  tested_on: string;
+  /**
+   * 人工给的 0-100 分。没填时字段消失。
+   *
+   * 判「有没有填」必须用 `score !== undefined` 而不是真值判断：
+   * 0 分是合法取值，`if (score)` 会把它当成没填。
+   */
+  score?: number;
+  public_visible?: boolean;
+}
+
 export interface ComboModel {
   skip_reason?: string;
   model: string;
   latest: RunView | null;
+  manual_test?: ManualTestView;
+}
+
+/** Settings 人工实测总览的一行。仅管理员可取。 */
+export interface ManualTestRow {
+  tier_id: string;
+  tier_name: string;
+  parent_tier_name?: string;
+  model: string;
+  image_url: string;
+  conclusion: string;
+  tested_on: string;
+  public_visible: boolean;
+  /** 0-100，或 -1 表示未填（这张表只给管理员，故原样下发哨兵值）。 */
+  score: number;
+  /** 库里有记录但图片文件不在。页面要标出来并给删除入口，不能显示破图。 */
+  image_missing: boolean;
+  /** 该组合已不在当前配置里（yaml 删了档位或移出了模型）。 */
+  orphan: boolean;
+  updated_at: number;
 }
 
 export interface TierView {
