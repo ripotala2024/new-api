@@ -1,10 +1,15 @@
 package tokenaggr
 
 import (
+	"bytes"
+	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/upstream"
 )
@@ -24,15 +29,7 @@ func New(up func(stationID string) upstream.Upstream, audit func(string, string,
 // 无过滤走 TokenList，有过滤走 TokenSearch，代理主站官方 REST（key 已脱敏）。
 func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	f := upstream.TokenFilter{
-		Keyword:  q.Get("keyword"),
-		Token:    q.Get("token"),
-		Username: q.Get("username"),
-		Group:    q.Get("group"),
-	}
-	if s, _ := strconv.Atoi(q.Get("status")); s > 0 {
-		f.Status = s
-	}
+	f := parseTokenFilter(q)
 	page, _ := strconv.Atoi(q.Get("p"))
 	if page <= 0 {
 		page = 1
@@ -50,16 +47,7 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var (
-		rows  []upstream.TokenRow
-		total int64
-		err   error
-	)
-	if tokenFilterEmpty(f) {
-		rows, total, err = up.TokenList(r.Context(), page, pageSize)
-	} else {
-		rows, total, err = up.TokenSearch(r.Context(), f, page, pageSize)
-	}
+	rows, total, err := fetchTokenPage(r.Context(), up, f, page, pageSize)
 	if err != nil {
 		writeUpstreamErr(w, err)
 		return
@@ -79,9 +67,152 @@ func (h *Handler) Query(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, QueryResult{Items: items, Total: total, Page: page, PageSize: pageSize})
 }
 
+func parseTokenFilter(q url.Values) upstream.TokenFilter {
+	f := upstream.TokenFilter{
+		Keyword:  q.Get("keyword"),
+		Token:    q.Get("token"),
+		Username: q.Get("username"),
+		Group:    q.Get("group"),
+	}
+	if s, _ := strconv.Atoi(q.Get("status")); s > 0 {
+		f.Status = s
+	}
+	return f
+}
+
+func fetchTokenPage(ctx context.Context, up upstream.Upstream, f upstream.TokenFilter, page, pageSize int) ([]upstream.TokenRow, int64, error) {
+	if tokenFilterEmpty(f) {
+		return up.TokenList(ctx, page, pageSize)
+	}
+	return up.TokenSearch(ctx, f, page, pageSize)
+}
+
 // tokenFilterEmpty 判断是否无任何过滤条件（决定走 List 还是 Search）。
 func tokenFilterEmpty(f upstream.TokenFilter) bool {
 	return f.Keyword == "" && f.Token == "" && f.Username == "" && f.Group == "" && f.Status == 0
+}
+
+const maxExportPages = 10000
+
+// Export GET /f/tokenaggr/api/export 导出当前筛选条件命中的全部令牌为 CSV。
+func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	up := h.resolveUpstream(w, q.Get("station"))
+	if up == nil {
+		return
+	}
+
+	rows, err := fetchAllTokens(r.Context(), up, parseTokenFilter(q))
+	if err != nil {
+		if _, ok := err.(*upstream.UpstreamError); ok {
+			writeUpstreamErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			"error": err.Error(),
+			"code":  "token_export_failed",
+		})
+		return
+	}
+
+	data, err := encodeTokenCSV(rows)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="tokenaggr_export.csv"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func fetchAllTokens(ctx context.Context, up upstream.Upstream, f upstream.TokenFilter) ([]upstream.TokenRow, error) {
+	all := make([]upstream.TokenRow, 0)
+	var total int64
+	for page := 1; page <= maxExportPages; page++ {
+		rows, pageTotal, err := fetchTokenPage(ctx, up, f, page, maxPageSize)
+		if err != nil {
+			return nil, err
+		}
+		if pageTotal < 0 {
+			return nil, fmt.Errorf("上游返回了无效的令牌总数")
+		}
+		if page == 1 {
+			total = pageTotal
+			if total > int64(maxExportPages*maxPageSize) {
+				return nil, fmt.Errorf("令牌数量超过单次导出上限")
+			}
+		} else if pageTotal != total {
+			return nil, fmt.Errorf("导出期间令牌总数发生变化")
+		}
+
+		if len(rows) == 0 {
+			if int64(len(all)) == total {
+				return all, nil
+			}
+			return nil, fmt.Errorf("上游返回了不完整的令牌分页")
+		}
+		all = append(all, rows...)
+		if int64(len(all)) > total {
+			return nil, fmt.Errorf("上游令牌分页数量超过总数")
+		}
+		if int64(len(all)) == total {
+			return all, nil
+		}
+		if len(rows) < maxPageSize {
+			return nil, fmt.Errorf("上游返回了不完整的令牌分页")
+		}
+	}
+	return nil, fmt.Errorf("令牌数量超过单次导出页数上限")
+}
+
+var tokenCSVHeader = []string{
+	"id", "name", "key", "status", "status_name", "username", "group", "remain_quota", "used_quota",
+	"unlimited_quota", "expired_time", "created_time", "accessed_time", "rpm_limit", "model_limits_enabled",
+	"model_limits", "allow_ips", "remark", "dept_name", "groups", "smart_route_enabled", "cross_group_retry",
+	"channel_route_enabled", "channel_route_id", "dept_id",
+}
+
+func encodeTokenCSV(rows []upstream.TokenRow) ([]byte, error) {
+	var buf bytes.Buffer
+	_, _ = buf.Write([]byte{0xEF, 0xBB, 0xBF})
+	writer := csv.NewWriter(&buf)
+	if err := writer.Write(tokenCSVHeader); err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if err := writer.Write(tokenCSVRecord(row)); err != nil {
+			return nil, err
+		}
+	}
+	writer.Flush()
+	if err := writer.Error(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func tokenCSVRecord(t upstream.TokenRow) []string {
+	return []string{
+		strconv.FormatInt(t.ID, 10), t.Name, t.Key, strconv.Itoa(t.Status), tokenStatusName(t.Status), t.Username, t.Group,
+		strconv.FormatInt(t.RemainQuota, 10), strconv.FormatInt(t.UsedQuota, 10), strconv.FormatBool(t.UnlimitedQuota),
+		exportTime(t.ExpiredTime, true), exportTime(t.CreatedTime, false), exportTime(t.AccessedTime, false),
+		strconv.FormatInt(t.RPMLimit, 10), strconv.FormatBool(t.ModelLimitsEnabled), t.ModelLimits, t.AllowIps, t.Remark,
+		t.DeptName, t.Groups, strconv.FormatBool(t.SmartRouteEnabled), strconv.FormatBool(t.CrossGroupRetry),
+		strconv.FormatBool(t.ChannelRouteEnabled), strconv.FormatInt(t.ChannelRouteID, 10), strconv.FormatInt(t.DeptID, 10),
+	}
+}
+
+func exportTime(sec int64, expiry bool) string {
+	if expiry && sec == -1 {
+		return "永不过期"
+	}
+	if sec <= 0 {
+		return "-"
+	}
+	return time.Unix(sec, 0).UTC().Format(time.RFC3339)
 }
 
 // Currency GET /f/tokenaggr/api/currency?station=xxx 代理主站计费展示配置。
