@@ -153,10 +153,39 @@ vim .env
 | 判定 / 总分 / 趋势 | ✅ 全量照实 | ✅ |
 | 归因结论（预测模型、概率、是否被换） | ✅ | ✅ |
 | 11 维明细 / tokenAudit / 错因 / 原始 JSON | ❌ | ✅ |
+| 人工实测截图 | 仅该条开关打开时 | ✅ 全部 |
+| 上传 / 删除人工实测 | ❌ | ✅ |
 
 **异常结果对外全量照实**，不筛不美化。只公开好结果的话，客户一对比 cctest 公共数据就发现不一致，信任反而崩塌。
 
 登录用独立管理密码（`CCP_ADMIN_PASSWORD`），不复用主站令牌。
+
+## 人工智力测试截图
+
+机器检测回答的是「这个模型是不是被换掉了」，不回答「它到底聪不聪明」。有些掺假不表现为指纹异常，只表现为答题质量下滑；也有客户不信机器分数、要看具体题目的实际作答。这两种情况都要人去实测然后截图。
+
+这个功能就是把那张截图放到看板上，和机器分数并列展示。
+
+- **粒度是「档位 × 模型」**，每条独立开关。绝大多数模型不会配——人工实测要花人的时间，而几百个组合里只有几条配过，所以**没配过的卡片与之前逐像素一致**，不留占位。
+- **只保留最新一张**，重传即替换，不做历史版本。一个组合一张图，要展示多道题就自己拼成长图。
+- **不参与机器评分**：不进总分、不进趋势折线、不改判定标签。它是并列的第二个证据来源。
+- **不受 `public.retention_days` 约束**：机器检测是自动产生的连续流，90 天窗口防的是「拿很旧的自动记录当现状」；人工实测是人主动放上去的一张名片，何时下架是人的判断。
+- 机器测不了的模型（Bedrock 组、图片模型、已停检分组）**允许**配人工实测——那恰恰是最需要人测的地方。这与「立即深测」的规则故意不一致，不要「顺手统一」。
+
+管理入口两处：看板卡片上就地上传（图标在雷电按钮旁），以及 `检测配置 → 人工实测` 的总览表格（可一眼看出哪些配了、哪些没开、哪些图丢了）。该表格的改动**立即生效**，不走统一保存。
+
+端点：
+
+| 端点 | 权限 | 说明 |
+|---|---|---|
+| `GET /api/manual-tests/image?tier=&model=&v=` | 公开（双重闸门） | 吐截图。非管理员须同时满足「该条开关打开」**且**「该组合对访客可见」，任一不过回 404 |
+| `GET /api/manual-tests` | 仅管理员 | 总览，含 `image_missing` / `orphan` 标记 |
+| `POST /api/manual-tests` | 仅管理员 | 创建或更新（multipart；省略 `image` 即只改结论、日期与开关） |
+| `DELETE /api/manual-tests?tier=&model=` | 仅管理员 | 删记录与截图，幂等 |
+
+图片端点的第二道闸门不可省：文件名是 `sha256(档位+模型)` 的确定值，知道组合名就能算出来。只判条目开关的话，一个 `public_hidden` 分组的截图仍会对外可取。
+
+上传限制：PNG / JPEG / WebP（按**内容**嗅探，不看文件名与声称的 Content-Type），单张 ≤ 5 MiB，结论 ≤ 120 字（按字符计，不是字节），实测日期不得晚于今天。新建时对外开关**默认关**——草稿图直接上公开面不可逆，多拨一次开关是可逆的。
 
 ## 三条实测结论（照官方文档写会错）
 
@@ -216,11 +245,25 @@ internal/cron/        5 字段 cron 解析与触发判定（独立成包避免�
 internal/cctest/      cctest.ai API client（仅标准库）
 internal/store/       SQLite schema、迁移、读写
 internal/scheduler/   两档节奏触发、并发闸门、任务状态机、重启恢复
+internal/manualimg/   人工实测截图的文件存储（哈希文件名、类型嗅探、原子替换）
 internal/httpapi/     REST 端点、鉴权、统一脱敏出口
 internal/web/         go:embed 前端产物
 web/                  React 19 + antd 5 + Vite 前端
-data/                 SQLite 文件（挂卷）
+data/                 SQLite 文件 + manual-tests/ 截图目录（挂卷）
 ```
+
+### ⚠️ 挂卷里现在有两类数据，必须一起备份
+
+```
+data/probe.db          检测记录、配置版本、人工实测元数据
+data/manual-tests/     人工实测截图文件（库里只存文件名）
+```
+
+只恢复 `probe.db` 会让所有人工实测变成「图片文件缺失」——库里有记录、文件不在。页面会降级显示并给删除入口（不会显示破图，也不会自动删记录，因为结论与日期是人写的，可能只是挂卷没挂上来），但截图本身找不回来。
+
+截图目录的位置由 `CCP_DB_PATH` 推导（同级的 `manual-tests/`），**刻意不单独给环境变量**：两个独立路径配置几乎一定会被配到两个卷上，而那正是上面这种不一致的来源。
+
+注：本仓库目前没有自动备份流程（k8s 用 hostPath，CI 只管构建推镜像）。这是本功能第一次让挂卷里出现第二类需要备份的东西。
 
 与主站**零代码耦合**：不 import 主站任何包，不读它的数据库。检测请求由 cctest 用我们提供的 sk 发起。
 
@@ -295,12 +338,20 @@ done
 
 # 这些必须 401
 # /api/settings 的 GET 也要挡：它回传档位节奏、模型清单与变更历史。
-for ep in /api/history /api/runs/1/raw /api/settings; do
+# /api/manual-tests 的 GET 也要挡：它回传孤儿条目与文件缺失标记。
+for ep in /api/history /api/runs/1/raw /api/settings /api/manual-tests; do
   curl -s -o /dev/null -w '%{http_code}\n' "$B$ep"
 done
-for ep in /api/probe /api/settings; do
+for ep in /api/probe /api/settings /api/manual-tests; do
   curl -s -o /dev/null -w '%{http_code}\n' -X POST "$B$ep"
 done
+curl -s -o /dev/null -w '%{http_code}\n' -X DELETE "$B/api/manual-tests?tier=t&model=m"
+
+# 人工实测截图：把一个**开关关着**的组合填进去，必须 404（不是 403，也不是 200）。
+# 这条核的是条目开关与分组可见性两道闸门都在生效——文件名是
+# sha256(档位+模型) 的确定值，闸门漏了就等于截图裸奔。
+curl -s -o /dev/null -w '%{http_code}\n' \
+  "$B/api/manual-tests/image?tier=<关着的档位>&model=<模型>"
 ```
 
 脱敏在服务端执行（`internal/httpapi/sanitize.go` 是唯一允许产出对外记录的出口），单测也覆盖了端点级遍历。但装配环节——中间件顺序、路由注册——正是单测照不到而最容易出错的地方，所以这一步要在真实镜像上做。

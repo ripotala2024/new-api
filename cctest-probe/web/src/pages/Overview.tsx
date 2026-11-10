@@ -1,9 +1,16 @@
-import { LoadingOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import {
+  LoadingOutlined,
+  PictureOutlined,
+  ReloadOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons';
 import { Button, Popconfirm, Spin, Tabs, Tag, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { testingI18n } from '../lib/testing-i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import ManualTestForm from '../components/ManualTestForm';
+import ManualTestModal from '../components/ManualTestModal';
 import QualityTrendLine from '../components/QualityTrendLine';
 import VerdictTag from '../components/VerdictTag';
 import {
@@ -30,6 +37,10 @@ export default function Overview() {
   const [probing, setProbing] = useState<string | null>(null);
   const [submittingBatch, setSubmittingBatch] = useState(false);
   const [batch, setBatch] = useState<QualityBatch | null>(null);
+  // 正在编辑人工实测的组合。null 表示表单关着。
+  // 提到页面级而非卡片级：一次只该有一个表单开着，而卡片各自持有状态
+  // 就要靠额外协调才能保证这件事。
+  const [editingManual, setEditingManual] = useState<{ tier: string; model: string } | null>(null);
   const lastBatch = useRef<QualityBatch | null>(null);
   const probingAll = batch?.running ?? false;
 
@@ -280,33 +291,94 @@ export default function Overview() {
             </div>
           )}
 
-          {/* 每档一个卡片网格：四个模型宽屏一行铺开，窄屏自动折行 */}
-          <div className="model-grid">
-            {tier.models.map((m) => (
-              <ModelCard
-                key={m.model}
-                tierID={tier.id}
-                view={m}
-                unsupportedMessage={
-                  tier.name === '1-Claude专属1-AWS直连' ? 'Bedrock quality unsupported' : undefined
-                }
-                isAdmin={isAdmin}
-                busy={
-                  !m.skip_reason &&
-                  (probing === `${tier.id}|${m.model}` ||
-                    (probingAll && batchJobs.get(`${tier.id}|${m.model}`) === 'running'))
-                }
-                queued={probingAll && batchJobs.get(`${tier.id}|${m.model}`) === 'queued'}
-                locked={probing !== null || probingAll}
-                inBatch={probingAll && (batch?.id ?? 0) > 0}
-                onProbe={handleProbe}
-              />
-            ))}
-          </div>
+          {/* 带人工实测的卡片单独成组，排在后面。
+
+              只给人工实测组出小标题，普通卡片那组不出：普通卡片是默认形态、
+              占绝大多数，给它标一行「仅机器检测」等于在每个档位顶上重复一句
+              废话。两组都非空时才出标题，否则单组场景下标题也是噪音。 */}
+          {splitByManual(tier.models).map(([label, models]) =>
+            models.length === 0 ? null : (
+              <div className="model-group" key={label || 'plain'}>
+                {label && hasBothGroups(tier.models) && (
+                  <div className="model-group-head muted">{t(label)}</div>
+                )}
+                {/* 每档一个卡片网格：四个模型宽屏一行铺开，窄屏自动折行 */}
+                <div className="model-grid">
+                  {models.map((m) => (
+                    <ModelCard
+                      key={m.model}
+                      tierID={tier.id}
+                      view={m}
+                      unsupportedMessage={
+                        tier.name === '1-Claude专属1-AWS直连' ? 'Bedrock quality unsupported' : undefined
+                      }
+                      isAdmin={isAdmin}
+                      busy={
+                        !m.skip_reason &&
+                        (probing === `${tier.id}|${m.model}` ||
+                          (probingAll && batchJobs.get(`${tier.id}|${m.model}`) === 'running'))
+                      }
+                      queued={probingAll && batchJobs.get(`${tier.id}|${m.model}`) === 'queued'}
+                      locked={probing !== null || probingAll}
+                      inBatch={probingAll && (batch?.id ?? 0) > 0}
+                      onProbe={handleProbe}
+                      onEditManual={
+                        isAdmin
+                          ? (tier, model) => setEditingManual({ tier, model })
+                          : undefined
+                      }
+                    />
+                  ))}
+                </div>
+              </div>
+            ),
+          )}
         </section>
       ))}
+
+      {/* 表单挂在页面级：卡片只负责发起，不持有表单状态。 */}
+      {editingManual && (
+        <ManualTestForm
+          tierID={editingManual.tier}
+          model={editingManual.model}
+          current={manualTestOf(tiers, editingManual.tier, editingManual.model)}
+          open
+          onClose={() => setEditingManual(null)}
+          // 必须重新拉数据而不是改本地 state：image_url 的 v 参数由服务端
+          // 按新 updated_at 生成，本地拼不出来，拼错就会继续显示旧图的缓存。
+          onSaved={() => void load()}
+        />
+      )}
     </div>
   );
+}
+
+/** 从已加载的看板数据里取某组合当前的人工实测结果。 */
+function manualTestOf(tiers: TierView[], tier: string, model: string) {
+  return tiers
+    .find((t) => t.id === tier)
+    ?.models.find((m) => m.model === model)?.manual_test;
+}
+
+/**
+ * splitByManual 把一档的模型分成「普通」与「有人工实测」两组，普通的在前。
+ *
+ * 普通卡片保持在原位：它们是这个页面的主体，顺序一直如此，把少数几张
+ * 带实测的插到前面会让熟悉这块的人每次都要重新找自己常看的那几个模型。
+ *
+ * 空标签表示「这组不出标题」。组内保持配置里的模型顺序，不另行排序——
+ * 打乱顺序会让同一个模型在不同档位出现在不同位置。
+ */
+function splitByManual(models: ComboModel[]): [string, ComboModel[]][] {
+  return [
+    ['', models.filter((m) => !m.manual_test)],
+    ['Manual test group scored', models.filter((m) => m.manual_test)],
+  ];
+}
+
+/** 两组都非空。只有这时才给人工实测组出小标题。 */
+function hasBothGroups(models: ComboModel[]): boolean {
+  return models.some((m) => m.manual_test) && models.some((m) => !m.manual_test);
 }
 
 /**
@@ -327,6 +399,7 @@ function ModelCard({
   inBatch,
   queued,
   onProbe,
+  onEditManual,
 }: {
   tierID: string;
   view: ComboModel;
@@ -338,11 +411,15 @@ function ModelCard({
   inBatch: boolean;
   queued: boolean;
   onProbe: (tier: string, model: string) => void;
+  /** 管理员才传。打开上传/编辑表单。 */
+  onEditManual?: (tier: string, model: string) => void;
 }) {
   const { t } = useTranslation(undefined, { i18n: testingI18n });
+  const [manualOpen, setManualOpen] = useState(false);
   const run = view.latest;
   const model = view.model;
   const tone = runTone(run);
+  const manual = view.manual_test;
 
   // 左侧色条的四态。异常与"未测到"必须能一眼区分：
   // 前者是目标站真的有问题，后者只是我们没拿到数据，不该一起标红。
@@ -382,23 +459,104 @@ function ModelCard({
             title="立即深测"
           />
         )}
-      </div>
-
-      {/* 不支持检测的模型不给气泡：历史里可能还留着启用期的记录，但它描述的
-          已经不是当前状态，摆出来等于让人按一份作废的分数判断线路。
-          卡面只留"暂不支持质量检测"一个结论，hover 不响应。 */}
-      <div className="mcard-score-wrap">
-        <span className={`mcard-score score-${tone}`}>
-          {view.skip_reason ? '—' : formatScore(run?.total_score)}
-        </span>
-        {view.skip_reason ? (
-          <Tag style={{ whiteSpace: 'normal', minWidth: 0 }}>
-            {t(unsupportedMessage ?? 'quality_unsupported')}
-          </Tag>
-        ) : (
-          <VerdictTag run={run} />
+        {/* 上传入口恒在（与查看按钮不同，后者只在已配置时出现）。
+            刻意不受 skip_reason 约束：机器测不了的模型恰恰最需要人工实测。 */}
+        {isAdmin && onEditManual && (
+          <Button
+            className="mcard-probe"
+            size="small"
+            type="text"
+            icon={<PictureOutlined />}
+            onClick={() => onEditManual(tierID, model)}
+            title={manual ? '编辑人工实测结果' : '上传人工实测结果'}
+          />
         )}
       </div>
+
+      {/* 分数区与缩略图左右并排，缩略图占右侧那块空白。
+          缩略图高度压在「分数行 + 时间戳」之内，所以带实测的卡与不带的
+          一样高，等高网格不会被撑开，趋势图也照旧留在卡底。 */}
+      <div className="mcard-body">
+        <div className="mcard-body-main">
+          {/* 不支持检测的模型不给气泡：历史里可能还留着启用期的记录，但它描述的
+              已经不是当前状态，摆出来等于让人按一份作废的分数判断线路。
+              卡面只留"暂不支持质量检测"一个结论，hover 不响应。 */}
+          <div className="mcard-score-wrap">
+            <span className={`mcard-score score-${tone}`}>
+              {view.skip_reason ? '—' : formatScore(run?.total_score)}
+            </span>
+            {view.skip_reason ? (
+              <Tag style={{ whiteSpace: 'normal', minWidth: 0 }}>
+                {t(unsupportedMessage ?? 'quality_unsupported')}
+              </Tag>
+            ) : (
+              <VerdictTag run={run} />
+            )}
+          </div>
+
+          {/* 人工实测徽标。独占一行而不是挤在评级标签旁边：那一行 baseline
+              对齐，多一块会把卡片撑高，而同行其他卡会跟着变高。
+              也不压在缩略图上——截图底色不受控（这批图有深有浅），
+              压图的文字没有一个颜色能在所有图上都看清。 */}
+          {manual && (
+            <div
+              className="mcard-manual-tag"
+              title={
+                manual.public_visible === false
+                  ? t('Manual test not public help')
+                  : undefined
+              }
+            >
+              {t('Manual test')}
+              {/* !== undefined 而非真值判断：0 分是合法取值，
+                  `manual.score ?` 会把一个真实的 0 分判成「没填」。 */}
+              {manual.score !== undefined && (
+                <b className="mcard-manual-num">{manual.score} 分</b>
+              )}
+              {/* 管理员要能在看板上一眼看出哪些配了但没开，不必逐个点开。 */}
+              {manual.public_visible === false && (
+                <span className="mcard-manual-off">{t('Manual test not public')}</span>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* thumb_url 缺失时整块不渲染——旧记录在补生成缩略图之前没有这个
+            字段，挂一个 404 的 <img> 会显示成破图，而左侧徽标已经说明了
+            "这个组合有人工实测"。 */}
+        {manual?.thumb_url && (
+          <button
+            type="button"
+            className="mcard-manual"
+            onClick={() => setManualOpen(true)}
+            aria-label={t('Manual test screenshot', { model })}
+          >
+            <img
+              className="mcard-manual-thumb"
+              src={manual.thumb_url}
+              alt={t('Manual test screenshot', { model })}
+              loading="lazy"
+            />
+          </button>
+        )}
+      </div>
+
+      {manual && (
+        <ManualTestModal
+          model={model}
+          view={manual}
+          open={manualOpen}
+          onClose={() => setManualOpen(false)}
+          onEdit={
+            onEditManual
+              ? () => {
+                  setManualOpen(false);
+                  onEditManual(tierID, model);
+                }
+              : undefined
+          }
+        />
+      )}
 
       {/* 检测进行中时盖掉时间戳：此刻"12 分钟前检测"指的是上一轮的旧结果，
           与卡上同时转着的 loading 并排会让人以为新结果已经出来了。 */}

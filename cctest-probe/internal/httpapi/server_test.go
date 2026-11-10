@@ -18,6 +18,7 @@ import (
 
 	"github.com/QuantumNous/new-api/cctest-probe/internal/catalog"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/manualimg"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/scheduler"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/settings"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
@@ -58,6 +59,9 @@ type serverFixture struct {
 	catalog      *fakeCatalog
 	auth         *Auth
 	live         *settings.Live
+	// images 指向测试专属的临时目录。人工实测的测试要直接往里塞文件，
+	// 以及在「文件缺失」场景里把它删掉。
+	images *manualimg.Store
 }
 
 func newServerFixture(t *testing.T, tweaks ...func(*config.Config)) *serverFixture {
@@ -114,10 +118,12 @@ func newServerFixture(t *testing.T, tweaks ...func(*config.Config)) *serverFixtu
 	availTrigger := &fakeAvailTrigger{}
 	cat := &fakeCatalog{}
 	auth := NewAuth(testPassword, logger)
-	h := NewServer(live, st, trigger, availTrigger, cat, auth, logger)
+	images := manualimg.New(filepath.Join(t.TempDir(), "manual-tests"))
+	h := NewServer(live, st, trigger, availTrigger, cat, auth, images, logger)
 
 	return &serverFixture{handler: h, store: st, trigger: trigger,
-		availTrigger: availTrigger, catalog: cat, auth: auth, live: live}
+		availTrigger: availTrigger, catalog: cat, auth: auth, live: live,
+		images: images}
 }
 
 // fakeCatalog 替掉真实的 /v1/models 拉取。

@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/QuantumNous/new-api/cctest-probe/internal/manualimg"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/settings"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
 )
@@ -25,9 +26,11 @@ import (
 // 用标准库 ServeMux：Go 1.22+ 支持方法前缀与路径参数，这个规模的路由表
 // 不需要第三方 router。
 func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
-	availTrigger AvailTrigger, cat Catalog, auth *Auth, logger *slog.Logger) http.Handler {
+	availTrigger AvailTrigger, cat Catalog, auth *Auth,
+	images *manualimg.Store, logger *slog.Logger) http.Handler {
 	s := &Server{live: live, store: st, trigger: trigger,
-		availTrigger: availTrigger, catalog: cat, auth: auth, logger: logger}
+		availTrigger: availTrigger, catalog: cat, auth: auth,
+		images: images, logger: logger}
 
 	mux := http.NewServeMux()
 
@@ -54,6 +57,9 @@ func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
 	mux.Handle("GET /api/runs", s.publicGate(http.HandlerFunc(s.handleRuns)))
 	mux.Handle("GET /api/availability", s.publicGate(http.HandlerFunc(s.handleAvailability)))
 	mux.Handle("GET /api/availability/probes", s.publicGate(http.HandlerFunc(s.handleAvailabilityProbes)))
+	// 人工实测截图。内容按角色脱敏，且 handler 内对非管理员另有两道
+	// 可见性闸门（条目开关 + 分组可见性），见 handleManualTestImage。
+	mux.Handle("GET /api/manual-tests/image", s.publicGate(http.HandlerFunc(s.handleManualTestImage)))
 
 	// 仅管理员
 	mux.Handle("GET /api/history", auth.RequireAdmin(http.HandlerFunc(s.handleHistory)))
@@ -61,6 +67,13 @@ func NewServer(live *settings.Live, st *store.Store, trigger Trigger,
 	mux.Handle("POST /api/probe", auth.RequireAdmin(http.HandlerFunc(s.handleProbe)))
 	mux.Handle("GET /api/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleBatchStatus)))
 	mux.Handle("POST /api/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleProbeAll)))
+	// 人工实测总览，供 Settings 表格使用。GET 也要鉴权：它下发孤儿条目与
+	// 文件缺失标记，对公开面没有用处，只会多暴露一层内部状态。
+	mux.Handle("GET /api/manual-tests", auth.RequireAdmin(http.HandlerFunc(s.handleManualTests)))
+	// 人工实测写路径。POST 同时承担创建与更新（省略 image 即只改文本与开关），
+	// 故 Settings 里拨开关也走它，不另开 PATCH。
+	mux.Handle("POST /api/manual-tests", auth.RequireAdmin(http.HandlerFunc(s.handleManualTestSave)))
+	mux.Handle("DELETE /api/manual-tests", auth.RequireAdmin(http.HandlerFunc(s.handleManualTestDelete)))
 	mux.Handle("POST /api/availability/probe", auth.RequireAdmin(http.HandlerFunc(s.handleAvailabilityProbe)))
 	mux.Handle("POST /api/availability/probe-all", auth.RequireAdmin(http.HandlerFunc(s.handleAvailabilityProbeAll)))
 	// 清除一个分组的探针历史与状态。不可逆，前端须二次确认。
@@ -119,8 +132,8 @@ func (s *Server) publicGate(next http.Handler) http.Handler {
 // 测试用 NewServer，生产用这个。
 func NewServerWithStatic(live *settings.Live, st *store.Store, trigger Trigger,
 	availTrigger AvailTrigger, cat Catalog, auth *Auth,
-	logger *slog.Logger, static http.Handler) http.Handler {
-	api := NewServer(live, st, trigger, availTrigger, cat, auth, logger)
+	images *manualimg.Store, logger *slog.Logger, static http.Handler) http.Handler {
+	api := NewServer(live, st, trigger, availTrigger, cat, auth, images, logger)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(r.URL.Path) >= 4 && r.URL.Path[:4] == "/api" {
