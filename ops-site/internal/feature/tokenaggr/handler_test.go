@@ -1,7 +1,9 @@
 package tokenaggr
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,12 +15,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type tokenPage struct {
+	rows  []upstream.TokenRow
+	total int64
+	err   error
+}
+
 type fakeUp struct {
 	listCalled   bool
 	searchCalled bool
 	gotFilter    upstream.TokenFilter
 	gotPage      int
 	gotPageSize  int
+	listCalls    []int
+	searchCalls  []int
+	listPages    map[int]tokenPage
+	searchPages  map[int]tokenPage
 	rows         []upstream.TokenRow
 	total        int64
 	err          error
@@ -28,10 +40,18 @@ type fakeUp struct {
 
 func (f *fakeUp) TokenList(_ context.Context, page, pageSize int) ([]upstream.TokenRow, int64, error) {
 	f.listCalled, f.gotPage, f.gotPageSize = true, page, pageSize
+	f.listCalls = append(f.listCalls, page)
+	if result, ok := f.listPages[page]; ok {
+		return result.rows, result.total, result.err
+	}
 	return f.rows, f.total, f.err
 }
 func (f *fakeUp) TokenSearch(_ context.Context, flt upstream.TokenFilter, page, pageSize int) ([]upstream.TokenRow, int64, error) {
 	f.searchCalled, f.gotFilter, f.gotPage, f.gotPageSize = true, flt, page, pageSize
+	f.searchCalls = append(f.searchCalls, page)
+	if result, ok := f.searchPages[page]; ok {
+		return result.rows, result.total, result.err
+	}
 	return f.rows, f.total, f.err
 }
 func (f *fakeUp) TokenGetByID(_ context.Context, id int64) (upstream.TokenRow, error) {
@@ -148,15 +168,152 @@ func TestCurrencyProxies(t *testing.T) {
 
 func TestInvalidStationReturns502NotPanic(t *testing.T) {
 	h := New(func(string) upstream.Upstream { return nil }, nil)
-	for _, p := range []string{"/f/tokenaggr/api/query?station=bad", "/f/tokenaggr/api/currency?station=bad"} {
+	for _, p := range []string{
+		"/f/tokenaggr/api/query?station=bad",
+		"/f/tokenaggr/api/currency?station=bad",
+		"/f/tokenaggr/api/export?station=bad",
+	} {
 		req := httptest.NewRequest(http.MethodGet, p, nil)
 		rec := httptest.NewRecorder()
-		if strings.Contains(p, "currency") {
+		switch {
+		case strings.Contains(p, "currency"):
 			h.Currency(rec, req)
-		} else {
+		case strings.Contains(p, "export"):
+			h.Export(rec, req)
+		default:
 			h.Query(rec, req)
 		}
 		require.Equal(t, http.StatusBadGateway, rec.Code)
 		assert.Contains(t, rec.Body.String(), "invalid_station")
 	}
+}
+
+func TestExportFetchesAllPagesAndEscapesCSV(t *testing.T) {
+	firstPage := make([]upstream.TokenRow, maxPageSize)
+	for i := range firstPage {
+		firstPage[i].ID = int64(i + 1)
+	}
+	firstPage[0] = upstream.TokenRow{
+		ID:                  1,
+		Name:                "a,one",
+		Key:                 "sk-a********",
+		Status:              1,
+		Username:            "user",
+		Group:               "default",
+		RemainQuota:         12,
+		UsedQuota:           34,
+		UnlimitedQuota:      true,
+		ExpiredTime:         -1,
+		CreatedTime:         1700000000,
+		AccessedTime:        1700000001,
+		RPMLimit:            60,
+		ModelLimitsEnabled:  true,
+		ModelLimits:         `{"models":["a","b"]}`,
+		AllowIps:            "1.1.1.1,2.2.2.2",
+		Remark:              "line1\nline2",
+		DeptName:            "研发",
+		Groups:              `["default","vip"]`,
+		SmartRouteEnabled:   true,
+		CrossGroupRetry:     true,
+		ChannelRouteEnabled: true,
+		ChannelRouteID:      7,
+		DeptID:              8,
+	}
+	fu := &fakeUp{listPages: map[int]tokenPage{
+		1: {rows: firstPage, total: 101},
+		2: {rows: []upstream.TokenRow{{ID: 101}}, total: 101},
+	}}
+	h := New(func(string) upstream.Upstream { return fu }, nil)
+	req := httptest.NewRequest(http.MethodGet, "/f/tokenaggr/api/export?station=cn", nil)
+	rec := httptest.NewRecorder()
+	h.Export(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Header().Get("Content-Type"), "text/csv")
+	assert.Contains(t, rec.Header().Get("Content-Disposition"), "attachment")
+	records := readCSVResponse(t, rec)
+	require.Len(t, records, 102)
+	assert.Equal(t, tokenCSVHeader, records[0])
+	assert.Equal(t, []int{1, 2}, fu.listCalls)
+	assert.False(t, fu.searchCalled)
+	assert.Equal(t, "a,one", records[1][1])
+	assert.Equal(t, "sk-a********", records[1][2])
+	assert.Equal(t, "启用", records[1][4])
+	assert.Equal(t, "永不过期", records[1][10])
+	assert.Equal(t, "2023-11-14T22:13:20Z", records[1][11])
+	assert.Equal(t, "line1\nline2", records[1][17])
+	assert.Equal(t, `{"models":["a","b"]}`, records[1][15])
+	assert.Equal(t, `["default","vip"]`, records[1][19])
+	assert.Equal(t, "true", records[1][20])
+	assert.Equal(t, "7", records[1][23])
+}
+
+func TestExportWithFilterUsesSearchAndIgnoresPaging(t *testing.T) {
+	fu := &fakeUp{searchPages: map[int]tokenPage{
+		1: {rows: []upstream.TokenRow{{ID: 1}}, total: 1},
+	}}
+	h := New(func(string) upstream.Upstream { return fu }, nil)
+	req := httptest.NewRequest(http.MethodGet,
+		"/f/tokenaggr/api/export?station=cn&keyword=k&username=u&group=g&status=2&p=7&page_size=20", nil)
+	rec := httptest.NewRecorder()
+	h.Export(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.True(t, fu.searchCalled)
+	assert.False(t, fu.listCalled)
+	assert.Equal(t, []int{1}, fu.searchCalls)
+	assert.Equal(t, maxPageSize, fu.gotPageSize)
+	assert.Equal(t, upstream.TokenFilter{Keyword: "k", Username: "u", Group: "g", Status: 2}, fu.gotFilter)
+}
+
+func TestExportEmptyWritesHeader(t *testing.T) {
+	fu := &fakeUp{listPages: map[int]tokenPage{1: {total: 0}}}
+	h := New(func(string) upstream.Upstream { return fu }, nil)
+	req := httptest.NewRequest(http.MethodGet, "/f/tokenaggr/api/export?station=cn", nil)
+	rec := httptest.NewRecorder()
+	h.Export(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	records := readCSVResponse(t, rec)
+	require.Len(t, records, 1)
+	assert.Equal(t, tokenCSVHeader, records[0])
+	assert.Equal(t, []int{1}, fu.listCalls)
+}
+
+func TestExportFailureDoesNotWritePartialCSV(t *testing.T) {
+	firstPage := make([]upstream.TokenRow, maxPageSize)
+	for i := range firstPage {
+		firstPage[i].ID = int64(i + 1)
+	}
+	fu := &fakeUp{listPages: map[int]tokenPage{
+		1: {rows: firstPage, total: 101},
+		2: {total: 101, err: &upstream.UpstreamError{Code: "upstream_down", Msg: "upstream unavailable"}},
+	}}
+	h := New(func(string) upstream.Upstream { return fu }, nil)
+	req := httptest.NewRequest(http.MethodGet, "/f/tokenaggr/api/export?station=cn", nil)
+	rec := httptest.NewRecorder()
+	h.Export(rec, req)
+
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	assert.Contains(t, rec.Body.String(), "upstream unavailable")
+	assert.NotContains(t, rec.Body.String(), "tokenaggr_export.csv")
+	assert.Empty(t, rec.Header().Get("Content-Disposition"))
+	assert.NotEqual(t, []byte{0xEF, 0xBB, 0xBF}, rec.Body.Bytes()[:min(3, rec.Body.Len())])
+}
+
+func readCSVResponse(t *testing.T, rec *httptest.ResponseRecorder) [][]string {
+	t.Helper()
+	body := rec.Body.Bytes()
+	require.GreaterOrEqual(t, len(body), 3)
+	require.Equal(t, []byte{0xEF, 0xBB, 0xBF}, body[:3])
+	records, err := csv.NewReader(bytes.NewReader(body[3:])).ReadAll()
+	require.NoError(t, err)
+	return records
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
