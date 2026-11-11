@@ -451,6 +451,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other["cache_creation_ratio_1h"] = summary.CacheCreationRatio1h
 	}
 	cacheWriteTokens := cacheWriteTokensTotal(summary)
+	if usage != nil && (usage.UsageSource == "anthropic" || usage.UsageSource == "upstream_backfill") {
+		// 断流补算输出不影响已取得的真实输入和缓存，允许下游回查这部分用量。
+		other["upstream_input_usage"] = true
+	}
 	if cacheWriteTokens > 0 {
 		// cache_write_tokens: normalized cache creation total for UI display.
 		// If split 5m/1h values are present, this is their sum; otherwise it falls back
