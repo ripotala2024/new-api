@@ -40,6 +40,7 @@ var upstreamUsageBackfillWaits = []time.Duration{
 
 // upstreamUsageData 上游记录的那次请求的真实用量。
 type upstreamUsageData struct {
+	LocalCountTokens      bool   `json:"local_count_tokens"`
 	PromptTokens          int    `json:"prompt_tokens"`
 	CompletionTokens      int    `json:"completion_tokens"`
 	CacheReadTokens       int    `json:"cache_read_tokens"`
@@ -94,14 +95,13 @@ func TryBackfillUsageFromUpstream(c *gin.Context, info *relaycommon.RelayInfo, u
 	}
 
 	result := waitAndFetchUpstreamUsage(c, info, upstreamRequestId)
-	if result == nil || result.PromptTokens <= 0 {
+	if result == nil {
 		return false
 	}
 
 	usage.PromptTokens = result.PromptTokens
-	if usage.CompletionTokens == 0 {
-		usage.CompletionTokens = result.CompletionTokens
-	}
+	// 回查是上游已结算的完整快照，不能保留下游先前估算的输出。
+	usage.CompletionTokens = result.CompletionTokens
 	// 缓存拆分必须一并补齐：缓存读单价通常只有输入价的十分之一，
 	// 只补总量而丢掉拆分会把便宜的缓存读按满价计费，仍然算贵。
 	usage.PromptTokensDetails.CachedTokens = result.CacheReadTokens
@@ -120,9 +120,8 @@ func TryBackfillUsageFromUpstream(c *gin.Context, info *relaycommon.RelayInfo, u
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	usage.UsageSource = "upstream_backfill"
 
-	// 计费依据已换成上游真实值，不再是本地估算：清掉估算标记并打上回查标记，
-	// 否则日志里仍显示「本地计费」，会让人误判这条是按估算扣的。
-	common.SetContextKey(c, constant.ContextKeyLocalCountTokens, false)
+	// 保留上游输出曾补算的标记，但输入和缓存已经来自上游回查。
+	common.SetContextKey(c, constant.ContextKeyLocalCountTokens, result.LocalCountTokens)
 	common.SetContextKey(c, constant.ContextKeyUsageBackfilledFromUpstream, true)
 
 	logger.LogInfo(c, fmt.Sprintf(
@@ -138,14 +137,16 @@ func TryBackfillUsageFromUpstream(c *gin.Context, info *relaycommon.RelayInfo, u
 // 回查打在上游落库之前，必然查空。
 //
 // 只有“查不到”才值得重试；上游不支持该接口（404）这类确定性失败会一直失败，
-// 但代价仅是这条已断流请求多等约 2.2s，换取对上游落库偶发变慢的韧性。
+// 等待总计 4.5s，每次 HTTP 请求另有独立超时。
 func waitAndFetchUpstreamUsage(c *gin.Context, info *relaycommon.RelayInfo, upstreamRequestId string) *upstreamUsageData {
 	var lastErr error
 	for attempt, wait := range upstreamUsageBackfillWaits {
 		time.Sleep(wait)
 
 		result, err := fetchUpstreamUsage(info.ChannelBaseUrl, info.ApiKey, upstreamRequestId)
-		if err == nil && result.PromptTokens > 0 {
+		if err == nil && result != nil && result.PromptTokens >= 0 && result.CompletionTokens >= 0 &&
+			(result.PromptTokens > 0 || result.CacheReadTokens > 0 || result.CacheCreationTokens > 0 ||
+				result.CacheCreationTokens5m > 0 || result.CacheCreationTokens1h > 0) {
 			if attempt > 0 {
 				logger.LogDebug(c, fmt.Sprintf(
 					"upstream usage backfill succeeded on attempt %d (upstream_request_id=%s)",
