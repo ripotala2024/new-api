@@ -63,10 +63,28 @@ func TestGetConsumeUsageByRequestId_RejectsLocallyEstimatedLog(t *testing.T) {
 	require.NoError(t, LOG_DB.Create(&Log{
 		UserId: 1, TokenId: 10, Type: LogTypeConsume,
 		RequestId: "req-estimated", PromptTokens: 2951734, CompletionTokens: 0,
-		Other:     `{"admin_info":{"local_count_tokens":true},"cache_tokens":0}`,
+		Other: `{"admin_info":{"local_count_tokens":true},"cache_tokens":0}`,
 	}).Error)
 
 	_, err := GetConsumeUsageByRequestId("req-estimated", 10)
+	assert.ErrorIs(t, err, ErrUsageLookupNotFound)
+}
+
+func TestGetConsumeUsageByRequestId_PreservesConfirmedInputOnInterruptedStream(t *testing.T) {
+	setupLogTestDB(t)
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId: 1, TokenId: 10, Type: LogTypeConsume,
+		RequestId: "req-partial", PromptTokens: 96, CompletionTokens: 16,
+		Other: `{"admin_info":{"local_count_tokens": true},"upstream_input_usage":true,"cache_tokens":896854,"cache_creation_tokens":655,"cache_creation_tokens_5m":655,"usage_semantic":"anthropic"}`,
+	}).Error)
+	got, err := GetConsumeUsageByRequestId("req-partial", 10)
+	require.NoError(t, err)
+	assert.Equal(t, 96, got.PromptTokens)
+	assert.Equal(t, 16, got.CompletionTokens)
+	assert.Equal(t, 896854, got.CacheReadTokens)
+	assert.Equal(t, 655, got.CacheCreationTokens5m)
+	assert.True(t, got.LocalCountTokens)
+	_, err = GetConsumeUsageByRequestId("req-partial", 99)
 	assert.ErrorIs(t, err, ErrUsageLookupNotFound)
 }
 
@@ -94,7 +112,7 @@ func TestGetConsumeUsageByRequestId_TolerantToOther(t *testing.T) {
 	require.NoError(t, LOG_DB.Create(&Log{
 		UserId: 1, TokenId: 10, Type: LogTypeConsume,
 		RequestId: "req-bad-other", PromptTokens: 700000, CompletionTokens: 7,
-		Other:     `{not json`,
+		Other: `{not json`,
 	}).Error)
 
 	got, err := GetConsumeUsageByRequestId("req-no-other", 10)

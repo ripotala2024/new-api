@@ -2,6 +2,7 @@ package claude
 
 import (
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -100,6 +101,30 @@ func TestFormatClaudeResponseInfo_MessageStart(t *testing.T) {
 	}
 	if claudeInfo.Model != "claude-3-5-sonnet" {
 		t.Errorf("Model = %s, want claude-3-5-sonnet", claudeInfo.Model)
+	}
+}
+
+func TestHandleStreamFinalResponse_PreservesUpstreamInputOnInterruption(t *testing.T) {
+	for _, input := range []int{0, 96} {
+		t.Run(fmt.Sprint(input), func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-sonnet-4"}}
+			info.SetEstimatePromptTokens(700550)
+			ci := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+			FormatClaudeResponseInfo(&dto.ClaudeResponse{
+				Type: "message_start",
+				Message: &dto.ClaudeMediaMessage{Usage: &dto.ClaudeUsage{
+					InputTokens: input, OutputTokens: 16,
+					CacheReadInputTokens: 896854, CacheCreationInputTokens: 655,
+				}},
+			}, nil, ci)
+			HandleStreamFinalResponse(c, info, ci)
+			assert.Equal(t, input, ci.Usage.PromptTokens)
+			assert.Equal(t, 896854, ci.Usage.PromptTokensDetails.CachedTokens)
+			assert.Equal(t, 655, ci.Usage.PromptTokensDetails.CachedCreationTokens)
+			assert.Equal(t, "anthropic", ci.Usage.UsageSource)
+			assert.True(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+		})
 	}
 }
 

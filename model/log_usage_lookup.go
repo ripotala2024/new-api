@@ -2,7 +2,6 @@ package model
 
 import (
 	"errors"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 
@@ -13,8 +12,9 @@ import (
 // 供下游在流式末帧 usage 丢失时补齐计费用量，避免回落到本地估算。
 // 字段与 dto.Usage 的计费相关部分对应，缓存拆分从 logs.other 还原。
 type UpstreamUsageLookup struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
+	LocalCountTokens bool `json:"local_count_tokens,omitempty"`
+	PromptTokens     int  `json:"prompt_tokens"`
+	CompletionTokens int  `json:"completion_tokens"`
 	// CacheReadTokens 命中缓存读的 token（other.cache_tokens）
 	CacheReadTokens int `json:"cache_read_tokens"`
 	// CacheCreationTokens 缓存写入总量（other.cache_creation_tokens）
@@ -39,8 +39,7 @@ var ErrUsageLookupNotFound = errors.New("usage lookup: consume log not found")
 // tokenId > 0 时额外限定该日志必须由这个令牌产生，用于令牌鉴权场景下的越权防护：
 // 调用方只能查回自己发起的那次请求，不能借此枚举他人日志。
 //
-// 只返回本地计费之外的、真实来自上游的记录：带 local_count_tokens 标记的日志本身
-// 就是估算兜底的产物，用它回填毫无意义，因此直接排除。
+// 排除纯本地估算；断流时仅输出经过补算、输入已确认来自上游的记录仍允许回查。
 func GetConsumeUsageByRequestId(requestId string, tokenId int) (*UpstreamUsageLookup, error) {
 	if requestId == "" {
 		return nil, ErrUsageLookupNotFound
@@ -58,11 +57,6 @@ func GetConsumeUsageByRequestId(requestId string, tokenId int) (*UpstreamUsageLo
 		return nil, err
 	}
 
-	// 该条自身就是本地估算的产物，回填它等于把估算值再传一手
-	if strings.Contains(logEntry.Other, `"local_count_tokens":true`) {
-		return nil, ErrUsageLookupNotFound
-	}
-
 	result := &UpstreamUsageLookup{
 		PromptTokens:     logEntry.PromptTokens,
 		CompletionTokens: logEntry.CompletionTokens,
@@ -76,6 +70,12 @@ func GetConsumeUsageByRequestId(requestId string, tokenId int) (*UpstreamUsageLo
 	if err := common.UnmarshalJsonStr(logEntry.Other, &other); err != nil {
 		// other 解析失败不致命：prompt/completion 已经拿到，缓存拆分退化为 0
 		return result, nil
+	}
+	if adminInfo, ok := other["admin_info"].(map[string]any); ok {
+		result.LocalCountTokens, _ = adminInfo["local_count_tokens"].(bool)
+	}
+	if result.LocalCountTokens && other["upstream_input_usage"] != true {
+		return nil, ErrUsageLookupNotFound
 	}
 
 	result.CacheReadTokens = otherInt(other, "cache_tokens")
