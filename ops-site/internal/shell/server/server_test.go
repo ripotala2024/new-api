@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
@@ -72,6 +74,18 @@ func TestServer_UnauthedFeatureRedirects(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/channel/ping", nil))
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login" {
 		t.Fatalf("code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestServer_RetiredFeatureRoutesAreNotMounted(t *testing.T) {
+	srv := newTestServer([]shell.Feature{fakeFeature{id: "dashboard"}})
+	cookie := &http.Cookie{Name: auth.CookieName, Value: srv.opts.Auth.Sign("ops", time.Now().Add(time.Hour))}
+	for _, path := range []string{"/f/logdegrade/", "/f/chquality/"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(cookie)
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equalf(t, http.StatusNotFound, rec.Code, "retired route %s should not be mounted", path)
 	}
 }
 

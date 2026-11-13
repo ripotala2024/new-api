@@ -29,6 +29,9 @@
   - **已知残余风险（不隐瞒）**：主站写通道复用现有 `PUT /api/token/all` 覆写端点（零主站改动），read-modify-write 路径存在竞态——调整期间令牌若有消费，消费扣减会被覆写抹掉。已采取收窄措施：读到写之间无额外网络往返；审计 detail 同时记录 `before_quota` / `after_quota` 供事后对账。该风险已写入代码注释。
 
 ### Changed
+- **渠道健康页移动端改为“排行榜 / 概览 / 告警”分区**：默认进入排行榜，KPI 改为窄屏两列，排行榜行改为上下两层，避免移动端横向挤压。
+- **余额告警拆分为渠道余额与用户余额**：渠道余额沿用 datasource 监控目标，用户余额按当前站点读取 watches；两侧请求失败分别显示不可用状态，不伪造正常数量。
+- **暂时下线渠道质量与日志降级功能的运行时挂载**：不再出现在导航、路由和后台 job，源码、migration 与历史数据保留以便回滚。
 - **upstream 层补齐 6 个可写字段解析**（防覆写打零值）：`TokenRow` 新增 `Groups` / `SmartRouteEnabled` / `CrossGroupRetry` / `ChannelRouteEnabled` / `ChannelRouteID` / `DeptID`，`decodeTokenPage` 补解析。若不补，覆写时会把多分组令牌降级单分组、智能路由关闭、定向渠道路由丢失、令牌脱离部门。
 - **upstream 接口新增两个方法**：`TokenGetByID(ctx, id int64) (TokenRow, error)` 按 ID 精确读取单令牌（内部走 `TokenSearch` 翻页定位）；`TokenUpdateQuota(ctx, row TokenRow, newQuota int64) error` 按完整字段构造 PUT body，仅 `remain_quota` 换成 `newQuota`。
 - **shell.Deps 新增 `Audit` 审计入口**：`Audit func(featureID, detail string, r *http.Request)`，feature 侧可写带 detail JSON 的细粒度审计。`serve.go` 后置注入闭包（闭包内取当前登录用户 + 写 `authzStore.WriteAudit`）。nil 安全，feature 侧判空后调用。

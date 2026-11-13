@@ -15,7 +15,6 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/benchmark"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/channel"
-	"github.com/QuantumNous/new-api/ops-site/internal/feature/chquality"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/dashboard"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/datasource"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/errmon"
@@ -44,14 +43,13 @@ import (
 
 // allFeatures 返回所有可用功能模块。P1 起在此登记。
 // 注：导航分组见 internal/shell/server/group.go；组内按此处挂载序展示。
-// 「渠道」组按全链路排列：质量评判 → 健康总览 → 渠道管理 → 降级处置。
+// 「渠道」组按健康总览 → 渠道管理排列；已下线的质量/降级功能保留源码但不挂载。
 func allFeatures() []shell.Feature {
 	return []shell.Feature{
-		// 渠道全链路
-		chquality.NewFeature(),
+		// 渠道
 		dashboard.NewFeature(),
 		channel.NewFeature(),
-		logdegrade.NewFeature(),
+		// 日志降级与渠道质量暂不挂载，源码和本地 schema 保留以便回滚。
 		// 监控
 		logaggr.NewFeature(),
 		errmon.NewFeature(),
@@ -163,8 +161,8 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 			}
 			return db
 		},
-		Notify: dt,
-		Logger: slog.Default(),
+		Notify:           dt,
+		Logger:           slog.Default(),
 		RPACDPURL:        cfg.RPACDPURL,
 		RPABookmarksPath: cfg.RPABookmarksPath,
 	}
