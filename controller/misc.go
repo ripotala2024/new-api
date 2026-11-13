@@ -12,7 +12,6 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
-	taskqiniuvideo "github.com/QuantumNous/new-api/relay/channel/task/qiniuvideo"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/console_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -84,10 +83,7 @@ func GetStatus(c *gin.Context) {
 		"enable_data_export":            common.DataExportEnabled,
 		"enable_trace":                  common.TraceEnabled(),
 		// 真按次计费的任务模型白名单（环境变量 TASK_PRICE_PATCH）。
-		"task_price_patches": constant.TaskPricePatches,
-		// 按「每秒单价 × 档位倍率」计费的模型。由适配器导出而非前端从白名单
-		// 取反推导：取反会把其他渠道真按次的模型也误标成按秒乘倍率。
-		"per_second_billing_models": taskqiniuvideo.PerSecondBillingModels(),
+		"task_price_patches":        constant.TaskPricePatches,
 		"data_export_default_time":  common.DataExportDefaultTime,
 		"default_collapse_sidebar":  common.DefaultCollapseSidebar,
 		"mj_notify_enabled":         setting.MjNotifyEnabled,
