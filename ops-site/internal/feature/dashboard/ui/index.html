@@ -22,7 +22,7 @@
 .dash-kpi.o .value{color:#ea580c;}.dash-kpi.o .bar{background:#ea580c;}
 .delta-up{color:#16a34a;}.delta-down{color:#dc2626;}.delta-flat{color:#94a3b8;}
 /* 健康卡 */
-.dash-health{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px;}
+.dash-health{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:16px;}
 .health-card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:13px 16px;border-left:3px solid #94a3b8;}
 .health-card.hc-danger{border-left-color:#dc2626;}
 .health-card.hc-warn{border-left-color:#ea580c;}
@@ -65,6 +65,13 @@
 .rank-bar{height:100%;border-radius:5px;background:linear-gradient(90deg,#60a5fa,#2563eb);}
 .rank-val{position:absolute;right:8px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:600;color:#1e293b;}
 .rank-err{font-size:11px;width:80px;text-align:right;flex-shrink:0;color:#64748b;}
+.rank-head,.rank-meta{display:contents;}
+.rank-current{display:none;}
+.dash-alert-total{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#dc2626;color:#fff;font-size:10px;font-weight:700;}
+.dash-alert-total.is-partial{background:#ea580c;}
+.dash-alert-total.is-unavailable{background:#94a3b8;}
+.dash-view-tabs{display:none;}
+.dash-view-panel{display:contents;}
 /* 趋势图 */
 .trend{padding:18px;}
 .trend-svg{width:100%;height:220px;}
@@ -81,24 +88,68 @@
 .dash-loading{font-size:12px;color:#94a3b8;padding:14px 18px;}
 
 @media (max-width:768px){
-  /* 健康卡三列在 390px 下每列约 110px，.hc-head 的「标题 + 计数 + 链接」横排
-     放不下就把卡片撑破（实测 right=449，是本页横向溢出的根源）。改单列。 */
+  /* 移动端由 dashboard 内部分区承载内容，桌面顺序不变。 */
+  .dash-page-sub{display:none;}
+  .dash-view-tabs{position:sticky;top:var(--m-topbar-h);z-index:5;display:grid;grid-template-columns:repeat(3,1fr);gap:1px;padding:3px;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:9px;margin-bottom:10px;}
+  .dash-view-tab{min-height:40px;border:0;border-radius:6px;background:transparent;color:#64748b;font:inherit;font-size:12px;cursor:pointer;}
+  .dash-view-tab.on{background:#fff;color:#2563eb;font-weight:700;box-shadow:0 1px 3px rgba(0,0,0,.08);}
+  .dash-view-panel{display:none;}
+  .dash-view-panel.on{display:block;}
+  .dash-filter{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;margin-bottom:10px;}
+  .dash-filter > *{order:initial;min-width:0;}
+  .dash-filter > .ops-field-label:nth-of-type(1){grid-column:1;grid-row:1;}
+  .dash-filter #station{display:block;grid-column:2;grid-row:1;width:100%;}
+  .dash-filter > .ops-field-label:nth-of-type(2){grid-column:1;grid-row:2;}
+  .dash-filter #rangeTabs{grid-column:2;grid-row:2;min-width:0;overflow-x:auto;}
+  .dash-filter > .ops-field-label:nth-of-type(3){grid-column:1;grid-row:3;}
+  .dash-filter #userSel{grid-column:2;grid-row:3;width:100%;}
+  .dash-filter #refresh{grid-column:2;grid-row:4;justify-self:start;}
+  .dash-filter #msg{grid-column:1 / -1;grid-row:5;margin-left:0!important;text-align:right;}
+  .dash-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px;}
+  .dash-kpi{min-width:0;padding:12px 13px;}
+  .dash-kpi .label{min-height:30px;line-height:1.35;}
+  .dash-kpi .value{font-size:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .dash-kpi:last-child{grid-column:1 / -1;}
   .dash-health{grid-template-columns:1fr;}
   .health-card{min-width:0;}
   .hc-head{flex-wrap:wrap;}
   .hc-title,.hc-cnt,.hc-link{min-width:0;}
-  /* 「去恢复 →」等行内链接实测命中仅 16px。靠 padding 撑热区而非放大字号，
-     视觉保持原样（这是卡片头部的次要操作，放大会抢标题的注意力）。 */
   .hc-link{margin-left:auto;min-height:var(--m-tap);display:inline-flex;align-items:center;padding:0 4px;}
+  .dim-tabs{flex-wrap:nowrap;overflow-x:auto;margin-bottom:10px;padding-bottom:2px;scrollbar-width:none;}
+  .dim-tabs::-webkit-scrollbar{display:none;}
+  .dim-tab{flex:0 0 auto;min-height:40px;padding:0 13px;}
+  .dash-card-head{padding:10px 12px;display:block;}
+  .dash-card-title{margin-bottom:8px;}
+  .metric-switch{display:grid;grid-template-columns:repeat(4,1fr);gap:2px;}
+  .metric-opt{display:flex;align-items:center;justify-content:center;min-height:34px;padding:0 3px;font-size:11px;}
+  .rank{padding:4px 12px 12px;}
+  .rank-row{display:block;padding:10px 0;}
+  .rank-head{display:flex;align-items:center;gap:8px;min-width:0;}
+  .rank-no{width:22px;height:22px;}
+  .rank-name{flex:1;width:auto;min-width:0;}
+  .rank-current{display:block;white-space:nowrap;font-size:12px;font-weight:700;color:#1e293b;}
+  .rank-meta{display:flex;align-items:center;gap:7px;margin:7px 0 0 30px;font-size:10px;color:#94a3b8;}
+  .rank-meta .rank-bar-wrap{display:block;flex:1;height:6px;min-width:0;}
+  .rank-meta .rank-val{display:none;}
+  .rank-err{width:auto;white-space:nowrap;font-size:10px;}
+  .rank-bar-wrap{display:none;}
+  .drill{margin:0 12px 12px;padding:12px;}
+  .drill-grid{grid-template-columns:repeat(2,1fr);gap:8px;}
 }
 </style>
 </head>
 <body class="ops-shell">
 <main class="ops-main">
-  <div class="ops-page-sub">多维数据分析 · 按渠道/用户/令牌/模型/时间分析调用量、消耗金额、错误率 · 数据源 <code>主站 logs 表</code></div>
+  <div class="ops-page-sub dash-page-sub">多维数据分析 · 按渠道/用户/令牌/模型/时间分析调用量、消耗金额、错误率 · 数据源 <code>主站 logs 表</code></div>
+
+  <nav class="dash-view-tabs" id="dashViewTabs" aria-label="渠道健康视图">
+    <button class="dash-view-tab on" type="button" data-view="ranking">排行榜</button>
+    <button class="dash-view-tab" type="button" data-view="overview">概览</button>
+    <button class="dash-view-tab" type="button" data-view="alerts">告警 <span class="dash-alert-total is-unavailable" id="alert-total">—</span></button>
+  </nav>
 
   <!-- 过滤栏 -->
-  <div class="ops-filter-bar">
+  <div class="ops-filter-bar dash-filter">
     <span class="ops-field-label">站点</span>
     <select id="station"></select>
     <span class="ops-field-label">时间</span>
@@ -114,6 +165,7 @@
   </div>
 
   <!-- 概览 KPI -->
+  <section class="dash-view-panel" data-view-panel="overview">
   <div class="dash-kpis" id="kpis">
     <div class="dash-kpi"><div class="label">总调用次数</div><div class="value" id="k-calls">—</div><div class="sub" id="k-calls-d"></div><div class="bar" style="width:100%"></div></div>
     <div class="dash-kpi"><div class="label">总 Token</div><div class="value" id="k-tokens">—</div><div class="sub" id="k-tokens-d"></div><div class="bar" style="width:88%"></div></div>
@@ -121,24 +173,24 @@
     <div class="dash-kpi g"><div class="label">成功率</div><div class="value" id="k-success">—</div><div class="sub" id="k-success-d"></div><div class="bar" id="k-success-bar" style="width:97%"></div></div>
     <div class="dash-kpi r"><div class="label">错误数</div><div class="value" id="k-errors">—</div><div class="sub" id="k-errors-d"></div><div class="bar" style="width:28%"></div></div>
   </div>
+  </section>
 
-  <!-- 健康摘要 3 卡（前端聚合 channel + balance + logdegrade） -->
+  <!-- 健康摘要：渠道余额 + 用户余额 -->
+  <section class="dash-view-panel" data-view-panel="alerts">
   <div class="dash-health">
-    <div class="health-card hc-danger">
-      <div class="hc-head"><span class="hc-title">⚠ 被禁渠道</span><span class="hc-cnt" id="hc-ban-cnt">—</span><a class="hc-link" href="/f/channel/">去恢复 →</a></div>
-      <div class="hc-list" id="hc-ban-list"><div class="dash-loading">加载中…</div></div>
+    <div class="health-card hc-warn" id="hc-channel-balance">
+      <div class="hc-head"><span class="hc-title">💰 渠道余额</span><span class="hc-cnt" id="hc-channel-balance-count">—</span><a class="hc-link" href="/f/datasource/monitor">余额监控 →</a></div>
+      <div class="hc-list" id="hc-channel-balance-list"><div class="dash-loading">加载中…</div></div>
     </div>
-    <div class="health-card hc-warn">
-      <div class="hc-head"><span class="hc-title">💰 余额告警</span><span class="hc-cnt" id="hc-bal-cnt">—</span><a class="hc-link" href="/f/balance/">余额监控 →</a></div>
-      <div class="hc-list" id="hc-bal-list"><div class="dash-loading">加载中…</div></div>
-    </div>
-    <div class="health-card hc-info">
-      <div class="hc-head"><span class="hc-title">⏱ 最近降级事件</span><a class="hc-link" href="/f/logdegrade/">全部 →</a></div>
-      <div class="hc-list" id="hc-deg-list"><div class="dash-loading">加载中…</div></div>
+    <div class="health-card hc-danger" id="hc-user-balance">
+      <div class="hc-head"><span class="hc-title">👤 用户余额</span><span class="hc-cnt" id="hc-user-balance-count">—</span><a class="hc-link" href="/f/userbalance/">用户余额 →</a></div>
+      <div class="hc-list" id="hc-user-balance-list"><div class="dash-loading">加载中…</div></div>
     </div>
   </div>
+  </section>
 
   <!-- 维度切换 -->
+  <section class="dash-view-panel on" data-view-panel="ranking">
   <div class="dim-tabs" id="dimTabs">
     <span class="dim-tab on" data-dim="channel"><span>▤</span>渠道维度</span>
     <span class="dim-tab" data-dim="user"><span>◍</span>用户维度</span>
@@ -159,6 +211,7 @@
     </div>
     <div id="dimBody"><div class="dash-loading">加载中…</div></div>
   </div>
+  </section>
 </main>
 
 <div class="ops-toast" id="toast"></div>
@@ -285,57 +338,121 @@ async function loadKPI(){
   }
 }
 
-// —— 健康摘要 3 卡（前端聚合，独立降级） ——
-async function loadHealth(){
-  // 被禁渠道：current 计数 + channel list 明细
-  fetch(`/f/dashboard/api/current?station=${station()}`).then(r=>r.json()).then(async c=>{
-    const banned = (c.manually_disabled||0)+(c.auto_disabled||0);
-    $('#hc-ban-cnt').textContent = banned;
-    let detail = [];
-    try{
-      const lr = await fetch(`/f/channel/api/list?station=${station()}&window=3h`);
-      const list = await lr.json();
-      detail = (Array.isArray(list)?list:[]).filter(x=>x.status_raw!==1).slice(0,6);
-    }catch(_){}
-    if(detail.length){
-      $('#hc-ban-list').innerHTML = detail.map(x=>{
-        const reason = x.status_raw===3 ? '⚡自动降级' : '👤人工禁用';
-        return `<div class="hc-item"><span>${esc(x.name)} <span class="hc-id">#${x.id}</span></span><span class="hc-reason">${reason}</span></div>`;
-      }).join('');
-    } else {
-      $('#hc-ban-list').innerHTML = banned ? `<div class="hc-na">共 ${banned} 个被禁渠道</div>` : `<div class="hc-empty">全部渠道启用中 ✓</div>`;
-    }
-  }).catch(()=>{ $('#hc-ban-cnt').textContent='—'; $('#hc-ban-list').innerHTML='<div class="hc-na">暂不可用</div>'; });
+// —— 余额告警摘要（两侧独立加载，独立失败） ——
+const balanceState = {
+  channel: {status: 'loading', count: 0, items: [], partial: false},
+  user: {status: 'loading', count: 0, items: [], partial: false},
+};
+let balanceSeq = 0;
 
-  // 余额告警：upstream targets 筛 state==="below"
-  fetch(`/f/datasource/api/upstream/targets`).then(r=>r.json()).then(j=>{
-    const arr = (j.targets||[]).filter(t=>t.state==="below");
-    $('#hc-bal-cnt').textContent = arr.length;
-    if(arr.length){
-      $('#hc-bal-list').innerHTML = arr.slice(0,6).map(t=>
-        `<div class="hc-item"><span>${esc(t.name)}</span><span class="hc-reason">余额 ${t.balance==null?'—':t.balance} / 阈值 ${t.threshold}</span></div>`).join('')
-        + `<div class="hc-empty">其余目标余额正常 ✓</div>`;
-    } else {
-      $('#hc-bal-list').innerHTML = `<div class="hc-empty">全部目标余额正常 ✓</div>`;
-    }
-  }).catch(()=>{ $('#hc-bal-cnt').textContent='—'; $('#hc-bal-list').innerHTML='<div class="hc-na">暂不可用</div>'; });
-
-  // 降级事件：logdegrade events（无 json tag → 大写字段名）
-  fetch(`/f/logdegrade/api/events?limit=5`).then(r=>r.json()).then(j=>{
-    const arr = j.events || [];
-    if(arr.length){
-      $('#hc-deg-list').innerHTML = arr.slice(0,5).map(e=>{
-        const t = e.CreatedAt ? new Date(e.CreatedAt*1000) : null;
-        const ts = t ? `${String(t.getHours()).padStart(2,'0')}:${String(t.getMinutes()).padStart(2,'0')}` : '';
-        const color = e.Action==='disable' ? '#dc2626' : '#ca8a04';
-        const name = (e.RuleName||('规则#'+e.RuleID)) + (e.ChannelID?` 渠道#${e.ChannelID}`:'');
-        return `<div class="hc-item"><span><span class="hc-dot" style="background:${color}"></span>${esc(name)} ${esc(e.Action||'')}</span><span class="hc-time">${ts}</span></div>`;
-      }).join('');
-    } else {
-      $('#hc-deg-list').innerHTML = `<div class="hc-empty">近期无降级事件 ✓</div>`;
-    }
-  }).catch(()=>{ $('#hc-deg-list').innerHTML='<div class="hc-na">暂不可用</div>'; });
+async function fetchDashboardJSON(url){
+  const response = await fetch(url);
+  const body = await response.json().catch(()=>({}));
+  if(!response.ok){
+    throw new Error(body.error || `HTTP ${response.status}`);
+  }
+  return body;
 }
+
+function renderAlertCard(kind){
+  const state = balanceState[kind];
+  const ids = kind === 'channel'
+    ? {count:'#hc-channel-balance-count', list:'#hc-channel-balance-list'}
+    : {count:'#hc-user-balance-count', list:'#hc-user-balance-list'};
+  const countEl = $(ids.count);
+  const listEl = $(ids.list);
+  if(state.status === 'loading'){
+    countEl.textContent = '—';
+    listEl.innerHTML = '<div class="dash-loading">加载中…</div>';
+    return;
+  }
+  if(state.status === 'unavailable'){
+    countEl.textContent = '—';
+    listEl.innerHTML = '<div class="hc-na">暂不可用</div>';
+    return;
+  }
+  countEl.textContent = state.count;
+  const rows = state.items.map(item=>{
+    if(kind === 'channel'){
+      const balance = item.balance == null ? '—' : item.balance;
+      return `<div class="hc-item"><span>${esc(item.name || '未命名渠道')}</span><span class="hc-reason">余额 ${balance} / 阈值 ${item.threshold}</span></div>`;
+    }
+    const type = item.kind === 'token' ? '令牌' : '用户';
+    const balance = item.balance_display || (item.balance == null ? '—' : item.balance);
+    const threshold = item.threshold_display || (item.threshold == null ? '—' : item.threshold);
+    return `<div class="hc-item"><span>${esc(item.object_name || '未命名对象')} <span class="hc-id">${type}</span></span><span class="hc-reason">余额 ${esc(String(balance))} / 阈值 ${esc(String(threshold))}</span></div>`;
+  });
+  if(state.partial){
+    rows.push('<div class="hc-na">部分对象状态暂不可用</div>');
+  }
+  if(!state.items.length && !state.partial){
+    rows.push('<div class="hc-empty">全部余额正常 ✓</div>');
+  }
+  listEl.innerHTML = rows.join('');
+}
+
+function renderAlertTotal(){
+  const total = $('#alert-total');
+  const states = [balanceState.channel, balanceState.user];
+  const unavailable = states.filter(s=>s.status === 'unavailable').length;
+  const loading = states.filter(s=>s.status === 'loading').length;
+  const partial = unavailable > 0 || states.some(s=>s.partial);
+  total.classList.remove('is-partial', 'is-unavailable');
+  if(loading === states.length){
+    total.textContent = '—';
+    total.classList.add('is-unavailable');
+    return;
+  }
+  if(unavailable === states.length){
+    total.textContent = '不可用';
+    total.classList.add('is-unavailable');
+    return;
+  }
+  const count = states.reduce((sum, s)=>sum + (s.status === 'ok' ? s.count : 0), 0);
+  total.textContent = partial ? `${count} · 部分不可用` : String(count);
+  if(partial) total.classList.add('is-partial');
+}
+
+async function loadHealth(){
+  const seq = ++balanceSeq;
+  balanceState.channel = {status:'loading', count:0, items:[], partial:false};
+  balanceState.user = {status:'loading', count:0, items:[], partial:false};
+  renderAlertCard('channel');
+  renderAlertCard('user');
+  renderAlertTotal();
+
+  const channelRequest = fetchDashboardJSON('/f/datasource/api/upstream/targets').then(data=>{
+    if(!Array.isArray(data.targets)) throw new Error('渠道余额数据格式错误');
+    const targets = data.targets;
+    const unknown = targets.filter(t=>t.state === 'unknown').length;
+    return {status:'ok', count:targets.filter(t=>t.state === 'below').length, items:targets.filter(t=>t.state === 'below').slice(0,6), partial:unknown > 0};
+  });
+  const userRequest = fetchDashboardJSON(`/f/userbalance/api/watches?station=${encodeURIComponent(station())}`).then(data=>{
+    if(!Array.isArray(data.watches)) throw new Error('用户余额数据格式错误');
+    const active = data.watches.filter(w=>w.enabled !== false);
+    return {status:'ok', count:active.filter(w=>w.state === 'below').length, items:active.filter(w=>w.state === 'below').slice(0,6), partial:active.some(w=>!w.state)};
+  });
+  const results = await Promise.allSettled([channelRequest, userRequest]);
+  if(seq !== balanceSeq) return;
+  balanceState.channel = results[0].status === 'fulfilled' ? results[0].value : {status:'unavailable', count:0, items:[], partial:false};
+  balanceState.user = results[1].status === 'fulfilled' ? results[1].value : {status:'unavailable', count:0, items:[], partial:false};
+  renderAlertCard('channel');
+  renderAlertCard('user');
+  renderAlertTotal();
+}
+
+function setMobileSection(section){
+  const allowed = ['ranking', 'overview', 'alerts'];
+  if(!allowed.includes(section)) section = 'ranking';
+  $$('#dashViewTabs .dash-view-tab').forEach(tab=>tab.classList.toggle('on', tab.dataset.view === section));
+  $$('.dash-view-panel').forEach(panel=>panel.classList.toggle('on', panel.dataset.viewPanel === section));
+}
+
+$('#dashViewTabs').onclick = (e)=>{
+  const tab = e.target.closest('.dash-view-tab');
+  if(tab) setMobileSection(tab.dataset.view);
+};
+setMobileSection('ranking');
 
 // —— 维度区（排行 or 趋势） ——
 async function loadDim(){
@@ -368,10 +485,15 @@ function renderRank(){
     const sr = successRate(row.calls, row.errors);
     const errTxt = curMetric==="errors" ? "" : `<div class="rank-err">错误 ${fmtNum(row.errors)} · 成功率 ${fmtRate(sr)}</div>`;
     return `<div class="rank-row" data-i="${i}">
-      <div class="rank-no">${i+1}</div>
-      <div class="rank-name" title="${esc(name)}">${esc(name)} <span class="badge">${esc(row.dim_id)}</span></div>
-      <div class="rank-bar-wrap"><div class="rank-bar" style="width:${pct}%"></div><div class="rank-val">${fmtMetric(v,curMetric)}</div></div>
-      ${errTxt}
+      <div class="rank-head">
+        <div class="rank-no">${i+1}</div>
+        <div class="rank-name" title="${esc(name)}">${esc(name)} <span class="badge">${esc(row.dim_id)}</span></div>
+        <div class="rank-current">${fmtMetric(v,curMetric)}</div>
+      </div>
+      <div class="rank-meta">
+        <div class="rank-bar-wrap"><div class="rank-bar" style="width:${pct}%"></div><div class="rank-val">${fmtMetric(v,curMetric)}</div></div>
+        ${errTxt}
+      </div>
     </div>`;
   }).join('');
   $('#dimBody').innerHTML = `<div class="rank" id="rankList">${html}</div>`;
