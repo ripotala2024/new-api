@@ -91,6 +91,31 @@ func TestListMonitorViewFallsBackToRealName(t *testing.T) {
 	assert.Equal(t, "无别名站", mon.Targets[0].Name)
 }
 
+// TestListMonitorViewExcludesDisabledTargets 锁定余额监控页只展示启用中的站点；
+// 登记页仍需保留已停用站点，供运维人员重新启用。
+func TestListMonitorViewExcludesDisabledTargets(t *testing.T) {
+	store := newAliasStore(t)
+	uh := newUpstreamHandler(store,
+		func(context.Context, string, string, int64) (float64, error) { return 0, nil })
+	ctx := context.Background()
+
+	_, err := store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{
+		Name: "启用站点", BaseURL: "https://enabled.example.com", SK: "sk-enabled", Enabled: true,
+	})
+	require.NoError(t, err)
+	_, err = store.CreateUpstream(ctx, datasourcestore.UpstreamTarget{
+		Name: "已停用站点", BaseURL: "https://disabled.example.com", SK: "sk-disabled", Enabled: false,
+	})
+	require.NoError(t, err)
+
+	monitor := listAliasView(t, uh, true)
+	require.Len(t, monitor.Targets, 1)
+	assert.Equal(t, "启用站点", monitor.Targets[0].Name)
+
+	registry := listAliasView(t, uh, false)
+	require.Len(t, registry.Targets, 2)
+}
+
 // TestListMonitorViewMasksRPAPath 验证 RPA 站点余额页全路径在监控页被打码，
 // 登记页仍明文（供编辑核对）；适配器名两处都明文（不敏感，展开面板需要）。
 func TestListMonitorViewMasksRPAPath(t *testing.T) {
