@@ -10,9 +10,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/gin-gonic/gin"
 )
@@ -148,9 +148,9 @@ func waitAndFetchUpstreamUsage(c *gin.Context, info *relaycommon.RelayInfo, upst
 			(result.PromptTokens > 0 || result.CacheReadTokens > 0 || result.CacheCreationTokens > 0 ||
 				result.CacheCreationTokens5m > 0 || result.CacheCreationTokens1h > 0) {
 			if attempt > 0 {
-				logger.LogDebug(c, fmt.Sprintf(
+				logger.LogDebug(c,
 					"upstream usage backfill succeeded on attempt %d (upstream_request_id=%s)",
-					attempt+1, upstreamRequestId))
+					attempt+1, upstreamRequestId)
 			}
 			return result
 		}
@@ -161,8 +161,8 @@ func waitAndFetchUpstreamUsage(c *gin.Context, info *relaycommon.RelayInfo, upst
 
 	// 上游不支持该接口、日志始终没落库、网络异常都会到这里，属预期情况：回落本地估算。
 	if lastErr != nil {
-		logger.LogDebug(c, fmt.Sprintf("upstream usage backfill failed after %d attempts (upstream_request_id=%s): %s",
-			len(upstreamUsageBackfillWaits), upstreamRequestId, lastErr.Error()))
+		logger.LogDebug(c, "upstream usage backfill failed after %d attempts (upstream_request_id=%s): %s",
+			len(upstreamUsageBackfillWaits), upstreamRequestId, lastErr.Error())
 	}
 	return nil
 }
