@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/cctest-probe/internal/cctest"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/config"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/httpapi"
+	"github.com/QuantumNous/new-api/cctest-probe/internal/manualimg"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/scheduler"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/settings"
 	"github.com/QuantumNous/new-api/cctest-probe/internal/store"
@@ -75,14 +77,24 @@ func run() error {
 		return errors.New("CCP_ADMIN_PASSWORD 不能为空")
 	}
 
-	st, err := store.Open(envOr("CCP_DB_PATH", defaultDBPath))
+	dbPath := envOr("CCP_DB_PATH", defaultDBPath)
+	st, err := store.Open(dbPath)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = st.Close() }()
 
+	// 人工实测截图与 SQLite 同在挂卷下，故目录从库路径推导而非另立环境变量。
+	// 两个独立路径配置几乎一定会被配到两个卷上，而那会让「备份了库没备份图」
+	// 成为常态——库里有记录、图没了，页面上只能降级成「图片文件缺失」。
+	images := manualimg.New(filepath.Join(filepath.Dir(dbPath), "manual-tests"))
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// 给缩略图上线前的旧截图补生成缩略图。稳定态下是一轮纯 stat，
+	// 失败不致命（详见 manualimg.Backfill 的注释）。
+	images.Backfill(ctx, st, logger)
 
 	// live 把 yaml 基线与库里的管理员覆盖合成"当前生效配置"。
 	// 下游一律读它而不读 cfg，否则配置页改完要重启才生效。
@@ -126,7 +138,8 @@ func run() error {
 	)
 
 	auth := httpapi.NewAuth(adminPassword, logger)
-	handler := httpapi.NewServerWithStatic(live, st, sched, availSched, cat, auth, logger, web.Handler())
+	handler := httpapi.NewServerWithStatic(live, st, sched, availSched, cat, auth,
+		images, logger, web.Handler())
 
 	srv := &http.Server{
 		Addr:              ":" + envOr("CCP_PORT", defaultPort),

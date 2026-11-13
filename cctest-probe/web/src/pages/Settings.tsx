@@ -32,6 +32,7 @@ import type {
   TierOverride,
 } from '../lib/types';
 import AvailabilitySection, { type AvailDraft, toAvailDraft } from './settings/AvailabilitySection';
+import ManualTestSection from './settings/ManualTestSection';
 
 const { Text, Paragraph } = Typography;
 
@@ -409,6 +410,13 @@ export default function Settings() {
                 onPatchGroup={patchAvailGroup}
               />
             ),
+          },
+          {
+            // 不走 TabLabel 的 dirty 标记：这个区块的改动立即生效，
+            // 没有"未保存"这个状态。
+            key: 'manual',
+            label: '人工实测',
+            children: <ManualTestSection />,
           },
           {
             key: 'history',

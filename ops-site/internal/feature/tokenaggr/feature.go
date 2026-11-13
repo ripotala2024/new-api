@@ -22,6 +22,7 @@ func (f *Feature) Title() string { return "令牌归集" }
 func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	f.h = New(deps.Upstream, deps.Audit)
 	r.Handle(http.MethodGet, "/api/query", f.h.Query)
+	r.Handle(http.MethodGet, "/api/export", f.h.Export)
 	r.Handle(http.MethodGet, "/api/currency", f.h.Currency)
 	r.Handle(http.MethodPost, "/api/quota-delta", f.h.QuotaDelta)
 	r.Handle(http.MethodGet, "/", func(w http.ResponseWriter, _ *http.Request) {

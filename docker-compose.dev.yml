@@ -2,8 +2,8 @@
 #
 # Usage:
 #   1. docker compose -f docker-compose.dev.yml up -d
-#   2. make dev-web
-#   3. Open http://localhost:5173 (Rsbuild dev server, API auto-proxied to :3000)
+#   2. cd web && bun install && bun run dev
+#   3. Open http://localhost:3001 (Rsbuild dev server, API auto-proxied to :3000)
 #
 # Rebuild backend after Go code changes:
 #   docker compose -f docker-compose.dev.yml up -d --build new-api
@@ -34,17 +34,16 @@ services:
       # 开发环境放宽限流：60 秒内最多 1000 次请求（每秒约 16 次）
       - GLOBAL_API_RATE_LIMIT=1000
       - GLOBAL_API_RATE_LIMIT_DURATION=60
+      # 任务类模型强制按次计费：跳过 seconds/resolution 等 OtherRatio 相乘。
+      # veo_3_1* 上游（中转站 Sora 协议）是按次固定价，不随时长变化；
+      # 不配此项会让 ModelPrice × seconds 把 4 秒请求收成 4 倍。
+      - TASK_PRICE_PATCH=veo_3_1,veo_3_1-fast,veo_3_1-components
       # 轨迹追踪：写 Redis 队列 trace:queue（配合本机/K8s 的 trace-uploader）
       - TRACE_ENABLED=true
       - TRACE_OSS_ENDPOINT=${TRACE_OSS_ENDPOINT:-}
       - TRACE_OSS_ACCESS_KEY_ID=${TRACE_OSS_ACCESS_KEY_ID:-}
       - TRACE_OSS_ACCESS_KEY_SECRET=${TRACE_OSS_ACCESS_KEY_SECRET:-}
       - TRACE_OSS_BUCKET=${TRACE_OSS_BUCKET:-lingmiao-newapi}
-      # Local HTTP dev mode: keep Secure=false and leave TRUSTED_URL unset. This disables the refresh/logout OriginGuard so the :5173 -> :3000 dev proxy works.
-      - SESSION_COOKIE_SECURE=false
-      # For HTTPS only: set Secure=true and list every exact trusted HTTPS browser Origin. This does not configure relay CORS.
-      # - SESSION_COOKIE_SECURE=true
-      # - SESSION_COOKIE_TRUSTED_URL=https://example.com,https://admin.example.com
     depends_on:
       redis:
         condition: service_started

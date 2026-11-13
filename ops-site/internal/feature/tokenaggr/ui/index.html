@@ -97,6 +97,7 @@
     <input type="text" id="f-group" placeholder="输入或选择分组" list="dl-group" autocomplete="off">
     <datalist id="dl-group"></datalist>
     <button class="ops-btn ops-btn-primary" id="btn-query">查询</button>
+    <button class="ops-btn" id="btn-export">导出 CSV</button>
     <span id="msg" style="margin-left:auto"></span>
   </div>
 
@@ -231,11 +232,48 @@ function buildParams() {
   return p;
 }
 
+function buildExportParams() {
+  const p = buildParams();
+  p.delete('p');
+  p.delete('page_size');
+  return p;
+}
+
 async function fetchJSON(url, options = {}) {
   const r = await fetch(url, options);
   const j = await r.json().catch(() => ({}));
   if (!r.ok || j.error) throw new Error(j.error || '请求失败');
   return j;
+}
+
+async function exportTokens() {
+  const btn = $('#btn-export');
+  const originalText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '导出中…';
+  try {
+    const r = await fetch('/f/tokenaggr/api/export?' + buildExportParams().toString());
+    const contentType = (r.headers.get('Content-Type') || '').toLowerCase();
+    if (!r.ok || !contentType.includes('text/csv')) {
+      const j = await r.json().catch(() => ({}));
+      throw new Error(j.error || '导出失败');
+    }
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'tokenaggr_export.csv';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+    OpsUI.toast('导出完成', {type:'ok'});
+  } catch (e) {
+    OpsUI.toast('导出失败：' + e.message, {type:'err'});
+  } finally {
+    btn.disabled = false;
+    btn.textContent = originalText;
+  }
 }
 
 // loadCurrency：按当前 station 拉主站计费配置，供额度→人民币换算。
@@ -479,6 +517,7 @@ async function load() {
 }
 
 $('#btn-query').onclick = () => { curPage = 1; load(); };
+$('#btn-export').onclick = exportTokens;
 $('#btn-prev').onclick = () => { if (curPage > 1) { curPage--; load(); } };
 $('#btn-next').onclick = () => { curPage++; load(); };
 $('#station').onchange = () => { curPage = 1; load(); };

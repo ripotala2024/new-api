@@ -7,7 +7,7 @@
 服务：
   ops-site       go run ./cmd/ops-site serve   （端口 OPS_SITE_PORT，默认 3002）
   main-backend   go run main.go                （主站后端，端口 3000）
-  main-frontend  bun run dev   @ web          （主站前端 rsbuild，端口 5173，proxy /api->3000）
+  main-frontend  bun run dev   @ web/classic    （主站前端 vite，端口 5173，proxy /api->3000）
 
 服务组：
   ops    = [ops-site]
@@ -84,9 +84,7 @@ def _services() -> dict:
         },
         "main-frontend": {
             "cmd": ["bun", "run", "dev"],
-            # 上游合流后前端统一到单树 web/（web/classic 与 web/default 都已删除），
-            # 这里曾指向 web/classic —— 目录不存在，`up main` 直接起不来。
-            "cwd": REPO_ROOT / "web",
+            "cwd": REPO_ROOT / "web" / "classic",
             "port": 5173,
             "probe": "/",
         },

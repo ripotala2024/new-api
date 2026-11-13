@@ -44,7 +44,7 @@ func TestAcceptedBatchSurvivesDisconnectedHTTPRequest(t *testing.T) {
 		}
 		sched.Wait()
 	})
-	f.handler = NewServer(f.live, f.store, sched, f.availTrigger, f.catalog, f.auth, logger)
+	f.handler = NewServer(f.live, f.store, sched, f.availTrigger, f.catalog, f.auth, f.images, logger)
 	requestCtx, disconnect := context.WithCancel(context.Background())
 	t.Cleanup(disconnect)
 	req := httptest.NewRequest(http.MethodPost, "/api/probe-all", nil).WithContext(requestCtx)

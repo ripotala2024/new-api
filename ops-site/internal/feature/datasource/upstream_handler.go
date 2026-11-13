@@ -140,16 +140,24 @@ func dayStringUpstream(sec int64) string {
 }
 
 // List GET /api/upstream/targets[?view=monitor]
-// view=monitor 为余额监控页视图：站点名换成别名、rpa 地址一并打码，不下发别名原文。
+// view=monitor 为余额监控页视图：只返回启用站点，站点名换成别名、rpa 地址一并打码，不下发别名原文。
 // 缺省为上游站点登记页视图：真实站点名 + 别名原文 + rpa 地址明文（供编辑核对）。
 func (h *upstreamHandler) List(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	targets, err := h.store.ListAllUpstream(ctx)
+	monitorView := r.URL.Query().Get("view") == "monitor"
+	var (
+		targets []datasourcestore.UpstreamTarget
+		err     error
+	)
+	if monitorView {
+		targets, err = h.store.ListEnabledUpstream(ctx)
+	} else {
+		targets, err = h.store.ListAllUpstream(ctx)
+	}
 	if err != nil {
 		writeUpstreamErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	monitorView := r.URL.Query().Get("view") == "monitor"
 	today := dayStringUpstream(nowSecUpstream())
 	views := make([]upstreamTargetView, 0, len(targets))
 	for _, t := range targets {
@@ -542,6 +550,9 @@ func (h *upstreamHandler) testConnQuery(ctx context.Context, siteType, baseURL, 
 	}
 	if siteType == "kiro" {
 		return QueryBalanceKiro(ctx, baseURL, sk, userID)
+	}
+	if siteType == "tinsura" {
+		return QueryBalanceTinsura(ctx, baseURL, sk, userID)
 	}
 	return h.queryFn(ctx, baseURL, sk, userID)
 }
