@@ -46,6 +46,12 @@ func (f *fakeUpstream) TokenList(_ context.Context, page, _ int) ([]upstream.Tok
 	}
 	return f.tokens, int64(len(f.tokens)), nil
 }
+func (f *fakeUpstream) TokenGetByID(context.Context, int64) (upstream.TokenRow, error) {
+	panic("unexpected TokenGetByID")
+}
+func (f *fakeUpstream) TokenUpdateQuota(context.Context, upstream.TokenRow, int64) error {
+	panic("unexpected TokenUpdateQuota")
+}
 
 func (f *fakeUpstream) UserSearch(context.Context, upstream.UserFilter, int, int) ([]upstream.UserRow, int64, error) {
 	panic("unexpected UserSearch")

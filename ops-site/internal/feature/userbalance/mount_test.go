@@ -43,7 +43,7 @@ func TestMountServesIndexPage(t *testing.T) {
 	assert.Contains(t, rec.Header().Get("Content-Type"), "text/html")
 	body := rec.Body.String()
 	assert.Contains(t, body, "用户余额监控")
-	assert.Contains(t, body, `id="tbody"`, "表格挂载点必须存在")
+	assert.Contains(t, body, `id="tableMount"`, "表格挂载点必须存在")
 }
 
 // TestMountServesAppJS app.js 走 /f/userbalance/ui/ 静态路由。

@@ -136,6 +136,12 @@ func (noopUpstream) TokenList(context.Context, int, int) ([]upstream.TokenRow, i
 func (noopUpstream) TokenSearch(context.Context, upstream.TokenFilter, int, int) ([]upstream.TokenRow, int64, error) {
 	return nil, 0, nil
 }
+func (noopUpstream) TokenGetByID(context.Context, int64) (upstream.TokenRow, error) {
+	return upstream.TokenRow{}, nil
+}
+func (noopUpstream) TokenUpdateQuota(context.Context, upstream.TokenRow, int64) error {
+	return nil
+}
 func (noopUpstream) UserList(context.Context, int, int) ([]upstream.UserRow, int64, error) {
 	return nil, 0, nil
 }
