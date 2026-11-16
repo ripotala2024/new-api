@@ -31,6 +31,11 @@ func TraceInterceptor() gin.HandlerFunc {
 			}
 		}
 
+		if common.GetContextKeyBool(c, constant.ContextKeyTokenTraceDisabled) {
+			c.Next()
+			return
+		}
+
 		// Extract session ID early
 		sessionID := service.ExtractSessionID(c)
 

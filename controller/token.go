@@ -260,6 +260,7 @@ func AddToken(c *gin.Context) {
 		CrossGroupRetry:     token.CrossGroupRetry,
 		DeptId:              token.DeptId,
 		Remark:              token.Remark,
+		TraceDisabled:       token.TraceDisabled,
 		RPMLimit:            token.RPMLimit,
 		ChannelRouteEnabled: token.ChannelRouteEnabled,
 		ChannelRouteId:      token.ChannelRouteId,
@@ -292,11 +293,17 @@ func DeleteToken(c *gin.Context) {
 	})
 }
 
+type tokenUpdateRequest struct {
+	model.Token
+	TraceDisabled *bool `json:"trace_disabled"`
+}
+
 func UpdateToken(c *gin.Context) {
 	userId := c.GetInt("id")
 	statusOnly := c.Query("status_only")
-	token := model.Token{}
-	err := c.ShouldBindJSON(&token)
+	var req tokenUpdateRequest
+	err := c.ShouldBindJSON(&req)
+	token := req.Token
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -372,6 +379,9 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.ChannelRouteEnabled = token.ChannelRouteEnabled
 		cleanToken.ChannelRouteId = token.ChannelRouteId
 		cleanToken.SmartRouteEnabled = token.SmartRouteEnabled
+		if req.TraceDisabled != nil {
+			cleanToken.TraceDisabled = *req.TraceDisabled
+		}
 		cleanToken.NormalizeGroups()
 	}
 	err = cleanToken.Update()
@@ -617,11 +627,12 @@ func UpdateTokenAdmin(c *gin.Context) {
 	}
 
 	statusOnly := c.Query("status_only")
-	token := model.Token{}
-	if err := c.ShouldBindJSON(&token); err != nil {
+	var req tokenUpdateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	token := req.Token
 
 	if len(token.Name) > 50 {
 		common.ApiErrorI18n(c, i18n.MsgTokenNameTooLong)
@@ -698,6 +709,9 @@ func UpdateTokenAdmin(c *gin.Context) {
 		cleanToken.ChannelRouteEnabled = token.ChannelRouteEnabled
 		cleanToken.ChannelRouteId = token.ChannelRouteId
 		cleanToken.SmartRouteEnabled = token.SmartRouteEnabled
+		if req.TraceDisabled != nil {
+			cleanToken.TraceDisabled = *req.TraceDisabled
+		}
 		cleanToken.NormalizeGroups()
 	}
 

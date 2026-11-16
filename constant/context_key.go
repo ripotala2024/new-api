@@ -24,6 +24,7 @@ const (
 	ContextKeyTokenSmartRoute        ContextKey = "token_smart_route"
 	ContextKeyTokenDeptId            ContextKey = "token_dept_id"
 	ContextKeyTokenRPMLimit          ContextKey = "token_rpm_limit"
+	ContextKeyTokenTraceDisabled     ContextKey = "token_trace_disabled"
 
 	/* channel related keys */
 	ContextKeyChannelId                ContextKey = "channel_id"
