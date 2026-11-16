@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>数据大屏（墙面形态）· ops-site 原型</title>
+<!--
+  对应 spec：../2026-10-26-ops-site-bigscreen-design.md
+  形态：墙面电视 1920×1080，九宫格无滚动，60s 刷新，第 6 块自动轮播。
+  路由：/f/bigscreen/tv（墙面机器配置一次固定 URL，不从手机页跳）
+  下方为 1920 缩放至 1280 的等比示意（scale .667）。
+-->
+<style>
+:root {
+  /* 墙面形态用深色底：机房/办公区常年亮着，浅色底在 55 寸屏上过曝刺眼。
+     这是与手机形态唯一的设计分叉，色相沿用 shell.css 的蓝（--accent #2563eb）。 */
+  --tv-bg: #0b1220;
+  --tv-surface: #141c2e;
+  --tv-surface-2: #1b2437;
+  --tv-border: #263148;
+  --tv-fg: #e2e8f0;
+  --tv-fg-muted: #8b9ab5;
+  --tv-fg-faint: #5c6a85;
+  --tv-accent: #3b82f6;
+  --s-ok: #22c55e;
+  --s-watch: #eab308;
+  --s-alert: #ef4444;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  background: #e8edf3; padding: 24px 12px; color: #1e293b;
+  -webkit-font-smoothing: antialiased;
+}
+.cap { max-width: 1280px; margin: 0 auto 8px; font-size: 13px; font-weight: 600; color: #0f172a; }
+.cap span { font-weight: 400; color: #64748b; }
+/* 1920×1080 等比缩放到 1280×720 展示 */
+.tv-outer {
+  width: 1280px; height: 720px; margin: 0 auto;
+  border-radius: 12px; overflow: hidden;
+  box-shadow: 0 10px 50px rgba(15,23,42,.25);
+}
+.tv {
+  width: 1920px; height: 1080px;
+  transform: scale(0.6667); transform-origin: top left;
+  background: var(--tv-bg); color: var(--tv-fg);
+  display: flex; flex-direction: column;
+}
+/* ===== 顶条 72px ===== */
+.tv-hd {
+  height: 72px; flex-shrink: 0; padding: 0 28px;
+  border-bottom: 1px solid var(--tv-border); background: var(--tv-surface);
+  display: flex; align-items: center; gap: 20px;
+}
+.tv-logo {
+  width: 40px; height: 40px; border-radius: 10px; flex-shrink: 0;
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 18px; color: #fff;
+}
+.tv-hd .t { font-size: 22px; font-weight: 600; }
+.tv-hd .sub { font-size: 13px; color: var(--tv-fg-faint); margin-top: 2px; }
+.tv-hd .spacer { flex: 1; }
+.tv-clock { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+.tv-date { font-size: 13px; color: var(--tv-fg-muted); text-align: right; margin-top: 1px; }
+.tv-fresh {
+  font-size: 13px; color: var(--tv-fg-muted);
+  display: flex; align-items: center; gap: 7px;
+  padding-left: 20px; border-left: 1px solid var(--tv-border);
+}
+.tv-fresh .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--s-ok); }
+
+/* ===== 九宫格主体 ===== */
+/* 1920×(1080-72-44) = 1920×964。三行：告警带 220 / 趋势 340 / 排行+runway 376（含 gap） */
+.tv-grid {
+  flex: 1; min-height: 0; padding: 18px;
+  display: grid; gap: 14px;
+  grid-template-columns: repeat(12, 1fr);
+  grid-template-rows: 216px 332px 1fr;
+}
+.tv-card {
+  background: var(--tv-surface); border: 1px solid var(--tv-border);
+  border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;
+}
+.tv-card.alert { border-color: rgba(239,68,68,.5); box-shadow: 0 0 0 1px rgba(239,68,68,.2) inset; }
+.tv-card-hd {
+  height: 42px; flex-shrink: 0; padding: 0 16px;
+  display: flex; align-items: center; gap: 8px;
+  border-bottom: 1px solid var(--tv-border);
+}
+.tv-card-hd .t { font-size: 15px; font-weight: 600; flex: 1; }
+.tv-card-bd { flex: 1; min-height: 0; padding: 14px 16px; display: flex; flex-direction: column; }
+.tv-card-bd.tight { padding: 0; }
+
+.tv-badge {
+  flex-shrink: 0; height: 24px; padding: 0 11px; border-radius: 12px;
+  font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px;
+}
+.tv-badge.ok { background: rgba(34,197,94,.14); color: var(--s-ok); }
+.tv-badge.watch { background: rgba(234,179,8,.14); color: var(--s-watch); }
+.tv-badge.alert { background: rgba(239,68,68,.16); color: var(--s-alert); }
+/* 告警态呼吸：墙面大屏没人盯着，靠动效把视线拉过去。
+   2.4s 周期足够温和，不会在长时间值守中变成噪音。 */
+@keyframes tv-breathe { 0%,100% { opacity: 1 } 50% { opacity: .45 } }
+.tv-badge.alert .dot { animation: tv-breathe 2.4s ease-in-out infinite; }
+.tv-badge .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+
+/* ===== 块1：告警带（左上 7 列）===== */
+.tv-alertband {
+  grid-column: span 7; grid-row: 1;
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px;
+  background: var(--tv-border); border: 1px solid var(--tv-border);
+  border-radius: 12px; overflow: hidden;
+}
+.tv-alertband > div {
+  background: var(--tv-surface); padding: 14px 8px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+}
+.tv-alertband .v { font-size: 46px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.tv-alertband .v.warn { color: var(--s-alert); }
+.tv-alertband .v.mid { color: var(--s-watch); }
+.tv-alertband .v.ok { color: var(--s-ok); }
+.tv-alertband .l { font-size: 13px; color: var(--tv-fg-muted); margin-top: 6px; }
+
+/* ===== 块2：错误增速（右上 5 列）===== */
+.tv-spark-main { grid-column: span 5; grid-row: 1; }
+.tv-spark-row { flex: 1; min-height: 0; display: flex; align-items: center; gap: 16px; }
+.tv-spark { flex: 1; min-width: 0; height: 100%; }
+.tv-spark-now { flex-shrink: 0; text-align: right; }
+.tv-spark-now .v { font-size: 52px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.tv-spark-now .v.warn { color: var(--s-alert); }
+.tv-spark-now .l { font-size: 12px; color: var(--tv-fg-muted); margin-top: 4px; }
+.tv-spark-foot {
+  flex-shrink: 0; display: flex; gap: 18px; margin-top: 10px; padding-top: 10px;
+  border-top: 1px solid var(--tv-border); font-size: 12px; color: var(--tv-fg-muted);
+}
+.tv-spark-foot b { color: var(--tv-fg); font-weight: 600; }
+
+/* ===== 第二行：三个趋势块各 4 列 ===== */
+.tv-r2 { grid-row: 2; grid-column: span 4; }
+.tv-r2 .tv-spark-now .v { font-size: 38px; }
+
+/* ===== 第三行 ===== */
+.tv-r3-rank { grid-row: 3; grid-column: span 4; }
+.tv-r3-runway { grid-row: 3; grid-column: span 4; }
+.tv-r3-kpi { grid-row: 3; grid-column: span 4; }
+
+/* 排行列表 */
+.tv-rank { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.tv-rank-row {
+  flex: 1; display: flex; align-items: center; gap: 12px;
+  padding: 0 16px; border-bottom: 1px solid var(--tv-border);
+}
+.tv-rank-row:last-child { border-bottom: 0; }
+.tv-rank-row .n { flex-shrink: 0; width: 22px; font-size: 13px; color: var(--tv-fg-faint); font-weight: 700; }
+.tv-rank-row .nm { flex: 1; min-width: 0; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-rank-row .vl { flex-shrink: 0; font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* 轮播指示点：第 6 块三页轮播（消耗/错误/新增异常） */
+.tv-dots { display: flex; gap: 6px; flex-shrink: 0; }
+.tv-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--tv-fg-faint); display: block; }
+.tv-dots i.on { background: var(--tv-accent); width: 18px; border-radius: 3px; }
+
+/* runway */
+.tv-runway-row {
+  flex: 1; display: flex; align-items: center; gap: 12px;
+  padding: 0 16px; border-bottom: 1px solid var(--tv-border);
+}
+.tv-runway-row:last-child { border-bottom: 0; }
+.tv-runway-row .nm { flex: 1; min-width: 0; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-runway-row .bal { flex-shrink: 0; font-size: 13px; color: var(--tv-fg-faint); width: 90px; text-align: right; }
+.tv-runway-row .days { flex-shrink: 0; font-size: 19px; font-weight: 700; width: 86px; text-align: right; font-variant-numeric: tabular-nums; }
+.tv-runway-row .days.crit { color: var(--s-alert); }
+.tv-runway-row .days.warn { color: var(--s-watch); }
+.tv-runway-row .days.ok { color: var(--s-ok); }
+
+/* KPI 2×2 */
+.tv-kpi { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--tv-border); }
+.tv-kpi > div {
+  background: var(--tv-surface); padding: 12px 16px;
+  display: flex; flex-direction: column; justify-content: center;
+}
+.tv-kpi .l { font-size: 12px; color: var(--tv-fg-muted); }
+.tv-kpi .v { font-size: 30px; font-weight: 700; line-height: 1.15; margin-top: 3px; font-variant-numeric: tabular-nums; }
+.tv-kpi .d { font-size: 12px; margin-top: 2px; }
+.tv-kpi .d.up { color: var(--s-ok); }
+.tv-kpi .d.down { color: var(--s-alert); }
+.tv-kpi .d.flat { color: var(--tv-fg-faint); }
+
+/* ===== 底条 44px：job 新鲜度通栏 ===== */
+/* 墙面形态把 job 新鲜度放底部通栏而非卡片：它平时是一行绿点，
+   出问题时整条变红——周边视觉就能察觉，不需要盯着看。 */
+.tv-ft {
+  height: 44px; flex-shrink: 0; padding: 0 28px;
+  border-top: 1px solid var(--tv-border); background: var(--tv-surface);
+  display: flex; align-items: center; gap: 10px;
+}
+.tv-ft .lb { font-size: 12px; color: var(--tv-fg-faint); flex-shrink: 0; margin-right: 6px; }
+.tv-job {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 26px; padding: 0 11px; border-radius: 13px;
+  font-size: 12px; background: var(--tv-surface-2); color: var(--tv-fg-muted);
+  border: 1px solid transparent;
+}
+.tv-job .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--s-ok); flex-shrink: 0; }
+.tv-job.stale {
+  background: rgba(239,68,68,.16); color: var(--s-alert);
+  border-color: rgba(239,68,68,.45); font-weight: 600;
+}
+.tv-job.stale .dot { background: var(--s-alert); animation: tv-breathe 2.4s ease-in-out infinite; }
+.tv-ft .spacer { flex: 1; }
+.tv-ft .sites { display: flex; gap: 8px; font-size: 12px; color: var(--tv-fg-muted); }
+
+/* 停采遮罩：错误块在 job 超期时的形态 */
+.tv-stale-tag {
+  font-size: 12px; color: var(--s-alert); background: rgba(239,68,68,.12);
+  padding: 3px 9px; border-radius: 6px;
+}
+
+/* ===== 说明块 ===== */
+.note {
+  max-width: 1280px; margin: 26px auto 0; padding: 18px 20px;
+  background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px;
+  font-size: 13px; line-height: 1.85; color: #78350f;
+}
+.note b { color: #92400e; }
+.note code { background: #fef3c7; padding: 1px 5px; border-radius: 3px; font-family: ui-monospace, monospace; font-size: 12px; }
+.note ol, .note ul { margin: 8px 0 0 20px; }
+.note li { margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<div class="cap">墙面形态 · 1920×1080 <span>— 九宫格无滚动，60s 刷新，第三行左块三页轮播。下图为等比缩放至 1280 的示意。路由 <code>/f/bigscreen/tv</code></span></div>
+
+<div class="tv-outer">
+<div class="tv">
+
+  <!-- ===== 顶条 ===== -->
+  <div class="tv-hd">
+    <div class="tv-logo">N</div>
+    <div>
+      <div class="t">运营数据大屏</div>
+      <div class="sub">new-api · 全站聚合（3 个业务站）</div>
+    </div>
+    <div class="spacer"></div>
+    <div class="tv-fresh"><span class="dot"></span>60s 自动刷新 · 12 秒前更新</div>
+    <div class="tv-fresh" style="border:0">
+      <div>
+        <div class="tv-clock">14:32:08</div>
+        <div class="tv-date">2026-10-26 周一</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 九宫格 ===== -->
+  <div class="tv-grid">
+
+    <!-- 块1：告警待办带（左上 7 列，4×2） -->
+    <div class="tv-alertband">
+      <div><div class="v warn">7</div><div class="l">未处理报错</div></div>
+      <div><div class="v mid">3</div><div class="l">今日新增事件</div></div>
+      <div><div class="v warn">2</div><div class="l">自动禁用渠道</div></div>
+      <div><div class="v ok">0</div><div class="l">未处理延迟</div></div>
+      <div><div class="v warn">4</div><div class="l">余额告警</div></div>
+      <div><div class="v mid">2</div><div class="l">令牌临期</div></div>
+      <div><div class="v">5</div><div class="l">今日降级</div></div>
+      <div><div class="v ok">1</div><div class="l">今日恢复</div></div>
+    </div>
+
+    <!-- 块2：错误 5min 增速（右上 5 列，告警态） -->
+    <div class="tv-card alert tv-spark-main">
+      <div class="tv-card-hd">
+        <div class="t">错误量 · 5min 桶 · 近 6h</div>
+        <span class="tv-badge alert"><span class="dot"></span>增速告警</span>
+      </div>
+      <div class="tv-card-bd">
+        <div class="tv-spark-row">
+          <svg class="tv-spark" viewBox="0 0 400 100" preserveAspectRatio="none">
+            <polyline fill="rgba(239,68,68,.16)" stroke="none"
+              points="0,86 20,88 40,84 60,90 80,86 100,82 120,88 140,84 160,86 180,79 200,84 220,82 240,77 260,70 280,61 300,50 320,36 340,25 360,14 380,7 400,4 400,100 0,100"/>
+            <polyline fill="none" stroke="#ef4444" stroke-width="2.4"
+              points="0,86 20,88 40,84 60,90 80,86 100,82 120,88 140,84 160,86 180,79 200,84 220,82 240,77 260,70 280,61 300,50 320,36 340,25 360,14 380,7 400,4"/>
+            <circle cx="400" cy="4" r="4.5" fill="#ef4444"/>
+          </svg>
+          <div class="tv-spark-now">
+            <div class="v warn">61</div>
+            <div class="l">本桶 / 5min</div>
+          </div>
+        </div>
+        <div class="tv-spark-foot">
+          <span>前桶 <b>28</b></span>
+          <span>环比 <b>+118%</b></span>
+          <span>7日同时段中位 <b>6</b></span>
+          <span>三条件 <b>全中</b></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 第二行左：错误率 -->
+    <div class="tv-card tv-r2">
+      <div class="tv-card-hd">
+        <div class="t">错误率 · 近 6h</div>
+        <span class="tv-badge watch"><span class="dot"></span>观察</span>
+      </div>
+      <div class="tv-card-bd">
+        <div class="tv-spark-row">
+          <svg class="tv-spark" viewBox="0 0 300 100" preserveAspectRatio="none">
+            <polyline fill="none" stroke="#eab308" stroke-width="2.2"
+              points="0,78 15,74 30,80 45,76 60,71 75,77 90,73 105,69 120,75 135,71 150,65 165,69 180,60 195,56 210,51 225,43 240,39 255,33 270,28 285,24 300,20"/>
+            <circle cx="300" cy="20" r="4.5" fill="#eab308"/>
+          </svg>
+          <div class="tv-spark-now">
+            <div class="v">4.2%</div>
+            <div class="l">errors / 总调用</div>
+          </div>
+        </div>
+        <div class="tv-spark-foot">
+          <span>前桶 <b>3.1%</b></span>
+          <span>基线样本不足 → 观察</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 第二行中：新事件速率 -->
+    <div class="tv-card tv-r2">
+      <div class="tv-card-hd">
+        <div class="t">新事件速率 · 15min 桶</div>
+        <span class="tv-badge ok"><span class="dot"></span>正常</span>
+      </div>
+      <div class="tv-card-bd">
+        <div class="tv-spark-row">
+          <svg class="tv-spark" viewBox="0 0 300 100" preserveAspectRatio="none">
+            <g fill="#334259">
+              <rect x="3" y="74" width="18" height="26" rx="2"/>
+              <rect x="26" y="84" width="18" height="16" rx="2"/>
+              <rect x="49" y="66" width="18" height="34" rx="2"/>
+              <rect x="72" y="90" width="18" height="10" rx="2"/>
+              <rect x="95" y="80" width="18" height="20" rx="2"/>
+              <rect x="118" y="90" width="18" height="10" rx="2"/>
+              <rect x="141" y="70" width="18" height="30" rx="2"/>
+              <rect x="164" y="84" width="18" height="16" rx="2"/>
+              <rect x="187" y="90" width="18" height="10" rx="2"/>
+              <rect x="210" y="80" width="18" height="20" rx="2"/>
+              <rect x="233" y="90" width="18" height="10" rx="2"/>
+              <rect x="256" y="84" width="18" height="16" rx="2"/>
+              <rect x="279" y="74" width="18" height="26" rx="2" fill="#3b82f6"/>
+            </g>
+          </svg>
+          <div class="tv-spark-now">
+            <div class="v">1</div>
+            <div class="l">本桶新事件</div>
+          </div>
+        </div>
+        <div class="tv-spark-foot">
+          <span>错误量在涨但新事件仅 <b>1</b> 条 → <b>同一故障刷量</b></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 第二行右：P95 延迟 -->
+    <div class="tv-card tv-r2">
+      <div class="tv-card-hd">
+        <div class="t">P95 延迟 · 近 6h</div>
+        <span class="tv-badge ok"><span class="dot"></span>正常</span>
+      </div>
+      <div class="tv-card-bd">
+        <div class="tv-spark-row">
+          <svg class="tv-spark" viewBox="0 0 300 100" preserveAspectRatio="none">
+            <line x1="0" y1="22" x2="300" y2="22" stroke="rgba(239,68,68,.45)" stroke-width="1.4" stroke-dasharray="6 5"/>
+            <text x="4" y="17" font-size="9" fill="rgba(239,68,68,.75)">阈值 8.0s</text>
+            <polyline fill="none" stroke="#3b82f6" stroke-width="2.2"
+              points="0,58 15,62 30,54 45,60 60,50 75,55 90,64 105,58 120,48 135,55 150,60 165,52 180,57 195,50 210,55 225,63 240,53 255,57 270,50 285,55 300,53"/>
+            <circle cx="300" cy="53" r="4.5" fill="#3b82f6"/>
+          </svg>
+          <div class="tv-spark-now">
+            <div class="v">2.4s</div>
+            <div class="l">P95</div>
+          </div>
+        </div>
+        <div class="tv-spark-foot">
+          <span>超标占比 <b>1.2%</b></span>
+          <span>门槛 <b>15%</b></span>
+          <span>样本 <b>8,412</b></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 第三行左：Top5 排行（三页轮播） -->
+    <div class="tv-card tv-r3-rank">
+      <div class="tv-card-hd">
+        <div class="t">今日消耗 Top 5</div>
+        <div class="tv-dots"><i class="on"></i><i></i><i></i></div>
+      </div>
+      <div class="tv-card-bd tight">
+        <div class="tv-rank">
+          <div class="tv-rank-row"><span class="n">1</span><span class="nm">claude-opus-4 中转 A</span><span class="vl">$62.40</span></div>
+          <div class="tv-rank-row"><span class="n">2</span><span class="nm">gpt-4o 官转池</span><span class="vl">$41.18</span></div>
+          <div class="tv-rank-row"><span class="n">3</span><span class="nm">gemini-2.5-pro 直连</span><span class="vl">$28.90</span></div>
+          <div class="tv-rank-row"><span class="n">4</span><span class="nm">claude-sonnet 备用线</span><span class="vl">$24.33</span></div>
+          <div class="tv-rank-row"><span class="n">5</span><span class="nm">deepseek-v3 低价池</span><span class="vl">$11.07</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 第三行中：上游余额 runway -->
+    <div class="tv-card tv-r3-runway">
+      <div class="tv-card-hd">
+        <div class="t">上游余额 · 剩余可用天数</div>
+        <span class="tv-badge alert"><span class="dot"></span>1 项告急</span>
+      </div>
+      <div class="tv-card-bd tight">
+        <div class="tv-rank">
+          <div class="tv-runway-row"><span class="nm">供应商 A（主力中转）</span><span class="bal">$128.40</span><span class="days crit">1.8 天</span></div>
+          <div class="tv-runway-row"><span class="nm">供应商 B</span><span class="bal">$402.10</span><span class="days warn">4.2 天</span></div>
+          <div class="tv-runway-row"><span class="nm">供应商 C（Gemini）</span><span class="bal">$1,204.00</span><span class="days ok">19 天</span></div>
+          <div class="tv-runway-row"><span class="nm">供应商 D</span><span class="bal">$2,860.00</span><span class="days ok">41 天</span></div>
+          <div class="tv-runway-row"><span class="nm">供应商 E（备用）</span><span class="bal">$96.20</span><span class="days ok">未启用</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 第三行右：当日 KPI -->
+    <div class="tv-card tv-r3-kpi">
+      <div class="tv-card-hd">
+        <div class="t">今日业务 · 环比昨日同时段</div>
+        <span class="tv-badge ok"><span class="dot"></span>成功率 95.8%</span>
+      </div>
+      <div class="tv-card-bd tight">
+        <div class="tv-kpi">
+          <div><div class="l">调用数</div><div class="v">28,412</div><div class="d up">↑ 12.4%</div></div>
+          <div><div class="l">消耗</div><div class="v">$184.26</div><div class="d up">↑ 8.1%</div></div>
+          <div><div class="l">Token</div><div class="v">42.8M</div><div class="d flat">→ 0.6%</div></div>
+          <div><div class="l">新增异常渠道</div><div class="v" style="color:var(--s-alert)">3</div><div class="d down">昨日为 0</div></div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ===== 底条：job 新鲜度通栏（一项 stale） ===== -->
+  <div class="tv-ft">
+    <span class="lb">采集任务</span>
+    <span class="tv-job stale"><span class="dot"></span>errmon.poll · 34min 前</span>
+    <span class="tv-job"><span class="dot"></span>dashboard.agg · 2min</span>
+    <span class="tv-job"><span class="dot"></span>latmon.tick · 1min</span>
+    <span class="tv-job"><span class="dot"></span>balance.poll · 4min</span>
+    <span class="tv-job"><span class="dot"></span>logdegrade.scan · 3min</span>
+    <span class="tv-job"><span class="dot"></span>userbalance.poll · 6min</span>
+    <span class="tv-job"><span class="dot"></span>datasource.consume · 4min</span>
+    <span class="spacer"></span>
+    <span class="sites">监控站点 <b style="color:var(--s-ok)">3/3 可达</b></span>
+  </div>
+
+</div>
+</div>
+
+<div class="note">
+<b>墙面形态与手机形态的差异</b>（数据获取逻辑同一份，仅布局与节奏分叉 — spec P4）
+
+<ol>
+  <li><b>深色底是唯一的设计分叉。</b>机房/办公区的 55 寸屏常年亮着，<code>shell.css</code> 的浅色底（<code>--bg #f0f4f8</code>）在大尺寸上过曝刺眼。色相沿用既有的蓝（<code>#2563eb</code> → 深底上提亮为 <code>#3b82f6</code>），不另起一套设计语言。手机形态仍用浅色 token。</li>
+  <li><b>无滚动是硬约束。</b>三行 216/332/剩余，12 列栅格。墙面没人去滑动，任何需要滚动才能看到的信息等于不存在。</li>
+  <li><b>第三行左块三页轮播</b>（消耗 / 错误 / 新增异常渠道），右上角指示点标位置。这是唯一的轮播区——其余块常驻，因为轮播会让「刚才那个数字是多少」变成等一轮。</li>
+  <li><b>job 新鲜度改底部通栏</b>（手机形态是末屏卡片）。平时是一行灰绿点，出问题时整条亮红 + 呼吸动效，周边视觉就能察觉，不需要盯着看。这里演示 errmon.poll 停了 34 分钟的形态。</li>
+  <li><b>告警态加呼吸动效</b>（2.4s 周期，仅角标圆点与 stale 徽章）。墙面无人值守，静态红色容易被长期忽略；2.4s 足够温和，不会在值守中变成噪音。手机形态不做动效——用户是主动打开看的。</li>
+  <li><b>刷新 60s</b>（手机 5min）。墙面是持续可见的，更短周期让数字跳动更连续；手机对齐 errmon poll 的 5min 周期，避免拉到一样的数还耗流量。</li>
+  <li><b>时钟是必需的。</b>墙面照片/远程截图经常被拿去讨论，没有时钟就无法判断那是什么时候的状态。</li>
+</ol>
+
+<b>一处取舍</b>：KPI 块的第 4 格放了「新增异常渠道」而非手机形态的「成功率」——成功率提到了卡片头的徽章里。墙面空间够，把「今日有 3 个渠道从昨天的 0 错误变成有错误」这个变化量放进主视野更有价值；绝对值类指标（成功率）做徽章即可。
+</div>
+
+</body>
+</html>

@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>数据大屏（移动端）· ops-site 原型</title>
+<!--
+  对应 spec：../2026-10-26-ops-site-bigscreen-design.md
+  形态：手机竖屏单列滚动。三个手机框 = 同一页面的滚动三段，不是三个页面。
+  设计 token 逐值复制自 shell.css:2-23，不为大屏分叉设计语言。
+  所有数字为示意数据，真实口径以 spec 正文的「七块内容」表为准。
+-->
+<style>
+/* ===== 设计 token：逐值复制自 shell.css:2-23 ===== */
+:root {
+  --bg: #f0f4f8;
+  --surface: #ffffff;
+  --border: #e2e8f0;
+  --border-soft: #f1f5f9;
+  --fg: #1e293b;
+  --fg-strong: #0f172a;
+  --fg-muted: #64748b;
+  --fg-faint: #94a3b8;
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, .1);
+  --m-topbar-h: 52px;
+  --m-tabbar-h: 56px;
+  --m-tap: 40px;
+  --m-gap: 10px;
+  --m-pad: 12px;
+  /* 大屏三档告警色：ok 绿 / watch 黄 / alert 红。
+     沿用既有页面的语义色（#dc2626 红已在 shell.css 的 .badge 用），黄绿补齐。 */
+  --s-ok: #15803d;
+  --s-ok-bg: #dcfce7;
+  --s-watch: #b45309;
+  --s-watch-bg: #fef3c7;
+  --s-alert: #dc2626;
+  --s-alert-bg: #fee2e2;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  background: #e8edf3; color: var(--fg); -webkit-font-smoothing: antialiased;
+  padding: 24px 12px;
+}
+.wrap { display: flex; flex-wrap: wrap; gap: 20px; justify-content: center; align-items: flex-start; }
+.phone-box { width: 390px; }
+.phone-cap { font-size: 12px; font-weight: 600; color: var(--fg-strong); margin-bottom: 6px; padding-left: 2px; }
+.phone-cap span { font-weight: 400; color: var(--fg-muted); }
+.phone {
+  width: 390px; height: 664px; background: var(--bg);
+  position: relative; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 18px;
+  box-shadow: 0 8px 40px rgba(15,23,42,.12);
+}
+/* ===== 顶栏 52px（全站统一，复制自 mobile-_skeleton） ===== */
+.m-topbar {
+  height: var(--m-topbar-h); background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 8px; padding: 0 var(--m-pad);
+}
+.m-ham {
+  width: var(--m-tap); height: var(--m-tap); flex-shrink: 0;
+  border: 0; background: transparent; color: var(--fg-muted);
+  font-size: 18px; border-radius: 8px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+}
+.m-title { font-size: 15px; font-weight: 600; color: var(--fg-strong); flex: 1; min-width: 0; }
+/* 刷新态：时间 + 转圈图标。大屏是唯一需要「上次刷新于」的页面——
+   其余页面是人点进来才查，大屏是自动轮询，用户必须知道看到的是几分钟前的数。 */
+.m-fresh {
+  height: var(--m-tap); padding: 0 10px; flex-shrink: 0;
+  border: 1px solid var(--border); background: var(--surface);
+  border-radius: 8px; color: var(--fg-muted); font-size: 11px;
+  display: flex; align-items: center; gap: 5px; cursor: pointer;
+}
+.m-fresh .ic { font-size: 13px; }
+
+/* ===== 内容区 ===== */
+.m-main {
+  height: calc(664px - var(--m-topbar-h) - var(--m-tabbar-h));
+  overflow-y: auto; padding: var(--m-gap) var(--m-pad) 16px;
+  -webkit-overflow-scrolling: touch;
+}
+/* 滚动位置示意：三个框分别模拟 scrollTop 0 / 中段 / 末段，用 margin-top 负值伪造 */
+.m-main.at-2 > .scroll-sim { margin-top: -352px; }
+.m-main.at-3 > .scroll-sim { margin-top: -742px; }
+
+/* ===== 卡片基座 ===== */
+.s-card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 10px; margin-bottom: var(--m-gap); overflow: hidden;
+}
+.s-card-hd {
+  display: flex; align-items: center; gap: 6px;
+  padding: 9px var(--m-pad) 8px; border-bottom: 1px solid var(--border-soft);
+}
+.s-card-hd .t { font-size: 12px; font-weight: 600; color: var(--fg-strong); flex: 1; }
+.s-card-hd .more { font-size: 11px; color: var(--accent); text-decoration: none; }
+.s-card-bd { padding: var(--m-pad); }
+.s-card-bd.tight { padding: 0; }
+
+/* 告警角标：三档。watch 是「基线样本不足或仅环比触发」，不是「轻微告警」——
+   语义是「还不能判断」，故文案用「观察」而非「注意」。 */
+.s-badge {
+  flex-shrink: 0; height: 18px; padding: 0 7px; border-radius: 9px;
+  font-size: 10px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 3px;
+}
+.s-badge.ok { background: var(--s-ok-bg); color: var(--s-ok); }
+.s-badge.watch { background: var(--s-watch-bg); color: var(--s-watch); }
+.s-badge.alert { background: var(--s-alert-bg); color: var(--s-alert); }
+
+/* ===== 块1：告警待办带 ===== */
+/* 7 个数字紧排成 4+3。第一屏不滚动即可见是硬要求（Success Criteria 2），
+   故不用卡片包裹，直接贴顶：省掉 head 的 34px。 */
+.s-alertband {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px;
+  background: var(--border); border: 1px solid var(--border);
+  border-radius: 10px; overflow: hidden; margin-bottom: var(--m-gap);
+}
+.s-alertband > a {
+  background: var(--surface); padding: 10px 3px 8px; text-align: center;
+  text-decoration: none; position: relative;
+}
+.s-alertband > a:active { background: var(--border-soft); }
+.s-alertband .v { font-size: 19px; font-weight: 700; color: var(--fg-strong); line-height: 1.2; }
+.s-alertband .v.warn { color: var(--s-alert); }
+.s-alertband .v.ok { color: var(--s-ok); }
+.s-alertband .v.mid { color: var(--s-watch); }
+.s-alertband .l { font-size: 10px; color: var(--fg-muted); margin-top: 2px; line-height: 1.25; }
+/* 第 5-7 格：三列铺满第二行 */
+.s-alertband > a.span-wide { grid-column: span 1; }
+.s-alertband .sub { font-size: 9px; color: var(--fg-faint); margin-top: 1px; }
+
+/* 受影响规模：不是待办，是优先级依据，故降一级做成单行文字 */
+.s-impact {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  padding: 8px var(--m-pad); margin-bottom: var(--m-gap);
+  font-size: 11px; color: var(--fg-muted); display: flex; gap: 10px; flex-wrap: wrap;
+}
+.s-impact b { color: var(--fg-strong); font-weight: 600; }
+
+/* ===== sparkline ===== */
+/* 内联 SVG 手绘，不引外部图表库（零前端构建链约束）。
+   20px 高在 390px 宽里足以分辨「尖峰」与「持续爬升」，这是选 sparkline 而非
+   数字跳动的唯一理由。 */
+.s-spark { display: block; width: 100%; height: 44px; }
+.s-spark-row { display: flex; align-items: flex-end; gap: 10px; }
+.s-spark-now { flex-shrink: 0; text-align: right; }
+.s-spark-now .v { font-size: 22px; font-weight: 700; line-height: 1.1; color: var(--fg-strong); }
+.s-spark-now .v.warn { color: var(--s-alert); }
+.s-spark-now .l { font-size: 10px; color: var(--fg-muted); }
+.s-spark-foot {
+  display: flex; gap: 12px; margin-top: 8px; padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 10px; color: var(--fg-muted); flex-wrap: wrap;
+}
+.s-spark-foot b { color: var(--fg-strong); font-weight: 600; }
+
+/* 判定三条件展开：默认收起成一行，点开看「为什么报/为什么不报」。
+   这是 logdegrade「实时规则解读」的同一思路——判定不能是黑盒。 */
+.s-rule { margin-top: 8px; border-top: 1px solid var(--border-soft); padding-top: 8px; }
+.s-rule-sum {
+  font-size: 10px; color: var(--accent); cursor: pointer;
+  display: flex; align-items: center; gap: 4px;
+}
+.s-rule-list { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.s-rule-list div { font-size: 10px; color: var(--fg-muted); display: flex; align-items: center; gap: 5px; }
+.s-rule-list .chk { flex-shrink: 0; width: 12px; text-align: center; }
+.s-rule-list .hit { color: var(--s-alert); }
+.s-rule-list .miss { color: var(--fg-faint); }
+
+/* ===== KPI 四件套 ===== */
+.s-kpi { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px; background: var(--border); }
+.s-kpi > div { background: var(--surface); padding: 10px var(--m-pad); }
+.s-kpi .l { font-size: 10px; color: var(--fg-muted); }
+.s-kpi .v { font-size: 17px; font-weight: 700; color: var(--fg-strong); line-height: 1.3; margin-top: 1px; }
+.s-kpi .d { font-size: 10px; margin-top: 1px; }
+.s-kpi .d.up { color: var(--s-ok); }
+.s-kpi .d.down { color: var(--s-alert); }
+.s-kpi .d.flat { color: var(--fg-faint); }
+
+/* ===== 排行列表 ===== */
+.s-rank { display: flex; flex-direction: column; }
+.s-rank-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px var(--m-pad); border-bottom: 1px solid var(--border-soft);
+  text-decoration: none; color: var(--fg);
+}
+.s-rank-row:last-child { border-bottom: 0; }
+.s-rank-row .n { flex-shrink: 0; width: 15px; font-size: 10px; color: var(--fg-faint); font-weight: 600; }
+.s-rank-row .nm { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s-rank-row .vl { flex-shrink: 0; font-size: 12px; font-weight: 600; color: var(--fg-strong); }
+.s-rank-row .bar { position: absolute; }
+/* 分段控件：排行三维度切换（消耗/错误/新增异常），避免三张卡占三屏 */
+.s-seg {
+  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 1px;
+  background: var(--border); border: 1px solid var(--border);
+  border-radius: 7px; overflow: hidden; height: 30px; margin: 0 var(--m-pad) 0;
+}
+.s-seg button {
+  border: 0; background: var(--surface); cursor: pointer; font-family: inherit;
+  font-size: 11px; color: var(--fg-muted);
+}
+.s-seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+/* ===== runway 条 ===== */
+.s-runway-row {
+  padding: 8px var(--m-pad); border-bottom: 1px solid var(--border-soft);
+  display: flex; align-items: center; gap: 8px;
+}
+.s-runway-row:last-child { border-bottom: 0; }
+.s-runway-row .nm { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s-runway-row .days { flex-shrink: 0; font-size: 13px; font-weight: 700; }
+.s-runway-row .days.crit { color: var(--s-alert); }
+.s-runway-row .days.warn { color: var(--s-watch); }
+.s-runway-row .days.ok { color: var(--s-ok); }
+.s-runway-row .bal { flex-shrink: 0; font-size: 10px; color: var(--fg-faint); width: 72px; text-align: right; }
+
+/* ===== job 新鲜度 ===== */
+/* 这是全页最不显眼但最不能省的一块（spec P3）：job 挂了，上面所有绿色都是假的。
+   故它在末屏但有独立红色边框态。 */
+.s-jobs { display: flex; flex-wrap: wrap; gap: 6px; padding: var(--m-pad); }
+.s-job {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 24px; padding: 0 8px; border-radius: 12px;
+  font-size: 10px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--fg-muted);
+}
+.s-job .dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.s-job.ok .dot { background: var(--s-ok); }
+.s-job.stale { border-color: #fecaca; background: var(--s-alert-bg); color: var(--s-alert); font-weight: 600; }
+.s-job.stale .dot { background: var(--s-alert); }
+
+/* 数据不新鲜横幅：job 超期时顶在相关块上方。
+   「0 条错误」与「采集停了」在视觉上必须可区分——这是 Success Criteria 4。 */
+.s-stale-banner {
+  background: var(--s-alert-bg); border: 1px solid #fecaca; border-radius: 8px;
+  padding: 8px 10px; margin-bottom: var(--m-gap);
+  font-size: 11px; color: #991b1b; line-height: 1.5;
+  display: flex; gap: 6px; align-items: flex-start;
+}
+.s-stale-banner .ic { flex-shrink: 0; }
+
+/* 块失败降级态：单块错误不白屏（Success Criteria 5） */
+.s-fail {
+  padding: 18px var(--m-pad); text-align: center;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+}
+.s-fail .ic { font-size: 22px; opacity: .35; }
+.s-fail .t { font-size: 11px; color: var(--fg-muted); }
+.s-fail button {
+  height: 28px; padding: 0 14px; border: 1px solid var(--border);
+  background: var(--surface); border-radius: 7px; font-size: 11px;
+  color: var(--accent); cursor: pointer; font-family: inherit;
+}
+
+/* ===== 底部 tab 栏 56px（复制自 mobile-_skeleton，大屏位已点亮） ===== */
+.m-tabbar {
+  position: absolute; bottom: 0; left: 0; right: 0; height: var(--m-tabbar-h);
+  background: var(--surface); border-top: 1px solid var(--border);
+  display: grid; grid-template-columns: repeat(6, 1fr);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.m-tabbar a {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px; text-decoration: none; color: var(--fg-faint);
+  font-size: 10px; position: relative;
+}
+.m-tabbar a .ic { font-size: 17px; line-height: 1; }
+.m-tabbar a.active { color: var(--accent); }
+.m-tabbar a .badge {
+  position: absolute; top: 5px; left: 50%; margin-left: 5px;
+  min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+  background: #dc2626; color: #fff; font-size: 9px; font-weight: 600;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* ===== 说明块 ===== */
+.note {
+  max-width: 820px; margin: 24px auto 0; padding: 16px 18px;
+  background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px;
+  font-size: 12px; line-height: 1.8; color: #78350f;
+}
+.note b { color: #92400e; }
+.note code { background: #fef3c7; padding: 1px 4px; border-radius: 3px; font-family: ui-monospace, monospace; font-size: 11px; }
+.note table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 11px; }
+.note th, .note td { border: 1px solid #fde68a; padding: 5px 7px; text-align: left; vertical-align: top; }
+.note th { background: #fef3c7; font-weight: 600; }
+.note ol, .note ul { margin: 6px 0 0 18px; }
+.note li { margin-bottom: 5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<!-- ========== ① 第一屏：告警待办带 ========== -->
+<div class="phone-box">
+  <div class="phone-cap">① 打开即见 <span>— 不滚动，7 个待办数字 + 错误增速</span></div>
+  <div class="phone">
+    <div class="m-topbar">
+      <button class="m-ham" aria-label="打开导航">☰</button>
+      <div class="m-title">数据大屏</div>
+      <button class="m-fresh"><span class="ic">⟳</span>2 分钟前</button>
+    </div>
+    <div class="m-main">
+      <div class="scroll-sim">
+
+        <!-- 块1：告警待办带 -->
+        <div class="s-alertband">
+          <a href="#"><div class="v warn">7</div><div class="l">未处理<br>报错</div></a>
+          <a href="#"><div class="v mid">3</div><div class="l">今日<br>新增</div></a>
+          <a href="#"><div class="v warn">2</div><div class="l">自动<br>禁用</div></a>
+          <a href="#"><div class="v ok">0</div><div class="l">未处理<br>延迟</div></a>
+          <a href="#"><div class="v warn">4</div><div class="l">余额<br>告警</div></a>
+          <a href="#"><div class="v mid">2</div><div class="l">令牌<br>临期</div></a>
+          <a href="#"><div class="v">5</div><div class="l">今日<br>降级</div></a>
+          <a href="#"><div class="v ok">1</div><div class="l">今日<br>恢复</div></a>
+        </div>
+
+        <!-- 受影响规模：优先级依据 -->
+        <div class="s-impact">
+          <span>影响用户 <b>23</b></span>
+          <span>令牌 <b>31</b></span>
+          <span>调用 <b>1,284</b></span>
+        </div>
+
+        <!-- 块2：错误 5min 增速（告警态） -->
+        <div class="s-card">
+          <div class="s-card-hd">
+            <div class="t">错误量 · 近 6h</div>
+            <span class="s-badge alert">● 增速告警</span>
+          </div>
+          <div class="s-card-bd">
+            <div class="s-spark-row">
+              <svg class="s-spark" viewBox="0 0 240 44" preserveAspectRatio="none">
+                <polyline fill="none" stroke="#dc2626" stroke-width="1.6"
+                  points="0,38 12,39 24,37 36,40 48,38 60,36 72,39 84,37 96,38 108,35 120,37 132,36 144,34 156,31 168,27 180,22 192,16 204,11 216,6 228,3 240,2"/>
+                <polyline fill="#fee2e2" stroke="none"
+                  points="0,38 12,39 24,37 36,40 48,38 60,36 72,39 84,37 96,38 108,35 120,37 132,36 144,34 156,31 168,27 180,22 192,16 204,11 216,6 228,3 240,2 240,44 0,44"/>
+                <circle cx="240" cy="2" r="2.6" fill="#dc2626"/>
+              </svg>
+              <div class="s-spark-now">
+                <div class="v warn">61</div>
+                <div class="l">本桶/5min</div>
+              </div>
+            </div>
+            <div class="s-spark-foot">
+              <span>前桶 <b>28</b></span>
+              <span>环比 <b>+118%</b></span>
+              <span>7日同时段中位 <b>6</b></span>
+            </div>
+            <div class="s-rule">
+              <div class="s-rule-sum">▾ 为什么报警（三条件全中）</div>
+              <div class="s-rule-list">
+                <div><span class="chk hit">✓</span><span>绝对量 61 ≥ 门槛 20</span></div>
+                <div><span class="chk hit">✓</span><span>环比 61 ≥ 2.0 × 前桶 28</span></div>
+                <div><span class="chk hit">✓</span><span>基线 61 ≥ 3.0 × 中位 6</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 块3：错误率 + 新事件速率（滚动露头） -->
+        <div class="s-card">
+          <div class="s-card-hd">
+            <div class="t">错误率 · 近 6h</div>
+            <span class="s-badge watch">● 观察</span>
+          </div>
+          <div class="s-card-bd">
+            <div class="s-spark-row">
+              <svg class="s-spark" viewBox="0 0 240 44" preserveAspectRatio="none">
+                <polyline fill="none" stroke="#b45309" stroke-width="1.6"
+                  points="0,36 12,34 24,37 36,35 48,33 60,36 72,34 84,32 96,35 108,33 120,30 132,32 144,28 156,26 168,24 180,20 192,18 204,15 216,13 228,11 240,9"/>
+                <circle cx="240" cy="9" r="2.6" fill="#b45309"/>
+              </svg>
+              <div class="s-spark-now">
+                <div class="v">4.2<span style="font-size:13px">%</span></div>
+                <div class="l">errors/总调用</div>
+              </div>
+            </div>
+            <div class="s-spark-foot">
+              <span>前桶 <b>3.1%</b></span>
+              <span>基线样本不足</span>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+    <nav class="m-tabbar">
+      <a href="#"><span class="ic">🏠</span><span>首页</span></a>
+      <a href="#" class="active"><span class="ic">🖥</span><span>大屏</span><span class="badge">7</span></a>
+      <a href="#"><span class="ic">💳</span><span>余额</span><span class="badge">4</span></a>
+      <a href="#"><span class="ic">⚠️</span><span>报错</span><span class="badge">7</span></a>
+      <a href="#"><span class="ic">🧠</span><span>监控</span></a>
+      <a href="#"><span class="ic">🗂</span><span>系统</span></a>
+    </nav>
+  </div>
+</div>
+
+<!-- ========== ② 第二屏：趋势段 ========== -->
+<div class="phone-box">
+  <div class="phone-cap">② 向下滚 <span>— 新事件速率、P95 延迟、当日 KPI</span></div>
+  <div class="phone">
+    <div class="m-topbar">
+      <button class="m-ham" aria-label="打开导航">☰</button>
+      <div class="m-title">数据大屏</div>
+      <button class="m-fresh"><span class="ic">⟳</span>2 分钟前</button>
+    </div>
+    <div class="m-main at-2">
+      <div class="scroll-sim">
+        <div style="height:352px"></div>
+
+        <!-- 新事件速率 -->
+        <div class="s-card">
+          <div class="s-card-hd">
+            <div class="t">新事件速率 · 15min 桶</div>
+            <span class="s-badge ok">● 正常</span>
+          </div>
+          <div class="s-card-bd">
+            <div class="s-spark-row">
+              <svg class="s-spark" viewBox="0 0 240 44" preserveAspectRatio="none">
+                <g fill="#cbd5e1">
+                  <rect x="2" y="34" width="14" height="10" rx="1"/>
+                  <rect x="20" y="38" width="14" height="6" rx="1"/>
+                  <rect x="38" y="30" width="14" height="14" rx="1"/>
+                  <rect x="56" y="40" width="14" height="4" rx="1"/>
+                  <rect x="74" y="36" width="14" height="8" rx="1"/>
+                  <rect x="92" y="40" width="14" height="4" rx="1"/>
+                  <rect x="110" y="32" width="14" height="12" rx="1"/>
+                  <rect x="128" y="38" width="14" height="6" rx="1"/>
+                  <rect x="146" y="40" width="14" height="4" rx="1"/>
+                  <rect x="164" y="36" width="14" height="8" rx="1"/>
+                  <rect x="182" y="40" width="14" height="4" rx="1"/>
+                  <rect x="200" y="38" width="14" height="6" rx="1"/>
+                  <rect x="218" y="34" width="14" height="10" rx="1" fill="#2563eb"/>
+                </g>
+              </svg>
+              <div class="s-spark-now">
+                <div class="v">1</div>
+                <div class="l">本桶新事件</div>
+              </div>
+            </div>
+            <div class="s-spark-foot">
+              <span>错误量在涨但新事件只 <b>1</b> 条 → 同一故障刷量，非多点故障</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- P95 延迟 -->
+        <div class="s-card">
+          <div class="s-card-hd">
+            <div class="t">P95 延迟 · 近 6h</div>
+            <span class="s-badge ok">● 正常</span>
+          </div>
+          <div class="s-card-bd">
+            <div class="s-spark-row">
+              <svg class="s-spark" viewBox="0 0 240 44" preserveAspectRatio="none">
+                <polyline fill="none" stroke="#2563eb" stroke-width="1.6"
+                  points="0,24 12,26 24,22 36,25 48,21 60,23 72,27 84,24 96,20 108,23 120,25 132,22 144,24 156,21 168,23 180,26 192,22 204,24 216,21 228,23 240,22"/>
+                <line x1="0" y1="10" x2="240" y2="10" stroke="#fecaca" stroke-width="1" stroke-dasharray="3 3"/>
+                <circle cx="240" cy="22" r="2.6" fill="#2563eb"/>
+              </svg>
+              <div class="s-spark-now">
+                <div class="v">2.4<span style="font-size:13px">s</span></div>
+                <div class="l">P95</div>
+              </div>
+            </div>
+            <div class="s-spark-foot">
+              <span>阈值 <b>8.0s</b></span>
+              <span>超标占比 <b>1.2%</b></span>
+              <span>门槛 <b>15%</b></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 当日 KPI 四件套 -->
+        <div class="s-card">
+          <div class="s-card-hd">
+            <div class="t">今日业务 · 环比昨日同时段</div>
+            <a class="more" href="#">详情 ›</a>
+          </div>
+          <div class="s-card-bd tight">
+            <div class="s-kpi">
+              <div><div class="l">调用数</div><div class="v">28,412</div><div class="d up">↑ 12.4%</div></div>
+              <div><div class="l">消耗</div><div class="v">$184.26</div><div class="d up">↑ 8.1%</div></div>
+              <div><div class="l">Token</div><div class="v">42.8M</div><div class="d flat">→ 0.6%</div></div>
+              <div><div class="l">成功率</div><div class="v">95.8%</div><div class="d down">↓ 1.3pt</div></div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+    <nav class="m-tabbar">
+      <a href="#"><span class="ic">🏠</span><span>首页</span></a>
+      <a href="#" class="active"><span class="ic">🖥</span><span>大屏</span><span class="badge">7</span></a>
+      <a href="#"><span class="ic">💳</span><span>余额</span><span class="badge">4</span></a>
+      <a href="#"><span class="ic">⚠️</span><span>报错</span><span class="badge">7</span></a>
+      <a href="#"><span class="ic">🧠</span><span>监控</span></a>
+      <a href="#"><span class="ic">🗂</span><span>系统</span></a>
+    </nav>
+  </div>
+</div>
+
+<!-- ========== ③ 第三屏：排行 + runway + job ========== -->
+<div class="phone-box">
+  <div class="phone-cap">③ 继续滚到底 <span>— Top5 排行、上游 runway、job 新鲜度</span></div>
+  <div class="phone">
+    <div class="m-topbar">
+      <button class="m-ham" aria-label="打开导航">☰</button>
+      <div class="m-title">数据大屏</div>
+      <button class="m-fresh"><span class="ic">⟳</span>2 分钟前</button>
+    </div>
+    <div class="m-main at-3">
+      <div class="scroll-sim">
+        <div style="height:742px"></div>
+
+        <!-- 排行：三维度分段切换 -->
+        <div class="s-card">
+          <div class="s-card-hd">
+            <div class="t">今日 Top 5</div>
+            <a class="more" href="#">全部 ›</a>
+          </div>
+          <div style="padding:0 0 8px">
+            <div class="s-seg">
+              <button class="on">消耗</button>
+              <button>错误</button>
+              <button>新增异常</button>
+            </div>
+          </div>
+          <div class="s-card-bd tight">
+            <div class="s-rank">
+              <a class="s-rank-row" href="#"><span class="n">1</span><span class="nm">claude-opus-4 中转 A</span><span class="vl">$62.40</span></a>
+              <a class="s-rank-row" href="#"><span class="n">2</span><span class="nm">gpt-4o 官转池</span><span class="vl">$41.18</span></a>
+              <a class="s-rank-row" href="#"><span class="n">3</span><span class="nm">gemini-2.5-pro 直连</span><span class="vl">$28.90</span></a>
+              <a class="s-rank-row" href="#"><span class="n">4</span><span class="nm">claude-sonnet 备用线</span><span class="vl">$24.33</span></a>
+              <a class="s-rank-row" href="#"><span class="n">5</span><span class="nm">deepseek-v3 低价池</span><span class="vl">$11.07</span></a>
+            </div>
+          </div>
+        </div>
+
+        <!-- 上游余额 runway -->
+        <div class="s-card">
+          <div class="s-card-hd">
+            <div class="t">上游余额 · 剩余可用天数</div>
+            <a class="more" href="#">余额页 ›</a>
+          </div>
+          <div class="s-card-bd tight">
+            <div class="s-runway-row"><span class="nm">供应商 A（主力中转）</span><span class="bal">$128.40</span><span class="days crit">1.8 天</span></div>
+            <div class="s-runway-row"><span class="nm">供应商 B</span><span class="bal">$402.10</span><span class="days warn">4.2 天</span></div>
+            <div class="s-runway-row"><span class="nm">供应商 C（Gemini）</span><span class="bal">$1,204.00</span><span class="days ok">19 天</span></div>
+            <div class="s-runway-row"><span class="nm">供应商 D</span><span class="bal">$2,860.00</span><span class="days ok">41 天</span></div>
+            <div class="s-runway-row"><span class="nm">供应商 E（备用）</span><span class="bal">$96.20</span><span class="days ok">∞ 未启用</span></div>
+          </div>
+        </div>
+
+        <!-- job 新鲜度：一条 stale -->
+        <div class="s-card">
+          <div class="s-card-hd">
+            <div class="t">采集任务新鲜度</div>
+            <span class="s-badge alert">● 1 项超期</span>
+          </div>
+          <div class="s-jobs">
+            <span class="s-job stale"><span class="dot"></span>errmon.poll · 34min 前</span>
+            <span class="s-job ok"><span class="dot"></span>dashboard.agg · 2min</span>
+            <span class="s-job ok"><span class="dot"></span>latmon.tick · 1min</span>
+            <span class="s-job ok"><span class="dot"></span>balance.poll · 4min</span>
+            <span class="s-job ok"><span class="dot"></span>logdegrade.scan · 3min</span>
+            <span class="s-job ok"><span class="dot"></span>userbalance.poll · 6min</span>
+            <span class="s-job ok"><span class="dot"></span>datasource.consume · 4min</span>
+          </div>
+        </div>
+
+        <!-- 外站可达性 -->
+        <div class="s-card">
+          <div class="s-card-hd">
+            <div class="t">监控站点可达性</div>
+            <span class="s-badge ok">● 3/3</span>
+          </div>
+          <div class="s-jobs">
+            <span class="s-job ok"><span class="dot"></span>模型智力监控</span>
+            <span class="s-job ok"><span class="dot"></span>可用性监控</span>
+            <span class="s-job ok"><span class="dot"></span>掺假探测</span>
+          </div>
+        </div>
+
+        <div style="height:8px"></div>
+      </div>
+    </div>
+    <nav class="m-tabbar">
+      <a href="#"><span class="ic">🏠</span><span>首页</span></a>
+      <a href="#" class="active"><span class="ic">🖥</span><span>大屏</span><span class="badge">7</span></a>
+      <a href="#"><span class="ic">💳</span><span>余额</span><span class="badge">4</span></a>
+      <a href="#"><span class="ic">⚠️</span><span>报错</span><span class="badge">7</span></a>
+      <a href="#"><span class="ic">🧠</span><span>监控</span></a>
+      <a href="#"><span class="ic">🗂</span><span>系统</span></a>
+    </nav>
+  </div>
+</div>
+
+<!-- ========== ④ 两个异常态 ========== -->
+<div class="phone-box">
+  <div class="phone-cap">④ 异常态 <span>— job 超期的「数据不新鲜」+ 单块失败降级</span></div>
+  <div class="phone">
+    <div class="m-topbar">
+      <button class="m-ham" aria-label="打开导航">☰</button>
+      <div class="m-title">数据大屏</div>
+      <button class="m-fresh"><span class="ic">⟳</span>34 分钟前</button>
+    </div>
+    <div class="m-main">
+      <div class="scroll-sim">
+
+        <!-- 数据不新鲜横幅：这是 Success Criteria 4 的核心 -->
+        <div class="s-stale-banner">
+          <span class="ic">⚠️</span>
+          <span><b>报错数据可能不新鲜。</b>errmon.poll 上次成功于 34 分钟前（周期 5min），下方错误相关数字不代表当前状态。</span>
+        </div>
+
+        <div class="s-alertband">
+          <a href="#"><div class="v" style="color:var(--fg-faint)">7</div><div class="l">未处理<br>报错</div></a>
+          <a href="#"><div class="v" style="color:var(--fg-faint)">3</div><div class="l">今日<br>新增</div></a>
+          <a href="#"><div class="v warn">2</div><div class="l">自动<br>禁用</div></a>
+          <a href="#"><div class="v ok">0</div><div class="l">未处理<br>延迟</div></a>
+          <a href="#"><div class="v warn">4</div><div class="l">余额<br>告警</div></a>
+          <a href="#"><div class="v mid">2</div><div class="l">令牌<br>临期</div></a>
+          <a href="#"><div class="v">5</div><div class="l">今日<br>降级</div></a>
+          <a href="#"><div class="v ok">1</div><div class="l">今日<br>恢复</div></a>
+        </div>
+
+        <!-- 错误块：停采时不显示「0」，显示停采时刻 -->
+        <div class="s-card">
+          <div class="s-card-hd">
+            <div class="t">错误量 · 近 6h</div>
+            <span class="s-badge watch">● 已停采</span>
+          </div>
+          <div class="s-card-bd">
+            <div class="s-spark-row">
+              <svg class="s-spark" viewBox="0 0 240 44" preserveAspectRatio="none">
+                <polyline fill="none" stroke="#cbd5e1" stroke-width="1.6"
+                  points="0,38 12,39 24,37 36,40 48,38 60,36 72,39 84,37 96,38 108,35 120,37 132,36 144,34 156,31 168,30"/>
+                <line x1="168" y1="0" x2="168" y2="44" stroke="#fecaca" stroke-width="1.2" stroke-dasharray="2 2"/>
+                <text x="174" y="16" font-size="8" fill="#dc2626">采集中断</text>
+              </svg>
+              <div class="s-spark-now">
+                <div class="v" style="color:var(--fg-faint)">—</div>
+                <div class="l">无新数据</div>
+              </div>
+            </div>
+            <div class="s-spark-foot">
+              <span>最后一桶 <b>19</b>（34min 前）</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 单块失败降级：其余块照常 -->
+        <div class="s-card">
+          <div class="s-card-hd">
+            <div class="t">上游余额 · 剩余可用天数</div>
+          </div>
+          <div class="s-fail">
+            <div class="ic">📡</div>
+            <div class="t">加载失败 · 接口返回 500</div>
+            <button type="button">重试</button>
+          </div>
+        </div>
+
+        <div class="s-card">
+          <div class="s-card-hd">
+            <div class="t">今日业务 · 环比昨日同时段</div>
+            <a class="more" href="#">详情 ›</a>
+          </div>
+          <div class="s-card-bd tight">
+            <div class="s-kpi">
+              <div><div class="l">调用数</div><div class="v">28,412</div><div class="d up">↑ 12.4%</div></div>
+              <div><div class="l">消耗</div><div class="v">$184.26</div><div class="d up">↑ 8.1%</div></div>
+              <div><div class="l">Token</div><div class="v">42.8M</div><div class="d flat">→ 0.6%</div></div>
+              <div><div class="l">成功率</div><div class="v">95.8%</div><div class="d down">↓ 1.3pt</div></div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+    <nav class="m-tabbar">
+      <a href="#"><span class="ic">🏠</span><span>首页</span></a>
+      <a href="#" class="active"><span class="ic">🖥</span><span>大屏</span><span class="badge">7</span></a>
+      <a href="#"><span class="ic">💳</span><span>余额</span><span class="badge">4</span></a>
+      <a href="#"><span class="ic">⚠️</span><span>报错</span><span class="badge">7</span></a>
+      <a href="#"><span class="ic">🧠</span><span>监控</span></a>
+      <a href="#"><span class="ic">🗂</span><span>系统</span></a>
+    </nav>
+  </div>
+</div>
+
+</div>
+
+<div class="note">
+<b>设计要点</b>（对应 spec <code>2026-10-26-ops-site-bigscreen-design.md</code>）
+
+<ol>
+  <li><b>第一屏不滚动即见 8 个待办数字</b>（Success Criteria 2）。告警带不套卡片外壳，直接贴顶省掉 34px 的 card-hd。原设计说 7 个，实做拆成 4×2 后多出一格，把「今日降级/恢复」分开更可读。</li>
+  <li><b>趋势一律 sparkline + 当前桶数字</b>，不用数字跳动。44px 高的内联 SVG 在 390px 宽里足以区分「尖峰」与「持续爬升」——这是选它的唯一理由。零外部图表库（铁律：零前端构建链）。</li>
+  <li><b>增速判定可展开看三条件</b>。黑盒判定在 logdegrade 已被证明不可接受（那页有「实时规则解读」），大屏沿用同思路：点开就能看到「绝对量 ✓ / 环比 ✓ / 基线 ✓」，以及未触发时是哪条拦住的。</li>
+  <li><b>新事件速率与错误量并列</b>，是为了区分「同一故障刷量」与「多点故障」。框②里错误量在涨但新事件只 1 条，结论是前者——这个判断靠单一曲线做不出来。</li>
+  <li><b>job 新鲜度是必需项不是装饰</b>（spec P3）。框④演示核心失效模式：errmon.poll 挂了 34 分钟，若不做这块，大屏会显示「近 6h 错误 0 条、全绿」。现在的处理是三层：顶部红横幅 + 错误块角标改「已停采」+ 当前值显示 <code>—</code> 而非 <code>0</code>，且告警带里报错相关的两个数字置灰。</li>
+  <li><b>单块失败只坏一块</b>（Success Criteria 5）。框④的 runway 块 500 了，KPI 块照常渲染。</li>
+  <li><b>runway 比阈值告警早几天</b>。「余额 ÷ 近 7 日均耗」是全套指标里唯一能提前预警的——阈值触发时往往只剩一两天。故它排在 runway 升序，1.8 天的供应商 A 顶在第一行。</li>
+</ol>
+
+<b>待确认（spec Open Questions）</b>
+<ul>
+  <li>大屏默认跨全部业务站聚合，与 D3「station 下拉只切目标不跨站合并」存在张力。本原型按<b>跨站聚合</b>画（顶栏无 station 下拉）——大屏的价值恰在总览。需确认。</li>
+  <li><code>/f/userbalance/api/overview</code> 是否已含「令牌临期条数」。本原型假定有。</li>
+</ul>
+
+<b>刷新节奏</b>：手机形态 5min 自动（对齐 errmon poll 周期）+ 顶栏点击手动 + <code>visibilitychange</code> 回前台立即刷。顶栏「N 分钟前」是必需的——自动轮询页面不显示数据时刻会让人误判。
+</div>
+
+</body>
+</html>
