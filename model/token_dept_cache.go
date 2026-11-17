@@ -33,7 +33,7 @@ func CacheDeleteTokenDept(id int) error {
 }
 
 func cacheIncrTokenDeptUsedQuota(id int, increment int64) error {
-	return common.RedisHIncrBy(fmt.Sprintf("token_dept:%d", id), "used_quota", increment)
+	return common.RedisHIncrBy(fmt.Sprintf("token_dept:%d", id), "UsedQuota", increment)
 }
 
 // CacheIncrTokenDeptUsedQuota is the exported version for service layer

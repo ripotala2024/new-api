@@ -89,6 +89,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	defer func() {
 		if newAPIError != nil {
 			logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
+			stage := "relay"
+			if code := newAPIError.GetErrorCode(); code == types.ErrorCodeInsufficientUserQuota || code == types.ErrorCodePreConsumeTokenQuotaFailed {
+				stage = "billing"
+			}
+			model.RecordRequestRejection(c, model.RequestRejectionLogParams{StatusCode: newAPIError.StatusCode, Message: newAPIError.MaskSensitiveError(), Stage: stage, ErrorType: string(newAPIError.GetErrorType()), ErrorCode: string(newAPIError.GetErrorCode())})
 			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
 			switch relayFormat {
 			case types.RelayFormatOpenAIRealtime:
@@ -442,6 +447,9 @@ func processChannelError(c *gin.Context, channelError types.ChannelError, err *t
 		}
 		useTimeSeconds := int(time.Since(startTime).Seconds())
 		model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), usingGroup, other)
+		if err.StatusCode == http.StatusUnauthorized || err.StatusCode == http.StatusForbidden {
+			common.SetContextKey(c, constant.ContextKeyRequestErrorLogRecorded, true)
+		}
 	}
 
 }
