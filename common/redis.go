@@ -218,6 +218,18 @@ func RedisHGetObj(key string, obj interface{}) error {
 	}
 
 	t := v.Type()
+	// Match RedisHSetObj's serialization contract. Nonempty legacy hashes
+	// may contain only an incremented field; missing fields must cause a
+	// cache miss rather than silently becoming zero status/permissions.
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		if field.Type.String() == "gorm.DeletedAt" {
+			continue
+		}
+		if _, ok := result[field.Name]; !ok {
+			return fmt.Errorf("incomplete Redis hash %s: missing field %s", key, field.Name)
+		}
+	}
 	for i := 0; i < v.NumField(); i++ {
 		field := t.Field(i)
 		fieldName := field.Name
@@ -308,6 +320,25 @@ func RedisIncr(key string, delta int64) error {
 	return nil
 }
 
+// Test existence and update in one Redis operation. HINCRBY/HSET keep an
+// existing key's expiration, so no separate TTL read or EXPIRE is needed.
+// Keep the existing policy of skipping cache keys without an expiration.
+var redisHIncrByExisting = redis.NewScript(`
+if redis.call('PTTL', KEYS[1]) <= 0 then
+    return 0
+end
+redis.call('HINCRBY', KEYS[1], ARGV[1], ARGV[2])
+return 1
+`)
+
+var redisHSetExisting = redis.NewScript(`
+if redis.call('PTTL', KEYS[1]) <= 0 then
+    return 0
+end
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+return 1
+`)
+
 func RedisHIncrBy(key, field string, delta int64) error {
 	if !redisReady() {
 		return ErrRedisNotReady
@@ -315,27 +346,7 @@ func RedisHIncrBy(key, field string, delta int64) error {
 	if DebugEnabled {
 		SysLog(fmt.Sprintf("Redis HINCRBY: key=%s, field=%s, delta=%d", key, field, delta))
 	}
-	ttlCmd := RDB.TTL(context.Background(), key)
-	ttl, err := ttlCmd.Result()
-	if err != nil && !errors.Is(err, redis.Nil) {
-		return fmt.Errorf("failed to get TTL: %w", err)
-	}
-
-	if ttl > 0 {
-		ctx := context.Background()
-		txn := RDB.TxPipeline()
-
-		incrCmd := txn.HIncrBy(ctx, key, field, delta)
-		if err := incrCmd.Err(); err != nil {
-			return err
-		}
-
-		txn.Expire(ctx, key, ttl)
-
-		_, err = txn.Exec(ctx)
-		return err
-	}
-	return nil
+	return redisHIncrByExisting.Run(context.Background(), RDB, []string{key}, field, delta).Err()
 }
 
 func RedisHSetField(key, field string, value interface{}) error {
@@ -345,27 +356,7 @@ func RedisHSetField(key, field string, value interface{}) error {
 	if DebugEnabled {
 		SysLog(fmt.Sprintf("Redis HSET field: key=%s, field=%s, value=%v", key, field, value))
 	}
-	ttlCmd := RDB.TTL(context.Background(), key)
-	ttl, err := ttlCmd.Result()
-	if err != nil && !errors.Is(err, redis.Nil) {
-		return fmt.Errorf("failed to get TTL: %w", err)
-	}
-
-	if ttl > 0 {
-		ctx := context.Background()
-		txn := RDB.TxPipeline()
-
-		hsetCmd := txn.HSet(ctx, key, field, value)
-		if err := hsetCmd.Err(); err != nil {
-			return err
-		}
-
-		txn.Expire(ctx, key, ttl)
-
-		_, err = txn.Exec(ctx)
-		return err
-	}
-	return nil
+	return redisHSetExisting.Run(context.Background(), RDB, []string{key}, field, value).Err()
 }
 
 // RedisDelKeysByPattern 删除所有匹配指定模式的 key（基于 SCAN+DEL 安全实现）。
