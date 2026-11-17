@@ -51,6 +51,7 @@
     <input type="text" id="audit-username" placeholder="用户名筛选" class="ops-input">
     <input type="text" id="audit-feature" placeholder="功能ID筛选" class="ops-input">
     <button class="ops-btn" id="btn-audit-search">查询</button>
+    <button class="ops-btn" id="btn-audit-clear" type="button">清空</button>
   </div>
   <table class="ops-table" id="audit-table">
     <thead><tr>
@@ -422,6 +423,14 @@ function renderAudit(entries) {
 }
 
 $('btn-audit-search').addEventListener('click', loadAudit);
+$('btn-audit-clear').addEventListener('click', () => {
+  for (const id of ['audit-username', 'audit-feature']) {
+    const input = $(id);
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  loadAudit();
+});
 
 // ── 初始化 ────────────────────────────────────────────────────────────────────
 (async function init() {

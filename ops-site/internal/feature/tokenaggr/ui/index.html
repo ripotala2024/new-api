@@ -97,6 +97,7 @@
     <input type="text" id="f-group" placeholder="输入或选择分组" list="dl-group" autocomplete="off">
     <datalist id="dl-group"></datalist>
     <button class="ops-btn ops-btn-primary" id="btn-query">查询</button>
+    <button class="ops-btn" id="btn-clear" type="button">清空</button>
     <button class="ops-btn" id="btn-export">导出 CSV</button>
     <span id="msg" style="margin-left:auto"></span>
   </div>
@@ -517,6 +518,14 @@ async function load() {
 }
 
 $('#btn-query').onclick = () => { curPage = 1; load(); };
+$('#btn-clear').onclick = () => {
+  for (const id of ['f-keyword', 'f-username', 'f-group']) {
+    const input = $('#' + id);
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  $('#btn-query').click();
+};
 $('#btn-export').onclick = exportTokens;
 $('#btn-prev').onclick = () => { if (curPage > 1) { curPage--; load(); } };
 $('#btn-next').onclick = () => { curPage++; load(); };

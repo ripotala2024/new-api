@@ -261,6 +261,14 @@ function fillGroups() {
 }
 
 $('#btn-query').onclick = () => { page = 1; closeFilter(); load(); };
+$('#btn-clear').onclick = () => {
+  for (const id of ['#f-keyword', '#f-group']) {
+    const input = $(id);
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  $('#btn-query').click();
+};
 
 // —— 窄屏筛选抽屉 ——
 // 它承载用户输入（名称、分组等），故点遮罩一律不关闭（铁律 12），

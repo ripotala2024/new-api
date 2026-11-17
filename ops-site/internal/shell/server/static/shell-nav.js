@@ -123,6 +123,71 @@
   })();
   window.OpsUI = OpsUI;
 
+  // 查询条件逐项清空：仅增强显式查询区，不改各页原有的查询时机与默认值。
+  const OpsClearable = (function () {
+    const INPUT_SELECTOR = [
+      'input[type="text"]', 'input[type="number"]', 'input[type="search"]',
+      'input[type="date"]', 'input[type="datetime-local"]', 'input.ops-search',
+    ].join(",");
+    const CONTAINER_SELECTOR = [
+      ".ops-filter-bar", ".ops-toolbar", ".em-filter", ".lm-filter",
+    ].join(",");
+
+    function refresh(input, button) {
+      const hasValue = String(input.value || "").trim() !== "";
+      button.hidden = !hasValue;
+      button.tabIndex = hasValue ? 0 : -1;
+    }
+
+    function queryButton(container) {
+      return container.querySelector("#btn-query, #btn-audit-search");
+    }
+
+    function clearInput(input, container) {
+      input.value = "";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      const query = queryButton(container);
+      if (query && !query.disabled) query.click();
+      input.focus();
+    }
+
+    function enhance(input) {
+      if (input.dataset.opsClearable === "ready" || input.disabled || input.readOnly) return;
+      const container = input.closest(CONTAINER_SELECTOR);
+      if (!container) return;
+      const wrapper = document.createElement("span");
+      wrapper.className = "ops-clearable";
+      input.parentNode.insertBefore(wrapper, input);
+      wrapper.appendChild(input);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "ops-clear-input";
+      button.setAttribute("aria-label", "清空" + (input.getAttribute("placeholder") || "输入"));
+      button.textContent = "×";
+      button.addEventListener("mousedown", (event) => event.preventDefault());
+      button.addEventListener("click", () => clearInput(input, container));
+      wrapper.appendChild(button);
+      input.dataset.opsClearable = "ready";
+      input.addEventListener("input", () => refresh(input, button));
+      input.addEventListener("change", () => refresh(input, button));
+      refresh(input, button);
+    }
+
+    function init() {
+      document.querySelectorAll(CONTAINER_SELECTOR).forEach((container) => {
+        container.querySelectorAll(INPUT_SELECTOR).forEach(enhance);
+      });
+    }
+
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", init);
+    }
+    init();
+    return { init: init };
+  })();
+  window.OpsClearable = OpsClearable;
+
   // 承载页站点列表：view / ops-view 页顶栏 TAB 渲染时按 category 拉取。
   // active 约定：linked → "linked-sites[:<id>]"（承载页 /view）；ops → "ops-sites[:<id>]"（承载页 /ops-view）。
   async function fetchPortalSites(category) {
