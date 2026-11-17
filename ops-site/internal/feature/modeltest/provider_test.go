@@ -95,6 +95,43 @@ func TestGemini(t *testing.T) {
 	}
 }
 
+func TestOpenAIResponses(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte(`{"output_text":"resp"}`))
+	}))
+	defer srv.Close()
+	res := runOne(context.Background(), TestRequest{URL: srv.URL + "/v1", SK: "sk", Model: "gpt-6", Protocol: protocolOpenAIResponses, Prompt: "q"})
+	if !res.OK || res.Content != "resp" || gotPath != "/v1/responses" {
+		t.Fatalf("res=%+v path=%s", res, gotPath)
+	}
+}
+
+func TestGeminiImage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"abc"}}]}}]}`))
+	}))
+	defer srv.Close()
+	res := runOne(context.Background(), TestRequest{URL: srv.URL, SK: "sk", Model: "gemini-image", Mode: modeImage, Protocol: protocolGeminiImage, Prompt: "draw"})
+	if !res.OK || res.ImageURL != "data:image/png;base64,abc" {
+		t.Fatalf("res=%+v", res)
+	}
+}
+
+func TestMiniMaxImage(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte(`{"data":[{"url":"https://img/m.png"}]}`))
+	}))
+	defer srv.Close()
+	res := runOne(context.Background(), TestRequest{URL: srv.URL + "/v1", SK: "sk", Model: "MiniMax-H3-Image", Mode: modeImage, Protocol: protocolMiniMaxImage, Prompt: "draw"})
+	if !res.OK || gotPath != "/v1/images/generations" || res.ImageURL != "https://img/m.png" {
+		t.Fatalf("res=%+v path=%s", res, gotPath)
+	}
+}
+
 func TestImageGen(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.URL.Path, "images/generations") {

@@ -68,7 +68,7 @@ func TestNoSKPersistence(t *testing.T) {
 	}
 	const secretSK = "sk-SUPER-SECRET-DO-NOT-LOG"
 	body, _ := json.Marshal(runReq{
-		URL: srv.URL + "/v1", SK: secretSK, Models: []string{"gpt-5.5"}, Prompt: "hi"})
+		URL: srv.URL + "/v1", SK: secretSK, Model: "gpt-5.5", Mode: modeText, Protocol: protocolOpenAIChat, Prompt: "hi"})
 	rec := httptest.NewRecorder()
 	runH(rec, httptest.NewRequest(http.MethodPost, "/api/run", bytes.NewReader(body)))
 	if rec.Code != http.StatusOK {
