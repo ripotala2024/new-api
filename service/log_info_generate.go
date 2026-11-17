@@ -93,6 +93,14 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	}
 
 	adminInfo := make(map[string]interface{})
+	adminInfo["reconciliation_pricing"] = relayInfo.PriceData
+	adminInfo["reconciliation_quota_per_unit"] = common.QuotaPerUnit
+	if status := ctx.GetString("billing_settlement_status"); status != "" {
+		adminInfo["billing_settlement_status"] = status
+	}
+	if relayInfo.ChannelMeta != nil && relayInfo.ApiKey != "" {
+		adminInfo["upstream_key_fingerprint"] = common.Sha256([]byte(relayInfo.ApiKey))
+	}
 	adminInfo["use_channel"] = ctx.GetStringSlice("use_channel")
 	isMultiKey := common.GetContextKeyBool(ctx, constant.ContextKeyChannelIsMultiKey)
 	if isMultiKey {
@@ -108,6 +116,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	// 断流后从上游回查取回真实用量：与「本地计费」区分开，便于核对账目与评估覆盖率
 	if common.GetContextKeyBool(ctx, constant.ContextKeyUsageBackfilledFromUpstream) {
 		adminInfo["usage_backfilled_from_upstream"] = true
+	}
+	if backfill, exists := ctx.Get("usage_backfill"); exists {
+		adminInfo["usage_backfill"] = backfill
 	}
 
 	AppendChannelAffinityAdminInfo(ctx, adminInfo)

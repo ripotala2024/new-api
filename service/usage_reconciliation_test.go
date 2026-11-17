@@ -1,0 +1,157 @@
+package service
+
+import (
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/types"
+	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	"time"
+)
+
+func reconciliationProductionPricing() types.PriceData {
+	return types.PriceData{ModelPrice: -1, ModelRatio: 4, CompletionRatio: 5, CacheRatio: 0.025,
+		CacheCreationRatio: 1.25, CacheCreation5mRatio: 1.25, CacheCreation1hRatio: 2,
+		GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 0.88}}
+}
+
+func TestRepriceReconciledUsageUsesHistoricalPrices(t *testing.T) {
+	price := reconciliationProductionPricing()
+	var other map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(common.GetJsonString(map[string]any{
+		"usage_semantic": "anthropic", "admin_info": map[string]any{"reconciliation_pricing": price},
+	}), &other))
+	log := &model.Log{PromptTokens: 2035250, Quota: 7164080, ModelName: "claude-fable-5-2"}
+	usage := &dto.Usage{PromptTokens: 47, CompletionTokens: 4, UsageSemantic: "anthropic", ClaudeCacheCreation5mTokens: 193874}
+	usage.PromptTokensDetails.CachedTokens, usage.PromptTokensDetails.CachedCreationTokens = 34056, 193874
+	quota, err := repriceReconciledUsage(log, other, usage)
+	require.NoError(t, err)
+	assert.Equal(t, 856278, quota)
+	log.Quota += 1000
+	quota, err = repriceReconciledUsage(log, other, usage)
+	require.NoError(t, err)
+	assert.Equal(t, 857278, quota, "fixed tool surcharges must be preserved, not charged twice")
+	delete(other["admin_info"].(map[string]any), "reconciliation_pricing")
+	other["model_ratio"], other["group_ratio"], other["completion_ratio"], other["model_price"] = float64(4), 0.88, float64(5), float64(-1)
+	other["cache_ratio"], other["cache_creation_ratio"] = 0.025, 1.25
+	_, err = repriceReconciledUsage(log, other, usage)
+	require.ErrorContains(t, err, "cache_creation_ratio_5m")
+}
+
+func TestRepriceReconciledUsageExpressionAndUnsafeReplay(t *testing.T) {
+	price := types.PriceData{ModelPrice: -1, ModelRatio: 1, CompletionRatio: 1, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+	var other map[string]any
+	expr := `p * 2 + c * 10 + cr * 0.2 + cc * 2.5`
+	require.NoError(t, common.UnmarshalJsonStr(common.GetJsonString(map[string]any{
+		"billing_mode": "tiered_expr", "expr_b64": base64.StdEncoding.EncodeToString([]byte(expr)), "usage_semantic": "anthropic",
+		"admin_info": map[string]any{"reconciliation_pricing": price, "reconciliation_quota_per_unit": 500000},
+	}), &other))
+	log := &model.Log{PromptTokens: 1000, Quota: 1000}
+	usage := &dto.Usage{PromptTokens: 10, CompletionTokens: 2, UsageSemantic: "anthropic", ClaudeCacheCreation5mTokens: 100}
+	usage.PromptTokensDetails.CachedTokens, usage.PromptTokensDetails.CachedCreationTokens = 900, 100
+	quota, err := repriceReconciledUsage(log, other, usage)
+	require.NoError(t, err)
+	assert.Equal(t, 235, quota)
+	other["expr_b64"] = base64.StdEncoding.EncodeToString([]byte(`param("service_tier") == "fast" ? p * 4 : p * 2`))
+	_, err = repriceReconciledUsage(log, other, usage)
+	require.ErrorContains(t, err, "request-dependent")
+	other["image"] = true
+	_, err = repriceReconciledUsage(log, other, usage)
+	require.ErrorContains(t, err, "multimodal")
+}
+
+func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.UsageReconciliation{}, &model.User{}, &model.Token{}, &model.Channel{}))
+	oldDB, oldLogs, oldClient, oldWaits, oldRedis := model.DB, model.LOG_DB, httpClient, upstreamUsageBackfillWaits, common.RedisEnabled
+	model.DB, model.LOG_DB, httpClient, upstreamUsageBackfillWaits, common.RedisEnabled = db, db, &http.Client{Timeout: time.Second}, []time.Duration{0}, false
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, httpClient, upstreamUsageBackfillWaits, common.RedisEnabled = oldDB, oldLogs, oldClient, oldWaits, oldRedis
+	})
+	available, calls := false, 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		assert.Equal(t, "upstream-original", r.URL.Query().Get("request_id"))
+		assert.Equal(t, "Bearer original-key", r.Header.Get("Authorization"))
+		if !available {
+			w.WriteHeader(404)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"success":true,"data":{"prompt_tokens":47,"completion_tokens":4,"cache_read_tokens":34056,"cache_creation_tokens":193874,"cache_creation_tokens_5m":193874,"usage_semantic":"anthropic","local_count_tokens":true}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	url := upstream.URL
+	require.NoError(t, db.Create(&model.Channel{Id: 1, Type: 14, Name: "upstream", Key: "original-key", BaseURL: &url, UsedQuota: 7164080}).Error)
+	require.NoError(t, db.Create(&model.User{Id: 1, Username: "billed", Quota: 92835920, UsedQuota: 7164080, RequestCount: 1}).Error)
+	require.NoError(t, db.Create(&model.Token{Id: 1, UserId: 1, Key: "local-token", RemainQuota: 92835920, UsedQuota: 7164080}).Error)
+	other := map[string]any{"usage_semantic": "anthropic", "billing_source": "wallet", "cache_tokens": 0,
+		"admin_info": map[string]any{"local_count_tokens": true, "reconciliation_pricing": reconciliationProductionPricing(),
+			"upstream_key_fingerprint": common.Sha256([]byte("original-key")), "usage_backfill": map[string]any{"status": "failed"}}}
+	entry := &model.Log{UserId: 1, TokenId: 1, ChannelId: 1, RequestId: "billed-original", UpstreamRequestId: "upstream-original", Type: model.LogTypeConsume,
+		PromptTokens: 2035250, Quota: 7164080, IsStream: true, Other: common.GetJsonString(other), UsageBackfillStatus: "failed"}
+	require.NoError(t, db.Create(entry).Error)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("id", 9)
+	_, err = ReconcileLogUsage(c, entry.RequestId)
+	require.ErrorContains(t, err, "unchanged")
+	var user model.User
+	require.NoError(t, db.First(&user, 1).Error)
+	assert.Equal(t, 92835920, user.Quota)
+	var failed model.Log
+	require.NoError(t, db.First(&failed, entry.Id).Error)
+	assert.Equal(t, 2035250, failed.PromptTokens)
+	assert.Equal(t, "failed", failed.UsageBackfillStatus)
+	assert.Contains(t, failed.Other, "lookup_failed")
+	available = true
+	result, err := ReconcileLogUsage(c, entry.RequestId)
+	require.NoError(t, err)
+	assert.Equal(t, 6307802, result.RefundQuota)
+	assert.Equal(t, 856278, result.Receipt.NewQuota)
+	assert.Equal(t, "applied", result.Status)
+	assert.False(t, result.AlreadyApplied)
+	upstream.Close()
+	second, err := ReconcileLogUsage(c, entry.RequestId)
+	require.NoError(t, err)
+	assert.True(t, second.AlreadyApplied)
+	assert.Zero(t, second.RefundQuota)
+	assert.Zero(t, second.AdditionalQuota)
+	assert.Equal(t, 2, calls, "duplicate does not perform another lookup")
+	require.NoError(t, db.First(&user, 1).Error)
+	assert.Equal(t, 99143722, user.Quota)
+	assert.Equal(t, 856278, user.UsedQuota)
+	assert.Equal(t, 1, user.RequestCount)
+	var token model.Token
+	require.NoError(t, db.First(&token, 1).Error)
+	assert.Equal(t, 99143722, token.RemainQuota)
+	var corrected model.Log
+	require.NoError(t, db.First(&corrected, entry.Id).Error)
+	assert.Equal(t, 47, corrected.PromptTokens)
+	assert.Equal(t, 4, corrected.CompletionTokens)
+	assert.Equal(t, "success", corrected.UsageBackfillStatus)
+	assert.Contains(t, corrected.Other, `"cache_tokens":34056`)
+	assert.Contains(t, corrected.Other, `"usage_reconciliation"`)
+}
+
+func TestReconciliationChannelKeyIdentity(t *testing.T) {
+	channel := &model.Channel{Key: "replacement\noriginal", ChannelInfo: model.ChannelInfo{IsMultiKey: true}}
+	key, err := reconciliationChannelKey(channel, map[string]any{"admin_info": map[string]any{"upstream_key_fingerprint": common.Sha256([]byte("original"))}})
+	require.NoError(t, err)
+	assert.Equal(t, "original", key)
+	_, err = reconciliationChannelKey(channel, map[string]any{"admin_info": map[string]any{"multi_key_index": float64(0)}})
+	require.ErrorContains(t, err, "fingerprint")
+}
