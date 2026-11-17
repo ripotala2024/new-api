@@ -32,7 +32,9 @@ type Category struct {
 // builtinCatalog 内置模型名单，随官方更新集中维护（spec §7.7）。
 func builtinCatalog() []Category {
 	return []Category{
-		textCategory("gpt", "GPT 系", protocolOpenAIResponses, "gpt-6.1", "gpt-6", "gpt-5.6"),
+		textCategory("gpt", "GPT 系", protocolOpenAIResponses,
+			"gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol",
+			"gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra"),
 		textCategory("claude", "Claude 系", protocolClaudeMessages,
 			"claude-opus-5-5", "claude-opus-5", "claude-opus-4-8",
 			"claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",

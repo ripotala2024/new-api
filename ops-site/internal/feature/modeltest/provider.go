@@ -126,8 +126,16 @@ func doJSON(ctx context.Context, method, url string, headers map[string]string, 
 	return resp.StatusCode, nil
 }
 
+func openAIURL(base, endpoint string) string {
+	base = strings.TrimRight(base, "/")
+	if !strings.HasSuffix(base, "/v1") {
+		base += "/v1"
+	}
+	return base + endpoint
+}
+
 func callOpenAI(ctx context.Context, req TestRequest) (string, int, error) {
-	u := strings.TrimRight(req.URL, "/") + "/chat/completions"
+	u := openAIURL(req.URL, "/chat/completions")
 	var out struct {
 		Choices []struct {
 			Message struct {
@@ -182,7 +190,7 @@ func callClaude(ctx context.Context, req TestRequest) (string, int, error) {
 }
 
 func callOpenAIResponses(ctx context.Context, req TestRequest) (string, int, error) {
-	u := strings.TrimRight(req.URL, "/") + "/responses"
+	u := openAIURL(req.URL, "/responses")
 	var out struct {
 		OutputText string `json:"output_text"`
 		Output     []struct {
@@ -265,7 +273,7 @@ func callGemini(ctx context.Context, req TestRequest, image bool) (string, int, 
 }
 
 func callImage(ctx context.Context, req TestRequest, endpoint string) (string, int, error) {
-	u := strings.TrimRight(req.URL, "/") + endpoint
+	u := openAIURL(req.URL, endpoint)
 	var out struct {
 		Data []struct {
 			URL     string `json:"url"`

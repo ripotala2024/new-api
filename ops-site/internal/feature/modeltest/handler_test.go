@@ -26,7 +26,7 @@ func TestRunRejectsIncompatibleModeAndProtocol(t *testing.T) {
 
 func TestRunUsesExplicitSingleModel(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/chat/completions", r.URL.Path)
+		require.Equal(t, "/v1/chat/completions", r.URL.Path)
 		_, err := w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
 		require.NoError(t, err)
 	}))

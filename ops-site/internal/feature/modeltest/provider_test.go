@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestOpenAIChat(t *testing.T) {
@@ -42,6 +44,38 @@ func TestOpenAIChat(t *testing.T) {
 	if res.LatencyMs < 0 {
 		t.Errorf("latency=%d", res.LatencyMs)
 	}
+}
+
+func TestOpenAIChatAddsV1ForRootURL(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, err := w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+		require.NoError(t, err)
+	}))
+	defer srv.Close()
+
+	res := runOne(context.Background(), TestRequest{
+		URL: srv.URL, SK: "sk", Model: "custom-model", Protocol: protocolOpenAIChat, Prompt: "q",
+	})
+	require.True(t, res.OK, res.Err)
+	require.Equal(t, "/v1/chat/completions", gotPath)
+}
+
+func TestOpenAIResponsesPreservesV1URL(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, err := w.Write([]byte(`{"output_text":"ok"}`))
+		require.NoError(t, err)
+	}))
+	defer srv.Close()
+
+	res := runOne(context.Background(), TestRequest{
+		URL: srv.URL + "/v1", SK: "sk", Model: "gpt-6.1-sol", Protocol: protocolOpenAIResponses, Prompt: "q",
+	})
+	require.True(t, res.OK, res.Err)
+	require.Equal(t, "/v1/responses", gotPath)
 }
 
 func TestClaudeMessages(t *testing.T) {
