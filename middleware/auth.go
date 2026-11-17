@@ -258,8 +258,15 @@ func TokenOrUserAuth() func(c *gin.Context) {
 // 仍然检查用户是否被封禁。
 func TokenAuthReadOnly() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		var rejectionMessage string
+		defer func() {
+			if c.IsAborted() && rejectionMessage != "" {
+				model.RecordRequestRejection(c, model.RequestRejectionLogParams{StatusCode: c.Writer.Status(), Message: rejectionMessage, Stage: "authentication", ErrorType: "new_api_error"})
+			}
+		}()
 		key := c.Request.Header.Get("Authorization")
 		if key == "" {
+			rejectionMessage = common.TranslateMessage(c, i18n.MsgTokenNotProvided)
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"success": false,
 				"message": common.TranslateMessage(c, i18n.MsgTokenNotProvided),
@@ -273,10 +280,12 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 		key = strings.TrimPrefix(key, "sk-")
 		parts := strings.Split(key, "-")
 		key = parts[0]
+		setTokenAuditContext(c, nil, key)
 
 		token, err := model.GetTokenByKey(key, false)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
+				rejectionMessage = common.TranslateMessage(c, i18n.MsgTokenInvalid)
 				c.JSON(http.StatusUnauthorized, gin.H{
 					"success": false,
 					"message": common.TranslateMessage(c, i18n.MsgTokenInvalid),
@@ -292,6 +301,7 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			return
 		}
 
+		setTokenAuditContext(c, token, key)
 		userCache, err := model.GetUserCache(token.UserId)
 		if err != nil {
 			common.SysLog(fmt.Sprintf("TokenAuthReadOnly GetUserCache error for user %d: %v", token.UserId, err))
@@ -303,6 +313,10 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			return
 		}
 		if userCache.Status != common.UserStatusEnabled {
+			c.Set("username", userCache.Username)
+			common.SetContextKey(c, constant.ContextKeyUserStatus, userCache.Status)
+			common.SetContextKey(c, constant.ContextKeyUserGroup, userCache.Group)
+			rejectionMessage = common.TranslateMessage(c, i18n.MsgAuthUserBanned)
 			c.JSON(http.StatusForbidden, gin.H{
 				"success": false,
 				"message": common.TranslateMessage(c, i18n.MsgAuthUserBanned),
@@ -376,12 +390,7 @@ func TokenAuth() func(c *gin.Context) {
 			key = parts[0]
 		}
 		token, err := model.ValidateUserToken(key)
-		if token != nil {
-			id := c.GetInt("id")
-			if id == 0 {
-				c.Set("id", token.UserId)
-			}
-		}
+		setTokenAuditContext(c, token, key)
 		if err != nil {
 			if errors.Is(err, model.ErrDatabase) {
 				common.SysLog("TokenAuth ValidateUserToken database error: " + err.Error())
@@ -419,6 +428,9 @@ func TokenAuth() func(c *gin.Context) {
 		}
 		userEnabled := userCache.Status == common.UserStatusEnabled
 		if !userEnabled {
+			c.Set("username", userCache.Username)
+			common.SetContextKey(c, constant.ContextKeyUserStatus, userCache.Status)
+			common.SetContextKey(c, constant.ContextKeyUserGroup, userCache.Group)
 			abortWithOpenAiMessage(c, http.StatusForbidden, common.TranslateMessage(c, i18n.MsgAuthUserBanned))
 			return
 		}
@@ -479,6 +491,7 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 			return fmt.Errorf("获取令牌部门信息失败: %w", err)
 		}
 		if tokenDept.Status != common.TokenStatusEnabled {
+			c.Set("auth_department_status", tokenDept.Status)
 			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgTokenDeptDisabled))
 			return fmt.Errorf("令牌部门已禁用")
 		}
@@ -535,4 +548,22 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 		}
 	}
 	return nil
+}
+
+// Capture identity before early auth failures; do not store the supplied key.
+func setTokenAuditContext(c *gin.Context, token *model.Token, key string) {
+	if key != "" {
+		common.SetContextKey(c, constant.ContextKeyTokenFingerprint, common.GenerateHMAC(key)[:16])
+	}
+	if token == nil {
+		return
+	}
+	if c.GetInt("id") == 0 {
+		c.Set("id", token.UserId)
+	}
+	c.Set("token_id", token.Id)
+	c.Set("token_name", token.Name)
+	c.Set("auth_token_status", token.Status)
+	common.SetContextKey(c, constant.ContextKeyTokenDeptId, token.DeptId)
+	common.SetContextKey(c, constant.ContextKeyTokenGroup, token.Group)
 }

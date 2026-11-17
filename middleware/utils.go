@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
@@ -24,6 +25,7 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 	})
 	c.Abort()
 	logger.LogError(c.Request.Context(), fmt.Sprintf("user %d | %s", userId, message))
+	model.RecordRequestRejection(c, model.RequestRejectionLogParams{StatusCode: statusCode, Message: message, Stage: "access", ErrorType: "new_api_error", ErrorCode: codeStr})
 }
 
 func abortWithMidjourneyMessage(c *gin.Context, statusCode int, code int, description string) {
