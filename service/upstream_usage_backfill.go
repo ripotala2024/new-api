@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -19,24 +20,33 @@ import (
 
 const (
 	// upstreamUsageBackfillTimeout 单次回查的 HTTP 超时，防止上游无响应时把收尾拖死。
-	upstreamUsageBackfillTimeout = 3 * time.Second
+	upstreamUsageBackfillTimeout  = 3 * time.Second
+	upstreamUsageBackfillDeadline = 30 * time.Second
 
 	upstreamUsagePath = "/api/log/usage_by_request_id"
 )
 
 // upstreamUsageBackfillWaits 每次回查前的等待时长，按序递增重试。
 //
-// 上游要把自己那次请求跑完、收尾、写日志，下游才查得到。实测上游落库比下游结算晚
-// 250~320ms（空库），但生产上日志表体量大（千万级）、索引多、写入有排队时这个延迟会明显变长。
-//
-// 取 1s / 1.5s / 2s 递增，累计最长 4.5s：优先保证回查成功率，
-// 宁可让这条已经断流的请求多等，也不要退回本地估算把客户的账算错。
-// 拿到即返回，正常请求不进入本流程，因此不影响正常链路耗时。
+// 两站断流收尾不同时完成，生产已出现下游结算后 5 秒上游才写日志。
+// 扩大重试窗口，并用独立的 30 秒总期限限制等待和 HTTP 请求的总耗时。
 var upstreamUsageBackfillWaits = []time.Duration{
 	1000 * time.Millisecond,
 	1500 * time.Millisecond,
 	2000 * time.Millisecond,
+	3000 * time.Millisecond,
+	5000 * time.Millisecond,
+	8000 * time.Millisecond,
+	5000 * time.Millisecond,
 }
+
+// 使用固定错误分类，避免把渠道代理凭据或上游响应正文写进消费日志。
+type upstreamUsageLookupError struct {
+	reason    string
+	retryable bool
+}
+
+func (e *upstreamUsageLookupError) Error() string { return e.reason }
 
 // upstreamUsageData 上游记录的那次请求的真实用量。
 type upstreamUsageData struct {
@@ -70,8 +80,10 @@ func backfillUpstreamUsageIfEstimated(ctx *gin.Context, relayInfo *relaycommon.R
 		return
 	}
 	isLocalCount := common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens)
-	if !isLocalCount && usage.PromptTokens > 0 {
+	hasInputUsage := usage.PromptTokens > 0 || usage.PromptTokensDetails.CachedTokens > 0 || usage.PromptTokensDetails.CachedCreationTokens > 0 || usage.ClaudeCacheCreation5mTokens > 0 || usage.ClaudeCacheCreation1hTokens > 0
+	if !isLocalCount && hasInputUsage {
 		// 拿到了上游真实 usage，正常路径，不产生任何额外开销
+		ctx.Set("usage_backfill", map[string]any{"status": "not_needed", "reason": "upstream_usage_present", "attempts": 0, "checked_at": time.Now().Unix(), "source": "automatic"})
 		return
 	}
 	TryBackfillUsageFromUpstream(ctx, relayInfo, usage)
@@ -85,12 +97,14 @@ func backfillUpstreamUsageIfEstimated(ctx *gin.Context, relayInfo *relaycommon.R
 // 返回是否成功补齐。失败（上游不支持该接口、日志还没落库、网络异常等）时不修改 usage，
 // 调用方继续沿用既有的本地估算兜底逻辑。
 func TryBackfillUsageFromUpstream(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) bool {
-	if usage == nil || info == nil {
+	if usage == nil || info == nil || info.ChannelMeta == nil {
 		return false
 	}
 	// 与写入侧保持一致：api_request.go / http.go 用 c.Set(common.UpstreamRequestIdKey, ...) 存入
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
 	if upstreamRequestId == "" || info.ChannelBaseUrl == "" || info.ApiKey == "" {
+		c.Set("usage_backfill", map[string]any{"status": "skipped", "reason": "missing_lookup_parameters", "attempts": 0, "checked_at": time.Now().Unix(), "source": "automatic"})
+		logger.LogWarn(c, "upstream usage backfill skipped: missing request ID, base URL or API key")
 		return false
 	}
 
@@ -108,6 +122,7 @@ func TryBackfillUsageFromUpstream(c *gin.Context, info *relaycommon.RelayInfo, u
 	usage.PromptTokensDetails.CachedCreationTokens = result.CacheCreationTokens
 	usage.ClaudeCacheCreation5mTokens = result.CacheCreationTokens5m
 	usage.ClaudeCacheCreation1hTokens = result.CacheCreationTokens1h
+	usage.CompletionTokenDetails.ImageTokens = result.ImageTokens
 	if result.AudioInputTokens > 0 {
 		usage.PromptTokensDetails.AudioTokens = result.AudioInputTokens
 	}
@@ -132,77 +147,106 @@ func TryBackfillUsageFromUpstream(c *gin.Context, info *relaycommon.RelayInfo, u
 
 // waitAndFetchUpstreamUsage 按 upstreamUsageBackfillWaits 递增等待并重试回查，拿到即返回。
 //
-// 等待必须无条件 sleep，不能监听 c.Request.Context().Done()：本函数的触发场景（断流）
-// 通常伴随客户端早已断开，若监听客户端 context 就会立刻跳过等待，
-// 回查打在上游落库之前，必然查空。
-//
-// 只有“查不到”才值得重试；上游不支持该接口（404）这类确定性失败会一直失败，
-// 等待总计 4.5s，每次 HTTP 请求另有独立超时。
+// 总期限独立于已取消的客户端 context；404、鉴权失败等确定性错误不重试。
 func waitAndFetchUpstreamUsage(c *gin.Context, info *relaycommon.RelayInfo, upstreamRequestId string) *upstreamUsageData {
-	var lastErr error
-	for attempt, wait := range upstreamUsageBackfillWaits {
-		time.Sleep(wait)
+	ctx, cancel := context.WithTimeout(context.Background(), upstreamUsageBackfillDeadline)
+	defer cancel()
+	started := time.Now()
+	attempts := 0
+	reason := "no_usable_usage"
+	status := "failed"
+	defer func() {
+		source := "automatic"
+		if c.GetBool("manual_usage_backfill") {
+			source = "manual"
+		}
+		c.Set("usage_backfill", map[string]any{"status": status, "reason": reason,
+			"attempts": attempts, "elapsed_ms": time.Since(started).Milliseconds(), "checked_at": time.Now().Unix(), "source": source})
+		if status == "failed" {
+			logger.LogWarn(c, fmt.Sprintf("upstream usage backfill failed: reason=%s attempts=%d elapsed_ms=%d upstream_request_id=%s",
+				reason, attempts, time.Since(started).Milliseconds(), upstreamRequestId))
+		}
+	}()
+	for _, wait := range upstreamUsageBackfillWaits {
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			reason = "deadline_exceeded"
+			return nil
+		}
 
-		result, err := fetchUpstreamUsage(info.ChannelBaseUrl, info.ApiKey, upstreamRequestId)
+		attempts++
+		result, err := fetchUpstreamUsage(ctx, info, upstreamRequestId)
 		if err == nil && result != nil && result.PromptTokens >= 0 && result.CompletionTokens >= 0 &&
+			result.CacheReadTokens >= 0 && result.CacheCreationTokens >= 0 && result.CacheCreationTokens5m >= 0 && result.CacheCreationTokens1h >= 0 &&
+			result.ImageTokens >= 0 && result.AudioInputTokens >= 0 && result.InputTokensTotal >= 0 &&
 			(result.PromptTokens > 0 || result.CacheReadTokens > 0 || result.CacheCreationTokens > 0 ||
 				result.CacheCreationTokens5m > 0 || result.CacheCreationTokens1h > 0) {
-			if attempt > 0 {
-				logger.LogDebug(c, fmt.Sprintf(
-					"upstream usage backfill succeeded on attempt %d (upstream_request_id=%s)",
-					attempt+1, upstreamRequestId))
-			}
+			status, reason = "success", "usage_found"
 			return result
 		}
+		reason = "no_usable_usage"
 		if err != nil {
-			lastErr = err
+			var lookupErr *upstreamUsageLookupError
+			if errors.As(err, &lookupErr) {
+				reason = lookupErr.reason
+				if !lookupErr.retryable {
+					return nil
+				}
+			} else {
+				reason = "lookup_error"
+			}
 		}
-	}
-
-	// 上游不支持该接口、日志始终没落库、网络异常都会到这里，属预期情况：回落本地估算。
-	if lastErr != nil {
-		logger.LogDebug(c, fmt.Sprintf("upstream usage backfill failed after %d attempts (upstream_request_id=%s): %s",
-			len(upstreamUsageBackfillWaits), upstreamRequestId, lastErr.Error()))
+		if ctx.Err() != nil {
+			reason = "deadline_exceeded"
+			return nil
+		}
 	}
 	return nil
 }
 
 // fetchUpstreamUsage 调上游的 usage 回查接口。
 // 用渠道自身的密钥鉴权，上游只会返回该密钥产生的那条记录。
-func fetchUpstreamUsage(baseUrl, apiKey, requestId string) (*upstreamUsageData, error) {
-	endpoint := strings.TrimSuffix(baseUrl, "/") + upstreamUsagePath +
+func fetchUpstreamUsage(parent context.Context, info *relaycommon.RelayInfo, requestId string) (*upstreamUsageData, error) {
+	endpoint := strings.TrimSuffix(info.ChannelBaseUrl, "/") + upstreamUsagePath +
 		"?request_id=" + url.QueryEscape(requestId)
 
-	ctx, cancel := context.WithTimeout(context.Background(), upstreamUsageBackfillTimeout)
+	ctx, cancel := context.WithTimeout(parent, upstreamUsageBackfillTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return nil, &upstreamUsageLookupError{reason: "invalid_lookup_url"}
 	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+	req.Header.Set("Authorization", "Bearer "+info.ApiKey)
 	req.Header.Set("Accept", "application/json")
 	// 显式要求不压缩：中间可能存在代理/网关按请求头原样透传压缩响应，
 	// 这里直接读 JSON，不做解压处理。
 	req.Header.Set("Accept-Encoding", "identity")
 
-	resp, err := GetHttpClient().Do(req)
+	client, err := GetHttpClientWithProxy(info.ChannelSetting.Proxy)
+	if err != nil || client == nil {
+		return nil, &upstreamUsageLookupError{reason: "invalid_channel_proxy"}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, &upstreamUsageLookupError{reason: "transport_error", retryable: true}
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		// 上游不支持该接口（404）或鉴权不通过（401）都走这里，属于预期的“查不到”
-		return nil, fmt.Errorf("upstream returned status %d", resp.StatusCode)
+		return nil, &upstreamUsageLookupError{reason: fmt.Sprintf("http_%d", resp.StatusCode),
+			retryable: resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500}
 	}
 
 	var parsed upstreamUsageResponse
 	if err := common.DecodeJson(resp.Body, &parsed); err != nil {
-		return nil, err
+		return nil, &upstreamUsageLookupError{reason: "invalid_json", retryable: true}
 	}
 	if !parsed.Success {
-		return nil, fmt.Errorf("upstream lookup unsuccessful: %s", parsed.Message)
+		return nil, &upstreamUsageLookupError{reason: "usage_not_available", retryable: true}
 	}
 	return &parsed.Data, nil
 }

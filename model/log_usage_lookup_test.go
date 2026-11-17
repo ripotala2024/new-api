@@ -101,7 +101,7 @@ func TestGetConsumeUsageByRequestId_IgnoresNonConsumeLog(t *testing.T) {
 	assert.ErrorIs(t, err, ErrUsageLookupNotFound)
 }
 
-// other 为空或非法 JSON 时,prompt/completion 仍要可用,缓存拆分退化为 0
+// 空 other 兼容旧无缓存日志；损坏 JSON 必须拒绝，不能把丢失缓存误当成 0。
 func TestGetConsumeUsageByRequestId_TolerantToOther(t *testing.T) {
 	setupLogTestDB(t)
 
@@ -121,7 +121,6 @@ func TestGetConsumeUsageByRequestId_TolerantToOther(t *testing.T) {
 	assert.Equal(t, 0, got.CacheReadTokens)
 
 	got, err = GetConsumeUsageByRequestId("req-bad-other", 10)
-	require.NoError(t, err)
-	assert.Equal(t, 700000, got.PromptTokens)
-	assert.Equal(t, 0, got.CacheReadTokens)
+	require.ErrorIs(t, err, ErrUsageLookupInvalidMetadata)
+	assert.Nil(t, got)
 }

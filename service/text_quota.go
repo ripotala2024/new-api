@@ -45,6 +45,7 @@ type textQuotaSummary struct {
 	CacheCreationRatio5m     float64
 	CacheCreationRatio1h     float64
 	Quota                    int
+	CalculatedQuota          decimal.Decimal
 	IsClaudeUsageSemantic    bool
 	UsageSemantic            string
 	WebSearchPrice           float64
@@ -288,7 +289,8 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		if !ratio.IsZero() && quotaCalculateDecimal.LessThanOrEqual(decimal.Zero) {
 			quotaCalculateDecimal = decimal.NewFromInt(1)
 		}
-		summary.Quota = int(quotaCalculateDecimal.Round(0).IntPart())
+		summary.CalculatedQuota = quotaCalculateDecimal.Round(0)
+		summary.Quota = int(summary.CalculatedQuota.IntPart())
 	} else {
 		quotaCalculateDecimal := dModelPrice.Mul(dQuotaPerUnit).Mul(dGroupRatio)
 		quotaCalculateDecimal = quotaCalculateDecimal.Add(summary.ToolCallSurchargeQuota)
@@ -298,7 +300,8 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 				quotaCalculateDecimal = quotaCalculateDecimal.Mul(decimal.NewFromFloat(otherRatio))
 			}
 		}
-		summary.Quota = int(quotaCalculateDecimal.Round(0).IntPart())
+		summary.CalculatedQuota = quotaCalculateDecimal.Round(0)
+		summary.Quota = int(summary.CalculatedQuota.IntPart())
 	}
 
 	if summary.TotalTokens == 0 {
@@ -321,15 +324,16 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 }
 
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []string) {
+	if usage == nil {
+		extraContent = append(extraContent, "上游无计费信息")
+		usage = ResponseText2Usage(ctx, "", relayInfo.UpstreamModelName, relayInfo.GetEstimatePromptTokens())
+	}
 	// 流式响应把真实 usage 放在最后一帧，断流（客户端断开 / 网络抖断 / 超时）时下游读不到它，
 	// 只能按本地估算计费，与上游真实用量不一致。这里在结算前用 upstream_request_id 回查上游真实用量。
 	// 结算尚未发生，补齐后即按真实值扣一次，无需事后冲正。回查失败则沿用既有估算兜底。
 	backfillUpstreamUsageIfEstimated(ctx, relayInfo, usage)
 
 	originUsage := usage
-	if usage == nil {
-		extraContent = append(extraContent, "上游无计费信息")
-	}
 	if originUsage != nil {
 		ObserveChannelAffinityUsageCacheByRelayFormat(ctx, usage, relayInfo.GetFinalRequestRelayFormat())
 	}
@@ -377,7 +381,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 
 	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
+		ctx.Set("billing_settlement_status", "failed")
 		logger.LogError(ctx, "error settling billing: "+err.Error())
+	} else {
+		ctx.Set("billing_settlement_status", "settled")
 	}
 
 	postUpdateTokenDeptQuota(relayInfo, summary.Quota)

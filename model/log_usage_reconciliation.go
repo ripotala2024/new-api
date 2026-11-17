@@ -1,0 +1,268 @@
+package model
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// UsageReconciliation is a durable receipt for one financial correction. The unique
+// request ID and quota changes commit in the same main-database transaction.
+// A separate log database is a retryable projection, never a second money operation.
+type UsageReconciliation struct {
+	Id           int    `json:"id" gorm:"primaryKey"`
+	RequestId    string `json:"request_id" gorm:"type:varchar(64);uniqueIndex;not null"`
+	OperationKey string `json:"-" gorm:"type:varchar(64);default:''"`
+	LogId        int    `json:"log_id"`
+	UserId       int    `json:"user_id"`
+	TokenId      int    `json:"token_id"`
+	ChannelId    int    `json:"channel_id"`
+	OperatorId   int    `json:"operator_id"`
+	OldQuota     int    `json:"old_quota"`
+	NewQuota     int    `json:"new_quota"`
+	Delta        int    `json:"delta"`
+	LogUpdated   bool   `json:"log_updated"`
+	CreatedAt    int64  `json:"created_at"`
+	OriginalLog  string `json:"-" gorm:"type:text;not null"`
+	CorrectedLog string `json:"-" gorm:"type:text;not null"`
+}
+
+var ErrUsageReconciliationConflict = errors.New("usage reconciliation conflict")
+
+func UsageBackfillStatusFromOther(raw string) string {
+	var other struct {
+		AdminInfo struct {
+			UsageBackfill struct {
+				Status string `json:"status"`
+			} `json:"usage_backfill"`
+		} `json:"admin_info"`
+	}
+	if common.UnmarshalJsonStr(raw, &other) != nil {
+		return ""
+	}
+	switch other.AdminInfo.UsageBackfill.Status {
+	case "success", "failed", "skipped", "not_needed":
+		return other.AdminInfo.UsageBackfill.Status
+	default:
+		return ""
+	}
+}
+
+func GetLocalConsumeLogByRequestId(requestId string) (*Log, error) {
+	var rows []Log
+	if err := LOG_DB.Where("request_id = ? AND type = ? AND source_id = ?", requestId, LogTypeConsume, 0).Limit(2).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	if len(rows) != 1 {
+		return nil, fmt.Errorf("%w: multiple local consume logs", ErrUsageReconciliationConflict)
+	}
+	return &rows[0], nil
+}
+
+func GetRecentUsageBackfillFailures(start, end int64, afterId, limit int) ([]Log, error) {
+	if limit < 1 || limit > 500 || start < 0 || end < start || end-start > 300 {
+		return nil, errors.New("invalid failure query window or page size")
+	}
+	query := LOG_DB.Where("type = ? AND source_id = ? AND created_at >= ? AND created_at <= ? AND usage_backfill_status IN ?", LogTypeConsume, 0, start, end, []string{"failed", "skipped"})
+	if afterId > 0 {
+		query = query.Where("id > ?", afterId)
+	}
+	var logs []Log
+	err := query.Order("id asc").Limit(limit).Find(&logs).Error
+	return logs, err
+}
+
+func GetUsageReconciliation(requestId string) (*UsageReconciliation, error) {
+	var receipt UsageReconciliation
+	err := DB.Where("request_id = ?", requestId).First(&receipt).Error
+	return &receipt, err
+}
+
+// ApplyUsageReconciliation adjusts user funding, token, department and channel
+// totals atomically. It never increases request_count. Concurrent duplicates
+// return the winning receipt without executing another adjustment.
+func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageReconciliation, bool, error) {
+	if original.RequestId == "" || original.RequestId != corrected.RequestId || original.Quota < 0 || corrected.Quota < 0 {
+		return nil, false, errors.New("invalid reconciliation")
+	}
+	before, err := common.Marshal(original)
+	if err != nil {
+		return nil, false, err
+	}
+	after, err := common.Marshal(corrected)
+	if err != nil {
+		return nil, false, err
+	}
+	receipt := &UsageReconciliation{RequestId: original.RequestId, LogId: original.Id, UserId: original.UserId,
+		TokenId: original.TokenId, ChannelId: original.ChannelId, OperatorId: operatorId,
+		OldQuota: original.Quota, NewQuota: corrected.Quota, Delta: corrected.Quota - original.Quota,
+		CreatedAt: time.Now().Unix(), OriginalLog: string(before), CorrectedLog: string(after)}
+	nonce := common.GetUUID()
+	receipt.OperationKey = nonce
+	var other struct {
+		BillingSource  string `json:"billing_source"`
+		SubscriptionId int    `json:"subscription_id"`
+	}
+	if err := common.UnmarshalJsonStr(original.Other, &other); err != nil {
+		return nil, false, err
+	}
+	alreadyApplied := false
+	var token Token
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		insert := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(receipt)
+		if insert.Error != nil {
+			return insert.Error
+		}
+		// MySQL clientFoundRows may report one affected row for a no-op upsert.
+		// Compare the stored nonce instead of inferring ownership from RowsAffected.
+		var stored UsageReconciliation
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("request_id = ?", original.RequestId).First(&stored).Error; err != nil {
+			return err
+		}
+		*receipt = stored
+		if stored.OperationKey != nonce {
+			alreadyApplied = true
+			return nil
+		}
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ?", original.TokenId, original.UserId).First(&token).Error; err != nil {
+			return err
+		}
+		delta := receipt.Delta
+		if delta != 0 {
+			userQuery := tx.Model(&User{}).Where("id = ?", original.UserId)
+			updates := map[string]any{"used_quota": gorm.Expr("used_quota + ?", delta)}
+			switch other.BillingSource {
+			case "", "wallet":
+				updates["quota"] = gorm.Expr("quota - ?", delta)
+				if delta > 0 {
+					userQuery = userQuery.Where("quota >= ?", delta)
+				}
+			case "subscription":
+				var sub UserSubscription
+				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ?", other.SubscriptionId, original.UserId).First(&sub).Error; err != nil {
+					return err
+				}
+				var consumed SubscriptionPreConsumeRecord
+				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("request_id = ? AND user_id = ? AND user_subscription_id = ?", original.RequestId, original.UserId, sub.Id).First(&consumed).Error; err != nil {
+					return fmt.Errorf("%w: subscription preconsume record unavailable", ErrUsageReconciliationConflict)
+				}
+				if consumed.Status != "consumed" || consumed.CreatedAt < sub.LastResetTime || original.CreatedAt < sub.LastResetTime || sub.AmountUsed+int64(delta) < 0 || (delta > 0 && sub.AmountTotal > 0 && sub.AmountUsed+int64(delta) > sub.AmountTotal) {
+					return fmt.Errorf("%w: subscription billing period or quota changed", ErrUsageReconciliationConflict)
+				}
+				if err := tx.Model(&sub).Update("amount_used", gorm.Expr("amount_used + ?", delta)).Error; err != nil {
+					return err
+				}
+			default:
+				return errors.New("unsupported billing source")
+			}
+			result := userQuery.Updates(updates)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return errors.New("user unavailable or insufficient wallet quota")
+			}
+			if delta > 0 && !token.UnlimitedQuota && token.RemainQuota < delta {
+				return errors.New("insufficient token quota")
+			}
+			if err := tx.Model(&Token{}).Where("id = ?", token.Id).Updates(map[string]any{
+				"remain_quota": gorm.Expr("remain_quota - ?", delta), "used_quota": gorm.Expr("used_quota + ?", delta),
+			}).Error; err != nil {
+				return err
+			}
+			result = tx.Model(&Channel{}).Where("id = ?", original.ChannelId).Update("used_quota", gorm.Expr("used_quota + ?", delta))
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return errors.New("channel unavailable")
+			}
+			if token.DeptId > 0 {
+				result = tx.Model(&TokenDept{}).Where("id = ? AND user_id = ?", token.DeptId, original.UserId).Update("used_quota", gorm.Expr("used_quota + ?", delta))
+				if result.Error != nil {
+					return result.Error
+				}
+				if result.RowsAffected != 1 {
+					return errors.New("token department unavailable")
+				}
+			}
+		}
+		if DB == LOG_DB {
+			if err := projectUsageReconciliationLog(tx, receipt); err != nil {
+				return err
+			}
+			receipt.LogUpdated = true
+			return tx.Model(receipt).Update("log_updated", true).Error
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if !alreadyApplied && common.RedisEnabled {
+		// Update cached quota by the same delta, preserving any concurrent/batched consumption.
+		if other.BillingSource == "" || other.BillingSource == "wallet" {
+			if err := cacheIncrUserQuota(original.UserId, int64(-receipt.Delta)); err != nil {
+				_ = InvalidateUserCache(original.UserId)
+			}
+		}
+		if err := cacheIncrTokenQuota(token.Key, int64(-receipt.Delta)); err != nil {
+			_ = cacheDeleteToken(token.Key)
+		}
+		if token.DeptId > 0 {
+			if err := CacheIncrTokenDeptUsedQuota(token.DeptId, int64(receipt.Delta)); err != nil {
+				_ = CacheDeleteTokenDept(token.DeptId)
+			}
+		}
+	}
+	return receipt, alreadyApplied, nil
+}
+
+func projectUsageReconciliationLog(db *gorm.DB, receipt *UsageReconciliation) error {
+	var original, corrected Log
+	if err := common.UnmarshalJsonStr(receipt.OriginalLog, &original); err != nil {
+		return err
+	}
+	if err := common.UnmarshalJsonStr(receipt.CorrectedLog, &corrected); err != nil {
+		return err
+	}
+	result := db.Model(&Log{}).Where("id = ? AND request_id = ? AND type = ? AND quota = ? AND source_id = ?", original.Id, original.RequestId, LogTypeConsume, original.Quota, 0).
+		Updates(map[string]any{"quota": corrected.Quota, "prompt_tokens": corrected.PromptTokens, "completion_tokens": corrected.CompletionTokens,
+			"other": corrected.Other, "usage_backfill_status": corrected.UsageBackfillStatus})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 1 {
+		return nil
+	}
+	// Retrying a projection after its DB write succeeded must not fail or reapply money.
+	var current Log
+	if err := db.Where("id = ? AND request_id = ? AND type = ? AND source_id = ?", original.Id, original.RequestId, LogTypeConsume, 0).First(&current).Error; err != nil {
+		return err
+	}
+	if current.Quota == corrected.Quota && current.Other == corrected.Other {
+		return nil
+	}
+	return ErrUsageReconciliationConflict
+}
+
+func ProjectUsageReconciliation(receipt *UsageReconciliation) error {
+	if receipt.LogUpdated {
+		return nil
+	}
+	if err := projectUsageReconciliationLog(LOG_DB, receipt); err != nil {
+		return err
+	}
+	if err := DB.Model(receipt).Update("log_updated", true).Error; err != nil {
+		return err
+	}
+	receipt.LogUpdated = true
+	return nil
+}

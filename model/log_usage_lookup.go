@@ -34,6 +34,8 @@ type UpstreamUsageLookup struct {
 // ErrUsageLookupNotFound 表示按该 request_id 没有找到可用的消费日志。
 var ErrUsageLookupNotFound = errors.New("usage lookup: consume log not found")
 
+var ErrUsageLookupInvalidMetadata = errors.New("usage lookup: incomplete usage metadata")
+
 // GetConsumeUsageByRequestId 按 request_id 查询一条消费日志的真实 usage。
 //
 // tokenId > 0 时额外限定该日志必须由这个令牌产生，用于令牌鉴权场景下的越权防护：
@@ -68,8 +70,8 @@ func GetConsumeUsageByRequestId(requestId string, tokenId int) (*UpstreamUsageLo
 
 	other := make(map[string]any)
 	if err := common.UnmarshalJsonStr(logEntry.Other, &other); err != nil {
-		// other 解析失败不致命：prompt/completion 已经拿到，缓存拆分退化为 0
-		return result, nil
+		// 缓存拆分损坏时不能把它伪装成零缓存的有效用量，避免回查成功后仍然多扣。
+		return nil, ErrUsageLookupInvalidMetadata
 	}
 	if adminInfo, ok := other["admin_info"].(map[string]any); ok {
 		result.LocalCountTokens, _ = adminInfo["local_count_tokens"].(bool)
