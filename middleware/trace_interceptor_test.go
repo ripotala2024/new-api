@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -258,6 +259,34 @@ func TestTraceInterceptor_FallsBackWhenStoredValueIsNotAUsableRequest(t *testing
 	}
 }
 
+func TestSetupContextForTokenPropagatesTraceDisabled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	token := &model.Token{
+		Id:             42,
+		UserId:         7,
+		UnlimitedQuota: true,
+		TraceDisabled:  true,
+	}
+
+	require.NoError(t, SetupContextForToken(c, token))
+	assert.True(t, common.GetContextKeyBool(c, constant.ContextKeyTokenTraceDisabled))
+}
+
+// traceReadTracker makes it observable whether the interceptor consumed a
+// request body that should have been excluded from tracing.
+type traceReadTracker struct {
+	reader io.Reader
+	reads  int
+}
+
+func (t *traceReadTracker) Read(p []byte) (int, error) {
+	t.reads++
+	return t.reader.Read(p)
+}
+
+func (t *traceReadTracker) Close() error { return nil }
+
 // With tracing off the middleware must be a pass-through and must not read the
 // request body at all.
 func TestTraceInterceptor_DisabledIsPassThrough(t *testing.T) {
@@ -282,4 +311,37 @@ func TestTraceInterceptor_DisabledIsPassThrough(t *testing.T) {
 
 	assert.Equal(t, http.StatusAccepted, w.Code)
 	assert.Equal(t, "ok", w.Body.String())
+}
+
+// A disabled token must be rejected before the interceptor reads the body or
+// enqueues a trace. The request itself still has to reach the relay unchanged.
+func TestTraceInterceptor_SkipsDisabledTokenBeforeCapture(t *testing.T) {
+	mr := setUpTraceRedis(t)
+	body := &traceReadTracker{reader: strings.NewReader(`{"model":"claude-3"}`)}
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyTokenId, 42)
+		c.Set("token_trace_disabled", true)
+		c.Next()
+	})
+	router.Use(TraceInterceptor())
+	router.POST("/v1/messages", func(c *gin.Context) {
+		c.String(http.StatusAccepted, "ok")
+	})
+
+	req := httptest.NewRequest("POST", "/v1/messages", nil)
+	req.Header.Set("Content-Type", "application/json")
+	req.Body = body
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusAccepted, w.Code)
+	assert.Equal(t, "ok", w.Body.String())
+	assert.Zero(t, body.reads, "disabled token body must not be consumed by tracing")
+	require.Never(t, func() bool {
+		items, err := mr.List("trace:queue")
+		return err == nil && len(items) > 0
+	}, 200*time.Millisecond, 10*time.Millisecond, "disabled token must not enqueue a trace")
 }

@@ -34,6 +34,7 @@ type Token struct {
 	DeptName           string  `json:"dept_name" gorm:"-"`
 	Username           string  `json:"username" gorm:"-"`
 	Remark             string  `json:"remark" gorm:"type:varchar(200);default:''"`
+	TraceDisabled      bool    `json:"trace_disabled"` // 是否关闭该令牌的新会话轨迹采集
 	// 管理员令牌策略字段（仅 RoleAdminUser 及以上可写；零值即未启用）
 	RPMLimit            int            `json:"rpm_limit" gorm:"default:0"`
 	ChannelRouteEnabled bool           `json:"channel_route_enabled" gorm:"default:false"`
@@ -386,7 +387,7 @@ func (token *Token) Update() (err error) {
 	// 的原子增量），若在此整值覆盖，会把「读表单 → 管理员填写 → 保存」窗口内发生的
 	// 扣费全部抹掉，造成少扣费。余额调整必须走 AdjustTokenQuota。
 	err = DB.Model(token).Select("name", "status", "expired_time", "unlimited_quota",
-		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "groups", "dept_id", "remark",
+		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "groups", "dept_id", "remark", "trace_disabled",
 		"rpm_limit", "channel_route_enabled", "channel_route_id", "smart_route_enabled").Updates(token).Error
 	return err
 }

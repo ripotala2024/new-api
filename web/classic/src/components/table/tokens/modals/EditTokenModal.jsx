@@ -91,6 +91,7 @@ const EditTokenModal = (props) => {
     model_limits_enabled: false,
     model_limits: [],
     allow_ips: '',
+    trace_disabled: false,
     group: '',
     dept_id: 0,
     cross_group_retry: false,
@@ -345,6 +346,7 @@ const EditTokenModal = (props) => {
     data.channel_route_id = Number(data.channel_route_id || 0);
     data.channel_route_enabled =
       Boolean(data.channel_route_enabled) || data.channel_route_id > 0;
+    data.trace_disabled = Boolean(data.trace_disabled);
     if (formApiRef.current) {
       formApiRef.current.setValues({ ...getInitValues(), ...data });
     }
@@ -886,6 +888,15 @@ const EditTokenModal = (props) => {
                       )}
                       showClear
                       style={{ width: '100%' }}
+                    />
+                  </Col>
+                  <Col span={24}>
+                    <Form.Switch
+                      field='trace_disabled'
+                      label={t('关闭会话轨迹')}
+                      extraText={t(
+                        '关闭后仅影响未来采集，历史会话轨迹仍保留；仍需开启全局和用户级轨迹开关',
+                      )}
                     />
                   </Col>
                 </Row>

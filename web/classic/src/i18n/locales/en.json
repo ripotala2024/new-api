@@ -191,6 +191,8 @@
     "IP": "IP",
     "IP白名单": "IP Whitelist",
     "IP白名单（支持CIDR表达式）": "IP whitelist (supports CIDR expressions)",
+    "关闭会话轨迹": "Disable session traces",
+    "关闭后仅影响未来采集，历史会话轨迹仍保留；仍需开启全局和用户级轨迹开关": "Only future collection is affected; historical session traces are retained. The global and user-level trace switches must still be enabled.",
     "IP限制": "IP restrictions",
     "IP黑名单": "IP blacklist",
     "JSON": "JSON",
