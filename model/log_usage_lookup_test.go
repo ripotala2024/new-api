@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -155,4 +156,37 @@ func TestGetConsumeUsageByRequestId_ReportsUpstreamStreamStatus(t *testing.T) {
 		assert.Equal(t, tc.wantState, got.StreamStatus.Status)
 		assert.Equal(t, tc.wantEnd, got.StreamStatus.EndReason)
 	}
+}
+
+func TestGetConsumeUsageByRequestId_MultipleRowsAndContextCancel(t *testing.T) {
+	setupLogTestDB(t)
+
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId: 1, TokenId: 10, Type: LogTypeError,
+		RequestId: "req-multi", PromptTokens: 1, CompletionTokens: 1,
+	}).Error)
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId: 1, TokenId: 10, Type: LogTypeConsume,
+		RequestId: "req-multi", PromptTokens: 100, CompletionTokens: 10,
+	}).Error)
+	require.NoError(t, LOG_DB.Create(&Log{
+		UserId: 1, TokenId: 10, Type: LogTypeConsume,
+		RequestId: "req-multi", PromptTokens: 200, CompletionTokens: 20,
+		Other: `{"stream_status":{"status":"error","end_reason":"client_gone"}}`,
+	}).Error)
+
+	got, err := GetConsumeUsageByRequestId("req-multi", 10)
+	require.NoError(t, err)
+	assert.Equal(t, 200, got.PromptTokens)
+	assert.Equal(t, 20, got.CompletionTokens)
+	require.NotNil(t, got.StreamStatus)
+	assert.Equal(t, "error", got.StreamStatus.Status)
+
+	_, err = GetConsumeUsageByRequestId("req-multi", 99)
+	assert.ErrorIs(t, err, ErrUsageLookupNotFound)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = GetConsumeUsageByRequestIdWithContext(ctx, "req-multi", 10)
+	assert.ErrorIs(t, err, context.Canceled)
 }

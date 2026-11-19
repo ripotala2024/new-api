@@ -143,7 +143,7 @@ func TestResolutionRejectsMainAndPreservesPendingProjection(t *testing.T) {
 			fmt.Fprint(w, `{"success":true,"data":{"status":"applied_log_pending","financial_applied":true,"receipt":{"id":9,"request_id":"req-1","old_quota":100,"new_quota":0,"log_updated":false}}}`)
 			return
 		}
-		fmt.Fprint(w, `{"success":true,"data":{"financial_applied":true,"already_applied":true,"corrected_tokens":{"input_tokens":0,"cache_tokens":0},"receipt":{"id":9,"request_id":"req-1","old_quota":100,"new_quota":0,"log_updated":true}}}`)
+		fmt.Fprint(w, `{"success":true,"data":{"financial_applied":true,"already_applied":true,"original_tokens":{"input_tokens":20,"cache_tokens":3,"output_tokens":0},"corrected_tokens":{"input_tokens":0,"cache_tokens":0,"output_tokens":0},"receipt":{"id":9,"request_id":"req-1","old_quota":100,"new_quota":0,"log_updated":true}}}`)
 	}))
 	require.NoError(t, f.ingest(context.Background(), "branch", alert{RequestID: "req-1", Quota: 100}))
 	post := func(station, body string) *httptest.ResponseRecorder {
@@ -168,5 +168,25 @@ func TestResolutionRejectsMainAndPreservesPendingProjection(t *testing.T) {
 	mux.ServeHTTP(w, httptest.NewRequest("GET", "/f/billingalert/api/records?station=branch&tab=history", nil))
 	require.Equal(t, 200, w.Code)
 	assert.Contains(t, w.Body.String(), `"actor":"operator"`)
-	assert.Contains(t, w.Body.String(), `"corrected_tokens":{"input_tokens":0,"cache_tokens":0}`)
+	assert.Contains(t, w.Body.String(), `"original_tokens":{"input_tokens":20,"cache_tokens":3,"output_tokens":0}`)
+	assert.Contains(t, w.Body.String(), `"corrected_tokens":{"input_tokens":0,"cache_tokens":0,"output_tokens":0}`)
+}
+
+func TestResolutionReportsUpstreamStreamAbnormal(t *testing.T) {
+	f, mux := billingFixture(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		fmt.Fprint(w, `{"success":false,"reason":"upstream_stream_abnormal","message":"upstream details"}`)
+	}))
+	require.NoError(t, f.ingest(context.Background(), "branch", alert{RequestID: "req-1", Quota: 100}))
+	req := httptest.NewRequest("POST", "/f/billingalert/api/records/1/resolve?station=branch", strings.NewReader(`{"method":"upstream"}`))
+	req.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, req)
+	assert.Equal(t, http.StatusBadGateway, response.Code)
+	assert.Contains(t, response.Body.String(), "上游日志记录了流异常，未调账")
+	assert.NotContains(t, response.Body.String(), "upstream details")
+	history := httptest.NewRecorder()
+	mux.ServeHTTP(history, httptest.NewRequest("GET", "/f/billingalert/api/records?station=branch&tab=history", nil))
+	assert.Equal(t, http.StatusOK, history.Code)
+	assert.Contains(t, history.Body.String(), "上游日志记录了流异常，未调账")
 }

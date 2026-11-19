@@ -95,7 +95,13 @@ func ReconcileConsumeLogUsage(c *gin.Context) {
 		if errors.Is(err, model.ErrUsageReconciliationConflict) {
 			status = http.StatusConflict
 		}
-		c.JSON(status, gin.H{"success": false, "message": err.Error()})
+		response := gin.H{"success": false, "message": err.Error()}
+		if value, exists := c.Get("usage_backfill"); exists {
+			if details, ok := value.(map[string]any); ok && details["status"] != "success" {
+				response["reason"] = details["reason"]
+			}
+		}
+		c.JSON(status, response)
 		return
 	}
 	recordManageAudit(c, "log.usage_reconcile", map[string]any{"request_id": body.RequestId,

@@ -83,6 +83,40 @@
     host.appendChild(b);
   }
 
+  function renderChargeChange(host, receipt) {
+    const delta = receipt.new_quota - receipt.old_quota;
+    line(host, delta === 0 ? '扣费不变' : `${delta < 0 ? '退回' : '补扣'} ${quota(Math.abs(delta))}`, 'ba-value');
+    line(host, `${number.format(receipt.old_quota)} → ${quota(receipt.new_quota)}`);
+  }
+
+  function renderUsageChange(host, a, response) {
+    const original = response?.original_tokens ?? { input_tokens: a.input, cache_tokens: a.cache, output_tokens: a.output };
+    const corrected = response?.corrected_tokens;
+    const comparison = document.createElement('dl');
+    comparison.className = 'ba-usage-compare';
+    for (const [label, key] of [['输入', 'input_tokens'], ['缓存读取', 'cache_tokens'], ['输出', 'output_tokens']]) {
+      line(comparison, label, 'ba-secondary', 'dt');
+      const after = corrected?.[key];
+      const before = number.format(original[key]);
+      const value = line(comparison, corrected ? `${before} → ${after == null ? '—' : number.format(after)}` : before, 'ba-number', 'dd');
+      if (corrected && after == null) value.title = '该凭证未记录修正值';
+    }
+    host.appendChild(comparison);
+  }
+
+  function showResult(a, data) {
+    const panel = $('latest-result');
+    $('result-request').textContent = a.request_id;
+    const amount = $('result-amount'), usage = $('result-usage');
+    amount.replaceChildren();
+    usage.replaceChildren();
+    renderChargeChange(amount, data.result.receipt);
+    renderUsageChange(usage, a, data.result);
+    panel.hidden = false;
+    $('result-title').textContent = data.outcome === 'log_pending' ? '已调账，日志待更新'
+      : data.result.already_applied ? '已找到既有调账凭证' : '调账完成';
+  }
+
   function renderPending(row, a) {
     timestamp(row, '发生时间', a.created_at);
     identity(row, a);
@@ -104,17 +138,17 @@
     const actions = cell(row, '处理', 'ba-actions');
     if (!window.OpsPerm?.canWrite('billingalert')) { line(actions, '只读'); return; }
     if (a.state === 'log_pending') {
-      button(actions, '重试更新日志', () => execute(a.id, { method: 'upstream' }, stationQuery()));
+      button(actions, '重试更新日志', () => execute(a, { method: 'upstream' }, stationQuery()));
       return;
     }
     const sync = async () => {
       const query = stationQuery();
       if (await OpsUI.confirm({ title: '同步上游并重算', message: '重新取上游用量并按本站原定价结算，可能退款或补扣。若上游仍为流异常，请核对后手动调整。请确认请求：' + a.request_id, danger: true })) {
-        await execute(a.id, { method: 'upstream' }, query);
+        await execute(a, { method: 'upstream' }, query);
       }
     };
     const manual = () => {
-      selected = { id: a.id, query: stationQuery() };
+      selected = { alert: a, query: stationQuery() };
       $('adjust-context').textContent = [a.model, a.request_id].filter(Boolean).join(' · ');
       $('adjust-quota').textContent = a.quota_per_unit > 0
         ? `${dollars(a.quota, a.quota_per_unit)} · ${quota(a.quota)}`
@@ -136,17 +170,13 @@
     line(operator, h.actor);
     const amount = cell(row, '扣费变化', 'ba-amount');
     if (receipt) {
-      const delta = receipt.new_quota - receipt.old_quota;
-      line(amount, delta === 0 ? '扣费不变' : `${delta < 0 ? '退回' : '补扣'} ${quota(Math.abs(delta))}`, 'ba-value');
-      line(amount, `${number.format(receipt.old_quota)} → ${quota(receipt.new_quota)}`);
+      renderChargeChange(amount, receipt);
     } else {
       line(amount, `原扣费 ${quota(a.quota)}`);
     }
     const usage = cell(row, '用量变化', 'ba-usage');
-    line(usage, `采集时 · ${tokens(a.input, a.cache)}`);
+    renderUsageChange(usage, a, response);
     if (h.method === 'manual') line(usage, `提交 $${h.request.amount_usd} · ${tokens(h.request.input_tokens, h.request.cache_tokens)}`);
-    const actual = response?.corrected_tokens;
-    if (actual) line(usage, `凭证 · ${tokens(actual.input_tokens, actual.cache_tokens)}`, 'ba-value');
     const note = response?.already_applied ? '既有凭证，本次未重复调账' : h.result.message;
     const result = cell(row, '结果', 'ba-status');
     badge(result, outcomes[h.outcome] || h.outcome, h.outcome === 'done' ? 'green' : 'amber');
@@ -193,18 +223,26 @@
     }
   }
 
-  async function execute(id, body, query) {
+  async function execute(a, body, query) {
     if (busy) return false;
-    busy = true; $('submit').disabled = true; $('feedback').textContent = '正在等待业务站处理…';
+    busy = true; $('submit').disabled = true;
+    $('feedback').dataset.state = '';
+    $('feedback').textContent = body.method === 'upstream' ? '正在查询上游用量…' : '正在等待业务站处理…';
     $('adjust-error').textContent = '';
     try {
-      const data = await request(`/records/${id}/resolve?${query}`, body);
-      OpsUI.toast(data.outcome === 'log_pending' ? '调账已生效，日志待更新' : (data.result.already_applied ? '业务站已有调账凭证，本次未重复动账' : '调账完成'), { type: 'ok' });
+      const data = await request(`/records/${a.id}/resolve?${query}`, body);
+      if (query.get('station') === $('station').value) showResult(a, data);
       await load(); return true;
     } catch (e) {
+      const refresh = load();
+      const current = generation;
+      await refresh;
       if ($('adjust').open) $('adjust-error').textContent = e.message;
-      else OpsUI.toast(e.message, { type: 'err' });
-      await load(); return false;
+      else if (current === generation) {
+        $('feedback').dataset.state = 'error';
+        $('feedback').textContent = e.message;
+      }
+      return false;
     }
     finally { busy = false; $('submit').disabled = false; }
   }
@@ -215,7 +253,7 @@
     event.preventDefault();
     if (!selected || busy) return;
     const body = { method: 'manual', amount_usd: $('amount').value, input_tokens: $('input').valueAsNumber, cache_tokens: $('cache').valueAsNumber };
-    if (await execute(selected.id, body, selected.query)) $('adjust').close();
+    if (await execute(selected.alert, body, selected.query)) $('adjust').close();
   };
   for (const id of ['pending', 'history']) $(id).onclick = () => {
     tab = id;
@@ -224,7 +262,16 @@
     load();
   };
   $('more').onclick = () => load(true);
-  $('refresh').onclick = $('station').onchange = $('since').onchange = () => load();
+  $('result-dismiss').onclick = () => { $('latest-result').hidden = true; };
+  $('result-history').onclick = () => {
+    $('latest-result').hidden = true;
+    $('history').click();
+  };
+  $('refresh').onclick = $('since').onchange = () => load();
+  $('station').onchange = () => {
+    $('latest-result').hidden = true;
+    load();
+  };
   (async () => {
     await window.OpsPerm?.ready();
     const list = await request('/stations');

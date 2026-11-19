@@ -20,13 +20,15 @@ import (
 	"gorm.io/gorm"
 )
 
-type correctedBillingTokens struct {
-	Input int `json:"input_tokens"`
-	Cache int `json:"cache_tokens"`
+type billingTokens struct {
+	Input  int `json:"input_tokens"`
+	Cache  int `json:"cache_tokens"`
+	Output int `json:"output_tokens"`
 }
 
 type UsageReconciliationResult struct {
-	CorrectedTokens  *correctedBillingTokens    `json:"corrected_tokens,omitempty"`
+	CorrectedTokens  *billingTokens             `json:"corrected_tokens,omitempty"`
+	OriginalTokens   *billingTokens             `json:"original_tokens,omitempty"`
 	Receipt          *model.UsageReconciliation `json:"receipt"`
 	AlreadyApplied   bool                       `json:"already_applied"`
 	Status           string                     `json:"status"`
@@ -235,17 +237,23 @@ func finishUsageReconciliation(receipt *model.UsageReconciliation, already bool)
 		status = "applied_log_pending"
 	}
 	result := &UsageReconciliationResult{Receipt: receipt, AlreadyApplied: already, Status: status, FinancialApplied: true}
-	var corrected model.Log
-	var usage struct {
-		Cache int `json:"cache_tokens"`
-	}
-	if common.UnmarshalJsonStr(receipt.CorrectedLog, &corrected) == nil && common.UnmarshalJsonStr(corrected.Other, &usage) == nil {
-		result.CorrectedTokens = &correctedBillingTokens{Input: corrected.PromptTokens, Cache: usage.Cache}
-	}
+	result.OriginalTokens = billingTokensFromSnapshot(receipt.OriginalLog)
+	result.CorrectedTokens = billingTokensFromSnapshot(receipt.CorrectedLog)
 	if !already {
 		result.RefundQuota, result.AdditionalQuota = max(0, -receipt.Delta), max(0, receipt.Delta)
 	}
 	return result
+}
+
+func billingTokensFromSnapshot(snapshot string) *billingTokens {
+	var entry model.Log
+	var usage struct {
+		Cache int `json:"cache_tokens"`
+	}
+	if common.UnmarshalJsonStr(snapshot, &entry) != nil || common.UnmarshalJsonStr(entry.Other, &usage) != nil {
+		return nil
+	}
+	return &billingTokens{Input: entry.PromptTokens, Cache: usage.Cache, Output: entry.CompletionTokens}
 }
 
 func reconciliationChannelKey(channel *model.Channel, other map[string]any) (string, error) {

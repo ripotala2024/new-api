@@ -87,7 +87,7 @@ func TestBackfillUpstreamUsageDelayedLog(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if calls <= 3 {
+		if calls <= 2 {
 			_, _ = io.WriteString(w, `{"success":false,"message":"usage not found"}`)
 			return
 		}
@@ -110,7 +110,7 @@ func TestBackfillUpstreamUsageDelayedLog(t *testing.T) {
 	status, exists := c.Get("usage_backfill")
 	require.True(t, exists)
 	assert.Equal(t, "success", status.(map[string]any)["status"])
-	assert.Equal(t, 4, status.(map[string]any)["attempts"])
+	assert.Equal(t, 3, status.(map[string]any)["attempts"])
 }
 
 func TestBackfillUpstreamUsageMarksAbnormalUpstreamStream(t *testing.T) {

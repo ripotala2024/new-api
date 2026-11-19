@@ -79,7 +79,7 @@ func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.UsageReconciliation{}, &model.User{}, &model.Token{}, &model.Channel{}))
 	oldDB, oldLogs, oldClient, oldWaits, oldRedis := model.DB, model.LOG_DB, httpClient, upstreamUsageBackfillWaits, common.RedisEnabled
-	model.DB, model.LOG_DB, httpClient, upstreamUsageBackfillWaits, common.RedisEnabled = db, db, &http.Client{Timeout: time.Second}, []time.Duration{0}, false
+	model.DB, model.LOG_DB, httpClient, upstreamUsageBackfillWaits, common.RedisEnabled = db, db, &http.Client{Timeout: time.Second}, []time.Duration{0, 0, 0}, false
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB, httpClient, upstreamUsageBackfillWaits, common.RedisEnabled = oldDB, oldLogs, oldClient, oldWaits, oldRedis
 	})
@@ -89,7 +89,7 @@ func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
 		assert.Equal(t, "upstream-original", r.URL.Query().Get("request_id"))
 		assert.Equal(t, "Bearer original-key", r.Header.Get("Authorization"))
 		if !available {
-			w.WriteHeader(404)
+			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		if abnormal {
@@ -110,9 +110,11 @@ func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
 		PromptTokens: 2035250, Quota: 7164080, IsStream: true, Other: common.GetJsonString(other), UsageBackfillStatus: "failed"}
 	require.NoError(t, db.Create(entry).Error)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/log/usage_backfill/reconcile", nil)
 	c.Set("id", 9)
 	_, err = ReconcileLogUsage(c, entry.RequestId)
 	require.ErrorContains(t, err, "unchanged")
+	assert.Equal(t, 1, calls, "manual lookup does not use automatic retry schedule")
 	var user model.User
 	require.NoError(t, db.First(&user, 1).Error)
 	assert.Equal(t, 92835920, user.Quota)
@@ -145,6 +147,10 @@ func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
 	require.NotNil(t, second.CorrectedTokens)
 	assert.Equal(t, 47, second.CorrectedTokens.Input)
 	assert.Equal(t, 34056, second.CorrectedTokens.Cache)
+	assert.Equal(t, 4, second.CorrectedTokens.Output)
+	require.NotNil(t, second.OriginalTokens)
+	assert.Equal(t, 2035250, second.OriginalTokens.Input)
+	assert.Zero(t, second.OriginalTokens.Output)
 	require.NoError(t, db.First(&user, 1).Error)
 	assert.Equal(t, 99143722, user.Quota)
 	assert.Equal(t, 856278, user.UsedQuota)

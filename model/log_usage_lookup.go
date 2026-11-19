@@ -1,11 +1,10 @@
 package model
 
 import (
+	"context"
 	"errors"
 
 	"github.com/QuantumNous/new-api/common"
-
-	"gorm.io/gorm"
 )
 
 // UpstreamUsageLookup 是按 request_id 回查到的一条消费日志的真实 usage。
@@ -50,21 +49,44 @@ var ErrUsageLookupInvalidMetadata = errors.New("usage lookup: incomplete usage m
 //
 // 排除纯本地估算；断流时仅输出经过补算、输入已确认来自上游的记录仍允许回查。
 func GetConsumeUsageByRequestId(requestId string, tokenId int) (*UpstreamUsageLookup, error) {
+	return GetConsumeUsageByRequestIdWithContext(context.Background(), requestId, tokenId)
+}
+
+// GetConsumeUsageByRequestIdWithContext 带上下文按 request_id 查询消费日志的真实 usage。
+//
+// SQL 仅保留 request_id = ? 走 idx_logs_request_id 单列精准点查，不在 SQL 中带
+// type、token_id 或 ORDER BY id DESC LIMIT 1，防止 PostgreSQL 优化器误选 logs_pkey 倒扫；
+// type、token_id 越权校验和最新 id 选择在内存里完成。
+func GetConsumeUsageByRequestIdWithContext(ctx context.Context, requestId string, tokenId int) (*UpstreamUsageLookup, error) {
 	if requestId == "" {
 		return nil, ErrUsageLookupNotFound
 	}
-
-	var logEntry Log
-	tx := LOG_DB.Where("type = ? AND request_id = ?", LogTypeConsume, requestId)
-	if tokenId > 0 {
-		tx = tx.Where("token_id = ?", tokenId)
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if err := tx.Order("id DESC").First(&logEntry).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrUsageLookupNotFound
-		}
+
+	var rows []Log
+	if err := LOG_DB.WithContext(ctx).Where("request_id = ?", requestId).Find(&rows).Error; err != nil {
 		return nil, err
 	}
+
+	var matched *Log
+	for i := range rows {
+		row := &rows[i]
+		if row.Type != LogTypeConsume {
+			continue
+		}
+		if tokenId > 0 && row.TokenId != tokenId {
+			continue
+		}
+		if matched == nil || row.Id > matched.Id {
+			matched = row
+		}
+	}
+	if matched == nil {
+		return nil, ErrUsageLookupNotFound
+	}
+	logEntry := *matched
 
 	result := &UpstreamUsageLookup{
 		PromptTokens:     logEntry.PromptTokens,

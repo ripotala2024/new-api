@@ -37,15 +37,19 @@ type BillingAdjustment struct {
 	Input     *int64 `json:"input_tokens"`
 	Cache     *int64 `json:"cache_tokens"`
 }
+type BillingTokens struct {
+	Input  int64  `json:"input_tokens"`
+	Cache  int64  `json:"cache_tokens"`
+	Output *int64 `json:"output_tokens,omitempty"`
+}
+
 type BillingResult struct {
-	Status           string `json:"status"`
-	FinancialApplied bool   `json:"financial_applied"`
-	AlreadyApplied   bool   `json:"already_applied"`
-	CorrectedTokens  *struct {
-		Input int64 `json:"input_tokens"`
-		Cache int64 `json:"cache_tokens"`
-	} `json:"corrected_tokens,omitempty"`
-	Receipt struct {
+	Status           string         `json:"status"`
+	FinancialApplied bool           `json:"financial_applied"`
+	AlreadyApplied   bool           `json:"already_applied"`
+	OriginalTokens   *BillingTokens `json:"original_tokens,omitempty"`
+	CorrectedTokens  *BillingTokens `json:"corrected_tokens,omitempty"`
+	Receipt          struct {
 		ID         int64  `json:"id"`
 		RequestID  string `json:"request_id"`
 		OldQuota   int64  `json:"old_quota"`

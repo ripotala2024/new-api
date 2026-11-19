@@ -241,9 +241,28 @@ func (f featureRuntime) applyResolution(w http.ResponseWriter, r *http.Request, 
 	data := map[string]any{"response": receipt}
 	if err != nil || !receipt.FinancialApplied || receipt.Receipt.RequestID != body.RequestID || receipt.Receipt.ID <= 0 {
 		outcome = "failed"
-		data = map[string]any{"message": "主站未确认调账结果；若请求超时，可重试并核对主站凭证"}
+		data = map[string]any{"message": "业务站未确认调账结果，请先核对业务站凭证"}
 		if e, ok := err.(*upstream.UpstreamError); ok {
 			data["code"] = e.Code
+			var detail struct {
+				Reason string `json:"reason"`
+			}
+			if body.Method == "upstream" && e.Code == "upstream_error" && json.Unmarshal([]byte(e.Msg), &detail) == nil {
+				switch detail.Reason {
+				case "upstream_stream_abnormal":
+					data["message"] = "上游日志记录了流异常，未调账。请先人工核对用量。"
+				case "transport_error", "deadline_exceeded":
+					data["message"] = "业务站未能连接上游用量接口或请求超时，未调账。"
+				case "http_429", "http_502", "http_503", "http_504":
+					data["message"] = "上游用量接口暂不可用，请稍后重试。未调账。"
+				case "http_404", "usage_not_available", "no_usable_usage":
+					data["message"] = "上游没有返回这条请求的可用用量，未调账。"
+				case "http_401", "http_403":
+					data["message"] = "上游拒绝了用量查询，请核对渠道鉴权。未调账。"
+				case "missing_lookup_parameters", "invalid_lookup_url", "invalid_channel_proxy":
+					data["message"] = "回查参数或渠道配置不完整，未调账。"
+				}
+			}
 		}
 	}
 	if outcome == "done" && !receipt.Receipt.LogUpdated {
@@ -252,7 +271,7 @@ func (f featureRuntime) applyResolution(w http.ResponseWriter, r *http.Request, 
 	persist, cancelPersist := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancelPersist()
 	if err := f.finishAction(persist, id, actionID, outcome, data); err != nil {
-		problem(w, 500, "本地记录保存失败；请重试查验主站凭证，不要另行扣费")
+		problem(w, 500, "本地记录保存失败，请先查验业务站凭证")
 		return
 	}
 	if outcome == "failed" {
