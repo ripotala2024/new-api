@@ -87,7 +87,7 @@ func TestBackfillUpstreamUsageDelayedLog(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if calls <= 3 {
+		if calls <= 2 {
 			_, _ = io.WriteString(w, `{"success":false,"message":"usage not found"}`)
 			return
 		}
@@ -110,7 +110,39 @@ func TestBackfillUpstreamUsageDelayedLog(t *testing.T) {
 	status, exists := c.Get("usage_backfill")
 	require.True(t, exists)
 	assert.Equal(t, "success", status.(map[string]any)["status"])
-	assert.Equal(t, 4, status.(map[string]any)["attempts"])
+	assert.Equal(t, 3, status.(map[string]any)["attempts"])
+}
+
+func TestBackfillUpstreamUsageMarksAbnormalUpstreamStream(t *testing.T) {
+	previousClient, previousWaits := httpClient, upstreamUsageBackfillWaits
+	httpClient = &http.Client{Timeout: time.Second}
+	upstreamUsageBackfillWaits = []time.Duration{0}
+	t.Cleanup(func() { httpClient, upstreamUsageBackfillWaits = previousClient, previousWaits })
+	for _, tc := range []struct {
+		name, body, status, reason string
+		abnormal                   bool
+	}{
+		{"error", `{"success":true,"data":{"prompt_tokens":47,"completion_tokens":4,"stream_status":{"status":"error","end_reason":"client_gone"}}}`, "warning", "upstream_stream_abnormal", true},
+		{"ok", `{"success":true,"data":{"prompt_tokens":47,"completion_tokens":4,"stream_status":{"status":"ok","end_reason":"done"}}}`, "success", "usage_found", false},
+		{"legacy", `{"success":true,"data":{"prompt_tokens":47,"completion_tokens":4}}`, "success", "usage_found", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(server.Close)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Set(common.UpstreamRequestIdKey, "stream-"+tc.name)
+			usage := &dto.Usage{PromptTokens: 2035250}
+			require.True(t, TryBackfillUsageFromUpstream(c, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: server.URL, ApiKey: "test-key"}}, usage))
+			assert.Equal(t, 47, usage.PromptTokens)
+			details := c.MustGet("usage_backfill").(map[string]any)
+			assert.Equal(t, tc.status, details["status"])
+			assert.Equal(t, tc.reason, details["reason"])
+			_, exists := details["upstream_stream_abnormal"]
+			assert.Equal(t, tc.abnormal, exists)
+		})
+	}
 }
 
 func TestBackfillUpstreamUsageUsesChannelProxy(t *testing.T) {

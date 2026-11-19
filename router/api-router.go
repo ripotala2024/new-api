@@ -302,6 +302,7 @@ func SetApiRouter(router *gin.Engine) {
 		logRoute.GET("/usage_by_request_id", middleware.TokenAuthReadOnly(), controller.GetConsumeUsageByRequestId)
 		logRoute.GET("/usage_backfill/failed", middleware.AdminAuth(), controller.GetFailedUsageBackfillLogs)
 		logRoute.POST("/usage_backfill/reconcile", middleware.AdminAuth(), middleware.CriticalRateLimit(), controller.ReconcileConsumeLogUsage)
+		logRoute.POST("/usage_adjustment", middleware.AdminAuth(), middleware.CriticalRateLimit(), controller.AdjustConsumeLogUsage)
 		// Legacy synchronous direct-delete route used only by the classic frontend.
 		// TODO: remove once the classic frontend is removed; the default frontend uses /system-task/log-cleanup.
 		logRoute.DELETE("/", middleware.RootAuth(), controller.DeleteHistoryLogs)

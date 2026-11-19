@@ -13,15 +13,16 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 
 	"github.com/gin-gonic/gin"
 )
 
 const (
-	// upstreamUsageBackfillTimeout 单次回查的 HTTP 超时，防止上游无响应时把收尾拖死。
-	upstreamUsageBackfillTimeout  = 3 * time.Second
-	upstreamUsageBackfillDeadline = 30 * time.Second
+	// upstreamUsageBackfillTimeout 单次回查的 HTTP 超时，留足上游响应时间，防止过早超时引发重复并发查询。
+	upstreamUsageBackfillTimeout  = 30 * time.Second
+	upstreamUsageBackfillDeadline = 75 * time.Second
 
 	upstreamUsagePath = "/api/log/usage_by_request_id"
 )
@@ -29,14 +30,10 @@ const (
 // upstreamUsageBackfillWaits 每次回查前的等待时长，按序递增重试。
 //
 // 两站断流收尾不同时完成，生产已出现下游结算后 5 秒上游才写日志。
-// 扩大重试窗口，并用独立的 30 秒总期限限制等待和 HTTP 请求的总耗时。
+// 配合单次 30 秒超时与 75 秒总期限，既能覆盖延迟落库，也能确保超时后仍有重试预算且不无限拖死。
 var upstreamUsageBackfillWaits = []time.Duration{
 	1000 * time.Millisecond,
-	1500 * time.Millisecond,
-	2000 * time.Millisecond,
 	3000 * time.Millisecond,
-	5000 * time.Millisecond,
-	8000 * time.Millisecond,
 	5000 * time.Millisecond,
 }
 
@@ -50,17 +47,18 @@ func (e *upstreamUsageLookupError) Error() string { return e.reason }
 
 // upstreamUsageData 上游记录的那次请求的真实用量。
 type upstreamUsageData struct {
-	LocalCountTokens      bool   `json:"local_count_tokens"`
-	PromptTokens          int    `json:"prompt_tokens"`
-	CompletionTokens      int    `json:"completion_tokens"`
-	CacheReadTokens       int    `json:"cache_read_tokens"`
-	CacheCreationTokens   int    `json:"cache_creation_tokens"`
-	CacheCreationTokens5m int    `json:"cache_creation_tokens_5m"`
-	CacheCreationTokens1h int    `json:"cache_creation_tokens_1h"`
-	ImageTokens           int    `json:"image_tokens"`
-	AudioInputTokens      int    `json:"audio_input_tokens"`
-	UsageSemantic         string `json:"usage_semantic"`
-	InputTokensTotal      int    `json:"input_tokens_total"`
+	LocalCountTokens      bool                           `json:"local_count_tokens"`
+	PromptTokens          int                            `json:"prompt_tokens"`
+	CompletionTokens      int                            `json:"completion_tokens"`
+	CacheReadTokens       int                            `json:"cache_read_tokens"`
+	CacheCreationTokens   int                            `json:"cache_creation_tokens"`
+	CacheCreationTokens5m int                            `json:"cache_creation_tokens_5m"`
+	CacheCreationTokens1h int                            `json:"cache_creation_tokens_1h"`
+	ImageTokens           int                            `json:"image_tokens"`
+	AudioInputTokens      int                            `json:"audio_input_tokens"`
+	UsageSemantic         string                         `json:"usage_semantic"`
+	InputTokensTotal      int                            `json:"input_tokens_total"`
+	StreamStatus          *model.UsageLookupStreamStatus `json:"stream_status,omitempty"`
 }
 
 // upstreamUsageResponse 上游 /api/log/usage_by_request_id 的响应体。
@@ -149,25 +147,38 @@ func TryBackfillUsageFromUpstream(c *gin.Context, info *relaycommon.RelayInfo, u
 //
 // 总期限独立于已取消的客户端 context；404、鉴权失败等确定性错误不重试。
 func waitAndFetchUpstreamUsage(c *gin.Context, info *relaycommon.RelayInfo, upstreamRequestId string) *upstreamUsageData {
-	ctx, cancel := context.WithTimeout(context.Background(), upstreamUsageBackfillDeadline)
+	parent, waits, deadline := context.Background(), upstreamUsageBackfillWaits, upstreamUsageBackfillDeadline
+	manual := c.GetBool("manual_usage_backfill")
+	if manual {
+		parent, waits, deadline = c.Request.Context(), []time.Duration{0}, upstreamUsageBackfillTimeout
+	}
+	ctx, cancel := context.WithTimeout(parent, deadline)
 	defer cancel()
 	started := time.Now()
 	attempts := 0
 	reason := "no_usable_usage"
 	status := "failed"
+	upstreamStreamStatus := ""
+	upstreamStreamEndReason := ""
 	defer func() {
 		source := "automatic"
-		if c.GetBool("manual_usage_backfill") {
+		if manual {
 			source = "manual"
 		}
-		c.Set("usage_backfill", map[string]any{"status": status, "reason": reason,
-			"attempts": attempts, "elapsed_ms": time.Since(started).Milliseconds(), "checked_at": time.Now().Unix(), "source": source})
+		details := map[string]any{"status": status, "reason": reason,
+			"attempts": attempts, "elapsed_ms": time.Since(started).Milliseconds(), "checked_at": time.Now().Unix(), "source": source}
+		if status == "warning" {
+			details["upstream_stream_abnormal"] = true
+			details["upstream_stream_status"] = upstreamStreamStatus
+			details["upstream_stream_end_reason"] = upstreamStreamEndReason
+		}
+		c.Set("usage_backfill", details)
 		if status == "failed" {
 			logger.LogWarn(c, fmt.Sprintf("upstream usage backfill failed: reason=%s attempts=%d elapsed_ms=%d upstream_request_id=%s",
 				reason, attempts, time.Since(started).Milliseconds(), upstreamRequestId))
 		}
 	}()
-	for _, wait := range upstreamUsageBackfillWaits {
+	for _, wait := range waits {
 		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
@@ -185,6 +196,11 @@ func waitAndFetchUpstreamUsage(c *gin.Context, info *relaycommon.RelayInfo, upst
 			(result.PromptTokens > 0 || result.CacheReadTokens > 0 || result.CacheCreationTokens > 0 ||
 				result.CacheCreationTokens5m > 0 || result.CacheCreationTokens1h > 0) {
 			status, reason = "success", "usage_found"
+			if result.StreamStatus != nil && result.StreamStatus.Status == "error" {
+				status, reason = "warning", "upstream_stream_abnormal"
+				upstreamStreamStatus = result.StreamStatus.Status
+				upstreamStreamEndReason = result.StreamStatus.EndReason
+			}
 			return result
 		}
 		reason = "no_usable_usage"
@@ -192,7 +208,7 @@ func waitAndFetchUpstreamUsage(c *gin.Context, info *relaycommon.RelayInfo, upst
 			var lookupErr *upstreamUsageLookupError
 			if errors.As(err, &lookupErr) {
 				reason = lookupErr.reason
-				if !lookupErr.retryable {
+				if !lookupErr.retryable && ctx.Err() == nil {
 					return nil
 				}
 			} else {

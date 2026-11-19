@@ -95,6 +95,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	adminInfo := make(map[string]interface{})
 	adminInfo["reconciliation_pricing"] = relayInfo.PriceData
 	adminInfo["reconciliation_quota_per_unit"] = common.QuotaPerUnit
+	adminInfo["token_dept_id"] = relayInfo.TokenDeptId
 	if status := ctx.GetString("billing_settlement_status"); status != "" {
 		adminInfo["billing_settlement_status"] = status
 	}

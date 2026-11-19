@@ -36,6 +36,7 @@ type Deps struct {
 	LocalDB  func(ns string) *sql.DB                  // 按功能命名空间取本地 SQLite
 	Notify   notify.DingTalk                          // 钉钉 webhook 共享组件
 	Logger   *slog.Logger
+	Actor    func(*http.Request) string // 从已验证会话提取操作人
 	// Audit 写细粒度审计日志（含 detail JSON）。featureID 为当前功能模块 ID，
 	// detail 为操作详情 JSON 字符串（如额度调整的金额、前后余额等），
 	// r 用于提取当前登录用户、请求路径、station 参数等上下文。

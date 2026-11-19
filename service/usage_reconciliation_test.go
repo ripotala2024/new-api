@@ -79,17 +79,21 @@ func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.UsageReconciliation{}, &model.User{}, &model.Token{}, &model.Channel{}))
 	oldDB, oldLogs, oldClient, oldWaits, oldRedis := model.DB, model.LOG_DB, httpClient, upstreamUsageBackfillWaits, common.RedisEnabled
-	model.DB, model.LOG_DB, httpClient, upstreamUsageBackfillWaits, common.RedisEnabled = db, db, &http.Client{Timeout: time.Second}, []time.Duration{0}, false
+	model.DB, model.LOG_DB, httpClient, upstreamUsageBackfillWaits, common.RedisEnabled = db, db, &http.Client{Timeout: time.Second}, []time.Duration{0, 0, 0}, false
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB, httpClient, upstreamUsageBackfillWaits, common.RedisEnabled = oldDB, oldLogs, oldClient, oldWaits, oldRedis
 	})
-	available, calls := false, 0
+	available, abnormal, calls := false, false, 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		assert.Equal(t, "upstream-original", r.URL.Query().Get("request_id"))
 		assert.Equal(t, "Bearer original-key", r.Header.Get("Authorization"))
 		if !available {
-			w.WriteHeader(404)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if abnormal {
+			_, _ = fmt.Fprint(w, `{"success":true,"data":{"prompt_tokens":47,"stream_status":{"status":"error","end_reason":"client_gone"}}}`)
 			return
 		}
 		_, _ = fmt.Fprint(w, `{"success":true,"data":{"prompt_tokens":47,"completion_tokens":4,"cache_read_tokens":34056,"cache_creation_tokens":193874,"cache_creation_tokens_5m":193874,"usage_semantic":"anthropic","local_count_tokens":true}}`)
@@ -100,15 +104,17 @@ func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
 	require.NoError(t, db.Create(&model.User{Id: 1, Username: "billed", Quota: 92835920, UsedQuota: 7164080, RequestCount: 1}).Error)
 	require.NoError(t, db.Create(&model.Token{Id: 1, UserId: 1, Key: "local-token", RemainQuota: 92835920, UsedQuota: 7164080}).Error)
 	other := map[string]any{"usage_semantic": "anthropic", "billing_source": "wallet", "cache_tokens": 0,
-		"admin_info": map[string]any{"local_count_tokens": true, "reconciliation_pricing": reconciliationProductionPricing(),
+		"admin_info": map[string]any{"token_dept_id": 0, "local_count_tokens": true, "reconciliation_pricing": reconciliationProductionPricing(),
 			"upstream_key_fingerprint": common.Sha256([]byte("original-key")), "usage_backfill": map[string]any{"status": "failed"}}}
 	entry := &model.Log{UserId: 1, TokenId: 1, ChannelId: 1, RequestId: "billed-original", UpstreamRequestId: "upstream-original", Type: model.LogTypeConsume,
 		PromptTokens: 2035250, Quota: 7164080, IsStream: true, Other: common.GetJsonString(other), UsageBackfillStatus: "failed"}
 	require.NoError(t, db.Create(entry).Error)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/log/usage_backfill/reconcile", nil)
 	c.Set("id", 9)
 	_, err = ReconcileLogUsage(c, entry.RequestId)
 	require.ErrorContains(t, err, "unchanged")
+	assert.Equal(t, 1, calls, "manual lookup does not use automatic retry schedule")
 	var user model.User
 	require.NoError(t, db.First(&user, 1).Error)
 	assert.Equal(t, 92835920, user.Quota)
@@ -117,7 +123,14 @@ func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
 	assert.Equal(t, 2035250, failed.PromptTokens)
 	assert.Equal(t, "failed", failed.UsageBackfillStatus)
 	assert.Contains(t, failed.Other, "lookup_failed")
-	available = true
+	available, abnormal = true, true
+	_, err = ReconcileLogUsage(c, entry.RequestId)
+	require.ErrorContains(t, err, "upstream stream is abnormal")
+	_, err = model.GetUsageReconciliation(entry.RequestId)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.NoError(t, db.First(&user, 1).Error)
+	assert.Equal(t, 92835920, user.Quota)
+	abnormal = false
 	result, err := ReconcileLogUsage(c, entry.RequestId)
 	require.NoError(t, err)
 	assert.Equal(t, 6307802, result.RefundQuota)
@@ -130,7 +143,14 @@ func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
 	assert.True(t, second.AlreadyApplied)
 	assert.Zero(t, second.RefundQuota)
 	assert.Zero(t, second.AdditionalQuota)
-	assert.Equal(t, 2, calls, "duplicate does not perform another lookup")
+	assert.Equal(t, 3, calls, "duplicate does not perform another lookup")
+	require.NotNil(t, second.CorrectedTokens)
+	assert.Equal(t, 47, second.CorrectedTokens.Input)
+	assert.Equal(t, 34056, second.CorrectedTokens.Cache)
+	assert.Equal(t, 4, second.CorrectedTokens.Output)
+	require.NotNil(t, second.OriginalTokens)
+	assert.Equal(t, 2035250, second.OriginalTokens.Input)
+	assert.Zero(t, second.OriginalTokens.Output)
 	require.NoError(t, db.First(&user, 1).Error)
 	assert.Equal(t, 99143722, user.Quota)
 	assert.Equal(t, 856278, user.UsedQuota)
@@ -145,6 +165,62 @@ func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
 	assert.Equal(t, "success", corrected.UsageBackfillStatus)
 	assert.Contains(t, corrected.Other, `"cache_tokens":34056`)
 	assert.Contains(t, corrected.Other, `"usage_reconciliation"`)
+}
+
+func TestAdjustLogUsageAppliesFinalDollarAmount(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.UsageReconciliation{}, &model.User{}, &model.Token{}, &model.Channel{}, &model.TokenDept{}))
+	oldDB, oldLogs, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
+	model.DB, model.LOG_DB, common.RedisEnabled = db, db, false
+	t.Cleanup(func() { model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLogs, oldRedis })
+	require.NoError(t, db.Create(&model.User{Id: 1, Username: "billed", Quota: 9000, UsedQuota: 1000, RequestCount: 1}).Error)
+	require.NoError(t, db.Create(&model.Token{Id: 1, UserId: 1, Key: "token", RemainQuota: 9000, UsedQuota: 1000, DeptId: 1}).Error)
+	require.NoError(t, db.Create(&model.Channel{Id: 1, Name: "upstream", UsedQuota: 1000}).Error)
+	require.NoError(t, db.Create(&model.TokenDept{Id: 1, UserId: 1, Name: "dept", UsedQuota: 1000}).Error)
+	admin := map[string]any{"token_dept_id": 1, "billing_settlement_status": "failed"}
+	other := map[string]any{"billing_source": "wallet", "cache_tokens": 12, "admin_info": admin}
+	entry := &model.Log{UserId: 1, TokenId: 1, ChannelId: 1, RequestId: "adjust-one", Type: model.LogTypeConsume,
+		PromptTokens: 1000, CompletionTokens: 8, Quota: 1000, Other: common.GetJsonString(other)}
+	require.NoError(t, db.Create(entry).Error)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("id", 9)
+	_, err = AdjustLogUsage(c, entry.RequestId, "0.001000", 20, 3)
+	require.ErrorContains(t, err, "original billing settlement is incomplete")
+	_, err = model.GetUsageReconciliation(entry.RequestId)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	var unchanged model.Log
+	require.NoError(t, db.First(&unchanged, entry.Id).Error)
+	assert.Equal(t, entry.Quota, unchanged.Quota)
+	assert.Equal(t, entry.Other, unchanged.Other)
+
+	admin["billing_settlement_status"] = "settled"
+	require.NoError(t, db.Model(entry).Update("other", common.GetJsonString(other)).Error)
+	result, err := AdjustLogUsage(c, entry.RequestId, "0.001000", 20, 3)
+	require.NoError(t, err)
+	assert.Equal(t, 500, result.Receipt.NewQuota)
+	assert.Equal(t, 500, result.RefundQuota)
+	var user model.User
+	require.NoError(t, db.First(&user, 1).Error)
+	assert.Equal(t, 9500, user.Quota)
+	assert.Equal(t, 500, user.UsedQuota)
+	var dept model.TokenDept
+	require.NoError(t, db.First(&dept, 1).Error)
+	assert.Equal(t, 500, dept.UsedQuota)
+	var stored model.Log
+	require.NoError(t, db.First(&stored, entry.Id).Error)
+	assert.Equal(t, 20, stored.PromptTokens)
+	assert.Equal(t, 8, stored.CompletionTokens)
+	assert.Contains(t, stored.Other, `"cache_tokens":3`)
+	second, err := AdjustLogUsage(c, entry.RequestId, "9.000000", 1, 1)
+	require.NoError(t, err)
+	assert.True(t, second.AlreadyApplied)
+	require.NoError(t, db.First(&user, 1).Error)
+	assert.Equal(t, 9500, user.Quota)
 }
 
 func TestReconciliationChannelKeyIdentity(t *testing.T) {

@@ -41,6 +41,7 @@ func TestUsageRecoveryRoutesRequireAdminAccessToken(t *testing.T) {
 	for _, target := range []struct{ method, path, body string }{
 		{http.MethodGet, "/api/log/usage_backfill/failed", ""},
 		{http.MethodPost, "/api/log/usage_backfill/reconcile", `{"request_id":"missing"}`},
+		{http.MethodPost, "/api/log/usage_adjustment", `{"request_id":"missing","amount_usd":"1","input_tokens":1,"cache_tokens":1}`},
 	} {
 		for _, identity := range []struct {
 			key string

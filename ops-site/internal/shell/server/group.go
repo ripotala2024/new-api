@@ -21,6 +21,7 @@ var featureGroup = map[string]string{
 	"channel":            groupChannel,
 	"logaggr":            groupMonitor,
 	"errmon":             groupMonitor,
+	"billingalert":       groupMonitor,
 	"latmon":             groupMonitor,
 	"tokenaggr":          groupMonitor,
 	"userbalance":        groupMonitor,
