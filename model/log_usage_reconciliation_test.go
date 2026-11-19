@@ -78,7 +78,7 @@ func setupUsageReconciliationDB(t *testing.T, separateLogs bool) (*Log, *Log) {
 	require.NoError(t, DB.Create(&TokenDept{Id: 1, UserId: 1, Name: "dept", UsedQuota: 1000}).Error)
 	before := &Log{UserId: 1, TokenId: 1, ChannelId: 1, RequestId: "request-one", Type: LogTypeConsume,
 		Quota: 1000, PromptTokens: 1000, CreatedAt: time.Now().Unix(), UsageBackfillStatus: "failed",
-		Other: `{"billing_source":"wallet","admin_info":{"usage_backfill":{"status":"failed"}}}`}
+		Other: `{"billing_source":"wallet","admin_info":{"token_dept_id":1,"usage_backfill":{"status":"failed"}}}`}
 	require.NoError(t, LOG_DB.Create(before).Error)
 	after := *before
 	after.Quota, after.PromptTokens, after.UsageBackfillStatus = 200, 20, "success"
@@ -173,6 +173,41 @@ func TestUsageReconciliationRollbackAndRetry(t *testing.T) {
 	assert.Equal(t, 1500, user.UsedQuota)
 }
 
+func TestUsageReconciliationRejectsAmbiguousDepartment(t *testing.T) {
+	for _, tc := range []struct {
+		name, other, message string
+	}{
+		{"legacy log", `{"billing_source":"wallet"}`, "historical token department is unknown"},
+		{"moved token", `{"billing_source":"wallet","admin_info":{"token_dept_id":1}}`, "token department changed"},
+		{"previously unbound", `{"billing_source":"wallet","admin_info":{"token_dept_id":0}}`, "token department changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, after := setupUsageReconciliationDB(t, false)
+			require.NoError(t, DB.Create(&TokenDept{Id: 2, UserId: 1, Name: "new dept", UsedQuota: 1000}).Error)
+			require.NoError(t, DB.Model(&Token{}).Where("id = ?", before.TokenId).Update("dept_id", 2).Error)
+			require.NoError(t, LOG_DB.Model(before).Update("other", tc.other).Error)
+			before.Other = tc.other
+
+			_, _, err := ApplyUsageReconciliation(before, after, 9)
+			require.ErrorIs(t, err, ErrUsageReconciliationConflict)
+			assert.ErrorContains(t, err, tc.message)
+			_, err = GetUsageReconciliation(before.RequestId)
+			require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+			var user User
+			require.NoError(t, DB.First(&user, before.UserId).Error)
+			assert.Equal(t, 9000, user.Quota)
+			var depts []TokenDept
+			require.NoError(t, DB.Order("id").Find(&depts).Error)
+			require.Len(t, depts, 2)
+			assert.Equal(t, 1000, depts[0].UsedQuota)
+			assert.Equal(t, 1000, depts[1].UsedQuota)
+			var entry Log
+			require.NoError(t, LOG_DB.First(&entry, before.Id).Error)
+			assert.Equal(t, before.Quota, entry.Quota)
+		})
+	}
+}
+
 func TestUsageReconciliationLogProjectionFailureDoesNotDoubleRefund(t *testing.T) {
 	before, after := setupUsageReconciliationDB(t, true)
 	receipt, _, err := ApplyUsageReconciliation(before, after, 9)
@@ -196,7 +231,7 @@ func TestUsageReconciliationSubscriptionAndZeroDelta(t *testing.T) {
 	before, after := setupUsageReconciliationDB(t, false)
 	require.NoError(t, DB.Create(&UserSubscription{Id: 1, UserId: 1, PlanId: 1, AmountTotal: 10000, AmountUsed: 1000}).Error)
 	require.NoError(t, DB.Create(&SubscriptionPreConsumeRecord{RequestId: before.RequestId, UserId: 1, UserSubscriptionId: 1, PreConsumed: 1000, Status: "consumed"}).Error)
-	before.Other = `{"billing_source":"subscription","subscription_id":1}`
+	before.Other = `{"billing_source":"subscription","subscription_id":1,"admin_info":{"token_dept_id":1}}`
 	require.NoError(t, LOG_DB.Model(before).Update("other", before.Other).Error)
 	_, _, err := ApplyUsageReconciliation(before, after, 9)
 	require.NoError(t, err)
@@ -226,7 +261,7 @@ func TestUsageReconciliationSubscriptionResetPeriodIsProtected(t *testing.T) {
 	consumed := &SubscriptionPreConsumeRecord{RequestId: before.RequestId, UserId: 1, UserSubscriptionId: 1, PreConsumed: 1000, Status: "consumed"}
 	require.NoError(t, DB.Create(consumed).Error)
 	require.NoError(t, DB.Model(consumed).Update("created_at", now-10).Error)
-	before.Other = `{"billing_source":"subscription","subscription_id":1}`
+	before.Other = `{"billing_source":"subscription","subscription_id":1,"admin_info":{"token_dept_id":1}}`
 	_, _, err := ApplyUsageReconciliation(before, after, 9)
 	require.ErrorIs(t, err, ErrUsageReconciliationConflict)
 	var sub UserSubscription
@@ -242,7 +277,7 @@ func TestRecentUsageBackfillFailures(t *testing.T) {
 		status string
 		source int64
 	}{
-		{10, "failed", 0}, {11, "skipped", 0}, {12, "success", 0}, {80, "failed", 0}, {10, "failed", 55},
+		{10, "failed", 0}, {11, "skipped", 0}, {12, "warning", 0}, {13, "success", 0}, {80, "failed", 0}, {10, "failed", 55},
 	} {
 		require.NoError(t, LOG_DB.Create(&Log{RequestId: fmt.Sprint("failure-", i), Type: LogTypeConsume,
 			CreatedAt: now - spec.age, UsageBackfillStatus: spec.status, SourceId: spec.source}).Error)
@@ -252,9 +287,9 @@ func TestRecentUsageBackfillFailures(t *testing.T) {
 	require.Len(t, rows, 1)
 	rows2, err := GetRecentUsageBackfillFailures(now-60, now, rows[0].Id, 100)
 	require.NoError(t, err)
-	require.Len(t, rows2, 2)
+	require.Len(t, rows2, 3)
 	for _, row := range rows2 {
-		assert.Contains(t, []string{"failed", "skipped"}, row.UsageBackfillStatus)
+		assert.Contains(t, []string{"failed", "skipped", "warning"}, row.UsageBackfillStatus)
 		assert.Zero(t, row.SourceId)
 	}
 }
@@ -264,7 +299,7 @@ func TestRecordConsumeLogMaterializesUsageBackfillStatus(t *testing.T) {
 	oldEnabled, oldExport := common.LogConsumeEnabled, common.DataExportEnabled
 	common.LogConsumeEnabled, common.DataExportEnabled = true, false
 	t.Cleanup(func() { common.LogConsumeEnabled, common.DataExportEnabled = oldEnabled, oldExport })
-	for _, status := range []string{"failed", "success", "skipped", "not_needed"} {
+	for _, status := range []string{"failed", "success", "skipped", "not_needed", "warning"} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
 		c.Set(common.RequestIdKey, "written-"+status)
@@ -278,9 +313,9 @@ func TestRecordConsumeLogMaterializesUsageBackfillStatus(t *testing.T) {
 	require.NoError(t, err)
 	var matched []string
 	for _, row := range rows {
-		if row.RequestId == "written-failed" || row.RequestId == "written-skipped" {
+		if row.RequestId == "written-failed" || row.RequestId == "written-skipped" || row.RequestId == "written-warning" {
 			matched = append(matched, row.RequestId)
 		}
 	}
-	assert.ElementsMatch(t, []string{"written-failed", "written-skipped"}, matched)
+	assert.ElementsMatch(t, []string{"written-failed", "written-skipped", "written-warning"}, matched)
 }

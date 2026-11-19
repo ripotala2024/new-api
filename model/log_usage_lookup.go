@@ -29,6 +29,13 @@ type UpstreamUsageLookup struct {
 	UsageSemantic string `json:"usage_semantic,omitempty"`
 	// InputTokensTotal 上游归一化后的总输入（other.input_tokens_total），可能为 0
 	InputTokensTotal int `json:"input_tokens_total,omitempty"`
+	// StreamStatus 是上游日志记录的流结束状态。旧日志没有该字段时为 nil，不能解释为正常。
+	StreamStatus *UsageLookupStreamStatus `json:"stream_status,omitempty"`
+}
+
+type UsageLookupStreamStatus struct {
+	Status    string `json:"status"`
+	EndReason string `json:"end_reason,omitempty"`
 }
 
 // ErrUsageLookupNotFound 表示按该 request_id 没有找到可用的消费日志。
@@ -89,6 +96,13 @@ func GetConsumeUsageByRequestId(requestId string, tokenId int) (*UpstreamUsageLo
 	result.InputTokensTotal = otherInt(other, "input_tokens_total")
 	if semantic, ok := other["usage_semantic"].(string); ok {
 		result.UsageSemantic = semantic
+	}
+	if streamStatus, ok := other["stream_status"].(map[string]any); ok {
+		status, _ := streamStatus["status"].(string)
+		endReason, _ := streamStatus["end_reason"].(string)
+		if status != "" {
+			result.StreamStatus = &UsageLookupStreamStatus{Status: status, EndReason: endReason}
+		}
 	}
 
 	return result, nil

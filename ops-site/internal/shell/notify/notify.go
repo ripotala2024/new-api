@@ -42,7 +42,7 @@ func NewWebhookWithSecret(url, secret string, httpClient *http.Client) *Webhook 
 }
 
 type dingResp struct {
-	ErrCode int    `json:"errcode"`
+	ErrCode *int   `json:"errcode"`
 	ErrMsg  string `json:"errmsg"`
 }
 
@@ -82,12 +82,18 @@ func (w *Webhook) Send(ctx context.Context, markdown string) error {
 		return fmt.Errorf("dingtalk request: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("dingtalk HTTP status %d", resp.StatusCode)
+	}
 	var dr dingResp
 	if err := json.NewDecoder(resp.Body).Decode(&dr); err != nil {
 		return fmt.Errorf("decode dingtalk resp: %w", err)
 	}
-	if dr.ErrCode != 0 {
-		return fmt.Errorf("dingtalk errcode %d: %s", dr.ErrCode, dr.ErrMsg)
+	if dr.ErrCode == nil {
+		return fmt.Errorf("dingtalk response is missing errcode")
+	}
+	if *dr.ErrCode != 0 {
+		return fmt.Errorf("dingtalk errcode %d: %s", *dr.ErrCode, dr.ErrMsg)
 	}
 	return nil
 }

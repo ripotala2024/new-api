@@ -45,7 +45,7 @@ func UsageBackfillStatusFromOther(raw string) string {
 		return ""
 	}
 	switch other.AdminInfo.UsageBackfill.Status {
-	case "success", "failed", "skipped", "not_needed":
+	case "success", "failed", "skipped", "not_needed", "warning":
 		return other.AdminInfo.UsageBackfill.Status
 	default:
 		return ""
@@ -70,7 +70,7 @@ func GetRecentUsageBackfillFailures(start, end int64, afterId, limit int) ([]Log
 	if limit < 1 || limit > 500 || start < 0 || end < start || end-start > 300 {
 		return nil, errors.New("invalid failure query window or page size")
 	}
-	query := LOG_DB.Where("type = ? AND source_id = ? AND created_at >= ? AND created_at <= ? AND usage_backfill_status IN ?", LogTypeConsume, 0, start, end, []string{"failed", "skipped"})
+	query := LOG_DB.Where("type = ? AND source_id = ? AND created_at >= ? AND created_at <= ? AND usage_backfill_status IN ?", LogTypeConsume, 0, start, end, []string{"failed", "skipped", "warning"})
 	if afterId > 0 {
 		query = query.Where("id > ?", afterId)
 	}
@@ -109,12 +109,16 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 	var other struct {
 		BillingSource  string `json:"billing_source"`
 		SubscriptionId int    `json:"subscription_id"`
+		AdminInfo      struct {
+			TokenDeptID *int `json:"token_dept_id"`
+		} `json:"admin_info"`
 	}
 	if err := common.UnmarshalJsonStr(original.Other, &other); err != nil {
 		return nil, false, err
 	}
 	alreadyApplied := false
 	var token Token
+	var deptID int
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		insert := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(receipt)
 		if insert.Error != nil {
@@ -136,6 +140,15 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 		}
 		delta := receipt.Delta
 		if delta != 0 {
+			snapshot := other.AdminInfo.TokenDeptID
+			if snapshot == nil || *snapshot < 0 {
+				return fmt.Errorf("%w: historical token department is unknown; audit required", ErrUsageReconciliationConflict)
+			}
+			// Department totals may have been rebuilt from current token membership.
+			if *snapshot != token.DeptId {
+				return fmt.Errorf("%w: token department changed; audit required", ErrUsageReconciliationConflict)
+			}
+			deptID = *snapshot
 			userQuery := tx.Model(&User{}).Where("id = ?", original.UserId)
 			updates := map[string]any{"used_quota": gorm.Expr("used_quota + ?", delta)}
 			switch other.BillingSource {
@@ -184,8 +197,8 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 			if result.RowsAffected != 1 {
 				return errors.New("channel unavailable")
 			}
-			if token.DeptId > 0 {
-				result = tx.Model(&TokenDept{}).Where("id = ? AND user_id = ?", token.DeptId, original.UserId).Update("used_quota", gorm.Expr("used_quota + ?", delta))
+			if deptID > 0 {
+				result = tx.Model(&TokenDept{}).Where("id = ? AND user_id = ?", deptID, original.UserId).Update("used_quota", gorm.Expr("used_quota + ?", delta))
 				if result.Error != nil {
 					return result.Error
 				}
@@ -206,7 +219,7 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 	if err != nil {
 		return nil, false, err
 	}
-	if !alreadyApplied && common.RedisEnabled {
+	if !alreadyApplied && common.RedisEnabled && receipt.Delta != 0 {
 		// Update cached quota by the same delta, preserving any concurrent/batched consumption.
 		if other.BillingSource == "" || other.BillingSource == "wallet" {
 			if err := cacheIncrUserQuota(original.UserId, int64(-receipt.Delta)); err != nil {
@@ -216,9 +229,9 @@ func ApplyUsageReconciliation(original, corrected *Log, operatorId int) (*UsageR
 		if err := cacheIncrTokenQuota(token.Key, int64(-receipt.Delta)); err != nil {
 			_ = cacheDeleteToken(token.Key)
 		}
-		if token.DeptId > 0 {
-			if err := CacheIncrTokenDeptUsedQuota(token.DeptId, int64(receipt.Delta)); err != nil {
-				_ = CacheDeleteTokenDept(token.DeptId)
+		if deptID > 0 {
+			if err := CacheIncrTokenDeptUsedQuota(deptID, int64(receipt.Delta)); err != nil {
+				_ = CacheDeleteTokenDept(deptID)
 			}
 		}
 	}

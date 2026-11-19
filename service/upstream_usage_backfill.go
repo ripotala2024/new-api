@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 
 	"github.com/gin-gonic/gin"
@@ -50,17 +51,18 @@ func (e *upstreamUsageLookupError) Error() string { return e.reason }
 
 // upstreamUsageData 上游记录的那次请求的真实用量。
 type upstreamUsageData struct {
-	LocalCountTokens      bool   `json:"local_count_tokens"`
-	PromptTokens          int    `json:"prompt_tokens"`
-	CompletionTokens      int    `json:"completion_tokens"`
-	CacheReadTokens       int    `json:"cache_read_tokens"`
-	CacheCreationTokens   int    `json:"cache_creation_tokens"`
-	CacheCreationTokens5m int    `json:"cache_creation_tokens_5m"`
-	CacheCreationTokens1h int    `json:"cache_creation_tokens_1h"`
-	ImageTokens           int    `json:"image_tokens"`
-	AudioInputTokens      int    `json:"audio_input_tokens"`
-	UsageSemantic         string `json:"usage_semantic"`
-	InputTokensTotal      int    `json:"input_tokens_total"`
+	LocalCountTokens      bool                           `json:"local_count_tokens"`
+	PromptTokens          int                            `json:"prompt_tokens"`
+	CompletionTokens      int                            `json:"completion_tokens"`
+	CacheReadTokens       int                            `json:"cache_read_tokens"`
+	CacheCreationTokens   int                            `json:"cache_creation_tokens"`
+	CacheCreationTokens5m int                            `json:"cache_creation_tokens_5m"`
+	CacheCreationTokens1h int                            `json:"cache_creation_tokens_1h"`
+	ImageTokens           int                            `json:"image_tokens"`
+	AudioInputTokens      int                            `json:"audio_input_tokens"`
+	UsageSemantic         string                         `json:"usage_semantic"`
+	InputTokensTotal      int                            `json:"input_tokens_total"`
+	StreamStatus          *model.UsageLookupStreamStatus `json:"stream_status,omitempty"`
 }
 
 // upstreamUsageResponse 上游 /api/log/usage_by_request_id 的响应体。
@@ -155,13 +157,21 @@ func waitAndFetchUpstreamUsage(c *gin.Context, info *relaycommon.RelayInfo, upst
 	attempts := 0
 	reason := "no_usable_usage"
 	status := "failed"
+	upstreamStreamStatus := ""
+	upstreamStreamEndReason := ""
 	defer func() {
 		source := "automatic"
 		if c.GetBool("manual_usage_backfill") {
 			source = "manual"
 		}
-		c.Set("usage_backfill", map[string]any{"status": status, "reason": reason,
-			"attempts": attempts, "elapsed_ms": time.Since(started).Milliseconds(), "checked_at": time.Now().Unix(), "source": source})
+		details := map[string]any{"status": status, "reason": reason,
+			"attempts": attempts, "elapsed_ms": time.Since(started).Milliseconds(), "checked_at": time.Now().Unix(), "source": source}
+		if status == "warning" {
+			details["upstream_stream_abnormal"] = true
+			details["upstream_stream_status"] = upstreamStreamStatus
+			details["upstream_stream_end_reason"] = upstreamStreamEndReason
+		}
+		c.Set("usage_backfill", details)
 		if status == "failed" {
 			logger.LogWarn(c, fmt.Sprintf("upstream usage backfill failed: reason=%s attempts=%d elapsed_ms=%d upstream_request_id=%s",
 				reason, attempts, time.Since(started).Milliseconds(), upstreamRequestId))
@@ -185,6 +195,11 @@ func waitAndFetchUpstreamUsage(c *gin.Context, info *relaycommon.RelayInfo, upst
 			(result.PromptTokens > 0 || result.CacheReadTokens > 0 || result.CacheCreationTokens > 0 ||
 				result.CacheCreationTokens5m > 0 || result.CacheCreationTokens1h > 0) {
 			status, reason = "success", "usage_found"
+			if result.StreamStatus != nil && result.StreamStatus.Status == "error" {
+				status, reason = "warning", "upstream_stream_abnormal"
+				upstreamStreamStatus = result.StreamStatus.Status
+				upstreamStreamEndReason = result.StreamStatus.EndReason
+			}
 			return result
 		}
 		reason = "no_usable_usage"

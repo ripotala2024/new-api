@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestWebhook_Send_PostsMarkdown(t *testing.T) {
@@ -41,6 +43,29 @@ func TestWebhook_Send_ErrcodeNonZeroFails(t *testing.T) {
 	d := NewWebhook(srv.URL, srv.Client())
 	if err := d.Send(context.Background(), "x"); err == nil {
 		t.Fatal("expected error on errcode!=0")
+	}
+}
+
+func TestWebhook_Send_RequiresHTTPAndDingTalkSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		err    string
+	}{
+		{"upstream HTTP error", http.StatusBadGateway, `{"errcode":0}`, "HTTP status 502"},
+		{"missing code", http.StatusOK, `{"errmsg":"ok"}`, "missing errcode"},
+		{"null code", http.StatusOK, `{"errcode":null}`, "missing errcode"},
+		{"wrong code type", http.StatusOK, `{"errcode":"0"}`, "decode dingtalk resp"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			require.ErrorContains(t, NewWebhook(srv.URL, srv.Client()).Send(context.Background(), "test"), tc.err)
+		})
 	}
 }
 

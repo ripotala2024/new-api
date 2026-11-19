@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -98,6 +99,40 @@ func ReconcileConsumeLogUsage(c *gin.Context) {
 		return
 	}
 	recordManageAudit(c, "log.usage_reconcile", map[string]any{"request_id": body.RequestId,
+		"reconciliation_id": result.Receipt.Id, "old_quota": result.Receipt.OldQuota, "new_quota": result.Receipt.NewQuota,
+		"delta": result.Receipt.Delta, "already_applied": result.AlreadyApplied, "status": result.Status})
+	common.ApiSuccess(c, result)
+}
+
+type AdjustConsumeLogUsageRequest struct {
+	RequestId   string `json:"request_id" binding:"required,max=64"`
+	AmountUSD   string `json:"amount_usd" binding:"required"`
+	InputTokens *int   `json:"input_tokens" binding:"required"`
+	CacheTokens *int   `json:"cache_tokens" binding:"required"`
+}
+
+func AdjustConsumeLogUsage(c *gin.Context) {
+	var body AdjustConsumeLogUsageRequest
+	if err := c.ShouldBindJSON(&body); err != nil || body.InputTokens == nil || body.CacheTokens == nil || *body.InputTokens < 0 || *body.CacheTokens < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "request_id, non-negative token counts, and amount_usd are required"})
+		return
+	}
+	result, err := service.AdjustLogUsage(c, body.RequestId, body.AmountUSD, *body.InputTokens, *body.CacheTokens)
+	if err != nil {
+		status := http.StatusUnprocessableEntity
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			status = http.StatusNotFound
+		}
+		if errors.Is(err, model.ErrUsageReconciliationConflict) {
+			status = http.StatusConflict
+		}
+		if strings.Contains(err.Error(), "amount_usd") || strings.Contains(err.Error(), "token counts") {
+			status = http.StatusBadRequest
+		}
+		c.JSON(status, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	recordManageAudit(c, "log.usage_adjustment", map[string]any{"request_id": body.RequestId, "amount_usd": body.AmountUSD,
 		"reconciliation_id": result.Receipt.Id, "old_quota": result.Receipt.OldQuota, "new_quota": result.Receipt.NewQuota,
 		"delta": result.Receipt.Delta, "already_applied": result.AlreadyApplied, "status": result.Status})
 	common.ApiSuccess(c, result)

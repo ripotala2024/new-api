@@ -14,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/alert"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/benchmark"
+	"github.com/QuantumNous/new-api/ops-site/internal/feature/billingalert"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/channel"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/dashboard"
 	"github.com/QuantumNous/new-api/ops-site/internal/feature/datasource"
@@ -53,6 +54,7 @@ func allFeatures() []shell.Feature {
 		// 监控
 		logaggr.NewFeature(),
 		errmon.NewFeature(),
+		billingalert.NewFeature(),
 		latmon.NewFeature(),
 		tokenaggr.NewFeature(),
 		userbalance.NewFeature(),
@@ -76,16 +78,17 @@ func allFeatures() []shell.Feature {
 // 薄客户端(无状态)的 ns 不出现在此 → store.DB(ns, nil)，行为同旧逻辑。
 func featureMigrations() map[string][]string {
 	return map[string][]string{
-		modeltest.NS:   modeltest.Migrations(),
-		logdegrade.NS:  logdegrade.Migrations(),
-		dashboard.NS:   dashboard.Migrations(),
-		benchmark.NS:   benchmark.Migrations(),
-		datasource.NS:  datasourcestore.Migrations(),
-		logsync.NS:     logsync.Migrations(),
-		authz.NS:       authz.Migrations(),
-		userbalance.NS: userbalance.Migrations(),
-		errmon.NS:      errmon.Migrations(),
-		latmon.NS:      latmon.Migrations(),
+		modeltest.NS:    modeltest.Migrations(),
+		logdegrade.NS:   logdegrade.Migrations(),
+		dashboard.NS:    dashboard.Migrations(),
+		benchmark.NS:    benchmark.Migrations(),
+		datasource.NS:   datasourcestore.Migrations(),
+		logsync.NS:      logsync.Migrations(),
+		authz.NS:        authz.Migrations(),
+		userbalance.NS:  userbalance.Migrations(),
+		errmon.NS:       errmon.Migrations(),
+		billingalert.NS: billingalert.Migrations(),
+		latmon.NS:       latmon.Migrations(),
 	}
 }
 
@@ -194,6 +197,7 @@ func runServe(cfg *config.Config) error {
 	defer store.Close()
 
 	authMgr := auth.New(cfg.SessionKey)
+	deps.Actor = func(r *http.Request) string { return getUserFromRequest(r, authMgr) }
 	// authz 库 + Store（放在 buildDeps 之后、New 之前）。
 	authzDB, err := store.DB(authz.NS, authz.Migrations())
 	if err != nil {

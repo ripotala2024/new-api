@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -19,7 +20,13 @@ import (
 	"gorm.io/gorm"
 )
 
+type correctedBillingTokens struct {
+	Input int `json:"input_tokens"`
+	Cache int `json:"cache_tokens"`
+}
+
 type UsageReconciliationResult struct {
+	CorrectedTokens  *correctedBillingTokens    `json:"corrected_tokens,omitempty"`
 	Receipt          *model.UsageReconciliation `json:"receipt"`
 	AlreadyApplied   bool                       `json:"already_applied"`
 	Status           string                     `json:"status"`
@@ -77,6 +84,11 @@ func ReconcileLogUsage(c *gin.Context, requestId string) (*UsageReconciliationRe
 		recordUsageReconciliationFailure(c, log, "lookup_failed")
 		return nil, errors.New("upstream usage lookup failed; quota and token counts unchanged")
 	}
+	backfillValue, _ := c.Get("usage_backfill")
+	backfill, _ := backfillValue.(map[string]any)
+	if backfill["upstream_stream_abnormal"] == true {
+		return nil, errors.New("upstream stream is abnormal; verify usage and adjust manually")
+	}
 	newQuota, err := repriceReconciledUsage(log, other, usage)
 	if err != nil {
 		recordUsageReconciliationFailure(c, log, "pricing_failed")
@@ -129,6 +141,73 @@ func ReconcileLogUsage(c *gin.Context, requestId string) (*UsageReconciliationRe
 	return finishUsageReconciliation(receipt, already), nil
 }
 
+func AdjustLogUsage(c *gin.Context, requestId, amountUSD string, inputTokens, cacheTokens int) (*UsageReconciliationResult, error) {
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		return nil, errors.New("manual reconciliation requires a transactional SQL log database")
+	}
+	amount, err := decimal.NewFromString(amountUSD)
+	if err != nil || amount.IsNegative() || amount.Exponent() < -6 || strings.ContainsAny(amountUSD, "eE") {
+		return nil, errors.New("amount_usd must be a non-negative decimal with at most 6 decimal places")
+	}
+	if inputTokens < 0 || cacheTokens < 0 {
+		return nil, errors.New("token counts must be non-negative")
+	}
+	quota := amount.Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Round(0)
+	if !quota.Equal(quota.Truncate(0)) || quota.GreaterThan(decimal.NewFromInt(math.MaxInt)) {
+		return nil, errors.New("adjusted quota is out of range")
+	}
+	newQuota := int(quota.IntPart())
+	if receipt, err := model.GetUsageReconciliation(requestId); err == nil {
+		return finishUsageReconciliation(receipt, true), nil
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	log, err := model.GetLocalConsumeLogByRequestId(requestId)
+	if err != nil {
+		return nil, err
+	}
+	if log.TokenId <= 0 || log.UserId <= 0 {
+		return nil, errors.New("consume log has no user or token")
+	}
+	var other map[string]any
+	if err := common.UnmarshalJsonStr(log.Other, &other); err != nil {
+		return nil, errors.New("consume log metadata is invalid; cannot safely adjust")
+	}
+	if other["is_task"] == true {
+		return nil, errors.New("task logs do not support usage adjustment")
+	}
+	admin, _ := other["admin_info"].(map[string]any)
+	if admin["billing_settlement_status"] == "failed" {
+		return nil, errors.New("original billing settlement is incomplete; audit required before adjustment")
+	}
+	if admin == nil {
+		admin = map[string]any{}
+		other["admin_info"] = admin
+	}
+	oldCache := 0
+	if value, ok := other["cache_tokens"].(float64); ok {
+		oldCache = int(value)
+	}
+	other["cache_tokens"] = cacheTokens
+	admin["usage_adjustment"] = map[string]any{
+		"operator_id": c.GetInt("id"), "applied_at": time.Now().Unix(), "amount_usd": amountUSD,
+		"quota_per_unit": common.QuotaPerUnit, "old_quota": log.Quota, "new_quota": newQuota,
+		"old_input_tokens": log.PromptTokens, "new_input_tokens": inputTokens,
+		"old_cache_tokens": oldCache, "new_cache_tokens": cacheTokens,
+	}
+	data, err := common.Marshal(other)
+	if err != nil {
+		return nil, err
+	}
+	corrected := *log
+	corrected.Quota, corrected.PromptTokens, corrected.Other = newQuota, inputTokens, string(data)
+	receipt, already, err := model.ApplyUsageReconciliation(log, &corrected, c.GetInt("id"))
+	if err != nil {
+		return nil, err
+	}
+	return finishUsageReconciliation(receipt, already), nil
+}
+
 func recordUsageReconciliationFailure(c *gin.Context, log *model.Log, phase string) {
 	// Always start from the original snapshot, not the candidate corrected usage.
 	var other map[string]any
@@ -156,6 +235,13 @@ func finishUsageReconciliation(receipt *model.UsageReconciliation, already bool)
 		status = "applied_log_pending"
 	}
 	result := &UsageReconciliationResult{Receipt: receipt, AlreadyApplied: already, Status: status, FinancialApplied: true}
+	var corrected model.Log
+	var usage struct {
+		Cache int `json:"cache_tokens"`
+	}
+	if common.UnmarshalJsonStr(receipt.CorrectedLog, &corrected) == nil && common.UnmarshalJsonStr(corrected.Other, &usage) == nil {
+		result.CorrectedTokens = &correctedBillingTokens{Input: corrected.PromptTokens, Cache: usage.Cache}
+	}
 	if !already {
 		result.RefundQuota, result.AdditionalQuota = max(0, -receipt.Delta), max(0, receipt.Delta)
 	}

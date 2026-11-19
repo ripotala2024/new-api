@@ -22,6 +22,7 @@
 | --- | --- |
 | `not_needed` | 已有上游输入用量，未触发回查 |
 | `success` | 回查成功，或管理员手动恢复用量并成功结算 |
+| `warning` | 回查拿到可用用量并已结算，但上游日志明确记录了流异常，用量可信度受限 |
 | `failed` | 查询、重算或手动结算失败；详情在 JSON 中 |
 | `skipped` | 需要回查，但缺少上游请求 ID、地址或密钥等参数 |
 | 空值 | 旧日志或没有回查状态的其他日志路径；不能解释为成功 |
@@ -51,8 +52,8 @@ New-Api-User: <ADMIN_USER_ID>
 GET /api/log/usage_backfill/failed
 ```
 
-默认按日志的 `created_at` 查询服务器当前时间之前 60 秒内的 `failed`、`skipped` 消费记录。
-不包含跨站归档记录，不包含已修正为 `success` 的记录。
+默认按日志的 `created_at` 查询服务器当前时间之前 60 秒内的 `failed`、`skipped`、`warning` 消费记录。
+不包含跨站归档记录，不包含已修正为 `success` 的记录。`warning` 记录的 `other` 中包含上游流状态和结束原因。
 
 可选参数：
 
@@ -95,7 +96,7 @@ Content-Type: application/json
 1. 如已存在该请求的结算凭证，直接返回已有结果，必要时补写日志。
 2. 根据原日志的渠道及密钥指纹，使用原上游请求 ID 回查用量，沿用渠道代理。
 3. 按原日志保存的价格及倍率重新计算本站费用，**不直接使用上游站点的扣费金额，也不套用今天的价格配置**。
-4. 以“新费用减旧费用”的差额，在主数据库事务中调整用户资金来源、令牌余额与累计用量、渠道和令牌部门累计用量。
+4. 以“新费用减旧费用”的差额，在主数据库事务中调整用户资金来源、令牌余额与累计用量、渠道和令牌部门累计用量。存在差额且日志缺少部门快照，或令牌当前部门与快照不一致时，返回冲突并要求先核账。
 5. 原消费日志保留 ID、创建时间、请求次数及流异常信息，更新输入、输出、缓存拆分、费用和回查状态。
 
 差额结算与“退回旧费再扣新费”经济效果相同，但中途失败不会留下已退款却未扣新费的状态。
@@ -125,6 +126,36 @@ Content-Type: application/json
 所有金额字段均为 New API 内部 **quota 整数**，不是人民币或美元。
 `delta = new_quota - old_quota`；负数退还，正数补扣。
 `refund_quota`、`additional_quota` 是本次调用实际调整的金额；重复调用均为 0，原始差额仍可在凭证中查询。
+
+## 5. 管理员按最终美元金额调整
+
+```http
+POST /api/log/usage_adjustment
+Content-Type: application/json
+
+{
+  "request_id": "example",
+  "amount_usd": "0.001000",
+  "input_tokens": 20,
+  "cache_tokens": 3
+}
+```
+
+该接口不查询上游，也不按 token 重新计价。`amount_usd` 是该请求最终应收美元金额，使用十进制字符串，必须大于等于 0 且最多 6 位小数。服务端按当前 `QuotaPerUnit` 四舍五入换算为 quota，再按差额调整用户余额与消费、令牌余额与消费、部门消费和渠道消费。
+
+原请求明确标记为结算失败时拒绝调账。存在扣费差额时，部门归属使用与「同步上游」相同的检查。
+
+`input_tokens` 覆盖日志输入 token，`cache_tokens` 覆盖 `other.cache_tokens`；输出 token 和缓存写入拆分保持不变。同一 `request_id` 只允许一次财务修正，重复请求返回原凭证且不再动账。
+
+## 6. 回查响应中的上游流状态
+
+`GET /api/log/usage_by_request_id` 的 `data.stream_status` 可选返回：
+
+```json
+{"status":"error","end_reason":"client_gone"}
+```
+
+旧日志或旧上游没有该对象时，下游不得把它解释为流正常。自动回查只有在该状态明确为 `error` 时才写 `warning`。
 
 ### 幂等和独立日志数据库
 
