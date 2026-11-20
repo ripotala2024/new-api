@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>扣费异常预警 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
-<link rel="stylesheet" href="/f/billingalert/ui/style.css?v=5">
+<link rel="stylesheet" href="/f/billingalert/ui/style.css?v=6">
 </head>
 <body class="ops-shell">
 <main class="ops-main billing-alert">
@@ -57,12 +57,13 @@
     <div class="ba-adjust-tokens">
       <label>输入 token<input id="input" type="number" min="0" max="9007199254740991" step="1" required></label>
       <label>缓存读取 token<input id="cache" type="number" min="0" max="9007199254740991" step="1" required></label>
+      <label>缓存创建 token<input id="cache-creation" type="number" min="0" max="9007199254740991" step="1" required></label>
     </div>
     <p id="adjust-error" role="alert"></p>
     <div class="ba-dialog-actions"><button type="button" id="cancel">取消</button><button type="submit" id="submit" class="ba-primary">确认调账</button></div>
   </form>
 </dialog>
 <script src="/static/shell-nav.js"></script>
-<script src="/f/billingalert/ui/app.js?v=5"></script>
+<script src="/f/billingalert/ui/app.js?v=6"></script>
 </body>
 </html>

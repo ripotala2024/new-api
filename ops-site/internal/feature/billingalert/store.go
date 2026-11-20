@@ -40,6 +40,7 @@ type alert struct {
 	Input            int64   `json:"input"`
 	Output           int64   `json:"output"`
 	Cache            int64   `json:"cache"`
+	CacheCreation    int64   `json:"cache_creation"`
 	Status           string  `json:"status"`
 	Reason           string  `json:"reason"`
 	UpstreamAbnormal bool    `json:"upstream_abnormal"`

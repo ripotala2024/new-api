@@ -183,13 +183,13 @@ func TestAdjustLogUsageAppliesFinalDollarAmount(t *testing.T) {
 	require.NoError(t, db.Create(&model.Channel{Id: 1, Name: "upstream", UsedQuota: 1000}).Error)
 	require.NoError(t, db.Create(&model.TokenDept{Id: 1, UserId: 1, Name: "dept", UsedQuota: 1000}).Error)
 	admin := map[string]any{"token_dept_id": 1, "billing_settlement_status": "failed"}
-	other := map[string]any{"billing_source": "wallet", "cache_tokens": 12, "admin_info": admin}
+	other := map[string]any{"billing_source": "wallet", "cache_tokens": 12, "cache_creation_tokens_5m": 40, "cache_creation_tokens_1h": 10, "admin_info": admin}
 	entry := &model.Log{UserId: 1, TokenId: 1, ChannelId: 1, RequestId: "adjust-one", Type: model.LogTypeConsume,
 		PromptTokens: 1000, CompletionTokens: 8, Quota: 1000, Other: common.GetJsonString(other)}
 	require.NoError(t, db.Create(entry).Error)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Set("id", 9)
-	_, err = AdjustLogUsage(c, entry.RequestId, "0.001000", 20, 3)
+	_, err = AdjustLogUsage(c, entry.RequestId, "0.001000", 20, 3, 25)
 	require.ErrorContains(t, err, "original billing settlement is incomplete")
 	_, err = model.GetUsageReconciliation(entry.RequestId)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
@@ -200,10 +200,14 @@ func TestAdjustLogUsageAppliesFinalDollarAmount(t *testing.T) {
 
 	admin["billing_settlement_status"] = "settled"
 	require.NoError(t, db.Model(entry).Update("other", common.GetJsonString(other)).Error)
-	result, err := AdjustLogUsage(c, entry.RequestId, "0.001000", 20, 3)
+	result, err := AdjustLogUsage(c, entry.RequestId, "0.001000", 20, 3, 25)
 	require.NoError(t, err)
 	assert.Equal(t, 500, result.Receipt.NewQuota)
 	assert.Equal(t, 500, result.RefundQuota)
+	require.NotNil(t, result.OriginalTokens)
+	require.NotNil(t, result.CorrectedTokens)
+	assert.Equal(t, 50, result.OriginalTokens.CacheCreation)
+	assert.Equal(t, 25, result.CorrectedTokens.CacheCreation)
 	var user model.User
 	require.NoError(t, db.First(&user, 1).Error)
 	assert.Equal(t, 9500, user.Quota)
@@ -216,7 +220,11 @@ func TestAdjustLogUsageAppliesFinalDollarAmount(t *testing.T) {
 	assert.Equal(t, 20, stored.PromptTokens)
 	assert.Equal(t, 8, stored.CompletionTokens)
 	assert.Contains(t, stored.Other, `"cache_tokens":3`)
-	second, err := AdjustLogUsage(c, entry.RequestId, "9.000000", 1, 1)
+	assert.Contains(t, stored.Other, `"cache_creation_tokens":25`)
+	assert.Contains(t, stored.Other, `"cache_write_tokens":25`)
+	assert.NotContains(t, stored.Other, `"cache_creation_tokens_5m"`)
+	assert.NotContains(t, stored.Other, `"cache_creation_tokens_1h"`)
+	second, err := AdjustLogUsage(c, entry.RequestId, "9.000000", 1, 1, 1)
 	require.NoError(t, err)
 	assert.True(t, second.AlreadyApplied)
 	require.NoError(t, db.First(&user, 1).Error)

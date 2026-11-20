@@ -32,15 +32,17 @@ type BillingAlertPage struct {
 	Next    int64             `json:"next_after_id"`
 }
 type BillingAdjustment struct {
-	RequestID string `json:"request_id"`
-	Amount    string `json:"amount_usd"`
-	Input     *int64 `json:"input_tokens"`
-	Cache     *int64 `json:"cache_tokens"`
+	RequestID     string `json:"request_id"`
+	Amount        string `json:"amount_usd"`
+	Input         *int64 `json:"input_tokens"`
+	Cache         *int64 `json:"cache_tokens"`
+	CacheCreation *int64 `json:"cache_creation_tokens,omitempty"`
 }
 type BillingTokens struct {
-	Input  int64  `json:"input_tokens"`
-	Cache  int64  `json:"cache_tokens"`
-	Output *int64 `json:"output_tokens,omitempty"`
+	Input         int64  `json:"input_tokens"`
+	Cache         int64  `json:"cache_tokens"`
+	CacheCreation int64  `json:"cache_creation_tokens"`
+	Output        *int64 `json:"output_tokens,omitempty"`
 }
 
 type BillingResult struct {

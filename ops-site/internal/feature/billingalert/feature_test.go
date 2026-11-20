@@ -168,8 +168,8 @@ func TestResolutionRejectsMainAndPreservesPendingProjection(t *testing.T) {
 	mux.ServeHTTP(w, httptest.NewRequest("GET", "/f/billingalert/api/records?station=branch&tab=history", nil))
 	require.Equal(t, 200, w.Code)
 	assert.Contains(t, w.Body.String(), `"actor":"operator"`)
-	assert.Contains(t, w.Body.String(), `"original_tokens":{"input_tokens":20,"cache_tokens":3,"output_tokens":0}`)
-	assert.Contains(t, w.Body.String(), `"corrected_tokens":{"input_tokens":0,"cache_tokens":0,"output_tokens":0}`)
+	assert.Contains(t, w.Body.String(), `"original_tokens":{"input_tokens":20,"cache_tokens":3,"cache_creation_tokens":0,"output_tokens":0}`)
+	assert.Contains(t, w.Body.String(), `"corrected_tokens":{"input_tokens":0,"cache_tokens":0,"cache_creation_tokens":0,"output_tokens":0}`)
 }
 
 func TestResolutionReportsUpstreamStreamAbnormal(t *testing.T) {
@@ -189,4 +189,67 @@ func TestResolutionReportsUpstreamStreamAbnormal(t *testing.T) {
 	mux.ServeHTTP(history, httptest.NewRequest("GET", "/f/billingalert/api/records?station=branch&tab=history", nil))
 	assert.Equal(t, http.StatusOK, history.Code)
 	assert.Contains(t, history.Body.String(), "上游日志记录了流异常，未调账")
+}
+
+func TestPollAndManualAdjustIncludesCacheCreationTokens(t *testing.T) {
+	var adjusted upstream.BillingAdjustment
+	f, mux := billingFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/log/usage_backfill/failed":
+			fmt.Fprint(w, `{"success":true,"data":{"items":[`+
+				`{"request_id":"req-cc-split","created_at":1001,"model_name":"claude","quota":500,"prompt_tokens":10,"completion_tokens":20,"usage_backfill_status":"warning","other":"{\"cache_tokens\":5,\"cache_creation_tokens_5m\":30,\"cache_creation_tokens_1h\":20}"},`+
+				`{"request_id":"req-cc-plain","created_at":1002,"model_name":"claude","quota":300,"prompt_tokens":8,"completion_tokens":12,"usage_backfill_status":"warning","other":"{\"cache_tokens\":2,\"cache_creation_tokens\":15}"}`+
+				`],"has_more":false}}`)
+		case "/api/log/usage_adjustment":
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&adjusted))
+			fmt.Fprint(w, `{"success":true,"data":{"status":"applied","financial_applied":true,"original_tokens":{"input_tokens":10,"cache_tokens":5,"cache_creation_tokens":50,"output_tokens":20},"corrected_tokens":{"input_tokens":11,"cache_tokens":6,"cache_creation_tokens":88,"output_tokens":20},"receipt":{"id":12,"request_id":"req-cc-split","old_quota":500,"new_quota":600,"log_updated":true}}}`)
+		default:
+			t.Fatalf("unexpected upstream call: %s", r.URL.Path)
+		}
+	}))
+
+	require.NoError(t, f.poll(context.Background(), "branch", 1000))
+
+	pendingResp := httptest.NewRecorder()
+	mux.ServeHTTP(pendingResp, httptest.NewRequest("GET", "/f/billingalert/api/records?station=branch&tab=pending", nil))
+	require.Equal(t, http.StatusOK, pendingResp.Code)
+	assert.Contains(t, pendingResp.Body.String(), `"request_id":"req-cc-split"`)
+	assert.Contains(t, pendingResp.Body.String(), `"cache_creation":50`)
+	assert.Contains(t, pendingResp.Body.String(), `"cache_creation":15`)
+
+	var list struct {
+		Items []struct {
+			ID        int64  `json:"id"`
+			RequestID string `json:"request_id"`
+		} `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(pendingResp.Body.Bytes(), &list))
+	var splitID int64
+	for _, item := range list.Items {
+		if item.RequestID == "req-cc-split" {
+			splitID = item.ID
+		}
+	}
+	require.NotZero(t, splitID)
+
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", fmt.Sprintf("/f/billingalert/api/records/%d/resolve?station=branch", splitID), strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+
+	assert.Equal(t, http.StatusBadRequest, post(`{"method":"manual","amount_usd":"0.12","input_tokens":11,"cache_tokens":6,"cache_creation_tokens":-5}`).Code)
+
+	okResp := post(`{"method":"manual","amount_usd":"0.12","input_tokens":11,"cache_tokens":6,"cache_creation_tokens":88}`)
+	require.Equal(t, http.StatusOK, okResp.Code, okResp.Body.String())
+	require.NotNil(t, adjusted.CacheCreation)
+	assert.EqualValues(t, 88, *adjusted.CacheCreation)
+
+	histResp := httptest.NewRecorder()
+	mux.ServeHTTP(histResp, httptest.NewRequest("GET", "/f/billingalert/api/records?station=branch&tab=history", nil))
+	require.Equal(t, http.StatusOK, histResp.Code)
+	assert.Contains(t, histResp.Body.String(), `"cache_creation_tokens":88`)
+	assert.Contains(t, histResp.Body.String(), `"cache_creation_tokens":50`)
 }
