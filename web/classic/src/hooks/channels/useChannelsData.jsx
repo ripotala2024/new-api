@@ -470,6 +470,10 @@ export const useChannelsData = () => {
         data.channel_info.multi_key_status_list = {};
         res = await API.put('/api/channel/', data);
         break;
+      case 'estimate_token_billing':
+        data.estimate_token_billing = Boolean(value);
+        res = await API.put('/api/channel/', data);
+        break;
     }
     const { success, message } = res.data;
     if (success) {
@@ -478,6 +482,8 @@ export const useChannelsData = () => {
       if (action === 'enable' || action === 'disable') {
         // 状态接口返回的 data 是布尔值（是否变更），需按操作显式推导目标状态。
         record.status = action === 'enable' ? 1 : 2;
+      } else if (action === 'estimate_token_billing') {
+        record.estimate_token_billing = Boolean(value);
       } else if (action !== 'delete') {
         record.status = res.data.data.status;
       }

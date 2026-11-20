@@ -25,6 +25,7 @@ import {
   Modal,
   Space,
   SplitButtonGroup,
+  Switch,
   Tag,
   Tooltip,
   Typography,
@@ -822,6 +823,31 @@ export const getChannelsColumns = ({
                   {t('启用')}
                 </Button>
               )}
+
+              <Tooltip
+                content={
+                  record.estimate_token_billing !== false
+                    ? t('预估Token计费：已开启（点击关闭）')
+                    : t('预估Token计费：已关闭（不预扣，回查失败按0计费）')
+                }
+              >
+                <span className='inline-flex items-center'>
+                  <Switch
+                    checked={record.estimate_token_billing !== false}
+                    checkedText={t('预估')}
+                    uncheckedText={t('关')}
+                    onChange={(checked) =>
+                      manageChannel(
+                        record.id,
+                        'estimate_token_billing',
+                        record,
+                        checked,
+                      )
+                    }
+                    aria-label={t('预估Token计费')}
+                  />
+                </span>
+              </Tooltip>
 
               {record.channel_info?.is_multi_key ? (
                 <SplitButtonGroup aria-label={t('多密钥渠道操作项目组')}>

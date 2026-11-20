@@ -111,19 +111,24 @@ func ReconcileConsumeLogUsage(c *gin.Context) {
 }
 
 type AdjustConsumeLogUsageRequest struct {
-	RequestId   string `json:"request_id" binding:"required,max=64"`
-	AmountUSD   string `json:"amount_usd" binding:"required"`
-	InputTokens *int   `json:"input_tokens" binding:"required"`
-	CacheTokens *int   `json:"cache_tokens" binding:"required"`
+	RequestId           string `json:"request_id" binding:"required,max=64"`
+	AmountUSD           string `json:"amount_usd" binding:"required"`
+	InputTokens         *int   `json:"input_tokens" binding:"required"`
+	CacheTokens         *int   `json:"cache_tokens" binding:"required"`
+	CacheCreationTokens *int   `json:"cache_creation_tokens"`
 }
 
 func AdjustConsumeLogUsage(c *gin.Context) {
 	var body AdjustConsumeLogUsageRequest
-	if err := c.ShouldBindJSON(&body); err != nil || body.InputTokens == nil || body.CacheTokens == nil || *body.InputTokens < 0 || *body.CacheTokens < 0 {
+	if err := c.ShouldBindJSON(&body); err != nil || body.InputTokens == nil || body.CacheTokens == nil || *body.InputTokens < 0 || *body.CacheTokens < 0 || (body.CacheCreationTokens != nil && *body.CacheCreationTokens < 0) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "request_id, non-negative token counts, and amount_usd are required"})
 		return
 	}
-	result, err := service.AdjustLogUsage(c, body.RequestId, body.AmountUSD, *body.InputTokens, *body.CacheTokens)
+	var cacheCreation []int
+	if body.CacheCreationTokens != nil {
+		cacheCreation = []int{*body.CacheCreationTokens}
+	}
+	result, err := service.AdjustLogUsage(c, body.RequestId, body.AmountUSD, *body.InputTokens, *body.CacheTokens, cacheCreation...)
 	if err != nil {
 		status := http.StatusUnprocessableEntity
 		if errors.Is(err, gorm.ErrRecordNotFound) {

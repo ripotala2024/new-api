@@ -21,9 +21,10 @@ import (
 )
 
 type billingTokens struct {
-	Input  int `json:"input_tokens"`
-	Cache  int `json:"cache_tokens"`
-	Output int `json:"output_tokens"`
+	Input         int `json:"input_tokens"`
+	Cache         int `json:"cache_tokens"`
+	CacheCreation int `json:"cache_creation_tokens"`
+	Output        int `json:"output_tokens"`
 }
 
 type UsageReconciliationResult struct {
@@ -143,7 +144,7 @@ func ReconcileLogUsage(c *gin.Context, requestId string) (*UsageReconciliationRe
 	return finishUsageReconciliation(receipt, already), nil
 }
 
-func AdjustLogUsage(c *gin.Context, requestId, amountUSD string, inputTokens, cacheTokens int) (*UsageReconciliationResult, error) {
+func AdjustLogUsage(c *gin.Context, requestId, amountUSD string, inputTokens, cacheTokens int, cacheCreationTokens ...int) (*UsageReconciliationResult, error) {
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return nil, errors.New("manual reconciliation requires a transactional SQL log database")
 	}
@@ -151,7 +152,7 @@ func AdjustLogUsage(c *gin.Context, requestId, amountUSD string, inputTokens, ca
 	if err != nil || amount.IsNegative() || amount.Exponent() < -6 || strings.ContainsAny(amountUSD, "eE") {
 		return nil, errors.New("amount_usd must be a non-negative decimal with at most 6 decimal places")
 	}
-	if inputTokens < 0 || cacheTokens < 0 {
+	if inputTokens < 0 || cacheTokens < 0 || (len(cacheCreationTokens) > 0 && cacheCreationTokens[0] < 0) {
 		return nil, errors.New("token counts must be non-negative")
 	}
 	quota := amount.Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Round(0)
@@ -186,17 +187,30 @@ func AdjustLogUsage(c *gin.Context, requestId, amountUSD string, inputTokens, ca
 		admin = map[string]any{}
 		other["admin_info"] = admin
 	}
-	oldCache := 0
-	if value, ok := other["cache_tokens"].(float64); ok {
-		oldCache = int(value)
-	}
+	oldCache := intFromAnyMap(other, "cache_tokens")
 	other["cache_tokens"] = cacheTokens
-	admin["usage_adjustment"] = map[string]any{
+	adjustmentAudit := map[string]any{
 		"operator_id": c.GetInt("id"), "applied_at": time.Now().Unix(), "amount_usd": amountUSD,
 		"quota_per_unit": common.QuotaPerUnit, "old_quota": log.Quota, "new_quota": newQuota,
 		"old_input_tokens": log.PromptTokens, "new_input_tokens": inputTokens,
 		"old_cache_tokens": oldCache, "new_cache_tokens": cacheTokens,
 	}
+	if len(cacheCreationTokens) > 0 {
+		oldCacheCreation := extractCacheCreationFromMap(other)
+		newCacheCreation := cacheCreationTokens[0]
+		other["cache_creation_tokens"] = newCacheCreation
+		if newCacheCreation > 0 {
+			other["cache_write_tokens"] = newCacheCreation
+		} else {
+			delete(other, "cache_write_tokens")
+		}
+		// Clear split TTL fields so log views and snapshots read the adjusted total.
+		delete(other, "cache_creation_tokens_5m")
+		delete(other, "cache_creation_tokens_1h")
+		adjustmentAudit["old_cache_creation_tokens"] = oldCacheCreation
+		adjustmentAudit["new_cache_creation_tokens"] = newCacheCreation
+	}
+	admin["usage_adjustment"] = adjustmentAudit
 	data, err := common.Marshal(other)
 	if err != nil {
 		return nil, err
@@ -245,15 +259,48 @@ func finishUsageReconciliation(receipt *model.UsageReconciliation, already bool)
 	return result
 }
 
+func intFromAnyMap(m map[string]any, key string) int {
+	switch v := m[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	}
+	return 0
+}
+
+func extractCacheCreationFromMap(other map[string]any) int {
+	c5 := intFromAnyMap(other, "cache_creation_tokens_5m")
+	c1 := intFromAnyMap(other, "cache_creation_tokens_1h")
+	if c5 > 0 || c1 > 0 {
+		return c5 + c1
+	}
+	return intFromAnyMap(other, "cache_creation_tokens")
+}
+
 func billingTokensFromSnapshot(snapshot string) *billingTokens {
 	var entry model.Log
 	var usage struct {
-		Cache int `json:"cache_tokens"`
+		Cache           int `json:"cache_tokens"`
+		CacheCreation   int `json:"cache_creation_tokens"`
+		CacheCreation5m int `json:"cache_creation_tokens_5m"`
+		CacheCreation1h int `json:"cache_creation_tokens_1h"`
 	}
 	if common.UnmarshalJsonStr(snapshot, &entry) != nil || common.UnmarshalJsonStr(entry.Other, &usage) != nil {
 		return nil
 	}
-	return &billingTokens{Input: entry.PromptTokens, Cache: usage.Cache, Output: entry.CompletionTokens}
+	cacheCreation := usage.CacheCreation
+	if usage.CacheCreation5m > 0 || usage.CacheCreation1h > 0 {
+		cacheCreation = usage.CacheCreation5m + usage.CacheCreation1h
+	}
+	return &billingTokens{
+		Input:         entry.PromptTokens,
+		Cache:         usage.Cache,
+		CacheCreation: cacheCreation,
+		Output:        entry.CompletionTokens,
+	}
 }
 
 func reconciliationChannelKey(channel *model.Channel, other map[string]any) (string, error) {

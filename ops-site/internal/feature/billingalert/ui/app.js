@@ -21,7 +21,9 @@
   const number = new Intl.NumberFormat('zh-CN');
   const quota = q => `${number.format(q)} quota`;
   const dollars = (q, unit) => `$${(q / unit).toFixed(6)}`;
-  const tokens = (input, cache) => `输入 ${number.format(input)} · 缓存读取 ${number.format(cache)}`;
+  const tokens = (input, cache, cacheCreation) => cacheCreation == null
+    ? `输入 ${number.format(input)} · 缓存读取 ${number.format(cache)}`
+    : `输入 ${number.format(input)} · 缓存读取 ${number.format(cache)} · 缓存创建 ${number.format(cacheCreation)}`;
   const stationQuery = () => new URLSearchParams({ station: $('station').value });
 
   async function request(path, body) {
@@ -90,14 +92,14 @@
   }
 
   function renderUsageChange(host, a, response) {
-    const original = response?.original_tokens ?? { input_tokens: a.input, cache_tokens: a.cache, output_tokens: a.output };
+    const original = response?.original_tokens ?? { input_tokens: a.input, cache_tokens: a.cache, cache_creation_tokens: a.cache_creation ?? 0, output_tokens: a.output };
     const corrected = response?.corrected_tokens;
     const comparison = document.createElement('dl');
     comparison.className = 'ba-usage-compare';
-    for (const [label, key] of [['输入', 'input_tokens'], ['缓存读取', 'cache_tokens'], ['输出', 'output_tokens']]) {
+    for (const [label, key] of [['输入', 'input_tokens'], ['缓存读取', 'cache_tokens'], ['缓存创建', 'cache_creation_tokens'], ['输出', 'output_tokens']]) {
       line(comparison, label, 'ba-secondary', 'dt');
       const after = corrected?.[key];
-      const before = number.format(original[key]);
+      const before = original[key] == null ? '—' : number.format(original[key]);
       const value = line(comparison, corrected ? `${before} → ${after == null ? '—' : number.format(after)}` : before, 'ba-number', 'dd');
       if (corrected && after == null) value.title = '该凭证未记录修正值';
     }
@@ -130,7 +132,7 @@
     if (a.quota_per_unit > 0) line(amount, quota(a.quota));
     const usage = cell(row, '原用量', 'ba-usage');
     const counts = document.createElement('dl');
-    for (const [label, count] of [['输入', a.input], ['缓存读取', a.cache], ['输出', a.output]]) {
+    for (const [label, count] of [['输入', a.input], ['缓存读取', a.cache], ['缓存创建', a.cache_creation ?? 0], ['输出', a.output]]) {
       line(counts, label, 'ba-secondary', 'dt');
       line(counts, number.format(count), 'ba-number', 'dd');
     }
@@ -154,7 +156,7 @@
         ? `${dollars(a.quota, a.quota_per_unit)} · ${quota(a.quota)}`
         : quota(a.quota);
       $('adjust-error').textContent = '';
-      $('amount').value = ''; $('input').value = a.input; $('cache').value = a.cache;
+      $('amount').value = ''; $('input').value = a.input; $('cache').value = a.cache; $('cache-creation').value = a.cache_creation ?? 0;
       $('adjust').showModal();
     };
     button(actions, '同步上游', sync, a.upstream_abnormal ? '' : 'ba-primary');
@@ -176,7 +178,7 @@
     }
     const usage = cell(row, '用量变化', 'ba-usage');
     renderUsageChange(usage, a, response);
-    if (h.method === 'manual') line(usage, `提交 $${h.request.amount_usd} · ${tokens(h.request.input_tokens, h.request.cache_tokens)}`);
+    if (h.method === 'manual') line(usage, `提交 $${h.request.amount_usd} · ${tokens(h.request.input_tokens, h.request.cache_tokens, h.request.cache_creation_tokens)}`);
     const note = response?.already_applied ? '既有凭证，本次未重复调账' : h.result.message;
     const result = cell(row, '结果', 'ba-status');
     badge(result, outcomes[h.outcome] || h.outcome, h.outcome === 'done' ? 'green' : 'amber');
@@ -252,7 +254,7 @@
   $('adjust-form').onsubmit = async event => {
     event.preventDefault();
     if (!selected || busy) return;
-    const body = { method: 'manual', amount_usd: $('amount').value, input_tokens: $('input').valueAsNumber, cache_tokens: $('cache').valueAsNumber };
+    const body = { method: 'manual', amount_usd: $('amount').value, input_tokens: $('input').valueAsNumber, cache_tokens: $('cache').valueAsNumber, cache_creation_tokens: $('cache-creation').valueAsNumber };
     if (await execute(selected.alert, body, selected.query)) $('adjust').close();
   };
   for (const id of ['pending', 'history']) $(id).onclick = () => {

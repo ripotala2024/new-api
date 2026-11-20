@@ -37,8 +37,11 @@ func (f featureRuntime) api(stationID string) (upstream.BillingAlertAPI, error) 
 
 func toAlert(row upstream.BillingAlertRow) alert {
 	var other struct {
-		Cache int64 `json:"cache_tokens"`
-		Admin struct {
+		Cache           int64 `json:"cache_tokens"`
+		CacheCreation   int64 `json:"cache_creation_tokens"`
+		CacheCreation5m int64 `json:"cache_creation_tokens_5m"`
+		CacheCreation1h int64 `json:"cache_creation_tokens_1h"`
+		Admin           struct {
 			Unit     float64 `json:"reconciliation_quota_per_unit"`
 			Backfill struct {
 				Reason   string `json:"reason"`
@@ -50,7 +53,11 @@ func toAlert(row upstream.BillingAlertRow) alert {
 	if json.Unmarshal([]byte(row.Other), &other) != nil { // 诊断字段损坏不应导致异常记录丢失。
 		return alert{RequestID: row.RequestID, UpstreamID: row.UpstreamID, CreatedAt: row.CreatedAt, Model: row.Model, Quota: row.Quota, Input: row.Input, Output: row.Output, Status: row.Status}
 	}
-	return alert{RequestID: row.RequestID, UpstreamID: row.UpstreamID, CreatedAt: row.CreatedAt, Model: row.Model, Quota: row.Quota, Unit: other.Admin.Unit, Input: row.Input, Output: row.Output, Cache: other.Cache, Status: row.Status, Reason: other.Admin.Backfill.Reason, UpstreamAbnormal: other.Admin.Backfill.Abnormal, EndReason: other.Admin.Backfill.End}
+	cacheCreation := other.CacheCreation
+	if other.CacheCreation5m > 0 || other.CacheCreation1h > 0 {
+		cacheCreation = other.CacheCreation5m + other.CacheCreation1h
+	}
+	return alert{RequestID: row.RequestID, UpstreamID: row.UpstreamID, CreatedAt: row.CreatedAt, Model: row.Model, Quota: row.Quota, Unit: other.Admin.Unit, Input: row.Input, Output: row.Output, Cache: other.Cache, CacheCreation: cacheCreation, Status: row.Status, Reason: other.Admin.Backfill.Reason, UpstreamAbnormal: other.Admin.Backfill.Abnormal, EndReason: other.Admin.Backfill.End}
 }
 
 func (f featureRuntime) run(ctx context.Context) error {

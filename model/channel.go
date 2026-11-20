@@ -42,9 +42,10 @@ type Channel struct {
 	ModelMapping       *string `json:"model_mapping" gorm:"type:text"`
 	//MaxInputTokens     *int    `json:"max_input_tokens" gorm:"default:0"`
 	StatusCodeMapping *string `json:"status_code_mapping" gorm:"type:varchar(1024);default:''"`
-	Priority          *int64  `json:"priority" gorm:"bigint;default:0"`
-	AutoBan           *int    `json:"auto_ban" gorm:"default:1"`
-	OtherInfo         string  `json:"other_info"`
+	Priority             *int64  `json:"priority" gorm:"bigint;default:0"`
+	AutoBan              *int    `json:"auto_ban" gorm:"default:1"`
+	EstimateTokenBilling *bool   `json:"estimate_token_billing" gorm:"default:true"`
+	OtherInfo            string  `json:"other_info"`
 	Tag               *string `json:"tag" gorm:"index"`
 	Setting           *string `json:"setting" gorm:"type:text"` // 渠道额外设置
 	ParamOverride     *string `json:"param_override" gorm:"type:text"`
@@ -340,6 +341,14 @@ func (channel *Channel) GetAutoBan() bool {
 		return false
 	}
 	return *channel.AutoBan == 1
+}
+
+// GetEstimateTokenBilling 返回该渠道是否启用预估 token 计费；未显式配置时默认开启（true）。
+func (channel *Channel) GetEstimateTokenBilling() bool {
+	if channel == nil || channel.EstimateTokenBilling == nil {
+		return true
+	}
+	return *channel.EstimateTokenBilling
 }
 
 func (channel *Channel) Save() error {

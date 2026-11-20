@@ -429,6 +429,10 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 }
 
 func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) (err error) {
+	return postConsumeQuota(relayInfo, quota, preConsumedQuota, sendEmail, true)
+}
+
+func postConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool, updateDeptQuota bool) (err error) {
 
 	// 1) Consume from wallet quota OR subscription item
 	if relayInfo != nil && relayInfo.BillingSource == BillingSourceSubscription {
@@ -471,8 +475,10 @@ func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 		}
 	}
 
-	// 更新令牌部门已用额度
-	postUpdateTokenDeptQuota(relayInfo, quota)
+	if updateDeptQuota {
+		// 更新令牌部门已用额度
+		postUpdateTokenDeptQuota(relayInfo, quota)
+	}
 
 	return nil
 }

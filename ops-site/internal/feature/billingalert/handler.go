@@ -201,7 +201,7 @@ func (b resolution) valid() bool {
 	if b.Method == "upstream" {
 		return true
 	}
-	return b.Method == "manual" && amountPattern.MatchString(b.Amount) && b.Input != nil && *b.Input >= 0 && b.Cache != nil && *b.Cache >= 0
+	return b.Method == "manual" && amountPattern.MatchString(b.Amount) && b.Input != nil && *b.Input >= 0 && b.Cache != nil && *b.Cache >= 0 && (b.CacheCreation == nil || *b.CacheCreation >= 0)
 }
 
 func (f featureRuntime) beginAction(ctx context.Context, id int64, actor string, body resolution) (int64, error) {

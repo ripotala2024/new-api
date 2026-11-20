@@ -5139,6 +5139,11 @@
     "Search channel by name or id...": "Search channel by name or id...",
     "No channel found.": "No channel found.",
     "Record Request and Error Log IP": "Record Request and Error Log IP",
-    "When enabled, the user's IP will be recorded in request and error logs": "When enabled, the user's IP will be recorded in request and error logs"
+    "When enabled, the user's IP will be recorded in request and error logs": "When enabled, the user's IP will be recorded in request and error logs",
+    "Estimated Token Billing": "Estimated Token Billing",
+    "Estimated token billing enabled": "Estimated token billing enabled",
+    "Estimated token billing disabled": "Estimated token billing disabled",
+    "Estimated token billing enabled (click to disable)": "Estimated token billing enabled (click to disable)",
+    "Estimated token billing disabled (no pre-consume, fallback to 0)": "Estimated token billing disabled (no pre-consume, fallback to 0)"
   }
 }
