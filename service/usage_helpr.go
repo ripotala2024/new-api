@@ -19,8 +19,25 @@ import (
 //	return 0, errors.New("unknown relay mode")
 //}
 
+// IsChannelEstimateTokenBillingDisabled 判断上下文中的渠道是否关闭了预估 token 计费。
+// 未显式配置时默认返回 false（即开启预估 token 计费）。
+func IsChannelEstimateTokenBillingDisabled(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	v, exists := common.GetContextKey(c, constant.ContextKeyChannelEstimateTokenBilling)
+	if !exists {
+		return false
+	}
+	enabled, ok := v.(bool)
+	return ok && !enabled
+}
+
 func ResponseText2Usage(c *gin.Context, responseText string, modeName string, promptTokens int) *dto.Usage {
 	common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+	if IsChannelEstimateTokenBillingDisabled(c) {
+		return &dto.Usage{}
+	}
 	usage := &dto.Usage{}
 	usage.PromptTokens = promptTokens
 	usage.CompletionTokens = EstimateTokenByModel(modeName, responseText)

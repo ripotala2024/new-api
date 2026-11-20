@@ -78,6 +78,7 @@ type ChannelMeta struct {
 	UpstreamModelName    string
 	IsModelMapped        bool
 	SupportStreamOptions bool // 是否支持流式选项
+	EstimateTokenBilling bool // 是否启用预估 token 计费
 }
 
 type TokenCountMeta struct {
@@ -180,6 +181,9 @@ type RelayInfo struct {
 
 	StreamStatus *StreamStatus
 
+	// DisableEstimateTokenBilling 记录首跳渠道是否关闭预估 token 计费（当 ChannelMeta 尚未初始化时作为兜底判断）。
+	DisableEstimateTokenBilling bool
+
 	ThinkingContentInfo
 	TokenCountMeta
 	*ClaudeConvertInfo
@@ -232,6 +236,14 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	if streamSupportedChannels[channelMeta.ChannelType] {
 		channelMeta.SupportStreamOptions = true
 	}
+
+	estimateTokenBilling := true
+	if v, exists := common.GetContextKey(c, constant.ContextKeyChannelEstimateTokenBilling); exists {
+		if enabled, ok := v.(bool); ok {
+			estimateTokenBilling = enabled
+		}
+	}
+	channelMeta.EstimateTokenBilling = estimateTokenBilling
 
 	info.ChannelMeta = channelMeta
 
@@ -656,6 +668,17 @@ func (info *RelayInfo) SetEstimatePromptTokens(promptTokens int) {
 
 func (info *RelayInfo) GetEstimatePromptTokens() int {
 	return info.estimatePromptTokens
+}
+
+// IsEstimateTokenBillingDisabled 判断当前渠道是否关闭了预估 token 计费。
+func (info *RelayInfo) IsEstimateTokenBillingDisabled() bool {
+	if info == nil {
+		return false
+	}
+	if info.ChannelMeta != nil {
+		return !info.ChannelMeta.EstimateTokenBilling
+	}
+	return info.DisableEstimateTokenBilling
 }
 
 func (info *RelayInfo) SetFirstResponseTime() {

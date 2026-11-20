@@ -4133,5 +4133,10 @@
   "获取迁移列表失败": "Failed to fetch migration list",
   "获取执行状态失败": "Failed to fetch execution status",
   "无法获取迁移列表": "Unable to fetch migration list",
-  "迁移进度": "Migration progress"
+  "迁移进度": "Migration progress",
+  "预估Token计费": "Estimated Token Billing",
+  "预估": "Est",
+  "关": "Off",
+  "预估Token计费：已开启（点击关闭）": "Estimated token billing: Enabled (click to disable)",
+  "预估Token计费：已关闭（不预扣，回查失败按0计费）": "Estimated token billing: Disabled (no pre-consume, fallback to 0)"
 }

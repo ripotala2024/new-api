@@ -5145,6 +5145,11 @@
     "Record Request and Error Log IP": "记录请求与错误日志IP",
     "When enabled, the user's IP will be recorded in request and error logs": "开启后，该用户的请求和错误日志将记录IP地址",
     "Increased quota of token {{name}} (ID: {{id}}) by {{quota}}, balance {{from}} -> {{to}}": "令牌「{{name}}」（ID: {{id}}）增加额度 {{quota}}，余额 {{from}} → {{to}}",
-    "Decreased quota of token {{name}} (ID: {{id}}) by {{quota}}, balance {{from}} -> {{to}}": "令牌「{{name}}」（ID: {{id}}）扣减额度 {{quota}}，余额 {{from}} → {{to}}"
+    "Decreased quota of token {{name}} (ID: {{id}}) by {{quota}}, balance {{from}} -> {{to}}": "令牌「{{name}}」（ID: {{id}}）扣减额度 {{quota}}，余额 {{from}} → {{to}}",
+    "Estimated Token Billing": "预估Token计费",
+    "Estimated token billing enabled": "已开启预估Token计费",
+    "Estimated token billing disabled": "已关闭预估Token计费",
+    "Estimated token billing enabled (click to disable)": "预估Token计费：已开启（点击关闭）",
+    "Estimated token billing disabled (no pre-consume, fallback to 0)": "预估Token计费：已关闭（不预扣，回查失败按0计费）"
   }
 }

@@ -39,6 +39,7 @@ import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -65,6 +66,7 @@ import {
   handleDeleteChannel,
   handleTestChannel,
   handleToggleChannelStatus,
+  handleToggleEstimateTokenBilling,
   isChannelEnabled,
   isMultiKeyChannel,
 } from '../lib'
@@ -87,8 +89,11 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [isTesting, setIsTesting] = useState(false)
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
+  const [isTogglingEstimateBilling, setIsTogglingEstimateBilling] =
+    useState(false)
 
   const isEnabled = isChannelEnabled(channel)
+  const estimateTokenBillingEnabled = channel.estimate_token_billing !== false
   const isMultiKey = isMultiKeyChannel(channel)
   const canEditSensitive = hasPermission(
     currentUser,
@@ -152,6 +157,15 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
       await handleToggleChannelStatus(channel.id, channel.status, queryClient)
     } finally {
       setIsTogglingStatus(false)
+    }
+  }
+
+  const handleToggleEstimateBilling = async (checked: boolean) => {
+    setIsTogglingEstimateBilling(true)
+    try {
+      await handleToggleEstimateTokenBilling(channel.id, checked, queryClient)
+    } finally {
+      setIsTogglingEstimateBilling(false)
     }
   }
 
@@ -248,6 +262,32 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         </TooltipTrigger>
         <TooltipContent>
           {isEnabled ? t('Disable') : t('Enable')}
+        </TooltipContent>
+      </Tooltip>
+
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <span
+              className='inline-flex items-center px-1'
+              onClick={(e) => e.stopPropagation()}
+            >
+              <Switch
+                size='sm'
+                checked={estimateTokenBillingEnabled}
+                disabled={isTogglingEstimateBilling}
+                onCheckedChange={handleToggleEstimateBilling}
+                aria-label={t('Estimated Token Billing')}
+              />
+            </span>
+          }
+        />
+        <TooltipContent>
+          {estimateTokenBillingEnabled
+            ? t('Estimated token billing enabled (click to disable)')
+            : t(
+                'Estimated token billing disabled (no pre-consume, fallback to 0)'
+              )}
         </TooltipContent>
       </Tooltip>
 
