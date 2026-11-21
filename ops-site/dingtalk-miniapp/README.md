@@ -20,7 +20,7 @@ npm run preview
 npm run upload
 ```
 
-官方 CLI 提供 `ding init`、`ding dev`、`ding preview`、`ding upload` 和 `ding lint`。上传前需要在钉钉开放平台创建小程序，并完成应用身份配置。
+这些脚本会在首次运行时从 `ding.config.example.json` 生成本地 `ding.config.json`，该文件已加入忽略列表。需要上传或生成预览二维码时，把钉钉开放平台的 `miniAppId` 和 API `token` 填入本地配置。官方 CLI 提供 `ding init`、`ding dev`、`ding preview`、`ding upload` 和 `ding lint`。本仓库已经保留 `mini.project.json` 和小程序目录结构，后续可直接用 `ding dev` 调试。
 
 ## 本地配置
 
@@ -35,6 +35,8 @@ npm run upload
 - `OPS_DINGTALK_CLIENT_SECRET`
 - `OPS_DINGTALK_USER_MAP`
 - `OPS_DINGTALK_SESSION_KEY`
+
+服务端配置示例见 `ops-site/.env.example`。
 
 小程序只调用 `POST /api/dingtalk/miniapp/login`，不会保存 AppSecret。
 
