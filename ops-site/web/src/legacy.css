@@ -1785,7 +1785,7 @@ body[data-ops-page="chquality"] .err-tip{font-size:12px;color:#dc2626;padding:8p
 /* page styles: datasource-linked */
 
 body[data-ops-page="datasource-linked"].ops-embed{min-height:100vh;}
-body[data-ops-page="datasource-linked"] .ops-embed .ops-main{margin:0;padding:0;width:100%;min-height:100vh;}
+body[data-ops-page="datasource-linked"].ops-embed .ops-main{margin:0;padding:0;width:100%;min-height:100vh;}
 
 /* 窄屏且顶层打开（底部 tab「系统」的落点）时本页是访问入口而非维护页：
    隐藏站点维护 UI、换一句面向访问的说明。两者都用媒体查询而非 JS 改 DOM，
@@ -1800,7 +1800,7 @@ body[data-ops-page="datasource-linked"] .ops-embed .ops-main{margin:0;padding:0;
 /* page styles: datasource-ops-linked */
 
 body[data-ops-page="datasource-ops-linked"].ops-embed{min-height:100vh;}
-body[data-ops-page="datasource-ops-linked"] .ops-embed .ops-main{margin:0;padding:0;width:100%;min-height:100vh;}
+body[data-ops-page="datasource-ops-linked"].ops-embed .ops-main{margin:0;padding:0;width:100%;min-height:100vh;}
 
 
 /* page styles: modeltest */
@@ -2405,14 +2405,14 @@ body[data-ops-page="dashboard"] .dash-loading{font-size:12px;color:#94a3b8;paddi
 /* page styles: datasource-operate */
 
 body[data-ops-page="datasource-operate"].ops-embed{min-height:100vh;}
-body[data-ops-page="datasource-operate"] .ops-embed .ops-main{margin:0;padding:0;width:100%;min-height:100vh;}
-body[data-ops-page="datasource-operate"] .ops-embed .ops-stats-grid{grid-template-columns:repeat(auto-fit,minmax(160px,1fr));}
+body[data-ops-page="datasource-operate"].ops-embed .ops-main{margin:0;padding:0;width:100%;min-height:100vh;}
+body[data-ops-page="datasource-operate"].ops-embed .ops-stats-grid{grid-template-columns:repeat(auto-fit,minmax(160px,1fr));}
 
 
 /* page styles: datasource-monitor-sites */
 
 body[data-ops-page="datasource-monitor-sites"].ops-embed{min-height:100vh;}
-body[data-ops-page="datasource-monitor-sites"] .ops-embed .ops-main{margin:0;padding:0;width:100%;min-height:100vh;}
+body[data-ops-page="datasource-monitor-sites"].ops-embed .ops-main{margin:0;padding:0;width:100%;min-height:100vh;}
 body[data-ops-page="datasource-monitor-sites"] .ms-order{color:var(--fg-muted);font-size:12px;}
 
 
@@ -2514,7 +2514,7 @@ body[data-ops-page="datasource-upstream"] .imp-table{width:100%;border-collapse:
 body[data-ops-page="datasource-upstream"] .imp-table th,body[data-ops-page="datasource-upstream"] .imp-table td{padding:6px 8px;border-bottom:1px solid #f1f5f9;text-align:left;}
 body[data-ops-page="datasource-upstream"] .tag-ins{color:#16a34a;}body[data-ops-page="datasource-upstream"] .tag-upd{color:#2563eb;}
 body[data-ops-page="datasource-upstream"].ops-embed{min-height:100vh;}
-body[data-ops-page="datasource-upstream"] .ops-embed .ops-main{margin:0;padding:0;width:100%;min-height:100vh;}
+body[data-ops-page="datasource-upstream"].ops-embed .ops-main{margin:0;padding:0;width:100%;min-height:100vh;}
 
 
 /* page styles: benchmark-shell */
