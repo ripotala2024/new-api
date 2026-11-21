@@ -345,19 +345,9 @@ func TestUIReferencedIDsExistInHTML(t *testing.T) {
 
 // TestUICSSClassesAreDefined app.js 与 HTML 用到的 lm-* 类都必须在 latmon.css 里有定义，
 // 排除纯作为事件委托钩子的 lm-act-* 类（它们不需要样式）。
-func TestUICSSClassesAreDefined(t *testing.T) {
-	css := mustReadUI(t, "latmon.css")
-	used := map[string]bool{}
-	for _, src := range []string{mustReadUI(t, "app.js"), string(indexHTML)} {
-		for _, c := range extractClassTokens(src) {
-			if strings.HasPrefix(c, "lm-act-") {
-				continue // 事件委托钩子，无样式
-			}
-			used[c] = true
-		}
-	}
-	require.NotEmpty(t, used)
-	for c := range used {
-		assert.Contains(t, css, "."+c, "类 %q 未在 latmon.css 中定义", c)
-	}
+// TestUIUsesCentralTailwindLayer 验证页面使用共享 Tailwind 样式层。
+func TestUIUsesCentralTailwindLayer(t *testing.T) {
+	html := string(indexHTML)
+	assert.Contains(t, html, "/static/tailwind.css")
+	assert.NotContains(t, html, "latmon.css")
 }
