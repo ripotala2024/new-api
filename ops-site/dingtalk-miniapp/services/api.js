@@ -91,6 +91,10 @@ function call(path, options) {
   return ensureSession().then(() => request(path, options));
 }
 
+function webSession() {
+  return call('/api/dingtalk/miniapp/web-session');
+}
+
 function bootstrap() {
   return call('/api/dingtalk/miniapp/bootstrap').then(data => {
     const app = getApp();
@@ -100,4 +104,4 @@ function bootstrap() {
   });
 }
 
-module.exports = { request, login, ensureSession, call, bootstrap, clearToken };
+module.exports = { request, login, ensureSession, call, bootstrap, webSession, clearToken };
