@@ -78,7 +78,8 @@ ops-site/
 ├── .env.example
 ├── data/                           # 各命名空间 SQLite（不进 git）
 ├── web/                            # React/Tailwind SPA 源码与构建入口
-├── dingtalk-miniapp/                # 原生钉钉小程序与 ding CLI 入口
+├── dingtalk-miniapp/                # 原生钉钉小程序与 ding CLI 入口，配置走 .env
+├── .claude/skills/ops-site-dingtalk-publish/ # 钉钉小程序标准发布技能
 ├── internal/
 │   ├── shell/                      # 外壳 = 横切
 │   │   ├── config/ auth/ authz/ station/ upstream/ jobs/ notify/
