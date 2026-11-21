@@ -4,28 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>运维中心 · ops-site</title>
-<link rel="stylesheet" href="/static/shell.css">\n<link rel="stylesheet" href="/static/tailwind.css">
-<style>
-.ops-main.ops-center{padding:32px 24px;max-width:1200px;margin:0 auto;}
-.ops-center-title{font-size:20px;font-weight:600;color:#1e293b;margin-bottom:8px;}
-.ops-center-subtitle{font-size:14px;color:#64748b;margin-bottom:28px;}
-.ops-center-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:20px;}
-.ops-card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:20px;cursor:pointer;transition:all .15s;position:relative;}
-.ops-card:hover{border-color:#94a3b8;box-shadow:0 4px 12px rgba(0,0,0,.08);transform:translateY(-2px);}
-.ops-card-header{display:flex;align-items:center;gap:12px;margin-bottom:12px;}
-.ops-card-icon{width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:20px;background:#f1f5f9;flex-shrink:0;}
-.ops-card-name{font-size:16px;font-weight:600;color:#1e293b;flex:1;}
-.ops-card-region{position:absolute;top:16px;right:16px;font-size:11px;color:#64748b;background:#f8fafc;padding:3px 8px;border-radius:4px;}
-.ops-card-url{font-size:12px;color:#64748b;margin-bottom:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.ops-card-badge{display:inline-flex;align-items:center;gap:4px;font-size:12px;padding:4px 10px;border-radius:6px;background:#dcfce7;color:#166534;}
-.ops-card-badge.offline{background:#fee;color:#991b1b;}
-.ops-empty{text-align:center;padding:80px 24px;color:#64748b;}
-.ops-empty-icon{font-size:48px;margin-bottom:16px;opacity:.5;}
-.ops-empty-title{font-size:16px;font-weight:600;margin-bottom:8px;color:#475569;}
-.ops-empty-desc{font-size:14px;margin-bottom:20px;}
-</style>
-</head>
-<body class="ops-shell bg-slate-50 text-slate-800">
+\n</head>
+<body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="datasource-ops-view">
 <main class="ops-main ops-center">
   <h1 class="ops-center-title">运维中心</h1>
   <div class="ops-center-subtitle">Kuboard、WAF 等运维系统快速访问</div>
