@@ -4,7 +4,8 @@
     "pages/alerts/index",
     "pages/balance/index",
     "pages/channels/index",
-    "pages/system/index"
+    "pages/system/index",
+    "pages/webview/index"
   ],
   "window": {
     "defaultTitle": "运管平台",
