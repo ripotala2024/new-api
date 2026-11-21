@@ -4,6 +4,7 @@
 <meta charset="utf-8" />
 <title>LM/BENCH · Token 压测控制台</title>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="stylesheet" href="/static/shell.css">
 <link rel="stylesheet" href="/static/tailwind.css">
 </head>
 <body class="benchmark-console" data-ops-page="benchmark">
@@ -12,7 +13,7 @@
   <div class="bar-row bar-row-main">
     <div class="brand">
       <span class="mark">LM/BENCH</span>
-      <span class="sub">// Token 压测控制台</span>
+      <span class="sub">Token 压测控制台</span>
     </div>
     <div class="meta">
       <span class="meta-item">运行 ID · <b id="run-id">–</b></span>
@@ -46,11 +47,10 @@
 
 <main class="frame">
   <div class="section-tag">
-    <span>§ 00</span>
-    <b>累计总览</b>
-    <span>· 各模型 Token 消耗 / 全局合计</span>
+    <h2 id="overview-title">累计总览</h2>
+    <p>各模型 Token 消耗及全局合计</p>
   </div>
-  <section class="overview" id="overview">
+  <section class="overview" id="overview" tabindex="0" aria-labelledby="overview-title">
     <div class="ov-grid">
       <div class="ov-head">
         <span>模型</span>
@@ -73,10 +73,10 @@
   </section>
 
   <div class="section-tag">
-    <span>§ 01</span>
-    <b>通道面板</b>
-    <span>· Token 吞吐 / 延迟 / 异常</span>
+    <h2>通道面板</h2>
+    <p>Token 吞吐 / 延迟 / 异常</p>
   </div>
+  <p class="bench-empty" id="bench-empty" hidden><b>暂无压测模型</b> · 配置模型后可查看吞吐、延迟和异常。</p>
   <div class="channels" id="root"></div>
 </main>
 

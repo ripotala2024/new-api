@@ -39,6 +39,48 @@ a {
   -webkit-tap-highlight-color: transparent;
 }
 
+.ops-related-tabs {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 6px;
+  padding: 3px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.ops-related-tab,
+.ops-related-refresh {
+  flex: none;
+  padding: 5px 10px;
+  border: 1px solid var(--color-ops-border);
+  border-radius: 6px;
+  background: var(--color-ops-surface);
+  color: #475569;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ops-related-tab:hover,
+.ops-related-refresh {
+  border-color: var(--color-ops-accent);
+  color: var(--color-ops-accent);
+}
+
+.ops-related-tab[aria-pressed="true"] {
+  border-color: var(--color-ops-accent);
+  background: var(--color-ops-accent);
+  color: #fff;
+}
+
+.ops-related-tab:focus-visible,
+.ops-related-refresh:focus-visible {
+  outline: 2px solid var(--color-ops-accent);
+  outline-offset: 1px;
+}
+
 .ops-frame {
   min-height: 0;
 }

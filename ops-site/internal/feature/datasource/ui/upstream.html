@@ -4,16 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>上游站点 · ops-site</title>
-\n<link rel="stylesheet" href="/static/shell.css">
+<link rel="stylesheet" href="/static/shell.css">
 <link rel="stylesheet" href="/static/tailwind.css">
 </head>
 <body class="ops-shell bg-slate-50 text-slate-800 ops-embed" data-ops-page="datasource-upstream">
 <main class="ops-main">
-  <div class="page-hd">
-    <div>
-      <div class="ops-page-sub">身份与鉴权信息登记 · 余额监控配置见「余额监控」页 · SK 只读余额权限</div>
-    </div>
-    <div style="display:flex;gap:8px">
+  <div class="ops-page-lead">
+    <div class="ops-page-sub">身份与鉴权信息登记 · 余额监控配置见「余额监控」页 · SK 只读余额权限</div>
+    <div class="ops-page-actions">
       <button class="ops-btn" onclick="exportData()" title="导出全部站点为 xlsx">导出 xlsx</button>
       <button class="ops-btn" onclick="openImport()" data-ops-write>批量导入</button>
       <button class="ops-btn ops-btn-primary" onclick="openAdd()" data-ops-write>+ 添加上游站点</button>

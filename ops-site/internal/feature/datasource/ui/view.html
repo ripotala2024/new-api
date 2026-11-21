@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>关联系统 · ops-site</title>
-\n<link rel="stylesheet" href="/static/shell.css">
+<link rel="stylesheet" href="/static/shell.css">
 <link rel="stylesheet" href="/static/tailwind.css">
 </head>
 <body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="datasource-view">
@@ -190,6 +190,15 @@
   // 的站点不能因为一次后台校准而重载。
   var allSites = [];
   var bootstrapped = false;
+
+  // SPA 顶栏只传站点 ID；承载页仍负责用已授权的站点列表选择和复用 iframe。
+  window.OPS_SELECT_LINKED_SITE = function (sid) {
+    id = sid;
+    if (!bootstrapped) return;
+    var site = (sid && allSites.find(function (s) { return String(s.id) === sid; }))
+      || window.OpsPortalSites.visible(allSites)[0];
+    if (site && String(site.id) !== activeId) loadSite(site);
+  };
 
   function applySites(sites) {
     allSites = sites || [];

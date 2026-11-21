@@ -4,15 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>渠道余额监控 · ops-site</title>
-\n<link rel="stylesheet" href="/static/shell.css">
+<link rel="stylesheet" href="/static/shell.css">
 <link rel="stylesheet" href="/static/tailwind.css">
 </head>
 <body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="datasource-monitor">
 <main class="ops-main">
-  <div class="page-hd">
-    <div>
-      <div class="ops-page-sub">5 分钟采集一次余额 · 低于阈值钉钉通知 · 点击行展开 7 日趋势 · 站点信息见「上游站点」页</div>
-    </div>
+  <div class="ops-page-lead">
+    <div class="ops-page-sub">5 分钟采集一次余额 · 低于阈值钉钉通知 · 点击行展开 7 日趋势 · 站点信息见「上游站点」页</div>
     <button class="mon-refresh" id="refreshBtn" type="button" title="立即重新拉取余额与消耗">
       <span class="ico">⟳</span>刷新<span class="ago" id="refreshAgo"></span>
     </button>

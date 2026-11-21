@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles.css'
 import './legacy.css'
+import './benchmark.css'
 
 type NavItem = {
   id: string
@@ -16,7 +17,21 @@ type NavGroup = {
   items: NavItem[]
 }
 
+type LinkedSite = { id: number; name: string; icon?: string; enabled?: boolean }
+type LinkedFrame = Window & {
+  OPS_SELECT_LINKED_SITE?: (id: string) => void
+  OPS_REFRESH_ACTIVE?: () => boolean
+}
+
+const linkedViewPath = '/f/datasource/view'
 const preferredMobileIds = ['dashboard', 'errmon', 'datasource-monitor', 'userbalance']
+
+function matchNavItem(items: NavItem[], path: string) {
+  if (path === '/f/datasource/#linked' || path.startsWith(`${linkedViewPath}?`)) {
+    return items.find((item) => item.id === 'linked-sites')
+  }
+  return items.find((item) => item.path === path)
+}
 
 function decodeRoute() {
   const value = window.location.hash.replace(/^#/, '')
@@ -40,7 +55,7 @@ function normalizeGroups(data: NavGroup[]) {
   if (!hasDatasource) return nextGroups
 
   const portalItems: NavItem[] = [
-    { id: 'linked-sites', title: '关联系统', path: '/f/datasource/#linked' },
+    { id: 'linked-sites', title: '关联系统', path: linkedViewPath },
     { id: 'ops-sites', title: '运维系统', path: '/f/datasource/#ops-linked' },
   ]
   let opsGroup = nextGroups.find((group) => group.group === '运维')
@@ -49,8 +64,11 @@ function normalizeGroups(data: NavGroup[]) {
     nextGroups.push(opsGroup)
   }
   for (const item of portalItems) {
-    if (!opsGroup.items.some((existing) => existing.id === item.id)) {
+    const index = opsGroup.items.findIndex((existing) => existing.id === item.id)
+    if (index < 0) {
       opsGroup.items.push(item)
+    } else if (item.id === 'linked-sites') {
+      opsGroup.items[index] = { ...opsGroup.items[index], path: linkedViewPath }
     }
   }
   return nextGroups
@@ -62,20 +80,49 @@ function App() {
   const [navLoading, setNavLoading] = useState(true)
   const [navError, setNavError] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [frameLoading, setFrameLoading] = useState(true)
+  const [linkedSites, setLinkedSites] = useState<LinkedSite[]>([])
+  const frameRef = useRef<HTMLIFrameElement>(null)
 
   const items = useMemo(() => groups.flatMap((group) => group.items || []), [groups])
-  const activeItem = items.find((item) => item.path === activePath) || items[0]
+  const activeItem = matchNavItem(items, activePath) || items[0]
+  const isLinkedView = activeItem?.id === 'linked-sites'
+  const hasDatasource = items.some((item) => item.id === 'datasource')
+  const showLinkedTabs = hasDatasource && activeItem?.id !== 'ops-sites' && linkedSites.length > 0
+  const requestedSite = isLinkedView ? new URLSearchParams(activePath.split('?')[1]).get('id') ?? '' : ''
+  const selectedSite = isLinkedView ? requestedSite || String(linkedSites[0]?.id ?? '') : ''
 
   const navigate = useCallback((path: string) => {
-    const changed = window.location.hash !== routeHash(path)
-    if (changed) {
+    if (window.location.hash !== routeHash(path)) {
       window.history.pushState({}, '', routeHash(path))
-      setFrameLoading(true)
     }
     setActivePath(path)
     setDrawerOpen(false)
   }, [])
+
+  const loadLinkedSites = useCallback(async (signal?: AbortSignal) => {
+    if (!hasDatasource) return
+    try {
+      const res = await fetch('/f/datasource/api/linked/sites?category=linked', { signal })
+      const data = res.ok && !res.redirected ? await res.json() as { sites?: LinkedSite[] } : {}
+      if (!signal?.aborted) {
+        setLinkedSites(Array.isArray(data.sites) ? data.sites.filter((site) => site.enabled !== false) : [])
+      }
+    } catch {
+      if (!signal?.aborted) setLinkedSites([])
+    }
+  }, [hasDatasource])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadLinkedSites(controller.signal)
+    return () => controller.abort()
+  }, [loadLinkedSites, activeItem?.id])
+
+  function refreshLinkedSite() {
+    const view = frameRef.current?.contentWindow as LinkedFrame | null
+    if (view?.location.pathname === linkedViewPath) view.OPS_REFRESH_ACTIVE?.()
+    void loadLinkedSites()
+  }
 
   const loadNavigation = useCallback(async () => {
     setNavLoading(true)
@@ -92,7 +139,7 @@ function App() {
       setGroups(nextGroups)
       const nextItems = nextGroups.flatMap((group) => group.items || [])
       const requested = decodeRoute()
-      if (requested && nextItems.some((item) => item.path === requested)) {
+      if (requested && matchNavItem(nextItems, requested)) {
         setActivePath(requested)
       } else if (nextItems[0]) {
         navigate(nextItems[0].path)
@@ -108,10 +155,7 @@ function App() {
     void loadNavigation()
     const onHashChange = () => {
       const nextPath = decodeRoute()
-      if (nextPath) {
-        setActivePath(nextPath)
-        setFrameLoading(true)
-      }
+      setActivePath(nextPath)
     }
     window.addEventListener('hashchange', onHashChange)
     window.addEventListener('popstate', onHashChange)
@@ -127,17 +171,6 @@ function App() {
       .filter((item): item is NavItem => Boolean(item))
     return preferred.length >= 2 ? preferred.slice(0, 4) : items.slice(0, 4)
   }, [items])
-
-  const handleFrameLoad = useCallback((frame: HTMLIFrameElement) => {
-    setFrameLoading(false)
-    try {
-      if (frame.contentWindow?.location.pathname === '/login') {
-        window.location.assign('/login')
-      }
-    } catch {
-      // External linked-site frames are intentionally opaque.
-    }
-  }, [])
 
   if (navLoading && groups.length === 0) {
     return (
@@ -235,34 +268,41 @@ function App() {
           >
             ☰
           </button>
-          <div className="min-w-0 flex-1 truncate text-base font-semibold text-ops-strong">
-            {activeItem?.title || '运管平台'}
-          </div>
-          <div className="hidden text-xs text-ops-muted sm:block">{navError || '运行正常'}</div>
-          <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-blue-600 to-violet-600 text-xs font-semibold text-white">
+          {(!isLinkedView || !showLinkedTabs) && (
+            <div className={`min-w-0 truncate text-base font-semibold text-ops-strong ${showLinkedTabs ? 'max-w-[30%]' : 'flex-1'}`}>
+              {activeItem?.title || '运管平台'}
+            </div>
+          )}
+          {showLinkedTabs && (
+            <nav className="ops-related-tabs" aria-label="关联系统">
+              {linkedSites.map((site) => (
+                <button
+                  key={site.id}
+                  type="button"
+                  className="ops-related-tab"
+                  aria-pressed={selectedSite === String(site.id)}
+                  onClick={() => navigate(`${linkedViewPath}?id=${encodeURIComponent(site.id)}`)}
+                >
+                  {site.icon && <span aria-hidden="true">{site.icon} </span>}{site.name}
+                </button>
+              ))}
+            </nav>
+          )}
+          {isLinkedView ? (
+            <button type="button" className="ops-related-refresh" title="刷新当前站点" onClick={refreshLinkedSite}>
+              刷新
+            </button>
+          ) : (
+            <div className="hidden shrink-0 text-xs text-ops-muted sm:block">{navError || '运行正常'}</div>
+          )}
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-blue-600 to-violet-600 text-xs font-semibold text-white">
             OP
           </div>
         </header>
 
         <section className="ops-frame relative min-h-0 flex-1 p-2 pb-16 md:p-4 md:pb-4">
-          {frameLoading && (
-            <div className="pointer-events-none absolute inset-2 z-10 overflow-hidden rounded-xl border border-ops-border bg-ops-surface md:inset-4">
-              <div className="h-12 animate-pulse border-b border-slate-100 bg-slate-50" />
-              <div className="space-y-3 p-5">
-                <div className="h-5 w-1/3 animate-pulse rounded bg-slate-100" />
-                <div className="h-4 w-2/3 animate-pulse rounded bg-slate-100" />
-                <div className="h-32 animate-pulse rounded-xl bg-slate-100" />
-              </div>
-            </div>
-          )}
           {activeItem ? (
-            <iframe
-              key={activeItem.path}
-              title={activeItem.title}
-              src={activeItem.path}
-              onLoad={(event) => handleFrameLoad(event.currentTarget)}
-              className="h-full min-h-[calc(100vh-7rem)] w-full rounded-xl border border-ops-border bg-ops-bg md:min-h-[calc(100vh-6rem)]"
-            />
+            <FeatureFrame key={activeItem.path} item={activeItem} siteId={requestedSite} frameRef={frameRef} />
           ) : (
             <div className="flex h-full min-h-[calc(100vh-7rem)] items-center justify-center rounded-xl border border-ops-border bg-ops-surface text-sm text-ops-muted">
               当前账号没有可访问的功能
@@ -285,6 +325,56 @@ function App() {
         </nav>
       </main>
     </div>
+  )
+}
+
+function FeatureFrame({ item, siteId, frameRef }: {
+  item: NavItem
+  siteId: string
+  frameRef: { current: HTMLIFrameElement | null }
+}) {
+  const isLinkedView = item.id === 'linked-sites'
+  // 站点切换只改变承载页内的 iframe 显隐，不重载整个承载页。
+  const [source] = useState(() => isLinkedView && siteId ? `${linkedViewPath}?id=${encodeURIComponent(siteId)}` : item.path)
+  const [loading, setLoading] = useState(!isLinkedView)
+  const syncSite = useCallback(() => {
+    const view = frameRef.current?.contentWindow as LinkedFrame | null
+    if (isLinkedView && view?.location.pathname === linkedViewPath) view.OPS_SELECT_LINKED_SITE?.(siteId)
+  }, [frameRef, isLinkedView, siteId])
+
+  useEffect(syncSite, [syncSite])
+
+  return (
+    <>
+      {loading && (
+        <div className="pointer-events-none absolute inset-2 z-10 overflow-hidden rounded-xl border border-ops-border bg-ops-surface md:inset-4">
+          <div className="h-12 animate-pulse border-b border-slate-100 bg-slate-50" />
+          <div className="space-y-3 p-5">
+            <div className="h-5 w-1/3 animate-pulse rounded bg-slate-100" />
+            <div className="h-4 w-2/3 animate-pulse rounded bg-slate-100" />
+            <div className="h-32 animate-pulse rounded-xl bg-slate-100" />
+          </div>
+        </div>
+      )}
+      <iframe
+        ref={frameRef}
+        title={item.title}
+        src={source}
+        onLoad={(event) => {
+          setLoading(false)
+          try {
+            if (event.currentTarget.contentWindow?.location.pathname === '/login') {
+              window.location.assign('/login')
+              return
+            }
+            syncSite()
+          } catch {
+            // 外部页面不能读取 location，也不参与站点切换。
+          }
+        }}
+        className="h-full min-h-[calc(100vh-7rem)] w-full rounded-xl border border-ops-border bg-ops-bg md:min-h-[calc(100vh-6rem)]"
+      />
+    </>
   )
 }
 
