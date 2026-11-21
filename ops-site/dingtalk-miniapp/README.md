@@ -1,0 +1,47 @@
+# ops-site DingTalk Miniapp
+
+原生钉钉小程序入口，使用 DingTalk Design CLI 管理。
+
+## CLI
+
+先安装 Node.js 和官方 CLI：
+
+```bash
+npm install -g dingtalk-design-cli
+ding -v
+```
+
+在本目录执行：
+
+```bash
+npm run lint
+npm run dev
+npm run preview
+npm run upload
+```
+
+官方 CLI 提供 `ding init`、`ding dev`、`ding preview`、`ding upload` 和 `ding lint`。上传前需要在钉钉开放平台创建小程序，并完成应用身份配置。
+
+## 本地配置
+
+修改 `app.js` 中的：
+
+- `apiBaseUrl`，配置可被钉钉客户端访问的 HTTPS ops-site 地址
+- `corpId`，配置企业 CorpId
+
+生产环境的 AppKey、AppSecret 和用户映射只配置在 ops-site Go 服务：
+
+- `OPS_DINGTALK_CLIENT_ID`
+- `OPS_DINGTALK_CLIENT_SECRET`
+- `OPS_DINGTALK_USER_MAP`
+- `OPS_DINGTALK_SESSION_KEY`
+
+小程序只调用 `POST /api/dingtalk/miniapp/login`，不会保存 AppSecret。
+
+## 页面
+
+- 首页，用户、权限、站点和待处理告警摘要
+- 告警，报错事件列表和详情入口
+- 余额，用户余额监控摘要
+- 渠道，站点与高频运维入口
+- 系统，当前身份、权限和 Web 管理台入口
