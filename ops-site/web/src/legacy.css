@@ -1,0 +1,232 @@
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@source "../../internal/feature";
+@source "../../internal/shell/server";
+
+@theme {
+  --color-ops-bg: #f0f4f8;
+  --color-ops-surface: #ffffff;
+  --color-ops-border: #e2e8f0;
+  --color-ops-border-soft: #f1f5f9;
+  --color-ops-muted: #64748b;
+  --color-ops-faint: #94a3b8;
+  --color-ops-strong: #0f172a;
+  --color-ops-accent: #2563eb;
+  --color-ops-accent-hover: #1d4ed8;
+  --color-ops-danger: #dc2626;
+  --color-ops-success: #16a34a;
+  --color-ops-warning: #ea580c;
+}
+
+@layer components {
+  .ops-page-sub {
+    @apply mb-4 text-sm leading-6 text-slate-500;
+  }
+
+  .ops-card {
+    @apply overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm;
+  }
+
+  .ops-card > .ops-table-head,
+  .ops-table-head {
+    @apply flex min-h-12 items-center justify-between gap-3 border-b border-slate-100 px-4 py-3;
+  }
+
+  .ops-table-title {
+    @apply text-sm font-semibold text-slate-800;
+  }
+
+  .ops-table-count {
+    @apply text-xs text-slate-400;
+  }
+
+  .ops-btn {
+    @apply inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[13px] font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50;
+  }
+
+  .ops-btn-primary {
+    @apply border-blue-600 bg-blue-600 text-white hover:border-blue-700 hover:bg-blue-700;
+  }
+
+  .ops-btn-danger {
+    @apply border-red-200 bg-white text-red-600 hover:border-red-300 hover:bg-red-50;
+  }
+
+  .ops-btn-sm {
+    @apply min-h-8 px-2.5 py-1 text-xs;
+  }
+
+  .ops-badge {
+    @apply inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600;
+  }
+
+  .ops-filter-bar,
+  .ops-toolbar {
+    @apply mb-3 flex flex-wrap items-end gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm;
+  }
+
+  .ops-field-label,
+  .fg label,
+  .field label {
+    @apply text-xs font-medium text-slate-600;
+  }
+
+  .ops-filter-bar input,
+  .ops-filter-bar select,
+  .ops-toolbar input,
+  .ops-toolbar select,
+  .fg input,
+  .fg select,
+  .fg textarea,
+  .field input,
+  .field select,
+  .field textarea {
+    @apply min-h-9 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[13px] text-slate-700 outline-none transition-colors focus:border-blue-500 focus:ring-2 focus:ring-blue-100;
+  }
+
+  .ops-table,
+  .ops-card table {
+    @apply w-full text-left text-[13px] text-slate-700;
+  }
+
+  .ops-table th,
+  .ops-card table th {
+    @apply whitespace-nowrap border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-500;
+  }
+
+  .ops-table td,
+  .ops-card table td {
+    @apply border-b border-slate-100 px-4 py-3 align-middle;
+  }
+
+  .ops-table tbody tr:hover,
+  .ops-card table tbody tr:hover {
+    @apply bg-blue-50/40;
+  }
+
+  .ops-stats-grid {
+    @apply mb-4 grid grid-cols-2 gap-3 md:grid-cols-4;
+  }
+
+  .ops-stat-card {
+    @apply rounded-xl border border-slate-200 bg-white p-3 shadow-sm;
+  }
+
+  .ops-stat-label {
+    @apply text-xs text-slate-500;
+  }
+
+  .ops-stat-value {
+    @apply mt-1 text-xl font-bold tabular-nums text-slate-800;
+  }
+
+  .ops-empty {
+    @apply flex min-h-40 flex-col items-center justify-center gap-2 px-5 py-10 text-center text-sm text-slate-400;
+  }
+
+  .ops-modal-overlay,
+  .ops-confirm-overlay {
+    @apply bg-slate-900/45;
+  }
+
+  .ops-modal,
+  .ops-confirm {
+    @apply overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl;
+  }
+
+  .ops-modal-header,
+  .ops-confirm-title {
+    @apply border-b border-slate-100 px-5 py-4 text-base font-semibold text-slate-800;
+  }
+
+  .ops-modal-body,
+  .ops-confirm-msg {
+    @apply text-sm leading-6 text-slate-600;
+  }
+
+  .ops-modal-footer,
+  .ops-confirm-footer {
+    @apply flex items-center justify-end gap-2 border-t border-slate-100 px-5 py-3;
+  }
+
+  .page-hd {
+    @apply flex items-start justify-between gap-4;
+  }
+
+  .layout {
+    @apply grid grid-cols-1 gap-4 lg:grid-cols-2;
+  }
+
+  .card {
+    @apply overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm;
+  }
+
+  .card-head {
+    @apply flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-3 text-sm font-semibold text-slate-800;
+  }
+
+  .card-body {
+    @apply p-4;
+  }
+
+  .dash-kpis,
+  .ub-cards {
+    @apply grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4;
+  }
+
+  .dash-kpi,
+  .ub-card {
+    @apply rounded-xl border border-slate-200 bg-white p-4 shadow-sm;
+  }
+
+  .dash-health {
+    @apply grid grid-cols-1 gap-3 lg:grid-cols-2;
+  }
+
+  .health-card {
+    @apply rounded-xl border border-slate-200 border-l-4 bg-white p-4 shadow-sm;
+  }
+}
+
+@media (max-width: 768px) {
+  .ops-page-sub {
+    @apply mb-3 text-[13px] leading-5;
+  }
+
+  .ops-filter-bar,
+  .ops-toolbar,
+  .page-hd {
+    @apply items-stretch;
+  }
+
+  .ops-filter-bar > *,
+  .ops-toolbar > *,
+  .page-hd > * {
+    max-width: 100%;
+  }
+
+  .ops-card {
+    @apply rounded-lg;
+  }
+
+  .ops-table,
+  .ops-card table {
+    min-width: 640px;
+  }
+
+  .ops-table-wrap,
+  .ops-card:has(table) {
+    @apply overflow-x-auto;
+  }
+
+  .ops-modal,
+  .ops-confirm {
+    max-width: calc(100vw - 24px);
+  }
+
+  .dash-kpis,
+  .ub-cards {
+    @apply grid-cols-2;
+  }
+}
