@@ -44,8 +44,7 @@ EOF
 }
 
 die() {
-  printf 'publish error: %s
-' "$1" >&2
+  printf 'publish error: %s\n' "$1" >&2
   exit 1
 }
 
@@ -139,12 +138,19 @@ NODE
   node -e 'const major=Number(process.versions.node.split(".")[0]);process.exit(major>=12?0:1)' ||
     die "Node.js 12.15 or newer is required"
 
-  grep -Eq "apiBaseUrl[[:space:]]*:[[:space:]]*['"][[:space:]]*https://" "$MINIAPP_DIR/app.js" ||
-    die "app.js must use an HTTPS apiBaseUrl"
-  ! grep -q "ops.example.com" "$MINIAPP_DIR/app.js" ||
-    die "app.js still contains the placeholder ops.example.com"
-  ! grep -Eq "corpId[[:space:]]*:[[:space:]]*['"][[:space:]]*['"]" "$MINIAPP_DIR/app.js" ||
-    die "app.js must configure corpId"
+  node - "$MINIAPP_DIR/app.js" <<'NODE'
+const fs = require('fs');
+const source = fs.readFileSync(process.argv[2], 'utf8');
+if (!source.includes('apiBaseUrl') || !source.includes('https://')) {
+  throw new Error('app.js must use an HTTPS apiBaseUrl');
+}
+if (source.includes('ops.example.com')) {
+  throw new Error('app.js still contains the placeholder ops.example.com');
+}
+if (source.includes("corpId: ''") || source.includes('corpId: ""')) {
+  throw new Error('app.js must configure corpId');
+}
+NODE
 
   if [[ "$ALLOW_DIRTY" -ne 1 ]]; then
     local dirty
@@ -152,8 +158,7 @@ NODE
     [[ -z "$dirty" ]] || die "miniapp source has uncommitted changes; commit them or pass --allow-dirty"
   fi
 
-  printf 'DingTalk miniapp preflight passed
-'
+  printf '%s\n' 'DingTalk miniapp preflight passed'
 }
 
 run_lint() {
