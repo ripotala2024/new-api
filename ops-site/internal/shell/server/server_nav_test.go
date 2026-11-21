@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
@@ -76,6 +77,18 @@ func TestAppRouteServesEmbeddedSPA(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "id=\"root\"")
 }
 
+// TestSharedTailwindServesErrmonStyles 验证报错监控迁移到共享路径后，列表、详情和抽屉的样式仍可加载。
+func TestSharedTailwindServesErrmonStyles(t *testing.T) {
+	srv := newTestServer(nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/tailwind.css", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Header().Get("Content-Type"), "text/css")
+	for _, selector := range []string{".em-card", ".em-tabbar", ".ops-drawer", ".ops-detail-"} {
+		assert.Contains(t, rec.Body.String(), selector)
+	}
+}
+
 // TestNav_SuperAdminSeesAdminGroup 验证超管从 /api/nav 能看到「系统管理」分组。
 func TestNav_SuperAdminSeesAdminGroup(t *testing.T) {
 	st, mgr := newGateFixture(t)
@@ -101,4 +114,3 @@ func TestNav_ReadonlyUserNoAdminGroup(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	require.NotContains(t, rec.Body.String(), "系统管理")
 }
-

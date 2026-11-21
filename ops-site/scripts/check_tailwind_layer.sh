@@ -3,6 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+pages=$(rg -l --sort path '<body' internal/feature internal/shell --glob '*.html' --glob '*.go' --glob '!**/*_test.go' --glob '!**/static/app/**')
 missing=0
 while IFS= read -r file; do
   if [[ "$file" == *.test.html ]]; then
@@ -16,25 +17,19 @@ while IFS= read -r file; do
     echo "Page-local stylesheet remains: $file" >&2
     missing=1
   fi
-done < <(rg -l '<body' internal/feature internal/shell --glob '*.html' --glob '*.go' --glob '!**/*_test.go' --glob '!**/static/app/**' | sort -u)
+done <<< "$pages"
 
-if rg --files internal/feature | rg -q '/ui/[^/]+\\.css
-  echo "Embedded Tailwind stylesheet missing: internal/shell/server/static/tailwind.css" >&2
-  exit 1
-fi
-
-echo "Tailwind layer check passed"
-; then
+if rg --files --glob '**/ui/*.css' internal/feature >&2; then
   echo "Feature-local CSS file remains under internal/feature" >&2
   missing=1
 fi
 
-if (( missing != 0 )); then
-  exit 1
-fi
-
 if [[ ! -s internal/shell/server/static/tailwind.css ]]; then
   echo "Embedded Tailwind stylesheet missing: internal/shell/server/static/tailwind.css" >&2
+  missing=1
+fi
+
+if (( missing != 0 )); then
   exit 1
 fi
 
