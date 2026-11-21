@@ -267,6 +267,19 @@ body.ops-modal-open { overflow: hidden; }
 .ops-readonly-disabled:not(button):not(input):not(select):not(textarea) { pointer-events: none; }
 
 /* ==================================================================
+   SPA 兼容承载
+   旧 Feature 页面在 SPA 外壳的同源 iframe 中运行时不再渲染旧侧栏和顶栏。
+   ================================================================== */
+body.ops-embed { min-height: 100%; }
+body.ops-embed .ops-main {
+  margin-left: 0;
+  margin-top: 0;
+  width: 100%;
+  min-height: 100vh;
+  padding: 24px;
+}
+
+/* ==================================================================
    移动端适配（单断点 768px）——以下所有规则仅影响 ≤768px；
    块外仅 .ops-hamburger / .ops-nav-overlay 基础定义（桌面均不可见）。
    spec: docs/superpowers/specs/2026-07-15-ops-site-mobile-shell-design.md
