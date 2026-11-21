@@ -7,7 +7,7 @@
 
 > 当前 PR 范围：先实施 Web 端 SPA、Tailwind 构建嵌入 Go、两类闪屏治理和旧 Feature 兼容承载。原生钉钉小程序保留在设计中，暂不进入本 PR 的代码范围。
 
-当前 PR 已完成 Web SPA 入口、Tailwind 生产构建、Go embed 静态资源承载、根路径切换、iframe 兼容承载和相关回归测试调整。旧 Feature 页面继续作为迁移期内容入口，页面级 Tailwind 全量迁移和原生钉钉小程序留待后续阶段。
+当前 PR 已完成 Web SPA 入口、Tailwind 生产构建、Go embed 静态资源承载、根路径切换、iframe 兼容承载和相关回归测试调整。现有 Feature 页面已统一加载共享 Tailwind 样式层，公共卡片、按钮、表格、表单、弹窗和移动端布局由同一套产物提供。页面特有的业务 DOM 与脚本继续保留，后续按页面逐步替换为 React/Tailwind。原生钉钉小程序留待后续阶段。
 
 
 ## 1. 决策摘要
