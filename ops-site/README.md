@@ -34,13 +34,13 @@ python ops-dev.py up ops
 
 ## Build
 
-生产构建会先生成 React/Tailwind SPA，再把 dist 复制到 Go embed 静态目录，最后编译单二进制：
+生产构建会先生成 React/Tailwind SPA 和旧 Feature 页面共享的 Tailwind 样式层，再把 SPA 产物和共享样式复制到 Go embed 静态目录，最后编译单二进制：
 
 ```bash
 ./scripts/build.sh
 ```
 
-输出：`bin/ops-site`（Linux amd64）。最终运行镜像只包含 Go 二进制和运行依赖，不包含 Node.js。
+构建过程会执行 `scripts/check_tailwind_layer.sh`，确认现有 Feature 页面都加载共享 Tailwind 样式层。输出：`bin/ops-site`（Linux amd64）。最终运行镜像只包含 Go 二进制和运行依赖，不包含 Node.js。
 
 部署：
 
@@ -70,12 +70,14 @@ backend/
 
 ```
 web/
-  src/              — React/Tailwind SPA 源码
+  src/              — React/Tailwind SPA 与共享 legacy 样式层
   dist/             — Node 构建产物
 internal/shell/server/static/app/
-                    — Go embed 使用的静态资源
+                    — Go embed 使用的 SPA 静态资源
+internal/shell/server/static/tailwind.css
+                    — Feature 页面共享的 Tailwind 产物
 internal/feature/*/ui/
-                    — 迁移期间保留的 vanilla Feature 页面
+                    — 业务 DOM 与脚本，按页面逐步迁移
 ```
 
 ---
