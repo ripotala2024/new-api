@@ -14,24 +14,28 @@ import (
 func TestLoginAndVerify(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1.0/oauth2/userAccessToken", func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, http.MethodPost, r.Method)
+		if r.Method != http.MethodPost {
+			t.Errorf("method=%s, want POST", r.Method)
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"accessToken": "access-token"})
 	})
 	mux.HandleFunc("/v1.0/contact/users/me", func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "access-token", r.Header.Get("x-acs-dingtalk-access-token"))
+		if got := r.Header.Get("x-acs-dingtalk-access-token"); got != "access-token" {
+			t.Errorf("access token=%q, want access-token", got)
+		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"unionId": "union-1", "nick": "Ops"})
 	})
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
 	a, err := New(Config{
-		ClientID: "client",
-		ClientSecret: "secret",
-		APIBaseURL: ts.URL,
-		SessionKey: []byte("0123456789abcdef0123456789abcdef"),
-		UserMap: map[string]string{"union-1": "ops"},
-		SessionTTL: time.Hour,
-		HTTPClient: ts.Client(),
+		ClientID:     "client",
+		ClientSecret:  "secret",
+		APIBaseURL:   ts.URL,
+		SessionKey:   []byte("0123456789abcdef0123456789abcdef"),
+		UserMap:      map[string]string{"union-1": "ops"},
+		SessionTTL:   time.Hour,
+		HTTPClient:   ts.Client(),
 	})
 	require.NoError(t, err)
 
@@ -59,12 +63,12 @@ func TestUnmappedUserIsRejected(t *testing.T) {
 	defer ts.Close()
 
 	a, err := New(Config{
-		ClientID: "client",
-		ClientSecret: "secret",
-		APIBaseURL: ts.URL,
-		SessionKey: []byte("0123456789abcdef0123456789abcdef"),
-		UserMap: map[string]string{"union-1": "ops"},
-		HTTPClient: ts.Client(),
+		ClientID:     "client",
+		ClientSecret:  "secret",
+		APIBaseURL:   ts.URL,
+		SessionKey:   []byte("0123456789abcdef0123456789abcdef"),
+		UserMap:      map[string]string{"union-1": "ops"},
+		HTTPClient:   ts.Client(),
 	})
 	require.NoError(t, err)
 
