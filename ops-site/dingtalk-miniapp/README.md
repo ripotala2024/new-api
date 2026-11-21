@@ -38,6 +38,15 @@ npm run upload
 
 小程序只调用 `POST /api/dingtalk/miniapp/login`，不会保存 AppSecret。
 
+## Web 管理台
+
+复杂配置通过原生 `web-view` 页面进入。小程序先调用 `/api/dingtalk/miniapp/web-session`，服务端签发一次性短时 handoff code，再建立普通 Web Cookie 后跳转到 `/app/`，不会把长期 Bearer Session 放进 Web 地址。
+
+需要在钉钉开放平台安全中心配置：
+
+- ops-site API HTTPS 域名
+- Webview 可信域名
+
 ## 页面
 
 - 首页，用户、权限、站点和待处理告警摘要
