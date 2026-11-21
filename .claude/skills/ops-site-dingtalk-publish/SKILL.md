@@ -62,7 +62,7 @@ The check verifies:
 
 - Node.js, npm and the global `ding` CLI are available.
 - The miniapp JSON files parse.
-- Node.js is at least 12.
+- Node.js is at least 12.15.
 - `app.js` has an HTTPS API URL, a non-placeholder host and a configured CorpId.
 - The miniapp source is committed unless `--allow-dirty` is present.
 - DingTalk credentials are available for preview or upload.
