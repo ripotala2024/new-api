@@ -36,7 +36,8 @@ COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 
 # 前端静态资源进入 Go embed 目录
-COPY --from=web-builder /build/web/dist/ ./internal/shell/server/static/app/
+COPY --from=web-builder /build/web/dist/index.html ./internal/shell/server/static/app/index.html
+COPY --from=web-builder /build/web/dist/assets/ ./internal/shell/server/static/app/assets/
 COPY --from=web-builder /build/web/dist/tailwind.css ./internal/shell/server/static/tailwind.css
 
 RUN go build -ldflags "-s -w -X 'main.version=${VERSION}'" -o ops-site ./cmd/ops-site
