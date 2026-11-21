@@ -1,12 +1,12 @@
 App({
   globalData: {
-    apiBaseUrl: 'https://ops.example.com',
+    apiBaseUrl: '',
     corpId: '',
     user: null,
     bootstrap: null
   },
 
   onLaunch() {
-    // 首屏页面按需调用 ensureSession，避免启动阶段出现空白等待。
+    // 运行 npm run dev/preview/upload 时由 scripts/run-ding.js 注入 .env 配置。
   }
 });
