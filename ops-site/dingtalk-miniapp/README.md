@@ -22,6 +22,19 @@ npm run upload
 
 这些脚本会在首次运行时从 `ding.config.example.json` 生成本地 `ding.config.json`，该文件已加入忽略列表。需要上传或生成预览二维码时，把钉钉开放平台的 `miniAppId` 和 API `token` 填入本地配置。官方 CLI 提供 `ding init`、`ding dev`、`ding preview`、`ding upload` 和 `ding lint`。本仓库已经保留 `mini.project.json` 和小程序目录结构，后续可直接用 `ding dev` 调试。
 
+## 标准发布技能
+
+仓库内置标准发布技能，包含预检、Lint、预览和上传动作：
+
+```bash
+bash .claude/skills/ops-site-dingtalk-publish/scripts/publish.sh check
+bash .claude/skills/ops-site-dingtalk-publish/scripts/publish.sh lint
+bash .claude/skills/ops-site-dingtalk-publish/scripts/publish.sh preview
+bash .claude/skills/ops-site-dingtalk-publish/scripts/publish.sh publish --yes
+```
+
+正式上传前会检查源码是否已提交、API 地址是否为 HTTPS、CorpId 是否已配置以及 CLI 凭据是否可用。技能脚本不会输出或提交 AppSecret、API token 和服务端 SK。
+
 ## 本地配置
 
 修改 `app.js` 中的：
