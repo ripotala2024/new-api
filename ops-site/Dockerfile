@@ -10,6 +10,9 @@ COPY web/package.json web/package-lock.json ./
 RUN npm ci
 
 COPY web/ ./
+# Tailwind 需要扫描 legacy Feature 页面中的工具类。
+COPY internal/feature/ /build/internal/feature/
+COPY internal/shell/server/ /build/internal/shell/server/
 RUN npm run build && \
     cp dist/assets/*.css dist/tailwind.css
 
