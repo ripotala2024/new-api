@@ -3,22 +3,21 @@
 Use this skill when a DingTalk miniapp release needs a repeatable preflight,
 lint, preview, or upload action.
 
-The script is intentionally explicit about the external upload:
+The persistent configuration is `ops-site/dingtalk-miniapp/.env`:
 
 ```bash
-bash scripts/publish.sh check
-bash scripts/publish.sh lint
-bash scripts/publish.sh preview
-bash scripts/publish.sh publish --yes
+cp ops-site/dingtalk-miniapp/.env.example ops-site/dingtalk-miniapp/.env
 ```
 
-Run it from the repository root through either mirrored skill path:
+Run the standard actions from the repository root:
 
 ```bash
+bash .claude/skills/ops-site-dingtalk-publish/scripts/publish.sh check
+bash .claude/skills/ops-site-dingtalk-publish/scripts/publish.sh lint
+bash .claude/skills/ops-site-dingtalk-publish/scripts/publish.sh preview
 bash .claude/skills/ops-site-dingtalk-publish/scripts/publish.sh publish --yes
-bash .agents/skills/ops-site-dingtalk-publish/scripts/publish.sh publish --yes
 ```
 
-Configure `ding.config.json` locally or provide
-`DINGTALK_MINI_APP_ID` and `DINGTALK_API_TOKEN`. Never commit the local config
-or put the server-side AppSecret in the miniapp project.
+The DingTalk CLI requires runtime metadata. The miniapp wrapper generates that
+metadata temporarily from `.env` and removes it after the command. No persistent
+credential JSON is used.
