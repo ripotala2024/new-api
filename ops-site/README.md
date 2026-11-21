@@ -99,6 +99,7 @@ ding upload
 
 小程序登录由 `dd.getAuthCode` 获取一次性授权码，服务端通过钉钉 OAuth 换取用户身份，再签发 ops-site 本地 Bearer Session。生产环境需要配置 `OPS_DINGTALK_CLIENT_ID`、`OPS_DINGTALK_CLIENT_SECRET`、`OPS_DINGTALK_USER_MAP`，并使用不少于 32 字节的会话密钥。
 
+---
 
 ## Architecture
 
