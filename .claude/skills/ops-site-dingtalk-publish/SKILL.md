@@ -62,6 +62,7 @@ The check verifies:
 - Node.js is at least 12.15.
 - `.env.example`, `app.js.template`, and the temporary-config runner exist.
 - The miniapp source is committed unless `--allow-dirty` is present.
+- `.env` and `ding.config.json` are not tracked.
 - HTTPS API URL, CorpId, miniAppId, and CLI token are available before preview or upload.
 
 The script runs `npm run lint` before preview or upload. The local lint script checks every JavaScript file without adding a dependency.
