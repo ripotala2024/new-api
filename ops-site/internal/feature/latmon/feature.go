@@ -16,8 +16,7 @@ import (
 //go:embed ui/index.html
 var indexHTML []byte
 
-// uiFS 内嵌功能页静态资源（app.js / latmon.css）。页面 JS 单独成文件，
-// 避免 index.html 过长。
+// uiFS 内嵌功能页静态资源（app.js）。共享样式经 /static/tailwind.css 提供。
 //
 //go:embed ui/*
 var uiFS embed.FS
@@ -82,8 +81,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)
 	})
-	// index.html 里硬编码引用 /f/latmon/ui/app.js，StripPrefix 前缀必须与之一致，
-	// 否则整页 JS 404 失效（由 mount_test 兜底）。
+	// index.html 里硬编码引用 /f/latmon/ui/app.js；共享样式经 /static/tailwind.css 提供。
 	if uiSub, err := fs.Sub(uiFS, "ui"); err == nil {
 		r.Handle(http.MethodGet, "/ui/", func(w http.ResponseWriter, req *http.Request) {
 			http.StripPrefix("/f/latmon/ui/", http.FileServer(http.FS(uiSub))).ServeHTTP(w, req)

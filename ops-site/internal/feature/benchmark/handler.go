@@ -57,12 +57,9 @@ const benchShellHTML = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>性能压测 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
-<style>
-.ops-main.bench-main{padding:0;height:calc(100vh - 56px);}
-.bench-frame{display:block;width:100%;height:100%;border:0;}
-</style>
+<link rel="stylesheet" href="/static/tailwind.css">
 </head>
-<body class="ops-shell">
+<body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="benchmark-shell">
 <main class="ops-main bench-main">
 <iframe class="bench-frame" src="/f/benchmark/ui/index.html" title="Token 压测控制台"></iframe>
 </main>

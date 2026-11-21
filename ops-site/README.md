@@ -6,45 +6,41 @@
 
 ## Quick Start
 
-ops-site 是单体 Go 服务（`cmd/ops-site`，vanilla 内嵌 UI，无独立前端构建链）。
-本地开发用 `ops-dev.py` 统一启停（跨平台，Windows 同事可直接用）。
+ops-site 是 Go 服务和 React/Tailwind SPA 的组合。Go 服务提供 API、鉴权、RBAC、任务调度和静态资源，SPA 由 Go embed 提供。迁移期间旧 vanilla Feature 页面通过 SPA iframe 兼容承载。
 
-依赖：Python 3 + [psutil](https://pypi.org/project/psutil/)（`pip install psutil`），以及 Go；
-若要同时起主站，还需主站的 Go + bun 环境。
+本地开发依赖：
+
+- Go
+- Node.js 24 或兼容版本
+- Python 3 + [psutil](https://pypi.org/project/psutil/)（`pip install psutil`）
 
 ```bash
-# 只启动 ops-site（端口取 .env 的 OPS_SITE_PORT，默认 3002）
-python ops-site/ops-dev.py up ops
+# 安装并构建 Web SPA
+cd ops-site/web
+npm ci
+npm run build
 
-# 同时启动主站前端(classic, :5173) + 后端(:3000)
-python ops-site/ops-dev.py up main
+# 构建 Go 二进制（会使用 internal/shell/server/static/app 下的 embed 产物）
+cd ..
+go build -o bin/ops-site ./cmd/ops-site
 
-# 启动全部
-python ops-site/ops-dev.py up
-
-# 停止 / 状态 / 重启 / 跟踪日志
-python ops-site/ops-dev.py down
-python ops-site/ops-dev.py status
-python ops-site/ops-dev.py restart ops
-python ops-site/ops-dev.py logs ops-site
+# 启动开发环境
+python ops-dev.py up ops
 ```
 
-Mac/Linux 也可用瘦套壳 `./ops-dev.sh <命令>`（仅转发到 `ops-dev.py`，逻辑不重复）。
-
-> 首次 `go run` / `bun run dev` 编译较慢，端口未即时就绪属正常，稍后用 `status` 复查。
-> 运行期的 PID 与日志落在 `ops-site/.ops-dev/`（已 gitignore）。
+主站联调和跨平台启停仍可使用 `ops-dev.py` 与 `ops-dev.sh`。运行期 PID 与日志落在 `ops-site/.ops-dev/`（已 gitignore）。
 
 ---
 
 ## Build
 
-生产构建（单二进制 + 内嵌前端静态资源）：
+生产构建会先生成 React/Tailwind SPA 和旧 Feature 页面共享的 Tailwind 样式层，再把 SPA 产物和共享样式复制到 Go embed 静态目录，最后编译单二进制：
 
 ```bash
 ./scripts/build.sh
 ```
 
-输出：`bin/ops-site`（Linux amd64）
+构建过程会执行 `scripts/check_tailwind_layer.sh`，确认现有 Feature 页面都加载共享 Tailwind 样式层。输出：`bin/ops-site`（Linux amd64）。最终运行镜像只包含 Go 二进制和运行依赖，不包含 Node.js。
 
 部署：
 
@@ -70,17 +66,39 @@ backend/
   pkg/               — 可复用工具包
 ```
 
-### 前端（React + TypeScript）
+### 前端
 
 ```
-frontend/src/
-  pages/             — 页面组件（路由对应）
-  components/        — 可复用 UI 组件
-  services/          — API 调用封装
-  store/             — 状态管理（Zustand）
-  types/             — TypeScript 类型定义
-  i18n/              — 国际化配置（i18next）
+web/
+  src/              — React/Tailwind SPA 与共享 legacy 样式层
+  dist/             — Node 构建产物
+dingtalk-miniapp/
+                    — 原生钉钉小程序与 ding CLI 配置
+internal/shell/server/static/app/
+                    — Go embed 使用的 SPA 静态资源
+internal/shell/server/static/tailwind.css
+                    — Feature 页面共享的 Tailwind 产物
+internal/feature/*/ui/
+                    — 业务 DOM 与脚本，样式统一由 Tailwind 源码生成
 ```
+
+---
+
+## DingTalk Miniapp
+
+原生小程序位于 `dingtalk-miniapp/`，与 Web 端复用 ops-site API、RBAC 和站点权限。先安装官方 CLI，再通过项目脚本执行开发和发布：
+
+```bash
+npm install -g dingtalk-design-cli
+cd ops-site/dingtalk-miniapp
+cp .env.example .env
+npm run dev
+npm run lint
+npm run preview
+npm run upload
+```
+
+标准发布动作见 `.claude/skills/ops-site-dingtalk-publish/`。持久化配置使用 `.env`，CLI 要求的 JSON 元数据和运行时 `app.js` 由脚本临时生成并清理。小程序登录由 `dd.getAuthCode` 获取一次性授权码，服务端通过钉钉 OAuth 换取用户身份，再签发 ops-site 本地 Bearer Session。生产环境需要配置 `OPS_DINGTALK_CLIENT_ID`、`OPS_DINGTALK_CLIENT_SECRET`、`OPS_DINGTALK_USER_MAP`，并使用不少于 32 字节的会话密钥。
 
 ---
 

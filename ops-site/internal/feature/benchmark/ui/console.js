@@ -59,6 +59,10 @@ function tickClock() {
 setInterval(tickClock, 1000); tickClock();
 
 // ---------- tokens-per-second sparkline (60 buckets, ~5min) ----------
+const trendTheme = getComputedStyle(document.body);
+const trendBar = trendTheme.getPropertyValue('--bench-trend').trim() || '#2563eb';
+const trendLatest = trendTheme.getPropertyValue('--bench-trend-latest').trim() || '#1e40af';
+
 function drawSpark(canvas, points) {
   if (!canvas) return;
   const dpr = window.devicePixelRatio || 1;
@@ -71,7 +75,7 @@ function drawSpark(canvas, points) {
   ctx.clearRect(0, 0, cssW, cssH);
 
   // baseline
-  ctx.strokeStyle = 'rgba(74,70,60,0.5)';
+  ctx.strokeStyle = '#cbd5e1';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(0, cssH - 0.5); ctx.lineTo(cssW, cssH - 0.5); ctx.stroke();
@@ -94,21 +98,8 @@ function drawSpark(canvas, points) {
     const v = tail[i].tokens || 0;
     const h = (v / max) * (cssH - padTop - padBottom);
     const x = (offset + i) * slotW;
-    ctx.fillStyle = i === tail.length - 1 ? '#d6ff5b' : 'rgba(214,255,91,0.55)';
+    ctx.fillStyle = i === tail.length - 1 ? trendLatest : trendBar;
     ctx.fillRect(x + 0.5, cssH - padBottom - h, Math.max(1, slotW - 1.5), h);
-  }
-
-  // glow on latest bar
-  if (tail.length) {
-    const last = tail[tail.length - 1];
-    const v = last.tokens || 0;
-    const h = (v / max) * (cssH - padTop - padBottom);
-    const x = (slots - 1) * slotW;
-    ctx.shadowColor = 'rgba(214,255,91,0.45)';
-    ctx.shadowBlur = 10;
-    ctx.fillStyle = '#d6ff5b';
-    ctx.fillRect(x + 0.5, cssH - padBottom - h, Math.max(1, slotW - 1.5), h);
-    ctx.shadowBlur = 0;
   }
 }
 
@@ -118,6 +109,7 @@ const cache = { models: null, root: null, started: false };
 function buildSkeleton(cfg) {
   const root = $('#root');
   root.innerHTML = '';
+  $('#bench-empty').hidden = cfg.models.length > 0;
   cfg.models.forEach((m, i) => {
     const safe = slug(m.name);
     const card = document.createElement('section');

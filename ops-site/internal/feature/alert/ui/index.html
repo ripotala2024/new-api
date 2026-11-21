@@ -2,25 +2,8 @@
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>告警测试 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
-<style>
-.layout{display:grid;grid-template-columns:1fr 1fr;gap:18px;}
-@media(max-width:860px){.layout{grid-template-columns:1fr;}}
-.field{margin-bottom:13px;}
-.field label{display:block;font-size:12px;color:var(--fg-muted);margin-bottom:4px;}
-.field input,.field select,.field textarea{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;font-family:inherit;outline:none;}
-.field input:focus,.field select:focus,.field textarea:focus{border-color:var(--accent);}
-.field textarea{min-height:120px;resize:vertical;}
-.type-fields{display:none;}.type-fields.on{display:block;}
-.actions{display:flex;gap:10px;margin-top:8px;}
-.preview{border:1px solid var(--border);border-radius:10px;padding:16px;background:#fafbfc;min-height:160px;font-size:14px;line-height:1.7;}
-.preview h3{margin:0 0 10px;font-size:15px;}
-.preview ul{margin:6px 0;padding-left:20px;}
-.preview blockquote{margin:8px 0;padding:6px 12px;border-left:3px solid #cbd5e1;color:var(--fg-muted);}
-.note{font-size:12px;color:var(--fg-faint);margin-top:8px;}
-.raw{font-size:11px;color:var(--fg-faint);white-space:pre-wrap;margin-top:12px;border-top:1px dashed var(--border);padding-top:10px;}
-.ops-toast.err{background:#dc2626;}
-.ops-toast.ok{background:#16a34a;}
-</style></head><body class="ops-shell">
+<link rel="stylesheet" href="/static/tailwind.css">
+</head><body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="alert">
 <main class="ops-main">
   <div class="ops-page-sub">预览各类钉钉告警 Markdown 并发送测试消息，验证 webhook 配置是否生效</div>
   <div class="ops-card" style="padding:18px 20px;"><div class="layout">

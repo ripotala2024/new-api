@@ -87,7 +87,28 @@ body {
 /* ---- 通用组件 ---- */
 .ops-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
 .ops-page-title { font-size: 20px; font-weight: 700; color: var(--fg-strong); margin-bottom: 4px; }
-.ops-page-sub { font-size: 13px; color: var(--fg-muted); margin-bottom: 20px; }
+/* 页首说明按内容取宽；作用域覆盖共享 Tailwind 层的通用段落间距。 */
+.ops-main .ops-page-sub {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  margin: 0 0 8px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-inline-start: 2px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface);
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+  color: color-mix(in srgb, var(--fg-muted) 70%, var(--fg));
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ops-page-sub > h1 { display: inline; margin-inline-end: 8px; font: inherit; font-weight: 600; color: var(--fg-strong); }
+.ops-page-lead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-block-end: 8px; }
+.ops-page-lead > .ops-page-sub { margin: 0; }
+.ops-page-lead > :where(button, .ops-page-actions) { margin-inline-start: auto; }
+.ops-page-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ops-filter-bar { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 20px; margin-bottom: 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 /* ops-filter-compact：控件较多时的紧凑变体，缩小间距/字号/内距，尽量让整排筛选在一行放下。
    win-bar 靠 margin-left:auto 顶到最右，填满右侧空白。窄屏放不下时仍会自然折行。 */
@@ -265,6 +286,25 @@ body.ops-modal-open { overflow: hidden; }
 .ops-readonly-disabled { opacity: .5; cursor: not-allowed; }
 /* button 用原生 disabled 阻止点击并保留 title 悬浮；非 button（如 toggle span）靠 pointer-events 阻断点击 */
 .ops-readonly-disabled:not(button):not(input):not(select):not(textarea) { pointer-events: none; }
+
+/* ==================================================================
+   SPA 兼容承载
+   旧 Feature 页面在 SPA 外壳的同源 iframe 中运行时不再渲染旧侧栏和顶栏。
+   ================================================================== */
+body.ops-embed { min-height: 100%; }
+body.ops-embed .ops-main {
+  margin-left: 0;
+  margin-top: 0;
+  width: 100%;
+  height: 100vh !important;
+  min-height: 100vh;
+  padding: 24px;
+}
+/* SPA 已经有内容边距，不再在页首说明上方叠一层大留白。 */
+body.ops-embed .ops-main:where(:has(> :is(.ops-page-sub, .ops-page-lead))) {
+  padding-block-start: 8px;
+  padding-inline: clamp(12px, 3.2vw, 24px);
+}
 
 /* ==================================================================
    移动端适配（单断点 768px）——以下所有规则仅影响 ≤768px；

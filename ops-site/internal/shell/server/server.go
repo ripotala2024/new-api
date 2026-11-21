@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/dingtalk"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
 )
 
@@ -30,6 +32,7 @@ type Options struct {
 	Deps          shell.Deps
 	Authz         *authz.Store // 可选：RBAC 授权存储；nil 时保持旧行为
 	AllFeatureIDs []string     // 所有 feature ID，供 admin 角色矩阵使用
+	DingTalk      *dingtalk.Authenticator
 }
 
 // Server 持有装配好的 mux 与注册的 jobs。
@@ -81,6 +84,16 @@ func New(opts Options) *Server {
 	}
 	s.mux.HandleFunc("/login", opts.Auth.LoginHandler(opts.AdminUser, opts.AdminPass, verify))
 	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(mustStaticSub()))))
+	// 钉钉小程序登录使用一次性 authCode 换取本地 Bearer Session。
+	s.mux.HandleFunc("POST /api/dingtalk/miniapp/login", s.handleDingTalkMiniAppLogin)
+	s.mux.HandleFunc("GET /api/dingtalk/miniapp/bootstrap", s.handleDingTalkMiniAppBootstrap)
+	s.mux.HandleFunc("GET /api/dingtalk/miniapp/web-session", s.handleDingTalkMiniAppWebSession)
+	s.mux.HandleFunc("GET /api/dingtalk/miniapp/web-login", s.handleDingTalkMiniAppWebLogin)
+	// React SPA 入口：外壳自身受认证保护，静态资源继续由 /static/ 提供。
+	s.mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/app/", http.StatusPermanentRedirect)
+	})
+	s.mux.Handle("/app/", http.StripPrefix("/app/", http.FileServer(http.FS(mustAppSub()))))
 	// 受保护的共享端点：站点下拉列表（仅 {id,name}，不含 SK），各 feature UI 复用。
 	s.mux.HandleFunc("GET /api/stations", s.stationsHandler)
 	// 受保护的共享端点：已启用功能导航。
@@ -102,7 +115,7 @@ func New(opts Options) *Server {
 		}
 		s.nav = append(s.nav, navItem{ID: f.ID(), Title: f.Title(), Path: "/f/" + f.ID() + "/"})
 	}
-	// 首页：重定向到首个已启用 feature（无 feature 时返回提示页）。
+	// 首页进入持久化 SPA 外壳，旧 Feature 页面由 SPA 的 iframe 兼容承载。
 	s.mux.HandleFunc("GET /{$}", s.handleRoot)
 
 	// 管理控制台：仅当 Authz 启用时挂载，每个 handler 首行自校验超管。
@@ -118,8 +131,14 @@ func New(opts Options) *Server {
 func (s *Server) gate() http.Handler {
 	protected := s.opts.Auth.Require(http.HandlerFunc(s.authzGate))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/login" || strings.HasPrefix(r.URL.Path, "/static/") {
+		if r.URL.Path == "/login" || strings.HasPrefix(r.URL.Path, "/static/") ||
+			r.URL.Path == "/api/dingtalk/miniapp/login" || r.URL.Path == "/api/dingtalk/miniapp/web-login" {
 			s.mux.ServeHTTP(w, r)
+			return
+		}
+		// Bearer Session 供钉钉小程序直接访问现有 feature API，并继续经过同一套 RBAC。
+		if s.dingTalkUser(r) != "" {
+			s.authzGate(w, r)
 			return
 		}
 		protected.ServeHTTP(w, r)
@@ -227,15 +246,20 @@ func (s *Server) serveWithAudit(w http.ResponseWriter, r *http.Request, user, fe
 
 // currentUser 从 cookie 解析已登录用户名。
 func (s *Server) currentUser(r *http.Request) string {
-	ck, err := r.Cookie(auth.CookieName)
-	if err != nil {
+	if ck, err := r.Cookie(auth.CookieName); err == nil {
+		if u, ok := s.opts.Auth.Verify(ck.Value); ok {
+			return u
+		}
+	}
+	return s.dingTalkUser(r)
+}
+
+func (s *Server) dingTalkUser(r *http.Request) string {
+	if s.opts.DingTalk == nil {
 		return ""
 	}
-	u, ok := s.opts.Auth.Verify(ck.Value)
-	if !ok {
-		return ""
-	}
-	return u
+	user, _ := s.opts.DingTalk.VerifyRequest(r)
+	return user
 }
 
 // statusRecorder 包装 ResponseWriter，捕获写入的状态码。
@@ -376,6 +400,86 @@ func (s *Server) handleNav(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
+// handleDingTalkMiniAppLogin 使用一次性 authCode 换取本地 Bearer Session。
+func (s *Server) handleDingTalkMiniAppLogin(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DingTalk == nil {
+		http.Error(w, "DingTalk miniapp auth is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	var req struct {
+		AuthCode string `json:"auth_code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	result, err := s.opts.DingTalk.Login(r.Context(), req.AuthCode)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	writeJSON(w, result)
+}
+
+// handleDingTalkMiniAppWebSession creates a short-lived one-time handoff for the Web SPA.
+func (s *Server) handleDingTalkMiniAppWebSession(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DingTalk == nil {
+		http.Error(w, "DingTalk miniapp auth is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	value := strings.TrimSpace(r.Header.Get("Authorization"))
+	if !strings.HasPrefix(value, "Bearer ") {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	code, ok := s.opts.DingTalk.CreateWebHandoff(strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	writeJSON(w, map[string]string{
+		"path": "/api/dingtalk/miniapp/web-login?code=" + url.QueryEscape(code),
+	})
+}
+
+// handleDingTalkMiniAppWebLogin consumes a one-time code and establishes the normal Web cookie.
+func (s *Server) handleDingTalkMiniAppWebLogin(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DingTalk == nil || s.opts.Auth == nil {
+		http.Error(w, "DingTalk miniapp auth is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	username, ok := s.opts.DingTalk.ConsumeWebHandoff(r.URL.Query().Get("code"))
+	if !ok {
+		http.Error(w, "invalid or expired web handoff", http.StatusUnauthorized)
+		return
+	}
+	expiresAt := time.Now().Add(12 * time.Hour)
+	http.SetCookie(w, &http.Cookie{
+		Name: auth.CookieName, Value: s.opts.Auth.Sign(username, expiresAt), Path: "/",
+		Expires: expiresAt, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode,
+	})
+	http.Redirect(w, r, "/app/", http.StatusFound)
+}
+
+// handleDingTalkMiniAppBootstrap 返回小程序启动所需的用户、权限和站点摘要。
+func (s *Server) handleDingTalkMiniAppBootstrap(w http.ResponseWriter, r *http.Request) {
+	type stationView struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	stations := []stationView{}
+	if s.opts.Deps.Stations != nil {
+		for _, st := range s.opts.Deps.Stations.All() {
+			stations = append(stations, stationView{ID: st.ID, Name: st.Name})
+		}
+	}
+	writeJSON(w, map[string]any{
+		"user":     map[string]string{"username": s.currentUser(r)},
+		"features": s.visibleNav(r),
+		"stations": stations,
+	})
+}
+
 // handleLogout 清除会话 cookie 并 302 跳 /login。
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
@@ -385,14 +489,9 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusFound)
 }
 
-// handleRoot 把 / 重定向到首个启用的 feature；无 feature 时返回提示页。
+// handleRoot 把 / 重定向到持久化 SPA 外壳。
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
-	if len(s.nav) > 0 {
-		http.Redirect(w, r, s.nav[0].Path, http.StatusFound)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(`<!doctype html><meta charset="utf-8"><p>未启用任何功能模块（OPS_FEATURES 为空）。</p>`))
+	http.Redirect(w, r, "/app/", http.StatusFound)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -406,6 +505,15 @@ func (s *Server) Jobs() []jobs.Job { return s.jobs }
 // mustStaticSub 返回 static/ 子文件系统（剥掉 embed 根下的 static 前缀）。
 func mustStaticSub() fs.FS {
 	sub, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		panic(err)
+	}
+	return sub
+}
+
+// mustAppSub 返回 React SPA 的 app/ 子文件系统。
+func mustAppSub() fs.FS {
+	sub, err := fs.Sub(staticFS, "static/app")
 	if err != nil {
 		panic(err)
 	}

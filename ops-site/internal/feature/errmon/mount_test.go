@@ -90,12 +90,6 @@ func TestMountServesStaticAssets(t *testing.T) {
 			"detailDrawer",         // 抽屉容器
 			"logsById",             // 行缓存
 		}},
-		{"/f/errmon/ui/errmon.css", []string{
-			"em-card",     // 列表卡片
-			"em-tabbar",   // 详情三视角 Tab
-			"ops-drawer",  // 日志详情抽屉（自日志归集搬运）
-			"ops-detail-", // 抽屉内的详情卡片
-		}},
 	}
 	for _, tc := range cases {
 		t.Run(path.Base(tc.path), func(t *testing.T) {
@@ -484,34 +478,10 @@ func TestDetailPageScriptsHaveNoNameCollision(t *testing.T) {
 	}
 }
 
-// TestDrawerCSSHasNoDuplicateRules 兜住「合并 CSS 时与既有规则撞名」。
-//
-// 曾真实发生：搬运时把日志归集的 .ops-drawer-* / .ops-detail-grid 整段追加，
-// 而 errmon.css 本就有同名规则，后者覆盖前者——其中 .ops-detail-grid 被覆盖成
-// 无 gap 的单列，卡片全贴在一起。重复定义是这类覆盖的根因，直接禁掉。
-//
-// .ops-drawer-panel 是有意的例外：只补既有定义没有的入场过渡。
-func TestDrawerCSSHasNoDuplicateRules(t *testing.T) {
-	css, err := uiFS.ReadFile("ui/errmon.css")
-	require.NoError(t, err)
-
-	allowed := map[string]bool{".ops-drawer-panel": true}
-	seen := map[string]int{}
-	for _, line := range strings.Split(string(css), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, ".ops-") || !strings.Contains(line, "{") {
-			continue
-		}
-		sel := strings.TrimSpace(line[:strings.Index(line, "{")])
-		// 只看单一选择器行，逗号组合与嵌套不在此检查范围。
-		if strings.ContainsAny(sel, ",:") {
-			continue
-		}
-		seen[sel]++
-	}
-	for sel, n := range seen {
-		if n > 1 && !allowed[sel] {
-			t.Errorf("%s 被定义 %d 次，重复规则会互相覆盖（如卡片 gap 丢失）", sel, n)
-		}
+// TestUIUsesCentralTailwindLayer 验证列表页和详情页使用共享 Tailwind 样式层。
+func TestUIUsesCentralTailwindLayer(t *testing.T) {
+	for _, html := range []string{string(indexHTML), string(detailHTML)} {
+		assert.Contains(t, html, "/static/tailwind.css")
+		assert.NotContains(t, html, "errmon.css")
 	}
 }
