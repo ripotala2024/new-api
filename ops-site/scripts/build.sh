@@ -28,6 +28,12 @@ cd ..
 rm -rf internal/shell/server/static/app
 mkdir -p internal/shell/server/static/app
 cp -r web/dist/* internal/shell/server/static/app/
+TAILWIND_CSS=$(find web/dist/assets -maxdepth 1 -type f -name '*.css' -print -quit)
+if [[ -z "${TAILWIND_CSS}" || ! -f "${TAILWIND_CSS}" ]]; then
+  echo "Tailwind CSS bundle not found" >&2
+  exit 1
+fi
+cp "${TAILWIND_CSS}" internal/shell/server/static/tailwind.css
 
 echo "==> Building Go binary..."
 mkdir -p bin
