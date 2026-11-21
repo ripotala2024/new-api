@@ -784,8 +784,15 @@
   }
 
   function init() {
-    // window.OPS_EMBED_NO_CHROME=true：页面作为其它 ops-site 页面内嵌 iframe 的子文档（如
-    // datasource 三 Tab 子页），跳过侧栏/顶栏渲染避免双重 chrome；OpsUI 与弹窗滚动锁仍需保留。
+    // SPA 外壳通过同源 iframe 兼容承载旧 Feature 页面。iframe 内自动跳过旧 chrome，
+    // 同时保留 OpsUI、权限缓存和弹窗滚动锁。
+    let inFrame = false;
+    try { inFrame = window.top !== window.self; } catch (_) { inFrame = true; }
+    if (inFrame) {
+      window.OPS_EMBED_NO_CHROME = true;
+      document.body.classList.add("ops-embed");
+    }
+
     if (!window.OPS_EMBED_NO_CHROME) {
       render();
     } else {
