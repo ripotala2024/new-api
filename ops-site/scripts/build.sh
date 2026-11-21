@@ -18,15 +18,16 @@ bash ./scripts/check_audit_not_bypassed.sh
 # 铁律 8 静态扫描：auth middleware 不可绕过（Story 0.8）
 bash ./scripts/check_auth_middleware.sh
 
-echo "==> Building frontend..."
+echo "==> Installing and building Web SPA..."
 cd web
-bun run build
+npm ci
+npm run build
 
-echo "==> Syncing frontend dist to internal/server/web_dist..."
+echo "==> Syncing Web SPA dist to Go embed directory..."
 cd ..
-rm -rf internal/server/web_dist/*
-cp -r web/dist/* internal/server/web_dist/
-touch internal/server/web_dist/.gitkeep
+rm -rf internal/shell/server/static/app
+mkdir -p internal/shell/server/static/app
+cp -r web/dist/* internal/shell/server/static/app/
 
 echo "==> Building Go binary..."
 mkdir -p bin
