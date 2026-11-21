@@ -488,11 +488,16 @@ Go build 前必须完成：
 
 ~~~text
 npm install -g dingtalk-design-cli
+
+# 新项目初始化时使用
 ding init -o dingtalk-miniapp
-ding dev
-ding lint
-ding preview
-ding upload
+
+# 本仓库已有脚手架，进入目录后使用
+cd ops-site/dingtalk-miniapp
+npm run dev
+npm run lint
+npm run preview
+npm run upload
 ~~~
 
 小程序使用独立发布流程：
