@@ -5,19 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>关联系统 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
-<style>
-/* 主区占满，iframe 铺满可用高度 */
-.ops-main.portal-view{padding:0;display:flex;flex-direction:column;height:calc(100vh - var(--topbar-h,56px));min-height:0;}
-.pv-frame-wrap{position:relative;flex:1 1 auto;min-height:0;background:#f8fafc;}
-.pv-frame-wrap iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff;}
-/* 失败/空态浮层 */
-.pv-overlay{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(248,250,252,.96);text-align:center;padding:24px;z-index:2;}
-.pv-overlay.show{display:flex;}
-.pv-overlay .pv-title{font-size:15px;font-weight:600;color:#334155;}
-.pv-overlay .pv-desc{font-size:13px;color:#64748b;max-width:420px;line-height:1.6;}
-</style>
+<link rel="stylesheet" href="/static/tailwind.css">
 </head>
-<body class="ops-shell">
+<body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="datasource-view">
 <main class="ops-main portal-view">
   <div class="pv-frame-wrap" id="pv-frame-wrap">
     <div class="pv-overlay" id="pv-overlay">
@@ -200,6 +190,15 @@
   // 的站点不能因为一次后台校准而重载。
   var allSites = [];
   var bootstrapped = false;
+
+  // SPA 顶栏只传站点 ID；承载页仍负责用已授权的站点列表选择和复用 iframe。
+  window.OPS_SELECT_LINKED_SITE = function (sid) {
+    id = sid;
+    if (!bootstrapped) return;
+    var site = (sid && allSites.find(function (s) { return String(s.id) === sid; }))
+      || window.OpsPortalSites.visible(allSites)[0];
+    if (site && String(site.id) !== activeId) loadSite(site);
+  };
 
   function applySites(sites) {
     allSites = sites || [];

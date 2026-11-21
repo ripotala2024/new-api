@@ -34,6 +34,7 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/config"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/dingtalk"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/localstore"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/notify"
@@ -198,6 +199,11 @@ func runServe(cfg *config.Config) error {
 
 	authMgr := auth.New(cfg.SessionKey)
 	deps.Actor = func(r *http.Request) string { return getUserFromRequest(r, authMgr) }
+
+	dingTalkAuth, err := dingtalk.NewFromEnv(&http.Client{Timeout: 15 * time.Second}, cfg.SessionKey)
+	if err != nil {
+		return fmt.Errorf("init dingtalk miniapp auth: %w", err)
+	}
 	// authz 库 + Store（放在 buildDeps 之后、New 之前）。
 	authzDB, err := store.DB(authz.NS, authz.Migrations())
 	if err != nil {
@@ -237,6 +243,7 @@ func runServe(cfg *config.Config) error {
 		Deps:          deps,
 		Authz:         authzStore,
 		AllFeatureIDs: featIDs,
+		DingTalk:      dingTalkAuth,
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

@@ -67,8 +67,7 @@ func TestMountServesIndexPage(t *testing.T) {
 	assert.Contains(t, body, `id="rule-modal"`, "新增/编辑弹窗必须存在")
 }
 
-// 静态资源走 /f/logsync/ui/ 路由。index.html 里硬编码了这些 URL，
-// StripPrefix 前缀写错会 404、整页失效，而后端 handler 单测发现不了。
+// 业务脚本走 /f/logsync/ui/ 路由，共享样式由 /static/tailwind.css 提供。
 func TestMountServesStaticAssets(t *testing.T) {
 	mux, _ := mountWithDB(t)
 	cases := []struct {
@@ -80,10 +79,6 @@ func TestMountServesStaticAssets(t *testing.T) {
 			"/rules",               // 规则 CRUD
 			"/run",                 // 立即同步
 			"/reset",               // 重置位点
-		}},
-		{"/f/logsync/ui/logsync.css", []string{
-			"ls-route",  // 同步方向列
-			"ls-cursor", // 同步进度列
 		}},
 	}
 	for _, tc := range cases {

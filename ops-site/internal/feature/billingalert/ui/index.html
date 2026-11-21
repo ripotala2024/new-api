@@ -5,13 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>扣费异常预警 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
-<link rel="stylesheet" href="/f/billingalert/ui/style.css?v=5">
+<link rel="stylesheet" href="/static/tailwind.css">
 </head>
-<body class="ops-shell">
+<body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="billingalert">
 <main class="ops-main billing-alert">
-  <header class="ba-header">
-    <div><h1>扣费异常预警</h1><p>核对异常请求的用量与扣费，确认后再调账。</p></div>
-    <div class="ba-scope"><strong>监测范围</strong><span>仅业务站（非主站） · 每 60 秒采集</span></div>
+  <header class="ops-page-sub">
+    <h1>扣费异常预警</h1>
+    <span>核对异常请求的用量与扣费，确认后再调账 · 仅监测业务站（非主站），每 60 秒采集</span>
   </header>
   <section class="ops-card ba-card" aria-label="扣费异常记录">
     <div class="ba-toolbar">

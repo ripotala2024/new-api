@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
@@ -51,7 +52,7 @@ func TestFeaturesNavReflectsMounted(t *testing.T) {
 	}
 }
 
-// TestRootRedirectsWhenEnabled 验证 / 重定向到首个已挂载 feature。
+// TestRootRedirectsWhenEnabled 验证 / 重定向到持久化 SPA 外壳。
 func TestRootRedirectsWhenEnabled(t *testing.T) {
 	all := []shell.Feature{fakeFeature{id: "modeltest"}}
 	srv := newTestServer(all)
@@ -61,8 +62,30 @@ func TestRootRedirectsWhenEnabled(t *testing.T) {
 	if rec.Code != http.StatusFound {
 		t.Fatalf("/ code=%d, want 302", rec.Code)
 	}
-	if loc := rec.Header().Get("Location"); loc != "/f/modeltest/" {
-		t.Errorf("/ redirect=%q, want /f/modeltest/", loc)
+	if loc := rec.Header().Get("Location"); loc != "/app/" {
+		t.Errorf("/ redirect=%q, want /app/", loc)
+	}
+}
+
+// TestAppRouteServesEmbeddedSPA 验证 /app/ 返回已嵌入 Go 的 SPA 入口。
+func TestAppRouteServesEmbeddedSPA(t *testing.T) {
+	srv := newTestServer([]shell.Feature{fakeFeature{id: "modeltest"}})
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedReq(t, srv, "/app/"))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "id=\"root\"")
+}
+
+// TestSharedTailwindServesErrmonStyles 验证报错监控迁移到共享路径后，列表、详情和抽屉的样式仍可加载。
+func TestSharedTailwindServesErrmonStyles(t *testing.T) {
+	srv := newTestServer(nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/tailwind.css", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Header().Get("Content-Type"), "text/css")
+	for _, selector := range []string{".em-card", ".em-tabbar", ".ops-drawer", ".ops-detail-"} {
+		assert.Contains(t, rec.Body.String(), selector)
 	}
 }
 
@@ -91,4 +114,3 @@ func TestNav_ReadonlyUserNoAdminGroup(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	require.NotContains(t, rec.Body.String(), "系统管理")
 }
-

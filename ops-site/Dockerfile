@@ -1,6 +1,23 @@
 # ============================================================
-# Stage 1: 编译 Go 二进制 (golang:alpine + 中国镜像)
-# 纯 Go 外壳：静态资源走 embed，无前端构建阶段。
+# Stage 1: 构建 Web SPA
+# Tailwind 产物会在 Go 编译前复制到 embed 静态目录。
+# ============================================================
+FROM node:24-alpine AS web-builder
+
+WORKDIR /build/web
+
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+
+COPY web/ ./
+# Tailwind 需要扫描 legacy Feature 页面中的工具类。
+COPY internal/feature/ /build/internal/feature/
+COPY internal/shell/server/ /build/internal/shell/server/
+RUN npm run build && \
+    cp dist/assets/*.css dist/tailwind.css
+
+# ============================================================
+# Stage 2: 编译 Go 二进制
 # ============================================================
 FROM golang:alpine AS builder
 
@@ -15,18 +32,21 @@ ENV GOPROXY=https://goproxy.cn,direct \
 
 WORKDIR /build
 
-# 先拷模块文件下载依赖，利用 layer 缓存
 COPY go.mod go.sum ./
 RUN go mod download
 
-# 拷后端源码（static 经 //go:embed 打进二进制）
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
+
+# 前端静态资源进入 Go embed 目录
+COPY --from=web-builder /build/web/dist/index.html ./internal/shell/server/static/app/index.html
+COPY --from=web-builder /build/web/dist/assets/ ./internal/shell/server/static/app/assets/
+COPY --from=web-builder /build/web/dist/tailwind.css ./internal/shell/server/static/tailwind.css
 
 RUN go build -ldflags "-s -w -X 'main.version=${VERSION}'" -o ops-site ./cmd/ops-site
 
 # ============================================================
-# Stage 2: 运行时镜像 (debian:bookworm-slim)
+# Stage 3: 运行时镜像
 # ============================================================
 FROM debian:bookworm-slim
 
@@ -36,14 +56,11 @@ RUN apt-get update && \
 
 WORKDIR /app
 
-# 二进制（运营站点/号池入口/令牌均走统一数据源库 ds_operate_stations，经 OPS_SECRET_KEY 加密，不进镜像）
 COPY --from=builder /build/ops-site /app/ops-site
 
-# 本地 SQLite 分库目录
 VOLUME ["/app/data"]
 
 EXPOSE 3002
 
-# 默认启动 serve；--env 缺省读进程环境变量，运营站点从 /app/data 下 SQLite 加载
 ENTRYPOINT ["/app/ops-site"]
 CMD ["serve"]

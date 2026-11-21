@@ -5,22 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>关联系统 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
-<style>
-body.ops-embed{min-height:100vh;}
-.ops-embed .ops-main{margin:0;padding:0;width:100%;min-height:100vh;}
-
-/* 窄屏且顶层打开（底部 tab「系统」的落点）时本页是访问入口而非维护页：
-   隐藏站点维护 UI、换一句面向访问的说明。两者都用媒体查询而非 JS 改 DOM，
-   拖回桌面宽度时自动恢复成完整的维护页。 */
-.lk-sub-mobile{display:none;}
-@media (max-width:768px){
-  body.lk-standalone .ops-filter-bar{display:none;}
-  body.lk-standalone .lk-sub-pc{display:none;}
-  body.lk-standalone .lk-sub-mobile{display:block;}
-}
-</style>
+<link rel="stylesheet" href="/static/tailwind.css">
 </head>
-<body class="ops-shell ops-embed">
+<body class="ops-shell bg-slate-50 text-slate-800 ops-embed" data-ops-page="datasource-linked">
 <main class="ops-main">
   <div class="ops-page-sub lk-sub-pc">关联系统站点维护，供侧栏「关联系统」顶部 TAB 内嵌导航；仅存名称/URL/图标/区域/排序/状态，无凭据</div>
   <div class="ops-page-sub lk-sub-mobile">点击卡片在新标签打开对应系统</div>

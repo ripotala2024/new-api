@@ -5,26 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>数据源设置 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
-<style>
-.ops-main.ds-main{padding:0;display:flex;flex-direction:column;height:calc(100vh - var(--topbar-h,60px));min-height:0;}
-.ds-tabbar{display:flex;gap:6px;padding:14px 20px 0;flex:0 0 auto;background:var(--bg);}
-.ds-tabbar .ops-tab{padding:8px 18px;font-size:13px;}
-.ds-frame-wrap{position:relative;flex:1 1 auto;min-height:0;padding:14px 20px 20px;}
-.ds-frame-wrap iframe{position:absolute;inset:14px 20px 20px;width:calc(100% - 40px);height:calc(100% - 34px);border:0;background:transparent;}
-
-@media (max-width:768px){
-  /* 五个 tab 合计宽度远超 390px 视口（四个时已溢出 8px）。
-     承接分段条范式：横向可滚而非换行——换行会把 iframe 可用高度再压一行。 */
-  .ds-tabbar{overflow-x:auto;-webkit-overflow-scrolling:touch;padding:10px 12px 0;}
-  .ds-tabbar .ops-tab{flex:0 0 auto;}
-  /* 顶栏窄屏是 52px（--m-topbar-h），这里的 100vh - 60px 会多扣 8px。 */
-  .ops-main.ds-main{height:calc(100vh - var(--m-topbar-h));}
-  .ds-frame-wrap{padding:10px 12px 12px;}
-  .ds-frame-wrap iframe{inset:10px 12px 12px;width:calc(100% - 24px);height:calc(100% - 22px);}
-}
-</style>
+<link rel="stylesheet" href="/static/tailwind.css">
 </head>
-<body class="ops-shell">
+<body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="datasource">
 <main class="ops-main ds-main">
   <div class="ds-tabbar" id="dsTabs">
     <button class="ops-tab" data-tab="operate">运营站点</button>
