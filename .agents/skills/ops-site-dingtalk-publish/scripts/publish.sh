@@ -22,6 +22,19 @@ ALLOW_DIRTY=0
 SKIP_LINT=0
 YES=0
 DEBUG=0
+CLI_CONFIG_BACKUP=""
+CLI_CONFIG_ACTIVE=0
+
+cleanup_cli_config() {
+  [[ "$CLI_CONFIG_ACTIVE" -eq 1 ]] || return 0
+  if [[ -n "$CLI_CONFIG_BACKUP" ]]; then
+    mv -f "$CLI_CONFIG_BACKUP" "$MINIAPP_DIR/ding.config.json" 2>/dev/null || true
+  else
+    rm -f "$MINIAPP_DIR/ding.config.json"
+  fi
+  CLI_CONFIG_ACTIVE=0
+}
+trap cleanup_cli_config EXIT
 
 usage() {
   cat <<'EOF'
@@ -107,7 +120,9 @@ parse_options() {
 }
 
 check_credentials() {
-  if [[ -n "$MINI_APP_ID" && -n "$API_TOKEN" ]]; then
+  if [[ -n "$MINI_APP_ID" || -n "$API_TOKEN" ]]; then
+    [[ -n "$MINI_APP_ID" && -n "$API_TOKEN" ]] ||
+      die "DINGTALK_MINI_APP_ID and DINGTALK_API_TOKEN must be provided together"
     return 0
   fi
 
@@ -169,24 +184,51 @@ run_lint() {
   (cd "$MINIAPP_DIR" && npm run lint)
 }
 
+prepare_cli_config() {
+  [[ -n "$MINI_APP_ID" && -n "$API_TOKEN" ]] || return 0
+
+  local config="$MINIAPP_DIR/ding.config.json"
+  if [[ -f "$config" ]]; then
+    CLI_CONFIG_BACKUP="$(mktemp)"
+    cp "$config" "$CLI_CONFIG_BACKUP"
+  fi
+
+  node - "$config" "$MINI_APP_ID" "$API_TOKEN" <<'NODE'
+const fs = require('fs');
+const [file, miniAppId, token] = process.argv.slice(2);
+let config = {};
+if (fs.existsSync(file)) {
+  config = JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+config.type = config.type || 'mp';
+config.miniAppId = miniAppId;
+config.token = token;
+fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
+NODE
+  chmod 600 "$config"
+  CLI_CONFIG_ACTIVE=1
+}
+
 run_ding() {
   local action="$1"
   shift
   local args=("$action")
 
-  if [[ -n "$MINI_APP_ID" ]]; then
-    args+=(--miniAppId "$MINI_APP_ID")
-  fi
-  if [[ -n "$API_TOKEN" ]]; then
-    args+=(--token "$API_TOKEN")
-  fi
   if [[ "$action" == "preview" ]]; then
     [[ -n "$PREVIEW_PAGE" ]] && args+=(--page "$PREVIEW_PAGE")
     [[ -n "$PREVIEW_QUERY" ]] && args+=(--query "$PREVIEW_QUERY")
     [[ "$DEBUG" -eq 1 ]] && args+=(--debug)
   fi
 
-  (cd "$MINIAPP_DIR" && ding "${args[@]}")
+  prepare_cli_config
+  local status=0
+  if (cd "$MINIAPP_DIR" && ding "${args[@]}"); then
+    status=0
+  else
+    status=$?
+  fi
+  cleanup_cli_config
+  return "$status"
 }
 
 run_preview() {
