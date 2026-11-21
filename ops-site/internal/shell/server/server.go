@@ -81,6 +81,11 @@ func New(opts Options) *Server {
 	}
 	s.mux.HandleFunc("/login", opts.Auth.LoginHandler(opts.AdminUser, opts.AdminPass, verify))
 	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(mustStaticSub()))))
+	// React SPA 入口：外壳自身受认证保护，静态资源继续由 /static/ 提供。
+	s.mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/app/", http.StatusPermanentRedirect)
+	})
+	s.mux.Handle("/app/", http.StripPrefix("/app/", http.FileServer(http.FS(mustAppSub()))))
 	// 受保护的共享端点：站点下拉列表（仅 {id,name}，不含 SK），各 feature UI 复用。
 	s.mux.HandleFunc("GET /api/stations", s.stationsHandler)
 	// 受保护的共享端点：已启用功能导航。
@@ -102,7 +107,7 @@ func New(opts Options) *Server {
 		}
 		s.nav = append(s.nav, navItem{ID: f.ID(), Title: f.Title(), Path: "/f/" + f.ID() + "/"})
 	}
-	// 首页：重定向到首个已启用 feature（无 feature 时返回提示页）。
+	// 首页进入持久化 SPA 外壳，旧 Feature 页面由 SPA 的 iframe 兼容承载。
 	s.mux.HandleFunc("GET /{$}", s.handleRoot)
 
 	// 管理控制台：仅当 Authz 启用时挂载，每个 handler 首行自校验超管。
@@ -385,14 +390,9 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusFound)
 }
 
-// handleRoot 把 / 重定向到首个启用的 feature；无 feature 时返回提示页。
+// handleRoot 把 / 重定向到持久化 SPA 外壳。
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
-	if len(s.nav) > 0 {
-		http.Redirect(w, r, s.nav[0].Path, http.StatusFound)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(`<!doctype html><meta charset="utf-8"><p>未启用任何功能模块（OPS_FEATURES 为空）。</p>`))
+	http.Redirect(w, r, "/app/", http.StatusFound)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -406,6 +406,15 @@ func (s *Server) Jobs() []jobs.Job { return s.jobs }
 // mustStaticSub 返回 static/ 子文件系统（剥掉 embed 根下的 static 前缀）。
 func mustStaticSub() fs.FS {
 	sub, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		panic(err)
+	}
+	return sub
+}
+
+// mustAppSub 返回 React SPA 的 app/ 子文件系统。
+func mustAppSub() fs.FS {
+	sub, err := fs.Sub(staticFS, "static/app")
 	if err != nil {
 		panic(err)
 	}
