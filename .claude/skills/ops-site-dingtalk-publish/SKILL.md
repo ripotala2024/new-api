@@ -1,6 +1,6 @@
 ---
 name: ops-site-dingtalk-publish
-description: Publish the native ops-site DingTalk miniapp through the official DingTalk Design CLI. Use when the user asks to release, upload, preview, generate a preview QR code, verify, or standardize the DingTalk miniapp publishing workflow in new-api.
+description: Publish the native ops-site DingTalk miniapp through the official DingTalk Design CLI using the project .env configuration. Use when the user asks to release, upload, preview, generate a preview QR code, verify, or standardize the DingTalk miniapp publishing workflow in new-api.
 ---
 
 # ops-site DingTalk miniapp publish
@@ -10,23 +10,12 @@ This skill is the standard release workflow for the native miniapp in
 
 ## Required workflow
 
-1. Run the preflight check.
-2. Run the miniapp lint script.
-3. Generate a DingTalk preview package when the user asks for a preview or when release verification requires it.
-4. Run the external upload only after the user has explicitly requested publishing and the command includes `--yes`.
-5. Report the command outcome, DingTalk version output, and any unresolved setup requirement. Never print API tokens or AppSecrets.
-
-The implementation script is:
-
-```text
-.claude/skills/ops-site-dingtalk-publish/scripts/publish.sh
-```
-
-The mirrored Codex location is:
-
-```text
-.agents/skills/ops-site-dingtalk-publish/scripts/publish.sh
-```
+1. Read `ops-site/dingtalk-miniapp/.env` locally. Do not ask the user to put credentials in JSON.
+2. Run the preflight check.
+3. Run the miniapp lint script.
+4. Generate a DingTalk preview package when the user asks for a preview or when release verification requires it.
+5. Run the external upload only after the user has explicitly requested publishing and the command includes `--yes`.
+6. Report the command outcome and DingTalk version output. Never print API tokens, AppSecrets, or server SKs.
 
 ## Standard commands
 
@@ -41,34 +30,41 @@ bash .claude/skills/ops-site-dingtalk-publish/scripts/publish.sh publish --yes
 
 Use `--allow-dirty` only when the user explicitly wants to publish uncommitted miniapp changes. Use `--skip-lint` only when a prior lint result is available for the exact same source state.
 
-## Credentials
+## Configuration
 
-The CLI reads `miniAppId` and `token` from the ignored local
-`ops-site/dingtalk-miniapp/ding.config.json`. For CI or one-off releases, pass
-them through environment variables or flags:
+The only persistent release configuration is:
 
-```bash
-DINGTALK_MINI_APP_ID=... DINGTALK_API_TOKEN=... \
-  bash .claude/skills/ops-site-dingtalk-publish/scripts/publish.sh preview
+```text
+ops-site/dingtalk-miniapp/.env
 ```
 
-The script never writes credentials to Git and does not echo them. The Go service
-credentials used by the running miniapp are separate and stay in server-side
-environment variables.
+Start from `.env.example`:
+
+```bash
+cp ops-site/dingtalk-miniapp/.env.example ops-site/dingtalk-miniapp/.env
+```
+
+Required values are:
+
+- `DINGTALK_API_BASE_URL`
+- `DINGTALK_CORP_ID`
+- `DINGTALK_MINI_APP_ID`
+- `DINGTALK_API_TOKEN`
+
+The wrapper temporarily generates the JSON metadata required by the DingTalk CLI and a runtime `app.js`, then restores and removes them. Those generated files are not project configuration and must never be committed.
 
 ## Preflight rules
 
 The check verifies:
 
 - Node.js, npm and the global `ding` CLI are available.
-- The miniapp JSON files parse.
+- The miniapp JSON metadata parses.
 - Node.js is at least 12.15.
-- `app.js` has an HTTPS API URL, a non-placeholder host and a configured CorpId.
+- `.env.example`, `app.js.template`, and the temporary-config runner exist.
 - The miniapp source is committed unless `--allow-dirty` is present.
-- DingTalk credentials are available for preview or upload.
+- HTTPS API URL, CorpId, miniAppId, and CLI token are available before preview or upload.
 
-The script runs `npm run lint` before preview or upload. The local lint script
-checks every JavaScript file without adding a dependency.
+The script runs `npm run lint` before preview or upload. The local lint script checks every JavaScript file without adding a dependency.
 
 ## DingTalk CLI boundary
 
