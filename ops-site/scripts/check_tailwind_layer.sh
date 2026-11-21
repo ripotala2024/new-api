@@ -12,6 +12,10 @@ while IFS= read -r file; do
     echo "Tailwind layer missing: $file" >&2
     missing=1
   fi
+  if rg -q '<style|/f/[^"]+\.css' "$file"; then
+    echo "Page-local stylesheet remains: $file" >&2
+    missing=1
+  fi
 done < <(rg -l '/static/shell\.css|/f/benchmark/ui/console\.css' internal/feature internal/shell --glob '*.html' --glob '*.go' | sort -u)
 
 if (( missing != 0 )); then
