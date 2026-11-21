@@ -10,7 +10,8 @@ COPY web/package.json web/package-lock.json ./
 RUN npm ci
 
 COPY web/ ./
-RUN npm run build
+RUN npm run build && \
+    cp dist/assets/*.css dist/tailwind.css
 
 # ============================================================
 # Stage 2: 编译 Go 二进制
@@ -36,6 +37,7 @@ COPY internal/ ./internal/
 
 # 前端静态资源进入 Go embed 目录
 COPY --from=web-builder /build/web/dist/ ./internal/shell/server/static/app/
+COPY --from=web-builder /build/web/dist/tailwind.css ./internal/shell/server/static/tailwind.css
 
 RUN go build -ldflags "-s -w -X 'main.version=${VERSION}'" -o ops-site ./cmd/ops-site
 
