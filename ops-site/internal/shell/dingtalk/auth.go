@@ -1,0 +1,293 @@
+package dingtalk
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const defaultAPIBaseURL = "https://api.dingtalk.com"
+
+var (
+	ErrNotConfigured = errors.New("dingtalk miniapp auth is not configured")
+	ErrUnmappedUser  = errors.New("dingtalk user is not mapped to an ops user")
+)
+
+// Config 配置钉钉小程序免登交换和本地 Bearer Session。
+type Config struct {
+	ClientID     string
+	ClientSecret string
+	APIBaseURL   string
+	SessionKey   []byte
+	UserMap      map[string]string
+	SessionTTL   time.Duration
+	HTTPClient   *http.Client
+}
+
+// LoginResult 是小程序登录接口返回值。
+type LoginResult struct {
+	Token     string `json:"token"`
+	ExpiresIn int64  `json:"expires_in"`
+	Username  string `json:"username"`
+	UserID    string  `json:"dingtalk_user_id"`
+}
+
+// Authenticator 负责钉钉授权码换取身份和本地 Bearer Session。
+type Authenticator struct {
+	client       *http.Client
+	clientID     string
+	clientSecret string
+	apiBaseURL   string
+	sessionKey   []byte
+	userMap      map[string]string
+	sessionTTL   time.Duration
+}
+
+// NewFromEnv 从环境变量构造认证器。
+// 未配置任何钉钉凭据时返回 nil,nil，便于旧部署继续启动。
+func NewFromEnv(client *http.Client, fallbackSessionKey []byte) (*Authenticator, error) {
+	clientID := strings.TrimSpace(os.Getenv("OPS_DINGTALK_CLIENT_ID"))
+	clientSecret := strings.TrimSpace(os.Getenv("OPS_DINGTALK_CLIENT_SECRET"))
+	rawMap := strings.TrimSpace(os.Getenv("OPS_DINGTALK_USER_MAP"))
+	if clientID == "" && clientSecret == "" && rawMap == "" {
+		return nil, nil
+	}
+	if clientID == "" || clientSecret == "" {
+		return nil, fmt.Errorf("%w: OPS_DINGTALK_CLIENT_ID and OPS_DINGTALK_CLIENT_SECRET are both required", ErrNotConfigured)
+	}
+
+	userMap, err := parseUserMap(rawMap)
+	if err != nil {
+		return nil, err
+	}
+	if len(userMap) == 0 {
+		return nil, fmt.Errorf("%w: OPS_DINGTALK_USER_MAP is required", ErrNotConfigured)
+	}
+
+	sessionKey := []byte(strings.TrimSpace(os.Getenv("OPS_DINGTALK_SESSION_KEY")))
+	if len(sessionKey) == 0 {
+		sessionKey = append([]byte(nil), fallbackSessionKey...)
+	}
+	if len(sessionKey) < 32 {
+		return nil, fmt.Errorf("%w: OPS_DINGTALK_SESSION_KEY or OPS_SESSION_KEY must be at least 32 bytes", ErrNotConfigured)
+	}
+
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	return New(Config{
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		APIBaseURL:   envOr("OPS_DINGTALK_API_BASE_URL", defaultAPIBaseURL),
+		SessionKey:   sessionKey,
+		UserMap:      userMap,
+		SessionTTL:   12 * time.Hour,
+		HTTPClient:   client,
+	})
+}
+
+// New 构造认证器，供测试和显式配置使用。
+func New(cfg Config) (*Authenticator, error) {
+	if cfg.ClientID == "" || cfg.ClientSecret == "" || len(cfg.SessionKey) < 32 || len(cfg.UserMap) == 0 {
+		return nil, ErrNotConfigured
+	}
+	if cfg.APIBaseURL == "" {
+		cfg.APIBaseURL = defaultAPIBaseURL
+	}
+	if cfg.SessionTTL <= 0 {
+		cfg.SessionTTL = 12 * time.Hour
+	}
+	if cfg.HTTPClient == nil {
+		cfg.HTTPClient = &http.Client{Timeout: 15 * time.Second}
+	}
+	return &Authenticator{
+		client:       cfg.HTTPClient,
+		clientID:     cfg.ClientID,
+		clientSecret: cfg.ClientSecret,
+		apiBaseURL:   strings.TrimRight(cfg.APIBaseURL, "/"),
+		sessionKey:   append([]byte(nil), cfg.SessionKey...),
+		userMap:      cfg.UserMap,
+		sessionTTL:   cfg.SessionTTL,
+	}, nil
+}
+
+// Login 使用一次性 authCode 换取钉钉用户身份，再签发本地 Bearer Session。
+func (a *Authenticator) Login(ctx context.Context, authCode string) (LoginResult, error) {
+	if a == nil {
+		return LoginResult{}, ErrNotConfigured
+	}
+	authCode = strings.TrimSpace(authCode)
+	if authCode == "" {
+		return LoginResult{}, errors.New("auth_code is required")
+	}
+
+	var token struct {
+		AccessToken string `json:"accessToken"`
+	}
+	err := a.requestJSON(ctx, http.MethodPost, a.apiBaseURL+"/v1.0/oauth2/userAccessToken", map[string]string{
+		"clientId":     a.clientID,
+		"clientSecret": a.clientSecret,
+		"code":         authCode,
+		"grantType":    "authorization_code",
+	}, "", &token)
+	if err != nil {
+		return LoginResult{}, fmt.Errorf("exchange dingtalk auth code: %w", err)
+	}
+	if token.AccessToken == "" {
+		return LoginResult{}, errors.New("dingtalk response did not include accessToken")
+	}
+
+	var info struct {
+		UserID    string `json:"userid"`
+		UnionID   string `json:"unionId"`
+		OpenID    string `json:"openId"`
+		Nick      string `json:"nick"`
+		AvatarURL string `json:"avatarUrl"`
+	}
+	if err := a.requestJSON(ctx, http.MethodGet, a.apiBaseURL+"/v1.0/contact/users/me", nil, token.AccessToken, &info); err != nil {
+		return LoginResult{}, fmt.Errorf("fetch dingtalk user info: %w", err)
+	}
+
+	userID := firstNonEmpty(info.UserID, info.UnionID, info.OpenID)
+	username := a.userMap[userID]
+	if username == "" {
+		return LoginResult{}, fmt.Errorf("%w: %s", ErrUnmappedUser, userID)
+	}
+	expiresAt := time.Now().Add(a.sessionTTL)
+	return LoginResult{
+		Token:     a.sign(username, userID, expiresAt),
+		ExpiresIn: int64(time.Until(expiresAt).Seconds()),
+		Username:  username,
+		UserID:    userID,
+	}, nil
+}
+
+// VerifyRequest 校验 Authorization: Bearer <token>，返回已映射的 ops 用户名。
+func (a *Authenticator) VerifyRequest(r *http.Request) (string, bool) {
+	if a == nil || r == nil {
+		return "", false
+	}
+	value := strings.TrimSpace(r.Header.Get("Authorization"))
+	if !strings.HasPrefix(value, "Bearer ") {
+		return "", false
+	}
+	return a.verify(strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
+}
+
+func (a *Authenticator) sign(username, userID string, expiresAt time.Time) string {
+	payload := strings.Join([]string{username, userID, strconv.FormatInt(expiresAt.Unix(), 10)}, "\x00")
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(payload))
+	mac := hmac.New(sha256.New, a.sessionKey)
+	_, _ = mac.Write([]byte(encoded))
+	signature := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return encoded + "." + signature
+}
+
+func (a *Authenticator) verify(token string) (string, bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 {
+		return "", false
+	}
+	mac := hmac.New(sha256.New, a.sessionKey)
+	_, _ = mac.Write([]byte(parts[0]))
+	expected := mac.Sum(nil)
+	actual, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || !hmac.Equal(expected, actual) {
+		return "", false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return "", false
+	}
+	fields := strings.Split(string(payload), "\x00")
+	if len(fields) != 3 {
+		return "", false
+	}
+	expiresAt, err := strconv.ParseInt(fields[2], 10, 64)
+	if err != nil || time.Now().Unix() >= expiresAt {
+		return "", false
+	}
+	if fields[0] == "" || a.userMap[fields[1]] != fields[0] {
+		return "", false
+	}
+	return fields[0], true
+}
+
+func (a *Authenticator) requestJSON(ctx context.Context, method, url string, body any, accessToken string, out any) error {
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, reader)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if accessToken != "" {
+		req.Header.Set("x-acs-dingtalk-access-token", accessToken)
+	}
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("dingtalk API status %d: %s", resp.StatusCode, strings.TrimSpace(string(detail)))
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func parseUserMap(raw string) (map[string]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	out := map[string]string{}
+	if strings.HasPrefix(raw, "{") {
+		if err := json.Unmarshal([]byte(raw), &out); err != nil {
+			return nil, fmt.Errorf("parse OPS_DINGTALK_USER_MAP: %w", err)
+		}
+		return out, nil
+	}
+	for _, item := range strings.Split(raw, ",") {
+		parts := strings.SplitN(strings.TrimSpace(item), "=", 2)
+		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+			return nil, fmt.Errorf("parse OPS_DINGTALK_USER_MAP item %q, expected ding_user_id=ops_username", item)
+		}
+		out[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
+	}
+	return out, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func envOr(key, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		return value
+	}
+	return fallback
+}
