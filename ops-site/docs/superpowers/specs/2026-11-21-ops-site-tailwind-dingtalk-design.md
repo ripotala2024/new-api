@@ -169,7 +169,7 @@ ops-site/
 │   │   └── styles/
 │   ├── package.json
 │   ├── tsconfig.json
-│   ├── rsbuild.config.ts
+│   ├── vite.config.ts
 │   └── dist/
 ├── dingtalk-miniapp/
 │   ├── app.json
@@ -186,7 +186,7 @@ ops-site/
                 └── app/
 ~~~
 
-dist 和 static/app 中的构建产物是否提交 Git，需要在构建实现阶段确定。无论采用哪种方式，Go build 前必须确保静态产物已经生成。
+本 PR 提交 `static/app` 中的生产产物，保证直接执行 Go build 时 embed 目录完整；Docker 和 `scripts/build.sh` 仍会在 Go 编译前重新生成并同步产物。无论采用哪种构建入口，Go build 前必须确保静态产物已经生成。
 
 ### 4.3 SPA 外壳
 
