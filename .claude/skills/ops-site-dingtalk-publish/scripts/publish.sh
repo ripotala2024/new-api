@@ -157,6 +157,13 @@ NODE
   node -e 'const [major,minor]=process.versions.node.split(".").map(Number);process.exit(major>12||(major===12&&minor>=15)?0:1)' ||
     die "Node.js 12.15 or newer is required"
 
+  if git -C "$REPO_ROOT" ls-files --error-unmatch ops-site/dingtalk-miniapp/ding.config.json >/dev/null 2>&1; then
+    die "ding.config.json must never be tracked; use .env"
+  fi
+  if git -C "$REPO_ROOT" ls-files --error-unmatch ops-site/dingtalk-miniapp/.env >/dev/null 2>&1; then
+    die ".env must never be tracked"
+  fi
+
   if [[ "$ALLOW_DIRTY" -ne 1 ]]; then
     local dirty
     dirty="$(git -C "$REPO_ROOT" status --porcelain -- ops-site/dingtalk-miniapp)"
