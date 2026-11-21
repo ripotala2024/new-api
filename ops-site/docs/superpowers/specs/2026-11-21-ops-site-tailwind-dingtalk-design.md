@@ -1,13 +1,13 @@
 # ops-site 全面前端与钉钉原生小程序改造设计
 
 > 日期：2026-11-21
-> 状态：实施中（Web 第一阶段已落地，小程序后续实施）
+> 状态：实施中（Web 与钉钉小程序第一阶段已落地）
 > 范围：new-api/ops-site 前端、移动端体验、菜单导航、钉钉原生小程序
 > 关联仓库：ripotala2024/new-api
 
-> 当前 PR 范围：先实施 Web 端 SPA、Tailwind 构建嵌入 Go、两类闪屏治理和旧 Feature 兼容承载。原生钉钉小程序保留在设计中，暂不进入本 PR 的代码范围。
+> 当前 PR 范围：实施 Web 端 SPA、Tailwind 构建嵌入 Go、两类闪屏治理、旧 Feature 兼容承载和原生钉钉小程序首版。
 
-当前 PR 已完成 Web SPA 入口、Tailwind 生产构建、Go embed 静态资源承载、根路径切换、iframe 兼容承载和相关回归测试调整。现有 Feature 页面、管理页、登录页和 benchmark 控制台的页面样式已集中到带页面作用域的 Tailwind 源码，公共卡片、按钮、表格、表单、弹窗和移动端布局由同一套产物提供。页面特有的业务 DOM 与脚本继续保留，后续只替换业务交互层。原生钉钉小程序留待后续阶段。
+当前 PR 已完成 Web SPA 入口、Tailwind 生产构建、Go embed 静态资源承载、根路径切换、iframe 兼容承载、原生钉钉小程序首版和相关回归测试调整。现有 Feature 页面、管理页、登录页和 benchmark 控制台的页面样式已集中到带页面作用域的 Tailwind 源码，公共卡片、按钮、表格、表单、弹窗和移动端布局由同一套产物提供。小程序已接入原生 AXML/ACSS/JavaScript 页面、钉钉 authCode 登录、本地 Bearer Session、启动聚合接口和高频 Tab 页面。页面特有的 Web 业务 DOM 与脚本继续保留，后续只替换业务交互层。
 
 
 ## 1. 决策摘要
@@ -72,7 +72,7 @@ ops-site/scripts/build.sh 已经存在前端构建假设，但当前 Dockerfile 
 
 ### 2.4 当前钉钉接入基础
 
-当前 ops-site 已有钉钉 webhook 通知能力，但没有钉钉客户端身份接入。
+当前 ops-site 已有钉钉 webhook 通知能力，本 PR 新增原生小程序客户端身份接入。
 
 当前认证使用：
 
@@ -81,7 +81,7 @@ ops-site/scripts/build.sh 已经存在前端构建假设，但当前 Dockerfile 
 - authz 本地用户、角色和 Feature 权限
 - 12 小时会话有效期
 
-钉钉小程序需要新增独立的授权码登录和 Bearer Session，同时复用现有用户映射、RBAC 和写操作审计。
+钉钉小程序使用 `dd.getAuthCode` 获取一次性授权码，Go 服务调用钉钉 v1.0 OAuth API 换取用户身份，再通过 `OPS_DINGTALK_USER_MAP` 映射现有 ops 用户并复用 RBAC。
 
 ## 3. 目标架构
 
@@ -412,6 +412,8 @@ Go 服务调用钉钉身份接口
 
 ### 7.4 小程序 API
 
+本 PR 已实现 `POST /api/dingtalk/miniapp/login` 和 `GET /api/dingtalk/miniapp/bootstrap`。小程序登录返回短期 Bearer Session，后续请求可以直接复用已有 Feature API，服务端继续经过同一套 RBAC。
+
 优先复用已有 Feature API。需要聚合多个接口的页面增加移动端聚合接口，减少启动请求数量。
 
 建议增加一个启动接口：
@@ -482,6 +484,17 @@ Go build 前必须完成：
 - 资源版本信息生成
 
 ### 8.2 小程序发布
+
+仓库使用官方 `dingtalk-design-cli`，安装和常用命令如下：
+
+~~~text
+npm install -g dingtalk-design-cli
+ding init -o dingtalk-miniapp
+ding dev
+ding lint
+ding preview
+ding upload
+~~~
 
 小程序使用独立发布流程：
 
