@@ -7,9 +7,9 @@
     "node": ">=12.15.0"
   },
   "scripts": {
-    "dev": "ding dev",
-    "lint": "ding lint",
-    "preview": "ding preview",
-    "upload": "ding upload"
+    "dev": "node scripts/ensure-config.js && ding dev",
+    "lint": "node scripts/ensure-config.js && node scripts/lint.js",
+    "preview": "node scripts/ensure-config.js && ding preview",
+    "upload": "node scripts/ensure-config.js && ding upload"
   }
 }
