@@ -77,7 +77,7 @@ internal/shell/server/static/app/
 internal/shell/server/static/tailwind.css
                     — Feature 页面共享的 Tailwind 产物
 internal/feature/*/ui/
-                    — 业务 DOM 与脚本，按页面逐步迁移
+                    — 业务 DOM 与脚本，样式统一由 Tailwind 源码生成
 ```
 
 ---
