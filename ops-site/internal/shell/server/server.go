@@ -14,8 +14,8 @@ import (
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/auth"
-	"github.com/QuantumNous/new-api/ops-site/internal/shell/dingtalk"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/authz"
+	"github.com/QuantumNous/new-api/ops-site/internal/shell/dingtalk"
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/jobs"
 )
 
