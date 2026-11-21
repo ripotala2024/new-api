@@ -67,11 +67,12 @@ function App() {
   const activeItem = items.find((item) => item.path === activePath) || items[0]
 
   const navigate = useCallback((path: string) => {
-    if (window.location.hash !== routeHash(path)) {
+    const changed = window.location.hash !== routeHash(path)
+    if (changed) {
       window.history.pushState({}, '', routeHash(path))
+      setFrameLoading(true)
     }
     setActivePath(path)
-    setFrameLoading(true)
     setDrawerOpen(false)
   }, [])
 
