@@ -18,6 +18,17 @@ while IFS= read -r file; do
   fi
 done < <(rg -l '<body' internal/feature internal/shell --glob '*.html' --glob '*.go' --glob '!**/*_test.go' --glob '!**/static/app/**' | sort -u)
 
+if rg --files internal/feature | rg -q '/ui/[^/]+\\.css
+  echo "Embedded Tailwind stylesheet missing: internal/shell/server/static/tailwind.css" >&2
+  exit 1
+fi
+
+echo "Tailwind layer check passed"
+; then
+  echo "Feature-local CSS file remains under internal/feature" >&2
+  missing=1
+fi
+
 if (( missing != 0 )); then
   exit 1
 fi
