@@ -360,12 +360,11 @@ Tailwind 主题、Web CSS 变量和小程序 ACSS 变量都从该定义映射。
 
 - 首页
 - 告警
-- 报错详情
 - 余额
 - 渠道
 - 系统
 
-复杂低频配置页面可以通过安全的 Web 深链进入 Web 运管平台。是否纳入小程序需要按真实使用频率评估。
+当前第一阶段已落地上述高频查看页面。报错详情、写操作和低频配置继续作为下一阶段页面，通过安全的 Web 深链进入 Web 运管平台。复杂低频配置是否纳入原生页面，按真实使用频率评估。
 
 ### 7.2 小程序底部导航
 
@@ -412,7 +411,7 @@ Go 服务调用钉钉身份接口
 
 ### 7.4 小程序 API
 
-本 PR 已实现 `POST /api/dingtalk/miniapp/login` 和 `GET /api/dingtalk/miniapp/bootstrap`。小程序登录返回短期 Bearer Session，后续请求可以直接复用已有 Feature API，服务端继续经过同一套 RBAC。
+本 PR 已实现 `POST /api/dingtalk/miniapp/login`、`GET /api/dingtalk/miniapp/bootstrap` 和 `GET /api/dingtalk/miniapp/web-session`。小程序登录返回短期 Bearer Session，后续请求可以直接复用已有 Feature API，服务端继续经过同一套 RBAC。复杂配置通过一次性 Web handoff code 建立普通 Web Cookie，避免把长期 Bearer Session 放进 Web URL。
 
 优先复用已有 Feature API。需要聚合多个接口的页面增加移动端聚合接口，减少启动请求数量。
 
@@ -513,13 +512,14 @@ ding upload
 
 - ops-site 有可被钉钉客户端访问的 HTTPS 域名。
 - WAF、反向代理和 API 路由允许小程序请求。
-- 小程序请求域名已经配置。
+- 小程序请求域名和 Webview 可信域名已经配置。
 - 钉钉 OpenAPI 出站访问可用。
 - 生产环境不把 AppSecret、Bearer Token 或站点 SK 写入前端。
 
 ## 9. 安全和权限边界
 
 - Web 和小程序都只能通过 ops-site API 访问数据。
+- 小程序 WebView 只允许加载配置过的 HTTPS Webview 可信域名。
 - 小程序不直接访问主站数据库。
 - 小程序不直接持有 station SK。
 - Go 服务继续通过 Deps.Upstream 访问目标主站。
@@ -609,6 +609,7 @@ ding upload
 - 未映射用户不会获得权限。
 - read/write 权限与 Web 端一致。
 - 告警、余额、渠道和系统页面可以正常查看。
+- 复杂配置可以通过一次性 Web handoff 打开 Web 运管台。
 - 写操作有确认、执行中和结果反馈。
 - 网络错误不会导致页面白屏。
 - 小程序不会暴露 AppSecret、SK 或内部数据库信息。
@@ -625,9 +626,9 @@ ding upload
 
 实施前还需要确认：
 
-1. 原生小程序首版是否覆盖全部功能，还是先覆盖首页、告警、余额、渠道和系统。
+1. 下一阶段是否把报错详情和高频写操作继续下沉到原生页面。
 2. 钉钉企业 AppKey、AppSecret、CorpId 和可见范围。
-3. ops-site 当前对钉钉可访问的 HTTPS 域名。
+3. ops-site 当前对钉钉可访问的 HTTPS 域名，以及 Webview 可信域名。
 4. Web 端是否继续保留旧 vanilla 页面作为完整回退入口，直到 SPA 全量迁移完成。
 
 ## 13. 参考资料
