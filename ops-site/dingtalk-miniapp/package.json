@@ -1,0 +1,15 @@
+{
+  "name": "ops-site-dingtalk-miniapp",
+  "private": true,
+  "version": "0.1.0",
+  "description": "ops-site native DingTalk miniapp",
+  "engines": {
+    "node": ">=12.15.0"
+  },
+  "scripts": {
+    "dev": "ding dev",
+    "lint": "ding lint",
+    "preview": "ding preview",
+    "upload": "ding upload"
+  }
+}
