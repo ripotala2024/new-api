@@ -67,7 +67,9 @@ const loginHTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8">` 
 	`<meta name="viewport" content="width=device-width,initial-scale=1">` +
 	`<title>运管平台 登录</title>` +
 	``+
-	`</head>` +
+	`<link rel="stylesheet" href="/static/shell.css">
+<link rel="stylesheet" href="/static/tailwind.css">
+</head>` +
 	`<body class="ops-login-body bg-slate-50 text-slate-800">` +
 	`<div class="ops-login-card">` +
 	`<div class="ops-login-logo">运</div>` +
