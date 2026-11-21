@@ -1,0 +1,23 @@
+{
+  "pages": [
+    "pages/home/index",
+    "pages/alerts/index",
+    "pages/balance/index",
+    "pages/channels/index",
+    "pages/system/index"
+  ],
+  "window": {
+    "defaultTitle": "运管平台",
+    "pullRefresh": true,
+    "titleBarColor": "#f4f7fb"
+  },
+  "tabBar": {
+    "items": [
+      { "pagePath": "pages/home/index", "name": "首页" },
+      { "pagePath": "pages/alerts/index", "name": "告警" },
+      { "pagePath": "pages/balance/index", "name": "余额" },
+      { "pagePath": "pages/channels/index", "name": "渠道" },
+      { "pagePath": "pages/system/index", "name": "系统" }
+    ]
+  }
+}
