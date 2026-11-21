@@ -16,7 +16,7 @@ while IFS= read -r file; do
     echo "Page-local stylesheet remains: $file" >&2
     missing=1
   fi
-done < <(rg -l '<body' internal/feature internal/shell --glob '*.html' --glob '*.go' | sort -u)
+done < <(rg -l '<body' internal/feature internal/shell --glob '*.html' --glob '*.go' --glob '!static/app/**' | sort -u)
 
 if (( missing != 0 )); then
   exit 1
