@@ -31,6 +31,30 @@ function routeHash(path: string) {
   return `#${encodeURIComponent(path)}`
 }
 
+function normalizeGroups(data: NavGroup[]) {
+  const nextGroups = Array.isArray(data)
+    ? data.map((group) => ({ ...group, items: [...(group.items || [])] }))
+    : []
+  const hasDatasource = nextGroups.some((group) => group.items.some((item) => item.id === 'datasource'))
+  if (!hasDatasource) return nextGroups
+
+  const portalItems: NavItem[] = [
+    { id: 'linked-sites', title: '关联系统', path: '/f/datasource/#linked' },
+    { id: 'ops-sites', title: '运维系统', path: '/f/datasource/#ops-linked' },
+  ]
+  let opsGroup = nextGroups.find((group) => group.group === '运维')
+  if (!opsGroup) {
+    opsGroup = { group: '运维', order: 5, items: [] }
+    nextGroups.push(opsGroup)
+  }
+  for (const item of portalItems) {
+    if (!opsGroup.items.some((existing) => existing.id === item.id)) {
+      opsGroup.items.push(item)
+    }
+  }
+  return nextGroups
+}
+
 function App() {
   const [groups, setGroups] = useState<NavGroup[]>([])
   const [activePath, setActivePath] = useState(() => decodeRoute())
@@ -62,7 +86,7 @@ function App() {
       }
       if (!response.ok) throw new Error(`接口返回 ${response.status}`)
       const data = (await response.json()) as NavGroup[]
-      const nextGroups = Array.isArray(data) ? data : []
+      const nextGroups = normalizeGroups(data)
       setGroups(nextGroups)
       const nextItems = nextGroups.flatMap((group) => group.items || [])
       const requested = decodeRoute()
