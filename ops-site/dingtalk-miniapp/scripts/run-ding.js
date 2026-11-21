@@ -39,6 +39,16 @@ const miniAppId = config.DINGTALK_MINI_APP_ID || '';
 const apiToken = config.DINGTALK_API_TOKEN || '';
 const appType = config.DINGTALK_APP_TYPE || 'mp';
 const version = config.DINGTALK_VERSION || '0.1.0';
+const runtimeArgs = commandArgs.slice();
+
+if (command === 'preview') {
+  if (config.DINGTALK_PREVIEW_PAGE && !runtimeArgs.includes('--page')) {
+    runtimeArgs.push('--page', config.DINGTALK_PREVIEW_PAGE);
+  }
+  if (config.DINGTALK_PREVIEW_QUERY && !runtimeArgs.includes('--query')) {
+    runtimeArgs.push('--query', config.DINGTALK_PREVIEW_QUERY);
+  }
+}
 
 if (!apiBaseUrl.startsWith('https://')) {
   throw new Error('DINGTALK_API_BASE_URL must be an HTTPS URL');
@@ -102,7 +112,7 @@ fs.writeFileSync(
   { mode: 0o600 }
 );
 
-const child = spawn('ding', [command, ...commandArgs], {
+const child = spawn('ding', [command, ...runtimeArgs], {
   cwd: root,
   env: process.env,
   stdio: 'inherit'
