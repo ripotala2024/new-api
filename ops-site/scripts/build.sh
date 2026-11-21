@@ -35,6 +35,7 @@ if [[ -z "${TAILWIND_CSS}" || ! -f "${TAILWIND_CSS}" ]]; then
   exit 1
 fi
 cp "${TAILWIND_CSS}" internal/shell/server/static/tailwind.css
+bash ./scripts/check_tailwind_layer.sh
 
 echo "==> Building Go binary..."
 mkdir -p bin
