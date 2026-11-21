@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -86,6 +87,8 @@ func New(opts Options) *Server {
 	// 钉钉小程序登录使用一次性 authCode 换取本地 Bearer Session。
 	s.mux.HandleFunc("POST /api/dingtalk/miniapp/login", s.handleDingTalkMiniAppLogin)
 	s.mux.HandleFunc("GET /api/dingtalk/miniapp/bootstrap", s.handleDingTalkMiniAppBootstrap)
+	s.mux.HandleFunc("GET /api/dingtalk/miniapp/web-session", s.handleDingTalkMiniAppWebSession)
+	s.mux.HandleFunc("GET /api/dingtalk/miniapp/web-login", s.handleDingTalkMiniAppWebLogin)
 	// React SPA 入口：外壳自身受认证保护，静态资源继续由 /static/ 提供。
 	s.mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/app/", http.StatusPermanentRedirect)
@@ -128,7 +131,8 @@ func New(opts Options) *Server {
 func (s *Server) gate() http.Handler {
 	protected := s.opts.Auth.Require(http.HandlerFunc(s.authzGate))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/login" || strings.HasPrefix(r.URL.Path, "/static/") || r.URL.Path == "/api/dingtalk/miniapp/login" {
+		if r.URL.Path == "/login" || strings.HasPrefix(r.URL.Path, "/static/") ||
+			r.URL.Path == "/api/dingtalk/miniapp/login" || r.URL.Path == "/api/dingtalk/miniapp/web-login" {
 			s.mux.ServeHTTP(w, r)
 			return
 		}
@@ -415,6 +419,46 @@ func (s *Server) handleDingTalkMiniAppLogin(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, result)
+}
+
+// handleDingTalkMiniAppWebSession creates a short-lived one-time handoff for the Web SPA.
+func (s *Server) handleDingTalkMiniAppWebSession(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DingTalk == nil {
+		http.Error(w, "DingTalk miniapp auth is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	value := strings.TrimSpace(r.Header.Get("Authorization"))
+	if !strings.HasPrefix(value, "Bearer ") {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	code, ok := s.opts.DingTalk.CreateWebHandoff(strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	writeJSON(w, map[string]string{
+		"path": "/api/dingtalk/miniapp/web-login?code=" + url.QueryEscape(code),
+	})
+}
+
+// handleDingTalkMiniAppWebLogin consumes a one-time code and establishes the normal Web cookie.
+func (s *Server) handleDingTalkMiniAppWebLogin(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DingTalk == nil || s.opts.Auth == nil {
+		http.Error(w, "DingTalk miniapp auth is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	username, ok := s.opts.DingTalk.ConsumeWebHandoff(r.URL.Query().Get("code"))
+	if !ok {
+		http.Error(w, "invalid or expired web handoff", http.StatusUnauthorized)
+		return
+	}
+	expiresAt := time.Now().Add(12 * time.Hour)
+	http.SetCookie(w, &http.Cookie{
+		Name: auth.CookieName, Value: s.opts.Auth.Sign(username, expiresAt), Path: "/",
+		Expires: expiresAt, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode,
+	})
+	http.Redirect(w, r, "/app/", http.StatusFound)
 }
 
 // handleDingTalkMiniAppBootstrap 返回小程序启动所需的用户、权限和站点摘要。
