@@ -51,6 +51,27 @@ func TestLoginAndVerify(t *testing.T) {
 	require.Equal(t, "ops", user)
 }
 
+func TestWebHandoffIsSingleUse(t *testing.T) {
+	a, err := New(Config{
+		ClientID:     "client",
+		ClientSecret:  "secret",
+		SessionKey:   []byte("0123456789abcdef0123456789abcdef"),
+		UserMap:      map[string]string{"union-1": "ops"},
+		HTTPClient:   http.DefaultClient,
+	})
+	require.NoError(t, err)
+
+	token := a.sign("ops", "union-1", time.Now().Add(time.Hour))
+	code, ok := a.CreateWebHandoff(token)
+	require.True(t, ok)
+	username, ok := a.ConsumeWebHandoff(code)
+	require.True(t, ok)
+	require.Equal(t, "ops", username)
+
+	_, ok = a.ConsumeWebHandoff(code)
+	require.False(t, ok)
+}
+
 func TestUnmappedUserIsRejected(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1.0/oauth2/userAccessToken", func(w http.ResponseWriter, _ *http.Request) {
