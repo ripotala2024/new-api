@@ -72,6 +72,8 @@ backend/
 web/
   src/              — React/Tailwind SPA 与共享 legacy 样式层
   dist/             — Node 构建产物
+dingtalk-miniapp/
+                    — 原生钉钉小程序与 ding CLI 配置
 internal/shell/server/static/app/
                     — Go embed 使用的 SPA 静态资源
 internal/shell/server/static/tailwind.css
@@ -81,6 +83,22 @@ internal/feature/*/ui/
 ```
 
 ---
+
+## DingTalk Miniapp
+
+原生小程序位于 `dingtalk-miniapp/`，与 Web 端复用 ops-site API、RBAC 和站点权限。先安装官方 CLI，再执行初始化之外的开发命令：
+
+```bash
+npm install -g dingtalk-design-cli
+cd ops-site/dingtalk-miniapp
+ding dev
+ding lint
+ding preview
+ding upload
+```
+
+小程序登录由 `dd.getAuthCode` 获取一次性授权码，服务端通过钉钉 OAuth 换取用户身份，再签发 ops-site 本地 Bearer Session。生产环境需要配置 `OPS_DINGTALK_CLIENT_ID`、`OPS_DINGTALK_CLIENT_SECRET`、`OPS_DINGTALK_USER_MAP`，并使用不少于 32 字节的会话密钥。
+
 
 ## Architecture
 
