@@ -51,7 +51,7 @@ func TestFeaturesNavReflectsMounted(t *testing.T) {
 	}
 }
 
-// TestRootRedirectsWhenEnabled 验证 / 重定向到首个已挂载 feature。
+// TestRootRedirectsWhenEnabled 验证 / 重定向到持久化 SPA 外壳。
 func TestRootRedirectsWhenEnabled(t *testing.T) {
 	all := []shell.Feature{fakeFeature{id: "modeltest"}}
 	srv := newTestServer(all)
@@ -61,8 +61,8 @@ func TestRootRedirectsWhenEnabled(t *testing.T) {
 	if rec.Code != http.StatusFound {
 		t.Fatalf("/ code=%d, want 302", rec.Code)
 	}
-	if loc := rec.Header().Get("Location"); loc != "/f/modeltest/" {
-		t.Errorf("/ redirect=%q, want /f/modeltest/", loc)
+	if loc := rec.Header().Get("Location"); loc != "/app/" {
+		t.Errorf("/ redirect=%q, want /app/", loc)
 	}
 }
 
