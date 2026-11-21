@@ -1,0 +1,12 @@
+<view class="page">
+  <view class="hero"><view class="hero-title">渠道</view><view class="hero-subtitle">站点和运维入口</view></view>
+  <view class="card" a:for="{{stations}}" a:for-item="item" a:key="id">
+    <view class="card-title">{{item.name}}</view>
+    <view class="card-meta">站点 ID：{{item.id}}</view>
+  </view>
+  <view class="card">
+    <view class="card-title">更多渠道操作</view>
+    <view class="card-meta">复杂配置和写操作继续在 Web 运管平台完成，权限与小程序保持一致。</view>
+    <view class="button" onTap="openWeb">打开 Web 运管平台</view>
+  </view>
+</view>
