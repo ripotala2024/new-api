@@ -500,6 +500,8 @@ npm run preview
 npm run upload
 ~~~
 
+项目内标准发布技能位于 `.claude/skills/ops-site-dingtalk-publish/`。持久化发布配置统一使用 `ops-site/dingtalk-miniapp/.env`，DingTalk CLI 强制要求的 JSON 元数据只在脚本运行期间临时生成并清理。
+
 小程序使用独立发布流程：
 
 - 开发环境预览
