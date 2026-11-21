@@ -8,7 +8,7 @@ import "embed"
 //go:embed assets/config.yaml assets/prompts/*.yaml assets/corpus/chunks.txt
 var assetsFS embed.FS
 
-// uiFS 内嵌功能页前端（index.html + console.css + console.js）。
+// uiFS 内嵌功能页前端（index.html + console.js）。
 //
 //go:embed ui/*
 var uiFS embed.FS
