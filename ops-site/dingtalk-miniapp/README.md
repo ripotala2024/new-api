@@ -20,7 +20,7 @@ npm run preview
 npm run upload
 ```
 
-这些脚本会在首次运行时从 `ding.config.example.json` 生成本地 `ding.config.json`，该文件已加入忽略列表。需要上传或生成预览二维码时，把钉钉开放平台的 `miniAppId` 和 API `token` 填入本地配置。官方 CLI 提供 `ding init`、`ding dev`、`ding preview`、`ding upload` 和 `ding lint`。本仓库已经保留 `mini.project.json` 和小程序目录结构，后续可直接用 `ding dev` 调试。
+这些脚本从本目录的 `.env` 读取配置。运行期间会为 DingTalk CLI 临时生成其要求的 JSON 文件和运行时 `app.js`，命令结束后自动恢复并清理。项目不提交任何凭据配置 JSON。官方 CLI 提供 `ding init`、`ding dev`、`ding preview`、`ding upload` 和 `ding lint`。本仓库保留 `mini.project.json` 作为 CLI 必需的项目元数据。
 
 ## 标准发布技能
 
@@ -37,10 +37,18 @@ bash .claude/skills/ops-site-dingtalk-publish/scripts/publish.sh publish --yes
 
 ## 本地配置
 
-修改 `app.js` 中的：
+复制环境模板并填写：
 
-- `apiBaseUrl`，配置可被钉钉客户端访问的 HTTPS ops-site 地址
-- `corpId`，配置企业 CorpId
+```bash
+cp .env.example .env
+```
+
+`.env` 至少配置：
+
+- `DINGTALK_API_BASE_URL`，可被钉钉客户端访问的 HTTPS ops-site 地址
+- `DINGTALK_CORP_ID`，企业 CorpId
+- `DINGTALK_MINI_APP_ID`，小程序 miniAppId
+- `DINGTALK_API_TOKEN`，DingTalk CLI API token
 
 生产环境的 AppKey、AppSecret 和用户映射只配置在 ops-site Go 服务：
 
