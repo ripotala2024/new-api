@@ -1,3 +1,5 @@
+.env
+.env.local
 ding.config.json
 node_modules/
 dist/
