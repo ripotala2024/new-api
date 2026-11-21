@@ -66,6 +66,16 @@ func TestRootRedirectsWhenEnabled(t *testing.T) {
 	}
 }
 
+// TestAppRouteServesEmbeddedSPA 验证 /app/ 返回已嵌入 Go 的 SPA 入口。
+func TestAppRouteServesEmbeddedSPA(t *testing.T) {
+	srv := newTestServer([]shell.Feature{fakeFeature{id: "modeltest"}})
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedReq(t, srv, "/app/"))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "id=\"root\"")
+}
+
 // TestNav_SuperAdminSeesAdminGroup 验证超管从 /api/nav 能看到「系统管理」分组。
 func TestNav_SuperAdminSeesAdminGroup(t *testing.T) {
 	st, mgr := newGateFixture(t)
