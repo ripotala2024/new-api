@@ -135,7 +135,7 @@ for (const file of process.argv.slice(2)) {
 }
 NODE
 
-  node -e 'const major=Number(process.versions.node.split(".")[0]);process.exit(major>=12?0:1)' ||
+  node -e 'const [major,minor]=process.versions.node.split(".").map(Number);process.exit(major>12||(major===12&&minor>=15)?0:1)' ||
     die "Node.js 12.15 or newer is required"
 
   node - "$MINIAPP_DIR/app.js" <<'NODE'
