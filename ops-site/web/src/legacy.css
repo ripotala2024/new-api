@@ -228,3 +228,179 @@
     @apply grid-cols-2;
   }
 }
+
+/* benchmark 仍保留原有数据 DOM 和轮询脚本，但视觉层统一到 ops-site。 */
+body.benchmark-console {
+  background: #f0f4f8;
+  color: #334155;
+  font-family: "Noto Sans SC", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  letter-spacing: normal;
+  font-feature-settings: normal;
+}
+
+body.benchmark-console::before,
+body.benchmark-console::after {
+  display: none;
+}
+
+body.benchmark-console .bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  gap: 8px;
+  padding: 12px 24px 10px;
+  background: rgba(255, 255, 255, .96);
+  border-bottom: 1px solid #e2e8f0;
+  color: #64748b;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .06);
+  backdrop-filter: blur(8px);
+}
+
+body.benchmark-console .bar-row {
+  gap: 16px;
+}
+
+body.benchmark-console .brand .mark {
+  color: #2563eb;
+  font-family: inherit;
+  font-size: 18px;
+  text-shadow: none;
+}
+
+body.benchmark-console .brand .sub,
+body.benchmark-console .bar .meta,
+body.benchmark-console .clock,
+body.benchmark-console .bar-row-stats {
+  color: #64748b;
+}
+
+body.benchmark-console .bar .meta b,
+body.benchmark-console .bar-row-stats b {
+  color: #0f172a;
+}
+
+body.benchmark-console .clock .live {
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, .14);
+}
+
+body.benchmark-console .frame {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+body.benchmark-console .section-tag {
+  color: #64748b;
+  border-color: #cbd5e1;
+}
+
+body.benchmark-console .section-tag b {
+  color: #0f172a;
+}
+
+body.benchmark-console .overview,
+body.benchmark-console .ch,
+body.benchmark-console .tune,
+body.benchmark-console .tune-toast {
+  background: #fff;
+  border-color: #e2e8f0;
+  color: #334155;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .06);
+}
+
+body.benchmark-console .ov-grid,
+body.benchmark-console .ov-head,
+body.benchmark-console .ov-row,
+body.benchmark-console .ov-foot {
+  border-color: #e2e8f0;
+}
+
+body.benchmark-console .ov-head,
+body.benchmark-console .ov-foot {
+  background: #f8fafc;
+  color: #64748b;
+}
+
+body.benchmark-console .ov-row {
+  color: #334155;
+}
+
+body.benchmark-console .channels {
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+body.benchmark-console .ch .head,
+body.benchmark-console .ch .conf,
+body.benchmark-console .ch .ladder,
+body.benchmark-console .ch .tokens-row {
+  border-color: #f1f5f9;
+}
+
+body.benchmark-console .ch .head .id,
+body.benchmark-console .ch .head .name,
+body.benchmark-console .ch .conf b,
+body.benchmark-console .ch .ladder .cell .v,
+body.benchmark-console .ch .tokens-row .v {
+  color: #0f172a;
+}
+
+body.benchmark-console .ch .state.live {
+  color: #16a34a;
+}
+
+body.benchmark-console .ch .state.idle,
+body.benchmark-console .ch .conf span,
+body.benchmark-console .ch .ladder .cell .k,
+body.benchmark-console .ch .tokens-row .k {
+  color: #64748b;
+}
+
+body.benchmark-console .btn {
+  border-color: #cbd5e1;
+  background: #fff;
+  color: #475569;
+  box-shadow: none;
+}
+
+body.benchmark-console .btn.go,
+body.benchmark-console .btn.apply {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #fff;
+}
+
+body.benchmark-console .btn.stop {
+  border-color: #fecaca;
+  background: #fff;
+  color: #dc2626;
+}
+
+body.benchmark-console .tune input[type="number"] {
+  border-color: #cbd5e1;
+  background: #fff;
+  color: #334155;
+}
+
+@media (max-width: 768px) {
+  body.benchmark-console .bar {
+    padding: 10px 12px;
+  }
+
+  body.benchmark-console .bar-row-main {
+    flex-wrap: wrap;
+  }
+
+  body.benchmark-console .frame {
+    padding: 14px 12px 24px;
+  }
+
+  body.benchmark-console .channels {
+    grid-template-columns: 1fr;
+  }
+
+  body.benchmark-console .ov-grid {
+    overflow-x: auto;
+  }
+}
