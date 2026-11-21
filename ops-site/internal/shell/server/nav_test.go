@@ -195,7 +195,7 @@ func TestStationsAPIListsStations(t *testing.T) {
 	}
 }
 
-func TestRootRedirectsToFirstFeature(t *testing.T) {
+func TestRootRedirectsToSPAShell(t *testing.T) {
 	m := auth.New([]byte("0123456789abcdef0123456789abcdef"))
 	srv := New(Options{
 		Auth: m, AdminUser: "ops", AdminPass: "pw",
@@ -209,7 +209,7 @@ func TestRootRedirectsToFirstFeature(t *testing.T) {
 	if resp.StatusCode != http.StatusFound {
 		t.Fatalf("/ status = %d, want 302", resp.StatusCode)
 	}
-	if loc := resp.Header.Get("Location"); loc != "/f/channel/" {
-		t.Errorf("/ redirect = %q, want /f/channel/", loc)
+	if loc := resp.Header.Get("Location"); loc != "/app/" {
+		t.Errorf("/ redirect = %q, want /app/", loc)
 	}
 }
