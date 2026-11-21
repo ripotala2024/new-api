@@ -4,51 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>渠道质量中心 · ops-site</title>
-<link rel="stylesheet" href="/static/shell.css">\n<link rel="stylesheet" href="/static/tailwind.css">
-<style>
-.q-bar{display:flex;gap:8px;align-items:center;margin-bottom:16px;flex-wrap:wrap;}
-.q-seg{display:inline-flex;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;}
-.q-seg button{border:0;background:#fff;padding:7px 14px;font-size:13px;font-family:inherit;cursor:pointer;color:#475569;}
-.q-seg button.on{background:#2563eb;color:#fff;}
-.q-bar input[type=date]{padding:7px 10px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;font-family:inherit;}
-.q-src{font-size:12px;color:#64748b;margin-left:auto;}
-.q-src b{color:#2563eb;}
-.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px;}
-.kpi{background:#fff;border:1px solid #eef2f7;border-radius:12px;padding:16px 18px;}
-.kpi .v{font-size:26px;font-weight:600;font-variant-numeric:tabular-nums;}
-.kpi .l{font-size:12px;color:#64748b;margin-top:4px;}
-.kpi.red .v{color:#dc2626;}.kpi.green .v{color:#16a34a;}.kpi.blue .v{color:#2563eb;}
-.layout{display:grid;grid-template-columns:1fr;gap:16px;}
-.layout.drill{grid-template-columns:1fr 380px;}
-.rate-bar{display:inline-block;height:8px;border-radius:4px;vertical-align:middle;margin-right:6px;min-width:2px;}
-tr.q-row{cursor:pointer;}tr.q-row:hover{background:#f8fafc;}tr.q-row.sel{background:#eff6ff;}
-.spark{display:inline-flex;align-items:flex-end;gap:1px;height:20px;}
-.spark i{width:3px;background:#cbd5e1;border-radius:1px;display:inline-block;}
-.spark i.hi{background:#dc2626;}.spark i.mid{background:#f59e0b;}
-.panel{background:#fff;border:1px solid #eef2f7;border-radius:12px;padding:16px;align-self:start;position:sticky;top:16px;max-height:calc(100vh - 32px);overflow:auto;}
-.panel h3{font-size:14px;margin:0 0 4px;}
-.panel .sub{font-size:12px;color:#94a3b8;margin-bottom:12px;}
-.panel .sec{font-size:12px;font-weight:600;color:#475569;margin:14px 0 6px;text-transform:uppercase;letter-spacing:.04em;}
-.panel .logln{font-size:12px;border-bottom:1px solid #f1f5f9;padding:6px 0;}
-.panel .logln .meta{color:#94a3b8;}
-.panel .logln .code{font-weight:600;}
-.close-x{float:right;cursor:pointer;color:#94a3b8;font-size:18px;line-height:1;}
-.mini-empty{font-size:12px;color:#94a3b8;padding:8px 0;}
-.err-tip{font-size:12px;color:#dc2626;padding:8px 0;}
-
-@media (max-width:768px){
-  /* 必须针对 .layout.drill（特异性 0,2,0）：本页 .layout 基线已是 1fr，
-     双列来自 JS 钻取时动态加的 .drill class，写 .layout（0,1,0）盖不住。 */
-  .layout.drill{grid-template-columns:1fr;}
-  /* 钻取面板在 PC 是右侧 sticky 栏；单列下它排在表格之后，sticky 会黏在
-     视口顶部盖住内容，故恢复为普通文档流。 */
-  .panel{position:static;max-height:none;}
-  /* KPI 三列在 390px 下数字会换行；两列与全站 .ops-stats-grid 口径一致。 */
-  .kpis{grid-template-columns:repeat(2,1fr);}
-}
-</style>
-</head>
-<body class="ops-shell bg-slate-50 text-slate-800">
+\n</head>
+<body class="ops-shell bg-slate-50 text-slate-800" data-ops-page="chquality">
 <main class="ops-main">
   <div class="ops-page-sub">按区间错误率排行 · 本地快照优先、超期回源主站 · 点击渠道钻取错误日志/趋势/降级事件</div>
 
