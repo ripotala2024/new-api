@@ -86,18 +86,19 @@ internal/feature/*/ui/
 
 ## DingTalk Miniapp
 
-原生小程序位于 `dingtalk-miniapp/`，与 Web 端复用 ops-site API、RBAC 和站点权限。先安装官方 CLI，再执行初始化之外的开发命令：
+原生小程序位于 `dingtalk-miniapp/`，与 Web 端复用 ops-site API、RBAC 和站点权限。先安装官方 CLI，再通过项目脚本执行开发和发布：
 
 ```bash
 npm install -g dingtalk-design-cli
 cd ops-site/dingtalk-miniapp
-ding dev
-ding lint
-ding preview
-ding upload
+cp .env.example .env
+npm run dev
+npm run lint
+npm run preview
+npm run upload
 ```
 
-小程序登录由 `dd.getAuthCode` 获取一次性授权码，服务端通过钉钉 OAuth 换取用户身份，再签发 ops-site 本地 Bearer Session。生产环境需要配置 `OPS_DINGTALK_CLIENT_ID`、`OPS_DINGTALK_CLIENT_SECRET`、`OPS_DINGTALK_USER_MAP`，并使用不少于 32 字节的会话密钥。
+标准发布动作见 `.claude/skills/ops-site-dingtalk-publish/`。持久化配置使用 `.env`，CLI 要求的 JSON 元数据和运行时 `app.js` 由脚本临时生成并清理。小程序登录由 `dd.getAuthCode` 获取一次性授权码，服务端通过钉钉 OAuth 换取用户身份，再签发 ops-site 本地 Bearer Session。生产环境需要配置 `OPS_DINGTALK_CLIENT_ID`、`OPS_DINGTALK_CLIENT_SECRET`、`OPS_DINGTALK_USER_MAP`，并使用不少于 32 字节的会话密钥。
 
 ---
 
