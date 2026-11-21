@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>监控 · ops-site</title>
-<link rel="stylesheet" href="/static/shell.css">
+<link rel="stylesheet" href="/static/shell.css">\n<link rel="stylesheet" href="/static/tailwind.css">
 <style>
 /* 本页是「一个外站占满可用高度」的形态（与 view.html 的 portal-view 同构）。
    子视图由 OpsSubview 渲染进它自建的 .ops-subview-host，故高度规则下在那个节点上。
@@ -41,7 +41,7 @@
 }
 </style>
 </head>
-<body class="ops-shell">
+<body class="ops-shell bg-slate-50 text-slate-800">
 <main class="ops-main mm-main">
   <!-- 宽屏说明（窄屏由 CSS 隐藏）。子视图挂载点由 OpsSubview 自建并追加在它之后。 -->
   <div class="ops-subview-error mm-pc-hint">
