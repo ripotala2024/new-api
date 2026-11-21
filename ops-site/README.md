@@ -6,45 +6,41 @@
 
 ## Quick Start
 
-ops-site 是单体 Go 服务（`cmd/ops-site`，vanilla 内嵌 UI，无独立前端构建链）。
-本地开发用 `ops-dev.py` 统一启停（跨平台，Windows 同事可直接用）。
+ops-site 是 Go 服务和 React/Tailwind SPA 的组合。Go 服务提供 API、鉴权、RBAC、任务调度和静态资源，SPA 由 Go embed 提供。迁移期间旧 vanilla Feature 页面通过 SPA iframe 兼容承载。
 
-依赖：Python 3 + [psutil](https://pypi.org/project/psutil/)（`pip install psutil`），以及 Go；
-若要同时起主站，还需主站的 Go + bun 环境。
+本地开发依赖：
+
+- Go
+- Node.js 24 或兼容版本
+- Python 3 + [psutil](https://pypi.org/project/psutil/)（`pip install psutil`）
 
 ```bash
-# 只启动 ops-site（端口取 .env 的 OPS_SITE_PORT，默认 3002）
-python ops-site/ops-dev.py up ops
+# 安装并构建 Web SPA
+cd ops-site/web
+npm ci
+npm run build
 
-# 同时启动主站前端(classic, :5173) + 后端(:3000)
-python ops-site/ops-dev.py up main
+# 构建 Go 二进制（会使用 internal/shell/server/static/app 下的 embed 产物）
+cd ..
+go build -o bin/ops-site ./cmd/ops-site
 
-# 启动全部
-python ops-site/ops-dev.py up
-
-# 停止 / 状态 / 重启 / 跟踪日志
-python ops-site/ops-dev.py down
-python ops-site/ops-dev.py status
-python ops-site/ops-dev.py restart ops
-python ops-site/ops-dev.py logs ops-site
+# 启动开发环境
+python ops-dev.py up ops
 ```
 
-Mac/Linux 也可用瘦套壳 `./ops-dev.sh <命令>`（仅转发到 `ops-dev.py`，逻辑不重复）。
-
-> 首次 `go run` / `bun run dev` 编译较慢，端口未即时就绪属正常，稍后用 `status` 复查。
-> 运行期的 PID 与日志落在 `ops-site/.ops-dev/`（已 gitignore）。
+主站联调和跨平台启停仍可使用 `ops-dev.py` 与 `ops-dev.sh`。运行期 PID 与日志落在 `ops-site/.ops-dev/`（已 gitignore）。
 
 ---
 
 ## Build
 
-生产构建（单二进制 + 内嵌前端静态资源）：
+生产构建会先生成 React/Tailwind SPA，再把 dist 复制到 Go embed 静态目录，最后编译单二进制：
 
 ```bash
 ./scripts/build.sh
 ```
 
-输出：`bin/ops-site`（Linux amd64）
+输出：`bin/ops-site`（Linux amd64）。最终运行镜像只包含 Go 二进制和运行依赖，不包含 Node.js。
 
 部署：
 
@@ -70,16 +66,16 @@ backend/
   pkg/               — 可复用工具包
 ```
 
-### 前端（React + TypeScript）
+### 前端
 
 ```
-frontend/src/
-  pages/             — 页面组件（路由对应）
-  components/        — 可复用 UI 组件
-  services/          — API 调用封装
-  store/             — 状态管理（Zustand）
-  types/             — TypeScript 类型定义
-  i18n/              — 国际化配置（i18next）
+web/
+  src/              — React/Tailwind SPA 源码
+  dist/             — Node 构建产物
+internal/shell/server/static/app/
+                    — Go embed 使用的静态资源
+internal/feature/*/ui/
+                    — 迁移期间保留的 vanilla Feature 页面
 ```
 
 ---
