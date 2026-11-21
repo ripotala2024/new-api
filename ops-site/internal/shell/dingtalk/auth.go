@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -52,7 +54,16 @@ type Authenticator struct {
 	sessionKey   []byte
 	userMap      map[string]string
 	sessionTTL   time.Duration
+	handoffMu    sync.Mutex
+	handoffs     map[string]webHandoff
 }
+
+type webHandoff struct {
+	username  string
+	expiresAt time.Time
+}
+
+const webHandoffTTL = 2 * time.Minute
 
 // NewFromEnv 从环境变量构造认证器。
 // 未配置任何钉钉凭据时返回 nil,nil，便于旧部署继续启动。
@@ -119,6 +130,7 @@ func New(cfg Config) (*Authenticator, error) {
 		sessionKey:   append([]byte(nil), cfg.SessionKey...),
 		userMap:      cfg.UserMap,
 		sessionTTL:   cfg.SessionTTL,
+		handoffs:     make(map[string]webHandoff),
 	}, nil
 }
 
@@ -183,6 +195,54 @@ func (a *Authenticator) VerifyRequest(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return a.verify(strings.TrimSpace(strings.TrimPrefix(value, "Bearer ")))
+}
+
+// CreateWebHandoff creates a one-time short-lived code for opening the authenticated Web SPA in a miniapp web-view.
+func (a *Authenticator) CreateWebHandoff(token string) (string, bool) {
+	if a == nil {
+		return "", false
+	}
+	username, ok := a.verify(strings.TrimSpace(token))
+	if !ok {
+		return "", false
+	}
+	raw := make([]byte, 32)
+	if _, err := cryptorand.Read(raw); err != nil {
+		return "", false
+	}
+	code := base64.RawURLEncoding.EncodeToString(raw)
+	now := time.Now()
+	a.handoffMu.Lock()
+	for key, handoff := range a.handoffs {
+		if !now.Before(handoff.expiresAt) {
+			delete(a.handoffs, key)
+		}
+	}
+	a.handoffs[code] = webHandoff{username: username, expiresAt: now.Add(webHandoffTTL)}
+	a.handoffMu.Unlock()
+	return code, true
+}
+
+// ConsumeWebHandoff exchanges a one-time code for the mapped ops username.
+func (a *Authenticator) ConsumeWebHandoff(code string) (string, bool) {
+	if a == nil {
+		return "", false
+	}
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return "", false
+	}
+	now := time.Now()
+	a.handoffMu.Lock()
+	handoff, ok := a.handoffs[code]
+	if ok {
+		delete(a.handoffs, code)
+	}
+	a.handoffMu.Unlock()
+	if !ok || !now.Before(handoff.expiresAt) {
+		return "", false
+	}
+	return handoff.username, true
 }
 
 func (a *Authenticator) sign(username, userID string, expiresAt time.Time) string {
