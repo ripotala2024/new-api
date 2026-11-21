@@ -491,27 +491,10 @@ func TestDetailPageScriptsHaveNoNameCollision(t *testing.T) {
 // 无 gap 的单列，卡片全贴在一起。重复定义是这类覆盖的根因，直接禁掉。
 //
 // .ops-drawer-panel 是有意的例外：只补既有定义没有的入场过渡。
-func TestDrawerCSSHasNoDuplicateRules(t *testing.T) {
-	css, err := uiFS.ReadFile("ui/errmon.css")
-	require.NoError(t, err)
-
-	allowed := map[string]bool{".ops-drawer-panel": true}
-	seen := map[string]int{}
-	for _, line := range strings.Split(string(css), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, ".ops-") || !strings.Contains(line, "{") {
-			continue
-		}
-		sel := strings.TrimSpace(line[:strings.Index(line, "{")])
-		// 只看单一选择器行，逗号组合与嵌套不在此检查范围。
-		if strings.ContainsAny(sel, ",:") {
-			continue
-		}
-		seen[sel]++
-	}
-	for sel, n := range seen {
-		if n > 1 && !allowed[sel] {
-			t.Errorf("%s 被定义 %d 次，重复规则会互相覆盖（如卡片 gap 丢失）", sel, n)
-		}
+// TestUIUsesCentralTailwindLayer 验证列表页和详情页使用共享 Tailwind 样式层。
+func TestUIUsesCentralTailwindLayer(t *testing.T) {
+	for _, html := range []string{string(indexHTML), string(detailHTML)} {
+		assert.Contains(t, html, "/static/tailwind.css")
+		assert.NotContains(t, html, "errmon.css")
 	}
 }
