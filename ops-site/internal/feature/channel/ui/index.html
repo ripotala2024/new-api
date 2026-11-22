@@ -186,11 +186,11 @@ function renderTable(){
     empty: allRows.length ? "无匹配渠道" : "该站点暂无渠道数据",
     columns: [
       { key:"id", title:"ID", width:"64px" },
-      { key:"name", title:"渠道名", maxWidth:"220px", className:"ops-cell-wrap", render:(v,c)=>{
+      { key:"name", title:"渠道名", mobile:"primary", maxWidth:"220px", className:"ops-cell-wrap", render:(v,c)=>{
           const auto = c.status_raw===3 ? `<span class="ops-auto-tag">自动降级</span>` : "";
           return `<strong>${esc(v)}</strong>${auto}`;
         }},
-      { key:"type_name", title:"类型", width:"110px", render:(v)=>`<span class="ops-type-tag ${typeClass(v)}">${esc(v)}</span>` },
+      { key:"type_name", title:"类型", mobile:"secondary", width:"110px", render:(v)=>`<span class="ops-type-tag ${typeClass(v)}">${esc(v)}</span>` },
       { key:"group", title:"所属分组", maxWidth:"180px", className:"ops-cell-wrap", render:(v)=>{
           const gs = splitGroups(v);
           if(!gs.length) return `<span class="ops-badge ops-badge-gray">—</span>`;
@@ -199,17 +199,17 @@ function renderTable(){
             + gs.map(g=>`<span class="ops-badge ops-badge-gray">${esc(g)}</span>`).join("")
             + `</span>`;
         }},
-      { key:"status", title:"状态", width:"120px", render:(v)=>{
+      { key:"status", title:"状态", mobile:"secondary", width:"120px", render:(v)=>{
           const badge = BADGE_CLASS[v] || 'ops-badge-gray';
           const dotColor = v==='enabled' ? '#16a34a' : (v==='auto_disabled' ? '#ca8a04' : '#dc2626');
           return `<span class="ops-status-dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:${dotColor}"></span>`
             + `<span class="ops-badge ${badge}">${esc(STATUS_LABEL[v]||v)}</span>`;
         }},
-      { key:"success_count", title:`成功数 (${winLbl})`, width:"96px", render:(v)=>{
+      { key:"success_count", title:`成功数 (${winLbl})`, mobile:"secondary", width:"96px", render:(v)=>{
           const n = v==null?-1:v;
           return `<span class="ops-count">${fmtCount(n)}</span>`;
         }},
-      { key:"error_count", title:`错误数 (${winLbl})`, width:"96px", render:(v)=>{
+      { key:"error_count", title:`错误数 (${winLbl})`, mobile:"secondary", width:"96px", render:(v)=>{
           const n = v||0;
           return `<span class="ops-err-pill ${errClass(n)}">${n>0?'⚠ ':''}${n}</span>`;
         }},
@@ -321,3 +321,4 @@ if (window.OpsPerm) OpsPerm.applyReadonly();
 </script>
 </body>
 </html>
+
