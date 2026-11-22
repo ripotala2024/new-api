@@ -1,12 +1,18 @@
 package auth
 
 import (
+	"html"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
 // sessionTTL 是会话有效期。
 const sessionTTL = 12 * time.Hour
+
+// SessionTTL 返回浏览器会话的滚动有效期。
+func SessionTTL() time.Duration { return sessionTTL }
 
 // LoginHandler 处理 GET（返回登录表单）与 POST（校验后下发 cookie）。
 // verifyDB 为 nil 时仅校验 env 超管；非 nil 时超管不中则回退到库用户校验。
@@ -14,7 +20,7 @@ func (m *Manager) LoginHandler(wantUser, wantPass string, verifyDB func(u, p str
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write([]byte(loginHTML))
+			_, _ = w.Write([]byte(loginHTMLForReturn(safeReturnPath(r.URL.Query().Get("return")))))
 			return
 		}
 		if r.Method != http.MethodPost {
@@ -43,7 +49,7 @@ func (m *Manager) LoginHandler(wantUser, wantPass string, verifyDB func(u, p str
 			Name: CookieName, Value: m.Sign(signUser, exp), Path: "/",
 			Expires: exp, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		})
-		http.Redirect(w, r, "/", http.StatusFound)
+		http.Redirect(w, r, safeReturnPath(r.PostForm.Get("return")), http.StatusFound)
 	}
 }
 
@@ -52,15 +58,38 @@ func (m *Manager) Require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ck, err := r.Cookie(CookieName)
 		if err != nil {
-			http.Redirect(w, r, "/login", http.StatusFound)
+			http.Redirect(w, r, loginRedirect(r), http.StatusFound)
 			return
 		}
 		if _, ok := m.Verify(ck.Value); !ok {
-			http.Redirect(w, r, "/login", http.StatusFound)
+			http.Redirect(w, r, loginRedirect(r), http.StatusFound)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func loginRedirect(r *http.Request) string {
+	return "/login?expired=1&return=" + url.QueryEscape(r.URL.RequestURI())
+}
+
+// safeReturnPath 只允许站内绝对路径，避免登录回跳形成开放重定向。
+func safeReturnPath(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\\\\\\r\\n") {
+		return "/"
+	}
+	return raw
+}
+
+func loginHTMLForReturn(returnTo string) string {
+	hidden := `<input type="hidden" name="return" value="` + html.EscapeString(returnTo) + `">`
+	page := strings.Replace(loginHTML,
+		`<form id="ops-login-form" method="post" action="/login">`,
+		`<form id="ops-login-form" method="post" action="/login">`+hidden, 1)
+	return strings.Replace(page,
+		`if(res.ok){window.location.assign('/');return;}`,
+		`if(res.ok){window.location.assign(res.url || '/');return;}`, 1)
 }
 
 const loginHTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8">` +

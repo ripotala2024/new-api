@@ -29,19 +29,29 @@ func (m *Manager) Sign(user string, exp time.Time) string {
 
 // Verify 校验签名与过期，返回 user。
 func (m *Manager) Verify(token string) (string, bool) {
+	user, _, ok := m.VerifyWithExpiry(token)
+	return user, ok
+}
+
+// VerifyWithExpiry 校验签名与过期，并返回原始过期时间，供会话续期使用。
+func (m *Manager) VerifyWithExpiry(token string) (string, time.Time, bool) {
 	parts := strings.Split(token, "|")
 	if len(parts) != 3 {
-		return "", false
+		return "", time.Time{}, false
 	}
 	payload := parts[0] + "|" + parts[1]
 	if subtle.ConstantTimeCompare([]byte(m.mac(payload)), []byte(parts[2])) != 1 {
-		return "", false
+		return "", time.Time{}, false
 	}
-	exp, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil || time.Now().Unix() > exp {
-		return "", false
+	expUnix, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return "", time.Time{}, false
 	}
-	return parts[0], true
+	exp := time.Unix(expUnix, 0)
+	if time.Now().After(exp) {
+		return "", time.Time{}, false
+	}
+	return parts[0], exp, true
 }
 
 func (m *Manager) mac(payload string) string {

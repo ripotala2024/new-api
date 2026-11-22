@@ -85,6 +85,33 @@ function App() {
   const frameRef = useRef<HTMLIFrameElement>(null)
   const bottomNavRef = useRef<HTMLElement>(null)
 
+  useEffect(() => {
+    let checking = false
+    const keepalive = () => {
+      if (checking || document.visibilityState === 'hidden') return
+      checking = true
+      void fetch('/api/session/keepalive', { credentials: 'same-origin', cache: 'no-store' })
+        .then((response) => {
+          if (response.status === 401) {
+            const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`
+            window.location.assign(`/login?expired=1&return=${encodeURIComponent(returnTo)}`)
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => { checking = false })
+    }
+    keepalive()
+    const timer = window.setInterval(keepalive, 5 * 60 * 1000)
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') keepalive()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [])
+
   const items = useMemo(() => groups.flatMap((group) => group.items || []), [groups])
   const activeItem = matchNavItem(items, activePath) || items[0]
   const isLinkedView = activeItem?.id === 'linked-sites'
@@ -358,7 +385,8 @@ function FeatureFrame({ item, siteId, frameRef, bottomNavRef }: {
     const frame = event.currentTarget
     const doc = frame.contentDocument
     if (doc?.location.pathname === '/login') {
-      window.location.assign('/login')
+      const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`
+      window.location.assign(`/login?expired=1&return=${encodeURIComponent(returnTo)}`)
       return
     }
     if (!isViewportFrame && doc?.compatMode === 'CSS1Compat' && doc.body?.classList.contains('ops-embed')) {
@@ -411,3 +439,4 @@ function iconFor(id: string) {
 }
 
 createRoot(document.getElementById('root')!).render(<App />)
+
