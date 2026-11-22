@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles.css'
 import './legacy.css'
@@ -334,13 +334,119 @@ function FeatureFrame({ item, siteId, frameRef }: {
   frameRef: { current: HTMLIFrameElement | null }
 }) {
   const isLinkedView = item.id === 'linked-sites'
+  // 关联站点和监控聚合页的内容来自外部页面，必须保留 iframe 自己的视口滚动。
+  // 其它同源 Feature 页在移动端按内容撑开 iframe，让外层页面负责滚动，避免 SPA 顶栏
+  // 固定在视口上方遮住页面内容。
+  const isViewportFrame = isLinkedView || item.path === '/f/mhome/monitor'
   // 站点切换只改变承载页内的 iframe 显隐，不重载整个承载页。
   const [source] = useState(() => isLinkedView && siteId ? `${linkedViewPath}?id=${encodeURIComponent(siteId)}` : item.path)
   const [loading, setLoading] = useState(!isLinkedView)
+  const sizingCleanupRef = useRef<(() => void) | null>(null)
   const syncSite = useCallback(() => {
     const view = frameRef.current?.contentWindow as LinkedFrame | null
     if (isLinkedView && view?.location.pathname === linkedViewPath) view.OPS_SELECT_LINKED_SITE?.(siteId)
   }, [frameRef, isLinkedView, siteId])
+
+  const setupMobileAutoSize = useCallback((frame: HTMLIFrameElement) => {
+    sizingCleanupRef.current?.()
+    sizingCleanupRef.current = null
+    if (isViewportFrame || !window.matchMedia('(max-width: 768px)').matches) return
+
+    let documentRef: Document
+    try {
+      const currentDocument = frame.contentDocument || frame.contentWindow?.document
+      if (!currentDocument?.body) return
+      documentRef = currentDocument
+    } catch {
+      return
+    }
+
+    const body = documentRef.body
+    const documentElement = documentRef.documentElement
+    const media = window.matchMedia('(max-width: 768px)')
+    let observer: ResizeObserver | null = null
+    let frameRequest = 0
+    let measuring = false
+
+    body.classList.add('ops-auto-size')
+    frame.setAttribute('scrolling', 'no')
+
+    const measure = () => {
+      if (measuring) return
+      measuring = true
+      observer?.disconnect()
+
+      // 先压低 iframe 高度再读取文档高度，避免旧页的 100vh 规则把 iframe
+      // 自身高度重新算进 scrollHeight，形成无限增长。
+      frame.style.minHeight = '0px'
+      frame.style.height = '1px'
+      const contentHeight = Math.max(
+        documentElement.scrollHeight,
+        documentElement.offsetHeight,
+        body.scrollHeight,
+        body.offsetHeight,
+      )
+      const reservedHeight = media.matches ? 112 : 96
+      const minHeight = Math.max(320, window.innerHeight - reservedHeight)
+      frame.style.height = `${Math.max(contentHeight, minHeight)}px`
+
+      if (observer) {
+        observer.observe(documentElement)
+        observer.observe(body)
+      }
+      measuring = false
+    }
+
+    const scheduleMeasure = () => {
+      if (frameRequest) cancelAnimationFrame(frameRequest)
+      frameRequest = requestAnimationFrame(measure)
+    }
+
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(scheduleMeasure)
+      observer.observe(documentElement)
+      observer.observe(body)
+    }
+    window.addEventListener('resize', scheduleMeasure)
+
+    const onMediaChange = (event: MediaQueryListEvent) => {
+      if (event.matches) {
+        setupMobileAutoSize(frame)
+        return
+      }
+      sizingCleanupRef.current?.()
+      sizingCleanupRef.current = null
+    }
+    media.addEventListener('change', onMediaChange)
+    sizingCleanupRef.current = () => {
+      if (frameRequest) cancelAnimationFrame(frameRequest)
+      observer?.disconnect()
+      window.removeEventListener('resize', scheduleMeasure)
+      media.removeEventListener('change', onMediaChange)
+      body.classList.remove('ops-auto-size')
+      frame.removeAttribute('scrolling')
+      frame.style.height = ''
+      frame.style.minHeight = ''
+    }
+
+    scheduleMeasure()
+  }, [isViewportFrame])
+
+  useEffect(() => () => sizingCleanupRef.current?.(), [])
+
+  const handleLoad = useCallback((event: SyntheticEvent<HTMLIFrameElement>) => {
+    setLoading(false)
+    setupMobileAutoSize(event.currentTarget)
+    try {
+      if (event.currentTarget.contentWindow?.location.pathname === '/login') {
+        window.location.assign('/login')
+        return
+      }
+      syncSite()
+    } catch {
+      // 外部页面不能读取 location，也不参与站点切换。
+    }
+  }, [setupMobileAutoSize, syncSite])
 
   useEffect(syncSite, [syncSite])
 
@@ -360,18 +466,7 @@ function FeatureFrame({ item, siteId, frameRef }: {
         ref={frameRef}
         title={item.title}
         src={source}
-        onLoad={(event) => {
-          setLoading(false)
-          try {
-            if (event.currentTarget.contentWindow?.location.pathname === '/login') {
-              window.location.assign('/login')
-              return
-            }
-            syncSite()
-          } catch {
-            // 外部页面不能读取 location，也不参与站点切换。
-          }
-        }}
+        onLoad={handleLoad}
         className="h-full min-h-[calc(100vh-7rem)] w-full rounded-xl border border-ops-border bg-ops-bg md:min-h-[calc(100vh-6rem)]"
       />
     </>
@@ -397,3 +492,4 @@ function iconFor(id: string) {
 }
 
 createRoot(document.getElementById('root')!).render(<App />)
+
