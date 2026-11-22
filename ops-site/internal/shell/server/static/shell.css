@@ -306,6 +306,20 @@ body.ops-embed .ops-main:where(:has(> :is(.ops-page-sub, .ops-page-lead))) {
   padding-inline: clamp(12px, 3.2vw, 24px);
 }
 
+/* SPA 移动端把同源功能页的高度交给外层文档测量。旧页的 100vh 会把
+   iframe 自己的高度重新算回内容高度，页面因此只能在 iframe 内滚动，
+   外壳顶栏就会一直停在视口上方。 */
+body.ops-embed.ops-auto-size .ops-main {
+  height: auto !important;
+  min-height: 0 !important;
+}
+body.ops-embed.ops-auto-size .ops-subbar {
+  position: static;
+}
+body.ops-embed.ops-auto-size.ops-has-subbar .ops-main {
+  margin-top: 0 !important;
+}
+
 /* ==================================================================
    移动端适配（单断点 768px）——以下所有规则仅影响 ≤768px；
    块外仅 .ops-hamburger / .ops-nav-overlay 基础定义（桌面均不可见）。
