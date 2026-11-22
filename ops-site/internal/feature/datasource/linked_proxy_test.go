@@ -1,9 +1,9 @@
 package datasource
 
 import (
-	"encoding/json"
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
