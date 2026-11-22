@@ -306,9 +306,11 @@ body.ops-embed .ops-main:where(:has(> :is(.ops-page-sub, .ops-page-lead))) {
   padding-inline: clamp(12px, 3.2vw, 24px);
 }
 
-/* SPA 移动端把同源功能页的高度交给外层文档测量。旧页的 100vh 会把
-   iframe 自己的高度重新算回内容高度，页面因此只能在 iframe 内滚动，
-   外壳顶栏就会一直停在视口上方。 */
+/* 移动端由外层滚动，嵌入正文要按内容自然伸缩，不能依赖 iframe 高度。 */
+body.ops-embed.ops-auto-size {
+  display: flow-root;
+  min-height: 0;
+}
 body.ops-embed.ops-auto-size .ops-main {
   height: auto !important;
   min-height: 0 !important;
@@ -318,6 +320,26 @@ body.ops-embed.ops-auto-size .ops-subbar {
 }
 body.ops-embed.ops-auto-size.ops-has-subbar .ops-main {
   margin-top: 0 !important;
+}
+/* 撑高 iframe 后，固定弹窗、抽屉和提示仍以屏幕内可见的区域定位。 */
+body.ops-embed.ops-auto-size :is(.ops-modal-overlay, .ops-confirm-overlay, .ops-drawer-overlay,
+  .em-modal-overlay, .lm-modal-overlay, .lm-drawer-overlay, .ub-filter-overlay, .drawer) {
+  top: var(--ops-frame-visible-top, 0px);
+  bottom: auto;
+  height: var(--ops-frame-visible-height, 100vh);
+}
+body.ops-embed.ops-auto-size :is(.ops-modal, .ops-confirm, .em-modal, .lm-modal) {
+  max-height: calc(var(--ops-frame-visible-height, 100vh) * .85);
+}
+body.ops-embed.ops-auto-size .em-modal {
+  overflow-y: auto;
+}
+body.ops-embed.ops-auto-size .ops-toast {
+  top: calc(var(--ops-frame-visible-top, 0px) + 76px);
+}
+body.ops-embed.ops-auto-size[data-ops-page="userbalance"] #filterBar {
+  bottom: calc(100% - var(--ops-frame-visible-top, 0px) - var(--ops-frame-visible-height, 100vh));
+  max-height: calc(var(--ops-frame-visible-height, 100vh) * .82);
 }
 
 /* ==================================================================

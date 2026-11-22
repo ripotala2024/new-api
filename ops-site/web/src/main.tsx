@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react'
 import { createRoot } from 'react-dom/client'
+import { watchMobileFrame } from './mobile-frame'
 import './styles.css'
 import './legacy.css'
 import './benchmark.css'
@@ -82,6 +83,7 @@ function App() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [linkedSites, setLinkedSites] = useState<LinkedSite[]>([])
   const frameRef = useRef<HTMLIFrameElement>(null)
+  const bottomNavRef = useRef<HTMLElement>(null)
 
   const items = useMemo(() => groups.flatMap((group) => group.items || []), [groups])
   const activeItem = matchNavItem(items, activePath) || items[0]
@@ -302,7 +304,7 @@ function App() {
 
         <section className="ops-frame relative min-h-0 flex-1 p-2 pb-16 md:p-4 md:pb-4">
           {activeItem ? (
-            <FeatureFrame key={activeItem.path} item={activeItem} siteId={requestedSite} frameRef={frameRef} />
+            <FeatureFrame key={activeItem.path} item={activeItem} siteId={requestedSite} frameRef={frameRef} bottomNavRef={bottomNavRef} />
           ) : (
             <div className="flex h-full min-h-[calc(100vh-7rem)] items-center justify-center rounded-xl border border-ops-border bg-ops-surface text-sm text-ops-muted">
               当前账号没有可访问的功能
@@ -310,7 +312,7 @@ function App() {
           )}
         </section>
 
-        <nav className="fixed inset-x-0 bottom-0 z-20 grid h-14 grid-cols-4 border-t border-ops-border bg-ops-surface md:hidden">
+        <nav ref={bottomNavRef} className="fixed inset-x-0 bottom-0 z-20 grid h-14 grid-cols-4 border-t border-ops-border bg-ops-surface md:hidden">
           {mobileItems.map((item) => (
             <button
               type="button"
@@ -328,125 +330,42 @@ function App() {
   )
 }
 
-function FeatureFrame({ item, siteId, frameRef }: {
+function FeatureFrame({ item, siteId, frameRef, bottomNavRef }: {
   item: NavItem
   siteId: string
   frameRef: { current: HTMLIFrameElement | null }
+  bottomNavRef: { current: HTMLElement | null }
 }) {
   const isLinkedView = item.id === 'linked-sites'
-  // 关联站点和监控聚合页的内容来自外部页面，必须保留 iframe 自己的视口滚动。
-  // 其它同源 Feature 页在移动端按内容撑开 iframe，让外层页面负责滚动，避免 SPA 顶栏
-  // 固定在视口上方遮住页面内容。
-  const isViewportFrame = isLinkedView || item.id === 'datasource' || item.path === '/f/mhome/monitor'
+  // 外部页面与有独立内层 iframe 的功能保持视口模式；普通同源页才由外层滚动。
+  const isViewportFrame = isLinkedView || item.id === 'datasource' || item.id === 'ops-sites'
+    || item.id === 'benchmark' || item.path === '/f/mhome/monitor'
   // 站点切换只改变承载页内的 iframe 显隐，不重载整个承载页。
   const [source] = useState(() => isLinkedView && siteId ? `${linkedViewPath}?id=${encodeURIComponent(siteId)}` : item.path)
   const [loading, setLoading] = useState(!isLinkedView)
-  const sizingCleanupRef = useRef<(() => void) | null>(null)
+  const cleanupFrameRef = useRef<(() => void) | undefined>(undefined)
   const syncSite = useCallback(() => {
     const view = frameRef.current?.contentWindow as LinkedFrame | null
     if (isLinkedView && view?.location.pathname === linkedViewPath) view.OPS_SELECT_LINKED_SITE?.(siteId)
   }, [frameRef, isLinkedView, siteId])
 
-  const setupMobileAutoSize = useCallback((frame: HTMLIFrameElement) => {
-    sizingCleanupRef.current?.()
-    sizingCleanupRef.current = null
-    if (isViewportFrame || !window.matchMedia('(max-width: 768px)').matches) return
-
-    let documentRef: Document
-    try {
-      const currentDocument = frame.contentDocument || frame.contentWindow?.document
-      if (!currentDocument?.body) return
-      documentRef = currentDocument
-    } catch {
-      return
-    }
-
-    const body = documentRef.body
-    const documentElement = documentRef.documentElement
-    const media = window.matchMedia('(max-width: 768px)')
-    let observer: ResizeObserver | null = null
-    let frameRequest = 0
-    let measuring = false
-
-    body.classList.add('ops-auto-size')
-    frame.setAttribute('scrolling', 'no')
-
-    const measure = () => {
-      if (measuring) return
-      measuring = true
-      observer?.disconnect()
-
-      // 先压低 iframe 高度再读取文档高度，避免旧页的 100vh 规则把 iframe
-      // 自身高度重新算进 scrollHeight，形成无限增长。
-      frame.style.minHeight = '0px'
-      frame.style.height = '1px'
-      const contentHeight = Math.max(
-        documentElement.scrollHeight,
-        documentElement.offsetHeight,
-        body.scrollHeight,
-        body.offsetHeight,
-      )
-      const reservedHeight = media.matches ? 112 : 96
-      const minHeight = Math.max(320, window.innerHeight - reservedHeight)
-      frame.style.height = `${Math.max(contentHeight, minHeight)}px`
-
-      if (observer) {
-        observer.observe(documentElement)
-        observer.observe(body)
-      }
-      measuring = false
-    }
-
-    const scheduleMeasure = () => {
-      if (frameRequest) cancelAnimationFrame(frameRequest)
-      frameRequest = requestAnimationFrame(measure)
-    }
-
-    if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(scheduleMeasure)
-      observer.observe(documentElement)
-      observer.observe(body)
-    }
-    window.addEventListener('resize', scheduleMeasure)
-
-    const onMediaChange = (event: MediaQueryListEvent) => {
-      if (event.matches) {
-        setupMobileAutoSize(frame)
-        return
-      }
-      sizingCleanupRef.current?.()
-      sizingCleanupRef.current = null
-    }
-    media.addEventListener('change', onMediaChange)
-    sizingCleanupRef.current = () => {
-      if (frameRequest) cancelAnimationFrame(frameRequest)
-      observer?.disconnect()
-      window.removeEventListener('resize', scheduleMeasure)
-      media.removeEventListener('change', onMediaChange)
-      body.classList.remove('ops-auto-size')
-      frame.removeAttribute('scrolling')
-      frame.style.height = ''
-      frame.style.minHeight = ''
-    }
-
-    scheduleMeasure()
-  }, [isViewportFrame])
-
-  useEffect(() => () => sizingCleanupRef.current?.(), [])
+  useEffect(() => () => cleanupFrameRef.current?.(), [])
 
   const handleLoad = useCallback((event: SyntheticEvent<HTMLIFrameElement>) => {
     setLoading(false)
-    setupMobileAutoSize(event.currentTarget)
-    try {
-      if (event.currentTarget.contentWindow?.location.pathname === '/login') {
-        window.location.assign('/login')
-        return
-      }
-      syncSite()
-    } catch {
-      // 外部页面不能读取 location，也不参与站点切换。
+    cleanupFrameRef.current?.()
+    cleanupFrameRef.current = undefined
+    const frame = event.currentTarget
+    const doc = frame.contentDocument
+    if (doc?.location.pathname === '/login') {
+      window.location.assign('/login')
+      return
     }
-  }, [setupMobileAutoSize, syncSite])
+    if (!isViewportFrame && doc?.compatMode === 'CSS1Compat' && doc.body?.classList.contains('ops-embed')) {
+      cleanupFrameRef.current = watchMobileFrame(frame, doc.body, bottomNavRef.current)
+    }
+    if (doc) syncSite()
+  }, [bottomNavRef, isViewportFrame, syncSite])
 
   useEffect(syncSite, [syncSite])
 
@@ -492,4 +411,3 @@ function iconFor(id: string) {
 }
 
 createRoot(document.getElementById('root')!).render(<App />)
-

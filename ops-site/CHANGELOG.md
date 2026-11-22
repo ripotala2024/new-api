@@ -39,6 +39,9 @@
 - **shell.Deps 新增 `Audit` 审计入口**：`Audit func(featureID, detail string, r *http.Request)`，feature 侧可写带 detail JSON 的细粒度审计。`serve.go` 后置注入闭包（闭包内取当前登录用户 + 写 `authzStore.WriteAudit`）。nil 安全，feature 侧判空后调用。
 - **authz 包扩表幂等**：`Migrations()` 尾部追加 `ALTER TABLE ops_audit ADD COLUMN detail TEXT`（`localstore.DB` 已容忍 duplicate column，天然幂等）。`AuditEntry` 加 `Detail string`，`ListAudit` 扫描时用 `sql.NullString` 归一化旧行（旧行 detail 为 NULL）。
 
+### Fixed
+- **移动端功能页的弹窗和滚动**：同源页面随外层滚动时，表单和确认弹窗仍在当前屏幕内，打开时锁定背景滚动。嵌入页只在正文高度变化时调整尺寸，不再在空闲时逐帧重排。
+
 ### Technical Notes
 - 碰横切外壳的理由：审计粒度需求要求 feature 能自写带 detail 的审计，故需扩 `shell.Deps`（符合铁律「改外壳要有充分理由」的例外）。
 - 核心回归用例（防字段打零值）：`upstream/client_test.go` 的 `TokenUpdateQuota` 必须断言 PUT body 含全部 6 个字段原值 + 正确 `remain_quota`。
