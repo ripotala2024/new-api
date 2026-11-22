@@ -59,9 +59,10 @@ body[data-ops-page="datasource-view"] .pv-login-btn:hover{border-color:var(--acc
 
   var loginButton = document.getElementById("pv-login-btn");
   function openManualLogin() {
-    if (!id) return;
-    var returnTo = "/f/datasource/view?id=" + encodeURIComponent(id);
-    window.location.assign("/f/datasource/login?id=" + encodeURIComponent(id) + "&return=" + encodeURIComponent(returnTo));
+    var currentId = activeId || id;
+    if (!currentId) return;
+    var returnTo = "/f/datasource/view?id=" + encodeURIComponent(currentId);
+    window.location.assign("/f/datasource/login?id=" + encodeURIComponent(currentId) + "&return=" + encodeURIComponent(returnTo));
   }
   if (loginButton) loginButton.addEventListener("click", openManualLogin);
 
@@ -166,6 +167,7 @@ body[data-ops-page="datasource-view"] .pv-login-btn:hover{border-color:var(--acc
   function loadSite(site) {
     var sid = String(site.id);
     activeId = sid;
+    id = sid;
     hideOverlay();
     document.title = site.name + " · ops-site";
     window.OPS_ACTIVE = "linked-sites:" + site.id;
