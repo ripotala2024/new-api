@@ -103,7 +103,13 @@ function authStatusLabel(row){
 function renderAuthCell(row){
   const state = authStateFor(row);
   const label = authStatusLabel(row);
-  if(!state || state.error || !state.proxyable) return label;
+  if(!state) return label;
+  if(state.error){
+    return label + '<span class="ops-auth-actions"><button class="ops-btn ops-btn-sm" type="button" data-ops-write onclick="openSiteLogin(' + row.id + ')">登录</button></span>';
+  }
+  if(!state.proxyable){
+    return label + '<span class="ops-auth-actions"><button class="ops-btn ops-btn-sm" type="button" data-ops-write onclick="openSiteLogin(' + row.id + ')">打开登录</button></span>';
+  }
   const action = state.has_session
     ? '<button class="ops-btn ops-btn-sm" type="button" data-ops-write onclick="openSiteLogin(' + row.id + ')">重新登录</button>'
       + '<button class="ops-btn ops-btn-sm ops-btn-danger" type="button" data-ops-write onclick="clearSiteSession(' + row.id + ')">清除</button>'
