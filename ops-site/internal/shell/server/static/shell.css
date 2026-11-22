@@ -434,21 +434,21 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
     margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft);
   }
   .ops-card-tag { font-size: 11px; color: var(--fg-muted); display: inline-flex; align-items: center; gap: 4px; }
-  .ops-card-acts { display: flex; gap: 6px; margin-top: 9px; }
+  .ops-card-acts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
   .ops-card-more {
-    flex: 1; min-height: var(--m-tap); border-radius: 8px;
+    flex: 0 0 auto; min-height: 32px; border-radius: 7px;
     border: 1px solid var(--border); background: var(--surface);
-    color: var(--fg); font-size: 13px; cursor: pointer;
+    color: var(--fg-muted); font-size: 12px; padding: 0 11px; cursor: pointer;
   }
-  .ops-card-more:active { background: var(--border-soft); }
+  .ops-card-more:active, .ops-card-more:hover { background: var(--border-soft); color: var(--fg-strong); }
   .ops-card-detail {
-    display: none; margin-top: 9px; padding-top: 9px;
+    display: none; margin-top: 8px; padding-top: 8px;
     border-top: 1px solid var(--border-soft);
-    grid-template-columns: repeat(2, 1fr); gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 10px;
   }
   .ops-card-detail.open { display: grid; }
   .ops-card-detail .l { font-size: 10px; color: var(--fg-faint); }
-  .ops-card-detail .v { font-size: 12px; color: var(--fg); font-weight: 500; margin-top: 2px; word-break: break-word; }
+  .ops-card-detail .v { font-size: 11.5px; color: var(--fg); font-weight: 500; margin-top: 2px; word-break: break-word; }
 
 /* ---- 移动端二级分段条（余额/报错/监控三 tab 共用）---- */
   /* 条高 52px，内层按钮净高 44px。按钮不靠 ::before 外扩热区——.ops-subseg 需
