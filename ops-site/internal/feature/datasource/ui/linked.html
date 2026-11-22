@@ -105,9 +105,9 @@ function renderAuthCell(row){
   const label = authStatusLabel(row);
   if(!state || state.error || !state.proxyable) return label;
   const action = state.has_session
-    ? '<button class="ops-btn ops-btn-sm" type="button" onclick="openSiteLogin(' + row.id + ')">重新登录</button>'
-      + '<button class="ops-btn ops-btn-sm ops-btn-danger" type="button" onclick="clearSiteSession(' + row.id + ')">清除</button>'
-    : '<button class="ops-btn ops-btn-sm" type="button" onclick="openSiteLogin(' + row.id + ')">手动登录</button>';
+    ? '<button class="ops-btn ops-btn-sm" type="button" data-ops-write onclick="openSiteLogin(' + row.id + ')">重新登录</button>'
+      + '<button class="ops-btn ops-btn-sm ops-btn-danger" type="button" data-ops-write onclick="clearSiteSession(' + row.id + ')">清除</button>'
+    : '<button class="ops-btn ops-btn-sm" type="button" data-ops-write onclick="openSiteLogin(' + row.id + ')">手动登录</button>';
   return '<span class="ops-auth-cell">' + label + '<span class="ops-auth-actions">' + action + '</span></span>';
 }
 // renderSysGrid 是窄屏独立访问时的形态：3 列图标网格，点击直接在新标签打开站点。
