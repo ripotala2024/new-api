@@ -82,7 +82,58 @@ body {
 .ops-topbar-refresh.is-spinning .ops-refresh-icon { animation: ops-spin .5s linear; }
 @keyframes ops-spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 .ops-avatar { width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, #2563eb, #7c3aed); display: flex; align-items: center; justify-content: center; color: #fff; font-size: 13px; font-weight: 600; }
-.ops-main { margin-left: var(--sidebar-w); margin-top: var(--topbar-h); padding: 24px; width: calc(100% - var(--sidebar-w)); min-height: calc(100vh - var(--topbar-h)); }
+.ops-main { position: relative; margin-left: var(--sidebar-w); margin-top: var(--topbar-h); padding: 24px; width: calc(100% - var(--sidebar-w)); min-height: calc(100vh - var(--topbar-h)); }
+
+/* 页面间原生导航的主内容过渡层。顶栏和底部 tab 留在原位，避免整页白屏。 */
+.ops-route-loading {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 80;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(240, 244, 248, .9);
+  pointer-events: none;
+}
+body.ops-route-pending .ops-route-loading { display: flex; }
+.ops-route-loading-card {
+  width: min(100%, 680px);
+  margin-top: 12px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, .08);
+}
+.ops-route-loading-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.ops-route-spinner {
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: ops-route-spin .8s linear infinite;
+}
+@keyframes ops-route-spin { to { transform: rotate(360deg); } }
+.ops-route-skeleton {
+  margin-top: 14px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, var(--border-soft) 25%, #e8eef6 37%, var(--border-soft) 63%);
+  background-size: 400% 100%;
+  animation: ops-route-shimmer 1.25s ease infinite;
+}
+.ops-route-skeleton-title { width: 34%; height: 18px; }
+.ops-route-skeleton-line { width: 68%; height: 12px; margin-top: 10px; }
+.ops-route-skeleton-panel { width: 100%; height: 180px; margin-top: 18px; }
+@keyframes ops-route-shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
 
 /* ---- 通用组件 ---- */
 .ops-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
@@ -392,6 +443,9 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
      mockup 真值为顶栏 52 + 分段条 52 = 壳 104px。 */
   .ops-topbar { left: 0; padding: 0 12px; gap: 8px; height: var(--m-topbar-h); }
   .ops-main { margin-left: 0; width: 100%; padding: 14px 12px; margin-top: var(--m-topbar-h); min-height: calc(100vh - var(--m-topbar-h)); }
+  .ops-route-loading { padding: 10px 12px calc(var(--m-tabbar-h) + env(safe-area-inset-bottom) + 14px); }
+  .ops-route-loading-card { margin-top: 0; padding: 16px; border-radius: 12px; }
+  .ops-route-skeleton-panel { height: 150px; }
   .ops-hamburger { display: inline-flex; }
   #ops-clock { display: none; }
 
@@ -434,21 +488,21 @@ body.ops-shell:not(.ops-embed):not(.ops-shell-ready)::after {
     margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft);
   }
   .ops-card-tag { font-size: 11px; color: var(--fg-muted); display: inline-flex; align-items: center; gap: 4px; }
-  .ops-card-acts { display: flex; gap: 6px; margin-top: 9px; }
+  .ops-card-acts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
   .ops-card-more {
-    flex: 1; min-height: var(--m-tap); border-radius: 8px;
+    flex: 0 0 auto; min-height: 32px; border-radius: 7px;
     border: 1px solid var(--border); background: var(--surface);
-    color: var(--fg); font-size: 13px; cursor: pointer;
+    color: var(--fg-muted); font-size: 12px; padding: 0 11px; cursor: pointer;
   }
-  .ops-card-more:active { background: var(--border-soft); }
+  .ops-card-more:active, .ops-card-more:hover { background: var(--border-soft); color: var(--fg-strong); }
   .ops-card-detail {
-    display: none; margin-top: 9px; padding-top: 9px;
+    display: none; margin-top: 8px; padding-top: 8px;
     border-top: 1px solid var(--border-soft);
-    grid-template-columns: repeat(2, 1fr); gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 10px;
   }
   .ops-card-detail.open { display: grid; }
   .ops-card-detail .l { font-size: 10px; color: var(--fg-faint); }
-  .ops-card-detail .v { font-size: 12px; color: var(--fg); font-weight: 500; margin-top: 2px; word-break: break-word; }
+  .ops-card-detail .v { font-size: 11.5px; color: var(--fg); font-weight: 500; margin-top: 2px; word-break: break-word; }
 
 /* ---- 移动端二级分段条（余额/报错/监控三 tab 共用）---- */
   /* 条高 52px，内层按钮净高 44px。按钮不靠 ::before 外扩热区——.ops-subseg 需

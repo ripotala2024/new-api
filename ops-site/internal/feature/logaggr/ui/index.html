@@ -11,7 +11,7 @@
 <main class="ops-main">
   <div class="ops-page-sub">单站点全类型日志查询 · 代理官方 <code>GET /api/log/</code>，仅按需拉取，不落本地表</div>
 
-  <div class="ops-filter-bar">
+  <div class="ops-filter-bar log-filter-primary">
     <span class="ops-field-label">站点</span>
     <select id="station"></select>
     <span class="ops-field-label">类型</span>
@@ -44,10 +44,13 @@
     <datalist id="dl-model"></datalist>
     <button class="ops-btn ops-btn-primary" id="btn-query">查询</button>
     <button class="ops-btn" id="btn-clear" type="button">清空</button>
+    <button class="ops-btn ops-filter-toggle" id="btn-advanced" type="button" aria-expanded="false" aria-controls="advGroup">
+      <span class="ops-filter-toggle-label">更多筛选</span><span class="ops-filter-toggle-caret" aria-hidden="true">⌄</span>
+    </button>
     <span id="msg" style="margin-left:auto"></span>
   </div>
 
-  <div class="ops-filter-bar" id="advGroup">
+  <div class="ops-filter-bar log-filter-advanced" id="advGroup">
     <span class="ops-field-label">令牌名</span>
     <input type="text" id="f-token" placeholder="输入或选择令牌（精确匹配）" list="dl-token" autocomplete="off">
     <datalist id="dl-token"></datalist>
@@ -384,12 +387,12 @@ function renderTable(items) {
     empty: "无数据",
     rowKey: "id", // 启用整行点击：<tr> 带 data-row-key，下方事件委托打开详情
     columns: [
-      { key: "created_at", title: "时间", render: (v) => `<span title="${esc(fmtTimeFull(v))}">${esc(fmtTimeShort(v))}</span>` },
-      { key: "type_name", title: "类型", render: (v, row) => renderTypeTag(row) },
-      { key: "channel_name", title: "渠道", render: (v, row) => renderChannelTag(row) },
-      { key: "username", title: "用户", render: (v) => esc(v || '-') },
+      { key: "created_at", title: "时间", mobile: "primary", render: (v) => `<span title="${esc(fmtTimeFull(v))}">${esc(fmtTimeShort(v))}</span>` },
+      { key: "type_name", title: "类型", mobile: "secondary", render: (v, row) => renderTypeTag(row) },
+      { key: "channel_name", title: "渠道", mobile: "secondary", render: (v, row) => renderChannelTag(row) },
+      { key: "username", title: "用户", mobile: "secondary", render: (v) => esc(v || '-') },
       { key: "token_name", title: "令牌", width: "180px", render: (v) => `<span title="${esc(v || '')}">${esc(truncate(v, 24) || '-')}</span>` },
-      { key: "model_name", title: "模型", render: (v) => v ? `<span class="ops-tag ops-tag-model" title="${esc(v)}">${esc(truncate(v, 20))}</span>` : '-' },
+      { key: "model_name", title: "模型", mobile: "secondary", render: (v) => v ? `<span class="ops-tag ops-tag-model" title="${esc(v)}">${esc(truncate(v, 20))}</span>` : '-' },
       { key: "use_time", title: "耗时", render: (v, row) => renderTimeCell(row) },
       { key: "is_stream", title: "流", render: (v) => renderStreamTag(v) },
       { key: "prompt_tokens", title: "Tokens", render: (v, row) => renderTokensCell(row) },
@@ -1056,6 +1059,15 @@ $('#btn-clear').onclick = () => {
   }
   $('#btn-query').click();
 };
+$('#btn-advanced').onclick = () => {
+  const btn = $('#btn-advanced');
+  const group = $('#advGroup');
+  const open = btn.getAttribute('aria-expanded') !== 'true';
+  btn.setAttribute('aria-expanded', String(open));
+  group.classList.toggle('is-open', open);
+  btn.querySelector('.ops-filter-toggle-label').textContent = open ? '收起筛选' : '更多筛选';
+  btn.querySelector('.ops-filter-toggle-caret').textContent = open ? '⌃' : '⌄';
+};
 $('#btn-prev').onclick = () => { if (curPage > 1) { curPage--; load(); } };
 $('#btn-next').onclick = () => { curPage++; load(); };
 $('#btn-jump').onclick = jumpToPage;
@@ -1072,3 +1084,4 @@ $('#rangeTabs').onclick = (e) => {
 </script>
 </body>
 </html>
+
