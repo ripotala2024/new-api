@@ -26,6 +26,11 @@ const proxyMountPrefix = "/f/datasource/proxy/"
 // 共用前缀会让 id 撞车时串站。
 const monitorProxyMountPrefix = "/f/datasource/monitor-proxy/"
 
+// linkedAuthStatusPath 和 linkedAuthClearPath 位于代理前缀下，令浏览器只回传对应站点的命名空间 Cookie。
+// 这些端点由 ops-site 处理，不会转发到上游。
+const linkedAuthStatusPath = "/__ops/auth-status"
+const linkedAuthClearPath = "/__ops/auth-clear"
+
 // proxySource 描述一类可反代的站点来源（关联站点表 / 监控站点表）。
 //
 // cookieTag 进入 cookie 与 localStorage 的命名空间前缀：两表 id 独立，若不区分来源，
@@ -93,6 +98,78 @@ func (h *linkedProxyHandler) Serve(w http.ResponseWriter, r *http.Request) {
 // ServeMonitor 处理 /f/datasource/monitor-proxy/{id}/{path...}（监控站点）。
 func (h *linkedProxyHandler) ServeMonitor(w http.ResponseWriter, r *http.Request) {
 	h.serveWithSource(w, r, h.monitorSource())
+}
+
+
+type linkedAuthStatus struct {
+	SiteID      int64 `json:"site_id"`
+	Proxyable   bool  `json:"proxyable"`
+	HasSession  bool  `json:"has_session"`
+	CookieCount int   `json:"cookie_count"`
+	Cleared     bool  `json:"cleared,omitempty"`
+}
+
+// AuthStatus 返回当前站点在 OPS Site 代理 Cookie 命名空间内是否已有会话 Cookie。
+// 这里只报告是否保存过 Cookie，不读取或返回 Cookie 名称和值。
+func (h *linkedProxyHandler) AuthStatus(w http.ResponseWriter, r *http.Request) {
+	h.handleAuthState(w, r, false)
+}
+
+// AuthClear 删除当前站点在 OPS Site 代理 Cookie 命名空间内保存的会话 Cookie。
+func (h *linkedProxyHandler) AuthClear(w http.ResponseWriter, r *http.Request) {
+	h.handleAuthState(w, r, true)
+}
+
+func (h *linkedProxyHandler) handleAuthState(w http.ResponseWriter, r *http.Request, clear bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.Error(w, "bad site id", http.StatusBadRequest)
+		return
+	}
+	siteURL, found, err := h.linkedSource().lookupURL(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.Error(w, "site not found", http.StatusNotFound)
+		return
+	}
+	target, err := url.Parse(siteURL)
+	if err != nil {
+		http.Error(w, "bad site url", http.StatusBadRequest)
+		return
+	}
+	status := linkedAuthStatus{SiteID: id, Proxyable: isProxyableIPHTTP(target)}
+	if status.Proxyable {
+		prefix := cookiePrefixFor("", id)
+		cookies := r.Cookies()
+		for _, cookie := range cookies {
+			if !strings.HasPrefix(cookie.Name, prefix) {
+				continue
+			}
+			status.CookieCount++
+			if clear {
+				pubPrefix := proxyMountPrefix + strconv.FormatInt(id, 10) + "/"
+				http.SetCookie(w, &http.Cookie{
+					Name:     cookie.Name,
+					Value:    "",
+					Path:     pubPrefix,
+					MaxAge:   -1,
+					HttpOnly: true,
+					SameSite: http.SameSiteLaxMode,
+				})
+			}
+		}
+		status.HasSession = status.CookieCount > 0
+		if clear {
+			status.Cleared = status.CookieCount > 0
+			status.CookieCount = 0
+			status.HasSession = false
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(status)
 }
 
 func (h *linkedProxyHandler) serveWithSource(w http.ResponseWriter, r *http.Request, src proxySource) {
