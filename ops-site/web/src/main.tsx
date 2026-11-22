@@ -337,7 +337,7 @@ function FeatureFrame({ item, siteId, frameRef }: {
   // 关联站点和监控聚合页的内容来自外部页面，必须保留 iframe 自己的视口滚动。
   // 其它同源 Feature 页在移动端按内容撑开 iframe，让外层页面负责滚动，避免 SPA 顶栏
   // 固定在视口上方遮住页面内容。
-  const isViewportFrame = isLinkedView || item.path === '/f/mhome/monitor'
+  const isViewportFrame = isLinkedView || item.id === 'datasource' || item.path === '/f/mhome/monitor'
   // 站点切换只改变承载页内的 iframe 显隐，不重载整个承载页。
   const [source] = useState(() => isLinkedView && siteId ? `${linkedViewPath}?id=${encodeURIComponent(siteId)}` : item.path)
   const [loading, setLoading] = useState(!isLinkedView)
