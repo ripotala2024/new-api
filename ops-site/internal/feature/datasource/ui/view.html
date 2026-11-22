@@ -276,6 +276,7 @@ body[data-ops-page="datasource-view"] .pv-login-btn:hover{border-color:var(--acc
     if (sites.length) applySites(sites);
     else if (!bootstrapped) showOverlay("站点服务暂不可用", "无法获取站点信息。");
   });
+  if (window.OpsPerm) window.OpsPerm.applyReadonly();
 })();
 </script>
 </body>
