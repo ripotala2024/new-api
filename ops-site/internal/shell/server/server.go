@@ -100,6 +100,8 @@ func New(opts Options) *Server {
 	// /api/features 返回 {features:[{id,title,path}]}；/api/nav 返回裸数组，供 shell-nav.js 渲染侧栏。
 	s.mux.HandleFunc("GET /api/features", s.featuresHandler)
 	s.mux.HandleFunc("GET /api/nav", s.handleNav)
+	// 外壳会话保活：有效会话临近过期时滚动续期，失效时返回 401 供顶层处理。
+	s.mux.HandleFunc("GET /api/session/keepalive", s.handleSessionKeepalive)
 	// 退出登录：清会话 cookie 后跳登录页（带合法 cookie 才能到达，符合登录态退出语义）。
 	s.mux.HandleFunc("POST /logout", s.handleLogout)
 	for _, f := range opts.AllFeatures {
@@ -132,7 +134,8 @@ func (s *Server) gate() http.Handler {
 	protected := s.opts.Auth.Require(http.HandlerFunc(s.authzGate))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/login" || strings.HasPrefix(r.URL.Path, "/static/") ||
-			r.URL.Path == "/api/dingtalk/miniapp/login" || r.URL.Path == "/api/dingtalk/miniapp/web-login" {
+			r.URL.Path == "/api/dingtalk/miniapp/login" || r.URL.Path == "/api/dingtalk/miniapp/web-login" ||
+			r.URL.Path == "/api/session/keepalive" {
 			s.mux.ServeHTTP(w, r)
 			return
 		}
@@ -478,6 +481,32 @@ func (s *Server) handleDingTalkMiniAppBootstrap(w http.ResponseWriter, r *http.R
 		"features": s.visibleNav(r),
 		"stations": stations,
 	})
+}
+
+// handleSessionKeepalive 为外壳续期有效会话，失效会返回 401，不把登录页塞进 iframe 或 fetch。
+func (s *Server) handleSessionKeepalive(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Auth == nil {
+		http.Error(w, "auth unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	ck, err := r.Cookie(auth.CookieName)
+	if err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	user, exp, ok := s.opts.Auth.VerifyWithExpiry(ck.Value)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if time.Until(exp) <= auth.SessionTTL()/2 {
+		next := time.Now().Add(auth.SessionTTL())
+		http.SetCookie(w, &http.Cookie{
+			Name: auth.CookieName, Value: s.opts.Auth.Sign(user, next), Path: "/",
+			Expires: next, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode,
+		})
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleLogout 清除会话 cookie 并 302 跳 /login。
