@@ -22,6 +22,43 @@
     }[c]));
   }
 
+  // 原生 feature 页面之间仍通过同源链接切换。导航开始前只遮住主内容区，
+  // 保留顶栏和底部 tab，避免网络较慢时用户误以为整个平台失去响应。
+  function showRouteLoading() {
+    const main = document.querySelector(".ops-main");
+    if (!main) return;
+    let loading = main.querySelector(".ops-route-loading");
+    if (!loading) {
+      loading = el(
+        `<div class="ops-route-loading" role="status" aria-live="polite">` +
+          `<div class="ops-route-loading-card">` +
+            `<div class="ops-route-loading-head"><span class="ops-route-spinner" aria-hidden="true"></span><span>正在切换页面…</span></div>` +
+            `<div class="ops-route-skeleton ops-route-skeleton-title"></div>` +
+            `<div class="ops-route-skeleton ops-route-skeleton-line"></div>` +
+            `<div class="ops-route-skeleton ops-route-skeleton-panel"></div>` +
+          `</div>` +
+        `</div>`
+      );
+      main.appendChild(loading);
+    }
+    main.setAttribute("aria-busy", "true");
+    document.body.classList.add("ops-route-pending");
+  }
+
+  function initRouteLoading() {
+    // 捕获阶段先于各导航自身的 location.assign 执行，确保慢跳转时也能显示过渡层。
+    document.addEventListener("click", (event) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = event.target && event.target.closest ? event.target.closest("a[href]") : null;
+      if (!link || link.target === "_blank" || link.hasAttribute("download")) return;
+      let target;
+      try { target = new URL(link.href, window.location.href); } catch (_) { return; }
+      if (target.origin !== window.location.origin) return;
+      if (target.href === window.location.href) return;
+      showRouteLoading();
+    }, true);
+  }
+
   // ---- OpsUI：全站统一的二次确认 / toast 入口 ----
   // 铁律：禁用原生 alert/confirm，一切二次确认走 OpsUI.confirm（Promise 化）。
   // 遮罩点击、ESC 一律不误关，只能显式点确认/取消——避免误触丢操作。
@@ -236,7 +273,8 @@
     // visible 上线站点集：与顶栏 TAB、承载页默认选站的判据保持唯一真相。
     // enabled 缺省视为上线，兼容 category 列引入前的旧数据。
     function visible(sites) {
-      return (sites || []).filter(function (s) { return s.enabled !== false && s.enabled !== 0; });
+      return (sites ||
+ []).filter(function (s) { return s.enabled !== false && s.enabled !== 0; });
     }
 
     return { readCache: readCache, writeCache: writeCache, clearCache: clearCache, fetch: fetchSites, visible: visible };
@@ -454,7 +492,8 @@
   // ---- OpsPerm：当前用户对各 feature 的权限级别（read/write），供页面禁用写按钮 ----
   // 数据源为 /api/nav（含每项 level）；render 与 embed 子页都经 loadPerms 填充，
   // 用一次性 Promise 缓存避免重复请求。级别缺失（如未在 nav 中）按 read 保守处理。
-  const OpsPerm = (function () {
+  const OpsPerm = (fun
+ction () {
     const permMap = {};       // featureId -> "read" | "write"
     let navGroups = null;     // 缓存 nav 分组，供 render 复用，省一次请求
     let loaded = null;        // 一次性 Promise
@@ -668,6 +707,7 @@
     const clock = document.getElementById("ops-clock");
     if (clock) {
       const tick = () => (clock.textContent = new Date().toLocaleString("zh-CN"));
+
       tick();
       setInterval(tick, 1000);
     }
@@ -794,6 +834,7 @@
     }
 
     if (!window.OPS_EMBED_NO_CHROME) {
+      initRouteLoading();
       render();
     } else {
       // embed 子页不渲染 chrome，但仍需加载权限缓存，供页面调用 OpsPerm.applyReadonly。
@@ -808,3 +849,4 @@
     init();
   }
 })();
+
