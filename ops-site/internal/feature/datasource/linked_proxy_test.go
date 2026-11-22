@@ -285,9 +285,7 @@ func TestProxy_OutboundRestoresPrefixedCookie(t *testing.T) {
 	assert.Contains(t, gotCookie, "plain=keep", "普通 cookie 透传")
 }
 
-// TestProxy_InjectsStorageNamespace 回归：HTML 响应注入的运行时脚本必须含 Storage
-// 命名空间隔离段，且 NS 常量为本站点前缀（__p{id}_）。多个 new-api 站走反代后同属
-// ops-site origin，localStorage(uid/user/status) 若不隔离会切站互盖。
+// TestProxy_AuthStatusAndClear 验证代理站点的会话 Cookie 状态可见，并可由管理员清除。
 func TestProxy_AuthStatusAndClear(t *testing.T) {
 	store := newLinkedTestStore(t)
 	mux, id := newProxyMux(t, store, "http://127.0.0.1:1/")
@@ -333,6 +331,9 @@ func TestProxy_AuthStatusAndClear(t *testing.T) {
 	assert.Equal(t, proxyMountPrefix+strconv.FormatInt(id, 10)+"/", deleted.Path)
 }
 
+// TestProxy_InjectsStorageNamespace 回归：HTML 响应注入的运行时脚本必须含 Storage
+// 命名空间隔离段，且 NS 常量为本站点前缀（__p{id}_）。多个 new-api 站走反代后同属
+// ops-site origin，localStorage(uid/user/status) 若不隔离会切站互盖。
 func TestProxy_InjectsStorageNamespace(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
