@@ -56,6 +56,12 @@
       if (target.origin !== window.location.origin) return;
       if (target.href === window.location.href) return;
       showRouteLoading();
+      if (link.matches(".ops-tabbar-item, .ops-nav a")) {
+        event.preventDefault();
+        const go = () => window.location.assign(target.href);
+        if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(go);
+        else window.setTimeout(go, 0);
+      }
     }, true);
   }
 
