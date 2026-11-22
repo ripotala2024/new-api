@@ -100,7 +100,6 @@ func (h *linkedProxyHandler) ServeMonitor(w http.ResponseWriter, r *http.Request
 	h.serveWithSource(w, r, h.monitorSource())
 }
 
-
 type linkedAuthStatus struct {
 	SiteID      int64 `json:"site_id"`
 	Proxyable   bool  `json:"proxyable"`
