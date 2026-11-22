@@ -6,6 +6,21 @@
 <title>关联系统 · ops-site</title>
 <link rel="stylesheet" href="/static/shell.css">
 <link rel="stylesheet" href="/static/tailwind.css">
+<style>
+.ops-auth-cell{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ops-auth-actions{display:inline-flex;align-items:center;gap:4px}
+.ops-auth-status{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;font-size:12px;color:var(--fg-muted)}
+.ops-auth-status.is-ready{color:#15803d}
+.ops-auth-status.is-empty{color:#64748b}
+.ops-auth-status.is-direct{color:#7c3aed}
+.ops-auth-status.is-pending{color:#94a3b8}
+.ops-auth-status.is-error{color:#b45309}
+@media(max-width:768px){
+  .ops-auth-cell{justify-content:center;gap:3px}
+  .ops-auth-status{font-size:10px}
+  .ops-auth-actions .ops-btn{min-height:28px;padding:0 6px;font-size:10px}
+}
+</style>
 </head>
 <body class="ops-shell bg-slate-50 text-slate-800 ops-embed" data-ops-page="datasource-linked">
 <main class="ops-main">
@@ -59,6 +74,7 @@ const API = "/f/datasource/api/linked";
 
 let allRows = [];
 let editing = null;
+let authStates = {};
 
 async function responseError(r, fallback){
   const data = await r.json().catch(() => ({}));
@@ -70,6 +86,29 @@ function toast(text){
 }
 function setMsg(text, isErr){
   const m = $('#msg'); m.className = isErr ? 'ops-err' : 'ops-table-count'; m.textContent = text || '';
+}
+
+function authStateFor(row){
+  return authStates[String(row.id)] || null;
+}
+function authStatusLabel(row){
+  const state = authStateFor(row);
+  if(!state) return '<span class="ops-auth-status is-pending">检查中…</span>';
+  if(state.error) return '<span class="ops-auth-status is-error">状态未知</span>';
+  if(!state.proxyable) return '<span class="ops-auth-status is-direct" title="直连站点的 Cookie 由目标系统管理">直连站点</span>';
+  return state.has_session
+    ? '<span class="ops-auth-status is-ready">🟢 已保存会话</span>'
+    : '<span class="ops-auth-status is-empty">⚪ 未登录</span>';
+}
+function renderAuthCell(row){
+  const state = authStateFor(row);
+  const label = authStatusLabel(row);
+  if(!state || state.error || !state.proxyable) return label;
+  const action = state.has_session
+    ? '<button class="ops-btn ops-btn-sm" type="button" onclick="openSiteLogin(' + row.id + ')">重新登录</button>'
+      + '<button class="ops-btn ops-btn-sm ops-btn-danger" type="button" onclick="clearSiteSession(' + row.id + ')">清除</button>'
+    : '<button class="ops-btn ops-btn-sm" type="button" onclick="openSiteLogin(' + row.id + ')">手动登录</button>';
+  return '<span class="ops-auth-cell">' + label + '<span class="ops-auth-actions">' + action + '</span></span>';
 }
 // renderSysGrid 是窄屏独立访问时的形态：3 列图标网格，点击直接在新标签打开站点。
 // 不沿用 PC 的 iframe 标签页机制——窄屏里 iframe 套 iframe 没有可用性。
@@ -91,6 +130,7 @@ function renderSysGrid(){
       + `<span class="ic">${esc(s.icon || '🔗')}</span>`
       + `<span class="tx">${esc(s.name)}</span>`
       + (s.region ? `<span class="rg">${esc(s.region)}</span>` : '')
+      + authStatusLabel(s)
       + `</a>`).join('')
     + `</div>`;
 }
@@ -114,6 +154,7 @@ function renderTable(){
             + `onclick="toggleEnabled(${row.id})" data-ops-write>${up?'🟢 上线':'⚪ 下线'}</button>`;
         } },
       { key:"url", title:"URL", render:(v)=>`<a href="${esc(v)}" target="_blank" rel="noopener">${esc(v)}</a>` },
+      { key:"auth", title:"代登录", render:(_,row)=>renderAuthCell(row) },
       { key:"id", title:"操作", render:(v,row)=>
           `<button class="ops-btn ops-btn-sm" onclick="openEdit(${v})" data-ops-write>编辑</button> `
           + `<button class="ops-btn-danger ops-btn-sm" onclick="askDelete(${v},'${esc(row.name)}')" data-ops-write>删除</button>` },
@@ -129,12 +170,59 @@ async function load(){
     if(!r.ok) throw new Error(await responseError(r, '加载站点失败'));
     const j = await r.json();
     allRows = Array.isArray(j.sites) ? j.sites : [];
+    authStates = {};
     renderTable(); setMsg('', false);
+    await loadAuthStates();
+    renderTable();
   }catch(e){
     allRows = []; renderTable();
     setMsg('错误：' + (e.message || '加载站点失败'), true);
   }
 }
+async function loadAuthStates(){
+  const entries = await Promise.all(allRows.map(async row => {
+    try{
+      const r = await fetch('/f/datasource/proxy/' + encodeURIComponent(row.id) + '/__ops/auth-status', {
+        credentials:'same-origin',
+        cache:'no-store',
+      });
+      if(!r.ok) return [String(row.id), { error:true }];
+      return [String(row.id), await r.json()];
+    }catch(_){
+      return [String(row.id), { error:true }];
+    }
+  }));
+  authStates = {};
+  entries.forEach(([key, value]) => { authStates[key] = value; });
+}
+window.openSiteLogin = function(id){
+  const returnTo = '/f/datasource/linked';
+  window.location.assign('/f/datasource/login?id=' + encodeURIComponent(id) + '&return=' + encodeURIComponent(returnTo));
+};
+window.clearSiteSession = async function(id){
+  const row = allRows.find(s => String(s.id) === String(id));
+  const name = row ? row.name : '该站点';
+  const ok = await OpsUI.confirm({
+    title:'清除代登录会话',
+    message:'确认清除「' + name + '」在 OPS Site 中保存的会话 Cookie？',
+    confirmText:'清除',
+    danger:true,
+  });
+  if(!ok) return;
+  try{
+    const r = await fetch('/f/datasource/proxy/' + encodeURIComponent(id) + '/__ops/auth-clear', {
+      method:'POST',
+      credentials:'same-origin',
+      cache:'no-store',
+    });
+    if(!r.ok) throw new Error(await responseError(r, '清除会话失败'));
+    toast('已清除：' + name);
+    await loadAuthStates();
+    renderTable();
+  }catch(e){
+    setMsg('错误：' + (e.message || '清除会话失败'), true);
+  }
+};
 function fieldRow(label, inputHTML){ return `<div class="ops-login-field"><label class="ops-field-label">${label}</label>${inputHTML}</div>`; }
 function textInput(id, val, extra){
   return `<input id="${id}" value="${esc(val==null?'':val)}" style="width:100%;padding:7px 12px;border:1px solid var(--border);border-radius:8px;font-size:13px;margin-top:4px" ${extra||''}>`;
