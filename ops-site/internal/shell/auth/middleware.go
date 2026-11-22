@@ -76,7 +76,7 @@ func loginRedirect(r *http.Request) string {
 // safeReturnPath 只允许站内绝对路径，避免登录回跳形成开放重定向。
 func safeReturnPath(raw string) string {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\\\\\\r\\n") {
+	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, "\\\r\n") {
 		return "/"
 	}
 	return raw
