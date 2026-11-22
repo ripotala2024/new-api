@@ -65,6 +65,27 @@
     }, true);
   }
 
+  // 外壳保持可见时滚动续期 OPS Site 会话，避免用户长时间停留在关联系统后突然失效。
+  function initSessionKeepalive() {
+    var interval = 5 * 60 * 1000;
+    var checking = false;
+    function check() {
+      if (checking || document.visibilityState === "hidden") return;
+      checking = true;
+      fetch("/api/session/keepalive", { credentials: "same-origin", cache: "no-store" })
+        .then(function (res) {
+          if (res.status === 401) window.top.location.assign("/login?expired=1");
+        })
+        .catch(function () {})
+        .finally(function () { checking = false; });
+    }
+    check();
+    window.setInterval(check, interval);
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible") check();
+    });
+  }
+
   // ---- OpsUI：全站统一的二次确认 / toast 入口 ----
   // 铁律：禁用原生 alert/confirm，一切二次确认走 OpsUI.confirm（Promise 化）。
   // 遮罩点击、ESC 一律不误关，只能显式点确认/取消——避免误触丢操作。
@@ -837,6 +858,7 @@
     }
 
     if (!window.OPS_EMBED_NO_CHROME) {
+      initSessionKeepalive();
       initRouteLoading();
       render();
     } else {
