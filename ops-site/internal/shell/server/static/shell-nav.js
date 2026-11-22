@@ -273,8 +273,7 @@
     // visible 上线站点集：与顶栏 TAB、承载页默认选站的判据保持唯一真相。
     // enabled 缺省视为上线，兼容 category 列引入前的旧数据。
     function visible(sites) {
-      return (sites ||
- []).filter(function (s) { return s.enabled !== false && s.enabled !== 0; });
+      return (sites || []).filter(function (s) { return s.enabled !== false && s.enabled !== 0; });
     }
 
     return { readCache: readCache, writeCache: writeCache, clearCache: clearCache, fetch: fetchSites, visible: visible };
@@ -492,8 +491,7 @@
   // ---- OpsPerm：当前用户对各 feature 的权限级别（read/write），供页面禁用写按钮 ----
   // 数据源为 /api/nav（含每项 level）；render 与 embed 子页都经 loadPerms 填充，
   // 用一次性 Promise 缓存避免重复请求。级别缺失（如未在 nav 中）按 read 保守处理。
-  const OpsPerm = (fun
-ction () {
+  const OpsPerm = (function () {
     const permMap = {};       // featureId -> "read" | "write"
     let navGroups = null;     // 缓存 nav 分组，供 render 复用，省一次请求
     let loaded = null;        // 一次性 Promise
@@ -707,7 +705,6 @@ ction () {
     const clock = document.getElementById("ops-clock");
     if (clock) {
       const tick = () => (clock.textContent = new Date().toLocaleString("zh-CN"));
-
       tick();
       setInterval(tick, 1000);
     }
@@ -849,4 +846,3 @@ ction () {
     init();
   }
 })();
-
