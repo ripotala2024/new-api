@@ -2023,6 +2023,7 @@ body[data-ops-page="logaggr"] .ops-filter-bar input[type="text"],body[data-ops-p
 body[data-ops-page="logaggr"] .ops-filter-bar input:focus{ border-color: var(--accent); }
 body[data-ops-page="logaggr"] .ops-filter-bar .ops-field-label{ margin-left: 4px; }
 body[data-ops-page="logaggr"] .ops-filter-bar .ops-field-label:first-child{ margin-left: 0; }
+body[data-ops-page="logaggr"] .ops-filter-toggle{ display:none; }
 body[data-ops-page="logaggr"] .ops-pager{ display: flex; align-items: center; gap: 12px; justify-content: flex-end; padding: 14px 20px; }
 body[data-ops-page="logaggr"] .ops-pager .ops-field-label{ margin-left: 0; }
 body[data-ops-page="logaggr"] .ops-pager-jump{ display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; padding-left: 16px; border-left: 1px solid var(--border-soft); }
@@ -2039,6 +2040,7 @@ body[data-ops-page="logaggr"] .ops-pager-jump{ display: inline-flex; align-items
     padding: 10px;
     margin-bottom: 10px;
   }
+  body[data-ops-page="logaggr"] .log-filter-advanced:not(.is-open){ display:none; }
   body[data-ops-page="logaggr"] .log-filter-primary .ops-field-label,
   body[data-ops-page="logaggr"] .log-filter-advanced .ops-field-label{
     margin-left: 0;
@@ -2077,6 +2079,25 @@ body[data-ops-page="logaggr"] .ops-pager-jump{ display: inline-flex; align-items
   body[data-ops-page="logaggr"] #customRange input{ width: auto !important; flex: 1 1 0; }
   body[data-ops-page="logaggr"] #btn-query{ grid-column: 3; }
   body[data-ops-page="logaggr"] #btn-clear{ grid-column: 4; }
+  body[data-ops-page="logaggr"] .ops-filter-toggle{
+    display:inline-flex;
+    grid-column:1 / -1;
+    align-items:center;
+    justify-content:center;
+    gap:4px;
+    min-height:32px;
+    padding:0 10px;
+    border-style:dashed;
+    color:var(--fg-muted);
+    background:transparent;
+    font-size:11px;
+  }
+  body[data-ops-page="logaggr"] .ops-filter-toggle[aria-expanded="true"]{
+    color:var(--accent);
+    border-color:var(--accent);
+    background:var(--accent-soft);
+  }
+  body[data-ops-page="logaggr"] .ops-filter-toggle-caret{ font-size:13px; line-height:1; }
   body[data-ops-page="logaggr"] #msg{
     grid-column: 1 / -1;
     min-height: 0;
