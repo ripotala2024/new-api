@@ -87,6 +87,8 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		mountProxyRoutes(r, "/monitor-proxy", unavailable)
 		return
 	}
+	r.Handle(http.MethodGet, "/proxy/{id}" + linkedAuthStatusPath, ph.AuthStatus)
+	r.Handle(http.MethodPost, "/proxy/{id}" + linkedAuthClearPath, ph.AuthClear)
 	mountProxyRoutes(r, "/proxy", ph.Serve)
 	mountProxyRoutes(r, "/monitor-proxy", ph.ServeMonitor)
 	r.Handle(http.MethodGet, "/api/operate/stations", oh.List)
