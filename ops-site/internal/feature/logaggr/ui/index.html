@@ -44,6 +44,9 @@
     <datalist id="dl-model"></datalist>
     <button class="ops-btn ops-btn-primary" id="btn-query">查询</button>
     <button class="ops-btn" id="btn-clear" type="button">清空</button>
+    <button class="ops-btn ops-filter-toggle" id="btn-advanced" type="button" aria-expanded="false" aria-controls="advGroup">
+      <span class="ops-filter-toggle-label">更多筛选</span><span class="ops-filter-toggle-caret" aria-hidden="true">⌄</span>
+    </button>
     <span id="msg" style="margin-left:auto"></span>
   </div>
 
@@ -1055,6 +1058,15 @@ $('#btn-clear').onclick = () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }
   $('#btn-query').click();
+};
+$('#btn-advanced').onclick = () => {
+  const btn = $('#btn-advanced');
+  const group = $('#advGroup');
+  const open = btn.getAttribute('aria-expanded') !== 'true';
+  btn.setAttribute('aria-expanded', String(open));
+  group.classList.toggle('is-open', open);
+  btn.querySelector('.ops-filter-toggle-label').textContent = open ? '收起筛选' : '更多筛选';
+  btn.querySelector('.ops-filter-toggle-caret').textContent = open ? '⌃' : '⌄';
 };
 $('#btn-prev').onclick = () => { if (curPage > 1) { curPage--; load(); } };
 $('#btn-next').onclick = () => { curPage++; load(); };
