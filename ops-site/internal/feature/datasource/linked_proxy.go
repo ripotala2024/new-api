@@ -168,6 +168,7 @@ func (h *linkedProxyHandler) handleAuthState(w http.ResponseWriter, r *http.Requ
 			status.HasSession = false
 		}
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(status)
 }
