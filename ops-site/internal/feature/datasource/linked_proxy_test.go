@@ -1,6 +1,7 @@
 package datasource
 
 import (
+	"encoding/json"
 	"bytes"
 	"compress/gzip"
 	"io"
@@ -25,6 +26,8 @@ func newProxyMux(t *testing.T, store *datasourcestore.Store, siteURL string) (*h
 	require.NoError(t, err)
 	ph := newLinkedProxyHandler(store, nil)
 	mux := http.NewServeMux()
+	mux.HandleFunc(http.MethodGet+" "+proxyMountPrefix+"{id}"+linkedAuthStatusPath, ph.AuthStatus)
+	mux.HandleFunc(http.MethodPost+" "+proxyMountPrefix+"{id}"+linkedAuthClearPath, ph.AuthClear)
 	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodHead} {
 		mux.HandleFunc(m+" "+proxyMountPrefix+"{id}/{path...}", ph.Serve)
 	}
@@ -285,6 +288,51 @@ func TestProxy_OutboundRestoresPrefixedCookie(t *testing.T) {
 // TestProxy_InjectsStorageNamespace 回归：HTML 响应注入的运行时脚本必须含 Storage
 // 命名空间隔离段，且 NS 常量为本站点前缀（__p{id}_）。多个 new-api 站走反代后同属
 // ops-site origin，localStorage(uid/user/status) 若不隔离会切站互盖。
+func TestProxy_AuthStatusAndClear(t *testing.T) {
+	store := newLinkedTestStore(t)
+	mux, id := newProxyMux(t, store, "http://127.0.0.1:1/")
+	prefix := "__p" + strconv.FormatInt(id, 10) + "_"
+
+	statusPath := proxyMountPrefix + strconv.FormatInt(id, 10) + linkedAuthStatusPath
+	req := httptest.NewRequest(http.MethodGet, statusPath, nil)
+	req.AddCookie(&http.Cookie{Name: prefix + "ops_session", Value: "biz-sess"})
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	resp := rr.Result()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var before linkedAuthStatus
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&before))
+	assert.True(t, before.Proxyable)
+	assert.True(t, before.HasSession)
+	assert.Equal(t, 1, before.CookieCount)
+
+	clearPath := proxyMountPrefix + strconv.FormatInt(id, 10) + linkedAuthClearPath
+	clearReq := httptest.NewRequest(http.MethodPost, clearPath, nil)
+	clearReq.AddCookie(&http.Cookie{Name: prefix + "ops_session", Value: "biz-sess"})
+	clearRR := httptest.NewRecorder()
+	mux.ServeHTTP(clearRR, clearReq)
+	clearResp := clearRR.Result()
+	require.Equal(t, http.StatusOK, clearResp.StatusCode)
+
+	var after linkedAuthStatus
+	require.NoError(t, json.NewDecoder(clearResp.Body).Decode(&after))
+	assert.True(t, after.Cleared)
+	assert.False(t, after.HasSession)
+	assert.Equal(t, 0, after.CookieCount)
+
+	var deleted *http.Cookie
+	for _, cookie := range clearResp.Cookies() {
+		if cookie.Name == prefix+"ops_session" {
+			deleted = cookie
+			break
+		}
+	}
+	require.NotNil(t, deleted)
+	assert.Equal(t, -1, deleted.MaxAge)
+	assert.Equal(t, proxyMountPrefix+strconv.FormatInt(id, 10)+"/", deleted.Path)
+}
+
 func TestProxy_InjectsStorageNamespace(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
