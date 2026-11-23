@@ -103,15 +103,15 @@ func TestAlert4xxCarriesToken(t *testing.T) {
 	j, _, n := newNotifyFixture(t, []upstream.LogRow{{
 		ID: 1, Type: 5, CreatedAt: 900, Username: "bob",
 		TokenID: 88, TokenName: "测试令牌", ModelName: "gpt-4",
-		RequestID: "req-x", Content: "invalid api key",
-		Other: `{"status_code":401}`,
+		RequestID: "req-x", Content: "rate limit exceeded",
+		Other: `{"status_code":429}`,
 	}}, 1000)
 
 	require.NoError(t, j.runOnce(context.Background()))
 	require.Len(t, n.sent, 1)
 	assert.Contains(t, n.sent[0], "测试令牌", "告警须带触发用户的令牌名")
-	assert.Contains(t, n.sent[0], "401", "须带状态码")
-	assert.Contains(t, n.sent[0], "invalid api key", "须带报错内容")
+	assert.Contains(t, n.sent[0], "429", "须带状态码")
+	assert.Contains(t, n.sent[0], "rate limit exceeded", "须带报错内容")
 }
 
 // TestHandledEventStopsAlerting 验证事件处置后不再推送——本次需求的核心约束。
@@ -263,4 +263,63 @@ func TestChannelLabelFallback(t *testing.T) {
 	assert.Equal(t, "Azure", channelLabel(7, "Azure"))
 	assert.Equal(t, "#7", channelLabel(7, ""), "无名字回落 #ID")
 	assert.Equal(t, "—", channelLabel(0, ""), "两者皆无用占位符")
+}
+
+// TestPollAndAlertIgnores401And403 验证 401/403 报错既不创建事件也不推送告警，
+// 同时不影响同批其他状态码（如 502）正常建事件与告警。
+func TestPollAndAlertIgnores401And403(t *testing.T) {
+	j, s, n := newNotifyFixture(t, []upstream.LogRow{
+		{ID: 1, Type: 5, CreatedAt: 900, Username: "alice", TokenID: 11, TokenName: "tk-401",
+			ChannelID: 7, ModelName: "gpt-4", RequestID: "req-401",
+			Content: "invalid api key", Other: `{"status_code":401}`},
+		{ID: 2, Type: 5, CreatedAt: 901, Username: "bob", TokenID: 22, TokenName: "tk-403",
+			ChannelID: 7, ModelName: "gpt-4", RequestID: "req-403",
+			Content: "forbidden", Other: `{"status_code":403}`},
+		{ID: 3, Type: 5, CreatedAt: 902, Username: "carol", TokenID: 33, TokenName: "tk-502",
+			ChannelID: 8, ModelName: "gpt-4o", RequestID: "req-502",
+			Content: "bad gateway", Other: `{"status_code":502}`},
+	}, 1000)
+	ctx := context.Background()
+
+	require.NoError(t, j.runOnce(ctx))
+
+	events, total, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total, "401 与 403 不得创建事件，仅 502 入库建事件")
+	assert.Equal(t, 502, events[0].StatusCode)
+
+	require.Len(t, n.sent, 1, "只应推送 502 告警，401/403 不得报警")
+	assert.Contains(t, n.sent[0], "502")
+	assert.NotContains(t, n.sent[0], "401")
+	assert.NotContains(t, n.sent[0], "403")
+}
+
+// TestPushUnhandledAlertsSkipsExisting401And403 验证即便库里已有未处理的 401/403 存量事件，
+// 轮询推告警时也必须跳过，不得触发钉钉报警或写入收敛态。
+func TestPushUnhandledAlertsSkipsExisting401And403(t *testing.T) {
+	j, s, n := newNotifyFixture(t, nil, 1000)
+	ctx := context.Background()
+
+	for i, code := range []int{401, 403} {
+		_, err := s.db.ExecContext(ctx,
+			`INSERT INTO error_event(
+				merge_key, merge_kind, station_id, status_code, channel_id, channel_name,
+				model_name, username, token_name, first_content,
+				first_request_id, first_upstream_request_id, first_seen, last_seen,
+				log_count, status, created_at
+			) VALUES (?,'','biz1',?,7,'ch-7','gpt-4','alice','tk','err','r1','u1',900,900,1,'unhandled',900)`,
+			fmt.Sprintf("legacy-%d", i), code)
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, j.runOnce(ctx))
+	assert.Empty(t, n.sent, "存量 401/403 未处理事件不得触发告警")
+
+	events, _, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	for _, ev := range events {
+		_, found, gateErr := s.GetAlertState(ctx, ev.ID)
+		require.NoError(t, gateErr)
+		assert.False(t, found, "跳过的 401/403 事件不应写入 alert_state")
+	}
 }
