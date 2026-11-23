@@ -33,6 +33,9 @@ const QUICK_OPTIONS: { label: string; value: RangeKey }[] = [
   { label: '自定义', value: 'custom' },
 ];
 
+// 暂时仅展示「当日」入口以减轻主站大跨度日志查询压力，保留其余逻辑便于后续恢复
+const VISIBLE_QUICK_OPTIONS = QUICK_OPTIONS.filter((o) => o.value === 'today');
+
 /**
  * 把快捷区间换算成秒级时间戳。
  *
@@ -125,7 +128,7 @@ export default function LogFilters({ value, loading, onChange }: Props) {
     <Space size={12} wrap>
       <Segmented
         value={value.range}
-        options={QUICK_OPTIONS}
+        options={VISIBLE_QUICK_OPTIONS}
         disabled={loading}
         onChange={(v) => applyQuick(v as RangeKey)}
       />

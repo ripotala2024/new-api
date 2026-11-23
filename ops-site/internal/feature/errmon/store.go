@@ -56,6 +56,9 @@ func (s *Store) LatestLogTime(ctx context.Context, stationID string) (int64, err
 //  2. 找当前合并键的未处理事件，没有则新建
 //  3. 回写日志的 event_id，并累加事件的 log_count / last_seen
 func (s *Store) IngestLog(ctx context.Context, lg ErrorLog) (bool, error) {
+	if shouldIgnoreStatusCode(lg.StatusCode) {
+		return false, nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err

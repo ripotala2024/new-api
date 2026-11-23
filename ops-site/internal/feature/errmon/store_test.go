@@ -155,7 +155,7 @@ func Test4xxMergesAcrossUsers(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 
-	base := func(l *ErrorLog) { l.StatusCode = 401; l.Content = "invalid token" }
+	base := func(l *ErrorLog) { l.StatusCode = 429; l.Content = "rate limit" }
 	for _, lg := range []ErrorLog{
 		logOf(func(l *ErrorLog) { base(l); l.SrcLogID = 1 }),
 		logOf(func(l *ErrorLog) {
@@ -184,10 +184,10 @@ func TestSameUserDifferentTokenMerges(t *testing.T) {
 	ctx := context.Background()
 
 	for _, lg := range []ErrorLog{
-		logOf(func(l *ErrorLog) { l.SrcLogID = 1; l.StatusCode = 403; l.TokenID = 11 }),
+		logOf(func(l *ErrorLog) { l.SrcLogID = 1; l.StatusCode = 400; l.TokenID = 11 }),
 		logOf(func(l *ErrorLog) {
 			l.SrcLogID = 2
-			l.StatusCode = 403
+			l.StatusCode = 400
 			l.TokenID = 12
 			l.RequestID = "req-2"
 		}),
@@ -201,6 +201,31 @@ func TestSameUserDifferentTokenMerges(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, total, "令牌不进合并键，两个令牌的同类报错合为一个事件")
 	assert.EqualValues(t, 2, events[0].TokenCount)
+}
+
+// TestIngestLogIgnores401And403 验证 401/403 报错不入库、不创建事件。
+func TestIngestLogIgnores401And403(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	for i, code := range []int{401, 403} {
+		ok, err := s.IngestLog(ctx, logOf(func(l *ErrorLog) {
+			l.SrcLogID = int64(i + 1)
+			l.StatusCode = code
+			l.Content = "auth failed"
+		}))
+		require.NoError(t, err)
+		assert.False(t, ok, "状态码 %d 不应入库", code)
+	}
+
+	events, total, err := s.ListEvents(ctx, EventFilter{}, 1, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 0, total, "401/403 不应创建事件")
+	assert.Empty(t, events)
+
+	var logCount int64
+	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM error_log`).Scan(&logCount))
+	assert.Zero(t, logCount, "401/403 不应写入 error_log")
 }
 
 // TestChannelOrModelSplitsEvents 验证渠道与模型仍是合并键的一部分：
@@ -413,7 +438,7 @@ func TestListEventsFilters(t *testing.T) {
 	_, err = s.IngestLog(ctx, logOf(func(l *ErrorLog) {
 		l.SrcLogID = 2
 		l.StationID = "biz2"
-		l.StatusCode = 401
+		l.StatusCode = 429
 		l.RequestID, l.UpstreamRequestID = "req-2", "up-2"
 	}))
 	require.NoError(t, err)
@@ -425,7 +450,7 @@ func TestListEventsFilters(t *testing.T) {
 	}{
 		{"不过滤取全部", EventFilter{}, 2},
 		{"按业务站过滤", EventFilter{StationID: "biz1"}, 1},
-		{"按状态码过滤", EventFilter{StatusCode: 401}, 1},
+		{"按状态码过滤", EventFilter{StatusCode: 429}, 1},
 		{"按状态过滤（均未处理）", EventFilter{Status: StatusUnhandled}, 2},
 		{"按请求 ID 反查", EventFilter{RequestID: "req-2"}, 1},
 		{"按上游请求 ID 反查", EventFilter{RequestID: "up-2"}, 1},

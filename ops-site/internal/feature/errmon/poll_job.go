@@ -71,6 +71,9 @@ func (j *PollJob) runOnce(ctx context.Context) error {
 		return nil
 	}
 	for _, st := range j.stations.BusinessStations() {
+		if !st.ErrmonEnabled() {
+			continue
+		}
 		if err := j.pollStation(ctx, st); err != nil {
 			if j.logger != nil {
 				j.logger.Warn("errmon: 拉取业务站报错日志失败",
@@ -134,7 +137,11 @@ func (j *PollJob) ingestWindow(ctx context.Context, stationID string, from, to i
 			return inserted, err
 		}
 		for _, r := range rows {
-			ok, err := j.store.IngestLog(ctx, toErrorLog(stationID, r, j.nowSec()))
+			lg := toErrorLog(stationID, r, j.nowSec())
+			if shouldIgnoreStatusCode(lg.StatusCode) {
+				continue
+			}
+			ok, err := j.store.IngestLog(ctx, lg)
 			if err != nil {
 				return inserted, err
 			}
@@ -197,6 +204,9 @@ func (j *PollJob) pushUnhandledAlerts(ctx context.Context) {
 		return
 	}
 	for _, ev := range events {
+		if shouldIgnoreStatusCode(ev.StatusCode) {
+			continue
+		}
 		ok, seq := j.alertGate.Allow(ctx, ev.ID)
 		if !ok {
 			continue

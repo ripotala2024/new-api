@@ -28,26 +28,30 @@ func newOperateHandler(store *datasourcestore.Store, reg *station.Registry, http
 
 // upsertRequest 是 POST /api/operate/stations 请求体。
 type upsertRequest struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	BaseURL   string `json:"base_url"`
-	UID       int    `json:"uid"`
-	SK        string `json:"sk"`
-	IsDefault bool   `json:"is_default"`
-	IsMain    bool   `json:"is_main"`
-	Sort      int    `json:"sort"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	BaseURL       string `json:"base_url"`
+	UID           int    `json:"uid"`
+	SK            string `json:"sk"`
+	IsDefault     bool   `json:"is_default"`
+	IsMain        bool   `json:"is_main"`
+	LatmonEnabled *bool  `json:"latmon_enabled"`
+	ErrmonEnabled *bool  `json:"errmon_enabled"`
+	Sort          int    `json:"sort"`
 }
 
 // stationView 是列表响应；永远不含明文 SK。
 type stationView struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	BaseURL   string `json:"base_url"`
-	UID       int    `json:"uid"`
-	SKMasked  string `json:"sk_masked"`
-	IsDefault bool   `json:"is_default"`
-	IsMain    bool   `json:"is_main"`
-	Sort      int    `json:"sort"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	BaseURL       string `json:"base_url"`
+	UID           int    `json:"uid"`
+	SKMasked      string `json:"sk_masked"`
+	IsDefault     bool   `json:"is_default"`
+	IsMain        bool   `json:"is_main"`
+	LatmonEnabled bool   `json:"latmon_enabled"`
+	ErrmonEnabled bool   `json:"errmon_enabled"`
+	Sort          int    `json:"sort"`
 }
 
 // testRequest 支持未保存表单即席测试；SK 为空且 ID 非空时取库中原令牌。
@@ -69,7 +73,9 @@ func (h *operateHandler) List(w http.ResponseWriter, r *http.Request) {
 	for _, rec := range recs {
 		views = append(views, stationView{
 			ID: rec.ID, Name: rec.Name, BaseURL: rec.BaseURL, UID: rec.UID,
-			SKMasked: maskSK(rec.SK), IsDefault: rec.IsDefault, IsMain: rec.IsMain, Sort: rec.Sort,
+			SKMasked: maskSK(rec.SK), IsDefault: rec.IsDefault, IsMain: rec.IsMain,
+			LatmonEnabled: !rec.LatmonDisabled, ErrmonEnabled: !rec.ErrmonDisabled,
+			Sort: rec.Sort,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"stations": views})
@@ -88,7 +94,7 @@ func (h *operateHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id/name/base_url required and uid>0"})
 		return
 	}
-	_, exists, err := h.store.GetOperate(req.ID)
+	existing, exists, err := h.store.GetOperate(req.ID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -97,9 +103,20 @@ func (h *operateHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "sk required for new station"})
 		return
 	}
+	// 请求未显式携带监控开关时：新增默认开启，编辑沿用原值，兼容旧调用方。
+	latmonDisabled := existing.LatmonDisabled
+	if req.LatmonEnabled != nil {
+		latmonDisabled = !*req.LatmonEnabled
+	}
+	errmonDisabled := existing.ErrmonDisabled
+	if req.ErrmonEnabled != nil {
+		errmonDisabled = !*req.ErrmonEnabled
+	}
 	rec := datasourcestore.OperateRecord{
 		ID: req.ID, Name: req.Name, BaseURL: req.BaseURL, UID: req.UID,
-		SK: req.SK, IsDefault: req.IsDefault, IsMain: req.IsMain, Sort: req.Sort,
+		SK: req.SK, IsDefault: req.IsDefault, IsMain: req.IsMain,
+		LatmonDisabled: latmonDisabled, ErrmonDisabled: errmonDisabled,
+		Sort: req.Sort,
 	}
 	if err := h.store.UpsertOperate(rec); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -372,7 +389,10 @@ func (h *operateHandler) reload() error {
 	sts := make([]station.Station, 0, len(recs))
 	defaultID := ""
 	for _, r := range recs {
-		sts = append(sts, station.Station{ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID, IsMain: r.IsMain})
+		sts = append(sts, station.Station{
+			ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID,
+			IsMain: r.IsMain, LatmonDisabled: r.LatmonDisabled, ErrmonDisabled: r.ErrmonDisabled,
+		})
 		if r.IsDefault {
 			defaultID = r.ID
 		}

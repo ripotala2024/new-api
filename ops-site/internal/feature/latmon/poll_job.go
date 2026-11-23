@@ -108,6 +108,9 @@ func (j *PollJob) runOnce(ctx context.Context) error {
 		cfg = DefaultConfig()
 	}
 	for _, st := range j.stations.MainStations() {
+		if !st.LatmonEnabled() {
+			continue
+		}
 		if err := j.pollStation(ctx, st, cfg); err != nil {
 			if j.logger != nil {
 				j.logger.Warn("latmon: 拉取主站消费日志失败", "station", st.ID, "err", err)

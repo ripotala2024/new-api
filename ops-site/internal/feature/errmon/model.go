@@ -3,6 +3,7 @@ package errmon
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 )
 
 // 事件处置状态。对外只有「未处理 / 已处理 / 不需要处理」三态，
@@ -99,6 +100,12 @@ type Event struct {
 	TokenCount int64 `json:"token_count"`
 	IPCount    int64 `json:"ip_count"`
 	CallCount  int64 `json:"call_count"` // 去重 request_id 数 = 影响调用次数
+}
+
+// shouldIgnoreStatusCode 判断状态码是否无需监控（401/403 多为调用方鉴权或权限
+// 问题而非渠道或系统故障），不创建事件也不推送告警。
+func shouldIgnoreStatusCode(code int) bool {
+	return code == http.StatusUnauthorized || code == http.StatusForbidden
 }
 
 // mergeKeyOf 计算一条日志的合并键：

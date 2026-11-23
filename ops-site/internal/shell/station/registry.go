@@ -9,7 +9,17 @@ type Station struct {
 	UID                   int
 	// IsMain 标记该站是否为「主站」。日志归集跨站追链时，上游请求 ID 仅在主站集合内检索。
 	IsMain bool
+	// LatmonDisabled / ErrmonDisabled 标记是否关闭该站的延迟预警 / 报错监控定时拉取。
+	// 零值 false 即默认开启，保证未显式配置时向后兼容。
+	LatmonDisabled bool
+	ErrmonDisabled bool
 }
+
+// LatmonEnabled 返回该站是否启用延迟预警定时拉取。
+func (s Station) LatmonEnabled() bool { return !s.LatmonDisabled }
+
+// ErrmonEnabled 返回该站是否启用报错监控定时拉取。
+func (s Station) ErrmonEnabled() bool { return !s.ErrmonDisabled }
 
 // Registry 保存有序 station 列表与默认站 id，支持并发读 + 热重载。
 type Registry struct {

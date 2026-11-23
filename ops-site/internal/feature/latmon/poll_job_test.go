@@ -343,3 +343,32 @@ func TestRunOnce_UpstreamErrorDoesNotPanic(t *testing.T) {
 	j, _ := newPollFixture(t, up, 10_000)
 	assert.NotPanics(t, func() { _ = j.runOnce(context.Background()) })
 }
+
+// TestRunOnce_SkipsLatmonDisabledStation 数据源关闭延迟预警时跳过该主站。
+func TestRunOnce_SkipsLatmonDisabledStation(t *testing.T) {
+	s := newTestStore(t)
+	reg := station.New([]station.Station{
+		{ID: "main-off", Name: "关闭站", IsMain: true, LatmonDisabled: true},
+		{ID: "main-on", Name: "开启站", IsMain: true, LatmonDisabled: false},
+	}, "")
+	called := map[string]int{}
+	upFactory := func(id string) upstream.Upstream {
+		return &countingUpstream{onCall: func() { called[id]++ }}
+	}
+	j := NewPollJob(s, upFactory, reg, nil, "", nil)
+	j.now = func() int64 { return 10_000 }
+
+	require.NoError(t, j.runOnce(context.Background()))
+	assert.Equal(t, 0, called["main-off"], "关闭延迟预警的站点不得拉取上游")
+	assert.Equal(t, 1, called["main-on"], "开启延迟预警的站点应正常拉取")
+}
+
+type countingUpstream struct {
+	upstream.Upstream
+	onCall func()
+}
+
+func (c *countingUpstream) LogList(_ context.Context, _ upstream.LogFilter, _, _ int) ([]upstream.LogRow, int64, error) {
+	c.onCall()
+	return nil, 0, nil
+}

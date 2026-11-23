@@ -37,7 +37,11 @@ type OperateRecord struct {
 	// IsMain 标记该站是否为「主站」。日志归集跨站追链时，上游请求 ID 只在主站集合内检索，
 	// 用它把范围从全部站点缩小到主站，既精准又避免全站广播。
 	IsMain bool
-	Sort   int
+	// LatmonDisabled / ErrmonDisabled 控制是否关闭该站的延迟预警 / 报错监控后台定时拉取。
+	// 零值 false 表示默认开启，保证存量数据与既有构造调用向后兼容；落库对应 latmon_enabled / errmon_enabled。
+	LatmonDisabled bool
+	ErrmonDisabled bool
+	Sort           int
 }
 
 // Migrations 返回建表 DDL（幂等）。sk_cipher/sk_nonce 分列存放密文与 nonce。
@@ -58,6 +62,9 @@ func Migrations() []string {
 		// is_main 走增量 ADD COLUMN：新库建表后补列一次成功；旧库补列；已有列时靠
 		// ApplyMigrations/localstore 的 duplicate-column 容错忽略。存量行默认 0=非主站。
 		`ALTER TABLE ds_operate_stations ADD COLUMN is_main INTEGER NOT NULL DEFAULT 0`,
+		// 延迟预警 / 报错监控站点级开关：增量补列，存量行默认 1=开启。
+		`ALTER TABLE ds_operate_stations ADD COLUMN latmon_enabled INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE ds_operate_stations ADD COLUMN errmon_enabled INTEGER NOT NULL DEFAULT 1`,
 		`CREATE TABLE IF NOT EXISTS ds_linked_sites (
 			id         INTEGER PRIMARY KEY AUTOINCREMENT,
 			name       TEXT NOT NULL,
@@ -200,7 +207,7 @@ func New(db *sql.DB, secret []byte) (*Store, error) {
 
 // ListOperate 返回全部运营站点（SK 解密），按 sort,id 升序。
 func (s *Store) ListOperate() ([]OperateRecord, error) {
-	rows, err := s.db.Query(`SELECT id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,sort
+	rows, err := s.db.Query(`SELECT id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,latmon_enabled,errmon_enabled,sort
 		FROM ds_operate_stations ORDER BY sort, id`)
 	if err != nil {
 		return nil, err
@@ -210,8 +217,8 @@ func (s *Store) ListOperate() ([]OperateRecord, error) {
 	for rows.Next() {
 		var r OperateRecord
 		var ct, nonce []byte
-		var isDef, isMain int
-		if err := rows.Scan(&r.ID, &r.Name, &r.BaseURL, &r.UID, &ct, &nonce, &isDef, &isMain, &r.Sort); err != nil {
+		var isDef, isMain, latmonEn, errmonEn int
+		if err := rows.Scan(&r.ID, &r.Name, &r.BaseURL, &r.UID, &ct, &nonce, &isDef, &isMain, &latmonEn, &errmonEn, &r.Sort); err != nil {
 			return nil, err
 		}
 		sk, err := s.cipher.open(ct, nonce)
@@ -219,6 +226,7 @@ func (s *Store) ListOperate() ([]OperateRecord, error) {
 			return nil, fmt.Errorf("decrypt sk for %q: %w", r.ID, err)
 		}
 		r.SK, r.IsDefault, r.IsMain = sk, isDef == 1, isMain == 1
+		r.LatmonDisabled, r.ErrmonDisabled = latmonEn == 0, errmonEn == 0
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -228,10 +236,10 @@ func (s *Store) ListOperate() ([]OperateRecord, error) {
 func (s *Store) GetOperate(id string) (OperateRecord, bool, error) {
 	var r OperateRecord
 	var ct, nonce []byte
-	var isDef, isMain int
-	err := s.db.QueryRow(`SELECT id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,sort
+	var isDef, isMain, latmonEn, errmonEn int
+	err := s.db.QueryRow(`SELECT id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,latmon_enabled,errmon_enabled,sort
 		FROM ds_operate_stations WHERE id=?`, id).
-		Scan(&r.ID, &r.Name, &r.BaseURL, &r.UID, &ct, &nonce, &isDef, &isMain, &r.Sort)
+		Scan(&r.ID, &r.Name, &r.BaseURL, &r.UID, &ct, &nonce, &isDef, &isMain, &latmonEn, &errmonEn, &r.Sort)
 	if err == sql.ErrNoRows {
 		return OperateRecord{}, false, nil
 	}
@@ -243,6 +251,7 @@ func (s *Store) GetOperate(id string) (OperateRecord, bool, error) {
 		return OperateRecord{}, false, fmt.Errorf("decrypt sk for %q: %w", id, err)
 	}
 	r.SK, r.IsDefault, r.IsMain = sk, isDef == 1, isMain == 1
+	r.LatmonDisabled, r.ErrmonDisabled = latmonEn == 0, errmonEn == 0
 	return r, true, nil
 }
 
@@ -268,24 +277,23 @@ func (s *Store) UpsertOperate(rec OperateRecord) error {
 		}
 	}
 
-	isDef := 0
 	if rec.IsDefault {
-		isDef = 1
 		if _, err = tx.Exec(`UPDATE ds_operate_stations SET is_default=0`); err != nil {
 			return err
 		}
 	}
-	isMain := 0
-	if rec.IsMain {
-		isMain = 1
-	}
-	_, err = tx.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,sort,updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?)
+	_, err = tx.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,latmon_enabled,errmon_enabled,sort,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, base_url=excluded.base_url, uid=excluded.uid,
 			sk_cipher=excluded.sk_cipher, sk_nonce=excluded.sk_nonce,
-			is_default=excluded.is_default, is_main=excluded.is_main, sort=excluded.sort, updated_at=excluded.updated_at`,
-		rec.ID, rec.Name, rec.BaseURL, rec.UID, ct, nonce, isDef, isMain, rec.Sort, time.Now().Unix())
+			is_default=excluded.is_default, is_main=excluded.is_main,
+			latmon_enabled=excluded.latmon_enabled, errmon_enabled=excluded.errmon_enabled,
+			sort=excluded.sort, updated_at=excluded.updated_at`,
+		rec.ID, rec.Name, rec.BaseURL, rec.UID, ct, nonce,
+		boolToInt(rec.IsDefault), boolToInt(rec.IsMain),
+		boolToInt(!rec.LatmonDisabled), boolToInt(!rec.ErrmonDisabled),
+		rec.Sort, time.Now().Unix())
 	if err != nil {
 		return err
 	}
@@ -294,34 +302,24 @@ func (s *Store) UpsertOperate(rec OperateRecord) error {
 
 // InsertOperateCiphertext 原样插入一条已加密的运营站点记录（不解密不重加密），供旧库迁移搬运密文使用。
 func (s *Store) InsertOperateCiphertext(rec OperateRecord, skCipher, skNonce []byte) error {
-	isDef := 0
-	if rec.IsDefault {
-		isDef = 1
-	}
-	isMain := 0
-	if rec.IsMain {
-		isMain = 1
-	}
-	_, err := s.db.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,sort,updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		rec.ID, rec.Name, rec.BaseURL, rec.UID, skCipher, skNonce, isDef, isMain, rec.Sort, time.Now().Unix())
+	_, err := s.db.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,latmon_enabled,errmon_enabled,sort,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		rec.ID, rec.Name, rec.BaseURL, rec.UID, skCipher, skNonce,
+		boolToInt(rec.IsDefault), boolToInt(rec.IsMain),
+		boolToInt(!rec.LatmonDisabled), boolToInt(!rec.ErrmonDisabled),
+		rec.Sort, time.Now().Unix())
 	return err
 }
 
 // InsertOperateCiphertextTx 同 InsertOperateCiphertext，但在调用方给定的事务内执行，
 // 供迁移把整段搬运绑定到单个事务以保证原子性（全部成功才 commit，任一失败整体 rollback）。
 func (s *Store) InsertOperateCiphertextTx(tx *sql.Tx, rec OperateRecord, skCipher, skNonce []byte) error {
-	isDef := 0
-	if rec.IsDefault {
-		isDef = 1
-	}
-	isMain := 0
-	if rec.IsMain {
-		isMain = 1
-	}
-	_, err := tx.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,sort,updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		rec.ID, rec.Name, rec.BaseURL, rec.UID, skCipher, skNonce, isDef, isMain, rec.Sort, time.Now().Unix())
+	_, err := tx.Exec(`INSERT INTO ds_operate_stations (id,name,base_url,uid,sk_cipher,sk_nonce,is_default,is_main,latmon_enabled,errmon_enabled,sort,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		rec.ID, rec.Name, rec.BaseURL, rec.UID, skCipher, skNonce,
+		boolToInt(rec.IsDefault), boolToInt(rec.IsMain),
+		boolToInt(!rec.LatmonDisabled), boolToInt(!rec.ErrmonDisabled),
+		rec.Sort, time.Now().Unix())
 	return err
 }
 
