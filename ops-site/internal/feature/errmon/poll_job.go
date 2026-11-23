@@ -71,6 +71,9 @@ func (j *PollJob) runOnce(ctx context.Context) error {
 		return nil
 	}
 	for _, st := range j.stations.BusinessStations() {
+		if !st.ErrmonEnabled() {
+			continue
+		}
 		if err := j.pollStation(ctx, st); err != nil {
 			if j.logger != nil {
 				j.logger.Warn("errmon: 拉取业务站报错日志失败",

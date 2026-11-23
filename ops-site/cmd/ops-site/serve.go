@@ -147,7 +147,10 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 	sts := make([]station.Station, 0, len(recs))
 	defaultID := ""
 	for _, r := range recs {
-		sts = append(sts, station.Station{ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID, IsMain: r.IsMain})
+		sts = append(sts, station.Station{
+			ID: r.ID, Name: r.Name, BaseURL: r.BaseURL, SK: r.SK, UID: r.UID,
+			IsMain: r.IsMain, LatmonDisabled: r.LatmonDisabled, ErrmonDisabled: r.ErrmonDisabled,
+		})
 		if r.IsDefault {
 			defaultID = r.ID
 		}

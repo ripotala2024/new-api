@@ -256,3 +256,31 @@ func TestBackfillRejectsBadWindow(t *testing.T) {
 	require.Error(t, err)
 	assert.Empty(t, up.calls, "窗口非法时不该请求上游")
 }
+
+// TestRunOnce_SkipsErrmonDisabledStation 数据源关闭报错监控时跳过该业务站。
+func TestRunOnce_SkipsErrmonDisabledStation(t *testing.T) {
+	s := newTestStore(t)
+	reg := station.New([]station.Station{
+		{ID: "biz-off", Name: "关闭业务站", IsMain: false, ErrmonDisabled: true},
+		{ID: "biz-on", Name: "开启业务站", IsMain: false, ErrmonDisabled: false},
+	}, "")
+	called := map[string]int{}
+	j := NewPollJob(s, func(id string) upstream.Upstream {
+		return &countingUpstream{onCall: func() { called[id]++ }}
+	}, reg, nil, "", nil)
+	j.now = func() int64 { return 1000 }
+
+	require.NoError(t, j.runOnce(context.Background()))
+	assert.Equal(t, 0, called["biz-off"], "关闭报错监控的站点不得拉取上游")
+	assert.Equal(t, 1, called["biz-on"], "开启报错监控的站点应正常拉取")
+}
+
+type countingUpstream struct {
+	upstream.Upstream
+	onCall func()
+}
+
+func (c *countingUpstream) LogList(_ context.Context, _ upstream.LogFilter, _, _ int) ([]upstream.LogRow, int64, error) {
+	c.onCall()
+	return nil, 0, nil
+}

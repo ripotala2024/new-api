@@ -107,6 +107,32 @@ func TestListOperate_OrderedBySortThenID(t *testing.T) {
 	assert.Equal(t, []string{"a", "b", "c", "d"}, ids)
 }
 
+func TestOperateMonitorSwitches_DefaultAndUpdate(t *testing.T) {
+	s := newTestStore(t)
+	require.NoError(t, s.UpsertOperate(OperateRecord{ID: "m1", Name: "M1", BaseURL: "u", SK: "sk", UID: 1, IsMain: true}))
+	got, ok, err := s.GetOperate("m1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.False(t, got.LatmonDisabled)
+	assert.False(t, got.ErrmonDisabled)
+
+	require.NoError(t, s.UpsertOperate(OperateRecord{
+		ID: "m1", Name: "M1", BaseURL: "u", UID: 1, IsMain: true,
+		LatmonDisabled: true, ErrmonDisabled: true,
+	}))
+	got, ok, err = s.GetOperate("m1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.True(t, got.LatmonDisabled)
+	assert.True(t, got.ErrmonDisabled)
+
+	list, err := s.ListOperate()
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.True(t, list[0].LatmonDisabled)
+	assert.True(t, list[0].ErrmonDisabled)
+}
+
 func TestListIPNotes_Empty(t *testing.T) {
 	s := newTestStore(t)
 	notes, err := s.ListIPNotes("station-1")

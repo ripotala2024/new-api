@@ -130,6 +130,16 @@ function renderTable(){
       { key:"sk_masked", title:"令牌", render:(v)=>`<code>${esc(v)}</code>` },
       { key:"is_default", title:"默认", render:(v)=> v ? `<span class="ops-badge ops-badge-green">默认</span>` : '' },
       { key:"is_main", title:"主站", render:(v)=> v ? `<span class="ops-badge ops-badge-blue">主站</span>` : '' },
+      { key:"id", title:"定时监控", render:(v,row)=>{
+          if(row.is_main){
+            const on = row.latmon_enabled !== false;
+            return `<span class="ops-badge ${on?'ops-badge-green':'ops-badge-gray'}">延迟预警:${on?'开':'关'}</span> `
+              + `<button class="ops-btn ops-btn-sm" data-ops-write onclick="toggleStationMonitor('${esc(v)}','latmon',${!on})">${on?'关闭':'开启'}</button>`;
+          }
+          const on = row.errmon_enabled !== false;
+          return `<span class="ops-badge ${on?'ops-badge-green':'ops-badge-gray'}">报错监控:${on?'开':'关'}</span> `
+            + `<button class="ops-btn ops-btn-sm" data-ops-write onclick="toggleStationMonitor('${esc(v)}','errmon',${!on})">${on?'关闭':'开启'}</button>`;
+        }},
       { key:"id", title:"连通状态", render:(v)=>{
           const r = testResults[v];
           if(!r) return `<span class="ops-badge ops-badge-gray">未测试</span>`;
@@ -371,7 +381,9 @@ function textInput(id, val, extra){
   return `<input id="${id}" value="${esc(val==null?'':val)}" style="width:100%;padding:7px 12px;border:1px solid var(--border);border-radius:8px;font-size:13px;margin-top:4px" ${extra||''}>`;
 }
 function renderModalBody(){
-  const s = editing || { id:'', name:'', base_url:'', uid:'', is_default:false, is_main:false, sort:0 };
+  const s = editing || { id:'', name:'', base_url:'', uid:'', is_default:false, is_main:false, latmon_enabled:true, errmon_enabled:true, sort:0 };
+  const latmonOn = s.latmon_enabled !== false;
+  const errmonOn = s.errmon_enabled !== false;
   $('#m-body').innerHTML =
     fieldRow('标识 id', textInput('f-id', s.id, editing ? 'disabled' : '')) +
     fieldRow('名称 name', textInput('f-name', s.name)) +
@@ -385,6 +397,14 @@ function renderModalBody(){
     fieldRow('是否主站（上游追链范围）', `<select id="f-main" style="width:100%;margin-top:4px">
         <option value="false" ${!s.is_main?'selected':''}>否</option>
         <option value="true" ${s.is_main?'selected':''}>是</option>
+      </select>`) +
+    fieldRow('延迟预警定时拉取（主站生效）', `<select id="f-latmon" style="width:100%;margin-top:4px">
+        <option value="true" ${latmonOn?'selected':''}>开启</option>
+        <option value="false" ${!latmonOn?'selected':''}>关闭</option>
+      </select>`) +
+    fieldRow('报错监控定时拉取（业务站生效）', `<select id="f-errmon" style="width:100%;margin-top:4px">
+        <option value="true" ${errmonOn?'selected':''}>开启</option>
+        <option value="false" ${!errmonOn?'selected':''}>关闭</option>
       </select>`) +
     fieldRow('排序 sort', textInput('f-sort', s.sort==null?0:s.sort, 'type="number"')) +
     `<div id="testResult" style="margin-top:10px;font-size:13px"></div>`;
@@ -403,9 +423,31 @@ function readForm(){
     id: $('#f-id').value.trim(), name: $('#f-name').value.trim(), base_url: $('#f-baseurl').value.trim(),
     uid: parseInt($('#f-uid').value, 10) || 0, is_default: $('#f-default').value === 'true',
     is_main: $('#f-main').value === 'true',
+    latmon_enabled: $('#f-latmon').value === 'true',
+    errmon_enabled: $('#f-errmon').value === 'true',
     sort: parseInt($('#f-sort').value, 10) || 0, sk: (skMode === 'change' && $('#f-sk')) ? $('#f-sk').value.trim() : '',
   };
 }
+window.toggleStationMonitor = async function(id, kind, enable){
+  const row = allRows.find(s=>s.id===id); if(!row) return;
+  const label = kind === 'latmon' ? '延迟预警' : '报错监控';
+  try{
+    const payload = {
+      id: row.id, name: row.name, base_url: row.base_url, uid: row.uid,
+      is_default: !!row.is_default, is_main: !!row.is_main, sort: row.sort || 0, sk: '',
+      latmon_enabled: kind === 'latmon' ? !!enable : (row.latmon_enabled !== false),
+      errmon_enabled: kind === 'errmon' ? !!enable : (row.errmon_enabled !== false),
+    };
+    const r = await fetch(API + '/stations', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload),
+    });
+    if(!r.ok) throw new Error(await responseError(r, '切换失败'));
+    toast(`${row.name}：${label}已${enable?'开启':'关闭'}`);
+    load();
+  }catch(e){
+    OpsUI.toast('切换失败：' + (e.message || '未知错误'), { type:'err' });
+  }
+};
 async function doTestInModal(){
   const f = readForm();
   const box = $('#testResult'); box.textContent = '测试中…'; box.style.color = '#64748b';
