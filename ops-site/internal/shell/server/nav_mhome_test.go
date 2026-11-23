@@ -126,12 +126,12 @@ func TestMobileHomeStillGuardedByAuth(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
+	const target = "/f/mhome/"
 	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := c.Get(ts.URL + "/f/mhome/")
+	resp, err := c.Get(ts.URL + target)
 	require.NoError(t, err)
 	defer resp.Body.Close()
-	assert.Equal(t, http.StatusFound, resp.StatusCode, "未登录访问 /f/mhome/ 应 302")
-	assert.Equal(t, "/login", resp.Header.Get("Location"))
+	assertLoginRedirect(t, resp, target)
 }
 
 // TestMobileHomeGroupedWhenNotExcluded 锁住排除机制本身的语义：

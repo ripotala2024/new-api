@@ -40,6 +40,7 @@
 - **authz 包扩表幂等**：`Migrations()` 尾部追加 `ALTER TABLE ops_audit ADD COLUMN detail TEXT`（`localstore.DB` 已容忍 duplicate column，天然幂等）。`AuditEntry` 加 `Detail string`，`ListAudit` 扫描时用 `sql.NullString` 归一化旧行（旧行 detail 为 NULL）。
 
 ### Fixed
+- 修复关联站点的登录状态路由与通配 `HEAD` 代理路由冲突导致 ops-site 无法启动的问题。普通 `HEAD` 请求仍可经代理转发。
 - **移动端功能页的弹窗和滚动**：同源页面随外层滚动时，表单和确认弹窗仍在当前屏幕内，打开时锁定背景滚动。嵌入页只在正文高度变化时调整尺寸，不再在空闲时逐帧重排。
 
 ### Technical Notes

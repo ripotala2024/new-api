@@ -18,19 +18,19 @@ import (
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/datasourcestore"
 )
 
-// newProxyMux 用 store + 一个已登记站点构造带代理路由的 ServeMux，返回 mux 与站点 id。
-// ServeMux 负责填充 {id}/{path...} 的 PathValue。
+type linkedProxyTestRouter struct{ mux *http.ServeMux }
+
+func (r linkedProxyTestRouter) Handle(method, pattern string, h http.HandlerFunc) {
+	r.mux.HandleFunc(method+" /f/datasource"+pattern, h)
+}
+
+// newProxyMux 用真实的关联站点路由构造 ServeMux，返回 mux 与站点 id。
 func newProxyMux(t *testing.T, store *datasourcestore.Store, siteURL string) (*http.ServeMux, int64) {
 	t.Helper()
 	id, err := store.CreateLinked(datasourcestore.LinkedSite{Name: "t", URL: siteURL, Sort: 1})
 	require.NoError(t, err)
-	ph := newLinkedProxyHandler(store, nil)
 	mux := http.NewServeMux()
-	mux.HandleFunc(http.MethodGet+" "+proxyMountPrefix+"{id}"+linkedAuthStatusPath, ph.AuthStatus)
-	mux.HandleFunc(http.MethodPost+" "+proxyMountPrefix+"{id}"+linkedAuthClearPath, ph.AuthClear)
-	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodHead} {
-		mux.HandleFunc(m+" "+proxyMountPrefix+"{id}/{path...}", ph.Serve)
-	}
+	mountLinkedProxyRoutes(linkedProxyTestRouter{mux: mux}, newLinkedProxyHandler(store, nil))
 	return mux, id
 }
 
@@ -40,6 +40,39 @@ func proxyGet(t *testing.T, mux *http.ServeMux, id int64, tail string) *http.Res
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
 	return rr.Result()
+}
+
+func TestProxy_HeadAndAuthStatusRoutes(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/assets/app.css" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("X-Upstream-Method", r.Method)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(upstream.Close)
+
+	mux, id := newProxyMux(t, newLinkedTestStore(t), upstream.URL)
+	base := "/f/datasource/proxy/" + strconv.FormatInt(id, 10)
+	cases := []struct {
+		method string
+		path   string
+		header string
+		want   string
+	}{
+		{http.MethodHead, "/assets/app.css", "X-Upstream-Method", http.MethodHead},
+		{http.MethodGet, "/__ops/auth-status", "Content-Type", "application/json; charset=utf-8"},
+		{http.MethodHead, "/__ops/auth-status", "Content-Type", "application/json; charset=utf-8"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(tc.method, base+tc.path, nil))
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, tc.want, rec.Header().Get(tc.header))
+		})
+	}
 }
 
 func TestProxy_IPHTTPSite_ForwardsRootAndInjectsBase(t *testing.T) {

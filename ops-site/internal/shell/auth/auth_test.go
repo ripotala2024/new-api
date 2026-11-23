@@ -3,8 +3,12 @@ package auth
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSignAndVerify_RoundTrip(t *testing.T) {
@@ -32,15 +36,23 @@ func TestVerify_RejectsExpired(t *testing.T) {
 }
 
 func TestRequire_RedirectsWithoutCookie(t *testing.T) {
-	m := New([]byte("0123456789abcdef0123456789abcdef"))
-	h := m.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	m := newTestManager()
+	h := m.Require(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
+	const target = "/f/channel/?station=cn&range=1h"
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/channel/", nil))
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login" {
-		t.Fatalf("code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
-	}
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+
+	require.Equal(t, http.StatusFound, rec.Code)
+	location, err := url.Parse(rec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Empty(t, location.Scheme)
+	assert.Empty(t, location.Host)
+	assert.Equal(t, "/login", location.Path)
+	query := location.Query()
+	assert.Equal(t, "1", query.Get("expired"))
+	assert.Equal(t, target, query.Get("return"))
 }
 
 func TestRequire_PassesWithValidCookie(t *testing.T) {

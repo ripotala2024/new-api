@@ -87,9 +87,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 		mountProxyRoutes(r, "/monitor-proxy", unavailable)
 		return
 	}
-	r.Handle(http.MethodGet, "/proxy/{id}" + linkedAuthStatusPath, ph.AuthStatus)
-	r.Handle(http.MethodPost, "/proxy/{id}" + linkedAuthClearPath, ph.AuthClear)
-	mountProxyRoutes(r, "/proxy", ph.Serve)
+	mountLinkedProxyRoutes(r, ph)
 	mountProxyRoutes(r, "/monitor-proxy", ph.ServeMonitor)
 	r.Handle(http.MethodGet, "/api/operate/stations", oh.List)
 	r.Handle(http.MethodPost, "/api/operate/stations", oh.Upsert)
@@ -142,12 +140,19 @@ func (f *Feature) wireJobs(uh *upstreamHandler, store *datasourcestore.Store, de
 	}
 }
 
+func mountLinkedProxyRoutes(r shell.Router, h *linkedProxyHandler) {
+	r.Handle(http.MethodGet, "/proxy/{id}"+linkedAuthStatusPath, h.AuthStatus)
+	r.Handle(http.MethodPost, "/proxy/{id}"+linkedAuthClearPath, h.AuthClear)
+	mountProxyRoutes(r, "/proxy", h.Serve)
+}
+
 // mountProxyRoutes 为 {prefix}/{id}/{path...} 挂载各 HTTP 方法，全部指向同一 handler。
 // {path...} 尾段通配（Go 1.22+）可匹配空串，故 {prefix}/{id}/ 亦命中。
 func mountProxyRoutes(r shell.Router, prefix string, h http.HandlerFunc) {
+	// ServeMux 的 GET 已覆盖 HEAD。单独注册通配 HEAD 会与更具体的 GET 登录状态路由冲突。
 	methods := []string{
 		http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete,
-		http.MethodPatch, http.MethodHead, http.MethodOptions,
+		http.MethodPatch, http.MethodOptions,
 	}
 	for _, m := range methods {
 		r.Handle(m, prefix+"/{id}/{path...}", h)

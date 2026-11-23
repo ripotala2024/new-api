@@ -71,9 +71,8 @@ func TestStationsEndpointRequiresAuth(t *testing.T) {
 		AdminPass: "pw",
 		Deps:      shell.Deps{Stations: reg},
 	})
+	const target = "/api/stations"
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/stations", nil))
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login" {
-		t.Fatalf("code=%d loc=%q, want 302 /login", rec.Code, rec.Header().Get("Location"))
-	}
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+	assertLoginRedirect(t, rec.Result(), target)
 }

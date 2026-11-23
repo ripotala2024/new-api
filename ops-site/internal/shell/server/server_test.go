@@ -5,9 +5,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell"
@@ -66,15 +68,25 @@ func TestServer_MountsAllFeatures(t *testing.T) {
 	}
 }
 
+func assertLoginRedirect(t *testing.T, resp *http.Response, returnTo string) {
+	t.Helper()
+	require.Equal(t, http.StatusFound, resp.StatusCode)
+	location, err := url.Parse(resp.Header.Get("Location"))
+	require.NoError(t, err)
+	assert.Empty(t, location.Scheme)
+	assert.Empty(t, location.Host)
+	assert.Equal(t, "/login", location.Path)
+	query := location.Query()
+	assert.Equal(t, "1", query.Get("expired"))
+	assert.Equal(t, returnTo, query.Get("return"))
+}
+
 func TestServer_UnauthedFeatureRedirects(t *testing.T) {
-	chMounted := false
-	all := []shell.Feature{fakeFeature{id: "channel", mounted: &chMounted}}
-	srv := newTestServer(all)
+	srv := newTestServer([]shell.Feature{fakeFeature{id: "channel"}})
+	const target = "/f/channel/ping"
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/channel/ping", nil))
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login" {
-		t.Fatalf("code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
-	}
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+	assertLoginRedirect(t, rec.Result(), target)
 }
 
 func TestServer_RetiredFeatureRoutesAreNotMounted(t *testing.T) {
