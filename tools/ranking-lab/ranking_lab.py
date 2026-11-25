@@ -1156,6 +1156,23 @@ def params_from_args(args: argparse.Namespace, scope: str, variant: str | None =
     )
 
 
+def variant_storage_metrics(snapshot_dir: pathlib.Path, variant: str) -> dict[str, Any]:
+    manifest = load_json(snapshot_dir / "manifest.json") if (snapshot_dir / "manifest.json").exists() else {}
+    entry = manifest.get("variants", {}).get(variant, {})
+    paths: list[pathlib.Path] = []
+    if variant in ("a", "b", "d1", "d2", "f"):
+        database = snapshot_dir / "ranking.duckdb"
+        paths = [database] if database.exists() else []
+    else:
+        path = pathlib.Path(entry.get("path", ""))
+        if path.is_file():
+            paths = [path]
+        elif path.is_dir():
+            paths = sorted(path.glob("**/*.parquet"))
+    total = sum(path.stat().st_size for path in paths if path.exists())
+    return {"file_count": len(paths), "bytes": total, "paths": [str(path) for path in paths], "status": "available" if paths else "unavailable"}
+
+
 def benchmark_variant(snapshot_dir: pathlib.Path, args: argparse.Namespace, variant: str) -> dict[str, Any]:
     database = snapshot_dir / "ranking.duckdb"
     scopes = SCOPES if args.scope == "all" else (args.scope,)
@@ -1167,6 +1184,7 @@ def benchmark_variant(snapshot_dir: pathlib.Path, args: argparse.Namespace, vari
         "snapshot_manifest_sha256": file_sha256(snapshot_dir / "manifest.json") if (snapshot_dir / "manifest.json").exists() else None,
         "parameters": [asdict(item) for item in params_list],
         "runtime": {"threads": args.threads, "memory_limit": args.memory_limit, "temp_directory": args.temp_directory, "python": os.sys.version},
+        "storage": variant_storage_metrics(snapshot_dir, variant),
         "scopes": {},
         "batch": {"cold_ms": [], "hot_ms": []},
     }
