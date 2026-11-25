@@ -119,7 +119,9 @@ python ranking_lab.py reconcile \
   --output artifacts/ranking/30d/reconciliation/d2.json
 ```
 
-PostgreSQL 基线 JSON 必须由测试机按相同时间、站点、权限和统计规则导出。对账比较五个维度的业务主键、所有输出字段、Token 模型明细、稳定排序和分页覆盖。金额和浮点字段只能使用明确的绝对误差与相对误差，不能通过放宽容差掩盖差异。
+PostgreSQL 基线 JSON 必须由测试机按相同时间、站点、权限和统计规则导出。
+结果 JSON 同时提供与当前 Go 排行接口对应的 `retry_success_count`、`retry_failed_count`、`direct_error_count`，以及实验诊断用的请求级计数。重试计数排除缺失 Request ID 的直接错误，成功状态按报告起止闭区间判断。
+对账比较五个维度的业务主键、所有输出字段、Token 模型明细、稳定排序和分页覆盖。金额和浮点字段只能使用明确的绝对误差与相对误差，不能通过放宽容差掩盖差异。
 
 ## 测试机报告目录
 
