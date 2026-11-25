@@ -460,17 +460,7 @@ def scope_columns(scope: str) -> list[str]:
 
 
 def result_key(scope: str, row: dict[str, Any]) -> tuple[Any, ...]:
-    if scope == "user":
-        return (row.get("user_id"), row.get("username"))
-    if scope == "token":
-        return tuple(row.get(key) for key in ("token_id", "token_name", "username", "group_name"))
-    if scope == "group":
-        return (row.get("group_name"),)
-    if scope == "model":
-        return (row.get("model_name"),)
-    if scope == "channel":
-        return (row.get("channel_id"),)
-    raise ValueError(f"不支持的排行维度: {scope}")
+    return tuple(row.get(key) for key in scope_columns(scope))
 
 
 def build_filters(params: QueryParams) -> tuple[str, list[Any]]:
