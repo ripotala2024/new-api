@@ -20,6 +20,19 @@ export RANKING_LOG_SQL_DSN='host=... port=5432 dbname=... user=...'
 export RANKING_MAIN_SQL_DSN='host=... port=5432 dbname=... user=...'
 ```
 
+## 镜像导出
+
+`scripts/mirror_export.py` 通过当前 kubeconfig 只读导出指定时间范围。日期按 `--timezone` 解释，默认 `Asia/Shanghai`；只写日期时，`--end` 包含当天。导出标识会脱敏，`other` 仅保留排行所需字段。中断后使用完全相同的参数加 `--resume`。
+
+```bash
+python3 scripts/mirror_export.py \
+  --start 2026-11-01 \
+  --end 2026-11-30 \
+  --output artifacts/ranking/november
+```
+
+导出完成后继续使用上面的 `prepare`、`query`、`benchmark` 和 `reconcile`。
+
 ## 运行流程
 
 报告时间沿用 new-api 当前闭区间语义，`--start` 和 `--end` 使用 Unix 秒。快照默认额外导出前后一天，用于跨日重试核对。
