@@ -98,8 +98,7 @@ def write_json(path: pathlib.Path, value: Any) -> None:
 
 
 def write_manifest(path: pathlib.Path, manifest: dict[str, Any]) -> None:
-    # Keep the machine-readable manifest dependency-free.
-    write_json(path.with_suffix(".json"), manifest)
+    write_json(path, manifest)
 
 
 def open_readonly_database(path: pathlib.Path):
@@ -204,7 +203,7 @@ def snapshot(args: argparse.Namespace) -> int:
         "max_created_at": stats[2],
         "channels_exported": channels_path.exists(),
     }
-    write_manifest(output / "manifest.yaml", manifest)
+    write_manifest(output / "manifest.json", manifest)
     print(json.dumps(manifest, ensure_ascii=False, indent=2))
     return 0
 
@@ -325,7 +324,7 @@ def prepare(args: argparse.Namespace) -> int:
             "prepared_at": datetime.now(timezone.utc).isoformat(),
         }
     )
-    write_manifest(snapshot_dir / "manifest.yaml", manifest)
+    write_manifest(snapshot_dir / "manifest.json", manifest)
     print(json.dumps({"database": str(database_path), "events": count, "facts": facts}, indent=2))
     return 0
 
