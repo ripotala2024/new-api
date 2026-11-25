@@ -81,7 +81,7 @@ python ranking_lab.py simulate \
   --output artifacts/ranking/30d/cache-report.json
 ```
 
-同连接 `scope=all` 只能验证连接内 TEMP 表复用，不能作为跨 HTTP 请求复用的证据。`simulate` 报告分别给出窗口命中、结果命中和未命中。
+同连接 `scope=all` 只能验证连接内 TEMP 表复用，不能作为跨 HTTP 请求复用的证据。`simulate` 报告分别给出窗口命中、结果命中和未命中，并明确当前命令按序列执行。`ResultCache` 提供 single-flight 原语，实际并发压测仍需在测试机执行。
 
 ### F 日级预聚合和精确回退
 
