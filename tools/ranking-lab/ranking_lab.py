@@ -1106,7 +1106,7 @@ def reconcile(args: argparse.Namespace) -> int:
                 args.relative_tolerance,
             )
         )
-    report = {"schema_version": 1, "scopes": reports, "difference_count": sum(item.get("difference_count", 0) for item in reports)}
+    report = {"schema_version": 2, "scopes": reports, "difference_count": sum(item.get("difference_count", 0) for item in reports), "tolerances": {"absolute": args.absolute_tolerance, "relative": args.relative_tolerance}}
     output = pathlib.Path(args.output).resolve()
     write_json(output, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
