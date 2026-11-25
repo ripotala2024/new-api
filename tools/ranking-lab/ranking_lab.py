@@ -325,7 +325,7 @@ def prepare(args: argparse.Namespace) -> int:
                         THEN COALESCE(site, '') || chr(31) || request_key
                     ELSE '__missing__:' || COALESCE(site, '') || ':' || CAST(log_id AS VARCHAR)
                 END AS request_identity,
-                CAST(to_timestamp(created_at) AS DATE) AS log_date
+                CAST(to_timestamp(created_at) AT TIME ZONE {sql_literal(timezone_name)} AS DATE) AS log_date
             FROM parsed
             """
         )
@@ -383,7 +383,9 @@ def prepare(args: argparse.Namespace) -> int:
         conn.execute("""
             CREATE OR REPLACE TABLE daily_request_states AS
             SELECT log_date, user_id, username, token_id, token_name, group_name, model_name,
-                channel_id, channel_name, request_identity, MAX(request_key IS NULL) AS missing_id,
+                channel_id, channel_name, request_identity,
+                MAX(request_key IS NULL) AS missing_id,
+                MAX(CASE WHEN request_key IS NULL AND type = 5 THEN 1 ELSE 0 END)::BOOLEAN AS missing_id_error,
                 MAX(CASE WHEN type = 5 THEN 1 ELSE 0 END)::BOOLEAN AS has_error,
                 MAX(CASE WHEN type = 2 THEN 1 ELSE 0 END)::BOOLEAN AS has_success,
                 SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END)::BIGINT AS error_attempts_day,
@@ -695,7 +697,7 @@ def query_daily(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], d
                 MAX(CASE WHEN first_success_at IS NOT NULL AND first_success_at <= ? THEN 1 ELSE 0 END)::BOOLEAN AS success_by_end,
                 MAX(request_error_attempts)::BIGINT AS request_error_attempts,
                 SUM(error_attempts_day)::BIGINT AS error_attempt_count,
-                MAX(CASE WHEN missing_id THEN 1 ELSE 0 END)::BIGINT AS missing_id_error_count
+                MAX(CASE WHEN missing_id_error THEN 1 ELSE 0 END)::BIGINT AS missing_id_error_count
             FROM daily_request_states WHERE {where}
             GROUP BY {group_sql}, request_identity
         ), requests AS (
