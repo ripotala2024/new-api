@@ -462,32 +462,63 @@ def query_scope(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], d
     return rows, {"window_prepare_ms": prep_ms, "aggregate_ms": aggregate_ms}
 
 
-def query_model_details(conn: Any, params: QueryParams) -> list[dict[str, Any]]:
-    if params.scope != "token" or not params.include_models:
+def query_model_details(conn: Any, params: QueryParams, ranking_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if params.scope != "token" or not params.include_models or not ranking_rows:
         return []
-    # Model details need token identity in addition to model name, so use a
-    # separate aggregation rather than reusing the public model-scope result.
+    # Model details follow the selected token rows, including pagination, just
+    # like the current new-api endpoint.
+    conn.execute("DROP TABLE IF EXISTS selected_tokens")
+    conn.execute(
+        """
+        CREATE TEMP TABLE selected_tokens (
+            token_id BIGINT,
+            token_name VARCHAR,
+            username VARCHAR,
+            group_name VARCHAR
+        )
+        """
+    )
+    conn.executemany(
+        "INSERT INTO selected_tokens VALUES (?, ?, ?, ?)",
+        [
+            (row.get("token_id"), row.get("token_name"), row.get("username"), row.get("group_name"))
+            for row in ranking_rows
+        ],
+    )
     cursor = conn.execute(
         """
         SELECT
-            token_id, token_name, username, group_name, model_name,
-            COALESCE(SUM(CASE WHEN type = 2 THEN quota ELSE 0 END), 0)::BIGINT AS quota,
-            COALESCE(SUM(CASE WHEN type = 2 THEN original_quota ELSE 0 END), 0)::DOUBLE AS original_quota,
-            COALESCE(SUM(prompt_tokens), 0)::BIGINT AS prompt_tokens,
-            COALESCE(SUM(completion_tokens), 0)::BIGINT AS completion_tokens,
-            COALESCE(SUM(cache_tokens), 0)::BIGINT AS cache_tokens,
-            COALESCE(SUM(cache_creation_tokens), 0)::BIGINT AS cache_creation_tokens,
-            COUNT(DISTINCT request_identity)::BIGINT AS request_count,
-            COUNT(DISTINCT CASE WHEN type = 5 AND NOT success_by_end THEN request_identity END)::BIGINT AS error_count,
-            COUNT(DISTINCT CASE WHEN type = 5 AND success_by_end THEN request_identity END)::BIGINT AS retry_success_request_count,
-            COUNT(DISTINCT CASE WHEN type = 5 AND NOT success_by_end THEN request_identity END)::BIGINT AS retry_failed_request_count,
-            COALESCE(AVG(use_time), 0)::DOUBLE AS avg_use_time
-        FROM window_events
-        GROUP BY token_id, token_name, username, group_name, model_name
-        ORDER BY quota DESC, token_id NULLS LAST, model_name NULLS LAST
+            e.token_id, e.token_name, e.username, e.group_name, e.model_name,
+            COALESCE(SUM(CASE WHEN e.type = 2 THEN e.quota ELSE 0 END), 0)::BIGINT AS quota,
+            COALESCE(SUM(CASE WHEN e.type = 2 THEN e.original_quota ELSE 0 END), 0)::DOUBLE AS original_quota,
+            COALESCE(SUM(e.prompt_tokens), 0)::BIGINT AS prompt_tokens,
+            COALESCE(SUM(e.completion_tokens), 0)::BIGINT AS completion_tokens,
+            COALESCE(SUM(e.cache_tokens), 0)::BIGINT AS cache_tokens,
+            COALESCE(SUM(e.cache_creation_tokens), 0)::BIGINT AS cache_creation_tokens,
+            COUNT(DISTINCT e.request_identity)::BIGINT AS request_count,
+            COUNT(DISTINCT CASE WHEN e.type = 5 AND NOT e.success_by_end THEN e.request_identity END)::BIGINT AS error_count,
+            COUNT(DISTINCT CASE WHEN e.type = 5 AND e.success_by_end THEN e.request_identity END)::BIGINT AS retry_success_request_count,
+            COUNT(DISTINCT CASE WHEN e.type = 5 AND NOT e.success_by_end THEN e.request_identity END)::BIGINT AS retry_failed_request_count,
+            COALESCE(AVG(e.use_time), 0)::DOUBLE AS avg_use_time
+        FROM window_events e
+        JOIN selected_tokens s
+          ON e.token_id IS NOT DISTINCT FROM s.token_id
+         AND e.token_name IS NOT DISTINCT FROM s.token_name
+         AND e.username IS NOT DISTINCT FROM s.username
+         AND e.group_name IS NOT DISTINCT FROM s.group_name
+        GROUP BY e.token_id, e.token_name, e.username, e.group_name, e.model_name
+        ORDER BY quota DESC, e.token_id NULLS LAST, e.model_name NULLS LAST
         """
     )
-    return [row_to_dict(cursor.description, row) for row in cursor.fetchall()]
+    details = [row_to_dict(cursor.description, row) for row in cursor.fetchall()]
+    for row in details:
+        row["total_tokens"] = sum(
+            int(row.get(key) or 0)
+            for key in ("prompt_tokens", "completion_tokens", "cache_tokens", "cache_creation_tokens")
+        )
+        request_count = int(row.get("request_count") or 0)
+        row["error_rate"] = (int(row.get("error_count") or 0) / request_count * 100) if request_count else 0.0
+    return details
 
 
 def query_one(database: pathlib.Path, params: QueryParams) -> dict[str, Any]:
@@ -495,7 +526,7 @@ def query_one(database: pathlib.Path, params: QueryParams) -> dict[str, Any]:
     started = time.perf_counter()
     try:
         rows, timings = query_scope(conn, params)
-        model_details = query_model_details(conn, params)
+        model_details = query_model_details(conn, params, rows)
     finally:
         conn.close()
     timings["total_ms"] = (time.perf_counter() - started) * 1000
@@ -568,9 +599,9 @@ def benchmark(args: argparse.Namespace) -> int:
         try:
             for _ in range(args.hot_runs):
                 started = time.perf_counter()
-                query_scope(conn, params)
+                rows, _ = query_scope(conn, params)
                 if params.include_models:
-                    query_model_details(conn, params)
+                    query_model_details(conn, params, rows)
                 hot.append((time.perf_counter() - started) * 1000)
         finally:
             conn.close()
