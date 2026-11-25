@@ -1391,16 +1391,17 @@ def simulate(args: argparse.Namespace) -> int:
             report["requests"].append({"scope": scope, "window_key": window_key, "result_cache": "hit", "window_cache": "hit", "result": cached.get("result")})
             continue
         report["cache"]["result_misses"] += 1
-        if window_key in windows:
+        window_path = cache.root / f"{window_key}.parquet"
+        window_fresh = window_path.exists() and time.time() - window_path.stat().st_mtime <= args.ttl_seconds
+        if window_key in windows and window_fresh:
             report["cache"]["window_hits"] += 1
             window_status = "hit"
         else:
             windows.add(window_key)
             report["cache"]["window_misses"] += 1
             window_status = "miss"
-        window_path = cache.root / f"{window_key}.parquet"
         started = time.perf_counter()
-        if window_status == "miss" or not window_path.exists():
+        if window_status == "miss" or not window_fresh:
             prepare_ms = materialize_window_cache(database, snapshot_dir, params, window_path, args.threads, args.memory_limit, args.temp_directory)
             result = query_cached_window(database, params, window_path, args.threads, args.memory_limit, args.temp_directory)
             result["timings"]["window_prepare_ms"] = prepare_ms
