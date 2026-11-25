@@ -578,7 +578,7 @@ def prepare_window_events(conn: Any, params: QueryParams, snapshot_dir: pathlib.
             FROM {relation} e
             WHERE e.type IN (2, 5) AND {filter_sql}
             """,
-            [params.end, *filter_values],
+            [params.start, params.end, *filter_values],
         )
     else:
         conn.execute(
@@ -595,7 +595,7 @@ def prepare_window_events(conn: Any, params: QueryParams, snapshot_dir: pathlib.
             LEFT JOIN channels c ON c.id = e.channel_id
             WHERE e.type IN (2, 5) AND {filter_sql}
             """,
-            [params.end, *filter_values],
+            [params.start, params.end, *filter_values],
         )
     return (time.perf_counter() - started) * 1000
 
