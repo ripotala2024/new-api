@@ -50,6 +50,7 @@ export const DEFAULT_ADMIN_CONFIG = {
   admin: {
     enabled: true,
     channel: true,
+    bill: true,
     models: true,
     deployment: true,
     redemption: true,

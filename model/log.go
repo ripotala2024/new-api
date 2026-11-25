@@ -1451,6 +1451,45 @@ func CountOldLog(ctx context.Context, targetTimestamp int64) (int64, error) {
 	return total, nil
 }
 
+// BillExportQuery identifies one natural-day page inside an immutable bill snapshot.
+// ID is the real log primary key, so this is unavailable for display-only IDs.
+type BillExportQuery struct {
+	Sites     []string
+	UserID    int
+	TokenID   int
+	Group     string
+	DayStart  int64
+	DayEnd    int64
+	CursorAt  int64
+	CursorID  int
+	BatchSize int
+}
+
+func QueryBillExportBatch(ctx context.Context, snapshot *gorm.DB, query BillExportQuery) ([]Log, error) {
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		return nil, errors.New("账单导出不支持当前日志库")
+	}
+	if len(query.Sites) == 0 || query.DayStart >= query.DayEnd || query.BatchSize <= 0 {
+		return nil, errors.New("账单导出查询条件无效")
+	}
+	tx := snapshot.WithContext(ctx).Model(&Log{}).
+		Select("id, user_id, created_at, type, username, token_name, model_name, quota, prompt_tokens, completion_tokens, use_time, is_stream, channel_id, token_id, "+logGroupCol+", ip, request_id, other, site, source_id").
+		Where("source_id = 0 AND site IN ? AND type IN ? AND created_at >= ? AND created_at < ?", query.Sites, []int{LogTypeConsume, LogTypeRefund}, query.DayStart, query.DayEnd).
+		Where("created_at > ? OR (created_at = ? AND id > ?)", query.CursorAt, query.CursorAt, query.CursorID)
+	if query.UserID > 0 {
+		tx = tx.Where("user_id = ?", query.UserID)
+	}
+	if query.TokenID > 0 {
+		tx = tx.Where("token_id = ?", query.TokenID)
+	}
+	if query.Group != "" {
+		tx = tx.Where(logGroupCol+" = ?", query.Group)
+	}
+	var logs []Log
+	err := tx.Order("created_at ASC, id ASC").Limit(query.BatchSize).Find(&logs).Error
+	return logs, err
+}
+
 func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (int64, error) {
 	if limit <= 0 {
 		limit = 100
@@ -1488,6 +1527,9 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 }
 
 func DeleteOldLog(ctx context.Context, targetTimestamp int64, limit int) (int64, error) {
+	if err := PrepareBillLogCleanup(ctx, targetTimestamp); err != nil {
+		return 0, err
+	}
 	if limit <= 0 {
 		limit = 100
 	}

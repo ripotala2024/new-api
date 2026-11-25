@@ -333,6 +333,18 @@ func SetApiRouter(router *gin.Engine) {
 			systemTaskRoute.GET("/current", controller.GetCurrentSystemTask)
 			systemTaskRoute.GET("/:task_id", controller.GetSystemTask)
 		}
+		billRoute := apiRouter.Group("/bill")
+		billRoute.GET("/download/:ticket", controller.DownloadBillExport)
+		billExportRoute := billRoute.Group("/exports")
+		billExportRoute.Use(middleware.AdminAuth())
+		{
+			billExportRoute.GET("", controller.GetBillExports)
+			billExportRoute.POST("", controller.CreateBillExport)
+			billExportRoute.GET("/:id", controller.GetBillExport)
+			billExportRoute.POST("/:id/:action", controller.UpdateBillExport)
+			billExportRoute.POST("/:id/download-ticket", controller.CreateBillDownloadTicket)
+		}
+
 		systemInfoRoute := apiRouter.Group("/system-info")
 		systemInfoRoute.Use(middleware.RootAuth())
 		{

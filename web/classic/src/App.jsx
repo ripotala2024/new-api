@@ -36,6 +36,7 @@ import Token from './pages/Token';
 import Redemption from './pages/Redemption';
 import TopUp from './pages/TopUp';
 import Log from './pages/Log';
+import BillCenter from './pages/BillCenter';
 import LoginLog from './pages/LoginLog';
 import TraceQuery from './pages/TraceQuery';
 import Ranking from './pages/Ranking';
@@ -286,6 +287,14 @@ function App() {
             <PrivateRoute>
               <Log />
             </PrivateRoute>
+          }
+        />
+        <Route
+          path='/console/bill'
+          element={
+            <AdminRoute>
+              <BillCenter />
+            </AdminRoute>
           }
         />
         <Route

@@ -28,6 +28,7 @@ import {
   LogIn,
   MessageSquare,
   Radio,
+  ReceiptText,
   ServerCog,
   ScrollText,
   Settings,
@@ -41,6 +42,8 @@ import { useTranslation } from 'react-i18next'
 import { type SidebarData } from '@/components/layout/types'
 import { ROLE } from '@/lib/roles'
 
+import { useIsAdmin } from './use-admin'
+
 /**
  * Root navigation groups for the application sidebar.
  *
@@ -49,6 +52,7 @@ import { ROLE } from '@/lib/roles'
  */
 export function useSidebarData(): SidebarData {
   const { t } = useTranslation()
+  const isAdmin = useIsAdmin()
 
   return {
     navGroups: [
@@ -163,6 +167,9 @@ export function useSidebarData(): SidebarData {
             url: '/redemption-codes',
             icon: Ticket,
           },
+          ...(isAdmin
+            ? [{ title: t('Bills'), url: '/bills', icon: ReceiptText }]
+            : []),
           {
             title: t('Subscriptions'),
             url: '/subscriptions',

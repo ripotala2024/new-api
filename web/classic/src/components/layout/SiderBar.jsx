@@ -40,6 +40,7 @@ const routerMap = {
   user: '/console/user',
   subscription: '/console/subscription',
   log: '/console/log',
+  bill: '/console/bill',
   loginLog: '/console/login-log',
   ranking: '/console/ranking',
   midjourney: '/console/midjourney',
@@ -176,6 +177,12 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         text: t('渠道管理'),
         itemKey: 'channel',
         to: '/channel',
+        className: isAdmin() ? '' : 'tableHiddle',
+      },
+      {
+        text: t('账单中心'),
+        itemKey: 'bill',
+        to: '/bill',
         className: isAdmin() ? '' : 'tableHiddle',
       },
       {

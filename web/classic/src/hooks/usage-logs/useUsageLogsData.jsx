@@ -87,7 +87,6 @@ export const useLogsData = () => {
   const [logCount, setLogCount] = useState(0);
   const [pageSize, setPageSize] = useState(ITEMS_PER_PAGE);
   const [logType, setLogType] = useState(0);
-  const [exportLoading, setExportLoading] = useState(false);
 
   // User and admin
   const isAdminUser = isAdmin();
@@ -979,46 +978,6 @@ export const useLogsData = () => {
     await loadLogs(1, pageSize);
   };
 
-  // Export CSV function
-  const handleExportCSV = async () => {
-    if (exportLoading) return;
-    setExportLoading(true);
-    try {
-      const {
-        username,
-        token_name,
-        model_name,
-        start_timestamp,
-        end_timestamp,
-        channel,
-        group,
-        request_id,
-        ip,
-        logType: formLogType,
-      } = getFormValues();
-      const currentLogType = formLogType !== undefined ? formLogType : logType;
-      let localStartTimestamp = Date.parse(start_timestamp) / 1000;
-      let localEndTimestamp = Date.parse(end_timestamp) / 1000;
-      let url = `/api/log/export?${buildLogTypeQuery(currentLogType)}&username=${username}&token_name=${token_name}&model_name=${model_name}&start_timestamp=${localStartTimestamp}&end_timestamp=${localEndTimestamp}&channel=${channel}&group=${group}&request_id=${request_id}&ip=${ip}`;
-      url = encodeURI(url);
-
-      const res = await API.get(url, { responseType: 'blob' });
-      const blob = new Blob([res.data], { type: 'text/csv; charset=utf-8' });
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = downloadUrl;
-      link.download = 'logs_export.csv';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(downloadUrl);
-    } catch (e) {
-      showError(e.message || '导出失败');
-    } finally {
-      setExportLoading(false);
-    }
-  };
-
   // Copy text function
   const copyText = async (e, text) => {
     e.stopPropagation();
@@ -1124,8 +1083,6 @@ export const useLogsData = () => {
     openParamOverrideModal,
     openErrorDetailModal,
     loadErrorDetailLogs,
-    exportLoading,
-    onExportCSV: handleExportCSV,
 
     // Translation
     t,

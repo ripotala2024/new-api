@@ -103,6 +103,7 @@ export default function SettingsSidebarModulesUser() {
       defaultConfig.admin = {
         enabled: true,
         channel: isSidebarModuleAllowed('admin', 'channel'),
+        bill: isSidebarModuleAllowed('admin', 'bill'),
         models: isSidebarModuleAllowed('admin', 'models'),
         deployment: isSidebarModuleAllowed('admin', 'deployment'),
         redemption: isSidebarModuleAllowed('admin', 'redemption'),
@@ -338,6 +339,11 @@ export default function SettingsSidebarModulesUser() {
       description: t('系统管理功能'),
       modules: [
         { key: 'channel', title: t('渠道管理'), description: t('API渠道配置') },
+        {
+          key: 'bill',
+          title: t('账单中心'),
+          description: t('账单任务、进度与下载'),
+        },
         { key: 'models', title: t('模型管理'), description: t('AI模型配置') },
         {
           key: 'deployment',
