@@ -1247,6 +1247,7 @@ class ResultCache:
         self.ttl_seconds = ttl_seconds
         self.max_entries = max_entries
         self.lock = threading.RLock()
+        self.inflight: dict[str, threading.Event] = {}
         self.root.mkdir(parents=True, exist_ok=True)
 
     @staticmethod
@@ -1271,6 +1272,22 @@ class ResultCache:
                 return None
             os.utime(path, None)
             return value
+
+    def acquire_singleflight(self, key: str) -> tuple[bool, threading.Event]:
+        """Return (owner, event). Waiters can await the event before retrying get."""
+        with self.lock:
+            event = self.inflight.get(key)
+            if event is not None:
+                return False, event
+            event = threading.Event()
+            self.inflight[key] = event
+            return True, event
+
+    def release_singleflight(self, key: str) -> None:
+        with self.lock:
+            event = self.inflight.pop(key, None)
+            if event is not None:
+                event.set()
 
     def put(self, key: str, value: dict[str, Any]) -> None:
         temp = self._path(key).with_suffix(".tmp")
