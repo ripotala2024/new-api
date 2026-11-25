@@ -273,6 +273,12 @@ def prepare(args: argparse.Namespace) -> int:
                     WHEN type = 2 THEN quota
                     ELSE 0
                 END AS original_quota,
+                request_id AS pg_compat_key,
+                CASE
+                    WHEN request_key IS NOT NULL
+                        THEN COALESCE(site, '') || chr(31) || request_key
+                    ELSE '__missing__:' || COALESCE(site, '') || ':' || CAST(log_id AS VARCHAR)
+                END AS canonical_key,
                 CASE
                     WHEN request_key IS NOT NULL
                         THEN COALESCE(site, '') || chr(31) || request_key
