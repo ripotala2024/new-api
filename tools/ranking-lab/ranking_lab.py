@@ -14,9 +14,6 @@ import json
 import math
 import os
 import pathlib
-import shutil
-import subprocess
-import sys
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -101,7 +98,7 @@ def write_json(path: pathlib.Path, value: Any) -> None:
 
 
 def write_manifest(path: pathlib.Path, manifest: dict[str, Any]) -> None:
-    # Keep the artifact readable without adding a YAML dependency.
+    # Keep the machine-readable manifest dependency-free.
     write_json(path.with_suffix(".json"), manifest)
 
 
