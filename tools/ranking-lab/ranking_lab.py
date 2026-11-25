@@ -1324,6 +1324,9 @@ class ResultCache:
             files = sorted(self.root.glob("*.json"), key=lambda item: item.stat().st_atime, reverse=True)
             for old in files[self.max_entries:]:
                 old.unlink(missing_ok=True)
+            windows = sorted(self.root.glob("*.parquet"), key=lambda item: item.stat().st_atime, reverse=True)
+            for old in windows[self.max_entries:]:
+                old.unlink(missing_ok=True)
 
 
 def cache_window_key(snapshot_dir: pathlib.Path, params: QueryParams) -> str:
