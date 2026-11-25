@@ -573,7 +573,7 @@ def prepare_window_events(conn: Any, params: QueryParams, snapshot_dir: pathlib.
                 e.channel_id, e.channel_name, e.type, e.request_key, e.request_identity,
                 e.quota, e.original_quota, e.prompt_tokens, e.completion_tokens, e.cache_tokens,
                 e.cache_creation_tokens, e.use_time,
-                COALESCE(e.first_success_at IS NOT NULL AND e.first_success_at <= ?, FALSE) AS success_by_end,
+                COALESCE(e.first_success_at BETWEEN ? AND ?, FALSE) AS success_by_end,
                 SUM(CASE WHEN e.type = 5 THEN 1 ELSE 0 END) OVER (PARTITION BY e.request_identity)::BIGINT AS error_attempts
             FROM {relation} e
             WHERE e.type IN (2, 5) AND {filter_sql}
@@ -588,7 +588,7 @@ def prepare_window_events(conn: Any, params: QueryParams, snapshot_dir: pathlib.
                 e.channel_id, COALESCE(e.channel_name, COALESCE(c.name, 'Channel #' || CAST(e.channel_id AS VARCHAR))) AS channel_name,
                 e.type, e.request_key, e.request_identity, e.quota, e.original_quota,
                 e.prompt_tokens, e.completion_tokens, e.cache_tokens, e.cache_creation_tokens, e.use_time,
-                COALESCE(f.first_success_at IS NOT NULL AND f.first_success_at <= ?, FALSE) AS success_by_end,
+                COALESCE(f.first_success_at BETWEEN ? AND ?, FALSE) AS success_by_end,
                 SUM(CASE WHEN e.type = 5 THEN 1 ELSE 0 END) OVER (PARTITION BY e.request_identity)::BIGINT AS error_attempts
             FROM {relation} e
             JOIN request_facts f USING (request_identity)
@@ -629,7 +629,7 @@ def query_scope(
                 e.channel_id, e.channel_name, e.type, e.request_key, e.request_identity,
                 e.quota, e.original_quota, e.prompt_tokens, e.completion_tokens, e.cache_tokens,
                 e.cache_creation_tokens, e.use_time,
-                COALESCE(e.first_success_at IS NOT NULL AND e.first_success_at <= {params.end}, FALSE) AS success_by_end,
+                COALESCE(e.first_success_at BETWEEN {params.start} AND {params.end}, FALSE) AS success_by_end,
                 SUM(CASE WHEN e.type = 5 THEN 1 ELSE 0 END) OVER (PARTITION BY e.request_identity)::BIGINT AS error_attempts
             FROM ranking_wide_events e WHERE {' AND '.join(clauses)}
         )"""
