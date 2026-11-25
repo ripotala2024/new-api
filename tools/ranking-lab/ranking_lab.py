@@ -110,9 +110,26 @@ def write_manifest(path: pathlib.Path, manifest: dict[str, Any]) -> None:
     write_json(path, manifest)
 
 
-def open_readonly_database(path: pathlib.Path):
+def open_readonly_database(
+    path: pathlib.Path,
+    threads: int | None = None,
+    memory_limit: str | None = None,
+    temp_directory: str | None = None,
+):
     duckdb = require_duckdb()
-    return duckdb.connect(str(path), read_only=True)
+    conn = duckdb.connect(str(path), read_only=True)
+    # All result queries have explicit ORDER BY clauses. Disabling insertion
+    # order preservation reduces temporary memory pressure during wide scans.
+    conn.execute("SET preserve_insertion_order = false")
+    if threads is not None:
+        if threads <= 0:
+            raise ValueError("threads 必须大于 0")
+        conn.execute(f"SET threads = {threads}")
+    if memory_limit:
+        conn.execute(f"SET memory_limit = {sql_literal(memory_limit)}")
+    if temp_directory:
+        conn.execute(f"SET temp_directory = {sql_literal(str(pathlib.Path(temp_directory).resolve()))}")
+    return conn
 
 
 def snapshot(args: argparse.Namespace) -> int:
@@ -424,7 +441,7 @@ def row_to_dict(description: Iterable[Any], row: Iterable[Any]) -> dict[str, Any
     return result
 
 
-def query_scope(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def prepare_window_events(conn: Any, params: QueryParams) -> float:
     filter_sql, filter_values = build_filters(params)
     started = time.perf_counter()
     conn.execute("DROP TABLE IF EXISTS window_events")
@@ -432,8 +449,24 @@ def query_scope(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], d
         f"""
         CREATE TEMP TABLE window_events AS
         SELECT
-            e.*,
+            e.user_id,
+            e.username,
+            e.token_id,
+            e.token_name,
+            e.group_name,
+            e.model_name,
+            e.channel_id,
             COALESCE(c.name, 'Channel #' || CAST(e.channel_id AS VARCHAR)) AS channel_name,
+            e.type,
+            e.request_key,
+            e.request_identity,
+            e.quota,
+            e.original_quota,
+            e.prompt_tokens,
+            e.completion_tokens,
+            e.cache_tokens,
+            e.cache_creation_tokens,
+            e.use_time,
             COALESCE(f.first_success_at IS NOT NULL AND f.first_success_at <= ?, FALSE) AS success_by_end,
             COALESCE(f.error_attempts, 0)::BIGINT AS error_attempts
         FROM ranking_events e
@@ -443,7 +476,23 @@ def query_scope(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], d
         """,
         [params.end, *filter_values],
     )
-    prep_ms = (time.perf_counter() - started) * 1000
+    return (time.perf_counter() - started) * 1000
+
+
+def decorate_rows(rows: list[dict[str, Any]]) -> None:
+    for row in rows:
+        row["total_tokens"] = sum(
+            int(row.get(key) or 0)
+            for key in ("prompt_tokens", "completion_tokens", "cache_tokens", "cache_creation_tokens")
+        )
+        request_count = int(row.get("request_count") or 0)
+        row["error_rate"] = (int(row.get("error_count") or 0) / request_count * 100) if request_count else 0.0
+
+
+def query_scope(
+    conn: Any, params: QueryParams, prepare: bool = True
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    prep_ms = prepare_window_events(conn, params) if prepare else 0.0
     query = aggregate_sql(params.scope, params.limit)
     values: list[Any] = []
     if params.limit > 0:
@@ -452,15 +501,55 @@ def query_scope(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], d
     cursor = conn.execute(query, values)
     rows = [row_to_dict(cursor.description, row) for row in cursor.fetchall()]
     aggregate_ms = (time.perf_counter() - started) * 1000
-    for row in rows:
-        row["total_tokens"] = sum(
-            int(row.get(key) or 0)
-            for key in ("prompt_tokens", "completion_tokens", "cache_tokens", "cache_creation_tokens")
-        )
-        request_count = int(row.get("request_count") or 0)
-        row["error_rate"] = (int(row.get("error_count") or 0) / request_count * 100) if request_count else 0.0
+    decorate_rows(rows)
     return rows, {"window_prepare_ms": prep_ms, "aggregate_ms": aggregate_ms}
 
+
+def execute_scope_batch(conn: Any, params_list: list[QueryParams]) -> tuple[list[dict[str, Any]], float]:
+    if not params_list:
+        return [], 0.0
+    base = asdict(params_list[0])
+    base.pop("scope")
+    for params in params_list[1:]:
+        candidate = asdict(params)
+        candidate.pop("scope")
+        if candidate != base:
+            raise ValueError("同一批次的排行参数必须一致，只有 scope 可以不同")
+    batch_started = time.perf_counter()
+    shared_prepare_ms = prepare_window_events(conn, params_list[0])
+    results: list[dict[str, Any]] = []
+    for params in params_list:
+        scope_started = time.perf_counter()
+        rows, timings = query_scope(conn, params, prepare=False)
+        model_details = query_model_details(conn, params, rows)
+        timings["window_prepare_ms"] = shared_prepare_ms
+        timings["shared_window_prepare_ms"] = shared_prepare_ms
+        timings["scope_total_ms"] = (time.perf_counter() - scope_started) * 1000
+        results.append(
+            {
+                "schema_version": 1,
+                "scope": params.scope,
+                "parameters": asdict(params),
+                "rows": rows,
+                "model_details": model_details,
+                "timings": timings,
+            }
+        )
+    return results, (time.perf_counter() - batch_started) * 1000
+
+
+def run_scope_batch(
+    database: pathlib.Path,
+    params_list: list[QueryParams],
+    threads: int | None = None,
+    memory_limit: str | None = None,
+    temp_directory: str | None = None,
+) -> tuple[list[dict[str, Any]], float]:
+    conn = open_readonly_database(database, threads, memory_limit, temp_directory)
+    try:
+        return execute_scope_batch(conn, params_list)
+    finally:
+        conn.close()
 
 def query_model_details(conn: Any, params: QueryParams, ranking_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if params.scope != "token" or not params.include_models or not ranking_rows:
@@ -521,23 +610,18 @@ def query_model_details(conn: Any, params: QueryParams, ranking_rows: list[dict[
     return details
 
 
-def query_one(database: pathlib.Path, params: QueryParams) -> dict[str, Any]:
-    conn = open_readonly_database(database)
-    started = time.perf_counter()
-    try:
-        rows, timings = query_scope(conn, params)
-        model_details = query_model_details(conn, params, rows)
-    finally:
-        conn.close()
-    timings["total_ms"] = (time.perf_counter() - started) * 1000
-    return {
-        "schema_version": 1,
-        "scope": params.scope,
-        "parameters": asdict(params),
-        "rows": rows,
-        "model_details": model_details,
-        "timings": timings,
-    }
+def query_one(
+    database: pathlib.Path,
+    params: QueryParams,
+    threads: int | None = None,
+    memory_limit: str | None = None,
+    temp_directory: str | None = None,
+) -> dict[str, Any]:
+    results, batch_total_ms = run_scope_batch(database, [params], threads, memory_limit, temp_directory)
+    result = results[0]
+    result["timings"]["total_ms"] = batch_total_ms
+    result["timings"]["batch_total_ms"] = batch_total_ms
+    return result
 
 
 def query(args: argparse.Namespace) -> int:
@@ -546,10 +630,8 @@ def query(args: argparse.Namespace) -> int:
     if not database.exists():
         raise SystemExit(f"缺少 DuckDB 文件，请先执行 prepare: {database}")
     scopes = SCOPES if args.scope == "all" else (args.scope,)
-    output = pathlib.Path(args.output).resolve() if args.output else snapshot_dir / "duckdb-results"
-    output.mkdir(parents=True, exist_ok=True)
-    for scope in scopes:
-        params = QueryParams(
+    params_list = [
+        QueryParams(
             scope=scope,
             start=args.start,
             end=args.end,
@@ -559,10 +641,19 @@ def query(args: argparse.Namespace) -> int:
             offset=args.offset,
             include_models=args.include_models,
         )
-        result = query_one(database, params)
-        path = output / f"{scope}.json"
+        for scope in scopes
+    ]
+    output = pathlib.Path(args.output).resolve() if args.output else snapshot_dir / "duckdb-results"
+    output.mkdir(parents=True, exist_ok=True)
+    results, batch_total_ms = run_scope_batch(
+        database, params_list, args.threads, args.memory_limit, args.temp_directory
+    )
+    for result in results:
+        result["timings"]["batch_total_ms"] = batch_total_ms
+        path = output / f"{result['scope']}.json"
         write_json(path, result)
-        print(f"{scope}: {result['timings']['total_ms']:.1f} ms -> {path}")
+        print(f"{result['scope']}: {result['timings']['scope_total_ms']:.1f} ms, shared window {result['timings']['shared_window_prepare_ms']:.1f} ms -> {path}")
+    print(f"batch total: {batch_total_ms:.1f} ms")
     return 0
 
 
@@ -570,15 +661,19 @@ def benchmark(args: argparse.Namespace) -> int:
     snapshot_dir = pathlib.Path(args.snapshot).resolve()
     database = snapshot_dir / "ranking.duckdb"
     scopes = SCOPES if args.scope == "all" else (args.scope,)
-    params_base = {
-        "start": args.start,
-        "end": args.end,
-        "username": args.username,
-        "user_id": args.user_id,
-        "limit": args.limit,
-        "offset": args.offset,
-        "include_models": args.include_models,
-    }
+    params_list = [
+        QueryParams(
+            scope=scope,
+            start=args.start,
+            end=args.end,
+            username=args.username,
+            user_id=args.user_id,
+            limit=args.limit,
+            offset=args.offset,
+            include_models=args.include_models,
+        )
+        for scope in scopes
+    ]
     output = pathlib.Path(args.output).resolve() if args.output else snapshot_dir / "benchmark"
     output.mkdir(parents=True, exist_ok=True)
     report: dict[str, Any] = {
@@ -587,32 +682,49 @@ def benchmark(args: argparse.Namespace) -> int:
         "created_at": datetime.now(timezone.utc).isoformat(),
         "database_size_bytes": database.stat().st_size,
         "parquet_size_bytes": (snapshot_dir / "ranking_raw.parquet").stat().st_size if (snapshot_dir / "ranking_raw.parquet").exists() else 0,
+        "runtime": {
+            "threads": args.threads,
+            "memory_limit": args.memory_limit,
+            "temp_directory": args.temp_directory,
+            "preserve_insertion_order": False,
+        },
+        "batch": {"cold_ms": [], "hot_ms": []},
     }
-    for scope in scopes:
-        params = QueryParams(scope=scope, **params_base)
-        cold: list[float] = []
-        for _ in range(args.cold_runs):
-            result = query_one(database, params)
-            cold.append(float(result["timings"]["total_ms"]))
-        hot: list[float] = []
-        conn = open_readonly_database(database)
-        try:
-            for _ in range(args.hot_runs):
-                started = time.perf_counter()
-                rows, _ = query_scope(conn, params)
-                if params.include_models:
-                    query_model_details(conn, params, rows)
-                hot.append((time.perf_counter() - started) * 1000)
-        finally:
-            conn.close()
+    scope_samples = {
+        scope: {"cold_ms": [], "hot_ms": [], "window_prepare_ms": []}
+        for scope in scopes
+    }
+    for _ in range(args.cold_runs):
+        results, batch_ms = run_scope_batch(
+            database, params_list, args.threads, args.memory_limit, args.temp_directory
+        )
+        report["batch"]["cold_ms"].append(batch_ms)
+        for result in results:
+            scope = result["scope"]
+            scope_samples[scope]["cold_ms"].append(result["timings"]["scope_total_ms"])
+            scope_samples[scope]["window_prepare_ms"].append(result["timings"]["shared_window_prepare_ms"])
+    conn = open_readonly_database(
+        database, args.threads, args.memory_limit, args.temp_directory
+    )
+    try:
+        for _ in range(args.hot_runs):
+            results, batch_ms = execute_scope_batch(conn, params_list)
+            report["batch"]["hot_ms"].append(batch_ms)
+            for result in results:
+                scope = result["scope"]
+                scope_samples[scope]["hot_ms"].append(result["timings"]["scope_total_ms"])
+                scope_samples[scope]["window_prepare_ms"].append(result["timings"]["shared_window_prepare_ms"])
+    finally:
+        conn.close()
+    for scope, samples in scope_samples.items():
         report["scopes"][scope] = {
-            "cold_ms": cold,
-            "hot_ms": hot,
-            "cold_avg_ms": sum(cold) / len(cold) if cold else 0,
-            "hot_avg_ms": sum(hot) / len(hot) if hot else 0,
-            "cold_max_ms": max(cold) if cold else 0,
-            "hot_max_ms": max(hot) if hot else 0,
+            **samples,
+            "cold_avg_ms": sum(samples["cold_ms"]) / len(samples["cold_ms"]) if samples["cold_ms"] else 0,
+            "hot_avg_ms": sum(samples["hot_ms"]) / len(samples["hot_ms"]) if samples["hot_ms"] else 0,
+            "window_prepare_avg_ms": sum(samples["window_prepare_ms"]) / len(samples["window_prepare_ms"]) if samples["window_prepare_ms"] else 0,
         }
+    report["batch"]["cold_avg_ms"] = sum(report["batch"]["cold_ms"]) / len(report["batch"]["cold_ms"]) if report["batch"]["cold_ms"] else 0
+    report["batch"]["hot_avg_ms"] = sum(report["batch"]["hot_ms"]) / len(report["batch"]["hot_ms"]) if report["batch"]["hot_ms"] else 0
     path = output / "benchmark.json"
     write_json(path, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -727,6 +839,25 @@ def add_range_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--end", type=parse_epoch, required=True, help="报告结束时间，Unix 秒，闭区间")
 
 
+def add_runtime_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=int(os.getenv("RANKING_DUCKDB_THREADS", "0")) or None,
+        help="DuckDB 线程数，默认使用自动值，可传 1 复现单线程基线",
+    )
+    parser.add_argument(
+        "--memory-limit",
+        default=os.getenv("RANKING_DUCKDB_MEMORY_LIMIT"),
+        help="DuckDB memory_limit，例如 1GB 或 4GB",
+    )
+    parser.add_argument(
+        "--temp-directory",
+        default=os.getenv("RANKING_DUCKDB_TEMP_DIRECTORY"),
+        help="DuckDB 溢写目录",
+    )
+
+
 def add_query_args(parser: argparse.ArgumentParser, include_scope: bool = True) -> None:
     if include_scope:
         parser.add_argument("--scope", choices=(*SCOPES, "all"), default="all")
@@ -736,6 +867,7 @@ def add_query_args(parser: argparse.ArgumentParser, include_scope: bool = True) 
     parser.add_argument("--limit", type=int, default=0, help="0 表示返回全部分组")
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--include-models", action="store_true")
+    add_runtime_args(parser)
 
 
 def build_parser() -> argparse.ArgumentParser:
