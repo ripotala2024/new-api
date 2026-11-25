@@ -1164,7 +1164,8 @@ def variant_storage_metrics(snapshot_dir: pathlib.Path, variant: str) -> dict[st
         database = snapshot_dir / "ranking.duckdb"
         paths = [database] if database.exists() else []
     else:
-        path = pathlib.Path(entry.get("path", ""))
+        raw_path = entry.get("path")
+        path = pathlib.Path(raw_path) if raw_path else pathlib.Path("__missing_variant__")
         if path.is_file():
             paths = [path]
         elif path.is_dir():
