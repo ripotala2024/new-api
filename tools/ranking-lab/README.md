@@ -43,10 +43,12 @@ python ranking_lab.py benchmark \
   --snapshot artifacts/ranking/30d \
   --scope all \
   --start 1761264000 --end 1763856000 \
-  --cold-runs 3 --hot-runs 3
+  --cold-runs 3 --hot-runs 3 \
+  --threads 1 --memory-limit 1GB \
+  --temp-directory /var/tmp/ranking-lab
 ```
 
-`query` 生成五个 JSON 文件，Token 结果包含模型明细。`scope=all` 时五个维度共享同一次窗口准备，`benchmark` 同时输出共享窗口、各维度聚合和批次总耗时。Redis 不参与这些测试。
+`query` 生成五个 JSON 文件，Token 结果包含模型明细。`scope=all` 时五个维度共享同一次窗口准备，`benchmark` 同时输出共享窗口、各维度聚合和批次总耗时。`--threads`、`--memory-limit` 和 `--temp-directory` 用于复现实机资源限制与溢写策略。Redis 不参与这些测试。
 
 ## 对账
 
