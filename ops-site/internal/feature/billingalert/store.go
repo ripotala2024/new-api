@@ -9,6 +9,8 @@ import (
 
 const NS = "billingalert"
 
+const nonzeroCharge = `json_extract(snapshot, '$.quota') <> 0`
+
 func Migrations() []string {
 	return []string{
 		`CREATE TABLE IF NOT EXISTS billing_alert (
@@ -51,6 +53,9 @@ type alert struct {
 type store struct{ db *sql.DB }
 
 func (s store) ingest(ctx context.Context, station string, a alert) error {
+	if a.Quota == 0 {
+		return nil
+	}
 	raw, err := json.Marshal(a)
 	if err != nil {
 		return err

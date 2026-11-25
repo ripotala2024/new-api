@@ -22,6 +22,8 @@
       <div class="ba-filters">
         <label class="ba-field">业务站<select id="station"><option value="">选择业务站</option></select></label>
         <label class="ba-field"><span id="date-label">发生日期起</span><input type="date" id="since"></label>
+        <button type="button" id="sort-time" class="ba-primary" aria-pressed="true">发生时间 ↓</button>
+        <button type="button" id="sort-amount" aria-pressed="false">原扣费 ↕</button>
         <button type="button" id="refresh">刷新列表</button>
       </div>
     </div>
@@ -33,7 +35,7 @@
           <button type="button" id="result-dismiss">关闭</button>
         </div>
       </div>
-      <div class="ba-receipt-compare">
+      <div class="ba-receipt-compare" id="result-comparison">
         <div><h3>扣费变化</h3><div id="result-amount"></div></div>
         <div><h3>用量变化（token）</h3><div id="result-usage"></div></div>
       </div>
@@ -58,12 +60,13 @@
       <label>输入 token<input id="input" type="number" min="0" max="9007199254740991" step="1" required></label>
       <label>缓存读取 token<input id="cache" type="number" min="0" max="9007199254740991" step="1" required></label>
       <label>缓存创建 token<input id="cache-creation" type="number" min="0" max="9007199254740991" step="1" required></label>
+      <label>输出 token<input id="output" type="number" min="0" max="9007199254740991" step="1" required></label>
     </div>
     <p id="adjust-error" role="alert"></p>
     <div class="ba-dialog-actions"><button type="button" id="cancel">取消</button><button type="submit" id="submit" class="ba-primary">确认调账</button></div>
   </form>
 </dialog>
 <script src="/static/shell-nav.js"></script>
-<script src="/f/billingalert/ui/app.js?v=6"></script>
+<script src="/f/billingalert/ui/app.js?v=8"></script>
 </body>
 </html>

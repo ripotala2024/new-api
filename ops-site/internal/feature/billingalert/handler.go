@@ -50,7 +50,7 @@ func (f featureRuntime) records(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "请选择业务站")
 		return
 	}
-	before := int64(1<<63 - 1)
+	var before int64
 	if v := q.Get("before"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n <= 0 {
@@ -69,10 +69,41 @@ func (f featureRuntime) records(w http.ResponseWriter, r *http.Request) {
 		since = n
 	}
 	if q.Get("tab") == "history" {
+		if before == 0 {
+			before = 1<<63 - 1
+		}
 		f.history(w, r, station, before, since)
 		return
 	}
-	rows, err := f.db.QueryContext(r.Context(), `SELECT id,snapshot,state FROM billing_alert WHERE station=? AND state!='done' AND id<? AND created_at>=? ORDER BY id DESC LIMIT ?`, station, before, since, pageSize+1)
+	groupBy, sortBy := "0", "created_at"
+	switch q.Get("sort") {
+	case "", "time":
+	case "amount":
+		// A legacy snapshot without a conversion rate follows dollar amounts and sorts in quota.
+		groupBy = `CASE WHEN json_extract(snapshot, '$.quota_per_unit') > 0 THEN 0 ELSE 1 END`
+		sortBy = `CASE WHEN json_extract(snapshot, '$.quota_per_unit') > 0
+			THEN json_extract(snapshot, '$.quota') * 1.0 / json_extract(snapshot, '$.quota_per_unit')
+			ELSE json_extract(snapshot, '$.quota') END`
+	default:
+		problem(w, 400, "排序字段无效")
+		return
+	}
+	switch q.Get("order") {
+	case "asc":
+	case "", "desc":
+		sortBy = "-(" + sortBy + ")"
+	default:
+		problem(w, 400, "排序方向无效")
+		return
+	}
+	// Keep closed records available as cursor anchors if another operator closes a row between pages.
+	rows, err := f.db.QueryContext(r.Context(), `WITH ordered AS NOT MATERIALIZED (
+		SELECT id,snapshot,state,created_at,`+groupBy+` AS sort_group,`+sortBy+` AS sort_value
+		FROM billing_alert WHERE station=?
+	) SELECT id,snapshot,state FROM ordered
+	WHERE state NOT IN ('done','dismissed') AND `+nonzeroCharge+` AND created_at>=?
+	AND (?=0 OR (sort_group,sort_value,-id) > (SELECT sort_group,sort_value,-id FROM ordered WHERE id=?))
+	ORDER BY sort_group,sort_value,-id LIMIT ?`, station, since, before, before, pageSize+1)
 	if err != nil {
 		problem(w, 500, "读取待处理记录失败")
 		return
@@ -156,8 +187,11 @@ func (f featureRuntime) resolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	station := r.URL.Query().Get("station")
-	api, err := f.api(station)
-	if err != nil {
+	if f.deps.Stations == nil {
+		problem(w, 400, "请选择可用的业务站")
+		return
+	}
+	if st, ok := f.deps.Stations.Get(station); !ok || st.IsMain {
 		problem(w, 400, "请选择可用的业务站")
 		return
 	}
@@ -172,7 +206,7 @@ func (f featureRuntime) resolve(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	var state string
-	err = f.db.QueryRowContext(ctx, `SELECT request_id,state FROM billing_alert WHERE id=? AND station=?`, id, station).Scan(&body.RequestID, &state)
+	err = f.db.QueryRowContext(ctx, `SELECT request_id,state FROM billing_alert WHERE id=? AND station=? AND `+nonzeroCharge, id, station).Scan(&body.RequestID, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		problem(w, 404, "站点未找到该异常记录")
 		return
@@ -181,8 +215,26 @@ func (f featureRuntime) resolve(w http.ResponseWriter, r *http.Request) {
 		problem(w, 500, "读取异常记录失败")
 		return
 	}
-	if state == "done" {
+	if state == "done" || state == "dismissed" {
 		problem(w, 409, "该记录已处理，请查看历史")
+		return
+	}
+	if body.Method == "dismiss" {
+		err := f.dismiss(ctx, id, actor, body)
+		if errors.Is(err, sql.ErrNoRows) {
+			problem(w, 409, "记录正在处理、已关闭或仍需更新日志，请刷新")
+			return
+		}
+		if err != nil {
+			problem(w, 500, "无法保存核查结果，请重试")
+			return
+		}
+		respond(w, 200, map[string]string{"outcome": "dismissed"})
+		return
+	}
+	api, err := f.api(station)
+	if err != nil {
+		problem(w, 400, "请选择可用的业务站")
 		return
 	}
 	token, err := f.beginAction(ctx, id, actor, body)
@@ -198,10 +250,42 @@ func (f featureRuntime) resolve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b resolution) valid() bool {
-	if b.Method == "upstream" {
+	if b.Method == "upstream" || b.Method == "dismiss" {
 		return true
 	}
-	return b.Method == "manual" && amountPattern.MatchString(b.Amount) && b.Input != nil && *b.Input >= 0 && b.Cache != nil && *b.Cache >= 0 && (b.CacheCreation == nil || *b.CacheCreation >= 0)
+	return b.Method == "manual" && amountPattern.MatchString(b.Amount) &&
+		b.Input != nil && *b.Input >= 0 && b.Cache != nil && *b.Cache >= 0 &&
+		(b.CacheCreation == nil || *b.CacheCreation >= 0) && (b.Output == nil || *b.Output >= 0)
+}
+
+func (f featureRuntime) dismiss(ctx context.Context, id int64, actor string, body resolution) error {
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	result, err := tx.ExecContext(ctx, `UPDATE billing_alert SET state='dismissed' WHERE id=? AND state='pending' AND `+nonzeroCharge+` AND NOT EXISTS
+		(SELECT 1 FROM billing_action WHERE alert_id=? AND outcome='processing' AND started_at>?)`, id, id, now-120)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return sql.ErrNoRows
+	}
+	raw, err := json.Marshal(map[string]string{"method": "dismiss", "request_id": body.RequestID})
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO billing_action(alert_id,actor,method,started_at,finished_at,request,outcome)
+		VALUES(?,?,'dismiss',?,?,?,'dismissed')`, id, actor, now, now, string(raw)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (f featureRuntime) beginAction(ctx context.Context, id int64, actor string, body resolution) (int64, error) {
@@ -210,9 +294,9 @@ func (f featureRuntime) beginAction(ctx context.Context, id int64, actor string,
 	if err != nil {
 		return 0, err
 	}
-	// 主站客户端至多等待 60 秒；过期的本地操作允许重试，由主站凭证保证不重复动账。
+	// 业务站客户端至多等待 60 秒；过期的本地操作允许重试，由业务站凭证保证不重复动账。
 	result, err := f.db.ExecContext(ctx, `INSERT INTO billing_action(alert_id,actor,method,started_at,request)
- SELECT id,?,?,?,? FROM billing_alert WHERE id=? AND state!='done' AND NOT EXISTS
+ SELECT id,?,?,?,? FROM billing_alert WHERE id=? AND state NOT IN ('done','dismissed') AND `+nonzeroCharge+` AND NOT EXISTS
  (SELECT 1 FROM billing_action WHERE alert_id=? AND outcome='processing' AND started_at>?)`, actor, body.Method, now, string(raw), id, id, now-120)
 	if err != nil {
 		return 0, err
@@ -295,7 +379,7 @@ func (f featureRuntime) finishAction(ctx context.Context, id, actionID int64, ou
 		return err
 	}
 	if outcome != "failed" {
-		if _, err := tx.ExecContext(ctx, `UPDATE billing_alert SET state=? WHERE id=? AND state!='done'`, outcome, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE billing_alert SET state=? WHERE id=? AND state NOT IN ('done','dismissed')`, outcome, id); err != nil {
 			return err
 		}
 	}

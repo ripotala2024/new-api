@@ -136,7 +136,7 @@ func (f featureRuntime) push(ctx context.Context, station, name string) error {
 	if st, ok := f.deps.Stations.Get(station); !ok || st.IsMain {
 		return nil
 	}
-	rows, err := f.db.QueryContext(ctx, `SELECT id,snapshot,state FROM billing_alert WHERE station=? AND notified=0 AND state='pending' ORDER BY id LIMIT 10`, station)
+	rows, err := f.db.QueryContext(ctx, `SELECT id,snapshot,state FROM billing_alert WHERE station=? AND notified=0 AND state='pending' AND `+nonzeroCharge+` ORDER BY id LIMIT 10`, station)
 	if err != nil {
 		return err
 	}
