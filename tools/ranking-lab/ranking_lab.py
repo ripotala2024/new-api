@@ -732,7 +732,7 @@ def query_daily(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], d
         FROM additive a FULL OUTER JOIN requests r USING ({group_sql})
         ORDER BY {order}{limit_sql}
     """
-    values = filter_values + [params.end] + filter_values
+    values = filter_values + [params.start, params.end] + filter_values
     if params.limit > 0:
         values.extend([params.limit, params.offset])
     cursor = conn.execute(query, values)
