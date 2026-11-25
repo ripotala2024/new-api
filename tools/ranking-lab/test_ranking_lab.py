@@ -19,6 +19,21 @@ class RankingLabTest(unittest.TestCase):
         report = reconcile_scope("user", left, right, 1e-6, 1e-9)
         self.assertEqual(report["difference_count"], 2)
 
+    def test_cache_key_separates_permission_and_variant(self):
+        from ranking_lab import QueryParams, ResultCache, cache_result_key, cache_window_key
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "manifest.json").write_text('{"prepared_version":"v1"}', encoding="utf-8")
+            base = QueryParams(scope="user", start=1, end=2)
+            restricted = QueryParams(scope="user", start=1, end=2, permission_scope="restricted")
+            self.assertNotEqual(cache_window_key(root, base), cache_window_key(root, restricted))
+            self.assertNotEqual(cache_result_key("w", base), cache_result_key("w", QueryParams(scope="token", start=1, end=2)))
+            cache = ResultCache(root / "cache", ttl_seconds=10, max_entries=1)
+            cache.put("a", {"result": {"ok": True}})
+            self.assertEqual(cache.get("a")["result"]["ok"], True)
+
 
 if __name__ == "__main__":
     unittest.main()
