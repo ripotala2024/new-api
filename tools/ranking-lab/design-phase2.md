@@ -1,7 +1,7 @@
 # New API 分类排行 DuckDB 第二阶段性能优化方案
 
 - 日期：2026-11-25
-- 状态：方案已同意归档；待实施、实测和验收
+- 状态：离线工具已实施；待测试机实测、逐字段对账和验收
 - 范围：现有 Ranking Lab 离线验证工具；生产接入仅作后续设计
 - 基线：本 PR（#12，feat/ranking-duckdb-lab），方案编写前 HEAD 2a81cd5d303e39ff67bee083f32d0bf82f377baf
 
@@ -218,3 +218,18 @@ Redis 非本轮依赖；优先采用单一分析服务内的轻量缓存管理�
 已同意将日期分区、时间有序存储、关联前置、跨请求复用及精确预聚合纳入第二阶段方案，不等同于确认具体实现或生产接入。日/月粒度、Row Group 大小、原生表/Parquet 取舍、宽表或直接聚合、缓存 TTL/容量、可合并聚合键均待实测。当前未独立取得测试机算子耗时及 PR #154 所在仓库；方案中的参考耗时与性能目标须区别于实际验收结论。
 
 本次仅归档设计文档，不修改业务或离线工具代码，不合并 PR。
+
+## 12. 本轮实施进度（离线工具）
+
+更新时间：2026-11-25。实施仍限定在 `tools/ranking-lab`，没有生产链路、页面或同步任务改动。
+
+| 阶段 | 离线工具状态 | 可复现产出 | 测试机验收状态 |
+| --- | --- | --- | --- |
+| A 基线与算子分析 | 已补充 `benchmark` 的逐轮中位数/P95、环境和 manifest 记录；新增 `profile` 输出 `EXPLAIN ANALYZE` 与 JSON profiling | `benchmark.json`、`profile.json`、`explain-analyze.txt` | 待真实数据执行 |
+| B 时间有序原生表 | 已生成 `ranking_events_ordered`，并保留 A 作为基线 | `variants` manifest | 待测试机比较 storage/profiling |
+| C0/C1/C2 分区对照 | 已生成无分区、按天、按月 Parquet，并在读取时使用 Hive 路径和时间分区谓词 | `variants/c0`、`variants/c1`、`variants/c2` | 待验证文件数和 row-group 裁剪 |
+| D1/D2 请求事实前置 | 已生成 `ranking_wide_events`，查询时动态判断 `first_success_at <= report_end`，并保留 D1/D2 变体入口 | `benchmark --variants a,d1,d2` | 待逐字段对账和收益实测 |
+| E 跨请求复用/结果缓存 | 已增加独立请求序列模拟、窗口键/结果键、TTL、容量淘汰和原子发布报告 | `simulate`、`cache-report.json` | 待并发、故障和权限版本场景 |
+| F 精确日级预聚合 | 已保存可加指标和请求级状态表，完整自然日请求走日级候选，其余情况记录回退 | `daily_additive`、`daily_request_states`、`fallback_reason` | 待跨日、边界、晚到事件和 PG 基线对账 |
+
+当前结论只确认工具入口和报告机制已经补齐，不确认任何候选的性能优胜或生产可用性。真实数据测试必须在测试机安装 requirements 后执行完整命令，并把冷/热样本、扫描证据和逐字段对账报告回填本节。若当前业务基线与站点隔离的 request identity、重试字段命名或报告开始时间语义不一致，必须以 PostgreSQL 基线 JSON 为准单独记录规则版本，不允许静默变更统计口径。
