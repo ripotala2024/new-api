@@ -8,6 +8,8 @@
 <link rel="stylesheet" href="/static/tailwind.css">
 <style>
 body[data-ops-page="datasource-view"] .pv-login-btn{position:absolute;top:12px;right:12px;z-index:3;min-height:34px;padding:0 11px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,.94);color:var(--fg-muted);font-size:12px;cursor:pointer;box-shadow:0 2px 8px rgba(15,23,42,.08)}
+body[data-ops-page="datasource-view"] .pv-frame-wrap{overflow:hidden}
+body[data-ops-page="datasource-view"] .pv-frame-wrap iframe{overflow:auto}
 body[data-ops-page="datasource-view"] .pv-login-btn:hover{border-color:var(--accent);color:var(--accent)}
 @media(max-width:768px){body[data-ops-page="datasource-view"] .pv-login-btn{top:8px;right:8px;min-height:32px;padding:0 9px;font-size:11px}}
 </style>
@@ -137,6 +139,9 @@ body[data-ops-page="datasource-view"] .pv-login-btn:hover{border-color:var(--acc
   function createFrame(site) {
     var sid = String(site.id);
     var f = document.createElement("iframe");
+    // 让站点文档保留自己的滚动上下文，避免外层承载页与内层弹窗争抢滚动。
+    f.setAttribute("scrolling", "auto");
+    f.style.overflow = "auto";
     f.setAttribute("referrerpolicy", "no-referrer");
     // baseSrc 留干净原始地址；刷新基于它重挂 _r，避免时间戳参数逐次累积。
     var entry = { frame: f, lastUsed: Date.now(), loaded: false, timer: null, baseSrc: computeSiteSrc(site) };
