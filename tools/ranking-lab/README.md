@@ -4,6 +4,8 @@
 
 ## 安装
 
+需要 Python 3.10 或更高版本。
+
 ```bash
 cd tools/ranking-lab
 python3 -m venv .venv
