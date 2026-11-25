@@ -2312,6 +2312,7 @@
     "流式响应完成": "Streaming response completed",
     "流式输出": "Streaming Output",
     "流状态": "Stream Status",
+    "上游回查用量": "Recovered Upstream Usage",
     "流量端口": "Traffic Port",
     "流错误详情": "Stream Error Details",
     "浅色": "Light",

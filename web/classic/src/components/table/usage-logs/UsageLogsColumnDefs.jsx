@@ -31,6 +31,7 @@ import {
   renderQuota,
   stringToColor,
   getLogOther,
+  hasVerifiedUpstreamUsage,
   renderModelTag,
   renderModelPriceSimple,
   renderTieredModelPriceSimple,
@@ -709,7 +710,11 @@ export const getLogsColumns = ({
               <Space>
                 {renderUseTime(text, t)}
                 {renderFirstUseTime(other?.frt, t)}
-                {renderIsStream(record.is_stream, t, other?.stream_status)}
+                {renderIsStream(
+                  record.is_stream,
+                  t,
+                  hasVerifiedUpstreamUsage(other) ? undefined : other?.stream_status,
+                )}
               </Space>
             </>
           );

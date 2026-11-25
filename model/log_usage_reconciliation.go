@@ -246,22 +246,32 @@ func projectUsageReconciliationLog(db *gorm.DB, receipt *UsageReconciliation) er
 	if err := common.UnmarshalJsonStr(receipt.CorrectedLog, &corrected); err != nil {
 		return err
 	}
-	result := db.Model(&Log{}).Where("id = ? AND request_id = ? AND type = ? AND quota = ? AND source_id = ?", original.Id, original.RequestId, LogTypeConsume, original.Quota, 0).
-		Updates(map[string]any{"quota": corrected.Quota, "prompt_tokens": corrected.PromptTokens, "completion_tokens": corrected.CompletionTokens,
-			"other": corrected.Other, "usage_backfill_status": corrected.UsageBackfillStatus})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 1 {
-		return nil
-	}
-	// Retrying a projection after its DB write succeeded must not fail or reapply money.
-	var current Log
-	if err := db.Where("id = ? AND request_id = ? AND type = ? AND source_id = ?", original.Id, original.RequestId, LogTypeConsume, 0).First(&current).Error; err != nil {
-		return err
-	}
-	if current.Quota == corrected.Quota && current.Other == corrected.Other {
-		return nil
+	row := db.Model(&Log{}).Where("id = ? AND request_id = ? AND type = ? AND source_id = ?",
+		original.Id, original.RequestId, LogTypeConsume, 0)
+	for range 3 {
+		var current Log
+		if err := row.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&current).Error; err != nil {
+			return err
+		}
+		other, err := preserveUsageLookupRecovery(current.Other, corrected.Other)
+		if err != nil {
+			return err
+		}
+		// A retried projection may already be complete, with newer lookup evidence.
+		if current.Quota == corrected.Quota && current.Other == other &&
+			current.PromptTokens == corrected.PromptTokens && current.CompletionTokens == corrected.CompletionTokens &&
+			current.UsageBackfillStatus == corrected.UsageBackfillStatus {
+			return nil
+		}
+		if current.Quota != original.Quota {
+			return ErrUsageReconciliationConflict
+		}
+		result := row.Session(&gorm.Session{}).Where("quota = ? AND other = ?", current.Quota, current.Other).
+			Updates(map[string]any{"quota": corrected.Quota, "prompt_tokens": corrected.PromptTokens,
+				"completion_tokens": corrected.CompletionTokens, "other": other, "usage_backfill_status": corrected.UsageBackfillStatus})
+		if result.Error != nil || result.RowsAffected == 1 {
+			return result.Error
+		}
 	}
 	return ErrUsageReconciliationConflict
 }

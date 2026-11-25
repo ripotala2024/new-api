@@ -17,6 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
+export function hasVerifiedUpstreamUsage(other) {
+  const admin = other?.admin_info;
+  const backfill = admin?.usage_backfill;
+  return (
+    backfill?.status === 'success' &&
+    admin?.local_count_tokens !== true &&
+    (backfill.upstream_stream_status === 'ok' ||
+      backfill.usage_recovered_from_upstream === true)
+  );
+}
+
 export function getLogOther(otherStr) {
   if (otherStr === undefined || otherStr === null || otherStr === '') {
     return {};

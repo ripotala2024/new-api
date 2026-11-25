@@ -113,6 +113,23 @@ export interface LogOtherData {
     local_count_tokens?: boolean
     /** 断流后回查上游取回的真实用量（非本地估算） */
     usage_backfilled_from_upstream?: boolean
+    usage_backfill?: {
+      status?: string
+      upstream_stream_status?: string
+      usage_recovered_from_upstream?: boolean
+    }
+    usage_lookup_recovery?: {
+      upstream_request_id: string
+      checked_at: number
+      usage: {
+        prompt_tokens: number
+        completion_tokens: number
+        cache_read_tokens: number
+        cache_creation_tokens: number
+        cache_creation_tokens_5m: number
+        cache_creation_tokens_1h: number
+      }
+    }
     channel_affinity?: ChannelAffinityInfo
     // Top-up audit fields (type=1, admin only)
     payment_method?: string

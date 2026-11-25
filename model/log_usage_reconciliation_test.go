@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"net/http/httptest"
 	"net/url"
@@ -216,9 +217,16 @@ func TestUsageReconciliationLogProjectionFailureDoesNotDoubleRefund(t *testing.T
 	require.NoError(t, LOG_DB.Model(&Log{}).Where("id = ?", before.Id).Update("quota", 777).Error)
 	require.ErrorIs(t, ProjectUsageReconciliation(receipt), ErrUsageReconciliationConflict)
 	require.NoError(t, LOG_DB.Model(&Log{}).Where("id = ?", before.Id).Update("quota", before.Quota).Error)
+	require.NoError(t, RecordUsageLookupRecovery(context.Background(), before,
+		&UpstreamUsageLookup{PromptTokens: 47, CompletionTokens: 16}))
 	stored, err := GetUsageReconciliation(before.RequestId)
 	require.NoError(t, err)
 	require.NoError(t, ProjectUsageReconciliation(stored))
+	var logged Log
+	require.NoError(t, LOG_DB.First(&logged, before.Id).Error)
+	assert.Equal(t, after.Quota, logged.Quota)
+	assert.Contains(t, logged.Other, `"usage_lookup_recovery"`)
+	assert.Contains(t, logged.Other, `"prompt_tokens":47`)
 	_, duplicate, err := ApplyUsageReconciliation(before, after, 9)
 	require.NoError(t, err)
 	assert.True(t, duplicate)

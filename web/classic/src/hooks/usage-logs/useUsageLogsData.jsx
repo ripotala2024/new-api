@@ -30,6 +30,7 @@ import {
   renderQuota,
   renderNumber,
   getLogOther,
+  hasVerifiedUpstreamUsage,
   copy,
   renderClaudeLogContent,
   renderLogContent,
@@ -715,7 +716,21 @@ export const useLogsData = () => {
           });
         }
       }
-      if (isAdminUser && other?.stream_status) {
+      const recovery = other?.admin_info?.usage_lookup_recovery;
+      if (isAdminUser && recovery?.usage) {
+        const { usage } = recovery;
+        expandDataLocal.push({
+          key: t('上游回查用量'),
+          value: (
+            <div>
+              <div>{recovery.upstream_request_id} · {timestamp2string(recovery.checked_at)}</div>
+              <div>{t('输入 Token')} {usage.prompt_tokens.toLocaleString()} · {t('输出 Token')} {usage.completion_tokens.toLocaleString()}</div>
+              <div>{t('缓存读取')} {usage.cache_read_tokens.toLocaleString()} · {t('缓存创建 Tokens')} {usage.cache_creation_tokens.toLocaleString()} (5m {usage.cache_creation_tokens_5m.toLocaleString()} / 1h {usage.cache_creation_tokens_1h.toLocaleString()})</div>
+            </div>
+          ),
+        });
+      }
+      if (isAdminUser && other?.stream_status && !hasVerifiedUpstreamUsage(other)) {
         const ss = other.stream_status;
         const isOk = ss.status === 'ok';
         const statusLabel = isOk ? '✓ ' + t('正常') : '✗ ' + t('异常');
