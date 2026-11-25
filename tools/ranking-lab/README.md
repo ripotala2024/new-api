@@ -46,7 +46,7 @@ python ranking_lab.py benchmark \
   --cold-runs 3 --hot-runs 3
 ```
 
-`query` 生成五个 JSON 文件，Token 结果包含模型明细。`benchmark` 输出每个维度的窗口准备、聚合、完整耗时以及快照文件大小。Redis 不参与这些测试。
+`query` 生成五个 JSON 文件，Token 结果包含模型明细。`scope=all` 时五个维度共享同一次窗口准备，`benchmark` 同时输出共享窗口、各维度聚合和批次总耗时。Redis 不参与这些测试。
 
 ## 对账
 
