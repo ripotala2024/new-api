@@ -44,7 +44,7 @@ python ranking_lab.py benchmark \
   --cold-runs 3 --hot-runs 3
 ```
 
-`query` 生成五个 JSON 文件，`benchmark` 输出每个维度的窗口准备、聚合和总耗时。Redis 不参与这些测试。
+`query` 生成五个 JSON 文件，Token 结果包含模型明细。`benchmark` 输出每个维度的窗口准备、聚合、完整耗时以及快照文件大小。Redis 不参与这些测试。
 
 ## 对账
 
@@ -57,11 +57,11 @@ python ranking_lab.py reconcile \
   --output artifacts/ranking/30d/reconciliation/report.json
 ```
 
-返回码为 0 表示逐字段对账通过，返回码为 1 表示发现差异。报告会列出缺失分组和字段值差异，金额和浮点字段支持绝对误差与相对误差参数。
+返回码为 0 表示逐字段对账通过，返回码为 1 表示发现差异。报告会列出缺失分组、Token 模型明细和字段值差异，金额和浮点字段支持绝对误差与相对误差参数。
 
 ## 设计约束
 
-- `snapshot` 只读访问 PostgreSQL，导出 `type IN (2,5)` 的窄投影。
+- `snapshot` 只读访问 PostgreSQL，导出 `type IN (2,5)` 的窄投影，并在 manifest 中记录行数、时间范围和 SHA-256。
 - `prepare` 一次解析 `other` JSON，并物化 `ranking_events` 和 `request_facts`，同时保留 PostgreSQL 兼容键和规范化请求键。
 - 五个排行维度共享请求状态，成功状态按报告结束时间判断。
 - 缺失 Request ID 使用物理日志 ID 保持逐行身份，避免把所有缺失值错误合并。
