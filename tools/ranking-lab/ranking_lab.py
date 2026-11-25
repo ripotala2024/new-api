@@ -502,8 +502,8 @@ def aggregate_sql(scope: str, limit: int, relation: str = "window_events") -> st
             COUNT(DISTINCT CASE WHEN type = 5 AND success_by_end THEN request_identity END)::BIGINT AS retry_success_request_count,
             COUNT(DISTINCT CASE WHEN type = 5 AND NOT success_by_end THEN request_identity END)::BIGINT AS retry_failed_request_count,
             COUNT(DISTINCT CASE WHEN type = 5 AND NOT success_by_end AND error_attempts = 1 THEN request_identity END)::BIGINT AS single_failure_request_count,
-            SUM(CASE WHEN type = 5 AND success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_success_count,
-            SUM(CASE WHEN type = 5 AND NOT success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_failed_count,
+            SUM(CASE WHEN type = 5 AND request_key IS NOT NULL AND success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_success_count,
+            SUM(CASE WHEN type = 5 AND request_key IS NOT NULL AND NOT success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_failed_count,
             SUM(CASE WHEN type = 5 AND request_key IS NULL THEN 1 ELSE 0 END)::BIGINT AS direct_error_count,
             SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END)::BIGINT AS error_attempt_count,
             SUM(CASE WHEN type = 5 AND request_key IS NULL THEN 1 ELSE 0 END)::BIGINT AS missing_id_error_count,
@@ -705,8 +705,8 @@ def query_daily(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], d
                 COUNT(CASE WHEN has_error AND success_by_end THEN 1 END)::BIGINT AS retry_success_request_count,
                 COUNT(CASE WHEN has_error AND NOT success_by_end THEN 1 END)::BIGINT AS retry_failed_request_count,
                 COUNT(CASE WHEN has_error AND NOT success_by_end AND request_error_attempts = 1 THEN 1 END)::BIGINT AS single_failure_request_count,
-                SUM(CASE WHEN has_error AND success_by_end THEN error_attempt_count ELSE 0 END)::BIGINT AS retry_success_count,
-                SUM(CASE WHEN has_error AND NOT success_by_end THEN error_attempt_count ELSE 0 END)::BIGINT AS retry_failed_count,
+                SUM(CASE WHEN has_error AND success_by_end THEN error_attempt_count - missing_id_error_count ELSE 0 END)::BIGINT AS retry_success_count,
+                SUM(CASE WHEN has_error AND NOT success_by_end THEN error_attempt_count - missing_id_error_count ELSE 0 END)::BIGINT AS retry_failed_count,
                 SUM(missing_id_error_count)::BIGINT AS direct_error_count,
                 SUM(error_attempt_count)::BIGINT AS error_attempt_count,
                 SUM(missing_id_error_count)::BIGINT AS missing_id_error_count
@@ -842,8 +842,8 @@ def query_model_details(conn: Any, params: QueryParams, ranking_rows: list[dict[
             COUNT(DISTINCT CASE WHEN e.type = 5 AND NOT e.success_by_end THEN e.request_identity END)::BIGINT AS error_count,
             COUNT(DISTINCT CASE WHEN e.type = 5 AND e.success_by_end THEN e.request_identity END)::BIGINT AS retry_success_request_count,
             COUNT(DISTINCT CASE WHEN e.type = 5 AND NOT e.success_by_end THEN e.request_identity END)::BIGINT AS retry_failed_request_count,
-            SUM(CASE WHEN e.type = 5 AND e.success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_success_count,
-            SUM(CASE WHEN e.type = 5 AND NOT e.success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_failed_count,
+            SUM(CASE WHEN e.type = 5 AND e.request_key IS NOT NULL AND e.success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_success_count,
+            SUM(CASE WHEN e.type = 5 AND e.request_key IS NOT NULL AND NOT e.success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_failed_count,
             SUM(CASE WHEN e.type = 5 AND e.request_key IS NULL THEN 1 ELSE 0 END)::BIGINT AS direct_error_count,
             COALESCE(AVG(e.use_time), 0)::DOUBLE AS avg_use_time
         FROM window_events e
