@@ -842,6 +842,9 @@ def query_model_details(conn: Any, params: QueryParams, ranking_rows: list[dict[
             COUNT(DISTINCT CASE WHEN e.type = 5 AND NOT e.success_by_end THEN e.request_identity END)::BIGINT AS error_count,
             COUNT(DISTINCT CASE WHEN e.type = 5 AND e.success_by_end THEN e.request_identity END)::BIGINT AS retry_success_request_count,
             COUNT(DISTINCT CASE WHEN e.type = 5 AND NOT e.success_by_end THEN e.request_identity END)::BIGINT AS retry_failed_request_count,
+            SUM(CASE WHEN e.type = 5 AND e.success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_success_count,
+            SUM(CASE WHEN e.type = 5 AND NOT e.success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_failed_count,
+            SUM(CASE WHEN e.type = 5 AND e.request_key IS NULL THEN 1 ELSE 0 END)::BIGINT AS direct_error_count,
             COALESCE(AVG(e.use_time), 0)::DOUBLE AS avg_use_time
         FROM window_events e
         JOIN selected_tokens s
