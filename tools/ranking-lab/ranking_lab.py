@@ -1214,7 +1214,7 @@ def profile(args: argparse.Namespace) -> int:
         except Exception as exc:
             profile_error = str(exc)
         prepare_window_events(conn, params, snapshot_dir)
-        explain = conn.execute("EXPLAIN ANALYZE " + aggregate_sql(params.scope, params.limit)).fetchall()
+        explain = conn.execute("EXPLAIN ANALYZE " + aggregate_sql(params.scope, params.limit), [params.limit, params.offset] if params.limit > 0 else []).fetchall()
         plan = "\n".join(" | ".join(str(value) for value in row) for row in explain)
         cursor = conn.execute(aggregate_sql(params.scope, params.limit), [params.limit, params.offset] if params.limit > 0 else [])
         rows = [row_to_dict(cursor.description, row) for row in cursor.fetchall()]
