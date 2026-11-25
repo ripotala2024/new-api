@@ -228,8 +228,13 @@ Redis 非本轮依赖；优先采用单一分析服务内的轻量缓存管理�
 | A 基线与算子分析 | 已补充 `benchmark` 的逐轮中位数/P95、环境和 manifest 记录；新增 `profile` 输出 `EXPLAIN ANALYZE` 与 JSON profiling | `benchmark.json`、`profile.json`、`explain-analyze.txt` | 待真实数据执行 |
 | B 时间有序原生表 | 已生成 `ranking_events_ordered`，并保留 A 作为基线 | `variants` manifest | 待测试机比较 storage/profiling |
 | C0/C1/C2 分区对照 | 已生成无分区、按天、按月 Parquet，并在读取时使用 Hive 路径和时间分区谓词 | `variants/c0`、`variants/c1`、`variants/c2` | 待验证文件数和 row-group 裁剪 |
-| D1/D2 请求事实前置 | 已生成 `ranking_wide_events`，查询时动态判断 `first_success_at <= report_end`，并保留 D1/D2 变体入口 | `benchmark --variants a,d1,d2` | 待逐字段对账和收益实测 |
+| D1/D2 请求事实前置 | 已生成 `ranking_wide_events`，查询时在报告闭区间内动态判断 `first_success_at`，并保留 D1/D2 变体入口 | `benchmark --variants a,d1,d2` | 待逐字段对账和收益实测 |
 | E 跨请求复用/结果缓存 | 已增加独立连接读取不可变窗口 Parquet、窗口键/结果键、TTL、容量淘汰、原子发布和 single-flight 原语；`simulate` 当前按序列运行 | `simulate`、`cache-report.json` | 待并发、故障和权限版本场景 |
 | F 精确日级预聚合 | 已保存可加指标和请求级状态表，完整自然日请求走日级候选，其余情况记录回退 | `daily_additive`、`daily_request_states`、`fallback_reason` | 待跨日、边界、晚到事件和 PG 基线对账 |
 
 当前结论只确认工具入口和报告机制已经补齐，不确认任何候选的性能优胜或生产可用性。真实数据测试必须在测试机安装 requirements 后执行完整命令，并把冷/热样本、扫描证据和逐字段对账报告回填本节。若当前业务基线与站点隔离的 request identity、重试字段命名或报告开始时间语义不一致，必须以 PostgreSQL 基线 JSON 为准单独记录规则版本，不允许静默变更统计口径。
+
+
+### 字段口径补充
+
+离线结果同时保留实验阶段的请求级细分字段，并提供与当前 Go `RankingItem`/`ModelDetail` 对应的 `retry_success_count`、`retry_failed_count`、`direct_error_count`。成功状态按报告起止闭区间判断，直接错误不计入重试计数。最终验收以同参数 PostgreSQL 基线逐字段对账为准。
