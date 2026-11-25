@@ -253,6 +253,11 @@ def snapshot(args: argparse.Namespace) -> int:
 def prepare(args: argparse.Namespace) -> int:
     duckdb = require_duckdb()
     snapshot_dir = pathlib.Path(args.snapshot).resolve()
+    timezone_name = getattr(args, "timezone", "UTC")
+    try:
+        ZoneInfo(timezone_name)
+    except Exception as exc:
+        raise SystemExit(f"无效的业务时区: {timezone_name}") from exc
     raw_path = snapshot_dir / "ranking_raw.parquet"
     if not raw_path.exists():
         raise SystemExit(f"缺少快照文件: {raw_path}")
@@ -389,7 +394,7 @@ def prepare(args: argparse.Namespace) -> int:
                 MAX(CASE WHEN type = 5 THEN 1 ELSE 0 END)::BOOLEAN AS has_error,
                 MAX(CASE WHEN type = 2 THEN 1 ELSE 0 END)::BOOLEAN AS has_success,
                 SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END)::BIGINT AS error_attempts_day,
-                MAX(request_error_attempts)::BIGINT AS request_error_attempts,
+                SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END)::BIGINT AS request_error_attempts,
                 MIN(first_success_at)::BIGINT AS first_success_at
             FROM ranking_wide_events GROUP BY ALL
         """)
@@ -430,6 +435,7 @@ def prepare(args: argparse.Namespace) -> int:
             "ranking_events_count": count,
             "request_facts_count": facts,
             "prepared_at": datetime.now(timezone.utc).isoformat(),
+            "business_timezone": timezone_name,
             "variants": variant_manifest,
             "prepared_version": hashlib.sha256((str(database_path) + str(count) + str(facts)).encode()).hexdigest()[:16],
         }
@@ -695,7 +701,7 @@ def query_daily(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], d
         ), request_rows AS (
             SELECT {group_sql}, request_identity, MAX(has_error)::BOOLEAN AS has_error,
                 MAX(CASE WHEN first_success_at IS NOT NULL AND first_success_at <= ? THEN 1 ELSE 0 END)::BOOLEAN AS success_by_end,
-                MAX(request_error_attempts)::BIGINT AS request_error_attempts,
+                SUM(error_attempts_day)::BIGINT AS request_error_attempts,
                 SUM(error_attempts_day)::BIGINT AS error_attempt_count,
                 MAX(CASE WHEN missing_id_error THEN 1 ELSE 0 END)::BIGINT AS missing_id_error_count
             FROM daily_request_states WHERE {where}
