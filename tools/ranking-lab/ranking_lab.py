@@ -20,7 +20,7 @@ import statistics
 import threading
 import time
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
@@ -502,6 +502,9 @@ def aggregate_sql(scope: str, limit: int, relation: str = "window_events") -> st
             COUNT(DISTINCT CASE WHEN type = 5 AND success_by_end THEN request_identity END)::BIGINT AS retry_success_request_count,
             COUNT(DISTINCT CASE WHEN type = 5 AND NOT success_by_end THEN request_identity END)::BIGINT AS retry_failed_request_count,
             COUNT(DISTINCT CASE WHEN type = 5 AND NOT success_by_end AND error_attempts = 1 THEN request_identity END)::BIGINT AS single_failure_request_count,
+            SUM(CASE WHEN type = 5 AND success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_success_count,
+            SUM(CASE WHEN type = 5 AND NOT success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_failed_count,
+            SUM(CASE WHEN type = 5 AND request_key IS NULL THEN 1 ELSE 0 END)::BIGINT AS direct_error_count,
             SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END)::BIGINT AS error_attempt_count,
             SUM(CASE WHEN type = 5 AND request_key IS NULL THEN 1 ELSE 0 END)::BIGINT AS missing_id_error_count,
             COALESCE(AVG(use_time), 0)::DOUBLE AS avg_use_time
@@ -690,7 +693,7 @@ def query_daily(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], d
             FROM daily_additive WHERE {where} GROUP BY {group_sql}
         ), request_rows AS (
             SELECT {group_sql}, request_identity, MAX(has_error)::BOOLEAN AS has_error,
-                MAX(CASE WHEN first_success_at IS NOT NULL AND first_success_at <= ? THEN 1 ELSE 0 END)::BOOLEAN AS success_by_end,
+                MAX(CASE WHEN first_success_at IS NOT NULL AND first_success_at BETWEEN ? AND ? THEN 1 ELSE 0 END)::BOOLEAN AS success_by_end,
                 SUM(error_attempts_day)::BIGINT AS request_error_attempts,
                 SUM(error_attempts_day)::BIGINT AS error_attempt_count,
                 MAX(CASE WHEN missing_id_error THEN 1 ELSE 0 END)::BIGINT AS missing_id_error_count
@@ -702,6 +705,9 @@ def query_daily(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], d
                 COUNT(CASE WHEN has_error AND success_by_end THEN 1 END)::BIGINT AS retry_success_request_count,
                 COUNT(CASE WHEN has_error AND NOT success_by_end THEN 1 END)::BIGINT AS retry_failed_request_count,
                 COUNT(CASE WHEN has_error AND NOT success_by_end AND request_error_attempts = 1 THEN 1 END)::BIGINT AS single_failure_request_count,
+                SUM(CASE WHEN has_error AND success_by_end THEN error_attempt_count ELSE 0 END)::BIGINT AS retry_success_count,
+                SUM(CASE WHEN has_error AND NOT success_by_end THEN error_attempt_count ELSE 0 END)::BIGINT AS retry_failed_count,
+                SUM(missing_id_error_count)::BIGINT AS direct_error_count,
                 SUM(error_attempt_count)::BIGINT AS error_attempt_count,
                 SUM(missing_id_error_count)::BIGINT AS missing_id_error_count
             FROM request_rows GROUP BY {group_sql}
@@ -717,6 +723,9 @@ def query_daily(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], d
             COALESCE(r.retry_success_request_count, 0)::BIGINT AS retry_success_request_count,
             COALESCE(r.retry_failed_request_count, 0)::BIGINT AS retry_failed_request_count,
             COALESCE(r.single_failure_request_count, 0)::BIGINT AS single_failure_request_count,
+            COALESCE(r.retry_success_count, 0)::BIGINT AS retry_success_count,
+            COALESCE(r.retry_failed_count, 0)::BIGINT AS retry_failed_count,
+            COALESCE(r.direct_error_count, 0)::BIGINT AS direct_error_count,
             COALESCE(r.error_attempt_count, 0)::BIGINT AS error_attempt_count,
             COALESCE(r.missing_id_error_count, 0)::BIGINT AS missing_id_error_count,
             CASE WHEN COALESCE(a.use_time_count, 0) > 0 THEN a.use_time_sum / a.use_time_count ELSE 0 END::DOUBLE AS avg_use_time
