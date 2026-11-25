@@ -144,7 +144,7 @@ def snapshot(args: argparse.Namespace) -> int:
                 "username",
                 "token_id",
                 "token_name",
-                "group AS group_name",
+                "\"group\" AS group_name",
                 "model_name",
                 "channel_id",
                 "quota",
@@ -159,13 +159,13 @@ def snapshot(args: argparse.Namespace) -> int:
                 SELECT {select_columns}
                 FROM pg.logs
                 WHERE type IN (2, 5)
-                  AND created_at >= ?
-                  AND created_at <= ?
+                  AND created_at >= {exported_start}
+                  AND created_at <= {exported_end}
                 ORDER BY created_at, id
             ) TO {sql_literal(str(raw_path))}
             (FORMAT PARQUET, COMPRESSION ZSTD)
         """
-        conn.execute(export_sql, [exported_start, exported_end])
+        conn.execute(export_sql)
 
         if args.channels_dsn:
             conn.execute(
@@ -276,11 +276,18 @@ def prepare(args: argparse.Namespace) -> int:
                 CASE
                     WHEN request_key IS NOT NULL
                         THEN COALESCE(site, '') || chr(31) || request_key
-                    ELSE '__missing__:' || CAST(log_id AS VARCHAR)
+                    ELSE '__missing__:' || COALESCE(site, '') || ':' || CAST(log_id AS VARCHAR)
                 END AS request_identity
             FROM parsed
             """
         )
+        channels_path = snapshot_dir / "channels.parquet"
+        if channels_path.exists():
+            conn.execute(
+                f"CREATE OR REPLACE TABLE channels AS SELECT CAST(id AS BIGINT) AS id, CAST(name AS VARCHAR) AS name FROM read_parquet({sql_literal(str(channels_path))})"
+            )
+        else:
+            conn.execute("CREATE OR REPLACE TABLE channels (id BIGINT, name VARCHAR)")
         conn.execute(
             """
             CREATE OR REPLACE TABLE request_facts AS
@@ -327,7 +334,7 @@ def scope_columns(scope: str) -> list[str]:
     if scope == "model":
         return ["model_name"]
     if scope == "channel":
-        return ["channel_id"]
+        return ["channel_id", "channel_name"]
     raise ValueError(f"不支持的排行维度: {scope}")
 
 
@@ -368,7 +375,7 @@ def aggregate_sql(scope: str, limit: int) -> str:
     elif scope == "model":
         order = "quota DESC, model_name NULLS LAST"
     else:
-        order = "quota DESC, channel_id NULLS LAST"
+        order = "quota DESC, channel_id NULLS LAST, channel_name NULLS LAST"
     limit_sql = "" if limit <= 0 else " LIMIT ? OFFSET ?"
     return f"""
         SELECT
@@ -411,10 +418,12 @@ def query_scope(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], d
         CREATE TEMP TABLE window_events AS
         SELECT
             e.*,
+            COALESCE(c.name, 'Channel #' || CAST(e.channel_id AS VARCHAR)) AS channel_name,
             COALESCE(f.first_success_at IS NOT NULL AND f.first_success_at <= ?, FALSE) AS success_by_end,
             COALESCE(f.error_attempts, 0)::BIGINT AS error_attempts
         FROM ranking_events e
         JOIN request_facts f USING (request_identity)
+        LEFT JOIN channels c ON c.id = e.channel_id
         WHERE e.type IN (2, 5) AND {filter_sql}
         """,
         [params.end, *filter_values],
