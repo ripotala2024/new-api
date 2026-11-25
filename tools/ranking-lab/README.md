@@ -62,7 +62,7 @@ python ranking_lab.py reconcile \
 ## 设计约束
 
 - `snapshot` 只读访问 PostgreSQL，导出 `type IN (2,5)` 的窄投影。
-- `prepare` 一次解析 `other` JSON，并物化 `ranking_events` 和 `request_facts`。
+- `prepare` 一次解析 `other` JSON，并物化 `ranking_events` 和 `request_facts`，同时保留 PostgreSQL 兼容键和规范化请求键。
 - 五个排行维度共享请求状态，成功状态按报告结束时间判断。
 - 缺失 Request ID 使用物理日志 ID 保持逐行身份，避免把所有缺失值错误合并。
 - `query` 输出请求数、错误数、重试成功、重试失败、单次失败、错误尝试次数和缺失 ID 错误数。
