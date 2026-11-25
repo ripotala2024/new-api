@@ -13,6 +13,7 @@ import argparse
 import json
 import math
 import os
+import hashlib
 import pathlib
 import time
 from dataclasses import asdict, dataclass
@@ -88,6 +89,14 @@ def parse_epoch(value: str) -> int:
 def load_json(path: pathlib.Path) -> Any:
     with path.open(encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def file_sha256(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def write_json(path: pathlib.Path, value: Any) -> None:
@@ -201,6 +210,7 @@ def snapshot(args: argparse.Namespace) -> int:
         "row_count": stats[0],
         "min_created_at": stats[1],
         "max_created_at": stats[2],
+        "raw_sha256": file_sha256(raw_path),
         "channels_exported": channels_path.exists(),
     }
     write_manifest(output / "manifest.json", manifest)
@@ -540,7 +550,13 @@ def benchmark(args: argparse.Namespace) -> int:
     }
     output = pathlib.Path(args.output).resolve() if args.output else snapshot_dir / "benchmark"
     output.mkdir(parents=True, exist_ok=True)
-    report: dict[str, Any] = {"schema_version": 1, "scopes": {}, "created_at": datetime.now(timezone.utc).isoformat()}
+    report: dict[str, Any] = {
+        "schema_version": 1,
+        "scopes": {},
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "database_size_bytes": database.stat().st_size,
+        "parquet_size_bytes": (snapshot_dir / "ranking_raw.parquet").stat().st_size if (snapshot_dir / "ranking_raw.parquet").exists() else 0,
+    }
     for scope in scopes:
         params = QueryParams(scope=scope, **params_base)
         cold: list[float] = []
@@ -595,29 +611,58 @@ def scalar_equal(left: Any, right: Any, absolute: float, relative: float) -> boo
     return left == right
 
 
-def reconcile_scope(scope: str, left: dict[str, Any], right: dict[str, Any], absolute: float, relative: float) -> dict[str, Any]:
-    left_rows = {result_key(scope, row): row for row in left.get("rows", [])}
-    right_rows = {result_key(scope, row): row for row in right.get("rows", [])}
-    keys = sorted(set(left_rows) | set(right_rows), key=str)
+def compare_rows(
+    left_rows: list[dict[str, Any]],
+    right_rows: list[dict[str, Any]],
+    key_fields: tuple[str, ...],
+    absolute: float,
+    relative: float,
+) -> list[dict[str, Any]]:
+    left_by_key = {tuple(row.get(field) for field in key_fields): row for row in left_rows}
+    right_by_key = {tuple(row.get(field) for field in key_fields): row for row in right_rows}
+    keys = sorted(set(left_by_key) | set(right_by_key), key=str)
     differences: list[dict[str, Any]] = []
-    fields = sorted({field for row in left_rows.values() for field in row} | {field for row in right_rows.values() for field in row})
+    fields = sorted({field for row in left_by_key.values() for field in row} | {field for row in right_by_key.values() for field in row})
     for key in keys:
-        lrow = left_rows.get(key)
-        rrow = right_rows.get(key)
+        lrow = left_by_key.get(key)
+        rrow = right_by_key.get(key)
         if lrow is None or rrow is None:
             differences.append({"key": key, "kind": "missing_row", "left": lrow, "right": rrow})
             continue
         for field in fields:
-            if field in ("error_rate", "total_tokens"):
+            if field in ("error_rate", "total_tokens") or field in key_fields:
                 continue
             if not scalar_equal(lrow.get(field), rrow.get(field), absolute, relative):
                 differences.append({"key": key, "field": field, "left": lrow.get(field), "right": rrow.get(field)})
+    return differences
+
+
+def reconcile_scope(scope: str, left: dict[str, Any], right: dict[str, Any], absolute: float, relative: float) -> dict[str, Any]:
+    key_fields = {
+        "user": ("user_id", "username"),
+        "token": ("token_id", "token_name", "username", "group_name"),
+        "group": ("group_name",),
+        "model": ("model_name",),
+        "channel": ("channel_id",),
+    }[scope]
+    differences = compare_rows(left.get("rows", []), right.get("rows", []), key_fields, absolute, relative)
+    detail_differences: list[dict[str, Any]] = []
+    if scope == "token":
+        detail_differences = compare_rows(
+            left.get("model_details", []),
+            right.get("model_details", []),
+            ("token_id", "token_name", "username", "group_name", "model_name"),
+            absolute,
+            relative,
+        )
     return {
         "scope": scope,
-        "left_rows": len(left_rows),
-        "right_rows": len(right_rows),
-        "difference_count": len(differences),
+        "left_rows": len(left.get("rows", [])),
+        "right_rows": len(right.get("rows", [])),
+        "difference_count": len(differences) + len(detail_differences),
         "differences": differences,
+        "model_detail_difference_count": len(detail_differences),
+        "model_detail_differences": detail_differences,
     }
 
 
