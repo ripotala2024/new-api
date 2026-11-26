@@ -13,7 +13,7 @@
 # 429 退避重试。
 set -uo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/../.. || exit 1
+cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 
 BASE_URL="${BASE_URL:-https://zyapi.xmsxb.com}"
 START="${1:-2026-10-20}"

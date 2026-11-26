@@ -11,8 +11,8 @@
 #
 # 示例：
 #   chmod +x scripts/maintenance/new-api-maintenance.sh
-#   ./scripts/maintenance/scripts/maintenance/new-api-maintenance.sh
-#   ./scripts/maintenance/scripts/maintenance/new-api-maintenance.sh --namespace newapi-master --dry-run
+#   ./scripts/maintenance/new-api-maintenance.sh
+#   ./scripts/maintenance/new-api-maintenance.sh --namespace newapi-master --dry-run
 #
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -46,7 +46,7 @@ usage() {
 scripts/maintenance/new-api-maintenance.sh - new-api Kubernetes/PostgreSQL 交互式维护工具
 
 用法：
-  ./scripts/maintenance/scripts/maintenance/new-api-maintenance.sh [选项]
+  ./scripts/maintenance/new-api-maintenance.sh [选项]
 
 选项：
   -n, --namespace NAME       Kubernetes namespace，默认 newapi-master

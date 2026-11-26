@@ -10,7 +10,7 @@
 #   RANKING_USER_ID=<该令牌对应的用户 id>
 set -uo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/../.. || exit 1
+cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 
 BASE_URL="${BASE_URL:-https://zyapi.xmsxb.com}"
 DAY="${1:-$(date +%F)}"
