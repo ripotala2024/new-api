@@ -226,6 +226,8 @@ PYTHONPATH=tools/ranking-lab python3 tools/ranking-lab/phase3_incremental.py \
 
 ```text
 phase3-report.json       # G1/G2/H1/H2/H3 总报告及 PASS/FAIL 门禁
+h1-refresh-report.json   # H1 各轮水位、修正、热数据、发布和对账
+h2-cache-report.json     # H2 预热、失效、single-flight 和失败回退
 phase3-report.md         # 可读摘要、刷新轮次、性能对比和边界
 ```
 
