@@ -29,7 +29,8 @@ type UpstreamUsageLookup struct {
 	// InputTokensTotal 上游归一化后的总输入（other.input_tokens_total），可能为 0
 	InputTokensTotal int `json:"input_tokens_total,omitempty"`
 	// StreamStatus 是上游日志记录的流结束状态。旧日志没有该字段时为 nil，不能解释为正常。
-	StreamStatus *UsageLookupStreamStatus `json:"stream_status,omitempty"`
+	StreamStatus               *UsageLookupStreamStatus `json:"stream_status,omitempty"`
+	UsageRecoveredFromUpstream bool                     `json:"usage_recovered_from_upstream,omitempty"`
 }
 
 type UsageLookupStreamStatus struct {
@@ -41,6 +42,8 @@ type UsageLookupStreamStatus struct {
 var ErrUsageLookupNotFound = errors.New("usage lookup: consume log not found")
 
 var ErrUsageLookupInvalidMetadata = errors.New("usage lookup: incomplete usage metadata")
+
+const UsageBackfillSourceDownstreamLookup = "downstream_lookup"
 
 // GetConsumeUsageByRequestId 按 request_id 查询一条消费日志的真实 usage。
 //
@@ -58,6 +61,18 @@ func GetConsumeUsageByRequestId(requestId string, tokenId int) (*UpstreamUsageLo
 // type、token_id 或 ORDER BY id DESC LIMIT 1，防止 PostgreSQL 优化器误选 logs_pkey 倒扫；
 // type、token_id 越权校验和最新 id 选择在内存里完成。
 func GetConsumeUsageByRequestIdWithContext(ctx context.Context, requestId string, tokenId int) (*UpstreamUsageLookup, error) {
+	logEntry, err := FindConsumeLogForUsageLookup(ctx, requestId, tokenId)
+	if err != nil {
+		return nil, err
+	}
+	usage, err := logEntry.UsageForLookup()
+	if err != nil {
+		return nil, err
+	}
+	return usage, nil
+}
+
+func FindConsumeLogForUsageLookup(ctx context.Context, requestId string, tokenId int) (*Log, error) {
 	if requestId == "" {
 		return nil, ErrUsageLookupNotFound
 	}
@@ -86,8 +101,11 @@ func GetConsumeUsageByRequestIdWithContext(ctx context.Context, requestId string
 	if matched == nil {
 		return nil, ErrUsageLookupNotFound
 	}
-	logEntry := *matched
+	return matched, nil
+}
 
+// UsageForLookup retains stream evidence even when estimated usage cannot be returned.
+func (logEntry *Log) UsageForLookup() (*UpstreamUsageLookup, error) {
 	result := &UpstreamUsageLookup{
 		PromptTokens:     logEntry.PromptTokens,
 		CompletionTokens: logEntry.CompletionTokens,
@@ -104,9 +122,10 @@ func GetConsumeUsageByRequestIdWithContext(ctx context.Context, requestId string
 	}
 	if adminInfo, ok := other["admin_info"].(map[string]any); ok {
 		result.LocalCountTokens, _ = adminInfo["local_count_tokens"].(bool)
-	}
-	if result.LocalCountTokens && other["upstream_input_usage"] != true {
-		return nil, ErrUsageLookupNotFound
+		if backfill, ok := adminInfo["usage_backfill"].(map[string]any); ok {
+			result.UsageRecoveredFromUpstream = backfill["source"] == UsageBackfillSourceDownstreamLookup &&
+				backfill["status"] == "success" && backfill["usage_recovered_from_upstream"] == true
+		}
 	}
 
 	result.CacheReadTokens = otherInt(other, "cache_tokens")
@@ -125,6 +144,9 @@ func GetConsumeUsageByRequestIdWithContext(ctx context.Context, requestId string
 		if status != "" {
 			result.StreamStatus = &UsageLookupStreamStatus{Status: status, EndReason: endReason}
 		}
+	}
+	if result.LocalCountTokens && other["upstream_input_usage"] != true {
+		return result, ErrUsageLookupNotFound
 	}
 
 	return result, nil

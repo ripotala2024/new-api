@@ -13,6 +13,21 @@
     <h1>扣费异常预警</h1>
     <span>核对异常请求的用量与扣费，确认后再调账 · 仅监测业务站（非主站），每 60 秒采集</span>
   </header>
+  <section class="ops-card ba-card mb-4" aria-labelledby="notification-title">
+    <form id="notification-form" class="ba-toolbar">
+      <div>
+        <h2 id="notification-title" class="font-semibold">钉钉通知门槛</h2>
+        <p class="ba-help" id="notification-help">适用于所有业务站。填 0 时，所有原扣费非零的异常均可通知。设置正数后，只有可换算为美元且原扣费严格高于门槛的待处理记录会通知。</p>
+        <p class="ba-help" id="notification-feedback" role="status">正在读取通知门槛…</p>
+      </div>
+      <div class="ba-filters">
+        <label class="ba-field">原扣费门槛（美元）
+          <input id="notification-min-amount" type="text" inputmode="decimal" pattern="[0-9]{1,18}(\.[0-9]{1,6})?" maxlength="25" aria-describedby="notification-help" required autocomplete="off" disabled>
+        </label>
+        <button type="submit" id="notification-save" class="ba-primary" hidden disabled>保存门槛</button>
+      </div>
+    </form>
+  </section>
   <section class="ops-card ba-card" aria-label="扣费异常记录">
     <div class="ba-toolbar">
       <div class="ba-tabs" role="group" aria-label="记录视图">
@@ -22,6 +37,8 @@
       <div class="ba-filters">
         <label class="ba-field">业务站<select id="station"><option value="">选择业务站</option></select></label>
         <label class="ba-field"><span id="date-label">发生日期起</span><input type="date" id="since"></label>
+        <button type="button" id="sort-time" class="ba-primary" aria-pressed="true">发生时间 ↓</button>
+        <button type="button" id="sort-amount" aria-pressed="false">原扣费 ↕</button>
         <button type="button" id="refresh">刷新列表</button>
       </div>
     </div>
@@ -33,7 +50,7 @@
           <button type="button" id="result-dismiss">关闭</button>
         </div>
       </div>
-      <div class="ba-receipt-compare">
+      <div class="ba-receipt-compare" id="result-comparison">
         <div><h3>扣费变化</h3><div id="result-amount"></div></div>
         <div><h3>用量变化（token）</h3><div id="result-usage"></div></div>
       </div>
@@ -58,12 +75,13 @@
       <label>输入 token<input id="input" type="number" min="0" max="9007199254740991" step="1" required></label>
       <label>缓存读取 token<input id="cache" type="number" min="0" max="9007199254740991" step="1" required></label>
       <label>缓存创建 token<input id="cache-creation" type="number" min="0" max="9007199254740991" step="1" required></label>
+      <label>输出 token<input id="output" type="number" min="0" max="9007199254740991" step="1" required></label>
     </div>
     <p id="adjust-error" role="alert"></p>
     <div class="ba-dialog-actions"><button type="button" id="cancel">取消</button><button type="submit" id="submit" class="ba-primary">确认调账</button></div>
   </form>
 </dialog>
 <script src="/static/shell-nav.js"></script>
-<script src="/f/billingalert/ui/app.js?v=6"></script>
+<script src="/f/billingalert/ui/app.js?v=9"></script>
 </body>
 </html>

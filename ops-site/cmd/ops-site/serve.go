@@ -173,6 +173,12 @@ func buildDeps(cfg *config.Config, migrationsByNS map[string][]string) (shell.De
 		RPACDPURL:        cfg.RPACDPURL,
 		RPABookmarksPath: cfg.RPABookmarksPath,
 	}
+	if cfg.BillingAlertDingTalkURL != "" {
+		deps.BillingAlertNotify = notify.NewWebhookWithSecret(cfg.BillingAlertDingTalkURL, cfg.BillingAlertDingTalkSecret, httpClient)
+	}
+	if cfg.ErrmonDingTalkURL != "" {
+		deps.ErrmonNotify = notify.NewWebhookWithSecret(cfg.ErrmonDingTalkURL, cfg.ErrmonDingTalkSecret, httpClient)
+	}
 	return deps, store, nil
 }
 

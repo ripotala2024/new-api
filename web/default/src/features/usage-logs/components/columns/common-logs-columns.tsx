@@ -52,6 +52,7 @@ import {
   getTieredBillingSummary,
   hasAnyCacheTokens,
   parseLogOther,
+  hasVerifiedUpstreamUsage,
   isViolationFeeLog,
   renderAuditContent,
 } from '../../lib/format'
@@ -679,6 +680,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
                 )}
               </span>
               {log.is_stream &&
+                !hasVerifiedUpstreamUsage(other) &&
                 other?.stream_status &&
                 other.stream_status.status !== 'ok' && (
                   <TooltipProvider>

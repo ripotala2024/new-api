@@ -127,16 +127,27 @@ func (f featureRuntime) poll(ctx context.Context, station string, end int64) err
 }
 
 func (f featureRuntime) push(ctx context.Context, station, name string) error {
-	if f.deps.Notify == nil {
+	notifier := f.deps.BillingAlertNotify
+	if notifier == nil {
 		return nil
 	}
-	if _, noop := f.deps.Notify.(notify.Noop); noop {
+	if _, noop := notifier.(notify.Noop); noop {
 		return nil
 	}
 	if st, ok := f.deps.Stations.Get(station); !ok || st.IsMain {
 		return nil
 	}
-	rows, err := f.db.QueryContext(ctx, `SELECT id,snapshot,state FROM billing_alert WHERE station=? AND notified=0 AND state='pending' ORDER BY id LIMIT 10`, station)
+	cfg, err := f.loadNotificationConfig(ctx)
+	if err != nil {
+		return err
+	}
+	// 正数门槛按原扣费快照的换算率比较，缺少换算率的历史记录不参与金额判断。
+	rows, err := f.db.QueryContext(ctx, `SELECT id,snapshot,state FROM billing_alert
+		WHERE station=? AND notified=0 AND state='pending' AND `+nonzeroCharge+`
+		AND (CAST(? AS REAL)=0 OR (
+			json_extract(snapshot, '$.quota_per_unit') > 0 AND
+			json_extract(snapshot, '$.quota') * 1.0 / json_extract(snapshot, '$.quota_per_unit') > CAST(? AS REAL)))
+		ORDER BY id LIMIT 10`, station, cfg.MinAmountUSD, cfg.MinAmountUSD)
 	if err != nil {
 		return err
 	}
@@ -156,7 +167,7 @@ func (f featureRuntime) push(ctx context.Context, station, name string) error {
 	if f.baseURL != "" {
 		fmt.Fprintf(&body, "\n[打开待处理列表](%s/f/billingalert/?station=%s)", f.baseURL, url.QueryEscape(station))
 	}
-	if err := f.deps.Notify.Send(ctx, body.String()); err != nil {
+	if err := notifier.Send(ctx, body.String()); err != nil {
 		return err
 	}
 	tx, err := f.db.BeginTx(ctx, nil)

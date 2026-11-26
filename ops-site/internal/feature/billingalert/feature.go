@@ -47,5 +47,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	r.Handle(http.MethodGet, "/ui/", http.StripPrefix("/f/"+NS+"/ui/", http.FileServer(http.FS(ui))).ServeHTTP)
 	r.Handle(http.MethodGet, "/api/stations", api.stations)
 	r.Handle(http.MethodGet, "/api/records", api.records)
+	r.Handle(http.MethodGet, "/api/notification-config", api.getNotificationConfig)
+	r.Handle(http.MethodPut, "/api/notification-config", api.updateNotificationConfig)
 	r.Handle(http.MethodPost, "/api/records/{id}/resolve", api.resolve)
 }

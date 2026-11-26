@@ -47,6 +47,7 @@ import { cn } from '@/lib/utils'
 import type { UsageLog } from '../../data/schema'
 import {
   parseLogOther,
+  hasVerifiedUpstreamUsage,
   getParamOverrideActionLabel,
   parseAuditLine,
   decodeBillingExprB64,
@@ -81,6 +82,27 @@ function timingTextColorClass(
   if (variant === 'success') return 'text-emerald-600'
   if (variant === 'warning') return 'text-amber-600'
   return 'text-rose-600'
+}
+
+function UpstreamUsageRecovery({
+  recovery,
+}: {
+  recovery: NonNullable<NonNullable<LogOtherData['admin_info']>['usage_lookup_recovery']>
+}) {
+  const { t } = useTranslation()
+  const { usage } = recovery
+  return (
+    <DetailSection label={t('Recovered Upstream Usage')}>
+      <DetailRow label={t('Upstream Request ID')} value={recovery.upstream_request_id} mono />
+      <DetailRow label={t('Time')} value={new Date(recovery.checked_at * 1000).toLocaleString()} />
+      <DetailRow label={t('Input Tokens')} value={usage.prompt_tokens.toLocaleString()} mono />
+      <DetailRow label={t('Cache Read')} value={usage.cache_read_tokens.toLocaleString()} mono />
+      <DetailRow label={t('Cache Creation')} value={usage.cache_creation_tokens.toLocaleString()} mono />
+      <DetailRow label={t('Cache Creation (5m)')} value={usage.cache_creation_tokens_5m.toLocaleString()} mono />
+      <DetailRow label={t('Cache Creation (1h)')} value={usage.cache_creation_tokens_1h.toLocaleString()} mono />
+      <DetailRow label={t('Output Tokens')} value={usage.completion_tokens.toLocaleString()} mono />
+    </DetailSection>
+  )
 }
 
 function DetailRow(props: {
@@ -1089,8 +1111,13 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
 
+        {props.isAdmin && other?.admin_info?.usage_lookup_recovery && (
+          <UpstreamUsageRecovery recovery={other.admin_info.usage_lookup_recovery} />
+        )}
+
         {/* Stream status details (admin only) */}
         {props.isAdmin &&
+          !hasVerifiedUpstreamUsage(other) &&
           other?.stream_status &&
           other.stream_status.status !== 'ok' && (
             <DetailSection label={t('Stream Status')}>

@@ -89,12 +89,27 @@ func ReconcileLogUsage(c *gin.Context, requestId string) (*UsageReconciliationRe
 	}
 	backfillValue, _ := c.Get("usage_backfill")
 	backfill, _ := backfillValue.(map[string]any)
-	if backfill["upstream_stream_abnormal"] == true {
+	if backfill["upstream_stream_abnormal"] == true && backfill["usage_recovered_from_upstream"] != true {
 		return nil, errors.New("upstream stream is abnormal; verify usage and adjust manually")
 	}
-	newQuota, err := repriceReconciledUsage(log, other, usage)
+	operatorID := c.GetInt("id")
+	corrected, err := buildReconciledUsageLog(log, other, usage, backfill,
+		common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens), operatorID)
 	if err != nil {
 		recordUsageReconciliationFailure(c, log, "pricing_failed")
+		return nil, err
+	}
+	receipt, already, err := model.ApplyUsageReconciliation(log, corrected, operatorID)
+	if err != nil {
+		recordUsageReconciliationFailure(c, log, "settlement_failed")
+		return nil, err
+	}
+	return finishUsageReconciliation(receipt, already), nil
+}
+
+func buildReconciledUsageLog(log *model.Log, other map[string]any, usage *dto.Usage, backfill map[string]any, localCount bool, operatorID int) (*model.Log, error) {
+	newQuota, err := repriceReconciledUsage(log, other, usage)
+	if err != nil {
 		return nil, err
 	}
 	admin, _ := other["admin_info"].(map[string]any)
@@ -105,10 +120,9 @@ func ReconcileLogUsage(c *gin.Context, requestId string) (*UsageReconciliationRe
 	before := map[string]any{"quota": log.Quota, "prompt_tokens": log.PromptTokens, "completion_tokens": log.CompletionTokens,
 		"cache_tokens": other["cache_tokens"], "cache_creation_tokens": other["cache_creation_tokens"]}
 	admin["usage_backfilled_from_upstream"] = true
-	admin["local_count_tokens"] = common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens)
-	attempt, _ := c.Get("usage_backfill")
-	admin["usage_backfill"] = attempt
-	admin["usage_reconciliation"] = map[string]any{"status": "applied", "operator_id": c.GetInt("id"), "applied_at": time.Now().Unix(),
+	admin["local_count_tokens"] = localCount
+	admin["usage_backfill"] = backfill
+	admin["usage_reconciliation"] = map[string]any{"status": "applied", "operator_id": operatorID, "applied_at": time.Now().Unix(),
 		"original": before, "new_quota": newQuota, "delta": newQuota - log.Quota}
 	other["upstream_input_usage"] = true
 	other["usage_semantic"] = usage.UsageSemantic
@@ -136,15 +150,10 @@ func ReconcileLogUsage(c *gin.Context, requestId string) (*UsageReconciliationRe
 	corrected := *log
 	corrected.Quota, corrected.PromptTokens, corrected.CompletionTokens = newQuota, usage.PromptTokens, usage.CompletionTokens
 	corrected.Other, corrected.UsageBackfillStatus = string(data), "success"
-	receipt, already, err := model.ApplyUsageReconciliation(log, &corrected, c.GetInt("id"))
-	if err != nil {
-		recordUsageReconciliationFailure(c, log, "settlement_failed")
-		return nil, err
-	}
-	return finishUsageReconciliation(receipt, already), nil
+	return &corrected, nil
 }
 
-func AdjustLogUsage(c *gin.Context, requestId, amountUSD string, inputTokens, cacheTokens int, cacheCreationTokens ...int) (*UsageReconciliationResult, error) {
+func AdjustLogUsage(c *gin.Context, requestId, amountUSD string, inputTokens, cacheTokens int, cacheCreationTokens, outputTokens *int) (*UsageReconciliationResult, error) {
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return nil, errors.New("manual reconciliation requires a transactional SQL log database")
 	}
@@ -152,7 +161,7 @@ func AdjustLogUsage(c *gin.Context, requestId, amountUSD string, inputTokens, ca
 	if err != nil || amount.IsNegative() || amount.Exponent() < -6 || strings.ContainsAny(amountUSD, "eE") {
 		return nil, errors.New("amount_usd must be a non-negative decimal with at most 6 decimal places")
 	}
-	if inputTokens < 0 || cacheTokens < 0 || (len(cacheCreationTokens) > 0 && cacheCreationTokens[0] < 0) {
+	if inputTokens < 0 || cacheTokens < 0 || (cacheCreationTokens != nil && *cacheCreationTokens < 0) || (outputTokens != nil && *outputTokens < 0) {
 		return nil, errors.New("token counts must be non-negative")
 	}
 	quota := amount.Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Round(0)
@@ -195,9 +204,9 @@ func AdjustLogUsage(c *gin.Context, requestId, amountUSD string, inputTokens, ca
 		"old_input_tokens": log.PromptTokens, "new_input_tokens": inputTokens,
 		"old_cache_tokens": oldCache, "new_cache_tokens": cacheTokens,
 	}
-	if len(cacheCreationTokens) > 0 {
+	if cacheCreationTokens != nil {
 		oldCacheCreation := extractCacheCreationFromMap(other)
-		newCacheCreation := cacheCreationTokens[0]
+		newCacheCreation := *cacheCreationTokens
 		other["cache_creation_tokens"] = newCacheCreation
 		if newCacheCreation > 0 {
 			other["cache_write_tokens"] = newCacheCreation
@@ -210,12 +219,17 @@ func AdjustLogUsage(c *gin.Context, requestId, amountUSD string, inputTokens, ca
 		adjustmentAudit["old_cache_creation_tokens"] = oldCacheCreation
 		adjustmentAudit["new_cache_creation_tokens"] = newCacheCreation
 	}
+	corrected := *log
+	if outputTokens != nil {
+		corrected.CompletionTokens = *outputTokens
+		adjustmentAudit["old_output_tokens"] = log.CompletionTokens
+		adjustmentAudit["new_output_tokens"] = *outputTokens
+	}
 	admin["usage_adjustment"] = adjustmentAudit
 	data, err := common.Marshal(other)
 	if err != nil {
 		return nil, err
 	}
-	corrected := *log
 	corrected.Quota, corrected.PromptTokens, corrected.Other = newQuota, inputTokens, string(data)
 	receipt, already, err := model.ApplyUsageReconciliation(log, &corrected, c.GetInt("id"))
 	if err != nil {

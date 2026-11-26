@@ -83,7 +83,7 @@ func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB, httpClient, upstreamUsageBackfillWaits, common.RedisEnabled = oldDB, oldLogs, oldClient, oldWaits, oldRedis
 	})
-	available, abnormal, calls := false, false, 0
+	available, abnormal, recovered, calls := false, false, false, 0
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		assert.Equal(t, "upstream-original", r.URL.Query().Get("request_id"))
@@ -92,11 +92,11 @@ func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		if abnormal {
+		if abnormal && !recovered {
 			_, _ = fmt.Fprint(w, `{"success":true,"data":{"prompt_tokens":47,"stream_status":{"status":"error","end_reason":"client_gone"}}}`)
 			return
 		}
-		_, _ = fmt.Fprint(w, `{"success":true,"data":{"prompt_tokens":47,"completion_tokens":4,"cache_read_tokens":34056,"cache_creation_tokens":193874,"cache_creation_tokens_5m":193874,"usage_semantic":"anthropic","local_count_tokens":true}}`)
+		_, _ = fmt.Fprint(w, `{"success":true,"data":{"prompt_tokens":47,"completion_tokens":4,"cache_read_tokens":34056,"cache_creation_tokens":193874,"cache_creation_tokens_5m":193874,"usage_semantic":"anthropic","usage_recovered_from_upstream":true,"stream_status":{"status":"error","end_reason":"client_gone"}}}`)
 	}))
 	t.Cleanup(upstream.Close)
 	url := upstream.URL
@@ -130,7 +130,7 @@ func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	require.NoError(t, db.First(&user, 1).Error)
 	assert.Equal(t, 92835920, user.Quota)
-	abnormal = false
+	recovered = true
 	result, err := ReconcileLogUsage(c, entry.RequestId)
 	require.NoError(t, err)
 	assert.Equal(t, 6307802, result.RefundQuota)
@@ -165,6 +165,7 @@ func TestReconcileLogUsageRecoveryFailureAndRetry(t *testing.T) {
 	assert.Equal(t, "success", corrected.UsageBackfillStatus)
 	assert.Contains(t, corrected.Other, `"cache_tokens":34056`)
 	assert.Contains(t, corrected.Other, `"usage_reconciliation"`)
+	assert.Contains(t, corrected.Other, `"usage_recovered_from_upstream":true`)
 }
 
 func TestAdjustLogUsageAppliesFinalDollarAmount(t *testing.T) {
@@ -189,7 +190,8 @@ func TestAdjustLogUsageAppliesFinalDollarAmount(t *testing.T) {
 	require.NoError(t, db.Create(entry).Error)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Set("id", 9)
-	_, err = AdjustLogUsage(c, entry.RequestId, "0.001000", 20, 3, 25)
+	cacheCreation, output := 25, 16
+	_, err = AdjustLogUsage(c, entry.RequestId, "0.001000", 20, 3, &cacheCreation, &output)
 	require.ErrorContains(t, err, "original billing settlement is incomplete")
 	_, err = model.GetUsageReconciliation(entry.RequestId)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
@@ -200,7 +202,7 @@ func TestAdjustLogUsageAppliesFinalDollarAmount(t *testing.T) {
 
 	admin["billing_settlement_status"] = "settled"
 	require.NoError(t, db.Model(entry).Update("other", common.GetJsonString(other)).Error)
-	result, err := AdjustLogUsage(c, entry.RequestId, "0.001000", 20, 3, 25)
+	result, err := AdjustLogUsage(c, entry.RequestId, "0.001000", 20, 3, &cacheCreation, &output)
 	require.NoError(t, err)
 	assert.Equal(t, 500, result.Receipt.NewQuota)
 	assert.Equal(t, 500, result.RefundQuota)
@@ -208,6 +210,8 @@ func TestAdjustLogUsageAppliesFinalDollarAmount(t *testing.T) {
 	require.NotNil(t, result.CorrectedTokens)
 	assert.Equal(t, 50, result.OriginalTokens.CacheCreation)
 	assert.Equal(t, 25, result.CorrectedTokens.CacheCreation)
+	assert.Equal(t, 8, result.OriginalTokens.Output)
+	assert.Equal(t, 16, result.CorrectedTokens.Output)
 	var user model.User
 	require.NoError(t, db.First(&user, 1).Error)
 	assert.Equal(t, 9500, user.Quota)
@@ -218,17 +222,30 @@ func TestAdjustLogUsageAppliesFinalDollarAmount(t *testing.T) {
 	var stored model.Log
 	require.NoError(t, db.First(&stored, entry.Id).Error)
 	assert.Equal(t, 20, stored.PromptTokens)
-	assert.Equal(t, 8, stored.CompletionTokens)
+	assert.Equal(t, 16, stored.CompletionTokens)
+	assert.Contains(t, stored.Other, `"old_output_tokens":8`)
+	assert.Contains(t, stored.Other, `"new_output_tokens":16`)
 	assert.Contains(t, stored.Other, `"cache_tokens":3`)
 	assert.Contains(t, stored.Other, `"cache_creation_tokens":25`)
 	assert.Contains(t, stored.Other, `"cache_write_tokens":25`)
 	assert.NotContains(t, stored.Other, `"cache_creation_tokens_5m"`)
 	assert.NotContains(t, stored.Other, `"cache_creation_tokens_1h"`)
-	second, err := AdjustLogUsage(c, entry.RequestId, "9.000000", 1, 1, 1)
+	second, err := AdjustLogUsage(c, entry.RequestId, "9.000000", 1, 1, nil, new(int))
 	require.NoError(t, err)
 	assert.True(t, second.AlreadyApplied)
+	require.NotNil(t, second.CorrectedTokens)
+	assert.Equal(t, 16, second.CorrectedTokens.Output)
 	require.NoError(t, db.First(&user, 1).Error)
 	assert.Equal(t, 9500, user.Quota)
+
+	legacy := *entry
+	legacy.Id, legacy.RequestId, legacy.Quota, legacy.Other = 0, "adjust-legacy", 0, common.GetJsonString(other)
+	require.NoError(t, db.Create(&legacy).Error)
+	result, err = AdjustLogUsage(c, legacy.RequestId, "0", 20, 3, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, result.CorrectedTokens)
+	assert.Equal(t, 8, result.CorrectedTokens.Output)
+	assert.Equal(t, 50, result.CorrectedTokens.CacheCreation)
 }
 
 func TestReconciliationChannelKeyIdentity(t *testing.T) {
