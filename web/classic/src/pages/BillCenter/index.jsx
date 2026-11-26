@@ -45,6 +45,7 @@ import {
 } from '@douyinfe/semi-illustrations';
 import { API, showError, showSuccess } from '../../helpers';
 import {
+  billCoverageWarning,
   buildBillPayload,
   createBillExportClient,
   formatBeijingTime,
@@ -128,6 +129,7 @@ function BillCenter() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [actingId, setActingId] = useState('');
+  const [partialExport, setPartialExport] = useState(null);
   const [enabled, setEnabled] = useState(null);
   const [unavailableReason, setUnavailableReason] = useState('');
   const [source, setSource] = useState('');
@@ -295,7 +297,14 @@ function BillCenter() {
     };
   }, [hasActiveBill, loadList, refreshBill, selectedId]);
 
-  const createBill = async () => {
+  const promptForPartialExport = (error, submit) => {
+    const warning = billCoverageWarning(error);
+    if (!warning) return false;
+    setPartialExport({ warning, submit });
+    return true;
+  };
+
+  const createBill = () => {
     const built = buildBillPayload({
       startDate,
       endDate,
@@ -313,9 +322,13 @@ function BillCenter() {
       );
       return;
     }
+    void submitBill(built.payload);
+  };
+
+  const submitBill = async (payload) => {
     setSubmitting(true);
     try {
-      const res = await billApi.create(built.payload);
+      const res = await billApi.create(payload);
       const { success, message, data } = res.data || {};
       if (!success || !data?.id)
         throw new Error(message || t('创建账单任务失败'));
@@ -327,6 +340,9 @@ function BillCenter() {
           : t('账单任务已创建'),
       );
     } catch (error) {
+      if (promptForPartialExport(error, (confirm_retained_from) =>
+        submitBill({ ...payload, confirm_retained_from }),
+      )) return;
       const data = responseData(error);
       if (error?.response?.status === 409 && data?.data?.id) {
         replaceBill(data.data);
@@ -342,11 +358,11 @@ function BillCenter() {
     }
   };
 
-  const runAction = async (bill, action) => {
+  const runAction = async (bill, action, confirmRetainedFrom) => {
     if (!bill?.id || actingId) return;
     setActingId(`${bill.id}:${action}`);
     try {
-      const res = await billApi.action(bill.id, action);
+      const res = await billApi.action(bill.id, action, confirmRetainedFrom);
       const { success, message, data } = res.data || {};
       if (!success || !data?.id) throw new Error(message || t('账单操作失败'));
       replaceBill(data);
@@ -359,6 +375,9 @@ function BillCenter() {
             : t('已创建新的账单版本'),
       );
     } catch (error) {
+      if (promptForPartialExport(error, (retainedFrom) =>
+        runAction(bill, action, retainedFrom),
+      )) return;
       showError(
         error?.response?.status === 401
           ? error
@@ -425,6 +444,22 @@ function BillCenter() {
 
   return (
     <div className='mt-[60px] px-2 pb-6'>
+      <Modal
+        visible={partialExport !== null}
+        title={t('账期数据可能不完整')}
+        okText={t('仍然导出')}
+        cancelText={t('返回')}
+        onCancel={() => setPartialExport(null)}
+        onOk={() => {
+          if (!partialExport) return;
+          setPartialExport(null);
+          void partialExport.submit(partialExport.warning.retained_from);
+        }}
+      >
+        {partialExport && t('账期内早于北京时间 {{time}} 的流水可能已被清理。确认后保留原账期，仅导出当前仍保留的流水。', {
+          time: formatBeijingTime(partialExport.warning.incomplete_before),
+        })}
+      </Modal>
       <div className='mb-3 flex flex-col gap-2 md:flex-row md:items-end md:justify-between'>
         <div>
           <Title heading={4} style={{ margin: 0 }}>
@@ -667,6 +702,16 @@ function BillCenter() {
             </Spin>
           ) : (
             <>
+              {selected.incomplete_before > 0 && (
+                <Banner
+                  type='warning'
+                  closeIcon={null}
+                  className='mb-3'
+                  description={t('数据可能不完整：北京时间 {{time}} 之前的流水可能缺失，本账单仅包含当前保留的流水。', {
+                    time: formatBeijingTime(selected.incomplete_before),
+                  })}
+                />
+              )}
               <div className='mb-3 flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between'>
                 <div>
                   <Space wrap>

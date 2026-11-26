@@ -311,6 +311,7 @@ func writeBillSummary(ctx context.Context, root *os.Root, name, workDir string, 
 		{"来源", condition.Source}, {"历史用户 ID", strconv.Itoa(condition.UserID)}, {"历史令牌 ID", strconv.Itoa(condition.TokenID)}, {"历史计费分组", condition.Group},
 		{"范围说明", "ID 为 0 或分组为空表示该条件未限制。令牌以用户 ID 和令牌 ID 区分；名称仅取账期内最新的非空记录。"},
 		{"快照时间", time.Unix(snapshot.TakenAt, 0).In(billLocation).Format(time.DateTime)}, {"未结账期", strconv.FormatBool(condition.OpenPeriod)},
+		{"日志覆盖", condition.coverageNote()},
 		{"核对口径", "仅凭消费日志快照核对；不代表最终业务关账，不包含充值、余额调整或上游采购成本。"},
 		{"金额规则", "以历史整数 quota 核对。消费减退款得到净消费，不用显示金额逐行相加，不按当前价格重算历史。"},
 		{"额度换算", condition.Money.QuotaPerUnit.String()}, {"显示类型", condition.Money.DisplayType}, {"币种符号", condition.Money.Symbol},
@@ -338,7 +339,7 @@ func writeBillSummary(ctx context.Context, root *os.Root, name, workDir string, 
 		{"令牌模型汇总", billByTokenModel, []string{"用户 ID", "令牌 ID", "令牌名称", "请求模型"}},
 	}
 	validation := [][]string{{"数据视图", "结果", "消费 quota", "退款 quota", "净消费 quota", "流水笔数", "辅助字段缺失笔数"}}
-	validation = append(validation, billValidationRow("完整详单", total))
+	validation = append(validation, billValidationRow("导出详单", total))
 	for _, sheet := range sheets {
 		counts, err := streamBillSummary(ctx, book, budget, agg, sheet.name, sheet.kind, append(slices.Clone(sheet.headers), billSummaryHeaders...), condition.Money)
 		if err != nil {

@@ -13,7 +13,7 @@ import (
 var (
 	ErrBillExportBusy     = errors.New("当前日志源已有账单任务，请稍后再试")
 	ErrBillExportCanceled = errors.New("账单任务已取消")
-	ErrBillLogIncomplete  = errors.New("账期超出已核验的日志保留范围，不能重新提取")
+	ErrBillLogIncomplete  = errors.New("日志保留范围已变化，请重试并确认当前保留范围")
 	ErrBillLogCleanupBusy = errors.New("账单正在读取该账期，暂不能清理这部分日志")
 )
 
@@ -105,7 +105,7 @@ func QueueBillExport(ctx context.Context, bill *BillExport, retryTaskID string) 
 		}
 		if retryTaskID != "" {
 			result := tx.Model(&BillExport{}).Where("id = ? AND task_id = ?", bill.ID, retryTaskID).
-				Updates(map[string]any{"task_id": task.TaskID, "cancel_requested": false})
+				Updates(map[string]any{"task_id": task.TaskID, "cancel_requested": false, "scope": bill.Scope})
 			if result.Error != nil {
 				return result.Error
 			}

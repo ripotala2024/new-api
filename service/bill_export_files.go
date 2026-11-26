@@ -54,12 +54,12 @@ func (b *billDiskBudget) reserve(n int64) error {
 }
 
 type billStagedFile struct {
-	root         *os.Root
-	name         string
-	file         *os.File
-	digest       hash.Hash
-	budget       *billDiskBudget
-	size         int64
+	root   *os.Root
+	name   string
+	file   *os.File
+	digest hash.Hash
+	budget *billDiskBudget
+	size   int64
 }
 
 func openBillStagedFile(root *os.Root, name string, budget *billDiskBudget) (*billStagedFile, error) {
@@ -113,16 +113,16 @@ func writeBillFile(root *os.Root, name string, budget *billDiskBudget, write fun
 }
 
 type billDetailWriter struct {
-	root              *os.Root
-	dir, date         string
-	expiresAt         int64
-	budget            *billDiskBudget
+	root                *os.Root
+	dir, date           string
+	expiresAt           int64
+	budget              *billDiskBudget
 	partLimit, rowLimit int64
-	files             []BillExportFile
-	part              *billStagedFile
-	buffer            *bufio.Writer
-	counts            billCounts
-	line              bytes.Buffer
+	files               []BillExportFile
+	part                *billStagedFile
+	buffer              *bufio.Writer
+	counts              billCounts
+	line                bytes.Buffer
 }
 
 func (d *billDetailWriter) write(row billSnapshotRow, money billMoney, counts billCounts) error {
@@ -253,7 +253,7 @@ func generateBillFiles(ctx context.Context, root *os.Root, base, snapshotDir, di
 	summary.ID, summary.Kind, summary.ExpiresAt = "summary", "summary", expiresAt
 	files := append([]BillExportFile{summary}, details...)
 	readme, err := writeBillFile(root, filepath.Join(dir, "说明.txt"), budget, func(w io.Writer) error {
-		_, err := fmt.Fprintf(w, "消费日志快照对账单 %s（v%d）\n账期（北京时间，含首尾自然日）：%s 至 %s\n快照时间：%s\n未结账期：%t\n\n以历史整数 quota 为准，净消费 = 消费 − 退款。\n这是日志快照，不是资金总账或最终关账单；快照之后的补账需重新生成。\nCSV 保留旧表头并追加原始 quota。请将长数字标识按文本导入。\n四张汇总表是同一笔账的不同视图，不可再相加。\n空日期请见 manifest.json，不生成空 CSV。\n", bill.ID, bill.Version, condition.StartDate, condition.EndDate, time.Unix(snapshot.TakenAt, 0).In(billLocation).Format(time.DateTime), condition.OpenPeriod)
+		_, err := fmt.Fprintf(w, "消费日志快照对账单 %s（v%d）\n账期（北京时间，含首尾自然日）：%s 至 %s\n快照时间：%s\n未结账期：%t\n日志覆盖：%s\n\n以历史整数 quota 为准，净消费 = 消费 − 退款。\n这是日志快照，不是资金总账或最终关账单；快照之后的补账需重新生成。\nCSV 保留旧表头并追加原始 quota。请将长数字标识按文本导入。\n四张汇总表是同一笔账的不同视图，不可再相加。\n空日期请见 manifest.json，不生成空 CSV。\n", bill.ID, bill.Version, condition.StartDate, condition.EndDate, time.Unix(snapshot.TakenAt, 0).In(billLocation).Format(time.DateTime), condition.OpenPeriod, condition.coverageNote())
 		return err
 	})
 	if err != nil {
@@ -262,21 +262,22 @@ func generateBillFiles(ctx context.Context, root *os.Root, base, snapshotDir, di
 	readme.ID, readme.Kind, readme.ExpiresAt = "readme", "readme", expiresAt
 	files = append(files, readme)
 	manifestBody, err := common.Marshal(struct {
-		BillID     string            `json:"bill_id"`
-		Version    int               `json:"version"`
-		Format     int               `json:"format"`
-		Period     BillExportRequest `json:"period"`
-		Timezone   string            `json:"timezone"`
-		Source     string            `json:"source"`
-		SnapshotAt int64             `json:"snapshot_at"`
-		OpenPeriod bool              `json:"open_period"`
-		Money      billMoney         `json:"money"`
-		Days       []billSnapshotDay `json:"days"`
-		Totals     map[string]string `json:"totals"`
-		Files      []BillExportFile  `json:"files"`
+		BillID           string            `json:"bill_id"`
+		Version          int               `json:"version"`
+		Format           int               `json:"format"`
+		Period           BillExportRequest `json:"period"`
+		Timezone         string            `json:"timezone"`
+		Source           string            `json:"source"`
+		SnapshotAt       int64             `json:"snapshot_at"`
+		OpenPeriod       bool              `json:"open_period"`
+		IncompleteBefore int64             `json:"incomplete_before,omitempty"`
+		Money            billMoney         `json:"money"`
+		Days             []billSnapshotDay `json:"days"`
+		Totals           map[string]string `json:"totals"`
+		Files            []BillExportFile  `json:"files"`
 	}{
 		BillID: bill.ID, Version: bill.Version, Format: condition.Format, Period: condition.BillExportRequest,
-		Timezone: billLocation.String(), Source: condition.Source, SnapshotAt: snapshot.TakenAt, OpenPeriod: condition.OpenPeriod, Money: condition.Money,
+		Timezone: billLocation.String(), Source: condition.Source, SnapshotAt: snapshot.TakenAt, OpenPeriod: condition.OpenPeriod, IncompleteBefore: condition.incompleteBefore(), Money: condition.Money,
 		Days: snapshot.Days, Totals: map[string]string{"consume_quota": strconv.FormatInt(total[billConsume], 10), "refund_quota": strconv.FormatInt(total[billRefund], 10),
 			"net_quota": strconv.FormatInt(total[billConsume]-total[billRefund], 10), "rows": strconv.FormatInt(total[billRows], 10)}, Files: files,
 	})
@@ -374,7 +375,7 @@ func generateBillDay(ctx context.Context, source string, condition billCondition
 			return ErrBillSnapshotInvalid
 		}
 		log := row.Log
-		if log.SourceId != 0 || !slices.Contains(condition.Sites, log.Site) || log.Id <= 0 ||
+		if (len(condition.Sites) != 0 && (log.SourceId != 0 || !slices.Contains(condition.Sites, log.Site))) || log.Id <= 0 ||
 			log.CreatedAt < dayStart.Unix() || log.CreatedAt >= dayStart.AddDate(0, 0, 1).Unix() ||
 			log.CreatedAt < cursorAt || (log.CreatedAt == cursorAt && log.Id <= cursorID) ||
 			(condition.UserID != 0 && log.UserId != condition.UserID) || (condition.TokenID != 0 && log.TokenId != condition.TokenID) ||

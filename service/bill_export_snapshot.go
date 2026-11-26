@@ -91,13 +91,13 @@ func executeBillExport(ctx context.Context, bill *model.BillExport, runnerID str
 	var snapshot billSnapshot
 	snapshotDir := filepath.Join(attempt, "snapshot")
 	if bill.SnapshotTaskID == "" {
-		if cfg.sourceKey != condition.SourceKey || !slices.Equal(cfg.sites, condition.Sites) {
+		if cfg.sourceKey != condition.SourceKey {
 			return ErrBillExportUnavailable
 		}
 		if err := root.Mkdir(snapshotDir, 0700); err != nil {
 			return err
 		}
-		snapshot, err = extractBillSnapshot(ctx, cfg, root, snapshotDir, budget, condition, &progress)
+		snapshot, err = extractBillSnapshot(ctx, root, snapshotDir, budget, condition, &progress)
 		if err != nil {
 			_ = root.RemoveAll(snapshotDir)
 			return err
@@ -137,9 +137,9 @@ func executeBillExport(ctx context.Context, bill *model.BillExport, runnerID str
 	return model.PublishBillExport(bill.ID, bill.TaskID, runnerID, string(encoded), expiresAt)
 }
 
-func extractBillSnapshot(parent context.Context, cfg billExportConfig, root *os.Root, dir string, budget *billDiskBudget, condition billCondition, progress *billProgress) (billSnapshot, error) {
+func extractBillSnapshot(parent context.Context, root *os.Root, dir string, budget *billDiskBudget, condition billCondition, progress *billProgress) (billSnapshot, error) {
 	var snapshot billSnapshot
-	if err := checkBillCoverage(parent, cfg, condition.StartAt); err != nil {
+	if err := condition.checkRetentionBoundary(parent); err != nil {
 		return snapshot, err
 	}
 	if !common.LogConsumeEnabled && condition.OpenPeriod {
@@ -191,17 +191,18 @@ func extractBillSnapshot(parent context.Context, cfg billExportConfig, root *os.
 		return snapshot, tx.Error
 	}
 	defer tx.Rollback()
-	checkCtx, checkCancel = context.WithTimeout(ctx, billQueryTimeout)
-	var archived []int
-	// This is a bounded probe, not a COUNT. Zero-ID archives with a matching
-	// label cannot be mechanically distinguished; deployment must verify aliases.
-	err = tx.WithContext(checkCtx).Model(&model.Log{}).Where("site IN ? AND source_id <> 0", condition.Sites).Limit(1).Pluck("id", &archived).Error
-	checkCancel()
-	if err != nil {
-		return snapshot, err
-	}
-	if len(archived) != 0 {
-		return snapshot, errBillSourceConflict
+	if len(condition.Sites) != 0 {
+		// 既有账单仍按创建时冻结的来源范围提取。
+		checkCtx, checkCancel = context.WithTimeout(ctx, billQueryTimeout)
+		var archived []int
+		err = tx.WithContext(checkCtx).Model(&model.Log{}).Where("site IN ? AND source_id <> 0", condition.Sites).Limit(1).Pluck("id", &archived).Error
+		checkCancel()
+		if err != nil {
+			return snapshot, err
+		}
+		if len(archived) != 0 {
+			return snapshot, errBillSourceConflict
+		}
 	}
 	snapshot = billSnapshot{TakenAt: time.Now().Unix(), Format: billFormatVersion, Days: make([]billSnapshotDay, 0, condition.totalDays())}
 	progress.Phase = "extracting"
@@ -238,7 +239,7 @@ func extractBillSnapshot(parent context.Context, cfg billExportConfig, root *os.
 					}
 					query.CursorAt, query.CursorID = row.CreatedAt, row.Id
 					// MySQL may use a case-insensitive collation. Keep exact labels.
-					if !slices.Contains(condition.Sites, row.Site) || (condition.Group != "" && row.Group != condition.Group) {
+					if (len(condition.Sites) != 0 && !slices.Contains(condition.Sites, row.Site)) || (condition.Group != "" && row.Group != condition.Group) {
 						continue
 					}
 					var aux LogExportOther
@@ -288,7 +289,7 @@ func extractBillSnapshot(parent context.Context, cfg billExportConfig, root *os.
 	if err := tx.Commit().Error; err != nil {
 		return snapshot, err
 	}
-	if err := checkBillCoverage(parent, cfg, condition.StartAt); err != nil {
+	if err := condition.checkRetentionBoundary(parent); err != nil {
 		return snapshot, err
 	}
 	data, err := common.Marshal(snapshot)

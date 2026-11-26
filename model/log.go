@@ -1469,13 +1469,17 @@ func QueryBillExportBatch(ctx context.Context, snapshot *gorm.DB, query BillExpo
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return nil, errors.New("账单导出不支持当前日志库")
 	}
-	if len(query.Sites) == 0 || query.DayStart >= query.DayEnd || query.BatchSize <= 0 {
+	if query.DayStart >= query.DayEnd || query.BatchSize <= 0 {
 		return nil, errors.New("账单导出查询条件无效")
 	}
 	tx := snapshot.WithContext(ctx).Model(&Log{}).
 		Select("id, user_id, created_at, type, username, token_name, model_name, quota, prompt_tokens, completion_tokens, use_time, is_stream, channel_id, token_id, "+logGroupCol+", ip, request_id, other, site, source_id").
-		Where("source_id = 0 AND site IN ? AND type IN ? AND created_at >= ? AND created_at < ?", query.Sites, []int{LogTypeConsume, LogTypeRefund}, query.DayStart, query.DayEnd).
+		Where("type IN ? AND created_at >= ? AND created_at < ?", []int{LogTypeConsume, LogTypeRefund}, query.DayStart, query.DayEnd).
 		Where("created_at > ? OR (created_at = ? AND id > ?)", query.CursorAt, query.CursorAt, query.CursorID)
+	if len(query.Sites) != 0 {
+		// 仅用于续跑已冻结来源的旧账单。
+		tx = tx.Where("source_id = 0 AND site IN ?", query.Sites)
+	}
 	if query.UserID > 0 {
 		tx = tx.Where("user_id = ?", query.UserID)
 	}

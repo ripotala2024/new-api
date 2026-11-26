@@ -7,13 +7,13 @@ export function createBillExportClient(api) {
     list: () => api.get(BASE_URL, config),
     get: (id) => api.get(`${BASE_URL}/${encodeURIComponent(id)}`, config),
     create: (payload) => api.post(BASE_URL, payload, config),
-    action: (id, action) => {
+    action: (id, action, confirmRetainedFrom) => {
       if (!['cancel', 'retry', 'regenerate'].includes(action)) {
         throw new Error('Invalid bill action');
       }
       return api.post(
         `${BASE_URL}/${encodeURIComponent(id)}/${action}`,
-        undefined,
+        confirmRetainedFrom ? { confirm_retained_from: confirmRetainedFrom } : undefined,
         config,
       );
     },
@@ -24,6 +24,18 @@ export function createBillExportClient(api) {
         config,
       ),
   };
+}
+
+export function billCoverageWarning(error) {
+  const response = error?.response;
+  const warning = response?.data?.data;
+  if (
+    response?.status !== 409 ||
+    response?.data?.code !== 'bill_partial_confirmation_required' ||
+    !Number.isSafeInteger(warning?.retained_from) || warning.retained_from <= 0 ||
+    !Number.isSafeInteger(warning?.incomplete_before) || warning.incomplete_before <= 0
+  ) return null;
+  return warning;
 }
 
 export function isBillDate(value) {

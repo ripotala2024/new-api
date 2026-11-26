@@ -23,6 +23,7 @@ import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
+  billCoverageWarning,
   billErrorMessage,
   cancelBillExport,
   createBillDownloadTicket,
@@ -59,8 +60,8 @@ function replaceBill(
   }
 }
 
-function useBillMutation(
-  action: (id: string) => Promise<Bill>,
+function useBillMutation<T>(
+  action: (request: T) => Promise<Bill>,
   successMessage: string
 ) {
   const queryClient = useQueryClient()
@@ -78,7 +79,7 @@ function useBillMutation(
       toast.success(t(successMessage))
     },
     onError: (error) => {
-      toast.error(t(billErrorMessage(error, 'Failed to update bill')))
+      if (!billCoverageWarning(error)) toast.error(t(billErrorMessage(error, 'Failed to update bill')))
     },
   })
 }
@@ -131,7 +132,7 @@ export function useCreateBillExport() {
       )
     },
     onError: (error) => {
-      toast.error(t(billErrorMessage(error, 'Failed to create bill')))
+      if (!billCoverageWarning(error)) toast.error(t(billErrorMessage(error, 'Failed to create bill')))
     },
   })
 }
@@ -140,12 +141,20 @@ export function useCancelBillExport() {
   return useBillMutation(cancelBillExport, 'Bill cancellation requested')
 }
 
+type BillRestartRequest = { id: string; confirmRetainedFrom?: number }
+
 export function useRetryBillExport() {
-  return useBillMutation(retryBillExport, 'Bill retry started')
+  return useBillMutation(
+    ({ id, confirmRetainedFrom }: BillRestartRequest) => retryBillExport(id, confirmRetainedFrom),
+    'Bill retry started'
+  )
 }
 
 export function useRegenerateBillExport() {
-  return useBillMutation(regenerateBillExport, 'Bill regeneration started')
+  return useBillMutation(
+    ({ id, confirmRetainedFrom }: BillRestartRequest) => regenerateBillExport(id, confirmRetainedFrom),
+    'Bill regeneration started'
+  )
 }
 
 export function useDownloadBillFile() {

@@ -5,11 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,16 +23,16 @@ import (
 )
 
 var (
-	ErrBillExportUnavailable = errors.New("未配置账单存储或未核验日志来源及保留范围")
-	ErrBillInvalidPeriod      = errors.New("请选择有效的北京时间账期，最长 366 天且不能跨入未来月份")
-	ErrBillInvalidScope       = errors.New("账单范围无效")
-	ErrBillInvalidAction      = errors.New("当前状态不支持此账单操作")
-	ErrBillSnapshotInvalid    = errors.New("原快照无法校验，请重新生成账单")
-	ErrBillFilesExpired       = errors.New("账单文件已过期")
-	errBillSourceConflict     = errors.New("日志来源标签与归档记录冲突，不能出账")
-	errBillUnsupportedSource  = errors.New("日志库不支持当前账单的一致性读取配置")
-	errBillDiskBudget         = errors.New("账单超出单次导出磁盘预算")
-	errBillAmountInvalid      = errors.New("日志金额无法按账务口径核对")
+	ErrBillExportUnavailable = errors.New("账单存储目录或日志源标识未正确配置，或当前日志库不支持导出")
+	ErrBillInvalidPeriod     = errors.New("请选择有效的北京时间账期，最长 366 天且不能跨入未来月份")
+	ErrBillInvalidScope      = errors.New("账单范围无效")
+	ErrBillInvalidAction     = errors.New("当前状态不支持此账单操作")
+	ErrBillSnapshotInvalid   = errors.New("原快照无法校验，请重新生成账单")
+	ErrBillFilesExpired      = errors.New("账单文件已过期")
+	errBillSourceConflict    = errors.New("日志来源标签与归档记录冲突，不能出账")
+	errBillUnsupportedSource = errors.New("日志库不支持当前账单的一致性读取配置")
+	errBillDiskBudget        = errors.New("账单超出单次导出磁盘预算")
+	errBillAmountInvalid     = errors.New("日志金额无法按账务口径核对")
 )
 
 // Project logs postdate China's last DST transition. A fixed offset keeps the
@@ -44,7 +44,23 @@ const (
 	billSnapshotTTL   = 7 * 24 * time.Hour
 )
 
+type BillRetentionConfirmation struct {
+	ConfirmRetainedFrom int64 `json:"confirm_retained_from,omitempty"`
+}
+
+// BillCoverageWarning describes the known retention boundary. A fresh attempt
+// must acknowledge this exact boundary; a newer cleanup needs new consent.
+type BillCoverageWarning struct {
+	RetainedFrom     int64 `json:"retained_from"`
+	IncompleteBefore int64 `json:"incomplete_before"`
+}
+
+func (w *BillCoverageWarning) Error() string {
+	return "所选账期与已记录的日志清理范围重叠，数据可能不完整"
+}
+
 type BillExportRequest struct {
+	BillRetentionConfirmation
 	StartDate string `json:"start_date"`
 	EndDate   string `json:"end_date"`
 	UserID    int    `json:"user_id,omitempty"`
@@ -80,24 +96,23 @@ func (m billMoney) displayUSD(usd float64) string {
 
 type billCondition struct {
 	BillExportRequest
-	SourceKey   string    `json:"source_key"`
-	Source      string    `json:"source"`
-	Sites       []string  `json:"sites"`
-	StartAt     int64     `json:"start_at"`
-	EndAt       int64     `json:"end_at"`
-	OpenPeriod  bool      `json:"open_period"`
-	Money       billMoney `json:"money"`
-	Format      int       `json:"format"`
+	SourceKey    string    `json:"source_key"`
+	Source       string    `json:"source"`
+	Sites        []string  `json:"sites,omitempty"` // 仅用于保留既有账单冻结的筛选范围。
+	RetainedFrom int64     `json:"retained_from,omitempty"`
+	StartAt      int64     `json:"start_at"`
+	EndAt        int64     `json:"end_at"`
+	OpenPeriod   bool      `json:"open_period"`
+	Money        billMoney `json:"money"`
+	Format       int       `json:"format"`
 }
 
 type billExportConfig struct {
-	dir        string
-	sourceKey  string
-	source     string
-	sites      []string
-	coverage   int64
-	retention  time.Duration
-	maxBytes   int64
+	dir       string
+	sourceKey string
+	source    string
+	retention time.Duration
+	maxBytes  int64
 }
 
 func loadBillExportConfig() (billExportConfig, error) {
@@ -111,16 +126,6 @@ func loadBillExportConfig() (billExportConfig, error) {
 	if !filepath.IsAbs(cfg.dir) || cfg.sourceKey == "" || len(cfg.sourceKey) > 64 || strings.ContainsAny(cfg.sourceKey, ":/@\\ \t\r\n") {
 		return cfg, ErrBillExportUnavailable
 	}
-	if err := common.UnmarshalJsonStr(os.Getenv("BILL_EXPORT_LOCAL_SITES"), &cfg.sites); err != nil || len(cfg.sites) > 64 || !slices.Contains(cfg.sites, common.SiteName) {
-		return cfg, ErrBillExportUnavailable
-	}
-	slices.Sort(cfg.sites)
-	cfg.sites = slices.Compact(cfg.sites)
-	coverage, err := time.ParseInLocation(time.DateOnly, os.Getenv("BILL_EXPORT_COVERAGE_START"), billLocation)
-	if err != nil || coverage.Year() < 1992 {
-		return cfg, ErrBillExportUnavailable
-	}
-	cfg.coverage = coverage.Unix()
 	if s := os.Getenv("BILL_EXPORT_RETENTION_DAYS"); s != "" {
 		days, err := strconv.Atoi(s)
 		if err != nil || days < 1 || days > 3650 {
@@ -129,10 +134,11 @@ func loadBillExportConfig() (billExportConfig, error) {
 		cfg.retention = time.Duration(days) * 24 * time.Hour
 	}
 	if s := os.Getenv("BILL_EXPORT_MAX_BYTES"); s != "" {
-		cfg.maxBytes, err = strconv.ParseInt(s, 10, 64)
-		if err != nil || cfg.maxBytes < 32<<20 {
+		bytes, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || bytes < 32<<20 {
 			return cfg, ErrBillExportUnavailable
 		}
+		cfg.maxBytes = bytes
 	}
 	info, err := os.Stat(cfg.dir)
 	if err != nil || !info.IsDir() || model.LOG_DB == nil || common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
@@ -170,9 +176,6 @@ func billConditionFor(ctx context.Context, cfg billExportConfig, req BillExportR
 	if req.UserID < 0 || req.TokenID < 0 || len(req.Group) > 256 {
 		return billCondition{}, ErrBillInvalidScope
 	}
-	if err := checkBillCoverage(ctx, cfg, start.Unix()); err != nil {
-		return billCondition{}, err
-	}
 	display := operation_setting.GetQuotaDisplayType()
 	rate := operation_setting.GetUsdToCurrencyRate(operation_setting.USDExchangeRate)
 	precision := int32(6)
@@ -185,19 +188,56 @@ func billConditionFor(ctx context.Context, cfg billExportConfig, req BillExportR
 	}
 	now = now.In(billLocation)
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, billLocation)
-	return billCondition{
-		BillExportRequest: req, SourceKey: cfg.sourceKey, Source: cfg.source, Sites: cfg.sites,
+	req.BillRetentionConfirmation = BillRetentionConfirmation{}
+	condition := billCondition{
+		BillExportRequest: req, SourceKey: cfg.sourceKey, Source: cfg.source,
 		StartAt: start.Unix(), EndAt: end.Unix(), OpenPeriod: end.After(month), Format: billFormatVersion,
 		Money: billMoney{QuotaPerUnit: decimal.NewFromFloat(quotaPerUnit), Symbol: operation_setting.GetCurrencySymbol(), DisplayType: display, Rate: decimal.NewFromFloat(rate), Precision: precision},
-	}, nil
+	}
+	if err := condition.readRetentionBoundary(ctx); err != nil {
+		return billCondition{}, err
+	}
+	return condition, nil
 }
 
-func checkBillCoverage(ctx context.Context, cfg billExportConfig, start int64) error {
+func (c *billCondition) readRetentionBoundary(ctx context.Context) error {
 	retainedFrom, err := model.BillLogRetainedFrom(ctx)
 	if err != nil {
 		return err
 	}
-	if start < max(cfg.coverage, retainedFrom) {
+	if retainedFrom > c.StartAt && retainedFrom > c.RetainedFrom {
+		c.RetainedFrom = retainedFrom
+	}
+	return nil
+}
+
+func (c billCondition) incompleteBefore() int64 {
+	if c.RetainedFrom <= c.StartAt {
+		return 0
+	}
+	return min(c.RetainedFrom, c.EndAt)
+}
+
+func (c billCondition) coverageNote() string {
+	if before := c.incompleteBefore(); before != 0 {
+		return fmt.Sprintf("数据可能不完整：本账期在北京时间 %s 之前的流水可能已被清理。已确认仅导出当前保留的流水。", time.Unix(before, 0).In(billLocation).Format(time.DateTime))
+	}
+	return "按快照时点保留的流水生成，未核验完整历史覆盖。"
+}
+
+func (c billCondition) requireRetentionConfirmation(confirmed int64) error {
+	if c.incompleteBefore() == 0 || confirmed == c.RetainedFrom {
+		return nil
+	}
+	return &BillCoverageWarning{RetainedFrom: c.RetainedFrom, IncompleteBefore: c.incompleteBefore()}
+}
+
+func (c billCondition) checkRetentionBoundary(ctx context.Context) error {
+	confirmed := c.RetainedFrom
+	if err := c.readRetentionBoundary(ctx); err != nil {
+		return err
+	}
+	if c.RetainedFrom != confirmed {
 		return model.ErrBillLogIncomplete
 	}
 	return nil
@@ -210,9 +250,9 @@ func newBillExport(owner int, condition billCondition, seriesID string, now time
 	if err != nil {
 		return nil, err
 	}
-	// The label and open-period badge are display metadata, not query scope.
+	// The label, open-period badge and retention warning are not query filters.
 	identity := condition
-	identity.Source, identity.OpenPeriod = "", false
+	identity.Source, identity.OpenPeriod, identity.RetainedFrom = "", false, 0
 	key, err := common.Marshal(identity)
 	if err != nil {
 		return nil, err
@@ -238,8 +278,6 @@ func CreateBillExport(ctx context.Context, owner int, req BillExportRequest) (*m
 	now := time.Now()
 	condition, err := billConditionFor(ctx, cfg, req, now)
 	if err != nil {
-		// The log may have expired since an identical result was generated. Still
-		// allow existing files to be found in history; do not start a new read.
 		return nil, err
 	}
 	bill, err := newBillExport(owner, condition, "", now)
@@ -258,6 +296,9 @@ func CreateBillExport(ctx context.Context, owner int, req BillExportRequest) (*m
 	}
 	if active != nil {
 		return nil, model.ErrBillExportBusy
+	}
+	if err := condition.requireRetentionConfirmation(req.ConfirmRetainedFrom); err != nil {
+		return nil, err
 	}
 	return enqueueBillExport(ctx, bill, "", true)
 }
@@ -287,7 +328,7 @@ func GetOwnedBillExport(ctx context.Context, id string, owner int) (*model.BillE
 	return bill, nil
 }
 
-func UpdateBillExport(ctx context.Context, bill *model.BillExport, action string) (*model.BillExport, error) {
+func UpdateBillExport(ctx context.Context, bill *model.BillExport, action string, confirmation BillRetentionConfirmation) (*model.BillExport, error) {
 	if action == "cancel" {
 		if bill.Task.Status != model.SystemTaskStatusPending && bill.Task.Status != model.SystemTaskStatusRunning {
 			return nil, ErrBillInvalidAction
@@ -311,11 +352,22 @@ func UpdateBillExport(ctx context.Context, bill *model.BillExport, action string
 			return nil, ErrBillInvalidAction
 		}
 		if bill.SnapshotTaskID == "" {
-			if cfg.sourceKey != condition.SourceKey || !slices.Equal(cfg.sites, condition.Sites) {
+			if cfg.sourceKey != condition.SourceKey {
 				return nil, ErrBillExportUnavailable
 			}
-			if err := checkBillCoverage(ctx, cfg, condition.StartAt); err != nil {
+			previous := condition.RetainedFrom
+			if err := condition.readRetentionBoundary(ctx); err != nil {
 				return nil, err
+			}
+			if condition.RetainedFrom != previous {
+				if err := condition.requireRetentionConfirmation(confirmation.ConfirmRetainedFrom); err != nil {
+					return nil, err
+				}
+				body, err := common.Marshal(condition)
+				if err != nil {
+					return nil, err
+				}
+				bill.Scope = string(body)
 			}
 		} else if time.Since(time.Unix(bill.SnapshotAt, 0)) > billSnapshotTTL || bill.Task.Error == ErrBillSnapshotInvalid.Error() {
 			return nil, ErrBillSnapshotInvalid
@@ -333,6 +385,9 @@ func UpdateBillExport(ctx context.Context, bill *model.BillExport, action string
 		if err != nil {
 			return nil, err
 		}
+		if err := updated.requireRetentionConfirmation(confirmation.ConfirmRetainedFrom); err != nil {
+			return nil, err
+		}
 		next, err := newBillExport(bill.CreatorID, updated, bill.SeriesID, now)
 		if err != nil {
 			return nil, err
@@ -345,23 +400,24 @@ func UpdateBillExport(ctx context.Context, bill *model.BillExport, action string
 
 type BillExportView struct {
 	BillExportRequest
-	ID              string                 `json:"id"`
-	Status          model.SystemTaskStatus `json:"status"`
-	Phase           string                 `json:"phase"`
-	Source          string                 `json:"source"`
-	CreatedAt       int64                  `json:"created_at"`
-	CreatedBy       int                    `json:"created_by"`
-	SnapshotAt      int64                  `json:"snapshot_at,omitempty"`
-	Version         int                    `json:"version"`
-	CurrentDate     string                 `json:"current_date,omitempty"`
-	DaysCompleted   int                    `json:"days_completed"`
-	TotalDays       int                    `json:"total_days"`
-	RowsProcessed   int64                  `json:"rows_processed"`
-	Error           string                 `json:"error,omitempty"`
-	OpenPeriod      bool                   `json:"open_period"`
-	Expired         bool                   `json:"expired"`
-	CancelRequested bool                   `json:"cancel_requested"`
-	Files           []BillExportFile       `json:"files"`
+	ID               string                 `json:"id"`
+	Status           model.SystemTaskStatus `json:"status"`
+	Phase            string                 `json:"phase"`
+	Source           string                 `json:"source"`
+	CreatedAt        int64                  `json:"created_at"`
+	CreatedBy        int                    `json:"created_by"`
+	SnapshotAt       int64                  `json:"snapshot_at,omitempty"`
+	Version          int                    `json:"version"`
+	CurrentDate      string                 `json:"current_date,omitempty"`
+	DaysCompleted    int                    `json:"days_completed"`
+	TotalDays        int                    `json:"total_days"`
+	RowsProcessed    int64                  `json:"rows_processed"`
+	Error            string                 `json:"error,omitempty"`
+	OpenPeriod       bool                   `json:"open_period"`
+	IncompleteBefore int64                  `json:"incomplete_before,omitempty"`
+	Expired          bool                   `json:"expired"`
+	CancelRequested  bool                   `json:"cancel_requested"`
+	Files            []BillExportFile       `json:"files"`
 }
 
 type BillExportList struct {
@@ -408,7 +464,7 @@ func ViewBillExport(bill *model.BillExport, now time.Time) (BillExportView, erro
 		Status: bill.Task.Status, Phase: p.Phase, Source: condition.Source, CreatedAt: bill.CreatedAt,
 		CreatedBy: bill.CreatorID, SnapshotAt: bill.SnapshotAt, Version: bill.Version,
 		CurrentDate: p.CurrentDate, DaysCompleted: p.DaysCompleted, RowsProcessed: p.RowsProcessed,
-		TotalDays: condition.totalDays(), Error: bill.Task.Error, OpenPeriod: condition.OpenPeriod,
+		TotalDays: condition.totalDays(), Error: bill.Task.Error, OpenPeriod: condition.OpenPeriod, IncompleteBefore: condition.incompleteBefore(),
 		CancelRequested: bill.CancelRequested && bill.Task.Status == model.SystemTaskStatusRunning, Files: []BillExportFile{},
 	}
 	if view.Status == model.SystemTaskStatusSucceeded {

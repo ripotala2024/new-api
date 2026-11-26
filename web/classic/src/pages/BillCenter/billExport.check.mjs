@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  billCoverageWarning,
   buildBillPayload,
   createBillExportClient,
   formatBeijingTime,
@@ -69,6 +70,19 @@ assert.deepEqual(calls.map((call) => [call[0], call[1], call[2]]), [
   ['post', '/api/bill/exports', { start_date: '2026-11-01' }],
   ['post', '/api/bill/exports/a%2Fb/retry', undefined],
   ['post', '/api/bill/exports/a%2Fb/download-ticket', { file_id: 'file/1' }],
+]);
+
+const gap = { retained_from: 1752000000, incomplete_before: 1751990000 };
+assert.deepEqual(
+  billCoverageWarning({ response: { status: 409, data: { code: 'bill_partial_confirmation_required', data: gap } } }),
+  gap,
+);
+assert.equal(billCoverageWarning({ response: { status: 409, data: {} } }), null);
+assert.equal(client.action('a/b', 'retry', gap.retained_from), 'retry');
+assert.deepEqual(calls.at(-1)?.slice(0, 3), [
+  'post',
+  '/api/bill/exports/a%2Fb/retry',
+  { confirm_retained_from: gap.retained_from },
 ]);
 
 console.log('bill export contract checks passed');

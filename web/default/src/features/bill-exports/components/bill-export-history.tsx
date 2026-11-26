@@ -25,6 +25,7 @@ import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
 
+import { billCoverageWarning } from '../api'
 import {
   useBillExport,
   useCancelBillExport,
@@ -39,10 +40,12 @@ import {
   isBillActive,
   isDownloadExpired,
   type Bill,
+  type BillCoverageWarning,
   type BillFileKind,
   type BillPhase,
   type BillStatus,
 } from '../model'
+import { BillCoverageDialog } from './bill-coverage-dialog'
 
 const STATUS_LABELS: Record<BillStatus, string> = {
   pending: 'Pending',
@@ -130,9 +133,24 @@ function BillCard({ bill: listedBill, enabled }: { bill: Bill; enabled: boolean 
   const retryBill = useRetryBillExport()
   const regenerateBill = useRegenerateBillExport()
   const [regenerateOpen, setRegenerateOpen] = useState(false)
+  const [partial, setPartial] = useState<{ warning: BillCoverageWarning; action: 'retry' | 'regenerate' } | null>(null)
   const progress = billProgressPercent(bill)
   const active = isBillActive(bill)
   const busy = cancelBill.isPending || retryBill.isPending || regenerateBill.isPending
+
+  function restartBill(action: 'retry' | 'regenerate', confirmRetainedFrom?: number) {
+    const mutation = action === 'retry' ? retryBill : regenerateBill
+    mutation.mutate({ id: bill.id, confirmRetainedFrom }, {
+      onSuccess: () => setRegenerateOpen(false),
+      onError: (error) => {
+        const warning = billCoverageWarning(error)
+        if (warning) {
+          setRegenerateOpen(false)
+          setPartial({ warning, action })
+        }
+      },
+    })
+  }
 
   return (
     <article className='grid gap-3 rounded-xl border p-4'>
@@ -186,7 +204,7 @@ function BillCard({ bill: listedBill, enabled }: { bill: Bill; enabled: boolean 
               size='sm'
               variant='outline'
               disabled={busy || !enabled}
-              onClick={() => retryBill.mutate(bill.id)}
+              onClick={() => restartBill('retry')}
             >
               {t('Retry')}
             </Button>
@@ -225,7 +243,22 @@ function BillCard({ bill: listedBill, enabled }: { bill: Bill; enabled: boolean 
           {bill.error}
         </p>
       )}
+      {Boolean(bill.incomplete_before) && (
+        <p className='text-muted-foreground text-xs' role='status'>
+          {t('Data may be incomplete. Records before {{time}} may be missing; this bill contains only retained records.', { time: formatUnixTime(bill.incomplete_before) })}
+        </p>
+      )}
       <FileList bill={bill} />
+
+      <BillCoverageDialog
+        warning={partial?.warning ?? null}
+        onClose={() => setPartial(null)}
+        onConfirm={(retainedFrom) => {
+          if (!partial) return
+          setPartial(null)
+          restartBill(partial.action, retainedFrom)
+        }}
+      />
 
       <ConfirmDialog
         open={regenerateOpen}
@@ -234,11 +267,7 @@ function BillCard({ bill: listedBill, enabled }: { bill: Bill; enabled: boolean 
         desc={t('This creates a new bill version and keeps the published files.')}
         confirmText={t('Regenerate')}
         isLoading={regenerateBill.isPending}
-        handleConfirm={() => {
-          regenerateBill.mutate(bill.id, {
-            onSuccess: () => setRegenerateOpen(false),
-          })
-        }}
+        handleConfirm={() => restartBill('regenerate')}
       />
     </article>
   )

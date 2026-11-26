@@ -24,19 +24,24 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
+import { billCoverageWarning } from '../api'
 import { useCreateBillExport } from '../hooks'
 import {
   buildBillExportRequest,
   countInclusiveDays,
   defaultBillForm,
   isCurrentBeijingMonth,
+  type BillCoverageWarning,
   type BillExportFormValues,
+  type BillExportRequest,
   type BillExportList,
 } from '../model'
+import { BillCoverageDialog } from './bill-coverage-dialog'
 
 export function BillExportForm({ list }: { list: BillExportList }) {
   const { t } = useTranslation()
   const createBill = useCreateBillExport()
+  const [partial, setPartial] = useState<{ warning: BillCoverageWarning; request: BillExportRequest } | null>(null)
   const [values, setValues] = useState<BillExportFormValues>(() => defaultBillForm(list))
 
   const validation = buildBillExportRequest(values)
@@ -47,14 +52,32 @@ export function BillExportForm({ list }: { list: BillExportList }) {
     setValues((current) => ({ ...current, [field]: value }))
   }
 
+  function submitRequest(request: BillExportRequest) {
+    createBill.mutate(request, {
+      onError: (error) => {
+        const warning = billCoverageWarning(error)
+        if (warning) setPartial({ warning, request })
+      },
+    })
+  }
+
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!validation.request || disabled) return
-    createBill.mutate(validation.request)
+    submitRequest(validation.request)
   }
 
   return (
     <form className='grid gap-4' onSubmit={submit}>
+      <BillCoverageDialog
+        warning={partial?.warning ?? null}
+        onClose={() => setPartial(null)}
+        onConfirm={(confirm_retained_from) => {
+          if (!partial) return
+          setPartial(null)
+          submitRequest({ ...partial.request, confirm_retained_from })
+        }}
+      />
       {!list.enabled && (
         <Alert>
           <AlertTitle>{t('New bills are unavailable')}</AlertTitle>

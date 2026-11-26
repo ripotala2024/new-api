@@ -73,6 +73,7 @@ export interface Bill {
   rows_processed: number
   error?: string
   open_period: boolean
+  incomplete_before?: number
   expired: boolean
   cancel_requested: boolean
   files: BillFile[]
@@ -93,11 +94,18 @@ export interface BillExportRequest {
   user_id?: number
   token_id?: number
   group?: string
+  confirm_retained_from?: number
+}
+
+export interface BillCoverageWarning {
+  retained_from: number
+  incomplete_before: number
 }
 
 export interface ApiEnvelope<T> {
   success: boolean
   message?: string
+  code?: string
   data?: T
 }
 

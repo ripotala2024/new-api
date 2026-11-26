@@ -23,6 +23,7 @@ import { api } from '@/lib/api'
 import type {
   ApiEnvelope,
   Bill,
+  BillCoverageWarning,
   BillCreateResult,
   BillExportList,
   BillExportRequest,
@@ -37,6 +38,19 @@ export function billErrorMessage(error: unknown, fallback: string): string {
     return error.response?.data?.message || fallback
   }
   return error instanceof Error && error.message ? error.message : fallback
+}
+
+export function billCoverageWarning(error: unknown): BillCoverageWarning | null {
+  if (!isAxiosError<ApiEnvelope<BillCoverageWarning>>(error) || error.response?.status !== 409) return null
+  const response = error.response.data
+  const warning = response?.data
+  if (
+    response?.code !== 'bill_partial_confirmation_required' ||
+    !warning ||
+    !Number.isSafeInteger(warning.retained_from) || warning.retained_from <= 0 ||
+    !Number.isSafeInteger(warning.incomplete_before) || warning.incomplete_before <= 0
+  ) return null
+  return warning
 }
 
 function unwrap<T>(envelope: ApiEnvelope<T>, fallback: string): T {
@@ -74,7 +88,7 @@ export async function createBillExport(
     const bill = unwrap(response.data, 'Failed to create bill')
     return { outcome: response.status === 200 ? 'reused' : 'created', bill }
   } catch (error) {
-    if (isAxiosError<ApiEnvelope<Bill>>(error) && error.response?.status === 409) {
+    if (isAxiosError<ApiEnvelope<Bill>>(error) && error.response?.status === 409 && !billCoverageWarning(error)) {
       return {
         outcome: 'conflict',
         message: error.response.data?.message,
@@ -84,10 +98,10 @@ export async function createBillExport(
   }
 }
 
-async function postBillAction(id: string, action: string): Promise<Bill> {
+async function postBillAction(id: string, action: string, confirmRetainedFrom?: number): Promise<Bill> {
   const response = await api.post<ApiEnvelope<Bill>>(
     `${BASE_PATH}/${encodeURIComponent(id)}/${action}`,
-    undefined,
+    confirmRetainedFrom ? { confirm_retained_from: confirmRetainedFrom } : undefined,
     REQUEST_CONFIG
   )
   return unwrap(response.data, 'Failed to update bill')
@@ -97,12 +111,12 @@ export function cancelBillExport(id: string): Promise<Bill> {
   return postBillAction(id, 'cancel')
 }
 
-export function retryBillExport(id: string): Promise<Bill> {
-  return postBillAction(id, 'retry')
+export function retryBillExport(id: string, confirmRetainedFrom?: number): Promise<Bill> {
+  return postBillAction(id, 'retry', confirmRetainedFrom)
 }
 
-export function regenerateBillExport(id: string): Promise<Bill> {
-  return postBillAction(id, 'regenerate')
+export function regenerateBillExport(id: string, confirmRetainedFrom?: number): Promise<Bill> {
+  return postBillAction(id, 'regenerate', confirmRetainedFrom)
 }
 
 export async function createBillDownloadTicket(

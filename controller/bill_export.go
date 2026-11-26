@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,6 +37,14 @@ func billUser(c *gin.Context) (int, bool) {
 }
 
 func billError(c *gin.Context, err error) {
+	var warning *service.BillCoverageWarning
+	if errors.As(err, &warning) {
+		c.JSON(http.StatusConflict, gin.H{
+			"success": false, "message": warning.Error(),
+			"code": "bill_partial_confirmation_required", "data": warning,
+		})
+		return
+	}
 	switch {
 	case errors.Is(err, service.ErrBillExportUnavailable):
 		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": err.Error()})
@@ -122,7 +131,15 @@ func UpdateBillExport(c *gin.Context) {
 		billError(c, err)
 		return
 	}
-	updated, err := service.UpdateBillExport(c.Request.Context(), bill, c.Param("action"))
+	action := c.Param("action")
+	var confirmation service.BillRetentionConfirmation
+	if action == "retry" || action == "regenerate" {
+		if err := common.DecodeJson(c.Request.Body, &confirmation); err != nil && !errors.Is(err, io.EOF) {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "账单请求格式无效"})
+			return
+		}
+	}
+	updated, err := service.UpdateBillExport(c.Request.Context(), bill, action, confirmation)
 	if err != nil {
 		billError(c, err)
 		return
@@ -133,7 +150,7 @@ func UpdateBillExport(c *gin.Context) {
 		return
 	}
 	status := http.StatusAccepted
-	if c.Param("action") == "cancel" {
+	if action == "cancel" {
 		status = http.StatusOK
 	}
 	c.JSON(status, gin.H{"success": true, "data": view})
