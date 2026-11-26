@@ -948,12 +948,12 @@ def write_report(report: dict[str, Any], output: pathlib.Path) -> None:
         "",
         "## 刷新摘要",
         "",
-        "| 轮次 | 候选行 | 新增 | 修正 | 重复导入 | 影响请求 | 水位后值 | 发布 |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |",
+        "| 轮次 | 候选行 | 新增 | 变更 | 窗口内修正 | 重复导入 | 晚到 | 影响请求 | 热事件 | 热请求 | 水位后值 | 耗时 ms | 发布 |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | --- |",
     ]
     for item in report["H1"]["rounds"]:
         lines.append(
-            f"| {item['round']} | {item.get('candidate_rows', 0)} | {item.get('new_rows', 0)} | {item.get('changed_rows', 0)} | {item.get('idempotent_duplicates', 0)} | {item.get('affected_request_count', 0)} | `{item.get('watermark_after', [])}` | {item.get('publish_status', '')} |"
+            f"| {item['round']} | {item.get('candidate_rows', 0)} | {item.get('new_rows', 0)} | {item.get('changed_rows', 0)} | {item.get('correction_rows', 0)} | {item.get('idempotent_duplicates', 0)} | {item.get('late_rows', 0)} | {item.get('affected_request_count', 0)} | {item.get('hot_event_rows', 0)} | {item.get('hot_request_state_rows', 0)} | `{item.get('watermark_after', [])}` | {item.get('elapsed_ms', 0):.3f} | {item.get('publish_status', '')} |"
         )
     lines.extend(
         [
