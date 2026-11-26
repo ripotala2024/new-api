@@ -240,3 +240,65 @@ Redis 非本轮依赖；优先采用单一分析服务内的轻量缓存管理�
 ### 字段口径补充
 
 离线结果同时保留实验阶段的请求级细分字段，并提供与当前 Go `RankingItem`/`ModelDetail` 对应的 `retry_success_count`、`retry_failed_count`、`direct_error_count`。成功状态按报告起止闭区间判断，直接错误不计入重试计数。最终验收以同参数 PostgreSQL 基线逐字段对账为准。
+
+### 原始日志完整性（2026-11-26）
+
+经与当前分支 `model.Log` 对照，`ranking_raw.parquet`/`ranking_log_details` 的每条消费或错误日志保留：`log_id`、`user_id`、`created_at`、`type`、`content`、`username`、`token_name`、`model_name`、`quota`、`prompt_tokens`、`completion_tokens`、`use_time`、`is_stream`、`channel_id`、`token_id`、`group_name`、`ip`、`request_id`、`upstream_request_id`、`other`、`usage_backfill_status`、`site`、`source_id`、`frt_ms`、`stream_error`。 `channel_name` 是渠道维表投影，`id_is_display_only` 是 API 展示字段，均不属于 `logs` 持久化列。
+
+排行窄投影继续把 `cache_tokens`、`cache_creation_tokens`、`user_group_ratio`、`group_ratio` 从 `other` 提取为强类型列，`quota` 是系统内部计费单位，`original_quota` 按现有倍率规则派生。`other` 原文和所有未预先声明的费用/供应商字段始终保留，因此 `model_price`、各类计费 ratio、`usage_semantic`、上游模型名以及 `cache_creation_tokens_5m/1h` 等可以在 `ranking_log_details.other` 中复核。`manifest.json` 同时写入完整 `log_columns` 和排行 `ranking_columns`，若测试机源表缺列，快照阶段应失败并先处理 schema/migration，而不是静默填空。
+
+## 13. Phase 3 决策：增量刷新、热数据和 Portal 前置验证
+
+### 13.1 决策结论
+
+本轮测试结果表明，跨天日志明细查询已经具备进入旁路分析服务的基础；后续不再继续围绕原始日志上的重复五次 `GROUP BY` 做无止境的低层 SQL 微优化。分类排行和统计卡片的下一阶段目标改为验证一个可持续刷新、可缓存、可对账的 OLAP 读模型。
+
+正式采用以下方向：
+
+1. PostgreSQL 只读增量同步到 DuckDB，刷新周期目标为 1～2 分钟；不按周期重算完整 30 天日志。
+2. 使用 `(created_at, log_id)` 复合水位读取新增日志；跨站归档日志同时使用 `(site, source_id)` 幂等。
+3. 由于日志可能发生用量回填或其他后写修正，增量同步必须重读可配置的修正窗口，不能只依赖创建时间水位。
+4. 已结束自然日使用不可变日级汇总；当天使用热数据分区或热汇总；查询由封存日汇总、当天热汇总和受影响跨日请求状态合并得到。
+5. 五个排行维度和统计卡片共用一套增量事实、请求状态和快照版本，不拆成互相独立的同步管道。
+6. 结果缓存只预热固定高频查询（统计卡片 Bundle、1/7/30 天五维排行等）；缓存未命中时必须读取汇总层，不能退回扫描完整 30 天原始日志。
+7. 刷新采用单写者、staging 构建、校验后原子发布；新版本失败时继续提供上一版本，查询不能读取半成品。
+8. Portal 只面向 Analytics API 和 `snapshot_id`，页面展示数据截至时间、生成时间和刷新状态；不直接依赖 DuckDB 表结构。
+
+### 13.2 Phase 3 离线验证范围
+
+先在 `tools/ranking-lab` 内增加增量刷新模拟，不立即接入生产链路。实现可采用新增子命令或独立实验入口，但必须复用现有快照、派生字段、五维查询和对账器。
+
+| 候选 | 验证内容 | 必须产出 |
+| --- | --- | --- |
+| G1 | 共享窗口或 `GROUPING SETS` 一次扫描生成五维结果，与现有逐维聚合比较 | 算子耗时、内存/临时文件、五维逐字段对账 |
+| G2 | 请求事实前置、按排行维度的日级 rollup、跨日请求状态合并 | 增量结果与全量重建结果逐字段一致 |
+| H1 | 1～2 分钟增量水位、修正窗口、幂等合并、热数据更新和 snapshot 原子发布 | 多轮刷新报告、刷新耗时、行数/水位/受影响请求记录 |
+| H2 | 新快照发布后的固定查询预热、缓存失效、single-flight 和失败回退 | cache hit/miss、预热耗时、旧版本保留和失败清理报告 |
+| H3 | 统计卡片 Bundle 与五维排行 Bundle 共用 snapshot 和窗口 | 同版本返回、冷/热查询耗时、权限和规则版本隔离证据 |
+
+### 13.3 正确性门禁
+
+每轮增量刷新必须与同一数据时点的全量重建比较，至少覆盖新增、重复导入、用量回填、跨日重试、缺失 Request ID、跨站同 Request ID 和晚到事件。五个维度及统计卡片逐字段对账，不允许以近似去重、放宽容差或简单相加每日 `request_count` 的方式掩盖差异。
+
+重点要求：
+
+- `quota`、Token、缓存 Token、错误尝试等可加指标的增量值正确；
+- `request_count`、错误率、重试成功/失败和直接错误按请求身份精确合并；
+- `use_time` 按 `sum/count` 保留 NULL 忽略语义；
+- 跨日请求的新事件能够修正旧日期的结果；
+- 刷新失败时旧 snapshot 仍可查询，新 snapshot 不得部分可见；
+- 缓存键包含 snapshot、时间范围、筛选、权限和统计规则版本。
+
+### 13.4 性能门禁
+
+Phase 3 的主要验收对象从“单次全量排行耗时”转为“刷新和查询的组合体验”：
+
+- 增量刷新 P95 应稳定低于刷新周期，并预留校验和缓存预热时间；
+- 刷新期间读请求不被阻塞，旧版本可持续服务；
+- 冷查询使用汇总层，不得重新扫描完整 30 天原始日志；
+- 固定高频查询能够在发布后预热，结果缓存命中为毫秒级；
+- 报告记录新增行数、修正行数、受影响请求数、刷新耗时、临时文件、缓存命中率和数据新鲜度。
+
+### 13.5 实施顺序
+
+先完成 G1/G2/H1/H2 的离线验证和报告，再进入旁路同步服务、Analytics API 与 Portal 页面设计实现。Portal 不先于增量事实和快照发布协议定型；但 API/页面的数据契约可以提前设计。Phase 2 的明细查询结果和 A～F 基线继续保留，作为后续增量方案的回归基线。

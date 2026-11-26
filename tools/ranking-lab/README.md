@@ -166,3 +166,18 @@ python3 -m unittest -v test_ranking_lab.py
 ```
 
 快照准备阶段保留 `use_time` 的 NULL。这样原生排行的 `AVG(use_time)` 与 PostgreSQL 的 NULL 忽略规则一致，日级候选用 `use_time_sum/use_time_count` 计算平均值。对账器会报告重复业务键，避免用字典覆盖重复行后误报一致。原生 A/B/D/F 的 `storage.bytes` 是整个 `ranking.duckdb` 文件大小，报告同时给出候选关系行数、列数和 `storage_info` 行数；它不能被解释为单个 DuckDB 表的精确字节归属。
+
+## 原始日志完整性与下一阶段
+
+`snapshot` 的 `ranking_raw.parquet` 和 `prepare` 生成的 `ranking_log_details` 保留当前 `model.Log` 对应的完整持久化日志列：`log_id`、`user_id`、`created_at`、`type`、`content`、`username`、`token_name`、`model_name`、`quota`、`prompt_tokens`、`completion_tokens`、`use_time`、`is_stream`、`channel_id`、`token_id`、`group_name`、`ip`、`request_id`、`upstream_request_id`、`other`、`usage_backfill_status`、`site`、`source_id`、`frt_ms`、`stream_error`。渠道名称来自同一快照的 `channels.parquet`；`other` 原文保留所有供应商和计费扩展字段。排行候选仍使用窄的 `ranking_events`，不以性能投影替代原始对账源。
+
+当前 A～F 是固定快照验证。下一阶段先在本工具中验证旁路服务模型，再实现服务和 Portal：
+
+```text
+G1/G2  共享五维聚合、请求事实和日级 rollup
+H1     1～2 分钟增量水位、修正窗口、幂等合并、热数据与快照发布
+H2     固定查询预热、缓存失效、single-flight 和失败回退
+H3     统计卡片 Bundle 与五维排行 Bundle 共用 snapshot
+```
+
+每轮增量结果必须和同一数据时点的全量重建逐字段对账，覆盖新增、重复导入、用量回填、跨日重试、晚到事件和跨站请求。冷查询必须走汇总层，不能因为结果缓存未命中而重新扫描完整 30 天原始日志。增量刷新、热数据和快照原子发布验证完成后，再进入旁路同步服务、Analytics API 与 Portal 页面实现。
