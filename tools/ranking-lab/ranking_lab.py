@@ -15,13 +15,18 @@ import math
 import os
 import hashlib
 import pathlib
+import shutil
+import statistics
+import threading
 import time
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Iterable
+from zoneinfo import ZoneInfo
 
 
 SCOPES = ("user", "token", "group", "model", "channel")
+VARIANTS = ("a", "b", "c0", "c1", "c2", "d1", "d2", "f")
 RAW_COLUMNS = (
     "log_id",
     "created_at",
@@ -53,6 +58,11 @@ class QueryParams:
     limit: int = 0
     offset: int = 0
     include_models: bool = False
+    variant: str = "a"
+    timezone: str = "UTC"
+    permission_scope: str = "offline"
+    authorization_version: str = "offline"
+    statistics_rule_version: str = "ranking-v1"
 
 
 def require_duckdb():
@@ -104,6 +114,11 @@ def write_json(path: pathlib.Path, value: Any) -> None:
     with path.open("w", encoding="utf-8") as handle:
         json.dump(value, handle, ensure_ascii=False, indent=2, sort_keys=True)
         handle.write("\n")
+
+
+def write_text(path: pathlib.Path, value: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(value, encoding="utf-8")
 
 
 def write_manifest(path: pathlib.Path, manifest: dict[str, Any]) -> None:
@@ -238,6 +253,11 @@ def snapshot(args: argparse.Namespace) -> int:
 def prepare(args: argparse.Namespace) -> int:
     duckdb = require_duckdb()
     snapshot_dir = pathlib.Path(args.snapshot).resolve()
+    timezone_name = getattr(args, "timezone", "UTC")
+    try:
+        ZoneInfo(timezone_name)
+    except Exception as exc:
+        raise SystemExit(f"无效的业务时区: {timezone_name}") from exc
     raw_path = snapshot_dir / "ranking_raw.parquet"
     if not raw_path.exists():
         raise SystemExit(f"缺少快照文件: {raw_path}")
@@ -267,7 +287,9 @@ def prepare(args: argparse.Namespace) -> int:
                     COALESCE(CAST(quota AS BIGINT), 0) AS quota,
                     COALESCE(CAST(prompt_tokens AS BIGINT), 0) AS prompt_tokens,
                     COALESCE(CAST(completion_tokens AS BIGINT), 0) AS completion_tokens,
-                    COALESCE(CAST(use_time AS DOUBLE), 0) AS use_time,
+                    -- Preserve NULL: PostgreSQL AVG ignores NULL samples and
+                    -- the daily candidate needs a valid-sample denominator.
+                    CAST(use_time AS DOUBLE) AS use_time,
                     CAST(other AS VARCHAR) AS other
                 FROM read_parquet({raw})
             ), parsed AS (
@@ -309,7 +331,8 @@ def prepare(args: argparse.Namespace) -> int:
                     WHEN request_key IS NOT NULL
                         THEN COALESCE(site, '') || chr(31) || request_key
                     ELSE '__missing__:' || COALESCE(site, '') || ':' || CAST(log_id AS VARCHAR)
-                END AS request_identity
+                END AS request_identity,
+                CAST(to_timestamp(created_at) AT TIME ZONE {sql_literal(timezone_name)} AS DATE) AS log_date
             FROM parsed
             """
         )
@@ -336,8 +359,92 @@ def prepare(args: argparse.Namespace) -> int:
             GROUP BY request_identity
             """
         )
+        # Phase 2 candidates.  All candidates are derived from the same
+        # snapshot and keep request_identity plus event time so a report-end
+        # success decision remains dynamic.
+        conn.execute("CREATE OR REPLACE TABLE ranking_events_ordered AS SELECT * FROM ranking_events ORDER BY created_at, log_id")
+        conn.execute("""
+            CREATE OR REPLACE TABLE ranking_wide_events AS
+            SELECT e.*, COALESCE(c.name, 'Channel #' || CAST(e.channel_id AS VARCHAR)) AS channel_name,
+                f.has_success, f.first_error_at, f.first_success_at, f.last_event_at,
+                f.error_attempts AS request_error_attempts, f.final_type
+            FROM ranking_events_ordered e
+            JOIN request_facts f USING (request_identity)
+            LEFT JOIN channels c ON c.id = e.channel_id
+        """)
+        conn.execute("""
+            CREATE OR REPLACE TABLE daily_additive AS
+            SELECT log_date, user_id, username, token_id, token_name, group_name, model_name,
+                channel_id, MAX(COALESCE(channel_name, 'Channel #' || CAST(channel_id AS VARCHAR))) AS channel_name,
+                SUM(CASE WHEN type = 2 THEN quota ELSE 0 END)::BIGINT AS quota,
+                SUM(CASE WHEN type = 2 THEN original_quota ELSE 0 END)::DOUBLE AS original_quota,
+                SUM(prompt_tokens)::BIGINT AS prompt_tokens, SUM(completion_tokens)::BIGINT AS completion_tokens,
+                SUM(COALESCE(cache_tokens, 0))::BIGINT AS cache_tokens,
+                SUM(COALESCE(cache_creation_tokens, 0))::BIGINT AS cache_creation_tokens,
+                SUM(use_time)::DOUBLE AS use_time_sum, COUNT(*)::BIGINT AS log_count,
+                COUNT(CASE WHEN use_time IS NOT NULL THEN 1 END)::BIGINT AS use_time_count,
+                SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END)::BIGINT AS error_attempt_count,
+                SUM(CASE WHEN type = 5 AND request_key IS NULL THEN 1 ELSE 0 END)::BIGINT AS missing_id_error_count
+            FROM ranking_wide_events GROUP BY ALL
+        """)
+        conn.execute("""
+            CREATE OR REPLACE TABLE daily_request_states AS
+            SELECT log_date, user_id, username, token_id, token_name, group_name, model_name,
+                channel_id, channel_name, request_identity,
+                MAX(request_key IS NULL) AS missing_id,
+                MAX(CASE WHEN request_key IS NULL AND type = 5 THEN 1 ELSE 0 END)::BOOLEAN AS missing_id_error,
+                MAX(CASE WHEN type = 5 THEN 1 ELSE 0 END)::BOOLEAN AS has_error,
+                MAX(CASE WHEN type = 2 THEN 1 ELSE 0 END)::BOOLEAN AS has_success,
+                SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END)::BIGINT AS error_attempts_day,
+                SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END)::BIGINT AS request_error_attempts,
+                MIN(first_success_at)::BIGINT AS first_success_at
+            FROM ranking_wide_events GROUP BY ALL
+        """)
+        variants_dir = snapshot_dir / "variants"
+        if variants_dir.exists() and args.force:
+            shutil.rmtree(variants_dir)
+        variants_dir.mkdir(parents=True, exist_ok=True)
+        def copy_events(table: str, directory: pathlib.Path, partition: str | None = None) -> None:
+            directory.mkdir(parents=True, exist_ok=True)
+            if partition:
+                conn.execute(f"COPY (SELECT * FROM {table} ORDER BY created_at, log_id) TO {sql_literal(str(directory))} (FORMAT PARQUET, COMPRESSION ZSTD, PARTITION_BY ({partition}))")
+            else:
+                conn.execute(f"COPY (SELECT * FROM {table} ORDER BY created_at, log_id) TO {sql_literal(str(directory / 'part-000.parquet'))} (FORMAT PARQUET, COMPRESSION ZSTD)")
+        copy_events("ranking_events_ordered", variants_dir / "c0" / "events")
+        copy_events("ranking_events_ordered", variants_dir / "c1" / "events", "log_date")
+        conn.execute("CREATE OR REPLACE TEMP VIEW ranking_events_monthly AS SELECT *, strftime(log_date, '%Y-%m') AS log_month FROM ranking_events_ordered")
+        copy_events("ranking_events_monthly", variants_dir / "c2" / "events", "log_month")
+        variant_manifest = {
+            "a": {"kind": "native", "relation": "ranking_events"},
+            "b": {"kind": "native", "relation": "ranking_events_ordered"},
+            "c0": {"kind": "parquet", "path": str(variants_dir / "c0" / "events" / "part-000.parquet")},
+            "c1": {"kind": "parquet", "path": str(variants_dir / "c1" / "events")},
+            "c2": {"kind": "parquet", "path": str(variants_dir / "c2" / "events")},
+            "d1": {"kind": "native", "relation": "ranking_wide_events"},
+            "d2": {"kind": "native", "relation": "ranking_wide_events"},
+            "f": {"kind": "daily", "relation": "daily_additive", "request_relation": "daily_request_states"},
+        }
         count = conn.execute("SELECT COUNT(*) FROM ranking_events").fetchone()[0]
         facts = conn.execute("SELECT COUNT(*) FROM request_facts").fetchone()[0]
+        for variant, entry in variant_manifest.items():
+            relation = entry.get("relation")
+            if relation:
+                entry["row_count"] = conn.execute(f"SELECT COUNT(*) FROM {relation}").fetchone()[0]
+            raw_variant_path = entry.get("path")
+            if raw_variant_path:
+                variant_path = pathlib.Path(raw_variant_path)
+                files = [variant_path] if variant_path.is_file() else sorted(variant_path.glob("**/*.parquet"))
+                entry["file_count"] = len(files)
+                entry["bytes"] = sum(item.stat().st_size for item in files if item.exists())
+                row_groups = 0
+                for parquet_file in files:
+                    try:
+                        row_groups += conn.execute(
+                            f"SELECT COUNT(DISTINCT row_group_id) FROM parquet_metadata({sql_literal(str(parquet_file))})"
+                        ).fetchone()[0]
+                    except Exception:
+                        entry["row_group_count_status"] = "unavailable"
+                entry["row_group_count"] = row_groups
     finally:
         conn.close()
 
@@ -349,6 +456,9 @@ def prepare(args: argparse.Namespace) -> int:
             "ranking_events_count": count,
             "request_facts_count": facts,
             "prepared_at": datetime.now(timezone.utc).isoformat(),
+            "business_timezone": timezone_name,
+            "variants": variant_manifest,
+            "prepared_version": hashlib.sha256((str(database_path) + str(count) + str(facts)).encode()).hexdigest()[:16],
         }
     )
     write_manifest(snapshot_dir / "manifest.json", manifest)
@@ -371,17 +481,7 @@ def scope_columns(scope: str) -> list[str]:
 
 
 def result_key(scope: str, row: dict[str, Any]) -> tuple[Any, ...]:
-    if scope == "user":
-        return (row.get("user_id"), row.get("username"))
-    if scope == "token":
-        return tuple(row.get(key) for key in ("token_id", "token_name", "username", "group_name"))
-    if scope == "group":
-        return (row.get("group_name"),)
-    if scope == "model":
-        return (row.get("model_name"),)
-    if scope == "channel":
-        return (row.get("channel_id"),)
-    raise ValueError(f"不支持的排行维度: {scope}")
+    return tuple(row.get(key) for key in scope_columns(scope))
 
 
 def build_filters(params: QueryParams) -> tuple[str, list[Any]]:
@@ -396,7 +496,7 @@ def build_filters(params: QueryParams) -> tuple[str, list[Any]]:
     return " AND ".join(clauses), values
 
 
-def aggregate_sql(scope: str, limit: int) -> str:
+def aggregate_sql(scope: str, limit: int, relation: str = "window_events") -> str:
     groups = ", ".join(scope_columns(scope))
     if scope == "user":
         order = "quota DESC, user_id NULLS LAST, username NULLS LAST"
@@ -423,10 +523,13 @@ def aggregate_sql(scope: str, limit: int) -> str:
             COUNT(DISTINCT CASE WHEN type = 5 AND success_by_end THEN request_identity END)::BIGINT AS retry_success_request_count,
             COUNT(DISTINCT CASE WHEN type = 5 AND NOT success_by_end THEN request_identity END)::BIGINT AS retry_failed_request_count,
             COUNT(DISTINCT CASE WHEN type = 5 AND NOT success_by_end AND error_attempts = 1 THEN request_identity END)::BIGINT AS single_failure_request_count,
+            SUM(CASE WHEN type = 5 AND request_key IS NOT NULL AND success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_success_count,
+            SUM(CASE WHEN type = 5 AND request_key IS NOT NULL AND NOT success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_failed_count,
+            SUM(CASE WHEN type = 5 AND request_key IS NULL THEN 1 ELSE 0 END)::BIGINT AS direct_error_count,
             SUM(CASE WHEN type = 5 THEN 1 ELSE 0 END)::BIGINT AS error_attempt_count,
             SUM(CASE WHEN type = 5 AND request_key IS NULL THEN 1 ELSE 0 END)::BIGINT AS missing_id_error_count,
             COALESCE(AVG(use_time), 0)::DOUBLE AS avg_use_time
-        FROM window_events
+        FROM {relation}
         GROUP BY {groups}
         ORDER BY {order}{limit_sql}
     """
@@ -441,41 +544,80 @@ def row_to_dict(description: Iterable[Any], row: Iterable[Any]) -> dict[str, Any
     return result
 
 
-def prepare_window_events(conn: Any, params: QueryParams) -> float:
+def _variant_relation(snapshot_dir: pathlib.Path, variant: str) -> str:
+    if variant == "a":
+        return "ranking_events"
+    if variant == "b":
+        return "ranking_events_ordered"
+    if variant in ("d1", "d2"):
+        return "ranking_wide_events"
+    manifest = load_json(snapshot_dir / "manifest.json") if (snapshot_dir / "manifest.json").exists() else {}
+    entry = manifest.get("variants", {}).get(variant, {})
+    if variant == "c0":
+        path = entry.get("path", str(snapshot_dir / "variants/c0/events/part-000.parquet"))
+        return f"read_parquet({sql_literal(path)})"
+    if variant == "c1":
+        path = entry.get("path", str(snapshot_dir / "variants/c1/events"))
+        return f"read_parquet({sql_literal(str(path) + '/**/*.parquet')}, hive_partitioning=true)"
+    if variant == "c2":
+        path = entry.get("path", str(snapshot_dir / "variants/c2/events"))
+        return f"read_parquet({sql_literal(str(path) + '/**/*.parquet')}, hive_partitioning=true)"
+    if variant == "f":
+        return "ranking_events"
+    raise ValueError(f"不支持的实验变体: {variant}")
+
+def _variant_partition_filter(params: QueryParams) -> tuple[str, list[Any]]:
+    if params.variant not in ("c1", "c2"):
+        return "", []
+    zone = ZoneInfo(params.timezone)
+    start = datetime.fromtimestamp(params.start, zone).date()
+    end = datetime.fromtimestamp(params.end, zone).date()
+    if params.variant == "c1":
+        return "e.log_date >= ? AND e.log_date <= ?", [start, end]
+    return "e.log_month >= ? AND e.log_month <= ?", [start.strftime("%Y-%m"), end.strftime("%Y-%m")]
+
+def prepare_window_events(conn: Any, params: QueryParams, snapshot_dir: pathlib.Path | None = None) -> float:
+    snapshot_dir = snapshot_dir or pathlib.Path(".")
+    relation = _variant_relation(snapshot_dir, params.variant)
     filter_sql, filter_values = build_filters(params)
+    partition_sql, partition_values = _variant_partition_filter(params)
+    if partition_sql:
+        filter_sql += " AND " + partition_sql
+        filter_values.extend(partition_values)
     started = time.perf_counter()
     conn.execute("DROP TABLE IF EXISTS window_events")
-    conn.execute(
-        f"""
-        CREATE TEMP TABLE window_events AS
-        SELECT
-            e.user_id,
-            e.username,
-            e.token_id,
-            e.token_name,
-            e.group_name,
-            e.model_name,
-            e.channel_id,
-            COALESCE(c.name, 'Channel #' || CAST(e.channel_id AS VARCHAR)) AS channel_name,
-            e.type,
-            e.request_key,
-            e.request_identity,
-            e.quota,
-            e.original_quota,
-            e.prompt_tokens,
-            e.completion_tokens,
-            e.cache_tokens,
-            e.cache_creation_tokens,
-            e.use_time,
-            COALESCE(f.first_success_at IS NOT NULL AND f.first_success_at <= ?, FALSE) AS success_by_end,
-            COALESCE(f.error_attempts, 0)::BIGINT AS error_attempts
-        FROM ranking_events e
-        JOIN request_facts f USING (request_identity)
-        LEFT JOIN channels c ON c.id = e.channel_id
-        WHERE e.type IN (2, 5) AND {filter_sql}
-        """,
-        [params.end, *filter_values],
-    )
+    if params.variant in ("d1", "d2"):
+        conn.execute(
+            f"""
+            CREATE TEMP TABLE window_events AS
+            SELECT e.user_id, e.username, e.token_id, e.token_name, e.group_name, e.model_name,
+                e.channel_id, e.channel_name, e.type, e.request_key, e.request_identity,
+                e.quota, e.original_quota, e.prompt_tokens, e.completion_tokens, e.cache_tokens,
+                e.cache_creation_tokens, e.use_time,
+                COALESCE(e.first_success_at BETWEEN ? AND ?, FALSE) AS success_by_end,
+                SUM(CASE WHEN e.type = 5 THEN 1 ELSE 0 END) OVER (PARTITION BY e.request_identity)::BIGINT AS error_attempts
+            FROM {relation} e
+            WHERE e.type IN (2, 5) AND {filter_sql}
+            """,
+            [params.start, params.end, *filter_values],
+        )
+    else:
+        conn.execute(
+            f"""
+            CREATE TEMP TABLE window_events AS
+            SELECT e.user_id, e.username, e.token_id, e.token_name, e.group_name, e.model_name,
+                e.channel_id, COALESCE(c.name, 'Channel #' || CAST(e.channel_id AS VARCHAR)) AS channel_name,
+                e.type, e.request_key, e.request_identity, e.quota, e.original_quota,
+                e.prompt_tokens, e.completion_tokens, e.cache_tokens, e.cache_creation_tokens, e.use_time,
+                COALESCE(f.first_success_at BETWEEN ? AND ?, FALSE) AS success_by_end,
+                SUM(CASE WHEN e.type = 5 THEN 1 ELSE 0 END) OVER (PARTITION BY e.request_identity)::BIGINT AS error_attempts
+            FROM {relation} e
+            JOIN request_facts f USING (request_identity)
+            LEFT JOIN channels c ON c.id = e.channel_id
+            WHERE e.type IN (2, 5) AND {filter_sql}
+            """,
+            [params.start, params.end, *filter_values],
+        )
     return (time.perf_counter() - started) * 1000
 
 
@@ -489,23 +631,143 @@ def decorate_rows(rows: list[dict[str, Any]]) -> None:
         row["error_rate"] = (int(row.get("error_count") or 0) / request_count * 100) if request_count else 0.0
 
 
+def direct_wide_relation(params: QueryParams) -> tuple[str, list[Any]]:
+    """Build the D2 relation and its bound values without creating a TEMP table."""
+    clauses = ["e.created_at >= ?", "e.created_at <= ?"]
+    values: list[Any] = [params.start, params.end]
+    if params.username:
+        clauses.append("e.username = ?")
+        values.append(params.username)
+    if params.user_id is not None:
+        clauses.append("e.user_id = ?")
+        values.append(params.user_id)
+    relation = f"""(
+        SELECT e.user_id, e.username, e.token_id, e.token_name, e.group_name, e.model_name,
+            e.channel_id, e.channel_name, e.type, e.request_key, e.request_identity,
+            e.quota, e.original_quota, e.prompt_tokens, e.completion_tokens, e.cache_tokens,
+            e.cache_creation_tokens, e.use_time,
+            COALESCE(e.first_success_at BETWEEN {params.start} AND {params.end}, FALSE) AS success_by_end,
+            SUM(CASE WHEN e.type = 5 THEN 1 ELSE 0 END) OVER (PARTITION BY e.request_identity)::BIGINT AS error_attempts
+        FROM ranking_wide_events e WHERE {' AND '.join(clauses)}
+    )"""
+    return relation, values
+
+
 def query_scope(
-    conn: Any, params: QueryParams, prepare: bool = True
+    conn: Any, params: QueryParams, prepare: bool = True, snapshot_dir: pathlib.Path | None = None
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    prep_ms = prepare_window_events(conn, params) if prepare else 0.0
-    query = aggregate_sql(params.scope, params.limit)
-    values: list[Any] = []
-    if params.limit > 0:
-        values.extend([params.limit, params.offset])
+    snapshot_dir = snapshot_dir or pathlib.Path(".")
+    if params.variant == "d2" and not params.include_models:
+        relation, values = direct_wide_relation(params)
+        started = time.perf_counter()
+        cursor = conn.execute(aggregate_sql(params.scope, params.limit, relation), values + ([params.limit, params.offset] if params.limit > 0 else []))
+        rows = [row_to_dict(cursor.description, row) for row in cursor.fetchall()]
+        decorate_rows(rows)
+        return rows, {"window_prepare_ms": 0.0, "aggregate_ms": (time.perf_counter() - started) * 1000, "compute_mode": "direct", "path": "wide-direct"}
+    prep_ms = prepare_window_events(conn, params, snapshot_dir) if prepare else 0.0
+    values = [params.limit, params.offset] if params.limit > 0 else []
     started = time.perf_counter()
-    cursor = conn.execute(query, values)
+    cursor = conn.execute(aggregate_sql(params.scope, params.limit), values)
     rows = [row_to_dict(cursor.description, row) for row in cursor.fetchall()]
     aggregate_ms = (time.perf_counter() - started) * 1000
     decorate_rows(rows)
-    return rows, {"window_prepare_ms": prep_ms, "aggregate_ms": aggregate_ms}
+    return rows, {"window_prepare_ms": prep_ms, "aggregate_ms": aggregate_ms, "compute_mode": "window-temp", "path": "window"}
 
 
-def execute_scope_batch(conn: Any, params_list: list[QueryParams]) -> tuple[list[dict[str, Any]], float]:
+def _complete_natural_days(params: QueryParams) -> tuple[date, date] | None:
+    zone = ZoneInfo(params.timezone)
+    start = datetime.fromtimestamp(params.start, zone)
+    end = datetime.fromtimestamp(params.end, zone)
+    if start.time() != datetime.min.time() or end.time().replace(microsecond=0) != datetime.max.time().replace(microsecond=0):
+        return None
+    return start.date(), end.date()
+
+
+def query_daily(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    days = _complete_natural_days(params)
+    if days is None:
+        return [], {"path": "fallback", "fallback_reason": "partial-natural-day"}
+    if params.include_models:
+        return [], {"path": "fallback", "fallback_reason": "model-details-require-event-grain"}
+    groups = scope_columns(params.scope)
+    group_sql = ", ".join(groups)
+    filters = ["log_date >= ?", "log_date <= ?"]
+    filter_values: list[Any] = [days[0], days[1]]
+    if params.username:
+        filters.append("username = ?")
+        filter_values.append(params.username)
+    if params.user_id is not None:
+        filters.append("user_id = ?")
+        filter_values.append(params.user_id)
+    where = " AND ".join(filters)
+    coalesced = ", ".join(f"COALESCE(a.{field}, r.{field}) AS {field}" for field in groups)
+    order = {
+        "user": "quota DESC, user_id NULLS LAST, username NULLS LAST",
+        "token": "quota DESC, token_id NULLS LAST, token_name NULLS LAST, group_name NULLS LAST",
+        "group": "quota DESC, group_name NULLS LAST",
+        "model": "quota DESC, model_name NULLS LAST",
+        "channel": "quota DESC, channel_id NULLS LAST, channel_name NULLS LAST",
+    }[params.scope]
+    limit_sql = "" if params.limit <= 0 else " LIMIT ? OFFSET ?"
+    started = time.perf_counter()
+    query = f"""
+        WITH additive AS (
+            SELECT {group_sql}, SUM(quota)::BIGINT AS quota, SUM(original_quota)::DOUBLE AS original_quota,
+                SUM(prompt_tokens)::BIGINT AS prompt_tokens, SUM(completion_tokens)::BIGINT AS completion_tokens,
+                SUM(cache_tokens)::BIGINT AS cache_tokens, SUM(cache_creation_tokens)::BIGINT AS cache_creation_tokens,
+                SUM(use_time_sum)::DOUBLE AS use_time_sum, SUM(use_time_count)::BIGINT AS use_time_count
+            FROM daily_additive WHERE {where} GROUP BY {group_sql}
+        ), request_rows AS (
+            SELECT {group_sql}, request_identity, MAX(has_error)::BOOLEAN AS has_error,
+                MAX(CASE WHEN first_success_at IS NOT NULL AND first_success_at BETWEEN ? AND ? THEN 1 ELSE 0 END)::BOOLEAN AS success_by_end,
+                SUM(error_attempts_day)::BIGINT AS request_error_attempts,
+                SUM(error_attempts_day)::BIGINT AS error_attempt_count,
+                MAX(CASE WHEN missing_id_error THEN 1 ELSE 0 END)::BIGINT AS missing_id_error_count
+            FROM daily_request_states WHERE {where}
+            GROUP BY {group_sql}, request_identity
+        ), requests AS (
+            SELECT {group_sql}, COUNT(*)::BIGINT AS request_count,
+                COUNT(CASE WHEN has_error AND NOT success_by_end THEN 1 END)::BIGINT AS error_count,
+                COUNT(CASE WHEN has_error AND success_by_end THEN 1 END)::BIGINT AS retry_success_request_count,
+                COUNT(CASE WHEN has_error AND NOT success_by_end THEN 1 END)::BIGINT AS retry_failed_request_count,
+                COUNT(CASE WHEN has_error AND NOT success_by_end AND request_error_attempts = 1 THEN 1 END)::BIGINT AS single_failure_request_count,
+                SUM(CASE WHEN has_error AND success_by_end THEN error_attempt_count - missing_id_error_count ELSE 0 END)::BIGINT AS retry_success_count,
+                SUM(CASE WHEN has_error AND NOT success_by_end THEN error_attempt_count - missing_id_error_count ELSE 0 END)::BIGINT AS retry_failed_count,
+                SUM(missing_id_error_count)::BIGINT AS direct_error_count,
+                SUM(error_attempt_count)::BIGINT AS error_attempt_count,
+                SUM(missing_id_error_count)::BIGINT AS missing_id_error_count
+            FROM request_rows GROUP BY {group_sql}
+        )
+        SELECT {coalesced}, COALESCE(a.quota, 0)::BIGINT AS quota,
+            COALESCE(a.original_quota, 0)::DOUBLE AS original_quota,
+            COALESCE(a.prompt_tokens, 0)::BIGINT AS prompt_tokens,
+            COALESCE(a.completion_tokens, 0)::BIGINT AS completion_tokens,
+            COALESCE(a.cache_tokens, 0)::BIGINT AS cache_tokens,
+            COALESCE(a.cache_creation_tokens, 0)::BIGINT AS cache_creation_tokens,
+            COALESCE(r.request_count, 0)::BIGINT AS request_count,
+            COALESCE(r.error_count, 0)::BIGINT AS error_count,
+            COALESCE(r.retry_success_request_count, 0)::BIGINT AS retry_success_request_count,
+            COALESCE(r.retry_failed_request_count, 0)::BIGINT AS retry_failed_request_count,
+            COALESCE(r.single_failure_request_count, 0)::BIGINT AS single_failure_request_count,
+            COALESCE(r.retry_success_count, 0)::BIGINT AS retry_success_count,
+            COALESCE(r.retry_failed_count, 0)::BIGINT AS retry_failed_count,
+            COALESCE(r.direct_error_count, 0)::BIGINT AS direct_error_count,
+            COALESCE(r.error_attempt_count, 0)::BIGINT AS error_attempt_count,
+            COALESCE(r.missing_id_error_count, 0)::BIGINT AS missing_id_error_count,
+            CASE WHEN COALESCE(a.use_time_count, 0) > 0 THEN a.use_time_sum / a.use_time_count ELSE 0 END::DOUBLE AS avg_use_time
+        FROM additive a FULL OUTER JOIN requests r USING ({group_sql})
+        ORDER BY {order}{limit_sql}
+    """
+    values = filter_values + [params.start, params.end] + filter_values
+    if params.limit > 0:
+        values.extend([params.limit, params.offset])
+    cursor = conn.execute(query, values)
+    rows = [row_to_dict(cursor.description, row) for row in cursor.fetchall()]
+    decorate_rows(rows)
+    return rows, {"path": "daily", "daily_ms": (time.perf_counter() - started) * 1000, "fallback_reason": None}
+
+
+def execute_scope_batch(conn: Any, params_list: list[QueryParams], snapshot_dir: pathlib.Path | None = None) -> tuple[list[dict[str, Any]], float]:
     if not params_list:
         return [], 0.0
     base = asdict(params_list[0])
@@ -516,13 +778,31 @@ def execute_scope_batch(conn: Any, params_list: list[QueryParams]) -> tuple[list
         if candidate != base:
             raise ValueError("同一批次的排行参数必须一致，只有 scope 可以不同")
     batch_started = time.perf_counter()
-    shared_prepare_ms = prepare_window_events(conn, params_list[0])
+    snapshot_dir = snapshot_dir or pathlib.Path(".")
+    shared_prepare_ms = 0.0 if params_list[0].variant in ("f", "d2") and not params_list[0].include_models else prepare_window_events(conn, params_list[0], snapshot_dir)
     results: list[dict[str, Any]] = []
     for params in params_list:
         scope_started = time.perf_counter()
-        rows, timings = query_scope(conn, params, prepare=False)
-        model_details = query_model_details(conn, params, rows)
-        timings["window_prepare_ms"] = shared_prepare_ms
+        if params.variant == "f":
+            rows, daily_timings = query_daily(conn, params)
+            if daily_timings.get("path") == "daily":
+                model_details = []
+                timings = {"window_prepare_ms": 0.0, "aggregate_ms": daily_timings.get("daily_ms", 0.0), **daily_timings}
+            else:
+                fallback = QueryParams(**{**asdict(params), "variant": "a"})
+                shared_prepare_ms = prepare_window_events(conn, fallback, snapshot_dir)
+                rows, timings = query_scope(conn, fallback, prepare=False, snapshot_dir=snapshot_dir)
+                model_details = query_model_details(conn, fallback, rows)
+                timings.update(daily_timings); timings["window_prepare_ms"] = shared_prepare_ms
+        else:
+            if params.variant == "d2" and params.include_models:
+                prep = prepare_window_events(conn, params, snapshot_dir)
+                rows, timings = query_scope(conn, params, prepare=False, snapshot_dir=snapshot_dir)
+                timings["window_prepare_ms"] = prep
+            else:
+                rows, timings = query_scope(conn, params, prepare=False, snapshot_dir=snapshot_dir)
+            model_details = query_model_details(conn, params, rows)
+        timings["window_prepare_ms"] = timings.get("window_prepare_ms", shared_prepare_ms)
         timings["shared_window_prepare_ms"] = shared_prepare_ms
         timings["scope_total_ms"] = (time.perf_counter() - scope_started) * 1000
         results.append(
@@ -547,7 +827,7 @@ def run_scope_batch(
 ) -> tuple[list[dict[str, Any]], float]:
     conn = open_readonly_database(database, threads, memory_limit, temp_directory)
     try:
-        return execute_scope_batch(conn, params_list)
+        return execute_scope_batch(conn, params_list, database.parent)
     finally:
         conn.close()
 
@@ -588,6 +868,9 @@ def query_model_details(conn: Any, params: QueryParams, ranking_rows: list[dict[
             COUNT(DISTINCT CASE WHEN e.type = 5 AND NOT e.success_by_end THEN e.request_identity END)::BIGINT AS error_count,
             COUNT(DISTINCT CASE WHEN e.type = 5 AND e.success_by_end THEN e.request_identity END)::BIGINT AS retry_success_request_count,
             COUNT(DISTINCT CASE WHEN e.type = 5 AND NOT e.success_by_end THEN e.request_identity END)::BIGINT AS retry_failed_request_count,
+            SUM(CASE WHEN e.type = 5 AND e.request_key IS NOT NULL AND e.success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_success_count,
+            SUM(CASE WHEN e.type = 5 AND e.request_key IS NOT NULL AND NOT e.success_by_end THEN 1 ELSE 0 END)::BIGINT AS retry_failed_count,
+            SUM(CASE WHEN e.type = 5 AND e.request_key IS NULL THEN 1 ELSE 0 END)::BIGINT AS direct_error_count,
             COALESCE(AVG(e.use_time), 0)::DOUBLE AS avg_use_time
         FROM window_events e
         JOIN selected_tokens s
@@ -640,6 +923,11 @@ def query(args: argparse.Namespace) -> int:
             limit=args.limit,
             offset=args.offset,
             include_models=args.include_models,
+            variant=getattr(args, "variant", "a"),
+            timezone=getattr(args, "timezone", "UTC"),
+            permission_scope=getattr(args, "permission_scope", "offline"),
+            authorization_version=getattr(args, "authorization_version", "offline"),
+            statistics_rule_version=getattr(args, "statistics_rule_version", "ranking-v1"),
         )
         for scope in scopes
     ]
@@ -659,6 +947,14 @@ def query(args: argparse.Namespace) -> int:
 
 def benchmark(args: argparse.Namespace) -> int:
     snapshot_dir = pathlib.Path(args.snapshot).resolve()
+    if getattr(args, "variants", None):
+        variants = [item.strip() for item in args.variants.split(",") if item.strip()]
+        output = pathlib.Path(args.output).resolve() if args.output else snapshot_dir / "benchmark"
+        output.mkdir(parents=True, exist_ok=True)
+        reports = {variant: benchmark_variant(snapshot_dir, args, variant) for variant in variants}
+        write_json(output / "benchmark.json", {"schema_version": 2, "snapshot": str(snapshot_dir), "variants": reports})
+        print(json.dumps({"schema_version": 2, "variants": reports}, ensure_ascii=False, indent=2, default=str))
+        return 0
     database = snapshot_dir / "ranking.duckdb"
     scopes = SCOPES if args.scope == "all" else (args.scope,)
     params_list = [
@@ -671,6 +967,11 @@ def benchmark(args: argparse.Namespace) -> int:
             limit=args.limit,
             offset=args.offset,
             include_models=args.include_models,
+            variant=getattr(args, "variant", "a"),
+            timezone=getattr(args, "timezone", "UTC"),
+            permission_scope=getattr(args, "permission_scope", "offline"),
+            authorization_version=getattr(args, "authorization_version", "offline"),
+            statistics_rule_version=getattr(args, "statistics_rule_version", "ranking-v1"),
         )
         for scope in scopes
     ]
@@ -708,7 +1009,7 @@ def benchmark(args: argparse.Namespace) -> int:
     )
     try:
         for _ in range(args.hot_runs):
-            results, batch_ms = execute_scope_batch(conn, params_list)
+            results, batch_ms = execute_scope_batch(conn, params_list, database.parent)
             report["batch"]["hot_ms"].append(batch_ms)
             for result in results:
                 scope = result["scope"]
@@ -761,22 +1062,38 @@ def compare_rows(
     absolute: float,
     relative: float,
 ) -> list[dict[str, Any]]:
-    left_by_key = {tuple(row.get(field) for field in key_fields): row for row in left_rows}
-    right_by_key = {tuple(row.get(field) for field in key_fields): row for row in right_rows}
+    def grouped(rows: list[dict[str, Any]]) -> dict[tuple[Any, ...], list[dict[str, Any]]]:
+        result: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+        for row in rows:
+            result.setdefault(tuple(row.get(field) for field in key_fields), []).append(row)
+        return result
+
+    left_by_key = grouped(left_rows)
+    right_by_key = grouped(right_rows)
     keys = sorted(set(left_by_key) | set(right_by_key), key=str)
     differences: list[dict[str, Any]] = []
-    fields = sorted({field for row in left_by_key.values() for field in row} | {field for row in right_by_key.values() for field in row})
+    fields = sorted(
+        {field for rows in left_by_key.values() for row in rows for field in row}
+        | {field for rows in right_by_key.values() for row in rows for field in row}
+    )
     for key in keys:
-        lrow = left_by_key.get(key)
-        rrow = right_by_key.get(key)
-        if lrow is None or rrow is None:
-            differences.append({"key": key, "kind": "missing_row", "left": lrow, "right": rrow})
+        lrows = left_by_key.get(key, [])
+        rrows = right_by_key.get(key, [])
+        if len(lrows) > 1:
+            differences.append({"key": key, "kind": "duplicate_key", "side": "left", "count": len(lrows)})
+        if len(rrows) > 1:
+            differences.append({"key": key, "kind": "duplicate_key", "side": "right", "count": len(rrows)})
+        if not lrows or not rrows:
+            differences.append({"key": key, "kind": "missing_row", "left": lrows or None, "right": rrows or None})
             continue
-        for field in fields:
-            if field in ("error_rate", "total_tokens") or field in key_fields:
-                continue
-            if not scalar_equal(lrow.get(field), rrow.get(field), absolute, relative):
-                differences.append({"key": key, "field": field, "left": lrow.get(field), "right": rrow.get(field)})
+        for index, (lrow, rrow) in enumerate(zip(lrows, rrows)):
+            for field in fields:
+                if field in key_fields:
+                    continue
+                if not scalar_equal(lrow.get(field), rrow.get(field), absolute, relative):
+                    differences.append({"key": key, "row_index": index, "field": field, "left": lrow.get(field), "right": rrow.get(field)})
+        if len(lrows) != len(rrows):
+            differences.append({"key": key, "kind": "duplicate_count", "left": len(lrows), "right": len(rrows)})
     return differences
 
 
@@ -786,7 +1103,7 @@ def reconcile_scope(scope: str, left: dict[str, Any], right: dict[str, Any], abs
         "token": ("token_id", "token_name", "username", "group_name"),
         "group": ("group_name",),
         "model": ("model_name",),
-        "channel": ("channel_id",),
+        "channel": ("channel_id", "channel_name"),
     }[scope]
     differences = compare_rows(left.get("rows", []), right.get("rows", []), key_fields, absolute, relative)
     detail_differences: list[dict[str, Any]] = []
@@ -798,6 +1115,12 @@ def reconcile_scope(scope: str, left: dict[str, Any], right: dict[str, Any], abs
             absolute,
             relative,
         )
+    left_order = [tuple(row.get(field) for field in key_fields) for row in left.get("rows", [])]
+    right_order = [tuple(row.get(field) for field in key_fields) for row in right.get("rows", [])]
+    # Ordering is only meaningful after the result cardinality is aligned;
+    # missing/extra rows are reported separately above.
+    if len(left_order) == len(right_order) and left_order != right_order:
+        differences.append({"kind": "ordering", "left": left_order, "right": right_order})
     return {
         "scope": scope,
         "left_rows": len(left.get("rows", [])),
@@ -827,12 +1150,405 @@ def reconcile(args: argparse.Namespace) -> int:
                 args.relative_tolerance,
             )
         )
-    report = {"schema_version": 1, "scopes": reports, "difference_count": sum(item.get("difference_count", 0) for item in reports)}
+    report = {"schema_version": 2, "scopes": reports, "difference_count": sum(item.get("difference_count", 0) for item in reports), "tolerances": {"absolute": args.absolute_tolerance, "relative": args.relative_tolerance}}
     output = pathlib.Path(args.output).resolve()
     write_json(output, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 1 if report["difference_count"] else 0
 
+
+
+def _percentile(values: list[float], percentile: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    index = (len(ordered) - 1) * percentile
+    lower = math.floor(index)
+    upper = math.ceil(index)
+    if lower == upper:
+        return ordered[lower]
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * (index - lower)
+
+
+def sample_summary(values: list[float]) -> dict[str, Any]:
+    return {
+        "samples": values,
+        "count": len(values),
+        "min_ms": min(values) if values else 0.0,
+        "median_ms": statistics.median(values) if values else 0.0,
+        "p95_ms": _percentile(values, 0.95),
+        "max_ms": max(values) if values else 0.0,
+        "average_ms": statistics.mean(values) if values else 0.0,
+    }
+
+
+def params_from_args(args: argparse.Namespace, scope: str, variant: str | None = None) -> QueryParams:
+    return QueryParams(
+        scope=scope,
+        start=args.start,
+        end=args.end,
+        username=args.username,
+        user_id=args.user_id,
+        limit=args.limit,
+        offset=args.offset,
+        include_models=args.include_models,
+        variant=variant or getattr(args, "variant", "a"),
+        timezone=getattr(args, "timezone", "UTC"),
+        permission_scope=getattr(args, "permission_scope", "offline"),
+        authorization_version=getattr(args, "authorization_version", "offline"),
+        statistics_rule_version=getattr(args, "statistics_rule_version", "ranking-v1"),
+    )
+
+
+def variant_storage_metrics(snapshot_dir: pathlib.Path, variant: str) -> dict[str, Any]:
+    manifest = load_json(snapshot_dir / "manifest.json") if (snapshot_dir / "manifest.json").exists() else {}
+    entry = manifest.get("variants", {}).get(variant, {})
+    paths: list[pathlib.Path] = []
+    relation = entry.get("relation")
+    if variant in ("d1", "d2"):
+        relation = "ranking_wide_events"
+    elif variant == "a":
+        relation = "ranking_events"
+    elif variant == "b":
+        relation = "ranking_events_ordered"
+    elif variant == "f":
+        relation = "daily_additive"
+    if variant in ("a", "b", "d1", "d2", "f"):
+        database = snapshot_dir / "ranking.duckdb"
+        paths = [database] if database.exists() else []
+    else:
+        raw_path = entry.get("path")
+        path = pathlib.Path(raw_path) if raw_path else pathlib.Path("__missing_variant__")
+        if path.is_file():
+            paths = [path]
+        elif path.is_dir():
+            paths = sorted(path.glob("**/*.parquet"))
+    total = sum(path.stat().st_size for path in paths if path.exists())
+    result: dict[str, Any] = {
+        "file_count": len(paths),
+        "bytes": total,
+        "paths": [str(path) for path in paths],
+        "status": "available" if paths else "unavailable",
+        "bytes_scope": "candidate-files" if variant.startswith("c") else "whole-ranking.duckdb",
+        "relation": relation,
+        "relation_row_count": None,
+        "relation_column_count": None,
+        "storage_info_row_count": None,
+        "note": "DuckDB does not expose reliable per-table byte attribution here; native candidates report whole database size.",
+    }
+    database = snapshot_dir / "ranking.duckdb"
+    if relation and database.exists():
+        conn = None
+        try:
+            conn = open_readonly_database(database)
+            result["relation_row_count"] = conn.execute(f"SELECT COUNT(*) FROM {relation}").fetchone()[0]
+            result["relation_column_count"] = len(conn.execute(f"DESCRIBE {relation}").fetchall())
+            result["storage_info_row_count"] = len(conn.execute(f"PRAGMA storage_info({sql_literal(relation)})").fetchall())
+        except Exception as exc:
+            result["inspection_error"] = str(exc)
+        finally:
+            if conn is not None:
+                conn.close()
+    return result
+
+
+def benchmark_variant(snapshot_dir: pathlib.Path, args: argparse.Namespace, variant: str) -> dict[str, Any]:
+    database = snapshot_dir / "ranking.duckdb"
+    scopes = SCOPES if args.scope == "all" else (args.scope,)
+    params_list = [params_from_args(args, scope, variant) for scope in scopes]
+    report: dict[str, Any] = {
+        "schema_version": 2,
+        "variant": variant,
+        "snapshot": str(snapshot_dir),
+        "snapshot_manifest_sha256": file_sha256(snapshot_dir / "manifest.json") if (snapshot_dir / "manifest.json").exists() else None,
+        "parameters": [asdict(item) for item in params_list],
+        "runtime": {"threads": args.threads, "memory_limit": args.memory_limit, "temp_directory": args.temp_directory, "python": os.sys.version},
+        "cold_semantics": "connection-cold; operating-system page cache was not flushed",
+        "notes": ["Cold runs recreate the DuckDB connection only. Treat them separately from an OS page-cache-cold benchmark.", "Run the same matrix on the test machine when controlled page-cache eviction is available."],
+        "storage": variant_storage_metrics(snapshot_dir, variant),
+        "scopes": {},
+        "batch": {"cold_ms": [], "hot_ms": []},
+    }
+    scope_samples = {scope: {"cold": [], "hot": [], "prepare": []} for scope in scopes}
+    for _ in range(args.cold_runs):
+        results, batch_ms = run_scope_batch(database, params_list, args.threads, args.memory_limit, args.temp_directory)
+        report["batch"]["cold_ms"].append(batch_ms)
+        for result in results:
+            scope = result["scope"]
+            scope_samples[scope]["cold"].append(result["timings"]["scope_total_ms"])
+            scope_samples[scope]["prepare"].append(result["timings"].get("shared_window_prepare_ms", result["timings"].get("window_prepare_ms", 0)))
+    conn = open_readonly_database(database, args.threads, args.memory_limit, args.temp_directory)
+    try:
+        for _ in range(args.hot_runs):
+            results, batch_ms = execute_scope_batch(conn, params_list, database.parent)
+            report["batch"]["hot_ms"].append(batch_ms)
+            for result in results:
+                scope = result["scope"]
+                scope_samples[scope]["hot"].append(result["timings"]["scope_total_ms"])
+                scope_samples[scope]["prepare"].append(result["timings"].get("shared_window_prepare_ms", result["timings"].get("window_prepare_ms", 0)))
+    finally:
+        conn.close()
+    for scope, values in scope_samples.items():
+        report["scopes"][scope] = {key: sample_summary(value) for key, value in values.items()}
+    report["batch"]["cold_summary"] = sample_summary(report["batch"]["cold_ms"])
+    report["batch"]["hot_summary"] = sample_summary(report["batch"]["hot_ms"])
+    return report
+
+
+def profile(args: argparse.Namespace) -> int:
+    snapshot_dir = pathlib.Path(args.snapshot).resolve()
+    database = snapshot_dir / "ranking.duckdb"
+    output = pathlib.Path(args.output).resolve() if args.output else snapshot_dir / "profile" / args.variant
+    output.mkdir(parents=True, exist_ok=True)
+    params = params_from_args(args, args.scope if args.scope != "all" else "user")
+    conn = open_readonly_database(database, args.threads, args.memory_limit, args.temp_directory)
+    profile_path = output / "duckdb-profile.json"
+    plan = ""
+    profile_error = None
+    result: dict[str, Any]
+    try:
+        try:
+            conn.execute("PRAGMA enable_profiling='json'")
+            conn.execute(f"PRAGMA profiling_output={sql_literal(str(profile_path))}")
+        except Exception as exc:
+            profile_error = str(exc)
+        if params.variant == "d2" and not params.include_models:
+            relation, relation_values = direct_wide_relation(params)
+            aggregate_query = aggregate_sql(params.scope, params.limit, relation)
+            query_values = relation_values + ([params.limit, params.offset] if params.limit > 0 else [])
+            profile_path_name = "wide-direct"
+        else:
+            prepare_window_events(conn, params, snapshot_dir)
+            aggregate_query = aggregate_sql(params.scope, params.limit)
+            query_values = [params.limit, params.offset] if params.limit > 0 else []
+            profile_path_name = "window-temp"
+        explain = conn.execute("EXPLAIN ANALYZE " + aggregate_query, query_values).fetchall()
+        plan = "\n".join(" | ".join(str(value) for value in row) for row in explain)
+        cursor = conn.execute(aggregate_query, query_values)
+        rows = [row_to_dict(cursor.description, row) for row in cursor.fetchall()]
+        decorate_rows(rows)
+        result = {"scope": params.scope, "rows": rows, "compute_path": profile_path_name}
+    except Exception as exc:
+        result = {"error": str(exc)}
+    finally:
+        try:
+            conn.execute("PRAGMA disable_profiling")
+        except Exception:
+            pass
+        conn.close()
+    profile_payload: Any = {"status": "not-produced", "error": profile_error}
+    if profile_path.exists():
+        try:
+            profile_payload = load_json(profile_path)
+        except Exception as exc:
+            profile_payload = {"status": "invalid-json", "error": str(exc)}
+    write_text(output / "explain-analyze.txt", plan)
+    write_json(output / "profile.json", {
+        "schema_version": 2,
+        "variant": args.variant,
+        "parameters": asdict(params),
+        "result": result,
+        "profile": profile_payload,
+        "storage": variant_storage_metrics(snapshot_dir, args.variant),
+        "notes": ["Profiling is collected separately from benchmark timings.", "Child operator cumulative times must not be summed as wall-clock time."],
+    })
+    print(f"profile written to {output}")
+    return 0
+
+
+class ResultCache:
+    """Filesystem result cache used only by the offline request-sequence test."""
+
+    def __init__(self, root: pathlib.Path, ttl_seconds: int = 600, max_entries: int = 64):
+        self.root = root
+        self.ttl_seconds = ttl_seconds
+        self.max_entries = max_entries
+        self.lock = threading.RLock()
+        self.inflight: dict[str, threading.Event] = {}
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def key(payload: dict[str, Any]) -> str:
+        canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
+    def _path(self, key: str) -> pathlib.Path:
+        return self.root / f"{key}.json"
+
+    def get(self, key: str) -> dict[str, Any] | None:
+        path = self._path(key)
+        with self.lock:
+            if not path.exists():
+                return None
+            try:
+                value = load_json(path)
+            except (OSError, ValueError):
+                return None
+            if time.time() - float(value.get("created_unix", 0)) > self.ttl_seconds:
+                path.unlink(missing_ok=True)
+                return None
+            os.utime(path, None)
+            return value
+
+    def acquire_singleflight(self, key: str) -> tuple[bool, threading.Event]:
+        """Return (owner, event). Waiters can await the event before retrying get."""
+        with self.lock:
+            event = self.inflight.get(key)
+            if event is not None:
+                return False, event
+            event = threading.Event()
+            self.inflight[key] = event
+            return True, event
+
+    def release_singleflight(self, key: str) -> None:
+        with self.lock:
+            event = self.inflight.pop(key, None)
+            if event is not None:
+                event.set()
+
+    def put(self, key: str, value: dict[str, Any]) -> None:
+        temp = self._path(key).with_suffix(".tmp")
+        with self.lock:
+            write_json(temp, {**value, "cache_key": key, "created_unix": time.time()})
+            os.replace(temp, self._path(key))
+            files = sorted(self.root.glob("*.json"), key=lambda item: item.stat().st_atime, reverse=True)
+            for old in files[self.max_entries:]:
+                old.unlink(missing_ok=True)
+            windows = sorted(self.root.glob("*.parquet"), key=lambda item: item.stat().st_atime, reverse=True)
+            for old in windows[self.max_entries:]:
+                old.unlink(missing_ok=True)
+
+
+def cache_window_key(snapshot_dir: pathlib.Path, params: QueryParams) -> str:
+    manifest = load_json(snapshot_dir / "manifest.json") if (snapshot_dir / "manifest.json").exists() else {}
+    return ResultCache.key({
+        "snapshot_version": manifest.get("prepared_version", manifest.get("snapshot_version")),
+        "source": str(snapshot_dir),
+        "variant": params.variant,
+        "start": params.start,
+        "end": params.end,
+        "username": params.username,
+        "user_id": params.user_id,
+        "permission_scope": params.permission_scope,
+        "authorization_version": params.authorization_version,
+        "statistics_rule_version": params.statistics_rule_version,
+        "timezone": params.timezone,
+    })
+
+
+def cache_result_key(window_key: str, params: QueryParams) -> str:
+    return ResultCache.key({"window_key": window_key, "scope": params.scope, "limit": params.limit, "offset": params.offset, "include_models": params.include_models})
+
+
+def materialize_window_cache(database: pathlib.Path, snapshot_dir: pathlib.Path, params: QueryParams, path: pathlib.Path, threads: int | None, memory_limit: str | None, temp_directory: str | None) -> float:
+    conn = open_readonly_database(database, threads, memory_limit, temp_directory)
+    started = time.perf_counter()
+    try:
+        prepare_window_events(conn, params, snapshot_dir)
+        temp = path.with_suffix(".tmp.parquet")
+        temp.unlink(missing_ok=True)
+        conn.execute(f"COPY (SELECT * FROM window_events) TO {sql_literal(str(temp))} (FORMAT PARQUET, COMPRESSION ZSTD)")
+        os.replace(temp, path)
+    finally:
+        conn.close()
+    return (time.perf_counter() - started) * 1000
+
+
+def query_cached_window(database: pathlib.Path, params: QueryParams, window_path: pathlib.Path, threads: int | None, memory_limit: str | None, temp_directory: str | None) -> dict[str, Any]:
+    conn = open_readonly_database(database, threads, memory_limit, temp_directory)
+    try:
+        conn.execute(f"CREATE OR REPLACE TEMP VIEW window_events AS SELECT * FROM read_parquet({sql_literal(str(window_path))})")
+        # A cached window is already the prepared relation.  Force the
+        # ordinary window aggregation path even when the original request used
+        # D2; otherwise query_scope would bypass the view and rescan the wide
+        # table, making the cache experiment invalid.
+        cached_params = QueryParams(**{**asdict(params), "variant": "a"})
+        rows, timings = query_scope(conn, cached_params, prepare=False, snapshot_dir=database.parent)
+        model_details = query_model_details(conn, cached_params, rows)
+        return {"schema_version": 2, "scope": params.scope, "parameters": asdict(params), "rows": rows, "model_details": model_details, "timings": {**timings, "window_prepare_ms": 0.0, "cache_window_read": True}}
+    finally:
+        conn.close()
+
+
+def simulate(args: argparse.Namespace) -> int:
+    snapshot_dir = pathlib.Path(args.snapshot).resolve()
+    database = snapshot_dir / "ranking.duckdb"
+    cache = ResultCache(pathlib.Path(args.cache_dir).resolve(), args.ttl_seconds, args.max_entries)
+    sequence = [part.strip() for part in args.sequence.split(",") if part.strip()]
+    report: dict[str, Any] = {"schema_version": 2, "sequence": sequence, "requests": [], "cache": {"window_hits": 0, "window_misses": 0, "result_hits": 0, "result_misses": 0, "singleflight_owners": 0, "singleflight_waiters": 0, "singleflight_timeouts": 0, "ttl_seconds": args.ttl_seconds, "max_entries": args.max_entries}}
+    windows: set[str] = set()
+    for scope in sequence:
+        if scope not in SCOPES:
+            raise SystemExit(f"sequence 含有未知维度: {scope}")
+        params = params_from_args(args, scope)
+        window_key = cache_window_key(snapshot_dir, params)
+        result_key = cache_result_key(window_key, params)
+        cached = cache.get(result_key)
+        if cached is not None:
+            report["cache"]["result_hits"] += 1
+            report["requests"].append({"scope": scope, "window_key": window_key, "result_cache": "hit", "window_cache": "hit", "result": cached.get("result")})
+            continue
+        owner, event = cache.acquire_singleflight(result_key)
+        if not owner:
+            report["cache"]["singleflight_waiters"] += 1
+            if not event.wait(timeout=args.singleflight_timeout):
+                report["cache"]["singleflight_timeouts"] += 1
+                raise RuntimeError(f"single-flight 等待超时: {result_key}")
+            cached = cache.get(result_key)
+            if cached is None:
+                raise RuntimeError(f"single-flight 已结束但结果未发布: {result_key}")
+            report["cache"]["result_hits"] += 1
+            report["requests"].append({"scope": scope, "window_key": window_key, "result_cache": "singleflight-hit", "window_cache": "hit", "result": cached.get("result")})
+            continue
+        report["cache"]["singleflight_owners"] += 1
+        report["cache"]["result_misses"] += 1
+        try:
+            window_path = cache.root / f"{window_key}.parquet"
+            window_fresh = window_path.exists() and time.time() - window_path.stat().st_mtime <= args.ttl_seconds
+            if window_key in windows and window_fresh:
+                report["cache"]["window_hits"] += 1
+                window_status = "hit"
+            else:
+                windows.add(window_key)
+                report["cache"]["window_misses"] += 1
+                window_status = "miss"
+            started = time.perf_counter()
+            if window_status == "miss" or not window_fresh:
+                prepare_ms = materialize_window_cache(database, snapshot_dir, params, window_path, args.threads, args.memory_limit, args.temp_directory)
+                result = query_cached_window(database, params, window_path, args.threads, args.memory_limit, args.temp_directory)
+                result["timings"]["window_prepare_ms"] = prepare_ms
+            else:
+                result = query_cached_window(database, params, window_path, args.threads, args.memory_limit, args.temp_directory)
+            elapsed = (time.perf_counter() - started) * 1000
+            cache.put(result_key, {"result": result})
+            report["requests"].append({"scope": scope, "window_key": window_key, "result_cache": "miss", "window_cache": window_status, "elapsed_ms": elapsed, "result": result})
+        finally:
+            cache.release_singleflight(result_key)
+    write_json(pathlib.Path(args.output).resolve(), report)
+    print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
+    return 0
+
+
+def compare(args: argparse.Namespace) -> int:
+    snapshot_dir = pathlib.Path(args.snapshot).resolve()
+    output = pathlib.Path(args.output).resolve() if args.output else snapshot_dir / "comparison"
+    output.mkdir(parents=True, exist_ok=True)
+    variants = [item.strip() for item in args.variants.split(",") if item.strip()]
+    reports = {variant: benchmark_variant(snapshot_dir, args, variant) for variant in variants}
+    comparison: dict[str, Any] = {"schema_version": 2, "snapshot": str(snapshot_dir), "variants": {}, "selection": {}}
+    for variant, report in reports.items():
+        comparison["variants"][variant] = {"cold": report["batch"]["cold_summary"], "hot": report["batch"]["hot_summary"], "report": report}
+    if reports:
+        fastest = min(reports, key=lambda variant: reports[variant]["batch"]["hot_summary"]["median_ms"])
+        comparison["selection"] = {"fastest_hot_median": fastest, "reason": "performance candidate only; reconcile is still required"}
+    write_json(output / "comparison.json", comparison)
+    lines = ["# Ranking Lab 实验对比", "", "| variant | cold median ms | cold P95 ms | hot median ms | hot P95 ms |", "| --- | ---: | ---: | ---: | ---: |"]
+    for variant, item in comparison["variants"].items():
+        lines.append(f"| {variant} | {item['cold']['median_ms']:.2f} | {item['cold']['p95_ms']:.2f} | {item['hot']['median_ms']:.2f} | {item['hot']['p95_ms']:.2f} |")
+    lines.extend(["", f"最快热态中位数候选：{comparison['selection'].get('fastest_hot_median', '无')}。此结果不替代逐字段对账。"])
+    write_text(output / "comparison.md", "\n".join(lines) + "\n")
+    print(json.dumps(comparison, ensure_ascii=False, indent=2, default=str))
+    return 0
 
 def add_range_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--start", type=parse_epoch, required=True, help="报告起始时间，Unix 秒，闭区间")
@@ -867,6 +1583,11 @@ def add_query_args(parser: argparse.ArgumentParser, include_scope: bool = True) 
     parser.add_argument("--limit", type=int, default=0, help="0 表示返回全部分组")
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--include-models", action="store_true")
+    parser.add_argument("--variant", choices=VARIANTS, default="a")
+    parser.add_argument("--timezone", default="UTC")
+    parser.add_argument("--permission-scope", default="offline")
+    parser.add_argument("--authorization-version", default="offline")
+    parser.add_argument("--statistics-rule-version", default="ranking-v1")
     add_runtime_args(parser)
 
 
@@ -883,8 +1604,9 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--force", action="store_true")
     item.set_defaults(func=snapshot)
 
-    item = sub.add_parser("prepare", help="生成窄列明细和请求事实表")
+    item = sub.add_parser("prepare", help="生成窄列明细、排序、分区、宽事实和日级候选")
     item.add_argument("--snapshot", required=True)
+    item.add_argument("--timezone", default="UTC")
     item.add_argument("--force", action="store_true")
     item.set_defaults(func=prepare)
 
@@ -897,10 +1619,37 @@ def build_parser() -> argparse.ArgumentParser:
     item = sub.add_parser("benchmark", help="执行冷态和热态完整查询测试")
     item.add_argument("--snapshot", required=True)
     add_query_args(item)
+    item.add_argument("--variants", help="逗号分隔的实验变体，覆盖 --variant")
     item.add_argument("--cold-runs", type=int, default=3)
     item.add_argument("--hot-runs", type=int, default=3)
     item.add_argument("--output")
     item.set_defaults(func=benchmark)
+
+    item = sub.add_parser("profile", help="生成 EXPLAIN ANALYZE 和 JSON 算子报告")
+    item.add_argument("--snapshot", required=True)
+    add_query_args(item)
+    item.add_argument("--output")
+    item.set_defaults(func=profile)
+
+    item = sub.add_parser("simulate", help="模拟独立连接、跨请求窗口和结果缓存")
+    item.add_argument("--snapshot", required=True)
+    add_query_args(item)
+    item.add_argument("--sequence", default=",".join(SCOPES))
+    item.add_argument("--cache-dir", required=True)
+    item.add_argument("--ttl-seconds", type=int, default=600)
+    item.add_argument("--max-entries", type=int, default=64)
+    item.add_argument("--singleflight-timeout", type=float, default=300.0)
+    item.add_argument("--output", required=True)
+    item.set_defaults(func=simulate)
+
+    item = sub.add_parser("compare", help="运行多变体矩阵并生成 JSON/Markdown 报告")
+    item.add_argument("--snapshot", required=True)
+    add_query_args(item)
+    item.add_argument("--variants", default=",".join(VARIANTS))
+    item.add_argument("--cold-runs", type=int, default=3)
+    item.add_argument("--hot-runs", type=int, default=3)
+    item.add_argument("--output")
+    item.set_defaults(func=compare)
 
     item = sub.add_parser("reconcile", help="对账 PostgreSQL 与 DuckDB JSON 结果")
     item.add_argument("--postgres", required=True, help="PostgreSQL 基线结果文件或目录")
