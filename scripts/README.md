@@ -40,3 +40,7 @@ autovacuum 参数、连接池或 PostgreSQL `/dev/shm` 的动作都会逐项确�
 所有独立运维脚本都使用分类目录中的正式路径。原来散落在
 `scripts/<name>` 的兼容入口已移除，crontab、运维手册和人工命令应改用本目录
 列出的新路径；管理功能统一通过根目录的 `manage.sh` 调用。
+
+## 镜像/停服检修
+
+`maintenance/new-api-pg-verified-maintenance.sh` 只执行已在镜像验证的普通 `VACUUM` 和 `ANALYZE public.logs (request_id)`；默认只读预检，实际操作需停服确认和显式参数。适用范围、证据、回滚边界见 `docs/maintenance/2026-11-27-PG维护测试报告与检修手册.md`。
