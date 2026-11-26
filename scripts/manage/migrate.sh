@@ -8,7 +8,7 @@ set -euo pipefail
 # =============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$PROJECT_DIR"
 
 # 加载公共函数库
@@ -52,7 +52,7 @@ detect_migrate_platform() {
 }
 
 # ── gum 依赖检测与安装（调用 common.sh 统一版本）──
-# ensure_gum() 已移至 scripts/common.sh
+# ensure_gum() 已移至 scripts/manage/common.sh
 
 # ── jq 依赖检测 ──
 ensure_jq() {

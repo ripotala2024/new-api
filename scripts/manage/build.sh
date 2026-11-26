@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/build.sh — 构建与编译
+# scripts/manage/build.sh — 构建与编译
 
 # --- panel 镜像构建 ---
 panel_build() {

@@ -1,1 +1,0 @@
-# 兼容入口：说明已移动到 scripts/maintenance/pg-purge-user39.NOTES.md\n\n请阅读 [pg-purge-user39.NOTES.md](./maintenance/pg-purge-user39.NOTES.md)。\n
