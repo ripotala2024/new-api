@@ -27,7 +27,7 @@
 --   - 仅更新 NULL 值（已有值不重复处理）
 --
 -- 使用方法：
---   psql -h <host> -p <port> -U <user> -d <database> -f migrate_materialized_columns.sql
+--   psql -h <host> -p <port> -U <user> -d <database> -f database/migrate_materialized_columns.sql
 --
 -- ================================================================
 

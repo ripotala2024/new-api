@@ -8,12 +8,12 @@
 # 由系统 crontab 调度(凌晨 4 点),非交互运行。
 #
 # 用法:
-#   直接运行:  ./newapi-pg-backup.sh
+#   直接运行:  ./scripts/backup/newapi-pg-backup.sh
 #   定时任务:  crontab 加入一行(每天 04:07 执行)
-#     7 4 * * * /path/to/newapi-pg-backup.sh >> /root/backup/newapi/cron.log 2>&1
+#     7 4 * * * /path/to/repo/scripts/backup/newapi-pg-backup.sh >> /root/backup/newapi/cron.log 2>&1
 #
 # 在不同主机复用时,可用环境变量覆盖默认配置,例如:
-#   NAMESPACE=other-ns PG_DB=mydb BACKUP_DIR=/data/backup RETENTION_DAYS=30 ./newapi-pg-backup.sh
+#   NAMESPACE=other-ns PG_DB=mydb BACKUP_DIR=/data/backup RETENTION_DAYS=30 ./scripts/backup/newapi-pg-backup.sh
 set -euo pipefail
 
 # ---- 配置(均可通过环境变量覆盖,便于在不同主机复用)----

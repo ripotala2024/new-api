@@ -1,7 +1,15 @@
 import unittest
 import threading
 
-from ranking_lab import normalized_request_key, reconcile_scope, scalar_equal
+from ranking_lab import (
+    DIAGNOSTIC_FIELDS,
+    aggregate_sql,
+    normalized_request_key,
+    reconcile_scope,
+    scalar_equal,
+    stable_order_clause,
+    stable_result_sort_key,
+)
 
 
 class RankingLabTest(unittest.TestCase):
@@ -25,6 +33,79 @@ class RankingLabTest(unittest.TestCase):
         right = {"scope": "group", "rows": [{"group_name": "g", "quota": 1}]}
         report = reconcile_scope("group", left, right, 1e-6, 1e-9)
         self.assertTrue(any(item.get("kind") == "duplicate_key" for item in report["differences"]))
+
+    def test_diagnostic_fields_are_separate_from_business_reconcile(self):
+        diagnostic_values_left = {
+            "error_attempt_count": 1,
+            "missing_id_error_count": 0,
+            "retry_failed_request_count": 1,
+            "retry_success_request_count": 0,
+            "single_failure_request_count": 1,
+        }
+        diagnostic_values_right = {
+            "error_attempt_count": 2,
+            "missing_id_error_count": 1,
+            "retry_failed_request_count": 2,
+            "retry_success_request_count": 1,
+            "single_failure_request_count": 0,
+        }
+        left = {
+            "scope": "channel",
+            "rows": [{"channel_id": 1, "channel_name": "a", "quota": 10, **diagnostic_values_left}],
+        }
+        right = {
+            "scope": "channel",
+            "rows": [{"channel_id": 1, "channel_name": "a", "quota": 10, **diagnostic_values_right}],
+        }
+        report = reconcile_scope("channel", left, right, 1e-6, 1e-9)
+        self.assertEqual(report["difference_count"], 0)
+        self.assertEqual(report["business_difference_count"], 0)
+        self.assertEqual(report["diagnostic_difference_count"], 5)
+        self.assertEqual(
+            {item["field"] for item in report["diagnostic_differences"]},
+            set(diagnostic_values_left),
+        )
+
+    def test_ordering_is_reported_without_failing_business_reconcile(self):
+        left = {
+            "scope": "channel",
+            "rows": [
+                {"channel_id": 2, "channel_name": "b", "quota": 10},
+                {"channel_id": 1, "channel_name": "a", "quota": 10},
+            ],
+        }
+        right = {
+            "scope": "channel",
+            "rows": [
+                {"channel_id": 1, "channel_name": "a", "quota": 10},
+                {"channel_id": 2, "channel_name": "b", "quota": 10},
+            ],
+        }
+        report = reconcile_scope("channel", left, right, 1e-6, 1e-9)
+        self.assertEqual(report["difference_count"], 0)
+        self.assertEqual(report["ordering_difference_count"], 0)
+        self.assertGreater(report["source_ordering_difference_count"], 0)
+
+    def test_stable_sort_preserves_numeric_identifier_order(self):
+        rows = [
+            {"channel_id": 10, "channel_name": "ten", "quota": 1},
+            {"channel_id": 2, "channel_name": "two", "quota": 1},
+        ]
+        ordered = sorted(rows, key=lambda row: stable_result_sort_key("channel", row))
+        self.assertEqual([row["channel_id"] for row in ordered], [2, 10])
+
+    def test_scope_order_contract_is_explicit_for_all_dimensions(self):
+        expected = {
+            "user": "quota DESC, user_id ASC NULLS LAST, username ASC NULLS LAST",
+            "token": "quota DESC, token_id ASC NULLS LAST, token_name ASC NULLS LAST, username ASC NULLS LAST, group_name ASC NULLS LAST",
+            "group": "quota DESC, group_name ASC NULLS LAST",
+            "model": "quota DESC, model_name ASC NULLS LAST",
+            "channel": "quota DESC, channel_id ASC NULLS LAST, channel_name ASC NULLS LAST",
+        }
+        for scope, order in expected.items():
+            self.assertEqual(stable_order_clause(scope), order)
+            self.assertIn(f"ORDER BY {order}", aggregate_sql(scope, 0))
+        self.assertIn("error_attempt_count", DIAGNOSTIC_FIELDS)
 
     def test_cache_key_separates_permission_and_variant(self):
         from ranking_lab import QueryParams, ResultCache, cache_result_key, cache_window_key

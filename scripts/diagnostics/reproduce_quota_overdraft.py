@@ -22,14 +22,14 @@ New API 超额消费 (Quota Overdraft) 复现与验证脚本
 用法
 ----
 # 基本用法（使用 gpt-3.5-turbo，并发 20 个请求）
-python3 scripts/reproduce_quota_overdraft.py \\
+python3 scripts/diagnostics/reproduce_quota_overdraft.py \\
     --url http://localhost:3000 \\
     --admin-user root \\
     --admin-pass your_password \\
     --model gpt-3.5-turbo
 
 # 自定义并发和额度
-python3 scripts/reproduce_quota_overdraft.py \\
+python3 scripts/diagnostics/reproduce_quota_overdraft.py \\
     --url http://localhost:3000 \\
     --admin-user root \\
     --admin-pass your_password \\
@@ -39,7 +39,7 @@ python3 scripts/reproduce_quota_overdraft.py \\
     --max-tokens 1
 
 # 跳过清理（方便事后查看测试用户状态）
-python3 scripts/reproduce_quota_overdraft.py ... --no-cleanup
+python3 scripts/diagnostics/reproduce_quota_overdraft.py ... --no-cleanup
 """
 
 import argparse

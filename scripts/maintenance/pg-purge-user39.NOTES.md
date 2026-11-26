@@ -1,6 +1,6 @@
 # PG 大批量删除与磁盘空间回收说明
 
-配套脚本:`scripts/pg-purge-user39.sh`(删除 id=39 智源用户的日志/令牌/账号)。
+配套脚本:`scripts/maintenance/pg-purge-user39.sh`(删除 id=39 智源用户的日志/令牌/账号)。
 
 本文记录一个容易踩坑的关键点:**PostgreSQL 删除数据后,磁盘空间不会自动变小。**
 

@@ -2,10 +2,10 @@
 # fetch-self-ranking.sh — 批量拉取 /api/log/self/ranking 并保留完整请求日志
 #
 # 用法：
-#   ./scripts/fetch-self-ranking.sh                          # 默认 10-20 ~ 10-27
-#   ./scripts/fetch-self-ranking.sh 2026-10-20 2026-10-27
-#   SCOPE=model ./scripts/fetch-self-ranking.sh              # 换维度
-#   INCLUDE_MODELS=true ./scripts/fetch-self-ranking.sh      # 带模型明细
+#   ./scripts/diagnostics/fetch-self-ranking.sh                          # 默认 10-20 ~ 10-27
+#   ./scripts/diagnostics/fetch-self-ranking.sh 2026-10-20 2026-10-27
+#   SCOPE=model ./scripts/diagnostics/fetch-self-ranking.sh              # 换维度
+#   INCLUDE_MODELS=true ./scripts/diagnostics/fetch-self-ranking.sh      # 带模型明细
 #
 # 凭据取自项目根 .env：RANKING_ACCESS_TOKEN / RANKING_USER_ID
 #
@@ -13,7 +13,7 @@
 # 429 退避重试。
 set -uo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 
 BASE_URL="${BASE_URL:-https://zyapi.xmsxb.com}"
 START="${1:-2026-10-20}"

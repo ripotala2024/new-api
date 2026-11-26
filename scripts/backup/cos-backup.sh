@@ -4,16 +4,16 @@ set -euo pipefail
 # ============================================================
 # COS 备份上传脚本
 # 调用 manage.sh export 导出数据库，然后上传到腾讯云 COS
-# 用法: bash scripts/cos-backup.sh
+# 用法: bash scripts/backup/cos-backup.sh
 # ============================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$PROJECT_DIR"
 
 # 加载 .env 和公共配置
 [[ -f "$PROJECT_DIR/.env" ]] && { set -a; source "$PROJECT_DIR/.env"; set +a; }
-source "$SCRIPT_DIR/common.sh"
+source "$PROJECT_DIR/scripts/common.sh"
 
 # --- 前置检查 ---
 if ! command -v coscli &>/dev/null; then

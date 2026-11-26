@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/cluster.sh — k3s + k3d 集群管理
+# scripts/manage/cluster.sh — k3s + k3d 集群管理
 
 # === k3s 升级/回滚/扩缩容/日志 ===
 

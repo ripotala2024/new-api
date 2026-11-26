@@ -2,15 +2,15 @@
 # test-self-ranking.sh — GET /api/log/self/ranking 接口验收
 #
 # 用法：
-#   ./scripts/test-self-ranking.sh              # 查 zyapi，今天
-#   ./scripts/test-self-ranking.sh 2026-08-19   # 指定日期
+#   ./scripts/diagnostics/test-self-ranking.sh              # 查 zyapi，今天
+#   ./scripts/diagnostics/test-self-ranking.sh 2026-08-19   # 指定日期
 #
 # 凭据从项目根 .env 读取（.env 已在 .gitignore 中），需要两项：
 #   RANKING_ACCESS_TOKEN=<个人设置页生成的系统访问令牌，不是渠道令牌 sk-xxx>
 #   RANKING_USER_ID=<该令牌对应的用户 id>
 set -uo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 
 BASE_URL="${BASE_URL:-https://zyapi.xmsxb.com}"
 DAY="${1:-$(date +%F)}"

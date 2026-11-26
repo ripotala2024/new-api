@@ -28,6 +28,34 @@ from zoneinfo import ZoneInfo
 SCOPES = ("user", "token", "group", "model", "channel")
 VARIANTS = ("a", "b", "c0", "c1", "c2", "d1", "d2", "f")
 
+# These request-level fields were added while validating the request-fact
+# model.  They are useful diagnostics, but they are not part of the current
+# Go RankingItem/ModelDetail business contract.  Keep them in the result JSON
+# so that a test run can inspect the semantics, while keeping them out of the
+# formal PostgreSQL/DuckDB business reconciliation.
+DIAGNOSTIC_FIELDS = frozenset(
+    {
+        "error_attempt_count",
+        "missing_id_error_count",
+        "retry_failed_request_count",
+        "retry_success_request_count",
+        "single_failure_request_count",
+    }
+)
+
+
+# Every ranking scope is ordered by the same primary metric and then by all
+# of its business key columns.  The explicit NULLS LAST and ASC clauses make
+# ties deterministic in both DuckDB and the PostgreSQL reference exporter,
+# which is required for stable LIMIT/OFFSET pages.
+SCOPE_TIE_BREAKERS: dict[str, tuple[str, ...]] = {
+    "user": ("user_id", "username"),
+    "token": ("token_id", "token_name", "username", "group_name"),
+    "group": ("group_name",),
+    "model": ("model_name",),
+    "channel": ("channel_id", "channel_name"),
+}
+
 # ``ranking_raw.parquet`` is the audit source of truth.  Keep every persisted
 # PostgreSQL ``logs`` column that is present in model.Log, including columns
 # that are not needed by the five ranking aggregates.  ``channel_name`` is a
@@ -543,21 +571,31 @@ def prepare(args: argparse.Namespace) -> int:
 
 
 def scope_columns(scope: str) -> list[str]:
-    if scope == "user":
-        return ["user_id", "username"]
-    if scope == "token":
-        return ["token_id", "token_name", "username", "group_name"]
-    if scope == "group":
-        return ["group_name"]
-    if scope == "model":
-        return ["model_name"]
-    if scope == "channel":
-        return ["channel_id", "channel_name"]
-    raise ValueError(f"不支持的排行维度: {scope}")
+    try:
+        return list(SCOPE_TIE_BREAKERS[scope])
+    except KeyError as exc:
+        raise ValueError(f"不支持的排行维度: {scope}") from exc
 
 
 def result_key(scope: str, row: dict[str, Any]) -> tuple[Any, ...]:
     return tuple(row.get(key) for key in scope_columns(scope))
+
+
+def stable_order_clause(scope: str, qualifier: str | None = None) -> str:
+    """Return the shared, deterministic ordering contract for a scope.
+
+    ``qualifier`` is used by the model-detail query where the ranking source
+    is explicitly aliased.  Ranking rows themselves select the key columns as
+    aliases, so the unqualified form is used there and in the daily rollup.
+    """
+
+    if scope not in SCOPE_TIE_BREAKERS:
+        raise ValueError(f"不支持的排行维度: {scope}")
+    prefix = f"{qualifier}." if qualifier else ""
+    tie_breakers = ", ".join(
+        f"{prefix}{field} ASC NULLS LAST" for field in SCOPE_TIE_BREAKERS[scope]
+    )
+    return f"quota DESC, {tie_breakers}"
 
 
 def build_filters(params: QueryParams) -> tuple[str, list[Any]]:
@@ -574,16 +612,7 @@ def build_filters(params: QueryParams) -> tuple[str, list[Any]]:
 
 def aggregate_sql(scope: str, limit: int, relation: str = "window_events") -> str:
     groups = ", ".join(scope_columns(scope))
-    if scope == "user":
-        order = "quota DESC, user_id NULLS LAST, username NULLS LAST"
-    elif scope == "token":
-        order = "quota DESC, token_id NULLS LAST, token_name NULLS LAST, group_name NULLS LAST"
-    elif scope == "group":
-        order = "quota DESC, group_name NULLS LAST"
-    elif scope == "model":
-        order = "quota DESC, model_name NULLS LAST"
-    else:
-        order = "quota DESC, channel_id NULLS LAST, channel_name NULLS LAST"
+    order = stable_order_clause(scope)
     limit_sql = "" if limit <= 0 else " LIMIT ? OFFSET ?"
     return f"""
         SELECT
@@ -777,13 +806,7 @@ def query_daily(conn: Any, params: QueryParams) -> tuple[list[dict[str, Any]], d
         filter_values.append(params.user_id)
     where = " AND ".join(filters)
     coalesced = ", ".join(f"COALESCE(a.{field}, r.{field}) AS {field}" for field in groups)
-    order = {
-        "user": "quota DESC, user_id NULLS LAST, username NULLS LAST",
-        "token": "quota DESC, token_id NULLS LAST, token_name NULLS LAST, group_name NULLS LAST",
-        "group": "quota DESC, group_name NULLS LAST",
-        "model": "quota DESC, model_name NULLS LAST",
-        "channel": "quota DESC, channel_id NULLS LAST, channel_name NULLS LAST",
-    }[params.scope]
+    order = stable_order_clause(params.scope)
     limit_sql = "" if params.limit <= 0 else " LIMIT ? OFFSET ?"
     started = time.perf_counter()
     query = f"""
@@ -955,7 +978,9 @@ def query_model_details(conn: Any, params: QueryParams, ranking_rows: list[dict[
          AND e.username IS NOT DISTINCT FROM s.username
          AND e.group_name IS NOT DISTINCT FROM s.group_name
         GROUP BY e.token_id, e.token_name, e.username, e.group_name, e.model_name
-        ORDER BY quota DESC, e.token_id NULLS LAST, e.model_name NULLS LAST
+        ORDER BY quota DESC, e.token_id ASC NULLS LAST, e.token_name ASC NULLS LAST,
+            e.username ASC NULLS LAST, e.group_name ASC NULLS LAST,
+            e.model_name ASC NULLS LAST
         """
     )
     details = [row_to_dict(cursor.description, row) for row in cursor.fetchall()]
@@ -1131,12 +1156,47 @@ def scalar_equal(left: Any, right: Any, absolute: float, relative: float) -> boo
     return left == right
 
 
+def _stable_value(value: Any) -> tuple[int, int, Any]:
+    """Make nullable identifiers comparable across PG and DuckDB JSON.
+
+    Numeric PostgreSQL/DuckDB identifiers must retain numeric ordering (10
+    after 2), while text identifiers use lexical ordering.  The type marker
+    keeps mixed or legacy exports comparable without relying on Python's
+    cross-type comparison rules.
+    """
+
+    if value is None:
+        return (1, 0, "")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return (0, 0, float(value))
+    return (0, 1, str(value))
+
+
+def stable_result_sort_key(scope: str, row: dict[str, Any]) -> tuple[Any, ...]:
+    """Sort one result page using the SQL ranking order contract."""
+
+    quota = row.get("quota")
+    if isinstance(quota, int) and not isinstance(quota, bool):
+        numeric_quota: int | float = quota
+    else:
+        try:
+            numeric_quota = float(quota or 0)
+        except (TypeError, ValueError):
+            numeric_quota = 0.0
+    return (-numeric_quota, *(_stable_value(row.get(field)) for field in SCOPE_TIE_BREAKERS[scope]))
+
+
+def _canonical_row_sort_key(row: dict[str, Any]) -> str:
+    return json.dumps(row, ensure_ascii=False, sort_keys=True, default=str, separators=(",", ":"))
+
+
 def compare_rows(
     left_rows: list[dict[str, Any]],
     right_rows: list[dict[str, Any]],
     key_fields: tuple[str, ...],
     absolute: float,
     relative: float,
+    fields: Iterable[str] | None = None,
 ) -> list[dict[str, Any]]:
     def grouped(rows: list[dict[str, Any]]) -> dict[tuple[Any, ...], list[dict[str, Any]]]:
         result: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
@@ -1148,13 +1208,19 @@ def compare_rows(
     right_by_key = grouped(right_rows)
     keys = sorted(set(left_by_key) | set(right_by_key), key=str)
     differences: list[dict[str, Any]] = []
-    fields = sorted(
-        {field for rows in left_by_key.values() for row in rows for field in row}
-        | {field for rows in right_by_key.values() for row in rows for field in row}
-    )
+    if fields is None:
+        compare_fields = sorted(
+            {field for rows in left_by_key.values() for row in rows for field in row}
+            | {field for rows in right_by_key.values() for row in rows for field in row}
+        )
+    else:
+        compare_fields = sorted(set(fields))
     for key in keys:
-        lrows = left_by_key.get(key, [])
-        rrows = right_by_key.get(key, [])
+        # Ordering should never decide which duplicate row is compared to
+        # which.  Canonicalizing duplicate groups also makes the output
+        # reproducible when a source exporter omitted a tie-breaker.
+        lrows = sorted(left_by_key.get(key, []), key=_canonical_row_sort_key)
+        rrows = sorted(right_by_key.get(key, []), key=_canonical_row_sort_key)
         if len(lrows) > 1:
             differences.append({"key": key, "kind": "duplicate_key", "side": "left", "count": len(lrows)})
         if len(rrows) > 1:
@@ -1163,7 +1229,7 @@ def compare_rows(
             differences.append({"key": key, "kind": "missing_row", "left": lrows or None, "right": rrows or None})
             continue
         for index, (lrow, rrow) in enumerate(zip(lrows, rrows)):
-            for field in fields:
+            for field in compare_fields:
                 if field in key_fields:
                     continue
                 if not scalar_equal(lrow.get(field), rrow.get(field), absolute, relative):
@@ -1174,14 +1240,38 @@ def compare_rows(
 
 
 def reconcile_scope(scope: str, left: dict[str, Any], right: dict[str, Any], absolute: float, relative: float) -> dict[str, Any]:
-    key_fields = {
-        "user": ("user_id", "username"),
-        "token": ("token_id", "token_name", "username", "group_name"),
-        "group": ("group_name",),
-        "model": ("model_name",),
-        "channel": ("channel_id", "channel_name"),
-    }[scope]
-    differences = compare_rows(left.get("rows", []), right.get("rows", []), key_fields, absolute, relative)
+    key_fields = tuple(scope_columns(scope))
+    business_fields = sorted(
+        (
+            {field for row in left.get("rows", []) for field in row}
+            | {field for row in right.get("rows", []) for field in row}
+        )
+        - DIAGNOSTIC_FIELDS
+    )
+    differences = compare_rows(
+        left.get("rows", []),
+        right.get("rows", []),
+        key_fields,
+        absolute,
+        relative,
+        fields=business_fields,
+    )
+    # The five request-level fields are deliberately retained in each result
+    # JSON, but reported in a separate section.  A mismatch here is evidence
+    # for debugging the request-fact implementation and must not turn a
+    # formally equal Go RankingItem reconciliation into a business failure.
+    diagnostic_differences = [
+        item
+        for item in compare_rows(
+            left.get("rows", []),
+            right.get("rows", []),
+            key_fields,
+            absolute,
+            relative,
+            fields=DIAGNOSTIC_FIELDS,
+        )
+        if "field" in item
+    ]
     detail_differences: list[dict[str, Any]] = []
     if scope == "token":
         detail_differences = compare_rows(
@@ -1191,18 +1281,55 @@ def reconcile_scope(scope: str, left: dict[str, Any], right: dict[str, Any], abs
             absolute,
             relative,
         )
-    left_order = [tuple(row.get(field) for field in key_fields) for row in left.get("rows", [])]
-    right_order = [tuple(row.get(field) for field in key_fields) for row in right.get("rows", [])]
-    # Ordering is only meaningful after the result cardinality is aligned;
-    # missing/extra rows are reported separately above.
-    if len(left_order) == len(right_order) and left_order != right_order:
-        differences.append({"kind": "ordering", "left": left_order, "right": right_order})
+    left_rows = left.get("rows", [])
+    right_rows = right.get("rows", [])
+    left_order = [result_key(scope, row) for row in left_rows]
+    right_order = [result_key(scope, row) for row in right_rows]
+    expected_left_order = [
+        result_key(scope, row) for row in sorted(left_rows, key=lambda row: stable_result_sort_key(scope, row))
+    ]
+    expected_right_order = [
+        result_key(scope, row) for row in sorted(right_rows, key=lambda row: stable_result_sort_key(scope, row))
+    ]
+    # Compare canonical stable order, so a legacy reference file that was
+    # emitted without the tie-breaker cannot turn an otherwise equal page into
+    # a business mismatch. Keep source-order evidence separately so the report
+    # still tells the operator that the old exporter needs regeneration.
+    ordering_differences: list[dict[str, Any]] = []
+    source_ordering_differences: list[dict[str, Any]] = []
+    canonical_left_order = expected_left_order
+    canonical_right_order = expected_right_order
+    if canonical_left_order != canonical_right_order:
+        ordering_differences.append(
+            {"kind": "ordering", "left": canonical_left_order, "right": canonical_right_order}
+        )
+    if left_order != right_order:
+        source_ordering_differences.append(
+            {"kind": "source_ordering", "left": left_order, "right": right_order}
+        )
+    if left_order != expected_left_order or right_order != expected_right_order:
+        source_ordering_differences.append(
+            {
+                "kind": "unstable_order",
+                "left_is_stable": left_order == expected_left_order,
+                "right_is_stable": right_order == expected_right_order,
+                "expected_left": expected_left_order,
+                "expected_right": expected_right_order,
+            }
+        )
     return {
         "scope": scope,
-        "left_rows": len(left.get("rows", [])),
-        "right_rows": len(right.get("rows", [])),
+        "left_rows": len(left_rows),
+        "right_rows": len(right_rows),
         "difference_count": len(differences) + len(detail_differences),
+        "business_difference_count": len(differences) + len(detail_differences),
+        "diagnostic_difference_count": len(diagnostic_differences),
+        "ordering_difference_count": len(ordering_differences),
+        "source_ordering_difference_count": len(source_ordering_differences),
         "differences": differences,
+        "diagnostic_differences": diagnostic_differences,
+        "ordering_differences": ordering_differences,
+        "source_ordering_differences": source_ordering_differences,
         "model_detail_difference_count": len(detail_differences),
         "model_detail_differences": detail_differences,
     }
@@ -1215,7 +1342,17 @@ def reconcile(args: argparse.Namespace) -> int:
     reports = []
     for scope in scopes:
         if scope not in left_files or scope not in right_files:
-            reports.append({"scope": scope, "difference_count": 1, "kind": "missing_scope"})
+            reports.append(
+                {
+                    "scope": scope,
+                    "difference_count": 1,
+                    "business_difference_count": 1,
+                    "diagnostic_difference_count": 0,
+                    "ordering_difference_count": 0,
+                    "source_ordering_difference_count": 0,
+                    "kind": "missing_scope",
+                }
+            )
             continue
         reports.append(
             reconcile_scope(
@@ -1226,7 +1363,21 @@ def reconcile(args: argparse.Namespace) -> int:
                 args.relative_tolerance,
             )
         )
-    report = {"schema_version": 2, "scopes": reports, "difference_count": sum(item.get("difference_count", 0) for item in reports), "tolerances": {"absolute": args.absolute_tolerance, "relative": args.relative_tolerance}}
+    report = {
+        "schema_version": 3,
+        "field_contract": {
+            "diagnostic_fields": sorted(DIAGNOSTIC_FIELDS),
+            "diagnostic_fields_are_business_output": False,
+            "ordering_is_reported_separately": True,
+        },
+        "scopes": reports,
+        "difference_count": sum(item.get("business_difference_count", item.get("difference_count", 0)) for item in reports),
+        "business_difference_count": sum(item.get("business_difference_count", item.get("difference_count", 0)) for item in reports),
+        "diagnostic_difference_count": sum(item.get("diagnostic_difference_count", 0) for item in reports),
+        "ordering_difference_count": sum(item.get("ordering_difference_count", 0) for item in reports),
+        "source_ordering_difference_count": sum(item.get("source_ordering_difference_count", 0) for item in reports),
+        "tolerances": {"absolute": args.absolute_tolerance, "relative": args.relative_tolerance},
+    }
     output = pathlib.Path(args.output).resolve()
     write_json(output, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/registry.sh — 镜像仓库管理
+# scripts/manage/registry.sh — 镜像仓库管理
 
 registry_check_env() {
     local missing=()

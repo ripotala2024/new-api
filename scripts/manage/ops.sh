@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/ops.sh — 运维工具
+# scripts/manage/ops.sh — 运维工具
 
 detect_db_type() {
     # 从 docker-compose.yml 检测数据库类型

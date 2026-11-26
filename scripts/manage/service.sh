@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/service.sh — 服务管理
+# scripts/manage/service.sh — 服务管理
 
 # === dev 模式 ===
 

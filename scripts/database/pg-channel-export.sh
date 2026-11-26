@@ -119,7 +119,7 @@ export_channels() {
 
 usage() {
   cat <<'EOF'
-用法: scripts/pg-channel-export.sh [outfile] [--help]
+用法: scripts/database/pg-channel-export.sh [outfile] [--help]
 
 渠道数据导出工具: 导出 channels/abilities 表为 SQL.gz 压缩包
 
@@ -135,10 +135,10 @@ usage() {
 
 示例:
   # 本地 docker 导出
-  ./scripts/pg-channel-export.sh data/channels-lingmiao-edited.sql.gz
+  ./scripts/database/pg-channel-export.sh data/channels-lingmiao-edited.sql.gz
 
   # k3s 生产环境导出
-  PG_BACKEND=k3s ./scripts/pg-channel-export.sh data/channels-prod.sql.gz
+  PG_BACKEND=k3s ./scripts/database/pg-channel-export.sh data/channels-prod.sql.gz
 EOF
 }
 

@@ -13,7 +13,7 @@ cd "$SCRIPT_DIR"
 [[ -f "$SCRIPT_DIR/.env" ]] && { set -a; source "$SCRIPT_DIR/.env"; set +a; }
 
 # 加载子脚本
-for f in "$SCRIPT_DIR"/scripts/{common,service,build,ops,cluster,registry}.sh; do
+for f in "$SCRIPT_DIR"/scripts/manage/{common,service,build,ops,cluster,registry}.sh; do
     source "$f"
 done
 
@@ -210,7 +210,7 @@ main() {
             ;;
 
         migrate)
-            bash "$SCRIPT_DIR/scripts/migrate.sh"
+            bash "$SCRIPT_DIR/scripts/manage/migrate.sh"
             ;;
 
         registry)

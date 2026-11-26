@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-# new-api 清理期间监控脚本(配合 pg-purge-user39.sh 使用)
+# new-api 清理期间监控脚本(配合 scripts/maintenance/pg-purge-user39.sh 使用)
 #
 #   在 tmux 中长时间运行,每分钟采集一次并写入日志文件,
 #   人不用一直盯屏,清理完成后可回看日志核对全程是否稳定。
@@ -159,7 +159,7 @@ collect_once() {
 
 usage() {
   cat <<'EOF'
-用法: scripts/pg-purge-monitor.sh [--help]
+用法: scripts/maintenance/pg-purge-monitor.sh [--help]
 
 清理期间监控脚本,建议在 tmux 中运行。每分钟采集一次并写入日志:
   · PG 数据盘使用率 + pg_wal 大小
@@ -181,7 +181,7 @@ usage() {
 
 tmux 用法示例:
   tmux new -s purge-mon
-  ./scripts/pg-purge-monitor.sh
+  ./scripts/maintenance/pg-purge-monitor.sh
   # Ctrl-b d 脱离,tmux attach -t purge-mon 回看
 EOF
 }

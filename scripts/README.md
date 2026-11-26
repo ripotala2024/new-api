@@ -1,0 +1,42 @@
+# scripts 目录
+
+仓库里的脚本按使用目的分组。根目录的 `manage.sh` 是统一管理入口；它加载
+`scripts/manage/` 下的内部模块，其他独立脚本按用途放在对应目录。
+
+## 目录
+
+| 目录 | 用途 | 主要内容 |
+| --- | --- | --- |
+| `backup/` | 备份、归档和对象存储传输 | PostgreSQL 定时备份、COS/OSS 传输、PG 归档基准 |
+| `database/` | 数据库导入、导出和 SQL 维护 | 渠道导入/导出、物化列回填 SQL |
+| `maintenance/` | 生产维护和数据清理 | Kubernetes/PostgreSQL 维护、清理、迁移和监控 |
+| `diagnostics/` | 接口验收、性能诊断和问题复现 | ranking 验收、协议检查、延时和额度问题复现 |
+| `manage/` | `manage.sh` 使用的内部管理模块 | 构建、服务、运维、集群、仓库和迁移逻辑 |
+| `debug/` | 临时或专项调试 | 需要人工确认的专项复现脚本 |
+
+## 常用入口
+
+```bash
+# 管理工具
+./manage.sh --help
+./manage.sh migrate
+
+# PostgreSQL/Kubernetes 维护
+bash scripts/maintenance/new-api-maintenance.sh \
+  --namespace newapi-master
+
+# PostgreSQL 备份
+bash scripts/backup/newapi-pg-backup.sh
+```
+
+维护脚本默认先做只读检查，报告写入
+`./new-api-maintenance-reports/`。涉及 `VACUUM (ANALYZE)`、表级
+autovacuum 参数、连接池或 PostgreSQL `/dev/shm` 的动作都会逐项确认；
+不会读取 Secret 内容，也不提供任意 SQL/shell 入口。使用 `--dry-run`
+可以只查看目标并跳过实际修改。
+
+## 路径约定
+
+所有独立运维脚本都使用分类目录中的正式路径。原来散落在
+`scripts/<name>` 的兼容入口已移除，crontab、运维手册和人工命令应改用本目录
+列出的新路径；管理功能统一通过根目录的 `manage.sh` 调用。
