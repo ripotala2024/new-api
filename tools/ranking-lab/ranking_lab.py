@@ -27,7 +27,45 @@ from zoneinfo import ZoneInfo
 
 SCOPES = ("user", "token", "group", "model", "channel")
 VARIANTS = ("a", "b", "c0", "c1", "c2", "d1", "d2", "f")
-RAW_COLUMNS = (
+
+# ``ranking_raw.parquet`` is the audit source of truth.  Keep every persisted
+# PostgreSQL ``logs`` column that is present in model.Log, including columns
+# that are not needed by the five ranking aggregates.  ``channel_name`` is a
+# read-only projection from channels and ``id_is_display_only`` is API-only,
+# so neither is a logs-table column.  The ranking materialization below still
+# deliberately projects a narrow set for the A/B/C/D/F performance candidates.
+SOURCE_LOG_COLUMNS = (
+    "log_id",
+    "user_id",
+    "created_at",
+    "type",
+    "content",
+    "username",
+    "token_name",
+    "model_name",
+    "quota",
+    "prompt_tokens",
+    "completion_tokens",
+    "use_time",
+    "is_stream",
+    "channel_id",
+    "token_id",
+    "group_name",
+    "ip",
+    "request_id",
+    "upstream_request_id",
+    "other",
+    "usage_backfill_status",
+    "site",
+    "source_id",
+    "frt_ms",
+    "stream_error",
+)
+
+# This is the intentionally narrow typed projection used by the ranking
+# candidates.  It is a projection of SOURCE_LOG_COLUMNS, never a replacement
+# for the full-fidelity raw snapshot.
+RANKING_COLUMNS = (
     "log_id",
     "created_at",
     "type",
@@ -46,6 +84,11 @@ RAW_COLUMNS = (
     "use_time",
     "other",
 )
+
+# Backwards-compatible name used by a few offline callers.  The manifest now
+# exposes both lists so a report cannot confuse the audit snapshot with the
+# ranking projection.
+RAW_COLUMNS = SOURCE_LOG_COLUMNS
 
 
 @dataclass(frozen=True)
@@ -173,25 +216,37 @@ def snapshot(args: argparse.Namespace) -> int:
             f"ATTACH {sql_literal(args.dsn)} AS pg "
             "(TYPE postgres, READ_ONLY, SCHEMA 'public')"
         )
+        # Keep the raw snapshot lossless for offline analysis/reconciliation.
+        # ``channel_name`` is intentionally not selected here: it is a
+        # read-only channels-table projection and is exported separately with
+        # the same snapshot.  ``group`` is aliased to a stable Parquet name.
         select_columns = ", ".join(
             [
                 "id AS log_id",
+                "user_id",
                 "created_at",
                 "type",
-                "site",
-                "request_id",
-                "user_id",
+                "content",
                 "username",
-                "token_id",
                 "token_name",
-                "\"group\" AS group_name",
                 "model_name",
-                "channel_id",
                 "quota",
                 "prompt_tokens",
                 "completion_tokens",
                 "use_time",
+                "is_stream",
+                "channel_id",
+                "token_id",
+                '"group" AS group_name',
+                "ip",
+                "request_id",
+                "upstream_request_id",
                 "other",
+                "usage_backfill_status",
+                "site",
+                "source_id",
+                "frt_ms",
+                "stream_error",
             ]
         )
         export_sql = f"""
@@ -230,7 +285,7 @@ def snapshot(args: argparse.Namespace) -> int:
         check.close()
 
     manifest = {
-        "schema_version": 1,
+        "schema_version": 2,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "source": "postgresql",
         "report_start": args.start,
@@ -238,7 +293,9 @@ def snapshot(args: argparse.Namespace) -> int:
         "export_start": exported_start,
         "export_end": exported_end,
         "guard_days": args.guard_days,
-        "log_columns": list(RAW_COLUMNS),
+        "log_columns": list(SOURCE_LOG_COLUMNS),
+        "ranking_columns": list(RANKING_COLUMNS),
+        "raw_fidelity": "full_logs_projection",
         "row_count": stats[0],
         "min_created_at": stats[1],
         "max_created_at": stats[2],
@@ -267,6 +324,14 @@ def prepare(args: argparse.Namespace) -> int:
     conn = duckdb.connect(str(database_path))
     try:
         raw = sql_literal(str(raw_path))
+        # Keep a native full-fidelity copy for ad-hoc analysis and
+        # log-level reconciliation.  The ranking tables below intentionally
+        # remain narrow so the performance candidates measure the ranking
+        # operators rather than the cost of carrying large audit text columns.
+        conn.execute(
+            f"CREATE OR REPLACE TABLE ranking_log_details AS "
+            f"SELECT * FROM read_parquet({raw})"
+        )
         conn.execute(
             f"""
             CREATE OR REPLACE TABLE ranking_events AS
@@ -425,6 +490,7 @@ def prepare(args: argparse.Namespace) -> int:
             "f": {"kind": "daily", "relation": "daily_additive", "request_relation": "daily_request_states"},
         }
         count = conn.execute("SELECT COUNT(*) FROM ranking_events").fetchone()[0]
+        raw_count = conn.execute("SELECT COUNT(*) FROM ranking_log_details").fetchone()[0]
         facts = conn.execute("SELECT COUNT(*) FROM request_facts").fetchone()[0]
         for variant, entry in variant_manifest.items():
             relation = entry.get("relation")
@@ -454,11 +520,21 @@ def prepare(args: argparse.Namespace) -> int:
         {
             "database": str(database_path),
             "ranking_events_count": count,
+            "ranking_log_details_count": raw_count,
             "request_facts_count": facts,
             "prepared_at": datetime.now(timezone.utc).isoformat(),
             "business_timezone": timezone_name,
             "variants": variant_manifest,
-            "prepared_version": hashlib.sha256((str(database_path) + str(count) + str(facts)).encode()).hexdigest()[:16],
+            "prepared_version": hashlib.sha256(
+                (
+                    str(database_path)
+                    + str(count)
+                    + str(raw_count)
+                    + str(facts)
+                    + str(manifest.get("raw_sha256", ""))
+                    + str(manifest.get("raw_fidelity", ""))
+                ).encode()
+            ).hexdigest()[:16],
         }
     )
     write_manifest(snapshot_dir / "manifest.json", manifest)
