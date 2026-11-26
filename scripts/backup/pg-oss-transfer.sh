@@ -27,14 +27,14 @@
 #     PG_DATA_SUBDIR / PG_UID / PG_GID。
 #
 # 示例:
-#   ./pg-oss-transfer.sh install
-#   ./pg-oss-transfer.sh test                                         # 向导式输入 AK/SK 后自检权限
-#   ./pg-oss-transfer.sh upload  LTAI_xxx  yyy  pg-20260623.tar      # 三参数直传
-#   ./pg-oss-transfer.sh upload                                       # 全向导
-#   ./pg-oss-transfer.sh download                                     # 全向导: 列表选 tar + 自动探测目标
-#   ./pg-oss-transfer.sh download LTAI_xxx yyy pg-20260623.tar "" intranet  # 指定 tar、目标自动探测
-#   ./pg-oss-transfer.sh rollback                                     # 全向导: 选历史备份回滚
-#   ./pg-oss-transfer.sh clean                                        # 清理临时 tar 与历史备份
+#   ./scripts/backup/pg-oss-transfer.sh install
+#   ./scripts/backup/pg-oss-transfer.sh test                                         # 向导式输入 AK/SK 后自检权限
+#   ./scripts/backup/pg-oss-transfer.sh upload  LTAI_xxx  yyy  pg-20260623.tar      # 三参数直传
+#   ./scripts/backup/pg-oss-transfer.sh upload                                       # 全向导
+#   ./scripts/backup/pg-oss-transfer.sh download                                     # 全向导: 列表选 tar + 自动探测目标
+#   ./scripts/backup/pg-oss-transfer.sh download LTAI_xxx yyy pg-20260623.tar "" intranet  # 指定 tar、目标自动探测
+#   ./scripts/backup/pg-oss-transfer.sh rollback                                     # 全向导: 选历史备份回滚
+#   ./scripts/backup/pg-oss-transfer.sh clean                                        # 清理临时 tar 与历史备份
 
 set -euo pipefail
 

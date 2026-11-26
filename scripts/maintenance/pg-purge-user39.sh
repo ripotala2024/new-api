@@ -235,7 +235,7 @@ execute_purge() {
 
 usage() {
   cat <<'EOF'
-用法: scripts/pg-purge-user39.sh [--dry-run] [--help]
+用法: scripts/maintenance/pg-purge-user39.sh [--dry-run] [--help]
 
 彻底删除 id=39(智源/sknie@baai.ac.cn)的日志、令牌、用户账号(不动渠道)。
 生产环境稳定性优先:日志分批小事务删除 + 水位兜底 + 可中断续跑。
@@ -263,13 +263,13 @@ usage() {
 
 示例:
   # 预览(强烈建议先跑)
-  ./scripts/pg-purge-user39.sh --dry-run
+  ./scripts/maintenance/pg-purge-user39.sh --dry-run
 
   # 正式执行(k3s 生产自动检测)
-  ./scripts/pg-purge-user39.sh
+  ./scripts/maintenance/pg-purge-user39.sh
 
   # 更保守的节奏
-  BATCH_SIZE=1000 SLEEP_BETWEEN=0.5 ./scripts/pg-purge-user39.sh
+  BATCH_SIZE=1000 SLEEP_BETWEEN=0.5 ./scripts/maintenance/pg-purge-user39.sh
 
 中断与续跑:
   执行中可随时 Ctrl-C,已提交批次不回滚;重跑脚本会自动从剩余数据继续。

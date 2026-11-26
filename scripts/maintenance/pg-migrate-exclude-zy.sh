@@ -359,7 +359,7 @@ choose_backend() {
 
 usage() {
   cat <<'EOF'
-用法: scripts/pg-migrate-exclude-zy.sh [--dry-run] [--help]
+用法: scripts/maintenance/pg-migrate-exclude-zy.sh [--dry-run] [--help]
 
 向导式 PG 数据迁移工具:导出/导入时排除 id=39(sknie@baai.ac.cn) 用户相关数据。
 

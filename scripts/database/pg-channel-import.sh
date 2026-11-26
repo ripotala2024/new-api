@@ -145,7 +145,7 @@ import_channels() {
 
 usage() {
   cat <<'EOF'
-用法: scripts/pg-channel-import.sh <sqlfile> [--dry-run] [--help]
+用法: scripts/database/pg-channel-import.sh <sqlfile> [--dry-run] [--help]
 
 渠道数据导入工具: 导入 channels/abilities SQL 到数据库
 
@@ -162,10 +162,10 @@ usage() {
 
 示例:
   # 本地 docker 测试
-  ./scripts/pg-channel-import.sh data/channels-lingmiao.sql --dry-run
+  ./scripts/database/pg-channel-import.sh data/channels-lingmiao.sql --dry-run
 
   # k3s 生产环境导入
-  PG_BACKEND=k3s ./scripts/pg-channel-import.sh data/channels-lingmiao-edited.sql.gz
+  PG_BACKEND=k3s ./scripts/database/pg-channel-import.sh data/channels-lingmiao-edited.sql.gz
 EOF
 }
 

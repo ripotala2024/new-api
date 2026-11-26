@@ -153,7 +153,7 @@ execute_cleanup() {
 
 usage() {
   cat <<'EOF'
-用法: scripts/pg-cleanup-drop-zy.sh [--dry-run] [--help]
+用法: scripts/maintenance/pg-cleanup-keep-zy.sh [--dry-run] [--help]
 
 PG 数据库清理工具:删除除 id=39(sknie@baai.ac.cn) 之外的用户数据,生成「灵妙AI-智源站」业务站。
 
@@ -166,10 +166,10 @@ PG 数据库清理工具:删除除 id=39(sknie@baai.ac.cn) 之外的用户数据
 
 示例:
   # 本地 docker 测试
-  ./scripts/pg-cleanup-drop-zy.sh --dry-run
+  ./scripts/maintenance/pg-cleanup-keep-zy.sh --dry-run
 
   # k3s 生产环境
-  PG_BACKEND=k3s NAMESPACE=newapi-master ./scripts/pg-cleanup-drop-zy.sh
+  PG_BACKEND=k3s NAMESPACE=newapi-master ./scripts/maintenance/pg-cleanup-keep-zy.sh
 EOF
 }
 

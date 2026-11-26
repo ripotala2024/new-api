@@ -13,14 +13,14 @@
 #   或改用 pg_basebackup / pg_dump。
 #
 # 用法:
-#   压缩:  ./pg-archive-benchmark.sh compress [-m zstd|gzip|xz] [-l 级别] [-t 线程数] [-o 输出文件] [--stop] [源目录]
-#   解压:  ./pg-archive-benchmark.sh extract  -f 压缩文件 [-C 目标目录]
+#   压缩:  ./scripts/backup/pg-archive-benchmark.sh compress [-m zstd|gzip|xz] [-l 级别] [-t 线程数] [-o 输出文件] [--stop] [源目录]
+#   解压:  ./scripts/backup/pg-archive-benchmark.sh extract  -f 压缩文件 [-C 目标目录]
 #
 # 示例:
-#   ./pg-archive-benchmark.sh compress                       # 默认 zstd -19 多线程,打包 ./data/postgres
-#   ./pg-archive-benchmark.sh compress -m gzip -l 6          # 用 gzip 级别 6
-#   ./pg-archive-benchmark.sh compress --stop                # 先停 postgres 容器保证一致性
-#   ./pg-archive-benchmark.sh extract -f pg-xxx.tar.zst -C /tmp/restore
+#   ./scripts/backup/pg-archive-benchmark.sh compress                       # 默认 zstd -19 多线程,打包 ./data/postgres
+#   ./scripts/backup/pg-archive-benchmark.sh compress -m gzip -l 6          # 用 gzip 级别 6
+#   ./scripts/backup/pg-archive-benchmark.sh compress --stop                # 先停 postgres 容器保证一致性
+#   ./scripts/backup/pg-archive-benchmark.sh extract -f pg-xxx.tar.zst -C /tmp/restore
 
 set -euo pipefail
 

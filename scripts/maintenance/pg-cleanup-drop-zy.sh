@@ -154,7 +154,7 @@ execute_cleanup() {
 
 usage() {
   cat <<'EOF'
-用法: scripts/pg-cleanup-drop-zy.sh [--dry-run] [--help]
+用法: scripts/maintenance/pg-cleanup-drop-zy.sh [--dry-run] [--help]
 
 PG 数据库清理工具:禁用 id=39(sknie@baai.ac.cn) 用户和令牌,生成「灵妙AI」主站。
 
@@ -173,10 +173,10 @@ PG 数据库清理工具:禁用 id=39(sknie@baai.ac.cn) 用户和令牌,生成�
 
 示例:
   # 本地 docker 测试
-  ./scripts/pg-cleanup-drop-zy.sh --dry-run
+  ./scripts/maintenance/pg-cleanup-drop-zy.sh --dry-run
 
   # k3s 生产环境
-  ./scripts/pg-cleanup-drop-zy.sh
+  ./scripts/maintenance/pg-cleanup-drop-zy.sh
 EOF
 }
 
