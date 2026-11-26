@@ -181,3 +181,70 @@ H3     统计卡片 Bundle 与五维排行 Bundle 共用 snapshot
 ```
 
 每轮增量结果必须和同一数据时点的全量重建逐字段对账，覆盖新增、重复导入、用量回填、跨日重试、晚到事件和跨站请求。冷查询必须走汇总层，不能因为结果缓存未命中而重新扫描完整 30 天原始日志。增量刷新、热数据和快照原子发布验证完成后，再进入旁路同步服务、Analytics API 与 Portal 页面实现。
+
+## Phase 3 G1/G2 离线验证
+
+G1/G2 先在本地确定性夹具上验证语义，不接入在线请求链路或生产数据库。`phase3_gg.py` 默认生成覆盖跨日重试、不同维度重试、晚到事件、用量回填形态、缺失 `request_id`、跨站同 ID 和 `use_time=NULL` 的八行事件，并输出 JSON/Markdown 刷新前置报告：
+
+```bash
+cd tools/ranking-lab
+python3 phase3_gg.py \
+  --output artifacts/ranking/phase3/g-report.json
+python3 -m unittest -v test_phase3_gg.py
+```
+
+G1 在一个共享窗口遍历中同时更新用户、Token、分组、模型、渠道五个 grouping set，并与五次独立维度参考逐字段比较。报告记录共享窗口行数、扫描次数、五维结果摘要和计时；其中 `GROUP BY GROUPING SETS ((user),(token),(group),(model),(channel))` 是后续 DuckDB SQL 实现必须保持的计算契约。
+
+G2 先构建按自然日、维度和请求身份的 additive/request-state rollup，再合并完整自然日范围，并与同一时点的事件级全量重建逐字段对账。请求状态按站点隔离，跨日和跨维度重试合并后再计算请求数、错误/重试计数；缺失 Request ID 保持逐事件直接错误；`use_time` 使用 `sum/count` 保留 NULL 忽略语义。日级 rollup 对非完整 UTC 自然日会报告 `fallback-required`，不得静默把整日数据算入部分时间窗口。
+
+这是语义和可复现性门禁。报告中的小夹具墙钟耗时不代表测试机或生产性能；真实快照仍需用 `ranking_lab.py` 的 DuckDB profile/benchmark 和 PostgreSQL 基线逐字段复核。
+
+### Phase 3 离线验证（G1/G2/H1/H2/H3）
+
+`phase3_incremental.py` 是独立的、无外部依赖的协议验证入口。它只在内存中模拟旁路刷新，不连接 PostgreSQL/DuckDB，不修改在线请求链路，也不会把测试数据写入生产目录。默认 fixture 覆盖新增、1～2 分钟复读、复合水位、修正窗口、用量回填、跨日重试、缺失 `request_id`、跨站同 ID、晚到事件、当天热数据、snapshot 原子发布、固定查询预热、缓存失效、single-flight 和失败回退。
+
+```bash
+PYTHONPATH=tools/ranking-lab \
+  python3 tools/ranking-lab/phase3_incremental.py \
+  --interval-seconds 120 \
+  --correction-window-seconds 300 \
+  --output artifacts/ranking/30d/phase3/phase3-report.json
+```
+
+也可以把测试机导出的 JSON 数组、JSONL 或 `{ "events": [...] }` 文件作为输入；字段同时接受 `ranking_lab.py` 的长字段名和 fixture 的短字段名：
+
+```bash
+PYTHONPATH=tools/ranking-lab python3 tools/ranking-lab/phase3_incremental.py \
+  --events artifacts/ranking/30d/phase3/events.jsonl \
+  --start 1761264000 --end 1763856000 \
+  --permission-scope offline --authorization-version auth-v1 \
+  --statistics-rule-version ranking-v1 \
+  --output artifacts/ranking/30d/phase3/phase3-report.json
+```
+
+输出包括：
+
+```text
+phase3-report.json       # G1/G2/H1/H2/H3 总报告及 PASS/FAIL 门禁
+phase3-report.md         # 可读摘要、刷新轮次、性能对比和边界
+```
+
+其中 H1 每轮记录候选行、新增、修正、重复导入、晚到行、复合水位、修正窗口起点、受影响请求、热数据行数、刷新耗时和原子发布状态；staging 校验失败必须保持旧 snapshot。H2 记录固定查询预热、缓存 hit/miss、旧版本失效条目、single-flight owner/waiter、失败清理和回退的 snapshot ID。G1/G2/H3 的逐字段结果、窗口/快照键和权限/规则隔离证据也写入同一报告。
+
+本地门禁：
+
+```bash
+python3 -m py_compile tools/ranking-lab/phase3_incremental.py
+cd tools/ranking-lab
+python3 -m unittest -v test_phase3_incremental.py test_phase3_h3.py test_phase3_gg.py test_ranking_lab.py
+```
+
+该入口产生的是确定性协议和统计语义证据，不代表测试机真实 DuckDB 的扫描、内存或 P95 性能。生产数据验收仍需使用同一快照、PostgreSQL 基线和 `ranking_lab.py` 的 profile/benchmark/reconcile 命令。
+
+H3 也可以单独复核统计卡片/五维 Bundle 契约（从快照目录的 `manifest.json` 读取 snapshot 标识）：
+
+```bash
+PYTHONPATH=tools/ranking-lab python3 tools/ranking-lab/phase3_h3.py \
+  --snapshot artifacts/ranking/30d \
+  --output artifacts/ranking/30d/phase3/h3-report.json
+```
