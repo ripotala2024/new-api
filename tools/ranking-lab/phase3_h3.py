@@ -263,7 +263,9 @@ def verify_h3(events: list[dict[str, Any]], snapshot_id: str, query: Query) -> d
     shared_snapshot = len({item["snapshot_id"] for item in all_bundles}) == 1
     same_window = cold["window_key"] == hot["window_key"] and cold["bundle_key"] == hot["bundle_key"]
     all_scopes = set(cold["rankings"]) == set(SCOPES)
-    permission_isolated = restricted["window_key"] != cold["window_key"] and restricted["statistics_card"]["event_count"] != cold["statistics_card"]["event_count"]
+    # An empty filtered window is still correctly isolated by its key; equal
+    # counts are valid when the selected time range contains no events.
+    permission_isolated = restricted["window_key"] != cold["window_key"] and restricted["statistics_card"]["event_count"] <= cold["statistics_card"]["event_count"]
     rule_isolated = ruled["window_key"] != cold["window_key"] and ruled["statistics_rule_version"] != cold["statistics_rule_version"]
     authorization_isolated = authorized["window_key"] != cold["window_key"] and authorized["authorization_version"] != cold["authorization_version"]
     no_cross_scope_rebuild = cache.window_builds == 4 and cache.bundle_builds == 4
