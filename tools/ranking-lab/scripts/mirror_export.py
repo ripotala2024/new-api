@@ -21,6 +21,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import time
 from zoneinfo import ZoneInfo
 
@@ -134,7 +135,17 @@ class CopyFailure(RuntimeError):
     pass
 
 
-def extract_slice(conn: duckdb.DuckDBPyConnection, pod: str, namespace: str, start: int, end: int, batch: Path) -> int:
+def extract_slice(
+    conn: duckdb.DuckDBPyConnection,
+    pod: str,
+    namespace: str,
+    start: int,
+    end: int,
+    batch: Path,
+    rows_per_insert: int = 30000,
+    rate_mbps: float = 0.0,
+    batch_delay_seconds: float = 0.0,
+) -> int:
     remote = (
         'exec timeout 75s env -u PGHOST -u PGHOSTADDR -u PGSERVICE PGCONNECT_TIMEOUT=3 '
         'PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=45000 -c lock_timeout=750" '
@@ -158,57 +169,80 @@ ROLLBACK;
     conn.execute("BEGIN TRANSACTION")
     count = 0
     try:
-        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8") as proc:
-            proc.stdin.write(sql)
-            proc.stdin.close()
-            try:
-                with batch.open("w", encoding="utf-8", newline="") as handle:
-                    writer = csv.writer(handle)
-                    for row in csv.reader(proc.stdout):
-                        if len(row) != len(COLUMNS):
-                            raise RuntimeError("导出字段数量与预期不符。")
-                        for position, kind in ((3, "site"), (6, "user"), (8, "token"), (9, "group"), (10, "model")):
-                            row[position] = dimension(row[position], kind)
-                        row[4] = masked(row[4], "req")
-                        row[16] = metrics(row[16])
-                        writer.writerow(row)
-                        count += 1
-                        if count % 30000 == 0:
-                            handle.flush()
-                            conn.execute(insert, [str(batch)])
-                            handle.seek(0)
-                            handle.truncate()
-                    if count % 30000:
-                        handle.flush()
-                        conn.execute(insert, [str(batch)])
-                status = proc.wait(timeout=8)
-                if status:
-                    match = re.search(r"ERROR:\s*([0-9A-Z]{5})\b", proc.stderr.read())
-                    raise CopyFailure(f"只读 COPY 未完成，退出码 {status}，SQLSTATE {match[1] if match else '未取得'}。")
-            finally:
-                if proc.poll() is None:
-                    proc.terminate()
+        # COPY 完成后再解析；匿名临时文件在进程终止时也不会留下原始日志文件。
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8", newline="", dir=batch.parent) as raw_handle:
+            proc = subprocess.run(
+                argv,
+                input=sql.encode(),
+                stdout=raw_handle,
+                stderr=subprocess.PIPE,
+                timeout=90,
+                check=False,
+            )
+            if proc.returncode:
+                error = proc.stderr.decode(errors="replace")
+                match = re.search(r"ERROR:\s*([0-9A-Z]{5})\b", error)
+                raise CopyFailure(f"只读 COPY 未完成，退出码 {proc.returncode}，SQLSTATE {match[1] if match else '未取得'}。")
+            raw_handle.seek(0)
+            with batch.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.writer(handle)
+                insert_started = time.monotonic()
+
+                def flush_batch() -> None:
+                    nonlocal insert_started
+                    handle.flush()
+                    if rate_mbps > 0:
+                        size = os.fstat(handle.fileno()).st_size
+                        delay = size / (rate_mbps * 1024 * 1024) - (time.monotonic() - insert_started)
+                        if delay > 0:
+                            time.sleep(delay)
+                    conn.execute(insert, [str(batch)])
+                    handle.seek(0)
+                    handle.truncate()
+                    if batch_delay_seconds > 0:
+                        time.sleep(batch_delay_seconds)
+                    insert_started = time.monotonic()
+
+                for row in csv.reader(raw_handle, strict=True):
+                    if len(row) != len(COLUMNS):
+                        raise CopyFailure(f"COPY 输出字段数量异常：收到 {len(row)} 列，预期 {len(COLUMNS)} 列。")
+                    for position, kind in ((3, "site"), (6, "user"), (8, "token"), (9, "group"), (10, "model")):
+                        row[position] = dimension(row[position], kind)
+                    row[4] = masked(row[4], "req")
+                    row[16] = metrics(row[16])
+                    writer.writerow(row)
+                    count += 1
+                    if count % rows_per_insert == 0:
+                        flush_batch()
+                if count % rows_per_insert:
+                    flush_batch()
         conn.execute("INSERT INTO export_slices VALUES (?, ?, ?)", [start, end, count])
         conn.execute("COMMIT")
+    except csv.Error as exc:
+        conn.execute("ROLLBACK")
+        raise CopyFailure("COPY 输出不是完整 CSV，已回滚当前批次。") from exc
+    except subprocess.TimeoutExpired as exc:
+        conn.execute("ROLLBACK")
+        raise CopyFailure("只读 COPY 超过 90 秒，已回滚当前批次。") from exc
     except BaseException:
         conn.execute("ROLLBACK")
         raise
     return count
 
 
-def extract_with_retry(conn: duckdb.DuckDBPyConnection, pod: str, namespace: str, start: int, end: int, batch: Path, timezone: ZoneInfo) -> None:
+def extract_with_retry(conn: duckdb.DuckDBPyConnection, pod: str, namespace: str, start: int, end: int, batch: Path, timezone: ZoneInfo, rows_per_insert: int = 30000, rate_mbps: float = 0.0, batch_delay_seconds: float = 0.0) -> None:
     if conn.execute("SELECT 1 FROM export_slices WHERE start_epoch=?", [start]).fetchone():
         return
     try:
-        count = extract_slice(conn, pod, namespace, start, end, batch)
+        count = extract_slice(conn, pod, namespace, start, end, batch, rows_per_insert, rate_mbps, batch_delay_seconds)
         print(dt.datetime.fromtimestamp(start, timezone).isoformat(), count, flush=True)
     except CopyFailure as exc:
         if end - start <= 1800:
             raise
         print(str(exc), "缩小当前批次继续。", flush=True)
         middle = (start + end) // 2
-        extract_with_retry(conn, pod, namespace, start, middle, batch, timezone)
-        extract_with_retry(conn, pod, namespace, middle, end, batch, timezone)
+        extract_with_retry(conn, pod, namespace, start, middle, batch, timezone, rows_per_insert, rate_mbps, batch_delay_seconds)
+        extract_with_retry(conn, pod, namespace, middle, end, batch, timezone, rows_per_insert, rate_mbps, batch_delay_seconds)
 
 
 def main() -> int:
@@ -222,9 +256,20 @@ def main() -> int:
     parser.add_argument("--namespace", default="newapi-master")
     parser.add_argument("--mirror-host", default="172.17.94.180")
     parser.add_argument("--batch-seconds", type=int, default=21600)
+    parser.add_argument("--rows-per-insert", type=int, default=30000)
+    parser.add_argument("--rate-mbps", type=float, default=0.0, help="脱敏 CSV 送入 DuckDB 的批次节流目标（MiB/s），不是物理磁盘或 PG COPY 限速；0 表示不限")
+    parser.add_argument("--batch-delay-seconds", type=float, default=0.0, help="每批写入后的固定停顿；仅在未设置速率上限时使用")
     args = parser.parse_args()
     if args.batch_seconds < 1800:
         parser.error("--batch-seconds 不能小于 1800")
+    if args.rows_per_insert < 1000:
+        parser.error("--rows-per-insert 不能小于 1000")
+    if not all(math.isfinite(v) and v >= 0 for v in (args.rate_mbps, args.batch_delay_seconds)):
+        parser.error("速率和批次停顿必须是非负有限数值")
+    if args.rate_mbps > 0 and args.batch_delay_seconds > 0:
+        parser.error("--rate-mbps 与 --batch-delay-seconds 只能使用一个")
+    if args.rate_mbps > 0 and args.rate_mbps < 0.1:
+        parser.error("--rate-mbps 不能低于 0.1")
     timezone = ZoneInfo(args.timezone)
     start_time = parse_time(args.start, timezone)
     end_time = parse_time(args.end, timezone)
@@ -269,7 +314,7 @@ def main() -> int:
             future = conn.execute("SELECT min(start_epoch) FROM export_slices WHERE start_epoch>?", [cursor]).fetchone()[0]
             if future is not None:
                 batch_end = min(batch_end, future)
-            extract_with_retry(conn, pod, args.namespace, cursor, batch_end, output / "sanitized-batch.csv", timezone)
+            extract_with_retry(conn, pod, args.namespace, cursor, batch_end, output / "sanitized-batch.csv", timezone, args.rows_per_insert, args.rate_mbps, args.batch_delay_seconds)
             cursor = batch_end
         got = conn.execute("SELECT COUNT(*), min(created_at), max(created_at) FROM sanitized").fetchone()
         batches = conn.execute("SELECT start_epoch, end_epoch, row_count FROM export_slices ORDER BY start_epoch").fetchall()
@@ -287,6 +332,10 @@ def main() -> int:
     finally:
         conn.close()
     (output / "sanitized-batch.csv").unlink(missing_ok=True)
+    with (output / "ranking_raw.parquet").open("rb") as handle:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
     manifest = {
         "schema_version": 1,
         "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -300,7 +349,7 @@ def main() -> int:
         "row_count": got[0],
         "min_created_at": got[1],
         "max_created_at": got[2],
-        "raw_sha256": hashlib.sha256((output / "ranking_raw.parquet").read_bytes()).hexdigest(),
+        "raw_sha256": digest.hexdigest(),
         "channels_exported": False,
         "dimensions_masked": True,
         "raw_other_exported": False,
