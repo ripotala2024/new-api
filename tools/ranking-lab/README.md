@@ -261,25 +261,25 @@ PYTHONPATH=tools/ranking-lab python3 tools/ranking-lab/phase3_h3.py \
 只运行离线校验，不连接 PostgreSQL、Redis 或在线 API。
 
 ```bash
-tools/ranking-lab/run.sh g1-g2 \
+bash tools/ranking-lab/run.sh g1-g2 \
   --output artifacts/ranking/phase3/g-report.json
-tools/ranking-lab/run-phase3.sh phase3-fixture \
+bash tools/ranking-lab/run-phase3.sh phase3-fixture \
   --interval-seconds 120 --correction-window-seconds 300 \
   --output artifacts/ranking/phase3/phase3-report.json
-tools/ranking-lab/run-phase3.sh phase3-real \
+bash tools/ranking-lab/run-phase3.sh phase3-real \
   --events artifacts/ranking/30d/phase3/events.jsonl \
   --output artifacts/ranking/30d/phase3/phase3-report.json
 ```
 
 真实规模/连续轮次验证也可通过同一入口转发到
-`phase3_real.py`（例如 `run.sh phase3-real scale ...`、
-`run.sh phase3-real matrix ...` 或 `run.sh phase3-real incremental ...`）。
+`phase3_real.py`（例如 `bash run.sh phase3-real scale ...`、
+`bash run.sh phase3-real matrix ...` 或 `bash run.sh phase3-real incremental ...`）。
 
 兼容的事件数组模式（不带 `scale`/`matrix`/`incremental` 子命令）必须显式
 提供 `--events`，避免操作员误把内置夹具结果当成真实镜像数据；省略
 `--output` 时会写入当前目录下的
 `artifacts/ranking/phase3/` 默认报告。首次调用前可用
-`tools/ranking-lab/run.sh --help` 查看兼容命令。回归门禁为：
+`bash tools/ranking-lab/run.sh --help` 查看兼容命令。回归门禁为：
 
 ```bash
 python3 -m unittest -v tools/ranking-lab/test_cli_wrappers.py
@@ -323,7 +323,7 @@ spill 峰值/最终字节、每个原生关系的 row-group 数量、profile 的
 `storage_info` 证据，不能替代 EXPLAIN 中的真实扫描裁剪；PG 参考应同时保存
 五条查询的 wall time、work_mem、临时文件和执行计划。
 
-incremental 消费镜像 PG 只读导出产生的每轮 JSON/JSONL（可以是累计快照，也可以
+incremental 消费镜像 PG 只读导出产生的每轮 JSON/JSONL 或 ranking_raw.parquet 目录（可以是累计快照，也可以
 是同一窗口的重复导出），在 state 目录中用临时文件替换 events.jsonl 和
 state.json。每轮报告候选行、实际导入行、重复、变更、修正窗口、晚到、受影响
 请求、水位、热数据、刷新耗时、RSS 和 state/temp 大小。--interrupt-round 在
