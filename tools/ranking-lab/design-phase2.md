@@ -241,6 +241,10 @@ Redis 非本轮依赖；优先采用单一分析服务内的轻量缓存管理�
 
 离线结果同时保留实验阶段的请求级细分字段，并提供与当前 Go `RankingItem`/`ModelDetail` 对应的 `retry_success_count`、`retry_failed_count`、`direct_error_count`。成功状态按报告起止闭区间判断，直接错误不计入重试计数。最终验收以同参数 PostgreSQL 基线逐字段对账为准。
 
+真实镜像对账中出现的 `error_attempt_count`、`missing_id_error_count`、`retry_failed_request_count`、`retry_success_request_count`、`single_failure_request_count` 属于实验诊断字段，不是当前 Go `RankingItem`/`ModelDetail` 的正式业务输出。它们保留在结果 JSON 中，并在 `reconcile` 报告的 `diagnostic_differences` 中单独对账；正式 `difference_count` 只统计共同业务字段和 Token 模型明细。PG 基线可以保留这些诊断列，也可以省略，工具按固定诊断字段集合兼容两种形式。
+
+五个维度统一按 `quota DESC` 加业务主键列 `ASC NULLS LAST` 排序：user=`user_id,username`，token=`token_id,token_name,username,group_name`，group=`group_name`，model=`model_name`，channel=`channel_id,channel_name`。该契约同时用于 SQL 的 LIMIT/OFFSET 和对账器的稳定顺序检查；对账器先规范化两侧顺序，规范化后仍有差异才进入 `ordering_difference_count`，旧基线的原始并列顺序差异记录在 `source_ordering_difference_count`，均不计入正式业务差异。
+
 ### 原始日志完整性（2026-11-26）
 
 经与当前分支 `model.Log` 对照，`ranking_raw.parquet`/`ranking_log_details` 的每条消费或错误日志保留：`log_id`、`user_id`、`created_at`、`type`、`content`、`username`、`token_name`、`model_name`、`quota`、`prompt_tokens`、`completion_tokens`、`use_time`、`is_stream`、`channel_id`、`token_id`、`group_name`、`ip`、`request_id`、`upstream_request_id`、`other`、`usage_backfill_status`、`site`、`source_id`、`frt_ms`、`stream_error`。 `channel_name` 是渠道维表投影，`id_is_display_only` 是 API 展示字段，均不属于 `logs` 持久化列。
@@ -330,6 +334,71 @@ PYTHONPATH=tools/ranking-lab python3 tools/ranking-lab/phase3_incremental.py \
 - `phase3_gg.py` 的 G1/G2 语义基线通过：共享窗口一次遍历五个 grouping set；日级 additive/request-state rollup 与同一范围事件级全量重建逐字段一致；非完整 UTC 自然日明确报告 `fallback-required`。
 - `phase3_incremental.py` 的统一报告通过 `G1/G2/H1/H2/H3=PASS`。H1 4 轮刷新记录复合水位、修正窗口、重复导入、用量回填、晚到事件、当天热数据和受影响请求；故意失败的 staging 未替换旧 snapshot。
 - H2 记录固定查询预热、snapshot 变更后的失效、同键 single-flight owner/waiter，以及刷新异常回退旧 snapshot。H3 证明统计卡片和五维排行在同一 snapshot/window 下生成，并把权限、授权版本和统计规则版本放入隔离键。
-- `python3 -m unittest -v test_phase3_incremental.py test_phase3_h3.py test_phase3_gg.py test_ranking_lab.py`：17 项通过；`py_compile` 通过。默认命令会写出 `phase3-report.json/.md`，另有 G1/G2 和 H3 独立报告入口。
+- `python3 -m unittest -v test_phase3_incremental.py test_phase3_h3.py test_phase3_gg.py test_ranking_lab.py test_phase3_real.py test_cli_wrappers.py`：30 项通过；`py_compile` 通过。默认命令会写出 `phase3-report.json/.md`，另有 G1/G2、H3、规模矩阵和多轮增量报告入口。
 
 这些计时是小型内存夹具的墙钟记录，不是测试机性能结论。下一步仍需在测试机以同一 PostgreSQL 快照执行 `ranking_lab.py` 的真实 DuckDB profile、benchmark、reconcile，把 CPU/内存、临时文件、扫描/row-group 裁剪、P95 和真实基线逐字段结果回填；在该证据完成前，不进入生产旁路同步或在线 Portal 链路。
+
+### 13.8 C/D 测试机规模矩阵与多轮镜像增量入口（2026-11-26）
+
+为避免把 44,299 行、约一天的镜像结果误当成生产规模，新增
+phase3_real.py。scale 只读取显式提供的 immutable snapshot，调用现有
+ranking_lab.py benchmark，并采样子进程 RSS、CPU、Linux I/O、spill 目录和
+DuckDB storage_info 的 row-group 数量。PG 五次独立查询的 timings、work_mem、
+临时文件和计划必须作为测试机生成的只读 JSON 传入；缺少它们时报告为
+pending，不计算速度倍数。
+
+~~~bash
+PYTHONPATH=tools/ranking-lab python3 tools/ranking-lab/phase3_real.py matrix \
+  --case 7d=artifacts/ranking/7d \
+  --case 30d=artifacts/ranking/30d \
+  --case 8m=artifacts/ranking/8m \
+  --require 7d,30d,8m \
+  --output artifacts/ranking/phase3-scale-matrix.json
+~~~
+
+矩阵会为每个实际快照生成独立 JSON/Markdown 报告；缺少标签或 manifest 时为
+NOT_RUN，不能用合成数据填充。必须以同一 machine/window 对比 PostgreSQL
+五次独立查询和 DuckDB 共享窗口 batch，比较项使用 PG 五条耗时总和；row-group
+计数是 storage_info 证据，仍需结合 profile/EXPLAIN 解释扫描裁剪。资源报告至少
+保留行数/SHA、线程和 memory limit、benchmark/profile 墙钟、峰值 RSS、CPU、I/O、
+temp/spill 峰值、扫描 relation、累计扫描行数和 row-group 信息。
+
+incremental 接受镜像 PostgreSQL 只读导出的多轮 JSON/JSONL，state 目录原子
+保存 events.jsonl 与 state.json。每轮记录 source/candidate/actual-imported/
+duplicate/changed/correction/late/affected-request、水位、hot data、刷新耗时、
+RSS 和 state/temp 大小。interrupt-round 在 throw-away staging 上执行后丢弃，
+fail-round 在发布前失败，二者都检查旧 snapshot 可继续查询；重启时复用 state
+目录继续运行。每轮仍须和同一时间点全量 query/reconcile 逐字段一致。
+
+~~~bash
+PYTHONPATH=tools/ranking-lab python3 tools/ranking-lab/phase3_real.py incremental \
+  --round artifacts/mirror/r1.jsonl --round artifacts/mirror/r2.jsonl \
+  --round artifacts/mirror/r3.jsonl --round artifacts/mirror/r4.jsonl \
+  --state-dir artifacts/ranking/phase3/incremental-state \
+  --interval-seconds 120 --correction-window-seconds 300 \
+  --output artifacts/ranking/phase3/incremental-report.json
+~~~
+
+该入口只验证测试机离线导出，不连接生产 PG、Redis、同步器或在线 API。它不会
+凭空声称 7d/30d/8M 规模已完成；在三组实际快照、真实 PG 计划和多轮镜像同步
+完成前，Phase 3 只能标为语义通过/规模与在线链路待验证。
+
+### 13.9 真实镜像分享包复核（2026-11-26）
+
+已复核生产测试镜像的脱敏分享包：只读 PostgreSQL 快照包含 44,299 条日志事件、
+44,296 个请求事实，时间范围约一天。它不是全量约 800 万行，也没有运行在线同步器
+端到端链路。修复后的对账器将五个诊断字段保留在结果 JSON、单独计数；正式业务
+字段逐字段差异为 0，旧 PG 导出在渠道配额并列时的原始顺序差异进入
+`source_ordering_difference_count`，按统一二级键规范化后的顺序差异为 0。
+
+该分享包提供的证据为：G1 共享窗口约 510 ms、五次独立扫描约 1,186 ms，逐字段
+一致；G2 全量重建约 570.6 ms、日级 rollup 合并约 346.8 ms，逐字段一致；H1
+只运行一轮真实数据刷新，H2/H3 为离线模拟；DuckDB 原生五维 batch 约 109 ms
+hot/133 ms connection-cold，按天 Parquet 约 119/121 ms。PG 计划显示每个维度
+约 1.8～1.9 s，并在 4 MB `work_mem` 下出现临时排序/哈希落盘。上述数字只有
+一天、单线程、各一次样本，cold 没有清空操作系统 page cache，不能换算为生产
+提速倍数或完整验收结论。
+
+因此当前结论是算法方向和离线语义门禁成立；7d、30d、接近 8M 行资源矩阵、多轮
+真实镜像增量、同步进程中断/重启以及在线 Redis/API 仍是待验证项。在这些证据完成
+前，不进入旁路同步服务、snapshot 发布服务或 Portal 生产接入。
