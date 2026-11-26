@@ -846,6 +846,11 @@ def run_h2(events: list[dict[str, Any]], query: Query) -> dict[str, Any]:
     for thread in threads:
         thread.join(timeout=2)
     modes = sorted(mode for _, mode in results)
+    post_publish_prewarm = []
+    for fixed_query in fixed_queries[1:]:
+        post_publish_prewarm.append(
+            cache.get(new_id, fixed_query, lambda q=fixed_query: make_bundle(new_events, q, new_id))
+        )
     passed = (
         old_mode == "owner"
         and failed_mode == "fallback"
@@ -859,6 +864,7 @@ def run_h2(events: list[dict[str, Any]], query: Query) -> dict[str, Any]:
     return {
         "status": "PASS" if passed else "FAIL",
         "prewarm": {"old_snapshot_id": old_id, "old_mode": old_mode, "fixed_query_count": len(fixed_queries), "modes": [mode for _, mode in prewarmed]},
+        "post_publish_prewarm": {"snapshot_id": new_id, "fixed_query_count": 1 + len(post_publish_prewarm), "modes": [mode for _, mode in post_publish_prewarm]},
         "singleflight": {"modes": modes, "owners": cache.singleflight_owners, "waiters": cache.singleflight_waiters},
         "cache": {"hits": cache.hits, "misses": cache.misses, "invalidated_old_entries": invalidated},
         "failure_fallback": {"mode": failed_mode, "served_snapshot_id": failed_result["snapshot_id"], "old_version_retained": failed_result["snapshot_id"] == old_id, "failed_staging_cleaned": True},
