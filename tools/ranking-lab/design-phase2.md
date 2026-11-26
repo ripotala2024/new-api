@@ -234,7 +234,7 @@ Redis 非本轮依赖；优先采用单一分析服务内的轻量缓存管理�
 
 当前结论只确认工具入口、报告机制和本地语义门禁已经补齐，不确认任何候选的性能优胜或生产可用性。真实数据测试必须在测试机安装 requirements 后执行完整命令，并把冷/热样本、扫描证据和逐字段对账报告回填本节。若当前业务基线与站点隔离的 request identity、重试字段命名或报告开始时间语义不一致，必须以 PostgreSQL 基线 JSON 为准单独记录规则版本，不允许静默变更统计口径。
 
-本机验证（无测试机真实数据）：`python3 -m py_compile tools/ranking-lab/ranking_lab.py` 通过；`cd tools/ranking-lab && python3 -m unittest -v test_ranking_lab.py` 共 6 项通过。当前环境未安装 DuckDB，未运行真实快照、prepare、benchmark、profile、分区裁剪或逐字段性能验收，因此本次提交不包含性能数字。
+本机验证（无测试机真实 PostgreSQL 数据）：`python3 -m py_compile tools/ranking-lab/ranking_lab.py` 通过；`cd tools/ranking-lab && python3 -m unittest -v test_ranking_lab.py` 共 6 项通过。另用 DuckDB 1.5.6 的小型合成快照运行了 prepare、A/B/C0/C1/C2/D1/D2/F 五维 query、逐字段 reconcile、simulate、benchmark、profile 和 compare smoke。该 smoke 只验证工具可执行性与候选结果一致性，不代表真实数据的扫描、分区裁剪或性能收益；测试机验收仍待执行。
 
 
 ### 字段口径补充
