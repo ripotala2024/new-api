@@ -18,6 +18,26 @@ export RANKING_LOG_SQL_DSN='host=... port=5432 dbname=... user=...'
 export RANKING_MAIN_SQL_DSN='host=... port=5432 dbname=... user=...'
 ```
 
+## PostgreSQL 参数 A/B 基准
+
+`pg_ranking_benchmark.py` 不依赖 DuckDB。指定一条可信的 `SELECT`（或 `WITH … SELECT`），例如保存现有排行 SQL，并在文件里固定同一组时间范围、筛选条件和 Top N。每个样本使用新连接和独立的 `REPEATABLE READ READ ONLY` 事务；参数仅在当前事务生效。不同样本不共享同一个数据快照，建议使用静态测试数据。新连接也不意味着操作系统缓存已清空。
+
+```bash
+python3 -m pip install -r requirements-pg.txt
+export RANKING_PG_BENCH_DSN='host=... port=5432 dbname=... user=...'
+python3 scripts/pg_ranking_benchmark.py \
+  --sql-file ranking-user.sql \
+  --expect-database new-api --confirm-test-db \
+  --work-mem-mib 4 --work-mem-mib 32 \
+  --parallel-workers 0 --parallel-workers 1 \
+  --repeat 2 --timeout-seconds 30 \
+  --output artifacts/ranking/pg-benchmark.json
+```
+
+默认只生成估算计划。另行获准在隔离库实跑后才加 `--execute`；它会真正执行查询。默认单路串行、样本间至少暂停 1 秒、单语句上限 30 秒、锁等待上限 750 ms、每进程临时文件上限 1 GB。`work_mem` 不是单查询总内存上限，调优请从小窗口开始。`temp_file_limit` 需要有权设置该参数；权限不足时工具会报告失败，不会移除限制后重试。
+
+建议使用只读角色和 `.pgpass`，勿把凭据放进命令参数或 SQL 文件。数据库名校验不是环境隔离的替代，**禁止指向生产**。报告只保存 SQL 哈希、脱敏计划节点、读写块、每轮耗时、有效设置和失败状态；不保存源 SQL、业务结果、DSN 或密码。用新路径输出，不覆盖历史报告。此前用过的完整排行三段 SQL 应逐条分别对照，不能把单段的 `Execution Time` 当作页面耗时。
+
 ## 镜像导出
 
 `scripts/mirror_export.py` 通过当前 kubeconfig 只读导出指定时间范围。日期按 `--timezone` 解释，默认 `Asia/Shanghai`；只写日期时，`--end` 包含当天。导出标识会脱敏，`other` 仅保留排行所需字段。中断后使用完全相同的参数加 `--resume`。
