@@ -221,18 +221,20 @@ Redis 非本轮依赖；优先采用单一分析服务内的轻量缓存管理�
 
 ## 12. 本轮实施进度（离线工具）
 
-更新时间：2026-11-25。实施仍限定在 `tools/ranking-lab`，没有生产链路、页面或同步任务改动。
+更新时间：2026-11-26。实施仍限定在 `tools/ranking-lab`，没有生产链路、页面或同步任务改动。
 
 | 阶段 | 离线工具状态 | 可复现产出 | 测试机验收状态 |
 | --- | --- | --- | --- |
-| A 基线与算子分析 | 已补充 `benchmark` 的逐轮中位数/P95、环境和 manifest 记录；新增 `profile` 输出 `EXPLAIN ANALYZE` 与 JSON profiling | `benchmark.json`、`profile.json`、`explain-analyze.txt` | 待真实数据执行 |
+| A 基线与算子分析 | 已补充 `benchmark` 的逐轮中位数/P95、环境和 manifest 记录；新增 `profile` 输出 `EXPLAIN ANALYZE` 与 JSON profiling；D2 无模型明细时 profile 直接分析 wide-direct 路径；冷态明确为 connection-cold | `benchmark.json`、`profile.json`、`explain-analyze.txt` | 待真实数据执行 |
 | B 时间有序原生表 | 已生成 `ranking_events_ordered`，并保留 A 作为基线 | `variants` manifest | 待测试机比较 storage/profiling |
-| C0/C1/C2 分区对照 | 已生成无分区、按天、按月 Parquet，并在读取时使用 Hive 路径和时间分区谓词 | `variants/c0`、`variants/c1`、`variants/c2` | 待验证文件数和 row-group 裁剪 |
+| C0/C1/C2 分区对照 | 已生成无分区、按天、按月 Parquet，并在读取时使用 Hive 路径和时间分区谓词；manifest 补充每变体文件数、字节数、行数和可获取的 row-group 数 | `variants/c0`、`variants/c1`、`variants/c2` | 待验证文件数和 row-group 裁剪 |
 | D1/D2 请求事实前置 | 已生成 `ranking_wide_events`，查询时在报告闭区间内动态判断 `first_success_at`，并保留 D1/D2 变体入口 | `benchmark --variants a,d1,d2` | 待逐字段对账和收益实测 |
-| E 跨请求复用/结果缓存 | 已增加独立连接读取不可变窗口 Parquet、窗口键/结果键、TTL、容量淘汰、原子发布和 single-flight 原语；`simulate` 当前按序列运行 | `simulate`、`cache-report.json` | 待并发、故障和权限版本场景 |
-| F 精确日级预聚合 | 已保存可加指标和请求级状态表，完整自然日请求走日级候选，其余情况记录回退 | `daily_additive`、`daily_request_states`、`fallback_reason` | 待跨日、边界、晚到事件和 PG 基线对账 |
+| E 跨请求复用/结果缓存 | 已增加独立连接读取不可变窗口 Parquet、窗口键/结果键、TTL、容量淘汰、原子发布和实际使用的 single-flight 等待/发布路径；缓存窗口在 D2 下强制走已物化窗口，不再绕过缓存重新扫描宽表；`simulate` 默认按序列运行 | `simulate`、`cache-report.json` | 待并发、故障和权限版本场景 |
+| F 精确日级预聚合 | 已保存可加指标和请求级状态表，完整自然日请求走日级候选，其余情况记录回退；`use_time` 保留 NULL 并以有效样本数计算平均值；对账器拒绝重复业务键 | `daily_additive`、`daily_request_states`、`fallback_reason` | 待跨日、边界、晚到事件和 PG 基线对账 |
 
-当前结论只确认工具入口和报告机制已经补齐，不确认任何候选的性能优胜或生产可用性。真实数据测试必须在测试机安装 requirements 后执行完整命令，并把冷/热样本、扫描证据和逐字段对账报告回填本节。若当前业务基线与站点隔离的 request identity、重试字段命名或报告开始时间语义不一致，必须以 PostgreSQL 基线 JSON 为准单独记录规则版本，不允许静默变更统计口径。
+当前结论只确认工具入口、报告机制和本地语义门禁已经补齐，不确认任何候选的性能优胜或生产可用性。真实数据测试必须在测试机安装 requirements 后执行完整命令，并把冷/热样本、扫描证据和逐字段对账报告回填本节。若当前业务基线与站点隔离的 request identity、重试字段命名或报告开始时间语义不一致，必须以 PostgreSQL 基线 JSON 为准单独记录规则版本，不允许静默变更统计口径。
+
+本机验证（无测试机真实数据）：`python3 -m py_compile tools/ranking-lab/ranking_lab.py` 通过；`cd tools/ranking-lab && python3 -m unittest -v test_ranking_lab.py` 共 6 项通过。当前环境未安装 DuckDB，未运行真实快照、prepare、benchmark、profile、分区裁剪或逐字段性能验收，因此本次提交不包含性能数字。
 
 
 ### 字段口径补充

@@ -287,7 +287,9 @@ def prepare(args: argparse.Namespace) -> int:
                     COALESCE(CAST(quota AS BIGINT), 0) AS quota,
                     COALESCE(CAST(prompt_tokens AS BIGINT), 0) AS prompt_tokens,
                     COALESCE(CAST(completion_tokens AS BIGINT), 0) AS completion_tokens,
-                    COALESCE(CAST(use_time AS DOUBLE), 0) AS use_time,
+                    -- Preserve NULL: PostgreSQL AVG ignores NULL samples and
+                    -- the daily candidate needs a valid-sample denominator.
+                    CAST(use_time AS DOUBLE) AS use_time,
                     CAST(other AS VARCHAR) AS other
                 FROM read_parquet({raw})
             ), parsed AS (
@@ -373,7 +375,7 @@ def prepare(args: argparse.Namespace) -> int:
         conn.execute("""
             CREATE OR REPLACE TABLE daily_additive AS
             SELECT log_date, user_id, username, token_id, token_name, group_name, model_name,
-                channel_id, COALESCE(MAX(channel_name), 'Channel #' || CAST(channel_id AS VARCHAR)) AS channel_name,
+                channel_id, MAX(COALESCE(channel_name, 'Channel #' || CAST(channel_id AS VARCHAR))) AS channel_name,
                 SUM(CASE WHEN type = 2 THEN quota ELSE 0 END)::BIGINT AS quota,
                 SUM(CASE WHEN type = 2 THEN original_quota ELSE 0 END)::DOUBLE AS original_quota,
                 SUM(prompt_tokens)::BIGINT AS prompt_tokens, SUM(completion_tokens)::BIGINT AS completion_tokens,
@@ -424,6 +426,25 @@ def prepare(args: argparse.Namespace) -> int:
         }
         count = conn.execute("SELECT COUNT(*) FROM ranking_events").fetchone()[0]
         facts = conn.execute("SELECT COUNT(*) FROM request_facts").fetchone()[0]
+        for variant, entry in variant_manifest.items():
+            relation = entry.get("relation")
+            if relation:
+                entry["row_count"] = conn.execute(f"SELECT COUNT(*) FROM {relation}").fetchone()[0]
+            raw_variant_path = entry.get("path")
+            if raw_variant_path:
+                variant_path = pathlib.Path(raw_variant_path)
+                files = [variant_path] if variant_path.is_file() else sorted(variant_path.glob("**/*.parquet"))
+                entry["file_count"] = len(files)
+                entry["bytes"] = sum(item.stat().st_size for item in files if item.exists())
+                row_groups = 0
+                for parquet_file in files:
+                    try:
+                        row_groups += conn.execute(
+                            f"SELECT COUNT(DISTINCT row_group_id) FROM parquet_metadata({sql_literal(str(parquet_file))})"
+                        ).fetchone()[0]
+                    except Exception:
+                        entry["row_group_count_status"] = "unavailable"
+                entry["row_group_count"] = row_groups
     finally:
         conn.close()
 
@@ -585,7 +606,7 @@ def prepare_window_events(conn: Any, params: QueryParams, snapshot_dir: pathlib.
             f"""
             CREATE TEMP TABLE window_events AS
             SELECT e.user_id, e.username, e.token_id, e.token_name, e.group_name, e.model_name,
-                e.channel_id, COALESCE(e.channel_name, COALESCE(c.name, 'Channel #' || CAST(e.channel_id AS VARCHAR))) AS channel_name,
+                e.channel_id, COALESCE(c.name, 'Channel #' || CAST(e.channel_id AS VARCHAR)) AS channel_name,
                 e.type, e.request_key, e.request_identity, e.quota, e.original_quota,
                 e.prompt_tokens, e.completion_tokens, e.cache_tokens, e.cache_creation_tokens, e.use_time,
                 COALESCE(f.first_success_at BETWEEN ? AND ?, FALSE) AS success_by_end,
@@ -610,29 +631,34 @@ def decorate_rows(rows: list[dict[str, Any]]) -> None:
         row["error_rate"] = (int(row.get("error_count") or 0) / request_count * 100) if request_count else 0.0
 
 
+def direct_wide_relation(params: QueryParams) -> tuple[str, list[Any]]:
+    """Build the D2 relation and its bound values without creating a TEMP table."""
+    clauses = ["e.created_at >= ?", "e.created_at <= ?"]
+    values: list[Any] = [params.start, params.end]
+    if params.username:
+        clauses.append("e.username = ?")
+        values.append(params.username)
+    if params.user_id is not None:
+        clauses.append("e.user_id = ?")
+        values.append(params.user_id)
+    relation = f"""(
+        SELECT e.user_id, e.username, e.token_id, e.token_name, e.group_name, e.model_name,
+            e.channel_id, e.channel_name, e.type, e.request_key, e.request_identity,
+            e.quota, e.original_quota, e.prompt_tokens, e.completion_tokens, e.cache_tokens,
+            e.cache_creation_tokens, e.use_time,
+            COALESCE(e.first_success_at BETWEEN {params.start} AND {params.end}, FALSE) AS success_by_end,
+            SUM(CASE WHEN e.type = 5 THEN 1 ELSE 0 END) OVER (PARTITION BY e.request_identity)::BIGINT AS error_attempts
+        FROM ranking_wide_events e WHERE {' AND '.join(clauses)}
+    )"""
+    return relation, values
+
+
 def query_scope(
     conn: Any, params: QueryParams, prepare: bool = True, snapshot_dir: pathlib.Path | None = None
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     snapshot_dir = snapshot_dir or pathlib.Path(".")
-    values: list[Any] = []
     if params.variant == "d2" and not params.include_models:
-        clauses = ["e.created_at >= ?", "e.created_at <= ?"]
-        values.extend([params.start, params.end])
-        if params.username:
-            clauses.append("e.username = ?")
-            values.append(params.username)
-        if params.user_id is not None:
-            clauses.append("e.user_id = ?")
-            values.append(params.user_id)
-        relation = f"""(
-            SELECT e.user_id, e.username, e.token_id, e.token_name, e.group_name, e.model_name,
-                e.channel_id, e.channel_name, e.type, e.request_key, e.request_identity,
-                e.quota, e.original_quota, e.prompt_tokens, e.completion_tokens, e.cache_tokens,
-                e.cache_creation_tokens, e.use_time,
-                COALESCE(e.first_success_at BETWEEN {params.start} AND {params.end}, FALSE) AS success_by_end,
-                SUM(CASE WHEN e.type = 5 THEN 1 ELSE 0 END) OVER (PARTITION BY e.request_identity)::BIGINT AS error_attempts
-            FROM ranking_wide_events e WHERE {' AND '.join(clauses)}
-        )"""
+        relation, values = direct_wide_relation(params)
         started = time.perf_counter()
         cursor = conn.execute(aggregate_sql(params.scope, params.limit, relation), values + ([params.limit, params.offset] if params.limit > 0 else []))
         rows = [row_to_dict(cursor.description, row) for row in cursor.fetchall()]
@@ -1036,22 +1062,38 @@ def compare_rows(
     absolute: float,
     relative: float,
 ) -> list[dict[str, Any]]:
-    left_by_key = {tuple(row.get(field) for field in key_fields): row for row in left_rows}
-    right_by_key = {tuple(row.get(field) for field in key_fields): row for row in right_rows}
+    def grouped(rows: list[dict[str, Any]]) -> dict[tuple[Any, ...], list[dict[str, Any]]]:
+        result: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+        for row in rows:
+            result.setdefault(tuple(row.get(field) for field in key_fields), []).append(row)
+        return result
+
+    left_by_key = grouped(left_rows)
+    right_by_key = grouped(right_rows)
     keys = sorted(set(left_by_key) | set(right_by_key), key=str)
     differences: list[dict[str, Any]] = []
-    fields = sorted({field for row in left_by_key.values() for field in row} | {field for row in right_by_key.values() for field in row})
+    fields = sorted(
+        {field for rows in left_by_key.values() for row in rows for field in row}
+        | {field for rows in right_by_key.values() for row in rows for field in row}
+    )
     for key in keys:
-        lrow = left_by_key.get(key)
-        rrow = right_by_key.get(key)
-        if lrow is None or rrow is None:
-            differences.append({"key": key, "kind": "missing_row", "left": lrow, "right": rrow})
+        lrows = left_by_key.get(key, [])
+        rrows = right_by_key.get(key, [])
+        if len(lrows) > 1:
+            differences.append({"key": key, "kind": "duplicate_key", "side": "left", "count": len(lrows)})
+        if len(rrows) > 1:
+            differences.append({"key": key, "kind": "duplicate_key", "side": "right", "count": len(rrows)})
+        if not lrows or not rrows:
+            differences.append({"key": key, "kind": "missing_row", "left": lrows or None, "right": rrows or None})
             continue
-        for field in fields:
-            if field in key_fields:
-                continue
-            if not scalar_equal(lrow.get(field), rrow.get(field), absolute, relative):
-                differences.append({"key": key, "field": field, "left": lrow.get(field), "right": rrow.get(field)})
+        for index, (lrow, rrow) in enumerate(zip(lrows, rrows)):
+            for field in fields:
+                if field in key_fields:
+                    continue
+                if not scalar_equal(lrow.get(field), rrow.get(field), absolute, relative):
+                    differences.append({"key": key, "row_index": index, "field": field, "left": lrow.get(field), "right": rrow.get(field)})
+        if len(lrows) != len(rrows):
+            differences.append({"key": key, "kind": "duplicate_count", "left": len(lrows), "right": len(rrows)})
     return differences
 
 
@@ -1075,6 +1117,8 @@ def reconcile_scope(scope: str, left: dict[str, Any], right: dict[str, Any], abs
         )
     left_order = [tuple(row.get(field) for field in key_fields) for row in left.get("rows", [])]
     right_order = [tuple(row.get(field) for field in key_fields) for row in right.get("rows", [])]
+    # Ordering is only meaningful after the result cardinality is aligned;
+    # missing/extra rows are reported separately above.
     if len(left_order) == len(right_order) and left_order != right_order:
         differences.append({"kind": "ordering", "left": left_order, "right": right_order})
     return {
@@ -1160,6 +1204,15 @@ def variant_storage_metrics(snapshot_dir: pathlib.Path, variant: str) -> dict[st
     manifest = load_json(snapshot_dir / "manifest.json") if (snapshot_dir / "manifest.json").exists() else {}
     entry = manifest.get("variants", {}).get(variant, {})
     paths: list[pathlib.Path] = []
+    relation = entry.get("relation")
+    if variant in ("d1", "d2"):
+        relation = "ranking_wide_events"
+    elif variant == "a":
+        relation = "ranking_events"
+    elif variant == "b":
+        relation = "ranking_events_ordered"
+    elif variant == "f":
+        relation = "daily_additive"
     if variant in ("a", "b", "d1", "d2", "f"):
         database = snapshot_dir / "ranking.duckdb"
         paths = [database] if database.exists() else []
@@ -1171,7 +1224,32 @@ def variant_storage_metrics(snapshot_dir: pathlib.Path, variant: str) -> dict[st
         elif path.is_dir():
             paths = sorted(path.glob("**/*.parquet"))
     total = sum(path.stat().st_size for path in paths if path.exists())
-    return {"file_count": len(paths), "bytes": total, "paths": [str(path) for path in paths], "status": "available" if paths else "unavailable"}
+    result: dict[str, Any] = {
+        "file_count": len(paths),
+        "bytes": total,
+        "paths": [str(path) for path in paths],
+        "status": "available" if paths else "unavailable",
+        "bytes_scope": "candidate-files" if variant.startswith("c") else "whole-ranking.duckdb",
+        "relation": relation,
+        "relation_row_count": None,
+        "relation_column_count": None,
+        "storage_info_row_count": None,
+        "note": "DuckDB does not expose reliable per-table byte attribution here; native candidates report whole database size.",
+    }
+    database = snapshot_dir / "ranking.duckdb"
+    if relation and database.exists():
+        conn = None
+        try:
+            conn = open_readonly_database(database)
+            result["relation_row_count"] = conn.execute(f"SELECT COUNT(*) FROM {relation}").fetchone()[0]
+            result["relation_column_count"] = len(conn.execute(f"DESCRIBE {relation}").fetchall())
+            result["storage_info_row_count"] = len(conn.execute(f"PRAGMA storage_info({sql_literal(relation)})").fetchall())
+        except Exception as exc:
+            result["inspection_error"] = str(exc)
+        finally:
+            if conn is not None:
+                conn.close()
+    return result
 
 
 def benchmark_variant(snapshot_dir: pathlib.Path, args: argparse.Namespace, variant: str) -> dict[str, Any]:
@@ -1185,6 +1263,8 @@ def benchmark_variant(snapshot_dir: pathlib.Path, args: argparse.Namespace, vari
         "snapshot_manifest_sha256": file_sha256(snapshot_dir / "manifest.json") if (snapshot_dir / "manifest.json").exists() else None,
         "parameters": [asdict(item) for item in params_list],
         "runtime": {"threads": args.threads, "memory_limit": args.memory_limit, "temp_directory": args.temp_directory, "python": os.sys.version},
+        "cold_semantics": "connection-cold; operating-system page cache was not flushed",
+        "notes": ["Cold runs recreate the DuckDB connection only. Treat them separately from an OS page-cache-cold benchmark.", "Run the same matrix on the test machine when controlled page-cache eviction is available."],
         "storage": variant_storage_metrics(snapshot_dir, variant),
         "scopes": {},
         "batch": {"cold_ms": [], "hot_ms": []},
@@ -1232,13 +1312,22 @@ def profile(args: argparse.Namespace) -> int:
             conn.execute(f"PRAGMA profiling_output={sql_literal(str(profile_path))}")
         except Exception as exc:
             profile_error = str(exc)
-        prepare_window_events(conn, params, snapshot_dir)
-        explain = conn.execute("EXPLAIN ANALYZE " + aggregate_sql(params.scope, params.limit), [params.limit, params.offset] if params.limit > 0 else []).fetchall()
+        if params.variant == "d2" and not params.include_models:
+            relation, relation_values = direct_wide_relation(params)
+            aggregate_query = aggregate_sql(params.scope, params.limit, relation)
+            query_values = relation_values + ([params.limit, params.offset] if params.limit > 0 else [])
+            profile_path_name = "wide-direct"
+        else:
+            prepare_window_events(conn, params, snapshot_dir)
+            aggregate_query = aggregate_sql(params.scope, params.limit)
+            query_values = [params.limit, params.offset] if params.limit > 0 else []
+            profile_path_name = "window-temp"
+        explain = conn.execute("EXPLAIN ANALYZE " + aggregate_query, query_values).fetchall()
         plan = "\n".join(" | ".join(str(value) for value in row) for row in explain)
-        cursor = conn.execute(aggregate_sql(params.scope, params.limit), [params.limit, params.offset] if params.limit > 0 else [])
+        cursor = conn.execute(aggregate_query, query_values)
         rows = [row_to_dict(cursor.description, row) for row in cursor.fetchall()]
         decorate_rows(rows)
-        result = {"scope": params.scope, "rows": rows}
+        result = {"scope": params.scope, "rows": rows, "compute_path": profile_path_name}
     except Exception as exc:
         result = {"error": str(exc)}
     finally:
@@ -1260,6 +1349,7 @@ def profile(args: argparse.Namespace) -> int:
         "parameters": asdict(params),
         "result": result,
         "profile": profile_payload,
+        "storage": variant_storage_metrics(snapshot_dir, args.variant),
         "notes": ["Profiling is collected separately from benchmark timings.", "Child operator cumulative times must not be summed as wall-clock time."],
     })
     print(f"profile written to {output}")
@@ -1368,8 +1458,13 @@ def query_cached_window(database: pathlib.Path, params: QueryParams, window_path
     conn = open_readonly_database(database, threads, memory_limit, temp_directory)
     try:
         conn.execute(f"CREATE OR REPLACE TEMP VIEW window_events AS SELECT * FROM read_parquet({sql_literal(str(window_path))})")
-        rows, timings = query_scope(conn, params, prepare=False, snapshot_dir=database.parent)
-        model_details = query_model_details(conn, params, rows)
+        # A cached window is already the prepared relation.  Force the
+        # ordinary window aggregation path even when the original request used
+        # D2; otherwise query_scope would bypass the view and rescan the wide
+        # table, making the cache experiment invalid.
+        cached_params = QueryParams(**{**asdict(params), "variant": "a"})
+        rows, timings = query_scope(conn, cached_params, prepare=False, snapshot_dir=database.parent)
+        model_details = query_model_details(conn, cached_params, rows)
         return {"schema_version": 2, "scope": params.scope, "parameters": asdict(params), "rows": rows, "model_details": model_details, "timings": {**timings, "window_prepare_ms": 0.0, "cache_window_read": True}}
     finally:
         conn.close()
@@ -1380,7 +1475,7 @@ def simulate(args: argparse.Namespace) -> int:
     database = snapshot_dir / "ranking.duckdb"
     cache = ResultCache(pathlib.Path(args.cache_dir).resolve(), args.ttl_seconds, args.max_entries)
     sequence = [part.strip() for part in args.sequence.split(",") if part.strip()]
-    report: dict[str, Any] = {"schema_version": 2, "sequence": sequence, "requests": [], "cache": {"window_hits": 0, "window_misses": 0, "result_hits": 0, "result_misses": 0, "ttl_seconds": args.ttl_seconds, "max_entries": args.max_entries}}
+    report: dict[str, Any] = {"schema_version": 2, "sequence": sequence, "requests": [], "cache": {"window_hits": 0, "window_misses": 0, "result_hits": 0, "result_misses": 0, "singleflight_owners": 0, "singleflight_waiters": 0, "singleflight_timeouts": 0, "ttl_seconds": args.ttl_seconds, "max_entries": args.max_entries}}
     windows: set[str] = set()
     for scope in sequence:
         if scope not in SCOPES:
@@ -1393,26 +1488,42 @@ def simulate(args: argparse.Namespace) -> int:
             report["cache"]["result_hits"] += 1
             report["requests"].append({"scope": scope, "window_key": window_key, "result_cache": "hit", "window_cache": "hit", "result": cached.get("result")})
             continue
+        owner, event = cache.acquire_singleflight(result_key)
+        if not owner:
+            report["cache"]["singleflight_waiters"] += 1
+            if not event.wait(timeout=args.singleflight_timeout):
+                report["cache"]["singleflight_timeouts"] += 1
+                raise RuntimeError(f"single-flight 等待超时: {result_key}")
+            cached = cache.get(result_key)
+            if cached is None:
+                raise RuntimeError(f"single-flight 已结束但结果未发布: {result_key}")
+            report["cache"]["result_hits"] += 1
+            report["requests"].append({"scope": scope, "window_key": window_key, "result_cache": "singleflight-hit", "window_cache": "hit", "result": cached.get("result")})
+            continue
+        report["cache"]["singleflight_owners"] += 1
         report["cache"]["result_misses"] += 1
-        window_path = cache.root / f"{window_key}.parquet"
-        window_fresh = window_path.exists() and time.time() - window_path.stat().st_mtime <= args.ttl_seconds
-        if window_key in windows and window_fresh:
-            report["cache"]["window_hits"] += 1
-            window_status = "hit"
-        else:
-            windows.add(window_key)
-            report["cache"]["window_misses"] += 1
-            window_status = "miss"
-        started = time.perf_counter()
-        if window_status == "miss" or not window_fresh:
-            prepare_ms = materialize_window_cache(database, snapshot_dir, params, window_path, args.threads, args.memory_limit, args.temp_directory)
-            result = query_cached_window(database, params, window_path, args.threads, args.memory_limit, args.temp_directory)
-            result["timings"]["window_prepare_ms"] = prepare_ms
-        else:
-            result = query_cached_window(database, params, window_path, args.threads, args.memory_limit, args.temp_directory)
-        elapsed = (time.perf_counter() - started) * 1000
-        cache.put(result_key, {"result": result})
-        report["requests"].append({"scope": scope, "window_key": window_key, "result_cache": "miss", "window_cache": window_status, "elapsed_ms": elapsed, "result": result})
+        try:
+            window_path = cache.root / f"{window_key}.parquet"
+            window_fresh = window_path.exists() and time.time() - window_path.stat().st_mtime <= args.ttl_seconds
+            if window_key in windows and window_fresh:
+                report["cache"]["window_hits"] += 1
+                window_status = "hit"
+            else:
+                windows.add(window_key)
+                report["cache"]["window_misses"] += 1
+                window_status = "miss"
+            started = time.perf_counter()
+            if window_status == "miss" or not window_fresh:
+                prepare_ms = materialize_window_cache(database, snapshot_dir, params, window_path, args.threads, args.memory_limit, args.temp_directory)
+                result = query_cached_window(database, params, window_path, args.threads, args.memory_limit, args.temp_directory)
+                result["timings"]["window_prepare_ms"] = prepare_ms
+            else:
+                result = query_cached_window(database, params, window_path, args.threads, args.memory_limit, args.temp_directory)
+            elapsed = (time.perf_counter() - started) * 1000
+            cache.put(result_key, {"result": result})
+            report["requests"].append({"scope": scope, "window_key": window_key, "result_cache": "miss", "window_cache": window_status, "elapsed_ms": elapsed, "result": result})
+        finally:
+            cache.release_singleflight(result_key)
     write_json(pathlib.Path(args.output).resolve(), report)
     print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
     return 0
@@ -1527,6 +1638,7 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--cache-dir", required=True)
     item.add_argument("--ttl-seconds", type=int, default=600)
     item.add_argument("--max-entries", type=int, default=64)
+    item.add_argument("--singleflight-timeout", type=float, default=300.0)
     item.add_argument("--output", required=True)
     item.set_defaults(func=simulate)
 

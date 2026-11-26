@@ -78,10 +78,11 @@ python ranking_lab.py simulate \
   --start 1761264000 --end 1763856000 --variant d2 \
   --cache-dir artifacts/ranking/30d/cache \
   --ttl-seconds 600 --max-entries 64 \
+  --singleflight-timeout 300 \
   --output artifacts/ranking/30d/cache-report.json
 ```
 
-同连接 `scope=all` 只能验证连接内 TEMP 表复用，不能作为跨 HTTP 请求复用的证据。`simulate` 报告分别给出窗口命中、结果命中和未命中，并明确当前命令按序列执行。`ResultCache` 提供 single-flight 原语，实际并发压测仍需在测试机执行。
+同连接 `scope=all` 只能验证连接内 TEMP 表复用，不能作为跨 HTTP 请求复用的证据。`simulate` 报告分别给出窗口命中、结果命中、single-flight owner/waiter 和未命中，并明确当前命令按序列执行；测试机应额外以同键并发请求验证等待者不会重复物化。D2 的窗口缓存读取会强制走已物化窗口聚合，不能通过重新扫描 `ranking_wide_events` 偷取缓存收益。
 
 ### F 日级预聚合和精确回退
 
@@ -143,3 +144,12 @@ artifacts/ranking/<window>/
 ```
 
 请同时记录测试机 CPU、内存、磁盘、DuckDB/Python 版本、线程数、memory limit、临时目录、数据 SHA、实际扫描文件数和 row-group 裁剪证据。当前本机未安装 DuckDB 时只能运行编译和单元测试，不能把它写成真实数据性能结论。
+
+## 本地语义门禁
+
+```bash
+python3 -m py_compile ranking_lab.py
+python3 -m unittest -v test_ranking_lab.py
+```
+
+快照准备阶段保留 `use_time` 的 NULL。这样原生排行的 `AVG(use_time)` 与 PostgreSQL 的 NULL 忽略规则一致，日级候选用 `use_time_sum/use_time_count` 计算平均值。对账器会报告重复业务键，避免用字典覆盖重复行后误报一致。原生 A/B/D/F 的 `storage.bytes` 是整个 `ranking.duckdb` 文件大小，报告同时给出候选关系行数、列数和 `storage_info` 行数；它不能被解释为单个 DuckDB 表的精确字节归属。
