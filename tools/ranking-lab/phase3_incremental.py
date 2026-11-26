@@ -33,6 +33,7 @@ import copy
 import hashlib
 import json
 import pathlib
+import statistics
 import threading
 import time
 from collections import defaultdict
@@ -516,6 +517,9 @@ def run_g2(events: list[dict[str, Any]], query: Query) -> dict[str, Any]:
     rollup = DailyRollup(events)
     started = time.perf_counter()
     incremental, rollup_info = rollup.query(query)
+    if not rollup_info.get("used_rollup"):
+        incremental, fallback_scan = aggregate_shared(events, query)
+        rollup_info["fallback_scan_events"] = fallback_scan["scan_events"]
     incremental_ms = (time.perf_counter() - started) * 1000
     differences = compare_values(full, incremental)
     request_fact_count = sum(len(bucket.card_states) for bucket in rollup.buckets.values())
@@ -579,6 +583,9 @@ class IncrementalEngine:
             raise RuntimeError("simulated validation failure before atomic publish")
         # The validation itself is done before replacing the active pointer.
         incremental, rollup_info = staged_rollup.query(query)
+        if not rollup_info.get("used_rollup"):
+            incremental, fallback_scan = aggregate_shared(staged_events, query)
+            rollup_info["fallback_scan_events"] = fallback_scan["scan_events"]
         full, _ = aggregate_shared(staged_events, query)
         differences = compare_values(full, incremental)
         if differences:
@@ -792,6 +799,9 @@ def run_h1(events: list[dict[str, Any]], query: Query, interval_seconds: int, co
         if report["status"] == "PASS":
             full, _ = aggregate_shared(engine.active_snapshot["events"], current_query)
             merged, info = engine.active_snapshot["rollup"].query(current_query)
+            if not info.get("used_rollup"):
+                merged, fallback_scan = aggregate_shared(engine.active_snapshot["events"], current_query)
+                info["fallback_scan_events"] = fallback_scan["scan_events"]
             report["reconcile"] = {"status": "PASS" if not compare_values(full, merged) else "FAIL", "used_rollup": info.get("used_rollup", False)}
         report["round"] = index + 1
         report["as_of"] = as_of
@@ -799,11 +809,20 @@ def run_h1(events: list[dict[str, Any]], query: Query, interval_seconds: int, co
         as_of += interval_seconds
     failed = engine.sync(rounds[-1], as_of, query, force_failure=True)
     atomic_fallback = failed["status"] == "FAILED" and failed["active_snapshot_id"] == reports[-1]["active_snapshot_id"]
+    elapsed_values = sorted(float(item.get("elapsed_ms", 0.0)) for item in reports)
+    p95_index = max(0, min(len(elapsed_values) - 1, int(len(elapsed_values) * 0.95 + 0.999999) - 1)) if elapsed_values else 0
+    refresh_summary = {
+        "count": len(elapsed_values),
+        "median_ms": statistics.median(elapsed_values) if elapsed_values else 0.0,
+        "p95_ms": elapsed_values[p95_index] if elapsed_values else 0.0,
+        "max_ms": max(elapsed_values, default=0.0),
+    }
     return {
         "status": "PASS" if all(item.get("reconcile", {}).get("status") == "PASS" for item in reports) and atomic_fallback else "FAIL",
         "interval_seconds": interval_seconds,
         "correction_window_seconds": correction_window_seconds,
         "rounds": reports,
+        "refresh_summary": refresh_summary,
         "failed_refresh": failed,
         "atomic_old_snapshot_retained": atomic_fallback,
         "snapshot_history": engine.snapshot_history,
@@ -944,6 +963,7 @@ def write_report(report: dict[str, Any], output: pathlib.Path) -> None:
         "",
         f"- G1 共享窗口：{report['G1']['shared_window']['elapsed_ms']:.3f} ms；五次独立扫描：{report['G1']['independent_dimensions']['elapsed_ms']:.3f} ms；测得 speedup：{report['G1']['speedup']}",
         f"- G2 全量重建：{report['G2']['full_rebuild']['elapsed_ms']:.3f} ms；日级 rollup 合并：{report['G2']['daily_rollup_merge']['elapsed_ms']:.3f} ms；测得 speedup：{report['G2']['speedup']}",
+        f"- H1 刷新 {report['H1']['refresh_summary']['count']} 轮：median {report['H1']['refresh_summary']['median_ms']:.3f} ms；P95 {report['H1']['refresh_summary']['p95_ms']:.3f} ms；max {report['H1']['refresh_summary']['max_ms']:.3f} ms（小夹具）",
         f"- H2 single-flight owner/waiter：{report['H2']['singleflight']['owners']}/{report['H2']['singleflight']['waiters']}；失效条目：{report['H2']['cache']['invalidated_old_entries']}",
         "",
         "## 刷新摘要",
