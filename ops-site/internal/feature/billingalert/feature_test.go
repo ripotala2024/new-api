@@ -73,7 +73,7 @@ func TestPollBusinessOnlyAndRetryNotice(t *testing.T) {
 		fmt.Fprintf(w, `{"success":true,"data":{"items":[{"request_id":"req-1","model_name":"model","quota":500,"usage_backfill_status":"warning","other":"{\"admin_info\":{\"usage_backfill\":{\"upstream_stream_abnormal\":true,\"upstream_stream_end_reason\":\"client_gone\"}}}"}],"has_more":%t,"next_after_id":42}}`, cursor == "0")
 	}))
 	notifier := &testNotice{fail: true}
-	f.deps.Notify = notifier
+	f.deps.BillingAlertNotify = notifier
 	require.NoError(t, f.run(context.Background()))
 	require.NoError(t, f.run(context.Background()))
 	require.GreaterOrEqual(t, len(cursors), 2)
@@ -89,6 +89,69 @@ func TestPollBusinessOnlyAndRetryNotice(t *testing.T) {
 	require.Equal(t, 200, w.Code)
 	assert.Equal(t, 1, strings.Count(w.Body.String(), `"request_id":"req-1"`))
 	assert.Contains(t, w.Body.String(), `"upstream_abnormal":true`)
+}
+
+func TestNotificationThresholdUsesOriginalUSDAndKeepsPendingRecords(t *testing.T) {
+	f, mux := billingFixture(t, http.NotFoundHandler())
+	ctx := context.Background()
+	notifier := &testNotice{}
+	f.deps.BillingAlertNotify = notifier
+	const configPath = "/f/billingalert/api/notification-config"
+	readConfig := func() string {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, configPath, nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		return rec.Body.String()
+	}
+	putConfig := func(body string) int {
+		req := httptest.NewRequest(http.MethodPut, configPath, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	assert.JSONEq(t, `{"min_amount_usd":"0"}`, readConfig())
+	require.Equal(t, http.StatusOK, putConfig(`{"min_amount_usd":"0.10"}`))
+	for _, body := range []string{`{}`, `{"min_amount_usd":"-1"}`, `{"min_amount_usd":"0.0000001"}`} {
+		assert.Equal(t, http.StatusBadRequest, putConfig(body))
+	}
+	assert.JSONEq(t, `{"min_amount_usd":"0.10"}`, readConfig())
+
+	// Low-value records queued before a matching record must not consume the notification batch.
+	for i := range 11 {
+		require.NoError(t, f.ingest(ctx, "branch", alert{RequestID: fmt.Sprintf("below-%d", i), Quota: 500, Unit: 10000}))
+	}
+	for _, a := range []alert{
+		{RequestID: "exactly-at-threshold", Quota: 500, Unit: 5000},
+		{RequestID: "legacy-no-rate", Quota: 500},
+		{RequestID: "above-threshold", Quota: 500, Unit: 2500},
+	} {
+		require.NoError(t, f.ingest(ctx, "branch", a))
+	}
+
+	require.NoError(t, f.push(ctx, "branch", "业务站"))
+	require.Len(t, notifier.messages, 1)
+	assert.Contains(t, notifier.messages[0], "above-threshold")
+	for _, requestID := range []string{"below-", "exactly-at-threshold", "legacy-no-rate"} {
+		assert.NotContains(t, notifier.messages[0], requestID)
+	}
+	require.NoError(t, f.push(ctx, "branch", "业务站"))
+	assert.Len(t, notifier.messages, 1)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/billingalert/api/records?station=branch", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "exactly-at-threshold")
+	assert.Contains(t, rec.Body.String(), "legacy-no-rate")
+
+	require.Equal(t, http.StatusOK, putConfig(`{"min_amount_usd":"0"}`))
+	require.NoError(t, f.push(ctx, "branch", "业务站"))
+	require.NoError(t, f.push(ctx, "branch", "业务站"))
+	require.Len(t, notifier.messages, 3)
+	assert.Contains(t, notifier.messages[2], "exactly-at-threshold")
+	assert.Contains(t, notifier.messages[2], "legacy-no-rate")
+	assert.NotContains(t, notifier.messages[2], "above-threshold")
 }
 
 func TestPollResumesFullWindowAfterPageBudgetAndFailure(t *testing.T) {
@@ -211,7 +274,7 @@ func TestZeroChargeAndDismissedAlertsLeaveQueueAndNotifications(t *testing.T) {
 	assert.Contains(t, history, `"outcome":"dismissed"`)
 	assert.Equal(t, 1, strings.Count(history, `"outcome":"dismissed"`))
 	notifier := &testNotice{}
-	f.deps.Notify = notifier
+	f.deps.BillingAlertNotify = notifier
 	require.NoError(t, f.push(ctx, "branch", "业务站"))
 	assert.Empty(t, notifier.messages)
 }

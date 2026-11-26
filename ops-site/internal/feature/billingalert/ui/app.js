@@ -31,13 +31,50 @@
       .join(' · ');
   const stationQuery = () => new URLSearchParams({ station: $('station').value });
 
-  async function request(path, body) {
-    const init = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
+  async function request(path, body, method = 'POST') {
+    const init = body ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
     const response = await fetch(base + path, init);
     const json = await response.json().catch(() => null);
     if (!response.ok || !json) throw new Error(json?.error || `请求失败（${response.status}），请检查权限或登录状态。`);
     return json;
   }
+
+  async function loadNotificationConfig() {
+    const input = $('notification-min-amount');
+    const save = $('notification-save');
+    const feedback = $('notification-feedback');
+    try {
+      const cfg = await request('/notification-config');
+      const canWrite = window.OpsPerm?.canWrite('billingalert');
+      input.value = cfg.min_amount_usd;
+      input.readOnly = !canWrite;
+      input.disabled = false;
+      save.hidden = !canWrite;
+      save.disabled = !canWrite;
+      feedback.textContent = '';
+    } catch (e) {
+      feedback.textContent = e.message;
+    }
+  }
+
+  $('notification-form').onsubmit = async event => {
+    event.preventDefault();
+    const input = $('notification-min-amount');
+    const save = $('notification-save');
+    const feedback = $('notification-feedback');
+    if (save.disabled) return;
+    input.disabled = save.disabled = true;
+    feedback.textContent = '正在保存…';
+    try {
+      const cfg = await request('/notification-config', { min_amount_usd: input.value }, 'PUT');
+      input.value = cfg.min_amount_usd;
+      feedback.textContent = '门槛已保存，下次通知检查时生效。';
+    } catch (e) {
+      feedback.textContent = e.message;
+    } finally {
+      input.disabled = save.disabled = false;
+    }
+  };
 
   function cell(row, label, className) {
     const td = row.insertCell();
@@ -328,6 +365,7 @@
   };
   (async () => {
     await window.OpsPerm?.ready();
+    void loadNotificationConfig();
     const list = await request('/stations');
     list.forEach(s => $('station').add(new Option(s.name || s.id, s.id)));
     const preferred = new URL(location.href).searchParams.get('station');

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/ops-site/internal/shell/config"
@@ -48,6 +50,55 @@ func TestBuildDeps_WiresStationsAndUpstream(t *testing.T) {
 
 	// Notify 未配 webhook 时应为 Noop（Send 不报错）。
 	assert.NoError(t, deps.Notify.Send(context.Background(), "x"))
+}
+
+func TestBuildDeps_IsolatesDingTalkDestinations(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("OPS_SECRET_KEY", testSecretKey)
+	t.Setenv("OPS_ADMIN_USER", "ops")
+	t.Setenv("OPS_ADMIN_PASSWORD", "test")
+	t.Setenv("OPS_SESSION_KEY", testSecretKey)
+
+	requests := make(chan string, 3)
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.URL.Path
+		if r.URL.Query().Get("sign") == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"errcode":0}`))
+	}))
+	defer webhook.Close()
+
+	t.Setenv("OPS_DINGTALK_WEBHOOK", webhook.URL+"/shared")
+	t.Setenv("OPS_DINGTALK_SECRET", "shared-secret")
+	t.Setenv("OPS_BILLINGALERT_DINGTALK_WEBHOOK", webhook.URL+"/billing")
+	t.Setenv("OPS_BILLINGALERT_DINGTALK_SECRET", "billing-secret")
+	t.Setenv("OPS_ERRMON_DINGTALK_WEBHOOK", webhook.URL+"/errors")
+	t.Setenv("OPS_ERRMON_DINGTALK_SECRET", "errors-secret")
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	deps, store, err := buildDeps(cfg, featureMigrations())
+	require.NoError(t, err)
+	t.Cleanup(store.Close)
+
+	require.NotNil(t, deps.BillingAlertNotify)
+	require.NotNil(t, deps.ErrmonNotify)
+	require.NoError(t, deps.Notify.Send(context.Background(), "shared"))
+	require.NoError(t, deps.BillingAlertNotify.Send(context.Background(), "billing"))
+	require.NoError(t, deps.ErrmonNotify.Send(context.Background(), "errors"))
+	require.Len(t, requests, 3)
+	assert.Equal(t, "/shared", <-requests)
+	assert.Equal(t, "/billing", <-requests)
+	assert.Equal(t, "/errors", <-requests)
+
+	cfg.BillingAlertDingTalkURL = ""
+	cfg.ErrmonDingTalkURL = ""
+	unconfigured, emptyStore, err := buildDeps(cfg, featureMigrations())
+	require.NoError(t, err)
+	t.Cleanup(emptyStore.Close)
+	assert.Nil(t, unconfigured.BillingAlertNotify)
+	assert.Nil(t, unconfigured.ErrmonNotify)
 }
 
 // TestBuildDeps_FailsWithoutSecretKey 校验缺失/过短 OPS_SECRET_KEY 时启动 fail fast。

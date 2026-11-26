@@ -165,6 +165,34 @@ func (f featureRuntime) history(w http.ResponseWriter, r *http.Request, station 
 
 var amountPattern = regexp.MustCompile(`^[0-9]{1,18}(\.[0-9]{1,6})?$`)
 
+func (f featureRuntime) getNotificationConfig(w http.ResponseWriter, r *http.Request) {
+	cfg, err := f.loadNotificationConfig(r.Context())
+	if err != nil {
+		problem(w, http.StatusInternalServerError, "读取钉钉通知门槛失败")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	respond(w, http.StatusOK, cfg)
+}
+
+func (f featureRuntime) updateNotificationConfig(w http.ResponseWriter, r *http.Request) {
+	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if media != "application/json" {
+		problem(w, http.StatusUnsupportedMediaType, "仅接收 JSON")
+		return
+	}
+	var cfg notificationConfig
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&cfg) != nil || !amountPattern.MatchString(cfg.MinAmountUSD) {
+		problem(w, http.StatusBadRequest, "请输入非负美元金额，最多 6 位小数")
+		return
+	}
+	if err := f.saveNotificationConfig(r.Context(), cfg); err != nil {
+		problem(w, http.StatusInternalServerError, "保存钉钉通知门槛失败")
+		return
+	}
+	respond(w, http.StatusOK, cfg)
+}
+
 type resolution struct {
 	Method string `json:"method"`
 	upstream.BillingAdjustment
