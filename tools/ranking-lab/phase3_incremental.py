@@ -590,13 +590,15 @@ class IncrementalEngine:
             watermark = (0, 0)
             last_updated = 0
         hot_day = day_key(as_of)
+        hot_bucket = staged_rollup.buckets.get(hot_day)
         stats.update(
             {
                 "correction_window_start": correction_start,
                 "watermark_after": list(watermark),
                 "last_updated_after": last_updated,
                 "affected_request_count": len(stats["affected_request_keys"]),
-                "hot_event_rows": len(staged_rollup.buckets.get(hot_day, DayBucket()).card_states) if hot_day in staged_rollup.buckets else 0,
+                "hot_event_rows": hot_bucket.card_additive["event_count"] if hot_bucket else 0,
+                "hot_request_state_rows": len(hot_bucket.card_states) if hot_bucket else 0,
                 "staged_snapshot_id": staged_id,
                 "rollup_used": rollup_info.get("used_rollup", False),
             }
