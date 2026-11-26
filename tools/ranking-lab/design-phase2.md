@@ -301,4 +301,35 @@ Phase 3 的主要验收对象从“单次全量排行耗时”转为“刷新和
 
 ### 13.5 实施顺序
 
-先完成 G1/G2/H1/H2 的离线验证和报告，再进入旁路同步服务、Analytics API 与 Portal 页面设计实现。Portal 不先于增量事实和快照发布协议定型；但 API/页面的数据契约可以提前设计。Phase 2 的明细查询结果和 A～F 基线继续保留，作为后续增量方案的回归基线。
+G1/G2/H1/H2/H3 的离线验证和报告完成后，再进入旁路同步服务、Analytics API 与 Portal 页面设计实现。Portal 不先于增量事实和快照发布协议定型；但 API/页面的数据契约可以提前设计。Phase 2 的明细查询结果和 A～F 基线继续保留，作为后续增量方案的回归基线。
+
+### 13.6 Phase 3 离线验证实现（2026-11-26）
+
+已在 `tools/ranking-lab/phase3_incremental.py` 增加无外部依赖的确定性验证入口，并保持生产链路不变。该入口复用同一份事件事实和请求身份语义，覆盖：
+
+- G1 单次共享窗口同时生成统计卡片和用户、Token、分组、模型、渠道五维结果，与五次独立扫描逐字段对账；
+- G2 请求事实前置、UTC 自然日 additive rollup、`RequestState` 按 `(site, request_id)` 合并，跨日重试、缺失 request_id 和跨站同 ID 不相互污染；
+- H1 `(created_at, log_id)` 复合水位、可配置修正窗口、按 `(site, source_id)` 幂等导入、用量回填、晚到事件、当天热数据、staging 校验和 snapshot 原子发布；
+- H2 固定查询预热、快照变更后的缓存键隔离和旧版本失效、同键 single-flight owner/waiter、刷新失败时旧 snapshot 回退；
+- H3 统计卡片 Bundle 和五维排行 Bundle 共用 snapshot/window，并隔离权限、授权版本和统计规则版本。
+
+可复现命令：
+
+```bash
+PYTHONPATH=tools/ranking-lab python3 tools/ranking-lab/phase3_incremental.py \
+  --interval-seconds 120 --correction-window-seconds 300 \
+  --output artifacts/ranking/30d/phase3/phase3-report.json
+```
+
+本机语义门禁为 `G1/G2/H1/H2/H3=PASS`；报告同时给出共享窗口与独立扫描、全量重建与日级 rollup 合并、刷新耗时和缓存 single-flight 的小型 fixture 计时。该计时不作为真实数据性能结论；测试机仍需用同一 PostgreSQL 快照执行 `ranking_lab.py` 的 profile/benchmark/reconcile，并回填扫描、临时文件、内存和逐字段基线证据。`phase3_incremental.py` 的输入可以替换为测试机 JSON/JSONL 事件导出，不能携带凭据或真实敏感日志进入 Git。
+
+### 13.7 本轮验收结果（2026-11-26）
+
+本轮离线验证已完成，当前结论仅适用于确定性夹具和用户提供的 JSON/JSONL 事件输入：
+
+- `phase3_gg.py` 的 G1/G2 语义基线通过：共享窗口一次遍历五个 grouping set；日级 additive/request-state rollup 与同一范围事件级全量重建逐字段一致；非完整 UTC 自然日明确报告 `fallback-required`。
+- `phase3_incremental.py` 的统一报告通过 `G1/G2/H1/H2/H3=PASS`。H1 4 轮刷新记录复合水位、修正窗口、重复导入、用量回填、晚到事件、当天热数据和受影响请求；故意失败的 staging 未替换旧 snapshot。
+- H2 记录固定查询预热、snapshot 变更后的失效、同键 single-flight owner/waiter，以及刷新异常回退旧 snapshot。H3 证明统计卡片和五维排行在同一 snapshot/window 下生成，并把权限、授权版本和统计规则版本放入隔离键。
+- `python3 -m unittest -v test_phase3_incremental.py test_phase3_h3.py test_phase3_gg.py test_ranking_lab.py`：17 项通过；`py_compile` 通过。默认命令会写出 `phase3-report.json/.md`，另有 G1/G2 和 H3 独立报告入口。
+
+这些计时是小型内存夹具的墙钟记录，不是测试机性能结论。下一步仍需在测试机以同一 PostgreSQL 快照执行 `ranking_lab.py` 的真实 DuckDB profile、benchmark、reconcile，把 CPU/内存、临时文件、扫描/row-group 裁剪、P95 和真实基线逐字段结果回填；在该证据完成前，不进入生产旁路同步或在线 Portal 链路。
