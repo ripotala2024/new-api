@@ -1,0 +1,6 @@
+/data/
+/bin/
+/.env
+/web/node_modules/
+/web/dist/
+/phase1-report.json

@@ -1,0 +1,24 @@
+# analytics-site · P1B offline foundation
+
+Authorized in PR #15, design in [V1.1](../tools/ranking-lab/design-analytics-site.md). No HTTP server, PostgreSQL connector, live synchronization, Portal, release, or production deployment exists here. The eventual React/Tailwind Vite bundle will be embedded at P4; do not create a placeholder online UI now.
+
+- Config validates 120/300 seconds, 4,000,000 B/s, Asia/Shanghai, one DuckDB thread. IOPS is not approved yet (0 = disabled; 100 app ops/s remains candidate).
+- Limits: bounded application pacing primitive, not wired to DuckDB internal I/O; not physical IOPS enforcement.
+- DuckDB driver + local 100-row Parquet round-trip; checksum-only manifest/CURRENT prototype, single caller writer, no production semantic gate or GC.
+- Redis required for explicit isolated smoke; no keys are flushed; no production configuration. Redis resource budget is independent.
+- P1 dependency versions pinned in go.mod. A network-enabled build must generate/review/commit go.sum (not yet present in this initial slice). No claim of verified native binary until CI results exist.
+
+Run in an isolated network-enabled development checkout:
+```sh
+cd analytics-site
+go mod tidy
+go test ./...
+go build -o bin/analytics-site ./cmd/analytics-site
+bin/analytics-site check
+# start dedicated test Redis separately; never point this at production:
+ANALYTICS_TEST_REDIS_URL=redis://127.0.0.1:6379/15 bin/analytics-site smoke
+docker build -t analytics-site:p1-local .
+docker run --rm --cpus=1 --memory=1g analytics-site:p1-local check
+```
+
+CI only builds/tests this branch and uses an isolated Redis service; no registry push. The smoke is synthetic evidence, not 1C1GiB continuous load or I/O acceptance. P2+ requires separate approval.

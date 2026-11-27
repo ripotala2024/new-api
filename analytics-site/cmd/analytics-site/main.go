@@ -1,0 +1,42 @@
+// P1B offline executable: no serve command, no PostgreSQL connector.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/QuantumNous/new-api/analytics-site/internal/cache"
+	"github.com/QuantumNous/new-api/analytics-site/internal/config"
+	"github.com/QuantumNous/new-api/analytics-site/internal/engine"
+	"github.com/QuantumNous/new-api/analytics-site/internal/snapshot"
+)
+
+func run()error{
+	runtime.GOMAXPROCS(1)
+	if len(os.Args)!=2{return fmt.Errorf("usage: analytics-site check|smoke (offline only)")}
+	cfg,err:=config.Load();if err!=nil{return err}
+	switch os.Args[1]{
+	case "check":
+		return json.NewEncoder(os.Stdout).Encode(cfg)
+	case "smoke":
+		url:=os.Getenv("ANALYTICS_TEST_REDIS_URL")
+		if url==""{return fmt.Errorf("explicit isolated ANALYTICS_TEST_REDIS_URL required")}
+		root,err:=os.MkdirTemp("","analytics-p1-");if err!=nil{return err};defer os.RemoveAll(root)
+		ctx,cancel:=context.WithTimeout(context.Background(),45*time.Second);defer cancel()
+		rel,err:=engine.Smoke(ctx,root,cfg.DuckDBMemoryMB);if err!=nil{return err}
+		hash,err:=snapshot.Digest(filepath.Join(root,rel));if err!=nil{return err}
+		m:=snapshot.Manifest{ID:"p1-fixture",SchemaVersion:1,RuleVersion:"ranking-v1",Timezone:cfg.Timezone,Files:[]snapshot.File{{Path:rel,SHA256:hash,Rows:100}}}
+		if err=snapshot.Publish(root,m);err!=nil{return err}
+		if _,err=snapshot.Load(root);err!=nil{return err}
+		if err=cache.Smoke(ctx,url);err!=nil{return err}
+		fmt.Println("PASS synthetic Parquet/manifest/Redis smoke; NOT a production or scale acceptance")
+		return nil
+	default:return fmt.Errorf("unsupported command: P1 has no online server")
+	}
+}
+func main(){if err:=run();err!=nil{fmt.Fprintln(os.Stderr,err);os.Exit(1)}}
