@@ -42,7 +42,9 @@ curl http://127.0.0.1:3004/readyz
 
 ### 停服维护：历史批量导入
 
-仅用于隔离镜像的维护窗口。先停止业务写入、暂停普通同步（`POST /api/analytics/v1/admin/sync`，`{"action":"pause"}`），并等待状态中的 `sync.running=false`；analytics-site 本身必须保持运行。登录后的管理员请求需携带会话 Cookie 和 `X-Analytics-Action: 1`，例如使用已安全获得的本地 Cookie 文件：
+仅用于隔离镜像的维护窗口。Portal「数据源与同步」现已提供历史批量导入区域：暂停普通同步并等待结束后，填写日期、批次并确认业务停服即可启动。任务状态含当前类别、已提交行数/批次、最近一批速度和耗时；可以停止并重新执行，刷新页面或切换菜单不影响任务。Portal 使用 POST /api/analytics/v1/admin/bulk-import/start（202）、POST /api/analytics/v1/admin/bulk-import/stop（携带任务 id，202），GET /status 的 sync.bulk_import 提供进度。停止后保留已提交批次，普通同步仍保持暂停。最近任务状态只保留在服务进程内，重启不自动续跑；已写入快照和已结束任务的同步运行记录仍持久化。此前的同步式 curl 接口继续兼容。
+
+先停止业务写入、暂停普通同步（`POST /api/analytics/v1/admin/sync`，`{"action":"pause"}`），并等待状态中的 `sync.running=false`；analytics-site 本身必须保持运行。登录后的管理员请求需携带会话 Cookie 和 `X-Analytics-Action: 1`，例如使用已安全获得的本地 Cookie 文件：
 
 ```bash
 curl --fail-with-body --max-time 0 -b "$ANALYTICS_COOKIE_FILE" \

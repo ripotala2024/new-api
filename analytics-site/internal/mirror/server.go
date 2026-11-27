@@ -115,10 +115,11 @@ type Server struct {
 	resourceMu   sync.Mutex
 	lastResource ResourceSample
 	mux          *http.ServeMux
+	jobContext context.Context
 }
 
 func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, assets fs.FS) (*Server, error) {
-	s := &Server{opt: o, rate: o.Currency.Rate, store: store, syncer: syncer, cache: cache, queries: map[string]storedQuery{}, warm: make(chan Manifest, 1), mux: http.NewServeMux()}
+	s := &Server{opt: o, rate: o.Currency.Rate, store: store, syncer: syncer, cache: cache, queries: map[string]storedQuery{}, warm: make(chan Manifest, 1), mux: http.NewServeMux(), jobContext: context.Background()}
 	if b, e := os.ReadFile(filepath.Join(store.Root, "currency.json")); e == nil {
 		var cfg displayCurrency
 		if json.Unmarshal(b, &cfg) != nil || !validRate(cfg.Rate) {
@@ -270,6 +271,8 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("POST "+apiPrefix+"/admin/verify", s.auth(s.verify))
 	m.HandleFunc("POST "+apiPrefix+"/admin/rollback", s.auth(s.rollback))
 	m.HandleFunc("POST "+apiPrefix+"/admin/bulk-import", s.auth(s.bulkImport))
+	m.HandleFunc("POST "+apiPrefix+"/admin/bulk-import/start", s.auth(s.startBulkImport))
+	m.HandleFunc("POST "+apiPrefix+"/admin/bulk-import/stop", s.auth(s.stopBulkImport))
 	m.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			fail(w, 404, "NOT_FOUND")
@@ -515,7 +518,10 @@ func (s *Server) syncAction(w http.ResponseWriter, r *http.Request) {
 	case "pause":
 		s.syncer.Pause(true)
 	case "resume":
-		s.syncer.Pause(false)
+		if !s.syncer.Resume() {
+			fail(w, 409, "BULK_IMPORT_ACTIVE")
+			return
+		}
 		s.syncer.Trigger()
 	default:
 		fail(w, 400, "INVALID_ACTION")
@@ -523,17 +529,18 @@ func (s *Server) syncAction(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, s.syncer.Status())
 }
-// bulkImport is synchronous and tied to the request context. The ordinary
-// server write deadline remains in effect for every other HTTP endpoint.
-func (s *Server) bulkImport(w http.ResponseWriter, r *http.Request) {
+type bulkImportRequest struct {
+	FromDate string `json:"from_date"`
+	ToDate string `json:"to_date"`
+	BatchSize *int `json:"batch_size"`
+}
+
+// Both the existing synchronous endpoint and the Portal job start use the
+// exact same validation and administrator authentication.
+func (s *Server) parseBulkRequest(w http.ResponseWriter, r *http.Request) (body bulkImportRequest, fromUnix, toUnix int64, batchSize int, ok bool) {
 	if s.opt.Mode != "mirror" {
 		fail(w, 409, "DEMO_HAS_NO_PG_SYNC")
 		return
-	}
-	var body struct {
-		FromDate string `json:"from_date"`
-		ToDate string `json:"to_date"`
-		BatchSize *int `json:"batch_size"`
 	}
 	if decode(w, r, &body) != nil {
 		fail(w, 400, "INVALID_BULK_IMPORT")
@@ -546,20 +553,24 @@ func (s *Server) bulkImport(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_BULK_DATE_RANGE")
 		return
 	}
-	batchSize := defaultBulkBatchSize
-	if body.BatchSize != nil {
-		batchSize = *body.BatchSize
-	}
+	batchSize = defaultBulkBatchSize
+	if body.BatchSize != nil { batchSize = *body.BatchSize }
 	if batchSize < 1 || batchSize > MaxBatchRows {
 		fail(w, 400, "INVALID_BULK_BATCH_SIZE")
 		return
 	}
-	// Large maintenance imports can exceed the server's 90s write timeout.
+	return body, from.Unix(), to.Unix(), batchSize, true
+}
+
+// bulkImport retains the original synchronous curl contract.
+func (s *Server) bulkImport(w http.ResponseWriter, r *http.Request) {
+	body, from, to, batchSize, ok := s.parseBulkRequest(w,r)
+	if !ok { return }
 	if e := http.NewResponseController(w).SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
 		fail(w, 500, "BULK_IMPORT_DEADLINE_FAILED")
 		return
 	}
-	n, e := s.syncer.BulkImport(r.Context(), from.Unix(), to.Unix(), batchSize)
+	n, e := s.syncer.BulkImport(r.Context(), from, to, batchSize)
 	if errors.Is(e, errBulkBusy) {
 		fail(w, 409, "SYNC_BUSY")
 		return
@@ -571,6 +582,40 @@ func (s *Server) bulkImport(w http.ResponseWriter, r *http.Request) {
 	}
 	s.queueWarm(s.store.Current())
 	writeJSON(w, 200, map[string]any{"rows": n, "from": body.FromDate, "to": body.ToDate})
+}
+
+func (s *Server) startBulkImport(w http.ResponseWriter, r *http.Request) {
+	_, from, to, batchSize, ok := s.parseBulkRequest(w,r)
+	if !ok { return }
+	job, e := s.syncer.StartBulkImport(s.jobContext, from, to, batchSize, s.queueWarm)
+	switch {
+	case errors.Is(e,errBulkBusy):
+		fail(w,409,"SYNC_BUSY")
+	case errors.Is(e,errBulkPause):
+		fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST")
+	case e != nil:
+		fail(w,503,"BULK_IMPORT_START_FAILED")
+	default:
+		writeJSON(w,202,job)
+	}
+}
+
+func (s *Server) stopBulkImport(w http.ResponseWriter, r *http.Request) {
+	if s.opt.Mode != "mirror" {
+		fail(w,409,"DEMO_HAS_NO_PG_SYNC")
+		return
+	}
+	var body struct { ID string `json:"id"` }
+	if decode(w,r,&body) != nil || body.ID == "" {
+		fail(w,400,"INVALID_BULK_JOB")
+		return
+	}
+	job,e := s.syncer.StopBulkImport(body.ID)
+	if e != nil {
+		fail(w,409,"BULK_JOB_NOT_ACTIVE")
+		return
+	}
+	writeJSON(w,202,job)
 }
 
 func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
@@ -768,6 +813,7 @@ func Serve(cfg config.Config, assets fs.FS) error {
 	if e != nil {
 		return e
 	}
+	s.jobContext = ctx
 	go s.runWarm(ctx)
 	if o.Mode == "mirror" {
 		go syncer.Run(ctx, s.queueWarm)
@@ -781,7 +827,9 @@ func Serve(cfg config.Config, assets fs.FS) error {
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return server.Shutdown(shutdown)
+		e := server.Shutdown(shutdown)
+		if waitErr := syncer.WaitBulk(shutdown); e == nil { e = waitErr }
+		return e
 	case e := <-errc:
 		if errors.Is(e, http.ErrServerClosed) {
 			return nil

@@ -7,6 +7,8 @@ type RunRecord struct{
  SnapshotID string `json:"snapshot_id"`
  Result string `json:"result"`
  Error string `json:"error,omitempty"`
+ Kind string `json:"kind,omitempty"`
+ JobID string `json:"job_id,omitempty"`
 }
 func(s *Syncer) loadRuns(){
  b,e:=os.ReadFile(filepath.Join(s.Store.Root,"sync-runs.json"));if e!=nil{return}

@@ -200,3 +200,71 @@ func TestBulkImportHTTPValidation(t *testing.T) {
 		if w:=post(body,true,true);w.Code!=409 || !strings.Contains(w.Body.String(),"SYNC_BUSY") { t.Fatalf("busy=%d %s",w.Code,w.Body.String()) }
 	}
 }
+
+func TestBulkJobLifecycleAndCancellation(t *testing.T) {
+	from:=time.Date(2024,10,1,0,0,0,0,tz).Unix()
+	to:=from+86400
+	store,err:=NewStore(t.TempDir(),400,from)
+	if err!=nil {t.Fatal(err)}
+	s:=NewSyncer(store,Source{},config.Config{},30)
+	ctx,cancel:=context.WithTimeout(context.Background(),30*time.Second)
+	defer cancel()
+	entered:=make(chan struct{})
+	release:=make(chan struct{})
+	f:=&bulkFixture{rows:map[string][]bulkTestRow{"common":{fixtureRow(t,"common",from,1),fixtureRow(t,"common",from,2)}}}
+	f.onPull=func(kind,mode string,after Cursor,cutoff int64,limit int)error{
+		if after.ID==1 {
+			close(entered)
+			<-release
+			return errors.New("cancelled pull")
+		}
+		return nil
+	}
+	if _,err=s.startBulkImport(ctx,f,from,to,1,nil); !errors.Is(err,errBulkPause){t.Fatalf("unpaused start: %v",err)}
+	s.Pause(true)
+	job,err:=s.startBulkImport(ctx,f,from,to,1,nil)
+	if err!=nil||job.ID==""||job.State!="running"{t.Fatalf("start: %+v %v",job,err)}
+	defer func(){select{case <-release:default:close(release)};_ = s.WaitBulk(ctx)}()
+	select{case <-entered:case <-ctx.Done():t.Fatal(ctx.Err())}
+	st:=s.Status()
+	if !st.Running||st.Bulk.Rows!=1||st.Bulk.Pages!=1||st.Bulk.Kind!="common"||st.Bulk.KindRows[0]!=1||st.Bulk.Rate<=0{t.Fatalf("progress: %+v",st)}
+	if s.Resume(){t.Fatal("resume during bulk")}
+	if _,err=s.StopBulkImport("old-id");!errors.Is(err,errBulkJob){t.Fatalf("stale stop: %v",err)}
+	if _,err=s.startBulkImport(ctx,f,from,to,1,nil);!errors.Is(err,errBulkBusy){t.Fatalf("concurrent start: %v",err)}
+	stopping,err:=s.StopBulkImport(job.ID)
+	if err!=nil||stopping.State!="stopping"||!s.Status().Running{t.Fatalf("stop: %+v %v",stopping,err)}
+	close(release)
+	if err=s.WaitBulk(ctx);err!=nil{t.Fatal(err)}
+	st=s.Status()
+	if st.Running||!st.Paused||st.Bulk.State!="stopped"||st.Bulk.Rows!=1||store.Current().DataAsOf!=0{t.Fatalf("terminal: %+v",st)}
+	if !s.Resume(){t.Fatal("resume after stop")}
+	s.Pause(true)
+	f.onPull=nil
+	next,err:=s.startBulkImport(ctx,f,from,to,2,nil)
+	if err!=nil||next.ID==job.ID{t.Fatalf("restart: %+v %v",next,err)}
+	if _,err=s.StopBulkImport(job.ID);!errors.Is(err,errBulkJob){t.Fatalf("stale cancellation: %v",err)}
+	if err=s.WaitBulk(ctx);err!=nil{t.Fatal(err)}
+	if st=s.Status();st.Bulk.State!="success"||st.Bulk.Rows!=2||st.Bulk.CompletedKinds!=4||!st.Paused{t.Fatalf("completed: %+v",st)}
+}
+
+func TestBulkJobHTTPAuthAndPauseGate(t *testing.T) {
+	store,err:=NewStore(t.TempDir(),400,1700000000)
+	if err!=nil{t.Fatal(err)}
+	s:=NewSyncer(store,Source{},config.Config{},30)
+	server,err:=NewServer(Options{Mode:"mirror"},store,s,nil,fstest.MapFS{})
+	if err!=nil{t.Fatal(err)}
+	call:=func(path,body string,authenticated bool)*httptest.ResponseRecorder{
+		r:=httptest.NewRequest("POST",apiPrefix+path,strings.NewReader(body))
+		r.Header.Set("X-Analytics-Action","1")
+		if authenticated{r.AddCookie(&http.Cookie{Name:"analytics_session",Value:server.session()})}
+		w:=httptest.NewRecorder()
+		server.ServeHTTP(w,r)
+		return w
+	}
+	valid:=`{"from_date":"2024-10-01","to_date":"2024-10-02"}`
+	if w:=call("/admin/bulk-import/start",valid,false);w.Code!=401{t.Fatalf("start auth: %d",w.Code)}
+	if w:=call("/admin/bulk-import/stop",`{"id":"x"}`,false);w.Code!=401{t.Fatalf("stop auth: %d",w.Code)}
+	if w:=call("/admin/bulk-import/start",valid,true);w.Code!=409||!strings.Contains(w.Body.String(),"PAUSE_SYNC_AND_WAIT_FIRST"){t.Fatalf("pause gate: %d %s",w.Code,w.Body.String())}
+	if w:=call("/admin/bulk-import/start",`{"from_date":"bad","to_date":"2024-10-02"}`,true);w.Code!=400{t.Fatalf("invalid: %d",w.Code)}
+	if w:=call("/admin/bulk-import/stop",`{"id":"x"}`,true);w.Code!=409{t.Fatalf("stale stop: %d",w.Code)}
+}

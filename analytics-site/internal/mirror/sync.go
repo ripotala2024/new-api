@@ -4,6 +4,7 @@ import(
 	"context"
 	"errors"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -19,6 +20,7 @@ type SyncStatus struct{
 	LastError string `json:"last_error"`
 	Rows int `json:"rows"`
 	Inventory map[string]bool `json:"inventory"`
+	Bulk BulkImportStatus `json:"bulk_import"`
 }
 type Syncer struct{
 	Store *Store
@@ -29,6 +31,8 @@ type Syncer struct{
 	runs []RunRecord
 	HistoryDays int
 	trigger chan struct{}
+	bulkCancel context.CancelFunc
+	bulkDone chan struct{}
 }
 func NewSyncer(store *Store,source Source,cfg config.Config,historyDays int)*Syncer{
 	s:=&Syncer{Store:store,Source:source,cfg:cfg,HistoryDays:historyDays,trigger:make(chan struct{},1)};s.loadRuns();return s
@@ -37,6 +41,13 @@ func (s *Syncer) Status()SyncStatus{s.mu.Lock();defer s.mu.Unlock();return s.sta
 func (s *Syncer) Config()config.Config{s.mu.Lock();defer s.mu.Unlock();return s.cfg}
 func (s *Syncer) SetConfig(c config.Config)error{if err:=c.Validate();err!=nil{return err};s.mu.Lock();s.cfg=c;s.mu.Unlock();return nil}
 func (s *Syncer) Pause(p bool){s.mu.Lock();s.status.Paused=p;s.mu.Unlock()}
+// Resume cannot release maintenance mode while a bulk job is active.
+func (s *Syncer) Resume() bool {
+	s.mu.Lock(); defer s.mu.Unlock()
+	if s.bulkCancel != nil { return false }
+	s.status.Paused = false
+	return true
+}
 func (s *Syncer) Trigger(){select{case s.trigger<-struct{}{}:default:}}
 func (s *Syncer) Run(ctx context.Context,onPublish func(Manifest)){
 	s.Trigger()
@@ -111,6 +122,29 @@ const maxBulkDays = 365
 var errBulkBusy = errors.New("sync busy")
 var errBulkRange = errors.New("invalid bulk import date range")
 var errBulkBatch = errors.New("invalid bulk import batch size")
+var errBulkPause = errors.New("pause ordinary sync first")
+var errBulkJob = errors.New("bulk job not active or changed")
+
+// One job per service process. Status is copied by value under Syncer.mu.
+// Rate is the latest committed page's end-to-end throughput, not a row-count estimate.
+type BulkImportStatus struct {
+	ID string `json:"id"`
+	State string `json:"state"`
+	From int64 `json:"from"`
+	To int64 `json:"to"`
+	BatchSize int `json:"batch_size"`
+	Started int64 `json:"started"`
+	Finished int64 `json:"finished"`
+	Kind string `json:"kind"`
+	CompletedKinds int `json:"completed_kinds"`
+	KindRows [4]int `json:"kind_rows"`
+	Rows int `json:"rows"`
+	Pages int `json:"pages"`
+	CursorUnix int64 `json:"cursor_unix"`
+	Rate float64 `json:"rows_per_second"`
+	LastPageAt int64 `json:"last_page_at"`
+	Error string `json:"error,omitempty"`
+}
 
 // Protect the millisecond drawing cursor as well as the Unix-second range.
 func validBulkRange(fromUnix, toUnix int64) bool {
@@ -132,28 +166,71 @@ func (s *Syncer) BulkImport(ctx context.Context, fromUnix, toUnix int64, batchSi
 	return s.bulkImport(ctx, s.Source, fromUnix, toUnix, batchSize)
 }
 
-func (s *Syncer) bulkImport(ctx context.Context, source bulkSource, fromUnix, toUnix int64, batchSize int) (total int, err error) {
-	if !validBulkRange(fromUnix, toUnix) {
-		return 0, errBulkRange
-	}
-	if batchSize < 1 || batchSize > MaxBatchRows {
-		return 0, errBulkBatch
-	}
+func (s *Syncer) bulkImport(ctx context.Context, source bulkSource, fromUnix, toUnix int64, batchSize int) (int, error) {
+	job, _, err := s.reserveBulk(ctx, fromUnix, toUnix, batchSize, false)
+	if err != nil { return 0, err }
+	return s.runBulk(job, source, fromUnix, toUnix, batchSize)
+}
+
+// StartBulkImport reserves the writer before acknowledging the HTTP request.
+// The parent context belongs to the service, not the browser connection.
+func (s *Syncer) StartBulkImport(ctx context.Context, fromUnix, toUnix int64, batchSize int, onPublish func(Manifest)) (BulkImportStatus, error) {
+	return s.startBulkImport(ctx, s.Source, fromUnix, toUnix, batchSize, onPublish)
+}
+
+func (s *Syncer) startBulkImport(ctx context.Context, source bulkSource, fromUnix, toUnix int64, batchSize int, onPublish func(Manifest)) (BulkImportStatus, error) {
+	job, status, err := s.reserveBulk(ctx, fromUnix, toUnix, batchSize, true)
+	if err != nil { return BulkImportStatus{}, err }
+	go func() {
+		_, err := s.runBulk(job, source, fromUnix, toUnix, batchSize)
+		if err == nil && onPublish != nil { onPublish(s.Store.Current()) }
+	}()
+	return status, nil
+}
+
+func (s *Syncer) reserveBulk(ctx context.Context, fromUnix, toUnix int64, batchSize int, requirePaused bool) (context.Context, BulkImportStatus, error) {
+	if !validBulkRange(fromUnix, toUnix) { return nil, BulkImportStatus{}, errBulkRange }
+	if batchSize < 1 || batchSize > MaxBatchRows { return nil, BulkImportStatus{}, errBulkBatch }
 	s.mu.Lock()
-	if s.status.Running {
-		s.mu.Unlock()
-		return 0, errBulkBusy
-	}
+	defer s.mu.Unlock()
+	if s.status.Running { return nil, BulkImportStatus{}, errBulkBusy }
+	if requirePaused && !s.status.Paused { return nil, BulkImportStatus{}, errBulkPause }
+	if err := ctx.Err(); err != nil { return nil, BulkImportStatus{}, err }
+	job, cancel := context.WithCancel(ctx)
+	now := time.Now()
 	s.status.Running = true
-	s.status.LastStarted = time.Now().Unix()
+	s.status.LastStarted = now.Unix()
 	s.status.LastError = ""
 	s.status.Rows = 0
+	s.status.Bulk = BulkImportStatus{ID: "bulk-" + strconv.FormatInt(now.UnixNano(), 10), State:"running", From:fromUnix, To:toUnix, BatchSize:batchSize, Started:now.Unix()}
+	s.bulkCancel = cancel
+	s.bulkDone = make(chan struct{})
+	return job, s.status.Bulk, nil
+}
+
+// StopBulkImport is idempotent for the active job and never cancels a newer job
+// on behalf of a stale UI. The writer remains reserved until runBulk exits.
+func (s *Syncer) StopBulkImport(id string) (BulkImportStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == "" || s.status.Bulk.ID != id || s.bulkCancel == nil { return s.status.Bulk, errBulkJob }
+	s.status.Bulk.State = "stopping"
+	s.bulkCancel()
+	return s.status.Bulk, nil
+}
+
+func (s *Syncer) WaitBulk(ctx context.Context) error {
+	s.mu.Lock()
+	done := s.bulkDone
+	s.mu.Unlock()
+	if done == nil { return nil }
+	select { case <-done: return nil; case <-ctx.Done(): return ctx.Err() }
+}
+
+func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUnix int64, batchSize int) (total int, err error) {
 	// Do not certify future time or the normal two-second visibility buffer.
 	certifiedEnd := toUnix
-	if cutoff := s.status.LastStarted - 2; certifiedEnd > cutoff {
-		certifiedEnd = cutoff
-	}
-	s.mu.Unlock()
+	if cutoff := s.Status().Bulk.Started - 2; certifiedEnd > cutoff { certifiedEnd = cutoff }
 	defer func() {
 		m := s.Store.Current()
 		s.mu.Lock()
@@ -161,16 +238,27 @@ func (s *Syncer) bulkImport(ctx context.Context, source bulkSource, fromUnix, to
 		s.status.Running = false
 		s.status.LastFinished = time.Now().Unix()
 		s.status.Rows = total
+		bulk := &s.status.Bulk
+		bulk.Finished = s.status.LastFinished
+		bulk.Rows = total
+		bulk.Rate = 0
 		result := "success"
 		if err != nil {
-			result = "failed"
-			s.status.LastError = scrub(err.Error())
+			if ctx.Err() != nil {
+				result = "stopped"
+			} else {
+				result = "failed"
+				s.status.LastError = scrub(err.Error())
+				bulk.Error = s.status.LastError
+			}
 		}
-		s.runs = append(s.runs, RunRecord{Started: s.status.LastStarted, Finished: s.status.LastFinished, Rows: total, SnapshotID: m.ID, Result: result, Error: s.status.LastError})
-		if len(s.runs) > 100 {
-			s.runs = s.runs[len(s.runs)-100:]
-		}
+		bulk.State = result
+		s.runs = append(s.runs, RunRecord{Started: s.status.LastStarted, Finished: s.status.LastFinished, Rows: total, SnapshotID: m.ID, Result: result, Error: s.status.LastError, Kind:"bulk", JobID:bulk.ID})
+		if len(s.runs) > 100 { s.runs = s.runs[len(s.runs)-100:] }
 		_ = durableJSON(filepath.Join(s.Store.Root, "sync-runs.json"), s.runs)
+		s.bulkCancel()
+		s.bulkCancel = nil
+		close(s.bulkDone)
 	}()
 
 	if err = source.Validate(); err != nil {
@@ -190,11 +278,16 @@ func (s *Syncer) bulkImport(ctx context.Context, source bulkSource, fromUnix, to
 		}
 	}
 	old := s.Store.Current()
-	for _, kind := range kinds {
+	for index, kind := range kinds {
 		scale := specs[kind].Scale
 		cursor := Cursor{Stamp: fromUnix * scale}
 		upper := toUnix * scale
+		s.mu.Lock()
+		s.status.Bulk.Kind = kind
+		s.status.Bulk.CursorUnix = fromUnix
+		s.mu.Unlock()
 		for {
+			pageStarted := time.Now()
 			if err = ctx.Err(); err != nil {
 				return total, err
 			}
@@ -218,9 +311,21 @@ func (s *Syncer) bulkImport(ctx context.Context, source bulkSource, fromUnix, to
 				total += len(page.Rows)
 				s.mu.Lock()
 				s.status.Rows = total
+				s.status.Bulk.Rows = total
+				s.status.Bulk.KindRows[index] += len(page.Rows)
+				s.status.Bulk.Pages++
+				seconds := time.Since(pageStarted).Seconds()
+				if seconds < 0.001 { seconds = 0.001 }
+				s.status.Bulk.Rate = float64(len(page.Rows)) / seconds
+				s.status.Bulk.LastPageAt = time.Now().Unix()
+				s.status.Bulk.CursorUnix = page.Next.Stamp / scale
 				s.mu.Unlock()
 			}
 			if page.Exhausted {
+				s.mu.Lock()
+				s.status.Bulk.CompletedKinds = index + 1
+				s.status.Bulk.CursorUnix = toUnix
+				s.mu.Unlock()
 				break
 			}
 			cursor = page.Next
@@ -232,6 +337,9 @@ func (s *Syncer) bulkImport(ctx context.Context, source bulkSource, fromUnix, to
 	if err = checkFree(s.Store.Root); err != nil {
 		return total, err
 	}
+	s.mu.Lock()
+	s.status.Bulk.Kind = ""
+	s.mu.Unlock()
 	progress, asOf, coverage := bulkCoverage(old, fromUnix, certifiedEnd)
 	// Publish the completed coverage and cursors together, including an empty
 	// source window. Failed scans keep their committed rows but not new watermarks.

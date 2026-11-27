@@ -32,14 +32,15 @@ try{
  await page.getByLabel('管理员密码').fill(process.env.ANALYTICS_ADMIN_PASSWORD)
  await page.getByRole('button',{name:'登录分析中心'}).click()
  // Wait for automatic overview to finish before switching pages.
- await page.getByText('消耗额度',{exact:true}).first().waitFor({state:'visible',timeout:45000})
+ await page.getByText('消耗金额（人民币）',{exact:true}).first().waitFor({state:'visible',timeout:45000})
  await page.getByRole('button',{name:'日志查询',exact:true}).click()
  const consume=page.getByRole('row').filter({hasText:'alice'}).filter({hasText:'消费'}).first()
  await consume.waitFor({state:'visible',timeout:45000})
  await openRow(consume)
- assert.equal(await inspector.getByTestId('recorded-cost').innerText(),'$0.000020')
+ const cny=new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY',minimumFractionDigits:2,maximumFractionDigits:6})
+ assert.equal(await inspector.getByTestId('recorded-cost').innerText(),cny.format(10/500000*6.9))
  const formula=await inspector.getByTestId('billing-formula').innerText()
- assert.match(formula,/0\.001456/)
+ assert.ok(formula.includes(cny.format(728/500000*6.9)),formula)
  assert.match(formula,/728/)
  assert.match(await inspector.innerText(),/记录额度与基础公式重算不同/)
  for(const heading of ['费用计算明细','Token 用量','请求信息','请求性能','模型与渠道']){
