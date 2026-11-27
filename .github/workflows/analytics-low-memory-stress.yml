@@ -1,0 +1,66 @@
+name: Analytics low-memory import stress
+on:
+  push:
+    branches: [feat/ranking-duckdb-lab]
+    paths:
+      - 'analytics-site/internal/mirror/**'
+      - 'analytics-site/internal/config/**'
+      - 'analytics-site/qa/low-memory-*'
+      - 'analytics-site/Dockerfile'
+      - '.github/workflows/analytics-low-memory-stress.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: fixture_admin
+          POSTGRES_PASSWORD: fixture-admin-ci-only
+          POSTGRES_DB: analytics_fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U fixture_admin -d analytics_fixture"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Build isolated analytics image
+        run: docker build -t analytics-site:stress-test analytics-site
+      - name: Fixed 1C1GiB historical import and durable resume
+        env:
+          ANALYTICS_FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+          ANALYTICS_FIXTURE_PG_PORT: ${{ job.services.postgres.ports[5432] }}
+          ANALYTICS_FIXTURE_REDIS_PORT: ${{ job.services.redis.ports[6379] }}
+          STRESS_ARTIFACT_DIR: ${{ runner.temp }}/analytics-low-memory
+        run: bash analytics-site/qa/low-memory-import-stress.sh
+      - name: Collect bounded diagnostics
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/analytics-low-memory"
+          docker logs --tail 300 analytics-low-memory-ci > "$RUNNER_TEMP/analytics-low-memory/container.log" 2>&1 || true
+          docker inspect --format '{{.State.OOMKilled}} {{.State.Status}} {{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}' analytics-low-memory-ci > "$RUNNER_TEMP/analytics-low-memory/container-state.txt" 2>&1 || true
+          docker stats --no-stream analytics-low-memory-ci || true
+          docker rm -f -v analytics-low-memory-ci || true
+      - name: Retain stress evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: analytics-low-memory-stress
+          path: ${{ runner.temp }}/analytics-low-memory/
+          if-no-files-found: ignore
