@@ -22,7 +22,6 @@ import { useTranslation } from 'react-i18next';
 import { Modal } from '@douyinfe/semi-ui';
 import {
   API,
-  getTodayStartTimestamp,
   isAdmin,
   showError,
   showSuccess,
@@ -57,6 +56,12 @@ const buildLogTypeQuery = (currentLogType) => {
     return `type=2&stream_status=error`;
   }
   return `type=${currentLogType}`;
+};
+
+// 默认时间范围：当前时间的前一小时到当前时间。
+const getDefaultDateRange = () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return [timestamp2string(nowSec - 3600), timestamp2string(nowSec)];
 };
 
 export const useLogsData = () => {
@@ -129,7 +134,6 @@ export const useLogsData = () => {
 
   // Form state
   const [formApi, setFormApi] = useState(null);
-  let now = new Date();
   const formInitValues = {
     username: '',
     token_name: '',
@@ -138,10 +142,7 @@ export const useLogsData = () => {
     group: '',
     request_id: '',
     ip: '',
-    dateRange: [
-      timestamp2string(getTodayStartTimestamp()),
-      timestamp2string(now.getTime() / 1000 + 3600),
-    ],
+    dateRange: getDefaultDateRange(),
     logType: '0',
   };
 
@@ -279,8 +280,7 @@ export const useLogsData = () => {
   const getFormValues = () => {
     const formValues = formApi ? formApi.getValues() : {};
 
-    let start_timestamp = timestamp2string(getTodayStartTimestamp());
-    let end_timestamp = timestamp2string(now.getTime() / 1000 + 3600);
+    let [start_timestamp, end_timestamp] = getDefaultDateRange();
 
     if (
       formValues.dateRange &&
