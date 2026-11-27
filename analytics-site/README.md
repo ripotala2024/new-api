@@ -6,14 +6,16 @@ Authorized in PR #15, design in [V1.1](../tools/ranking-lab/design-analytics-sit
 - Limits: bounded application pacing primitive, not wired to DuckDB internal I/O; not physical IOPS enforcement.
 - DuckDB driver + local 100-row Parquet round-trip; checksum-only manifest/CURRENT prototype, single caller writer, no production semantic gate or GC.
 - Redis required for explicit isolated smoke; no keys are flushed; no production configuration. Redis resource budget is independent.
-- P1 dependency versions pinned in go.mod. A network-enabled build must generate/review/commit go.sum (not yet present in this initial slice). No claim of verified native binary until CI results exist.
+- P1 dependency versions and checksums are pinned in go.mod/go.sum from successful isolated CI 45936109269 (amd64). Subsequent CI enforces read-only module builds and tidy consistency; arm64 still needs native validation.
 
 Run in an isolated network-enabled development checkout:
 ```sh
 cd analytics-site
-go mod tidy
-go test ./...
-go build -o bin/analytics-site ./cmd/analytics-site
+go mod download
+go mod verify
+go mod tidy -diff
+go test -mod=readonly ./...
+go build -mod=readonly -o bin/analytics-site ./cmd/analytics-site
 bin/analytics-site check
 # start dedicated test Redis separately; never point this at production:
 ANALYTICS_TEST_REDIS_URL=redis://127.0.0.1:6379/15 bin/analytics-site smoke
