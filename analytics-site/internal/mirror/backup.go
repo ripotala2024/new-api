@@ -85,7 +85,7 @@ func (c BackupConfig) Validate() error {
 		if c.S3Bucket == "" || strings.ContainsAny(c.S3Bucket, "/\\") || c.S3AccessKey == "" || c.S3SecretKey == "" {
 			return errors.New("S3 backup requires bucket, access key and secret key")
 		}
-		if strings.ContainsAny(c.S3Prefix, "\x00\r\n") || c.S3Prefix == "." || c.S3Prefix == ".." || strings.HasPrefix(c.S3Prefix, "../") || strings.Contains(c.S3Prefix, "/../") {
+		if strings.ContainsAny(c.S3Prefix, "\x00\r\n") || c.S3Prefix == "." || c.S3Prefix == ".." || strings.HasPrefix(c.S3Prefix, "../") || strings.Contains(c.S3Prefix, "/../") || path.Clean(c.S3Prefix) != c.S3Prefix {
 			return errors.New("ANALYTICS_BACKUP_S3_PREFIX contains an unsafe path")
 		}
 		if c.S3Region == "" || strings.ContainsAny(c.S3Region, " \t\r\n") {
@@ -318,12 +318,15 @@ func createBackupArchive(ctx context.Context, cfg BackupConfig, backupID, snapsh
 		return "", index, err
 	}
 	manifestBytes = append(manifestBytes, '\n')
+	// Always stage outside the destination. For a local target the final
+	// archive is copied into the configured directory and the staging file is
+	// removed; staging in that same directory would make cleanup delete the
+	// committed archive after a successful copy.
 	tempDir := os.TempDir()
 	if cfg.Target == "local" {
 		if err := os.MkdirAll(cfg.LocalDir, 0700); err != nil {
 			return "", index, err
 		}
-		tempDir = cfg.LocalDir
 	}
 	f, err := os.CreateTemp(tempDir, ".analytics-backup-*.tar.gz")
 	if err != nil {
