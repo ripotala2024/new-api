@@ -78,7 +78,7 @@ func(s *Store) Read(ctx context.Context,fn func(*sql.DB)error)error{
 }
 func pathKindDay(path string)(string,string,bool){
 	parts:=strings.Split(filepath.ToSlash(path),"/")
-	if len(parts)!=5||parts[0]!="immutable"||!kindValid(parts[2])||filepath.Ext(parts[4])!=".parquet"{return "","",false}
+	if len(parts)!=5||parts[0]!="immutable"||(!kindValid(parts[2])&&parts[2]!="rank-state")||filepath.Ext(parts[4])!=".parquet"{return "","",false}
 	if _,err:=time.Parse("2006-01-02",parts[3]);err!=nil{return "","",false}
 	return parts[2],parts[3],true
 }
@@ -127,9 +127,12 @@ func(s *Store) Apply(ctx context.Context,batches map[string][]Row,progress map[s
 			// Input is bounded by PG page caps. Reserve estimated staging work;
 			// native DuckDB reads/writes are measured separately, not hard capped here.
 			if pacer!=nil{
-				for _,r:=range byDay[d]{
-					n:=int64(len(r.Detail)+512)
-					for n>0{part:=n;if part>64*1024{part=64*1024};if err=pacer.Wait(ctx,part,1);err!=nil{return prior,err};n-=part}
+				var estimated int64
+				for _,r:=range byDay[d]{estimated+=int64(len(r.Detail)+512)}
+				for estimated>0{
+					part:=estimated;if part>64*1024{part=64*1024}
+					if err=pacer.Wait(ctx,part,1);err!=nil{return prior,err}
+					estimated-=part
 				}
 			}
 			if _,err=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE incoming ("+schema+")");err!=nil{return prior,err}
@@ -162,6 +165,7 @@ func(s *Store) Apply(ctx context.Context,batches map[string][]Row,progress map[s
 			left:="SELECT "+columns+" FROM candidate_rows";right:="SELECT "+columns+" FROM read_parquet("+quote(path)+")"
 			if err=db.QueryRowContext(ctx,"SELECT count(*) FROM (("+left+" EXCEPT ALL "+right+") UNION ALL ("+right+" EXCEPT ALL "+left+"))").Scan(&diff);err!=nil||diff!=0{return prior,errors.New("staged Parquet field validation failed")}
 			hash,e:=snapshot.Digest(path);if e!=nil{return prior,e};candidate.Files=append(candidate.Files,snapshot.File{Path:rel,SHA256:hash,Rows:n})
+			if kind=="common"{if err=s.buildDayState(ctx,db,&candidate,d);err!=nil{return prior,err}}
 		}
 	}
 	// Empty first import has an explicit typed empty partition, so source
