@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/migrator"
 )
 
 var commonGroupCol string
@@ -124,6 +126,68 @@ func normalizeClickHouseDSN(dsn string) string {
 	return parsed.String()
 }
 
+// postgresDialectorWithMigratorFixes 包装 gorm 的 postgres 方言，修复 gorm.io/driver/postgres@v1.5.2
+// 在 PostgreSQL 自动迁移中的两处误判（每次启动重复生成锁表/清统计的 ALTER TABLE）：
+//  1. GetTypeAliases：补齐 float8 -> double precision（及 float4 -> real），避免 pgx 返回 FLOAT8
+//     时每次启动对 logs.frt_ms 执行锁表的 ALTER COLUMN ... TYPE double precision；
+//  2. ColumnTypes：规范化空字符串默认值（如 ''::character varying / ''::text -> ""），避免驱动原有
+//     正则因空串缺少 \b 词边界剥不掉类型后缀而误判默认值不一致，进而对 varchar(N) 列（如
+//     logs.request_id / upstream_request_id）重复触发 ALTER COLUMN ... TYPE，清空 PG 列统计信息。
+type postgresDialectorWithMigratorFixes struct {
+	gorm.Dialector
+}
+
+type postgresMigratorWithFixes struct {
+	postgres.Migrator
+}
+
+var pgQuotedDefaultTypeCastPattern = regexp.MustCompile(`^'(.*)'::[\w\s]+$`)
+
+func normalizePGDefaultValue(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= 2 && strings.HasPrefix(trimmed, "(") && strings.HasSuffix(trimmed, ")") {
+		trimmed = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+	}
+	if matches := pgQuotedDefaultTypeCastPattern.FindStringSubmatch(trimmed); len(matches) == 2 {
+		return strings.ReplaceAll(matches[1], "''", "'")
+	}
+	return raw
+}
+
+func newPostgresDialector(cfg postgres.Config) gorm.Dialector {
+	return postgresDialectorWithMigratorFixes{Dialector: postgres.New(cfg)}
+}
+
+func (d postgresDialectorWithMigratorFixes) Migrator(db *gorm.DB) gorm.Migrator {
+	return postgresMigratorWithFixes{
+		Migrator: d.Dialector.Migrator(db).(postgres.Migrator),
+	}
+}
+
+func (m postgresMigratorWithFixes) GetTypeAliases(databaseTypeName string) []string {
+	aliases := m.Migrator.GetTypeAliases(databaseTypeName)
+	switch strings.ToLower(databaseTypeName) {
+	case "float8":
+		return append(append([]string(nil), aliases...), "double precision")
+	case "float4":
+		return append(append([]string(nil), aliases...), "real")
+	}
+	return aliases
+}
+
+func (m postgresMigratorWithFixes) ColumnTypes(value interface{}) ([]gorm.ColumnType, error) {
+	colTypes, err := m.Migrator.ColumnTypes(value)
+	if err != nil {
+		return colTypes, err
+	}
+	for _, ct := range colTypes {
+		if mct, ok := ct.(*migrator.ColumnType); ok && mct.DefaultValueValue.Valid {
+			mct.DefaultValueValue.String = normalizePGDefaultValue(mct.DefaultValueValue.String)
+		}
+	}
+	return colTypes, nil
+}
+
 func chooseDB(envName string, isLog bool) (*gorm.DB, common.DatabaseType, error) {
 	defer func() {
 		InitCol()
@@ -143,7 +207,7 @@ func chooseDB(envName string, isLog bool) (*gorm.DB, common.DatabaseType, error)
 		if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 			// Use PostgreSQL
 			common.SysLog("using PostgreSQL as database")
-			db, err := gorm.Open(postgres.New(postgres.Config{
+			db, err := gorm.Open(newPostgresDialector(postgres.Config{
 				DSN:                  dsn,
 				PreferSimpleProtocol: true, // disables implicit prepared statement usage
 			}), &gorm.Config{
