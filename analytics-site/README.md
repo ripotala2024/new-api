@@ -46,3 +46,8 @@ The smoke now copies a 1 MiB synthetic file through the configured combined read
 ## Offline bootstrap
 
 Build a directly mountable seed directory from an authorized, consistent frozen backup. Commands: `analytics-site bootstrap build|verify|rebind|source-id`. No Redis is needed for offline construction; online service retains its existing resource budget. See [offline bootstrap runbook](docs/bootstrap.md). This remains an isolated mirror-test implementation, not production acceptance.
+
+
+## Snapshot backup to local/S3-compatible storage
+
+The analytics data directory can be archived by published snapshot rather than copied wholesale. Set `ANALYTICS_BACKUP_TARGET=local` with `ANALYTICS_BACKUP_LOCAL_DIR`, or set it to `s3` and provide an S3-compatible endpoint, bucket, prefix, region, access key and secret key. MinIO, AWS S3 and OSS S3 endpoints are supported through the same path-style switch. The archive is a validated `tar.gz` containing only manifest-referenced immutable Parquet files and an explicit metadata allowlist; `spill`, `exports`, Redis and credentials are excluded. See [backup runbook](docs/backup.md) for CLI/API examples and the 5 GiB single-PUT limit.
