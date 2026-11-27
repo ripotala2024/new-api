@@ -4139,5 +4139,6 @@
   "预估": "Est",
   "关": "Off",
   "预估Token计费：已开启（点击关闭）": "Estimated token billing: Enabled (click to disable)",
-  "预估Token计费：已关闭（不预扣，回查失败按0计费）": "Estimated token billing: Disabled (no pre-consume, fallback to 0)"
+  "预估Token计费：已关闭（不预扣，回查失败按0计费）": "Estimated token billing: Disabled (no pre-consume, fallback to 0)",
+  "模型与用户排行统计": "Model & user usage ranking"
 }
