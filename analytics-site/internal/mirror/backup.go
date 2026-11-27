@@ -85,6 +85,9 @@ func (c BackupConfig) Validate() error {
 		if c.S3Bucket == "" || strings.ContainsAny(c.S3Bucket, "/\\") || c.S3AccessKey == "" || c.S3SecretKey == "" {
 			return errors.New("S3 backup requires bucket, access key and secret key")
 		}
+		if strings.ContainsAny(c.S3Prefix, "\x00\r\n") || c.S3Prefix == "." || c.S3Prefix == ".." || strings.HasPrefix(c.S3Prefix, "../") || strings.Contains(c.S3Prefix, "/../") {
+			return errors.New("ANALYTICS_BACKUP_S3_PREFIX contains an unsafe path")
+		}
 		if c.S3Region == "" || strings.ContainsAny(c.S3Region, " \t\r\n") {
 			return errors.New("S3 backup region is invalid")
 		}
@@ -140,7 +143,7 @@ func (s *Store) pinBackupManifest(ctx context.Context, id string) (Manifest, err
 	}
 	defer s.release()
 	if id == "" || id == "latest" {
-		return s.active, nil
+		return s.Current(), nil
 	}
 	m, err := s.Version(id)
 	if err != nil {
