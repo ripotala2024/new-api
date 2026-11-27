@@ -269,6 +269,7 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("PUT "+apiPrefix+"/admin/currency", s.auth(s.setCurrency))
 	m.HandleFunc("POST "+apiPrefix+"/admin/verify", s.auth(s.verify))
 	m.HandleFunc("POST "+apiPrefix+"/admin/rollback", s.auth(s.rollback))
+	m.HandleFunc("POST "+apiPrefix+"/admin/bulk-import", s.auth(s.bulkImport))
 	m.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			fail(w, 404, "NOT_FOUND")
@@ -522,6 +523,56 @@ func (s *Server) syncAction(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, s.syncer.Status())
 }
+// bulkImport is synchronous and tied to the request context. The ordinary
+// server write deadline remains in effect for every other HTTP endpoint.
+func (s *Server) bulkImport(w http.ResponseWriter, r *http.Request) {
+	if s.opt.Mode != "mirror" {
+		fail(w, 409, "DEMO_HAS_NO_PG_SYNC")
+		return
+	}
+	var body struct {
+		FromDate string `json:"from_date"`
+		ToDate string `json:"to_date"`
+		BatchSize *int `json:"batch_size"`
+	}
+	if decode(w, r, &body) != nil {
+		fail(w, 400, "INVALID_BULK_IMPORT")
+		return
+	}
+	from, fromErr := time.ParseInLocation("2006-01-02", body.FromDate, tz)
+	to, toErr := time.ParseInLocation("2006-01-02", body.ToDate, tz)
+	if fromErr != nil || toErr != nil || from.Format("2006-01-02") != body.FromDate ||
+		to.Format("2006-01-02") != body.ToDate || !validBulkRange(from.Unix(), to.Unix()) {
+		fail(w, 400, "INVALID_BULK_DATE_RANGE")
+		return
+	}
+	batchSize := defaultBulkBatchSize
+	if body.BatchSize != nil {
+		batchSize = *body.BatchSize
+	}
+	if batchSize < 1 || batchSize > MaxBatchRows {
+		fail(w, 400, "INVALID_BULK_BATCH_SIZE")
+		return
+	}
+	// Large maintenance imports can exceed the server's 90s write timeout.
+	if e := http.NewResponseController(w).SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
+		fail(w, 500, "BULK_IMPORT_DEADLINE_FAILED")
+		return
+	}
+	n, e := s.syncer.BulkImport(r.Context(), from.Unix(), to.Unix(), batchSize)
+	if errors.Is(e, errBulkBusy) {
+		fail(w, 409, "SYNC_BUSY")
+		return
+	}
+	if e != nil {
+		log.Printf("analytics bulk import failed: %T", e)
+		writeJSON(w, 500, map[string]any{"error": "BULK_IMPORT_FAILED", "rows": n, "from": body.FromDate, "to": body.ToDate})
+		return
+	}
+	s.queueWarm(s.store.Current())
+	writeJSON(w, 200, map[string]any{"rows": n, "from": body.FromDate, "to": body.ToDate})
+}
+
 func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	var cfg config.Config
 	if decode(w, r, &cfg) != nil || cfg.Validate() != nil {
@@ -561,10 +612,21 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_ROLLBACK")
 		return
 	}
-	if !s.syncer.Status().Paused || s.syncer.Status().Running {
+	// Reserve the same writer-job flag used by Once and BulkImport. A check
+	// without reservation could let a rollback interleave with bulk pages.
+	s.syncer.mu.Lock()
+	if !s.syncer.status.Paused || s.syncer.status.Running {
+		s.syncer.mu.Unlock()
 		fail(w, 409, "PAUSE_SYNC_AND_WAIT_FIRST")
 		return
 	}
+	s.syncer.status.Running = true
+	s.syncer.mu.Unlock()
+	defer func() {
+		s.syncer.mu.Lock()
+		s.syncer.status.Running = false
+		s.syncer.mu.Unlock()
+	}()
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	m, e := s.store.Rollback(ctx, body.Target, body.Expected)

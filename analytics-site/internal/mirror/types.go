@@ -17,7 +17,8 @@ import (
 )
 
 const RuleVersion = "mirror-test-v1"
-const MaxBatchRows = 1000
+// Source page row cap; ordinary Once keeps its smaller 500/250/100 limits.
+const MaxBatchRows = 10000
 const MaxBatchBytes = 4_000_000
 var kinds=[]string{"common","login","drawing","task"}
 var tz = time.FixedZone("Asia/Shanghai",8*3600) // modern New API timestamps only

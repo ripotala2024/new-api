@@ -1,0 +1,202 @@
+package mirror
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/QuantumNous/new-api/analytics-site/internal/config"
+)
+
+type bulkTestRow struct {
+	cursor Cursor
+	row Row
+}
+
+type bulkFixture struct {
+	rows map[string][]bulkTestRow
+	onPull func(string, string, Cursor, int64, int) error
+}
+
+func (*bulkFixture) Validate() error { return nil }
+func (*bulkFixture) Inventory(context.Context) (map[string]bool, error) {
+	return map[string]bool{"common":true, "login":true, "drawing":true, "task":true, "channels":true, "users":true}, nil
+}
+func (f *bulkFixture) Pull(ctx context.Context, kind, mode string, after Cursor, cutoff int64, limit int) (Page, error) {
+	if err := ctx.Err(); err != nil { return Page{}, err }
+	if f.onPull != nil {
+		if err := f.onPull(kind, mode, after, cutoff, limit); err != nil { return Page{}, err }
+	}
+	page := Page{Exhausted:true, Next:after}
+	for _, item := range f.rows[kind] {
+		p := item.cursor
+		if p.Stamp < after.Stamp || (p.Stamp == after.Stamp && p.ID <= after.ID) || p.Stamp >= cutoff { continue }
+		if len(page.Rows) == limit {
+			page.Exhausted = false
+			break
+		}
+		page.Rows = append(page.Rows, item.row)
+		page.Next = p
+	}
+	if page.Exhausted { page.Next = Cursor{Stamp:cutoff} }
+	return page, nil
+}
+
+func fixtureRow(t *testing.T, kind string, epoch, id int64) bulkTestRow {
+	t.Helper()
+	stamp := epoch * specs[kind].Scale
+	r := Row{ID:id, CreatedAt:epoch, SubmitTime:stamp, Type:2, UserID:1, Quota:10, ModelName:"fixture"}
+	if err := r.Normalize(kind, "bulk-test", false); err != nil { t.Fatal(err) }
+	return bulkTestRow{Cursor{Stamp:stamp, ID:id}, r}
+}
+
+func TestBulkImportPaginationAndReplay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	from := time.Date(2024,10,1,0,0,0,0,tz).Unix()
+	to := from + 2*86400
+	store, err := NewStore(t.TempDir(), 400, from+86400)
+	if err != nil { t.Fatal(err) }
+	s := NewSyncer(store, Source{}, config.Config{}, 30)
+	s.Pause(true)
+	f := &bulkFixture{rows:map[string][]bulkTestRow{}}
+	for _, kind := range kinds {
+		f.rows[kind] = []bulkTestRow{fixtureRow(t,kind,from,1), fixtureRow(t,kind,to,99)}
+	}
+	// Three source rows share the same timestamp: a stamp-only cursor would lose one.
+	f.rows["common"] = []bulkTestRow{
+		fixtureRow(t,"common",from,1), fixtureRow(t,"common",from,2),
+		fixtureRow(t,"common",from,3), fixtureRow(t,"common",to,99),
+	}
+	calls := map[string]int{}
+	f.onPull = func(kind, mode string, after Cursor, cutoff int64, limit int) error {
+		calls[kind]++
+		if !kindValid(kind) || mode != "created" || cutoff != to*specs[kind].Scale || limit != 2 {
+			t.Fatalf("bad pull: %s %s %+v %d %d", kind,mode,after,cutoff,limit)
+		}
+		if !s.Status().Running || !s.Status().Paused { t.Fatal("bulk did not reserve writer") }
+		if _, e := s.Once(ctx); e == nil { t.Fatal("ordinary sync ran concurrently") }
+		if _, e := s.BulkImport(ctx,from,to,2); !errors.Is(e,errBulkBusy) { t.Fatalf("concurrent bulk: %v", e) }
+		if calls[kind] == 1 && after != (Cursor{Stamp:from*specs[kind].Scale}) { t.Fatalf("initial cursor: %+v",after) }
+		if kind == "common" && calls[kind] == 2 {
+			if after.ID != 2 || store.Current().ID == "" || s.Status().Rows != 2 { t.Fatal("first page not committed before next pull") }
+			if store.Current().DataAsOf != 0 { t.Fatal("partial scan advanced coverage") }
+		}
+		return nil
+	}
+	n, err := s.bulkImport(ctx,f,from,to,2)
+	if err != nil || n != 6 { t.Fatalf("rows=%d err=%v",n,err) }
+	if calls["common"] != 2 || len(calls) != 4 { t.Fatalf("calls=%v",calls) }
+	m := store.Current()
+	if m.CoverageStart != from || m.DataAsOf != to { t.Fatalf("coverage=%+v",m) }
+	for _, kind := range kinds {
+		p := m.Progress[kind]
+		if p.New != (Cursor{Stamp:to*specs[kind].Scale}) || p.AsOf != to { t.Fatalf("%s progress=%+v",kind,p) }
+	}
+	if status:=s.Status(); status.Running || !status.Paused || status.Rows!=6 || status.LastError!="" { t.Fatalf("status=%+v",status) }
+	// Replaying the range must not create duplicate logical rows.
+	f.onPull = nil
+	if n, err = s.bulkImport(ctx,f,from,to,2); err != nil || n != 6 { t.Fatalf("replay=%d %v",n,err) }
+	current := store.Current()
+	for _, kind := range kinds {
+		want := int64(1)
+		if kind == "common" { want = 3 }
+		err = store.Read(ctx, func(db *sql.DB) error {
+			var count int64
+			e := db.QueryRowContext(ctx,"SELECT count(*) FROM "+store.relation(current,kind,from,to,false)).Scan(&count)
+			if e == nil && count != want { t.Fatalf("%s logical count=%d want=%d",kind,count,want) }
+			return e
+		})
+		if err != nil { t.Fatal(err) }
+	}
+	reloaded, err := NewStore(store.Root,400,from+86400)
+	if err != nil { t.Fatal(err) }
+	if reloaded.Current().CoverageStart != from || reloaded.Current().DataAsOf != to { t.Fatal("coverage not persisted") }
+}
+
+func TestBulkImportPartialFailure(t *testing.T) {
+	from := time.Date(2024,10,1,0,0,0,0,tz).Unix()
+	to := from + 86400
+	store, err := NewStore(t.TempDir(),400,from)
+	if err != nil { t.Fatal(err) }
+	s := NewSyncer(store,Source{},config.Config{},30)
+	f := &bulkFixture{rows:map[string][]bulkTestRow{"common":{fixtureRow(t,"common",from,1),fixtureRow(t,"common",from,2)}}}
+	f.onPull = func(kind, mode string, after Cursor, cutoff int64, limit int) error {
+		if after.ID == 1 { return errors.New("fixture failure") }
+		return nil
+	}
+	n, err := s.bulkImport(context.Background(),f,from,to,1)
+	if err == nil || n != 1 { t.Fatalf("rows=%d err=%v",n,err) }
+	m := store.Current()
+	if m.ID == "" || m.DataAsOf != 0 || len(m.Progress) != 0 { t.Fatalf("partial snapshot=%+v",m) }
+	if status:=s.Status(); status.Running || status.Rows!=1 || status.LastError=="" { t.Fatalf("status=%+v",status) }
+	runs:=s.Runs()
+	if len(runs)!=1 || runs[0].Result!="failed" || runs[0].Rows!=1 { t.Fatalf("runs=%+v",runs) }
+}
+
+func TestBulkCoverageDoesNotSkipGaps(t *testing.T) {
+	start:=int64(1700000000)
+	end:=start+86400
+	old:=Manifest{CoverageStart:start,DataAsOf:end,Progress:map[string]Progress{}}
+	for _,kind:=range kinds {
+		old.Progress[kind]=Progress{New:Cursor{Stamp:end*specs[kind].Scale},AsOf:end,HistoryCheckedAt:start}
+	}
+	for _, window := range [][2]int64{{start-2*86400,start-86400},{end+86400,end+2*86400}} {
+		p,asOf,coverage:=bulkCoverage(old,window[0],window[1])
+		if asOf!=end || coverage!=start || !reflect.DeepEqual(p,old.Progress) { t.Fatalf("gap incorrectly certified: %v %d %d",p,asOf,coverage) }
+	}
+	p,asOf,coverage:=bulkCoverage(old,start-86400,end+86400)
+	if asOf!=end+86400 || coverage!=start-86400 { t.Fatalf("connected coverage=%d..%d",coverage,asOf) }
+	for _,kind:=range kinds {
+		if p[kind].New.Stamp!=(end+86400)*specs[kind].Scale || p[kind].HistoryCheckedAt!=start { t.Fatalf("%s %+v",kind,p[kind]) }
+	}
+}
+
+func TestBulkImportHTTPValidation(t *testing.T) {
+	store,err:=NewStore(t.TempDir(),400,1700000000)
+	if err!=nil { t.Fatal(err) }
+	syncer:=NewSyncer(store,Source{},config.Config{},30)
+	server,err:=NewServer(Options{Mode:"mirror"},store,syncer,nil,fstest.MapFS{})
+	if err!=nil { t.Fatal(err) }
+	post:=func(body string, auth, action bool)*httptest.ResponseRecorder{
+		r:=httptest.NewRequest(http.MethodPost,apiPrefix+"/admin/bulk-import",strings.NewReader(body))
+		if auth { r.AddCookie(&http.Cookie{Name:"analytics_session",Value:server.session()}) }
+		if action { r.Header.Set("X-Analytics-Action","1") }
+		w:=httptest.NewRecorder()
+		server.ServeHTTP(w,r)
+		return w
+	}
+	valid:=`{"from_date":"2024-10-01","to_date":"2024-11-27"}`
+	if w:=post(valid,false,true);w.Code!=401 { t.Fatalf("unauthenticated=%d",w.Code) }
+	if w:=post(valid,true,false);w.Code!=403 { t.Fatalf("missing action header=%d",w.Code) }
+	for _,tc:=range []struct{body,code string}{
+		{`{"from_date":"2024/10/01","to_date":"2024-11-27"}`,"INVALID_BULK_DATE_RANGE"},
+		{`{"from_date":"2024-10-1","to_date":"2024-11-27"}`,"INVALID_BULK_DATE_RANGE"},
+		{`{"from_date":"2024-02-30","to_date":"2024-11-27"}`,"INVALID_BULK_DATE_RANGE"},
+		{`{"from_date":"2024-10-01","to_date":"2024-10-01"}`,"INVALID_BULK_DATE_RANGE"},
+		{`{"from_date":"2024-10-02","to_date":"2024-10-01"}`,"INVALID_BULK_DATE_RANGE"},
+		{`{"from_date":"2024-01-01","to_date":"2025-01-01"}`,"INVALID_BULK_DATE_RANGE"},
+		{`{"from_date":"2024-10-01","to_date":"2024-11-27","batch_size":10001}`,"INVALID_BULK_BATCH_SIZE"},
+		{`{"from_date":"2024-10-01","to_date":"2024-11-27","batch_size":0}`,"INVALID_BULK_BATCH_SIZE"},
+		{`{"from_date":"2024-10-01","to_date":"2024-11-27","batch_size":-1}`,"INVALID_BULK_BATCH_SIZE"},
+		{`{"from_date":"2024-10-01","to_date":"2024-11-27","extra":1}`,"INVALID_BULK_IMPORT"},
+	}{
+		w:=post(tc.body,true,true)
+		if w.Code!=400 || !strings.Contains(w.Body.String(),tc.code) { t.Fatalf("%s: %d %s",tc.body,w.Code,w.Body.String()) }
+	}
+	// A valid request (including the default batch and exact caps) reaches
+	// the writer gate without touching PostgreSQL when another job is running.
+	syncer.mu.Lock()
+	syncer.status.Running=true
+	syncer.mu.Unlock()
+	for _,body:=range []string{valid,`{"from_date":"2024-01-01","to_date":"2024-12-31","batch_size":10000}`}{
+		if w:=post(body,true,true);w.Code!=409 || !strings.Contains(w.Body.String(),"SYNC_BUSY") { t.Fatalf("busy=%d %s",w.Code,w.Body.String()) }
+	}
+}

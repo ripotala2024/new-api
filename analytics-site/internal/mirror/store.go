@@ -123,11 +123,19 @@ func copyProgress(p map[string]Progress)map[string]Progress{out:=map[string]Prog
 // Compaction occurs when a touched day has >=12 fragments. No physical deletion
 // of old snapshot files; the free-space guard is enforced before work.
 func(s *Store) Apply(ctx context.Context,batches map[string][]Row,progress map[string]Progress,asOf int64,pacer *limits.Limiter)(Manifest,error){
+	return s.applyWithCoverage(ctx,batches,progress,asOf,pacer,nil)
+}
+
+// Only a completed bulk scan may explicitly change the coverage start. It is
+// committed atomically with the source watermarks in the extended manifest.
+func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,progress map[string]Progress,asOf int64,pacer *limits.Limiter,coverageStart *int64)(Manifest,error){
 	if err:=s.acquire(ctx);err!=nil{return Manifest{},err};defer s.release()
 	prior:=s.Current()
+	coverage:=prior.CoverageStart
+	if coverageStart!=nil{coverage=*coverageStart}
 	seq:=time.Now().UnixNano();if seq<=prior.Sequence{seq=prior.Sequence+1}
 	id:=newID(seq)
-	candidate:=Manifest{Manifest:snapshot.Manifest{ID:id,Parent:prior.ID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai",Files:append([]snapshot.File(nil),prior.Files...)},Sequence:seq,DataAsOf:asOf,GeneratedAt:time.Now().Unix(),CoverageStart:prior.CoverageStart,Progress:copyProgress(progress)}
+	candidate:=Manifest{Manifest:snapshot.Manifest{ID:id,Parent:prior.ID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai",Files:append([]snapshot.File(nil),prior.Files...)},Sequence:seq,DataAsOf:asOf,GeneratedAt:time.Now().Unix(),CoverageStart:coverage,Progress:copyProgress(progress)}
 	db,err:=s.db(ctx);if err!=nil{return prior,err};defer db.Close()
 	// Single candidate directory; orphan versions are never discovered by glob.
 	dir:=filepath.Join(s.Root,"immutable",id)
