@@ -34,20 +34,12 @@ jobs:
       - name: Go dependency resolution and unit tests
         working-directory: analytics-site
         run: |
-          go mod tidy
+          go mod download
           go mod verify
+          go mod tidy -diff
           go test -mod=readonly ./...
           go build -mod=readonly -o /tmp/analytics-site ./cmd/analytics-site
           /tmp/analytics-site check
-      - name: Emit resolved dependency lock for review
-        working-directory: analytics-site
-        run: |
-          echo BEGIN_GO_MOD
-          cat go.mod
-          echo END_GO_MOD
-          echo BEGIN_GO_SUM
-          cat go.sum
-          echo END_GO_SUM
       - name: Build local-only image
         run: docker build -t analytics-site:p1-local analytics-site
       - name: Smoke under hard CPU and memory limits
