@@ -28,6 +28,11 @@ import type { LogStatistics, LogCategory } from './types'
 // ============================================================================
 
 /**
+ * 临时开关：隐藏使用日志统计区并阻断 /api/log/stat 相关慢查询，恢复时改为 true 即可。
+ */
+export const SHOW_LOG_STAT = false
+
+/**
  * Default log statistics when no data is available
  */
 export const DEFAULT_LOG_STATS: LogStatistics = {

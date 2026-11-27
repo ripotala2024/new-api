@@ -27,7 +27,7 @@ import UserInfoModal from './modals/UserInfoModal';
 import ChannelAffinityUsageCacheModal from './modals/ChannelAffinityUsageCacheModal';
 import ParamOverrideModal from './modals/ParamOverrideModal';
 import ErrorDetailModal from './modals/ErrorDetailModal';
-import { useLogsData } from '../../../hooks/usage-logs/useUsageLogsData';
+import { SHOW_LOG_STAT, useLogsData } from '../../../hooks/usage-logs/useUsageLogsData';
 import { useIsMobile } from '../../../hooks/common/useIsMobile';
 import { createCardProPagination } from '../../../helpers/utils';
 
@@ -42,7 +42,7 @@ const LogsPage = () => {
       <UserInfoModal {...logsData} />
       <ChannelAffinityUsageCacheModal {...logsData} />
       <ParamOverrideModal {...logsData} />
-      <ErrorDetailModal {...logsData} />
+      {SHOW_LOG_STAT && <ErrorDetailModal {...logsData} />}
 
       {/* Main Content */}
       <CardPro

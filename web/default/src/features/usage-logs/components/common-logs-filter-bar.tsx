@@ -39,7 +39,7 @@ import {
 } from '@/components/ui/tooltip'
 import { useIsAdmin } from '@/hooks/use-admin'
 
-import { LOG_TYPE_ALL_VALUE, LOG_TYPE_FILTERS } from '../constants'
+import { LOG_TYPE_ALL_VALUE, LOG_TYPE_FILTERS, SHOW_LOG_STAT } from '../constants'
 import { buildSearchParams } from '../lib/filter'
 import { getDefaultTimeRange } from '../lib/utils'
 import type { CommonLogFilters } from '../types'
@@ -199,7 +199,9 @@ export function CommonLogsFilterBar<TData>(
       },
     })
     queryClient.invalidateQueries({ queryKey: ['logs'] })
-    queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
+    if (SHOW_LOG_STAT) {
+      queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
+    }
   }, [filters, logType, navigate, queryClient])
 
   const handleReset = useCallback(() => {
@@ -225,7 +227,9 @@ export function CommonLogsFilterBar<TData>(
       },
     })
     queryClient.invalidateQueries({ queryKey: ['logs'] })
-    queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
+    if (SHOW_LOG_STAT) {
+      queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
+    }
   }, [navigate, queryClient])
 
   const handleKeyDown = useCallback(
@@ -265,7 +269,7 @@ export function CommonLogsFilterBar<TData>(
   const logTypeLabel =
     logTypeItems.find((type) => type.value === logType)?.label ?? t('All Types')
 
-  const statsBar = (
+  const statsBar = SHOW_LOG_STAT ? (
     <div className='flex flex-wrap items-center gap-2'>
       <CommonLogsStats />
       {statsVisible && (
@@ -305,7 +309,7 @@ export function CommonLogsFilterBar<TData>(
         </Tooltip>
       )}
     </div>
-  )
+  ) : undefined
   const sensitiveToggle = (
     <Tooltip>
       <TooltipTrigger
