@@ -1,4 +1,5 @@
 import React,{useState,useEffect,useRef} from 'react'
+import DateRangePicker from './DateRangePicker'
 
 const kinds=['使用日志','登录日志','绘图日志','任务日志']
 const keys=['common','login','drawing','task']
@@ -53,10 +54,7 @@ export default function BulkImportPanel({status,reload,post,reportError,toast,Mo
   <div className="p-4 sm:p-5 space-y-5">
    <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-6 text-amber-900"><b>请先停止业务写入，并暂停普通同步。</b> 分批导入四类日志，跳过应用层 I/O 限速；PG 只读、内存、磁盘及宿主硬限速保护仍生效。analytics-site 服务需要保持运行。</div>
    <fieldset disabled={active||pending||status?.mode!=='mirror'} className="min-w-0 space-y-4">
-    <div className="grid gap-3 sm:grid-cols-2">
-     <label className="flex min-w-0 flex-col gap-1.5"><span className="text-xs font-medium text-muted">起始日期（北京时间）</span><input type="date" className={fieldClass} value={from} onChange={e=>setFrom(e.target.value)}/></label>
-     <label className="flex min-w-0 flex-col gap-1.5"><span className="text-xs font-medium text-muted">截止日期（不含当天）</span><input type="date" className={fieldClass} value={to} onChange={e=>setTo(e.target.value)}/></label>
-    </div>
+    <DateRangePicker dateOnly value={{start:from,end:to}} disabled={active||pending||status?.mode!=='mirror'} onChange={v=>{setFrom(v.start);setTo(v.end)}}/>
     <div className="flex flex-wrap items-end gap-3">
      <label className="flex min-w-0 flex-1 flex-col gap-1.5 sm:max-w-[230px]"><span className="text-xs font-medium text-muted">每批最大行数</span><input type="number" min={1} max={10000} step={1} className={fieldClass} value={batch} onChange={e=>setBatch(e.target.value)}/></label>
      <div className="flex gap-1.5">{[1000,5000,10000].map(n=><button key={n} type="button" onClick={()=>setBatch(String(n))} className={'rounded-lg border px-3 py-2.5 text-xs font-medium '+(batch===String(n)?'border-teal-600 bg-teal-50 text-accent':'border-line bg-white text-muted')}>{fmt(n)}</button>)}</div>
