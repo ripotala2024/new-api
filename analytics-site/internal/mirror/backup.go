@@ -28,7 +28,7 @@ const (
 	backupHistoryVersion  = 1
 	backupHistoryFile     = "backup-runs.json"
 	backupDefaultLocalDir = "/backup/analytics-site"
-	backupDefaultRegion   = "us-east-1"
+	backupDefaultRegion   = "us-east-1"\n\tmaxBackupArchiveSize int64 = 5 * 1024 * 1024 * 1024
 )
 
 type BackupConfig struct {
@@ -529,7 +529,7 @@ func s3BackupKey(prefix, snapshotID, name string) string {
 }
 
 func putS3Object(ctx context.Context, cfg BackupConfig, key, file string, size int64, payloadHash string) error {
-	if size > 5*1024*1024*1024 {
+	if size > maxBackupArchiveSize {
 		return errors.New("S3 single-upload limit exceeded; use multipart uploader for archives over 5 GiB")
 	}
 	u, err := url.Parse(cfg.S3Endpoint)

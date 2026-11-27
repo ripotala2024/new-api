@@ -42,7 +42,7 @@ const catName:Obj={common:'使用日志',login:'登录日志',drawing:'绘图日
 const rankName:Obj={user:'用户',token:'令牌',group:'分组',model:'模型',channel:'渠道','token-model':'模型明细'}
 const labels:Obj={performance:'用时 / 首字',id:'ID',created_at:'时间',submit_time:'提交时间',updated_at:'更新时间',site:'站点',source_id:'源事件ID',username:'用户',user_id:'用户ID',token_name:'令牌',token_id:'令牌ID',group_name:'分组',model_name:'模型',channel_id:'渠道ID',channel_name:'渠道',type:'类型',quota:'消耗金额（人民币）',original_quota:'原价金额（人民币）',prompt_tokens:'输入 Token',completion_tokens:'输出 Token',cache_tokens:'缓存命中',cache_creation_tokens:'缓存创建',use_time:'用时(s)',avg_use_time:'平均用时(s)',frt_ms:'首字(ms)',is_stream:'流式',stream_error:'流异常',ip:'IP',user_agent:'User-Agent (UA)',client_name:'客户端',client_version:'客户端版本',sdk_version:'SDK 版本',usage_backfill_status:'用量回查状态',error_type:'错误类型',error_code:'错误代码',request_id:'Request ID',upstream_request_id:'上游 Request ID',login_method:'登录方式',mj_id:'绘图ID',task_id:'任务ID',platform:'平台',status:'状态',action:'操作',status_code:'错误码',request_count:'请求数',error_count:'失败请求',error_rate:'错误率',retry_success_count:'重试成功',retry_failed_count:'重试失败',direct_error_count:'直接错误',error_attempt_count:'错误尝试',success_count:'成功次数',count:'数量'}
 const errorNames:Obj={LOGIN_REQUIRED:'登录已失效，请重新登录',INVALID_CREDENTIAL:'密码错误',LOGIN_RATE_LIMIT:'登录尝试过多，请稍后再试',SNAPSHOT_NOT_READY:'首次同步尚未完成，请前往同步管理查看进度',WINDOW_NOT_COVERED:'所选时间不在已导入数据范围内',QUERY_EXPIRED:'查询上下文已过期，请刷新',SNAPSHOT_EXPIRED:'快照已过期，请刷新查询',QUERY_FAILED_OR_BUDGET_EXCEEDED:'查询失败或超过资源预算，请缩短时间范围后重试',EXPORT_BUDGET_OR_QUERY_FAILED:'导出失败或超过 5 万行 / 64MB 限额，请缩小时间范围',PAUSE_SYNC_AND_WAIT_FIRST:'请先暂停同步并等待当前轮次结束',MEMORY_BUDGET_REQUIRES_RESTART:'内存预算修改需重启服务',DEMO_HAS_NO_PG_SYNC:'演示模式没有 PG 同步',SNAPSHOT_VERIFICATION_FAILED:'快照校验失败，请检查服务日志'}
-Object.assign(errorNames,{SYNC_BUSY:'有同步任务正在执行，请等待结束',BULK_IMPORT_ACTIVE:'历史导入尚未结束，请先停止或等待完成',INVALID_BULK_DATE_RANGE:'日期格式或范围无效（最多365天）',INVALID_BULK_BATCH_SIZE:'批次必须为1至10000的整数',BULK_JOB_NOT_ACTIVE:'该任务已结束或已切换，请刷新状态',BULK_IMPORT_START_FAILED:'无法启动历史导入，请检查服务状态',INVALID_BULK_IMPORT:'无效的历史导入请求',UNSAFE_ENGINE_BUDGET:'资源配置超出容器安全预算，请检查实际内存/CPU限制',BULK_CHECKPOINT_CHANGED:'断点已失效或被其他任务替换，请刷新状态',USE_BULK_START_FOR_OPTIONS:'请使用后台任务接口指定资源预算或恢复断点',SPILL_DISK_LOW:'磁盘剩余空间不足，请先扩容或安全清理旧数据'})
+Object.assign(errorNames,{BACKUP_NOT_CONFIGURED:'尚未配置备份目标，请先设置本地目录或 S3 兼容存储',BACKUP_FAILED:'备份失败，请检查目标存储和磁盘空间',BACKUP_VERIFY_FAILED:'归档校验失败',BACKUP_CANCELED:'备份已取消',SYNC_BUSY:'有同步任务正在执行，请等待结束',BULK_IMPORT_ACTIVE:'历史导入尚未结束，请先停止或等待完成',INVALID_BULK_DATE_RANGE:'日期格式或范围无效（最多365天）',INVALID_BULK_BATCH_SIZE:'批次必须为1至10000的整数',BULK_JOB_NOT_ACTIVE:'该任务已结束或已切换，请刷新状态',BULK_IMPORT_START_FAILED:'无法启动历史导入，请检查服务状态',INVALID_BULK_IMPORT:'无效的历史导入请求',UNSAFE_ENGINE_BUDGET:'资源配置超出容器安全预算，请检查实际内存/CPU限制',BULK_CHECKPOINT_CHANGED:'断点已失效或被其他任务替换，请刷新状态',USE_BULK_START_FOR_OPTIONS:'请使用后台任务接口指定资源预算或恢复断点',SPILL_DISK_LOW:'磁盘剩余空间不足，请先扩容或安全清理旧数据'})
 class ApiError extends Error{status:number;constructor(status:number,msg:string){super(errorNames[msg]||msg);this.status=status}}
 async function api(path:string,opts:RequestInit={}):Promise<any>{
  const res=await fetch(PREFIX+path,{credentials:'same-origin',...opts,headers:{'Content-Type':'application/json','X-Analytics-Action':'1',...opts.headers}})
@@ -91,8 +91,8 @@ function Login({onLogin}:any){
  const [password,setPassword]=useState(''),[err,setErr]=useState(''),[busy,setBusy]=useState(false)
  return <div className="min-h-screen bg-shell flex items-center justify-center p-5"><div className="w-full max-w-[430px]"><div className="mb-8 flex items-center gap-3 text-white"><div className="rounded-xl bg-teal-500 p-3"><Icon name="rank" size={25}/></div><div><div className="text-xl font-semibold tracking-tight">Analytics Site</div><p className="mt-1 text-xs text-slate-400">NEW API · 独立日志与分析中心</p></div></div><form className="space-y-5 rounded-2xl bg-white p-7 shadow-2xl" onSubmit={async e=>{e.preventDefault();setErr('');setBusy(true);try{await post('/login',{password});onLogin()}catch(e:any){setErr(e.message)}finally{setBusy(false)}}}><h1 className="text-2xl font-semibold">管理员登录</h1><p className="text-sm leading-relaxed text-muted">仅用于授权镜像站及隔离测试。分析数据与业务请求链路分离。</p><ErrorBanner message={err}/><Input label="管理员密码" type="password" value={password} onChange={setPassword} placeholder="输入部署时配置的密码"/><div className="pt-1"><button disabled={busy||!password} className="w-full rounded-lg bg-accent px-4 py-3 font-medium text-white">{busy?'登录中…':'登录分析中心'}</button></div><div className="flex items-center gap-2 text-xs text-muted"><Icon name="shield" size={15}/> 会话由服务端验证</div></form><p className="mt-5 text-center text-xs text-slate-400">Go · DuckDB · Parquet · Redis</p></div></div>
 }
-const nav=[['overview','经营总览','overview'],['logs','日志查询','logs'],['rank','分类排行','rank'],['sync','数据源与同步','sync'],['snapshot','快照管理','snapshot'],['settings','系统设置','settings']] as const
-const pageTitles:Obj={overview:['经营总览','统一快照下的用量、质量和性能分析'],logs:['日志查询','四类日志独立查询、详情及导出'],rank:['分类排行','五个统计维度，共享同一查询窗口'],sync:['数据源与同步','单 PostgreSQL 只读同步、游标和数据覆盖'],snapshot:['快照管理','不可变 Parquet 版本、校验和回退'],settings:['系统设置','后台可调刷新周期及资源预算']}
+const nav=[['overview','经营总览','overview'],['logs','日志查询','logs'],['rank','分类排行','rank'],['sync','数据源与同步','sync'],['snapshot','快照管理','snapshot'],['backup','备份管理','database'],['settings','系统设置','settings']] as const
+const pageTitles:Obj={overview:['经营总览','统一快照下的用量、质量和性能分析'],logs:['日志查询','四类日志独立查询、详情及导出'],rank:['分类排行','五个统计维度，共享同一查询窗口'],sync:['数据源与同步','单 PostgreSQL 只读同步、游标和数据覆盖'],snapshot:['快照管理','不可变 Parquet 版本、校验和回退'],backup:['备份管理','压缩、校验并导出已发布快照，安全导入归档'],settings:['系统设置','后台可调刷新周期及资源预算']}
 const commonFilters=[['username','用户名'],['token_name','令牌名'],['model_name','模型名'],['group_name','分组'],['channel_id','渠道 ID'],['request_id','Request ID'],['upstream_request_id','上游 Request ID'],['ip','IP 地址']]
 const catFilters:Obj={common:commonFilters,login:[['username','用户名'],['login_method','登录方式'],['ip','IP 地址']],drawing:[['channel_id','渠道 ID'],['mj_id','绘图 ID']],task:[['channel_id','渠道 ID'],['task_id','任务 ID'],['platform','平台'],['status','状态'],['action','操作']]}
 const cols:Obj={common:['created_at','channel_id','username','token_name','group_name','type','model_name','performance','prompt_tokens','completion_tokens','quota','ip','request_id','upstream_request_id'],login:['created_at','username','user_id','login_method','ip','site'],drawing:['submit_time','mj_id','user_id','channel_id','action','status','quota'],task:['submit_time','task_id','username','platform','action','status','channel_id','quota','updated_at']}
@@ -127,6 +127,67 @@ function Snapshots({status,reload,reportError,toast}:any){
  async function verify(){setBusy(true);try{await post('/admin/verify',{});toast('当前快照文件校验通过')}catch(e:any){reportError(e.message)}finally{setBusy(false)}}
  async function rollback(r:Obj){if(!window.confirm('确认发布一个引用此旧版本的回退快照？同步水位也将回退，原文件不会被删除。'))return;setBusy(true);try{await post('/admin/rollback',{target:r.snapshot_id,expected:status.snapshot.snapshot_id});await reload();await load();toast('已发布回退版本')}catch(e:any){reportError(e.message)}finally{setBusy(false)}}
  return <div className="space-y-4"><Panel title="当前快照" extra={<Btn icon="check" onClick={verify} disabled={busy||!status?.snapshot?.snapshot_id}>校验快照</Btn>}><div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-3">{[['快照 ID',status?.snapshot?.snapshot_id],['数据截至',date(status?.snapshot?.data_as_of)],['生成时间',date(status?.snapshot?.generated_at)],['覆盖起点',date(status?.snapshot?.coverage_start)],['物理文件数',pretty(status?.snapshot?.files)],['物理事件行数（含版本）',pretty(status?.snapshot?.physical_rows)]].map(([k,v])=><div key={k}><div className="text-xs text-muted">{k}</div><div className="mt-1 font-medium break-all">{v||'—'}</div></div>)}</div></Panel><Panel title="近期版本" extra={<Btn icon="refresh" onClick={load}>刷新</Btn>}><div className="overflow-auto"><table><thead><tr><th>Snapshot</th><th>数据截至</th><th>生成时间</th><th>文件</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows.map(r=><tr key={r.snapshot_id}><td className="font-mono text-xs">{r.snapshot_id}</td><td>{date(r.data_as_of)}</td><td>{date(r.generated_at)}</td><td>{r.files}</td><td><Badge tone={r.snapshot_id===status?.snapshot?.snapshot_id?'good':'neutral'}>{r.snapshot_id===status?.snapshot?.snapshot_id?'当前':'旧版本'}</Badge></td><td><Btn disabled={busy||r.snapshot_id===status?.snapshot?.snapshot_id||!status?.sync?.paused||status?.sync?.running} onClick={()=>rollback(r)}>回退</Btn></td></tr>)}</tbody></table>{!rows.length&&<Empty/>}</div></Panel><Panel title="重建与历史保留"><div className="p-5 text-sm leading-7 text-muted">镜像测试版默认保留所有已发布文件，不自动删除历史数据。完整源重建请使用新数据卷和相同只读镜像源重新同步；不覆盖当前数据卷。生产归档、GC、授权删除和重建切换仍需在镜像验证后完善。</div></Panel></div>
+}
+function Backups({status,reload,reportError,toast}:any){
+ const [records,setRecords]=useState<Obj[]>([]),[target,setTarget]=useState('none'),[busy,setBusy]=useState(false),[file,setFile]=useState<File|null>(null),[checking,setChecking]=useState(false),[manifest,setManifest]=useState<Obj|null>(null)
+ async function load(){try{const v=await api('/backups');setRecords(v.records||[]);setTarget(v.target||'none')}catch(e:any){reportError(e.message)}}
+ useEffect(()=>{load()},[status?.backup?.last?.backup_id])
+ async function create(){
+  setBusy(true)
+  try{await post('/admin/backup',{snapshot_id:'latest'});await reload();await load();toast('快照备份已完成')}
+  catch(e:any){reportError(e.message)}
+  finally{setBusy(false)}
+ }
+ async function verify(){
+  if(!file){reportError('请选择一个 .tar.gz 备份归档');return}
+  if(file.size>5*1024*1024*1024){reportError('单个归档超过 5 GiB，当前版本不接受');return}
+  setChecking(true);setManifest(null)
+  try{
+   const res=await fetch(PREFIX+'/admin/backup/verify',{method:'POST',credentials:'same-origin',headers:{'Content-Type':file.type||'application/gzip','X-Analytics-Action':'1'},body:file})
+   let body:any={};try{body=await res.json()}catch{}
+   if(!res.ok)throw new ApiError(res.status,body.error||'BACKUP_VERIFY_FAILED')
+   setManifest(body);toast('归档校验通过')
+  }catch(e:any){reportError(e.message)}
+  finally{setChecking(false)}
+ }
+ return <div className="space-y-4">
+  <Panel title="备份出口" extra={<Badge tone={target==='none'?'warn':'good'}>{target==='none'?'未配置':target==='local'?'本地目录':'S3 兼容存储'}</Badge>}>
+   <div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-4">
+    {[
+     ['当前快照',status?.snapshot?.snapshot_id||'—'],
+     ['数据截至',date(status?.snapshot?.data_as_of)],
+     ['备份目标',target==='none'?'未配置':target==='local'?'本地目录':'S3-compatible'],
+     ['最近备份',status?.backup?.last?date(status.backup.last.created_at):'—']
+    ].map(([k,v])=><div key={k}><div className="text-xs text-muted">{k}</div><div className="mt-1 break-all font-medium">{v}</div></div>)}
+   </div>
+   <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-slate-50 px-5 py-4">
+    <p className="max-w-3xl text-xs leading-6 text-muted">备份按已发布快照生成 tar.gz，只包含 manifest 引用的数据文件和白名单元数据，不包含 spill、导出临时文件或凭据。</p>
+    <Btn primary icon="download" disabled={busy||target==='none'||!status?.snapshot?.snapshot_id} onClick={create}>{busy?'备份中…':'立即备份'}</Btn>
+   </div>
+  </Panel>
+  <Panel title="导入归档 / 安全校验" extra={<Badge tone={manifest?'good':'neutral'}>{manifest?'校验通过':'待校验'}</Badge>}>
+   <div className="space-y-4 p-5">
+    <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">这里先校验归档内容和 SHA-256，不会覆盖正在运行的数据目录。确认归档有效后，应使用 CLI 导入到新的空数据目录，再通过快照校验后切换挂载。</div>
+    <div className="flex flex-wrap items-end gap-3">
+     <label className="flex min-w-0 flex-1 flex-col gap-1.5"><span className="text-xs font-medium text-muted">选择 tar.gz 归档</span><input className="rounded-lg border border-line bg-white px-3 py-2.5 text-sm" type="file" accept=".gz,.tgz,.tar.gz,application/gzip" onChange={e=>{setFile(e.target.files?.[0]||null);setManifest(null)}}/></label>
+     <Btn primary disabled={checking||!file} onClick={verify}>{checking?'校验中…':'开始校验'}</Btn>
+    </div>
+    {file&&<div className="text-xs text-muted">已选择：{file.name} · {pretty(file.size)} bytes</div>}
+    {manifest&&<div className="grid gap-4 rounded-lg border border-emerald-200 bg-emerald-50 p-4 sm:grid-cols-2 xl:grid-cols-4">
+     {[
+      ['Backup ID',manifest.backup_id],
+      ['Snapshot ID',manifest.snapshot_id],
+      ['创建时间',date(manifest.created_at)],
+      ['归档文件数',pretty(manifest.files?.length||0)]
+     ].map(([k,v])=><div key={k}><div className="text-xs text-emerald-700">{k}</div><div className="mt-1 break-all font-medium text-emerald-950">{v}</div></div>)}
+    </div>}
+    <p className="text-xs leading-6 text-muted">命令行恢复示例：<code className="rounded bg-slate-100 px-1.5 py-0.5">analytics-site backup verify --archive &lt;归档&gt;</code>。当前页面不提供覆盖式恢复，避免误操作在线数据目录。</p>
+   </div>
+  </Panel>
+  <Panel title="备份记录" extra={<Btn icon="refresh" onClick={load}>刷新</Btn>}>
+   <div className="overflow-auto"><table><thead><tr><th>时间</th><th>Snapshot</th><th>目标</th><th>对象 / 文件</th><th>大小</th><th>SHA-256</th></tr></thead><tbody>{records.map(r=><tr key={r.backup_id}><td>{date(r.created_at)}</td><td className="font-mono text-xs">{r.snapshot_id}</td><td><Badge tone={r.target==='s3'?'good':'neutral'}>{r.target==='s3'?'S3':'本地'}</Badge></td><td className="max-w-[360px] truncate" title={r.object}>{r.object||r.archive_path||'—'}</td><td className="num">{pretty(r.bytes)}</td><td className="max-w-[220px] truncate font-mono text-xs" title={r.sha256}>{r.sha256||'—'}</td></tr>)}</tbody></table>{!records.length&&<Empty text="暂无备份记录"/></div>
+  </Panel>
+ </div>
 }
 function Settings({status,reload,reportError,toast}:any){
  const [cfg,setCfg]=useState<Obj>({}),[busy,setBusy]=useState(false)
@@ -207,7 +268,7 @@ function App(){
  {page==='logs'&&!busy&&<Panel title={catName[category]} extra={<div className="flex flex-wrap gap-2"><Btn onClick={()=>setShowColumns(!showColumns)}>列设置</Btn>{category==='common'&&<Btn icon="download" onClick={()=>download(false)} disabled={!query}>CSV 导出</Btn>}</div>}>{showColumns&&<div className="flex flex-wrap gap-3 border-b border-line bg-slate-50 p-4">{availableCols(category).map((k:string)=><label key={k} className="flex gap-1.5 text-xs"><input type="checkbox" checked={currentCols.includes(k)} onChange={e=>setSelectedCols(old=>({...old,[category]:e.target.checked?availableCols(category).filter((x:string)=>currentCols.includes(x)||x===k):currentCols.filter((x:string)=>x!==k)}))}/>{labels[k]||k}</label>)}</div>}<LogTable rows={data?.items||[]} columns={currentCols} labels={labels} onRow={detail} onCopy={copyLogField} empty={<Empty/>}/><footer className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs text-muted"><span>总计 {pretty(data?.total)} · 第 {cursorStack.length} 页</span><div className="flex items-center gap-2"><select className="rounded-lg border border-line p-2" value={pageSize} onChange={e=>{const n=Number(e.target.value);setPageSize(n);logPage([''],n)}}>{[20,50,100,200].map(n=><option key={n}>{n}</option>)}</select><Btn disabled={cursorStack.length===1||!query} onClick={()=>logPage(cursorStack.slice(0,-1))}>上一页</Btn><Btn disabled={!data?.next_cursor||!query} onClick={()=>logPage([...cursorStack,data.next_cursor])}>下一页</Btn></div></footer></Panel>}
  {page==='rank'&&!busy&&<div className="space-y-4"><Panel title="五维分类排行" extra={<div className="flex items-center gap-2"><Badge>按消耗金额降序</Badge><Btn icon="download" onClick={()=>download(true)} disabled={!query}>排行导出</Btn></div>}><div className="flex flex-wrap gap-1.5 border-b border-line p-3">{['user','token','group','model','channel'].map(k=><button key={k} onClick={()=>rankLoad(k)} className={'rounded-md px-4 py-2.5 font-medium '+(dim===k?'bg-accent text-white':'text-muted hover:bg-slate-100')}>{rankName[k]}排行</button>)}</div><DataTable rows={rankPage?.items||[]} columns={[...(rankCols[dim]||[]),...rankMetrics]} actionLabel="模型明细" action={dim==='token'?(r:Obj)=>rankLoad('token-model',0,Number(r.token_id)):undefined}/><footer className="flex items-center justify-between p-4 text-xs text-muted"><span>共 {pretty(rankPage?.total)} 条 · 第 {Math.floor(rankOffset/pageSize)+1} 页</span><div className="flex gap-2"><Btn disabled={rankOffset===0} onClick={()=>rankLoad(dim,Math.max(0,rankOffset-pageSize))}>上一页</Btn><Btn disabled={rankOffset+pageSize>=Number(rankPage?.total||0)} onClick={()=>rankLoad(dim,rankOffset+pageSize)}>下一页</Btn></div></footer></Panel><p className="text-xs text-muted">同一快照和时间窗口，精确请求身份统计。完整自然日优先使用 Parquet 请求状态汇总，边界日读取窄事实；真实规模性能验收仍待完成。</p></div>}
  {page==='sync'&&<Ops status={status} reload={reload} reportError={reportError} toast={setToast}/>}
- {page==='snapshot'&&<Snapshots status={status} reload={reload} reportError={reportError} toast={setToast}/>}
+ {page==='snapshot'&&<Snapshots status={status} reload={reload} reportError={reportError} toast={setToast}/>}\n {page==='backup'&&<Backups status={status} reload={reload} reportError={reportError} toast={setToast}/>}
  {page==='settings'&&<Settings status={status} reload={reload} reportError={reportError} toast={setToast}/>}
  <footer className="flex flex-wrap justify-between gap-2 border-t border-line pt-4 text-xs text-muted"><span>Analytics Site · 独立镜像测试版</span><span>Go / DuckDB / Parquet / Redis · 不回退 PG 查询</span></footer></div></main>
  {toast&&<div role="status" className={'fixed right-4 bottom-5 z-[60] flex max-w-[calc(100vw-32px)] items-center gap-2 rounded-xl border px-4 py-3 shadow-lg '+(toast.startsWith('复制失败')?'border-amber-200 bg-amber-50 text-amber-800':'border-emerald-200 bg-emerald-50 text-emerald-800')}><Icon name={toast.startsWith('复制失败')?'alert':'check'}/>{toast}</div>}

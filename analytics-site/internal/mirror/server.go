@@ -274,6 +274,7 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("GET "+apiPrefix+"/snapshots", s.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.store.Snapshots()) }))
 	m.HandleFunc("GET "+apiPrefix+"/backups", s.auth(s.backupList))
 	m.HandleFunc("POST "+apiPrefix+"/admin/backup", s.auth(s.backupCreate))
+	m.HandleFunc("POST "+apiPrefix+"/admin/backup/verify", s.auth(s.backupVerify))
 	m.HandleFunc("POST "+apiPrefix+"/queries", s.auth(s.createQuery))
 	m.HandleFunc("GET "+apiPrefix+"/queries/{id}/{operation}", s.auth(s.query))
 	m.HandleFunc("POST "+apiPrefix+"/admin/sync", s.auth(s.syncAction))
@@ -358,6 +359,53 @@ func (s *Server) backupCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, record)
+}
+
+func (s *Server) backupVerify(w http.ResponseWriter, r *http.Request) {
+	if e := http.NewResponseController(w).SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
+		fail(w, 500, "BACKUP_DEADLINE_FAILED")
+		return
+	}
+	staging := s.opt.Backup.StagingDir
+	if staging == "" {
+		staging = filepath.Join(s.store.Root, ".backup-staging")
+	}
+	if !filepath.IsAbs(staging) {
+		fail(w, 400, "INVALID_BACKUP_STAGING_DIR")
+		return
+	}
+	if err := os.MkdirAll(staging, 0700); err != nil {
+		fail(w, 500, "BACKUP_STAGING_FAILED")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBackupArchiveSize+1)
+	f, err := os.CreateTemp(staging, ".analytics-backup-verify-*.tar.gz")
+	if err != nil {
+		fail(w, 507, "BACKUP_STAGING_FAILED")
+		return
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	n, copyErr := io.Copy(f, r.Body)
+	if copyErr == nil && n > maxBackupArchiveSize {
+		copyErr = errors.New("archive exceeds 5 GiB")
+	}
+	if copyErr == nil {
+		copyErr = f.Sync()
+	}
+	if closeErr := f.Close(); copyErr == nil {
+		copyErr = closeErr
+	}
+	if copyErr != nil {
+		fail(w, 422, "BACKUP_VERIFY_FAILED")
+		return
+	}
+	manifest, err := VerifyBackupArchive(name)
+	if err != nil {
+		fail(w, 422, "BACKUP_VERIFY_FAILED")
+		return
+	}
+	writeJSON(w, 200, manifest)
 }
 
 func (s *Server) createQuery(w http.ResponseWriter, r *http.Request) {
