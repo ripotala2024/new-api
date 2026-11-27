@@ -47,7 +47,7 @@ func(s *Store) Rollback(ctx context.Context,targetID,expected string)(Manifest,e
  next:=target;next.Sequence=seq;next.ID=newID(seq);next.Parent=current.ID;next.GeneratedAt=time.Now().Unix()
  data,e:=json.Marshal(next);if e!=nil{return current,e}
  if e=snapshot.PublishExtended(s.Root,current.Manifest,next.Manifest,data);e!=nil{return current,e}
- s.mu.Lock();s.active=next;s.versions[next.ID]=next;s.mu.Unlock()
+ s.mu.Lock();s.active=next;s.versions[next.ID]=next;s.verified[next.ID]=true;s.mu.Unlock()
  return next,nil
 }
 func durableJSON(path string,value any)error{

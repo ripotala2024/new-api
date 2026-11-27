@@ -75,9 +75,13 @@ func durableWrite(dir,name string,data []byte)error{
 func Load(root string)(Manifest,error){
 	b,e:=os.ReadFile(filepath.Join(root,"CURRENT"));if e!=nil{return Manifest{},e}
 	id:=strings.TrimSpace(string(b));if !safeID.MatchString(id){return Manifest{},errors.New("invalid CURRENT")}
-	b,e=os.ReadFile(filepath.Join(root,"manifests",id+".json"));if e!=nil{return Manifest{},e}
-	var m Manifest;if e=json.Unmarshal(b,&m);e!=nil{return m,e};if m.ID!=id{return m,errors.New("manifest ID mismatch")}
-	return m,validate(root,m)
+	return LoadID(root,id)
+}
+func LoadID(root,id string)(Manifest,error){
+ if !safeID.MatchString(id){return Manifest{},errors.New("invalid snapshot ID")}
+ b,e:=os.ReadFile(filepath.Join(root,"manifests",id+".json"));if e!=nil{return Manifest{},e}
+ var m Manifest;if e=json.Unmarshal(b,&m);e!=nil{return m,e};if m.ID!=id{return m,errors.New("manifest ID mismatch")}
+ return m,validate(root,m)
 }
 
 // Publish verifies local immutable files before the atomic CURRENT replacement.

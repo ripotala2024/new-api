@@ -30,6 +30,7 @@ func(c *ResultCache) Close(){_ = c.client.Close()}
 func(c *ResultCache) Health(ctx context.Context)bool{return c.client.Ping(ctx).Err()==nil}
 func(c *ResultCache) Metrics()map[string]int64{return map[string]int64{"hits":c.hits.Load(),"misses":c.misses.Load(),"failures":c.failures.Load()}}
 func(c *ResultCache) key(q Query,shape string)string{
+ q.Preset="";if len(q.Filters)==0{q.Filters=nil}
  b,_:=json.Marshal(struct{Q Query;Rule,Scope,Shape string}{q,RuleVersion,"admin-v1",shape});h:=sha256.Sum256(b);return c.prefix+hex.EncodeToString(h[:])
 }
 func(c *ResultCache) Get(ctx context.Context,q Query,shape string,fn func(context.Context)(any,error))([]byte,error){

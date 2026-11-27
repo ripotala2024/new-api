@@ -38,28 +38,43 @@ type Store struct{
 	mu sync.RWMutex
 	active Manifest
 	versions map[string]Manifest
+	verified map[string]bool
 	gate chan struct{}
 }
 func NewStore(root string,memory int,coverageStart int64)(*Store,error){
 	root,err:=filepath.Abs(root);if err!=nil{return nil,err}
 	if err=os.MkdirAll(root,0700);err!=nil{return nil,err}
-	s:=&Store{Root:root,MemoryMB:memory,versions:map[string]Manifest{},gate:make(chan struct{},1)}
+	s:=&Store{Root:root,MemoryMB:memory,versions:map[string]Manifest{},verified:map[string]bool{},gate:make(chan struct{},1)}
 	s.active=Manifest{CoverageStart:coverageStart,Progress:map[string]Progress{}}
 	if _,err=os.Stat(filepath.Join(root,"CURRENT"));err==nil{
 		m,e:=snapshot.Load(root);if e!=nil{return nil,e}
 		raw,e:=os.ReadFile(filepath.Join(root,"manifests",m.ID+".json"));if e!=nil{return nil,e}
 		var full Manifest;if e=json.Unmarshal(raw,&full);e!=nil{return nil,e}
 		if full.RuleVersion!=RuleVersion||full.Sequence<=0||full.Progress==nil{return nil,errors.New("not an analytics mirror snapshot")}
-		full.Manifest=m;s.active=full;s.versions[full.ID]=full
+		full.Manifest=m;s.active=full;s.versions[full.ID]=full;s.verified[full.ID]=true
+  parent:=full.Parent
+  // Follow only committed ancestry, not directory globs (which can include orphans).
+  for len(s.versions)<8&&parent!=""{
+   if !strings.HasPrefix(parent,"mirror-")||len(parent)!=26{break}
+   if _,ok:=s.versions[parent];ok{break}
+   b,e:=os.ReadFile(filepath.Join(root,"manifests",parent+".json"));if e!=nil{break}
+   var prior Manifest;if json.Unmarshal(b,&prior)!=nil||prior.ID!=parent||prior.RuleVersion!=RuleVersion{break}
+   s.versions[parent]=prior;parent=prior.Parent
+  }
 	}else if !errors.Is(err,os.ErrNotExist){return nil,err}
 	return s,nil
 }
 func(s *Store) Current()Manifest{s.mu.RLock();defer s.mu.RUnlock();return s.active}
 func(s *Store) Version(id string)(Manifest,error){
-	s.mu.RLock();defer s.mu.RUnlock()
-	if id==""||id=="latest"{return s.active,nil}
-	if m,ok:=s.versions[id];ok{return m,nil}
-	return Manifest{},errors.New("SNAPSHOT_EXPIRED")
+ s.mu.RLock()
+ if id==""||id=="latest"{m:=s.active;s.mu.RUnlock();return m,nil}
+ m,ok:=s.versions[id];verified:=s.verified[id];s.mu.RUnlock()
+ if !ok{return Manifest{},errors.New("SNAPSHOT_EXPIRED")}
+ if verified{return m,nil}
+ base,e:=snapshot.LoadID(s.Root,id);if e!=nil{return Manifest{},errors.New("historical snapshot verification failed")}
+ m.Manifest=base
+ s.mu.Lock();if _,ok=s.versions[id];ok{s.versions[id]=m;s.verified[id]=true};s.mu.Unlock()
+ return m,nil
 }
 func(s *Store) acquire(ctx context.Context)error{select{case s.gate<-struct{}{}:return nil;case <-ctx.Done():return ctx.Err()}}
 func(s *Store) release(){<-s.gate}
@@ -178,12 +193,16 @@ func(s *Store) Apply(ctx context.Context,batches map[string][]Row,progress map[s
 	}
 	// Publication extension encodes progress in the very same manifest file.
 	extra,err:=json.Marshal(candidate);if err!=nil{return prior,err}
-	if err=snapshot.PublishExtended(s.Root,prior.Manifest,candidate.Manifest,extra);err!=nil{return prior,err}
-	s.mu.Lock();s.active=candidate;s.versions[candidate.ID]=candidate
+	if err=snapshot.PublishExtended(s.Root,prior.Manifest,candidate.Manifest,extra);err!=nil{
+  // fsync can fail after CURRENT was renamed. Reconcile the durable pointer
+  // instead of continuing with a stale in-memory writer state.
+  actual,e:=snapshot.Load(s.Root);if e!=nil||actual.ID!=candidate.ID{return prior,err}
+ }
+	s.mu.Lock();s.active=candidate;s.versions[candidate.ID]=candidate;s.verified[candidate.ID]=true
 	// Keep at most eight in-memory query versions; files are retained on disk.
 	for len(s.versions)>8{oldest:="";var seq int64
 		for k,v:=range s.versions{if k!=candidate.ID&&(oldest==""||v.Sequence<seq){oldest=k;seq=v.Sequence}}
-		if oldest==""{break};delete(s.versions,oldest)
+		if oldest==""{break};delete(s.versions,oldest);delete(s.verified,oldest)
 	};s.mu.Unlock()
 	return candidate,nil
 }

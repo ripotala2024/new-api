@@ -63,7 +63,7 @@ def check():
     rankings=get(q,"rankings")["data"]
     assert set(rankings)=={"user","token","group","model","channel"},rankings
     assert rankings["user"]["items"][0]["quota"]==10,rankings
-    assert get(q,"ranking-export",{"dimension":"user"},raw=True).startswith(b"\\xef\\xbb\\xbf")
+    assert get(q,"ranking-export",{"dimension":"user"},raw=True).startswith(bytes([0xef,0xbb,0xbf]))
     assert request("/sync/runs")[0]["result"]=="success"
     ips=get(q,"error-ips",{"code":"429"})["data"]
     assert ips[0]["ip"]=="192.0.2.1",ips

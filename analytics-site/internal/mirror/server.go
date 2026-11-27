@@ -152,12 +152,14 @@ func(s *Server) createQuery(w http.ResponseWriter,r *http.Request){
  m,e:=s.store.Version(req.SnapshotID);if e!=nil{fail(w,409,"SNAPSHOT_EXPIRED");return}
  q,e:=Resolve(m,req);if e!=nil{fail(w,400,e.Error());return}
  if q.Start>=m.DataAsOf||q.End<=m.CoverageStart{fail(w,409,"WINDOW_NOT_COVERED");return}
+ requested:=q;partial:=q.Start<m.CoverageStart||q.End>m.DataAsOf
+ if q.Start<m.CoverageStart{q.Start=m.CoverageStart};if q.End>m.DataAsOf{q.End=m.DataAsOf}
  var token [16]byte;if _,e=rand.Read(token[:]);e!=nil{fail(w,500,"QUERY_ID_FAILED");return};id:=hex.EncodeToString(token[:])
  s.queriesMu.Lock()
  for key,v:=range s.queries{if v.Expires.Before(time.Now()){delete(s.queries,key)}}
  if len(s.queries)>=512{s.queriesMu.Unlock();fail(w,429,"TOO_MANY_QUERY_CONTEXTS");return}
  s.queries[id]=storedQuery{q,time.Now().Add(10*time.Minute)};s.queriesMu.Unlock()
- writeJSON(w,200,map[string]any{"query_id":id,"query":q,"snapshot":Info(m),"partial":q.Start<m.CoverageStart||q.End>m.DataAsOf})
+ writeJSON(w,200,map[string]any{"query_id":id,"query":q,"snapshot":Info(m),"partial":partial,"requested_window":requested})
 }
 func(s *Server) lookup(id string)(Query,Manifest,error){
  s.queriesMu.Lock();item,ok:=s.queries[id];s.queriesMu.Unlock()
@@ -181,6 +183,7 @@ func(s *Server) query(w http.ResponseWriter,r *http.Request){
   data,e=s.store.Detail(ctx,m,q,id,values.Get("site"),src)
  case "statistics","rankings","ranking":
   shape:=operation+":"+values.Get("dimension")+":"+strconv.Itoa(limit)+":"+strconv.Itoa(offset)+":"+values.Get("token_id")
+  if operation=="statistics"{shape="statistics"}
   b,err:=s.cache.Get(ctx,q,shape,func(job context.Context)(any,error){
    switch operation{
    case "statistics":return s.store.Statistics(job,m,q)
@@ -239,7 +242,9 @@ func(s *Server) runWarm(ctx context.Context){
    for _,shape:=range []string{"statistics","rankings"}{
     if s.store.Current().ID!=m.ID{break}
     job,cancel:=context.WithTimeout(ctx,15*time.Second)
-    _,_ = s.cache.Get(job,q,shape+"::50:0:",func(work context.Context)(any,error){if shape=="statistics"{return s.store.Statistics(work,m,q)};return s.store.RankingBundle(work,m,q,50)})
+    cacheShape:=shape+"::50:0:";if shape=="statistics"{cacheShape="statistics"}
+    if q.Start<m.CoverageStart{q.Start=m.CoverageStart};if q.End<=q.Start{cancel();continue}
+    _,_ = s.cache.Get(job,q,cacheShape,func(work context.Context)(any,error){if shape=="statistics"{return s.store.Statistics(work,m,q)};return s.store.RankingBundle(work,m,q,50)})
     cancel()
    }
   }
@@ -251,6 +256,14 @@ func Serve(cfg config.Config,assets fs.FS)error{
  unlock,e:=lockRoot(root);if e!=nil{return e};defer unlock()
  modePath:=filepath.Join(root,"MODE")
  if b,e:=os.ReadFile(modePath);e==nil{if strings.TrimSpace(string(b))!=o.Mode{return errors.New("demo and mirror must use separate data directories")}}else if errors.Is(e,os.ErrNotExist){if e=os.WriteFile(modePath,[]byte(o.Mode+"\n"),0600);e!=nil{return e}}else{return e}
+ if o.Mode=="mirror"{
+  identity,e:=o.Source.Identity();if e!=nil{return e}
+  path:=filepath.Join(root,"SOURCE_IDENTITY")
+  if b,e:=os.ReadFile(path);e==nil{if strings.TrimSpace(string(b))!=identity{return errors.New("source identity changed; use a separate data directory")}}else if errors.Is(e,os.ErrNotExist){
+   if _,statErr:=os.Stat(filepath.Join(root,"CURRENT"));statErr==nil{return errors.New("existing snapshot has no bound source identity; preserve it and rebuild into a new data directory")}
+   if e=os.WriteFile(path,[]byte(identity+"\n"),0600);e!=nil{return e}
+  }else{return e}
+ }
  settingsPath:=filepath.Join(root,"settings.json")
  if b,e:=os.ReadFile(settingsPath);e==nil{if e=json.Unmarshal(b,&cfg);e!=nil||cfg.Validate()!=nil{return errors.New("invalid persisted settings")}}else if !errors.Is(e,os.ErrNotExist){return e}
  start:=todayStart(time.Now())-int64(o.InitialDays-1)*86400

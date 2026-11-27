@@ -2,6 +2,8 @@ package mirror
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,4 +103,12 @@ func(s Source) Pull(ctx context.Context,kind,mode string,after Cursor,cutoff int
 func (s Source) Validate()error{
 	if strings.TrimSpace(s.DSN)==""||strings.TrimSpace(s.LocalSite)==""||len(s.LocalSite)>64{return errors.New("explicit mirror DSN and stable local site required")}
 	return nil
+}
+
+// Identity binds a data directory to a stable source endpoint/database and
+// origin site without persisting or logging the DSN or password.
+func(s Source) Identity()(string,error){
+ cfg,e:=pgx.ParseConfig(s.DSN);if e!=nil{return "",errors.New("invalid source configuration")}
+ value:=fmt.Sprintf("%s:%d/%s|%s",cfg.Host,cfg.Port,cfg.Database,s.LocalSite)
+ h:=sha256.Sum256([]byte(value));return hex.EncodeToString(h[:]),nil
 }
