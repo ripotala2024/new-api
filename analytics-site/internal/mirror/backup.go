@@ -22,7 +22,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/analytics-site/internal/snapshot"
 )
 
 const (
