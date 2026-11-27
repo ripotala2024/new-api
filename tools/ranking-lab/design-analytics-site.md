@@ -1,8 +1,9 @@
-# Analytics Site 旁路日志与分析服务设计（V1.1 · 架构与补充资源决策已确认，待实施审批）
+# Analytics Site 旁路日志与分析服务设计（V1.1 · 架构已确认，P1A/P1B 实施获批）
 
 - 日期：2026-11-27
-- 决策状态：用户已确认九项架构决策及完整日志迁移、可配置同步周期，并正式确认 4 MB/s、analytics-site 1 CPU/1GiB（Redis 独立核算）、应用层可调限速 + 宿主支持时启用硬限速；未批准实施、上线或旧接口下线。
+- 决策状态：用户已确认九项架构决策及完整日志迁移、可配置同步周期，并正式确认 4 MB/s、analytics-site 1 CPU/1GiB（Redis 独立核算）、应用层可调限速 + 宿主支持时启用硬限速；P1A/P1B 已批准；P2 及后续实施、上线或旧接口下线仍未批准。
 - V1.1 修订：2026-11-27，基于 V1.0 提交 4414ce8a3e3a71134b82643c24870fbc223c7a1d，仅落实三项补充决策及关联参数、验收口径。
+- 实施授权：2026-11-27，用户批准先记录决策再启动 P1A（离线实验增强）和 P1B（Go 工程基础）。保持 PR #15 Draft、同一分支，不修改 main、不合并、不连接生产、不实现在线 API/Portal。实际规模、低资源与 Redis 验收不得用合成结果替代。P2+ 单独审批。未定 IOPS、Redis 配额及认证等参数保持候选状态。
 - 基线：PR #15（原 #12），feat/ranking-duckdb-lab，审查 HEAD cdf1d244b3bd04093be59aaff1de27edee1e5b85。
 - 本次仅文档；不修改 main、不合并 PR、不实现在线 API/Portal、不连接生产 PG。
 - 本文覆盖 Phase 3 后的正式服务设计；历史实验及原设计 §13 保留为验证基线。与原讨论不同的 Redis、Parquet、单 PG、时区和资源约束，以本文为准。
@@ -233,7 +234,7 @@ Portal：经营总览、分类排行、日志查询（四个分类）、数据�
 
 指标：source cursor/coverage/lag、各表 rows/scanned/changed/dedup/late、sync duration/backlog/skip、affected request/dirty partitions、publish failure/reconcile diff、query p50/p95/p99、Redis latency/hit/miss/eviction/flight、queue wait/timeout、RSS/cgroup memory/current/peak/events、cpu throttling、spill/IO bytes/IOPS/节流时长、PG 查询耗时/读取/压力、磁盘空间、快照 age、归档及备份恢复状态。阈值初始候选：lag 连续超过 2 个周期预警、超过 5 个周期严重；任意正式字段差异立即拒绝发布；OOM/磁盘低水位/硬限速失效/连续失败立即告警。状态正常/刷新中/延迟/异常；liveness 不因源断连而杀进程，readiness 分析服务有可用快照且权限安全、Redis 异常明确降级。
 
-## 11. 实施与验收门禁（尚未批准执行）
+## 11. 实施与验收门禁（P1A/P1B 获批，P2+ 待审批）
 
 ```mermaid
 flowchart TD
@@ -247,9 +248,9 @@ flowchart TD
     P5 --> P6[另行审批自助/客户端迁移与旧读接口退役]
 ```
 
-- P0：本次正式文档已确认 I/O 单位/默认预算、资源范围和两级限速策略；认证、保留与迁移清单及 IOPS 等未决参数按 §12 确认。P1A Lab 与 P1B Go 基础可在后续批准后并行；不得提前接生产。旧 §13 的生产门禁仍有效。
+- P0：本次正式文档已确认 I/O 单位/默认预算、资源范围和两级限速策略；认证、保留与迁移清单及 IOPS 等未决参数按 §12 确认。P1A Lab 与 P1B Go 基础已获批并行；不得提前接生产。旧 §13 的生产门禁仍有效。
 - P1A：7d/30d/接近8M 真实不可变快照；缺失标 NOT_RUN；同机/同窗 PG reference、完整窄/宽字段、native/Parquet、profile、RSS/CPU/IO/spill/row-group/实际裁剪；analytics-site 1C1GiB（Redis 独立）、1 thread、默认 4 MB/s（读写合计）应用层限速及宿主支持时的硬限速、IOPS 实测，冷/热/并发/峰值；低/高限速值仅作为可配置性和敏感性对照；多轮真实增量、晚到旧日期、旧用量原位修正、同秒不同 id、延迟提交、缺失 request_id、跨站 ID、跨模型/日、China midnight、任务状态、权限筛选、删除/源清理；每轮 PG/全量 golden 逐字段比较，包含正式日志/卡片/五维/Token 模型/导出。纠正模拟器全量重算、两文件崩溃窗口、UTC/过滤限制；保留 Python 对账器和合成夹具，不把合成结果充当真实性能。所有真实导出脱敏、不进 Git。
-- P1B：独立 Go module/CGO 镜像、驱动版本、Parquet reader/writer、Redis 接口骨架、资源采样与限速能力实验；不实现在线 API/Portal 或业务集成，待批准。
+- P1B：独立 Go module/CGO 镜像、驱动版本、Parquet reader/writer、Redis 接口骨架、资源采样与限速能力实验；不实现在线 API/Portal 或业务集成，本阶段已获批。
 - P2：隔离镜像 PG/Parquet 增量、每表 checkpoint、staging/manifest、实际进程 kill/restart、恢复/重建/校验、部分日和热分片；证明非每轮全量历史。
 - P3：精确共享 Bundle、Redis 实际部署/TTL/ACL/故障/单飞、权限、日志查询/深分页/CSV 流式。Go 与 Python/PG golden 交叉验证。固定窗口预热 vs 在线冷查、后台 I/O 与前台并发，不能无限缓存或近似去重。
 - P4：管理 Portal Tailwind、四类日志+统计+排行+详情+导出+运维，逐项 UI/接口 golden 对照、权限/脱敏/移动端测试；自助/调用方迁移计划与未覆盖项。
@@ -264,4 +265,4 @@ flowchart TD
 4. 认证/SSO、普通用户日志及 API 兼容退役顺序、历史保留天数、归档/敏感字段清理与历史回扫覆盖 SLA。
 5. 生产真实规模与低资源数据缺失、旧修改捕获不完备、当前完整日志/卡片语义尚未对账；不能把本文件当作实现或性能验收。
 
-V1.0 已在原实验文档中增加入口；V1.1 仅更新本设计的已确认决策及相关参数，无代码修改或新性能证据，无需运行代码测试。后续每阶段执行需批准；本 PR 保持 Draft，main 不变。
+V1.0 已在原实验文档中增加入口；V1.1 仅更新本设计的已确认决策及相关参数，无代码修改或新性能证据，无需运行代码测试。P1A/P1B 已获批启动；P2 及后续阶段执行仍需批准；本 PR 保持 Draft，main 不变。
