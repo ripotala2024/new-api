@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/analytics-site/internal/cache"
 	"github.com/QuantumNous/new-api/analytics-site/internal/config"
 	"github.com/QuantumNous/new-api/analytics-site/internal/engine"
+	"github.com/QuantumNous/new-api/analytics-site/internal/limits"
 	"github.com/QuantumNous/new-api/analytics-site/internal/snapshot"
 )
 
@@ -36,8 +37,10 @@ func run()error{
 		deltaRoot,err:=os.MkdirTemp(root,"delta-");if err!=nil{return err}
 		report,err:=engine.DeltaSmoke(ctx,deltaRoot,cfg.DuckDBMemoryMB);if err!=nil{return err}
 		if err=json.NewEncoder(os.Stdout).Encode(report);err!=nil{return err}
+		paced,err:=limits.SmokeFileCopy(ctx,root,int64(cfg.IOBytesPerSecond),int64(cfg.IOOpsPerSecond));if err!=nil{return err}
+		if err=json.NewEncoder(os.Stdout).Encode(paced);err!=nil{return err}
 		if err=cache.Smoke(ctx,url);err!=nil{return err}
-		fmt.Println("PASS synthetic Parquet/manifest/delta/Redis smoke; NOT a production or scale acceptance")
+		fmt.Println("PASS synthetic Parquet/manifest/delta/paced-copy/Redis smoke; NOT a production or scale acceptance")
 		return nil
 	default:return fmt.Errorf("unsupported command: P1 has no online server")
 	}
