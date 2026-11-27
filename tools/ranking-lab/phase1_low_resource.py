@@ -54,10 +54,7 @@ def probe(root: pathlib.Path) -> dict:
             "hard_limit_status":"CONFIGURED_UNMAPPED" if hard else "UNAVAILABLE_OR_UNCONFIGURED",
             "boundary":"Raw cgroup v2 observation only; not device mapping, throughput, continuous load or production acceptance."}
 
-def main() -> int:
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--output",type=pathlib.Path,required=True)
-    args=p.parse_args()
+def current_cgroup_root() -> pathlib.Path:
     # Containers normally expose the current cgroup as root; on hosts resolve the
     # process's unified cgroup path rather than sampling an unrelated parent.
     root=pathlib.Path("/sys/fs/cgroup")
@@ -71,7 +68,13 @@ def main() -> int:
                 # Nonstandard mount root: fail closed rather than attest unrelated root.
                 root=root/"__unresolved_cgroup__"
             break
-    result=probe(root)
+    return root
+
+def main() -> int:
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--output",type=pathlib.Path,required=True)
+    args=p.parse_args()
+    result=probe(current_cgroup_root())
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
     print(result["status"])

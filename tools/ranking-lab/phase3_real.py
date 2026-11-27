@@ -80,37 +80,55 @@ def proc_sample(pid: int) -> dict[str, int]:
     return values
 
 
-def run_with_metrics(argv: list[str], temp_dir: pathlib.Path | None) -> dict[str, Any]:
+def run_with_metrics(argv: list[str], temp_dir: pathlib.Path | None, timeout_seconds: int = 900) -> dict[str, Any]:
+    """Bounded offline child execution; files avoid PIPE buffer deadlocks."""
     started = time.perf_counter()
     before_ru = resource.getrusage(resource.RUSAGE_CHILDREN)
-    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    first = proc_sample(process.pid)
     peak: dict[str, int] = {}
     temp_peak = dir_size(temp_dir)
-    while process.poll() is None:
-        sample = proc_sample(process.pid)
-        for key, value in sample.items():
-            peak[key] = max(peak.get(key, 0), value)
-        temp_peak = max(temp_peak, dir_size(temp_dir))
-        time.sleep(0.02)
-    stdout, stderr = process.communicate()
+    timed_out = False
+    # Benchmark/profile may emit more than a pipe buffer. Drain into private
+    # temporary files and retain only a tail in the report.
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        process = subprocess.Popen(argv, stdout=out, stderr=err)
+        first = proc_sample(process.pid)
+        try:
+            while process.poll() is None:
+                sample = proc_sample(process.pid)
+                for key, value in sample.items():
+                    peak[key] = max(peak.get(key, 0), value)
+                temp_peak = max(temp_peak, dir_size(temp_dir))
+                if time.perf_counter() - started >= timeout_seconds:
+                    timed_out = True
+                    process.kill()
+                    break
+                time.sleep(0.05)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+        def tail(handle):
+            length = handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, length - 12000))
+            return handle.read().decode("utf-8", errors="replace")
+        stdout, stderr = tail(out), tail(err)
     after_ru = resource.getrusage(resource.RUSAGE_CHILDREN)
-    cpu_user = max(0.0, after_ru.ru_utime - before_ru.ru_utime)
-    cpu_system = max(0.0, after_ru.ru_stime - before_ru.ru_stime)
     return {
         "argv": argv,
         "returncode": process.returncode,
+        "timed_out": timed_out,
         "elapsed_ms": (time.perf_counter() - started) * 1000,
-        "stdout": stdout[-12000:],
-        "stderr": stderr[-12000:],
-        "rss_peak_bytes": peak.get("vmhwm", peak.get("vmrss", 0)),
-        "cpu_user_s": cpu_user,
-        "cpu_system_s": cpu_system,
+        "stdout": stdout,
+        "stderr": stderr,
+        "rss_peak_bytes": peak.get("vmhwm", peak.get("vmrss")),
+        "cpu_user_s": max(0.0, after_ru.ru_utime - before_ru.ru_utime),
+        "cpu_system_s": max(0.0, after_ru.ru_stime - before_ru.ru_stime),
         "io": {
             key: max(0, peak.get(key, 0) - first.get(key, 0))
             for key in ("rchar", "wchar", "read_bytes", "write_bytes", "syscr", "syscw")
-            if key in peak or key in first
+            if key in peak and key in first
         },
+        "io_boundary": "Sampled process counters may miss final writeback; use cgroup device counters for acceptance.",
         "temp_peak_bytes": temp_peak,
         "temp_bytes_after": dir_size(temp_dir),
     }
@@ -409,7 +427,7 @@ def run_scale(args: argparse.Namespace) -> dict[str, Any]:
     pg = pg_reference(pathlib.Path(args.pg_reference).resolve() if args.pg_reference else None)
     report = {
         "schema_version": 1,
-        "status": "PASS" if run["returncode"] == 0 else "FAIL",
+        "status": "PASS" if run["returncode"] == 0 and bool(benchmark) and all(item["process_metrics"]["returncode"] == 0 and bool(item["profile"]) for item in profiles.values()) else "FAIL",
         "label": args.label,
         "snapshot": str(snapshot),
         "manifest": {key: manifest.get(key) for key in ("row_count", "report_start", "report_end", "raw_sha256")},

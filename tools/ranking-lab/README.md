@@ -395,3 +395,17 @@ rollup 合并约 346.8 ms；H1 真实数据只跑了一轮，H2/H3 仍是离线�
 ### P1 checkpoint 协议升级
 
 `phase3_real.py incremental` 现在使用不可变 `generations/*.jsonl` + 单一原子提交点 `state.json` (schema_version=2)，校验 SHA256、行数、事件身份与水位。旧 schema 1 两文件状态无法证明崩溃一致性，请保留原目录并用新目录重新导入离线轮次，不自动迁移；失败留下的候选 generation 不对外可见。新增真实子进程在切换指针前退出的测试；仍是全量 JSONL 离线参考，非正式 Parquet 同步器。支持 180 秒模拟周期和含 ranking_raw.parquet 的轮次目录。
+
+### P1 真实规模低资源证据入口
+
+在已隔离的 1 CPU / 1 GiB cgroup 内，准备真实 7d、30d、接近 8M 的 snapshot/prepare 目录（见 Phase 3），安装 requirements.txt，执行：
+
+```sh
+python3 phase1_scale_gate.py \\
+  --case 7d=/path/to/7d --case 30d=/path/to/30d --case 8m=/path/to/8m \\
+  --pg-reference 7d=/path/to/7d-pg.json \\
+  --reconcile 7d=/path/to/7d-reconcile-bound.json \\
+  --output artifacts/p1-scale.json
+```
+
+按每个标签提供 PG 计时和对账文件。PG timing JSON 在原格式增加 raw_sha256/start/end；对账 JSON 外层为 raw_sha256/start/end/reconcile（原 reconcile 输出），必须是真实同窗证据，不能手工填写无关报告。入口验证 raw hash、实际 Parquet 行数、范围、资源限制，分别记录 I/O 设备计数差和 OOM。缺少真实输入不运行，缺少同窗参考只报告 INCOMPLETE，齐备也仅 EVIDENCE_READY_FOR_REVIEW。不是全功能验收，不验证同步 4 MB/s 实际节流。历史 scale runner 子进程输出改为临时文件防止大输出阻塞，并增加 900 秒超时；profile 失败不再伪装成功。
