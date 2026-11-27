@@ -24,6 +24,7 @@
   const number = new Intl.NumberFormat('zh-CN');
   const quota = q => `${number.format(q)} quota`;
   const dollars = (q, unit) => `$${(q / unit).toFixed(6)}`;
+  const charge = (q, unit) => (unit > 0 ? dollars(q, unit) : quota(q));
   const tokens = ({ input_tokens, cache_tokens, cache_creation_tokens, output_tokens }) =>
     [['输入', input_tokens], ['缓存读取', cache_tokens], ['缓存创建', cache_creation_tokens], ['输出', output_tokens]]
       .filter(([, count]) => count != null)
@@ -127,10 +128,13 @@
     host.appendChild(b);
   }
 
-  function renderChargeChange(host, receipt) {
+  function renderChargeChange(host, receipt, unit) {
     const delta = receipt.new_quota - receipt.old_quota;
-    line(host, delta === 0 ? '扣费不变' : `${delta < 0 ? '退回' : '补扣'} ${quota(Math.abs(delta))}`, 'ba-value');
-    line(host, `${number.format(receipt.old_quota)} → ${quota(receipt.new_quota)}`);
+    line(host, delta === 0 ? '扣费不变' : `${delta < 0 ? '退回' : '补扣'} ${charge(Math.abs(delta), unit)}`, 'ba-value');
+    const range = unit > 0
+      ? `${dollars(receipt.old_quota, unit)} → ${dollars(receipt.new_quota, unit)}`
+      : `${number.format(receipt.old_quota)} → ${quota(receipt.new_quota)}`;
+    line(host, range);
   }
 
   function renderUsageChange(host, a, response) {
@@ -161,7 +165,7 @@
     const amount = $('result-amount'), usage = $('result-usage');
     amount.replaceChildren();
     usage.replaceChildren();
-    renderChargeChange(amount, data.result.receipt);
+    renderChargeChange(amount, data.result.receipt, a.quota_per_unit);
     renderUsageChange(usage, a, data.result);
     $('result-title').textContent = data.outcome === 'log_pending' ? '已调账，日志待更新'
       : data.result.already_applied ? '已找到既有调账凭证' : '调账完成';
@@ -230,9 +234,9 @@
     line(operator, h.actor);
     const amount = cell(row, '扣费变化', 'ba-amount');
     if (receipt) {
-      renderChargeChange(amount, receipt);
+      renderChargeChange(amount, receipt, a.quota_per_unit);
     } else {
-      line(amount, `原扣费 ${quota(a.quota)}`);
+      line(amount, `原扣费 ${charge(a.quota, a.quota_per_unit)}`);
     }
     const usage = cell(row, '用量变化', 'ba-usage');
     renderUsageChange(usage, a, response);
