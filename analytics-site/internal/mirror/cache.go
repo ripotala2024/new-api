@@ -5,6 +5,7 @@ import(
  "encoding/hex"
  "encoding/json"
  "errors"
+ "sync"
  "sync/atomic"
  "time"
  "github.com/go-redis/redis/v8"
@@ -17,6 +18,9 @@ type ResultCache struct{
  hits atomic.Int64
  misses atomic.Int64
  failures atomic.Int64
+ infoMu sync.Mutex
+ info RedisInstanceInfo
+ infoAttempt time.Time
 }
 func NewResultCache(ctx context.Context,url,namespace string)(*ResultCache,error){
  if url==""||namespace==""{return nil,errors.New("Redis URL and isolated cache namespace required")}

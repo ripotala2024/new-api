@@ -50,6 +50,18 @@ def check():
     assert status["mode"]=="mirror" and status["redis_ok"],status
     assert status["settings"]["SyncIntervalSeconds"]==120
     assert status["settings"]["IOBytesPerSecond"]==4000000
+    # Readiness may see CURRENT just before the writer's final metadata sample.
+    deadline=time.monotonic()+10
+    while not status["duckdb"]["sampled_at"] and time.monotonic()<deadline:
+        time.sleep(0.2)
+        status=request("/status")
+    d=status["duckdb"]; r=status["redis"]
+    assert d["memory_limit_mb"]==400 and d["threads"]==1 and d["spill_limit_mb"]==256,d
+    assert d["version"] and d["sampled_at"]>0 and d["buffer_memory_bytes"]>=0 and d["temporary_storage_bytes"]>=0,d
+    assert d["write_jobs"]>=1 and d["fact_files"]>=4 and d["rank_state_files"]>=1,d
+    assert r["info_ok"] and r["version"] and r["used_memory_bytes"]>0 and r["peak_bytes"]>=r["used_memory_bytes"],r
+    assert r["db"]==0 and r["pool_limit"]==4 and r["result_ttl_seconds"]==600,r
+    assert "config_file" not in r and "redis_url" not in r,r
     assert status["sync"]["inventory"]["common"] and status["sync"]["inventory"]["task"],status
     q=query()
     page=get(q,"logs",{"limit":2})["data"]

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "github.com/duckdb/duckdb-go/v2"
@@ -40,6 +41,9 @@ type Store struct{
 	versions map[string]Manifest
 	verified map[string]bool
 	gate chan struct{}
+	waiting atomic.Int64
+	engineMu sync.Mutex
+	engine EngineMetrics
 }
 func NewStore(root string,memory int,coverageStart int64)(*Store,error){
 	root,err:=filepath.Abs(root);if err!=nil{return nil,err}
@@ -76,7 +80,10 @@ func(s *Store) Version(id string)(Manifest,error){
  s.mu.Lock();if _,ok=s.versions[id];ok{s.versions[id]=m;s.verified[id]=true};s.mu.Unlock()
  return m,nil
 }
-func(s *Store) acquire(ctx context.Context)error{select{case s.gate<-struct{}{}:return nil;case <-ctx.Done():return ctx.Err()}}
+func(s *Store) acquire(ctx context.Context)error{
+	s.waiting.Add(1);defer s.waiting.Add(-1)
+	select{case s.gate<-struct{}{}:return nil;case <-ctx.Done():return ctx.Err()}
+}
 func(s *Store) release(){<-s.gate}
 func(s *Store) db(ctx context.Context)(*sql.DB,error){
 	return s.dbWithLimits(ctx,1,256)
@@ -89,9 +96,12 @@ func(s *Store) dbWithLimits(ctx context.Context,threads,spillMB int)(*sql.DB,err
 	}
 	return db,nil
 }
-func(s *Store) Read(ctx context.Context,fn func(*sql.DB)error)error{
-	if err:=s.acquire(ctx);err!=nil{return err};defer s.release()
-	db,err:=s.db(ctx);if err!=nil{return err};defer db.Close()
+func(s *Store) Read(ctx context.Context,fn func(*sql.DB)error)(err error){
+	if err=s.acquire(ctx);err!=nil{return err};defer s.release()
+	start:=s.startEngineJob("read")
+	var db *sql.DB
+	defer func(){s.finishEngineJob(ctx,db,start,err)}()
+	db,err=s.db(ctx);if err!=nil{return err}
 	return fn(db)
 }
 func pathKindDay(path string)(string,string,bool){
@@ -131,15 +141,18 @@ func(s *Store) Apply(ctx context.Context,batches map[string][]Row,progress map[s
 
 // Only a completed bulk scan may explicitly change the coverage start. It is
 // committed atomically with the source watermarks in the extended manifest.
-func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,progress map[string]Progress,asOf int64,pacer *limits.Limiter,coverageStart *int64)(Manifest,error){
-	if err:=s.acquire(ctx);err!=nil{return Manifest{},err};defer s.release()
+func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,progress map[string]Progress,asOf int64,pacer *limits.Limiter,coverageStart *int64)(result Manifest,err error){
+	if err=s.acquire(ctx);err!=nil{return Manifest{},err};defer s.release()
+	start:=s.startEngineJob("write")
+	var db *sql.DB
+	defer func(){s.finishEngineJob(ctx,db,start,err)}()
 	prior:=s.Current()
 	coverage:=prior.CoverageStart
 	if coverageStart!=nil{coverage=*coverageStart}
 	seq:=time.Now().UnixNano();if seq<=prior.Sequence{seq=prior.Sequence+1}
 	id:=newID(seq)
 	candidate:=Manifest{Manifest:snapshot.Manifest{ID:id,Parent:prior.ID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai",Files:append([]snapshot.File(nil),prior.Files...)},Sequence:seq,DataAsOf:asOf,GeneratedAt:time.Now().Unix(),CoverageStart:coverage,Progress:copyProgress(progress)}
-	db,err:=s.db(ctx);if err!=nil{return prior,err};defer db.Close()
+	db,err=s.db(ctx);if err!=nil{return prior,err}
 	// Single candidate directory; orphan versions are never discovered by glob.
 	dir:=filepath.Join(s.Root,"immutable",id)
 	if err=os.MkdirAll(dir,0700);err!=nil{return prior,err}
