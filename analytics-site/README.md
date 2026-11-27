@@ -22,3 +22,7 @@ docker run --rm --cpus=1 --memory=1g analytics-site:p1-local check
 ```
 
 CI only builds/tests this branch and uses an isolated Redis service; no registry push. The smoke is synthetic evidence, not 1C1GiB continuous load or I/O acceptance. P2+ requires separate approval.
+
+### Physical delta experiment
+
+The smoke now also builds three immutable Parquet day files, applies a corrected event moving across a China-day boundary, reuses an untouched day, compares every narrow fixture row in the old and new manifest, and verifies no-op replay. The bounded (<=1000 rows) authoritative batch and staging use DuckDB SQL; old files are scanned for matching event identities, and checksum validation still reads all referenced files. No source discovery, tombstones, full log/rollup contract, hot micro-shards, production I/O pacing or scale guarantee is implemented by this experiment.

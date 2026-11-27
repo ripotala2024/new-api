@@ -27,14 +27,17 @@ func run()error{
 		url:=os.Getenv("ANALYTICS_TEST_REDIS_URL")
 		if url==""{return fmt.Errorf("explicit isolated ANALYTICS_TEST_REDIS_URL required")}
 		root,err:=os.MkdirTemp("","analytics-p1-");if err!=nil{return err};defer os.RemoveAll(root)
-		ctx,cancel:=context.WithTimeout(context.Background(),45*time.Second);defer cancel()
+		ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
 		rel,err:=engine.Smoke(ctx,root,cfg.DuckDBMemoryMB);if err!=nil{return err}
 		hash,err:=snapshot.Digest(filepath.Join(root,rel));if err!=nil{return err}
 		m:=snapshot.Manifest{ID:"p1-fixture",SchemaVersion:1,RuleVersion:"ranking-v1",Timezone:cfg.Timezone,Files:[]snapshot.File{{Path:rel,SHA256:hash,Rows:100}}}
 		if err=snapshot.Publish(root,m);err!=nil{return err}
 		if _,err=snapshot.Load(root);err!=nil{return err}
+		deltaRoot,err:=os.MkdirTemp(root,"delta-");if err!=nil{return err}
+		report,err:=engine.DeltaSmoke(ctx,deltaRoot,cfg.DuckDBMemoryMB);if err!=nil{return err}
+		if err=json.NewEncoder(os.Stdout).Encode(report);err!=nil{return err}
 		if err=cache.Smoke(ctx,url);err!=nil{return err}
-		fmt.Println("PASS synthetic Parquet/manifest/Redis smoke; NOT a production or scale acceptance")
+		fmt.Println("PASS synthetic Parquet/manifest/delta/Redis smoke; NOT a production or scale acceptance")
 		return nil
 	default:return fmt.Errorf("unsupported command: P1 has no online server")
 	}
