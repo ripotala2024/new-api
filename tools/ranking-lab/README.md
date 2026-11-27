@@ -391,3 +391,7 @@ rollup 合并约 346.8 ms；H1 真实数据只跑了一轮，H2/H3 仍是离线�
 ## Analytics Site 正式设计（2026-11-27）
 
 用户已确认旁路独立服务架构并追加完整日志迁移、Redis 必需、Parquet 主持久化、单 PG、Asia/Shanghai、可调同步周期与 1C1GiB/I/O 预算。正式决策与完整设计见 [Analytics Site 设计](design-analytics-site.md)。本文历史实验结论保持不变，未完成的真实规模、增量、低资源和权限验证仍是生产门禁。当前仅设计文档，不实施、不接入生产。
+
+### P1 checkpoint 协议升级
+
+`phase3_real.py incremental` 现在使用不可变 `generations/*.jsonl` + 单一原子提交点 `state.json` (schema_version=2)，校验 SHA256、行数、事件身份与水位。旧 schema 1 两文件状态无法证明崩溃一致性，请保留原目录并用新目录重新导入离线轮次，不自动迁移；失败留下的候选 generation 不对外可见。新增真实子进程在切换指针前退出的测试；仍是全量 JSONL 离线参考，非正式 Parquet 同步器。支持 180 秒模拟周期和含 ranking_raw.parquet 的轮次目录。

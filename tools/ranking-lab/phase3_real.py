@@ -12,12 +12,15 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import pathlib
 import resource
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from collections.abc import Iterable
 from typing import Any
 
@@ -494,46 +497,108 @@ def read_round_events(path: pathlib.Path) -> list[dict[str, Any]]:
     return events
 
 
-def save_state(engine: IncrementalEngine, state_dir: pathlib.Path) -> None:
+def _sync_directory(path: pathlib.Path) -> None:
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _sha256_file(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _durable_json(path: pathlib.Path, value: dict[str, Any]) -> None:
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=".state-", delete=False) as handle:
+            temp = pathlib.Path(handle.name)
+            json.dump(value, handle, ensure_ascii=False, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+        _sync_directory(path.parent)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def save_state(engine: IncrementalEngine, state_dir: pathlib.Path, *, before_publish=None) -> None:
+    """Offline single-writer checkpoint: immutable generation + one commit point.
+
+    A generation is never read through a glob. state.json is the sole pointer.
+    A crash after writing the generation but before replacing the pointer
+    leaves the previous checkpoint valid. Orphans are retained for inspection.
+    This deliberately remains an O(N) offline reference, not the online writer.
+    """
     state_dir.mkdir(parents=True, exist_ok=True)
-    events_path, state_path = state_paths(state_dir)
-    temp_events = events_path.with_suffix(".jsonl.tmp")
-    with temp_events.open("w", encoding="utf-8") as handle:
+    generations = state_dir / "generations"
+    generations.mkdir(exist_ok=True)
+    _sync_directory(state_dir)
+    generation = generations / (uuid.uuid4().hex + ".jsonl")
+    with generation.open("x", encoding="utf-8") as handle:
         for event in sorted(engine.events_by_key.values(), key=lambda row: (row["created_at"], row["log_id"], row["site"])):
             handle.write(json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n")
-    temp_events.replace(events_path)
-    snapshot_id = engine.active_snapshot.get("snapshot_id") if engine.active_snapshot else None
-    temp_state = state_path.with_suffix(".json.tmp")
-    write_json(
-        temp_state,
-        {
-            "schema_version": 1,
-            "watermark": list(engine.watermark),
-            "last_updated": engine.last_updated,
-            "active_snapshot_id": snapshot_id,
-            "snapshot_history": engine.snapshot_history,
-            "event_count": len(engine.events_by_key),
-        },
-    )
-    temp_state.replace(state_path)
+        handle.flush()
+        os.fsync(handle.fileno())
+    _sync_directory(generations)
+    metadata = {
+        "schema_version": 2,
+        "generation": generation.name,
+        "events_sha256": _sha256_file(generation),
+        "watermark": list(engine.watermark),
+        "last_updated": engine.last_updated,
+        "active_snapshot_id": engine.active_snapshot.get("snapshot_id") if engine.active_snapshot else None,
+        "as_of": engine.active_snapshot.get("as_of", 0) if engine.active_snapshot else 0,
+        "snapshot_history": engine.snapshot_history,
+        "event_count": len(engine.events_by_key),
+    }
+    if before_publish is not None:
+        before_publish()
+    _durable_json(state_dir / "state.json", metadata)
 
 
 def load_state(state_dir: pathlib.Path, correction_window_seconds: int) -> IncrementalEngine:
-    events_path, state_path = state_paths(state_dir)
+    legacy_path, state_path = state_paths(state_dir)
     engine = IncrementalEngine(correction_window_seconds)
-    if not events_path.is_file() or not state_path.is_file():
+    if not state_path.is_file():
+        if legacy_path.exists():
+            raise ValueError("legacy event file has no committed state; use a new state directory")
         return engine
+    metadata = read_json(state_path)
+    if metadata.get("schema_version") != 2:
+        # v1 wrote the event file and metadata separately. Matching row count
+        # cannot prove consistency; never silently resume from an unverified pair.
+        raise ValueError("legacy state is not crash-consistent; preserve it and re-import rounds into a new state directory")
+    name = metadata.get("generation")
+    if not isinstance(name, str) or len(name) != 38 or not name.endswith(".jsonl") or any(c not in "0123456789abcdef" for c in name[:-6]):
+        raise ValueError("invalid committed generation name")
+    events_path = state_dir / "generations" / name
+    if not events_path.is_file() or _sha256_file(events_path) != metadata.get("events_sha256"):
+        raise ValueError("committed generation missing or checksum mismatch")
     events = read_events(events_path)
     engine.events_by_key = {(event["site"], str(event.get("source_id") or event["log_id"])): event for event in events}
+    if len(events) != metadata.get("event_count") or len(engine.events_by_key) != len(events):
+        raise ValueError("committed event count or identity mismatch")
     engine.rollup = engine.rollup.__class__(events)
-    metadata = read_json(state_path)
-    raw = metadata.get("watermark", [0, 0])
+    raw = metadata["watermark"]
     engine.watermark = (int(raw[0]), int(raw[1]))
+    actual = max(((event["created_at"],event["log_id"]) for event in events), default=(0,0))
+    if engine.watermark != actual:
+        raise ValueError("committed watermark mismatch")
     engine.last_updated = int(metadata.get("last_updated", 0))
-    snapshot_id = metadata.get("active_snapshot_id") or _snapshot_id(events)
+    snapshot_id = metadata.get("active_snapshot_id")
+    if not snapshot_id:
+        raise ValueError("committed snapshot ID missing")
     engine.active_snapshot = {
         "snapshot_id": snapshot_id, "events": events, "rollup": engine.rollup,
-        "watermark": engine.watermark, "as_of": 0,
+        "watermark": engine.watermark, "as_of": int(metadata.get("as_of", 0)),
     }
     engine.snapshot_history = [str(item) for item in metadata.get("snapshot_history", [snapshot_id])]
     return engine
@@ -596,7 +661,7 @@ def run_incremental(args: argparse.Namespace) -> dict[str, Any]:
     if temp_dir:
         temp_dir.mkdir(parents=True, exist_ok=True)
     paths = [pathlib.Path(item).resolve() for item in args.rounds]
-    missing = [str(path) for path in paths if not path.is_file()]
+    missing = [str(path) for path in paths if not (path.is_file() or (path.is_dir() and (path / 'ranking_raw.parquet').is_file()))]
     if missing:
         report = {"schema_version": 1, "status": "NOT_RUN", "error": "missing round input(s)", "missing": missing}
         write_json(output, report)
@@ -776,7 +841,7 @@ def build_parser() -> argparse.ArgumentParser:
     incremental.add_argument("--output", required=True)
     incremental.add_argument("--start", type=int)
     incremental.add_argument("--end", type=int)
-    incremental.add_argument("--interval-seconds", type=int, choices=(60, 120), default=120)
+    incremental.add_argument("--interval-seconds", type=int, choices=(60, 120, 180), default=120)
     incremental.add_argument("--correction-window-seconds", type=int, default=300)
     incremental.add_argument("--as-of-start", type=int)
     incremental.add_argument("--interrupt-round", type=int, default=0)
