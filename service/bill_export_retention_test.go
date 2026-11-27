@@ -17,7 +17,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func setupBillRetentionTest(t *testing.T) *gorm.DB {
+func setupBillExportTest(t *testing.T) *gorm.DB {
 	t.Helper()
 	dir := t.TempDir()
 	db, err := gorm.Open(sqlite.Open(filepath.Join(dir, "logs.db")), &gorm.Config{})
@@ -49,7 +49,7 @@ func setupBillRetentionTest(t *testing.T) *gorm.DB {
 }
 
 func TestBillExportAllowsConfirmedRetainedLogs(t *testing.T) {
-	db := setupBillRetentionTest(t)
+	db := setupBillExportTest(t)
 	ctx := t.Context()
 	start := time.Date(2025, 1, 8, 0, 0, 0, 0, billLocation)
 	retained := start.Add(5 * time.Hour).Unix()
@@ -131,7 +131,7 @@ func TestBillExportAllowsConfirmedRetainedLogs(t *testing.T) {
 }
 
 func TestBillExportQueuesWithoutKnownRetentionGap(t *testing.T) {
-	setupBillRetentionTest(t)
+	setupBillExportTest(t)
 	ctx := t.Context()
 	bill, err := CreateBillExport(ctx, 7, BillExportRequest{StartDate: "2025-01-08", EndDate: "2025-01-09"})
 	require.NoError(t, err)
@@ -142,7 +142,7 @@ func TestBillExportQueuesWithoutKnownRetentionGap(t *testing.T) {
 }
 
 func TestBillRetryConfirmsNewCleanupBoundary(t *testing.T) {
-	setupBillRetentionTest(t)
+	setupBillExportTest(t)
 	ctx := t.Context()
 	bill, err := CreateBillExport(ctx, 7, BillExportRequest{StartDate: "2025-01-08", EndDate: "2025-01-09"})
 	require.NoError(t, err)

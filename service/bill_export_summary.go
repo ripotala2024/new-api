@@ -7,10 +7,9 @@ import (
 	"io"
 	"math"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
-	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/model"
 
@@ -126,6 +125,7 @@ type billAggregateKey struct {
 }
 
 type billTokenKey struct{ userID, tokenID int }
+type billGroupRatio struct{ group, ratio string }
 
 // The temporary database is purpose-built for this one attempt. It does not use
 // any production connection or SQL dialect. The composite primary key supports
@@ -138,6 +138,7 @@ type billAggregation struct {
 	pending  int
 	groups   map[billAggregateKey]billCounts
 	labels   map[billTokenKey]string
+	ratios   map[billGroupRatio]struct{}
 	upsert   string
 }
 
@@ -149,7 +150,12 @@ func openBillAggregation(ctx context.Context, name string, budget *billDiskBudge
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	agg := &billAggregation{db: db, budget: budget, groups: map[billAggregateKey]billCounts{}, labels: map[billTokenKey]string{}}
+	agg := &billAggregation{
+		db: db, budget: budget,
+		groups: make(map[billAggregateKey]billCounts),
+		labels: make(map[billTokenKey]string),
+		ratios: make(map[billGroupRatio]struct{}),
+	}
 	if err := agg.init(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -182,6 +188,9 @@ func (a *billAggregation) init(ctx context.Context) error {
 	if _, err := a.db.ExecContext(ctx, "CREATE TABLE bill_token_label (user_id INTEGER NOT NULL, token_id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (user_id, token_id)) WITHOUT ROWID"); err != nil {
 		return err
 	}
+	if _, err := a.db.ExecContext(ctx, "CREATE TABLE bill_group_ratio (group_name TEXT NOT NULL, ratio TEXT NOT NULL, PRIMARY KEY (group_name, ratio)) WITHOUT ROWID"); err != nil {
+		return err
+	}
 	a.upsert = "INSERT INTO bill_rollup (" + key + ", " + strings.Join(billMetricColumns[:], ", ") + ") VALUES (" +
 		strings.Repeat("?,", 4+billMetricCount) + "?) ON CONFLICT (" + key + ") DO UPDATE SET " + strings.Join(updates, ", ")
 	return a.accountSize(ctx)
@@ -189,7 +198,7 @@ func (a *billAggregation) init(ctx context.Context) error {
 
 func (a *billAggregation) limitSize(ctx context.Context) error {
 	pages := (a.budget.limit - a.budget.used + a.bytes) / a.pageSize
-	if pages < 3 {
+	if pages < 4 { // SQLite 的 schema 页和三张临时表至少需要四页。
 		return errBillDiskBudget
 	}
 	_, err := a.db.ExecContext(ctx, "PRAGMA max_page_count = "+strconv.FormatInt(pages, 10))
@@ -232,6 +241,11 @@ func (a *billAggregation) add(ctx context.Context, row billSnapshotRow, counts b
 		// Rows are consumed in (created_at, id) order even across day files.
 		a.labels[billTokenKey{log.UserId, log.TokenId}] = log.TokenName
 	}
+	// 与日明细的「专属倍率」使用同一口径和精度，汇总时去掉显示用的尾零。
+	if ratio := LogExportGroupRatio(row.Aux); ratio != "" {
+		ratio = strings.TrimRight(strings.TrimRight(ratio, "0"), ".")
+		a.ratios[billGroupRatio{group: log.Group, ratio: ratio}] = struct{}{}
+	}
 	a.pending++
 	if a.pending >= billAggregateBatchSize {
 		return a.flush(ctx)
@@ -271,102 +285,83 @@ func (a *billAggregation) flush(ctx context.Context) error {
 			return err
 		}
 	}
+	if len(a.ratios) > 0 {
+		ratios, err := tx.PrepareContext(ctx, "INSERT INTO bill_group_ratio (group_name, ratio) VALUES (?, ?) ON CONFLICT (group_name, ratio) DO NOTHING")
+		if err != nil {
+			return err
+		}
+		defer ratios.Close()
+		for key := range a.ratios {
+			if _, err := ratios.ExecContext(ctx, key.group, key.ratio); err != nil {
+				return err
+			}
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	clear(a.groups)
 	clear(a.labels)
+	clear(a.ratios)
 	a.pending = 0
 	return a.accountSize(ctx)
 }
 
 var billSummaryHeaders = []string{
-	"消费", "退款", "净消费", "消费 quota", "退款 quota", "净消费 quota", "流水笔数",
-	"非缓存输入 tokens", "输出 tokens", "缓存读取 tokens", "缓存创建 tokens", "已归一用量笔数", "辅助字段缺失笔数",
-	"钱包消费 quota", "钱包退款 quota", "订阅消费 quota", "订阅退款 quota", "未标注来源消费 quota", "未标注来源退款 quota",
+	"消费", "净消费", "流水笔数", "非缓存输入 tokens", "输出 tokens", "缓存读取 tokens", "缓存创建 tokens",
 }
 
 func billSummaryValues(money billMoney, c billCounts) []string {
-	net := c[billConsume] - c[billRefund]
-	values := []string{money.amount(c[billConsume]), money.amount(c[billRefund]), money.amount(net)}
-	for _, n := range []int64{c[billConsume], c[billRefund], net, c[billRows], c[billInput], c[billOutput], c[billCacheRead], c[billCacheCreate], c[billUsageRows], c[billMissingAux],
-		c[billWalletConsume], c[billWalletRefund], c[billSubscriptionConsume], c[billSubscriptionRefund],
-		c[billConsume] - c[billWalletConsume] - c[billSubscriptionConsume], c[billRefund] - c[billWalletRefund] - c[billSubscriptionRefund]} {
-		// Excel only preserves 15 significant digits in numeric cells. Keep quota,
-		// token counts and IDs as text so an exact comparison remains possible.
+	values := []string{money.amount(c[billConsume]), money.amount(c[billConsume] - c[billRefund])}
+	// 使用文本保留超过 Excel 15 位数字精度的计数。
+	for _, n := range []int64{c[billRows], c[billInput], c[billOutput], c[billCacheRead], c[billCacheCreate]} {
 		values = append(values, strconv.FormatInt(n, 10))
 	}
 	return values
 }
 
-func writeBillSummary(ctx context.Context, root *os.Root, name, workDir string, budget *billDiskBudget, bill *model.BillExport, condition billCondition, snapshot billSnapshot, agg *billAggregation, total billCounts) (BillExportFile, error) {
+func writeBillSummary(ctx context.Context, root *os.Root, name, workDir string, budget *billDiskBudget, money billMoney, agg *billAggregation, total billCounts) (BillExportFile, error) {
 	book := excelize.NewFile(excelize.Options{TmpDir: workDir})
 	defer book.Close()
-	if err := book.SetSheetName("Sheet1", "账单说明"); err != nil {
-		return BillExportFile{}, err
-	}
-	rows := [][]string{
-		{"账单编号", bill.ID}, {"账单版本", strconv.Itoa(bill.Version)}, {"格式版本", strconv.Itoa(condition.Format)},
-		{"账期（含首尾）", condition.StartDate + " 至 " + condition.EndDate}, {"时区", billLocation.String()},
-		{"来源", condition.Source}, {"历史用户 ID", strconv.Itoa(condition.UserID)}, {"历史令牌 ID", strconv.Itoa(condition.TokenID)}, {"历史计费分组", condition.Group},
-		{"范围说明", "ID 为 0 或分组为空表示该条件未限制。令牌以用户 ID 和令牌 ID 区分；名称仅取账期内最新的非空记录。"},
-		{"快照时间", time.Unix(snapshot.TakenAt, 0).In(billLocation).Format(time.DateTime)}, {"未结账期", strconv.FormatBool(condition.OpenPeriod)},
-		{"日志覆盖", condition.coverageNote()},
-		{"核对口径", "仅凭消费日志快照核对；不代表最终业务关账，不包含充值、余额调整或上游采购成本。"},
-		{"金额规则", "以历史整数 quota 核对。消费减退款得到净消费，不用显示金额逐行相加，不按当前价格重算历史。"},
-		{"额度换算", condition.Money.QuotaPerUnit.String()}, {"显示类型", condition.Money.DisplayType}, {"币种符号", condition.Money.Symbol},
-		{"冻结汇率", condition.Money.Rate.String()}, {"金额小数位", strconv.Itoa(int(condition.Money.Precision))},
-		{"用量规则", "仅汇总可确定缓存语义的消费行；退款、任务差额及其他无法可靠归一的用量保留明细，不计入用量汇总。"},
-		{"流水笔数", "保留每条消费和退款记录，不按请求 ID 去重，不将流水笔数认作调用次数。"},
-	}
-	for i, row := range rows {
-		if err := book.SetSheetRow("账单说明", fmt.Sprintf("A%d", i+1), &row); err != nil {
-			return BillExportFile{}, err
-		}
-	}
-	if _, err := book.NewSheet("校验结果"); err != nil {
-		return BillExportFile{}, err
-	}
 	type billSummarySheet struct {
 		name    string
 		kind    int
 		headers []string
 	}
 	sheets := []billSummarySheet{
-		{"分组汇总", billByGroup, []string{"分组"}},
-		{"分组模型汇总", billByGroupModel, []string{"分组", "请求模型"}},
-		{"令牌汇总", billByToken, []string{"用户 ID", "令牌 ID", "令牌名称"}},
-		{"令牌模型汇总", billByTokenModel, []string{"用户 ID", "令牌 ID", "令牌名称", "请求模型"}},
+		{"分组汇总", billByGroup, []string{"分组名称", "消费金额", "倍率"}},
+		{"分组模型汇总", billByGroupModel, append([]string{"分组", "请求模型"}, billSummaryHeaders...)},
+		{"令牌汇总", billByToken, append([]string{"用户 ID", "令牌 ID", "令牌名称"}, billSummaryHeaders...)},
+		{"令牌模型汇总", billByTokenModel, append([]string{"用户 ID", "令牌 ID", "令牌名称", "请求模型"}, billSummaryHeaders...)},
 	}
-	validation := [][]string{{"数据视图", "结果", "消费 quota", "退款 quota", "净消费 quota", "流水笔数", "辅助字段缺失笔数"}}
-	validation = append(validation, billValidationRow("导出详单", total))
+	if err := book.SetSheetName("Sheet1", sheets[0].name); err != nil {
+		return BillExportFile{}, err
+	}
 	for _, sheet := range sheets {
-		counts, err := streamBillSummary(ctx, book, budget, agg, sheet.name, sheet.kind, append(slices.Clone(sheet.headers), billSummaryHeaders...), condition.Money)
+		counts, err := streamBillSummary(ctx, book, budget, agg, sheet.name, sheet.kind, sheet.headers, money)
 		if err != nil {
 			return BillExportFile{}, err
 		}
 		if counts != total {
 			return BillExportFile{}, errBillAmountInvalid
 		}
-		validation = append(validation, billValidationRow(sheet.name, counts))
-	}
-	for i, row := range validation {
-		if err := book.SetSheetRow("校验结果", fmt.Sprintf("A%d", i+1), &row); err != nil {
-			return BillExportFile{}, err
-		}
 	}
 	return writeBillFile(root, name, budget, func(w io.Writer) error { return book.Write(w) })
-}
-
-func billValidationRow(view string, c billCounts) []string {
-	return []string{view, "通过", strconv.FormatInt(c[billConsume], 10), strconv.FormatInt(c[billRefund], 10),
-		strconv.FormatInt(c[billConsume]-c[billRefund], 10), strconv.FormatInt(c[billRows], 10), strconv.FormatInt(c[billMissingAux], 10)}
 }
 
 func streamBillSummary(ctx context.Context, book *excelize.File, budget *billDiskBudget, agg *billAggregation, name string, kind int, headers []string, money billMoney) (billCounts, error) {
 	const maxRows = 1048576
 	var total billCounts
-	query := "SELECT r.group_name, r.user_id, r.token_id, r.model_name, COALESCE(t.name, ''), r." + strings.Join(billMetricColumns[:], ", r.") +
+	var ratiosColumn string
+	if kind == billByGroup {
+		// 只查询临时 SQLite；最多拼接比单元格能容纳的最短倍率多一项，以检测超限而不无限拼接。
+		limit := (excelize.TotalCellChars+1)/2 + 1
+		ratiosColumn = fmt.Sprintf(`, COALESCE((SELECT group_concat(ratio, '；') FROM (
+			SELECT ratio FROM bill_group_ratio WHERE group_name = r.group_name
+			ORDER BY CAST(ratio AS REAL) DESC, ratio DESC LIMIT %d
+		)), '')`, limit)
+	}
+	query := "SELECT r.group_name, r.user_id, r.token_id, r.model_name, COALESCE(t.name, '')" + ratiosColumn + ", r." + strings.Join(billMetricColumns[:], ", r.") +
 		" FROM bill_rollup r LEFT JOIN bill_token_label t ON t.user_id = r.user_id AND t.token_id = r.token_id WHERE r.kind = ? ORDER BY r.group_name, r.user_id, r.token_id, r.model_name"
 	rows, err := agg.db.QueryContext(ctx, query, kind)
 	if err != nil {
@@ -400,10 +395,13 @@ func streamBillSummary(ctx context.Context, book *excelize.File, budget *billDis
 		return total, err
 	}
 	for rows.Next() {
-		var group, modelName, tokenName string
+		var group, modelName, tokenName, ratios string
 		var uid, tid int64
 		var counts billCounts
 		dest := []any{&group, &uid, &tid, &modelName, &tokenName}
+		if kind == billByGroup {
+			dest = append(dest, &ratios)
+		}
 		for i := range counts {
 			dest = append(dest, &counts[i])
 		}
@@ -421,7 +419,11 @@ func streamBillSummary(ctx context.Context, book *excelize.File, budget *billDis
 		var labels []string
 		switch kind {
 		case billByGroup:
-			labels = []string{group}
+			// 倍率文本只含 ASCII 和全角分号，字符数等于 UTF-16 单元数。
+			if utf8.RuneCountInString(ratios) > excelize.TotalCellChars {
+				return total, fmt.Errorf("分组 %q 的汇总倍率超出 Excel 单元格长度限制", group)
+			}
+			labels = []string{group, money.amount(counts[billConsume]), ratios}
 		case billByGroupModel:
 			labels = []string{group, modelName}
 		case billByToken, billByTokenModel:
@@ -433,8 +435,11 @@ func streamBillSummary(ctx context.Context, book *excelize.File, budget *billDis
 				labels = append(labels, modelName)
 			}
 		}
+		if kind != billByGroup {
+			labels = append(labels, billSummaryValues(money, counts)...)
+		}
 		line++
-		if err := writeBillSheetRow(ctx, stream, budget, line, append(labels, billSummaryValues(money, counts)...)); err != nil {
+		if err := writeBillSheetRow(ctx, stream, budget, line, labels); err != nil {
 			return total, err
 		}
 	}

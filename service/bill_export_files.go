@@ -246,7 +246,7 @@ func generateBillFiles(ctx context.Context, root *os.Root, base, snapshotDir, di
 	if err := progress.update(true); err != nil {
 		return nil, err
 	}
-	summary, err := writeBillSummary(ctx, root, filepath.Join(dir, "汇总.xlsx"), filepath.Join(base, work), budget, bill, condition, snapshot, agg, total)
+	summary, err := writeBillSummary(ctx, root, filepath.Join(dir, "汇总.xlsx"), filepath.Join(base, work), budget, condition.Money, agg, total)
 	if err != nil {
 		return nil, err
 	}
