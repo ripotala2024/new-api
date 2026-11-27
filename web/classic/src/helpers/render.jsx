@@ -81,6 +81,7 @@ import {
   Server,
   CalendarClock,
   ScrollText,
+  ReceiptText,
 } from 'lucide-react';
 import {
   SiAtlassian,
@@ -133,6 +134,8 @@ export function getLucideIcon(key, selected = false) {
       return <BarChart3 {...commonProps} color={iconColor} />;
     case 'trace':
       return <ScrollText {...commonProps} color={iconColor} />;
+    case 'bill':
+      return <ReceiptText {...commonProps} color={iconColor} />;
     case 'midjourney':
       return <ImageIcon {...commonProps} color={iconColor} />;
     case 'task':
