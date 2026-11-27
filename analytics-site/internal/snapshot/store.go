@@ -42,7 +42,8 @@ func Digest(path string) (string,error) {
 	return hex.EncodeToString(h.Sum(nil)),nil
 }
 
-func validate(root string,m Manifest) error {
+func validate(root string,m Manifest) error {return validateKnown(root,m,nil)}
+func validateKnown(root string,m Manifest,known map[string]File) error {
 	if !safeID.MatchString(m.ID) || (m.Parent!="" && !safeID.MatchString(m.Parent)) || m.SchemaVersion!=1 || m.RuleVersion=="" || m.Timezone!="Asia/Shanghai" || len(m.Files)==0 || m.Checkpoint.CreatedAt<0 || m.Checkpoint.LogID<0 {return errors.New("invalid manifest metadata")}
 	seen:=map[string]bool{}
 	for _,f:=range m.Files {
@@ -54,6 +55,7 @@ func validate(root string,m Manifest) error {
 		realRoot,err:=filepath.EvalSymlinks(root);if err!=nil{return err}
 		if resolved!=filepath.Join(realRoot,clean){return errors.New("symlink in snapshot data path")}
 		info,err:=os.Stat(full);if err!=nil{return err};if !info.Mode().IsRegular(){return errors.New("not a regular file")}
+		if old,ok:=known[clean];ok&&old==f{continue}
 		sum,err:=Digest(full);if err!=nil{return err};if sum!=f.SHA256{return fmt.Errorf("checksum mismatch: %s",clean)}
 	}
 	return nil
@@ -99,5 +101,31 @@ func Publish(root string,m Manifest)error{
 	data,err:=json.Marshal(m);if err!=nil{return err}
 	if err=durableWrite(dir,m.ID+".json",data);err!=nil{return err}
 	if err=syncDir(root);err!=nil{return err}
+	return durableWrite(root,"CURRENT",[]byte(m.ID+"\n"))
+}
+
+// PublishExtended uses a previously verified in-process manifest and includes
+// caller metadata in the same immutable manifest. The service must own the
+// directory with a single process writer; existing immutable files are trusted
+// until a full startup/maintenance checksum pass.
+func PublishExtended(root string,previous,m Manifest,data []byte)error{
+	var decoded Manifest
+	if err:=json.Unmarshal(data,&decoded);err!=nil{return err}
+	// Check the base manifest and the extended payload agree, including file list.
+	a,_:=json.Marshal(decoded);b,_:=json.Marshal(m)
+	if string(a)!=string(b){return errors.New("extended manifest mismatch")}
+	known:=map[string]File{};for _,f:=range previous.Files{known[f.Path]=f}
+	if err:=validateKnown(root,m,known);err!=nil{return err}
+	current,err:=os.ReadFile(filepath.Join(root,"CURRENT"))
+	if previous.ID==""{if !errors.Is(err,os.ErrNotExist){return errors.New("unexpected current pointer")}}else if err!=nil||strings.TrimSpace(string(current))!=previous.ID{return errors.New("current pointer changed")}
+	if m.Parent!=previous.ID||m.ID==previous.ID{return errors.New("parent mismatch")}
+	dir:=filepath.Join(root,"manifests");if err=os.MkdirAll(dir,0700);err!=nil{return err}
+	if _,err=os.Stat(filepath.Join(dir,m.ID+".json"));!errors.Is(err,os.ErrNotExist){return errors.New("manifest exists")}
+	for _,f:=range m.Files{
+		if old,ok:=known[f.Path];ok&&old==f{continue}
+		path:=filepath.Join(root,f.Path);h,e:=os.Open(path);if e!=nil{return e};e=h.Sync();h.Close();if e!=nil{return e}
+		for d:=filepath.Dir(path);d!=root;d=filepath.Dir(d){if e=syncDir(d);e!=nil{return e};if d==filepath.Dir(d){return errors.New("invalid root")}}
+	}
+	if err=durableWrite(dir,m.ID+".json",data);err!=nil{return err};if err=syncDir(root);err!=nil{return err}
 	return durableWrite(root,"CURRENT",[]byte(m.ID+"\n"))
 }
