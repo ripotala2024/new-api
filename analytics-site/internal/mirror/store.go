@@ -119,7 +119,9 @@ func(s *Store) Apply(ctx context.Context,batches map[string][]Row,progress map[s
 	if err=os.MkdirAll(dir,0700);err!=nil{return prior,err}
 	for _,kind:=range kinds{
 		byDay:=map[string][]Row{}
-		for _,r:=range batches[kind]{byDay[day(r.CreatedAt)]=append(byDay[day(r.CreatedAt)],r)}
+		latest:=map[string]Row{}
+		for _,r:=range batches[kind]{latest[fmt.Sprintf("%d:%s:%d",len(r.Site),r.Site,r.SourceID)]=r}
+		for _,r:=range latest{byDay[day(r.CreatedAt)]=append(byDay[day(r.CreatedAt)],r)}
 		days:=[]string{};for d:=range byDay{days=append(days,d)};sort.Strings(days)
 		for _,d:=range days{
 			// Input is bounded by PG page caps. Reserve estimated staging work;
