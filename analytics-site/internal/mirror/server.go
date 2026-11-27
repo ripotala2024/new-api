@@ -1,294 +1,753 @@
 package mirror
 
-import(
- "context"
- "crypto/hmac"
- "crypto/rand"
- "crypto/sha256"
- "crypto/subtle"
- "encoding/base64"
- "encoding/hex"
- "encoding/json"
- "errors"
- "fmt"
- "io"
- "io/fs"
- "log"
- "net/http"
- "os"
- "os/signal"
- "path/filepath"
- "runtime"
- "strconv"
- "strings"
- "sync"
- "syscall"
- "time"
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
 
- "github.com/QuantumNous/new-api/analytics-site/internal/config"
+	"github.com/QuantumNous/new-api/analytics-site/internal/config"
 )
-const apiPrefix="/api/analytics/v1"
-type Options struct{
- Mode,Root,Listen,RedisURL,RedisNamespace,AdminPassword string
- Source Source
- InsecureHTTP bool
- InitialDays,HistoryDays int
- Currency Currency
-}
-func envInt(name string,fallback,min,max int)(int,error){
- s:=os.Getenv(name);if s==""{return fallback,nil};n,e:=strconv.Atoi(s);if e!=nil||n<min||n>max{return 0,fmt.Errorf("invalid %s",name)};return n,nil
-}
-func ReadOptions()(Options,error){
- o:=Options{Mode:os.Getenv("ANALYTICS_MODE"),Root:os.Getenv("ANALYTICS_DATA_DIR"),Listen:os.Getenv("ANALYTICS_LISTEN"),RedisURL:os.Getenv("ANALYTICS_REDIS_URL"),RedisNamespace:os.Getenv("ANALYTICS_REDIS_NAMESPACE"),AdminPassword:os.Getenv("ANALYTICS_ADMIN_PASSWORD"),InsecureHTTP:os.Getenv("ANALYTICS_INSECURE_HTTP")=="1",Source:Source{DSN:os.Getenv("ANALYTICS_MIRROR_PG_DSN"),LocalSite:os.Getenv("ANALYTICS_LOCAL_SITE"),IncludeText:os.Getenv("ANALYTICS_INCLUDE_LOG_TEXT")=="1"}}
- if o.Root==""{o.Root="/data"};if o.Listen==""{o.Listen=":3004"}
- if o.Mode!="demo"&&o.Mode!="mirror"{return o,errors.New("set ANALYTICS_MODE=demo or mirror explicitly")}
- if o.Mode=="mirror"{if os.Getenv("ANALYTICS_MIRROR_ACK")!="isolated-readonly"{return o,errors.New("explicit isolated mirror acknowledgement required")};if e:=o.Source.Validate();e!=nil{return o,e}}
- if len(o.AdminPassword)<16||o.RedisURL==""||o.RedisNamespace==""{return o,errors.New("admin password >=16 chars and dedicated Redis URL/namespace required")}
- var e error
- o.InitialDays,e=envInt("ANALYTICS_INITIAL_DAYS",30,1,365);if e!=nil{return o,e}
- o.HistoryDays,e=envInt("ANALYTICS_HISTORY_SCAN_DAYS",30,1,365);if e!=nil{return o,e}
- o.Currency=Currency{QuotaPerUnit:500000,Rate:1,Symbol:"$",Tokens:os.Getenv("ANALYTICS_CURRENCY_MODE")=="tokens"}
- for name,target:=range map[string]*float64{"ANALYTICS_QUOTA_PER_UNIT":&o.Currency.QuotaPerUnit,"ANALYTICS_CURRENCY_RATE":&o.Currency.Rate}{
-  if raw:=os.Getenv(name);raw!=""{v,e:=strconv.ParseFloat(raw,64);if e!=nil||!(v>0)||v>1e12{return o,fmt.Errorf("invalid %s",name)};*target=v}
- }
- if v:=os.Getenv("ANALYTICS_CURRENCY_SYMBOL");v!=""{if len(v)>12{return o,errors.New("currency symbol too long")};o.Currency.Symbol=v}
- return o,nil
-}
-type storedQuery struct{Q Query;Expires time.Time}
-type Server struct{
- opt Options
- store *Store
- syncer *Syncer
- cache *ResultCache
- secret [32]byte
- queriesMu sync.Mutex
- queries map[string]storedQuery
- loginMu sync.Mutex
- failures int
- loginWindow time.Time
- warm chan Manifest
- resourceMu sync.Mutex
- lastResource ResourceSample
- mux *http.ServeMux
-}
-func NewServer(o Options,store *Store,syncer *Syncer,cache *ResultCache,assets fs.FS)(*Server,error){
- s:=&Server{opt:o,store:store,syncer:syncer,cache:cache,queries:map[string]storedQuery{},warm:make(chan Manifest,1),mux:http.NewServeMux()}
- if _,e:=rand.Read(s.secret[:]);e!=nil{return nil,e}
- s.routes(assets)
- return s,nil
-}
-func writeJSON(w http.ResponseWriter,status int,v any){
- w.Header().Set("Content-Type","application/json; charset=utf-8");w.Header().Set("Cache-Control","no-store");w.WriteHeader(status);_ = json.NewEncoder(w).Encode(v)
-}
-func fail(w http.ResponseWriter,status int,code string){writeJSON(w,status,map[string]any{"error":code})}
-func decode(w http.ResponseWriter,r *http.Request,v any)error{
- r.Body=http.MaxBytesReader(w,r.Body,32*1024);d:=json.NewDecoder(r.Body);d.DisallowUnknownFields()
- if e:=d.Decode(v);e!=nil{return e}
- if e:=d.Decode(new(any));e!=io.EOF{return errors.New("trailing request data")};return nil
-}
-func(s *Server) session()string{
- var nonce [16]byte;_,_=rand.Read(nonce[:])
- value:=strconv.FormatInt(time.Now().Add(8*time.Hour).Unix(),10)+"."+hex.EncodeToString(nonce[:])
- h:=hmac.New(sha256.New,s.secret[:]);h.Write([]byte(value));return value+"."+base64.RawURLEncoding.EncodeToString(h.Sum(nil))
-}
-func(s *Server) authenticated(r *http.Request)bool{
- c,e:=r.Cookie("analytics_session");if e!=nil{return false};parts:=strings.Split(c.Value,".");if len(parts)!=3{return false}
- expiry,e:=strconv.ParseInt(parts[0],10,64);if e!=nil||expiry<time.Now().Unix(){return false}
- provided,e:=base64.RawURLEncoding.DecodeString(parts[2]);if e!=nil{return false}
- h:=hmac.New(sha256.New,s.secret[:]);h.Write([]byte(parts[0]+"."+parts[1]));return hmac.Equal(provided,h.Sum(nil))
-}
-func(s *Server) login(w http.ResponseWriter,r *http.Request){
- if r.Header.Get("X-Analytics-Action")!="1"{fail(w,403,"ACTION_HEADER_REQUIRED");return}
- var body struct{Password string `json:"password"`}
- if decode(w,r,&body)!=nil{fail(w,400,"INVALID_LOGIN");return}
- s.loginMu.Lock()
- if time.Since(s.loginWindow)>time.Minute{s.loginWindow=time.Now();s.failures=0}
- if s.failures>=5{s.loginMu.Unlock();fail(w,429,"LOGIN_RATE_LIMIT");return}
- a,b:=sha256.Sum256([]byte(body.Password)),sha256.Sum256([]byte(s.opt.AdminPassword))
- if subtle.ConstantTimeCompare(a[:],b[:])!=1{s.failures++;s.loginMu.Unlock();fail(w,401,"INVALID_CREDENTIAL");return};s.failures=0;s.loginMu.Unlock()
- http.SetCookie(w,&http.Cookie{Name:"analytics_session",Value:s.session(),Path:"/",HttpOnly:true,Secure:!s.opt.InsecureHTTP,SameSite:http.SameSiteStrictMode,MaxAge:8*3600})
- writeJSON(w,200,map[string]any{"role":"admin"})
-}
-func(s *Server) auth(fn http.HandlerFunc)http.HandlerFunc{return func(w http.ResponseWriter,r *http.Request){
- if !s.authenticated(r){fail(w,401,"LOGIN_REQUIRED");return}
- if r.Method!="GET"&&r.Method!="HEAD"&&r.Header.Get("X-Analytics-Action")!="1"{fail(w,403,"ACTION_HEADER_REQUIRED");return}
- fn(w,r)
-}}
-func(s *Server) ServeHTTP(w http.ResponseWriter,r *http.Request){
- w.Header().Set("X-Content-Type-Options","nosniff");w.Header().Set("X-Frame-Options","DENY");w.Header().Set("Referrer-Policy","no-referrer");w.Header().Set("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
- s.mux.ServeHTTP(w,r)
-}
-func(s *Server) routes(assets fs.FS){
- m:=s.mux
- m.HandleFunc("GET /healthz",func(w http.ResponseWriter,r *http.Request){writeJSON(w,200,map[string]string{"status":"alive"})})
- m.HandleFunc("GET /readyz",func(w http.ResponseWriter,r *http.Request){ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel();ready:=s.store.Current().ID!=""&&s.cache.Health(ctx);if !ready{fail(w,503,"NOT_READY");return};writeJSON(w,200,map[string]string{"status":"ready"})})
- m.HandleFunc("POST "+apiPrefix+"/login",s.login)
- m.HandleFunc("GET "+apiPrefix+"/me",s.auth(func(w http.ResponseWriter,r *http.Request){writeJSON(w,200,map[string]string{"role":"admin","mode":s.opt.Mode})}))
- m.HandleFunc("POST "+apiPrefix+"/logout",s.auth(func(w http.ResponseWriter,r *http.Request){http.SetCookie(w,&http.Cookie{Name:"analytics_session",Path:"/",MaxAge:-1,HttpOnly:true,Secure:!s.opt.InsecureHTTP,SameSite:http.SameSiteStrictMode});writeJSON(w,200,map[string]bool{"ok":true})}))
- m.HandleFunc("GET "+apiPrefix+"/status",s.auth(s.status))
- m.HandleFunc("GET "+apiPrefix+"/sync/runs",s.auth(func(w http.ResponseWriter,r *http.Request){writeJSON(w,200,s.syncer.Runs())}))
- m.HandleFunc("GET "+apiPrefix+"/snapshots",s.auth(func(w http.ResponseWriter,r *http.Request){writeJSON(w,200,s.store.Snapshots())}))
- m.HandleFunc("POST "+apiPrefix+"/queries",s.auth(s.createQuery))
- m.HandleFunc("GET "+apiPrefix+"/queries/{id}/{operation}",s.auth(s.query))
- m.HandleFunc("POST "+apiPrefix+"/admin/sync",s.auth(s.syncAction))
- m.HandleFunc("PUT "+apiPrefix+"/admin/settings",s.auth(s.settings))
- m.HandleFunc("POST "+apiPrefix+"/admin/verify",s.auth(s.verify))
- m.HandleFunc("POST "+apiPrefix+"/admin/rollback",s.auth(s.rollback))
- m.HandleFunc("GET /",func(w http.ResponseWriter,r *http.Request){
-  if strings.HasPrefix(r.URL.Path,"/api/"){fail(w,404,"NOT_FOUND");return}
-  if r.URL.Path=="/"||r.URL.Path=="/index.html"{data,e:=fs.ReadFile(assets,"index.html");if e!=nil{http.Error(w,"Portal build missing",503);return};w.Header().Set("Content-Type","text/html; charset=utf-8");w.Header().Set("Cache-Control","no-store");_,_=w.Write(data);return}
-  http.FileServer(http.FS(assets)).ServeHTTP(w,r)
- })
-}
-func(s *Server) status(w http.ResponseWriter,r *http.Request){
- m:=s.store.Current();ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
- var mem runtime.MemStats;runtime.ReadMemStats(&mem)
- resource:=s.measureResource()
- lag:=int64(-1);if m.DataAsOf>0{lag=time.Now().Unix()-m.DataAsOf}
- writeJSON(w,200,map[string]any{"mode":s.opt.Mode,"snapshot":Info(m),"lag_seconds":lag,"sync":s.syncer.Status(),"settings":s.syncer.Config(),"history_days":s.syncer.HistoryDays,"redis_ok":s.cache.Health(ctx),"cache":s.cache.Metrics(),"resource":resource,"go_heap_bytes":mem.HeapAlloc,"go_sys_bytes":mem.Sys,"io_limit_mode":"application-estimate; physical hard limit depends on host","resource_target":"1 CPU / 1 GiB","currency":s.opt.Currency,"detail_text_enabled":s.opt.Source.IncludeText,"coverage_warning":"Mirror beta; source date stability, historical correction coverage and production parity not certified"})
-}
-func(s *Server) createQuery(w http.ResponseWriter,r *http.Request){
- var req QueryRequest;if decode(w,r,&req)!=nil{fail(w,400,"INVALID_QUERY");return}
- m,e:=s.store.Version(req.SnapshotID);if e!=nil{fail(w,409,"SNAPSHOT_EXPIRED");return}
- q,e:=Resolve(m,req);if e!=nil{fail(w,400,e.Error());return}
- if q.Start>=m.DataAsOf||q.End<=m.CoverageStart{fail(w,409,"WINDOW_NOT_COVERED");return}
- requested:=q;partial:=q.Start<m.CoverageStart||q.End>m.DataAsOf
- if q.Start<m.CoverageStart{q.Start=m.CoverageStart};if q.End>m.DataAsOf{q.End=m.DataAsOf}
- var token [16]byte;if _,e=rand.Read(token[:]);e!=nil{fail(w,500,"QUERY_ID_FAILED");return};id:=hex.EncodeToString(token[:])
- s.queriesMu.Lock()
- for key,v:=range s.queries{if v.Expires.Before(time.Now()){delete(s.queries,key)}}
- if len(s.queries)>=512{s.queriesMu.Unlock();fail(w,429,"TOO_MANY_QUERY_CONTEXTS");return}
- s.queries[id]=storedQuery{q,time.Now().Add(10*time.Minute)};s.queriesMu.Unlock()
- writeJSON(w,200,map[string]any{"query_id":id,"query":q,"snapshot":Info(m),"partial":partial,"requested_window":requested})
-}
-func(s *Server) lookup(id string)(Query,Manifest,error){
- s.queriesMu.Lock();item,ok:=s.queries[id];s.queriesMu.Unlock()
- if !ok||time.Now().After(item.Expires){return Query{},Manifest{},errors.New("QUERY_EXPIRED")}
- m,e:=s.store.Version(item.Q.SnapshotID);return item.Q,m,e
-}
-func paramInt(r *http.Request,k string,def,min,max int)(int,error){
- v:=r.URL.Query().Get(k);if v==""{return def,nil};n,e:=strconv.Atoi(v);if e!=nil||n<min||n>max{return 0,errors.New("invalid "+k)};return n,nil
-}
-func(s *Server) query(w http.ResponseWriter,r *http.Request){
- q,m,e:=s.lookup(r.PathValue("id"));if e!=nil{fail(w,409,e.Error());return}
- ctx,cancel:=context.WithTimeout(r.Context(),30*time.Second);defer cancel()
- operation:=r.PathValue("operation");values:=r.URL.Query()
- limit,e:=paramInt(r,"limit",50,1,200);if e!=nil{fail(w,400,"INVALID_LIMIT");return}
- offset,e:=paramInt(r,"offset",0,0,100000);if e!=nil{fail(w,400,"INVALID_OFFSET");return}
- var data any
- switch operation{
- case "logs":data,e=s.store.List(ctx,m,q,limit,values.Get("cursor"))
- case "detail":
-  id,_:=strconv.ParseInt(values.Get("id"),10,64);src,_:=strconv.ParseInt(values.Get("source_id"),10,64)
-  row,err:=s.store.Detail(ctx,m,q,id,values.Get("site"),src);e=err
-  if e==nil{
-   row["category"]=q.Category
-   if q.Category=="common"{row["billing"]=explainBilling(row,s.opt.Currency)}
-   data=row
-  }
- case "statistics","rankings","ranking":
-  shape:=operation+":"+values.Get("dimension")+":"+strconv.Itoa(limit)+":"+strconv.Itoa(offset)+":"+values.Get("token_id")
-  if operation=="statistics"{shape="statistics"}
-  b,err:=s.cache.Get(ctx,q,shape,func(job context.Context)(any,error){
-   switch operation{
-   case "statistics":return s.store.Statistics(job,m,q)
-   case "rankings":return s.store.RankingBundle(job,m,q,limit)
-   default:token,_:=strconv.ParseInt(values.Get("token_id"),10,64);return s.store.RankingPage(job,m,q,values.Get("dimension"),limit,offset,token)
-   }
-  });e=err;if e==nil{data=json.RawMessage(b)}
- case "error-ips":data,e=s.store.ErrorIPs(ctx,m,q,values.Get("code"))
- case "error-logs":data,e=s.store.ErrorLogs(ctx,m,q,values.Get("code"),values.Get("ip"))
- case "export","ranking-export":
-  if e=checkFree(s.store.Root);e!=nil{fail(w,507,"DISK_LOW");return}
-  dir:=filepath.Join(s.store.Root,"exports");if e=os.MkdirAll(dir,0700);e!=nil{fail(w,500,"EXPORT_FAILED");return}
-  f,err:=os.CreateTemp(dir,"export-*.csv");if err!=nil{fail(w,500,"EXPORT_FAILED");return};defer os.Remove(f.Name());defer f.Close()
-  writer:=&boundedWriter{W:f,Remaining:64*1024*1024}
-  if operation=="ranking-export"{e=s.store.ExportRank(ctx,m,q,values.Get("dimension"),writer)}else{e=s.store.Export(ctx,m,q,writer,s.opt.Currency)}
-  if e!=nil{fail(w,422,"EXPORT_BUDGET_OR_QUERY_FAILED");return}
-  if _,e=f.Seek(0,io.SeekStart);e!=nil{fail(w,500,"EXPORT_FAILED");return}
-  w.Header().Set("Content-Type","text/csv; charset=utf-8");if operation=="ranking-export"{w.Header().Set("Content-Disposition","attachment; filename=analytics-ranking.csv")}else{w.Header().Set("Content-Disposition","attachment; filename=analytics-logs.csv")};w.Header().Set("Cache-Control","no-store");_,_=io.Copy(w,f);return
- default:fail(w,404,"UNKNOWN_OPERATION");return
- }
- if e!=nil{log.Printf("analytics query %s failed: %T",operation,e);fail(w,503,"QUERY_FAILED_OR_BUDGET_EXCEEDED");return}
- writeJSON(w,200,map[string]any{"snapshot_id":m.ID,"query":q,"data":data})
-}
-type boundedWriter struct{W io.Writer;Remaining int64}
-func(w *boundedWriter)Write(b []byte)(int,error){if int64(len(b))>w.Remaining{return 0,errors.New("export byte limit")};n,e:=w.W.Write(b);w.Remaining-=int64(n);return n,e}
-func(s *Server) syncAction(w http.ResponseWriter,r *http.Request){
- if s.opt.Mode!="mirror"{fail(w,409,"DEMO_HAS_NO_PG_SYNC");return}
- var body struct{Action string `json:"action"`}
- if decode(w,r,&body)!=nil{fail(w,400,"INVALID_ACTION");return}
- switch body.Action{case "trigger":s.syncer.Trigger();case "pause":s.syncer.Pause(true);case "resume":s.syncer.Pause(false);s.syncer.Trigger();default:fail(w,400,"INVALID_ACTION");return}
- writeJSON(w,200,s.syncer.Status())
-}
-func(s *Server) settings(w http.ResponseWriter,r *http.Request){
- var cfg config.Config;if decode(w,r,&cfg)!=nil||cfg.Validate()!=nil{fail(w,400,"INVALID_SETTINGS");return}
- if cfg.DuckDBMemoryMB!=s.store.MemoryMB{fail(w,400,"MEMORY_BUDGET_REQUIRES_RESTART");return}
- if e:=durableJSON(filepath.Join(s.store.Root,"settings.json"),cfg);e!=nil{fail(w,500,"SETTINGS_PERSIST_FAILED");return}
- if e:=s.syncer.SetConfig(cfg);e!=nil{fail(w,400,"INVALID_SETTINGS");return}
- writeJSON(w,200,cfg)
-}
-func(s *Server) verify(w http.ResponseWriter,r *http.Request){
- ctx,cancel:=context.WithTimeout(r.Context(),60*time.Second);defer cancel()
- v,e:=s.store.Verify(ctx);if e!=nil{fail(w,503,"SNAPSHOT_VERIFICATION_FAILED");return};writeJSON(w,200,v)
-}
-func(s *Server) rollback(w http.ResponseWriter,r *http.Request){
- var body struct{Target string `json:"target"`;Expected string `json:"expected"`}
- if decode(w,r,&body)!=nil||body.Target==""||body.Expected==""{fail(w,400,"INVALID_ROLLBACK");return}
- if !s.syncer.Status().Paused||s.syncer.Status().Running{fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return}
- ctx,cancel:=context.WithTimeout(r.Context(),60*time.Second);defer cancel();m,e:=s.store.Rollback(ctx,body.Target,body.Expected);if e!=nil{fail(w,409,"ROLLBACK_FAILED");return};writeJSON(w,200,Info(m))
-}
-func(s *Server) queueWarm(m Manifest){if m.ID==""{return};select{case s.warm<-m:default:}}
-func(s *Server) runWarm(ctx context.Context){
- for{select{case <-ctx.Done():return;case m:=<-s.warm:
-  for _,preset:=range []string{"today","7d","30d"}{
-   if s.store.Current().ID!=m.ID{break}
-   q,e:=Resolve(m,Query{Category:"common",Preset:preset});if e!=nil{continue}
-   for _,shape:=range []string{"statistics","rankings"}{
-    if s.store.Current().ID!=m.ID{break}
-    job,cancel:=context.WithTimeout(ctx,15*time.Second)
-    cacheShape:=shape+"::50:0:";if shape=="statistics"{cacheShape="statistics"}
-    if q.Start<m.CoverageStart{q.Start=m.CoverageStart};if q.End<=q.Start{cancel();continue}
-    _,_ = s.cache.Get(job,q,cacheShape,func(work context.Context)(any,error){if shape=="statistics"{return s.store.Statistics(work,m,q)};return s.store.RankingBundle(work,m,q,50)})
-    cancel()
-   }
-  }
- }}
-}
-func Serve(cfg config.Config,assets fs.FS)error{
- o,e:=ReadOptions();if e!=nil{return e}
- root,e:=filepath.Abs(o.Root);if e!=nil{return e};if e=os.MkdirAll(root,0700);e!=nil{return e}
- unlock,e:=lockRoot(root);if e!=nil{return e};defer unlock()
- modePath:=filepath.Join(root,"MODE")
- if b,e:=os.ReadFile(modePath);e==nil{if strings.TrimSpace(string(b))!=o.Mode{return errors.New("demo and mirror must use separate data directories")}}else if errors.Is(e,os.ErrNotExist){if e=os.WriteFile(modePath,[]byte(o.Mode+"\n"),0600);e!=nil{return e}}else{return e}
- if o.Mode=="mirror"{
-  identity,e:=o.Source.Identity();if e!=nil{return e}
-  path:=filepath.Join(root,"SOURCE_IDENTITY")
-  if b,e:=os.ReadFile(path);e==nil{if strings.TrimSpace(string(b))!=identity{return errors.New("source identity changed; use a separate data directory")}}else if errors.Is(e,os.ErrNotExist){
-   if _,statErr:=os.Stat(filepath.Join(root,"CURRENT"));statErr==nil{return errors.New("existing snapshot has no bound source identity; preserve it and rebuild into a new data directory")}
-   if e=os.WriteFile(path,[]byte(identity+"\n"),0600);e!=nil{return e}
-  }else{return e}
- }
- settingsPath:=filepath.Join(root,"settings.json")
- if b,e:=os.ReadFile(settingsPath);e==nil{if e=json.Unmarshal(b,&cfg);e!=nil||cfg.Validate()!=nil{return errors.New("invalid persisted settings")}}else if !errors.Is(e,os.ErrNotExist){return e}
- start:=todayStart(time.Now())-int64(o.InitialDays-1)*86400
- store,e:=NewStore(root,cfg.DuckDBMemoryMB,start);if e!=nil{return e}
- ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
- cache,e:=NewResultCache(ctx,o.RedisURL,o.RedisNamespace);if e!=nil{return e};defer cache.Close()
- syncer:=NewSyncer(store,o.Source,cfg,o.HistoryDays)
- if o.Mode=="demo"{if _,e=SeedDemo(ctx,store);e!=nil{return e};syncer.Pause(true)}
- s,e:=NewServer(o,store,syncer,cache,assets);if e!=nil{return e}
- go s.runWarm(ctx)
- if o.Mode=="mirror"{go syncer.Run(ctx,s.queueWarm)}else{s.queueWarm(store.Current())}
- server:=&http.Server{Addr:o.Listen,Handler:s,ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:90*time.Second,IdleTimeout:45*time.Second,MaxHeaderBytes:32*1024}
- errc:=make(chan error,1);go func(){errc<-server.ListenAndServe()}()
- select{case <-ctx.Done():shutdown,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel();return server.Shutdown(shutdown);case e:=<-errc:if errors.Is(e,http.ErrServerClosed){return nil};return e}
+
+const apiPrefix = "/api/analytics/v1"
+
+type Options struct {
+	Mode, Root, Listen, RedisURL, RedisNamespace, AdminPassword string
+	Source                                                      Source
+	InsecureHTTP                                                bool
+	InitialDays, HistoryDays                                    int
+	Currency                                                    Currency
 }
 
-func(s *Server) measureResource()map[string]any{
- s.resourceMu.Lock();defer s.resourceMu.Unlock()
- now:=resourceSample();old:=s.lastResource;s.lastResource=now
- rates:=map[string]any{};seconds:=float64(now.Time-old.Time)/1e9
- if old.Time>0&&seconds>0{for k,v:=range now.Devices{p,ok:=old.Devices[k];if !ok{continue};r,w,ri,wi:=v.ReadBytes-p.ReadBytes,v.WriteBytes-p.WriteBytes,v.ReadOps-p.ReadOps,v.WriteOps-p.WriteOps;if r<0||w<0||ri<0||wi<0{continue};rates[k]=map[string]float64{"read_bytes_per_sec":float64(r)/seconds,"write_bytes_per_sec":float64(w)/seconds,"combined_iops":float64(ri+wi)/seconds}}}
- return map[string]any{"sample":now,"rates":rates,"boundary":"cgroup device rates cover the entire analytics container; not sync-only. No device mapping or hard-limit proof."}
+func envInt(name string, fallback, min, max int) (int, error) {
+	s := os.Getenv(name)
+	if s == "" {
+		return fallback, nil
+	}
+	n, e := strconv.Atoi(s)
+	if e != nil || n < min || n > max {
+		return 0, fmt.Errorf("invalid %s", name)
+	}
+	return n, nil
+}
+func ReadOptions() (Options, error) {
+	o := Options{Mode: os.Getenv("ANALYTICS_MODE"), Root: os.Getenv("ANALYTICS_DATA_DIR"), Listen: os.Getenv("ANALYTICS_LISTEN"), RedisURL: os.Getenv("ANALYTICS_REDIS_URL"), RedisNamespace: os.Getenv("ANALYTICS_REDIS_NAMESPACE"), AdminPassword: os.Getenv("ANALYTICS_ADMIN_PASSWORD"), InsecureHTTP: os.Getenv("ANALYTICS_INSECURE_HTTP") == "1", Source: Source{DSN: os.Getenv("ANALYTICS_MIRROR_PG_DSN"), LocalSite: os.Getenv("ANALYTICS_LOCAL_SITE"), IncludeText: os.Getenv("ANALYTICS_INCLUDE_LOG_TEXT") == "1"}}
+	if o.Root == "" {
+		o.Root = "/data"
+	}
+	if o.Listen == "" {
+		o.Listen = ":3004"
+	}
+	if o.Mode != "demo" && o.Mode != "mirror" {
+		return o, errors.New("set ANALYTICS_MODE=demo or mirror explicitly")
+	}
+	if o.Mode == "mirror" {
+		if os.Getenv("ANALYTICS_MIRROR_ACK") != "isolated-readonly" {
+			return o, errors.New("explicit isolated mirror acknowledgement required")
+		}
+		if e := o.Source.Validate(); e != nil {
+			return o, e
+		}
+	}
+	if len(o.AdminPassword) < 16 || o.RedisURL == "" || o.RedisNamespace == "" {
+		return o, errors.New("admin password >=16 chars and dedicated Redis URL/namespace required")
+	}
+	var e error
+	o.InitialDays, e = envInt("ANALYTICS_INITIAL_DAYS", 30, 1, 365)
+	if e != nil {
+		return o, e
+	}
+	o.HistoryDays, e = envInt("ANALYTICS_HISTORY_SCAN_DAYS", 30, 1, 365)
+	if e != nil {
+		return o, e
+	}
+	o.Currency = Currency{QuotaPerUnit: 500000, Rate: 6.9, Symbol: "¥"}
+	for name, target := range map[string]*float64{"ANALYTICS_QUOTA_PER_UNIT": &o.Currency.QuotaPerUnit, "ANALYTICS_CURRENCY_RATE": &o.Currency.Rate} {
+		if raw := os.Getenv(name); raw != "" {
+			v, e := strconv.ParseFloat(raw, 64)
+			if e != nil || !(v > 0) || v > 1e12 || (name == "ANALYTICS_CURRENCY_RATE" && !validRate(v)) {
+				return o, fmt.Errorf("invalid %s", name)
+			}
+			*target = v
+		}
+	}
+
+	return o, nil
+}
+
+type storedQuery struct {
+	Q       Query
+	Expires time.Time
+}
+type Server struct {
+	opt          Options
+	currencyMu   sync.RWMutex
+	rate         float64
+	store        *Store
+	syncer       *Syncer
+	cache        *ResultCache
+	secret       [32]byte
+	queriesMu    sync.Mutex
+	queries      map[string]storedQuery
+	loginMu      sync.Mutex
+	failures     int
+	loginWindow  time.Time
+	warm         chan Manifest
+	resourceMu   sync.Mutex
+	lastResource ResourceSample
+	mux          *http.ServeMux
+}
+
+func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, assets fs.FS) (*Server, error) {
+	s := &Server{opt: o, rate: o.Currency.Rate, store: store, syncer: syncer, cache: cache, queries: map[string]storedQuery{}, warm: make(chan Manifest, 1), mux: http.NewServeMux()}
+	if b, e := os.ReadFile(filepath.Join(store.Root, "currency.json")); e == nil {
+		var cfg displayCurrency
+		if json.Unmarshal(b, &cfg) != nil || !validRate(cfg.Rate) {
+			return nil, errors.New("invalid persisted display exchange rate")
+		}
+		s.rate = cfg.Rate
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return nil, e
+	}
+	if _, e := rand.Read(s.secret[:]); e != nil {
+		return nil, e
+	}
+	s.routes(assets)
+	return s, nil
+}
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+func fail(w http.ResponseWriter, status int, code string) {
+	writeJSON(w, status, map[string]any{"error": code})
+}
+func decode(w http.ResponseWriter, r *http.Request, v any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 32*1024)
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if e := d.Decode(v); e != nil {
+		return e
+	}
+	if e := d.Decode(new(any)); e != io.EOF {
+		return errors.New("trailing request data")
+	}
+	return nil
+}
+func (s *Server) session() string {
+	var nonce [16]byte
+	_, _ = rand.Read(nonce[:])
+	value := strconv.FormatInt(time.Now().Add(8*time.Hour).Unix(), 10) + "." + hex.EncodeToString(nonce[:])
+	h := hmac.New(sha256.New, s.secret[:])
+	h.Write([]byte(value))
+	return value + "." + base64.RawURLEncoding.EncodeToString(h.Sum(nil))
+}
+func (s *Server) authenticated(r *http.Request) bool {
+	c, e := r.Cookie("analytics_session")
+	if e != nil {
+		return false
+	}
+	parts := strings.Split(c.Value, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	expiry, e := strconv.ParseInt(parts[0], 10, 64)
+	if e != nil || expiry < time.Now().Unix() {
+		return false
+	}
+	provided, e := base64.RawURLEncoding.DecodeString(parts[2])
+	if e != nil {
+		return false
+	}
+	h := hmac.New(sha256.New, s.secret[:])
+	h.Write([]byte(parts[0] + "." + parts[1]))
+	return hmac.Equal(provided, h.Sum(nil))
+}
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-Analytics-Action") != "1" {
+		fail(w, 403, "ACTION_HEADER_REQUIRED")
+		return
+	}
+	var body struct {
+		Password string `json:"password"`
+	}
+	if decode(w, r, &body) != nil {
+		fail(w, 400, "INVALID_LOGIN")
+		return
+	}
+	s.loginMu.Lock()
+	if time.Since(s.loginWindow) > time.Minute {
+		s.loginWindow = time.Now()
+		s.failures = 0
+	}
+	if s.failures >= 5 {
+		s.loginMu.Unlock()
+		fail(w, 429, "LOGIN_RATE_LIMIT")
+		return
+	}
+	a, b := sha256.Sum256([]byte(body.Password)), sha256.Sum256([]byte(s.opt.AdminPassword))
+	if subtle.ConstantTimeCompare(a[:], b[:]) != 1 {
+		s.failures++
+		s.loginMu.Unlock()
+		fail(w, 401, "INVALID_CREDENTIAL")
+		return
+	}
+	s.failures = 0
+	s.loginMu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: "analytics_session", Value: s.session(), Path: "/", HttpOnly: true, Secure: !s.opt.InsecureHTTP, SameSite: http.SameSiteStrictMode, MaxAge: 8 * 3600})
+	writeJSON(w, 200, map[string]any{"role": "admin"})
+}
+func (s *Server) auth(fn http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.authenticated(r) {
+			fail(w, 401, "LOGIN_REQUIRED")
+			return
+		}
+		if r.Method != "GET" && r.Method != "HEAD" && r.Header.Get("X-Analytics-Action") != "1" {
+			fail(w, 403, "ACTION_HEADER_REQUIRED")
+			return
+		}
+		fn(w, r)
+	}
+}
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+	s.mux.ServeHTTP(w, r)
+}
+func (s *Server) routes(assets fs.FS) {
+	m := s.mux
+	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "alive"}) })
+	m.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		ready := s.store.Current().ID != "" && s.cache.Health(ctx)
+		if !ready {
+			fail(w, 503, "NOT_READY")
+			return
+		}
+		writeJSON(w, 200, map[string]string{"status": "ready"})
+	})
+	m.HandleFunc("POST "+apiPrefix+"/login", s.login)
+	m.HandleFunc("GET "+apiPrefix+"/me", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]string{"role": "admin", "mode": s.opt.Mode})
+	}))
+	m.HandleFunc("POST "+apiPrefix+"/logout", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "analytics_session", Path: "/", MaxAge: -1, HttpOnly: true, Secure: !s.opt.InsecureHTTP, SameSite: http.SameSiteStrictMode})
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
+	m.HandleFunc("GET "+apiPrefix+"/status", s.auth(s.status))
+	m.HandleFunc("GET "+apiPrefix+"/sync/runs", s.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.syncer.Runs()) }))
+	m.HandleFunc("GET "+apiPrefix+"/snapshots", s.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.store.Snapshots()) }))
+	m.HandleFunc("POST "+apiPrefix+"/queries", s.auth(s.createQuery))
+	m.HandleFunc("GET "+apiPrefix+"/queries/{id}/{operation}", s.auth(s.query))
+	m.HandleFunc("POST "+apiPrefix+"/admin/sync", s.auth(s.syncAction))
+	m.HandleFunc("PUT "+apiPrefix+"/admin/settings", s.auth(s.settings))
+	m.HandleFunc("PUT "+apiPrefix+"/admin/currency", s.auth(s.setCurrency))
+	m.HandleFunc("POST "+apiPrefix+"/admin/verify", s.auth(s.verify))
+	m.HandleFunc("POST "+apiPrefix+"/admin/rollback", s.auth(s.rollback))
+	m.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			fail(w, 404, "NOT_FOUND")
+			return
+		}
+		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+			data, e := fs.ReadFile(assets, "index.html")
+			if e != nil {
+				http.Error(w, "Portal build missing", 503)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = w.Write(data)
+			return
+		}
+		http.FileServer(http.FS(assets)).ServeHTTP(w, r)
+	})
+}
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	m := s.store.Current()
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	resource := s.measureResource()
+	lag := int64(-1)
+	if m.DataAsOf > 0 {
+		lag = time.Now().Unix() - m.DataAsOf
+	}
+	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "resource": resource, "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
+}
+func (s *Server) createQuery(w http.ResponseWriter, r *http.Request) {
+	var req QueryRequest
+	if decode(w, r, &req) != nil {
+		fail(w, 400, "INVALID_QUERY")
+		return
+	}
+	m, e := s.store.Version(req.SnapshotID)
+	if e != nil {
+		fail(w, 409, "SNAPSHOT_EXPIRED")
+		return
+	}
+	q, e := Resolve(m, req)
+	if e != nil {
+		fail(w, 400, e.Error())
+		return
+	}
+	if q.Start >= m.DataAsOf || q.End <= m.CoverageStart {
+		fail(w, 409, "WINDOW_NOT_COVERED")
+		return
+	}
+	requested := q
+	partial := q.Start < m.CoverageStart || q.End > m.DataAsOf
+	if q.Start < m.CoverageStart {
+		q.Start = m.CoverageStart
+	}
+	if q.End > m.DataAsOf {
+		q.End = m.DataAsOf
+	}
+	var token [16]byte
+	if _, e = rand.Read(token[:]); e != nil {
+		fail(w, 500, "QUERY_ID_FAILED")
+		return
+	}
+	id := hex.EncodeToString(token[:])
+	s.queriesMu.Lock()
+	for key, v := range s.queries {
+		if v.Expires.Before(time.Now()) {
+			delete(s.queries, key)
+		}
+	}
+	if len(s.queries) >= 512 {
+		s.queriesMu.Unlock()
+		fail(w, 429, "TOO_MANY_QUERY_CONTEXTS")
+		return
+	}
+	s.queries[id] = storedQuery{q, time.Now().Add(10 * time.Minute)}
+	s.queriesMu.Unlock()
+	writeJSON(w, 200, map[string]any{"query_id": id, "query": q, "snapshot": Info(m), "partial": partial, "requested_window": requested})
+}
+func (s *Server) lookup(id string) (Query, Manifest, error) {
+	s.queriesMu.Lock()
+	item, ok := s.queries[id]
+	s.queriesMu.Unlock()
+	if !ok || time.Now().After(item.Expires) {
+		return Query{}, Manifest{}, errors.New("QUERY_EXPIRED")
+	}
+	m, e := s.store.Version(item.Q.SnapshotID)
+	return item.Q, m, e
+}
+func paramInt(r *http.Request, k string, def, min, max int) (int, error) {
+	v := r.URL.Query().Get(k)
+	if v == "" {
+		return def, nil
+	}
+	n, e := strconv.Atoi(v)
+	if e != nil || n < min || n > max {
+		return 0, errors.New("invalid " + k)
+	}
+	return n, nil
+}
+func (s *Server) query(w http.ResponseWriter, r *http.Request) {
+	q, m, e := s.lookup(r.PathValue("id"))
+	if e != nil {
+		fail(w, 409, e.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	operation := r.PathValue("operation")
+	values := r.URL.Query()
+	limit, e := paramInt(r, "limit", 50, 1, 200)
+	if e != nil {
+		fail(w, 400, "INVALID_LIMIT")
+		return
+	}
+	offset, e := paramInt(r, "offset", 0, 0, 100000)
+	if e != nil {
+		fail(w, 400, "INVALID_OFFSET")
+		return
+	}
+	var data any
+	switch operation {
+	case "logs":
+		data, e = s.store.List(ctx, m, q, limit, values.Get("cursor"))
+	case "detail":
+		id, _ := strconv.ParseInt(values.Get("id"), 10, 64)
+		src, _ := strconv.ParseInt(values.Get("source_id"), 10, 64)
+		row, err := s.store.Detail(ctx, m, q, id, values.Get("site"), src)
+		e = err
+		if e == nil {
+			row["category"] = q.Category
+			if q.Category == "common" {
+				row["billing"] = explainBilling(row, s.currency())
+			}
+			data = row
+		}
+	case "statistics", "rankings", "ranking":
+		shape := operation + ":" + values.Get("dimension") + ":" + strconv.Itoa(limit) + ":" + strconv.Itoa(offset) + ":" + values.Get("token_id")
+		if operation == "statistics" {
+			shape = "statistics"
+		}
+		b, err := s.cache.Get(ctx, q, shape, func(job context.Context) (any, error) {
+			switch operation {
+			case "statistics":
+				return s.store.Statistics(job, m, q)
+			case "rankings":
+				return s.store.RankingBundle(job, m, q, limit)
+			default:
+				token, _ := strconv.ParseInt(values.Get("token_id"), 10, 64)
+				return s.store.RankingPage(job, m, q, values.Get("dimension"), limit, offset, token)
+			}
+		})
+		e = err
+		if e == nil {
+			data = json.RawMessage(b)
+		}
+	case "error-ips":
+		data, e = s.store.ErrorIPs(ctx, m, q, values.Get("code"))
+	case "error-logs":
+		data, e = s.store.ErrorLogs(ctx, m, q, values.Get("code"), values.Get("ip"))
+	case "export", "ranking-export":
+		if e = checkFree(s.store.Root); e != nil {
+			fail(w, 507, "DISK_LOW")
+			return
+		}
+		dir := filepath.Join(s.store.Root, "exports")
+		if e = os.MkdirAll(dir, 0700); e != nil {
+			fail(w, 500, "EXPORT_FAILED")
+			return
+		}
+		f, err := os.CreateTemp(dir, "export-*.csv")
+		if err != nil {
+			fail(w, 500, "EXPORT_FAILED")
+			return
+		}
+		defer os.Remove(f.Name())
+		defer f.Close()
+		writer := &boundedWriter{W: f, Remaining: 64 * 1024 * 1024}
+		if operation == "ranking-export" {
+			e = s.store.ExportRank(ctx, m, q, values.Get("dimension"), writer, s.currency())
+		} else {
+			e = s.store.Export(ctx, m, q, writer, s.currency())
+		}
+		if e != nil {
+			fail(w, 422, "EXPORT_BUDGET_OR_QUERY_FAILED")
+			return
+		}
+		if _, e = f.Seek(0, io.SeekStart); e != nil {
+			fail(w, 500, "EXPORT_FAILED")
+			return
+		}
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		if operation == "ranking-export" {
+			w.Header().Set("Content-Disposition", "attachment; filename=analytics-ranking.csv")
+		} else {
+			w.Header().Set("Content-Disposition", "attachment; filename=analytics-logs.csv")
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = io.Copy(w, f)
+		return
+	default:
+		fail(w, 404, "UNKNOWN_OPERATION")
+		return
+	}
+	if e != nil {
+		log.Printf("analytics query %s failed: %T", operation, e)
+		fail(w, 503, "QUERY_FAILED_OR_BUDGET_EXCEEDED")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"snapshot_id": m.ID, "query": q, "data": data})
+}
+
+type boundedWriter struct {
+	W         io.Writer
+	Remaining int64
+}
+
+func (w *boundedWriter) Write(b []byte) (int, error) {
+	if int64(len(b)) > w.Remaining {
+		return 0, errors.New("export byte limit")
+	}
+	n, e := w.W.Write(b)
+	w.Remaining -= int64(n)
+	return n, e
+}
+func (s *Server) syncAction(w http.ResponseWriter, r *http.Request) {
+	if s.opt.Mode != "mirror" {
+		fail(w, 409, "DEMO_HAS_NO_PG_SYNC")
+		return
+	}
+	var body struct {
+		Action string `json:"action"`
+	}
+	if decode(w, r, &body) != nil {
+		fail(w, 400, "INVALID_ACTION")
+		return
+	}
+	switch body.Action {
+	case "trigger":
+		s.syncer.Trigger()
+	case "pause":
+		s.syncer.Pause(true)
+	case "resume":
+		s.syncer.Pause(false)
+		s.syncer.Trigger()
+	default:
+		fail(w, 400, "INVALID_ACTION")
+		return
+	}
+	writeJSON(w, 200, s.syncer.Status())
+}
+func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
+	var cfg config.Config
+	if decode(w, r, &cfg) != nil || cfg.Validate() != nil {
+		fail(w, 400, "INVALID_SETTINGS")
+		return
+	}
+	if cfg.DuckDBMemoryMB != s.store.MemoryMB {
+		fail(w, 400, "MEMORY_BUDGET_REQUIRES_RESTART")
+		return
+	}
+	if e := durableJSON(filepath.Join(s.store.Root, "settings.json"), cfg); e != nil {
+		fail(w, 500, "SETTINGS_PERSIST_FAILED")
+		return
+	}
+	if e := s.syncer.SetConfig(cfg); e != nil {
+		fail(w, 400, "INVALID_SETTINGS")
+		return
+	}
+	writeJSON(w, 200, cfg)
+}
+func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	v, e := s.store.Verify(ctx)
+	if e != nil {
+		fail(w, 503, "SNAPSHOT_VERIFICATION_FAILED")
+		return
+	}
+	writeJSON(w, 200, v)
+}
+func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Target   string `json:"target"`
+		Expected string `json:"expected"`
+	}
+	if decode(w, r, &body) != nil || body.Target == "" || body.Expected == "" {
+		fail(w, 400, "INVALID_ROLLBACK")
+		return
+	}
+	if !s.syncer.Status().Paused || s.syncer.Status().Running {
+		fail(w, 409, "PAUSE_SYNC_AND_WAIT_FIRST")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	m, e := s.store.Rollback(ctx, body.Target, body.Expected)
+	if e != nil {
+		fail(w, 409, "ROLLBACK_FAILED")
+		return
+	}
+	writeJSON(w, 200, Info(m))
+}
+func (s *Server) queueWarm(m Manifest) {
+	if m.ID == "" {
+		return
+	}
+	select {
+	case s.warm <- m:
+	default:
+	}
+}
+func (s *Server) runWarm(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case m := <-s.warm:
+			for _, preset := range []string{"today", "7d", "30d"} {
+				if s.store.Current().ID != m.ID {
+					break
+				}
+				q, e := Resolve(m, Query{Category: "common", Preset: preset})
+				if e != nil {
+					continue
+				}
+				for _, shape := range []string{"statistics", "rankings"} {
+					if s.store.Current().ID != m.ID {
+						break
+					}
+					job, cancel := context.WithTimeout(ctx, 15*time.Second)
+					cacheShape := shape + "::50:0:"
+					if shape == "statistics" {
+						cacheShape = "statistics"
+					}
+					if q.Start < m.CoverageStart {
+						q.Start = m.CoverageStart
+					}
+					if q.End <= q.Start {
+						cancel()
+						continue
+					}
+					_, _ = s.cache.Get(job, q, cacheShape, func(work context.Context) (any, error) {
+						if shape == "statistics" {
+							return s.store.Statistics(work, m, q)
+						}
+						return s.store.RankingBundle(work, m, q, 50)
+					})
+					cancel()
+				}
+			}
+		}
+	}
+}
+func Serve(cfg config.Config, assets fs.FS) error {
+	o, e := ReadOptions()
+	if e != nil {
+		return e
+	}
+	root, e := filepath.Abs(o.Root)
+	if e != nil {
+		return e
+	}
+	if e = os.MkdirAll(root, 0700); e != nil {
+		return e
+	}
+	unlock, e := lockRoot(root)
+	if e != nil {
+		return e
+	}
+	defer unlock()
+	modePath := filepath.Join(root, "MODE")
+	if b, e := os.ReadFile(modePath); e == nil {
+		if strings.TrimSpace(string(b)) != o.Mode {
+			return errors.New("demo and mirror must use separate data directories")
+		}
+	} else if errors.Is(e, os.ErrNotExist) {
+		if e = os.WriteFile(modePath, []byte(o.Mode+"\n"), 0600); e != nil {
+			return e
+		}
+	} else {
+		return e
+	}
+	if o.Mode == "mirror" {
+		identity, e := o.Source.Identity()
+		if e != nil {
+			return e
+		}
+		path := filepath.Join(root, "SOURCE_IDENTITY")
+		if b, e := os.ReadFile(path); e == nil {
+			if strings.TrimSpace(string(b)) != identity {
+				return errors.New("source identity changed; use a separate data directory")
+			}
+		} else if errors.Is(e, os.ErrNotExist) {
+			if _, statErr := os.Stat(filepath.Join(root, "CURRENT")); statErr == nil {
+				return errors.New("existing snapshot has no bound source identity; preserve it and rebuild into a new data directory")
+			}
+			if e = os.WriteFile(path, []byte(identity+"\n"), 0600); e != nil {
+				return e
+			}
+		} else {
+			return e
+		}
+	}
+	settingsPath := filepath.Join(root, "settings.json")
+	if b, e := os.ReadFile(settingsPath); e == nil {
+		if e = json.Unmarshal(b, &cfg); e != nil || cfg.Validate() != nil {
+			return errors.New("invalid persisted settings")
+		}
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	start := todayStart(time.Now()) - int64(o.InitialDays-1)*86400
+	store, e := NewStore(root, cfg.DuckDBMemoryMB, start)
+	if e != nil {
+		return e
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	cache, e := NewResultCache(ctx, o.RedisURL, o.RedisNamespace)
+	if e != nil {
+		return e
+	}
+	defer cache.Close()
+	syncer := NewSyncer(store, o.Source, cfg, o.HistoryDays)
+	if o.Mode == "demo" {
+		if _, e = SeedDemo(ctx, store); e != nil {
+			return e
+		}
+		syncer.Pause(true)
+	}
+	s, e := NewServer(o, store, syncer, cache, assets)
+	if e != nil {
+		return e
+	}
+	go s.runWarm(ctx)
+	if o.Mode == "mirror" {
+		go syncer.Run(ctx, s.queueWarm)
+	} else {
+		s.queueWarm(store.Current())
+	}
+	server := &http.Server{Addr: o.Listen, Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 32 * 1024}
+	errc := make(chan error, 1)
+	go func() { errc <- server.ListenAndServe() }()
+	select {
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return server.Shutdown(shutdown)
+	case e := <-errc:
+		if errors.Is(e, http.ErrServerClosed) {
+			return nil
+		}
+		return e
+	}
+}
+
+func (s *Server) measureResource() map[string]any {
+	s.resourceMu.Lock()
+	defer s.resourceMu.Unlock()
+	now := resourceSample()
+	old := s.lastResource
+	s.lastResource = now
+	rates := map[string]any{}
+	seconds := float64(now.Time-old.Time) / 1e9
+	if old.Time > 0 && seconds > 0 {
+		for k, v := range now.Devices {
+			p, ok := old.Devices[k]
+			if !ok {
+				continue
+			}
+			r, w, ri, wi := v.ReadBytes-p.ReadBytes, v.WriteBytes-p.WriteBytes, v.ReadOps-p.ReadOps, v.WriteOps-p.WriteOps
+			if r < 0 || w < 0 || ri < 0 || wi < 0 {
+				continue
+			}
+			rates[k] = map[string]float64{"read_bytes_per_sec": float64(r) / seconds, "write_bytes_per_sec": float64(w) / seconds, "combined_iops": float64(ri+wi) / seconds}
+		}
+	}
+	return map[string]any{"sample": now, "rates": rates, "boundary": "cgroup device rates cover the entire analytics container; not sync-only. No device mapping or hard-limit proof."}
 }

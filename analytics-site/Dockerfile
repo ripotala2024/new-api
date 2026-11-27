@@ -7,7 +7,25 @@ COPY web/ ./
 RUN npm run build
 
 FROM golang:1.25.1-bookworm AS build
-ENV CGO_ENABLED=1
+# The build host may not reach proxy.golang.org reliably; keep this overrideable
+# while using the accessible mainland mirror by default in this environment.
+ARG GOPROXY=https://goproxy.cn,direct
+ENV CGO_ENABLED=1 \
+    GOPROXY=${GOPROXY} \
+    GOSUMDB=sum.golang.org \
+    GOTOOLCHAIN=local \
+    GOFLAGS=-mod=readonly \
+    GOMODCACHE=/go/pkg/mod \
+    GOPATH=/go
+
+# Keep compiler concurrency below the host's CPU budget during the build.
+ENV GOMAXPROCS=2 \
+    GOPROXYCONNECTTIMEOUT=30s \
+    GOPROXYTIMEOUT=120s \
+    GOPRIVATE= \
+    GONOSUMDB=
+
+# Build dependencies are downloaded before application sources to maximize layer reuse.
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
