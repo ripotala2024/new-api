@@ -402,3 +402,8 @@ hot/133 ms connection-cold，按天 Parquet 约 119/121 ms。PG 计划显示每�
 因此当前结论是算法方向和离线语义门禁成立；7d、30d、接近 8M 行资源矩阵、多轮
 真实镜像增量、同步进程中断/重启以及在线 Redis/API 仍是待验证项。在这些证据完成
 前，不进入旁路同步服务、snapshot 发布服务或 Portal 生产接入。
+
+
+## Analytics Site 正式设计（2026-11-27）
+
+用户已确认旁路独立服务架构并追加完整日志迁移、Redis 必需、Parquet 主持久化、单 PG、Asia/Shanghai、可调同步周期与 1C1GiB/I/O 预算。正式决策与完整设计见 [Analytics Site 设计](design-analytics-site.md)。本文历史实验结论保持不变，未完成的真实规模、增量、低资源和权限验证仍是生产门禁。当前仅设计文档，不实施、不接入生产。
