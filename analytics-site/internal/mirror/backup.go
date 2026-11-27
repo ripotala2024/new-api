@@ -28,7 +28,8 @@ const (
 	backupHistoryVersion  = 1
 	backupHistoryFile     = "backup-runs.json"
 	backupDefaultLocalDir = "/backup/analytics-site"
-	backupDefaultRegion   = "us-east-1"\n\tmaxBackupArchiveSize int64 = 5 * 1024 * 1024 * 1024
+	backupDefaultRegion   = "us-east-1"
+	maxBackupArchiveSize int64 = 5 * 1024 * 1024 * 1024
 )
 
 type BackupConfig struct {
