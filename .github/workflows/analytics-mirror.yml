@@ -55,6 +55,24 @@ jobs:
         env:
           ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
         run: python3 analytics-site/qa/mirror-e2e.py
+      - name: Browser regression for grouped log details
+        env:
+          ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
+          test -x "$CHROME_BIN"
+          export CHROME_BIN
+          export ANALYTICS_BROWSER_MODULE_DIR="$RUNNER_TEMP/analytics-browser"
+          export ANALYTICS_UI_ARTIFACT_DIR="$RUNNER_TEMP/analytics-log-detail"
+          npm install --prefix "$ANALYTICS_BROWSER_MODULE_DIR" --no-audit --no-fund --no-save playwright-core@1.56.1
+          node analytics-site/qa/log-detail-browser.mjs
+      - name: Retain isolated log detail screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: analytics-log-detail-preview
+          path: ${{ runner.temp }}/analytics-log-detail/
+          if-no-files-found: ignore
       - name: Apply controlled correction to isolated fixture source
         run: docker exec ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U fixture_admin -d analytics_fixture -c "UPDATE logs SET quota=30 WHERE id=2"
       - name: Verify second round and old snapshot query
