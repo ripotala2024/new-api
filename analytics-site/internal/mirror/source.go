@@ -31,7 +31,7 @@ type Source struct{
 	IncludeText bool
 }
 
-type Page struct{Rows []Row; Next Cursor; Exhausted bool; Bytes int}
+type Page struct{Rows []Row; Positions []Cursor; Next Cursor; Exhausted bool; Bytes int}
 func (s Source) connect(ctx context.Context)(*pgx.Conn,error){
 	cfg,err:=pgx.ParseConfig(s.DSN)
 	if err!=nil{return nil,errors.New("invalid mirror PG connection configuration")}
@@ -92,7 +92,7 @@ func(s Source) Pull(ctx context.Context,kind,mode string,after Cursor,cutoff int
 		var row Row
 		if err=json.Unmarshal(raw,&row);err!=nil{return Page{},fmt.Errorf("%s source row type mismatch",kind)}
 		if err=row.Normalize(kind,s.LocalSite,s.IncludeText);err!=nil{return Page{},fmt.Errorf("%s source identity/time validation failed",kind)}
-		page.Rows=append(page.Rows,row);page.Next=pos;page.Bytes+=len(raw)
+		page.Rows=append(page.Rows,row);page.Positions=append(page.Positions,pos);page.Next=pos;page.Bytes+=len(raw)
 	}
 	if err=rows.Err();err!=nil{return Page{},fmt.Errorf("%s source read failed",kind)}
 	rows.Close()

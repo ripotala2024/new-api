@@ -43,6 +43,7 @@ func (f *bulkFixture) Pull(ctx context.Context, kind, mode string, after Cursor,
 			break
 		}
 		page.Rows = append(page.Rows, item.row)
+		page.Positions = append(page.Positions,p)
 		page.Next = p
 	}
 	if page.Exhausted { page.Next = Cursor{Stamp:cutoff} }

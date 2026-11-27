@@ -28,6 +28,7 @@ spec:
         envFrom:
         - secretRef: {name: analytics-site-mirror}
         env:
+        - {name: ANALYTICS_DATA_DIR, value: "/data"}
         - {name: ANALYTICS_MODE, value: "mirror"}
         - {name: ANALYTICS_MIRROR_ACK, value: "isolated-readonly"}
         - {name: ANALYTICS_SYNC_INTERVAL_SECONDS, value: "120"}

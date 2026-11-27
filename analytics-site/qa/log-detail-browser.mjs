@@ -36,7 +36,9 @@ try{
  await page.getByRole('button',{name:'日志查询',exact:true}).click()
  const consume=page.getByRole('row').filter({hasText:'alice'}).filter({hasText:'消费'}).first()
  await consume.waitFor({state:'visible',timeout:45000})
- await page.getByRole('columnheader',{name:'上游 Request ID',exact:true}).waitFor()
+ const upstreamHeader=page.getByTestId('log-table').locator('th[data-column="upstream_request_id"]')
+ await upstreamHeader.waitFor({state:'attached'})
+ assert.equal(await upstreamHeader.innerText(),'上游 Request ID')
  // Real fixture rows: channel ID is compact, full channel name is hover/focus
  // tooltip, identifiers copy without opening the details dialog.
  const channel=consume.getByTestId('log-copy-channel_id')
@@ -135,7 +137,7 @@ try{
  await close()
  await page.getByRole('button',{name:'列设置',exact:true}).click()
  await page.getByLabel('User-Agent (UA)',{exact:true}).check()
- await page.getByRole('columnheader',{name:'User-Agent (UA)',exact:true}).waitFor()
+ await page.getByTestId('log-table').locator('th[data-column="user_agent"]').waitFor({state:'attached'})
  await page.getByTestId('log-copy-user_agent').getByText('Mozilla/5.0 FixtureBrowser/1.0',{exact:true}).waitFor()
  for(const [label,key] of [['绘图日志','drawing'],['任务日志','task']]){
   await category(label)

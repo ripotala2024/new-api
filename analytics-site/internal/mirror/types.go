@@ -36,6 +36,7 @@ type Progress struct {
 	HistoryEnd int64 `json:"history_end"`
 	HistoryCheckedAt int64 `json:"history_checked_at"`
 	AsOf int64 `json:"as_of"`
+	HandoffFrom int64 `json:"handoff_from,omitempty"`
 }
 type Row struct {
 	ID int64 `json:"id"`

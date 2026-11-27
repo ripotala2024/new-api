@@ -55,6 +55,14 @@ jobs:
         env:
           ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
         run: python3 analytics-site/qa/mirror-e2e.py
+      - name: Verify offline bootstrap, guarded rebind and online catch-up
+        env:
+          ANALYTICS_MIRROR_PG_DSN: postgres://analytics_reader:ci-reader-password-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/analytics_fixture?sslmode=disable
+          ANALYTICS_TARGET_PG_DSN: postgres://analytics_reader:ci-reader-password-only@localhost:${{ job.services.postgres.ports[5432] }}/analytics_fixture?sslmode=disable
+          ANALYTICS_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/0
+          ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password
+          ANALYTICS_FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash analytics-site/qa/bootstrap-e2e.sh
       - name: Browser regression for grouped log details
         env:
           ANALYTICS_ADMIN_PASSWORD: isolated-ci-fixture-password

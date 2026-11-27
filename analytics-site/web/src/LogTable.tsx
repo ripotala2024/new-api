@@ -135,9 +135,9 @@ export default function LogTable({rows,columns,labels,onRow,onCopy,empty}:Props)
  return <>
   <div className="lt-hint"><span>点击字段复制完整值</span><span className="lt-hint-dot">·</span><span>悬停查看原文 / 渠道名称</span><span className="lt-hint-dot">·</span><span>点击行空白处查看详情</span></div>
   <div className="lt-scroll scrollbar" data-testid="log-table-scroll"><table className="lt-table" data-testid="log-table"><thead><tr>
-   <th className="lt-expand-head" aria-label="详情入口"/>
-   {columns.map(col=><th key={col} data-column={col}>{col==='channel_id'?'渠道':labels[col]||col}</th>)}
-   <th className="lt-action">操作</th>
+   <th scope="col" className="lt-expand-head" aria-label="详情入口"/>
+   {columns.map(col=><th scope="col" key={col} data-column={col}>{col==='channel_id'?'渠道':labels[col]||col}</th>)}
+   <th scope="col" className="lt-action">操作</th>
   </tr></thead><tbody>{rows.map((row,index)=>{
    const key=String(row.site||'')+':'+String(row.source_id||row.id||index)+':'+index
    const open=()=>{hideTip();onRow(row)}

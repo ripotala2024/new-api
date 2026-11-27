@@ -42,3 +42,7 @@ The smoke now also builds three immutable Parquet day files, applies a corrected
 ### Application I/O pacing fixture
 
 The smoke now copies a 1 MiB synthetic file through the configured combined read/write token pacing budget (4,000,000 B/s by default), charging before each bounded read and write, with byte/op/duration metrics and checksum comparison. Partial writes and cancellation are tested. This proves a reusable paced application stream primitive only. DuckDB native COPY, filesystem writeback/fsync, Parquet source discovery and verification are not rate-controlled by this primitive. Do not claim actual sync disk or physical IOPS acceptance; P2 integration and real resource tests remain mandatory.
+
+## Offline bootstrap
+
+Build a directly mountable seed directory from an authorized, consistent frozen backup. Commands: `analytics-site bootstrap build|verify|rebind|source-id`. No Redis is needed for offline construction; online service retains its existing resource budget. See [offline bootstrap runbook](docs/bootstrap.md). This remains an isolated mirror-test implementation, not production acceptance.

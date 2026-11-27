@@ -10,6 +10,8 @@ cd analytics-site/deploy
 cp .env.example .env
 chmod 600 .env
 # 编辑 .env，填写强管理员密码；保持 ANALYTICS_MODE=demo。
+# 为示例 .env 中的 ./data 创建独立宿主目录；镜像模式须改用另一目录。
+sudo install -d -m 0700 -o 65532 -g 65532 ./data
 docker compose -p analytics-demo --env-file .env up -d --build
 docker compose -p analytics-demo logs -f analytics
 ```
@@ -22,6 +24,7 @@ docker compose -p analytics-demo logs -f analytics
 
 将独立的 .env（如 .env.mirror，chmod 600）设置：
 - ANALYTICS_MODE=mirror
+- ANALYTICS_HOST_DATA_DIR=./data-mirror（提前创建并授权 65532:65532，不与 demo 共用）
 - ANALYTICS_MIRROR_ACK=isolated-readonly
 - ANALYTICS_MIRROR_PG_DSN=镜像只读角色 DSN（容器可达）
 - ANALYTICS_LOCAL_SITE=稳定的来源站 ID
@@ -32,6 +35,7 @@ docker compose -p analytics-demo logs -f analytics
 - ANALYTICS_INSECURE_HTTP 仅私有 SSH 隧道测试开启。
 
 ```bash
+sudo install -d -m 0700 -o 65532 -g 65532 ./data-mirror
 docker compose -p analytics-mirror --env-file .env.mirror up -d --build
 docker compose -p analytics-mirror logs -f analytics
 curl http://127.0.0.1:3004/healthz
@@ -39,6 +43,12 @@ curl http://127.0.0.1:3004/readyz
 ```
 
 如演示站仍运行，使用另一端口或先停止演示服务；两种模式禁止共用数据卷。服务启动后打开数据源与同步，查看 inventory、各表水位、覆盖截至、最近错误。初始导入按有界页快速追赶；进入稳定状态按默认120秒刷新。后台可调同步间隔、修正窗口、4 MB/s 应用估算预算和应用操作数，保存后持久化。Redis 256MB 容器/128MB cache 仅为候选，可独立调整。首次数据准备未完成时 Portal 可登录查看状态，分析接口明确拒绝未覆盖窗口。
+
+### 离线初始化与不停业务上线
+
+正式流程设计为：在一致性备份的独立恢复库生成历史分析数据，迁移目录并启动分析站，按已发布游标在线追平。此分支仍仅允许在隔离镜像验证；生产连接、规模性能和操作窗口需另行验收。业务主站不因分析站导入而停服，备份机制本身也必须支持不停业务获取一致性备份。
+
+详见 [离线初始化操作手册](bootstrap.md)。容器内固定使用 `/data`；Compose 可通过 `ANALYTICS_HOST_DATA_DIR` 映射宿主路径，未配置时兼容旧命名卷。K8s 使用 PVC，另提供 Local PV/PVC 示例。数据目录仅在服务停止时替换。系统设置中的「存储与初始化」显示挂载容量、剩余空间、活跃快照文件大小、交接修正状态、追平批次大小（活跃大小不是整个目录占用）。
 
 ### 停服维护：历史批量导入
 

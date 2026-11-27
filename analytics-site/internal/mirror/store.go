@@ -79,9 +79,12 @@ func(s *Store) Version(id string)(Manifest,error){
 func(s *Store) acquire(ctx context.Context)error{select{case s.gate<-struct{}{}:return nil;case <-ctx.Done():return ctx.Err()}}
 func(s *Store) release(){<-s.gate}
 func(s *Store) db(ctx context.Context)(*sql.DB,error){
+	return s.dbWithLimits(ctx,1,256)
+}
+func(s *Store) dbWithLimits(ctx context.Context,threads,spillMB int)(*sql.DB,error){
 	db,err:=sql.Open("duckdb","");if err!=nil{return nil,err};db.SetMaxOpenConns(1);db.SetMaxIdleConns(1)
 	spill:=filepath.Join(s.Root,"spill");if err=os.MkdirAll(spill,0700);err!=nil{db.Close();return nil,err}
-	for _,q:=range []string{"SET threads=1",fmt.Sprintf("SET memory_limit='%dMB'",s.MemoryMB),"SET temp_directory="+quote(spill),"SET max_temp_directory_size='256MB'","SET autoinstall_known_extensions=false","SET autoload_known_extensions=false"}{
+	for _,q:=range []string{fmt.Sprintf("SET threads=%d",threads),fmt.Sprintf("SET memory_limit='%dMB'",s.MemoryMB),"SET temp_directory="+quote(spill),fmt.Sprintf("SET max_temp_directory_size='%dMB'",spillMB),"SET autoinstall_known_extensions=false","SET autoload_known_extensions=false"}{
 		if _,err=db.ExecContext(ctx,q);err!=nil{db.Close();return nil,err}
 	}
 	return db,nil

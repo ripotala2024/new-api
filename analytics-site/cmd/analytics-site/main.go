@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -20,7 +22,11 @@ import (
 
 func run()error{
 	runtime.GOMAXPROCS(1)
-	if len(os.Args)!=2{return fmt.Errorf("usage: analytics-site check|smoke|serve (explicit isolated mode)")}
+	if len(os.Args)>=2&&os.Args[1]=="bootstrap"{
+		ctx,cancel:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer cancel()
+		return mirror.BootstrapCLI(ctx,os.Args[2:],os.Stdout)
+	}
+	if len(os.Args)!=2{return fmt.Errorf("usage: analytics-site check|smoke|serve|bootstrap build|verify|rebind (explicit authorized source)")}
 	cfg,err:=config.Load();if err!=nil{return err}
 	switch os.Args[1]{
 	case "serve":

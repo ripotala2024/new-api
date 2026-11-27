@@ -59,10 +59,23 @@ func (s *Syncer) Run(ctx context.Context,onPublish func(Manifest)){
 		m,err:=s.Once(job);cancel()
 		if err==nil&&onPublish!=nil{onPublish(m)}
 		// Catch-up remains bounded but does not wait 120s between small pages.
-		if err==nil&&m.DataAsOf<time.Now().Unix()-int64(cfg.SyncIntervalSeconds*2){
+		if err==nil&&(m.DataAsOf<time.Now().Unix()-int64(cfg.SyncIntervalSeconds*2)||handoffPending(m)){
 			t:=time.NewTimer(2*time.Second);select{case <-ctx.Done():t.Stop();return;case <-t.C:s.Trigger()}
 		}
 	}
+}
+// The row cap adapts to backlog, but Source.Pull's byte cap and the normal
+// application pacing budget remain unchanged.
+func catchupBatch(asOf, now int64) int {
+	if asOf<=0 { return 500 }
+	lag:=now-asOf
+	if lag>=6*3600 { return 5000 }
+	if lag>=3600 { return 1000 }
+	return 500
+}
+func handoffPending(m Manifest) bool {
+	for _,p:=range m.Progress { if p.HandoffFrom>0 { return true } }
+	return false
 }
 func(s *Syncer) Once(ctx context.Context)(m Manifest,err error){
 	s.mu.Lock();if s.status.Running||s.status.Paused{s.mu.Unlock();return s.Store.Current(),errors.New("sync busy or paused")}
@@ -83,20 +96,27 @@ func(s *Syncer) Once(ctx context.Context)(m Manifest,err error){
 	for _,k:=range append(append([]string{},kinds...),"channels","users"){if !inv[k]{return s.Store.Current(),errors.New("single PG source missing required relation or SELECT grant: "+k)}}
 	old:=s.Store.Current();progress:=copyProgress(old.Progress)
 	batches:=map[string][]Row{};cutoff:=time.Now().Unix()-2;asOf:=cutoff;total:=0
+	batchSize:=catchupBatch(old.DataAsOf,cutoff)
 	for _,kind:=range kinds{
 		spec:=specs[kind];p:=progress[kind];upper:=cutoff*spec.Scale
 		if p.New.Stamp==0{p.New=Cursor{Stamp:old.CoverageStart*spec.Scale}}
-		page,e:=s.Source.Pull(ctx,kind,"created",p.New,upper,500);if e!=nil{return old,e}
+		page,e:=s.Source.Pull(ctx,kind,"created",p.New,upper,batchSize);if e!=nil{return old,e}
 		batches[kind]=append(batches[kind],page.Rows...);p.New=page.Next;p.AsOf=p.New.Stamp/spec.Scale;total+=len(page.Rows)
 		// Keep a frozen repair cursor until every page in the correction range
 		// is read. For tasks use updated_at to capture old task state changes.
 		mode:="created";scale:=spec.Scale
 		if kind=="task"{mode="updated";scale=1}
 		if page.Exhausted{
-			if p.RepairEnd==0{start:=cutoff-int64(cfg.CorrectionSeconds);if start<old.CoverageStart{start=old.CoverageStart};p.Repair=Cursor{Stamp:start*scale};p.RepairEnd=cutoff*scale}
-			repair,e:=s.Source.Pull(ctx,kind,mode,p.Repair,p.RepairEnd,250);if e!=nil{return old,e}
+			if p.RepairEnd==0{
+				start:=cutoff-int64(cfg.CorrectionSeconds)
+				if p.HandoffFrom>0&&p.HandoffFrom<start{start=p.HandoffFrom}
+				if start<old.CoverageStart{start=old.CoverageStart}
+				p.Repair=Cursor{Stamp:start*scale};p.RepairEnd=cutoff*scale
+			}
+			repairBatch:=250;if p.HandoffFrom>0{repairBatch=batchSize;if repairBatch<1000{repairBatch=1000}}
+			repair,e:=s.Source.Pull(ctx,kind,mode,p.Repair,p.RepairEnd,repairBatch);if e!=nil{return old,e}
 			batches[kind]=append(batches[kind],repair.Rows...);total+=len(repair.Rows);p.Repair=repair.Next
-			if repair.Exhausted{p.RepairEnd=0}
+			if repair.Exhausted{p.RepairEnd=0;p.HandoffFrom=0}
 			// Low-frequency historical correction sweep, persisted per-table cursor.
 			// No deletion inference from absent rows; only explicit row updates.
 			if p.HistoryEnd==0&&cutoff-p.HistoryCheckedAt>=3600{

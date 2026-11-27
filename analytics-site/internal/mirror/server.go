@@ -114,6 +114,8 @@ type Server struct {
 	warm         chan Manifest
 	resourceMu   sync.Mutex
 	lastResource ResourceSample
+	storageMu sync.Mutex
+	lastStorage StorageInfo
 	mux          *http.ServeMux
 	jobContext context.Context
 }
@@ -303,7 +305,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if m.DataAsOf > 0 {
 		lag = time.Now().Unix() - m.DataAsOf
 	}
-	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "resource": resource, "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
+	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "resource": resource, "storage": s.storageInfo(m), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
 }
 func (s *Server) createQuery(w http.ResponseWriter, r *http.Request) {
 	var req QueryRequest
@@ -755,6 +757,7 @@ func Serve(cfg config.Config, assets fs.FS) error {
 		return e
 	}
 	defer unlock()
+	if e = checkBootstrapFiles(root); e != nil { return e }
 	modePath := filepath.Join(root, "MODE")
 	if b, e := os.ReadFile(modePath); e == nil {
 		if strings.TrimSpace(string(b)) != o.Mode {
@@ -798,9 +801,8 @@ func Serve(cfg config.Config, assets fs.FS) error {
 	}
 	start := todayStart(time.Now()) - int64(o.InitialDays-1)*86400
 	store, e := NewStore(root, cfg.DuckDBMemoryMB, start)
-	if e != nil {
-		return e
-	}
+	if e != nil { return e }
+	if e = validateBootstrapStartup(root,store.Current()); e != nil { return e }
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	cache, e := NewResultCache(ctx, o.RedisURL, o.RedisNamespace)

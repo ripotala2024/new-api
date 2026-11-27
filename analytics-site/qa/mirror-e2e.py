@@ -139,5 +139,32 @@ def correction():
                 return
         time.sleep(1)
     raise AssertionError("correction did not publish expected snapshot")
+def bootstrap_catchup():
+    wait_ready(90)
+    request("/login",{"password":os.environ["ANALYTICS_ADMIN_PASSWORD"]})
+    seed=json.load(open(os.environ["ANALYTICS_BOOTSTRAP_META"]))
+    cutoff=seed["cutoff_exclusive"]
+    deadline=time.monotonic()+90
+    while time.monotonic()<deadline:
+        status=request("/status")
+        if status["snapshot"]["data_as_of"]>cutoff and not status["handoff_pending"]:
+            q=query()
+            rows=get(q,"logs",{"limit":20})["data"]
+            assert rows["total"]==4,rows
+            assert {item["id"] for item in rows["items"]}=={1,2,3,4},rows
+            assert get(q,"statistics")["data"]["quota"]==15
+            assert status["snapshot"]["coverage_start"]==seed["coverage_start"]
+            assert status["settings"]["IOBytesPerSecond"]==4000000
+            assert status["storage"]["path"]=="/data" and status["storage"]["capacity_known"]
+            for kind in ("login","drawing","task"):
+                assert get(query(kind),"logs")["data"]["total"]==1,kind
+            print("PASS seed restored from offline directory, cutoff row caught up, handoff repaired, four source kinds and original pacing")
+            return
+        time.sleep(1)
+    raise AssertionError("offline bootstrap did not catch up: "+json.dumps(status))
+
 if __name__=="__main__":
-    correction() if len(sys.argv)>1 and sys.argv[1]=="correction" else check()
+    mode=sys.argv[1] if len(sys.argv)>1 else ""
+    if mode=="correction": correction()
+    elif mode=="bootstrap": bootstrap_catchup()
+    else: check()
