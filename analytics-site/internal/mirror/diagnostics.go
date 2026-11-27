@@ -41,6 +41,7 @@ type EngineMetrics struct {
  RankStateRows int64 `json:"rank_state_rows"`
  OverviewStateFiles int `json:"overview_state_files"`
  OverviewStateRows int64 `json:"overview_state_rows"`
+ LastRank *RankWorkMetrics `json:"last_rank,omitempty"`
 }
 
 func(s *Store) startEngineJob(kind string)time.Time{

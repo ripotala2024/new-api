@@ -22,7 +22,11 @@ import (
 
 func run()error{
 	runtime.GOMAXPROCS(1)
-	if len(os.Args)>=2&&os.Args[1]=="backup"{
+	if len(os.Args)>=2&&os.Args[1]=="rank-bench"{
+  ctx,cancel:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer cancel()
+  return mirror.RankBenchCLI(ctx,os.Args[2:],os.Stdout)
+ }
+ if len(os.Args)>=2&&os.Args[1]=="backup"{
 		ctx,cancel:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer cancel()
 		return mirror.BackupCLI(ctx,os.Args[2:],os.Stdout)
 	}
@@ -30,7 +34,7 @@ func run()error{
 		ctx,cancel:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer cancel()
 		return mirror.BootstrapCLI(ctx,os.Args[2:],os.Stdout)
 	}
-	if len(os.Args)!=2{return fmt.Errorf("usage: analytics-site check|smoke|serve|backup|bootstrap build|verify|rebind (explicit authorized source)")}
+	if len(os.Args)!=2{return fmt.Errorf("usage: analytics-site check|smoke|serve|rank-bench|backup|bootstrap build|verify|rebind (explicit authorized source)")}
 	cfg,err:=config.Load();if err!=nil{return err}
 	switch os.Args[1]{
 	case "serve":

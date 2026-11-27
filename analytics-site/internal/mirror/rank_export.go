@@ -15,17 +15,17 @@ func (s *Store) ExportRank(ctx context.Context, m Manifest, q Query, dim string,
 		return errors.New("invalid ranking export")
 	}
 	return s.Read(ctx, func(db *sql.DB) error {
-		if e := s.rankingWindow(ctx, db, m, q); e != nil {
+		if e := s.buildRankResults(ctx,db,m,q,[]string{dim},0,0); e != nil {
 			return e
 		}
 		var n int64
-		if e := db.QueryRowContext(ctx, "SELECT count(*) FROM (SELECT "+keys+" FROM ranking_window GROUP BY "+keys+")").Scan(&n); e != nil {
+		if e := db.QueryRowContext(ctx, "SELECT count(*) FROM ("+rankMergeSQL(dim)+")").Scan(&n); e != nil {
 			return e
 		}
 		if n > 50000 {
 			return errors.New("ranking export exceeds 50000 rows")
 		}
-		rows, e := db.QueryContext(ctx, "SELECT "+keys+","+metricsSQL+" FROM ranking_window GROUP BY "+keys+" ORDER BY quota DESC,"+keys)
+		rows, e := db.QueryContext(ctx, rankMergeSQL(dim)+" ORDER BY quota DESC,"+keys)
 		if e != nil {
 			return e
 		}

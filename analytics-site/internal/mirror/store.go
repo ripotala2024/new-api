@@ -36,7 +36,9 @@ type Manifest struct{
 // issued snapshot IDs remain valid in memory; no automatic file deletion in beta.
 type Store struct{
 	Root string
-	MemoryMB int // initial/offline build budget; normal runtime uses Budget()
+ // WorkRoot is normally Root; isolated benchmarks may put scratch elsewhere.
+ WorkRoot string
+ MemoryMB int // initial/offline build budget; normal runtime uses Budget()
 	budgetMu sync.RWMutex
 	budget EngineBudget
 	mu sync.RWMutex
@@ -99,10 +101,11 @@ func(s *Store) dbBudget(ctx context.Context,b EngineBudget)(*sql.DB,error){
 	if e:=validateEngineBudget(b,resourceSample());e!=nil{return nil,e}
 	return s.openDB(ctx,b)
 }
+func(s *Store) workRoot()string{if s.WorkRoot!=""{return s.WorkRoot};return s.Root}
 func(s *Store) openDB(ctx context.Context,b EngineBudget)(*sql.DB,error){
-	spillMB,err:=effectiveSpillMB(s.Root,b.SpillMB);if err!=nil{return nil,err}
+ spillMB,err:=effectiveSpillMB(s.workRoot(),b.SpillMB);if err!=nil{return nil,err}
 	db,err:=sql.Open("duckdb","");if err!=nil{return nil,err};db.SetMaxOpenConns(1);db.SetMaxIdleConns(1)
-	spill:=filepath.Join(s.Root,"spill");if err=os.MkdirAll(spill,0700);err!=nil{db.Close();return nil,err}
+	spill:=filepath.Join(s.workRoot(),"spill");if err=os.MkdirAll(spill,0700);err!=nil{db.Close();return nil,err}
 	for _,q:=range []string{fmt.Sprintf("SET threads=%d",b.Threads),fmt.Sprintf("SET memory_limit='%dMB'",b.MemoryMB),"SET preserve_insertion_order=false","SET temp_directory="+quote(spill),fmt.Sprintf("SET max_temp_directory_size='%dMB'",spillMB),"SET autoinstall_known_extensions=false","SET autoload_known_extensions=false"}{
 		if _,err=db.ExecContext(ctx,q);err!=nil{db.Close();return nil,err}
 	}
@@ -131,7 +134,12 @@ func (s *Store) relationShard(m Manifest,kind string,start,end int64,all bool,pa
 // UA and other wide columns irrelevant to statistics. Never filter mutable
 // fields before selecting the latest revision of an event.
 func (s *Store) projectedRelation(m Manifest,kind string,start,end int64,all bool,parts,bucket int,projection string)string{
-	paths:=[]string{}
+ return s.projectedIdentityRelation(m,kind,start,end,all,parts,bucket,projection,"TRUE")
+}
+// identityPredicate is built internally from trusted typed event identities,
+// never from mutable filter values or an arbitrary client SQL fragment.
+func (s *Store) projectedIdentityRelation(m Manifest,kind string,start,end int64,all bool,parts,bucket int,projection,identityPredicate string)string{
+ paths:=[]string{}
 	for _,f:=range m.Files{
 		k,d,ok:=pathKindDay(f.Path)
 		if !ok||k!=kind{continue}
@@ -141,7 +149,7 @@ func (s *Store) projectedRelation(m Manifest,kind string,start,end int64,all boo
 	if len(paths)==0{return "(SELECT "+projection+" FROM ("+emptyRelation()+"))"}
 	// Date and category pruning precede the overlay merge. Source event date
 	// must be stable for this beta; historical moved-day detection remains a gate.
-	return "(SELECT "+projection+" FROM read_parquet(["+strings.Join(paths,",")+"]) WHERE "+bucketPredicate("site,source_id",parts,bucket)+" QUALIFY row_number() OVER(PARTITION BY site,source_id ORDER BY revision DESC,id DESC)=1)"
+	return "(SELECT "+projection+" FROM read_parquet(["+strings.Join(paths,",")+"]) WHERE "+bucketPredicate("site,source_id",parts,bucket)+" AND ("+identityPredicate+") QUALIFY row_number() OVER(PARTITION BY site,source_id ORDER BY revision DESC,id DESC)=1)"
 }
 func(s *Store) priorHashes(m Manifest,kind,d string)string{
  paths:=[]string{}

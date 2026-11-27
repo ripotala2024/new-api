@@ -56,6 +56,11 @@ try{
  await page.getByRole('button',{name:'日志查询',exact:true}).click()
  await page.getByRole('heading',{name:'日志查询',exact:true}).waitFor()
  await assertNoLiteralNewline()
+ await page.getByRole('button',{name:'统计总数',exact:true}).waitFor()
+ await page.getByRole('button',{name:'统计总数',exact:true}).click()
+ await eventually(()=>started.some(j=>j.operation==='log-count'))
+ await page.getByRole('button',{name:'取消统计',exact:true}).click()
+ await eventually(()=>released.some(v=>v.id===started.find(j=>j.operation==='log-count').id))
  // Use exact binary capacities in the API fixture so the unit contract is
  // independent of the runner filesystem size and concurrent writes.
  await page.route('**/api/analytics/v1/status',async route=>{

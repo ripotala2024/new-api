@@ -128,3 +128,26 @@ Portal 经营总览和排行通过 POST /query-jobs、GET /query-jobs/{id} 及 P
 ### 查询等待者与归档资源保护
 
 普通页面后台查询按独立 waiter_id 共享执行，轮询续45秒租约，切页/新查询/取消/退出释放自身，最后一个等待者释放或租约过期才取消底层计算。管理页明确停止整个任务才影响所有等待者；补建和手工预热不随离开页面取消。归档并发、磁盘预算及原清单交叉校验见 backup.md。
+
+## 30/60 天排行与跨日日志：请求分桶优化
+
+排行使用同一个固定快照，在完整日读取原 rank-state，边界/缺失日按源身份分片后生成请求状态。大窗口按 request_key 的哈希做最多8个物理粗分区，目标每个逻辑桶约20万状态行（自动2的幂，最多1024桶）；同一请求跨日、跨渠道始终进入同一桶。桶内先合并全窗口成功状态与筛选后错误尝试数，再按维度+原始请求身份聚合，最后合并完整的各桶维度结果、全局排序。没有桶内 Top N 截断。现有 rank-state 文件不需迁移，旧宽表实现只保留作基准。分桶 Parquet 与 DuckDB spill 共用日常临时磁盘预算：分桶阶段 scratch 上限为预算的2/3，按批检查实际大小及磁盘余量，之后以剩余预算限制 DuckDB spill；这不是文件系统硬配额，单个 COPY 可能在批次检查前短暂超出估计。取消/失败清理查询专用目录，服务重启在获取独占数据目录锁后清理 rank-work/query-*。现阶段没有持久化请求桶索引、历史文件压实或跨快照增量排行缓存。
+
+日志列表优先逐日取窄身份，使用/登录日志按日期倒序取够 limit+1 即停止，绘图/任务按原 ID 全局排序合并各日 top N。只为选中的身份读取详情字段；保持 revision 先于可变筛选的语义及原分页游标。Portal 使用 include_total=0，精确总数由「统计总数」按钮触发共享可取消后台任务并缓存；翻页会取消尚未完成的本页总数等待，已获得总数在本查询上下文内复用。旧 GET logs 默认仍返回精确 total；total_known 明确是否已统计。仍依赖既有同一源事件日期不变的前提。
+
+### 固定快照隔离性能对照
+
+用本版镜像执行（将路径和镜像名替换为隔离镜像站实际值；snapshot 目录必须是已固定且不会变化的快照，源只读挂载，scratch 另挂可写目录，容器用户需有写权限）：
+
+```bash
+# 先在宿主为 --scratch-dir 对应目录准备好权限；不连接 PG/Redis。
+docker run --rm --cpus=1 --memory=1g --memory-swap=1g \\
+  -v /path/to/frozen-snapshot:/source:ro \\
+  -v /path/to/analytics-bench-scratch:/bench \\
+  <analytics-site-image> rank-bench --data-dir /source --scratch-dir /bench \\
+  --preset 30d --algorithm compare --operation both \\
+  --memory-mb 512 --threads 1 --spill-mb 4096 --timeout 10m --limit 50 \\
+  > rank-bench-30d.json
+````
+
+真实测试机需继续使用既有设备级读写硬限速配置（示例未猜测设备路径）。可改 --preset 7d / 60d 或 --preset custom --start 秒 --end-exclusive 秒，并用 --buckets 16/32/64 对照。--algorithm bucket 仅跑新算法；compare 先执行旧版排行/日志参考，再执行新版。旧版失败仍继续跑新版，报告中的 parity 为 null 时表示无法对账；两者成功才对照返回的第一页逐字段与全局组数，整数精确、浮点容差1e-8。自动化测试另外覆盖完整小样本所有分组、跨日跨渠道、筛选、令牌下钻、版本修正、分页和无结果。报告含阶段耗时、临时工作目录采样峰值、cgroup 样本及真实 I/O 计数前后值，不含源行内容；没有强制清空 OS page cache，不能把 compare 顺序等同于严格冷缓存实验。旧算法超时/失败是诊断证据，不表示新版一定能通过真实千万行；大规模需实测。

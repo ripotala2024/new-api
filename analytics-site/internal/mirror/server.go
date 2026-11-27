@@ -491,7 +491,9 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 	var data any
 	switch operation {
 	case "logs":
-		data, e = s.store.List(ctx, m, q, limit, values.Get("cursor"))
+  include:=values.Get("include_total")
+  if include!=""&&include!="0"&&include!="1"{fail(w,400,"INVALID_INCLUDE_TOTAL");return}
+  if include=="0"{data,e=s.store.ListWithoutTotal(ctx,m,q,limit,values.Get("cursor"))}else{data,e=s.store.List(ctx,m,q,limit,values.Get("cursor"))}
 	case "detail", "error-detail":
 		id, _ := strconv.ParseInt(values.Get("id"), 10, 64)
 		src, _ := strconv.ParseInt(values.Get("source_id"), 10, 64)
@@ -858,7 +860,10 @@ func Serve(cfg config.Config, assets fs.FS) error {
 		return e
 	}
 	defer unlock()
-	if e = checkBootstrapFiles(root); e != nil { return e }
+ // Only after the exclusive data-root lock is acquired; this directory
+ // contains query-generated disposable files, never manifest state.
+ if e=cleanupRankScratch(root);e!=nil{return e}
+ if e = checkBootstrapFiles(root); e != nil { return e }
 	modePath := filepath.Join(root, "MODE")
 	if b, e := os.ReadFile(modePath); e == nil {
 		if strings.TrimSpace(string(b)) != o.Mode {

@@ -65,6 +65,17 @@ def check():
     assert status["sync"]["inventory"]["common"] and status["sync"]["inventory"]["task"],status
     q=query()
     page=get(q,"logs",{"limit":2})["data"]
+    fast=get(q,"logs",{"limit":2,"include_total":0})["data"]
+    assert fast["total_known"] is False and fast["items"]==page["items"] and fast.get("next_cursor")==page.get("next_cursor"),fast
+    count=request("/query-jobs",{"query_id":q["query_id"],"operation":"log-count"})
+    count_waiter=count.get("waiter_id")
+    deadline=time.monotonic()+30
+    while time.monotonic()<deadline:
+        count=request("/query-jobs/"+count["id"]+("?waiter_id="+count_waiter if count_waiter else ""))
+        if count["state"]=="success":break
+        assert count["state"] not in ("failed","canceled"),count
+        time.sleep(0.2)
+    assert count["state"]=="success" and count["result"]["total"]==page["total"],count
     assert page["total"]==4 and len(page["items"])==2 and page["next_cursor"],page
     next_page=get(q,"logs",{"limit":2,"cursor":page["next_cursor"]})["data"]
     assert len(next_page["items"])==2,next_page

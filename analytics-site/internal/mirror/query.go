@@ -22,7 +22,7 @@ type Query struct{
 }
 type QueryRequest=Query
 type Record map[string]any
-type LogPage struct{Items []Record `json:"items"`;Total int64 `json:"total"`;NextCursor string `json:"next_cursor,omitempty"`}
+type LogPage struct{Items []Record `json:"items"`;Total int64 `json:"total"`;TotalKnown bool `json:"total_known"`;NextCursor string `json:"next_cursor,omitempty"`}
 type RankPage struct{Items []Record `json:"items"`;Total int64 `json:"total"`}
 var dimensions=[]string{"user","token","group","model","channel"}
 var groupKeys=map[string]string{"user":"user_id,username","token":"token_id,token_name,username,group_name","group":"group_name","model":"model_name","channel":"channel_id,channel_name","token-model":"model_name"}
@@ -72,31 +72,6 @@ func parseCursor(raw string)(pageCursor,error){
  b,e:=base64.RawURLEncoding.DecodeString(raw);if e!=nil{return c,errors.New("invalid cursor")}
  if e=json.Unmarshal(b,&c);e!=nil||c.ID<=0||c.SourceID<=0{return c,errors.New("invalid cursor")};return c,nil
 }
-func(s *Store) List(ctx context.Context,m Manifest,q Query,limit int,after string)(out LogPage,err error){
- if limit<1||limit>200{return out,errors.New("invalid page size")}
- p,err:=plan(q);if err!=nil{return out,err};cur,err:=parseCursor(after);if err!=nil{return out,err}
- err=s.Read(ctx,func(db *sql.DB)error{
-  base:=s.relation(m,q.Category,q.Start,q.End,false)
-  if e:=db.QueryRowContext(ctx,"SELECT count(*) FROM "+base+" WHERE "+p.Predicate,p.Args...).Scan(&out.Total);e!=nil{return e}
-  pred:=p.Predicate;args:=append([]any{},p.Args...)
-  if cur.ID>0{if q.Category=="common"||q.Category=="login"{pred+=" AND (created_at,id,site,source_id)<(?,?,?,?)";args=append(args,cur.CreatedAt,cur.ID,cur.Site,cur.SourceID)}else{pred+=" AND (id,site,source_id)<(?,?,?)";args=append(args,cur.ID,cur.Site,cur.SourceID)}}
-  // Only the bounded log-list page gets detail metadata, not the
-  // statistics/ranking projection or the existing CSV export contract.
-  projection:=listColumns
-  withClient:=q.Category=="common"||q.Category=="login"
-  if withClient{projection+=",detail"}
-  rows,e:=selectRecords(ctx,db,"SELECT "+projection+" FROM "+base+" WHERE "+pred+" ORDER BY "+p.Order+",site DESC,source_id DESC LIMIT ?",limit+1,append(args,limit+1)...)
-  if e!=nil{return e}
-  if len(rows)>limit{rows=rows[:limit];r:=rows[len(rows)-1];b,_:=json.Marshal(pageCursor{intValue(r["id"]),intValue(r["created_at"]),textValue(r["site"]),intValue(r["source_id"])});out.NextCursor=base64.RawURLEncoding.EncodeToString(b)}
-  if withClient{for _,row:=range rows{
-   d:=detailFields(row)
-   for _,key:=range clientDetailKeys{if v,ok:=d[key].(string);ok&&v!=""{row[key]=v}}
-   for _,key:=range []string{"usage_backfill_status","error_type","error_code"}{if v,ok:=d[key].(string);ok&&v!=""{row[key]=v}}
-   delete(row,"detail")
-  }}
-  out.Items=rows;return nil
- });return out,err
-}
 func(s *Store) Detail(ctx context.Context,m Manifest,q Query,id int64,site string,sourceID int64)(Record,error){
  p,err:=plan(q);if err!=nil{return nil,err}
  return s.detailWithPlan(ctx,m,q,p,id,site,sourceID)
@@ -104,7 +79,9 @@ func(s *Store) Detail(ctx context.Context,m Manifest,q Query,id int64,site strin
 func(s *Store) detailWithPlan(ctx context.Context,m Manifest,q Query,p logcontract.Plan,id int64,site string,sourceID int64)(out Record,err error){
  if id<=0||sourceID<=0||site==""{return nil,errors.New("invalid event identity")}
  err=s.Read(ctx,func(db *sql.DB)error{
-  rows,e:=selectRecords(ctx,db,"SELECT "+listColumns+",detail FROM "+s.relation(m,q.Category,q.Start,q.End,false)+" WHERE "+p.Predicate+" AND id=? AND site=? AND source_id=? LIMIT 1",1,append(append([]any{},p.Args...),id,site,sourceID)...)
+  identity:="site="+quote(site)+" AND source_id="+strconv.FormatInt(sourceID,10)
+  base:=s.projectedIdentityRelation(m,q.Category,q.Start,q.End,false,1,0,listColumns+",detail",identity)
+  rows,e:=selectRecords(ctx,db,"SELECT "+listColumns+",detail FROM "+base+" WHERE "+p.Predicate+" AND id=? AND site=? AND source_id=? LIMIT 1",1,append(append([]any{},p.Args...),id,site,sourceID)...)
   if e!=nil{return e};if len(rows)==0{return errors.New("event not found")};out=rows[0];return nil
  });return out,err
 }
@@ -117,37 +94,6 @@ func commonFilters(q Query,includeType bool)Query{
 func(s *Store) statWindow(ctx context.Context,db *sql.DB,m Manifest,q Query)error{
  p,e:=plan(commonFilters(q,false));if e!=nil{return e}
  _,e=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE stat_window AS SELECT "+listColumns+","+requestKey+" AS request_key FROM "+s.relation(m,"common",q.Start,q.End,false)+" WHERE "+p.Predicate,p.Args...);return e
-}
-func(s *Store) rankingWindow(ctx context.Context,db *sql.DB,m Manifest,q Query)error{
- p,e:=plan(commonFilters(q,false));if e!=nil{return e}
- reportQueryPhase(ctx,"prepare",0,0)
- input,_,_:=s.rankInput(m,q)
- if _,e=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE ranking_base AS "+input);e!=nil{return fmt.Errorf("ranking prepare: %w",e)}
- reportQueryPhase(ctx,"requests",0,0)
- if _,e=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE ranking_state AS SELECT request_key,bool_or(has_success) AS success_by_end FROM ranking_base GROUP BY request_key");e!=nil{return e}
- // Reuse the trusted filter builder; these constant fields only satisfy its
- // already-resolved time/type guards. Actual windows were applied to input.
- if _,e=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE ranking_filtered AS SELECT * FROM (SELECT *,? AS created_at,2 AS type FROM ranking_base) WHERE "+p.Predicate,append([]any{q.Start},p.Args...)...);e!=nil{return e}
- _,e=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE ranking_window AS SELECT f.*,s.success_by_end,sum(f.local_errors) OVER(PARTITION BY f.request_key) AS error_attempts FROM ranking_filtered f JOIN ranking_state s USING(request_key)")
- return e
-}
-const metricsSQL="CAST(coalesce(sum(quota),0) AS BIGINT) AS quota,coalesce(sum(original_quota),0) AS original_quota,CAST(coalesce(sum(prompt_tokens),0) AS BIGINT) AS prompt_tokens,CAST(coalesce(sum(completion_tokens),0) AS BIGINT) AS completion_tokens,CAST(coalesce(sum(cache_tokens),0) AS BIGINT) AS cache_tokens,CAST(coalesce(sum(cache_creation_tokens),0) AS BIGINT) AS cache_creation_tokens,count(DISTINCT request_key) AS request_count,count(DISTINCT request_key) FILTER(WHERE local_errors>0 AND NOT success_by_end) AS error_count,count(DISTINCT request_key) FILTER(WHERE local_errors>0 AND success_by_end) AS retry_success_request_count,count(DISTINCT request_key) FILTER(WHERE local_errors>0 AND NOT success_by_end) AS retry_failed_request_count,count(DISTINCT request_key) FILTER(WHERE local_errors>0 AND NOT success_by_end AND error_attempts=1) AS single_failure_request_count,CAST(coalesce(sum(local_errors) FILTER(WHERE NOT missing AND success_by_end),0) AS BIGINT) AS retry_success_count,CAST(coalesce(sum(local_errors) FILTER(WHERE NOT missing AND NOT success_by_end),0) AS BIGINT) AS retry_failed_count,CAST(coalesce(sum(local_errors) FILTER(WHERE missing),0) AS BIGINT) AS direct_error_count,CAST(coalesce(sum(local_errors),0) AS BIGINT) AS error_attempt_count,CAST(coalesce(sum(local_errors) FILTER(WHERE missing),0) AS BIGINT) AS missing_id_error_count,coalesce(sum(use_time_sum)/nullif(sum(use_time_count),0),0) AS avg_use_time"
-func rankFromWindow(ctx context.Context,db *sql.DB,dim string,limit,offset int,tokenID int64)(RankPage,error){
- keys,ok:=groupKeys[dim];if !ok||limit<1||limit>200||offset<0||offset>100000{return RankPage{},errors.New("invalid ranking page")}
- where:="";args:=[]any{};if dim=="token-model"{if tokenID<=0{return RankPage{},errors.New("token id required")};where=" WHERE token_id=?";args=append(args,tokenID)}
- query:="SELECT *,count(*) OVER() AS total_rows FROM (SELECT "+keys+","+metricsSQL+" FROM ranking_window"+where+" GROUP BY "+keys+") ORDER BY quota DESC,"+keys+" LIMIT ? OFFSET ?"
- rows,e:=selectRecords(ctx,db,query,limit,append(args,limit,offset)...);if e!=nil{return RankPage{},e}
- result:=RankPage{Items:rows};if len(rows)>0{result.Total=intValue(rows[0]["total_rows"])}
- for _,r:=range rows{delete(r,"total_rows");n:=floatValue(r["request_count"]);r["error_rate"]=float64(0);if n>0{r["error_rate"]=floatValue(r["error_count"])/n}}
- return result,nil
-}
-func(s *Store) RankingBundle(ctx context.Context,m Manifest,q Query,limit int)(out map[string]RankPage,err error){
- if q.Category!="common"{return nil,errors.New("common logs required")}
- out=map[string]RankPage{};err=s.Read(ctx,func(db *sql.DB)error{if e:=s.rankingWindow(ctx,db,m,q);e!=nil{return e};for i,dim:=range dimensions{reportQueryPhase(ctx,"ranking",i,len(dimensions));r,e:=rankFromWindow(ctx,db,dim,limit,0,0);if e!=nil{return fmt.Errorf("ranking %s: %w",dim,e)};out[dim]=r};return nil});return out,err
-}
-func(s *Store) RankingPage(ctx context.Context,m Manifest,q Query,dim string,limit,offset int,tokenID int64)(out RankPage,err error){
- if q.Category!="common"{return out,errors.New("common logs required")}
- err=s.Read(ctx,func(db *sql.DB)error{if e:=s.rankingWindow(ctx,db,m,q);e!=nil{return e};reportQueryPhase(ctx,"ranking",0,1);out,err=rankFromWindow(ctx,db,dim,limit,offset,tokenID);return err});return out,err
 }
 func errorCond(code string)(string,[]any,error){
  if code=="stream_error"{return "type=2 AND is_stream AND stream_error",nil,nil}

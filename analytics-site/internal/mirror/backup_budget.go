@@ -74,7 +74,7 @@ func backupStagePath(root,dir string)error{
  realDir,e:=filepath.EvalSymlinks(dir);if e!=nil{return e}
  if realRoot==realDir{return errBackupDisk}
  rel,e:=filepath.Rel(realRoot,realDir);if e!=nil{return e}
- for _,name:=range []string{"immutable","manifests","spill","exports"}{
+ for _,name:=range []string{"immutable","manifests","spill","exports","rank-work"}{
   if rel==name||strings.HasPrefix(rel,name+string(filepath.Separator)){return errBackupDisk}
  }
  return nil

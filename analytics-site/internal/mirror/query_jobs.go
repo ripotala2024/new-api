@@ -139,7 +139,7 @@ func(j *QueryJobs) start(parent context.Context,key,op,snapshot string,timeout t
  if id:=j.byKey[key];id!=""{
   if v:=j.entries[id];v!=nil{
    j.expireWaitersLocked(v,time.Now())
-   if (v.waiters!=nil)==managed&&(v.view.State=="queued"||v.view.State=="running"||(v.view.State=="success"&&(op=="statistics"||op=="rankings"||op=="ranking"))){return j.attachLocked(v)}
+   if (v.waiters!=nil)==managed&&(v.view.State=="queued"||v.view.State=="running"||(v.view.State=="success"&&(op=="statistics"||op=="rankings"||op=="ranking"||op=="log-count"))){return j.attachLocked(v)}
   }
  }
  if j.pendingLocked()>=maxPendingQueries{return QueryJob{},errJobQueueFull}
@@ -213,7 +213,7 @@ func queryError(e error)string{
  }
  raw:=strings.ToLower(e.Error())
  switch{
- case strings.Contains(raw,"max_temp_directory_size")||strings.Contains(raw,"no space left on device"):return "QUERY_SPILL_LIMIT"
+ case errors.Is(e,errRankScratch)||strings.Contains(raw,"max_temp_directory_size")||strings.Contains(raw,"no space left on device"):return "QUERY_SPILL_LIMIT"
  case resourceRetryable(e):return "QUERY_MEMORY_LIMIT"
  case strings.Contains(raw,"interrupt"):return "QUERY_INTERRUPTED"
  case strings.Contains(raw,"result exceeds")||strings.Contains(raw,"response row budget"):return "QUERY_RESULT_LIMIT"
@@ -232,7 +232,7 @@ func(r *queryJobRequest) validate()error{
  if r.Limit==0{r.Limit=50}
  if r.Limit<1||r.Limit>200||r.Offset<0||r.Offset>100000{return errors.New("invalid query page")}
  switch r.Operation{
- case "statistics","rankings":
+ case "statistics","rankings","log-count":
   if r.Dimension!=""||r.Offset!=0||r.TokenID!=0{return errors.New("invalid bundle options")}
  case "ranking":
   if _,ok:=groupKeys[r.Dimension];!ok{return errors.New("invalid dimension")}
@@ -242,7 +242,7 @@ func(r *queryJobRequest) validate()error{
  return nil
 }
 func(r queryJobRequest) shape()string{
- if r.Operation=="statistics"{return "statistics"}
+ if r.Operation=="statistics"||r.Operation=="log-count"{return r.Operation}
  token:="";if r.TokenID>0{token=strconv.FormatInt(r.TokenID,10)}
  return r.Operation+":"+r.Dimension+":"+strconv.Itoa(r.Limit)+":"+strconv.Itoa(r.Offset)+":"+token
 }
@@ -261,6 +261,7 @@ func(s *Server) computeJob(ctx context.Context,m Manifest,q Query,r queryJobRequ
   reportQueryPhase(work,"engine",0,0)
   switch r.Operation{
   case "statistics":return s.store.Statistics(work,m,q)
+  case "log-count":n,e:=s.store.CountLogs(work,m,q);return map[string]int64{"total":n},e
   case "rankings":return s.store.RankingBundle(work,m,q,r.Limit)
   default:return s.store.RankingPage(work,m,q,r.Dimension,r.Limit,r.Offset,r.TokenID)
   }
@@ -270,7 +271,7 @@ func(s *Server) startQueryJob(w http.ResponseWriter,r *http.Request){
  var req queryJobRequest
  if decode(w,r,&req)!=nil||req.validate()!=nil{fail(w,400,"INVALID_QUERY_JOB");return}
  q,m,e:=s.lookup(req.QueryID);if e!=nil{fail(w,409,e.Error());return}
- if q.Category!="common"{fail(w,400,"INVALID_QUERY_JOB");return}
+ if req.Operation!="log-count"&&q.Category!="common"{fail(w,400,"INVALID_QUERY_JOB");return}
  job,e:=s.jobs.StartWaiting(s.jobContext,s.cache.key(q,req.shape()),req.Operation,m.ID,5*time.Minute,func(ctx context.Context)(json.RawMessage,error){return s.computeJob(ctx,m,q,req)})
  if e!=nil{fail(w,429,"QUERY_QUEUE_FULL");return};writeJSON(w,202,job)
 }

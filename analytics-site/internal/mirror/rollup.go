@@ -15,6 +15,7 @@ import(
 const stateKeys="request_key,missing,user_id,username,token_id,token_name,group_name,model_name,channel_id,channel_name"
 const stateMetrics="quota,original_quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens,use_time_sum,use_time_count,local_errors,has_success"
 const stateColumns=stateKeys+","+stateMetrics
+const rankProjection="site,source_id,created_at,request_id,user_id,username,token_id,token_name,group_name,model_name,channel_id,channel_name,type,quota,original_quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens,use_time"
 
 // The finest exact merge grain is request identity plus the complete dimension
 // key. A request can change channel/model between attempts, so merging only
@@ -52,7 +53,7 @@ func(s *Store) buildDayStateParts(ctx context.Context,db *sql.DB,m *Manifest,day
  build=func(n,b int)error{
   if e:=ctx.Err();e!=nil{return e}
   if e:=checkFree(s.Root);e!=nil{return e}
-  base:=s.relationShard(*m,"common",dt.Unix(),dt.AddDate(0,0,1).Unix(),false,n,b)
+  base:=s.projectedRelation(*m,"common",dt.Unix(),dt.AddDate(0,0,1).Unix(),false,n,b,rankProjection)
   rel:=filepath.Join("immutable",m.ID,"rank-state",dayString,fmt.Sprintf("state-%04d-%04d.parquet",n,b))
   path:=filepath.Join(s.Root,rel)
   if e:=os.MkdirAll(filepath.Dir(path),0700);e!=nil{return e}
