@@ -1,6 +1,7 @@
 import React, {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import './style.css'
+import LogDetail from './LogDetail'
 
 const PREFIX='/api/analytics/v1'
 type Obj=Record<string,any>
@@ -58,10 +59,27 @@ function DataTable({rows=[],columns=[],onRow,actionLabel='详情',action}:any){
  if(!rows.length)return <Empty/>
  return <div className="scrollbar overflow-x-auto"><table><thead><tr>{columns.map((k:string)=><th key={k}>{labels[k]||k}</th>)}{(onRow||action)&&<th className="sticky right-0 bg-slate-50">操作</th>}</tr></thead><tbody>{rows.map((r:Obj,i:number)=><tr key={String(r.site||'')+':'+String(r.source_id||r.id||i)+':'+i}>{columns.map((k:string)=><td key={k} className="num max-w-[240px] truncate" title={String(r[k]??'')}>{displayCell(k,r[k])}</td>)}{(onRow||action)&&<td className="sticky right-0 bg-white"><button className="font-medium text-accent hover:underline" onClick={()=>onRow?onRow(r):action(r)}>{actionLabel}</button></td>}</tr>)}</tbody></table></div>
 }
-function Modal({title,children,onClose}:any){
- useEffect(()=>{const fn=(e:KeyboardEvent)=>{if(e.key==='Escape')onClose()};document.addEventListener('keydown',fn);return()=>document.removeEventListener('keydown',fn)},[onClose])
- return <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3" onMouseDown={e=>{if(e.target===e.currentTarget)onClose()}}><section role="dialog" aria-modal="true" aria-label={title} className="max-h-[90vh] w-full max-w-4xl overflow-hidden rounded-xl bg-white shadow-2xl"><header className="flex items-center justify-between border-b border-line p-4"><h3 className="font-semibold text-lg">{title}</h3><button aria-label="关闭" onClick={onClose} className="rounded p-2 hover:bg-slate-100"><Icon name="close"/></button></header><div className="max-h-[calc(90vh-70px)] overflow-auto p-5">{children}</div></section></div>
+function Modal({title,children,onClose,wide=false}:any){
+ const panel=useRef<HTMLElement|null>(null),closeRef=useRef<HTMLButtonElement|null>(null),onCloseRef=useRef(onClose)
+ onCloseRef.current=onClose
+ useEffect(()=>{
+  const previous=document.activeElement as HTMLElement|null,overflow=document.body.style.overflow
+  document.body.style.overflow='hidden';closeRef.current?.focus()
+  const fn=(e:KeyboardEvent)=>{
+   if(e.key==='Escape'){e.preventDefault();onCloseRef.current();return}
+   if(e.key!=='Tab'||!panel.current)return
+   const focusable=Array.from(panel.current.querySelectorAll<HTMLElement>('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex="0"]')).filter(el=>el.getClientRects().length>0)
+   if(!focusable.length)return
+   const first=focusable[0],last=focusable[focusable.length-1]
+   if(e.shiftKey&&(document.activeElement===first||!panel.current.contains(document.activeElement))){e.preventDefault();last.focus()}
+   else if(!e.shiftKey&&(document.activeElement===last||!panel.current.contains(document.activeElement))){e.preventDefault();first.focus()}
+  }
+  document.addEventListener('keydown',fn)
+  return()=>{document.removeEventListener('keydown',fn);document.body.style.overflow=overflow;previous?.focus()}
+ },[])
+ return <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-2 sm:p-4" onMouseDown={e=>{if(e.target===e.currentTarget)onClose()}}><section ref={panel} role="dialog" aria-modal="true" aria-label={title} className={'flex max-h-[calc(100dvh-16px)] w-full flex-col overflow-hidden rounded-xl bg-white shadow-2xl sm:max-h-[90dvh] '+(wide?'max-w-[1000px]':'max-w-4xl')}><header className="shrink-0 flex items-center justify-between border-b border-line px-4 py-3 sm:px-6"><h3 className="font-semibold text-lg">{title}</h3><button ref={closeRef} aria-label="关闭" onClick={onClose} className="rounded p-2 hover:bg-slate-100"><Icon name="close"/></button></header><div className="min-h-0 overflow-auto overscroll-contain p-4 sm:p-6">{children}</div></section></div>
 }
+
 function Login({onLogin}:any){
  const [password,setPassword]=useState(''),[err,setErr]=useState(''),[busy,setBusy]=useState(false)
  return <div className="min-h-screen bg-shell flex items-center justify-center p-5"><div className="w-full max-w-[430px]"><div className="mb-8 flex items-center gap-3 text-white"><div className="rounded-xl bg-teal-500 p-3"><Icon name="rank" size={25}/></div><div><div className="text-xl font-semibold tracking-tight">Analytics Site</div><p className="mt-1 text-xs text-slate-400">NEW API · 独立日志与分析中心</p></div></div><form className="space-y-5 rounded-2xl bg-white p-7 shadow-2xl" onSubmit={async e=>{e.preventDefault();setErr('');setBusy(true);try{await post('/login',{password});onLogin()}catch(e:any){setErr(e.message)}finally{setBusy(false)}}}><h1 className="text-2xl font-semibold">管理员登录</h1><p className="text-sm leading-relaxed text-muted">仅用于授权镜像站及隔离测试。分析数据与业务请求链路分离。</p><ErrorBanner message={err}/><Input label="管理员密码" type="password" value={password} onChange={setPassword} placeholder="输入部署时配置的密码"/><div className="pt-1"><button disabled={busy||!password} className="w-full rounded-lg bg-accent px-4 py-3 font-medium text-white">{busy?'登录中…':'登录分析中心'}</button></div><div className="flex items-center gap-2 text-xs text-muted"><Icon name="shield" size={15}/> 会话由服务端验证</div></form><p className="mt-5 text-center text-xs text-slate-400">Go · DuckDB · Parquet · Redis</p></div></div>
@@ -109,7 +127,7 @@ function App(){
  const [session,setSession]=useState<boolean|null>(null),[status,setStatus]=useState<Obj>({}),[page,setPage]=useState('overview'),[navOpen,setNavOpen]=useState(false)
  const [category,setCategory]=useState('common'),[preset,setPreset]=useState('7d'),[filters,setFilters]=useState<Obj>({}),[start,setStart]=useState(''),[end,setEnd]=useState(''),[query,setQuery]=useState<Obj|null>(null),[data,setData]=useState<Obj|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[toast,setToast]=useState('')
  const [dim,setDim]=useState('user'),[rankPage,setRankPage]=useState<Obj|null>(null),[rankOffset,setRankOffset]=useState(0),[cursorStack,setCursorStack]=useState<string[]>(['']),[pageSize,setPageSize]=useState(50),[modal,setModal]=useState<Obj|null>(null),[showColumns,setShowColumns]=useState(false),[selectedCols,setSelectedCols]=useState<Obj>({})
- const seq=useRef(0),active=useRef(false),initialized=useRef(false)
+ const seq=useRef(0),active=useRef(false),initialized=useRef(false),detailSeq=useRef(0)
  function reportError(msg:string){setError(msg);if(msg===errorNames.LOGIN_REQUIRED)setSession(false)}
  useEffect(()=>{api('/me').then(()=>setSession(true)).catch(()=>setSession(false))},[])
  async function reload(){try{const v=await api('/status');setStatus(v);return v}catch(e:any){if(e.status===401)setSession(false);else reportError(e.message);return null}}
@@ -135,7 +153,7 @@ function App(){
  }
  useEffect(()=>{if(session&&status?.snapshot?.snapshot_id&&!initialized.current){initialized.current=true;execute('overview','common',{filters:{}})}},[session,status?.snapshot?.snapshot_id])
  function navigate(next:string){
-  seq.current++;setBusy(false);setPage(next);setNavOpen(false);setError('');setQuery(null);setData(null);setFilters({});setRankPage(null);setModal(null);setCategory('common')
+  seq.current++;setBusy(false);setPage(next);setNavOpen(false);setError('');setQuery(null);setData(null);setFilters({});setRankPage(null);detailSeq.current++;setModal(null);setCategory('common')
   if(['overview','logs','rank'].includes(next)&&status?.snapshot?.snapshot_id)execute(next,'common',{filters:{}})
  }
  function switchCat(cat:string){setCategory(cat);setFilters({});execute('logs',cat,{filters:{}})}
@@ -148,9 +166,11 @@ function App(){
   try{if(offset===0&&!token&&data?.[d]){setRankPage(data[d]);setDim(d);setRankOffset(0);return}const r=await api('/queries/'+query.query_id+'/ranking?dimension='+d+'&limit='+pageSize+'&offset='+offset+(token?'&token_id='+token:''));if(ticket!==seq.current)return;if(token){setModal({title:'Token 模型使用明细',kind:'rank',rows:r.data.items})}else{setDim(d);setRankOffset(offset);setRankPage(r.data)}}catch(e:any){if(ticket===seq.current)reportError(e.message)}finally{if(ticket===seq.current)setBusy(false)}
  }
  async function detail(row:Obj){
-  if(!query)return;setModal({title:'日志详情',kind:'loading'})
-  try{const args=new URLSearchParams({id:String(row.id),site:row.site,source_id:String(row.source_id)});const r=await api('/queries/'+query.query_id+'/detail?'+args);setModal({title:'日志详情 · '+row.id,kind:'detail',row:r.data})}catch(e:any){setModal({title:'日志详情',kind:'error',error:e.message})}
+  if(!query)return;const ticket=++detailSeq.current;setModal({title:'日志详情 · '+row.id,kind:'loading',wide:true})
+  try{const args=new URLSearchParams({id:String(row.id),site:row.site,source_id:String(row.source_id)});const r=await api('/queries/'+query.query_id+'/detail?'+args);if(ticket===detailSeq.current)setModal({title:'日志详情 · '+row.id,kind:'detail',row:r.data,category:query.query?.category||category,wide:true})}catch(e:any){if(ticket===detailSeq.current)setModal({title:'日志详情',kind:'error',error:e.message,wide:true})}
  }
+ function closeModal(){detailSeq.current++;setModal(null)}
+ async function copyLogField(value:string){try{await navigator.clipboard.writeText(value);setToast('已复制')}catch{setToast('浏览器不允许复制，请选中文字手动复制')}}
  async function openError(code:string){
   if(!query)return;setModal({title:code==='stream_error'?'流异常 · IP 分布':'HTTP '+code+' · IP 分布',kind:'loading'})
   try{const r=await api('/queries/'+query.query_id+'/error-ips?code='+encodeURIComponent(code));setModal({title:'错误分析 · '+code,kind:'ips',code,rows:r.data})}catch(e:any){setModal({title:'错误分析',kind:'error',error:e.message})}
@@ -170,7 +190,7 @@ function App(){
  {page==='settings'&&<Settings status={status} reload={reload} reportError={reportError} toast={setToast}/>}
  <footer className="flex flex-wrap justify-between gap-2 border-t border-line pt-4 text-xs text-muted"><span>Analytics Site · 独立镜像测试版</span><span>Go / DuckDB / Parquet / Redis · 不回退 PG 查询</span></footer></div></main>
  {toast&&<div role="status" className="fixed right-4 bottom-5 z-[60] flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 shadow-lg text-emerald-800"><Icon name="check"/>{toast}</div>}
- {modal&&<Modal title={modal.title} onClose={()=>setModal(null)}>{modal.kind==='loading'?<Loading/>:modal.kind==='error'?<ErrorBanner message={modal.error}/>:modal.kind==='ips'?<DataTable rows={modal.rows} columns={['ip','error_count','success_count']} actionLabel="日志下钻" action={errorLogs}/>:modal.kind==='error-logs'?<DataTable rows={modal.rows} columns={['created_at','username','model_name','status_code','ip','request_id']}/>:modal.kind==='rank'?<DataTable rows={modal.rows} columns={['model_name',...rankMetrics]}/>:<><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{Object.entries(modal.row||{}).filter(([k])=>k!=='detail').map(([k,v])=><div key={k} className="rounded-lg border border-line p-3"><div className="text-xs text-muted">{labels[k]||k}</div><div className="mt-1 break-all text-sm">{displayCell(k,v)}</div></div>)}</div><div className="mt-5 flex justify-between items-center"><h4 className="font-medium">结构化详情（字段白名单）</h4><Btn icon="copy" onClick={async()=>{try{await navigator.clipboard.writeText(JSON.stringify(modal.row,null,2));setToast('已复制')}catch{setToast('浏览器不允许复制')}}}>复制</Btn></div><pre className="mt-3 max-h-[35vh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-slate-950 p-4 text-xs leading-6 text-slate-200">{(()=>{try{return JSON.stringify(JSON.parse(modal.row?.detail||'{}'),null,2)}catch{return modal.row?.detail||'—'}})()}</pre></>}</Modal>}
+ {modal&&<Modal title={modal.title} onClose={closeModal} wide={modal.wide||modal.kind==='detail'}>{modal.kind==='loading'?<Loading/>:modal.kind==='error'?<ErrorBanner message={modal.error}/>:modal.kind==='ips'?<DataTable rows={modal.rows} columns={['ip','error_count','success_count']} actionLabel="日志下钻" action={errorLogs}/>:modal.kind==='error-logs'?<DataTable rows={modal.rows} columns={['created_at','username','model_name','status_code','ip','request_id']}/>:modal.kind==='rank'?<DataTable rows={modal.rows} columns={['model_name',...rankMetrics]}/>:<LogDetail row={modal.row||{}} category={modal.category} onCopy={copyLogField}/></Modal>}
  </div>
 }
 createRoot(document.getElementById('root')!).render(<App/>)
