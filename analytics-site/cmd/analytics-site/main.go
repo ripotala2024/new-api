@@ -1,4 +1,4 @@
-// P1B offline executable: no serve command, no PostgreSQL connector.
+// Independent analytics mirror-test executable; explicit serve mode only.
 package main
 
 import (
@@ -14,14 +14,17 @@ import (
 	"github.com/QuantumNous/new-api/analytics-site/internal/config"
 	"github.com/QuantumNous/new-api/analytics-site/internal/engine"
 	"github.com/QuantumNous/new-api/analytics-site/internal/limits"
+	"github.com/QuantumNous/new-api/analytics-site/internal/mirror"
 	"github.com/QuantumNous/new-api/analytics-site/internal/snapshot"
 )
 
 func run()error{
 	runtime.GOMAXPROCS(1)
-	if len(os.Args)!=2{return fmt.Errorf("usage: analytics-site check|smoke (offline only)")}
+	if len(os.Args)!=2{return fmt.Errorf("usage: analytics-site check|smoke|serve (explicit isolated mode)")}
 	cfg,err:=config.Load();if err!=nil{return err}
 	switch os.Args[1]{
+	case "serve":
+		return mirror.Serve(cfg,portalAssets())
 	case "check":
 		return json.NewEncoder(os.Stdout).Encode(cfg)
 	case "smoke":
@@ -42,7 +45,7 @@ func run()error{
 		if err=cache.Smoke(ctx,url);err!=nil{return err}
 		fmt.Println("PASS synthetic Parquet/manifest/delta/paced-copy/Redis smoke; NOT a production or scale acceptance")
 		return nil
-	default:return fmt.Errorf("unsupported command: P1 has no online server")
+	default:return fmt.Errorf("unsupported command")
 	}
 }
 func main(){if err:=run();err!=nil{fmt.Fprintln(os.Stderr,err);os.Exit(1)}}

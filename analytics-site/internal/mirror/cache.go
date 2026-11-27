@@ -1,0 +1,51 @@
+package mirror
+import(
+ "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
+ "errors"
+ "sync/atomic"
+ "time"
+ "github.com/go-redis/redis/v8"
+ "golang.org/x/sync/singleflight"
+)
+type ResultCache struct{
+ client *redis.Client
+ prefix string
+ group singleflight.Group
+ hits atomic.Int64
+ misses atomic.Int64
+ failures atomic.Int64
+}
+func NewResultCache(ctx context.Context,url,namespace string)(*ResultCache,error){
+ if url==""||namespace==""{return nil,errors.New("Redis URL and isolated cache namespace required")}
+ opt,e:=redis.ParseURL(url);if e!=nil{return nil,errors.New("invalid Redis configuration")}
+ opt.PoolSize=4;opt.MaxRetries=0;opt.DialTimeout=3*time.Second;opt.ReadTimeout=2*time.Second;opt.WriteTimeout=2*time.Second
+ c:=redis.NewClient(opt);if e=c.Ping(ctx).Err();e!=nil{c.Close();return nil,errors.New("required Redis connection failed")}
+ h:=sha256.Sum256([]byte(namespace))
+ return &ResultCache{client:c,prefix:"analytics:mirror:v1:"+hex.EncodeToString(h[:8])+":"},nil
+}
+func(c *ResultCache) Close(){_ = c.client.Close()}
+func(c *ResultCache) Health(ctx context.Context)bool{return c.client.Ping(ctx).Err()==nil}
+func(c *ResultCache) Metrics()map[string]int64{return map[string]int64{"hits":c.hits.Load(),"misses":c.misses.Load(),"failures":c.failures.Load()}}
+func(c *ResultCache) key(q Query,shape string)string{
+ b,_:=json.Marshal(struct{Q Query;Rule,Scope,Shape string}{q,RuleVersion,"admin-v1",shape});h:=sha256.Sum256(b);return c.prefix+hex.EncodeToString(h[:])
+}
+func(c *ResultCache) Get(ctx context.Context,q Query,shape string,fn func(context.Context)(any,error))([]byte,error){
+ key:=c.key(q,shape)
+ if b,e:=c.client.Get(ctx,key).Bytes();e==nil&&json.Valid(b){c.hits.Add(1);return b,nil}else if e!=nil&&e!=redis.Nil{c.failures.Add(1)}
+ c.misses.Add(1)
+ // Owner uses a bounded independent context; cancellation of one waiter
+ // cannot abort the same query requested by another waiter.
+ result:=c.group.DoChan(key,func()(any,error){
+  job,cancel:=context.WithTimeout(context.Background(),25*time.Second);defer cancel()
+  if b,e:=c.client.Get(job,key).Bytes();e==nil&&json.Valid(b){return b,nil}
+  v,e:=fn(job);if e!=nil{return nil,e}
+  b,e:=json.Marshal(v);if e!=nil{return nil,e}
+  if len(b)>2*1024*1024{return nil,errors.New("result exceeds cache response budget")}
+  if e=c.client.Set(job,key,b,10*time.Minute).Err();e!=nil{c.failures.Add(1)}
+  return b,nil
+ })
+ select{case <-ctx.Done():return nil,ctx.Err();case r:=<-result:if r.Err!=nil{return nil,r.Err};return r.Val.([]byte),nil}
+}
