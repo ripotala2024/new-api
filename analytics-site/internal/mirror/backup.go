@@ -8,8 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/xml"
-	"errors"
+		"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -143,16 +142,9 @@ func (s *Store) pinBackupManifest(ctx context.Context, id string) (Manifest, err
 	if id == "" || id == "latest" {
 		return s.active, nil
 	}
-	m, ok := s.versions[id]
-	if !ok {
-		return Manifest{}, errors.New("SNAPSHOT_EXPIRED")
-	}
-	if !s.verified[id] {
-		base, err := snapshot.LoadID(s.Root, id)
-		if err != nil {
-			return Manifest{}, errors.New("historical snapshot verification failed")
-		}
-		m.Manifest = base
+	m, err := s.Version(id)
+	if err != nil {
+		return Manifest{}, err
 	}
 	return m, nil
 }
@@ -178,6 +170,13 @@ func (s *Store) Backup(ctx context.Context, cfg BackupConfig, snapshotID string)
 	if err != nil {
 		return result, err
 	}
+	archiveName := fmt.Sprintf("analytics-site-%s-%s.tar.gz", m.ID, backupID)
+	namedArchive := filepath.Join(filepath.Dir(archive), archiveName)
+	if err := os.Rename(archive, namedArchive); err != nil {
+		_ = os.Remove(archive)
+		return result, err
+	}
+	archive = namedArchive
 	defer os.Remove(archive)
 	stat, err := os.Stat(archive)
 	if err != nil {
@@ -678,11 +677,14 @@ func BackupCLI(ctx context.Context, args []string, out io.Writer) error {
 		return json.NewEncoder(out).Encode(manifest)
 	}
 	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
+	if len(args) > 0 && args[0] == "create" {
+		args = args[1:]
+	}
 	snapshotID := fs.String("snapshot", "latest", "snapshot id or latest")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() > 0 && fs.Arg(0) != "create" {
+	if fs.NArg() > 0 {
 		return errors.New("usage: analytics-site backup [create] [--snapshot latest|<id>]")
 	}
 	cfg, err := LoadBackupConfig()
@@ -710,6 +712,3 @@ func BackupCLI(ctx context.Context, args []string, out io.Writer) error {
 	return json.NewEncoder(out).Encode(record)
 }
 
-// Keep encoding/xml linked in this file so future multipart support can parse
-// S3 CompleteMultipartUpload without changing the public configuration shape.
-var _ = xml.Name{}
