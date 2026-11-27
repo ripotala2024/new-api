@@ -30,7 +30,6 @@ import {
   renderQuota,
   renderNumber,
   getLogOther,
-  hasVerifiedUpstreamUsage,
   copy,
   renderClaudeLogContent,
   renderLogContent,
@@ -742,7 +741,7 @@ export const useLogsData = () => {
           ),
         });
       }
-      if (isAdminUser && other?.stream_status && !hasVerifiedUpstreamUsage(other)) {
+      if (isAdminUser && other?.stream_status) {
         const ss = other.stream_status;
         const isOk = ss.status === 'ok';
         const statusLabel = isOk ? '✓ ' + t('正常') : '✗ ' + t('异常');

@@ -47,7 +47,6 @@ import { cn } from '@/lib/utils'
 import type { UsageLog } from '../../data/schema'
 import {
   parseLogOther,
-  hasVerifiedUpstreamUsage,
   getParamOverrideActionLabel,
   parseAuditLine,
   decodeBillingExprB64,
@@ -1117,7 +1116,6 @@ export function DetailsDialog(props: DetailsDialogProps) {
 
         {/* Stream status details (admin only) */}
         {props.isAdmin &&
-          !hasVerifiedUpstreamUsage(other) &&
           other?.stream_status &&
           other.stream_status.status !== 'ok' && (
             <DetailSection label={t('Stream Status')}>
