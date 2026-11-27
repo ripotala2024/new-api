@@ -8,7 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-		"errors"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -21,7 +21,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
 )
 
 const (
@@ -43,10 +42,11 @@ type BackupConfig struct {
 	S3SecretKey   string `json:"-"`
 	S3SessionToken string `json:"-"`
 	S3PathStyle   bool   `json:"s3_path_style,omitempty"`
+	StagingDir    string `json:"-"`
 }
 
 func LoadBackupConfig() (BackupConfig, error) {
-	c := BackupConfig{Target: strings.ToLower(strings.TrimSpace(os.Getenv("ANALYTICS_BACKUP_TARGET"))), LocalDir: os.Getenv("ANALYTICS_BACKUP_LOCAL_DIR"), S3Endpoint: strings.TrimRight(strings.TrimSpace(os.Getenv("ANALYTICS_BACKUP_S3_ENDPOINT")), "/"), S3Bucket: strings.TrimSpace(os.Getenv("ANALYTICS_BACKUP_S3_BUCKET")), S3Prefix: strings.Trim(os.Getenv("ANALYTICS_BACKUP_S3_PREFIX"), "/"), S3Region: strings.TrimSpace(os.Getenv("ANALYTICS_BACKUP_S3_REGION")), S3AccessKey: os.Getenv("ANALYTICS_BACKUP_S3_ACCESS_KEY"), S3SecretKey: os.Getenv("ANALYTICS_BACKUP_S3_SECRET_KEY"), S3SessionToken: os.Getenv("ANALYTICS_BACKUP_S3_SESSION_TOKEN")}
+	c := BackupConfig{Target: strings.ToLower(strings.TrimSpace(os.Getenv("ANALYTICS_BACKUP_TARGET"))), LocalDir: os.Getenv("ANALYTICS_BACKUP_LOCAL_DIR"), S3Endpoint: strings.TrimRight(strings.TrimSpace(os.Getenv("ANALYTICS_BACKUP_S3_ENDPOINT")), "/"), S3Bucket: strings.TrimSpace(os.Getenv("ANALYTICS_BACKUP_S3_BUCKET")), S3Prefix: strings.Trim(os.Getenv("ANALYTICS_BACKUP_S3_PREFIX"), "/"), StagingDir: strings.TrimSpace(os.Getenv("ANALYTICS_BACKUP_STAGING_DIR")), S3Region: strings.TrimSpace(os.Getenv("ANALYTICS_BACKUP_S3_REGION")), S3AccessKey: os.Getenv("ANALYTICS_BACKUP_S3_ACCESS_KEY"), S3SecretKey: os.Getenv("ANALYTICS_BACKUP_S3_SECRET_KEY"), S3SessionToken: os.Getenv("ANALYTICS_BACKUP_S3_SESSION_TOKEN")}
 	if c.Target == "" {
 		c.Target = "none"
 	}
@@ -158,6 +158,12 @@ func (s *Store) Backup(ctx context.Context, cfg BackupConfig, snapshotID string)
 	}
 	if cfg.Target == "none" {
 		return result, errors.New("BACKUP_NOT_CONFIGURED")
+	}
+	if cfg.StagingDir == "" {
+		cfg.StagingDir = filepath.Join(s.Root, ".backup-staging")
+	}
+	if !filepath.IsAbs(cfg.StagingDir) {
+		return result, errors.New("ANALYTICS_BACKUP_STAGING_DIR must be an absolute directory")
 	}
 	m, err := s.pinBackupManifest(ctx, snapshotID)
 	if err != nil {
@@ -317,11 +323,16 @@ func createBackupArchive(ctx context.Context, cfg BackupConfig, backupID, snapsh
 		return "", index, err
 	}
 	manifestBytes = append(manifestBytes, '\n')
-	// Always stage outside the destination. For a local target the final
-	// archive is copied into the configured directory and the staging file is
-	// removed; staging in that same directory would make cleanup delete the
-	// committed archive after a successful copy.
-	tempDir := os.TempDir()
+	// Stage on the analytics data volume so a small container /tmp tmpfs does
+	// not cap archive size. The staging directory is outside the manifest
+	// inventory and is removed after upload or local atomic copy.
+	tempDir := cfg.StagingDir
+	if tempDir == "" {
+		tempDir = os.TempDir()
+	}
+	if err := os.MkdirAll(tempDir, 0700); err != nil {
+		return "", index, err
+	}
 	if cfg.Target == "local" {
 		if err := os.MkdirAll(cfg.LocalDir, 0700); err != nil {
 			return "", index, err
