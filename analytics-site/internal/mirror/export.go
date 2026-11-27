@@ -3,7 +3,6 @@ import(
  "context"
  "database/sql"
  "encoding/csv"
- "encoding/json"
  "errors"
  "fmt"
  "io"
@@ -16,20 +15,14 @@ type Currency struct{QuotaPerUnit,Rate float64;Symbol string;Tokens bool}
 func(c Currency)amount(usd float64)string{if c.Tokens{return fmt.Sprintf("%.2f",usd*c.QuotaPerUnit)};return fmt.Sprintf("%s%.6f",c.Symbol,usd*c.Rate)}
 func safeCell(v string)string{trim:=strings.TrimLeft(v," \t\r\n");if strings.HasPrefix(trim,"=")||strings.HasPrefix(trim,"+")||strings.HasPrefix(trim,"-")||strings.HasPrefix(trim,"@"){return "'"+v};return v}
 func csvRow(r Record,c Currency)[]string{
- d:=map[string]any{};_ = json.Unmarshal([]byte(textValue(r["detail"])),&d)
+ d:=detailFields(r)
  n:=func(k string)string{return strconv.FormatInt(intValue(r[k]),10)};txt:=func(k string)string{return safeCell(textValue(r[k]))}
  typ:=map[int64]string{1:"充值",2:"消费",3:"管理",4:"系统",5:"错误",6:"退款"}[intValue(r["type"])];if typ==""{typ="未知"}
  channel:="";if id:=intValue(r["channel_id"]);id!=0{channel=strconv.FormatInt(id,10);if name:=textValue(r["channel_name"]);name!=""{channel=name+"("+channel+")"}}
- ratio:=number(d,"user_group_ratio");if ratio<=0{ratio=number(d,"group_ratio")};rt:="";if ratio>0{rt=fmt.Sprintf("%.2f",ratio)}
- input,output,crs,cws,original:="","","","",""
- if _,ok:=d["model_price"];ok&&number(d,"model_price")<0&&number(d,"model_ratio")>0{
-  prompt:=floatValue(r["prompt_tokens"]);cached:=floatValue(r["cache_tokens"]);created:=floatValue(r["cache_creation_tokens"])
-  claude,_:=d["claude"].(bool);if !claude&&textValue(d["usage_semantic"])!="anthropic"{prompt-=cached+created;if prompt<0{prompt=0}}
-  price:=number(d,"model_ratio")*2;in:=prompt/1e6*price;out:=floatValue(r["completion_tokens"])/1e6*price*number(d,"completion_ratio");input=c.amount(in*ratio);output=c.amount(out*ratio)
-  cr,cw:=0.0,0.0;if cached>0&&number(d,"cache_ratio")>0{cr=cached/1e6*price*number(d,"cache_ratio");crs=c.amount(cr*ratio)};if created>0&&number(d,"cache_creation_ratio")>0{cw=created/1e6*price*number(d,"cache_creation_ratio");cws=c.amount(cw*ratio)};original=c.amount(in+out+cr+cw)
- }
+ billing:=explainBilling(r,c)
+ input,output,crs,cws,original,rt:=billingCSV(billing,c)
  frt:="";if f:=number(d,"frt");f>0{frt=fmt.Sprintf("%.2f",f/1000)};stream:="否";if v,ok:=r["is_stream"].(bool);ok&&v{stream="是"}
- return []string{time.Unix(intValue(r["created_at"]),0).In(tz).Format("2006-01-02 15:04:05"),safeCell(channel),txt("username"),txt("token_name"),txt("group_name"),typ,txt("model_name"),safeCell(textValue(d["upstream_model_name"])),n("prompt_tokens"),n("completion_tokens"),n("cache_tokens"),n("cache_creation_tokens"),c.amount(floatValue(r["quota"])/c.QuotaPerUnit),input,output,crs,cws,original,rt,txt("use_time"),frt,stream,txt("ip"),txt("request_id")}
+ return []string{time.Unix(intValue(r["created_at"]),0).In(tz).Format("2006-01-02 15:04:05"),safeCell(channel),txt("username"),txt("token_name"),txt("group_name"),typ,txt("model_name"),safeCell(textValue(d["upstream_model_name"])),n("prompt_tokens"),n("completion_tokens"),n("cache_tokens"),n("cache_creation_tokens"),billing.RecordedDisplay,input,output,crs,cws,original,rt,txt("use_time"),frt,stream,txt("ip"),txt("request_id")}
 }
 func(s *Store) Export(ctx context.Context,m Manifest,q Query,w io.Writer,c Currency)error{
  if q.Category!="common"||c.QuotaPerUnit<=0||c.Rate<=0{return errors.New("invalid CSV configuration")}

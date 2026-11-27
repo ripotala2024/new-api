@@ -4,11 +4,14 @@ package mirror
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
+	"unicode/utf8"
 	"strings"
 	"time"
 )
@@ -90,8 +93,36 @@ func safeDetail(r *Row,includeText bool)error{
 	var other map[string]any
 	_ = json.Unmarshal([]byte(r.RawOther),&other)
 	// Explicit scalar allowlist, not arbitrary request/response/headers/private_data.
-	for _,k:=range []string{"cache_tokens","cache_creation_tokens","cache_creation_tokens_5m","cache_creation_tokens_1h","model_ratio","completion_ratio","group_ratio","user_group_ratio","cache_ratio","cache_creation_ratio","model_price","usage_semantic","claude","upstream_model_name","frt","billing_mode","billing_source","matched_tier","reasoning_effort","status_code","subscription_plan_title","subscription_id","subscription_consumed","request_path","usage_backfill_status"} {
+	for _,k:=range []string{"cache_tokens","cache_creation_tokens","cache_creation_tokens_5m","cache_creation_tokens_1h","cache_creation_ratio_5m","cache_creation_ratio_1h","cache_write_tokens","input_tokens_total","model_ratio","completion_ratio","group_ratio","user_group_ratio","cache_ratio","cache_creation_ratio","model_price","usage_semantic","claude","upstream_model_name","frt","billing_mode","billing_source","matched_tier","reasoning_effort","status_code","subscription_plan_title","subscription_id","subscription_consumed","subscription_pre_consumed","subscription_post_delta","wallet_quota_deducted","request_path","usage_backfill_status","image","image_ratio","image_output","web_search","web_search_call_count","web_search_price","file_search","file_search_call_count","file_search_price","audio_input_seperate_price","audio_input_token_count","audio_input_price","image_generation_call","image_generation_call_price"} {
 		switch v:=other[k].(type){case float64,bool:m[k]=v;case string:m[k]=scrub(v)}
+	}
+	// Preserve only narrowly scoped diagnostic and pricing metadata. Never
+	// persist arbitrary admin_info, upstream key data, headers or stream errors.
+	if other["billing_mode"]=="tiered_expr" {
+		if raw,ok:=other["expr_b64"].(string);ok&&len(raw)<=8192{
+			if decoded,e:=base64.StdEncoding.DecodeString(raw);e==nil&&utf8.Valid(decoded){m["billing_expression"]=scrub(string(decoded))}
+		}
+	}
+	if admin,ok:=other["admin_info"].(map[string]any);ok{
+		if route,ok:=admin["use_channel"].([]any);ok{
+			ids:=[]int64{}
+			for _,entry:=range route{
+				if len(ids)>=32{break}
+				switch v:=entry.(type){
+				case string:if n,e:=strconv.ParseInt(v,10,64);e==nil&&n>0{ids=append(ids,n)}
+				case float64:if n:=tokenCount(v);n!=nil&&*n>0{ids=append(ids,*n)}
+				}
+			}
+			if len(ids)>0{m["route_channels"]=ids}
+		}
+		if pricing,ok:=admin["reconciliation_pricing"].(map[string]any);ok{
+			for _,key:=range []string{"OtherRatios","other_ratios"}{if ratios,ok:=pricing[key].(map[string]any);ok&&len(ratios)>0{m["has_other_ratios"]=true}}
+		}
+		if v,ok:=admin["billing_settlement_status"].(string);ok{m["billing_settlement_status"]=scrub(v)}
+	}
+	if stream,ok:=other["stream_status"].(map[string]any);ok{
+		for _,key:=range []string{"status","end_reason"}{if v,ok:=stream[key].(string);ok{m["stream_"+key]=scrub(v)}}
+		if v,ok:=stream["error_count"].(float64);ok{m["stream_error_count"]=v}
 	}
 	for _,k:=range []string{"progress","code","submit_time","start_time","finish_time","status","state","action","platform","fail_reason","upstream_model_name","origin_model_name","image_url","video_url","prompt","description"}{
 		switch v:=r.RawDetail[k].(type){

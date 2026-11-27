@@ -57,7 +57,12 @@ def check():
     next_page=get(q,"logs",{"limit":2,"cursor":page["next_cursor"]})["data"]
     assert len(next_page["items"])==2,next_page
     detail=get(q,"detail",{k:page["items"][0][k] for k in ("id","site","source_id")})["data"]
-    assert "detail" in detail
+    assert "detail" in detail and detail["category"]=="common"
+    charged=next(row for row in next_page["items"]+page["items"] if row["id"]==2)
+    charged_detail=get(q,"detail",{k:charged[k] for k in ("id","site","source_id")})["data"]
+    assert charged_detail["billing"]["recorded_quota"]==10,charged_detail
+    assert charged_detail["billing"]["mode"]=="ratio" and charged_detail["billing"]["status"]=="different",charged_detail
+    assert abs(charged_detail["billing"]["recomputed_quota"]-728)<1e-6,charged_detail
     stats=get(q,"statistics")["data"]
     assert stats["quota"]==15 and stats["total"]==2 and stats["unknown_count"]==1,stats
     rankings=get(q,"rankings")["data"]

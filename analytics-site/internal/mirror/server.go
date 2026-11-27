@@ -180,7 +180,12 @@ func(s *Server) query(w http.ResponseWriter,r *http.Request){
  case "logs":data,e=s.store.List(ctx,m,q,limit,values.Get("cursor"))
  case "detail":
   id,_:=strconv.ParseInt(values.Get("id"),10,64);src,_:=strconv.ParseInt(values.Get("source_id"),10,64)
-  data,e=s.store.Detail(ctx,m,q,id,values.Get("site"),src)
+  row,err:=s.store.Detail(ctx,m,q,id,values.Get("site"),src);e=err
+  if e==nil{
+   row["category"]=q.Category
+   if q.Category=="common"{row["billing"]=explainBilling(row,s.opt.Currency)}
+   data=row
+  }
  case "statistics","rankings","ranking":
   shape:=operation+":"+values.Get("dimension")+":"+strconv.Itoa(limit)+":"+strconv.Itoa(offset)+":"+values.Get("token_id")
   if operation=="statistics"{shape="statistics"}
