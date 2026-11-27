@@ -1,7 +1,8 @@
-# Analytics Site 旁路日志与分析服务设计（V1.0 · 已确认方向，待实施审批）
+# Analytics Site 旁路日志与分析服务设计（V1.1 · 架构与补充资源决策已确认，待实施审批）
 
 - 日期：2026-11-27
-- 决策状态：用户已确认九项架构决策，并追加完整日志迁移、可配置同步周期和低资源/限速约束；未批准实施、上线或旧接口下线。
+- 决策状态：用户已确认九项架构决策及完整日志迁移、可配置同步周期，并正式确认 4 MB/s、analytics-site 1 CPU/1GiB（Redis 独立核算）、应用层可调限速 + 宿主支持时启用硬限速；未批准实施、上线或旧接口下线。
+- V1.1 修订：2026-11-27，基于 V1.0 提交 4414ce8a3e3a71134b82643c24870fbc223c7a1d，仅落实三项补充决策及关联参数、验收口径。
 - 基线：PR #15（原 #12），feat/ranking-duckdb-lab，审查 HEAD cdf1d244b3bd04093be59aaff1de27edee1e5b85。
 - 本次仅文档；不修改 main、不合并 PR、不实现在线 API/Portal、不连接生产 PG。
 - 本文覆盖 Phase 3 后的正式服务设计；历史实验及原设计 §13 保留为验证基线。与原讨论不同的 Redis、Parquet、单 PG、时区和资源约束，以本文为准。
@@ -21,9 +22,13 @@
 | A09 | 离线实验和 Go 基础并行，分阶段门禁 | 规模、正确性、资源验证先于在线实现/切换 |
 | A10 | 日志查询全面迁移，最终关闭旧重型查询路径 | 不仅隐藏菜单；写日志、业务扣费、用量修正、归档接收不迁移 |
 | A11 | 后台可调同步间隔，默认 120 秒，可设 180 秒 | 修正窗口仍默认 300 秒；上轮未结束不堆积，不漏游标 |
-| A12 | analytics-site 容器以 1 vCPU / 1 GiB 为硬部署预算和验收条件；后台可调同步吞吐/IOPS | 资源不足优先延迟任务和显式降级，不静默增配、近似或回退 PG |
+| A12 | analytics-site 容器以 1 vCPU / 1 GiB 为硬部署预算和验收条件，Redis 独立核算 | 资源不足优先延迟任务和显式降级，不静默增配、近似或回退 PG；Redis 仍为必需依赖 |
+| A13 | 同步磁盘读写合计默认 4 MB/s（4,000,000 B/s），后台可调吞吐/IOPS | 以字节为单位存储，明确 MB/s 与 Mbps 区别；应用层软预算须经实测 |
+| A14 | 应用层可调限速必需，宿主支持时启用硬限速 | 硬限制不可用不单独构成上线阻塞；必须明确标记仅软限速、告警并纳入验收风险评估；不豁免其他生产门禁 |
 
-**本轮未明确授权的建议/待确认项**：限速中的 4Mbps 按字面暂定义为 4 Mbit/s = 500,000 B/s（0.5 MB/s）应用层读写合计软预算；若用户本意是 4 MB/s，则改为 4,000,000 B/s（8 倍）。UI 必须显示单位和换算；物理 IOPS 暂建议总预算 100 ops/s 作为实测起点（非已批准数值）；宿主硬限速能力需现场核验。Redis 独立容器的资源不计入 analytics-site 的 1C1GiB；是否要求整个服务组同一预算待确认。保留天数、权限接入方式、历史回扫 SLA、冷查询目标/分页上限均待测试/确认；不因此阻断本文设计，但不得假定为最终生产参数。
+**补充决策已确认**：4 MB/s = 4,000,000 B/s（32 Mbit/s，十进制 MB），是后台同步读写合计的默认应用层软预算，而非每方向各 4 MB/s；analytics-site 的 1C1GiB 不包含独立 Redis 资源；应用层可调限速必需，支持的宿主同时启用硬限速。以上三项不再列为待决策。
+
+**尚待确认/实测**：应用层 I/O 操作预算暂建议合计 100 ops/s（非已批准数值，非物理 IOPS 保证）；物理 IOPS 限额、读写分配及宿主/存储实际支持能力待验证。Redis 独立配额、保留天数、权限接入方式、历史回扫 SLA、冷查询目标/分页上限仍待测试/确认；不得假定为最终生产参数。
 
 ## 2. 证据与边界
 
@@ -175,7 +180,7 @@ Portal：经营总览、分类排行、日志查询（四个分类）、数据�
 
 ## 9. 1C1GiB 运行与 I/O 预算
 
-低资源是验收约束，不是已验证结论。DuckDB buffer memory_limit 不是进程 RSS 限制（native 聚合状态、Go heap、页缓存也占 cgroup）。第一版在 1 CPU/1GiB cgroup 下测；Redis 必需但独立限额。初始建议 threads=1、GOMAXPROCS=1、DuckDB memory_limit=400MB（按实测在约 300–500MB 调整）、GOMEMLIMIT=160MiB（软目标）、小 L1 <=16MiB、单个共享 DuckDB 实例与有界重任务队列（同步/冷查询/导出/compaction 共同预算），重任务并发 1。热 Redis 查询及状态请求不等待重任务；冷查询按 chunk/短任务让出调度，长查询显式排队/取消。保证旧 snapshot 逻辑可读不等于冷查询在单核下不排队。流式 PG 批次起步 500–2000 行或字节上限先到、禁止无界 Go slice；局部 rollup、增量文件、分区裁剪；必要时 spill 到受限 PVC，不在内存盘溢写。监控 cgroup memory.current/peak/events 与 RSS、Go heap/native、页缓存、CPU throttling，达到预警降并发/批次、停止低优先级任务；OOM 不作为正常控制机制。
+低资源是验收约束，不是已验证结论。DuckDB buffer memory_limit 不是进程 RSS 限制（native 聚合状态、Go heap、页缓存也占 cgroup）。第一版在 analytics-site 专属 1 CPU/1GiB cgroup 下测；Redis 必需、独立限额及监控，不计入 analytics-site 的 1C1GiB（不得将此解释为整个部署只占 1C1GiB）。初始建议 threads=1、GOMAXPROCS=1、DuckDB memory_limit=400MB（按实测在约 300–500MB 调整）、GOMEMLIMIT=160MiB（软目标）、小 L1 <=16MiB、单个共享 DuckDB 实例与有界重任务队列（同步/冷查询/导出/compaction 共同预算），重任务并发 1。热 Redis 查询及状态请求不等待重任务；冷查询按 chunk/短任务让出调度，长查询显式排队/取消。保证旧 snapshot 逻辑可读不等于冷查询在单核下不排队。流式 PG 批次起步 500–2000 行或字节上限先到、禁止无界 Go slice；局部 rollup、增量文件、分区裁剪；必要时 spill 到受限 PVC，不在内存盘溢写。监控 cgroup memory.current/peak/events 与 RSS、Go heap/native、页缓存、CPU throttling，达到预警降并发/批次、停止低优先级任务；OOM 不作为正常控制机制。
 
 ### 9.1 后台可调整配置（初始值候选）
 
@@ -184,7 +189,8 @@ Portal：经营总览、分类排行、日志查询（四个分类）、数据�
 | sync.interval_seconds | 120；可配置 180，建议允许 60–3600，修改下轮生效 |
 | sync.correction_window_seconds | 300，可配且不能小于已批准最小覆盖 |
 | sync.history_scan_schedule/range | 低峰、分区限额；具体范围待验证 |
-| sync.io_budget_bytes_per_sec | 500000（按用户 4 Mbps 字面值，待确认单位；UI 支持 Mbit/s、MB/s 明确换算） |
+| sync.io_budget_bytes_per_sec | 4000000（已确认默认值：4 MB/s，同步读写合计；后台可调，UI 明确单位） |
+| sync.io_limit_mode | 应用层软限速必需；宿主支持时同时启用硬限速，展示实际生效状态 |
 | sync.io_budget_ops_per_sec | 建议 100 合计应用 I/O 操作/s，需用户确认并测；不冒充物理 IOPS |
 | sync.pg_read_bytes_per_sec / pg_rows_per_sec | 独立 PG 拉取/行速率可配，与本地磁盘吞吐不混用；默认由压测选定 |
 | sync.batch_rows / batch_bytes | 1000 行起步及字节上限；动态缩小 |
@@ -196,10 +202,10 @@ Portal：经营总览、分类排行、日志查询（四个分类）、数据�
 ### 9.2 两级 I/O 限制
 
 1. 应用层 token bucket（bytes/s + ops/s，有限 burst），按批次读取/写入和工作量估计节流，采样进程/cgroup io.stat、延迟/队列与磁盘空间动态收缩；PG 拉取节流、事务间休眠、超时和单并发独立执行，不在 PG 事务内长时间睡眠。Go 对 DuckDB 内部 I/O、page cache、mmap、内核 writeback、spill 的可控性有限，应用层是软预算，不能宣称准确硬物理 IOPS/吞吐。
-2. 部署层可选硬限制：Linux cgroup v2 io.max 针对块设备 major:minor，rbps/wbps/riops/wiops 分读写设值，允许短暂 burst；Docker/runtime 支持时使用对应设备限额；Kubernetes 标准 resources CPU/memory/ephemeral-storage 并不提供通用 IOPS/BPS 声明，需要节点运行时/CSI/受控宿主配置，实测 PVC 支持情况。硬上限针对设备和整个容器（包括查询），不是精准区分同步线程；若需总 500000 B/s，可分配读/写预算使二者合计不超标，或用支持总限额的后端，不能两个方向都设 500000 再声称总量相同。后台显示 configured/applied/unsupported；无硬限速能力时仅软预算并告警，生产是否容许另行审批。禁止给业务容器 privileged 或任意宿主 cgroup 写权限来实现后台修改；硬限额变更走受控部署/节点管理器与审计。
+2. 部署层硬限制（宿主支持时启用）：Linux cgroup v2 io.max 针对块设备 major:minor，rbps/wbps/riops/wiops 分读写设值，允许短暂 burst；Docker/runtime 支持时使用对应设备限额；Kubernetes 标准 resources CPU/memory/ephemeral-storage 并不提供通用 IOPS/BPS 声明，需要节点运行时/CSI/受控宿主配置，实测 PVC 支持情况。硬上限针对设备和整个容器（包括查询），不是精准区分同步线程；默认总预算 4,000,000 B/s；可分配读/写预算使二者合计不超标，或用支持总限额的后端，不能两个方向都设 4,000,000 B/s 再声称总量相同。读写比例由实测选定；宿主硬限制影响全容器（包括查询），与同步任务应用层预算分别记录。后台显示 configured/applied/unsupported；宿主无硬限速能力时采用已确认的应用层软限速并告警，不以硬限速缺失单独阻断上线；必须实测同步 I/O、PG 影响及积压，不能宣称具备物理硬保证，生产切换仍需独立审批。禁止给业务容器 privileged 或任意宿主 cgroup 写权限来实现后台修改；硬限额变更走受控部署/节点管理器与审计。
 3. PG 服务器自身磁盘 IOPS 不能由 analytics-site 本地 io.max 保证。通过只读、索引/时间范围、单连接、批量/速率、PG 查询超时、低峰历史扫描、监控 shared read/temp/等待及主站延迟保护 PG；对 PG 节点硬 I/O 限制需 DBA 独立审批，不限制整个生产 PG 容器。
 
-按 4 Mbit/s 字面 120 秒合计理论传输预算 60 MB，180 秒 90 MB（持续满速且未计 burst/协议/CPU/读写放大），不能直接换算日志行数。详细日志比窄投影宽得多，测 bytes/row、写放大、峰值新增、积压斜率与压缩 CPU 后确认是否能按期刷新；若持续追不上，显示 stale/backlog，降低 compaction/预热/冷查询占用，允许错峰初始导入和调整周期/限额（需批准），禁止丢日志或暗中突破预算。1C1GiB 下不保证 30d 任意条件秒级、精准分位和大型导出同时执行。
+按已确认默认 4 MB/s（4,000,000 B/s），120 秒合计理论 I/O 预算 480 MB，180 秒 720 MB（持续满速的名义预算，未计 burst/协议/CPU/读写放大），不能直接换算有效日志行数或承诺实际刷新吞吐。详细日志比窄投影宽得多，测 bytes/row、写放大、峰值新增、积压斜率与压缩 CPU 后确认是否能按期刷新；若持续追不上，显示 stale/backlog，降低 compaction/预热/冷查询占用，允许错峰初始导入和调整周期/限额（需批准），禁止丢日志或暗中突破预算。1C1GiB 下不保证 30d 任意条件秒级、精准分位和大型导出同时执行。
 
 参考官方文档（核查后仍需部署实测）：
 - DuckDB OOM/内存与线程：https://duckdb.org/docs/current/guides/performance/oom
@@ -241,21 +247,21 @@ flowchart TD
     P5 --> P6[另行审批自助/客户端迁移与旧读接口退役]
 ```
 
-- P0：本次正式文档，确认 I/O 单位/预算、认证、保留与迁移清单。P1A Lab 与 P1B Go 基础可在后续批准后并行；不得提前接生产。旧 §13 的生产门禁仍有效。
-- P1A：7d/30d/接近8M 真实不可变快照；缺失标 NOT_RUN；同机/同窗 PG reference、完整窄/宽字段、native/Parquet、profile、RSS/CPU/IO/spill/row-group/实际裁剪；1C1GiB、1 thread、4Mbps/4MB/s 对照及 IOPS 限制，冷/热/并发/峰值；多轮真实增量、晚到旧日期、旧用量原位修正、同秒不同 id、延迟提交、缺失 request_id、跨站 ID、跨模型/日、China midnight、任务状态、权限筛选、删除/源清理；每轮 PG/全量 golden 逐字段比较，包含正式日志/卡片/五维/Token 模型/导出。纠正模拟器全量重算、两文件崩溃窗口、UTC/过滤限制；保留 Python 对账器和合成夹具，不把合成结果充当真实性能。所有真实导出脱敏、不进 Git。
+- P0：本次正式文档已确认 I/O 单位/默认预算、资源范围和两级限速策略；认证、保留与迁移清单及 IOPS 等未决参数按 §12 确认。P1A Lab 与 P1B Go 基础可在后续批准后并行；不得提前接生产。旧 §13 的生产门禁仍有效。
+- P1A：7d/30d/接近8M 真实不可变快照；缺失标 NOT_RUN；同机/同窗 PG reference、完整窄/宽字段、native/Parquet、profile、RSS/CPU/IO/spill/row-group/实际裁剪；analytics-site 1C1GiB（Redis 独立）、1 thread、默认 4 MB/s（读写合计）应用层限速及宿主支持时的硬限速、IOPS 实测，冷/热/并发/峰值；低/高限速值仅作为可配置性和敏感性对照；多轮真实增量、晚到旧日期、旧用量原位修正、同秒不同 id、延迟提交、缺失 request_id、跨站 ID、跨模型/日、China midnight、任务状态、权限筛选、删除/源清理；每轮 PG/全量 golden 逐字段比较，包含正式日志/卡片/五维/Token 模型/导出。纠正模拟器全量重算、两文件崩溃窗口、UTC/过滤限制；保留 Python 对账器和合成夹具，不把合成结果充当真实性能。所有真实导出脱敏、不进 Git。
 - P1B：独立 Go module/CGO 镜像、驱动版本、Parquet reader/writer、Redis 接口骨架、资源采样与限速能力实验；不实现在线 API/Portal 或业务集成，待批准。
 - P2：隔离镜像 PG/Parquet 增量、每表 checkpoint、staging/manifest、实际进程 kill/restart、恢复/重建/校验、部分日和热分片；证明非每轮全量历史。
 - P3：精确共享 Bundle、Redis 实际部署/TTL/ACL/故障/单飞、权限、日志查询/深分页/CSV 流式。Go 与 Python/PG golden 交叉验证。固定窗口预热 vs 在线冷查、后台 I/O 与前台并发，不能无限缓存或近似去重。
 - P4：管理 Portal Tailwind、四类日志+统计+排行+详情+导出+运维，逐项 UI/接口 golden 对照、权限/脱敏/移动端测试；自助/调用方迁移计划与未覆盖项。
-- P5：隔离环境持续运行建议至少 24h 含峰值/历史回扫/导出/Redis 故障/进程重启；1 CPU/1GiB 无 OOM，磁盘/PG 压力与限额证据，增量 P95 目标 < 周期且留校验/预热时间（120秒建议<=90秒、180秒建议<=135秒），无持续积压；缓存命中建议 P95<=50ms（实际网络另计），冷查询 1/7/30 天目标按低资源/IO 结果重新确认，不将旧 4C8G 秒级目标当承诺。正式业务字段差异 0、无生产 PG 重型读回退，I/O 实测与软/硬能力符合批准值。查询预算失败必须显式返回，不算性能通过。
+- P5：隔离环境持续运行建议至少 24h 含峰值/历史回扫/导出/Redis 故障/进程重启；analytics-site 1 CPU/1GiB（Redis 独立核算）无 OOM，默认 4 MB/s 合计同步软预算及宿主支持时硬限速的实际生效、磁盘/PG 压力与限额证据，增量 P95 目标 < 周期且留校验/预热时间（120秒建议<=90秒、180秒建议<=135秒），无持续积压；缓存命中建议 P95<=50ms（实际网络另计），冷查询 1/7/30 天目标按低资源/IO 结果重新确认，不将旧 4C8G 秒级目标当承诺。正式业务字段差异 0、无生产 PG 重型读回退，I/O 实测与批准的 4 MB/s 默认预算、后台调参、已支持的硬限制一致；分别报告应用层预算与物理吞吐/IOPS，宿主不支持硬限速时明确标记和告警，不把软限制当物理硬限制。查询预算失败必须显式返回，不算性能通过。
 - P6：生产只读同步、灰度、完整自助/机器消费者审计、切换/下线与回滚独立审批，不在本 PR 设计文档阶段实施。
 
 ## 12. 待确认事项和阻塞
 
-1. 4 Mbps 是 Mbit/s 还是 4 MB/s；物理 IOPS 默认值、读写合计还是分别、只限同步还是整个 analytics-site（内核只能按 cgroup/设备），硬限速缺失是否允许上线。
-2. 1C1GiB 指 analytics-site 容器还是含 Redis 全部资源；Redis 独立配额与复用现有 Redis 的方式。
+1. IOPS 默认值与读写分配、宿主/存储硬限速支持及具体设备映射待实测；同步吞吐默认 4 MB/s（读写合计）、应用层可调 + 宿主支持时硬限速已确认，不再重复审批。
+2. Redis 独立配额与复用现有 Redis 的方式；analytics-site 1C1GiB、Redis 独立核算已确认。
 3. 实际单 PG 是否包含 logs/login_logs/绘图/任务/维表及回填凭证数据；跨库则需要用户确认范围/来源策略。
 4. 认证/SSO、普通用户日志及 API 兼容退役顺序、历史保留天数、归档/敏感字段清理与历史回扫覆盖 SLA。
 5. 生产真实规模与低资源数据缺失、旧修改捕获不完备、当前完整日志/卡片语义尚未对账；不能把本文件当作实现或性能验收。
 
-本轮只提交此设计、在原实验文档中增加入口；无需运行代码测试。后续每阶段执行需批准；本 PR 保持 Draft，main 不变。
+V1.0 已在原实验文档中增加入口；V1.1 仅更新本设计的已确认决策及相关参数，无代码修改或新性能证据，无需运行代码测试。后续每阶段执行需批准；本 PR 保持 Draft，main 不变。
