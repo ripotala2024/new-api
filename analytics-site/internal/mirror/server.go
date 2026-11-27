@@ -123,6 +123,7 @@ type Server struct {
 	storageMu sync.Mutex
 	lastStorage StorageInfo
 	backupMu    sync.Mutex
+ jobs *QueryJobs
 	mux          *http.ServeMux
 	jobContext context.Context
 }
@@ -141,7 +142,8 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
 	if _, e := rand.Read(s.secret[:]); e != nil {
 		return nil, e
 	}
-	s.routes(assets)
+	s.jobs=NewQueryJobs()
+ s.routes(assets)
 	return s, nil
 }
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -270,6 +272,13 @@ func (s *Server) routes(assets fs.FS) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
 	m.HandleFunc("GET "+apiPrefix+"/status", s.auth(s.status))
+ m.HandleFunc("POST "+apiPrefix+"/query-jobs",s.auth(s.startQueryJob))
+ m.HandleFunc("GET "+apiPrefix+"/query-jobs",s.auth(s.listQueryJobs))
+ m.HandleFunc("GET "+apiPrefix+"/query-jobs/{job}",s.auth(s.getQueryJob))
+ m.HandleFunc("POST "+apiPrefix+"/query-jobs/{job}/cancel",s.auth(s.cancelQueryJob))
+ m.HandleFunc("GET "+apiPrefix+"/preaggregates",s.auth(s.preaggregateStatus))
+ m.HandleFunc("POST "+apiPrefix+"/admin/preaggregates/rebuild",s.auth(s.startDerivedRebuild))
+ m.HandleFunc("POST "+apiPrefix+"/admin/preaggregates/warm",s.auth(s.startManualWarm))
 	m.HandleFunc("GET "+apiPrefix+"/sync/runs", s.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.syncer.Runs()) }))
 	m.HandleFunc("GET "+apiPrefix+"/snapshots", s.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.store.Snapshots()) }))
 	m.HandleFunc("GET "+apiPrefix+"/backups", s.auth(s.backupList))
@@ -589,8 +598,9 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e != nil {
-		log.Printf("analytics query %s failed: %T", operation, e)
-		fail(w, 503, "QUERY_FAILED_OR_BUDGET_EXCEEDED")
+		reason:=queryError(e)
+  log.Printf("analytics query %s snapshot=%s failed: %s (%T)", operation,m.ID,reason,e)
+  writeJSON(w,503,map[string]any{"error":"QUERY_FAILED_OR_BUDGET_EXCEEDED","reason":reason})
 		return
 	}
 	writeJSON(w, 200, map[string]any{"snapshot_id": m.ID, "query": q, "data": data})
@@ -625,6 +635,7 @@ func (s *Server) syncAction(w http.ResponseWriter, r *http.Request) {
 	case "trigger":
 		s.syncer.Trigger()
 	case "pause":
+		s.jobs.stopWarm()
 		s.syncer.Pause(true)
 	case "resume":
 		if !s.syncer.Resume() {
@@ -700,7 +711,8 @@ func (s *Server) bulkImport(w http.ResponseWriter, r *http.Request) {
 func (s *Server) startBulkImport(w http.ResponseWriter, r *http.Request) {
 	body, from, to, batchSize, ok := s.parseBulkRequest(w,r)
 	if !ok { return }
-	job, e := s.syncer.StartBulkImport(s.jobContext, from, to, batchSize, s.queueWarm,bulkRunOptions{Budget:body.Resources,ResumeID:body.ResumeID})
+	s.jobs.stopWarm()
+ job, e := s.syncer.StartBulkImport(s.jobContext, from, to, batchSize, s.queueWarm,bulkRunOptions{Budget:body.Resources,ResumeID:body.ResumeID})
 	switch {
 	case errors.Is(e,errBulkBusy):
 		fail(w,409,"SYNC_BUSY")
@@ -809,7 +821,7 @@ func (s *Server) runWarm(ctx context.Context) {
 			return
 		case m := <-s.warm:
 			for _, preset := range []string{"today", "7d", "30d"} {
-				if s.store.Current().ID != m.ID || s.syncer.Status().Paused || s.syncer.Status().Bulk.State=="running" || s.syncer.Status().Bulk.State=="stopping" {
+				if !s.canAutoWarm(m) {
 					break
 				}
 				q, e := Resolve(m, Query{Category: "common", Preset: preset})
@@ -817,10 +829,12 @@ func (s *Server) runWarm(ctx context.Context) {
 					continue
 				}
 				for _, shape := range []string{"statistics", "rankings"} {
-					if s.store.Current().ID != m.ID || s.syncer.Status().Paused || s.syncer.Status().Bulk.State=="running" || s.syncer.Status().Bulk.State=="stopping" {
+					if !s.canAutoWarm(m) {
 						break
 					}
 					job, cancel := context.WithTimeout(ctx, 15*time.Second)
+     finish,ok:=s.jobs.beginWarm(job,cancel)
+     if !ok{cancel();break}
 					cacheShape := shape + "::50:0:"
 					if shape == "statistics" {
 						cacheShape = "statistics"
@@ -829,15 +843,17 @@ func (s *Server) runWarm(ctx context.Context) {
 						q.Start = m.CoverageStart
 					}
 					if q.End <= q.Start {
+      finish()
 						cancel()
 						continue
 					}
-					_, _ = s.cache.Get(job, q, cacheShape, func(work context.Context) (any, error) {
+					_, _ = s.cache.getDirect(job, q, cacheShape, func(work context.Context) (any, error) {
 						if shape == "statistics" {
 							return s.store.Statistics(work, m, q)
 						}
 						return s.store.RankingBundle(work, m, q, 50)
 					})
+     finish()
 					cancel()
 				}
 			}

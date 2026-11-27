@@ -39,6 +39,8 @@ type EngineMetrics struct {
  FactPhysicalRows int64 `json:"fact_physical_rows"`
  RankStateFiles int `json:"rank_state_files"`
  RankStateRows int64 `json:"rank_state_rows"`
+ OverviewStateFiles int `json:"overview_state_files"`
+ OverviewStateRows int64 `json:"overview_state_rows"`
 }
 
 func(s *Store) startEngineJob(kind string)time.Time{
@@ -102,7 +104,7 @@ func(s *Store) EngineStatus(m Manifest)EngineMetrics{
  for _,f:=range m.Files{
   kind,_,ok:=pathKindDay(f.Path)
   if !ok{continue}
-  if kind=="rank-state"{out.RankStateFiles++;out.RankStateRows+=f.Rows}else{out.FactFiles++;out.FactPhysicalRows+=f.Rows}
+  if kind=="rank-state"{out.RankStateFiles++;out.RankStateRows+=f.Rows}else if kind=="overview-state"{out.OverviewStateFiles++;out.OverviewStateRows+=f.Rows}else{out.FactFiles++;out.FactPhysicalRows+=f.Rows}
  }
  return out
 }

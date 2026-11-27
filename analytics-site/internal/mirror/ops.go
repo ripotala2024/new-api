@@ -22,7 +22,7 @@ type SnapshotInfo struct{
  RuleVersion string `json:"rule_version"`
 }
 func Info(m Manifest)SnapshotInfo{
- var rows int64;for _,f:=range m.Files{rows+=f.Rows}
+ var rows int64;for _,f:=range m.Files{k,_,ok:=pathKindDay(f.Path);if ok&&kindValid(k){rows+=f.Rows}}
  return SnapshotInfo{m.ID,m.Parent,m.DataAsOf,m.GeneratedAt,m.CoverageStart,len(m.Files),rows,copyProgress(m.Progress),m.RuleVersion}
 }
 func(s *Store) Snapshots()[]SnapshotInfo{

@@ -37,6 +37,21 @@ func(c *ResultCache) key(q Query,shape string)string{
  q.Preset="";if len(q.Filters)==0{q.Filters=nil}
  b,_:=json.Marshal(struct{Q Query;Rule,Scope,Shape string}{q,RuleVersion,"admin-v1",shape});h:=sha256.Sum256(b);return c.prefix+hex.EncodeToString(h[:])
 }
+// Background jobs own their cancellation and longer execution budget. They
+// are deduplicated by QueryJobs; unlike the legacy HTTP singleflight path,
+// there is no detached 25-second context or surviving computation on cancel.
+func(c *ResultCache) getDirect(ctx context.Context,q Query,shape string,fn func(context.Context)(any,error))([]byte,error){
+ key:=c.key(q,shape)
+ if b,e:=c.client.Get(ctx,key).Bytes();e==nil&&json.Valid(b){c.hits.Add(1);return b,nil}else if e!=nil&&e!=redis.Nil{c.failures.Add(1)}
+ if e:=ctx.Err();e!=nil{return nil,e}
+ c.misses.Add(1)
+ v,e:=fn(ctx);if e!=nil{return nil,e}
+ if e=ctx.Err();e!=nil{return nil,e}
+ b,e:=json.Marshal(v);if e!=nil{return nil,e}
+ if len(b)>2*1024*1024{return nil,errors.New("result exceeds cache response budget")}
+ if e=c.client.Set(ctx,key,b,10*time.Minute).Err();e!=nil{c.failures.Add(1)}
+ return b,nil
+}
 func(c *ResultCache) Get(ctx context.Context,q Query,shape string,fn func(context.Context)(any,error))([]byte,error){
  key:=c.key(q,shape)
  if b,e:=c.client.Get(ctx,key).Bytes();e==nil&&json.Valid(b){c.hits.Add(1);return b,nil}else if e!=nil&&e!=redis.Nil{c.failures.Add(1)}

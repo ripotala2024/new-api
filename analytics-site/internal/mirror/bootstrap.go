@@ -250,7 +250,7 @@ func writeBootstrapDay(ctx context.Context,s *Store,db *sql.DB,m *Manifest,kind,
  m.Files=append(m.Files,snapshot.File{Path:rel,SHA256:hash,Rows:n})
  if _,e=db.ExecContext(ctx,"DROP TABLE bootstrap_rows");e!=nil{return 0,e}
  if _,e=db.ExecContext(ctx,"DROP TABLE IF EXISTS bootstrap_incoming");e!=nil{return 0,e}
- if kind=="common"{if e=s.buildDayState(ctx,db,m,d);e!=nil{return 0,e}}
+ if kind=="common"{if e=s.buildDayState(ctx,db,m,d);e!=nil{return 0,e};if e=s.buildOverviewDay(ctx,db,m,d);e!=nil{return 0,e}}
  return n,nil
 }
 func checkBootstrapIdentityDays(ctx context.Context,s *Store,db *sql.DB,m Manifest,kind string)error{
@@ -279,7 +279,7 @@ func validateBootstrapMeta(root string,m Manifest,meta BootstrapMeta)error{
  if meta.Version!=bootstrapVersion||meta.RuleVersion!=RuleVersion||meta.SnapshotID!=m.ID||meta.CoverageStart!=m.CoverageStart||meta.Cutoff!=m.DataAsOf||meta.LocalSite==""||meta.SourceIdentity==""||meta.OverlapSeconds<300||meta.OverlapSeconds>86400||!validBulkRange(meta.CoverageStart,meta.Cutoff)||meta.Cutoff>time.Now().Unix(){return errors.New("bootstrap metadata incompatible with CURRENT")}
  digest,e:=snapshot.Digest(filepath.Join(root,"manifests",m.ID+".json"));if e!=nil{return e};if digest!=meta.ManifestSHA256{return errors.New("bootstrap manifest checksum mismatch")}
  counts:=map[string]int64{}
- for _,f:=range m.Files{k,_,ok:=pathKindDay(f.Path);if !ok{return errors.New("invalid bootstrap partition")};if k!="rank-state"{counts[k]+=f.Rows}}
+ for _,f:=range m.Files{k,_,ok:=pathKindDay(f.Path);if !ok{return errors.New("invalid bootstrap partition")};if kindValid(k){counts[k]+=f.Rows}}
  overlap:=meta.Cutoff-int64(meta.OverlapSeconds);if overlap<meta.CoverageStart{overlap=meta.CoverageStart}
  for _,kind:=range kinds{
   p,ok:=m.Progress[kind];n,logicalOK:=meta.LogicalRows[kind];r,sourceOK:=meta.SourceRows[kind]

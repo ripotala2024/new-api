@@ -90,6 +90,22 @@ def check():
     assert abs(charged_detail["billing"]["recomputed_quota"]-728)<1e-6,charged_detail
     stats=get(q,"statistics")["data"]
     assert stats["quota"]==15 and stats["total"]==2 and stats["unknown_count"]==1,stats
+    # Portal now uses a service-owned, snapshot-pinned, deduplicated job.
+    args={"query_id":q["query_id"],"operation":"statistics","limit":50}
+    job=request("/query-jobs",args)
+    duplicate=request("/query-jobs",args)
+    assert duplicate["id"]==job["id"],(job,duplicate)
+    deadline=time.monotonic()+30
+    while time.monotonic()<deadline:
+        job=request("/query-jobs/"+job["id"])
+        if job["state"]=="success":break
+        assert job["state"] not in ("failed","canceled"),job
+        time.sleep(0.2)
+    assert job["state"]=="success" and job["result"]==stats,job
+    coverage=request("/preaggregates")
+    assert coverage["coverage"]["fact_days"]>=1 and coverage["coverage"]["overview_days"]==coverage["coverage"]["fact_days"],coverage
+    assert any(x["preset"]=="7d" and x["overview"] is True for x in coverage["hot"]),coverage
+    assert request("/query-jobs/"+job["id"]+"/cancel",{})["state"]=="success"
     rankings=get(q,"rankings")["data"]
     assert set(rankings)=={"user","token","group","model","channel"},rankings
     assert rankings["user"]["items"][0]["quota"]==10,rankings

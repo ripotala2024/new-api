@@ -37,6 +37,7 @@ type Syncer struct{
 	bulkDone chan struct{}
 	bulkBudget EngineBudget
 	bulkCheckpoint *BulkCheckpoint
+ derivedRebuilding bool
 }
 func NewSyncer(store *Store,source Source,cfg config.Config,historyDays int)*Syncer{
 	s:=&Syncer{Store:store,Source:source,cfg:cfg,HistoryDays:historyDays,trigger:make(chan struct{},1)};s.loadRuns()
@@ -66,7 +67,7 @@ func (s *Syncer) Pause(p bool){s.mu.Lock();s.status.Paused=p;s.mu.Unlock()}
 // Resume cannot release maintenance mode while a bulk job is active.
 func (s *Syncer) Resume() bool {
 	s.mu.Lock(); defer s.mu.Unlock()
-	if s.bulkCancel != nil { return false }
+	if s.bulkCancel != nil || s.derivedRebuilding { return false }
 	s.status.Paused = false
 	return true
 }
@@ -386,13 +387,13 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
  // Each completed day is committed independently, so resume skips it.
  for{
   if err=ctx.Err();err!=nil{return total,err}
-  days:=missingRankDays(s.Store.Current(),fromUnix,toUnix)
+  days:=missingDerivedDays(s.Store.Current(),fromUnix,toUnix)
   s.mu.Lock();s.status.Bulk.Kind="";s.status.Bulk.Phase="rank";s.status.Bulk.RankDaysRemaining=len(days);s.status.Bulk.Rate=0
   if len(days)>0{s.status.Bulk.RankDay=days[0]}else{s.status.Bulk.RankDay=""}
   s.mu.Unlock()
   if len(days)==0{break}
   _,err=s.Store.applyWithCoverage(ctx,nil,old.Progress,old.DataAsOf,nil,nil,applyOptions{Budget:budget,Checkpoint:cp,DeferRank:true,RebuildDay:days[0]})
-  if err!=nil{return total,fmt.Errorf("finalize rank day %s: %w",days[0],err)}
+  if err!=nil{return total,fmt.Errorf("finalize derived day %s: %w",days[0],err)}
  }
  if err=checkFree(s.Store.Root);err!=nil{return total,err}
  s.mu.Lock();s.status.Bulk.Phase="publish";s.mu.Unlock()

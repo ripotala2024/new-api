@@ -109,7 +109,9 @@ func(s *Store) openDB(ctx context.Context,b EngineBudget)(*sql.DB,error){
 	return db,nil
 }
 func(s *Store) Read(ctx context.Context,fn func(*sql.DB)error)(err error){
-	if err=s.acquire(ctx);err!=nil{return err};defer s.release()
+ reportQueryPhase(ctx,"engine_wait",0,0)
+ if err=s.acquire(ctx);err!=nil{return fmt.Errorf("engine gate: %w",err)};defer s.release()
+ reportQueryPhase(ctx,"engine",0,0)
 	start:=s.startEngineJob("read")
 	b:=s.Budget();s.setActiveBudget(b)
 	var db *sql.DB
@@ -119,12 +121,16 @@ func(s *Store) Read(ctx context.Context,fn func(*sql.DB)error)(err error){
 }
 func pathKindDay(path string)(string,string,bool){
 	parts:=strings.Split(filepath.ToSlash(path),"/")
-	if len(parts)!=5||parts[0]!="immutable"||(!kindValid(parts[2])&&parts[2]!="rank-state")||filepath.Ext(parts[4])!=".parquet"{return "","",false}
+	if len(parts)!=5||parts[0]!="immutable"||(!kindValid(parts[2])&&parts[2]!="rank-state"&&parts[2]!="overview-state")||filepath.Ext(parts[4])!=".parquet"{return "","",false}
 	if _,err:=time.Parse("2006-01-02",parts[3]);err!=nil{return "","",false}
 	return parts[2],parts[3],true
 }
 func (s *Store) relation(m Manifest,kind string,start,end int64,all bool)string{return s.relationShard(m,kind,start,end,all,1,0)}
-func (s *Store) relationShard(m Manifest,kind string,start,end int64,all bool,parts,bucket int)string{
+func (s *Store) relationShard(m Manifest,kind string,start,end int64,all bool,parts,bucket int)string{return s.projectedRelation(m,kind,start,end,all,parts,bucket,columns)}
+// Projection before the overlay merge allows DuckDB to avoid loading detail,
+// UA and other wide columns irrelevant to statistics. Never filter mutable
+// fields before selecting the latest revision of an event.
+func (s *Store) projectedRelation(m Manifest,kind string,start,end int64,all bool,parts,bucket int,projection string)string{
 	paths:=[]string{}
 	for _,f:=range m.Files{
 		k,d,ok:=pathKindDay(f.Path)
@@ -132,10 +138,10 @@ func (s *Store) relationShard(m Manifest,kind string,start,end int64,all bool,pa
 		if !all&&(d<day(start)||d>day(end-1)){continue}
 		paths=append(paths,quote(filepath.Join(s.Root,f.Path)))
 	}
-	if len(paths)==0{return "("+emptyRelation()+")"}
+	if len(paths)==0{return "(SELECT "+projection+" FROM ("+emptyRelation()+"))"}
 	// Date and category pruning precede the overlay merge. Source event date
 	// must be stable for this beta; historical moved-day detection remains a gate.
-	return "(SELECT "+columns+" FROM read_parquet(["+strings.Join(paths,",")+"]) WHERE "+bucketPredicate("site,source_id",parts,bucket)+" QUALIFY row_number() OVER(PARTITION BY site,source_id ORDER BY revision DESC,id DESC)=1)"
+	return "(SELECT "+projection+" FROM read_parquet(["+strings.Join(paths,",")+"]) WHERE "+bucketPredicate("site,source_id",parts,bucket)+" QUALIFY row_number() OVER(PARTITION BY site,source_id ORDER BY revision DESC,id DESC)=1)"
 }
 func(s *Store) priorHashes(m Manifest,kind,d string)string{
  paths:=[]string{}
@@ -237,11 +243,17 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
 			if _,err=db.ExecContext(ctx,"DROP TABLE candidate_rows");err!=nil{return prior,err}
 			hash,e:=snapshot.Digest(path);if e!=nil{return prior,e};candidate.Files=append(candidate.Files,snapshot.File{Path:rel,SHA256:hash,Rows:n})
 			if kind=="common"{
-				if opt.DeferRank{removeRankDay(&candidate,d)}else if err=s.buildDayState(ctx,db,&candidate,d);err!=nil{return prior,err}
+				if opt.DeferRank{removeRankDay(&candidate,d);removeOverviewDay(&candidate,d)}else{
+     if err=s.buildDayState(ctx,db,&candidate,d);err!=nil{return prior,err}
+     if err=s.buildOverviewDay(ctx,db,&candidate,d);err!=nil{return prior,err}
+    }
 			}
 		}
 	}
-	if opt.RebuildDay!=""{if err=s.buildDayState(ctx,db,&candidate,opt.RebuildDay);err!=nil{return prior,err}}
+	if opt.RebuildDay!=""{
+  if !hasDerivedDay(candidate,"rank-state",opt.RebuildDay){if err=s.buildDayState(ctx,db,&candidate,opt.RebuildDay);err!=nil{return prior,err}}
+  if !hasDerivedDay(candidate,"overview-state",opt.RebuildDay){if err=s.buildOverviewDay(ctx,db,&candidate,opt.RebuildDay);err!=nil{return prior,err}}
+ }
 	if err=ctx.Err();err!=nil{return prior,err}
 	// Empty first import has an explicit typed empty partition, so source
 	// coverage and watermarks can still be committed.
