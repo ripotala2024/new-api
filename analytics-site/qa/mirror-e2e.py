@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""CI-only synthetic isolated mirror API smoke. Does not access production."""
+import http.cookiejar
+import json
+import os
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import sys
+
+base=os.environ.get("ANALYTICS_E2E_URL","http://127.0.0.1:3004")
+prefix=base+"/api/analytics/v1"
+jar=http.cookiejar.CookieJar()
+opener=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+def request(path,body=None,method=None,raw=False):
+    data=None if body is None else json.dumps(body).encode()
+    req=urllib.request.Request(prefix+path,data=data,method=method or ("POST" if body is not None else "GET"),
+                               headers={"Content-Type":"application/json","X-Analytics-Action":"1"})
+    with opener.open(req,timeout=90) as res:
+        out=res.read()
+        return out if raw else json.loads(out)
+
+def wait_ready(timeout=90):
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        try:
+            with urllib.request.urlopen(base+"/readyz",timeout=3) as res:
+                if res.status==200:return
+        except (OSError,urllib.error.URLError):
+            time.sleep(1)
+    raise RuntimeError("service not ready")
+
+def query(kind="common",filters=None):
+    return request("/queries",{"category":kind,"preset":"7d","snapshot_id":"latest","filters":filters or {}})
+
+def get(q,op,args=None,raw=False):
+    return request("/queries/"+q["query_id"]+"/"+op+("?" + urllib.parse.urlencode(args) if args else ""),raw=raw)
+
+def check():
+    wait_ready()
+    try:
+        request("/status")
+        raise AssertionError("unauthenticated request succeeded")
+    except urllib.error.HTTPError as exc:
+        assert exc.code==401,exc.code
+    request("/login",{"password":os.environ["ANALYTICS_ADMIN_PASSWORD"]})
+    status=request("/status")
+    assert status["mode"]=="mirror" and status["redis_ok"],status
+    assert status["settings"]["SyncIntervalSeconds"]==120
+    assert status["settings"]["IOBytesPerSecond"]==4000000
+    assert status["sync"]["inventory"]["common"] and status["sync"]["inventory"]["task"],status
+    q=query()
+    page=get(q,"logs",{"limit":2})["data"]
+    assert page["total"]==4 and len(page["items"])==2 and page["next_cursor"],page
+    next_page=get(q,"logs",{"limit":2,"cursor":page["next_cursor"]})["data"]
+    assert len(next_page["items"])==2,next_page
+    detail=get(q,"detail",{k:page["items"][0][k] for k in ("id","site","source_id")})["data"]
+    assert "detail" in detail
+    stats=get(q,"statistics")["data"]
+    assert stats["quota"]==15 and stats["total"]==2 and stats["unknown_count"]==1,stats
+    rankings=get(q,"rankings")["data"]
+    assert set(rankings)=={"user","token","group","model","channel"},rankings
+    assert rankings["user"]["items"][0]["quota"]==10,rankings
+    ips=get(q,"error-ips",{"code":"429"})["data"]
+    assert ips[0]["ip"]=="192.0.2.1",ips
+    assert len(get(q,"error-logs",{"code":"429","ip":"192.0.2.1"})["data"])==1
+    csv=get(q,"export",raw=True)
+    assert csv.startswith(b"\xef\xbb\xbf") and b"alice" in csv
+    for kind in ("login","drawing","task"):
+        sub=query(kind)
+        rows=get(sub,"logs")["data"]
+        assert rows["total"]==1,(kind,rows)
+        item=rows["items"][0]
+        detail=get(sub,"detail",{k:item[k] for k in ("id","site","source_id")})["data"]
+        assert "never-export-this-secret" not in json.dumps(detail)
+    cfg=status["settings"]
+    cfg["SyncIntervalSeconds"]=180
+    updated=request("/admin/settings",cfg,method="PUT")
+    assert updated["SyncIntervalSeconds"]==180
+    # Return to 120 for subsequent rounds.
+    cfg["SyncIntervalSeconds"]=120
+    request("/admin/settings",cfg,method="PUT")
+    assert len(request("/snapshots"))>=1
+    with urllib.request.urlopen(base+"/",timeout=10) as res:
+        html=res.read().decode()
+    assert 'id="root"' in html and "/assets/" in html and "frontend must be built" not in html,html
+    print("PASS real isolated PG -> Parquet -> DuckDB/Redis -> API; embedded frontend index, all four log categories, statistics, rankings, error down-drill, CSV, auth and settings")
+    # The parent CI task supplies a second source mutation between phases.
+    with open(os.environ.get("ANALYTICS_E2E_STATE","/tmp/analytics-e2e-state.json"),"w") as f:
+        json.dump({"snapshot":q["snapshot"]["snapshot_id"],"query_id":q["query_id"],"cookies":[{"name":c.name,"value":c.value} for c in jar]},f)
+
+def correction():
+    request("/login",{"password":os.environ["ANALYTICS_ADMIN_PASSWORD"]})
+    path=os.environ.get("ANALYTICS_E2E_STATE","/tmp/analytics-e2e-state.json")
+    old=json.load(open(path))
+    request("/admin/sync",{"action":"trigger"})
+    deadline=time.monotonic()+90
+    while time.monotonic()<deadline:
+        status=request("/status")
+        if status["snapshot"]["snapshot_id"]!=old["snapshot"]:
+            q=query()
+            stats=get(q,"statistics")["data"]
+            if stats["quota"]==35:
+                old_stats=request("/queries/"+old["query_id"]+"/statistics")["data"]
+                assert old_stats["quota"]==15,old_stats
+                print("PASS real second-round source correction, updated quota 35, old pinned quota 15")
+                return
+        time.sleep(1)
+    raise AssertionError("correction did not publish expected snapshot")
+if __name__=="__main__":
+    correction() if len(sys.argv)>1 and sys.argv[1]=="correction" else check()

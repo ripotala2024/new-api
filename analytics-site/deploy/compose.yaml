@@ -1,0 +1,59 @@
+services:
+  analytics:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: analytics-site:mirror-test
+    command: ["serve"]
+    restart: unless-stopped
+    cpus: 1.0
+    mem_limit: 1g
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${ANALYTICS_BIND_ADDRESS:-127.0.0.1}:${ANALYTICS_PORT:-3004}:3004"
+    environment:
+      ANALYTICS_MODE: ${ANALYTICS_MODE:?set demo or mirror explicitly}
+      ANALYTICS_MIRROR_ACK: ${ANALYTICS_MIRROR_ACK:-}
+      ANALYTICS_MIRROR_PG_DSN: ${ANALYTICS_MIRROR_PG_DSN:-}
+      ANALYTICS_LOCAL_SITE: ${ANALYTICS_LOCAL_SITE:-}
+      ANALYTICS_ADMIN_PASSWORD: ${ANALYTICS_ADMIN_PASSWORD:?use a strong password of at least 16 characters}
+      ANALYTICS_REDIS_URL: ${ANALYTICS_REDIS_URL:-redis://redis:6379/0}
+      ANALYTICS_REDIS_NAMESPACE: ${ANALYTICS_REDIS_NAMESPACE:?choose a unique isolated namespace}
+      ANALYTICS_INSECURE_HTTP: ${ANALYTICS_INSECURE_HTTP:-0}
+      ANALYTICS_INCLUDE_LOG_TEXT: ${ANALYTICS_INCLUDE_LOG_TEXT:-0}
+      ANALYTICS_INITIAL_DAYS: ${ANALYTICS_INITIAL_DAYS:-30}
+      ANALYTICS_HISTORY_SCAN_DAYS: ${ANALYTICS_HISTORY_SCAN_DAYS:-30}
+      ANALYTICS_SYNC_INTERVAL_SECONDS: ${ANALYTICS_SYNC_INTERVAL_SECONDS:-120}
+      ANALYTICS_CORRECTION_SECONDS: ${ANALYTICS_CORRECTION_SECONDS:-300}
+      ANALYTICS_IO_BYTES_PER_SEC: ${ANALYTICS_IO_BYTES_PER_SEC:-4000000}
+      ANALYTICS_IO_OPS_PER_SEC: ${ANALYTICS_IO_OPS_PER_SEC:-0}
+      ANALYTICS_DUCKDB_MEMORY_MB: ${ANALYTICS_DUCKDB_MEMORY_MB:-400}
+      ANALYTICS_QUOTA_PER_UNIT: ${ANALYTICS_QUOTA_PER_UNIT:-500000}
+      ANALYTICS_CURRENCY_RATE: ${ANALYTICS_CURRENCY_RATE:-1}
+      ANALYTICS_CURRENCY_SYMBOL: ${ANALYTICS_CURRENCY_SYMBOL:-$}
+      ANALYTICS_CURRENCY_MODE: ${ANALYTICS_CURRENCY_MODE:-usd}
+    volumes:
+      - analytics-data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    command: ["redis-server","--maxmemory","128mb","--maxmemory-policy","allkeys-lru","--save","","--appendonly","no"]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    # No published port; use isolated compose network only.
+volumes:
+  analytics-data:

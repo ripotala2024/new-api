@@ -23,4 +23,4 @@ VOLUME ["/data"]
 EXPOSE 3004
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/analytics-site"]
-CMD ["check"]
+CMD ["serve"]

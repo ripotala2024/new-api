@@ -1,3 +1,13 @@
+# analytics-site · 独立镜像测试版
+
+Go + DuckDB + Parquet + Redis，React/Tailwind 前端由 Vite 构建并通过 go:embed 打包入单个 Go 程序。设计：[V1.1](../tools/ranking-lab/design-analytics-site.md)。部署与镜像调试：[mirror-debug.md](docs/mirror-debug.md)。
+
+`check`、`smoke` 保留 P1 离线入口；`serve` 必须显式选择 demo/mirror，镜像模式还需 isolated-readonly 确认及只读 PG DSN。Compose 默认 1 CPU/1GiB，Redis 独立，Portal 3004。当前仅镜像测试版，不接入 New API，不宣称生产性能或完整 parity。
+
+已实现只读增量/修正与历史回扫、四类日志列表/详情、统计卡片与错误下钻、五维排行/Token模型明细、CSV 导出、Redis 结果缓存与预热、后台同步配置、快照校验/近期回退、独立管理员登录。完整真实规模、宽字段脱敏/媒体、统计旧口径、资源/I/O硬限速和恢复仍需实测。
+
+## Historical P1 notes
+
 # analytics-site · P1B offline foundation
 
 Authorized in PR #15, design in [V1.1](../tools/ranking-lab/design-analytics-site.md). No HTTP server, PostgreSQL connector, live synchronization, Portal, release, or production deployment exists here. The eventual React/Tailwind Vite bundle will be embedded at P4; do not create a placeholder online UI now.

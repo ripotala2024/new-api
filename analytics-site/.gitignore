@@ -4,3 +4,8 @@
 /web/node_modules/
 /web/dist/
 /phase1-report.json
+
+/deploy/.env
+/deploy/.env.*
+!/deploy/.env.example
+/deploy/compose.override.yaml
