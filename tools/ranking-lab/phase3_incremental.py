@@ -478,6 +478,9 @@ class DailyRollup:
         return sorted(day for day in self.buckets if start_day <= day <= end_day)
 
     def query(self, query: Query) -> tuple[dict[str, Any], dict[str, Any]]:
+        # Global daily rollups cannot answer a restricted or cross-filtered query.
+        if query.filters or query.permission_scope not in {"all", "offline"}:
+            return {"statistics_card": {}, "rankings": {}}, {"used_rollup": False, "fallback_reason": "permission-or-filter"}
         days = self._full_days(query)
         if days is None:
             return {"statistics_card": {}, "rankings": {}}, {"used_rollup": False, "fallback_reason": "partial-day-or-filter"}

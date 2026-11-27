@@ -12,10 +12,13 @@ Scope: first safe, testable slice only, not P1 completion.
 | 1C1GiB / 4 MB/s evidence probe | Code and fixture tests added; actual device mapping and throughput pending |
 | Isolated CI | Workflow added, branch-only, no publication or production access |
 | 7d/30d/8M and multiple real rounds | NOT_RUN: real snapshots not supplied |
-| Full log parity, Asia/Shanghai rollup, permission filtering, late-update capture, true local incremental maintenance | Pending P1A |
+| Asia/Shanghai mixed-day and local incremental day bucket semantic prototype | Added offline fixture reference; true Parquet incremental and PG semantics pending |
+| Full log parity, permission grain, late-update capture, physical incremental maintenance | Pending P1A |
 | CGO image amd64/arm64, go.sum | Pending network-enabled verification; CI starts amd64 only |
 | P2+ / API / Portal / production | Not authorized; no implementation |
 
 Test machine procedure: run phase1_low_resource.py --output artifacts/p1-resource.json from inside the same constrained cgroup used for the existing phase3_real.py matrix/incremental commands. Use actual mirror manifests and PG baseline. Record cgroup before/after counters plus process metrics and map io.max devices to the PVC. The probe does not enforce I/O, attest device mapping, or prove measured throughput. Hard CPU and memory smoke is not a continuous-load acceptance. Capture elapsed duration, bytes, peak RSS/cgroup memory, observed device I/O and IOPS, spill, queue wait, correction and fresh-data lag. Never generate scale labels from synthetic data. Existing G1-H3 fixtures remain unchanged. No production PG/Redis connections.
 
 Local environment lacks network access to Go module proxy, Docker runtime and Python duckdb package. Native integration and container results cannot be declared PASS from source alone. Review CI and retrieve resolved dependency files before claiming reproducible build. Further P1A/P1B work is needed.
+
+Second slice: phase1_mixed_rollup.py uses explicit source identity (including source_id=0), mixed complete and partial Asia/Shanghai days, exact RequestState merge under the simplified simulator metrics, COW dirty-day updates, and explicit restricted/filter fallback to facts. It refuses unsupported scopes and is not a production storage implementation. The original UTC DailyRollup now refuses unrestricted aggregate use for restricted contexts. Golden SQL/card/complete log comparison, physical Parquet writes, long-history correction capture and scale testing remain pending.

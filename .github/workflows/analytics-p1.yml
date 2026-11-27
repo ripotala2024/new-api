@@ -30,7 +30,7 @@ jobs:
           cache: false
       - name: Python resource probe unit tests
         working-directory: tools/ranking-lab
-        run: python3 -m unittest -v test_phase1_low_resource
+        run: python3 -m unittest -v test_phase1_low_resource test_phase1_mixed_rollup test_phase3_incremental test_phase3_gg test_phase3_h3 test_phase3_real
       - name: Go dependency resolution and unit tests
         working-directory: analytics-site
         run: |
