@@ -29,13 +29,16 @@ type Manifest struct{
 	GeneratedAt int64 `json:"generated_at"`
 	CoverageStart int64 `json:"coverage_start"`
 	Progress map[string]Progress `json:"progress"`
+	Bulk *BulkCheckpoint `json:"bulk_checkpoint,omitempty"`
 }
 
 // Store owns one Go writer and serialized DuckDB heavy jobs. Active and recently
 // issued snapshot IDs remain valid in memory; no automatic file deletion in beta.
 type Store struct{
 	Root string
-	MemoryMB int
+	MemoryMB int // initial/offline build budget; normal runtime uses Budget()
+	budgetMu sync.RWMutex
+	budget EngineBudget
 	mu sync.RWMutex
 	active Manifest
 	versions map[string]Manifest
@@ -48,13 +51,14 @@ type Store struct{
 func NewStore(root string,memory int,coverageStart int64)(*Store,error){
 	root,err:=filepath.Abs(root);if err!=nil{return nil,err}
 	if err=os.MkdirAll(root,0700);err!=nil{return nil,err}
-	s:=&Store{Root:root,MemoryMB:memory,versions:map[string]Manifest{},verified:map[string]bool{},gate:make(chan struct{},1)}
+	s:=&Store{Root:root,MemoryMB:memory,budget:EngineBudget{MemoryMB:memory,Threads:1,SpillMB:256},versions:map[string]Manifest{},verified:map[string]bool{},gate:make(chan struct{},1)}
 	s.active=Manifest{CoverageStart:coverageStart,Progress:map[string]Progress{}}
 	if _,err=os.Stat(filepath.Join(root,"CURRENT"));err==nil{
 		m,e:=snapshot.Load(root);if e!=nil{return nil,e}
 		raw,e:=os.ReadFile(filepath.Join(root,"manifests",m.ID+".json"));if e!=nil{return nil,e}
 		var full Manifest;if e=json.Unmarshal(raw,&full);e!=nil{return nil,e}
 		if full.RuleVersion!=RuleVersion||full.Sequence<=0||full.Progress==nil{return nil,errors.New("not an analytics mirror snapshot")}
+		if full.Bulk!=nil&&!validBulkCheckpoint(full.Bulk){return nil,errors.New("invalid durable bulk checkpoint")}
 		full.Manifest=m;s.active=full;s.versions[full.ID]=full;s.verified[full.ID]=true
   parent:=full.Parent
   // Follow only committed ancestry, not directory globs (which can include orphans).
@@ -86,12 +90,20 @@ func(s *Store) acquire(ctx context.Context)error{
 }
 func(s *Store) release(){<-s.gate}
 func(s *Store) db(ctx context.Context)(*sql.DB,error){
-	return s.dbWithLimits(ctx,1,256)
+	return s.dbBudget(ctx,s.Budget())
 }
 func(s *Store) dbWithLimits(ctx context.Context,threads,spillMB int)(*sql.DB,error){
+	return s.openDB(ctx,EngineBudget{MemoryMB:s.MemoryMB,Threads:threads,SpillMB:spillMB})
+}
+func(s *Store) dbBudget(ctx context.Context,b EngineBudget)(*sql.DB,error){
+	if e:=validateEngineBudget(b,resourceSample());e!=nil{return nil,e}
+	return s.openDB(ctx,b)
+}
+func(s *Store) openDB(ctx context.Context,b EngineBudget)(*sql.DB,error){
+	spillMB,err:=effectiveSpillMB(s.Root,b.SpillMB);if err!=nil{return nil,err}
 	db,err:=sql.Open("duckdb","");if err!=nil{return nil,err};db.SetMaxOpenConns(1);db.SetMaxIdleConns(1)
 	spill:=filepath.Join(s.Root,"spill");if err=os.MkdirAll(spill,0700);err!=nil{db.Close();return nil,err}
-	for _,q:=range []string{fmt.Sprintf("SET threads=%d",threads),fmt.Sprintf("SET memory_limit='%dMB'",s.MemoryMB),"SET temp_directory="+quote(spill),fmt.Sprintf("SET max_temp_directory_size='%dMB'",spillMB),"SET autoinstall_known_extensions=false","SET autoload_known_extensions=false"}{
+	for _,q:=range []string{fmt.Sprintf("SET threads=%d",b.Threads),fmt.Sprintf("SET memory_limit='%dMB'",b.MemoryMB),"SET preserve_insertion_order=false","SET temp_directory="+quote(spill),fmt.Sprintf("SET max_temp_directory_size='%dMB'",spillMB),"SET autoinstall_known_extensions=false","SET autoload_known_extensions=false"}{
 		if _,err=db.ExecContext(ctx,q);err!=nil{db.Close();return nil,err}
 	}
 	return db,nil
@@ -99,9 +111,10 @@ func(s *Store) dbWithLimits(ctx context.Context,threads,spillMB int)(*sql.DB,err
 func(s *Store) Read(ctx context.Context,fn func(*sql.DB)error)(err error){
 	if err=s.acquire(ctx);err!=nil{return err};defer s.release()
 	start:=s.startEngineJob("read")
+	b:=s.Budget();s.setActiveBudget(b)
 	var db *sql.DB
 	defer func(){s.finishEngineJob(ctx,db,start,err)}()
-	db,err=s.db(ctx);if err!=nil{return err}
+	db,err=s.dbBudget(ctx,b);if err!=nil{return err}
 	return fn(db)
 }
 func pathKindDay(path string)(string,string,bool){
@@ -110,7 +123,8 @@ func pathKindDay(path string)(string,string,bool){
 	if _,err:=time.Parse("2006-01-02",parts[3]);err!=nil{return "","",false}
 	return parts[2],parts[3],true
 }
-func (s *Store) relation(m Manifest,kind string,start,end int64,all bool)string{
+func (s *Store) relation(m Manifest,kind string,start,end int64,all bool)string{return s.relationShard(m,kind,start,end,all,1,0)}
+func (s *Store) relationShard(m Manifest,kind string,start,end int64,all bool,parts,bucket int)string{
 	paths:=[]string{}
 	for _,f:=range m.Files{
 		k,d,ok:=pathKindDay(f.Path)
@@ -121,7 +135,13 @@ func (s *Store) relation(m Manifest,kind string,start,end int64,all bool)string{
 	if len(paths)==0{return "("+emptyRelation()+")"}
 	// Date and category pruning precede the overlay merge. Source event date
 	// must be stable for this beta; historical moved-day detection remains a gate.
-	return "(SELECT "+columns+" FROM read_parquet(["+strings.Join(paths,",")+"]) QUALIFY row_number() OVER(PARTITION BY site,source_id ORDER BY revision DESC,id DESC)=1)"
+	return "(SELECT "+columns+" FROM read_parquet(["+strings.Join(paths,",")+"]) WHERE "+bucketPredicate("site,source_id",parts,bucket)+" QUALIFY row_number() OVER(PARTITION BY site,source_id ORDER BY revision DESC,id DESC)=1)"
+}
+func(s *Store) priorHashes(m Manifest,kind,d string)string{
+ paths:=[]string{}
+ for _,f:=range m.Files{k,day,ok:=pathKindDay(f.Path);if ok&&k==kind&&day==d{paths=append(paths,quote(filepath.Join(s.Root,f.Path)))}}
+ if len(paths)==0{return "(SELECT site,source_id,row_hash FROM ("+emptyRelation()+"))"}
+ return "(SELECT p.site,p.source_id,p.row_hash FROM read_parquet(["+strings.Join(paths,",")+"]) p INNER JOIN normalized i USING(site,source_id) QUALIFY row_number() OVER(PARTITION BY p.site,p.source_id ORDER BY p.revision DESC,p.id DESC)=1)"
 }
 func emptyRelation()string{
 	parts:=[]string{}
@@ -141,9 +161,16 @@ func(s *Store) Apply(ctx context.Context,batches map[string][]Row,progress map[s
 
 // Only a completed bulk scan may explicitly change the coverage start. It is
 // committed atomically with the source watermarks in the extended manifest.
-func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,progress map[string]Progress,asOf int64,pacer *limits.Limiter,coverageStart *int64)(result Manifest,err error){
+func dropIncoming(ctx context.Context,db *sql.DB)error{
+ for _,name:=range []string{"normalized","incoming"}{if _,e:=db.ExecContext(ctx,"DROP TABLE "+name);e!=nil{return e}}
+ return nil
+}
+type applyOptions struct{Budget EngineBudget; Checkpoint *BulkCheckpoint; DeferRank bool; RebuildDay string}
+func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,progress map[string]Progress,asOf int64,pacer *limits.Limiter,coverageStart *int64,options ...applyOptions)(result Manifest,err error){
 	if err=s.acquire(ctx);err!=nil{return Manifest{},err};defer s.release()
+	opt:=applyOptions{Budget:s.Budget()};if len(options)>0{opt=options[0]}
 	start:=s.startEngineJob("write")
+	s.setActiveBudget(opt.Budget)
 	var db *sql.DB
 	defer func(){s.finishEngineJob(ctx,db,start,err)}()
 	prior:=s.Current()
@@ -151,8 +178,8 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
 	if coverageStart!=nil{coverage=*coverageStart}
 	seq:=time.Now().UnixNano();if seq<=prior.Sequence{seq=prior.Sequence+1}
 	id:=newID(seq)
-	candidate:=Manifest{Manifest:snapshot.Manifest{ID:id,Parent:prior.ID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai",Files:append([]snapshot.File(nil),prior.Files...)},Sequence:seq,DataAsOf:asOf,GeneratedAt:time.Now().Unix(),CoverageStart:coverage,Progress:copyProgress(progress)}
-	db,err=s.db(ctx);if err!=nil{return prior,err}
+	candidate:=Manifest{Manifest:snapshot.Manifest{ID:id,Parent:prior.ID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai",Files:append([]snapshot.File(nil),prior.Files...)},Sequence:seq,DataAsOf:asOf,GeneratedAt:time.Now().Unix(),CoverageStart:coverage,Progress:copyProgress(progress),Bulk:cloneBulkCheckpoint(opt.Checkpoint)}
+	db,err=s.dbBudget(ctx,opt.Budget);if err!=nil{return prior,err}
 	// Single candidate directory; orphan versions are never discovered by glob.
 	dir:=filepath.Join(s.Root,"immutable",id)
 	if err=os.MkdirAll(dir,0700);err!=nil{return prior,err}
@@ -185,28 +212,37 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
 			if _,err=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE normalized AS SELECT * FROM incoming QUALIFY row_number() OVER(PARTITION BY site,source_id ORDER BY id DESC)=1");err!=nil{return prior,err}
 			dt,_:=time.ParseInLocation("2006-01-02",d,tz)
 			old:=s.relation(prior,kind,dt.Unix(),dt.AddDate(0,0,1).Unix(),false)
-			changed:="SELECT i.* FROM normalized i LEFT JOIN "+old+" p USING(site,source_id) WHERE p.row_hash IS NULL OR i.row_hash<>p.row_hash"
+			// Restrict the prior scan to the bounded incoming identities BEFORE
+			// revision selection. Only identity/hash metadata participates.
+			oldHashes:=s.priorHashes(prior,kind,d)
+			changed:="SELECT i.* FROM normalized i LEFT JOIN "+oldHashes+" p USING(site,source_id) WHERE p.row_hash IS NULL OR i.row_hash<>p.row_hash"
 			var n int64
-			if err=db.QueryRowContext(ctx,"SELECT count(*) FROM ("+changed+")").Scan(&n);err!=nil{return prior,err}
-			if n==0{continue}
-			fragments:=0;for _,f:=range candidate.Files{k,day,ok:=pathKindDay(f.Path);if ok&&k==kind&&day==d{fragments++}}
+			if err=db.QueryRowContext(ctx,"SELECT count(*) FROM ("+changed+")").Scan(&n);err!=nil{return prior,fmt.Errorf("%s %s identity/hash comparison: %w",kind,d,err)}
+			if n==0{if err=dropIncoming(ctx,db);err!=nil{return prior,err};continue}
+			fragments:=0;var physical int64;for _,f:=range candidate.Files{k,day,ok:=pathKindDay(f.Path);if ok&&k==kind&&day==d{fragments++;physical+=f.Rows}}
 			q:=changed
-			if fragments>=12{
+			// Never force whole-day wide compaction during historical import.
+			// Online compaction is bounded; large days retain exact overlays.
+			if !opt.DeferRank&&fragments>=12&&physical+n<=20000{
 				q="SELECT "+columns+" FROM (SELECT p.* FROM "+old+" p UNION ALL "+changed+") QUALIFY row_number() OVER(PARTITION BY site,source_id ORDER BY revision DESC,id DESC)=1"
 				kept:=[]snapshot.File{};for _,f:=range candidate.Files{k,dd,ok:=pathKindDay(f.Path);if !(ok&&k==kind&&dd==d){kept=append(kept,f)}};candidate.Files=kept
 			}
-			if _,err=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE candidate_rows AS "+q);err!=nil{return prior,err}
+			if _,err=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE candidate_rows AS "+q);err!=nil{return prior,fmt.Errorf("%s %s stage/compact: %w",kind,d,err)}
+			if err=dropIncoming(ctx,db);err!=nil{return prior,err}
 			if err=db.QueryRowContext(ctx,"SELECT count(*) FROM candidate_rows").Scan(&n);err!=nil{return prior,err}
 			rel:=filepath.Join("immutable",id,kind,d,"rows.parquet")
 			path:=filepath.Join(s.Root,rel);if err=os.MkdirAll(filepath.Dir(path),0700);err!=nil{return prior,err}
-			if _,err=db.ExecContext(ctx,"COPY (SELECT * FROM candidate_rows ORDER BY created_at,id) TO "+quote(path)+" (FORMAT PARQUET, COMPRESSION ZSTD)");err!=nil{return prior,err}
-			var diff int64
-			left:="SELECT "+columns+" FROM candidate_rows";right:="SELECT "+columns+" FROM read_parquet("+quote(path)+")"
-			if err=db.QueryRowContext(ctx,"SELECT count(*) FROM (("+left+" EXCEPT ALL "+right+") UNION ALL ("+right+" EXCEPT ALL "+left+"))").Scan(&diff);err!=nil||diff!=0{return prior,errors.New("staged Parquet field validation failed")}
+			if _,err=db.ExecContext(ctx,"COPY (SELECT * FROM candidate_rows ORDER BY created_at,id) TO "+quote(path)+" (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 16384)");err!=nil{return prior,fmt.Errorf("%s %s Parquet write: %w",kind,d,err)}
+			if err=verifyParquet(ctx,db,"candidate_rows",path,columns,"site,source_id",n);err!=nil{return prior,fmt.Errorf("%s %s Parquet readback: %w",kind,d,err)}
+			if _,err=db.ExecContext(ctx,"DROP TABLE candidate_rows");err!=nil{return prior,err}
 			hash,e:=snapshot.Digest(path);if e!=nil{return prior,e};candidate.Files=append(candidate.Files,snapshot.File{Path:rel,SHA256:hash,Rows:n})
-			if kind=="common"{if err=s.buildDayState(ctx,db,&candidate,d);err!=nil{return prior,err}}
+			if kind=="common"{
+				if opt.DeferRank{removeRankDay(&candidate,d)}else if err=s.buildDayState(ctx,db,&candidate,d);err!=nil{return prior,err}
+			}
 		}
 	}
+	if opt.RebuildDay!=""{if err=s.buildDayState(ctx,db,&candidate,opt.RebuildDay);err!=nil{return prior,err}}
+	if err=ctx.Err();err!=nil{return prior,err}
 	// Empty first import has an explicit typed empty partition, so source
 	// coverage and watermarks can still be committed.
 	if len(candidate.Files)==0{

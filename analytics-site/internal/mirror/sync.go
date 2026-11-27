@@ -3,6 +3,7 @@ package mirror
 import(
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -21,6 +22,7 @@ type SyncStatus struct{
 	Rows int `json:"rows"`
 	Inventory map[string]bool `json:"inventory"`
 	Bulk BulkImportStatus `json:"bulk_import"`
+	Checkpoint *BulkCheckpoint `json:"bulk_checkpoint,omitempty"`
 }
 type Syncer struct{
 	Store *Store
@@ -33,13 +35,33 @@ type Syncer struct{
 	trigger chan struct{}
 	bulkCancel context.CancelFunc
 	bulkDone chan struct{}
+	bulkBudget EngineBudget
+	bulkCheckpoint *BulkCheckpoint
 }
 func NewSyncer(store *Store,source Source,cfg config.Config,historyDays int)*Syncer{
-	s:=&Syncer{Store:store,Source:source,cfg:cfg,HistoryDays:historyDays,trigger:make(chan struct{},1)};s.loadRuns();return s
+	s:=&Syncer{Store:store,Source:source,cfg:cfg,HistoryDays:historyDays,trigger:make(chan struct{},1)};s.loadRuns()
+	if cfg.Validate()==nil{s.cfg=cfg.WithDefaults();store.setBudget(configBudget(s.cfg))}
+	if cp:=store.Current().Bulk;cp!=nil&&validBulkCheckpoint(cp){
+		s.status.Paused=true
+		s.status.Rows=cp.Rows
+		s.status.LastStarted=cp.Started
+		s.status.Bulk=checkpointStatus(cp,"interrupted")
+	}
+	return s
 }
-func (s *Syncer) Status()SyncStatus{s.mu.Lock();defer s.mu.Unlock();return s.status}
+func (s *Syncer) Status()SyncStatus{s.mu.Lock();defer s.mu.Unlock();out:=s.status;out.Checkpoint=cloneBulkCheckpoint(s.Store.Current().Bulk);return out}
 func (s *Syncer) Config()config.Config{s.mu.Lock();defer s.mu.Unlock();return s.cfg}
-func (s *Syncer) SetConfig(c config.Config)error{if err:=c.Validate();err!=nil{return err};s.mu.Lock();s.cfg=c;s.mu.Unlock();return nil}
+func (s *Syncer) SetConfig(c config.Config)error{if err:=c.Validate();err!=nil{return err};s.mu.Lock();defer s.mu.Unlock();s.cfg=c.WithDefaults();s.Store.setBudget(configBudget(s.cfg));return nil}
+// Settings writes serialize with writer admission. Existing read connections
+// retain their old budget; newly opened connections use the saved budget.
+func (s *Syncer) SaveConfig(c config.Config)error{
+ c=c.WithDefaults();if e:=c.Validate();e!=nil{return e}
+ if e:=validateEngineBudget(configBudget(c),resourceSample());e!=nil{return e}
+ s.mu.Lock();defer s.mu.Unlock()
+ if s.status.Running{return errBulkBusy}
+ if e:=durableJSON(filepath.Join(s.Store.Root,"settings.json"),c);e!=nil{return fmt.Errorf("persist settings: %w",e)}
+ s.cfg=c;s.Store.setBudget(configBudget(c));return nil
+}
 func (s *Syncer) Pause(p bool){s.mu.Lock();s.status.Paused=p;s.mu.Unlock()}
 // Resume cannot release maintenance mode while a bulk job is active.
 func (s *Syncer) Resume() bool {
@@ -144,6 +166,7 @@ var errBulkRange = errors.New("invalid bulk import date range")
 var errBulkBatch = errors.New("invalid bulk import batch size")
 var errBulkPause = errors.New("pause ordinary sync first")
 var errBulkJob = errors.New("bulk job not active or changed")
+var errBulkCheckpoint = errors.New("bulk checkpoint missing, invalid or changed")
 
 // One job per service process. Status is copied by value under Syncer.mu.
 // Rate is the latest committed page's end-to-end throughput, not a row-count estimate.
@@ -153,6 +176,12 @@ type BulkImportStatus struct {
 	From int64 `json:"from"`
 	To int64 `json:"to"`
 	BatchSize int `json:"batch_size"`
+	EffectiveBatch int `json:"effective_batch_size"`
+	Budget EngineBudget `json:"budget"`
+	Retries int `json:"retries"`
+	Phase string `json:"phase"`
+	RankDay string `json:"rank_day,omitempty"`
+	RankDaysRemaining int `json:"rank_days_remaining"`
 	Started int64 `json:"started"`
 	Finished int64 `json:"finished"`
 	Kind string `json:"kind"`
@@ -166,6 +195,36 @@ type BulkImportStatus struct {
 	Error string `json:"error,omitempty"`
 }
 
+// A checkpoint is committed INSIDE the same immutable manifest as its
+// applied data. There is no sidecar cursor that can get ahead of CURRENT.
+type BulkCheckpoint struct{
+ ID string `json:"id"`
+ From int64 `json:"from"`
+ To int64 `json:"to"`
+ CertifiedEnd int64 `json:"certified_end"`
+ Started int64 `json:"started"`
+ KindIndex int `json:"kind_index"`
+ Cursor Cursor `json:"cursor"`
+ Rows int `json:"rows"`
+ Pages int `json:"pages"`
+ KindRows [4]int `json:"kind_rows"`
+ BatchSize int `json:"batch_size"`
+ Budget EngineBudget `json:"budget"`
+}
+func cloneBulkCheckpoint(cp *BulkCheckpoint)*BulkCheckpoint{if cp==nil{return nil};v:=*cp;return &v}
+func validBulkCheckpoint(cp *BulkCheckpoint)bool{
+ if cp==nil||cp.ID==""||!validBulkRange(cp.From,cp.To)||cp.CertifiedEnd>cp.To||cp.KindIndex<0||cp.KindIndex>len(kinds)||cp.Rows<0||cp.Pages<0||cp.BatchSize<1||cp.BatchSize>MaxBatchRows{return false}
+ sum:=0;for _,n:=range cp.KindRows{if n<0{return false};sum+=n};if sum!=cp.Rows{return false}
+ if cp.KindIndex==len(kinds){return cp.Cursor==(Cursor{})}
+ scale:=specs[kinds[cp.KindIndex]].Scale
+ return cp.Cursor.Stamp>=cp.From*scale&&cp.Cursor.Stamp<=cp.To*scale&&cp.Cursor.ID>=0
+}
+func checkpointStatus(cp *BulkCheckpoint,state string)BulkImportStatus{
+ st:=BulkImportStatus{ID:cp.ID,State:state,From:cp.From,To:cp.To,Started:cp.Started,BatchSize:cp.BatchSize,EffectiveBatch:cp.BatchSize,Budget:cp.Budget,Rows:cp.Rows,Pages:cp.Pages,KindRows:cp.KindRows,CompletedKinds:cp.KindIndex,Phase:"scan"}
+ if cp.KindIndex<len(kinds){st.Kind=kinds[cp.KindIndex];st.CursorUnix=cp.Cursor.Stamp/specs[st.Kind].Scale}else{st.Phase="rank";st.CursorUnix=cp.To}
+ return st
+}
+type bulkRunOptions struct{Budget *EngineBudget; ResumeID string}
 // Protect the millisecond drawing cursor as well as the Unix-second range.
 func validBulkRange(fromUnix, toUnix int64) bool {
 	const maxSourceUnix = (1<<63 - 1) / 1000
@@ -194,12 +253,12 @@ func (s *Syncer) bulkImport(ctx context.Context, source bulkSource, fromUnix, to
 
 // StartBulkImport reserves the writer before acknowledging the HTTP request.
 // The parent context belongs to the service, not the browser connection.
-func (s *Syncer) StartBulkImport(ctx context.Context, fromUnix, toUnix int64, batchSize int, onPublish func(Manifest)) (BulkImportStatus, error) {
-	return s.startBulkImport(ctx, s.Source, fromUnix, toUnix, batchSize, onPublish)
+func (s *Syncer) StartBulkImport(ctx context.Context, fromUnix, toUnix int64, batchSize int, onPublish func(Manifest),options ...bulkRunOptions) (BulkImportStatus, error) {
+	return s.startBulkImport(ctx, s.Source, fromUnix, toUnix, batchSize, onPublish,options...)
 }
 
-func (s *Syncer) startBulkImport(ctx context.Context, source bulkSource, fromUnix, toUnix int64, batchSize int, onPublish func(Manifest)) (BulkImportStatus, error) {
-	job, status, err := s.reserveBulk(ctx, fromUnix, toUnix, batchSize, true)
+func (s *Syncer) startBulkImport(ctx context.Context, source bulkSource, fromUnix, toUnix int64, batchSize int, onPublish func(Manifest),options ...bulkRunOptions) (BulkImportStatus, error) {
+	job, status, err := s.reserveBulk(ctx, fromUnix, toUnix, batchSize, true,options...)
 	if err != nil { return BulkImportStatus{}, err }
 	go func() {
 		_, err := s.runBulk(job, source, fromUnix, toUnix, batchSize)
@@ -208,7 +267,7 @@ func (s *Syncer) startBulkImport(ctx context.Context, source bulkSource, fromUni
 	return status, nil
 }
 
-func (s *Syncer) reserveBulk(ctx context.Context, fromUnix, toUnix int64, batchSize int, requirePaused bool) (context.Context, BulkImportStatus, error) {
+func (s *Syncer) reserveBulk(ctx context.Context, fromUnix, toUnix int64, batchSize int, requirePaused bool,options ...bulkRunOptions) (context.Context, BulkImportStatus, error) {
 	if !validBulkRange(fromUnix, toUnix) { return nil, BulkImportStatus{}, errBulkRange }
 	if batchSize < 1 || batchSize > MaxBatchRows { return nil, BulkImportStatus{}, errBulkBatch }
 	s.mu.Lock()
@@ -216,13 +275,27 @@ func (s *Syncer) reserveBulk(ctx context.Context, fromUnix, toUnix int64, batchS
 	if s.status.Running { return nil, BulkImportStatus{}, errBulkBusy }
 	if requirePaused && !s.status.Paused { return nil, BulkImportStatus{}, errBulkPause }
 	if err := ctx.Err(); err != nil { return nil, BulkImportStatus{}, err }
-	job, cancel := context.WithCancel(ctx)
+	opt:=bulkRunOptions{};if len(options)>0{opt=options[0]}
+	budget:=s.Store.maintenanceBudget();if opt.Budget!=nil{budget=*opt.Budget}
+	if e:=validateEngineBudget(budget,resourceSample());e!=nil{return nil,BulkImportStatus{},e}
+	if _,e:=effectiveSpillMB(s.Store.Root,budget.SpillMB);e!=nil{return nil,BulkImportStatus{},e}
 	now := time.Now()
+	id:="bulk-"+strconv.FormatInt(now.UnixNano(),10)
+	cutoff:=toUnix;if safe:=now.Unix()-2;cutoff>safe{cutoff=safe}
+	cp:=&BulkCheckpoint{ID:id,From:fromUnix,To:toUnix,CertifiedEnd:cutoff,Started:now.Unix(),Cursor:Cursor{Stamp:fromUnix*specs[kinds[0]].Scale},BatchSize:batchSize,Budget:budget}
+	if opt.ResumeID!=""{
+		old:=s.Store.Current().Bulk
+		if !validBulkCheckpoint(old)||old.ID!=opt.ResumeID||old.From!=fromUnix||old.To!=toUnix{return nil,BulkImportStatus{},errBulkCheckpoint}
+		cp=cloneBulkCheckpoint(old);cp.ID=id;cp.BatchSize=batchSize;cp.Budget=budget
+	}
+	job, cancel := context.WithCancel(ctx)
 	s.status.Running = true
 	s.status.LastStarted = now.Unix()
 	s.status.LastError = ""
-	s.status.Rows = 0
-	s.status.Bulk = BulkImportStatus{ID: "bulk-" + strconv.FormatInt(now.UnixNano(), 10), State:"running", From:fromUnix, To:toUnix, BatchSize:batchSize, Started:now.Unix()}
+	s.status.Rows = cp.Rows
+	s.bulkBudget=budget;s.bulkCheckpoint=cp
+	s.status.Bulk=checkpointStatus(cp,"running")
+	s.status.Bulk.Started=now.Unix()
 	s.bulkCancel = cancel
 	s.bulkDone = make(chan struct{})
 	return job, s.status.Bulk, nil
@@ -248,123 +321,84 @@ func (s *Syncer) WaitBulk(ctx context.Context) error {
 }
 
 func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUnix int64, batchSize int) (total int, err error) {
-	// Do not certify future time or the normal two-second visibility buffer.
-	certifiedEnd := toUnix
-	if cutoff := s.Status().Bulk.Started - 2; certifiedEnd > cutoff { certifiedEnd = cutoff }
-	defer func() {
-		m := s.Store.Current()
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.status.Running = false
-		s.status.LastFinished = time.Now().Unix()
-		s.status.Rows = total
-		bulk := &s.status.Bulk
-		bulk.Finished = s.status.LastFinished
-		bulk.Rows = total
-		bulk.Rate = 0
-		result := "success"
-		if err != nil {
-			if ctx.Err() != nil {
-				result = "stopped"
-			} else {
-				result = "failed"
-				s.status.LastError = scrub(err.Error())
-				bulk.Error = s.status.LastError
-			}
-		}
-		bulk.State = result
-		s.runs = append(s.runs, RunRecord{Started: s.status.LastStarted, Finished: s.status.LastFinished, Rows: total, SnapshotID: m.ID, Result: result, Error: s.status.LastError, Kind:"bulk", JobID:bulk.ID})
-		if len(s.runs) > 100 { s.runs = s.runs[len(s.runs)-100:] }
-		_ = durableJSON(filepath.Join(s.Store.Root, "sync-runs.json"), s.runs)
-		s.bulkCancel()
-		s.bulkCancel = nil
-		close(s.bulkDone)
-	}()
-
-	if err = source.Validate(); err != nil {
-		return total, err
-	}
-	inv, err := source.Inventory(ctx)
-	if err != nil {
-		return total, err
-	}
-	s.mu.Lock()
-	s.status.Inventory = inv
-	s.mu.Unlock()
-	// channels/users are required lookup relations, not imported kinds.
-	for _, kind := range append(append([]string{}, kinds...), "channels", "users") {
-		if !inv[kind] {
-			return total, errors.New("single PG source missing required relation or SELECT grant: " + kind)
-		}
-	}
-	old := s.Store.Current()
-	for index, kind := range kinds {
-		scale := specs[kind].Scale
-		cursor := Cursor{Stamp: fromUnix * scale}
-		upper := toUnix * scale
-		s.mu.Lock()
-		s.status.Bulk.Kind = kind
-		s.status.Bulk.CursorUnix = fromUnix
-		s.mu.Unlock()
-		for {
-			pageStarted := time.Now()
-			if err = ctx.Err(); err != nil {
-				return total, err
-			}
-			if err = checkFree(s.Store.Root); err != nil {
-				return total, err
-			}
-			page, e := source.Pull(ctx, kind, "created", cursor, upper, batchSize)
-			if e != nil {
-				return total, e
-			}
-			if !page.Exhausted && (len(page.Rows) == 0 || page.Next.Stamp < cursor.Stamp ||
-				(page.Next.Stamp == cursor.Stamp && page.Next.ID <= cursor.ID) || page.Next.Stamp >= upper) {
-				return total, errors.New("bulk source cursor did not advance")
-			}
-			if len(page.Rows) > 0 {
-				// Preserve published coverage and normal watermarks until all kinds
-				// finish. Apply commits one page, never an unbounded row buffer.
-				if _, err = s.Store.Apply(ctx, map[string][]Row{kind: page.Rows}, old.Progress, old.DataAsOf, nil); err != nil {
-					return total, err
-				}
-				total += len(page.Rows)
-				s.mu.Lock()
-				s.status.Rows = total
-				s.status.Bulk.Rows = total
-				s.status.Bulk.KindRows[index] += len(page.Rows)
-				s.status.Bulk.Pages++
-				seconds := time.Since(pageStarted).Seconds()
-				if seconds < 0.001 { seconds = 0.001 }
-				s.status.Bulk.Rate = float64(len(page.Rows)) / seconds
-				s.status.Bulk.LastPageAt = time.Now().Unix()
-				s.status.Bulk.CursorUnix = page.Next.Stamp / scale
-				s.mu.Unlock()
-			}
-			if page.Exhausted {
-				s.mu.Lock()
-				s.status.Bulk.CompletedKinds = index + 1
-				s.status.Bulk.CursorUnix = toUnix
-				s.mu.Unlock()
-				break
-			}
-			cursor = page.Next
-		}
-	}
-	if err = ctx.Err(); err != nil {
-		return total, err
-	}
-	if err = checkFree(s.Store.Root); err != nil {
-		return total, err
-	}
-	s.mu.Lock()
-	s.status.Bulk.Kind = ""
-	s.mu.Unlock()
-	progress, asOf, coverage := bulkCoverage(old, fromUnix, certifiedEnd)
-	// Publish the completed coverage and cursors together, including an empty
-	// source window. Failed scans keep their committed rows but not new watermarks.
-	_, err = s.Store.applyWithCoverage(ctx, nil, progress, asOf, nil, &coverage)
-	return total, err
+ s.mu.Lock();cp:=cloneBulkCheckpoint(s.bulkCheckpoint);budget:=s.bulkBudget;s.mu.Unlock()
+ total=cp.Rows
+ defer func(){
+  m:=s.Store.Current()
+  s.mu.Lock();defer s.mu.Unlock()
+  s.status.Running=false;s.status.LastFinished=time.Now().Unix();s.status.Rows=total
+  bulk:=&s.status.Bulk;bulk.Finished=s.status.LastFinished;bulk.Rows=total;bulk.Rate=0
+  result:="success"
+  if err!=nil{if ctx.Err()!=nil{result="stopped"}else{result="failed";s.status.LastError=scrub(err.Error());bulk.Error=s.status.LastError}}
+  bulk.State=result
+  if result=="success"{bulk.Phase="done";bulk.RankDaysRemaining=0}
+  s.runs=append(s.runs,RunRecord{Started:s.status.LastStarted,Finished:s.status.LastFinished,Rows:total,SnapshotID:m.ID,Result:result,Error:s.status.LastError,Kind:"bulk",JobID:bulk.ID})
+  if len(s.runs)>100{s.runs=s.runs[len(s.runs)-100:]}
+  _=durableJSON(filepath.Join(s.Store.Root,"sync-runs.json"),s.runs)
+  s.bulkCancel();s.bulkCancel=nil;s.bulkCheckpoint=nil;close(s.bulkDone)
+ }()
+ if err=source.Validate();err!=nil{return total,err}
+ inv,e:=source.Inventory(ctx);if e!=nil{return total,e}
+ s.mu.Lock();s.status.Inventory=inv;s.mu.Unlock()
+ for _,kind:=range append(append([]string{},kinds...),"channels","users"){if !inv[kind]{return total,errors.New("single PG source missing required relation or SELECT grant: "+kind)}}
+ old:=s.Store.Current()
+ effective:=batchSize
+ for cp.KindIndex<len(kinds){
+  index:=cp.KindIndex;kind:=kinds[index];scale:=specs[kind].Scale;upper:=toUnix*scale
+  s.mu.Lock();s.status.Bulk.Kind=kind;s.status.Bulk.Phase="scan";s.status.Bulk.CursorUnix=cp.Cursor.Stamp/scale;s.mu.Unlock()
+  if err=ctx.Err();err!=nil{return total,err}
+  if err=checkFree(s.Store.Root);err!=nil{return total,err}
+  retries:=0
+  for{
+   started:=time.Now()
+   page,e:=source.Pull(ctx,kind,"created",cp.Cursor,upper,effective)
+   if e!=nil{return total,fmt.Errorf("%s source page: %w",kind,e)}
+   if !page.Exhausted&&(len(page.Rows)==0||page.Next.Stamp<cp.Cursor.Stamp||(page.Next.Stamp==cp.Cursor.Stamp&&page.Next.ID<=cp.Cursor.ID)||page.Next.Stamp>=upper){return total,errors.New("bulk source cursor did not advance")}
+   next:=cloneBulkCheckpoint(cp);next.Cursor=page.Next
+   if len(page.Rows)>0{next.Rows+=len(page.Rows);next.KindRows[index]+=len(page.Rows);next.Pages++}
+   if page.Exhausted{
+    next.KindIndex++
+    if next.KindIndex<len(kinds){next.Cursor=Cursor{Stamp:fromUnix*specs[kinds[next.KindIndex]].Scale}}else{next.Cursor=Cursor{}}
+   }
+   // Even an empty exhausted page commits its category cursor. Never advance
+   // the normal watermarks until the final rank-state publication succeeds.
+   _,e=s.Store.applyWithCoverage(ctx,map[string][]Row{kind:page.Rows},old.Progress,old.DataAsOf,nil,nil,applyOptions{Budget:budget,Checkpoint:next,DeferRank:true})
+   if e!=nil{
+    if !resourceRetryable(e)||effective<=1||retries>=5||ctx.Err()!=nil{return total,fmt.Errorf("%s batch %d (limit %d): %w",kind,cp.Pages+1,effective,e)}
+    effective=(effective+1)/2;retries++
+    s.mu.Lock();s.status.Bulk.Retries++;s.status.Bulk.EffectiveBatch=effective;s.status.Bulk.Phase="retry";s.mu.Unlock()
+    timer:=time.NewTimer(time.Duration(retries)*200*time.Millisecond)
+    select{case <-ctx.Done():timer.Stop();return total,ctx.Err();case <-timer.C:}
+    continue
+   }
+   cp=next;total=cp.Rows
+   seconds:=time.Since(started).Seconds();if seconds<.001{seconds=.001}
+   s.mu.Lock();st:=&s.status.Bulk
+   s.status.Rows=total;st.Rows=total;st.Pages=cp.Pages;st.KindRows=cp.KindRows;st.CompletedKinds=cp.KindIndex
+   st.EffectiveBatch=effective;st.Phase="scan";st.CursorUnix=page.Next.Stamp/scale
+   if len(page.Rows)>0{st.Rate=float64(len(page.Rows))/seconds;st.LastPageAt=time.Now().Unix()}
+   s.mu.Unlock()
+   break
+  }
+ }
+ // Rebuild each missing day ONCE after source scanning. While a day is dirty,
+ // exact rank queries fall back to facts; no stale preaggregation is exposed.
+ // Each completed day is committed independently, so resume skips it.
+ for{
+  if err=ctx.Err();err!=nil{return total,err}
+  days:=missingRankDays(s.Store.Current(),fromUnix,toUnix)
+  s.mu.Lock();s.status.Bulk.Kind="";s.status.Bulk.Phase="rank";s.status.Bulk.RankDaysRemaining=len(days);s.status.Bulk.Rate=0
+  if len(days)>0{s.status.Bulk.RankDay=days[0]}else{s.status.Bulk.RankDay=""}
+  s.mu.Unlock()
+  if len(days)==0{break}
+  _,err=s.Store.applyWithCoverage(ctx,nil,old.Progress,old.DataAsOf,nil,nil,applyOptions{Budget:budget,Checkpoint:cp,DeferRank:true,RebuildDay:days[0]})
+  if err!=nil{return total,fmt.Errorf("finalize rank day %s: %w",days[0],err)}
+ }
+ if err=checkFree(s.Store.Root);err!=nil{return total,err}
+ s.mu.Lock();s.status.Bulk.Phase="publish";s.mu.Unlock()
+ progress,asOf,coverage:=bulkCoverage(old,fromUnix,cp.CertifiedEnd)
+ _,err=s.Store.applyWithCoverage(ctx,nil,progress,asOf,nil,&coverage,applyOptions{Budget:budget})
+ return total,err
 }
 
 // A manifest represents one contiguous covered interval, not arbitrary islands.

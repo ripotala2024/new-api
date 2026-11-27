@@ -119,10 +119,16 @@ def check():
             assert item["channel_id"]==1 and item["channel_name"]=="Fixture A",item
     cfg=status["settings"]
     cfg["SyncIntervalSeconds"]=180
+    cfg["DuckDBMemoryMB"]=384
+    cfg["DuckDBSpillMB"]=512
     updated=request("/admin/settings",cfg,method="PUT")
-    assert updated["SyncIntervalSeconds"]==180
+    assert updated["SyncIntervalSeconds"]==180 and updated["DuckDBMemoryMB"]==384 and updated["DuckDBSpillMB"]==512
+    changed=request("/status")
+    assert changed["duckdb"]["memory_limit_mb"]==384 and changed["duckdb"]["spill_limit_mb"]==512,changed
     # Return to 120 for subsequent rounds.
     cfg["SyncIntervalSeconds"]=120
+    cfg["DuckDBMemoryMB"]=400
+    cfg["DuckDBSpillMB"]=256
     request("/admin/settings",cfg,method="PUT")
     assert len(request("/snapshots"))>=1
     with urllib.request.urlopen(base+"/",timeout=10) as res:

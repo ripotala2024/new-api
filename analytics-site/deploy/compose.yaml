@@ -6,8 +6,8 @@ services:
     image: analytics-site:mirror-test
     command: ["serve"]
     restart: unless-stopped
-    cpus: 1.0
-    mem_limit: 1g
+    cpus: ${ANALYTICS_CONTAINER_CPUS:-1.0}
+    mem_limit: ${ANALYTICS_CONTAINER_MEMORY:-1g}
     user: "65532:65532"
     read_only: true
     tmpfs:
@@ -35,6 +35,8 @@ services:
       ANALYTICS_IO_BYTES_PER_SEC: ${ANALYTICS_IO_BYTES_PER_SEC:-4000000}
       ANALYTICS_IO_OPS_PER_SEC: ${ANALYTICS_IO_OPS_PER_SEC:-0}
       ANALYTICS_DUCKDB_MEMORY_MB: ${ANALYTICS_DUCKDB_MEMORY_MB:-400}
+      ANALYTICS_DUCKDB_THREADS: ${ANALYTICS_DUCKDB_THREADS:-1}
+      ANALYTICS_DUCKDB_SPILL_MB: ${ANALYTICS_DUCKDB_SPILL_MB:-256}
       ANALYTICS_QUOTA_PER_UNIT: ${ANALYTICS_QUOTA_PER_UNIT:-500000}
       ANALYTICS_CURRENCY_RATE: ${ANALYTICS_CURRENCY_RATE:-6.9}
     volumes:

@@ -12,6 +12,7 @@ const (
 	DefaultCorrection = 300
 	DefaultIOBytes = 4_000_000
 	DefaultDuckDBMemoryMB = 400
+	DefaultDuckDBSpillMB = 256
 )
 
 type Config struct {
@@ -22,16 +23,19 @@ type Config struct {
 	DuckDBMemoryMB int
 	Timezone string
 	Threads int
+	DuckDBSpillMB int
 }
 
 func Load() (Config, error) {
-	c := Config{DefaultSyncInterval, DefaultCorrection, DefaultIOBytes, 0, DefaultDuckDBMemoryMB, "Asia/Shanghai", 1}
+	c := Config{DefaultSyncInterval, DefaultCorrection, DefaultIOBytes, 0, DefaultDuckDBMemoryMB, "Asia/Shanghai", 1, DefaultDuckDBSpillMB}
 	for _, field := range []struct { name string; dst *int }{
 		{"ANALYTICS_SYNC_INTERVAL_SECONDS", &c.SyncIntervalSeconds},
 		{"ANALYTICS_CORRECTION_SECONDS", &c.CorrectionSeconds},
 		{"ANALYTICS_IO_BYTES_PER_SEC", &c.IOBytesPerSecond},
 		{"ANALYTICS_IO_OPS_PER_SEC", &c.IOOpsPerSecond},
 		{"ANALYTICS_DUCKDB_MEMORY_MB", &c.DuckDBMemoryMB},
+		{"ANALYTICS_DUCKDB_THREADS", &c.Threads},
+		{"ANALYTICS_DUCKDB_SPILL_MB", &c.DuckDBSpillMB},
 	} {
 		if value, ok := os.LookupEnv(field.name); ok {
 			n, err := strconv.Atoi(value)
@@ -42,7 +46,10 @@ func Load() (Config, error) {
 	return c, c.Validate()
 }
 
+// Persisted settings predating spill control have a zero field.
+func (c Config) WithDefaults() Config { if c.DuckDBSpillMB==0{c.DuckDBSpillMB=DefaultDuckDBSpillMB}; return c }
 func (c Config) Validate() error {
+	c=c.WithDefaults()
 	switch {
 	case c.SyncIntervalSeconds < 60 || c.SyncIntervalSeconds > 3600:
 		return fmt.Errorf("sync interval outside 60..3600 seconds")
@@ -52,10 +59,12 @@ func (c Config) Validate() error {
 		return fmt.Errorf("invalid I/O byte budget")
 	case c.IOOpsPerSecond < 0 || c.IOOpsPerSecond > 100_000:
 		return fmt.Errorf("invalid application operation budget")
-	case c.DuckDBMemoryMB < 128 || c.DuckDBMemoryMB > 500:
-		return fmt.Errorf("DuckDB budget outside P1 128..500 MB bounds")
-	case c.Timezone != "Asia/Shanghai" || c.Threads != 1:
-		return fmt.Errorf("P1 requires Asia/Shanghai and one DuckDB thread")
+	case c.DuckDBMemoryMB < 128 || c.DuckDBMemoryMB > 512:
+		return fmt.Errorf("DuckDB budget outside P1 128..512 MB bounds")
+	case c.DuckDBSpillMB < 256 || c.DuckDBSpillMB > 65536:
+		return fmt.Errorf("DuckDB spill budget outside 256..65536 MB")
+	case c.Timezone != "Asia/Shanghai" || c.Threads < 1 || c.Threads > 4:
+		return fmt.Errorf("requires Asia/Shanghai and 1..4 DuckDB threads")
 	}
 	return nil
 }

@@ -44,7 +44,7 @@ func(s *Store) Rollback(ctx context.Context,targetID,expected string)(Manifest,e
  current:=s.Current();if expected!=current.ID||targetID==current.ID{return current,errors.New("snapshot changed or already active")}
  target,e:=s.Version(targetID);if e!=nil{return current,e}
  seq:=time.Now().UnixNano();if seq<=current.Sequence{seq=current.Sequence+1}
- next:=target;next.Sequence=seq;next.ID=newID(seq);next.Parent=current.ID;next.GeneratedAt=time.Now().Unix()
+ next:=target;next.Bulk=nil;next.Sequence=seq;next.ID=newID(seq);next.Parent=current.ID;next.GeneratedAt=time.Now().Unix()
  data,e:=json.Marshal(next);if e!=nil{return current,e}
  if e=snapshot.PublishExtended(s.Root,current.Manifest,next.Manifest,data);e!=nil{return current,e}
  s.mu.Lock();s.active=next;s.versions[next.ID]=next;s.verified[next.ID]=true;s.mu.Unlock()

@@ -203,7 +203,7 @@ func buildBootstrap(ctx context.Context,root string,source bulkSource,identity,s
     n,err:=writeBootstrapDay(ctx,s,db,&candidate,kind,day(start));if err!=nil{return meta,err}
     meta.SourceRows[kind]+=read;meta.LogicalRows[kind]+=n
    }
-   if _,e=db.ExecContext(ctx,"DROP TABLE bootstrap_incoming");e!=nil{return meta,e}
+   if _,e=db.ExecContext(ctx,"DROP TABLE IF EXISTS bootstrap_incoming");e!=nil{return meta,e}
    if onDay!=nil{onDay(kind,day(start),read)}
    start=end
   }
@@ -244,14 +244,13 @@ func writeBootstrapDay(ctx context.Context,s *Store,db *sql.DB,m *Manifest,kind,
  if e:=db.QueryRowContext(ctx,"SELECT count(*) FROM bootstrap_rows").Scan(&n);e!=nil{return 0,e}
  rel:=filepath.Join("immutable",m.ID,kind,d,"rows.parquet");path:=filepath.Join(s.Root,rel)
  if e:=os.MkdirAll(filepath.Dir(path),0700);e!=nil{return 0,e}
- if _,e:=db.ExecContext(ctx,"COPY (SELECT * FROM bootstrap_rows ORDER BY created_at,id) TO "+quote(path)+" (FORMAT PARQUET, COMPRESSION ZSTD)");e!=nil{return 0,e}
- var diff int64
- left:="SELECT "+columns+" FROM bootstrap_rows";right:="SELECT "+columns+" FROM read_parquet("+quote(path)+")"
- if e:=db.QueryRowContext(ctx,"SELECT count(*) FROM (("+left+" EXCEPT ALL "+right+") UNION ALL ("+right+" EXCEPT ALL "+left+"))").Scan(&diff);e!=nil||diff!=0{return 0,errors.New("bootstrap Parquet field validation failed")}
+ if _,e:=db.ExecContext(ctx,"COPY (SELECT * FROM bootstrap_rows ORDER BY created_at,id) TO "+quote(path)+" (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 16384)");e!=nil{return 0,e}
+ if e:=verifyParquet(ctx,db,"bootstrap_rows",path,columns,"site,source_id",n);e!=nil{return 0,fmt.Errorf("bootstrap %s %s Parquet readback: %w",kind,d,e)}
  hash,e:=snapshot.Digest(path);if e!=nil{return 0,e}
  m.Files=append(m.Files,snapshot.File{Path:rel,SHA256:hash,Rows:n})
- if kind=="common"{if e=s.buildDayState(ctx,db,m,d);e!=nil{return 0,e}}
  if _,e=db.ExecContext(ctx,"DROP TABLE bootstrap_rows");e!=nil{return 0,e}
+ if _,e=db.ExecContext(ctx,"DROP TABLE IF EXISTS bootstrap_incoming");e!=nil{return 0,e}
+ if kind=="common"{if e=s.buildDayState(ctx,db,m,d);e!=nil{return 0,e}}
  return n,nil
 }
 func checkBootstrapIdentityDays(ctx context.Context,s *Store,db *sql.DB,m Manifest,kind string)error{

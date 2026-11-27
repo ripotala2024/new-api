@@ -20,6 +20,8 @@ type EngineMetrics struct {
  Waiting int64 `json:"waiting"`
  ActiveJob string `json:"active_job"`
  ActiveSince int64 `json:"active_since"`
+ ActiveBudget EngineBudget `json:"active_budget"`
+ SampleBudget EngineBudget `json:"sample_budget"`
  ReadJobs int64 `json:"read_jobs"`
  WriteJobs int64 `json:"write_jobs"`
  FailedJobs int64 `json:"failed_jobs"`
@@ -67,6 +69,7 @@ func(s *Store) finishEngineJob(ctx context.Context,db *sql.DB,start time.Time,jo
    s.engine.Version=version
    s.engine.SampledAt=time.Now().Unix()
    s.engine.SampleOK=true
+   s.engine.SampleBudget=s.engine.ActiveBudget
    s.engine.MemoryBytes=&memory
    s.engine.SpillBytes=&spill
    if s.engine.ObservedPeakBytes==nil||memory>*s.engine.ObservedPeakBytes{s.engine.ObservedPeakBytes=&memory}
@@ -84,15 +87,17 @@ func(s *Store) finishEngineJob(ctx context.Context,db *sql.DB,start time.Time,jo
  s.engine.LastFinished=finished.Unix()
  s.engine.ActiveJob=""
  s.engine.ActiveSince=0
+ s.engine.ActiveBudget=EngineBudget{}
 }
 
 func(s *Store) EngineStatus(m Manifest)EngineMetrics{
  s.engineMu.Lock();out:=s.engine;s.engineMu.Unlock()
  out.Busy=len(s.gate)>0
  out.Waiting=s.waiting.Load()
- out.MemoryLimitMB=s.MemoryMB
- out.Threads=1
- out.SpillLimitMB=256
+ budget:=s.Budget()
+ out.MemoryLimitMB=budget.MemoryMB
+ out.Threads=budget.Threads
+ out.SpillLimitMB=budget.SpillMB
  // Use immutable manifest metadata only. No SQL or file traversal here.
  for _,f:=range m.Files{
   kind,_,ok:=pathKindDay(f.Path)

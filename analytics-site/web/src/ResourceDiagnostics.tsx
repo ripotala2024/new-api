@@ -35,7 +35,7 @@ function MemoryBar({used,limit,label}:{used:any;limit:any;label:string}){
 }
 export default function ResourceDiagnostics({status}:{status:Obj}){
  const d=status.duckdb||{},r=status.redis||{},c=status.cache||{},storage=status.storage||{}
- const memLimit=known(d.memory_limit_mb)?Number(d.memory_limit_mb)*1000000:null
+ const memLimit=d.sample_budget?.memory_mb?Number(d.sample_budget.memory_mb)*1000000:known(d.memory_limit_mb)?Number(d.memory_limit_mb)*1000000:null
  const lastSample=d.sampled_at?time(d.sampled_at):'尚未采样'
  const redisSample=r.sampled_at?time(r.sampled_at):'尚未采样'
  const running=d.active_job==='read'?'查询 / 读取':d.active_job==='write'?'写入 / 预聚合':d.busy?'快照维护':'空闲'
@@ -45,8 +45,8 @@ export default function ResourceDiagnostics({status}:{status:Obj}){
    <FieldGrid items={[['Go Heap',formatBytes(status.go_heap_bytes)],['Go Sys',formatBytes(status.go_sys_bytes)],['应用层 I/O 预算',known(status.settings?.IOBytesPerSecond)?(Number(status.settings.IOBytesPerSecond)/1000000).toLocaleString('zh-CN')+' MB/s':'—'],['I/O 限速模式','应用层估算（硬限速依赖宿主）']]}/>
   </Section>
   <Section title="DuckDB · 分析引擎" description="嵌入式引擎，查询与写入串行执行；内存为最近一次任务结束前的缓冲管理器采样，不是实时 RSS 或实际峰值。" extra={<span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">{d.version||'版本待采样'} · {running}</span>} testid="duckdb-diagnostics">
-   <MemoryBar used={d.buffer_memory_bytes} limit={memLimit} label="最近缓冲内存 / 配置预算"/>
-   <FieldGrid items={[['配置内存预算',known(d.memory_limit_mb)?d.memory_limit_mb+' MB':'—'],['最近缓冲内存',formatBytes(d.buffer_memory_bytes)],['采样最大缓冲内存',formatBytes(d.observed_peak_bytes)],['最近临时磁盘占用',formatBytes(d.temporary_storage_bytes)],['临时磁盘上限',known(d.spill_limit_mb)?d.spill_limit_mb+' MB':'—'],['执行线程',integer(d.threads)],['等待任务',integer(d.waiting)],['运行状态',running],['读取任务（累计）',integer(d.read_jobs)],['写入任务（累计）',integer(d.write_jobs)],['失败任务（累计）',integer(d.failed_jobs)],['最近任务耗时',d.last_finished?latency(d.last_job_ms):'—'],['明细 Parquet 文件',integer(d.fact_files)],['物理明细行（含版本）',integer(d.fact_physical_rows)],['排行状态文件 / 行',integer(d.rank_state_files)+' / '+integer(d.rank_state_rows)],['活跃快照大小',storage.active_size_known?formatBytes(storage.active_bytes):'—']]}/>
+   <MemoryBar used={d.buffer_memory_bytes} limit={memLimit} label="最近缓冲内存 / 该任务预算"/>
+   <FieldGrid items={[['日常配置内存预算',known(d.memory_limit_mb)?d.memory_limit_mb+' MB':'—'],['最近缓冲内存',formatBytes(d.buffer_memory_bytes)],['采样最大缓冲内存',formatBytes(d.observed_peak_bytes)],['最近临时磁盘占用',formatBytes(d.temporary_storage_bytes)],['临时磁盘上限',known(d.spill_limit_mb)?d.spill_limit_mb+' MB':'—'],['执行线程',integer(d.threads)],['等待任务',integer(d.waiting)],['运行状态',running],['当前任务内存预算',d.active_budget?.memory_mb?d.active_budget.memory_mb+' MB':'—'],['当前任务线程',d.active_budget?.threads?integer(d.active_budget.threads):'—'],['读取任务（累计）',integer(d.read_jobs)],['写入任务（累计）',integer(d.write_jobs)],['失败任务（累计）',integer(d.failed_jobs)],['最近任务耗时',d.last_finished?latency(d.last_job_ms):'—'],['明细 Parquet 文件',integer(d.fact_files)],['物理明细行（含版本）',integer(d.fact_physical_rows)],['排行状态文件 / 行',integer(d.rank_state_files)+' / '+integer(d.rank_state_rows)],['活跃快照大小',storage.active_size_known?formatBytes(storage.active_bytes):'—']]}/>
    <p className="text-xs leading-5 text-muted">最近采样：{lastSample}。{d.sample_attempt_at&&!d.sample_ok?'最近采样未成功；保留上次观测值。':''}任务结束后连接关闭；采样最大值仅为本进程已观测样本最大值。物理行数不等于去重后的日志总数。</p>
   </Section>
   <Section title="Redis · 独立缓存服务" description="实例内存、连接与命中统计来自 Redis INFO；共享 Redis 时包含其他应用及数据库的活动。" extra={<span className={'rounded-full px-3 py-1 text-xs font-medium '+(status.redis_ok===true?'bg-emerald-50 text-emerald-700':status.redis_ok===false?'bg-rose-50 text-rose-700':'bg-slate-100 text-slate-600')}>{redisState}{r.version?' · '+r.version:''}</span>} testid="redis-diagnostics">

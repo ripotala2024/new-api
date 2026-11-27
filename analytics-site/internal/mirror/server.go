@@ -305,7 +305,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if m.DataAsOf > 0 {
 		lag = time.Now().Unix() - m.DataAsOf
 	}
-	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "redis": s.cache.Diagnostics(ctx), "resource": resource, "storage": s.storageInfo(m), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
+	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "redis": s.cache.Diagnostics(ctx), "resource": resource, "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
 }
 func (s *Server) createQuery(w http.ResponseWriter, r *http.Request) {
 	var req QueryRequest
@@ -541,6 +541,8 @@ type bulkImportRequest struct {
 	FromDate string `json:"from_date"`
 	ToDate string `json:"to_date"`
 	BatchSize *int `json:"batch_size"`
+	Resources *EngineBudget `json:"resources,omitempty"`
+	ResumeID string `json:"resume_id,omitempty"`
 }
 
 // Both the existing synchronous endpoint and the Portal job start use the
@@ -574,6 +576,8 @@ func (s *Server) parseBulkRequest(w http.ResponseWriter, r *http.Request) (body 
 func (s *Server) bulkImport(w http.ResponseWriter, r *http.Request) {
 	body, from, to, batchSize, ok := s.parseBulkRequest(w,r)
 	if !ok { return }
+	// The legacy synchronous API retains its default maintenance budget.
+	if body.Resources!=nil||body.ResumeID!=""{fail(w,400,"USE_BULK_START_FOR_OPTIONS");return}
 	if e := http.NewResponseController(w).SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
 		fail(w, 500, "BULK_IMPORT_DEADLINE_FAILED")
 		return
@@ -593,14 +597,20 @@ func (s *Server) bulkImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) startBulkImport(w http.ResponseWriter, r *http.Request) {
-	_, from, to, batchSize, ok := s.parseBulkRequest(w,r)
+	body, from, to, batchSize, ok := s.parseBulkRequest(w,r)
 	if !ok { return }
-	job, e := s.syncer.StartBulkImport(s.jobContext, from, to, batchSize, s.queueWarm)
+	job, e := s.syncer.StartBulkImport(s.jobContext, from, to, batchSize, s.queueWarm,bulkRunOptions{Budget:body.Resources,ResumeID:body.ResumeID})
 	switch {
 	case errors.Is(e,errBulkBusy):
 		fail(w,409,"SYNC_BUSY")
 	case errors.Is(e,errBulkPause):
 		fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST")
+	case errors.Is(e,errBulkCheckpoint):
+		fail(w,409,"BULK_CHECKPOINT_CHANGED")
+	case errors.Is(e,errEngineBudget):
+		fail(w,400,"UNSAFE_ENGINE_BUDGET")
+	case errors.Is(e,errSpillSpace):
+		fail(w,507,"SPILL_DISK_LOW")
 	case e != nil:
 		fail(w,503,"BULK_IMPORT_START_FAILED")
 	default:
@@ -632,19 +642,12 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_SETTINGS")
 		return
 	}
-	if cfg.DuckDBMemoryMB != s.store.MemoryMB {
-		fail(w, 400, "MEMORY_BUDGET_REQUIRES_RESTART")
+	cfg=cfg.WithDefaults()
+	if e:=s.syncer.SaveConfig(cfg);e!=nil{
+		switch{case errors.Is(e,errBulkBusy):fail(w,409,"SYNC_BUSY");case errors.Is(e,errEngineBudget):fail(w,400,"UNSAFE_ENGINE_BUDGET");default:fail(w,500,"SETTINGS_PERSIST_FAILED")}
 		return
 	}
-	if e := durableJSON(filepath.Join(s.store.Root, "settings.json"), cfg); e != nil {
-		fail(w, 500, "SETTINGS_PERSIST_FAILED")
-		return
-	}
-	if e := s.syncer.SetConfig(cfg); e != nil {
-		fail(w, 400, "INVALID_SETTINGS")
-		return
-	}
-	writeJSON(w, 200, cfg)
+	writeJSON(w,200,cfg)
 }
 func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
@@ -705,7 +708,7 @@ func (s *Server) runWarm(ctx context.Context) {
 			return
 		case m := <-s.warm:
 			for _, preset := range []string{"today", "7d", "30d"} {
-				if s.store.Current().ID != m.ID {
+				if s.store.Current().ID != m.ID || s.syncer.Status().Paused || s.syncer.Status().Bulk.State=="running" || s.syncer.Status().Bulk.State=="stopping" {
 					break
 				}
 				q, e := Resolve(m, Query{Category: "common", Preset: preset})
@@ -713,7 +716,7 @@ func (s *Server) runWarm(ctx context.Context) {
 					continue
 				}
 				for _, shape := range []string{"statistics", "rankings"} {
-					if s.store.Current().ID != m.ID {
+					if s.store.Current().ID != m.ID || s.syncer.Status().Paused || s.syncer.Status().Bulk.State=="running" || s.syncer.Status().Bulk.State=="stopping" {
 						break
 					}
 					job, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -799,6 +802,8 @@ func Serve(cfg config.Config, assets fs.FS) error {
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return e
 	}
+	cfg=cfg.WithDefaults()
+	if e=validateEngineBudget(configBudget(cfg),resourceSample());e!=nil{return e}
 	start := todayStart(time.Now()) - int64(o.InitialDays-1)*86400
 	store, e := NewStore(root, cfg.DuckDBMemoryMB, start)
 	if e != nil { return e }
