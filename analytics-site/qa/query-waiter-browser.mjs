@@ -32,20 +32,29 @@ await page.route('**/api/analytics/v1/query-jobs**',async route=>{
  return route.continue()
 })
 const eventually=async(predicate)=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(r=>setTimeout(r,100))}throw Error('UI did not release waiter')}
+// Literal escape sequences in shared JSX must never appear as visible text.
+const assertNoLiteralNewline=async()=>assert.equal(await page.locator('main').evaluate(el=>el.innerText.split(/\r?\n/).some(line=>line.trim()==='\\n')),false,'literal newline escape rendered in shared layout')
 try{
  await page.goto(process.env.ANALYTICS_E2E_URL||'http://127.0.0.1:3004')
  await page.getByLabel('管理员密码').fill(process.env.ANALYTICS_ADMIN_PASSWORD)
  await page.getByRole('button',{name:'登录分析中心'}).click()
  await page.getByText('消耗金额（人民币）',{exact:true}).first().waitFor({timeout:60000})
+ await assertNoLiteralNewline()
  hold=true
  await page.getByRole('button',{name:'分类排行',exact:true}).click()
  await page.getByTestId('query-job-progress').waitFor()
  await eventually(()=>started.length===1)
+ await assertNoLiteralNewline()
  await page.getByRole('button',{name:'经营总览',exact:true}).click()
  await eventually(()=>started.length===2&&released.some(v=>v.id===started[0].id&&v.waiter===started[0].waiter_id))
+ await page.getByTestId('query-job-progress').waitFor()
+ await assertNoLiteralNewline()
  assert.ok(!released.some(v=>v.id===started[1].id))
  await page.getByTestId('query-job-progress').getByRole('button',{name:'取消查询'}).click()
  await eventually(()=>released.some(v=>v.id===started[1].id&&v.waiter===started[1].waiter_id))
  assert.equal(globalCancels.length,0,'page canceled an entire shared job')
- console.log('PASS switching pages and canceling releases only the page waiter')
+ await page.getByRole('button',{name:'日志查询',exact:true}).click()
+ await page.getByRole('heading',{name:'日志查询',exact:true}).waitFor()
+ await assertNoLiteralNewline()
+ console.log('PASS switching pages, waiter release, and shared layout newline regression')
 }finally{await browser.close()}
