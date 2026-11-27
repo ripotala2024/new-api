@@ -191,7 +191,8 @@ func explainBilling(r Record,c Currency) BillingDetail {
 	// Tools/media/audio and additional ratios have their own settlement rules.
 	// Don't turn an incomplete base-price sum into a claim of billing error.
 	extras:=false
-	for _,k:=range []string{"image","web_search","file_search","audio_input_seperate_price","image_generation_call","has_other_ratios"}{if v,_:=d[k].(bool);v{extras=true}}
+	for _,k:=range []string{"image","web_search","file_search","audio","ws","audio_input_seperate_price","image_generation_call","has_other_ratios","violation_fee"}{if v,_:=d[k].(bool);v{extras=true}}
+	for _,k:=range []string{"audio_input","audio_output","fee_quota"}{if v,ok:=billingNumber(d[k]);ok&&*v>0{extras=true}}
 	if extras{b.Status="partial";b.DifferenceQuota=nil;b.Reason="存在额外计费项目或附加倍率；以下为可核实的 Token 基础费用，不与实际结算强行对账。"}
 	return b
 }

@@ -60,6 +60,19 @@ def check():
     assert "detail" in detail and detail["category"]=="common"
     charged=next(row for row in next_page["items"]+page["items"] if row["id"]==2)
     charged_detail=get(q,"detail",{k:charged[k] for k in ("id","site","source_id")})["data"]
+    assert charged["upstream_request_id"]=="up-2" and charged_detail["upstream_request_id"]=="up-2",charged_detail
+    by_upstream=query("common",{"upstream_request_id":"up-2"})
+    matched=get(by_upstream,"logs")["data"]
+    assert matched["total"]==1 and matched["items"][0]["id"]==2,matched
+    assert charged["user_agent"]=="claude-cli/2.1.266 (external, cli)" and charged["client_name"]=="claude-cli",charged
+    assert "detail" not in charged and charged["client_version"]=="2.1.266" and charged["usage_backfill_status"]=="warning"
+    client=json.loads(charged_detail["detail"])
+    assert client["user_agent"]==charged["user_agent"] and client["sdk_version"]=="0.112.1",client
+    assert client["request_conversion"]==["OpenAI Compatible","Claude Messages"]
+    assert client["usage_backfill_reason"]=="upstream_stream_abnormal" and client["usage_backfill_upstream_stream_end_reason"]=="scanner_error",client
+    assert "client_headers" not in client and "never-export-this-secret" not in json.dumps(charged_detail)
+    rejected=next(row for row in next_page["items"]+page["items"] if row["id"]==1)
+    assert rejected["user_agent"]=="fixture-rejection/1.0" and rejected["error_code"]=="too_many_requests",rejected
     assert charged_detail["billing"]["recorded_quota"]==10,charged_detail
     assert charged_detail["billing"]["mode"]=="ratio" and charged_detail["billing"]["status"]=="different",charged_detail
     assert abs(charged_detail["billing"]["recomputed_quota"]-728)<1e-6,charged_detail
@@ -82,6 +95,9 @@ def check():
         item=rows["items"][0]
         detail=get(sub,"detail",{k:item[k] for k in ("id","site","source_id")})["data"]
         assert "never-export-this-secret" not in json.dumps(detail)
+        if kind=="login":
+            assert item["user_agent"]=="Mozilla/5.0 FixtureBrowser/1.0",item
+            assert json.loads(detail["detail"])["user_agent"]==item["user_agent"]
     cfg=status["settings"]
     cfg["SyncIntervalSeconds"]=180
     updated=request("/admin/settings",cfg,method="PUT")

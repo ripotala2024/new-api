@@ -29,13 +29,15 @@ CREATE TABLE public.tasks (
 INSERT INTO channels VALUES (1,'Fixture A'),(2,'Fixture B');
 INSERT INTO users VALUES(1,'alice'),(2,'bob');
 INSERT INTO logs VALUES
- (1,extract(epoch from now())::bigint-70,1,'alice',10,'demo-token','default','demo-model',1,5,0,5,0,1,NULL,true,NULL,'192.0.2.1','retry','up-1','',0,'{"status_code":429}','fixture'),
- (2,extract(epoch from now())::bigint-60,1,'alice',10,'demo-token','default','demo-model',2,2,10,100,25,2,300,true,false,'192.0.2.1','retry','up-2','',0,'{"cache_tokens":20,"group_ratio":2,"model_ratio":2,"model_price":-1,"completion_ratio":4,"cache_ratio":0.1}','fixture'),
+ (1,extract(epoch from now())::bigint-70,1,'alice',10,'demo-token','default','demo-model',1,5,0,5,0,1,NULL,true,NULL,'192.0.2.1','retry','up-1','',0,'{"status_code":429,"error_type":"rate_limit","error_code":"too_many_requests","stage":"relay","admin_info":{"user_agent":"fixture-rejection/1.0","token_fingerprint":"never-export-this-secret"}}','fixture'),
+ (2,extract(epoch from now())::bigint-60,1,'alice',10,'demo-token','default','demo-model',2,2,10,100,25,2,300,true,false,'192.0.2.1','retry','up-2','',0,'{"cache_tokens":20,"group_ratio":2,"model_ratio":2,"model_price":-1,"completion_ratio":4,"cache_ratio":0.1,"client_info":{"user_agent":"claude-cli/2.1.266 (external, cli)","client_name":"claude-cli","client_version":"2.1.266","sdk_version":"0.112.1","client_headers":{"Session_id":"never-export-this-secret"}},"request_conversion":["OpenAI Compatible","Claude Messages"],"admin_info":{"use_channel":["1","2"],"usage_backfill":{"status":"warning","reason":"upstream_stream_abnormal","attempts":2,"upstream_stream_status":"error","upstream_stream_end_reason":"scanner_error","private":"never-export-this-secret"}}}','fixture'),
  (3,extract(epoch from now())::bigint-50,2,'bob',11,'demo-token-2','default','demo-model',2,2,5,20,2,3,400,true,false,'192.0.2.2','','up-3','',0,'{}','fixture'),
  (4,extract(epoch from now())::bigint-40,1,'alice',0,'','','',0,1,0,0,0,NULL,NULL,false,NULL,'192.0.2.1','','','',0,'{}','fixture');
-INSERT INTO login_logs VALUES(1,extract(epoch from now())::bigint-60,1,'alice','password','192.0.2.1','{}','fixture');
+INSERT INTO login_logs VALUES(1,extract(epoch from now())::bigint-60,1,'alice','password','192.0.2.1','{"user_agent":"Mozilla/5.0 FixtureBrowser/1.0"}','fixture');
 INSERT INTO midjourneys VALUES(1,(extract(epoch from now())::bigint-60)*1000,1,1,'mj-fixture','generate','SUCCESS',3,0,'100%',0,0,'done','','','fixture prompt','','');
 INSERT INTO tasks VALUES(1,extract(epoch from now())::bigint-60,extract(epoch from now())::bigint-60,extract(epoch from now())::bigint-60,1,1,'task-fixture','fixture','generate','SUCCESS',3,'default','100%',0,0,'','{"origin_model_name":"fixture"}','{"key":"never-export-this-secret"}');
+ALTER TABLE logs ADD COLUMN usage_backfill_status varchar(16) DEFAULT '';
+UPDATE logs SET usage_backfill_status='warning' WHERE id=2;
 CREATE ROLE analytics_reader LOGIN PASSWORD 'ci-reader-password-only';
 GRANT USAGE ON SCHEMA public TO analytics_reader;
 GRANT SELECT ON public.logs,public.login_logs,public.midjourneys,public.tasks,public.channels,public.users TO analytics_reader;

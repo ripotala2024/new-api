@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"unicode"
 	"unicode/utf8"
 	"strings"
 	"time"
@@ -75,6 +76,7 @@ type Row struct {
 	Detail string `json:"detail"`
 	RowHash string `json:"row_hash"`
 	RawOther string `json:"other,omitempty"`
+	RawUsageBackfillStatus string `json:"usage_backfill_status,omitempty"`
 	Content string `json:"content,omitempty"`
 	RawDetail map[string]any `json:"raw_detail,omitempty"`
 }
@@ -89,14 +91,113 @@ func number(m map[string]any,k string)float64{
 	if n,ok:=m[k].(float64);ok{return n}
 	return 0
 }
+// Preserve bounded, explicitly named identification scalars. Never copy the
+// client_headers map, arbitrary admin_info, session IDs or upstream credentials.
+var clientDetailKeys = [...]string{"user_agent", "client_name", "client_version", "sdk_version"}
+
+func boundedMeta(value any, maxRunes int) string {
+	raw, ok := value.(string)
+	if !ok { return "" }
+	raw = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) { return ' ' }
+		return r
+	}, raw))
+	raw = scrub(raw)
+	if runes := []rune(raw); len(runes) > maxRunes { raw = string(runes[:maxRunes]) }
+	return raw
+}
+
+func addClientDetail(dst, other map[string]any) {
+	client, _ := other["client_info"].(map[string]any)
+	admin, _ := other["admin_info"].(map[string]any)
+	for _, key := range clientDetailKeys {
+		maxRunes := 256
+		if key == "user_agent" { maxRunes = 2048 }
+		v := boundedMeta(client[key], maxRunes)
+		if v == "" { v = boundedMeta(other[key], maxRunes) }
+		if key == "user_agent" && v == "" { v = boundedMeta(admin[key], maxRunes) }
+		if v != "" { dst[key] = v }
+	}
+}
+
+// Selected diagnostic fields are scalar or bounded string arrays, not
+// unrestricted copies of source structures. Free-form errors stay behind
+// the existing text opt-in.
+func addDiagnosticDetail(dst, other map[string]any, columnStatus string, includeText bool) {
+	if chain, ok := other["request_conversion"].([]any); ok {
+		out := []string{}
+		for _, entry := range chain {
+			if len(out) >= 16 { break }
+			if v := boundedMeta(entry,128); v != "" { out = append(out,v) }
+		}
+		if len(out)>0 { dst["request_conversion"] = out }
+	}
+	admin, _ := other["admin_info"].(map[string]any)
+	for _, key := range []string{"is_multi_key","multi_key_index","local_count_tokens","usage_backfilled_from_upstream","token_dept_id","auth_token_status","user_status","auth_department_status","reconciliation_quota_per_unit"} {
+		switch v := admin[key].(type) {
+		case bool,float64: dst[key] = v
+		case string: if s:=boundedMeta(v,128);s!=""{dst[key]=s}
+		}
+	}
+	if backfill,ok:=admin["usage_backfill"].(map[string]any);ok {
+		for _,key:=range []string{"status","reason","source","attempts","elapsed_ms","checked_at","upstream_stream_abnormal","upstream_stream_status","upstream_stream_end_reason"} {
+			switch v:=backfill[key].(type) {
+			case bool,float64:dst["usage_backfill_"+key]=v
+			case string:if s:=boundedMeta(v,256);s!=""{dst["usage_backfill_"+key]=s}
+			}
+		}
+	}
+	// Only accounting scalars from the source log audit, never original
+	// receipt JSON or the full main-database reconciliation record.
+	for _, audit := range []struct {name string; keys []string}{
+		{"usage_reconciliation", []string{"status","operator_id","applied_at","new_quota","delta"}},
+		{"usage_adjustment", []string{"operator_id","applied_at","amount_usd","quota_per_unit","old_quota","new_quota","old_input_tokens","new_input_tokens","old_cache_tokens","new_cache_tokens","old_cache_creation_tokens","new_cache_creation_tokens"}},
+	} {
+		if record,ok:=admin[audit.name].(map[string]any);ok {
+			for _,key:=range audit.keys{
+				switch v:=record[key].(type){
+				case float64:dst[audit.name+"_"+key]=v
+				case string:if s:=boundedMeta(v,128);s!=""{dst[audit.name+"_"+key]=s}
+				}
+			}
+			if audit.name=="usage_reconciliation"{
+				if original,ok:=record["original"].(map[string]any);ok{
+					for _,key:=range []string{"quota","prompt_tokens","completion_tokens","cache_tokens","cache_creation_tokens"}{
+						if v,ok:=original[key].(float64);ok{dst["usage_reconciliation_old_"+key]=v}
+					}
+				}
+			}
+		}
+	}
+	// The materialized source status is authoritative when present.
+	if v:=boundedMeta(columnStatus,32);v!=""{dst["usage_backfill_status"]=v}
+	if !includeText { return }
+	if stream,ok:=other["stream_status"].(map[string]any);ok {
+		if v:=boundedMeta(stream["end_error"],2048);v!=""{dst["stream_end_error"]=v}
+		if errors,ok:=stream["errors"].([]any);ok{
+			out:=[]string{}
+			for _,item:=range errors{if len(out)>=8{break};if v:=boundedMeta(item,512);v!=""{out=append(out,v)}}
+			if len(out)>0{dst["stream_errors"]=out}
+		}
+	}
+	for _,key:=range []string{"reason","reject_reason"}{if v:=boundedMeta(other[key],1024);v!=""{dst[key]=v}}
+}
+
 func safeDetail(r *Row,includeText bool)error{
 	m:=map[string]any{}
 	var other map[string]any
-	_ = json.Unmarshal([]byte(r.RawOther),&other)
+	if err:=json.Unmarshal([]byte(r.RawOther),&other);err!=nil && strings.TrimSpace(r.RawOther)!=""{
+		// Source other is deliberately bounded. A truncated/invalid JSON
+		// record must not silently look like complete metadata.
+		other=nil
+		m["other_metadata_unavailable"]=true
+	}
+	addClientDetail(m,other)
 	// Explicit scalar allowlist, not arbitrary request/response/headers/private_data.
-	for _,k:=range []string{"cache_tokens","cache_creation_tokens","cache_creation_tokens_5m","cache_creation_tokens_1h","cache_creation_ratio_5m","cache_creation_ratio_1h","cache_write_tokens","input_tokens_total","model_ratio","completion_ratio","group_ratio","user_group_ratio","cache_ratio","cache_creation_ratio","model_price","usage_semantic","claude","upstream_model_name","frt","billing_mode","billing_source","matched_tier","reasoning_effort","status_code","subscription_plan_title","subscription_id","subscription_consumed","subscription_pre_consumed","subscription_post_delta","wallet_quota_deducted","request_path","usage_backfill_status","image","image_ratio","image_output","web_search","web_search_call_count","web_search_price","file_search","file_search_call_count","file_search_price","audio_input_seperate_price","audio_input_token_count","audio_input_price","image_generation_call","image_generation_call_price"} {
+	for _,k:=range []string{"cache_tokens","cache_creation_tokens","cache_creation_tokens_5m","cache_creation_tokens_1h","cache_creation_ratio_5m","cache_creation_ratio_1h","cache_write_tokens","input_tokens_total","upstream_input_usage","model_ratio","completion_ratio","group_ratio","user_group_ratio","cache_ratio","cache_creation_ratio","model_price","usage_semantic","claude","upstream_model_name","frt","billing_mode","billing_source","matched_tier","reasoning_effort","status_code","subscription_plan_title","subscription_id","subscription_consumed","subscription_pre_consumed","subscription_post_delta","wallet_quota_deducted","request_path","request_method","usage_backfill_status","error_type","error_code","stage","channel_type","is_model_mapped","is_system_prompt_overwritten","is_task","task_id","pre_consumed_quota","actual_quota","billing_preference","subscription_plan_id","subscription_total","subscription_used","subscription_remain","ws","audio","audio_input","audio_output","text_input","text_output","audio_ratio","audio_completion_ratio","violation_fee","violation_fee_code","violation_fee_marker","fee_quota","image","image_ratio","image_output","web_search","web_search_call_count","web_search_price","file_search","file_search_call_count","file_search_price","audio_input_seperate_price","audio_input_token_count","audio_input_price","image_generation_call","image_generation_call_price"} {
 		switch v:=other[k].(type){case float64,bool:m[k]=v;case string:m[k]=scrub(v)}
 	}
+	addDiagnosticDetail(m,other,r.RawUsageBackfillStatus,includeText)
 	// Preserve only narrowly scoped diagnostic and pricing metadata. Never
 	// persist arbitrary admin_info, upstream key data, headers or stream errors.
 	if other["billing_mode"]=="tiered_expr" {
@@ -148,7 +249,7 @@ func safeDetail(r *Row,includeText bool)error{
 	if v,ok:=other["status_code"].(float64);ok{n:=int(v);r.StatusCode=&n}
 	detail,err:=json.Marshal(m);if err!=nil{return err}
 	r.Detail=string(detail)
-	r.RawOther="";r.Content="";r.RawDetail=nil
+	r.RawOther="";r.RawUsageBackfillStatus="";r.Content="";r.RawDetail=nil
 	return nil
 }
 func (r *Row) Normalize(kind,localSite string,includeText bool)error{

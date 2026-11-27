@@ -39,6 +39,8 @@ func TestBillingMissingAndOtherModes(t *testing.T){
 		{`{"model_price":0.01,"group_ratio":2}`,"per_call","partial"},
 		{`{"model_price":-1,"model_ratio":2,"billing_mode":"tiered_expr","matched_tier":"standard"}`,"tiered","unavailable"},
 		{strings.TrimSuffix(standardDetail,"}")+`,"web_search":true}`,"ratio","partial"},
+		{strings.TrimSuffix(standardDetail,"}")+`,"audio":true,"audio_input":50}`,"ratio","partial"},
+		{strings.TrimSuffix(standardDetail,"}")+`,"ws":true}`,"ratio","partial"},
 	}
 	for _,tc:=range cases{b:=explainBilling(billingFixture(tc.detail),usd);if b.Mode!=tc.mode||b.Status!=tc.status||b.DifferenceQuota!=nil{t.Fatalf("%+v",b)}}
 	b:=explainBilling(billingFixture(strings.TrimSuffix(standardDetail,"}")+`,"billing_source":"subscription"}`),usd)
