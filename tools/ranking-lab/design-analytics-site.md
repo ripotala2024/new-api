@@ -1,9 +1,10 @@
-# Analytics Site 旁路日志与分析服务设计（V1.1 · 架构已确认，P1A/P1B 实施获批）
+# Analytics Site 旁路日志与分析服务设计（V1.1 · 架构已确认，隔离测试版 P1–P4 实施获批）
 
 - 日期：2026-11-27
 - 决策状态：用户已确认九项架构决策及完整日志迁移、可配置同步周期，并正式确认 4 MB/s、analytics-site 1 CPU/1GiB（Redis 独立核算）、应用层可调限速 + 宿主支持时启用硬限速；P1A/P1B 已批准；P2 及后续实施、上线或旧接口下线仍未批准。
 - V1.1 修订：2026-11-27，基于 V1.0 提交 4414ce8a3e3a71134b82643c24870fbc223c7a1d，仅落实三项补充决策及关联参数、验收口径。
 - 实施授权：2026-11-27，用户批准先记录决策再启动 P1A（离线实验增强）和 P1B（Go 工程基础）。保持 PR #15 Draft、同一分支，不修改 main、不合并、不连接生产、不实现在线 API/Portal。实际规模、低资源与 Redis 验收不得用合成结果替代。P2+ 单独审批。未定 IOPS、Redis 配额及认证等参数保持候选状态。
+- 实施授权扩展：2026-11-27，用户明确要求继续开发完整 Portal 和功能，形成独立可部署的隔离镜像站测试版；批准 P2/P3/P4 实施及隔离集成验证，不再等待逐阶段审批。仍禁止修改 main、合并 PR、连接生产、关闭旧路由或发布生产镜像。P1 真实规模/性能及安全、统计/功能 parity 仍是生产切换门禁；缺少镜像数据时先实现可验证功能并列明未验收项。测试版 PG 连接必须显式启用且只读，管理员鉴权必需；不假定生产可用。
 - 基线：PR #15（原 #12），feat/ranking-duckdb-lab，审查 HEAD cdf1d244b3bd04093be59aaff1de27edee1e5b85。
 - 本次仅文档；不修改 main、不合并 PR、不实现在线 API/Portal、不连接生产 PG。
 - 本文覆盖 Phase 3 后的正式服务设计；历史实验及原设计 §13 保留为验证基线。与原讨论不同的 Redis、Parquet、单 PG、时区和资源约束，以本文为准。
@@ -234,7 +235,7 @@ Portal：经营总览、分类排行、日志查询（四个分类）、数据�
 
 指标：source cursor/coverage/lag、各表 rows/scanned/changed/dedup/late、sync duration/backlog/skip、affected request/dirty partitions、publish failure/reconcile diff、query p50/p95/p99、Redis latency/hit/miss/eviction/flight、queue wait/timeout、RSS/cgroup memory/current/peak/events、cpu throttling、spill/IO bytes/IOPS/节流时长、PG 查询耗时/读取/压力、磁盘空间、快照 age、归档及备份恢复状态。阈值初始候选：lag 连续超过 2 个周期预警、超过 5 个周期严重；任意正式字段差异立即拒绝发布；OOM/磁盘低水位/硬限速失效/连续失败立即告警。状态正常/刷新中/延迟/异常；liveness 不因源断连而杀进程，readiness 分析服务有可用快照且权限安全、Redis 异常明确降级。
 
-## 11. 实施与验收门禁（P1A/P1B 获批，P2+ 待审批）
+## 11. 实施与验收门禁（P1–P4 隔离测试版获批，生产切换待审批）
 
 ```mermaid
 flowchart TD
@@ -266,3 +267,7 @@ flowchart TD
 5. 生产真实规模与低资源数据缺失、旧修改捕获不完备、当前完整日志/卡片语义尚未对账；不能把本文件当作实现或性能验收。
 
 V1.0 已在原实验文档中增加入口；V1.1 仅更新本设计的已确认决策及相关参数，无代码修改或新性能证据，无需运行代码测试。P1A/P1B 已获批启动；P2 及后续阶段执行仍需批准；本 PR 保持 Draft，main 不变。
+
+### 本轮授权说明
+
+上文历史 P1 授权的 P2+ 待审批状态已由本次明确授权更新：P2、P3、P4 可用于隔离测试版实现与验证；P5 实际镜像站验证需明确测试环境与凭据，P6 生产切换仍不得执行。各阶段正确性门禁不因并行开发而放宽。允许先交付标记为测试版的完整功能路径，并以真实镜像补齐验证和性能优化。
