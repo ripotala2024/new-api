@@ -431,6 +431,20 @@ function BillCenter() {
     if (date !== 0) return date;
     return (Number(left.part) || 0) - (Number(right.part) || 0);
   });
+  const isFileDownloadDisabled = (file) => {
+    const expiresAt = Number(file.expires_at);
+    return (
+      selected?.expired ||
+      !file.id ||
+      (expiresAt > 0 && expiresAt * 1000 <= Date.now())
+    );
+  };
+  const archive =
+    selected?.status === 'succeeded' && selected.id === selectedId
+      ? files.find(
+          (file) => file.kind === 'archive' && !isFileDownloadDisabled(file),
+        )
+      : null;
   const built = buildBillPayload({
     startDate,
     endDate,
@@ -868,17 +882,29 @@ function BillCenter() {
               ) : null}
 
               <div className='mt-4'>
-                <Text strong>{t('文件')}</Text>
+                <div className='flex flex-wrap items-center justify-between gap-2'>
+                  <Text strong>{t('文件')}</Text>
+                  {archive ? (
+                    <Button
+                      type='primary'
+                      theme='solid'
+                      icon={<IconDownload />}
+                      disabled={Boolean(actingId)}
+                      loading={
+                        actingId === `${selected.id}:download:${archive.id}`
+                      }
+                      onClick={() => downloadFile(selected, archive)}
+                    >
+                      {t('下载整包')}
+                    </Button>
+                  ) : null}
+                </div>
                 {files.length === 0 ? (
                   <Empty className='mt-3' description={t('文件尚未生成')} />
                 ) : (
                   <div className='mt-2 flex flex-col gap-2'>
                     {files.map((file) => {
-                      const fileExpired =
-                        Number(file.expires_at) > 0 &&
-                        file.expires_at * 1000 <= Date.now();
-                      const downloadDisabled =
-                        selected.expired || fileExpired || !file.id;
+                      const downloadDisabled = isFileDownloadDisabled(file);
                       return (
                         <div
                           key={file.id || file.name}
