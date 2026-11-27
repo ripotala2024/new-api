@@ -3,6 +3,7 @@ package mirror
 import(
 	"context"
 	"errors"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -25,11 +26,12 @@ type Syncer struct{
 	mu sync.Mutex
 	cfg config.Config
 	status SyncStatus
+	runs []RunRecord
 	HistoryDays int
 	trigger chan struct{}
 }
 func NewSyncer(store *Store,source Source,cfg config.Config,historyDays int)*Syncer{
-	return &Syncer{Store:store,Source:source,cfg:cfg,HistoryDays:historyDays,trigger:make(chan struct{},1)}
+	s:=&Syncer{Store:store,Source:source,cfg:cfg,HistoryDays:historyDays,trigger:make(chan struct{},1)};s.loadRuns();return s
 }
 func (s *Syncer) Status()SyncStatus{s.mu.Lock();defer s.mu.Unlock();return s.status}
 func (s *Syncer) Config()config.Config{s.mu.Lock();defer s.mu.Unlock();return s.cfg}
@@ -54,7 +56,15 @@ func (s *Syncer) Run(ctx context.Context,onPublish func(Manifest)){
 func(s *Syncer) Once(ctx context.Context)(m Manifest,err error){
 	s.mu.Lock();if s.status.Running||s.status.Paused{s.mu.Unlock();return s.Store.Current(),errors.New("sync busy or paused")}
 	s.status.Running=true;s.status.LastStarted=time.Now().Unix();cfg:=s.cfg;s.mu.Unlock()
-	defer func(){s.mu.Lock();s.status.Running=false;s.status.LastFinished=time.Now().Unix();if err!=nil{s.status.LastError=err.Error()}else{s.status.LastError=""};s.mu.Unlock()}()
+	defer func(){
+  s.mu.Lock();s.status.Running=false;s.status.LastFinished=time.Now().Unix()
+  result:="success";if err!=nil{result="failed";s.status.LastError=scrub(err.Error())}else{s.status.LastError=""}
+  rows:=s.status.Rows;if err!=nil{rows=0}
+  s.runs=append(s.runs,RunRecord{Started:s.status.LastStarted,Finished:s.status.LastFinished,Rows:rows,SnapshotID:m.ID,Result:result,Error:s.status.LastError})
+  if len(s.runs)>100{s.runs=s.runs[len(s.runs)-100:]}
+  _=durableJSON(filepath.Join(s.Store.Root,"sync-runs.json"),s.runs)
+  s.mu.Unlock()
+ }()
 	if err=s.Source.Validate();err!=nil{return s.Store.Current(),err}
 	if err=checkFree(s.Store.Root);err!=nil{return s.Store.Current(),err}
 	inv,e:=s.Source.Inventory(ctx);if e!=nil{return s.Store.Current(),e}

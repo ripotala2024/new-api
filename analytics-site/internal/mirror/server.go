@@ -67,6 +67,8 @@ type Server struct{
  failures int
  loginWindow time.Time
  warm chan Manifest
+ resourceMu sync.Mutex
+ lastResource ResourceSample
  mux *http.ServeMux
 }
 func NewServer(o Options,store *Store,syncer *Syncer,cache *ResultCache,assets fs.FS)(*Server,error){
@@ -124,6 +126,7 @@ func(s *Server) routes(assets fs.FS){
  m.HandleFunc("GET "+apiPrefix+"/me",s.auth(func(w http.ResponseWriter,r *http.Request){writeJSON(w,200,map[string]string{"role":"admin","mode":s.opt.Mode})}))
  m.HandleFunc("POST "+apiPrefix+"/logout",s.auth(func(w http.ResponseWriter,r *http.Request){http.SetCookie(w,&http.Cookie{Name:"analytics_session",Path:"/",MaxAge:-1,HttpOnly:true,Secure:!s.opt.InsecureHTTP,SameSite:http.SameSiteStrictMode});writeJSON(w,200,map[string]bool{"ok":true})}))
  m.HandleFunc("GET "+apiPrefix+"/status",s.auth(s.status))
+ m.HandleFunc("GET "+apiPrefix+"/sync/runs",s.auth(func(w http.ResponseWriter,r *http.Request){writeJSON(w,200,s.syncer.Runs())}))
  m.HandleFunc("GET "+apiPrefix+"/snapshots",s.auth(func(w http.ResponseWriter,r *http.Request){writeJSON(w,200,s.store.Snapshots())}))
  m.HandleFunc("POST "+apiPrefix+"/queries",s.auth(s.createQuery))
  m.HandleFunc("GET "+apiPrefix+"/queries/{id}/{operation}",s.auth(s.query))
@@ -140,8 +143,9 @@ func(s *Server) routes(assets fs.FS){
 func(s *Server) status(w http.ResponseWriter,r *http.Request){
  m:=s.store.Current();ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
  var mem runtime.MemStats;runtime.ReadMemStats(&mem)
+ resource:=s.measureResource()
  lag:=int64(-1);if m.DataAsOf>0{lag=time.Now().Unix()-m.DataAsOf}
- writeJSON(w,200,map[string]any{"mode":s.opt.Mode,"snapshot":Info(m),"lag_seconds":lag,"sync":s.syncer.Status(),"settings":s.syncer.Config(),"history_days":s.syncer.HistoryDays,"redis_ok":s.cache.Health(ctx),"cache":s.cache.Metrics(),"go_heap_bytes":mem.HeapAlloc,"go_sys_bytes":mem.Sys,"io_limit_mode":"application-estimate; physical hard limit depends on host","resource_target":"1 CPU / 1 GiB","currency":s.opt.Currency,"detail_text_enabled":s.opt.Source.IncludeText,"coverage_warning":"Mirror beta; source date stability, historical correction coverage and production parity not certified"})
+ writeJSON(w,200,map[string]any{"mode":s.opt.Mode,"snapshot":Info(m),"lag_seconds":lag,"sync":s.syncer.Status(),"settings":s.syncer.Config(),"history_days":s.syncer.HistoryDays,"redis_ok":s.cache.Health(ctx),"cache":s.cache.Metrics(),"resource":resource,"go_heap_bytes":mem.HeapAlloc,"go_sys_bytes":mem.Sys,"io_limit_mode":"application-estimate; physical hard limit depends on host","resource_target":"1 CPU / 1 GiB","currency":s.opt.Currency,"detail_text_enabled":s.opt.Source.IncludeText,"coverage_warning":"Mirror beta; source date stability, historical correction coverage and production parity not certified"})
 }
 func(s *Server) createQuery(w http.ResponseWriter,r *http.Request){
  var req QueryRequest;if decode(w,r,&req)!=nil{fail(w,400,"INVALID_QUERY");return}
@@ -186,13 +190,15 @@ func(s *Server) query(w http.ResponseWriter,r *http.Request){
   });e=err;if e==nil{data=json.RawMessage(b)}
  case "error-ips":data,e=s.store.ErrorIPs(ctx,m,q,values.Get("code"))
  case "error-logs":data,e=s.store.ErrorLogs(ctx,m,q,values.Get("code"),values.Get("ip"))
- case "export":
+ case "export","ranking-export":
   if e=checkFree(s.store.Root);e!=nil{fail(w,507,"DISK_LOW");return}
   dir:=filepath.Join(s.store.Root,"exports");if e=os.MkdirAll(dir,0700);e!=nil{fail(w,500,"EXPORT_FAILED");return}
   f,err:=os.CreateTemp(dir,"export-*.csv");if err!=nil{fail(w,500,"EXPORT_FAILED");return};defer os.Remove(f.Name());defer f.Close()
-  if e=s.store.Export(ctx,m,q,&boundedWriter{W:f,Remaining:64*1024*1024},s.opt.Currency);e!=nil{fail(w,422,"EXPORT_BUDGET_OR_QUERY_FAILED");return}
+  writer:=&boundedWriter{W:f,Remaining:64*1024*1024}
+  if operation=="ranking-export"{e=s.store.ExportRank(ctx,m,q,values.Get("dimension"),writer)}else{e=s.store.Export(ctx,m,q,writer,s.opt.Currency)}
+  if e!=nil{fail(w,422,"EXPORT_BUDGET_OR_QUERY_FAILED");return}
   if _,e=f.Seek(0,io.SeekStart);e!=nil{fail(w,500,"EXPORT_FAILED");return}
-  w.Header().Set("Content-Type","text/csv; charset=utf-8");w.Header().Set("Content-Disposition","attachment; filename=analytics-logs.csv");w.Header().Set("Cache-Control","no-store");_,_=io.Copy(w,f);return
+  w.Header().Set("Content-Type","text/csv; charset=utf-8");if operation=="ranking-export"{w.Header().Set("Content-Disposition","attachment; filename=analytics-ranking.csv")}else{w.Header().Set("Content-Disposition","attachment; filename=analytics-logs.csv")};w.Header().Set("Cache-Control","no-store");_,_=io.Copy(w,f);return
  default:fail(w,404,"UNKNOWN_OPERATION");return
  }
  if e!=nil{log.Printf("analytics query %s failed: %T",operation,e);fail(w,503,"QUERY_FAILED_OR_BUDGET_EXCEEDED");return}
@@ -259,4 +265,12 @@ func Serve(cfg config.Config,assets fs.FS)error{
  server:=&http.Server{Addr:o.Listen,Handler:s,ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,WriteTimeout:90*time.Second,IdleTimeout:45*time.Second,MaxHeaderBytes:32*1024}
  errc:=make(chan error,1);go func(){errc<-server.ListenAndServe()}()
  select{case <-ctx.Done():shutdown,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel();return server.Shutdown(shutdown);case e:=<-errc:if errors.Is(e,http.ErrServerClosed){return nil};return e}
+}
+
+func(s *Server) measureResource()map[string]any{
+ s.resourceMu.Lock();defer s.resourceMu.Unlock()
+ now:=resourceSample();old:=s.lastResource;s.lastResource=now
+ rates:=map[string]any{};seconds:=float64(now.Time-old.Time)/1e9
+ if old.Time>0&&seconds>0{for k,v:=range now.Devices{p,ok:=old.Devices[k];if !ok{continue};r,w,ri,wi:=v.ReadBytes-p.ReadBytes,v.WriteBytes-p.WriteBytes,v.ReadOps-p.ReadOps,v.WriteOps-p.WriteOps;if r<0||w<0||ri<0||wi<0{continue};rates[k]=map[string]float64{"read_bytes_per_sec":float64(r)/seconds,"write_bytes_per_sec":float64(w)/seconds,"combined_iops":float64(ri+wi)/seconds}}}
+ return map[string]any{"sample":now,"rates":rates,"boundary":"cgroup device rates cover the entire analytics container; not sync-only. No device mapping or hard-limit proof."}
 }
