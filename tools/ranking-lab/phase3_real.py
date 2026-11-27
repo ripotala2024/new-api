@@ -452,6 +452,8 @@ def scale_markdown(report: dict[str, Any]) -> str:
     manifest = report.get("manifest", {})
     metrics = report.get("process_metrics", {})
     comparison = report.get("comparison", {})
+    rss = metrics.get("rss_peak_bytes")
+    rss_text = "not observed" if rss is None else f"{int(rss) / 1024 / 1024:.2f} MiB"
     profile_lines = []
     for variant, item in report.get("profiles", {}).items():
         scan = item.get("scan", {}) if isinstance(item, dict) else {}
@@ -466,7 +468,7 @@ def scale_markdown(report: dict[str, Any]) -> str:
             "",
             f"- Status: **{report.get('status')}**; rows: {manifest.get('row_count', 'unknown')}",
             f"- Snapshot: {report.get('snapshot')}; range: {report.get('range', {}).get('start')}..{report.get('range', {}).get('end')}",
-            f"- Benchmark wall time: {float(metrics.get('elapsed_ms', 0)):.2f} ms; RSS peak: {int(metrics.get('rss_peak_bytes', 0)) / 1024 / 1024:.2f} MiB",
+            f"- Benchmark wall time: {float(metrics.get('elapsed_ms', 0)):.2f} ms; RSS peak: {rss_text}",
             f"- Child CPU: user {float(metrics.get('cpu_user_s', 0)):.3f}s / system {float(metrics.get('cpu_system_s', 0)):.3f}s; IO: {metrics.get('io', {})}; temp peak/after: {metrics.get('temp_peak_bytes', 0)}/{metrics.get('temp_bytes_after', 0)} bytes",
             f"- DuckDB row-group/storage inspection: {report.get('duckdb_storage', {}).get('status')}",
             f"- PG comparison: {comparison.get('status')}; total five-query ms {comparison.get('postgres_five_query_total_ms', 'pending')}; {comparison.get('note', '')}",

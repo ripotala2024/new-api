@@ -4,7 +4,7 @@ import sys
 import tempfile
 import unittest
 from phase1_scale_gate import assignments, check_reconcile, io_delta, main
-from phase3_real import run_with_metrics
+from phase3_real import run_with_metrics, scale_markdown
 
 class ScaleGateTest(unittest.TestCase):
     def test_duplicate_labels_rejected(self):
@@ -45,3 +45,7 @@ class ScaleGateTest(unittest.TestCase):
         report=run_with_metrics([sys.executable,"-c","import time; time.sleep(10)"],None,timeout_seconds=1)
         self.assertTrue(report["timed_out"])
         self.assertNotEqual(report["returncode"],0)
+
+    def test_unobserved_rss_and_empty_io_do_not_imply_zero(self):
+        self.assertIn("RSS peak: not observed",scale_markdown({"process_metrics":{"rss_peak_bytes":None}}))
+        self.assertEqual(io_delta("","",1)["status"],"UNAVAILABLE")

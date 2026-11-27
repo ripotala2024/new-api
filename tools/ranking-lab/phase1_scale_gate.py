@@ -54,6 +54,8 @@ def io_delta(before,after,seconds):
             return {"status":"COUNTER_RESET"}
         rows[device]={"delta":diff,"mean_read_write_bytes_per_sec":(diff.get("rbytes",0)+diff.get("wbytes",0))/seconds,
                       "mean_read_write_iops":(diff.get("rios",0)+diff.get("wios",0))/seconds}
+    if not rows:
+        return {"status":"UNAVAILABLE"}
     return {"status":"OBSERVED_UNMAPPED","devices":rows,"boundary":"Per-device cgroup averages for entire test workload, not sync-only or a physical hard-limit proof."}
 
 def validate_snapshot(path,label):
@@ -138,14 +140,15 @@ def main(argv=None):
         oom_after=counter_map(after.get("memory_events"))
         oom_delta=None if "oom_kill" not in oom_before or "oom_kill" not in oom_after else oom_after["oom_kill"]-oom_before["oom_kill"]
         reconciliation=check_reconcile(recs.get(label),fingerprint)
+        physical_io=io_delta(before.get("io_stat"),after.get("io_stat"),elapsed)
         status="EVIDENCE_READY_FOR_REVIEW"
         if report.get("status")!="PASS" or reconciliation["status"]=="FAIL" or (oom_delta is not None and oom_delta!=0):
             status="FAIL"
-        elif not bound or report.get("comparison",{}).get("status")!="available" or reconciliation["status"]!="ZERO_DIFF" or oom_delta is None or after["status"]!="RESOURCE_LIMITS_OBSERVED":
+        elif not bound or report.get("comparison",{}).get("status")!="available" or reconciliation["status"]!="ZERO_DIFF" or oom_delta is None or after["status"]!="RESOURCE_LIMITS_OBSERVED" or physical_io["status"]!="OBSERVED_UNMAPPED":
             status="INCOMPLETE"
         result["cases"][label]={"status":status,"fingerprint":fingerprint,"benchmark_report":str(output),"pg_reference_bound":bound,
                                "reconciliation":reconciliation,"oom_kill_delta":oom_delta,"elapsed_seconds":elapsed,
-                               "resource_before":before,"resource_after":after,"physical_io":io_delta(before.get("io_stat"),after.get("io_stat"),elapsed)}
+                               "resource_before":before,"resource_after":after,"physical_io":physical_io}
     statuses={v["status"] for v in result["cases"].values()}
     result["status"]="FAIL" if "FAIL" in statuses else "EVIDENCE_READY_FOR_REVIEW" if statuses=={"EVIDENCE_READY_FOR_REVIEW"} else "NOT_RUN" if statuses=={"NOT_RUN"} else "INCOMPLETE"
     write_json(args.output,result)
