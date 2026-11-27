@@ -36,6 +36,7 @@ type Options struct {
 	InsecureHTTP                                                bool
 	InitialDays, HistoryDays                                    int
 	Currency                                                    Currency
+	Backup                                                      BackupConfig
 }
 
 func envInt(name string, fallback, min, max int) (int, error) {
@@ -91,6 +92,11 @@ func ReadOptions() (Options, error) {
 		}
 	}
 
+	backup, err := LoadBackupConfig()
+	if err != nil {
+		return o, err
+	}
+	o.Backup = backup
 	return o, nil
 }
 
@@ -116,6 +122,7 @@ type Server struct {
 	lastResource ResourceSample
 	storageMu sync.Mutex
 	lastStorage StorageInfo
+	backupMu    sync.Mutex
 	mux          *http.ServeMux
 	jobContext context.Context
 }
@@ -265,6 +272,8 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("GET "+apiPrefix+"/status", s.auth(s.status))
 	m.HandleFunc("GET "+apiPrefix+"/sync/runs", s.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.syncer.Runs()) }))
 	m.HandleFunc("GET "+apiPrefix+"/snapshots", s.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.store.Snapshots()) }))
+	m.HandleFunc("GET "+apiPrefix+"/backups", s.auth(s.backupList))
+	m.HandleFunc("POST "+apiPrefix+"/admin/backup", s.auth(s.backupCreate))
 	m.HandleFunc("POST "+apiPrefix+"/queries", s.auth(s.createQuery))
 	m.HandleFunc("GET "+apiPrefix+"/queries/{id}/{operation}", s.auth(s.query))
 	m.HandleFunc("POST "+apiPrefix+"/admin/sync", s.auth(s.syncAction))
@@ -305,8 +314,52 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if m.DataAsOf > 0 {
 		lag = time.Now().Unix() - m.DataAsOf
 	}
-	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "redis": s.cache.Diagnostics(ctx), "resource": resource, "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
+	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "redis": s.cache.Diagnostics(ctx), "resource": resource, "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "backup": map[string]any{"target": s.opt.Backup.Target, "last": s.store.LastBackup()}, "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
 }
+func (s *Server) backupList(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"target": s.opt.Backup.Target, "records": s.store.BackupRecords()})
+}
+
+func (s *Server) backupCreate(w http.ResponseWriter, r *http.Request) {
+	if s.opt.Backup.Target == "none" {
+		fail(w, 409, "BACKUP_NOT_CONFIGURED")
+		return
+	}
+	var body struct {
+		SnapshotID string `json:"snapshot_id"`
+	}
+	if decode(w, r, &body) != nil {
+		fail(w, 400, "INVALID_BACKUP_REQUEST")
+		return
+	}
+	if body.SnapshotID == "" {
+		body.SnapshotID = "latest"
+	}
+	if e := http.NewResponseController(w).SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
+		fail(w, 500, "BACKUP_DEADLINE_FAILED")
+		return
+	}
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	ctx, cancel := context.WithTimeout(r.Context(), 24*time.Hour)
+	defer cancel()
+	record, err := s.store.Backup(ctx, s.opt.Backup, body.SnapshotID)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			fail(w, 499, "BACKUP_CANCELED")
+			return
+		}
+		if strings.Contains(err.Error(), "SNAPSHOT_EXPIRED") {
+			fail(w, 409, "SNAPSHOT_EXPIRED")
+			return
+		}
+		log.Printf("analytics backup failed: %T", err)
+		fail(w, 502, "BACKUP_FAILED")
+		return
+	}
+	writeJSON(w, 200, record)
+}
+
 func (s *Server) createQuery(w http.ResponseWriter, r *http.Request) {
 	var req QueryRequest
 	if decode(w, r, &req) != nil {
