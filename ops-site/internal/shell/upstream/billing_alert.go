@@ -37,6 +37,7 @@ type BillingAdjustment struct {
 	Input         *int64 `json:"input_tokens"`
 	Cache         *int64 `json:"cache_tokens"`
 	CacheCreation *int64 `json:"cache_creation_tokens,omitempty"`
+	Output        *int64 `json:"output_tokens,omitempty"`
 }
 type BillingTokens struct {
 	Input         int64  `json:"input_tokens"`

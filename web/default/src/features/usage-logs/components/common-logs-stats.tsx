@@ -26,7 +26,7 @@ import { formatLogQuota } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import { getLogStats, getUserLogStats } from '../api'
-import { DEFAULT_LOG_STATS } from '../constants'
+import { DEFAULT_LOG_STATS, SHOW_LOG_STAT } from '../constants'
 import { buildApiParams } from '../lib/utils'
 import { useUsageLogsContext } from './usage-logs-provider'
 
@@ -56,7 +56,7 @@ export function CommonLogsStats() {
 
   const { data: stats, isLoading } = useQuery({
     queryKey: ['usage-logs-stats', isAdmin, searchParams],
-    enabled: statsVisible,
+    enabled: SHOW_LOG_STAT && statsVisible,
     queryFn: async () => {
       const params = buildApiParams({
         page: 1,
@@ -77,7 +77,7 @@ export function CommonLogsStats() {
     placeholderData: (previousData) => previousData,
   })
 
-  if (!statsVisible) {
+  if (!SHOW_LOG_STAT || !statsVisible) {
     return null
   }
 

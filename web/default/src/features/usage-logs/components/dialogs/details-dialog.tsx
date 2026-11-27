@@ -83,6 +83,27 @@ function timingTextColorClass(
   return 'text-rose-600'
 }
 
+function UpstreamUsageRecovery({
+  recovery,
+}: {
+  recovery: NonNullable<NonNullable<LogOtherData['admin_info']>['usage_lookup_recovery']>
+}) {
+  const { t } = useTranslation()
+  const { usage } = recovery
+  return (
+    <DetailSection label={t('Recovered Upstream Usage')}>
+      <DetailRow label={t('Upstream Request ID')} value={recovery.upstream_request_id} mono />
+      <DetailRow label={t('Time')} value={new Date(recovery.checked_at * 1000).toLocaleString()} />
+      <DetailRow label={t('Input Tokens')} value={usage.prompt_tokens.toLocaleString()} mono />
+      <DetailRow label={t('Cache Read')} value={usage.cache_read_tokens.toLocaleString()} mono />
+      <DetailRow label={t('Cache Creation')} value={usage.cache_creation_tokens.toLocaleString()} mono />
+      <DetailRow label={t('Cache Creation (5m)')} value={usage.cache_creation_tokens_5m.toLocaleString()} mono />
+      <DetailRow label={t('Cache Creation (1h)')} value={usage.cache_creation_tokens_1h.toLocaleString()} mono />
+      <DetailRow label={t('Output Tokens')} value={usage.completion_tokens.toLocaleString()} mono />
+    </DetailSection>
+  )
+}
+
 function DetailRow(props: {
   label: React.ReactNode
   value: React.ReactNode
@@ -1088,6 +1109,10 @@ export function DetailsDialog(props: DetailsDialogProps) {
               }
             />
           )}
+
+        {props.isAdmin && other?.admin_info?.usage_lookup_recovery && (
+          <UpstreamUsageRecovery recovery={other.admin_info.usage_lookup_recovery} />
+        )}
 
         {/* Stream status details (admin only) */}
         {props.isAdmin &&

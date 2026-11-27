@@ -86,6 +86,7 @@ export default function SettingsSidebarModulesUser() {
         log: isSidebarModuleAllowed('console', 'log'),
         midjourney: isSidebarModuleAllowed('console', 'midjourney'),
         task: isSidebarModuleAllowed('console', 'task'),
+        ranking: isSidebarModuleAllowed('console', 'ranking'),
       };
     }
 
@@ -318,6 +319,11 @@ export default function SettingsSidebarModulesUser() {
           description: t('绘图任务记录'),
         },
         { key: 'task', title: t('任务日志'), description: t('系统任务记录') },
+        {
+          key: 'ranking',
+          title: t('分类统计'),
+          description: t('模型与用户排行统计'),
+        },
       ],
     },
     {

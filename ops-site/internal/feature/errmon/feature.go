@@ -74,7 +74,7 @@ func (f *Feature) Mount(r shell.Router, deps shell.Deps) {
 	// 拉取任务仅在注入了上游工厂与站点注册表时可用（无站点无从拉日志）。
 	var job *PollJob
 	if deps.Upstream != nil && deps.Stations != nil {
-		job = NewPollJob(store, deps.Upstream, deps.Stations, deps.Notify, baseURLFromEnv(), deps.Logger)
+		job = NewPollJob(store, deps.Upstream, deps.Stations, deps.ErrmonNotify, baseURLFromEnv(), deps.Logger)
 		f.jobList = []jobs.Job{{
 			Name:     "errmon.poll",
 			Interval: pollIntervalFromEnv(),

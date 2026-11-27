@@ -24,6 +24,7 @@ import { renderQuota } from '../../../helpers';
 import CompactModeToggle from '../../common/ui/CompactModeToggle';
 import LogStatCards from './LogStatCards';
 import { useMinimumLoadingTime } from '../../../hooks/common/useMinimumLoadingTime';
+import { SHOW_LOG_STAT } from '../../../hooks/usage-logs/useUsageLogsData';
 
 const LogsActions = ({
   stat,
@@ -51,6 +52,18 @@ const LogsActions = ({
       <Skeleton.Title style={{ width: 64, height: 21, borderRadius: 6 }} />
     </Space>
   );
+
+  if (!SHOW_LOG_STAT) {
+    return (
+      <div className='flex justify-end items-center w-full'>
+        <CompactModeToggle
+          compactMode={compactMode}
+          setCompactMode={setCompactMode}
+          t={t}
+        />
+      </div>
+    );
+  }
 
   return (
    <div className='flex flex-col gap-2 w-full'>

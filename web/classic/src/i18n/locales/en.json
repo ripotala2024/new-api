@@ -2313,6 +2313,7 @@
     "流式响应完成": "Streaming response completed",
     "流式输出": "Streaming Output",
     "流状态": "Stream Status",
+    "上游回查用量": "Recovered Upstream Usage",
     "流量端口": "Traffic Port",
     "流错误详情": "Stream Error Details",
     "浅色": "Light",
@@ -4139,5 +4140,6 @@
   "预估": "Est",
   "关": "Off",
   "预估Token计费：已开启（点击关闭）": "Estimated token billing: Enabled (click to disable)",
-  "预估Token计费：已关闭（不预扣，回查失败按0计费）": "Estimated token billing: Disabled (no pre-consume, fallback to 0)"
+  "预估Token计费：已关闭（不预扣，回查失败按0计费）": "Estimated token billing: Disabled (no pre-consume, fallback to 0)",
+  "模型与用户排行统计": "Model & user usage ranking"
 }

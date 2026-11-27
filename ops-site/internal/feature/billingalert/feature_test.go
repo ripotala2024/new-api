@@ -73,7 +73,7 @@ func TestPollBusinessOnlyAndRetryNotice(t *testing.T) {
 		fmt.Fprintf(w, `{"success":true,"data":{"items":[{"request_id":"req-1","model_name":"model","quota":500,"usage_backfill_status":"warning","other":"{\"admin_info\":{\"usage_backfill\":{\"upstream_stream_abnormal\":true,\"upstream_stream_end_reason\":\"client_gone\"}}}"}],"has_more":%t,"next_after_id":42}}`, cursor == "0")
 	}))
 	notifier := &testNotice{fail: true}
-	f.deps.Notify = notifier
+	f.deps.BillingAlertNotify = notifier
 	require.NoError(t, f.run(context.Background()))
 	require.NoError(t, f.run(context.Background()))
 	require.GreaterOrEqual(t, len(cursors), 2)
@@ -91,6 +91,69 @@ func TestPollBusinessOnlyAndRetryNotice(t *testing.T) {
 	assert.Contains(t, w.Body.String(), `"upstream_abnormal":true`)
 }
 
+func TestNotificationThresholdUsesOriginalUSDAndKeepsPendingRecords(t *testing.T) {
+	f, mux := billingFixture(t, http.NotFoundHandler())
+	ctx := context.Background()
+	notifier := &testNotice{}
+	f.deps.BillingAlertNotify = notifier
+	const configPath = "/f/billingalert/api/notification-config"
+	readConfig := func() string {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, configPath, nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		return rec.Body.String()
+	}
+	putConfig := func(body string) int {
+		req := httptest.NewRequest(http.MethodPut, configPath, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	assert.JSONEq(t, `{"min_amount_usd":"0"}`, readConfig())
+	require.Equal(t, http.StatusOK, putConfig(`{"min_amount_usd":"0.10"}`))
+	for _, body := range []string{`{}`, `{"min_amount_usd":"-1"}`, `{"min_amount_usd":"0.0000001"}`} {
+		assert.Equal(t, http.StatusBadRequest, putConfig(body))
+	}
+	assert.JSONEq(t, `{"min_amount_usd":"0.10"}`, readConfig())
+
+	// Low-value records queued before a matching record must not consume the notification batch.
+	for i := range 11 {
+		require.NoError(t, f.ingest(ctx, "branch", alert{RequestID: fmt.Sprintf("below-%d", i), Quota: 500, Unit: 10000}))
+	}
+	for _, a := range []alert{
+		{RequestID: "exactly-at-threshold", Quota: 500, Unit: 5000},
+		{RequestID: "legacy-no-rate", Quota: 500},
+		{RequestID: "above-threshold", Quota: 500, Unit: 2500},
+	} {
+		require.NoError(t, f.ingest(ctx, "branch", a))
+	}
+
+	require.NoError(t, f.push(ctx, "branch", "业务站"))
+	require.Len(t, notifier.messages, 1)
+	assert.Contains(t, notifier.messages[0], "above-threshold")
+	for _, requestID := range []string{"below-", "exactly-at-threshold", "legacy-no-rate"} {
+		assert.NotContains(t, notifier.messages[0], requestID)
+	}
+	require.NoError(t, f.push(ctx, "branch", "业务站"))
+	assert.Len(t, notifier.messages, 1)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/f/billingalert/api/records?station=branch", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "exactly-at-threshold")
+	assert.Contains(t, rec.Body.String(), "legacy-no-rate")
+
+	require.Equal(t, http.StatusOK, putConfig(`{"min_amount_usd":"0"}`))
+	require.NoError(t, f.push(ctx, "branch", "业务站"))
+	require.NoError(t, f.push(ctx, "branch", "业务站"))
+	require.Len(t, notifier.messages, 3)
+	assert.Contains(t, notifier.messages[2], "exactly-at-threshold")
+	assert.Contains(t, notifier.messages[2], "legacy-no-rate")
+	assert.NotContains(t, notifier.messages[2], "above-threshold")
+}
+
 func TestPollResumesFullWindowAfterPageBudgetAndFailure(t *testing.T) {
 	var calls atomic.Int64
 	f, _ := billingFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +169,7 @@ func TestPollResumesFullWindowAfterPageBudgetAndFailure(t *testing.T) {
 				return
 			}
 			id := min(call, 51)
-			fmt.Fprintf(w, `{"success":true,"data":{"items":[{"request_id":"req-%d","usage_backfill_status":"failed"}],"has_more":%t,"next_after_id":%d}}`, id, call <= 50, id)
+			fmt.Fprintf(w, `{"success":true,"data":{"items":[{"request_id":"req-%d","quota":100,"usage_backfill_status":"failed"}],"has_more":%t,"next_after_id":%d}}`, id, call <= 50, id)
 		default:
 			assert.Equal(t, "940", query.Get("start_timestamp"))
 			assert.Equal(t, "1120", query.Get("end_timestamp"))
@@ -125,6 +188,95 @@ func TestPollResumesFullWindowAfterPageBudgetAndFailure(t *testing.T) {
 	var count int
 	require.NoError(t, f.db.QueryRow(`SELECT COUNT(*) FROM billing_alert WHERE station='branch'`).Scan(&count))
 	assert.Equal(t, 51, count)
+}
+
+func TestPendingPagesSortByOccurrenceAndOriginalCharge(t *testing.T) {
+	f, mux := billingFixture(t, http.NotFoundHandler())
+	ctx := context.Background()
+	for i := 1; i <= pageSize; i++ {
+		require.NoError(t, f.ingest(ctx, "branch", alert{RequestID: fmt.Sprint(i), CreatedAt: 200, Quota: 500, Unit: 500}))
+	}
+	for _, a := range []alert{
+		{RequestID: "low", CreatedAt: 300, Quota: 1000, Unit: 2000},
+		{RequestID: "high", CreatedAt: 100, Quota: 100, Unit: 40},
+		{RequestID: "legacy", CreatedAt: 400, Quota: 9000},
+	} {
+		require.NoError(t, f.ingest(ctx, "branch", a))
+	}
+	for _, test := range []struct{ sort, order, first, nextFirst, last string }{
+		{"time", "asc", "high", "1", "legacy"}, {"time", "desc", "legacy", "2", "high"},
+		{"amount", "asc", "low", "1", "legacy"}, {"amount", "desc", "high", "1", "legacy"},
+	} {
+		t.Run(test.sort+"-"+test.order, func(t *testing.T) {
+			path := "/f/billingalert/api/records?station=branch&sort=" + test.sort + "&order=" + test.order
+			get := func(path string) ([]alert, int64) {
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+				require.Equal(t, 200, w.Code, w.Body.String())
+				var page struct {
+					Items []alert `json:"items"`
+					Next  int64   `json:"next"`
+				}
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+				return page.Items, page.Next
+			}
+			first, next := get(path)
+			require.Len(t, first, pageSize)
+			assert.Equal(t, test.first, first[0].RequestID)
+			second, end := get(fmt.Sprintf("%s&before=%d", path, next))
+			require.Len(t, second, 3)
+			assert.Equal(t, test.nextFirst, second[0].RequestID)
+			assert.Equal(t, test.last, second[2].RequestID)
+			assert.Zero(t, end)
+		})
+	}
+}
+
+func TestZeroChargeAndDismissedAlertsLeaveQueueAndNotifications(t *testing.T) {
+	var calls atomic.Int64
+	f, mux := billingFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.NotFound(w, r)
+	}))
+	ctx := context.Background()
+	require.NoError(t, f.ingest(ctx, "branch", alert{RequestID: "new-zero"}))
+	result, err := f.db.Exec(`INSERT INTO billing_alert(station,request_id,created_at,snapshot) VALUES('branch','old-zero',100,'{"request_id":"old-zero","quota":0}')`)
+	require.NoError(t, err)
+	zeroID, err := result.LastInsertId()
+	require.NoError(t, err)
+	require.NoError(t, f.ingest(ctx, "branch", alert{RequestID: "review", Quota: 20}))
+	var reviewID int64
+	require.NoError(t, f.db.QueryRow(`SELECT id FROM billing_alert WHERE request_id='review'`).Scan(&reviewID))
+	var count int
+	require.NoError(t, f.db.QueryRow(`SELECT COUNT(*) FROM billing_alert`).Scan(&count))
+	assert.Equal(t, 2, count)
+	request := func(method, suffix string, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(method, "/f/billingalert/api/records"+suffix, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	pending := request("GET", "?station=branch", "")
+	assert.NotContains(t, pending.Body.String(), "old-zero")
+	assert.Contains(t, pending.Body.String(), "review")
+	assert.Equal(t, 404, request("POST", fmt.Sprintf("/%d/resolve?station=branch", zeroID), `{"method":"upstream"}`).Code)
+	path := fmt.Sprintf("/%d/resolve?station=branch", reviewID)
+	closed := request("POST", path, `{"method":"dismiss"}`)
+	require.Equal(t, 200, closed.Code, closed.Body.String())
+	assert.JSONEq(t, `{"outcome":"dismissed"}`, closed.Body.String())
+	assert.Equal(t, 409, request("POST", path, `{"method":"dismiss"}`).Code)
+	assert.Equal(t, 409, request("POST", path, `{"method":"upstream"}`).Code)
+	assert.Zero(t, calls.Load())
+	assert.JSONEq(t, `{"items":[],"next":0}`, request("GET", "?station=branch", "").Body.String())
+	history := request("GET", "?station=branch&tab=history", "").Body.String()
+	assert.Contains(t, history, `"actor":"operator","method":"dismiss"`)
+	assert.Contains(t, history, `"outcome":"dismissed"`)
+	assert.Equal(t, 1, strings.Count(history, `"outcome":"dismissed"`))
+	notifier := &testNotice{}
+	f.deps.BillingAlertNotify = notifier
+	require.NoError(t, f.push(ctx, "branch", "业务站"))
+	assert.Empty(t, notifier.messages)
 }
 
 func TestResolutionRejectsMainAndPreservesPendingProjection(t *testing.T) {
@@ -191,7 +343,7 @@ func TestResolutionReportsUpstreamStreamAbnormal(t *testing.T) {
 	assert.Contains(t, history.Body.String(), "上游日志记录了流异常，未调账")
 }
 
-func TestPollAndManualAdjustIncludesCacheCreationTokens(t *testing.T) {
+func TestPollAndManualAdjustIncludesCacheCreationAndOutputTokens(t *testing.T) {
 	var adjusted upstream.BillingAdjustment
 	f, mux := billingFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -202,7 +354,7 @@ func TestPollAndManualAdjustIncludesCacheCreationTokens(t *testing.T) {
 				`],"has_more":false}}`)
 		case "/api/log/usage_adjustment":
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&adjusted))
-			fmt.Fprint(w, `{"success":true,"data":{"status":"applied","financial_applied":true,"original_tokens":{"input_tokens":10,"cache_tokens":5,"cache_creation_tokens":50,"output_tokens":20},"corrected_tokens":{"input_tokens":11,"cache_tokens":6,"cache_creation_tokens":88,"output_tokens":20},"receipt":{"id":12,"request_id":"req-cc-split","old_quota":500,"new_quota":600,"log_updated":true}}}`)
+			fmt.Fprint(w, `{"success":true,"data":{"status":"applied","financial_applied":true,"original_tokens":{"input_tokens":10,"cache_tokens":5,"cache_creation_tokens":50,"output_tokens":20},"corrected_tokens":{"input_tokens":11,"cache_tokens":6,"cache_creation_tokens":88,"output_tokens":0},"receipt":{"id":12,"request_id":"req-cc-split","old_quota":500,"new_quota":600,"log_updated":true}}}`)
 		default:
 			t.Fatalf("unexpected upstream call: %s", r.URL.Path)
 		}
@@ -241,15 +393,20 @@ func TestPollAndManualAdjustIncludesCacheCreationTokens(t *testing.T) {
 	}
 
 	assert.Equal(t, http.StatusBadRequest, post(`{"method":"manual","amount_usd":"0.12","input_tokens":11,"cache_tokens":6,"cache_creation_tokens":-5}`).Code)
+	assert.Equal(t, http.StatusBadRequest, post(`{"method":"manual","amount_usd":"0.12","input_tokens":11,"cache_tokens":6,"output_tokens":-1}`).Code)
 
-	okResp := post(`{"method":"manual","amount_usd":"0.12","input_tokens":11,"cache_tokens":6,"cache_creation_tokens":88}`)
+	okResp := post(`{"method":"manual","amount_usd":"0.12","input_tokens":11,"cache_tokens":6,"cache_creation_tokens":88,"output_tokens":0}`)
 	require.Equal(t, http.StatusOK, okResp.Code, okResp.Body.String())
 	require.NotNil(t, adjusted.CacheCreation)
 	assert.EqualValues(t, 88, *adjusted.CacheCreation)
+	require.NotNil(t, adjusted.Output)
+	assert.Zero(t, *adjusted.Output)
 
 	histResp := httptest.NewRecorder()
 	mux.ServeHTTP(histResp, httptest.NewRequest("GET", "/f/billingalert/api/records?station=branch&tab=history", nil))
 	require.Equal(t, http.StatusOK, histResp.Code)
 	assert.Contains(t, histResp.Body.String(), `"cache_creation_tokens":88`)
 	assert.Contains(t, histResp.Body.String(), `"cache_creation_tokens":50`)
+	assert.Contains(t, histResp.Body.String(), `"output_tokens":20`)
+	assert.Contains(t, histResp.Body.String(), `"output_tokens":0`)
 }

@@ -9,6 +9,8 @@ import (
 
 const NS = "billingalert"
 
+const nonzeroCharge = `json_extract(snapshot, '$.quota') <> 0`
+
 func Migrations() []string {
 	return []string{
 		`CREATE TABLE IF NOT EXISTS billing_alert (
@@ -26,6 +28,8 @@ func Migrations() []string {
  started_at INTEGER NOT NULL, finished_at INTEGER, request TEXT NOT NULL,
  result TEXT NOT NULL DEFAULT '{}', outcome TEXT NOT NULL DEFAULT 'processing')`,
 		`CREATE INDEX IF NOT EXISTS billing_action_alert ON billing_action(alert_id,id)`,
+		`CREATE TABLE IF NOT EXISTS billing_alert_notification_config (
+ id INTEGER PRIMARY KEY CHECK(id=1), min_amount_usd TEXT NOT NULL)`,
 	}
 }
 
@@ -50,7 +54,29 @@ type alert struct {
 
 type store struct{ db *sql.DB }
 
+type notificationConfig struct {
+	MinAmountUSD string `json:"min_amount_usd"`
+}
+
+func (s store) loadNotificationConfig(ctx context.Context) (notificationConfig, error) {
+	cfg := notificationConfig{MinAmountUSD: "0"}
+	err := s.db.QueryRowContext(ctx, `SELECT min_amount_usd FROM billing_alert_notification_config WHERE id=1`).Scan(&cfg.MinAmountUSD)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return cfg, err
+}
+
+func (s store) saveNotificationConfig(ctx context.Context, cfg notificationConfig) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO billing_alert_notification_config(id,min_amount_usd) VALUES(1,?)
+		ON CONFLICT(id) DO UPDATE SET min_amount_usd=excluded.min_amount_usd`, cfg.MinAmountUSD)
+	return err
+}
+
 func (s store) ingest(ctx context.Context, station string, a alert) error {
+	if a.Quota == 0 {
+		return nil
+	}
 	raw, err := json.Marshal(a)
 	if err != nil {
 		return err

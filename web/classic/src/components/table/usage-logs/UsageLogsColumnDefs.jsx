@@ -231,9 +231,17 @@ function renderUseTime(type, t) {
 }
 
 function renderFirstUseTime(type, t) {
-  let time = parseFloat(type) / 1000.0;
-  time = time.toFixed(1);
-  if (time < 3) {
+  const ms = parseFloat(type);
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return (
+      <Tag color='grey' shape='circle'>
+        N/A
+      </Tag>
+    );
+  }
+  const sec = ms / 1000.0;
+  const time = sec.toFixed(1);
+  if (sec < 3) {
     return (
       <Tag color='green' shape='circle'>
         {' '}

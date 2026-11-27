@@ -22,7 +22,6 @@ import { useTranslation } from 'react-i18next';
 import { Modal } from '@douyinfe/semi-ui';
 import {
   API,
-  getTodayStartTimestamp,
   isAdmin,
   showError,
   showSuccess,
@@ -47,6 +46,9 @@ import ParamOverrideEntry from '../../components/table/usage-logs/components/Par
 // stream_status=error 的子筛选。后端通过独立的 stream_status 查询参数过滤。
 const STREAM_ERROR_LOG_TYPE = 'stream_error';
 
+// 临时开关：隐藏使用日志页统计区及图表，并阻断 /api/log/stat 相关慢查询，恢复时改为 true 即可。
+export const SHOW_LOG_STAT = false;
+
 // buildLogTypeQuery 将下拉当前值转换为后端查询片段。
 // 选中“流异常”时映射为 type=2 且附带 stream_status=error；否则原样输出 type。
 const buildLogTypeQuery = (currentLogType) => {
@@ -54,6 +56,12 @@ const buildLogTypeQuery = (currentLogType) => {
     return `type=2&stream_status=error`;
   }
   return `type=${currentLogType}`;
+};
+
+// 默认时间范围：当前时间的前一小时到当前时间。
+const getDefaultDateRange = () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return [timestamp2string(nowSec - 3600), timestamp2string(nowSec)];
 };
 
 export const useLogsData = () => {
@@ -125,7 +133,6 @@ export const useLogsData = () => {
 
   // Form state
   const [formApi, setFormApi] = useState(null);
-  let now = new Date();
   const formInitValues = {
     username: '',
     token_name: '',
@@ -134,10 +141,7 @@ export const useLogsData = () => {
     group: '',
     request_id: '',
     ip: '',
-    dateRange: [
-      timestamp2string(getTodayStartTimestamp()),
-      timestamp2string(now.getTime() / 1000 + 3600),
-    ],
+    dateRange: getDefaultDateRange(),
     logType: '0',
   };
 
@@ -275,8 +279,7 @@ export const useLogsData = () => {
   const getFormValues = () => {
     const formValues = formApi ? formApi.getValues() : {};
 
-    let start_timestamp = timestamp2string(getTodayStartTimestamp());
-    let end_timestamp = timestamp2string(now.getTime() / 1000 + 3600);
+    let [start_timestamp, end_timestamp] = getDefaultDateRange();
 
     if (
       formValues.dateRange &&
@@ -308,6 +311,9 @@ export const useLogsData = () => {
 
   // Statistics functions
   const getLogSelfStat = async () => {
+    if (!SHOW_LOG_STAT) {
+      return;
+    }
     const {
       token_name,
       model_name,
@@ -331,6 +337,9 @@ export const useLogsData = () => {
   };
 
   const getLogStat = async () => {
+    if (!SHOW_LOG_STAT) {
+      return;
+    }
     const {
       username,
       token_name,
@@ -357,6 +366,9 @@ export const useLogsData = () => {
 
   // 打开错误码明细弹窗：按当前筛选条件加载某错误码（或 'stream_error'）按 IP 分组的明细。
   const openErrorDetailModal = async (code) => {
+    if (!SHOW_LOG_STAT) {
+      return;
+    }
     setErrorDetailCode(code);
     setErrorDetailRows([]);
     setErrorDetailLogsMap({}); // 切换错误码时清空上一个错误码残留的下钻数据
@@ -398,7 +410,7 @@ export const useLogsData = () => {
 
   // 下钻：加载某 IP 在当前错误码下的逐条错误日志（行内展开时懒加载，已加载则跳过）。
   const loadErrorDetailLogs = async (ip) => {
-    if (!ip || !errorDetailCode) return;
+    if (!SHOW_LOG_STAT || !ip || !errorDetailCode) return;
     setErrorDetailLogsMap((m) => ({
       ...m,
       [ip]: { ...(m[ip] || {}), loading: true },
@@ -447,7 +459,7 @@ export const useLogsData = () => {
   };
 
   const handleEyeClick = async () => {
-    if (loadingStat) {
+    if (!SHOW_LOG_STAT || loadingStat) {
       return;
     }
     setLoadingStat(true);
@@ -714,6 +726,20 @@ export const useLogsData = () => {
           });
         }
       }
+      const recovery = other?.admin_info?.usage_lookup_recovery;
+      if (isAdminUser && recovery?.usage) {
+        const { usage } = recovery;
+        expandDataLocal.push({
+          key: t('上游回查用量'),
+          value: (
+            <div>
+              <div>{recovery.upstream_request_id} · {timestamp2string(recovery.checked_at)}</div>
+              <div>{t('输入 Token')} {usage.prompt_tokens.toLocaleString()} · {t('输出 Token')} {usage.completion_tokens.toLocaleString()}</div>
+              <div>{t('缓存读取')} {usage.cache_read_tokens.toLocaleString()} · {t('缓存创建 Tokens')} {usage.cache_creation_tokens.toLocaleString()} (5m {usage.cache_creation_tokens_5m.toLocaleString()} / 1h {usage.cache_creation_tokens_1h.toLocaleString()})</div>
+            </div>
+          ),
+        });
+      }
       if (isAdminUser && other?.stream_status) {
         const ss = other.stream_status;
         const isOk = ss.status === 'ok';
@@ -974,7 +1000,9 @@ export const useLogsData = () => {
   // Refresh function
   const refresh = async () => {
     setActivePage(1);
-    handleEyeClick();
+    if (SHOW_LOG_STAT) {
+      handleEyeClick();
+    }
     await loadLogs(1, pageSize);
   };
 
@@ -1002,7 +1030,7 @@ export const useLogsData = () => {
 
   // Initialize statistics when formApi is available
   useEffect(() => {
-    if (formApi) {
+    if (SHOW_LOG_STAT && formApi) {
       handleEyeClick();
     }
   }, [formApi]);

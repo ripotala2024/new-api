@@ -22,13 +22,15 @@ import (
 func TestUsageRecoveryRoutesRequireAdminAccessToken(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Log{}, &model.UsageReconciliation{}))
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Log{}, &model.UsageReconciliation{}))
 	oldDB, oldLogs, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
 	model.DB, model.LOG_DB, common.RedisEnabled = db, db, false
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLogs, oldRedis
-		raw, _ := db.DB()
-		_ = raw.Close()
+		_ = sqlDB.Close()
 	})
 	adminKey, userKey := "admin-system-token", "ordinary-system-token"
 	require.NoError(t, db.Create(&model.User{Id: 1, Username: "admin", AffCode: "recovery-admin", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, AccessToken: &adminKey}).Error)
@@ -84,4 +86,30 @@ func TestUsageRecoveryRoutesRequireAdminAccessToken(t *testing.T) {
 	var count int64
 	require.NoError(t, db.Model(&model.UsageReconciliation{}).Count(&count).Error)
 	assert.Zero(t, count)
+
+	require.NoError(t, db.Create(&model.Token{Id: 1, UserId: 1, Key: "relay-token"}).Error)
+	entry := model.Log{UserId: 1, TokenId: 1, RequestId: "adjust-output", Type: model.LogTypeConsume,
+		CompletionTokens: 8, Other: `{}`}
+	require.NoError(t, db.Create(&entry).Error)
+	for _, tc := range []struct {
+		output string
+		status int
+	}{
+		{"-1", http.StatusBadRequest},
+		{"1.5", http.StatusBadRequest},
+		{"0", http.StatusOK},
+	} {
+		body := fmt.Sprintf(`{"request_id":"adjust-output","amount_usd":"0","input_tokens":1,"cache_tokens":0,"output_tokens":%s}`, tc.output)
+		req := httptest.NewRequest(http.MethodPost, "/api/log/usage_adjustment", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+adminKey)
+		req.Header.Set("New-Api-User", "1")
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		require.Equal(t, tc.status, w.Code, w.Body.String())
+	}
+	var corrected model.Log
+	require.NoError(t, db.First(&corrected, entry.Id).Error)
+	assert.Zero(t, corrected.CompletionTokens)
+	assert.Contains(t, corrected.Other, `"new_output_tokens":0`)
 }
