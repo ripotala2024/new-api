@@ -276,6 +276,7 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("GET "+apiPrefix+"/query-jobs",s.auth(s.listQueryJobs))
  m.HandleFunc("GET "+apiPrefix+"/query-jobs/{job}",s.auth(s.getQueryJob))
  m.HandleFunc("POST "+apiPrefix+"/query-jobs/{job}/cancel",s.auth(s.cancelQueryJob))
+ m.HandleFunc("POST "+apiPrefix+"/query-jobs/{job}/release",s.auth(s.releaseQueryWaiter))
  m.HandleFunc("GET "+apiPrefix+"/preaggregates",s.auth(s.preaggregateStatus))
  m.HandleFunc("POST "+apiPrefix+"/admin/preaggregates/rebuild",s.auth(s.startDerivedRebuild))
  m.HandleFunc("POST "+apiPrefix+"/admin/preaggregates/warm",s.auth(s.startManualWarm))
@@ -349,17 +350,20 @@ func (s *Server) backupCreate(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "BACKUP_DEADLINE_FAILED")
 		return
 	}
-	s.backupMu.Lock()
-	defer s.backupMu.Unlock()
-	ctx, cancel := context.WithTimeout(r.Context(), 24*time.Hour)
+	if !s.backupMu.TryLock(){fail(w,409,"BACKUP_BUSY");return}
+ defer s.backupMu.Unlock()
+ ctx, cancel := context.WithTimeout(r.Context(), 24*time.Hour)
 	defer cancel()
-	record, err := s.store.Backup(ctx, s.opt.Backup, body.SnapshotID)
+	cfg:=s.opt.Backup;cfg.reserveBytes=s.backupReserve
+ record, err := s.store.Backup(ctx, cfg, body.SnapshotID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			fail(w, 499, "BACKUP_CANCELED")
 			return
 		}
-		if strings.Contains(err.Error(), "SNAPSHOT_EXPIRED") {
+		if errors.Is(err,errBackupDisk){fail(w,507,"BACKUP_DISK_BUDGET");return}
+  if errors.Is(err,errBackupArchiveLimit){fail(w,413,"BACKUP_ARCHIVE_LIMIT");return}
+  if strings.Contains(err.Error(), "SNAPSHOT_EXPIRED") {
 			fail(w, 409, "SNAPSHOT_EXPIRED")
 			return
 		}
@@ -371,50 +375,27 @@ func (s *Server) backupCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) backupVerify(w http.ResponseWriter, r *http.Request) {
-	if e := http.NewResponseController(w).SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
-		fail(w, 500, "BACKUP_DEADLINE_FAILED")
-		return
-	}
-	staging := s.opt.Backup.StagingDir
-	if staging == "" {
-		staging = filepath.Join(s.store.Root, ".backup-staging")
-	}
-	if !filepath.IsAbs(staging) {
-		fail(w, 400, "INVALID_BACKUP_STAGING_DIR")
-		return
-	}
-	if err := os.MkdirAll(staging, 0700); err != nil {
-		fail(w, 500, "BACKUP_STAGING_FAILED")
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBackupArchiveSize+1)
-	f, err := os.CreateTemp(staging, ".analytics-backup-verify-*.tar.gz")
-	if err != nil {
-		fail(w, 507, "BACKUP_STAGING_FAILED")
-		return
-	}
-	name := f.Name()
-	defer os.Remove(name)
-	n, copyErr := io.Copy(f, r.Body)
-	if copyErr == nil && n > maxBackupArchiveSize {
-		copyErr = errors.New("archive exceeds 5 GiB")
-	}
-	if copyErr == nil {
-		copyErr = f.Sync()
-	}
-	if closeErr := f.Close(); copyErr == nil {
-		copyErr = closeErr
-	}
-	if copyErr != nil {
-		fail(w, 422, "BACKUP_VERIFY_FAILED")
-		return
-	}
-	manifest, err := VerifyBackupArchive(name)
-	if err != nil {
-		fail(w, 422, "BACKUP_VERIFY_FAILED")
-		return
-	}
-	writeJSON(w, 200, manifest)
+ if !s.backupMu.TryLock(){fail(w,409,"BACKUP_BUSY");return}
+ defer s.backupMu.Unlock()
+ if r.ContentLength>maxBackupArchiveSize{fail(w,413,"BACKUP_ARCHIVE_LIMIT");return}
+ controller:=http.NewResponseController(w)
+ if e:=controller.SetReadDeadline(time.Now().Add(30*time.Minute));e!=nil&&!errors.Is(e,http.ErrNotSupported){fail(w,500,"BACKUP_DEADLINE_FAILED");return}
+ if e:=controller.SetWriteDeadline(time.Time{});e!=nil&&!errors.Is(e,http.ErrNotSupported){fail(w,500,"BACKUP_DEADLINE_FAILED");return}
+ ctx,cancel:=context.WithTimeout(r.Context(),30*time.Minute);defer cancel()
+ // No upload staging at all; compressed and decompressed streams have
+ // independent bounds, including chunked requests with unknown length.
+ r.Body=http.MaxBytesReader(w,r.Body,maxBackupArchiveSize+1)
+ manifest,e:=VerifyBackupStream(ctx,r.Body)
+ if e!=nil{
+  if errors.Is(e,errBackupArchiveLimit){fail(w,413,"BACKUP_ARCHIVE_LIMIT");return}
+  if ctx.Err()!=nil{fail(w,499,"BACKUP_CANCELED");return}
+  fail(w,422,"BACKUP_VERIFY_FAILED");return
+ }
+ writeJSON(w,200,struct{
+  BackupManifest
+  VerificationScope string `json:"verification_scope"`
+  RestoreReady bool `json:"restore_ready"`
+ }{manifest,"archive-and-original-snapshot-manifest",false})
 }
 
 func (s *Server) createQuery(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,51 @@
+// Deterministic UI lifecycle regression. Actual sharing and cancellation
+// semantics are covered by the Go tests; mock the long-running network job.
+import assert from 'node:assert/strict'
+import {createRequire} from 'node:module'
+import path from 'node:path'
+const require=createRequire(path.join(process.env.ANALYTICS_BROWSER_MODULE_DIR,'package.json'))
+const {chromium}=require('playwright-core')
+const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,headless:true,args:['--no-sandbox']})
+const page=await browser.newPage({viewport:{width:1440,height:1000}})
+let serial=0,hold=false
+const started=[],released=[],globalCancels=[]
+await page.route('**/api/analytics/v1/query-jobs**',async route=>{
+ const req=route.request(),url=new URL(req.url()),suffix=url.pathname.split('/query-jobs')[1]
+ if(suffix===''&&req.method()==='POST'){
+  if(!hold)return route.continue()
+  const id='ui-job-'+(++serial),waiter=String(serial).padStart(32,'0')
+  const job={id,waiter_id:waiter,operation:req.postDataJSON().operation,state:'running',phase:'prepare',done:1,total:20}
+  started.push(job)
+  return route.fulfill({json:job})
+ }
+ if(suffix.endsWith('/release')&&suffix.includes('/ui-job-')){
+  released.push({id:suffix.split('/')[1],waiter:req.postDataJSON().waiter_id})
+  return route.fulfill({json:{released:true}})
+ }
+ if(suffix.endsWith('/cancel')&&suffix.includes('/ui-job-')){globalCancels.push(suffix);return route.fulfill({json:{state:'canceled'}})}
+ if(suffix.includes('/ui-job-')){
+  const job=started.find(j=>'/'+j.id===suffix)
+  assert.ok(job)
+  assert.equal(url.searchParams.get('waiter_id'),job.waiter_id)
+  return route.fulfill({json:{...job,waiter_id:undefined}})
+ }
+ return route.continue()
+})
+const eventually=async(predicate)=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(r=>setTimeout(r,100))}throw Error('UI did not release waiter')}
+try{
+ await page.goto(process.env.ANALYTICS_E2E_URL||'http://127.0.0.1:3004')
+ await page.getByLabel('管理员密码').fill(process.env.ANALYTICS_ADMIN_PASSWORD)
+ await page.getByRole('button',{name:'登录分析中心'}).click()
+ await page.getByText('消耗金额（人民币）',{exact:true}).first().waitFor({timeout:60000})
+ hold=true
+ await page.getByRole('button',{name:'分类排行',exact:true}).click()
+ await page.getByTestId('query-job-progress').waitFor()
+ await eventually(()=>started.length===1)
+ await page.getByRole('button',{name:'经营总览',exact:true}).click()
+ await eventually(()=>started.length===2&&released.some(v=>v.id===started[0].id&&v.waiter===started[0].waiter_id))
+ assert.ok(!released.some(v=>v.id===started[1].id))
+ await page.getByTestId('query-job-progress').getByRole('button',{name:'取消查询'}).click()
+ await eventually(()=>released.some(v=>v.id===started[1].id&&v.waiter===started[1].waiter_id))
+ assert.equal(globalCancels.length,0,'page canceled an entire shared job')
+ console.log('PASS switching pages and canceling releases only the page waiter')
+}finally{await browser.close()}

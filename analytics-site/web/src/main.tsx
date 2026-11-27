@@ -43,7 +43,7 @@ const catName:Obj={common:'使用日志',login:'登录日志',drawing:'绘图日
 const rankName:Obj={user:'用户',token:'令牌',group:'分组',model:'模型',channel:'渠道','token-model':'模型明细'}
 const labels:Obj={performance:'用时 / 首字',id:'ID',created_at:'时间',submit_time:'提交时间',updated_at:'更新时间',site:'站点',source_id:'源事件ID',username:'用户',user_id:'用户ID',token_name:'令牌',token_id:'令牌ID',group_name:'分组',model_name:'模型',channel_id:'渠道ID',channel_name:'渠道',type:'类型',quota:'消耗金额（人民币）',original_quota:'原价金额（人民币）',prompt_tokens:'输入 Token',completion_tokens:'输出 Token',cache_tokens:'缓存命中',cache_creation_tokens:'缓存创建',use_time:'用时(s)',avg_use_time:'平均用时(s)',frt_ms:'首字(ms)',is_stream:'流式',stream_error:'流异常',ip:'IP',user_agent:'User-Agent (UA)',client_name:'客户端',client_version:'客户端版本',sdk_version:'SDK 版本',usage_backfill_status:'用量回查状态',error_type:'错误类型',error_code:'错误代码',request_id:'Request ID',upstream_request_id:'上游 Request ID',login_method:'登录方式',mj_id:'绘图ID',task_id:'任务ID',platform:'平台',status:'状态',action:'操作',status_code:'错误码',request_count:'请求数',error_count:'失败请求',error_rate:'错误率',retry_success_count:'重试成功',retry_failed_count:'重试失败',direct_error_count:'直接错误',error_attempt_count:'错误尝试',success_count:'成功次数',count:'数量'}
 const errorNames:Obj={LOGIN_REQUIRED:'登录已失效，请重新登录',INVALID_CREDENTIAL:'密码错误',LOGIN_RATE_LIMIT:'登录尝试过多，请稍后再试',SNAPSHOT_NOT_READY:'首次同步尚未完成，请前往同步管理查看进度',WINDOW_NOT_COVERED:'所选时间不在已导入数据范围内',QUERY_EXPIRED:'查询上下文已过期，请刷新',SNAPSHOT_EXPIRED:'快照已过期，请刷新查询',QUERY_FAILED_OR_BUDGET_EXCEEDED:'查询失败或超过资源预算，请缩短时间范围后重试',EXPORT_BUDGET_OR_QUERY_FAILED:'导出失败或超过 5 万行 / 64MB 限额，请缩小时间范围',PAUSE_SYNC_AND_WAIT_FIRST:'请先暂停同步并等待当前轮次结束',MEMORY_BUDGET_REQUIRES_RESTART:'内存预算修改需重启服务',DEMO_HAS_NO_PG_SYNC:'演示模式没有 PG 同步',SNAPSHOT_VERIFICATION_FAILED:'快照校验失败，请检查服务日志'}
-Object.assign(errorNames,{BACKUP_NOT_CONFIGURED:'尚未配置备份目标，请先设置本地目录或 S3 兼容存储',BACKUP_FAILED:'备份失败，请检查目标存储和磁盘空间',BACKUP_VERIFY_FAILED:'归档校验失败',BACKUP_CANCELED:'备份已取消',SYNC_BUSY:'有同步任务正在执行，请等待结束',BULK_IMPORT_ACTIVE:'历史导入尚未结束，请先停止或等待完成',INVALID_BULK_DATE_RANGE:'日期格式或范围无效（最多365天）',INVALID_BULK_BATCH_SIZE:'批次必须为1至10000的整数',BULK_JOB_NOT_ACTIVE:'该任务已结束或已切换，请刷新状态',BULK_IMPORT_START_FAILED:'无法启动历史导入，请检查服务状态',INVALID_BULK_IMPORT:'无效的历史导入请求',UNSAFE_ENGINE_BUDGET:'资源配置超出容器安全预算，请检查实际内存/CPU限制',BULK_CHECKPOINT_CHANGED:'断点已失效或被其他任务替换，请刷新状态',USE_BULK_START_FOR_OPTIONS:'请使用后台任务接口指定资源预算或恢复断点',SPILL_DISK_LOW:'磁盘剩余空间不足，请先扩容或安全清理旧数据'})
+Object.assign(errorNames,{BACKUP_NOT_CONFIGURED:'尚未配置备份目标，请先设置本地目录或 S3 兼容存储',BACKUP_FAILED:'备份失败，请检查目标存储和磁盘空间',BACKUP_VERIFY_FAILED:'归档或原快照清单校验失败',BACKUP_BUSY:'已有备份或归档校验任务，请等待当前任务结束',BACKUP_DISK_BUDGET:'备份暂存预算或磁盘保留空间不足',BACKUP_ARCHIVE_LIMIT:'归档超过压缩大小或解压大小上限',BACKUP_CANCELED:'备份已取消',SYNC_BUSY:'有同步任务正在执行，请等待结束',BULK_IMPORT_ACTIVE:'历史导入尚未结束，请先停止或等待完成',INVALID_BULK_DATE_RANGE:'日期格式或范围无效（最多365天）',INVALID_BULK_BATCH_SIZE:'批次必须为1至10000的整数',BULK_JOB_NOT_ACTIVE:'该任务已结束或已切换，请刷新状态',BULK_IMPORT_START_FAILED:'无法启动历史导入，请检查服务状态',INVALID_BULK_IMPORT:'无效的历史导入请求',UNSAFE_ENGINE_BUDGET:'资源配置超出容器安全预算，请检查实际内存/CPU限制',BULK_CHECKPOINT_CHANGED:'断点已失效或被其他任务替换，请刷新状态',USE_BULK_START_FOR_OPTIONS:'请使用后台任务接口指定资源预算或恢复断点',SPILL_DISK_LOW:'磁盘剩余空间不足，请先扩容或安全清理旧数据'})
 Object.assign(errorNames,queryJobErrors)
 class ApiError extends Error{status:number;constructor(status:number,msg:string){super(errorNames[msg]||msg);this.status=status}}
 async function api(path:string,opts:RequestInit={}):Promise<any>{
@@ -148,7 +148,7 @@ function Backups({status,reload,reportError,toast}:any){
    const res=await fetch(PREFIX+'/admin/backup/verify',{method:'POST',credentials:'same-origin',headers:{'Content-Type':file.type||'application/gzip','X-Analytics-Action':'1'},body:file})
    let body:any={};try{body=await res.json()}catch{}
    if(!res.ok)throw new ApiError(res.status,body.error||'BACKUP_VERIFY_FAILED')
-   setManifest(body);toast('归档校验通过')
+   setManifest(body);toast('归档与原快照清单一致（尚未恢复验收）')
   }catch(e:any){reportError(e.message)}
   finally{setChecking(false)}
  }
@@ -164,15 +164,15 @@ function Backups({status,reload,reportError,toast}:any){
    </div>
    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-slate-50 px-5 py-4">
     <p className="max-w-3xl text-xs leading-6 text-muted">备份按已发布快照生成 tar.gz，只包含 manifest 引用的数据文件和白名单元数据，不包含 spill、导出临时文件或凭据。</p>
-    <Btn primary icon="download" disabled={busy||target==='none'||!status?.snapshot?.snapshot_id} onClick={create}>{busy?'备份中…':'立即备份'}</Btn>
+    <Btn primary icon="download" disabled={busy||checking||target==='none'||!status?.snapshot?.snapshot_id} onClick={create}>{busy?'备份中…':'立即备份'}</Btn>
    </div>
   </Panel>
-  <Panel title="导入归档 / 安全校验" extra={<Badge tone={manifest?'good':'neutral'}>{manifest?'校验通过':'待校验'}</Badge>}>
+  <Panel title="导入归档 / 安全校验" extra={<Badge tone={manifest?'good':'neutral'}>{manifest?'归档与原清单一致':'待校验'}</Badge>}>
    <div className="space-y-4 p-5">
-    <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">这里先校验归档内容和 SHA-256，不会覆盖正在运行的数据目录。确认归档有效后，应使用 CLI 导入到新的空数据目录，再通过快照校验后切换挂载。</div>
+    <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">直接流式校验归档内容、SHA-256、CURRENT 和原快照清单，不在数据卷暂存上传文件。校验一致不等于恢复验收通过；仍需在新的空目录中执行解压、快照及来源校验，再切换挂载。</div>
     <div className="flex flex-wrap items-end gap-3">
      <label className="flex min-w-0 flex-1 flex-col gap-1.5"><span className="text-xs font-medium text-muted">选择 tar.gz 归档</span><input className="rounded-lg border border-line bg-white px-3 py-2.5 text-sm" type="file" accept=".gz,.tgz,.tar.gz,application/gzip" onChange={e=>{setFile(e.target.files?.[0]||null);setManifest(null)}}/></label>
-     <Btn primary disabled={checking||!file} onClick={verify}>{checking?'校验中…':'开始校验'}</Btn>
+     <Btn primary disabled={busy||checking||!file} onClick={verify}>{checking?'校验中…':'开始校验'}</Btn>
     </div>
     {file&&<div className="text-xs text-muted">已选择：{file.name} · {pretty(file.size)} bytes</div>}
     {manifest&&<div className="grid gap-4 rounded-lg border border-emerald-200 bg-emerald-50 p-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -213,18 +213,31 @@ function App(){
  const [dim,setDim]=useState('user'),[rankPage,setRankPage]=useState<Obj|null>(null),[rankOffset,setRankOffset]=useState(0),[cursorStack,setCursorStack]=useState<string[]>(['']),[pageSize,setPageSize]=useState(50),[modal,setModal]=useState<Obj|null>(null),[showColumns,setShowColumns]=useState(false),[selectedCols,setSelectedCols]=useState<Obj>({})
  const seq=useRef(0),active=useRef(false),initialized=useRef(false),detailSeq=useRef(0),statusSeq=useRef(0)
  const [queryJob,setQueryJob]=useState<Obj|null>(null)
+ const queryWaiter=useRef<AbortController|null>(null)
+ function releaseQuery(){const c=queryWaiter.current;queryWaiter.current=null;c?.abort()}
+ useEffect(()=>{
+  const leave=()=>{seq.current++;releaseQuery()}
+  const restore=(event:PageTransitionEvent)=>{if(event.persisted){setBusy(false);setQueryJob(null)}}
+  window.addEventListener('pagehide',leave);window.addEventListener('pageshow',restore)
+  return()=>{window.removeEventListener('pagehide',leave);window.removeEventListener('pageshow',restore);leave()}
+ },[])
  async function runQueryJob(q:Obj,operation:string,ticket:number,options:Obj={}){
-  const result=await waitForQueryJob(api,post,{query_id:q.query_id,operation,limit:pageSize,...options},j=>{if(ticket===seq.current)setQueryJob(j)},()=>ticket===seq.current)
-  return {data:result}
+  if(ticket!==seq.current)return {data:null}
+  releaseQuery()
+  const controller=new AbortController();queryWaiter.current=controller
+  try{
+   const result=await waitForQueryJob(api,post,{query_id:q.query_id,operation,limit:pageSize,...options},j=>{if(ticket===seq.current)setQueryJob(j)},()=>ticket===seq.current,controller.signal)
+   return {data:result}
+  }finally{if(queryWaiter.current===controller)queryWaiter.current=null}
  }
- async function cancelQuery(){if(!queryJob?.id)return;try{const j=await post('/query-jobs/'+queryJob.id+'/cancel',{});setQueryJob(j)}catch(e:any){reportError(e.message)}}
- function reportError(msg:string){setError(msg);if(msg===errorNames.LOGIN_REQUIRED)setSession(false)}
+ function cancelQuery(){seq.current++;releaseQuery();setQueryJob(null);setBusy(false);setToast('已取消本页查询')}
+ function reportError(msg:string){setError(msg);if(msg===errorNames.LOGIN_REQUIRED){seq.current++;releaseQuery();setSession(false)}}
  useEffect(()=>{api('/me').then(()=>setSession(true)).catch(()=>setSession(false))},[])
- async function reload(){const ticket=++statusSeq.current;try{const v=await api('/status');if(ticket===statusSeq.current)setStatus(v);return v}catch(e:any){if(ticket===statusSeq.current){if(e.status===401)setSession(false);else reportError(e.message)}return null}}
+ async function reload(){const ticket=++statusSeq.current;try{const v=await api('/status');if(ticket===statusSeq.current)setStatus(v);return v}catch(e:any){if(ticket===statusSeq.current){if(e.status===401){seq.current++;releaseQuery();setSession(false)}else reportError(e.message)}return null}}
  useEffect(()=>{if(!session)return;reload();const timer=setInterval(reload,page==='sync'?2000:5000);return()=>clearInterval(timer)},[session,page])
  useEffect(()=>{if(toast){const timer=setTimeout(()=>setToast(''),3500);return()=>clearTimeout(timer)}},[toast])
  async function execute(target=page,cat=category,override?:Obj){
-  const ticket=++seq.current;setBusy(true);setQueryJob(null);setError('');setData(null);setRankPage(null);setRankOffset(0);setCursorStack([''])
+  const ticket=++seq.current;releaseQuery();setBusy(true);setQueryJob(null);setError('');setData(null);setRankPage(null);setRankOffset(0);setCursorStack([''])
   try{
    const targetCat=target==='logs'?cat:'common'
    const useFilters:Obj=override?.filters??filters
@@ -243,16 +256,16 @@ function App(){
  }
  useEffect(()=>{if(session&&status?.snapshot?.snapshot_id&&!initialized.current){initialized.current=true;execute('overview','common',{filters:{}})}},[session,status?.snapshot?.snapshot_id])
  function navigate(next:string){
-  seq.current++;setBusy(false);setQueryJob(null);setPage(next);setNavOpen(false);setError('');setQuery(null);setData(null);setFilters({});setRankPage(null);detailSeq.current++;setModal(null);setCategory('common')
+  seq.current++;releaseQuery();setBusy(false);setQueryJob(null);setPage(next);setNavOpen(false);setError('');setQuery(null);setData(null);setFilters({});setRankPage(null);detailSeq.current++;setModal(null);setCategory('common')
   if(['overview','logs','rank'].includes(next)&&status?.snapshot?.snapshot_id)execute(next,'common',{filters:{}})
  }
  function switchCat(cat:string){setCategory(cat);setFilters({});execute('logs',cat,{filters:{}})}
  async function logPage(nextStack:string[],size=pageSize){
-  if(!query)return;setBusy(true);setError('');const ticket=++seq.current
+  if(!query)return;setBusy(true);setError('');const ticket=++seq.current;releaseQuery()
   try{const r=await api('/queries/'+query.query_id+'/logs?limit='+size+'&cursor='+encodeURIComponent(nextStack[nextStack.length-1]||''));if(ticket===seq.current){setData(r.data);setCursorStack(nextStack)}}catch(e:any){if(ticket===seq.current)reportError(e.message)}finally{if(ticket===seq.current)setBusy(false)}
  }
  async function rankLoad(d:string,offset=0,token?:number){
-  if(!query)return;setBusy(true);setQueryJob(null);setError('');const ticket=++seq.current
+  if(!query)return;setBusy(true);setQueryJob(null);setError('');const ticket=++seq.current;releaseQuery()
   try{if(offset===0&&!token&&data?.[d]){setRankPage(data[d]);setDim(d);setRankOffset(0);return}const r=await runQueryJob(query,'ranking',ticket,{dimension:d,offset,token_id:token||0});if(ticket!==seq.current)return;if(token){setModal({title:'Token 模型使用明细',kind:'rank',rows:r.data.items})}else{setDim(d);setRankOffset(offset);setRankPage(r.data)}}catch(e:any){if(ticket===seq.current)reportError(e.message)}finally{if(ticket===seq.current)setBusy(false)}
  }
  async function detail(row:Obj,scope?:{code:string;ip:string}){
@@ -267,7 +280,7 @@ function App(){
  }
  async function errorLogs(row:Obj){const code=modal?.code;if(!query||!code)return;setModal({title:'错误日志 · '+row.ip,kind:'loading'});try{const r=await api('/queries/'+query.query_id+'/error-logs?code='+encodeURIComponent(code)+'&ip='+encodeURIComponent(row.ip));setModal({title:'错误日志 · '+row.ip,kind:'error-logs',rows:r.data,code,ip:row.ip})}catch(e:any){setModal({title:'错误日志',kind:'error',error:e.message})}}
  async function download(ranking=false){if(!query)return;setBusy(true);try{const r=await fetch(PREFIX+'/queries/'+query.query_id+(ranking?'/ranking-export?dimension='+encodeURIComponent(dim):'/export'),{credentials:'same-origin'});if(!r.ok){let v;try{v=await r.json()}catch{}throw new Error(errorNames[v?.error]||v?.error||'导出失败')}const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download=ranking?'analytics-ranking.csv':'analytics-logs.csv';document.body.append(a);a.click();a.remove();URL.revokeObjectURL(url);setToast('导出完成')}catch(e:any){reportError(e.message)}finally{setBusy(false)}}
- async function logout(){try{await post('/logout',{})}catch{}initialized.current=false;setSession(false);setStatus({});setQuery(null);setData(null)}
+ async function logout(){seq.current++;releaseQuery();try{await post('/logout',{})}catch{}initialized.current=false;setSession(false);setStatus({});setQuery(null);setData(null)}
  if(session===null)return <div className="min-h-screen flex items-center justify-center"><Loading/></div>
  if(!session)return <Login onLogin={()=>{initialized.current=false;setSession(true)}}/>
  const snap=status.snapshot||{},isQuery=['overview','logs','rank'].includes(page),stale=status.lag_seconds>Math.max(360,(status.settings?.SyncIntervalSeconds||120)*3)

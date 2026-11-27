@@ -19,23 +19,35 @@ const presets=[['today','今天'],['yesterday','昨天'],['7d','近7天'],['30d'
 const active=(j:Obj)=>['queued','running','canceling'].includes(j?.state)
 const date=(v:any)=>v?new Date(v*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'
 const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
-export async function waitForQueryJob(api:any,post:any,body:Obj,onProgress:(j:Obj)=>void,isCurrent:()=>boolean){
- let job=await post('/query-jobs',body)
- while(isCurrent()){
-  onProgress(job)
-  if(job.state==='success'){
-   if(job.result!==undefined)return job.result
-   job=await api('/query-jobs/'+job.id)
-   if(job.state==='success'&&job.result===undefined)throw Error('查询结果不可用，请重新查询')
-   continue
-  }
-  if(job.state==='failed')throw Error((queryJobErrors[job.error]||job.error||'查询失败')+'（阶段：'+(phases[job.phase]||job.phase)+'）')
-  if(job.state==='canceled')throw Error(queryJobErrors.QUERY_CANCELED)
-  await pause(900)
-  if(!isCurrent())return null
-  job=await api('/query-jobs/'+job.id)
+export async function waitForQueryJob(api:any,post:any,body:Obj,onProgress:(j:Obj)=>void,isCurrent:()=>boolean,signal:AbortSignal){
+ let job:Obj|null=null,waiter='',released=false
+ const release=()=>{
+  if(!job?.id||!waiter||released)return
+  released=true
+  // Keepalive also covers pagehide. If the browser/network cannot deliver
+  // release, the server expires this particular waiter's lease.
+  void api('/query-jobs/'+job.id+'/release',{method:'POST',body:JSON.stringify({waiter_id:waiter}),keepalive:true}).catch(()=>{})
  }
- return null
+ signal.addEventListener('abort',release,{once:true})
+ try{
+  if(signal.aborted||!isCurrent())return null
+  // Do not abort the creation request: if it returns after navigation we
+  // must still release the acknowledged waiter, not lose its token.
+  job=await post('/query-jobs',body);waiter=job?.waiter_id||''
+  while(isCurrent()&&!signal.aborted){
+   if(!job)throw Error('查询任务不可用')
+   onProgress(job)
+   if(job.state==='success'&&job.result!==undefined)return job.result
+   if(job.state==='failed')throw Error((queryJobErrors[job.error]||job.error||'查询失败')+'（阶段：'+(phases[job.phase]||job.phase)+'）')
+   if(job.state==='canceled')throw Error(queryJobErrors.QUERY_CANCELED)
+   if(job.state!=='success')await pause(900)
+   if(!isCurrent()||signal.aborted)break
+   job=await api('/query-jobs/'+job.id+(waiter?'?waiter_id='+encodeURIComponent(waiter):''),{signal})
+   if(job?.state==='success'&&job.result===undefined)throw Error('查询结果不可用，请重新查询')
+  }
+  if(signal.aborted&&isCurrent())throw Error(queryJobErrors.QUERY_CANCELED)
+  return null
+ }finally{signal.removeEventListener('abort',release);release()}
 }
 export function JobProgress({job,onCancel}:{job:Obj;onCancel:()=>void}){
  const total=Number(job.total||0),done=Number(job.done||0)
@@ -43,7 +55,7 @@ export function JobProgress({job,onCancel}:{job:Obj;onCancel:()=>void}){
   <div className="flex flex-wrap items-center justify-between gap-3"><div><div className="flex items-center gap-2 font-semibold"><span className="size-4 animate-spin rounded-full border-2 border-slate-300 border-t-accent"/>{operations[job.operation]||'后台查询'} · {states[job.state]||job.state}</div><p className="mt-2 text-xs text-muted">{phases[job.phase]||'等待计算'}{total>0?' · '+done+' / '+total:''}</p></div>
   <button type="button" disabled={!active(job)||job.state==='canceling'} onClick={onCancel} className="rounded-lg border border-line px-3 py-2 text-sm text-muted">{job.state==='canceling'?'正在取消…':'取消查询'}</button></div>
   {total>0?<div className="h-2 rounded-full bg-slate-100 overflow-hidden"><div className="h-full bg-teal-600" style={{width:Math.min(100,100*done/total)+'%'}}/></div>:<p className="text-xs text-muted">当前阶段尚无可量化总量，不显示估算百分比。</p>}
-  <p className="text-xs text-muted">固定快照计算，查询结果不会因为同步发布新版本而改变。无需重复提交；取消会停止同一共享任务的所有等待者。</p>
+  <p className="text-xs text-muted">固定快照计算，查询结果不会因为同步发布新版本而改变。无需重复提交；离开页面或取消只解除本页等待，最后一个等待者离开后才停止计算。</p>
  </section>
 }
 export default function QueryMaintenance({status,api,post,reload,reportError,toast,Panel,Btn,Badge}:any){
@@ -69,7 +81,7 @@ export default function QueryMaintenance({status,api,post,reload,reportError,toa
    <div className="overflow-auto"><table><thead><tr><th>时间窗口</th><th>经营总览</th><th>五维排行（首页50条）</th></tr></thead><tbody>{(view?.hot||[]).map((r:Obj)=><tr key={r.preset}><td>{presets.find(p=>p[0]===r.preset)?.[1]||r.preset}</td><td>{cacheBadge(r.overview)}</td><td>{cacheBadge(r.ranking)}</td></tr>)}</tbody></table></div><p className="px-5 py-4 text-xs leading-6 text-muted">仅查询当前快照、无筛选条件的 Redis Key 是否存在；不同筛选条件需要独立计算。结果有效期10分钟，新快照会重新计算。自动预热优先让位于人工查询。</p>
   </Panel>
   <Panel title="后台任务" extra={<span className="text-xs text-muted">最多4个活动任务 · 单计算队列</span>}>
-   <div className="overflow-auto"><table><thead><tr><th>任务</th><th>状态</th><th>阶段</th><th>开始</th><th>结果 / 操作</th></tr></thead><tbody>{jobs.map(j=><tr key={j.id}><td>{operations[j.operation]||j.operation}</td><td><Badge tone={j.state==='success'?'good':j.state==='failed'?'bad':'neutral'}>{states[j.state]||j.state}</Badge></td><td>{phases[j.phase]||j.phase}{j.total>0?' '+j.done+' / '+j.total:''}</td><td>{date(j.started)}</td><td>{active(j)?<Btn danger disabled={j.state==='canceling'||busy} onClick={()=>act('/query-jobs/'+j.id+'/cancel',{},'已请求取消任务')}>取消</Btn>:j.error?queryJobErrors[j.error]||j.error:'—'}</td></tr>)}</tbody></table>{!jobs.length&&<p className="p-5 text-sm text-muted">暂无后台任务</p>}</div>
+   <div className="overflow-auto"><table><thead><tr><th>任务</th><th>状态</th><th>阶段</th><th>等待者</th><th>开始</th><th>结果 / 操作</th></tr></thead><tbody>{jobs.map(j=><tr key={j.id}><td>{operations[j.operation]||j.operation}</td><td><Badge tone={j.state==='success'?'good':j.state==='failed'?'bad':'neutral'}>{states[j.state]||j.state}</Badge></td><td>{phases[j.phase]||j.phase}{j.total>0?' '+j.done+' / '+j.total:''}</td><td>{['statistics','rankings','ranking'].includes(j.operation)?j.waiters??0:'管理任务'}</td><td>{date(j.started)}</td><td>{active(j)?<Btn danger disabled={j.state==='canceling'||busy} onClick={()=>{if(window.confirm('停止整个后台任务？该操作会影响所有共享等待者。'))act('/query-jobs/'+j.id+'/cancel',{},'已请求停止整个任务')}}>停止任务</Btn>:j.error?queryJobErrors[j.error]||j.error:'—'}</td></tr>)}</tbody></table>{!jobs.length&&<p className="p-5 text-sm text-muted">暂无后台任务</p>}</div>
   </Panel>
  </div>
 }

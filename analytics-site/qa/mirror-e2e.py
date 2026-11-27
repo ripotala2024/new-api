@@ -95,9 +95,17 @@ def check():
     job=request("/query-jobs",args)
     duplicate=request("/query-jobs",args)
     assert duplicate["id"]==job["id"],(job,duplicate)
+    # A running job has a separate waiter for every page. A completed job
+    # may be reused without a waiter.
+    if job.get("waiter_id"):
+        request("/query-jobs/"+job["id"]+"/release",{"waiter_id":job["waiter_id"]})
+    if duplicate.get("waiter_id"):
+        assert duplicate["waiter_id"]!=job.get("waiter_id"),(job,duplicate)
+    # If the first computation completed before the second start, the
+    # completed result is retained. Otherwise only the second waiter owns it.
     deadline=time.monotonic()+30
     while time.monotonic()<deadline:
-        job=request("/query-jobs/"+job["id"])
+        job=request("/query-jobs/"+job["id"]+("?waiter_id="+duplicate["waiter_id"] if duplicate.get("waiter_id") else ""))
         if job["state"]=="success":break
         assert job["state"] not in ("failed","canceled"),job
         time.sleep(0.2)

@@ -18,6 +18,8 @@ import (
 const maxPendingQueries=4
 const maxRetainedQueries=8
 const queryJobTTL=10*time.Minute
+const queryWaiterTTL=45*time.Second
+const maxQueryWaiters=64
 
 // Phase names are fixed, not raw SQL or user-provided values.
 type phaseKey struct{}
@@ -37,11 +39,15 @@ type QueryJob struct {
  Finished int64 `json:"finished,omitempty"`
  Error string `json:"error,omitempty"`
  Result json.RawMessage `json:"result,omitempty"`
+ WaiterID string `json:"waiter_id,omitempty"`
+ Waiters int `json:"waiters"`
 }
 type jobEntry struct {
  view QueryJob
  key string
  cancel context.CancelFunc
+ // nil for administrator-owned maintenance tasks; a map for interactive jobs.
+ waiters map[string]time.Time
 }
 type QueryJobs struct {
  mu sync.Mutex
@@ -78,22 +84,80 @@ func(j *QueryJobs) beginWarm(ctx context.Context,cancel context.CancelFunc)(func
 func(j *QueryJobs) stopWarm(){j.mu.Lock();defer j.mu.Unlock();if j.warmCancel!=nil{j.warmCancel()}}
 var errJobQueueFull=errors.New("query job queue full")
 func(j *QueryJobs) Start(parent context.Context,key,op,snapshot string,timeout time.Duration,run func(context.Context)(json.RawMessage,error))(QueryJob,error){
+ return j.start(parent,key,op,snapshot,timeout,run,false)
+}
+func(j *QueryJobs) StartWaiting(parent context.Context,key,op,snapshot string,timeout time.Duration,run func(context.Context)(json.RawMessage,error))(QueryJob,error){
+ return j.start(parent,key,op,snapshot,timeout,run,true)
+}
+func(j *QueryJobs) expireWaitersLocked(v *jobEntry,now time.Time){
+ if v.waiters==nil{return}
+ for id,until:=range v.waiters{if !now.Before(until){delete(v.waiters,id)}}
+ v.view.Waiters=len(v.waiters)
+ if len(v.waiters)==0&&(v.view.State=="queued"||v.view.State=="running"){v.view.State="canceling";v.cancel()}
+}
+func(j *QueryJobs) attachLocked(v *jobEntry)(QueryJob,error){
+ out:=v.view;out.Result=nil
+ if v.waiters==nil||!jobActive(v.view.State){return out,nil}
+ if len(v.waiters)>=maxQueryWaiters{return QueryJob{},errJobQueueFull}
+ var token [16]byte;if _,e:=rand.Read(token[:]);e!=nil{return QueryJob{},e}
+ id:=hex.EncodeToString(token[:])
+ v.waiters[id]=time.Now().Add(queryWaiterTTL)
+ v.view.Waiters=len(v.waiters)
+ out=v.view;out.WaiterID=id;out.Result=nil
+ return out,nil
+}
+func(j *QueryJobs) watchWaiters(ctx context.Context,v *jobEntry){
+ timer:=time.NewTicker(5*time.Second);defer timer.Stop()
+ for{select{
+ case <-ctx.Done():return
+ case now:=<-timer.C:
+  j.mu.Lock();j.expireWaitersLocked(v,now);done:=!jobActive(v.view.State);j.mu.Unlock()
+  if done{return}
+ }}
+}
+// Polling renews only this waiter, never the leases of another page/tab.
+func(j *QueryJobs) Poll(id,waiter string)(QueryJob,bool){
+ j.mu.Lock();defer j.mu.Unlock();j.pruneLocked()
+ v,ok:=j.entries[id];if !ok{return QueryJob{},false}
+ if waiter!=""&&v.waiters!=nil&&jobActive(v.view.State){
+  j.expireWaitersLocked(v,time.Now())
+  if _,ok=v.waiters[waiter];!ok{return QueryJob{},false}
+  v.waiters[waiter]=time.Now().Add(queryWaiterTTL)
+ }
+ out:=v.view;return out,true
+}
+func(j *QueryJobs) Release(id,waiter string){
+ j.mu.Lock();defer j.mu.Unlock()
+ v:=j.entries[id];if v==nil||v.waiters==nil{return}
+ if _,ok:=v.waiters[waiter];!ok{return}
+ delete(v.waiters,waiter);j.expireWaitersLocked(v,time.Now())
+}
+func(j *QueryJobs) start(parent context.Context,key,op,snapshot string,timeout time.Duration,run func(context.Context)(json.RawMessage,error),managed bool)(QueryJob,error){
  j.mu.Lock()
  defer j.mu.Unlock()
  j.pruneLocked()
- if id:=j.byKey[key];id!=""{if v:=j.entries[id];v!=nil&&(v.view.State=="queued"||v.view.State=="running"||(v.view.State=="success"&&(op=="statistics"||op=="rankings"||op=="ranking"))){out:=v.view;out.Result=nil;return out,nil}}
+ if id:=j.byKey[key];id!=""{
+  if v:=j.entries[id];v!=nil{
+   j.expireWaitersLocked(v,time.Now())
+   if (v.waiters!=nil)==managed&&(v.view.State=="queued"||v.view.State=="running"||(v.view.State=="success"&&(op=="statistics"||op=="rankings"||op=="ranking"))){return j.attachLocked(v)}
+  }
+ }
  if j.pendingLocked()>=maxPendingQueries{return QueryJob{},errJobQueueFull}
  var token [16]byte;if _,e:=rand.Read(token[:]);e!=nil{return QueryJob{},e}
  id:=hex.EncodeToString(token[:]);ctx,cancel:=context.WithTimeout(parent,timeout)
  v:=&jobEntry{view:QueryJob{ID:id,Operation:op,SnapshotID:snapshot,State:"queued",Phase:"waiting",Started:time.Now().Unix()},key:key,cancel:cancel}
+ if managed{v.waiters=map[string]time.Time{}}
+ initial,e:=j.attachLocked(v);if e!=nil{cancel();return QueryJob{},e}
  j.entries[id]=v;j.byKey[key]=id
  if j.warmCancel!=nil{j.warmCancel()}
- initial:=v.view
+ if managed{go j.watchWaiters(ctx,v)}
  go func(){
   defer cancel()
   finish:=func(result json.RawMessage,err error){
    j.mu.Lock();defer j.mu.Unlock()
    v.view.Finished=time.Now().Unix()
+   if v.waiters!=nil{clear(v.waiters);v.view.Waiters=0}
+   if err==nil&&ctx.Err()!=nil{err=ctx.Err()}
    if err!=nil{
     if errors.Is(ctx.Err(),context.Canceled){v.view.State="canceled"}else{v.view.State="failed";if ctx.Err()!=nil{v.view.Error=queryError(ctx.Err())}else{v.view.Error=queryError(err)};log.Printf("analytics job %s snapshot=%s phase=%s failed: %s (%T)",op,snapshot,v.view.Phase,v.view.Error,err)}
    }else{v.view.State="success";v.view.Phase="done";v.view.Result=result}
@@ -207,13 +271,20 @@ func(s *Server) startQueryJob(w http.ResponseWriter,r *http.Request){
  if decode(w,r,&req)!=nil||req.validate()!=nil{fail(w,400,"INVALID_QUERY_JOB");return}
  q,m,e:=s.lookup(req.QueryID);if e!=nil{fail(w,409,e.Error());return}
  if q.Category!="common"{fail(w,400,"INVALID_QUERY_JOB");return}
- job,e:=s.jobs.Start(s.jobContext,s.cache.key(q,req.shape()),req.Operation,m.ID,5*time.Minute,func(ctx context.Context)(json.RawMessage,error){return s.computeJob(ctx,m,q,req)})
+ job,e:=s.jobs.StartWaiting(s.jobContext,s.cache.key(q,req.shape()),req.Operation,m.ID,5*time.Minute,func(ctx context.Context)(json.RawMessage,error){return s.computeJob(ctx,m,q,req)})
  if e!=nil{fail(w,429,"QUERY_QUEUE_FULL");return};writeJSON(w,202,job)
 }
 func(s *Server) listQueryJobs(w http.ResponseWriter,r *http.Request){writeJSON(w,200,s.jobs.List())}
 func(s *Server) getQueryJob(w http.ResponseWriter,r *http.Request){
- job,ok:=s.jobs.Get(r.PathValue("job"),true);if !ok{fail(w,404,"QUERY_JOB_EXPIRED");return};writeJSON(w,200,job)
+ job,ok:=s.jobs.Poll(r.PathValue("job"),r.URL.Query().Get("waiter_id"));if !ok{fail(w,404,"QUERY_JOB_EXPIRED");return};writeJSON(w,200,job)
 }
+func(s *Server) releaseQueryWaiter(w http.ResponseWriter,r *http.Request){
+ var body struct{WaiterID string `json:"waiter_id"`}
+ if decode(w,r,&body)!=nil||len(body.WaiterID)!=32{fail(w,400,"INVALID_QUERY_JOB");return}
+ s.jobs.Release(r.PathValue("job"),body.WaiterID)
+ writeJSON(w,200,map[string]bool{"released":true})
+}
+// Explicit global cancellation is retained ONLY for the management page.
 func(s *Server) cancelQueryJob(w http.ResponseWriter,r *http.Request){
  job,ok:=s.jobs.Cancel(r.PathValue("job"));if !ok{fail(w,404,"QUERY_JOB_EXPIRED");return};writeJSON(w,202,job)
 }

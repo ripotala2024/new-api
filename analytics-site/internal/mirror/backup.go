@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"archive/tar"
+ "bufio"
 	"compress/gzip"
 	"context"
 	"crypto/hmac"
@@ -30,6 +31,9 @@ const (
 	backupDefaultLocalDir = "/backup/analytics-site"
 	backupDefaultRegion   = "us-east-1"
 	maxBackupArchiveSize int64 = 5 * 1024 * 1024 * 1024
+ maxBackupExpandedSize int64 = 32 * 1024 * 1024 * 1024
+ maxBackupManifestSize int64 = 8 * 1024 * 1024
+ maxBackupEntries = 50000
 )
 
 type BackupConfig struct {
@@ -44,6 +48,8 @@ type BackupConfig struct {
 	S3SessionToken string `json:"-"`
 	S3PathStyle   bool   `json:"s3_path_style,omitempty"`
 	StagingDir    string `json:"-"`
+ StagingLimitMB int `json:"-"`
+ reserveBytes func() uint64
 }
 
 func LoadBackupConfig() (BackupConfig, error) {
@@ -65,11 +71,16 @@ func LoadBackupConfig() (BackupConfig, error) {
 		}
 		c.S3PathStyle = v
 	}
-	return c, c.Validate()
+	if raw:=os.Getenv("ANALYTICS_BACKUP_STAGING_MAX_MB");raw!=""{
+  n,e:=strconv.Atoi(raw);if e!=nil||n<1||n>5120{return BackupConfig{},errors.New("ANALYTICS_BACKUP_STAGING_MAX_MB must be 1..5120")}
+  c.StagingLimitMB=n
+ }
+ return c, c.Validate()
 }
 
 func (c BackupConfig) Validate() error {
-	switch c.Target {
+ if c.StagingLimitMB<0||c.StagingLimitMB>5120{return errors.New("invalid backup staging budget")}
+ switch c.Target {
 	case "none":
 		return nil
 	case "local":
@@ -166,7 +177,12 @@ func (s *Store) Backup(ctx context.Context, cfg BackupConfig, snapshotID string)
 	if !filepath.IsAbs(cfg.StagingDir) {
 		return result, errors.New("ANALYTICS_BACKUP_STAGING_DIR must be an absolute directory")
 	}
-	m, err := s.pinBackupManifest(ctx, snapshotID)
+	// A local backup stages in its target directory and renames on the same
+ // filesystem. Never hold two full temporary archives.
+ if cfg.Target=="local"{cfg.StagingDir=cfg.LocalDir}
+ if err:=backupStagePath(s.Root,cfg.StagingDir);err!=nil{return result,err}
+ if cfg.reserveBytes==nil{cfg.reserveBytes=s.backupReserve}
+ m, err := s.pinBackupManifest(ctx, snapshotID)
 	if err != nil {
 		return result, err
 	}
@@ -179,14 +195,14 @@ func (s *Store) Backup(ctx context.Context, cfg BackupConfig, snapshotID string)
 	if err != nil {
 		return result, err
 	}
-	archiveName := fmt.Sprintf("analytics-site-%s-%s.tar.gz", m.ID, backupID)
-	namedArchive := filepath.Join(filepath.Dir(archive), archiveName)
-	if err := os.Rename(archive, namedArchive); err != nil {
-		_ = os.Remove(archive)
-		return result, err
-	}
-	archive = namedArchive
 	defer os.Remove(archive)
+ // Verify the archive against both the pinned in-memory snapshot and the
+ // original manifest inside the archive before publication or upload.
+ if err=validateBackupSnapshot(index,m);err!=nil{return result,err}
+ verified,err:=verifyBackupArchiveContext(ctx,archive);if err!=nil{return result,err}
+ if verified.SnapshotID!=m.ID||verified.BackupID!=backupID{return result,errors.New("archive identity mismatch")}
+ if err=validateBackupSnapshot(verified,m);err!=nil{return result,err}
+ archiveName := fmt.Sprintf("analytics-site-%s-%s.tar.gz", m.ID, backupID)
 	stat, err := os.Stat(archive)
 	if err != nil {
 		return result, err
@@ -201,15 +217,13 @@ func (s *Store) Backup(ctx context.Context, cfg BackupConfig, snapshotID string)
 		if err := os.MkdirAll(cfg.LocalDir, 0700); err != nil {
 			return BackupRecord{}, err
 		}
-		name := filepath.Base(archive)
-		dest := filepath.Join(cfg.LocalDir, name)
-		if err := copyFileAtomic(archive, dest); err != nil {
-			return BackupRecord{}, err
-		}
-		result.ArchivePath = dest
-		result.Object = name
+		dest := filepath.Join(cfg.LocalDir, archiveName)
+  if err:=os.Rename(archive,dest);err!=nil{return BackupRecord{},err}
+  if err:=syncBootstrapDir(cfg.LocalDir);err!=nil{return BackupRecord{},err}
+  result.ArchivePath=dest
+  result.Object=archiveName
 	case "s3":
-		key := s3BackupKey(cfg.S3Prefix, m.ID, filepath.Base(archive))
+		key := s3BackupKey(cfg.S3Prefix, m.ID, archiveName)
 		if err := putS3Object(ctx, cfg, key, archive, stat.Size(), archiveHash); err != nil {
 			return BackupRecord{}, err
 		}
@@ -229,6 +243,9 @@ func collectBackupSources(root string, m Manifest, includeMetadata bool) ([]back
 			return errors.New("invalid or duplicate backup path: " + rel)
 		}
 		p := filepath.Join(root, filepath.FromSlash(rel))
+  realRoot,e:=filepath.EvalSymlinks(root);if e!=nil{return e}
+  resolved,e:=filepath.EvalSymlinks(p);if e!=nil{return e}
+  if resolved!=filepath.Join(realRoot,filepath.FromSlash(rel)){return errors.New("symlink in backup source path")}
 		st, err := os.Lstat(p)
 		if err != nil {
 			return err
@@ -239,13 +256,18 @@ func collectBackupSources(root string, m Manifest, includeMetadata bool) ([]back
 		seen[rel] = true
 		return nil
 	}
-	if m.ID == "" || !strings.HasPrefix(m.ID, "mirror-") {
+	if !validBackupSnapshotID(m.ID) {
 		return nil, errors.New("invalid snapshot id")
 	}
 	manifestRel := filepath.ToSlash(filepath.Join("manifests", m.ID+".json"))
 	if err := addFile(manifestRel, "manifest"); err != nil {
-		return nil, err
-	}
+  return nil, err
+ }
+ original,err:=readSmallBackupFile(filepath.Join(root,manifestRel),maxBackupManifestSize);if err!=nil{return nil,err}
+ var originalManifest Manifest
+ if err=json.Unmarshal(original,&originalManifest);err!=nil{return nil,err}
+ a,_:=json.Marshal(originalManifest);b,_:=json.Marshal(m)
+ if string(a)!=string(b){return nil,errors.New("pinned snapshot and original manifest disagree")}
 	for _, f := range m.Files {
 		if !strings.HasPrefix(filepath.ToSlash(f.Path), "immutable/") {
 			return nil, errors.New("snapshot contains non-immutable path")
@@ -265,7 +287,9 @@ func collectBackupSources(root string, m Manifest, includeMetadata bool) ([]back
 		} else {
 			role = "snapshot"
 		}
-		sources = append(sources, backupSource{ArchivePath: rel, Role: role, FilePath: filepath.Join(root, filepath.FromSlash(rel))})
+		if role=="manifest"{sources=append(sources,backupSource{ArchivePath:rel,Role:role,Data:original})}else{
+   sources = append(sources, backupSource{ArchivePath: rel, Role: role, FilePath: filepath.Join(root, filepath.FromSlash(rel))})
+  }
 	}
 	if includeMetadata {
 		for _, name := range []string{"settings.json", "currency.json", "sync-runs.json", "MODE", "SOURCE_IDENTITY", "bootstrap.json", "bootstrap-binding.json"} {
@@ -286,8 +310,9 @@ func collectBackupSources(root string, m Manifest, includeMetadata bool) ([]back
 }
 
 func safeArchivePath(p string) bool {
-	p = filepath.ToSlash(p)
-	return p != "" && p != "." && !strings.HasPrefix(p, "/") && path.Clean(p) == p && p != ".." && !strings.HasPrefix(p, "../") && !strings.ContainsRune(p, '\x00')
+	if strings.ContainsAny(p,"\\\r\n\x00")||len(p)>1024{return false}
+ p = filepath.ToSlash(p)
+ return p != "" && p != "." && !strings.HasPrefix(p, "/") && path.Clean(p) == p && p != ".." && !strings.HasPrefix(p, "../") && !strings.ContainsRune(p, '\x00')
 }
 
 func sourceBytes(src backupSource) (int64, string, error) {
@@ -319,11 +344,21 @@ func createBackupArchive(ctx context.Context, cfg BackupConfig, backupID, snapsh
 		}
 		index.Files = append(index.Files, BackupFile{Path: src.ArchivePath, Role: src.Role, Size: size, SHA256: hash})
 	}
-	manifestBytes, err := json.MarshalIndent(index, "", "  ")
+	if err:=validateBackupIndex(index);err!=nil{return "",index,err}
+ // Reject a known bad input before spending disk space writing the archive.
+ for _,src:=range sources{if src.Role=="manifest"{
+  raw:=src.Data
+  if raw==nil{var e error;raw,e=readSmallBackupFile(src.FilePath,maxBackupManifestSize);if e!=nil{return "",index,e}}
+  var original Manifest
+  if e:=json.Unmarshal(raw,&original);e!=nil{return "",index,e}
+  if e:=validateBackupSnapshot(index,original);e!=nil{return "",index,e}
+ }}
+ manifestBytes, err := json.MarshalIndent(index, "", "  ")
 	if err != nil {
 		return "", index, err
 	}
 	manifestBytes = append(manifestBytes, '\n')
+ if int64(len(manifestBytes))>maxBackupManifestSize{return "",index,errBackupArchiveLimit}
 	// Stage on the analytics data volume so a small container /tmp tmpfs does
 	// not cap archive size. The staging directory is outside the manifest
 	// inventory and is removed after upload or local atomic copy.
@@ -339,7 +374,8 @@ func createBackupArchive(ctx context.Context, cfg BackupConfig, backupID, snapsh
 			return "", index, err
 		}
 	}
-	f, err := os.CreateTemp(tempDir, ".analytics-backup-*.tar.gz")
+	budget,err:=backupStageBudget(tempDir,cfg);if err!=nil{return "",index,err}
+ f, err := os.CreateTemp(tempDir, ".analytics-backup-*.tar.gz")
 	if err != nil {
 		return "", index, err
 	}
@@ -350,7 +386,8 @@ func createBackupArchive(ctx context.Context, cfg BackupConfig, backupID, snapsh
 			_ = os.Remove(name)
 		}
 	}()
-	gz := gzip.NewWriter(f)
+	guard:=&backupBudgetWriter{ctx:ctx,w:f,remaining:budget,free:func()(uint64,bool){_,free,ok:=storageCapacity(tempDir);return free,ok},reserve:cfg.reserveBytes}
+ gz := gzip.NewWriter(guard)
 	tw := tar.NewWriter(gz)
 	if err = writeTarBytes(tw, "backup-manifest.json", manifestBytes); err != nil {
 		_ = tw.Close()
@@ -378,8 +415,8 @@ func createBackupArchive(ctx context.Context, cfg BackupConfig, backupID, snapsh
 		}
 	}
 	if err = tw.Close(); err == nil {
-		err = gz.Close()
-	}
+  err = gz.Close()
+ }else{_ = gz.Close()}
 	if err == nil {
 		err = f.Sync()
 	}
@@ -608,71 +645,117 @@ func hmacSHA256(key, data []byte) []byte {
 	return h.Sum(nil)
 }
 
-// VerifyBackupArchive streams the gzip/tar and validates every listed file.
-// It intentionally does not extract anything, so it is safe to run before restore.
+// VerifyBackupArchive validates bytes and cross-checks the embedded original
+// snapshot manifest. It is not a recovery/lineage or Parquet semantic test.
 func VerifyBackupArchive(name string) (BackupManifest, error) {
-	f, err := os.Open(name)
-	if err != nil {
-		return BackupManifest{}, err
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return BackupManifest{}, err
-	}
-	defer gz.Close()
-	tarReader := tar.NewReader(gz)
-	header, err := tarReader.Next()
-	if err != nil || header.Name != "backup-manifest.json" {
-		return BackupManifest{}, errors.New("backup manifest must be the first archive entry")
-	}
-	manifestBytes, err := io.ReadAll(io.LimitReader(tarReader, 8*1024*1024))
-	if err != nil {
-		return BackupManifest{}, err
-	}
-	var manifest BackupManifest
-	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
-		return BackupManifest{}, err
-	}
-	if manifest.FormatVersion != backupManifestVersion || manifest.SnapshotID == "" || manifest.BackupID == "" {
-		return BackupManifest{}, errors.New("unsupported or incomplete backup manifest")
-	}
-	expected := map[string]BackupFile{}
-	for _, file := range manifest.Files {
-		if !safeArchivePath(file.Path) || file.Size < 0 || len(file.SHA256) != 64 || expected[file.Path].Path != "" {
-			return BackupManifest{}, errors.New("invalid backup file entry")
-		}
-		expected[file.Path] = file
-	}
-	seen := map[string]bool{}
-	for {
-		h, nextErr := tarReader.Next()
-		if errors.Is(nextErr, io.EOF) {
-			break
-		}
-		if nextErr != nil {
-			return BackupManifest{}, nextErr
-		}
-		if !safeArchivePath(h.Name) || h.Typeflag != tar.TypeReg || h.Name == "backup-manifest.json" {
-			return BackupManifest{}, errors.New("invalid backup archive entry")
-		}
-		entry, ok := expected[h.Name]
-		if !ok || seen[h.Name] || h.Size != entry.Size {
-			return BackupManifest{}, errors.New("unexpected or duplicate backup archive entry: " + h.Name)
-		}
-		hash := sha256.New()
-		if _, err := io.Copy(hash, io.LimitReader(tarReader, h.Size)); err != nil {
-			return BackupManifest{}, err
-		}
-		if hex.EncodeToString(hash.Sum(nil)) != entry.SHA256 {
-			return BackupManifest{}, errors.New("backup checksum mismatch: " + h.Name)
-		}
-		seen[h.Name] = true
-	}
-	if len(seen) != len(expected) {
-		return BackupManifest{}, errors.New("backup is missing referenced files")
-	}
-	return manifest, nil
+ return verifyBackupArchiveContext(context.Background(),name)
+}
+func verifyBackupArchiveContext(ctx context.Context,name string)(BackupManifest,error){
+ f,e:=os.Open(name);if e!=nil{return BackupManifest{},e};defer f.Close()
+ st,e:=f.Stat();if e!=nil{return BackupManifest{},e};if !st.Mode().IsRegular()||st.Size()>maxBackupArchiveSize{return BackupManifest{},errBackupArchiveLimit}
+ return VerifyBackupStream(ctx,f)
+}
+func validBackupSnapshotID(id string)bool{
+ if len(id)!=26||!strings.HasPrefix(id,"mirror-"){return false}
+ for _,c:=range id[7:]{if c<'0'||c>'9'{return false}}
+ return true
+}
+func validBackupDigest(v string)bool{
+ if len(v)!=64||strings.ToLower(v)!=v{return false}
+ _,e:=hex.DecodeString(v);return e==nil
+}
+func backupMetadataPath(p string)bool{
+ switch p{case "settings.json","currency.json","sync-runs.json","MODE","SOURCE_IDENTITY","bootstrap.json","bootstrap-binding.json":return true}
+ return false
+}
+func validateBackupIndex(index BackupManifest)error{
+ if index.FormatVersion!=backupManifestVersion||!validBackupSnapshotID(index.SnapshotID)||index.BackupID==""||index.Compression!="gzip"||len(index.Files)<3||len(index.Files)>maxBackupEntries{return errors.New("unsupported or incomplete backup manifest")}
+ seen:=map[string]bool{};var total int64
+ manifestPath:="manifests/"+index.SnapshotID+".json"
+ for _,f:=range index.Files{
+  if !safeArchivePath(f.Path)||seen[f.Path]||f.Size<0||!validBackupDigest(f.SHA256){return errors.New("invalid backup file entry")}
+  if f.Size>maxBackupExpandedSize-total{return errBackupArchiveLimit};total+=f.Size;seen[f.Path]=true
+  switch f.Role{
+  case "current":if f.Path!="CURRENT"||f.Size>128{return errors.New("invalid CURRENT entry")}
+  case "manifest":if f.Path!=manifestPath||f.Size>maxBackupManifestSize{return errors.New("invalid original manifest entry")}
+  case "snapshot":if _,_,ok:=pathKindDay(f.Path);!ok{return errors.New("invalid snapshot data entry")}
+  case "metadata":if !backupMetadataPath(f.Path)||f.Size>maxBackupManifestSize{return errors.New("invalid backup metadata entry")}
+  default:return errors.New("unknown backup file role")
+  }
+ }
+ if !seen["CURRENT"]||!seen[manifestPath]{return errors.New("missing CURRENT or original snapshot manifest")}
+ return nil
+}
+func validateBackupSnapshot(index BackupManifest,m Manifest)error{
+ if m.ID!=index.SnapshotID||m.SchemaVersion!=1||m.RuleVersion!=RuleVersion||m.Timezone!="Asia/Shanghai"||m.Sequence<=0||m.Progress==nil||len(m.Files)==0||(m.Parent!=""&&!validBackupSnapshotID(m.Parent))||(m.Bulk!=nil&&!validBulkCheckpoint(m.Bulk)){return errors.New("incompatible original snapshot manifest")}
+ byPath:=map[string]BackupFile{}
+ for _,f:=range index.Files{if f.Role=="snapshot"{byPath[f.Path]=f}}
+ for _,f:=range m.Files{
+  if !safeArchivePath(f.Path)||f.Rows<0||!validBackupDigest(f.SHA256){return errors.New("invalid original snapshot file")}
+  archived,ok:=byPath[f.Path]
+  if !ok||archived.SHA256!=f.SHA256{return errors.New("archive disagrees with original snapshot file inventory or checksum")}
+  delete(byPath,f.Path)
+ }
+ if len(byPath)!=0{return errors.New("archive contains data not referenced by original snapshot")}
+ return nil
+}
+func readSmallBackupFile(name string,limit int64)([]byte,error){
+ f,e:=os.Open(name);if e!=nil{return nil,e};defer f.Close()
+ b,e:=io.ReadAll(io.LimitReader(f,limit+1));if e!=nil{return nil,e};if int64(len(b))>limit{return nil,errBackupArchiveLimit};return b,nil
+}
+type backupContextReader struct{ctx context.Context;r io.Reader}
+func(r backupContextReader) Read(p []byte)(int,error){if e:=r.ctx.Err();e!=nil{return 0,e};return r.r.Read(p)}
+
+// Stream directly from HTTP or a local file: no extraction or disk staging.
+// Bound compressed bytes, decompressed bytes, index size and entry count,
+// reject trailing gzip members and check the gzip footer/CRC.
+func VerifyBackupStream(ctx context.Context,src io.Reader)(BackupManifest,error){
+ var index BackupManifest
+ compressed:=&io.LimitedReader{R:backupContextReader{ctx,src},N:maxBackupArchiveSize+1}
+ input:=bufio.NewReader(compressed)
+ gz,e:=gzip.NewReader(input);if e!=nil{return index,e};defer gz.Close();gz.Multistream(false)
+ expanded:=&io.LimitedReader{R:gz,N:maxBackupExpandedSize+1}
+ tr:=tar.NewReader(expanded)
+ h,e:=tr.Next();if e!=nil||h.Name!="backup-manifest.json"||h.Typeflag!=tar.TypeReg||h.Size<1||h.Size>maxBackupManifestSize{return index,errors.New("invalid first backup manifest entry")}
+ data,e:=io.ReadAll(io.LimitReader(tr,h.Size));if e!=nil||int64(len(data))!=h.Size{return index,errors.New("truncated backup manifest")}
+ if e=json.Unmarshal(data,&index);e!=nil{return index,e}
+ if e=validateBackupIndex(index);e!=nil{return index,e}
+ expected:=map[string]BackupFile{}
+ for _,f:=range index.Files{expected[f.Path]=f}
+ var original Manifest
+ currentOK,manifestOK:=false,false
+ for{
+  h,e=tr.Next()
+  if errors.Is(e,io.EOF){break}
+  if e!=nil{return index,e}
+  entry,ok:=expected[h.Name]
+  if !ok||h.Typeflag!=tar.TypeReg||h.Size!=entry.Size{return index,errors.New("unexpected, duplicate, or invalid archive entry")}
+  hash:=sha256.New()
+  if entry.Role=="current"||entry.Role=="manifest"{
+   buf,e:=io.ReadAll(io.TeeReader(io.LimitReader(tr,h.Size),hash));if e!=nil||int64(len(buf))!=h.Size{return index,errors.New("truncated backup metadata")}
+   if entry.Role=="current"{if strings.TrimSpace(string(buf))!=index.SnapshotID{return index,errors.New("CURRENT does not name archived snapshot")};currentOK=true}else{
+    if e=json.Unmarshal(buf,&original);e!=nil{return index,e};manifestOK=true
+   }
+  }else{
+   n,e:=io.Copy(hash,io.LimitReader(tr,h.Size));if e!=nil{return index,e};if n!=h.Size{return index,io.ErrUnexpectedEOF}
+  }
+  if hex.EncodeToString(hash.Sum(nil))!=entry.SHA256{return index,errors.New("backup checksum mismatch")}
+  delete(expected,h.Name)
+ }
+ if len(expected)!=0||!currentOK||!manifestOK{return index,errors.New("backup missing referenced files")}
+ // tar EOF can precede gzip EOF. Consume only bounded zero tar padding, then
+ // force the decompressor to verify its trailer and reject concatenated data.
+ var padding int64;buf:=make([]byte,32*1024)
+ for{
+  n,e:=expanded.Read(buf);padding+=int64(n)
+  if padding>1024*1024||expanded.N<=0{return index,errBackupArchiveLimit}
+  for _,v:=range buf[:n]{if v!=0{return index,errors.New("unexpected bytes after tar end")}}
+  if errors.Is(e,io.EOF){break};if e!=nil{return index,e}
+ }
+ if _,e=input.ReadByte();!errors.Is(e,io.EOF){if e!=nil{return index,e};return index,errors.New("trailing compressed archive data")}
+ if compressed.N<=0||expanded.N<=0{return index,errBackupArchiveLimit}
+ if e=validateBackupSnapshot(index,original);e!=nil{return index,e}
+ return index,nil
 }
 
 // BackupCLI is deliberately separate from serve: it needs no Redis or PG and
@@ -687,7 +770,7 @@ func BackupCLI(ctx context.Context, args []string, out io.Writer) error {
 		if *archive == "" {
 			return errors.New("backup verify requires --archive")
 		}
-		manifest, err := VerifyBackupArchive(*archive)
+		manifest, err := verifyBackupArchiveContext(ctx,*archive)
 		if err != nil {
 			return err
 		}
@@ -718,7 +801,11 @@ func BackupCLI(ctx context.Context, args []string, out io.Writer) error {
 			memory = n
 		}
 	}
-	store, err := NewStore(root, memory, 0)
+	// Do not allow an external create command to bypass the running service's
+ // backup/verification gate or race backup history updates.
+ root,err=filepath.Abs(root);if err!=nil{return err}
+ unlock,err:=lockRoot(root);if err!=nil{return err};defer unlock()
+ store, err := NewStore(root, memory, 0)
 	if err != nil {
 		return err
 	}

@@ -43,3 +43,41 @@ func TestQueryErrorClassification(t *testing.T){
   {errors.New("Binder error contains private data"),"QUERY_EXECUTION_FAILED"},
  }{if got:=queryError(v.e);got!=v.code{t.Fatalf("%v -> %s",v.e,got)}}
 }
+
+func TestManagedQueryWaitersReleaseIndependently(t *testing.T){
+ j:=NewQueryJobs()
+ ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel()
+ entered:=make(chan struct{})
+ run:=func(ctx context.Context)(json.RawMessage,error){close(entered);<-ctx.Done();return nil,ctx.Err()}
+ a,e:=j.StartWaiting(ctx,"shared","statistics","snap",time.Minute,run);if e!=nil{t.Fatal(e)}
+ b,e:=j.StartWaiting(ctx,"shared","statistics","snap",time.Minute,run);if e!=nil||a.ID!=b.ID||a.WaiterID==""||b.WaiterID==""||a.WaiterID==b.WaiterID{t.Fatalf("bad leases: %+v %+v %v",a,b,e)}
+ select{case <-entered:case <-ctx.Done():t.Fatal(ctx.Err())}
+ j.Release(a.ID,"invalid-token")
+ if job,ok:=j.Poll(b.ID,b.WaiterID);!ok||job.Waiters!=2||job.WaiterID!=""{t.Fatalf("poll: %+v %v",job,ok)}
+ j.Release(a.ID,a.WaiterID)
+ j.Release(a.ID,a.WaiterID)
+ if job,ok:=j.Poll(b.ID,b.WaiterID);!ok||job.Waiters!=1||job.State!="running"{t.Fatalf("other page canceled: %+v %v",job,ok)}
+ if _,ok:=j.Poll(a.ID,a.WaiterID);ok{t.Fatal("released lease was renewed")}
+ j.Release(b.ID,b.WaiterID)
+ awaitJob(t,j,a.ID,func(v QueryJob)bool{return v.State=="canceled"})
+ next,e:=j.StartWaiting(ctx,"next","rankings","snap",time.Minute,func(context.Context)(json.RawMessage,error){return json.RawMessage(`{"ok":true}`),nil})
+ if e!=nil{t.Fatal(e)}
+ awaitJob(t,j,next.ID,func(v QueryJob)bool{return v.State=="success"})
+}
+func TestManagedQueryLeaseExpiryAndQueuedRelease(t *testing.T){
+ j:=NewQueryJobs();ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel()
+ maintenance,e:=j.Start(ctx,"admin","rebuild","snap",time.Minute,func(ctx context.Context)(json.RawMessage,error){<-ctx.Done();return nil,ctx.Err()});if e!=nil{t.Fatal(e)}
+ awaitJob(t,j,maintenance.ID,func(v QueryJob)bool{return v.State=="running"})
+ ran:=make(chan struct{},1)
+ run:=func(ctx context.Context)(json.RawMessage,error){ran<-struct{}{};return nil,ctx.Err()}
+ queued,e:=j.StartWaiting(ctx,"queued","rankings","snap",time.Minute,run);if e!=nil{t.Fatal(e)}
+ j.Release(queued.ID,queued.WaiterID)
+ awaitJob(t,j,queued.ID,func(v QueryJob)bool{return v.State=="canceled"})
+ select{case <-ran:t.Fatal("released queued job executed");default:}
+ abandoned,e:=j.StartWaiting(ctx,"abandoned","statistics","snap",time.Minute,run);if e!=nil{t.Fatal(e)}
+ j.mu.Lock();entry:=j.entries[abandoned.ID];entry.waiters[abandoned.WaiterID]=time.Now().Add(-time.Second);j.expireWaitersLocked(entry,time.Now());j.mu.Unlock()
+ awaitJob(t,j,abandoned.ID,func(v QueryJob)bool{return v.State=="canceled"})
+ if v,_:=j.Get(maintenance.ID,false);v.State!="running"{t.Fatalf("maintenance affected: %+v",v)}
+ j.Cancel(maintenance.ID)
+ awaitJob(t,j,maintenance.ID,func(v QueryJob)bool{return v.State=="canceled"})
+}
