@@ -31,7 +31,6 @@ import {
   renderQuota,
   stringToColor,
   getLogOther,
-  hasVerifiedUpstreamUsage,
   renderModelTag,
   renderModelPriceSimple,
   renderTieredModelPriceSimple,
@@ -232,9 +231,17 @@ function renderUseTime(type, t) {
 }
 
 function renderFirstUseTime(type, t) {
-  let time = parseFloat(type) / 1000.0;
-  time = time.toFixed(1);
-  if (time < 3) {
+  const ms = parseFloat(type);
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return (
+      <Tag color='grey' shape='circle'>
+        N/A
+      </Tag>
+    );
+  }
+  const sec = ms / 1000.0;
+  const time = sec.toFixed(1);
+  if (sec < 3) {
     return (
       <Tag color='green' shape='circle'>
         {' '}
@@ -710,11 +717,7 @@ export const getLogsColumns = ({
               <Space>
                 {renderUseTime(text, t)}
                 {renderFirstUseTime(other?.frt, t)}
-                {renderIsStream(
-                  record.is_stream,
-                  t,
-                  hasVerifiedUpstreamUsage(other) ? undefined : other?.stream_status,
-                )}
+                {renderIsStream(record.is_stream, t, other?.stream_status)}
               </Space>
             </>
           );
