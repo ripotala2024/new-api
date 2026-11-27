@@ -56,5 +56,20 @@ try{
  await page.getByRole('button',{name:'日志查询',exact:true}).click()
  await page.getByRole('heading',{name:'日志查询',exact:true}).waitFor()
  await assertNoLiteralNewline()
- console.log('PASS switching pages, waiter release, and shared layout newline regression')
+ // Use exact binary capacities in the API fixture so the unit contract is
+ // independent of the runner filesystem size and concurrent writes.
+ await page.route('**/api/analytics/v1/status',async route=>{
+  const response=await route.fetch()
+  if(!response.ok())return route.fulfill({response})
+  const status=await response.json()
+  status.storage={...status.storage,capacity_known:true,active_size_known:true,capacity_bytes:160*1024**3,free_bytes:40.5*1024**3,active_bytes:573*1024**2}
+  await route.fulfill({response,json:status})
+ })
+ await page.getByRole('button',{name:'系统设置',exact:true}).click()
+ const storage=page.locator('section').filter({has:page.getByRole('heading',{name:'存储与初始化',exact:true})})
+ for(const [label,value] of [['挂载文件系统容量','160 GiB'],['可用空间','40.5 GiB'],['活跃快照数据大小','573 MiB']]){
+  const field=storage.getByText(label,{exact:true}).locator('..')
+  await field.getByText(value,{exact:true}).waitFor({timeout:20000})
+ }
+ console.log('PASS switching pages, waiter release, shared layout newline and storage units')
 }finally{await browser.close()}
