@@ -98,14 +98,18 @@ func(s *Store) List(ctx context.Context,m Manifest,q Query,limit int,after strin
   out.Items=rows;return nil
  });return out,err
 }
-func(s *Store) Detail(ctx context.Context,m Manifest,q Query,id int64,site string,sourceID int64)(out Record,err error){
- if id<=0||sourceID<=0||site==""{return nil,errors.New("invalid event identity")}
+func(s *Store) Detail(ctx context.Context,m Manifest,q Query,id int64,site string,sourceID int64)(Record,error){
  p,err:=plan(q);if err!=nil{return nil,err}
+ return s.detailWithPlan(ctx,m,q,p,id,site,sourceID)
+}
+func(s *Store) detailWithPlan(ctx context.Context,m Manifest,q Query,p logcontract.Plan,id int64,site string,sourceID int64)(out Record,err error){
+ if id<=0||sourceID<=0||site==""{return nil,errors.New("invalid event identity")}
  err=s.Read(ctx,func(db *sql.DB)error{
   rows,e:=selectRecords(ctx,db,"SELECT "+listColumns+",detail FROM "+s.relation(m,q.Category,q.Start,q.End,false)+" WHERE "+p.Predicate+" AND id=? AND site=? AND source_id=? LIMIT 1",1,append(append([]any{},p.Args...),id,site,sourceID)...)
   if e!=nil{return e};if len(rows)==0{return errors.New("event not found")};out=rows[0];return nil
  });return out,err
 }
+
 func commonFilters(q Query,includeType bool)Query{
  q.Category="common";f:=map[string]string{}
  for k,v:=range q.Filters{switch k{case "username","model_name","token_name","group_name","channel_id":f[k]=v;case "type","stream_status":if includeType{f[k]=v}}}
@@ -177,8 +181,20 @@ func(s *Store) ErrorIPs(ctx context.Context,m Manifest,q Query,code string)(out 
  cond,args,e:=errorCond(code);if e!=nil{return nil,e}
  err=s.Read(ctx,func(db *sql.DB)error{if e:=s.statWindow(ctx,db,m,q);e!=nil{return e};out,err=selectRecords(ctx,db,"SELECT ip,count(DISTINCT request_key) FILTER(WHERE "+cond+") AS error_count,count(*) FILTER(WHERE type=2) AS success_count FROM stat_window WHERE ip<>'' GROUP BY ip HAVING error_count>0 ORDER BY error_count DESC,ip LIMIT 50",50,args...);return err});return out,err
 }
+// Error list and detail use the same pinned snapshot and deliberately
+// independent statistics filter scope (e.g. not the main list's type filter).
+func errorLogPlan(q Query,code,ip string)(logcontract.Plan,error){
+ if q.Category!="common"||ip==""||len(ip)>128{return logcontract.Plan{},errors.New("invalid error detail")}
+ cond,args,e:=errorCond(code);if e!=nil{return logcontract.Plan{},e}
+ p,e:=plan(commonFilters(q,false));if e!=nil{return logcontract.Plan{},e}
+ p.Predicate+=" AND "+cond+" AND ip=?";p.Args=append(append(p.Args,args...),ip)
+ return p,nil
+}
 func(s *Store) ErrorLogs(ctx context.Context,m Manifest,q Query,code,ip string)(out []Record,err error){
- if q.Category!="common"||ip==""||len(ip)>128{return nil,errors.New("invalid error detail")}
- cond,args,e:=errorCond(code);if e!=nil{return nil,e};p,e:=plan(commonFilters(q,false));if e!=nil{return nil,e}
- err=s.Read(ctx,func(db *sql.DB)error{out,err=selectRecords(ctx,db,"SELECT "+listColumns+" FROM "+s.relation(m,"common",q.Start,q.End,false)+" WHERE "+p.Predicate+" AND "+cond+" AND ip=? ORDER BY created_at DESC,id DESC LIMIT 200",200,append(append(append([]any{},p.Args...),args...),ip)...);return err});return out,err
+ p,e:=errorLogPlan(q,code,ip);if e!=nil{return nil,e}
+ err=s.Read(ctx,func(db *sql.DB)error{out,err=selectRecords(ctx,db,"SELECT "+listColumns+" FROM "+s.relation(m,"common",q.Start,q.End,false)+" WHERE "+p.Predicate+" ORDER BY created_at DESC,id DESC LIMIT 200",200,p.Args...);return err});return out,err
+}
+func(s *Store) ErrorDetail(ctx context.Context,m Manifest,q Query,code,ip string,id int64,site string,sourceID int64)(Record,error){
+ p,e:=errorLogPlan(q,code,ip);if e!=nil{return nil,e}
+ return s.detailWithPlan(ctx,m,q,p,id,site,sourceID)
 }

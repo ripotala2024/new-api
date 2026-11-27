@@ -86,6 +86,11 @@ def check():
     ips=get(q,"error-ips",{"code":"429"})["data"]
     assert ips[0]["ip"]=="192.0.2.1",ips
     assert len(get(q,"error-logs",{"code":"429","ip":"192.0.2.1"})["data"])==1
+    scope=query("common",{"type":"2","request_id":"not-the-error"})
+    error_rows=get(scope,"error-logs",{"code":"429","ip":"192.0.2.1"})["data"]
+    assert len(error_rows)==1,error_rows
+    error_detail=get(scope,"error-detail",{**{k:error_rows[0][k] for k in ("id","site","source_id")},"code":"429","ip":"192.0.2.1"})["data"]
+    assert error_detail["id"]==1 and error_detail["upstream_request_id"]=="up-1",error_detail
     csv=get(q,"export",raw=True)
     assert csv.startswith(b"\xef\xbb\xbf") and b"alice" in csv
     for kind in ("login","drawing","task"):
@@ -98,6 +103,8 @@ def check():
         if kind=="login":
             assert item["user_agent"]=="Mozilla/5.0 FixtureBrowser/1.0",item
             assert json.loads(detail["detail"])["user_agent"]==item["user_agent"]
+        if kind in ("drawing","task"):
+            assert item["channel_id"]==1 and item["channel_name"]=="Fixture A",item
     cfg=status["settings"]
     cfg["SyncIntervalSeconds"]=180
     updated=request("/admin/settings",cfg,method="PUT")

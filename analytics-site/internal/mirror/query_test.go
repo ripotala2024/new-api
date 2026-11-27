@@ -12,6 +12,11 @@ func TestStoreQueryAndDelta(t *testing.T){
  stats,e:=s.Statistics(ctx,m,q);if e!=nil||intValue(stats["quota"])!=15||intValue(stats["total"])!=2||intValue(stats["unknown_count"])!=1{t.Fatalf("%+v %v",stats,e)}
  bundle,e:=s.RankingBundle(ctx,m,q,20);if e!=nil{t.Fatal(e)};if len(bundle)!=5||intValue(bundle["user"].Items[0]["quota"])!=10||intValue(bundle["user"].Items[0]["error_count"])!=0{t.Fatalf("%+v",bundle)}
  ips,e:=s.ErrorIPs(ctx,m,q,"429");if e!=nil||len(ips)!=1{t.Fatalf("%+v %v",ips,e)}
+ filtered:=q;filtered.Filters=map[string]string{"type":"2","request_id":"not-the-error"}
+ errorRows,e:=s.ErrorLogs(ctx,m,filtered,"429","192.0.2.1");if e!=nil||len(errorRows)!=1{t.Fatalf("%+v %v",errorRows,e)}
+ event,e:=s.ErrorDetail(ctx,m,filtered,"429","192.0.2.1",1,"local",1);if e!=nil||intValue(event["id"])!=1{t.Fatalf("%+v %v",event,e)}
+ if _,e=s.ErrorDetail(ctx,m,filtered,"429","192.0.2.2",1,"local",1);e==nil{t.Fatal("error detail escaped selected IP")}
+ if _,e=s.Detail(ctx,m,filtered,1,"local",1);e==nil{t.Fatal("normal list detail ignored filters")}
  var b bytes.Buffer;if e=s.Export(ctx,m,q,&b,Currency{QuotaPerUnit:500000,Rate:1,Symbol:"$"});e!=nil{t.Fatal(e)}
  out,e:=csv.NewReader(strings.NewReader(strings.TrimPrefix(b.String(),"\ufeff"))).ReadAll();if e!=nil||len(out)!=5||len(out[0])!=24{t.Fatalf("CSV: %v %v",out,e)}
  r:=Row{ID:2,CreatedAt:q.Start+86401,Type:2,RequestID:"r",UserID:1,Username:"alice",ChannelID:2,ModelName:"m",Quota:30};if e=r.Normalize("common","local",false);e!=nil{t.Fatal(e)}

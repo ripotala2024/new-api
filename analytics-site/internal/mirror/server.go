@@ -399,10 +399,16 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 	switch operation {
 	case "logs":
 		data, e = s.store.List(ctx, m, q, limit, values.Get("cursor"))
-	case "detail":
+	case "detail", "error-detail":
 		id, _ := strconv.ParseInt(values.Get("id"), 10, 64)
 		src, _ := strconv.ParseInt(values.Get("source_id"), 10, 64)
-		row, err := s.store.Detail(ctx, m, q, id, values.Get("site"), src)
+		var row Record
+		var err error
+		if operation == "error-detail" {
+			row, err = s.store.ErrorDetail(ctx,m,q,values.Get("code"),values.Get("ip"),id,values.Get("site"),src)
+		} else {
+			row, err = s.store.Detail(ctx,m,q,id,values.Get("site"),src)
+		}
 		e = err
 		if e == nil {
 			row["category"] = q.Category
