@@ -26,6 +26,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 
+import { SHOW_LOG_STAT } from '../constants'
 import { CommonLogsStats } from './common-logs-stats'
 import { useUsageLogsContext } from './usage-logs-provider'
 
@@ -42,7 +43,7 @@ export function CommonLogsHeaderActions() {
 
   return (
     <div className='flex flex-wrap items-center gap-2'>
-      <CommonLogsStats />
+      {SHOW_LOG_STAT && <CommonLogsStats />}
       <Tooltip>
         <TooltipTrigger
           render={
