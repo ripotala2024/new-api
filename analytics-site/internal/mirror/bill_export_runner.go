@@ -47,26 +47,58 @@ type analyticsBillTotals struct {
 	NetQuota     int64 `json:"net_quota"`
 }
 
-type analyticsBillFileWriter struct {
-	file  *os.File
-	hash  hash.Hash
-	bytes int64
+type analyticsBillBudget struct {
 	limit int64
+	used  int64
+}
+
+func (b *analyticsBillBudget) reserve(n int64) error {
+	if n < 0 || (b.limit > 0 && b.used > b.limit-n) {
+		return errors.New("bill export exceeds disk budget")
+	}
+	b.used += n
+	return nil
+}
+
+func (b *analyticsBillBudget) release(n int64) {
+	if n > 0 && n <= b.used {
+		b.used -= n
+	}
+}
+
+type analyticsBillFileWriter struct {
+	file   *os.File
+	hash   hash.Hash
+	bytes  int64
+	limit  int64
+	budget *analyticsBillBudget
 }
 
 func newAnalyticsBillFileWriter(path string, limit int64) (*analyticsBillFileWriter, error) {
+	return newAnalyticsBillBudgetWriter(path, limit, nil)
+}
+
+func newAnalyticsBillBudgetWriter(path string, limit int64, budget *analyticsBillBudget) (*analyticsBillFileWriter, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return nil, err
 	}
-	return &analyticsBillFileWriter{file: file, hash: sha256.New(), limit: limit}, nil
+	return &analyticsBillFileWriter{file: file, hash: sha256.New(), limit: limit, budget: budget}, nil
 }
 
 func (w *analyticsBillFileWriter) Write(p []byte) (int, error) {
-	if w.limit > 0 && w.bytes+int64(len(p)) > w.limit {
+	if w.limit > 0 && w.bytes > w.limit-int64(len(p)) {
 		return 0, errors.New("bill export exceeds disk budget")
 	}
+	if w.budget != nil {
+		if err := w.budget.reserve(int64(len(p))); err != nil {
+			return 0, err
+		}
+	}
 	n, err := w.file.Write(p)
+	if w.budget != nil && n < len(p) {
+		w.budget.release(int64(len(p) - n))
+	}
 	if n > 0 {
 		_, _ = w.hash.Write(p[:n])
 		w.bytes += int64(n)
