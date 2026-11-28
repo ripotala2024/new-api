@@ -195,6 +195,7 @@ func(s *Server) startPrepareRestore(w http.ResponseWriter,r *http.Request){
   release,e:=s.restoreAdmission();if e!=nil{return nil,e};defer release()
   // Prevent concurrent active-root DuckDB work during staged validation.
   if e=s.store.acquire(ctx);e!=nil{return nil,e};defer s.store.release()
+  if s.selfStore!=nil{if e=s.selfStore.acquire(ctx);e!=nil{return nil,e};defer s.selfStore.release()}
   reportQueryPhase(ctx,"restore_bind",0,0)
   result,e:=prepareRestore(ctx,root,s.opt.Source,body.ExpectedSource,3600);if e!=nil{return nil,e}
   return json.Marshal(result)

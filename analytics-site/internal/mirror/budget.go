@@ -17,7 +17,7 @@ type EngineBudget struct{
  SpillMB int `json:"spill_mb"`
 }
 func configBudget(c config.Config)EngineBudget{c=c.WithDefaults();return EngineBudget{c.DuckDBMemoryMB,c.Threads,c.DuckDBSpillMB}}
-func(s *Store) Budget()EngineBudget{s.budgetMu.RLock();defer s.budgetMu.RUnlock();return s.budget}
+func(s *Store) Budget()EngineBudget{s.budgetMu.RLock();defer s.budgetMu.RUnlock();b:=s.budget;if s.reservedMemoryMB>0{ceiling,_:=s.budgetCeiling(resourceSample());if b.MemoryMB>ceiling{b.MemoryMB=ceiling}};return b}
 func(s *Store) setBudget(b EngineBudget){s.budgetMu.Lock();s.budget=b;s.budgetMu.Unlock()}
 func(s *Store) setActiveBudget(b EngineBudget){s.engineMu.Lock();s.engine.ActiveBudget=b;s.engineMu.Unlock()}
 func budgetCeiling(r ResourceSample)(memory,threads int){
@@ -36,10 +36,16 @@ func validateEngineBudget(b EngineBudget,r ResourceSample)error{
  if b.MemoryMB<128||b.MemoryMB>maxMem||b.Threads<1||b.Threads>maxThreads||b.SpillMB<256||b.SpillMB>65536{return fmt.Errorf("%w: memory 128..%d MB, threads 1..%d, spill 256..65536 MB",errEngineBudget,maxMem,maxThreads)}
  return nil
 }
-func effectiveSpillMB(root string,requested int)(int,error){
+func(s *Store) budgetCeiling(r ResourceSample)(memory,threads int){memory,threads=budgetCeiling(r);memory-=s.reservedMemoryMB;return}
+func(s *Store) validateBudget(b EngineBudget,r ResourceSample)error{
+ if e:=validateEngineBudget(b,r);e!=nil{return e};max,_:=s.budgetCeiling(r)
+ if b.MemoryMB>max{return fmt.Errorf("%w: administrator memory budget exceeds %d MB after customer reservation",errEngineBudget,max)};return nil
+}
+func effectiveSpillMB(root string,requested int)(int,error){return effectiveSpillWithReserve(root,requested,0)}
+func effectiveSpillWithReserve(root string,requested,peerMB int)(int,error){
  _,free,known:=storageCapacity(root)
  if !known{return requested,nil}
- const reserve=uint64(512*1024*1024)
+ reserve:=uint64(512*1024*1024)+uint64(peerMB)*1000000
  if free<=reserve+256*1000000{return 0,errSpillSpace}
  available:=(free-reserve)/1000000
  if uint64(requested)>available{return int(available),nil}

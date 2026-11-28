@@ -19,6 +19,7 @@ type SelfRankingConfig struct{
  TrustedSites []string
  Location *time.Location
  MaxLagSeconds int
+ Budget EngineBudget
 }
 func readSelfRankingConfig(mode,localSite string)(c SelfRankingConfig,err error){
  raw:=os.Getenv("ANALYTICS_SELF_RANKING_ENABLED")
@@ -40,8 +41,11 @@ func readSelfRankingConfig(mode,localSite string)(c SelfRankingConfig,err error)
   if !seen[site]{seen[site]=true;c.TrustedSites=append(c.TrustedSites,site)}
  }
  if len(c.TrustedSites)>32{return c,errors.New("too many self ranking trusted sites")}
- c.MaxLagSeconds,err=envInt("ANALYTICS_SELF_RANKING_MAX_LAG_SECONDS",300,30,3600)
- return c,err
+ c.MaxLagSeconds,err=envInt("ANALYTICS_SELF_RANKING_MAX_LAG_SECONDS",300,30,3600);if err!=nil{return c,err}
+ c.Budget.MemoryMB,err=envInt("ANALYTICS_SELF_RANKING_MEMORY_MB",128,128,512);if err!=nil{return c,err}
+ c.Budget.SpillMB,err=envInt("ANALYTICS_SELF_RANKING_SPILL_MB",256,256,8192);if err!=nil{return c,err}
+ c.Budget.Threads=1
+ return c,nil
 }
 func selfAuthURL(origin string)(string,error){
  u,e:=url.Parse(origin)

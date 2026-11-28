@@ -17,14 +17,14 @@ func(s *Store) backupReserve()uint64{
  b:=s.Budget()
  s.engineMu.Lock();active:=s.engine.ActiveBudget;s.engineMu.Unlock()
  if active.SpillMB>b.SpillMB{b.SpillMB=active.SpillMB}
- reserve:=uint64(512*1024*1024)+uint64(b.SpillMB)*1000000
+ reserve:=uint64(512*1024*1024)+uint64(b.SpillMB+s.reservedSpillMB)*1000000
  if reserve<backupMinimumReserve{return backupMinimumReserve};return reserve
 }
 func(s *Server) backupReserve()uint64{
  reserve:=s.store.backupReserve()
  st:=s.syncer.Status()
  if st.Running&&(st.Bulk.State=="running"||st.Bulk.State=="stopping"){
-  bulk:=uint64(512*1024*1024)+uint64(st.Bulk.Budget.SpillMB)*1000000
+  bulk:=uint64(512*1024*1024)+uint64(st.Bulk.Budget.SpillMB+s.store.reservedSpillMB)*1000000
   if bulk>reserve{reserve=bulk}
  }
  return reserve

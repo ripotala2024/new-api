@@ -59,7 +59,7 @@ func (s *Syncer) SetConfig(c config.Config)error{if err:=c.Validate();err!=nil{r
 // retain their old budget; newly opened connections use the saved budget.
 func (s *Syncer) SaveConfig(c config.Config)error{
  c=c.WithDefaults();if e:=c.Validate();e!=nil{return e}
- if e:=validateEngineBudget(configBudget(c),resourceSample());e!=nil{return e}
+ if e:=s.Store.validateBudget(configBudget(c),resourceSample());e!=nil{return e}
  s.mu.Lock();defer s.mu.Unlock()
  if s.status.Running{return errBulkBusy}
  if e:=durableJSON(filepath.Join(s.Store.Root,"settings.json"),c);e!=nil{return fmt.Errorf("persist settings: %w",e)}
@@ -317,8 +317,8 @@ func (s *Syncer) reserveBulkState(ctx context.Context, fromUnix, toUnix int64, b
   if current.Bulk!=nil&&opt.ResumeID==""{return nil,BulkImportStatus{},errBulkCheckpoint}
  }
 	budget:=s.Store.maintenanceBudget();if opt.Budget!=nil{budget=*opt.Budget}
-	if e:=validateEngineBudget(budget,resourceSample());e!=nil{return nil,BulkImportStatus{},e}
-	if _,e:=effectiveSpillMB(s.Store.Root,budget.SpillMB);e!=nil{return nil,BulkImportStatus{},e}
+	if e:=s.Store.validateBudget(budget,resourceSample());e!=nil{return nil,BulkImportStatus{},e}
+	if _,e:=effectiveSpillWithReserve(s.Store.Root,budget.SpillMB,s.Store.reservedSpillMB);e!=nil{return nil,BulkImportStatus{},e}
 	now := time.Now()
 	id:="bulk-"+strconv.FormatInt(now.UnixNano(),10)
 	cutoff:=toUnix;if safe:=now.Unix()-2;cutoff>safe{cutoff=safe}

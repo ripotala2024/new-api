@@ -41,6 +41,9 @@ type Store struct{
  MemoryMB int // initial/offline build budget; normal runtime uses Budget()
 	budgetMu sync.RWMutex
 	budget EngineBudget
+ // Reserved read-only customer lane. Assigned once before the service starts.
+ reservedMemoryMB int
+ reservedSpillMB int
 	mu sync.RWMutex
 	active Manifest
 	versions map[string]Manifest
@@ -106,12 +109,12 @@ func(s *Store) dbWithLimits(ctx context.Context,threads,spillMB int)(*sql.DB,err
 	return s.openDB(ctx,EngineBudget{MemoryMB:s.MemoryMB,Threads:threads,SpillMB:spillMB})
 }
 func(s *Store) dbBudget(ctx context.Context,b EngineBudget)(*sql.DB,error){
-	if e:=validateEngineBudget(b,resourceSample());e!=nil{return nil,e}
+	if e:=s.validateBudget(b,resourceSample());e!=nil{return nil,e}
 	return s.openDB(ctx,b)
 }
 func(s *Store) workRoot()string{if s.WorkRoot!=""{return s.WorkRoot};return s.Root}
 func(s *Store) openDB(ctx context.Context,b EngineBudget)(*sql.DB,error){
- spillMB,err:=effectiveSpillMB(s.workRoot(),b.SpillMB);if err!=nil{return nil,err}
+ spillMB,err:=effectiveSpillWithReserve(s.workRoot(),b.SpillMB,s.reservedSpillMB);if err!=nil{return nil,err}
 	db,err:=sql.Open("duckdb","");if err!=nil{return nil,err};db.SetMaxOpenConns(1);db.SetMaxIdleConns(1)
 	spill:=filepath.Join(s.workRoot(),"spill");if err=os.MkdirAll(spill,0700);err!=nil{db.Close();return nil,err}
 	for _,q:=range []string{fmt.Sprintf("SET threads=%d",b.Threads),fmt.Sprintf("SET memory_limit='%dMB'",b.MemoryMB),"SET preserve_insertion_order=false","SET temp_directory="+quote(spill),fmt.Sprintf("SET max_temp_directory_size='%dMB'",spillMB),"SET autoinstall_known_extensions=false","SET autoload_known_extensions=false"}{

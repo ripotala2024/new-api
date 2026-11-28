@@ -129,16 +129,17 @@ func(s *Server) serveSelfRanking(w http.ResponseWriter,r *http.Request){
  fullShape,pageShape:=a.cacheShapes(userID,p)
  if result,ok:=s.selfCached(ctx,cacheQuery,fullShape,pageShape,p);ok{writeJSON(w,200,selfEnvelope(result,p));return}
  st:=s.syncer.Status()
- if st.Bulk.State=="running"||st.Bulk.State=="stopping"{selfFail(w,429,"ranking query is busy, please try again later");return}
+ if customerMaintenance(st){selfFail(w,429,"ranking query is busy, please try again later");return}
  // Keep at most two cold HTTP callers, so external traffic cannot fill
  // every shared pending slot. Cache hits are not subject to this gate.
  select{case a.coldGate<-struct{}{}:defer func(){<-a.coldGate}();default:selfFail(w,429,"ranking query is busy, please try again later");return}
- // Use existing service-owned jobs and per-waiter cancellation. No extra
- // DuckDB resource slot. Cache hits above neither queue nor preempt warm.
- job,e:=s.jobs.StartWaiting(s.jobContext,s.cache.key(cacheQuery,pageShape),"self-ranking",m.ID,selfJobTimeout,func(work context.Context)(json.RawMessage,error){
+ // Independent customer queue and immutable read-only DuckDB lane.
+ // Cold queries yield during exclusive maintenance; cache hits need no engine.
+ stopWarm:=s.jobs.beginForeground();defer stopWarm()
+ job,e:=s.selfJobs.StartWaiting(s.jobContext,s.cache.key(cacheQuery,pageShape),"self-ranking",m.ID,selfJobTimeout,func(work context.Context)(json.RawMessage,error){
   if result,ok:=s.selfCached(work,cacheQuery,fullShape,pageShape,p);ok{return json.Marshal(result)}
-  st:=s.syncer.Status();if st.Bulk.State=="running"||st.Bulk.State=="stopping"{return nil,errBulkBusy}
-  full,result,e:=s.store.selfRank(work,m,q,userID,a.cfg.TrustedSites,p)
+  st:=s.syncer.Status();if customerMaintenance(st){return nil,errBulkBusy}
+  full,result,e:=s.selfStore.selfRank(work,m,q,userID,a.cfg.TrustedSites,p)
   if e!=nil{return nil,e}
   if work.Err()!=nil{return nil,work.Err()}
   if full!=nil{s.selfCacheSet(work,cacheQuery,fullShape,*full)}else{s.selfCacheSet(work,cacheQuery,pageShape,result)}
@@ -146,7 +147,7 @@ func(s *Server) serveSelfRanking(w http.ResponseWriter,r *http.Request){
  })
  if e!=nil{selfFail(w,429,"ranking query is busy, please try again later");return}
  waiterID:=job.WaiterID
- defer s.jobs.Release(job.ID,waiterID)
+ defer s.selfJobs.Release(job.ID,waiterID)
  timer:=time.NewTicker(50*time.Millisecond);defer timer.Stop()
  for{
   if job.State=="success"&&job.Result!=nil{
@@ -160,7 +161,7 @@ func(s *Server) serveSelfRanking(w http.ResponseWriter,r *http.Request){
    selfFail(w,200,msg);return
   }
   select{case <-ctx.Done():selfFail(w,200,"ranking query timeout");return;case <-timer.C:}
-  job,ok=s.jobs.Poll(job.ID,waiterID)
+  job,ok=s.selfJobs.Poll(job.ID,waiterID)
   if !ok{selfFail(w,200,"ranking query failed, please try again later");return}
  }
 }
