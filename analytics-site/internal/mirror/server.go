@@ -939,7 +939,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig)error{
   get=valueGetter(rc.active)
   o,e=readOptionsFrom(get);if e!=nil{return e}
   o.Root=root;o.RestoreControlDir=control;o.Runtime=rc
-  cfg,e=config.LoadFrom(valueLookup(rc.active));if e!=nil{return e}
+  _,cfg,e=validateRuntimeValues(rc.active);if e!=nil{return e}
  }else{
 	settingsPath := filepath.Join(root, "settings.json")
 	if b, e := os.ReadFile(settingsPath); e == nil {

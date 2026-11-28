@@ -72,9 +72,11 @@ func readRuntimeConfig(dir string,lookup func(string)(string,bool))(*runtimeConf
  c:=&runtimeConfig{dir:dir,fields:runtimeFieldMap(),base:map[string]string{},fromEnv:map[string]bool{},locked:map[string]bool{},state:runtimeState{Current:runtimeRevision{Values:map[string]string{}}}}
  for k,f:=range c.fields{
   c.base[k]=f.Default
-  if v,ok:=lookup(k);ok&&v!=""{c.base[k]=v;c.fromEnv[k]=true}
+  if v,ok:=lookup(k);ok&&(v!=""||f.Kind=="text"){c.base[k]=v;c.fromEnv[k]=true}
+  if k=="ANALYTICS_BACKUP_S3_PATH_STYLE"{if v:=c.base[k];v=="1"||v=="TRUE"||v=="True"||v=="t"{c.base[k]="true"}else if v=="0"||v=="FALSE"||v=="False"||v=="f"{c.base[k]="false"}}
   if !runtimeEditable(f){c.locked[k]=true}
  }
+ for k,f:=range c.fields{if c.base[k]==""&&f.Default!=""{c.base[k]=f.Default}}
  c.base["ANALYTICS_CONFIG_DIR"]=dir
  if raw:=c.base["ANALYTICS_CONFIG_MASTER_KEY"];raw!=""{
   key,e:=base64.StdEncoding.DecodeString(raw)

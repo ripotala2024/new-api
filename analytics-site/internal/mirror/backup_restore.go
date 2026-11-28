@@ -57,14 +57,14 @@ func restoreBackupStream(ctx context.Context,src io.Reader,destination,expectedS
   if expectedSnapshot!=""&&index.SnapshotID!=expectedSnapshot{return errors.New("cloud object snapshot mismatch")}
   total=len(index.Files)
   var size int64
-  for _,f:=range index.Files{if f.Path!="settings.json"&&f.Path!="sync-runs.json"{size+=f.Size}}
+  for _,f:=range index.Files{if f.Path!="settings.json"&&f.Path!="sync-runs.json"&&f.Path!="currency.json"{size+=f.Size}}
   _,free,known:=storageCapacity(destination);r:=diskReserve()
   if !known||free<=r||uint64(size)>free-r{return errBackupDisk}
   return nil
  },func(f BackupFile,payload io.Reader)error{
   if e:=ctx.Err();e!=nil{return e}
   // Verify but never carry a test machine's engine budget or execution history.
-  if f.Path=="settings.json"||f.Path=="sync-runs.json"{
+  if f.Path=="settings.json"||f.Path=="sync-runs.json"||f.Path=="currency.json"{
    n,e:=io.Copy(io.Discard,payload);if e!=nil{return e};if n!=f.Size{return io.ErrUnexpectedEOF}
   }else{
    file:=filepath.Join(destination,filepath.FromSlash(f.Path))

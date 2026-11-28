@@ -294,7 +294,7 @@ func collectBackupSources(root string, m Manifest, includeMetadata bool) ([]back
   }
 	}
 	if includeMetadata {
-		for _, name := range []string{"settings.json", "currency.json", "sync-runs.json", "MODE", "SOURCE_IDENTITY", sourceSiteFile, "bootstrap.json", "bootstrap-binding.json", "restore-binding.json"} {
+		for _, name := range []string{"MODE", "SOURCE_IDENTITY", sourceSiteFile, "bootstrap.json", "bootstrap-binding.json", "restore-binding.json"} {
 			p := filepath.Join(root, name)
 			if _, err := os.Stat(p); err == nil {
 				if err := addFile(name, "metadata"); err != nil {
