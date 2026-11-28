@@ -6,6 +6,10 @@ Go + DuckDB + Parquet + Redis，React/Tailwind 前端由 Vite 构建并通过 go
 
 已实现只读增量/修正与历史回扫、四类日志列表/详情、统计卡片与错误下钻、五维排行/Token模型明细、CSV 导出、Redis 结果缓存与预热、后台同步配置、快照校验/近期回退、独立管理员登录。完整真实规模、宽字段脱敏/媒体、统计旧口径、资源/I/O硬限速和恢复仍需实测。
 
+## PostgreSQL 健康检查与维护
+
+系统设置 → PG 健康与维护提供当前只读源的状态诊断、参数、索引及维护方案。不会修改 PG 或 K3s；使用范围、证据等级及独立维护通道边界见 [PG 健康与维护](docs/pg-health.md)。
+
 ## K3s / Kuboard
 
 固定节点 hostPath 方案的独立 YAML 位于 [`deploy/k3s/`](deploy/k3s/README.md)，可直接复制到 Kuboard 编辑使用。上一级 PVC 示例仅用于独立的 PVC 路线，不要混用。可选部署脚本读取相同清单，默认仅输出，不写入集群。
