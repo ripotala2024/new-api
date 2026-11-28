@@ -42,8 +42,10 @@ try{
  await center.getByRole('button',{name:'部署配置',exact:true}).click()
  await center.getByText('需 Kuboard 核对',{exact:true}).first().waitFor()
  assert.equal(requests,1,'subtab repeated source checks')
+ const refreshed=page.waitForResponse(r=>r.url().endsWith('/admin/pg-health')&&r.ok())
  await center.getByRole('button',{name:'刷新检测',exact:true}).click()
- await page.waitForFunction(()=>!document.querySelector('[data-testid="pg-health-center"] button[disabled]'))
+ await refreshed
+ await center.getByRole('button',{name:'刷新检测',exact:true}).waitFor()
  assert.equal(requests,2)
  assert.equal(writes,0)
  console.log('PASS PG health settings tab, permission uncertainty, index and deployment hints')

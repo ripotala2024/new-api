@@ -33,3 +33,5 @@ ANALYTICS_TEST_PG_HEALTH_DSN='<隔离只读 DSN>' go test -mod=readonly ./intern
 cd web && npm ci && npm run build
 ```
 浏览器用例见 qa/pg-health-browser.mjs。完整镜像及权限差异需真实隔离 PG 验收，不连接生产数据库。
+
+取消检测（离开页面）不会将浏览器取消产生的结果写入30秒缓存。PG 参数检测事务还固定 search_path 为 pg_catalog, public；不读取 pg_stat_activity 的 SQL 文本。

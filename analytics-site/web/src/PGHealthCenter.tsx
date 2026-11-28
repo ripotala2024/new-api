@@ -22,11 +22,27 @@ WHERE name IN ('autovacuum','autovacuum_vacuum_scale_factor','autovacuum_analyze
 SELECT c.relname, c.reloptions
 FROM pg_class c
 WHERE c.oid = to_regclass('public.logs');
-SELECT pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') AS can_check_other_sessions;
-SELECT count(*) FILTER (WHERE state = 'active') AS active_clients,
-       count(*) FILTER (WHERE xact_start IS NOT NULL) AS open_transactions
-FROM pg_stat_activity
-WHERE pid <> pg_backend_pid() AND backend_type = 'client backend';`
+-- NULL means insufficient visibility, never equivalent to zero.
+WITH access AS (
+  SELECT pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') AS ok
+)
+SELECT ok AS can_check_other_sessions,
+       CASE WHEN ok THEN (SELECT count(*) FROM pg_stat_activity
+         WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'
+           AND state = 'active') END AS active_clients,
+       CASE WHEN ok THEN (SELECT count(*) FROM pg_stat_activity
+         WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'
+           AND xact_start IS NOT NULL) END AS open_transactions,
+       CASE WHEN ok THEN (SELECT count(*) FROM pg_stat_activity
+         WHERE pid <> pg_backend_pid() AND backend_type = 'autovacuum worker'
+           AND state = 'active') END AS active_autovacuum,
+       (SELECT count(*) FROM pg_locks
+         WHERE pid IS DISTINCT FROM pg_backend_pid()
+           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+           AND relation = to_regclass('public.logs')
+           AND mode IN ('ShareUpdateExclusiveLock','ShareLock','ShareRowExclusiveLock',
+                        'ExclusiveLock','AccessExclusiveLock')) AS logs_conflicting_locks
+FROM access;`
 const vacuumSQL=`-- 仅在目标库、备份、停服、事务及锁检查全部人工确认后，
 -- 使用有权限的独立 psql 会话逐条执行，不要放入事务块。
 SET statement_timeout = '30min';
@@ -144,7 +160,7 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,toast}:any){
  return <div className="space-y-4" data-testid="pg-health-center">
   <Panel title="PostgreSQL 健康检查与维护" extra={<div className="flex items-center gap-2"><Badge>只读检测</Badge><Btn primary disabled={busy} onClick={refresh}>{busy?'检测中…':'刷新检测'}</Btn></div>}>
    <div className="space-y-3 p-5">
-    <div className="flex flex-wrap items-center gap-3 text-sm"><span>来源：<b>{report?.source_site||'待读取'}</b></span><span>数据库：<b>{identity?.database||'未知'}</b></span><span>版本：<b>{identity?.version||'未知'}</b></span>{identity&&state(identity.in_recovery===false,'主库','恢复中 / 备库')}{state(report?.connected,'连接正常','连接失败')}</div>
+    <div className="flex flex-wrap items-center gap-3 text-sm"><span>来源：<b>{report?.source_site||'待读取'}</b></span><span>数据库：<b>{identity?.database||'未知'}</b></span><span>版本：<b>{identity?.version||'未知'}</b></span>{identity&&state(identity.in_recovery===false,'主库','恢复中 / 备库')}{identity&&state(identity.read_only,'只读事务','非只读 · 异常')}{state(report?.connected,'连接正常','连接失败')}</div>
     <div className="text-xs text-muted">最后检测：{stamp(report?.checked_at)} · 30 秒内复用同次检测结果。读取实际生效来源，不读取待重启的配置；只查询系统目录及统计视图，不扫描业务日志表。</div>
     {report?.source_identity&&<p className="break-all text-xs text-muted">来源绑定指纹：{report.source_identity}</p>}
     {error&&<p role="alert" className="rounded bg-red-50 p-3 text-sm text-red-700">{error}</p>}
@@ -162,8 +178,8 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,toast}:any){
   {tab==='health'&&<>
    <Panel title="已验证有效的维护项目"><div className="divide-y divide-line px-5">
     <div className="py-4 space-y-2"><div className="flex items-center justify-between gap-2"><b className="text-sm">普通 VACUUM · 可见页与精确计数</b><Badge tone={logs?.visible_pct==null?'neutral':logs.visible_pct<90?'warn':'good'}>{logs?.visible_pct==null?'无法判断':logs.visible_pct<90?'可见页偏低':'可见页较高'}</Badge></div><p className="text-xs leading-5 text-muted">上次普通维护：{stamp(logs?.last_vacuum)} · 自动维护：{stamp(logs?.last_autovacuum)} · 死元组估计：{num(logs?.dead_rows)}。90% 是本页面关注提示线，不是强制执行或已验证的性能阈值。</p><p className="text-xs text-muted">历史镜像 793 万行：固定 7 日 COUNT 从 4.599 秒到 84.059 ms，Heap Fetches 从 834,847 到 0。缓存条件不同，不能直接外推倍数。</p></div>
-    <div className="py-4 space-y-2"><div className="flex items-center justify-between gap-2"><b className="text-sm">request_id 定向 ANALYZE</b>{state(logs?.request_id_stats,'列统计存在','列统计缺失')}</div><p className="text-xs leading-5 text-muted">最后 ANALYZE：{stamp(logs?.last_analyze)} · 自动分析：{stamp(logs?.last_autoanalyze)} · 索引前缀 {truth(requestIndex,'存在','未发现')}。统计存在不代表规划器一定使用索引；旧版应用迁移可能导致统计丢失。</p><p className="text-xs text-muted">历史镜像同一不命中 Request ID 查询由 2 秒超时改善至 0.026 ms（共享缓冲命中样本）。</p></div>
-    <div className="py-4 space-y-2"><div className="flex items-center justify-between gap-2"><b className="text-sm">自动维护与阈值</b>{state(vacuumKnown?!vacuumOff:null,'开启','已关闭 / 需评估')}</div><div className="overflow-auto"><table><thead><tr><th>表级参数</th><th>实际值 / 来源</th><th>原脚本候选</th></tr></thead><tbody><tr><td>vacuum_scale_factor</td><td>{scale.value} · {scale.source}</td><td>0.02</td></tr><tr><td>analyze_scale_factor</td><td>{analyzeScale.value} · {analyzeScale.source}</td><td>0.01</td></tr></tbody></table></div><p className="text-xs text-muted">候选不等于已批准目标；不要仅因不等于候选值判定需要修改。</p></div>
+    <div className="py-4 space-y-2"><div className="flex items-center justify-between gap-2"><b className="text-sm">request_id 定向 ANALYZE</b>{logs?.request_id_exists===false?state(false,'列存在','request_id 列缺失'):state(logs?.request_id_stats,'列统计存在','列统计缺失')}</div><p className="text-xs leading-5 text-muted">最后 ANALYZE：{stamp(logs?.last_analyze)} · 自动分析：{stamp(logs?.last_autoanalyze)} · 索引前缀 {truth(requestIndex,'存在','未发现')}。统计存在不代表规划器一定使用索引；旧版应用迁移可能导致统计丢失。</p><p className="text-xs text-muted">历史镜像同一不命中 Request ID 查询由 2 秒超时改善至 0.026 ms（共享缓冲命中样本）。</p></div>
+    <div className="py-4 space-y-2"><div className="flex items-center justify-between gap-2"><b className="text-sm">自动维护与阈值</b>{state(vacuumKnown?!vacuumOff:null,'开启','已关闭 / 需评估')}</div><div className="overflow-auto"><table><thead><tr><th>表级参数</th><th>实际值 / 来源</th><th>原脚本候选</th></tr></thead><tbody><tr><td>vacuum_scale_factor</td><td>{scale.value} · {scale.source}</td><td>0.02 <span className="text-xs text-muted">{scale.value==='未知'?'待检测':Number(scale.value)===0.02?'· 一致':'· 不同'}</span></td></tr><tr><td>analyze_scale_factor</td><td>{analyzeScale.value} · {analyzeScale.source}</td><td>0.01 <span className="text-xs text-muted">{analyzeScale.value==='未知'?'待检测':Number(analyzeScale.value)===0.01?'· 一致':'· 不同'}</span></td></tr></tbody></table></div><p className="text-xs text-muted">候选不等于已批准目标；不要仅因不等于候选值判定需要修改。</p></div>
    </div></Panel>
    <Panel title="停服检修前检查" extra={<Badge tone="warn">仅供人工确认</Badge>}><div className="space-y-3 p-5">
     <div className="grid gap-2 sm:grid-cols-2 text-sm">

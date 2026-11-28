@@ -96,7 +96,7 @@ SELECT jsonb_build_object('total',(SELECT count(*) FROM ix),'items',COALESCE((
  {"activity",`WITH visibility AS (
  SELECT pg_has_role(current_user,'pg_read_all_stats','USAGE') AS full_access
 ), clients AS (
- SELECT * FROM pg_stat_activity WHERE pid<>pg_backend_pid()
+ SELECT backend_type,state,xact_start FROM pg_stat_activity WHERE pid<>pg_backend_pid()
 )
 SELECT jsonb_build_object(
  'full_visibility',v.full_access,
@@ -121,6 +121,7 @@ func queryPGHealthSection(ctx context.Context,conn *pgx.Conn,sql string)pgHealth
  if e!=nil{return pgHealthSection{Error:"READ_ONLY_TRANSACTION_FAILED"}}
  defer func(){closeCtx,done:=context.WithTimeout(context.Background(),time.Second);defer done();_ = tx.Rollback(closeCtx)}()
  if _,e=tx.Exec(part,"SET LOCAL statement_timeout = '1500ms'");e!=nil{return pgHealthSection{Error:"SECTION_UNAVAILABLE"}}
+ if _,e=tx.Exec(part,"SET LOCAL search_path = pg_catalog, public");e!=nil{return pgHealthSection{Error:"SECTION_UNAVAILABLE"}}
  var raw []byte
  if e=tx.QueryRow(part,sql).Scan(&raw);e!=nil||!json.Valid(raw){return pgHealthSection{Error:"SECTION_UNAVAILABLE"}}
  return pgHealthSection{OK:true,Data:json.RawMessage(raw)}
@@ -151,6 +152,7 @@ func(s *Server) pgHealth(w http.ResponseWriter,r *http.Request){
  }
  ctx,cancel:=context.WithTimeout(r.Context(),pgHealthTimeout);defer cancel()
  out:=collectPGHealth(ctx,s.opt.Source)
- s.pgHealthLast=out
+ // A navigation-aborted request should not poison the next actual visit.
+ if r.Context().Err()==nil{s.pgHealthLast=out}
  writeJSON(w,200,out)
 }
