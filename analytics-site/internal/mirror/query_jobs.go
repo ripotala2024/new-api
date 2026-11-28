@@ -294,20 +294,11 @@ func completedCacheJob(operation,snapshot string,result json.RawMessage)QueryJob
  return QueryJob{ID:"cache-"+hex.EncodeToString(token[:]),Operation:operation,SnapshotID:snapshot,State:"success",Phase:"done",Started:now,Finished:now,Result:result}
 }
 func(s *Server) computeJob(ctx context.Context,m Manifest,q Query,r queryJobRequest)(json.RawMessage,error){
- return s.cache.getDirect(ctx,q,r.shape(),func(work context.Context)(any,error){
-  // Do not run a cold multi-day query in parallel with an active history
-  // import. Redis hits are served before this callback. The wait is bounded
-  // by the job deadline and the administrator can cancel it.
-  for {
-   st:=s.syncer.Status()
-   if st.Bulk.State!="running"&&st.Bulk.State!="stopping"{break}
-   reportQueryPhase(work,"maintenance",0,0)
-   timer:=time.NewTimer(time.Second)
-   select{case <-work.Done():timer.Stop();return nil,work.Err();case <-timer.C:}
-  }
+ return s.computeAdminResult(ctx,m,q,r.shape(),s.cache.getDirect,func(work context.Context)(any,error){
+  if e:=s.waitAdminMaintenance(work);e!=nil{return nil,e}
   reportQueryPhase(work,"engine",0,0)
   switch r.Operation{
-  case "statistics":return s.store.Statistics(work,m,q)
+  case "statistics":return s.store.StatisticsHistory(work,m,q)
   case "log-count":n,e:=s.store.CountLogs(work,m,q);return map[string]int64{"total":n},e
   case "rankings":return s.store.RankingBundle(work,m,q,r.Limit)
   default:return s.store.RankingPage(work,m,q,r.Dimension,r.Limit,r.Offset,int64(r.TokenID))
@@ -323,7 +314,7 @@ func(s *Server) startQueryJob(w http.ResponseWriter,r *http.Request){
  // bounded QueryJobs queue; otherwise a cache hit still waits behind a warm
  // task or another DuckDB query and defeats prewarming's purpose.
  if cacheableQueryOperation(req.Operation){
-  if result,ok,e:=s.cache.getCached(r.Context(),q,req.shape());e==nil&&ok{
+  if result,ok,e:=s.cachedAdminResult(r.Context(),m,q,req.shape());e==nil&&ok{
    writeJSON(w,200,completedCacheJob(req.Operation,m.ID,result))
    return
   }
@@ -349,7 +340,7 @@ func(s *Server) canAutoWarm(m Manifest)bool{
  st:=s.syncer.Status()
  // Bulk completion can warm the newly committed snapshot once even while
  // ordinary sync is intentionally paused. Do not warm an unfinished import.
- return m.ID==s.store.Current().ID&&m.Bulk==nil&&!st.Running&&(!st.Paused||st.Bulk.State=="success")&&s.jobs.Pending()==0
+ return m.ID==s.store.Current().ID&&m.Bulk==nil&&!st.Running&&(!st.Paused||st.Bulk.State=="success")&&s.jobs.Pending()==0&&(s.selfJobs==nil||s.selfJobs.Pending()==0)
 }
 var warmPresets=[]string{"today","yesterday","7d","30d","60d"}
 func warmQuery(m Manifest,preset string)(Query,error){
@@ -374,13 +365,13 @@ func(s *Server) preaggregateStatus(w http.ResponseWriter,r *http.Request){
  for _,preset:=range warmPresets{
   row:=WarmState{Preset:preset}
   if q,e:=warmQuery(m,preset);e==nil{
-   keys:=[]string{s.cache.key(q,"statistics"),s.cache.key(q,"rankings::50:0:")}
+   keys:=[]string{s.cache.key(adminCacheQuery(m,q,overviewHistoryShape),overviewHistoryShape),s.cache.key(adminCacheQuery(m,q,bundleWarmShape),bundleWarmShape)}
    pipe:=s.cache.client.Pipeline();a:=pipe.Exists(ctx,keys[0]);b:=pipe.Exists(ctx,keys[1])
    if _,e=pipe.Exec(ctx);e==nil{x,y:=a.Val()>0,b.Val()>0;row.Overview=&x;row.Ranking=&y}
   }
   hot=append(hot,row)
  }
- writeJSON(w,200,map[string]any{"snapshot":Info(m),"coverage":coverage,"hot":hot,"jobs":s.jobs.List()})
+ writeJSON(w,200,map[string]any{"snapshot":Info(m),"coverage":coverage,"hot":hot,"daily_hot":s.warmDailyStatus(ctx,m),"jobs":s.jobs.List()})
 }
 func(s *Server) startDerivedRebuild(w http.ResponseWriter,r *http.Request){
  if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}

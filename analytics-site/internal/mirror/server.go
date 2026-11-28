@@ -546,21 +546,21 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 		if operation == "statistics" {
 			shape = "statistics"
 		}
-		b, err := s.cache.Get(ctx, q, shape, func(job context.Context) (any, error) {
-			// This callback owns the independent singleflight work context.
-			// Keep warming excluded until that computation actually finishes,
-			// even if the original HTTP client disconnects.
-			defer s.jobs.beginForeground()()
-			switch operation {
-			case "statistics":
-				return s.store.Statistics(job, m, q)
-			case "rankings":
-				return s.store.RankingBundle(job, m, q, limit)
-			default:
-				token, _ := strconv.ParseInt(values.Get("token_id"), 10, 64)
-				return s.store.RankingPage(job, m, q, values.Get("dimension"), limit, offset, token)
-			}
-		})
+  b,ok,err:=s.cachedAdminResult(ctx,m,q,shape)
+  if !ok{
+   defer s.jobs.beginForeground()()
+   b,err=s.computeAdminResult(ctx,m,q,shape,s.cache.Get,func(job context.Context)(any,error){
+    defer s.jobs.beginForeground()()
+    if e:=s.waitAdminMaintenance(job);e!=nil{return nil,e}
+    switch operation{
+    case "statistics":return s.store.StatisticsHistory(job,m,q)
+    case "rankings":return s.store.RankingBundle(job,m,q,limit)
+    default:
+     token,_:=strconv.ParseInt(values.Get("token_id"),10,64)
+     return s.store.RankingPage(job,m,q,values.Get("dimension"),limit,offset,token)
+    }
+   })
+  }
 		e = err
 		if e == nil {
 			data = json.RawMessage(b)
@@ -836,54 +836,18 @@ func (s *Server) queueWarm(m Manifest) {
 	}
 }
 func (s *Server) runWarm(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case m := <-s.warm:
-			for _, preset := range []string{"today", "7d", "30d"} {
-				if !s.canAutoWarm(m) {
-					break
-				}
-				q, e := Resolve(m, Query{Category: "common", Preset: preset})
-				if e != nil {
-					continue
-				}
-				for _, shape := range []string{"statistics", "rankings"} {
-					if !s.canAutoWarm(m) {
-						break
-					}
-					job, cancel := context.WithTimeout(ctx, 15*time.Second)
-     finish,ok:=s.jobs.beginWarm(job,cancel)
-     if !ok{cancel();break}
-     // A bulk reservation can land between canAutoWarm and beginWarm.
-     // Recheck after registering cancellation: either admission is denied
-     // now or the successful writer's onReserved can see this warm.
-     if !s.canAutoWarm(m){finish();cancel();break}
-					cacheShape := shape + "::50:0:"
-					if shape == "statistics" {
-						cacheShape = "statistics"
-					}
-					if q.Start < m.CoverageStart {
-						q.Start = m.CoverageStart
-					}
-					if q.End <= q.Start {
-      finish()
-						cancel()
-						continue
-					}
-					_, _ = s.cache.getDirect(job, q, cacheShape, func(work context.Context) (any, error) {
-						if shape == "statistics" {
-							return s.store.Statistics(work, m, q)
-						}
-						return s.store.RankingBundle(work, m, q, 50)
-					})
-     finish()
-					cancel()
-				}
-			}
-		}
-	}
+ // A periodic wake means remaining historical days do not depend on
+ // another publication. Each wake computes at most one missing daily
+ // target and one rolling target; foreground work can cancel either.
+ ticker:=time.NewTicker(20*time.Second);defer ticker.Stop()
+ daily,rolling:=0,0
+ for {
+  select{case <-ctx.Done():return;case <-s.warm:case <-ticker.C:}
+  m:=s.store.Current()
+  s.warmOne(ctx,m,warmTargets(m,true),&daily)
+  m=s.store.Current()
+  s.warmOne(ctx,m,warmTargets(m,false),&rolling)
+ }
 }
 func Serve(cfg config.Config, assets fs.FS) error {
 	o, e := ReadOptions()

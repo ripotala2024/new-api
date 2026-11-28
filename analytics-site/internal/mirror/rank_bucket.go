@@ -120,7 +120,7 @@ func(s *Store) buildRankResults(ctx context.Context,db *sql.DB,m Manifest,q Quer
  var paths [][]string
  if buckets>1{
   reportQueryPhase(ctx,"rank_partition",0,len(chunks))
-  totalMB,e:=effectiveSpillMB(s.workRoot(),s.Budget().SpillMB);if e!=nil{return e}
+  totalMB,e:=effectiveSpillWithReserve(s.workRoot(),s.Budget().SpillMB,s.reservedSpillMB);if e!=nil{return e}
   total:=int64(totalMB)*1000000
   // The entire scratch plus DuckDB spill uses the same requested budget.
   scratchLimit:=total*2/3;stageEngineMB:=totalMB-int(scratchLimit/1000000)

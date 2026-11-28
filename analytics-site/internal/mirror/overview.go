@@ -167,7 +167,9 @@ func(s *Store) prepareOverview(ctx context.Context,db *sql.DB,m Manifest,q Query
  return nil
 }
 
-func(s *Store) Statistics(ctx context.Context,m Manifest,q Query)(out Record,err error){
+func(s *Store) Statistics(ctx context.Context,m Manifest,q Query)(Record,error){return s.statistics(ctx,m,q,true)}
+func(s *Store) StatisticsHistory(ctx context.Context,m Manifest,q Query)(Record,error){return s.statistics(ctx,m,q,false)}
+func(s *Store) statistics(ctx context.Context,m Manifest,q Query,includeRecent bool)(out Record,err error){
  if q.Category!="common"{return nil,errors.New("common logs required")}
  err=s.Read(ctx,func(db *sql.DB)error{
   reportQueryPhase(ctx,"prepare",0,0)
@@ -207,17 +209,34 @@ func(s *Store) Statistics(ctx context.Context,m Manifest,q Query)(out Record,err
    filter:=cond+h.extra+" AND "+h.col+" IS NOT NULL"
    if e=overviewLatency(ctx,db,out,h.name,h.col,filter,h.bounds);e!=nil{return fmt.Errorf("overview %s latency: %w",h.name,e)}
   }
-  reportQueryPhase(ctx,"recent",0,0)
-  recent:=commonFilters(q,true);recent.Start=m.DataAsOf-60;recent.End=m.DataAsOf;recent.Filters["type"]=strconv.Itoa(typ)
-  p,e:=plan(recent);if e!=nil{return e}
-  base:=s.projectedRelation(m,"common",recent.Start,recent.End,false,1,0,overviewProjection)
-  rpm,e:=selectRecords(ctx,db,"SELECT count(*) AS rpm,CAST(coalesce(sum(prompt_tokens+completion_tokens),0) AS BIGINT) AS tpm FROM "+base+" WHERE "+p.Predicate,1,p.Args...)
-  if e!=nil{return fmt.Errorf("overview recent rate: %w",e)}
-  out["rpm"]=rpm[0]["rpm"];out["tpm"]=rpm[0]["tpm"]
+  if includeRecent{
+   rr,e:=s.recentRates(ctx,db,m,q);if e!=nil{return e}
+   out["rpm"]=rr["rpm"];out["tpm"]=rr["tpm"]
+  }
   out["metric_contract"]="mirror-test-v1; site-isolated requests; parity pending"
   return nil
  })
  return out,err
+}
+
+func recentRateQuery(m Manifest,q Query)Query{
+ recent:=commonFilters(q,true)
+ recent.Start=m.DataAsOf-60;recent.End=m.DataAsOf
+ if recent.Filters["type"]==""||recent.Filters["type"]=="0"{recent.Filters["type"]="2"}
+ recent.Preset=""
+ return recent
+}
+func(s *Store) recentRates(ctx context.Context,db *sql.DB,m Manifest,q Query)(Record,error){
+ reportQueryPhase(ctx,"recent",0,0)
+ recent:=recentRateQuery(m,q)
+ p,e:=plan(recent);if e!=nil{return nil,e}
+ base:=s.projectedRelation(m,"common",recent.Start,recent.End,false,1,0,overviewProjection)
+ rows,e:=selectRecords(ctx,db,"SELECT count(*) AS rpm,CAST(coalesce(sum(prompt_tokens+completion_tokens),0) AS BIGINT) AS tpm FROM "+base+" WHERE "+p.Predicate,1,p.Args...)
+ if e!=nil{return nil,fmt.Errorf("overview recent rate: %w",e)}
+ return rows[0],nil
+}
+func(s *Store) RecentRates(ctx context.Context,m Manifest,q Query)(out Record,err error){
+ err=s.Read(ctx,func(db *sql.DB)error{var e error;out,e=s.recentRates(ctx,db,m,q);return e});return
 }
 
 func overviewLatency(ctx context.Context,db *sql.DB,out Record,name,col,filter string,bounds []int)error{

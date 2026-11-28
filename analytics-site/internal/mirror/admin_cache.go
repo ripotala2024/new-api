@@ -1,0 +1,140 @@
+package mirror
+
+import (
+ "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
+ "errors"
+ "sort"
+ "strings"
+ "time"
+
+ "github.com/QuantumNous/new-api/analytics-site/internal/snapshot"
+)
+const overviewHistoryShape="statistics-history"
+const recentRateShape="statistics-recent"
+const bundleWarmShape="rankings::50:0:"
+
+// Only operations whose full dependencies are known use the window
+// fingerprint. Physical revisions and derived state changes inside a day
+// invalidate conservatively. No date-only key and no approximate aggregates.
+func adminCacheQuery(m Manifest,q Query,shape string)Query{
+ k:=q.Category
+ derived:=""
+ switch{
+ case shape==overviewHistoryShape: k="common";derived="overview-state";q=commonFilters(q,true)
+ case shape==recentRateShape: k="common";q=recentRateQuery(m,q)
+ case strings.HasPrefix(shape,"rankings:")||strings.HasPrefix(shape,"ranking:"):k="common";derived="rank-state";q=commonFilters(q,false)
+ case shape=="log-count":
+ default:return q
+ }
+ files:=[]snapshot.File{}
+ for _,f:=range m.Files{
+  kind,d,ok:=pathKindDay(f.Path)
+  if ok&&(kind==k||derived!=""&&kind==derived)&&d>=day(q.Start)&&d<=day(q.End-1){files=append(files,f)}
+ }
+ sort.Slice(files,func(i,j int)bool{return files[i].Path<files[j].Path})
+ raw,_:=json.Marshal(struct{Schema int;Rule,Zone string;Files []snapshot.File}{m.SchemaVersion,m.RuleVersion,m.Timezone,files})
+ sum:=sha256.Sum256(raw)
+ q.SnapshotID="admin-window-v2-"+hex.EncodeToString(sum[:])
+ return q
+}
+func mergeOverviewJSON(history,recent []byte)([]byte,error){
+ var core,rate map[string]json.RawMessage
+ if json.Unmarshal(history,&core)!=nil||core==nil||json.Unmarshal(recent,&rate)!=nil||rate==nil||rate["rpm"]==nil||rate["tpm"]==nil{return nil,errors.New("invalid cached overview")}
+ core["rpm"]=rate["rpm"];core["tpm"]=rate["tpm"]
+ return json.Marshal(core)
+}
+func(s *Server) cachedAdminResult(ctx context.Context,m Manifest,q Query,shape string)([]byte,bool,error){
+ if shape!="statistics"{return s.cache.getCached(ctx,adminCacheQuery(m,q,shape),shape)}
+ h,ok,e:=s.cache.getCached(ctx,adminCacheQuery(m,q,overviewHistoryShape),overviewHistoryShape);if !ok||e!=nil{return nil,false,e}
+ r,ok,e:=s.cache.getCached(ctx,adminCacheQuery(m,q,recentRateShape),recentRateShape);if !ok||e!=nil{return nil,false,e}
+ result,e:=mergeOverviewJSON(h,r);return result,e==nil,e
+}
+type cacheLoader func(context.Context,Query,string,func(context.Context)(any,error))([]byte,error)
+func(s *Server) computeAdminResult(ctx context.Context,m Manifest,q Query,shape string,load cacheLoader,fn func(context.Context)(any,error))([]byte,error){
+ if shape!="statistics"{return load(ctx,adminCacheQuery(m,q,shape),shape,fn)}
+ h,e:=load(ctx,adminCacheQuery(m,q,overviewHistoryShape),overviewHistoryShape,fn);if e!=nil{return nil,e}
+ r,e:=load(ctx,adminCacheQuery(m,q,recentRateShape),recentRateShape,func(work context.Context)(any,error){
+  if e:=s.waitAdminMaintenance(work);e!=nil{return nil,e}
+  return s.store.RecentRates(work,m,q)
+ });if e!=nil{return nil,e}
+ return mergeOverviewJSON(h,r)
+}
+func(s *Server) waitAdminMaintenance(ctx context.Context)error{
+ for {
+  st:=s.syncer.Status()
+  if st.Bulk.State!="running"&&st.Bulk.State!="stopping"{return ctx.Err()}
+  reportQueryPhase(ctx,"maintenance",0,0)
+  timer:=time.NewTimer(time.Second)
+  select{case <-ctx.Done():timer.Stop();return ctx.Err();case <-timer.C:}
+ }
+}
+type warmTarget struct{q Query;shape string}
+func historicalDayQueries(m Manifest)[]Query{
+ out:=[]Query{}
+ if m.ID==""||m.DataAsOf<=m.CoverageStart||m.Bulk!=nil{return out}
+ end:=todayStart(time.Unix(m.DataAsOf,0))
+ for i:=0;i<60;i++{
+  start:=end-86400
+  if start<m.CoverageStart{break}
+  out=append(out,Query{SnapshotID:m.ID,Category:"common",Start:start,End:end})
+  end=start
+ }
+ return out
+}
+func warmTargets(m Manifest,daily bool)[]warmTarget{
+ out:=[]warmTarget{}
+ qs:=historicalDayQueries(m)
+ if !daily{
+  qs=nil
+  for _,preset:=range warmPresets{if q,e:=warmQuery(m,preset);e==nil{qs=append(qs,q)}}
+ }
+ for _,q:=range qs{for _,shape:=range []string{overviewHistoryShape,bundleWarmShape}{out=append(out,warmTarget{q,shape})}}
+ if !daily&&len(qs)>0{out=append(out,warmTarget{qs[0],recentRateShape})}
+ return out
+}
+func(s *Server) warmOne(ctx context.Context,m Manifest,targets []warmTarget,cursor *int){
+ if len(targets)==0||!s.canAutoWarm(m){return}
+ lookup,cancel:=context.WithTimeout(ctx,2*time.Second)
+ pipe:=s.cache.client.Pipeline()
+ commands:=make([]func()int64,len(targets))
+ for i,t:=range targets{cmd:=pipe.Exists(lookup,s.cache.key(adminCacheQuery(m,t.q,t.shape),t.shape));commands[i]=cmd.Val}
+ _,e:=pipe.Exec(lookup);cancel();if e!=nil{return}
+ for step:=0;step<len(targets);step++{
+  i:=(*cursor+step)%len(targets)
+  if commands[i]()>0{continue}
+  *cursor=(i+1)%len(targets)
+  t:=targets[i]
+  job,cancel:=context.WithTimeout(ctx,45*time.Second)
+  finish,ok:=s.jobs.beginWarm(job,cancel)
+  if !ok{cancel();return}
+  if s.canAutoWarm(m){
+   _,_=s.cache.getDirect(job,adminCacheQuery(m,t.q,t.shape),t.shape,func(work context.Context)(any,error){
+    switch t.shape{
+    case overviewHistoryShape:return s.store.StatisticsHistory(work,m,t.q)
+    case recentRateShape:return s.store.RecentRates(work,m,t.q)
+    default:return s.store.RankingBundle(work,m,t.q,50)
+    }
+   })
+  }
+  finish();cancel()
+  return
+ }
+}
+func(s *Server) warmDailyStatus(ctx context.Context,m Manifest)[]WarmState{
+ days:=historicalDayQueries(m)
+ result:=make([]WarmState,len(days))
+ pipe:=s.cache.client.Pipeline()
+ type stateReader struct{overview,rank func()int64}
+ readers:=make([]stateReader,len(days))
+ for i,q:=range days{
+  result[i].Preset=day(q.Start)
+  a:=pipe.Exists(ctx,s.cache.key(adminCacheQuery(m,q,overviewHistoryShape),overviewHistoryShape))
+  b:=pipe.Exists(ctx,s.cache.key(adminCacheQuery(m,q,bundleWarmShape),bundleWarmShape))
+  readers[i]=stateReader{a.Val,b.Val}
+ }
+ if len(days)>0{if _,e:=pipe.Exec(ctx);e==nil{for i,rd:=range readers{x,y:=rd.overview()>0,rd.rank()>0;result[i].Overview=&x;result[i].Ranking=&y}}}
+ return result
+}
