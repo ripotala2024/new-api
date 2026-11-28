@@ -105,6 +105,7 @@ func (s *Server) cloudBackups(w http.ResponseWriter,r *http.Request){
 }
 func (s *Server) restoreAdmission() (func(),error){
  if s.opt.Mode!="mirror"{return nil,errors.New("mirror restore required")}
+ if s.activationBlocked(){return nil,errBulkPause}
  if !s.backupMu.TryLock(){return nil,errBulkBusy}
  s.syncer.mu.Lock()
  if !s.syncer.status.Paused||s.syncer.status.Running||s.store.Current().Bulk!=nil{
@@ -114,8 +115,12 @@ func (s *Server) restoreAdmission() (func(),error){
  s.jobs.stopWarm()
  return func(){s.syncer.mu.Lock();s.syncer.status.Running=false;s.syncer.identityChecking=false;s.syncer.mu.Unlock();s.backupMu.Unlock()},nil
 }
+func(s *Server) restoreParent()(string,error){
+ root:=s.store.Root;if s.opt.RestoreControlDir!=""{root=s.opt.RestoreControlDir}
+ return restoreStageParent(root)
+}
 func (s *Server) restoreDestination()(string,error){
- dir,e:=restoreStageParent(s.store.Root);if e!=nil{return "",e}
+ dir,e:=s.restoreParent();if e!=nil{return "",e}
  return filepath.Join(dir,fmt.Sprintf("restore-%019d",time.Now().UnixNano())),nil
 }
 func (s *Server) startCloudRestore(w http.ResponseWriter,r *http.Request){
@@ -154,7 +159,7 @@ func (s *Server) uploadRestore(w http.ResponseWriter,r *http.Request){
 }
 func(s *Server) stagedRestores(w http.ResponseWriter,r *http.Request){
  result:=[]restoreResult{}
- dir,e:=restoreStageParent(s.store.Root);if e!=nil{fail(w,507,"BACKUP_DISK_BUDGET");return}
+ dir,e:=s.restoreParent();if e!=nil{fail(w,507,"BACKUP_DISK_BUDGET");return}
  entries,e:=os.ReadDir(dir);if e!=nil{fail(w,500,"BACKUP_RESTORE_FAILED");return}
  for i:=len(entries)-1;i>=0&&len(result)<50;i--{
   d:=entries[i];if !d.IsDir()||!restoreDirName.MatchString(d.Name()){continue}
@@ -170,7 +175,7 @@ func(s *Server) stagedRestores(w http.ResponseWriter,r *http.Request){
    if e==nil&&json.Unmarshal(raw,&receipt)==nil&&receipt.Result.Directory==root&&receipt.Result.Prepared{result=append(result,receipt.Result)}
   }
  }
- writeJSON(w,200,map[string]any{"staged":result})
+ writeJSON(w,200,map[string]any{"staged":result,"activation":s.activationStatus()})
 }
 
 // Bind only a complete staged directory, never change the active root.
@@ -183,7 +188,7 @@ func(s *Server) startPrepareRestore(w http.ResponseWriter,r *http.Request){
  if decode(w,r,&body)!=nil||!restoreDirName.MatchString(body.Directory)||!validBackupDigest(body.ExpectedSource)||body.Ack!="same-source-lineage"{fail(w,400,"INVALID_BACKUP_REQUEST");return}
  st:=s.syncer.Status()
  if s.opt.Mode!="mirror"||!st.Paused||st.Running||st.Checkpoint!=nil{fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return}
- dir,e:=restoreStageParent(s.store.Root);if e!=nil{fail(w,507,"BACKUP_DISK_BUDGET");return}
+ dir,e:=s.restoreParent();if e!=nil{fail(w,507,"BACKUP_DISK_BUDGET");return}
  root:=filepath.Join(dir,body.Directory)
  real,e:=filepath.EvalSymlinks(root);if e!=nil||real!=root{fail(w,400,"INVALID_BACKUP_REQUEST");return}
  job,e:=s.jobs.Start(s.jobContext,"restore-prepare:"+root,"backup-prepare",s.store.Current().ID,30*time.Minute,func(ctx context.Context)(json.RawMessage,error){

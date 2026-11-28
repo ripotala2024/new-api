@@ -38,6 +38,7 @@ type Options struct {
 	Currency                                                    Currency
 	Backup                                                      BackupConfig
  SelfRanking SelfRankingConfig
+ RestoreControlDir string
 }
 
 func envInt(name string, fallback, min, max int) (int, error) {
@@ -98,6 +99,7 @@ func ReadOptions() (Options, error) {
 		return o, err
 	}
 	o.Backup = backup
+ if o.Mode=="mirror"{o.RestoreControlDir=os.Getenv("ANALYTICS_RESTORE_CONTROL_DIR")}
  o.SelfRanking,err=readSelfRankingConfig(o.Mode,o.Source.LocalSite)
  if err!=nil{return o,err}
 	return o, nil
@@ -298,6 +300,7 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/cloud",s.auth(s.startCloudRestore))
  m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/upload",s.auth(s.uploadRestore))
  m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/prepare",s.auth(s.startPrepareRestore))
+ m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/activate",s.auth(s.scheduleRestoreActivation))
 	m.HandleFunc("POST "+apiPrefix+"/admin/backup", s.auth(s.backupCreate))
 	m.HandleFunc("POST "+apiPrefix+"/admin/backup/verify", s.auth(s.backupVerify))
 	m.HandleFunc("POST "+apiPrefix+"/queries", s.auth(s.createQuery))
@@ -647,6 +650,7 @@ func (s *Server) syncAction(w http.ResponseWriter, r *http.Request) {
 		s.jobs.stopWarm()
 		s.syncer.Pause(true)
 	case "resume":
+  if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
 		if !s.syncer.Resume() {
 			fail(w, 409, "BULK_IMPORT_ACTIVE")
 			return
@@ -879,18 +883,10 @@ func Serve(cfg config.Config, assets fs.FS) error {
 	if e != nil {
 		return e
 	}
-	root, e := filepath.Abs(o.Root)
-	if e != nil {
-		return e
-	}
-	if e = os.MkdirAll(root, 0700); e != nil {
-		return e
-	}
-	unlock, e := lockRoot(root)
-	if e != nil {
-		return e
-	}
-	defer unlock()
+ root,control,unlock,e:=openManagedDataRoot(o.Root,o.RestoreControlDir)
+ if e!=nil{return e}
+ defer unlock()
+ o.Root=root;o.RestoreControlDir=control
  // Only after the exclusive data-root lock is acquired; this directory
  // contains query-generated disposable files, never manifest state.
  if e=cleanupRankScratch(root);e!=nil{return e}

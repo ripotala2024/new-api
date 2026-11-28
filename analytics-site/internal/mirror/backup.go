@@ -765,6 +765,7 @@ func processBackupStream(ctx context.Context,src io.Reader,onIndex func(BackupMa
 // BackupCLI is deliberately separate from serve: it needs no Redis or PG and
 // can be run from a maintenance container against a stopped or read-only data dir.
 func BackupCLI(ctx context.Context, args []string, out io.Writer) error {
+ if len(args)>0&&args[0]=="rollback-activation"{return activationRollbackCLI(args[1:],out)}
  if len(args)>0&&(args[0]=="list"||args[0]=="restore"||args[0]=="prepare"){return restoreCLI(ctx,args,out)}
 	if len(args) > 0 && args[0] == "verify" {
 		fs := flag.NewFlagSet("backup verify", flag.ContinueOnError)
@@ -808,8 +809,8 @@ func BackupCLI(ctx context.Context, args []string, out io.Writer) error {
 	}
 	// Do not allow an external create command to bypass the running service's
  // backup/verification gate or race backup history updates.
- root,err=filepath.Abs(root);if err!=nil{return err}
- unlock,err:=lockRoot(root);if err!=nil{return err};defer unlock()
+ control:="";if os.Getenv("ANALYTICS_MODE")=="mirror"{control=os.Getenv("ANALYTICS_RESTORE_CONTROL_DIR")}
+ root,_,unlock,err:=openManagedDataRoot(root,control);if err!=nil{return err};defer unlock()
  store, err := NewStore(root, memory, 0)
 	if err != nil {
 		return err

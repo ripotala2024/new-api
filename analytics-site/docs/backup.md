@@ -110,3 +110,16 @@ analytics-site backup prepare --data-dir /data/.restore-staging/restore-new \
 相同 PG 绑定直接保留游标；不同连接地址需核对原备份血缘并抽样验证每个非空日志类别首末事件（目标物理 ID、时间、site/source_id，common 的规范化请求 ID）。跨源至少要有 common 锚点；抽样失败或源已删除锚点不得绕过。此动作不会写 PG，只发布新元数据快照、保留原生游标、设置重叠修正窗口并记录来源交接。标记在全部成功后移除；中途失败保留标记，必要时从原归档重新暂存，严禁手工删除标记。校验不是全量源数据对账。
 
 Compose 保持宿主挂载不变，设置 ANALYTICS_CONTAINER_DATA_DIR=/data/.restore-staging/restore-new（默认 /data），停止并重新创建 analytics 容器即可加载已准备目录。K8s 保持 PVC 不变，显式修改 ANALYTICS_DATA_DIR 到该子目录并重启分析站。旧目录原样保留；回退时停止 analytics-site，恢复原数据目录配置。切换前必须确认目标使用独立 Redis 命名空间、资源预算、旧接口及账单对账，并检查目标快照与追平水位。备份恢复不自动修改 Nginx、不授权生产切流。
+
+
+### 受控启用及回退
+
+Compose 与 K8s 示例默认将 ANALYTICS_RESTORE_CONTROL_DIR 设为 /data（稳定挂载卷）。恢复暂存目录集中在该卷的 .restore-staging 下。来源绑定通过后，在 Portal 点击「下次启动启用」并确认，服务原子写入 ACTIVE_DATA_ROOT.json，记录下次启动目录及旧目录；不会切换运行中的 Store，不授予容器运行时权限，不自动重启。确认后重启 analytics-site 即可，无需更换 PVC 或宿主挂载。例如 Compose 执行 docker compose restart analytics；K8s 执行相应 StatefulSet rollout restart。启用前选择是否配置 ANALYTICS_START_PAUSED=1（如需先手动选择限速追平模式，修改环境变量后须重新创建容器或 Pod）。默认继续普通增量追赶。
+
+启动时优先读取受控启用记录，校验路径、源身份、CURRENT 和快照引用文件；记录损坏或目标目录丢失时明确拒绝启动，不会静默新建空仓。启用记录不进入备份。运行期间持有稳定卷与活动目录的独占锁；备份 create CLI 同样按受控目录选择。尚未重启时禁止恢复普通同步、重复安排恢复。需要回退时先停止分析站，使用同一目标 PG 配置执行：
+
+```bash
+analytics-site backup rollback-activation --ack=rollback-activation
+```
+
+然后重新启动分析站。该命令只交换下一次启动选择和上一目录，不删除任何快照，不改 PG。即使新目录无法启动，也可离线执行。若不启用受控管理（ANALYTICS_RESTORE_CONTROL_DIR=off 或裸程序未配置），沿用上节的手工数据目录切换方式；已有受控记录时不能用手工环境变量绕过它。需要单独检查真实数据、完整性、对账与资源限制才允许切流。
