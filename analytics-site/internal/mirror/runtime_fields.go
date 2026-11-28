@@ -96,7 +96,7 @@ func runtimeFields()[]runtimeField{
   t("DATA_DIR","deployment","初始数据目录","/data","deployment",false,"实际活动目录由恢复启用记录管理。"),
   t("RESTORE_CONTROL_DIR","deployment","稳定数据卷管理目录","","deployment",false,""),
   t("LISTEN","deployment","监听地址",":3004","deployment",false,"与容器端口及健康检查联动。"),
-  b("INSECURE_HTTP","deployment","允许非安全 Cookie","0","deployment"),
+  f("INSECURE_HTTP","deployment","允许非安全 Cookie","0","deployment","choice",false,0,0,[]string{"0","1"},"在线 PG 维护必须保持 0；HTTP 3004 仅用于只读诊断。改为 1 会降低 Cookie 安全性，修改后必须重启 analytics-site。"),
   t("CONFIG_DIR","deployment","稳定配置目录","","deployment",false,""),
   t("CONFIG_MASTER_KEY","deployment","配置加密主密钥","","deployment",true,"仅部署注入；不可在线读取或更改。"),
   t("CONFIG_LOCKED","deployment","部署锁定的配置项","","deployment",false,"逗号分隔环境变量名。"),
