@@ -318,6 +318,7 @@ func (s *Server) routes(assets fs.FS) {
 	}))
 	m.HandleFunc("GET "+apiPrefix+"/status", s.auth(s.status))
  m.HandleFunc("POST "+apiPrefix+"/query-jobs",s.auth(s.startQueryJob))
+ m.HandleFunc("POST "+apiPrefix+"/bills/preflight",s.auth(s.billPreflight))
  m.HandleFunc("GET "+apiPrefix+"/query-jobs",s.auth(s.listQueryJobs))
  m.HandleFunc("GET "+apiPrefix+"/query-jobs/{job}",s.auth(s.getQueryJob))
  m.HandleFunc("POST "+apiPrefix+"/query-jobs/{job}/cancel",s.auth(s.cancelQueryJob))
@@ -377,6 +378,42 @@ func (s *Server) routes(assets fs.FS) {
 		http.FileServer(http.FS(assets)).ServeHTTP(w, r)
 	})
 }
+func (s *Server) billPreflight(w http.ResponseWriter, r *http.Request) {
+ var request struct {
+  SnapshotID string `json:"snapshot_id"`
+  StartDate string `json:"start_date"`
+  EndDate string `json:"end_date"`
+  UserID int64 `json:"user_id,omitempty"`
+  TokenID int64 `json:"token_id,omitempty"`
+  Group string `json:"group,omitempty"`
+ }
+ if decode(w,r,&request)!=nil { fail(w,400,"INVALID_BILL_PREFLIGHT"); return }
+ snapshotID:=strings.TrimSpace(request.SnapshotID)
+ m:=s.store.Current()
+ if snapshotID!=""&&snapshotID!="latest" {
+  var err error
+  m,err=s.store.Version(snapshotID)
+  if err != nil { fail(w,409,"SNAPSHOT_EXPIRED"); return }
+ }
+ scope:=AnalyticsBillScope{
+  SnapshotID:m.ID,StartDate:request.StartDate,EndDate:request.EndDate,
+  UserID:request.UserID,TokenID:request.TokenID,Group:strings.TrimSpace(request.Group),
+  Currency:s.currency(),
+ }
+ release:=s.jobs.beginForeground()
+ defer release()
+ ctx,cancel:=context.WithTimeout(r.Context(),8*time.Second)
+ defer cancel()
+ result,err:=s.store.BillPreflight(ctx,m,scope,time.Now())
+ if err!=nil {
+  if errors.Is(err,ErrAnalyticsBillInvalid) { fail(w,400,"INVALID_BILL_PREFLIGHT"); return }
+  if strings.Contains(err.Error(),"SNAPSHOT") { fail(w,409,"SNAPSHOT_EXPIRED"); return }
+  if errors.Is(err,context.DeadlineExceeded) { fail(w,503,"BILL_PREFLIGHT_TIMEOUT"); return }
+  fail(w,503,"BILL_PREFLIGHT_FAILED"); return
+ }
+ writeJSON(w,200,result)
+}
+
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	m := s.store.Current()
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
