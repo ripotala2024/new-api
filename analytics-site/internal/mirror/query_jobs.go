@@ -261,7 +261,7 @@ type queryJobRequest struct{
  Dimension string `json:"dimension,omitempty"`
  Limit int `json:"limit,omitempty"`
  Offset int `json:"offset,omitempty"`
- TokenID int64 `json:"token_id,omitempty"`
+ TokenID rankTokenID `json:"token_id,omitempty"`
 }
 func(r *queryJobRequest) validate()error{
  if r.Limit==0{r.Limit=50}
@@ -278,7 +278,7 @@ func(r *queryJobRequest) validate()error{
 }
 func(r queryJobRequest) shape()string{
  if r.Operation=="statistics"||r.Operation=="log-count"{return r.Operation}
- token:="";if r.TokenID>0{token=strconv.FormatInt(r.TokenID,10)}
+ token:="";if r.TokenID>0{token=strconv.FormatInt(int64(r.TokenID),10)}
  return r.Operation+":"+r.Dimension+":"+strconv.Itoa(r.Limit)+":"+strconv.Itoa(r.Offset)+":"+token
 }
 func cacheableQueryOperation(op string)bool{return op=="statistics"||op=="rankings"||op=="ranking"||op=="log-count"}
@@ -305,7 +305,7 @@ func(s *Server) computeJob(ctx context.Context,m Manifest,q Query,r queryJobRequ
   case "statistics":return s.store.Statistics(work,m,q)
   case "log-count":n,e:=s.store.CountLogs(work,m,q);return map[string]int64{"total":n},e
   case "rankings":return s.store.RankingBundle(work,m,q,r.Limit)
-  default:return s.store.RankingPage(work,m,q,r.Dimension,r.Limit,r.Offset,r.TokenID)
+  default:return s.store.RankingPage(work,m,q,r.Dimension,r.Limit,r.Offset,int64(r.TokenID))
   }
  })
 }

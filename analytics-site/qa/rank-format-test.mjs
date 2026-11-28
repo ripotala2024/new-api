@@ -7,6 +7,9 @@ for(const [input,expected] of [
  ['123456789012345678','123.46P'],[null,'—'],[undefined,'—'],['','—'],['bad','—']
 ]) assert.equal(compactTokens(input),expected,String(input))
 assert.equal(exactNumber('123456789012345678'),'123,456,789,012,345,678')
+assert.equal(exactNumber('9007199254740993'),'9,007,199,254,740,993')
+assert.equal(exactNumber('-9007199254740993'),'-9,007,199,254,740,993')
+assert.equal(compactTokens('9007199254740993'),'9.01P')
 assert.equal(exactNumber(0),'0')
 assert.equal(exactNumber(null),'—')
 assert.equal(percentage(0),'0.00%')

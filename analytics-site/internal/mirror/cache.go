@@ -47,6 +47,10 @@ func(c *ResultCache) getCached(ctx context.Context,q Query,shape string)([]byte,
  b,e:=c.client.Get(ctx,c.key(q,shape)).Bytes()
  if e==nil{
   if !json.Valid(b){return nil,false,nil}
+  // Legacy cache entries contain Go's original integer digits. Normalize
+  // before sending them to JavaScript; no invalidation or recompute needed.
+  b,e=rankWireJSON(shape,b)
+  if e!=nil||len(b)>maxCacheResultBytes{return nil,false,nil}
   c.hits.Add(1)
   return b,true,nil
  }
@@ -60,28 +64,26 @@ func(c *ResultCache) getCached(ctx context.Context,q Query,shape string)([]byte,
 // there is no detached 25-second context or surviving computation on cancel.
 func(c *ResultCache) getDirect(ctx context.Context,q Query,shape string,fn func(context.Context)(any,error))([]byte,error){
  key:=c.key(q,shape)
- if b,e:=c.client.Get(ctx,key).Bytes();e==nil&&json.Valid(b){c.hits.Add(1);return b,nil}else if e!=nil&&e!=redis.Nil{c.failures.Add(1)}
+ if b,ok,_:=c.getCached(ctx,q,shape);ok{return b,nil}
  if e:=ctx.Err();e!=nil{return nil,e}
  c.misses.Add(1)
  v,e:=fn(ctx);if e!=nil{return nil,e}
  if e=ctx.Err();e!=nil{return nil,e}
- b,e:=json.Marshal(v);if e!=nil{return nil,e}
- if len(b)>2*1024*1024{return nil,errors.New("result exceeds cache response budget")}
+ b,e:=marshalCacheResult(shape,v);if e!=nil{return nil,e}
  if e=c.client.Set(ctx,key,b,10*time.Minute).Err();e!=nil{c.failures.Add(1)}
  return b,nil
 }
 func(c *ResultCache) Get(ctx context.Context,q Query,shape string,fn func(context.Context)(any,error))([]byte,error){
  key:=c.key(q,shape)
- if b,e:=c.client.Get(ctx,key).Bytes();e==nil&&json.Valid(b){c.hits.Add(1);return b,nil}else if e!=nil&&e!=redis.Nil{c.failures.Add(1)}
+ if b,ok,_:=c.getCached(ctx,q,shape);ok{return b,nil}
  c.misses.Add(1)
  // Owner uses a bounded independent context; cancellation of one waiter
  // cannot abort the same query requested by another waiter.
  result:=c.group.DoChan(key,func()(any,error){
   job,cancel:=context.WithTimeout(context.Background(),25*time.Second);defer cancel()
-  if b,e:=c.client.Get(job,key).Bytes();e==nil&&json.Valid(b){return b,nil}
+  if b,ok,_:=c.getCached(job,q,shape);ok{return b,nil}
   v,e:=fn(job);if e!=nil{return nil,e}
-  b,e:=json.Marshal(v);if e!=nil{return nil,e}
-  if len(b)>2*1024*1024{return nil,errors.New("result exceeds cache response budget")}
+  b,e:=marshalCacheResult(shape,v);if e!=nil{return nil,e}
   if e=c.client.Set(job,key,b,10*time.Minute).Err();e!=nil{c.failures.Add(1)}
   return b,nil
  })

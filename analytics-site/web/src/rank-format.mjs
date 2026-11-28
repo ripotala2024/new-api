@@ -12,8 +12,8 @@ const units=['','K','M','B','T','P','E']
 export function exactNumber(value){
  const n=numeric(value)
  if(n===undefined)return '—'
- // If the API supplied an integer string, preserve every digit, even beyond
- // the safe Number range. JSON number precision itself is unchanged.
+ // Ranking API sends unsafe integers as decimal strings. Preserve every
+ // digit for the tooltip; Number is only used for compact display.
  if(typeof value==='string'&&/^[+-]?\d+$/.test(value.trim()))return value.trim().replace(/\B(?=(\d{3})+(?!\d))/g,',')
  return numberFormat.format(n)
 }
