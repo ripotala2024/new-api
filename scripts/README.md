@@ -44,3 +44,7 @@ autovacuum 参数、连接池或 PostgreSQL `/dev/shm` 的动作都会逐项确�
 ## 镜像/停服检修
 
 `maintenance/new-api-pg-verified-maintenance.sh` 只执行已在镜像验证的普通 `VACUUM` 和 `ANALYZE public.logs (request_id)`；默认只读预检，实际操作需停服确认和显式参数。适用范围、证据、回滚边界见 `docs/maintenance/2026-11-27-PG维护测试报告与检修手册.md`。
+
+## Analytics Site 部署
+
+`maintenance/deploy-analytics-site.sh` 默认仅渲染部署清单；显式指定现有 New API namespace、镜像、节点、独立 hostPath、已有 Secret 和端口，使用 `--apply` 才提交。先创建并赋权宿主目录，确认独立 Redis 和只读 PG；不改 New API 本身，不自动切流。

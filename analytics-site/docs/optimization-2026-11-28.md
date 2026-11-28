@@ -30,3 +30,10 @@ rank-state 升级 state-v3，overview-state 升级 state-v2。老文件可共存
 ## 三个运营页面筛选体验
 
 统一 QueryBar，默认折叠高级筛选并显示条件数，新增近60天。分组、模型和令牌通过分析仓库当前日期窗口模糊搜索建议（最多30项、最近60个有文件日期、4秒预算），选择精确原始名称，手工输入沿用原筛选协议。建议不是全集；超时可继续手工输入，不访问PG。
+
+
+## SKey 免登及嵌入
+双方配置专用签名密钥（至少32字节），运管站 OPS_ANALYTICS_EMBED_URL 指向分析站 HTTPS origin，分析站 ANALYTICS_EMBED_PARENT_ORIGIN 指向运管站 HTTPS origin，分别设置 OPS_ANALYTICS_EMBED_SKEY_SECRET 与 ANALYTICS_EMBED_SKEY_SECRET 为同一专用密钥。运管站登录后配置 iframe/相关系统入口为 /analytics/embed?page=overview|logs|rank；现有超管鉴权签发90秒有效一次性 SKey，通过 URL fragment 传给 Portal，不发送长期密钥。分析站签名验证、Redis 防重放、独立只读 HttpOnly 会话、精确 frame-ancestors 白名单，页面只展示主体。普通 RBAC 用户暂不自动获得全仓权限；禁止嵌入会话修改配置、同步、备份、回退和全局取消任务。需同站 HTTPS 或允许嵌入 Cookie 的浏览器；第三方 Cookie 被阻止时使用受控同站部署。部署代理不可再额外覆盖为 DENY。
+
+## K8s
+scripts/maintenance/deploy-analytics-site.sh 默认只输出 YAML，指定现有 New API namespace、镜像、节点、独立 hostPath、Secret、端口；显式 --apply 才执行 server dry-run 和 apply。单副本、节点固定、非 root、1C/1GiB、ClusterIP、现有独立 Redis 与只读 PG 配置。Secret 由运维另行提供，不写入脚本；拒绝隐式迁移现有 PVC 或节点。真实部署与浏览器嵌入仍待镜像环境验收。

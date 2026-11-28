@@ -38,6 +38,7 @@ type Options struct {
 	Currency                                                    Currency
 	Backup                                                      BackupConfig
  SelfRanking SelfRankingConfig
+ Embed EmbedConfig
  RestoreControlDir string
 }
 
@@ -102,6 +103,7 @@ func ReadOptions() (Options, error) {
  if o.Mode=="mirror"{o.RestoreControlDir=os.Getenv("ANALYTICS_RESTORE_CONTROL_DIR")}
  o.SelfRanking,err=readSelfRankingConfig(o.Mode,o.Source.LocalSite)
  if err!=nil{return o,err}
+ o.Embed,err=readEmbedConfig(o.InsecureHTTP);if err!=nil{return o,err}
 	return o, nil
 }
 
@@ -246,9 +248,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 func (s *Server) auth(fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.authenticated(r) {
-			fail(w, 401, "LOGIN_REQUIRED")
-			return
-		}
+   if !s.embeddedAuthenticated(r){fail(w,401,"LOGIN_REQUIRED");return}
+   if !embeddedRouteAllowed(r){fail(w,403,"EMBED_READ_ONLY");return}
+  }
 		if r.Method != "GET" && r.Method != "HEAD" && r.Header.Get("X-Analytics-Action") != "1" {
 			fail(w, 403, "ACTION_HEADER_REQUIRED")
 			return
@@ -260,7 +262,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+	ancestors:="'none'"
+ if s.opt.Embed.ParentOrigin!=""&&(r.URL.Path=="/"||r.URL.Path=="/index.html")&&r.URL.Query().Get("embed")=="1"{ancestors=s.opt.Embed.ParentOrigin;w.Header().Del("X-Frame-Options")}
+ w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors "+ancestors+"; base-uri 'self'; form-action 'self'")
 	s.mux.ServeHTTP(w, r)
 }
 func (s *Server) routes(assets fs.FS) {
@@ -279,8 +283,10 @@ func (s *Server) routes(assets fs.FS) {
 		writeJSON(w, 200, map[string]string{"status": "ready"})
 	})
 	m.HandleFunc("POST "+apiPrefix+"/login", s.login)
+ m.HandleFunc("POST "+apiPrefix+"/embed/session",s.exchangeEmbed)
 	m.HandleFunc("GET "+apiPrefix+"/me", s.auth(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]string{"role": "admin", "mode": s.opt.Mode})
+  role:="admin";if !s.authenticated(r){role="embed-readonly"}
+		writeJSON(w, 200, map[string]string{"role": role, "mode": s.opt.Mode})
 	}))
 	m.HandleFunc("POST "+apiPrefix+"/logout", s.auth(func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{Name: "analytics_session", Path: "/", MaxAge: -1, HttpOnly: true, Secure: !s.opt.InsecureHTTP, SameSite: http.SameSiteStrictMode})
