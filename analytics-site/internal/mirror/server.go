@@ -474,6 +474,11 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, e.Error())
 		return
 	}
+	// Direct operator reads (especially the log page) do not enter QueryJobs.
+	// Let them preempt an in-flight warm task before waiting for Store.gate;
+	// otherwise a warm query can occupy the only DuckDB slot even though the
+	// operator is requesting an interactive page.
+	s.jobs.stopWarm()
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	operation := r.PathValue("operation")
