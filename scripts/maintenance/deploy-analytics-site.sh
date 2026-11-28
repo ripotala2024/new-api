@@ -36,11 +36,11 @@ render(){
  local file rendered
  for file in statefulset.yaml service.yaml; do
   rendered=$(sed \
-   -e "s|analytics-site # render:name$|$name|" \
-   -e "s|newapi-master # render:namespace$|$namespace|" \
+   -e "s|analytics-site # render:name$|\"$name\"|" \
+   -e "s|newapi-master # render:namespace$|\"$namespace\"|" \
    -e "s|\"replace-with-node-hostname\" # render:node$|\"$node\"|" \
    -e "s|\"registry.example.invalid/new-api/analytics-site:replace-me\" # render:image$|\"$image\"|" \
-   -e "s|analytics-site-mirror # render:secret$|$secret|" \
+   -e "s|analytics-site-mirror # render:secret$|\"$secret\"|" \
    -e "s|3004 # render:port$|$port|" \
    -e "s|\":3004\" # render:listen$|\":$port\"|" \
    -e "s|\"/data/analytics-site\" # render:host-path$|\"$host_path\"|" \
