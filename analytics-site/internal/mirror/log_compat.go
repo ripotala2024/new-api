@@ -13,14 +13,15 @@ import (
  "time"
 )
 type LogCompatConfig struct{Enabled bool;Auth SelfRankingConfig}
-func readLogCompatConfig(mode,site string)(c LogCompatConfig,err error){
- raw:=os.Getenv("ANALYTICS_LOG_COMPAT_ENABLED");if raw==""||raw=="0"{return c,nil}
- if raw!="1"||mode!="mirror"||os.Getenv("ANALYTICS_LOG_COMPAT_ACK")!="isolated-redacted-compatibility-test"{return c,errors.New("log compatibility requires explicit isolated redacted-detail acknowledgement")}
+func readLogCompatConfig(mode,site string)(LogCompatConfig,error){return readLogCompatConfigFrom(os.Getenv,mode,site)}
+func readLogCompatConfigFrom(get func(string)string,mode,site string)(c LogCompatConfig,err error){
+ raw:=get("ANALYTICS_LOG_COMPAT_ENABLED");if raw==""||raw=="0"{return c,nil}
+ if raw!="1"||mode!="mirror"||get("ANALYTICS_LOG_COMPAT_ACK")!="isolated-redacted-compatibility-test"{return c,errors.New("log compatibility requires explicit isolated redacted-detail acknowledgement")}
  c.Enabled=true
- a:=SelfRankingConfig{Enabled:true,AuthOrigin:os.Getenv("ANALYTICS_LOG_COMPAT_AUTH_ORIGIN"),Location:tz,TrustedSites:[]string{site}}
+ a:=SelfRankingConfig{Enabled:true,AuthOrigin:get("ANALYTICS_LOG_COMPAT_AUTH_ORIGIN"),Location:tz,TrustedSites:[]string{site}}
  if _,e:=selfAuthURL(a.AuthOrigin);e!=nil{return c,e}
- from,e:=time.ParseInLocation("2006-01-02",os.Getenv("ANALYTICS_LOG_COMPAT_SOURCE_FROM"),tz);if e!=nil||from.Unix()<946684800||from.After(time.Now()){return c,errors.New("log compatibility requires certified source retention floor YYYY-MM-DD")}
- a.SourceFrom=from.Unix();a.MaxLagSeconds,e=envInt("ANALYTICS_LOG_COMPAT_MAX_LAG_SECONDS",300,30,3600);if e!=nil{return c,e};c.Auth=a
+ from,e:=time.ParseInLocation("2006-01-02",get("ANALYTICS_LOG_COMPAT_SOURCE_FROM"),tz);if e!=nil||from.Unix()<946684800||from.After(time.Now()){return c,errors.New("log compatibility requires certified source retention floor YYYY-MM-DD")}
+ a.SourceFrom=from.Unix();a.MaxLagSeconds,e=envIntFrom(get,"ANALYTICS_LOG_COMPAT_MAX_LAG_SECONDS",300,30,3600);if e!=nil{return c,e};c.Auth=a
  return c,nil
 }
 type logCompatRequest struct{Page,PageSize int;Start,End int64;RequestID,UpstreamID string;Filters map[string]string}

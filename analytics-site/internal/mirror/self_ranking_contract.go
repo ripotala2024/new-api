@@ -21,19 +21,20 @@ type SelfRankingConfig struct{
  MaxLagSeconds int
  Budget EngineBudget
 }
-func readSelfRankingConfig(mode,localSite string)(c SelfRankingConfig,err error){
- raw:=os.Getenv("ANALYTICS_SELF_RANKING_ENABLED")
+func readSelfRankingConfig(mode,localSite string)(SelfRankingConfig,error){return readSelfRankingConfigFrom(os.Getenv,mode,localSite)}
+func readSelfRankingConfigFrom(get func(string)string,mode,localSite string)(c SelfRankingConfig,err error){
+ raw:=get("ANALYTICS_SELF_RANKING_ENABLED")
  if raw==""||raw=="0"{return c,nil}
- if raw!="1"||mode!="mirror"||os.Getenv("ANALYTICS_SELF_RANKING_ACK")!="isolated-compatibility-test"{return c,errors.New("self ranking requires explicit isolated compatibility acknowledgement in mirror mode")}
+ if raw!="1"||mode!="mirror"||get("ANALYTICS_SELF_RANKING_ACK")!="isolated-compatibility-test"{return c,errors.New("self ranking requires explicit isolated compatibility acknowledgement in mirror mode")}
  c.Enabled=true
- c.AuthOrigin=os.Getenv("ANALYTICS_SELF_RANKING_AUTH_ORIGIN")
+ c.AuthOrigin=get("ANALYTICS_SELF_RANKING_AUTH_ORIGIN")
  if _,err=selfAuthURL(c.AuthOrigin);err!=nil{return c,err}
- zone:=os.Getenv("ANALYTICS_SELF_RANKING_TIMEZONE");if zone==""{zone="Asia/Shanghai"}
+ zone:=get("ANALYTICS_SELF_RANKING_TIMEZONE");if zone==""{zone="Asia/Shanghai"}
  if c.Location,err=time.LoadLocation(zone);err!=nil{return c,errors.New("invalid self ranking source timezone")}
- from,err:=time.ParseInLocation("2006-01-02",os.Getenv("ANALYTICS_SELF_RANKING_SOURCE_FROM"),c.Location)
+ from,err:=time.ParseInLocation("2006-01-02",get("ANALYTICS_SELF_RANKING_SOURCE_FROM"),c.Location)
  if err!=nil||from.Unix()<946684800||from.After(time.Now()){return c,errors.New("self ranking requires certified source retention floor YYYY-MM-DD")}
  c.SourceFrom=from.Unix()
- raw=os.Getenv("ANALYTICS_SELF_RANKING_TRUSTED_SITES");if raw==""{raw=localSite}
+ raw=get("ANALYTICS_SELF_RANKING_TRUSTED_SITES");if raw==""{raw=localSite}
  seen:=map[string]bool{}
  for _,site:=range strings.Split(raw,","){
   site=strings.TrimSpace(site)
@@ -41,9 +42,9 @@ func readSelfRankingConfig(mode,localSite string)(c SelfRankingConfig,err error)
   if !seen[site]{seen[site]=true;c.TrustedSites=append(c.TrustedSites,site)}
  }
  if len(c.TrustedSites)>32{return c,errors.New("too many self ranking trusted sites")}
- c.MaxLagSeconds,err=envInt("ANALYTICS_SELF_RANKING_MAX_LAG_SECONDS",300,30,3600);if err!=nil{return c,err}
- c.Budget.MemoryMB,err=envInt("ANALYTICS_SELF_RANKING_MEMORY_MB",128,128,512);if err!=nil{return c,err}
- c.Budget.SpillMB,err=envInt("ANALYTICS_SELF_RANKING_SPILL_MB",256,256,8192);if err!=nil{return c,err}
+ c.MaxLagSeconds,err=envIntFrom(get,"ANALYTICS_SELF_RANKING_MAX_LAG_SECONDS",300,30,3600);if err!=nil{return c,err}
+ c.Budget.MemoryMB,err=envIntFrom(get,"ANALYTICS_SELF_RANKING_MEMORY_MB",128,128,512);if err!=nil{return c,err}
+ c.Budget.SpillMB,err=envIntFrom(get,"ANALYTICS_SELF_RANKING_SPILL_MB",256,256,8192);if err!=nil{return c,err}
  c.Budget.Threads=1
  return c,nil
 }

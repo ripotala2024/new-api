@@ -26,7 +26,10 @@ type Config struct {
 	DuckDBSpillMB int
 }
 
-func Load() (Config, error) {
+func Load() (Config,error){return LoadFrom(os.LookupEnv)}
+
+// LoadFrom validates a candidate without mutating the process environment.
+func LoadFrom(lookup func(string)(string,bool)) (Config, error) {
 	c := Config{DefaultSyncInterval, DefaultCorrection, DefaultIOBytes, 0, DefaultDuckDBMemoryMB, "Asia/Shanghai", 1, DefaultDuckDBSpillMB}
 	for _, field := range []struct { name string; dst *int }{
 		{"ANALYTICS_SYNC_INTERVAL_SECONDS", &c.SyncIntervalSeconds},
@@ -37,7 +40,7 @@ func Load() (Config, error) {
 		{"ANALYTICS_DUCKDB_THREADS", &c.Threads},
 		{"ANALYTICS_DUCKDB_SPILL_MB", &c.DuckDBSpillMB},
 	} {
-		if value, ok := os.LookupEnv(field.name); ok {
+		if value, ok := lookup(field.name); ok {
 			n, err := strconv.Atoi(value)
 			if err != nil { return Config{}, fmt.Errorf("%s must be an integer", field.name) }
 			*field.dst = n

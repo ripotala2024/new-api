@@ -53,8 +53,9 @@ type BackupConfig struct {
  reserveBytes func() uint64
 }
 
-func LoadBackupConfig() (BackupConfig, error) {
-	c := BackupConfig{Target: strings.ToLower(strings.TrimSpace(os.Getenv("ANALYTICS_BACKUP_TARGET"))), LocalDir: os.Getenv("ANALYTICS_BACKUP_LOCAL_DIR"), S3Endpoint: strings.TrimRight(strings.TrimSpace(os.Getenv("ANALYTICS_BACKUP_S3_ENDPOINT")), "/"), S3Bucket: strings.TrimSpace(os.Getenv("ANALYTICS_BACKUP_S3_BUCKET")), S3Prefix: strings.Trim(os.Getenv("ANALYTICS_BACKUP_S3_PREFIX"), "/"), StagingDir: strings.TrimSpace(os.Getenv("ANALYTICS_BACKUP_STAGING_DIR")), S3Region: strings.TrimSpace(os.Getenv("ANALYTICS_BACKUP_S3_REGION")), S3AccessKey: os.Getenv("ANALYTICS_BACKUP_S3_ACCESS_KEY"), S3SecretKey: os.Getenv("ANALYTICS_BACKUP_S3_SECRET_KEY"), S3SessionToken: os.Getenv("ANALYTICS_BACKUP_S3_SESSION_TOKEN")}
+func LoadBackupConfig()(BackupConfig,error){return loadBackupConfigFrom(os.Getenv)}
+func loadBackupConfigFrom(get func(string)string) (BackupConfig, error) {
+	c := BackupConfig{Target: strings.ToLower(strings.TrimSpace(get("ANALYTICS_BACKUP_TARGET"))), LocalDir: get("ANALYTICS_BACKUP_LOCAL_DIR"), S3Endpoint: strings.TrimRight(strings.TrimSpace(get("ANALYTICS_BACKUP_S3_ENDPOINT")), "/"), S3Bucket: strings.TrimSpace(get("ANALYTICS_BACKUP_S3_BUCKET")), S3Prefix: strings.Trim(get("ANALYTICS_BACKUP_S3_PREFIX"), "/"), StagingDir: strings.TrimSpace(get("ANALYTICS_BACKUP_STAGING_DIR")), S3Region: strings.TrimSpace(get("ANALYTICS_BACKUP_S3_REGION")), S3AccessKey: get("ANALYTICS_BACKUP_S3_ACCESS_KEY"), S3SecretKey: get("ANALYTICS_BACKUP_S3_SECRET_KEY"), S3SessionToken: get("ANALYTICS_BACKUP_S3_SESSION_TOKEN")}
 	if c.Target == "" {
 		c.Target = "none"
 	}
@@ -65,14 +66,14 @@ func LoadBackupConfig() (BackupConfig, error) {
 		c.S3Region = backupDefaultRegion
 	}
 	c.S3PathStyle = true
-	if raw := os.Getenv("ANALYTICS_BACKUP_S3_PATH_STYLE"); raw != "" {
+	if raw := get("ANALYTICS_BACKUP_S3_PATH_STYLE"); raw != "" {
 		v, err := strconv.ParseBool(raw)
 		if err != nil {
 			return BackupConfig{}, errors.New("ANALYTICS_BACKUP_S3_PATH_STYLE must be true or false")
 		}
 		c.S3PathStyle = v
 	}
-	if raw:=os.Getenv("ANALYTICS_BACKUP_STAGING_MAX_MB");raw!=""{
+	if raw:=get("ANALYTICS_BACKUP_STAGING_MAX_MB");raw!=""{
   n,e:=strconv.Atoi(raw);if e!=nil||n<1||n>5120{return BackupConfig{},errors.New("ANALYTICS_BACKUP_STAGING_MAX_MB must be 1..5120")}
   c.StagingLimitMB=n
  }

@@ -43,8 +43,9 @@ type Options struct {
  RestoreControlDir string
 }
 
-func envInt(name string, fallback, min, max int) (int, error) {
-	s := os.Getenv(name)
+func envInt(name string,fallback,min,max int)(int,error){return envIntFrom(os.Getenv,name,fallback,min,max)}
+func envIntFrom(get func(string)string,name string, fallback, min, max int) (int, error) {
+	s := get(name)
 	if s == "" {
 		return fallback, nil
 	}
@@ -54,8 +55,9 @@ func envInt(name string, fallback, min, max int) (int, error) {
 	}
 	return n, nil
 }
-func ReadOptions() (Options, error) {
-	o := Options{Mode: os.Getenv("ANALYTICS_MODE"), Root: os.Getenv("ANALYTICS_DATA_DIR"), Listen: os.Getenv("ANALYTICS_LISTEN"), RedisURL: os.Getenv("ANALYTICS_REDIS_URL"), RedisNamespace: os.Getenv("ANALYTICS_REDIS_NAMESPACE"), AdminPassword: os.Getenv("ANALYTICS_ADMIN_PASSWORD"), InsecureHTTP: os.Getenv("ANALYTICS_INSECURE_HTTP") == "1", Source: Source{DSN: os.Getenv("ANALYTICS_MIRROR_PG_DSN"), LocalSite: os.Getenv("ANALYTICS_LOCAL_SITE"), IncludeText: os.Getenv("ANALYTICS_INCLUDE_LOG_TEXT") == "1"}}
+func ReadOptions()(Options,error){return readOptionsFrom(os.Getenv)}
+func readOptionsFrom(get func(string)string) (Options, error) {
+	o := Options{Mode: get("ANALYTICS_MODE"), Root: get("ANALYTICS_DATA_DIR"), Listen: get("ANALYTICS_LISTEN"), RedisURL: get("ANALYTICS_REDIS_URL"), RedisNamespace: get("ANALYTICS_REDIS_NAMESPACE"), AdminPassword: get("ANALYTICS_ADMIN_PASSWORD"), InsecureHTTP: get("ANALYTICS_INSECURE_HTTP") == "1", Source: Source{DSN: get("ANALYTICS_MIRROR_PG_DSN"), LocalSite: get("ANALYTICS_LOCAL_SITE"), IncludeText: get("ANALYTICS_INCLUDE_LOG_TEXT") == "1"}}
 	if o.Root == "" {
 		o.Root = "/data"
 	}
@@ -66,7 +68,7 @@ func ReadOptions() (Options, error) {
 		return o, errors.New("set ANALYTICS_MODE=demo or mirror explicitly")
 	}
 	if o.Mode == "mirror" {
-		if os.Getenv("ANALYTICS_MIRROR_ACK") != "isolated-readonly" {
+		if get("ANALYTICS_MIRROR_ACK") != "isolated-readonly" {
 			return o, errors.New("explicit isolated mirror acknowledgement required")
 		}
 		if e := o.Source.Validate(); e != nil {
@@ -77,17 +79,17 @@ func ReadOptions() (Options, error) {
 		return o, errors.New("admin password >=16 chars and dedicated Redis URL/namespace required")
 	}
 	var e error
-	o.InitialDays, e = envInt("ANALYTICS_INITIAL_DAYS", 30, 1, 365)
+	o.InitialDays, e = envIntFrom(get,"ANALYTICS_INITIAL_DAYS", 30, 1, 365)
 	if e != nil {
 		return o, e
 	}
-	o.HistoryDays, e = envInt("ANALYTICS_HISTORY_SCAN_DAYS", 30, 1, 365)
+	o.HistoryDays, e = envIntFrom(get,"ANALYTICS_HISTORY_SCAN_DAYS", 30, 1, 365)
 	if e != nil {
 		return o, e
 	}
 	o.Currency = Currency{QuotaPerUnit: 500000, Rate: 6.9, Symbol: "¥"}
 	for name, target := range map[string]*float64{"ANALYTICS_QUOTA_PER_UNIT": &o.Currency.QuotaPerUnit, "ANALYTICS_CURRENCY_RATE": &o.Currency.Rate} {
-		if raw := os.Getenv(name); raw != "" {
+		if raw := get(name); raw != "" {
 			v, e := strconv.ParseFloat(raw, 64)
 			if e != nil || !(v > 0) || v > 1e12 || (name == "ANALYTICS_CURRENCY_RATE" && !validRate(v)) {
 				return o, fmt.Errorf("invalid %s", name)
@@ -96,16 +98,16 @@ func ReadOptions() (Options, error) {
 		}
 	}
 
-	backup, err := LoadBackupConfig()
+	backup, err := loadBackupConfigFrom(get)
 	if err != nil {
 		return o, err
 	}
 	o.Backup = backup
- if o.Mode=="mirror"{o.RestoreControlDir=os.Getenv("ANALYTICS_RESTORE_CONTROL_DIR")}
- o.SelfRanking,err=readSelfRankingConfig(o.Mode,o.Source.LocalSite)
+ if o.Mode=="mirror"{o.RestoreControlDir=get("ANALYTICS_RESTORE_CONTROL_DIR")}
+ o.SelfRanking,err=readSelfRankingConfigFrom(get,o.Mode,o.Source.LocalSite)
  if err!=nil{return o,err}
- o.Embed,err=readEmbedConfig(o.InsecureHTTP);if err!=nil{return o,err}
- o.LogCompat,err=readLogCompatConfig(o.Mode,o.Source.LocalSite);if err!=nil{return o,err}
+ o.Embed,err=readEmbedConfigFrom(get,o.InsecureHTTP);if err!=nil{return o,err}
+ o.LogCompat,err=readLogCompatConfigFrom(get,o.Mode,o.Source.LocalSite);if err!=nil{return o,err}
 	return o, nil
 }
 

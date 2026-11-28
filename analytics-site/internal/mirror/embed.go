@@ -27,8 +27,9 @@ type embedClaims struct{
  Expires int64 `json:"exp"`
 }
 func embedPage(p string)bool{return p=="overview"||p=="logs"||p=="rank"}
-func readEmbedConfig(insecure bool)(EmbedConfig,error){
- c:=EmbedConfig{Secret:os.Getenv("ANALYTICS_EMBED_SKEY_SECRET"),ParentOrigin:strings.TrimSuffix(os.Getenv("ANALYTICS_EMBED_PARENT_ORIGIN"),"/")}
+func readEmbedConfig(insecure bool)(EmbedConfig,error){return readEmbedConfigFrom(os.Getenv,insecure)}
+func readEmbedConfigFrom(get func(string)string,insecure bool)(EmbedConfig,error){
+ c:=EmbedConfig{Secret:get("ANALYTICS_EMBED_SKEY_SECRET"),ParentOrigin:strings.TrimSuffix(get("ANALYTICS_EMBED_PARENT_ORIGIN"),"/")}
  if c.Secret==""&&c.ParentOrigin==""{return c,nil}
  u,e:=url.Parse(c.ParentOrigin)
  if len(c.Secret)<32||insecure||e!=nil||u==nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Path!=""||u.RawQuery!=""||u.ForceQuery||u.Fragment!=""||strings.ContainsAny(c.ParentOrigin," \t\r\n;,'\""){return EmbedConfig{},errors.New("embedding requires a dedicated >=32-byte secret, HTTPS parent origin and secure HTTP cookies")}
