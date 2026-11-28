@@ -353,10 +353,10 @@ func (r *AnalyticsBillRunner) writeBillSummary(path string, scope AnalyticsBillS
 		{"快照数据截至", time.Unix(manifest.DataAsOf, 0).In(tz).Format(time.RFC3339)},
 		{"账期开始", scope.StartDate},
 		{"账期结束", scope.EndDate},
-		{"明细行数", strconv.FormatInt(totals.Rows, 10)},
 		{"消费 quota", strconv.FormatInt(totals.ConsumeQuota, 10)},
 		{"退款 quota", strconv.FormatInt(totals.RefundQuota, 10)},
 		{"净消费 quota", strconv.FormatInt(totals.NetQuota, 10)},
+		{"明细行数", strconv.FormatInt(totals.Rows, 10)},
 	}
 	for _, row := range rows {
 		if err := cw.Write(row); err != nil {
