@@ -88,7 +88,7 @@ func runtimeFields()[]runtimeField{
   f("QUOTA_PER_UNIT","display","每美元额度单位","500000","hot","decimal",false,0,0,nil,"仅影响展示换算，不改变原始额度。"),
   t("MODE","deployment","运行模式","","deployment",false,""),
   t("MIRROR_ACK","deployment","镜像只读安全确认","","deployment",false,""),
-  b("PG_MAINTENANCE_ENABLED","deployment","PG 临时维护执行","0","deployment"),
+  b("PG_MAINTENANCE_ENABLED","deployment","PG 临时维护执行","1","deployment"),
   t("PG_MAINTENANCE_ORIGIN","deployment","PG 维护 HTTPS 管理来源","","deployment",false,"仅部署配置；不允许浏览器提交任意 PG 地址。"),
   f("PG_MAINTENANCE_TRANSPORT","deployment","维护 PG 连接信任方式","verify-full","deployment","choice",false,0,0,[]string{"verify-full","trusted-private-network"},"默认要求验证 PG 证书及主机名；仅明确可信隔离网络才允许例外。"),
   t("SELF_RANKING_ACK","deployment","个人排行隔离验收确认","","deployment",false,""),

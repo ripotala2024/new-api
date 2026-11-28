@@ -25,6 +25,11 @@ type pgMaintenanceRecord struct{
  Phase string `json:"phase"`
  SourceIdentity string `json:"source_identity"`
  SourceSite string `json:"source_site"`
+ TargetHost string `json:"target_host,omitempty"`
+ TargetPort int `json:"target_port,omitempty"`
+ TargetDatabase string `json:"target_database,omitempty"`
+ TargetSystemID string `json:"target_system_identifier,omitempty"`
+ Environment string `json:"target_environment,omitempty"`
  TargetFingerprint string `json:"target_fingerprint,omitempty"`
  Database string `json:"database,omitempty"`
  Started int64 `json:"started_at"`
@@ -63,7 +68,8 @@ func(m *pgMaintenance) update(fn func(*pgMaintenanceRecord))error{
 func(m *pgMaintenance) phase(phase string)error{return m.update(func(r *pgMaintenanceRecord){r.Phase=phase})}
 func(s *Server) initPGMaintenance()error{
  if s.opt.Runtime==nil{
-  if s.opt.PGMaintenance.Enabled{return errors.New("PG maintenance requires stable managed configuration storage")}
+  // Legacy/test Serve entry remains usable without persistent audit storage;
+  // online maintenance is unavailable until managed startup supplies it.
   return nil
  }
  m:=&pgMaintenance{path:filepath.Join(s.opt.Runtime.dir,pgMaintenanceFile),ledger:pgMaintenanceLedger{Version:1,Records:[]pgMaintenanceRecord{}}}
@@ -93,13 +99,13 @@ func(s *Server) pgMaintenanceStatus(w http.ResponseWriter,r *http.Request){
  m:=s.pgMaint
  if m==nil{writeJSON(w,200,map[string]any{"enabled":false,"hold":false,"records":[]pgMaintenanceRecord{}});return}
  m.mu.Lock();defer m.mu.Unlock()
- writeJSON(w,200,map[string]any{"enabled":s.opt.PGMaintenance.Enabled,"origin":s.opt.PGMaintenance.Origin,"transport":s.opt.PGMaintenance.Transport,"hold":m.ledger.Hold||m.broken,"audit_failed":m.broken,"active":m.cancel!=nil,"records":m.ledger.Records})
+ writeJSON(w,200,map[string]any{"enabled":s.opt.PGMaintenance.Enabled,"secure_entry_ready":s.opt.PGMaintenance.secureEntry(s.opt.InsecureHTTP),"origin":s.opt.PGMaintenance.Origin,"transport":s.opt.PGMaintenance.Transport,"hold":m.ledger.Hold||m.broken,"audit_failed":m.broken,"active":m.cancel!=nil,"records":m.ledger.Records})
 }
 // Existing secure-cookie authentication is required in addition to the exact
 // deployment origin and the trusted reverse proxy's HTTPS indication. The
 // operator must isolate direct service access and overwrite proxy headers.
 func(s *Server) maintenanceHTTPS(r *http.Request)bool{
- return s.authenticated(r)&&!s.opt.InsecureHTTP&&s.opt.PGMaintenance.Origin!=""&&r.Header.Get("Origin")==s.opt.PGMaintenance.Origin&&(r.TLS!=nil||r.Header.Get("X-Forwarded-Proto")=="https")
+ return s.authenticated(r)&&s.opt.PGMaintenance.secureEntry(s.opt.InsecureHTTP)&&r.Header.Get("Origin")==s.opt.PGMaintenance.Origin&&(r.TLS!=nil||r.Header.Get("X-Forwarded-Proto")=="https")
 }
 func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
  m:=s.pgMaint
@@ -117,6 +123,7 @@ func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
  defer func(){if !admitted{s.backupMu.Unlock();s.pgHealthMu.Unlock()}}()
  sourceID,e:=s.opt.Source.Identity()
  if e!=nil||sourceID!=body.SourceIdentity||validateActivationRoot(s.store.Root,sourceID,true)!=nil||validateSourceSite(s.store.Root,s.opt.Source.LocalSite)!=nil{fail(w,409,"PG_MAINTENANCE_SOURCE_CHANGED");return}
+ if e=validatePGMaintenanceEndpoint(s.opt.Source,body);e!=nil{fail(w,409,e.Error());return}
  if e=validatePGMaintenanceLogin(s.opt.Source,body.User,s.opt.PGMaintenance.Transport);e!=nil{fail(w,400,e.Error());return}
  s.syncer.mu.Lock()
  defer s.syncer.mu.Unlock()
@@ -126,7 +133,7 @@ func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
  if r.Context().Err()!=nil{fail(w,400,"INVALID_PG_MAINTENANCE_REQUEST");return}
  var id [16]byte
  if _,e=rand.Read(id[:]);e!=nil{fail(w,500,"PG_MAINTENANCE_AUDIT_FAILED");return}
- record:=pgMaintenanceRecord{ID:hex.EncodeToString(id[:]),Action:body.Action,State:"running",Phase:"preflight",SourceIdentity:sourceID,SourceSite:s.opt.Source.LocalSite,Started:time.Now().Unix()}
+ record:=pgMaintenanceRecord{ID:hex.EncodeToString(id[:]),Action:body.Action,State:"running",Phase:"preflight",SourceIdentity:sourceID,SourceSite:s.opt.Source.LocalSite,TargetHost:body.TargetHost,TargetPort:body.TargetPort,TargetDatabase:body.TargetDatabase,TargetSystemID:body.TargetSystemID,Environment:body.Environment,Started:time.Now().Unix()}
  next:=pgMaintenanceLedger{Version:1,Hold:true,Records:append([]pgMaintenanceRecord{record},m.ledger.Records...)}
  if len(next.Records)>pgMaintenanceMaxRecords{next.Records=next.Records[:pgMaintenanceMaxRecords]}
  // Persist the hold before any maintenance credential is used or SQL can run.

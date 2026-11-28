@@ -53,7 +53,7 @@ try{
   return route.fulfill({json:{enabled:false,hold:false,records:[]}})
  })
  await center.getByRole('button',{name:'停服维护执行',exact:true}).click()
- await center.getByText('默认关闭',{exact:true}).waitFor()
+ await center.getByText('已禁用',{exact:true}).waitFor()
  assert.equal(await center.getByRole('button',{name:'执行停服维护',exact:true}).count(),0)
  assert.equal(writes,0)
  console.log('PASS PG health settings tab, permission uncertainty, index and deployment hints')

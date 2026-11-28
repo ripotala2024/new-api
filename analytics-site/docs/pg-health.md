@@ -21,23 +21,22 @@
 
 ## 第二阶段：独立临时维护执行通道
 
-默认关闭，不增加常驻代理、不改变普通 PG 连接权限。部署方在隔离镜像验收后，可在 Secret 中配置：
+功能默认可用（mirror 模式），不需要额外启用开关；查看诊断无需维护凭据。执行仍必须独立授权、核验目标及安全入口。部署侧可用 ANALYTICS_PG_MAINTENANCE_ENABLED=0 紧急关闭执行。先在独立可丢弃 PG 中验证写入路径；正式使用时配置实际 HTTPS 管理来源：
 
 ```dotenv
-ANALYTICS_PG_MAINTENANCE_ENABLED=1
 ANALYTICS_PG_MAINTENANCE_ORIGIN=https://analytics.example.invalid
 ANALYTICS_PG_MAINTENANCE_TRANSPORT=verify-full
 ANALYTICS_INSECURE_HTTP=0
 ```
 
-实际域名必须替换。现有 HTTP 3004 测试入口仍可使用诊断/脚本，不能提交维护凭据。HTTPS 由受信 Nginx/Kuboard 入口终止时，入口必须覆盖 X-Forwarded-Proto=https，限制内部 Service 的直接访问，不允许非可信客户端伪造代理头。服务端要求 Secure cookie 管理员会话、原有 Action header、精确 Origin 及 TLS/代理 HTTPS 指示。该检查不是替代真实 TLS 或网络隔离。
+实际域名必须替换。未配置安全入口或现有 HTTP 3004 测试入口仍可启动和查看诊断/脚本，不能提交维护凭据。HTTPS 由受信 Nginx/Kuboard 入口终止时，入口必须覆盖 X-Forwarded-Proto=https，限制内部 Service 的直接访问，不允许非可信客户端伪造代理头。服务端要求 Secure cookie 管理员会话、原有 Action header、精确 Origin 及 TLS/代理 HTTPS 指示。该检查不是替代真实 TLS 或网络隔离。
 
 默认 PG DSN 必须启用 verify-full 并验证服务器证书、主机名。对于运维明确核实的可信隔离私网 PG（如已隔离 K3s 内部服务且暂未配置 PG TLS），可在部署层显式使用 trusted-private-network，页面醒目提示风险；不能从网页切换，且不会自动回退连接。多主机 DSN 拒绝执行；不同 TLS/明文候选也不会自动回退。维护必须直连 PG，不支持事务级连接池代理；检查真实 backend PID 与协议 backend PID 是否一致。可信私网例外且 PG 未配置 TLS 时，当前只读 DSN 需明确采用 sslmode=disable，不能靠自动降级。若条件不满足，使用原专项脚本。
 
-维护账号由管理员在外部授权并在结束后撤销/轮换，必须不同于常规只读账号；PG 15 需要相应表/数据库所有者权限，PG 17+ 可使用 MAINTAIN，且需 pg_read_all_stats 活动可见性、request_id 列 SELECT 及非 RLS 受限统计视图可见性。页面不创建角色、不授予超级用户、不持久化维护账号/密码，仅使用本次提交的账号密码与已绑定的当前 Source 地址/数据库建立独立连接。临时凭据在任务期间可能存在于连接内存中，不能宣称安全擦除。禁止在代理/WAF/HTTP 日志记录请求体。Portal 共享管理员会话不能区分个人操作身份。
+维护账号由管理员在外部授权并在结束后撤销/轮换，必须不同于常规只读账号；PG 15 需要相应表/数据库所有者权限，PG 17+ 可使用 MAINTAIN，且需 pg_read_all_stats 活动可见性、request_id 列 SELECT、非 RLS 受限统计视图可见性及 pg_catalog.pg_control_system() 的 EXECUTE 权限（由 PG 管理员核实；不要求提升日常同步账号权限）。页面不创建角色、不授予超级用户、不持久化维护账号/密码，仅使用本次提交的账号密码与已绑定的当前 Source 地址/数据库建立独立连接。临时凭据在任务期间可能存在于连接内存中，不能宣称安全擦除。禁止在代理/WAF/HTTP 日志记录请求体。Portal 共享管理员会话不能区分个人操作身份。
 
 流程：
-1. 停 New API 流量及写库、定时任务和竞争查询；暂停分析站同步并等待当前任务结束，无导入断点或恢复待启用状态；确认可恢复的 PG 备份、磁盘/WAL 余量；输入 MAINTAIN <来源站点>。这些外部事实由操作者人工确认，不把瞬时无活动连接当成停服证明。
+1. 停 New API 流量及写库、定时任务和竞争查询；暂停分析站同步并等待当前任务结束，无导入断点或恢复待启用状态；确认可恢复的 PG 备份、磁盘/WAL 余量；独立核对实际目标环境、主机、端口、数据库，并从已确认的目标管理终端执行 SELECT system_identifier::text FROM pg_catalog.pg_control_system() 获取实例标识。将这些目标参数及独立维护账号输入页面，再输入 MAINTAIN <来源站点>。系统先比较当前 Source 的连接参数，再核验维护连接的实际 system_identifier；不接受任意目标 DSN。测试/生产环境声明、停服、备份和空间仍是人工确认，不把 mirror 或瞬时无活动连接当成非生产或停服证明。
 2. 原子持久化维护锁、任务 ID 和来源，预留分析站写任务及备份/恢复、配置变更门禁。对照只读连接与独立维护连接的实际数据库、服务器地址端口、数据库及 logs OID、PG 启动代际；只接受 PG 15+ 主库普通 public.logs 表及 request_id 列。使用 session advisory lock 协调其他本实现的维护连接。必须看得见其他 PG 活动；每次操作前检查活动客户端、事务、autovacuum 和 logs 冲突锁。advisory lock 不是阻止外部业务写入的强制锁。
 3. 白名单动作 vacuum-analyze / vacuum / analyze。VACUUM 固定 PARALLEL 0、TRUNCATE FALSE、30 分钟 statement_timeout、750ms lock_timeout、10ms/100 成本节流、64MB maintenance_work_mem；ANALYZE 固定 request_id、90 秒上限。单独执行语句、无任意 SQL、无重连重试、前一步未确认完成则不继续。单任务总时限 33 分钟。成本节流不等于物理 I/O 硬限速。
 4. 本地进度轮询展示阶段/耗时/各动作完成标记；前后采样可见页、死元组、last_vacuum/last_analyze、request_id 统计。失败或取消保留部分进展并停止；pgx 尝试发送 PG cancel request，并设置连接截止时间。客户端中断或成功发送取消请求均不证明服务器已取消。无全表额外 COUNT 或实时 PG 扫描进度轮询。
@@ -71,7 +70,7 @@ ANALYTICS_TEST_PG_HEALTH_DSN='<隔离只读 DSN>' \
   go test -mod=readonly ./internal/mirror -run '^TestPGHealthIsolatedPostgres$' -v
 ```
 
-真实维护写入验证独立于默认测试。只允许专门创建的可丢弃 PG 实例，数据库名必须为 `analytics_maintenance_fixture`，具有普通 public.logs 表和至少几条 request_id 数据，且使用独立只读与维护身份。不得使用现有镜像库或生产库。通过受保护的本地环境注入 ANALYTICS_TEST_PG_MAINTENANCE_DSN、ANALYTICS_TEST_PG_MAINTENANCE_USER、ANALYTICS_TEST_PG_MAINTENANCE_PASSWORD；不要将真实凭据写进命令历史、文档或 Git。配置完成后从仓库根目录执行：
+真实维护写入验证独立于默认测试。只允许专门创建的可丢弃 PG 实例，数据库名必须为 `analytics_maintenance_fixture`，具有普通 public.logs 表和至少几条 request_id 数据，且使用独立只读与维护身份。不得使用现有镜像库或生产库。通过受保护的本地环境注入 ANALYTICS_TEST_PG_MAINTENANCE_DSN、ANALYTICS_TEST_PG_MAINTENANCE_USER、ANALYTICS_TEST_PG_MAINTENANCE_PASSWORD、ANALYTICS_TEST_PG_MAINTENANCE_SYSTEM_ID（独立核对的 fixture 实例标识）；不要将真实凭据写进命令历史、文档或 Git。配置完成后从仓库根目录执行：
 
 ```bash
 cd analytics-site
@@ -79,6 +78,6 @@ ANALYTICS_TEST_PG_MAINTENANCE_ACK=disposable-fixture \
   go test -mod=readonly ./internal/mirror -run '^TestPGMaintenanceDisposableFixture$' -v
 ```
 
-该用例实际执行白名单 VACUUM 与 ANALYZE，检查结果、审计脱敏、独立维护后端退出。不具备专用数据库及显式 ACK 时自动跳过。镜像站继续保持维护执行关闭，HTTP 3004 仅用于只读诊断。当前绑定来源及 mirror 配置不能独立证明目标不是生产；停服、备份可恢复和磁盘/WAL 余量依赖人工核对。
+该用例实际执行白名单 VACUUM 与 ANALYZE，检查结果、审计脱敏、独立维护后端退出。不具备专用数据库及显式 ACK 时自动跳过。现有 HTTP 3004 镜像站仅用于只读诊断；未通过独立 fixture 验收之前不要提交维护授权。当前绑定来源及 mirror 配置不能独立证明目标不是生产；停服、备份可恢复和磁盘/WAL 余量依赖人工核对。
 
 浏览器用例见 qa/pg-health-browser.mjs。取消检测（离开页面）不会将浏览器取消产生的结果写入30秒缓存。PG 参数检测事务固定 search_path 为 pg_catalog, public；不读取 pg_stat_activity 的 SQL 文本。

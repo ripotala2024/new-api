@@ -1,8 +1,8 @@
 import React,{useEffect,useRef,useState} from 'react'
 
 type Metrics={visible_pct?:number|null;dead_rows?:number|null;last_vacuum?:number|null;last_analyze?:number|null;request_id_stats?:boolean|null}
-type RecordView={id:string;action:string;state:string;phase:string;source_site:string;source_identity:string;target_fingerprint?:string;database?:string;started_at:number;finished_at?:number;reviewed_at?:number;cancel_requested:boolean;vacuum_complete:boolean;analyze_complete:boolean;before?:Metrics;after?:Metrics;error?:string}
-type View={enabled:boolean;origin?:string;transport?:string;hold:boolean;active?:boolean;audit_failed?:boolean;records:RecordView[]}
+type RecordView={id:string;target_host?:string;target_port?:number;target_database?:string;target_system_identifier?:string;target_environment?:string;action:string;state:string;phase:string;source_site:string;source_identity:string;target_fingerprint?:string;database?:string;started_at:number;finished_at?:number;reviewed_at?:number;cancel_requested:boolean;vacuum_complete:boolean;analyze_complete:boolean;before?:Metrics;after?:Metrics;error?:string}
+type View={enabled:boolean;secure_entry_ready?:boolean;origin?:string;transport?:string;hold:boolean;active?:boolean;audit_failed?:boolean;records:RecordView[]}
 const actions:Record<string,string>={'vacuum-analyze':'普通 VACUUM → 定向 ANALYZE（推荐组合）',vacuum:'仅普通 VACUUM',analyze:'仅定向 ANALYZE request_id'}
 const phases:Record<string,string>={preflight:'检查绑定来源',authorization:'连接独立维护身份',preflight_complete:'预检完成',vacuum:'普通 VACUUM',analyze:'定向 ANALYZE',verify:'维护后核验',done:'已完成'}
 const states:Record<string,string>={running:'执行中',success:'完成并核验',failed:'失败 / 待核验',canceled:'已请求取消 / 待核验',interrupted:'服务中断 / 待核验'}
@@ -10,6 +10,8 @@ const errors:Record<string,string>={
  PG_MAINTENANCE_SOURCE_UNAVAILABLE:'当前只读来源连接失败',
  PG_MAINTENANCE_TARGET_INVALID:'目标不是符合条件的 PG 15+ 可写主库及普通 logs 表',
  PG_MAINTENANCE_SOURCE_CHANGED:'维护连接与当前来源不一致，或执行期间目标发生变化',
+ PG_MAINTENANCE_TARGET_MISMATCH:'输入的目标连接参数或独立 PG 实例标识不匹配，未执行维护',
+ PG_MAINTENANCE_SYSTEM_ID_UNAVAILABLE:'维护账号无法读取 PG 实例标识，请授权读取 pg_control_system 或使用专项脚本',
  PG_MAINTENANCE_ROLE_INSUFFICIENT:'维护账号权限、request_id 列统计或活动统计可见性不足',
  PG_MAINTENANCE_DIRECT_CONNECTION_REQUIRED:'需要直接 PG 会话，不支持事务级连接池代理',
  PG_MAINTENANCE_SEPARATE_ROLE_REQUIRED:'需独立维护账号',
@@ -32,6 +34,7 @@ const stats=(v?:boolean|null)=>v==null?'未知':v?'存在':'缺失'
 const elapsed=(r:RecordView)=>Math.max(0,(r.finished_at||Math.floor(Date.now()/1000))-r.started_at)
 export default function PGMaintenancePanel({status,report,api,reload,refreshHealth,Panel,Btn,Badge,toast}:any){
  const [view,setView]=useState<View|null>(null),[action,setAction]=useState('vacuum-analyze'),[user,setUser]=useState(''),[password,setPassword]=useState(''),[confirmation,setConfirmation]=useState('')
+ const [host,setHost]=useState(''),[port,setPort]=useState('5432'),[database,setDatabase]=useState(''),[systemID,setSystemID]=useState(''),[environment,setEnvironment]=useState('')
  const [stopped,setStopped]=useState(false),[backup,setBackup]=useState(false),[space,setSpace]=useState(false),[review,setReview]=useState(''),[reviewed,setReviewed]=useState(false)
  const [busy,setBusy]=useState(false),[error,setError]=useState('')
  const alive=useRef(true),reading=useRef(false),posting=useRef(false)
@@ -45,19 +48,19 @@ export default function PGMaintenancePanel({status,report,api,reload,refreshHeal
  useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false}},[])
  useEffect(()=>{if(!view?.active)return;const timer=setInterval(()=>void load(),2000);return()=>clearInterval(timer)},[view?.active])
  const latest=view?.records?.[0],site=report?.source_site||latest?.source_site||''
- const secure=!!view?.origin&&window.location.protocol==='https:'&&window.isSecureContext&&window.location.origin===view.origin
+ const secure=view?.secure_entry_ready===true&&!!view?.origin&&window.location.protocol==='https:'&&window.isSecureContext&&window.location.origin===view.origin
  const sync=status?.sync
  const paused=sync?.paused===true&&sync?.running===false&&!sync?.bulk_checkpoint&&!sync?.pg_maintenance_hold
  const sourceOK=report?.connected===true&&!!report?.source_identity&&report?.sections?.identity?.data?.in_recovery===false
- const ready=!!view?.enabled&&secure&&paused&&sourceOK&&!view?.hold&&!view?.audit_failed&&!busy&&!!user.trim()&&!!password&&stopped&&backup&&space&&confirmation==='MAINTAIN '+site
+ const ready=!!view?.enabled&&secure&&paused&&sourceOK&&!view?.hold&&!view?.audit_failed&&!busy&&!!user.trim()&&!!password&&!!host.trim()&&/^[1-9][0-9]{0,4}$/.test(port)&&Number(port)<=65535&&!!database.trim()&&/^[1-9][0-9]{0,19}$/.test(systemID)&&['test','production'].includes(environment)&&stopped&&backup&&space&&confirmation==='MAINTAIN '+site
  async function command(path:string,body:any){
   return api(path,{method:'POST',body:JSON.stringify(body)})
  }
  async function start(){
   if(!ready||posting.current)return
   posting.current=true;setBusy(true);setError('')
-  const body={action,source_identity:report.source_identity,confirmation,username:user.trim(),password,stopped,backup_verified:backup,disk_wal_verified:space}
-  setPassword('');setConfirmation('');setStopped(false);setBackup(false);setSpace(false)
+  const body={action,source_identity:report.source_identity,target_host:host.trim(),target_port:Number(port),target_database:database.trim(),target_system_identifier:systemID.trim(),target_environment:environment,confirmation,username:user.trim(),password,stopped,backup_verified:backup,disk_wal_verified:space}
+  setPassword('');setConfirmation('');setStopped(false);setBackup(false);setSpace(false);setSystemID('');setEnvironment('')
   try{
    const record=await command('/admin/pg-maintenance/start',body)
    if(alive.current){setView(old=>old?{...old,active:true,hold:true,records:[record,...old.records].slice(0,30)}:old);toast('维护任务已接受，等待服务端预检')}
@@ -84,20 +87,25 @@ export default function PGMaintenancePanel({status,report,api,reload,refreshHeal
   finally{posting.current=false;if(alive.current)setBusy(false)}
  }
  return <div className="space-y-4" data-testid="pg-maintenance-panel">
-  <Panel title="停服维护执行" extra={<div className="flex items-center gap-2"><Badge tone={view?.enabled?'warn':'neutral'}>{view?.enabled?'部署已开启':'默认关闭'}</Badge><Btn onClick={()=>void load()}>刷新状态</Btn></div>}>
+  <Panel title="停服维护执行" extra={<div className="flex items-center gap-2"><Badge tone={view?.enabled?'warn':'neutral'}>{view?.enabled?'可用 · 执行需授权':view?'已禁用':'读取中'}</Badge><Btn onClick={()=>void load()}>刷新状态</Btn></div>}>
    <div className="space-y-4 p-5">
     <p className="text-sm leading-6 text-muted">仅允许已验证的普通 VACUUM 与定向 ANALYZE。使用一次性任务凭据、当前绑定的数据源及独立维护连接，不保存密码、不接收任意 SQL、不创建 PG 角色。先停业务流量、写入与定时任务，不停止 PostgreSQL 本身。</p>
     {error&&<p role="alert" className="rounded bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
     {view?.audit_failed&&<p role="alert" className="rounded bg-rose-50 p-3 text-sm text-rose-700">审计落盘失败。停止进一步操作，检查稳定配置卷，重启后核对审计与实际 PG 状态；不要删除维护锁。</p>}
     {!view&&<p className="text-sm text-muted">读取维护状态…</p>}
-    {view&&!view.enabled&&<div className="rounded border border-line bg-slate-50 p-3 text-xs leading-6 text-muted">当前仍可使用只读诊断和复制 SQL/原专项脚本。在线执行需要运维在部署 Secret 中明确启用 <code>ANALYTICS_PG_MAINTENANCE_ENABLED=1</code> 并设置 <code>ANALYTICS_PG_MAINTENANCE_ORIGIN</code> 为独立 HTTPS 管理入口；不能在网页中自行提权。</div>}
-    {view?.enabled&&!secure&&<p role="alert" className="rounded bg-amber-50 p-3 text-sm text-amber-900">请从已配置的 HTTPS 管理入口 {view.origin||'（未配置）'} 打开。当前地址禁止提交维护凭据。</p>}
+    {view&&!view.enabled&&<div className="rounded border border-line bg-slate-50 p-3 text-xs leading-6 text-muted">在线维护功能已被部署方禁用，或当前不支持维护。仍可使用只读诊断和复制 SQL/原专项脚本；不会因为查看页面而获得 PG 写权限。</div>}
+    {view?.enabled&&!secure&&<p role="alert" className="rounded bg-amber-50 p-3 text-sm text-amber-900">当前可查看诊断和维护记录，但不能提交维护凭据。请通过独立 HTTPS 管理入口 {view.origin||'（尚未配置 ANALYTICS_PG_MAINTENANCE_ORIGIN）'} 登录，并启用安全 Cookie。</p>}
     {view?.transport==='trusted-private-network'&&<p className="rounded bg-amber-50 p-3 text-xs text-amber-900">部署方已选择可信隔离 PG 网络例外，可能没有验证 PG TLS 证书。仅在已确认网络隔离的环境使用。</p>}
     {view?.hold&&<div className="rounded bg-amber-50 p-3 text-sm text-amber-900">PG 维护锁已生效。任务结束后仍须人工核验，不会自动恢复普通同步。</div>}
     {view?.enabled&&!view.hold&&<div className="space-y-4">
      <div className="flex flex-wrap items-center gap-3 text-sm"><Badge tone={paused?'good':'warn'}>{paused?'分析站同步已暂停且无断点':'需暂停同步并等待任务结束'}</Badge><Btn disabled={busy||paused||!!sync?.running||!!sync?.bulk_checkpoint} onClick={pause}>暂停分析站同步</Btn><span className="text-xs text-muted">不等同于 New API 停服。</span></div>
      <div className="grid gap-3 md:grid-cols-2">
       <label className="flex flex-col gap-1 text-sm md:col-span-2">维护项目<select aria-label="维护项目" className="rounded-lg border border-line bg-white p-2.5" value={action} onChange={e=>setAction(e.target.value)}>{Object.entries(actions).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+      <label className="flex flex-col gap-1 text-sm">目标环境（人工声明）<select aria-label="目标环境" value={environment} disabled={!secure||busy} onChange={e=>setEnvironment(e.target.value)} className="rounded-lg border border-line bg-white p-2.5"><option value="">请选择实际环境</option><option value="test">隔离测试环境</option><option value="production">生产环境 · 已停服审批</option></select></label>
+      <label className="flex flex-col gap-1 text-sm">目标 PG 主机<input aria-label="目标 PG 主机" value={host} disabled={!secure||busy} onChange={e=>setHost(e.target.value)} placeholder="独立核对的主机名 / IP" className="rounded-lg border border-line p-2.5"/></label>
+      <label className="flex flex-col gap-1 text-sm">目标 PG 端口<input aria-label="目标 PG 端口" value={port} inputMode="numeric" disabled={!secure||busy} onChange={e=>setPort(e.target.value)} className="rounded-lg border border-line p-2.5"/></label>
+      <label className="flex flex-col gap-1 text-sm">目标数据库<input aria-label="目标数据库" value={database} disabled={!secure||busy} onChange={e=>setDatabase(e.target.value)} placeholder="实际数据库名称" className="rounded-lg border border-line p-2.5"/></label>
+      <label className="flex flex-col gap-1 text-sm md:col-span-2">独立核验的 PG system_identifier<input aria-label="PG system_identifier" value={systemID} inputMode="numeric" disabled={!secure||busy} onChange={e=>setSystemID(e.target.value)} className="rounded-lg border border-line p-2.5"/><span className="text-xs leading-5 text-muted">请从已独立确认的目标 PG 管理终端运行 <code>SELECT system_identifier::text FROM pg_catalog.pg_control_system();</code> 获取。手工填写的地址只用于核验，服务端不会连接任意新地址；mirror 不代表非生产。</span></label>
       <label className="flex flex-col gap-1 text-sm">独立维护账号<input aria-label="独立维护账号" className="rounded-lg border border-line p-2.5" value={user} autoComplete="off" disabled={!secure||busy} onChange={e=>setUser(e.target.value)}/></label>
       <label className="flex flex-col gap-1 text-sm">本次维护密码<input aria-label="本次维护密码" type="password" autoComplete="new-password" className="rounded-lg border border-line p-2.5" value={password} disabled={!secure||busy} onChange={e=>setPassword(e.target.value)}/></label>
      </div>
@@ -116,7 +124,7 @@ export default function PGMaintenancePanel({status,report,api,reload,refreshHeal
    <div className="space-y-4 p-5">
     <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4"><div>任务<div className="mt-1 font-medium">{actions[latest.action]||latest.action}</div></div><div>执行阶段<div className="mt-1 font-medium">{phases[latest.phase]||latest.phase}</div></div><div>开始时间<div className="mt-1 font-medium">{stamp(latest.started_at)}</div></div><div>耗时<div className="mt-1 font-medium">{elapsed(latest)} 秒</div></div></div>
     <div className="flex flex-wrap items-center gap-2"><Badge tone={latest.vacuum_complete?'good':'neutral'}>VACUUM {latest.vacuum_complete?'已确认完成':latest.action==='analyze'?'不适用':'未确认'}</Badge><Badge tone={latest.analyze_complete?'good':'neutral'}>ANALYZE {latest.analyze_complete?'已确认完成':latest.action==='vacuum'?'不适用':'未确认'}</Badge></div>
-    <p className="text-xs text-muted">数据库：{latest.database||'待核对'} · 来源：{latest.source_site} · 任务 ID：{latest.id}。执行时仅轮询本地状态，不重复发起 PG 扫描；没有可靠总进度时不显示百分比。</p>
+    <p className="text-xs text-muted">数据库：{latest.database||latest.target_database||'待核对'} · 来源：{latest.source_site} · 任务 ID：{latest.id}。{latest.target_host&&<span> 核验目标：{latest.target_host}:{latest.target_port} · {latest.target_environment==='production'?'人工声明生产':'人工声明测试'} · 实例标识 {latest.target_system_identifier}。</span>}执行时仅轮询本地状态，不重复发起 PG 扫描；没有可靠总进度时不显示百分比。</p>
     {latest.error&&<p role="alert" className="rounded bg-rose-50 p-3 text-sm text-rose-700">{errors[latest.error]||latest.error}</p>}
     {!!view?.active&&<div className="space-y-2"><Btn danger disabled={!secure||busy||latest.cancel_requested} onClick={()=>operate('cancel')}>请求取消维护</Btn><p className="text-xs text-muted">取消不会回滚已提交统计或可见性变化，也不保证 PG 后端立即退出。</p></div>}
     <div className="overflow-auto"><table><thead><tr><th>核验指标</th><th>维护前</th><th>维护后</th></tr></thead><tbody>

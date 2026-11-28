@@ -24,6 +24,20 @@ func readPGMaintenanceTarget(ctx context.Context,conn *pgx.Conn)(v pgMaintenance
  if e!=nil||!v.Primary||v.Version<150000||!v.RequestID{return pgMaintenanceTarget{},errors.New("PG_MAINTENANCE_TARGET_INVALID")}
  return v,nil
 }
+func validatePGMaintenanceEndpoint(source Source,body pgMaintenanceRequest)error{
+ cfg,e:=pgx.ParseConfig(source.DSN)
+ if e!=nil||!body.matchesEndpoint(cfg.Host,cfg.Port,cfg.Database){return errors.New("PG_MAINTENANCE_TARGET_MISMATCH")}
+ return nil
+}
+func verifyPGMaintenanceSystem(ctx context.Context,c *pgx.Conn,body *pgMaintenanceRequest)error{
+ var id string
+ // This value comes from the actual maintenance backend. The expected
+ // value must be obtained independently by the operator, not copied
+ // from the health response. Missing permission fails closed.
+ if e:=c.QueryRow(ctx,"SELECT system_identifier::text FROM pg_catalog.pg_control_system()").Scan(&id);e!=nil{return errors.New("PG_MAINTENANCE_SYSTEM_ID_UNAVAILABLE")}
+ if !body.matchesSystem(id){return errors.New("PG_MAINTENANCE_TARGET_MISMATCH")}
+ return nil
+}
 func validatePGMaintenanceLogin(source Source,user,transport string)error{
  cfg,e:=pgx.ParseConfig(source.DSN)
  if e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
@@ -33,6 +47,7 @@ func validatePGMaintenanceLogin(source Source,user,transport string)error{
  return nil
 }
 func connectPGMaintenance(ctx context.Context,source Source,body *pgMaintenanceRequest,transport string,warning *bool)(*pgx.Conn,error){
+ if e:=validatePGMaintenanceEndpoint(source,*body);e!=nil{return nil,e}
  if e:=validatePGMaintenanceLogin(source,body.User,transport);e!=nil{return nil,e}
  cfg,e:=pgx.ParseConfig(source.DSN);if e!=nil{return nil,errors.New("PG_MAINTENANCE_TARGET_INVALID")}
  cfg.User=body.User;cfg.Password=body.Password;cfg.Fallbacks=nil;cfg.ConnectTimeout=5*time.Second
@@ -93,6 +108,7 @@ func pgMaintenanceLogs(ctx context.Context,c *pgx.Conn)(json.RawMessage,error){
 }
 func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequest)error{
  m:=s.pgMaint
+ if e:=validatePGMaintenanceEndpoint(s.opt.Source,*body);e!=nil{return e}
  // Both connections use the active source endpoint. The normal one is always
  // read-only and closed before checking other transactions/locks.
  probeCtx,done:=context.WithTimeout(ctx,8*time.Second)
@@ -104,6 +120,7 @@ func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequ
  if e==nil{target,e=readPGMaintenanceTarget(probeCtx,source)}
  closePGMaintenanceConn(source);done()
  if e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
+ if target.Database!=body.TargetDatabase{return errors.New("PG_MAINTENANCE_TARGET_MISMATCH")}
  if e=m.update(func(r *pgMaintenanceRecord){r.Database=target.Database;r.TargetFingerprint=target.fingerprint();r.Phase="authorization"});e!=nil{return e}
  loginCtx,done:=context.WithTimeout(ctx,8*time.Second)
  warning:=false
@@ -116,6 +133,7 @@ func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequ
  current,e:=readPGMaintenanceTarget(ctx,c)
  if e!=nil||current!=target{return errors.New("PG_MAINTENANCE_SOURCE_CHANGED")}
  if e=pgMaintenanceRoleAllowed(ctx,c,user,target.Version);e!=nil{return e}
+ if e=verifyPGMaintenanceSystem(ctx,c,body);e!=nil{return e}
  var locked bool
  if e=c.QueryRow(ctx,"SELECT pg_try_advisory_lock($1)",int64(761955330078911124)).Scan(&locked);e!=nil||!locked{return errors.New("PG_MAINTENANCE_LOCK_BUSY")}
  if e=pgMaintenanceQuiet(ctx,c);e!=nil{return e}
@@ -130,6 +148,7 @@ func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequ
   current,e=readPGMaintenanceTarget(ctx,c)
   if e!=nil||current!=target{return errors.New("PG_MAINTENANCE_SOURCE_CHANGED")}
   if e=pgMaintenanceRoleAllowed(ctx,c,user,target.Version);e!=nil{return e}
+  if e=verifyPGMaintenanceSystem(ctx,c,body);e!=nil{return e}
   if e=pgMaintenanceQuiet(ctx,c);e!=nil{return e}
   if e=m.phase(phase);e!=nil{return e}
   if _,e=c.Exec(ctx,"SET default_transaction_read_only = off");e!=nil{return errors.New("PG_MAINTENANCE_WRITE_SESSION_FAILED")}

@@ -6,6 +6,7 @@ import (
  "encoding/json"
  "errors"
  "net/url"
+ "strconv"
  "strings"
 )
 
@@ -16,7 +17,9 @@ type pgMaintenanceConfig struct{
 func readPGMaintenanceConfig(get func(string)string,mode string,insecure bool)(c pgMaintenanceConfig,e error){
  raw:=get("ANALYTICS_PG_MAINTENANCE_ENABLED")
  if raw!=""&&raw!="0"&&raw!="1"{return c,errors.New("invalid ANALYTICS_PG_MAINTENANCE_ENABLED")}
- c.Enabled=raw=="1";c.Origin=strings.TrimSuffix(get("ANALYTICS_PG_MAINTENANCE_ORIGIN"),"/")
+ // Feature availability is separate from permission to execute. A default
+ // HTTP mirror deployment may always inspect diagnostics and plans.
+ c.Enabled=mode=="mirror"&&raw!="0";c.Origin=strings.TrimSuffix(get("ANALYTICS_PG_MAINTENANCE_ORIGIN"),"/")
  c.Transport=get("ANALYTICS_PG_MAINTENANCE_TRANSPORT")
  if c.Transport==""{c.Transport="verify-full"}
  if c.Transport!="verify-full"&&c.Transport!="trusted-private-network"{return c,errors.New("invalid PG maintenance transport")}
@@ -24,10 +27,12 @@ func readPGMaintenanceConfig(get func(string)string,mode string,insecure bool)(c
   u,err:=url.Parse(c.Origin)
   if err!=nil||u==nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Path!=""||u.RawQuery!=""||u.ForceQuery||u.Fragment!=""{return c,errors.New("PG maintenance requires exact HTTPS origin")}
  }
- if c.Enabled&&(mode!="mirror"||insecure||c.Origin==""){return c,errors.New("PG maintenance requires mirror mode, secure cookies and explicit HTTPS origin")}
+ if raw=="1"&&mode!="mirror"{/* demo mode always remains read-only */}
+ // Lack of HTTPS does not prevent startup or disable diagnostics; it fences writes.
  return c,nil
 }
 
+func(c pgMaintenanceConfig) secureEntry(insecure bool)bool{return !insecure&&c.Origin!=""}
 func validPGMaintenanceAction(action string)bool{return action=="vacuum-analyze"||action=="vacuum"||action=="analyze"}
 func validPGMaintenanceID(id string)bool{b,e:=hex.DecodeString(id);return e==nil&&len(b)==16}
 func validPGMaintenanceSourceID(id string)bool{
@@ -36,6 +41,11 @@ func validPGMaintenanceSourceID(id string)bool{
 type pgMaintenanceRequest struct{
  Action string `json:"action"`
  SourceIdentity string `json:"source_identity"`
+ TargetHost string `json:"target_host"`
+ TargetPort int `json:"target_port"`
+ TargetDatabase string `json:"target_database"`
+ TargetSystemID string `json:"target_system_identifier"`
+ Environment string `json:"target_environment"`
  Confirmation string `json:"confirmation"`
  User string `json:"username"`
  Password string `json:"password"`
@@ -43,8 +53,19 @@ type pgMaintenanceRequest struct{
  Backup bool `json:"backup_verified"`
  Space bool `json:"disk_wal_verified"`
 }
+func validPGSystemID(value string)bool{
+ id,e:=strconv.ParseUint(value,10,64)
+ return e==nil&&id>0&&strconv.FormatUint(id,10)==value
+}
+func validPGTargetText(value string,max int)bool{
+ return value!=""&&len(value)<=max&&strings.TrimSpace(value)==value&&!strings.ContainsAny(value,"\x00\r\n")
+}
+func(r pgMaintenanceRequest) matchesEndpoint(host string,port uint16,database string)bool{
+ return r.TargetHost==host&&r.TargetPort==int(port)&&r.TargetDatabase==database
+}
+func(r pgMaintenanceRequest) matchesSystem(id string)bool{return validPGSystemID(id)&&r.TargetSystemID==id}
 func(r pgMaintenanceRequest) valid(site string)bool{
- return validPGMaintenanceAction(r.Action)&&validPGMaintenanceSourceID(r.SourceIdentity)&&r.Confirmation=="MAINTAIN "+site&&r.Stopped&&r.Backup&&r.Space&&len(r.User)>0&&len(r.User)<=63&&strings.TrimSpace(r.User)==r.User&&!strings.ContainsAny(r.User,"\x00\r\n")&&len(r.Password)>0&&len(r.Password)<=4096&&!strings.ContainsRune(r.Password,0)
+ return validPGMaintenanceAction(r.Action)&&validPGMaintenanceSourceID(r.SourceIdentity)&&validPGTargetText(r.TargetHost,255)&&r.TargetPort>=1&&r.TargetPort<=65535&&validPGTargetText(r.TargetDatabase,63)&&validPGSystemID(r.TargetSystemID)&&(r.Environment=="test"||r.Environment=="production")&&r.Confirmation=="MAINTAIN "+site&&r.Stopped&&r.Backup&&r.Space&&len(r.User)>0&&len(r.User)<=63&&strings.TrimSpace(r.User)==r.User&&!strings.ContainsAny(r.User,"\x00\r\n")&&len(r.Password)>0&&len(r.Password)<=4096&&!strings.ContainsRune(r.Password,0)
 }
 type pgMaintenanceTarget struct{
  Database,Address,DatabaseOID,LogsOID,PostmasterStarted string

@@ -20,6 +20,8 @@ func TestPGMaintenanceDisposableFixture(t *testing.T){
  cfg,e:=pgx.ParseConfig(dsn)
  if e!=nil||cfg.Database!="analytics_maintenance_fixture"{t.Fatal("maintenance integration requires the disposable fixture database")}
  user,password:=os.Getenv("ANALYTICS_TEST_PG_MAINTENANCE_USER"),os.Getenv("ANALYTICS_TEST_PG_MAINTENANCE_PASSWORD")
+ systemID:=os.Getenv("ANALYTICS_TEST_PG_MAINTENANCE_SYSTEM_ID")
+ if !validPGSystemID(systemID){t.Fatal("independently verify the disposable fixture system identifier")}
  if user==""||len(password)<16||user==cfg.User{t.Fatal("use distinct fixture identities and a strong temporary maintenance password")}
  ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
  source:=Source{DSN:dsn,LocalSite:"disposable-maintenance-fixture"}
@@ -32,7 +34,7 @@ func TestPGMaintenanceDisposableFixture(t *testing.T){
  record:=pgMaintenanceRecord{ID:strings.Repeat("1",32),Action:"vacuum-analyze",State:"running",Phase:"preflight",SourceIdentity:identity,SourceSite:source.LocalSite,Started:time.Now().Unix()}
  if e=m.persist(pgMaintenanceLedger{Version:1,Hold:true,Records:[]pgMaintenanceRecord{record}});e!=nil{t.Fatal(e)}
  s:=&Server{opt:Options{Mode:"mirror",Source:source,PGMaintenance:pgMaintenanceConfig{Transport:"trusted-private-network"}},pgMaint:m}
- body:=pgMaintenanceRequest{Action:"vacuum-analyze",SourceIdentity:identity,User:user,Password:password,Confirmation:"MAINTAIN "+source.LocalSite,Stopped:true,Backup:true,Space:true}
+ body:=pgMaintenanceRequest{Action:"vacuum-analyze",SourceIdentity:identity,TargetHost:cfg.Host,TargetPort:int(cfg.Port),TargetDatabase:cfg.Database,TargetSystemID:systemID,Environment:"test",User:user,Password:password,Confirmation:"MAINTAIN "+source.LocalSite,Stopped:true,Backup:true,Space:true}
  if e=s.executePGMaintenance(ctx,&body);e!=nil{t.Fatal(e)}
  got:=m.ledger.Records[0]
  if !got.VacuumComplete||!got.AnalyzeComplete||len(got.Before)==0||len(got.After)==0||got.TargetFingerprint!=target.fingerprint(){t.Fatal("incomplete maintenance verification")}
