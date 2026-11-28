@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"context"
+	"database/sql"
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/hex"
