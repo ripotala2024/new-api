@@ -31,7 +31,7 @@ func TestAnalyticsBillScopeValidationBoundaries(t *testing.T) {
 		{"bad start date", func() AnalyticsBillScope { v := valid; v.StartDate = "2026-02-30"; return v }()},
 		{"bad end date", func() AnalyticsBillScope { v := valid; v.EndDate = "2026-11-31"; return v }()},
 		{"end before start", func() AnalyticsBillScope { v := valid; v.StartDate, v.EndDate = "2026-12-01", "2026-11-30"; return v }()},
-		{"too long", func() AnalyticsBillScope { v := valid; v.StartDate, v.EndDate = "2026-01-01", "2027-01-01"; return v }()},
+		{"too long", func() AnalyticsBillScope { v := valid; v.StartDate, v.EndDate = "2025-01-01", "2026-01-02"; return v }()},
 		{"negative user", func() AnalyticsBillScope { v := valid; v.UserID = -1; return v }()},
 		{"negative token", func() AnalyticsBillScope { v := valid; v.TokenID = -1; return v }()},
 		{"invalid currency", func() AnalyticsBillScope { v := valid; v.Currency.Rate = 0; return v }()},
