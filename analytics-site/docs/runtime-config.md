@@ -6,6 +6,21 @@
 
 优先级：内置默认 → 环境变量/Secret → Portal 保存覆盖；模式、安全确认、来源站点 ID、稳定目录、监听端口、硬资源，以及 `ANALYTICS_CONFIG_LOCKED` 指定字段由部署层强制锁定。重置字段删除 Portal 覆盖值，不会改变宿主环境。配置版本与数据快照版本完全独立。
 
+### PG 维护的最短配置路径（交接版）
+
+在线 PG 写维护由部署层控制，Portal 不能替代部署配置。接手部署时，只需先确认下面四个直接相关的环境变量；它们都属于 deployment 组、显示为“部署锁定”，修改后必须重启 **analytics-site** 才会读取：
+
+| 环境变量 | 应填内容 | 作用与生效方式 |
+| --- | --- | --- |
+| `ANALYTICS_PG_MAINTENANCE_ENABLED` | `1`（默认）或紧急关闭时 `0` | 是否提供在线执行入口；设为 `0` 只关闭写维护，普通诊断仍可查看；重启生效 |
+| `ANALYTICS_PG_MAINTENANCE_ORIGIN` | 例如 `https://analytics.example.com` | 允许提交维护授权的浏览器 Origin，必须与同事实际打开页面的协议、域名、端口完全一致，不带路径或结尾斜杠；为空时仍可诊断，但执行入口会保持锁定；重启生效 |
+| `ANALYTICS_PG_MAINTENANCE_TRANSPORT` | `verify-full`（推荐）或经过审批的 `trusted-private-network` | PG 连接信任方式；默认校验证书与主机名；重启生效 |
+| `ANALYTICS_INSECURE_HTTP` | `0`（在线维护必须如此） | 禁止非安全 Cookie；HTTPS 由 Nginx/Kuboard 终止时仍要把 `X-Forwarded-Proto=https` 可靠传给服务；重启生效 |
+
+这些变量放在部署使用的 `.env`、Compose 环境配置，或 K8s ConfigMap/Secret 中；不要在 Portal 的普通运行配置里寻找可编辑入口。除上述四项外，镜像模式本身仍须已经满足 `ANALYTICS_MODE=mirror`、只读 Source 和 `ANALYTICS_MIRROR_ACK=isolated-readonly` 等启动前提。
+
+重启前先确认没有正在执行或待人工核验的维护任务。重启会让未完成任务变成 `interrupted`，并继续保留维护锁和同步暂停状态；任务核验完成前不要删除审计文件，也不要把 Origin 临时改成另一个地址。普通 PG 健康诊断只复用当前只读 Source，不需要这四个变量、维护账号或写权限。
+
 生成一次专用主密钥（不要把输出提交到 Git）：
 
 ```bash
