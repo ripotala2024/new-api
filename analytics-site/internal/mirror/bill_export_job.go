@@ -28,6 +28,7 @@ var (
 	ErrAnalyticsBillNotFound   = errors.New("bill export not found")
 	ErrAnalyticsBillInvalid    = errors.New("invalid bill export scope")
 	ErrAnalyticsBillUnavailable = errors.New("bill export is unavailable for the selected snapshot")
+	ErrAnalyticsBillIncomplete = errors.New("selected snapshot does not fully cover the bill period")
 )
 
 type AnalyticsBillScope struct {
@@ -37,7 +38,8 @@ type AnalyticsBillScope struct {
 	UserID     int64   `json:"user_id,omitempty"`
 	TokenID    int64   `json:"token_id,omitempty"`
 	Group      string  `json:"group,omitempty"`
-	Currency   Currency `json:"currency"`
+	Currency       Currency `json:"currency"`
+	AllowIncomplete bool     `json:"allow_incomplete,omitempty"`
 }
 
 type AnalyticsBillArtifact struct {
