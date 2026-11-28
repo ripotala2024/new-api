@@ -474,11 +474,6 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, e.Error())
 		return
 	}
-	// Direct operator reads (especially the log page) do not enter QueryJobs.
-	// Let them preempt an in-flight warm task before waiting for Store.gate;
-	// otherwise a warm query can occupy the only DuckDB slot even though the
-	// operator is requesting an interactive page.
-	s.jobs.stopWarm()
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	operation := r.PathValue("operation")
@@ -492,6 +487,12 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		fail(w, 400, "INVALID_OFFSET")
 		return
+	}
+	// Hold the foreground reservation for direct reads until the handler
+	// returns. Legacy cached operations reserve only on a cache miss below.
+	switch operation {
+	case "logs", "detail", "error-detail", "error-ips", "error-logs", "export", "ranking-export":
+		defer s.jobs.beginForeground()()
 	}
 	var data any
 	switch operation {
@@ -523,6 +524,10 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 			shape = "statistics"
 		}
 		b, err := s.cache.Get(ctx, q, shape, func(job context.Context) (any, error) {
+			// This callback owns the independent singleflight work context.
+			// Keep warming excluded until that computation actually finishes,
+			// even if the original HTTP client disconnects.
+			defer s.jobs.beginForeground()()
 			switch operation {
 			case "statistics":
 				return s.store.Statistics(job, m, q)

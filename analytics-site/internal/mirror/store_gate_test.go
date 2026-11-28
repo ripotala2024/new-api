@@ -40,3 +40,13 @@ func TestStoreEngineGateIsSingleSlot(t *testing.T) {
 	}
 	s.release()
 }
+
+func TestCanceledStoreAcquireDoesNotTakeFreeSlot(t *testing.T) {
+ s:=&Store{gate:make(chan struct{},1)}
+ ctx,cancel:=context.WithCancel(context.Background())
+ cancel()
+ for i:=0;i<100;i++{
+  if e:=s.acquire(ctx);e!=context.Canceled{t.Fatalf("canceled acquire returned %v",e)}
+  if len(s.gate)!=0{t.Fatal("canceled caller consumed engine slot")}
+ }
+}

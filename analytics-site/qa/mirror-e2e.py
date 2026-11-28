@@ -70,11 +70,10 @@ def check():
     count=request("/query-jobs",{"query_id":q["query_id"],"operation":"log-count"})
     count_waiter=count.get("waiter_id")
     deadline=time.monotonic()+30
-    while time.monotonic()<deadline:
-        count=request("/query-jobs/"+count["id"]+("?waiter_id="+count_waiter if count_waiter else ""))
-        if count["state"]=="success":break
+    while count["state"]!="success" and time.monotonic()<deadline:
         assert count["state"] not in ("failed","canceled"),count
-        time.sleep(0.2)
+        count=request("/query-jobs/"+count["id"]+("?waiter_id="+count_waiter if count_waiter else ""))
+        if count["state"]!="success":time.sleep(0.2)
     assert count["state"]=="success" and count["result"]["total"]==page["total"],count
     assert page["total"]==4 and len(page["items"])==2 and page["next_cursor"],page
     next_page=get(q,"logs",{"limit":2,"cursor":page["next_cursor"]})["data"]
@@ -101,30 +100,38 @@ def check():
     assert abs(charged_detail["billing"]["recomputed_quota"]-728)<1e-6,charged_detail
     stats=get(q,"statistics")["data"]
     assert stats["quota"]==15 and stats["total"]==2 and stats["unknown_count"]==1,stats
-    # Portal now uses a service-owned, snapshot-pinned, deduplicated job.
+    # The legacy GET above populated the exact pinned key. An inline Redis
+    # hit has no waiter or retained job, and must not need a poll or cancel.
     args={"query_id":q["query_id"],"operation":"statistics","limit":50}
-    job=request("/query-jobs",args)
-    duplicate=request("/query-jobs",args)
-    assert duplicate["id"]==job["id"],(job,duplicate)
-    # A running job has a separate waiter for every page. A completed job
-    # may be reused without a waiter.
-    if job.get("waiter_id"):
-        request("/query-jobs/"+job["id"]+"/release",{"waiter_id":job["waiter_id"]})
-    if duplicate.get("waiter_id"):
-        assert duplicate["waiter_id"]!=job.get("waiter_id"),(job,duplicate)
-    # If the first computation completed before the second start, the
-    # completed result is retained. Otherwise only the second waiter owns it.
+    for _ in range(2):
+        hit=request("/query-jobs",args)
+        assert hit["state"]=="success" and hit["phase"]=="done" and hit["result"]==stats,hit
+        assert not hit.get("waiter_id") and hit["id"].startswith("cache-"),hit
+        assert all(x["id"]!=hit["id"] for x in request("/query-jobs")),hit
+    # A different filter is cold; two waiters can share computation. If the
+    # first completes before the second starts, the latter may return inline.
+    cold=request("/queries",{"category":"common","snapshot_id":q["snapshot"]["snapshot_id"],"preset":"7d","filters":{"username":"alice"}})
+    args={"query_id":cold["query_id"],"operation":"statistics","limit":50}
+    first=request("/query-jobs",args)
+    second=request("/query-jobs",args)
+    if second["state"]!="success":
+        assert first["id"]==second["id"],(first,second)
+        assert second.get("waiter_id") and second["waiter_id"]!=first.get("waiter_id"),(first,second)
+    if first.get("waiter_id"):
+        request("/query-jobs/"+first["id"]+"/release",{"waiter_id":first["waiter_id"]})
+    waiter=second.get("waiter_id")
+    job=second
     deadline=time.monotonic()+30
-    while time.monotonic()<deadline:
-        job=request("/query-jobs/"+job["id"]+("?waiter_id="+duplicate["waiter_id"] if duplicate.get("waiter_id") else ""))
-        if job["state"]=="success":break
+    while (job["state"]!="success" or "result" not in job) and time.monotonic()<deadline:
         assert job["state"] not in ("failed","canceled"),job
-        time.sleep(0.2)
-    assert job["state"]=="success" and job["result"]==stats,job
+        job=request("/query-jobs/"+job["id"]+("?waiter_id="+waiter if waiter else ""))
+        if job["state"]!="success":time.sleep(0.2)
+    assert job["state"]=="success" and job["result"]==get(cold,"statistics")["data"],job
+    if not job["id"].startswith("cache-"):
+        assert request("/query-jobs/"+job["id"]+"/cancel",{})["state"]=="success"
     coverage=request("/preaggregates")
     assert coverage["coverage"]["fact_days"]>=1 and coverage["coverage"]["overview_days"]==coverage["coverage"]["fact_days"],coverage
     assert any(x["preset"]=="7d" and x["overview"] is True for x in coverage["hot"]),coverage
-    assert request("/query-jobs/"+job["id"]+"/cancel",{})["state"]=="success"
     rankings=get(q,"rankings")["data"]
     assert set(rankings)=={"user","token","group","model","channel"},rankings
     assert rankings["user"]["items"][0]["quota"]==10,rankings

@@ -56,6 +56,8 @@ type QueryJobs struct {
  gate chan struct{}
  warmCancel context.CancelFunc
  warmGeneration uint64
+ // Direct HTTP reads bypass the QueryJobs queue, but still need to exclude warming.
+ foreground int
 }
 func NewQueryJobs()*QueryJobs{return &QueryJobs{entries:map[string]*jobEntry{},byKey:map[string]string{},gate:make(chan struct{},1)}}
 func jobActive(s string)bool{return s=="queued"||s=="running"||s=="canceling"}
@@ -77,12 +79,38 @@ func(j *QueryJobs) pruneLocked(){
 }
 func(j *QueryJobs) beginWarm(ctx context.Context,cancel context.CancelFunc)(func(),bool){
  j.mu.Lock();defer j.mu.Unlock()
- if ctx.Err()!=nil||j.pendingLocked()>0||j.warmCancel!=nil{return nil,false}
+ if ctx.Err()!=nil||j.foreground>0||j.pendingLocked()>0||j.warmCancel!=nil{return nil,false}
  j.warmGeneration++;generation:=j.warmGeneration;j.warmCancel=cancel
  return func(){j.mu.Lock();defer j.mu.Unlock();if j.warmGeneration==generation{j.warmCancel=nil}},true
 }
-func(j *QueryJobs) stopWarm(){j.mu.Lock();defer j.mu.Unlock();if j.warmCancel!=nil{j.warmCancel()}}
+// Both automatic and administrator-triggered warming are best-effort reads.
+// A rebuild is a maintenance writer and must never be preempted here.
+// Keep canceling jobs active until their actual cleanup finishes.
+func(j *QueryJobs) stopWarmLocked(){
+ if j.warmCancel!=nil{j.warmCancel()}
+ for _,v:=range j.entries{
+  if v.view.Operation=="warm"&&(v.view.State=="queued"||v.view.State=="running"){
+   v.view.State="canceling"
+   v.view.Error="WARM_PREEMPTED"
+   v.cancel()
+  }
+ }
+}
+func(j *QueryJobs) stopWarm(){j.mu.Lock();defer j.mu.Unlock();j.stopWarmLocked()}
+
+// Reserve the full duration of a synchronous foreground read, including its
+// engine wait and cleanup. Merely canceling the current warm leaves a race
+// in which another warm starts before the foreground acquires Store.gate.
+func(j *QueryJobs) beginForeground()func(){
+ j.mu.Lock()
+ j.foreground++
+ j.stopWarmLocked()
+ j.mu.Unlock()
+ return func(){j.mu.Lock();defer j.mu.Unlock();j.foreground--}
+}
+
 var errJobQueueFull=errors.New("query job queue full")
+var errWarmDeferred=errors.New("foreground or maintenance work active; retry warming when idle")
 func(j *QueryJobs) Start(parent context.Context,key,op,snapshot string,timeout time.Duration,run func(context.Context)(json.RawMessage,error))(QueryJob,error){
  return j.start(parent,key,op,snapshot,timeout,run,false)
 }
@@ -142,6 +170,9 @@ func(j *QueryJobs) start(parent context.Context,key,op,snapshot string,timeout t
    if (v.waiters!=nil)==managed&&(v.view.State=="queued"||v.view.State=="running"||(v.view.State=="success"&&(op=="statistics"||op=="rankings"||op=="ranking"||op=="log-count"))){return j.attachLocked(v)}
   }
  }
+ // A manual trigger requests a best-effort warm, not a priority override.
+ // Deduplication above is still allowed for the same active warm.
+ if op=="warm"&&(j.foreground>0||j.pendingLocked()>0){return QueryJob{},errWarmDeferred}
  if j.pendingLocked()>=maxPendingQueries{return QueryJob{},errJobQueueFull}
  var token [16]byte;if _,e:=rand.Read(token[:]);e!=nil{return QueryJob{},e}
  id:=hex.EncodeToString(token[:]);ctx,cancel:=context.WithTimeout(parent,timeout)
@@ -149,7 +180,11 @@ func(j *QueryJobs) start(parent context.Context,key,op,snapshot string,timeout t
  if managed{v.waiters=map[string]time.Time{}}
  initial,e:=j.attachLocked(v);if e!=nil{cancel();return QueryJob{},e}
  j.entries[id]=v;j.byKey[key]=id
- if j.warmCancel!=nil{j.warmCancel()}
+ if op=="warm"{
+  // Prefer the requested window over an automatic warm, but do not let
+  // it overlap foreground work or another manual warm.
+  if j.warmCancel!=nil{j.warmCancel()}
+ }else{j.stopWarmLocked()}
  if managed{go j.watchWaiters(ctx,v)}
  go func(){
   defer cancel()
@@ -386,5 +421,6 @@ func(s *Server) startManualWarm(w http.ResponseWriter,r *http.Request){
   }
   return json.RawMessage(`{"ok":true}`),nil
  })
+ if errors.Is(e,errWarmDeferred){fail(w,409,"WARM_DEFERRED");return}
  if e!=nil{fail(w,429,"QUERY_QUEUE_FULL");return};writeJSON(w,202,job)
 }

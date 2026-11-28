@@ -2,6 +2,8 @@ import React,{useEffect,useState} from 'react'
 type Obj=Record<string,any>
 export const queryJobErrors:Obj={
  QUERY_QUEUE_FULL:'后台计算队列已满，请等待已有任务或取消不需要的任务',
+ WARM_DEFERRED:'当前有查询或维护任务，预热请在空闲时重试',
+ WARM_PREEMPTED:'预热已为查询或维护任务让行；已完成的缓存保留，可稍后重试',
  QUERY_JOB_EXPIRED:'查询任务已过期，请重新查询',
  QUERY_CANCELED:'查询已取消',QUERY_TIMEOUT:'后台计算超过时间预算，请检查资源或预聚合覆盖',
  QUERY_MEMORY_LIMIT:'DuckDB 内存不足；请检查预聚合、查询范围及日常引擎预算',
@@ -78,7 +80,7 @@ export default function QueryMaintenance({status,api,post,reload,reportError,toa
    {!canRebuild&&<p className="text-xs text-amber-800">补建前请在「数据源与同步」暂停普通同步，等待写入结束，并完成现有历史导入断点。</p>}</div>
   </Panel>
   <Panel title="热点窗口缓存" extra={<div className="flex items-center gap-2"><select aria-label="预热时间范围" className="rounded-lg border border-line p-2 text-sm" value={preset} onChange={e=>setPreset(e.target.value)}>{presets.map(([k,v])=><option key={k} value={k}>{v}</option>)}</select><Btn primary disabled={busy||sync.running||!!sync.bulk_checkpoint||!view?.snapshot?.snapshot_id} onClick={()=>act('/admin/preaggregates/warm',{preset},'已提交缓存预热任务')}>立即预热</Btn></div>}>
-   <div className="overflow-auto"><table><thead><tr><th>时间窗口</th><th>经营总览</th><th>五维排行（首页50条）</th></tr></thead><tbody>{(view?.hot||[]).map((r:Obj)=><tr key={r.preset}><td>{presets.find(p=>p[0]===r.preset)?.[1]||r.preset}</td><td>{cacheBadge(r.overview)}</td><td>{cacheBadge(r.ranking)}</td></tr>)}</tbody></table></div><p className="px-5 py-4 text-xs leading-6 text-muted">仅查询当前快照、无筛选条件的 Redis Key 是否存在；不同筛选条件需要独立计算。结果有效期10分钟，新快照会重新计算。自动预热优先让位于人工查询。</p>
+   <div className="overflow-auto"><table><thead><tr><th>时间窗口</th><th>经营总览</th><th>五维排行（首页50条）</th></tr></thead><tbody>{(view?.hot||[]).map((r:Obj)=><tr key={r.preset}><td>{presets.find(p=>p[0]===r.preset)?.[1]||r.preset}</td><td>{cacheBadge(r.overview)}</td><td>{cacheBadge(r.ranking)}</td></tr>)}</tbody></table></div><p className="px-5 py-4 text-xs leading-6 text-muted">仅查询当前快照、无筛选条件的 Redis Key 是否存在；不同筛选条件需要独立计算。结果有效期10分钟，新快照会重新计算。自动与手动预热均为低优先级：交互查询或维护任务到来时取消预热，已完成的缓存保留；空闲后可再次手动预热。</p>
   </Panel>
   <Panel title="后台任务" extra={<span className="text-xs text-muted">最多4个活动任务 · 单计算队列</span>}>
    <div className="overflow-auto"><table><thead><tr><th>任务</th><th>状态</th><th>阶段</th><th>等待者</th><th>开始</th><th>结果 / 操作</th></tr></thead><tbody>{jobs.map(j=><tr key={j.id}><td>{operations[j.operation]||j.operation}</td><td><Badge tone={j.state==='success'?'good':j.state==='failed'?'bad':'neutral'}>{states[j.state]||j.state}</Badge></td><td>{phases[j.phase]||j.phase}{j.total>0?' '+j.done+' / '+j.total:''}</td><td>{['statistics','rankings','ranking','log-count'].includes(j.operation)?j.waiters??0:'管理任务'}</td><td>{date(j.started)}</td><td>{active(j)?<Btn danger disabled={j.state==='canceling'||busy} onClick={()=>{if(window.confirm('停止整个后台任务？该操作会影响所有共享等待者。'))act('/query-jobs/'+j.id+'/cancel',{},'已请求停止整个任务')}}>停止任务</Btn>:j.error?queryJobErrors[j.error]||j.error:'—'}</td></tr>)}</tbody></table>{!jobs.length&&<p className="p-5 text-sm text-muted">暂无后台任务</p>}</div>

@@ -88,7 +88,15 @@ func(s *Store) Version(id string)(Manifest,error){
 }
 func(s *Store) acquire(ctx context.Context)error{
 	s.waiting.Add(1);defer s.waiting.Add(-1)
-	select{case s.gate<-struct{}{}:return nil;case <-ctx.Done():return ctx.Err()}
+	if e:=ctx.Err();e!=nil{return e}
+	select{
+	case s.gate<-struct{}{}:
+		// Cancellation may race with an available slot; never hand a
+		// canceled warm a new engine connection.
+		if e:=ctx.Err();e!=nil{s.release();return e}
+		return nil
+	case <-ctx.Done():return ctx.Err()
+	}
 }
 func(s *Store) release(){<-s.gate}
 func(s *Store) db(ctx context.Context)(*sql.DB,error){

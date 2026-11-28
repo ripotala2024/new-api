@@ -93,3 +93,58 @@ func TestCompletedCacheJobIsInlineSuccess(t *testing.T){
   if !cacheableQueryOperation(op){t.Fatalf("%s should bypass the query queue",op)}
  }
 }
+
+func TestManualWarmYieldsToColdQuery(t *testing.T){
+ j:=NewQueryJobs()
+ ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel()
+ entered:=make(chan struct{})
+ warm,e:=j.Start(ctx,"manual","warm","snap",time.Minute,func(ctx context.Context)(json.RawMessage,error){
+  close(entered);<-ctx.Done();return nil,ctx.Err()
+ })
+ if e!=nil{t.Fatal(e)}
+ select{case <-entered:case <-ctx.Done():t.Fatal(ctx.Err())}
+ query,e:=j.StartWaiting(ctx,"cold","statistics","snap",time.Minute,func(context.Context)(json.RawMessage,error){
+  return json.RawMessage(`{"ok":true}`),nil
+ })
+ if e!=nil{t.Fatal(e)}
+ v:=awaitJob(t,j,warm.ID,func(v QueryJob)bool{return v.State=="canceled"})
+ if v.Error!="WARM_PREEMPTED"{t.Fatalf("wrong reason: %+v",v)}
+ awaitJob(t,j,query.ID,func(v QueryJob)bool{return v.State=="success"})
+}
+
+func TestQueuedManualWarmAndDirectReadAdmission(t *testing.T){
+ j:=NewQueryJobs()
+ ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel()
+ // Simulate the queue slot still held during completion of earlier work.
+ j.gate<-struct{}{}
+ ran:=make(chan struct{},1)
+ run:=func(context.Context)(json.RawMessage,error){ran<-struct{}{};return json.RawMessage(`{"ok":true}`),nil}
+ warm,e:=j.Start(ctx,"manual","warm","snap",time.Minute,run);if e!=nil{t.Fatal(e)}
+ finish:=j.beginForeground()
+ v:=awaitJob(t,j,warm.ID,func(v QueryJob)bool{return v.State=="canceled"})
+ if v.Error!="WARM_PREEMPTED"{t.Fatalf("wrong reason: %+v",v)}
+ <-j.gate
+ select{case <-ran:t.Fatal("queued warm executed");default:}
+ second:=j.beginForeground()
+ finish()
+ if _,e=j.Start(ctx,"other","warm","snap",time.Minute,run);!errors.Is(e,errWarmDeferred){t.Fatalf("manual warm admitted during direct read: %v",e)}
+ auto,cancelAuto:=context.WithCancel(ctx);defer cancelAuto()
+ if end,ok:=j.beginWarm(auto,cancelAuto);ok{end();t.Fatal("automatic warm admitted during direct read")}
+ second()
+ again,e:=j.Start(ctx,"other","warm","snap",time.Minute,run);if e!=nil{t.Fatal(e)}
+ awaitJob(t,j,again.ID,func(v QueryJob)bool{return v.State=="success"})
+}
+
+func TestForegroundDoesNotCancelMaintenance(t *testing.T){
+ j:=NewQueryJobs()
+ ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel()
+ admin,e:=j.Start(ctx,"rebuild","rebuild","snap",time.Minute,func(ctx context.Context)(json.RawMessage,error){<-ctx.Done();return nil,ctx.Err()})
+ if e!=nil{t.Fatal(e)}
+ awaitJob(t,j,admin.ID,func(v QueryJob)bool{return v.State=="running"})
+ end:=j.beginForeground();defer end()
+ j.stopWarm()
+ if v,_:=j.Get(admin.ID,false);v.State!="running"{t.Fatalf("maintenance was preempted: %+v",v)}
+ if _,e=j.Start(ctx,"warm","warm","snap",time.Minute,func(context.Context)(json.RawMessage,error){return nil,nil});!errors.Is(e,errWarmDeferred){t.Fatalf("warm accepted during maintenance: %v",e)}
+ j.Cancel(admin.ID)
+ awaitJob(t,j,admin.ID,func(v QueryJob)bool{return v.State=="canceled"})
+}
