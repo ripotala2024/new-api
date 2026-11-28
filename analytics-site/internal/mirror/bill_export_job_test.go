@@ -162,3 +162,32 @@ func TestAnalyticsBillFileWriterDigestAndBudget(t *testing.T) {
 		t.Fatalf("unexpected artifact metadata bytes=%d digest=%s", bytes, digest)
 	}
 }
+
+
+func TestRecoverAnalyticsBillJobs(t *testing.T) {
+	store, err := NewAnalyticsBillJobStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, _, err := store.CreateOrReuse(testAnalyticsBillScope())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(job.ID, func(current *AnalyticsBillJob) error {
+		current.State = analyticsBillStateRunning
+		current.Phase = "generating"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverAnalyticsBillJobs(store); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := store.Get(job.ID)
+	if !ok {
+		t.Fatal("recovered job missing")
+	}
+	if got.State != analyticsBillStatePending || got.Phase != "recovered" {
+		t.Fatalf("unexpected recovered state: %#v", got)
+	}
+}
