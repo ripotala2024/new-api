@@ -119,6 +119,9 @@ func (w *analyticsBillFileWriter) finish() (int64, string, error) {
 
 func (w *analyticsBillFileWriter) discard() {
 	_ = w.file.Close()
+	if w.budget != nil {
+		w.budget.release(w.bytes)
+	}
 }
 
 func NewAnalyticsBillRunner(store *Store, jobs *AnalyticsBillJobStore) (*AnalyticsBillRunner, error) {
