@@ -294,6 +294,9 @@ func validateAnalyticsBillScope(scope AnalyticsBillScope) error {
 }
 
 func analyticsBillScopeHash(scope AnalyticsBillScope) (string, error) {
+	// Confirmation is an execution permission, not part of the bill identity.
+	// The preview and the confirmed job must share the same condition hash.
+	scope.AllowIncomplete = false
 	data, err := json.Marshal(scope)
 	if err != nil {
 		return "", err
