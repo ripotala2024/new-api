@@ -10,8 +10,10 @@ type AnalyticsBillService struct {
 	Jobs   *AnalyticsBillJobStore
 	Runner *AnalyticsBillRunner
 
-	mu      sync.Mutex
-	running map[string]struct{}
+	ctx    context.Context
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	running map[string]context.CancelFunc
 }
 
 func NewAnalyticsBillService(store *Store) (*AnalyticsBillService, error) {
@@ -29,7 +31,11 @@ func NewAnalyticsBillService(store *Store) (*AnalyticsBillService, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &AnalyticsBillService{Jobs: jobs, Runner: runner, running: map[string]struct{}{}}, nil
+	ctx, cancel := context.WithCancel(context.Background())
+	return &AnalyticsBillService{
+		Jobs: jobs, Runner: runner, ctx: ctx, cancel: cancel,
+		running: map[string]context.CancelFunc{},
+	}, nil
 }
 
 func recoverAnalyticsBillJobs(jobs *AnalyticsBillJobStore) error {
@@ -53,7 +59,10 @@ func (s *AnalyticsBillService) CreateOrReuse(scope AnalyticsBillScope) (Analytic
 	return s.Jobs.CreateOrReuse(scope)
 }
 
-func (s *AnalyticsBillService) Start(ctx context.Context, jobID string) error {
+// Start detaches the worker from the request context. An HTTP client disconnect
+// must not cancel a durable export. The context argument remains for API
+// compatibility and is intentionally ignored.
+func (s *AnalyticsBillService) Start(_ context.Context, jobID string) error {
 	job, ok := s.Jobs.Get(jobID)
 	if !ok {
 		return ErrAnalyticsBillNotFound
@@ -66,29 +75,51 @@ func (s *AnalyticsBillService) Start(ctx context.Context, jobID string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	s.running[jobID] = struct{}{}
+	runCtx, cancel := context.WithCancel(s.ctx)
+	s.running[jobID] = cancel
 	s.mu.Unlock()
 	go func() {
 		defer func() {
+			cancel()
 			s.mu.Lock()
 			delete(s.running, jobID)
 			s.mu.Unlock()
 		}()
-		_ = s.Runner.Run(ctx, jobID)
+		_ = s.Runner.Run(runCtx, jobID)
 	}()
 	return nil
 }
 
 func (s *AnalyticsBillService) Cancel(jobID string) error {
-	return s.Jobs.Update(jobID, func(job *AnalyticsBillJob) error {
-		switch job.State {
-		case analyticsBillStatePending:
-			job.State, job.Phase = analyticsBillStateCanceled, "canceled"
+	job, ok := s.Jobs.Get(jobID)
+	if !ok {
+		return ErrAnalyticsBillNotFound
+	}
+	switch job.State {
+	case analyticsBillStatePending:
+		return s.Jobs.Update(jobID, func(current *AnalyticsBillJob) error {
+			if current.State != analyticsBillStatePending {
+				return ErrAnalyticsBillInvalid
+			}
+			current.State, current.Phase = analyticsBillStateCanceled, "canceled"
 			return nil
-		case analyticsBillStateRunning:
-			return errors.New("running bill export cancellation requires context cancellation")
-		default:
-			return ErrAnalyticsBillInvalid
+		})
+	case analyticsBillStateRunning:
+		s.mu.Lock()
+		cancel := s.running[jobID]
+		s.mu.Unlock()
+		if cancel == nil {
+			return errors.New("bill export worker is not running")
 		}
-	})
+		cancel()
+		return nil
+	default:
+		return ErrAnalyticsBillInvalid
+	}
+}
+
+// Close stops workers during a server shutdown. In-flight jobs are marked
+// canceled by the runner after their context observes cancellation.
+func (s *AnalyticsBillService) Close() {
+	s.cancel()
 }
