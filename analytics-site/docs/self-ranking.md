@@ -84,12 +84,13 @@ python3 analytics-site/qa/self-ranking-compare.py --ack isolated-test \\
 
 修复复用「开始批量导入/从头重新导入」，先确认维护窗口、停止业务写入，保持普通同步暂停、使用现有资源预算和持久化断点。旧行因 provenance 变化形成新的 row hash/revision；当前快照精确选择最新修订，变更日的排行及经营总览随原有导入流程重建，self 缓存因文件指纹变化而失效。旧快照仍保留。不要为使检查通过而删除无法匹配的旧行或伪造 NULL；需要从真实 PG 原始备份恢复后再重放。仅补建预聚合不能恢复旧请求身份。历史批量导入沿用现有行为（应用层 I/O 限速旁路，宿主硬限速与资源预算仍生效），不要在正常营业高峰直接运行。
 
-完成导入后对**同一账期和新快照**再次检查。页面结果随日期/快照变化标记过期。identity_complete 仅表示声明覆盖范围内的原始身份完整，不等于 PG 行数、账单金额、跨站授权或其他字段均正确；接口的 cutover_ready 始终为 false，不自动认证生产切流。继续使用原对照脚本验证整个固定账期（新接口快照在全部分页和 scope 之间必须保持不变，变动即失败）：
+完成导入后对**同一账期和新快照**再次检查。页面结果随日期/快照变化标记过期。identity_complete 仅表示声明覆盖范围内的原始身份完整，不等于 PG 行数、账单金额、跨站授权或其他字段均正确；接口的 cutover_ready 始终为 false，不自动认证生产切流。继续使用原对照脚本验证整个固定账期：全账期使用 limit=0 精确对照，分页只允许单个自然日，因此默认检查账期第一天的全部分页，也可重复指定 --page-date 选取账期内最多 31 天。新接口快照在全部分页和 scope 之间必须保持不变，变动即失败：
 
 ```bash
 python3 analytics-site/qa/self-ranking-compare.py --ack isolated-test \
   --old http://new-api-mirror:3000 --new http://analytics-site:3004 \
-  --from-date 2026-10-01 --to-date 2026-11-01 --page-size 50
+  --from-date 2026-10-01 --to-date 2026-11-01 --page-size 50 \
+  --page-date 2026-10-01 --page-date 2026-10-31
 ```
 
 旧的 --date 单日参数继续支持。对照使用相同测试账号的环境变量凭证；不要在 Portal 输入或保存客户凭证。真实数据对账、可信站点和留存检查、7/30 天性能压测及 Nginx 人工审批仍是独立门禁。任何失败都不得切流。

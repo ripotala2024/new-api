@@ -145,6 +145,7 @@ def main():
     ap.add_argument("--from-date", type=dt.date.fromisoformat, help="inclusive Shanghai start date")
     ap.add_argument("--to-date", type=dt.date.fromisoformat, help="exclusive Shanghai end date")
     ap.add_argument("--ack", choices=["isolated-test"], required=True)
+    ap.add_argument("--page-date", type=dt.date.fromisoformat, action="append", help="completed day inside the range; repeat to check more days (default: first day)")
     ap.add_argument("--page-size", type=int, default=50, choices=range(1,101), metavar="1..100")
     ap.add_argument("--max-pages", type=int, default=100)
     ap.add_argument("--timeout", type=int, default=35)
@@ -160,6 +161,9 @@ def main():
         ap.error("use 1..365 completed Shanghai days and bounded timeout/page count")
     if args.old == args.new:
         ap.error("old and new comparison origins must differ")
+    page_dates = sorted(set(args.page_date or [start]))
+    if len(page_dates)>31 or any(not start<=d<end for d in page_dates):
+        ap.error("select 1..31 pagination dates within the requested range")
     uid=os.environ.get("ANALYTICS_COMPARE_USER_ID","")
     auth=os.environ.get("ANALYTICS_COMPARE_AUTHORIZATION","")
     cookie=os.environ.get("ANALYTICS_COMPARE_COOKIE","")
@@ -190,15 +194,36 @@ def main():
             old_rows,new_rows=old["data"] or [],new["data"] or []
             sorted_quota(old_rows);sorted_quota(new_rows)
             equal_rows(old_rows,new_rows)
-            old_pages,old_page_ms,_=get_all_pages(args.old,params,headers,args)
-            new_pages,new_page_ms,snaps=get_all_pages(args.new,params,headers,args,require_snapshot=True)
-            if snaps != {snapshot}:
-                fail("new snapshot changed during pagination")
-            equal_rows(old_pages,new_pages)
-            equal_rows(old_rows,old_pages);equal_rows(new_rows,new_pages)
-            item.update(ok=True,groups=len(new_rows),old_unlimited_ms=old_ms,new_unlimited_ms=new_ms,
-                        old_pages_ms=old_page_ms,new_pages_ms=new_page_ms,
-                        snapshot_changed_during_pages=len(snaps|({snapshot} if snapshot else set()))>1)
+            item.update(groups=len(new_rows),old_unlimited_ms=old_ms,new_unlimited_ms=new_ms)
+            # The legacy paginated contract accepts only a single calendar
+            # day. Never send a multi-day pagination request or combine daily
+            # distinct/retry counts to simulate the full-period result.
+            checks=[]
+            item["pagination_checks"]=checks
+            for page_date in page_dates:
+                page_params=dict(params,start_date=page_date.isoformat(),end_date=page_date.isoformat())
+                if (end-start).days==1:
+                    day_old,day_new=old_rows,new_rows
+                else:
+                    day_old_obj,_,_=fetch(args.old,dict(page_params,limit=0),headers,args.timeout)
+                    day_new_obj,_,day_snapshot=fetch(args.new,dict(page_params,limit=0),headers,args.timeout)
+                    if day_snapshot != snapshot:
+                        fail("new snapshot changed before daily pagination")
+                    if set(day_old_obj)!=set(day_new_obj) or (day_old_obj["data"] is None)!=(day_new_obj["data"] is None):
+                        fail("daily response/null mismatch")
+                    day_old,day_new=day_old_obj["data"] or [],day_new_obj["data"] or []
+                    sorted_quota(day_old);sorted_quota(day_new)
+                    equal_rows(day_old,day_new)
+                old_pages,old_page_ms,_=get_all_pages(args.old,page_params,headers,args)
+                new_pages,new_page_ms,snaps=get_all_pages(args.new,page_params,headers,args,require_snapshot=True)
+                if snaps != {snapshot}:
+                    fail("new snapshot changed during pagination")
+                equal_rows(old_pages,new_pages)
+                equal_rows(day_old,old_pages);equal_rows(day_new,new_pages)
+                checks.append(dict(date=page_date.isoformat(),groups=len(day_new),old_pages_ms=old_page_ms,new_pages_ms=new_page_ms))
+            if len(checks)==1:
+                item.update(old_pages_ms=checks[0]["old_pages_ms"],new_pages_ms=checks[0]["new_pages_ms"])
+            item.update(ok=True,snapshot_changed_during_pages=False)
         except ComparisonError as exc:
             item.update(ok=False,reason=str(exc))
         except (KeyError,TypeError,ValueError,decimal.InvalidOperation):
