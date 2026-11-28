@@ -72,11 +72,12 @@ func(s *Server) waitAdminMaintenance(ctx context.Context)error{
  }
 }
 type warmTarget struct{q Query;shape string}
-func historicalDayQueries(m Manifest)[]Query{
+func historicalDayQueries(m Manifest)[]Query{return historicalDayQueriesLimit(m,60)}
+func historicalDayQueriesLimit(m Manifest,limit int)[]Query{
  out:=[]Query{}
  if m.ID==""||m.DataAsOf<=m.CoverageStart||m.Bulk!=nil{return out}
  end:=todayStart(time.Unix(m.DataAsOf,0))
- for i:=0;i<60;i++{
+ for i:=0;i<limit;i++{
   start:=end-86400
   if start<m.CoverageStart{break}
   out=append(out,Query{SnapshotID:m.ID,Category:"common",Start:start,End:end})
@@ -84,9 +85,10 @@ func historicalDayQueries(m Manifest)[]Query{
  }
  return out
 }
-func warmTargets(m Manifest,daily bool)[]warmTarget{
+func warmTargets(m Manifest,daily bool)[]warmTarget{return warmTargetsLimit(m,daily,60)}
+func warmTargetsLimit(m Manifest,daily bool,limit int)[]warmTarget{
  out:=[]warmTarget{}
- qs:=historicalDayQueries(m)
+ qs:=historicalDayQueriesLimit(m,limit)
  if !daily{
   qs=nil
   for _,preset:=range warmPresets{if q,e:=warmQuery(m,preset);e==nil{qs=append(qs,q)}}
@@ -124,7 +126,7 @@ func(s *Server) warmOne(ctx context.Context,m Manifest,targets []warmTarget,curs
  }
 }
 func(s *Server) warmDailyStatus(ctx context.Context,m Manifest)[]WarmState{
- days:=historicalDayQueries(m)
+ days:=historicalDayQueriesLimit(m,s.cache.Policy().WarmDays)
  result:=make([]WarmState,len(days))
  pipe:=s.cache.client.Pipeline()
  type stateReader struct{overview,rank func()int64}

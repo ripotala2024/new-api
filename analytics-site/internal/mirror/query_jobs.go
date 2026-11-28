@@ -343,7 +343,7 @@ func(s *Server) canAutoWarm(m Manifest)bool{
  st:=s.syncer.Status()
  // Bulk completion can warm the newly committed snapshot once even while
  // ordinary sync is intentionally paused. Do not warm an unfinished import.
- return m.ID==s.store.Current().ID&&m.Bulk==nil&&!st.Running&&(!st.Paused||st.Bulk.State=="success")&&s.jobs.Pending()==0&&(s.selfJobs==nil||s.selfJobs.Pending()==0)
+ return s.cache.Policy().AutoWarm&&m.ID==s.store.Current().ID&&m.Bulk==nil&&!st.Running&&(!st.Paused||st.Bulk.State=="success")&&s.jobs.Pending()==0&&(s.selfJobs==nil||s.selfJobs.Pending()==0)
 }
 var warmPresets=[]string{"today","yesterday","7d","30d","60d"}
 func warmQuery(m Manifest,preset string)(Query,error){

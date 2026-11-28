@@ -25,6 +25,7 @@ func (s *Server) setCurrency(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_CURRENCY_RATE")
 		return
 	}
+ if s.opt.Runtime!=nil{s.saveLegacyCurrency(w,r,cfg.Rate);return}
 	s.currencyMu.Lock()
 	if err := durableJSON(filepath.Join(s.store.Root, "currency.json"), cfg); err != nil {
 		s.currencyMu.Unlock()

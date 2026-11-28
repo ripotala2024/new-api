@@ -41,6 +41,10 @@ type Options struct {
  Embed EmbedConfig
  LogCompat LogCompatConfig
  RestoreControlDir string
+ Runtime *runtimeConfig
+ CachePolicy runtimeCachePolicy
+ CatchupBatch int
+ CatchupIO int64
 }
 
 func envInt(name string,fallback,min,max int)(int,error){return envIntFrom(os.Getenv,name,fallback,min,max)}
@@ -108,6 +112,9 @@ func readOptionsFrom(get func(string)string) (Options, error) {
  if err!=nil{return o,err}
  o.Embed,err=readEmbedConfigFrom(get,o.InsecureHTTP);if err!=nil{return o,err}
  o.LogCompat,err=readLogCompatConfigFrom(get,o.Mode,o.Source.LocalSite);if err!=nil{return o,err}
+ o.CachePolicy,err=readRuntimeCachePolicy(get);if err!=nil{return o,err}
+ o.CatchupBatch,err=envIntFrom(get,"ANALYTICS_CATCHUP_BATCH_SIZE",defaultBulkBatchSize,1,MaxBatchRows);if err!=nil{return o,err}
+ rate,err:=envIntFrom(get,"ANALYTICS_CATCHUP_IO_BYTES_PER_SEC",int(defaultCatchupIO),1000000,16000000);if err!=nil{return o,err};o.CatchupIO=int64(rate)
 	return o, nil
 }
 
@@ -145,6 +152,7 @@ type Server struct {
 
 func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, assets fs.FS) (*Server, error) {
 	s := &Server{opt: o, rate: o.Currency.Rate, store: store, syncer: syncer, cache: cache, queries: map[string]storedQuery{}, warm: make(chan Manifest, 1), mux: http.NewServeMux(), jobContext: context.Background()}
+ if o.Runtime==nil{
 	if b, e := os.ReadFile(filepath.Join(store.Root, "currency.json")); e == nil {
 		var cfg displayCurrency
 		if json.Unmarshal(b, &cfg) != nil || !validRate(cfg.Rate) {
@@ -154,6 +162,8 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return nil, e
 	}
+ }
+ if cache!=nil&&o.CachePolicy.HistoryTTL>0{cache.setPolicy(o.CachePolicy)}
 	if _, e := rand.Read(s.secret[:]); e != nil {
 		return nil, e
 	}
@@ -325,6 +335,10 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("GET "+apiPrefix+"/queries/{id}/{operation}", s.auth(s.query))
 	m.HandleFunc("POST "+apiPrefix+"/admin/sync", s.auth(s.syncAction))
 	m.HandleFunc("PUT "+apiPrefix+"/admin/settings", s.auth(s.settings))
+ m.HandleFunc("GET "+apiPrefix+"/admin/config",s.auth(s.runtimeConfigView))
+ m.HandleFunc("POST "+apiPrefix+"/admin/config/preview",s.auth(s.runtimeConfigPreview))
+ m.HandleFunc("POST "+apiPrefix+"/admin/config/test",s.auth(s.runtimeConfigTest))
+ m.HandleFunc("PUT "+apiPrefix+"/admin/config",s.auth(s.runtimeConfigSave))
 	m.HandleFunc("PUT "+apiPrefix+"/admin/currency", s.auth(s.setCurrency))
 	m.HandleFunc("POST "+apiPrefix+"/admin/verify", s.auth(s.verify))
 	m.HandleFunc("POST "+apiPrefix+"/admin/rollback", s.auth(s.rollback))
@@ -362,7 +376,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if m.DataAsOf > 0 {
 		lag = time.Now().Unix() - m.DataAsOf
 	}
-	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "customer_api":s.customerLaneStatus(m), "redis": s.cache.Diagnostics(ctx), "resource": resource, "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "backup": map[string]any{"target": s.opt.Backup.Target, "last": s.store.LastBackup()}, "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
+	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "customer_api":s.customerLaneStatus(m), "redis": s.cache.Diagnostics(ctx), "resource": resource, "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "catchup_defaults":map[string]any{"batch_size":s.defaultCatchupBatch(),"io_bytes_per_second":s.defaultCatchupRate()}, "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "backup": map[string]any{"target": s.opt.Backup.Target, "last": s.store.LastBackup()}, "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
 }
 func (s *Server) backupList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"target": s.opt.Backup.Target, "records": s.store.BackupRecords()})
@@ -790,6 +804,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg=cfg.WithDefaults()
+ if s.opt.Runtime!=nil{s.saveLegacySettings(w,r,cfg);return}
 	if e:=s.syncer.SaveConfig(cfg);e!=nil{
 		switch{case errors.Is(e,errBulkBusy):fail(w,409,"SYNC_BUSY");case errors.Is(e,errEngineBudget):fail(w,400,"UNSAFE_ENGINE_BUDGET");default:fail(w,500,"SETTINGS_PERSIST_FAILED")}
 		return
@@ -858,13 +873,22 @@ func (s *Server) runWarm(ctx context.Context) {
  for {
   select{case <-ctx.Done():return;case <-s.warm:case <-ticker.C:}
   m:=s.store.Current()
-  s.warmOne(ctx,m,warmTargets(m,true),&daily)
+  policy:=s.cache.Policy()
+  if !policy.AutoWarm{continue}
+  s.warmOne(ctx,m,warmTargetsLimit(m,true,policy.WarmDays),&daily)
   m=s.store.Current()
-  s.warmOne(ctx,m,warmTargets(m,false),&rolling)
+  s.warmOne(ctx,m,warmTargetsLimit(m,false,policy.WarmDays),&rolling)
  }
 }
-func Serve(cfg config.Config, assets fs.FS) error {
-	o, e := ReadOptions()
+func Serve(cfg config.Config,assets fs.FS)error{return serveRuntime(cfg,assets,nil)}
+func ServeManaged(assets fs.FS)error{
+ rc,unlock,e:=openRuntimeConfig();if e!=nil{return e};defer unlock()
+ return serveRuntime(config.Config{},assets,rc)
+}
+func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig)error{
+ get:=os.Getenv
+ if rc!=nil{get=valueGetter(rc.active)}
+ o,e:=readOptionsFrom(get)
 	if e != nil {
 		return e
 	}
@@ -910,6 +934,13 @@ func Serve(cfg config.Config, assets fs.FS) error {
 		}
   if e=persistSourceSite(root,o.Source.LocalSite);e!=nil{return e}
 	}
+ if rc!=nil{
+  if e=rc.migrateLegacy(root);e!=nil{return e}
+  get=valueGetter(rc.active)
+  o,e=readOptionsFrom(get);if e!=nil{return e}
+  o.Root=root;o.RestoreControlDir=control;o.Runtime=rc
+  cfg,e=config.LoadFrom(valueLookup(rc.active));if e!=nil{return e}
+ }else{
 	settingsPath := filepath.Join(root, "settings.json")
 	if b, e := os.ReadFile(settingsPath); e == nil {
 		if e = json.Unmarshal(b, &cfg); e != nil || cfg.Validate() != nil {
@@ -918,6 +949,7 @@ func Serve(cfg config.Config, assets fs.FS) error {
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return e
 	}
+ }
 	cfg=cfg.WithDefaults()
 	if e=validateEngineBudget(configBudget(cfg),resourceSample());e!=nil{return e}
 	start := todayStart(time.Now()) - int64(o.InitialDays-1)*86400
@@ -932,7 +964,7 @@ func Serve(cfg config.Config, assets fs.FS) error {
 	}
 	defer cache.Close()
 	syncer := NewSyncer(store, o.Source, cfg, o.HistoryDays)
- if o.Mode=="mirror"&&os.Getenv("ANALYTICS_START_PAUSED")=="1"{syncer.Pause(true)}
+ if o.Mode=="mirror"&&get("ANALYTICS_START_PAUSED")=="1"{syncer.Pause(true)}
 	if o.Mode == "demo" {
 		if _, e = SeedDemo(ctx, store); e != nil {
 			return e

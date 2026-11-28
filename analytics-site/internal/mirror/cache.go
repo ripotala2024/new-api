@@ -22,6 +22,7 @@ type ResultCache struct{
  infoMu sync.Mutex
  info RedisInstanceInfo
  infoAttempt time.Time
+ policy atomic.Pointer[runtimeCachePolicy]
 }
 func NewResultCache(ctx context.Context,url,namespace string)(*ResultCache,error){
  if url==""||namespace==""{return nil,errors.New("Redis URL and isolated cache namespace required")}
@@ -39,9 +40,15 @@ func(c *ResultCache) key(q Query,shape string)string{
  b,_:=json.Marshal(struct{Q Query;Rule,Scope,Shape string}{q,RuleVersion,"admin-v1",shape});h:=sha256.Sum256(b);return c.prefix+hex.EncodeToString(h[:])
 }
 
-func adminResultTTL(q Query,shape string)time.Duration{
- if strings.HasPrefix(q.SnapshotID,"admin-window-v3-")&&shape!="statistics-recent"&&q.End<=todayStart(time.Now()){return 7*24*time.Hour}
- return 10*time.Minute
+func(c *ResultCache) Policy()runtimeCachePolicy{
+ if c!=nil{if p:=c.policy.Load();p!=nil{return *p}}
+ return defaultRuntimeCachePolicy()
+}
+func(c *ResultCache) setPolicy(p runtimeCachePolicy){c.policy.Store(&p)}
+func(c *ResultCache) resultTTL(q Query,shape string)time.Duration{
+ p:=c.Policy()
+ if strings.HasPrefix(q.SnapshotID,"admin-window-v3-")&&shape!="statistics-recent"&&q.End<=todayStart(time.Now()){return time.Duration(p.HistoryTTL)*time.Second}
+ return time.Duration(p.RollingTTL)*time.Second
 }
 
 // getCached performs only the Redis lookup portion of getDirect.  It is used
@@ -76,7 +83,7 @@ func(c *ResultCache) getDirect(ctx context.Context,q Query,shape string,fn func(
  v,e:=fn(ctx);if e!=nil{return nil,e}
  if e=ctx.Err();e!=nil{return nil,e}
  b,e:=marshalCacheResult(shape,v);if e!=nil{return nil,e}
- if e=c.client.Set(ctx,key,b,adminResultTTL(q,shape)).Err();e!=nil{c.failures.Add(1)}
+ if e=c.client.Set(ctx,key,b,c.resultTTL(q,shape)).Err();e!=nil{c.failures.Add(1)}
  return b,nil
 }
 func(c *ResultCache) Get(ctx context.Context,q Query,shape string,fn func(context.Context)(any,error))([]byte,error){
@@ -90,7 +97,7 @@ func(c *ResultCache) Get(ctx context.Context,q Query,shape string,fn func(contex
   if b,ok,_:=c.getCached(job,q,shape);ok{return b,nil}
   v,e:=fn(job);if e!=nil{return nil,e}
   b,e:=marshalCacheResult(shape,v);if e!=nil{return nil,e}
-  if e=c.client.Set(job,key,b,adminResultTTL(q,shape)).Err();e!=nil{c.failures.Add(1)}
+  if e=c.client.Set(job,key,b,c.resultTTL(q,shape)).Err();e!=nil{c.failures.Add(1)}
   return b,nil
  })
  select{case <-ctx.Done():return nil,ctx.Err();case r:=<-result:if r.Err!=nil{return nil,r.Err};return r.Val.([]byte),nil}

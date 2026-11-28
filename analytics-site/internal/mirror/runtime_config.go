@@ -46,6 +46,7 @@ type runtimeConfig struct{
  active map[string]string
  activeVersion uint64
  exists bool
+ broken bool
 }
 func cloneValues(v map[string]string)map[string]string{out:=map[string]string{};for k,x:=range v{out[k]=x};return out}
 func configDirFromEnv()(string,error){
@@ -136,7 +137,7 @@ func(c *runtimeConfig) persist(next runtimeState)error{
   envelope.Plain=&next
  }
  b,e:=json.Marshal(envelope);if e!=nil||len(b)>runtimeConfigMax/2{return errors.New("configuration history exceeds size budget")}
- if e=durableJSON(filepath.Join(c.dir,runtimeConfigName),envelope);e!=nil{return errors.New("runtime configuration persist failed; check disk and restart to verify")}
+ if e=durableJSON(filepath.Join(c.dir,runtimeConfigName),envelope);e!=nil{c.broken=true;return errors.New("runtime configuration persist failed; check disk and restart to verify")}
  c.state=next;c.exists=true;return nil
 }
 func(c *runtimeConfig) next(values map[string]string)runtimeState{
@@ -145,6 +146,7 @@ func(c *runtimeConfig) next(values map[string]string)runtimeState{
  return runtimeState{Current:runtimeRevision{Version:c.state.Current.Version+1,At:time.Now().Unix(),Values:cloneValues(values)},History:history}
 }
 func(c *runtimeConfig) candidate(expected uint64,changes map[string]*string,restore *uint64)(map[string]string,error){
+ if c.broken{return nil,errors.New("CONFIG_RESTART_REQUIRED")}
  if expected!=c.state.Current.Version{return nil,errors.New("CONFIG_REVISION_CONFLICT")}
  values:=cloneValues(c.state.Current.Values)
  if restore!=nil{

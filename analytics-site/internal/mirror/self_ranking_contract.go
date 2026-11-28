@@ -20,6 +20,7 @@ type SelfRankingConfig struct{
  Location *time.Location
  MaxLagSeconds int
  Budget EngineBudget
+ HTTPConcurrency,ColdConcurrency,TimeoutSeconds int
 }
 func readSelfRankingConfig(mode,localSite string)(SelfRankingConfig,error){return readSelfRankingConfigFrom(os.Getenv,mode,localSite)}
 func readSelfRankingConfigFrom(get func(string)string,mode,localSite string)(c SelfRankingConfig,err error){
@@ -46,6 +47,10 @@ func readSelfRankingConfigFrom(get func(string)string,mode,localSite string)(c S
  c.Budget.MemoryMB,err=envIntFrom(get,"ANALYTICS_SELF_RANKING_MEMORY_MB",128,128,512);if err!=nil{return c,err}
  c.Budget.SpillMB,err=envIntFrom(get,"ANALYTICS_SELF_RANKING_SPILL_MB",256,256,8192);if err!=nil{return c,err}
  c.Budget.Threads=1
+ c.HTTPConcurrency,err=envIntFrom(get,"ANALYTICS_SELF_RANKING_HTTP_CONCURRENCY",16,1,64);if err!=nil{return c,err}
+ c.ColdConcurrency,err=envIntFrom(get,"ANALYTICS_SELF_RANKING_COLD_CONCURRENCY",2,1,4);if err!=nil{return c,err}
+ c.TimeoutSeconds,err=envIntFrom(get,"ANALYTICS_SELF_RANKING_TIMEOUT_SECONDS",25,5,60);if err!=nil{return c,err}
+ if c.ColdConcurrency>c.HTTPConcurrency{return c,errors.New("cold concurrency exceeds HTTP concurrency")}
  return c,nil
 }
 func selfAuthURL(origin string)(string,error){

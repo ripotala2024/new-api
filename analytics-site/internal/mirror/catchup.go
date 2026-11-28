@@ -41,14 +41,16 @@ type catchupRequest struct{
  AutoResume *bool `json:"auto_resume,omitempty"`
 }
 
+func(s *Server) defaultCatchupRate()int64{if s.opt.CatchupIO>0{return s.opt.CatchupIO};return defaultCatchupIO}
+func(s *Server) defaultCatchupBatch()int{if s.opt.CatchupBatch>0{return s.opt.CatchupBatch};return defaultBulkBatchSize}
 func (s *Server) startCatchup(w http.ResponseWriter,r *http.Request){
  if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
  if s.opt.Mode!="mirror"{fail(w,409,"DEMO_HAS_NO_PG_SYNC");return}
  var body catchupRequest
  if decode(w,r,&body)!=nil{fail(w,400,"INVALID_BULK_IMPORT");return}
  m:=s.store.Current()
- opt:=bulkRunOptions{Catchup:true,ExpectedSnapshot:m.ID,IOBytesPerSecond:defaultCatchupIO,AutoResume:true,Budget:body.Resources,ResumeID:body.ResumeID,onReserved:s.jobs.stopWarm}
- batch:=defaultBulkBatchSize
+ opt:=bulkRunOptions{Catchup:true,ExpectedSnapshot:m.ID,IOBytesPerSecond:s.defaultCatchupRate(),AutoResume:true,Budget:body.Resources,ResumeID:body.ResumeID,onReserved:s.jobs.stopWarm}
+ batch:=s.defaultCatchupBatch()
  var from,to int64
  if body.ResumeID!=""{
   cp:=m.Bulk

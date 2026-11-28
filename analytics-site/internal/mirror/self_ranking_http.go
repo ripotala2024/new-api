@@ -27,6 +27,8 @@ type selfRankingService struct{
 }
 func newSelfRankingService(c SelfRankingConfig,mode string,source Source)(*selfRankingService,error){
  if mode!="mirror"||c.Location==nil||c.SourceFrom<946684800||len(c.TrustedSites)==0||c.MaxLagSeconds<=0{return nil,errors.New("invalid self ranking configuration")}
+ if c.HTTPConcurrency==0{c.HTTPConcurrency=16};if c.ColdConcurrency==0{c.ColdConcurrency=2};if c.TimeoutSeconds==0{c.TimeoutSeconds=int(selfJobTimeout/time.Second)}
+ if c.HTTPConcurrency<1||c.HTTPConcurrency>64||c.ColdConcurrency<1||c.ColdConcurrency>4||c.ColdConcurrency>c.HTTPConcurrency||c.TimeoutSeconds<5||c.TimeoutSeconds>60{return nil,errors.New("invalid customer query limits")}
  endpoint,e:=selfAuthURL(c.AuthOrigin);if e!=nil{return nil,e}
  sourceID,e:=source.Identity();if e!=nil{return nil,e}
  // Separate all user-scoped keys from Portal keys, and from another source,
@@ -34,7 +36,7 @@ func newSelfRankingService(c SelfRankingConfig,mode string,source Source)(*selfR
  raw,_:=json.Marshal(struct{Source,Origin,Zone string;Floor int64;Sites []string}{sourceID,c.AuthOrigin,c.Location.String(),c.SourceFrom,c.TrustedSites})
  hash:=sha256.Sum256(raw)
  transport:=&http.Transport{Proxy:nil,DialContext:(&net.Dialer{Timeout:2*time.Second}).DialContext,TLSHandshakeTimeout:2*time.Second,ResponseHeaderTimeout:4*time.Second,IdleConnTimeout:45*time.Second,MaxIdleConnsPerHost:8,MaxConnsPerHost:8}
- return &selfRankingService{cfg:c,authURL:endpoint,identity:hex.EncodeToString(hash[:]),client:&http.Client{Transport:transport,Timeout:5*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}},gate:make(chan struct{},16),coldGate:make(chan struct{},2)},nil
+ return &selfRankingService{cfg:c,authURL:endpoint,identity:hex.EncodeToString(hash[:]),client:&http.Client{Transport:transport,Timeout:5*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}},gate:make(chan struct{},c.HTTPConcurrency),coldGate:make(chan struct{},c.ColdConcurrency)},nil
 }
 type selfAuthResult struct{
  Success bool `json:"success"`
@@ -109,7 +111,7 @@ func(s *Server) selfCached(ctx context.Context,q Query,full,page string,p selfRe
 }
 func(s *Server) selfCacheSet(ctx context.Context,q Query,shape string,result selfRankResult){
  raw,e:=json.Marshal(result);if e!=nil||len(raw)>maxCacheResultBytes-1024||ctx.Err()!=nil{return}
- if e=s.cache.client.Set(ctx,s.cache.key(q,shape),raw,5*time.Minute).Err();e!=nil{s.cache.failures.Add(1)}
+ if e=s.cache.client.Set(ctx,s.cache.key(q,shape),raw,time.Duration(s.cache.Policy().SelfTTL)*time.Second).Err();e!=nil{s.cache.failures.Add(1)}
 }
 func(s *Server) serveSelfRanking(w http.ResponseWriter,r *http.Request){
  a:=s.selfRanking
@@ -117,7 +119,7 @@ func(s *Server) serveSelfRanking(w http.ResponseWriter,r *http.Request){
  // Bound the number of authenticated HTTP waiters separately from the
  // shared heavy-query gate. This endpoint never opens a PG log connection.
  select{case a.gate<-struct{}{}:defer func(){<-a.gate}();default:selfFail(w,429,"ranking query is busy, please try again later");return}
- ctx,cancel:=context.WithTimeout(r.Context(),30*time.Second);defer cancel()
+ ctx,cancel:=context.WithTimeout(r.Context(),time.Duration(a.cfg.TimeoutSeconds+5)*time.Second);defer cancel()
  r=r.WithContext(ctx)
  userID,ok:=a.authenticate(w,r);if !ok{return}
  now:=time.Now().In(a.cfg.Location)
@@ -138,7 +140,7 @@ func(s *Server) serveSelfRanking(w http.ResponseWriter,r *http.Request){
  // Independent customer queue and immutable read-only DuckDB lane.
  // Cold queries yield during exclusive maintenance; cache hits need no engine.
  stopWarm:=s.jobs.beginForeground();defer stopWarm()
- job,e:=s.selfJobs.StartWaiting(s.jobContext,s.cache.key(cacheQuery,pageShape),"self-ranking",m.ID,selfJobTimeout,func(work context.Context)(json.RawMessage,error){
+ job,e:=s.selfJobs.StartWaiting(s.jobContext,s.cache.key(cacheQuery,pageShape),"self-ranking",m.ID,time.Duration(a.cfg.TimeoutSeconds)*time.Second,func(work context.Context)(json.RawMessage,error){
   if result,ok:=s.selfCached(work,cacheQuery,fullShape,pageShape,p);ok{return json.Marshal(result)}
   st:=s.syncer.Status();if customerMaintenance(st){return nil,errBulkBusy}
   full,result,e:=s.selfStore.selfRank(work,m,q,userID,a.cfg.TrustedSites,p)
