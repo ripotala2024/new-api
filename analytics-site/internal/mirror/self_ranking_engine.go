@@ -27,7 +27,7 @@ func(s *Store) selfRankInputs(m Manifest,q Query,userID int64)[]selfRankInput{
   k,d,ok:=pathKindDay(file.Path);if !ok||d<day(q.Start)||d>day(q.End-1){continue}
   if k=="common"{facts[d]+=file.Rows}else if k=="rank-state"{
    states[d]=append(states[d],quote(filepath.Join(s.Root,file.Path)))
-   if !strings.HasPrefix(filepath.Base(file.Path),"state-v2-"){oldState[d]=true}
+   if !strings.HasPrefix(filepath.Base(file.Path),"state-v2-")&&!strings.HasPrefix(filepath.Base(file.Path),"state-v3-"){oldState[d]=true}
   }
  }
  dates:=[]string{};for d:=range facts{dates=append(dates,d)};sort.Strings(dates)

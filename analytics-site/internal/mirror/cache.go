@@ -40,7 +40,7 @@ func(c *ResultCache) key(q Query,shape string)string{
 }
 
 func adminResultTTL(q Query,shape string)time.Duration{
- if strings.HasPrefix(q.SnapshotID,"admin-window-v2-")&&shape!="statistics-recent"&&q.End<=todayStart(time.Now()){return 7*24*time.Hour}
+ if strings.HasPrefix(q.SnapshotID,"admin-window-v3-")&&shape!="statistics-recent"&&q.End<=todayStart(time.Now()){return 7*24*time.Hour}
  return 10*time.Minute
 }
 

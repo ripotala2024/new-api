@@ -19,10 +19,10 @@ const metricsSQL="CAST(coalesce(sum(quota),0) AS BIGINT) AS quota,coalesce(sum(o
 func referenceRankFromWindow(ctx context.Context,db *sql.DB,dim string,limit,offset int,tokenID int64)(RankPage,error){
  keys,ok:=groupKeys[dim];if !ok||limit<1||limit>200||offset<0||offset>100000{return RankPage{},errors.New("invalid ranking page")}
  where:="";args:=[]any{};if dim=="token-model"{if tokenID<=0{return RankPage{},errors.New("token id required")};where=" WHERE token_id=?";args=append(args,tokenID)}
- query:="SELECT *,count(*) OVER() AS total_rows FROM (SELECT "+keys+","+metricsSQL+" FROM ranking_window"+where+" GROUP BY "+keys+") ORDER BY quota DESC,"+keys+" LIMIT ? OFFSET ?"
+ query:="SELECT *,count(*) OVER() AS total_rows FROM (SELECT "+keys+","+metricsSQL+","+cacheUsageSums("")+" FROM ranking_window"+where+" GROUP BY "+keys+") ORDER BY quota DESC,"+keys+" LIMIT ? OFFSET ?"
  rows,e:=selectRecords(ctx,db,query,limit,append(args,limit,offset)...);if e!=nil{return RankPage{},e}
  result:=RankPage{Items:rows};if len(rows)>0{result.Total=intValue(rows[0]["total_rows"])}
- for _,r:=range rows{delete(r,"total_rows");n:=floatValue(r["request_count"]);r["error_rate"]=float64(0);if n>0{r["error_rate"]=floatValue(r["error_count"])/n}}
+ for _,r:=range rows{delete(r,"total_rows");n:=floatValue(r["request_count"]);r["error_rate"]=float64(0);if n>0{r["error_rate"]=floatValue(r["error_count"])/n};applyCacheRates(r)}
  return result,nil
 }
 

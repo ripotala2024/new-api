@@ -19,15 +19,16 @@ import (
 // exact (not sketches or daily percentile averages); repeated equal rows are
 // collapsed with a multiplicity. No IP/detail/UA/receipt payload in this state.
 const overviewKeys = "request_key,username,token_name,group_name,model_name,channel_id,type,is_stream,stream_error,status_code,use_time,frt_ms"
-const overviewSums = "quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens"
+const overviewRawSums = "quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens"
+const overviewSums = overviewRawSums+","+cacheUsageColumns
 const overviewColumns = overviewKeys+","+overviewSums+",samples"
-const overviewProjection = "site,source_id,created_at,request_id,username,token_name,group_name,model_name,channel_id,type,is_stream,stream_error,status_code,use_time,frt_ms,"+overviewSums
+const overviewProjection = "site,source_id,created_at,request_id,username,token_name,group_name,model_name,channel_id,type,is_stream,stream_error,status_code,use_time,frt_ms,"+overviewRawSums+",detail"
 const overviewWindowColumns = "request_key,type,is_stream,stream_error,status_code,use_time,frt_ms,"+overviewSums+",samples"
 
 func overviewSelect(base,predicate string)string{
  sums:=[]string{}
  for _,k:=range strings.Split(overviewSums,","){sums=append(sums,"CAST(coalesce(sum("+k+"),0) AS BIGINT) AS "+k)}
- return "SELECT "+overviewKeys+","+strings.Join(sums,",")+",count(*) AS samples FROM (SELECT *, "+requestKey+" AS request_key FROM "+base+" WHERE type<>7"+predicate+") GROUP BY "+overviewKeys
+ return "SELECT "+overviewKeys+","+strings.Join(sums,",")+",count(*) AS samples FROM (SELECT *, "+requestKey+" AS request_key FROM "+cacheUsageRows(base)+" WHERE type<>7"+predicate+") GROUP BY "+overviewKeys
 }
 
 func removeOverviewDay(m *Manifest,d string){
@@ -52,7 +53,7 @@ func derivedCoverage(m Manifest,from,to int64)DerivedCoverage{
   switch k{case "common":facts[d]=true;case "rank-state":rank[d]=true;case "overview-state":overview[d]=true}
  }
  out:=DerivedCoverage{FactDays:len(facts),Missing:[]string{}}
- for d:=range facts{if rank[d]{out.RankDays++};if overview[d]{out.OverviewDays++};if !rank[d]||!overview[d]{out.Missing=append(out.Missing,d)}}
+ for d:=range facts{rank[d]=hasCurrentDerivedDay(m,"rank-state",d);overview[d]=hasCurrentDerivedDay(m,"overview-state",d);if rank[d]{out.RankDays++};if overview[d]{out.OverviewDays++};if !rank[d]||!overview[d]{out.Missing=append(out.Missing,d)}}
  sort.Strings(out.Missing)
  return out
 }
@@ -70,7 +71,7 @@ func(s *Store) buildOverviewDay(ctx context.Context,db *sql.DB,m *Manifest,d str
   if e:=ctx.Err();e!=nil{return e}
   if e:=checkFree(s.Root);e!=nil{return e}
   base:=s.projectedRelation(*m,"common",dt.Unix(),dt.Unix()+86400,false,n,b,overviewProjection)
-  rel:=filepath.Join("immutable",m.ID,"overview-state",d,fmt.Sprintf("state-%04d-%04d.parquet",n,b))
+  rel:=filepath.Join("immutable",m.ID,"overview-state",d,fmt.Sprintf("state-v2-%04d-%04d.parquet",n,b))
   path:=filepath.Join(s.Root,rel)
   if e:=os.MkdirAll(filepath.Dir(path),0700);e!=nil{return e}
   write:=func()(snapshot.File,error){
@@ -111,7 +112,7 @@ func(s *Store) overviewDays(m Manifest,q Query)[]overviewDay{
   dt,e:=time.ParseInLocation("2006-01-02",d,tz);if e!=nil{continue}
   left,right:=dt.Unix(),dt.Unix()+86400
   v:=overviewDay{day:d,left:left,right:right,physical:facts[d]}
-  if q.Start<=left&&q.End>=right{v.paths=states[d]}
+  if q.Start<=left&&q.End>=right&&hasCurrentDerivedDay(m,"overview-state",d){v.paths=states[d]}
   if q.Start>v.left{v.left=q.Start};if q.End<v.right{v.right=q.End}
   out=append(out,v)
  }
@@ -184,7 +185,7 @@ func(s *Store) statistics(ctx context.Context,m Manifest,q Query,includeRecent b
    parts=append(parts,"CAST(coalesce(sum(samples) FILTER(WHERE "+v.filter+"),0) AS BIGINT) AS "+v.key)
   }
   rows,e:=selectRecords(ctx,db,"SELECT "+strings.Join(parts,",")+" FROM overview_window",1);if e!=nil{return fmt.Errorf("overview sums: %w",e)}
-  out=rows[0]
+  out=rows[0];applyCacheRates(out)
   // Exact distincts across day and event shards. All instances of a request
   // hash into the same bucket. Adaptive splitting is only for resource errors.
   var count,total,failed int64

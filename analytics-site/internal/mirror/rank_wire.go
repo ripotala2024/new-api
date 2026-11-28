@@ -22,7 +22,7 @@ func rankWireJSON(shape string,b []byte)([]byte,error){
  var payload map[string]any
  if e:=dec.Decode(&payload);e!=nil{return nil,e}
  if payload==nil{return nil,errors.New("invalid rank payload")}
- fields:=strings.Split(rankIntegers+",user_id,token_id,channel_id",",")
+ fields:=strings.Split(rankIntegers+","+cacheUsageColumns+",user_id,token_id,channel_id",",")
  changed:=false
  protect:=func(row map[string]any,key string){
   num,ok:=row[key].(json.Number);if !ok{return}

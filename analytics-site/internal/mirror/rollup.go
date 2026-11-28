@@ -15,6 +15,8 @@ import(
 const stateKeys="request_key,missing,user_id,username,token_id,token_name,group_name,model_name,channel_id,channel_name"
 const stateMetrics="quota,original_quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens,use_time_sum,use_time_count,local_errors,has_success"
 const stateColumns=stateKeys+","+stateMetrics
+const adminRankColumns=stateColumns+","+cacheUsageColumns
+const storedRankColumns=legacyRankColumns+","+cacheUsageColumns
 const rankProjection="site,source_id,created_at,request_id,user_id,username,token_id,token_name,group_name,model_name,channel_id,channel_name,type,quota,original_quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens,use_time"
 
 // The finest exact merge grain is request identity plus the complete dimension
@@ -26,12 +28,18 @@ func stateSelect(base,predicate string)string{
 func legacyStateSelect(base,predicate string)string{
  return stateSelectWithKeys(base,predicate,","+legacyRankKeys,","+legacyProjection)
 }
-func stateSelectWithKeys(base,predicate,extraKeys,extraProjection string)string{
+func stateSelectWithKeys(base,predicate,extraKeys,extraProjection string)string{return stateSelectMetrics(base,predicate,extraKeys,extraProjection,false)}
+func adminRankStateSelect(base,predicate string,legacy bool)string{
+ if legacy{return stateSelectMetrics(cacheUsageRows(base),predicate,","+legacyRankKeys,","+legacyProjection,true)}
+ return stateSelectMetrics(cacheUsageRows(base),predicate,"","",true)
+}
+func stateSelectMetrics(base,predicate,extraKeys,extraProjection string,includeCache bool)string{
  sums:=[]string{}
  for _,key:=range []string{"quota","prompt_tokens","completion_tokens","cache_tokens","cache_creation_tokens"}{
   expr:="sum("+key+")";if key=="quota"{expr+=" FILTER(WHERE type=2)"}
   sums=append(sums,"CAST(coalesce("+expr+",0) AS BIGINT) AS "+key)
  }
+ if includeCache{sums=append(sums,cacheUsageSums(""))}
  return "SELECT "+stateKeys+extraKeys+","+strings.Join(sums,",")+",coalesce(sum(original_quota) FILTER(WHERE type=2),0) AS original_quota,coalesce(sum(use_time),0) AS use_time_sum,count(use_time) AS use_time_count,count(*) FILTER(WHERE type=5) AS local_errors,bool_or(type=2) AS has_success FROM (SELECT *,"+requestKey+" AS request_key,coalesce(trim(request_id),'')='' AS missing"+extraProjection+" FROM "+base+" WHERE type IN(2,5)"+predicate+") GROUP BY "+stateKeys+extraKeys
 }
 // Each event identity stays in one shard before revision selection. The
@@ -60,15 +68,15 @@ func(s *Store) buildDayStateParts(ctx context.Context,db *sql.DB,m *Manifest,day
   if e:=ctx.Err();e!=nil{return e}
   if e:=checkFree(s.Root);e!=nil{return e}
   base:=s.projectedRelation(*m,"common",dt.Unix(),dt.AddDate(0,0,1).Unix(),false,n,b,rankProjection+",detail")
-  rel:=filepath.Join("immutable",m.ID,"rank-state",dayString,fmt.Sprintf("state-v2-%04d-%04d.parquet",n,b))
+  rel:=filepath.Join("immutable",m.ID,"rank-state",dayString,fmt.Sprintf("state-v3-%04d-%04d.parquet",n,b))
   path:=filepath.Join(s.Root,rel)
   if e:=os.MkdirAll(filepath.Dir(path),0700);e!=nil{return e}
   write:=func()(snapshot.File,error){
-   if _,e:=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE day_rank_state AS SELECT "+legacyRankColumns+" FROM ("+legacyStateSelect(base,"")+")");e!=nil{return snapshot.File{},e}
+   if _,e:=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE day_rank_state AS SELECT "+storedRankColumns+" FROM ("+adminRankStateSelect(base,"",true)+")");e!=nil{return snapshot.File{},e}
    var rows int64
    if e:=db.QueryRowContext(ctx,"SELECT count(*) FROM day_rank_state").Scan(&rows);e!=nil{return snapshot.File{},e}
    if _,e:=db.ExecContext(ctx,"COPY (SELECT * FROM day_rank_state ORDER BY request_key) TO "+quote(path)+" (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 16384)");e!=nil{return snapshot.File{},e}
-   if e:=verifyParquet(ctx,db,"day_rank_state",path,legacyRankColumns,stateKeys+","+legacyRankKeys,rows);e!=nil{return snapshot.File{},e}
+   if e:=verifyParquet(ctx,db,"day_rank_state",path,storedRankColumns,stateKeys+","+legacyRankKeys,rows);e!=nil{return snapshot.File{},e}
    digest,e:=snapshot.Digest(path);if e!=nil{return snapshot.File{},e};return snapshot.File{Path:rel,SHA256:digest,Rows:rows},nil
   }
   file,err:=write()
@@ -98,13 +106,13 @@ func(s *Store) rankInput(m Manifest,q Query)(string,int,int){
  for _,d:=range keys{
   dt,e:=time.ParseInLocation("2006-01-02",d,tz);if e!=nil{continue}
   left,right:=dt.Unix(),dt.AddDate(0,0,1).Unix()
-  if q.Start<=left&&q.End>=right&&len(stateDays[d])>0{for _,path:=range stateDays[d]{rollupPaths=append(rollupPaths,quote(filepath.Join(s.Root,path)))};continue}
+  if q.Start<=left&&q.End>=right&&hasCurrentDerivedDay(m,"rank-state",d){for _,path:=range stateDays[d]{rollupPaths=append(rollupPaths,quote(filepath.Join(s.Root,path)))};continue}
   if q.Start>left{left=q.Start};if q.End<right{right=q.End}
   base:=s.relation(m,"common",left,right,false)
-  parts=append(parts,"SELECT "+stateColumns+" FROM ("+stateSelect(base,fmt.Sprintf(" AND created_at >= %d AND created_at < %d",left,right))+")");facts++
+  parts=append(parts,"SELECT "+adminRankColumns+" FROM ("+adminRankStateSelect(base,fmt.Sprintf(" AND created_at >= %d AND created_at < %d",left,right),false)+")");facts++
  }
- if len(rollupPaths)>0{parts=append(parts,"SELECT "+stateColumns+" FROM read_parquet(["+strings.Join(rollupPaths,",")+"],union_by_name=true)")}
- if len(parts)==0{parts=append(parts,"SELECT "+stateColumns+" FROM ("+stateSelect("("+emptyRelation()+")","")+")")}
- fullDays:=0;for _,d:=range keys{dt,_:=time.ParseInLocation("2006-01-02",d,tz);if q.Start<=dt.Unix()&&q.End>=dt.AddDate(0,0,1).Unix()&&len(stateDays[d])>0{fullDays++}}
+ if len(rollupPaths)>0{parts=append(parts,"SELECT "+adminRankColumns+" FROM read_parquet(["+strings.Join(rollupPaths,",")+"],union_by_name=true)")}
+ if len(parts)==0{parts=append(parts,"SELECT "+adminRankColumns+" FROM ("+adminRankStateSelect("("+emptyRelation()+")","",false)+")")}
+ fullDays:=0;for _,d:=range keys{dt,_:=time.ParseInLocation("2006-01-02",d,tz);if q.Start<=dt.Unix()&&q.End>=dt.AddDate(0,0,1).Unix()&&hasCurrentDerivedDay(m,"rank-state",d){fullDays++}}
  return strings.Join(parts," UNION ALL "),fullDays,facts
 }

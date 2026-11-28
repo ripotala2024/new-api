@@ -37,7 +37,7 @@ func adminCacheQuery(m Manifest,q Query,shape string)Query{
  sort.Slice(files,func(i,j int)bool{return files[i].Path<files[j].Path})
  raw,_:=json.Marshal(struct{Schema int;Rule,Zone string;Files []snapshot.File}{m.SchemaVersion,m.RuleVersion,m.Timezone,files})
  sum:=sha256.Sum256(raw)
- q.SnapshotID="admin-window-v2-"+hex.EncodeToString(sum[:])
+ q.SnapshotID="admin-window-v3-"+hex.EncodeToString(sum[:])
  return q
 }
 func mergeOverviewJSON(history,recent []byte)([]byte,error){

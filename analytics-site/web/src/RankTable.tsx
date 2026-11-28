@@ -98,6 +98,9 @@ export default function RankTable({rows,dimension,offset=0,onCopy,onDrilldown,em
       <td className="rt-cache-col"><div className="rt-stack">
        <MetricLine label="命中">{token(row,'cache_tokens','缓存命中 Token','cache')}</MetricLine>
        <MetricLine label="创建">{token(row,'cache_creation_tokens','缓存创建 Token','create')}</MetricLine>
+       <MetricLine label="命中率">{row.cache_hit_rate==null?<span className="rt-missing" title={Number(row.cache_usage_unknown_rows)>0?'存在无法确认语义的日志':'无已确认输入'}>—</span>:field(row,'cache_hit_rate','综合缓存命中率',percentage(row.cache_hit_rate),'cache')}</MetricLine>
+       {row.openai_cache_hit_rate!=null&&<MetricLine label="OpenAI">{field(row,'openai_cache_hit_rate','OpenAI 缓存命中率',percentage(row.openai_cache_hit_rate),'cache')}</MetricLine>}
+       {row.anthropic_cache_hit_rate!=null&&<MetricLine label="Claude">{field(row,'anthropic_cache_hit_rate','Claude 缓存命中率',percentage(row.anthropic_cache_hit_rate),'cache')}</MetricLine>}
       </div></td>
       <td className="rt-time-col">{field(row,'avg_use_time','平均用时',latency===undefined?'—':exactNumber(latency)+' s','timing')}</td>
       <td className="rt-retry-col"><div className="rt-stack">

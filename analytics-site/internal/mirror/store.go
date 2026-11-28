@@ -270,8 +270,8 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
 		}
 	}
 	if opt.RebuildDay!=""{
-  if !hasDerivedDay(candidate,"rank-state",opt.RebuildDay){if err=s.buildDayState(ctx,db,&candidate,opt.RebuildDay);err!=nil{return prior,err}}
-  if !hasDerivedDay(candidate,"overview-state",opt.RebuildDay){if err=s.buildOverviewDay(ctx,db,&candidate,opt.RebuildDay);err!=nil{return prior,err}}
+  if !hasCurrentDerivedDay(candidate,"rank-state",opt.RebuildDay){if err=s.buildDayState(ctx,db,&candidate,opt.RebuildDay);err!=nil{return prior,err}}
+  if !hasCurrentDerivedDay(candidate,"overview-state",opt.RebuildDay){if err=s.buildOverviewDay(ctx,db,&candidate,opt.RebuildDay);err!=nil{return prior,err}}
  }
 	if err=ctx.Err();err!=nil{return prior,err}
 	// Empty first import has an explicit typed empty partition, so source

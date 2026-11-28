@@ -42,24 +42,24 @@ func(s *Store) rankChunks(m Manifest,q Query)(chunks []rankInputChunk,estimate i
  }
  dates:=[]string{};for d:=range facts{dates=append(dates,d)};sort.Strings(dates)
  paths:=[]string{};var count int64
- flush:=func(){if len(paths)==0{return};chunks=append(chunks,rankInputChunk{"SELECT "+stateColumns+" FROM read_parquet(["+strings.Join(paths,",")+"],union_by_name=true)",count});estimate+=count;paths=nil;count=0}
+ flush:=func(){if len(paths)==0{return};chunks=append(chunks,rankInputChunk{"SELECT "+adminRankColumns+" FROM read_parquet(["+strings.Join(paths,",")+"],union_by_name=true)",count});estimate+=count;paths=nil;count=0}
  for _,d:=range dates{
   dt,e:=time.ParseInLocation("2006-01-02",d,tz);if e!=nil{continue}
   left,right:=dt.Unix(),dt.Unix()+86400
-  if q.Start<=left&&q.End>=right&&len(states[d])>0{
+  if q.Start<=left&&q.End>=right&&hasCurrentDerivedDay(m,"rank-state",d){
    for _,p:=range states[d]{if len(paths)>=256||count+p.rows>rankStageChunkRows{flush()};paths=append(paths,p.sql);count+=p.rows}
    continue
   }
   if left<q.Start{left=q.Start};if right>q.End{right=q.End}
   parts:=segmentCount(facts[d],32768)
   for b:=0;b<parts;b++{
-   base:=s.projectedRelation(m,"common",left,right,false,parts,b,rankProjection)
-   chunks=append(chunks,rankInputChunk{"SELECT "+stateColumns+" FROM ("+stateSelect(base,fmt.Sprintf(" AND created_at >= %d AND created_at < %d",left,right))+")",facts[d]/int64(parts)+1})
+   base:=s.projectedRelation(m,"common",left,right,false,parts,b,rankProjection+",detail")
+   chunks=append(chunks,rankInputChunk{"SELECT "+adminRankColumns+" FROM ("+adminRankStateSelect(base,fmt.Sprintf(" AND created_at >= %d AND created_at < %d",left,right),false)+")",facts[d]/int64(parts)+1})
   }
   estimate+=facts[d]
  }
  flush()
- if len(chunks)==0{chunks=append(chunks,rankInputChunk{"SELECT "+stateColumns+" FROM ("+stateSelect("("+emptyRelation()+")","")+")",0})}
+ if len(chunks)==0{chunks=append(chunks,rankInputChunk{"SELECT "+adminRankColumns+" FROM ("+adminRankStateSelect("("+emptyRelation()+")","",false)+")",0})}
  return
 }
 func rankUnion(chunks []rankInputChunk)string{
@@ -78,6 +78,7 @@ func rankBucketSQL(dim string,tokenID int64)string{
  if dim=="token-model"{where+=" AND token_id="+strconv.FormatInt(tokenID,10)}
  perRequest:="SELECT "+keys+",b.request_key,"+
  "sum(quota) AS quota,sum(original_quota) AS original_quota,sum(prompt_tokens) AS prompt_tokens,sum(completion_tokens) AS completion_tokens,sum(cache_tokens) AS cache_tokens,sum(cache_creation_tokens) AS cache_creation_tokens,"+
+ cacheUsageSums("")+","+
  "sum(use_time_sum) AS latency_sum,sum(use_time_count) AS latency_count,"+
  "sum(local_errors) AS errors_here,sum(local_errors) FILTER(WHERE NOT missing) AS identified_errors,sum(local_errors) FILTER(WHERE missing) AS missing_errors,"+
  "bool_or(r.success_by_end) AS success_by_end,max(r.error_attempts) AS error_attempts "+
@@ -85,6 +86,7 @@ func rankBucketSQL(dim string,tokenID int64)string{
  return "SELECT "+keys+","+
  "CAST(coalesce(sum(quota),0) AS BIGINT) AS quota,coalesce(sum(original_quota),0) AS original_quota,"+
  "CAST(coalesce(sum(prompt_tokens),0) AS BIGINT) AS prompt_tokens,CAST(coalesce(sum(completion_tokens),0) AS BIGINT) AS completion_tokens,CAST(coalesce(sum(cache_tokens),0) AS BIGINT) AS cache_tokens,CAST(coalesce(sum(cache_creation_tokens),0) AS BIGINT) AS cache_creation_tokens,"+
+ cacheUsageSums("")+","+
  "count(*) AS request_count,count(*) FILTER(WHERE errors_here>0 AND NOT success_by_end) AS error_count,"+
  "count(*) FILTER(WHERE errors_here>0 AND success_by_end) AS retry_success_request_count,count(*) FILTER(WHERE errors_here>0 AND NOT success_by_end) AS retry_failed_request_count,"+
  "count(*) FILTER(WHERE errors_here>0 AND NOT success_by_end AND error_attempts=1) AS single_failure_request_count,"+
@@ -99,7 +101,7 @@ func rankMergeSQL(dim string)string{
  // request counts and integer billing fields stay exact.
  ordered:=[]string{parts[0],"coalesce(sum(original_quota),0) AS original_quota"}
  parts=append(ordered,parts[1:]...)
- parts=append(parts,"coalesce(sum(latency_sum)/nullif(sum(latency_count),0),0) AS avg_use_time")
+ parts=append(parts,"coalesce(sum(latency_sum)/nullif(sum(latency_count),0),0) AS avg_use_time",cacheUsageSums(""))
  return "SELECT "+keys+","+strings.Join(parts,",")+" FROM "+rankPartial(dim)+" GROUP BY "+keys
 }
 func(s *Store) buildRankResults(ctx context.Context,db *sql.DB,m Manifest,q Query,dims []string,tokenID int64,forceBuckets int)(err error){
@@ -137,7 +139,7 @@ func(s *Store) buildRankResults(ctx context.Context,db *sql.DB,m Manifest,q Quer
    if e=checkFree(s.workRoot());e!=nil{return e}
    reportQueryPhase(ctx,"rank_partition",i,len(chunks))
    chunkDir:=filepath.Join(dir,fmt.Sprintf("chunk-%05d",i))
-   stmt:=fmt.Sprintf("COPY (SELECT %s,CAST(hash(request_key) %% %d AS INTEGER) AS rank_bucket FROM (%s)) TO %s (FORMAT PARQUET, COMPRESSION ZSTD, PARTITION_BY (rank_bucket), ROW_GROUP_SIZE 16384)",stateColumns,coarse,c.sql,quote(chunkDir))
+   stmt:=fmt.Sprintf("COPY (SELECT %s,CAST(hash(request_key) %% %d AS INTEGER) AS rank_bucket FROM (%s)) TO %s (FORMAT PARQUET, COMPRESSION ZSTD, PARTITION_BY (rank_bucket), ROW_GROUP_SIZE 16384)",adminRankColumns,coarse,c.sql,quote(chunkDir))
    if _,e=db.ExecContext(ctx,stmt);e!=nil{return fmt.Errorf("rank partition chunk %d: %w",i,e)}
    // Explicitly enumerate only files in this query's unique scratch tree.
    for b:=0;b<coarse;b++{
@@ -163,7 +165,7 @@ func(s *Store) buildRankResults(ctx context.Context,db *sql.DB,m Manifest,q Quer
  metrics.StageMS=time.Since(start).Milliseconds()
  aggregateStart:=time.Now();defer func(){metrics.AggregateMS=time.Since(aggregateStart).Milliseconds()}()
  // Initialize compact per-dimension accumulators from an empty typed state.
- empty:="SELECT "+stateColumns+" FROM ("+stateSelect("("+emptyRelation()+")","")+")"
+ empty:="SELECT "+adminRankColumns+" FROM ("+adminRankStateSelect("("+emptyRelation()+")","",false)+")"
  if _,e=db.ExecContext(ctx,"CREATE TEMP TABLE rank_base AS SELECT *,FALSE AS rank_match FROM ("+empty+")");e!=nil{return e}
  if _,e=db.ExecContext(ctx,"CREATE TEMP TABLE rank_requests AS SELECT request_key,bool_or(has_success) AS success_by_end,sum(local_errors) AS error_attempts FROM rank_base GROUP BY request_key");e!=nil{return e}
  for _,dim:=range dims{
@@ -183,12 +185,12 @@ func(s *Store) buildRankResults(ctx context.Context,db *sql.DB,m Manifest,q Quer
   if paths!=nil{
    list:=paths[b%coarse]
    if len(list)==0{metrics.Completed++;return nil}
-   input="SELECT "+stateColumns+" FROM read_parquet(["+strings.Join(list,",")+"])"
+   input="SELECT "+adminRankColumns+" FROM read_parquet(["+strings.Join(list,",")+"])"
   }
   run:=func()error{
    // Hash narrows partitions but the original request_key remains the join
    // and grouping key. One matched flag replaces the full filtered copy.
-   sql:="CREATE TEMP TABLE rank_base AS SELECT "+stateColumns+",("+pred+") AS rank_match FROM (SELECT *,"+strconv.FormatInt(q.Start,10)+" AS created_at,2 AS type FROM ("+input+") WHERE "+bucketPredicate("request_key",n,b)+")"
+   sql:="CREATE TEMP TABLE rank_base AS SELECT "+adminRankColumns+",("+pred+") AS rank_match FROM (SELECT *,"+strconv.FormatInt(q.Start,10)+" AS created_at,2 AS type FROM ("+input+") WHERE "+bucketPredicate("request_key",n,b)+")"
    if _,e:=db.ExecContext(ctx,sql);e!=nil{return fmt.Errorf("bucket %d/%d input: %w",b,n,e)}
    if _,e:=db.ExecContext(ctx,"CREATE TEMP TABLE rank_requests AS SELECT request_key,bool_or(has_success) AS success_by_end,coalesce(sum(local_errors) FILTER(WHERE rank_match),0) AS error_attempts FROM rank_base GROUP BY request_key HAVING bool_or(rank_match)");e!=nil{return fmt.Errorf("bucket %d/%d request state: %w",b,n,e)}
    for _,dim:=range dims{
@@ -221,7 +223,7 @@ func rankResultPage(ctx context.Context,db *sql.DB,dim string,limit,offset int)(
  if e!=nil{return RankPage{},e}
  result:=RankPage{Items:rows}
  if len(rows)>0{result.Total=intValue(rows[0]["total_rows"])}else if offset>0{if e=db.QueryRowContext(ctx,"SELECT count(*) FROM ("+merged+")").Scan(&result.Total);e!=nil{return RankPage{},e}}
- for _,r:=range rows{delete(r,"total_rows");n:=floatValue(r["request_count"]);r["error_rate"]=float64(0);if n>0{r["error_rate"]=floatValue(r["error_count"])/n}}
+ for _,r:=range rows{delete(r,"total_rows");n:=floatValue(r["request_count"]);r["error_rate"]=float64(0);if n>0{r["error_rate"]=floatValue(r["error_count"])/n};applyCacheRates(r)}
  return result,nil
 }
 func(s *Store) RankingBundle(ctx context.Context,m Manifest,q Query,limit int)(out map[string]RankPage,err error){

@@ -93,7 +93,7 @@ func commonFilters(q Query,includeType bool)Query{
 }
 func(s *Store) statWindow(ctx context.Context,db *sql.DB,m Manifest,q Query)error{
  p,e:=plan(commonFilters(q,false));if e!=nil{return e}
- _,e=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE stat_window AS SELECT "+listColumns+","+requestKey+" AS request_key FROM "+s.relation(m,"common",q.Start,q.End,false)+" WHERE "+p.Predicate,p.Args...);return e
+ _,e=db.ExecContext(ctx,"CREATE OR REPLACE TEMP TABLE stat_window AS SELECT "+listColumns+",detail,"+requestKey+" AS request_key FROM "+s.relation(m,"common",q.Start,q.End,false)+" WHERE "+p.Predicate,p.Args...);return e
 }
 func errorCond(code string)(string,[]any,error){
  if code=="stream_error"{return "type=2 AND is_stream AND stream_error",nil,nil}
