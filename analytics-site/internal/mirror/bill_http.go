@@ -3,7 +3,7 @@ package mirror
 import (
 	"context"
 	"errors"
-	"net/http"
+	"net/http"\n\t"crypto/subtle"
 	"strings"
 	"time"
 )
@@ -11,6 +11,7 @@ import (
 var (
 	errAnalyticsBillFuturePeriod = errors.New("bill period starts in the future")
 	errAnalyticsBillConfirmationRequired = errors.New("bill period is incomplete for the selected snapshot")
+	errAnalyticsBillPreflightStale = errors.New("bill preflight is stale")
 	errAnalyticsBillPreflightStale = errors.New("bill preflight is stale")
 )
 
@@ -23,6 +24,7 @@ type analyticsBillHTTPRequest struct {
 	TokenID   int64  `json:"token_id,omitempty"`
 	Group     string `json:"group,omitempty"`
 	Confirm   bool   `json:"confirm,omitempty"`
+	ScopeHash string `json:"scope_hash,omitempty"`
 }
 
 func (s *Server) analyticsBillScope(body analyticsBillHTTPRequest) (AnalyticsBillScope, Manifest, error) {
@@ -78,9 +80,13 @@ func writeAnalyticsBillError(w http.ResponseWriter, err error, preflight *Analyt
 		fail(w, http.StatusConflict, "BILL_FUTURE_PERIOD")
 	case errors.Is(err, errAnalyticsBillPreflightStale):
 		fail(w, http.StatusConflict, "BILL_PREFLIGHT_STALE")
-	case errors.Is(err, errAnalyticsBillConfirmationRequired), errors.Is(err, ErrAnalyticsBillIncomplete):
+	case errors.Is(err, errAnalyticsBillConfirmationRequired), errors.Is(err, ErrAnalyticsBillIncomplete), errors.Is(err, errAnalyticsBillPreflightStale):
 		if preflight != nil {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": "BILL_CONFIRMATION_REQUIRED", "preflight": preflight})
+			code := "BILL_CONFIRMATION_REQUIRED"
+			if errors.Is(err, errAnalyticsBillPreflightStale) {
+				code = "BILL_PREFLIGHT_STALE"
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{"error": code, "preflight": preflight})
 		} else {
 			fail(w, http.StatusConflict, "BILL_CONFIRMATION_REQUIRED")
 		}
