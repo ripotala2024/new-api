@@ -74,7 +74,7 @@ func writeAnalyticsBillError(w http.ResponseWriter, err error, preflight *Analyt
 		fail(w, http.StatusNotFound, "BILL_NOT_FOUND")
 	case errors.Is(err, errAnalyticsBillFuturePeriod):
 		fail(w, http.StatusConflict, "BILL_FUTURE_PERIOD")
-	case errors.Is(err, errAnalyticsBillConfirmationRequired):
+	case errors.Is(err, errAnalyticsBillConfirmationRequired), errors.Is(err, ErrAnalyticsBillIncomplete):
 		if preflight != nil {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "BILL_CONFIRMATION_REQUIRED", "preflight": preflight})
 		} else {
@@ -92,6 +92,7 @@ func (s *Server) createBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scope, manifest, err := s.analyticsBillScope(body)
+	scope.AllowIncomplete = body.Confirm
 	if err != nil {
 		fail(w, http.StatusConflict, "SNAPSHOT_EXPIRED")
 		return
