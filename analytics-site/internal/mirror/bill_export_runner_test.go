@@ -2,14 +2,16 @@ package mirror
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
+	"fmt"
 	"encoding/csv"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/QuantumNous/new-api/analytics-site/internal/snapshot"
 )
 
 func TestAnalyticsBillPeriodUsesInclusiveBeijingEnd(t *testing.T) {
@@ -90,10 +92,3 @@ func TestAnalyticsBillSummaryIsReproducibleAndBounded(t *testing.T) {
 	}
 }
 
-func TestAnalyticsBillFileWriterCancellationIsCallerControlled(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := ctx.Err(); err == nil {
-		t.Fatal("expected canceled context")
-	}
-}
