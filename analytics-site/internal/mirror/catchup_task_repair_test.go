@@ -158,3 +158,44 @@ func TestCatchupPauseRequestIsNeverFalselyAcknowledged(t *testing.T){
  if _,e=s.runBulk(work,source,end-3600,end+86400,5000);e!=nil{t.Fatal(e)}
  if !s.Status().Paused{t.Fatal("manual resume choice overwritten")}
 }
+
+
+// Model a source which still has created-time backlog even though old task
+// updates are available. Limiting the fixture's created page avoids inserting
+// thousands of rows merely to exercise this scheduling branch.
+type shortTaskCreatedSource struct{*bulkFixture}
+func(f shortTaskCreatedSource) Pull(ctx context.Context,kind,mode string,after Cursor,cutoff int64,limit int)(Page,error){
+ if kind=="task"&&mode=="created"{limit=1}
+ return f.bulkFixture.Pull(ctx,kind,mode,after,cutoff,limit)
+}
+
+func TestOrdinarySyncRepairsTasksWhileCreatedStreamHasBacklog(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),60*time.Second);defer cancel()
+ start:=time.Date(2024,10,1,0,0,0,0,tz).Unix()
+ mid,cutoff:=start+86400,start+86400+180
+ store,e:=NewStore(t.TempDir(),400,start);if e!=nil{t.Fatal(e)}
+ progress:=map[string]Progress{}
+ for _,k:=range kinds{progress[k]=Progress{New:Cursor{Stamp:mid*specs[k].Scale},AsOf:mid,HistoryCheckedAt:cutoff}}
+ oldTask:=progress["task"];oldTask.Repair=Cursor{Stamp:mid};progress["task"]=oldTask
+ before:=updatedTaskFixture(t,1,start+1,start+1,"IN_PROGRESS").row
+ _,e=store.Apply(ctx,map[string][]Row{"task":{before}},progress,mid,nil);if e!=nil{t.Fatal(e)}
+ s:=NewSyncer(store,Source{},config.Config{SyncIntervalSeconds:120,CorrectionSeconds:300,IOBytesPerSecond:4000000,DuckDBMemoryMB:400,Threads:1,DuckDBSpillMB:256,Timezone:"Asia/Shanghai"},30)
+ repairCalls:=0
+ source:=shortTaskCreatedSource{&bulkFixture{rows:map[string][]bulkTestRow{"task":{
+  updatedTaskFixture(t,1,start+1,mid+10,"SUCCESS"),
+  updatedTaskFixture(t,2,mid+1,mid+1,"IN_PROGRESS"),
+  updatedTaskFixture(t,3,mid+2,mid+2,"IN_PROGRESS"),
+ }},onPull:func(kind,mode string,after Cursor,upper int64,limit int)error{
+  if kind=="task"&&mode=="updated"{repairCalls++;if upper!=cutoff{t.Fatalf("unexpected repair cutoff %d",upper)}}
+  return nil
+ }}}
+ final,e:=s.once(ctx,source,func()time.Time{return time.Unix(cutoff+2,0)});if e!=nil{t.Fatal(e)}
+ task:=final.Progress["task"]
+ if repairCalls!=1||task.New!=(Cursor{Stamp:mid+1,ID:2})||task.Repair!=(Cursor{Stamp:cutoff})||task.RepairEnd!=0||final.DataAsOf!=mid+1{t.Fatalf("backlog blocked or incorrectly certified %+v %d",task,final.DataAsOf)}
+ e=store.Read(ctx,func(db *sql.DB)error{
+  var state string
+  if e:=db.QueryRowContext(ctx,"SELECT status FROM "+store.relation(final,"task",start,mid,false)+" WHERE id=1").Scan(&state);e!=nil{return e}
+  if state!="SUCCESS"{t.Fatalf("old task is still %s",state)}
+  return nil
+ });if e!=nil{t.Fatal(e)}
+}

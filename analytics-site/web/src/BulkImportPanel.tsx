@@ -105,7 +105,7 @@ export default function BulkImportPanel({status,reload,api,post,reportError,toas
      <p className="mt-2 text-xs text-muted">实际批次上限 {fmt(job.effective_batch_size||job.batch_size)} · 资源退避 {fmt(job.retries||0)} 次{job.budget?' · DuckDB '+job.budget.memory_mb+' MB / '+job.budget.threads+' 线程 / spill '+job.budget.spill_mb+' MB':''}</p>
      {job.error&&<p role="alert" className="mt-2 break-all text-sm text-rose-700">{job.error}</p>}
      {['stopped','failed','interrupted'].includes(job.state)&&<p className="mt-2 text-xs text-amber-800">已提交批次保留；如有断点，请在对应导入/追平入口继续。未完整扫描的范围不会推进同步水位。</p>}
-     {!active&&job.state==='success'&&<p className="mt-2 text-xs text-emerald-700">{job.catchup&&job.auto_resume?'已发布追平水位，自动恢复普通同步；仍需核对修正窗口和数据完整性。':'已结束。请核对覆盖范围及查询结果，再手动恢复普通同步。'}</p>}
+     {!active&&job.state==='success'&&<p className="mt-2 text-xs text-emerald-700">{job.catchup?(job.auto_resume?'已发布追平水位，按选项恢复普通同步；仍需核对修正窗口和数据完整性。':'已发布追平水位，普通同步保持暂停；核对后可手动恢复。'):'已结束。请核对覆盖范围及查询结果，再手动恢复普通同步。'}</p>}
     </div>
    </div>}
    <p className="text-xs leading-5 text-muted">任务在服务端运行，刷新或离开页面不影响导入；停止请求会等待当前工作安全退出。服务重启不会自动续跑；如存在持久化断点，普通同步保持暂停，管理员可手动继续。快速追平存在断点时禁止恢复普通同步或切换为不限速历史导入，须先完成该任务。旧历史导入断点仍沿用原有行为。</p>

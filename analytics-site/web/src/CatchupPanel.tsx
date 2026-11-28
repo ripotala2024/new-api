@@ -32,7 +32,7 @@ export default function CatchupPanel({status,active,pending,reload,post,reportEr
    <label className="flex flex-col gap-1 text-xs text-muted">每批最大行数（1–10000）<input type="number" min={1} max={10000} step={1} className="rounded-lg border border-line bg-white p-2 text-sm" value={batch} disabled={active||busy} onChange={e=>setBatch(e.target.value)}/></label>
   </div>
   <div className="flex flex-wrap items-center justify-between gap-2"><label className="flex gap-2 text-sm"><input type="checkbox" checked={auto} disabled={active||busy} onChange={e=>setAuto(e.target.checked)}/>成功发布后自动恢复普通同步</label><Btn primary disabled={!ready} onClick={()=>setConfirm(true)}>{resume?'从断点继续追平':'开始限速追平'}</Btn></div>
-  {active&&sync.bulk_import?.catchup&&sync.bulk_import?.auto_resume&&<p className="text-xs text-amber-800">本次追平已启用自动恢复，运行期间不能再次请求暂停普通同步。若需完成后保持暂停，请停止任务并从断点续跑时取消自动恢复，或完成后再暂停。</p>}
+  {active&&sync.bulk_import?.catchup&&sync.bulk_import?.auto_resume&&<p className="text-xs text-amber-800">本次追平已启用自动恢复，运行期间不能再次请求暂停普通同步。若需完成后保持暂停，请停止任务并从断点续跑时取消自动恢复，或完成后再暂停。停止请求如果恰逢最终发布，已提交数据仍保留，但普通同步不会自动恢复。</p>}
   {!sync.paused&&<p className="text-xs text-muted">普通同步已在自动追赶。如需加速，请先暂停并等待当前轮次结束。</p>}
   {cp&&!resume&&<p className="text-xs text-amber-800">已有历史导入断点，完成该断点后才能启动追平。</p>}
   <p className="text-xs leading-5 text-muted">继承当前容器及维护引擎预算；应用层限速估算 PG 页及写入明细，不是原生 DuckDB 重建的物理 I/O 硬限速。停止与失败时保留断点，不跳过积压。</p>

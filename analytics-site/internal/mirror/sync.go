@@ -128,9 +128,16 @@ func taskRepairStart(p Progress,coverage,proposed int64)int64{
  return start
 }
 func taskRepairPending(m Manifest)bool{
- p:=m.Progress["task"];return p.RepairEnd>0&&p.Repair.Stamp<p.RepairEnd
+ p:=m.Progress["task"]
+ return p.RepairEnd>0&&p.Repair.Stamp<p.RepairEnd||
+  m.DataAsOf>m.CoverageStart&&p.Repair.Stamp<m.DataAsOf
 }
-func(s *Syncer) Once(ctx context.Context)(m Manifest,err error){
+func(s *Syncer) Once(ctx context.Context)(Manifest,error){
+ return s.once(ctx,s.Source,time.Now)
+}
+// The same implementation is exercised with a bounded synthetic source in
+// tests. Only the real source and clock are selected by the public entry.
+func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(m Manifest,err error){
 	s.mu.Lock();if s.status.Running||s.status.Paused{s.mu.Unlock();return s.Store.Current(),errors.New("sync busy or paused")}
 	s.status.Running=true;s.status.LastStarted=time.Now().Unix();cfg:=s.cfg;s.mu.Unlock()
 	defer func(){
@@ -142,24 +149,28 @@ func(s *Syncer) Once(ctx context.Context)(m Manifest,err error){
   _=durableJSON(filepath.Join(s.Store.Root,"sync-runs.json"),s.runs)
   s.mu.Unlock()
  }()
-	if err=s.Source.Validate();err!=nil{return s.Store.Current(),err}
+	if err=source.Validate();err!=nil{return s.Store.Current(),err}
 	if err=checkFree(s.Store.Root);err!=nil{return s.Store.Current(),err}
-	inv,e:=s.Source.Inventory(ctx);if e!=nil{return s.Store.Current(),e}
+	inv,e:=source.Inventory(ctx);if e!=nil{return s.Store.Current(),e}
 	s.mu.Lock();s.status.Inventory=inv;s.mu.Unlock()
 	for _,k:=range append(append([]string{},kinds...),"channels","users"){if !inv[k]{return s.Store.Current(),errors.New("single PG source missing required relation or SELECT grant: "+k)}}
 	old:=s.Store.Current();progress:=copyProgress(old.Progress)
-	batches:=map[string][]Row{};cutoff:=time.Now().Unix()-2;asOf:=cutoff;total:=0
+	batches:=map[string][]Row{};cutoff:=now().Unix()-2;asOf:=cutoff;total:=0
 	batchSize:=catchupBatch(old.DataAsOf,cutoff)
 	for _,kind:=range kinds{
 		spec:=specs[kind];p:=progress[kind];upper:=cutoff*spec.Scale
 		if p.New.Stamp==0{p.New=Cursor{Stamp:old.CoverageStart*spec.Scale}}
-		page,e:=s.Source.Pull(ctx,kind,"created",p.New,upper,batchSize);if e!=nil{return old,e}
+		page,e:=source.Pull(ctx,kind,"created",p.New,upper,batchSize);if e!=nil{return old,e}
 		batches[kind]=append(batches[kind],page.Rows...);p.New=page.Next;p.AsOf=p.New.Stamp/spec.Scale;total+=len(page.Rows)
 		// Keep a frozen repair cursor until every page in the correction range
 		// is read. For tasks use updated_at to capture old task state changes.
 		mode:="created";scale:=spec.Scale
 		if kind=="task"{mode="updated";scale=1}
-		if page.Exhausted{
+  // Once we have a covered interval, old task updates must make
+  // progress even if the task submit-time stream never exhausts.
+  // Retain the existing initial-import and other-category behavior.
+  repairDue:=page.Exhausted||kind=="task"&&(old.DataAsOf>old.CoverageStart||p.RepairEnd>0||p.HandoffFrom>0)
+  if repairDue{
 			if p.RepairEnd==0{
 				start:=cutoff-int64(cfg.CorrectionSeconds)
 				if p.HandoffFrom>0&&p.HandoffFrom<start{start=p.HandoffFrom}
@@ -168,9 +179,11 @@ func(s *Syncer) Once(ctx context.Context)(m Manifest,err error){
 				p.Repair=Cursor{Stamp:start*scale};p.RepairEnd=cutoff*scale
 			}
 			repairBatch:=250;if p.HandoffFrom>0||(kind=="task"&&cutoff-p.Repair.Stamp>3600){repairBatch=batchSize;if repairBatch<1000{repairBatch=1000}}
-			repair,e:=s.Source.Pull(ctx,kind,mode,p.Repair,p.RepairEnd,repairBatch);if e!=nil{return old,e}
+			repair,e:=source.Pull(ctx,kind,mode,p.Repair,p.RepairEnd,repairBatch);if e!=nil{return old,e}
 			batches[kind]=append(batches[kind],repair.Rows...);total+=len(repair.Rows);p.Repair=repair.Next
 			if repair.Exhausted{p.RepairEnd=0;p.HandoffFrom=0}
+  }
+  if page.Exhausted{
 			// Low-frequency historical correction sweep, persisted per-table cursor.
 			// No deletion inference from absent rows; only explicit row updates.
 			if p.HistoryEnd==0&&cutoff-p.HistoryCheckedAt>=3600{
@@ -178,7 +191,7 @@ func(s *Syncer) Once(ctx context.Context)(m Manifest,err error){
 				p.History=Cursor{Stamp:start*spec.Scale};p.HistoryEnd=(cutoff-int64(cfg.CorrectionSeconds))*spec.Scale
 			}
 			if p.HistoryEnd>p.History.Stamp{
-				h,e:=s.Source.Pull(ctx,kind,"created",p.History,p.HistoryEnd,100);if e!=nil{return old,e}
+				h,e:=source.Pull(ctx,kind,"created",p.History,p.HistoryEnd,100);if e!=nil{return old,e}
 				batches[kind]=append(batches[kind],h.Rows...);total+=len(h.Rows);p.History=h.Next
 				if h.Exhausted{p.HistoryEnd=0;p.HistoryCheckedAt=cutoff}
 			}else{p.HistoryEnd=0;p.HistoryCheckedAt=cutoff}
@@ -334,7 +347,7 @@ func (s *Syncer) startBulkImport(ctx context.Context, source bulkSource, fromUni
 	go func() {
 		_, err := s.runBulk(job, source, fromUnix, toUnix, batchSize)
 		if err == nil && onPublish != nil { onPublish(s.Store.Current()) }
-  if err==nil&&status.Catchup&&status.AutoResume{s.Trigger()}
+  if err==nil&&status.Catchup&&status.AutoResume&&!s.Status().Paused{s.Trigger()}
 	}()
 	return status, nil
 }
@@ -418,6 +431,17 @@ func (s *Syncer) WaitBulk(ctx context.Context) error {
 	select { case <-done: return nil; case <-ctx.Done(): return ctx.Err() }
 }
 
+func finishBulkState(status *SyncStatus,cp *BulkCheckpoint,result string,stopRequested bool){
+ bulk:=&status.Bulk
+ bulk.State=result
+ if result!="success"{return}
+ bulk.Phase="done";bulk.RankDaysRemaining=0
+ if cp.Catchup{
+  bulk.AutoResume=cp.AutoResume&&!stopRequested
+  status.Paused=!bulk.AutoResume
+ }
+}
+
 func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUnix int64, batchSize int) (total int, err error) {
  s.mu.Lock();cp:=cloneBulkCheckpoint(s.bulkCheckpoint);budget:=s.bulkBudget;s.mu.Unlock()
  total=cp.Rows
@@ -428,8 +452,11 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
   bulk:=&s.status.Bulk;bulk.Finished=s.status.LastFinished;bulk.Rows=total;bulk.Rate=0
   result:="success"
   if err!=nil{if ctx.Err()!=nil{result="stopped"}else{result="failed";s.status.LastError=scrub(err.Error());bulk.Error=s.status.LastError}}
-  bulk.State=result
-  if result=="success"{bulk.Phase="done";bulk.RankDaysRemaining=0;if cp.Catchup&&cp.AutoResume{s.status.Paused=false}}
+  // Capture the stop state before overwriting it with the terminal result.
+  // CURRENT may already be durably published when cancellation arrives.
+  // Such a job is successful as data work, but must not restart ordinary sync.
+  stopRequested:=bulk.State=="stopping"||ctx.Err()!=nil
+  finishBulkState(&s.status,cp,result,stopRequested)
   s.runs=append(s.runs,RunRecord{Started:s.status.LastStarted,Finished:s.status.LastFinished,Rows:total,SnapshotID:m.ID,Result:result,Error:s.status.LastError,Kind:"bulk",JobID:bulk.ID})
   if len(s.runs)>100{s.runs=s.runs[len(s.runs)-100:]}
   _=durableJSON(filepath.Join(s.Store.Root,"sync-runs.json"),s.runs)
