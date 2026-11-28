@@ -26,12 +26,10 @@ func TestPGMaintenanceDisposableFixture(t *testing.T){
  ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
  source:=Source{DSN:dsn,LocalSite:"disposable-maintenance-fixture"}
  identity,e:=source.Identity();if e!=nil{t.Fatal("fixture source identity failed")}
- probe,e:=source.connect(ctx);if e!=nil{t.Fatal("fixture read-only connection failed")}
- target,e:=readPGMaintenanceTarget(ctx,probe)
- closePGMaintenanceConn(probe)
+ target,e:=probePGMaintenanceSource(ctx,source,systemID)
  if e!=nil||target.Database!="analytics_maintenance_fixture"{t.Fatal("actual database does not match disposable fixture")}
  m:=&pgMaintenance{path:filepath.Join(t.TempDir(),pgMaintenanceFile),ledger:pgMaintenanceLedger{Version:1}}
- record:=pgMaintenanceRecord{ID:strings.Repeat("1",32),Action:"vacuum-analyze",State:"running",Phase:"preflight",SourceIdentity:identity,SourceSite:source.LocalSite,Started:time.Now().Unix()}
+ record:=pgMaintenanceRecord{ID:strings.Repeat("1",32),Action:"vacuum-analyze",State:"running",Phase:"preflight",SourceIdentity:identity,SourceSite:source.LocalSite,TargetSystemID:systemID,TargetFingerprint:target.fingerprint(),Database:target.Database,Started:time.Now().Unix()}
  if e=m.persist(pgMaintenanceLedger{Version:1,Hold:true,Records:[]pgMaintenanceRecord{record}});e!=nil{t.Fatal(e)}
  s:=&Server{opt:Options{Mode:"mirror",Source:source,PGMaintenance:pgMaintenanceConfig{Transport:"trusted-private-network"}},pgMaint:m}
  body:=pgMaintenanceRequest{Action:"vacuum-analyze",SourceIdentity:identity,TargetHost:cfg.Host,TargetPort:int(cfg.Port),TargetDatabase:cfg.Database,TargetSystemID:systemID,Environment:"test",User:user,Password:password,Confirmation:"MAINTAIN "+source.LocalSite,Stopped:true,Backup:true,Space:true}
@@ -41,5 +39,16 @@ func TestPGMaintenanceDisposableFixture(t *testing.T){
  if body.Password!=""{t.Fatal("request retained temporary password")}
  raw,e:=os.ReadFile(m.path);if e!=nil{t.Fatal(e)}
  if strings.Contains(string(raw),password)||strings.Contains(string(raw),"\"password\"")||strings.Contains(string(raw),"\"username\""){t.Fatal("maintenance credentials in audit")}
- if e=verifyPGMaintenanceStopped(ctx,source,got.TargetFingerprint);e!=nil{t.Fatal(e)}
+ if e=verifyPGMaintenanceStopped(ctx,source,got.TargetFingerprint,got.TargetSystemID);e!=nil{t.Fatal(e)}
+ otherID:="1";if systemID==otherID{otherID="2"}
+ if e=verifyPGMaintenanceStopped(ctx,source,got.TargetFingerprint,otherID);e==nil||e.Error()!="PG_MAINTENANCE_TARGET_MISMATCH"{t.Fatalf("review accepted wrong system: %v",e)}
+ // Keep a cooperative maintenance lock on the correct fixture. Review
+ // must not report completion until this original backend releases it.
+ active,e:=source.connect(ctx);if e!=nil{t.Fatal("fixture review probe failed")}
+ defer closePGMaintenanceConn(active)
+ var locked bool
+ if e=active.QueryRow(ctx,"SELECT pg_try_advisory_lock($1)",int64(761955330078911124)).Scan(&locked);e!=nil||!locked{t.Fatal("fixture lock not acquired")}
+ if e=verifyPGMaintenanceStopped(ctx,source,got.TargetFingerprint,got.TargetSystemID);e==nil||e.Error()!="PG_MAINTENANCE_BACKEND_STILL_PRESENT"{t.Fatalf("review accepted live lock: %v",e)}
+ closePGMaintenanceConn(active)
+ if e=verifyPGMaintenanceStopped(ctx,source,got.TargetFingerprint,got.TargetSystemID);e!=nil{t.Fatal(e)}
 }

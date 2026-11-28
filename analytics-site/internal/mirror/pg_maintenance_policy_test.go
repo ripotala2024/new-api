@@ -39,3 +39,22 @@ func TestPGMaintenanceTargetReviewFingerprint(t *testing.T){
  if target==restarted||target.fingerprint()!=restarted.fingerprint(){t.Fatal("restart review fingerprint mismatch")}
  restarted.LogsOID="3";if target.fingerprint()==restarted.fingerprint(){t.Fatal("table identity change not fenced")}
 }
+
+func TestPGMaintenanceReviewRequiresOriginalSystem(t *testing.T){
+ id:="12345678901234567890"
+ fingerprint:=strings.Repeat("a",64)
+ for _,tc:=range []struct{name,wantID,wantFP,gotID,gotFP,code string}{
+  {"same system",id,fingerprint,id,fingerprint,""},
+  {"different system identical fingerprint",id,fingerprint,"12345678901234567891",fingerprint,"PG_MAINTENANCE_TARGET_MISMATCH"},
+  {"permission or missing value",id,fingerprint,"",fingerprint,"PG_MAINTENANCE_SYSTEM_ID_UNAVAILABLE"},
+  {"legacy record missing system ID","",fingerprint,id,fingerprint,"PG_MAINTENANCE_REVIEW_ID_MISSING"},
+  {"legacy record missing fingerprint",id,"",id,fingerprint,"PG_MAINTENANCE_REVIEW_ID_MISSING"},
+  {"changed table or database",id,fingerprint,id,strings.Repeat("b",64),"PG_MAINTENANCE_SOURCE_CHANGED"},
+ }{
+  t.Run(tc.name,func(t *testing.T){
+   e:=checkPGMaintenanceReviewIdentity(tc.wantID,tc.wantFP,tc.gotID,tc.gotFP)
+   if tc.code==""{if e!=nil{t.Fatal(e)};return}
+   if e==nil||e.Error()!=tc.code{t.Fatalf("got %v want %s",e,tc.code)}
+  })
+ }
+}

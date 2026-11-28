@@ -68,3 +68,23 @@ func TestPGMaintenanceHTTPFences(t *testing.T){
  if w:=do("POST",path+"/start","{}",admin,"https://analytics.example.invalid","https",false);w.Code!=403{t.Fatalf("action header check %d",w.Code)}
  if w:=do("POST",path+"/start",`{"action":"vacuum","sql":"DROP TABLE logs"}`,admin,"https://analytics.example.invalid","https",true);w.Code!=400{t.Fatalf("arbitrary SQL accepted %d",w.Code)}
 }
+
+
+func TestPGMaintenanceLegacyReviewKeepsHold(t *testing.T){
+ // Old audit files may lack independent instance evidence. Do not
+ // reconstruct it from whatever happens to answer the current DSN.
+ record:=pgMaintenanceRecord{ID:strings.Repeat("1",32),State:"interrupted",SourceSite:"fixture",SourceIdentity:strings.Repeat("a",64)}
+ m:=&pgMaintenance{path:filepath.Join(t.TempDir(),pgMaintenanceFile)}
+ if e:=m.persist(pgMaintenanceLedger{Version:1,Hold:true,Records:[]pgMaintenanceRecord{record}});e!=nil{t.Fatal(e)}
+ s:=&Server{opt:Options{Mode:"mirror",Source:Source{LocalSite:"fixture"},PGMaintenance:pgMaintenanceConfig{Origin:"https://analytics.example.invalid"}},pgMaint:m,syncer:&Syncer{status:SyncStatus{Paused:true,PGMaintenanceHold:true}}}
+ req:=httptest.NewRequest("POST",apiPrefix+"/admin/pg-maintenance/review",strings.NewReader(`{"id":"`+record.ID+`","confirmation":"REVIEW fixture"}`))
+ req.AddCookie(&http.Cookie{Name:"analytics_session",Value:s.session()})
+ req.Header.Set("Origin","https://analytics.example.invalid")
+ req.Header.Set("X-Forwarded-Proto","https")
+ w:=httptest.NewRecorder()
+ s.reviewPGMaintenance(w,req)
+ if w.Code!=409||!strings.Contains(w.Body.String(),"PG_MAINTENANCE_REVIEW_ID_MISSING")||!m.ledger.Hold||!s.syncer.status.PGMaintenanceHold||!s.syncer.status.Paused{t.Fatalf("unsafe review: %d %s",w.Code,w.Body.String())}
+ raw,e:=os.ReadFile(m.path);if e!=nil{t.Fatal(e)}
+ var disk pgMaintenanceLedger
+ if json.Unmarshal(raw,&disk)!=nil||!disk.Hold||disk.Records[0].Reviewed!=0{t.Fatal("rejected review changed durable hold")}
+}

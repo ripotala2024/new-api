@@ -11,7 +11,8 @@ const errors:Record<string,string>={
  PG_MAINTENANCE_TARGET_INVALID:'目标不是符合条件的 PG 15+ 可写主库及普通 logs 表',
  PG_MAINTENANCE_SOURCE_CHANGED:'维护连接与当前来源不一致，或执行期间目标发生变化',
  PG_MAINTENANCE_TARGET_MISMATCH:'输入的目标连接参数或独立 PG 实例标识不匹配，未执行维护',
- PG_MAINTENANCE_SYSTEM_ID_UNAVAILABLE:'维护账号无法读取 PG 实例标识，请授权读取 pg_control_system 或使用专项脚本',
+ PG_MAINTENANCE_SYSTEM_ID_UNAVAILABLE:'当前账号无法核验 PG 实例标识，请由 PG 管理员补齐只读函数权限；维护锁不会被释放',
+ PG_MAINTENANCE_REVIEW_ID_MISSING:'历史任务缺少原始实例标识或指纹，无法在线解除维护锁，请核对原始审计及 PG 状态',
  PG_MAINTENANCE_ROLE_INSUFFICIENT:'维护账号权限、request_id 列统计或活动统计可见性不足',
  PG_MAINTENANCE_DIRECT_CONNECTION_REQUIRED:'需要直接 PG 会话，不支持事务级连接池代理',
  PG_MAINTENANCE_SEPARATE_ROLE_REQUIRED:'需独立维护账号',
@@ -134,7 +135,7 @@ export default function PGMaintenancePanel({status,report,api,reload,refreshHeal
      <tr><td>最后 ANALYZE</td><td>{stamp(latest.before?.last_analyze)}</td><td>{stamp(latest.after?.last_analyze)}</td></tr>
      <tr><td>request_id 列统计</td><td>{stats(latest.before?.request_id_stats)}</td><td>{stats(latest.after?.request_id_stats)}</td></tr>
     </tbody></table></div>
-    {view?.hold&&!view.active&&<div className="space-y-3 rounded border border-amber-200 bg-amber-50 p-3 text-sm"><b>人工核验与解除维护锁</b><p className="text-xs leading-5 text-muted">在独立 PG 管理会话检查维护结果、残留事务和实际后端；取消/失败时可能存在部分进展。若 PG 实例或来源发生变化，系统拒绝解除。解除后仍需手动恢复普通同步和 New API。</p><label className="flex items-start gap-2"><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>已核对维护结果及残留会话，允许解除分析站维护锁。</label><label className="flex flex-col gap-1">输入 <code>{'REVIEW '+latest.source_site}</code><input aria-label="核验确认串" value={review} onChange={e=>setReview(e.target.value)} className="rounded border border-line p-2"/></label><Btn disabled={!secure||busy||view.audit_failed||!reviewed||review!=='REVIEW '+latest.source_site} onClick={()=>operate('review')}>核验并解除维护锁</Btn></div>}
+    {view?.hold&&!view.active&&<div className="space-y-3 rounded border border-amber-200 bg-amber-50 p-3 text-sm"><b>人工核验与解除维护锁</b><p className="text-xs leading-5 text-muted">在独立 PG 管理会话检查维护结果、残留事务和实际后端；取消/失败时可能存在部分进展。服务端须重新匹配原记录的 system_identifier、数据库/表指纹，并确认维护后端及协作锁均已退出。任一无法确认均保留维护锁。解除后仍需手动恢复普通同步和 New API。</p><label className="flex items-start gap-2"><input type="checkbox" checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>已核对维护结果及残留会话，允许解除分析站维护锁。</label><label className="flex flex-col gap-1">输入 <code>{'REVIEW '+latest.source_site}</code><input aria-label="核验确认串" value={review} onChange={e=>setReview(e.target.value)} className="rounded border border-line p-2"/></label><Btn disabled={!secure||busy||view.audit_failed||!reviewed||review!=='REVIEW '+latest.source_site} onClick={()=>operate('review')}>核验并解除维护锁</Btn></div>}
    </div>
   </Panel>}
   <Panel title="维护审计记录"><div className="overflow-auto"><table><thead><tr><th>操作</th><th>结果</th><th>开始 / 结束</th><th>人工核验</th></tr></thead><tbody>{(view?.records||[]).map(r=><tr key={r.id}><td>{actions[r.action]||r.action}<div className="text-xs text-muted">{r.source_site}</div></td><td>{states[r.state]||r.state}</td><td>{stamp(r.started_at)}<div className="text-xs text-muted">{stamp(r.finished_at)}</div></td><td>{stamp(r.reviewed_at)}</td></tr>)}</tbody></table></div><p className="px-5 py-3 text-xs text-muted">最近 30 次；独立稳定配置卷保存，记录来源、时间、阶段和结果，不记录账号密码。Portal 使用共享管理员身份，不能区分具体操作人员。</p></Panel>

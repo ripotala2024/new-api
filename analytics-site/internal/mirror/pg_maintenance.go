@@ -125,15 +125,24 @@ func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
  if e!=nil||sourceID!=body.SourceIdentity||validateActivationRoot(s.store.Root,sourceID,true)!=nil||validateSourceSite(s.store.Root,s.opt.Source.LocalSite)!=nil{fail(w,409,"PG_MAINTENANCE_SOURCE_CHANGED");return}
  if e=validatePGMaintenanceEndpoint(s.opt.Source,body);e!=nil{fail(w,409,e.Error());return}
  if e=validatePGMaintenanceLogin(s.opt.Source,body.User,s.opt.PGMaintenance.Transport);e!=nil{fail(w,400,e.Error());return}
+ // Never create a maintenance hold until the actual target and future
+ // read-only review path are independently verified. Check admission
+ // twice because network inspection must not hold Syncer.mu.
+ eligible:=func()bool{return s.syncer.status.Paused&&!s.syncer.status.Running&&!s.syncer.status.PGMaintenanceHold&&!s.syncer.activationPending&&!s.activationBlocked()&&s.store.Current().Bulk==nil}
+ s.syncer.mu.Lock();ok:=eligible();s.syncer.mu.Unlock()
+ if !ok{fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return}
+ probeCtx,done:=context.WithTimeout(r.Context(),8*time.Second)
+ target,e:=probePGMaintenanceSource(probeCtx,s.opt.Source,body.TargetSystemID)
+ done()
+ if e!=nil{fail(w,409,e.Error());return}
+ if target.Database!=body.TargetDatabase{fail(w,409,"PG_MAINTENANCE_TARGET_MISMATCH");return}
  s.syncer.mu.Lock()
  defer s.syncer.mu.Unlock()
- if !s.syncer.status.Paused||s.syncer.status.Running||s.syncer.status.PGMaintenanceHold||s.syncer.activationPending||s.activationBlocked()||s.store.Current().Bulk!=nil{
-  fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return
- }
+ if !eligible(){fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return}
  if r.Context().Err()!=nil{fail(w,400,"INVALID_PG_MAINTENANCE_REQUEST");return}
  var id [16]byte
  if _,e=rand.Read(id[:]);e!=nil{fail(w,500,"PG_MAINTENANCE_AUDIT_FAILED");return}
- record:=pgMaintenanceRecord{ID:hex.EncodeToString(id[:]),Action:body.Action,State:"running",Phase:"preflight",SourceIdentity:sourceID,SourceSite:s.opt.Source.LocalSite,TargetHost:body.TargetHost,TargetPort:body.TargetPort,TargetDatabase:body.TargetDatabase,TargetSystemID:body.TargetSystemID,Environment:body.Environment,Started:time.Now().Unix()}
+ record:=pgMaintenanceRecord{ID:hex.EncodeToString(id[:]),Action:body.Action,State:"running",Phase:"preflight",SourceIdentity:sourceID,SourceSite:s.opt.Source.LocalSite,TargetHost:body.TargetHost,TargetPort:body.TargetPort,TargetDatabase:body.TargetDatabase,TargetSystemID:body.TargetSystemID,Environment:body.Environment,TargetFingerprint:target.fingerprint(),Database:target.Database,Started:time.Now().Unix()}
  next:=pgMaintenanceLedger{Version:1,Hold:true,Records:append([]pgMaintenanceRecord{record},m.ledger.Records...)}
  if len(next.Records)>pgMaintenanceMaxRecords{next.Records=next.Records[:pgMaintenanceMaxRecords]}
  // Persist the hold before any maintenance credential is used or SQL can run.
@@ -196,12 +205,13 @@ func(s *Server) reviewPGMaintenance(w http.ResponseWriter,r *http.Request){
  m.mu.Lock();defer m.mu.Unlock()
  if m.broken||m.cancel!=nil||!m.ledger.Hold||len(m.ledger.Records)==0||m.ledger.Records[0].ID!=body.ID{fail(w,409,"PG_MAINTENANCE_JOB_CHANGED");return}
  rec:=m.ledger.Records[0]
+ if e:=validatePGMaintenanceReviewEvidence(rec.TargetSystemID,rec.TargetFingerprint);e!=nil{fail(w,409,e.Error());return}
  identity,e:=s.opt.Source.Identity()
  if e!=nil||identity!=rec.SourceIdentity{fail(w,409,"PG_MAINTENANCE_SOURCE_CHANGED");return}
  if !s.pgHealthMu.TryLock(){fail(w,409,"PG_HEALTH_CHECK_RUNNING");return}
  defer s.pgHealthMu.Unlock()
  ctx,cancel:=context.WithTimeout(r.Context(),8*time.Second);defer cancel()
- if e=verifyPGMaintenanceStopped(ctx,s.opt.Source,rec.TargetFingerprint);e!=nil{fail(w,409,e.Error());return}
+ if e=verifyPGMaintenanceStopped(ctx,s.opt.Source,rec.TargetFingerprint,rec.TargetSystemID);e!=nil{fail(w,409,e.Error());return}
  next:=m.ledger;next.Records=append([]pgMaintenanceRecord(nil),next.Records...);next.Hold=false;next.Records[0].Reviewed=time.Now().Unix()
  if e=m.persist(next);e!=nil{fail(w,500,"PG_MAINTENANCE_AUDIT_FAILED");return}
  s.syncer.mu.Lock();s.syncer.status.PGMaintenanceHold=false;s.syncer.status.Paused=true;s.syncer.mu.Unlock()

@@ -63,6 +63,22 @@ func(r pgMaintenanceRequest) matchesEndpoint(host string,port uint16,database st
  return r.TargetHost==host&&r.TargetPort==int(port)&&r.TargetDatabase==database
 }
 func(r pgMaintenanceRequest) matchesSystem(id string)bool{return validPGSystemID(id)&&r.TargetSystemID==id}
+func checkPGMaintenanceSystemID(expected,actual string)error{
+ if !validPGSystemID(expected){return errors.New("PG_MAINTENANCE_REVIEW_ID_MISSING")}
+ if !validPGSystemID(actual){return errors.New("PG_MAINTENANCE_SYSTEM_ID_UNAVAILABLE")}
+ if actual!=expected{return errors.New("PG_MAINTENANCE_TARGET_MISMATCH")}
+ return nil
+}
+func validatePGMaintenanceReviewEvidence(systemID,fingerprint string)error{
+ if !validPGSystemID(systemID)||!validPGMaintenanceSourceID(fingerprint){return errors.New("PG_MAINTENANCE_REVIEW_ID_MISSING")}
+ return nil
+}
+func checkPGMaintenanceReviewIdentity(systemID,fingerprint,actualID,actualFingerprint string)error{
+ if e:=validatePGMaintenanceReviewEvidence(systemID,fingerprint);e!=nil{return e}
+ if e:=checkPGMaintenanceSystemID(systemID,actualID);e!=nil{return e}
+ if actualFingerprint!=fingerprint{return errors.New("PG_MAINTENANCE_SOURCE_CHANGED")}
+ return nil
+}
 func(r pgMaintenanceRequest) valid(site string)bool{
  return validPGMaintenanceAction(r.Action)&&validPGMaintenanceSourceID(r.SourceIdentity)&&validPGTargetText(r.TargetHost,255)&&r.TargetPort>=1&&r.TargetPort<=65535&&validPGTargetText(r.TargetDatabase,63)&&validPGSystemID(r.TargetSystemID)&&(r.Environment=="test"||r.Environment=="production")&&r.Confirmation=="MAINTAIN "+site&&r.Stopped&&r.Backup&&r.Space&&len(r.User)>0&&len(r.User)<=63&&strings.TrimSpace(r.User)==r.User&&!strings.ContainsAny(r.User,"\x00\r\n")&&len(r.Password)>0&&len(r.Password)<=4096&&!strings.ContainsRune(r.Password,0)
 }

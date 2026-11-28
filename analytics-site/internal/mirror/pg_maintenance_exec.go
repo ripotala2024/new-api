@@ -29,14 +29,33 @@ func validatePGMaintenanceEndpoint(source Source,body pgMaintenanceRequest)error
  if e!=nil||!body.matchesEndpoint(cfg.Host,cfg.Port,cfg.Database){return errors.New("PG_MAINTENANCE_TARGET_MISMATCH")}
  return nil
 }
-func verifyPGMaintenanceSystem(ctx context.Context,c *pgx.Conn,body *pgMaintenanceRequest)error{
+func readPGMaintenanceSystemID(ctx context.Context,c *pgx.Conn)(string,error){
  var id string
- // This value comes from the actual maintenance backend. The expected
- // value must be obtained independently by the operator, not copied
- // from the health response. Missing permission fails closed.
- if e:=c.QueryRow(ctx,"SELECT system_identifier::text FROM pg_catalog.pg_control_system()").Scan(&id);e!=nil{return errors.New("PG_MAINTENANCE_SYSTEM_ID_UNAVAILABLE")}
- if !body.matchesSystem(id){return errors.New("PG_MAINTENANCE_TARGET_MISMATCH")}
- return nil
+ // Read from the actual backend, never from DSN or an operator assertion.
+ // The operator independently obtained the expected ID. Permission or
+ // query failure is not evidence that the target matches.
+ if e:=c.QueryRow(ctx,"SELECT system_identifier::text FROM pg_catalog.pg_control_system()").Scan(&id);e!=nil||!validPGSystemID(id){
+  return "",errors.New("PG_MAINTENANCE_SYSTEM_ID_UNAVAILABLE")
+ }
+ return id,nil
+}
+func verifyPGMaintenanceSystem(ctx context.Context,c *pgx.Conn,body *pgMaintenanceRequest)error{
+ id,e:=readPGMaintenanceSystemID(ctx,c);if e!=nil{return e}
+ return checkPGMaintenanceSystemID(body.TargetSystemID,id)
+}
+// Verify the SAME read-only path used later to review a task. This happens
+// before any durable hold or maintenance login, so missing narrowly scoped
+// read permission or a mistyped target does not strand the operator.
+func probePGMaintenanceSource(ctx context.Context,source Source,expectedSystemID string)(pgMaintenanceTarget,error){
+ c,e:=source.connect(ctx)
+ if e!=nil{return pgMaintenanceTarget{},errors.New("PG_MAINTENANCE_SOURCE_UNAVAILABLE")}
+ defer closePGMaintenanceConn(c)
+ if _,e=c.Exec(ctx,"SET search_path=pg_catalog");e!=nil{return pgMaintenanceTarget{},errors.New("PG_MAINTENANCE_TARGET_INVALID")}
+ if e=pgMaintenanceDirectBackend(ctx,c);e!=nil{return pgMaintenanceTarget{},e}
+ target,e:=readPGMaintenanceTarget(ctx,c);if e!=nil{return pgMaintenanceTarget{},e}
+ id,e:=readPGMaintenanceSystemID(ctx,c);if e!=nil{return pgMaintenanceTarget{},e}
+ if e=checkPGMaintenanceSystemID(expectedSystemID,id);e!=nil{return pgMaintenanceTarget{},e}
+ return target,nil
 }
 func validatePGMaintenanceLogin(source Source,user,transport string)error{
  cfg,e:=pgx.ParseConfig(source.DSN)
@@ -109,19 +128,18 @@ func pgMaintenanceLogs(ctx context.Context,c *pgx.Conn)(json.RawMessage,error){
 func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequest)error{
  m:=s.pgMaint
  if e:=validatePGMaintenanceEndpoint(s.opt.Source,*body);e!=nil{return e}
- // Both connections use the active source endpoint. The normal one is always
- // read-only and closed before checking other transactions/locks.
+ // Recheck the read-only target after asynchronous admission; never
+ // replace the recorded identity if the endpoint was redirected meanwhile.
  probeCtx,done:=context.WithTimeout(ctx,8*time.Second)
- source,e:=s.opt.Source.connect(probeCtx)
- if e!=nil{done();return errors.New("PG_MAINTENANCE_SOURCE_UNAVAILABLE")}
- _,e=source.Exec(probeCtx,"SET search_path=pg_catalog")
- var target pgMaintenanceTarget
- if e==nil{e=pgMaintenanceDirectBackend(probeCtx,source)}
- if e==nil{target,e=readPGMaintenanceTarget(probeCtx,source)}
- closePGMaintenanceConn(source);done()
- if e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
+ target,e:=probePGMaintenanceSource(probeCtx,s.opt.Source,body.TargetSystemID)
+ done()
+ if e!=nil{return e}
  if target.Database!=body.TargetDatabase{return errors.New("PG_MAINTENANCE_TARGET_MISMATCH")}
- if e=m.update(func(r *pgMaintenanceRecord){r.Database=target.Database;r.TargetFingerprint=target.fingerprint();r.Phase="authorization"});e!=nil{return e}
+ m.mu.Lock()
+ rec:=m.ledger.Records[0]
+ m.mu.Unlock()
+ if e=checkPGMaintenanceReviewIdentity(rec.TargetSystemID,rec.TargetFingerprint,body.TargetSystemID,target.fingerprint());e!=nil{return e}
+ if e=m.phase("authorization");e!=nil{return e}
  loginCtx,done:=context.WithTimeout(ctx,8*time.Second)
  warning:=false
  c,e:=connectPGMaintenance(loginCtx,s.opt.Source,body,s.opt.PGMaintenance.Transport,&warning)
@@ -174,14 +192,25 @@ func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequ
  }
  return nil
 }
-func verifyPGMaintenanceStopped(ctx context.Context,source Source,targetFingerprint string)error{
+func verifyPGMaintenanceStopped(ctx context.Context,source Source,targetFingerprint,expectedSystemID string)error{
+ if e:=validatePGMaintenanceReviewEvidence(expectedSystemID,targetFingerprint);e!=nil{return e}
  c,e:=source.connect(ctx);if e!=nil{return errors.New("PG_MAINTENANCE_SOURCE_UNAVAILABLE")}
  defer closePGMaintenanceConn(c)
  if _,e=c.Exec(ctx,"SET search_path=pg_catalog");e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
  if e=pgMaintenanceDirectBackend(ctx,c);e!=nil{return e}
- target,e:=readPGMaintenanceTarget(ctx,c)
- if e!=nil||targetFingerprint!=""&&target.fingerprint()!=targetFingerprint{return errors.New("PG_MAINTENANCE_SOURCE_CHANGED")}
+ target,e:=readPGMaintenanceTarget(ctx,c);if e!=nil{return e}
+ actualID,e:=readPGMaintenanceSystemID(ctx,c);if e!=nil{return e}
+ if e=checkPGMaintenanceReviewIdentity(expectedSystemID,targetFingerprint,actualID,target.fingerprint());e!=nil{return e}
+ // Verify backend absence only AFTER identifying the original PG system.
+ // Use the same connection; a subsequent connection could route elsewhere.
+ // The advisory lock is a second conservative indication of a live task.
  var stopped bool
- if e=c.QueryRow(ctx,"SELECT NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND pid<>pg_backend_pid())",pgMaintenanceApp).Scan(&stopped);e!=nil||!stopped{return errors.New("PG_MAINTENANCE_BACKEND_STILL_PRESENT")}
+ if e=c.QueryRow(ctx,`SELECT NOT EXISTS(
+  SELECT 1 FROM pg_catalog.pg_stat_activity WHERE application_name=$1 AND pid<>pg_backend_pid()
+ ) AND NOT EXISTS(
+  SELECT 1 FROM pg_catalog.pg_locks WHERE locktype='advisory'
+  AND database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())
+  AND classid=($2::bigint >> 32)::oid AND objid=($2::bigint & 4294967295)::oid AND objsubid=1
+ )`,pgMaintenanceApp,int64(761955330078911124)).Scan(&stopped);e!=nil||!stopped{return errors.New("PG_MAINTENANCE_BACKEND_STILL_PRESENT")}
  return nil
 }
