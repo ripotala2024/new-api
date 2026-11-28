@@ -71,6 +71,15 @@ export default function RuntimeConfigCenter({status,api,post,reload,reportError,
    <div className="border-t border-line px-5 py-3 text-xs leading-5 text-muted">配置目录：<code className="break-all">{view.directory}</code>。运行配置独立于数据仓库，备份恢复不会覆盖本机参数。环境变量作为初始化默认值；部署锁定值优先。</div>
    {!view.encrypted&&<div className="mx-5 mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">未设置配置加密主密钥。同步、预算、缓存等非敏感设置仍可在线调整；PG/Redis DSN、COS AKSK、密码和 SKey 只能在部署 Secret 中设置。注入 ANALYTICS_CONFIG_MASTER_KEY 后重启即可在线更换。</div>}
    {view.restart_required&&<div className="mx-5 mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">存在待生效配置。请在确认同步和维护任务结束后重启 analytics-site；当前进程继续使用原配置，不会自动停止 New API。</div>}
+   <div className="mx-5 mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-700">
+    <div className="font-semibold text-sm text-ink">先看“来源”，再决定在哪里改；再看“生效方式”，决定是否重启</div>
+    <div className="mt-2 grid gap-2 md:grid-cols-3">
+     <div><b>环境变量 / Secret</b><p>在 analytics-site 的 Deployment、Secret 或等效部署配置里改。页面只显示当前值，不会把 Secret 回显；改完必须重启 analytics-site，重启后再刷新本页。</p></div>
+     <div><b>Portal 持久化</b><p>可以直接在本页修改。<b>安全热更新</b>保存后立即进入当前进程；<b>重启生效</b>会先保存为待生效，确认任务结束后再重启。</p></div>
+     <div><b>部署锁定 / 仅首次初始化</b><p>部署锁定项只能由部署配置控制；仅首次初始化项只在首次启动读取。页面中的配置项 key 可用于在部署清单或 Secret 中定位对应设置。</p></div>
+    </div>
+    <p className="mt-2 text-muted">不要把一次性维护密码、目标 PG 主机或 system_identifier 放进运行配置；这些只应在 PG 维护的 HTTPS 安全入口临时填写。环境变量通常需要重启，Portal 变更是否需要重启以每项右侧“生效方式”徽标为准。</p>
+   </div>
    {view.broken&&<div role="alert" className="mx-5 mb-4 text-sm text-red-700">配置落盘状态需要重新核实，请检查磁盘后重启分析站。</div>}
   </Panel>
   <div className="grid items-start gap-4 lg:grid-cols-[190px_minmax(0,1fr)]">
