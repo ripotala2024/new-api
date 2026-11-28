@@ -168,7 +168,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 		}
 	}
 	if err := r.jobs.SetProgress(job.ID, "starting", 0, 0, ""); err != nil {
-		return err
+		return r.fail(job.ID, err)
 	}
 
 	root := r.store.Root
