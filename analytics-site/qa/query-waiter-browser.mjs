@@ -56,11 +56,29 @@ try{
  await page.getByRole('button',{name:'日志查询',exact:true}).click()
  await page.getByRole('heading',{name:'日志查询',exact:true}).waitFor()
  await assertNoLiteralNewline()
- await page.getByRole('button',{name:'统计总数',exact:true}).waitFor()
- await page.getByRole('button',{name:'统计总数',exact:true}).click()
- await eventually(()=>started.some(j=>j.operation==='log-count'))
+ // First page automatically starts exactly one count. Changing page size
+ // retains its waiter and does not submit another count for the same query.
+ await page.getByRole('button',{name:'取消统计',exact:true}).waitFor()
+ const countJobs=()=>started.filter(j=>j.operation==='log-count')
+ await eventually(()=>countJobs().length===1)
+ const firstCount=countJobs()[0]
+ const resized=page.waitForResponse(r=>r.url().includes('/logs?')&&r.url().includes('limit=20')&&r.ok())
+ await page.locator('footer select').selectOption('20')
+ await resized
+ await page.getByRole('button',{name:'取消统计',exact:true}).waitFor()
+ assert.equal(countJobs().length,1,'page size change repeated the automatic count')
+ assert.ok(!released.some(v=>v.id===firstCount.id),'pagination released active count')
  await page.getByRole('button',{name:'取消统计',exact:true}).click()
- await eventually(()=>released.some(v=>v.id===started.find(j=>j.operation==='log-count').id))
+ await eventually(()=>released.some(v=>v.id===firstCount.id))
+ await page.getByRole('button',{name:'统计总数',exact:true}).waitFor()
+ assert.equal(countJobs().length,1,'cancellation automatically retriggered count')
+ // Manual retry remains available after cancellation.
+ await page.getByRole('button',{name:'统计总数',exact:true}).click()
+ await eventually(()=>countJobs().length===2)
+ await page.getByRole('button',{name:'取消统计',exact:true}).waitFor()
+ await page.getByRole('button',{name:'取消统计',exact:true}).click()
+ await eventually(()=>released.some(v=>v.id===countJobs()[1].id))
+ await page.getByRole('button',{name:'统计总数',exact:true}).waitFor()
  // Observe the actual browser fetch signal, not just ignored responses.
  await page.evaluate(()=>{
   const original=window.fetch.bind(window)
@@ -89,7 +107,7 @@ try{
  await page.reload()
  hold=false
  await page.getByRole('button',{name:'日志查询',exact:true}).click()
- await page.getByRole('button',{name:'统计总数',exact:true}).waitFor()
+ await page.locator('footer select').waitFor()
  await page.evaluate(()=>{
   const original=window.fetch.bind(window)
   window.__pageRequests=[]
