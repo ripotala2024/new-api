@@ -4,7 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"testing"\n\t"time"
+	"testing"
+	"time"
 )
 
 func testAnalyticsBillScope() AnalyticsBillScope {
