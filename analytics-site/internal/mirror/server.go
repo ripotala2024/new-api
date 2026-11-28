@@ -151,7 +151,8 @@ type Server struct {
  selfRanking *selfRankingService
  logCompat *selfRankingService
  selfStore *Store
- billService *AnalyticsBillService\n selfJobs *QueryJobs
+ billService *AnalyticsBillService
+ selfJobs *QueryJobs
 	mux          *http.ServeMux
 	jobContext context.Context
 }
