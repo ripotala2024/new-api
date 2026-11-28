@@ -3,7 +3,8 @@ package mirror
 import (
 	"context"
 	"errors"
-	"net/http"\n\t"crypto/subtle"
+	"net/http"
+	"crypto/subtle"
 	"strings"
 	"time"
 )
