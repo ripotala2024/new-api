@@ -101,6 +101,25 @@ func(s *Store) acquire(ctx context.Context)error{
 	case <-ctx.Done():return ctx.Err()
 	}
 }
+// Count scans are low-priority engine slices. Never join the normal waiter
+// queue: let already waiting reads/writes take the next available slot.
+func(s *Store) acquireCountSlice(ctx context.Context)error{
+ ticker:=time.NewTicker(10*time.Millisecond);defer ticker.Stop()
+ for{
+  if e:=ctx.Err();e!=nil{return e}
+  if s.waiting.Load()==0{
+   select{
+   case s.gate<-struct{}{}:
+    if e:=ctx.Err();e!=nil{s.release();return e}
+    // A foreground admission may have raced the nonblocking send.
+    if s.waiting.Load()==0{return nil}
+    s.release()
+   default:
+   }
+  }
+  select{case <-ctx.Done():return ctx.Err();case <-ticker.C:}
+ }
+}
 func(s *Store) release(){<-s.gate}
 func(s *Store) db(ctx context.Context)(*sql.DB,error){
 	return s.dbBudget(ctx,s.Budget())
@@ -122,16 +141,30 @@ func(s *Store) openDB(ctx context.Context,b EngineBudget)(*sql.DB,error){
 	}
 	return db,nil
 }
-func(s *Store) Read(ctx context.Context,fn func(*sql.DB)error)(err error){
+func(s *Store) Read(ctx context.Context,fn func(*sql.DB)error)error{
+ return s.readWithAdmission(ctx,s.acquire,0,func(_ context.Context,db *sql.DB)error{return fn(db)})
+}
+const logCountSliceTimeout=8*time.Second
+func(s *Store) readCountSlice(ctx context.Context,fn func(context.Context,*sql.DB)error)error{
+ return s.readWithAdmission(ctx,s.acquireCountSlice,logCountSliceTimeout,fn)
+}
+func(s *Store) readWithAdmission(ctx context.Context,admit func(context.Context)error,slice time.Duration,fn func(context.Context,*sql.DB)error)(err error){
  reportQueryPhase(ctx,"engine_wait",0,0)
- if err=s.acquire(ctx);err!=nil{return fmt.Errorf("engine gate: %w",err)};defer s.release()
+ if err=admit(ctx);err!=nil{return fmt.Errorf("engine gate: %w",err)};defer s.release()
+ if slice>0{
+  var cancel context.CancelFunc
+  ctx,cancel=context.WithTimeout(ctx,slice);defer cancel()
+  // Preserve a recognizable timeout even if the DuckDB driver reports
+  // interruption instead of wrapping context.DeadlineExceeded.
+  defer func(){if err!=nil&&ctx.Err()!=nil{err=ctx.Err()}}()
+ }
  reportQueryPhase(ctx,"engine",0,0)
-	start:=s.startEngineJob("read")
-	b:=s.Budget();s.setActiveBudget(b)
-	var db *sql.DB
-	defer func(){s.finishEngineJob(ctx,db,start,err)}()
-	db,err=s.dbBudget(ctx,b);if err!=nil{return err}
-	return fn(db)
+ start:=s.startEngineJob("read")
+ b:=s.Budget();s.setActiveBudget(b)
+ var db *sql.DB
+ defer func(){s.finishEngineJob(ctx,db,start,err)}()
+ db,err=s.dbBudget(ctx,b);if err!=nil{return err}
+ return fn(ctx,db)
 }
 func pathKindDay(path string)(string,string,bool){
 	parts:=strings.Split(filepath.ToSlash(path),"/")

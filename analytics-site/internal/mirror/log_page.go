@@ -60,8 +60,42 @@ func(s *Store) countLogDays(ctx context.Context,db *sql.DB,m Manifest,q Query)(i
  reportQueryPhase(ctx,"log_count",len(days),len(days))
  return total,nil
 }
-func(s *Store) CountLogs(ctx context.Context,m Manifest,q Query)(total int64,err error){
- err=s.Read(ctx,func(db *sql.DB)error{total,err=s.countLogDays(ctx,db,m,q);return err});return
+// The asynchronous exact count retains the immutable Manifest, not a live
+// connection. Each day (or smaller identity shard) closes its engine before
+// admitting the next slice. A page request can run between any two slices.
+// Count the exact latest revision per identity, before applying filters.
+const maxLogCountSegments=64
+func(s *Store) CountLogs(ctx context.Context,m Manifest,q Query)(int64,error){
+ if _,e:=plan(q);e!=nil{return 0,e}
+ days:=logDays(m,q);var total int64
+ projection:=logFilterColumns(q)
+ for i,d:=range days{
+  p,e:=dayLogPlan(q,d);if e!=nil{return 0,e}
+  var count func(int,int)(int64,error)
+  count=func(parts,bucket int)(int64,error){
+   if e:=ctx.Err();e!=nil{return 0,e}
+   var n int64
+   e:=s.readCountSlice(ctx,func(work context.Context,db *sql.DB)error{
+    reportQueryPhase(work,"log_count",i,len(days))
+    base:=s.projectedRelation(m,q.Category,d.start,d.end,false,parts,bucket,projection)
+    return db.QueryRowContext(work,"SELECT count(*) FROM "+base+" WHERE "+p.Predicate,p.Args...).Scan(&n)
+   })
+   if e==nil{return n,nil}
+   if ctx.Err()!=nil{return 0,ctx.Err()}
+   if parts>=maxLogCountSegments||(!errors.Is(e,context.DeadlineExceeded)&&!resourceRetryable(e)){return 0,e}
+   // A particularly dense day should not monopolize the engine. Split
+   // only the failed shard; hash(site,source_id) mod N keeps every revision
+   // of an identity in one bucket. Never double-count a successful shard.
+   a,e:=count(parts*2,bucket);if e!=nil{return 0,e}
+   b,e:=count(parts*2,bucket+parts);if e!=nil{return 0,e}
+   return a+b,nil
+  }
+  n,e:=count(1,0);if e!=nil{return 0,fmt.Errorf("count logs %s: %w",day(d.start),e)}
+  total+=n
+ }
+ if e:=ctx.Err();e!=nil{return 0,e}
+ reportQueryPhase(ctx,"log_count",len(days),len(days))
+ return total,nil
 }
 func cursorOf(row Record)pageCursor{return pageCursor{intValue(row["id"]),intValue(row["created_at"]),textValue(row["site"]),intValue(row["source_id"])}}
 func cursorBefore(a,b pageCursor,timeOrdered bool)bool{

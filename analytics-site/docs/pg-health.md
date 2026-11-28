@@ -48,44 +48,37 @@ ANALYTICS_INSECURE_HTTP=0
 
 ## 验收
 
-纯策略测试可以独立运行，不依赖 PG/DuckDB：
-
-```bash
-cd analytics-site/internal/mirror
-go test pg_maintenance_policy.go pg_maintenance_policy_test.go
-```
-
-真实写入验收独立于默认测试；只有专门的可丢弃数据库 `analytics_maintenance_fixture`（独立实例、普通 `public.logs` 表、至少几条 request_id 数据、不同的只读与维护角色）以及显式测试 ACK 才允许执行。不要在现有镜像库或生产库运行以下用例：
+常规构建及只读检查：
 
 ```bash
 cd analytics-site
-# 通过受保护的本地测试环境设置以下变量；不提交密码或 DSN：
-# ANALYTICS_TEST_PG_MAINTENANCE_DSN（仅指向 disposable fixture）
-# ANALYTICS_TEST_PG_MAINTENANCE_USER / ANALYTICS_TEST_PG_MAINTENANCE_PASSWORD
+go test -mod=readonly ./...
+go test -mod=readonly ./internal/mirror -run '^TestPGHealth' -v
+(cd web && npm ci && npm run build)
+```
+
+独立纯策略测试（从仓库根目录执行）：
+
+```bash
+(cd analytics-site/internal/mirror && go test pg_maintenance_policy.go pg_maintenance_policy_test.go)
+```
+
+可选只读 PG 健康检查：使用明确授权的隔离 PG fixture（含 public.logs、public.tasks），从仓库根目录执行：
+
+```bash
+cd analytics-site
+ANALYTICS_TEST_PG_HEALTH_DSN='<隔离只读 DSN>' \
+  go test -mod=readonly ./internal/mirror -run '^TestPGHealthIsolatedPostgres$' -v
+```
+
+真实维护写入验证独立于默认测试。只允许专门创建的可丢弃 PG 实例，数据库名必须为 `analytics_maintenance_fixture`，具有普通 public.logs 表和至少几条 request_id 数据，且使用独立只读与维护身份。不得使用现有镜像库或生产库。通过受保护的本地环境注入 ANALYTICS_TEST_PG_MAINTENANCE_DSN、ANALYTICS_TEST_PG_MAINTENANCE_USER、ANALYTICS_TEST_PG_MAINTENANCE_PASSWORD；不要将真实凭据写进命令历史、文档或 Git。配置完成后从仓库根目录执行：
+
+```bash
+cd analytics-site
 ANALYTICS_TEST_PG_MAINTENANCE_ACK=disposable-fixture \
-  go test -mod=readonly ./internal/mirror -run '^TestPGMaintenanceDisposableFixture
-```bash
-cd analytics-site
-go test -mod=readonly ./internal/mirror -run 'TestPGHealth'
-# 可选：只使用明确授权的隔离 PG fixture，含 public.logs、public.tasks。
-ANALYTICS_TEST_PG_HEALTH_DSN='<隔离只读 DSN>' go test -mod=readonly ./internal/mirror -run TestPGHealthIsolatedPostgres
-cd web && npm ci && npm run build
-```
-浏览器用例见 qa/pg-health-browser.mjs。完整镜像及权限差异需真实隔离 PG 验收，不连接生产数据库。
-
-取消检测（离开页面）不会将浏览器取消产生的结果写入30秒缓存。PG 参数检测事务还固定 search_path 为 pg_catalog, public；不读取 pg_stat_activity 的 SQL 文本。
- -v
+  go test -mod=readonly ./internal/mirror -run '^TestPGMaintenanceDisposableFixture$' -v
 ```
 
-该用例实际执行白名单 VACUUM 与 ANALYZE，检查结果、审计脱敏、独立维护后端退出。不具备专用数据库时自动跳过。
+该用例实际执行白名单 VACUUM 与 ANALYZE，检查结果、审计脱敏、独立维护后端退出。不具备专用数据库及显式 ACK 时自动跳过。镜像站继续保持维护执行关闭，HTTP 3004 仅用于只读诊断。当前绑定来源及 mirror 配置不能独立证明目标不是生产；停服、备份可恢复和磁盘/WAL 余量依赖人工核对。
 
-```bash
-cd analytics-site
-go test -mod=readonly ./internal/mirror -run 'TestPGHealth'
-# 可选：只使用明确授权的隔离 PG fixture，含 public.logs、public.tasks。
-ANALYTICS_TEST_PG_HEALTH_DSN='<隔离只读 DSN>' go test -mod=readonly ./internal/mirror -run TestPGHealthIsolatedPostgres
-cd web && npm ci && npm run build
-```
-浏览器用例见 qa/pg-health-browser.mjs。完整镜像及权限差异需真实隔离 PG 验收，不连接生产数据库。
-
-取消检测（离开页面）不会将浏览器取消产生的结果写入30秒缓存。PG 参数检测事务还固定 search_path 为 pg_catalog, public；不读取 pg_stat_activity 的 SQL 文本。
+浏览器用例见 qa/pg-health-browser.mjs。取消检测（离开页面）不会将浏览器取消产生的结果写入30秒缓存。PG 参数检测事务固定 search_path 为 pg_catalog, public；不读取 pg_stat_activity 的 SQL 文本。
