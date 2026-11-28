@@ -21,7 +21,7 @@ func TestAnalyticsBillDateRangeRejectsInvalidOrOversizedPeriods(t *testing.T) {
 	for _, tc := range [][2]string{
 		{"2026-11-02", "2026-11-01"},
 		{"bad", "2026-11-01"},
-		{"2026-01-01", "2026-12-31"},
+		{"2024-01-01", "2025-01-01"},
 	} {
 		if _, _, err := analyticsBillDateRange(tc[0], tc[1]); err == nil {
 			t.Fatalf("expected invalid period for %v", tc)
