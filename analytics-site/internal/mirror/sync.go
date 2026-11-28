@@ -225,7 +225,13 @@ func checkpointStatus(cp *BulkCheckpoint,state string)BulkImportStatus{
  if cp.KindIndex<len(kinds){st.Kind=kinds[cp.KindIndex];st.CursorUnix=cp.Cursor.Stamp/specs[st.Kind].Scale}else{st.Phase="rank";st.CursorUnix=cp.To}
  return st
 }
-type bulkRunOptions struct{Budget *EngineBudget; ResumeID string}
+type bulkRunOptions struct{
+ Budget *EngineBudget
+ ResumeID string
+ // Internal, non-failing admission notification. Never supplied by HTTP
+ // clients, and invoked only after the writer has been reserved.
+ onReserved func()
+}
 // Protect the millisecond drawing cursor as well as the Unix-second range.
 func validBulkRange(fromUnix, toUnix int64) bool {
 	const maxSourceUnix = (1<<63 - 1) / 1000
@@ -242,12 +248,12 @@ type bulkSource interface {
 // BulkImport is an explicitly requested maintenance scan over [fromUnix,toUnix).
 // It may run while scheduled sync is paused. Only one writer job may run at once.
 // Rows counts successfully applied source rows, including unchanged replays.
-func (s *Syncer) BulkImport(ctx context.Context, fromUnix, toUnix int64, batchSize int) (total int, err error) {
-	return s.bulkImport(ctx, s.Source, fromUnix, toUnix, batchSize)
+func (s *Syncer) BulkImport(ctx context.Context, fromUnix, toUnix int64, batchSize int, options ...bulkRunOptions) (total int, err error) {
+	return s.bulkImport(ctx, s.Source, fromUnix, toUnix, batchSize, options...)
 }
 
-func (s *Syncer) bulkImport(ctx context.Context, source bulkSource, fromUnix, toUnix int64, batchSize int) (int, error) {
-	job, _, err := s.reserveBulk(ctx, fromUnix, toUnix, batchSize, false)
+func (s *Syncer) bulkImport(ctx context.Context, source bulkSource, fromUnix, toUnix int64, batchSize int, options ...bulkRunOptions) (int, error) {
+	job, _, err := s.reserveBulk(ctx, fromUnix, toUnix, batchSize, false, options...)
 	if err != nil { return 0, err }
 	return s.runBulk(job, source, fromUnix, toUnix, batchSize)
 }
@@ -268,7 +274,17 @@ func (s *Syncer) startBulkImport(ctx context.Context, source bulkSource, fromUni
 	return status, nil
 }
 
+// Reserve first, notify second, execute last. The notification runs outside
+// Syncer.mu, after all validation and the atomic writer reservation, but
+// before either the synchronous scan or the async worker can start.
 func (s *Syncer) reserveBulk(ctx context.Context, fromUnix, toUnix int64, batchSize int, requirePaused bool,options ...bulkRunOptions) (context.Context, BulkImportStatus, error) {
+ job,status,err:=s.reserveBulkState(ctx,fromUnix,toUnix,batchSize,requirePaused,options...)
+ if err!=nil{return nil,BulkImportStatus{},err}
+ if len(options)>0&&options[0].onReserved!=nil{options[0].onReserved()}
+ return job,status,nil
+}
+
+func (s *Syncer) reserveBulkState(ctx context.Context, fromUnix, toUnix int64, batchSize int, requirePaused bool,options ...bulkRunOptions) (context.Context, BulkImportStatus, error) {
 	if !validBulkRange(fromUnix, toUnix) { return nil, BulkImportStatus{}, errBulkRange }
 	if batchSize < 1 || batchSize > MaxBatchRows { return nil, BulkImportStatus{}, errBulkBatch }
 	s.mu.Lock()

@@ -687,7 +687,7 @@ func (s *Server) bulkImport(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "BULK_IMPORT_DEADLINE_FAILED")
 		return
 	}
-	n, e := s.syncer.BulkImport(r.Context(), from, to, batchSize)
+	n, e := s.syncer.BulkImport(r.Context(), from, to, batchSize, bulkRunOptions{onReserved:s.jobs.stopWarm})
 	if errors.Is(e, errBulkBusy) {
 		fail(w, 409, "SYNC_BUSY")
 		return
@@ -704,8 +704,9 @@ func (s *Server) bulkImport(w http.ResponseWriter, r *http.Request) {
 func (s *Server) startBulkImport(w http.ResponseWriter, r *http.Request) {
 	body, from, to, batchSize, ok := s.parseBulkRequest(w,r)
 	if !ok { return }
-	s.jobs.stopWarm()
- job, e := s.syncer.StartBulkImport(s.jobContext, from, to, batchSize, s.queueWarm,bulkRunOptions{Budget:body.Resources,ResumeID:body.ResumeID})
+	// Rejected requests must not affect a running warm. The syncer invokes
+	// onReserved after it owns the writer and before starting the worker.
+ job, e := s.syncer.StartBulkImport(s.jobContext, from, to, batchSize, s.queueWarm,bulkRunOptions{Budget:body.Resources,ResumeID:body.ResumeID,onReserved:s.jobs.stopWarm})
 	switch {
 	case errors.Is(e,errBulkBusy):
 		fail(w,409,"SYNC_BUSY")
@@ -828,6 +829,10 @@ func (s *Server) runWarm(ctx context.Context) {
 					job, cancel := context.WithTimeout(ctx, 15*time.Second)
      finish,ok:=s.jobs.beginWarm(job,cancel)
      if !ok{cancel();break}
+     // A bulk reservation can land between canAutoWarm and beginWarm.
+     // Recheck after registering cancellation: either admission is denied
+     // now or the successful writer's onReserved can see this warm.
+     if !s.canAutoWarm(m){finish();cancel();break}
 					cacheShape := shape + "::50:0:"
 					if shape == "statistics" {
 						cacheShape = "statistics"

@@ -3,6 +3,7 @@ package mirror
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -268,4 +269,130 @@ func TestBulkJobHTTPAuthAndPauseGate(t *testing.T) {
 	if w:=call("/admin/bulk-import/start",valid,true);w.Code!=409||!strings.Contains(w.Body.String(),"PAUSE_SYNC_AND_WAIT_FIRST"){t.Fatalf("pause gate: %d %s",w.Code,w.Body.String())}
 	if w:=call("/admin/bulk-import/start",`{"from_date":"bad","to_date":"2024-10-02"}`,true);w.Code!=400{t.Fatalf("invalid: %d",w.Code)}
 	if w:=call("/admin/bulk-import/stop",`{"id":"x"}`,true);w.Code!=409{t.Fatalf("stale stop: %d",w.Code)}
+}
+
+
+// The real Portal route must leave both kinds of warming untouched on
+// admission failures. Source{} intentionally has no configured PG endpoint:
+// the final admitted job exercises reservation and then fails source
+// validation without connecting anywhere.
+func TestBulkStartHTTPPreemptsWarmOnlyAfterAdmission(t *testing.T) {
+ for _,kind:=range []string{"automatic","manual"} {
+  t.Run(kind,func(t *testing.T){
+   ctx,cancel:=context.WithTimeout(context.Background(),30*time.Second)
+   defer cancel()
+   from:=time.Date(2024,10,1,0,0,0,0,tz).Unix()
+   store,err:=NewStore(t.TempDir(),400,from)
+   if err!=nil{t.Fatal(err)}
+   syncer:=NewSyncer(store,Source{},config.Config{},30)
+   server,err:=NewServer(Options{Mode:"mirror"},store,syncer,nil,fstest.MapFS{})
+   if err!=nil{t.Fatal(err)}
+   server.jobContext=ctx
+   warmCtx,cancelWarm:=context.WithCancel(ctx)
+   defer cancelWarm()
+   warmID:=""
+   if kind=="automatic"{
+    finish,ok:=server.jobs.beginWarm(warmCtx,cancelWarm)
+    if !ok{t.Fatal("automatic warm not admitted")}
+    defer finish()
+   }else{
+    warm,e:=server.jobs.Start(warmCtx,"manual","warm","snap",time.Minute,func(ctx context.Context)(json.RawMessage,error){
+     <-ctx.Done()
+     cancelWarm()
+     return nil,ctx.Err()
+    })
+    if e!=nil{t.Fatal(e)}
+    warmID=warm.ID
+    awaitJob(t,server.jobs,warmID,func(v QueryJob)bool{return v.State=="running"})
+   }
+   call:=func(path,body string,code int,reason string){
+    t.Helper()
+    r:=httptest.NewRequest(http.MethodPost,apiPrefix+path,strings.NewReader(body))
+    r.AddCookie(&http.Cookie{Name:"analytics_session",Value:server.session()})
+    r.Header.Set("X-Analytics-Action","1")
+    w:=httptest.NewRecorder()
+    server.ServeHTTP(w,r)
+    if w.Code!=code||!strings.Contains(w.Body.String(),reason){t.Fatalf("%s: got %d %s; want %d %s",body,w.Code,w.Body.String(),code,reason)}
+   }
+   assertWarm:=func(){
+    t.Helper()
+    if warmCtx.Err()!=nil{t.Fatal("rejected import canceled warming")}
+    if warmID!=""{
+     if v,_:=server.jobs.Get(warmID,false);v.State!="running"{t.Fatalf("rejected import changed warm: %+v",v)}
+    }
+   }
+   valid:=`{"from_date":"2024-10-01","to_date":"2024-10-02","resources":{"memory_mb":128,"threads":1,"spill_mb":256}}`
+   path:="/admin/bulk-import/start"
+   call(path,`{"from_date":"bad","to_date":"2024-10-02"}`,400,"INVALID_BULK_DATE_RANGE")
+   assertWarm()
+   call(path,valid,409,"PAUSE_SYNC_AND_WAIT_FIRST")
+   assertWarm()
+   syncer.Pause(true)
+   syncer.mu.Lock()
+   syncer.status.Running=true
+   syncer.mu.Unlock()
+   call(path,valid,409,"SYNC_BUSY")
+   assertWarm()
+   // Legacy HTTP entry must also avoid premature preemption on busy.
+   call("/admin/bulk-import",`{"from_date":"2024-10-01","to_date":"2024-10-02"}`,409,"SYNC_BUSY")
+   assertWarm()
+   syncer.mu.Lock()
+   syncer.status.Running=false
+   syncer.mu.Unlock()
+   call(path,`{"from_date":"2024-10-01","to_date":"2024-10-02","resources":{"memory_mb":1,"threads":1,"spill_mb":256}}`,400,"UNSAFE_ENGINE_BUDGET")
+   assertWarm()
+   stale:=strings.TrimSuffix(valid,"}")+`,"resume_id":"expired"}`
+   call(path,stale,409,"BULK_CHECKPOINT_CHANGED")
+   assertWarm()
+   if syncer.Status().Running{t.Fatal("rejected requests reserved writer")}
+   // All checks pass now. No real source is used; admission itself is what
+   // authorizes the preemption, not the eventual scan result.
+   call(path,valid,202,`"state":"running"`)
+   select{case <-warmCtx.Done():case <-ctx.Done():t.Fatal("accepted import did not preempt warm")}
+   if warmID!=""{
+    job:=awaitJob(t,server.jobs,warmID,func(v QueryJob)bool{return v.State=="canceled"})
+    if job.Error!="WARM_PREEMPTED"{t.Fatalf("wrong warm outcome: %+v",job)}
+   }
+   if err=syncer.WaitBulk(ctx);err!=nil{t.Fatal(err)}
+   if syncer.Status().Running{t.Fatal("writer did not release")}
+  })
+ }
+}
+
+// Verify the notification ordering for both execution entry points. The
+// fixture refuses the very first source pull, so no data is imported.
+func TestBulkReservationNotificationBeforeWorker(t *testing.T) {
+ for _,async:=range []bool{false,true}{
+  name:="legacy";if async{name="portal"}
+  t.Run(name,func(t *testing.T){
+   ctx,cancel:=context.WithTimeout(context.Background(),30*time.Second);defer cancel()
+   from:=time.Date(2024,10,1,0,0,0,0,tz).Unix()
+   to:=from+86400
+   store,err:=NewStore(t.TempDir(),400,from);if err!=nil{t.Fatal(err)}
+   s:=NewSyncer(store,Source{},config.Config{},30)
+   if async{s.Pause(true)}
+   budget:=EngineBudget{MemoryMB:128,Threads:1,SpillMB:256}
+   notified:=make(chan struct{})
+   pulled:=make(chan bool,1)
+   stop:=errors.New("fixture stops before first write")
+   opt:=bulkRunOptions{Budget:&budget,onReserved:func(){
+    // Status takes Syncer.mu; successful return proves the lock is not held.
+    st:=s.Status()
+    if !st.Running||st.Bulk.State!="running"||st.Bulk.ID==""{t.Errorf("notification before reservation: %+v",st)}
+    close(notified)
+   }}
+   f:=&bulkFixture{onPull:func(string,string,Cursor,int64,int)error{
+    select{case <-notified:pulled<-true;default:pulled<-false}
+    return stop
+   }}
+   if async{
+    if _,err=s.startBulkImport(ctx,f,from,to,1,nil,opt);err!=nil{t.Fatal(err)}
+    if err=s.WaitBulk(ctx);err!=nil{t.Fatal(err)}
+   }else{
+    if _,err=s.bulkImport(ctx,f,from,to,1,opt);!errors.Is(err,stop){t.Fatalf("unexpected fixture outcome: %v",err)}
+   }
+   select{case ok:=<-pulled:if !ok{t.Fatal("source started before notification")};default:t.Fatal("source did not start")}
+   if st:=s.Status();st.Running||st.Bulk.State!="failed"{t.Fatalf("unexpected terminal state: %+v",st)}
+  })
+ }
 }
