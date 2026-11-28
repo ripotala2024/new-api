@@ -16,7 +16,7 @@ export const queryJobErrors:Obj={
 }
 const phases:Obj={waiting:'等待后台任务执行',cache:'检查快照及结果缓存',maintenance:'等待历史导入安全结束',engine_wait:'等待 DuckDB 计算资源',engine:'准备分析引擎',prepare:'准备日级状态与边界数据',rank_partition:'流式分桶历史状态',rank_buckets:'逐桶精确统计',rank_merge:'合并全局排行',log_count:'逐日精确统计日志总数',aggregate:'合并金额、Token 和计数',requests:'精确合并请求身份与错误码',latency:'计算精确耗时分布和分位数',recent:'计算最近 60 秒 RPM / TPM',ranking:'计算分类排行',rebuild:'逐日补建预聚合',warm:'预热统计与五维排行',done:'已完成'}
 const states:Obj={queued:'排队中',running:'计算中',canceling:'正在取消',canceled:'已取消',success:'已完成',failed:'失败'}
-const operations:Obj={statistics:'经营总览',rankings:'五维排行',ranking:'排行明细','log-count':'日志总数',rebuild:'补建预聚合',warm:'缓存预热'}
+const operations:Obj={statistics:'经营总览',rankings:'五维排行',ranking:'排行明细','log-count':'日志总数','self-ranking':'对外用户排行',rebuild:'补建预聚合',warm:'缓存预热'}
 const presets=[['today','今天'],['yesterday','昨天'],['7d','近7天'],['30d','近30天'],['60d','近60天']]
 const active=(j:Obj)=>['queued','running','canceling'].includes(j?.state)
 const date=(v:any)=>v?new Date(v*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'
@@ -83,7 +83,7 @@ export default function QueryMaintenance({status,api,post,reload,reportError,toa
    <div className="overflow-auto"><table><thead><tr><th>时间窗口</th><th>经营总览</th><th>五维排行（首页50条）</th></tr></thead><tbody>{(view?.hot||[]).map((r:Obj)=><tr key={r.preset}><td>{presets.find(p=>p[0]===r.preset)?.[1]||r.preset}</td><td>{cacheBadge(r.overview)}</td><td>{cacheBadge(r.ranking)}</td></tr>)}</tbody></table></div><p className="px-5 py-4 text-xs leading-6 text-muted">仅查询当前快照、无筛选条件的 Redis Key 是否存在；不同筛选条件需要独立计算。结果有效期10分钟，新快照会重新计算。自动与手动预热均为低优先级：交互查询或维护任务到来时取消预热，已完成的缓存保留；空闲后可再次手动预热。</p>
   </Panel>
   <Panel title="后台任务" extra={<span className="text-xs text-muted">最多4个活动任务 · 单计算队列</span>}>
-   <div className="overflow-auto"><table><thead><tr><th>任务</th><th>状态</th><th>阶段</th><th>等待者</th><th>开始</th><th>结果 / 操作</th></tr></thead><tbody>{jobs.map(j=><tr key={j.id}><td>{operations[j.operation]||j.operation}</td><td><Badge tone={j.state==='success'?'good':j.state==='failed'?'bad':'neutral'}>{states[j.state]||j.state}</Badge></td><td>{phases[j.phase]||j.phase}{j.total>0?' '+j.done+' / '+j.total:''}</td><td>{['statistics','rankings','ranking','log-count'].includes(j.operation)?j.waiters??0:'管理任务'}</td><td>{date(j.started)}</td><td>{active(j)?<Btn danger disabled={j.state==='canceling'||busy} onClick={()=>{if(window.confirm('停止整个后台任务？该操作会影响所有共享等待者。'))act('/query-jobs/'+j.id+'/cancel',{},'已请求停止整个任务')}}>停止任务</Btn>:j.error?queryJobErrors[j.error]||j.error:'—'}</td></tr>)}</tbody></table>{!jobs.length&&<p className="p-5 text-sm text-muted">暂无后台任务</p>}</div>
+   <div className="overflow-auto"><table><thead><tr><th>任务</th><th>状态</th><th>阶段</th><th>等待者</th><th>开始</th><th>结果 / 操作</th></tr></thead><tbody>{jobs.map(j=><tr key={j.id}><td>{operations[j.operation]||j.operation}</td><td><Badge tone={j.state==='success'?'good':j.state==='failed'?'bad':'neutral'}>{states[j.state]||j.state}</Badge></td><td>{phases[j.phase]||j.phase}{j.total>0?' '+j.done+' / '+j.total:''}</td><td>{['statistics','rankings','ranking','log-count','self-ranking'].includes(j.operation)?j.waiters??0:'管理任务'}</td><td>{date(j.started)}</td><td>{active(j)?<Btn danger disabled={j.state==='canceling'||busy} onClick={()=>{if(window.confirm('停止整个后台任务？该操作会影响所有共享等待者。'))act('/query-jobs/'+j.id+'/cancel',{},'已请求停止整个任务')}}>停止任务</Btn>:j.error?queryJobErrors[j.error]||j.error:'—'}</td></tr>)}</tbody></table>{!jobs.length&&<p className="p-5 text-sm text-muted">暂无后台任务</p>}</div>
   </Panel>
  </div>
 }

@@ -37,6 +37,7 @@ type Options struct {
 	InitialDays, HistoryDays                                    int
 	Currency                                                    Currency
 	Backup                                                      BackupConfig
+ SelfRanking SelfRankingConfig
 }
 
 func envInt(name string, fallback, min, max int) (int, error) {
@@ -97,6 +98,8 @@ func ReadOptions() (Options, error) {
 		return o, err
 	}
 	o.Backup = backup
+ o.SelfRanking,err=readSelfRankingConfig(o.Mode,o.Source.LocalSite)
+ if err!=nil{return o,err}
 	return o, nil
 }
 
@@ -124,6 +127,7 @@ type Server struct {
 	lastStorage StorageInfo
 	backupMu    sync.Mutex
  jobs *QueryJobs
+ selfRanking *selfRankingService
 	mux          *http.ServeMux
 	jobContext context.Context
 }
@@ -143,6 +147,9 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
 		return nil, e
 	}
 	s.jobs=NewQueryJobs()
+ if o.SelfRanking.Enabled{
+  var err error;s.selfRanking,err=newSelfRankingService(o.SelfRanking,o.Mode,o.Source);if err!=nil{return nil,err}
+ }
  s.routes(assets)
 	return s, nil
 }
@@ -252,6 +259,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) routes(assets fs.FS) {
 	m := s.mux
+ // Independent legacy user route; never use Portal administrator authentication.
+ m.HandleFunc("GET /api/log/self/ranking",s.serveSelfRanking)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "alive"}) })
 	m.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)

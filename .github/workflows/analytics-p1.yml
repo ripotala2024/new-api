@@ -33,6 +33,8 @@ jobs:
         run: python3 -m unittest -v test_phase1_low_resource test_phase1_mixed_rollup test_phase1_checkpoint test_phase1_scale_gate test_phase3_incremental test_phase3_gg test_phase3_h3 test_phase3_real
       - name: Go dependency resolution and unit tests
         working-directory: analytics-site
+        env:
+          ANALYTICS_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/15
         run: |
           go mod download
           go mod verify

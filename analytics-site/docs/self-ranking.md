@@ -1,0 +1,70 @@
+# 原 /api/log/self/ranking 兼容迁移（隔离镜像试点）
+
+本版只修改 analytics-site，New API 路由、Controller、模型、认证及客户端不变。GET 原路径由 Nginx 精确匹配分流；禁止直接将整个 /api/ 转发到旁路。当前不允许生产切换，先完成同源、统计、权限和资源验收。默认关闭。
+
+## 1. 旧契约及已实现内容
+
+依据 New API controller/ranking.go、model/ranking.go、model/ranking_cache.go、middleware/auth.go、controller/user.go（基线 ce2d62d）。
+
+- scope=token/group/model；period=today/week/month/last7/last30/last90/last180/all/custom；日期/秒级时间、非法自定义日期退化、闭区间、传统 limit=0/50/100/200 和分页 page/page_size（最大100，单日、00:00:00 起、次日零点归一为前日23:59:59）。last30 按旧滚动窗口而非 Portal 自然日。显式超大页码乘法溢出拒绝。
+- success/data 与分页可选对象，id/name/user_name/group、额度原始整数、原价浮点、四项 token + total_tokens、request/error counts、error_rate 百分数、平均用时、三项重试指标。model_details 仅 token+include_models=true 时非空返回，按 token_id+group 匹配，模型明细不增加 original_quota。无数据返回 null，保持旧 nil slice 语义；排序 quota DESC，相同金额补稳定键（旧 SQL 未定义并列次序）。
+- 保持旧整数 JSON number（不沿用 Portal 为 JavaScript 大整数提供字符串的契约）。不会截断或近似统计。
+- 身份调用固定内网 origin 的 GET /api/user/self，原 Authorization、session cookie、New-Api-User、语言头。检查 HTTP + success + id 相等 + enabled status/合法角色；无凭证和伪造 ID 不得命中缓存。HTTP 200 success=false 原鉴权错误照常返回；故障失败关闭。禁止跳转、环境代理、客户端指定验证地址、用户 ID/role 查询参数改变权限。不会持久化凭证或返回用户资料。该路径与 Portal 管理员认证完全隔离。
+
+## 2. 计算和缓存
+
+共享已有 pinned manifest、rank-state Parquet 与边界日窄事实；过滤必须在修订版本去重之后。优先选择可信 user_id，保留旧 token/group/model 维度，对目标用户非空失败 request_id 先匹配本用户成功状态；仅剩余失败 ID 才匹配全窗口其他成功记录，兼容旧 SQL 的全站成功 CTE。跨日精确去重，缺失 ID 按事件计数；平均耗时加权。解码 rank-state 的 site-qualified request_key，旧 API 合并非空 request_id 而非 Portal 的 site+request_id。目标用户任何命中未认证来源站的记录即拒绝整个查询，不静默滤掉。模型明细批量计算，不逐令牌请求。
+
+Redis cache key 包含源身份/固定认证 origin/时区/认证范围/保留起点、user_id、固定时间范围内 immutable 文件清单指纹（含路径、SHA256、行数、规则和 schema 版本）、精确时间、scope、include_models 和版本。通常完整分组（<=1000）一次聚合后缓存 5 分钟，分页读缓存切片；发布仅影响其他日期的新快照不使历史固定日期缓存失效，相关日期文件修订或补建则立即产生新缓存键。实际 SQL 仍读取 pinned manifest，响应头仍是真实快照 ID。超过完整结果预算时使用原始完整聚合上的 SQL 分页，并缓存该页；不限条数在安全预算内全量返回，否则 success=false，绝不隐式截断。每次请求仍验证认证。缓存命中不占 DuckDB 或抢占预热；冷查最多2个HTTP调用进入既有 QueryJobs、每次任务25秒/整个HTTP30秒、单 DuckDB 槽，取消单个 waiter 不影响其他请求。历史导入运行中的冷请求返回原忙提示，未覆盖快照拒绝。响应及缓存预算约2 MiB，最多1万主分组、2万模型明细；这些属于轻量资源保护，超限明确失败，不能承诺旧无限结果任意规模均成功。明细 SQL 失败时整次失败而非旧版可能返回缺少明细的 success=true，防止账单漏计。Redis 故障仅有限并发冷查，不回退 PG 日志。
+
+## 3. 配置（仅镜像）
+
+```dotenv
+ANALYTICS_SELF_RANKING_ENABLED=1
+ANALYTICS_SELF_RANKING_ACK=isolated-compatibility-test
+# 必须是与只读镜像 PG 对应的 New API 内网实例，而非不受信的外部 URL
+ANALYTICS_SELF_RANKING_AUTH_ORIGIN=http://new-api-mirror:3000
+# 示例：需替换为已核实的原日志保留范围下界，不能随便用当前导入起点
+ANALYTICS_SELF_RANKING_SOURCE_FROM=2026-10-01
+# 默认等于 ANALYTICS_LOCAL_SITE；真实 site 名称需要核实。
+# 仅当多个站点用户 ID 确实共享同一授权身份命名空间时才加入。
+ANALYTICS_SELF_RANKING_TRUSTED_SITES=mirror-local
+ANALYTICS_SELF_RANKING_TIMEZONE=Asia/Shanghai
+ANALYTICS_SELF_RANKING_MAX_LAG_SECONDS=300
+```
+
+确认已覆盖历史，不需要新数据格式。all 从认证的源保留起点查到快照，非全站管理员的180天回退；显式历史范围未完整导入返回失败，实时窗口允许使用新鲜的已发布水位（默认最多滞后300s），响应附 X-Analytics-Snapshot/X-Analytics-Data-As-Of，JSON 结构不变。原 PG 直接读可能更实时，后者是已明确的旁路时效差异。不要设置过晚的 SOURCE_FROM 以伪装历史覆盖；源 PG 保留策略改变后需复核。普通同步的历史更正回扫延迟、源删除不自动推断、时区及归档一致性必须确认。
+
+## 4. 兼容门禁（不得把现有快照视为已经通过）
+
+现有数据格式的限制：同步时 trim(request_id)，NULL 与空字符串合并；以 (site,source_id) 去重且没有推断源删除；other 截断/脏 JSON/字符串数字等可能与旧 PG JSON cast 不同；极端历史字段规范化、重复物理行和用户归属修订可能产生差异。旧 SQL 的 NULL request_id 错误数与空串不同，已丢失的区别不能从 rank-state 恢复。必须用隔离 PG 对照确认这些条件；不满足时不能上线，需要另做原始语义字段或专用状态补建。核实所有可信站点共享用户 ID 命名空间；其他站点可能存在相同数值 ID，不能仅为了与旧接口一致就扩大权限。确认历史留存上下界、旧接口时区、请求修正、水位及分页时的快照变更。对于源未来时间异常行，旧 all 无结束条件与当前快照有差异，也需核对。
+
+可在隔离 PG 做只读诊断（须按范围及资源预算分日，避免对生产做无界扫描）：
+```sql
+SELECT count(*) FILTER (WHERE request_id IS NULL) AS null_ids,
+       count(*) FILTER (WHERE request_id ~ '^\\s|\\s$') AS whitespace_ids,
+       count(*) FILTER (WHERE length(other)>65536) AS truncated_other
+FROM logs WHERE type IN (2,5) AND created_at >= :start AND created_at < :end;
+```
+正则只是初筛，不覆盖所有 Go Unicode trim 情形；最终以逐字段对账为准。
+
+## 5. 验收与切换
+
+1. 使用原 New API 鉴权测试账号，在镜像站分别请求旧入口与 analytics-site 新入口（保持 New-Api-User、Authorization/session，不把真实凭证写入仓库或诊断日志）。
+2. 对固定已结束自然日、滚动跨日、custom 秒边界、all、limit=0、分页、include_models、token_id=0、跨分组、跨站 request_id、重试、历史修订逐字段比对。金额和浮点按原精度容差；整数精确；并列名次以集合比较。还需验证禁用账号、错误身份、伪造用户、跨站授权、缓存隔离、Redis失效、并发、取消、历史导入、1C1GiB和既有IO硬限制。先用少量真实大用户，再扩大样本。鉴权额外 /api/user/self 的状态码/限流行为也需与老接口测试，原 auth 失败的 JSON 语义保留，新增不可用/资源失败使用明确错误。
+3. 若所有门禁通过并单独批准上线，在镜像虚拟主机使用 deploy/nginx-self-ranking.example.conf 验证 nginx -t，reload；同一域名的旧路径只进新服务，其他路径不变，不能保留可绕过的公网 New API 直连地址。确保原 session cookie 和访问令牌头不被日志或缓存保存，不允许 Nginx 错误回退或共享响应缓存。
+4. 回滚仅在人工授权下恢复旧路由配置；不要自动回 PG。此提交不修改生产 Nginx、不合并、不重新导入。
+
+`TestSelfRankingLegacyParams` 等为 Go 合成回归。P1 CI 的隔离 Redis HTTP 测试验证实际缓存分页、认证先于缓存、跨用户；Go 构建和镜像 CI 需实际通过后才算验收。未承诺真实数据性能。
+
+### 单日真实镜像对照工具
+
+在隔离测试机通过环境变量注入测试账号的 `ANALYTICS_COMPARE_USER_ID`、`ANALYTICS_COMPARE_AUTHORIZATION`（完整 Authorization 值）或 `ANALYTICS_COMPARE_COOKIE`（完整 session Cookie）；不要将真实凭证提交仓库或命令参数。保留旧镜像站的直连私网地址作为对照，使用：
+
+```bash
+python3 analytics-site/qa/self-ranking-compare.py --ack isolated-test \\
+  --old http://new-api-mirror:3000 --new http://analytics-site:3004 \\
+  --date 2026-10-01 --page-size 50 > self-ranking-compare.jsonl
+```
+
+工具比较 token（含/不含模型明细）、group、model 的不限条数及全部分页，精确比较整数和字段结构，浮点使用小容差，并列名次按分组集合对账；报告仅输出通过/失败、差异字段类别、行数和耗时，不包含账号 ID、请求凭证或客户日志。固定日期须实际已经完整同步且源数据不变化。该工具不连接生产数据库、不修改源站，也不自动切换流量。

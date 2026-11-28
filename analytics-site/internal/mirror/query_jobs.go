@@ -244,6 +244,8 @@ func queryError(e error)string{
  case errors.Is(e,errSpillSpace):return "SPILL_DISK_LOW"
  case errors.Is(e,errParquetMismatch):return "PARQUET_MISMATCH"
  case errors.Is(e,errBulkBusy):return "SYNC_BUSY"
+ case errors.Is(e,errSelfSite):return "SELF_RANK_SITE"
+ case errors.Is(e,errSelfBudget):return "QUERY_RESULT_LIMIT"
  case errors.Is(e,errBulkPause):return "PAUSE_SYNC_AND_WAIT_FIRST"
  }
  raw:=strings.ToLower(e.Error())
