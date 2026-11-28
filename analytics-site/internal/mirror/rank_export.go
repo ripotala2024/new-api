@@ -11,7 +11,7 @@ import (
 
 func (s *Store) ExportRank(ctx context.Context, m Manifest, q Query, dim string, w io.Writer, c Currency) error {
 	keys, ok := groupKeys[dim]
-	if !ok || dim == "token-model" || q.Category != "common" {
+	if !ok || scopedRankDimension(dim) || q.Category != "common" {
 		return errors.New("invalid ranking export")
 	}
 	return s.Read(ctx, func(db *sql.DB) error {

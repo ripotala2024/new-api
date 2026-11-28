@@ -60,3 +60,8 @@
  .rt-table .rt-identity{position:static;box-shadow:none}
  .rt-value{min-height:24px}
 }
+
+/* Channel identities wrap instead of truncating; keep full copy value. */
+.rt-table[data-dimension="channel"] .rt-identity{width:300px;min-width:240px;max-width:340px}
+.rt-table[data-dimension="channel"] .rt-identity-content{max-width:285px;min-width:0}
+.rt-table[data-dimension="channel"] .rt-identity-main .rt-value{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;text-align:left}

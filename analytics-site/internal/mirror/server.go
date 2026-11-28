@@ -542,10 +542,11 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 			data = row
 		}
 	case "statistics", "rankings", "ranking":
-		shape := operation + ":" + values.Get("dimension") + ":" + strconv.Itoa(limit) + ":" + strconv.Itoa(offset) + ":" + values.Get("token_id")
-		if operation == "statistics" {
-			shape = "statistics"
-		}
+  req:=queryJobRequest{Operation:operation,Dimension:values.Get("dimension"),Limit:limit,Offset:offset}
+  for _,x:=range []struct{key string;dst *rankTokenID}{{"token_id",&req.TokenID},{"channel_id",&req.ChannelID}}{if v:=values.Get(x.key);v!=""{n,e:=strconv.ParseInt(v,10,64);if e!=nil{fail(w,400,"INVALID_QUERY_JOB");return};*x.dst=rankTokenID(n)}}
+  if values.Has("group_name"){v:=values.Get("group_name");req.GroupName=&v};if values.Has("channel_name"){v:=values.Get("channel_name");req.ChannelName=&v}
+  if req.validate()!=nil{fail(w,400,"INVALID_QUERY_JOB");return}
+  shape:=req.shape()
   b,ok,err:=s.cachedAdminResult(ctx,m,q,shape)
   if !ok{
    defer s.jobs.beginForeground()()
@@ -556,8 +557,7 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
     case "statistics":return s.store.StatisticsHistory(job,m,q)
     case "rankings":return s.store.RankingBundle(job,m,q,limit)
     default:
-     token,_:=strconv.ParseInt(values.Get("token_id"),10,64)
-     return s.store.RankingPage(job,m,q,values.Get("dimension"),limit,offset,token)
+     return s.store.RankingPageScoped(job,m,q,req.Dimension,limit,offset,req.scope())
     }
    })
   }

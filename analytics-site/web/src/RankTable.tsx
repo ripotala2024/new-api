@@ -13,7 +13,7 @@ type Props={
  empty?:React.ReactNode
 }
 type Tone='normal'|'muted'|'amount'|'input'|'output'|'cache'|'create'|'good'|'bad'|'timing'|'group'|'model'|'token'|'channel'
-const dimensionLabel:Record<string,string>={user:'用户',token:'令牌',group:'分组',model:'模型',channel:'渠道','token-model':'模型'}
+const dimensionLabel:Record<string,string>={user:'用户',token:'令牌',group:'分组',model:'模型',channel:'渠道','token-model':'模型','group-model':'模型','channel-model':'模型'}
 const raw=(v:unknown)=>v===undefined||v===null?'':String(v)
 const present=(v:unknown)=>v!==undefined&&v!==null&&v!==''
 const positive=(v:unknown)=>(numeric(v)??0)>0
@@ -58,7 +58,7 @@ export default function RankTable({rows,dimension,offset=0,onCopy,onDrilldown,em
    case 'token':return <><div className="rt-identity-main">{name(row,'token_name','令牌','token')}</div><div className="rt-identity-meta">{name(row,'username','用户','muted')}{id(row,'token_id','令牌 ID')}</div><div>{name(row,'group_name','分组','group')}</div></>
    case 'channel':return <><div className="rt-identity-main">{name(row,'channel_name','渠道','channel')}</div>{id(row,'channel_id','渠道 ID')}</>
    case 'group':return name(row,'group_name','分组','group')
-   case 'model':case 'token-model':return name(row,'model_name','模型','model')
+   case 'model':case 'token-model':case 'group-model':case 'channel-model':return name(row,'model_name','模型','model')
    default:return <span className="rt-missing">—</span>
   }
  }
@@ -108,7 +108,7 @@ export default function RankTable({rows,dimension,offset=0,onCopy,onDrilldown,em
        <MetricLine label="重试失败">{count(row,'retry_failed_count','重试失败次数',plainTone(row.retry_failed_count,'bad'))}</MetricLine>
        <MetricLine label="直接错误">{count(row,'direct_error_count','直接错误次数',plainTone(row.direct_error_count,'bad'))}</MetricLine>
       </div></td>
-      {onDrilldown&&<td className="rt-action"><button type="button" className="rt-drill" disabled={!positive(row.token_id)} onClick={()=>onDrilldown(row)}>模型明细 <span aria-hidden="true">›</span></button></td>}
+      {onDrilldown&&<td className="rt-action"><button type="button" className="rt-drill" disabled={dimension==='token'?!positive(row.token_id):dimension==='channel'?!positive(row.channel_id):false} onClick={()=>onDrilldown(row)}>模型明细 <span aria-hidden="true">›</span></button></td>}
      </tr>
     })}</tbody>
    </table>

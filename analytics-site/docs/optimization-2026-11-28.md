@@ -21,3 +21,8 @@
 保留原始费用、Token、重试和请求去重口径；新增按成功消费记录聚合的 OpenAI / Anthropic 已确认实际输入与缓存读取、无法确认用量行数。优先使用记录的 usage_semantic，兼容旧 claude=true 标记及 New API GenerateTextOtherInfo 的 cache_tokens 约定，不根据模型名推断。Anthropic 总输入为 prompt + cache_read + max(记录的 cache_creation、cache_write、5m+1h)，OpenAI 总输入为 prompt；有显式总输入不一致、负值或缺少可靠读取量则不纳入已确认分母。综合命中率存在未知行时显示不可用，各协议显示已确认子集；零分母显示不可用。费率计算加权汇总而不是平均百分比。
 
 rank-state 升级 state-v3，overview-state 升级 state-v2。老文件可共存；管理端在旧状态日期回退原始事实计算，通过预聚合补建可以仅从已有 Parquet 更新这些日期，无需重新读 PG；个人排行仍接受旧 v2 与新 v3，接口不添加管理员字段。管理缓存指纹版本升级 v3，避免误用旧结果。
+
+
+## 分组及渠道模型下钻
+
+新增 group-model 与 channel-model 的分页查询，前者选择原分组名，后者选择渠道 ID + 渠道名称（对应现有排行分组键），不在聚合前缩小全窗口的成功/重试状态。旧 token-model 及五维首页契约保持。范围参数经过类型/长度验证、SQL 字符串使用已有转义；新 scope 进入缓存键。管理端模型明细弹窗最大宽度 1500px，支持分页；渠道名称完整换行、保留复制。CSV 不允许无范围的下钻维度。

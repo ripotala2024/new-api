@@ -25,7 +25,7 @@ type Record map[string]any
 type LogPage struct{Items []Record `json:"items"`;Total int64 `json:"total"`;TotalKnown bool `json:"total_known"`;NextCursor string `json:"next_cursor,omitempty"`}
 type RankPage struct{Items []Record `json:"items"`;Total int64 `json:"total"`}
 var dimensions=[]string{"user","token","group","model","channel"}
-var groupKeys=map[string]string{"user":"user_id,username","token":"token_id,token_name,username,group_name","group":"group_name","model":"model_name","channel":"channel_id,channel_name","token-model":"model_name"}
+var groupKeys=map[string]string{"user":"user_id,username","token":"token_id,token_name,username,group_name","group":"group_name","model":"model_name","channel":"channel_id,channel_name","token-model":"model_name","group-model":"model_name","channel-model":"model_name"}
 const requestKey="CASE WHEN trim(coalesce(request_id,''))<>'' THEN concat('R:',length(site),':',site,':',trim(request_id)) ELSE concat('M:',length(site),':',site,':',source_id) END"
 const listColumns="id,site,source_id,created_at,submit_time,updated_at,user_id,username,token_id,token_name,group_name,model_name,channel_id,channel_name,type,quota,prompt_tokens,completion_tokens,use_time,frt_ms,is_stream,stream_error,ip,request_id,upstream_request_id,login_method,mj_id,task_id,platform,status,action,cache_tokens,cache_creation_tokens,original_quota,status_code"
 

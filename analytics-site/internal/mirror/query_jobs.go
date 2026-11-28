@@ -267,24 +267,27 @@ type queryJobRequest struct{
  Limit int `json:"limit,omitempty"`
  Offset int `json:"offset,omitempty"`
  TokenID rankTokenID `json:"token_id,omitempty"`
+ GroupName *string `json:"group_name,omitempty"`
+ ChannelID rankTokenID `json:"channel_id,omitempty"`
+ ChannelName *string `json:"channel_name,omitempty"`
 }
+func(r queryJobRequest) scope()rankScope{return rankScope{TokenID:int64(r.TokenID),GroupName:r.GroupName,ChannelID:int64(r.ChannelID),ChannelName:r.ChannelName}}
 func(r *queryJobRequest) validate()error{
  if r.Limit==0{r.Limit=50}
  if r.Limit<1||r.Limit>200||r.Offset<0||r.Offset>100000{return errors.New("invalid query page")}
  switch r.Operation{
  case "statistics","rankings","log-count":
-  if r.Dimension!=""||r.Offset!=0||r.TokenID!=0{return errors.New("invalid bundle options")}
+  if r.Dimension!=""||r.Offset!=0||r.scope().validate("")!=nil{return errors.New("invalid bundle options")}
  case "ranking":
   if _,ok:=groupKeys[r.Dimension];!ok{return errors.New("invalid dimension")}
-  if (r.Dimension=="token-model"&&r.TokenID<=0)||(r.Dimension!="token-model"&&r.TokenID!=0){return errors.New("invalid token scope")}
+  if e:=r.scope().validate(r.Dimension);e!=nil{return e}
  default:return errors.New("invalid async operation")
  }
  return nil
 }
 func(r queryJobRequest) shape()string{
  if r.Operation=="statistics"||r.Operation=="log-count"{return r.Operation}
- token:="";if r.TokenID>0{token=strconv.FormatInt(int64(r.TokenID),10)}
- return r.Operation+":"+r.Dimension+":"+strconv.Itoa(r.Limit)+":"+strconv.Itoa(r.Offset)+":"+token
+ return r.Operation+":"+r.Dimension+":"+strconv.Itoa(r.Limit)+":"+strconv.Itoa(r.Offset)+":"+r.scope().cacheSuffix(r.Dimension)
 }
 func cacheableQueryOperation(op string)bool{return op=="statistics"||op=="rankings"||op=="ranking"||op=="log-count"}
 func completedCacheJob(operation,snapshot string,result json.RawMessage)QueryJob{
@@ -301,7 +304,7 @@ func(s *Server) computeJob(ctx context.Context,m Manifest,q Query,r queryJobRequ
   case "statistics":return s.store.StatisticsHistory(work,m,q)
   case "log-count":n,e:=s.store.CountLogs(work,m,q);return map[string]int64{"total":n},e
   case "rankings":return s.store.RankingBundle(work,m,q,r.Limit)
-  default:return s.store.RankingPage(work,m,q,r.Dimension,r.Limit,r.Offset,int64(r.TokenID))
+  default:return s.store.RankingPageScoped(work,m,q,r.Dimension,r.Limit,r.Offset,r.scope())
   }
  })
 }

@@ -72,10 +72,10 @@ const rankIntegers="quota,prompt_tokens,completion_tokens,cache_tokens,cache_cre
 // group aggregation. Avoid the many simultaneous COUNT(DISTINCT) hash sets.
 // Request success and filtered error-attempt total were computed before any
 // token-model drilldown, exactly like the previous window.
-func rankBucketSQL(dim string,tokenID int64)string{
+func rankBucketSQL(dim string,tokenID int64)string{return rankBucketScopedSQL(dim,rankScope{TokenID:tokenID})}
+func rankBucketScopedSQL(dim string,scope rankScope)string{
  keys:=groupKeys[dim]
- where:=" WHERE rank_match"
- if dim=="token-model"{where+=" AND token_id="+strconv.FormatInt(tokenID,10)}
+ where:=" WHERE rank_match"+scope.predicate(dim)
  perRequest:="SELECT "+keys+",b.request_key,"+
  "sum(quota) AS quota,sum(original_quota) AS original_quota,sum(prompt_tokens) AS prompt_tokens,sum(completion_tokens) AS completion_tokens,sum(cache_tokens) AS cache_tokens,sum(cache_creation_tokens) AS cache_creation_tokens,"+
  cacheUsageSums("")+","+
@@ -104,9 +104,10 @@ func rankMergeSQL(dim string)string{
  parts=append(parts,"coalesce(sum(latency_sum)/nullif(sum(latency_count),0),0) AS avg_use_time",cacheUsageSums(""))
  return "SELECT "+keys+","+strings.Join(parts,",")+" FROM "+rankPartial(dim)+" GROUP BY "+keys
 }
-func(s *Store) buildRankResults(ctx context.Context,db *sql.DB,m Manifest,q Query,dims []string,tokenID int64,forceBuckets int)(err error){
+func(s *Store) buildRankResults(ctx context.Context,db *sql.DB,m Manifest,q Query,dims []string,tokenID int64,forceBuckets int)error{return s.buildRankScopedResults(ctx,db,m,q,dims,rankScope{TokenID:tokenID},forceBuckets)}
+func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,q Query,dims []string,scope rankScope,forceBuckets int)(err error){
  if q.Category!="common"{return errors.New("common logs required")}
- for _,dim:=range dims{if _,ok:=groupKeys[dim];!ok||(dim=="token-model"&&tokenID<=0){return errors.New("invalid ranking dimension")}}
+ for _,dim:=range dims{if _,ok:=groupKeys[dim];!ok||scope.validate(dim)!=nil{return errors.New("invalid ranking dimension or scope")}}
  p,e:=plan(commonFilters(q,false));if e!=nil{return e}
  // Filter literal is derived only from trusted logcontract SQL/typed args.
  pred,e:=bindOverviewPredicate(p.Predicate,p.Args);if e!=nil{return e}
@@ -169,7 +170,7 @@ func(s *Store) buildRankResults(ctx context.Context,db *sql.DB,m Manifest,q Quer
  if _,e=db.ExecContext(ctx,"CREATE TEMP TABLE rank_base AS SELECT *,FALSE AS rank_match FROM ("+empty+")");e!=nil{return e}
  if _,e=db.ExecContext(ctx,"CREATE TEMP TABLE rank_requests AS SELECT request_key,bool_or(has_success) AS success_by_end,sum(local_errors) AS error_attempts FROM rank_base GROUP BY request_key");e!=nil{return e}
  for _,dim:=range dims{
-  if _,e=db.ExecContext(ctx,"CREATE TEMP TABLE "+rankPartial(dim)+" AS "+rankBucketSQL(dim,tokenID));e!=nil{return e}
+  if _,e=db.ExecContext(ctx,"CREATE TEMP TABLE "+rankPartial(dim)+" AS "+rankBucketScopedSQL(dim,scope));e!=nil{return e}
  }
  clean:=func()error{
   for _,table:=range []string{"rank_requests","rank_base"}{if _,e:=db.ExecContext(ctx,"DROP TABLE IF EXISTS "+table);e!=nil{return e}}
@@ -194,7 +195,7 @@ func(s *Store) buildRankResults(ctx context.Context,db *sql.DB,m Manifest,q Quer
    if _,e:=db.ExecContext(ctx,sql);e!=nil{return fmt.Errorf("bucket %d/%d input: %w",b,n,e)}
    if _,e:=db.ExecContext(ctx,"CREATE TEMP TABLE rank_requests AS SELECT request_key,bool_or(has_success) AS success_by_end,coalesce(sum(local_errors) FILTER(WHERE rank_match),0) AS error_attempts FROM rank_base GROUP BY request_key HAVING bool_or(rank_match)");e!=nil{return fmt.Errorf("bucket %d/%d request state: %w",b,n,e)}
    for _,dim:=range dims{
-    if _,e:=db.ExecContext(ctx,"CREATE TEMP TABLE rank_candidate_"+strings.ReplaceAll(dim,"-","_")+" AS "+rankBucketSQL(dim,tokenID));e!=nil{return fmt.Errorf("bucket %d/%d %s: %w",b,n,dim,e)}
+    if _,e:=db.ExecContext(ctx,"CREATE TEMP TABLE rank_candidate_"+strings.ReplaceAll(dim,"-","_")+" AS "+rankBucketScopedSQL(dim,scope));e!=nil{return fmt.Errorf("bucket %d/%d %s: %w",b,n,dim,e)}
    }
    // Only commit a bucket after every requested dimension succeeds. Retry
    // cannot double count a dimension completed before another failed.
@@ -237,10 +238,11 @@ func(s *Store) rankBundleBuckets(ctx context.Context,m Manifest,q Query,limit,fo
   return nil
  });return out,err
 }
-func(s *Store) RankingPage(ctx context.Context,m Manifest,q Query,dim string,limit,offset int,tokenID int64)(out RankPage,err error){
- if _,ok:=groupKeys[dim];!ok||limit<1||limit>200||offset<0||offset>100000||(dim=="token-model"&&tokenID<=0){return out,errors.New("invalid ranking page")}
+func(s *Store) RankingPage(ctx context.Context,m Manifest,q Query,dim string,limit,offset int,tokenID int64)(RankPage,error){return s.RankingPageScoped(ctx,m,q,dim,limit,offset,rankScope{TokenID:tokenID})}
+func(s *Store) RankingPageScoped(ctx context.Context,m Manifest,q Query,dim string,limit,offset int,scope rankScope)(out RankPage,err error){
+ if _,ok:=groupKeys[dim];!ok||limit<1||limit>200||offset<0||offset>100000||scope.validate(dim)!=nil{return out,errors.New("invalid ranking page")}
  err=s.Read(ctx,func(db *sql.DB)error{
-  if e:=s.buildRankResults(ctx,db,m,q,[]string{dim},tokenID,0);e!=nil{return e}
+  if e:=s.buildRankScopedResults(ctx,db,m,q,[]string{dim},scope,0);e!=nil{return e}
   out,err=rankResultPage(ctx,db,dim,limit,offset);return err
  });return out,err
 }
