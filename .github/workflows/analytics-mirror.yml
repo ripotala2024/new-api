@@ -76,6 +76,8 @@ jobs:
           node analytics-site/qa/date-range-browser.mjs
           node analytics-site/qa/query-waiter-browser.mjs
           node analytics-site/qa/log-detail-browser.mjs
+          node analytics-site/qa/rank-format-test.mjs
+          node analytics-site/qa/rank-table-browser.mjs
       - name: Apply controlled correction to isolated fixture source
         run: docker exec ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U fixture_admin -d analytics_fixture -c "UPDATE logs SET quota=30 WHERE id=2"
       - name: Verify second round and old snapshot query
