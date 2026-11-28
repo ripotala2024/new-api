@@ -1,0 +1,116 @@
+import React,{useEffect,useRef,useState} from 'react'
+import {formatBytes,formatCPUQuota} from './ResourceDiagnostics'
+
+type Field={key:string;group:string;label:string;apply:string;kind:string;secret:boolean;min?:number;max?:number;choices?:string[];hint?:string;value?:string;active_value?:string;configured:boolean;active_configured:boolean;source:string;locked:boolean;pending:boolean;editable:boolean}
+type View={version:number;active_version:number;restart_required:boolean;encrypted:boolean;broken:boolean;directory:string;fields:Field[];history:{version:number;at:number}[]}
+type Change={key:string;label:string;from:string;to:string;apply:string;secret:boolean}
+type Draft=Record<string,string|null>
+type Preview={version:number;restart_required:boolean;changes:Change[];active_changes:Change[];tests_required:string[]}
+type Edit={expected_version:number;changes?:Draft;restore_version?:number}
+const groups=[['source','数据源'],['sync','同步策略'],['resources','资源预算'],['cache','缓存与预热'],['backup','备份与 COS'],['api','对客 API'],['auth','鉴权与集成'],['display','金额显示'],['deployment','部署环境']]
+const sourceText:Record<string,string>={default:'内置默认',environment:'环境变量 / Secret',portal:'Portal 持久化',deployment:'部署锁定'}
+const modeText:Record<string,string>={hot:'安全热更新',restart:'重启生效',initial:'仅首次初始化',deployment:'部署层管理'}
+const scopeText:Record<string,string>={'syntax-and-budget':'配置格式和预算检查通过','readonly-inventory':'只读 PG 连接与表权限检查通过','redis-ping':'Redis PING 成功','bucket-list':'COS/S3 Bucket 列表读取成功（未测试写入）','directory-exists':'本地目录存在（未测试写入）',disabled:'当前未启用备份'}
+const stamp=(n:number)=>n?new Date(n*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'初始版本'
+const fieldValue=(v:string|undefined)=>v===''?'（空）':v??'—'
+
+export default function RuntimeConfigCenter({status,api,post,reload,reportError,toast,Panel,Btn,Badge,Modal}:any){
+ const [view,setView]=useState<View|null>(null),[group,setGroup]=useState('source'),[draft,setDraft]=useState<Draft>({}),[busy,setBusy]=useState(false),[error,setError]=useState(''),[testResult,setTestResult]=useState('')
+ const [preview,setPreview]=useState<{request:Edit;result:Preview}|null>(null),[replacing,setReplacing]=useState<Record<string,boolean>>({})
+ const alive=useRef(true)
+ const dirty=Object.keys(draft).length
+ useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false}},[])
+ async function load(){
+  setBusy(true);setError('')
+  try{const result=await api('/admin/config');if(alive.current)setView(result)}
+  catch(e:any){if(alive.current)setError(e.message||'无法读取配置中心')}
+  finally{if(alive.current)setBusy(false)}
+ }
+ function change(f:Field,v:string){
+  setTestResult('')
+  setDraft(old=>{const next={...old};if(!f.secret&&v===f.value)delete next[f.key];else next[f.key]=v;return next})
+ }
+ function remove(key:string){
+  setDraft(old=>{const next={...old};delete next[key];return next})
+  setReplacing(old=>({...old,[key]:false}));setTestResult('')
+ }
+ function reset(f:Field){setDraft(old=>({...old,[f.key]:null}));setReplacing(old=>({...old,[f.key]:false}));setTestResult('')}
+ async function inspect(revision?:number){
+  if(!view||busy)return
+  const request:Edit=revision===undefined?{expected_version:view.version,changes:{...draft}}:{expected_version:view.version,restore_version:revision}
+  if(revision===undefined&&!dirty)return
+  setBusy(true);setError('')
+  try{const result=await post('/admin/config/preview',request);if(alive.current)setPreview({request,result})}
+  catch(e:any){setError(e.message);reportError(e.message)}
+  finally{setBusy(false)}
+ }
+ async function test(){
+  if(!view||busy)return
+  setBusy(true);setError('');setTestResult('')
+  try{const r=await post('/admin/config/test',{expected_version:view.version,changes:{...draft},test_group:group});setTestResult(scopeText[r.scope]||'检查通过')}
+  catch(e:any){setError(e.message)}
+  finally{setBusy(false)}
+ }
+ async function save(){
+  if(!preview||busy)return
+  setBusy(true);setError('')
+  try{
+   const r=await api('/admin/config',{method:'PUT',body:JSON.stringify({...preview.request,confirm:true})})
+   if(!alive.current)return
+   setView(r);setDraft({});setReplacing({});setPreview(null);setTestResult('');await reload()
+   toast(r.restart_required?'配置已保存，等待重启分析站':'配置已保存并生效')
+  }catch(e:any){setError(e.message);reportError(e.message)}
+  finally{setBusy(false)}
+ }
+ if(!view)return <Panel title="系统配置中心"><div className="space-y-3 p-5 text-sm text-muted">{busy?'读取配置…':error||'暂时无法读取配置'}<div><Btn onClick={load} disabled={busy}>重试</Btn></div></div></Panel>
+ const disabled=busy||!!preview||view.broken
+ const effectiveBudget=status?.customer_api?.admin_effective_budget||status?.duckdb
+ return <div className="space-y-4" data-testid="runtime-config-center">
+  <Panel title="运行配置" extra={<div className="flex flex-wrap items-center gap-2"><Badge tone={view.restart_required?'warn':'good'}>{view.restart_required?'已保存 · 待重启':'当前配置已生效'}</Badge><Btn disabled={busy||!!dirty||!!preview} onClick={load}>刷新</Btn></div>}>
+   <div className="grid gap-4 px-5 py-4 text-sm sm:grid-cols-3"><div><span className="text-xs text-muted">当前生效版本</span><div className="mt-1 font-semibold">v{view.active_version}</div></div><div><span className="text-xs text-muted">已保存版本</span><div className="mt-1 font-semibold">v{view.version}</div></div><div><span className="text-xs text-muted">配置存储</span><div className="mt-1 font-semibold">{view.encrypted?'AES-256-GCM 加密':'仅允许非密钥配置写入'}</div></div></div>
+   <div className="border-t border-line px-5 py-3 text-xs leading-5 text-muted">配置目录：<code className="break-all">{view.directory}</code>。运行配置独立于数据仓库，备份恢复不会覆盖本机参数。环境变量作为初始化默认值；部署锁定值优先。</div>
+   {!view.encrypted&&<div className="mx-5 mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">未设置配置加密主密钥。同步、预算、缓存等非敏感设置仍可在线调整；PG/Redis DSN、COS AKSK、密码和 SKey 只能在部署 Secret 中设置。注入 ANALYTICS_CONFIG_MASTER_KEY 后重启即可在线更换。</div>}
+   {view.restart_required&&<div className="mx-5 mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">存在待生效配置。请在确认同步和维护任务结束后重启 analytics-site；当前进程继续使用原配置，不会自动停止 New API。</div>}
+   {view.broken&&<div role="alert" className="mx-5 mb-4 text-sm text-red-700">配置落盘状态需要重新核实，请检查磁盘后重启分析站。</div>}
+  </Panel>
+  <div className="grid items-start gap-4 lg:grid-cols-[190px_minmax(0,1fr)]">
+   <nav aria-label="配置分类" className="flex flex-wrap gap-1.5 rounded-xl border border-line bg-white p-2 lg:flex-col">
+    {groups.map(([key,label])=>{const count=view.fields.filter(f=>f.group===key&&Object.prototype.hasOwnProperty.call(draft,f.key)).length;return <button key={key} type="button" aria-current={group===key?'page':undefined} onClick={()=>{setGroup(key);setTestResult('')}} className={'flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-sm '+(group===key?'bg-teal-50 font-semibold text-accent':'text-muted hover:bg-slate-50')}>{label}{count>0&&<span className="rounded bg-teal-100 px-1.5 text-xs text-accent">{count}</span>}</button>})}
+   </nav>
+   <Panel title={groups.find(x=>x[0]===group)?.[1]} extra={<div className="flex items-center gap-2">{group!=='deployment'&&<Btn disabled={disabled} onClick={test}>{['source','cache','backup'].includes(group)?'测试连接':'检查配置'}</Btn>}{dirty>0&&<Btn primary disabled={disabled} onClick={()=>inspect()}>预览并保存（{dirty}）</Btn>}</div>}>
+    {group==='resources'&&<div className="grid gap-3 border-b border-line bg-slate-50 px-5 py-3 text-xs sm:grid-cols-3"><div>实际 CPU 硬上限 <b>{formatCPUQuota(status?.resource?.sample?.cpu_max)}</b></div><div>实际内存硬上限 <b>{formatBytes(status?.resource?.sample?.memory_max,true)}</b></div><div>管理端有效 DuckDB 内存 <b>{effectiveBudget?.memory_mb??effectiveBudget?.memory_limit_mb??'—'} MB</b></div></div>}
+    {group==='deployment'&&<div className="border-b border-line bg-slate-50 p-5 text-xs leading-6 text-muted">容器 CPU：{formatCPUQuota(status?.resource?.sample?.cpu_max)} · 容器内存：{formatBytes(status?.resource?.sample?.memory_max,true)} · 活动数据目录：<code className="break-all">{status?.storage?.path||'—'}</code>。硬资源、宿主 I/O、数据卷、模式和切流安全确认由部署层管理，不在 Portal 赋权。</div>}
+    {error&&<p role="alert" className="mx-5 mt-4 rounded bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+    {testResult&&<p role="status" className="mx-5 mt-4 rounded bg-teal-50 p-3 text-sm text-teal-800">{testResult}</p>}
+    <div className="divide-y divide-line px-5">
+     {view.fields.filter(f=>f.group===group).map(f=>{
+      const has=Object.prototype.hasOwnProperty.call(draft,f.key),value=has?draft[f.key]:f.value??'',isReset=has&&value===null
+      return <section key={f.key} className="grid gap-3 py-4 md:grid-cols-[minmax(180px,1fr)_minmax(0,1.3fr)]">
+       <div className="space-y-1.5"><div className="text-sm font-medium">{f.label}</div><code className="block break-all text-[10px] text-muted">{f.key}</code><div className="flex flex-wrap gap-1"><Badge>{sourceText[f.source]||f.source}</Badge><Badge tone={f.apply==='restart'?'warn':'neutral'}>{modeText[f.apply]}</Badge>{f.pending&&<Badge tone="warn">待生效</Badge>}</div>{f.hint&&<p className="text-xs leading-5 text-muted">{f.hint}</p>}</div>
+       <div className="space-y-2 min-w-0">
+        <div className="text-xs text-muted">当前生效：{f.secret?(f.active_configured?'已配置 · 不回显':'未配置'):fieldValue(f.active_value)}{f.pending&&<span className="ml-2 text-amber-800">保存值：{f.secret?(f.configured?'已配置 · 不回显':'未配置'):fieldValue(f.value)}</span>}</div>
+        {isReset?<div className="rounded-lg border border-line bg-slate-50 p-2 text-xs text-muted">保存后恢复部署值或内置默认值</div>:f.secret?
+          <div className="flex flex-wrap items-center gap-2">
+           {replacing[f.key]||has?<input type="password" autoComplete="new-password" aria-label={f.label} disabled={disabled||!f.editable} className="min-w-0 flex-1 rounded-lg border border-line px-3 py-2.5 text-sm" value={has?value??'':''} placeholder="输入新值（不会回显旧值）" onChange={e=>change(f,e.target.value)}/>:<div className="min-w-0 flex-1 rounded-lg border border-line bg-slate-50 px-3 py-2.5 text-sm text-muted">{f.configured?'••••••••（已配置）':'未配置'}</div>}
+           {f.editable&&!replacing[f.key]&&!has&&<Btn disabled={disabled} onClick={()=>setReplacing(old=>({...old,[f.key]:true}))}>更换</Btn>}
+          </div>:f.kind==='choice'?<select aria-label={f.label} value={value??''} disabled={disabled||!f.editable} onChange={e=>change(f,e.target.value)} className="w-full rounded-lg border border-line bg-white px-3 py-2.5 text-sm disabled:bg-slate-50">{(f.choices||[]).map(v=><option key={v} value={v}>{v==='0'?'0 · 关闭':v==='1'?'1 · 启用':v}</option>)}</select>:
+          <input aria-label={f.label} type={f.kind==='integer'||f.kind==='decimal'?'number':'text'} min={f.kind==='integer'?f.min:undefined} max={f.max||undefined} step={f.kind==='decimal'?'any':f.kind==='integer'?1:undefined} value={value??''} onChange={e=>change(f,e.target.value)} disabled={disabled||!f.editable} className="w-full rounded-lg border border-line px-3 py-2.5 text-sm disabled:bg-slate-50"/>
+        <div className="flex flex-wrap items-center gap-2">{f.editable&&!isReset&&<button type="button" disabled={disabled} className="text-xs font-medium text-accent disabled:opacity-50" onClick={()=>reset(f)}>恢复部署默认</button>}{(has||replacing[f.key])&&<button type="button" disabled={disabled} className="text-xs text-muted" onClick={()=>remove(f.key)}>撤销本次修改</button>}{has&&<Badge tone="warn">未保存</Badge>}</div>
+       </div>
+      </section>
+     })}
+    </div>
+    {dirty>0&&<div className="flex flex-wrap items-center justify-between gap-2 border-t border-line p-4"><span className="text-xs text-muted">共 {dirty} 项未保存，跨分类保留草稿。</span><div className="flex gap-2"><Btn disabled={disabled} onClick={()=>{setDraft({});setReplacing({});setTestResult('')}}>放弃修改</Btn><Btn primary disabled={disabled} onClick={()=>inspect()}>预览并保存</Btn></div></div>}
+   </Panel>
+  </div>
+  <Panel title="配置历史与回退"><div className="overflow-auto"><table><thead><tr><th>历史版本</th><th>保存时间</th><th>操作</th></tr></thead><tbody>{view.history.map(r=><tr key={r.version}><td>v{r.version}</td><td>{stamp(r.at)}</td><td><Btn disabled={disabled||dirty>0} onClick={()=>inspect(r.version)}>预览回退</Btn></td></tr>)}</tbody></table></div><p className="px-5 py-3 text-xs text-muted">最近12个版本。回退会生成新版本，并遵守当前部署锁定项及连接校验；密钥和旧值不回显。</p></Panel>
+  {preview&&<Modal title="确认配置变更" onClose={()=>{if(!busy)setPreview(null)}} wide><div className="space-y-4">
+   <p className="text-sm text-muted">{preview.result.restart_required?'本组包含重启项，全部保存为待生效配置，不会部分热更新。':'本组可在安全计算边界热更新；有写任务或断点时拒绝保存。'}</p>
+   {!!preview.result.tests_required.length&&<p className="rounded bg-slate-50 p-3 text-xs leading-5 text-muted">保存前将再次检查：{preview.result.tests_required.map(g=>groups.find(x=>x[0]===g)?.[1]||g).join('、')}。</p>}
+   <div className="overflow-auto"><table><thead><tr><th>配置项</th><th>当前运行值</th><th>保存后目标值</th><th>生效方式</th></tr></thead><tbody>{preview.result.active_changes.map(d=><tr key={d.key}><td>{d.label}</td><td className="max-w-[240px] break-all text-muted">{fieldValue(d.from)}</td><td className="max-w-[240px] break-all text-accent">{fieldValue(d.to)}</td><td>{modeText[d.apply]}</td></tr>)}</tbody></table></div>
+   {!preview.result.active_changes.length&&<p className="text-xs text-muted">有效值未变化，仅更新配置来源或取消已保存的待生效设置。</p>}
+   {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
+   <div className="flex justify-end gap-2"><Btn disabled={busy} onClick={()=>setPreview(null)}>返回修改</Btn><Btn primary disabled={busy} onClick={save}>{busy?'正在校验并保存…':'确认保存'}</Btn></div>
+  </div></Modal>}
+ </div>
+}

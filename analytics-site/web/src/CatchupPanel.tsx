@@ -8,8 +8,8 @@ export default function CatchupPanel({status,active,pending,reload,post,reportEr
  const snapshot=status?.snapshot||{},lag=Number(status?.lag_seconds??-1)
  const resume=!!cp?.catchup
  useEffect(()=>{
-  if(cp?.catchup){setRate(String(cp.io_bytes_per_second/1e6));setBatch(String(cp.batch_size));setAuto(!!cp.auto_resume)}
- },[cp?.id])
+  if(cp?.catchup){setRate(String(cp.io_bytes_per_second/1e6));setBatch(String(cp.batch_size));setAuto(!!cp.auto_resume)}else if(status?.catchup_defaults){setRate(String(status.catchup_defaults.io_bytes_per_second/1e6));setBatch(String(status.catchup_defaults.batch_size))}
+ },[cp?.id,status?.catchup_defaults?.io_bytes_per_second,status?.catchup_defaults?.batch_size])
  const from=resume?cp.from:Math.max(snapshot.coverage_start||0,(snapshot.data_as_of||0)-3600)
  // Server freezes exact cutoff and rechecks snapshot during reservation.
  const to=resume?cp.to:Math.min(Math.floor(Date.now()/1000)-2,from+365*86400)

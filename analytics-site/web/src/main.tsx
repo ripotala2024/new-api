@@ -6,6 +6,7 @@ import LogTable,{copyLogText} from './LogTable'
 import RankTable from './RankTable'
 import BulkImportPanel from './BulkImportPanel'
 import FilterCombobox from './FilterCombobox'
+import RuntimeConfigCenter from './RuntimeConfigCenter'
 import RestorePanel from './RestorePanel'
 import QueryMaintenance,{JobProgress,waitForQueryJob,queryJobErrors} from './QueryMaintenance'
 import ResourceDiagnostics,{formatBytes,formatCPUQuota} from './ResourceDiagnostics'
@@ -206,20 +207,7 @@ function Backups({status,reload,reportError,toast}:any){
  </div>
 }
 function Settings({status,reload,reportError,toast}:any){
- const [cfg,setCfg]=useState<Obj>({}),[busy,setBusy]=useState(false)
- const [rate,setRate]=useState(''),[savingRate,setSavingRate]=useState(false)
- useEffect(()=>{if(status?.currency?.Rate!=null)setRate(String(status.currency.Rate))},[status?.currency?.Rate])
- async function saveRate(){
-  const value=Number(rate)
-  if(!Number.isFinite(value)||value<=0||value>1000){reportError('请输入大于 0 且不超过 1000 的汇率');return}
-  setSavingRate(true)
-  try{await api('/admin/currency',{method:'PUT',body:JSON.stringify({usd_to_cny:value})});await reload();toast('人民币显示汇率已保存')}catch(e:any){reportError(e.message)}finally{setSavingRate(false)}
- }
- useEffect(()=>{if(status?.settings&&!Object.keys(cfg).length)setCfg({...status.settings})},[status?.settings])
- const update=(key:string,v:string)=>setCfg((old:Obj)=>({...old,[key]:v}))
- async function save(){setBusy(true);try{const value={...cfg};for(const k of ['SyncIntervalSeconds','CorrectionSeconds','IOBytesPerSecond','IOOpsPerSecond','DuckDBMemoryMB','Threads','DuckDBSpillMB'])value[k]=Number(value[k]);await api('/admin/settings',{method:'PUT',body:JSON.stringify(value)});await reload();toast('设置已保存，新任务生效')}catch(e:any){reportError(e.message)}finally{setBusy(false)}}
- if(!Object.keys(cfg).length)return <Loading/>
- return <div className="space-y-4"><Panel title="人民币显示"><div className="flex flex-wrap items-end gap-4 p-5"><Input label="美元兑人民币（1 USD = ? CNY）" type="number" min={0} max={1000} step="any" value={rate} onChange={setRate}/><Btn primary disabled={savingRate} onClick={saveRate}>保存汇率</Btn></div><p className="px-5 pb-4 text-xs text-muted">影响页面及 CSV 的金额显示，不修改原始记录额度或扣费。</p></Panel><Panel title="同步设置" extra={<Badge tone="good">后台可调</Badge>}><div className="p-5 grid gap-4 sm:grid-cols-2"><Input label="同步间隔（秒）" type="number" min={60} max={3600} value={cfg.SyncIntervalSeconds} onChange={(v:string)=>update('SyncIntervalSeconds',v)}/><Input label="修正窗口（秒）" type="number" min={300} max={86400} value={cfg.CorrectionSeconds} onChange={(v:string)=>update('CorrectionSeconds',v)}/><Input label="读写合计应用预算（MB/s）" type="number" value={Number(cfg.IOBytesPerSecond)/1000000} onChange={(v:string)=>setCfg((old:Obj)=>({...old,IOBytesPerSecond:Math.round(Number(v)*1000000)}))}/><Input label="应用操作预算（ops/s，0=不限制）" type="number" min={0} value={cfg.IOOpsPerSecond} onChange={(v:string)=>update('IOOpsPerSecond',v)}/><Input label="日常 DuckDB 内存预算（MB）" type="number" min={128} max={Math.min(512,status.engine_budget_limits?.max_memory_mb??512)} value={cfg.DuckDBMemoryMB} onChange={(v:string)=>update('DuckDBMemoryMB',v)}/><Input label="日常 DuckDB 线程" type="number" min={1} max={Math.min(4,status.engine_budget_limits?.max_threads??1)} value={cfg.Threads} onChange={(v:string)=>update('Threads',v)}/><Input label="日常临时磁盘预算（MB）" type="number" min={256} max={65536} value={cfg.DuckDBSpillMB??256} onChange={(v:string)=>update('DuckDBSpillMB',v)}/></div><div className="border-t border-line px-5 py-4 flex items-center justify-between gap-3"><p className="text-xs text-muted">新任务生效，无需重启。写任务运行时不可修改；容器 CPU/内存硬限制仍由部署层管理，临时磁盘实际预算受剩余空间保护。</p><Btn primary disabled={busy||status.sync?.running} onClick={save}>保存设置</Btn></div></Panel><Panel title="存储与初始化"><div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-3">{[['容器数据目录',status?.storage?.path||'—'],['挂载文件系统容量',status?.storage?.capacity_known?formatBytes(status.storage.capacity_bytes):'—'],['可用空间',status?.storage?.capacity_known?formatBytes(status.storage.free_bytes):'—'],['活跃快照数据大小',status?.storage?.active_size_known?formatBytes(status.storage.active_bytes):'—'],['数据大小采样时间',date(status?.storage?.sampled_at)],['启动交接修正',status?.handoff_pending?'待完成':'无待处理交接'],['当前追平批次上限',pretty(status?.catchup_batch_size)+' 行']].map(([k,v])=><div key={k}><div className="text-xs text-muted">{k}</div><div className="mt-1 font-medium break-all">{v}</div></div>)}</div><p className="px-5 pb-4 text-xs text-muted">数据路径由部署层挂载，不能在运行时修改。活跃快照大小不含旧版本、临时文件；文件系统容量含同一挂载上的其他数据。离线初始化数据需在服务停止时替换。</p></Panel><Panel title="部署与资源边界"><div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-3">{[['CPU',formatCPUQuota(status?.resource?.sample?.cpu_max)],['容器内存',formatBytes(status?.resource?.sample?.memory_max,true)],['DuckDB 内存预算',pretty(cfg.DuckDBMemoryMB)+' MB'],['DuckDB 线程',pretty(cfg.Threads)],['业务时区',cfg.Timezone],['Redis','独立资源预算 / 必须配置'],['历史回扫',pretty(status?.history_days)+' 天（部署配置）'],['日志文本',status?.detail_text_enabled?'启用有限脱敏文本':'默认关闭'],['导出货币','人民币（CNY）']].map(([k,v])=><div key={k}><div className="text-xs text-muted">{k}</div><div className="mt-1 font-medium">{v}</div></div>)}</div></Panel></div>
+ return <RuntimeConfigCenter status={status} api={api} post={post} reload={reload} reportError={reportError} toast={toast} Panel={Panel} Btn={Btn} Badge={Badge} Modal={Modal}/>
 }
 const embedParams=new URLSearchParams(window.location.search)
 const embedded=embedParams.get('embed')==='1'

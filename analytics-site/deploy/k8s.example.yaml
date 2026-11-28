@@ -30,6 +30,8 @@ spec:
         env:
         - {name: ANALYTICS_DATA_DIR, value: "/data"}
         - {name: ANALYTICS_RESTORE_CONTROL_DIR, value: "/data"}
+        - {name: ANALYTICS_CONFIG_DIR, value: "/data/.runtime-config"}
+        # ANALYTICS_CONFIG_MASTER_KEY and optional ANALYTICS_CONFIG_LOCKED belong in the existing Secret.
         - {name: ANALYTICS_MODE, value: "mirror"}
         - {name: ANALYTICS_MIRROR_ACK, value: "isolated-readonly"}
         - {name: ANALYTICS_SYNC_INTERVAL_SECONDS, value: "120"}

@@ -60,6 +60,7 @@ spec:
         - {name: ANALYTICS_MIRROR_ACK, value: isolated-readonly}
         - {name: ANALYTICS_DATA_DIR, value: /data}
         - {name: ANALYTICS_RESTORE_CONTROL_DIR, value: /data}
+        - {name: ANALYTICS_CONFIG_DIR, value: /data/.runtime-config}
         - {name: ANALYTICS_LISTEN, value: ":$port"}
         - {name: ANALYTICS_SYNC_INTERVAL_SECONDS, value: "120"}
         - {name: ANALYTICS_IO_BYTES_PER_SEC, value: "4000000"}

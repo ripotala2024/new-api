@@ -126,3 +126,8 @@ analytics-site backup rollback-activation --ack=rollback-activation
 
 
 新版本启动和离线 bootstrap 会记录 source-site.json（仅稳定站点 ID，无密钥），新备份保留该元数据。恢复、启用和回退必须与目标 LOCAL_SITE 一致；旧 bootstrap 归档从原 bootstrap.json 校验，其他旧归档仍依赖显式同源确认和跨端点锚点核对。重新打包建议使用新版本。准备恢复时同时保留备份时尚未扫描完成的修正区间起点，避免重置修正游标时跳过旧任务。启用记录等待重启期间禁止发起新的历史导入、快速追平和预聚合重建；取消启用使用离线 rollback-activation。
+
+
+### 运行配置与归档隔离（配置中心版本）
+
+新归档不包含 settings.json、currency.json、sync-runs.json 或稳定运行配置目录 .runtime-config。旧归档仍可校验和恢复，但上述三个旧运行文件只校验、不释放到目标目录。PG/Redis/COS/管理员/SKey/资源/显示换算保持目标机配置，不从测试机备份继承。运行配置单独备份并独立保管加密主密钥；见 [runtime-config.md](runtime-config.md)。

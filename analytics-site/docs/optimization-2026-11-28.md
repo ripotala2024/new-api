@@ -44,3 +44,8 @@ scripts/maintenance/deploy-analytics-site.sh 默认只输出 YAML，指定现有
 实际调用方 ops-site/internal/shell/upstream/client.go LogList 使用 GET /api/log/，trace handler 以 request_id 查全类型，分页 p/page_size，外层 success/message/data.page/page_size/total/items。分析站新增同路由、请求ID或上游ID精确查找、既有过滤参数、分页/时间倒序；以固定 New API /api/user/self 校验同一 Authorization/session、New-Api-User 和管理员身份，不接受普通用户或 Portal 会话代替。只查询已发布 Parquet，无 PG 日志查询回退。由 ANALYTICS_LOG_COMPAT_ENABLED=1、ANALYTICS_LOG_COMPAT_ACK=isolated-redacted-compatibility-test、ANALYTICS_LOG_COMPAT_AUTH_ORIGIN、ANALYTICS_LOG_COMPAT_SOURCE_FROM 配置隔离测试；无日期查询按明确认证的 PG 保留起点查询，覆盖不足、未知原始 ID、超时或过大结果明确拒绝。同步以后新行记录原始 site/source_id 及全部 common 类型原始 request ID；旧事实的缺失来源不可猜测。
 
 **尚非无损替换**：原仓库有意裁剪/脱敏 content、other 并归一化 site/source_id，旧备份无法还原任意 JSON、原始内容及未保留的身份。接口保持字段名称/类型，但明确 X-Analytics-Log-Detail: redacted，仅提供已有安全字段；不擅自解除脱敏、暴露任意上游私密字段。旧行必要时回放，必须拿真实调用结果验证字段和链路，确认业务接受脱敏细节，才可批准运管站将精确 request-id 请求路由到分析站；不代理无 request_id 的一般日志列表。当前不修改运管站日志调用地址或生产 Nginx。
+
+
+## 第十项：统一在线配置中心
+
+新增稳定目录上的版本配置注册表、脱敏差异预览、连接校验、热更新及待重启配置、保留历史与回退。所有在线配置须经过同一 allowlist 及现有约束。部署层仍控制硬限制、安全确认和数据目录。参见 [runtime-config.md](runtime-config.md)。

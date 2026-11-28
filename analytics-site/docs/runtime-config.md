@@ -1,0 +1,57 @@
+# Analytics Site 统一在线配置中心
+
+## 初始化与优先级
+
+升级后默认由程序加载稳定配置目录：Compose/K8s 示例为 `/data/.runtime-config`，也可部署时显式指定 `ANALYTICS_CONFIG_DIR`。目录必须由运行 UID 所有、权限 0700、不可为符号链接。不要指向某个活动快照或 .restore-staging。首次启动从原有活动目录 settings.json / currency.json 导入已有设置并写迁移记录，之后不再读取旧配置文件。未改过的字段仍使用环境变量和内置默认值。
+
+优先级：内置默认 → 环境变量/Secret → Portal 保存覆盖；模式、安全确认、来源站点 ID、稳定目录、监听端口、硬资源，以及 `ANALYTICS_CONFIG_LOCKED` 指定字段由部署层强制锁定。重置字段删除 Portal 覆盖值，不会改变宿主环境。配置版本与数据快照版本完全独立。
+
+生成一次专用主密钥（不要把输出提交到 Git）：
+
+```bash
+openssl rand -base64 32
+```
+
+将输出通过部署 Secret / 本地 .env 注入 ANALYTICS_CONFIG_MASTER_KEY。运行配置及历史使用 AES-256-GCM 随机 nonce 完整加密、文件权限 0600。没有主密钥时仍可保存非密钥配置，凭据仅从部署环境读取，不能在线保存。配置中心绝不回显密码、PG DSN、Redis URL、COS AKSK/SessionToken、SKey 或主密钥；更换凭据时需输入新值。已有加密文件必须保留原主密钥，丢失密钥无法读取历史。不要把主密钥和加密文件放在同一公开位置。
+
+配置目录与仓库归档分离，独立备份配置文件和主密钥。恢复旧仓库不恢复历史 settings.json、currency.json、sync-runs.json；保持本机配置和启动选项。旧版本软件不会识别新配置中心，软件版本降级前应审查旧配置文件，不能把数据快照回退等同于配置回退。
+
+## 在线生效策略
+
+| 分类 | 生效方式 |
+| --- | --- |
+| 同步间隔、近期修正、应用 I/O、管理端 DuckDB 预算 | 无写任务/断点且引擎安全空闲后热更新 |
+| 预热开关/天数、历史/滚动/个人排行 TTL、汇率与额度换算 | 同一安全提交后热更新；已存在 Redis Key 原 TTL 不强制改写 |
+| PG 同源凭据轮换、Redis URL/namespace、COS/S3、历史回扫、日志文本、追平默认批次/速率、对客资源和并发/超时、管理员密码、SKey | 校验后持久化，明确待重启；不假装热生效 |
+| 初始历史天数 | 重启后仅未初始化的数据仓库使用 |
+| 容器硬 CPU/内存、挂载路径、监听、安全模式及兼容验收确认 | 部署管理，不开放在线修改 |
+
+如果一个提交同时包含热更新和重启项，整组保存为待重启配置，旧进程继续使用原版本；重启后一起生效。PG 凭据变更必须暂停普通同步且来源 identity 不变，先做只读连接/表权限检查；跨数据库地址或逻辑源变化必须走现有受控来源绑定，不允许直接写入旧仓库。Redis 变更检查 PING，不迁移缓存；COS 检查 ListBucket（不是 PutObject 权限验收）。在线 S3 凭据更换要求 HTTPS。鉴权及 API 地址检查格式与预算，不自动向新地址发送用户凭据做测试。默认不自动开启对客兼容或脱敏日志兼容，仍需部署层明确 ACK 和真实验收。
+
+每次提交校验预期版本、字段类型/范围、当前资源上限及配置依赖；管理员需明确确认；热更新时独占现有计算槽、检查写任务，持久化成功后才更新内存。保留12个历史版本，回退生成新版本而非覆盖历史。修改凭据后重启服务，旧会话失效。禁止授予 Portal Docker/K8s 管理权限。
+
+## 接口
+
+仅正式管理员会话可访问（嵌入式只读会话不可访问）：
+
+- GET /api/analytics/v1/admin/config：脱敏字段、保存版本、实际运行版本、待重启状态、历史版本号。
+- POST /api/analytics/v1/admin/config/preview：expected_version、changes（字符串值，null 删除覆盖）或 restore_version。
+- POST /api/analytics/v1/admin/config/test：相同草稿及 test_group。
+- PUT /api/analytics/v1/admin/config：相同草稿及 confirm=true。
+
+旧 /admin/settings 与 /admin/currency 接口兼容并进入同一持久化链路，存在待重启版本时拒绝覆盖。普通配置保存不触发进程重启。K8s/Compose 重启只影响 analytics-site。
+
+## 离线恢复
+
+如果保存了错误的重启参数导致无法启动，停止分析站后，用同一配置卷及原加密主密钥运行：
+
+```bash
+analytics-site config list
+analytics-site config rollback --revision 1 --ack=offline-config-rollback
+```
+
+版本号从 list 获取，输出不含明文密钥；命令遵守部署锁定项。然后启动服务。若加密文件损坏或原密钥丢失，必须从独立配置备份恢复（不要删除数据库/数据仓库）。离线 backup/bootstrap/check 命令读取已保存配置覆盖；如有待重启变更，须先停止服务并确认期望使用的版本，不能把它们当作运行中配置查询。
+
+## 验收
+
+在隔离测试机验证：首次旧配置迁移、无密钥模式、设置主密钥并更换凭据、重启前后版本、并发写入冲突、热更新时后台任务保护、锁定配置、备份/恢复后配置不变、错误 PG/Redis/COS 连接拒绝、加密文件篡改及错误主密钥失败、离线回退。实际外部连接、前端和完整构建需镜像机执行。
