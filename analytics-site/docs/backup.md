@@ -123,3 +123,6 @@ analytics-site backup rollback-activation --ack=rollback-activation
 ```
 
 然后重新启动分析站。该命令只交换下一次启动选择和上一目录，不删除任何快照，不改 PG。即使新目录无法启动，也可离线执行。若不启用受控管理（ANALYTICS_RESTORE_CONTROL_DIR=off 或裸程序未配置），沿用上节的手工数据目录切换方式；已有受控记录时不能用手工环境变量绕过它。需要单独检查真实数据、完整性、对账与资源限制才允许切流。
+
+
+新版本启动和离线 bootstrap 会记录 source-site.json（仅稳定站点 ID，无密钥），新备份保留该元数据。恢复、启用和回退必须与目标 LOCAL_SITE 一致；旧 bootstrap 归档从原 bootstrap.json 校验，其他旧归档仍依赖显式同源确认和跨端点锚点核对。重新打包建议使用新版本。准备恢复时同时保留备份时尚未扫描完成的修正区间起点，避免重置修正游标时跳过旧任务。启用记录等待重启期间禁止发起新的历史导入、快速追平和预聚合重建；取消启用使用离线 rollback-activation。

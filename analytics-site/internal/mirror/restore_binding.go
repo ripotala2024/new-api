@@ -103,6 +103,7 @@ func prepareRestore(ctx context.Context,root string,source Source,expected strin
  target,e:=source.Identity();if e!=nil{return restoreResult{},e}
  if e=inventoryForBootstrap(ctx,source);e!=nil{return restoreResult{},e}
  bound,e:=readBootstrapText(filepath.Join(root,"SOURCE_IDENTITY"));if e!=nil||bound!=expected{return restoreResult{},errors.New("staged source binding changed")}
+ if e=validateSourceSite(root,source.LocalSite);e!=nil{return restoreResult{},e}
  cfg,e:=config.Load();if e!=nil{return restoreResult{},e}
  store,e:=NewStore(root,cfg.DuckDBMemoryMB,0);if e!=nil{return restoreResult{},e};store.setBudget(configBudget(cfg))
  m:=store.Current()
@@ -124,6 +125,13 @@ func prepareRestore(ctx context.Context,root string,source Source,expected strin
  from:=m.DataAsOf-int64(overlap);if from<m.CoverageStart{from=m.CoverageStart}
  for _,kind:=range kinds{
   p:=next.Progress[kind];if p.HandoffFrom==0||p.HandoffFrom>from{p.HandoffFrom=from}
+  // Do not lose a correction interval that was only partially scanned at
+  // backup time. Tasks use updated_at seconds; drawing uses milliseconds.
+  if p.RepairEnd>0&&p.Repair.Stamp>0{
+   unfinished:=p.Repair.Stamp/specs[kind].Scale
+   if unfinished<m.CoverageStart{unfinished=m.CoverageStart}
+   if unfinished<p.HandoffFrom{p.HandoffFrom=unfinished}
+  }
   p.Repair=Cursor{};p.RepairEnd=0;next.Progress[kind]=p
  }
  encoded,e:=json.Marshal(next);if e!=nil{return restoreResult{},e}
@@ -132,6 +140,7 @@ func prepareRestore(ctx context.Context,root string,source Source,expected strin
  receipt:=restoreBinding{Result:result,OriginalSnapshot:m.ID,OriginalSource:expected,TargetSource:target,CheckedAnchors:checked,OverlapSeconds:overlap,BoundAt:time.Now().Unix()}
  if e=durableJSON(filepath.Join(root,"restore-binding.json"),receipt);e!=nil{return restoreResult{},e}
  if e=writeBootstrapText(filepath.Join(root,"SOURCE_IDENTITY"),target);e!=nil{return restoreResult{},e}
+ if e=persistSourceSite(root,source.LocalSite);e!=nil{return restoreResult{},e}
  // The marker is the startup safety fence. A crash before this point is
  // fail-closed; restage from the archive rather than editing marker by hand.
  if e=os.Remove(filepath.Join(root,restorePendingFile));e!=nil{return restoreResult{},e}

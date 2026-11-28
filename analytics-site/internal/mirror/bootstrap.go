@@ -226,6 +226,7 @@ func buildBootstrap(ctx context.Context,root string,source bulkSource,identity,s
  if e=durableJSON(filepath.Join(root,bootstrapMetaFile),meta);e!=nil{return meta,e}
  if e=writeBootstrapText(filepath.Join(root,"MODE"),"mirror");e!=nil{return meta,e}
  if e=writeBootstrapText(filepath.Join(root,"SOURCE_IDENTITY"),identity);e!=nil{return meta,e}
+ if e=persistSourceSite(root,site);e!=nil{return meta,e}
  if e=ctx.Err();e!=nil{return meta,e}
  if e=os.Remove(filepath.Join(root,incompleteBootstrap));e!=nil{return meta,e}
  if e=syncBootstrapDir(root);e!=nil{return meta,e}
@@ -320,5 +321,6 @@ func rebindBootstrap(ctx context.Context,root string,target bulkSource,targetID,
  result=bootstrapBinding{SnapshotID:meta.SnapshotID,SourceIdentity:meta.SourceIdentity,TargetIdentity:targetID,CheckedAnchors:len(meta.Anchors),BoundAt:time.Now().Unix()}
  if e=durableJSON(filepath.Join(root,bootstrapBindingFile),result);e!=nil{return result,e}
  if e=writeBootstrapText(filepath.Join(root,"SOURCE_IDENTITY"),targetID);e!=nil{return result,e}
+ if e=persistSourceSite(root,site);e!=nil{return result,e}
  return result,nil
 }

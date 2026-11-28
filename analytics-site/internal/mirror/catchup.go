@@ -42,6 +42,7 @@ type catchupRequest struct{
 }
 
 func (s *Server) startCatchup(w http.ResponseWriter,r *http.Request){
+ if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
  if s.opt.Mode!="mirror"{fail(w,409,"DEMO_HAS_NO_PG_SYNC");return}
  var body catchupRequest
  if decode(w,r,&body)!=nil{fail(w,400,"INVALID_BULK_IMPORT");return}

@@ -383,6 +383,7 @@ func(s *Server) preaggregateStatus(w http.ResponseWriter,r *http.Request){
  writeJSON(w,200,map[string]any{"snapshot":Info(m),"coverage":coverage,"hot":hot,"jobs":s.jobs.List()})
 }
 func(s *Server) startDerivedRebuild(w http.ResponseWriter,r *http.Request){
+ if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
  var body struct{}
  if decode(w,r,&body)!=nil{fail(w,400,"INVALID_QUERY_JOB");return}
  m:=s.store.Current()

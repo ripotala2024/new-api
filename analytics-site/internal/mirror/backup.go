@@ -293,7 +293,7 @@ func collectBackupSources(root string, m Manifest, includeMetadata bool) ([]back
   }
 	}
 	if includeMetadata {
-		for _, name := range []string{"settings.json", "currency.json", "sync-runs.json", "MODE", "SOURCE_IDENTITY", "bootstrap.json", "bootstrap-binding.json", "restore-binding.json"} {
+		for _, name := range []string{"settings.json", "currency.json", "sync-runs.json", "MODE", "SOURCE_IDENTITY", sourceSiteFile, "bootstrap.json", "bootstrap-binding.json", "restore-binding.json"} {
 			p := filepath.Join(root, name)
 			if _, err := os.Stat(p); err == nil {
 				if err := addFile(name, "metadata"); err != nil {
@@ -657,7 +657,7 @@ func validBackupDigest(v string)bool{
  _,e:=hex.DecodeString(v);return e==nil
 }
 func backupMetadataPath(p string)bool{
- switch p{case "settings.json","currency.json","sync-runs.json","MODE","SOURCE_IDENTITY","bootstrap.json","bootstrap-binding.json","restore-binding.json":return true}
+ switch p{case "settings.json","currency.json","sync-runs.json","MODE","SOURCE_IDENTITY",sourceSiteFile,"bootstrap.json","bootstrap-binding.json","restore-binding.json":return true}
  return false
 }
 func validateBackupIndex(index BackupManifest)error{

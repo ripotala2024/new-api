@@ -139,10 +139,15 @@ func(s *Server) scheduleRestoreActivation(w http.ResponseWriter,r *http.Request)
  if e!=nil||root==s.store.Root{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
  unlock,e:=lockRoot(root);if e!=nil{fail(w,409,"RESTORE_ACTIVATION_FAILED");return};defer unlock()
  identity,e:=s.opt.Source.Identity()
- if e!=nil||validatePreparedActivation(root,identity,body.Snapshot)!=nil{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
+ if e!=nil||validatePreparedActivation(root,identity,body.Snapshot)!=nil||validateSourceSite(root,s.opt.Source.LocalSite)!=nil{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
  active,e:=filepath.Rel(base,root);if e!=nil{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
  previous,e:=filepath.Rel(base,s.store.Root);if e!=nil{fail(w,409,"RESTORE_ACTIVATION_FAILED");return}
- if e=writeDataActivation(base,active,previous);e!=nil{fail(w,500,"RESTORE_ACTIVATION_FAILED");return}
+ e=writeDataActivation(base,active,previous)
+ // A durability error can occur after rename; block writers if the on-disk
+ // record nevertheless changed. Never advertise a successful write on error.
+ state:=s.activationStatus()
+ s.syncer.mu.Lock();s.syncer.activationPending=state.Pending||state.Invalid;s.syncer.mu.Unlock()
+ if e!=nil{fail(w,500,"RESTORE_ACTIVATION_FAILED");return}
  // No runtime privilege or in-process store replacement. The operator
  // restarts only this service; startup verifies all referenced file hashes.
  writeJSON(w,200,s.activationStatus())
@@ -165,6 +170,7 @@ func activationRollbackCLI(args []string,out io.Writer)error{
  source:=bootstrapSource();if e=source.Validate();e!=nil{return e}
  identity,e:=source.Identity();if e!=nil{return e}
  if e=validateActivationRoot(prev,identity,true);e!=nil{return e}
+ if e=validateSourceSite(prev,source.LocalSite);e!=nil{return e}
  // Permit rollback even if the selected new directory is missing. Only
  // the destination must exist; its full snapshot is verified on startup.
  next:=dataActivation{Version:1,Active:a.Previous,Previous:a.Active,RequestedAt:time.Now().Unix()}

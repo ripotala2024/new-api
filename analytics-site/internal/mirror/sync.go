@@ -39,6 +39,7 @@ type Syncer struct{
 	bulkCheckpoint *BulkCheckpoint
  derivedRebuilding bool
  identityChecking bool
+ activationPending bool
 }
 func NewSyncer(store *Store,source Source,cfg config.Config,historyDays int)*Syncer{
 	s:=&Syncer{Store:store,Source:source,cfg:cfg,HistoryDays:historyDays,trigger:make(chan struct{},1)};s.loadRuns()
@@ -68,7 +69,7 @@ func (s *Syncer) Pause(p bool){s.mu.Lock();s.status.Paused=p;s.mu.Unlock()}
 // Resume cannot release maintenance mode while a bulk job is active.
 func (s *Syncer) Resume() bool {
 	s.mu.Lock(); defer s.mu.Unlock()
-	if s.bulkCancel != nil || s.derivedRebuilding || s.identityChecking { return false }
+	if s.bulkCancel != nil || s.derivedRebuilding || s.identityChecking || s.activationPending { return false }
  if cp:=s.Store.Current().Bulk;cp!=nil&&cp.Catchup{return false}
 	s.status.Paused = false
 	return true
@@ -304,7 +305,7 @@ func (s *Syncer) reserveBulkState(ctx context.Context, fromUnix, toUnix int64, b
 	if batchSize < 1 || batchSize > MaxBatchRows { return nil, BulkImportStatus{}, errBulkBatch }
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.status.Running { return nil, BulkImportStatus{}, errBulkBusy }
+	if s.status.Running || s.activationPending { return nil, BulkImportStatus{}, errBulkBusy }
 	if requirePaused && !s.status.Paused { return nil, BulkImportStatus{}, errBulkPause }
 	if err := ctx.Err(); err != nil { return nil, BulkImportStatus{}, err }
 	opt:=bulkRunOptions{};if len(options)>0{opt=options[0]}

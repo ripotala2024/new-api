@@ -699,6 +699,7 @@ func (s *Server) parseBulkRequest(w http.ResponseWriter, r *http.Request) (body 
 
 // bulkImport retains the original synchronous curl contract.
 func (s *Server) bulkImport(w http.ResponseWriter, r *http.Request) {
+ if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
 	body, from, to, batchSize, ok := s.parseBulkRequest(w,r)
 	if !ok { return }
 	// The legacy synchronous API retains its default maintenance budget.
@@ -722,6 +723,7 @@ func (s *Server) bulkImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) startBulkImport(w http.ResponseWriter, r *http.Request) {
+ if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
 	body, from, to, batchSize, ok := s.parseBulkRequest(w,r)
 	if !ok { return }
 	// Rejected requests must not affect a running warm. The syncer invokes
@@ -787,6 +789,7 @@ func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, v)
 }
 func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
+ if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
 	var body struct {
 		Target   string `json:"target"`
 		Expected string `json:"expected"`
@@ -923,6 +926,7 @@ func Serve(cfg config.Config, assets fs.FS) error {
 		} else {
 			return e
 		}
+  if e=persistSourceSite(root,o.Source.LocalSite);e!=nil{return e}
 	}
 	settingsPath := filepath.Join(root, "settings.json")
 	if b, e := os.ReadFile(settingsPath); e == nil {
