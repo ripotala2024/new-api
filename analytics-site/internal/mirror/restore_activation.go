@@ -72,6 +72,12 @@ func openManagedDataRoot(configured,control string)(root,base string,unlock func
  a,found,e:=readDataActivation(base);if e!=nil{err=e;return}
  if found{
   root,err=managedRootPath(base,a.Active,true);if err!=nil{return}
+  // A selected restored directory must never be initialized as a new empty
+  // warehouse merely because CURRENT or source metadata was lost.
+  if strings.HasPrefix(a.Active,".restore-staging"+string(filepath.Separator)){
+   current,e:=readBootstrapText(filepath.Join(root,"CURRENT"));if e!=nil||!validBackupSnapshotID(current){err=errors.New("selected restore CURRENT missing or invalid; roll back activation");return}
+   for _,name:=range []string{"MODE","SOURCE_IDENTITY"}{st,e:=os.Stat(filepath.Join(root,name));if e!=nil||!st.Mode().IsRegular(){err=errors.New("selected restore metadata missing; roll back activation");return}}
+  }
  }else{
   rel,e:=filepath.Rel(base,root);if e!=nil{err=e;return}
   root,err=managedRootPath(base,rel,false);if err!=nil{return}
