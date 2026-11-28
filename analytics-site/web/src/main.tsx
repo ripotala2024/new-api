@@ -5,6 +5,7 @@ import LogDetail from './LogDetail'
 import LogTable,{copyLogText} from './LogTable'
 import RankTable from './RankTable'
 import BulkImportPanel from './BulkImportPanel'
+import RestorePanel from './RestorePanel'
 import QueryMaintenance,{JobProgress,waitForQueryJob,queryJobErrors} from './QueryMaintenance'
 import ResourceDiagnostics,{formatBytes,formatCPUQuota} from './ResourceDiagnostics'
 import DateRangePicker,{presetRange,parseShanghaiRange} from './DateRangePicker'
@@ -185,6 +186,7 @@ function Backups({status,reload,reportError,toast}:any){
     <p className="text-xs leading-6 text-muted">命令行恢复示例：<code className="rounded bg-slate-100 px-1.5 py-0.5">analytics-site backup verify --archive &lt;归档&gt;</code>。当前页面不提供覆盖式恢复，避免误操作在线数据目录。</p>
    </div>
   </Panel>
+  <RestorePanel status={status} target={target} api={api} post={post} reload={reload} reportError={reportError} toast={toast} Panel={Panel} Btn={Btn} Badge={Badge}/>
   <Panel title="备份记录" extra={<Btn icon="refresh" onClick={load}>刷新</Btn>}>
    <div className="overflow-auto"><table><thead><tr><th>时间</th><th>Snapshot</th><th>目标</th><th>对象 / 文件</th><th>大小</th><th>SHA-256</th></tr></thead><tbody>{records.map(r=><tr key={r.backup_id}><td>{date(r.created_at)}</td><td className="font-mono text-xs">{r.snapshot_id}</td><td><Badge tone={r.target==='s3'?'good':'neutral'}>{r.target==='s3'?'S3':'本地'}</Badge></td><td className="max-w-[360px] truncate" title={r.object}>{r.object||r.archive_path||'—'}</td><td className="num">{formatBytes(r.bytes)}</td><td className="max-w-[220px] truncate font-mono text-xs" title={r.sha256}>{r.sha256||'—'}</td></tr>)}</tbody></table>{!records.length&&<Empty text="暂无备份记录"/>}</div>
   </Panel>

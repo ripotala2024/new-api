@@ -1,0 +1,210 @@
+package mirror
+
+import (
+ "context"
+ "encoding/json"
+ "errors"
+ "flag"
+ "fmt"
+ "io"
+ "net/http"
+ "os"
+ "path/filepath"
+ "strings"
+ "time"
+)
+
+const restorePendingFile="RESTORE_PENDING"
+
+type restoreResult struct{
+ Directory string `json:"directory"`
+ SnapshotID string `json:"snapshot_id"`
+ BackupID string `json:"backup_id"`
+ SourceIdentity string `json:"source_identity"`
+ CoverageStart int64 `json:"coverage_start"`
+ DataAsOf int64 `json:"data_as_of"`
+ Files int `json:"files"`
+ Prepared bool `json:"prepared"`
+}
+func restoreStageParent(root string)(string,error){
+ real,e:=filepath.EvalSymlinks(root);if e!=nil{return "",e}
+ dir:=filepath.Join(real,".restore-staging")
+ if e=os.MkdirAll(dir,0700);e!=nil{return "",e}
+ actual,e:=filepath.EvalSymlinks(dir);if e!=nil||actual!=dir{return "",errors.New("invalid restore staging directory")}
+ return dir,nil
+}
+func validateRestoreProgress(m Manifest)error{
+ if m.ID==""||m.Bulk!=nil||m.CoverageStart<=0||m.DataAsOf<=m.CoverageStart||m.DataAsOf>time.Now().Unix(){return errors.New("restore requires a complete published mirror interval")}
+ for _,kind:=range kinds{
+  p,ok:=m.Progress[kind];scale:=specs[kind].Scale
+  if !ok||p.AsOf<m.DataAsOf||p.AsOf>time.Now().Unix()||p.New.Stamp/scale!=p.AsOf||p.New.ID<0{return errors.New("invalid restored source watermark")}
+ }
+ return nil
+}
+func restoreBackupStream(ctx context.Context,src io.Reader,destination,expectedSnapshot string,reserve func()uint64)(out restoreResult,err error){
+ destination,err=filepath.Abs(destination);if err!=nil{return out,err}
+ parent,err:=filepath.EvalSymlinks(filepath.Dir(destination));if err!=nil{return out,err}
+ destination=filepath.Join(parent,filepath.Base(destination))
+ // Never accept an existing destination, including an empty live data root.
+ if err=os.Mkdir(destination,0700);err!=nil{return out,err}
+ success:=false
+ defer func(){if !success{_ = os.RemoveAll(destination)}}()
+ if err=writeBootstrapText(filepath.Join(destination,restorePendingFile),"incomplete");err!=nil{return out,err}
+ diskReserve:=func()uint64{r:=backupMinimumReserve;if reserve!=nil{if v:=reserve();v>r{r=v}};return r}
+ var count,total int
+ idx,err:=processBackupStream(ctx,src,func(index BackupManifest)error{
+  if expectedSnapshot!=""&&index.SnapshotID!=expectedSnapshot{return errors.New("cloud object snapshot mismatch")}
+  total=len(index.Files)
+  var size int64
+  for _,f:=range index.Files{if f.Path!="settings.json"&&f.Path!="sync-runs.json"{size+=f.Size}}
+  _,free,known:=storageCapacity(destination);r:=diskReserve()
+  if !known||free<=r||uint64(size)>free-r{return errBackupDisk}
+  return nil
+ },func(f BackupFile,payload io.Reader)error{
+  if e:=ctx.Err();e!=nil{return e}
+  // Verify but never carry a test machine's engine budget or execution history.
+  if f.Path=="settings.json"||f.Path=="sync-runs.json"{
+   n,e:=io.Copy(io.Discard,payload);if e!=nil{return e};if n!=f.Size{return io.ErrUnexpectedEOF}
+  }else{
+   file:=filepath.Join(destination,filepath.FromSlash(f.Path))
+   if e:=os.MkdirAll(filepath.Dir(file),0700);e!=nil{return e}
+   h,e:=os.OpenFile(file,os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600);if e!=nil{return e}
+   w:=&backupBudgetWriter{ctx:ctx,w:h,remaining:f.Size,free:func()(uint64,bool){_,free,ok:=storageCapacity(destination);return free,ok},reserve:diskReserve}
+   n,e:=io.CopyBuffer(w,payload,make([]byte,128*1024))
+   if e==nil&&n!=f.Size{e=io.ErrUnexpectedEOF}
+   if e==nil{e=h.Sync()};ce:=h.Close();if e==nil{e=ce};if e!=nil{return e}
+  }
+  count++;reportQueryPhase(ctx,"restore_stream",count,total)
+  return nil
+ })
+ if err!=nil{return out,err}
+ reportQueryPhase(ctx,"restore_verify",0,0)
+ if err=ctx.Err();err!=nil{return out,err}
+ mode,e:=readBootstrapText(filepath.Join(destination,"MODE"));if e!=nil||mode!="mirror"{return out,errors.New("restore requires mirror mode metadata")}
+ bound,e:=readBootstrapText(filepath.Join(destination,"SOURCE_IDENTITY"));if e!=nil||!validBackupDigest(bound){return out,errors.New("restore requires original source identity metadata")}
+ store,e:=NewStore(destination,400,0);if e!=nil{return out,e}
+ m:=store.Current();if e=validateRestoreProgress(m);e!=nil{return out,e}
+ if e=validateBootstrapStartup(destination,m);e!=nil{return out,e}
+ out=restoreResult{Directory:destination,SnapshotID:m.ID,BackupID:idx.BackupID,SourceIdentity:bound,CoverageStart:m.CoverageStart,DataAsOf:m.DataAsOf,Files:len(idx.Files)}
+ // Sync nested directory entries before recording a complete staged package.
+ if err=filepath.WalkDir(destination,func(p string,d os.DirEntry,e error)error{if e!=nil{return e};if d.IsDir(){return syncBootstrapDir(p)};return nil});err!=nil{return restoreResult{},err}
+ if err=ctx.Err();err!=nil{return restoreResult{},err}
+ if err=durableJSON(filepath.Join(destination,restorePendingFile),out);err!=nil{return restoreResult{},err}
+ if err=syncBootstrapDir(parent);err!=nil{return restoreResult{},err}
+ success=true
+ return out,nil
+}
+
+func (s *Server) cloudBackups(w http.ResponseWriter,r *http.Request){
+ if s.opt.Backup.Target!="s3"{fail(w,409,"BACKUP_NOT_CONFIGURED");return}
+ ctx,cancel:=context.WithTimeout(r.Context(),15*time.Second);defer cancel()
+ data,e:=listCloudBackups(ctx,s.opt.Backup,r.URL.Query().Get("marker"))
+ if e!=nil{fail(w,502,"CLOUD_BACKUP_LIST_FAILED");return}
+ writeJSON(w,200,data)
+}
+func (s *Server) restoreAdmission() (func(),error){
+ if s.opt.Mode!="mirror"{return nil,errors.New("mirror restore required")}
+ if !s.backupMu.TryLock(){return nil,errors.New("backup busy")}
+ s.syncer.mu.Lock()
+ if !s.syncer.status.Paused||s.syncer.status.Running||s.store.Current().Bulk!=nil{
+  s.syncer.mu.Unlock();s.backupMu.Unlock();return nil,errBulkPause
+ }
+ s.syncer.status.Running=true;s.syncer.identityChecking=true;s.syncer.mu.Unlock()
+ s.jobs.stopWarm()
+ return func(){s.syncer.mu.Lock();s.syncer.status.Running=false;s.syncer.identityChecking=false;s.syncer.mu.Unlock();s.backupMu.Unlock()},nil
+}
+func (s *Server) restoreDestination()(string,error){
+ dir,e:=restoreStageParent(s.store.Root);if e!=nil{return "",e}
+ return filepath.Join(dir,fmt.Sprintf("restore-%019d",time.Now().UnixNano())),nil
+}
+func (s *Server) startCloudRestore(w http.ResponseWriter,r *http.Request){
+ var body struct{Key string `json:"key"`}
+ if s.opt.Backup.Target!="s3"{fail(w,409,"BACKUP_NOT_CONFIGURED");return}
+ if decode(w,r,&body)!=nil{fail(w,400,"INVALID_BACKUP_REQUEST");return}
+ if _,ok:=cloudBackupSnapshot(s.opt.Backup,body.Key);!ok{fail(w,400,"INVALID_BACKUP_REQUEST");return}
+ st:=s.syncer.Status()
+ if !st.Paused||st.Running||st.Checkpoint!=nil{fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return}
+ job,e:=s.jobs.Start(s.jobContext,"restore-cloud:"+body.Key,"backup-restore",s.store.Current().ID,2*time.Hour,func(ctx context.Context)(json.RawMessage,error){
+  release,e:=s.restoreAdmission();if e!=nil{return nil,e};defer release()
+  reportQueryPhase(ctx,"restore_connect",0,0)
+  dest,e:=s.restoreDestination();if e!=nil{return nil,e}
+  input,id,e:=openCloudBackup(ctx,s.opt.Backup,body.Key);if e!=nil{return nil,e};defer input.Close()
+  result,e:=restoreBackupStream(ctx,input,dest,id,s.backupReserve);if e!=nil{return nil,e}
+  return json.Marshal(result)
+ })
+ if e!=nil{fail(w,429,"QUERY_QUEUE_FULL");return}
+ writeJSON(w,202,job)
+}
+func (s *Server) uploadRestore(w http.ResponseWriter,r *http.Request){
+ if r.ContentLength>maxBackupArchiveSize{fail(w,413,"BACKUP_ARCHIVE_LIMIT");return}
+ release,e:=s.restoreAdmission();if e!=nil{fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return};defer release()
+ controller:=http.NewResponseController(w)
+ if e=controller.SetReadDeadline(time.Now().Add(2*time.Hour));e!=nil&&!errors.Is(e,http.ErrNotSupported){fail(w,500,"BACKUP_DEADLINE_FAILED");return}
+ if e=controller.SetWriteDeadline(time.Time{});e!=nil&&!errors.Is(e,http.ErrNotSupported){fail(w,500,"BACKUP_DEADLINE_FAILED");return}
+ ctx,cancel:=context.WithTimeout(r.Context(),2*time.Hour);defer cancel()
+ dest,e:=s.restoreDestination();if e!=nil{fail(w,507,"BACKUP_DISK_BUDGET");return}
+ result,e:=restoreBackupStream(ctx,http.MaxBytesReader(w,r.Body,maxBackupArchiveSize+1),dest,"",s.backupReserve)
+ if e!=nil{
+  if errors.Is(e,errBackupDisk){fail(w,507,"BACKUP_DISK_BUDGET");return}
+  if errors.Is(e,errBackupArchiveLimit){fail(w,413,"BACKUP_ARCHIVE_LIMIT");return}
+  fail(w,422,"BACKUP_RESTORE_FAILED");return
+ }
+ writeJSON(w,200,result)
+}
+func(s *Server) stagedRestores(w http.ResponseWriter,r *http.Request){
+ result:=[]restoreResult{}
+ dir,e:=restoreStageParent(s.store.Root);if e!=nil{fail(w,507,"BACKUP_DISK_BUDGET");return}
+ entries,e:=os.ReadDir(dir);if e!=nil{fail(w,500,"BACKUP_RESTORE_FAILED");return}
+ for i:=len(entries)-1;i>=0&&len(result)<50;i--{
+  d:=entries[i];if !d.IsDir()||!strings.HasPrefix(d.Name(),"restore-"){continue}
+  root:=filepath.Join(dir,d.Name())
+  var item restoreResult
+  raw,e:=readSmallBackupFile(filepath.Join(root,restorePendingFile),maxBackupManifestSize)
+  if e==nil&&json.Unmarshal(raw,&item)==nil&&item.Directory==root&&validBackupSnapshotID(item.SnapshotID){result=append(result,item)}
+  // A prepared directory has a separate receipt. Never infer readiness
+  // solely from the absence of the pending marker.
+  if os.IsNotExist(e){
+   raw,e=readSmallBackupFile(filepath.Join(root,"restore-binding.json"),maxBackupManifestSize)
+   var receipt restoreBinding
+   if e==nil&&json.Unmarshal(raw,&receipt)==nil&&receipt.Result.Directory==root&&receipt.Result.Prepared{result=append(result,receipt.Result)}
+  }
+ }
+ writeJSON(w,200,map[string]any{"staged":result})
+}
+
+func restoreCLI(ctx context.Context,args []string,out io.Writer)error{
+ fs:=flag.NewFlagSet("backup "+args[0],flag.ContinueOnError)
+ switch args[0]{
+ case "list":
+  marker:=fs.String("marker","","cloud list continuation marker")
+  if e:=fs.Parse(args[1:]);e!=nil{return e};if fs.NArg()!=0{return errors.New("unexpected argument")}
+  c,e:=LoadBackupConfig();if e!=nil{return e}
+  result,e:=listCloudBackups(ctx,c,*marker);if e!=nil{return e};return json.NewEncoder(out).Encode(result)
+ case "restore":
+  archive:=fs.String("archive","","local archive file")
+  object:=fs.String("object","","cloud backup object key")
+  dest:=fs.String("destination","","new nonexisting restore directory")
+  if e:=fs.Parse(args[1:]);e!=nil{return e}
+  if fs.NArg()!=0||*dest==""||(*archive=="")==(*object==""){return errors.New("backup restore requires exactly one of --archive or --object and --destination")}
+  var input io.ReadCloser;var id string;var e error
+  if *archive!=""{
+   var f *os.File;f,e=os.Open(*archive);if e!=nil{return e}
+   st,err:=f.Stat();if err!=nil||!st.Mode().IsRegular()||st.Size()>maxBackupArchiveSize{f.Close();return errBackupArchiveLimit};input=f
+  }else{
+   c,err:=LoadBackupConfig();if err!=nil{return err};input,id,e=openCloudBackup(ctx,c,*object);if e!=nil{return e}
+  }
+  defer input.Close()
+  result,e:=restoreBackupStream(ctx,input,*dest,id,nil);if e!=nil{return e}
+  return json.NewEncoder(out).Encode(result)
+ case "prepare":
+  root:=fs.String("data-dir",bootstrapRoot(),"staged restore directory")
+  expected:=fs.String("expected-source","","source_identity in restore result")
+  ack:=fs.String("ack","","same-source-lineage")
+  overlap:=fs.Int("overlap-seconds",3600,"overlap before restored watermarks")
+  if e:=fs.Parse(args[1:]);e!=nil{return e}
+  if fs.NArg()!=0||*ack!="same-source-lineage"||!validBackupDigest(*expected)||*overlap<300||*overlap>86400{return errors.New("explicit source lineage acknowledgement, expected source and bounded overlap required")}
+  result,e:=prepareRestore(ctx,*root,bootstrapSource(),*expected,*overlap);if e!=nil{return e}
+  return json.NewEncoder(out).Encode(result)
+ }
+ return errors.New("unsupported backup command")
+}

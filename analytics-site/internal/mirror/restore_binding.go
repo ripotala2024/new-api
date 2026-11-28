@@ -1,0 +1,128 @@
+package mirror
+
+import (
+ "context"
+ "database/sql"
+ "encoding/json"
+ "errors"
+ "fmt"
+ "os"
+ "path/filepath"
+ "sort"
+ "strings"
+ "time"
+
+ "github.com/QuantumNous/new-api/analytics-site/internal/config"
+ "github.com/QuantumNous/new-api/analytics-site/internal/snapshot"
+)
+
+type restoreAnchor struct{Kind string;ID,SourceID,CreatedAt int64;Site,RequestID string}
+type restoreBinding struct{
+ Result restoreResult `json:"result"`
+ OriginalSnapshot string `json:"original_snapshot"`
+ OriginalSource string `json:"original_source"`
+ TargetSource string `json:"target_source"`
+ CheckedAnchors int `json:"checked_anchors"`
+ OverlapSeconds int `json:"overlap_seconds"`
+ BoundAt int64 `json:"bound_at"`
+}
+
+// Take first/last logical events from each nonempty category, using only
+// edge-day files and the existing revision-selection rule. No full history
+// materialization and no user or request identity in the receipt.
+func(s *Store) restoreAnchors(ctx context.Context,m Manifest)(out []restoreAnchor,err error){
+ days:=map[string]map[string]bool{}
+ for _,f:=range m.Files{
+  k,d,ok:=pathKindDay(f.Path);if !ok||!kindValid(k)||f.Rows==0||d<day(m.CoverageStart)||d>day(m.DataAsOf-1){continue}
+  if days[k]==nil{days[k]=map[string]bool{}};days[k][d]=true
+ }
+ err=s.Read(ctx,func(db *sql.DB)error{
+  for _,kind:=range kinds{
+   dates:=[]string{};for d:=range days[kind]{dates=append(dates,d)};sort.Strings(dates)
+   if len(dates)==0{continue}
+   found:=map[int64]bool{}
+   for _,reverse:=range []bool{false,true}{
+    for j:=range dates{
+     i:=j;order:="ASC";if reverse{i=len(dates)-1-j;order="DESC"}
+     dt,e:=time.ParseInLocation("2006-01-02",dates[i],tz);if e!=nil{return e}
+     from,to:=dt.Unix(),dt.Unix()+86400
+     if from<m.CoverageStart{from=m.CoverageStart};if to>m.DataAsOf{to=m.DataAsOf}
+     base:=s.projectedRelation(m,kind,from,to,false,1,0,"id,site,source_id,created_at,request_id")
+     q:=fmt.Sprintf("SELECT id,site,source_id,created_at,request_id FROM %s WHERE created_at >= %d AND created_at < %d ORDER BY created_at %s,id %s LIMIT 1",base,from,to,order,order)
+     a:=restoreAnchor{Kind:kind};e=db.QueryRowContext(ctx,q).Scan(&a.ID,&a.Site,&a.SourceID,&a.CreatedAt,&a.RequestID)
+     if errors.Is(e,sql.ErrNoRows){continue};if e!=nil{return e}
+     if !found[a.ID]{out=append(out,a);found[a.ID]=true};break
+    }
+   }
+   if len(found)==0{return errors.New("no certified anchor for populated category")}
+  }
+  return nil
+ })
+ return
+}
+func verifyRestoreAnchors(ctx context.Context,source Source,anchors []restoreAnchor)error{
+ conn,e:=source.connect(ctx);if e!=nil{return e};defer conn.Close(context.Background())
+ for _,a:=range anchors{
+  var id,stamp,sourceID int64;site,requestID:=source.LocalSite,""
+  spec,ok:=specs[a.Kind];if !ok{return errors.New("invalid restore anchor kind")}
+  if a.Kind=="common"{
+   e=conn.QueryRow(ctx,"SELECT id,created_at,coalesce(source_id,0),coalesce(site,''),coalesce(request_id,'') FROM public.logs WHERE id=$1 AND type<>7",a.ID).Scan(&id,&stamp,&sourceID,&site,&requestID)
+   site=strings.TrimSpace(site);if sourceID==0{sourceID=id;if site==""{site=source.LocalSite}}
+   requestID=strings.TrimSpace(requestID)
+  }else{
+   e=conn.QueryRow(ctx,"SELECT id,"+spec.Stamp+" FROM public."+spec.Table+" WHERE id=$1",a.ID).Scan(&id,&stamp)
+   sourceID=id
+  }
+  if e!=nil||id!=a.ID||stamp/spec.Scale!=a.CreatedAt||sourceID!=a.SourceID||site!=a.Site||requestID!=a.RequestID{return errors.New("target source anchor missing or identity mismatch: "+a.Kind)}
+ }
+ return nil
+}
+
+func prepareRestore(ctx context.Context,root string,source Source,expected string,overlap int)(restoreResult,error){
+ var result restoreResult
+ root,e:=filepath.Abs(root);if e!=nil{return result,e}
+ root,e=filepath.EvalSymlinks(root);if e!=nil{return result,e}
+ // Only the staged directory created by restore is eligible; never rewrite
+ // an ordinary live data directory or accept a backup with a partial import.
+ raw,e:=readSmallBackupFile(filepath.Join(root,restorePendingFile),maxBackupManifestSize)
+ if e!=nil||json.Unmarshal(raw,&result)!=nil||result.Prepared||result.SourceIdentity!=expected||result.Directory!=root||!validBackupSnapshotID(result.SnapshotID){return restoreResult{},errors.New("verified staged restore and expected source required")}
+ unlock,e:=lockRoot(root);if e!=nil{return restoreResult{},e};defer unlock()
+ if e=source.Validate();e!=nil{return restoreResult{},e}
+ target,e:=source.Identity();if e!=nil{return restoreResult{},e}
+ if e=inventoryForBootstrap(ctx,source);e!=nil{return restoreResult{},e}
+ bound,e:=readBootstrapText(filepath.Join(root,"SOURCE_IDENTITY"));if e!=nil||bound!=expected{return restoreResult{},errors.New("staged source binding changed")}
+ cfg,e:=config.Load();if e!=nil{return restoreResult{},e}
+ store,e:=NewStore(root,cfg.DuckDBMemoryMB,0);if e!=nil{return restoreResult{},e};store.setBudget(configBudget(cfg))
+ m:=store.Current()
+ if m.ID!=result.SnapshotID{return restoreResult{},errors.New("staged snapshot changed; restage original archive")}
+ if e=validateRestoreProgress(m);e!=nil{return restoreResult{},e}
+ if e=validateBootstrapStartup(root,m);e!=nil{return restoreResult{},e}
+ checked:=0
+ if bound!=target{
+  anchors,e:=store.restoreAnchors(ctx,m);if e!=nil{return restoreResult{},e}
+  common:=false;for _,a:=range anchors{if a.Kind=="common"{common=true}}
+  if !common{return restoreResult{},errors.New("cross-source restore requires certified common log anchors")}
+  if e=verifyRestoreAnchors(ctx,source,anchors);e!=nil{return restoreResult{},e};checked=len(anchors)
+ }
+ if e=ctx.Err();e!=nil{return restoreResult{},e}
+ // Publish a new metadata-only snapshot. Old native cursors are retained;
+ // handoff rescans a bounded overlap rather than resetting to today's date.
+ next:=m;seq:=time.Now().UnixNano();if seq<=m.Sequence{seq=m.Sequence+1}
+ next.Sequence=seq;next.ID=newID(seq);next.Parent=m.ID;next.GeneratedAt=time.Now().Unix();next.Progress=copyProgress(m.Progress)
+ from:=m.DataAsOf-int64(overlap);if from<m.CoverageStart{from=m.CoverageStart}
+ for _,kind:=range kinds{
+  p:=next.Progress[kind];if p.HandoffFrom==0||p.HandoffFrom>from{p.HandoffFrom=from}
+  p.Repair=Cursor{};p.RepairEnd=0;next.Progress[kind]=p
+ }
+ encoded,e:=json.Marshal(next);if e!=nil{return restoreResult{},e}
+ if e=snapshot.PublishExtended(root,m.Manifest,next.Manifest,encoded);e!=nil{return restoreResult{},e}
+ result.SnapshotID=next.ID;result.SourceIdentity=target;result.Prepared=true
+ receipt:=restoreBinding{Result:result,OriginalSnapshot:m.ID,OriginalSource:expected,TargetSource:target,CheckedAnchors:checked,OverlapSeconds:overlap,BoundAt:time.Now().Unix()}
+ if e=durableJSON(filepath.Join(root,"restore-binding.json"),receipt);e!=nil{return restoreResult{},e}
+ if e=writeBootstrapText(filepath.Join(root,"SOURCE_IDENTITY"),target);e!=nil{return restoreResult{},e}
+ // The marker is the startup safety fence. A crash before this point is
+ // fail-closed; restage from the archive rather than editing marker by hand.
+ if e=os.Remove(filepath.Join(root,restorePendingFile));e!=nil{return restoreResult{},e}
+ if e=syncBootstrapDir(root);e!=nil{return restoreResult{},e}
+ return result,nil
+}

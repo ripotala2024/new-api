@@ -81,3 +81,32 @@ curl --fail-with-body -b "$ANALYTICS_COOKIE_FILE" \
 创建备份与网页归档校验共享单任务门禁；并发请求直接返回 BACKUP_BUSY，不排队堆积大请求。网页上传直接流式校验，不再将上传文件暂存到 /data；压缩输入最多5 GiB、展开数据（含 tar 结构）最多32 GiB，索引/单个元数据文件最多8 MiB，条目最多50000，上传/校验时限30分钟，拒绝附加 gzip 成员、尾部非零数据、非法路径和非普通文件。gzip 校验须完整读到 CRC/trailer。备份生成有独立的总暂存预算 `ANALYTICS_BACKUP_STAGING_MAX_MB`（MiB，默认5120、1–5120），计算残留暂存文件占用，不自动清理未知文件。每次写入检查可用磁盘并保留至少1 GiB且不少于512 MiB加日常/活跃DuckDB spill预算的空间；在线批量导入期间还考虑其独立spill预算。磁盘不可观测时拒绝写入。本地备份直接在目标目录生成临时文件并原子更名，避免暂存和最终备份的双份复制；S3在专用暂存目录生成，上传完成后清理。不要将暂存配置为数据根。其他进程仍可能同时占用磁盘，这不是文件系统硬配额。
 
 生成前核对内存固定的快照与磁盘中的原快照清单，所有归档明细的路径/摘要须与原清单一致；生成后再次完整流式校验再发布到本地/S3。独立校验同时验证归档索引、实际文件摘要、CURRENT、内嵌原快照清单的ID/版本/文件集合及原始摘要；拒绝少文件、额外文件、重复路径或重新计算外层索引后掩盖原快照文件损坏的归档。页面显示「归档与原清单一致」，API 明确 restore_ready=false。校验未证明来源真实性（不是数字签名）、Parquet 内容业务对账、目标 PG 来源一致性及实际启动恢复，不能当作恢复验收。历史快照可能没有目标所需的部署元数据，恢复仍须在独立目录验证。
+
+
+## 迁移恢复（COS / S3 或本地）
+
+新的「恢复数据仓库」面板可以用目标机配置的 Bucket、Prefix、AK/SK 直接分页读取云端备份，连接测试即一次受限 ListObjects 请求，不需要本机已有备份记录。仅接受本服务生成的对象路径。COS 采用 virtual-hosted style（例如 endpoint=https://cos.ap-guangzhou.myqcloud.com，bucket=名称-APPID，region=ap-guangzhou，path_style=false）；需实际在目标地域验证签名、ListBucket、GetObject、PutObject 权限，不自动创建或删除 Bucket。不需要两个环境共享同一密钥，可分别使用仅写、仅读权限。凭据仅使用部署环境变量或 Secret。
+
+在目标 Portal 暂停同步并完成现有断点，选择云端备份直接恢复，或选择本地归档上传恢复。云端任务独立于浏览器连接，复用后台任务进度/取消；流式下载与解包同时完成，之后验证目录。失败或取消只清理本次创建的暂存目录。崩溃留下的 incomplete 目录不允许启动，不自动清理其他目录。每个对象压缩 5 GiB、展开 32 GiB、目录条目数及磁盘保留保护不变；本版未引入大文件 multipart 或下载续传。对象修改时间不等于数据水位。
+
+离线 CLI 也可完成同一过程（不需要 Redis）：
+
+```bash
+analytics-site backup list
+analytics-site backup restore --object 'analytics-site/snapshots/<snapshot>/<archive>.tar.gz' --destination /data/.restore-staging/restore-new
+# 或 backup restore --archive /backup/analytics-site/example.tar.gz --destination /data/.restore-staging/restore-new
+```
+
+目标目录必须不存在，父目录须提前创建且具备磁盘空间。仅允许具有 MODE=mirror、SOURCE_IDENTITY、完整覆盖游标且无历史导入断点的备份作为恢复源。使用最新快照的备份；历史归档可能缺少必要元数据。恢复校验通过后保留 RESTORE_PENDING 标记，不能直接启动。忽略归档中的 settings.json 和 sync-runs.json，使用目标部署的资源配置；汇率等业务元数据保留。
+
+停止 analytics-site（无需停止 New API/PG），使用目标只读 PG DSN、稳定站点 ID 及目标资源参数执行：
+
+```bash
+analytics-site backup prepare --data-dir /data/.restore-staging/restore-new \
+  --expected-source '<restore 输出的 source_identity>' --ack=same-source-lineage \
+  --overlap-seconds 3600
+```
+
+相同 PG 绑定直接保留游标；不同连接地址需核对原备份血缘并抽样验证每个非空日志类别首末事件（目标物理 ID、时间、site/source_id，common 的规范化请求 ID）。跨源至少要有 common 锚点；抽样失败或源已删除锚点不得绕过。此动作不会写 PG，只发布新元数据快照、保留原生游标、设置重叠修正窗口并记录来源交接。标记在全部成功后移除；中途失败保留标记，必要时从原归档重新暂存，严禁手工删除标记。校验不是全量源数据对账。
+
+Compose 保持宿主挂载不变，设置 ANALYTICS_CONTAINER_DATA_DIR=/data/.restore-staging/restore-new（默认 /data），停止并重新创建 analytics 容器即可加载已准备目录。K8s 保持 PVC 不变，显式修改 ANALYTICS_DATA_DIR 到该子目录并重启分析站。旧目录原样保留；回退时停止 analytics-site，恢复原数据目录配置。切换前必须确认目标使用独立 Redis 命名空间、资源预算、旧接口及账单对账，并检查目标快照与追平水位。备份恢复不自动修改 Nginx、不授权生产切流。

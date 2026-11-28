@@ -263,6 +263,7 @@ func checkBootstrapIdentityDays(ctx context.Context,s *Store,db *sql.DB,m Manife
  return nil
 }
 func checkBootstrapFiles(root string)error{
+ if _,e:=os.Stat(filepath.Join(root,restorePendingFile));e==nil{return errors.New("staged restore requires backup prepare before startup")}else if !errors.Is(e,os.ErrNotExist){return e}
  if _,e:=os.Stat(filepath.Join(root,incompleteBootstrap));e==nil{return errors.New("incomplete bootstrap; do not start service; rebuild into an empty directory")}else if !errors.Is(e,os.ErrNotExist){return e}
  if _,e:=os.Stat(filepath.Join(root,bootstrapMetaFile));e==nil{
   for _,name:=range []string{"CURRENT","MODE","SOURCE_IDENTITY"}{if _,e=os.Stat(filepath.Join(root,name));e!=nil{return errors.New("bootstrap missing required file: "+name)}}

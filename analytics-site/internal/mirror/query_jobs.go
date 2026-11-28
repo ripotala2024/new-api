@@ -242,6 +242,8 @@ func queryError(e error)string{
  case errors.Is(e,context.DeadlineExceeded):return "QUERY_TIMEOUT"
  case errors.Is(e,errEngineBudget):return "UNSAFE_ENGINE_BUDGET"
  case errors.Is(e,errSpillSpace):return "SPILL_DISK_LOW"
+ case errors.Is(e,errBackupDisk):return "BACKUP_DISK_BUDGET"
+ case errors.Is(e,errBackupArchiveLimit):return "BACKUP_ARCHIVE_LIMIT"
  case errors.Is(e,errParquetMismatch):return "PARQUET_MISMATCH"
  case errors.Is(e,errBulkBusy):return "SYNC_BUSY"
  case errors.Is(e,errSelfSite):return "SELF_RANK_SITE"

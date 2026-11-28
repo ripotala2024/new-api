@@ -1,0 +1,81 @@
+import React,{useEffect,useState,useRef} from 'react'
+import {formatBytes} from './ResourceDiagnostics'
+
+type Obj=Record<string,any>
+const timestamp=(n:number)=>n?new Date(n*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'
+const active=(j:Obj|null)=>!!j&&['queued','running','canceling'].includes(j.state)
+export default function RestorePanel({status,target,api,post,reload,reportError,toast,Panel,Btn,Badge}:any){
+ const [objects,setObjects]=useState<Obj[]>([]),[marker,setMarker]=useState(''),[staged,setStaged]=useState<Obj[]>([])
+ const [job,setJob]=useState<Obj|null>(null),[file,setFile]=useState<File|null>(null),[busy,setBusy]=useState(false),[ack,setAck]=useState(false)
+ const [uploading,setUploading]=useState(false)
+ const alive=useRef(true)
+ useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[])
+ const sync=status?.sync||{}
+ const available=status?.mode==='mirror'&&sync.paused&&!sync.running&&!sync.bulk_checkpoint&&!active(job)&&!uploading&&!busy&&ack
+ async function loadCloud(next=false){
+  setBusy(true)
+  try{const v=await api('/backups/cloud'+(next&&marker?'?marker='+encodeURIComponent(marker):''));if(alive.current){setObjects(o=>next?[...o,...v.objects]:v.objects);setMarker(v.next_marker||'')}}
+  catch(e:any){reportError(e.message)}finally{if(alive.current)setBusy(false)}
+ }
+ async function loadStaged(){
+  try{const v=await api('/backups/staged');if(alive.current)setStaged(v.staged||[])}catch(e:any){reportError(e.message)}
+ }
+ async function refreshJobs(){
+  try{
+   const all:Obj[]=await api('/query-jobs')
+   const found=all.filter(j=>j.operation==='backup-restore').sort((a,b)=>b.started-a.started)[0]
+   if(!found)return
+   const current=await api('/query-jobs/'+found.id)
+   if(alive.current)setJob(current)
+  }catch(e:any){if(alive.current)reportError(e.message)}
+ }
+ useEffect(()=>{loadStaged();refreshJobs()},[])
+ useEffect(()=>{
+  if(!active(job))return
+  const timer=setInterval(refreshJobs,1200);return()=>clearInterval(timer)
+ },[job?.id,job?.state])
+ useEffect(()=>{if(job?.state==='success'||job?.state==='failed'||job?.state==='canceled'){loadStaged();reload()}},[job?.id,job?.state])
+ async function restoreCloud(key:string){
+  if(!available)return
+  setBusy(true)
+  try{setJob(await post('/admin/backup/restore/cloud',{key}));toast('云端恢复任务已提交；只写入独立暂存目录。')}
+  catch(e:any){reportError(e.message)}finally{setBusy(false)}
+ }
+ async function upload(){
+  if(!available||!file)return
+  if(file.size>5*1024*1024*1024){reportError('单个压缩归档不得超过 5 GiB');return}
+  setUploading(true)
+  try{
+   const result=await api('/admin/backup/restore/upload',{method:'POST',headers:{'Content-Type':'application/gzip'},body:file})
+   toast('已生成独立恢复目录，尚未激活');setStaged(v=>[result,...v]);await loadStaged();await reload()
+  }catch(e:any){reportError(e.message)}finally{setUploading(false)}
+ }
+ const phase:Obj={waiting:'等待执行',cache:'准备恢复',restore_connect:'连接对象存储',restore_stream:'下载并流式校验解包',restore_verify:'校验恢复目录与快照',done:'已完成'}
+ return <Panel title="恢复数据仓库" extra={<Badge tone="warn">独立目录 · 不覆盖在线数据</Badge>}>
+  <div className="space-y-4 p-5" data-testid="restore-panel">
+   <p className="text-sm leading-6 text-muted">从 COS / S3 直接下载，或上传本地归档。恢复与校验写入独立暂存目录，不切换 CURRENT；源绑定及启用需停掉 analytics-site 后按下方指令完成。不会复制测试机资源设置。</p>
+   <label className="flex gap-2 text-sm"><input type="checkbox" checked={ack} onChange={e=>setAck(e.target.checked)}/>已暂停普通同步，并确认有足够磁盘空间及分析站维护窗口。</label>
+   {target==='s3'&&<div className="space-y-3">
+    <div className="flex flex-wrap justify-between items-center gap-2"><b className="text-sm">COS / S3 云端备份</b><Btn disabled={busy} onClick={()=>loadCloud()}>连接测试 / 刷新列表</Btn></div>
+    <div className="overflow-auto"><table><thead><tr><th>对象 / 快照</th><th>对象修改时间</th><th>大小</th><th>操作</th></tr></thead><tbody>{objects.map(o=><tr key={o.key}><td className="max-w-[320px] break-all text-xs" title={o.key}>{o.snapshot_id}<br/>{o.key}</td><td>{o.modified||'—'}</td><td>{formatBytes(o.bytes)}</td><td><Btn disabled={!available} onClick={()=>restoreCloud(o.key)}>恢复至暂存目录</Btn></td></tr>)}</tbody></table></div>
+    {!objects.length&&<p className="text-xs text-muted">点击刷新读取当前 Bucket / Prefix（不依赖本机备份记录）。实际数据截止时间以恢复后的清单为准。</p>}
+    {marker&&<Btn disabled={busy} onClick={()=>loadCloud(true)}>加载下一页</Btn>}
+   </div>}
+   <div className="flex flex-wrap items-end gap-3 border-t border-line pt-4">
+    <label className="flex flex-1 flex-col gap-1 text-xs text-muted">本地归档（tar.gz）<input type="file" accept=".gz,.tgz,application/gzip" disabled={uploading} onChange={e=>setFile(e.target.files?.[0]||null)} className="rounded-lg border border-line p-2"/></label>
+    <Btn disabled={!available||!file} onClick={upload}>{uploading?'上传并恢复中…':'上传并恢复'}</Btn>
+   </div>
+   {job&&<div className="rounded-lg border border-line p-3 space-y-2"><div className="flex justify-between"><b className="text-sm">云端恢复：{job.state}</b>{active(job)&&<Btn danger disabled={job.state==='canceling'} onClick={async()=>{try{setJob(await post('/query-jobs/'+job.id+'/cancel',{}))}catch(e:any){reportError(e.message)}}}>取消任务</Btn>}</div><p className="text-xs text-muted">{phase[job.phase]||job.phase}{job.total>0?' · '+job.done+' / '+job.total+' 文件':''}{job.error?' · '+job.error:''}</p></div>}
+   <div className="flex justify-between items-center"><b className="text-sm">暂存恢复目录</b><Btn onClick={loadStaged}>刷新</Btn></div>
+   {staged.map(item=><div key={item.directory} className="rounded-lg border border-line p-3 space-y-2">
+    <div className="flex flex-wrap justify-between gap-2"><b className="text-sm">{item.snapshot_id}</b><Badge tone={item.prepared?'good':'warn'}>{item.prepared?'已绑定 · 待启用':'待校验来源'}</Badge></div>
+    <p className="text-xs text-muted">覆盖 {timestamp(item.coverage_start)} 至 {timestamp(item.data_as_of)}（不含）</p>
+    <p className="break-all text-xs font-mono">{item.directory}</p>
+    {!item.prepared&&<p className="break-all text-xs text-muted">源身份：{item.source_identity}</p>}
+    <p className="text-xs leading-5 text-muted">停止分析站后，在目标只读 PG 配置下执行 backup prepare，再将容器数据目录切到上述目录并重启；保留原目录，回退时恢复原配置。</p>
+    {!item.prepared&&<code className="block whitespace-pre-wrap break-all rounded bg-slate-100 p-2 text-xs">analytics-site backup prepare --data-dir {item.directory} --expected-source {item.source_identity} --ack=same-source-lineage</code>}
+   </div>)}
+   {!staged.length&&<p className="text-xs text-muted">暂无完整暂存包；取消或失败的任务不会发布数据。</p>}
+  </div>
+ </Panel>
+}

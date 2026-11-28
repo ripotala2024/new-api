@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"archive/tar"
+ "bytes"
  "bufio"
 	"compress/gzip"
 	"context"
@@ -90,7 +91,7 @@ func (c BackupConfig) Validate() error {
 		return nil
 	case "s3":
 		u, err := url.Parse(c.S3Endpoint)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 			return errors.New("ANALYTICS_BACKUP_S3_ENDPOINT must be an http(s) URL")
 		}
 		if c.S3Bucket == "" || strings.ContainsAny(c.S3Bucket, "/\\") || c.S3AccessKey == "" || c.S3SecretKey == "" {
@@ -292,7 +293,7 @@ func collectBackupSources(root string, m Manifest, includeMetadata bool) ([]back
   }
 	}
 	if includeMetadata {
-		for _, name := range []string{"settings.json", "currency.json", "sync-runs.json", "MODE", "SOURCE_IDENTITY", "bootstrap.json", "bootstrap-binding.json"} {
+		for _, name := range []string{"settings.json", "currency.json", "sync-runs.json", "MODE", "SOURCE_IDENTITY", "bootstrap.json", "bootstrap-binding.json", "restore-binding.json"} {
 			p := filepath.Join(root, name)
 			if _, err := os.Stat(p); err == nil {
 				if err := addFile(name, "metadata"); err != nil {
@@ -570,16 +571,8 @@ func putS3Object(ctx context.Context, cfg BackupConfig, key, file string, size i
 	if size > maxBackupArchiveSize {
 		return errors.New("S3 single-upload limit exceeded; use multipart uploader for archives over 5 GiB")
 	}
-	u, err := url.Parse(cfg.S3Endpoint)
-	if err != nil {
-		return err
-	}
-	if cfg.S3PathStyle {
-		u.Path = strings.TrimRight(u.Path, "/") + "/" + path.Join(cfg.S3Bucket, key)
-	} else {
-		u.Host = cfg.S3Bucket + "." + u.Host
-		u.Path = strings.TrimRight(u.Path, "/") + "/" + key
-	}
+	u, err := backupS3URL(cfg,key)
+	if err != nil {return err}
 	f, err := os.Open(file)
 	if err != nil {
 		return err
@@ -593,14 +586,13 @@ func putS3Object(ctx context.Context, cfg BackupConfig, key, file string, size i
 	req.Header.Set("Content-Type", "application/gzip")
 	req.Header.Set("x-amz-content-sha256", payloadHash)
 	signAWSRequest(req, cfg, payloadHash, time.Now().UTC())
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := backupS3Client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("S3 upload failed with HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("S3 upload failed with HTTP %d", resp.StatusCode)
 	}
 	return nil
 }
@@ -665,7 +657,7 @@ func validBackupDigest(v string)bool{
  _,e:=hex.DecodeString(v);return e==nil
 }
 func backupMetadataPath(p string)bool{
- switch p{case "settings.json","currency.json","sync-runs.json","MODE","SOURCE_IDENTITY","bootstrap.json","bootstrap-binding.json":return true}
+ switch p{case "settings.json","currency.json","sync-runs.json","MODE","SOURCE_IDENTITY","bootstrap.json","bootstrap-binding.json","restore-binding.json":return true}
  return false
 }
 func validateBackupIndex(index BackupManifest)error{
@@ -710,6 +702,12 @@ func(r backupContextReader) Read(p []byte)(int,error){if e:=r.ctx.Err();e!=nil{r
 // Bound compressed bytes, decompressed bytes, index size and entry count,
 // reject trailing gzip members and check the gzip footer/CRC.
 func VerifyBackupStream(ctx context.Context,src io.Reader)(BackupManifest,error){
+ return processBackupStream(ctx,src,nil,nil)
+}
+
+// A restore consumer receives only validated, allowlisted regular entries.
+// It must consume exactly entry.Size bytes. No directory is activated here.
+func processBackupStream(ctx context.Context,src io.Reader,onIndex func(BackupManifest)error,consume func(BackupFile,io.Reader)error)(BackupManifest,error){
  var index BackupManifest
  compressed:=&io.LimitedReader{R:backupContextReader{ctx,src},N:maxBackupArchiveSize+1}
  input:=bufio.NewReader(compressed)
@@ -720,6 +718,7 @@ func VerifyBackupStream(ctx context.Context,src io.Reader)(BackupManifest,error)
  data,e:=io.ReadAll(io.LimitReader(tr,h.Size));if e!=nil||int64(len(data))!=h.Size{return index,errors.New("truncated backup manifest")}
  if e=json.Unmarshal(data,&index);e!=nil{return index,e}
  if e=validateBackupIndex(index);e!=nil{return index,e}
+ if onIndex!=nil{if e=onIndex(index);e!=nil{return index,e}}
  expected:=map[string]BackupFile{}
  for _,f:=range index.Files{expected[f.Path]=f}
  var original Manifest
@@ -736,6 +735,11 @@ func VerifyBackupStream(ctx context.Context,src io.Reader)(BackupManifest,error)
    if entry.Role=="current"{if strings.TrimSpace(string(buf))!=index.SnapshotID{return index,errors.New("CURRENT does not name archived snapshot")};currentOK=true}else{
     if e=json.Unmarshal(buf,&original);e!=nil{return index,e};manifestOK=true
    }
+   if consume!=nil{if e=consume(entry,bytes.NewReader(buf));e!=nil{return index,e}}
+  }else if consume!=nil{
+   payload:=&io.LimitedReader{R:io.TeeReader(tr,hash),N:h.Size}
+   if e=consume(entry,payload);e!=nil{return index,e}
+   if payload.N!=0{return index,io.ErrUnexpectedEOF}
   }else{
    n,e:=io.Copy(hash,io.LimitReader(tr,h.Size));if e!=nil{return index,e};if n!=h.Size{return index,io.ErrUnexpectedEOF}
   }
@@ -761,6 +765,7 @@ func VerifyBackupStream(ctx context.Context,src io.Reader)(BackupManifest,error)
 // BackupCLI is deliberately separate from serve: it needs no Redis or PG and
 // can be run from a maintenance container against a stopped or read-only data dir.
 func BackupCLI(ctx context.Context, args []string, out io.Writer) error {
+ if len(args)>0&&(args[0]=="list"||args[0]=="restore"||args[0]=="prepare"){return restoreCLI(ctx,args,out)}
 	if len(args) > 0 && args[0] == "verify" {
 		fs := flag.NewFlagSet("backup verify", flag.ContinueOnError)
 		archive := fs.String("archive", "", "archive path")
