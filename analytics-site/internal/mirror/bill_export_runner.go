@@ -1,6 +1,7 @@
 package mirror
 
 import (
+	"archive/zip"
 	"context"
 	"database/sql"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"hash"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
