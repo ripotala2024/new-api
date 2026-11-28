@@ -271,13 +271,13 @@ func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, jobI
 	if err := csvWriter.Write(header); err != nil {
 		return 0, 0, 0, AnalyticsBillArtifact{}, err
 	}
+	columns, err := rows.Columns()
+	if err != nil {
+		return 0, 0, 0, AnalyticsBillArtifact{}, err
+	}
 	var count, consume, refund int64
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
-			return 0, 0, 0, AnalyticsBillArtifact{}, err
-		}
-		columns, err := rows.Columns()
-		if err != nil {
 			return 0, 0, 0, AnalyticsBillArtifact{}, err
 		}
 		values := make([]any, len(columns))
