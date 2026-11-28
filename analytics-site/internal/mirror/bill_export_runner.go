@@ -159,7 +159,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 			dayEnd := day.AddDate(0, 0, 1)
 			name := day.Format("2006-01-02") + ".csv"
 			path := filepath.Join(stagingDir, name)
-			rows, consume, refund, artifact, err := r.writeBillDay(ctx, dbCtxDB, manifest, job.Scope, day, dayEnd, path)
+			rows, consume, refund, artifact, err := r.writeBillDay(ctx, dbCtxDB, job.ID, manifest, job.Scope, day, dayEnd, path)
 			if errors.Is(err, errAnalyticsBillEmptyDay) {
 				continue
 			}
@@ -237,7 +237,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 
 var errAnalyticsBillEmptyDay = errors.New("empty bill day")
 
-func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, manifest Manifest, scope AnalyticsBillScope, day, end time.Time, path string) (int64, int64, int64, AnalyticsBillArtifact, error) {
+func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, jobID string, manifest Manifest, scope AnalyticsBillScope, day, end time.Time, path string) (int64, int64, int64, AnalyticsBillArtifact, error) {
 	base := r.store.relation(manifest, "common", day.Unix(), end.Unix(), false)
 	where := "created_at >= ? AND created_at < ? AND type IN (2, 6)"
 	args := []any{day.Unix(), end.Unix()}
@@ -309,7 +309,7 @@ func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, mani
 		}
 		count++
 		if count%1000 == 0 {
-			if err := r.jobs.SetProgress("", "generating", count, consume-refund, day.Format("2006-01-02")); err != nil && !errors.Is(err, ErrAnalyticsBillNotFound) {
+			if err := r.jobs.SetProgress(jobID, "generating", count, consume-refund, day.Format("2006-01-02")); err != nil && !errors.Is(err, ErrAnalyticsBillNotFound) {
 				return 0, 0, 0, AnalyticsBillArtifact{}, err
 			}
 		}
