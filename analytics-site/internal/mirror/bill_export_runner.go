@@ -279,19 +279,19 @@ func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, jobI
 		if err := ctx.Err(); err != nil {
 			return 0, 0, 0, AnalyticsBillArtifact{}, err
 		}
-		values := make([]any, len(exportHeader)+2)
-		dest := make([]any, len(values))
-		for i := range values {
-			dest[i] = &values[i]
-		}
-		if err := rows.Scan(dest...); err != nil {
-			return 0, 0, 0, AnalyticsBillArtifact{}, err
-		}
-		record := make(Record, len(values))
 		columns, err := rows.Columns()
 		if err != nil {
 			return 0, 0, 0, AnalyticsBillArtifact{}, err
 		}
+		values := make([]any, len(columns))
+		assignments := make([]any, len(values))
+		for i := range values {
+			assignments[i] = &values[i]
+		}
+		if err := rows.Scan(assignments...); err != nil {
+			return 0, 0, 0, AnalyticsBillArtifact{}, err
+		}
+		record := make(Record, len(values))
 		for i, name := range columns {
 			record[name] = values[i]
 		}
