@@ -39,7 +39,7 @@ func connectPGMaintenance(ctx context.Context,source Source,body *pgMaintenanceR
  body.Password=""
  cfg.OnNotice=func(_ *pgconn.PgConn,n *pgconn.Notice){if n.Severity=="WARNING"||n.SeverityUnlocalized=="WARNING"{*warning=true}}
  cfg.BuildContextWatcherHandler=func(c *pgconn.PgConn) ctxwatch.Handler{return &pgconn.CancelRequestContextWatcherHandler{Conn:c,CancelRequestDelay:0,DeadlineDelay:2*time.Second}}
- cfg.RuntimeParams=map[string]string{"application_name":pgMaintenanceApp,"default_transaction_read_only":"on","statement_timeout":"5000","lock_timeout":"750","search_path":"pg_catalog"}
+ cfg.RuntimeParams=map[string]string{"application_name":pgMaintenanceApp,"default_transaction_read_only":"on","statement_timeout":"5000","lock_timeout":"750","search_path":"pg_catalog","client_min_messages":"warning"}
  conn,e:=pgx.ConnectConfig(ctx,cfg)
  if e!=nil{return nil,errors.New("PG_MAINTENANCE_LOGIN_FAILED")}
  return conn,nil
@@ -55,13 +55,14 @@ func pgMaintenanceDirectBackend(ctx context.Context,c *pgx.Conn)error{
 }
 func pgMaintenanceRoleAllowed(ctx context.Context,c *pgx.Conn,user string,version int)error{
  if e:=pgMaintenanceDirectBackend(ctx,c);e!=nil{return e}
- var identity,visibility,allowed bool
+ var identity,visibility,allowed,canInspect bool
  e:=c.QueryRow(ctx,`SELECT current_user=session_user AND current_user::text=$1,
  pg_has_role(current_user,'pg_read_all_stats','USAGE'),
- (pg_has_role(current_user,t.relowner,'USAGE') OR pg_has_role(current_user,d.datdba,'USAGE'))
+ (pg_has_role(current_user,t.relowner,'USAGE') OR pg_has_role(current_user,d.datdba,'USAGE')),
+ (has_column_privilege(t.oid,'request_id','SELECT') AND NOT row_security_active(t.oid))
  FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace JOIN pg_database d ON d.datname=current_database()
- WHERE n.nspname='public' AND t.relname='logs'`,user).Scan(&identity,&visibility,&allowed)
- if e!=nil||!identity||!visibility{return errors.New("PG_MAINTENANCE_ROLE_INSUFFICIENT")}
+ WHERE n.nspname='public' AND t.relname='logs'`,user).Scan(&identity,&visibility,&allowed,&canInspect)
+ if e!=nil||!identity||!visibility||!canInspect{return errors.New("PG_MAINTENANCE_ROLE_INSUFFICIENT")}
  if !allowed&&version>=170000{
   if e=c.QueryRow(ctx,"SELECT has_table_privilege('public.logs','MAINTAIN')").Scan(&allowed);e!=nil{return errors.New("PG_MAINTENANCE_ROLE_INSUFFICIENT")}
  }

@@ -34,7 +34,7 @@ ANALYTICS_INSECURE_HTTP=0
 
 默认 PG DSN 必须启用 verify-full 并验证服务器证书、主机名。对于运维明确核实的可信隔离私网 PG（如已隔离 K3s 内部服务且暂未配置 PG TLS），可在部署层显式使用 trusted-private-network，页面醒目提示风险；不能从网页切换，且不会自动回退连接。多主机 DSN 拒绝执行；不同 TLS/明文候选也不会自动回退。维护必须直连 PG，不支持事务级连接池代理；检查真实 backend PID 与协议 backend PID 是否一致。可信私网例外且 PG 未配置 TLS 时，当前只读 DSN 需明确采用 sslmode=disable，不能靠自动降级。若条件不满足，使用原专项脚本。
 
-维护账号由管理员在外部授权并在结束后撤销/轮换，必须不同于常规只读账号；PG 15 需要相应表/数据库所有者权限，PG 17+ 可使用 MAINTAIN，且需 pg_read_all_stats 可见性。页面不创建角色、不授予超级用户、不持久化维护账号/密码，仅使用本次提交的账号密码与已绑定的当前 Source 地址/数据库建立独立连接。临时凭据在任务期间可能存在于连接内存中，不能宣称安全擦除。禁止在代理/WAF/HTTP 日志记录请求体。Portal 共享管理员会话不能区分个人操作身份。
+维护账号由管理员在外部授权并在结束后撤销/轮换，必须不同于常规只读账号；PG 15 需要相应表/数据库所有者权限，PG 17+ 可使用 MAINTAIN，且需 pg_read_all_stats 活动可见性、request_id 列 SELECT 及非 RLS 受限统计视图可见性。页面不创建角色、不授予超级用户、不持久化维护账号/密码，仅使用本次提交的账号密码与已绑定的当前 Source 地址/数据库建立独立连接。临时凭据在任务期间可能存在于连接内存中，不能宣称安全擦除。禁止在代理/WAF/HTTP 日志记录请求体。Portal 共享管理员会话不能区分个人操作身份。
 
 流程：
 1. 停 New API 流量及写库、定时任务和竞争查询；暂停分析站同步并等待当前任务结束，无导入断点或恢复待启用状态；确认可恢复的 PG 备份、磁盘/WAL 余量；输入 MAINTAIN <来源站点>。这些外部事实由操作者人工确认，不把瞬时无活动连接当成停服证明。
@@ -47,6 +47,37 @@ ANALYTICS_INSECURE_HTTP=0
 接口：GET /admin/pg-maintenance 查询本地状态；POST /start、/cancel、/review 均在此前缀下，正式管理员 + action header + HTTPS origin 限制。无通用 SQL 执行器、ALTER SYSTEM、ALTER TABLE、建索引或 K3s 权限。候选参数继续仅生成 SQL/YAML。
 
 ## 验收
+
+纯策略测试可以独立运行，不依赖 PG/DuckDB：
+
+```bash
+cd analytics-site/internal/mirror
+go test pg_maintenance_policy.go pg_maintenance_policy_test.go
+```
+
+真实写入验收独立于默认测试；只有专门的可丢弃数据库 `analytics_maintenance_fixture`（独立实例、普通 `public.logs` 表、至少几条 request_id 数据、不同的只读与维护角色）以及显式测试 ACK 才允许执行。不要在现有镜像库或生产库运行以下用例：
+
+```bash
+cd analytics-site
+# 通过受保护的本地测试环境设置以下变量；不提交密码或 DSN：
+# ANALYTICS_TEST_PG_MAINTENANCE_DSN（仅指向 disposable fixture）
+# ANALYTICS_TEST_PG_MAINTENANCE_USER / ANALYTICS_TEST_PG_MAINTENANCE_PASSWORD
+ANALYTICS_TEST_PG_MAINTENANCE_ACK=disposable-fixture \
+  go test -mod=readonly ./internal/mirror -run '^TestPGMaintenanceDisposableFixture
+```bash
+cd analytics-site
+go test -mod=readonly ./internal/mirror -run 'TestPGHealth'
+# 可选：只使用明确授权的隔离 PG fixture，含 public.logs、public.tasks。
+ANALYTICS_TEST_PG_HEALTH_DSN='<隔离只读 DSN>' go test -mod=readonly ./internal/mirror -run TestPGHealthIsolatedPostgres
+cd web && npm ci && npm run build
+```
+浏览器用例见 qa/pg-health-browser.mjs。完整镜像及权限差异需真实隔离 PG 验收，不连接生产数据库。
+
+取消检测（离开页面）不会将浏览器取消产生的结果写入30秒缓存。PG 参数检测事务还固定 search_path 为 pg_catalog, public；不读取 pg_stat_activity 的 SQL 文本。
+ -v
+```
+
+该用例实际执行白名单 VACUUM 与 ANALYZE，检查结果、审计脱敏、独立维护后端退出。不具备专用数据库时自动跳过。
 
 ```bash
 cd analytics-site

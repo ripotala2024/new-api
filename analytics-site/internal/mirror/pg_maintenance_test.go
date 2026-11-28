@@ -59,7 +59,7 @@ func TestPGMaintenanceHTTPFences(t *testing.T){
  if w:=do("GET",path,"",&http.Cookie{Name:embedCookie,Value:embed},"","",false);w.Code!=403{t.Fatalf("embed access %d",w.Code)}
  admin:=&http.Cookie{Name:"analytics_session",Value:s.session()}
  if w:=do("POST",path+"/start","{}",admin,"https://analytics.example.invalid","https",true);w.Code!=409{t.Fatalf("disabled start %d",w.Code)}
- s.opt.PGMaintenance.Enabled=true;s.pgMaint=&pgMaintenance{}
+ s.opt.PGMaintenance.Enabled=true;s.opt.Runtime=&runtimeConfig{};s.pgMaint=&pgMaintenance{}
  if w:=do("POST",path+"/start","{}",admin,"https://wrong.example.invalid","https",true);w.Code!=403{t.Fatalf("origin check %d",w.Code)}
  if w:=do("POST",path+"/start","{}",admin,"https://analytics.example.invalid","http",true);w.Code!=403{t.Fatalf("HTTPS check %d",w.Code)}
  if w:=do("POST",path+"/start","{}",admin,"https://analytics.example.invalid","https",false);w.Code!=403{t.Fatalf("action header check %d",w.Code)}

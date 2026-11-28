@@ -1,0 +1,43 @@
+package mirror
+
+import (
+ "context"
+ "os"
+ "path/filepath"
+ "strings"
+ "testing"
+ "time"
+
+ "github.com/jackc/pgx/v5"
+)
+
+// The default image build and test suite must never run maintenance against
+// an existing database. The disposable DB name and an independent opt-in
+// are both checked before the first connection.
+func TestPGMaintenanceDisposableFixture(t *testing.T){
+ dsn:=os.Getenv("ANALYTICS_TEST_PG_MAINTENANCE_DSN")
+ if dsn==""||os.Getenv("ANALYTICS_TEST_PG_MAINTENANCE_ACK")!="disposable-fixture"{t.Skip("explicit disposable PG fixture required")}
+ cfg,e:=pgx.ParseConfig(dsn)
+ if e!=nil||cfg.Database!="analytics_maintenance_fixture"{t.Fatal("maintenance integration requires the disposable fixture database")}
+ user,password:=os.Getenv("ANALYTICS_TEST_PG_MAINTENANCE_USER"),os.Getenv("ANALYTICS_TEST_PG_MAINTENANCE_PASSWORD")
+ if user==""||len(password)<16||user==cfg.User{t.Fatal("use distinct fixture identities and a strong temporary maintenance password")}
+ ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
+ source:=Source{DSN:dsn,LocalSite:"disposable-maintenance-fixture"}
+ identity,e:=source.Identity();if e!=nil{t.Fatal("fixture source identity failed")}
+ probe,e:=source.connect(ctx);if e!=nil{t.Fatal("fixture read-only connection failed")}
+ target,e:=readPGMaintenanceTarget(ctx,probe)
+ closePGMaintenanceConn(probe)
+ if e!=nil||target.Database!="analytics_maintenance_fixture"{t.Fatal("actual database does not match disposable fixture")}
+ m:=&pgMaintenance{path:filepath.Join(t.TempDir(),pgMaintenanceFile),ledger:pgMaintenanceLedger{Version:1}}
+ record:=pgMaintenanceRecord{ID:strings.Repeat("1",32),Action:"vacuum-analyze",State:"running",Phase:"preflight",SourceIdentity:identity,SourceSite:source.LocalSite,Started:time.Now().Unix()}
+ if e=m.persist(pgMaintenanceLedger{Version:1,Hold:true,Records:[]pgMaintenanceRecord{record}});e!=nil{t.Fatal(e)}
+ s:=&Server{opt:Options{Mode:"mirror",Source:source,PGMaintenance:pgMaintenanceConfig{Transport:"trusted-private-network"}},pgMaint:m}
+ body:=pgMaintenanceRequest{Action:"vacuum-analyze",SourceIdentity:identity,User:user,Password:password,Confirmation:"MAINTAIN "+source.LocalSite,Stopped:true,Backup:true,Space:true}
+ if e=s.executePGMaintenance(ctx,&body);e!=nil{t.Fatal(e)}
+ got:=m.ledger.Records[0]
+ if !got.VacuumComplete||!got.AnalyzeComplete||len(got.Before)==0||len(got.After)==0||got.TargetFingerprint!=target.fingerprint(){t.Fatal("incomplete maintenance verification")}
+ if body.Password!=""{t.Fatal("request retained temporary password")}
+ raw,e:=os.ReadFile(m.path);if e!=nil{t.Fatal(e)}
+ if strings.Contains(string(raw),password)||strings.Contains(string(raw),"\"password\"")||strings.Contains(string(raw),"\"username\""){t.Fatal("maintenance credentials in audit")}
+ if e=verifyPGMaintenanceStopped(ctx,source,got.TargetFingerprint);e!=nil{t.Fatal(e)}
+}

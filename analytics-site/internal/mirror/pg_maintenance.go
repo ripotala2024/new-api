@@ -73,7 +73,7 @@ func(s *Server) initPGMaintenance()error{
   raw,e:=readSmallBackupFile(m.path,2*1024*1024)
   if e!=nil||json.Unmarshal(raw,&m.ledger)!=nil||m.ledger.Version!=1||len(m.ledger.Records)>pgMaintenanceMaxRecords{return errors.New("invalid PG maintenance audit file")}
   for i,r:=range m.ledger.Records{
-   if !validPGMaintenanceID(r.ID)||!validPGMaintenanceAction(r.Action)||!validBackupDigest(r.SourceIdentity)||r.Started<=0{return errors.New("invalid PG maintenance audit record")}
+   if !validPGMaintenanceID(r.ID)||!validPGMaintenanceAction(r.Action)||!validPGMaintenanceSourceID(r.SourceIdentity)||r.Started<=0{return errors.New("invalid PG maintenance audit record")}
    if r.State!="running"&&r.State!="success"&&r.State!="failed"&&r.State!="canceled"&&r.State!="interrupted"{return errors.New("invalid PG maintenance audit state")}
    if (i>0||!m.ledger.Hold)&&(r.State=="running"||r.Reviewed<=0){return errors.New("unresolved PG maintenance audit")}
   }
@@ -103,7 +103,7 @@ func(s *Server) maintenanceHTTPS(r *http.Request)bool{
 }
 func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
  m:=s.pgMaint
- if m==nil||!s.opt.PGMaintenance.Enabled||s.opt.Mode!="mirror"{fail(w,409,"PG_MAINTENANCE_DISABLED");return}
+ if m==nil||s.opt.Runtime==nil||!s.opt.PGMaintenance.Enabled||s.opt.Mode!="mirror"{fail(w,409,"PG_MAINTENANCE_DISABLED");return}
  if !s.maintenanceHTTPS(r){fail(w,403,"PG_MAINTENANCE_HTTPS_REQUIRED");return}
  var body pgMaintenanceRequest
  if decode(w,r,&body)!=nil||!body.valid(s.opt.Source.LocalSite){fail(w,400,"INVALID_PG_MAINTENANCE_REQUEST");return}
