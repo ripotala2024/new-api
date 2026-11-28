@@ -127,7 +127,7 @@ func (s *AnalyticsBillJobStore) CreateOrReuse(scope AnalyticsBillScope) (Analyti
 		if job.ConditionHash != hash {
 			continue
 		}
-		if job.State == analyticsBillStateSucceeded {
+		if job.State == analyticsBillStateSucceeded && !analyticsBillArtifactsExpired(job, time.Now().Unix()) {
 			return cloneAnalyticsBillJob(job), true, nil
 		}
 		if job.State == analyticsBillStatePending || job.State == analyticsBillStateRunning {
@@ -303,6 +303,18 @@ func analyticsBillScopeHash(scope AnalyticsBillScope) (string, error) {
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+func analyticsBillArtifactsExpired(job AnalyticsBillJob, now int64) bool {
+	if len(job.Artifacts) == 0 {
+		return false
+	}
+	for _, artifact := range job.Artifacts {
+		if artifact.ExpiresAt > 0 && artifact.ExpiresAt <= now {
+			return true
+		}
+	}
+	return false
 }
 
 func cloneAnalyticsBillJob(job AnalyticsBillJob) AnalyticsBillJob {
