@@ -141,6 +141,8 @@ type Server struct {
 	storageMu sync.Mutex
 	lastStorage StorageInfo
 	backupMu    sync.Mutex
+ pgHealthMu sync.Mutex
+ pgHealthLast *pgHealthReport
  jobs *QueryJobs
  selfRanking *selfRankingService
  logCompat *selfRankingService
@@ -336,6 +338,7 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("POST "+apiPrefix+"/admin/sync", s.auth(s.syncAction))
 	m.HandleFunc("PUT "+apiPrefix+"/admin/settings", s.auth(s.settings))
  m.HandleFunc("GET "+apiPrefix+"/admin/config",s.auth(s.runtimeConfigView))
+ m.HandleFunc("GET "+apiPrefix+"/admin/pg-health",s.auth(s.pgHealth))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/preview",s.auth(s.runtimeConfigPreview))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/test",s.auth(s.runtimeConfigTest))
  m.HandleFunc("PUT "+apiPrefix+"/admin/config",s.auth(s.runtimeConfigSave))
