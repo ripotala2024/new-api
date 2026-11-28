@@ -95,6 +95,7 @@ func(s *Server) validateRuntimeCandidate(values map[string]string)(Options,confi
  return o,cfg,nil
 }
 func(s *Server) testRuntimeConnection(ctx context.Context,o Options,group string)error{
+ if group=="source"&&s.syncer.Status().PGMaintenanceHold{return errors.New("PG_MAINTENANCE_REVIEW_REQUIRED")}
  switch group{
  case "source":
   if o.Mode!="mirror"{return errors.New("demo mode has no PostgreSQL source")}
@@ -171,6 +172,7 @@ func(s *Server) runtimeConfigTest(w http.ResponseWriter,r *http.Request){
 // then swap in-memory policy; no mutation occurs on validation failure.
 func(s *Server) commitRuntime(ctx context.Context,req runtimeEdit)error{
  c:=s.opt.Runtime
+ if s.syncer.Status().PGMaintenanceHold{return errors.New("PG_MAINTENANCE_REVIEW_REQUIRED")}
  values,e:=c.candidate(req.ExpectedVersion,req.Changes,req.RestoreVersion);if e!=nil{return e}
  desired:=c.effective(values);o,cfg,e:=s.validateRuntimeCandidate(desired);if e!=nil{return e}
  if equalRuntimeValues(values,c.state.Current.Values){return nil}

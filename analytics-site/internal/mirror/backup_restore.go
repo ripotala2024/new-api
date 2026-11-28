@@ -108,7 +108,7 @@ func (s *Server) restoreAdmission() (func(),error){
  if s.activationBlocked(){return nil,errBulkPause}
  if !s.backupMu.TryLock(){return nil,errBulkBusy}
  s.syncer.mu.Lock()
- if s.syncer.activationPending||s.activationBlocked()||!s.syncer.status.Paused||s.syncer.status.Running||s.store.Current().Bulk!=nil{
+ if s.syncer.activationPending||s.activationBlocked()||!s.syncer.status.Paused||s.syncer.status.Running||s.syncer.status.PGMaintenanceHold||s.store.Current().Bulk!=nil{
   s.syncer.mu.Unlock();s.backupMu.Unlock();return nil,errBulkPause
  }
  s.syncer.status.Running=true;s.syncer.identityChecking=true;s.syncer.mu.Unlock()

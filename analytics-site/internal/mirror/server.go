@@ -45,6 +45,7 @@ type Options struct {
  CachePolicy runtimeCachePolicy
  CatchupBatch int
  CatchupIO int64
+ PGMaintenance pgMaintenanceConfig
 }
 
 func envInt(name string,fallback,min,max int)(int,error){return envIntFrom(os.Getenv,name,fallback,min,max)}
@@ -113,6 +114,7 @@ func readOptionsFrom(get func(string)string) (Options, error) {
  o.Embed,err=readEmbedConfigFrom(get,o.InsecureHTTP);if err!=nil{return o,err}
  o.LogCompat,err=readLogCompatConfigFrom(get,o.Mode,o.Source.LocalSite);if err!=nil{return o,err}
  o.CachePolicy,err=readRuntimeCachePolicy(get);if err!=nil{return o,err}
+ o.PGMaintenance,err=readPGMaintenanceConfig(get,o.Mode,o.InsecureHTTP);if err!=nil{return o,err}
  o.CatchupBatch,err=envIntFrom(get,"ANALYTICS_CATCHUP_BATCH_SIZE",defaultBulkBatchSize,1,MaxBatchRows);if err!=nil{return o,err}
  rate,err:=envIntFrom(get,"ANALYTICS_CATCHUP_IO_BYTES_PER_SEC",int(defaultCatchupIO),1000000,16000000);if err!=nil{return o,err};o.CatchupIO=int64(rate)
 	return o, nil
@@ -143,6 +145,7 @@ type Server struct {
 	backupMu    sync.Mutex
  pgHealthMu sync.Mutex
  pgHealthLast *pgHealthReport
+ pgMaint *pgMaintenance
  jobs *QueryJobs
  selfRanking *selfRankingService
  logCompat *selfRankingService
@@ -176,6 +179,7 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
   s.selfJobs=NewQueryJobs()
  }
  if o.LogCompat.Enabled{var err error;s.logCompat,err=newSelfRankingService(o.LogCompat.Auth,o.Mode,o.Source);if err!=nil{return nil,err}}
+ if e:=s.initPGMaintenance();e!=nil{return nil,e}
  s.routes(assets)
 	return s, nil
 }
@@ -339,6 +343,10 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("PUT "+apiPrefix+"/admin/settings", s.auth(s.settings))
  m.HandleFunc("GET "+apiPrefix+"/admin/config",s.auth(s.runtimeConfigView))
  m.HandleFunc("GET "+apiPrefix+"/admin/pg-health",s.auth(s.pgHealth))
+ m.HandleFunc("GET "+apiPrefix+"/admin/pg-maintenance",s.auth(s.pgMaintenanceStatus))
+ m.HandleFunc("POST "+apiPrefix+"/admin/pg-maintenance/start",s.auth(s.startPGMaintenance))
+ m.HandleFunc("POST "+apiPrefix+"/admin/pg-maintenance/cancel",s.auth(s.cancelPGMaintenance))
+ m.HandleFunc("POST "+apiPrefix+"/admin/pg-maintenance/review",s.auth(s.reviewPGMaintenance))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/preview",s.auth(s.runtimeConfigPreview))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/test",s.auth(s.runtimeConfigTest))
  m.HandleFunc("PUT "+apiPrefix+"/admin/config",s.auth(s.runtimeConfigSave))
@@ -685,6 +693,7 @@ func (s *Server) syncAction(w http.ResponseWriter, r *http.Request) {
   if !s.syncer.RequestPause(){fail(w,409,"CATCHUP_AUTO_RESUME_ACTIVE");return}
 		s.jobs.stopWarm()
 	case "resume":
+  if s.syncer.Status().PGMaintenanceHold{fail(w,409,"PG_MAINTENANCE_REVIEW_REQUIRED");return}
   if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
 		if !s.syncer.Resume() {
 			fail(w, 409, "BULK_IMPORT_ACTIVE")
@@ -837,7 +846,7 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 	// Reserve the same writer-job flag used by Once and BulkImport. A check
 	// without reservation could let a rollback interleave with bulk pages.
 	s.syncer.mu.Lock()
-	if !s.syncer.status.Paused || s.syncer.status.Running {
+	if !s.syncer.status.Paused || s.syncer.status.Running || s.syncer.status.PGMaintenanceHold {
 		s.syncer.mu.Unlock()
 		fail(w, 409, "PAUSE_SYNC_AND_WAIT_FIRST")
 		return
@@ -994,6 +1003,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig)error{
 		defer cancel()
 		e := server.Shutdown(shutdown)
 		if waitErr := syncer.WaitBulk(shutdown); e == nil { e = waitErr }
+  if waitErr:=s.waitPGMaintenance(shutdown);e==nil{e=waitErr}
 		return e
 	case e := <-errc:
 		if errors.Is(e, http.ErrServerClosed) {

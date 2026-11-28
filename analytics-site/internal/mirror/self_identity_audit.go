@@ -167,7 +167,7 @@ func (s *Server) startSelfIdentityAudit(w http.ResponseWriter,r *http.Request){
   // Reserve the existing maintenance flag; normal sync, bulk import and
   // resume cannot race a long audit. Recheck after waiting in the queue.
   s.syncer.mu.Lock()
-  if !s.syncer.status.Paused||s.syncer.status.Running||s.store.Current().ID!=m.ID||s.store.Current().Bulk!=nil{
+  if !s.syncer.status.Paused||s.syncer.status.Running||s.syncer.status.PGMaintenanceHold||s.store.Current().ID!=m.ID||s.store.Current().Bulk!=nil{
    s.syncer.mu.Unlock();return nil,errBulkBusy
   }
   s.syncer.status.Running=true;s.syncer.identityChecking=true;s.syncer.mu.Unlock()

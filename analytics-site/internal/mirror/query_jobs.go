@@ -343,7 +343,7 @@ func(s *Server) canAutoWarm(m Manifest)bool{
  st:=s.syncer.Status()
  // Bulk completion can warm the newly committed snapshot once even while
  // ordinary sync is intentionally paused. Do not warm an unfinished import.
- return s.cache.Policy().AutoWarm&&m.ID==s.store.Current().ID&&m.Bulk==nil&&!st.Running&&(!st.Paused||st.Bulk.State=="success")&&s.jobs.Pending()==0&&(s.selfJobs==nil||s.selfJobs.Pending()==0)
+ return s.cache.Policy().AutoWarm&&m.ID==s.store.Current().ID&&m.Bulk==nil&&!st.Running&&!st.PGMaintenanceHold&&(!st.Paused||st.Bulk.State=="success")&&s.jobs.Pending()==0&&(s.selfJobs==nil||s.selfJobs.Pending()==0)
 }
 var warmPresets=[]string{"today","yesterday","7d","30d","60d"}
 func warmQuery(m Manifest,preset string)(Query,error){
@@ -386,7 +386,7 @@ func(s *Server) startDerivedRebuild(w http.ResponseWriter,r *http.Request){
  job,e:=s.jobs.Start(s.jobContext,"rebuild:"+m.ID,"rebuild",m.ID,2*time.Hour,func(ctx context.Context)(json.RawMessage,error){
   // Reserve the same writer flag as ordinary sync and history import.
   s.syncer.mu.Lock()
-  if !s.syncer.status.Paused||s.syncer.status.Running||s.store.Current().ID!=m.ID||s.store.Current().Bulk!=nil{s.syncer.mu.Unlock();return nil,errBulkBusy}
+  if !s.syncer.status.Paused||s.syncer.status.Running||s.syncer.status.PGMaintenanceHold||s.store.Current().ID!=m.ID||s.store.Current().Bulk!=nil{s.syncer.mu.Unlock();return nil,errBulkBusy}
   s.syncer.status.Running=true;s.syncer.derivedRebuilding=true;s.syncer.mu.Unlock()
   defer func(){s.syncer.mu.Lock();s.syncer.status.Running=false;s.syncer.derivedRebuilding=false;s.syncer.mu.Unlock()}()
   days:=missingDerivedDays(m,m.CoverageStart,m.DataAsOf)

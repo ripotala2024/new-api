@@ -1,0 +1,171 @@
+package mirror
+
+import (
+ "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
+ "errors"
+ "time"
+
+ "github.com/jackc/pgx/v5"
+)
+
+type pgMaintenanceTarget struct{
+ Database,Address,DatabaseOID,LogsOID,PostmasterStarted string
+ Port,Version int
+ Primary,RequestID bool
+}
+func readPGMaintenanceTarget(ctx context.Context,conn *pgx.Conn)(v pgMaintenanceTarget,e error){
+ // Ordinary logs table only; partitioned/shared/system relations are not
+ // covered by the verified maintenance script.
+ e=conn.QueryRow(ctx,`SELECT current_database(),COALESCE(inet_server_addr()::text,'local'),
+ d.oid::text,c.oid::text,extract(epoch FROM pg_postmaster_start_time())::text,
+ COALESCE(inet_server_port(),0),current_setting('server_version_num')::int,NOT pg_is_in_recovery(),
+ EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attname='request_id' AND NOT a.attisdropped)
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ JOIN pg_database d ON d.datname=current_database()
+ WHERE n.nspname='public' AND c.relname='logs' AND c.relkind='r' AND NOT c.relisshared`).Scan(&v.Database,&v.Address,&v.DatabaseOID,&v.LogsOID,&v.PostmasterStarted,&v.Port,&v.Version,&v.Primary,&v.RequestID)
+ if e!=nil||!v.Primary||v.Version<150000||!v.RequestID{return pgMaintenanceTarget{},errors.New("PG_MAINTENANCE_TARGET_INVALID")}
+ return v,nil
+}
+func(v pgMaintenanceTarget) fingerprint()string{b,_:=json.Marshal(v);h:=sha256.Sum256(b);return hex.EncodeToString(h[:])}
+func validatePGMaintenanceLogin(source Source,user,transport string)error{
+ cfg,e:=pgx.ParseConfig(source.DSN)
+ if e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
+ if cfg.User==user{return errors.New("PG_MAINTENANCE_SEPARATE_ROLE_REQUIRED")}
+ for _,f:=range cfg.Fallbacks{if f.Host!=cfg.Host||f.Port!=cfg.Port{return errors.New("PG_MAINTENANCE_MULTIPLE_TARGETS")}}
+ if transport!="trusted-private-network"&&(cfg.TLSConfig==nil||cfg.TLSConfig.InsecureSkipVerify||cfg.TLSConfig.ServerName==""){return errors.New("PG_MAINTENANCE_VERIFIED_TLS_REQUIRED")}
+ return nil
+}
+func connectPGMaintenance(ctx context.Context,source Source,body pgMaintenanceRequest,transport string)(*pgx.Conn,error){
+ if e:=validatePGMaintenanceLogin(source,body.User,transport);e!=nil{return nil,e}
+ cfg,e:=pgx.ParseConfig(source.DSN);if e!=nil{return nil,errors.New("PG_MAINTENANCE_TARGET_INVALID")}
+ cfg.User=body.User;cfg.Password=body.Password;cfg.Fallbacks=nil;cfg.ConnectTimeout=5*time.Second
+ cfg.RuntimeParams=map[string]string{"application_name":pgMaintenanceApp,"default_transaction_read_only":"on","statement_timeout":"5000","lock_timeout":"750","search_path":"pg_catalog"}
+ conn,e:=pgx.ConnectConfig(ctx,cfg)
+ if e!=nil{return nil,errors.New("PG_MAINTENANCE_LOGIN_FAILED")}
+ return conn,nil
+}
+func closePGMaintenanceConn(c *pgx.Conn){
+ ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second);defer cancel()
+ _=c.Close(ctx)
+}
+func pgMaintenanceRoleAllowed(ctx context.Context,c *pgx.Conn,user string,version int)error{
+ var identity,visibility,allowed bool
+ e:=c.QueryRow(ctx,`SELECT current_user=session_user AND current_user::text=$1,
+ pg_has_role(current_user,'pg_read_all_stats','USAGE'),
+ (pg_has_role(current_user,t.relowner,'USAGE') OR pg_has_role(current_user,d.datdba,'USAGE'))
+ FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace JOIN pg_database d ON d.datname=current_database()
+ WHERE n.nspname='public' AND t.relname='logs'`,user).Scan(&identity,&visibility,&allowed)
+ if e!=nil||!identity||!visibility{return errors.New("PG_MAINTENANCE_ROLE_INSUFFICIENT")}
+ if !allowed&&version>=170000{
+  if e=c.QueryRow(ctx,"SELECT has_table_privilege('public.logs','MAINTAIN')").Scan(&allowed);e!=nil{return errors.New("PG_MAINTENANCE_ROLE_INSUFFICIENT")}
+ }
+ if !allowed{return errors.New("PG_MAINTENANCE_ROLE_INSUFFICIENT")}
+ return nil
+}
+func pgMaintenanceQuiet(ctx context.Context,c *pgx.Conn)error{
+ var quiet bool
+ e:=c.QueryRow(ctx,`SELECT
+ pg_has_role(current_user,'pg_read_all_stats','USAGE') AND
+ NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND
+  ((backend_type='client backend' AND (state='active' OR xact_start IS NOT NULL OR application_name=$1))
+   OR (backend_type='autovacuum worker' AND state='active')))
+ AND NOT EXISTS(SELECT 1 FROM pg_locks
+  WHERE pid IS DISTINCT FROM pg_backend_pid()
+    AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+    AND relation=to_regclass('public.logs')
+    AND mode IN ('ShareUpdateExclusiveLock','ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock'))`,pgMaintenanceApp).Scan(&quiet)
+ if e!=nil||!quiet{return errors.New("PG_MAINTENANCE_NOT_QUIET")}
+ return nil
+}
+func pgMaintenanceLogs(ctx context.Context,c *pgx.Conn)(json.RawMessage,error){
+ for _,q:=range pgHealthQueries{if q.name=="logs"{
+  section:=queryPGHealthSection(ctx,c,q.sql)
+  if section.OK&&string(section.Data)!="null"{return section.Data,nil}
+ }}
+ return nil,errors.New("PG_MAINTENANCE_VERIFY_FAILED")
+}
+func pgMaintenanceCommands(action string)[]string{
+ switch action{case "vacuum-analyze":return []string{"vacuum","analyze"};case "vacuum":return []string{"vacuum"};case "analyze":return []string{"analyze"}}
+ return nil
+}
+func pgMaintenanceSQL(phase string)[]string{
+ switch phase{
+ case "vacuum":return []string{"SET statement_timeout = '30min'","SET vacuum_cost_delay = '10ms'","SET vacuum_cost_limit = 100","SET maintenance_work_mem = '64MB'","VACUUM (PARALLEL 0, TRUNCATE FALSE) public.logs"}
+ case "analyze":return []string{"SET statement_timeout = '90s'","SET vacuum_cost_delay = '10ms'","SET vacuum_cost_limit = 100","ANALYZE public.logs (request_id)"}
+ }
+ return nil
+}
+func(s *Server) executePGMaintenance(ctx context.Context,body pgMaintenanceRequest)error{
+ m:=s.pgMaint
+ // Both connections use the active source endpoint. The normal one is always
+ // read-only and closed before checking other transactions/locks.
+ probeCtx,done:=context.WithTimeout(ctx,8*time.Second)
+ source,e:=s.opt.Source.connect(probeCtx)
+ if e!=nil{done();return errors.New("PG_MAINTENANCE_SOURCE_UNAVAILABLE")}
+ _,e=source.Exec(probeCtx,"SET search_path=pg_catalog")
+ var target pgMaintenanceTarget
+ if e==nil{target,e=readPGMaintenanceTarget(probeCtx,source)}
+ closePGMaintenanceConn(source);done()
+ if e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
+ if e=m.update(func(r *pgMaintenanceRecord){r.Database=target.Database;r.TargetFingerprint=target.fingerprint();r.Phase="authorization"});e!=nil{return e}
+ loginCtx,done:=context.WithTimeout(ctx,8*time.Second)
+ c,e:=connectPGMaintenance(loginCtx,s.opt.Source,body,s.opt.PGMaintenance.Transport)
+ done()
+ // Do not retain the submitted secret in the request/audit/job state.
+ user,action:=body.User,body.Action;body.Password="";body.User=""
+ if e!=nil{return e}
+ defer closePGMaintenanceConn(c)
+ current,e:=readPGMaintenanceTarget(ctx,c)
+ if e!=nil||current!=target{return errors.New("PG_MAINTENANCE_SOURCE_CHANGED")}
+ if e=pgMaintenanceRoleAllowed(ctx,c,user,target.Version);e!=nil{return e}
+ var locked bool
+ if e=c.QueryRow(ctx,"SELECT pg_try_advisory_lock($1)",int64(761955330078911124)).Scan(&locked);e!=nil||!locked{return errors.New("PG_MAINTENANCE_LOCK_BUSY")}
+ if e=pgMaintenanceQuiet(ctx,c);e!=nil{return e}
+ before,e:=pgMaintenanceLogs(ctx,c);if e!=nil{return e}
+ if e=m.update(func(r *pgMaintenanceRecord){r.Before=before;r.Phase="preflight_complete"});e!=nil{return e}
+ commands:=pgMaintenanceCommands(action)
+ if len(commands)==0{return errors.New("INVALID_PG_MAINTENANCE_REQUEST")}
+ for _,phase:=range commands{
+  if ctx.Err()!=nil{return errors.New("PG_MAINTENANCE_CANCELED")}
+  // Recheck on the SAME backend before every allowed operation. Never
+  // reconnect after a lost session or try another server.
+  current,e=readPGMaintenanceTarget(ctx,c)
+  if e!=nil||current!=target{return errors.New("PG_MAINTENANCE_SOURCE_CHANGED")}
+  if e=pgMaintenanceRoleAllowed(ctx,c,user,target.Version);e!=nil{return e}
+  if e=pgMaintenanceQuiet(ctx,c);e!=nil{return e}
+  if e=m.phase(phase);e!=nil{return e}
+  if _,e=c.Exec(ctx,"SET default_transaction_read_only = off");e!=nil{return errors.New("PG_MAINTENANCE_WRITE_SESSION_FAILED")}
+  sql:=pgMaintenanceSQL(phase)
+  for _,statement:=range sql{
+   if ctx.Err()!=nil{return errors.New("PG_MAINTENANCE_CANCELED")}
+   if _,e=c.Exec(ctx,statement);e!=nil{
+    if phase=="vacuum"{return errors.New("PG_MAINTENANCE_VACUUM_UNCONFIRMED")}
+    return errors.New("PG_MAINTENANCE_ANALYZE_UNCONFIRMED")
+   }
+  }
+  if e=m.update(func(r *pgMaintenanceRecord){if phase=="vacuum"{r.VacuumComplete=true}else{r.AnalyzeComplete=true}});e!=nil{return e}
+  if _,e=c.Exec(ctx,"SET statement_timeout = '5000ms'");e!=nil{return errors.New("PG_MAINTENANCE_VERIFY_FAILED")}
+  if _,e=c.Exec(ctx,"SET default_transaction_read_only = on");e!=nil{return errors.New("PG_MAINTENANCE_VERIFY_FAILED")}
+ }
+ if e=m.phase("verify");e!=nil{return e}
+ after,e:=pgMaintenanceLogs(ctx,c);if e!=nil{return e}
+ if e=m.update(func(r *pgMaintenanceRecord){r.After=after});e!=nil{return e}
+ if action!="vacuum"{
+  var v struct{RequestIDStats *bool `json:"request_id_stats"`}
+  if json.Unmarshal(after,&v)!=nil||v.RequestIDStats==nil||!*v.RequestIDStats{return errors.New("PG_MAINTENANCE_VERIFY_FAILED")}
+ }
+ return nil
+}
+func verifyPGMaintenanceStopped(ctx context.Context,source Source,targetFingerprint string)error{
+ c,e:=source.connect(ctx);if e!=nil{return errors.New("PG_MAINTENANCE_SOURCE_UNAVAILABLE")}
+ defer closePGMaintenanceConn(c)
+ if _,e=c.Exec(ctx,"SET search_path=pg_catalog");e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
+ target,e:=readPGMaintenanceTarget(ctx,c)
+ if e!=nil||targetFingerprint!=""&&target.fingerprint()!=targetFingerprint{return errors.New("PG_MAINTENANCE_SOURCE_CHANGED")}
+ var stopped bool
+ if e=c.QueryRow(ctx,"SELECT NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND pid<>pg_backend_pid())",pgMaintenanceApp).Scan(&stopped);e!=nil||!stopped{return errors.New("PG_MAINTENANCE_BACKEND_STILL_PRESENT")}
+ return nil
+}

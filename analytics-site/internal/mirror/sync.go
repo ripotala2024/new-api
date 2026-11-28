@@ -16,6 +16,7 @@ import(
 type SyncStatus struct{
 	Running bool `json:"running"`
 	Paused bool `json:"paused"`
+ PGMaintenanceHold bool `json:"pg_maintenance_hold,omitempty"`
 	LastStarted int64 `json:"last_started"`
 	LastFinished int64 `json:"last_finished"`
 	LastError string `json:"last_error"`
@@ -76,7 +77,7 @@ func(s *Syncer) RequestPause()bool{
 // Resume cannot release maintenance mode while a bulk job is active.
 func (s *Syncer) Resume() bool {
 	s.mu.Lock(); defer s.mu.Unlock()
-	if s.bulkCancel != nil || s.derivedRebuilding || s.identityChecking || s.activationPending { return false }
+	if s.bulkCancel != nil || s.derivedRebuilding || s.identityChecking || s.activationPending || s.status.PGMaintenanceHold { return false }
  if cp:=s.Store.Current().Bulk;cp!=nil&&cp.Catchup{return false}
 	s.status.Paused = false
 	return true
@@ -138,7 +139,7 @@ func(s *Syncer) Once(ctx context.Context)(Manifest,error){
 // The same implementation is exercised with a bounded synthetic source in
 // tests. Only the real source and clock are selected by the public entry.
 func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(m Manifest,err error){
-	s.mu.Lock();if s.status.Running||s.status.Paused{s.mu.Unlock();return s.Store.Current(),errors.New("sync busy or paused")}
+	s.mu.Lock();if s.status.Running||s.status.Paused||s.status.PGMaintenanceHold{s.mu.Unlock();return s.Store.Current(),errors.New("sync busy or paused")}
 	s.status.Running=true;s.status.LastStarted=time.Now().Unix();cfg:=s.cfg;s.mu.Unlock()
 	defer func(){
   s.mu.Lock();s.status.Running=false;s.status.LastFinished=time.Now().Unix()
@@ -367,7 +368,7 @@ func (s *Syncer) reserveBulkState(ctx context.Context, fromUnix, toUnix int64, b
 	if batchSize < 1 || batchSize > MaxBatchRows { return nil, BulkImportStatus{}, errBulkBatch }
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.status.Running || s.activationPending { return nil, BulkImportStatus{}, errBulkBusy }
+	if s.status.Running || s.activationPending || s.status.PGMaintenanceHold { return nil, BulkImportStatus{}, errBulkBusy }
 	if requirePaused && !s.status.Paused { return nil, BulkImportStatus{}, errBulkPause }
 	if err := ctx.Err(); err != nil { return nil, BulkImportStatus{}, err }
 	opt:=bulkRunOptions{};if len(options)>0{opt=options[0]}
