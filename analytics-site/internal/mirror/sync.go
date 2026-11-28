@@ -66,6 +66,13 @@ func (s *Syncer) SaveConfig(c config.Config)error{
  s.cfg=c;s.Store.setBudget(configBudget(c));return nil
 }
 func (s *Syncer) Pause(p bool){s.mu.Lock();s.status.Paused=p;s.mu.Unlock()}
+// A running auto-resuming catchup owns the pause state. Refuse conflicting
+// operator requests rather than acknowledging a pause we cannot honor.
+func(s *Syncer) RequestPause()bool{
+ s.mu.Lock();defer s.mu.Unlock()
+ if s.bulkCancel!=nil&&s.status.Bulk.Catchup&&s.status.Bulk.AutoResume{return false}
+ s.status.Paused=true;return true
+}
 // Resume cannot release maintenance mode while a bulk job is active.
 func (s *Syncer) Resume() bool {
 	s.mu.Lock(); defer s.mu.Unlock()
@@ -86,7 +93,7 @@ func (s *Syncer) Run(ctx context.Context,onPublish func(Manifest)){
 		m,err:=s.Once(job);cancel()
 		if err==nil&&onPublish!=nil{onPublish(m)}
 		// Catch-up remains bounded but does not wait 120s between small pages.
-		if err==nil&&(m.DataAsOf<time.Now().Unix()-int64(cfg.SyncIntervalSeconds*2)||handoffPending(m)){
+		if err==nil&&(m.DataAsOf<time.Now().Unix()-int64(cfg.SyncIntervalSeconds*2)||handoffPending(m)||taskRepairPending(m)){
 			t:=time.NewTimer(2*time.Second);select{case <-ctx.Done():t.Stop();return;case <-t.C:s.Trigger()}
 		}
 	}
@@ -103,6 +110,25 @@ func catchupBatch(asOf, now int64) int {
 func handoffPending(m Manifest) bool {
 	for _,p:=range m.Progress { if p.HandoffFrom>0 { return true } }
 	return false
+}
+// The task repair cursor is an updated_at cursor, never a submit_time
+// watermark. Rewind the last second if needed, preserving an unfinished
+// repair or source handoff, and retain the ordinary correction overlap.
+func taskRepairStart(p Progress,coverage,proposed int64)int64{
+ start:=proposed
+ if p.Repair.Stamp>0{
+  if p.Repair.Stamp<start{start=p.Repair.Stamp}
+ }else if p.HandoffFrom==0&&coverage>0&&coverage<start{
+  // Old snapshots without any task repair provenance need a conservative,
+  // bounded scan from the existing coverage floor, not today's cutoff.
+  start=coverage
+ }
+ if p.HandoffFrom>0&&p.HandoffFrom<start{start=p.HandoffFrom}
+ if start<coverage{start=coverage}
+ return start
+}
+func taskRepairPending(m Manifest)bool{
+ p:=m.Progress["task"];return p.RepairEnd>0&&p.Repair.Stamp<p.RepairEnd
 }
 func(s *Syncer) Once(ctx context.Context)(m Manifest,err error){
 	s.mu.Lock();if s.status.Running||s.status.Paused{s.mu.Unlock();return s.Store.Current(),errors.New("sync busy or paused")}
@@ -137,10 +163,11 @@ func(s *Syncer) Once(ctx context.Context)(m Manifest,err error){
 			if p.RepairEnd==0{
 				start:=cutoff-int64(cfg.CorrectionSeconds)
 				if p.HandoffFrom>0&&p.HandoffFrom<start{start=p.HandoffFrom}
+				if kind=="task"{start=taskRepairStart(p,old.CoverageStart,start)}
 				if start<old.CoverageStart{start=old.CoverageStart}
 				p.Repair=Cursor{Stamp:start*scale};p.RepairEnd=cutoff*scale
 			}
-			repairBatch:=250;if p.HandoffFrom>0{repairBatch=batchSize;if repairBatch<1000{repairBatch=1000}}
+			repairBatch:=250;if p.HandoffFrom>0||(kind=="task"&&cutoff-p.Repair.Stamp>3600){repairBatch=batchSize;if repairBatch<1000{repairBatch=1000}}
 			repair,e:=s.Source.Pull(ctx,kind,mode,p.Repair,p.RepairEnd,repairBatch);if e!=nil{return old,e}
 			batches[kind]=append(batches[kind],repair.Rows...);total+=len(repair.Rows);p.Repair=repair.Next
 			if repair.Exhausted{p.RepairEnd=0;p.HandoffFrom=0}
@@ -201,6 +228,8 @@ type BulkImportStatus struct {
  Catchup bool `json:"catchup,omitempty"`
  IOBytesPerSecond int64 `json:"io_bytes_per_second,omitempty"`
  AutoResume bool `json:"auto_resume,omitempty"`
+ TaskRepairFrom int64 `json:"task_repair_from,omitempty"`
+ TaskRepairDone bool `json:"task_repair_done,omitempty"`
 }
 
 // A checkpoint is committed INSIDE the same immutable manifest as its
@@ -222,19 +251,38 @@ type BulkCheckpoint struct{
  IOBytesPerSecond int64 `json:"io_bytes_per_second,omitempty"`
  IOOpsPerSecond int64 `json:"io_ops_per_second,omitempty"`
  AutoResume bool `json:"auto_resume,omitempty"`
+ // Independent updated_at phase. All fields zero denotes a pre-upgrade
+ // checkpoint; resuming one initializes the missing phase before publish.
+ TaskRepairFrom int64 `json:"task_repair_from,omitempty"`
+ TaskRepairCursor Cursor `json:"task_repair_cursor,omitempty"`
+ TaskRepairDone bool `json:"task_repair_done,omitempty"`
 }
 func cloneBulkCheckpoint(cp *BulkCheckpoint)*BulkCheckpoint{if cp==nil{return nil};v:=*cp;return &v}
 func validBulkCheckpoint(cp *BulkCheckpoint)bool{
  if cp==nil||cp.ID==""||!validBulkRange(cp.From,cp.To)||cp.CertifiedEnd>cp.To||cp.KindIndex<0||cp.KindIndex>len(kinds)||cp.Rows<0||cp.Pages<0||cp.BatchSize<1||cp.BatchSize>MaxBatchRows{return false}
  if cp.Catchup{if !validCatchupRate(cp.IOBytesPerSecond)||cp.IOOpsPerSecond<0||cp.IOOpsPerSecond>100000||cp.CertifiedEnd!=cp.To{return false}}else if cp.IOBytesPerSecond!=0||cp.IOOpsPerSecond!=0||cp.AutoResume{return false}
+ if cp.TaskRepairFrom==0{
+  if cp.TaskRepairCursor!=(Cursor{})||cp.TaskRepairDone{return false}
+ }else{
+  if !cp.Catchup||cp.TaskRepairFrom<0||cp.TaskRepairFrom>cp.From||cp.TaskRepairCursor.Stamp<cp.TaskRepairFrom||cp.TaskRepairCursor.Stamp>cp.CertifiedEnd||cp.TaskRepairCursor.ID<0{return false}
+  if cp.TaskRepairDone{
+   if cp.KindIndex!=len(kinds)||cp.TaskRepairCursor!=(Cursor{Stamp:cp.CertifiedEnd}){return false}
+  }else{
+   if cp.TaskRepairCursor.Stamp>=cp.CertifiedEnd{return false}
+   if cp.KindIndex<len(kinds)&&cp.TaskRepairCursor!=(Cursor{Stamp:cp.TaskRepairFrom}){return false}
+  }
+ }
  sum:=0;for _,n:=range cp.KindRows{if n<0{return false};sum+=n};if sum!=cp.Rows{return false}
  if cp.KindIndex==len(kinds){return cp.Cursor==(Cursor{})}
  scale:=specs[kinds[cp.KindIndex]].Scale
  return cp.Cursor.Stamp>=cp.From*scale&&cp.Cursor.Stamp<=cp.To*scale&&cp.Cursor.ID>=0
 }
 func checkpointStatus(cp *BulkCheckpoint,state string)BulkImportStatus{
- st:=BulkImportStatus{ID:cp.ID,State:state,From:cp.From,To:cp.To,Started:cp.Started,BatchSize:cp.BatchSize,EffectiveBatch:cp.BatchSize,Budget:cp.Budget,Rows:cp.Rows,Pages:cp.Pages,KindRows:cp.KindRows,CompletedKinds:cp.KindIndex,Phase:"scan",Catchup:cp.Catchup,IOBytesPerSecond:cp.IOBytesPerSecond,AutoResume:cp.AutoResume}
- if cp.KindIndex<len(kinds){st.Kind=kinds[cp.KindIndex];st.CursorUnix=cp.Cursor.Stamp/specs[st.Kind].Scale}else{st.Phase="rank";st.CursorUnix=cp.To}
+ st:=BulkImportStatus{ID:cp.ID,State:state,From:cp.From,To:cp.To,Started:cp.Started,BatchSize:cp.BatchSize,EffectiveBatch:cp.BatchSize,Budget:cp.Budget,Rows:cp.Rows,Pages:cp.Pages,KindRows:cp.KindRows,CompletedKinds:cp.KindIndex,Phase:"scan",Catchup:cp.Catchup,IOBytesPerSecond:cp.IOBytesPerSecond,AutoResume:cp.AutoResume,TaskRepairFrom:cp.TaskRepairFrom,TaskRepairDone:cp.TaskRepairDone}
+ if cp.KindIndex<len(kinds){st.Kind=kinds[cp.KindIndex];st.CursorUnix=cp.Cursor.Stamp/specs[st.Kind].Scale}else if cp.Catchup&&!cp.TaskRepairDone{
+  st.Phase="task_repair";st.Kind="task";st.CompletedKinds=len(kinds)-1;st.CursorUnix=cp.TaskRepairCursor.Stamp
+  if st.CursorUnix==0{st.CursorUnix=cp.From}
+ }else{st.Phase="rank";st.CursorUnix=cp.To}
  return st
 }
 type bulkRunOptions struct{
@@ -329,7 +377,15 @@ func (s *Syncer) reserveBulkState(ctx context.Context, fromUnix, toUnix int64, b
 		if !validBulkCheckpoint(old)||old.ID!=opt.ResumeID||old.From!=fromUnix||old.To!=toUnix||old.Catchup!=opt.Catchup{return nil,BulkImportStatus{},errBulkCheckpoint}
 		cp=cloneBulkCheckpoint(old);cp.ID=id;cp.BatchSize=batchSize;cp.Budget=budget
 	}
- if opt.Catchup{cp.Catchup=true;cp.IOBytesPerSecond=opt.IOBytesPerSecond;cp.IOOpsPerSecond=int64(s.cfg.IOOpsPerSecond);cp.AutoResume=opt.AutoResume}
+ if opt.Catchup{
+  cp.Catchup=true;cp.IOBytesPerSecond=opt.IOBytesPerSecond;cp.IOOpsPerSecond=int64(s.cfg.IOOpsPerSecond);cp.AutoResume=opt.AutoResume
+  if cp.TaskRepairFrom==0{
+   start:=taskRepairStart(current.Progress["task"],current.CoverageStart,fromUnix)
+   if start<=0||start>fromUnix||start>=cp.CertifiedEnd{return nil,BulkImportStatus{},errBulkCheckpoint}
+   cp.TaskRepairFrom=start;cp.TaskRepairCursor=Cursor{Stamp:start}
+  }
+  if !validBulkCheckpoint(cp){return nil,BulkImportStatus{},errBulkCheckpoint}
+ }
 	job, cancel := context.WithCancel(ctx)
 	s.status.Running = true
 	s.status.LastStarted = now.Unix()
@@ -387,24 +443,42 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
  for _,kind:=range append(append([]string{},kinds...),"channels","users"){if !inv[kind]{return total,errors.New("single PG source missing required relation or SELECT grant: "+kind)}}
  old:=s.Store.Current()
  effective:=batchSize
- for cp.KindIndex<len(kinds){
-  index:=cp.KindIndex;kind:=kinds[index];scale:=specs[kind].Scale;upper:=toUnix*scale
-  s.mu.Lock();s.status.Bulk.Kind=kind;s.status.Bulk.Phase="scan";s.status.Bulk.CursorUnix=cp.Cursor.Stamp/scale;s.mu.Unlock()
+ for cp.KindIndex<len(kinds)||cp.Catchup&&!cp.TaskRepairDone{
+  index:=cp.KindIndex
+  repairing:=index==len(kinds)
+  mode,phase:="created","scan"
+  cursor:=cp.Cursor
+  var kind string
+  var scale,upper int64
+  if repairing{
+   index=len(kinds)-1;kind="task";scale=1;upper=cp.CertifiedEnd
+   mode,phase="updated","task_repair";cursor=cp.TaskRepairCursor
+  }else{
+   kind=kinds[index];scale=specs[kind].Scale;upper=toUnix*scale
+  }
+  s.mu.Lock();s.status.Bulk.Kind=kind;s.status.Bulk.Phase=phase;s.status.Bulk.CursorUnix=cursor.Stamp/scale;s.mu.Unlock()
   if err=ctx.Err();err!=nil{return total,err}
   if err=checkFree(s.Store.Root);err!=nil{return total,err}
   retries:=0
   for{
    started:=time.Now()
-   page,e:=source.Pull(ctx,kind,"created",cp.Cursor,upper,effective)
+   page,e:=source.Pull(ctx,kind,mode,cursor,upper,effective)
    if e!=nil{return total,fmt.Errorf("%s source page: %w",kind,e)}
    if pacer!=nil{if e=paceCatchupSource(ctx,pacer,page.Bytes);e!=nil{return total,e}}
-   if !page.Exhausted&&(len(page.Rows)==0||page.Next.Stamp<cp.Cursor.Stamp||(page.Next.Stamp==cp.Cursor.Stamp&&page.Next.ID<=cp.Cursor.ID)||page.Next.Stamp>=upper){return total,errors.New("bulk source cursor did not advance")}
-   next:=cloneBulkCheckpoint(cp);next.Cursor=page.Next
+   if !page.Exhausted&&(len(page.Rows)==0||page.Next.Stamp<cursor.Stamp||(page.Next.Stamp==cursor.Stamp&&page.Next.ID<=cursor.ID)||page.Next.Stamp>=upper){return total,errors.New("bulk source cursor did not advance")}
+   if repairing&&page.Exhausted&&page.Next!=(Cursor{Stamp:upper}){return total,errors.New("task updated_at phase did not exhaust its frozen cutoff")}
+   next:=cloneBulkCheckpoint(cp)
    if len(page.Rows)>0{next.Rows+=len(page.Rows);next.KindRows[index]+=len(page.Rows);next.Pages++}
-   if page.Exhausted{
-    next.KindIndex++
-    if next.KindIndex<len(kinds){next.Cursor=Cursor{Stamp:fromUnix*specs[kinds[next.KindIndex]].Scale}}else{next.Cursor=Cursor{}}
+   if repairing{
+    next.TaskRepairCursor=page.Next;next.TaskRepairDone=page.Exhausted
+   }else{
+    next.Cursor=page.Next
+    if page.Exhausted{
+     next.KindIndex++
+     if next.KindIndex<len(kinds){next.Cursor=Cursor{Stamp:fromUnix*specs[kinds[next.KindIndex]].Scale}}else{next.Cursor=Cursor{}}
+    }
    }
+   if !validBulkCheckpoint(next){return total,errors.New("invalid next bulk checkpoint")}
    // Even an empty exhausted page commits its category cursor. Never advance
    // the normal watermarks until the final rank-state publication succeeds.
    _,e=s.Store.applyWithCoverage(ctx,map[string][]Row{kind:page.Rows},old.Progress,old.DataAsOf,pacer,nil,applyOptions{Budget:budget,Checkpoint:next,DeferRank:true})
@@ -420,7 +494,9 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
    seconds:=time.Since(started).Seconds();if seconds<.001{seconds=.001}
    s.mu.Lock();st:=&s.status.Bulk
    s.status.Rows=total;st.Rows=total;st.Pages=cp.Pages;st.KindRows=cp.KindRows;st.CompletedKinds=cp.KindIndex
-   st.EffectiveBatch=effective;st.Phase="scan";st.CursorUnix=page.Next.Stamp/scale
+   st.EffectiveBatch=effective;st.Phase=phase;st.CursorUnix=page.Next.Stamp/scale
+   st.TaskRepairDone=cp.TaskRepairDone
+   if cp.Catchup&&cp.KindIndex==len(kinds)&&!cp.TaskRepairDone{st.CompletedKinds=len(kinds)-1;st.Kind="task";st.Phase="task_repair";st.CursorUnix=cp.TaskRepairCursor.Stamp}
    if len(page.Rows)>0{st.Rate=float64(len(page.Rows))/seconds;st.LastPageAt=time.Now().Unix()}
    s.mu.Unlock()
    break
@@ -442,6 +518,12 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
  if err=checkFree(s.Store.Root);err!=nil{return total,err}
  s.mu.Lock();s.status.Bulk.Phase="publish";s.mu.Unlock()
  progress,asOf,coverage:=bulkCoverage(old,fromUnix,cp.CertifiedEnd)
+ if cp.Catchup{
+  if !cp.TaskRepairDone||cp.TaskRepairCursor!=(Cursor{Stamp:cp.CertifiedEnd}){return total,errors.New("task updated_at phase not complete")}
+  // Only the final publication certifies task update progress. Changes to
+  // older submitted tasks already landed in their original day partitions.
+  p:=progress["task"];p.Repair=cp.TaskRepairCursor;p.RepairEnd=0;p.HandoffFrom=0;progress["task"]=p
+ }
  _,err=s.Store.applyWithCoverage(ctx,nil,progress,asOf,nil,&coverage,applyOptions{Budget:budget})
  return total,err
 }

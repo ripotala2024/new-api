@@ -679,8 +679,8 @@ func (s *Server) syncAction(w http.ResponseWriter, r *http.Request) {
 	case "trigger":
 		s.syncer.Trigger()
 	case "pause":
+  if !s.syncer.RequestPause(){fail(w,409,"CATCHUP_AUTO_RESUME_ACTIVE");return}
 		s.jobs.stopWarm()
-		s.syncer.Pause(true)
 	case "resume":
   if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
 		if !s.syncer.Resume() {

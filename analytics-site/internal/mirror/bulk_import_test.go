@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+ "sort"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -36,7 +37,13 @@ func (f *bulkFixture) Pull(ctx context.Context, kind, mode string, after Cursor,
 		if err := f.onPull(kind, mode, after, cutoff, limit); err != nil { return Page{}, err }
 	}
 	page := Page{Exhausted:true, Next:after}
-	for _, item := range f.rows[kind] {
+	items:=f.rows[kind]
+ if kind=="task"&&mode=="updated"{
+  items=append([]bulkTestRow(nil),items...)
+  for i:=range items{items[i].cursor=Cursor{Stamp:items[i].row.UpdatedAt,ID:items[i].row.ID}}
+  sort.Slice(items,func(i,j int)bool{a,b:=items[i].cursor,items[j].cursor;return a.Stamp<b.Stamp||a.Stamp==b.Stamp&&a.ID<b.ID})
+ }
+	for _, item := range items {
 		p := item.cursor
 		if p.Stamp < after.Stamp || (p.Stamp == after.Stamp && p.ID <= after.ID) || p.Stamp >= cutoff { continue }
 		if len(page.Rows) == limit {

@@ -26,8 +26,8 @@ func catchupWindow(m Manifest,now int64)(from,to int64,err error){
  if m.ID==""||m.CoverageStart<=0||m.DataAsOf<=m.CoverageStart||now-m.DataAsOf<60{return 0,0,errCatchupNotNeeded}
  from=m.DataAsOf-catchupOverlapSeconds
  if from<m.CoverageStart{from=m.CoverageStart}
- // A prior handoff may require a larger correction window. Leave the
- // persistent repair cursor intact for normal sync; never discard it.
+ // The created-time window is separate from the task updated_at phase;
+ // reserveBulkState preserves any earlier outstanding repair/handoff cursor.
  to=now-2
  if to-from>maxBulkDays*86400{to=from+maxBulkDays*86400}
  if !validBulkRange(from,to)||to<=m.DataAsOf{return 0,0,errBulkRange}

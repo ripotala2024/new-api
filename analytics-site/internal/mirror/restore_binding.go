@@ -129,7 +129,7 @@ func prepareRestore(ctx context.Context,root string,source Source,expected strin
   p:=next.Progress[kind];if p.HandoffFrom==0||p.HandoffFrom>from{p.HandoffFrom=from}
   // Do not lose a correction interval that was only partially scanned at
   // backup time. Tasks use updated_at seconds; drawing uses milliseconds.
-  if p.RepairEnd>0&&p.Repair.Stamp>0{
+  if (p.RepairEnd>0||kind=="task")&&p.Repair.Stamp>0{
    unfinished:=p.Repair.Stamp/specs[kind].Scale
    if unfinished<m.CoverageStart{unfinished=m.CoverageStart}
    if unfinished<p.HandoffFrom{p.HandoffFrom=unfinished}

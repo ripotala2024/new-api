@@ -46,5 +46,5 @@ func TestCatchupCheckpointFenceAndResume(t *testing.T){
  if n,e:=s.runBulk(work,source,cp.From,cp.To,1);e!=nil||n!=2{t.Fatalf("resume %d %v",n,e)}
  current=store.Current()
  if current.Bulk!=nil||current.DataAsOf!=end||s.Status().Paused{t.Fatalf("not finalized: %+v %+v",current.Bulk,s.Status())}
- for _,k:=range kinds{if current.Progress[k].AsOf!=end||current.Progress[k].HandoffFrom!=mid-3600{t.Fatalf("lost correction %s %+v",k,current.Progress[k])}}
+ for _,k:=range kinds{p:=current.Progress[k];if p.AsOf!=end{t.Fatalf("lost coverage %s %+v",k,p)};if k=="task"{if p.HandoffFrom!=0||p.Repair!=(Cursor{Stamp:end})||p.RepairEnd!=0{t.Fatalf("task repair not certified %+v",p)}}else if p.HandoffFrom!=mid-3600{t.Fatalf("lost correction %s %+v",k,p)}}
 }

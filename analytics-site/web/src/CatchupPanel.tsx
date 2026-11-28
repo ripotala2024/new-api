@@ -26,12 +26,13 @@ export default function CatchupPanel({status,active,pending,reload,post,reportEr
  return <section data-testid="catchup-panel" className="rounded-lg border border-teal-200 bg-teal-50/40 p-4 space-y-3">
   <div className="flex flex-wrap justify-between items-start gap-2"><div><h4 className="text-sm font-semibold">限速快速追平</h4><p className="mt-1 text-xs text-muted">备份恢复或服务停机后的增量补齐；无需手动输入历史日期。</p></div><Badge tone={resume?'warn':lag>=21600?'warn':'neutral'}>{resume?'存在持久化断点':lag>=21600?'积压超过 6 小时':lag>=60?'存在积压':'无需追平 / 未初始化'}</Badge></div>
   <div className="grid gap-3 text-sm sm:grid-cols-2"><div><div className="text-xs text-muted">已发布数据水位</div><b>{stamp(snapshot.data_as_of)}</b></div><div><div className="text-xs text-muted">{resume?'冻结目标水位':'预计追平目标（服务端启动时确定）'}</div><b>{snapshot.snapshot_id?stamp(to):'—'}</b></div></div>
-  <p className="text-xs leading-5 text-muted">扫描起点 {snapshot.snapshot_id?stamp(from):'—'}（默认向前重叠 1 小时）。每批仅拉取有界 PG 只读数据，明细分批提交，扫描结束后按日集中重建。普通同步保持暂停，业务是否继续运行需依据生产资源验证。</p>
+  <p className="text-xs leading-5 text-muted">扫描起点 {snapshot.snapshot_id?stamp(from):'—'}（默认向前重叠 1 小时）。每批仅拉取有界 PG 只读数据，明细分批提交；按任务更新时间额外补齐早期提交的任务，全部扫描完成后按日集中重建。普通同步保持暂停，业务是否继续运行需依据生产资源验证。</p>
   <div className="grid gap-3 sm:grid-cols-2">
    <label className="flex flex-col gap-1 text-xs text-muted">应用层估算 I/O（MB/s，1–16）<input type="number" min={1} max={16} step={1} className="rounded-lg border border-line bg-white p-2 text-sm" value={rate} disabled={active||busy} onChange={e=>setRate(e.target.value)}/></label>
    <label className="flex flex-col gap-1 text-xs text-muted">每批最大行数（1–10000）<input type="number" min={1} max={10000} step={1} className="rounded-lg border border-line bg-white p-2 text-sm" value={batch} disabled={active||busy} onChange={e=>setBatch(e.target.value)}/></label>
   </div>
   <div className="flex flex-wrap items-center justify-between gap-2"><label className="flex gap-2 text-sm"><input type="checkbox" checked={auto} disabled={active||busy} onChange={e=>setAuto(e.target.checked)}/>成功发布后自动恢复普通同步</label><Btn primary disabled={!ready} onClick={()=>setConfirm(true)}>{resume?'从断点继续追平':'开始限速追平'}</Btn></div>
+  {active&&sync.bulk_import?.catchup&&sync.bulk_import?.auto_resume&&<p className="text-xs text-amber-800">本次追平已启用自动恢复，运行期间不能再次请求暂停普通同步。若需完成后保持暂停，请停止任务并从断点续跑时取消自动恢复，或完成后再暂停。</p>}
   {!sync.paused&&<p className="text-xs text-muted">普通同步已在自动追赶。如需加速，请先暂停并等待当前轮次结束。</p>}
   {cp&&!resume&&<p className="text-xs text-amber-800">已有历史导入断点，完成该断点后才能启动追平。</p>}
   <p className="text-xs leading-5 text-muted">继承当前容器及维护引擎预算；应用层限速估算 PG 页及写入明细，不是原生 DuckDB 重建的物理 I/O 硬限速。停止与失败时保留断点，不跳过积压。</p>
