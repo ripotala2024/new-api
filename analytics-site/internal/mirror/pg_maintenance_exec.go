@@ -2,8 +2,6 @@ package mirror
 
 import (
  "context"
- "crypto/sha256"
- "encoding/hex"
  "encoding/json"
  "errors"
  "time"
@@ -13,11 +11,6 @@ import (
  "github.com/jackc/pgx/v5/pgconn/ctxwatch"
 )
 
-type pgMaintenanceTarget struct{
- Database,Address,DatabaseOID,LogsOID,PostmasterStarted string
- Port,Version int
- Primary,RequestID bool
-}
 func readPGMaintenanceTarget(ctx context.Context,conn *pgx.Conn)(v pgMaintenanceTarget,e error){
  // Ordinary logs table only; partitioned/shared/system relations are not
  // covered by the verified maintenance script.
@@ -31,10 +24,6 @@ func readPGMaintenanceTarget(ctx context.Context,conn *pgx.Conn)(v pgMaintenance
  if e!=nil||!v.Primary||v.Version<150000||!v.RequestID{return pgMaintenanceTarget{},errors.New("PG_MAINTENANCE_TARGET_INVALID")}
  return v,nil
 }
-// Live operations compare the entire target including the postmaster
-// generation. The audit fingerprint tolerates a PG restart at the same
-// address with the same database/table identity during subsequent review.
-func(v pgMaintenanceTarget) fingerprint()string{v.PostmasterStarted="";b,_:=json.Marshal(v);h:=sha256.Sum256(b);return hex.EncodeToString(h[:])}
 func validatePGMaintenanceLogin(source Source,user,transport string)error{
  cfg,e:=pgx.ParseConfig(source.DSN)
  if e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
@@ -100,17 +89,6 @@ func pgMaintenanceLogs(ctx context.Context,c *pgx.Conn)(json.RawMessage,error){
   if section.OK&&string(section.Data)!="null"{return section.Data,nil}
  }}
  return nil,errors.New("PG_MAINTENANCE_VERIFY_FAILED")
-}
-func pgMaintenanceCommands(action string)[]string{
- switch action{case "vacuum-analyze":return []string{"vacuum","analyze"};case "vacuum":return []string{"vacuum"};case "analyze":return []string{"analyze"}}
- return nil
-}
-func pgMaintenanceSQL(phase string)[]string{
- switch phase{
- case "vacuum":return []string{"SET statement_timeout = '30min'","SET vacuum_cost_delay = '10ms'","SET vacuum_cost_limit = 100","SET maintenance_work_mem = '64MB'","VACUUM (PARALLEL 0, TRUNCATE FALSE) public.logs"}
- case "analyze":return []string{"SET statement_timeout = '90s'","SET vacuum_cost_delay = '10ms'","SET vacuum_cost_limit = 100","ANALYZE public.logs (request_id)"}
- }
- return nil
 }
 func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequest)error{
  m:=s.pgMaint

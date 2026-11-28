@@ -7,10 +7,8 @@ import (
  "encoding/json"
  "errors"
  "net/http"
- "net/url"
  "os"
  "path/filepath"
- "strings"
  "sync"
  "time"
 )
@@ -19,25 +17,6 @@ const pgMaintenanceFile="pg-maintenance.json"
 const pgMaintenanceMaxRecords=30
 const pgMaintenanceApp="analytics-site-pg-maintenance"
 const pgMaintenanceDuration=33*time.Minute
-
-type pgMaintenanceConfig struct{
- Enabled bool
- Origin,Transport string
-}
-func readPGMaintenanceConfig(get func(string)string,mode string,insecure bool)(c pgMaintenanceConfig,e error){
- raw:=get("ANALYTICS_PG_MAINTENANCE_ENABLED")
- if raw!=""&&raw!="0"&&raw!="1"{return c,errors.New("invalid ANALYTICS_PG_MAINTENANCE_ENABLED")}
- c.Enabled=raw=="1";c.Origin=strings.TrimSuffix(get("ANALYTICS_PG_MAINTENANCE_ORIGIN"),"/")
- c.Transport=get("ANALYTICS_PG_MAINTENANCE_TRANSPORT")
- if c.Transport==""{c.Transport="verify-full"}
- if c.Transport!="verify-full"&&c.Transport!="trusted-private-network"{return c,errors.New("invalid PG maintenance transport")}
- if c.Origin!=""{
-  u,err:=url.Parse(c.Origin)
-  if err!=nil||u==nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Path!=""||u.RawQuery!=""||u.ForceQuery||u.Fragment!=""{return c,errors.New("PG maintenance requires exact HTTPS origin")}
- }
- if c.Enabled&&(mode!="mirror"||insecure||c.Origin==""){return c,errors.New("PG maintenance requires mirror mode, secure cookies and explicit HTTPS origin")}
- return c,nil
-}
 
 type pgMaintenanceRecord struct{
  ID string `json:"id"`
@@ -71,8 +50,6 @@ type pgMaintenance struct{
  cancel context.CancelFunc
  done chan struct{}
 }
-func validPGMaintenanceAction(action string)bool{return action=="vacuum-analyze"||action=="vacuum"||action=="analyze"}
-func validPGMaintenanceID(id string)bool{b,e:=hex.DecodeString(id);return e==nil&&len(b)==16}
 func(m *pgMaintenance) persist(next pgMaintenanceLedger)error{
  if e:=durableJSON(m.path,next);e!=nil{m.broken=true;return errors.New("PG_MAINTENANCE_AUDIT_FAILED")}
  m.ledger=next;return nil
@@ -123,19 +100,6 @@ func(s *Server) pgMaintenanceStatus(w http.ResponseWriter,r *http.Request){
 // operator must isolate direct service access and overwrite proxy headers.
 func(s *Server) maintenanceHTTPS(r *http.Request)bool{
  return s.authenticated(r)&&!s.opt.InsecureHTTP&&s.opt.PGMaintenance.Origin!=""&&r.Header.Get("Origin")==s.opt.PGMaintenance.Origin&&(r.TLS!=nil||r.Header.Get("X-Forwarded-Proto")=="https")
-}
-type pgMaintenanceRequest struct{
- Action string `json:"action"`
- SourceIdentity string `json:"source_identity"`
- Confirmation string `json:"confirmation"`
- User string `json:"username"`
- Password string `json:"password"`
- Stopped bool `json:"stopped"`
- Backup bool `json:"backup_verified"`
- Space bool `json:"disk_wal_verified"`
-}
-func(r pgMaintenanceRequest) valid(site string)bool{
- return validPGMaintenanceAction(r.Action)&&validBackupDigest(r.SourceIdentity)&&r.Confirmation=="MAINTAIN "+site&&r.Stopped&&r.Backup&&r.Space&&len(r.User)>0&&len(r.User)<=63&&strings.TrimSpace(r.User)==r.User&&!strings.ContainsAny(r.User,"\x00\r\n")&&len(r.Password)>0&&len(r.Password)<=4096&&!strings.ContainsRune(r.Password,0)
 }
 func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
  m:=s.pgMaint
