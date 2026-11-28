@@ -356,7 +356,7 @@ func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, jobI
 		return 0, 0, 0, AnalyticsBillArtifact{}, err
 	}
 	defer rows.Close()
-	writer, err := newAnalyticsBillFileWriter(path, r.maxBytes)
+	writer, err := newAnalyticsBillBudgetWriter(path, r.maxBytes, budget)
 	if err != nil {
 		return 0, 0, 0, AnalyticsBillArtifact{}, err
 	}
@@ -435,7 +435,11 @@ func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, jobI
 	}, nil
 }
 
-func (r *AnalyticsBillRunner) writeBillSummary(path string, scope AnalyticsBillScope, manifest Manifest, totals analyticsBillTotals) (AnalyticsBillArtifact, error) {\n\treturn r.writeBillSummaryWithBudget(path, scope, manifest, totals, nil)\n}\n\nfunc (r *AnalyticsBillRunner) writeBillSummaryWithBudget(path string, scope AnalyticsBillScope, manifest Manifest, totals analyticsBillTotals) (AnalyticsBillArtifact, error) {
+func (r *AnalyticsBillRunner) writeBillSummary(path string, scope AnalyticsBillScope, manifest Manifest, totals analyticsBillTotals) (AnalyticsBillArtifact, error) {
+	return r.writeBillSummaryWithBudget(path, scope, manifest, totals, nil)
+}
+
+func (r *AnalyticsBillRunner) writeBillSummaryWithBudget(path string, scope AnalyticsBillScope, manifest Manifest, totals analyticsBillTotals, budget *analyticsBillBudget) (AnalyticsBillArtifact, error) {
 	writer, err := newAnalyticsBillFileWriter(path, r.maxBytes)
 	if err != nil {
 		return AnalyticsBillArtifact{}, err
