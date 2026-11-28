@@ -83,7 +83,7 @@ export default function BulkImportPanel({status,reload,api,post,reportError,toas
    </fieldset>
    <div className="flex flex-wrap items-center justify-between gap-3 border-y border-line py-3 text-sm">
     <div className="text-muted">范围 <b className="text-ink num">{valid?days+' 天':'—'}</b><span className="mx-3 text-slate-300">|</span>4 类日志<span className="mx-3 text-slate-300">|</span>应用层 IO <b className="text-ink">不限速</b></div>
-    <div className="flex flex-wrap gap-2">{checkpoint&&!checkpoint.catchup&&<Btn primary disabled={!canResume} onClick={()=>{setAck(false);setConfirm('resume')}}>从断点继续</Btn>}<Btn primary={!checkpoint} icon="database" disabled={!eligible} onClick={()=>{setAck(false);setConfirm('start')}}>{checkpoint?'从头重新导入':'开始批量导入'}</Btn></div>
+    <div className="flex flex-wrap gap-2">{checkpoint&&!checkpoint.catchup&&<Btn primary disabled={!canResume} onClick={()=>{setAck(false);setConfirm('resume')}}>从断点继续</Btn>}<Btn primary={!checkpoint} icon="database" disabled={!eligible} onClick={()=>{setAck(false);setConfirm('start')}}>{checkpoint?.catchup?'请先完成快速追平':checkpoint?'从头重新导入':'开始批量导入'}</Btn></div>
    </div>
    {rangeError&&<p className="text-xs text-rose-700">{rangeError}</p>}
    <SelfIdentityCheck from={from} to={to} status={status} api={api} post={post} disabled={!valid||active||pending||status?.mode!=='mirror'||!sync.paused||sync.running||!!checkpoint} Btn={Btn} Badge={Badge}/>

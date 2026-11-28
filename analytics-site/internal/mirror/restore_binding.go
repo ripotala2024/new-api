@@ -31,10 +31,10 @@ type restoreBinding struct{
 // edge-day files and the existing revision-selection rule. No full history
 // materialization and no user or request identity in the receipt.
 func(s *Store) restoreAnchors(ctx context.Context,m Manifest)(out []restoreAnchor,err error){
- days:=map[string]map[string]bool{}
+ days:=map[string]map[string]int64{}
  for _,f:=range m.Files{
   k,d,ok:=pathKindDay(f.Path);if !ok||!kindValid(k)||f.Rows==0||d<day(m.CoverageStart)||d>day(m.DataAsOf-1){continue}
-  if days[k]==nil{days[k]=map[string]bool{}};days[k][d]=true
+  if days[k]==nil{days[k]=map[string]int64{}};days[k][d]+=f.Rows
  }
  err=s.Read(ctx,func(db *sql.DB)error{
   for _,kind:=range kinds{
@@ -47,11 +47,18 @@ func(s *Store) restoreAnchors(ctx context.Context,m Manifest)(out []restoreAncho
      dt,e:=time.ParseInLocation("2006-01-02",dates[i],tz);if e!=nil{return e}
      from,to:=dt.Unix(),dt.Unix()+86400
      if from<m.CoverageStart{from=m.CoverageStart};if to>m.DataAsOf{to=m.DataAsOf}
-     base:=s.projectedRelation(m,kind,from,to,false,1,0,"id,site,source_id,created_at,request_id")
-     q:=fmt.Sprintf("SELECT id,site,source_id,created_at,request_id FROM %s WHERE created_at >= %d AND created_at < %d ORDER BY created_at %s,id %s LIMIT 1",base,from,to,order,order)
-     a:=restoreAnchor{Kind:kind};e=db.QueryRowContext(ctx,q).Scan(&a.ID,&a.Site,&a.SourceID,&a.CreatedAt,&a.RequestID)
-     if errors.Is(e,sql.ErrNoRows){continue};if e!=nil{return e}
-     if !found[a.ID]{out=append(out,a);found[a.ID]=true};break
+     parts:=segmentCount(days[kind][dates[i]],32768)
+     var best restoreAnchor
+     for bucket:=0;bucket<parts;bucket++{
+      if e:=ctx.Err();e!=nil{return e}
+      base:=s.projectedRelation(m,kind,from,to,false,parts,bucket,"id,site,source_id,created_at,request_id")
+      q:=fmt.Sprintf("SELECT id,site,source_id,created_at,request_id FROM %s WHERE created_at >= %d AND created_at < %d ORDER BY created_at %s,id %s LIMIT 1",base,from,to,order,order)
+      a:=restoreAnchor{Kind:kind};e=db.QueryRowContext(ctx,q).Scan(&a.ID,&a.Site,&a.SourceID,&a.CreatedAt,&a.RequestID)
+      if errors.Is(e,sql.ErrNoRows){continue};if e!=nil{return e}
+      if best.ID==0||restoreAnchorBefore(a,best,reverse){best=a}
+     }
+     if best.ID==0{continue}
+     if !found[best.ID]{out=append(out,best);found[best.ID]=true};break
     }
    }
    if len(found)==0{return errors.New("no certified anchor for populated category")}
@@ -59,6 +66,10 @@ func(s *Store) restoreAnchors(ctx context.Context,m Manifest)(out []restoreAncho
   return nil
  })
  return
+}
+func restoreAnchorBefore(a,b restoreAnchor,reverse bool)bool{
+ if reverse{return a.CreatedAt>b.CreatedAt||(a.CreatedAt==b.CreatedAt&&a.ID>b.ID)}
+ return a.CreatedAt<b.CreatedAt||(a.CreatedAt==b.CreatedAt&&a.ID<b.ID)
 }
 func verifyRestoreAnchors(ctx context.Context,source Source,anchors []restoreAnchor)error{
  conn,e:=source.connect(ctx);if e!=nil{return e};defer conn.Close(context.Background())
@@ -80,6 +91,7 @@ func verifyRestoreAnchors(ctx context.Context,source Source,anchors []restoreAnc
 
 func prepareRestore(ctx context.Context,root string,source Source,expected string,overlap int)(restoreResult,error){
  var result restoreResult
+ if !validBackupDigest(expected)||overlap<300||overlap>86400{return result,errors.New("invalid source lineage or overlap")}
  root,e:=filepath.Abs(root);if e!=nil{return result,e}
  root,e=filepath.EvalSymlinks(root);if e!=nil{return result,e}
  // Only the staged directory created by restore is eligible; never rewrite

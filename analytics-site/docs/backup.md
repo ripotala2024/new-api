@@ -99,7 +99,7 @@ analytics-site backup restore --object 'analytics-site/snapshots/<snapshot>/<arc
 
 目标目录必须不存在，父目录须提前创建且具备磁盘空间。仅允许具有 MODE=mirror、SOURCE_IDENTITY、完整覆盖游标且无历史导入断点的备份作为恢复源。使用最新快照的备份；历史归档可能缺少必要元数据。恢复校验通过后保留 RESTORE_PENDING 标记，不能直接启动。忽略归档中的 settings.json 和 sync-runs.json，使用目标部署的资源配置；汇率等业务元数据保留。
 
-停止 analytics-site（无需停止 New API/PG），使用目标只读 PG DSN、稳定站点 ID 及目标资源参数执行：
+可直接在 Portal 选定完整暂存目录，勾选明确的同源血缘确认并点击「校验来源并准备启用」。后台任务独占分析站的写入及计算门禁，使用目标已配置的只读 PG；仍不激活目录。也可停止 analytics-site（无需停止 New API/PG），使用目标只读 PG DSN、稳定站点 ID 及目标资源参数执行：
 
 ```bash
 analytics-site backup prepare --data-dir /data/.restore-staging/restore-new \

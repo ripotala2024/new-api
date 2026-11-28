@@ -33,7 +33,7 @@ func backupPrefix(c BackupConfig)string{
  return strings.Trim(c.S3Prefix,"/")+"/snapshots/"
 }
 func cloudBackupSnapshot(c BackupConfig,key string)(string,bool){
- if !strings.HasPrefix(key,backupPrefix(c)){return "",false}
+ if len(key)>1024||!strings.HasPrefix(key,backupPrefix(c)){return "",false}
  parts:=strings.Split(strings.TrimPrefix(key,backupPrefix(c)),"/")
  if len(parts)!=2||!validBackupSnapshotID(parts[0]){return "",false}
  p:="analytics-site-"+parts[0]+"-backup-"

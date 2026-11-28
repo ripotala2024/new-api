@@ -10,11 +10,28 @@ import (
  "net/http"
  "os"
  "path/filepath"
- "strings"
+ "regexp"
  "time"
 )
 
 const restorePendingFile="RESTORE_PENDING"
+var restoreDirName=regexp.MustCompile(`^restore-[a-zA-Z0-9_-]{1,64}package mirror
+
+import (
+ "context"
+ "encoding/json"
+ "errors"
+ "flag"
+ "fmt"
+ "io"
+ "net/http"
+ "os"
+ "path/filepath"
+ "regexp"
+ "time"
+)
+
+)
 
 type restoreResult struct{
  Directory string `json:"directory"`
@@ -104,7 +121,7 @@ func (s *Server) cloudBackups(w http.ResponseWriter,r *http.Request){
 }
 func (s *Server) restoreAdmission() (func(),error){
  if s.opt.Mode!="mirror"{return nil,errors.New("mirror restore required")}
- if !s.backupMu.TryLock(){return nil,errors.New("backup busy")}
+ if !s.backupMu.TryLock(){return nil,errBulkBusy}
  s.syncer.mu.Lock()
  if !s.syncer.status.Paused||s.syncer.status.Running||s.store.Current().Bulk!=nil{
   s.syncer.mu.Unlock();s.backupMu.Unlock();return nil,errBulkPause
@@ -137,7 +154,7 @@ func (s *Server) startCloudRestore(w http.ResponseWriter,r *http.Request){
 }
 func (s *Server) uploadRestore(w http.ResponseWriter,r *http.Request){
  if r.ContentLength>maxBackupArchiveSize{fail(w,413,"BACKUP_ARCHIVE_LIMIT");return}
- release,e:=s.restoreAdmission();if e!=nil{fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return};defer release()
+ release,e:=s.restoreAdmission();if e!=nil{if errors.Is(e,errBulkBusy){fail(w,409,"BACKUP_BUSY")}else{fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST")};return};defer release()
  controller:=http.NewResponseController(w)
  if e=controller.SetReadDeadline(time.Now().Add(2*time.Hour));e!=nil&&!errors.Is(e,http.ErrNotSupported){fail(w,500,"BACKUP_DEADLINE_FAILED");return}
  if e=controller.SetWriteDeadline(time.Time{});e!=nil&&!errors.Is(e,http.ErrNotSupported){fail(w,500,"BACKUP_DEADLINE_FAILED");return}
@@ -156,7 +173,7 @@ func(s *Server) stagedRestores(w http.ResponseWriter,r *http.Request){
  dir,e:=restoreStageParent(s.store.Root);if e!=nil{fail(w,507,"BACKUP_DISK_BUDGET");return}
  entries,e:=os.ReadDir(dir);if e!=nil{fail(w,500,"BACKUP_RESTORE_FAILED");return}
  for i:=len(entries)-1;i>=0&&len(result)<50;i--{
-  d:=entries[i];if !d.IsDir()||!strings.HasPrefix(d.Name(),"restore-"){continue}
+  d:=entries[i];if !d.IsDir()||!restoreDirName.MatchString(d.Name()){continue}
   root:=filepath.Join(dir,d.Name())
   var item restoreResult
   raw,e:=readSmallBackupFile(filepath.Join(root,restorePendingFile),maxBackupManifestSize)
@@ -172,6 +189,30 @@ func(s *Server) stagedRestores(w http.ResponseWriter,r *http.Request){
  writeJSON(w,200,map[string]any{"staged":result})
 }
 
+// Bind only a complete staged directory, never change the active root.
+func(s *Server) startPrepareRestore(w http.ResponseWriter,r *http.Request){
+ var body struct{
+  Directory string `json:"directory"`
+  ExpectedSource string `json:"expected_source"`
+  Ack string `json:"ack"`
+ }
+ if decode(w,r,&body)!=nil||!restoreDirName.MatchString(body.Directory)||!validBackupDigest(body.ExpectedSource)||body.Ack!="same-source-lineage"{fail(w,400,"INVALID_BACKUP_REQUEST");return}
+ st:=s.syncer.Status()
+ if s.opt.Mode!="mirror"||!st.Paused||st.Running||st.Checkpoint!=nil{fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return}
+ dir,e:=restoreStageParent(s.store.Root);if e!=nil{fail(w,507,"BACKUP_DISK_BUDGET");return}
+ root:=filepath.Join(dir,body.Directory)
+ real,e:=filepath.EvalSymlinks(root);if e!=nil||real!=root{fail(w,400,"INVALID_BACKUP_REQUEST");return}
+ job,e:=s.jobs.Start(s.jobContext,"restore-prepare:"+root,"backup-prepare",s.store.Current().ID,30*time.Minute,func(ctx context.Context)(json.RawMessage,error){
+  release,e:=s.restoreAdmission();if e!=nil{return nil,e};defer release()
+  // Prevent concurrent active-root DuckDB work during staged validation.
+  if e=s.store.acquire(ctx);e!=nil{return nil,e};defer s.store.release()
+  reportQueryPhase(ctx,"restore_bind",0,0)
+  result,e:=prepareRestore(ctx,root,s.opt.Source,body.ExpectedSource,3600);if e!=nil{return nil,e}
+  return json.Marshal(result)
+ })
+ if e!=nil{fail(w,429,"QUERY_QUEUE_FULL");return}
+ writeJSON(w,202,job)
+}
 func restoreCLI(ctx context.Context,args []string,out io.Writer)error{
  fs:=flag.NewFlagSet("backup "+args[0],flag.ContinueOnError)
  switch args[0]{
