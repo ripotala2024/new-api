@@ -83,6 +83,8 @@ type Row struct {
  // PG JSON null cannot be represented by the existing RequestID string.
  // This transient bit is consumed by Normalize before hashing.
  legacyRequestIDNull bool
+ legacyLogSite string
+ legacyLogSourceID int64
 }
 
 var secretPattern=regexp.MustCompile("(?i)(bearer[[:space:]]+[^[:space:]]+|sk-[A-Za-z0-9_-]{12,}|(api[_ -]?key|authorization|password|cookie|access[_ -]?token)[[:space:]]*[:=][[:space:]]*[^[:space:],;]+)")
@@ -191,6 +193,7 @@ func safeDetail(r *Row,includeText bool,legacy ...string)error{
 	m:=map[string]any{}
  if len(legacy)>0{
   addLegacyRequestIdentity(m,r,legacy[0])
+  m["_log_wire_site"]=r.legacyLogSite;m["_log_wire_source_id"]=r.legacyLogSourceID
  }
 	var other map[string]any
 	if err:=json.Unmarshal([]byte(r.RawOther),&other);err!=nil && strings.TrimSpace(r.RawOther)!=""{
@@ -269,6 +272,7 @@ func (r *Row) Normalize(kind,localSite string,includeText bool)error{
 	if r.CreatedAt<946684800||r.CreatedAt>4102444800{return errors.New("source timestamp outside supported modern epoch range")}
 	if kind=="common"{
 		if r.Type==7{return errors.New("legacy login type excluded")}
+  r.legacyLogSite=r.Site;r.legacyLogSourceID=r.SourceID
 		r.Site=strings.TrimSpace(r.Site)
 		if r.SourceID==0{r.SourceID=r.ID;if r.Site==""{r.Site=localSite}}
 		if r.Site==""{return errors.New("archive site missing")}
@@ -276,7 +280,7 @@ func (r *Row) Normalize(kind,localSite string,includeText bool)error{
 	// Capture the original identity before normalizing it for the Portal.
  rawID:=r.RequestID
  r.RequestID=strings.TrimSpace(rawID)
- if kind=="common"&&(r.Type==2||r.Type==5){
+ if kind=="common"{
   if err:=safeDetail(r,includeText,rawID);err!=nil{return err}
  }else if err:=safeDetail(r,includeText);err!=nil{return err}
  r.legacyRequestIDNull=false

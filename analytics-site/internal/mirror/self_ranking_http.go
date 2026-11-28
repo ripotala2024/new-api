@@ -44,7 +44,8 @@ type selfAuthResult struct{
 func selfFail(w http.ResponseWriter,status int,message string){
  writeJSON(w,status,map[string]any{"success":false,"message":message})
 }
-func(a *selfRankingService) authenticate(w http.ResponseWriter,r *http.Request)(int64,bool){
+func(a *selfRankingService) authenticate(w http.ResponseWriter,r *http.Request)(int64,bool){return a.authenticateMinRole(w,r,1)}
+func(a *selfRankingService) authenticateMinRole(w http.ResponseWriter,r *http.Request,minRole int)(int64,bool){
  req,e:=http.NewRequestWithContext(r.Context(),http.MethodGet,a.authURL,nil)
  if e!=nil{selfFail(w,503,"ranking authentication unavailable");return 0,false}
  // No forwarding of arbitrary headers, request parameters, URL or Portal
@@ -69,6 +70,7 @@ func(a *selfRankingService) authenticate(w http.ResponseWriter,r *http.Request)(
  if resp.StatusCode!=200||!v.Success||v.Data.ID<=0||e!=nil||requested!=v.Data.ID||v.Data.Status!=1||(v.Data.Role!=1&&v.Data.Role!=10&&v.Data.Role!=100){
   selfFail(w,401,"invalid ranking user identity");return 0,false
  }
+ if v.Data.Role<minRole{selfFail(w,200,"insufficient privilege");return 0,false}
  return v.Data.ID,true
 }
 func(a *selfRankingService) cacheShapes(userID int64,p selfRequest)(full,page string){

@@ -37,3 +37,10 @@ rank-state 升级 state-v3，overview-state 升级 state-v2。老文件可共存
 
 ## K8s
 scripts/maintenance/deploy-analytics-site.sh 默认只输出 YAML，指定现有 New API namespace、镜像、节点、独立 hostPath、Secret、端口；显式 --apply 才执行 server dry-run 和 apply。单副本、节点固定、非 root、1C/1GiB、ClusterIP、现有独立 Redis 与只读 PG 配置。Secret 由运维另行提供，不写入脚本；拒绝隐式迁移现有 PVC 或节点。真实部署与浏览器嵌入仍待镜像环境验收。
+
+
+## Request ID 日志详情兼容（切流前必须验收）
+
+实际调用方 ops-site/internal/shell/upstream/client.go LogList 使用 GET /api/log/，trace handler 以 request_id 查全类型，分页 p/page_size，外层 success/message/data.page/page_size/total/items。分析站新增同路由、请求ID或上游ID精确查找、既有过滤参数、分页/时间倒序；以固定 New API /api/user/self 校验同一 Authorization/session、New-Api-User 和管理员身份，不接受普通用户或 Portal 会话代替。只查询已发布 Parquet，无 PG 日志查询回退。由 ANALYTICS_LOG_COMPAT_ENABLED=1、ANALYTICS_LOG_COMPAT_ACK=isolated-redacted-compatibility-test、ANALYTICS_LOG_COMPAT_AUTH_ORIGIN、ANALYTICS_LOG_COMPAT_SOURCE_FROM 配置隔离测试；无日期查询按明确认证的 PG 保留起点查询，覆盖不足、未知原始 ID、超时或过大结果明确拒绝。同步以后新行记录原始 site/source_id 及全部 common 类型原始 request ID；旧事实的缺失来源不可猜测。
+
+**尚非无损替换**：原仓库有意裁剪/脱敏 content、other 并归一化 site/source_id，旧备份无法还原任意 JSON、原始内容及未保留的身份。接口保持字段名称/类型，但明确 X-Analytics-Log-Detail: redacted，仅提供已有安全字段；不擅自解除脱敏、暴露任意上游私密字段。旧行必要时回放，必须拿真实调用结果验证字段和链路，确认业务接受脱敏细节，才可批准运管站将精确 request-id 请求路由到分析站；不代理无 request_id 的一般日志列表。当前不修改运管站日志调用地址或生产 Nginx。

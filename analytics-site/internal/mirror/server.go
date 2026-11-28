@@ -39,6 +39,7 @@ type Options struct {
 	Backup                                                      BackupConfig
  SelfRanking SelfRankingConfig
  Embed EmbedConfig
+ LogCompat LogCompatConfig
  RestoreControlDir string
 }
 
@@ -104,6 +105,7 @@ func ReadOptions() (Options, error) {
  o.SelfRanking,err=readSelfRankingConfig(o.Mode,o.Source.LocalSite)
  if err!=nil{return o,err}
  o.Embed,err=readEmbedConfig(o.InsecureHTTP);if err!=nil{return o,err}
+ o.LogCompat,err=readLogCompatConfig(o.Mode,o.Source.LocalSite);if err!=nil{return o,err}
 	return o, nil
 }
 
@@ -132,6 +134,7 @@ type Server struct {
 	backupMu    sync.Mutex
  jobs *QueryJobs
  selfRanking *selfRankingService
+ logCompat *selfRankingService
  selfStore *Store
  selfJobs *QueryJobs
 	mux          *http.ServeMux
@@ -158,6 +161,7 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
   s.selfStore,err=newCustomerReadLane(store,o.SelfRanking.Budget);if err!=nil{return nil,err}
   s.selfJobs=NewQueryJobs()
  }
+ if o.LogCompat.Enabled{var err error;s.logCompat,err=newSelfRankingService(o.LogCompat.Auth,o.Mode,o.Source);if err!=nil{return nil,err}}
  s.routes(assets)
 	return s, nil
 }
@@ -271,6 +275,7 @@ func (s *Server) routes(assets fs.FS) {
 	m := s.mux
  // Independent legacy user route; never use Portal administrator authentication.
  m.HandleFunc("GET /api/log/self/ranking",s.serveSelfRanking)
+ m.HandleFunc("GET /api/log/{$}",s.serveLogCompat)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "alive"}) })
 	m.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
