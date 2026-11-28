@@ -47,12 +47,18 @@ try{
  await refreshed
  await center.getByRole('button',{name:'刷新检测',exact:true}).waitFor()
  assert.equal(requests,2)
- // Default-disabled execution tab must expose guidance, not an action form.
+ // Default-enabled feature remains gated on secure authorization. Also test emergency disable.
  await page.route('**/api/analytics/v1/admin/pg-maintenance',async route=>{
   assert.equal(route.request().method(),'GET')
-  return route.fulfill({json:{enabled:false,hold:false,records:[]}})
+  return route.fulfill({json:{enabled:true,secure_entry_ready:false,hold:false,records:[]}})
  })
  await center.getByRole('button',{name:'停服维护执行',exact:true}).click()
+ await center.getByText('可用 · 执行需授权',{exact:true}).waitFor()
+ assert.ok(await center.getByRole('button',{name:'执行停服维护',exact:true}).isDisabled())
+ assert.ok(await center.getByLabel('目标 PG 主机',{exact:true}).isDisabled())
+ await page.unroute('**/api/analytics/v1/admin/pg-maintenance')
+ await page.route('**/api/analytics/v1/admin/pg-maintenance',route=>route.fulfill({json:{enabled:false,hold:false,records:[]}}))
+ await center.getByRole('button',{name:'刷新状态',exact:true}).click()
  await center.getByText('已禁用',{exact:true}).waitFor()
  assert.equal(await center.getByRole('button',{name:'执行停服维护',exact:true}).count(),0)
  assert.equal(writes,0)

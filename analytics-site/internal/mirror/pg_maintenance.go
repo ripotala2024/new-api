@@ -166,7 +166,7 @@ func(s *Server) runPGMaintenance(ctx context.Context,body pgMaintenanceRequest){
  // Never record driver messages, supplied credentials or query text.
  if e:=m.persist(next);e!=nil{m.ledger=next;m.broken=true}
  m.cancel();m.cancel=nil
- s.pgHealthLast=nil
+ s.pgHealthLast.Store(nil)
  s.syncer.mu.Lock();s.syncer.status.Running=false;s.syncer.status.Paused=true;s.syncer.mu.Unlock()
  s.backupMu.Unlock();s.pgHealthMu.Unlock()
  close(m.done)

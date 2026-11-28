@@ -10,7 +10,7 @@ type Logs={estimated_rows:number|null;total_bytes:number;table_bytes:number;inde
 type Index={table:string;name:string;method:string;valid:boolean;partial:boolean;keys:string[]|null;scans:number|null;size_bytes:number}
 type Indexes={total:number;items:Index[]}
 type Activity={full_visibility:boolean;other_clients:number;active_clients:number|null;open_transactions:number|null;idle_in_transaction:number|null;active_autovacuum:number|null;logs_conflicting_locks:number;logs_vacuum_running:boolean|null}
-type Report={checked_at:number;connected:boolean;source_site:string;source_identity?:string;error?:string;sections:{identity?:Section<Identity>;settings?:Section<Setting[]>;logs?:Section<Logs>;indexes?:Section<Indexes>;activity?:Section<Activity>}}
+type Report={checked_at:number;connected:boolean;refresh_deferred?:boolean;source_site:string;source_identity?:string;error?:string;sections:{identity?:Section<Identity>;settings?:Section<Setting[]>;logs?:Section<Logs>;indexes?:Section<Indexes>;activity?:Section<Activity>}}
 const stamp=(n:number|null|undefined)=>n!=null&&n>0?new Date(n*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'未记录 / 未知'
 const num=(v:number|null|undefined)=>v==null?'未知':v.toLocaleString('zh-CN',{maximumFractionDigits:2})
 const size=(v:number|null|undefined)=>v==null?'未知':formatBytes(v,true)
@@ -161,11 +161,12 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,toast,reload}
  return <div className="space-y-4" data-testid="pg-health-center">
   <Panel title="PostgreSQL 健康检查与维护" extra={<div className="flex items-center gap-2"><Badge>只读检测</Badge><Btn primary disabled={busy} onClick={refresh}>{busy?'检测中…':'刷新检测'}</Btn></div>}>
    <div className="space-y-3 p-5">
-    <div className="flex flex-wrap items-center gap-3 text-sm"><span>来源：<b>{report?.source_site||'待读取'}</b></span><span>数据库：<b>{identity?.database||'未知'}</b></span><span>版本：<b>{identity?.version||'未知'}</b></span>{identity&&state(identity.in_recovery===false,'主库','恢复中 / 备库')}{identity&&state(identity.read_only,'只读事务','非只读 · 异常')}{state(report?.connected,'连接正常','连接失败')}</div>
+    <div className="flex flex-wrap items-center gap-3 text-sm"><span>来源：<b>{report?.source_site||'待读取'}</b></span><span>数据库：<b>{identity?.database||'未知'}</b></span><span>版本：<b>{identity?.version||'未知'}</b></span>{identity&&state(identity.in_recovery===false,'主库','恢复中 / 备库')}{identity&&state(identity.read_only,'只读事务','非只读 · 异常')}{state(report?.refresh_deferred&&!report.checked_at?null:report?.connected,report?.refresh_deferred?'上次连接正常':'连接正常','连接失败')}</div>
     <div className="text-xs text-muted">最后检测：{stamp(report?.checked_at)} · 30 秒内复用同次检测结果。读取实际生效来源，不读取待重启的配置；只查询系统目录及统计视图，不扫描业务日志表。</div>
     {report?.source_identity&&<p className="break-all text-xs text-muted">来源绑定指纹：{report.source_identity}</p>}
     {error&&<p role="alert" className="rounded bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-    {report&&!report.connected&&<p role="alert" className="rounded bg-amber-50 p-3 text-xs text-amber-900">无法连接当前 PG，检查数据源 DSN、网络和凭据。以下状态不代表已满足。</p>}
+    {report?.refresh_deferred&&<p role="status" className="rounded bg-amber-50 p-3 text-xs text-amber-900">正在执行维护或其他检测，暂不发起新的 PG 查询。当前展示上次检测结果（如无则为未知），任务结束后可刷新。</p>}
+    {report&&!report.connected&&!report.refresh_deferred&&<p role="alert" className="rounded bg-amber-50 p-3 text-xs text-amber-900">无法连接当前 PG，检查数据源 DSN、网络和凭据。以下状态不代表已满足。</p>}
     {report?.connected&&Object.entries(report.sections).some(([,s])=>!s.ok)&&<p className="rounded bg-amber-50 p-3 text-xs text-amber-900">部分检测不可用：{Object.entries(report.sections).filter(([,s])=>!s.ok).map(([k])=>sectionName[k]||k).join('、')}。可能为权限、版本或超时问题。</p>}
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
      <Metric label="日志表估算行数" value={num(logs?.estimated_rows)} sub="目录估计，不运行 COUNT(*)"/>

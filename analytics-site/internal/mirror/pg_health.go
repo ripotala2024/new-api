@@ -20,6 +20,7 @@ type pgHealthSection struct {
 type pgHealthReport struct {
  CheckedAt int64 `json:"checked_at"`
  Connected bool `json:"connected"`
+ RefreshDeferred bool `json:"refresh_deferred,omitempty"`
  SourceSite string `json:"source_site"`
  SourceIdentity string `json:"source_identity,omitempty"`
  Error string `json:"error,omitempty"`
@@ -145,14 +146,23 @@ func(s *Server) pgHealth(w http.ResponseWriter,r *http.Request){
  if s.opt.Mode!="mirror"{fail(w,409,"PG_HEALTH_MIRROR_ONLY");return}
  // Do not add automatic polling or queue multiple probes against the source.
  // A short process-local cache also coalesces repeated operator refreshes.
- if !s.pgHealthMu.TryLock(){fail(w,429,"PG_HEALTH_CHECK_RUNNING");return}
+ if !s.pgHealthMu.TryLock(){
+  // During an exclusive maintenance task do not create competing PG
+  // connections. Return the last immutable report with its original time,
+  // or explicit unknown values if there has not been a successful probe.
+  if last:=s.pgHealthLast.Load();last!=nil{
+   copy:=*last;copy.RefreshDeferred=true;writeJSON(w,200,copy);return
+  }
+  writeJSON(w,200,&pgHealthReport{SourceSite:s.opt.Source.LocalSite,RefreshDeferred:true,Sections:map[string]pgHealthSection{}})
+  return
+ }
  defer s.pgHealthMu.Unlock()
- if last:=s.pgHealthLast;last!=nil&&time.Since(time.Unix(last.CheckedAt,0))<pgHealthTTL{
+ if last:=s.pgHealthLast.Load();last!=nil&&time.Since(time.Unix(last.CheckedAt,0))<pgHealthTTL{
   writeJSON(w,200,last);return
  }
  ctx,cancel:=context.WithTimeout(r.Context(),pgHealthTimeout);defer cancel()
  out:=collectPGHealth(ctx,s.opt.Source)
  // A navigation-aborted request should not poison the next actual visit.
- if r.Context().Err()==nil{s.pgHealthLast=out}
+ if r.Context().Err()==nil{s.pgHealthLast.Store(out)}
  writeJSON(w,200,out)
 }

@@ -27,7 +27,6 @@ func readPGMaintenanceConfig(get func(string)string,mode string,insecure bool)(c
   u,err:=url.Parse(c.Origin)
   if err!=nil||u==nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Path!=""||u.RawQuery!=""||u.ForceQuery||u.Fragment!=""{return c,errors.New("PG maintenance requires exact HTTPS origin")}
  }
- if raw=="1"&&mode!="mirror"{/* demo mode always remains read-only */}
  // Lack of HTTPS does not prevent startup or disable diagnostics; it fences writes.
  return c,nil
 }

@@ -51,7 +51,7 @@ export default function PGMaintenancePanel({status,report,api,reload,refreshHeal
  const secure=view?.secure_entry_ready===true&&!!view?.origin&&window.location.protocol==='https:'&&window.isSecureContext&&window.location.origin===view.origin
  const sync=status?.sync
  const paused=sync?.paused===true&&sync?.running===false&&!sync?.bulk_checkpoint&&!sync?.pg_maintenance_hold
- const sourceOK=report?.connected===true&&!!report?.source_identity&&report?.sections?.identity?.data?.in_recovery===false
+ const sourceOK=report?.connected===true&&!report?.refresh_deferred&&!!report?.source_identity&&report?.sections?.identity?.data?.in_recovery===false
  const ready=!!view?.enabled&&secure&&paused&&sourceOK&&!view?.hold&&!view?.audit_failed&&!busy&&!!user.trim()&&!!password&&!!host.trim()&&/^[1-9][0-9]{0,4}$/.test(port)&&Number(port)<=65535&&!!database.trim()&&/^[1-9][0-9]{0,19}$/.test(systemID)&&['test','production'].includes(environment)&&stopped&&backup&&space&&confirmation==='MAINTAIN '+site
  async function command(path:string,body:any){
   return api(path,{method:'POST',body:JSON.stringify(body)})

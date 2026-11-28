@@ -12,7 +12,7 @@
 - 活动：集群客户端活动、打开事务、活跃 autovacuum、logs 冲突锁和 VACUUM 进度的观测值。没有 pg_read_all_stats 可见性则相关统计为未知，不能据此判定停服。权限充足也只是瞬时观测。
 - New API 连接池、PG /dev/shm、PG 容器资源：现有 SQL 通道不能可靠判断，明确标记未检测，提供只读核验命令与 Kuboard 候选片段。不读取 K8s Secret。
 
-`GET /api/analytics/v1/admin/pg-health` 仅正式管理员可访问、仅 mirror 模式可使用；不接受任意 DSN 或 SQL。复用当前已配置的只读 Source，固定系统目录查询分别在 READ ONLY 事务执行，每段 SQL 1.5s statement_timeout / 2s context，总请求 12s，连接关闭与 rollback 另有短清理上限。无业务 COUNT、EXPLAIN ANALYZE、轮询或自动维护。单进程一次检查并缓存约30秒；超时、无权限或连接失败不能误显示健康。无外部执行代理及新增依赖。
+`GET /api/analytics/v1/admin/pg-health` 仅正式管理员可访问、仅 mirror 模式可使用；不接受任意 DSN 或 SQL。复用当前已配置的只读 Source，固定系统目录查询分别在 READ ONLY 事务执行，每段 SQL 1.5s statement_timeout / 2s context，总请求 12s，连接关闭与 rollback 另有短清理上限。无业务 COUNT、EXPLAIN ANALYZE、轮询或自动维护。单进程一次检查并缓存约30秒；执行维护或已有检测期间，返回带 refresh_deferred 标记的上次检测结果（没有缓存则显示未知），不占用维护 PG 会话。超时、无权限或连接失败不能误显示健康。无外部执行代理及新增依赖。
 
 ## 维护方案
 

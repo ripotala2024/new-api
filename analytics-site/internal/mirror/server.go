@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -144,7 +145,7 @@ type Server struct {
 	lastStorage StorageInfo
 	backupMu    sync.Mutex
  pgHealthMu sync.Mutex
- pgHealthLast *pgHealthReport
+ pgHealthLast atomic.Pointer[pgHealthReport]
  pgMaint *pgMaintenance
  jobs *QueryJobs
  selfRanking *selfRankingService

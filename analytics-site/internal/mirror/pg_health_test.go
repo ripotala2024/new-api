@@ -27,9 +27,11 @@ func TestPGHealthAdminOnlyAndDemoFence(t *testing.T){
  s.opt.Mode="mirror"
  s.pgHealthMu.Lock()
  w:=req(admin);s.pgHealthMu.Unlock()
- if w.Code!=429{t.Fatalf("concurrent health check: %d",w.Code)}
+ if w.Code!=200||!strings.Contains(w.Body.String(),`"refresh_deferred":true`)||!strings.Contains(w.Body.String(),`"checked_at":0`){t.Fatalf("concurrent health check: %d %s",w.Code,w.Body.String())}
  // No external connection needed to exercise cache and response contract.
- s.pgHealthLast=&pgHealthReport{CheckedAt:time.Now().Unix(),Connected:true,SourceSite:"fixture",Sections:map[string]pgHealthSection{"identity":{OK:true,Data:json.RawMessage(`{"read_only":true}`)}}}
+ s.pgHealthLast.Store(&pgHealthReport{CheckedAt:time.Now().Unix(),Connected:true,SourceSite:"fixture",Sections:map[string]pgHealthSection{"identity":{OK:true,Data:json.RawMessage(`{"read_only":true}`)}}})
+ s.pgHealthMu.Lock();w=req(admin);s.pgHealthMu.Unlock()
+ if w.Code!=200||!strings.Contains(w.Body.String(),`"refresh_deferred":true`)||!strings.Contains(w.Body.String(),`"read_only":true`){t.Fatalf("busy health cache %d %s",w.Code,w.Body.String())}
  w=req(admin)
  if w.Code!=200||!strings.Contains(w.Body.String(),"\"read_only\":true")||w.Header().Get("Cache-Control")!="no-store"{t.Fatalf("cached health: %d %s",w.Code,w.Body.String())}
 }
