@@ -11,10 +11,12 @@ import (
 var (
 	errAnalyticsBillFuturePeriod = errors.New("bill period starts in the future")
 	errAnalyticsBillConfirmationRequired = errors.New("bill period is incomplete for the selected snapshot")
+	errAnalyticsBillPreflightStale = errors.New("bill preflight is stale")
 )
 
 type analyticsBillHTTPRequest struct {
 	SnapshotID string `json:"snapshot_id"`
+	ScopeHash string `json:"scope_hash,omitempty"`
 	StartDate string `json:"start_date"`
 	EndDate   string `json:"end_date"`
 	UserID    int64  `json:"user_id,omitempty"`
@@ -74,6 +76,8 @@ func writeAnalyticsBillError(w http.ResponseWriter, err error, preflight *Analyt
 		fail(w, http.StatusNotFound, "BILL_NOT_FOUND")
 	case errors.Is(err, errAnalyticsBillFuturePeriod):
 		fail(w, http.StatusConflict, "BILL_FUTURE_PERIOD")
+	case errors.Is(err, errAnalyticsBillPreflightStale):
+		fail(w, http.StatusConflict, "BILL_PREFLIGHT_STALE")
 	case errors.Is(err, errAnalyticsBillConfirmationRequired), errors.Is(err, ErrAnalyticsBillIncomplete):
 		if preflight != nil {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "BILL_CONFIRMATION_REQUIRED", "preflight": preflight})
@@ -104,6 +108,10 @@ func (s *Server) createBill(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := validateAnalyticsBillConfirmation(scope, preflight, body.Confirm); err != nil {
 		writeAnalyticsBillError(w, err, &preflight)
+		return
+	}
+	if body.Confirm && (strings.TrimSpace(body.ScopeHash) == "" || body.ScopeHash != preflight.ScopeHash) {
+		writeAnalyticsBillError(w, errAnalyticsBillPreflightStale, &preflight)
 		return
 	}
 	job, reused, err := s.billService.CreateOrReuse(scope)
