@@ -1,5 +1,6 @@
 import React,{useState,useEffect,useRef} from 'react'
 import DateRangePicker from './DateRangePicker'
+import SelfIdentityCheck from './SelfIdentityCheck'
 import {formatBytes,formatCPUQuota} from './ResourceDiagnostics'
 
 const kinds=['使用日志','登录日志','绘图日志','任务日志']
@@ -14,7 +15,7 @@ const fieldClass='w-full rounded-lg border border-line bg-white px-3 py-2.5 text
 
 type Budget={memory_mb:number;threads:number;spill_mb:number}
 type Job={id:string;state:string;from:number;to:number;batch_size:number;effective_batch_size?:number;budget?:Budget;phase?:string;rank_day?:string;rank_days_remaining?:number;retries?:number;started:number;finished:number;kind:string;completed_kinds:number;kind_rows:number[];rows:number;pages:number;cursor_unix:number;rows_per_second:number;last_page_at:number;error?:string}
-export default function BulkImportPanel({status,reload,post,reportError,toast,Modal,Btn,Badge}:any){
+export default function BulkImportPanel({status,reload,api,post,reportError,toast,Modal,Btn,Badge}:any){
  const [from,setFrom]=useState(()=>localDate(-30)),[to,setTo]=useState(()=>localDate())
  const [batch,setBatch]=useState('5000'),[confirm,setConfirm]=useState<'start'|'resume'|'stop'|null>(null),[ack,setAck]=useState(false)
  const [pending,setPending]=useState(false),[localJob,setLocalJob]=useState<Job|null>(null),[now,setNow]=useState(()=>Math.floor(Date.now()/1000))
@@ -83,6 +84,7 @@ export default function BulkImportPanel({status,reload,post,reportError,toast,Mo
     <div className="flex flex-wrap gap-2">{checkpoint&&<Btn primary disabled={!canResume} onClick={()=>{setAck(false);setConfirm('resume')}}>从断点继续</Btn>}<Btn primary={!checkpoint} icon="database" disabled={!eligible} onClick={()=>{setAck(false);setConfirm('start')}}>{checkpoint?'从头重新导入':'开始批量导入'}</Btn></div>
    </div>
    {rangeError&&<p className="text-xs text-rose-700">{rangeError}</p>}
+   <SelfIdentityCheck from={from} to={to} status={status} api={api} post={post} disabled={!valid||active||pending||status?.mode!=='mirror'||!sync.paused||sync.running||!!checkpoint} Btn={Btn} Badge={Badge}/>
    {checkpoint&&<div className="rounded-lg bg-teal-50 px-3 py-2 text-xs text-teal-800" data-testid="bulk-checkpoint">持久化断点：{dateAt(checkpoint.from)} 至 {dateAt(checkpoint.to)}（不含），已提交 {fmt(checkpoint.rows)} 行 / {fmt(checkpoint.pages)} 批。继续将沿用原日期范围，不重扫已提交批次；可调整本次资源和批次上限。</div>}
    {!active&&status?.mode==='mirror'&&(!sync.paused||sync.running)&&<p className="text-xs text-muted">{sync.paused?'等待当前同步轮次结束后即可导入。':'请使用上方「暂停同步」按钮，确认维护窗口后再开始。'}</p>}
    {status?.mode!=='mirror'&&<p className="text-xs text-muted">演示模式不支持历史批量导入。</p>}

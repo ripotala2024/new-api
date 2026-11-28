@@ -38,6 +38,7 @@ type Syncer struct{
 	bulkBudget EngineBudget
 	bulkCheckpoint *BulkCheckpoint
  derivedRebuilding bool
+ identityChecking bool
 }
 func NewSyncer(store *Store,source Source,cfg config.Config,historyDays int)*Syncer{
 	s:=&Syncer{Store:store,Source:source,cfg:cfg,HistoryDays:historyDays,trigger:make(chan struct{},1)};s.loadRuns()
@@ -67,7 +68,7 @@ func (s *Syncer) Pause(p bool){s.mu.Lock();s.status.Paused=p;s.mu.Unlock()}
 // Resume cannot release maintenance mode while a bulk job is active.
 func (s *Syncer) Resume() bool {
 	s.mu.Lock(); defer s.mu.Unlock()
-	if s.bulkCancel != nil || s.derivedRebuilding { return false }
+	if s.bulkCancel != nil || s.derivedRebuilding || s.identityChecking { return false }
 	s.status.Paused = false
 	return true
 }

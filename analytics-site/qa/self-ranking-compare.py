@@ -101,7 +101,7 @@ def sorted_quota(rows):
     if any(a["quota"] < b["quota"] for a,b in zip(rows, rows[1:])):
         fail("quota order not descending")
 
-def get_all_pages(base, params, headers, args):
+def get_all_pages(base, params, headers, args, require_snapshot=False):
     rows, durations, snaps = [], [], set()
     page = 1
     total = None
@@ -109,6 +109,8 @@ def get_all_pages(base, params, headers, args):
         obj, elapsed, snapshot = fetch(base, dict(params, page=page,
                     page_size=args.page_size), headers, args.timeout)
         durations.append(elapsed)
+        if require_snapshot and not snapshot:
+            fail("new endpoint missing snapshot header")
         if snapshot: snaps.add(snapshot)
         pg = obj.get("pagination")
         if not isinstance(pg, dict):
@@ -139,14 +141,25 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--old", type=origin, required=True)
     ap.add_argument("--new", type=origin, required=True)
-    ap.add_argument("--date", type=dt.date.fromisoformat, required=True)
+    ap.add_argument("--date", type=dt.date.fromisoformat, help="one completed Shanghai calendar day")
+    ap.add_argument("--from-date", type=dt.date.fromisoformat, help="inclusive Shanghai start date")
+    ap.add_argument("--to-date", type=dt.date.fromisoformat, help="exclusive Shanghai end date")
     ap.add_argument("--ack", choices=["isolated-test"], required=True)
     ap.add_argument("--page-size", type=int, default=50, choices=range(1,101), metavar="1..100")
     ap.add_argument("--max-pages", type=int, default=100)
     ap.add_argument("--timeout", type=int, default=35)
     args=ap.parse_args()
-    if args.date >= dt.date.today() or not 1 <= args.max_pages <= 1000 or not 1 <= args.timeout <= 90:
-        ap.error("use a completed day and bounded timeout/page count")
+    if args.date and not (args.from_date or args.to_date):
+        start, end = args.date, args.date + dt.timedelta(days=1)
+    elif not args.date and args.from_date and args.to_date:
+        start, end = args.from_date, args.to_date
+    else:
+        ap.error("use --date or both --from-date and --to-date (exclusive)")
+    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+    if end > today or not 1 <= (end-start).days <= 365 or not 1 <= args.max_pages <= 1000 or not 1 <= args.timeout <= 90:
+        ap.error("use 1..365 completed Shanghai days and bounded timeout/page count")
+    if args.old == args.new:
+        ap.error("old and new comparison origins must differ")
     uid=os.environ.get("ANALYTICS_COMPARE_USER_ID","")
     auth=os.environ.get("ANALYTICS_COMPARE_AUTHORIZATION","")
     cookie=os.environ.get("ANALYTICS_COMPARE_COOKIE","")
@@ -155,22 +168,32 @@ def main():
     headers={"New-Api-User":uid,"Accept":"application/json"}
     if auth: headers["Authorization"]=auth
     if cookie: headers["Cookie"]=cookie
-    day=args.date.isoformat()
+    first=start.isoformat()
+    last=(end-dt.timedelta(days=1)).isoformat()
     report=[]
+    reference_snapshot=None
     for scope,models in [("token",False),("token",True),("group",False),("model",False)]:
-        item={"scope":scope,"include_models":models}
+        item={"scope":scope,"include_models":models,"from_date":first,"to_date":end.isoformat()}
         try:
-            params={"scope":scope,"period":"custom","start_date":day,
-                    "end_date":day,"include_models":str(models).lower()}
+            params={"scope":scope,"period":"custom","start_date":first,
+                    "end_date":last,"include_models":str(models).lower()}
             old,old_ms,_=fetch(args.old,dict(params,limit=0),headers,args.timeout)
             new,new_ms,snapshot=fetch(args.new,dict(params,limit=0),headers,args.timeout)
+            if not snapshot:
+                fail("new endpoint missing snapshot header")
+            if reference_snapshot is None:
+                reference_snapshot=snapshot
+            elif snapshot != reference_snapshot:
+                fail("new snapshot changed between comparison scopes")
             if set(old)!=set(new) or (old["data"] is None)!=(new["data"] is None):
                 fail("top-level response/null mismatch")
             old_rows,new_rows=old["data"] or [],new["data"] or []
             sorted_quota(old_rows);sorted_quota(new_rows)
             equal_rows(old_rows,new_rows)
             old_pages,old_page_ms,_=get_all_pages(args.old,params,headers,args)
-            new_pages,new_page_ms,snaps=get_all_pages(args.new,params,headers,args)
+            new_pages,new_page_ms,snaps=get_all_pages(args.new,params,headers,args,require_snapshot=True)
+            if snaps != {snapshot}:
+                fail("new snapshot changed during pagination")
             equal_rows(old_pages,new_pages)
             equal_rows(old_rows,old_pages);equal_rows(new_rows,new_pages)
             item.update(ok=True,groups=len(new_rows),old_unlimited_ms=old_ms,new_unlimited_ms=new_ms,
