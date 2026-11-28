@@ -32,7 +32,7 @@ export function presetRange(preset:string,anchor?:number,dateOnly=false):DateRan
  const epoch=Number.isFinite(anchor)&&Number(anchor)>0?Math.floor(Number(anchor)):Math.floor(Date.now()/1000)
  const now=shanghaiValue(epoch),today=now.slice(0,10)
  const weekday=new Date(today+'T00:00:00Z').getUTCDay()
- const start=preset==='yesterday'?dayShift(today,-1):preset==='7d'?dayShift(today,-6):preset==='30d'?dayShift(today,-29):preset==='week'?dayShift(today,-((weekday+6)%7)):preset==='month'?today.slice(0,7)+'-01':today
+ const start=preset==='yesterday'?dayShift(today,-1):preset==='7d'?dayShift(today,-6):preset==='30d'?dayShift(today,-29):preset==='60d'?dayShift(today,-59):preset==='week'?dayShift(today,-((weekday+6)%7)):preset==='month'?today.slice(0,7)+'-01':today
  if(dateOnly)return {start,end:preset==='yesterday'?today:dayShift(today,1)}
  return {start:start+'T00:00:00',end:preset==='yesterday'?today+'T00:00:00':now}
 }

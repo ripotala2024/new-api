@@ -308,6 +308,7 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("POST "+apiPrefix+"/admin/backup", s.auth(s.backupCreate))
 	m.HandleFunc("POST "+apiPrefix+"/admin/backup/verify", s.auth(s.backupVerify))
 	m.HandleFunc("POST "+apiPrefix+"/queries", s.auth(s.createQuery))
+ m.HandleFunc("GET "+apiPrefix+"/filter-options",s.auth(s.filterSuggestions))
 	m.HandleFunc("GET "+apiPrefix+"/queries/{id}/{operation}", s.auth(s.query))
 	m.HandleFunc("POST "+apiPrefix+"/admin/sync", s.auth(s.syncAction))
 	m.HandleFunc("PUT "+apiPrefix+"/admin/settings", s.auth(s.settings))

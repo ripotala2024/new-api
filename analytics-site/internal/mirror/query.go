@@ -39,6 +39,7 @@ func Resolve(m Manifest,r QueryRequest)(Query,error){
  case "yesterday":q.Start=midnight-86400;q.End=midnight
  case "7d":q.Start=midnight-6*86400;q.End=m.DataAsOf
  case "30d":q.Start=midnight-29*86400;q.End=m.DataAsOf
+ case "60d":q.Start=midnight-59*86400;q.End=m.DataAsOf
  case "", "custom":
  default:return Query{},errors.New("invalid preset")
  }
