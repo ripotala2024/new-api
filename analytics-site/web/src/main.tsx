@@ -214,6 +214,7 @@ function App(){
  const seq=useRef(0),active=useRef(false),initialized=useRef(false),detailSeq=useRef(0),statusSeq=useRef(0)
  const [queryJob,setQueryJob]=useState<Obj|null>(null)
  const queryWaiter=useRef<AbortController|null>(null)
+ const logRequest=useRef<AbortController|null>(null)
  const countWaiter=useRef<AbortController|null>(null)
  const [logTotal,setLogTotal]=useState<number|null>(null),[counting,setCounting]=useState(false)
  function releaseCount(){const c=countWaiter.current;countWaiter.current=null;c?.abort();setCounting(false)}
@@ -226,7 +227,13 @@ function App(){
   }catch(e:any){if(countWaiter.current===controller)reportError(e.message)}
   finally{if(countWaiter.current===controller){countWaiter.current=null;setCounting(false)}}
  }
- function releaseQuery(){const c=queryWaiter.current;queryWaiter.current=null;c?.abort()}
+ function releaseQuery(){const c=queryWaiter.current;queryWaiter.current=null;c?.abort();const l=logRequest.current;logRequest.current=null;l?.abort()}
+ async function fetchLogPage(path:string,ticket:number){
+  if(ticket!==seq.current)return null
+  const controller=new AbortController();logRequest.current?.abort();logRequest.current=controller
+  try{return await api(path,{signal:controller.signal})}
+  finally{if(logRequest.current===controller)logRequest.current=null}
+ }
  useEffect(()=>{
   const leave=()=>{seq.current++;releaseQuery();releaseCount()}
   const restore=(event:PageTransitionEvent)=>{if(event.persisted){setBusy(false);setQueryJob(null)}}
@@ -259,7 +266,7 @@ function App(){
    if(ticket!==seq.current)return
    setQuery(q)
    const operation=target==='overview'?'statistics':target==='rank'?'rankings':'logs'
-   const result=target==='logs'?await api('/queries/'+q.query_id+'/'+operation+'?include_total=0&limit='+pageSize):await runQueryJob(q,operation,ticket)
+   const result=target==='logs'?await fetchLogPage('/queries/'+q.query_id+'/'+operation+'?include_total=0&limit='+pageSize,ticket):await runQueryJob(q,operation,ticket)
    if(ticket!==seq.current)return
    if(target==='rank'){setData(result.data);setRankPage(result.data[dim]||null)}
    else setData(result.data)
@@ -274,7 +281,7 @@ function App(){
  function switchCat(cat:string){setCategory(cat);setFilters({});execute('logs',cat,{filters:{}})}
  async function logPage(nextStack:string[],size=pageSize){
   if(!query)return;setBusy(true);setError('');const ticket=++seq.current;releaseQuery();releaseCount()
-  try{const r=await api('/queries/'+query.query_id+'/logs?include_total=0&limit='+size+'&cursor='+encodeURIComponent(nextStack[nextStack.length-1]||''));if(ticket===seq.current){setData(r.data);setCursorStack(nextStack)}}catch(e:any){if(ticket===seq.current)reportError(e.message)}finally{if(ticket===seq.current)setBusy(false)}
+  try{const r=await fetchLogPage('/queries/'+query.query_id+'/logs?include_total=0&limit='+size+'&cursor='+encodeURIComponent(nextStack[nextStack.length-1]||''),ticket);if(ticket===seq.current){setData(r.data);setCursorStack(nextStack)}}catch(e:any){if(ticket===seq.current)reportError(e.message)}finally{if(ticket===seq.current)setBusy(false)}
  }
  async function rankLoad(d:string,offset=0,token?:number){
   if(!query)return;setBusy(true);setQueryJob(null);setError('');const ticket=++seq.current;releaseQuery()

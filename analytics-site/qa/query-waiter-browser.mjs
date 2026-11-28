@@ -61,6 +61,54 @@ try{
  await eventually(()=>started.some(j=>j.operation==='log-count'))
  await page.getByRole('button',{name:'取消统计',exact:true}).click()
  await eventually(()=>released.some(v=>v.id===started.find(j=>j.operation==='log-count').id))
+ // Observe the actual browser fetch signal, not just ignored responses.
+ await page.evaluate(()=>{
+  const original=window.fetch.bind(window)
+  const w=window
+  w.__logRequests=[]
+  window.fetch=(input,init)=>{
+   const url=typeof input==='string'?input:input.url
+   if(/\/queries\/[^/]+\/logs\?/.test(url)){
+    const record={url,hasSignal:!!init?.signal,aborted:false}
+    w.__logRequests.push(record)
+    return new Promise((resolve,reject)=>{
+     const signal=init?.signal
+     const abort=()=>{record.aborted=true;reject(new DOMException('Aborted','AbortError'))}
+     if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true})
+    })
+   }
+   return original(input,init)
+  }
+ })
+ await page.getByRole('button',{name:'分类排行',exact:true}).click()
+ await page.getByRole('button',{name:'日志查询',exact:true}).click()
+ await page.waitForFunction(()=>window.__logRequests.length===1)
+ await page.getByRole('button',{name:'分类排行',exact:true}).click()
+ await page.waitForFunction(()=>window.__logRequests[0].hasSignal&&window.__logRequests[0].aborted)
+ // Restore a real first page, then hold a subsequent page-size request.
+ await page.reload()
+ hold=false
+ await page.getByRole('button',{name:'日志查询',exact:true}).click()
+ await page.getByRole('button',{name:'统计总数',exact:true}).waitFor()
+ await page.evaluate(()=>{
+  const original=window.fetch.bind(window)
+  window.__pageRequests=[]
+  window.fetch=(input,init)=>{
+   const url=typeof input==='string'?input:input.url
+   if(/\/queries\/[^/]+\/logs\?/.test(url)){
+    const record={hasSignal:!!init?.signal,aborted:false};window.__pageRequests.push(record)
+    return new Promise((resolve,reject)=>{
+     const abort=()=>{record.aborted=true;reject(new DOMException('Aborted','AbortError'))}
+     if(init?.signal?.aborted)abort();else init?.signal?.addEventListener('abort',abort,{once:true})
+    })
+   }
+   return original(input,init)
+  }
+ })
+ await page.locator('footer select').selectOption('20')
+ await page.waitForFunction(()=>window.__pageRequests.length===1)
+ await page.getByRole('button',{name:'分类排行',exact:true}).click()
+ await page.waitForFunction(()=>window.__pageRequests[0].hasSignal&&window.__pageRequests[0].aborted)
  // Use exact binary capacities in the API fixture so the unit contract is
  // independent of the runner filesystem size and concurrent writes.
  await page.route('**/api/analytics/v1/status',async route=>{
