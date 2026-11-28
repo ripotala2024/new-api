@@ -115,14 +115,20 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	}
 	manifest, err := r.store.Version(job.Scope.SnapshotID)
 	if err != nil {
-		return err
+		return r.fail(job.ID, err)
 	}
 	if manifest.ID != job.Scope.SnapshotID {
-		return ErrAnalyticsBillUnavailable
+		return r.fail(job.ID, ErrAnalyticsBillUnavailable)
 	}
 	start, end, err := analyticsBillPeriod(job.Scope.StartDate, job.Scope.EndDate)
 	if err != nil {
-		return err
+		return r.fail(job.ID, err)
+	}
+	if !job.Scope.AllowIncomplete {
+		if manifest.CoverageStart <= 0 || manifest.DataAsOf <= 0 ||
+			start < manifest.CoverageStart || end > manifest.DataAsOf {
+			return r.fail(job.ID, ErrAnalyticsBillIncomplete)
+		}
 	}
 	if err := r.jobs.SetProgress(job.ID, "starting", 0, 0, ""); err != nil {
 		return err
