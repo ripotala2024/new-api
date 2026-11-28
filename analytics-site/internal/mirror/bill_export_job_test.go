@@ -4,7 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"testing"
+	"testing"\n\t"time"
 )
 
 func testAnalyticsBillScope() AnalyticsBillScope {
@@ -111,5 +111,53 @@ func TestAnalyticsBillJobStoreAtomicRecovery(t *testing.T) {
 	}
 	if got.State != analyticsBillStateRunning || got.Phase != "extracting" || got.Rows != 7 || got.Quota != 1234 || got.CurrentDate != "2026-11-01" {
 		t.Fatalf("reloaded job mismatch: %#v", got)
+	}
+}
+
+
+func TestAnalyticsBillPeriodInclusiveEnd(t *testing.T) {
+	start, end, err := analyticsBillPeriod("2026-11-01", "2026-11-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start.Format("2006-01-02") != "2026-11-01" || end.Format("2006-01-02") != "2026-12-01" {
+		t.Fatalf("unexpected period: %s..%s", start.Format(time.DateOnly), end.Format(time.DateOnly))
+	}
+	if _, _, err := analyticsBillPeriod("2026-12-01", "2026-11-30"); !errors.Is(err, ErrAnalyticsBillInvalid) {
+		t.Fatalf("expected invalid reverse period, got %v", err)
+	}
+}
+
+func TestAnalyticsBillFileWriterDigestAndBudget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "detail.csv")
+	writer, err := newAnalyticsBillFileWriter(path, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte("!")); err == nil {
+		t.Fatal("expected disk budget error")
+	}
+	if err := writer.file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(path)
+
+	writer, err = newAnalyticsBillFileWriter(path, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const body = "hello"
+	if _, err := writer.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	bytes, digest, err := writer.finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes != int64(len(body)) || digest != digestBytes([]byte(body)) {
+		t.Fatalf("unexpected artifact metadata bytes=%d digest=%s", bytes, digest)
 	}
 }
