@@ -59,9 +59,15 @@ func analyticsBillEstimate(rows int64) AnalyticsBillEstimate {
 	}
 	seconds := int64(1)
 	if bytes > 0 {
-		seconds = (bytes + (8<<20) - 1) / (8 << 20)
+		seconds = bytes / (8 << 20)
+		if bytes%(8<<20) != 0 {
+			seconds++
+		}
 	}
-	rowSeconds := (rows + 49999) / 50000
+	rowSeconds := rows / 50000
+	if rows%50000 != 0 {
+		rowSeconds++
+	}
 	if rowSeconds > seconds {
 		seconds = rowSeconds
 	}
