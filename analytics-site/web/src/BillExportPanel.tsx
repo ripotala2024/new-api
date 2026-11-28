@@ -18,10 +18,17 @@ function shanghaiDate(epoch:number|undefined):string{
  return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value))
 }
 
-function previousDate(value:string):string{
+function previousMonthStart(value:string):string{
  const date=new Date(value+'T00:00:00+08:00')
- date.setUTCDate(date.getUTCDate()-6)
- return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(date)
+ const year=date.getUTCFullYear()
+ const month=date.getUTCMonth()
+ return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.UTC(year,month-1,1,0,0,0)))
+}
+function previousMonthEnd(value:string):string{
+ const date=new Date(value+'T00:00:00+08:00')
+ const year=date.getUTCFullYear()
+ const month=date.getUTCMonth()
+ return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.UTC(year,month,0,0,0,0)))
 }
 
 function displayQuota(value:any):string{
@@ -32,8 +39,8 @@ function displayQuota(value:any):string{
 export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportError,toast}:Props){
  const snapshot=status?.snapshot||{}
  const latest=shanghaiDate(snapshot.data_as_of)
- const [start,setStart]=useState(()=>previousDate(latest))
- const [end,setEnd]=useState(latest)
+ const [start,setStart]=useState(()=>previousMonthStart(latest))
+ const [end,setEnd]=useState(()=>previousMonthEnd(latest))
  const [userID,setUserID]=useState('')
  const [tokenID,setTokenID]=useState('')
  const [group,setGroup]=useState('')
@@ -87,7 +94,7 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportE
   if(!preflight){await runPreflight();return}
   setBusy(true)
   try{
-   const result=await post('/bills',{...request,confirm:allowIncomplete})
+   const result=await post('/bills',{...request,scope_hash:preflight.scope_hash,confirm:allowIncomplete})
    const next=result.job||result
    setJob(next)
    setItems(current=>[next,...current.filter(item=>item.id!==next.id)])
@@ -124,7 +131,7 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportE
    </div>
    <div className='flex flex-wrap items-center justify-between gap-3 border-t border-line bg-slate-50 px-5 py-4'>
     <p className='text-xs text-muted'>快照：<span className='font-mono'>{snapshot.snapshot_id||'尚未同步'}</span> · 北京时间 · 左闭右开</p>
-    <div className='flex flex-wrap gap-2'><Btn onClick={runPreflight} disabled={busy||!snapshot.snapshot_id}>预检查</Btn><Btn primary onClick={()=>createBill(confirm)} disabled={busy||!preflight}>创建账单</Btn></div>
+    <div className='flex flex-wrap gap-2'><Btn onClick={runPreflight} disabled={busy||!snapshot.snapshot_id}>预检查</Btn><Btn primary onClick={()=>createBill(confirm)} disabled={busy||!preflight||Boolean(preflight.incomplete)}>创建账单</Btn></div>
    </div>
   </Panel>
   {preflight&&<Panel title='预检查结果' extra={<Badge tone={preflight.incomplete?'warn':'good'}>{preflight.incomplete?'需要确认':'可直接创建'}</Badge>}>
