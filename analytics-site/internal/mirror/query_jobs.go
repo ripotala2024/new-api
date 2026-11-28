@@ -246,6 +246,13 @@ func(r queryJobRequest) shape()string{
  token:="";if r.TokenID>0{token=strconv.FormatInt(r.TokenID,10)}
  return r.Operation+":"+r.Dimension+":"+strconv.Itoa(r.Limit)+":"+strconv.Itoa(r.Offset)+":"+token
 }
+func cacheableQueryOperation(op string)bool{return op=="statistics"||op=="rankings"||op=="ranking"||op=="log-count"}
+func completedCacheJob(operation,snapshot string,result json.RawMessage)QueryJob{
+ var token [16]byte
+ _,_ = rand.Read(token[:])
+ now:=time.Now().Unix()
+ return QueryJob{ID:"cache-"+hex.EncodeToString(token[:]),Operation:operation,SnapshotID:snapshot,State:"success",Phase:"done",Started:now,Finished:now,Result:result}
+}
 func(s *Server) computeJob(ctx context.Context,m Manifest,q Query,r queryJobRequest)(json.RawMessage,error){
  return s.cache.getDirect(ctx,q,r.shape(),func(work context.Context)(any,error){
   // Do not run a cold multi-day query in parallel with an active history
@@ -272,6 +279,15 @@ func(s *Server) startQueryJob(w http.ResponseWriter,r *http.Request){
  if decode(w,r,&req)!=nil||req.validate()!=nil{fail(w,400,"INVALID_QUERY_JOB");return}
  q,m,e:=s.lookup(req.QueryID);if e!=nil{fail(w,409,e.Error());return}
  if req.Operation!="log-count"&&q.Category!="common"{fail(w,400,"INVALID_QUERY_JOB");return}
+ // A warm result is already complete work.  Resolve it before entering the
+ // bounded QueryJobs queue; otherwise a cache hit still waits behind a warm
+ // task or another DuckDB query and defeats prewarming's purpose.
+ if cacheableQueryOperation(req.Operation){
+  if result,ok,e:=s.cache.getCached(r.Context(),q,req.shape());e==nil&&ok{
+   writeJSON(w,200,completedCacheJob(req.Operation,m.ID,result))
+   return
+  }
+ }
  job,e:=s.jobs.StartWaiting(s.jobContext,s.cache.key(q,req.shape()),req.Operation,m.ID,5*time.Minute,func(ctx context.Context)(json.RawMessage,error){return s.computeJob(ctx,m,q,req)})
  if e!=nil{fail(w,429,"QUERY_QUEUE_FULL");return};writeJSON(w,202,job)
 }
