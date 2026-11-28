@@ -23,6 +23,21 @@
 
 功能默认可用（mirror 模式），不需要额外启用开关；查看诊断无需维护凭据。执行仍必须独立授权、核验目标及安全入口。部署侧可用 ANALYTICS_PG_MAINTENANCE_ENABLED=0 紧急关闭执行。先在独立可丢弃 PG 中验证写入路径；正式使用时配置实际 HTTPS 管理来源：
 
+### 交接给同事时的最短配置路径
+
+先区分两件事：**普通诊断**只需要 mirror 模式已经连上当前只读 Source；**在线执行**才需要部署侧的四个开关。四项都在部署配置中改（Compose 的 `.env`、K8s ConfigMap/Secret 或等价的发布系统），在页面的“系统设置”里只能查看“部署锁定”状态，不能在线改写：
+
+| 部署项 | 推荐值 / 规则 | 修改后 |
+| --- | --- | --- |
+| `ANALYTICS_PG_MAINTENANCE_ENABLED` | `1`；紧急停用执行改为 `0` | 重启 analytics-site |
+| `ANALYTICS_PG_MAINTENANCE_ORIGIN` | 与同事实际访问页面的 `https://域名:端口` 完全一致，不带路径和结尾 `/` | 重启 analytics-site |
+| `ANALYTICS_PG_MAINTENANCE_TRANSPORT` | 默认 `verify-full`；只有已审批的可信隔离私网才用 `trusted-private-network` | 重启 analytics-site |
+| `ANALYTICS_INSECURE_HTTP` | 在线维护必须为 `0`，并由受信 HTTPS 入口转发 `X-Forwarded-Proto=https` | 重启 analytics-site |
+
+同时确认启动前提 `ANALYTICS_MODE=mirror`、`ANALYTICS_MIRROR_ACK=isolated-readonly` 和当前只读 PG DSN 已配置。四项部署变量不会保存本次维护的目标或密码。每次执行时，维护页面单独输入实际的目标环境、主机、端口、数据库、独立核对的 `system_identifier`、一次性维护账号和密码；这些值不应写入 `.env`、ConfigMap、Secret 或维护审计文件。
+
+如果页面显示“可查看诊断，但不能提交维护凭据”，通常表示 Origin 未配置、Origin 与当前浏览器地址不一致、仍在 HTTP，或 `ANALYTICS_INSECURE_HTTP=1`。按上表修改并重启后，再从完全相同的 HTTPS Origin 打开页面。配置和服务重启期间不要删除旧的维护锁；未核验任务会继续保持暂停。
+
 ```dotenv
 ANALYTICS_PG_MAINTENANCE_ORIGIN=https://analytics.example.invalid
 ANALYTICS_PG_MAINTENANCE_TRANSPORT=verify-full
