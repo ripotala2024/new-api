@@ -176,7 +176,8 @@ func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
 func(s *Server) runPGMaintenance(ctx context.Context,body pgMaintenanceRequest){
  m:=s.pgMaint
  s.jobs.stopWarm()
- err:=s.executePGMaintenance(ctx,body)
+ err:=s.executePGMaintenance(ctx,&body)
+ body.Password="";body.User=""
  // executePGMaintenance has returned and closed its dedicated connection.
  // A canceled/disconnected backend may still be unwinding; the hold survives.
  m.mu.Lock()

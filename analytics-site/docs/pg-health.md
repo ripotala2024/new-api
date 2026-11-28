@@ -1,4 +1,4 @@
-# PG 健康检查与维护（第一阶段）
+# PG 健康检查与维护（诊断及受控执行）
 
 ## 定位
 在 analytics-site 的系统设置下新增 PG 健康与维护 TAB。基于原维护脚本和 [镜像报告](../../docs/maintenance/2026-11-27-PG维护测试报告与检修手册.md)，保留“已验证措施”与“候选参数”区别。不是新的 PG 管理员服务，不改变现有只读同步身份，不自动停服、提权、执行任意 SQL、修改 New API/Nginx/K3s。
@@ -16,12 +16,35 @@
 
 ## 维护方案
 
-镜像已验证：限速（成本节流而非物理 IO）普通 VACUUM public.logs 与定向 ANALYZE public.logs(request_id)。页面提供原有 verified-maintenance.sh 预检命令、单独 SQL、证据边界及人工停服确认指引。真实执行建议优先使用已验证脚本；不在 Portal 内运行写 SQL。
+镜像已验证：限速（成本节流而非物理 IO）普通 VACUUM public.logs 与定向 ANALYZE public.logs(request_id)。页面提供原有 verified-maintenance.sh 预检命令、单独 SQL、证据边界及人工停服确认指引。未启用独立执行通道时，真实执行使用已验证脚本；Portal 诊断页始终只读。
 候选：logs 表 autovacuum_vacuum_scale_factor=0.02 / autovacuum_analyze_scale_factor=0.01、New API 池 30/10、PG /dev/shm 1Gi。差异不代表必须调整；保存原设置、审批并通过负载测试后再改。未提供未验证全局固定值、索引 DDL、VACUUM FULL 或 reset 统计按钮。90% 可见页关注提示仅用于界面提醒，不是性能门禁或已验证优化阈值。
 
-## 后续维护执行通道（尚未启用）
+## 第二阶段：独立临时维护执行通道
 
-必须另行批准身份与权限模型；PG 15 的普通 VACUUM/ANALYZE 需要相应维护权限。日常只读凭据不得升级为超级用户。可选临时独立维护通道应限制目标、允许动作、有效期、并发与超时，重新核实 PG 目标身份、真实业务停服、备份、事务、冲突锁、磁盘/WAL 余量。写操作需独立确认、前后检查、审计和取消/异常处理，失败不自动重试、不自动恢复流量。跨组件 K3s 修改继续由 Kuboard/管理员处理。
+默认关闭，不增加常驻代理、不改变普通 PG 连接权限。部署方在隔离镜像验收后，可在 Secret 中配置：
+
+```dotenv
+ANALYTICS_PG_MAINTENANCE_ENABLED=1
+ANALYTICS_PG_MAINTENANCE_ORIGIN=https://analytics.example.invalid
+ANALYTICS_PG_MAINTENANCE_TRANSPORT=verify-full
+ANALYTICS_INSECURE_HTTP=0
+```
+
+实际域名必须替换。现有 HTTP 3004 测试入口仍可使用诊断/脚本，不能提交维护凭据。HTTPS 由受信 Nginx/Kuboard 入口终止时，入口必须覆盖 X-Forwarded-Proto=https，限制内部 Service 的直接访问，不允许非可信客户端伪造代理头。服务端要求 Secure cookie 管理员会话、原有 Action header、精确 Origin 及 TLS/代理 HTTPS 指示。该检查不是替代真实 TLS 或网络隔离。
+
+默认 PG DSN 必须启用 verify-full 并验证服务器证书、主机名。对于运维明确核实的可信隔离私网 PG（如已隔离 K3s 内部服务且暂未配置 PG TLS），可在部署层显式使用 trusted-private-network，页面醒目提示风险；不能从网页切换，且不会自动回退连接。多主机 DSN 拒绝执行；不同 TLS/明文候选也不会自动回退。若条件不满足，使用原专项脚本。
+
+维护账号由管理员在外部授权并在结束后撤销/轮换，必须不同于常规只读账号；PG 15 需要相应表/数据库所有者权限，PG 17+ 可使用 MAINTAIN，且需 pg_read_all_stats 可见性。页面不创建角色、不授予超级用户、不持久化维护账号/密码，仅使用本次提交的账号密码与已绑定的当前 Source 地址/数据库建立独立连接。临时凭据在任务期间可能存在于连接内存中，不能宣称安全擦除。禁止在代理/WAF/HTTP 日志记录请求体。Portal 共享管理员会话不能区分个人操作身份。
+
+流程：
+1. 停 New API 流量及写库、定时任务和竞争查询；暂停分析站同步并等待当前任务结束，无导入断点或恢复待启用状态；确认可恢复的 PG 备份、磁盘/WAL 余量；输入 MAINTAIN <来源站点>。这些外部事实由操作者人工确认，不把瞬时无活动连接当成停服证明。
+2. 原子持久化维护锁、任务 ID 和来源，预留分析站写任务及备份/恢复、配置变更门禁。对照只读连接与独立维护连接的实际数据库、服务器地址端口、数据库及 logs OID、PG 启动代际；只接受 PG 15+ 主库普通 public.logs 表及 request_id 列。使用 session advisory lock 协调其他本实现的维护连接。必须看得见其他 PG 活动；每次操作前检查活动客户端、事务、autovacuum 和 logs 冲突锁。advisory lock 不是阻止外部业务写入的强制锁。
+3. 白名单动作 vacuum-analyze / vacuum / analyze。VACUUM 固定 PARALLEL 0、TRUNCATE FALSE、30 分钟 statement_timeout、750ms lock_timeout、10ms/100 成本节流、64MB maintenance_work_mem；ANALYZE 固定 request_id、90 秒上限。单独执行语句、无任意 SQL、无重连重试、前一步未确认完成则不继续。单任务总时限 33 分钟。成本节流不等于物理 I/O 硬限速。
+4. 本地进度轮询展示阶段/耗时/各动作完成标记；前后采样可见页、死元组、last_vacuum/last_analyze、request_id 统计。失败或取消保留部分进展并停止；客户端中断并不证明服务器已取消。无全表额外 COUNT 或实时 PG 扫描进度轮询。
+5. 稳定配置目录 pg-maintenance.json（0600）保留最近 30 次记录和未核验锁，不含密码、原始 SQL 错误、日志内容或业务凭据；与数据归档分离。服务重启将未完成任务标记 interrupted 并维持暂停。分析站普通同步、历史导入、快照回退、恢复启用及源配置修改在持锁时拒绝。
+6. 成功/失败/取消/中断后都要人工检查实际维护结果及 PG 残留会话，输入 REVIEW <站点>。服务端重新核对来源绑定及 PG 实际目标，检查不存在本维护应用名的其他 PG 后端。只有核验记录落盘成功才释放锁，分析站继续暂停；手工恢复普通同步、最后恢复 New API。若源地址、数据库或表身份变化，拒绝解除；需恢复可核对的原目标并人工排查，勿删除审计或强制重启绕过。PG 在同地址、同数据库及表身份下正常重启可重新核验。保留 HTTPS origin 至全部维护任务核验完成，即使暂时关闭新执行入口。
+
+接口：GET /admin/pg-maintenance 查询本地状态；POST /start、/cancel、/review 均在此前缀下，正式管理员 + action header + HTTPS origin 限制。无通用 SQL 执行器、ALTER SYSTEM、ALTER TABLE、建索引或 K3s 权限。候选参数继续仅生成 SQL/YAML。
 
 ## 验收
 

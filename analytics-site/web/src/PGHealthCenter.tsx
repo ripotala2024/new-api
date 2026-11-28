@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react'
 import {copyLogText} from './LogTable'
 import {formatBytes} from './ResourceDiagnostics'
+import PGMaintenancePanel from './PGMaintenancePanel'
 
 type Section<T>={ok:boolean;data?:T|null;error?:string}
 type Identity={database:string;version:string;version_num:number;in_recovery:boolean;read_only:boolean;started_at:number;full_activity_visibility:boolean;pg_stat_statements_installed:boolean}
@@ -130,7 +131,7 @@ function effectiveThreshold(logs:Logs|undefined,settings:Setting[],key:string):{
 function Metric({label,value,sub}:any){return <div className="rounded-lg border border-line p-3"><div className="text-xs text-muted">{label}</div><div className="mt-2 break-all text-xl font-semibold tabular-nums">{value}</div>{sub&&<p className="mt-1 text-xs leading-5 text-muted">{sub}</p>}</div>}
 function Command({title,text,desc,Btn,toast}:any){return <section className="space-y-2 rounded-lg border border-line p-3"><div className="flex flex-wrap items-center justify-between gap-2"><b className="text-sm">{title}</b><Btn onClick={async()=>{const copied=await copyLogText(text);toast(copied?'已复制，仅供人工执行':'复制失败，请选中文本复制')}}>复制</Btn></div>{desc&&<p className="text-xs leading-5 text-muted">{desc}</p>}<pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-md bg-slate-50 p-3 text-xs leading-5">{text}</pre></section>}
 
-export default function PGHealthCenter({status,api,Panel,Btn,Badge,toast}:any){
+export default function PGHealthCenter({status,api,Panel,Btn,Badge,toast,reload}:any){
  const [report,setReport]=useState<Report|null>(null),[tab,setTab]=useState('health'),[busy,setBusy]=useState(false),[error,setError]=useState('')
  const request=useRef<AbortController|null>(null)
  async function refresh(){
@@ -154,7 +155,7 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,toast}:any){
  // These are advisory observations, never an authorization or stop-service proof.
  const quiet=activity?.full_visibility===true&&activity.active_clients===0&&activity.open_transactions===0&&activity.active_autovacuum===0&&activity.logs_conflicting_locks===0&&activity.logs_vacuum_running===false
  const blocked=activity&&((activity.active_clients??0)>0||(activity.open_transactions??0)>0||(activity.active_autovacuum??0)>0||activity.logs_conflicting_locks>0||activity.logs_vacuum_running===true)
- const tabs=[['health','维护诊断'],['params','PG 参数'],['index','索引检查'],['deploy','部署配置']]
+ const tabs=[['health','维护诊断'],['params','PG 参数'],['index','索引检查'],['deploy','部署配置'],['execute','停服维护执行']]
  function state(v:boolean|null|undefined,yes='已满足',no='需关注'){return <Badge tone={v==null?'neutral':v?'good':'warn'}>{truth(v,yes,no)}</Badge>}
  if(status?.mode!=='mirror')return <Panel title="PostgreSQL 健康检查与维护"><div className="p-5 text-sm text-muted">当前不是只读镜像模式，没有真实 PG 可检测。请先完成数据源配置。</div></Panel>
  return <div className="space-y-4" data-testid="pg-health-center">
@@ -174,6 +175,7 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,toast}:any){
     </div>
    </div>
   </Panel>
+  {status?.sync?.pg_maintenance_hold&&<div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"><span>存在未核验的 PG 维护记录，普通同步和导入保持锁定。</span><Btn onClick={()=>setTab('execute')}>查看维护任务</Btn></div>}
   <nav aria-label="PG 检测分类" className="flex flex-wrap gap-1 rounded-lg border border-line bg-white p-1">{tabs.map(([key,label])=><button key={key} type="button" aria-current={tab===key?'page':undefined} onClick={()=>setTab(key)} className={'rounded-md px-4 py-2 text-sm '+(tab===key?'bg-accent text-white':'text-muted hover:bg-slate-50')}>{label}</button>)}</nav>
   {tab==='health'&&<>
    <Panel title="已验证有效的维护项目"><div className="divide-y divide-line px-5">
@@ -190,7 +192,7 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,toast}:any){
      <div className="flex justify-between gap-2 rounded border border-line p-3">New API 业务、写入任务停服 <Badge>人工确认</Badge></div>
      <div className="flex justify-between gap-2 rounded border border-line p-3">备份可恢复、磁盘和 WAL 余量 <Badge>人工确认</Badge></div>
     </div>
-    <p className="text-xs leading-5 text-amber-800">即使本次观测无活动事务，也不能证明业务已停服。页面不会停止 New API、写 PG、终止连接、获得写权限或恢复流量。执行前必须重新检查真实目标、备份和维护窗口。</p>
+    <p className="text-xs leading-5 text-amber-800">即使本次观测无活动事务，也不能证明业务已停服。本诊断页不会写 PG 或停服；独立维护执行 TAB 仅在部署方开启后提供白名单操作。执行前必须重新检查真实目标、备份和维护窗口。</p>
     <div className="grid gap-2 sm:grid-cols-3 text-xs text-muted"><span>活动：{num(activity?.active_clients)}</span><span>未结束事务：{num(activity?.open_transactions)}</span><span>idle in transaction：{num(activity?.idle_in_transaction)}</span><span>活跃 autovacuum：{num(activity?.active_autovacuum)}</span><span>logs 冲突锁：{num(activity?.logs_conflicting_locks)}</span><span>logs 正在 VACUUM：{truth(activity?.logs_vacuum_running,'是','否')}</span></div>
    </div></Panel>
    <Panel title="维护方案 · 复制到独立管理员会话"><div className="space-y-3 p-5">
@@ -209,6 +211,7 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,toast}:any){
    <p className="text-xs text-muted">已读取 {indexes?indexes.items.length:'未知'} / {indexes?.total??'未知'} 个索引，最多 200 项。统计为累计观测值，不能单凭 idx_scan 判断索引可删除。</p>
    <div className="rounded border border-line p-3 text-sm"><b>pg_stat_statements</b><p className="mt-1 text-xs text-muted">扩展目录：{truth(identity?.pg_stat_statements_installed,'已安装','未安装')}；预加载参数：{settings.find(s=>s.name==='shared_preload_libraries')?.value||'未配置 / 未知'}。未读取实际 Top SQL 文本，不判定扩展运行情况。</p></div>
   </div></Panel>}
+  {tab==='execute'&&<PGMaintenancePanel status={status} report={report} api={api} reload={reload} refreshHealth={refresh} Panel={Panel} Btn={Btn} Badge={Badge} toast={toast}/>}
   {tab==='deploy'&&<Panel title="New API / K3s 部署层检查"><div className="space-y-3 p-5">
    <p className="rounded bg-amber-50 p-3 text-xs leading-5 text-amber-900">PG SQL 不能可靠读取 New API 进程的连接池、PG 容器 /dev/shm 或其 CPU/内存限制。当前分析站没有 K3s 权限，因此这些项标记为未检测，而不是编造实际值。</p>
    <div className="overflow-auto"><table><thead><tr><th>检查项</th><th>实际状态</th><th>原脚本建议</th></tr></thead><tbody><tr><td>SQL_MAX_OPEN_CONNS / SQL_MAX_IDLE_CONNS</td><td>需 Kuboard 核对</td><td>30 / 10（候选）</td></tr><tr><td>PG /dev/shm</td><td>需宿主或容器核对</td><td>1Gi（候选）</td></tr><tr><td>PG 容器 CPU、内存</td><td>需 Kuboard 核对</td><td>按实际 PG 压测评估</td></tr></tbody></table></div>

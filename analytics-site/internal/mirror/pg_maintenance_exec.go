@@ -9,6 +9,7 @@ import (
  "time"
 
  "github.com/jackc/pgx/v5"
+ "github.com/jackc/pgx/v5/pgconn"
 )
 
 type pgMaintenanceTarget struct{
@@ -29,7 +30,10 @@ func readPGMaintenanceTarget(ctx context.Context,conn *pgx.Conn)(v pgMaintenance
  if e!=nil||!v.Primary||v.Version<150000||!v.RequestID{return pgMaintenanceTarget{},errors.New("PG_MAINTENANCE_TARGET_INVALID")}
  return v,nil
 }
-func(v pgMaintenanceTarget) fingerprint()string{b,_:=json.Marshal(v);h:=sha256.Sum256(b);return hex.EncodeToString(h[:])}
+// Live operations compare the entire target including the postmaster
+// generation. The audit fingerprint tolerates a PG restart at the same
+// address with the same database/table identity during subsequent review.
+func(v pgMaintenanceTarget) fingerprint()string{v.PostmasterStarted="";b,_:=json.Marshal(v);h:=sha256.Sum256(b);return hex.EncodeToString(h[:])}
 func validatePGMaintenanceLogin(source Source,user,transport string)error{
  cfg,e:=pgx.ParseConfig(source.DSN)
  if e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
@@ -38,10 +42,12 @@ func validatePGMaintenanceLogin(source Source,user,transport string)error{
  if transport!="trusted-private-network"&&(cfg.TLSConfig==nil||cfg.TLSConfig.InsecureSkipVerify||cfg.TLSConfig.ServerName==""){return errors.New("PG_MAINTENANCE_VERIFIED_TLS_REQUIRED")}
  return nil
 }
-func connectPGMaintenance(ctx context.Context,source Source,body pgMaintenanceRequest,transport string)(*pgx.Conn,error){
+func connectPGMaintenance(ctx context.Context,source Source,body *pgMaintenanceRequest,transport string,warning *bool)(*pgx.Conn,error){
  if e:=validatePGMaintenanceLogin(source,body.User,transport);e!=nil{return nil,e}
  cfg,e:=pgx.ParseConfig(source.DSN);if e!=nil{return nil,errors.New("PG_MAINTENANCE_TARGET_INVALID")}
  cfg.User=body.User;cfg.Password=body.Password;cfg.Fallbacks=nil;cfg.ConnectTimeout=5*time.Second
+ body.Password=""
+ cfg.OnNotice=func(_ *pgconn.PgConn,n *pgconn.Notice){if n.Severity=="WARNING"||n.SeverityUnlocalized=="WARNING"{*warning=true}}
  cfg.RuntimeParams=map[string]string{"application_name":pgMaintenanceApp,"default_transaction_read_only":"on","statement_timeout":"5000","lock_timeout":"750","search_path":"pg_catalog"}
  conn,e:=pgx.ConnectConfig(ctx,cfg)
  if e!=nil{return nil,errors.New("PG_MAINTENANCE_LOGIN_FAILED")}
@@ -98,7 +104,7 @@ func pgMaintenanceSQL(phase string)[]string{
  }
  return nil
 }
-func(s *Server) executePGMaintenance(ctx context.Context,body pgMaintenanceRequest)error{
+func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequest)error{
  m:=s.pgMaint
  // Both connections use the active source endpoint. The normal one is always
  // read-only and closed before checking other transactions/locks.
@@ -112,7 +118,8 @@ func(s *Server) executePGMaintenance(ctx context.Context,body pgMaintenanceReque
  if e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
  if e=m.update(func(r *pgMaintenanceRecord){r.Database=target.Database;r.TargetFingerprint=target.fingerprint();r.Phase="authorization"});e!=nil{return e}
  loginCtx,done:=context.WithTimeout(ctx,8*time.Second)
- c,e:=connectPGMaintenance(loginCtx,s.opt.Source,body,s.opt.PGMaintenance.Transport)
+ warning:=false
+ c,e:=connectPGMaintenance(loginCtx,s.opt.Source,body,s.opt.PGMaintenance.Transport,&warning)
  done()
  // Do not retain the submitted secret in the request/audit/job state.
  user,action:=body.User,body.Action;body.Password="";body.User=""
@@ -139,9 +146,10 @@ func(s *Server) executePGMaintenance(ctx context.Context,body pgMaintenanceReque
   if e=m.phase(phase);e!=nil{return e}
   if _,e=c.Exec(ctx,"SET default_transaction_read_only = off");e!=nil{return errors.New("PG_MAINTENANCE_WRITE_SESSION_FAILED")}
   sql:=pgMaintenanceSQL(phase)
+  warning=false
   for _,statement:=range sql{
    if ctx.Err()!=nil{return errors.New("PG_MAINTENANCE_CANCELED")}
-   if _,e=c.Exec(ctx,statement);e!=nil{
+   if _,e=c.Exec(ctx,statement);e!=nil||warning{
     if phase=="vacuum"{return errors.New("PG_MAINTENANCE_VACUUM_UNCONFIRMED")}
     return errors.New("PG_MAINTENANCE_ANALYZE_UNCONFIRMED")
    }
