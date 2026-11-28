@@ -191,3 +191,20 @@ func TestRecoverAnalyticsBillJobs(t *testing.T) {
 		t.Fatalf("unexpected recovered state: %#v", got)
 	}
 }
+
+
+func TestAnalyticsBillConfirmationRequiresExplicitIncompleteAck(t *testing.T) {
+	scope := testAnalyticsBillScope()
+	preflight := AnalyticsBillPreflight{Incomplete: true}
+	if err := validateAnalyticsBillConfirmation(scope, preflight, false); !errors.Is(err, errAnalyticsBillConfirmationRequired) {
+		t.Fatalf("expected confirmation error, got %v", err)
+	}
+	if err := validateAnalyticsBillConfirmation(scope, preflight, true); err != nil {
+		t.Fatalf("confirmed incomplete period rejected: %v", err)
+	}
+	future := scope
+	future.StartDate, future.EndDate = "2099-01-01", "2099-01-31"
+	if err := validateAnalyticsBillConfirmation(future, AnalyticsBillPreflight{}, true); !errors.Is(err, errAnalyticsBillFuturePeriod) {
+		t.Fatalf("expected future period error, got %v", err)
+	}
+}
