@@ -81,3 +81,15 @@ func TestManagedQueryLeaseExpiryAndQueuedRelease(t *testing.T){
  j.Cancel(maintenance.ID)
  awaitJob(t,j,maintenance.ID,func(v QueryJob)bool{return v.State=="canceled"})
 }
+
+func TestCompletedCacheJobIsInlineSuccess(t *testing.T){
+ result:=json.RawMessage(`{"items":[{"name":"cached"}]}`)
+ job:=completedCacheJob("rankings","snap-1",result)
+ if len(job.ID)!=38||job.ID[:6]!="cache-"{t.Fatalf("unexpected cache job id: %+v",job)}
+ if job.Operation!="rankings"||job.SnapshotID!="snap-1"||job.State!="success"||job.Phase!="done"{t.Fatalf("unexpected cache job state: %+v",job)}
+ if string(job.Result)!=string(result){t.Fatalf("cache result changed: %s",job.Result)}
+ if job.Started==0||job.Finished!=job.Started{t.Fatalf("cache job timestamps: %+v",job)}
+ for _,op:=range []string{"statistics","rankings","ranking","log-count"}{
+  if !cacheableQueryOperation(op){t.Fatalf("%s should bypass the query queue",op)}
+ }
+}
