@@ -422,7 +422,7 @@ func (s *Server) billPreflight(w http.ResponseWriter, r *http.Request) {
  result,err:=s.store.BillPreflight(ctx,m,scope,time.Now())
  if err!=nil {
   if errors.Is(err,ErrAnalyticsBillInvalid) { fail(w,400,"INVALID_BILL_PREFLIGHT"); return }
-  if strings.Contains(err.Error(),"SNAPSHOT") { fail(w,409,"SNAPSHOT_EXPIRED"); return }
+  if strings.Contains(strings.ToUpper(err.Error()),"SNAPSHOT") { fail(w,409,"SNAPSHOT_EXPIRED"); return }
   if errors.Is(err,context.DeadlineExceeded) { fail(w,503,"BILL_PREFLIGHT_TIMEOUT"); return }
   fail(w,503,"BILL_PREFLIGHT_FAILED"); return
  }
