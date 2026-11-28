@@ -13,7 +13,6 @@ var (
 	errAnalyticsBillFuturePeriod = errors.New("bill period starts in the future")
 	errAnalyticsBillConfirmationRequired = errors.New("bill period is incomplete for the selected snapshot")
 	errAnalyticsBillPreflightStale = errors.New("bill preflight is stale")
-	errAnalyticsBillPreflightStale = errors.New("bill preflight is stale")
 )
 
 type analyticsBillHTTPRequest struct {
@@ -25,7 +24,6 @@ type analyticsBillHTTPRequest struct {
 	TokenID   int64  `json:"token_id,omitempty"`
 	Group     string `json:"group,omitempty"`
 	Confirm   bool   `json:"confirm,omitempty"`
-	ScopeHash string `json:"scope_hash,omitempty"`
 }
 
 func (s *Server) analyticsBillScope(body analyticsBillHTTPRequest) (AnalyticsBillScope, Manifest, error) {
