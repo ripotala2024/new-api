@@ -188,6 +188,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	}()
 
 	var totals analyticsBillTotals
+	budget := &analyticsBillBudget{limit: r.maxBytes}
 	artifacts := make([]AnalyticsBillArtifact, 0)
 	err = r.store.Read(ctx, func(dbCtxDB *sql.DB) error {
 		for day := start; day.Before(end); day = day.AddDate(0, 0, 1) {
@@ -197,7 +198,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 			dayEnd := day.AddDate(0, 0, 1)
 			name := day.Format("2006-01-02") + ".csv"
 			path := filepath.Join(stagingDir, name)
-			rows, consume, refund, artifact, err := r.writeBillDay(ctx, dbCtxDB, job.ID, manifest, job.Scope, day, dayEnd, path)
+			rows, consume, refund, artifact, err := r.writeBillDay(ctx, dbCtxDB, job.ID, manifest, job.Scope, day, dayEnd, path, budget)
 			if errors.Is(err, errAnalyticsBillEmptyDay) {
 				continue
 			}
@@ -222,7 +223,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	totals.NetQuota = totals.ConsumeQuota - totals.RefundQuota
 	summaryName := "汇总.csv"
 	summaryPath := filepath.Join(stagingDir, summaryName)
-	summary, err := r.writeBillSummary(summaryPath, job.Scope, manifest, totals)
+	summary, err := r.writeBillSummaryWithBudget(summaryPath, job.Scope, manifest, totals, budget)
 	if err != nil {
 		return r.fail(job.ID, err)
 	}
@@ -240,6 +241,9 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	if err != nil {
 		return r.fail(job.ID, err)
 	}
+	if err := budget.reserve(int64(len(data))); err != nil {
+		return r.fail(job.ID, err)
+	}
 	if err := os.WriteFile(manifestPath, data, 0600); err != nil {
 		return r.fail(job.ID, err)
 	}
@@ -252,7 +256,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 		Bytes: int64(len(data)), SHA256: digestBytes(data), ExpiresAt: time.Now().Add(r.retention).Unix(),
 	}
 	artifacts = append(artifacts, manifestArtifact)
-	archiveArtifact, err := r.writeBillArchive(ctx, stagingDir, artifacts)
+	archiveArtifact, err := r.writeBillArchive(ctx, stagingDir, artifacts, budget)
 	if err != nil {
 		return r.fail(job.ID, err)
 	}
@@ -280,9 +284,9 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	return nil
 }
 
-func (r *AnalyticsBillRunner) writeBillArchive(ctx context.Context, stagingDir string, files []AnalyticsBillArtifact) (AnalyticsBillArtifact, error) {
+func (r *AnalyticsBillRunner) writeBillArchive(ctx context.Context, stagingDir string, files []AnalyticsBillArtifact, budget *analyticsBillBudget) (AnalyticsBillArtifact, error) {
 	path := filepath.Join(stagingDir, "bill.zip")
-	writer, err := newAnalyticsBillFileWriter(path, r.maxBytes)
+	writer, err := newAnalyticsBillBudgetWriter(path, r.maxBytes, budget)
 	if err != nil {
 		return AnalyticsBillArtifact{}, err
 	}
@@ -330,7 +334,7 @@ func (r *AnalyticsBillRunner) writeBillArchive(ctx context.Context, stagingDir s
 
 var errAnalyticsBillEmptyDay = errors.New("empty bill day")
 
-func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, jobID string, manifest Manifest, scope AnalyticsBillScope, day, end time.Time, path string) (int64, int64, int64, AnalyticsBillArtifact, error) {
+func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, jobID string, manifest Manifest, scope AnalyticsBillScope, day, end time.Time, path string, budget *analyticsBillBudget) (int64, int64, int64, AnalyticsBillArtifact, error) {
 	base := r.store.relation(manifest, "common", day.Unix(), end.Unix(), false)
 	where := "created_at >= ? AND created_at < ? AND type IN (2, 6)"
 	args := []any{day.Unix(), end.Unix()}
@@ -431,7 +435,7 @@ func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, jobI
 	}, nil
 }
 
-func (r *AnalyticsBillRunner) writeBillSummary(path string, scope AnalyticsBillScope, manifest Manifest, totals analyticsBillTotals) (AnalyticsBillArtifact, error) {
+func (r *AnalyticsBillRunner) writeBillSummary(path string, scope AnalyticsBillScope, manifest Manifest, totals analyticsBillTotals) (AnalyticsBillArtifact, error) {\n\treturn r.writeBillSummaryWithBudget(path, scope, manifest, totals, nil)\n}\n\nfunc (r *AnalyticsBillRunner) writeBillSummaryWithBudget(path string, scope AnalyticsBillScope, manifest Manifest, totals analyticsBillTotals) (AnalyticsBillArtifact, error) {
 	writer, err := newAnalyticsBillFileWriter(path, r.maxBytes)
 	if err != nil {
 		return AnalyticsBillArtifact{}, err
