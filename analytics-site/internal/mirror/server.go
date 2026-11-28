@@ -174,6 +174,11 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
 		return nil, e
 	}
 	s.jobs=NewQueryJobs()
+	billService, err := NewAnalyticsBillService(store)
+	if err != nil {
+		return nil, err
+	}
+	s.billService = billService
  if o.SelfRanking.Enabled{
   var err error;s.selfRanking,err=newSelfRankingService(o.SelfRanking,o.Mode,o.Source);if err!=nil{return nil,err}
   s.selfStore,err=newCustomerReadLane(store,o.SelfRanking.Budget);if err!=nil{return nil,err}
@@ -319,6 +324,10 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("GET "+apiPrefix+"/status", s.auth(s.status))
  m.HandleFunc("POST "+apiPrefix+"/query-jobs",s.auth(s.startQueryJob))
  m.HandleFunc("POST "+apiPrefix+"/bills/preflight",s.auth(s.billPreflight))
+ m.HandleFunc("POST "+apiPrefix+"/bills",s.auth(s.createBill))
+ m.HandleFunc("GET "+apiPrefix+"/bills",s.auth(s.listBills))
+ m.HandleFunc("GET "+apiPrefix+"/bills/{id}",s.auth(s.getBill))
+ m.HandleFunc("POST "+apiPrefix+"/bills/{id}/cancel",s.auth(s.cancelBill))
  m.HandleFunc("GET "+apiPrefix+"/query-jobs",s.auth(s.listQueryJobs))
  m.HandleFunc("GET "+apiPrefix+"/query-jobs/{job}",s.auth(s.getQueryJob))
  m.HandleFunc("POST "+apiPrefix+"/query-jobs/{job}/cancel",s.auth(s.cancelQueryJob))
@@ -1041,6 +1050,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig)error{
 		defer cancel()
 		e := server.Shutdown(shutdown)
 		if waitErr := syncer.WaitBulk(shutdown); e == nil { e = waitErr }
+		s.billService.Close()
   if waitErr:=s.waitPGMaintenance(shutdown);e==nil{e=waitErr}
 		return e
 	case e := <-errc:
