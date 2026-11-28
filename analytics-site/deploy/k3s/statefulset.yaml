@@ -1,0 +1,71 @@
+# K3s hostPath deployment; edit example values before pasting into Kuboard.
+# Use the existing New API namespace and the actual published analytics image.
+# The selected node must have the dedicated host directory (UID/GID 65532:65532,
+# mode 0700). Never replace an existing PVC StatefulSet with this manifest.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: analytics-site # render:name
+  namespace: newapi-master # render:namespace
+spec:
+  serviceName: analytics-site # render:name
+  replicas: 1
+  selector:
+    matchLabels:
+      app: analytics-site # render:name
+  template:
+    metadata:
+      labels:
+        app: analytics-site # render:name
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: "replace-with-node-hostname" # render:node
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+      - name: analytics
+        image: "registry.example.invalid/new-api/analytics-site:replace-me" # render:image
+        args: ["serve"]
+        ports:
+        - name: http
+          containerPort: 3004 # render:port
+        envFrom:
+        - secretRef:
+            name: analytics-site-mirror # render:secret
+        env:
+        - {name: ANALYTICS_MODE, value: "mirror"}
+        - {name: ANALYTICS_MIRROR_ACK, value: "isolated-readonly"}
+        - {name: ANALYTICS_DATA_DIR, value: "/data"}
+        - {name: ANALYTICS_RESTORE_CONTROL_DIR, value: "/data"}
+        - {name: ANALYTICS_CONFIG_DIR, value: "/data/.runtime-config"}
+        - name: ANALYTICS_LISTEN
+          value: ":3004" # render:listen
+        - {name: ANALYTICS_SYNC_INTERVAL_SECONDS, value: "120"}
+        - {name: ANALYTICS_IO_BYTES_PER_SEC, value: "4000000"}
+        resources:
+          requests: {cpu: "1", memory: "1Gi"}
+          limits: {cpu: "1", memory: "1Gi"}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: ["ALL"]}
+        volumeMounts:
+        - {name: data, mountPath: /data}
+        - {name: tmp, mountPath: /tmp}
+        livenessProbe:
+          httpGet: {path: /healthz, port: http}
+          initialDelaySeconds: 10
+          periodSeconds: 15
+        readinessProbe:
+          httpGet: {path: /healthz, port: http}
+          periodSeconds: 10
+      volumes:
+      - name: data
+        hostPath:
+          path: "/data/analytics-site" # render:host-path
+          type: Directory
+      - name: tmp
+        emptyDir: {sizeLimit: 128Mi}

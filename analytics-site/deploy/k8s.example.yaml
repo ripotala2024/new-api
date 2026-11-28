@@ -1,3 +1,5 @@
+# PVC alternative (not the hostPath deployment). For K3s/Kuboard hostPath,
+# use deploy/k3s/statefulset.yaml and service.yaml instead. Do not mix storage layouts.
 # Mirror-test-only example. Replace image, namespace, Secret and storage class
 # for the isolated environment. Do not apply to the production namespace.
 apiVersion: apps/v1

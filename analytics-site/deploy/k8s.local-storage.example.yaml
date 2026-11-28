@@ -1,4 +1,5 @@
-# Optional static local storage for an isolated new mirror-test deployment.
+# Optional static local PV storage for the PVC-based k8s.example.yaml only.
+# Not needed by the independent K3s hostPath manifests in k3s/.
 # Replace node name, storage path, namespace and capacity before use.
 # The local directory must exist on the selected node (owner 65532:65532,
 # mode 0700), and be empty or contain a verified bootstrap.

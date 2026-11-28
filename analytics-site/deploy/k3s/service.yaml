@@ -1,0 +1,15 @@
+# Internal service only; no automatic external exposure or Nginx cutover.
+# Keep name, namespace, selector and port consistent with statefulset.yaml.
+apiVersion: v1
+kind: Service
+metadata:
+  name: analytics-site # render:name
+  namespace: newapi-master # render:namespace
+spec:
+  type: ClusterIP
+  selector:
+    app: analytics-site # render:name
+  ports:
+  - name: http
+    port: 3004 # render:port
+    targetPort: http
