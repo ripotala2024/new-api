@@ -37,6 +37,24 @@ func(c *ResultCache) key(q Query,shape string)string{
  q.Preset="";if len(q.Filters)==0{q.Filters=nil}
  b,_:=json.Marshal(struct{Q Query;Rule,Scope,Shape string}{q,RuleVersion,"admin-v1",shape});h:=sha256.Sum256(b);return c.prefix+hex.EncodeToString(h[:])
 }
+
+// getCached performs only the Redis lookup portion of getDirect.  It is used
+// by the HTTP query-job admission path so a result that has already been
+// warmed can be returned without creating a QueryJobs entry or waiting for
+// the single DuckDB execution slot.  Redis failures are reported to the
+// caller, which may safely fall back to the normal cold-query path.
+func(c *ResultCache) getCached(ctx context.Context,q Query,shape string)([]byte,bool,error){
+ b,e:=c.client.Get(ctx,c.key(q,shape)).Bytes()
+ if e==nil{
+  if !json.Valid(b){return nil,false,nil}
+  c.hits.Add(1)
+  return b,true,nil
+ }
+ if errors.Is(e,redis.Nil){return nil,false,nil}
+ c.failures.Add(1)
+ return nil,false,e
+}
+
 // Background jobs own their cancellation and longer execution budget. They
 // are deduplicated by QueryJobs; unlike the legacy HTTP singleflight path,
 // there is no detached 25-second context or surviving computation on cancel.
