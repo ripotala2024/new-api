@@ -308,6 +308,7 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("POST "+apiPrefix+"/admin/rollback", s.auth(s.rollback))
 	m.HandleFunc("POST "+apiPrefix+"/admin/bulk-import", s.auth(s.bulkImport))
 	m.HandleFunc("POST "+apiPrefix+"/admin/bulk-import/start", s.auth(s.startBulkImport))
+ m.HandleFunc("POST "+apiPrefix+"/admin/catchup/start",s.auth(s.startCatchup))
 	m.HandleFunc("POST "+apiPrefix+"/admin/bulk-import/stop", s.auth(s.stopBulkImport))
 	m.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -948,6 +949,7 @@ func Serve(cfg config.Config, assets fs.FS) error {
 	}
 	defer cache.Close()
 	syncer := NewSyncer(store, o.Source, cfg, o.HistoryDays)
+ if o.Mode=="mirror"&&os.Getenv("ANALYTICS_START_PAUSED")=="1"{syncer.Pause(true)}
 	if o.Mode == "demo" {
 		if _, e = SeedDemo(ctx, store); e != nil {
 			return e

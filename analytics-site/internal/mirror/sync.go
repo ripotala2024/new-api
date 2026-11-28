@@ -69,6 +69,7 @@ func (s *Syncer) Pause(p bool){s.mu.Lock();s.status.Paused=p;s.mu.Unlock()}
 func (s *Syncer) Resume() bool {
 	s.mu.Lock(); defer s.mu.Unlock()
 	if s.bulkCancel != nil || s.derivedRebuilding || s.identityChecking { return false }
+ if cp:=s.Store.Current().Bulk;cp!=nil&&cp.Catchup{return false}
 	s.status.Paused = false
 	return true
 }
@@ -195,6 +196,9 @@ type BulkImportStatus struct {
 	Rate float64 `json:"rows_per_second"`
 	LastPageAt int64 `json:"last_page_at"`
 	Error string `json:"error,omitempty"`
+ Catchup bool `json:"catchup,omitempty"`
+ IOBytesPerSecond int64 `json:"io_bytes_per_second,omitempty"`
+ AutoResume bool `json:"auto_resume,omitempty"`
 }
 
 // A checkpoint is committed INSIDE the same immutable manifest as its
@@ -212,23 +216,32 @@ type BulkCheckpoint struct{
  KindRows [4]int `json:"kind_rows"`
  BatchSize int `json:"batch_size"`
  Budget EngineBudget `json:"budget"`
+ Catchup bool `json:"catchup,omitempty"`
+ IOBytesPerSecond int64 `json:"io_bytes_per_second,omitempty"`
+ IOOpsPerSecond int64 `json:"io_ops_per_second,omitempty"`
+ AutoResume bool `json:"auto_resume,omitempty"`
 }
 func cloneBulkCheckpoint(cp *BulkCheckpoint)*BulkCheckpoint{if cp==nil{return nil};v:=*cp;return &v}
 func validBulkCheckpoint(cp *BulkCheckpoint)bool{
  if cp==nil||cp.ID==""||!validBulkRange(cp.From,cp.To)||cp.CertifiedEnd>cp.To||cp.KindIndex<0||cp.KindIndex>len(kinds)||cp.Rows<0||cp.Pages<0||cp.BatchSize<1||cp.BatchSize>MaxBatchRows{return false}
+ if cp.Catchup{if !validCatchupRate(cp.IOBytesPerSecond)||cp.IOOpsPerSecond<0||cp.IOOpsPerSecond>100000||cp.CertifiedEnd!=cp.To{return false}}else if cp.IOBytesPerSecond!=0||cp.IOOpsPerSecond!=0||cp.AutoResume{return false}
  sum:=0;for _,n:=range cp.KindRows{if n<0{return false};sum+=n};if sum!=cp.Rows{return false}
  if cp.KindIndex==len(kinds){return cp.Cursor==(Cursor{})}
  scale:=specs[kinds[cp.KindIndex]].Scale
  return cp.Cursor.Stamp>=cp.From*scale&&cp.Cursor.Stamp<=cp.To*scale&&cp.Cursor.ID>=0
 }
 func checkpointStatus(cp *BulkCheckpoint,state string)BulkImportStatus{
- st:=BulkImportStatus{ID:cp.ID,State:state,From:cp.From,To:cp.To,Started:cp.Started,BatchSize:cp.BatchSize,EffectiveBatch:cp.BatchSize,Budget:cp.Budget,Rows:cp.Rows,Pages:cp.Pages,KindRows:cp.KindRows,CompletedKinds:cp.KindIndex,Phase:"scan"}
+ st:=BulkImportStatus{ID:cp.ID,State:state,From:cp.From,To:cp.To,Started:cp.Started,BatchSize:cp.BatchSize,EffectiveBatch:cp.BatchSize,Budget:cp.Budget,Rows:cp.Rows,Pages:cp.Pages,KindRows:cp.KindRows,CompletedKinds:cp.KindIndex,Phase:"scan",Catchup:cp.Catchup,IOBytesPerSecond:cp.IOBytesPerSecond,AutoResume:cp.AutoResume}
  if cp.KindIndex<len(kinds){st.Kind=kinds[cp.KindIndex];st.CursorUnix=cp.Cursor.Stamp/specs[st.Kind].Scale}else{st.Phase="rank";st.CursorUnix=cp.To}
  return st
 }
 type bulkRunOptions struct{
  Budget *EngineBudget
  ResumeID string
+ Catchup bool
+ ExpectedSnapshot string
+ IOBytesPerSecond int64
+ AutoResume bool
  // Internal, non-failing admission notification. Never supplied by HTTP
  // clients, and invoked only after the writer has been reserved.
  onReserved func()
@@ -271,6 +284,7 @@ func (s *Syncer) startBulkImport(ctx context.Context, source bulkSource, fromUni
 	go func() {
 		_, err := s.runBulk(job, source, fromUnix, toUnix, batchSize)
 		if err == nil && onPublish != nil { onPublish(s.Store.Current()) }
+  if err==nil&&status.Catchup&&status.AutoResume{s.Trigger()}
 	}()
 	return status, nil
 }
@@ -294,6 +308,13 @@ func (s *Syncer) reserveBulkState(ctx context.Context, fromUnix, toUnix int64, b
 	if requirePaused && !s.status.Paused { return nil, BulkImportStatus{}, errBulkPause }
 	if err := ctx.Err(); err != nil { return nil, BulkImportStatus{}, err }
 	opt:=bulkRunOptions{};if len(options)>0{opt=options[0]}
+ current:=s.Store.Current()
+ if opt.ExpectedSnapshot!=""&&current.ID!=opt.ExpectedSnapshot{return nil,BulkImportStatus{},errBulkCheckpoint}
+ if current.Bulk!=nil&&current.Bulk.Catchup&&!opt.Catchup{return nil,BulkImportStatus{},errBulkCheckpoint}
+ if opt.Catchup{
+  if !requirePaused||!validCatchupRate(opt.IOBytesPerSecond)||current.ID==""||current.DataAsOf<=0||fromUnix>current.DataAsOf||toUnix>time.Now().Unix()-2{return nil,BulkImportStatus{},errBulkRange}
+  if current.Bulk!=nil&&opt.ResumeID==""{return nil,BulkImportStatus{},errBulkCheckpoint}
+ }
 	budget:=s.Store.maintenanceBudget();if opt.Budget!=nil{budget=*opt.Budget}
 	if e:=validateEngineBudget(budget,resourceSample());e!=nil{return nil,BulkImportStatus{},e}
 	if _,e:=effectiveSpillMB(s.Store.Root,budget.SpillMB);e!=nil{return nil,BulkImportStatus{},e}
@@ -302,10 +323,11 @@ func (s *Syncer) reserveBulkState(ctx context.Context, fromUnix, toUnix int64, b
 	cutoff:=toUnix;if safe:=now.Unix()-2;cutoff>safe{cutoff=safe}
 	cp:=&BulkCheckpoint{ID:id,From:fromUnix,To:toUnix,CertifiedEnd:cutoff,Started:now.Unix(),Cursor:Cursor{Stamp:fromUnix*specs[kinds[0]].Scale},BatchSize:batchSize,Budget:budget}
 	if opt.ResumeID!=""{
-		old:=s.Store.Current().Bulk
-		if !validBulkCheckpoint(old)||old.ID!=opt.ResumeID||old.From!=fromUnix||old.To!=toUnix{return nil,BulkImportStatus{},errBulkCheckpoint}
+		old:=current.Bulk
+		if !validBulkCheckpoint(old)||old.ID!=opt.ResumeID||old.From!=fromUnix||old.To!=toUnix||old.Catchup!=opt.Catchup{return nil,BulkImportStatus{},errBulkCheckpoint}
 		cp=cloneBulkCheckpoint(old);cp.ID=id;cp.BatchSize=batchSize;cp.Budget=budget
 	}
+ if opt.Catchup{cp.Catchup=true;cp.IOBytesPerSecond=opt.IOBytesPerSecond;cp.IOOpsPerSecond=int64(s.cfg.IOOpsPerSecond);cp.AutoResume=opt.AutoResume}
 	job, cancel := context.WithCancel(ctx)
 	s.status.Running = true
 	s.status.LastStarted = now.Unix()
@@ -349,12 +371,14 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
   result:="success"
   if err!=nil{if ctx.Err()!=nil{result="stopped"}else{result="failed";s.status.LastError=scrub(err.Error());bulk.Error=s.status.LastError}}
   bulk.State=result
-  if result=="success"{bulk.Phase="done";bulk.RankDaysRemaining=0}
+  if result=="success"{bulk.Phase="done";bulk.RankDaysRemaining=0;if cp.Catchup&&cp.AutoResume{s.status.Paused=false}}
   s.runs=append(s.runs,RunRecord{Started:s.status.LastStarted,Finished:s.status.LastFinished,Rows:total,SnapshotID:m.ID,Result:result,Error:s.status.LastError,Kind:"bulk",JobID:bulk.ID})
   if len(s.runs)>100{s.runs=s.runs[len(s.runs)-100:]}
   _=durableJSON(filepath.Join(s.Store.Root,"sync-runs.json"),s.runs)
   s.bulkCancel();s.bulkCancel=nil;s.bulkCheckpoint=nil;close(s.bulkDone)
  }()
+ var pacer *limits.Limiter
+ if cp.Catchup{pacer,err=limits.New(cp.IOBytesPerSecond,cp.IOOpsPerSecond);if err!=nil{return total,err}}
  if err=source.Validate();err!=nil{return total,err}
  inv,e:=source.Inventory(ctx);if e!=nil{return total,e}
  s.mu.Lock();s.status.Inventory=inv;s.mu.Unlock()
@@ -371,6 +395,7 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
    started:=time.Now()
    page,e:=source.Pull(ctx,kind,"created",cp.Cursor,upper,effective)
    if e!=nil{return total,fmt.Errorf("%s source page: %w",kind,e)}
+   if pacer!=nil{if e=paceCatchupSource(ctx,pacer,page.Bytes);e!=nil{return total,e}}
    if !page.Exhausted&&(len(page.Rows)==0||page.Next.Stamp<cp.Cursor.Stamp||(page.Next.Stamp==cp.Cursor.Stamp&&page.Next.ID<=cp.Cursor.ID)||page.Next.Stamp>=upper){return total,errors.New("bulk source cursor did not advance")}
    next:=cloneBulkCheckpoint(cp);next.Cursor=page.Next
    if len(page.Rows)>0{next.Rows+=len(page.Rows);next.KindRows[index]+=len(page.Rows);next.Pages++}
@@ -380,7 +405,7 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
    }
    // Even an empty exhausted page commits its category cursor. Never advance
    // the normal watermarks until the final rank-state publication succeeds.
-   _,e=s.Store.applyWithCoverage(ctx,map[string][]Row{kind:page.Rows},old.Progress,old.DataAsOf,nil,nil,applyOptions{Budget:budget,Checkpoint:next,DeferRank:true})
+   _,e=s.Store.applyWithCoverage(ctx,map[string][]Row{kind:page.Rows},old.Progress,old.DataAsOf,pacer,nil,applyOptions{Budget:budget,Checkpoint:next,DeferRank:true})
    if e!=nil{
     if !resourceRetryable(e)||effective<=1||retries>=5||ctx.Err()!=nil{return total,fmt.Errorf("%s batch %d (limit %d): %w",kind,cp.Pages+1,effective,e)}
     effective=(effective+1)/2;retries++

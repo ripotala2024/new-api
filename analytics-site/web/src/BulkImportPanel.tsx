@@ -1,6 +1,7 @@
 import React,{useState,useEffect,useRef} from 'react'
 import DateRangePicker from './DateRangePicker'
 import SelfIdentityCheck from './SelfIdentityCheck'
+import CatchupPanel from './CatchupPanel'
 import {formatBytes,formatCPUQuota} from './ResourceDiagnostics'
 
 const kinds=['使用日志','登录日志','绘图日志','任务日志']
@@ -14,7 +15,7 @@ const states:Record<string,string>={running:'导入中',stopping:'正在停止',
 const fieldClass='w-full rounded-lg border border-line bg-white px-3 py-2.5 text-sm disabled:bg-slate-100'
 
 type Budget={memory_mb:number;threads:number;spill_mb:number}
-type Job={id:string;state:string;from:number;to:number;batch_size:number;effective_batch_size?:number;budget?:Budget;phase?:string;rank_day?:string;rank_days_remaining?:number;retries?:number;started:number;finished:number;kind:string;completed_kinds:number;kind_rows:number[];rows:number;pages:number;cursor_unix:number;rows_per_second:number;last_page_at:number;error?:string}
+type Job={id:string;state:string;catchup?:boolean;io_bytes_per_second?:number;auto_resume?:boolean;from:number;to:number;batch_size:number;effective_batch_size?:number;budget?:Budget;phase?:string;rank_day?:string;rank_days_remaining?:number;retries?:number;started:number;finished:number;kind:string;completed_kinds:number;kind_rows:number[];rows:number;pages:number;cursor_unix:number;rows_per_second:number;last_page_at:number;error?:string}
 export default function BulkImportPanel({status,reload,api,post,reportError,toast,Modal,Btn,Badge}:any){
  const [from,setFrom]=useState(()=>localDate(-30)),[to,setTo]=useState(()=>localDate())
  const [batch,setBatch]=useState('5000'),[confirm,setConfirm]=useState<'start'|'resume'|'stop'|null>(null),[ack,setAck]=useState(false)
@@ -42,8 +43,8 @@ export default function BulkImportPanel({status,reload,api,post,reportError,toas
  const batchNumber=Number(batch)
  const valid=Number.isInteger(days)&&days>0&&days<=365&&Number.isInteger(batchNumber)&&batchNumber>=1&&batchNumber<=10000
  const canRun=status?.mode==='mirror'&&sync.paused&&!sync.running&&!active&&!pending&&resourceValid&&Number.isInteger(batchNumber)&&batchNumber>=1&&batchNumber<=10000
- const eligible=canRun&&valid
- const canResume=canRun&&!!checkpoint?.id
+ const eligible=canRun&&valid&&!checkpoint?.catchup
+ const canResume=canRun&&!!checkpoint?.id&&!checkpoint?.catchup
  const rangeError=!(days>0&&days<=365)?'起始日期必须早于截止日期，且最多365天。':!Number.isInteger(batchNumber)||batchNumber<1||batchNumber>10000?'请输入1至10000之间的整数。':''
  async function perform(action:'start'|'resume'|'stop'){
   if(lock.current)return
@@ -65,7 +66,8 @@ export default function BulkImportPanel({status,reload,api,post,reportError,toas
   <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4"><div><h3 className="font-semibold text-[15px]">历史批量导入</h3><p className="mt-1 text-xs text-muted">首次初始化 · 停服期间补录历史数据</p></div><Badge tone="warn">维护操作</Badge></header>
   <div className="p-4 sm:p-5 space-y-5">
    <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-6 text-amber-900"><b>请先停止业务写入，并暂停普通同步。</b> 分批导入四类日志，跳过应用层 I/O 限速；PG 只读、内存、磁盘及宿主硬限速保护仍生效。analytics-site 服务需要保持运行。</div>
-   <fieldset disabled={active||pending||status?.mode!=='mirror'} className="min-w-0 space-y-4">
+   <CatchupPanel status={status} active={active} pending={pending} reload={reload} post={post} reportError={reportError} toast={toast} Btn={Btn} Badge={Badge} Modal={Modal}/>
+   <fieldset disabled={active||pending||status?.mode!=='mirror'||!!checkpoint?.catchup} className="min-w-0 space-y-4">
     <DateRangePicker dateOnly value={{start:from,end:to}} disabled={active||pending||status?.mode!=='mirror'} onChange={v=>{setFrom(v.start);setTo(v.end)}}/>
     <div className="flex flex-wrap items-end gap-3">
      <label className="flex min-w-0 flex-1 flex-col gap-1.5 sm:max-w-[230px]"><span className="text-xs font-medium text-muted">每批最大行数</span><input type="number" min={1} max={10000} step={1} className={fieldClass} value={batch} onChange={e=>setBatch(e.target.value)}/></label>
@@ -81,16 +83,16 @@ export default function BulkImportPanel({status,reload,api,post,reportError,toas
    </fieldset>
    <div className="flex flex-wrap items-center justify-between gap-3 border-y border-line py-3 text-sm">
     <div className="text-muted">范围 <b className="text-ink num">{valid?days+' 天':'—'}</b><span className="mx-3 text-slate-300">|</span>4 类日志<span className="mx-3 text-slate-300">|</span>应用层 IO <b className="text-ink">不限速</b></div>
-    <div className="flex flex-wrap gap-2">{checkpoint&&<Btn primary disabled={!canResume} onClick={()=>{setAck(false);setConfirm('resume')}}>从断点继续</Btn>}<Btn primary={!checkpoint} icon="database" disabled={!eligible} onClick={()=>{setAck(false);setConfirm('start')}}>{checkpoint?'从头重新导入':'开始批量导入'}</Btn></div>
+    <div className="flex flex-wrap gap-2">{checkpoint&&!checkpoint.catchup&&<Btn primary disabled={!canResume} onClick={()=>{setAck(false);setConfirm('resume')}}>从断点继续</Btn>}<Btn primary={!checkpoint} icon="database" disabled={!eligible} onClick={()=>{setAck(false);setConfirm('start')}}>{checkpoint?'从头重新导入':'开始批量导入'}</Btn></div>
    </div>
    {rangeError&&<p className="text-xs text-rose-700">{rangeError}</p>}
    <SelfIdentityCheck from={from} to={to} status={status} api={api} post={post} disabled={!valid||active||pending||status?.mode!=='mirror'||!sync.paused||sync.running||!!checkpoint} Btn={Btn} Badge={Badge}/>
-   {checkpoint&&<div className="rounded-lg bg-teal-50 px-3 py-2 text-xs text-teal-800" data-testid="bulk-checkpoint">持久化断点：{dateAt(checkpoint.from)} 至 {dateAt(checkpoint.to)}（不含），已提交 {fmt(checkpoint.rows)} 行 / {fmt(checkpoint.pages)} 批。继续将沿用原日期范围，不重扫已提交批次；可调整本次资源和批次上限。</div>}
+   {checkpoint&&!checkpoint.catchup&&<div className="rounded-lg bg-teal-50 px-3 py-2 text-xs text-teal-800" data-testid="bulk-checkpoint">持久化断点：{dateAt(checkpoint.from)} 至 {dateAt(checkpoint.to)}（不含），已提交 {fmt(checkpoint.rows)} 行 / {fmt(checkpoint.pages)} 批。继续将沿用原日期范围，不重扫已提交批次；可调整本次资源和批次上限。</div>}
    {!active&&status?.mode==='mirror'&&(!sync.paused||sync.running)&&<p className="text-xs text-muted">{sync.paused?'等待当前同步轮次结束后即可导入。':'请使用上方「暂停同步」按钮，确认维护窗口后再开始。'}</p>}
    {status?.mode!=='mirror'&&<p className="text-xs text-muted">演示模式不支持历史批量导入。</p>}
    {job&&<div data-testid="bulk-import-progress" className="overflow-hidden rounded-lg border border-line">
     <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 px-4 py-3">
-     <div><div className="flex flex-wrap items-center gap-2"><b>最近批量任务</b><span data-testid="bulk-job-state"><Badge tone={job.state==='success'?'good':job.state==='failed'?'bad':'warn'}>{states[job.state]||job.state}</Badge></span></div><p className="mt-1 text-xs text-muted">{dateAt(job.from)} 至 {dateAt(job.to)}（不含） · 每批 {fmt(job.batch_size)} 行</p></div>
+     <div><div className="flex flex-wrap items-center gap-2"><b>{job.catchup?'最近快速追平任务':'最近批量任务'}</b><span data-testid="bulk-job-state"><Badge tone={job.state==='success'?'good':job.state==='failed'?'bad':'warn'}>{states[job.state]||job.state}</Badge></span></div><p className="mt-1 text-xs text-muted">{job.catchup?timeAt(job.from):dateAt(job.from)} 至 {job.catchup?timeAt(job.to):dateAt(job.to)}（不含） · 每批 {fmt(job.batch_size)} 行{job.catchup?' · 估算限速 '+(Number(job.io_bytes_per_second)/1e6)+' MB/s':''}</p></div>
      {active&&<Btn danger disabled={pending||job.state==='stopping'} onClick={()=>setConfirm('stop')}>{job.state==='stopping'?'正在停止…':'停止导入'}</Btn>}
     </div>
     <div className="grid grid-cols-2 gap-3 border-y border-line px-4 py-4 sm:grid-cols-4">
@@ -101,11 +103,11 @@ export default function BulkImportPanel({status,reload,api,post,reportError,toas
      <p className="mt-3 text-xs leading-5 text-muted">{active?(job.phase==='rank'?'正在重建日级排行和经营总览 '+(job.rank_day||'')+'，剩余 '+(job.rank_days_remaining??0)+' 天':job.phase==='retry'?'资源不足，正在缩小批次重试':job.phase==='publish'?'正在发布最终覆盖范围与水位':current>=0?'当前游标：'+timeAt(job.cursor_unix):'正在检查 PG 数据源'):'结束时间：'+timeAt(job.finished)} · 已提交 {fmt(job.pages)} 批。行数包括已存在的重复扫描记录；源总行数未预先统计，不显示估算百分比。</p>
      <p className="mt-2 text-xs text-muted">实际批次上限 {fmt(job.effective_batch_size||job.batch_size)} · 资源退避 {fmt(job.retries||0)} 次{job.budget?' · DuckDB '+job.budget.memory_mb+' MB / '+job.budget.threads+' 线程 / spill '+job.budget.spill_mb+' MB':''}</p>
      {job.error&&<p role="alert" className="mt-2 break-all text-sm text-rose-700">{job.error}</p>}
-     {['stopped','failed','interrupted'].includes(job.state)&&<p className="mt-2 text-xs text-amber-800">已提交批次保留；如有断点可直接继续，也可重新扫描并去重。未完整扫描的范围不会推进同步水位。</p>}
-     {!active&&job.state==='success'&&<p className="mt-2 text-xs text-emerald-700">已结束。请核对覆盖范围及查询结果，再手动恢复普通同步。</p>}
+     {['stopped','failed','interrupted'].includes(job.state)&&<p className="mt-2 text-xs text-amber-800">已提交批次保留；如有断点，请在对应导入/追平入口继续。未完整扫描的范围不会推进同步水位。</p>}
+     {!active&&job.state==='success'&&<p className="mt-2 text-xs text-emerald-700">{job.catchup&&job.auto_resume?'已发布追平水位，自动恢复普通同步；仍需核对修正窗口和数据完整性。':'已结束。请核对覆盖范围及查询结果，再手动恢复普通同步。'}</p>}
     </div>
    </div>}
-   <p className="text-xs leading-5 text-muted">任务在服务端运行，刷新或离开页面不影响导入；停止请求会等待当前工作安全退出。服务重启不会自动续跑；如存在持久化断点，普通同步保持暂停，管理员可手动继续。恢复普通同步后的下一次成功写入会使旧导入断点失效。</p>
+   <p className="text-xs leading-5 text-muted">任务在服务端运行，刷新或离开页面不影响导入；停止请求会等待当前工作安全退出。服务重启不会自动续跑；如存在持久化断点，普通同步保持暂停，管理员可手动继续。快速追平存在断点时禁止恢复普通同步或切换为不限速历史导入，须先完成该任务。旧历史导入断点仍沿用原有行为。</p>
   </div>
   {confirm&&<Modal title={confirm==='resume'?'确认从断点继续':confirm==='start'?'确认历史批量导入':'停止历史批量导入'} onClose={()=>setConfirm(null)}>
    <div className="space-y-4"><p className="text-sm leading-6 text-muted">{confirm==='resume'?'从 '+dateAt(checkpoint?.from)+' 至 '+dateAt(checkpoint?.to)+' 的已提交断点继续，沿用原覆盖范围，不重扫此前批次。':confirm==='start'?'将扫描 '+from+' 至 '+to+'（不含截止日）共 '+days+' 天的四类日志，每批最多 '+fmt(batchNumber)+' 行。导入不受应用层 IO 限速。':'将请求取消正在运行的任务，已经提交的批次不会回滚，普通同步仍保持暂停。'}</p>
