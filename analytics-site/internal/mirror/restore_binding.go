@@ -89,7 +89,7 @@ func verifyRestoreAnchors(ctx context.Context,source Source,anchors []restoreAnc
  return nil
 }
 
-func prepareRestore(ctx context.Context,root string,source Source,expected string,overlap int)(restoreResult,error){
+func prepareRestore(ctx context.Context,root string,source Source,expected string,overlap int,budgets ...EngineBudget)(restoreResult,error){
  var result restoreResult
  if !validBackupDigest(expected)||overlap<300||overlap>86400{return result,errors.New("invalid source lineage or overlap")}
  root,e:=filepath.Abs(root);if e!=nil{return result,e}
@@ -104,8 +104,10 @@ func prepareRestore(ctx context.Context,root string,source Source,expected strin
  if e=inventoryForBootstrap(ctx,source);e!=nil{return restoreResult{},e}
  bound,e:=readBootstrapText(filepath.Join(root,"SOURCE_IDENTITY"));if e!=nil||bound!=expected{return restoreResult{},errors.New("staged source binding changed")}
  if e=validateSourceSite(root,source.LocalSite);e!=nil{return restoreResult{},e}
- cfg,e:=config.Load();if e!=nil{return restoreResult{},e}
- store,e:=NewStore(root,cfg.DuckDBMemoryMB,0);if e!=nil{return restoreResult{},e};store.setBudget(configBudget(cfg))
+ var budget EngineBudget
+ if len(budgets)>0{budget=budgets[0]}else{cfg,e:=config.Load();if e!=nil{return restoreResult{},e};budget=configBudget(cfg)}
+ if e=validateEngineBudget(budget,resourceSample());e!=nil{return restoreResult{},e}
+ store,e:=NewStore(root,budget.MemoryMB,0);if e!=nil{return restoreResult{},e};store.setBudget(budget)
  m:=store.Current()
  if m.ID!=result.SnapshotID{return restoreResult{},errors.New("staged snapshot changed; restage original archive")}
  if e=validateRestoreProgress(m);e!=nil{return restoreResult{},e}

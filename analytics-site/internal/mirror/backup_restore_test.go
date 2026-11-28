@@ -55,7 +55,9 @@ func TestRestoreArchiveStagesWithoutActivation(t *testing.T){
  sources=append(sources,
   backupSource{ArchivePath:"MODE",Role:"metadata",Data:[]byte("mirror\n")},
   backupSource{ArchivePath:"SOURCE_IDENTITY",Role:"metadata",Data:[]byte(bound+"\n")},
-  backupSource{ArchivePath:"settings.json",Role:"metadata",Data:[]byte(`{"DuckDBMemoryMB":99999}`)})
+  backupSource{ArchivePath:"settings.json",Role:"metadata",Data:[]byte(`{"DuckDBMemoryMB":99999}`)},
+  backupSource{ArchivePath:"currency.json",Role:"metadata",Data:[]byte(`{"usd_to_cny":999}`)},
+  backupSource{ArchivePath:"sync-runs.json",Role:"metadata",Data:[]byte(`[]`)})
  data:=testArchiveBytes(t,m.ID,sources)
  ctx,cancel:=context.WithTimeout(context.Background(),20*time.Second);defer cancel()
  root:=t.TempDir()
@@ -68,7 +70,7 @@ func TestRestoreArchiveStagesWithoutActivation(t *testing.T){
  out,e:=restoreBackupStream(ctx,bytes.NewReader(data),staged,m.ID,nil)
  if e!=nil{t.Fatal(e)}
  if out.Prepared||out.SourceIdentity!=bound||out.DataAsOf!=m.DataAsOf{t.Fatalf("out %+v",out)}
- if _,e=os.Stat(filepath.Join(staged,"settings.json"));!os.IsNotExist(e){t.Fatal("test machine settings restored")}
+ for _,name:=range []string{"settings.json","currency.json","sync-runs.json"}{if _,e=os.Stat(filepath.Join(staged,name));!os.IsNotExist(e){t.Fatal("test machine runtime metadata restored: "+name)}}
  if e=checkBootstrapFiles(staged);e==nil{t.Fatal("unprepared restore allowed startup")}
  loaded,e:=NewStore(staged,400,0);if e!=nil||loaded.Current().ID!=m.ID||loaded.Current().DataAsOf!=m.DataAsOf{t.Fatalf("restored snapshot %v",e)}
  for name,blob:=range map[string][]byte{"truncated":data[:len(data)-4],"trailing":append(append([]byte(nil),data...),data...)}{

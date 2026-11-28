@@ -197,7 +197,7 @@ func(s *Server) startPrepareRestore(w http.ResponseWriter,r *http.Request){
   if e=s.store.acquire(ctx);e!=nil{return nil,e};defer s.store.release()
   if s.selfStore!=nil{if e=s.selfStore.acquire(ctx);e!=nil{return nil,e};defer s.selfStore.release()}
   reportQueryPhase(ctx,"restore_bind",0,0)
-  result,e:=prepareRestore(ctx,root,s.opt.Source,body.ExpectedSource,3600);if e!=nil{return nil,e}
+  result,e:=prepareRestore(ctx,root,s.opt.Source,body.ExpectedSource,3600,s.store.Budget());if e!=nil{return nil,e}
   return json.Marshal(result)
  })
  if e!=nil{fail(w,429,"QUERY_QUEUE_FULL");return}

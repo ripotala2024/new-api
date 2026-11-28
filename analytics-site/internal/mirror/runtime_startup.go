@@ -94,7 +94,7 @@ func RuntimeConfigCLI(args []string,out io.Writer)error{
  switch args[0]{
  case "list":
   if len(args)!=1{return errors.New("unexpected config list arguments")}
-  return json.NewEncoder(out).Encode(c.view())
+  view:=c.view();view["offline"]=true;delete(view,"active_version");delete(view,"restart_required");return json.NewEncoder(out).Encode(view)
  case "rollback":
   fs:=flag.NewFlagSet("config rollback",flag.ContinueOnError);fs.SetOutput(io.Discard)
   rev:=fs.Uint64("revision",0,"configuration revision")

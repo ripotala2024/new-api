@@ -81,6 +81,7 @@ func (s *Syncer) Run(ctx context.Context,onPublish func(Manifest)){
 		cfg:=s.Config();timer:=time.NewTimer(time.Duration(cfg.SyncIntervalSeconds)*time.Second)
 		select{case <-ctx.Done():timer.Stop();return;case <-timer.C:case <-s.trigger:timer.Stop()}
 		if s.Status().Paused{continue}
+  cfg=s.Config() // a hot-update trigger must use the new timeout as well
 		job,cancel:=context.WithTimeout(ctx,time.Duration(cfg.SyncIntervalSeconds)*time.Second)
 		m,err:=s.Once(job);cancel()
 		if err==nil&&onPublish!=nil{onPublish(m)}

@@ -7,10 +7,10 @@ import (
  "encoding/base64"
  "encoding/json"
  "errors"
- "fmt"
  "io"
  "os"
  "path/filepath"
+ "strconv"
  "strings"
  "sync"
  "time"
@@ -57,7 +57,15 @@ func configDirFromEnv()(string,error){
   if base==""{base="/data"}
   root=filepath.Join(base,".runtime-config")
  }
- return filepath.Abs(root)
+ dir,e:=filepath.Abs(root);if e!=nil{return "",e}
+ data:=os.Getenv("ANALYTICS_DATA_DIR");if data==""{data="/data"}
+ for _,base:=range []string{data,os.Getenv("ANALYTICS_RESTORE_CONTROL_DIR")}{
+  if base==""||base=="off"{continue}
+  base,e=filepath.Abs(base);if e!=nil{return "",e}
+  rel,e:=filepath.Rel(base,dir);if e!=nil{return "",e}
+  if rel=="."||rel==".restore-staging"||strings.HasPrefix(rel,".restore-staging"+string(filepath.Separator))||rel=="immutable"||strings.HasPrefix(rel,"immutable"+string(filepath.Separator)){return "",errors.New("runtime configuration must be separate from active/restore snapshot directories")}
+ }
+ return dir,nil
 }
 func openRuntimeConfig()(*runtimeConfig,func(),error){
  dir,e:=configDirFromEnv();if e!=nil{return nil,nil,e}
@@ -73,7 +81,7 @@ func readRuntimeConfig(dir string,lookup func(string)(string,bool))(*runtimeConf
  for k,f:=range c.fields{
   c.base[k]=f.Default
   if v,ok:=lookup(k);ok&&(v!=""||f.Kind=="text"){c.base[k]=v;c.fromEnv[k]=true}
-  if k=="ANALYTICS_BACKUP_S3_PATH_STYLE"{if v:=c.base[k];v=="1"||v=="TRUE"||v=="True"||v=="t"{c.base[k]="true"}else if v=="0"||v=="FALSE"||v=="False"||v=="f"{c.base[k]="false"}}
+  if k=="ANALYTICS_BACKUP_S3_PATH_STYLE"{if v,e:=strconv.ParseBool(c.base[k]);e==nil{c.base[k]=strconv.FormatBool(v)}}
   if !runtimeEditable(f){c.locked[k]=true}
  }
  for k,f:=range c.fields{if c.base[k]==""&&f.Default!=""{c.base[k]=f.Default}}
@@ -180,4 +188,4 @@ func(c *runtimeConfig) markActive(values map[string]string){
  c.active=cloneValues(values);c.activeVersion=c.state.Current.Version
 }
 func(c *runtimeConfig) findRevision(v uint64)(runtimeRevision,bool){for _,r:=range c.state.History{if r.Version==v{return r,true}};return runtimeRevision{},false}
-func(c *runtimeConfig) describeError(e error)error{return fmt.Errorf("configuration validation: %w",e)}
+

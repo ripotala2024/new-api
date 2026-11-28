@@ -4,6 +4,7 @@ import (
  "errors"
  "fmt"
  "math"
+ "net/url"
  "path/filepath"
  "strconv"
  "strings"
@@ -111,6 +112,12 @@ func(f runtimeField) validate(v string)error{
   for _,x:=range f.Choices{if v==x{return nil}};return bad()
  case "text":
   if (f.Key=="ANALYTICS_BACKUP_LOCAL_DIR"||f.Key=="ANALYTICS_BACKUP_STAGING_DIR")&&v!=""&&(!filepath.IsAbs(v)||filepath.Clean(v)!=v){return bad()}
+  if v!=""{switch f.Key{
+   case "ANALYTICS_SELF_RANKING_AUTH_ORIGIN","ANALYTICS_LOG_COMPAT_AUTH_ORIGIN","ANALYTICS_EMBED_PARENT_ORIGIN","ANALYTICS_BACKUP_S3_ENDPOINT":
+    u,e:=url.Parse(v);if e!=nil||u==nil||u.Hostname()==""||(u.Scheme!="https"&&u.Scheme!="http")||u.User!=nil||u.RawQuery!=""||u.ForceQuery||u.Fragment!=""{return bad()}
+    if f.Key!="ANALYTICS_BACKUP_S3_ENDPOINT"&&(u.Path!=""&&u.Path!="/"){return bad()}
+    if f.Key=="ANALYTICS_EMBED_PARENT_ORIGIN"&&u.Scheme!="https"{return bad()}
+  }}
  default:return errors.New("unknown configuration type")
  }
  return nil
