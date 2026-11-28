@@ -66,7 +66,7 @@ func (s *Syncer) SaveConfig(c config.Config)error{
  if e:=durableJSON(filepath.Join(s.Store.Root,"settings.json"),c);e!=nil{return fmt.Errorf("persist settings: %w",e)}
  s.cfg=c;s.Store.setBudget(configBudget(c));return nil
 }
-func (s *Syncer) Pause(p bool){s.mu.Lock();s.status.Paused=p;s.mu.Unlock()}
+func (s *Syncer) Pause(p bool){s.mu.Lock();if p||!s.status.PGMaintenanceHold{s.status.Paused=p};s.mu.Unlock()}
 // A running auto-resuming catchup owns the pause state. Refuse conflicting
 // operator requests rather than acknowledging a pause we cannot honor.
 func(s *Syncer) RequestPause()bool{

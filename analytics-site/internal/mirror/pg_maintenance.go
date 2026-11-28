@@ -171,6 +171,7 @@ func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
  ctx,cancel:=context.WithTimeout(s.jobContext,pgMaintenanceDuration)
  m.cancel=cancel;m.done=make(chan struct{});admitted=true
  go s.runPGMaintenance(ctx,body)
+ body.Password="";body.User=""
  writeJSON(w,202,record)
 }
 func(s *Server) runPGMaintenance(ctx context.Context,body pgMaintenanceRequest){

@@ -10,6 +10,7 @@ import (
 
  "github.com/jackc/pgx/v5"
  "github.com/jackc/pgx/v5/pgconn"
+ "github.com/jackc/pgx/v5/pgconn/ctxwatch"
 )
 
 type pgMaintenanceTarget struct{
@@ -48,6 +49,7 @@ func connectPGMaintenance(ctx context.Context,source Source,body *pgMaintenanceR
  cfg.User=body.User;cfg.Password=body.Password;cfg.Fallbacks=nil;cfg.ConnectTimeout=5*time.Second
  body.Password=""
  cfg.OnNotice=func(_ *pgconn.PgConn,n *pgconn.Notice){if n.Severity=="WARNING"||n.SeverityUnlocalized=="WARNING"{*warning=true}}
+ cfg.BuildContextWatcherHandler=func(c *pgconn.PgConn) ctxwatch.Handler{return &pgconn.CancelRequestContextWatcherHandler{Conn:c,CancelRequestDelay:0,DeadlineDelay:2*time.Second}}
  cfg.RuntimeParams=map[string]string{"application_name":pgMaintenanceApp,"default_transaction_read_only":"on","statement_timeout":"5000","lock_timeout":"750","search_path":"pg_catalog"}
  conn,e:=pgx.ConnectConfig(ctx,cfg)
  if e!=nil{return nil,errors.New("PG_MAINTENANCE_LOGIN_FAILED")}
@@ -57,7 +59,13 @@ func closePGMaintenanceConn(c *pgx.Conn){
  ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second);defer cancel()
  _=c.Close(ctx)
 }
+func pgMaintenanceDirectBackend(ctx context.Context,c *pgx.Conn)error{
+ var pid int64
+ if e:=c.QueryRow(ctx,"SELECT pg_backend_pid()::bigint").Scan(&pid);e!=nil||pid!=int64(c.PgConn().PID()){return errors.New("PG_MAINTENANCE_DIRECT_CONNECTION_REQUIRED")}
+ return nil
+}
 func pgMaintenanceRoleAllowed(ctx context.Context,c *pgx.Conn,user string,version int)error{
+ if e:=pgMaintenanceDirectBackend(ctx,c);e!=nil{return e}
  var identity,visibility,allowed bool
  e:=c.QueryRow(ctx,`SELECT current_user=session_user AND current_user::text=$1,
  pg_has_role(current_user,'pg_read_all_stats','USAGE'),
@@ -113,6 +121,7 @@ func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequ
  if e!=nil{done();return errors.New("PG_MAINTENANCE_SOURCE_UNAVAILABLE")}
  _,e=source.Exec(probeCtx,"SET search_path=pg_catalog")
  var target pgMaintenanceTarget
+ if e==nil{e=pgMaintenanceDirectBackend(probeCtx,source)}
  if e==nil{target,e=readPGMaintenanceTarget(probeCtx,source)}
  closePGMaintenanceConn(source);done()
  if e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
@@ -171,6 +180,7 @@ func verifyPGMaintenanceStopped(ctx context.Context,source Source,targetFingerpr
  c,e:=source.connect(ctx);if e!=nil{return errors.New("PG_MAINTENANCE_SOURCE_UNAVAILABLE")}
  defer closePGMaintenanceConn(c)
  if _,e=c.Exec(ctx,"SET search_path=pg_catalog");e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
+ if e=pgMaintenanceDirectBackend(ctx,c);e!=nil{return e}
  target,e:=readPGMaintenanceTarget(ctx,c)
  if e!=nil||targetFingerprint!=""&&target.fingerprint()!=targetFingerprint{return errors.New("PG_MAINTENANCE_SOURCE_CHANGED")}
  var stopped bool

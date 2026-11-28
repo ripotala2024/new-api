@@ -47,6 +47,14 @@ try{
  await refreshed
  await center.getByRole('button',{name:'刷新检测',exact:true}).waitFor()
  assert.equal(requests,2)
+ // Default-disabled execution tab must expose guidance, not an action form.
+ await page.route('**/api/analytics/v1/admin/pg-maintenance',async route=>{
+  assert.equal(route.request().method(),'GET')
+  return route.fulfill({json:{enabled:false,hold:false,records:[]}})
+ })
+ await center.getByRole('button',{name:'停服维护执行',exact:true}).click()
+ await center.getByText('默认关闭',{exact:true}).waitFor()
+ assert.equal(await center.getByRole('button',{name:'执行停服维护',exact:true}).count(),0)
  assert.equal(writes,0)
  console.log('PASS PG health settings tab, permission uncertainty, index and deployment hints')
 }finally{await browser.close()}

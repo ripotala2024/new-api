@@ -11,6 +11,7 @@ const errors:Record<string,string>={
  PG_MAINTENANCE_TARGET_INVALID:'目标不是符合条件的 PG 15+ 可写主库及普通 logs 表',
  PG_MAINTENANCE_SOURCE_CHANGED:'维护连接与当前来源不一致，或执行期间目标发生变化',
  PG_MAINTENANCE_ROLE_INSUFFICIENT:'维护账号权限或活动统计可见性不足',
+ PG_MAINTENANCE_DIRECT_CONNECTION_REQUIRED:'需要直接 PG 会话，不支持事务级连接池代理',
  PG_MAINTENANCE_SEPARATE_ROLE_REQUIRED:'需独立维护账号',
  PG_MAINTENANCE_VERIFIED_TLS_REQUIRED:'PG TLS 证书及主机名未得到验证',
  PG_MAINTENANCE_LOGIN_FAILED:'独立维护账号连接失败',
