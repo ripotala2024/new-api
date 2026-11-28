@@ -15,23 +15,7 @@ import (
 )
 
 const restorePendingFile="RESTORE_PENDING"
-var restoreDirName=regexp.MustCompile(`^restore-[a-zA-Z0-9_-]{1,64}package mirror
-
-import (
- "context"
- "encoding/json"
- "errors"
- "flag"
- "fmt"
- "io"
- "net/http"
- "os"
- "path/filepath"
- "regexp"
- "time"
-)
-
-)
+var restoreDirName=regexp.MustCompile("^restore-[a-zA-Z0-9_-]{1,64}$")
 
 type restoreResult struct{
  Directory string `json:"directory"`
