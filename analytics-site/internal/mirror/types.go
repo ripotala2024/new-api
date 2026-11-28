@@ -80,6 +80,9 @@ type Row struct {
 	RawUsageBackfillStatus string `json:"usage_backfill_status,omitempty"`
 	Content string `json:"content,omitempty"`
 	RawDetail map[string]any `json:"raw_detail,omitempty"`
+ // PG JSON null cannot be represented by the existing RequestID string.
+ // This transient bit is consumed by Normalize before hashing.
+ legacyRequestIDNull bool
 }
 
 var secretPattern=regexp.MustCompile("(?i)(bearer[[:space:]]+[^[:space:]]+|sk-[A-Za-z0-9_-]{12,}|(api[_ -]?key|authorization|password|cookie|access[_ -]?token)[[:space:]]*[:=][[:space:]]*[^[:space:],;]+)")
@@ -184,8 +187,11 @@ func addDiagnosticDetail(dst, other map[string]any, columnStatus string, include
 	for _,key:=range []string{"reason","reject_reason"}{if v:=boundedMeta(other[key],1024);v!=""{dst[key]=v}}
 }
 
-func safeDetail(r *Row,includeText bool)error{
+func safeDetail(r *Row,includeText bool,legacy ...string)error{
 	m:=map[string]any{}
+ if len(legacy)>0{
+  addLegacyRequestIdentity(m,r,legacy[0])
+ }
 	var other map[string]any
 	if err:=json.Unmarshal([]byte(r.RawOther),&other);err!=nil && strings.TrimSpace(r.RawOther)!=""{
 		// Source other is deliberately bounded. A truncated/invalid JSON
@@ -267,9 +273,14 @@ func (r *Row) Normalize(kind,localSite string,includeText bool)error{
 		if r.SourceID==0{r.SourceID=r.ID;if r.Site==""{r.Site=localSite}}
 		if r.Site==""{return errors.New("archive site missing")}
 	}else{r.Site=localSite;r.SourceID=r.ID}
-	r.RequestID=strings.TrimSpace(r.RequestID)
-	if err:=safeDetail(r,includeText);err!=nil{return err}
-	r.RowHash=""
+	// Capture the original identity before normalizing it for the Portal.
+ rawID:=r.RequestID
+ r.RequestID=strings.TrimSpace(rawID)
+ if kind=="common"&&(r.Type==2||r.Type==5){
+  if err:=safeDetail(r,includeText,rawID);err!=nil{return err}
+ }else if err:=safeDetail(r,includeText);err!=nil{return err}
+ r.legacyRequestIDNull=false
+ r.RowHash=""
 	data,err:=json.Marshal(r);if err!=nil{return err}
 	hash:=sha256.Sum256(data);r.RowHash=hex.EncodeToString(hash[:])
 	return nil

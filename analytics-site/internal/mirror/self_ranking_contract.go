@@ -109,6 +109,7 @@ func parseSelfRequest(v url.Values,now time.Time)(p selfRequest,err error){
 var errSelfCoverage=errors.New("ranking time range is not fully covered by analytics snapshot")
 var errSelfStale=errors.New("ranking data is not up to date, please try again later")
 var errSelfSite=errors.New("ranking source identity is not certified")
+var errSelfIdentityUnknown=errors.New("ranking request identity provenance incomplete; replay the requested history before querying")
 var errSelfBudget=errors.New("ranking result exceeds resource budget")
 
 // PG uses closed seconds. The snapshot certifies a half-open interval.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -89,8 +88,8 @@ func(s Source) Pull(ctx context.Context,kind,mode string,after Cursor,cutoff int
 			if len(page.Rows)==0{return Page{},errors.New("single source row exceeds batch byte limit")}
 			page.Exhausted=false;break
 		}
-		var row Row
-		if err=json.Unmarshal(raw,&row);err!=nil{return Page{},fmt.Errorf("%s source row type mismatch",kind)}
+		row,decodeErr:=decodeSourceRow(raw,kind)
+		if decodeErr!=nil{return Page{},fmt.Errorf("%s source row type mismatch",kind)}
 		if err=row.Normalize(kind,s.LocalSite,s.IncludeText);err!=nil{return Page{},fmt.Errorf("%s source identity/time validation failed",kind)}
 		page.Rows=append(page.Rows,row);page.Positions=append(page.Positions,pos);page.Next=pos;page.Bytes+=len(raw)
 	}

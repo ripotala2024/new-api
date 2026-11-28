@@ -2,6 +2,7 @@ package mirror
 
 import (
  "context"
+ "database/sql"
  "encoding/json"
  "errors"
  "fmt"
@@ -9,7 +10,9 @@ import (
  "net/http/httptest"
  "net/url"
  "os"
+ "path/filepath"
  "reflect"
+ "strconv"
  "strings"
  "testing"
  "testing/fstest"
@@ -139,7 +142,8 @@ func TestSelfRankingLegacyEngine(t *testing.T){
  m,e:=store.Apply(ctx,map[string][]Row{"common":rows},nil,start+172800,nil);if e!=nil{t.Fatal(e)}
  q:=Query{Category:"common",SnapshotID:m.ID,Start:start,End:start+86409}
  p:=selfRequest{Scope:"token",Limit:0,IncludeModels:true}
- full,got,e:=store.selfRank(ctx,m,q,1,[]string{"local"},p);if e!=nil{t.Fatal(e)}
+ if _,_,e=store.selfRank(ctx,m,q,1,[]string{"local"},p);!errors.Is(e,errSelfSite){t.Fatalf("uncertified global success: %v",e)}
+ full,got,e:=store.selfRank(ctx,m,q,1,[]string{"local","remote:站"},p);if e!=nil{t.Fatal(e)}
  if full==nil||got.Total!=3||len(got.Items)!=3{t.Fatalf("rank: %+v",got)}
  a,b,c:=got.Items[0],got.Items[1],got.Items[2]
  if a.ID!=8||a.Group!="g1"||a.Quota!=20||a.OriginalQuota!=10||a.TotalTokens!=130||a.RequestCount!=2||a.ErrorCount!=0||a.RetrySuccessCount!=2||a.AvgUseTime!=2{t.Fatalf("g1: %+v",a)}
@@ -147,10 +151,10 @@ func TestSelfRankingLegacyEngine(t *testing.T){
  if c.ID!=0||c.RequestCount!=2||c.ErrorCount!=2||c.ErrorRate!=100||c.RetryFailedCount!=2||c.DirectErrorCount!=1{t.Fatalf("deleted: %+v",c)}
  if len(a.ModelDetails)!=2||a.ModelDetails[0].ModelName!="m2"||a.ModelDetails[1].ModelName!="m1"||a.ModelDetails[1].RetrySuccessCount!=2||len(b.ModelDetails)!=2||len(c.ModelDetails)!=1{t.Fatalf("details: %+v",got)}
  p.Limit=1;p.Offset=1;p.Page=2
- _,page,e:=store.selfRank(ctx,m,q,1,[]string{"local"},p)
+ _,page,e:=store.selfRank(ctx,m,q,1,[]string{"local","remote:站"},p)
  if e!=nil||!reflect.DeepEqual(page,selfPage(got,p)){t.Fatalf("page %+v %v",page,e)}
  for _,scope:=range []string{"model","group"}{
-  _,result,e:=store.selfRank(ctx,m,q,1,[]string{"local"},selfRequest{Scope:scope,Limit:0})
+  _,result,e:=store.selfRank(ctx,m,q,1,[]string{"local","remote:站"},selfRequest{Scope:scope,Limit:0})
   if e!=nil{t.Fatal(e)}
   var quota int64
   for _,item:=range result.Items{quota+=item.Quota;if item.ID!=0||item.Group!=""||item.UserName!=""||len(item.ModelDetails)>0{t.Fatalf("%s: %+v",scope,item)}}
@@ -159,10 +163,10 @@ func TestSelfRankingLegacyEngine(t *testing.T){
  if _,_,e=store.selfRank(ctx,m,q,2,[]string{"local"},selfRequest{Scope:"model",Limit:50});!errors.Is(e,errSelfSite){t.Fatalf("uncertified site: %v",e)}
  // Full-day state and narrow-fact fallback must agree on identical window.
  q.End=start+172800
- _,ranked,e:=store.selfRank(ctx,m,q,1,[]string{"local"},selfRequest{Scope:"token",Limit:0,IncludeModels:true});if e!=nil{t.Fatal(e)}
+ _,ranked,e:=store.selfRank(ctx,m,q,1,[]string{"local","remote:站"},selfRequest{Scope:"token",Limit:0,IncludeModels:true});if e!=nil{t.Fatal(e)}
  legacy:=m;legacy.Files=nil
  for _,file:=range m.Files{k,_,_:=pathKindDay(file.Path);if k!="rank-state"{legacy.Files=append(legacy.Files,file)}}
- _,facts,e:=store.selfRank(ctx,legacy,q,1,[]string{"local"},selfRequest{Scope:"token",Limit:0,IncludeModels:true})
+ _,facts,e:=store.selfRank(ctx,legacy,q,1,[]string{"local","remote:站"},selfRequest{Scope:"token",Limit:0,IncludeModels:true})
  if e!=nil||!reflect.DeepEqual(ranked,facts){t.Fatalf("state/fact parity: %+v %+v %v",ranked,facts,e)}
 }
 
@@ -201,4 +205,78 @@ func TestSelfRankingHTTPRedis(t *testing.T){
  denied:=call("1","wrong","1");if !strings.Contains(denied.Body.String(),`"success":false`){t.Fatal("cache bypassed authentication")}
  store.release()
  check(call("2","fixture-2","1"),999,1)
+}
+
+
+func TestSelfRankingOriginalRequestIdentity(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
+ start:=time.Date(2024,10,1,0,0,0,0,tz).Unix()
+ store,e:=NewStore(t.TempDir(),400,start);if e!=nil{t.Fatal(e)}
+ rows:=[]Row{}
+ for i,raw:=range []string{"null",`""`,`" id "`,`"id"`,`" \t "`}{
+  body:=fmt.Sprintf(`{"id":%d,"created_at":%d,"user_id":1,"username":"alice","model_name":"m","type":5,"request_id":%s}`,i+1,start+int64(i+1),raw)
+  row,err:=decodeSourceRow([]byte(body),"common");if err!=nil{t.Fatal(err)}
+  if e=row.Normalize("common","local",false);e!=nil{t.Fatal(e)}
+  rows=append(rows,row)
+ }
+ success:=Row{ID:6,CreatedAt:start+6,UserID:1,Username:"alice",ModelName:"m",Type:2,RequestID:"id",Quota:10}
+ if e=success.Normalize("common","local",false);e!=nil{t.Fatal(e)};rows=append(rows,success)
+ m,e:=store.Apply(ctx,map[string][]Row{"common":rows},nil,start+86400,nil);if e!=nil{t.Fatal(e)}
+ q:=Query{Category:"common",SnapshotID:m.ID,Start:start,End:start+86400}
+ p:=selfRequest{Scope:"model",Limit:50}
+ for _,end:=range []int64{start+86400,start+7}{
+  q.End=end
+  _,got,e:=store.selfRank(ctx,m,q,1,[]string{"local"},p)
+  if e!=nil||len(got.Items)!=1{t.Fatalf("legacy raw identity: %+v %v",got,e)}
+  item:=got.Items[0]
+  // NULL counts as a request but not an error in the original SQL.
+  // Empty is direct error; two whitespace-bearing IDs are distinct.
+  if item.RequestCount!=5||item.ErrorCount!=3||item.DirectErrorCount!=1||item.RetryFailedCount!=2||item.RetrySuccessCount!=1||item.ErrorRate!=60{t.Fatalf("legacy raw counts: %+v",item)}
+ }
+ // An old normalized row without provenance is not silently accepted.
+ old:=rows[0];old.ID=7;old.SourceID=7;old.Detail="{}";old.RowHash="old-normalized-no-provenance"
+ m,e=store.Apply(ctx,map[string][]Row{"common":{old}},nil,start+86400,nil);if e!=nil{t.Fatal(e)}
+ q.End=start+86400
+ if _,_,e=store.selfRank(ctx,m,q,1,[]string{"local"},p);!errors.Is(e,errSelfIdentityUnknown){t.Fatalf("missing provenance: %v",e)}
+ // Replaying the original source identity replaces only that event.
+ fresh,e:=decodeSourceRow([]byte(fmt.Sprintf(`{"id":7,"created_at":%d,"user_id":1,"username":"alice","model_name":"m","type":5,"request_id":null}`,old.CreatedAt)),"common");if e!=nil{t.Fatal(e)}
+ if e=fresh.Normalize("common","local",false);e!=nil{t.Fatal(e)}
+ m,e=store.Apply(ctx,map[string][]Row{"common":{fresh}},nil,start+86400,nil);if e!=nil{t.Fatal(e)}
+ _,got,e:=store.selfRank(ctx,m,q,1,[]string{"local"},p);if e!=nil||got.Items[0].RequestCount!=6||got.Items[0].ErrorCount!=3{t.Fatalf("replay: %+v %v",got,e)}
+}
+
+
+// An old rank-state file can remain in the same manifest after upgrade.
+// Admin's explicit original column projection must still work; self falls
+// back to the immutable fact data instead of inferring missing raw IDs.
+func TestSelfRankingMixedRankStateVersions(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
+ start:=time.Date(2024,10,1,0,0,0,0,tz).Unix()
+ s,e:=NewStore(t.TempDir(),400,start);if e!=nil{t.Fatal(e)}
+ rows:=[]Row{
+  {ID:1,CreatedAt:start+1,Type:5,UserID:1,Username:"alice",ModelName:"m",RequestID:"a"},
+  {ID:2,CreatedAt:start+86401,Type:2,UserID:1,Username:"alice",ModelName:"m",RequestID:"a",Quota:10},
+ }
+ for i:=range rows{if e=rows[i].Normalize("common","local",false);e!=nil{t.Fatal(e)}}
+ m,e:=s.Apply(ctx,map[string][]Row{"common":rows},nil,start+172800,nil);if e!=nil{t.Fatal(e)}
+ q:=Query{Category:"common",SnapshotID:m.ID,Start:start,End:start+172800}
+ admin,e:=s.RankingBundle(ctx,m,q,50);if e!=nil{t.Fatal(e)}
+ p:=selfRequest{Scope:"model",Limit:50}
+ _,original,e:=s.selfRank(ctx,m,q,1,[]string{"local"},p);if e!=nil{t.Fatal(e)}
+ mixed:=m;mixed.Files=append([]snapshot.File(nil),m.Files...)
+ converted:=0
+ for i,file:=range mixed.Files{
+  k,d,_:=pathKindDay(file.Path);if k!="rank-state"||d!=day(start){continue}
+  oldPath:=filepath.Join(filepath.Dir(file.Path),"state-old-"+strconv.Itoa(i)+".parquet")
+  if e=s.Read(ctx,func(db *sql.DB)error{
+   _,err:=db.ExecContext(ctx,"COPY (SELECT "+stateColumns+" FROM read_parquet("+quote(filepath.Join(s.Root,file.Path))+")) TO "+quote(filepath.Join(s.Root,oldPath))+" (FORMAT PARQUET)")
+   return err
+  });e!=nil{t.Fatal(e)}
+  file.Path=oldPath;file.SHA256,e=snapshot.Digest(filepath.Join(s.Root,oldPath));if e!=nil{t.Fatal(e)}
+  mixed.Files[i]=file;converted++
+ }
+ if converted==0{t.Fatal("no old state fixture")}
+ got,e:=s.RankingBundle(ctx,mixed,q,50);if e!=nil||!rankBundlesEqual(admin,got){t.Fatalf("admin mixed version mismatch %v",e)}
+ _,self,e:=s.selfRank(ctx,mixed,q,1,[]string{"local"},p)
+ if e!=nil||!reflect.DeepEqual(original,self){t.Fatalf("self fallback mismatch %+v %+v %v",original,self,e)}
 }

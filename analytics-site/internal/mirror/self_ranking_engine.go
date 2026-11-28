@@ -13,37 +13,37 @@ import(
  "time"
 )
 
-// Reuse immutable day states. The legacy API groups by raw (nonempty)
-// request_id, unlike the Portal's site-qualified request identity. The
-// normalized snapshot can reproduce the legacy result only on a certified
-// source (no lost NULL/whitespace IDs, duplicate source events, etc).
-const selfSiteLength="CAST(split_part(request_key,':',2) AS BIGINT)"
-const selfSiteSQL="substring(request_key,4+length(split_part(request_key,':',2)),"+selfSiteLength+")"
-const selfKeySQL="CASE WHEN missing THEN request_key ELSE concat('R:',substring(request_key,5+length(split_part(request_key,':',2))+"+selfSiteLength+")) END"
-const selfStateFields="missing,token_id,token_name,username,group_name,model_name,quota,original_quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens,use_time_sum,use_time_count,local_errors,has_success"
+// Self API uses the raw legacy request ID, with NULL distinct from empty.
+// The admin Portal still uses the normalized site-qualified identity.
+const selfKeySQL="CASE WHEN legacy_id IS NULL OR legacy_id='' THEN request_key ELSE concat('R:',legacy_id) END"
+const selfStateFields="token_id,token_name,username,group_name,model_name,quota,original_quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens,use_time_sum,use_time_count,local_errors,has_success"
 func selfStateProjection(input string)string{
- return "SELECT "+selfKeySQL+" AS legacy_key,"+selfSiteSQL+" AS origin_site,"+selfStateFields+" FROM ("+input+")"
+ return "SELECT "+selfKeySQL+" AS legacy_key,legacy_site AS origin_site,legacy_id IS NULL AS null_id,(legacy_id IS NULL OR legacy_id='') AS missing,"+selfStateFields+" FROM ("+input+")"
 }
-type selfRankInput struct{target,success string}
+type selfRankInput struct{target,success,unknown string}
 func(s *Store) selfRankInputs(m Manifest,q Query,userID int64)[]selfRankInput{
- facts:=map[string]int64{};states:=map[string][]string{}
+ facts:=map[string]int64{};states:=map[string][]string{};oldState:=map[string]bool{}
  for _,file:=range m.Files{
   k,d,ok:=pathKindDay(file.Path);if !ok||d<day(q.Start)||d>day(q.End-1){continue}
-  if k=="common"{facts[d]+=file.Rows}else if k=="rank-state"{states[d]=append(states[d],quote(filepath.Join(s.Root,file.Path)))}
+  if k=="common"{facts[d]+=file.Rows}else if k=="rank-state"{
+   states[d]=append(states[d],quote(filepath.Join(s.Root,file.Path)))
+   if !strings.HasPrefix(filepath.Base(file.Path),"state-v2-"){oldState[d]=true}
+  }
  }
  dates:=[]string{};for d:=range facts{dates=append(dates,d)};sort.Strings(dates)
  user:=strconv.FormatInt(userID,10)
  inputs:=[]selfRankInput{}
  for _,d:=range dates{
   dt,_:=time.ParseInLocation("2006-01-02",d,tz);left,right:=dt.Unix(),dt.AddDate(0,0,1).Unix()
-  if q.Start<=left&&q.End>=right&&len(states[d])>0{
+  if q.Start<=left&&q.End>=right&&len(states[d])>0&&!oldState[d]{
    paths:=states[d]
    for len(paths)>0{
     n:=len(paths);if n>128{n=128}
     relation:="read_parquet(["+strings.Join(paths[:n],",")+"])"
     inputs=append(inputs,selfRankInput{
-     target:selfStateProjection("SELECT "+stateColumns+" FROM "+relation+" WHERE user_id="+user),
-     success:"SELECT "+selfKeySQL+" AS legacy_key FROM "+relation+" WHERE has_success AND NOT missing",
+     target:selfStateProjection("SELECT "+legacyRankColumns+" FROM "+relation+" WHERE user_id="+user),
+     success:"SELECT concat('R:',legacy_id) AS legacy_key,legacy_site AS origin_site FROM "+relation+" WHERE has_success AND legacy_id<>''",
+     unknown:"SELECT 1 FROM "+relation+" WHERE NOT coalesce(legacy_known,false) LIMIT 1",
     })
     paths=paths[n:]
    }
@@ -53,13 +53,15 @@ func(s *Store) selfRankInputs(m Manifest,q Query,userID int64)[]selfRankInput{
   parts:=segmentCount(facts[d],32768)
   pred:=fmt.Sprintf(" AND created_at >= %d AND created_at < %d",left,right)
   for b:=0;b<parts;b++{
-   // Resolve event revisions before user predicates. Do not resurrect an
-   // old version belonging to this user if a correction changed ownership.
-   base:=s.projectedRelation(m,"common",left,right,false,parts,b,rankProjection)
-   narrow:=s.projectedRelation(m,"common",left,right,false,parts,b,"created_at,request_id,type")
+   // Select the latest event revision BEFORE applying any user or time
+   // filter. A replay supplies the missing legacy provenance atomically.
+   base:=s.projectedRelation(m,"common",left,right,false,parts,b,rankProjection+",detail")
+   narrow:=s.projectedRelation(m,"common",left,right,false,parts,b,"site,created_at,request_id,type,detail")
+   exact:="SELECT "+legacyProjection+",type FROM "+narrow+" WHERE type IN(2,5)"+pred
    inputs=append(inputs,selfRankInput{
-    target:selfStateProjection(stateSelect(base,pred+" AND user_id="+user)),
-    success:"SELECT concat('R:',request_id) AS legacy_key FROM "+narrow+" WHERE type=2 AND request_id<>''"+pred,
+    target:selfStateProjection(legacyStateSelect(base,pred+" AND user_id="+user)),
+    success:"SELECT concat('R:',legacy_id) AS legacy_key,legacy_site AS origin_site FROM ("+exact+") WHERE type=2 AND legacy_id<>''",
+    unknown:"SELECT 1 FROM ("+exact+") WHERE NOT legacy_known LIMIT 1",
    })
   }
  }
@@ -68,31 +70,48 @@ func(s *Store) selfRankInputs(m Manifest,q Query,userID int64)[]selfRankInput{
 
 func(s *Store) prepareSelfRank(ctx context.Context,db *sql.DB,m Manifest,q Query,userID int64,sites []string)error{
  if userID<=0||len(sites)==0{return errSelfSite}
- empty:=selfStateProjection(stateSelect("("+emptyRelation()+")",""))
+ empty:=selfStateProjection(legacyStateSelect("("+emptyRelation()+")",""))
  if _,e:=db.ExecContext(ctx,"CREATE TEMP TABLE self_base AS "+empty);e!=nil{return e}
  chunks:=s.selfRankInputs(m,q,userID)
+ // Unknown source IDs may affect either user's distinct counts or the
+ // old global success lookup. Reject, never silently report zero errors.
  for _,chunk:=range chunks{
   if e:=ctx.Err();e!=nil{return e}
+  var unknown bool
+  if e:=db.QueryRowContext(ctx,"SELECT EXISTS ("+chunk.unknown+")").Scan(&unknown);e!=nil{return e}
+  if unknown{return errSelfIdentityUnknown}
   if _,e:=db.ExecContext(ctx,"INSERT INTO self_base "+chunk.target);e!=nil{return e}
  }
  allowed:=make([]string,len(sites));for i,site:=range sites{allowed[i]=quote(site)}
+ trusted:="origin_site IN ("+strings.Join(allowed,",")+")"
  var invalid int64
- if e:=db.QueryRowContext(ctx,"SELECT count(*) FROM self_base WHERE origin_site IS NULL OR origin_site NOT IN ("+strings.Join(allowed,",")+")").Scan(&invalid);e!=nil{return e}
+ if e:=db.QueryRowContext(ctx,"SELECT count(*) FROM self_base WHERE NOT coalesce("+trusted+",false)").Scan(&invalid);e!=nil{return e}
  if invalid>0{return errSelfSite}
- // First resolve errors that succeeded in this user's own rows. Only look
- // up remaining error identities globally, as the old success CTE requires.
  for _,stmt:=range []string{
   "CREATE TEMP TABLE self_errors AS SELECT DISTINCT legacy_key FROM self_base WHERE local_errors>0 AND NOT missing",
   "CREATE TEMP TABLE self_success AS SELECT DISTINCT b.legacy_key FROM self_base b SEMI JOIN self_errors e USING(legacy_key) WHERE b.has_success AND NOT b.missing",
+  "CREATE TEMP TABLE self_uncertified AS SELECT legacy_key FROM self_errors WHERE FALSE",
   "DELETE FROM self_errors WHERE legacy_key IN (SELECT legacy_key FROM self_success)",
  }{if _,e:=db.ExecContext(ctx,stmt);e!=nil{return e}}
  for _,chunk:=range chunks{
   var unresolved int64
   if e:=db.QueryRowContext(ctx,"SELECT count(*) FROM self_errors").Scan(&unresolved);e!=nil{return e}
   if unresolved==0{break}
-  if _,e:=db.ExecContext(ctx,"INSERT INTO self_success SELECT DISTINCT b.legacy_key FROM ("+chunk.success+") b SEMI JOIN self_errors e USING(legacy_key)");e!=nil{return e}
-  if _,e:=db.ExecContext(ctx,"DELETE FROM self_errors WHERE legacy_key IN (SELECT legacy_key FROM self_success)");e!=nil{return e}
+  // Only a certified source can establish success. If an untrusted
+  // record would change the legacy count, fail closed rather than quietly
+  // changing the accounting result. A later trusted match resolves it.
+  stmt:="CREATE OR REPLACE TEMP TABLE self_matches AS SELECT b.legacy_key,bool_or(coalesce("+trusted+",false)) AS trusted FROM ("+chunk.success+") b SEMI JOIN self_errors e USING(legacy_key) GROUP BY b.legacy_key"
+  if _,e:=db.ExecContext(ctx,stmt);e!=nil{return e}
+  for _,stmt:=range []string{
+   "INSERT INTO self_uncertified SELECT legacy_key FROM self_matches WHERE NOT trusted",
+   "INSERT INTO self_success SELECT legacy_key FROM self_matches WHERE trusted",
+   "DELETE FROM self_errors WHERE legacy_key IN (SELECT legacy_key FROM self_matches WHERE trusted)",
+   "DROP TABLE self_matches",
+  }{if _,e:=db.ExecContext(ctx,stmt);e!=nil{return e}}
  }
+ var conflict bool
+ if e:=db.QueryRowContext(ctx,"SELECT EXISTS (SELECT 1 FROM self_uncertified SEMI JOIN self_errors USING(legacy_key))").Scan(&conflict);e!=nil{return e}
+ if conflict{return errSelfSite}
  return nil
 }
 
@@ -101,17 +120,17 @@ const selfOutputMetrics="quota,original_quota,prompt_tokens,completion_tokens,ca
 func selfAggregate(keys,where string)string{
  // A request can occur across several channels/models/days. Group by exact
  // legacy identity inside the selected dimension, not daily distinct counts.
- inner:="SELECT "+keys+",b.legacy_key,b.missing,"+selfAggSums+",bool_or(s.legacy_key IS NOT NULL) AS succeeded FROM self_base b LEFT JOIN self_success s USING(legacy_key) "+where+" GROUP BY "+keys+",b.legacy_key,b.missing"
+ inner:="SELECT "+keys+",b.legacy_key,b.missing,b.null_id,"+selfAggSums+",bool_or(s.legacy_key IS NOT NULL) AS succeeded FROM self_base b LEFT JOIN self_success s USING(legacy_key) "+where+" GROUP BY "+keys+",b.legacy_key,b.missing,b.null_id"
  cols:=[]string{}
  for _,k:=range []string{"quota","prompt_tokens","completion_tokens","cache_tokens","cache_creation_tokens"}{cols=append(cols,"CAST(coalesce(sum("+k+"),0) AS BIGINT) AS "+k)}
  cols=append(cols,
   "coalesce(sum(original_quota),0) AS original_quota",
   "count(*) AS request_count",
-  "count(*) FILTER(WHERE local_errors>0 AND NOT succeeded) AS error_count",
+  "count(*) FILTER(WHERE local_errors>0 AND NOT succeeded AND NOT null_id) AS error_count",
   "coalesce(sum(latency_sum)/nullif(sum(latency_count),0),0) AS avg_use_time",
   "CAST(coalesce(sum(local_errors) FILTER(WHERE NOT missing AND succeeded),0) AS BIGINT) AS retry_success_count",
   "CAST(coalesce(sum(local_errors) FILTER(WHERE NOT missing AND NOT succeeded),0) AS BIGINT) AS retry_failed_count",
-  "CAST(coalesce(sum(local_errors) FILTER(WHERE missing),0) AS BIGINT) AS direct_error_count")
+  "CAST(coalesce(sum(local_errors) FILTER(WHERE missing AND NOT null_id),0) AS BIGINT) AS direct_error_count")
  return "SELECT "+keys+","+strings.Join(cols,",")+" FROM ("+inner+") GROUP BY "+keys
 }
 func selfMainSQL(scope string)(string,error){

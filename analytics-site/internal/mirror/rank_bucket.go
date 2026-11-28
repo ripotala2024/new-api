@@ -42,7 +42,7 @@ func(s *Store) rankChunks(m Manifest,q Query)(chunks []rankInputChunk,estimate i
  }
  dates:=[]string{};for d:=range facts{dates=append(dates,d)};sort.Strings(dates)
  paths:=[]string{};var count int64
- flush:=func(){if len(paths)==0{return};chunks=append(chunks,rankInputChunk{"SELECT "+stateColumns+" FROM read_parquet(["+strings.Join(paths,",")+"])",count});estimate+=count;paths=nil;count=0}
+ flush:=func(){if len(paths)==0{return};chunks=append(chunks,rankInputChunk{"SELECT "+stateColumns+" FROM read_parquet(["+strings.Join(paths,",")+"],union_by_name=true)",count});estimate+=count;paths=nil;count=0}
  for _,d:=range dates{
   dt,e:=time.ParseInLocation("2006-01-02",d,tz);if e!=nil{continue}
   left,right:=dt.Unix(),dt.Unix()+86400

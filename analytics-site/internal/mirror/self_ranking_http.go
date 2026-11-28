@@ -72,7 +72,7 @@ func(a *selfRankingService) authenticate(w http.ResponseWriter,r *http.Request)(
  return v.Data.ID,true
 }
 func(a *selfRankingService) cacheShapes(userID int64,p selfRequest)(full,page string){
- base:=fmt.Sprintf("self-ranking:v1:%s:%d:%s:%t",a.identity,userID,p.Scope,p.IncludeModels)
+ base:=fmt.Sprintf("self-ranking:v2:%s:%d:%s:%t",a.identity,userID,p.Scope,p.IncludeModels)
  return base+":full",fmt.Sprintf("%s:page:%d:%d",base,p.Limit,p.Offset)
 }
 // Hash the relevant immutable file inventory rather than the manifest ID.
@@ -156,7 +156,7 @@ func(s *Server) serveSelfRanking(w http.ResponseWriter,r *http.Request){
   }
   if job.State=="failed"||job.State=="canceled"{
    msg:="ranking query failed, please try again later"
-   switch job.Error{case "SELF_RANK_SITE":msg=errSelfSite.Error();case "QUERY_RESULT_LIMIT":msg=errSelfBudget.Error();case "QUERY_TIMEOUT":msg="ranking query timeout"}
+   switch job.Error{case "SELF_RANK_SITE":msg=errSelfSite.Error();case "SELF_RANK_IDENTITY_UNKNOWN":msg=errSelfIdentityUnknown.Error();case "QUERY_RESULT_LIMIT":msg=errSelfBudget.Error();case "QUERY_TIMEOUT":msg="ranking query timeout"}
    selfFail(w,200,msg);return
   }
   select{case <-ctx.Done():selfFail(w,200,"ranking query timeout");return;case <-timer.C:}
