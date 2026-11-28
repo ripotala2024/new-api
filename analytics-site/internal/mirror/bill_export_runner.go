@@ -218,6 +218,13 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 		Bytes: int64(len(data)), SHA256: digestBytes(data), ExpiresAt: time.Now().Add(r.retention).Unix(),
 	}
 	artifacts = append(artifacts, manifestArtifact)
+	archiveArtifact, err := r.writeBillArchive(ctx, stagingDir, artifacts)
+	if err != nil {
+		return r.fail(job.ID, err)
+	}
+	archiveArtifact.Path = filepath.ToSlash(filepath.Join("exports", "bills", job.ID, archiveArtifact.Name))
+	archiveArtifact.ExpiresAt = time.Now().Add(r.retention).Unix()
+	artifacts = append(artifacts, archiveArtifact)
 	if err := ctx.Err(); err != nil {
 		return r.fail(job.ID, err)
 	}
@@ -237,6 +244,54 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 		return err
 	}
 	return nil
+}
+
+func (r *AnalyticsBillRunner) writeBillArchive(ctx context.Context, stagingDir string, files []AnalyticsBillArtifact) (AnalyticsBillArtifact, error) {
+	path := filepath.Join(stagingDir, "bill.zip")
+	writer, err := newAnalyticsBillFileWriter(path, r.maxBytes)
+	if err != nil {
+		return AnalyticsBillArtifact{}, err
+	}
+	keep := true
+	defer func() {
+		if keep {
+			writer.discard()
+			_ = os.Remove(path)
+		}
+	}()
+	archive := zip.NewWriter(writer)
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return AnalyticsBillArtifact{}, err
+		}
+		source, err := os.Open(filepath.Join(stagingDir, file.Name))
+		if err != nil {
+			return AnalyticsBillArtifact{}, err
+		}
+		entry, err := archive.Create(file.Name)
+		if err == nil {
+			_, err = io.Copy(entry, source)
+		}
+		closeErr := source.Close()
+		if err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return AnalyticsBillArtifact{}, err
+		}
+	}
+	if err := archive.Close(); err != nil {
+		return AnalyticsBillArtifact{}, err
+	}
+	bytes, digest, err := writer.finish()
+	if err != nil {
+		return AnalyticsBillArtifact{}, err
+	}
+	keep = false
+	return AnalyticsBillArtifact{
+		ID: "archive", Kind: "archive", Name: "bill.zip",
+		Bytes: bytes, SHA256: digest,
+	}, nil
 }
 
 var errAnalyticsBillEmptyDay = errors.New("empty bill day")
