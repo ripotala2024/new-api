@@ -5,7 +5,6 @@ import(
  "encoding/base64"
  "encoding/json"
  "bytes"
- "os"
  "path/filepath"
  "strings"
  "testing"
