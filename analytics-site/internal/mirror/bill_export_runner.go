@@ -440,7 +440,7 @@ func (r *AnalyticsBillRunner) writeBillSummary(path string, scope AnalyticsBillS
 }
 
 func (r *AnalyticsBillRunner) writeBillSummaryWithBudget(path string, scope AnalyticsBillScope, manifest Manifest, totals analyticsBillTotals, budget *analyticsBillBudget) (AnalyticsBillArtifact, error) {
-	writer, err := newAnalyticsBillFileWriter(path, r.maxBytes)
+	writer, err := newAnalyticsBillBudgetWriter(path, r.maxBytes, budget)
 	if err != nil {
 		return AnalyticsBillArtifact{}, err
 	}
