@@ -208,3 +208,22 @@ func TestAnalyticsBillConfirmationRequiresExplicitIncompleteAck(t *testing.T) {
 		t.Fatalf("expected future period error, got %v", err)
 	}
 }
+
+func TestAnalyticsBillScopeHashIgnoresExecutionAcknowledgements(t *testing.T) {
+	preview := testAnalyticsBillScope()
+	confirmed := preview
+	confirmed.AllowIncomplete = true
+	confirmed.PreviewConfirmed = true
+
+	previewHash, err := analyticsBillScopeHash(preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmedHash, err := analyticsBillScopeHash(confirmed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if previewHash != confirmedHash {
+		t.Fatalf("execution acknowledgements changed the business scope hash: preview=%s confirmed=%s", previewHash, confirmedHash)
+	}
+}
