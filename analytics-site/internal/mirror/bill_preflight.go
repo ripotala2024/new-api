@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
  "sort"
 	"time"
@@ -34,17 +35,53 @@ type AnalyticsBillPreflight struct {
 
 // Model preview uses recorded request model and raw token fields, not
 // recomputed prices. Quota remains the authoritative billing quantity.
-type AnalyticsBillModel struct{
- Name string `json:"name"`
- Rows int64 `json:"rows"`
- Consume int64 `json:"consume"`
- Refund int64 `json:"refund"`
- Prompt int64 `json:"prompt_tokens"`
- Completion int64 `json:"completion_tokens"`
- CacheRead int64 `json:"cache_tokens"`
- CacheWrite int64 `json:"cache_creation_tokens"`
+type AnalyticsBillModel struct {
+	Name        string `json:"name"`
+	Group       string `json:"group,omitempty"`
+	Rows        int64  `json:"rows"`
+	Consume     int64  `json:"consume"`
+	Refund      int64  `json:"refund"`
+	Net         int64  `json:"net"`
+	Prompt      int64  `json:"prompt_tokens"`
+	Completion  int64  `json:"completion_tokens"`
+	CacheRead   int64  `json:"cache_tokens"`
+	CacheWrite  int64  `json:"cache_creation_tokens"`
 }
-const maxBillPreviewModels=2000
+
+type AnalyticsBillGroup struct {
+	Name    string `json:"name"`
+	Rows    int64  `json:"rows"`
+	Consume int64  `json:"consume"`
+	Refund  int64  `json:"refund"`
+	Net     int64  `json:"net"`
+	Models  []AnalyticsBillModel `json:"models"`
+}
+
+type AnalyticsBillTokenGroup struct {
+	Name    string `json:"name"`
+	Rows    int64  `json:"rows"`
+	Consume int64  `json:"consume"`
+	Refund  int64  `json:"refund"`
+	Net     int64  `json:"net"`
+	Models  []AnalyticsBillModel `json:"models"`
+}
+
+type AnalyticsBillToken struct {
+	UserID    int64  `json:"user_id"`
+	TokenID   int64  `json:"token_id"`
+	Name      string `json:"name"`
+	Rows      int64  `json:"rows"`
+	Consume   int64  `json:"consume"`
+	Refund    int64  `json:"refund"`
+	Net       int64  `json:"net"`
+	Groups    []AnalyticsBillTokenGroup `json:"groups"`
+	Models    []AnalyticsBillModel `json:"models"`
+}
+const (
+	maxBillPreviewModels = 2000
+	maxBillPreviewGroups = 2000
+	maxBillPreviewTokens = 10000
+)
 
 // AnalyticsBillEstimate is deliberately conservative and is only used to
 // explain the expected export workload before a durable job is queued.
@@ -97,6 +134,52 @@ func analyticsBillEstimate(rows int64) AnalyticsBillEstimate {
 // BillPreflight counts only consume and refund records in the selected
 // half-open Beijing-time window. The query uses the requested snapshot's
 // immutable Parquet files and never consults the live PostgreSQL source.
+func addBillPreviewInt(dst *int64, value int64) error {
+	if value < 0 || *dst > math.MaxInt64-value {
+		return ErrAnalyticsBillInvalid
+	}
+	*dst += value
+	return nil
+}
+
+func mergeBillPreviewModel(dst *AnalyticsBillModel, src AnalyticsBillModel) error {
+	for _, pair := range []struct{ target *int64; value int64 }{
+		{&dst.Rows, src.Rows}, {&dst.Consume, src.Consume}, {&dst.Refund, src.Refund},
+		{&dst.Prompt, src.Prompt}, {&dst.Completion, src.Completion},
+		{&dst.CacheRead, src.CacheRead}, {&dst.CacheWrite, src.CacheWrite},
+	} {
+		if err := addBillPreviewInt(pair.target, pair.value); err != nil {
+			return err
+		}
+	}
+	dst.Net = dst.Consume - dst.Refund
+	return nil
+}
+
+func mergeBillPreviewGroup(dst *AnalyticsBillGroup, src AnalyticsBillGroup) error {
+	for _, pair := range []struct{ target *int64; value int64 }{
+		{&dst.Rows, src.Rows}, {&dst.Consume, src.Consume}, {&dst.Refund, src.Refund},
+	} {
+		if err := addBillPreviewInt(pair.target, pair.value); err != nil {
+			return err
+		}
+	}
+	dst.Net = dst.Consume - dst.Refund
+	return nil
+}
+
+func mergeBillPreviewToken(dst *AnalyticsBillToken, src AnalyticsBillToken) error {
+	for _, pair := range []struct{ target *int64; value int64 }{
+		{&dst.Rows, src.Rows}, {&dst.Consume, src.Consume}, {&dst.Refund, src.Refund},
+	} {
+		if err := addBillPreviewInt(pair.target, pair.value); err != nil {
+			return err
+		}
+	}
+	dst.Net = dst.Consume - dst.Refund
+	return nil
+}
+
 func (s *Store) BillPreflight(ctx context.Context, m Manifest, scope AnalyticsBillScope, now time.Time) (AnalyticsBillPreflight, error) {
 	if err := validateAnalyticsBillScope(scope); err != nil {
 		return AnalyticsBillPreflight{}, err
@@ -132,64 +215,147 @@ func (s *Store) BillPreflight(ctx context.Context, m Manifest, scope AnalyticsBi
 	}
 	result := AnalyticsBillPreflight{
 		SnapshotID: scope.SnapshotID, ScopeHash: scopeHash, Start: start, EndExclusive: end,
-		CoverageStart: m.CoverageStart, DataAsOf: m.DataAsOf, Currency:scope.Currency, Models:[]AnalyticsBillModel{},
+		CoverageStart: m.CoverageStart, DataAsOf: m.DataAsOf, Currency: scope.Currency,
+		Models: []AnalyticsBillModel{}, Groups: []AnalyticsBillGroup{}, Tokens: []AnalyticsBillToken{},
 		Incomplete: m.CoverageStart <= 0 || start < m.CoverageStart || m.DataAsOf <= 0 || end > m.DataAsOf,
 	}
 	if m.DataAsOf > 0 && now.Unix() > m.DataAsOf {
 		result.Freshness = now.Unix() - m.DataAsOf
 	}
- // Each immutable day releases the engine slot. Foreground log pages
- // remain prioritized. A very dense day fails closed at its slice budget;
- // no partial preview or silently truncated model totals is returned.
- q:=Query{Category:"common",Start:start,End:end,Filters:filters}
- days:=logDays(m,q)
- totals:=map[string]AnalyticsBillModel{}
- add:=func(dst *int64,v int64)error{
-  if v<0||*dst>math.MaxInt64-v{return ErrAnalyticsBillInvalid}
-  *dst+=v;return nil
- }
- for i,d:=range days{
-  err=s.readCountSlice(ctx,func(work context.Context,db *sql.DB)error{
-   reportQueryPhase(work,"bill_preview",i,len(days))
-   base:=s.projectedRelation(m,"common",d.start,d.end,false,1,0,"model_name,type,quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens,created_at,user_id,token_id,group_name")
-   rows,e:=db.QueryContext(work,`SELECT coalesce(model_name,''),count(*),
-    coalesce(sum(quota) FILTER(WHERE type=2),0),coalesce(sum(quota) FILTER(WHERE type=6),0),
-    coalesce(sum(prompt_tokens) FILTER(WHERE type=2),0),coalesce(sum(completion_tokens) FILTER(WHERE type=2),0),
-    coalesce(sum(cache_tokens) FILTER(WHERE type=2),0),coalesce(sum(cache_creation_tokens) FILTER(WHERE type=2),0),
-    count(*) FILTER(WHERE quota<0)
-    FROM `+base+" WHERE "+predicate+" AND type IN (2,6) GROUP BY 1 LIMIT 2001",args...)
-   if e!=nil{return e};defer rows.Close()
-   for rows.Next(){
-    var v AnalyticsBillModel;var negative int64
-    if e=rows.Scan(&v.Name,&v.Rows,&v.Consume,&v.Refund,&v.Prompt,&v.Completion,&v.CacheRead,&v.CacheWrite,&negative);e!=nil{return e}
-    if negative>0||len(v.Name)>1024{return ErrAnalyticsBillInvalid}
-    prev:=totals[v.Name];prev.Name=v.Name
-    for _,pair:=range []struct{dst *int64;value int64}{{&prev.Rows,v.Rows},{&prev.Consume,v.Consume},{&prev.Refund,v.Refund},{&prev.Prompt,v.Prompt},{&prev.Completion,v.Completion},{&prev.CacheRead,v.CacheRead},{&prev.CacheWrite,v.CacheWrite}}{
-     if e=add(pair.dst,pair.value);e!=nil{return e}
-    }
-    totals[v.Name]=prev
-    if len(totals)>maxBillPreviewModels{return errors.New("bill model preview exceeds limit")}
-   }
-   return rows.Err()
-  })
-  if err!=nil{return AnalyticsBillPreflight{},err}
- }
- for _,v:=range totals{
-  if err=add(&result.Rows,v.Rows);err!=nil{return AnalyticsBillPreflight{},err}
-  if err=add(&result.Consume,v.Consume);err!=nil{return AnalyticsBillPreflight{},err}
-  if err=add(&result.Refund,v.Refund);err!=nil{return AnalyticsBillPreflight{},err}
-  result.Models=append(result.Models,v)
- }
- sort.Slice(result.Models,func(i,j int)bool{
-  a,b:=result.Models[i],result.Models[j]
-  if a.Consume-a.Refund!=b.Consume-b.Refund{return a.Consume-a.Refund>b.Consume-b.Refund}
-  return a.Name<b.Name
- })
- result.Net=result.Consume-result.Refund
- result.ConsumeAmount=scope.Currency.amount(float64(result.Consume)/scope.Currency.QuotaPerUnit)
- result.RefundAmount=scope.Currency.amount(float64(result.Refund)/scope.Currency.QuotaPerUnit)
- result.NetAmount=scope.Currency.amount(float64(result.Net)/scope.Currency.QuotaPerUnit)
- reportQueryPhase(ctx,"bill_preview",len(days),len(days))
+
+	q := Query{Category: "common", Start: start, End: end, Filters: filters}
+	days := logDays(m, q)
+	modelTotals := map[string]AnalyticsBillModel{}
+	groupTotals := map[string]AnalyticsBillGroup{}
+	groupModels := map[string]map[string]AnalyticsBillModel{}
+	tokenTotals := map[string]AnalyticsBillToken{}
+	tokenGroups := map[string]map[string]AnalyticsBillTokenGroup{}
+	tokenModels := map[string]map[string]AnalyticsBillModel{}
+	for i, d := range days {
+		err = s.readCountSlice(ctx, func(work context.Context, db *sql.DB) error {
+			reportQueryPhase(work, "bill_preview", i, len(days))
+			base := s.projectedRelation(m, "common", d.start, d.end, false, 1, 0,
+				"model_name,type,quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens,created_at,user_id,token_id,token_name,group_name")
+			modelRows, e := db.QueryContext(work, `SELECT coalesce(model_name,''),count(*),
+				coalesce(sum(quota) FILTER(WHERE type=2),0),coalesce(sum(quota) FILTER(WHERE type=6),0),
+				coalesce(sum(prompt_tokens) FILTER(WHERE type=2),0),coalesce(sum(completion_tokens) FILTER(WHERE type=2),0),
+				coalesce(sum(cache_tokens) FILTER(WHERE type=2),0),coalesce(sum(cache_creation_tokens) FILTER(WHERE type=2),0),
+				count(*) FILTER(WHERE quota<0)
+				FROM `+base+" WHERE "+predicate+" AND type IN (2,6) GROUP BY 1 LIMIT 2001", args...)
+			if e != nil { return e }
+			defer modelRows.Close()
+			for modelRows.Next() {
+				var v AnalyticsBillModel
+				var negative int64
+				if e = modelRows.Scan(&v.Name, &v.Rows, &v.Consume, &v.Refund, &v.Prompt, &v.Completion, &v.CacheRead, &v.CacheWrite, &negative); e != nil { return e }
+				if negative > 0 || len(v.Name) > 1024 { return ErrAnalyticsBillInvalid }
+				prev := modelTotals[v.Name]
+				prev.Name = v.Name
+				if e = mergeBillPreviewModel(&prev, v); e != nil { return e }
+				modelTotals[v.Name] = prev
+				if len(modelTotals) > maxBillPreviewModels { return errors.New("bill model preview exceeds limit") }
+			}
+			if e = modelRows.Err(); e != nil { return e }
+
+			groupRows, e := db.QueryContext(work, `SELECT coalesce(group_name,''),coalesce(model_name,''),count(*),
+				coalesce(sum(quota) FILTER(WHERE type=2),0),coalesce(sum(quota) FILTER(WHERE type=6),0),
+				coalesce(sum(prompt_tokens) FILTER(WHERE type=2),0),coalesce(sum(completion_tokens) FILTER(WHERE type=2),0),
+				coalesce(sum(cache_tokens) FILTER(WHERE type=2),0),coalesce(sum(cache_creation_tokens) FILTER(WHERE type=2),0),
+				count(*) FILTER(WHERE quota<0)
+				FROM `+base+" WHERE "+predicate+" AND type IN (2,6) GROUP BY 1,2 LIMIT 200001", args...)
+			if e != nil { return e }
+			defer groupRows.Close()
+			for groupRows.Next() {
+				var groupName string
+				var model AnalyticsBillModel
+				var negative int64
+				if e = groupRows.Scan(&groupName, &model.Name, &model.Rows, &model.Consume, &model.Refund, &model.Prompt, &model.Completion, &model.CacheRead, &model.CacheWrite, &negative); e != nil { return e }
+				if negative > 0 || len(groupName) > 1024 || len(model.Name) > 1024 { return ErrAnalyticsBillInvalid }
+				model.Group = groupName
+				group := groupTotals[groupName]
+				group.Name = groupName
+				if e = mergeBillPreviewGroup(&group, AnalyticsBillGroup{Name: groupName, Rows: model.Rows, Consume: model.Consume, Refund: model.Refund}); e != nil { return e }
+				groupTotals[groupName] = group
+				byModel := groupModels[groupName]
+				if byModel == nil { byModel = map[string]AnalyticsBillModel{}; groupModels[groupName] = byModel }
+				prev := byModel[model.Name]
+				prev.Name, prev.Group = model.Name, groupName
+				if e = mergeBillPreviewModel(&prev, model); e != nil { return e }
+				byModel[model.Name] = prev
+				if len(groupTotals) > maxBillPreviewGroups { return errors.New("bill group preview exceeds limit") }
+			}
+			if e = groupRows.Err(); e != nil { return e }
+
+			tokenRows, e := db.QueryContext(work, `SELECT coalesce(user_id,0),coalesce(token_id,0),coalesce(token_name,''),coalesce(group_name,''),coalesce(model_name,''),count(*),
+				coalesce(sum(quota) FILTER(WHERE type=2),0),coalesce(sum(quota) FILTER(WHERE type=6),0),
+				coalesce(sum(prompt_tokens) FILTER(WHERE type=2),0),coalesce(sum(completion_tokens) FILTER(WHERE type=2),0),
+				coalesce(sum(cache_tokens) FILTER(WHERE type=2),0),coalesce(sum(cache_creation_tokens) FILTER(WHERE type=2),0),
+				count(*) FILTER(WHERE quota<0)
+				FROM `+base+" WHERE "+predicate+" AND type IN (2,6) GROUP BY 1,2,3,4,5 LIMIT 500001", args...)
+			if e != nil { return e }
+			defer tokenRows.Close()
+			for tokenRows.Next() {
+				var tokenUser, tokenID int64
+				var tokenName, groupName string
+				var model AnalyticsBillModel
+				var negative int64
+				if e = tokenRows.Scan(&tokenUser, &tokenID, &tokenName, &groupName, &model.Name, &model.Rows, &model.Consume, &model.Refund, &model.Prompt, &model.Completion, &model.CacheRead, &model.CacheWrite, &negative); e != nil { return e }
+				if negative > 0 || len(tokenName) > 1024 || len(groupName) > 1024 || len(model.Name) > 1024 { return ErrAnalyticsBillInvalid }
+				model.Group = groupName
+				key := fmt.Sprintf("%d:%d:%s", tokenUser, tokenID, tokenName)
+				token := tokenTotals[key]
+				token.UserID, token.TokenID, token.Name = tokenUser, tokenID, tokenName
+				if e = mergeBillPreviewToken(&token, AnalyticsBillToken{Name: tokenName, Rows: model.Rows, Consume: model.Consume, Refund: model.Refund}); e != nil { return e }
+				tokenTotals[key] = token
+				byGroup := tokenGroups[key]
+				if byGroup == nil { byGroup = map[string]AnalyticsBillTokenGroup{}; tokenGroups[key] = byGroup }
+				child := byGroup[groupName]
+				child.Name = groupName
+				if e = mergeBillPreviewGroup((*AnalyticsBillGroup)(&child), AnalyticsBillGroup{Name: groupName, Rows: model.Rows, Consume: model.Consume, Refund: model.Refund}); e != nil { return e }
+				byGroup[groupName] = child
+				byModel := tokenModels[key]
+				if byModel == nil { byModel = map[string]AnalyticsBillModel{}; tokenModels[key] = byModel }
+				modelKey := groupName + "\x00" + model.Name
+				prev := byModel[modelKey]
+				prev.Name, prev.Group = model.Name, groupName
+				if e = mergeBillPreviewModel(&prev, model); e != nil { return e }
+				byModel[modelKey] = prev
+				if len(tokenTotals) > maxBillPreviewTokens { return errors.New("bill token preview exceeds limit") }
+			}
+			return tokenRows.Err()
+		})
+		if err != nil { return AnalyticsBillPreflight{}, err }
+	}
+
+	for _, v := range modelTotals {
+		if err = addBillPreviewInt(&result.Rows, v.Rows); err != nil { return AnalyticsBillPreflight{}, err }
+		if err = addBillPreviewInt(&result.Consume, v.Consume); err != nil { return AnalyticsBillPreflight{}, err }
+		if err = addBillPreviewInt(&result.Refund, v.Refund); err != nil { return AnalyticsBillPreflight{}, err }
+		result.Models = append(result.Models, v)
+	}
+	for name, group := range groupTotals {
+		for _, model := range groupModels[name] { group.Models = append(group.Models, model) }
+		sort.Slice(group.Models, func(i, j int) bool { if group.Models[i].Consume-group.Models[i].Refund != group.Models[j].Consume-group.Models[j].Refund { return group.Models[i].Consume-group.Models[i].Refund > group.Models[j].Consume-group.Models[j].Refund }; return group.Models[i].Name < group.Models[j].Name })
+		result.Groups = append(result.Groups, group)
+	}
+	for key, token := range tokenTotals {
+		for _, group := range tokenGroups[key] {
+			for _, model := range tokenModels[key] { if model.Group == group.Name { group.Models = append(group.Models, model) } }
+			for _, model := range group.Models { token.Models = append(token.Models, model) }
+			token.Groups = append(token.Groups, group)
+		}
+		sort.Slice(token.Groups, func(i, j int) bool { if token.Groups[i].Consume-token.Groups[i].Refund != token.Groups[j].Consume-token.Groups[j].Refund { return token.Groups[i].Consume-token.Groups[i].Refund > token.Groups[j].Consume-token.Groups[j].Refund }; return token.Groups[i].Name < token.Groups[j].Name })
+		sort.Slice(token.Models, func(i, j int) bool { if token.Models[i].Consume-token.Models[i].Refund != token.Models[j].Consume-token.Models[j].Refund { return token.Models[i].Consume-token.Models[i].Refund > token.Models[j].Consume-token.Models[j].Refund }; return token.Models[i].Group+token.Models[i].Name < token.Models[j].Group+token.Models[j].Name })
+		result.Tokens = append(result.Tokens, token)
+	}
+	sort.Slice(result.Models, func(i, j int) bool { if result.Models[i].Consume-result.Models[i].Refund != result.Models[j].Consume-result.Models[j].Refund { return result.Models[i].Consume-result.Models[i].Refund > result.Models[j].Consume-result.Models[j].Refund }; return result.Models[i].Name < result.Models[j].Name })
+	sort.Slice(result.Groups, func(i, j int) bool { if result.Groups[i].Net != result.Groups[j].Net { return result.Groups[i].Net > result.Groups[j].Net }; return result.Groups[i].Name < result.Groups[j].Name })
+	sort.Slice(result.Tokens, func(i, j int) bool { if result.Tokens[i].Net != result.Tokens[j].Net { return result.Tokens[i].Net > result.Tokens[j].Net }; if result.Tokens[i].TokenID != result.Tokens[j].TokenID { return result.Tokens[i].TokenID < result.Tokens[j].TokenID }; return result.Tokens[i].Name < result.Tokens[j].Name })
+	result.Net = result.Consume - result.Refund
+	result.ConsumeAmount = scope.Currency.amount(float64(result.Consume) / scope.Currency.QuotaPerUnit)
+	result.RefundAmount = scope.Currency.amount(float64(result.Refund) / scope.Currency.QuotaPerUnit)
+	result.NetAmount = scope.Currency.amount(float64(result.Net) / scope.Currency.QuotaPerUnit)
+	reportQueryPhase(ctx, "bill_preview", len(days), len(days))
 	result.Estimate = analyticsBillEstimate(result.Rows)
 	return result, nil
 }
