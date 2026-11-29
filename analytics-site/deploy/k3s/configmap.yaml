@@ -1,0 +1,76 @@
+# 业务配置模板；凭据只放 Secret，不放这里。改 namespace/名称时也修改 StatefulSet 的引用。
+# Portal 已持久化的设置会覆盖同名部署默认值，除非列入 ANALYTICS_CONFIG_LOCKED。
+# 启动、监听、卷与安全开关由部署管理，修改后重启 StatefulSet。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: analytics-site-config # render:config
+  namespace: newapi-master # render:namespace
+data:
+  ANALYTICS_MODE: "mirror" # 只读源 PG，写入仅限分析站数据目录；不是目标为非生产的证明。
+  ANALYTICS_MIRROR_ACK: "isolated-readonly" # 代码要求的确认值；此处不授权 PG 写维护。
+  ANALYTICS_ENVIRONMENT_NAME: "" # 页面显示名；可修改，最多 80 字符，不影响数据绑定。
+  ANALYTICS_LOCAL_SITE: "" # 必填。迁移原卷时使用原站点 ID；新建仓库使用唯一且长期稳定的 ID。
+  ANALYTICS_DATA_DIR: "/data" # 容器挂载点；不要填宿主绝对路径。
+  ANALYTICS_RESTORE_CONTROL_DIR: "off" # 迁移首启禁用重启切卷；独立验收后才可设 /data。
+  ANALYTICS_CONFIG_DIR: "/data/.runtime-config" # 保留原目录、权限 0700 和原加密主密钥。
+  # 监听 :3004 由 StatefulSet 的显式 ANALYTICS_LISTEN 设置，须与 Service 一致。
+  ANALYTICS_INSECURE_HTTP: "0" # Secure cookie；生产通过受控 HTTPS，不公开 Pod/NodePort。
+  ANALYTICS_PG_MAINTENANCE_ENABLED: "0" # 默认禁写。不可用此清单开启生产维护。
+  # 安全敏感的运行配置由部署固定，防止旧仓库的在线配置覆盖或打开未验收的入口。
+  ANALYTICS_CONFIG_LOCKED: "ANALYTICS_MIRROR_PG_DSN,ANALYTICS_ADMIN_PASSWORD,ANALYTICS_REDIS_URL,ANALYTICS_REDIS_NAMESPACE,ANALYTICS_START_PAUSED,ANALYTICS_AUTO_WARM_ENABLED,ANALYTICS_BACKUP_TARGET,ANALYTICS_INCLUDE_LOG_TEXT,ANALYTICS_CUSTOMER_API_ENABLED,ANALYTICS_CUSTOMER_API_AUTH_ORIGIN,ANALYTICS_CUSTOMER_API_SOURCE_FROM,ANALYTICS_SELF_RANKING_ENABLED,ANALYTICS_LOG_COMPAT_ENABLED,ANALYTICS_EMBED_SKEY_SECRET,ANALYTICS_EMBED_PARENT_ORIGIN"
+  ANALYTICS_INCLUDE_LOG_TEXT: "0" # 默认不同步自由文本；启用需另做隐私审查。
+
+  ANALYTICS_START_PAUSED: "1" # 首次启动或迁移先保持暂停，验证快照及源身份后手动恢复。
+  ANALYTICS_INITIAL_DAYS: "30" # 仅空数据卷初始化，含今天；不会重新定义旧卷覆盖范围。
+  ANALYTICS_HISTORY_SCAN_DAYS: "30" # 已覆盖历史日的低频修正回扫；不是数据保留期限。
+  ANALYTICS_SYNC_INTERVAL_SECONDS: "120" # 日常同步间隔，秒，可热调。
+  ANALYTICS_CORRECTION_SECONDS: "300" # 近期修正窗口，秒，可热调。
+  ANALYTICS_IO_BYTES_PER_SEC: "4000000" # 应用估算节流 B/s，不等于物理设备限速。
+  ANALYTICS_IO_OPS_PER_SEC: "0" # 额外的应用操作数/秒；0 表示不设置操作数限制。
+  ANALYTICS_CATCHUP_BATCH_SIZE: "5000" # 快速追平上限行数/批；与字节上限共同生效。
+  ANALYTICS_CATCHUP_IO_BYTES_PER_SEC: "4000000" # 快速追平应用估算 B/s。
+
+  ANALYTICS_DUCKDB_MEMORY_MB: "400" # 单查询引擎预算，不是容器 RSS；配合 1 GiB 硬上限。
+  ANALYTICS_DUCKDB_THREADS: "1" # 配合 1 CPU；调大需独立测试。
+  ANALYTICS_DUCKDB_SPILL_MB: "4096" # 日常临时盘上限，不预分配；宿主磁盘须留余量。
+  ANALYTICS_AUTO_WARM_ENABLED: "0" # 迁移前关闭自动预热，验收资源后按需启用。
+  ANALYTICS_HISTORY_WARM_DAYS: "60" # 启用预热时回看天数，0 表示不预热固定历史。
+  ANALYTICS_HISTORY_CACHE_TTL_SECONDS: "604800" # 固定历史缓存，秒。
+  ANALYTICS_ROLLING_CACHE_TTL_SECONDS: "600" # 滚动查询缓存，秒。
+  ANALYTICS_SELF_CACHE_TTL_SECONDS: "300" # 对客排行缓存，秒。
+  ANALYTICS_QUOTA_PER_UNIT: "500000" # 每 USD 的 quota 单位；先与账单业务口径确认。
+  ANALYTICS_CURRENCY_RATE: "6.9" # 示例 USD→CNY 展示率，不改源扣费；上线前核对。
+
+  ANALYTICS_CUSTOMER_API_ENABLED: "0" # 新版统一个人排行和 Request ID 兼容 API，明确关闭。
+  ANALYTICS_CUSTOMER_API_AUTH_ORIGIN: "" # 仅启用对客 API 后填写同源 New API 的固定 HTTPS origin。
+  ANALYTICS_CUSTOMER_API_SOURCE_FROM: "" # 已核验 PG 历史保留起点，YYYY-MM-DD，不能为空替代值。
+  ANALYTICS_CUSTOMER_API_MAX_LAG_SECONDS: "300" # 实时请求允许数据滞后秒数。
+  ANALYTICS_SELF_RANKING_ENABLED: "0" # 旧版兼容开关，保留关闭；统一开关存在时优先用统一开关。
+  ANALYTICS_SELF_RANKING_ACK: "" # 旧兼容路径启用前需隔离对账。
+  ANALYTICS_SELF_RANKING_AUTH_ORIGIN: "" # 旧键，迁移后使用统一鉴权地址。
+  ANALYTICS_SELF_RANKING_SOURCE_FROM: "" # 旧键，迁移后使用统一保留起点。
+  ANALYTICS_SELF_RANKING_MAX_LAG_SECONDS: "300" # 旧键，默认 300 秒。
+  ANALYTICS_SELF_RANKING_TRUSTED_SITES: "" # 空值用本地来源 ID；不得随意扩大可信站点范围。
+  ANALYTICS_SELF_RANKING_TIMEZONE: "Asia/Shanghai" # 对客接口日期边界。
+  ANALYTICS_SELF_RANKING_MEMORY_MB: "128" # 启用对客 API 后预留，需核对与管理端合计预算。
+  ANALYTICS_SELF_RANKING_SPILL_MB: "256" # 对客查询临时盘上限 MB。
+  ANALYTICS_SELF_RANKING_HTTP_CONCURRENCY: "16" # 对客 HTTP 并发上限。
+  ANALYTICS_SELF_RANKING_COLD_CONCURRENCY: "2" # 对客冷查询并发上限。
+  ANALYTICS_SELF_RANKING_TIMEOUT_SECONDS: "25" # 对客计算超时，秒。
+  ANALYTICS_LOG_COMPAT_ENABLED: "0" # 旧版日志兼容开关，明确关闭。
+  ANALYTICS_LOG_COMPAT_ACK: "" # 旧兼容路径启用前需脱敏验收。
+  ANALYTICS_LOG_COMPAT_AUTH_ORIGIN: "" # 旧键，迁移后使用统一鉴权地址。
+  ANALYTICS_LOG_COMPAT_SOURCE_FROM: "" # 旧键，迁移后使用统一保留起点。
+  ANALYTICS_LOG_COMPAT_MAX_LAG_SECONDS: "300" # 旧键，默认 300 秒。
+  ANALYTICS_EMBED_PARENT_ORIGIN: "" # 嵌入默认关闭，不得与可公开访问的父页面混用。
+
+  ANALYTICS_BACKUP_TARGET: "none" # none/local/s3；上线前应单独验收一份可恢复的备份。
+  ANALYTICS_BACKUP_LOCAL_DIR: "/backup/analytics-site" # 设 local 前须先挂独立备份卷；本清单未挂载。
+  ANALYTICS_BACKUP_STAGING_DIR: "/data/.backup-staging" # 临时归档路径，不归档进快照。
+  ANALYTICS_BACKUP_STAGING_MAX_MB: "5120" # 压缩临时归档预算，MiB。
+  ANALYTICS_BACKUP_S3_ENDPOINT: "" # 受信 HTTPS S3 兼容地址；OSS/COS 看提供商配置。
+  ANALYTICS_BACKUP_S3_BUCKET: "" # 实际 bucket，COS 需要含 APPID。
+  ANALYTICS_BACKUP_S3_PREFIX: "analytics-site" # 测试/生产用不同 bucket 或前缀。
+  ANALYTICS_BACKUP_S3_REGION: "us-east-1" # 仅默认占位，启用时替换实际地域。
+  ANALYTICS_BACKUP_S3_PATH_STYLE: "true" # 阿里云 OSS Virtual Hosted 设 false。

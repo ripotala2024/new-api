@@ -47,8 +47,8 @@ autovacuum 参数、连接池或 PostgreSQL `/dev/shm` 的动作都会逐项确�
 
 ## Analytics Site 部署
 
-K3s hostPath 部署清单已独立到 [`analytics-site/deploy/k3s/`](../analytics-site/deploy/k3s/README.md)，可在 Kuboard 分别复制 StatefulSet、Service 和首次 Secret 示例并填写实际部署值。
+K3s hostPath 部署清单已独立到 [`analytics-site/deploy/k3s/`](../analytics-site/deploy/k3s/README.md)，可在 Kuboard 分别审阅 StatefulSet、两个 Service、ConfigMap 和首次 Secret。目录内另有可选独立 Redis / HTTPS 入口。
 
-`maintenance/deploy-analytics-site.sh` 读取同目录的 StatefulSet/Service YAML，默认仅渲染部署清单；显式指定现有 New API namespace、镜像、节点、独立 hostPath、已有 Secret 和端口，使用 `--apply` 才提交。先创建并赋权宿主目录，确认独立 Redis 和只读 PG；不改 New API 本身，不自动切流。
+`maintenance/deploy-analytics-site.sh` 读取同目录的 StatefulSet/Service YAML，默认仅渲染部署清单；离线指定 namespace、镜像、节点、已有 ConfigMap/Secret 和端口；hostPath 固定 `/data/analytics-site`。仅 `--apply --context 已核实上下文` 才会创建新资源（要求固定摘要，拒绝覆盖已有部署）。确认独立 Redis 和只读 PG；不改 New API、不自动切流。
 
 分析站「系统设置 → PG 健康与维护」已提供上述脚本相关的只读目录检查及可复制维护命令，见 [PG 健康与维护](../analytics-site/docs/pg-health.md)。实际写操作仍使用独立管理员会话及原脚本安全门禁。

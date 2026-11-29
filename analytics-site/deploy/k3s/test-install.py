@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""安装脚本的本地回归测试；kubectl 完全由夹具替代。"""
+import hashlib
+import contextlib
+import io
+from argparse import Namespace
+from urllib.parse import urlsplit
+import json
+import base64
+import os
+from pathlib import Path
+import runpy
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BASE = Path(__file__).resolve().parent
+FIXTURE = '''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args=sys.argv[1:]
+if args==['config','get-contexts','-o','name']:
+    print('fixture-context')
+    sys.exit(0)
+assert args[:4]==['--context','fixture-context','--namespace','newapi-master'], args
+verb, *rest=args[4:]
+with open(os.environ['KUBECTL_TEST_LOG'],'a') as f: f.write(json.dumps([verb,*rest])+'\\n')
+if verb=='get' and rest[0]=='namespace': print(json.dumps({'metadata':{'uid':'fixture-ns'}}))
+if verb=='get' and rest[0]=='nodes': print(json.dumps({'items':[{'metadata':{'labels':{'kubernetes.io/hostname':'fixture-node'}},'spec':{}}]}))
+if verb=='get' and rest[0]=='service' and rest[1]=='postgres': print(json.dumps({'spec':{'ports':[{'port':5432,'nodePort':30432}]}}))
+if verb=='get' and rest[0]=='statefulset' and os.getenv('KUBECTL_TEST_COLLISION'): print('analytics-site|someone-else')
+'''
+
+
+class InstallationTest(unittest.TestCase):
+    def test_configuration_and_install_lifecycle(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            fixture=root/'kubectl'; fixture.write_text(FIXTURE); fixture.chmod(0o700)
+            log=root/'log'; output=root/'private'
+            env={**os.environ,'HOME':str(root),'PATH':str(root)+':'+os.environ['PATH'],'KUBECTL_TEST_LOG':str(log)}
+            def run(action, *opts, inputs='', extra=None):
+                return subprocess.run([sys.executable,'-I',str(BASE/'install.py'),action,'--context','fixture-context','--output',str(output),*opts],input=inputs,env=env| (extra or {}),text=True,capture_output=True,check=False)
+            image='registry.svc/analytics@sha256:'+'a'*64
+            entries=['','', 'fixture', '测试账单环境', '', image, '', '', '', '', '', '', '', 'fixture-pg-password', '', 'READONLY', '', '', '', '']
+            result=run('setup',inputs='\n'.join(entries)+'\n')
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertNotIn('fixture-pg-password',result.stdout+result.stderr)
+            self.assertEqual(stat.S_IMODE(output.stat().st_mode),0o700)
+            for f in output.iterdir(): self.assertEqual(stat.S_IMODE(f.stat().st_mode),0o600)
+            values=json.loads((output/'values.json').read_text())
+            self.assertIn('postgres.newapi-master.svc:5432/',values['dsn'])
+            menu=subprocess.run([sys.executable,'-I',str(BASE/'install.py')],input=f'1\n1\n\n{output}\n0\n',env=env,text=True,capture_output=True,check=False)
+            self.assertEqual(menu.returncode,0,menu.stderr)
+            self.assertIn('PG：未设置',menu.stdout)
+            self.assertIn('PG：已设置（凭据隐藏）',menu.stdout)
+            self.assertIn('测试账单环境',menu.stdout)
+            self.assertNotIn('fixture-pg-password',menu.stdout+menu.stderr)
+            self.assertNotIn(values['admin'],menu.stdout+menu.stderr)
+            self.assertNotIn('30432',values['dsn'])
+            self.assertIn('ANALYTICS_ENVIRONMENT_NAME: "测试账单环境"',(output/'settings.yaml').read_text())
+            self.assertIn('analytics-site-config',(output/'app.yaml').read_text())
+            settings_hash=hashlib.sha256((output/'settings.yaml').read_bytes()).hexdigest()
+            self.assertIn(f'analytics-site/settings-checksum: "{settings_hash}"',(output/'app.yaml').read_text())
+            self.assertIn('nodePort: 32004',(output/'app.yaml').read_text())
+            self.assertIn('requests: {cpu: "200m"',(output/'app.yaml').read_text())
+            self.assertEqual(values['host'],'/data/analytics-site')
+            self.assertIn('path: "/data/analytics-site"',(output/'app.yaml').read_text())
+            self.assertEqual(run('status').returncode,0)
+            log.write_text('')
+            self.assertEqual(run('install').returncode,0)
+            self.assertNotIn('"apply"',log.read_text())
+            result=run('install','--apply',inputs='APPLY fixture-context/newapi-master/analytics-site\n')
+            self.assertEqual(result.returncode,0,result.stderr)
+            calls=[json.loads(line) for line in log.read_text().splitlines()]
+            self.assertEqual([Path(c[-1]).name for c in calls if c[0]=='apply' and '--dry-run=server' not in c], ['settings.yaml','redis-rendered.yaml','app.yaml'])
+            denied=run('uninstall','--apply',extra={'KUBECTL_TEST_COLLISION':'1'})
+            self.assertNotEqual(denied.returncode,0)
+            self.assertIn('拒绝覆盖或删除',denied.stderr)
+            log.write_text('')
+            result=run('uninstall','--apply',inputs='UNINSTALL fixture-context/newapi-master/analytics-site\n')
+            self.assertEqual(result.returncode,0,result.stderr)
+            deletes=[json.loads(x) for x in log.read_text().splitlines() if x.startswith('["delete"')]
+            self.assertEqual(deletes[0][1:3],['statefulset','analytics-site'])
+            self.assertTrue(all(v[1] not in ('secret','configmap','namespace','pvc') for v in deletes))
+
+    def test_discover_and_reuse_redis_without_touching_used_database(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        fn=helpers['shared_redis_settings']; env=fn.__globals__
+        svc={'spec':{'ports':[{'port':6379,'protocol':'TCP','nodePort':0}]}}
+        a=Namespace(context='fixture',namespace='newapi-master')
+        source='redis://:fixture-secret@redis:6379/0'
+        choices=[]
+        def choose(title, options, default=0):
+            choices.append([key for key,_ in options])
+            return '2' if len(choices)==1 else 'yes'
+        env['choose']=choose
+        env['redis_inventory']=lambda *_:(6379,16,{0,1})
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            url=fn(a,{'redis':svc},source)
+        self.assertEqual(urlsplit(url).path,'/2')
+        self.assertEqual(urlsplit(url).port,6379)
+        self.assertNotIn('0',choices[0])
+        self.assertNotIn('1',choices[0])
+        self.assertNotIn('fixture-secret',out.getvalue())
+        env['redis_inventory']=lambda *_:(0,16,set())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(fn(a,{'redis':svc},source))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(fn(a,{},source))
+
+    def test_setup_returns_to_safe_default_and_keeps_menu_open(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        menu=helpers['interactive']; env=menu.__globals__
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory); actions=[]; frames=[]
+            replies=iter(('1','2',None,'3','0'))
+            def choose(title,options,default=0,header=''):
+                frames.append((options[default][0],header))
+                return next(replies)
+            def action(argv):
+                actions.append(argv)
+                if argv[0]=='setup': (path/'profile.json').touch()
+            env['choose']=choose
+            env['choose_menu_target']=lambda:('fixture','newapi-master',path)
+            env['restore_menu_target']=lambda:None
+            env['remember_menu_target']=lambda *args:None
+            env['show_menu_status']=lambda target: print('保留目标' if target else '未选择')
+            env['main']=action
+            menu()
+        self.assertEqual([argv[0] for argv in actions],['setup','install'])
+        self.assertNotIn('--apply',actions[1])
+        self.assertEqual([default for default,_ in frames],['1','2','3','3','3'])
+        self.assertIn('设置已保存，已返回主菜单',frames[2][1])
+        self.assertIn('保留目标',frames[3][1])
+
+    def test_image_tag_uses_only_matching_secret_and_cleans_temporary_credentials(self):
+        from unittest.mock import patch
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        resolve=helpers['resolve_image']; env=resolve.__globals__
+        cfg={'auths':{'https://registry.local/v1/':{'auth':'fixture-auth'},'another.local':{'auth':'other-auth'}},'credsStore':'wrong-helper'}
+        secret={'type':'kubernetes.io/dockerconfigjson','data':{'.dockerconfigjson':base64.b64encode(json.dumps(cfg).encode()).decode()}}
+        lookups=[]
+        def lookup(ctx,ns,kind,name):
+            lookups.append((ctx,ns,kind,name)); return secret
+        env['get']=lookup
+        paths=[]
+        def inspect(argv,**kwargs):
+            path=Path(argv[2])/'config.json'; paths.append(path)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode),0o600)
+            self.assertEqual(json.loads(path.read_bytes()),{'auths':{'registry.local':{'auth':'fixture-auth'}}})
+            self.assertIn('inspect',argv)
+            self.assertNotIn('fixture-auth',' '.join(argv))
+            return subprocess.CompletedProcess(argv,0,'sha256:'+'a'*64+'\n','')
+        with patch.object(subprocess,'run',side_effect=inspect):
+            value=resolve('registry.local/team/analytics-site:v0.1.0','mirror','newapi-master','registry-secret')
+        self.assertEqual(value,'registry.local/team/analytics-site@sha256:'+'a'*64)
+        self.assertEqual(lookups,[('mirror','newapi-master','secret','registry-secret')])
+        self.assertFalse(paths[0].exists())
+        with self.assertRaises(helpers['ConfigError']):
+            resolve('unknown.local/team/analytics-site:v0.1.0','mirror','newapi-master','registry-secret')
+
+    def test_oss_restore_offer_only_saves_selection_after_confirmed_listing(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        offer=helpers['offer_oss_restore']; env=offer.__globals__
+        snapshot='mirror-'+'1'*19
+        key=f'analytics-site/snapshots/{snapshot}/analytics-site-{snapshot}-backup-'+('2'*19)+'.objects.json'
+        values={'backup':'oss','endpoint':'https://oss.example.test','bucket':'fixture',
+                'region':'fixture','prefix':'analytics-site','ak':'synthetic-ak','sk':'synthetic-sk'}
+        listed=[]
+        def list_backups(settings):
+            listed.append(settings['prefix'])
+            return [(key,snapshot,'objects')],False
+        env['list_existing_oss_backups']=list_backups
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory); plan=path/'oss-restore-plan.json'
+            env['choose']=lambda *args,**kw:'no'
+            self.assertIn('已取消',offer(path,values))
+            self.assertEqual(listed,[])
+            self.assertFalse(plan.exists())
+            replies=iter(('yes',key))
+            env['choose']=lambda *args,**kw:next(replies)
+            self.assertIn('尚未下载',offer(path,values))
+            self.assertEqual(json.loads(plan.read_bytes()),{'bucket':'fixture','key':key})
+            self.assertEqual(stat.S_IMODE(plan.stat().st_mode),0o600)
+
+    def test_oss_endpoint_accepts_bare_domain_and_infers_region(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        normalize=helpers['normalize_oss_endpoint']
+        target=('https://s3.oss-cn-beijing-internal.aliyuncs.com','cn-beijing')
+        self.assertEqual(normalize('oss-cn-beijing-internal.aliyuncs.com'),target)
+        self.assertEqual(normalize(target[0]+'/'),target)
+        self.assertEqual(normalize('oss-cn-beijing.aliyuncs.com'),('https://s3.oss-cn-beijing.aliyuncs.com','cn-beijing'))
+        self.assertEqual(normalize('s3.example.invalid:443'),('https://s3.example.invalid:443',''))
+        for invalid in ('http://oss-cn-beijing.aliyuncs.com', 'https://bucket.oss-cn-beijing.aliyuncs.com', 'https://oss-cn-beijing.aliyuncs.com/path', 'https://oss-cn-beijing.aliyuncs.com:443', 'https://user:secret@oss-cn-beijing.aliyuncs.com', 'https://oss-cn-beijing.aliyuncs.com?'):
+            with self.assertRaises(helpers['ConfigError']): normalize(invalid)
+
+    def test_wizard_recovers_completed_steps_after_error_and_reopen(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); output=root/'private'; log=root/'log'
+            fixture=root/'kubectl'; fixture.write_text(FIXTURE); fixture.chmod(0o700)
+            env={**os.environ,'HOME':str(root),'PATH':str(root)+':'+os.environ['PATH'],'KUBECTL_TEST_LOG':str(log)}
+            args=[sys.executable,'-I',str(BASE/'install.py'),'setup','--wizard','--context','fixture-context','--output',str(output)]
+            initial=['identity','','','fixture','示例环境','node','','image','no-tag','', 'back']
+            first=subprocess.run(args,input='\n'.join(initial)+'\n',env=env,text=True,capture_output=True,check=False)
+            self.assertEqual(first.returncode,0,first.stderr)
+            self.assertIn('此前已保存的项目不变',first.stdout)
+            stage=output/'draft.json'; saved=json.loads(stage.read_text())
+            self.assertEqual(saved['completed'],['identity','node'])
+            self.assertEqual(stat.S_IMODE(stage.stat().st_mode),0o600)
+            self.assertFalse((output/'settings.yaml').exists())
+            image='registry.svc/analytics@sha256:'+'a'*64
+            second=subprocess.run(args,input=f'image\n{image}\n\ngenerate\nback\n',env=env,text=True,capture_output=True,check=False)
+            self.assertEqual(second.returncode,0,second.stderr)
+            self.assertIn('[已保存] 环境 ID 和显示名称',second.stdout)
+            self.assertIn('请先完成：PostgreSQL',second.stdout)
+            saved=json.loads(stage.read_text())
+            self.assertEqual(saved['completed'],['identity','image','node'])
+            self.assertEqual(saved['values']['display'],'示例环境')
+            self.assertEqual(saved['values']['image'],image)
+            self.assertFalse((output/'settings.yaml').exists())
+            self.assertFalse(any(json.loads(line)[0]=='apply' for line in log.read_text().splitlines()))
+
+    def test_service_switches_require_confirmation_and_production_https(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        setup=helpers['SetupSession']
+        session=setup.__new__(setup); session.completed={'identity'}
+        session.values={'environment':'production'};session.previous=None
+        session.a=Namespace(context='fixture',namespace='newapi-master',wizard=True)
+        env=setup.edit_customer_api.__globals__
+        choices=[]; inputs=iter(('https://new-api.example.test','2025-01-01'))
+        def choose(title,options,default=0):
+            choices.append((title,options[default][0]))
+            return 'yes'
+        env['choose']=choose; env['ask']=lambda *a,**kw:next(inputs)
+        env['new_api_service_origin']=lambda *_:''
+        session.edit_customer_api()
+        self.assertEqual(choices[0][1],'yes','新配置默认选择开启 API')
+        self.assertTrue(session.values['customer_api'])
+        self.assertEqual(session.values['customer_api_start'],'2025-01-01')
+        with self.assertRaises(helpers['ConfigError']):
+            helpers['validate_customer_api']('http://new-api.example.test','2025-01-01','production')
+        env['choose']=lambda *_:'no'
+        session.edit_pg_maintenance()
+        self.assertFalse(session.values['pg_maintenance'])
+        env['choose']=choose
+        session.values['environment']='mirror'
+        session.edit_pg_maintenance()
+        self.assertTrue(session.values['pg_maintenance'])
+
+    def test_restores_unique_existing_config_and_custom_last_target_offline(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        restore=helpers['restore_menu_target']; env=restore.__globals__
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); home=root/'local'; home.mkdir(mode=0o700)
+            env['menu_home']=lambda:home
+            for path in (home/'older',root/'custom'):
+                path.mkdir(mode=0o700)
+                data={'context':'fixture','namespace':'newapi-master'}
+                helpers['private_write'](path/'draft.json',json.dumps(data).encode())
+            self.assertEqual(restore(),('fixture','newapi-master',home/'older'))
+            helpers['remember_menu_target'](('fixture','newapi-master',root/'custom'))
+            self.assertEqual(restore(),('fixture','newapi-master',root/'custom'))
+            self.assertEqual(stat.S_IMODE((home/'last-target.json').stat().st_mode),0o600)
+
+    def test_pg_password_lookup_checks_target_and_never_prints_secret(self):
+        from types import SimpleNamespace
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        lookup=helpers['show_pg_root_password']; env=lookup.__globals__
+        shown=[]
+        env['use_terminal_ui']=lambda:True
+        env['terminal_ui']=lambda:SimpleNamespace(select=lambda *args,**kw:shown.append(kw['header']))
+        env['choose']=lambda *args,**kw:'yes'
+        env['namespace_uid']=lambda *args:'fixture-uid'
+        env['discover']=lambda *args:({'postgres':{}},{})
+        def get_creds(*args):
+            self.assertEqual(args[-1],('SQL_DSN','LOG_SQL_DSN'))
+            return {'SQL_DSN':'postgresql://root:synthetic-root-only@postgres:5432/new-api'}
+        env['discovered_connections']=get_creds
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)
+            data={'context':'fixture','namespace':'newapi-master','namespace_uid':'fixture-uid','values':{'dsn':'postgresql://readonly:synthetic@postgres.newapi-master.svc:5432/new-api'}}
+            helpers['private_write'](path/'draft.json',json.dumps(data).encode())
+            out=io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertTrue(lookup(('fixture','newapi-master',path)))
+            self.assertNotIn('synthetic-root-only',out.getvalue())
+            self.assertIn('synthetic-root-only',shown[0])
+            self.assertNotIn('synthetic-root-only',(path/'draft.json').read_text())
+            with self.assertRaises(helpers['ConfigError']):
+                lookup(('wrong-context','newapi-master',path))
+
+    def test_admin_password_reveal_requires_confirmation_and_uses_generated_profile(self):
+        from types import SimpleNamespace
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        reveal=helpers['show_admin_password']; env=reveal.__globals__
+        shown=[]
+        env['use_terminal_ui']=lambda:True
+        env['terminal_ui']=lambda:SimpleNamespace(select=lambda *args,**kw:shown.append(kw['header']))
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)
+            target=('fixture','newapi-master',path)
+            metadata={'context':target[0],'namespace':target[1]}
+            draft={**metadata,'values':{'admin':'synthetic-draft-password'}}
+            helpers['private_write'](path/'draft.json',json.dumps(draft).encode())
+            values=json.dumps({'admin':'synthetic-generated-password'}).encode()
+            helpers['private_write'](path/'values.json',values)
+            profile={**metadata,'values_sha256':hashlib.sha256(values).hexdigest()}
+            helpers['private_write'](path/'profile.json',json.dumps(profile).encode())
+            env['choose']=lambda *args,**kw:'no'
+            self.assertFalse(reveal(target))
+            self.assertEqual(shown,[])
+            env['choose']=lambda *args,**kw:'yes'
+            out=io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertTrue(reveal(target))
+            self.assertIn('synthetic-generated-password',shown[0])
+            self.assertNotIn('synthetic-draft-password',shown[0])
+            self.assertNotIn('synthetic-generated-password',out.getvalue())
+            with self.assertRaises(helpers['ConfigError']):
+                reveal(('wrong-context','newapi-master',path))
+            env['use_terminal_ui']=lambda:False
+            with self.assertRaises(helpers['ConfigError']):
+                reveal(target)
+            self.assertEqual(len(shown),1)
+
+    def test_internal_auth_origin_discovery_and_production_http_scope(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        discover=helpers['new_api_service_origin']; env=discover.__globals__
+        service={'spec':{'selector':{'app':'new-api'},'ports':[{'port':3000}]}}
+        deploy={'spec':{'template':{'metadata':{'labels':{'app':'new-api'}}}}}
+        env['get']=lambda context,namespace,kind,name,**kw:service if kind=='service' else deploy
+        origin=discover('fixture','newapi-master')
+        self.assertEqual(origin,'http://new-api.newapi-master.svc:3000')
+        self.assertEqual(helpers['validate_customer_api'](origin,'2025-01-01','production',origin)[0],origin)
+        with self.assertRaises(helpers['ConfigError']):
+            helpers['validate_customer_api']('http://other.newapi-master.svc:3000','2025-01-01','production',origin)
+        service['spec']['selector']['app']='other'
+        self.assertEqual(discover('fixture','newapi-master'),'')
+
+    def test_reject_untrusted_pg_settings(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        verify=helpers['validate_dsn']; error=helpers['ConfigError']
+        for dsn in ('postgresql://root:fixture@postgres/db?sslmode=verify-full',
+                    'postgresql://readonly:fixture@postgres/db?sslmode=disable',
+                    'postgresql://readonly:fixture@postgres/db?sslmode=verify-full&user=root',
+                    'postgresql://readonly:fixture@host-a,host-b/db?sslmode=verify-full'):
+            with self.assertRaises(error): verify(dsn,'production')
+
+
+if __name__=='__main__':
+    unittest.main()

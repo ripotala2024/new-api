@@ -33,6 +33,7 @@ func runtimeFields()[]runtimeField{
  b:=func(key,group,label,def,apply string)runtimeField{return f(key,group,label,def,apply,"choice",false,0,0,[]string{"0","1"},"")}
  return []runtimeField{
   t("MIRROR_PG_DSN","source","只读 PostgreSQL DSN","","restart",true,"仅允许当前逻辑数据源的凭据轮换；换库必须经过来源绑定。"),
+  t("ENVIRONMENT_NAME","deployment","环境显示名称","","deployment",false,"最多 80 字符；仅用于页面展示，不参与来源绑定。"),
   t("LOCAL_SITE","source","稳定来源站点 ID","","deployment",false,"与数据仓库身份绑定，不可在线修改。"),
   b("INCLUDE_LOG_TEXT","source","保留有限脱敏日志文本","0","restart"),
   n("INITIAL_DAYS","source","首次初始化回看天数","30","initial",1,365),

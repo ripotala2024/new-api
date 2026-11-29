@@ -1,4 +1,4 @@
-# Internal service only; no automatic external exposure or Nginx cutover.
+# 管理入口固定 NodePort 32004；节点防火墙仅放行管理网段，不自动切换主站流量。
 # Keep name, namespace, selector and port consistent with statefulset.yaml.
 apiVersion: v1
 kind: Service
@@ -6,7 +6,23 @@ metadata:
   name: analytics-site # render:name
   namespace: newapi-master # render:namespace
 spec:
-  type: ClusterIP
+  type: NodePort
+  selector:
+    app: analytics-site # render:name
+  ports:
+  - name: http
+    port: 3004 # render:port
+    targetPort: http
+    nodePort: 32004 # 固定；目标集群必须尚未占用。
+---
+# StatefulSet 的治理服务；管理端使用前面的 NodePort Service。
+apiVersion: v1
+kind: Service
+metadata:
+  name: analytics-site-headless # render:headless
+  namespace: newapi-master # render:namespace
+spec:
+  clusterIP: None
   selector:
     app: analytics-site # render:name
   ports:
