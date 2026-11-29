@@ -27,6 +27,9 @@ type AnalyticsBillPreflight struct {
 	Estimate      AnalyticsBillEstimate `json:"estimate"`
  Models []AnalyticsBillModel `json:"models"`
  Currency Currency `json:"currency"`
+ ConsumeAmount string `json:"consume_amount"`
+ RefundAmount string `json:"refund_amount"`
+ NetAmount string `json:"net_amount"`
 }
 
 // Model preview uses recorded request model and raw token fields, not
@@ -183,6 +186,9 @@ func (s *Store) BillPreflight(ctx context.Context, m Manifest, scope AnalyticsBi
   return a.Name<b.Name
  })
  result.Net=result.Consume-result.Refund
+ result.ConsumeAmount=scope.Currency.amount(float64(result.Consume)/scope.Currency.QuotaPerUnit)
+ result.RefundAmount=scope.Currency.amount(float64(result.Refund)/scope.Currency.QuotaPerUnit)
+ result.NetAmount=scope.Currency.amount(float64(result.Net)/scope.Currency.QuotaPerUnit)
  reportQueryPhase(ctx,"bill_preview",len(days),len(days))
 	result.Estimate = analyticsBillEstimate(result.Rows)
 	return result, nil

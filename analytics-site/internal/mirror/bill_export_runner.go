@@ -244,7 +244,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	manifestData := analyticsBillManifest{
 		Version: 1, JobID: job.ID, SnapshotID: manifest.ID,
 		SnapshotDataAsOf: manifest.DataAsOf, SnapshotGeneratedAt: manifest.GeneratedAt,
-		GeneratedAt: time.Now().Unix(), Scope: job.Scope, Totals: totals, Artifacts: artifacts,
+		GeneratedAt: time.Now().Unix(), Scope: job.Scope, Totals: totals, Artifacts: csvArtifacts,
 	}
 	manifestPath := filepath.Join(stagingDir, "manifest.json")
 	data, err := json.MarshalIndent(manifestData, "", "  ")
