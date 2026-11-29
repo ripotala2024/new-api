@@ -804,7 +804,9 @@ class SetupSession:
         old=self.values
         current='已开启' if old.get('pg_maintenance') else '已关闭（默认）'
         if old['environment']=='production':
-            selected=choose(f'正式环境 · 当前保存值：{current}',[('no','保存为关闭：保留只读 PG 诊断'),('back','返回，不修改')])
+            selected=choose(f'正式分析站仅允许只读 PG 诊断 · 当前保存值：{current}',
+                            [('no','保存为关闭：保留只读 PG 诊断'),('back','返回，不修改')],
+                            header='此向导仅允许在已核实的测试镜像临时启用 PG 写维护。')
             if selected!='no': fail('未修改 PG 维护开关')
             old['pg_maintenance']=False
             return
@@ -1370,10 +1372,14 @@ def main(argv=None):
     if not a.apply:
         print(f'未写入集群：{a.action} {context}/{ns}/{name}；核对后加 --apply。')
         return
-    if a.action=='install': print('分析站将使用固定 NodePort 32004；先确认端口未占用且节点防火墙只允许管理网段。')
-    verb='APPLY' if a.action=='install' else 'UNINSTALL'
-    must=f'{verb} {context}/{ns}/{name}'
-    if ask('确认目标（卸载前须暂停并等待所有任务结束），输入 '+must)!=must:
+    print(f'操作目标：{context}/{ns}/{name}')
+    if a.action=='install':
+        print('分析站将使用固定 NodePort 32004；先确认端口未占用且节点防火墙只允许管理网段。')
+        confirmation='APPLY'
+    else:
+        print('卸载前请暂停分析站并等待所有任务结束。')
+        confirmation='UNINSTALL'
+    if ask(f'输入 {confirmation} 确认')!=confirmation:
         fail('确认不匹配，未写入集群')
     if a.action=='install':
         if a.prepare_local_path: prepare_host(context,ns,v)

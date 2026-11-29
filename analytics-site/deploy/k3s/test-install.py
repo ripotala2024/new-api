@@ -72,16 +72,23 @@ class InstallationTest(unittest.TestCase):
             log.write_text('')
             self.assertEqual(run('install').returncode,0)
             self.assertNotIn('"apply"',log.read_text())
-            result=run('install','--apply',inputs='APPLY fixture-context/newapi-master/analytics-site\n')
+            result=run('install','--apply',inputs='APPLY\n')
             self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn('操作目标：fixture-context/newapi-master/analytics-site',result.stdout)
             calls=[json.loads(line) for line in log.read_text().splitlines()]
             self.assertEqual([Path(c[-1]).name for c in calls if c[0]=='apply' and '--dry-run=server' not in c], ['settings.yaml','redis-rendered.yaml','app.yaml'])
             denied=run('uninstall','--apply',extra={'KUBECTL_TEST_COLLISION':'1'})
             self.assertNotEqual(denied.returncode,0)
             self.assertIn('拒绝覆盖或删除',denied.stderr)
             log.write_text('')
-            result=run('uninstall','--apply',inputs='UNINSTALL fixture-context/newapi-master/analytics-site\n')
+            result=run('uninstall','--apply',inputs='uninstall\n')
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('确认不匹配，未写入集群',result.stderr)
+            self.assertNotIn('"delete"',log.read_text())
+            result=run('uninstall','--apply',inputs='UNINSTALL\n')
             self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn('操作目标：fixture-context/newapi-master/analytics-site',result.stdout)
+            self.assertIn('卸载前请暂停分析站并等待所有任务结束',result.stdout)
             deletes=[json.loads(x) for x in log.read_text().splitlines() if x.startswith('["delete"')]
             self.assertEqual(deletes[0][1:3],['statefulset','analytics-site'])
             self.assertTrue(all(v[1] not in ('secret','configmap','namespace','pvc') for v in deletes))
@@ -243,7 +250,12 @@ class InstallationTest(unittest.TestCase):
         self.assertEqual(session.values['customer_api_start'],'2025-01-01')
         with self.assertRaises(helpers['ConfigError']):
             helpers['validate_customer_api']('http://new-api.example.test','2025-01-01','production')
-        env['choose']=lambda *_:'no'
+        def choose_readonly(title,options,default=0,header=''):
+            self.assertIn('正式分析站仅允许只读 PG 诊断',title)
+            self.assertIn('已核实的测试镜像',header)
+            self.assertNotIn('yes',[key for key,_ in options])
+            return 'no'
+        env['choose']=choose_readonly
         session.edit_pg_maintenance()
         self.assertFalse(session.values['pg_maintenance'])
         env['choose']=choose
