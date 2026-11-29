@@ -211,12 +211,13 @@ function Backups({status,reload,reportError,toast}:any){
 }
 function Settings({status,reload,reportError,toast}:any){
  const [tab,setTab]=useState('runtime')
+ const openRuntime=()=>setTab('runtime')
  return <div className="space-y-4">
   <div role="tablist" aria-label="系统设置" className="flex flex-wrap gap-1 rounded-lg border border-line bg-white p-1">
    { [['runtime','运行配置'],['postgres','PG 健康与维护']].map(([key,label])=><button key={key} role="tab" aria-selected={tab===key} className={'rounded-md px-4 py-2.5 text-sm font-medium '+(tab===key?'bg-accent text-white':'text-muted hover:bg-slate-50')} onClick={()=>setTab(key)}>{label}</button>)}
   </div>
   <div hidden={tab!=='runtime'}><RuntimeConfigCenter status={status} api={api} post={post} reload={reload} reportError={reportError} toast={toast} Panel={Panel} Btn={Btn} Badge={Badge} Modal={Modal}/></div>
-  {tab==='postgres'&&<PGHealthCenter status={status} api={api} Panel={Panel} Btn={Btn} Badge={Badge} toast={toast} reload={reload}/>}
+  {tab==='postgres'&&<PGHealthCenter status={status} api={api} Panel={Panel} Btn={Btn} Badge={Badge} toast={toast} reload={reload} onOpenRuntime={openRuntime}/>}
  </div>
 }
 const embedParams=new URLSearchParams(window.location.search)
