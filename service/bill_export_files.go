@@ -205,11 +205,13 @@ func safeBillCSVCell(value string) string {
 }
 
 func generateBillFiles(ctx context.Context, root *os.Root, base, snapshotDir, dir string, budget *billDiskBudget, bill *model.BillExport, condition billCondition, snapshot billSnapshot, expiresAt int64, progress *billProgress) ([]BillExportFile, error) {
+	progress.step = "create_aggregation_directory"
 	work := filepath.Join(dir, ".work")
 	if err := root.Mkdir(work, 0700); err != nil {
 		return nil, err
 	}
 	defer root.RemoveAll(work)
+	progress.step = "open_aggregation"
 	agg, err := openBillAggregation(ctx, filepath.Join(base, work, "summary.db"), budget)
 	if err != nil {
 		return nil, err
@@ -218,6 +220,7 @@ func generateBillFiles(ctx context.Context, root *os.Root, base, snapshotDir, di
 	var total billCounts
 	details := make([]BillExportFile, 0, len(snapshot.Days))
 	for _, day := range snapshot.Days {
+		progress.step = "generate_daily_csv"
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -232,9 +235,11 @@ func generateBillFiles(ctx context.Context, root *os.Root, base, snapshotDir, di
 		details = append(details, detail.files...)
 		progress.DaysCompleted++
 	}
+	progress.step = "flush_aggregation"
 	if err := agg.flush(ctx); err != nil {
 		return nil, err
 	}
+	progress.step = "validate_detail_rows"
 	var detailRows int64
 	for _, f := range details {
 		detailRows += f.Rows
@@ -246,12 +251,14 @@ func generateBillFiles(ctx context.Context, root *os.Root, base, snapshotDir, di
 	if err := progress.update(true); err != nil {
 		return nil, err
 	}
+	progress.step = "write_summary_xlsx"
 	summary, err := writeBillSummary(ctx, root, filepath.Join(dir, "汇总.xlsx"), filepath.Join(base, work), budget, condition.Money, agg, total)
 	if err != nil {
 		return nil, err
 	}
 	summary.ID, summary.Kind, summary.ExpiresAt = "summary", "summary", expiresAt
 	files := append([]BillExportFile{summary}, details...)
+	progress.step = "write_readme"
 	readme, err := writeBillFile(root, filepath.Join(dir, "说明.txt"), budget, func(w io.Writer) error {
 		_, err := fmt.Fprintf(w, "消费日志快照对账单 %s（v%d）\n账期（北京时间，含首尾自然日）：%s 至 %s\n快照时间：%s\n未结账期：%t\n日志覆盖：%s\n\n以历史整数 quota 为准，净消费 = 消费 − 退款。\n这是日志快照，不是资金总账或最终关账单；快照之后的补账需重新生成。\nCSV 保留旧表头并追加原始 quota。请将长数字标识按文本导入。\n四张汇总表是同一笔账的不同视图，不可再相加。\n空日期请见 manifest.json，不生成空 CSV。\n", bill.ID, bill.Version, condition.StartDate, condition.EndDate, time.Unix(snapshot.TakenAt, 0).In(billLocation).Format(time.DateTime), condition.OpenPeriod, condition.coverageNote())
 		return err
@@ -261,6 +268,7 @@ func generateBillFiles(ctx context.Context, root *os.Root, base, snapshotDir, di
 	}
 	readme.ID, readme.Kind, readme.ExpiresAt = "readme", "readme", expiresAt
 	files = append(files, readme)
+	progress.step = "encode_manifest"
 	manifestBody, err := common.Marshal(struct {
 		BillID           string            `json:"bill_id"`
 		Version          int               `json:"version"`
@@ -284,6 +292,7 @@ func generateBillFiles(ctx context.Context, root *os.Root, base, snapshotDir, di
 	if err != nil {
 		return nil, err
 	}
+	progress.step = "write_manifest"
 	manifest, err := writeBillFile(root, filepath.Join(dir, "manifest.json"), budget, func(w io.Writer) error {
 		_, err := w.Write(manifestBody)
 		return err
@@ -297,6 +306,7 @@ func generateBillFiles(ctx context.Context, root *os.Root, base, snapshotDir, di
 	if err := progress.update(true); err != nil {
 		return nil, err
 	}
+	progress.step = "write_zip"
 	archive, err := writeBillFile(root, filepath.Join(dir, "bill.zip"), budget, func(w io.Writer) error {
 		zw := zip.NewWriter(w)
 		for _, f := range files {

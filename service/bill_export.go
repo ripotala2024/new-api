@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -23,16 +23,17 @@ import (
 )
 
 var (
-	ErrBillExportUnavailable = errors.New("账单存储目录或日志源标识未正确配置，或当前日志库不支持导出")
-	ErrBillInvalidPeriod     = errors.New("请选择有效的北京时间账期，最长 366 天且不能跨入未来月份")
-	ErrBillInvalidScope      = errors.New("账单范围无效")
-	ErrBillInvalidAction     = errors.New("当前状态不支持此账单操作")
-	ErrBillSnapshotInvalid   = errors.New("原快照无法校验，请重新生成账单")
-	ErrBillFilesExpired      = errors.New("账单文件已过期")
-	errBillSourceConflict    = errors.New("日志来源标签与归档记录冲突，不能出账")
-	errBillUnsupportedSource = errors.New("日志库不支持当前账单的一致性读取配置")
-	errBillDiskBudget        = errors.New("账单超出单次导出磁盘预算")
-	errBillAmountInvalid     = errors.New("日志金额无法按账务口径核对")
+	ErrBillExportUnavailable   = errors.New("账单存储目录或日志源标识未正确配置，或当前日志库不支持导出")
+	ErrBillInvalidPeriod       = errors.New("请选择有效的北京时间账期，最长 366 天且不能跨入未来月份")
+	ErrBillInvalidScope        = errors.New("账单范围无效")
+	ErrBillInvalidAction       = errors.New("当前状态不支持此账单操作")
+	ErrBillSnapshotInvalid     = errors.New("原快照无法校验，请重新生成账单")
+	ErrBillFilesExpired        = errors.New("账单文件已过期")
+	errBillSourceConflict      = errors.New("日志来源标签与归档记录冲突，不能出账")
+	errBillUnsupportedSource   = errors.New("日志库不支持当前账单的一致性读取配置")
+	errBillDiskBudget          = errors.New("账单超出单次导出磁盘预算")
+	errBillAmountInvalid       = errors.New("日志金额无法按账务口径核对")
+	errBillSnapshotRowTooLarge = errors.New("账单日志单行超过快照大小限制")
 )
 
 // Project logs postdate China's last DST transition. A fixed offset keeps the
@@ -484,26 +485,33 @@ type billExportHandler struct{}
 func (billExportHandler) Type() string { return model.SystemTaskTypeBillExport }
 
 func (billExportHandler) Run(parent context.Context, task *model.SystemTask, runnerID string) {
+	startedAt := time.Now()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	logger.LogInfo(ctx, fmt.Sprintf("bill export started: task_id=%q", task.TaskID))
+
 	var payload model.BillExportTaskPayload
+	step := "decode_task_payload"
 	err := task.DecodePayload(&payload)
 	var bill *model.BillExport
 	if err == nil {
+		step = "load_bill"
 		bill, err = model.GetBillExport(ctx, payload.BillID)
 	}
 	if err == nil && bill.TaskID != task.TaskID {
+		step = "verify_attempt"
 		err = model.ErrSystemTaskLockLost
 	}
 	if err == nil {
+		step = "execute"
 		go watchBillCancellation(ctx, cancel, bill.ID, task.TaskID)
 		err = executeBillExport(ctx, bill, runnerID)
 	}
 	if err == nil {
+		logger.LogInfo(ctx, fmt.Sprintf("bill export completed: task_id=%q bill_id=%q elapsed_ms=%d", task.TaskID, payload.BillID, time.Since(startedAt).Milliseconds()))
 		return
 	}
 	status, message := model.SystemTaskStatusFailed, "账单生成失败，请检查服务端任务日志"
-	log.Printf("bill export %s: %v", task.TaskID, err)
 	if requested, _ := model.BillExportCancelRequested(context.Background(), payload.BillID, task.TaskID); requested || errors.Is(err, model.ErrBillExportCanceled) {
 		status, message = model.SystemTaskStatusCanceled, ""
 	} else {
@@ -514,8 +522,15 @@ func (billExportHandler) Run(parent context.Context, task *model.SystemTask, run
 			}
 		}
 	}
-	if err := model.FinishSystemTask(task.TaskID, runnerID, status, nil, message); err != nil {
-		logSystemTaskLockError(ctx, task, err)
+	fields := fmt.Sprintf("task_id=%q bill_id=%q step=%s elapsed_ms=%d %s", task.TaskID, payload.BillID, step, time.Since(startedAt).Milliseconds(), billExportErrorFields(err))
+	if status == model.SystemTaskStatusCanceled {
+		logger.LogInfo(ctx, "bill export canceled: "+fields)
+	} else {
+		logger.LogError(ctx, "bill export failed: "+fields)
+	}
+	if finishErr := model.FinishSystemTask(task.TaskID, runnerID, status, nil, message); finishErr != nil {
+		logger.LogWarn(ctx, fmt.Sprintf("bill export failed to persist task status: task_id=%q bill_id=%q status=%s %s",
+			task.TaskID, payload.BillID, status, billExportErrorFields(finishErr)))
 	}
 }
 
