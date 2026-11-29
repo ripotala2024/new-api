@@ -21,9 +21,7 @@ import (
 
 const (
 	billBatchSize       = 1000
-	billQueryTimeout    = 10 * time.Second
 	billBatchPause      = 25 * time.Millisecond
-	billReadTimeout     = 30 * time.Minute
 	billSnapshotRowSize = 4 << 20
 )
 
@@ -177,21 +175,20 @@ func executeBillExport(ctx context.Context, bill *model.BillExport, runnerID str
 	return nil
 }
 
-func extractBillSnapshot(parent context.Context, root *os.Root, dir string, budget *billDiskBudget, condition billCondition, progress *billProgress) (billSnapshot, error) {
+func extractBillSnapshot(ctx context.Context, root *os.Root, dir string, budget *billDiskBudget, condition billCondition, progress *billProgress) (billSnapshot, error) {
 	var snapshot billSnapshot
+	// 快照及批次查询沿用任务上下文，不再额外设置固定截止时间。
+	defer func() {
+		progress.snapshotContextErr = ctx.Err()
+	}()
 	progress.Phase, progress.step = "extracting", "check_retention"
-	if err := condition.checkRetentionBoundary(parent); err != nil {
+	if err := condition.checkRetentionBoundary(ctx); err != nil {
 		return snapshot, err
 	}
 	progress.step = "check_consume_logging"
 	if !common.LogConsumeEnabled && condition.OpenPeriod {
 		return snapshot, ErrBillExportUnavailable
 	}
-	ctx, cancel := context.WithTimeout(parent, billReadTimeout)
-	defer func() {
-		progress.snapshotContextErr = ctx.Err()
-		cancel()
-	}()
 	progress.step = "open_database_pools"
 	logDB := model.LOG_DB
 	pool, err := model.DB.DB()
@@ -209,11 +206,10 @@ func extractBillSnapshot(parent context.Context, root *os.Root, dir string, budg
 
 	progress.step = "check_snapshot_support"
 	opts := sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
-	checkCtx, checkCancel := context.WithTimeout(ctx, billQueryTimeout)
 	switch {
 	case common.UsingLogDatabase(common.DatabaseTypeSQLite):
 		var mode string
-		err = logDB.WithContext(checkCtx).Raw("PRAGMA journal_mode").Scan(&mode).Error
+		err = logDB.WithContext(ctx).Raw("PRAGMA journal_mode").Scan(&mode).Error
 		if err == nil && !strings.EqualFold(mode, "wal") {
 			err = errBillUnsupportedSource
 		}
@@ -222,14 +218,13 @@ func extractBillSnapshot(parent context.Context, root *os.Root, dir string, budg
 		opts = sql.TxOptions{ReadOnly: true}
 	case common.UsingLogDatabase(common.DatabaseTypeMySQL):
 		var engine string
-		err = logDB.WithContext(checkCtx).Raw("SELECT engine FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?", "logs").Scan(&engine).Error
+		err = logDB.WithContext(ctx).Raw("SELECT engine FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?", "logs").Scan(&engine).Error
 		if err == nil && !strings.EqualFold(engine, "InnoDB") {
 			err = errBillUnsupportedSource
 		}
 	case !common.UsingLogDatabase(common.DatabaseTypePostgreSQL):
 		err = errBillUnsupportedSource
 	}
-	checkCancel()
 	if err != nil {
 		return snapshot, err
 	}
@@ -242,10 +237,8 @@ func extractBillSnapshot(parent context.Context, root *os.Root, dir string, budg
 	if len(condition.Sites) != 0 {
 		// 既有账单仍按创建时冻结的来源范围提取。
 		progress.step = "check_archive_source"
-		checkCtx, checkCancel = context.WithTimeout(ctx, billQueryTimeout)
 		var archived []int
-		err = tx.WithContext(checkCtx).Model(&model.Log{}).Where("site IN ? AND source_id <> 0", condition.Sites).Limit(1).Pluck("id", &archived).Error
-		checkCancel()
+		err = tx.Model(&model.Log{}).Where("site IN ? AND source_id <> 0", condition.Sites).Limit(1).Pluck("id", &archived).Error
 		if err != nil {
 			return snapshot, err
 		}
@@ -254,8 +247,9 @@ func extractBillSnapshot(parent context.Context, root *os.Root, dir string, budg
 		}
 	}
 	snapshot = billSnapshot{TakenAt: time.Now().Unix(), Format: billFormatVersion, Days: make([]billSnapshotDay, 0, condition.totalDays())}
-	logger.LogInfo(ctx, fmt.Sprintf("bill export snapshot started: %s batch_size=%d batch_timeout_ms=%d snapshot_timeout_ms=%d batch_pause_ms=%d shared_db_pool=%t",
-		progress.logFields(), billBatchSize, billQueryTimeout.Milliseconds(), billReadTimeout.Milliseconds(), billBatchPause.Milliseconds(), sharedPool))
+	_, hasTaskDeadline := ctx.Deadline()
+	logger.LogInfo(ctx, fmt.Sprintf("bill export snapshot started: %s batch_size=%d batch_pause_ms=%d shared_db_pool=%t task_context_deadline=%t",
+		progress.logFields(), billBatchSize, billBatchPause.Milliseconds(), sharedPool, hasTaskDeadline))
 	channelsDB := model.DB
 	if sharedPool {
 		channelsDB = tx
@@ -285,20 +279,16 @@ func extractBillSnapshot(parent context.Context, root *os.Root, dir string, budg
 				}
 				batch := &progress.batch
 				progress.step = "query_logs"
-				pageCtx, stop := context.WithTimeout(ctx, billQueryTimeout)
-				page, err := model.QueryBillExportBatch(pageCtx, tx, query)
+				page, err := model.QueryBillExportBatch(ctx, tx, query)
 				batch.queryElapsed, batch.returned = time.Since(batch.started), len(page)
 				if err == nil {
 					progress.step = "lookup_channels"
 					channelsStarted := time.Now()
-					err = loadBillChannels(pageCtx, channelsDB, page)
+					err = loadBillChannels(ctx, channelsDB, page)
 					batch.channelsElapsed = time.Since(channelsStarted)
 				}
 				if err != nil {
-					batch.contextErr = pageCtx.Err()
-				}
-				stop()
-				if err != nil {
+					batch.contextErr = ctx.Err()
 					return err
 				}
 				progress.step = "write_snapshot_rows"
@@ -380,7 +370,7 @@ func extractBillSnapshot(parent context.Context, root *os.Root, dir string, budg
 		return snapshot, err
 	}
 	progress.step = "recheck_retention"
-	if err := condition.checkRetentionBoundary(parent); err != nil {
+	if err := condition.checkRetentionBoundary(ctx); err != nil {
 		return snapshot, err
 	}
 	progress.step = "encode_snapshot_manifest"
