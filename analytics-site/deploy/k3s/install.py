@@ -802,19 +802,17 @@ class SetupSession:
     def edit_pg_maintenance(self):
         self.needs_identity()
         old=self.values
-        current='已开启' if old.get('pg_maintenance') else '已关闭（默认）'
-        if old['environment']=='production':
-            selected=choose(f'正式分析站仅允许只读 PG 诊断 · 当前保存值：{current}',
-                            [('no','保存为关闭：保留只读 PG 诊断'),('back','返回，不修改')],
-                            header='此向导仅允许在已核实的测试镜像临时启用 PG 写维护。')
-            if selected!='no': fail('未修改 PG 维护开关')
-            old['pg_maintenance']=False
-            return
-        selected=choose(f'测试镜像 PG 写维护 · 当前保存值：{current} · 请选择新状态',
-                        [('no','保存为关闭（0）：只读诊断，不得执行维护'),('yes','保存为开启（1）：允许管理员二次确认后执行维护')],int(old.get('pg_maintenance',False)))
+        enabled=old.get('pg_maintenance')
+        current='未设置（默认选中开启）' if enabled is None else '已开启' if enabled else '已关闭'
+        production=old['environment']=='production'
+        environment='正式分析站' if production else '测试镜像'
+        selected=choose(f'{environment} · PG 写维护 · 当前保存值：{current}',
+                        [('no','保存为关闭（0）：仅保留只读诊断'),('yes','保存为开启（1）：开放维护入口，不自动执行')],int(enabled is not False))
         if selected is None: fail('未修改 PG 维护开关')
         if selected=='yes':
-            if choose('确认目标为已核实的测试 PG、入口仅受控管理网可达，且 root 由 DBA 授权？',[('no','返回，保持原配置'),('yes','确认，仅镜像窗口')])!='yes':
+            access='正式环境管理入口通过受控 HTTPS 访问' if production else '管理入口仅受控管理网可达'
+            if choose(f'确认已核对目标 PG、{access}，且 root 由 DBA 授权？',
+                      [('no','返回，保持原配置'),('yes','确认启用维护入口')])!='yes':
                 fail('未确认 PG 维护授权，原设置保留')
         old['pg_maintenance']=selected=='yes'
 
@@ -857,7 +855,6 @@ class SetupSession:
         config=label_docs(config,owner)
         api_enabled=vals.get('customer_api',False)
         pg_enabled=vals.get('pg_maintenance',False)
-        if pg_enabled and vals['environment']!='mirror': fail('正式部署不能开启 PG 写维护')
         if api_enabled:
             saved_origin=vals.get('customer_api_origin','')
             service_origin=new_api_service_origin(a.context,a.namespace) if saved_origin.startswith('http://') else ''
@@ -1150,7 +1147,7 @@ def show_menu_status(target):
     print(f'  PG：{pg}    Redis：{redis}    OSS：{oss}    管理密码和主密钥：{admin}')
     mode={'mirror':'测试镜像','production':'正式分析站'}.get(values.get('environment'),'未设置')
     api='开启' if values.get('customer_api') else '关闭' if 'customer_api' in values else '未设置（新配置默认选择开启）'
-    maintain='开启' if values.get('pg_maintenance') else '关闭'
+    maintain='开启' if values.get('pg_maintenance') else '关闭' if 'pg_maintenance' in values else '未设置（新配置默认选中开启）'
     print(f'  部署环境：{mode}    对客 API：{api}    PG 写维护：{maintain}')
 
 

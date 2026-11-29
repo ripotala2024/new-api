@@ -14,7 +14,7 @@
 
 在终端直接运行 `./install.sh`。首次缺依赖时，会在 `${XDG_CACHE_HOME:-$HOME/.cache}/analytics-k3s-tui/` 创建独立 Python 环境，从 Python 包源安装固定版本的 `prompt_toolkit` 和 `wcwidth`，不修改系统 Python。之后复用本地环境；离线或安装失败自动回退到基础方向键菜单。运行 `./install.sh --basic-tui` 可跳过依赖安装并强制基础菜单；带业务参数的命令和非交互调用不自动联网安装。直接运行 `python3 install.py` 时只用该解释器已有的依赖。
 
-增强界面在宽终端把配置状态和操作菜单并排显示，在窄终端上下排布。直接输入可筛选集群、命名空间、节点或操作；`Ctrl+U` 清除筛选，方向键与 Enter 选择。填写普通配置时可直接编辑默认值；密码不预填也不回显。配置完成返回主菜单，实际安装、更新或卸载仍需要再次确认目标。
+增强界面在宽终端把配置状态和操作菜单并排显示，在窄终端上下排布。直接输入可筛选集群、命名空间、节点或操作；`Ctrl+U` 清除筛选，方向键与 Enter 选择。填写普通配置时可直接编辑默认值；密码不预填也不回显。配置完成返回主菜单，实际安装或更新时显示完整目标，只需输入 `APPLY`；卸载只需输入 `UNINSTALL`。
 
 菜单默认按 context 与 namespace 分开保存配置，也可以指定已有配置目录。重开菜单会恢复上次选择的已有配置目录；旧版没有保存选择记录时，如默认目录下只有一个有效配置，会恢复它。恢复只读本地文件，不自动连接集群或安装。
 
@@ -52,7 +52,7 @@ python3 -I install.py uninstall --context "$CTX" --namespace newapi-master --out
 
 向导分开设置环境、节点、镜像、PG、Redis、OSS 地址与凭据、管理员凭据、对客 API、PG 写维护，以及可选的同步策略和账单显示，每项完成即保存 `draft.json`（权限 `0600`，可能包含凭据）。退出后选同一配置目录即可继续，出错不影响已保存项目；只在选择「生成部署 YAML」后更新部署文件，不自动应用。存在未生成的草稿时，安装会提示先生成，避免误用旧 YAML。
 
-**部署环境和开关：**选择「正式分析站」时页面使用正式环境名称，但仍以只读方式连接业务 PG，内部 `ANALYTICS_MODE=mirror` 不是页面环境名称。新配置的对客 API 菜单默认选中开启；自动发现并预填同命名空间的 New API Service（核对 Pod selector 和端口），另填已核实的历史覆盖起点；正式环境的外部地址必须 HTTPS，同命名空间的明文 HTTP 则须明确确认走受控内部网络。鉴权转发请求人身份，不预置管理员 User ID 或 SK，明确确认排行和日志脱敏验收才会在 YAML 开启。只开启分析站入口，不替换 New API 原线路。旧配置和原非交互命令保持原开关，未配置的一律关闭。PG 写维护默认关闭，安装器仅允许在已核实的测试镜像临时开启；正式部署需先另行核验安全访问和授权。安装器不创建或授权 `root`，不保存其密码；每次真正执行时由有授权的管理员临时输入。首次同步默认暂停，账单显示默认 quota 单位 `500000`、汇率 `6.9`，两项均可在向导中单独核对。
+**部署环境和开关：**选择「正式分析站」时页面使用正式环境名称，但仍以只读方式连接业务 PG，内部 `ANALYTICS_MODE=mirror` 不是页面环境名称。新配置的对客 API 菜单默认选中开启；自动发现并预填同命名空间的 New API Service（核对 Pod selector 和端口），另填已核实的历史覆盖起点；正式环境的外部地址必须 HTTPS，同命名空间的明文 HTTP 则须明确确认走受控内部网络。鉴权转发请求人身份，不预置管理员 User ID 或 SK，明确确认排行和日志脱敏验收才会在 YAML 开启。只开启分析站入口，不替换 New API 原线路。旧配置和原非交互命令保持原开关，未配置的一律关闭。新建配置的 PG 写维护菜单默认选中开启，正式分析站和测试镜像都可设置；实际保存为开启前须确认目标和 DBA 授权，正式环境还须确认管理入口走受控 HTTPS。已有配置保留原值，非交互命令和手工模板不会自动启用。安装器不创建或授权 `root`，不保存其密码；每次真正执行时由有授权的管理员临时输入。首次同步默认暂停，账单显示默认 quota 单位 `500000`、汇率 `6.9`，两项均可在向导中单独核对。
 
 脚本在 `OUT` 生成 `settings.yaml`、`redis-rendered.yaml`、`app.yaml`，以及私密配置状态；含凭据的文件均以 `0600` 保存，不要打印或提交。已部署环境需改设置时重新 `setup`，保留原归属标记和凭据，再手动批准 `install --apply`。设置摘要变化会触发 StatefulSet 滚动重启；提交更新前先暂停同步并等待账单、导入、PG 维护等任务退出。脚本校验本地文件完整性和 Kubernetes 资源归属，避免覆盖其他环境的同名资源；安装先服务端 dry-run，再分批 `kubectl apply --server-side -f`。失败后用 `status` 核对实际完成的阶段，不盲目清理。未指定 `--apply` 不写集群。脚本不代理生产审批，不会执行 PG SQL；本次仅提供安装文件。
 
@@ -70,7 +70,7 @@ Redis 的 **DB 0**、Service 的 **NodePort 未设置（有些工具显示为 0�
 | `redis.yaml` | 可选：独立认证 Redis、ClusterIP 和只允许分析站入站的 NetworkPolicy。已有专用实例时不使用。 |
 | `ingress.example.yaml` | 可选：受控 HTTPS 管理入口模板。必须修改域名、IngressClass、TLS Secret，并配置 VPN 或管理网访问控制。 |
 
-部署后的 Portal 保存值优先于部署默认值，除非该变量在 `ANALYTICS_CONFIG_LOCKED` 内。新清单锁定来源 DSN、管理员密码、Redis、日志文本、预热、备份目标及未验收的对客入口。启用预热或备份需明确调整部署配置，不会被旧仓库设置悄悄开启。修改 Secret/ConfigMap 后需按维护流程重启；环境变量不会动态注入在运行的 Pod。配置加密主密钥要单独保存，不能随意轮换或复制到其他仓库。管理端和对客入口默认不与主站共享认证，PG 写维护默认关闭。
+部署后的 Portal 保存值优先于部署默认值，除非该变量在 `ANALYTICS_CONFIG_LOCKED` 内。新清单锁定来源 DSN、管理员密码、Redis、日志文本、预热、备份目标及未验收的对客入口。启用预热或备份需明确调整部署配置，不会被旧仓库设置悄悄开启。修改 Secret/ConfigMap 后需按维护流程重启；环境变量不会动态注入在运行的 Pod。配置加密主密钥要单独保存，不能随意轮换或复制到其他仓库。管理端和对客入口默认不与主站共享认证。启用维护入口不会自动执行 SQL。
 
 ### 先准备 Secret
 
@@ -92,7 +92,7 @@ python3 -I analytics-site/deploy/k3s/generate-secret.py \
 
 1. **核对集群和 namespace**：核对实际 kubeconfig context、节点、命名空间、目标 PG 数据库及 `public.logs` 来源。检查没有同名工作负载/Service、冲突 selector 或活跃旧写入者；不因同名或同 namespace 就认定是目标。
 2. **准备仓库**：在选定节点，准备固定宿主目录 `/data/analytics-site`，校验真实路径不是符号链接，属主 UID/GID `65532:65532`，权限 `0700`，容量能容纳事实、账单、spill、归档和恢复副本。`hostPath: Directory` 不创建缺失路径，不跟随节点自动迁移；节点故障与备份恢复须预案。若集群 Pod Security 禁止 hostPath，选择已批准的 PVC/local PV 方案，不降低安全策略，也不把现有 PVC 原地改成 hostPath。
-3. **准备凭据、缓存和配置**：创建核对后的 Secret、ConfigMap。新配置先保持 `START_PAUSED=1`、`AUTO_WARM_ENABLED=0`、对客 API 关闭、`PG_MAINTENANCE_ENABLED=0`。启用独立 Redis 时先创建配套 Secret，再应用 `redis.yaml`，等待认证就绪，验证网络插件实际执行 NetworkPolicy。不要复用 New API 自身的 Redis。现有策略有 egress 限制时，仅放行必要 DNS、专用 Redis 和目标 PG；额外 HTTPS 对客鉴权、S3 另审。禁止给分析站 ServiceAccount 授予 Secret 读取、Pod exec 或管理员权限。
+3. **准备凭据、缓存和配置**：创建核对后的 Secret、ConfigMap。手工部署先保持 `START_PAUSED=1`、`AUTO_WARM_ENABLED=0`、对客 API 关闭、`PG_MAINTENANCE_ENABLED=0`。启用独立 Redis 时先创建配套 Secret，再应用 `redis.yaml`，等待认证就绪，验证网络插件实际执行 NetworkPolicy。不要复用 New API 自身的 Redis。现有策略有 egress 限制时，仅放行必要 DNS、专用 Redis 和目标 PG；额外 HTTPS 对客鉴权、S3 另审。禁止给分析站 ServiceAccount 授予 Secret 读取、Pod exec 或管理员权限。
 4. **配置镜像和工作负载**：在 `statefulset.yaml` 填已发布且验证可拉取的 `仓库/镜像@sha256:...`、实际 `kubernetes.io/hostname`，保留固定宿主目录 `/data/analytics-site`，保持 `configMapRef` / `secretKeyRef` 一致。私有仓库需要该 namespace 的 pull Secret。`service.yaml` 两段都须创建，治理 Service 用于 StatefulSet，管理端 Service 固定 NodePort `32004`、容器端口 `3004`，不接管主站域名。各集群须确认 `32004` 未被占用且防火墙只放行管理网段或受信 HTTPS 代理；NodePort 在集群节点侧监听，不要向公网放行。可在 Kuboard 逐项审阅后创建；先做镜像试点。禁止给同一数据目录启动第二个 Pod，故障时不要强删可能仍写入的老 Pod。
 5. **验收再接入**：`/healthz` 用于启动和进程存活；`/readyz` 还要求快照与 Redis，不能证明来源绑定、覆盖或数据新鲜。空仓库且暂停时 Pod 可能 Running 但尚未 Ready，先用 **Pod** port-forward 看状态，例如 `kubectl --context "$CTX" -n newapi-master port-forward --address 127.0.0.1 pod/analytics-site-0 13004:3004`。正式管理入口用受控 HTTPS，保持 Secure cookie，使用独立域名的根路径；不要为公网或集群明文直连接口放开 Cookie。验证登录、配置中心、PG 只读诊断和来源指纹、快照覆盖及水位、账单金额和导出、Redis 缓存、Pod 资源与磁盘余量；高级功能分别验收。入口控制器的大文件超时和上传限制须按实际需求单独核验。
 

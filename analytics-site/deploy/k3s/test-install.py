@@ -250,18 +250,33 @@ class InstallationTest(unittest.TestCase):
         self.assertEqual(session.values['customer_api_start'],'2025-01-01')
         with self.assertRaises(helpers['ConfigError']):
             helpers['validate_customer_api']('http://new-api.example.test','2025-01-01','production')
-        def choose_readonly(title,options,default=0,header=''):
-            self.assertIn('正式分析站仅允许只读 PG 诊断',title)
-            self.assertIn('已核实的测试镜像',header)
-            self.assertNotIn('yes',[key for key,_ in options])
-            return 'no'
-        env['choose']=choose_readonly
-        session.edit_pg_maintenance()
-        self.assertFalse(session.values['pg_maintenance'])
-        env['choose']=choose
-        session.values['environment']='mirror'
-        session.edit_pg_maintenance()
-        self.assertTrue(session.values['pg_maintenance'])
+
+    def test_pg_maintenance_defaults_to_on_but_preserves_saved_off(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        setup=helpers['SetupSession']; env=setup.edit_pg_maintenance.__globals__
+        session=setup.__new__(setup); session.completed={'identity'}
+        for environment in ('production','mirror'):
+            with self.subTest(environment=environment):
+                session.values={'environment':environment}
+                choices=[]
+                replies=iter(('yes','no','yes','yes','no','no'))
+                def choose(title,options,default=0):
+                    choices.append((title,options[default][0]))
+                    return next(replies)
+                env['choose']=choose
+                with self.assertRaises(helpers['ConfigError']):
+                    session.edit_pg_maintenance()
+                self.assertNotIn('pg_maintenance',session.values)
+                self.assertEqual(choices[0][1],'yes')
+                self.assertEqual(choices[1][1],'no')
+                self.assertEqual('HTTPS' in choices[1][0],environment=='production')
+                session.edit_pg_maintenance()
+                self.assertTrue(session.values['pg_maintenance'])
+                session.edit_pg_maintenance()
+                self.assertFalse(session.values['pg_maintenance'])
+                session.edit_pg_maintenance()
+                self.assertEqual(choices[-1][1],'no')
+                self.assertFalse(session.values['pg_maintenance'])
 
     def test_restores_unique_existing_config_and_custom_last_target_offline(self):
         helpers=runpy.run_path(str(BASE/'install.py'))
