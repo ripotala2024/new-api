@@ -1472,9 +1472,11 @@ func QueryBillExportBatch(ctx context.Context, snapshot *gorm.DB, query BillExpo
 	if query.DayStart >= query.DayEnd || query.BatchSize <= 0 {
 		return nil, errors.New("账单导出查询条件无效")
 	}
+	// 让时间索引从游标所在秒开始扫描；同一秒内仍用 id 精确翻页。
+	startAt := max(query.DayStart, query.CursorAt)
 	tx := snapshot.WithContext(ctx).Model(&Log{}).
 		Select("id, user_id, created_at, type, username, token_name, model_name, quota, prompt_tokens, completion_tokens, use_time, is_stream, channel_id, token_id, "+logGroupCol+", ip, request_id, other, site, source_id").
-		Where("type IN ? AND created_at >= ? AND created_at < ?", []int{LogTypeConsume, LogTypeRefund}, query.DayStart, query.DayEnd).
+		Where("type IN ? AND created_at >= ? AND created_at < ?", []int{LogTypeConsume, LogTypeRefund}, startAt, query.DayEnd).
 		Where("created_at > ? OR (created_at = ? AND id > ?)", query.CursorAt, query.CursorAt, query.CursorID)
 	if len(query.Sites) != 0 {
 		// 仅用于续跑已冻结来源的旧账单。
