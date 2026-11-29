@@ -6,6 +6,17 @@ Go + DuckDB + Parquet + Redis，React/Tailwind 前端由 Vite 构建并通过 go
 
 已实现只读增量/修正与历史回扫、四类日志列表/详情、统计卡片与错误下钻、五维排行/Token模型明细、CSV 导出、Redis 结果缓存与预热、后台同步配置、快照校验/近期回退、独立管理员登录。完整真实规模、宽字段脱敏/媒体、统计旧口径、资源/I/O硬限速和恢复仍需实测。
 
+## CNB 镜像构建
+
+根目录 `.cnb.yml` 为分析站配置了独立的 `tag_push` 制品规则。推送 `analytics-site-*` 标签到 CNB 后，会构建 `linux/amd64` 与 `linux/arm64`，并推送到独立的 `analytics-site` 镜像路径；只推送版本标签，不更新 `latest`。
+
+```sh
+git tag analytics-site-v0.1.0
+git push cnb-sync analytics-site-v0.1.0
+```
+
+上面的版本标签会生成 `analytics-site:v0.1.0`。标签应指向已经包含所需代码和 `.cnb.yml` 的提交；不要在未准备发布的特性提交上复用同一个版本标签。
+
 ## PostgreSQL 健康检查与维护
 
 系统设置 → PG 健康与维护提供当前只读源的状态诊断、参数、索引及维护方案。不会修改 PG 或 K3s；停服维护执行默认关闭；使用范围、证据等级及开启方式见 [PG 健康与维护](docs/pg-health.md)。
