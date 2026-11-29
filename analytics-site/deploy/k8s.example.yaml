@@ -38,8 +38,9 @@ spec:
         - {name: ANALYTICS_MIRROR_ACK, value: "isolated-readonly"}
         - {name: ANALYTICS_SYNC_INTERVAL_SECONDS, value: "120"}
         - {name: ANALYTICS_IO_BYTES_PER_SEC, value: "4000000"}
-        # For the isolated compatibility trial, configure SELF_RANKING_*
-        # through the deployment Secret; omitted means disabled.
+        # For the isolated customer API trial, set ANALYTICS_CUSTOMER_API_*
+        # plus ANALYTICS_SELF_RANKING_ACK and ANALYTICS_LOG_COMPAT_ACK through
+        # the deployment Secret; omitted means disabled.
         resources:
           requests: {cpu: "1", memory: "1Gi"}
           limits: {cpu: "1", memory: "1Gi"}

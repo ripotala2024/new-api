@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -26,35 +27,11 @@ func TestCustomerAPIConfigLifecycle(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	env := customerAPITestEnv()
-	client := redis.NewClient(&redis.Options{MaxRetries: -1, Dialer: func(context.Context, string, string) (net.Conn, error) {
-		return nil, errors.New("Redis not needed for this fixture")
-	}})
-	t.Cleanup(func() { _ = client.Close() })
 	configDir := t.TempDir()
 	dataDir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	start := func() *Server {
-		t.Helper()
-		runtime, err := readRuntimeConfig(configDir, runtimeTestLookup(env))
-		require.NoError(t, err)
-		options, cfg, err := validateRuntimeValues(runtime.active)
-		require.NoError(t, err)
-		options.Runtime = runtime
-		store, err := NewStore(dataDir, cfg.DuckDBMemoryMB, 0)
-		require.NoError(t, err)
-		srv, err := NewServer(options, store, NewSyncer(store, options.Source, cfg, options.HistoryDays), &ResultCache{client: client}, fstest.MapFS{})
-		require.NoError(t, err)
-		t.Cleanup(srv.billService.Close)
-		return srv
-	}
-	call := func(srv *Server, method, path, body string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, path, strings.NewReader(body))
-		r.Header.Set("X-Analytics-Action", "1")
-		r.AddCookie(&http.Cookie{Name: "analytics_session", Value: srv.session()})
-		w := httptest.NewRecorder()
-		srv.ServeHTTP(w, r)
-		return w
-	}
+	start := func() *Server { return startCustomerAPIServer(t, configDir, dataDir, env) }
+	call := callCustomerAPIServer
 	checkAvailability := func(srv *Server, want bool) {
 		t.Helper()
 		w := call(srv, http.MethodGet, "/api/analytics/v1/status", "")
@@ -176,6 +153,201 @@ func TestCustomerAPIConfigCompatibility(t *testing.T) {
 	}
 }
 
+func TestCustomerAPIConfigLocks(t *testing.T) {
+	enable := "1"
+	origin := "https://locked.example.test"
+	for _, tc := range []struct {
+		name   string
+		locked string
+		key    string
+		value  *string
+	}{
+		{name: "锁定旧开关时不能在线启用统一开关", locked: "ANALYTICS_SELF_RANKING_ENABLED", key: "ANALYTICS_CUSTOMER_API_ENABLED", value: &enable},
+		{name: "锁定旧来源时不能在线修改共享来源", locked: "ANALYTICS_LOG_COMPAT_AUTH_ORIGIN", key: "ANALYTICS_CUSTOMER_API_AUTH_ORIGIN", value: &origin},
+		{name: "锁定统一开关时不能清除旧开关", locked: "ANALYTICS_CUSTOMER_API_ENABLED", key: "ANALYTICS_LOG_COMPAT_ENABLED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := customerAPITestEnv()
+			env["ANALYTICS_CONFIG_LOCKED"] = tc.locked
+			c, err := readRuntimeConfig(t.TempDir(), runtimeTestLookup(env))
+			require.NoError(t, err)
+			_, err = c.candidate(0, map[string]*string{tc.key: tc.value}, nil)
+			require.EqualError(t, err, "CONFIG_FIELD_LOCKED_OR_UNKNOWN")
+		})
+	}
+}
+
+func TestCustomerAPIConfigRestoreKeepsDeploymentLock(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		locked      string
+		wantRanking bool
+	}{
+		{name: "未锁定时回退恢复旧版开关", wantRanking: true},
+		{name: "锁定统一开关时旧版开关不生效", locked: "ANALYTICS_CUSTOMER_API_ENABLED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			env := customerAPITestEnv()
+			// v1 模拟旧版本在 Portal 保存的个人排行开关，v2 已清除。
+			seed, err := readRuntimeConfig(dir, runtimeTestLookup(env))
+			require.NoError(t, err)
+			require.NoError(t, seed.persist(seed.next(map[string]string{"ANALYTICS_SELF_RANKING_ENABLED": "1"})))
+			require.NoError(t, seed.persist(seed.next(map[string]string{})))
+
+			env["ANALYTICS_CONFIG_LOCKED"] = tc.locked
+			c, err := readRuntimeConfig(dir, runtimeTestLookup(env))
+			require.NoError(t, err)
+			restore := uint64(1)
+			values, err := c.candidate(2, nil, &restore)
+			require.NoError(t, err)
+			o, _, err := validateRuntimeValues(c.effective(values))
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantRanking, o.SelfRanking.Enabled)
+			assert.False(t, o.LogCompat.Enabled)
+		})
+	}
+}
+
+func TestCustomerAPIConfigLegacyRows(t *testing.T) {
+	const (
+		rankingSwitch = "ANALYTICS_SELF_RANKING_ENABLED"
+		rankingOrigin = "ANALYTICS_SELF_RANKING_AUTH_ORIGIN"
+		rankingFrom   = "ANALYTICS_SELF_RANKING_SOURCE_FROM"
+		rankingLag    = "ANALYTICS_SELF_RANKING_MAX_LAG_SECONDS"
+		logOrigin     = "ANALYTICS_LOG_COMPAT_AUTH_ORIGIN"
+	)
+	for _, tc := range []struct {
+		name  string
+		env   map[string]string
+		saved map[string]string
+		idle  bool
+		want  map[string]string
+	}{
+		{name: "新部署不显示旧版字段", want: map[string]string{}},
+		{name: "沿用旧部署时只读显示正在使用的接口", env: map[string]string{rankingSwitch: "1"}, want: map[string]string{rankingSwitch: "environment", rankingOrigin: "environment", rankingFrom: "environment", rankingLag: "default"}},
+		{name: "旧版 Portal 值可见", saved: map[string]string{rankingSwitch: "1", rankingOrigin: "https://legacy-portal.example.test"}, want: map[string]string{rankingSwitch: "portal", rankingOrigin: "portal", rankingFrom: "environment", rankingLag: "default"}},
+		{name: "统一开关已设置时仍可见待清除的旧值", saved: map[string]string{"ANALYTICS_CUSTOMER_API_ENABLED": "0", logOrigin: "https://legacy-portal.example.test"}, idle: true, want: map[string]string{logOrigin: "portal"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			env := customerAPITestEnv()
+			for k, v := range tc.env {
+				env[k] = v
+			}
+			if tc.saved != nil {
+				seed, err := readRuntimeConfig(dir, runtimeTestLookup(env))
+				require.NoError(t, err)
+				require.NoError(t, seed.persist(seed.next(tc.saved)))
+			}
+			c, err := readRuntimeConfig(dir, runtimeTestLookup(env))
+			require.NoError(t, err)
+			got := map[string]string{}
+			for _, row := range c.view()["fields"].([]runtimeFieldView) {
+				if !row.Legacy {
+					continue
+				}
+				got[row.Key] = row.Source
+				assert.Equal(t, row.Source == "portal", row.Editable, "%s 只允许清除 Portal 旧值", row.Key)
+				require.NotNil(t, row.ActiveValue)
+				if tc.idle {
+					assert.Empty(t, *row.ActiveValue, "%s 在统一开关已设置时并未使用", row.Key)
+				}
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestCustomerAPIConfigLegacyPortalValuesCanBeCleared(t *testing.T) {
+	dir := t.TempDir()
+	env := customerAPITestEnv()
+	seed, err := readRuntimeConfig(dir, runtimeTestLookup(env))
+	require.NoError(t, err)
+	require.NoError(t, seed.persist(seed.next(map[string]string{
+		"ANALYTICS_SELF_RANKING_ENABLED":     "1",
+		"ANALYTICS_SELF_RANKING_AUTH_ORIGIN": "https://legacy-portal.example.test",
+	})))
+	c, err := readRuntimeConfig(dir, runtimeTestLookup(env))
+	require.NoError(t, err)
+
+	other := "https://other.example.test"
+	_, err = c.candidate(1, map[string]*string{"ANALYTICS_SELF_RANKING_AUTH_ORIGIN": &other}, nil)
+	require.EqualError(t, err, "CONFIG_FIELD_LEGACY_READONLY", "新取值只能写入共享字段")
+	values, err := c.candidate(1, map[string]*string{"ANALYTICS_SELF_RANKING_ENABLED": nil, "ANALYTICS_SELF_RANKING_AUTH_ORIGIN": nil}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, values)
+	o, _, err := validateRuntimeValues(c.effective(values))
+	require.NoError(t, err)
+	assert.False(t, o.SelfRanking.Enabled, "清除旧 Portal 值后回到部署默认")
+	require.NoError(t, c.persist(c.next(values)))
+
+	restarted, err := readRuntimeConfig(dir, runtimeTestLookup(env))
+	require.NoError(t, err)
+	for _, row := range restarted.view()["fields"].([]runtimeFieldView) {
+		assert.False(t, row.Legacy, "%s 清除并重启后不应再显示", row.Key)
+	}
+}
+
+func TestCustomerAPIConfigPreviewShowsInterfaceStates(t *testing.T) {
+	const shared = "https://shared.example.test"
+	enabled := func(origin, from string) string {
+		return "启用 · 鉴权 " + origin + " · 起点 " + from + " · 最大延迟 300 秒"
+	}
+	for _, tc := range []struct {
+		name    string
+		saved   map[string]string
+		changes string
+		want    map[string][2]string
+	}{
+		{name: "未配置改为关闭不产生有效变化", changes: `{"ANALYTICS_CUSTOMER_API_ENABLED":"0"}`, want: map[string][2]string{}},
+		{name: "统一启用列出两个接口", changes: `{"ANALYTICS_CUSTOMER_API_ENABLED":"1","ANALYTICS_CUSTOMER_API_AUTH_ORIGIN":"` + shared + `","ANALYTICS_CUSTOMER_API_SOURCE_FROM":"2024-01-02"}`, want: map[string][2]string{
+			"ANALYTICS_CUSTOMER_API_ENABLED":     {"0", "1"},
+			"ANALYTICS_CUSTOMER_API_AUTH_ORIGIN": {"", shared},
+			"ANALYTICS_CUSTOMER_API_SOURCE_FROM": {"", "2024-01-02"},
+			"customer_api.ranking":               {"关闭", enabled(shared, "2024-01-02")},
+			"customer_api.log_detail":            {"关闭", enabled(shared, "2024-01-02")},
+		}},
+		{name: "恢复未配置时提示旧版值重新生效", saved: map[string]string{
+			"ANALYTICS_CUSTOMER_API_ENABLED":     "1",
+			"ANALYTICS_CUSTOMER_API_AUTH_ORIGIN": shared,
+			"ANALYTICS_CUSTOMER_API_SOURCE_FROM": "2024-01-02",
+			"ANALYTICS_SELF_RANKING_ENABLED":     "1",
+		}, changes: `{"ANALYTICS_CUSTOMER_API_ENABLED":null}`, want: map[string][2]string{
+			"ANALYTICS_CUSTOMER_API_ENABLED": {"1", ""},
+			"customer_api.ranking":           {enabled(shared, "2024-01-02"), enabled("https://ranking.example.test", "2024-01-01")},
+			"customer_api.log_detail":        {enabled(shared, "2024-01-02"), "关闭"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := customerAPITestEnv()
+			configDir := t.TempDir()
+			dataDir, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			version := 0
+			if tc.saved != nil {
+				seed, err := readRuntimeConfig(configDir, runtimeTestLookup(env))
+				require.NoError(t, err)
+				require.NoError(t, seed.persist(seed.next(tc.saved)))
+				version = 1
+			}
+			srv := startCustomerAPIServer(t, configDir, dataDir, env)
+			body := `{"expected_version":` + strconv.Itoa(version) + `,"changes":` + tc.changes + `}`
+			w := callCustomerAPIServer(srv, http.MethodPost, "/api/analytics/v1/admin/config/preview", body)
+			require.Equal(t, http.StatusOK, w.Code, "%s", w.Body.String())
+			var preview struct {
+				ActiveChanges []runtimeConfigDiff `json:"active_changes"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &preview))
+			got := map[string][2]string{}
+			for _, d := range preview.ActiveChanges {
+				got[d.Key] = [2]string{d.From, d.To}
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func customerAPITestEnv() map[string]string {
 	env := runtimeTestEnv("")
 	env["ANALYTICS_MODE"] = "mirror"
@@ -189,4 +361,33 @@ func customerAPITestEnv() map[string]string {
 	env["ANALYTICS_LOG_COMPAT_AUTH_ORIGIN"] = "https://logs.example.test"
 	env["ANALYTICS_LOG_COMPAT_SOURCE_FROM"] = "2024-01-01"
 	return env
+}
+
+// 每次调用都从同一配置目录重新读取，等同于重启分析站。
+func startCustomerAPIServer(t *testing.T, configDir, dataDir string, env map[string]string) *Server {
+	t.Helper()
+	runtime, err := readRuntimeConfig(configDir, runtimeTestLookup(env))
+	require.NoError(t, err)
+	options, cfg, err := validateRuntimeValues(runtime.active)
+	require.NoError(t, err)
+	options.Runtime = runtime
+	store, err := NewStore(dataDir, cfg.DuckDBMemoryMB, 0)
+	require.NoError(t, err)
+	client := redis.NewClient(&redis.Options{MaxRetries: -1, Dialer: func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("Redis not needed for this fixture")
+	}})
+	t.Cleanup(func() { _ = client.Close() })
+	srv, err := NewServer(options, store, NewSyncer(store, options.Source, cfg, options.HistoryDays), &ResultCache{client: client}, fstest.MapFS{})
+	require.NoError(t, err)
+	t.Cleanup(srv.billService.Close)
+	return srv
+}
+
+func callCustomerAPIServer(srv *Server, method, path, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set("X-Analytics-Action", "1")
+	r.AddCookie(&http.Cookie{Name: "analytics_session", Value: srv.session()})
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, r)
+	return w
 }

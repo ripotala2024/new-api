@@ -172,8 +172,10 @@ func(c *runtimeConfig) candidate(expected uint64,changes map[string]*string,rest
  }else{
   if len(changes)==0{return nil,errors.New("no configuration changes")}
   for k,v:=range changes{
-   f,ok:=c.fields[k];if !ok||c.locked[k]||sharedCustomerAPIKey(k)!=""{return nil,errors.New("CONFIG_FIELD_LOCKED_OR_UNKNOWN")}
+   f,ok:=c.fields[k];if !ok||c.locked[k]{return nil,errors.New("CONFIG_FIELD_LOCKED_OR_UNKNOWN")}
    if v==nil{delete(values,k);continue}
+   // 旧对客字段只允许清除旧版本留下的 Portal 值，新取值统一写共享字段。
+   if sharedCustomerAPIKey(k)!=""{return nil,errors.New("CONFIG_FIELD_LEGACY_READONLY")}
    if k==customerAPIEnabled&&*v==""{return nil,errors.New("invalid "+k)}
    if f.Secret&&len(c.key)!=32{return nil,errors.New("CONFIG_MASTER_KEY_REQUIRED")}
    if e:=f.validate(*v);e!=nil{return nil,e}

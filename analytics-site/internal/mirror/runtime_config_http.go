@@ -23,6 +23,7 @@ type runtimeFieldView struct{
  Locked bool `json:"locked"`
  Pending bool `json:"pending"`
  Editable bool `json:"editable"`
+ Legacy bool `json:"legacy,omitempty"`
 }
 type runtimeConfigDiff struct{
  Key string `json:"key"`
@@ -45,14 +46,19 @@ func equalRuntimeValues(a,b map[string]string)bool{
 func(c *runtimeConfig) hasPending()bool{return !equalRuntimeValues(c.active,c.effective(c.state.Current.Values))}
 func(c *runtimeConfig) view()map[string]any{
  values:=c.effective(c.state.Current.Values);active:=c.active
- legacyPending:=map[string]bool{}
- for key,v:=range values{if shared:=sharedCustomerAPIKey(key);shared!=""&&v!=active[key]{legacyPending[shared]=true}}
  fields:=[]runtimeFieldView{}
  for _,f:=range runtimeFields(){
-  key:=f.Key;if sharedCustomerAPIKey(key)!=""{continue}
-  v,a:=values[key],active[key];pending:=v!=a||legacyPending[key]
-  if key==customerAPIEnabled{v=customerAPISwitchValue(values);a=customerAPISwitchValue(active)}else if strings.HasPrefix(key,"ANALYTICS_CUSTOMER_API_")&&active[customerAPIEnabled]!="1"{a=""}
-  row:=runtimeFieldView{runtimeField:f,Configured:v!="",ActiveConfigured:a!="",Source:"default",Locked:c.locked[key],Pending:pending,Editable:!c.locked[key]&&(!f.Secret||len(c.key)==32)&&!c.broken}
+  key:=f.Key;v,a:=values[key],active[key];pending:=v!=a
+  _,saved:=c.state.Current.Values[key]
+  legacy:=sharedCustomerAPIKey(key)!=""
+  if legacy{
+   // 旧字段只在仍沿用旧开关、留有 Portal 旧值或待生效时只读显示，供核对和清除。
+   sw:="ANALYTICS_LOG_COMPAT_ENABLED";if strings.HasPrefix(key,"ANALYTICS_SELF_RANKING_"){sw="ANALYTICS_SELF_RANKING_ENABLED"}
+   inUse:=values[customerAPIEnabled]==""&&values[sw]=="1"||active[customerAPIEnabled]==""&&active[sw]=="1"
+   if !saved&&!pending&&!inUse{continue}
+   if active[customerAPIEnabled]!=""{a=""}
+  }else if key==customerAPIEnabled{v=customerAPISwitchValue(values);a=customerAPISwitchValue(active)}else if strings.HasPrefix(key,"ANALYTICS_CUSTOMER_API_")&&active[customerAPIEnabled]!="1"{a=""}
+  row:=runtimeFieldView{runtimeField:f,Configured:v!="",ActiveConfigured:a!="",Source:"default",Locked:c.locked[key],Pending:pending,Editable:!c.locked[key]&&(!f.Secret||len(c.key)==32)&&!c.broken&&(!legacy||saved),Legacy:legacy}
   if key=="ANALYTICS_CONFIG_MASTER_KEY"{row.Configured=len(c.key)==32;row.ActiveConfigured=row.Configured}
   if c.fromEnv[key]{row.Source="environment"}
   if _,ok:=c.state.Current.Values[key];ok&&!c.locked[key]{row.Source="portal"}
@@ -68,11 +74,16 @@ func(c *runtimeConfig) diff(before,after map[string]string)[]runtimeConfigDiff{
  out:=[]runtimeConfigDiff{}
  for _,f:=range runtimeFields(){if before[f.Key]==after[f.Key]{continue}
   a,b:=before[f.Key],after[f.Key]
-  if f.Key==customerAPIEnabled{a=customerAPISwitchValue(before);b=customerAPISwitchValue(after)}
+  if f.Key==customerAPIEnabled{a=customerAPISwitchValue(before);b=customerAPISwitchValue(after);if a==b{continue}}
   if f.Secret{if a!=""{a="已配置（不回显）"}else{a="未配置"};if b!=""{b="已更换 / 已配置（不回显）"}else{b="已清空"}}
   out=append(out,runtimeConfigDiff{Key:f.Key,Label:f.Label,From:a,To:b,Apply:f.Apply,Secret:f.Secret})
  }
  return out
+}
+// 单个对客接口解析后的实际状态；起点按该接口自己的业务时区显示。
+func customerAPIStateText(c SelfRankingConfig)string{
+ if !c.Enabled{return "关闭"}
+ return "启用 · 鉴权 "+c.AuthOrigin+" · 起点 "+time.Unix(c.SourceFrom,0).In(c.Location).Format(time.DateOnly)+" · 最大延迟 "+strconv.Itoa(c.MaxLagSeconds)+" 秒"
 }
 func changedRuntimeGroup(c *runtimeConfig,before,after map[string]string,group string)bool{
  for k,f:=range c.fields{if f.Group==group&&before[k]!=after[k]{return true}}
@@ -145,9 +156,16 @@ func(s *Server) runtimeConfigPreview(w http.ResponseWriter,r *http.Request){
  c.mu.Lock();defer c.mu.Unlock()
  values,e:=c.candidate(req.ExpectedVersion,req.Changes,req.RestoreVersion);if e!=nil{runtimeHTTPError(w,e);return}
  effective:=c.effective(values)
- if _,_,e=s.validateRuntimeCandidate(effective);e!=nil{runtimeHTTPError(w,e);return}
+ o,_,e:=s.validateRuntimeCandidate(effective);if e!=nil{runtimeHTTPError(w,e);return}
  diff:=c.diff(c.effective(c.state.Current.Values),effective)
  activeDiff:=c.diff(c.active,effective)
+ // 统一开关改变时按接口列出实际结果，避免恢复未配置后旧版值静默生效。
+ if c.active[customerAPIEnabled]!=effective[customerAPIEnabled]{
+  for _,x:=range []struct{key,label,from,to string}{
+   {"customer_api.ranking","个人排行实际状态",customerAPIStateText(s.opt.SelfRanking),customerAPIStateText(o.SelfRanking)},
+   {"customer_api.log_detail","Request ID 日志实际状态",customerAPIStateText(s.opt.LogCompat.Auth),customerAPIStateText(o.LogCompat.Auth)},
+  }{if x.from!=x.to{activeDiff=append(activeDiff,runtimeConfigDiff{Key:x.key,Label:x.label,From:x.from,To:x.to,Apply:"restart"})}}
+ }
  writeJSON(w,200,map[string]any{"version":c.state.Current.Version,"restart_required":c.pending(effective),"changes":diff,"active_changes":activeDiff,"tests_required":runtimeRequiredTests(c.active,effective)})
 }
 func runtimeRequiredTests(active,desired map[string]string)[]string{

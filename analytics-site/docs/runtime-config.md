@@ -47,16 +47,18 @@ openssl rand -base64 32
 
 ## 对客 API：单源配置
 
-「对客 API」只有一套设置，个人排行和 Request ID 日志共用同一个 New API 鉴权 Origin、已核实的日志保留起点和最大数据延迟。环境变量为 `ANALYTICS_CUSTOMER_API_ENABLED`（`0` 关闭、`1` 启用）、`ANALYTICS_CUSTOMER_API_AUTH_ORIGIN`、`ANALYTICS_CUSTOMER_API_SOURCE_FROM`（`YYYY-MM-DD`）、`ANALYTICS_CUSTOMER_API_MAX_LAG_SECONDS`（默认 300 秒）。统一启用前仍须完成两项独立的部署验收，见 [对客 API](customer-api.md)。保存后需要重启，菜单反映运行状态而非待生效值。
+「对客 API」只有一套设置，个人排行和 Request ID 日志共用同一个 New API 鉴权 Origin、已核实的日志保留起点和最大数据延迟。环境变量为 `ANALYTICS_CUSTOMER_API_ENABLED`（留空沿用旧开关、`0` 关闭、`1` 启用）、`ANALYTICS_CUSTOMER_API_AUTH_ORIGIN`、`ANALYTICS_CUSTOMER_API_SOURCE_FROM`（`YYYY-MM-DD`）、`ANALYTICS_CUSTOMER_API_MAX_LAG_SECONDS`（默认 300 秒）。统一启用前仍须完成两项独立的部署验收，见 [对客 API](customer-api.md)。保存后需要重启，菜单反映运行状态而非待生效值。共享保留起点按日期解析：个人排行使用 `ANALYTICS_SELF_RANKING_TIMEZONE`（默认 Asia/Shanghai），Request ID 日志固定按北京时间；修改该时区后，两个接口的起点时刻不再相同。
 
-升级时，未配置统一开关则沿用旧部署及配置历史，只开放原来已启用的接口，不自动扩大开放范围；此时设置显示「沿用旧部署配置」，不会误标为两个接口均已启用。迁移时核对两套旧来源配置确实指向同一实例，填写新的共享参数并显式启用；显式关闭会关闭两个接口，即使旧开关仍是 `1`。对旧开关或同名来源字段设过部署锁的环境，迁移时也要核对 `ANALYTICS_CONFIG_LOCKED`；在线配置不能覆盖这些锁。
+升级时，未配置统一开关则沿用旧部署及配置历史，只开放原来已启用的接口，不自动扩大开放范围；此时设置显示「沿用旧部署配置」，不会误标为两个接口均已启用。迁移时核对两套旧来源配置确实指向同一实例，填写新的共享参数并显式启用；显式关闭会关闭两个接口，即使旧开关仍是 `1`。对旧开关或同名来源字段设过部署锁的环境，迁移时也要核对 `ANALYTICS_CONFIG_LOCKED`；在线配置不能覆盖这些锁。锁定旧字段会同时锁定对应的共享字段，而统一启用后两个接口都读取共享字段，因此迁移时要把锁和取值一起改到 `ANALYTICS_CUSTOMER_API_*`。
+
+仍在沿用、留有旧版本 Portal 值或待生效的旧字段，会在「对客 API」中以「旧版」只读行显示当前值和来源。Portal 旧值可在该行清除；来自部署配置的旧值需要在部署清单中删除。统一开关变化时，预览会按接口列出实际启用状态、鉴权地址、起点和最大延迟，把统一开关恢复为未配置前，请确认是否有旧版值会重新生效。
 
 ## 接口
 
 仅正式管理员会话可访问（嵌入式只读会话不可访问）：
 
 - GET /api/analytics/v1/admin/config：脱敏字段、保存版本、实际运行版本、待重启状态、历史版本号。
-- POST /api/analytics/v1/admin/config/preview：expected_version、changes（字符串值，null 删除覆盖）或 restore_version。
+- POST /api/analytics/v1/admin/config/preview：expected_version、changes（字符串值，null 删除覆盖）或 restore_version。旧版对客字段只接受 null，写入新值返回 `CONFIG_FIELD_LEGACY_READONLY`。
 - POST /api/analytics/v1/admin/config/test：相同草稿及 test_group。
 - PUT /api/analytics/v1/admin/config：相同草稿及 confirm=true。
 
