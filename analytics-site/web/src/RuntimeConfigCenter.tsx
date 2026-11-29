@@ -7,15 +7,17 @@ type Change={key:string;label:string;from:string;to:string;apply:string;secret:b
 type Draft=Record<string,string|null>
 type Preview={version:number;restart_required:boolean;changes:Change[];active_changes:Change[];tests_required:string[]}
 type Edit={expected_version:number;changes?:Draft;restore_version?:number}
-const groups=[['source','数据源'],['sync','同步策略'],['resources','资源预算'],['cache','缓存与预热'],['backup','备份与 COS'],['api','对客 API'],['auth','鉴权与集成'],['display','金额显示'],['deployment','部署环境']]
+const groups=[['source','数据源'],['sync','同步策略'],['resources','资源预算'],['cache','缓存与预热'],['backup','备份与对象存储'],['api','对客 API'],['auth','鉴权与集成'],['display','金额显示'],['deployment','部署环境']]
 const sourceText:Record<string,string>={default:'内置默认',environment:'环境变量 / Secret',portal:'Portal 持久化',deployment:'部署锁定'}
-const modeText:Record<string,string>={hot:'安全热更新',restart:'重启生效',initial:'仅首次初始化',deployment:'部署层管理'}
+const modeText:Record<string,string>={hot:'保存后生效（无需重启）',restart:'保存后重启分析站',initial:'仅新仓库首次初始化',deployment:'部署修改后重启分析站'}
+// Only visibility changes; the backend remains the authority for edits.
+const commonKeys=new Set(['MIRROR_PG_DSN','SYNC_INTERVAL_SECONDS','IO_BYTES_PER_SEC','START_PAUSED','DUCKDB_MEMORY_MB','DUCKDB_THREADS','DUCKDB_SPILL_MB','REDIS_URL','REDIS_NAMESPACE','AUTO_WARM_ENABLED','HISTORY_WARM_DAYS','BACKUP_TARGET','BACKUP_LOCAL_DIR','BACKUP_S3_ENDPOINT','BACKUP_S3_BUCKET','BACKUP_S3_PREFIX','BACKUP_S3_REGION','BACKUP_S3_ACCESS_KEY','BACKUP_S3_SECRET_KEY','BACKUP_S3_PATH_STYLE','SELF_RANKING_ENABLED','SELF_RANKING_AUTH_ORIGIN','SELF_RANKING_SOURCE_FROM','LOG_COMPAT_ENABLED','LOG_COMPAT_AUTH_ORIGIN','LOG_COMPAT_SOURCE_FROM','ADMIN_PASSWORD','EMBED_SKEY_SECRET','EMBED_PARENT_ORIGIN','CURRENCY_RATE','QUOTA_PER_UNIT'].map(k=>'ANALYTICS_'+k))
 const scopeText:Record<string,string>={'syntax-and-budget':'配置格式和预算检查通过','readonly-inventory':'只读 PG 连接与表权限检查通过','redis-ping':'Redis PING 成功','bucket-list':'COS/S3 Bucket 列表读取成功（未测试写入）','directory-exists':'本地目录存在（未测试写入）',disabled:'当前未启用备份'}
 const stamp=(n:number)=>n?new Date(n*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'初始版本'
 const fieldValue=(v:string|undefined)=>v===''?'（空）':v??'—'
 
 export default function RuntimeConfigCenter({status,api,post,reload,reportError,toast,Panel,Btn,Badge,Modal}:any){
- const [view,setView]=useState<View|null>(null),[group,setGroup]=useState('source'),[draft,setDraft]=useState<Draft>({}),[busy,setBusy]=useState(false),[error,setError]=useState(''),[testResult,setTestResult]=useState('')
+ const [view,setView]=useState<View|null>(null),[group,setGroup]=useState('sync'),[advanced,setAdvanced]=useState(false),[draft,setDraft]=useState<Draft>({}),[busy,setBusy]=useState(false),[error,setError]=useState(''),[testResult,setTestResult]=useState('')
  const [preview,setPreview]=useState<{request:Edit;result:Preview}|null>(null),[replacing,setReplacing]=useState<Record<string,boolean>>({})
  const alive=useRef(true)
  const dirty=Object.keys(draft).length
@@ -65,18 +67,21 @@ export default function RuntimeConfigCenter({status,api,post,reload,reportError,
  if(!view)return <Panel title="系统配置中心"><div className="space-y-3 p-5 text-sm text-muted">{busy?'读取配置…':error||'暂时无法读取配置'}<div><Btn onClick={load} disabled={busy}>重试</Btn></div></div></Panel>
  const disabled=busy||!!preview||view.broken
  const effectiveBudget=status?.customer_api?.admin_effective_budget||status?.duckdb
+ const groupFields=view.fields.filter(f=>f.group===group)
+ const shownFields=groupFields.filter(f=>group==='deployment'||advanced||commonKeys.has(f.key)||f.pending||Object.prototype.hasOwnProperty.call(draft,f.key)||replacing[f.key])
+ const pendingFields=view.fields.filter(f=>f.pending)
  return <div className="space-y-4" data-testid="runtime-config-center">
   <Panel title="运行配置" extra={<div className="flex flex-wrap items-center gap-2"><Badge tone={view.restart_required?'warn':'good'}>{view.restart_required?'已保存 · 待重启':'当前配置已生效'}</Badge><Btn disabled={busy||!!dirty||!!preview} onClick={load}>刷新</Btn></div>}>
    <div className="grid gap-4 px-5 py-4 text-sm sm:grid-cols-3"><div><span className="text-xs text-muted">当前生效版本</span><div className="mt-1 font-semibold">v{view.active_version}</div></div><div><span className="text-xs text-muted">已保存版本</span><div className="mt-1 font-semibold">v{view.version}</div></div><div><span className="text-xs text-muted">配置存储</span><div className="mt-1 font-semibold">{view.encrypted?'AES-256-GCM 加密':'仅允许非密钥配置写入'}</div></div></div>
    <div className="border-t border-line px-5 py-3 text-xs leading-5 text-muted">配置目录：<code className="break-all">{view.directory}</code>。运行配置独立于数据仓库，备份恢复不会覆盖本机参数。环境变量作为初始化默认值；部署锁定值优先。</div>
    {!view.encrypted&&<div className="mx-5 mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">未设置配置加密主密钥。同步、预算、缓存等非敏感设置仍可在线调整；PG/Redis DSN、COS AKSK、密码和 SKey 只能在部署 Secret 中设置。注入 ANALYTICS_CONFIG_MASTER_KEY 后重启即可在线更换。</div>}
-   {view.restart_required&&<div className="mx-5 mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">存在待生效配置。请在确认同步和维护任务结束后重启 analytics-site；当前进程继续使用原配置，不会自动停止 New API。</div>}
+   {view.restart_required&&<div className="mx-5 mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">存在 {pendingFields.length} 项待生效配置。请在确认同步和维护任务结束后重启 analytics-site；当前进程继续使用原配置，不会自动停止 New API。<div className="mt-2 flex flex-wrap gap-2">{pendingFields.map(f=><button type="button" key={f.key} className="rounded border border-amber-300 px-2 py-1 text-xs" onClick={()=>{setGroup(f.group);setAdvanced(true)}}>{f.label}</button>)}</div></div>}
    <div className="mx-5 mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-700">
     <div className="font-semibold text-sm text-ink">先看“来源”，再决定在哪里改；再看“生效方式”，决定是否重启</div>
     <div className="mt-2 grid gap-2 md:grid-cols-3">
      <div><b>环境变量 / Secret</b><p>在 analytics-site 的 Deployment、Secret 或等效部署配置里改。页面只显示当前值，不会把 Secret 回显；改完必须重启 analytics-site，重启后再刷新本页。</p></div>
      <div><b>Portal 持久化</b><p>可以直接在本页修改。<b>安全热更新</b>保存后立即进入当前进程；<b>重启生效</b>会先保存为待生效，确认任务结束后再重启。</p></div>
-     <div><b>部署锁定 / 仅首次初始化</b><p>部署锁定项只能由部署配置控制；仅首次初始化项只在首次启动读取。页面中的配置项 key 就是对应的环境变量名，可直接在部署清单或 Secret 中搜索；来源为“环境变量 / Secret”的项目以它为准。</p></div>
+     <div><b>部署锁定 / 仅首次初始化</b><p>部署锁定项只能由部署配置控制；仅首次初始化项只在首次启动读取。页面中的配置项 key 就是对应的环境变量名，可直接在部署清单或 Secret 中搜索；部署锁定项以部署为准；其他项目可被 Portal 保存值覆盖。</p></div>
     </div>
     <p className="mt-2 text-muted">不要把一次性维护密码、目标 PG 主机或 system_identifier 放进运行配置；这些只应在 PG 维护的 HTTPS 安全入口临时填写。环境变量通常需要重启，Portal 变更是否需要重启以每项右侧“生效方式”徽标为准。</p><p className="mt-2 text-muted">PG 在线维护的部署项可直接搜索：<code>ANALYTICS_PG_MAINTENANCE_ENABLED</code>、<code>ANALYTICS_PG_MAINTENANCE_ORIGIN</code>、<code>ANALYTICS_PG_MAINTENANCE_TRANSPORT</code>、<code>ANALYTICS_INSECURE_HTTP</code>。它们只能在 Deployment/Secret 等部署配置中调整，改后重启 analytics-site。</p>
    </div>
@@ -88,17 +93,18 @@ export default function RuntimeConfigCenter({status,api,post,reload,reportError,
    </nav>
    <Panel title={groups.find(x=>x[0]===group)?.[1]} extra={<div className="flex items-center gap-2">{group!=='deployment'&&<Btn disabled={disabled} onClick={test}>{['source','cache','backup'].includes(group)?'测试连接':'检查配置'}</Btn>}{dirty>0&&<Btn primary disabled={disabled} onClick={()=>inspect()}>预览并保存（{dirty}）</Btn>}</div>}>
     {group==='resources'&&<div className="grid gap-3 border-b border-line bg-slate-50 px-5 py-3 text-xs sm:grid-cols-3"><div>实际 CPU 硬上限 <b>{formatCPUQuota(status?.resource?.sample?.cpu_max)}</b></div><div>实际内存硬上限 <b>{formatBytes(status?.resource?.sample?.memory_max,true)}</b></div><div>管理端有效 DuckDB 内存 <b>{effectiveBudget?.memory_mb??effectiveBudget?.memory_limit_mb??'—'} MB</b></div></div>}
-    {group==='deployment'&&<div className="border-b border-line bg-slate-50 p-5 text-xs leading-6 text-muted">容器 CPU：{formatCPUQuota(status?.resource?.sample?.cpu_max)} · 容器内存：{formatBytes(status?.resource?.sample?.memory_max,true)} · 活动数据目录：<code className="break-all">{status?.storage?.path||'—'}</code>。硬资源、宿主 I/O、数据卷、模式和切流安全确认由部署层管理，不在 Portal 赋权。</div>}
+    {group==='deployment'&&<div className="border-b border-line bg-slate-50 p-5 text-xs leading-6 text-muted">容器 CPU：{formatCPUQuota(status?.resource?.sample?.cpu_max)} · 容器内存：{formatBytes(status?.resource?.sample?.memory_max,true)} · 活动数据目录：<code className="break-all">{status?.storage?.path||'—'}</code>。硬资源、宿主 I/O、数据卷、模式和切流安全确认由部署层管理，不在 Portal 赋权。部署项变更需要重新创建 Pod/容器以读取新环境变量。</div>}
     {error&&<p role="alert" className="mx-5 mt-4 rounded bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {testResult&&<p role="status" className="mx-5 mt-4 rounded bg-teal-50 p-3 text-sm text-teal-800">{testResult}</p>}
+    {group!=='deployment'&&<div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-3 text-sm"><span className="text-muted">显示 {shownFields.length} / {groupFields.length} 项 · 草稿与待生效项始终可见</span><label className="flex items-center gap-2"><input type="checkbox" checked={advanced} onChange={e=>setAdvanced(e.target.checked)}/>显示高级参数</label></div>}
     <div className="divide-y divide-line px-5">
-     {view.fields.filter(f=>f.group===group).map(f=>{
+     {shownFields.map(f=>{
       const has=Object.prototype.hasOwnProperty.call(draft,f.key),value=has?draft[f.key]:f.value??'',isReset=has&&value===null
       return <section key={f.key} className="grid gap-3 py-4 md:grid-cols-[minmax(180px,1fr)_minmax(0,1.3fr)]">
        <div className="space-y-1.5"><div className="text-sm font-medium">{f.label}</div><code className="block break-all text-[10px] text-muted">{f.key}</code><div className="flex flex-wrap gap-1"><Badge>{sourceText[f.source]||f.source}</Badge><Badge tone={f.apply==='restart'?'warn':'neutral'}>{modeText[f.apply]}</Badge>{f.pending&&<Badge tone="warn">待生效</Badge>}</div>{f.hint&&<p className="text-xs leading-5 text-muted">{f.hint}</p>}</div>
        <div className="space-y-2 min-w-0">
         <div className="text-xs text-muted">当前生效：{f.secret?(f.active_configured?'已配置 · 不回显':'未配置'):fieldValue(f.active_value)}{f.pending&&<span className="ml-2 text-amber-800">保存值：{f.secret?(f.configured?'已配置 · 不回显':'未配置'):fieldValue(f.value)}</span>}</div>
-        {isReset?<div className="rounded-lg border border-line bg-slate-50 p-2 text-xs text-muted">保存后恢复部署值或内置默认值</div>:f.secret?
+        {!f.editable&&!has&&!replacing[f.key]?<p className="rounded border border-line bg-slate-50 p-2 text-xs text-muted">{f.locked?'部署锁定：请在 StatefulSet / Secret 或 Compose .env 修改，重新创建分析站容器。':f.secret?'不可在线编辑：请检查配置加密主密钥或部署锁定。':'当前不可在线编辑，请检查配置状态。'}</p>:isReset?<div className="rounded-lg border border-line bg-slate-50 p-2 text-xs text-muted">保存后恢复部署值或内置默认值</div>:f.secret?
           <div className="flex flex-wrap items-center gap-2">
            {replacing[f.key]||has?<input type="password" autoComplete="new-password" aria-label={f.label} disabled={disabled||!f.editable} className="min-w-0 flex-1 rounded-lg border border-line px-3 py-2.5 text-sm" value={has?value??'':''} placeholder="输入新值（不会回显旧值）" onChange={e=>change(f,e.target.value)}/>:<div className="min-w-0 flex-1 rounded-lg border border-line bg-slate-50 px-3 py-2.5 text-sm text-muted">{f.configured?'••••••••（已配置）':'未配置'}</div>}
            {f.editable&&!replacing[f.key]&&!has&&<Btn disabled={disabled} onClick={()=>setReplacing(old=>({...old,[f.key]:true}))}>更换</Btn>}
@@ -108,6 +114,7 @@ export default function RuntimeConfigCenter({status,api,post,reload,reportError,
        </div>
       </section>
      })}
+     {!shownFields.length&&<div className="py-6 text-sm text-muted">本分类没有常用参数，请打开“显示高级参数”。</div>}
     </div>
     {dirty>0&&<div className="flex flex-wrap items-center justify-between gap-2 border-t border-line p-4"><span className="text-xs text-muted">共 {dirty} 项未保存，跨分类保留草稿。</span><div className="flex gap-2"><Btn disabled={disabled} onClick={()=>{setDraft({});setReplacing({});setTestResult('')}}>放弃修改</Btn><Btn primary disabled={disabled} onClick={()=>inspect()}>预览并保存</Btn></div></div>}
    </Panel>

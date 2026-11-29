@@ -129,6 +129,15 @@ function effectiveThreshold(logs:Logs|undefined,settings:Setting[],key:string):{
  return global?{value:global.value,source:'继承 PG 参数'}:{value:'未知',source:'权限或版本限制'}
 }
 function Metric({label,value,sub}:any){return <div className="rounded-lg border border-line p-3"><div className="text-xs text-muted">{label}</div><div className="mt-2 break-all text-xl font-semibold tabular-nums">{value}</div>{sub&&<p className="mt-1 text-xs leading-5 text-muted">{sub}</p>}</div>}
+function buildThresholdRollback(options:Record<string,string>):string|null{
+ const commands:string[]=[]
+ for(const key of ['autovacuum_vacuum_scale_factor','autovacuum_analyze_scale_factor']){
+  if(!Object.prototype.hasOwnProperty.call(options,key)){commands.push('ALTER TABLE public.logs RESET ('+key+');');continue}
+  const v=options[key];if(typeof v!=='string'||!/^(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(v)||!Number.isFinite(Number(v))||Number(v)<0||Number(v)>100)return null
+  commands.push('ALTER TABLE public.logs SET ('+key+' = '+v+');')
+ }
+ return ['BEGIN;',"SET LOCAL lock_timeout = '3s';","SET LOCAL statement_timeout = '15s';",...commands,'COMMIT;'].join('\\n')
+}
 function Command({title,text,desc,Btn,toast}:any){return <section className="space-y-2 rounded-lg border border-line p-3"><div className="flex flex-wrap items-center justify-between gap-2"><b className="text-sm">{title}</b><Btn onClick={async()=>{const copied=await copyLogText(text);toast(copied?'已复制，仅供人工执行':'复制失败，请选中文本复制')}}>复制</Btn></div>{desc&&<p className="text-xs leading-5 text-muted">{desc}</p>}<pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-md bg-slate-50 p-3 text-xs leading-5">{text}</pre></section>}
 
 export default function PGHealthCenter({status,api,Panel,Btn,Badge,toast,reload}:any){
@@ -150,6 +159,9 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,toast,reload}
  const vacuumOff=globalVacuum==='off'||tableVacuum==='false'||tableVacuum==='off'||tableVacuum==='0'
  const vacuumKnown=globalVacuum!=null&&logs!=null
  const scale=effectiveThreshold(logs,settings,'autovacuum_vacuum_scale_factor'),analyzeScale=effectiveThreshold(logs,settings,'autovacuum_analyze_scale_factor')
+ // A rollback is based on actual table overrides, never on global values.
+ // No raw server value is interpolated unless it matches a bounded decimal.
+ const rollbackSQL=logs?.autovacuum_options?buildThresholdRollback(logs.autovacuum_options):null
  const sync=status?.sync
  const paused=sync?.paused===true&&sync?.running===false&&!sync?.bulk_checkpoint
  // These are advisory observations, never an authorization or stop-service proof.
@@ -201,10 +213,11 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,toast,reload}
     <Command title="推荐执行入口：已验证专项脚本" text={verifiedScript} desc="先按此命令只读预检；确认正确 context、节点、备份及业务停服后，才追加 --apply --confirm-stopped 并交互确认。VACUUM / ANALYZE 按原脚本的门禁执行。" Btn={Btn} toast={toast}/>
     <Command title="普通 VACUUM SQL（已验证措施）" text={vacuumSQL} desc="独立 psql 会话执行，禁止 VACUUM FULL、并行及尾页截断。成本节流并非物理 I/O 限制；超时或停止后核查实际状态，不自动继续。" Btn={Btn} toast={toast}/>
     <Command title="定向 ANALYZE SQL（已验证措施）" text={analyzeSQL} desc="仅 public.logs(request_id)，更新后检查列统计和执行计划；统计变化不能事务回退到维护前。" Btn={Btn} toast={toast}/>
-    <Command title="logs 自动维护阈值（候选，需验证）" text={thresholdSQL} desc="请先记录实际表级 reloptions。回退应恢复原来显式设置；原来继承全局时使用 ALTER TABLE ... RESET。不是本轮已实测收益措施。" Btn={Btn} toast={toast}/>
+    <Command title="logs 自动维护阈值（候选，需验证）" text={thresholdSQL} desc="仅生成 SQL；由 PG 管理员在已核验目标库、停服审批后人工执行。先保存当前 reloptions 与下方回退脚本。不修改全局参数，也不需要重启 PG。不是本轮已实测收益措施。" Btn={Btn} toast={toast}/>
+    {rollbackSQL?<Command title="按当前表级配置生成回退 SQL" text={rollbackSQL} desc="基于本次诊断快照：显式设置恢复原值，原来继承全局的恢复 RESET。执行候选变更之前先复制保存；刷新诊断后会重新生成，不能把修改后的配置当作旧值。" Btn={Btn} toast={toast}/>:<p className="text-xs text-amber-800">尚未获得可安全生成回退 SQL 的表级设置；请在 PG 管理终端核对并记录 reloptions，不要直接应用候选值。</p>}
    </div></Panel>
   </>}
-  {tab==='params'&&<Panel title="PostgreSQL 参数实际状态"><div className="space-y-3 p-5"><p className="text-xs leading-5 text-muted">显示当前只读诊断会话的 pg_settings 值与来源。角色、数据库、客户端会话覆盖可导致它与业务连接不同；当前 PG 容器内存、CPU 和业务连接池未通过 K8s 读取。pending_restart 为 PG 报告的重启待生效标记，不代表所有未来变更的状态。</p><div className="overflow-auto"><table><thead><tr><th>参数</th><th>实际值</th><th>来源 / context</th><th>待重启</th><th>评估依据</th></tr></thead><tbody>{settings.map(s=><tr key={s.name}><td className="font-mono text-xs">{s.name}</td><td>{displaySetting(s)}</td><td>{s.source}<div className="text-xs text-muted">{s.context}</div></td><td>{s.pending_restart?<Badge tone="warn">是</Badge>:'否'}</td><td className="min-w-[210px] text-xs text-muted">{notes[s.name]||'采集观察；调整前需结合真实负载和资源评估。'}{s.min!=null&&s.max!=null&&<div className="mt-1">PG 合法范围：{s.min} — {s.max} {s.unit||''}</div>}</td></tr>)}</tbody></table></div>{!settings.length&&<p className="text-sm text-muted">{busy?'正在读取…':'当前未获得参数，不能判断是否调整到位。'}</p>}<p className="text-xs text-muted">全局调参默认只建议检查，不生成未经验证的固定 ALTER SYSTEM 值；容器启动参数和 ConfigMap 管理方式需先由管理员确认。</p></div></Panel>}
+  {tab==='params'&&<Panel title="PostgreSQL 参数实际状态"><div className="space-y-3 p-5"><p className="text-xs leading-5 text-muted">显示当前只读诊断会话的 pg_settings 值与来源。角色、数据库、客户端会话覆盖可导致它与业务连接不同；当前 PG 容器内存、CPU 和业务连接池未通过 K8s 读取。pending_restart 为 PG 报告的重启待生效标记，不代表所有未来变更的状态。</p><div className="overflow-auto"><table><thead><tr><th>参数</th><th>实际值</th><th>来源 / context</th><th>修改生效方式</th><th>待重启</th><th>评估依据</th></tr></thead><tbody>{settings.map(s=><tr key={s.name}><td className="font-mono text-xs">{s.name}</td><td>{displaySetting(s)}</td><td>{s.source}<div className="text-xs text-muted">{s.context}</div></td><td className="text-xs">{({postmaster:'重启 PG',sighup:'重载 PG 配置',backend:'新连接',superuser_backend:'新连接（特权）',superuser:'会话 / 重载（特权）',user:'会话 / 重载',internal:'内部参数，不可修改'} as Record<string,string>)[s.context]||'需核实'}</td><td>{s.pending_restart?<Badge tone="warn">是</Badge>:'否'}</td><td className="min-w-[210px] text-xs text-muted">{notes[s.name]||'采集观察；调整前需结合真实负载和资源评估。'}{s.min!=null&&s.max!=null&&<div className="mt-1">PG 合法范围：{s.min} — {s.max} {s.unit||''}</div>}</td></tr>)}</tbody></table></div>{!settings.length&&<p className="text-sm text-muted">{busy?'正在读取…':'当前未获得参数，不能判断是否调整到位。'}</p>}<p className="text-xs text-muted">全局调参默认只建议检查，不生成未经验证的固定 ALTER SYSTEM 值；容器启动参数和 ConfigMap 管理方式需先由管理员确认。</p></div></Panel>}
   {tab==='index'&&<Panel title="实际索引目录与诊断"><div className="space-y-3 p-5">
    <div className="grid gap-3 md:grid-cols-2"><div className="rounded border border-line p-3 text-sm">logs(request_id) 有效 B-tree 前缀 <div className="mt-2">{state(requestIndex,'存在','未发现')}</div></div><div className="rounded border border-line p-3 text-sm">tasks(updated_at, id) 有效 B-tree 前缀 <div className="mt-2">{state(taskIndex,'存在','未发现')}</div></div></div>
    <p className="text-xs leading-5 text-muted">检查有效、非部分 B-tree 的前导键，不以索引名称判定，也不将缺失候选索引直接当成缺陷。特别是任务更新追平的查询计划，需镜像实测后决定是否建索引。</p>
