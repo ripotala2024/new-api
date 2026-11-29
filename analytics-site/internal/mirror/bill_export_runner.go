@@ -29,15 +29,15 @@ type AnalyticsBillRunner struct {
 }
 
 type analyticsBillManifest struct {
-	Version          int                     `json:"version"`
-	JobID            string                  `json:"job_id"`
-	SnapshotID       string                  `json:"snapshot_id"`
-	SnapshotDataAsOf int64                   `json:"snapshot_data_as_of"`
-	SnapshotGeneratedAt int64                `json:"snapshot_generated_at"`
-	GeneratedAt      int64                   `json:"generated_at"`
-	Scope            AnalyticsBillScope      `json:"scope"`
-	Totals           analyticsBillTotals     `json:"totals"`
-	Artifacts        []AnalyticsBillArtifact `json:"artifacts"`
+	Version             int                     `json:"version"`
+	JobID               string                  `json:"job_id"`
+	SnapshotID          string                  `json:"snapshot_id"`
+	SnapshotDataAsOf    int64                   `json:"snapshot_data_as_of"`
+	SnapshotGeneratedAt int64                   `json:"snapshot_generated_at"`
+	GeneratedAt         int64                   `json:"generated_at"`
+	Scope               AnalyticsBillScope      `json:"scope"`
+	Totals              analyticsBillTotals     `json:"totals"`
+	Artifacts           []AnalyticsBillArtifact `json:"artifacts"`
 }
 
 type analyticsBillTotals struct {
@@ -129,10 +129,10 @@ func NewAnalyticsBillRunner(store *Store, jobs *AnalyticsBillJobStore) (*Analyti
 		return nil, ErrAnalyticsBillInvalid
 	}
 	return &AnalyticsBillRunner{
-		store: store,
-		jobs: jobs,
+		store:     store,
+		jobs:      jobs,
 		retention: 90 * 24 * time.Hour,
-		maxBytes: 48 << 30,
+		maxBytes:  48 << 30,
 	}, nil
 }
 
@@ -163,7 +163,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	}
 	if !job.Scope.AllowIncomplete {
 		if manifest.CoverageStart <= 0 || manifest.DataAsOf <= 0 ||
-			start < manifest.CoverageStart || end > manifest.DataAsOf {
+			start.Unix() < manifest.CoverageStart || end.Unix() > manifest.DataAsOf {
 			return r.fail(job.ID, ErrAnalyticsBillIncomplete)
 		}
 	}
@@ -255,7 +255,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	}
 	manifestArtifact := AnalyticsBillArtifact{
 		ID: "manifest", Kind: "manifest", Name: "manifest.json",
-		Path: filepath.ToSlash(filepath.Join("exports", "bills", job.ID, "manifest.json")),
+		Path:  filepath.ToSlash(filepath.Join("exports", "bills", job.ID, "manifest.json")),
 		Bytes: int64(len(data)), SHA256: digestBytes(data), ExpiresAt: time.Now().Add(r.retention).Unix(),
 	}
 	artifacts = append(artifacts, manifestArtifact)
@@ -364,7 +364,12 @@ func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, jobI
 		return 0, 0, 0, AnalyticsBillArtifact{}, err
 	}
 	keep := true
-	discard := func() { if keep { writer.discard(); _ = os.Remove(path) } }
+	discard := func() {
+		if keep {
+			writer.discard()
+			_ = os.Remove(path)
+		}
+	}
 	defer discard()
 	csvWriter := csv.NewWriter(writer)
 	if _, err := writer.Write([]byte{0xef, 0xbb, 0xbf}); err != nil {
@@ -448,7 +453,12 @@ func (r *AnalyticsBillRunner) writeBillSummaryWithBudget(path string, scope Anal
 		return AnalyticsBillArtifact{}, err
 	}
 	keep := true
-	defer func() { if keep { writer.discard(); _ = os.Remove(path) } }()
+	defer func() {
+		if keep {
+			writer.discard()
+			_ = os.Remove(path)
+		}
+	}()
 	cw := csv.NewWriter(writer)
 	if err := cw.Write([]string{"项目", "值"}); err != nil {
 		return AnalyticsBillArtifact{}, err

@@ -3,8 +3,8 @@ package mirror
 import (
 	"bytes"
 	"crypto/sha256"
-	"fmt"
 	"encoding/csv"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -60,11 +60,11 @@ func TestAnalyticsBillSummaryIsReproducibleAndBounded(t *testing.T) {
 	runner := &AnalyticsBillRunner{maxBytes: 1 << 20}
 	scope := AnalyticsBillScope{
 		SnapshotID: "mirror-20261128",
-		StartDate: "2026-11-01",
-		EndDate: "2026-11-30",
-		Currency: Currency{QuotaPerUnit: 500000, Rate: 6.9, Symbol: "¥"},
+		StartDate:  "2026-11-01",
+		EndDate:    "2026-11-30",
+		Currency:   Currency{QuotaPerUnit: 500000, Rate: 6.9, Symbol: "¥"},
 	}
-	manifest := Manifest{Snapshot: snapshot.Manifest{ID: scope.SnapshotID}, DataAsOf: 1796035200, GeneratedAt: 1796035200}
+	manifest := Manifest{Manifest: snapshot.Manifest{ID: scope.SnapshotID}, DataAsOf: 1796035200, GeneratedAt: 1796035200}
 	totals := analyticsBillTotals{Rows: 3, ConsumeQuota: 100, RefundQuota: 20, NetQuota: 80}
 	artifact, err := runner.writeBillSummary(path, scope, manifest, totals)
 	if err != nil {
@@ -91,4 +91,3 @@ func TestAnalyticsBillSummaryIsReproducibleAndBounded(t *testing.T) {
 		t.Fatal("digest must not be empty")
 	}
 }
-
