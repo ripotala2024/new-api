@@ -150,6 +150,7 @@ type Server struct {
  jobs *QueryJobs
  selfRanking *selfRankingService
  logCompat *selfRankingService
+ customerMetrics [2]customerAPIMetrics
  selfStore *Store
  billService *AnalyticsBillService
  selfJobs *QueryJobs
@@ -304,8 +305,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) routes(assets fs.FS) {
 	m := s.mux
  // Independent legacy user route; never use Portal administrator authentication.
- m.HandleFunc("GET /api/log/self/ranking",s.serveSelfRanking)
- m.HandleFunc("GET /api/log/{$}",s.serveLogCompat)
+ m.HandleFunc("GET /api/log/self/ranking",s.observeCustomerAPI(0,s.serveSelfRanking))
+ m.HandleFunc("GET /api/log/{$}",s.observeCustomerAPI(1,s.serveLogCompat))
+ m.HandleFunc("GET "+apiPrefix+"/admin/customer-api",s.auth(s.customerAPIStatus))
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "alive"}) })
 	m.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)

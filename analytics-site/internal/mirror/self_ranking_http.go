@@ -44,6 +44,7 @@ type selfAuthResult struct{
  Data struct{ID int64 `json:"id"`;Role int `json:"role"`;Status int `json:"status"`} `json:"data"`
 }
 func selfFail(w http.ResponseWriter,status int,message string){
+ if observed,ok:=w.(*customerAPIWriter);ok{observed.failed=true}
  writeJSON(w,status,map[string]any{"success":false,"message":message})
 }
 func(a *selfRankingService) authenticate(w http.ResponseWriter,r *http.Request)(int64,bool){return a.authenticateMinRole(w,r,1)}
@@ -131,7 +132,10 @@ func(s *Server) serveSelfRanking(w http.ResponseWriter,r *http.Request){
  if empty{writeJSON(w,200,selfEnvelope(selfRankResult{},p));return}
  cacheQuery:=selfCacheQuery(m,q)
  fullShape,pageShape:=a.cacheShapes(userID,p)
- if result,ok:=s.selfCached(ctx,cacheQuery,fullShape,pageShape,p);ok{writeJSON(w,200,selfEnvelope(result,p));return}
+ if result,ok:=s.selfCached(ctx,cacheQuery,fullShape,pageShape,p);ok{
+  if observed,ok:=w.(*customerAPIWriter);ok{observed.cacheHit=true}
+  writeJSON(w,200,selfEnvelope(result,p));return
+ }
  st:=s.syncer.Status()
  if customerMaintenance(st){selfFail(w,429,"ranking query is busy, please try again later");return}
  // Keep at most two cold HTTP callers, so external traffic cannot fill
