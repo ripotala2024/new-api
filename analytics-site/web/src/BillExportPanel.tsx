@@ -126,7 +126,8 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportE
   if(!preflight||!previewJob||!pinnedRequest||!confirm||busy)return
   setBusy(true)
   try{
-   const result=await post('/bills',{...pinnedRequest,snapshot_id:preflight.snapshot_id,scope_hash:preflight.scope_hash,preview_job_id:previewJob.id,confirm:true})
+   // 勾选框同时代表已核对预览；后端缺少 preview_confirmed 会拒绝创建。
+   const result=await post('/bills',{...pinnedRequest,snapshot_id:preflight.snapshot_id,scope_hash:preflight.scope_hash,preview_job_id:previewJob.id,confirm:true,preview_confirmed:true})
    const next=result.job||result
    setJob(next);setItems(current=>[next,...current.filter(item=>item.id!==next.id)]);setConfirm(false)
    toast(result.reused?'已复用已有账单任务':'账单任务已创建')
