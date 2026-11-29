@@ -120,7 +120,7 @@ func readOptionsFrom(get func(string)string) (Options, error) {
  o.Embed,err=readEmbedConfigFrom(get,o.InsecureHTTP);if err!=nil{return o,err}
  o.LogCompat,err=readLogCompatConfigFrom(customerGet,o.Mode,o.Source.LocalSite);if err!=nil{return o,err}
  o.CachePolicy,err=readRuntimeCachePolicy(get);if err!=nil{return o,err}
- o.PGMaintenance,err=readPGMaintenanceConfig(get,o.Mode,o.InsecureHTTP);if err!=nil{return o,err}
+ o.PGMaintenance,err=readPGMaintenanceConfig(get,o.Mode);if err!=nil{return o,err}
  o.CatchupBatch,err=envIntFrom(get,"ANALYTICS_CATCHUP_BATCH_SIZE",defaultBulkBatchSize,1,MaxBatchRows);if err!=nil{return o,err}
  rate,err:=envIntFrom(get,"ANALYTICS_CATCHUP_IO_BYTES_PER_SEC",int(defaultCatchupIO),1000000,16000000);if err!=nil{return o,err};o.CatchupIO=int64(rate)
 	return o, nil
@@ -369,7 +369,6 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("GET "+apiPrefix+"/admin/pg-maintenance",s.auth(s.pgMaintenanceStatus))
  m.HandleFunc("POST "+apiPrefix+"/admin/pg-maintenance/start",s.auth(s.startPGMaintenance))
  m.HandleFunc("POST "+apiPrefix+"/admin/pg-maintenance/cancel",s.auth(s.cancelPGMaintenance))
- m.HandleFunc("POST "+apiPrefix+"/admin/pg-maintenance/review",s.auth(s.reviewPGMaintenance))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/preview",s.auth(s.runtimeConfigPreview))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/test",s.auth(s.runtimeConfigTest))
  m.HandleFunc("PUT "+apiPrefix+"/admin/config",s.auth(s.runtimeConfigSave))
@@ -756,7 +755,7 @@ func (s *Server) syncAction(w http.ResponseWriter, r *http.Request) {
   if !s.syncer.RequestPause(){fail(w,409,"CATCHUP_AUTO_RESUME_ACTIVE");return}
 		s.jobs.stopWarm()
 	case "resume":
-  if s.syncer.Status().PGMaintenanceHold{fail(w,409,"PG_MAINTENANCE_REVIEW_REQUIRED");return}
+  if s.syncer.Status().PGMaintenanceHold{fail(w,409,"PG_MAINTENANCE_ACTIVE");return}
   if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
 		if !s.syncer.Resume() {
 			fail(w, 409, "BULK_IMPORT_ACTIVE")

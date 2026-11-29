@@ -11,7 +11,6 @@ const groups=[['source','数据源'],['sync','同步策略'],['resources','资�
 const sourceText:Record<string,string>={default:'内置默认',environment:'环境变量 / Secret',portal:'Portal 持久化',deployment:'部署锁定'}
 const modeText:Record<string,string>={hot:'保存后生效（无需重启）',restart:'保存后重启分析站',initial:'仅新仓库首次初始化',deployment:'部署修改后重启分析站'}
 const locationText:Record<string,string>={default:'程序内置默认值',environment:'Deployment / Secret / Compose .env',portal:'本页保存的运行配置卷',deployment:'Deployment / ConfigMap / Secret / Compose .env'}
-const pgMaintenanceEnvExample=['ANALYTICS_PG_MAINTENANCE_ENABLED=1','ANALYTICS_PG_MAINTENANCE_ORIGIN=https://analytics.example.invalid','ANALYTICS_PG_MAINTENANCE_TRANSPORT=verify-full','ANALYTICS_INSECURE_HTTP=0'].join('\\n')
 // Only visibility changes; the backend remains the authority for edits.
 const commonKeys=new Set(['MIRROR_PG_DSN','SYNC_INTERVAL_SECONDS','IO_BYTES_PER_SEC','START_PAUSED','DUCKDB_MEMORY_MB','DUCKDB_THREADS','DUCKDB_SPILL_MB','REDIS_URL','REDIS_NAMESPACE','AUTO_WARM_ENABLED','HISTORY_WARM_DAYS','BACKUP_TARGET','BACKUP_LOCAL_DIR','BACKUP_S3_ENDPOINT','BACKUP_S3_BUCKET','BACKUP_S3_PREFIX','BACKUP_S3_REGION','BACKUP_S3_ACCESS_KEY','BACKUP_S3_SECRET_KEY','BACKUP_S3_PATH_STYLE','CUSTOMER_API_ENABLED','CUSTOMER_API_AUTH_ORIGIN','CUSTOMER_API_SOURCE_FROM','CUSTOMER_API_MAX_LAG_SECONDS','ADMIN_PASSWORD','EMBED_SKEY_SECRET','EMBED_PARENT_ORIGIN','CURRENCY_RATE','QUOTA_PER_UNIT'].map(k=>'ANALYTICS_'+k))
 const scopeText:Record<string,string>={'syntax-and-budget':'配置格式和预算检查通过','readonly-inventory':'只读 PG 连接与表权限检查通过','redis-ping':'Redis PING 成功','bucket-list':'COS/S3 Bucket 列表读取成功（未测试写入）','directory-exists':'本地目录存在（未测试写入）',disabled:'当前未启用备份'}
@@ -97,7 +96,7 @@ export default function RuntimeConfigCenter({status,api,post,reload,reportError,
       <div><b>Portal 持久化</b><p>可以直接在本页修改。<b>安全热更新</b>保存后立即进入当前进程；<b>重启生效</b>会先保存为待生效，确认任务结束后再重启。</p><p className="text-muted">位置：{locationText.portal}</p></div>
       <div><b>部署锁定 / 仅首次初始化</b><p>部署锁定项只能由部署配置控制；仅首次初始化项只在首次启动读取。页面中的配置项 key 就是对应的环境变量名，可直接在部署清单或 Secret 中搜索；部署锁定项以部署为准；其他项目可被 Portal 保存值覆盖。</p><p className="text-muted">位置：{locationText.deployment}</p></div>
      </div>
-     <p className="text-muted">不要把一次性维护密码、目标 PG 主机或 system_identifier 放进运行配置；这些只应在 PG 维护的 HTTPS 安全入口临时填写。环境变量通常需要重启，Portal 变更是否需要重启以每项右侧“生效方式”徽标为准。</p><p className="text-muted">PG 在线维护的部署项可直接搜索：<code>ANALYTICS_PG_MAINTENANCE_ENABLED</code>、<code>ANALYTICS_PG_MAINTENANCE_ORIGIN</code>、<code>ANALYTICS_PG_MAINTENANCE_TRANSPORT</code>、<code>ANALYTICS_INSECURE_HTTP</code>。它们只能在 Deployment/Secret 等部署配置中调整，改后重启 analytics-site。</p><div><Btn onClick={()=>{void navigator.clipboard?.writeText(pgMaintenanceEnvExample);toast('PG 维护部署变量示例已复制')}}>复制四项示例</Btn></div>
+     <p className="text-muted">不要把 PG 维护密码放进运行配置、Secret 或环境变量；只在执行维护的确认框里临时输入。环境变量通常需要重启，Portal 变更是否需要重启以每项右侧“生效方式”徽标为准。</p><p className="text-muted">PG 在线维护只由部署项 <code>ANALYTICS_PG_MAINTENANCE_ENABLED</code> 控制：需要维护时设为 <code>1</code> 并重启 analytics-site，完成后改回 <code>0</code> 再重启。</p>
     </div>
    </details>
    {view.broken&&<div role="alert" className="mx-5 mb-4 text-sm text-red-700">配置落盘状态需要重新核实，请检查磁盘后重启分析站。</div>}

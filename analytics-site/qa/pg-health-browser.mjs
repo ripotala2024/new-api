@@ -16,7 +16,7 @@ await page.route('**/api/analytics/v1/status',async route=>{
 await page.route('**/api/analytics/v1/admin/pg-health**',async route=>{
  if(route.request().method()!=='GET'){writes++;return route.fulfill({status:405,json:{error:'unexpected write'}})}
  requests++
- return route.fulfill({json:{checked_at:1700000000,connected:true,source_site:'fixture',sections:{
+ return route.fulfill({json:{checked_at:1700000000,connected:true,source_site:'fixture',source_identity:'a'.repeat(64),sections:{
   identity:{ok:true,data:{database:'new-api',version:'15.18',in_recovery:false,read_only:true,pg_stat_statements_installed:true}},
   settings:{ok:true,data:[{name:'work_mem',value:'4096',unit:'kB',source:'default',context:'user',pending_restart:false},{name:'autovacuum',value:'on',source:'default',context:'sighup',pending_restart:false},{name:'autovacuum_analyze_scale_factor',value:'0.1',source:'default',context:'sighup',pending_restart:false}]},
   logs:{ok:true,data:{estimated_rows:7930000,total_bytes:8800000000,index_bytes:1000000000,visible_pct:74.43,request_id_exists:true,request_id_stats:null,autovacuum_options:{autovacuum_vacuum_scale_factor:'0.02'}}},
@@ -47,20 +47,50 @@ try{
  await refreshed
  await center.getByRole('button',{name:'刷新检测',exact:true}).waitFor()
  assert.equal(requests,2)
- // Default-enabled feature remains gated on secure authorization. Also test emergency disable.
+ // Maintenance: the target and account are shown, not typed; the password is
+ // entered only in the confirmation dialog and nothing else is submitted.
+ const target={host:'postgres',port:5432,database:'new-api'}
+ let started=null,task=null
  await page.route('**/api/analytics/v1/admin/pg-maintenance',async route=>{
   assert.equal(route.request().method(),'GET')
-  return route.fulfill({json:{enabled:true,secure_entry_ready:false,hold:false,records:[]}})
+  return route.fulfill({json:{enabled:true,user:'root',target,closed:false,active:!!task,records:task?[task]:[]}})
+ })
+ await page.route('**/api/analytics/v1/admin/pg-maintenance/start',async route=>{
+  started=route.request().postDataJSON()
+  task={id:'1'.repeat(32),action:started.action,state:'running',phase:'preflight',source_site:'fixture',source_identity:started.source_identity,target_host:'postgres',target_port:5432,database:'new-api',started_at:1700000000,cancel_requested:false,vacuum_complete:false,analyze_complete:false}
+  return route.fulfill({status:202,json:task})
  })
  await center.getByRole('button',{name:'停服维护执行',exact:true}).click()
- await center.getByText('可用 · 执行需授权',{exact:true}).waitFor()
- assert.ok(await center.getByRole('button',{name:'执行停服维护',exact:true}).isDisabled())
- assert.ok(await center.getByLabel('目标 PG 主机',{exact:true}).isDisabled())
+ await center.getByText('已开启',{exact:true}).waitFor()
+ await center.getByText('postgres:5432/new-api',{exact:true}).waitFor()
+ assert.equal(await center.getByRole('textbox').count(),0,'target, account and system identifier are not typed')
+ const execute=center.getByRole('button',{name:'执行停服维护',exact:true})
+ assert.ok(await execute.isDisabled(),'acknowledgements are required first')
+ for(const box of await center.getByRole('checkbox').all())await box.check()
+ assert.ok(await execute.isEnabled())
+ await execute.click()
+ const dialog=page.getByRole('dialog',{name:'确认执行 PG 维护'})
+ await dialog.getByText('postgres:5432/new-api',{exact:true}).waitFor()
+ const confirm=dialog.getByRole('button',{name:'确认执行',exact:true})
+ assert.ok(await confirm.isDisabled(),'password is required in the dialog')
+ await dialog.getByLabel('维护账号密码').fill('fixture-root-password')
+ await confirm.click()
+ await center.getByText('最近维护任务',{exact:true}).waitFor()
+ await center.getByRole('button',{name:'请求取消维护',exact:true}).waitFor()
+ assert.deepEqual(Object.keys(started).sort(),['action','backup_verified','disk_wal_verified','password','source_identity','stopped'])
+ assert.equal(started.password,'fixture-root-password')
+ await dialog.waitFor({state:'detached'})
+ // A successful run closes execution until the switch is turned off and the site restarts.
  await page.unroute('**/api/analytics/v1/admin/pg-maintenance')
- await page.route('**/api/analytics/v1/admin/pg-maintenance',route=>route.fulfill({json:{enabled:false,hold:false,records:[]}}))
+ await page.route('**/api/analytics/v1/admin/pg-maintenance',route=>route.fulfill({json:{enabled:true,user:'root',target,closed:true,active:false,records:[{...task,state:'success',phase:'done',finished_at:1700000100,vacuum_complete:true,analyze_complete:true}]}}))
  await center.getByRole('button',{name:'刷新状态',exact:true}).click()
- await center.getByText('已禁用',{exact:true}).waitFor()
- assert.equal(await center.getByRole('button',{name:'执行停服维护',exact:true}).count(),0)
+ await center.getByText('本次已完成',{exact:true}).waitFor()
+ assert.equal(await execute.count(),0)
+ await page.unroute('**/api/analytics/v1/admin/pg-maintenance')
+ await page.route('**/api/analytics/v1/admin/pg-maintenance',route=>route.fulfill({json:{enabled:false,records:[]}}))
+ await center.getByRole('button',{name:'刷新状态',exact:true}).click()
+ await center.getByText('未开启',{exact:true}).waitFor()
+ assert.equal(await execute.count(),0)
  assert.equal(writes,0)
- console.log('PASS PG health settings tab, permission uncertainty, index and deployment hints')
+ console.log('PASS PG health settings tab, permission uncertainty, index and deployment hints, maintenance confirmation')
 }finally{await browser.close()}

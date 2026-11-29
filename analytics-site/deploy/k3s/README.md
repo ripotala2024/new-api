@@ -51,9 +51,9 @@ bash scripts/maintenance/deploy-analytics-site.sh \
 ## 从 Docker Compose 迁移到 K3s（停服交接）
 
 1. 记录旧容器版本、PG 来源与稳定站点 ID、Redis namespace、当前快照和覆盖水位。确认 `/data/.runtime-config`、原主密钥、活动目录指针和未完成任务状态。不要把真实环境变量或 Secret 输出到共享日志。
-2. 先暂停同步，等待写任务、追平、账单和维护结束；如有 PG 维护锁，先按原核验流程解锁。停止旧分析站容器，避免双写同一 hostPath。保留旧容器与数据卷供回退。
+2. 先暂停同步，等待写任务、追平、账单和 PG 维护结束。停止旧分析站容器，避免双写同一 hostPath。保留旧容器与数据卷供回退。
 3. 在独立目标节点创建新目录，按现有数据备份、校验、暂存、来源绑定、重启启用流程恢复。对象备份需先隔离演练通过；原 tar.gz 保留。仓库备份不含运行配置、账单或密钥，须单独安全保存/恢复原配置目录与对应主密钥；不得将测试配置覆盖生产。若跨宿主复制稳定配置，先核实绝对路径、来源、未核验维护记录和部署锁定值；不盲目复制活动目录指针。
-4. 按本目录三个独立 YAML 在 Kuboard 创建目标 Secret、StatefulSet 和 Service，实际 namespace 以集群为准（会议记录为 new-api-master，模板为 newapi-master）；统一替换。新分析站只启动一个副本，使用独立 Redis。PG 维护默认可见，执行必须使用正确 HTTPS 入口。通过既有可信 Nginx/Ingress 终止 TLS、覆盖转发协议并限制内部直连；参见 [PG 维护说明](../../docs/pg-health.md)。不新增集群级 RBAC，不挂载 kubectl kubeconfig。
+4. 按本目录三个独立 YAML 在 Kuboard 创建目标 Secret、StatefulSet 和 Service，实际 namespace 以集群为准（会议记录为 new-api-master，模板为 newapi-master）；统一替换。新分析站只启动一个副本，使用独立 Redis。PG 停服维护执行默认关闭，维护窗口临时设 `ANALYTICS_PG_MAINTENANCE_ENABLED=1` 并重启；参见 [PG 维护说明](../../docs/pg-health.md)。不新增集群级 RBAC，不挂载 kubectl kubeconfig。
 5. 先以隔离管理入口验收健康检查、资源预算、来源指纹、覆盖范围、追平、账单预览下载、备份恢复和配置生效状态。未完成兼容验收前保留原 API 路由，不开启对客兼容开关。
 6. 回退：停止目标 StatefulSet，核实无在途写任务，旧数据卷及原环境变量未被覆盖时恢复旧 Compose 服务，核对快照及来源后手工恢复同步。严禁两个分析站同时写同一仓库。生产操作由管理员另行批准。
 

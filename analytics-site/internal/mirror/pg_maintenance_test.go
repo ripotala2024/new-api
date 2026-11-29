@@ -3,6 +3,7 @@ package mirror
 import (
  "context"
  "encoding/json"
+ "errors"
  "net/http"
  "net/http/httptest"
  "os"
@@ -12,90 +13,156 @@ import (
  "testing/fstest"
  "time"
 
+ "github.com/stretchr/testify/assert"
  "github.com/stretchr/testify/require"
 )
-func TestPGMaintenanceSeparateLoginAndTransport(t *testing.T){
- source:=Source{DSN:"postgres://readonly:test@127.0.0.1:5432/fixture?sslmode=disable",LocalSite:"fixture"}
- req:=pgMaintenanceRequest{TargetHost:"127.0.0.1",TargetPort:5432,TargetDatabase:"fixture"}
- if e:=validatePGMaintenanceEndpoint(source,req);e!=nil{t.Fatal(e)}
- req.TargetDatabase="production";if e:=validatePGMaintenanceEndpoint(source,req);e==nil{t.Fatal("different target admitted")}
- req.User="readonly"; req.Environment="test"
- policy:=pgMaintenanceConfig{Enabled:true,Transport:"trusted-private-network"}
- require.EqualError(t,validatePGMaintenanceLogin(source,req,policy),"PG_MAINTENANCE_SEPARATE_ROLE_REQUIRED")
- policy.AllowSourceRole=true
- require.NoError(t,validatePGMaintenanceLogin(source,req,policy))
- req.Environment="production"
- require.EqualError(t,validatePGMaintenanceLogin(source,req,policy),"PG_MAINTENANCE_SEPARATE_ROLE_REQUIRED")
- req.User="maint"
- policy.Transport="verify-full"
- require.EqualError(t,validatePGMaintenanceLogin(source,req,policy),"PG_MAINTENANCE_VERIFIED_TLS_REQUIRED")
- policy.Transport="trusted-private-network"
- require.NoError(t,validatePGMaintenanceLogin(source,req,policy))
+
+func TestPGMaintenanceEndpointComesFromSource(t *testing.T){
+ got,err:=readPGMaintenanceEndpoint(Source{DSN:"postgres://readonly:test@postgres.new-api:5432/new-api?sslmode=disable"})
+ require.NoError(t,err)
+ assert.Equal(t,pgMaintenanceEndpoint{Host:"postgres.new-api",Port:5432,Database:"new-api"},got)
+ _,err=readPGMaintenanceEndpoint(Source{DSN:"postgres://readonly:test@pg-a:5432,pg-b:5432/new-api?sslmode=disable"})
+ require.EqualError(t,err,"PG_MAINTENANCE_MULTIPLE_TARGETS")
 }
-func TestPGMaintenanceAuditRestartFence(t *testing.T){
- dir:=t.TempDir()
- record:=pgMaintenanceRecord{ID:strings.Repeat("1",32),Action:"vacuum-analyze",State:"running",Phase:"vacuum",SourceIdentity:strings.Repeat("a",64),SourceSite:"fixture",Started:time.Now().Unix()}
- ledger:=pgMaintenanceLedger{Version:1,Hold:true,Records:[]pgMaintenanceRecord{record}}
- p:=filepath.Join(dir,pgMaintenanceFile)
- if e:=durableJSON(p,ledger);e!=nil{t.Fatal(e)}
- store,e:=NewStore(t.TempDir(),128,0);if e!=nil{t.Fatal(e)}
- syncer:=&Syncer{Store:store}
- s:=&Server{opt:Options{Mode:"mirror",Runtime:&runtimeConfig{dir:dir}},syncer:syncer}
- if e=s.initPGMaintenance();e!=nil{t.Fatal(e)}
- st:=syncer.Status()
- if !st.Paused||!st.PGMaintenanceHold||syncer.Resume(){t.Fatalf("interrupted maintenance failed open %+v",st)}
- syncer.Pause(false);if !syncer.Status().Paused{t.Fatal("internal pause helper bypassed hold")}
- if _,_,e=syncer.reserveBulk(context.Background(),1700000000,1700000100,1,true);e==nil{t.Fatal("bulk admitted despite hold")}
- m:=s.pgMaint
- if m.ledger.Records[0].State!="interrupted"||m.ledger.Records[0].Finished<=0||m.cancel!=nil{t.Fatalf("restart history %+v",m.ledger)}
- raw,e:=os.ReadFile(p);if e!=nil{t.Fatal(e)}
- var disk pgMaintenanceLedger
- if json.Unmarshal(raw,&disk)!=nil||!disk.Hold||disk.Records[0].State!="interrupted"{t.Fatal("restart fence not persisted")}
- // A fully reviewed record does not re-establish the hold on next boot.
- disk.Hold=false;disk.Records[0].Reviewed=time.Now().Unix()
- if e=durableJSON(p,disk);e!=nil{t.Fatal(e)}
- s=&Server{opt:s.opt,syncer:&Syncer{Store:store}}
- if e=s.initPGMaintenance();e!=nil||s.syncer.Status().PGMaintenanceHold{t.Fatal("reviewed hold was resurrected",e)}
+
+func TestPGMaintenanceRestartReleasesHold(t *testing.T){
+ base:=pgMaintenanceRecord{ID:strings.Repeat("1",32),Action:"vacuum-analyze",SourceIdentity:strings.Repeat("a",64),SourceSite:"fixture",Started:time.Now().Unix()}
+ running:=base
+ running.State,running.Phase="running","vacuum"
+ // Written by the previous version, which kept the hold until a manual review.
+ awaitingReview:=base
+ awaitingReview.State,awaitingReview.Phase,awaitingReview.Error,awaitingReview.Finished="failed","preflight","PG_MAINTENANCE_NOT_QUIET",base.Started+5
+ awaitingReview.TargetSystemID="12345678901234567890"
+ for _,tc:=range []struct{
+  name string
+  record pgMaintenanceRecord
+  state,code string
+ }{
+  {name:"执行中被重启记为中断",record:running,state:"interrupted",code:"PG_MAINTENANCE_RESTARTED"},
+  {name:"旧版本待核验记录升级后直接放开",record:awaitingReview,state:"failed",code:"PG_MAINTENANCE_NOT_QUIET"},
+ }{
+  t.Run(tc.name,func(t *testing.T){
+   dir:=t.TempDir()
+   p:=filepath.Join(dir,pgMaintenanceFile)
+   require.NoError(t,durableJSON(p,pgMaintenanceLedger{Version:1,Hold:true,Records:[]pgMaintenanceRecord{tc.record}}))
+   store,err:=NewStore(t.TempDir(),128,0)
+   require.NoError(t,err)
+   syncer:=&Syncer{Store:store}
+   s:=&Server{opt:Options{Mode:"mirror",Runtime:&runtimeConfig{dir:dir}},syncer:syncer}
+   require.NoError(t,s.initPGMaintenance())
+
+   st:=syncer.Status()
+   assert.True(t,st.Paused,"同步保持暂停，由人手动恢复")
+   assert.False(t,st.PGMaintenanceHold)
+   raw,err:=os.ReadFile(p)
+   require.NoError(t,err)
+   var disk pgMaintenanceLedger
+   require.NoError(t,json.Unmarshal(raw,&disk))
+   assert.False(t,disk.Hold)
+   require.Len(t,disk.Records,1)
+   assert.Equal(t,tc.state,disk.Records[0].State)
+   assert.Equal(t,tc.code,disk.Records[0].Error)
+   assert.Positive(t,disk.Records[0].Finished)
+   assert.Positive(t,disk.Records[0].Released,"旧版本要求已释放的记录带 reviewed_at，否则回退后无法启动")
+   assert.Equal(t,tc.record.TargetSystemID,disk.Records[0].TargetSystemID,"改写审计时保留旧记录字段")
+   assert.True(t,syncer.Resume(),"不需要页面解锁即可恢复同步")
+  })
+ }
 }
+
+func TestPGMaintenanceFinishReleasesFence(t *testing.T){
+ canceled,cancel:=context.WithCancel(context.Background())
+ cancel()
+ for _,tc:=range []struct{
+  name string
+  ctx context.Context
+  err error
+  state,code string
+  closed bool
+ }{
+  {name:"成功后关闭本次启动的执行入口",ctx:context.Background(),state:"success",closed:true},
+  {name:"失败后可以重试",ctx:context.Background(),err:errors.New("PG_MAINTENANCE_NOT_QUIET"),state:"failed",code:"PG_MAINTENANCE_NOT_QUIET"},
+  {name:"取消后可以重试",ctx:canceled,err:errors.New("PG_MAINTENANCE_CANCELED"),state:"canceled",code:"PG_MAINTENANCE_CANCELED"},
+ }{
+  t.Run(tc.name,func(t *testing.T){
+   record:=pgMaintenanceRecord{ID:strings.Repeat("1",32),Action:"vacuum",State:"running",Phase:"vacuum",SourceIdentity:strings.Repeat("a",64),SourceSite:"fixture",Started:time.Now().Unix()}
+   m:=&pgMaintenance{path:filepath.Join(t.TempDir(),pgMaintenanceFile)}
+   require.NoError(t,m.persist(pgMaintenanceLedger{Version:1,Hold:true,Records:[]pgMaintenanceRecord{record}}))
+   _,stop:=context.WithCancel(context.Background())
+   m.cancel,m.done=stop,make(chan struct{})
+   store,err:=NewStore(t.TempDir(),128,0)
+   require.NoError(t,err)
+   s:=&Server{pgMaint:m,syncer:&Syncer{Store:store,status:SyncStatus{Paused:true,Running:true,PGMaintenanceHold:true}}}
+   // startPGMaintenance hands both locks to the run.
+   s.pgHealthMu.Lock()
+   s.backupMu.Lock()
+   s.finishPGMaintenance(tc.ctx,tc.err)
+
+   st:=s.syncer.Status()
+   assert.True(t,st.Paused)
+   assert.False(t,st.Running)
+   assert.False(t,st.PGMaintenanceHold)
+   assert.Equal(t,tc.closed,m.closed)
+   assert.Nil(t,m.cancel)
+   select{
+   case <-m.done:
+   default:
+    t.Fatal("等待维护结束的关停流程不会被唤醒")
+   }
+   raw,err:=os.ReadFile(m.path)
+   require.NoError(t,err)
+   var disk pgMaintenanceLedger
+   require.NoError(t,json.Unmarshal(raw,&disk))
+   assert.False(t,disk.Hold)
+   assert.Equal(t,tc.state,disk.Records[0].State)
+   assert.Equal(t,tc.code,disk.Records[0].Error)
+   assert.Equal(t,disk.Records[0].Finished,disk.Records[0].Released)
+   assert.True(t,s.pgHealthMu.TryLock(),"诊断锁已释放")
+   assert.True(t,s.backupMu.TryLock(),"备份锁已释放")
+  })
+ }
+}
+
 func TestPGMaintenanceHTTPFences(t *testing.T){
- s:=&Server{opt:Options{Mode:"mirror",PGMaintenance:pgMaintenanceConfig{Enabled:false,Origin:"https://analytics.example.invalid"},Embed:EmbedConfig{Secret:strings.Repeat("a",40)}},mux:http.NewServeMux()}
+ s:=&Server{opt:Options{Mode:"mirror",Embed:EmbedConfig{Secret:strings.Repeat("a",40)}},mux:http.NewServeMux()}
  s.routes(fstest.MapFS{})
- do:=func(method,path,body string,cookie *http.Cookie,origin,scheme string,action bool)*httptest.ResponseRecorder{
+ do:=func(method,path,body string,cookie *http.Cookie,action bool)*httptest.ResponseRecorder{
   r:=httptest.NewRequest(method,apiPrefix+path,strings.NewReader(body))
   if cookie!=nil{r.AddCookie(cookie)}
   if action{r.Header.Set("X-Analytics-Action","1")}
-  r.Header.Set("Origin",origin);r.Header.Set("X-Forwarded-Proto",scheme)
-  w:=httptest.NewRecorder();s.ServeHTTP(w,r);return w
+  w:=httptest.NewRecorder()
+  s.ServeHTTP(w,r)
+  return w
  }
  const path="/admin/pg-maintenance"
- if w:=do("GET",path,"",nil,"","",false);w.Code!=401{t.Fatalf("unauthenticated %d",w.Code)}
- embed,e:=s.embedSession();if e!=nil{t.Fatal(e)}
- if w:=do("GET",path,"",&http.Cookie{Name:embedCookie,Value:embed},"","",false);w.Code!=403{t.Fatalf("embed access %d",w.Code)}
+ valid:=`{"action":"vacuum","source_identity":"`+strings.Repeat("a",64)+`","password":"test-secret","stopped":true,"backup_verified":true,"disk_wal_verified":true}`
+ assert.Equal(t,http.StatusUnauthorized,do("GET",path,"",nil,false).Code)
+ embed,err:=s.embedSession()
+ require.NoError(t,err)
+ assert.Equal(t,http.StatusForbidden,do("GET",path,"",&http.Cookie{Name:embedCookie,Value:embed},false).Code)
  admin:=&http.Cookie{Name:"analytics_session",Value:s.session()}
- if w:=do("POST",path+"/start","{}",admin,"https://analytics.example.invalid","https",true);w.Code!=409{t.Fatalf("disabled start %d",w.Code)}
- s.opt.PGMaintenance.Enabled=true;s.opt.Runtime=&runtimeConfig{};s.pgMaint=&pgMaintenance{}
- if w:=do("POST",path+"/start","{}",admin,"https://wrong.example.invalid","https",true);w.Code!=403{t.Fatalf("origin check %d",w.Code)}
- if w:=do("POST",path+"/start","{}",admin,"https://analytics.example.invalid","http",true);w.Code!=403{t.Fatalf("HTTPS check %d",w.Code)}
- if w:=do("POST",path+"/start","{}",admin,"https://analytics.example.invalid","https",false);w.Code!=403{t.Fatalf("action header check %d",w.Code)}
- if w:=do("POST",path+"/start",`{"action":"vacuum","sql":"DROP TABLE logs"}`,admin,"https://analytics.example.invalid","https",true);w.Code!=400{t.Fatalf("arbitrary SQL accepted %d",w.Code)}
-}
+ w:=do("POST",path+"/start",valid,admin,true)
+ assert.Equal(t,http.StatusConflict,w.Code)
+ assert.Contains(t,w.Body.String(),"PG_MAINTENANCE_DISABLED")
 
-
-func TestPGMaintenanceLegacyReviewKeepsHold(t *testing.T){
- // Old audit files may lack independent instance evidence. Do not
- // reconstruct it from whatever happens to answer the current DSN.
- record:=pgMaintenanceRecord{ID:strings.Repeat("1",32),State:"interrupted",SourceSite:"fixture",SourceIdentity:strings.Repeat("a",64)}
- m:=&pgMaintenance{path:filepath.Join(t.TempDir(),pgMaintenanceFile)}
- if e:=m.persist(pgMaintenanceLedger{Version:1,Hold:true,Records:[]pgMaintenanceRecord{record}});e!=nil{t.Fatal(e)}
- s:=&Server{opt:Options{Mode:"mirror",Source:Source{LocalSite:"fixture"},PGMaintenance:pgMaintenanceConfig{Origin:"https://analytics.example.invalid"}},pgMaint:m,syncer:&Syncer{status:SyncStatus{Paused:true,PGMaintenanceHold:true}}}
- req:=httptest.NewRequest("POST",apiPrefix+"/admin/pg-maintenance/review",strings.NewReader(`{"id":"`+record.ID+`","confirmation":"REVIEW fixture"}`))
- req.AddCookie(&http.Cookie{Name:"analytics_session",Value:s.session()})
- req.Header.Set("Origin","https://analytics.example.invalid")
- req.Header.Set("X-Forwarded-Proto","https")
- w:=httptest.NewRecorder()
- s.reviewPGMaintenance(w,req)
- if w.Code!=409||!strings.Contains(w.Body.String(),"PG_MAINTENANCE_REVIEW_ID_MISSING")||!m.ledger.Hold||!s.syncer.status.PGMaintenanceHold||!s.syncer.status.Paused{t.Fatalf("unsafe review: %d %s",w.Code,w.Body.String())}
- raw,e:=os.ReadFile(m.path);if e!=nil{t.Fatal(e)}
- var disk pgMaintenanceLedger
- if json.Unmarshal(raw,&disk)!=nil||!disk.Hold||disk.Records[0].Reviewed!=0{t.Fatal("rejected review changed durable hold")}
+ s.opt.PGMaintenance.Enabled=true
+ s.opt.Runtime=&runtimeConfig{}
+ s.pgMaint=&pgMaintenance{}
+ assert.Equal(t,http.StatusForbidden,do("POST",path+"/start",valid,admin,false).Code,"缺少操作头")
+ for _,body:=range []string{
+  `{"action":"vacuum","sql":"DROP TABLE logs"}`,
+  strings.Replace(valid,`"password"`,`"target_host":"other.example.invalid","password"`,1),
+  strings.Replace(valid,`"password"`,`"username":"other","password"`,1),
+ }{
+  assert.Equal(t,http.StatusBadRequest,do("POST",path+"/start",body,admin,true).Code,"请求不能指定目标或账号：%s",body)
+ }
+ // A plain HTTP request without Origin or forwarded-proto headers passes the
+ // entry gates and stops at the source binding check.
+ w=do("POST",path+"/start",valid,admin,true)
+ assert.Equal(t,http.StatusConflict,w.Code)
+ assert.Contains(t,w.Body.String(),"PG_MAINTENANCE_SOURCE_CHANGED")
+ s.pgMaint.closed=true
+ w=do("POST",path+"/start",valid,admin,true)
+ assert.Equal(t,http.StatusConflict,w.Code)
+ assert.Contains(t,w.Body.String(),"PG_MAINTENANCE_CLOSED")
 }

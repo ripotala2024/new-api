@@ -8,7 +8,7 @@ Go + DuckDB + Parquet + Redis，React/Tailwind 前端由 Vite 构建并通过 go
 
 ## PostgreSQL 健康检查与维护
 
-系统设置 → PG 健康与维护提供当前只读源的状态诊断、参数、索引及维护方案。不会修改 PG 或 K3s；使用范围、证据等级及独立维护通道边界见 [PG 健康与维护](docs/pg-health.md)。
+系统设置 → PG 健康与维护提供当前只读源的状态诊断、参数、索引及维护方案。不会修改 PG 或 K3s；停服维护执行默认关闭；使用范围、证据等级及开启方式见 [PG 健康与维护](docs/pg-health.md)。
 
 ## K3s / Kuboard
 

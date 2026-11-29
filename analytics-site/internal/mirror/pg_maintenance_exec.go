@@ -24,52 +24,39 @@ func readPGMaintenanceTarget(ctx context.Context,conn *pgx.Conn)(v pgMaintenance
  if e!=nil||!v.Primary||v.Version<150000||!v.RequestID{return pgMaintenanceTarget{},errors.New("PG_MAINTENANCE_TARGET_INVALID")}
  return v,nil
 }
-func validatePGMaintenanceEndpoint(source Source,body pgMaintenanceRequest)error{
+// pgMaintenanceEndpoint is the target shown to the operator. It always comes
+// from the configured source DSN; the request cannot name another server.
+type pgMaintenanceEndpoint struct{
+ Host string `json:"host"`
+ Port int `json:"port"`
+ Database string `json:"database"`
+}
+func readPGMaintenanceEndpoint(source Source)(pgMaintenanceEndpoint,error){
  cfg,e:=pgx.ParseConfig(source.DSN)
- if e!=nil||!body.matchesEndpoint(cfg.Host,cfg.Port,cfg.Database){return errors.New("PG_MAINTENANCE_TARGET_MISMATCH")}
- return nil
+ if e!=nil{return pgMaintenanceEndpoint{},errors.New("PG_MAINTENANCE_TARGET_INVALID")}
+ // A multi-host DSN could fail over to a different server between the
+ // read-only probe and the maintenance login.
+ for _,f:=range cfg.Fallbacks{if f.Host!=cfg.Host||f.Port!=cfg.Port{return pgMaintenanceEndpoint{},errors.New("PG_MAINTENANCE_MULTIPLE_TARGETS")}}
+ return pgMaintenanceEndpoint{Host:cfg.Host,Port:int(cfg.Port),Database:cfg.Database},nil
 }
-func readPGMaintenanceSystemID(ctx context.Context,c *pgx.Conn)(string,error){
- var id string
- // Read from the actual backend, never from DSN or an operator assertion.
- // The operator independently obtained the expected ID. Permission or
- // query failure is not evidence that the target matches.
- if e:=c.QueryRow(ctx,"SELECT system_identifier::text FROM pg_catalog.pg_control_system()").Scan(&id);e!=nil||!validPGSystemID(id){
-  return "",errors.New("PG_MAINTENANCE_SYSTEM_ID_UNAVAILABLE")
- }
- return id,nil
-}
-func verifyPGMaintenanceSystem(ctx context.Context,c *pgx.Conn,body *pgMaintenanceRequest)error{
- id,e:=readPGMaintenanceSystemID(ctx,c);if e!=nil{return e}
- return checkPGMaintenanceSystemID(body.TargetSystemID,id)
-}
-// Verify the SAME read-only path used later to review a task. This happens
-// before any durable hold or maintenance login, so missing narrowly scoped
-// read permission or a mistyped target does not strand the operator.
-func probePGMaintenanceSource(ctx context.Context,source Source,expectedSystemID string)(pgMaintenanceTarget,error){
+// Verify on the read-only source connection before the hold is recorded, so a
+// wrong or unsupported target is rejected without a maintenance login.
+func probePGMaintenanceSource(ctx context.Context,source Source)(pgMaintenanceTarget,error){
  c,e:=source.connect(ctx)
  if e!=nil{return pgMaintenanceTarget{},errors.New("PG_MAINTENANCE_SOURCE_UNAVAILABLE")}
  defer closePGMaintenanceConn(c)
  if _,e=c.Exec(ctx,"SET search_path=pg_catalog");e!=nil{return pgMaintenanceTarget{},errors.New("PG_MAINTENANCE_TARGET_INVALID")}
  if e=pgMaintenanceDirectBackend(ctx,c);e!=nil{return pgMaintenanceTarget{},e}
- target,e:=readPGMaintenanceTarget(ctx,c);if e!=nil{return pgMaintenanceTarget{},e}
- id,e:=readPGMaintenanceSystemID(ctx,c);if e!=nil{return pgMaintenanceTarget{},e}
- if e=checkPGMaintenanceSystemID(expectedSystemID,id);e!=nil{return pgMaintenanceTarget{},e}
- return target,nil
+ return readPGMaintenanceTarget(ctx,c)
 }
-func validatePGMaintenanceLogin(source Source,body pgMaintenanceRequest,policy pgMaintenanceConfig)error{
- cfg,e:=pgx.ParseConfig(source.DSN)
- if e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
- if cfg.User==body.User&&!policy.permitsSourceRole(body.Environment){return errors.New("PG_MAINTENANCE_SEPARATE_ROLE_REQUIRED")}
- for _,f:=range cfg.Fallbacks{if f.Host!=cfg.Host||f.Port!=cfg.Port{return errors.New("PG_MAINTENANCE_MULTIPLE_TARGETS")}}
- if policy.Transport!="trusted-private-network"&&(cfg.TLSConfig==nil||cfg.TLSConfig.InsecureSkipVerify||cfg.TLSConfig.ServerName==""){return errors.New("PG_MAINTENANCE_VERIFIED_TLS_REQUIRED")}
- return nil
-}
-func connectPGMaintenance(ctx context.Context,source Source,body *pgMaintenanceRequest,policy pgMaintenanceConfig,warning *bool)(*pgx.Conn,error){
- if e:=validatePGMaintenanceEndpoint(source,*body);e!=nil{return nil,e}
- if e:=validatePGMaintenanceLogin(source,*body,policy);e!=nil{return nil,e}
+// The maintenance login reuses the source DSN's host, port, database and TLS
+// settings and replaces only the credentials with the fixed superuser. The
+// endpoint check leaves only same-address fallbacks, which differ in TLS alone
+// (sslmode=prefer), so the login connects the same way the source does.
+func connectPGMaintenance(ctx context.Context,source Source,body *pgMaintenanceRequest,warning *bool)(*pgx.Conn,error){
+ if _,e:=readPGMaintenanceEndpoint(source);e!=nil{return nil,e}
  cfg,e:=pgx.ParseConfig(source.DSN);if e!=nil{return nil,errors.New("PG_MAINTENANCE_TARGET_INVALID")}
- cfg.User=body.User;cfg.Password=body.Password;cfg.Fallbacks=nil;cfg.ConnectTimeout=5*time.Second
+ cfg.User=pgMaintenanceUser;cfg.Password=body.Password;cfg.ConnectTimeout=5*time.Second
  body.Password=""
  cfg.OnNotice=func(_ *pgconn.PgConn,n *pgconn.Notice){if n.Severity=="WARNING"||n.SeverityUnlocalized=="WARNING"{*warning=true}}
  cfg.BuildContextWatcherHandler=func(c *pgconn.PgConn) ctxwatch.Handler{return &pgconn.CancelRequestContextWatcherHandler{Conn:c,CancelRequestDelay:0,DeadlineDelay:2*time.Second}}
@@ -87,7 +74,7 @@ func pgMaintenanceDirectBackend(ctx context.Context,c *pgx.Conn)error{
  if e:=c.QueryRow(ctx,"SELECT pg_backend_pid()::bigint").Scan(&pid);e!=nil||pid!=int64(c.PgConn().PID()){return errors.New("PG_MAINTENANCE_DIRECT_CONNECTION_REQUIRED")}
  return nil
 }
-func pgMaintenanceRoleAllowed(ctx context.Context,c *pgx.Conn,user string,version int)error{
+func pgMaintenanceRoleAllowed(ctx context.Context,c *pgx.Conn,version int)error{
  if e:=pgMaintenanceDirectBackend(ctx,c);e!=nil{return e}
  var identity,visibility,allowed,canInspect bool
  e:=c.QueryRow(ctx,`SELECT current_user=session_user AND current_user::text=$1,
@@ -95,7 +82,7 @@ func pgMaintenanceRoleAllowed(ctx context.Context,c *pgx.Conn,user string,versio
  (pg_has_role(current_user,t.relowner,'USAGE') OR pg_has_role(current_user,d.datdba,'USAGE')),
  (has_column_privilege(t.oid,'request_id','SELECT') AND NOT row_security_active(t.oid))
  FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace JOIN pg_database d ON d.datname=current_database()
- WHERE n.nspname='public' AND t.relname='logs'`,user).Scan(&identity,&visibility,&allowed,&canInspect)
+ WHERE n.nspname='public' AND t.relname='logs'`,pgMaintenanceUser).Scan(&identity,&visibility,&allowed,&canInspect)
  if e!=nil||!identity||!visibility||!canInspect{return errors.New("PG_MAINTENANCE_ROLE_INSUFFICIENT")}
  if !allowed&&version>=170000{
   if e=c.QueryRow(ctx,"SELECT has_table_privilege('public.logs','MAINTAIN')").Scan(&allowed);e!=nil{return errors.New("PG_MAINTENANCE_ROLE_INSUFFICIENT")}
@@ -127,31 +114,30 @@ func pgMaintenanceLogs(ctx context.Context,c *pgx.Conn)(json.RawMessage,error){
 }
 func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequest)error{
  m:=s.pgMaint
- if e:=validatePGMaintenanceEndpoint(s.opt.Source,*body);e!=nil{return e}
  // Recheck the read-only target after asynchronous admission; never
  // replace the recorded identity if the endpoint was redirected meanwhile.
  probeCtx,done:=context.WithTimeout(ctx,8*time.Second)
- target,e:=probePGMaintenanceSource(probeCtx,s.opt.Source,body.TargetSystemID)
+ target,e:=probePGMaintenanceSource(probeCtx,s.opt.Source)
  done()
  if e!=nil{return e}
- if target.Database!=body.TargetDatabase{return errors.New("PG_MAINTENANCE_TARGET_MISMATCH")}
  m.mu.Lock()
- rec:=m.ledger.Records[0]
+ recorded:=m.ledger.Records[0].TargetFingerprint
  m.mu.Unlock()
- if e=checkPGMaintenanceReviewIdentity(rec.TargetSystemID,rec.TargetFingerprint,body.TargetSystemID,target.fingerprint());e!=nil{return e}
+ if recorded!=target.fingerprint(){return errors.New("PG_MAINTENANCE_SOURCE_CHANGED")}
  if e=m.phase("authorization");e!=nil{return e}
  loginCtx,done:=context.WithTimeout(ctx,8*time.Second)
  warning:=false
- c,e:=connectPGMaintenance(loginCtx,s.opt.Source,body,s.opt.PGMaintenance,&warning)
+ c,e:=connectPGMaintenance(loginCtx,s.opt.Source,body,&warning)
  done()
  // Do not retain the submitted secret in the request/audit/job state.
- user,action:=body.User,body.Action;body.Password="";body.User=""
+ action:=body.Action;body.Password=""
  if e!=nil{return e}
  defer closePGMaintenanceConn(c)
+ // The superuser session must land on the same backend generation, database
+ // and logs table that the read-only probe verified.
  current,e:=readPGMaintenanceTarget(ctx,c)
  if e!=nil||current!=target{return errors.New("PG_MAINTENANCE_SOURCE_CHANGED")}
- if e=pgMaintenanceRoleAllowed(ctx,c,user,target.Version);e!=nil{return e}
- if e=verifyPGMaintenanceSystem(ctx,c,body);e!=nil{return e}
+ if e=pgMaintenanceRoleAllowed(ctx,c,target.Version);e!=nil{return e}
  var locked bool
  if e=c.QueryRow(ctx,"SELECT pg_try_advisory_lock($1)",int64(761955330078911124)).Scan(&locked);e!=nil||!locked{return errors.New("PG_MAINTENANCE_LOCK_BUSY")}
  if e=pgMaintenanceQuiet(ctx,c);e!=nil{return e}
@@ -165,8 +151,7 @@ func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequ
   // reconnect after a lost session or try another server.
   current,e=readPGMaintenanceTarget(ctx,c)
   if e!=nil||current!=target{return errors.New("PG_MAINTENANCE_SOURCE_CHANGED")}
-  if e=pgMaintenanceRoleAllowed(ctx,c,user,target.Version);e!=nil{return e}
-  if e=verifyPGMaintenanceSystem(ctx,c,body);e!=nil{return e}
+  if e=pgMaintenanceRoleAllowed(ctx,c,target.Version);e!=nil{return e}
   if e=pgMaintenanceQuiet(ctx,c);e!=nil{return e}
   if e=m.phase(phase);e!=nil{return e}
   if _,e=c.Exec(ctx,"SET default_transaction_read_only = off");e!=nil{return errors.New("PG_MAINTENANCE_WRITE_SESSION_FAILED")}
@@ -190,27 +175,5 @@ func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequ
   var v struct{RequestIDStats *bool `json:"request_id_stats"`}
   if json.Unmarshal(after,&v)!=nil||v.RequestIDStats==nil||!*v.RequestIDStats{return errors.New("PG_MAINTENANCE_VERIFY_FAILED")}
  }
- return nil
-}
-func verifyPGMaintenanceStopped(ctx context.Context,source Source,targetFingerprint,expectedSystemID string)error{
- if e:=validatePGMaintenanceReviewEvidence(expectedSystemID,targetFingerprint);e!=nil{return e}
- c,e:=source.connect(ctx);if e!=nil{return errors.New("PG_MAINTENANCE_SOURCE_UNAVAILABLE")}
- defer closePGMaintenanceConn(c)
- if _,e=c.Exec(ctx,"SET search_path=pg_catalog");e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
- if e=pgMaintenanceDirectBackend(ctx,c);e!=nil{return e}
- target,e:=readPGMaintenanceTarget(ctx,c);if e!=nil{return e}
- actualID,e:=readPGMaintenanceSystemID(ctx,c);if e!=nil{return e}
- if e=checkPGMaintenanceReviewIdentity(expectedSystemID,targetFingerprint,actualID,target.fingerprint());e!=nil{return e}
- // Verify backend absence only AFTER identifying the original PG system.
- // Use the same connection; a subsequent connection could route elsewhere.
- // The advisory lock is a second conservative indication of a live task.
- var stopped bool
- if e=c.QueryRow(ctx,`SELECT NOT EXISTS(
-  SELECT 1 FROM pg_catalog.pg_stat_activity WHERE application_name=$1 AND pid<>pg_backend_pid()
- ) AND NOT EXISTS(
-  SELECT 1 FROM pg_catalog.pg_locks WHERE locktype='advisory'
-  AND database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())
-  AND classid=($2::bigint >> 32)::oid AND objid=($2::bigint & 4294967295)::oid AND objsubid=1
- )`,pgMaintenanceApp,int64(761955330078911124)).Scan(&stopped);e!=nil||!stopped{return errors.New("PG_MAINTENANCE_BACKEND_STILL_PRESENT")}
  return nil
 }
