@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -25,6 +27,7 @@ type analyticsBillHTTPRequest struct {
 	TokenID    int64  `json:"token_id,omitempty"`
 	Group      string `json:"group,omitempty"`
 	Confirm    bool   `json:"confirm,omitempty"`
+	PreviewConfirmed bool `json:"preview_confirmed,omitempty"`
 }
 
 func (s *Server) analyticsBillScope(body analyticsBillHTTPRequest) (AnalyticsBillScope, Manifest, error) {
@@ -103,8 +106,15 @@ func (s *Server) createBill(w http.ResponseWriter, r *http.Request) {
 	}
 	scope, manifest, err := s.analyticsBillScope(body)
 	scope.AllowIncomplete = body.Confirm
+	if body.PreviewConfirmed {
+		scope.PreviewConfirmed = true
+	}
 	if err != nil {
 		fail(w, http.StatusConflict, "SNAPSHOT_EXPIRED")
+		return
+	}
+	if !body.PreviewConfirmed {
+		writeAnalyticsBillError(w, ErrAnalyticsBillPreviewConfirmationRequired, nil)
 		return
 	}
 	var preflight AnalyticsBillPreflight
@@ -112,7 +122,7 @@ func (s *Server) createBill(w http.ResponseWriter, r *http.Request) {
   preview,ok:=s.jobs.Get(body.PreviewJobID,true)
   expected,e:=analyticsBillScopeHash(scope)
   if e!=nil||!ok||preview.Operation!="bill-preview"||preview.State!="success"||preview.SnapshotID!=scope.SnapshotID||
-   json.Unmarshal(preview.Result,&preflight)!=nil||preflight.ScopeHash!=expected||body.ScopeHash!=expected||preflight.SnapshotID!=scope.SnapshotID||!body.Confirm{
+   json.Unmarshal(preview.Result,&preflight)!=nil||preflight.ScopeHash!=expected||body.ScopeHash!=expected||preflight.SnapshotID!=scope.SnapshotID||!body.PreviewConfirmed{
    writeAnalyticsBillError(w,errAnalyticsBillPreflightStale,nil);return
   }
  }else{
@@ -169,6 +179,27 @@ func (s *Server) cancelBill(w http.ResponseWriter, r *http.Request) {
 	}
 	job, _ := s.billService.Jobs.Get(r.PathValue("id"))
 	writeJSON(w, http.StatusOK, job)
+}
+
+
+func (s *Server) voidBill(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.billService.Jobs.Void(id); err != nil {
+		writeAnalyticsBillError(w, err, nil)
+		return
+	}
+	job, _ := s.billService.Jobs.Get(id)
+	writeJSON(w, http.StatusOK, job)
+}
+
+func (s *Server) deleteBill(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.billService.Jobs.Delete(id); err != nil {
+		writeAnalyticsBillError(w, err, nil)
+		return
+	}
+	_ = os.RemoveAll(filepath.Join(s.store.Root, "exports", "bills", id))
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 }
 
 
