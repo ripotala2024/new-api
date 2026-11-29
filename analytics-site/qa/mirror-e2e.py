@@ -22,6 +22,15 @@ def request(path,body=None,method=None,raw=False):
         out=res.read()
         return out if raw else json.loads(out)
 
+def wait_sync_idle(timeout=60):
+    # 保存设置会立即触发一次同步；同步写入期间服务按设计拒绝热更新（409 sync busy）。
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        if not request("/status")["sync"]["running"]:
+            return
+        time.sleep(0.5)
+    raise AssertionError("sync did not become idle before settings update")
+
 def wait_ready(timeout=90):
     deadline=time.monotonic()+timeout
     while time.monotonic()<deadline:
@@ -163,6 +172,7 @@ def check():
     cfg["SyncIntervalSeconds"]=180
     cfg["DuckDBMemoryMB"]=384
     cfg["DuckDBSpillMB"]=512
+    wait_sync_idle()
     updated=request("/admin/settings",cfg,method="PUT")
     assert updated["SyncIntervalSeconds"]==180 and updated["DuckDBMemoryMB"]==384 and updated["DuckDBSpillMB"]==512
     changed=request("/status")
@@ -171,6 +181,7 @@ def check():
     cfg["SyncIntervalSeconds"]=120
     cfg["DuckDBMemoryMB"]=400
     cfg["DuckDBSpillMB"]=256
+    wait_sync_idle()
     request("/admin/settings",cfg,method="PUT")
     assert len(request("/snapshots"))>=1
     with urllib.request.urlopen(base+"/",timeout=10) as res:
