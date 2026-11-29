@@ -231,6 +231,15 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	summary.Path = filepath.ToSlash(filepath.Join("exports", "bills", job.ID, summaryName))
 	summary.ExpiresAt = time.Now().Add(r.retention).Unix()
 	artifacts = append(artifacts, summary)
+ if err:=r.jobs.SetProgress(job.ID,"excel",totals.Rows,totals.NetQuota,"");err!=nil{return r.fail(job.ID,err)}
+ excel,err:=r.writeBillExcel(ctx,stagingDir,artifacts,budget)
+ if err!=nil{return r.fail(job.ID,err)}
+ excel.Path=filepath.ToSlash(filepath.Join("exports","bills",job.ID,excel.Name))
+ excel.ExpiresAt=time.Now().Add(r.retention).Unix()
+ // Keep the CSV archive compatible; Excel is a separate downloadable
+ // artifact generated from those exact files, never another DB scan.
+ csvArtifacts:=append([]AnalyticsBillArtifact(nil),artifacts...)
+ artifacts=append(artifacts,excel)
 
 	manifestData := analyticsBillManifest{
 		Version: 1, JobID: job.ID, SnapshotID: manifest.ID,
@@ -257,7 +266,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 		Bytes: int64(len(data)), SHA256: digestBytes(data), ExpiresAt: time.Now().Add(r.retention).Unix(),
 	}
 	artifacts = append(artifacts, manifestArtifact)
-	archiveArtifact, err := r.writeBillArchive(ctx, stagingDir, artifacts, budget)
+	archiveArtifact, err := r.writeBillArchive(ctx, stagingDir, append(csvArtifacts,manifestArtifact), budget)
 	if err != nil {
 		return r.fail(job.ID, err)
 	}

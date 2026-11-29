@@ -307,7 +307,7 @@ func analyticsBillScopeHash(scope AnalyticsBillScope) (string, error) {
 
 func analyticsBillArtifactsExpired(job AnalyticsBillJob, now int64) bool {
 	if len(job.Artifacts) == 0 {
-		return false
+		return true
 	}
 	for _, artifact := range job.Artifacts {
 		if artifact.ExpiresAt > 0 && artifact.ExpiresAt <= now {

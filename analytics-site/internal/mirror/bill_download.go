@@ -56,5 +56,6 @@ func (s *Server) downloadBillArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Disposition", "attachment; filename="+strconv.Quote(artifact.Name))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+ if artifact.Kind=="excel"{w.Header().Set("Content-Type","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
 	http.ServeContent(w, r, artifact.Name, info.ModTime(), file)
 }
