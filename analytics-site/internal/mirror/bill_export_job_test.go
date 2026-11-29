@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func testAnalyticsBillScope() AnalyticsBillScope {
@@ -226,4 +229,26 @@ func TestAnalyticsBillScopeHashIgnoresExecutionAcknowledgements(t *testing.T) {
 	if previewHash != confirmedHash {
 		t.Fatalf("execution acknowledgements changed the business scope hash: preview=%s confirmed=%s", previewHash, confirmedHash)
 	}
+}
+
+func TestAnalyticsBillJobStoreKeepsLegacyBillsDownloadable(t *testing.T) {
+	root := t.TempDir()
+	path := analyticsBillMetadataPath(root)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	journal := `{"version":1,"jobs":[` +
+		`{"id":"bill-legacy","condition_hash":"legacy","state":"succeeded"},` +
+		`{"id":"bill-unconfirmed","condition_hash":"unconfirmed","state":"succeeded","preview_confirmed":false}` +
+		`]}`
+	require.NoError(t, os.WriteFile(path, []byte(journal), 0o600))
+
+	store, err := NewAnalyticsBillJobStore(root)
+	require.NoError(t, err)
+
+	legacy, ok := store.Get("bill-legacy")
+	require.True(t, ok)
+	assert.True(t, legacy.PreviewConfirmed, "a bill recorded before preview confirmation existed must stay downloadable")
+
+	unconfirmed, ok := store.Get("bill-unconfirmed")
+	require.True(t, ok)
+	assert.False(t, unconfirmed.PreviewConfirmed, "an explicit false must not be upgraded")
 }

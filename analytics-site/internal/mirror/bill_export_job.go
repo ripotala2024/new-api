@@ -108,9 +108,23 @@ func NewAnalyticsBillJobStore(root string) (*AnalyticsBillJobStore, error) {
 	if err := json.Unmarshal(raw, &journal); err != nil || journal.Version != 1 {
 		return nil, errors.New("invalid bill export journal")
 	}
-	for _, job := range journal.Jobs {
+	// Entries written before preview confirmation was recorded have no
+	// preview_confirmed key. They keep the download access they had when they
+	// were created; an explicit false is kept as recorded.
+	var recorded struct {
+		Jobs []struct {
+			PreviewConfirmed *bool `json:"preview_confirmed"`
+		} `json:"jobs"`
+	}
+	if err := json.Unmarshal(raw, &recorded); err != nil || len(recorded.Jobs) != len(journal.Jobs) {
+		return nil, errors.New("invalid bill export journal")
+	}
+	for i, job := range journal.Jobs {
 		if !validAnalyticsBillID(job.ID) || job.ConditionHash == "" {
 			return nil, errors.New("invalid bill export journal entry")
+		}
+		if recorded.Jobs[i].PreviewConfirmed == nil {
+			job.PreviewConfirmed = true
 		}
 		store.jobs[job.ID] = job
 	}
