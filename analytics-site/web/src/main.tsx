@@ -148,12 +148,12 @@ function Snapshots({status,reload,reportError,toast}:any){
  return <div className="space-y-4"><Panel title="当前快照" extra={<Btn icon="check" onClick={verify} disabled={busy||!status?.snapshot?.snapshot_id}>校验快照</Btn>}><div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-3">{[['快照 ID',status?.snapshot?.snapshot_id],['数据截至',date(status?.snapshot?.data_as_of)],['生成时间',date(status?.snapshot?.generated_at)],['覆盖起点',date(status?.snapshot?.coverage_start)],['物理文件数',pretty(status?.snapshot?.files)],['物理事件行数（含版本）',pretty(status?.snapshot?.physical_rows)]].map(([k,v])=><div key={k}><div className="text-xs text-muted">{k}</div><div className="mt-1 font-medium break-all">{v||'—'}</div></div>)}</div></Panel><Panel title="近期版本" extra={<Btn icon="refresh" onClick={load}>刷新</Btn>}><div className="overflow-auto"><table><thead><tr><th>Snapshot</th><th>数据截至</th><th>生成时间</th><th>文件</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows.map(r=><tr key={r.snapshot_id}><td className="font-mono text-xs">{r.snapshot_id}</td><td>{date(r.data_as_of)}</td><td>{date(r.generated_at)}</td><td>{r.files}</td><td><Badge tone={r.snapshot_id===status?.snapshot?.snapshot_id?'good':'neutral'}>{r.snapshot_id===status?.snapshot?.snapshot_id?'当前':'旧版本'}</Badge></td><td><Btn disabled={busy||r.snapshot_id===status?.snapshot?.snapshot_id||!status?.sync?.paused||status?.sync?.running} onClick={()=>rollback(r)}>回退</Btn></td></tr>)}</tbody></table>{!rows.length&&<Empty/>}</div></Panel><Panel title="重建与历史保留"><div className="p-5 text-sm leading-7 text-muted">镜像测试版默认保留所有已发布文件，不自动删除历史数据。完整源重建请使用新数据卷和相同只读镜像源重新同步；不覆盖当前数据卷。生产归档、GC、授权删除和重建切换仍需在镜像验证后完善。</div></Panel></div>
 }
 function Backups({status,reload,reportError,toast}:any){
- const [records,setRecords]=useState<Obj[]>([]),[target,setTarget]=useState('none'),[busy,setBusy]=useState(false),[file,setFile]=useState<File|null>(null),[checking,setChecking]=useState(false),[manifest,setManifest]=useState<Obj|null>(null)
+ const [records,setRecords]=useState<Obj[]>([]),[target,setTarget]=useState('none'),[busy,setBusy]=useState(false),[file,setFile]=useState<File|null>(null),[checking,setChecking]=useState(false),[manifest,setManifest]=useState<Obj|null>(null),[backupFormat,setBackupFormat]=useState('archive')
  async function load(){try{const v=await api('/backups');setRecords(v.records||[]);setTarget(v.target||'none')}catch(e:any){reportError(e.message)}}
  useEffect(()=>{load()},[status?.backup?.last?.backup_id])
  async function create(){
   setBusy(true)
-  try{await post('/admin/backup',{snapshot_id:'latest'});await reload();await load();toast('快照备份已完成')}
+  try{await post('/admin/backup',{snapshot_id:'latest',format:backupFormat});await reload();await load();toast('快照备份已完成')}
   catch(e:any){reportError(e.message)}
   finally{setBusy(false)}
  }
@@ -180,8 +180,8 @@ function Backups({status,reload,reportError,toast}:any){
     ].map(([k,v])=><div key={k}><div className="text-xs text-muted">{k}</div><div className="mt-1 break-all font-medium">{v}</div></div>)}
    </div>
    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-slate-50 px-5 py-4">
-    <p className="max-w-3xl text-xs leading-6 text-muted">备份按已发布快照生成 tar.gz，只包含 manifest 引用的数据文件和白名单元数据，不包含 spill、导出临时文件或凭据。</p>
-    <Btn primary icon="download" disabled={busy||checking||target==='none'||!status?.snapshot?.snapshot_id} onClick={create}>{busy?'备份中…':'立即备份'}</Btn>
+    <p className="max-w-3xl text-xs leading-6 text-muted">归档方式兼容原 tar.gz；云对象方式按 SHA-256 复用未变化文件，无压缩、不落地完整归档。两种方式均仅备份已发布快照及白名单元数据，不包含运行配置、spill、临时导出或凭据。对象方式仍需实站验收。</p>
+    <div className="flex flex-wrap items-center gap-2">{target==='s3'&&<label className="flex items-center gap-2 text-sm">备份方式<select className="rounded-lg border border-line p-2" value={backupFormat} disabled={busy||checking} onChange={e=>setBackupFormat(e.target.value)}><option value="archive">tar.gz 归档（默认）</option><option value="objects">对象增量（试验）</option></select></label>}<Btn primary icon="download" disabled={busy||checking||target==='none'||(backupFormat==='objects'&&target!=='s3')||!status?.snapshot?.snapshot_id} onClick={create}>{busy?'备份中…':'立即备份'}</Btn>{target!=='s3'&&backupFormat==='objects'&&<Btn onClick={()=>setBackupFormat('archive')}>切换归档方式</Btn>}</div>
    </div>
   </Panel>
   <Panel title="导入归档 / 安全校验" extra={<Badge tone={manifest?'good':'neutral'}>{manifest?'归档与原清单一致':'待校验'}</Badge>}>
@@ -205,7 +205,7 @@ function Backups({status,reload,reportError,toast}:any){
   </Panel>
   <RestorePanel status={status} target={target} api={api} post={post} reload={reload} reportError={reportError} toast={toast} Panel={Panel} Btn={Btn} Badge={Badge} Modal={Modal}/>
   <Panel title="备份记录" extra={<Btn icon="refresh" onClick={load}>刷新</Btn>}>
-   <div className="overflow-auto"><table><thead><tr><th>时间</th><th>Snapshot</th><th>目标</th><th>对象 / 文件</th><th>大小</th><th>SHA-256</th></tr></thead><tbody>{records.map(r=><tr key={r.backup_id}><td>{date(r.created_at)}</td><td className="font-mono text-xs">{r.snapshot_id}</td><td><Badge tone={r.target==='s3'?'good':'neutral'}>{r.target==='s3'?'S3':'本地'}</Badge></td><td className="max-w-[360px] truncate" title={r.object}>{r.object||r.archive_path||'—'}</td><td className="num">{formatBytes(r.bytes)}</td><td className="max-w-[220px] truncate font-mono text-xs" title={r.sha256}>{r.sha256||'—'}</td></tr>)}</tbody></table>{!records.length&&<Empty text="暂无备份记录"/>}</div>
+   <div className="overflow-auto"><table><thead><tr><th>时间</th><th>Snapshot</th><th>目标</th><th>对象 / 文件</th><th>大小</th><th>SHA-256</th></tr></thead><tbody>{records.map(r=><tr key={r.backup_id}><td>{date(r.created_at)}</td><td className="font-mono text-xs">{r.snapshot_id}</td><td><Badge tone={r.target==='s3'?'good':'neutral'}>{r.target==='s3'?'S3':'本地'}</Badge><div className="text-xs text-muted">{r.format==='objects'?'对象增量':'归档'}</div></td><td className="max-w-[360px] truncate" title={r.object}>{r.object||r.archive_path||'—'}</td><td className="num">{formatBytes(r.bytes)}{r.format==='objects'&&<div className="text-xs text-muted">上传 {formatBytes(r.uploaded_bytes||0)} · 复用 {formatBytes(r.reused_bytes||0)}</div>}</td><td className="max-w-[220px] truncate font-mono text-xs" title={r.sha256}>{r.sha256||'—'}</td></tr>)}</tbody></table>{!records.length&&<Empty text="暂无备份记录"/>}</div>
   </Panel>
  </div>
 }

@@ -67,7 +67,7 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
  const phase:Obj={waiting:'等待执行',cache:'准备恢复',restore_connect:'连接对象存储',restore_stream:'下载并流式校验解包',restore_verify:'校验恢复目录与快照',restore_bind:'校验目标 PG 与来源交接',done:'已完成'}
  return <Panel title="恢复数据仓库" extra={<Badge tone="warn">独立目录 · 不覆盖在线数据</Badge>}>
   <div className="space-y-4 p-5" data-testid="restore-panel">
-   <p className="text-sm leading-6 text-muted">从 COS / S3 直接下载，或上传本地归档。恢复与校验写入独立暂存目录，不切换在线 CURRENT；在这里确认同源并完成绑定，再确认下次启动启用，并重启 analytics-site。不会复制测试机资源设置。</p>
+   <p className="text-sm leading-6 text-muted">从 COS / OSS / S3 直接下载归档或已发布对象快照，或上传本地归档。恢复与校验写入独立暂存目录，不切换在线 CURRENT；在这里确认同源并完成绑定，再确认下次启动启用，并重启 analytics-site。不会复制测试机资源设置。</p>
    {activation.enabled&&<div className="rounded-lg border border-line p-3 text-xs leading-6">
     <div>当前运行目录：<code className="break-all">{activation.running_root}</code></div>
     <div>下次启动目录：<code className="break-all">{activation.next_root}</code></div>
@@ -77,8 +77,8 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
    </div>}
    <label className="flex gap-2 text-sm"><input type="checkbox" checked={ack} onChange={e=>setAck(e.target.checked)}/>已暂停普通同步，并确认有足够磁盘空间及分析站维护窗口。</label>
    {target==='s3'&&<div className="space-y-3">
-    <div className="flex flex-wrap justify-between items-center gap-2"><b className="text-sm">COS / S3 云端备份</b><Btn disabled={busy} onClick={()=>loadCloud()}>连接测试 / 刷新列表</Btn></div>
-    <div className="overflow-auto"><table><thead><tr><th>对象 / 快照</th><th>对象修改时间</th><th>大小</th><th>操作</th></tr></thead><tbody>{objects.map(o=><tr key={o.key}><td className="max-w-[320px] break-all text-xs" title={o.key}>{o.snapshot_id}<br/>{o.key}</td><td>{o.modified||'—'}</td><td>{formatBytes(o.bytes)}</td><td><Btn disabled={!available} onClick={()=>restoreCloud(o.key)}>恢复至暂存目录</Btn></td></tr>)}</tbody></table></div>
+    <div className="flex flex-wrap justify-between items-center gap-2"><b className="text-sm">COS / OSS / S3 云端备份</b><Btn disabled={busy} onClick={()=>loadCloud()}>连接测试 / 刷新列表</Btn></div>
+    <div className="overflow-auto"><table><thead><tr><th>对象 / 快照</th><th>对象修改时间</th><th>大小</th><th>操作</th></tr></thead><tbody>{objects.map(o=><tr key={o.key}><td className="max-w-[320px] break-all text-xs" title={o.key}>{o.snapshot_id}<br/>{o.key}</td><td>{o.modified||'—'}</td><td>{formatBytes(o.bytes)}{o.format==='objects'&&<div className="text-xs text-muted">对象清单大小（非整库）</div>}</td><td><Btn disabled={!available} onClick={()=>restoreCloud(o.key)}>恢复至暂存目录</Btn></td></tr>)}</tbody></table></div>
     {!objects.length&&<p className="text-xs text-muted">点击刷新读取当前 Bucket / Prefix（不依赖本机备份记录）。实际数据截止时间以恢复后的清单为准。</p>}
     {marker&&<Btn disabled={busy} onClick={()=>loadCloud(true)}>加载下一页</Btn>}
    </div>}
