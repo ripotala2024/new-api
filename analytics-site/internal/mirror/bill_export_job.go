@@ -118,9 +118,6 @@ func NewAnalyticsBillJobStore(root string) (*AnalyticsBillJobStore, error) {
 }
 
 func (s *AnalyticsBillJobStore) CreateOrReuse(scope AnalyticsBillScope) (AnalyticsBillJob, bool, error) {
-	if !scope.PreviewConfirmed {
-		return AnalyticsBillJob{}, false, ErrAnalyticsBillPreviewConfirmationRequired
-	}
 	if err := validateAnalyticsBillScope(scope); err != nil {
 		return AnalyticsBillJob{}, false, err
 	}
