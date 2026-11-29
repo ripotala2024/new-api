@@ -457,11 +457,14 @@ func (s *Server) backupCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		SnapshotID string `json:"snapshot_id"`
+ Format string `json:"format,omitempty"`
 	}
 	if decode(w, r, &body) != nil {
 		fail(w, 400, "INVALID_BACKUP_REQUEST")
 		return
 	}
+ if body.Format==""{body.Format="archive"}
+ if body.Format!="archive"&&(body.Format!="objects"||s.opt.Backup.Target!="s3"){fail(w,400,"INVALID_BACKUP_REQUEST");return}
 	if body.SnapshotID == "" {
 		body.SnapshotID = "latest"
 	}
@@ -474,7 +477,8 @@ func (s *Server) backupCreate(w http.ResponseWriter, r *http.Request) {
  ctx, cancel := context.WithTimeout(r.Context(), 24*time.Hour)
 	defer cancel()
 	cfg:=s.opt.Backup;cfg.reserveBytes=s.backupReserve
- record, err := s.store.Backup(ctx, cfg, body.SnapshotID)
+ var record BackupRecord;var err error
+ if body.Format=="objects"{record,err=s.store.BackupObjects(ctx,cfg,body.SnapshotID)}else{record,err=s.store.Backup(ctx,cfg,body.SnapshotID)}
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			fail(w, 499, "BACKUP_CANCELED")

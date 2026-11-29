@@ -42,7 +42,15 @@ func validateRestoreProgress(m Manifest)error{
  }
  return nil
 }
-func restoreBackupStream(ctx context.Context,src io.Reader,destination,expectedSnapshot string,reserve func()uint64)(out restoreResult,err error){
+type backupEntryProcessor func(func(BackupManifest)error,func(BackupFile,io.Reader)error)(BackupManifest,error)
+func restoreBackupStream(ctx context.Context,src io.Reader,destination,expectedSnapshot string,reserve func()uint64)(restoreResult,error){
+ return restoreBackupEntries(ctx,destination,expectedSnapshot,reserve,func(onIndex func(BackupManifest)error,consume func(BackupFile,io.Reader)error)(BackupManifest,error){return processBackupStream(ctx,src,onIndex,consume)})
+}
+func restoreCloudObjects(ctx context.Context,c BackupConfig,key,destination string,reserve func()uint64)(restoreResult,error){
+ id,_,format,ok:=cloudBackupKind(c,key);if !ok||format!="objects"{return restoreResult{},errors.New("invalid object backup key")}
+ return restoreBackupEntries(ctx,destination,id,reserve,func(onIndex func(BackupManifest)error,consume func(BackupFile,io.Reader)error)(BackupManifest,error){return processObjectBackup(ctx,c,key,onIndex,consume)})
+}
+func restoreBackupEntries(ctx context.Context,destination,expectedSnapshot string,reserve func()uint64,process backupEntryProcessor)(out restoreResult,err error){
  destination,err=filepath.Abs(destination);if err!=nil{return out,err}
  parent,err:=filepath.EvalSymlinks(filepath.Dir(destination));if err!=nil{return out,err}
  destination=filepath.Join(parent,filepath.Base(destination))
@@ -53,7 +61,7 @@ func restoreBackupStream(ctx context.Context,src io.Reader,destination,expectedS
  if err=writeBootstrapText(filepath.Join(destination,restorePendingFile),"incomplete");err!=nil{return out,err}
  diskReserve:=func()uint64{r:=backupMinimumReserve;if reserve!=nil{if v:=reserve();v>r{r=v}};return r}
  var count,total int
- idx,err:=processBackupStream(ctx,src,func(index BackupManifest)error{
+ idx,err:=process(func(index BackupManifest)error{
   if expectedSnapshot!=""&&index.SnapshotID!=expectedSnapshot{return errors.New("cloud object snapshot mismatch")}
   total=len(index.Files)
   var size int64
@@ -134,6 +142,9 @@ func (s *Server) startCloudRestore(w http.ResponseWriter,r *http.Request){
   release,e:=s.restoreAdmission();if e!=nil{return nil,e};defer release()
   reportQueryPhase(ctx,"restore_connect",0,0)
   dest,e:=s.restoreDestination();if e!=nil{return nil,e}
+  if _,_,format,ok:=cloudBackupKind(s.opt.Backup,body.Key);ok&&format=="objects"{
+   result,e:=restoreCloudObjects(ctx,s.opt.Backup,body.Key,dest,s.backupReserve);if e!=nil{return nil,e};return json.Marshal(result)
+  }
   input,id,e:=openCloudBackup(ctx,s.opt.Backup,body.Key);if e!=nil{return nil,e};defer input.Close()
   result,e:=restoreBackupStream(ctx,input,dest,id,s.backupReserve);if e!=nil{return nil,e}
   return json.Marshal(result)
@@ -222,7 +233,9 @@ func restoreCLI(ctx context.Context,args []string,out io.Writer)error{
    var f *os.File;f,e=os.Open(*archive);if e!=nil{return e}
    st,err:=f.Stat();if err!=nil||!st.Mode().IsRegular()||st.Size()>maxBackupArchiveSize{f.Close();return errBackupArchiveLimit};input=f
   }else{
-   c,err:=LoadBackupConfig();if err!=nil{return err};input,id,e=openCloudBackup(ctx,c,*object);if e!=nil{return e}
+   c,err:=LoadBackupConfig();if err!=nil{return err}
+   if _,_,format,ok:=cloudBackupKind(c,*object);ok&&format=="objects"{result,e:=restoreCloudObjects(ctx,c,*object,*dest,nil);if e!=nil{return e};return json.NewEncoder(out).Encode(result)}
+   input,id,e=openCloudBackup(ctx,c,*object);if e!=nil{return e}
   }
   defer input.Close()
   result,e:=restoreBackupStream(ctx,input,*dest,id,nil);if e!=nil{return e}

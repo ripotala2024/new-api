@@ -21,6 +21,7 @@ const cloudListBodyLimit=2*1024*1024
 type cloudBackupObject struct {
  Key string `json:"key" xml:"Key"`
  SnapshotID string `json:"snapshot_id" xml:"-"`
+ Format string `json:"format" xml:"-"`
  Size int64 `json:"bytes" xml:"Size"`
  Modified string `json:"modified" xml:"LastModified"`
 }
@@ -33,16 +34,21 @@ func backupPrefix(c BackupConfig)string{
  return strings.Trim(c.S3Prefix,"/")+"/snapshots/"
 }
 func cloudBackupSnapshot(c BackupConfig,key string)(string,bool){
- if len(key)>1024||!strings.HasPrefix(key,backupPrefix(c)){return "",false}
+ id,_,_,ok:=cloudBackupKind(c,key);return id,ok
+}
+func cloudBackupKind(c BackupConfig,key string)(id,backupID,format string,ok bool){
+ if len(key)>1024||!strings.HasPrefix(key,backupPrefix(c)){return "","","",false}
  parts:=strings.Split(strings.TrimPrefix(key,backupPrefix(c)),"/")
- if len(parts)!=2||!validBackupSnapshotID(parts[0]){return "",false}
+ if len(parts)!=2||!validBackupSnapshotID(parts[0]){return "","","",false}
  p:="analytics-site-"+parts[0]+"-backup-"
  name:=parts[1]
- if !strings.HasPrefix(name,p)||!strings.HasSuffix(name,".tar.gz"){return "",false}
- digits:=strings.TrimSuffix(strings.TrimPrefix(name,p),".tar.gz")
- if len(digits)!=19{return "",false}
- for _,r:=range digits{if r<'0'||r>'9'{return "",false}}
- return parts[0],true
+ suffix:=".tar.gz";format="archive"
+ if strings.HasSuffix(name,".objects.json"){suffix=".objects.json";format="objects"}
+ if !strings.HasPrefix(name,p)||!strings.HasSuffix(name,suffix){return "","","",false}
+ digits:=strings.TrimSuffix(strings.TrimPrefix(name,p),suffix)
+ if len(digits)!=19{return "","","",false}
+ for _,r:=range digits{if r<'0'||r>'9'{return "","","",false}}
+ return parts[0],"backup-"+digits,format,true
 }
 // AWS percent encoding differs from form encoding: use %20, never '+'.
 func awsEscape(v string)string{return strings.ReplaceAll(url.QueryEscape(v),"+","%20")}
@@ -86,8 +92,8 @@ func listCloudBackups(ctx context.Context,c BackupConfig,marker string)(cloudBac
  }
  if e=xml.Unmarshal(data,&page);e!=nil||len(page.Contents)>cloudListLimit{return result,errors.New("invalid cloud listing response")}
  for _,o:=range page.Contents{
-  if id,ok:=cloudBackupSnapshot(c,o.Key);ok&&o.Size>0&&o.Size<=maxBackupArchiveSize{
-   o.SnapshotID=id;result.Objects=append(result.Objects,o)
+  if id,_,format,ok:=cloudBackupKind(c,o.Key);ok&&o.Size>0&&o.Size<=maxBackupArchiveSize&&(format!="objects"||o.Size<=maxBackupManifestSize){
+   o.SnapshotID=id;o.Format=format;result.Objects=append(result.Objects,o)
   }
  }
  if page.Truncated{
@@ -99,7 +105,7 @@ func listCloudBackups(ctx context.Context,c BackupConfig,marker string)(cloudBac
  return result,nil
 }
 func openCloudBackup(ctx context.Context,c BackupConfig,key string)(io.ReadCloser,string,error){
- id,ok:=cloudBackupSnapshot(c,key);if !ok||path.Clean(key)!=key{return nil,"",errors.New("invalid cloud backup object")}
+ id,_,format,ok:=cloudBackupKind(c,key);if !ok||format!="archive"||path.Clean(key)!=key{return nil,"",errors.New("invalid cloud backup object")}
  u,e:=backupS3URL(c,key);if e!=nil{return nil,"",e}
  resp,e:=signedBackupRead(ctx,c,u);if e!=nil{return nil,"",e}
  if resp.ContentLength>maxBackupArchiveSize{resp.Body.Close();return nil,"",errBackupArchiveLimit}

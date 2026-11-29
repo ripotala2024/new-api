@@ -137,6 +137,9 @@ type BackupRecord struct {
 	Bytes         int64  `json:"bytes"`
 	SHA256        string `json:"sha256"`
 	Files         int    `json:"files"`
+ Format string `json:"format,omitempty"`
+ UploadedBytes int64 `json:"uploaded_bytes,omitempty"`
+ ReusedBytes int64 `json:"reused_bytes,omitempty"`
 }
 
 type backupHistory struct {
@@ -789,6 +792,7 @@ func BackupCLI(ctx context.Context, args []string, out io.Writer) error {
 		args = args[1:]
 	}
 	snapshotID := fs.String("snapshot", "latest", "snapshot id or latest")
+ format:=fs.String("format","archive","archive or objects (cloud only)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -817,7 +821,8 @@ func BackupCLI(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	record, err := store.Backup(ctx, cfg, *snapshotID)
+	var record BackupRecord
+ switch *format{case "archive":record,err=store.Backup(ctx,cfg,*snapshotID);case "objects":record,err=store.BackupObjects(ctx,cfg,*snapshotID);default:return errors.New("invalid backup format")}
 	if err != nil {
 		return err
 	}
