@@ -88,6 +88,11 @@ func analyticsBillMetadataPath(root string) string {
 	return filepath.Join(root, "bill-exports", "jobs.json")
 }
 
+// analyticsBillStagingDir holds a bill's files until the runner publishes them.
+func analyticsBillStagingDir(root, jobID string) string {
+	return filepath.Join(root, "exports", ".bill-"+jobID+".tmp")
+}
+
 func NewAnalyticsBillJobStore(root string) (*AnalyticsBillJobStore, error) {
 	if strings.TrimSpace(root) == "" {
 		return nil, ErrAnalyticsBillInvalid

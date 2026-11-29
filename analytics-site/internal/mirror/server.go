@@ -186,11 +186,6 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
 		return nil, err
 	}
 	s.billService = billService
-	for _, job := range billService.Jobs.List() {
-		if job.State == analyticsBillStatePending {
-			_ = billService.Start(context.Background(), job.ID)
-		}
-	}
  if o.SelfRanking.Enabled{
   var err error;s.selfRanking,err=newSelfRankingService(o.SelfRanking,o.Mode,o.Source);if err!=nil{return nil,err}
   s.selfStore,err=newCustomerReadLane(store,o.SelfRanking.Budget);if err!=nil{return nil,err}
@@ -1071,7 +1066,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig)error{
 		defer cancel()
 		e := server.Shutdown(shutdown)
 		if waitErr := syncer.WaitBulk(shutdown); e == nil { e = waitErr }
-		s.billService.Close()
+		if waitErr := s.billService.Close(shutdown); e == nil { e = waitErr }
   if waitErr:=s.waitPGMaintenance(shutdown);e==nil{e=waitErr}
 		return e
 	case e := <-errc:

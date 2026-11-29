@@ -3,17 +3,21 @@ package mirror
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 )
+
+var errAnalyticsBillServiceClosed = errors.New("bill export service is shutting down")
 
 type AnalyticsBillService struct {
 	Jobs   *AnalyticsBillJobStore
 	Runner *AnalyticsBillRunner
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	mu     sync.Mutex
+	ctx     context.Context
+	cancel  context.CancelFunc
+	mu      sync.Mutex
 	running map[string]context.CancelFunc
+	workers sync.WaitGroup
 }
 
 func NewAnalyticsBillService(store *Store) (*AnalyticsBillService, error) {
@@ -38,19 +42,20 @@ func NewAnalyticsBillService(store *Store) (*AnalyticsBillService, error) {
 	}, nil
 }
 
+// recoverAnalyticsBillJobs cancels exports that were still queued or running
+// when the previous process stopped without recording an outcome, for example
+// after a forced kill. Interrupted bills are not resumed; generating them again
+// requires a new preview and confirmation.
 func recoverAnalyticsBillJobs(jobs *AnalyticsBillJobStore) error {
 	for _, job := range jobs.List() {
-		if job.State != analyticsBillStateRunning {
+		if job.State != analyticsBillStatePending && job.State != analyticsBillStateRunning {
 			continue
 		}
-		if err := jobs.Update(job.ID, func(current *AnalyticsBillJob) error {
-			current.State = analyticsBillStatePending
-			current.Phase = "recovered"
-			current.Error = ""
-			return nil
-		}); err != nil {
+		if err := jobs.Finish(job.ID, analyticsBillStateCanceled, analyticsBillStateCanceled, "bill export was interrupted by a service restart", nil); err != nil {
 			return err
 		}
+		// A resumed run used to clear this; a canceled bill must not leave it behind.
+		_ = os.RemoveAll(analyticsBillStagingDir(jobs.root, job.ID))
 	}
 	return nil
 }
@@ -71,14 +76,21 @@ func (s *AnalyticsBillService) Start(_ context.Context, jobID string) error {
 		return ErrAnalyticsBillInvalid
 	}
 	s.mu.Lock()
+	// Close cancels under the same lock, so no worker is added once Close waits.
+	if s.ctx.Err() != nil {
+		s.mu.Unlock()
+		return errAnalyticsBillServiceClosed
+	}
 	if _, exists := s.running[jobID]; exists {
 		s.mu.Unlock()
 		return nil
 	}
 	runCtx, cancel := context.WithCancel(s.ctx)
 	s.running[jobID] = cancel
+	s.workers.Add(1)
 	s.mu.Unlock()
 	go func() {
+		defer s.workers.Done()
 		defer func() {
 			cancel()
 			s.mu.Lock()
@@ -118,8 +130,22 @@ func (s *AnalyticsBillService) Cancel(jobID string) error {
 	}
 }
 
-// Close stops workers during a server shutdown. In-flight jobs are marked
-// canceled by the runner after their context observes cancellation.
-func (s *AnalyticsBillService) Close() {
+// Close cancels in-flight exports during a server shutdown and waits for their
+// workers to record the cancellation and exit. If ctx ends first, the export
+// stays recorded as running and startup recovery cancels it.
+func (s *AnalyticsBillService) Close(ctx context.Context) error {
+	s.mu.Lock()
 	s.cancel()
+	s.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		s.workers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

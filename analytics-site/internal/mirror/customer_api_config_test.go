@@ -379,7 +379,7 @@ func startCustomerAPIServer(t *testing.T, configDir, dataDir string, env map[str
 	t.Cleanup(func() { _ = client.Close() })
 	srv, err := NewServer(options, store, NewSyncer(store, options.Source, cfg, options.HistoryDays), &ResultCache{client: client}, fstest.MapFS{})
 	require.NoError(t, err)
-	t.Cleanup(srv.billService.Close)
+	t.Cleanup(func() { require.NoError(t, srv.billService.Close(context.Background())) })
 	return srv
 }
 

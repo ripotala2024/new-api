@@ -173,7 +173,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 
 	root := r.store.Root
 	finalDir := filepath.Join(root, "exports", "bills", job.ID)
-	stagingDir := filepath.Join(root, "exports", ".bill-"+job.ID+".tmp")
+	stagingDir := analyticsBillStagingDir(root, job.ID)
 	if err := os.MkdirAll(filepath.Dir(finalDir), 0700); err != nil {
 		return r.fail(job.ID, err)
 	}

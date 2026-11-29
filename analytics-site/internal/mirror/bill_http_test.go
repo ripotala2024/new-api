@@ -42,7 +42,15 @@ func TestCreateBillAcceptsConfirmedPreviewJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer billService.Close()
+	// The accepted bill keeps writing under root in a background worker; stop
+	// it and wait for it to exit before TempDir cleanup removes root.
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := billService.Close(ctx); err != nil {
+			t.Errorf("bill export worker did not exit: %v", err)
+		}
+	}()
 
 	s := &Server{
 		opt: Options{Currency: Currency{QuotaPerUnit: 500000, Rate: 6.9, Symbol: "¥"}},
@@ -110,28 +118,5 @@ func TestCreateBillAcceptsConfirmedPreviewJob(t *testing.T) {
 	}
 	if strings.Contains(res.Body.String(), "BILL_PREFLIGHT_STALE") {
 		t.Fatalf("confirmed preview unexpectedly became stale: %s", res.Body.String())
-	}
-
-	// The accepted bill runs in a background worker that keeps writing under
-	// root, including after it records a terminal state. Close only cancels the
-	// worker, so wait for it to exit before TempDir cleanup removes root.
-	var created struct {
-		Job AnalyticsBillJob `json:"job"`
-	}
-	if err := json.Unmarshal(res.Body.Bytes(), &created); err != nil || created.Job.ID == "" {
-		t.Fatalf("create response has no bill job: %s", res.Body.String())
-	}
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		billService.mu.Lock()
-		_, running := billService.running[created.Job.ID]
-		billService.mu.Unlock()
-		job, _ := billService.Jobs.Get(created.Job.ID)
-		if !running && isAnalyticsBillTerminal(job.State) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("bill export worker did not exit: running=%v job=%#v", running, job)
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }

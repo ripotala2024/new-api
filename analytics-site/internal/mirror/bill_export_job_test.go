@@ -1,12 +1,14 @@
 package mirror
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/analytics-site/internal/snapshot"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -167,32 +169,74 @@ func TestAnalyticsBillFileWriterDigestAndBudget(t *testing.T) {
 }
 
 
-func TestRecoverAnalyticsBillJobs(t *testing.T) {
-	store, err := NewAnalyticsBillJobStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
+func TestRecoverAnalyticsBillJobsCancelsInterruptedExports(t *testing.T) {
+	root := t.TempDir()
+	path := analyticsBillMetadataPath(root)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	journal := `{"version":1,"jobs":[` +
+		`{"id":"bill-done","condition_hash":"done","state":"succeeded","phase":"published","preview_confirmed":true},` +
+		`{"id":"bill-queued","condition_hash":"queued","state":"pending","phase":"queued","preview_confirmed":true},` +
+		`{"id":"bill-running","condition_hash":"running","state":"running","phase":"generating","preview_confirmed":true}` +
+		`]}`
+	require.NoError(t, os.WriteFile(path, []byte(journal), 0o600))
+	staging := analyticsBillStagingDir(root, "bill-running")
+	require.NoError(t, os.MkdirAll(staging, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(staging, "2026-11-01.csv"), []byte("partial"), 0o600))
+
+	store, err := NewAnalyticsBillJobStore(root)
+	require.NoError(t, err)
+	require.NoError(t, recoverAnalyticsBillJobs(store))
+
+	for _, id := range []string{"bill-queued", "bill-running"} {
+		got, ok := store.Get(id)
+		require.True(t, ok, id)
+		assert.Equal(t, analyticsBillStateCanceled, got.State, id)
+		assert.NotZero(t, got.FinishedAt, id)
 	}
-	job, _, err := store.CreateOrReuse(testAnalyticsBillScope())
-	if err != nil {
-		t.Fatal(err)
+	done, ok := store.Get("bill-done")
+	require.True(t, ok)
+	assert.Equal(t, analyticsBillStateSucceeded, done.State)
+	assert.NoDirExists(t, staging)
+}
+
+func TestAnalyticsBillServiceCloseCancelsRunningExport(t *testing.T) {
+	scope := testAnalyticsBillScope()
+	manifest := Manifest{
+		Manifest:      snapshot.Manifest{ID: scope.SnapshotID, SchemaVersion: 1, RuleVersion: RuleVersion, Timezone: "Asia/Shanghai"},
+		CoverageStart: time.Date(2026, 11, 1, 0, 0, 0, 0, tz).Unix(),
+		DataAsOf:      time.Date(2026, 12, 1, 0, 0, 0, 0, tz).Unix(),
 	}
-	if err := store.Update(job.ID, func(current *AnalyticsBillJob) error {
-		current.State = analyticsBillStateRunning
-		current.Phase = "generating"
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	// The only engine slot is taken, so the export blocks in its first read
+	// until shutdown cancels it.
+	gate := make(chan struct{}, 1)
+	gate <- struct{}{}
+	store := &Store{
+		Root:     t.TempDir(),
+		MemoryMB: 128,
+		budget:   EngineBudget{MemoryMB: 128, Threads: 1, SpillMB: 256},
+		active:   manifest,
+		versions: map[string]Manifest{scope.SnapshotID: manifest},
+		verified: map[string]bool{scope.SnapshotID: true},
+		gate:     gate,
 	}
-	if err := recoverAnalyticsBillJobs(store); err != nil {
-		t.Fatal(err)
-	}
-	got, ok := store.Get(job.ID)
-	if !ok {
-		t.Fatal("recovered job missing")
-	}
-	if got.State != analyticsBillStatePending || got.Phase != "recovered" {
-		t.Fatalf("unexpected recovered state: %#v", got)
-	}
+	service, err := NewAnalyticsBillService(store)
+	require.NoError(t, err)
+	job, _, err := service.CreateOrReuse(scope)
+	require.NoError(t, err)
+	require.NoError(t, service.Start(context.Background(), job.ID))
+	require.Eventually(t, func() bool {
+		current, _ := service.Jobs.Get(job.ID)
+		return current.State == analyticsBillStateRunning
+	}, 5*time.Second, 5*time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, service.Close(ctx))
+
+	got, ok := service.Jobs.Get(job.ID)
+	require.True(t, ok)
+	assert.Equal(t, analyticsBillStateCanceled, got.State, "an export interrupted by shutdown must be recorded as canceled")
+	assert.NoDirExists(t, analyticsBillStagingDir(store.Root, job.ID))
 }
 
 
