@@ -93,7 +93,14 @@ func TestCreateBillAcceptsConfirmedPreviewJob(t *testing.T) {
 		t.Fatalf("preview job did not finish successfully: %#v", current)
 	}
 
-	body := strings.NewReader(`{"snapshot_id":"` + snapshotID + `,"scope_hash":"` + scopeHash + `,"preview_job_id":"` + previewJob.ID + `,"start_date":"2026-11-01","end_date":"2026-11-01","confirm":true,"preview_confirmed":true}`)
+	payload, err := json.Marshal(analyticsBillHTTPRequest{
+		SnapshotID: snapshotID, ScopeHash: scopeHash, PreviewJobID: previewJob.ID,
+		StartDate: "2026-11-01", EndDate: "2026-11-01", Confirm: true, PreviewConfirmed: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.NewReader(string(payload))
 	req := httptest.NewRequest(http.MethodPost, "/api/analytics/v1/bills", body)
 	res := httptest.NewRecorder()
 
