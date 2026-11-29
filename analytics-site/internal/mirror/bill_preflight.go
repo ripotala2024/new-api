@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"math"
+ "sort"
 	"time"
 )
 
@@ -24,7 +25,23 @@ type AnalyticsBillPreflight struct {
 	Freshness     int64                  `json:"freshness"`
 	Incomplete    bool                  `json:"incomplete"`
 	Estimate      AnalyticsBillEstimate `json:"estimate"`
+ Models []AnalyticsBillModel `json:"models"`
+ Currency Currency `json:"currency"`
 }
+
+// Model preview uses recorded request model and raw token fields, not
+// recomputed prices. Quota remains the authoritative billing quantity.
+type AnalyticsBillModel struct{
+ Name string `json:"name"`
+ Rows int64 `json:"rows"`
+ Consume int64 `json:"consume"`
+ Refund int64 `json:"refund"`
+ Prompt int64 `json:"prompt_tokens"`
+ Completion int64 `json:"completion_tokens"`
+ CacheRead int64 `json:"cache_tokens"`
+ CacheWrite int64 `json:"cache_creation_tokens"`
+}
+const maxBillPreviewModels=2000
 
 // AnalyticsBillEstimate is deliberately conservative and is only used to
 // explain the expected export workload before a durable job is queued.
@@ -112,32 +129,61 @@ func (s *Store) BillPreflight(ctx context.Context, m Manifest, scope AnalyticsBi
 	}
 	result := AnalyticsBillPreflight{
 		SnapshotID: scope.SnapshotID, ScopeHash: scopeHash, Start: start, EndExclusive: end,
-		CoverageStart: m.CoverageStart, DataAsOf: m.DataAsOf,
+		CoverageStart: m.CoverageStart, DataAsOf: m.DataAsOf, Currency:scope.Currency, Models:[]AnalyticsBillModel{},
 		Incomplete: m.CoverageStart <= 0 || start < m.CoverageStart || m.DataAsOf <= 0 || end > m.DataAsOf,
 	}
 	if m.DataAsOf > 0 && now.Unix() > m.DataAsOf {
 		result.Freshness = now.Unix() - m.DataAsOf
 	}
-	err = s.Read(ctx, func(db *sql.DB) error {
-		relation := s.relation(m, "common", start, end, false)
-		const statement = `SELECT
-			COUNT(*) FILTER (WHERE type IN (2, 6)),
-			COALESCE(SUM(quota) FILTER (WHERE type = 2), 0),
-			COALESCE(SUM(quota) FILTER (WHERE type = 6), 0)
-			FROM `
-		return db.QueryRowContext(ctx, statement+relation+" WHERE "+predicate, args...).Scan(&result.Rows, &result.Consume, &result.Refund)
-	})
-	if err != nil {
-		return AnalyticsBillPreflight{}, err
-	}
-	if result.Refund < 0 {
-		result.Refund = -result.Refund
-	}
-	if result.Consume > math.MaxInt64-result.Refund {
-		result.Net = math.MaxInt64
-	} else {
-		result.Net = result.Consume - result.Refund
-	}
+ // Each immutable day releases the engine slot. Foreground log pages
+ // remain prioritized. A very dense day fails closed at its slice budget;
+ // no partial preview or silently truncated model totals is returned.
+ q:=Query{Category:"common",Start:start,End:end,Filters:filters}
+ days:=logDays(m,q)
+ totals:=map[string]AnalyticsBillModel{}
+ add:=func(dst *int64,v int64)error{
+  if v<0||*dst>math.MaxInt64-v{return ErrAnalyticsBillInvalid}
+  *dst+=v;return nil
+ }
+ for i,d:=range days{
+  err=s.readCountSlice(ctx,func(work context.Context,db *sql.DB)error{
+   reportQueryPhase(work,"bill_preview",i,len(days))
+   base:=s.projectedRelation(m,"common",d.start,d.end,false,1,0,"model_name,type,quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens,created_at,user_id,token_id,group_name")
+   rows,e:=db.QueryContext(work,`SELECT coalesce(model_name,''),count(*),
+    coalesce(sum(quota) FILTER(WHERE type=2),0),coalesce(sum(quota) FILTER(WHERE type=6),0),
+    coalesce(sum(prompt_tokens) FILTER(WHERE type=2),0),coalesce(sum(completion_tokens) FILTER(WHERE type=2),0),
+    coalesce(sum(cache_tokens) FILTER(WHERE type=2),0),coalesce(sum(cache_creation_tokens) FILTER(WHERE type=2),0),
+    count(*) FILTER(WHERE quota<0)
+    FROM `+base+" WHERE "+predicate+" AND type IN (2,6) GROUP BY 1 LIMIT 2001",args...)
+   if e!=nil{return e};defer rows.Close()
+   for rows.Next(){
+    var v AnalyticsBillModel;var negative int64
+    if e=rows.Scan(&v.Name,&v.Rows,&v.Consume,&v.Refund,&v.Prompt,&v.Completion,&v.CacheRead,&v.CacheWrite,&negative);e!=nil{return e}
+    if negative>0||len(v.Name)>1024{return ErrAnalyticsBillInvalid}
+    prev:=totals[v.Name];prev.Name=v.Name
+    for _,pair:=range []struct{dst *int64;value int64}{{&prev.Rows,v.Rows},{&prev.Consume,v.Consume},{&prev.Refund,v.Refund},{&prev.Prompt,v.Prompt},{&prev.Completion,v.Completion},{&prev.CacheRead,v.CacheRead},{&prev.CacheWrite,v.CacheWrite}}{
+     if e=add(pair.dst,pair.value);e!=nil{return e}
+    }
+    totals[v.Name]=prev
+    if len(totals)>maxBillPreviewModels{return errors.New("bill model preview exceeds limit")}
+   }
+   return rows.Err()
+  })
+  if err!=nil{return AnalyticsBillPreflight{},err}
+ }
+ for _,v:=range totals{
+  if err=add(&result.Rows,v.Rows);err!=nil{return AnalyticsBillPreflight{},err}
+  if err=add(&result.Consume,v.Consume);err!=nil{return AnalyticsBillPreflight{},err}
+  if err=add(&result.Refund,v.Refund);err!=nil{return AnalyticsBillPreflight{},err}
+  result.Models=append(result.Models,v)
+ }
+ sort.Slice(result.Models,func(i,j int)bool{
+  a,b:=result.Models[i],result.Models[j]
+  if a.Consume-a.Refund!=b.Consume-b.Refund{return a.Consume-a.Refund>b.Consume-b.Refund}
+  return a.Name<b.Name
+ })
+ result.Net=result.Consume-result.Refund
+ reportQueryPhase(ctx,"bill_preview",len(days),len(days))
 	result.Estimate = analyticsBillEstimate(result.Rows)
 	return result, nil
 }

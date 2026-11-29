@@ -332,6 +332,7 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("GET "+apiPrefix+"/status", s.auth(s.status))
  m.HandleFunc("POST "+apiPrefix+"/query-jobs",s.auth(s.startQueryJob))
  m.HandleFunc("POST "+apiPrefix+"/bills/preflight",s.auth(s.billPreflight))
+ m.HandleFunc("POST "+apiPrefix+"/bills/preview",s.auth(s.startBillPreview))
  m.HandleFunc("POST "+apiPrefix+"/bills",s.auth(s.createBill))
  m.HandleFunc("GET "+apiPrefix+"/bills",s.auth(s.listBills))
  m.HandleFunc("GET "+apiPrefix+"/bills/{id}",s.auth(s.getBill))

@@ -193,8 +193,8 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	var totals analyticsBillTotals
 	budget := &analyticsBillBudget{limit: r.maxBytes}
 	artifacts := make([]AnalyticsBillArtifact, 0)
-	err = r.store.Read(ctx, func(dbCtxDB *sql.DB) error {
-		for day := start; day.Before(end); day = day.AddDate(0, 0, 1) {
+	for day := start; day.Before(end); day = day.AddDate(0, 0, 1) {
+  err = r.store.Read(ctx, func(dbCtxDB *sql.DB) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -203,7 +203,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 			path := filepath.Join(stagingDir, name)
 			rows, consume, refund, artifact, err := r.writeBillDay(ctx, dbCtxDB, job.ID, manifest, job.Scope, day, dayEnd, path, budget)
 			if errors.Is(err, errAnalyticsBillEmptyDay) {
-				continue
+				return nil
 			}
 			if err != nil {
 				return err
@@ -217,13 +217,11 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 			if err := r.jobs.SetProgress(job.ID, "generating", totals.Rows, totals.ConsumeQuota-totals.RefundQuota, day.Format("2006-01-02")); err != nil {
 				return err
 			}
-		}
 		return nil
-	})
-	if err != nil {
-		return r.fail(job.ID, err)
-	}
-	totals.NetQuota = totals.ConsumeQuota - totals.RefundQuota
+  })
+  if err!=nil{return r.fail(job.ID,err)}
+ }
+ totals.NetQuota = totals.ConsumeQuota - totals.RefundQuota
 	summaryName := "汇总.csv"
 	summaryPath := filepath.Join(stagingDir, summaryName)
 	summary, err := r.writeBillSummaryWithBudget(summaryPath, job.Scope, manifest, totals, budget)

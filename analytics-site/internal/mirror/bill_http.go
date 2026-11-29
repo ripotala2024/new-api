@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -17,6 +18,7 @@ var (
 type analyticsBillHTTPRequest struct {
 	SnapshotID string `json:"snapshot_id"`
 	ScopeHash  string `json:"scope_hash,omitempty"`
+ PreviewJobID string `json:"preview_job_id,omitempty"`
 	StartDate  string `json:"start_date"`
 	EndDate    string `json:"end_date"`
 	UserID     int64  `json:"user_id,omitempty"`
@@ -105,11 +107,20 @@ func (s *Server) createBill(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "SNAPSHOT_EXPIRED")
 		return
 	}
-	preflight, err := s.billPreflightForScope(r.Context(), scope, manifest)
-	if err != nil {
-		writeAnalyticsBillError(w, err, nil)
-		return
-	}
+	var preflight AnalyticsBillPreflight
+ if body.PreviewJobID!=""{
+  preview,ok:=s.jobs.Get(body.PreviewJobID,true)
+  expected,e:=analyticsBillScopeHash(scope)
+  if e!=nil||!ok||preview.Operation!="bill-preview"||preview.State!="success"||preview.SnapshotID!=scope.SnapshotID||
+   json.Unmarshal(preview.Result,&preflight)!=nil||preflight.ScopeHash!=expected||body.ScopeHash!=expected||preflight.SnapshotID!=scope.SnapshotID||!body.Confirm{
+   writeAnalyticsBillError(w,errAnalyticsBillPreflightStale,nil);return
+  }
+ }else{
+  // Legacy callers retain the preflight contract. The Portal always
+  // submits a completed preview job and does not rescan on confirmation.
+  preflight,err=s.billPreflightForScope(r.Context(),scope,manifest)
+  if err!=nil{writeAnalyticsBillError(w,err,nil);return}
+ }
 	if err := validateAnalyticsBillConfirmation(scope, preflight, body.Confirm); err != nil {
 		writeAnalyticsBillError(w, err, &preflight)
 		return
@@ -118,6 +129,7 @@ func (s *Server) createBill(w http.ResponseWriter, r *http.Request) {
 		writeAnalyticsBillError(w, errAnalyticsBillPreflightStale, &preflight)
 		return
 	}
+ if manifest.Bulk!=nil{writeAnalyticsBillError(w,ErrAnalyticsBillUnavailable,nil);return}
 	job, reused, err := s.billService.CreateOrReuse(scope)
 	if err != nil {
 		writeAnalyticsBillError(w, err, nil)
@@ -157,4 +169,25 @@ func (s *Server) cancelBill(w http.ResponseWriter, r *http.Request) {
 	}
 	job, _ := s.billService.Jobs.Get(r.PathValue("id"))
 	writeJSON(w, http.StatusOK, job)
+}
+
+
+func(s *Server) startBillPreview(w http.ResponseWriter,r *http.Request){
+ if !s.authenticated(r){fail(w,403,"LOGIN_REQUIRED");return}
+ var body analyticsBillHTTPRequest
+ if decode(w,r,&body)!=nil{fail(w,400,"INVALID_BILL");return}
+ scope,m,e:=s.analyticsBillScope(body)
+ if e!=nil{fail(w,409,"SNAPSHOT_EXPIRED");return}
+ if m.Bulk!=nil||m.ID==""{fail(w,409,"SNAPSHOT_NOT_READY");return}
+ if e=validateAnalyticsBillScope(scope);e!=nil{writeAnalyticsBillError(w,e,nil);return}
+ start,_,_:=analyticsBillDateRange(scope.StartDate,scope.EndDate)
+ if start>time.Now().Unix(){writeAnalyticsBillError(w,errAnalyticsBillFuturePeriod,nil);return}
+ hash,e:=analyticsBillScopeHash(scope);if e!=nil{writeAnalyticsBillError(w,e,nil);return}
+ job,e:=s.jobs.StartWaiting(s.jobContext,"bill-preview:"+hash,"bill-preview",m.ID,5*time.Minute,func(ctx context.Context)(json.RawMessage,error){
+  result,e:=s.store.BillPreflight(ctx,m,scope,time.Now())
+  if e!=nil{return nil,e}
+  return json.Marshal(result)
+ })
+ if e!=nil{fail(w,429,"BILL_BUSY");return}
+ writeJSON(w,202,job)
 }
