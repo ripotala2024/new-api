@@ -50,7 +50,6 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportE
  const generation=useRef(0)
  const alive=useRef(true)
  const [pinnedRequest,setPinnedRequest]=useState<Obj|null>(null)
- const [modelPage,setModelPage]=useState(0)
 
  const request=useMemo(()=>({
   snapshot_id:snapshot.snapshot_id||'latest',
@@ -86,7 +85,7 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportE
   if(active?.waiter_id)void post('/query-jobs/'+encodeURIComponent(active.id)+'/release',{waiter_id:active.waiter_id}).catch(()=>{})
  }
  function clearPreview(){
-  generation.current++;releasePreview();setPreviewJob(null);setPreflight(null);setPinnedRequest(null);setConfirm(false);setModelPage(0);setBusy(false)
+  generation.current++;releasePreview();setPreviewJob(null);setPreflight(null);setPinnedRequest(null);setConfirm(false);setBusy(false)
  }
  useEffect(()=>{
   if(!previewJob?.id||!['queued','running','canceling'].includes(previewJob.state))return
