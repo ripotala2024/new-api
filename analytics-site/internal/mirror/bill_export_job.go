@@ -21,6 +21,7 @@ const (
 	analyticsBillStateSucceeded = "succeeded"
 	analyticsBillStateFailed    = "failed"
 	analyticsBillStateCanceled  = "canceled"
+	analyticsBillStateVoided    = "voided"
 )
 
 var (
@@ -29,6 +30,7 @@ var (
 	ErrAnalyticsBillInvalid    = errors.New("invalid bill export scope")
 	ErrAnalyticsBillUnavailable = errors.New("bill export is unavailable for the selected snapshot")
 	ErrAnalyticsBillIncomplete = errors.New("selected snapshot does not fully cover the bill period")
+	ErrAnalyticsBillPreviewConfirmationRequired = errors.New("bill preview must be confirmed before creation")
 )
 
 type AnalyticsBillScope struct {
@@ -39,7 +41,8 @@ type AnalyticsBillScope struct {
 	TokenID    int64   `json:"token_id,omitempty"`
 	Group      string  `json:"group,omitempty"`
 	Currency       Currency `json:"currency"`
-	AllowIncomplete bool     `json:"allow_incomplete,omitempty"`
+	AllowIncomplete  bool     `json:"allow_incomplete,omitempty"`
+	PreviewConfirmed bool     `json:"preview_confirmed,omitempty"`
 }
 
 type AnalyticsBillArtifact struct {
@@ -67,6 +70,7 @@ type AnalyticsBillJob struct {
 	CreatedAt    int64                 `json:"created_at"`
 	UpdatedAt    int64                 `json:"updated_at"`
 	FinishedAt   int64                 `json:"finished_at,omitempty"`
+	PreviewConfirmed bool              `json:"preview_confirmed"`
 }
 
 type analyticsBillJournal struct {
@@ -114,6 +118,9 @@ func NewAnalyticsBillJobStore(root string) (*AnalyticsBillJobStore, error) {
 }
 
 func (s *AnalyticsBillJobStore) CreateOrReuse(scope AnalyticsBillScope) (AnalyticsBillJob, bool, error) {
+	if !scope.PreviewConfirmed {
+		return AnalyticsBillJob{}, false, ErrAnalyticsBillPreviewConfirmationRequired
+	}
 	if err := validateAnalyticsBillScope(scope); err != nil {
 		return AnalyticsBillJob{}, false, err
 	}
@@ -148,6 +155,7 @@ func (s *AnalyticsBillJobStore) CreateOrReuse(scope AnalyticsBillScope) (Analyti
 		Phase: "queued",
 		CreatedAt: now,
 		UpdatedAt: now,
+		PreviewConfirmed: scope.PreviewConfirmed,
 	}
 	s.jobs[job.ID] = job
 	if err := s.persistLocked(); err != nil {
@@ -220,6 +228,34 @@ func (s *AnalyticsBillJobStore) SetProgress(id, phase string, rows, quota int64,
 		}
 		return nil
 	})
+}
+
+func (s *AnalyticsBillJobStore) Void(id string) error {
+	return s.Update(id, func(job *AnalyticsBillJob) error {
+		if !isAnalyticsBillTerminal(job.State) || job.State == analyticsBillStateVoided {
+			return ErrAnalyticsBillInvalid
+		}
+		job.State, job.Phase, job.Error = analyticsBillStateVoided, "voided", ""
+		return nil
+	})
+}
+
+func (s *AnalyticsBillJobStore) Delete(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	job, ok := s.jobs[id]
+	if !ok {
+		return ErrAnalyticsBillNotFound
+	}
+	if !isAnalyticsBillTerminal(job.State) {
+		return ErrAnalyticsBillInvalid
+	}
+	delete(s.jobs, id)
+	if err := s.persistLocked(); err != nil {
+		s.jobs[id] = job
+		return err
+	}
+	return nil
 }
 
 func (s *AnalyticsBillJobStore) Finish(id, state, phase, message string, artifacts []AnalyticsBillArtifact) error {
@@ -297,6 +333,7 @@ func analyticsBillScopeHash(scope AnalyticsBillScope) (string, error) {
 	// Confirmation is an execution permission, not part of the bill identity.
 	// The preview and the confirmed job must share the same condition hash.
 	scope.AllowIncomplete = false
+	scope.PreviewConfirmed = false
 	data, err := json.Marshal(scope)
 	if err != nil {
 		return "", err
@@ -343,7 +380,7 @@ func newAnalyticsBillID() string {
 }
 
 func isAnalyticsBillTerminal(state string) bool {
-	return state == analyticsBillStateSucceeded || state == analyticsBillStateFailed || state == analyticsBillStateCanceled
+	return state == analyticsBillStateSucceeded || state == analyticsBillStateFailed || state == analyticsBillStateCanceled || state == analyticsBillStateVoided
 }
 
 func syncBillDir(dir string) error {
