@@ -27,6 +27,8 @@ type AnalyticsBillPreflight struct {
 	Incomplete    bool                  `json:"incomplete"`
 	Estimate      AnalyticsBillEstimate `json:"estimate"`
  Models []AnalyticsBillModel `json:"models"`
+ Groups []AnalyticsBillGroup `json:"groups"`
+ Tokens []AnalyticsBillToken `json:"tokens"`
  Currency Currency `json:"currency"`
  ConsumeAmount string `json:"consume_amount"`
  RefundAmount string `json:"refund_amount"`
