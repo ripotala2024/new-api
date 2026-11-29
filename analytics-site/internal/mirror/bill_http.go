@@ -107,14 +107,15 @@ func (s *Server) createBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scope, manifest, err := s.analyticsBillScope(body)
-	scope.AllowIncomplete = body.Confirm
-	if body.PreviewConfirmed {
-		scope.PreviewConfirmed = true
-	}
 	if err != nil {
 		fail(w, http.StatusConflict, "SNAPSHOT_EXPIRED")
 		return
 	}
+	// Hash only the business conditions captured by the preview. Confirmation
+	// flags control execution and are applied after the canonical scope is saved.
+	businessScope := scope
+	scope.AllowIncomplete = body.Confirm
+	scope.PreviewConfirmed = body.PreviewConfirmed
 	if !body.PreviewConfirmed {
 		writeAnalyticsBillError(w, ErrAnalyticsBillPreviewConfirmationRequired, nil)
 		return
@@ -122,7 +123,7 @@ func (s *Server) createBill(w http.ResponseWriter, r *http.Request) {
 	var preflight AnalyticsBillPreflight
  if body.PreviewJobID!=""{
   preview,ok:=s.jobs.Get(body.PreviewJobID,true)
-  expected,e:=analyticsBillScopeHash(scope)
+  expected,e:=analyticsBillScopeHash(businessScope)
   if e!=nil||!ok||preview.Operation!="bill-preview"||preview.State!="success"||preview.SnapshotID!=scope.SnapshotID||
    json.Unmarshal(preview.Result,&preflight)!=nil||preflight.ScopeHash!=expected||body.ScopeHash!=expected||preflight.SnapshotID!=scope.SnapshotID||!body.PreviewConfirmed{
    writeAnalyticsBillError(w,errAnalyticsBillPreflightStale,nil);return
