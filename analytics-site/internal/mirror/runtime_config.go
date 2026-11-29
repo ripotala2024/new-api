@@ -95,6 +95,9 @@ func readRuntimeConfig(dir string,lookup func(string)(string,bool))(*runtimeConf
  delete(c.base,"ANALYTICS_CONFIG_MASTER_KEY")
  for _,k:=range strings.Split(c.base["ANALYTICS_CONFIG_LOCKED"],","){
   k=strings.TrimSpace(k);if k==""{continue};if _,ok:=c.fields[k];!ok{return nil,errors.New("unknown ANALYTICS_CONFIG_LOCKED field")};c.locked[k]=true
+  if shared:=sharedCustomerAPIKey(k);shared!=""{c.locked[shared]=true}
+  // 旧历史回退也不得绕过显式锁定的共享字段。
+  for legacy:=range c.fields{if sharedCustomerAPIKey(legacy)==k{c.locked[legacy]=true}}
  }
  path:=filepath.Join(dir,runtimeConfigName)
  st,e:=os.Lstat(path)
@@ -169,8 +172,9 @@ func(c *runtimeConfig) candidate(expected uint64,changes map[string]*string,rest
  }else{
   if len(changes)==0{return nil,errors.New("no configuration changes")}
   for k,v:=range changes{
-   f,ok:=c.fields[k];if !ok||c.locked[k]{return nil,errors.New("CONFIG_FIELD_LOCKED_OR_UNKNOWN")}
+   f,ok:=c.fields[k];if !ok||c.locked[k]||sharedCustomerAPIKey(k)!=""{return nil,errors.New("CONFIG_FIELD_LOCKED_OR_UNKNOWN")}
    if v==nil{delete(values,k);continue}
+   if k==customerAPIEnabled&&*v==""{return nil,errors.New("invalid "+k)}
    if f.Secret&&len(c.key)!=32{return nil,errors.New("CONFIG_MASTER_KEY_REQUIRED")}
    if e:=f.validate(*v);e!=nil{return nil,e}
    values[k]=*v

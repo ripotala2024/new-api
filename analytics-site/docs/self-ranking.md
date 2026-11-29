@@ -19,18 +19,21 @@ Redis cache key 包含源身份/固定认证 origin/时区/认证范围/保留�
 
 ## 3. 配置（仅镜像）
 
+个人排行与 Request ID 日志共用一套 [对客 API 配置](customer-api.md)。统一启用时须完成两个接口各自的隔离验收。
+
 ```dotenv
-ANALYTICS_SELF_RANKING_ENABLED=1
+ANALYTICS_CUSTOMER_API_ENABLED=1
 ANALYTICS_SELF_RANKING_ACK=isolated-compatibility-test
+ANALYTICS_LOG_COMPAT_ACK=isolated-redacted-compatibility-test
 # 必须是与只读镜像 PG 对应的 New API 内网实例，而非不受信的外部 URL
-ANALYTICS_SELF_RANKING_AUTH_ORIGIN=http://new-api-mirror:3000
+ANALYTICS_CUSTOMER_API_AUTH_ORIGIN=http://new-api-mirror:3000
 # 示例：需替换为已核实的原日志保留范围下界，不能随便用当前导入起点
-ANALYTICS_SELF_RANKING_SOURCE_FROM=2026-10-01
+ANALYTICS_CUSTOMER_API_SOURCE_FROM=2026-10-01
 # 默认等于 ANALYTICS_LOCAL_SITE；真实 site 名称需要核实。
 # 仅当多个站点用户 ID 确实共享同一授权身份命名空间时才加入。
 ANALYTICS_SELF_RANKING_TRUSTED_SITES=mirror-local
 ANALYTICS_SELF_RANKING_TIMEZONE=Asia/Shanghai
-ANALYTICS_SELF_RANKING_MAX_LAG_SECONDS=300
+ANALYTICS_CUSTOMER_API_MAX_LAG_SECONDS=300
 ```
 
 确认已覆盖历史；旧事实文件 schema 保持兼容，但原始身份信息不足时必须重放（见 §6）。all 从认证的源保留起点查到快照，非全站管理员的180天回退；显式历史范围未完整导入返回失败，实时窗口允许使用新鲜的已发布水位（默认最多滞后300s），响应附 X-Analytics-Snapshot/X-Analytics-Data-As-Of，JSON 结构不变。原 PG 直接读可能更实时，后者是已明确的旁路时效差异。不要设置过晚的 SOURCE_FROM 以伪装历史覆盖；源 PG 保留策略改变后需复核。普通同步的历史更正回扫延迟、源删除不自动推断、时区及归档一致性必须确认。

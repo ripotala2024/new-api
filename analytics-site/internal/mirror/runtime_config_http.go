@@ -44,11 +44,15 @@ func equalRuntimeValues(a,b map[string]string)bool{
 }
 func(c *runtimeConfig) hasPending()bool{return !equalRuntimeValues(c.active,c.effective(c.state.Current.Values))}
 func(c *runtimeConfig) view()map[string]any{
- values:=c.effective(c.state.Current.Values)
+ values:=c.effective(c.state.Current.Values);active:=c.active
+ legacyPending:=map[string]bool{}
+ for key,v:=range values{if shared:=sharedCustomerAPIKey(key);shared!=""&&v!=active[key]{legacyPending[shared]=true}}
  fields:=[]runtimeFieldView{}
  for _,f:=range runtimeFields(){
-  key:=f.Key;v,a:=values[key],c.active[key]
-  row:=runtimeFieldView{runtimeField:f,Configured:v!="",ActiveConfigured:a!="",Source:"default",Locked:c.locked[key],Pending:v!=a,Editable:!c.locked[key]&&(!f.Secret||len(c.key)==32)&&!c.broken}
+  key:=f.Key;if sharedCustomerAPIKey(key)!=""{continue}
+  v,a:=values[key],active[key];pending:=v!=a||legacyPending[key]
+  if key==customerAPIEnabled{v=customerAPISwitchValue(values);a=customerAPISwitchValue(active)}else if strings.HasPrefix(key,"ANALYTICS_CUSTOMER_API_")&&active[customerAPIEnabled]!="1"{a=""}
+  row:=runtimeFieldView{runtimeField:f,Configured:v!="",ActiveConfigured:a!="",Source:"default",Locked:c.locked[key],Pending:pending,Editable:!c.locked[key]&&(!f.Secret||len(c.key)==32)&&!c.broken}
   if key=="ANALYTICS_CONFIG_MASTER_KEY"{row.Configured=len(c.key)==32;row.ActiveConfigured=row.Configured}
   if c.fromEnv[key]{row.Source="environment"}
   if _,ok:=c.state.Current.Values[key];ok&&!c.locked[key]{row.Source="portal"}
@@ -64,6 +68,7 @@ func(c *runtimeConfig) diff(before,after map[string]string)[]runtimeConfigDiff{
  out:=[]runtimeConfigDiff{}
  for _,f:=range runtimeFields(){if before[f.Key]==after[f.Key]{continue}
   a,b:=before[f.Key],after[f.Key]
+  if f.Key==customerAPIEnabled{a=customerAPISwitchValue(before);b=customerAPISwitchValue(after)}
   if f.Secret{if a!=""{a="已配置（不回显）"}else{a="未配置"};if b!=""{b="已更换 / 已配置（不回显）"}else{b="已清空"}}
   out=append(out,runtimeConfigDiff{Key:f.Key,Label:f.Label,From:a,To:b,Apply:f.Apply,Secret:f.Secret})
  }
@@ -83,7 +88,7 @@ func(s *Server) validateRuntimeCandidate(values map[string]string)(Options,confi
   identity,e:=o.Source.Identity();if e!=nil{return o,cfg,e}
   active,e:=s.opt.Source.Identity();if e!=nil||identity!=active{return o,cfg,errors.New("CONFIG_SOURCE_REBIND_REQUIRED")}
  }
- if o.SelfRanking.Enabled&&changedRuntimeKeys(c.active,values,"ANALYTICS_SELF_RANKING_ENABLED","ANALYTICS_SELF_RANKING_MEMORY_MB","ANALYTICS_DUCKDB_MEMORY_MB"){
+ if o.SelfRanking.Enabled&&changedRuntimeKeys(c.active,values,customerAPIEnabled,"ANALYTICS_SELF_RANKING_ENABLED","ANALYTICS_SELF_RANKING_MEMORY_MB","ANALYTICS_DUCKDB_MEMORY_MB"){
   ceiling,_:=budgetCeiling(resourceSample());if cfg.DuckDBMemoryMB+o.SelfRanking.Budget.MemoryMB>ceiling{return o,cfg,errors.New("combined DuckDB memory budget exceeds container admission ceiling")}
  }
  // Don't expose mutable endpoints that can forward browser credentials to

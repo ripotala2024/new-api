@@ -12,7 +12,7 @@ const entries:Entry[]=[
  {key:'page_size',label:'每页条数',hint:'默认50，最大100'},
  {key:'include_models',label:'令牌下钻',options:['false','true'],initial:'false',hint:'仅 scope=token 有效'}],
  contract:'HTTP 200 可包含 success=false。成功 data 为排行数组；分页模式附 pagination（page、page_size、total、total_pages）。排行项含 id/name、quota、prompt_tokens、completion_tokens、cache_tokens、request_count 等；token 模型明细为 model_details。时间覆盖或请求身份不完整时拒绝返回误导结果。',
- example:'{"success":true,"data":[]}',config:'ANALYTICS_SELF_RANKING_ENABLED=1；ANALYTICS_SELF_RANKING_ACK、AUTH_ORIGIN、SOURCE_FROM 等须按兼容验收设置。见运行配置 → 对客 API / 部署环境。'},
+ example:'{"success":true,"data":[]}',config:'在运行配置 → 对客 API 填写共享来源并启用，部署时须保留个人排行兼容验收确认 ANALYTICS_SELF_RANKING_ACK。'},
  {key:'log_detail',label:'Request ID 日志详情',path:'/api/log/',auth:'New API 管理员访问令牌（role≥10），不是 Portal 登录密码。',fields:[
  {key:'request_id',label:'Request ID',hint:'与 upstream_request_id 至少填一个'},
  {key:'upstream_request_id',label:'上游 Request ID',hint:'精确匹配'},
@@ -29,7 +29,7 @@ const entries:Entry[]=[
  {key:'ip',label:'IP',hint:'可选过滤'},
  {key:'stream_status',label:'流状态',hint:'沿用原日志过滤契约'}],
  contract:'成功返回 success/message/data，data 内含 page、page_size、total、items。content/other 仅保留仓库中脱敏且允许的内容；历史原始身份缺失会拒绝匹配。不是任意日志列表代理。',
- example:'{"success":true,"message":"","data":{"page":1,"page_size":10,"total":0,"items":[]}}',config:'ANALYTICS_LOG_COMPAT_ENABLED=1；LOG_COMPAT_ACK、AUTH_ORIGIN、SOURCE_FROM 等须按脱敏兼容验收设置。见运行配置 → 对客 API / 部署环境。'}
+ example:'{"success":true,"message":"","data":{"page":1,"page_size":10,"total":0,"items":[]}}',config:'在运行配置 → 对客 API 填写共享来源并启用，部署时须保留日志脱敏兼容验收确认 ANALYTICS_LOG_COMPAT_ACK。'}
 ]
 const initial=(e:Entry)=>Object.fromEntries(e.fields.map(f=>[f.key,f.initial||'']))
 const fmt=(v:any)=>v==null?'—':Number(v).toLocaleString('zh-CN',{maximumFractionDigits:1})

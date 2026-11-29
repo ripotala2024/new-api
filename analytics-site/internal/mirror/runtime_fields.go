@@ -68,6 +68,10 @@ func runtimeFields()[]runtimeField{
   t("BACKUP_S3_SECRET_KEY","backup","SecretKey / Secret Key","","restart",true,"不回显。"),
   t("BACKUP_S3_SESSION_TOKEN","backup","临时 Session Token","","restart",true,""),
   f("BACKUP_S3_PATH_STYLE","backup","Path Style","true","restart","choice",false,0,0,[]string{"true","false"},"阿里云 OSS 必须 false（Virtual Hosted）；腾讯云 COS 通常也选 false。"),
+  f("CUSTOMER_API_ENABLED","api","启用对客 API","","restart","choice",false,0,0,[]string{"0","1"},"个人排行与 Request ID 日志共用此开关。须完成两项部署验收；重启后按实际启用状态显示「API 服务」。"),
+  t("CUSTOMER_API_AUTH_ORIGIN","api","New API 鉴权地址","","restart",false,"必须是与只读 PostgreSQL 数据源对应的同一 New API 实例；不接受客户端指定。"),
+  t("CUSTOMER_API_SOURCE_FROM","api","已认证源数据保留起点","","restart",false,"YYYY-MM-DD，不等同于最早导入日。"),
+  n("CUSTOMER_API_MAX_LAG_SECONDS","api","最大数据延迟（秒）","300","restart",30,3600),
   b("SELF_RANKING_ENABLED","api","个人排行兼容接口","0","restart"),
   t("SELF_RANKING_AUTH_ORIGIN","api","个人排行 New API 鉴权地址","","restart",false,"固定可信 origin，不接受客户端指定。"),
   t("SELF_RANKING_SOURCE_FROM","api","已认证源数据保留起点","","restart",false,"YYYY-MM-DD，不等同于随意指定的最早导入日。"),
@@ -102,6 +106,30 @@ func runtimeFields()[]runtimeField{
   t("CONFIG_LOCKED","deployment","部署锁定的配置项","","deployment",false,"逗号分隔环境变量名。"),
  }
 }
+const customerAPIEnabled = "ANALYTICS_CUSTOMER_API_ENABLED"
+
+// 旧键继续用于读取已有部署和配置历史，不再作为两套在线设置呈现。
+func sharedCustomerAPIKey(legacyKey string) string {
+ switch legacyKey {
+ case "ANALYTICS_SELF_RANKING_ENABLED", "ANALYTICS_LOG_COMPAT_ENABLED":
+  return customerAPIEnabled
+ case "ANALYTICS_SELF_RANKING_AUTH_ORIGIN", "ANALYTICS_LOG_COMPAT_AUTH_ORIGIN":
+  return "ANALYTICS_CUSTOMER_API_AUTH_ORIGIN"
+ case "ANALYTICS_SELF_RANKING_SOURCE_FROM", "ANALYTICS_LOG_COMPAT_SOURCE_FROM":
+  return "ANALYTICS_CUSTOMER_API_SOURCE_FROM"
+ case "ANALYTICS_SELF_RANKING_MAX_LAG_SECONDS", "ANALYTICS_LOG_COMPAT_MAX_LAG_SECONDS":
+  return "ANALYTICS_CUSTOMER_API_MAX_LAG_SECONDS"
+ default:
+  return ""
+ }
+}
+
+// 只有没有已启用的旧接口时，未配置统一开关才等同于关闭。
+func customerAPISwitchValue(values map[string]string) string {
+ if values[customerAPIEnabled]==""&&values["ANALYTICS_SELF_RANKING_ENABLED"]!="1"&&values["ANALYTICS_LOG_COMPAT_ENABLED"]!="1"{return "0"}
+ return values[customerAPIEnabled]
+}
+
 func runtimeFieldMap()map[string]runtimeField{out:=map[string]runtimeField{};for _,f:=range runtimeFields(){out[f.Key]=f};return out}
 func(f runtimeField) validate(v string)error{
  bad:=func()error{return fmt.Errorf("invalid %s",f.Key)}
@@ -112,11 +140,13 @@ func(f runtimeField) validate(v string)error{
  case "decimal":
   n,e:=strconv.ParseFloat(v,64);if e!=nil||math.IsNaN(n)||math.IsInf(n,0)||n<=0||n>1e12||(f.Max>0&&n>float64(f.Max)){return bad()}
  case "choice":
+  // 未配置统一开关时沿用旧部署；显式保存 0 时不走兼容回退。
+  if f.Key==customerAPIEnabled&&v==""{return nil}
   for _,x:=range f.Choices{if v==x{return nil}};return bad()
  case "text":
   if (f.Key=="ANALYTICS_BACKUP_LOCAL_DIR"||f.Key=="ANALYTICS_BACKUP_STAGING_DIR")&&v!=""&&(!filepath.IsAbs(v)||filepath.Clean(v)!=v){return bad()}
   if v!=""{switch f.Key{
-   case "ANALYTICS_SELF_RANKING_AUTH_ORIGIN","ANALYTICS_LOG_COMPAT_AUTH_ORIGIN","ANALYTICS_EMBED_PARENT_ORIGIN","ANALYTICS_BACKUP_S3_ENDPOINT":
+   case "ANALYTICS_CUSTOMER_API_AUTH_ORIGIN","ANALYTICS_SELF_RANKING_AUTH_ORIGIN","ANALYTICS_LOG_COMPAT_AUTH_ORIGIN","ANALYTICS_EMBED_PARENT_ORIGIN","ANALYTICS_BACKUP_S3_ENDPOINT":
     u,e:=url.Parse(v);if e!=nil||u==nil||u.Hostname()==""||(u.Scheme!="https"&&u.Scheme!="http")||u.User!=nil||u.RawQuery!=""||u.ForceQuery||u.Fragment!=""{return bad()}
     if f.Key!="ANALYTICS_BACKUP_S3_ENDPOINT"&&(u.Path!=""&&u.Path!="/"){return bad()}
     if f.Key=="ANALYTICS_EMBED_PARENT_ORIGIN"&&u.Scheme!="https"{return bad()}
