@@ -1,4 +1,9 @@
 import {useEffect,useMemo,useRef,useState} from 'react'
+import BillPreviewTables from './BillPreviewTables'
+import DateRangePicker,{parseShanghaiRange} from './DateRangePicker'
+import FilterCombobox from './FilterCombobox'
+import {quotaCny} from './currency'
+import {formatBytes} from './ResourceDiagnostics'
 
 type Obj=Record<string,any>
 
@@ -9,6 +14,7 @@ type Props={
  Panel:any
  Btn:any
  Badge:any
+ Modal:any
  reportError:(message:string)=>void
  toast:(message:string)=>void
 }
@@ -22,9 +28,9 @@ function previousMonthStart(value:string):string{
  const [year,month]=value.split('-').map(Number)
  return new Date(Date.UTC(year,month-2,1)).toISOString().slice(0,10)
 }
-function previousMonthEnd(value:string):string{
+function monthStart(value:string):string{
  const [year,month]=value.split('-').map(Number)
- return new Date(Date.UTC(year,month-1,0)).toISOString().slice(0,10)
+ return new Date(Date.UTC(year,month-1,1)).toISOString().slice(0,10)
 }
 
 function displayQuota(value:any):string{
@@ -32,16 +38,37 @@ function displayQuota(value:any):string{
  return Number.isFinite(n)?n.toLocaleString('zh-CN'):'—'
 }
 
-export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportError,toast}:Props){
+function billActive(job:Obj|null){return job?.state==='pending'||job?.state==='running'}
+function billSubject(scope?:Obj){
+ const subjects=[]
+ if(scope?.user_id>0)subjects.push('用户 ID '+scope.user_id)
+ if(scope?.token_id>0)subjects.push('令牌 ID '+scope.token_id)
+ return subjects.join(' · ')||'未指定（旧账单）'
+}
+
+const billStates:Record<string,string>={pending:'排队中',running:'生成中',succeeded:'已完成',failed:'失败',canceled:'已取消',voided:'已作废'}
+const billTone=(state:string)=>state==='succeeded'?'good':state==='failed'?'bad':state==='voided'||state==='canceled'?'warn':'neutral'
+const billDownloadable=(job:Obj)=>job.state==='succeeded'&&job.preview_confirmed&&job.artifacts?.length>0
+const billMainFile=(artifact:Obj)=>artifact.kind==='archive'||artifact.kind==='excel'
+const billFileURL=(job:Obj,artifact:Obj)=>'/api/analytics/v1/bills/'+encodeURIComponent(job.id)+'/artifacts/'+encodeURIComponent(artifact.id)
+const billTime=(epoch?:number)=>epoch?new Date(epoch*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'
+function billAmount(job:Obj){
+ const currency=job.scope?.currency
+ return currency?.QuotaPerUnit>0&&currency?.Rate>0?quotaCny(job.quota,currency):'—'
+}
+
+export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,reportError,toast}:Props){
  const snapshot=status?.snapshot||{}
  const latest=shanghaiDate(snapshot.data_as_of)
  const [start,setStart]=useState(()=>previousMonthStart(latest))
- const [end,setEnd]=useState(()=>previousMonthEnd(latest))
+ const [endExclusive,setEndExclusive]=useState(()=>monthStart(latest))
+ const range={start,end:endExclusive}
+ const billWindow=parseShanghaiRange(range,true)
  const [userID,setUserID]=useState('')
  const [tokenID,setTokenID]=useState('')
- const [group,setGroup]=useState('')
  const [preflight,setPreflight]=useState<Obj|null>(null)
  const [job,setJob]=useState<Obj|null>(null)
+ const [historyDetail,setHistoryDetail]=useState<Obj|null>(null)
  const [items,setItems]=useState<Obj[]>([])
  const [busy,setBusy]=useState(false)
  const [confirm,setConfirm]=useState(false)
@@ -54,16 +81,17 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportE
  const request=useMemo(()=>({
   snapshot_id:snapshot.snapshot_id||'latest',
   start_date:start,
-  end_date:end,
+  end_date:billWindow?shanghaiDate(billWindow.end-1):'',
   ...(userID?{user_id:Number(userID)}:{}),
   ...(tokenID?{token_id:Number(tokenID)}:{}),
-  ...(group.trim()?{group:group.trim()}:{}),
- }),[snapshot.snapshot_id,start,end,userID,tokenID,group])
+ }),[snapshot.snapshot_id,start,billWindow?.end,userID,tokenID])
 
  async function load(){
   try{
    const result=await api('/bills')
-   setItems(Array.isArray(result)?result:(result.items||[]))
+   const list:Obj[]=Array.isArray(result)?result:(result.items||[])
+   setItems(list);const active=list.find(billActive)
+   setJob(current=>active??(billActive(current)?list.find(item=>item.id===current?.id)??current:current))
   }catch(error:any){reportError(error.message||'账单列表加载失败')}
  }
  useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;generation.current++;releasePreview()}},[])
@@ -106,8 +134,9 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportE
   return()=>{stopped=true;clearInterval(timer)}
  },[previewJob?.id,previewJob?.state])
  async function runPreflight(){
-  if(!start||!end||start>end){reportError('请选择有效账期');return}
-  if([userID,tokenID].some(v=>v&&!/^[1-9][0-9]*$/.test(v)||v&&!Number.isSafeInteger(Number(v)))){reportError('用户及令牌 ID 必须为有效正整数');return}
+  if(!billWindow){reportError('请选择有效账期');return}
+  if(!userID&&!tokenID){reportError('请选择用户或令牌，不支持生成全量账单');return}
+  if([userID,tokenID].some(v=>v&&!/^[1-9][0-9]*$/.test(v)||v&&!Number.isSafeInteger(Number(v)))){reportError('请输入有效的用户或令牌 ID，或从下拉选项选择名称');return}
   clearPreview();const ticket=generation.current;setBusy(true);setPinnedRequest({...request})
   try{
    const result=await post('/bills/preview',request)
@@ -129,7 +158,7 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportE
    // 勾选框同时代表已核对预览；后端缺少 preview_confirmed 会拒绝创建。
    const result=await post('/bills',{...pinnedRequest,snapshot_id:preflight.snapshot_id,scope_hash:preflight.scope_hash,preview_job_id:previewJob.id,confirm:true,preview_confirmed:true})
    const next=result.job||result
-   setJob(next);setItems(current=>[next,...current.filter(item=>item.id!==next.id)]);setConfirm(false)
+   setJob(next?.scope?next:{...next,scope:pinnedRequest});setItems(current=>[next,...current.filter(item=>item.id!==next.id)]);setConfirm(false)
    toast(result.reused?'已复用已有账单任务':'账单任务已创建')
   }catch(error:any){reportError(error.message||'账单创建失败；预览过期或汇率已变更时请重新预览')}
   finally{setBusy(false)}
@@ -138,14 +167,14 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportE
  async function voidBill(id:string){
   if(!window.confirm('确认作废这张账单？作废后文件不可下载，但原始日志不会改变。'))return
   setBusy(true)
-  try{const next=await post('/bills/'+encodeURIComponent(id)+'/void',{});setJob(next);await load();toast('账单已作废')}
+  try{const next=await post('/bills/'+encodeURIComponent(id)+'/void',{});setJob(current=>current?.id===id?next:current);setHistoryDetail(current=>current?.id===id?next:current);await load();toast('账单已作废')}
   catch(error:any){reportError(error.message||'账单作废失败')}
   finally{setBusy(false)}
  }
  async function deleteBill(id:string){
   if(!window.confirm('确认删除这张账单记录及其导出文件？'))return
   setBusy(true)
-  try{await api('/bills/'+encodeURIComponent(id),{method:'DELETE'});if(job?.id===id)setJob(null);await load();toast('账单已删除')}
+  try{await api('/bills/'+encodeURIComponent(id),{method:'DELETE'});if(job?.id===id)setJob(null);if(historyDetail?.id===id)setHistoryDetail(null);await load();toast('账单已删除')}
   catch(error:any){reportError(error.message||'账单删除失败')}
   finally{setBusy(false)}
  }
@@ -155,26 +184,24 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportE
   setBusy(true)
   try{
    const next=await post('/bills/'+encodeURIComponent(job.id)+'/cancel',{})
-   setJob(next)
+   setJob(next);await load()
    toast('已请求取消账单')
   }catch(error:any){reportError(error.message||'账单取消失败')}
   finally{setBusy(false)}
  }
 
+ const history=items.filter(item=>!billActive(item))
+ const visibleJob=historyDetail&&!billActive(historyDetail)?historyDetail:null
  return <div className='space-y-4'>
   <Panel title='账单范围'>
-   <div className='grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-5'>
-    {[
-     ['开始日期',start,setStart],
-     ['结束日期',end,setEnd],
-    ].map(([label,value,setter]:any)=><label key={label} className='flex flex-col gap-1.5'><span className='text-xs font-medium text-muted'>{label}</span><input type='date' value={value} onChange={e=>{setter(e.target.value);clearPreview()}} className='rounded-lg border border-line bg-white px-3 py-2.5 text-sm'/></label>)}
-    <label className='flex flex-col gap-1.5'><span className='text-xs font-medium text-muted'>用户 ID</span><input inputMode='numeric' value={userID} onChange={e=>{setUserID(e.target.value);clearPreview()}} placeholder='可选' className='rounded-lg border border-line bg-white px-3 py-2.5 text-sm'/></label>
-    <label className='flex flex-col gap-1.5'><span className='text-xs font-medium text-muted'>令牌 ID</span><input inputMode='numeric' value={tokenID} onChange={e=>{setTokenID(e.target.value);clearPreview()}} placeholder='可选' className='rounded-lg border border-line bg-white px-3 py-2.5 text-sm'/></label>
-    <label className='flex flex-col gap-1.5'><span className='text-xs font-medium text-muted'>分组</span><input value={group} onChange={e=>{setGroup(e.target.value);clearPreview()}} placeholder='可选' className='rounded-lg border border-line bg-white px-3 py-2.5 text-sm'/></label>
+   <div className='grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-4'>
+    <div className='min-w-0 space-y-1.5 sm:col-span-2'><div className='text-xs font-medium text-muted'>账期</div><DateRangePicker value={range} dateOnly anchor={snapshot.data_as_of} onChange={v=>{setStart(v.start);setEndExclusive(v.end);clearPreview()}}/></div>
+    <FilterCombobox field='user_id' label='用户' value={userID} onChange={v=>{setUserID(v);clearPreview()}} range={range} api={api} dateOnly idSuggestions/>
+    <FilterCombobox field='token_id' label='令牌' value={tokenID} onChange={v=>{setTokenID(v);clearPreview()}} range={range} api={api} dateOnly idSuggestions/>
    </div>
    <div className='flex flex-wrap items-center justify-between gap-3 border-t border-line bg-slate-50 px-5 py-4'>
-    <p className='text-xs text-muted'>快照：<span className='font-mono'>{snapshot.snapshot_id||'尚未同步'}</span> · 北京时间 · 左闭右开</p>
-    <div className='flex flex-wrap gap-2'><Btn primary onClick={runPreflight} disabled={busy||!snapshot.snapshot_id}>在线预览</Btn>{previewJob&&['queued','running','canceling'].includes(previewJob.state)&&<Btn onClick={clearPreview}>取消预览</Btn>}</div>
+    <p className='text-xs text-muted'>快照：<span className='font-mono'>{snapshot.snapshot_id||'尚未同步'}</span> · 北京时间 · 结束日期不含在内 · 至少选一个用户或令牌</p>
+    <div className='flex flex-wrap gap-2'><Btn primary onClick={runPreflight} disabled={busy||!snapshot.snapshot_id||!billWindow||(!userID&&!tokenID)}>在线预览</Btn>{previewJob&&['queued','running','canceling'].includes(previewJob.state)&&<Btn onClick={clearPreview}>取消预览</Btn>}</div>
    </div>
   </Panel>
   {previewJob&&['queued','running','canceling'].includes(previewJob.state)&&<Panel title='正在计算账单预览'><div className='p-5 text-sm text-muted'>{previewJob.phase} · {previewJob.done||0} / {previewJob.total||'待计算'} 天（后台任务，未生成文件）</div></Panel>}
@@ -182,9 +209,6 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportE
    <div className='grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4'>
     {[
      ['明细行数',preflight.rows],
-     ['消费 quota',preflight.consume],
-     ['退款 quota',preflight.refund],
-     ['净消费 quota',preflight.net],
      ['消费金额',preflight.consume_amount||'—'],
      ['退款金额',preflight.refund_amount||'—'],
      ['净消费金额',preflight.net_amount||'—'],
@@ -196,35 +220,50 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportE
    </div>
    <div className='space-y-4 border-t border-line p-5'>
     <p className='text-xs text-muted'>预览快照：<code>{preflight.snapshot_id}</code>。这里展示分组、模型、令牌和归属关系的汇总，生成文件前不会展示原始详单。</p>
-    <section className='space-y-2'>
-     <h4 className='text-sm font-semibold'>分组金额统计</h4>
-     <div className='overflow-auto'><table><thead><tr><th>分组</th><th>行数</th><th>消费 quota</th><th>退款 quota</th><th>净消费 quota</th></tr></thead><tbody>{(preflight.groups||[]).map((item:Obj)=><tr key={'group-'+item.name}><td>{item.name||'未分组'}</td><td className='num'>{displayQuota(item.rows)}</td><td className='num'>{displayQuota(item.consume)}</td><td className='num'>{displayQuota(item.refund)}</td><td className='num'>{displayQuota(item.net)}</td></tr>)}</tbody></table>{!(preflight.groups||[]).length&&<div className='p-4 text-center text-muted'>暂无分组数据</div>}</div>
-    </section>
-    <section className='space-y-2'>
-     <h4 className='text-sm font-semibold'>分组模型明细</h4>
-     <div className='overflow-auto'><table><thead><tr><th>分组</th><th>模型</th><th>行数</th><th>输入 Token</th><th>输出 Token</th><th>缓存读取</th><th>缓存创建</th><th>消费 quota</th><th>退款 quota</th></tr></thead><tbody>{(preflight.groups||[]).flatMap((group:Obj)=>(group.models||[]).map((model:Obj)=><tr key={'group-model-'+group.name+'-'+model.name}><td>{group.name||'未分组'}</td><td>{model.name||'未记录模型'}</td>{['rows','prompt_tokens','completion_tokens','cache_tokens','cache_creation_tokens','consume','refund'].map(k=><td key={k} className='num'>{displayQuota(model[k])}</td>)}</tr>))}</tbody></table>{!(preflight.groups||[]).some((item:Obj)=>(item.models||[]).length)&&<div className='p-4 text-center text-muted'>暂无分组模型明细</div>}</div>
-    </section>
-    <section className='space-y-2'>
-     <h4 className='text-sm font-semibold'>令牌消费统计</h4>
-     <div className='overflow-auto'><table><thead><tr><th>用户 ID</th><th>令牌 ID</th><th>令牌名称</th><th>归属分组</th><th>行数</th><th>消费 quota</th><th>退款 quota</th><th>净消费 quota</th></tr></thead><tbody>{(preflight.tokens||[]).map((item:Obj)=><tr key={'token-'+item.user_id+'-'+item.token_id}><td className='num'>{displayQuota(item.user_id)}</td><td className='num'>{displayQuota(item.token_id)}</td><td>{item.name||item.token_name||'未关联令牌'}</td><td>{item.group||item.group_name||(item.groups||[]).map((group:Obj)=>group.name).filter(Boolean).join('、')||'—'}</td><td className='num'>{displayQuota(item.rows)}</td><td className='num'>{displayQuota(item.consume)}</td><td className='num'>{displayQuota(item.refund)}</td><td className='num'>{displayQuota(item.net)}</td></tr>)}</tbody></table>{!(preflight.tokens||[]).length&&<div className='p-4 text-center text-muted'>暂无令牌数据</div>}</div>
-    </section>
-    <section className='space-y-2'>
-     <h4 className='text-sm font-semibold'>令牌模型明细</h4>
-     <div className='overflow-auto'><table><thead><tr><th>令牌</th><th>归属分组</th><th>模型</th><th>行数</th><th>消费 quota</th><th>退款 quota</th><th>净消费 quota</th></tr></thead><tbody>{(preflight.tokens||[]).flatMap((token:Obj)=>(token.models||[]).map((model:Obj)=><tr key={'token-model-'+token.token_id+'-'+(model.group||'')+'-'+model.name}><td>{token.name||token.token_name||String(token.token_id||'未关联令牌')}</td><td>{model.group||model.group_name||token.group||token.group_name||'—'}</td><td>{model.name||'未记录模型'}</td><td className='num'>{displayQuota(model.rows)}</td><td className='num'>{displayQuota(model.consume)}</td><td className='num'>{displayQuota(model.refund)}</td><td className='num'>{displayQuota(model.net)}</td></tr>))}</tbody></table>{!(preflight.tokens||[]).some((item:Obj)=>(item.models||[]).length)&&<div className='p-4 text-center text-muted'>暂无令牌模型明细</div>}</div>
-    </section>
+    <BillPreviewTables preview={preflight}/>
     <div className='flex flex-wrap items-center justify-between gap-3 rounded border border-line p-3'>
      <label className='flex items-start gap-2 text-sm'><input type='checkbox' checked={confirm} onChange={e=>setConfirm(e.target.checked)}/>{preflight.incomplete?'已核对覆盖缺口，明确接受仅导出已保留数据':'已核对账期、客户和金额，确认生成账单'}</label>
      <Btn primary disabled={busy||!confirm} onClick={createBill}>确认并生成账单</Btn>
     </div>
    </div>
   </Panel>}
-  {job&&<Panel title='当前账单任务' extra={<Badge tone={job.state==='succeeded'?'good':job.state==='failed'?'bad':job.state==='voided'?'warn':job.state==='canceled'?'warn':'neutral'}>{job.state}</Badge>}>
-   <div className='grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4'><div><div className='text-xs text-muted'>任务 ID</div><div className='mt-1 break-all font-mono text-xs'>{job.id}</div></div><div><div className='text-xs text-muted'>阶段</div><div className='mt-1'>{job.phase||'—'}</div></div><div><div className='text-xs text-muted'>行数</div><div className='mt-1 num'>{displayQuota(job.rows)}</div></div><div><div className='text-xs text-muted'>额度</div><div className='mt-1 num'>{displayQuota(job.quota)}</div></div></div>
-   {job.error&&<div className='border-t border-rose-200 bg-rose-50 px-5 py-3 text-sm text-rose-800'>{job.error}</div>}
-   {['pending','running'].includes(job.state)&&<div className='border-t border-line px-5 py-3'><Btn danger onClick={cancel} disabled={busy}>取消任务</Btn></div>}
-   {job.state==='succeeded'&&job.preview_confirmed&&job.artifacts?.length>0&&<div className='border-t border-line p-5'><div className='mb-2 text-xs font-medium text-muted'>预览已确认，已发布文件</div><div className='grid gap-2'>{job.artifacts.map((artifact:Obj)=><a key={artifact.id} href={'/api/analytics/v1/bills/'+encodeURIComponent(job.id)+'/artifacts/'+encodeURIComponent(artifact.id)} className='text-accent hover:underline'>{artifact.kind==='excel'?'下载 Excel · '+artifact.name:artifact.kind==='archive'?'下载完整归档 · '+artifact.name:'下载 · '+(artifact.name||artifact.id)}</a>)}</div></div>}
-   {['succeeded','failed','canceled'].includes(job.state)&&<div className='flex flex-wrap gap-2 border-t border-line px-5 py-3'><Btn danger onClick={()=>voidBill(job.id)} disabled={busy||job.state==='voided'}>作废账单</Btn><Btn onClick={()=>deleteBill(job.id)} disabled={busy}>删除账单</Btn></div>}
+  {job&&<Panel title='当前账单任务' extra={<Badge tone={billTone(job.state)}>{billStates[job.state]||job.state}</Badge>}>
+   <div className='flex flex-wrap items-center justify-between gap-3 p-5'>
+    <div><div className='text-sm font-semibold'>{billSubject(job.scope)}</div><p className='mt-1 text-xs text-muted'>任务 <code>{job.id}</code> · {job.phase||'—'} · {displayQuota(job.rows)} 行</p></div>
+    {billActive(job)?<Btn danger onClick={cancel} disabled={busy}>取消任务</Btn>:<Btn onClick={()=>setHistoryDetail(job)}>查看账单详情</Btn>}
+   </div>
+   {job.error&&<p role='alert' className='border-t border-rose-200 bg-rose-50 px-5 py-3 text-sm text-rose-800'>{job.error}</p>}
   </Panel>}
-  <Panel title='账单历史' extra={<Btn onClick={()=>void load()}>刷新</Btn>}><div className='overflow-auto'><table><thead><tr><th>账期</th><th>状态</th><th>行数</th><th>净消费 quota</th><th>创建时间</th><th>操作</th></tr></thead><tbody>{items.map(item=><tr key={item.id}><td>{item.scope?.start_date} — {item.scope?.end_date}</td><td>{item.state}</td><td className='num'>{displayQuota(item.rows)}</td><td className='num'>{displayQuota(item.quota)}</td><td className='num'>{item.created_at?new Date(item.created_at*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'}</td><td><Btn onClick={()=>setJob(item)}>查看 / 下载</Btn></td></tr>)}</tbody></table>{!items.length&&<div className='px-5 py-10 text-center text-muted'>暂无账单</div>}</div></Panel>
+  <Panel title='账单历史' extra={<Btn onClick={()=>void load()}>刷新</Btn>}>
+   <div className='overflow-x-auto'><table className='min-w-[660px]'><thead><tr><th scope='col'>账期</th><th scope='col'>账单对象</th><th scope='col'>状态</th><th scope='col' className='text-right'>净消费（人民币）</th><th scope='col'>创建时间</th><th scope='col'>操作</th></tr></thead>
+   <tbody>{history.map(item=><tr key={item.id} className='hover:bg-slate-50'>
+    <td className='whitespace-nowrap'>{item.scope?.start_date} 至 {item.scope?.end_date}</td><td className='font-medium'>{billSubject(item.scope)}</td><td><Badge tone={billTone(item.state)}>{billStates[item.state]||item.state}</Badge></td><td className='text-right font-medium tabular-nums'>{billAmount(item)}</td><td className='whitespace-nowrap text-muted'>{billTime(item.created_at)}</td><td><Btn onClick={()=>setHistoryDetail(item)}>{billDownloadable(item)?'查看 / 下载':'查看'}</Btn></td>
+   </tr>)}</tbody></table>{!history.length&&<p className='px-5 py-10 text-center text-muted'>暂无已结束的账单</p>}</div>
+  </Panel>
+  {visibleJob&&<Modal title='账单详情' onClose={()=>setHistoryDetail(null)}>
+   <div className='space-y-4'>
+    <section className='rounded-xl border border-line bg-slate-50 p-4 sm:p-5'>
+     <div className='flex flex-wrap items-start justify-between gap-2'><div><p className='text-xs text-muted'>账单对象</p><h4 className='mt-1 text-base font-semibold'>{billSubject(visibleJob.scope)}</h4><p className='mt-1 text-sm text-muted'>{visibleJob.scope?.start_date} 至 {visibleJob.scope?.end_date}（含）</p></div><Badge tone={billTone(visibleJob.state)}>{billStates[visibleJob.state]||visibleJob.state}</Badge></div>
+     <dl className='mt-4 grid gap-3 border-t border-line pt-3 text-sm sm:grid-cols-3'>
+      <div><dt className='text-xs text-muted'>净消费（人民币）</dt><dd className='mt-1 text-lg font-semibold tabular-nums' title={'原始 quota：'+displayQuota(visibleJob.quota)}>{billAmount(visibleJob)}</dd></div>
+      <div><dt className='text-xs text-muted'>明细行数</dt><dd className='mt-1 tabular-nums'>{displayQuota(visibleJob.rows)}</dd></div>
+      <div><dt className='text-xs text-muted'>完成时间（北京时间）</dt><dd className='mt-1'>{billTime(visibleJob.finished_at)}</dd></div>
+     </dl>
+    </section>
+    <dl className='grid gap-2 rounded-lg border border-line p-4 text-xs sm:grid-cols-2'><div className='min-w-0'><dt className='text-muted'>任务 ID</dt><dd className='mt-1 break-all font-mono'>{visibleJob.id}</dd></div><div className='min-w-0'><dt className='text-muted'>账单快照</dt><dd className='mt-1 break-all font-mono'>{visibleJob.scope?.snapshot_id||'—'}</dd></div></dl>
+    {visibleJob.error&&<p role='alert' className='rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800'>{visibleJob.error}</p>}
+    {billDownloadable(visibleJob)&&<section className='space-y-3' aria-label='账单下载'>
+     <h4 className='text-sm font-semibold'>账单成品</h4>
+     <div className='grid gap-3 sm:grid-cols-2'>{visibleJob.artifacts.filter(billMainFile).map((artifact:Obj)=><div key={artifact.id} className='flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-slate-50 px-4 py-3'>
+      <div><div className='text-sm font-semibold'>{artifact.kind==='excel'?'Excel 工作簿':'ZIP 完整归档'}</div><p className='mt-1 text-xs text-muted'>{formatBytes(artifact.bytes)}</p></div>
+      <a href={billFileURL(visibleJob,artifact)} aria-label={'下载 '+(artifact.name||artifact.id)} className='rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:underline'>{artifact.kind==='excel'?'下载 Excel':'下载 ZIP'}</a>
+     </div>)}</div>
+     {visibleJob.artifacts.some((artifact:Obj)=>!billMainFile(artifact))&&<details className='rounded-lg border border-line text-sm'><summary className='cursor-pointer px-4 py-3 font-medium text-muted'>过程数据（CSV、清单等）</summary><ul className='divide-y divide-line border-t border-line'>
+      {visibleJob.artifacts.filter((artifact:Obj)=>!billMainFile(artifact)).map((artifact:Obj)=><li key={artifact.id} className='flex flex-wrap items-center justify-between gap-2 px-4 py-2'><div className='min-w-0 break-all'>{artifact.name||artifact.id} <span className='text-xs text-muted'>{formatBytes(artifact.bytes)}</span></div><a className='shrink-0 text-accent hover:underline' href={billFileURL(visibleJob,artifact)} aria-label={'下载 '+(artifact.name||artifact.id)}>下载</a></li>)}
+     </ul></details>}
+    </section>}
+    <div className='flex flex-wrap justify-between gap-2 border-t border-line pt-3'><div className='flex flex-wrap gap-2'>{visibleJob.state==='succeeded'&&<Btn danger onClick={()=>voidBill(visibleJob.id)} disabled={busy}>作废账单</Btn>}<Btn onClick={()=>deleteBill(visibleJob.id)} disabled={busy}>删除账单</Btn></div><Btn onClick={()=>setHistoryDetail(null)}>关闭</Btn></div>
+   </div>
+  </Modal>}
  </div>
 }

@@ -150,6 +150,9 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	if job.State != analyticsBillStatePending && job.State != analyticsBillStateRunning {
 		return ErrAnalyticsBillInvalid
 	}
+	if err := validateAnalyticsBillScope(job.Scope); err != nil {
+		return r.fail(job.ID, err)
+	}
 	manifest, err := r.store.Version(job.Scope.SnapshotID)
 	if err != nil {
 		return r.fail(job.ID, err)
@@ -191,6 +194,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	}()
 
 	var totals analyticsBillTotals
+ breakdown:=make(billBreakdown)
 	budget := &analyticsBillBudget{limit: r.maxBytes}
 	artifacts := make([]AnalyticsBillArtifact, 0)
 	for day := start; day.Before(end); day = day.AddDate(0, 0, 1) {
@@ -201,7 +205,7 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 			dayEnd := day.AddDate(0, 0, 1)
 			name := day.Format("2006-01-02") + ".csv"
 			path := filepath.Join(stagingDir, name)
-			rows, consume, refund, artifact, err := r.writeBillDay(ctx, dbCtxDB, job.ID, manifest, job.Scope, day, dayEnd, path, budget)
+			rows, consume, refund, artifact, err := r.writeBillDay(ctx, dbCtxDB, job.ID, manifest, job.Scope, day, dayEnd, path, budget, breakdown)
 			if errors.Is(err, errAnalyticsBillEmptyDay) {
 				return nil
 			}
@@ -231,6 +235,13 @@ func (r *AnalyticsBillRunner) Run(ctx context.Context, jobID string) (err error)
 	summary.Path = filepath.ToSlash(filepath.Join("exports", "bills", job.ID, summaryName))
 	summary.ExpiresAt = time.Now().Add(r.retention).Unix()
 	artifacts = append(artifacts, summary)
+ for _,kind:=range []string{billGroupSummary,billTokenSummary}{
+  artifact,e:=r.writeBillBreakdown(ctx,stagingDir,kind,breakdown,job.Scope.Currency,budget)
+  if e!=nil{return r.fail(job.ID,e)}
+  artifact.Path=filepath.ToSlash(filepath.Join("exports","bills",job.ID,artifact.Name))
+  artifact.ExpiresAt=summary.ExpiresAt
+  artifacts=append(artifacts,artifact)
+ }
  if err:=r.jobs.SetProgress(job.ID,"excel",totals.Rows,totals.NetQuota,"");err!=nil{return r.fail(job.ID,err)}
  excel,err:=r.writeBillExcel(ctx,stagingDir,artifacts,budget)
  if err!=nil{return r.fail(job.ID,err)}
@@ -344,7 +355,7 @@ func (r *AnalyticsBillRunner) writeBillArchive(ctx context.Context, stagingDir s
 
 var errAnalyticsBillEmptyDay = errors.New("empty bill day")
 
-func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, jobID string, manifest Manifest, scope AnalyticsBillScope, day, end time.Time, path string, budget *analyticsBillBudget) (int64, int64, int64, AnalyticsBillArtifact, error) {
+func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, jobID string, manifest Manifest, scope AnalyticsBillScope, day, end time.Time, path string, budget *analyticsBillBudget, breakdown billBreakdown) (int64, int64, int64, AnalyticsBillArtifact, error) {
 	base := r.store.relation(manifest, "common", day.Unix(), end.Unix(), false)
 	where := "created_at >= ? AND created_at < ? AND type IN (2, 6)"
 	args := []any{day.Unix(), end.Unix()}
@@ -414,6 +425,7 @@ func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, jobI
 		} else {
 			refund += quota
 		}
+  if err:=breakdown.add(record);err!=nil{return 0,0,0,AnalyticsBillArtifact{},err}
 		line := csvRow(record, scope.Currency)
 		line = append(line, strconv.FormatInt(intValue(record["quota"]), 10))
 		if err := csvWriter.Write(line); err != nil {

@@ -11,8 +11,10 @@ import (
  "time"
 )
 const filterOptionLimit=30
-func filterOptionField(field string)bool{return field=="group_name"||field=="model_name"||field=="token_name"}
+func filterOptionField(field string)bool{return field=="group_name"||field=="model_name"||field=="token_name"||field=="user_id"||field=="token_id"}
+type filterChoice struct{Value string `json:"value"`; Label string `json:"label"`}
 type filterOptionsResult struct{
+ Choices []filterChoice `json:"choices,omitempty"`
  Items []string `json:"items"`
  Complete bool `json:"complete"`
  SnapshotID string `json:"snapshot_id"`
@@ -21,21 +23,40 @@ func(s *Store) filterOptions(ctx context.Context,m Manifest,q Query,field,term s
  out=filterOptionsResult{Items:[]string{},SnapshotID:m.ID,Complete:true}
  if !filterOptionField(field)||len(term)>256||q.Category!="common"||q.Start>=q.End{return out,errors.New("invalid filter suggestion")}
  seen:=map[string]bool{}
+ nameColumn:=map[string]string{"user_id":"username","token_id":"token_name"}[field]
  err=s.Read(ctx,func(db *sql.DB)error{
   for i,d:=range logDays(m,q){
    if i>=60{out.Complete=false;break}
    if e:=ctx.Err();e!=nil{return e}
-   base:=s.projectedRelation(m,"common",d.start,d.end,false,1,0,"created_at,"+field)
-   rows,e:=db.QueryContext(ctx,"SELECT DISTINCT "+field+" FROM "+base+" WHERE created_at>=? AND created_at<? AND "+field+"<>'' AND contains(lower("+field+"),lower(?)) ORDER BY "+field+" LIMIT 31",d.start,d.end,term)
-   if e!=nil{return e}
-   for rows.Next(){var item string;if e=rows.Scan(&item);e!=nil{rows.Close();return e};if len(item)<=512&&!seen[item]{seen[item]=true;out.Items=append(out.Items,item)}}
+   projection:="created_at,"+field
+   if nameColumn!=""{projection+=","+nameColumn}
+   base:=s.projectedRelation(m,"common",d.start,d.end,false,1,0,projection)
+   query:="SELECT DISTINCT "+field+" FROM "+base+" WHERE created_at>=? AND created_at<? AND "+field+"<>'' AND contains(lower("+field+"),lower(?)) ORDER BY "+field+" LIMIT 31"
+   args:=[]any{d.start,d.end,term}
+   if nameColumn!=""{
+    query="SELECT CAST("+field+" AS VARCHAR),coalesce(max("+nameColumn+"),'') FROM "+base+" WHERE created_at>=? AND created_at<? AND "+field+">0 AND (contains(lower(coalesce("+nameColumn+",'')),lower(?)) OR contains(CAST("+field+" AS VARCHAR),?)) GROUP BY "+field+" ORDER BY "+field+" LIMIT 31"
+    args=append(args,term)
+   }
+   rows,e:=db.QueryContext(ctx,query,args...);if e!=nil{return e}
+   for rows.Next(){
+    var value,label string
+    if nameColumn!=""{e=rows.Scan(&value,&label)}else{e=rows.Scan(&value)}
+    if e!=nil{rows.Close();return e}
+    if len(value)>512||seen[value]{continue};seen[value]=true
+    if nameColumn==""{out.Items=append(out.Items,value)}else{
+     if label==""{label="ID "+value}else{label+=" · ID "+value}
+     out.Choices=append(out.Choices,filterChoice{Value:value,Label:label})
+    }
+   }
    e=rows.Err();rows.Close();if e!=nil{return e}
-   if len(out.Items)>=filterOptionLimit{out.Complete=false;break}
+   if len(out.Items)+len(out.Choices)>=filterOptionLimit{out.Complete=false;break}
   }
   return nil
  })
  sort.Slice(out.Items,func(i,j int)bool{a,b:=strings.ToLower(out.Items[i]),strings.ToLower(out.Items[j]);if a==b{return out.Items[i]<out.Items[j]};return a<b})
  if len(out.Items)>filterOptionLimit{out.Items=out.Items[:filterOptionLimit]}
+ sort.Slice(out.Choices,func(i,j int)bool{return out.Choices[i].Label<out.Choices[j].Label})
+ if len(out.Choices)>filterOptionLimit{out.Choices=out.Choices[:filterOptionLimit]}
  return
 }
 func(s *Server) filterSuggestions(w http.ResponseWriter,r *http.Request){

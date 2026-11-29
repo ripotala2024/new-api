@@ -30,6 +30,7 @@ var (
 	ErrAnalyticsBillInvalid    = errors.New("invalid bill export scope")
 	ErrAnalyticsBillUnavailable = errors.New("bill export is unavailable for the selected snapshot")
 	ErrAnalyticsBillIncomplete = errors.New("selected snapshot does not fully cover the bill period")
+	ErrAnalyticsBillSubjectRequired = errors.New("bill requires a user or token")
 	ErrAnalyticsBillPreviewConfirmationRequired = errors.New("bill preview must be confirmed before creation")
 )
 
@@ -330,6 +331,9 @@ func validateAnalyticsBillScope(scope AnalyticsBillScope) error {
 	}
 	if scope.UserID < 0 || scope.TokenID < 0 || len(scope.Group) > 256 {
 		return ErrAnalyticsBillInvalid
+	}
+	if scope.UserID == 0 && scope.TokenID == 0 {
+		return ErrAnalyticsBillSubjectRequired
 	}
 	if scope.Currency.QuotaPerUnit <= 0 || scope.Currency.Rate <= 0 {
 		return ErrAnalyticsBillInvalid

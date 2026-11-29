@@ -425,6 +425,9 @@ func (s *Server) billPreflight(w http.ResponseWriter, r *http.Request) {
   UserID:request.UserID,TokenID:request.TokenID,Group:strings.TrimSpace(request.Group),
   Currency:s.currency(),
  }
+ if errors.Is(validateAnalyticsBillScope(scope),ErrAnalyticsBillSubjectRequired){
+  writeAnalyticsBillError(w,ErrAnalyticsBillSubjectRequired,nil);return
+ }
  release:=s.jobs.beginForeground()
  defer release()
  ctx,cancel:=context.WithTimeout(r.Context(),8*time.Second)

@@ -17,6 +17,7 @@ func testAnalyticsBillScope() AnalyticsBillScope {
 	return AnalyticsBillScope{
 		SnapshotID: "mirror-20261128",
 		StartDate:  "2026-11-01",
+		UserID:     1,
 		EndDate:    "2026-11-30",
 		Currency:   Currency{QuotaPerUnit: 500000, Rate: 6.9, Symbol: "¥"},
 	}
@@ -24,6 +25,12 @@ func testAnalyticsBillScope() AnalyticsBillScope {
 
 func TestAnalyticsBillScopeValidationBoundaries(t *testing.T) {
 	valid := testAnalyticsBillScope()
+ unscoped:=valid;unscoped.UserID=0
+ require.ErrorIs(t,validateAnalyticsBillScope(unscoped),ErrAnalyticsBillSubjectRequired)
+ unscoped.Group="default"
+ require.ErrorIs(t,validateAnalyticsBillScope(unscoped),ErrAnalyticsBillSubjectRequired)
+ unscoped.TokenID=2
+ require.NoError(t,validateAnalyticsBillScope(unscoped))
 	if err := validateAnalyticsBillScope(valid); err != nil {
 		t.Fatalf("valid scope rejected: %v", err)
 	}

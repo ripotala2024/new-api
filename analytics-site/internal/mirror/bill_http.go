@@ -75,6 +75,8 @@ func writeAnalyticsBillError(w http.ResponseWriter, err error, preflight *Analyt
 	switch {
 	case errors.Is(err, ErrAnalyticsBillPreviewConfirmationRequired):
 		fail(w, http.StatusConflict, "BILL_PREVIEW_CONFIRMATION_REQUIRED")
+	case errors.Is(err, ErrAnalyticsBillSubjectRequired):
+		fail(w, http.StatusBadRequest, "BILL_SUBJECT_REQUIRED")
 	case errors.Is(err, ErrAnalyticsBillInvalid):
 		fail(w, http.StatusBadRequest, "INVALID_BILL")
 	case errors.Is(err, ErrAnalyticsBillBusy):
@@ -113,6 +115,10 @@ func (s *Server) createBill(w http.ResponseWriter, r *http.Request) {
 	}
 	// Hash only the business conditions captured by the preview. Confirmation
 	// flags control execution and are applied after the canonical scope is saved.
+	if err = validateAnalyticsBillScope(scope); err != nil {
+		writeAnalyticsBillError(w, err, nil)
+		return
+	}
 	businessScope := scope
 	scope.AllowIncomplete = body.Confirm
 	scope.PreviewConfirmed = body.PreviewConfirmed

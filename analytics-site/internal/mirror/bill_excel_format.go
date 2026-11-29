@@ -24,7 +24,7 @@ type billExcelSheet struct{Name,Path string}
 // amounts survive Excel's 15-digit number precision and no formula runs.
 // No external library or second warehouse query.
 func streamBillWorkbook(ctx context.Context,out io.Writer,sheets []billExcelSheet)error{
- if len(sheets)==0||len(sheets)>367{return errors.New("invalid bill worksheet count")}
+ if len(sheets)==0||len(sheets)>369{return errors.New("invalid bill worksheet count")}
  archive:=zip.NewWriter(out)
  writePart:=func(name,content string)error{
   w,e:=archive.Create(name);if e!=nil{return e};_,e=io.WriteString(w,content);return e

@@ -10,6 +10,7 @@ import (
 func(r *AnalyticsBillRunner) writeBillExcel(ctx context.Context,dir string,artifacts []AnalyticsBillArtifact,budget *analyticsBillBudget)(AnalyticsBillArtifact,error){
  sheets:=[]billExcelSheet{}
  for _,a:=range artifacts{if a.Kind=="summary"{sheets=append(sheets,billExcelSheet{"汇总",filepath.Join(dir,a.Name)})}}
+ for _,a:=range artifacts{if a.Kind==billGroupSummary||a.Kind==billTokenSummary{sheets=append(sheets,billExcelSheet{strings.TrimSuffix(a.Name,".csv"),filepath.Join(dir,a.Name)})}}
  for _,a:=range artifacts{if a.Kind=="detail"{sheets=append(sheets,billExcelSheet{strings.TrimSuffix(a.Name,".csv"),filepath.Join(dir,a.Name)})}}
  name:="账单.xlsx";path:=filepath.Join(dir,name)
  w,e:=newAnalyticsBillBudgetWriter(path,r.maxBytes,budget);if e!=nil{return AnalyticsBillArtifact{},e}

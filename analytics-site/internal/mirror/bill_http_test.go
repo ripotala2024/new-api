@@ -63,6 +63,7 @@ func TestCreateBillAcceptsConfirmedPreviewJob(t *testing.T) {
 	scope := AnalyticsBillScope{
 		SnapshotID: snapshotID,
 		StartDate:  "2026-11-01",
+		UserID:     1,
 		EndDate:    "2026-11-01",
 		Currency:   s.currency(),
 	}
@@ -103,7 +104,7 @@ func TestCreateBillAcceptsConfirmedPreviewJob(t *testing.T) {
 
 	payload, err := json.Marshal(analyticsBillHTTPRequest{
 		SnapshotID: snapshotID, ScopeHash: scopeHash, PreviewJobID: previewJob.ID,
-		StartDate: "2026-11-01", EndDate: "2026-11-01", Confirm: true, PreviewConfirmed: true,
+		StartDate: "2026-11-01", EndDate: "2026-11-01", UserID: scope.UserID, Confirm: true, PreviewConfirmed: true,
 	})
 	if err != nil {
 		t.Fatal(err)
