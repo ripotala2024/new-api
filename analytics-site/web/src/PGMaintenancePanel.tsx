@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState} from 'react'
 
 type Metrics={visible_pct?:number|null;dead_rows?:number|null;last_vacuum?:number|null;last_analyze?:number|null;request_id_stats?:boolean|null}
 type RecordView={id:string;target_host?:string;target_port?:number;target_database?:string;target_system_identifier?:string;target_environment?:string;action:string;state:string;phase:string;source_site:string;source_identity:string;target_fingerprint?:string;database?:string;started_at:number;finished_at?:number;reviewed_at?:number;cancel_requested:boolean;vacuum_complete:boolean;analyze_complete:boolean;before?:Metrics;after?:Metrics;error?:string}
-type View={enabled:boolean;secure_entry_ready?:boolean;origin?:string;transport?:string;hold:boolean;active?:boolean;audit_failed?:boolean;records:RecordView[]}
+type View={enabled:boolean;secure_entry_ready?:boolean;origin?:string;transport?:string;allow_source_role?:boolean;hold:boolean;active?:boolean;audit_failed?:boolean;records:RecordView[]}
 const actions:Record<string,string>={'vacuum-analyze':'普通 VACUUM → 定向 ANALYZE（推荐组合）',vacuum:'仅普通 VACUUM',analyze:'仅定向 ANALYZE request_id'}
 const phases:Record<string,string>={preflight:'检查绑定来源',authorization:'连接独立维护身份',preflight_complete:'预检完成',vacuum:'普通 VACUUM',analyze:'定向 ANALYZE',verify:'维护后核验',done:'已完成'}
 const states:Record<string,string>={running:'执行中',success:'完成并核验',failed:'失败 / 待核验',canceled:'已请求取消 / 待核验',interrupted:'服务中断 / 待核验'}
@@ -61,6 +61,9 @@ export default function PGMaintenancePanel({status,report,api,reload,refreshHeal
  }
  async function start(){
   if(!ready||posting.current)return
+  const target=host.trim()+':'+port+'/'+database.trim()
+  const targetEnvironment=environment==='production'?'生产':'测试'
+  if(!window.confirm(`确认执行 PostgreSQL 维护？\n\n环境（人工核对）：${targetEnvironment}\n来源站点：${site}\n目标：${target}\n实例标识：${systemID.trim()}\n操作：${actions[action]}\n\n确定后才会提交任务；取消不会发出请求。`))return
   posting.current=true;setBusy(true);setError('')
   const body={action,source_identity:report.source_identity,target_host:host.trim(),target_port:Number(port),target_database:database.trim(),target_system_identifier:systemID.trim(),target_environment:environment,confirmation,username:user.trim(),password,stopped,backup_verified:backup,disk_wal_verified:space}
   setPassword('');setConfirmation('');setStopped(false);setBackup(false);setSpace(false);setSystemID('');setEnvironment('')
@@ -115,7 +118,7 @@ export default function PGMaintenancePanel({status,report,api,reload,refreshHeal
       <label className="flex flex-col gap-1 text-sm">目标 PG 端口<input aria-label="目标 PG 端口" value={port} inputMode="numeric" disabled={!formEnabled} onChange={e=>setPort(e.target.value)} className="rounded-lg border border-line p-2.5"/></label>
       <label className="flex flex-col gap-1 text-sm">目标数据库<input aria-label="目标数据库" value={database} disabled={!formEnabled} onChange={e=>setDatabase(e.target.value)} placeholder="实际数据库名称" className="rounded-lg border border-line p-2.5"/></label>
       <label className="flex flex-col gap-1 text-sm md:col-span-2">独立核验的 PG system_identifier<input aria-label="PG system_identifier" value={systemID} inputMode="numeric" disabled={!formEnabled} onChange={e=>setSystemID(e.target.value)} className="rounded-lg border border-line p-2.5"/><span className="text-xs leading-5 text-muted">请从已独立确认的目标 PG 管理终端运行 <code>SELECT system_identifier::text FROM pg_catalog.pg_control_system();</code> 获取。手工填写的地址只用于核验，服务端不会连接任意新地址；mirror 不代表非生产。</span></label>
-      <label className="flex flex-col gap-1 text-sm">独立维护账号<input aria-label="独立维护账号" className="rounded-lg border border-line p-2.5" value={user} autoComplete="off" disabled={!credentialsEnabled} onChange={e=>setUser(e.target.value)}/></label>
+      <label className="flex flex-col gap-1 text-sm">{view?.allow_source_role?'本次维护账号（测试环境可与来源相同）':'独立维护账号'}<input aria-label="独立维护账号" className="rounded-lg border border-line p-2.5" value={user} autoComplete="off" disabled={!credentialsEnabled} onChange={e=>setUser(e.target.value)}/></label>
       <label className="flex flex-col gap-1 text-sm">本次维护密码<input aria-label="本次维护密码" type="password" autoComplete="new-password" className="rounded-lg border border-line p-2.5" value={password} disabled={!credentialsEnabled} onChange={e=>setPassword(e.target.value)}/></label>
      </div>
      {!secure&&<p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-950">目标环境、主机、端口、数据库和 system_identifier 可以先填写，便于交接核对。独立维护账号、密码和确认串只会在配置好的 HTTPS Origin 下启用；请先按上方提示配置四项部署变量并重启 analytics-site。</p>}

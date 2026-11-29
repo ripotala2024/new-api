@@ -57,17 +57,17 @@ func probePGMaintenanceSource(ctx context.Context,source Source,expectedSystemID
  if e=checkPGMaintenanceSystemID(expectedSystemID,id);e!=nil{return pgMaintenanceTarget{},e}
  return target,nil
 }
-func validatePGMaintenanceLogin(source Source,user,transport string)error{
+func validatePGMaintenanceLogin(source Source,body pgMaintenanceRequest,policy pgMaintenanceConfig)error{
  cfg,e:=pgx.ParseConfig(source.DSN)
  if e!=nil{return errors.New("PG_MAINTENANCE_TARGET_INVALID")}
- if cfg.User==user{return errors.New("PG_MAINTENANCE_SEPARATE_ROLE_REQUIRED")}
+ if cfg.User==body.User&&!policy.permitsSourceRole(body.Environment){return errors.New("PG_MAINTENANCE_SEPARATE_ROLE_REQUIRED")}
  for _,f:=range cfg.Fallbacks{if f.Host!=cfg.Host||f.Port!=cfg.Port{return errors.New("PG_MAINTENANCE_MULTIPLE_TARGETS")}}
- if transport!="trusted-private-network"&&(cfg.TLSConfig==nil||cfg.TLSConfig.InsecureSkipVerify||cfg.TLSConfig.ServerName==""){return errors.New("PG_MAINTENANCE_VERIFIED_TLS_REQUIRED")}
+ if policy.Transport!="trusted-private-network"&&(cfg.TLSConfig==nil||cfg.TLSConfig.InsecureSkipVerify||cfg.TLSConfig.ServerName==""){return errors.New("PG_MAINTENANCE_VERIFIED_TLS_REQUIRED")}
  return nil
 }
-func connectPGMaintenance(ctx context.Context,source Source,body *pgMaintenanceRequest,transport string,warning *bool)(*pgx.Conn,error){
+func connectPGMaintenance(ctx context.Context,source Source,body *pgMaintenanceRequest,policy pgMaintenanceConfig,warning *bool)(*pgx.Conn,error){
  if e:=validatePGMaintenanceEndpoint(source,*body);e!=nil{return nil,e}
- if e:=validatePGMaintenanceLogin(source,body.User,transport);e!=nil{return nil,e}
+ if e:=validatePGMaintenanceLogin(source,*body,policy);e!=nil{return nil,e}
  cfg,e:=pgx.ParseConfig(source.DSN);if e!=nil{return nil,errors.New("PG_MAINTENANCE_TARGET_INVALID")}
  cfg.User=body.User;cfg.Password=body.Password;cfg.Fallbacks=nil;cfg.ConnectTimeout=5*time.Second
  body.Password=""
@@ -142,7 +142,7 @@ func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequ
  if e=m.phase("authorization");e!=nil{return e}
  loginCtx,done:=context.WithTimeout(ctx,8*time.Second)
  warning:=false
- c,e:=connectPGMaintenance(loginCtx,s.opt.Source,body,s.opt.PGMaintenance.Transport,&warning)
+ c,e:=connectPGMaintenance(loginCtx,s.opt.Source,body,s.opt.PGMaintenance,&warning)
  done()
  // Do not retain the submitted secret in the request/audit/job state.
  user,action:=body.User,body.Action;body.Password="";body.User=""

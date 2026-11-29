@@ -11,15 +11,26 @@ import (
  "testing"
  "testing/fstest"
  "time"
+
+ "github.com/stretchr/testify/require"
 )
 func TestPGMaintenanceSeparateLoginAndTransport(t *testing.T){
  source:=Source{DSN:"postgres://readonly:test@127.0.0.1:5432/fixture?sslmode=disable",LocalSite:"fixture"}
  req:=pgMaintenanceRequest{TargetHost:"127.0.0.1",TargetPort:5432,TargetDatabase:"fixture"}
  if e:=validatePGMaintenanceEndpoint(source,req);e!=nil{t.Fatal(e)}
  req.TargetDatabase="production";if e:=validatePGMaintenanceEndpoint(source,req);e==nil{t.Fatal("different target admitted")}
- if e:=validatePGMaintenanceLogin(source,"readonly","trusted-private-network");e==nil{t.Fatal("shared role allowed")}
- if e:=validatePGMaintenanceLogin(source,"maint","verify-full");e==nil{t.Fatal("unverified PG transport allowed by default")}
- if e:=validatePGMaintenanceLogin(source,"maint","trusted-private-network");e!=nil{t.Fatal(e)}
+ req.User="readonly"; req.Environment="test"
+ policy:=pgMaintenanceConfig{Enabled:true,Transport:"trusted-private-network"}
+ require.EqualError(t,validatePGMaintenanceLogin(source,req,policy),"PG_MAINTENANCE_SEPARATE_ROLE_REQUIRED")
+ policy.AllowSourceRole=true
+ require.NoError(t,validatePGMaintenanceLogin(source,req,policy))
+ req.Environment="production"
+ require.EqualError(t,validatePGMaintenanceLogin(source,req,policy),"PG_MAINTENANCE_SEPARATE_ROLE_REQUIRED")
+ req.User="maint"
+ policy.Transport="verify-full"
+ require.EqualError(t,validatePGMaintenanceLogin(source,req,policy),"PG_MAINTENANCE_VERIFIED_TLS_REQUIRED")
+ policy.Transport="trusted-private-network"
+ require.NoError(t,validatePGMaintenanceLogin(source,req,policy))
 }
 func TestPGMaintenanceAuditRestartFence(t *testing.T){
  dir:=t.TempDir()

@@ -99,7 +99,7 @@ func(s *Server) pgMaintenanceStatus(w http.ResponseWriter,r *http.Request){
  m:=s.pgMaint
  if m==nil{writeJSON(w,200,map[string]any{"enabled":false,"hold":false,"records":[]pgMaintenanceRecord{}});return}
  m.mu.Lock();defer m.mu.Unlock()
- writeJSON(w,200,map[string]any{"enabled":s.opt.PGMaintenance.Enabled,"secure_entry_ready":s.opt.PGMaintenance.secureEntry(s.opt.InsecureHTTP),"origin":s.opt.PGMaintenance.Origin,"transport":s.opt.PGMaintenance.Transport,"hold":m.ledger.Hold||m.broken,"audit_failed":m.broken,"active":m.cancel!=nil,"records":m.ledger.Records})
+ writeJSON(w,200,map[string]any{"enabled":s.opt.PGMaintenance.Enabled,"secure_entry_ready":s.opt.PGMaintenance.secureEntry(s.opt.InsecureHTTP),"origin":s.opt.PGMaintenance.Origin,"transport":s.opt.PGMaintenance.Transport,"allow_source_role":s.opt.PGMaintenance.AllowSourceRole,"hold":m.ledger.Hold||m.broken,"audit_failed":m.broken,"active":m.cancel!=nil,"records":m.ledger.Records})
 }
 // Existing secure-cookie authentication is required in addition to the exact
 // deployment origin and the trusted reverse proxy's HTTPS indication. The
@@ -124,7 +124,7 @@ func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
  sourceID,e:=s.opt.Source.Identity()
  if e!=nil||sourceID!=body.SourceIdentity||validateActivationRoot(s.store.Root,sourceID,true)!=nil||validateSourceSite(s.store.Root,s.opt.Source.LocalSite)!=nil{fail(w,409,"PG_MAINTENANCE_SOURCE_CHANGED");return}
  if e=validatePGMaintenanceEndpoint(s.opt.Source,body);e!=nil{fail(w,409,e.Error());return}
- if e=validatePGMaintenanceLogin(s.opt.Source,body.User,s.opt.PGMaintenance.Transport);e!=nil{fail(w,400,e.Error());return}
+ if e=validatePGMaintenanceLogin(s.opt.Source,body,s.opt.PGMaintenance);e!=nil{fail(w,400,e.Error());return}
  // Never create a maintenance hold until the actual target and future
  // read-only review path are independently verified. Check admission
  // twice because network inspection must not hold Syncer.mu.

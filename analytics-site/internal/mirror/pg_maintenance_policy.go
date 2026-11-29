@@ -12,6 +12,7 @@ import (
 
 type pgMaintenanceConfig struct{
  Enabled bool
+ AllowSourceRole bool
  Origin,Transport string
 }
 func readPGMaintenanceConfig(get func(string)string,mode string,insecure bool)(c pgMaintenanceConfig,e error){
@@ -27,11 +28,18 @@ func readPGMaintenanceConfig(get func(string)string,mode string,insecure bool)(c
   u,err:=url.Parse(c.Origin)
   if err!=nil||u==nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Path!=""||u.RawQuery!=""||u.ForceQuery||u.Fragment!=""{return c,errors.New("PG maintenance requires exact HTTPS origin")}
  }
+ shared:=get("ANALYTICS_PG_MAINTENANCE_ALLOW_SOURCE_ROLE")
+ if shared!=""&&shared!="0"&&shared!="1"{return c,errors.New("invalid ANALYTICS_PG_MAINTENANCE_ALLOW_SOURCE_ROLE")}
+ if shared=="1"&&c.Enabled{
+  if raw!="1"||!c.secureEntry(insecure){return c,errors.New("reusing the source role requires explicit PG maintenance enablement and an HTTPS entry")}
+  c.AllowSourceRole=true
+ }
  // Lack of HTTPS does not prevent startup or disable diagnostics; it fences writes.
  return c,nil
 }
 
 func(c pgMaintenanceConfig) secureEntry(insecure bool)bool{return !insecure&&c.Origin!=""}
+func(c pgMaintenanceConfig) permitsSourceRole(environment string)bool{return c.Enabled&&c.AllowSourceRole&&environment=="test"}
 func validPGMaintenanceAction(action string)bool{return action=="vacuum-analyze"||action=="vacuum"||action=="analyze"}
 func validPGMaintenanceID(id string)bool{b,e:=hex.DecodeString(id);return e==nil&&len(b)==16}
 func validPGMaintenanceSourceID(id string)bool{

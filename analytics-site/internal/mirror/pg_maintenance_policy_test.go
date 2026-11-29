@@ -3,6 +3,8 @@ package mirror
 import (
  "strings"
  "testing"
+
+ "github.com/stretchr/testify/require"
 )
 func TestPGMaintenanceConfigAndSQLAllowlist(t *testing.T){
  env:=map[string]string{}
@@ -57,4 +59,22 @@ func TestPGMaintenanceReviewRequiresOriginalSystem(t *testing.T){
    if e==nil||e.Error()!=tc.code{t.Fatalf("got %v want %s",e,tc.code)}
   })
  }
+}
+
+func TestPGMaintenanceSourceRoleRequiresExplicitSecureOptIn(t *testing.T) {
+ env:=map[string]string{"ANALYTICS_PG_MAINTENANCE_ORIGIN":"https://analytics.example.invalid","ANALYTICS_PG_MAINTENANCE_ALLOW_SOURCE_ROLE":"1"}
+ get:=func(k string)string{return env[k]}
+ _,err:=readPGMaintenanceConfig(get,"mirror",false)
+ require.Error(t,err)
+ env["ANALYTICS_PG_MAINTENANCE_ENABLED"]="1"
+ _,err=readPGMaintenanceConfig(get,"mirror",true)
+ require.Error(t,err)
+ c,err:=readPGMaintenanceConfig(get,"mirror",false)
+ require.NoError(t,err)
+ require.True(t,c.permitsSourceRole("test"))
+ require.False(t,c.permitsSourceRole("production"))
+ env["ANALYTICS_PG_MAINTENANCE_ENABLED"]="0"
+ c,err=readPGMaintenanceConfig(get,"mirror",false)
+ require.NoError(t,err)
+ require.False(t,c.permitsSourceRole("test"))
 }
