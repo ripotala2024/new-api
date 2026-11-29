@@ -104,6 +104,7 @@ func (c BackupConfig) Validate() error {
 		if c.S3Region == "" || strings.ContainsAny(c.S3Region, " \t\r\n") {
 			return errors.New("S3 backup region is invalid")
 		}
+  if err:=validateOSSBackupEndpoint(c,u);err!=nil{return err}
 		return nil
 	default:
 		return errors.New("ANALYTICS_BACKUP_TARGET must be none, local or s3")
