@@ -135,6 +135,21 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportE
   finally{setBusy(false)}
  }
 
+ async function voidBill(id:string){
+  if(!window.confirm('确认作废这张账单？作废后文件不可下载，但原始日志不会改变。'))return
+  setBusy(true)
+  try{const next=await post('/bills/'+encodeURIComponent(id)+'/void',{});setJob(next);await load();toast('账单已作废')}
+  catch(error:any){reportError(error.message||'账单作废失败')}
+  finally{setBusy(false)}
+ }
+ async function deleteBill(id:string){
+  if(!window.confirm('确认删除这张账单记录及其导出文件？'))return
+  setBusy(true)
+  try{await api('/bills/'+encodeURIComponent(id),{method:'DELETE'});if(job?.id===id)setJob(null);await load();toast('账单已删除')}
+  catch(error:any){reportError(error.message||'账单删除失败')}
+  finally{setBusy(false)}
+ }
+
  async function cancel(){
   if(!job?.id)return
   setBusy(true)
@@ -179,13 +194,36 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,reportE
      ['覆盖状态',preflight.incomplete?'存在缺口':'完整'],
     ].map(([label,value])=><div key={label}><div className='text-xs text-muted'>{label}</div><div className='mt-1 font-medium num break-all'>{typeof value==='number'?displayQuota(value):value}</div></div>)}
    </div>
-   <div className='space-y-3 border-t border-line p-5'><p className='text-xs text-muted'>预览快照：<code>{preflight.snapshot_id}</code>；确认时沿用此快照与账期，即使当前水位更新。模型按原始 quota 汇总；金额按固定换算规则展示（原始 quota 为准），Token 为消费记录的原始字段，未重新推算协议口径。</p><div className='overflow-auto'><table><thead><tr><th>模型</th><th>明细行数</th><th>输入 Token</th><th>输出 Token</th><th>缓存读取</th><th>缓存创建</th><th>消费 quota</th><th>退款 quota</th></tr></thead><tbody>{(preflight.models||[]).slice(modelPage*25,(modelPage+1)*25).map((m:Obj)=><tr key={m.name}><td>{m.name||'未记录模型'}</td>{['rows','prompt_tokens','completion_tokens','cache_tokens','cache_creation_tokens','consume','refund'].map(k=><td key={k} className='num'>{displayQuota(m[k])}</td>)}</tr>)}</tbody></table></div><div className='flex items-center gap-2 text-xs'><Btn disabled={modelPage===0} onClick={()=>setModelPage(p=>p-1)}>上一页</Btn><span>{modelPage+1} / {Math.max(1,Math.ceil((preflight.models||[]).length/25))}</span><Btn disabled={(modelPage+1)*25>=(preflight.models||[]).length} onClick={()=>setModelPage(p=>p+1)}>下一页</Btn></div><div className='flex flex-wrap items-center justify-between gap-3 rounded border border-line p-3'><label className='flex items-start gap-2 text-sm'><input type='checkbox' checked={confirm} onChange={e=>setConfirm(e.target.checked)}/>{preflight.incomplete?'已核对覆盖缺口，明确接受仅导出已保留数据':'已核对账期、客户和金额，确认生成账单'}</label><Btn primary disabled={busy||!confirm} onClick={createBill}>确认并生成账单</Btn></div></div>
+   <div className='space-y-4 border-t border-line p-5'>
+    <p className='text-xs text-muted'>预览快照：<code>{preflight.snapshot_id}</code>。这里展示分组、模型、令牌和归属关系的汇总，生成文件前不会展示原始详单。</p>
+    <section className='space-y-2'>
+     <h4 className='text-sm font-semibold'>分组金额统计</h4>
+     <div className='overflow-auto'><table><thead><tr><th>分组</th><th>行数</th><th>消费 quota</th><th>退款 quota</th><th>净消费 quota</th></tr></thead><tbody>{(preflight.groups||[]).map((item:Obj)=><tr key={'group-'+item.name}><td>{item.name||'未分组'}</td><td className='num'>{displayQuota(item.rows)}</td><td className='num'>{displayQuota(item.consume)}</td><td className='num'>{displayQuota(item.refund)}</td><td className='num'>{displayQuota(item.net)}</td></tr>)}</tbody></table>{!(preflight.groups||[]).length&&<div className='p-4 text-center text-muted'>暂无分组数据</div>}</div>
+    </section>
+    <section className='space-y-2'>
+     <h4 className='text-sm font-semibold'>分组模型明细</h4>
+     <div className='overflow-auto'><table><thead><tr><th>分组</th><th>模型</th><th>行数</th><th>输入 Token</th><th>输出 Token</th><th>缓存读取</th><th>缓存创建</th><th>消费 quota</th><th>退款 quota</th></tr></thead><tbody>{(preflight.groups||[]).flatMap((group:Obj)=>(group.models||[]).map((model:Obj)=><tr key={'group-model-'+group.name+'-'+model.name}><td>{group.name||'未分组'}</td><td>{model.name||'未记录模型'}</td>{['rows','prompt_tokens','completion_tokens','cache_tokens','cache_creation_tokens','consume','refund'].map(k=><td key={k} className='num'>{displayQuota(model[k])}</td>)}</tr>))}</tbody></table>{!(preflight.groups||[]).some((item:Obj)=>(item.models||[]).length)&&<div className='p-4 text-center text-muted'>暂无分组模型明细</div>}</div>
+    </section>
+    <section className='space-y-2'>
+     <h4 className='text-sm font-semibold'>令牌消费统计</h4>
+     <div className='overflow-auto'><table><thead><tr><th>用户 ID</th><th>令牌 ID</th><th>令牌名称</th><th>归属分组</th><th>行数</th><th>消费 quota</th><th>退款 quota</th><th>净消费 quota</th></tr></thead><tbody>{(preflight.tokens||[]).map((item:Obj)=><tr key={'token-'+item.user_id+'-'+item.token_id}><td className='num'>{displayQuota(item.user_id)}</td><td className='num'>{displayQuota(item.token_id)}</td><td>{item.name||item.token_name||'未关联令牌'}</td><td>{item.group||item.group_name||'—'}</td><td className='num'>{displayQuota(item.rows)}</td><td className='num'>{displayQuota(item.consume)}</td><td className='num'>{displayQuota(item.refund)}</td><td className='num'>{displayQuota(item.net)}</td></tr>)}</tbody></table>{!(preflight.tokens||[]).length&&<div className='p-4 text-center text-muted'>暂无令牌数据</div>}</div>
+    </section>
+    <section className='space-y-2'>
+     <h4 className='text-sm font-semibold'>令牌模型明细</h4>
+     <div className='overflow-auto'><table><thead><tr><th>令牌</th><th>归属分组</th><th>模型</th><th>行数</th><th>消费 quota</th><th>退款 quota</th><th>净消费 quota</th></tr></thead><tbody>{(preflight.tokens||[]).flatMap((token:Obj)=>(token.models||[]).map((model:Obj)=><tr key={'token-model-'+token.token_id+'-'+(model.group||'')+'-'+model.name}><td>{token.name||token.token_name||String(token.token_id||'未关联令牌')}</td><td>{model.group||model.group_name||token.group||token.group_name||'—'}</td><td>{model.name||'未记录模型'}</td><td className='num'>{displayQuota(model.rows)}</td><td className='num'>{displayQuota(model.consume)}</td><td className='num'>{displayQuota(model.refund)}</td><td className='num'>{displayQuota(model.net)}</td></tr>))}</tbody></table>{!(preflight.tokens||[]).some((item:Obj)=>(item.models||[]).length)&&<div className='p-4 text-center text-muted'>暂无令牌模型明细</div>}</div>
+    </section>
+    <div className='flex flex-wrap items-center justify-between gap-3 rounded border border-line p-3'>
+     <label className='flex items-start gap-2 text-sm'><input type='checkbox' checked={confirm} onChange={e=>setConfirm(e.target.checked)}/>{preflight.incomplete?'已核对覆盖缺口，明确接受仅导出已保留数据':'已核对账期、客户和金额，确认生成账单'}</label>
+     <Btn primary disabled={busy||!confirm} onClick={createBill}>确认并生成账单</Btn>
+    </div>
+   </div>
   </Panel>}
-  {job&&<Panel title='当前账单任务' extra={<Badge tone={job.state==='succeeded'?'good':job.state==='failed'?'bad':job.state==='canceled'?'warn':'neutral'}>{job.state}</Badge>}>
+  {job&&<Panel title='当前账单任务' extra={<Badge tone={job.state==='succeeded'?'good':job.state==='failed'?'bad':job.state==='voided'?'warn':job.state==='canceled'?'warn':'neutral'}>{job.state}</Badge>}>
    <div className='grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4'><div><div className='text-xs text-muted'>任务 ID</div><div className='mt-1 break-all font-mono text-xs'>{job.id}</div></div><div><div className='text-xs text-muted'>阶段</div><div className='mt-1'>{job.phase||'—'}</div></div><div><div className='text-xs text-muted'>行数</div><div className='mt-1 num'>{displayQuota(job.rows)}</div></div><div><div className='text-xs text-muted'>额度</div><div className='mt-1 num'>{displayQuota(job.quota)}</div></div></div>
    {job.error&&<div className='border-t border-rose-200 bg-rose-50 px-5 py-3 text-sm text-rose-800'>{job.error}</div>}
    {['pending','running'].includes(job.state)&&<div className='border-t border-line px-5 py-3'><Btn danger onClick={cancel} disabled={busy}>取消任务</Btn></div>}
-   {job.artifacts?.length>0&&<div className='border-t border-line p-5'><div className='mb-2 text-xs font-medium text-muted'>已发布文件（Excel 内为精确文本值，历史旧账单可能仅有 CSV）</div><div className='grid gap-2'>{job.artifacts.map((artifact:Obj)=><a key={artifact.id} href={'/api/analytics/v1/bills/'+encodeURIComponent(job.id)+'/artifacts/'+encodeURIComponent(artifact.id)} className='text-accent hover:underline'>{artifact.kind==='excel'?'下载 Excel · '+artifact.name:artifact.kind==='archive'?'下载 CSV 完整归档 · '+artifact.name:artifact.name||artifact.id}</a>)}</div></div>}
+   {job.state==='succeeded'&&job.preview_confirmed&&job.artifacts?.length>0&&<div className='border-t border-line p-5'><div className='mb-2 text-xs font-medium text-muted'>预览已确认，已发布文件</div><div className='grid gap-2'>{job.artifacts.map((artifact:Obj)=><a key={artifact.id} href={'/api/analytics/v1/bills/'+encodeURIComponent(job.id)+'/artifacts/'+encodeURIComponent(artifact.id)} className='text-accent hover:underline'>{artifact.kind==='excel'?'下载 Excel · '+artifact.name:artifact.kind==='archive'?'下载完整归档 · '+artifact.name:'下载 · '+(artifact.name||artifact.id)}</a>)}</div></div>}
+   {['succeeded','failed','canceled'].includes(job.state)&&<div className='flex flex-wrap gap-2 border-t border-line px-5 py-3'><Btn danger onClick={()=>voidBill(job.id)} disabled={busy||job.state==='voided'}>作废账单</Btn><Btn onClick={()=>deleteBill(job.id)} disabled={busy}>删除账单</Btn></div>}
   </Panel>}
   <Panel title='账单历史' extra={<Btn onClick={()=>void load()}>刷新</Btn>}><div className='overflow-auto'><table><thead><tr><th>账期</th><th>状态</th><th>行数</th><th>净消费 quota</th><th>创建时间</th><th>操作</th></tr></thead><tbody>{items.map(item=><tr key={item.id}><td>{item.scope?.start_date} — {item.scope?.end_date}</td><td>{item.state}</td><td className='num'>{displayQuota(item.rows)}</td><td className='num'>{displayQuota(item.quota)}</td><td className='num'>{item.created_at?new Date(item.created_at*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'}</td><td><Btn onClick={()=>setJob(item)}>查看 / 下载</Btn></td></tr>)}</tbody></table>{!items.length&&<div className='px-5 py-10 text-center text-muted'>暂无账单</div>}</div></Panel>
  </div>
