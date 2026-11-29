@@ -11,8 +11,16 @@ import (
 
 func (s *Server) downloadBillArtifact(w http.ResponseWriter, r *http.Request) {
 	job, ok := s.billService.Jobs.Get(r.PathValue("id"))
-	if !ok || job.State != analyticsBillStateSucceeded {
+	if !ok {
 		fail(w, http.StatusNotFound, "BILL_NOT_FOUND")
+		return
+	}
+	if !job.PreviewConfirmed {
+		fail(w, http.StatusConflict, "BILL_PREVIEW_CONFIRMATION_REQUIRED")
+		return
+	}
+	if job.State != analyticsBillStateSucceeded {
+		fail(w, http.StatusConflict, "BILL_NOT_READY")
 		return
 	}
 	artifactID := r.PathValue("artifact")
