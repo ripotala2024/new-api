@@ -73,6 +73,8 @@ func validateAnalyticsBillConfirmation(scope AnalyticsBillScope, preflight Analy
 
 func writeAnalyticsBillError(w http.ResponseWriter, err error, preflight *AnalyticsBillPreflight) {
 	switch {
+	case errors.Is(err, ErrAnalyticsBillPreviewConfirmationRequired):
+		fail(w, http.StatusConflict, "BILL_PREVIEW_CONFIRMATION_REQUIRED")
 	case errors.Is(err, ErrAnalyticsBillInvalid):
 		fail(w, http.StatusBadRequest, "INVALID_BILL")
 	case errors.Is(err, ErrAnalyticsBillBusy):
