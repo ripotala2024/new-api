@@ -17,6 +17,8 @@ git push cnb-sync analytics-site-v0.1.0
 
 上面的版本标签会生成 `analytics-site:v0.1.0`。标签应指向已经包含所需代码和 `.cnb.yml` 的提交；不要在未准备发布的特性提交上复用同一个版本标签。
 
+流水线会把同一个版本号（标签去掉 `analytics-site-` 前缀）写入程序：页面侧边栏底部和页脚显示的版本、`/api/analytics/v1/status` 返回的 `version`、容器内 `analytics-site version` 的输出都与镜像标签一致。本地或 Compose 构建未传 `--build-arg VERSION=...` 时显示 `dev`。
+
 ## PostgreSQL 健康检查与维护
 
 系统设置 → PG 健康与维护提供当前只读源的状态诊断、参数、索引及维护方案。不会修改 PG 或 K3s；停服维护执行默认关闭；使用范围、证据等级及开启方式见 [PG 健康与维护](docs/pg-health.md)。

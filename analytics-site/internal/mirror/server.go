@@ -48,6 +48,8 @@ type Options struct {
  CatchupBatch int
  CatchupIO int64
  PGMaintenance pgMaintenanceConfig
+ // Version is the build version of the executable, not an environment setting.
+ Version string
 }
 
 func envInt(name string,fallback,min,max int)(int,error){return envIntFrom(os.Getenv,name,fallback,min,max)}
@@ -448,7 +450,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if m.DataAsOf > 0 {
 		lag = time.Now().Unix() - m.DataAsOf
 	}
-	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "environment":map[string]string{"id":s.opt.Source.LocalSite,"name":s.opt.EnvironmentName}, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "customer_api":s.customerLaneStatus(m), "customer_api_available":s.authenticated(r)&&(s.selfRanking!=nil||s.logCompat!=nil), "redis": s.cache.Diagnostics(ctx), "resource": resource, "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "catchup_defaults":map[string]any{"batch_size":s.defaultCatchupBatch(),"io_bytes_per_second":s.defaultCatchupRate()}, "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "backup": map[string]any{"target": s.opt.Backup.Target, "last": s.store.LastBackup()}, "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
+	writeJSON(w, 200, map[string]any{"mode": s.opt.Mode, "version": s.opt.Version, "environment":map[string]string{"id":s.opt.Source.LocalSite,"name":s.opt.EnvironmentName}, "snapshot": Info(m), "lag_seconds": lag, "sync": s.syncer.Status(), "settings": s.syncer.Config(), "history_days": s.syncer.HistoryDays, "redis_ok": s.cache.Health(ctx), "cache": s.cache.Metrics(), "duckdb": s.store.EngineStatus(m), "customer_api":s.customerLaneStatus(m), "customer_api_available":s.authenticated(r)&&(s.selfRanking!=nil||s.logCompat!=nil), "redis": s.cache.Diagnostics(ctx), "resource": resource, "storage": s.storageInfo(m), "engine_budget_limits": s.engineBudgetLimits(), "handoff_pending": handoffPending(m), "catchup_batch_size": catchupBatch(m.DataAsOf,time.Now().Unix()), "catchup_defaults":map[string]any{"batch_size":s.defaultCatchupBatch(),"io_bytes_per_second":s.defaultCatchupRate()}, "go_heap_bytes": mem.HeapAlloc, "go_sys_bytes": mem.Sys, "io_limit_mode": "application-estimate; physical hard limit depends on host", "resource_target": "1 CPU / 1 GiB", "currency": s.currency(), "backup": map[string]any{"target": s.opt.Backup.Target, "last": s.store.LastBackup()}, "detail_text_enabled": s.opt.Source.IncludeText, "coverage_warning": "Mirror beta; source date stability, historical correction coverage and production parity not certified"})
 }
 func (s *Server) backupList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"target": s.opt.Backup.Target, "records": s.store.BackupRecords()})
@@ -957,12 +959,12 @@ func (s *Server) runWarm(ctx context.Context) {
   s.warmOne(ctx,m,warmTargetsLimit(m,false,policy.WarmDays),&rolling)
  }
 }
-func Serve(cfg config.Config,assets fs.FS)error{return serveRuntime(cfg,assets,nil)}
-func ServeManaged(assets fs.FS)error{
+func Serve(cfg config.Config,assets fs.FS)error{return serveRuntime(cfg,assets,nil,"dev")}
+func ServeManaged(assets fs.FS,version string)error{
  rc,unlock,e:=openRuntimeConfig();if e!=nil{return e};defer unlock()
- return serveRuntime(config.Config{},assets,rc)
+ return serveRuntime(config.Config{},assets,rc,version)
 }
-func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig)error{
+func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version string)error{
  get:=os.Getenv
  if rc!=nil{get=valueGetter(rc.active)}
  o,e:=readOptionsFrom(get)
@@ -1048,6 +1050,8 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig)error{
 		}
 		syncer.Pause(true)
 	}
+ // Set last: the runtime configuration path above re-reads o.
+ o.Version=version
 	s, e := NewServer(o, store, syncer, cache, assets)
 	if e != nil {
 		return e

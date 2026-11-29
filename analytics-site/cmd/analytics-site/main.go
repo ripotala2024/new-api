@@ -20,10 +20,15 @@ import (
 	"github.com/QuantumNous/new-api/analytics-site/internal/snapshot"
 )
 
+// version is injected at image build time with -ldflags "-X main.version=..."
+// so the Portal shows the same version as the image tag; local builds report dev.
+var version = "dev"
+
 func run()error{
 	runtime.GOMAXPROCS(1)
  if len(os.Args)>=2&&os.Args[1]=="config"{return mirror.RuntimeConfigCLI(os.Args[2:],os.Stdout)}
- if len(os.Args)==2&&os.Args[1]=="serve"{return mirror.ServeManaged(portalAssets())}
+ if len(os.Args)==2&&os.Args[1]=="serve"{return mirror.ServeManaged(portalAssets(),version)}
+ if len(os.Args)==2&&os.Args[1]=="version"{fmt.Println("analytics-site",version);return nil}
  // Offline tooling reads the same saved deployment overlay. Explicit smoke
  // and benchmark commands remain isolated from runtime configuration.
  if len(os.Args)>=2&&(os.Args[1]=="backup"||os.Args[1]=="bootstrap"||os.Args[1]=="check"){
@@ -41,7 +46,7 @@ func run()error{
 		ctx,cancel:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer cancel()
 		return mirror.BootstrapCLI(ctx,os.Args[2:],os.Stdout)
 	}
-	if len(os.Args)!=2{return fmt.Errorf("usage: analytics-site check|smoke|serve|rank-bench|backup|bootstrap build|verify|rebind (explicit authorized source)")}
+	if len(os.Args)!=2{return fmt.Errorf("usage: analytics-site check|smoke|serve|version|rank-bench|backup|bootstrap build|verify|rebind (explicit authorized source)")}
 	cfg,err:=config.Load();if err!=nil{return err}
 	switch os.Args[1]{
 	case "check":

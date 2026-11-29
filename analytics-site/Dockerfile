@@ -32,7 +32,11 @@ RUN go mod download && go mod verify
 COPY cmd/ cmd/
 COPY internal/ internal/
 COPY --from=web-builder /web/dist/ ./cmd/analytics-site/static/
-RUN go test -mod=readonly ./... && go build -mod=readonly -trimpath -o /analytics-site ./cmd/analytics-site
+RUN go test -mod=readonly ./...
+# Declared after the tests so a new release version reuses the cached test layer.
+# The CNB tag pipeline passes the image tag version; local builds report dev.
+ARG VERSION=dev
+RUN go build -mod=readonly -trimpath -ldflags "-X 'main.version=${VERSION}'" -o /analytics-site ./cmd/analytics-site
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata libstdc++6 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /analytics-site /usr/local/bin/analytics-site
