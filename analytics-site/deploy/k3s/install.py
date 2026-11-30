@@ -582,9 +582,37 @@ def label_docs(text, owner):
     return re.sub(r'^metadata:\n', f'metadata:\n  annotations:\n    {OWNER}: "{owner}"\n', text, flags=re.M)
 
 
+def config_access_resources(ns, name, owner):
+    access=name+'-config-access'
+    if len(access)>63:
+        fail('应用名称过长，无法生成专用配置访问身份')
+    meta=lambda: {'name':access,'namespace':ns,'annotations':{OWNER:owner}}
+    return [
+        {'apiVersion':'v1','kind':'ServiceAccount','metadata':meta(),'automountServiceAccountToken':False},
+        {'apiVersion':'rbac.authorization.k8s.io/v1','kind':'Role','metadata':meta(),'rules':[
+            {'apiGroups':[''],'resources':['configmaps'],'resourceNames':[name+'-config'],'verbs':['get','patch']},
+            {'apiGroups':[''],'resources':['pods'],'resourceNames':[name+'-0'],'verbs':['get','delete']}]},
+        {'apiVersion':'rbac.authorization.k8s.io/v1','kind':'RoleBinding','metadata':meta(),
+         'subjects':[{'kind':'ServiceAccount','name':access,'namespace':ns}],
+         'roleRef':{'apiGroup':'rbac.authorization.k8s.io','kind':'Role','name':access}}]
+
+
+def config_access_spec(name):
+    return {
+        'serviceAccountName':name+'-config-access','automountServiceAccountToken':False,
+        'containers':[{'name':'analytics','env':[
+            {'name':'ANALYTICS_KUBE_CONFIGMAP','value':name+'-config'},
+            *[{'name':'ANALYTICS_KUBE_'+key,'valueFrom':{'fieldRef':{'fieldPath':field}}} for key,field in
+              [('NAMESPACE','metadata.namespace'),('POD','metadata.name'),('POD_UID','metadata.uid')]]],
+            'volumeMounts':[{'name':'analytics-kube','mountPath':'/var/run/analytics-kube','readOnly':True}]}],
+        'volumes':[{'name':'analytics-kube','projected':{'defaultMode':292,'sources':[
+            {'serviceAccountToken':{'path':'token','expirationSeconds':3600}},
+            {'configMap':{'name':'kube-root-ca.crt','items':[{'key':'ca.crt','path':'ca.crt'}]}}]}}]}
+
+
 def app_templates(ns, name, node, host, image, pull, owner, settings_digest):
-    values = {'namespace':ns,'name':name,'headless':name+'-headless','config':name+'-config','secret':name+'-secret','node':node,'host-path':host,'image':image,'listen':':3004','port':'3004'}
-    docs = []
+    values = {'namespace':ns,'name':name,'headless':name+'-headless','config':name+'-config','secret':name+'-secret','config-access':name+'-config-access','node':node,'host-path':host,'image':image,'listen':':3004','port':'3004'}
+    docs = [json.dumps(item,ensure_ascii=False,indent=2)+'\n' for item in config_access_resources(ns,name,owner)]
     for fn in ('statefulset.yaml', 'service.yaml'):
         text = (TEMPLATES/fn).read_text()
         text = re.sub(r'(: )[^\n]+ # render:([a-z-]+)$', lambda m:m[1]+(values[m[2]] if m[2]=='port' else json.dumps(values[m[2]])), text, flags=re.M)
@@ -1041,6 +1069,7 @@ def setup(a,path):
 def resources(v):
     name=v['name']
     app=[('statefulset',name),('service',name),('service',name+'-headless')]
+    app.extend((kind,name+'-config-access') for kind in ('rolebinding','role','serviceaccount'))
     redis=[('deployment',name+'-redis'),('service',name+'-redis'),('networkpolicy',name+'-redis-ingress')] if v['redis_mode']=='bundled' else []
     settings=[('configmap',name+'-config'),('secret',name+'-secret')]
     if redis: settings.append(('secret',name+'-redis'))
@@ -1424,14 +1453,14 @@ def main(argv=None):
     if not argv:
         return interactive()
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=('setup','install','status','uninstall'))
+    parser.add_argument('action',choices=('setup','install','status','uninstall','config-access'))
     parser.add_argument('--context',required=True,help='显式选择已核对的 kubeconfig context')
     parser.add_argument('--namespace',type=label,default='newapi-master')
     parser.add_argument('--output',type=Path,required=True,help='Git 仓库外的私密配置目录')
     parser.add_argument('--wizard',action='store_true',help=argparse.SUPPRESS)
     parser.add_argument('--pg-secret',help='仅 setup：明确授权读取的专用只读 DSN Secret')
     parser.add_argument('--pg-secret-key',default='SQL_DSN')
-    parser.add_argument('--apply',action='store_true',help='显式提交 install/uninstall；默认不写集群')
+    parser.add_argument('--apply',action='store_true',help='显式提交 install/uninstall/config-access；默认不写集群')
     parser.add_argument('--prepare-local-path',action='store_true',help='install --apply：核对本机后创建新的专用 hostPath，不修改已存在的目录')
     a=parser.parse_args(argv)
     path=private_dir(a.output)
@@ -1447,6 +1476,29 @@ def main(argv=None):
     app,redis,settings=resources(v)
     name=v['name']; context=a.context; ns=a.namespace
     check_owner(context,ns,p['owner'],app+redis+settings)
+    if a.action=='config-access':
+        sts=get(context,ns,'statefulset',name)
+        spec=sts['spec']['template']['spec']
+        containers=[c for c in spec.get('containers',[]) if c['name']=='analytics']
+        if sts['spec'].get('replicas',1)!=1 or len(containers)!=1 or not any(x.get('configMapRef',{}).get('name')==name+'-config' for x in containers[0].get('envFrom',[])):
+            fail('工作负载不是预期单实例分析站或 ConfigMap 引用不一致')
+        if spec.get('serviceAccountName','default') not in ('default','',name+'-config-access'):
+            fail('已配置其他 ServiceAccount，请人工核对，拒绝覆盖')
+        desired=config_access_spec(name)
+        patch={'metadata':{'resourceVersion':sts['metadata']['resourceVersion']},'spec':{'template':{'spec':desired}}}
+        objects=json.dumps({'apiVersion':'v1','kind':'List','items':config_access_resources(ns,name,p['owner'])})
+        if not a.apply:
+            print('预览：仅补充专用 ServiceAccount/Role/RoleBinding 和本 StatefulSet Pod 模板；不会覆盖 ConfigMap/Secret/镜像。加 --apply 后将滚动重建分析站。')
+            return
+        print('请先暂停分析站同步，等待账单、备份及维护任务结束；本操作会正常重建分析站。')
+        if ask('输入 CONFIG-ACCESS 确认')!='CONFIG-ACCESS': fail('确认不匹配，未写入集群')
+        flags=('apply','--server-side','--field-manager=analytics-site-config-access','--request-timeout=30s')
+        run(context,ns,*flags,'--dry-run=server','-f','-',stdin=objects,description='检查专用授权')
+        run(context,ns,'patch','statefulset',name,'--type=strategic','--patch',json.dumps(patch),'--dry-run=server','--request-timeout=30s',description='检查 Pod 授权模板')
+        print(run(context,ns,*flags,'-f','-',stdin=objects,description='提交专用授权'),end='')
+        print(run(context,ns,'patch','statefulset',name,'--type=strategic','--patch',json.dumps(patch),'--request-timeout=30s',description='提交 Pod 授权模板'),end='')
+        print('授权已提交；等待 StatefulSet 正常滚动重建，再在 Portal 系统设置核对连接。')
+        return
     if a.action=='status':
         print(f'分析站镜像版本（本地配置）：{image_version(v["image"])}')
         for kind,item in app+redis:
@@ -1454,6 +1506,64 @@ def main(argv=None):
         print(run(context,ns,'get','pods','-l','app='+name,'-o','wide',description='检查分析站 Pod'),end='')
         return
     if a.action=='install':
+        # Do not silently replay stale local installer defaults over Portal changes.
+        live=get(context,ns,'configmap',name+'-config',missing=True)
+        if live and live.get('metadata',{}).get('annotations',{}).get('analytics-site/config-history-v1'):
+            local=private_read(path/'settings.yaml').decode()
+            local_data={}
+            for key,value in re.findall(r'(?m)^  (ANALYTICS_[A-Z0-9_]+): (.+) fail('有未生成 YAML 的设置草稿，请先在分步设置中生成部署文件')
+        if v['host']!=HOST_PATH: fail('当前数据路径不是固定 hostPath；请先完成单写者存储迁移')
+        for filename in FILES:
+            if digest(private_read(path/filename))!=p['checksums'][filename]: fail('部署文件改动，请重新运行 setup 生成')
+    if not a.apply:
+        print(f'未写入集群：{a.action} {context}/{ns}/{name}；核对后加 --apply。')
+        return
+    print(f'操作目标：{context}/{ns}/{name}')
+    if a.action=='install':
+        print(f'待部署的分析站镜像版本：{image_version(v["image"])}')
+        print('分析站将使用固定 NodePort 32004；先确认端口未占用且节点防火墙只允许管理网段。')
+        confirmation='APPLY'
+    else:
+        print('卸载前请暂停分析站并等待所有任务结束。')
+        confirmation='UNINSTALL'
+    if ask(f'输入 {confirmation} 确认')!=confirmation:
+        fail('确认不匹配，未写入集群')
+    if a.action=='install':
+        if a.prepare_local_path: prepare_host(context,ns,v)
+        flags=('apply','--server-side','--field-manager=analytics-site-installer','--request-timeout=30s')
+        for filename in FILES:
+            if filename=='redis-rendered.yaml' and not redis: continue
+            run(context,ns,*flags,'--dry-run=server','-f',str(path/filename),description='检查 '+filename)
+        for filename in FILES:
+            if filename=='redis-rendered.yaml' and not redis: continue
+            print(run(context,ns,*flags,'-f',str(path/filename),description='提交 '+filename),end='')
+            if filename=='redis-rendered.yaml':
+                print(run(context,ns,'rollout','status','deployment/'+name+'-redis','--timeout=120s',description='等待独立 Redis'),end='')
+        print('资源已提交。分析站保持首次暂停；请用 status 检查，并确认快照和只读来源后再接流。空仓库未就绪时先使用 Pod port-forward。')
+        return
+    # 先等待单写者退出，再移除其他服务。永远不删除 namespace、配置、凭据或数据卷。
+    for kind,item in app+redis:
+        print(run(context,ns,'delete',kind,item,'--ignore-not-found','--cascade=foreground','--wait=true','--timeout=120s',description='卸载本安装资源'),end='')
+    print('已卸载归属本安装的工作负载和服务。保留 ConfigMap、Secrets、宿主数据与外部依赖。')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (EOFError, KeyboardInterrupt):
+        sys.exit('已取消；若提交过部分资源，先运行 status 核对。')
+    except ConfigError as e:
+        sys.exit(str(e))
+    except ValueError:
+        # JSON、URL、数字解析异常可能含输入值，不原样输出。
+        sys.exit('配置或集群响应格式错误')
+    except (OSError, KeyError, TypeError):
+        sys.exit('无法读取所需文件或集群字段；请核对权限、路径及本机工具。')
+,local.split('---',1)[0]):
+                try: local_data[key]=json.JSONDecoder().raw_decode(value)[0]
+                except ValueError: pass
+            if not local_data or any(live.get('data',{}).get(key)!=value for key,value in local_data.items()):
+                fail('线上 ConfigMap 已由 Portal 修改，与本地安装文件存在差异；拒绝覆盖。只需补权限请使用 config-access，版本升级请使用 Kuboard。')
         if (path/'draft.json').exists(): fail('有未生成 YAML 的设置草稿，请先在分步设置中生成部署文件')
         if v['host']!=HOST_PATH: fail('当前数据路径不是固定 hostPath；请先完成单写者存储迁移')
         for filename in FILES:

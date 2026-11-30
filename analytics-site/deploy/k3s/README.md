@@ -55,3 +55,6 @@
 - **卸载**：先停止使用分析站、暂停同步并等待任务结束。选 **「卸载（保留数据和凭据）」**，核对目标后输入 **`UNINSTALL`**。卸载保留宿主数据、配置、凭据、New API、PG、已有 Redis 和 OSS 数据。
 
 若是从 Docker Compose 或其他机器迁移旧数据：**不要把旧卷直接交给新 Pod**。先在镜像环境按仓库内的[备份与恢复文档](../../docs/backup.md)验证来源；即使仍是同一个库，从 NodePort 换到 Service DNS 也可能改变来源绑定。保留原卷和原主密钥。
+
+### K3s 在线配置
+新版安装自动生成本应用的专用 ServiceAccount、Role、RoleBinding（仅本 ConfigMap get/patch、本 StatefulSet 的 0 号 Pod get/delete），投射轮换 token 和集群 CA；不授权 Secret、StatefulSet 写、其他 Pod 或 namespace。手工 Kuboard 部署先提交 `config-access.yaml` 并核对所有名称/namespace，再提交新版 StatefulSet。原有安装配置目录可直接执行 `./install.sh config-access --context <原context> --namespace <原namespace> --output <原配置目录> --apply`，会检查归属、预检授权与模板，再正常滚动重建；不重写 ConfigMap、Secret、镜像、数据目录。执行前须人工暂停同步并等待任务结束。默认不执行集群写入。再次 install 如检测到 Portal 改过的 ConfigMap 与本地文件不一致，会拒绝覆盖；日常镜像升级仍用 Kuboard。卸载移除专用 RBAC，保留配置及数据。
