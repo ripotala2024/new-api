@@ -114,6 +114,19 @@ class InstallationTest(unittest.TestCase):
             self.assertEqual(deletes[0][1:3],['statefulset','analytics-site'])
             self.assertTrue(all(v[1] not in ('secret','configmap','namespace','pvc') for v in deletes))
 
+    def test_config_access_is_name_scoped(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        items=helpers['config_access_resources']('test-ns','custom-app','fixture-owner')
+        self.assertEqual([o['kind'] for o in items],['ServiceAccount','Role','RoleBinding'])
+        self.assertEqual(items[1]['rules'],[
+            {'apiGroups':[''],'resources':['configmaps'],'resourceNames':['custom-app-config'],'verbs':['get','patch']},
+            {'apiGroups':[''],'resources':['pods'],'resourceNames':['custom-app-0'],'verbs':['get','delete']}])
+        spec=helpers['config_access_spec']('custom-app')
+        self.assertEqual(spec['serviceAccountName'],'custom-app-config-access')
+        self.assertFalse(spec['automountServiceAccountToken'])
+        self.assertNotIn('image',spec['containers'][0])
+        self.assertEqual(spec['volumes'][0]['projected']['sources'][0]['serviceAccountToken']['expirationSeconds'],3600)
+
     def test_discover_and_reuse_redis_without_touching_used_database(self):
         helpers=runpy.run_path(str(BASE/'install.py'))
         fn=helpers['shared_redis_settings']; env=fn.__globals__

@@ -58,3 +58,6 @@
 
 ### K3s 在线配置
 新版安装自动生成本应用的专用 ServiceAccount、Role、RoleBinding（仅本 ConfigMap get/patch、本 StatefulSet 的 0 号 Pod get/delete），投射轮换 token 和集群 CA；不授权 Secret、StatefulSet 写、其他 Pod 或 namespace。手工 Kuboard 部署先提交 `config-access.yaml` 并核对所有名称/namespace，再提交新版 StatefulSet。原有安装配置目录可直接执行 `./install.sh config-access --context <原context> --namespace <原namespace> --output <原配置目录> --apply`，会检查归属、预检授权与模板，再正常滚动重建；不重写 ConfigMap、Secret、镜像、数据目录。执行前须人工暂停同步并等待任务结束。默认不执行集群写入。再次 install 如检测到 Portal 改过的 ConfigMap 与本地文件不一致，会拒绝覆盖；日常镜像升级仍用 Kuboard。卸载移除专用 RBAC，保留配置及数据。
+
+### 分发包
+从当前版本的 Git 分支或 Tag 下载 `analytics-site/deploy/k3s-install.zip`，解压后进入 `k3s/` 执行 `./install.sh`。包内只含固定白名单模板与工具，不包含真实配置、kubeconfig 或凭据。修改部署脚本后在仓库根目录运行 `python3 analytics-site/deploy/package-k3s.py`，将 ZIP 与源码一起提交；`--check` 校验包与当前源码逐字节一致。

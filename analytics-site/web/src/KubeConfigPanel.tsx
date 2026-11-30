@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react'
 type Obj=Record<string,any>
 const inputClass='w-full rounded-lg border border-line bg-white px-3 py-2 text-sm disabled:bg-slate-50'
-export default function KubeConfigPanel({api,post,reportError,toast,Panel,Btn,Badge,Modal,status,disabled,reloadRuntime}:any){
+export default function KubeConfigPanel({api,post,reportError,toast,Panel,Btn,Badge,Modal,status,disabled}:any){
  const [view,setView]=useState<Obj|null>(null),[draft,setDraft]=useState<Record<string,string>>({}),[busy,setBusy]=useState(false)
  const [preview,setPreview]=useState<Obj|null>(null),[restart,setRestart]=useState(false),[expanded,setExpanded]=useState(false)
  const [group,setGroup]=useState('all'),[restartAccepted,setRestartAccepted]=useState(false)

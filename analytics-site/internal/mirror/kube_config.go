@@ -52,7 +52,7 @@ type kubeEdit struct{
 }
 func newKubeConfigClient()(*kubeConfigClient,error){
  name:=os.Getenv("ANALYTICS_KUBE_CONFIGMAP")
- if name==""{return nil,nil}
+ if name==""{if os.Getenv("KUBERNETES_SERVICE_HOST")!=""{return nil,errors.New("K3s 专用配置权限尚未安装")};return nil,nil}
  ns,pod,uid:=os.Getenv("ANALYTICS_KUBE_NAMESPACE"),os.Getenv("ANALYTICS_KUBE_POD"),os.Getenv("ANALYTICS_KUBE_POD_UID")
  if !kubeNamePattern.MatchString(ns)||!kubeNamePattern.MatchString(name)||!kubeNamePattern.MatchString(pod)||!strings.HasSuffix(name,"-config")||pod!=strings.TrimSuffix(name,"-config")+"-0"||uid==""{return nil,errors.New("invalid K3s application identity")}
  ca,e:=os.ReadFile(kubeTokenDir+"/ca.crt");if e!=nil{return nil,errors.New("K3s CA unavailable")}
@@ -71,7 +71,7 @@ func(k *kubeConfigClient) call(ctx context.Context,method,path,contentType strin
  if contentType!=""{req.Header.Set("Content-Type",contentType)}
  resp,e:=k.http.Do(req);if e!=nil{return errors.New("K3S_API_UNAVAILABLE")}
  defer resp.Body.Close()
- if resp.StatusCode==409||resp.StatusCode==422{return errKubeConflict}
+ if resp.StatusCode==409{return errKubeConflict}
  if resp.StatusCode==401||resp.StatusCode==403{return errors.New("K3S_RBAC_DENIED")}
  if resp.StatusCode<200||resp.StatusCode>=300{return fmt.Errorf("K3S_API_HTTP_%d",resp.StatusCode)}
  if out==nil{return nil}
@@ -154,14 +154,15 @@ func(k *kubeConfigClient) patch(ctx context.Context,m kubeConfigMap,change kubeC
 }
 func(s *Server) kubeView(m kubeConfigMap)map[string]any{
  c:=s.opt.Runtime
- h,_:=kubeHistory(m)
+ h,herr:=kubeHistory(m)
+ if herr!=nil{h=nil}
  locks:=kubeLocks(m.Data[kubeLockKey])
  fields:=[]map[string]any{}
  pending:=false
  for _,f:=range runtimeFields(){
   v,ok:=m.Data[f.Key];if !ok||!kubeEditable(f.Key)||f.Secret{continue}
   active:=c.active[f.Key];_,override:=c.state.Current.Values[f.Key]
-  fieldPending:=locks[f.Key]&&active!=v||c.locked[f.Key]!=locks[f.Key]&&runtimeEditable(f)
+  fieldPending:=c.base[f.Key]!=v||locks[f.Key]&&active!=v||c.locked[f.Key]!=locks[f.Key]&&runtimeEditable(f)
   pending=pending||fieldPending||c.base[f.Key]!=v
   fields=append(fields,map[string]any{"field":f,"value":v,"active":active,"portal_override":override&&!c.locked[f.Key],"locked":locks[f.Key],"pending":fieldPending,"editable":!m.Immutable})
  }
@@ -184,8 +185,9 @@ func(s *Server) kubeConfigEdit(w http.ResponseWriter,r *http.Request){
  m,e:=s.kube.get(r.Context());if e!=nil{runtimeHTTPError(w,e);return}
  change,e:=kubeCandidate(m,req,c.fields);if e!=nil{runtimeHTTPError(w,e);return}
  base:=cloneValues(c.base)
- for k,v:=range m.Data{if f,ok:=c.fields[k];ok&&!f.Secret{base[k]=v}}
+ for k,v:=range m.Data{if f,ok:=c.fields[k];ok&&!f.Secret{if v==""&&f.Default!=""{v=f.Default};base[k]=v}}
  for k,v:=range change.After{base[k]=v}
+ for k:=range kubeLocks(base[kubeLockKey]){if _,ok:=c.fields[k];!ok{runtimeHTTPError(w,errors.New("K3S_LOCK_INVALID"));return}}
  locks:=kubeLocks(base[kubeLockKey])
  desired:=cloneValues(base)
  for k,v:=range c.state.Current.Values{
@@ -193,6 +195,8 @@ func(s *Server) kubeConfigEdit(w http.ResponseWriter,r *http.Request){
   if runtimeEditable(f)&&!locks[k]&&(sharedCustomerAPIKey(k)==""||!locks[sharedCustomerAPIKey(k)]){desired[k]=v}
  }
  if _,_,e=s.validateRuntimeCandidate(desired);e!=nil{runtimeHTTPError(w,e);return}
+ // Never use ConfigMap edits to bypass explicit source/backup validation.
+ if len(runtimeRequiredTests(c.active,desired))>0{runtimeHTTPError(w,errors.New("K3S_PENDING_CONNECTION_CHANGE"));return}
  if !req.Confirm{writeJSON(w,200,map[string]any{"change":change,"restart_required":true});return}
  st:=s.syncer.Status()
  if st.Running||st.PGMaintenanceHold||st.Checkpoint!=nil||s.activationBlocked(){fail(w,409,"SYNC_BUSY");return}

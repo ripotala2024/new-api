@@ -139,7 +139,7 @@ func runtimeHTTPError(w http.ResponseWriter,e error){
  msg:=e.Error()
  status:=400
  switch{
- case msg=="CONFIG_REVISION_CONFLICT"||msg=="CONFIG_RESTART_REQUIRED"||msg=="CONFIG_SOURCE_REBIND_REQUIRED"||errors.Is(e,errBulkBusy):status=409
+ case errors.Is(e,errKubeConflict)||msg=="CONFIG_REVISION_CONFLICT"||msg=="CONFIG_RESTART_REQUIRED"||msg=="CONFIG_SOURCE_REBIND_REQUIRED"||errors.Is(e,errBulkBusy):status=409
  case strings.Contains(msg,"persist failed"):status=500
  }
  // All callers supply fixed messages or registered field names. Never
