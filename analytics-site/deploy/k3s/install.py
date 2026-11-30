@@ -609,10 +609,10 @@ SETUP_STEPS = (
     ('oss_credentials','OSS 访问凭据'), ('admin','管理员密码和加密主密钥'),
     ('customer_api','对客 API 开关、鉴权地址和覆盖起点'), ('pg_maintenance','PG 停服维护开关'),
     ('http_debug','管理入口：HTTPS / 内网 HTTP 调试（可选）'),
-    ('sync_policy','同步启动、首次范围和 I/O 预算（可选）'), ('billing_display','账单显示单位和汇率（可选）'),
+    ('sync_policy','同步启动、首次范围和 I/O 预算（可选）'), ('cache_policy','缓存与自动预热（可选）'), ('billing_display','账单显示单位和汇率（可选）'),
 )
 
-OPTIONAL_SETUP_STEPS={'http_debug','sync_policy','billing_display'}
+OPTIONAL_SETUP_STEPS={'http_debug','sync_policy','cache_policy','billing_display'}
 
 
 class SetupSession:
@@ -633,6 +633,9 @@ class SetupSession:
             # 已部署的旧配置默认保持原来的关闭状态，不因升级打开新入口。
             self.values.setdefault('customer_api',False)
             self.values.setdefault('pg_maintenance',False)
+            # Existing installations keep the previous opt-in policy.
+            self.values.setdefault('auto_warm',False)
+            self.values.setdefault('history_cache_ttl',604800)
         self.hints=None
         if self.draft.exists() or self.draft.is_symlink():
             blob=json.loads(private_read(self.draft))
@@ -892,6 +895,18 @@ class SetupSession:
             fail('首次同步天数须在 1–365，I/O 预算须在 1–1000000000 B/s')
         old.update(start_paused=start=='paused',initial_days=initial,io_bytes_per_second=pace)
 
+    def edit_cache_policy(self):
+        old=self.values
+        selected=choose('自动缓存预热（暂停同步期间也可执行）',[('yes','开启'),('no','关闭，仅手动预热')],int(not old.get('auto_warm',not self.previous)))
+        if selected is None: fail('未修改预热策略')
+        days=int(ask('自动预热完整自然日天数（0–365）',str(old.get('warm_days',60))))
+        history=int(ask('历史结果缓存有效期（秒）',str(old.get('history_cache_ttl',2592000))))
+        rolling=int(ask('滚动窗口缓存有效期（秒）',str(old.get('rolling_cache_ttl',600))))
+        personal=int(ask('个人排行缓存有效期（秒）',str(old.get('self_cache_ttl',300))))
+        if not 0<=days<=365 or not 60<=history<=2592000 or not 30<=rolling<=86400 or not 30<=personal<=86400:
+            fail('预热天数或缓存 TTL 超出范围，请检查输入')
+        old.update(auto_warm=selected=='yes',warm_days=days,history_cache_ttl=history,rolling_cache_ttl=rolling,self_cache_ttl=personal)
+
     def edit_billing_display(self):
         old=self.values
         unit=ask('每美元折合的原始 quota（仅显示和导出）',old.get('quota_per_unit','500000'))
@@ -933,7 +948,9 @@ class SetupSession:
         for key,value in {'LOCAL_SITE':site,'ENVIRONMENT_NAME':display,'CUSTOMER_API_ENABLED':'1' if api_enabled else '0','PG_MAINTENANCE_ENABLED':'1' if pg_enabled else '0'}.items():
             config=config_value(config,'ANALYTICS_'+key,value)
         config_overrides={'start_paused':'START_PAUSED','initial_days':'INITIAL_DAYS','io_bytes_per_second':'IO_BYTES_PER_SEC',
-                          'quota_per_unit':'QUOTA_PER_UNIT','currency_rate':'CURRENCY_RATE'}
+                          'quota_per_unit':'QUOTA_PER_UNIT','currency_rate':'CURRENCY_RATE',
+                          'auto_warm':'AUTO_WARM_ENABLED','warm_days':'HISTORY_WARM_DAYS','history_cache_ttl':'HISTORY_CACHE_TTL_SECONDS',
+                          'rolling_cache_ttl':'ROLLING_CACHE_TTL_SECONDS','self_cache_ttl':'SELF_CACHE_TTL_SECONDS'}
         for key,var in config_overrides.items():
             if key in vals:
                 value=vals[key]
@@ -978,6 +995,7 @@ class SetupSession:
             for key,title in SETUP_STEPS:
                 state='已保存' if key in self.completed else '使用默认值' if key in OPTIONAL_SETUP_STEPS else '未设置'
                 if key=='oss_credentials' and self.values.get('backup')=='none': state='不适用（OSS 关闭）'
+                if key=='cache_policy': state='自动预热开启' if self.values.get('auto_warm',not self.previous) else '自动预热关闭'
                 if key=='http_debug': state='内网 HTTP 调试' if self.values.get('http_debug') else 'HTTPS / Secure Cookie'
                 options.append((key,f'[{state}] {title}'))
             options.extend([('generate','生成部署 YAML（不应用到集群）'),('back','返回主菜单，保留草稿')])
@@ -1221,6 +1239,7 @@ def show_menu_status(target):
     http='内网 HTTP 调试' if values.get('http_debug') else 'HTTPS / Secure Cookie'
     print(f'  部署环境：{mode}    对客 API：{api}    PG 写维护：{maintain}')
     print(f'  管理入口（本地配置）：{http}')
+    print('  自动预热：'+('开启' if values.get('auto_warm',True) else '关闭')+f' · 历史 {values.get("warm_days",60)} 天 · 历史 TTL {values.get("history_cache_ttl",2592000)} 秒（Portal 可覆盖）')
 
 
 def selected_local_values(target):

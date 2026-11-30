@@ -54,7 +54,7 @@ func runtimeFields()[]runtimeField{
   t("REDIS_NAMESPACE","cache","Redis 命名空间","","restart",false,"独立命名空间，避免跨站缓存冲突。"),
   b("AUTO_WARM_ENABLED","cache","自动预热","1","hot"),
   n("HISTORY_WARM_DAYS","cache","完整自然日预热天数","60","hot",0,365),
-  n("HISTORY_CACHE_TTL_SECONDS","cache","固定历史缓存 TTL（秒）","604800","hot",60,2592000),
+  n("HISTORY_CACHE_TTL_SECONDS","cache","固定历史缓存 TTL（秒）","2592000","hot",60,2592000),
   n("ROLLING_CACHE_TTL_SECONDS","cache","滚动窗口缓存 TTL（秒）","600","hot",30,86400),
   n("SELF_CACHE_TTL_SECONDS","cache","个人排行缓存 TTL（秒）","300","hot",30,86400),
   f("BACKUP_TARGET","backup","备份存储类型","none","restart","choice",false,0,0,[]string{"none","local","s3"},"COS、阿里云 OSS 均使用 S3 兼容方式，无需新增变量。"),

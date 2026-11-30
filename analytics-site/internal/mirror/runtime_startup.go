@@ -15,12 +15,12 @@ import (
 )
 
 type runtimeCachePolicy struct{AutoWarm bool;WarmDays,HistoryTTL,RollingTTL,SelfTTL int}
-func defaultRuntimeCachePolicy()runtimeCachePolicy{return runtimeCachePolicy{true,60,604800,600,300}}
+func defaultRuntimeCachePolicy()runtimeCachePolicy{return runtimeCachePolicy{true,60,2592000,600,300}}
 func readRuntimeCachePolicy(get func(string)string)(p runtimeCachePolicy,err error){
  p=defaultRuntimeCachePolicy()
  raw:=get("ANALYTICS_AUTO_WARM_ENABLED");if raw!=""&&raw!="0"&&raw!="1"{return p,errors.New("invalid ANALYTICS_AUTO_WARM_ENABLED")};p.AutoWarm=raw!="0"
  p.WarmDays,err=envIntFrom(get,"ANALYTICS_HISTORY_WARM_DAYS",60,0,365);if err!=nil{return}
- p.HistoryTTL,err=envIntFrom(get,"ANALYTICS_HISTORY_CACHE_TTL_SECONDS",604800,60,2592000);if err!=nil{return}
+ p.HistoryTTL,err=envIntFrom(get,"ANALYTICS_HISTORY_CACHE_TTL_SECONDS",2592000,60,2592000);if err!=nil{return}
  p.RollingTTL,err=envIntFrom(get,"ANALYTICS_ROLLING_CACHE_TTL_SECONDS",600,30,86400);if err!=nil{return}
  p.SelfTTL,err=envIntFrom(get,"ANALYTICS_SELF_CACHE_TTL_SECONDS",300,30,86400);return
 }

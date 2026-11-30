@@ -12,7 +12,7 @@ export const queryJobErrors:Obj={
  QUERY_INTERRUPTED:'DuckDB 计算已中断',QUERY_RESULT_LIMIT:'查询结果超过响应大小预算',
  QUERY_EXECUTION_FAILED:'查询执行失败，请检查任务阶段及服务诊断',
  PARQUET_MISMATCH:'预聚合文件逐字段校验不一致，未发布',
- INVALID_QUERY_JOB:'无效的后台计算请求'
+ DAILY_WARM_ACTIVE:'已有自然日预热任务，请先完成或停止',DAILY_WARM_CHANGED:'预热任务状态已改变，请刷新',REDIS_CACHE_WRITE_FAILED:'Redis 缓存读取或写入失败，请检查连接及容量',SNAPSHOT_CHANGED:'快照已更新，等待重新检查',SYNC_BUSY:'同步或维护任务执行中',WINDOW_NOT_COVERED:'所选日期不再处于快照覆盖范围',INVALID_QUERY_JOB:'无效的后台计算请求'
 }
 const phases:Obj={waiting:'等待后台任务执行',cache:'检查快照及结果缓存',maintenance:'等待历史导入安全结束',engine_wait:'等待 DuckDB 计算资源',engine:'准备分析引擎',prepare:'准备日级状态与边界数据',rank_partition:'流式分桶历史状态',rank_buckets:'逐桶精确统计',rank_merge:'合并全局排行',log_count:'逐日精确统计日志总数',aggregate:'合并金额、Token 和计数',requests:'精确合并请求身份与错误码',latency:'计算精确耗时分布和分位数',recent:'计算最近 60 秒 RPM / TPM',ranking:'计算分类排行',restore_connect:'连接对象存储',restore_stream:'流式校验解包',restore_verify:'校验恢复目录',restore_bind:'校验源身份并准备恢复',self_identity:'逐日检查原始请求 ID',rebuild:'逐日补建预聚合',warm:'预热统计与五维排行',done:'已完成'}
 const states:Obj={queued:'排队中',running:'计算中',canceling:'正在取消',canceled:'已取消',success:'已完成',failed:'失败'}
@@ -61,9 +61,12 @@ export function JobProgress({job,onCancel}:{job:Obj;onCancel:()=>void}){
  </section>
 }
 export default function QueryMaintenance({status,api,post,reload,reportError,toast,Panel,Btn,Badge}:any){
- const [view,setView]=useState<Obj|null>(null),[busy,setBusy]=useState(false),[preset,setPreset]=useState('30d')
+ const [view,setView]=useState<Obj|null>(null),[busy,setBusy]=useState(false),[preset,setPreset]=useState('30d'),[dailyOverview,setDailyOverview]=useState(true),[dailyRanking,setDailyRanking]=useState(true)
  async function load(){try{setView(await api('/preaggregates'))}catch(e:any){reportError(e.message)}}
  useEffect(()=>{load();const timer=setInterval(load,5000);return()=>clearInterval(timer)},[])
+ const daily=view?.daily_warm||{},policy=view?.warm_policy||{},auto=view?.auto_warm||{}
+ const dailyActive=['waiting','running','paused'].includes(daily.state),dailyRows:Obj[]=view?.daily_hot||[]
+ const dailyStates:Obj={waiting:'等待资源 / 自动续跑',running:'执行中',paused:'已暂停',success:'已完成',failed:'部分失败',canceled:'已停止'}
  const coverage=view?.coverage||{},jobs:Obj[]=(view?.jobs||[]).slice().sort((a:Obj,b:Obj)=>b.started-a.started)
  const sync=status?.sync||{},canRebuild=sync.paused&&!sync.running&&!sync.bulk_checkpoint
  async function act(path:string,body:Obj,message:string){
@@ -82,7 +85,23 @@ export default function QueryMaintenance({status,api,post,reload,reportError,toa
   <Panel title="热点窗口缓存" extra={<div className="flex items-center gap-2"><select aria-label="预热时间范围" className="rounded-lg border border-line p-2 text-sm" value={preset} onChange={e=>setPreset(e.target.value)}>{presets.map(([k,v])=><option key={k} value={k}>{v}</option>)}</select><Btn primary disabled={busy||sync.running||!!sync.bulk_checkpoint||!view?.snapshot?.snapshot_id} onClick={()=>act('/admin/preaggregates/warm',{preset},'已提交缓存预热任务')}>立即预热</Btn></div>}>
    <div className="overflow-auto"><table><thead><tr><th>时间窗口</th><th>经营总览</th><th>五维排行（首页50条）</th></tr></thead><tbody>{(view?.hot||[]).map((r:Obj)=><tr key={r.preset}><td>{presets.find(p=>p[0]===r.preset)?.[1]||r.preset}</td><td>{cacheBadge(r.overview)}</td><td>{cacheBadge(r.ranking)}</td></tr>)}</tbody></table></div><p className="px-5 py-4 text-xs leading-6 text-muted">仅查询当前快照、无筛选条件的 Redis Key 是否存在；不同筛选条件需要独立计算。完整历史窗口按文件指纹复用；历史与滚动缓存有效期可在配置中心设置。总览显示的是历史统计缓存，RPM / TPM 由当前快照单独计算。当天同步不会使未变更历史失效。自动与手动预热均为低优先级：交互查询或维护任务到来时取消预热，已完成的缓存保留；空闲后可再次手动预热。</p>
   </Panel>
-  <Panel title="完整自然日 · 自动预热"><div className="px-5 py-3 text-sm text-muted">历史导入完成后低优先级自动补热；未变化的历史无需重复计算。<b className="ml-2">总览 {(view?.daily_hot||[]).filter((v:Obj)=>v.overview===true).length} / {(view?.daily_hot||[]).length} · 排行 {(view?.daily_hot||[]).filter((v:Obj)=>v.ranking===true).length} / {(view?.daily_hot||[]).length}</b></div><div className="max-h-72 overflow-auto"><table><thead><tr><th>日期</th><th>经营总览</th><th>五维排行</th></tr></thead><tbody>{(view?.daily_hot||[]).map((r:Obj)=><tr key={r.preset}><td>{r.preset}</td><td>{cacheBadge(r.overview)}</td><td>{cacheBadge(r.ranking)}</td></tr>)}</tbody></table></div></Panel>
+  <Panel title="完整自然日缓存" extra={<Badge tone={policy.auto_enabled?'good':'warn'}>{policy.auto_enabled?'自动预热开启':'自动预热关闭'}</Badge>}>
+   <div className="p-5 space-y-3">
+    <p className="text-sm text-muted">总览 <b>{dailyRows.filter(v=>v.overview===true).length} / {dailyRows.length}</b> · 五维排行 <b>{dailyRows.filter(v=>v.ranking===true).length} / {dailyRows.length}</b>。自动预热最近 {policy.days??'—'} 天；手动补热覆盖全部完整历史日期，不受自动开关及天数限制。</p>
+    <p className="text-xs text-muted">自动预热：{!policy.auto_enabled?'已关闭':policy.blocked_reason?queryJobErrors[policy.blocked_reason]||policy.blocked_reason:auto.state==='running'?'正在计算':auto.state==='failed'?'上次失败':auto.state==='waiting'?'等待让行结束':'空闲检查'} {auto.target||''} {auto.error?queryJobErrors[auto.error]||auto.error:''} {auto.updated?date(auto.updated):''}。策略在「系统设置 → 缓存与预热」修改。</p>
+    <div className="flex flex-wrap items-center gap-3">
+     <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={dailyOverview} disabled={dailyActive} onChange={e=>setDailyOverview(e.target.checked)}/>经营总览</label>
+     <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={dailyRanking} disabled={dailyActive} onChange={e=>setDailyRanking(e.target.checked)}/>五维排行</label>
+     <Btn primary disabled={busy||dailyActive||!dailyRows.length||!dailyOverview&&!dailyRanking||!!sync.bulk_checkpoint} onClick={()=>act('/admin/preaggregates/daily-warm',{overview:dailyOverview,ranking:dailyRanking},'已提交全部缺失日期预热')}>预热全部缺失日期</Btn>
+    </div>
+    {daily.id&&<div className="rounded-lg border border-line p-3 space-y-2" data-testid="daily-warm-progress"><div className="flex items-center justify-between gap-2"><b>自然日预热 · {dailyStates[daily.state]||daily.state}</b><span className="text-sm tabular-nums">{Number(daily.done||0)+Number(daily.failed||0)} / {daily.total}</span></div>
+     <div className="h-2 rounded bg-slate-100 overflow-hidden"><div className="h-full bg-teal-600" style={{width:(daily.total?100*(daily.done+daily.failed)/daily.total:100)+'%'}}/></div>
+     <p className="text-xs text-muted">当前 {daily.date||'—'} · {daily.shape==='statistics-history'?'经营总览':daily.shape?'五维排行':'—'} · 已完成 {daily.done}（已有缓存 {daily.skipped}） · 失败 {daily.failed} {daily.error?' · '+(queryJobErrors[daily.error]||daily.error):''}</p>
+     {dailyActive&&<div className="flex gap-2"><Btn disabled={busy} onClick={()=>act('/admin/preaggregates/daily-warm/control',{id:daily.id,action:daily.state==='paused'?'resume':'pause'},'已更新预热状态')}>{daily.state==='paused'?'继续':'暂停'}</Btn><Btn danger disabled={busy} onClick={()=>act('/admin/preaggregates/daily-warm/control',{id:daily.id,action:'stop'},'已停止预热')}>停止任务</Btn></div>}
+    </div>}
+   </div>
+   <div className="max-h-72 overflow-auto"><table><thead><tr><th>日期</th><th>经营总览</th><th>五维排行</th></tr></thead><tbody>{dailyRows.map((r:Obj)=><tr key={r.preset}><td>{r.preset}</td><td>{cacheBadge(r.overview)}</td><td>{cacheBadge(r.ranking)}</td></tr>)}</tbody></table></div>
+  </Panel>
   <Panel title="后台任务" extra={<span className="text-xs text-muted">最多4个活动任务 · 单计算队列</span>}>
    <div className="overflow-auto"><table><thead><tr><th>任务</th><th>状态</th><th>阶段</th><th>等待者</th><th>开始</th><th>结果 / 操作</th></tr></thead><tbody>{jobs.map(j=><tr key={j.id}><td>{operations[j.operation]||j.operation}</td><td><Badge tone={j.state==='success'?'good':j.state==='failed'?'bad':'neutral'}>{states[j.state]||j.state}</Badge></td><td>{phases[j.phase]||j.phase}{j.total>0?' '+j.done+' / '+j.total:''}</td><td>{['statistics','rankings','ranking','log-count','self-ranking','self-identity'].includes(j.operation)?j.waiters??0:'管理任务'}</td><td>{date(j.started)}</td><td>{active(j)?<Btn danger disabled={j.state==='canceling'||busy} onClick={()=>{if(window.confirm('停止整个后台任务？该操作会影响所有共享等待者。'))act('/query-jobs/'+j.id+'/cancel',{},'已请求停止整个任务')}}>停止任务</Btn>:j.error?queryJobErrors[j.error]||j.error:'—'}</td></tr>)}</tbody></table>{!jobs.length&&<p className="p-5 text-sm text-muted">暂无后台任务</p>}</div>
   </Panel>
