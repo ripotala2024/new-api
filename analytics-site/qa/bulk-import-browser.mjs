@@ -87,23 +87,24 @@ try{
  // committed batch status continues to advance on the lightweight route.
  const slowStatus='**/api/analytics/v1/status'
  const liveStatus='**/api/analytics/v1/admin/sync/status'
- let livePolls=0,fullInFlight=0,maxFullInFlight=0
+ let livePolls=0,fullInFlight=0,maxFullInFlight=0,advanced=false
+ let markFullStarted
+ const firstFullStarted=new Promise(resolve=>{markFullStarted=resolve})
  await page.route(slowStatus,async route=>{
-  fullInFlight++;maxFullInFlight=Math.max(maxFullInFlight,fullInFlight)
-  try{await new Promise(resolve=>setTimeout(resolve,3500));await route.continue()}
+  fullInFlight++;maxFullInFlight=Math.max(maxFullInFlight,fullInFlight);markFullStarted()
+  try{await new Promise(resolve=>setTimeout(resolve,3500));const response=await route.fetch();await route.fulfill({response})}
   finally{fullInFlight--}
  })
  await page.route(liveStatus,async route=>{
   livePolls++
   const observed=Math.floor(Date.now()/1000)
-  const advanced=livePolls>=2,rows=advanced?2036765:1499508,pages=advanced?1174:1000
+  advanced=advanced||livePolls>=2&&fullInFlight>0
+  const rows=advanced?2036765:1499508,pages=advanced?1174:1000
   const original=status.sync.bulk_import
   await route.fulfill({json:{...status.sync,running:true,paused:true,rows,observed_at:observed,
    bulk_import:{...original,id:'bulk-live-regression',state:'running',started:observed-120,finished:0,phase:'scan',kind:'common',completed_kinds:0,kind_rows:[rows,0,0,0],rows,pages,last_page_at:observed,rows_per_second:500}}})
  })
- await page.reload()
- await page.getByRole('button',{name:'数据源与同步',exact:true}).click()
- await importTab.click()
+ await Promise.race([firstFullStarted,new Promise((_,reject)=>setTimeout(()=>reject(new Error('full status poll did not start')),20000))])
  await page.getByTestId('bulk-job-rows').getByText('2,036,765',{exact:false}).waitFor({timeout:30000})
  const liveProgress=page.getByTestId('bulk-import-progress')
  assert.match(await liveProgress.innerText(),/1,174\s*批/)
