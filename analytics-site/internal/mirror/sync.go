@@ -24,6 +24,8 @@ type SyncStatus struct{
 	Inventory map[string]bool `json:"inventory"`
 	Bulk BulkImportStatus `json:"bulk_import"`
 	Checkpoint *BulkCheckpoint `json:"bulk_checkpoint,omitempty"`
+	ObservedAt int64 `json:"observed_at"`
+	SnapshotID string `json:"snapshot_id"`
 }
 type Syncer struct{
 	Store *Store
@@ -53,7 +55,36 @@ func NewSyncer(store *Store,source Source,cfg config.Config,historyDays int)*Syn
 	}
 	return s
 }
-func (s *Syncer) Status()SyncStatus{s.mu.Lock();defer s.mu.Unlock();out:=s.status;out.Checkpoint=cloneBulkCheckpoint(s.Store.Current().Bulk);return out}
+func (s *Syncer) Status() SyncStatus {
+ s.mu.Lock()
+ defer s.mu.Unlock()
+ m:=s.Store.Current()
+ out:=s.status
+ out.Checkpoint=cloneBulkCheckpoint(m.Bulk)
+ out.ObservedAt=time.Now().Unix()
+ out.SnapshotID=m.ID
+ // CURRENT is committed before the worker updates its telemetry. Reconcile
+ // the committed counters for this job only; never resurrect another job,
+ // overwrite stopping/terminal state, or replace rank/publish telemetry.
+ cp:=out.Checkpoint
+ st:=&out.Bulk
+ if cp!=nil && cp.ID==st.ID && (st.State=="running"||st.State=="stopping") &&
+  (cp.Pages>st.Pages||cp.Rows>st.Rows||cp.KindIndex>st.CompletedKinds&&(!cp.Catchup||cp.KindIndex<len(kinds)||cp.TaskRepairDone)) {
+  durable:=checkpointStatus(cp,st.State)
+  st.Rows,st.Pages,st.KindRows,st.CompletedKinds=durable.Rows,durable.Pages,durable.KindRows,durable.CompletedKinds
+  out.Rows=durable.Rows
+  if st.Phase!="rank"&&st.Phase!="publish" {
+   st.Kind,st.Phase,st.CursorUnix=durable.Kind,durable.Phase,durable.CursorUnix
+   st.TaskRepairDone=durable.TaskRepairDone
+  }
+  if cp.Pages>s.status.Bulk.Pages {
+   st.LastPageAt=m.GeneratedAt
+   // A publication timestamp is not a measured batch duration.
+   st.Rate=0
+  }
+ }
+ return out
+}
 func (s *Syncer) Config()config.Config{s.mu.Lock();defer s.mu.Unlock();return s.cfg}
 func (s *Syncer) SetConfig(c config.Config)error{if err:=c.Validate();err!=nil{return err};s.mu.Lock();defer s.mu.Unlock();s.cfg=c.WithDefaults();s.Store.setBudget(configBudget(s.cfg));return nil}
 // Settings writes serialize with writer admission. Existing read connections

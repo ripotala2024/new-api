@@ -403,3 +403,38 @@ func TestBulkReservationNotificationBeforeWorker(t *testing.T) {
   })
  }
 }
+
+func TestBulkLiveStatusReconcilesCommittedProgress(t *testing.T) {
+ from:=int64(1700000000)
+ cp:=&BulkCheckpoint{ID:"bulk-current",From:from,To:from+86400,Started:from,BatchSize:10000,Rows:2036765,Pages:1174,KindRows:[4]int{2036765},Cursor:Cursor{Stamp:from+100,ID:1174}}
+ store:=&Store{active:Manifest{Bulk:cp,GeneratedAt:from+200}}
+ store.active.ID="snapshot-1174"
+ syncer:=&Syncer{Store:store,status:SyncStatus{Running:true,Paused:true,Rows:1499508,Bulk:BulkImportStatus{ID:cp.ID,State:"running",Rows:1499508,Pages:1000,Kind:"common",Phase:"scan",Started:from,Rate:123,LastPageAt:from+100}}}
+ st:=syncer.Status()
+ if st.Bulk.Rows!=cp.Rows||st.Bulk.Pages!=cp.Pages||st.Rows!=cp.Rows||st.Bulk.LastPageAt!=from+200||st.Bulk.Rate!=0||st.SnapshotID!="snapshot-1174"||st.ObservedAt<=0{t.Fatalf("stale status: %+v",st)}
+ syncer.status.Bulk.State="stopping"
+ if st=syncer.Status();st.Bulk.State!="stopping"||st.Bulk.Rows!=cp.Rows{t.Fatalf("stop overwritten: %+v",st)}
+ syncer.status.Bulk.State="stopped"
+ if st=syncer.Status();st.Bulk.Rows!=1499508||st.Bulk.State!="stopped"{t.Fatalf("terminal overwritten: %+v",st)}
+ syncer.status.Bulk.State="running";syncer.status.Bulk.ID="bulk-new"
+ if st=syncer.Status();st.Bulk.Rows!=1499508||st.Bulk.ID!="bulk-new"{t.Fatalf("wrong job merged: %+v",st)}
+}
+
+func TestBulkLiveStatusHTTP(t *testing.T){
+ store,err:=NewStore(t.TempDir(),400,1700000000);if err!=nil{t.Fatal(err)}
+ s:=NewSyncer(store,Source{},config.Config{},30)
+ server,err:=NewServer(Options{Mode:"mirror"},store,s,nil,fstest.MapFS{});if err!=nil{t.Fatal(err)}
+ call:=func(auth bool)*httptest.ResponseRecorder{
+  r:=httptest.NewRequest("GET",apiPrefix+"/admin/sync/status",nil)
+  if auth{r.AddCookie(&http.Cookie{Name:"analytics_session",Value:server.session()})}
+  w:=httptest.NewRecorder();server.ServeHTTP(w,r);return w
+ }
+ if w:=call(false);w.Code!=401{t.Fatalf("auth: %d",w.Code)}
+ for _,pages:=range []int{1160,1174}{
+  s.mu.Lock();s.status.Bulk=BulkImportStatus{ID:"bulk-test",State:"running",Pages:pages,Rows:pages*1000};s.mu.Unlock()
+  w:=call(true)
+  if w.Code!=200||w.Header().Get("Cache-Control")!="no-store"{t.Fatalf("status: %d %s",w.Code,w.Body.String())}
+  var out SyncStatus
+  if err:=json.Unmarshal(w.Body.Bytes(),&out);err!=nil||out.Bulk.Pages!=pages||out.Bulk.Rows!=pages*1000||out.ObservedAt<=0{t.Fatalf("live status: %+v %v",out,err)}
+ }
+}

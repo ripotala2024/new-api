@@ -16,7 +16,7 @@ const fieldClass='w-full rounded-lg border border-line bg-white px-3 py-2.5 text
 
 type Budget={memory_mb:number;threads:number;spill_mb:number}
 type Job={id:string;state:string;catchup?:boolean;io_bytes_per_second?:number;auto_resume?:boolean;task_repair_from?:number;task_repair_done?:boolean;from:number;to:number;batch_size:number;effective_batch_size?:number;budget?:Budget;phase?:string;rank_day?:string;rank_days_remaining?:number;retries?:number;started:number;finished:number;kind:string;completed_kinds:number;kind_rows:number[];rows:number;pages:number;cursor_unix:number;rows_per_second:number;last_page_at:number;error?:string}
-export default function BulkImportPanel({status,reload,api,post,reportError,toast,Modal,Btn,Badge}:any){
+export default function BulkImportPanel({status,liveSyncReceivedAt,liveSyncFailed,reload,api,post,reportError,toast,Modal,Btn,Badge}:any){
  const [from,setFrom]=useState(()=>localDate(-30)),[to,setTo]=useState(()=>localDate())
  const [batch,setBatch]=useState('5000'),[confirm,setConfirm]=useState<'start'|'resume'|'stop'|null>(null),[ack,setAck]=useState(false)
  const [pending,setPending]=useState(false),[localJob,setLocalJob]=useState<Job|null>(null),[now,setNow]=useState(()=>Math.floor(Date.now()/1000))
@@ -31,11 +31,10 @@ export default function BulkImportPanel({status,reload,api,post,reportError,toas
  const updateBudget=(key:keyof Budget,v:string)=>setResources({...budget,[key]:Number(v)})
  const serverJob:Job|undefined=sync.bulk_import?.id?sync.bulk_import:undefined
  // Keep the acknowledged start/stop visible until status polling catches up.
- const job=localJob&&(!serverJob||localJob.id!==serverJob.id||localJob.state==='stopping'&&serverJob.state==='running')?localJob:serverJob
+ const job=localJob&&(!serverJob||localJob.id!==serverJob.id)?localJob:localJob?.state==='stopping'&&serverJob?.state==='running'?{...serverJob,state:'stopping'}:serverJob
  const active=job?.state==='running'||job?.state==='stopping'
  useEffect(()=>{
   if(!localJob)return
-  if(!pending&&!serverJob){setLocalJob(null);return}
   if(serverJob&&(localJob.id===serverJob.id&&!(localJob.state==='stopping'&&serverJob.state==='running')||serverJob.started>localJob.started))setLocalJob(null)
  },[serverJob?.id,serverJob?.state,serverJob?.started,localJob?.id,localJob?.state,pending,status])
  useEffect(()=>{if(!active)return;setNow(Math.floor(Date.now()/1000));const timer=setInterval(()=>setNow(Math.floor(Date.now()/1000)),1000);return()=>clearInterval(timer)},[active])
@@ -54,14 +53,17 @@ export default function BulkImportPanel({status,reload,api,post,reportError,toas
   try{
    const result:Job=action==='stop'?await post('/admin/bulk-import/stop',{id:job!.id}):await post('/admin/bulk-import/start',{from_date:action==='resume'?dateAt(checkpoint.from):from,to_date:action==='resume'?dateAt(checkpoint.to):to,batch_size:batchNumber,resources:budget,...(action==='resume'?{resume_id:checkpoint.id}:{})})
    setLocalJob(result);setNow(Math.floor(Date.now()/1000))
-   const refreshed=await reload()
-   if(refreshed)setLocalJob(null)
+   await reload()
    toast(action==='stop'?'已请求停止，等待任务安全退出':action==='resume'?'已从持久化断点恢复':'历史批量导入已启动')
   }catch(e:any){reportError(e.message);await reload()}finally{lock.current=false;setPending(false)}
  }
  const current=job?keys.indexOf(job.kind):-1
  const elapsed=job?Math.max(0,(job.finished||now)-job.started):0
- const speed=job&&active&&job.last_page_at>0&&now-job.last_page_at<=15?fmt(job.rows_per_second):active?'等待下一批':'—'
+ const age=liveSyncReceivedAt?Math.max(0,now-Math.floor(liveSyncReceivedAt/1000)):0
+ const serverNow=sync.observed_at&&liveSyncReceivedAt?sync.observed_at+age:now
+ const stale=active&&(liveSyncFailed||!!liveSyncReceivedAt&&age>15)
+ const recent=job&&job.last_page_at>0&&serverNow-job.last_page_at<=15
+ const speed=active?(stale?'进度刷新延迟':job.phase==='rank'?'重建汇总中':job.phase==='publish'?'发布快照中':job.phase==='retry'?'批次重试中':recent?(job.rows_per_second>0?fmt(job.rows_per_second):'速度待更新'):'等待下一批'):'—'
  return <section data-testid="bulk-import-panel" className="rounded-xl border border-line bg-white shadow-[0_2px_7px_#132a4610]">
   <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4"><div><h3 className="font-semibold text-[15px]">历史批量导入</h3><p className="mt-1 text-xs text-muted">首次初始化 · 停服期间补录历史数据</p></div><Badge tone="warn">维护操作</Badge></header>
   <div className="p-4 sm:p-5 space-y-5">
@@ -96,13 +98,14 @@ export default function BulkImportPanel({status,reload,api,post,reportError,toas
      {active&&<Btn danger disabled={pending||job.state==='stopping'} onClick={()=>setConfirm('stop')}>{job.state==='stopping'?'正在停止…':'停止导入'}</Btn>}
     </div>
     <div className="grid grid-cols-2 gap-3 border-y border-line px-4 py-4 sm:grid-cols-4">
-     {[['累计导入',fmt(job.rows),'行'],['最近批次速度',speed,speed==='等待下一批'||speed==='—'?'':'行/秒'],['已耗时',elapsedText(elapsed),''],['已完成类别',job.completed_kinds+' / 4','']].map(([label,value,unit])=><div key={label} data-testid={label==='累计导入'?'bulk-job-rows':undefined}><div className="text-xs text-muted">{label}</div><div className="num mt-1 text-lg font-semibold break-words">{value}<span className="ml-1 text-xs font-normal text-muted">{unit}</span></div></div>)}
+     {[['累计导入',fmt(job.rows),'行'],['最近批次速度',speed,active&&!stale&&recent&&job.rows_per_second>0&&['scan','task_repair'].includes(job.phase||'')?'行/秒':''],['已耗时',elapsedText(elapsed),''],['已完成类别',job.completed_kinds+' / 4','']].map(([label,value,unit])=><div key={label} data-testid={label==='累计导入'?'bulk-job-rows':undefined}><div className="text-xs text-muted">{label}</div><div className="num mt-1 text-lg font-semibold break-words">{value}<span className="ml-1 text-xs font-normal text-muted">{unit}</span></div></div>)}
     </div>
     <div className="px-4 py-3">
      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{kinds.map((label,i)=>{const done=i<job.completed_kinds,running=active&&i===current;return <div key={label} className={'rounded-md border px-3 py-2 '+(done?'border-emerald-200 bg-emerald-50':running?'border-teal-300 bg-teal-50':'border-line bg-white')}><div className="flex justify-between gap-1 text-xs"><span>{label}</span><span className={done||running?'text-accent':'text-muted'}>{done?'完成':running?'处理中':i===current&&job.state==='stopped'?'已停止':i===current&&job.state==='failed'?'失败':'待处理'}</span></div><div className="num mt-1 font-semibold">{fmt(job.kind_rows?.[i]||0)} 行</div></div>})}</div>
      <p className="mt-3 text-xs leading-5 text-muted">{active?(job.phase==='rank'?'正在重建日级排行和经营总览 '+(job.rank_day||'')+'，剩余 '+(job.rank_days_remaining??0)+' 天':job.phase==='retry'?'资源不足，正在缩小批次重试':job.phase==='publish'?'正在发布最终覆盖范围与水位':job.phase==='task_repair'?'按 updated_at 补齐旧任务状态 · 游标 '+timeAt(job.cursor_unix):current>=0?'当前游标：'+timeAt(job.cursor_unix):'正在检查 PG 数据源'):'结束时间：'+timeAt(job.finished)} · 已提交 {fmt(job.pages)} 批。行数包括已存在的重复扫描记录；源总行数未预先统计，不显示估算百分比。</p>
      {job.catchup&&job.task_repair_from&&<p className="mt-2 text-xs text-muted">任务状态修正区间：{timeAt(job.task_repair_from)} — {timeAt(job.to)}（不含） · {job.task_repair_done?'已扫描完成':'待完成'}</p>}
-     <p className="mt-2 text-xs text-muted">实际批次上限 {fmt(job.effective_batch_size||job.batch_size)} · 资源退避 {fmt(job.retries||0)} 次{job.budget?' · DuckDB '+job.budget.memory_mb+' MB / '+job.budget.threads+' 线程 / spill '+job.budget.spill_mb+' MB':''}</p>
+     {active&&<p className="mt-2 text-xs text-muted" data-testid="bulk-progress-freshness">{stale?"进度刷新延迟，显示最近一次已确认状态；导入任务仍由服务端管理。":liveSyncReceivedAt?"进度最近更新："+timeAt(sync.observed_at)+"（服务端时间）":"正在读取服务端实时进度…"}</p>}
+      <p className="mt-2 text-xs text-muted">实际批次上限 {fmt(job.effective_batch_size||job.batch_size)} · 资源退避 {fmt(job.retries||0)} 次{job.budget?' · DuckDB '+job.budget.memory_mb+' MB / '+job.budget.threads+' 线程 / spill '+job.budget.spill_mb+' MB':''}</p>
      {job.error&&<p role="alert" className="mt-2 break-all text-sm text-rose-700">{job.error}</p>}
      {['stopped','failed','interrupted'].includes(job.state)&&<p className="mt-2 text-xs text-amber-800">已提交批次保留；如有断点，请在对应导入/追平入口继续。未完整扫描的范围不会推进同步水位。</p>}
      {!active&&job.state==='success'&&<p className="mt-2 text-xs text-emerald-700">{job.catchup?(job.auto_resume?'已发布追平水位，按选项恢复普通同步；仍需核对修正窗口和数据完整性。':'已发布追平水位，普通同步保持暂停；核对后可手动恢复。'):'已结束。请核对覆盖范围及查询结果，再手动恢复普通同步。'}</p>}

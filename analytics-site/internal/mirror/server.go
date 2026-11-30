@@ -335,6 +335,9 @@ func (s *Server) routes(assets fs.FS) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
 	m.HandleFunc("GET "+apiPrefix+"/status", s.auth(s.status))
+	m.HandleFunc("GET "+apiPrefix+"/admin/sync/status", s.auth(func(w http.ResponseWriter,r *http.Request){
+		writeJSON(w,http.StatusOK,s.syncer.Status())
+	}))
  m.HandleFunc("POST "+apiPrefix+"/query-jobs",s.auth(s.startQueryJob))
  m.HandleFunc("POST "+apiPrefix+"/bills/preflight",s.auth(s.billPreflight))
  m.HandleFunc("POST "+apiPrefix+"/bills/preview",s.auth(s.startBillPreview))

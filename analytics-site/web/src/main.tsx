@@ -148,7 +148,24 @@ function PageTabs<Key extends string>({id,label,tabs,value,onChange}:{id:string;
 const syncTabs=[['overview','同步概况'],['import','历史导入'],['source','数据源与水位'],['resources','资源与 I/O'],['history','同步记录']] as const
 const syncKinds=['common','login','drawing','task'] as const
 function Ops({status,reload,reportError,toast}:any){
- const sync=status?.sync||{},snap=status?.snapshot||{},settings=status?.settings||{}
+ const [liveSync,setLiveSync]=useState<{data:Obj;receivedAt:number}|null>(null)
+ const [liveSyncFailed,setLiveSyncFailed]=useState(false)
+ const liveErrorRef=useRef(false)
+ useEffect(()=>{
+  let stopped=false,timer:ReturnType<typeof setTimeout>|undefined,controller:AbortController|undefined
+  const poll=async()=>{
+   controller=new AbortController();const c=controller
+   const deadline=setTimeout(()=>c.abort(),10000)
+   try{
+    const data=await api("/admin/sync/status",{signal:c.signal,cache:"no-store"})
+    if(!stopped){setLiveSync({data,receivedAt:Date.now()});setLiveSyncFailed(false);liveErrorRef.current=false}
+   }catch(e:any){if(!stopped){setLiveSyncFailed(true);if(!liveErrorRef.current){liveErrorRef.current=true;reportError(e.status===401?e.message:"导入进度刷新暂时失败，正在自动重试")}}}
+   finally{clearTimeout(deadline);if(!stopped)timer=setTimeout(poll,2000)}
+  }
+  void poll();return()=>{stopped=true;clearTimeout(timer);controller?.abort()}
+ },[])
+ const effectiveStatus=liveSync?{...status,sync:liveSync.data}:status
+ const sync=effectiveStatus?.sync||{},snap=status?.snapshot||{},settings=status?.settings||{}
  const [tab,setTab]=useState<(typeof syncTabs)[number][0]>('overview')
  const [busy,setBusy]=useState(false),[runs,setRuns]=useState<Obj[]>([])
  const [runsError,setRunsError]=useState(false),[runsLoading,setRunsLoading]=useState(false),[runsRefresh,setRunsRefresh]=useState(0)
@@ -180,7 +197,7 @@ function Ops({status,reload,reportError,toast}:any){
    </Panel>
   </div>
   <div role="tabpanel" id="sync-panel-import" aria-labelledby="sync-tab-import" hidden={tab!=='import'}>
-   <BulkImportPanel status={status} reload={reload} api={api} post={post} reportError={reportError} toast={toast} Modal={Modal} Btn={Btn} Badge={Badge}/>
+   <BulkImportPanel status={effectiveStatus} liveSyncReceivedAt={liveSync?.receivedAt} liveSyncFailed={liveSyncFailed} reload={reload} api={api} post={post} reportError={reportError} toast={toast} Modal={Modal} Btn={Btn} Badge={Badge}/>
   </div>
   <div role="tabpanel" id="sync-panel-source" aria-labelledby="sync-tab-source" hidden={tab!=='source'} className="space-y-4">
    <Panel title="数据源表检查">
@@ -321,7 +338,7 @@ function App(){
  const [toast,setNotice]=useState<{message:string;tone:'success'|'warning'|'error'}|null>(null)
  function setToast(message:string,tone:'success'|'warning'|'error'=message.startsWith('复制失败')?'warning':'success'){setNotice({message,tone})}
  const [dim,setDim]=useState('user'),[rankPage,setRankPage]=useState<Obj|null>(null),[rankOffset,setRankOffset]=useState(0),[cursorStack,setCursorStack]=useState<string[]>(['']),[pageSize,setPageSize]=useState(50),[modal,setModal]=useState<Obj|null>(null),[showColumns,setShowColumns]=useState(false),[selectedCols,setSelectedCols]=useState<Obj>({})
- const seq=useRef(0),active=useRef(false),initialized=useRef(false),detailSeq=useRef(0),statusSeq=useRef(0)
+ const seq=useRef(0),active=useRef(false),initialized=useRef(false),detailSeq=useRef(0),statusSeq=useRef(0),statusApplied=useRef(0)
  const [queryJob,setQueryJob]=useState<Obj|null>(null)
  const queryWaiter=useRef<AbortController|null>(null)
  const logRequest=useRef<AbortController|null>(null)
@@ -375,8 +392,27 @@ function App(){
   }
   void bootstrap();return()=>{disposed=true}
  },[])
- async function reload(){const ticket=++statusSeq.current;try{const v=await api('/status');if(ticket===statusSeq.current)setStatus(v);return v}catch(e:any){if(ticket===statusSeq.current){if(e.status===401){seq.current++;releaseQuery();releaseCount();setSession(false)}else reportError(e.message)}return null}}
- useEffect(()=>{if(!session)return;reload();const timer=setInterval(reload,page==='sync'?2000:5000);return()=>clearInterval(timer)},[session,page])
+ async function reload(signal?:AbortSignal){
+  const ticket=++statusSeq.current
+  try{
+   const v=await api('/status',{signal,cache:'no-store'})
+   if(signal?.aborted||ticket<statusApplied.current)return null
+   statusApplied.current=ticket;setStatus(v);return v
+  }catch(e:any){
+   if(!signal?.aborted&&ticket>=statusApplied.current){if(e.status===401){seq.current++;releaseQuery();releaseCount();setSession(false)}else reportError(e.message)}
+   return null
+  }
+ }
+ useEffect(()=>{
+  if(!session)return
+  let stopped=false,timer:ReturnType<typeof setTimeout>|undefined,controller:AbortController|undefined
+  const poll=async()=>{
+   controller=new AbortController();const c=controller
+   const deadline=setTimeout(()=>c.abort(),15000)
+   try{await reload(c.signal)}finally{clearTimeout(deadline);if(!stopped)timer=setTimeout(poll,5000)}
+  }
+  void poll();return()=>{stopped=true;clearTimeout(timer);controller?.abort()}
+ },[session,page])
  useEffect(()=>{if(toast){const timer=setTimeout(()=>setNotice(null),toast.tone==='success'?3500:6000);return()=>clearTimeout(timer)}},[toast])
  async function execute(target=page,cat=category,override?:Obj){
   const ticket=++seq.current;releaseQuery();releaseCount();setLogTotal(null);setBusy(true);setQueryJob(null);setError('');setQuery(null);setData(null);setRankPage(null);setRankOffset(0);setCursorStack([''])
