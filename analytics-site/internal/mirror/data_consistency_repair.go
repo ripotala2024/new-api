@@ -84,6 +84,7 @@ func(s *Server) startDataConsistencyRepair(w http.ResponseWriter,r *http.Request
  if s.opt.Mode!="mirror"||s.activationBlocked(){fail(w,409,"SYNC_BUSY");return}
  var body struct{
   AuditJobID string `json:"audit_job_id"`
+  AuditID string `json:"audit_id,omitempty"`
   Date string `json:"date"`
   Kind string `json:"kind"`
   QuietConfirmed bool `json:"quiet_confirmed"`
@@ -94,9 +95,16 @@ func(s *Server) startDataConsistencyRepair(w http.ResponseWriter,r *http.Request
  if decode(w,r,&body)!=nil||!body.QuietConfirmed||!body.RetentionConfirmed||!body.BackupConfirmed||body.Ack!="replace-local-day"||!kindValid(body.Kind){fail(w,400,"INVALID_QUERY_JOB");return}
  m:=s.store.Current();st:=s.syncer.Status()
  if m.ID==""||!st.Paused||st.Running||m.Bulk!=nil||st.PGMaintenanceHold{fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return}
- job,ok:=s.jobs.Get(body.AuditJobID,true)
  var report consistencyReport
- if !ok||job.Operation!="data-consistency"||job.State!="success"||json.Unmarshal(job.Result,&report)!=nil||report.SnapshotID!=m.ID||report.SourceIdentity==""{fail(w,409,"CONSISTENCY_CHANGED");return}
+ if body.AuditID!=""{
+  cp,e:=s.store.consistencyCheckpoint()
+  if e!=nil||cp.Report.AuditID!=body.AuditID||cp.Report.FinishedAt==0{fail(w,409,"CONSISTENCY_CHANGED");return}
+  report=cp.Report
+ }else{
+  job,ok:=s.jobs.Get(body.AuditJobID,true)
+  if !ok||job.Operation!="data-consistency"||job.State!="success"||json.Unmarshal(job.Result,&report)!=nil{fail(w,409,"CONSISTENCY_CHANGED");return}
+ }
+ if report.SnapshotID!=m.ID||report.SourceIdentity==""{fail(w,409,"CONSISTENCY_CHANGED");return}
  var target consistencyDay
  for _,d:=range report.Days{if d.Date==body.Date&&d.Kind==body.Kind{target=d;break}}
  if !target.Covered||target.matches()||target.PGRows<=0||target.PGDuplicates!=0||len(target.SourceDigest)!=64{fail(w,409,"CONSISTENCY_UNSAFE_REPAIR");return}

@@ -28,6 +28,8 @@ type consistencyDay struct {
 }
 func(d consistencyDay) matches()bool{return d.Covered&&d.Missing==0&&d.LocalOnly==0&&d.Changed==0&&d.PGDuplicates==0&&d.PGRows==d.LocalRows}
 type consistencyReport struct{
+ AuditID string `json:"audit_id,omitempty"`
+ Resumed bool `json:"resumed,omitempty"`
  SnapshotID string `json:"snapshot_id"`
  SourceIdentity string `json:"source_identity,omitempty"`
  FromDate string `json:"from_date"`
@@ -49,10 +51,16 @@ func compareConsistencyDay(ctx context.Context,db *sql.DB,local string,d *consis
  statement:="SELECT count(p.source_id),count(l.source_id),count(*) FILTER(WHERE p.source_id IS NOT NULL AND l.source_id IS NULL),count(*) FILTER(WHERE p.source_id IS NULL AND l.source_id IS NOT NULL),count(*) FILTER(WHERE p.source_id IS NOT NULL AND l.source_id IS NOT NULL AND p.row_hash IS DISTINCT FROM l.row_hash) FROM "+pg+" p FULL OUTER JOIN "+local+" l USING(site,source_id)"
  return db.QueryRowContext(ctx,statement).Scan(&d.PGRows,&d.LocalRows,&d.Missing,&d.LocalOnly,&d.Changed)
 }
-func(s *Store) auditDataConsistency(ctx context.Context,m Manifest,source bulkSource,from,to int64,pacer *limits.Limiter)(out consistencyReport,err error){
+func(s *Store) auditDataConsistency(ctx context.Context,m Manifest,source bulkSource,from,to int64,pacer *limits.Limiter)(consistencyReport,error){
+ return s.auditDataConsistencyResume(ctx,m,source,from,to,pacer,nil,nil)
+}
+func(s *Store) auditDataConsistencyResume(ctx context.Context,m Manifest,source bulkSource,from,to int64,pacer *limits.Limiter,previous *consistencyReport,save func(consistencyReport)error)(out consistencyReport,err error){
  if m.ID==""||m.Bulk!=nil||!validBulkRange(from,to)||from!=todayStart(time.Unix(from,0))||to!=todayStart(time.Unix(to,0))||to>todayStart(time.Now()){return out,errors.New("invalid consistency audit window")}
  if e:=inventoryForBootstrap(ctx,source);e!=nil{return out,e}
  out=consistencyReport{SnapshotID:m.ID,FromDate:day(from),ToDate:day(to),StartedAt:time.Now().Unix(),TotalDays:int((to-from)/86400),Days:[]consistencyDay{}}
+ if previous!=nil{
+  out=*previous;out.Days=append([]consistencyDay(nil),previous.Days...);out.MatchedDays=0;out.AllMatched=false;out.FinishedAt=0
+ }
  total:=out.TotalDays*len(kinds)
  done:=0
  for left:=from;left<to;left+=86400{
@@ -60,6 +68,7 @@ func(s *Store) auditDataConsistency(ctx context.Context,m Manifest,source bulkSo
   all:=true
   for _,kind:=range kinds{
    if e:=ctx.Err();e!=nil{return consistencyReport{},e}
+   if done<len(out.Days){all=all&&out.Days[done].matches();done++;continue}
    reportQueryPhase(ctx,"consistency",done,total)
    d:=consistencyDay{Date:day(left),Kind:kind,Covered:left>=m.CoverageStart&&right<=m.DataAsOf}
    // One day/category per engine admission. Narrow identity/hash staging
@@ -81,11 +90,13 @@ func(s *Store) auditDataConsistency(ctx context.Context,m Manifest,source bulkSo
    if e!=nil{return consistencyReport{},fmt.Errorf("consistency %s %s: %w",d.Date,kind,e)}
    out.Days=append(out.Days,d);done++
    all=all&&d.matches()
+   if save!=nil{if e:=save(out);e!=nil{return consistencyReport{},e}}
   }
   if all{out.MatchedDays++}
  }
  reportQueryPhase(ctx,"consistency",total,total)
  out.AllMatched=out.MatchedDays==out.TotalDays;out.FinishedAt=time.Now().Unix()
+ if save!=nil{if e:=save(out);e!=nil{return consistencyReport{},e}}
  return out,nil
 }
 func(s *Server) startDataConsistencyAudit(w http.ResponseWriter,r *http.Request){
@@ -95,6 +106,7 @@ func(s *Server) startDataConsistencyAudit(w http.ResponseWriter,r *http.Request)
   FromDate string `json:"from_date"`
   ToDate string `json:"to_date"`
   QuietConfirmed bool `json:"quiet_confirmed"`
+  ResumeID string `json:"resume_id,omitempty"`
  }
  if decode(w,r,&body)!=nil||!body.QuietConfirmed{fail(w,400,"INVALID_QUERY_JOB");return}
  from,e1:=time.ParseInLocation(time.DateOnly,body.FromDate,tz)
@@ -112,8 +124,14 @@ func(s *Server) startDataConsistencyAudit(w http.ResponseWriter,r *http.Request)
   defer func(){s.syncer.mu.Lock();s.syncer.status.Running=false;s.syncer.identityChecking=false;s.syncer.mu.Unlock()}()
   pacer,e:=limits.New(int64(cfg.IOBytesPerSecond),int64(cfg.IOOpsPerSecond));if e!=nil{return nil,e}
   identity,e:=source.Identity();if e!=nil{return nil,e}
-  out,e:=s.store.auditDataConsistency(ctx,m,source,from.Unix(),to.Unix(),pacer);if e!=nil{return nil,e}
-  out.SourceIdentity=identity
+  checkpoint,e:=s.store.beginConsistencyCheckpoint(m,identity,source.IncludeText,body.FromDate,body.ToDate,body.ResumeID)
+  if e!=nil{return nil,e}
+  save:=func(report consistencyReport)error{
+   checkpoint.Report=report
+   checkpoint.Updated=time.Now().Unix()
+   return s.store.saveConsistencyCheckpoint(checkpoint)
+  }
+  out,e:=s.store.auditDataConsistencyResume(ctx,m,source,from.Unix(),to.Unix(),pacer,&checkpoint.Report,save);if e!=nil{return nil,e}
   return json.Marshal(out)
  })
  if e!=nil{fail(w,429,"QUERY_QUEUE_FULL");return}
