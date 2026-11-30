@@ -1,7 +1,7 @@
 import React,{useEffect,useId,useRef,useState} from 'react'
 import {parseShanghaiRange,type DateRange} from './DateRangePicker'
-type Props={field:string;label:string;value:string;dateOnly?:boolean;idSuggestions?:boolean;onChange:(s:string)=>void;range:DateRange;api:(path:string,opts?:RequestInit)=>Promise<any>}
-export default function FilterCombobox({field,label,value,onChange,range,api,dateOnly=false,idSuggestions=false}:Props){
+type Props={field:string;category?:string;label:string;value:string;dateOnly?:boolean;idSuggestions?:boolean;onChange:(s:string)=>void;range:DateRange;api:(path:string,opts?:RequestInit)=>Promise<any>}
+export default function FilterCombobox({field,category="common",label,value,onChange,range,api,dateOnly=false,idSuggestions=false}:Props){
  const id=useId(),root=useRef<HTMLDivElement>(null)
  const [open,setOpen]=useState(false),[items,setItems]=useState<{value:string;label:string}[]>([]),[loading,setLoading]=useState(false),[complete,setComplete]=useState(true),[active,setActive]=useState(-1),[failed,setFailed]=useState(false)
  const w=parseShanghaiRange(range,dateOnly)
@@ -11,14 +11,14 @@ export default function FilterCombobox({field,label,value,onChange,range,api,dat
   setItems([]);setActive(-1);setLoading(true);setFailed(false)
   const timer=setTimeout(async()=>{
    try{
-    const params=new URLSearchParams({field,keyword:value,start:String(w.start),end:String(w.end)})
+    const params=new URLSearchParams({field,category,keyword:value,start:String(w.start),end:String(w.end)})
     const r=await api('/filter-options?'+params,{signal:controller.signal})
     if(!controller.signal.aborted){setItems(idSuggestions?(Array.isArray(r.choices)?r.choices:[]):(Array.isArray(r.items)?r.items.map((v:string)=>({value:v,label:v})):[]));setComplete(r.complete===true)}
    }catch(e){if(!controller.signal.aborted)setFailed(true)}
    finally{if(!controller.signal.aborted)setLoading(false)}
   },250)
   return()=>{clearTimeout(timer);controller.abort()}
- },[open,field,value,w?.start,w?.end,api,idSuggestions])
+ },[open,field,category,value,w?.start,w?.end,api,idSuggestions])
  useEffect(()=>{
   if(!open)return
   const outside=(e:MouseEvent)=>{if(!root.current?.contains(e.target as Node))setOpen(false)}

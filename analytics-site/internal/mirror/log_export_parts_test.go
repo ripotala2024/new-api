@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -71,4 +73,22 @@ func TestLogExportPartitionCancellation(t *testing.T){
 	})
 	if !errors.Is(err,context.Canceled){t.Fatalf("expected cancellation: %v",err)}
 	if files,err:=os.ReadDir(dir);err!=nil||len(files)!=0{t.Fatalf("temporary part leaked: %v %v",files,err)}
+}
+
+func TestLogExportProductionLimits(t *testing.T){
+ for _,tt:=range []struct{n,size,parts int}{{50000,0,1},{50001,0,2},{1100,65536,2}}{
+  var out bytes.Buffer
+  zipped,err:=writePartitionedCSV(context.Background(),&out,t.TempDir(),[]string{"h"},50000,64*1024*1024,nil,func(emit func([]string)error)error{
+   suffix:=strings.Repeat("x",tt.size)
+   for i:=0;i<tt.n;i++{if err:=emit([]string{strconv.Itoa(i)+suffix});err!=nil{return err}}
+   return nil
+  })
+  if err!=nil{t.Fatal(err)}
+  if zipped!=(tt.parts>1){t.Fatal("unexpected export format")}
+  if zipped{
+   z,err:=zip.NewReader(bytes.NewReader(out.Bytes()),int64(out.Len()));if err!=nil{t.Fatal(err)}
+   if len(z.File)!=tt.parts{t.Fatalf("parts=%d want %d",len(z.File),tt.parts)}
+   for _,f:=range z.File{if f.UncompressedSize64>64*1024*1024{t.Fatal("oversized part")}}
+  }
+ }
 }

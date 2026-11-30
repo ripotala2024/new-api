@@ -30,7 +30,7 @@ var (
 	ErrAnalyticsBillInvalid    = errors.New("invalid bill export scope")
 	ErrAnalyticsBillUnavailable = errors.New("bill export is unavailable for the selected snapshot")
 	ErrAnalyticsBillIncomplete = errors.New("selected snapshot does not fully cover the bill period")
-	ErrAnalyticsBillSubjectRequired = errors.New("bill requires a user or token")
+	ErrAnalyticsBillSubjectRequired = errors.New("bill requires a user, token or channel")
 	ErrAnalyticsBillPreviewConfirmationRequired = errors.New("bill preview must be confirmed before creation")
 )
 
