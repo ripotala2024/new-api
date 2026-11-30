@@ -248,6 +248,8 @@ func queryError(e error)string{
  case errors.Is(e,errRestoreTrustRequired):return "RESTORE_TRUST_REQUIRED"
  case errors.Is(e,errRestoreTrustInvalid):return "RESTORE_TRUST_INVALID"
  case errors.Is(e,errWarmCacheWrite):return "REDIS_CACHE_WRITE_FAILED"
+ case errors.Is(e,errConsistencyChanged):return "CONSISTENCY_CHANGED"
+ case errors.Is(e,errConsistencyUnsafe):return "CONSISTENCY_UNSAFE_REPAIR"
  case errors.Is(e,errBulkBusy):return "SYNC_BUSY"
  case errors.Is(e,errSelfSite):return "SELF_RANK_SITE"
  case errors.Is(e,errSelfIdentityUnknown):return "SELF_RANK_IDENTITY_UNKNOWN"
