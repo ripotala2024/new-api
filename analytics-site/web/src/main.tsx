@@ -333,6 +333,9 @@ function Settings({status,reload,reportError,toast}:any){
 const embedParams=new URLSearchParams(window.location.search)
 const embedded=embedParams.get('embed')==='1'
 const initialPage=embedded&&['overview','logs','rank'].includes(embedParams.get('page')||'')?embedParams.get('page')!:'overview'
+type AnalysisView={category:string;preset:string;filters:Obj;start:string;end:string;pageSize:number;dim:string;query:Obj|null;data:Obj|null;rankPage:Obj|null;rankOffset:number;cursorStack:string[];logTotal:number|null;counting:boolean;issuedAt:number;appliedKey:string}
+const analysisPages=['overview','logs','rank']
+const queryDraftKey=(cat:string,preset:string,start:string,end:string,filters:Obj)=>JSON.stringify([cat,preset,preset==='custom'?start:'',preset==='custom'?end:'',Object.entries(filters).filter(([,v])=>v!==''&&v!==null&&v!==undefined).sort(([a],[b])=>a.localeCompare(b))])
 function App(){
  const [session,setSession]=useState<boolean|null>(null),[status,setStatus]=useState<Obj>({}),[selectedPage,setPage]=useState(initialPage),[navOpen,setNavOpen]=useState(false)
  const customerAPIAvailable=!embedded&&status.customer_api_available===true
@@ -344,6 +347,8 @@ function App(){
  const [dim,setDim]=useState('user'),[rankPage,setRankPage]=useState<Obj|null>(null),[rankOffset,setRankOffset]=useState(0),[cursorStack,setCursorStack]=useState<string[]>(['']),[pageSize,setPageSize]=useState(50),[modal,setModal]=useState<Obj|null>(null),[showColumns,setShowColumns]=useState(false),[selectedCols,setSelectedCols]=useState<Obj>({})
  const seq=useRef(0),active=useRef(false),initialized=useRef(false),detailSeq=useRef(0),statusSeq=useRef(0),statusApplied=useRef(0)
  const [queryJob,setQueryJob]=useState<Obj|null>(null)
+ const analysisViews=useRef<Record<string,AnalysisView>>({}),queryIssuedAt=useRef(0),appliedKey=useRef('')
+ useEffect(()=>{if(!session){analysisViews.current={};queryIssuedAt.current=0;appliedKey.current=''}},[session])
  const queryWaiter=useRef<AbortController|null>(null)
  const logRequest=useRef<AbortController|null>(null)
  const countWaiter=useRef<AbortController|null>(null)
@@ -420,20 +425,22 @@ function App(){
  },[session,page])
  useEffect(()=>{if(toast){const timer=setTimeout(()=>setNotice(null),toast.tone==='success'?3500:6000);return()=>clearTimeout(timer)}},[toast])
  async function execute(target=page,cat=category,override?:Obj){
-  const ticket=++seq.current;releaseQuery();releaseCount();setLogTotal(null);setBusy(true);setQueryJob(null);setError('');setQuery(null);setData(null);setRankPage(null);setRankOffset(0);setCursorStack([''])
+  const ticket=++seq.current;releaseQuery();releaseCount();queryIssuedAt.current=0;appliedKey.current='';setLogTotal(null);setBusy(true);setQueryJob(null);setError('');setQuery(null);setData(null);setRankPage(null);setRankOffset(0);setCursorStack([''])
   try{
    const targetCat=target==='logs'?cat:'common'
    const useFilters:Obj=override?.filters??filters
+   const usePreset=override?.preset??preset,useStart=override?.start??start,useEnd=override?.end??end,useSize=override?.pageSize??pageSize,useDim=override?.dim??dim
    if(useFilters.channel_id&&!/^[1-9][0-9]*$/.test(String(useFilters.channel_id)))throw new Error('请输入有效渠道 ID，或从下拉匹配中选择渠道名称')
-   const body:Obj={snapshot_id:'latest',category:targetCat,preset,filters:Object.fromEntries(Object.entries(useFilters).filter(([k,v])=>v!==''&&v!==null&&v!==undefined))}
-   if(preset==='custom'){const window=parseShanghaiRange({start,end});if(!window)throw new Error('请选择有效的开始和结束时间，查询范围最多366天');body.start=window.start;body.end_exclusive=window.end}
+   const body:Obj={snapshot_id:'latest',category:targetCat,preset:usePreset,filters:Object.fromEntries(Object.entries(useFilters).filter(([k,v])=>v!==''&&v!==null&&v!==undefined))}
+   if(usePreset==='custom'){const window=parseShanghaiRange({start:useStart,end:useEnd});if(!window)throw new Error('请选择有效的开始和结束时间，查询范围最多366天');body.start=window.start;body.end_exclusive=window.end}
+   const issuedAt=Date.now()
    const q=await post('/queries',body)
    if(ticket!==seq.current)return
-   setQuery(q)
+   setQuery(q);queryIssuedAt.current=issuedAt;appliedKey.current=queryDraftKey(targetCat,usePreset,useStart,useEnd,useFilters)
    const operation=target==='overview'?'statistics':target==='rank'?'rankings':'logs'
-   const result=target==='logs'?await fetchLogPage('/queries/'+q.query_id+'/'+operation+'?include_total=0&limit='+pageSize,ticket):await runQueryJob(q,operation,ticket)
+   const result=target==='logs'?await fetchLogPage('/queries/'+q.query_id+'/'+operation+'?include_total=0&limit='+useSize,ticket):await runQueryJob(q,operation,ticket,{limit:useSize})
    if(ticket!==seq.current)return
-   if(target==='rank'){setData(result.data);setRankPage(result.data[dim]||null)}
+   if(target==='rank'){setData(result.data);setRankPage(result.data?.[useDim]||null)}
    else{
     setData(result.data)
     // The first page is intentionally fetched without a blocking COUNT.
@@ -450,8 +457,29 @@ function App(){
  useEffect(()=>{if(session&&status?.snapshot?.snapshot_id&&!initialized.current){initialized.current=true;execute(initialPage,'common',{filters:{}})}},[session,status?.snapshot?.snapshot_id])
  function navigate(next:string){
   if(next==='customer-api'&&!customerAPIAvailable)return
-  seq.current++;releaseQuery();releaseCount();setLogTotal(null);setBusy(false);setQueryJob(null);setPage(next);setNavOpen(false);setError('');setQuery(null);setData(null);setFilters({});setRankPage(null);detailSeq.current++;setModal(null);setCategory('common')
-  if(['overview','logs','rank'].includes(next)&&status?.snapshot?.snapshot_id)execute(next,'common',{filters:{}})
+  if(next===selectedPage){setNavOpen(false);return}
+  // Only keep a completed result with its own pinned query and applied
+  // inputs. An edited but unsubmitted filter is not a result cache hit.
+  if(analysisPages.includes(page)){
+   const valid=!busy&&!!query&&!!data&&appliedKey.current===queryDraftKey(page==='logs'?category:'common',preset,start,end,filters)
+   analysisViews.current[page]={category,preset,filters,start,end,pageSize,dim,query:valid?query:null,data:valid?data:null,rankPage:valid?rankPage:null,rankOffset,cursorStack,logTotal,counting,issuedAt:queryIssuedAt.current,appliedKey:appliedKey.current}
+  }
+  seq.current++;releaseQuery();releaseCount();setLogTotal(null);setBusy(false);setQueryJob(null);setPage(next);setNavOpen(false);setError('');setQuery(null);setData(null);setRankPage(null);setRankOffset(0);setCursorStack(['']);detailSeq.current++;setModal(null)
+  if(!analysisPages.includes(next))return
+  const saved=analysisViews.current[next]
+  const nextCat=next==='logs'?(saved?.category||'common'):'common'
+  const inputs={preset:saved?.preset??preset,start:saved?.start??start,end:saved?.end??end,filters:saved?.filters??{},pageSize:saved?.pageSize??pageSize,dim:saved?.dim??dim}
+  setCategory(nextCat);setPreset(inputs.preset);setStart(inputs.start);setEnd(inputs.end);setFilters(inputs.filters);setPageSize(inputs.pageSize);setDim(inputs.dim)
+  const currentID=status?.snapshot?.snapshot_id
+  // Query contexts expire server-side in ten minutes. Reuse only the
+  // current published snapshot, with a conservative eight-minute lease.
+  if(saved?.query&&saved.data&&saved.query.snapshot?.snapshot_id===currentID&&Date.now()-saved.issuedAt<8*60*1000){
+   queryIssuedAt.current=saved.issuedAt;appliedKey.current=saved.appliedKey
+   setQuery(saved.query);setData(saved.data);setRankPage(saved.rankPage);setRankOffset(saved.rankOffset);setCursorStack(saved.cursorStack);setLogTotal(saved.logTotal)
+   if(next==='logs'&&saved.counting&&saved.logTotal===null)void countLogs(saved.query)
+   return
+  }
+  if(currentID)void execute(next,nextCat,inputs)
  }
  useEffect(()=>{if(session&&apiPageUnavailable)navigate('overview')},[session,apiPageUnavailable])
  function switchCat(cat:string){setCategory(cat);setFilters({});execute('logs',cat,{filters:{}})}
@@ -476,7 +504,7 @@ function App(){
  }
  async function errorLogs(row:Obj){const code=modal?.code;if(!query||!code)return;setModal({title:'错误日志 · '+row.ip,kind:'loading'});try{const r=await api('/queries/'+query.query_id+'/error-logs?code='+encodeURIComponent(code)+'&ip='+encodeURIComponent(row.ip));setModal({title:'错误日志 · '+row.ip,kind:'error-logs',rows:r.data,code,ip:row.ip})}catch(e:any){setModal({title:'错误日志',kind:'error',error:e.message})}}
  async function download(ranking=false){if(!query)return;setBusy(true);try{const r=await fetch(PREFIX+'/queries/'+query.query_id+(ranking?'/ranking-export?dimension='+encodeURIComponent(dim):'/export'),{credentials:'same-origin'});if(!r.ok){let v;try{v=await r.json()}catch{}throw new Error(errorNames[v?.error]||v?.error||'导出失败')}const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download=ranking?'analytics-ranking.csv':r.headers.get('Content-Type')?.includes('application/zip')?'analytics-logs.zip':'analytics-logs.csv';document.body.append(a);a.click();a.remove();URL.revokeObjectURL(url);setToast(!ranking&&r.headers.get('Content-Type')?.includes('application/zip')?'导出完成，已自动分卷打包为 ZIP':'导出完成')}catch(e:any){reportError(e.message)}finally{setBusy(false)}}
- async function logout(){seq.current++;releaseQuery();releaseCount();try{await post('/logout',{})}catch{}initialized.current=false;setSession(false);setStatus({});setQuery(null);setData(null)}
+ async function logout(){analysisViews.current={};seq.current++;releaseQuery();releaseCount();try{await post('/logout',{})}catch{}initialized.current=false;setSession(false);setStatus({});setQuery(null);setData(null)}
  if(session===null)return <div className="min-h-screen flex items-center justify-center"><Loading/></div>
  if(!session)return embedded?<div className="p-6 text-sm text-red-700">嵌入会话无效或已过期，请从运管站重新打开。{error&&<p>{error}</p>}</div>:<Login onLogin={()=>{initialized.current=false;setSession(true)}}/>
  const snap=status.snapshot||{},isQuery=['overview','logs','rank'].includes(page),stale=status.lag_seconds>Math.max(360,(status.settings?.SyncIntervalSeconds||120)*3)

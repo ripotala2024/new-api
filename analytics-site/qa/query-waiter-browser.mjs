@@ -46,6 +46,10 @@ try{
  await eventually(()=>started.length===1)
  await assertNoLiteralNewline()
  await page.getByRole('button',{name:'经营总览',exact:true}).click()
+ await eventually(()=>released.some(v=>v.id===started[0].id))
+ // A same-snapshot completed overview is restored without a new job.
+ // Explicit refresh always starts a fresh query for cancellation coverage.
+ if(started.length===1&&!await page.getByTestId('query-job-progress').count())await page.getByRole('button',{name:'刷新',exact:true}).click()
  await eventually(()=>started.length===2&&released.some(v=>v.id===started[0].id&&v.waiter===started[0].waiter_id))
  await page.getByTestId('query-job-progress').waitFor()
  await assertNoLiteralNewline()
@@ -100,6 +104,7 @@ try{
  })
  await page.getByRole('button',{name:'分类排行',exact:true}).click()
  await page.getByRole('button',{name:'日志查询',exact:true}).click()
+ if(await page.locator('footer select').count())await page.getByRole('button',{name:'刷新',exact:true}).click()
  await page.waitForFunction(()=>window.__logRequests.length===1)
  await page.getByRole('button',{name:'分类排行',exact:true}).click()
  await page.waitForFunction(()=>window.__logRequests[0].hasSignal&&window.__logRequests[0].aborted)
