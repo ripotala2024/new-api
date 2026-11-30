@@ -1448,6 +1448,31 @@ def interactive():
             except (EOFError,KeyboardInterrupt): return
 
 
+def check_live_configmap(local, live):
+    # The generated first document is a ConfigMap; values are JSON strings
+    # on individual YAML lines, followed optionally by template comments.
+    # Refuse malformed or incomplete parsing rather than silently skipping.
+    local_data={}
+    for line in local.splitlines():
+        if line.strip()=='---':
+            break
+        if not line.startswith('  ANALYTICS_'):
+            continue
+        key, sep, value=line.strip().partition(':')
+        if not sep or not re.fullmatch(r'ANALYTICS_[A-Z0-9_]+',key) or key in local_data:
+            fail('安装配置模板无效，拒绝覆盖线上 ConfigMap')
+        try:
+            decoded, end=json.JSONDecoder().raw_decode(value.lstrip())
+        except ValueError:
+            fail('安装配置模板无效，拒绝覆盖线上 ConfigMap')
+        tail=value.lstrip()[end:].strip()
+        if not isinstance(decoded,str) or (tail and not tail.startswith('#')):
+            fail('安装配置模板无效，拒绝覆盖线上 ConfigMap')
+        local_data[key]=decoded
+    if not local_data or any(live.get('data',{}).get(key)!=value for key,value in local_data.items()):
+        fail('线上 ConfigMap 已由 Portal 修改，与本地安装文件存在差异；拒绝覆盖。只需补权限请使用 config-access，版本升级请使用 Kuboard。')
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
@@ -1506,64 +1531,10 @@ def main(argv=None):
         print(run(context,ns,'get','pods','-l','app='+name,'-o','wide',description='检查分析站 Pod'),end='')
         return
     if a.action=='install':
-        # Do not silently replay stale local installer defaults over Portal changes.
+        # Never replay stale installer defaults over Portal changes.
         live=get(context,ns,'configmap',name+'-config',missing=True)
         if live and live.get('metadata',{}).get('annotations',{}).get('analytics-site/config-history-v1'):
-            local=private_read(path/'settings.yaml').decode()
-            local_data={}
-            for key,value in re.findall(r'(?m)^  (ANALYTICS_[A-Z0-9_]+): (.+) fail('有未生成 YAML 的设置草稿，请先在分步设置中生成部署文件')
-        if v['host']!=HOST_PATH: fail('当前数据路径不是固定 hostPath；请先完成单写者存储迁移')
-        for filename in FILES:
-            if digest(private_read(path/filename))!=p['checksums'][filename]: fail('部署文件改动，请重新运行 setup 生成')
-    if not a.apply:
-        print(f'未写入集群：{a.action} {context}/{ns}/{name}；核对后加 --apply。')
-        return
-    print(f'操作目标：{context}/{ns}/{name}')
-    if a.action=='install':
-        print(f'待部署的分析站镜像版本：{image_version(v["image"])}')
-        print('分析站将使用固定 NodePort 32004；先确认端口未占用且节点防火墙只允许管理网段。')
-        confirmation='APPLY'
-    else:
-        print('卸载前请暂停分析站并等待所有任务结束。')
-        confirmation='UNINSTALL'
-    if ask(f'输入 {confirmation} 确认')!=confirmation:
-        fail('确认不匹配，未写入集群')
-    if a.action=='install':
-        if a.prepare_local_path: prepare_host(context,ns,v)
-        flags=('apply','--server-side','--field-manager=analytics-site-installer','--request-timeout=30s')
-        for filename in FILES:
-            if filename=='redis-rendered.yaml' and not redis: continue
-            run(context,ns,*flags,'--dry-run=server','-f',str(path/filename),description='检查 '+filename)
-        for filename in FILES:
-            if filename=='redis-rendered.yaml' and not redis: continue
-            print(run(context,ns,*flags,'-f',str(path/filename),description='提交 '+filename),end='')
-            if filename=='redis-rendered.yaml':
-                print(run(context,ns,'rollout','status','deployment/'+name+'-redis','--timeout=120s',description='等待独立 Redis'),end='')
-        print('资源已提交。分析站保持首次暂停；请用 status 检查，并确认快照和只读来源后再接流。空仓库未就绪时先使用 Pod port-forward。')
-        return
-    # 先等待单写者退出，再移除其他服务。永远不删除 namespace、配置、凭据或数据卷。
-    for kind,item in app+redis:
-        print(run(context,ns,'delete',kind,item,'--ignore-not-found','--cascade=foreground','--wait=true','--timeout=120s',description='卸载本安装资源'),end='')
-    print('已卸载归属本安装的工作负载和服务。保留 ConfigMap、Secrets、宿主数据与外部依赖。')
-
-
-if __name__ == '__main__':
-    try:
-        main()
-    except (EOFError, KeyboardInterrupt):
-        sys.exit('已取消；若提交过部分资源，先运行 status 核对。')
-    except ConfigError as e:
-        sys.exit(str(e))
-    except ValueError:
-        # JSON、URL、数字解析异常可能含输入值，不原样输出。
-        sys.exit('配置或集群响应格式错误')
-    except (OSError, KeyError, TypeError):
-        sys.exit('无法读取所需文件或集群字段；请核对权限、路径及本机工具。')
-,local.split('---',1)[0]):
-                try: local_data[key]=json.JSONDecoder().raw_decode(value)[0]
-                except ValueError: pass
-            if not local_data or any(live.get('data',{}).get(key)!=value for key,value in local_data.items()):
-                fail('线上 ConfigMap 已由 Portal 修改，与本地安装文件存在差异；拒绝覆盖。只需补权限请使用 config-access，版本升级请使用 Kuboard。')
+            check_live_configmap(private_read(path/'settings.yaml').decode(), live)
         if (path/'draft.json').exists(): fail('有未生成 YAML 的设置草稿，请先在分步设置中生成部署文件')
         if v['host']!=HOST_PATH: fail('当前数据路径不是固定 hostPath；请先完成单写者存储迁移')
         for filename in FILES:

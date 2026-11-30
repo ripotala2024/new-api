@@ -114,6 +114,19 @@ class InstallationTest(unittest.TestCase):
             self.assertEqual(deletes[0][1:3],['statefulset','analytics-site'])
             self.assertTrue(all(v[1] not in ('secret','configmap','namespace','pvc') for v in deletes))
 
+    def test_live_configmap_drift_fails_closed(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        check=helpers['check_live_configmap']
+        live={'data':{'ANALYTICS_START_PAUSED':'1','ANALYTICS_ENVIRONMENT_NAME':'测试站'}}
+        check('data:\n  ANALYTICS_START_PAUSED: "1" # comment\n  ANALYTICS_ENVIRONMENT_NAME: "测试站"\n---\n', live)
+        for bad in ('data:\n  ANALYTICS_START_PAUSED: "0"\n',
+                    'data:\n  ANALYTICS_START_PAUSED: broken\n',
+                    'data:\n  ANALYTICS_START_PAUSED: "1" trailing\n',
+                    'data:\n  ANALYTICS_START_PAUSED: "1"\n  ANALYTICS_START_PAUSED: "1"\n',
+                    'data:\n'):
+            with self.assertRaises(helpers['ConfigError']):
+                check(bad, live)
+
     def test_config_access_is_name_scoped(self):
         helpers=runpy.run_path(str(BASE/'install.py'))
         items=helpers['config_access_resources']('test-ns','custom-app','fixture-owner')

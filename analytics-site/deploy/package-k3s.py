@@ -40,7 +40,11 @@ def build():
             info.compress_type = zipfile.ZIP_STORED
             permissions = 0o755 if name.endswith(('.sh', '.py')) else 0o644
             info.external_attr = (stat.S_IFREG | permissions) << 16
-            archive.writestr(info, path.read_bytes())
+            data = path.read_bytes()
+            if name.endswith('.py'):
+                # Validate every Python entry before publishing the ZIP.
+                compile(data, str(path), 'exec')
+            archive.writestr(info, data)
     return output.getvalue()
 
 def main():
