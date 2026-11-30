@@ -549,7 +549,7 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
     }
    if pacer!=nil{if e=paceCatchupSource(ctx,pacer,page.Bytes);e!=nil{return total,e}}
    if !page.Exhausted&&(len(page.Rows)==0||page.Next.Stamp<cursor.Stamp||(page.Next.Stamp==cursor.Stamp&&page.Next.ID<=cursor.ID)||page.Next.Stamp>=upper){return total,errors.New("bulk source cursor did not advance")}
-   if repairing&&page.Exhausted&&page.Next!=(Cursor{Stamp:upper}){return total,errors.New("task updated_at phase did not exhaust its frozen cutoff")}
+   if page.Exhausted&&page.Next!=(Cursor{Stamp:upper}){return total,errors.New("source page did not exhaust its frozen cutoff")}
    next:=cloneBulkCheckpoint(cp)
    if len(page.Rows)>0{next.Rows+=len(page.Rows);next.KindRows[index]+=len(page.Rows);next.Pages++}
    if repairing{

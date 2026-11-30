@@ -75,7 +75,7 @@ func(s Source) Pull(ctx context.Context,kind,mode string,after Cursor,cutoff int
 	ctx,cancel:=context.WithTimeout(ctx,time.Duration(sourceTimeoutSeconds(ctx)+10)*time.Second);defer cancel()
 	conn,err:=s.connect(ctx);if err!=nil{return Page{},sourceReadFailure(ctx,"source connection",err)};defer conn.Close(context.Background())
 	tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly});if err!=nil{return Page{},sourceReadFailure(ctx,"read-only transaction begin",err)}
-	defer tx.Rollback(context.Background())
+	defer func(){cleanup,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel();_ = tx.Rollback(cleanup)}()
 	where:="(t."+stamp+",t.id) > ($1,$2) AND t."+stamp+" < $3"
 	if kind=="common"{where+=" AND t.type <> 7"}
 	q:=fmt.Sprintf("SELECT q.cursor_stamp,q.id,to_jsonb(q)-'cursor_stamp' FROM (SELECT t.%s AS cursor_stamp,%s FROM public.%s t WHERE %s ORDER BY t.%s,t.id LIMIT $4) q ORDER BY q.cursor_stamp,q.id",stamp,spec.Projection,spec.Table,where,stamp)
