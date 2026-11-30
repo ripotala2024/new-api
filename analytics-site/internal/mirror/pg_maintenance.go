@@ -197,7 +197,7 @@ func(s *Server) finishPGMaintenance(ctx context.Context,err error){
  // Error strings come exclusively from the fixed internal error vocabulary.
  // Never record driver messages, supplied credentials or query text.
  s.syncer.mu.Lock()
- resume:=rec.SyncWasRunning&&!s.syncer.pgMaintenanceKeepPaused&&ctx.Err()==nil&&(err==nil||pgMaintenanceBackendExited(err))
+ resume:=rec.SyncWasRunning&&!s.syncer.pgMaintenanceKeepPaused&&(ctx.Err()==nil&&err==nil||pgMaintenanceBackendExited(err))
  rec.SyncResumed=resume
  persisted:=m.persist(next)==nil
  if !persisted{m.ledger=next}

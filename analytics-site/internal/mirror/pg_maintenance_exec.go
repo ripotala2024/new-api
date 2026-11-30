@@ -103,18 +103,17 @@ func pgMaintenanceRoleAllowed(ctx context.Context,c *pgx.Conn,version int)error{
  if !allowed{return errors.New("PG_MAINTENANCE_ROLE_INSUFFICIENT")}
  return nil
 }
+// Normal business reads and writes are compatible with SHARE UPDATE
+// EXCLUSIVE. Only conflicting locks on this table (including queued DDL)
+// are admission blockers; other-table autovacuum is not a blocker.
 func pgMaintenanceQuiet(ctx context.Context,c *pgx.Conn)error{
  var quiet bool
- e:=c.QueryRow(ctx,`SELECT
- pg_has_role(current_user,'pg_read_all_stats','USAGE') AND
- NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND
-  ((backend_type='client backend' AND (state='active' OR xact_start IS NOT NULL OR application_name=$1))
-   OR (backend_type='autovacuum worker' AND state='active')))
- AND NOT EXISTS(SELECT 1 FROM pg_locks
+ e:=c.QueryRow(ctx,`SELECT pg_has_role(current_user,'pg_read_all_stats','USAGE') AND
+ NOT EXISTS(SELECT 1 FROM pg_locks
   WHERE pid IS DISTINCT FROM pg_backend_pid()
     AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
     AND relation=to_regclass('public.logs')
-    AND mode IN ('ShareUpdateExclusiveLock','ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock'))`,pgMaintenanceApp).Scan(&quiet)
+    AND mode IN ('ShareUpdateExclusiveLock','ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock'))`).Scan(&quiet)
  if e!=nil||!quiet{return errors.New("PG_MAINTENANCE_NOT_QUIET")}
  return nil
 }
@@ -125,7 +124,7 @@ func pgMaintenanceLogs(ctx context.Context,c *pgx.Conn)(json.RawMessage,error){
  }}
  return nil,errors.New("PG_MAINTENANCE_VERIFY_FAILED")
 }
-func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequest)error{
+func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequest)(result error){
  m:=s.pgMaint
  // Recheck the read-only target after asynchronous admission; never
  // replace the recorded identity if the endpoint was redirected meanwhile.
@@ -140,11 +139,14 @@ func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequ
  if e=m.phase("authorization");e!=nil{return e}
  loginCtx,done:=context.WithTimeout(ctx,8*time.Second)
  warning:=false
+ monitorBody:=*body
+ defer func(){monitorBody.Password=""}()
  c,e:=connectPGMaintenance(loginCtx,s.opt.Source,body,&warning)
  done()
  // Do not retain the submitted secret in the request/audit/job state.
  action:=body.Action;body.Password=""
  if e!=nil{return e}
+ // Close the maintenance connection before verifying backend disappearance.
  defer closePGMaintenanceConn(c)
  // The superuser session must land on the same backend generation, database
  // and logs table that the read-only probe verified.
@@ -154,6 +156,33 @@ func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequ
  var locked bool
  if e=c.QueryRow(ctx,"SELECT pg_try_advisory_lock($1)",int64(761955330078911124)).Scan(&locked);e!=nil||!locked{return errors.New("PG_MAINTENANCE_LOCK_BUSY")}
  if e=pgMaintenanceQuiet(ctx,c);e!=nil{return e}
+ // A second, read-only session is used only for catalog monitoring. It
+ // cannot execute arbitrary SQL and is verified against the exact backend.
+ monitorWarning:=false
+ monitorCtx,done:=context.WithTimeout(ctx,8*time.Second)
+ monitor,e:=connectPGMaintenance(monitorCtx,s.opt.Source,&monitorBody,&monitorWarning);done()
+ if e!=nil{return errors.New("PG_MAINTENANCE_MONITOR_LOST")}
+ defer closePGMaintenanceConn(monitor)
+ observed,e:=readPGMaintenanceTarget(ctx,monitor)
+ if e!=nil||observed!=target||pgMaintenanceRoleAllowed(ctx,monitor,target.Version)!=nil{return errors.New("PG_MAINTENANCE_MONITOR_LOST")}
+ pid:=int32(c.PgConn().PID())
+ var backendStart string
+ if e=c.QueryRow(ctx,"SELECT backend_start::text FROM pg_stat_activity WHERE pid=pg_backend_pid()").Scan(&backendStart);e!=nil{return errors.New("PG_MAINTENANCE_MONITOR_LOST")}
+ // Confirm monitoring works before any maintenance write statement.
+ initial,e:=readPGOnlineProgress(ctx,monitor,pid,backendStart)
+ if e!=nil||!initial.BackendPresent{return errors.New("PG_MAINTENANCE_MONITOR_LOST")}
+ parent:=ctx
+ work,cancelWork:=context.WithCancel(parent)
+ monitorDone:=make(chan string,1)
+ go s.monitorPGOnline(work,monitor,pid,backendStart,cancelWork,monitorDone)
+ defer func(){
+  cancelWork()
+  reason:=<-monitorDone
+  closePGMaintenanceConn(c)
+  if reason!=""&&result!=nil{result=errors.New(reason)}
+  if result!=nil&&parent.Err()==nil&&confirmPGMaintenanceExit(monitor,pid,backendStart){result=&pgMaintenanceExitedError{result}}
+ }()
+ ctx=work
  before,e:=pgMaintenanceLogs(ctx,c);if e!=nil{return e}
  if e=m.update(func(r *pgMaintenanceRecord){r.Before=before;r.Phase="preflight_complete"});e!=nil{return e}
  commands:=pgMaintenanceCommands(action)
