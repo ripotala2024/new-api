@@ -113,3 +113,34 @@ func TestOverviewPrefixMergeRetainsCrossDayDistinctAndExactPercentiles(t *testin
  want,e=store.StatisticsHistory(ctx,next,q);if e!=nil{t.Fatal(e)};equalOverview(t,got,want)
  if computations!=2{t.Fatal("different filter reused prefix")}
 }
+
+func TestOverviewExactRequestIndexReusesPrefix(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
+ from:=time.Date(2025,1,1,0,0,0,0,tz).Unix()
+ s,e:=NewStore(t.TempDir(),400,from);if e!=nil{t.Fatal(e)}
+ rows:=[]Row{
+ {ID:1,CreatedAt:from+10,Type:5,RequestID:"retry",RawOther:"{\"status_code\":429}"},
+ {ID:2,CreatedAt:from+20,Type:2,RequestID:"same"},
+ {ID:3,CreatedAt:from+86401,Type:2,RequestID:"retry"},
+ {ID:4,CreatedAt:from+86402,Type:5,RequestID:"same",RawOther:"{\"status_code\":429}"},
+ }
+ for i:=range rows{if e=rows[i].Normalize("common","local",false);e!=nil{t.Fatal(e)}}
+ m,e:=s.Apply(ctx,map[string][]Row{"common":rows},nil,from+86410,nil);if e!=nil{t.Fatal(e)}
+ prefix:=Query{Category:"common",Start:from,End:from+86400}
+ edge:=Query{Category:"common",Start:prefix.End,End:m.DataAsOf}
+ check:=func(m Manifest){
+  got,e:=s.overviewRequestDelta(ctx,m,prefix,edge);if e!=nil{t.Fatal(e)}
+  q:=prefix;q.End=edge.End
+  want,e:=s.StatisticsHistory(ctx,m,q);if e!=nil{t.Fatal(e)}
+  equalOverview(t,got,Record{"total":want["total"],"failed_count":want["failed_count"],"error_codes":want["error_codes"]})
+ }
+ check(m);first:=s.overviewIndex
+ extra:=Row{ID:5,CreatedAt:from+86411,Type:5,RequestID:"retry",RawOther:"{\"status_code\":429}"}
+ if e=extra.Normalize("common","local",false);e!=nil{t.Fatal(e)}
+ next,e:=s.Apply(ctx,map[string][]Row{"common":{extra}},nil,from+86420,nil);if e!=nil{t.Fatal(e)}
+ edge.End=next.DataAsOf;check(next)
+ if s.overviewIndex!=first{t.Fatal("unchanged membership index rebuilt")}
+ changed:=rows[0];changed.RequestID="changed";if e=changed.Normalize("common","local",false);e!=nil{t.Fatal(e)}
+ next,e=s.Apply(ctx,map[string][]Row{"common":{changed}},nil,next.DataAsOf,nil);if e!=nil{t.Fatal(e)}
+ check(next);if s.overviewIndex==first{t.Fatal("historical correction reused index")}
+}

@@ -120,7 +120,16 @@ func(s *Store) statisticsHistoryWithPrefix(ctx context.Context,m Manifest,q Quer
   current,err:=s.readOverviewMergeState(ctx,m,edge)
   if err==nil{
    merged,err:=mergeOverviewStates(historical,current)
-   if err==nil{return s.statisticsWithMerged(ctx,m,q,false,merged)}
+   if err==nil{
+    distinct,deltaErr:=s.overviewRequestDelta(ctx,m,prefix,edge)
+    if deltaErr==nil{
+     for k,v:=range distinct{merged[k]=v}
+     merged["metric_contract"]="mirror-test-v1; site-isolated requests; parity pending"
+     return merged,nil
+    }
+    if ctx.Err()!=nil{return nil,ctx.Err()}
+    return s.statisticsWithMerged(ctx,m,q,false,merged)
+   }
   }
  }
  if e:=ctx.Err();e!=nil{return nil,e}

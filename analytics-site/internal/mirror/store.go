@@ -56,6 +56,7 @@ type Store struct{
 	engine EngineMetrics
  // Process-local immutable rank-stage files; access only while gate is held.
  rankStage map[string]rankStageEntry
+ overviewIndex *overviewRequestIndex
 }
 func NewStore(root string,memory int,coverageStart int64)(*Store,error){
 	root,err:=filepath.Abs(root);if err!=nil{return nil,err}

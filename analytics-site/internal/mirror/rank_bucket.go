@@ -129,6 +129,7 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
   reportQueryPhase(ctx,"rank_partition",0,len(chunks))
   totalMB,e:=effectiveSpillWithReserve(s.workRoot(),s.Budget().SpillMB,s.reservedSpillMB);if e!=nil{return e}
   total:=int64(totalMB)*1000000
+  if s.overviewIndex!=nil{total-=s.overviewIndex.file.size;totalMB=int(total/1000000);if totalMB<256{return errRankScratch}}
   // The entire scratch plus DuckDB spill uses the same requested budget.
   scratchLimit:=total*2/3;stageEngineMB:=totalMB-int(scratchLimit/1000000)
   metrics.ScratchLimitBytes=scratchLimit;metrics.SpillLimitMB=stageEngineMB
