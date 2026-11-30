@@ -26,6 +26,9 @@ type RankWorkMetrics struct{
  StagedBytes int64 `json:"staged_bytes"`
  ReusedStageBytes int64 `json:"reused_stage_bytes"`
  ReusedStageChunks int `json:"reused_stage_chunks"`
+ ReusedPrefixBuckets int `json:"reused_prefix_buckets"`
+ DeltaBuckets int `json:"delta_buckets"`
+ DeltaFallbacks int `json:"delta_fallbacks"`
  StageMS int64 `json:"stage_ms"`
  AggregateMS int64 `json:"aggregate_ms"`
  ScratchLimitBytes int64 `json:"scratch_limit_bytes"`
@@ -106,7 +109,7 @@ func rankMergeSQL(dim string)string{
  ordered:=[]string{parts[0],"coalesce(sum(original_quota),0) AS original_quota"}
  parts=append(ordered,parts[1:]...)
  parts=append(parts,"coalesce(sum(latency_sum)/nullif(sum(latency_count),0),0) AS avg_use_time",cacheUsageSums(""))
- return "SELECT "+keys+","+strings.Join(parts,",")+" FROM "+rankPartial(dim)+" GROUP BY "+keys
+ return "SELECT "+keys+","+strings.Join(parts,",")+" FROM "+rankPartial(dim)+" GROUP BY "+keys+" HAVING sum(request_count)>0"
 }
 func(s *Store) buildRankResults(ctx context.Context,db *sql.DB,m Manifest,q Query,dims []string,tokenID int64,forceBuckets int)error{return s.buildRankScopedResults(ctx,db,m,q,dims,rankScope{TokenID:tokenID},forceBuckets)}
 func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,q Query,dims []string,scope rankScope,forceBuckets int)(err error){
@@ -124,13 +127,29 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
  // Stage only large queries. Eight coarse partitions avoid high per-bucket
  // writer memory and repeated scans of the entire historical inventory.
  coarse:=buckets;if coarse>rankCoarseBuckets{coarse=rankCoarseBuckets}
- var paths [][]string
+ var paths,historyPaths,edgePaths [][]string
+ var prefixCache *rankPrefixCache
  if buckets>1{
   reportQueryPhase(ctx,"rank_partition",0,len(chunks))
   totalMB,e:=effectiveSpillWithReserve(s.workRoot(),s.Budget().SpillMB,s.reservedSpillMB);if e!=nil{return e}
   total:=int64(totalMB)*1000000
   if s.overviewIndex!=nil{total-=s.overviewIndex.file.size;totalMB=int(total/1000000);if totalMB<256{return errRankScratch}}
+  // Reserve bounded space for prefix aggregate cache from the same
+  // spill/staging allowance. Eligibility requires stable complete history.
+  prefixKey:=rankDeltaPrefixKey(m,q,chunks,dims,scope,buckets)
+  prefixBudget:=int64(0)
+  if prefixKey!=""&&total>=512000000{prefixBudget=min(int64(256*1024*1024),total/8)}
+  if prefixBudget==0||s.rankPrefix==nil||s.rankPrefix.key!=prefixKey||s.rankPrefix.bytes>prefixBudget{
+   if e=s.clearRankPrefix();e!=nil{return e}
+  }
+  if prefixBudget>0{
+   if s.rankPrefix==nil{s.rankPrefix=&rankPrefixCache{key:prefixKey,entries:map[string]rankPrefixEntry{}}}
+   s.rankPrefix.limit=prefixBudget;prefixCache=s.rankPrefix
+   historyPaths=make([][]string,coarse);edgePaths=make([][]string,coarse)
+  }
   // The entire scratch plus DuckDB spill uses the same requested budget.
+  total-=prefixBudget
+  totalMB=int(total/1000000)
   scratchLimit:=total*2/3;stageEngineMB:=totalMB-int(scratchLimit/1000000)
   metrics.ScratchLimitBytes=scratchLimit;metrics.SpillLimitMB=stageEngineMB
   if _,e=db.ExecContext(ctx,fmt.Sprintf("SET max_temp_directory_size='%dMB'",stageEngineMB));e!=nil{return e}
@@ -156,7 +175,7 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
     metrics.ReusedStageBytes+=entry.bytes
     metrics.ReusedStageChunks++
     if metrics.StagedBytes>scratchLimit{return errRankScratch}
-    for bucket,list:=range entry.paths{paths[bucket]=append(paths[bucket],list...)}
+    for bucket,list:=range entry.paths{paths[bucket]=append(paths[bucket],list...);if prefixCache!=nil{historyPaths[bucket]=append(historyPaths[bucket],list...)}}
     continue
    }
    chunkDir:=filepath.Join(dir,fmt.Sprintf("chunk-%05d",i))
@@ -179,7 +198,7 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
    if c.fingerprint!=""&&c.rows>0&&entry.bytes==0{return errors.New("rank stage produced no files for nonempty state")}
    metrics.StagedBytes+=entry.bytes
    if metrics.StagedBytes>scratchLimit{return errRankScratch}
-   for bucket,list:=range entry.paths{paths[bucket]=append(paths[bucket],list...)}
+   for bucket,list:=range entry.paths{paths[bucket]=append(paths[bucket],list...);if prefixCache!=nil{if c.fingerprint!=""{historyPaths[bucket]=append(historyPaths[bucket],list...)}else{edgePaths[bucket]=append(edgePaths[bucket],list...)}}}
    if cacheDir!=""{if s.rankStage==nil{s.rankStage=map[string]rankStageEntry{}};s.rankStage[key]=entry}
    _,free,known:=storageCapacity(s.workRoot())
    if !known||free<512*1024*1024+uint64(stageEngineMB)*1000000{return errRankScratch}
@@ -201,7 +220,8 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
  }
  clean:=func()error{
   for _,table:=range []string{"rank_requests","rank_base"}{if _,e:=db.ExecContext(ctx,"DROP TABLE IF EXISTS "+table);e!=nil{return e}}
-  for _,dim:=range dims{if _,e:=db.ExecContext(ctx,"DROP TABLE IF EXISTS rank_candidate_"+strings.ReplaceAll(dim,"-","_"));e!=nil{return e}}
+  for _,dim:=range dims{for _,name:=range []string{"rank_candidate_","rank_old_delta_"}{if _,e:=db.ExecContext(ctx,"DROP TABLE IF EXISTS "+name+strings.ReplaceAll(dim,"-","_"));e!=nil{return e}}}
+  if _,e:=db.ExecContext(ctx,"DROP TABLE IF EXISTS rank_delta_keys");e!=nil{return e}
   return nil
  }
  if e=clean();e!=nil{return e}
@@ -231,7 +251,16 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
    if e=tx.Commit();e!=nil{return fmt.Errorf("%w: %v",errRankCommit,e)}
    return nil
   }
-  e:=run()
+  var e error
+  if prefixCache!=nil&&paths!=nil&&len(historyPaths[b%coarse])>0{
+   hit,deltaErr:=s.runRankPrefixDelta(ctx,db,prefixCache,historyPaths[b%coarse],edgePaths[b%coarse],pred,q.Start,dims,scope,n,b)
+   if deltaErr==nil{metrics.DeltaBuckets++;if hit{metrics.ReusedPrefixBuckets++};metrics.Completed++;return clean()}
+   if ctx.Err()!=nil{return ctx.Err()}
+   if errors.Is(deltaErr,errRankCommit){return deltaErr}
+   metrics.DeltaFallbacks++
+   if e=clean();e!=nil{return e}
+  }
+  e=run()
   if ctx.Err()!=nil{return ctx.Err()}
   cleanup:=clean()
   if cleanup!=nil{return cleanup}

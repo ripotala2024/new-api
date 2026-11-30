@@ -110,3 +110,34 @@ func TestRankStageReusesUnchangedDaysAndRetainsCrossDayRetry(t *testing.T){
  if metrics==nil||metrics.ReusedStageChunks!=0{t.Fatalf("changed day reused: %+v",metrics)}
  want,e=store.referenceRankBundle(ctx,next,q,50);if e!=nil||!rankBundlesEqual(got,want){t.Fatalf("correction mismatch: %v",e)}
 }
+
+func TestRankPrefixDeltaExactAffectedRequests(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),120*time.Second);defer cancel()
+ start:=time.Date(2025,1,1,0,0,0,0,tz).Unix()
+ s,e:=NewStore(t.TempDir(),400,start);if e!=nil{t.Fatal(e)}
+ // Enable a cache reserve for the tiny forced-bucket fixture.
+ budget:=s.Budget();budget.SpillMB=1024;s.setBudget(budget)
+ rows:=[]Row{
+ {ID:1,CreatedAt:start+10,Type:5,RequestID:"retry",UserID:1,Username:"alice",ChannelID:1},
+ {ID:2,CreatedAt:start+11,Type:2,RequestID:"stable",UserID:2,Username:"bob",ChannelID:1,Quota:100},
+ {ID:3,CreatedAt:start+86401,Type:2,RequestID:"retry",UserID:1,Username:"alice",ChannelID:2,Quota:7},
+ {ID:4,CreatedAt:start+86402,Type:5,RequestID:"new",UserID:3,Username:"carol",ChannelID:1},
+ }
+ for i:=range rows{if e=rows[i].Normalize("common","local",false);e!=nil{t.Fatal(e)}}
+ m,e:=s.Apply(ctx,map[string][]Row{"common":rows},nil,start+86410,nil);if e!=nil{t.Fatal(e)}
+ q:=Query{Category:"common",Start:start,End:m.DataAsOf,Filters:map[string]string{"channel_id":"1"}}
+ compare:=func(m Manifest){
+  got,e:=s.rankBundleBuckets(ctx,m,q,50,4);if e!=nil{t.Fatal(e)}
+  want,e:=s.referenceRankBundle(ctx,m,q,50);if e!=nil||!rankBundlesEqual(got,want){t.Fatalf("delta mismatch: %+v %+v %v",got,want,e)}
+ }
+ compare(m)
+ if s.EngineStatus(m).LastRank.DeltaBuckets==0{t.Fatal("prefix delta not exercised")}
+ extra:=Row{ID:5,CreatedAt:start+86411,Type:2,RequestID:"new",UserID:3,Username:"carol",ChannelID:2,Quota:15}
+ if e=extra.Normalize("common","local",false);e!=nil{t.Fatal(e)}
+ next,e:=s.Apply(ctx,map[string][]Row{"common":{extra}},nil,start+86420,nil);if e!=nil{t.Fatal(e)}
+ q.End=next.DataAsOf;compare(next)
+ if s.EngineStatus(next).LastRank.ReusedPrefixBuckets==0{t.Fatal("prefix partials not reused")}
+ changed:=rows[0];changed.RequestID="changed";if e=changed.Normalize("common","local",false);e!=nil{t.Fatal(e)}
+ next,e=s.Apply(ctx,map[string][]Row{"common":{changed}},nil,next.DataAsOf,nil);if e!=nil{t.Fatal(e)}
+ compare(next);if s.EngineStatus(next).LastRank.ReusedPrefixBuckets!=0{t.Fatal("changed prefix reused")}
+}

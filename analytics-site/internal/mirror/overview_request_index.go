@@ -62,6 +62,7 @@ func(s *Store) overviewRequestDelta(ctx context.Context,m Manifest,prefix,edge Q
   totalMB,e:=effectiveSpillWithReserve(s.workRoot(),s.Budget().SpillMB,s.reservedSpillMB);if e!=nil{return e}
   available:=int64(totalMB)*1000000
   for _,entry:=range s.rankStage{available-=entry.bytes}
+  if s.rankPrefix!=nil{available-=s.rankPrefix.bytes}
   capBytes:=min(overviewIndexMaxBytes,available/4)
   if capBytes<=0||available-capBytes<128000000{return errOverviewIndexBudget}
   if _,e=db.ExecContext(ctx,fmt.Sprintf("SET max_temp_directory_size='%dMB'",(available-capBytes)/1000000));e!=nil{return e}
