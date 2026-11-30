@@ -34,3 +34,21 @@ func TestConsistencyRepairReplacesOnlyAuthorizedDay(t *testing.T){
  if _,e=store.Version(m.ID);e!=nil{t.Fatal("original rollback snapshot lost")}
  if _,e=store.repairConsistencyDay(ctx,m.ID,src,d,nil);!errors.Is(e,errConsistencyChanged){t.Fatalf("stale repair accepted: %v",e)}
 }
+
+func TestConsistencyJointRepairMovedIdentity(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),120*time.Second);defer cancel()
+ from:=time.Date(2025,1,1,0,0,0,0,tz).Unix();to:=from+2*86400
+ store,e:=NewStore(t.TempDir(),400,from);if e!=nil{t.Fatal(e)}
+ a:=fixtureRow(t,"common",from+1,1)
+ b:=fixtureRow(t,"common",from+2,2)
+ c:=fixtureRow(t,"common",from+86401,3)
+ moved:=fixtureRow(t,"common",from+86402,1)
+ m,e:=store.Apply(ctx,map[string][]Row{"common":{a.row,b.row,c.row}},nil,to,nil);if e!=nil{t.Fatal(e)}
+ src:=&bulkFixture{rows:map[string][]bulkTestRow{"common":{b,c,moved}}}
+ report,e:=store.auditDataConsistency(ctx,m,src,from,to,nil);if e!=nil{t.Fatal(e)}
+ first,second:=report.Days[0],report.Days[len(kinds)]
+ if _,e=store.repairConsistencyDay(ctx,m.ID,src,second,nil);!errors.Is(e,errConsistencyUnsafe){t.Fatalf("single-day move must fail: %v",e)}
+ if store.Current().ID!=m.ID{t.Fatal("partial candidate published")}
+ next,e:=store.repairConsistencyDays(ctx,m.ID,src,[]consistencyDay{first,second},nil);if e!=nil{t.Fatal(e)}
+ report,e=store.auditDataConsistency(ctx,next,src,from,to,nil);if e!=nil||!report.AllMatched{t.Fatalf("joint repair %+v %v",report,e)}
+}
