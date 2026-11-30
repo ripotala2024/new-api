@@ -169,6 +169,8 @@ type Server struct {
 	jobContext context.Context
  kube *kubeConfigClient
  kubeError string
+ kubeRestartMu sync.RWMutex
+ kubeRestarting atomic.Bool
 }
 
 func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, assets fs.FS) (*Server, error) {
@@ -304,6 +306,12 @@ func (s *Server) auth(fn http.HandlerFunc) http.HandlerFunc {
 	}
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ // A successful self-restart fences further work while the Pod terminates.
+ if s.kube!=nil&&r.URL.Path!="/healthz"&&r.URL.Path!=apiPrefix+"/admin/config/k3s/restart"{
+  if s.kubeRestarting.Load()||!s.kubeRestartMu.TryRLock(){fail(w,503,"K3S_RESTART_PENDING");return}
+  defer s.kubeRestartMu.RUnlock()
+  if s.kubeRestarting.Load(){fail(w,503,"K3S_RESTART_PENDING");return}
+ }
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -389,6 +397,7 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("GET "+apiPrefix+"/admin/config",s.auth(s.runtimeConfigView))
  m.HandleFunc("GET "+apiPrefix+"/admin/config/k3s",s.auth(s.kubeConfigStatus))
  m.HandleFunc("POST "+apiPrefix+"/admin/config/k3s",s.auth(s.kubeConfigEdit))
+ m.HandleFunc("POST "+apiPrefix+"/admin/config/k3s/restart",s.auth(s.kubeRestart))
  m.HandleFunc("GET "+apiPrefix+"/admin/pg-health",s.auth(s.pgHealth))
  m.HandleFunc("GET "+apiPrefix+"/admin/pg-maintenance",s.auth(s.pgMaintenanceStatus))
  m.HandleFunc("POST "+apiPrefix+"/admin/pg-maintenance/start",s.auth(s.startPGMaintenance))
@@ -997,6 +1006,7 @@ func (s *Server) runWarm(ctx context.Context) {
  var nextAuto time.Time
  for {
   select{case <-ctx.Done():return;case <-s.warm:case <-ticker.C:}
+  if s.kubeRestarting.Load(){continue}
   m:=s.store.Current()
   if s.runDailyWarmStep(ctx,m){continue}
   policy:=s.cache.Policy()
