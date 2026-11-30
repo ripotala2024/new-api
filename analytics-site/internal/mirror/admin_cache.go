@@ -26,7 +26,7 @@ func adminCacheQuery(m Manifest,q Query,shape string)Query{
  case shape==overviewHistoryShape: k="common";derived="overview-state";q=commonFilters(q,true)
  case shape==recentRateShape: k="common";q=recentRateQuery(m,q)
  case strings.HasPrefix(shape,"rankings:")||strings.HasPrefix(shape,"ranking:"):k="common";derived="rank-state";q=commonFilters(q,false)
- case shape=="log-count":
+ case shape=="log-count"||shape=="log-count-day-v1":
  default:return q
  }
  files:=[]snapshot.File{}
@@ -152,4 +152,29 @@ func(s *Server) warmDailyStatus(ctx context.Context,m Manifest)[]WarmState{
  }
  if len(days)>0{if _,e:=pipe.Exec(ctx);e==nil{for i,rd:=range readers{x,y:=rd.overview()>0,rd.rank()>0;result[i].Overview=&x;result[i].Ranking=&y}}}
  return result
+}
+
+const logDayCountShape="log-count-day-v1"
+func(s *Server) countLogsCachedDays(ctx context.Context,m Manifest,q Query)(int64,error){
+ return s.store.countLogsWithDays(ctx,m,q,func(work context.Context,daily Query,compute func(context.Context)(int64,error))(int64,error){
+  // The date bounds, category and exact filters are retained in the key.
+  // Today's watermark and historical corrections change only affected keys.
+  cacheQuery:=adminCacheQuery(m,daily,logDayCountShape)
+  if daily.End-daily.Start==86400&&day(daily.Start)==day(daily.End-1){
+   // Reuse only exact daily counts, not physical Parquet row totals.
+   if raw,ok,_:=s.cache.getCached(work,cacheQuery,logDayCountShape);ok{
+    var n int64
+    if json.Unmarshal(raw,&n)==nil&&n>=0{return n,nil}
+   }
+  }
+  // Do not cache unfinished or failed slices. The ordinary cache fallback
+  // must not change correctness if Redis is unavailable.
+  n,e:=compute(work);if e!=nil{return 0,e}
+  if e=work.Err();e!=nil{return 0,e}
+  if daily.End-daily.Start==86400&&day(daily.Start)==day(daily.End-1){
+   raw,_:=json.Marshal(n)
+   if e=s.cache.client.Set(work,s.cache.key(cacheQuery,logDayCountShape),raw,s.cache.resultTTL(cacheQuery,logDayCountShape)).Err();e!=nil{s.cache.failures.Add(1)}
+  }
+  return n,nil
+ })
 }

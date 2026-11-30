@@ -65,7 +65,9 @@ func(s *Store) countLogDays(ctx context.Context,db *sql.DB,m Manifest,q Query)(i
 // admitting the next slice. A page request can run between any two slices.
 // Count the exact latest revision per identity, before applying filters.
 const maxLogCountSegments=64
-func(s *Store) CountLogs(ctx context.Context,m Manifest,q Query)(int64,error){
+type logDayCountLoader func(context.Context,Query,func(context.Context)(int64,error))(int64,error)
+func(s *Store) CountLogs(ctx context.Context,m Manifest,q Query)(int64,error){return s.countLogsWithDays(ctx,m,q,nil)}
+func(s *Store) countLogsWithDays(ctx context.Context,m Manifest,q Query,load logDayCountLoader)(int64,error){
  if _,e:=plan(q);e!=nil{return 0,e}
  days:=logDays(m,q);var total int64
  projection:=logFilterColumns(q)
@@ -90,7 +92,12 @@ func(s *Store) CountLogs(ctx context.Context,m Manifest,q Query)(int64,error){
    b,e:=count(parts*2,bucket+parts);if e!=nil{return 0,e}
    return a+b,nil
   }
-  n,e:=count(1,0);if e!=nil{return 0,fmt.Errorf("count logs %s: %w",day(d.start),e)}
+  var n int64
+  if load!=nil{
+   daily:=q;daily.Start,daily.End,daily.Preset=d.start,d.end,""
+   n,e=load(ctx,daily,func(work context.Context)(int64,error){if err:=work.Err();err!=nil{return 0,err};return count(1,0)})
+  }else{n,e=count(1,0)}
+  if e!=nil{return 0,fmt.Errorf("count logs %s: %w",day(d.start),e)}
   total+=n
  }
  if e:=ctx.Err();e!=nil{return 0,e}

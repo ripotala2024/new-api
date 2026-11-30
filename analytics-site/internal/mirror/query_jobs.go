@@ -305,7 +305,7 @@ func(s *Server) computeJob(ctx context.Context,m Manifest,q Query,r queryJobRequ
   reportQueryPhase(work,"engine",0,0)
   switch r.Operation{
   case "statistics":return s.store.StatisticsHistory(work,m,q)
-  case "log-count":n,e:=s.store.CountLogs(work,m,q);return map[string]int64{"total":n},e
+  case "log-count":n,e:=s.countLogsCachedDays(work,m,q);return map[string]int64{"total":n},e
   case "rankings":return s.store.RankingBundle(work,m,q,r.Limit)
   default:return s.store.RankingPageScoped(work,m,q,r.Dimension,r.Limit,r.Offset,r.scope())
   }
