@@ -29,6 +29,8 @@ type restoreResult struct{
  OriginalDataAsOf int64 `json:"original_data_as_of,omitempty"`
  TrustedDataUntil int64 `json:"trusted_data_until,omitempty"`
  ReplayRequired bool `json:"replay_required,omitempty"`
+ EmptyTails []emptyTailInfo `json:"empty_tails,omitempty"`
+ TailReplay []restoreTailReplay `json:"tail_replay,omitempty"`
 }
 func restoreStageParent(root string)(string,error){
  real,e:=filepath.EvalSymlinks(root);if e!=nil{return "",e}
@@ -97,7 +99,7 @@ func restoreBackupEntries(ctx context.Context,destination,expectedSnapshot strin
  store,e:=NewStore(destination,400,0);if e!=nil{return out,e}
  m:=store.Current();if e=validateRestoreProgress(m);e!=nil{return out,e}
  if e=validateBootstrapStartup(destination,m);e!=nil{return out,e}
- out=restoreResult{Directory:destination,SnapshotID:m.ID,BackupID:idx.BackupID,SourceIdentity:bound,CoverageStart:m.CoverageStart,DataAsOf:m.DataAsOf,Files:len(idx.Files)}
+ out=restoreResult{Directory:destination,SnapshotID:m.ID,BackupID:idx.BackupID,SourceIdentity:bound,CoverageStart:m.CoverageStart,DataAsOf:m.DataAsOf,Files:len(idx.Files),EmptyTails:emptyTailSummary(m)}
  // Sync nested directory entries before recording a complete staged package.
  if err=filepath.WalkDir(destination,func(p string,d os.DirEntry,e error)error{if e!=nil{return e};if d.IsDir(){return syncBootstrapDir(p)};return nil});err!=nil{return restoreResult{},err}
  if err=ctx.Err();err!=nil{return restoreResult{},err}

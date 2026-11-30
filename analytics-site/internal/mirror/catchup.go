@@ -23,7 +23,7 @@ func paceCatchupSource(ctx context.Context,pacer *limits.Limiter,n int)error{
  return ctx.Err()
 }
 func catchupWindow(m Manifest,now int64)(from,to int64,err error){
- if m.ID==""||m.CoverageStart<=0||m.DataAsOf<=m.CoverageStart||now-m.DataAsOf<60{return 0,0,errCatchupNotNeeded}
+ if m.ID==""||m.CoverageStart<=0||m.DataAsOf<m.CoverageStart||now-m.DataAsOf<60{return 0,0,errCatchupNotNeeded}
  from=m.DataAsOf-catchupOverlapSeconds
  if from<m.CoverageStart{from=m.CoverageStart}
  // The created-time window is separate from the task updated_at phase;

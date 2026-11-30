@@ -145,19 +145,24 @@ func prepareRestoreTrusted(ctx context.Context,root string,source Source,expecte
   trustedUntil=cutoff.Unix()
   m,e=restoreTrustedPrefix(m,trustedUntil);if e!=nil{return restoreResult{},e}
  }
+ // Read actual edge records even for legacy manifests with no empty-tail
+ // provenance, including same-endpoint disaster recovery.
+ anchors,e:=store.restoreAnchors(ctx,m);if e!=nil{return restoreResult{},e}
  checked:=0
  if bound!=target||trustedUntil!=0{
-  anchors,e:=store.restoreAnchors(ctx,m);if e!=nil{return restoreResult{},e}
   common:=false;for _,a:=range anchors{if a.Kind=="common"{common=true}}
   if !common{return restoreResult{},errors.New("cross-source restore requires certified common log anchors")}
   if e=verifyRestoreAnchors(ctx,source,anchors);e!=nil{return restoreResult{},e};checked=len(anchors)
  }
  if e=ctx.Err();e!=nil{return restoreResult{},e}
- // Publish a new metadata-only snapshot. Old native cursors are retained;
- // handoff rescans a bounded overlap rather than resetting to today's date.
+ // Probe the target for rows in the apparently empty, already scanned
+ // suffix; rewind before activation, so normal and fast sync both see it.
+ var tailReplay []restoreTailReplay
+ m,tailReplay,e=probeRestoreTails(ctx,m,source,anchors);if e!=nil{return restoreResult{},e}
  next:=m;seq:=time.Now().UnixNano();if seq<=m.Sequence{seq=m.Sequence+1}
  next.Sequence=seq;next.ID=newID(seq);next.Parent=original.ID;next.GeneratedAt=time.Now().Unix();next.Progress=copyProgress(m.Progress)
- if trustedUntil!=0{next.RestoreFloorSequence=seq;next.RestoreTrustedUntil=trustedUntil}
+ if trustedUntil!=0||len(tailReplay)>0{next.RestoreFloorSequence=seq}
+ if trustedUntil!=0{next.RestoreTrustedUntil=trustedUntil}
  from:=m.DataAsOf-int64(overlap);if from<m.CoverageStart{from=m.CoverageStart}
  for _,kind:=range kinds{
   p:=next.Progress[kind];if p.HandoffFrom==0||p.HandoffFrom>from{p.HandoffFrom=from}
@@ -174,7 +179,8 @@ func prepareRestoreTrusted(ctx context.Context,root string,source Source,expecte
  encoded,e:=json.Marshal(next);if e!=nil{return restoreResult{},e}
  if e=snapshot.PublishExtended(root,original.Manifest,next.Manifest,encoded);e!=nil{return restoreResult{},e}
  result.SnapshotID=next.ID;result.SourceIdentity=target;result.Prepared=true
- if trustedUntil!=0{result.OriginalDataAsOf=original.DataAsOf;result.TrustedDataUntil=trustedUntil;result.DataAsOf=next.DataAsOf;result.ReplayRequired=true}
+ if trustedUntil!=0||len(tailReplay)>0{result.OriginalDataAsOf=original.DataAsOf;result.TrustedDataUntil=trustedUntil;result.DataAsOf=next.DataAsOf;result.ReplayRequired=true}
+ result.EmptyTails=emptyTailSummary(next);result.TailReplay=tailReplay
  receipt:=restoreBinding{Result:result,OriginalSnapshot:m.ID,OriginalSource:expected,TargetSource:target,CheckedAnchors:checked,OverlapSeconds:overlap,BoundAt:time.Now().Unix(),TrustedDataUntil:trustedUntil}
  if e=durableJSON(filepath.Join(root,"restore-binding.json"),receipt);e!=nil{return restoreResult{},e}
  if e=writeBootstrapText(filepath.Join(root,"SOURCE_IDENTITY"),target);e!=nil{return restoreResult{},e}
