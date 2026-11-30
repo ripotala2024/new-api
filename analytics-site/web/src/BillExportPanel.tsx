@@ -197,8 +197,8 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,r
  const visibleJob=historyDetail&&!billActive(historyDetail)?historyDetail:null
  return <div className='space-y-4'>
   <Panel title='账单范围'>
-   <div className='grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-4'>
-    <div className='min-w-0 space-y-1.5 sm:col-span-2'><div className='text-xs font-medium text-muted'>账期</div><DateRangePicker value={range} dateOnly anchor={snapshot.data_as_of} onChange={v=>{setStart(v.start);setEndExclusive(v.end);clearPreview()}}/></div>
+   <div data-testid='bill-scope-filters' className='grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-[minmax(240px,1.1fr)_repeat(3,minmax(0,1fr))]'>
+    <div className='min-w-0 space-y-1.5'><div className='text-xs font-medium text-muted'>账期</div><DateRangePicker value={range} dateOnly anchor={snapshot.data_as_of} onChange={v=>{setStart(v.start);setEndExclusive(v.end);clearPreview()}}/></div>
     <FilterCombobox field='user_id' label='用户' value={userID} onChange={v=>{setUserID(v);clearPreview()}} range={range} api={api} dateOnly idSuggestions/>
     <FilterCombobox field='token_id' label='令牌' value={tokenID} onChange={v=>{setTokenID(v);clearPreview()}} range={range} api={api} dateOnly idSuggestions/>
      <FilterCombobox field='channel_id' label='渠道' value={channelID} onChange={v=>{setChannelID(v);clearPreview()}} range={range} api={api} dateOnly idSuggestions/>
