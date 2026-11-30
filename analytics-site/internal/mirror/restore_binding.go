@@ -181,7 +181,7 @@ func prepareRestoreTrusted(ctx context.Context,root string,source Source,expecte
  result.SnapshotID=next.ID;result.SourceIdentity=target;result.Prepared=true
  if trustedUntil!=0||len(tailReplay)>0{result.OriginalDataAsOf=original.DataAsOf;result.TrustedDataUntil=trustedUntil;result.DataAsOf=next.DataAsOf;result.ReplayRequired=true}
  result.EmptyTails=emptyTailSummary(next);result.TailReplay=tailReplay
- receipt:=restoreBinding{Result:result,OriginalSnapshot:m.ID,OriginalSource:expected,TargetSource:target,CheckedAnchors:checked,OverlapSeconds:overlap,BoundAt:time.Now().Unix(),TrustedDataUntil:trustedUntil}
+ receipt:=restoreBinding{Result:result,OriginalSnapshot:original.ID,OriginalSource:expected,TargetSource:target,CheckedAnchors:checked,OverlapSeconds:overlap,BoundAt:time.Now().Unix(),TrustedDataUntil:trustedUntil}
  if e=durableJSON(filepath.Join(root,"restore-binding.json"),receipt);e!=nil{return restoreResult{},e}
  if e=writeBootstrapText(filepath.Join(root,"SOURCE_IDENTITY"),target);e!=nil{return restoreResult{},e}
  if e=persistSourceSite(root,source.LocalSite);e!=nil{return restoreResult{},e}

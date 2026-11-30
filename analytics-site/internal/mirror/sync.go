@@ -585,7 +585,7 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
  // Only the completed created-time stream changes empty-tail evidence.
  for i,kind:=range kinds{
   p:=progress[kind];scale:=specs[kind].Scale;last:=cp.LastCreatedPositions[i]
-  if last.Stamp>0&&last.Stamp/scale>p.LastCreatedAt{p.LastCreatedAt=last.Stamp/scale}
+  if last.Stamp>0&&last.Stamp<cp.CertifiedEnd*scale&&last.Stamp/scale>p.LastCreatedAt{p.LastCreatedAt=last.Stamp/scale}
   if p.New.ID==0&&p.New.Stamp==cp.CertifiedEnd*scale{
    if last.Stamp>0&&last.Stamp<p.New.Stamp{p.EmptyTail=last}else if cp.KindRows[i]==0{
     tail:=Cursor{Stamp:fromUnix*scale}
