@@ -21,7 +21,7 @@
 
 ## 第二阶段：停服维护执行
 
-默认关闭，只在 mirror 模式可用；只读诊断不受这个开关影响。
+仅在 mirror 模式可用；部署可以持续开启，任务结束不改变开关。只读诊断不受影响。
 
 ### 开启与收口
 
@@ -29,7 +29,7 @@
 | --- | --- |
 | 开启 | 在部署配置（Compose `.env`、K8s Secret/ConfigMap）设置 `ANALYTICS_PG_MAINTENANCE_ENABLED=1`，重启 analytics-site |
 | 执行 | 系统设置 → PG 健康与维护 → 停服维护执行：完成检查后点击执行，在确认框核对目标；来源配置未共用 `root` 时临时输入密码 |
-| 收口 | 成功后持久化锁定当前及更早窗口；请把开关改回 `0` 并重启。再次维护须显式增大 `ANALYTICS_PG_MAINTENANCE_WINDOW` |
+| 下次执行 | 成功后入口保持开启，不必重启。确认时重新评估当前 PG 统计；所选项目无必要或证据不足时不启动 |
 
 不需要 HTTPS 管理入口、Origin 或单独的 PG TLS 设置，管理员登录后即可操作。请通过内网地址或 `kubectl port-forward` 访问分析站，不要把管理页暴露到公网：用 HTTP 访问时，密码从浏览器到分析站这一段是明文。
 
@@ -42,7 +42,7 @@
 ### 流程
 
 1. 停 New API 流量及写库、定时任务和竞争查询；在页面暂停分析站同步并等待当前任务结束（无导入断点、无待启用的恢复）；勾选停服、备份和磁盘/WAL 余量三项确认。这三项是人工确认，不把 mirror 或瞬时无活动连接当成停服证明。
-2. 提交后，服务端先用当前只读连接核对来源绑定、PG 15+ 主库、普通 public.logs 表及 request_id 列，再持久化维护锁和任务记录，然后用 root 登录。root 会话必须落在只读连接核对过的同一 PG 启动代际、数据库及 logs 表上，否则停止。只支持直连，不支持事务级连接池代理。session advisory lock 协调其他本实现的维护连接；每次操作前检查活动客户端、事务、autovacuum 和 logs 冲突锁。advisory lock 不是阻止外部业务写入的强制锁。
+2. 提交后，服务端先用当前只读连接核对来源绑定、PG 15+ 主库、普通 public.logs 表及 request_id 列，再重新读取表级统计和配置。死元组超过常规阈值才建议 VACUUM；列统计缺失或新修改量超过阈值才建议定向 ANALYZE。阈值受表级配置影响，不证明执行计划或自动维护故障。所选动作通过评估后才持久化维护锁和任务记录，然后用 root 登录。root 会话必须落在只读连接核对过的同一 PG 启动代际、数据库及 logs 表上，否则停止。只支持直连，不支持事务级连接池代理。session advisory lock 协调其他本实现的维护连接；每次操作前检查活动客户端、事务、autovacuum 和 logs 冲突锁。advisory lock 不是阻止外部业务写入的强制锁。
 3. 白名单动作 vacuum-analyze / vacuum / analyze。VACUUM 固定 PARALLEL 0、TRUNCATE FALSE、30 分钟 statement_timeout、750ms lock_timeout、10ms/100 成本节流、64MB maintenance_work_mem；ANALYZE 固定 request_id、90 秒上限。单独执行语句、无任意 SQL、无重连重试、前一步未确认完成则不继续。单任务总时限 33 分钟。成本节流不等于物理 I/O 硬限速。
 4. 本地进度轮询展示阶段/耗时/各动作完成标记；前后采样可见页、死元组、last_vacuum/last_analyze、request_id 统计。失败或取消保留部分进展并停止；pgx 尝试发送 PG cancel request，并设置连接截止时间。客户端中断或成功发送取消请求均不证明服务器已取消。无全表额外 COUNT 或实时 PG 扫描进度轮询。
 5. 任务结束（成功、失败或取消）后维护锁自动释放，分析站同步保持暂停，手动恢复普通同步，最后恢复 New API。失败或取消后可以修正原因重试；重试前在 PG 上确认没有残留维护会话，下一次执行的空闲检查和协作锁也会拦住仍在运行的旧会话。

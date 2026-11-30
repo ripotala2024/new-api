@@ -12,9 +12,9 @@
 
 | 环境变量 | 应填内容 | 作用与生效方式 |
 | --- | --- | --- |
-| `ANALYTICS_PG_MAINTENANCE_ENABLED` | `0`（默认）；维护窗口临时设为 `1` | 是否开放“停服维护执行”；完成维护后改回 `0` 并重启。普通 PG 诊断不受影响；重启生效 |
+| `ANALYTICS_PG_MAINTENANCE_ENABLED` | `0`（手工模板默认）；`1` 开启 | 是否开放“停服维护执行”；成功后不改变开关，每次提交重新评估。普通 PG 诊断不受影响；修改开关须重启 |
 
-该变量放在部署使用的 `.env`、Compose 环境配置，或 K8s ConfigMap/Secret 中。维护使用当前数据源地址和 PG 的 `root` 账号。来源已配置 `root` 时共用该凭据，不必再次输入；否则在页面临时输入。`ANALYTICS_PG_MAINTENANCE_WINDOW` 默认为 `1`；成功后同一来源的当前和更早窗口保持锁定，开启下一窗口须增大编号并重启。镜像模式本身仍须已经满足 `ANALYTICS_MODE=mirror`、只读 Source 和 `ANALYTICS_MIRROR_ACK=isolated-readonly` 等启动前提。
+该变量放在部署使用的 `.env`、Compose 环境配置，或 K8s ConfigMap/Secret 中。维护使用当前数据源地址和 PG 的 `root` 账号。来源已配置 `root` 时共用该凭据，不必再次输入；否则在页面临时输入。不需要窗口编号。只要部署开关开启，任务结束仍可评估下一次维护；最新统计不支持时不执行。镜像模式本身仍须已经满足 `ANALYTICS_MODE=mirror`、只读 Source 和 `ANALYTICS_MIRROR_ACK=isolated-readonly` 等启动前提。
 
 重启前先确认没有正在执行的维护任务。执行中重启会让任务记为 `interrupted`，同步保持暂停，PG 上可能仍有残留维护会话；不要删除审计文件。普通 PG 健康诊断只复用当前只读 Source，不需要这个开关、维护账号或写权限。
 

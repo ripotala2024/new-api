@@ -600,12 +600,11 @@ SETUP_STEPS = (
     ('redis','Redis 连接和独立 DB'), ('oss_config','OSS 开关、地址、Bucket 和地域'),
     ('oss_credentials','OSS 访问凭据'), ('admin','管理员密码和加密主密钥'),
     ('customer_api','对客 API 开关、鉴权地址和覆盖起点'), ('pg_maintenance','PG 停服维护开关'),
-    ('pg_window','PG 维护窗口编号（可选）'),
     ('http_debug','管理入口：HTTPS / 内网 HTTP 调试（可选）'),
     ('sync_policy','同步启动、首次范围和 I/O 预算（可选）'), ('billing_display','账单显示单位和汇率（可选）'),
 )
 
-OPTIONAL_SETUP_STEPS={'pg_window','http_debug','sync_policy','billing_display'}
+OPTIONAL_SETUP_STEPS={'http_debug','sync_policy','billing_display'}
 
 
 class SetupSession:
@@ -855,14 +854,6 @@ class SetupSession:
                 fail('未确认 PG 维护授权，原设置保留')
         old['pg_maintenance']=selected=='yes'
 
-    def edit_pg_window(self):
-        old=self.values
-        current=old.get('pg_window',1)
-        value=ask('PG 维护窗口编号（当前窗口成功后，只有更大的编号才能再执行）',str(current))
-        if not re.fullmatch(r'[1-9][0-9]{0,15}',value) or not current<=int(value)<2**53:
-            fail('维护窗口编号不得小于当前值，且须小于 2^53')
-        old['pg_window']=int(value)
-
     def edit_http_debug(self):
         self.needs_identity()
         old=self.values
@@ -917,7 +908,6 @@ class SetupSession:
         pg_enabled=vals.get('pg_maintenance',False)
         http_debug=vals.get('http_debug',False)
         config=config_value(config,'ANALYTICS_INSECURE_HTTP','1' if http_debug else '0')
-        config=config_value(config,'ANALYTICS_PG_MAINTENANCE_WINDOW',str(vals.get('pg_window',1)))
         if api_enabled:
             saved_origin=vals.get('customer_api_origin','')
             service_origin=new_api_service_origin(a.context,a.namespace) if saved_origin.startswith('http://') else ''

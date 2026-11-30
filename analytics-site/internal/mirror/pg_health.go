@@ -25,6 +25,7 @@ type pgHealthReport struct {
  SourceIdentity string `json:"source_identity,omitempty"`
  Error string `json:"error,omitempty"`
  Sections map[string]pgHealthSection `json:"sections"`
+ MaintenanceAdvice *pgMaintenanceAdvice `json:"maintenance_advice,omitempty"`
 }
 const pgHealthTTL = 30*time.Second
 const pgHealthTimeout = 12*time.Second
@@ -43,7 +44,7 @@ FROM pg_settings WHERE name IN (
  'shared_buffers','effective_cache_size','work_mem','maintenance_work_mem','max_connections',
  'max_parallel_workers','max_parallel_workers_per_gather','max_worker_processes',
  'random_page_cost','effective_io_concurrency','autovacuum','autovacuum_max_workers',
- 'autovacuum_vacuum_threshold','autovacuum_analyze_threshold',
+ 'autovacuum_vacuum_threshold','autovacuum_vacuum_max_threshold','autovacuum_analyze_threshold',
  'autovacuum_vacuum_scale_factor','autovacuum_analyze_scale_factor',
  'autovacuum_vacuum_cost_delay','autovacuum_vacuum_cost_limit',
  'autovacuum_naptime','track_io_timing','shared_preload_libraries',
@@ -68,7 +69,7 @@ FROM pg_settings WHERE name IN (
  'autovacuum_options',COALESCE((SELECT jsonb_object_agg(option_name,option_value)
    FROM pg_options_to_table(c.reloptions) WHERE option_name IN
    ('autovacuum_enabled','autovacuum_vacuum_scale_factor','autovacuum_analyze_scale_factor',
-    'autovacuum_vacuum_threshold','autovacuum_analyze_threshold',
+    'autovacuum_vacuum_threshold','autovacuum_vacuum_max_threshold','autovacuum_analyze_threshold',
     'autovacuum_vacuum_cost_delay','autovacuum_vacuum_cost_limit')),'{}'::jsonb))
  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
  LEFT JOIN pg_stat_user_tables s ON s.relid=c.oid
@@ -163,6 +164,14 @@ func(s *Server) pgHealth(w http.ResponseWriter,r *http.Request){
  }
  ctx,cancel:=context.WithTimeout(r.Context(),pgHealthTimeout);defer cancel()
  out:=collectPGHealth(ctx,s.opt.Source)
+ var previousAnalyze *pgMaintenanceRecord
+ if s.pgMaint!=nil{
+  s.pgMaint.mu.Lock()
+  previousAnalyze=lastConfirmedPGAnalyze(s.pgMaint.ledger.Records,out.SourceIdentity)
+  s.pgMaint.mu.Unlock()
+ }
+ advice:=assessPGMaintenance(out.Sections["logs"],out.Sections["settings"],time.Now(),previousAnalyze)
+ out.MaintenanceAdvice=&advice
  // A navigation-aborted request should not poison the next actual visit.
  if r.Context().Err()==nil{s.pgHealthLast.Store(out)}
  writeJSON(w,200,out)

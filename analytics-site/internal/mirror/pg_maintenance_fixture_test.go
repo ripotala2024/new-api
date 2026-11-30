@@ -29,7 +29,7 @@ func TestPGMaintenanceDisposableFixture(t *testing.T){
  source:=Source{DSN:dsn,LocalSite:"disposable-maintenance-fixture"}
  identity,err:=source.Identity()
  require.NoError(t,err)
- target,err:=probePGMaintenanceSource(ctx,source)
+ target,err:=probePGMaintenanceSource(ctx,source,"",nil)
  require.NoError(t,err)
  require.Equal(t,"analytics_maintenance_fixture",target.Database)
 

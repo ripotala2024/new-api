@@ -41,13 +41,19 @@ func readPGMaintenanceEndpoint(source Source)(pgMaintenanceEndpoint,error){
 }
 // Verify on the read-only source connection before the hold is recorded, so a
 // wrong or unsupported target is rejected without a maintenance login.
-func probePGMaintenanceSource(ctx context.Context,source Source)(pgMaintenanceTarget,error){
+func probePGMaintenanceSource(ctx context.Context,source Source, action string, previousAnalyze *pgMaintenanceRecord)(pgMaintenanceTarget,error){
  c,e:=source.connect(ctx)
  if e!=nil{return pgMaintenanceTarget{},errors.New("PG_MAINTENANCE_SOURCE_UNAVAILABLE")}
  defer closePGMaintenanceConn(c)
  if _,e=c.Exec(ctx,"SET search_path=pg_catalog");e!=nil{return pgMaintenanceTarget{},errors.New("PG_MAINTENANCE_TARGET_INVALID")}
  if e=pgMaintenanceDirectBackend(ctx,c);e!=nil{return pgMaintenanceTarget{},e}
- return readPGMaintenanceTarget(ctx,c)
+ target,e:=readPGMaintenanceTarget(ctx,c)
+ if e!=nil||action==""{return target,e}
+ // 每次确认执行均读取新鲜统计，不能用 UI 或 30 秒缓存替代。
+ sections:=map[string]pgHealthSection{}
+ for _,q:=range pgHealthQueries{if q.name=="logs"||q.name=="settings"{sections[q.name]=queryPGHealthSection(ctx,c,q.sql)}}
+ if code:=assessPGMaintenance(sections["logs"],sections["settings"],time.Now(),previousAnalyze).mayRun(action);code!=""{return target,errors.New(code)}
+ return target,nil
 }
 // The maintenance login reuses the source DSN's host, port, database and TLS
 // settings and replaces only the credentials with the fixed superuser. The
@@ -124,7 +130,7 @@ func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequ
  // Recheck the read-only target after asynchronous admission; never
  // replace the recorded identity if the endpoint was redirected meanwhile.
  probeCtx,done:=context.WithTimeout(ctx,8*time.Second)
- target,e:=probePGMaintenanceSource(probeCtx,s.opt.Source)
+ target,e:=probePGMaintenanceSource(probeCtx,s.opt.Source,"",nil)
  done()
  if e!=nil{return e}
  m.mu.Lock()

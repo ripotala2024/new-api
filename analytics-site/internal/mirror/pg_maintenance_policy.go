@@ -6,7 +6,6 @@ import (
  "encoding/json"
  "errors"
  "strings"
- "strconv"
 )
 
 // Every deployment manifest creates the PG superuser as root, and
@@ -15,18 +14,11 @@ const pgMaintenanceUser="root"
 
 type pgMaintenanceConfig struct{
  Enabled bool
- Window uint64
 }
-// 部署开关控制入口；成功后只有更高编号的维护窗口可以再次执行。
+// 部署开关控制入口；每次执行前重新评估当前 PG 统计。
 func readPGMaintenanceConfig(get func(string)string,mode string)(c pgMaintenanceConfig,e error){
  raw:=get("ANALYTICS_PG_MAINTENANCE_ENABLED")
  if raw!=""&&raw!="0"&&raw!="1"{return c,errors.New("invalid ANALYTICS_PG_MAINTENANCE_ENABLED")}
- c.Window=1
- if window:=get("ANALYTICS_PG_MAINTENANCE_WINDOW");window!=""{
-  n,e:=strconv.ParseUint(window,10,53)
-  if e!=nil||n==0{return c,errors.New("invalid ANALYTICS_PG_MAINTENANCE_WINDOW")}
-  c.Window=n
- }
  c.Enabled=mode=="mirror"&&raw=="1"
  return c,nil
 }

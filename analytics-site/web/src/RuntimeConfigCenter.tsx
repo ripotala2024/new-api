@@ -96,7 +96,7 @@ export default function RuntimeConfigCenter({status,api,post,reload,reportError,
       <div><b>Portal 持久化</b><p>可以直接在本页修改。<b>安全热更新</b>保存后立即进入当前进程；<b>重启生效</b>会先保存为待生效，确认任务结束后再重启。</p><p className="text-muted">位置：{locationText.portal}</p></div>
       <div><b>部署锁定 / 仅首次初始化</b><p>部署锁定项只能由部署配置控制；仅首次初始化项只在首次启动读取。页面中的配置项 key 就是对应的环境变量名，可直接在部署清单或 Secret 中搜索；部署锁定项以部署为准；其他项目可被 Portal 保存值覆盖。</p><p className="text-muted">位置：{locationText.deployment}</p></div>
      </div>
-     <p className="text-muted">不要把 PG 维护密码放进运行配置、Secret 或环境变量；只在执行维护的确认框里临时输入。环境变量通常需要重启，Portal 变更是否需要重启以每项右侧“生效方式”徽标为准。</p><p className="text-muted">PG 在线维护只由部署项 <code>ANALYTICS_PG_MAINTENANCE_ENABLED</code> 控制：需要维护时设为 <code>1</code> 并重启 analytics-site，完成后改回 <code>0</code> 再重启。</p>
+     <p className="text-muted">专用账号模式的 PG 维护密码仅在确认框临时输入；共用 root 模式复用已配置的来源凭据。环境变量通常需要重启，Portal 变更是否需要重启以每项右侧“生效方式”徽标为准。</p><p className="text-muted">PG 在线维护只由部署项 <code>ANALYTICS_PG_MAINTENANCE_ENABLED</code> 控制：需要维护时设为 <code>1</code> 并重启 analytics-site，成功后入口保持开启，下一次提交重新评估。</p>
     </div>
    </details>
    {view.broken&&<div role="alert" className="mx-5 mb-4 text-sm text-red-700">配置落盘状态需要重新核实，请检查磁盘后重启分析站。</div>}

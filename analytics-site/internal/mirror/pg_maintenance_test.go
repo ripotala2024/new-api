@@ -78,9 +78,8 @@ func TestPGMaintenanceFinishReleasesFence(t *testing.T){
   ctx context.Context
   err error
   state,code string
-  closed bool
  }{
-  {name:"成功后关闭本次启动的执行入口",ctx:context.Background(),state:"success",closed:true},
+  {name:"成功后结束任务并释放执行门禁",ctx:context.Background(),state:"success"},
   {name:"失败后可以重试",ctx:context.Background(),err:errors.New("PG_MAINTENANCE_NOT_QUIET"),state:"failed",code:"PG_MAINTENANCE_NOT_QUIET"},
   {name:"取消后可以重试",ctx:canceled,err:errors.New("PG_MAINTENANCE_CANCELED"),state:"canceled",code:"PG_MAINTENANCE_CANCELED"},
  }{
@@ -102,7 +101,6 @@ func TestPGMaintenanceFinishReleasesFence(t *testing.T){
    assert.True(t,st.Paused)
    assert.False(t,st.Running)
    assert.False(t,st.PGMaintenanceHold)
-   assert.Equal(t,tc.closed,m.closed)
    assert.Nil(t,m.cancel)
    select{
    case <-m.done:
@@ -161,31 +159,23 @@ func TestPGMaintenanceHTTPFences(t *testing.T){
  w=do("POST",path+"/start",valid,admin,true)
  assert.Equal(t,http.StatusConflict,w.Code)
  assert.Contains(t,w.Body.String(),"PG_MAINTENANCE_SOURCE_CHANGED")
- s.pgMaint.closed=true
- w=do("POST",path+"/start",valid,admin,true)
- assert.Equal(t,http.StatusConflict,w.Code)
- assert.Contains(t,w.Body.String(),"PG_MAINTENANCE_CLOSED")
 }
 
-func TestPGMaintenanceWindowSurvivesRestart(t *testing.T) {
+func TestPGMaintenanceKeepsPastSuccessAsAuditOnly(t *testing.T) {
  dir:=t.TempDir()
  source:=Source{DSN:"postgres://root:fixture@postgres:5432/new-api?sslmode=disable",LocalSite:"fixture"}
  id,e:=source.Identity();require.NoError(t,e)
- record:=pgMaintenanceRecord{ID:strings.Repeat("1",32),Action:"vacuum-analyze",State:"success",SourceIdentity:id,Started:time.Now().Unix()}
- audit:=filepath.Join(dir,pgMaintenanceFile)
- require.NoError(t,durableJSON(audit,pgMaintenanceLedger{Version:1,Records:[]pgMaintenanceRecord{record}}))
- for _,win:=range []uint64{1,2}{
-  s:=&Server{opt:Options{Mode:"mirror",Source:source,Runtime:&runtimeConfig{dir:dir},PGMaintenance:pgMaintenanceConfig{Enabled:true,Window:win}}}
-  require.NoError(t,s.initPGMaintenance())
-  assert.Equal(t,win==1,s.pgMaint.closed)
-  assert.True(t,usesSharedPGMaintenanceCredentials(source))
-  other:=source;other.DSN="postgres://readonly:fixture@postgres:5432/new-api?sslmode=disable"
-  assert.False(t,usesSharedPGMaintenanceCredentials(other))
- }
- require.NoError(t,durableJSON(audit,pgMaintenanceLedger{Version:1,CompletedWindows:map[string]uint64{id:8}}))
- for _,win:=range []uint64{1,8,9}{
-  s:=&Server{opt:Options{Mode:"mirror",Source:source,Runtime:&runtimeConfig{dir:dir},PGMaintenance:pgMaintenanceConfig{Enabled:true,Window:win}}}
-  require.NoError(t,s.initPGMaintenance())
-  assert.Equal(t,win<=8,s.pgMaint.closed)
- }
+ record:=pgMaintenanceRecord{ID:strings.Repeat("1",32),Action:"vacuum-analyze",State:"success",SourceIdentity:id,Started:time.Now().Unix(),Window:8}
+ require.NoError(t,durableJSON(filepath.Join(dir,pgMaintenanceFile),pgMaintenanceLedger{Version:1,Records:[]pgMaintenanceRecord{record},CompletedWindows:map[string]uint64{id:8}}))
+ s:=&Server{mux:http.NewServeMux(),opt:Options{Mode:"mirror",Source:source,Runtime:&runtimeConfig{dir:dir},PGMaintenance:pgMaintenanceConfig{Enabled:true}}}
+ require.NoError(t,s.initPGMaintenance())
+ s.routes(fstest.MapFS{})
+ r:=httptest.NewRequest(http.MethodGet,apiPrefix+"/admin/pg-maintenance",nil)
+ r.AddCookie(&http.Cookie{Name:"analytics_session",Value:s.session()})
+ w:=httptest.NewRecorder();s.ServeHTTP(w,r)
+ require.Equal(t,http.StatusOK,w.Code)
+ var status struct{Enabled,Closed,Active bool;Records []pgMaintenanceRecord}
+ require.NoError(t,json.Unmarshal(w.Body.Bytes(),&status))
+ assert.True(t,status.Enabled);assert.False(t,status.Closed);assert.False(t,status.Active)
+ require.Len(t,status.Records,1);assert.Equal(t,"success",status.Records[0].State)
 }
