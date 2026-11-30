@@ -22,6 +22,8 @@
 
 主菜单「查看分析站管理员密码」显示安装器保存的 `ANALYTICS_ADMIN_PASSWORD`，用来登录分析站管理页面，不是 PG 密码、New API SK 或配置加密主密钥。优先读取最近一次生成的本地部署配置；尚未生成 YAML 时读取已保存的草稿。确认后仅在增强终端全屏显示，按 Enter 或 Esc 隐藏，不读取集群 Secret，也不验证运行中的 Pod 是否已应用这份密码。
 
+分步设置「管理入口：HTTPS / 内网 HTTP 调试」默认保留 Secure Cookie，即使 WAF 到 Pod 使用 HTTP 也不需要改变。正式分析站和测试镜像均可选择临时内网 HTTP 调试，须确认 NodePort 仅对受控管理网开放。管理入口的 Cookie 设置与 PG 写维护可分别配置。正式环境的维护入口可在 WAF 层终止 HTTPS。
+
 保存 OSS 凭据后，向导会询问是否只读检查配置前缀下的备份，也可从主菜单「检查 OSS 既有备份」重试。选中备份只在私密配置目录写入 `oss-restore-plan.json`，不下载、不覆盖数据；实际恢复须按 [备份与恢复](../../docs/backup.md) 校验来源。
 
 原有带参数命令仍可用于自动化或高级操作；实际操作前核对 `kubectl config get-contexts`：
@@ -45,14 +47,14 @@ python3 -I install.py uninstall --context "$CTX" --namespace newapi-master --out
 | context、namespace、节点 | 显式输入 context，默认 `newapi-master`；脚本读取 namespace UID 并绑定。候选节点来自该集群；单个可调度节点时默认选它。 |
 | 环境 ID / 名称 | ID 用 `ANALYTICS_LOCAL_SITE`，旧卷须沿用原 ID；`ANALYTICS_ENVIRONMENT_NAME` 仅用于页面显示，可修改，不影响来源绑定。 |
 | 镜像、数据目录和端口 | 可输入实际分析站镜像标签或摘要；标签通过本机 Docker Buildx 查清单并固定摘要，已知摘要不需要 Docker。与 New API 使用同一镜像站时，可核对并复用其拉取 Secret；凭据只在只读清单检查的临时目录里使用，不回显也不改本机登录。数据固定为宿主 `hostPath: /data/analytics-site`，容器挂载 `/data`，不作为问答项。管理 Service NodePort 固定 **32004**，同一个集群里不能给两个安装同时占用。确认节点防火墙不向公网开放。 |
-| PG 主机、库名、用户名、密码 | `setup` 可查询明确选定的 PG Service，使用它的 DNS 和 Service 端口，不去读 NodePort。库名与只读账号可交互填写，也可输入完整 DSN 或通过 `--pg-secret 名称 --pg-secret-key SQL_DSN` 读取**明确指定的专用只读 Secret**。脚本不遍历 Secrets，不自动复用 New API 应用账号，拒绝 `root/postgres`。查询 Service 本身拿不到数据库凭据；是否只读需 DBA 独立核验。生产要求 `sslmode=verify-full`，私有 CA 须先配置可验证的信任链。 |
+| PG 主机、库名、用户名、密码 | `setup` 可查询明确选定的 PG Service，使用它的 DNS 和 Service 端口，不去读 NodePort。库名与只读账号可交互填写，也可输入完整 DSN 或通过 `--pg-secret 名称 --pg-secret-key SQL_DSN` 读取**明确指定的专用只读 Secret**。脚本不遍历 Secrets。选定并核对同命名空间 PG Service 后，可输入 `ROOT` 确认共用现有 `root`；只有来源地址、端口和库名一致时才会预填已发现的凭据（不回显）。查询 Service 本身拿不到数据库凭据；是否只读需 DBA 独立核验。经核对的同命名空间 PG Service 连接自动使用 `sslmode=disable`，向导不再询问；仅适用于受控内网。PG 启用了 TLS 时，可使用完整 DSN 显式指定 `sslmode=verify-full`。 |
 | Redis | 向导优先发现并复用同 namespace Redis；核对 `New API` 明确引用的认证配置后，只读探测 TCP 端口、DB 数量和已有键的 DB。选择确认未被占用的非零 DB，另用分析站命名空间；不可连接时可手工指定已核对 URL，或明确选择安装独立 Redis。 |
 | OSS | 默认关闭。可直接输入阿里云 OSS 原生 endpoint 域名（不含 Bucket 前缀），向导自动加 HTTPS 和 `s3.` 并推断签名地域；再填写 Bucket、隔离前缀、AK/SK；临时授权另填 Session Token。凭据不回显，不由脚本伪造。 |
 | 管理密码 / 加密密钥 | 自动随机生成，重新配置时沿用原值。迁移旧卷首次设置时输入原主密钥，不要生成新值覆盖。 |
 
 向导分开设置环境、节点、镜像、PG、Redis、OSS 地址与凭据、管理员凭据、对客 API、PG 写维护，以及可选的同步策略和账单显示，每项完成即保存 `draft.json`（权限 `0600`，可能包含凭据）。退出后选同一配置目录即可继续，出错不影响已保存项目；只在选择「生成部署 YAML」后更新部署文件，不自动应用。存在未生成的草稿时，安装会提示先生成，避免误用旧 YAML。
 
-**部署环境和开关：**选择「正式分析站」时页面使用正式环境名称，但仍以只读方式连接业务 PG，内部 `ANALYTICS_MODE=mirror` 不是页面环境名称。新配置的对客 API 菜单默认选中开启；自动发现并预填同命名空间的 New API Service（核对 Pod selector 和端口），另填已核实的历史覆盖起点；正式环境的外部地址必须 HTTPS，同命名空间的明文 HTTP 则须明确确认走受控内部网络。鉴权转发请求人身份，不预置管理员 User ID 或 SK，明确确认排行和日志脱敏验收才会在 YAML 开启。只开启分析站入口，不替换 New API 原线路。旧配置和原非交互命令保持原开关，未配置的一律关闭。新建配置的 PG 写维护菜单默认选中开启，正式分析站和测试镜像都可设置；实际保存为开启前须确认目标和 DBA 授权，正式环境还须确认管理入口走受控 HTTPS。已有配置保留原值，非交互命令和手工模板不会自动启用。安装器不创建或授权 `root`，不保存其密码；每次真正执行时由有授权的管理员临时输入。首次同步默认暂停，账单显示默认 quota 单位 `500000`、汇率 `6.9`，两项均可在向导中单独核对。
+**部署环境和开关：**选择「正式分析站」时页面使用正式环境名称，但仍以只读方式连接业务 PG，内部 `ANALYTICS_MODE=mirror` 不是页面环境名称。新配置的对客 API 菜单默认选中开启；自动发现并预填同命名空间的 New API Service（核对 Pod selector 和端口），另填已核实的历史覆盖起点；正式环境的外部地址必须 HTTPS，同命名空间的明文 HTTP 则须明确确认走受控内部网络。鉴权转发请求人身份，不预置管理员 User ID 或 SK，明确确认排行和日志脱敏验收才会在 YAML 开启。只开启分析站入口，不替换 New API 原线路。旧配置和原非交互命令保持原开关，未配置的一律关闭。新建配置的 PG 写维护菜单默认选中开启，正式分析站和测试镜像都可设置；实际保存为开启前须确认目标和 DBA 授权，正式环境还须确认管理入口走受控 HTTPS。已有配置保留原值，非交互命令和手工模板不会自动启用。安装器不创建或授权 `root`。共用模式将现有凭据保存到私密部署配置和 Secret，维护无需再输入；专用账号模式的维护密码仍临时输入。同一窗口成功后重启仍拒绝重复执行，下一次维护须显式增大窗口编号。首次同步默认暂停，账单显示默认 quota 单位 `500000`、汇率 `6.9`，两项均可在向导中单独核对。
 
 脚本在 `OUT` 生成 `settings.yaml`、`redis-rendered.yaml`、`app.yaml`，以及私密配置状态；含凭据的文件均以 `0600` 保存，不要打印或提交。已部署环境需改设置时重新 `setup`，保留原归属标记和凭据，再手动批准 `install --apply`。设置摘要变化会触发 StatefulSet 滚动重启；提交更新前先暂停同步并等待账单、导入、PG 维护等任务退出。脚本校验本地文件完整性和 Kubernetes 资源归属，避免覆盖其他环境的同名资源；安装先服务端 dry-run，再分批 `kubectl apply --server-side -f`。失败后用 `status` 核对实际完成的阶段，不盲目清理。未指定 `--apply` 不写集群。脚本不代理生产审批，不会执行 PG SQL；本次仅提供安装文件。
 
@@ -86,7 +88,7 @@ python3 -I analytics-site/deploy/k3s/generate-secret.py \
 
 输出含两份 Secret；文件以 `0600` 创建，不会覆盖已有文件。随机生成管理员密码、32 字节 base64 主密钥和独立 Redis 密码；Redis 密码与分析站 URL 配对。若使用现有专用 Redis，填写它的真实 URL 并不要应用生成的 Redis Secret 或 `redis.yaml`。生产另生成一套，不能复用测试凭据或 Redis 命名空间。实际文件不要提交 Git、粘贴到聊天或抄入部署日志。
 
-`ANALYTICS_MIRROR_PG_DSN` 必须填写目标管理员签发的**只读 PG 连接串**，不能把 New API 应用账号或 PG `root` 作为生产日常账号。目标 K3s PG 优先用已核实的 Service DNS 和 Service 端口 `5432`，不需要 NodePort；例如 `postgres.newapi-master.svc.cluster.local`（实际名称和 DNS 后缀以目标集群为准）。生产 DSN 使用 `sslmode=verify-full`，确认证书覆盖使用的 DNS 名并能验证信任链。自签 CA 应由集群受控配置只读挂载，并通过 `sslrootcert` 指向容器内 CA 文件；不要用 `sslmode=disable` 或跳过校验代替生产配置。部署模板不会创建 PG 角色或授予权限。对象存储 Access Key、临时 token 必须由服务方签发，不能本地猜造；嵌入签名密钥只在单独确认双端配置并验收后生成、注入。PG 维护密码不落 Secret。
+`ANALYTICS_MIRROR_PG_DSN` 建议填写目标管理员签发的专用只读连接串。若在向导显式选择共用 `root`，日常同步仍用只读事务，但 Secret 中的凭据拥有超级用户权限。目标 K3s PG 优先用已核实的 Service DNS 和 Service 端口 `5432`，不需要 NodePort；例如 `postgres.newapi-master.svc.cluster.local`（实际名称和 DNS 后缀以目标集群为准）。数据库 TLS 与浏览器经 WAF 的 HTTPS 相互独立。仅在确认分析站到同命名空间 PG Service 的路径受控时使用 `sslmode=disable`。跨网络连接使用 `sslmode=verify-full`；自签 CA 可由集群配置只读挂载，并通过 `sslrootcert` 指向容器内 CA 文件。部署模板不会创建 PG 角色或授予权限。对象存储 Access Key、临时 token 必须由服务方签发，不能本地猜造；嵌入签名密钥只在单独确认双端配置并验收后生成、注入。专用账号模式下，临时输入的维护密码不落 Secret。
 
 ### Kuboard / K3s 首次部署顺序
 

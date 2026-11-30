@@ -21,6 +21,7 @@ const pgMaintenanceDuration=33*time.Minute
 type pgMaintenanceRecord struct{
  ID string `json:"id"`
  Action string `json:"action"`
+ Window uint64 `json:"window,omitempty"`
  State string `json:"state"`
  Phase string `json:"phase"`
  SourceIdentity string `json:"source_identity"`
@@ -53,14 +54,14 @@ type pgMaintenanceLedger struct{
  Version int `json:"version"`
  Hold bool `json:"hold"`
  Records []pgMaintenanceRecord `json:"records"`
+ CompletedWindows map[string]uint64 `json:"completed_windows,omitempty"`
 }
 type pgMaintenance struct{
  mu sync.Mutex
  path string
  ledger pgMaintenanceLedger
  broken bool
- // closed is set after a successful run. Execution stays closed until the
- // operator turns the deployment switch off and restarts.
+ // 启动时从持久化审计恢复当前窗口的关闭状态。
  closed bool
  cancel context.CancelFunc
  done chan struct{}
@@ -95,6 +96,16 @@ func(s *Server) initPGMaintenance()error{
   }
   if m.ledger.Hold&&len(m.ledger.Records)==0{return errors.New("missing PG maintenance hold record")}
  }else if !errors.Is(e,os.ErrNotExist){return errors.New("cannot read PG maintenance audit")}
+ for id,window:=range m.ledger.CompletedWindows{
+  if !validPGMaintenanceSourceID(id)||window==0{return errors.New("invalid PG maintenance completed window")}
+ }
+ // 旧版审计成功项没有窗口号，视为默认窗口 1。
+ for _,r:=range m.ledger.Records{
+  if r.State!="success"{continue}
+  if m.ledger.CompletedWindows==nil{m.ledger.CompletedWindows=map[string]uint64{}}
+  m.ledger.CompletedWindows[r.SourceIdentity]=max(m.ledger.CompletedWindows[r.SourceIdentity],max(1,r.Window))
+ }
+ if sourceID,e:=s.opt.Source.Identity();e==nil{m.closed=m.ledger.CompletedWindows[sourceID]>=max(1,s.opt.PGMaintenance.Window)}
  s.pgMaint=m
  if !m.ledger.Hold{return nil}
  // The previous process stopped during a run, or an older version was still
@@ -114,7 +125,7 @@ func(s *Server) pgMaintenanceStatus(w http.ResponseWriter,r *http.Request){
  if !s.authenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  m:=s.pgMaint
  if m==nil{writeJSON(w,200,map[string]any{"enabled":false,"records":[]pgMaintenanceRecord{}});return}
- view:=map[string]any{"enabled":s.opt.PGMaintenance.Enabled,"user":pgMaintenanceUser}
+ view:=map[string]any{"enabled":s.opt.PGMaintenance.Enabled,"user":pgMaintenanceUser,"window":max(1,s.opt.PGMaintenance.Window),"shared_credentials":usesSharedPGMaintenanceCredentials(s.opt.Source)}
  if target,e:=readPGMaintenanceEndpoint(s.opt.Source);e==nil{view["target"]=target}else{view["target_error"]=e.Error()}
  m.mu.Lock();defer m.mu.Unlock()
  view["closed"]=m.closed;view["active"]=m.cancel!=nil;view["audit_failed"]=m.broken;view["records"]=m.ledger.Records
@@ -125,7 +136,10 @@ func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
  if m==nil||s.opt.Runtime==nil||!s.opt.PGMaintenance.Enabled||s.opt.Mode!="mirror"{fail(w,409,"PG_MAINTENANCE_DISABLED");return}
  if !s.authenticated(r){fail(w,403,"PG_HEALTH_ADMIN_REQUIRED");return}
  var body pgMaintenanceRequest
- if decode(w,r,&body)!=nil||!body.valid(){fail(w,400,"INVALID_PG_MAINTENANCE_REQUEST");return}
+ if decode(w,r,&body)!=nil{fail(w,400,"INVALID_PG_MAINTENANCE_REQUEST");return}
+ shared:=usesSharedPGMaintenanceCredentials(s.opt.Source)
+ if shared{body.Password=""}
+ if !body.valid(shared){fail(w,400,"INVALID_PG_MAINTENANCE_REQUEST");return}
  m.mu.Lock();defer m.mu.Unlock()
  if m.broken{fail(w,409,"PG_MAINTENANCE_AUDIT_FAILED");return}
  if m.ledger.Hold||m.cancel!=nil{fail(w,409,"PG_MAINTENANCE_ACTIVE");return}
@@ -154,8 +168,8 @@ func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
  if r.Context().Err()!=nil{fail(w,400,"INVALID_PG_MAINTENANCE_REQUEST");return}
  var id [16]byte
  if _,e=rand.Read(id[:]);e!=nil{fail(w,500,"PG_MAINTENANCE_AUDIT_FAILED");return}
- record:=pgMaintenanceRecord{ID:hex.EncodeToString(id[:]),Action:body.Action,State:"running",Phase:"preflight",SourceIdentity:sourceID,SourceSite:s.opt.Source.LocalSite,TargetHost:endpoint.Host,TargetPort:endpoint.Port,TargetFingerprint:target.fingerprint(),Database:target.Database,Started:time.Now().Unix()}
- next:=pgMaintenanceLedger{Version:1,Hold:true,Records:append([]pgMaintenanceRecord{record},m.ledger.Records...)}
+ record:=pgMaintenanceRecord{ID:hex.EncodeToString(id[:]),Action:body.Action,State:"running",Phase:"preflight",SourceIdentity:sourceID,SourceSite:s.opt.Source.LocalSite,TargetHost:endpoint.Host,TargetPort:endpoint.Port,TargetFingerprint:target.fingerprint(),Database:target.Database,Started:time.Now().Unix(),Window:max(1,s.opt.PGMaintenance.Window)}
+ next:=m.ledger;next.Hold=true;next.Records=append([]pgMaintenanceRecord{record},m.ledger.Records...)
  if len(next.Records)>pgMaintenanceMaxRecords{next.Records=next.Records[:pgMaintenanceMaxRecords]}
  // Persist the hold before the maintenance password is used or SQL can run.
  if e=m.persist(next);e!=nil{s.syncer.status.PGMaintenanceHold=true;fail(w,500,"PG_MAINTENANCE_AUDIT_FAILED");return}
@@ -182,7 +196,10 @@ func(s *Server) finishPGMaintenance(ctx context.Context,err error){
  rec:=&next.Records[0]
  rec.Finished=time.Now().Unix();rec.Released=rec.Finished
  switch{
- case err==nil:rec.State="success";rec.Phase="done"
+ case err==nil:
+  rec.State="success";rec.Phase="done"
+  if next.CompletedWindows==nil{next.CompletedWindows=map[string]uint64{}}
+  next.CompletedWindows[rec.SourceIdentity]=max(next.CompletedWindows[rec.SourceIdentity],max(1,rec.Window))
  case rec.CancelRequested||errors.Is(ctx.Err(),context.Canceled):rec.State="canceled";rec.Error="PG_MAINTENANCE_CANCELED"
  case errors.Is(ctx.Err(),context.DeadlineExceeded):rec.State="failed";rec.Error="PG_MAINTENANCE_TIMEOUT"
  default:rec.State="failed";rec.Error=err.Error()

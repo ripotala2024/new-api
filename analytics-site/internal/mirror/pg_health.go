@@ -55,6 +55,7 @@ FROM pg_settings WHERE name IN (
  'index_bytes',pg_indexes_size(c.oid),'pages',c.relpages,'visible_pages',c.relallvisible,
  'visible_pct',CASE WHEN c.relpages>0 THEN round(100.0*c.relallvisible/c.relpages,2) END,
  'live_rows',s.n_live_tup,'dead_rows',s.n_dead_tup,
+ 'modified_since_analyze',s.n_mod_since_analyze,
  'last_vacuum',extract(epoch from s.last_vacuum)::bigint,
  'last_autovacuum',extract(epoch from s.last_autovacuum)::bigint,
  'last_analyze',extract(epoch from s.last_analyze)::bigint,

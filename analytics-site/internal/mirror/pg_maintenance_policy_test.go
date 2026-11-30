@@ -44,7 +44,11 @@ func TestPGMaintenanceSQLAllowlist(t *testing.T){
 
 func TestPGMaintenanceRequestRequiresPasswordAndAcknowledgements(t *testing.T){
  req:=pgMaintenanceRequest{Action:"vacuum-analyze",SourceIdentity:strings.Repeat("a",64),Password:"test-secret",Stopped:true,Backup:true,Space:true}
- require.True(t,req.valid())
+ require.True(t,req.valid(false))
+ shared:=req;shared.Password=""
+ assert.True(t,shared.valid(true))
+ shared.Backup=false
+ assert.False(t,shared.valid(true),"共用账号仍必须确认备份")
  for name,mutate:=range map[string]func(*pgMaintenanceRequest){
   "缺少密码":func(r *pgMaintenanceRequest){r.Password=""},
   "未确认停服":func(r *pgMaintenanceRequest){r.Stopped=false},
@@ -55,7 +59,7 @@ func TestPGMaintenanceRequestRequiresPasswordAndAcknowledgements(t *testing.T){
  }{
   bad:=req
   mutate(&bad)
-  assert.False(t,bad.valid(),name)
+  assert.False(t,bad.valid(false),name)
  }
 }
 

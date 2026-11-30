@@ -149,6 +149,7 @@ func (s *Server) createBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
  if manifest.Bulk!=nil{writeAnalyticsBillError(w,ErrAnalyticsBillUnavailable,nil);return}
+	scope.UserName, scope.TokenName = preflight.UserName, preflight.TokenName
 	job, reused, err := s.billService.CreateOrReuse(scope)
 	if err != nil {
 		writeAnalyticsBillError(w, err, nil)
@@ -165,11 +166,13 @@ func (s *Server) createBill(w http.ResponseWriter, r *http.Request) {
 	if reused {
 		status = http.StatusOK
 	}
-	writeJSON(w, status, map[string]any{"job": job, "preflight": preflight, "reused": reused})
+	writeJSON(w, status, map[string]any{"job": billJobWithSubjectNames(s.store.Root, job), "preflight": preflight, "reused": reused})
 }
 
 func (s *Server) listBills(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.billService.Jobs.List())
+    jobs := s.billService.Jobs.List()
+    for i := range jobs { jobs[i] = billJobWithSubjectNames(s.store.Root, jobs[i]) }
+    writeJSON(w, http.StatusOK, jobs)
 }
 
 func (s *Server) getBill(w http.ResponseWriter, r *http.Request) {
@@ -178,7 +181,7 @@ func (s *Server) getBill(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "BILL_NOT_FOUND")
 		return
 	}
-	writeJSON(w, http.StatusOK, job)
+	writeJSON(w, http.StatusOK, billJobWithSubjectNames(s.store.Root, job))
 }
 
 func (s *Server) cancelBill(w http.ResponseWriter, r *http.Request) {
@@ -187,7 +190,7 @@ func (s *Server) cancelBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, _ := s.billService.Jobs.Get(r.PathValue("id"))
-	writeJSON(w, http.StatusOK, job)
+	writeJSON(w, http.StatusOK, billJobWithSubjectNames(s.store.Root, job))
 }
 
 
@@ -198,7 +201,7 @@ func (s *Server) voidBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, _ := s.billService.Jobs.Get(id)
-	writeJSON(w, http.StatusOK, job)
+	writeJSON(w, http.StatusOK, billJobWithSubjectNames(s.store.Root, job))
 }
 
 func (s *Server) deleteBill(w http.ResponseWriter, r *http.Request) {

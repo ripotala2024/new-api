@@ -29,8 +29,11 @@ verb, *rest=args[4:]
 with open(os.environ['KUBECTL_TEST_LOG'],'a') as f: f.write(json.dumps([verb,*rest])+'\\n')
 if verb=='get' and rest[0]=='namespace': print(json.dumps({'metadata':{'uid':'fixture-ns'}}))
 if verb=='get' and rest[0]=='nodes': print(json.dumps({'items':[{'metadata':{'labels':{'kubernetes.io/hostname':'fixture-node'}},'spec':{}}]}))
-if verb=='get' and rest[0]=='service' and rest[1]=='postgres': print(json.dumps({'spec':{'ports':[{'port':5432,'nodePort':30432}]}}))
+if verb=='get' and rest[0]=='service' and rest[1]=='postgres': print(json.dumps({'spec':{'type':'NodePort','selector':{'app':'postgres'},'ports':[{'port':5432,'nodePort':30432}]}}))
 if verb=='get' and rest[0]=='statefulset' and os.getenv('KUBECTL_TEST_COLLISION'): print('analytics-site|someone-else')
+if verb=='apply' and os.getenv('KUBECTL_TEST_APPLY_CONFLICT'):
+    print('Apply failed with 1 conflict: .data.ANALYTICS_PG_MAINTENANCE_ENABLED fixture-sensitive',file=sys.stderr)
+    sys.exit(1)
 '''
 
 
@@ -44,7 +47,7 @@ class InstallationTest(unittest.TestCase):
             def run(action, *opts, inputs='', extra=None):
                 return subprocess.run([sys.executable,'-I',str(BASE/'install.py'),action,'--context','fixture-context','--output',str(output),*opts],input=inputs,env=env| (extra or {}),text=True,capture_output=True,check=False)
             image='registry.svc/analytics@sha256:'+'a'*64
-            entries=['','', 'fixture', '测试账单环境', '', image, '', '', '', '', '', '', '', 'fixture-pg-password', '', 'READONLY', '', '', '', '']
+            entries=['','', 'fixture', '测试账单环境', '', image, '', '', '', '', '', '', '', 'fixture-pg-password', 'READONLY', '', '', '', '']
             result=run('setup',inputs='\n'.join(entries)+'\n')
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertNotIn('fixture-pg-password',result.stdout+result.stderr)
@@ -60,6 +63,8 @@ class InstallationTest(unittest.TestCase):
             self.assertNotIn('fixture-pg-password',menu.stdout+menu.stderr)
             self.assertNotIn(values['admin'],menu.stdout+menu.stderr)
             self.assertNotIn('30432',values['dsn'])
+            self.assertEqual(urlsplit(values['dsn']).query,'sslmode=disable')
+            self.assertIn('ANALYTICS_INSECURE_HTTP: "0"',(output/'settings.yaml').read_text())
             self.assertIn('ANALYTICS_ENVIRONMENT_NAME: "测试账单环境"',(output/'settings.yaml').read_text())
             self.assertIn('analytics-site-config',(output/'app.yaml').read_text())
             settings_hash=hashlib.sha256((output/'settings.yaml').read_bytes()).hexdigest()
@@ -72,6 +77,11 @@ class InstallationTest(unittest.TestCase):
             log.write_text('')
             self.assertEqual(run('install').returncode,0)
             self.assertNotIn('"apply"',log.read_text())
+            result=run('install','--apply',inputs='APPLY\n',extra={'KUBECTL_TEST_APPLY_CONFLICT':'1'})
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('Kubernetes 字段归属冲突：ANALYTICS_PG_MAINTENANCE_ENABLED',result.stderr)
+            self.assertNotIn('fixture-sensitive',result.stdout+result.stderr)
+            self.assertTrue(all('--dry-run=server' in c for c in map(json.loads,log.read_text().splitlines()) if c[0]=='apply'))
             result=run('install','--apply',inputs='APPLY\n')
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertIn('操作目标：fixture-context/newapi-master/analytics-site',result.stdout)
@@ -367,6 +377,67 @@ class InstallationTest(unittest.TestCase):
             helpers['validate_customer_api']('http://other.newapi-master.svc:3000','2025-01-01','production',origin)
         service['spec']['selector']['app']='other'
         self.assertEqual(discover('fixture','newapi-master'),'')
+
+    def test_production_pg_tls_exception_matches_service_dns_and_tcp_port(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        verify=helpers['validate_dsn']; error=helpers['ConfigError']
+        services={'postgres':{'spec':{'type':'NodePort','selector':{'app':'postgres'},'ports':[{'port':5432,'nodePort':30432}]}}}
+        prefix='postgresql://readonly:fixture@'
+        for endpoint in ('postgres.newapi-master.svc:5432','postgres.newapi-master.svc.cluster.local:5432'):
+            dsn=prefix+endpoint+'/db?sslmode=disable'
+            self.assertEqual(verify(dsn,'production','fixture','newapi-master',services),dsn)
+        for endpoint in ('postgres.other.svc:5432','postgres.newapi-master.svc.evil.invalid:5432',
+                         'postgres.newapi-master.svc:30432','pg.example.test:5432'):
+            with self.assertRaises(error):
+                verify(prefix+endpoint+'/db?sslmode=disable','production','fixture','newapi-master',services)
+        dsn=prefix+'pg.example.test:5432/db?sslmode=verify-full'
+        self.assertEqual(verify(dsn,'production','fixture','newapi-master',services),dsn)
+
+    def test_http_debug_requires_confirmation_and_preserves_pg_write_setting(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        setup=helpers['SetupSession']; env=setup.edit_http_debug.__globals__
+        session=setup.__new__(setup); session.completed={'identity'}
+        session.values={'environment':'production','pg_maintenance':True}
+        selections=iter(('http','no','http','yes','no','yes','yes','https'))
+        def choose(title, options, default=0):
+            selection=next(selections)
+            self.assertIn(selection,[key for key,_ in options])
+            return selection
+        env['choose']=choose
+        with self.assertRaises(helpers['ConfigError']): session.edit_http_debug()
+        self.assertTrue(session.values['pg_maintenance'])
+        self.assertNotIn('http_debug',session.values)
+        session.edit_http_debug()
+        self.assertTrue(session.values['http_debug'])
+        self.assertTrue(session.values['pg_maintenance'])
+        session.edit_pg_maintenance()
+        self.assertFalse(session.values['pg_maintenance'])
+        self.assertTrue(session.values['http_debug'])
+        session.edit_pg_maintenance()
+        self.assertTrue(session.values['pg_maintenance'])
+        self.assertTrue(session.values['http_debug'])
+        session.edit_http_debug()
+        self.assertFalse(session.values['http_debug'])
+        self.assertTrue(session.values['pg_maintenance'])
+
+    def test_shared_pg_root_requires_confirmation_and_uses_bound_service(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        fn=helpers['pg_settings']; env=fn.__globals__
+        services={'postgres':{'spec':{'type':'NodePort','selector':{'app':'postgres'},'ports':[{'port':5432}]}}}
+        discovered=urlsplit('postgresql://root:synthetic-only@postgres:5432/new-api')
+        args=Namespace(wizard=True,pg_secret=None)
+        env['choose']=lambda *a,**kw:next(selections)
+        env['ask']=lambda label,default='',**kw: 'ROOT' if label.endswith('输入 ROOT') and confirmed else default
+        stdout=io.StringIO()
+        selections=iter(('service','postgres','root')); confirmed=False
+        with contextlib.redirect_stdout(stdout), self.assertRaises(helpers['ConfigError']):
+            fn(args,'fixture','newapi-master','production','',services,discovered)
+        selections=iter(('service','postgres','root')); confirmed=True
+        with contextlib.redirect_stdout(stdout):
+            result=urlsplit(fn(args,'fixture','newapi-master','production','',services,discovered))
+        self.assertEqual((result.hostname,result.port,result.username,result.password,result.query),
+                         ('postgres.newapi-master.svc',5432,'root','synthetic-only','sslmode=disable'))
+        self.assertNotIn('synthetic-only',stdout.getvalue())
 
     def test_reject_untrusted_pg_settings(self):
         helpers=runpy.run_path(str(BASE/'install.py'))

@@ -317,8 +317,8 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
-		ready := s.store.Current().ID != "" && s.cache.Health(ctx)
-		if !ready {
+		// 空仓库也要开放管理入口，让管理员启动同步或恢复；数据查询仍要求快照。
+		if !s.cache.Health(ctx) {
 			fail(w, 503, "NOT_READY")
 			return
 		}

@@ -25,8 +25,8 @@ test('确认生成账单时提交预览确认',async t=>{
  const errors=[],created=[]
  page.on('pageerror',error=>errors.push(error.message))
  const now=Math.floor(Date.now()/1000)
- const active={id:'bill-fixture',state:'pending',phase:'queued',scope:{user_id:2}}
- const finished={id:'finished-fixture',state:'succeeded',preview_confirmed:true,scope:{token_id:3,start_date:'2025-01-01',end_date:'2025-01-01'},artifacts:[{id:'excel',kind:'excel',name:'示例账单.xlsx',bytes:2048},{id:'zip',kind:'archive',name:'bill.zip',bytes:4096},{id:'group-summary',kind:'group-summary',name:'分组汇总.csv',bytes:1024}]}
+ const active={id:'bill-fixture',state:'pending',phase:'queued',scope:{user_id:2,user_name:'示例用户'}}
+ const finished={id:'finished-fixture',state:'succeeded',preview_confirmed:true,scope:{token_id:3,token_name:'示例令牌',start_date:'2025-01-01',end_date:'2025-01-01'},artifacts:[{id:'excel',kind:'excel',name:'示例账单.xlsx',bytes:2048},{id:'zip',kind:'archive',name:'bill.zip',bytes:4096},{id:'group-summary',kind:'group-summary',name:'分组汇总.csv',bytes:1024}]}
  await page.route('**/api/analytics/v1/**',route=>route.fulfill({status:404,json:{error:'NOT_FOUND'}}))
  await page.route('**/api/analytics/v1/me',route=>route.fulfill({json:{role:'admin',mode:'demo'}}))
  await page.route('**/api/analytics/v1/status',route=>route.fulfill({json:{mode:'demo',redis_ok:true,snapshot:{snapshot_id:'snap-fixture',data_as_of:now}}}))
@@ -81,13 +81,13 @@ test('确认生成账单时提交预览确认',async t=>{
  assert.equal(body.confirm,true)
  assert.equal(body.user_id,2)
  assert.equal(Object.hasOwn(body,'group'),false)
- assert.ok(await page.getByText('用户 ID 2',{exact:true}).count())
- assert.equal(await page.getByRole('row').filter({hasText:'用户 ID 2'}).count(),0)
+ assert.ok(await page.getByText('用户 示例用户（ID 2）',{exact:true}).count())
+ assert.equal(await page.getByRole('row').filter({hasText:'用户 示例用户（ID 2）'}).count(),0)
  assert.equal(await page.getByRole('button',{name:/查看/}).count(),1)
  assert.equal(await page.getByRole('link',{name:/下载/}).count(),0)
  await page.getByRole('button',{name:'查看 / 下载',exact:true}).click()
  const modal=page.getByRole('dialog',{name:'账单详情'})
- await modal.getByText('令牌 ID 3',{exact:true}).waitFor()
+ await modal.getByText('令牌 示例令牌（ID 3）',{exact:true}).waitFor()
  assert.equal(await modal.getByRole('link',{name:'下载 示例账单.xlsx'}).count(),1)
  assert.ok(await modal.getByRole('link',{name:'下载 bill.zip'}).isVisible())
  assert.equal(await modal.getByRole('link',{name:'下载 分组汇总.csv'}).count(),0)

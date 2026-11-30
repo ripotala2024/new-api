@@ -166,3 +166,26 @@ func TestPGMaintenanceHTTPFences(t *testing.T){
  assert.Equal(t,http.StatusConflict,w.Code)
  assert.Contains(t,w.Body.String(),"PG_MAINTENANCE_CLOSED")
 }
+
+func TestPGMaintenanceWindowSurvivesRestart(t *testing.T) {
+ dir:=t.TempDir()
+ source:=Source{DSN:"postgres://root:fixture@postgres:5432/new-api?sslmode=disable",LocalSite:"fixture"}
+ id,e:=source.Identity();require.NoError(t,e)
+ record:=pgMaintenanceRecord{ID:strings.Repeat("1",32),Action:"vacuum-analyze",State:"success",SourceIdentity:id,Started:time.Now().Unix()}
+ audit:=filepath.Join(dir,pgMaintenanceFile)
+ require.NoError(t,durableJSON(audit,pgMaintenanceLedger{Version:1,Records:[]pgMaintenanceRecord{record}}))
+ for _,win:=range []uint64{1,2}{
+  s:=&Server{opt:Options{Mode:"mirror",Source:source,Runtime:&runtimeConfig{dir:dir},PGMaintenance:pgMaintenanceConfig{Enabled:true,Window:win}}}
+  require.NoError(t,s.initPGMaintenance())
+  assert.Equal(t,win==1,s.pgMaint.closed)
+  assert.True(t,usesSharedPGMaintenanceCredentials(source))
+  other:=source;other.DSN="postgres://readonly:fixture@postgres:5432/new-api?sslmode=disable"
+  assert.False(t,usesSharedPGMaintenanceCredentials(other))
+ }
+ require.NoError(t,durableJSON(audit,pgMaintenanceLedger{Version:1,CompletedWindows:map[string]uint64{id:8}}))
+ for _,win:=range []uint64{1,8,9}{
+  s:=&Server{opt:Options{Mode:"mirror",Source:source,Runtime:&runtimeConfig{dir:dir},PGMaintenance:pgMaintenanceConfig{Enabled:true,Window:win}}}
+  require.NoError(t,s.initPGMaintenance())
+  assert.Equal(t,win<=8,s.pgMaint.closed)
+ }
+}

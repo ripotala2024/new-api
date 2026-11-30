@@ -20,8 +20,8 @@ func TestBillExportIncludesGroupAndTokenSummaries(t *testing.T) {
 	store, err := NewStore(t.TempDir(), 128, start.Unix())
 	require.NoError(t, err)
 	rows := []Row{
-		{ID: 1, Type: 2, CreatedAt: start.Unix() + 1, UserID: 2, TokenID: 3, TokenName: "示例令牌", GroupName: "示例组", ModelName: "=模型", Quota: 500000, PromptTokens: 1200},
-		{ID: 2, Type: 6, CreatedAt: end.Unix() - 1, UserID: 2, TokenID: 3, TokenName: "示例令牌", GroupName: "示例组", ModelName: "=模型", Quota: 100000, PromptTokens: 99},
+		{ID: 1, Type: 2, CreatedAt: start.Unix() + 1, UserID: 2, Username: "示例用户", TokenID: 3, TokenName: "示例令牌", GroupName: "示例组", ModelName: "=模型", Quota: 500000, PromptTokens: 1200},
+		{ID: 2, Type: 6, CreatedAt: end.Unix() - 1, UserID: 2, Username: "示例用户", TokenID: 3, TokenName: "示例令牌", GroupName: "示例组", ModelName: "=模型", Quota: 100000, PromptTokens: 99},
 		{ID: 3, Type: 2, CreatedAt: start.Unix() + 1, UserID: 4, TokenID: 5, GroupName: "其他组", Quota: 700000},
 	}
 	for i := range rows {
@@ -31,7 +31,11 @@ func TestBillExportIncludesGroupAndTokenSummaries(t *testing.T) {
 	require.NoError(t, err)
 	jobs, err := NewAnalyticsBillJobStore(store.Root)
 	require.NoError(t, err)
-	scope := AnalyticsBillScope{SnapshotID: m.ID, StartDate: "2025-01-01", EndDate: "2025-01-02", UserID: 2, PreviewConfirmed: true, Currency: Currency{QuotaPerUnit: 500000, Rate: 6.9, Symbol: "¥"}}
+	scope := AnalyticsBillScope{SnapshotID: m.ID, StartDate: "2025-01-01", EndDate: "2025-01-02", UserID: 2, TokenID: 3, PreviewConfirmed: true, Currency: Currency{QuotaPerUnit: 500000, Rate: 6.9, Symbol: "¥"}}
+	preview, err := store.BillPreflight(ctx, m, scope, end)
+	require.NoError(t, err)
+	require.Equal(t, "示例用户", preview.UserName)
+	require.Equal(t, "示例令牌", preview.TokenName)
 	job, _, err := jobs.CreateOrReuse(scope)
 	require.NoError(t, err)
 	runner, err := NewAnalyticsBillRunner(store, jobs)
@@ -40,6 +44,14 @@ func TestBillExportIncludesGroupAndTokenSummaries(t *testing.T) {
 	job, ok := jobs.Get(job.ID)
 	require.True(t, ok)
 	require.Equal(t, analyticsBillStateSucceeded, job.State)
+	// 模拟尚未保存名称字段的旧任务，从该任务自己的详单找回名称。
+	require.Empty(t, job.Scope.UserName)
+	historical := billJobWithSubjectNames(store.Root, job)
+	require.Equal(t, preview.UserName, historical.Scope.UserName)
+	require.Equal(t, preview.TokenName, historical.Scope.TokenName)
+	hash, err := analyticsBillScopeHash(historical.Scope)
+	require.NoError(t, err)
+	require.Equal(t, job.ConditionHash, hash)
 	files := map[string]string{}
 	for _, artifact := range job.Artifacts {
 		files[artifact.Kind] = filepath.Join(store.Root, artifact.Path)

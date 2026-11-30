@@ -225,7 +225,7 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,Modal,toast,r
    <p className="text-xs text-muted">已读取 {indexes?indexes.items.length:'未知'} / {indexes?.total??'未知'} 个索引，最多 200 项。统计为累计观测值，不能单凭 idx_scan 判断索引可删除。</p>
    <div className="rounded border border-line p-3 text-sm"><b>pg_stat_statements</b><p className="mt-1 text-xs text-muted">扩展目录：{truth(identity?.pg_stat_statements_installed,'已安装','未安装')}；预加载参数：{settings.find(s=>s.name==='shared_preload_libraries')?.value||'未配置 / 未知'}。未读取实际 Top SQL 文本，不判定扩展运行情况。</p></div>
   </div></Panel>}
-  {tab==='execute'&&<PGMaintenancePanel status={status} report={report} api={api} reload={reload} onOpenRuntime={onOpenRuntime} Panel={Panel} Btn={Btn} Badge={Badge} Modal={Modal} toast={toast}/>}
+  {tab==='execute'&&<PGMaintenancePanel status={status} report={report} api={api} reload={reload} refreshHealth={refresh} healthRefreshing={busy} onOpenRuntime={onOpenRuntime} Panel={Panel} Btn={Btn} Badge={Badge} Modal={Modal} toast={toast}/>}
   {tab==='deploy'&&<Panel title="New API / K3s 部署层检查"><div className="space-y-3 p-5">
    <p className="rounded bg-amber-50 p-3 text-xs leading-5 text-amber-900">PG SQL 不能可靠读取 New API 进程的连接池、PG 容器 /dev/shm 或其 CPU/内存限制。当前分析站没有 K3s 权限，因此这些项标记为未检测，而不是编造实际值。</p>
    <div className="overflow-auto"><table><thead><tr><th>检查项</th><th>实际状态</th><th>原脚本建议</th></tr></thead><tbody><tr><td>SQL_MAX_OPEN_CONNS / SQL_MAX_IDLE_CONNS</td><td>需 Kuboard 核对</td><td>30 / 10（候选）</td></tr><tr><td>PG /dev/shm</td><td>需宿主或容器核对</td><td>1Gi（候选）</td></tr><tr><td>PG 容器 CPU、内存</td><td>需 Kuboard 核对</td><td>按实际 PG 压测评估</td></tr></tbody></table></div>

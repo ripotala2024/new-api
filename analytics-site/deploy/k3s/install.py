@@ -87,6 +87,12 @@ def run(context, namespace, *subcommand, description, stdin=None):
     except subprocess.TimeoutExpired:
         fail(f'kubectl {description} 超时；先检查状态再重试')
     if p.returncode:
+        if subcommand and subcommand[0]=='apply' and re.search(r'\bapply failed with \d+ conflicts?\b',p.stderr,re.I):
+            # 只展示已知的非敏感字段名，禁止透传可能包含 Secret 的服务端响应。
+            public_fields=('ANALYTICS_INSECURE_HTTP','ANALYTICS_PG_MAINTENANCE_ENABLED')
+            fields=[key for key in public_fields if re.search(r'\.data\.'+key+r'\b',p.stderr)]
+            suffix='：'+'、'.join(fields) if fields else ''
+            fail(f'kubectl {description} 失败：Kubernetes 字段归属冲突{suffix}。请核对线上设置和安装配置；未强制覆盖。')
         # 不打印可能回显配置/Secret 的命令或响应。
         fail(f'kubectl {description} 失败（退出码 {p.returncode}）；请检查目标上下文、权限或事件')
     return p.stdout
@@ -318,7 +324,19 @@ def resolve_image(value, ctx, ns, pull):
         fail('仓库未返回可识别的镜像摘要')
     return pinned_image(repository+'@'+sha)
 
-def validate_dsn(dsn, env):
+def internal_pg_service(host, port, ctx, ns, services=None):
+    # 只接受同 namespace 的 Service DNS，不把任意相似域名当作集群内地址。
+    if not ctx or not ns or not host: return False
+    service=host.split('.',1)[0]
+    if host not in (f'{service}.{ns}.svc',f'{service}.{ns}.svc.cluster.local'):
+        return False
+    label(service)
+    obj=(services or {}).get(service) or get(ctx,ns,'service',service,missing=True)
+    spec=(obj or {}).get('spec',{})
+    return spec.get('type') in ('ClusterIP','NodePort','LoadBalancer') and bool(spec.get('selector')) and port in service_ports(obj)
+
+
+def validate_dsn(dsn, env, ctx=None, ns=None, services=None, *, allow_root=False):
     try:
         parsed = urlsplit(dsn)
         params = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
@@ -333,10 +351,13 @@ def validate_dsn(dsn, env):
         fail('PG DSN 只支持单个已核对主机')
     if parsed.scheme not in ('postgres', 'postgresql') or not all((parsed.hostname, parsed.username, parsed.password, parsed.path[1:])) or parsed.fragment or not 1<=port<=65535:
         fail('PG DSN 必须含主机、库名、用户名和密码')
-    if unquote(parsed.username).lower() in ('root', 'postgres'):
-        fail('拒绝使用 root/postgres；请由 DBA 提供单独的只读账号')
-    if mode != 'verify-full' and not (env == 'mirror' and mode == 'disable'):
-        fail('生产 PG DSN 须用 sslmode=verify-full；只有隔离镜像可显式选择 disable')
+    role=unquote(parsed.username)
+    if role.lower() in ('root','postgres') and not (role=='root' and allow_root and internal_pg_service(parsed.hostname,port,ctx,ns,services)):
+        fail('只有向导中经确认的同命名空间 PG Service 可共用 root 凭据')
+    if mode=='disable' and 'sslrootcert' in params:
+        fail('关闭 PG TLS 时不能同时指定 sslrootcert')
+    if mode != 'verify-full' and not (mode=='disable' and (env=='mirror' or internal_pg_service(parsed.hostname,port,ctx,ns,services))):
+        fail('仅已核对的同命名空间 PG Service 或隔离镜像可关闭 PG TLS；其他连接须用 verify-full')
     return dsn
 
 
@@ -353,6 +374,7 @@ def read_values(path, profile):
 
 
 def pg_settings(a, ctx, ns, env, previous, services=None, discovered=None):
+    shared_root=False
     if a.pg_secret:
         sn = label(a.pg_secret)
         result = get(ctx, ns, 'secret', sn)
@@ -362,7 +384,7 @@ def pg_settings(a, ctx, ns, env, previous, services=None, discovered=None):
             fail('指定 PG Secret 不含有效连接串')
         print('已读取指定 Secret 的 DSN，不回显。该账号须经 DBA 核实确实只读。')
     elif previous and ask('保留已保存的 PG DSN？输入 no 更换', 'yes') == 'yes':
-        return validate_dsn(previous, env)
+        return validate_dsn(previous, env, ctx, ns, services, allow_root=True)
     elif (choose('PG 配置方式',[('service','使用已发现的 PG Service'),('dsn','手工填写完整只读 DSN')]) if services is not None else ask('PG 配置方式：service（发现 Service）或 dsn（输入完整连接串）', 'service')) == 'service':
         if services is not None:
             candidates = [(name, f'{name} · TCP {", ".join(map(str,ports))}') for name,obj in sorted(services.items()) if (ports:=service_ports(obj)) and ('postgres' in name or 5432 in ports or service_match(discovered.hostname if discovered else None,name,ns))]
@@ -389,16 +411,31 @@ def pg_settings(a, ctx, ns, env, previous, services=None, discovered=None):
             fail('PG 主机名格式错误；其他格式用完整 DSN')
         same_service = discovered and service_match(discovered.hostname,service,ns)
         db = ask('数据库名', unquote(discovered.path.lstrip('/')) if same_service and discovered.path.lstrip('/') else 'new-api')
-        if same_service and unquote(discovered.username or '').lower() in ('root','postgres'):
-            print('已发现的 New API PG 账号是高权限账号（不复用其密码）；请输入 DBA 签发的只读账号。')
-        user = ask('PG 专用只读用户名', 'analytics_readonly')
-        password = ask('PG 只读密码', secret=True)
-        sslmode = ask('SSL 模式（生产只支持 verify-full）', 'verify-full')
+        internal=internal_pg_service(host.lower(),port,ctx,ns,{service:obj})
+        if getattr(a,'wizard',False) and internal:
+            method=choose('PG 凭据方式',[('readonly','使用专用只读账号'),('root','共用已有 PG root：日常只读事务，维护无需再输入密码')])
+            if method is None: fail('未选择 PG 凭据方式')
+            shared_root=method=='root'
+        if shared_root:
+            if ask(f'确认将 {host}:{port}/{db} 的超级用户凭据保存到分析站 Secret？输入 ROOT')!='ROOT':
+                fail('未确认共用 root，原设置保留')
+            user='root'
+            same_target=(discovered and discovered.hostname in (service,f'{service}.{ns}',f'{service}.{ns}.svc',f'{service}.{ns}.svc.cluster.local')
+                         and (discovered.port or 5432)==port and unquote(discovered.path.lstrip('/'))==db
+                         and unquote(discovered.username or '')=='root')
+            saved=unquote(discovered.password or '') if same_target else ''
+            password=ask('PG root 密码',saved,secret=True)
+        else:
+            user=ask('PG 专用只读用户名','analytics_readonly')
+            password=ask('PG 只读密码',secret=True)
+        sslmode = 'disable' if internal else 'verify-full'
         dsn = f'postgresql://{quote(user,safe="")}:{quote(password,safe="")}@{host}:{port}/{quote(db,safe="")}?sslmode={quote(sslmode,safe="")}'
     else:
         dsn = ask('PG 完整只读连接串（不会回显）', secret=True)
-    dsn = validate_dsn(dsn, env)
-    if ask('确认这是 DBA 授权的只读账号？输入 READONLY') != 'READONLY':
+    dsn = validate_dsn(dsn, env, ctx, ns, services, allow_root=shared_root)
+    if parse_qs(urlsplit(dsn).query).get('sslmode')==['disable']:
+        print('PG TLS 已关闭：数据库连接不加密。请确认这段链路仅走受控内网。')
+    if not shared_root and ask('确认这是 DBA 授权的只读账号，且已核对连接链路？输入 READONLY') != 'READONLY':
         fail('未确认只读账号，未保存')
     return dsn
 
@@ -559,14 +596,16 @@ def secret(ns, name, owner, data):
 
 SETUP_STEPS = (
     ('identity','环境 ID 和显示名称'), ('node','固定运行节点'),
-    ('image','分析站镜像和拉取 Secret'), ('pg','PostgreSQL 只读连接'),
+    ('image','分析站镜像和拉取 Secret'), ('pg','PostgreSQL 来源与凭据'),
     ('redis','Redis 连接和独立 DB'), ('oss_config','OSS 开关、地址、Bucket 和地域'),
     ('oss_credentials','OSS 访问凭据'), ('admin','管理员密码和加密主密钥'),
     ('customer_api','对客 API 开关、鉴权地址和覆盖起点'), ('pg_maintenance','PG 停服维护开关'),
+    ('pg_window','PG 维护窗口编号（可选）'),
+    ('http_debug','管理入口：HTTPS / 内网 HTTP 调试（可选）'),
     ('sync_policy','同步启动、首次范围和 I/O 预算（可选）'), ('billing_display','账单显示单位和汇率（可选）'),
 )
 
-OPTIONAL_SETUP_STEPS={'sync_policy','billing_display'}
+OPTIONAL_SETUP_STEPS={'pg_window','http_debug','sync_policy','billing_display'}
 
 
 class SetupSession:
@@ -672,7 +711,7 @@ class SetupSession:
         self.needs_identity()
         a=argparse.Namespace(**vars(a))
         services,connections=self.discover()
-        if a.wizard and not a.pg_secret and not old.get('dsn') and choose('只读 PG 凭据来源',[('auto','使用已发现的地址，确认数据库及填写专用账号'),('secret','从指定的只读 Secret 读取完整 DSN')])=='secret':
+        if a.wizard and not a.pg_secret and not old.get('dsn') and choose('只读 PG 凭据来源',[('auto','使用已发现的地址，在下一步选择专用账号或共用 root'),('secret','从指定的只读 Secret 读取完整 DSN')])=='secret':
             a.pg_secret=label(ask('只读 PG Secret 名称'));a.pg_secret_key=ask('DSN 字段名','SQL_DSN')
         env=old['environment']
         pg_hint=None
@@ -810,11 +849,32 @@ class SetupSession:
                         [('no','保存为关闭（0）：仅保留只读诊断'),('yes','保存为开启（1）：开放维护入口，不自动执行')],int(enabled is not False))
         if selected is None: fail('未修改 PG 维护开关')
         if selected=='yes':
-            access='正式环境管理入口通过受控 HTTPS 访问' if production else '管理入口仅受控管理网可达'
+            access='正式环境从浏览器经受控 HTTPS 入口访问（可由 WAF 终止 TLS）' if production else '管理入口仅受控管理网可达'
             if choose(f'确认已核对目标 PG、{access}，且 root 由 DBA 授权？',
                       [('no','返回，保持原配置'),('yes','确认启用维护入口')])!='yes':
                 fail('未确认 PG 维护授权，原设置保留')
         old['pg_maintenance']=selected=='yes'
+
+    def edit_pg_window(self):
+        old=self.values
+        current=old.get('pg_window',1)
+        value=ask('PG 维护窗口编号（当前窗口成功后，只有更大的编号才能再执行）',str(current))
+        if not re.fullmatch(r'[1-9][0-9]{0,15}',value) or not current<=int(value)<2**53:
+            fail('维护窗口编号不得小于当前值，且须小于 2^53')
+        old['pg_window']=int(value)
+
+    def edit_http_debug(self):
+        self.needs_identity()
+        old=self.values
+        options=[('https','HTTPS / WAF：HTTP 调试关闭，保留 Secure Cookie（默认）'),
+                 ('http','内网直连 HTTP：HTTP 调试开启，关闭 Secure Cookie')]
+        selected=choose('选择分析站管理入口模式',options,int(bool(old.get('http_debug'))))
+        if selected is None: fail('未修改管理入口模式')
+        if selected=='http':
+            if choose('确认仅作临时内网调试、NodePort 只对受控管理网开放？HTTP 会明文传输密码和会话。',
+                      [('no','返回，保持原配置'),('yes','确认开启内网 HTTP 调试')])!='yes':
+                fail('未确认内网 HTTP 调试，原设置保留')
+        old['http_debug']=selected=='http'
 
     def edit_sync_policy(self):
         old=self.values
@@ -855,6 +915,9 @@ class SetupSession:
         config=label_docs(config,owner)
         api_enabled=vals.get('customer_api',False)
         pg_enabled=vals.get('pg_maintenance',False)
+        http_debug=vals.get('http_debug',False)
+        config=config_value(config,'ANALYTICS_INSECURE_HTTP','1' if http_debug else '0')
+        config=config_value(config,'ANALYTICS_PG_MAINTENANCE_WINDOW',str(vals.get('pg_window',1)))
         if api_enabled:
             saved_origin=vals.get('customer_api_origin','')
             service_origin=new_api_service_origin(a.context,a.namespace) if saved_origin.startswith('http://') else ''
@@ -910,6 +973,7 @@ class SetupSession:
             for key,title in SETUP_STEPS:
                 state='已保存' if key in self.completed else '使用默认值' if key in OPTIONAL_SETUP_STEPS else '未设置'
                 if key=='oss_credentials' and self.values.get('backup')=='none': state='不适用（OSS 关闭）'
+                if key=='http_debug': state='内网 HTTP 调试' if self.values.get('http_debug') else 'HTTPS / Secure Cookie'
                 options.append((key,f'[{state}] {title}'))
             options.extend([('generate','生成部署 YAML（不应用到集群）'),('back','返回主菜单，保留草稿')])
             key=choose('分步设置',options,focus,header=feedback+'\n')
@@ -1148,7 +1212,9 @@ def show_menu_status(target):
     mode={'mirror':'测试镜像','production':'正式分析站'}.get(values.get('environment'),'未设置')
     api='开启' if values.get('customer_api') else '关闭' if 'customer_api' in values else '未设置（新配置默认选择开启）'
     maintain='开启' if values.get('pg_maintenance') else '关闭' if 'pg_maintenance' in values else '未设置（新配置默认选中开启）'
+    http='内网 HTTP 调试' if values.get('http_debug') else 'HTTPS / Secure Cookie'
     print(f'  部署环境：{mode}    对客 API：{api}    PG 写维护：{maintain}')
+    print(f'  管理入口（本地配置）：{http}')
 
 
 def selected_local_values(target):

@@ -6,6 +6,7 @@ import (
  "encoding/json"
  "errors"
  "strings"
+ "strconv"
 )
 
 // Every deployment manifest creates the PG superuser as root, and
@@ -14,12 +15,18 @@ const pgMaintenanceUser="root"
 
 type pgMaintenanceConfig struct{
  Enabled bool
+ Window uint64
 }
-// The deployment switch is the only gate: turn it on and restart for a
-// maintenance window, then turn it off and restart again.
+// 部署开关控制入口；成功后只有更高编号的维护窗口可以再次执行。
 func readPGMaintenanceConfig(get func(string)string,mode string)(c pgMaintenanceConfig,e error){
  raw:=get("ANALYTICS_PG_MAINTENANCE_ENABLED")
  if raw!=""&&raw!="0"&&raw!="1"{return c,errors.New("invalid ANALYTICS_PG_MAINTENANCE_ENABLED")}
+ c.Window=1
+ if window:=get("ANALYTICS_PG_MAINTENANCE_WINDOW");window!=""{
+  n,e:=strconv.ParseUint(window,10,53)
+  if e!=nil||n==0{return c,errors.New("invalid ANALYTICS_PG_MAINTENANCE_WINDOW")}
+  c.Window=n
+ }
  c.Enabled=mode=="mirror"&&raw=="1"
  return c,nil
 }
@@ -37,8 +44,8 @@ type pgMaintenanceRequest struct{
  Backup bool `json:"backup_verified"`
  Space bool `json:"disk_wal_verified"`
 }
-func(r pgMaintenanceRequest) valid()bool{
- return validPGMaintenanceAction(r.Action)&&validPGMaintenanceSourceID(r.SourceIdentity)&&r.Stopped&&r.Backup&&r.Space&&len(r.Password)>0&&len(r.Password)<=4096&&!strings.ContainsRune(r.Password,0)
+func(r pgMaintenanceRequest) valid(sharedCredentials bool)bool{
+ return validPGMaintenanceAction(r.Action)&&validPGMaintenanceSourceID(r.SourceIdentity)&&r.Stopped&&r.Backup&&r.Space&&(sharedCredentials||len(r.Password)>0)&&len(r.Password)<=4096&&!strings.ContainsRune(r.Password,0)
 }
 type pgMaintenanceTarget struct{
  Database,Address,DatabaseOID,LogsOID,PostmasterStarted string

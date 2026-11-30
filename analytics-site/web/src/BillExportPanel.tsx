@@ -41,8 +41,8 @@ function displayQuota(value:any):string{
 function billActive(job:Obj|null){return job?.state==='pending'||job?.state==='running'}
 function billSubject(scope?:Obj){
  const subjects=[]
- if(scope?.user_id>0)subjects.push('用户 ID '+scope.user_id)
- if(scope?.token_id>0)subjects.push('令牌 ID '+scope.token_id)
+ if(scope?.user_id>0)subjects.push('用户 '+(scope.user_name?`${scope.user_name}（ID ${scope.user_id}）`:`名称未记录（ID ${scope.user_id}）`))
+ if(scope?.token_id>0)subjects.push('令牌 '+(scope.token_name?`${scope.token_name}（ID ${scope.token_id}）`:`名称未记录（ID ${scope.token_id}）`))
  return subjects.join(' · ')||'未指定（旧账单）'
 }
 

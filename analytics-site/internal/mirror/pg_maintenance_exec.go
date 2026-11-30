@@ -53,10 +53,17 @@ func probePGMaintenanceSource(ctx context.Context,source Source)(pgMaintenanceTa
 // settings and replaces only the credentials with the fixed superuser. The
 // endpoint check leaves only same-address fallbacks, which differ in TLS alone
 // (sslmode=prefer), so the login connects the same way the source does.
+func usesSharedPGMaintenanceCredentials(source Source) bool {
+ cfg,e:=pgx.ParseConfig(source.DSN)
+ return e==nil&&cfg.User==pgMaintenanceUser&&cfg.Password!=""
+}
+
 func connectPGMaintenance(ctx context.Context,source Source,body *pgMaintenanceRequest,warning *bool)(*pgx.Conn,error){
  if _,e:=readPGMaintenanceEndpoint(source);e!=nil{return nil,e}
  cfg,e:=pgx.ParseConfig(source.DSN);if e!=nil{return nil,errors.New("PG_MAINTENANCE_TARGET_INVALID")}
- cfg.User=pgMaintenanceUser;cfg.Password=body.Password;cfg.ConnectTimeout=5*time.Second
+ password:=body.Password
+ if cfg.User==pgMaintenanceUser&&cfg.Password!=""{password=cfg.Password}
+ cfg.User=pgMaintenanceUser;cfg.Password=password;cfg.ConnectTimeout=5*time.Second
  body.Password=""
  cfg.OnNotice=func(_ *pgconn.PgConn,n *pgconn.Notice){if n.Severity=="WARNING"||n.SeverityUnlocalized=="WARNING"{*warning=true}}
  cfg.BuildContextWatcherHandler=func(c *pgconn.PgConn) ctxwatch.Handler{return &pgconn.CancelRequestContextWatcherHandler{Conn:c,CancelRequestDelay:0,DeadlineDelay:2*time.Second}}

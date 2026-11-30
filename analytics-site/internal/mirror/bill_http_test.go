@@ -18,10 +18,10 @@ func TestCreateBillAcceptsConfirmedPreviewJob(t *testing.T) {
 	start := time.Date(2026, 11, 1, 0, 0, 0, 0, tz).Unix()
 	manifest := Manifest{
 		Manifest: snapshot.Manifest{
-			ID: snapshotID,
+			ID:            snapshotID,
 			SchemaVersion: 1,
-			RuleVersion: RuleVersion,
-			Timezone: "Asia/Shanghai",
+			RuleVersion:   RuleVersion,
+			Timezone:      "Asia/Shanghai",
 		},
 		Sequence:      1,
 		DataAsOf:      time.Now().Unix(),
@@ -53,7 +53,7 @@ func TestCreateBillAcceptsConfirmedPreviewJob(t *testing.T) {
 	}()
 
 	s := &Server{
-		opt: Options{Currency: Currency{QuotaPerUnit: 500000, Rate: 6.9, Symbol: "¥"}},
+		opt:         Options{Currency: Currency{QuotaPerUnit: 500000, Rate: 6.9, Symbol: "¥"}},
 		rate:        6.9,
 		store:       store,
 		jobs:        NewQueryJobs(),
@@ -74,6 +74,7 @@ func TestCreateBillAcceptsConfirmedPreviewJob(t *testing.T) {
 	previewResult, err := json.Marshal(AnalyticsBillPreflight{
 		SnapshotID: snapshotID,
 		ScopeHash:  scopeHash,
+		UserName:   "客户示例",
 		Currency:   scope.Currency,
 	})
 	if err != nil {
@@ -116,6 +117,9 @@ func TestCreateBillAcceptsConfirmedPreviewJob(t *testing.T) {
 	s.createBill(res, req)
 	if res.Code != http.StatusAccepted && res.Code != http.StatusOK {
 		t.Fatalf("confirmed preview was rejected: status=%d body=%s", res.Code, res.Body.String())
+	}
+	if !strings.Contains(res.Body.String(), `"user_name":"客户示例"`) {
+		t.Fatalf("missing pinned bill subject name: %s", res.Body.String())
 	}
 	if strings.Contains(res.Body.String(), "BILL_PREFLIGHT_STALE") {
 		t.Fatalf("confirmed preview unexpectedly became stale: %s", res.Body.String())

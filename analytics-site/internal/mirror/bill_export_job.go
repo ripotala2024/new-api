@@ -40,6 +40,8 @@ type AnalyticsBillScope struct {
 	EndDate    string  `json:"end_date"`
 	UserID     int64   `json:"user_id,omitempty"`
 	TokenID    int64   `json:"token_id,omitempty"`
+	UserName   string  `json:"user_name,omitempty"`
+	TokenName  string  `json:"token_name,omitempty"`
 	Group      string  `json:"group,omitempty"`
 	Currency       Currency `json:"currency"`
 	AllowIncomplete  bool     `json:"allow_incomplete,omitempty"`
@@ -354,6 +356,7 @@ func analyticsBillScopeHash(scope AnalyticsBillScope) (string, error) {
 	// The preview and the confirmed job must share the same condition hash.
 	scope.AllowIncomplete = false
 	scope.PreviewConfirmed = false
+	scope.UserName, scope.TokenName = "", ""
 	data, err := json.Marshal(scope)
 	if err != nil {
 		return "", err

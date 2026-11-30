@@ -1,10 +1,11 @@
 import React,{useEffect,useRef,useState} from 'react'
+import {pgMaintenanceAdvice} from './pg-maintenance-advice'
 
 type Metrics={visible_pct?:number|null;dead_rows?:number|null;last_vacuum?:number|null;last_analyze?:number|null;request_id_stats?:boolean|null}
-type RecordView={id:string;target_host?:string;target_port?:number;target_database?:string;database?:string;action:string;state:string;phase:string;source_site:string;started_at:number;finished_at?:number;cancel_requested:boolean;vacuum_complete:boolean;analyze_complete:boolean;before?:Metrics;after?:Metrics;error?:string}
+type RecordView={id:string;target_host?:string;target_port?:number;target_database?:string;database?:string;action:string;state:string;phase:string;source_site:string;source_identity?:string;started_at:number;finished_at?:number;cancel_requested:boolean;vacuum_complete:boolean;analyze_complete:boolean;before?:Metrics;after?:Metrics;error?:string}
 type Target={host:string;port:number;database:string}
-type View={enabled:boolean;closed?:boolean;user?:string;target?:Target;target_error?:string;active?:boolean;audit_failed?:boolean;records:RecordView[]}
-const actions:Record<string,string>={'vacuum-analyze':'普通 VACUUM → 定向 ANALYZE（推荐组合）',vacuum:'仅普通 VACUUM',analyze:'仅定向 ANALYZE request_id'}
+type View={enabled:boolean;closed?:boolean;window?:number;shared_credentials?:boolean;user?:string;target?:Target;target_error?:string;active?:boolean;audit_failed?:boolean;records:RecordView[]}
+const actions:Record<string,string>={'vacuum-analyze':'普通 VACUUM → 定向 ANALYZE',vacuum:'仅普通 VACUUM',analyze:'仅定向 ANALYZE request_id'}
 const phases:Record<string,string>={preflight:'检查数据源',authorization:'连接维护账号',preflight_complete:'预检完成',vacuum:'普通 VACUUM',analyze:'定向 ANALYZE',verify:'维护后核验',done:'已完成'}
 const states:Record<string,string>={running:'执行中',success:'完成并核验',failed:'失败',canceled:'已取消',interrupted:'服务中断'}
 const errors:Record<string,string>={
@@ -31,12 +32,12 @@ const n=(v?:number|null)=>v==null?'未知':v.toLocaleString('zh-CN',{maximumFrac
 const stats=(v?:boolean|null)=>v==null?'未知':v?'存在':'缺失'
 const elapsed=(r:RecordView)=>Math.max(0,(r.finished_at||Math.floor(Date.now()/1000))-r.started_at)
 const address=(host?:string,port?:number,database?:string)=>host?host+':'+port+(database?'/'+database:''):'—'
-export default function PGMaintenancePanel({status,report,api,reload,onOpenRuntime,Panel,Btn,Badge,Modal,toast}:any){
- const [view,setView]=useState<View|null>(null),[action,setAction]=useState('vacuum-analyze')
+export default function PGMaintenancePanel({status,report,api,reload,refreshHealth,healthRefreshing,onOpenRuntime,Panel,Btn,Badge,Modal,toast}:any){
+ const [view,setView]=useState<View|null>(null),[selectedAction,setAction]=useState('vacuum-analyze')
  const [stopped,setStopped]=useState(false),[backup,setBackup]=useState(false),[space,setSpace]=useState(false)
- const [confirming,setConfirming]=useState(false),[password,setPassword]=useState('')
+ const [confirming,setConfirming]=useState(''),[password,setPassword]=useState('')
  const [busy,setBusy]=useState(false),[error,setError]=useState('')
- const alive=useRef(true),reading=useRef(false),posting=useRef(false)
+ const alive=useRef(true),reading=useRef(false),posting=useRef(false),wasActive=useRef(false)
  async function load(){
   if(reading.current)return
   reading.current=true
@@ -46,30 +47,40 @@ export default function PGMaintenancePanel({status,report,api,reload,onOpenRunti
  }
  useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false}},[])
  useEffect(()=>{if(!view?.active)return;const timer=setInterval(()=>void load(),2000);return()=>clearInterval(timer)},[view?.active])
+ useEffect(()=>{
+  const active=view?.active===true
+  if(wasActive.current&&!active)void refreshHealth?.()
+  wasActive.current=active
+ },[view?.active])
+ const advice=pgMaintenanceAdvice(report,Math.floor(Date.now()/1000))
+ const skipBoth=advice.vacuum.skip&&advice.analyze.skip
+ const disallowed=(key:string)=>key==='vacuum'?advice.vacuum.skip:key==='analyze'?advice.analyze.skip:advice.vacuum.skip||advice.analyze.skip
+ const action=disallowed(selectedAction)?Object.keys(actions).find(key=>!disallowed(key))??'':selectedAction
  const latest=view?.records?.[0],site=report?.source_site||latest?.source_site||''
  const identity=report?.sections?.identity?.data
  const sync=status?.sync
  const paused=sync?.paused===true&&sync?.running===false&&!sync?.bulk_checkpoint&&!sync?.pg_maintenance_hold
  const sourceOK=report?.connected===true&&!report?.refresh_deferred&&!!report?.source_identity&&identity?.in_recovery===false
  const open=view?.enabled===true&&!view.closed&&!view.active&&!view.audit_failed&&!!view.target
- const ready=open&&paused&&sourceOK&&stopped&&backup&&space&&!busy
+ const ready=!!action&&open&&paused&&sourceOK&&stopped&&backup&&space&&!busy
  const user=view?.user||'root'
+ const sharedCredentials=view?.shared_credentials===true
  const target=view?.target?address(view.target.host,view.target.port,view.target.database):'未知'
  async function command(path:string,body:any){
   return api(path,{method:'POST',body:JSON.stringify(body)})
  }
- function closeConfirm(){if(!posting.current){setConfirming(false);setPassword('')}}
+ function closeConfirm(){if(!posting.current){setConfirming('');setPassword('')}}
  async function start(e:React.SubmitEvent<HTMLFormElement>){
   e.preventDefault()
-  if(!ready||!password||posting.current)return
+  if(!ready||confirming!==action||(!sharedCredentials&&!password)||posting.current)return
   posting.current=true;setBusy(true);setError('')
-  const body={action,source_identity:report.source_identity,password,stopped,backup_verified:backup,disk_wal_verified:space}
+  const body={action,source_identity:report.source_identity,password:sharedCredentials?'':password,stopped,backup_verified:backup,disk_wal_verified:space}
   setPassword('')
   try{
    const record=await command('/admin/pg-maintenance/start',body)
-   if(alive.current){setConfirming(false);setStopped(false);setBackup(false);setSpace(false);setView(old=>old?{...old,active:true,records:[record,...old.records].slice(0,30)}:old);toast('维护任务已开始')}
+   if(alive.current){setConfirming('');setStopped(false);setBackup(false);setSpace(false);setView(old=>old?{...old,active:true,records:[record,...old.records].slice(0,30)}:old);toast('维护任务已开始')}
    await reload?.()
-  }catch(err:any){if(alive.current){setConfirming(false);setError(errors[err.message]||err.message||'维护任务提交结果未知，请先刷新状态')}}
+  }catch(err:any){if(alive.current){setConfirming('');setError(errors[err.message]||err.message||'维护任务提交结果未知，请先刷新状态')}}
   finally{body.password='';posting.current=false;if(alive.current){setBusy(false);void load()}}
  }
  async function cancel(){
@@ -90,13 +101,28 @@ export default function PGMaintenancePanel({status,report,api,reload,onOpenRunti
  return <div className="space-y-4" data-testid="pg-maintenance-panel">
   <Panel title="停服维护执行" extra={<div className="flex items-center gap-2"><Badge tone={view?.enabled&&!view.closed?'warn':'neutral'}>{!view?'读取中':!view.enabled?'未开启':view.closed?'本次已完成':'已开启'}</Badge><Btn onClick={()=>void load()}>刷新状态</Btn></div>}>
    <div className="space-y-4 p-5">
-    <p className="text-sm leading-6 text-muted">仅执行已验证的普通 VACUUM 与定向 ANALYZE，不接收任意 SQL。分析站按当前数据源的地址直连 PG，用 {user} 账号执行；密码只在确认时输入，不保存。先停 New API 流量、写入与定时任务，不停止 PostgreSQL 本身。</p>
+    <p className="text-sm leading-6 text-muted">仅执行已验证的普通 VACUUM 与定向 ANALYZE，不接收任意 SQL。分析站按当前数据源的地址直连 PG，用 {user} 账号执行；{sharedCredentials?'复用部署凭据，不再要求输入密码。':'密码只在确认时输入，不保存。'}先停 New API 流量、写入与定时任务，不停止 PostgreSQL 本身。</p>
     {error&&<p role="alert" className="rounded bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
     {view?.audit_failed&&<p role="alert" className="rounded bg-rose-50 p-3 text-sm text-rose-700">维护审计写入失败。停止进一步操作，检查稳定配置卷后重启 analytics-site，再核对 PG 实际状态。</p>}
     {!view&&<p className="text-sm text-muted">读取维护状态…</p>}
     {view&&!view.enabled&&<div className="space-y-2 rounded border border-line bg-slate-50 p-3 text-xs leading-6 text-muted"><p>在线维护未开启。需要维护时，在部署配置中把 <code>ANALYTICS_PG_MAINTENANCE_ENABLED</code> 设为 <code>1</code> 并重启 analytics-site；完成后改回 <code>0</code> 再重启。未开启时仍可使用只读诊断和复制 SQL。</p><Btn onClick={onOpenRuntime}>去运行配置查看变量</Btn></div>}
-    {view?.enabled&&view.closed&&<div className="rounded border border-emerald-200 bg-emerald-50 p-3 text-sm leading-6 text-emerald-900">本次维护已完成，执行入口已关闭。请把 <code>ANALYTICS_PG_MAINTENANCE_ENABLED</code> 改回 <code>0</code> 并重启 analytics-site。分析站同步仍保持暂停，需要时手动恢复。</div>}
+    {view?.enabled&&view.closed&&<div className="rounded border border-emerald-200 bg-emerald-50 p-3 text-sm leading-6 text-emerald-900">窗口 #{view.window??1} 已完成；重启也不会重新开放。再次维护须增大部署配置中的 <code>ANALYTICS_PG_MAINTENANCE_WINDOW</code>。本次结束后请把 <code>ANALYTICS_PG_MAINTENANCE_ENABLED</code> 改回 <code>0</code> 并重启 analytics-site。分析站同步仍保持暂停，需要时手动恢复。</div>}
     {view?.enabled&&view.target_error&&<p role="alert" className="rounded bg-rose-50 p-3 text-sm text-rose-700">{errors[view.target_error]||view.target_error}</p>}
+    {view?.enabled&&<section aria-label="维护项目检查" className="space-y-3 rounded-lg border border-line bg-slate-50 p-4">
+     <div className="flex flex-wrap items-center justify-between gap-2"><b className="text-sm">是否需要再次维护</b><Btn disabled={healthRefreshing||view.active} onClick={()=>void refreshHealth?.()}>刷新 PG 检测</Btn></div>
+     <div className="grid gap-3 sm:grid-cols-2">{(['vacuum','analyze'] as const).map(key=>{
+      const result=advice[key],run=advice.ran[key]
+      const confirmed=report?.source_identity&&view.records.find(record=>record.source_identity===report.source_identity&&(key==='vacuum'?record.vacuum_complete:record.analyze_complete))
+      return <div key={key} className="space-y-2 rounded-lg border border-line bg-white p-3">
+       <div className="flex flex-wrap items-center justify-between gap-2"><b className="text-sm">{key==='vacuum'?'普通 VACUUM':'request_id 定向 ANALYZE'}</b><Badge tone={result.skip?'good':'neutral'}>{result.label}</Badge></div>
+       <p className="text-xs leading-5 text-muted">{run?'PG 最近记录（含自动维护）：'+stamp(run):'PG 暂无可见的执行记录，不代表从未执行。'}</p>
+       {confirmed&&<p className="text-xs text-muted">本页面有已确认完成记录：{stamp(confirmed.finished_at||confirmed.started_at)}</p>}
+       <p className="text-xs leading-5 text-muted">{result.reason}</p>
+      </div>
+     })}</div>
+     {skipBoth&&<p role="status" className="rounded bg-emerald-50 p-3 text-sm text-emerald-900">两项检查均通过，本次无需再次执行 VACUUM 或 ANALYZE。</p>}
+     <p className="text-xs text-muted">依据最近只读检测与表级估算；不代表执行计划已验证，也不替代停服确认。</p>
+    </section>}
     {open&&<div className="space-y-4">
      <div className="grid gap-3 rounded-lg border border-line p-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
       <div>来源站点<div className="mt-1 font-medium">{site||'未知'}</div></div>
@@ -105,22 +131,23 @@ export default function PGMaintenancePanel({status,report,api,reload,onOpenRunti
       <div>维护账号<div className="mt-1 font-medium">{user}</div></div>
      </div>
      <div className="flex flex-wrap items-center gap-3 text-sm"><Badge tone={paused?'good':'warn'}>{paused?'分析站同步已暂停且无断点':'需暂停同步并等待任务结束'}</Badge><Btn disabled={busy||paused||!!sync?.running||!!sync?.bulk_checkpoint} onClick={pause}>暂停分析站同步</Btn><span className="text-xs text-muted">不等同于 New API 停服。</span></div>
-     <label className="flex flex-col gap-1 text-sm">维护项目<select aria-label="维护项目" className="rounded-lg border border-line bg-white p-2.5" value={action} onChange={e=>setAction(e.target.value)}>{Object.entries(actions).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+     <label className="flex flex-col gap-1 text-sm">维护项目<select aria-label="维护项目" disabled={skipBoth} className="rounded-lg border border-line bg-white p-2.5" value={action} onChange={e=>setAction(e.target.value)}>{skipBoth&&<option value="">本次无需维护</option>}{Object.entries(actions).map(([key,label])=><option key={key} value={key} disabled={disallowed(key)}>{label}{disallowed(key)?" · 建议跳过":""}</option>)}</select></label>
      <div className="space-y-2 rounded border border-amber-200 bg-amber-50 p-3 text-sm">
       <label className="flex items-start gap-2"><input className="mt-1" type="checkbox" disabled={busy} checked={stopped} onChange={e=>setStopped(e.target.checked)}/>已在外部停 New API 流量、写库任务及其他占用 PG 的任务。</label>
       <label className="flex items-start gap-2"><input className="mt-1" type="checkbox" disabled={busy} checked={backup} onChange={e=>setBackup(e.target.checked)}/>已备份 PG 并核实可恢复方案及维护窗口。</label>
       <label className="flex items-start gap-2"><input className="mt-1" type="checkbox" disabled={busy} checked={space} onChange={e=>setSpace(e.target.checked)}/>已人工核对 PG 宿主磁盘、WAL 与资源余量。</label>
      </div>
-     <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-muted">普通 VACUUM 最长 30 分钟，ANALYZE 最长 90 秒。无物理 I/O 硬限速保证。</p><Btn primary disabled={!ready} onClick={()=>{setError('');setPassword('');setConfirming(true)}}>执行停服维护</Btn></div>
-     {!ready&&<p className="text-xs leading-5 text-amber-800">尚未满足：{missing||'刷新状态后再试'}</p>}
+     <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-muted">普通 VACUUM 最长 30 分钟，ANALYZE 最长 90 秒。无物理 I/O 硬限速保证。</p><Btn primary disabled={!ready} onClick={()=>{setError('');setPassword('');setConfirming(action)}}>执行停服维护</Btn></div>
+     {!ready&&!skipBoth&&<p className="text-xs leading-5 text-amber-800">尚未满足：{missing||'刷新状态后再试'}</p>}
     </div>}
    </div>
   </Panel>
   {confirming&&<Modal title="确认执行 PG 维护" onClose={closeConfirm}>
    <form className="space-y-4" onSubmit={start}>
-    <dl className="grid gap-2 text-sm sm:grid-cols-[6rem_1fr]"><dt className="text-muted">来源站点</dt><dd>{site||'未知'}</dd><dt className="text-muted">目标 PG</dt><dd className="break-all">{target}</dd><dt className="text-muted">维护项目</dt><dd>{actions[action]}</dd><dt className="text-muted">维护账号</dt><dd>{user}</dd></dl>
-    <label className="flex flex-col gap-1 text-sm">{user} 账号密码<input aria-label="维护账号密码" type="password" autoComplete="off" autoFocus value={password} onChange={e=>setPassword(e.target.value)} className="rounded-lg border border-line p-2.5"/><span className="text-xs text-muted">只用于本次连接，不保存，也不写入审计记录。</span></label>
-    <div className="flex justify-end gap-2"><Btn disabled={busy} onClick={closeConfirm}>取消</Btn><Btn primary type="submit" disabled={!ready||!password}>确认执行</Btn></div>
+    <dl className="grid gap-2 text-sm sm:grid-cols-[6rem_1fr]"><dt className="text-muted">来源站点</dt><dd>{site||'未知'}</dd><dt className="text-muted">目标 PG</dt><dd className="break-all">{target}</dd><dt className="text-muted">维护项目</dt><dd>{actions[confirming]}</dd><dt className="text-muted">维护账号</dt><dd>{user}</dd></dl>
+    {sharedCredentials?<p className="text-sm text-muted">使用部署中已配置的 {user} 凭据，无需重新输入密码。</p>:<label className="flex flex-col gap-1 text-sm">{user} 账号密码<input aria-label="维护账号密码" type="password" autoComplete="off" autoFocus value={password} onChange={e=>setPassword(e.target.value)} className="rounded-lg border border-line p-2.5"/><span className="text-xs text-muted">只用于本次连接，不保存，也不写入审计记录。</span></label>}
+    {confirming!==action&&<p role="status" className="text-sm text-muted">维护建议已变化，请关闭弹窗并重新选择项目。</p>}
+    <div className="flex justify-end gap-2"><Btn disabled={busy} onClick={closeConfirm}>取消</Btn><Btn primary type="submit" disabled={!ready||confirming!==action||(!sharedCredentials&&!password)}>确认执行</Btn></div>
    </form>
   </Modal>}
   {latest&&<Panel title="最近维护任务" extra={<Badge tone={latest.state==='success'?'good':'warn'}>{latest.cancel_requested&&view?.active?'取消请求已发送':states[latest.state]||latest.state}</Badge>}>

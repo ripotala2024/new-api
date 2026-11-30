@@ -15,6 +15,8 @@ import (
 type AnalyticsBillPreflight struct {
 	SnapshotID    string                 `json:"snapshot_id"`
 	ScopeHash     string                 `json:"scope_hash"`
+	UserName      string                 `json:"user_name,omitempty"`
+	TokenName     string                 `json:"token_name,omitempty"`
 	Start         int64                  `json:"start"`
 	EndExclusive  int64                 `json:"end_exclusive"`
 	CoverageStart int64                 `json:"coverage_start"`
@@ -233,11 +235,12 @@ func (s *Store) BillPreflight(ctx context.Context, m Manifest, scope AnalyticsBi
 	tokenTotals := map[string]AnalyticsBillToken{}
 	tokenGroups := map[string]map[string]AnalyticsBillTokenGroup{}
 	tokenModels := map[string]map[string]AnalyticsBillModel{}
+	var userNameAt, tokenNameAt int64
 	for i, d := range days {
 		err = s.readCountSlice(ctx, func(work context.Context, db *sql.DB) error {
 			reportQueryPhase(work, "bill_preview", i, len(days))
 			base := s.projectedRelation(m, "common", d.start, d.end, false, 1, 0,
-				"model_name,type,quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens,created_at,user_id,token_id,token_name,group_name")
+				"model_name,type,quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens,created_at,user_id,username,token_id,token_name,group_name")
 			modelRows, e := db.QueryContext(work, `SELECT coalesce(model_name,''),count(*),
 				coalesce(sum(quota) FILTER(WHERE type=2),0),coalesce(sum(quota) FILTER(WHERE type=6),0),
 				coalesce(sum(prompt_tokens) FILTER(WHERE type=2),0),coalesce(sum(completion_tokens) FILTER(WHERE type=2),0),
@@ -292,18 +295,27 @@ func (s *Store) BillPreflight(ctx context.Context, m Manifest, scope AnalyticsBi
 				coalesce(sum(quota) FILTER(WHERE type=2),0),coalesce(sum(quota) FILTER(WHERE type=6),0),
 				coalesce(sum(prompt_tokens) FILTER(WHERE type=2),0),coalesce(sum(completion_tokens) FILTER(WHERE type=2),0),
 				coalesce(sum(cache_tokens) FILTER(WHERE type=2),0),coalesce(sum(cache_creation_tokens) FILTER(WHERE type=2),0),
-				count(*) FILTER(WHERE quota<0)
-				FROM `+base+" WHERE "+predicate+" AND type IN (2,6) GROUP BY 1,2,3,4,5 LIMIT 500001", args...)
+				count(*) FILTER(WHERE quota<0),
+                coalesce(arg_max(username, struct_pack(at:=created_at, label:=username)) FILTER (WHERE username<>''),''),
+                coalesce(max(created_at) FILTER (WHERE username<>''),0),max(created_at)
+                FROM `+base+" WHERE "+predicate+" AND type IN (2,6) GROUP BY 1,2,3,4,5 LIMIT 500001", args...)
 			if e != nil { return e }
 			defer tokenRows.Close()
 			for tokenRows.Next() {
 				var tokenUser, tokenID int64
-				var tokenName, groupName string
+				var tokenName, groupName, userName string
+                var userAt, tokenAt int64
 				var model AnalyticsBillModel
 				var negative int64
-				if e = tokenRows.Scan(&tokenUser, &tokenID, &tokenName, &groupName, &model.Name, &model.Rows, &model.Consume, &model.Refund, &model.Prompt, &model.Completion, &model.CacheRead, &model.CacheWrite, &negative); e != nil { return e }
+				if e = tokenRows.Scan(&tokenUser, &tokenID, &tokenName, &groupName, &model.Name, &model.Rows, &model.Consume, &model.Refund, &model.Prompt, &model.Completion, &model.CacheRead, &model.CacheWrite, &negative, &userName, &userAt, &tokenAt); e != nil { return e }
 				if negative > 0 || len(tokenName) > 1024 || len(groupName) > 1024 || len(model.Name) > 1024 { return ErrAnalyticsBillInvalid }
 				model.Group = groupName
+                if scope.UserID>0 && tokenUser==scope.UserID && userName!="" && len(userName)<=1024 && (userAt>userNameAt||userAt==userNameAt&&userName>result.UserName) {
+                    result.UserName,userNameAt=userName,userAt
+                }
+                if scope.TokenID>0 && tokenID==scope.TokenID && tokenName!="" && (tokenAt>tokenNameAt||tokenAt==tokenNameAt&&tokenName>result.TokenName) {
+                    result.TokenName,tokenNameAt=tokenName,tokenAt
+                }
 				key := fmt.Sprintf("%d:%d:%s", tokenUser, tokenID, tokenName)
 				token := tokenTotals[key]
 				token.UserID, token.TokenID, token.Name = tokenUser, tokenID, tokenName
