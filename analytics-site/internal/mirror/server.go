@@ -167,6 +167,8 @@ type Server struct {
  selfJobs *QueryJobs
 	mux          *http.ServeMux
 	jobContext context.Context
+ kube *kubeConfigClient
+ kubeError string
 }
 
 func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, assets fs.FS) (*Server, error) {
@@ -200,6 +202,7 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
  }
  if o.LogCompat.Enabled{var err error;s.logCompat,err=newSelfRankingService(o.LogCompat.Auth,o.Mode,o.Source);if err!=nil{return nil,err}}
  if e:=s.initPGMaintenance();e!=nil{return nil,e}
+ s.kube,err=newKubeConfigClient();if err!=nil{s.kubeError=err.Error()}
  s.routes(assets)
 	return s, nil
 }
@@ -384,6 +387,8 @@ func (s *Server) routes(assets fs.FS) {
 	m.HandleFunc("POST "+apiPrefix+"/admin/sync", s.auth(s.syncAction))
 	m.HandleFunc("PUT "+apiPrefix+"/admin/settings", s.auth(s.settings))
  m.HandleFunc("GET "+apiPrefix+"/admin/config",s.auth(s.runtimeConfigView))
+ m.HandleFunc("GET "+apiPrefix+"/admin/config/k3s",s.auth(s.kubeConfigStatus))
+ m.HandleFunc("POST "+apiPrefix+"/admin/config/k3s",s.auth(s.kubeConfigEdit))
  m.HandleFunc("GET "+apiPrefix+"/admin/pg-health",s.auth(s.pgHealth))
  m.HandleFunc("GET "+apiPrefix+"/admin/pg-maintenance",s.auth(s.pgMaintenanceStatus))
  m.HandleFunc("POST "+apiPrefix+"/admin/pg-maintenance/start",s.auth(s.startPGMaintenance))
