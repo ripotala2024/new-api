@@ -20,7 +20,6 @@ For commercial licensing, please contact support@quantumnous.com
 import React from 'react';
 import { Button, Form } from '@douyinfe/semi-ui';
 import { IconSearch, IconDownload } from '@douyinfe/semi-icons';
-import { useNavigate } from 'react-router-dom';
 
 import { DATE_RANGE_PRESETS } from '../../../constants/console.constants';
 
@@ -33,9 +32,10 @@ const LogsFilters = ({
   setLogType,
   loading,
   isAdminUser,
+  exportLoading,
+  onExportCSV,
   t,
 }) => {
-  const navigate = useNavigate();
   return (
     <Form
       initValues={formInitValues}
@@ -192,8 +192,10 @@ const LogsFilters = ({
             {isAdminUser && (
               <Button
                 type='tertiary'
+                htmlType='button'
                 icon={<IconDownload />}
-                onClick={() => navigate('/console/bill')}
+                loading={exportLoading}
+                onClick={onExportCSV}
                 size='small'
               >
                 {t('导出CSV')}
