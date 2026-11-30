@@ -122,6 +122,7 @@ func validatePreparedActivation(root,identity,snapshotID string)error{
  raw,e:=readSmallBackupFile(filepath.Join(root,"restore-binding.json"),maxBackupManifestSize)
  var receipt restoreBinding
  if e!=nil||json.Unmarshal(raw,&receipt)!=nil||!receipt.Result.Prepared||receipt.Result.Directory!=root||receipt.Result.SnapshotID!=snapshotID||receipt.Result.SourceIdentity!=identity||receipt.TargetSource!=identity{return errors.New("prepared source binding missing or changed")}
+ if receipt.OriginalSource!=receipt.TargetSource&&receipt.TrustedDataUntil==0{return errRestoreTrustRequired}
  current,e:=readBootstrapText(filepath.Join(root,"CURRENT"))
  if e!=nil||current!=snapshotID{return errors.New("prepared snapshot changed")}
  return nil

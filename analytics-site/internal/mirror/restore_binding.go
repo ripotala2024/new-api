@@ -25,6 +25,7 @@ type restoreBinding struct{
  CheckedAnchors int `json:"checked_anchors"`
  OverlapSeconds int `json:"overlap_seconds"`
  BoundAt int64 `json:"bound_at"`
+ TrustedDataUntil int64 `json:"trusted_data_until,omitempty"`
 }
 
 // Take first/last logical events from each nonempty category, using only
@@ -89,7 +90,30 @@ func verifyRestoreAnchors(ctx context.Context,source Source,anchors []restoreAnc
  return nil
 }
 
+var errRestoreTrustRequired=errors.New("cross-source restore requires an explicitly verified historical cutoff")
+var errRestoreTrustInvalid=errors.New("invalid trusted historical cutoff")
+
+// Retain an explicitly certified prefix only. An empty source scan is not a
+// certificate of production coverage. Untrusted files are excluded from the
+// new manifest, never deleted from staging or the original backup.
+func restoreTrustedPrefix(m Manifest,cutoff int64)(Manifest,error){
+ if cutoff<=m.CoverageStart||cutoff>m.DataAsOf||cutoff!=todayStart(time.Unix(cutoff,0)){return Manifest{},errRestoreTrustInvalid}
+ next:=m
+ next.DataAsOf=cutoff
+ next.Files=nil
+ next.Progress=map[string]Progress{}
+ for _,f:=range m.Files{
+  _,d,ok:=pathKindDay(f.Path);if !ok{return Manifest{},errRestoreTrustInvalid}
+  if d<day(cutoff){next.Files=append(next.Files,f)}
+ }
+ if len(next.Files)==0{return Manifest{},errRestoreTrustInvalid}
+ for _,kind:=range kinds{next.Progress[kind]=Progress{New:Cursor{Stamp:cutoff*specs[kind].Scale},AsOf:cutoff,HandoffFrom:cutoff}}
+ return next,nil
+}
 func prepareRestore(ctx context.Context,root string,source Source,expected string,overlap int,budgets ...EngineBudget)(restoreResult,error){
+ return prepareRestoreTrusted(ctx,root,source,expected,overlap,"",budgets...)
+}
+func prepareRestoreTrusted(ctx context.Context,root string,source Source,expected string,overlap int,trustedDate string,budgets ...EngineBudget)(restoreResult,error){
  var result restoreResult
  if !validBackupDigest(expected)||overlap<300||overlap>86400{return result,errors.New("invalid source lineage or overlap")}
  root,e:=filepath.Abs(root);if e!=nil{return result,e}
@@ -112,8 +136,17 @@ func prepareRestore(ctx context.Context,root string,source Source,expected strin
  if m.ID!=result.SnapshotID{return restoreResult{},errors.New("staged snapshot changed; restage original archive")}
  if e=validateRestoreProgress(m);e!=nil{return restoreResult{},e}
  if e=validateBootstrapStartup(root,m);e!=nil{return restoreResult{},e}
+ original:=m
+ trustedUntil:=int64(0)
+ if bound!=target&&trustedDate==""{return restoreResult{},errRestoreTrustRequired}
+ if trustedDate!=""{
+  cutoff,parseErr:=time.ParseInLocation(time.DateOnly,trustedDate,tz)
+  if parseErr!=nil||cutoff.Format(time.DateOnly)!=trustedDate{return restoreResult{},errRestoreTrustInvalid}
+  trustedUntil=cutoff.Unix()
+  m,e=restoreTrustedPrefix(m,trustedUntil);if e!=nil{return restoreResult{},e}
+ }
  checked:=0
- if bound!=target{
+ if bound!=target||trustedUntil!=0{
   anchors,e:=store.restoreAnchors(ctx,m);if e!=nil{return restoreResult{},e}
   common:=false;for _,a:=range anchors{if a.Kind=="common"{common=true}}
   if !common{return restoreResult{},errors.New("cross-source restore requires certified common log anchors")}
@@ -123,10 +156,12 @@ func prepareRestore(ctx context.Context,root string,source Source,expected strin
  // Publish a new metadata-only snapshot. Old native cursors are retained;
  // handoff rescans a bounded overlap rather than resetting to today's date.
  next:=m;seq:=time.Now().UnixNano();if seq<=m.Sequence{seq=m.Sequence+1}
- next.Sequence=seq;next.ID=newID(seq);next.Parent=m.ID;next.GeneratedAt=time.Now().Unix();next.Progress=copyProgress(m.Progress)
+ next.Sequence=seq;next.ID=newID(seq);next.Parent=original.ID;next.GeneratedAt=time.Now().Unix();next.Progress=copyProgress(m.Progress)
+ if trustedUntil!=0{next.RestoreFloorSequence=seq}
  from:=m.DataAsOf-int64(overlap);if from<m.CoverageStart{from=m.CoverageStart}
  for _,kind:=range kinds{
   p:=next.Progress[kind];if p.HandoffFrom==0||p.HandoffFrom>from{p.HandoffFrom=from}
+  if trustedUntil!=0&&kind=="task"{old:=original.Progress[kind];if old.Repair.Stamp>0&&old.Repair.Stamp<p.HandoffFrom{p.HandoffFrom=old.Repair.Stamp};if p.HandoffFrom<m.CoverageStart{p.HandoffFrom=m.CoverageStart}}
   // Do not lose a correction interval that was only partially scanned at
   // backup time. Tasks use updated_at seconds; drawing uses milliseconds.
   if (p.RepairEnd>0||kind=="task")&&p.Repair.Stamp>0{
@@ -137,9 +172,10 @@ func prepareRestore(ctx context.Context,root string,source Source,expected strin
   p.Repair=Cursor{};p.RepairEnd=0;next.Progress[kind]=p
  }
  encoded,e:=json.Marshal(next);if e!=nil{return restoreResult{},e}
- if e=snapshot.PublishExtended(root,m.Manifest,next.Manifest,encoded);e!=nil{return restoreResult{},e}
+ if e=snapshot.PublishExtended(root,original.Manifest,next.Manifest,encoded);e!=nil{return restoreResult{},e}
  result.SnapshotID=next.ID;result.SourceIdentity=target;result.Prepared=true
- receipt:=restoreBinding{Result:result,OriginalSnapshot:m.ID,OriginalSource:expected,TargetSource:target,CheckedAnchors:checked,OverlapSeconds:overlap,BoundAt:time.Now().Unix()}
+ if trustedUntil!=0{result.OriginalDataAsOf=original.DataAsOf;result.TrustedDataUntil=trustedUntil;result.DataAsOf=next.DataAsOf;result.ReplayRequired=true}
+ receipt:=restoreBinding{Result:result,OriginalSnapshot:m.ID,OriginalSource:expected,TargetSource:target,CheckedAnchors:checked,OverlapSeconds:overlap,BoundAt:time.Now().Unix(),TrustedDataUntil:trustedUntil}
  if e=durableJSON(filepath.Join(root,"restore-binding.json"),receipt);e!=nil{return restoreResult{},e}
  if e=writeBootstrapText(filepath.Join(root,"SOURCE_IDENTITY"),target);e!=nil{return restoreResult{},e}
  if e=persistSourceSite(root,source.LocalSite);e!=nil{return restoreResult{},e}

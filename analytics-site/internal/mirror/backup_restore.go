@@ -26,6 +26,9 @@ type restoreResult struct{
  DataAsOf int64 `json:"data_as_of"`
  Files int `json:"files"`
  Prepared bool `json:"prepared"`
+ OriginalDataAsOf int64 `json:"original_data_as_of,omitempty"`
+ TrustedDataUntil int64 `json:"trusted_data_until,omitempty"`
+ ReplayRequired bool `json:"replay_required,omitempty"`
 }
 func restoreStageParent(root string)(string,error){
  real,e:=filepath.EvalSymlinks(root);if e!=nil{return "",e}
@@ -195,6 +198,7 @@ func(s *Server) startPrepareRestore(w http.ResponseWriter,r *http.Request){
   Directory string `json:"directory"`
   ExpectedSource string `json:"expected_source"`
   Ack string `json:"ack"`
+  TrustedUntilDate string `json:"trusted_until_date,omitempty"`
  }
  if decode(w,r,&body)!=nil||!restoreDirName.MatchString(body.Directory)||!validBackupDigest(body.ExpectedSource)||body.Ack!="same-source-lineage"{fail(w,400,"INVALID_BACKUP_REQUEST");return}
  st:=s.syncer.Status()
@@ -208,7 +212,7 @@ func(s *Server) startPrepareRestore(w http.ResponseWriter,r *http.Request){
   if e=s.store.acquire(ctx);e!=nil{return nil,e};defer s.store.release()
   if s.selfStore!=nil{if e=s.selfStore.acquire(ctx);e!=nil{return nil,e};defer s.selfStore.release()}
   reportQueryPhase(ctx,"restore_bind",0,0)
-  result,e:=prepareRestore(ctx,root,s.opt.Source,body.ExpectedSource,3600,s.store.Budget());if e!=nil{return nil,e}
+  result,e:=prepareRestoreTrusted(ctx,root,s.opt.Source,body.ExpectedSource,3600,body.TrustedUntilDate,s.store.Budget());if e!=nil{return nil,e}
   return json.Marshal(result)
  })
  if e!=nil{fail(w,429,"QUERY_QUEUE_FULL");return}
@@ -245,9 +249,10 @@ func restoreCLI(ctx context.Context,args []string,out io.Writer)error{
   expected:=fs.String("expected-source","","source_identity in restore result")
   ack:=fs.String("ack","","same-source-lineage")
   overlap:=fs.Int("overlap-seconds",3600,"overlap before restored watermarks")
+  trusted:=fs.String("trusted-until-date","","verified prefix ends at this Shanghai midnight (exclusive); required for cross-source restore")
   if e:=fs.Parse(args[1:]);e!=nil{return e}
   if fs.NArg()!=0||*ack!="same-source-lineage"||!validBackupDigest(*expected)||*overlap<300||*overlap>86400{return errors.New("explicit source lineage acknowledgement, expected source and bounded overlap required")}
-  result,e:=prepareRestore(ctx,*root,bootstrapSource(),*expected,*overlap);if e!=nil{return e}
+  result,e:=prepareRestoreTrusted(ctx,*root,bootstrapSource(),*expected,*overlap,*trusted);if e!=nil{return e}
   return json.NewEncoder(out).Encode(result)
  }
  return errors.New("unsupported backup command")

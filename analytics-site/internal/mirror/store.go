@@ -30,6 +30,7 @@ type Manifest struct{
 	CoverageStart int64 `json:"coverage_start"`
 	Progress map[string]Progress `json:"progress"`
 	Bulk *BulkCheckpoint `json:"bulk_checkpoint,omitempty"`
+ RestoreFloorSequence int64 `json:"restore_floor_sequence,omitempty"`
 }
 
 // Store owns one Go writer and serialized DuckDB heavy jobs. Active and recently
@@ -71,7 +72,7 @@ func NewStore(root string,memory int,coverageStart int64)(*Store,error){
    if !strings.HasPrefix(parent,"mirror-")||len(parent)!=26{break}
    if _,ok:=s.versions[parent];ok{break}
    b,e:=os.ReadFile(filepath.Join(root,"manifests",parent+".json"));if e!=nil{break}
-   var prior Manifest;if json.Unmarshal(b,&prior)!=nil||prior.ID!=parent||prior.RuleVersion!=RuleVersion{break}
+   var prior Manifest;if json.Unmarshal(b,&prior)!=nil||prior.ID!=parent||prior.RuleVersion!=RuleVersion||prior.Sequence<full.RestoreFloorSequence{break}
    s.versions[parent]=prior;parent=prior.Parent
   }
 	}else if !errors.Is(err,os.ErrNotExist){return nil,err}
@@ -81,8 +82,8 @@ func(s *Store) Current()Manifest{s.mu.RLock();defer s.mu.RUnlock();return s.acti
 func(s *Store) Version(id string)(Manifest,error){
  s.mu.RLock()
  if id==""||id=="latest"{m:=s.active;s.mu.RUnlock();return m,nil}
- m,ok:=s.versions[id];verified:=s.verified[id];s.mu.RUnlock()
- if !ok{return Manifest{},errors.New("SNAPSHOT_EXPIRED")}
+ m,ok:=s.versions[id];verified:=s.verified[id];floor:=s.active.RestoreFloorSequence;s.mu.RUnlock()
+ if !ok||m.Sequence<floor{return Manifest{},errors.New("SNAPSHOT_EXPIRED")}
  if verified{return m,nil}
  base,e:=snapshot.LoadID(s.Root,id);if e!=nil{return Manifest{},errors.New("historical snapshot verification failed")}
  m.Manifest=base
@@ -236,7 +237,7 @@ func(s *Store) applyWithCoverage(ctx context.Context,batches map[string][]Row,pr
 	if coverageStart!=nil{coverage=*coverageStart}
 	seq:=time.Now().UnixNano();if seq<=prior.Sequence{seq=prior.Sequence+1}
 	id:=newID(seq)
-	candidate:=Manifest{Manifest:snapshot.Manifest{ID:id,Parent:prior.ID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai",Files:append([]snapshot.File(nil),prior.Files...)},Sequence:seq,DataAsOf:asOf,GeneratedAt:time.Now().Unix(),CoverageStart:coverage,Progress:copyProgress(progress),Bulk:cloneBulkCheckpoint(opt.Checkpoint)}
+	candidate:=Manifest{Manifest:snapshot.Manifest{ID:id,Parent:prior.ID,SchemaVersion:1,RuleVersion:RuleVersion,Timezone:"Asia/Shanghai",Files:append([]snapshot.File(nil),prior.Files...)},Sequence:seq,DataAsOf:asOf,GeneratedAt:time.Now().Unix(),CoverageStart:coverage,Progress:copyProgress(progress),Bulk:cloneBulkCheckpoint(opt.Checkpoint),RestoreFloorSequence:prior.RestoreFloorSequence}
 	db,err=s.dbBudget(ctx,opt.Budget);if err!=nil{return prior,err}
 	// Single candidate directory; orphan versions are never discovered by glob.
 	dir:=filepath.Join(s.Root,"immutable",id)

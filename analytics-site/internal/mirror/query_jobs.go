@@ -245,6 +245,8 @@ func queryError(e error)string{
  case errors.Is(e,errBackupDisk):return "BACKUP_DISK_BUDGET"
  case errors.Is(e,errBackupArchiveLimit):return "BACKUP_ARCHIVE_LIMIT"
  case errors.Is(e,errParquetMismatch):return "PARQUET_MISMATCH"
+ case errors.Is(e,errRestoreTrustRequired):return "RESTORE_TRUST_REQUIRED"
+ case errors.Is(e,errRestoreTrustInvalid):return "RESTORE_TRUST_INVALID"
  case errors.Is(e,errWarmCacheWrite):return "REDIS_CACHE_WRITE_FAILED"
  case errors.Is(e,errBulkBusy):return "SYNC_BUSY"
  case errors.Is(e,errSelfSite):return "SELF_RANK_SITE"

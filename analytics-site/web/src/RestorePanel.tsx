@@ -8,6 +8,7 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
  const [objects,setObjects]=useState<Obj[]>([]),[marker,setMarker]=useState(''),[staged,setStaged]=useState<Obj[]>([])
  const [job,setJob]=useState<Obj|null>(null),[file,setFile]=useState<File|null>(null),[busy,setBusy]=useState(false),[ack,setAck]=useState(false)
  const [uploading,setUploading]=useState(false),[lineage,setLineage]=useState(false),[activation,setActivation]=useState<Obj>({}),[selection,setSelection]=useState<Obj|null>(null)
+ const [trustedDate,setTrustedDate]=useState(''),[trustAck,setTrustAck]=useState(false)
  const alive=useRef(true)
  useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[])
  const sync=status?.sync||{}
@@ -42,9 +43,9 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
   catch(e:any){reportError(e.message)}finally{setBusy(false)}
  }
  async function prepare(item:Obj){
-  if(!available||!lineage||item.prepared)return
+  if(!available||!lineage||item.prepared||trustedDate&&!trustAck)return
   setBusy(true)
-  try{setJob(await post('/admin/backup/restore/prepare',{directory:item.directory.split('/').pop(),expected_source:item.source_identity,ack:'same-source-lineage'}));toast('来源校验任务已提交')}
+  try{setJob(await post('/admin/backup/restore/prepare',{directory:item.directory.split('/').pop(),expected_source:item.source_identity,ack:'same-source-lineage',...(trustedDate?{trusted_until_date:trustedDate}:{})}));toast('来源校验任务已提交')}
   catch(e:any){reportError(e.message)}finally{setBusy(false)}
  }
  async function activate(){
@@ -112,18 +113,20 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
     <label className="flex flex-1 flex-col gap-1 text-xs text-muted">本地归档（tar.gz）<input type="file" accept=".gz,.tgz,application/gzip" disabled={uploading} onChange={e=>setFile(e.target.files?.[0]||null)} className="rounded-lg border border-line p-2"/></label>
     <Btn disabled={!available||!file} onClick={upload}>{uploading?'上传并恢复中…':'上传并恢复'}</Btn>
    </div>
-   {job&&<div className="rounded-lg border border-line p-3 space-y-2"><div className="flex justify-between"><b className="text-sm">{job.operation==='backup-prepare'?'来源校验':'云端恢复'}：{job.state}</b>{active(job)&&<Btn danger disabled={job.state==='canceling'} onClick={async()=>{try{setJob(await post('/query-jobs/'+job.id+'/cancel',{}))}catch(e:any){reportError(e.message)}}}>取消任务</Btn>}</div><p className="text-xs text-muted">{phase[job.phase]||job.phase}{job.total>0?' · '+job.done+' / '+job.total+' 文件':''}{job.error?' · '+job.error:''}</p></div>}
+   {job&&<div className="rounded-lg border border-line p-3 space-y-2"><div className="flex justify-between"><b className="text-sm">{job.operation==='backup-prepare'?'来源校验':'云端恢复'}：{job.state}</b>{active(job)&&<Btn danger disabled={job.state==='canceling'} onClick={async()=>{try{setJob(await post('/query-jobs/'+job.id+'/cancel',{}))}catch(e:any){reportError(e.message)}}}>取消任务</Btn>}</div><p className="text-xs text-muted">{phase[job.phase]||job.phase}{job.total>0?' · '+job.done+' / '+job.total+' 文件':''}{job.error?' · '+(({RESTORE_TRUST_REQUIRED:'跨库恢复必须填写已核实的可信截止日期',RESTORE_TRUST_INVALID:'可信截止日期必须在备份覆盖范围内，且保留有效历史前缀'} as Obj)[job.error]||job.error):''}</p></div>}
    <div className="flex justify-between items-center"><b className="text-sm">暂存恢复目录</b><Btn onClick={loadStaged}>刷新</Btn></div>
    {staged.some(item=>!item.prepared)&&<label className="flex gap-2 text-sm"><input type="checkbox" checked={lineage} onChange={e=>setLineage(e.target.checked)}/>确认备份与当前配置的目标 PG 属于同一逻辑数据库，站点 ID 保持一致。</label>}
+   {staged.some(item=>!item.prepared)&&<div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2"><p className="text-sm font-medium">跨环境恢复 · 可信截止日期（北京时间，不含当日）</p><p className="text-xs leading-5 text-muted">测试镜像停止接收业务后，扫描水位仍可能推进。跨源迁移必须填写已核实的历史边界，保留此前可信数据，后续分区从目标 PG 重新同步。同一来源正常灾难恢复可留空。</p><input aria-label="可信截止日期" type="date" value={trustedDate} onChange={e=>{setTrustedDate(e.target.value);setTrustAck(false)}} className="rounded-lg border border-line p-2 text-sm"/>{trustedDate&&<label className="flex gap-2 text-sm"><input type="checkbox" checked={trustAck} onChange={e=>setTrustAck(e.target.checked)}/>已核实此前数据与生产一致，并确认目标 PG 仍保留截止日期后的四类日志；只从新快照排除未验证尾部，原备份保留。</label>}</div>}
    {staged.map(item=><div key={item.directory} className="rounded-lg border border-line p-3 space-y-2">
     <div className="flex flex-wrap justify-between gap-2"><b className="text-sm">{item.snapshot_id}</b><Badge tone={item.prepared?'good':'warn'}>{item.directory===activation.running_root?'当前运行目录':item.prepared?'已绑定 · 待启用':'待校验来源'}</Badge></div>
     <p className="text-xs text-muted">覆盖 {timestamp(item.coverage_start)} 至 {timestamp(item.data_as_of)}（不含）</p>
     <p className="break-all text-xs font-mono">{item.directory}</p>
     {!item.prepared&&<p className="break-all text-xs text-muted">源身份：{item.source_identity}</p>}
     <p className="text-xs leading-5 text-muted">来源校验通过后可安排下次启动启用；未配置管理目录时，仍可使用手工目录切换。旧目录始终保留。</p>
-    {!item.prepared&&<Btn primary disabled={!available||!lineage} onClick={()=>prepare(item)}>校验来源并准备启用</Btn>}
+    {item.replay_required&&<p className="text-xs text-amber-800">原扫描截止 {timestamp(item.original_data_as_of)}；可信截止 {timestamp(item.trusted_data_until)}。启用后先从目标 PG 追平，不要将未覆盖尾部用于账单。</p>}
+    {!item.prepared&&<Btn primary disabled={!available||!lineage||!!trustedDate&&!trustAck} onClick={()=>prepare(item)}>校验来源并准备启用</Btn>}
     {item.prepared&&activation.enabled&&item.directory!==activation.running_root&&<Btn primary disabled={!available} onClick={()=>setSelection(item)}>下次启动启用</Btn>}
-    {item.prepared&&!activation.enabled?<code className="block whitespace-pre-wrap break-all rounded bg-slate-100 p-2 text-xs">ANALYTICS_CONTAINER_DATA_DIR={item.directory}</code>:!item.prepared?<code className="block whitespace-pre-wrap break-all rounded bg-slate-100 p-2 text-xs">analytics-site backup prepare --data-dir {item.directory} --expected-source {item.source_identity} --ack=same-source-lineage</code>:null}
+    {item.prepared&&!activation.enabled?<code className="block whitespace-pre-wrap break-all rounded bg-slate-100 p-2 text-xs">ANALYTICS_CONTAINER_DATA_DIR={item.directory}</code>:!item.prepared?<code className="block whitespace-pre-wrap break-all rounded bg-slate-100 p-2 text-xs">analytics-site backup prepare --data-dir {item.directory} --expected-source {item.source_identity} --ack=same-source-lineage{trustedDate?' --trusted-until-date '+trustedDate:''}</code>:null}
    </div>)}
    {!staged.length&&<p className="text-xs text-muted">暂无完整暂存包；取消或失败的任务不会发布数据。</p>}
    {selection&&<Modal title="确认下次启动启用" onClose={()=>setSelection(null)}><div className="space-y-4 text-sm"><p>重启分析站后将使用该快照，数据水位 {timestamp(selection.data_as_of)}。当前在线目录不变，旧目录保留。确认备份来源、磁盘空间及后续追平方式。</p><p className="text-xs text-muted">需要你重启 analytics-site；本操作不会自动重启服务或切换 Nginx。</p><div className="flex justify-end gap-2"><Btn onClick={()=>setSelection(null)}>取消</Btn><Btn primary disabled={!available} onClick={activate}>确认安排启用</Btn></div></div></Modal>}
