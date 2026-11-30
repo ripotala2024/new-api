@@ -114,7 +114,8 @@ function QueryBar({category,preset,setPreset,filters,setFilters,start,end,setSta
  const [expanded,setExpanded]=useState(false)
  const range=preset==='custom'?{start,end}:presetRange(preset,dataAsOf)
  const selected=Object.entries(filters).filter(([k,v])=>v!==''&&v!==null&&v!==undefined&&!(k==='type'&&v==='0')).length
- return <Panel><form className="space-y-3 p-3 md:p-4" onSubmit={e=>{e.preventDefault();onSubmit()}}>
+ return <Panel><form className="space-y-3 p-3 md:p-4" onSubmit={e=>{e.preventDefault();if(!busy)onSubmit()}}>
+  <fieldset disabled={busy} className="space-y-3 min-w-0">
   <div className="flex flex-wrap items-end gap-2">
    <div className="flex flex-wrap gap-1 rounded-lg border border-line bg-slate-50 p-1">{[['today','今天'],['yesterday','昨天'],['7d','近7天'],['30d','近30天'],['60d','近60天']].map(([k,v])=><button type="button" key={k} onClick={()=>setPreset(k)} className={'rounded-md px-2.5 py-2 text-xs font-medium '+(preset===k?'bg-white text-accent shadow-sm ring-1 ring-slate-200':'text-muted hover:text-ink')}>{v}</button>)}</div>
    <DateRangePicker value={range} anchor={dataAsOf} disabled={busy} custom={preset==='custom'} onChange={v=>{setStart(v.start);setEnd(v.end);setPreset('custom')}}/>
@@ -124,7 +125,7 @@ function QueryBar({category,preset,setPreset,filters,setFilters,start,end,setSta
    </div>
   </div>
   {advanced&&expanded&&<div className="grid grid-cols-2 gap-3 border-t border-line pt-3 sm:grid-cols-3 xl:grid-cols-4">{(catFilters[category]||[]).map(([k,label]:any)=>['group_name','token_name','model_name','channel_id'].includes(k)?<FilterCombobox key={k} field={k} category={category} label={label} idSuggestions={k==='channel_id'} value={filters[k]||''} onChange={(v:string)=>setFilters((old:Obj)=>({...old,[k]:v}))} range={range} api={api}/>:<Input key={k} label={label} value={filters[k]} onChange={(v:string)=>setFilters((old:Obj)=>({...old,[k]:v}))} placeholder={k==='username'?'精确 / %关键词%':'全部'}/>)}{category==='common'&&<><Select label="日志类型" value={filters.type||'0'} onChange={(v:string)=>setFilters((old:Obj)=>({...old,type:v}))} options={[['0','全部'],...Object.entries(typeName)]}/><Select label="流式状态" value={filters.stream_status||''} onChange={(v:string)=>setFilters((old:Obj)=>({...old,stream_status:v}))} options={[['','全部'],['error','流异常']]}/></>}</div>}
- </form></Panel>
+ </fieldset></form></Panel>
 }
 function Metric({label,value,unit,small,accent=false}:any){return <div className="kpi rounded-xl border border-line bg-white p-4 shadow-[0_2px_6px_#132a4609]"><div className="text-xs font-medium text-muted">{label}</div><div className={'num mt-3 text-2xl font-semibold tracking-tight '+(accent?'text-accent':'text-ink')}>{value}<span className="ml-1 text-xs font-normal text-muted">{unit}</span></div>{small&&<div className="mt-2 text-xs text-muted">{small}</div>}</div>}
 function Histogram({data=[],labels:ls=[]}:any){const max=Math.max(1,...data);return <div className="flex items-end justify-between gap-1.5 h-32 pt-4">{data.map((n:number,i:number)=><div className="flex h-full flex-1 flex-col justify-end items-center gap-1" key={i} title={String(n)}><span className="text-[10px] text-muted num">{compact(n)}</span><div style={{height:Math.max(2,80*n/max)+'px'}} className="w-full max-w-10 rounded-t bg-teal-600/75"/><span className="text-[10px] text-muted">{ls[i]??i+1}</span></div>)}</div>}
@@ -347,8 +348,10 @@ function App(){
  const [dim,setDim]=useState('user'),[rankPage,setRankPage]=useState<Obj|null>(null),[rankOffset,setRankOffset]=useState(0),[cursorStack,setCursorStack]=useState<string[]>(['']),[pageSize,setPageSize]=useState(50),[modal,setModal]=useState<Obj|null>(null),[showColumns,setShowColumns]=useState(false),[selectedCols,setSelectedCols]=useState<Obj>({})
  const seq=useRef(0),active=useRef(false),initialized=useRef(false),detailSeq=useRef(0),statusSeq=useRef(0),statusApplied=useRef(0)
  const [queryJob,setQueryJob]=useState<Obj|null>(null)
+ const [retaining,setRetaining]=useState(false)
+ const autoAttempt=useRef<Record<string,string>>({})
  const analysisViews=useRef<Record<string,AnalysisView>>({}),queryIssuedAt=useRef(0),appliedKey=useRef('')
- useEffect(()=>{if(!session){analysisViews.current={};queryIssuedAt.current=0;appliedKey.current=''}},[session])
+ useEffect(()=>{if(!session){analysisViews.current={};autoAttempt.current={};queryIssuedAt.current=0;appliedKey.current='';setRetaining(false)}},[session])
  const queryWaiter=useRef<AbortController|null>(null)
  const logRequest=useRef<AbortController|null>(null)
  const countWaiter=useRef<AbortController|null>(null)
@@ -372,7 +375,7 @@ function App(){
  }
  useEffect(()=>{
   const leave=()=>{seq.current++;releaseQuery();releaseCount()}
-  const restore=(event:PageTransitionEvent)=>{if(event.persisted){setBusy(false);setQueryJob(null)}}
+  const restore=(event:PageTransitionEvent)=>{if(event.persisted){setBusy(false);setRetaining(false);setQueryJob(null)}}
   window.addEventListener('pagehide',leave);window.addEventListener('pageshow',restore)
   return()=>{window.removeEventListener('pagehide',leave);window.removeEventListener('pageshow',restore);leave()}
  },[])
@@ -385,7 +388,7 @@ function App(){
    return {data:result}
   }finally{if(queryWaiter.current===controller)queryWaiter.current=null}
  }
- function cancelQuery(){seq.current++;releaseQuery();setQueryJob(null);setBusy(false);setToast('已取消本页查询')}
+ function cancelQuery(){seq.current++;releaseQuery();setQueryJob(null);setRetaining(false);setBusy(false);setToast('已取消本页查询')}
  function reportError(msg:string){setToast(msg,'error');if(msg===errorNames.LOGIN_REQUIRED){seq.current++;releaseQuery();releaseCount();setSession(false)}}
  useEffect(()=>{
   let disposed=false
@@ -425,34 +428,42 @@ function App(){
  },[session,page])
  useEffect(()=>{if(toast){const timer=setTimeout(()=>setNotice(null),toast.tone==='success'?3500:6000);return()=>clearTimeout(timer)}},[toast])
  async function execute(target=page,cat=category,override?:Obj){
-  const ticket=++seq.current;releaseQuery();releaseCount();queryIssuedAt.current=0;appliedKey.current='';setLogTotal(null);setBusy(true);setQueryJob(null);setError('');setQuery(null);setData(null);setRankPage(null);setRankOffset(0);setCursorStack([''])
+  const targetCat=target==='logs'?cat:'common'
+  const useFilters:Obj=override?.filters??filters
+  const usePreset=override?.preset??preset,useStart=override?.start??start,useEnd=override?.end??end,useSize=override?.pageSize??pageSize,useDim=override?.dim??dim
+  const key=queryDraftKey(targetCat,usePreset,useStart,useEnd,useFilters)
+  const previous:AnalysisView|null=override?.retained!==undefined?override.retained:target===page&&query&&data&&appliedKey.current===key?{category,preset,filters,start,end,pageSize,dim,query,data,rankPage,rankOffset,cursorStack,logTotal,counting,issuedAt:queryIssuedAt.current,appliedKey:appliedKey.current}:null
+  const keep=!!previous?.query&&!!previous?.data&&previous.appliedKey===key
+  const ticket=++seq.current;releaseQuery();releaseCount();detailSeq.current++;setModal(null);setBusy(true);setRetaining(keep);setQueryJob(null);setError('')
+  if(keep&&previous){
+   setQuery(previous.query);setData(previous.data);setRankPage(previous.rankPage);setRankOffset(previous.rankOffset);setCursorStack(previous.cursorStack);setLogTotal(previous.logTotal)
+   queryIssuedAt.current=previous.issuedAt;appliedKey.current=previous.appliedKey
+  }else{
+   queryIssuedAt.current=0;appliedKey.current='';setLogTotal(null);setQuery(null);setData(null);setRankPage(null);setRankOffset(0);setCursorStack([''])
+  }
   try{
-   const targetCat=target==='logs'?cat:'common'
-   const useFilters:Obj=override?.filters??filters
-   const usePreset=override?.preset??preset,useStart=override?.start??start,useEnd=override?.end??end,useSize=override?.pageSize??pageSize,useDim=override?.dim??dim
    if(useFilters.channel_id&&!/^[1-9][0-9]*$/.test(String(useFilters.channel_id)))throw new Error('请输入有效渠道 ID，或从下拉匹配中选择渠道名称')
    const body:Obj={snapshot_id:'latest',category:targetCat,preset:usePreset,filters:Object.fromEntries(Object.entries(useFilters).filter(([k,v])=>v!==''&&v!==null&&v!==undefined))}
    if(usePreset==='custom'){const window=parseShanghaiRange({start:useStart,end:useEnd});if(!window)throw new Error('请选择有效的开始和结束时间，查询范围最多366天');body.start=window.start;body.end_exclusive=window.end}
    const issuedAt=Date.now()
    const q=await post('/queries',body)
    if(ticket!==seq.current)return
-   setQuery(q);queryIssuedAt.current=issuedAt;appliedKey.current=queryDraftKey(targetCat,usePreset,useStart,useEnd,useFilters)
    const operation=target==='overview'?'statistics':target==='rank'?'rankings':'logs'
    const result=target==='logs'?await fetchLogPage('/queries/'+q.query_id+'/'+operation+'?include_total=0&limit='+useSize,ticket):await runQueryJob(q,operation,ticket,{limit:useSize})
    if(ticket!==seq.current)return
-   if(target==='rank'){setData(result.data);setRankPage(result.data?.[useDim]||null)}
-   else{
-    setData(result.data)
-    // The first page is intentionally fetched without a blocking COUNT.
-    // Start one independent count only after this query's first page succeeds.
-    // Do not await it or re-trigger it on renders, pagination, or cancellation.
-    if(target==='logs'&&result.data){
-     if(result.data.total_known===true)setLogTotal(Number(result.data.total))
-     else void countLogs(q)
-    }
+   if(!result?.data)throw new Error('查询没有返回完整结果')
+   // Commit result and query context together. Detail/export never sees
+   // a new query ID paired with the previous table.
+   setQuery(q);setData(result.data);queryIssuedAt.current=issuedAt;appliedKey.current=key
+   setRankOffset(0);setCursorStack(['']);setLogTotal(null)
+   if(target==='rank')setRankPage(result.data?.[useDim]||null)
+   else setRankPage(null)
+   if(target==='logs'){
+    if(result.data.total_known===true)setLogTotal(Number(result.data.total))
+    else void countLogs(q)
    }
   }catch(e:any){if(ticket===seq.current)reportError(e.message)}
-  finally{if(ticket===seq.current)setBusy(false)}
+  finally{if(ticket===seq.current){setRetaining(false);setBusy(false)}}
  }
  useEffect(()=>{if(session&&status?.snapshot?.snapshot_id&&!initialized.current){initialized.current=true;execute(initialPage,'common',{filters:{}})}},[session,status?.snapshot?.snapshot_id])
  function navigate(next:string){
@@ -461,10 +472,10 @@ function App(){
   // Only keep a completed result with its own pinned query and applied
   // inputs. An edited but unsubmitted filter is not a result cache hit.
   if(analysisPages.includes(page)){
-   const valid=!busy&&!!query&&!!data&&appliedKey.current===queryDraftKey(page==='logs'?category:'common',preset,start,end,filters)
+   const valid=(!busy||retaining)&&!!query&&!!data&&appliedKey.current===queryDraftKey(page==='logs'?category:'common',preset,start,end,filters)
    analysisViews.current[page]={category,preset,filters,start,end,pageSize,dim,query:valid?query:null,data:valid?data:null,rankPage:valid?rankPage:null,rankOffset,cursorStack,logTotal,counting,issuedAt:queryIssuedAt.current,appliedKey:appliedKey.current}
   }
-  seq.current++;releaseQuery();releaseCount();setLogTotal(null);setBusy(false);setQueryJob(null);setPage(next);setNavOpen(false);setError('');setQuery(null);setData(null);setRankPage(null);setRankOffset(0);setCursorStack(['']);detailSeq.current++;setModal(null)
+  seq.current++;releaseQuery();releaseCount();setLogTotal(null);setBusy(false);setRetaining(false);setQueryJob(null);setPage(next);setNavOpen(false);setError('');setQuery(null);setData(null);setRankPage(null);setRankOffset(0);setCursorStack(['']);detailSeq.current++;setModal(null)
   if(!analysisPages.includes(next))return
   const saved=analysisViews.current[next]
   const nextCat=next==='logs'?(saved?.category||'common'):'common'
@@ -479,9 +490,24 @@ function App(){
    if(next==='logs'&&saved.counting&&saved.logTotal===null)void countLogs(saved.query)
    return
   }
-  if(currentID)void execute(next,nextCat,inputs)
+  if(currentID)void execute(next,nextCat,{...inputs,retained:saved?.query&&saved.data?saved:null})
  }
  useEffect(()=>{if(session&&apiPageUnavailable)navigate('overview')},[session,apiPageUnavailable])
+ // Refresh at most once for each observed published snapshot and applied
+ // filter set. Do not interrupt pagination, edited drafts or an open detail.
+ useEffect(()=>{
+  const current=status?.snapshot?.snapshot_id,shown=query?.snapshot?.snapshot_id
+  if(!session||!analysisPages.includes(page)||busy||modal||!current||!shown||!data||current===shown)return
+  if(page==='logs'&&cursorStack.length!==1||page==='rank'&&rankOffset!==0)return
+  const key=queryDraftKey(page==='logs'?category:'common',preset,start,end,filters)
+  if(key!==appliedKey.current)return
+  const generated=Number(status.snapshot?.generated_at||0),visible=Number(query.snapshot?.generated_at||0)
+  if(generated&&visible&&(generated<visible||generated===visible&&current<shown))return
+  const attempt=current+'|'+key
+  if(autoAttempt.current[page]===attempt)return
+  autoAttempt.current[page]=attempt
+  void execute()
+ },[session,page,status?.snapshot?.snapshot_id,busy,modal,query?.query_id,data,category,preset,start,end,filters,cursorStack.length,rankOffset])
  function switchCat(cat:string){setCategory(cat);setFilters({});execute('logs',cat,{filters:{}})}
  async function logPage(nextStack:string[],size=pageSize){
   if(!query)return;setBusy(true);setError('');const ticket=++seq.current;releaseQuery()
@@ -504,19 +530,21 @@ function App(){
  }
  async function errorLogs(row:Obj){const code=modal?.code;if(!query||!code)return;setModal({title:'错误日志 · '+row.ip,kind:'loading'});try{const r=await api('/queries/'+query.query_id+'/error-logs?code='+encodeURIComponent(code)+'&ip='+encodeURIComponent(row.ip));setModal({title:'错误日志 · '+row.ip,kind:'error-logs',rows:r.data,code,ip:row.ip})}catch(e:any){setModal({title:'错误日志',kind:'error',error:e.message})}}
  async function download(ranking=false){if(!query)return;setBusy(true);try{const r=await fetch(PREFIX+'/queries/'+query.query_id+(ranking?'/ranking-export?dimension='+encodeURIComponent(dim):'/export'),{credentials:'same-origin'});if(!r.ok){let v;try{v=await r.json()}catch{}throw new Error(errorNames[v?.error]||v?.error||'导出失败')}const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download=ranking?'analytics-ranking.csv':r.headers.get('Content-Type')?.includes('application/zip')?'analytics-logs.zip':'analytics-logs.csv';document.body.append(a);a.click();a.remove();URL.revokeObjectURL(url);setToast(!ranking&&r.headers.get('Content-Type')?.includes('application/zip')?'导出完成，已自动分卷打包为 ZIP':'导出完成')}catch(e:any){reportError(e.message)}finally{setBusy(false)}}
- async function logout(){analysisViews.current={};seq.current++;releaseQuery();releaseCount();try{await post('/logout',{})}catch{}initialized.current=false;setSession(false);setStatus({});setQuery(null);setData(null)}
+ async function logout(){analysisViews.current={};autoAttempt.current={};seq.current++;releaseQuery();releaseCount();try{await post('/logout',{})}catch{}initialized.current=false;setSession(false);setStatus({});setQuery(null);setData(null)}
  if(session===null)return <div className="min-h-screen flex items-center justify-center"><Loading/></div>
  if(!session)return embedded?<div className="p-6 text-sm text-red-700">嵌入会话无效或已过期，请从运管站重新打开。{error&&<p>{error}</p>}</div>:<Login onLogin={()=>{initialized.current=false;setSession(true)}}/>
  const snap=status.snapshot||{},isQuery=['overview','logs','rank'].includes(page),stale=status.lag_seconds>Math.max(360,(status.settings?.SyncIntervalSeconds||120)*3)
+ const displayedAsOf=isQuery&&query&&data?query.snapshot?.data_as_of:snap.data_as_of
  const currentCols=selectedCols[category]||cols[category]
  const environmentName=status.environment?.name||(status.mode==='mirror'?'PG 镜像':status.mode==='demo'?'演示环境':'')
  return <CurrencyContext.Provider value={status.currency}><div className="min-h-screen lg:flex">{!embedded&&<aside className={'fixed lg:sticky top-0 z-40 h-screen w-[236px] shrink-0 flex-col overflow-y-auto bg-shell text-slate-300 transition-transform lg:translate-x-0 '+(navOpen?'flex translate-x-0':'hidden lg:flex -translate-x-full')}><div className="flex items-center gap-3 px-5 py-6"><div className="rounded-lg bg-teal-600 p-2 text-white"><Icon name="rank" size={24}/></div><div><div className="text-[17px] font-semibold text-white">Analytics Site</div><div className="text-[10px] tracking-widest text-slate-400">NEW API ANALYTICS</div></div></div><div className="mx-4 mb-5 rounded-lg border border-slate-700 bg-slate-800/70 p-3"><div className="flex items-center gap-2 text-xs text-slate-400"><span className={'size-2 shrink-0 rounded-full '+(status.mode==='mirror'?'bg-emerald-400':'bg-amber-400')}/><span className="min-w-0 break-all">{environmentName||'读取运行状态…'}</span></div><div className="mt-2 text-sm font-medium text-slate-100">{status.mode==='mirror'?'单 PG · 只读模式':'隔离数据环境'}</div></div><nav className="space-y-1 px-3"><div className="px-3 pb-2 text-[10px] font-medium uppercase tracking-widest text-slate-500">数据分析</div>{nav.filter(([key])=>key!=='customer-api'||customerAPIAvailable).map(([key,label,icon])=><React.Fragment key={key}>{key===(customerAPIAvailable?'customer-api':'sync')&&<div className="px-3 pt-6 pb-2 text-[10px] font-medium uppercase tracking-widest text-slate-500">系统运维</div>}<button onClick={()=>navigate(key)} className={'flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left '+(page===key?'bg-[#1c3c49] text-teal-200 font-medium':'hover:bg-slate-800')}><Icon name={icon}/><span>{label}</span>{page===key&&<span className="ml-auto h-5 w-0.5 rounded bg-teal-400"/>}</button></React.Fragment>)}</nav><div className="mt-auto border-t border-slate-800 px-5 py-5"><div className="mb-3 flex items-center gap-2 text-xs text-slate-400"><Icon name="shield" size={15}/> 管理员</div><button onClick={logout} className="flex items-center gap-2 text-sm hover:text-white"><Icon name="logout" size={17}/> 退出登录</button></div></aside>}{!embedded&&navOpen&&<div className="fixed inset-0 z-30 bg-slate-900/40 lg:hidden" onClick={()=>setNavOpen(false)}/>}<main className="min-w-0 flex-1"><div className="sticky top-0 z-20 flex min-h-16 flex-wrap items-center gap-3 border-b border-line bg-white/95 px-4 py-3 backdrop-blur md:px-6">{!embedded&&<button className="lg:hidden" onClick={()=>setNavOpen(!navOpen)} aria-label="打开菜单"><Icon name="menu"/></button>}<span className="text-sm text-muted">分析中心 <span className="px-1">/</span></span><span className="font-medium">{pageTitles[page][0]}</span><div className="ml-auto flex items-center gap-3"><Badge tone={status.redis_ok?'good':'bad'}><span className={'size-1.5 rounded-full '+(status.redis_ok?'bg-emerald-600':'bg-rose-600')}/> Redis {status.redis_ok?'正常':'异常'}</Badge><span className="hidden sm:inline text-xs text-muted">Asia/Shanghai</span><Btn icon="refresh" onClick={()=>{reload();if(isQuery)execute()}} disabled={busy}>刷新</Btn></div></div><div className="mx-auto max-w-[1680px] space-y-5 p-4 md:p-6"><header className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><div className="mb-1 flex flex-wrap items-center gap-2">
   <span className="text-[10px] font-semibold tracking-widest text-accent uppercase">Analytics workspace</span>
   {environmentName&&<Badge tone={status.mode==='demo'?'warn':'neutral'}><span className="break-all">{environmentName}</span></Badge>}
   {status.mode&&<span data-testid="app-version" className="text-xs text-muted">版本 <span className="break-all font-mono">{status.version||'未提供'}</span></span>}
- </div><h1 className="text-[27px] font-semibold tracking-tight">{pageTitles[page][0]}</h1><p className="mt-1.5 text-sm text-muted">{pageTitles[page][1]}</p></div><div className="rounded-lg border border-line bg-white px-4 py-3 text-right"><div className="flex items-center justify-end gap-2 text-xs text-muted"><Icon name="clock" size={14}/> 数据截至 <Badge tone={stale?'warn':snap.snapshot_id?'good':'neutral'}>{!snap.snapshot_id?'等待首次同步':stale?'数据延迟':'可查询'}</Badge></div><div className="num mt-1 font-medium">{date(snap.data_as_of)}</div></div></header>{status.mode==='demo'&&<div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">当前为合成演示数据。切换镜像模式时必须使用独立数据卷，配置只读 PostgreSQL。</div>}{isQuery&&<>{page==='logs'&&<div className="flex flex-wrap gap-1 rounded-lg border border-line bg-white p-1">{Object.entries(catName).map(([k,v])=><button key={k} onClick={()=>switchCat(k)} className={'rounded-md px-4 py-2.5 font-medium '+(category===k?'bg-accent text-white':'text-muted hover:bg-slate-50')}>{v}</button>)}</div>}<QueryBar key={page+":"+category} dataAsOf={snap.data_as_of} category={page==='logs'?category:'common'} preset={preset} setPreset={setPreset} filters={filters} setFilters={setFilters} start={start} end={end} setStart={setStart} setEnd={setEnd} onSubmit={()=>execute()} busy={busy} advanced={true}/>{query&&<div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-white px-4 py-3 text-xs text-muted"><Icon name="snapshot" size={15}/><span className="font-mono"> {query.snapshot?.snapshot_id}</span><span>{date(query.query?.start)} — {date(query.query?.end_exclusive)}</span>{query.partial&&<Badge tone="warn">部分数据覆盖</Badge>}{query.snapshot?.snapshot_id!==snap.snapshot_id&&<button className="ml-auto text-accent font-medium" onClick={()=>execute()}>新快照已发布 · 更新查询</button>}</div>}</>}{busy&&isQuery&&(queryJob&&(page==='overview'||page==='rank')?<JobProgress job={queryJob} onCancel={cancelQuery}/>:<Loading/>)}{page==='overview'&&!busy&&<Overview stats={data} openError={openError}/>}
- {page==='logs'&&!busy&&<Panel title={catName[category]} extra={<div className="flex flex-wrap gap-2"><Btn onClick={()=>setShowColumns(!showColumns)}>列设置</Btn>{category==='common'&&<Btn icon="download" onClick={()=>download(false)} disabled={!query}>CSV 导出</Btn>}</div>}>{showColumns&&<div className="flex flex-wrap gap-3 border-b border-line bg-slate-50 p-4">{availableCols(category).map((k:string)=><label key={k} className="flex gap-1.5 text-xs"><input type="checkbox" checked={currentCols.includes(k)} onChange={e=>setSelectedCols(old=>({...old,[category]:e.target.checked?availableCols(category).filter((x:string)=>currentCols.includes(x)||x===k):currentCols.filter((x:string)=>x!==k)}))}/>{labels[k]||k}</label>)}</div>}<LogTable rows={data?.items||[]} columns={currentCols} labels={labels} onRow={detail} onCopy={copyLogField} empty={<Empty/>}/><footer className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs text-muted"><div className="flex flex-wrap items-center gap-2"><span>{logTotal!==null?'总计 '+pretty(logTotal):counting?'正在精确统计总数…':'总数未统计'} · 第 {cursorStack.length} 页</span>{logTotal===null&&query&&data&&<Btn onClick={counting?releaseCount:()=>void countLogs(query)}>{counting?'取消统计':'统计总数'}</Btn>}</div><div className="flex items-center gap-2"><select className="rounded-lg border border-line p-2" value={pageSize} onChange={e=>{const n=Number(e.target.value);setPageSize(n);logPage([''],n)}}>{[20,50,100,200].map(n=><option key={n}>{n}</option>)}</select><Btn disabled={cursorStack.length===1||!query} onClick={()=>logPage(cursorStack.slice(0,-1))}>上一页</Btn><Btn disabled={!data?.next_cursor||!query} onClick={()=>logPage([...cursorStack,data.next_cursor])}>下一页</Btn></div></footer></Panel>}
- {page==='rank'&&!busy&&<div className="space-y-4"><Panel title="五维分类排行" extra={<div className="flex items-center gap-2"><Badge>按消耗金额降序</Badge><Btn icon="download" onClick={()=>download(true)} disabled={!query}>排行导出</Btn></div>}><div className="flex flex-wrap gap-1.5 border-b border-line p-3">{['user','token','group','model','channel'].map(k=><button key={k} onClick={()=>rankLoad(k)} className={'rounded-md px-4 py-2.5 font-medium '+(dim===k?'bg-accent text-white':'text-muted hover:bg-slate-100')}>{rankName[k]}排行</button>)}</div><RankTable rows={rankPage?.items||[]} dimension={dim} offset={rankOffset} onCopy={copyLogField} onDrilldown={['token','group','channel'].includes(dim)?(r:Obj)=>dim==='token'?rankLoad('token-model',0,{token_id:String(r.token_id)},'令牌 · '+r.token_name+' · 模型明细'):dim==='group'?rankLoad('group-model',0,{group_name:String(r.group_name??'')},'分组 · '+r.group_name+' · 模型明细'):rankLoad('channel-model',0,{channel_id:String(r.channel_id),channel_name:String(r.channel_name??'')},'渠道 · '+r.channel_name+' · 模型明细'):undefined} empty={<Empty/>}/><footer className="flex items-center justify-between p-4 text-xs text-muted"><span>共 {pretty(rankPage?.total)} 条 · 第 {Math.floor(rankOffset/pageSize)+1} 页</span><div className="flex gap-2"><Btn disabled={rankOffset===0} onClick={()=>rankLoad(dim,Math.max(0,rankOffset-pageSize))}>上一页</Btn><Btn disabled={rankOffset+pageSize>=Number(rankPage?.total||0)} onClick={()=>rankLoad(dim,rankOffset+pageSize)}>下一页</Btn></div></footer></Panel><p className="text-xs text-muted">同一快照和时间窗口，精确请求身份统计。完整自然日优先使用 Parquet 请求状态汇总，边界日读取窄事实；真实规模性能验收仍待完成。</p></div>}
+ </div><h1 className="text-[27px] font-semibold tracking-tight">{pageTitles[page][0]}</h1><p className="mt-1.5 text-sm text-muted">{pageTitles[page][1]}</p></div><div className="rounded-lg border border-line bg-white px-4 py-3 text-right"><div className="flex items-center justify-end gap-2 text-xs text-muted"><Icon name="clock" size={14}/> {isQuery&&query&&data?'结果截至':'数据截至'} <Badge tone={stale?'warn':snap.snapshot_id?'good':'neutral'}>{!snap.snapshot_id?'等待首次同步':stale?'数据延迟':'可查询'}</Badge></div><div className="num mt-1 font-medium">{date(displayedAsOf)}</div>{isQuery&&query&&data&&query.snapshot?.snapshot_id!==snap.snapshot_id&&<div className="text-xs text-muted">最新快照：{date(snap.data_as_of)}</div>}</div></header>{status.mode==='demo'&&<div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">当前为合成演示数据。切换镜像模式时必须使用独立数据卷，配置只读 PostgreSQL。</div>}{isQuery&&<>{page==='logs'&&<div className="flex flex-wrap gap-1 rounded-lg border border-line bg-white p-1">{Object.entries(catName).map(([k,v])=><button key={k} disabled={busy} onClick={()=>switchCat(k)} className={'rounded-md px-4 py-2.5 font-medium '+(category===k?'bg-accent text-white':'text-muted hover:bg-slate-50')}>{v}</button>)}</div>}<QueryBar key={page+":"+category} dataAsOf={snap.data_as_of} category={page==='logs'?category:'common'} preset={preset} setPreset={setPreset} filters={filters} setFilters={setFilters} start={start} end={end} setStart={setStart} setEnd={setEnd} onSubmit={()=>execute()} busy={busy} advanced={true}/>{query&&<div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-white px-4 py-3 text-xs text-muted"><Icon name="snapshot" size={15}/><span className="font-mono"> {query.snapshot?.snapshot_id}</span><span>{date(query.query?.start)} — {date(query.query?.end_exclusive)}</span>{query.partial&&<Badge tone="warn">部分数据覆盖</Badge>}{retaining?<Badge tone="warn">正在刷新 · 显示上一版</Badge>:query.snapshot?.snapshot_id!==snap.snapshot_id&&<button disabled={busy} className="ml-auto text-accent font-medium" onClick={()=>execute()}>新快照已发布 · 更新查询</button>}</div>}</>}{busy&&isQuery&&(queryJob&&(page==='overview'||page==='rank')?<JobProgress job={queryJob} onCancel={cancelQuery}/>:retaining?<div className="flex items-center justify-between gap-3 rounded-lg border border-line bg-white p-3 text-sm" role="status">正在计算新快照，暂时保留上一版结果。<Btn onClick={cancelQuery}>取消刷新</Btn></div>:<Loading/>)}{isQuery&&<div data-testid="analysis-results" inert={retaining&&busy} className="space-y-4" aria-busy={busy}>{page==='overview'&&(!busy||retaining)&&<Overview stats={data} openError={openError}/>}
+ {page==='logs'&&(!busy||retaining)&&<Panel title={catName[category]} extra={<div className="flex flex-wrap gap-2"><Btn onClick={()=>setShowColumns(!showColumns)}>列设置</Btn>{category==='common'&&<Btn icon="download" onClick={()=>download(false)} disabled={!query}>CSV 导出</Btn>}</div>}>{showColumns&&<div className="flex flex-wrap gap-3 border-b border-line bg-slate-50 p-4">{availableCols(category).map((k:string)=><label key={k} className="flex gap-1.5 text-xs"><input type="checkbox" checked={currentCols.includes(k)} onChange={e=>setSelectedCols(old=>({...old,[category]:e.target.checked?availableCols(category).filter((x:string)=>currentCols.includes(x)||x===k):currentCols.filter((x:string)=>x!==k)}))}/>{labels[k]||k}</label>)}</div>}<LogTable rows={data?.items||[]} columns={currentCols} labels={labels} onRow={detail} onCopy={copyLogField} empty={<Empty/>}/><footer className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs text-muted"><div className="flex flex-wrap items-center gap-2"><span>{logTotal!==null?'总计 '+pretty(logTotal):counting?'正在精确统计总数…':'总数未统计'} · 第 {cursorStack.length} 页</span>{logTotal===null&&query&&data&&<Btn onClick={counting?releaseCount:()=>void countLogs(query)}>{counting?'取消统计':'统计总数'}</Btn>}</div><div className="flex items-center gap-2"><select className="rounded-lg border border-line p-2" value={pageSize} onChange={e=>{const n=Number(e.target.value);setPageSize(n);logPage([''],n)}}>{[20,50,100,200].map(n=><option key={n}>{n}</option>)}</select><Btn disabled={cursorStack.length===1||!query} onClick={()=>logPage(cursorStack.slice(0,-1))}>上一页</Btn><Btn disabled={!data?.next_cursor||!query} onClick={()=>logPage([...cursorStack,data.next_cursor])}>下一页</Btn></div></footer></Panel>}
+ {page==='rank'&&(!busy||retaining)&&<div className="space-y-4"><Panel title="五维分类排行" extra={<div className="flex items-center gap-2"><Badge>按消耗金额降序</Badge><Btn icon="download" onClick={()=>download(true)} disabled={!query}>排行导出</Btn></div>}><div className="flex flex-wrap gap-1.5 border-b border-line p-3">{['user','token','group','model','channel'].map(k=><button key={k} onClick={()=>rankLoad(k)} className={'rounded-md px-4 py-2.5 font-medium '+(dim===k?'bg-accent text-white':'text-muted hover:bg-slate-100')}>{rankName[k]}排行</button>)}</div><RankTable rows={rankPage?.items||[]} dimension={dim} offset={rankOffset} onCopy={copyLogField} onDrilldown={['token','group','channel'].includes(dim)?(r:Obj)=>dim==='token'?rankLoad('token-model',0,{token_id:String(r.token_id)},'令牌 · '+r.token_name+' · 模型明细'):dim==='group'?rankLoad('group-model',0,{group_name:String(r.group_name??'')},'分组 · '+r.group_name+' · 模型明细'):rankLoad('channel-model',0,{channel_id:String(r.channel_id),channel_name:String(r.channel_name??'')},'渠道 · '+r.channel_name+' · 模型明细'):undefined} empty={<Empty/>}/><footer className="flex items-center justify-between p-4 text-xs text-muted"><span>共 {pretty(rankPage?.total)} 条 · 第 {Math.floor(rankOffset/pageSize)+1} 页</span><div className="flex gap-2"><Btn disabled={rankOffset===0} onClick={()=>rankLoad(dim,Math.max(0,rankOffset-pageSize))}>上一页</Btn><Btn disabled={rankOffset+pageSize>=Number(rankPage?.total||0)} onClick={()=>rankLoad(dim,rankOffset+pageSize)}>下一页</Btn></div></footer></Panel><p className="text-xs text-muted">同一快照和时间窗口，精确请求身份统计。完整自然日优先使用 Parquet 请求状态汇总，边界日读取窄事实；真实规模性能验收仍待完成。</p></div>}
+ </div>}
  {page==='bills'&&<BillExportPanel status={status} api={api} post={post} reportError={reportError} toast={setToast} Panel={Panel} Btn={Btn} Badge={Badge} Modal={Modal}/>}
  {page==='customer-api'&&<CustomerAPICenter api={api} Panel={Panel} Btn={Btn} Badge={Badge} toast={setToast}/>}
  {page==='sync'&&<Ops status={status} reload={reload} reportError={reportError} toast={setToast}/>}
