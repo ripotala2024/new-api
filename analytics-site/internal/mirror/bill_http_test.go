@@ -13,6 +13,13 @@ import (
 )
 
 func TestCreateBillAcceptsConfirmedPreviewJob(t *testing.T) {
+ for _, channelOnly := range []bool{false,true} {
+  name:="user";if channelOnly{name="channel"}
+  t.Run(name,func(t *testing.T){testCreateBillAcceptsConfirmedPreviewJob(t,channelOnly)})
+ }
+}
+
+func testCreateBillAcceptsConfirmedPreviewJob(t *testing.T,channelOnly bool) {
 	root := t.TempDir()
 	snapshotID := "mirror-20261129"
 	start := time.Date(2026, 11, 1, 0, 0, 0, 0, tz).Unix()
@@ -67,6 +74,7 @@ func TestCreateBillAcceptsConfirmedPreviewJob(t *testing.T) {
 		EndDate:    "2026-11-01",
 		Currency:   s.currency(),
 	}
+	if channelOnly{scope.UserID=0;scope.ChannelID=42}
 	scopeHash, err := analyticsBillScopeHash(scope)
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +113,7 @@ func TestCreateBillAcceptsConfirmedPreviewJob(t *testing.T) {
 
 	payload, err := json.Marshal(analyticsBillHTTPRequest{
 		SnapshotID: snapshotID, ScopeHash: scopeHash, PreviewJobID: previewJob.ID,
-		StartDate: "2026-11-01", EndDate: "2026-11-01", UserID: scope.UserID, Confirm: true, PreviewConfirmed: true,
+		StartDate: "2026-11-01", EndDate: "2026-11-01", UserID: scope.UserID, ChannelID: scope.ChannelID, Confirm: true, PreviewConfirmed: true,
 	})
 	if err != nil {
 		t.Fatal(err)

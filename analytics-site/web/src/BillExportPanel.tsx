@@ -43,6 +43,7 @@ function billSubject(scope?:Obj){
  const subjects=[]
  if(scope?.user_id>0)subjects.push('用户 '+(scope.user_name?`${scope.user_name}（ID ${scope.user_id}）`:`名称未记录（ID ${scope.user_id}）`))
  if(scope?.token_id>0)subjects.push('令牌 '+(scope.token_name?`${scope.token_name}（ID ${scope.token_id}）`:`名称未记录（ID ${scope.token_id}）`))
+ if(scope?.channel_id>0)subjects.push('渠道 ID '+scope.channel_id)
  return subjects.join(' · ')||'未指定（旧账单）'
 }
 
@@ -66,6 +67,7 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,r
  const billWindow=parseShanghaiRange(range,true)
  const [userID,setUserID]=useState('')
  const [tokenID,setTokenID]=useState('')
+ const [channelID,setChannelID]=useState('')
  const [preflight,setPreflight]=useState<Obj|null>(null)
  const [job,setJob]=useState<Obj|null>(null)
  const [historyDetail,setHistoryDetail]=useState<Obj|null>(null)
@@ -84,7 +86,8 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,r
   end_date:billWindow?shanghaiDate(billWindow.end-1):'',
   ...(userID?{user_id:Number(userID)}:{}),
   ...(tokenID?{token_id:Number(tokenID)}:{}),
- }),[snapshot.snapshot_id,start,billWindow?.end,userID,tokenID])
+  ...(channelID?{channel_id:Number(channelID)}:{}),
+ }),[snapshot.snapshot_id,start,billWindow?.end,userID,tokenID,channelID])
 
  async function load(){
   try{
@@ -135,8 +138,8 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,r
  },[previewJob?.id,previewJob?.state])
  async function runPreflight(){
   if(!billWindow){reportError('请选择有效账期');return}
-  if(!userID&&!tokenID){reportError('请选择用户或令牌，不支持生成全量账单');return}
-  if([userID,tokenID].some(v=>v&&!/^[1-9][0-9]*$/.test(v)||v&&!Number.isSafeInteger(Number(v)))){reportError('请输入有效的用户或令牌 ID，或从下拉选项选择名称');return}
+  if(!userID&&!tokenID&&!channelID){reportError('请选择用户、令牌或渠道，不支持生成全量账单');return}
+  if([userID,tokenID,channelID].some(v=>v&&!/^[1-9][0-9]*$/.test(v)||v&&!Number.isSafeInteger(Number(v)))){reportError('请输入有效的用户、令牌或渠道 ID，或从下拉选项选择名称');return}
   clearPreview();const ticket=generation.current;setBusy(true);setPinnedRequest({...request})
   try{
    const result=await post('/bills/preview',request)
@@ -198,10 +201,11 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,r
     <div className='min-w-0 space-y-1.5 sm:col-span-2'><div className='text-xs font-medium text-muted'>账期</div><DateRangePicker value={range} dateOnly anchor={snapshot.data_as_of} onChange={v=>{setStart(v.start);setEndExclusive(v.end);clearPreview()}}/></div>
     <FilterCombobox field='user_id' label='用户' value={userID} onChange={v=>{setUserID(v);clearPreview()}} range={range} api={api} dateOnly idSuggestions/>
     <FilterCombobox field='token_id' label='令牌' value={tokenID} onChange={v=>{setTokenID(v);clearPreview()}} range={range} api={api} dateOnly idSuggestions/>
+     <FilterCombobox field='channel_id' label='渠道' value={channelID} onChange={v=>{setChannelID(v);clearPreview()}} range={range} api={api} dateOnly idSuggestions/>
    </div>
    <div className='flex flex-wrap items-center justify-between gap-3 border-t border-line bg-slate-50 px-5 py-4'>
-    <p className='text-xs text-muted'>快照：<span className='font-mono'>{snapshot.snapshot_id||'尚未同步'}</span> · 北京时间 · 结束日期不含在内 · 至少选一个用户或令牌</p>
-    <div className='flex flex-wrap gap-2'><Btn primary onClick={runPreflight} disabled={busy||!snapshot.snapshot_id||!billWindow||(!userID&&!tokenID)}>在线预览</Btn>{previewJob&&['queued','running','canceling'].includes(previewJob.state)&&<Btn onClick={clearPreview}>取消预览</Btn>}</div>
+    <p className='text-xs text-muted'>快照：<span className='font-mono'>{snapshot.snapshot_id||'尚未同步'}</span> · 北京时间 · 结束日期不含在内 · 至少选一个用户、令牌或渠道</p>
+    <div className='flex flex-wrap gap-2'><Btn primary onClick={runPreflight} disabled={busy||!snapshot.snapshot_id||!billWindow||(!userID&&!tokenID&&!channelID)}>在线预览</Btn>{previewJob&&['queued','running','canceling'].includes(previewJob.state)&&<Btn onClick={clearPreview}>取消预览</Btn>}</div>
    </div>
   </Panel>
   {previewJob&&['queued','running','canceling'].includes(previewJob.state)&&<Panel title='正在计算账单预览'><div className='p-5 text-sm text-muted'>{previewJob.phase} · {previewJob.done||0} / {previewJob.total||'待计算'} 天（后台任务，未生成文件）</div></Panel>}
@@ -222,7 +226,7 @@ export default function BillExportPanel({api,post,status,Panel,Btn,Badge,Modal,r
     <p className='text-xs text-muted'>预览快照：<code>{preflight.snapshot_id}</code>。这里展示分组、模型、令牌和归属关系的汇总，生成文件前不会展示原始详单。</p>
     <BillPreviewTables preview={preflight}/>
     <div className='flex flex-wrap items-center justify-between gap-3 rounded border border-line p-3'>
-     <label className='flex items-start gap-2 text-sm'><input type='checkbox' checked={confirm} onChange={e=>setConfirm(e.target.checked)}/>{preflight.incomplete?'已核对覆盖缺口，明确接受仅导出已保留数据':'已核对账期、客户和金额，确认生成账单'}</label>
+     <label className='flex items-start gap-2 text-sm'><input type='checkbox' checked={confirm} onChange={e=>setConfirm(e.target.checked)}/>{preflight.incomplete?'已核对覆盖缺口，明确接受仅导出已保留数据':'已核对账期、账单对象和金额，确认生成账单'}</label>
      <Btn primary disabled={busy||!confirm} onClick={createBill}>确认并生成账单</Btn>
     </div>
    </div>

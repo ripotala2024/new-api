@@ -31,6 +31,11 @@ func TestAnalyticsBillScopeValidationBoundaries(t *testing.T) {
  require.ErrorIs(t,validateAnalyticsBillScope(unscoped),ErrAnalyticsBillSubjectRequired)
  unscoped.TokenID=2
  require.NoError(t,validateAnalyticsBillScope(unscoped))
+ channelOnly:=valid;channelOnly.UserID=0;channelOnly.ChannelID=42
+ require.NoError(t,validateAnalyticsBillScope(channelOnly))
+ firstHash,e:=analyticsBillScopeHash(channelOnly);require.NoError(t,e)
+ channelOnly.ChannelID=43
+ secondHash,e:=analyticsBillScopeHash(channelOnly);require.NoError(t,e);require.NotEqual(t,firstHash,secondHash)
 	if err := validateAnalyticsBillScope(valid); err != nil {
 		t.Fatalf("valid scope rejected: %v", err)
 	}
@@ -45,6 +50,7 @@ func TestAnalyticsBillScopeValidationBoundaries(t *testing.T) {
 		{"end before start", func() AnalyticsBillScope { v := valid; v.StartDate, v.EndDate = "2026-12-01", "2026-11-30"; return v }()},
 		{"too long", func() AnalyticsBillScope { v := valid; v.StartDate, v.EndDate = "2025-01-01", "2026-01-02"; return v }()},
 		{"negative user", func() AnalyticsBillScope { v := valid; v.UserID = -1; return v }()},
+		{"negative channel", func() AnalyticsBillScope { v := valid; v.ChannelID = -1; return v }()},
 		{"negative token", func() AnalyticsBillScope { v := valid; v.TokenID = -1; return v }()},
 		{"invalid currency", func() AnalyticsBillScope { v := valid; v.Currency.Rate = 0; return v }()},
 	}

@@ -367,6 +367,10 @@ func (r *AnalyticsBillRunner) writeBillDay(ctx context.Context, db *sql.DB, jobI
 		where += " AND token_id = ?"
 		args = append(args, scope.TokenID)
 	}
+	if scope.ChannelID != 0 {
+		where += " AND channel_id = ?"
+		args = append(args, scope.ChannelID)
+	}
 	if scope.Group != "" {
 		where += " AND group_name = ?"
 		args = append(args, scope.Group)

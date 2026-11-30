@@ -40,6 +40,7 @@ type AnalyticsBillScope struct {
 	EndDate    string  `json:"end_date"`
 	UserID     int64   `json:"user_id,omitempty"`
 	TokenID    int64   `json:"token_id,omitempty"`
+	ChannelID  int64   `json:"channel_id,omitempty"`
 	UserName   string  `json:"user_name,omitempty"`
 	TokenName  string  `json:"token_name,omitempty"`
 	Group      string  `json:"group,omitempty"`
@@ -331,10 +332,10 @@ func validateAnalyticsBillScope(scope AnalyticsBillScope) error {
 	if !validAnalyticsBillID(scope.SnapshotID) || scope.StartDate == "" || scope.EndDate == "" {
 		return ErrAnalyticsBillInvalid
 	}
-	if scope.UserID < 0 || scope.TokenID < 0 || len(scope.Group) > 256 {
+	if scope.UserID < 0 || scope.TokenID < 0 || scope.ChannelID < 0 || len(scope.Group) > 256 {
 		return ErrAnalyticsBillInvalid
 	}
-	if scope.UserID == 0 && scope.TokenID == 0 {
+	if scope.UserID == 0 && scope.TokenID == 0 && scope.ChannelID == 0 {
 		return ErrAnalyticsBillSubjectRequired
 	}
 	if scope.Currency.QuotaPerUnit <= 0 || scope.Currency.Rate <= 0 {

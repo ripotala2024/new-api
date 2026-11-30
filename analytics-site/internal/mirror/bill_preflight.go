@@ -213,6 +213,10 @@ func (s *Store) BillPreflight(ctx context.Context, m Manifest, scope AnalyticsBi
 		predicate += " AND token_id = ?"
 		args = append(args, scope.TokenID)
 	}
+	if scope.ChannelID > 0 {
+		predicate += " AND channel_id = ?"
+		args = append(args, scope.ChannelID)
+	}
 	scopeHash, err := analyticsBillScopeHash(scope)
 	if err != nil {
 		return AnalyticsBillPreflight{}, err
@@ -240,7 +244,7 @@ func (s *Store) BillPreflight(ctx context.Context, m Manifest, scope AnalyticsBi
 		err = s.readCountSlice(ctx, func(work context.Context, db *sql.DB) error {
 			reportQueryPhase(work, "bill_preview", i, len(days))
 			base := s.projectedRelation(m, "common", d.start, d.end, false, 1, 0,
-				"model_name,type,quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens,created_at,user_id,username,token_id,token_name,group_name")
+				"model_name,type,quota,prompt_tokens,completion_tokens,cache_tokens,cache_creation_tokens,created_at,user_id,username,token_id,token_name,group_name,channel_id")
 			modelRows, e := db.QueryContext(work, `SELECT coalesce(model_name,''),count(*),
 				coalesce(sum(quota) FILTER(WHERE type=2),0),coalesce(sum(quota) FILTER(WHERE type=6),0),
 				coalesce(sum(prompt_tokens) FILTER(WHERE type=2),0),coalesce(sum(completion_tokens) FILTER(WHERE type=2),0),

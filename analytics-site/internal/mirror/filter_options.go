@@ -11,7 +11,7 @@ import (
  "time"
 )
 const filterOptionLimit=30
-func filterOptionField(field string)bool{return field=="group_name"||field=="model_name"||field=="token_name"||field=="user_id"||field=="token_id"}
+func filterOptionField(field string)bool{return field=="group_name"||field=="model_name"||field=="token_name"||field=="user_id"||field=="token_id"||field=="channel_id"}
 type filterChoice struct{Value string `json:"value"`; Label string `json:"label"`}
 type filterOptionsResult struct{
  Choices []filterChoice `json:"choices,omitempty"`
@@ -23,7 +23,7 @@ func(s *Store) filterOptions(ctx context.Context,m Manifest,q Query,field,term s
  out=filterOptionsResult{Items:[]string{},SnapshotID:m.ID,Complete:true}
  if !filterOptionField(field)||len(term)>256||q.Category!="common"||q.Start>=q.End{return out,errors.New("invalid filter suggestion")}
  seen:=map[string]bool{}
- nameColumn:=map[string]string{"user_id":"username","token_id":"token_name"}[field]
+ nameColumn:=map[string]string{"user_id":"username","token_id":"token_name","channel_id":"channel_name"}[field]
  err=s.Read(ctx,func(db *sql.DB)error{
   for i,d:=range logDays(m,q){
    if i>=60{out.Complete=false;break}

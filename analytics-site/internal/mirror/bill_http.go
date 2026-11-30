@@ -25,6 +25,7 @@ type analyticsBillHTTPRequest struct {
 	EndDate    string `json:"end_date"`
 	UserID     int64  `json:"user_id,omitempty"`
 	TokenID    int64  `json:"token_id,omitempty"`
+	ChannelID  int64  `json:"channel_id,omitempty"`
 	Group      string `json:"group,omitempty"`
 	Confirm    bool   `json:"confirm,omitempty"`
 	PreviewConfirmed bool `json:"preview_confirmed,omitempty"`
@@ -46,6 +47,7 @@ func (s *Server) analyticsBillScope(body analyticsBillHTTPRequest) (AnalyticsBil
 		EndDate:    strings.TrimSpace(body.EndDate),
 		UserID:     body.UserID,
 		TokenID:    body.TokenID,
+		ChannelID:  body.ChannelID,
 		Group:      strings.TrimSpace(body.Group),
 		Currency:   s.currency(),
 	}, manifest, nil
