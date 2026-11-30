@@ -169,7 +169,7 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,Modal,toast,r
  // These are advisory observations, never an authorization or stop-service proof.
  const quiet=activity?.full_visibility===true&&activity.active_clients===0&&activity.open_transactions===0&&activity.active_autovacuum===0&&activity.logs_conflicting_locks===0&&activity.logs_vacuum_running===false
  const blocked=activity&&((activity.active_clients??0)>0||(activity.open_transactions??0)>0||(activity.active_autovacuum??0)>0||activity.logs_conflicting_locks>0||activity.logs_vacuum_running===true)
- const tabs=[['health','维护诊断'],['params','PG 参数'],['index','索引检查'],['deploy','部署配置'],['execute','停服维护执行']]
+ const tabs=[['health','维护诊断'],['params','PG 参数'],['index','索引检查'],['deploy','部署配置'],['execute','在线维护执行']]
  function state(v:boolean|null|undefined,yes='已满足',no='需关注'){return <Badge tone={v==null?'neutral':v?'good':'warn'}>{truth(v,yes,no)}</Badge>}
  if(status?.mode!=='mirror')return <Panel title="PostgreSQL 健康检查与维护"><div className="p-5 text-sm text-muted">当前不是只读镜像模式，没有真实 PG 可检测。请先完成数据源配置。</div></Panel>
  return <div className="space-y-4" data-testid="pg-health-center">
@@ -198,7 +198,7 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,Modal,toast,r
     <div className="py-4 space-y-2"><div className="flex items-center justify-between gap-2"><b className="text-sm">request_id 定向 ANALYZE</b>{logs?.request_id_exists===false?state(false,'列存在','request_id 列缺失'):state(logs?.request_id_stats,'列统计存在','列统计缺失')}</div><p className="text-xs leading-5 text-muted">最后 ANALYZE：{stamp(logs?.last_analyze)} · 自动分析：{stamp(logs?.last_autoanalyze)} · 索引前缀 {truth(requestIndex,'存在','未发现')}。统计存在不代表规划器一定使用索引；旧版应用迁移可能导致统计丢失。</p><p className="text-xs text-muted">历史镜像同一不命中 Request ID 查询由 2 秒超时改善至 0.026 ms（共享缓冲命中样本）。</p></div>
     <div className="py-4 space-y-2"><div className="flex items-center justify-between gap-2"><b className="text-sm">自动维护与阈值</b>{state(vacuumKnown?!vacuumOff:null,'开启','已关闭 / 需评估')}</div><div className="overflow-auto"><table><thead><tr><th>表级参数</th><th>实际值 / 来源</th><th>原脚本候选</th></tr></thead><tbody><tr><td>vacuum_scale_factor</td><td>{scale.value} · {scale.source}</td><td>0.02 <span className="text-xs text-muted">{scale.value==='未知'?'待检测':Number(scale.value)===0.02?'· 一致':'· 不同'}</span></td></tr><tr><td>analyze_scale_factor</td><td>{analyzeScale.value} · {analyzeScale.source}</td><td>0.01 <span className="text-xs text-muted">{analyzeScale.value==='未知'?'待检测':Number(analyzeScale.value)===0.01?'· 一致':'· 不同'}</span></td></tr></tbody></table></div><p className="text-xs text-muted">候选不等于已批准目标；不要仅因不等于候选值判定需要修改。</p></div>
    </div></Panel>
-   <Panel title="停服检修前检查" extra={<Badge tone="warn">仅供人工确认</Badge>}><div className="space-y-3 p-5">
+   <Panel title="离线专项脚本检修前检查" extra={<Badge tone="warn">仅供人工确认</Badge>}><div className="space-y-3 p-5">
     <div className="grid gap-2 sm:grid-cols-2 text-sm">
      <div className="flex justify-between gap-2 rounded border border-line p-3">分析站同步已暂停且无断点 {state(sync?!!paused:null)}</div>
      <div className="flex justify-between gap-2 rounded border border-line p-3">目标 PG 非恢复模式 {state(identity? !identity.in_recovery:null)}</div>
@@ -207,7 +207,7 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,Modal,toast,r
      <div className="flex justify-between gap-2 rounded border border-line p-3">New API 业务、写入任务停服 <Badge>人工确认</Badge></div>
      <div className="flex justify-between gap-2 rounded border border-line p-3">备份可恢复、磁盘和 WAL 余量 <Badge>人工确认</Badge></div>
     </div>
-    <p className="text-xs leading-5 text-amber-800">即使本次观测无活动事务，也不能证明业务已停服。本诊断页不会写 PG 或停服；独立维护执行 TAB 仅在部署方开启后提供白名单操作。执行前必须重新检查真实目标、备份和维护窗口。</p>
+    <p className="text-xs leading-5 text-amber-800">即使本次观测无活动事务，也不能证明业务已停服。本诊断页不会写 PG 或停服；在线维护 TAB 在部署方开启后提供白名单操作，不要求业务停服；此处仅是外部停服脚本的检查项。执行前必须重新检查真实目标、备份和维护窗口。</p>
     <div className="grid gap-2 sm:grid-cols-3 text-xs text-muted"><span>活动：{num(activity?.active_clients)}</span><span>未结束事务：{num(activity?.open_transactions)}</span><span>idle in transaction：{num(activity?.idle_in_transaction)}</span><span>活跃 autovacuum：{num(activity?.active_autovacuum)}</span><span>logs 冲突锁：{num(activity?.logs_conflicting_locks)}</span><span>logs 正在 VACUUM：{truth(activity?.logs_vacuum_running,'是','否')}</span></div>
    </div></Panel>
    <Panel title="维护方案 · 复制到独立管理员会话"><div className="space-y-3 p-5">

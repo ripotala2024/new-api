@@ -93,7 +93,7 @@ func runtimeFields()[]runtimeField{
   f("QUOTA_PER_UNIT","display","每美元额度单位","500000","hot","decimal",false,0,0,nil,"仅影响展示换算，不改变原始额度。"),
   t("MODE","deployment","运行模式","","deployment",false,""),
   t("MIRROR_ACK","deployment","镜像只读安全确认","","deployment",false,""),
-  f("PG_MAINTENANCE_ENABLED","deployment","PG 停服维护执行","0","deployment","choice",false,0,0,[]string{"0","1"},"部署层开关；开启后任务结束不会关闭入口。每次确认时重新评估 PG 统计；只读健康检查不受影响。"),
+  f("PG_MAINTENANCE_ENABLED","deployment","PG 在线维护执行","0","deployment","choice",false,0,0,[]string{"0","1"},"部署层开关；开启后任务结束不会关闭入口。每次确认时重新评估 PG 统计；只读健康检查不受影响。"),
   t("SELF_RANKING_ACK","deployment","个人排行隔离验收确认","","deployment",false,""),
   t("LOG_COMPAT_ACK","deployment","日志兼容脱敏验收确认","","deployment",false,""),
   t("DATA_DIR","deployment","初始数据目录","/data","deployment",false,"实际活动目录由恢复启用记录管理。"),

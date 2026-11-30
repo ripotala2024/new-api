@@ -180,7 +180,7 @@ func(s *Server) executePGMaintenance(ctx context.Context,body *pgMaintenanceRequ
   reason:=<-monitorDone
   closePGMaintenanceConn(c)
   if reason!=""&&result!=nil{result=errors.New(reason)}
-  if result!=nil&&parent.Err()==nil&&confirmPGMaintenanceExit(monitor,pid,backendStart){result=&pgMaintenanceExitedError{result}}
+  if result!=nil&&confirmPGMaintenanceExit(monitor,pid,backendStart){result=&pgMaintenanceExitedError{result}}
  }()
  ctx=work
  before,e:=pgMaintenanceLogs(ctx,c);if e!=nil{return e}

@@ -42,7 +42,7 @@ func TestPGMaintenanceDisposableFixture(t *testing.T){
  require.EqualError(t,s.executePGMaintenance(ctx,&wrong),"PG_MAINTENANCE_LOGIN_FAILED")
  assert.False(t,m.ledger.Records[0].VacuumComplete,"错误密码不能执行任何维护语句")
 
- // Hold an ordinary business-compatible RowExclusiveLock during both operations.
+ // Hold an ordinary business-compatible AccessShareLock during both operations.
  business,err:=source.connect(ctx);require.NoError(t,err);defer closePGMaintenanceConn(business)
  tx,err:=business.BeginTx(ctx,pgx.TxOptions{AccessMode:pgx.ReadOnly});require.NoError(t,err);defer tx.Rollback(context.Background())
  _,err=tx.Exec(ctx,"SELECT 1 FROM public.logs LIMIT 1");require.NoError(t,err)
