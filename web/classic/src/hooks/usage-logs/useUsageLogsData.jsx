@@ -95,6 +95,7 @@ export const useLogsData = () => {
   const [logCount, setLogCount] = useState(0);
   const [pageSize, setPageSize] = useState(ITEMS_PER_PAGE);
   const [logType, setLogType] = useState(0);
+  const [exportLoading, setExportLoading] = useState(false);
 
   // User and admin
   const isAdminUser = isAdmin();
@@ -932,11 +933,7 @@ export const useLogsData = () => {
     setLogs(logs);
   };
 
-  // Load logs function
-  const loadLogs = async (startIdx, pageSize, customLogType = null) => {
-    setLoading(true);
-
-    let url = '';
+  const getLogQueryParams = (customLogType) => {
     const {
       username,
       token_name,
@@ -949,23 +946,30 @@ export const useLogsData = () => {
       ip,
       logType: formLogType,
     } = getFormValues();
-
-    const currentLogType =
-      customLogType !== null
-        ? customLogType
-        : formLogType !== undefined
-          ? formLogType
-          : logType;
-
-    let localStartTimestamp = Date.parse(start_timestamp) / 1000;
-    let localEndTimestamp = Date.parse(end_timestamp) / 1000;
+    const currentLogType = customLogType ?? formLogType ?? logType;
+    const params = new URLSearchParams(buildLogTypeQuery(currentLogType));
+    params.set('token_name', token_name);
+    params.set('model_name', model_name);
+    params.set('start_timestamp', Math.floor(Date.parse(start_timestamp) / 1000));
+    params.set('end_timestamp', Math.floor(Date.parse(end_timestamp) / 1000));
+    params.set('group', group);
+    params.set('request_id', request_id);
     if (isAdminUser) {
-      url = `/api/log/?p=${startIdx}&page_size=${pageSize}&${buildLogTypeQuery(currentLogType)}&username=${username}&token_name=${token_name}&model_name=${model_name}&start_timestamp=${localStartTimestamp}&end_timestamp=${localEndTimestamp}&channel=${channel}&group=${group}&request_id=${request_id}&ip=${ip}`;
-    } else {
-      url = `/api/log/self/?p=${startIdx}&page_size=${pageSize}&${buildLogTypeQuery(currentLogType)}&token_name=${token_name}&model_name=${model_name}&start_timestamp=${localStartTimestamp}&end_timestamp=${localEndTimestamp}&group=${group}&request_id=${request_id}`;
+      params.set('username', username);
+      params.set('channel', channel);
+      params.set('ip', ip);
     }
-    url = encodeURI(url);
-    const res = await API.get(url);
+    return params;
+  };
+
+  // Load logs function
+  const loadLogs = async (startIdx, pageSize, customLogType = null) => {
+    setLoading(true);
+    const params = getLogQueryParams(customLogType);
+    params.set('p', startIdx);
+    params.set('page_size', pageSize);
+    const base = isAdminUser ? '/api/log/' : '/api/log/self/';
+    const res = await API.get(`${base}?${params}`);
     const { success, message, data } = res.data;
     if (success) {
       const newPageData = data.items;
@@ -1004,6 +1008,51 @@ export const useLogsData = () => {
       handleEyeClick();
     }
     await loadLogs(1, pageSize);
+  };
+
+  const handleExportCSV = async () => {
+    if (!isAdminUser || exportLoading) return;
+
+    const params = getLogQueryParams();
+    const start = Number(params.get('start_timestamp'));
+    const end = Number(params.get('end_timestamp'));
+    if (!(start > 0 && end >= start)) {
+      showError(t('请选择完整且有效的日期范围'));
+      return;
+    }
+
+    setExportLoading(true);
+    try {
+      const { data: blob } = await API.get(`/api/log/export?${params}`, {
+        responseType: 'blob',
+      });
+      const contentType = blob.type.split(';', 1)[0];
+      if (contentType !== 'text/csv') {
+        const error =
+          contentType === 'application/json'
+            ? JSON.parse(await blob.text())
+            : null;
+        showError(error?.message || t('导出失败'));
+        return;
+      }
+
+      const link = document.createElement('a');
+      const downloadUrl = URL.createObjectURL(blob);
+      link.href = downloadUrl;
+      link.download = 'logs_export.csv';
+      try {
+        document.body.appendChild(link);
+        link.click();
+      } finally {
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 0);
+      }
+    } catch (error) {
+      // HTTP 错误（包括登录失效）由共享 API 拦截器处理。
+      if (!error?.isAxiosError) showError(t('导出失败'));
+    } finally {
+      setExportLoading(false);
+    }
   };
 
   // Copy text function
@@ -1111,6 +1160,8 @@ export const useLogsData = () => {
     openParamOverrideModal,
     openErrorDetailModal,
     loadErrorDetailLogs,
+    exportLoading,
+    onExportCSV: handleExportCSV,
 
     // Translation
     t,
