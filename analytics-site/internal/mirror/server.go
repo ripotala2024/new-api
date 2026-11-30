@@ -149,6 +149,7 @@ type Server struct {
 	failures     int
 	loginWindow  time.Time
 	warm         chan Manifest
+ warmControl dailyWarmControl
 	resourceMu   sync.Mutex
 	lastResource ResourceSample
 	storageMu sync.Mutex
@@ -356,6 +357,8 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("POST "+apiPrefix+"/admin/self-ranking/identity-check",s.auth(s.startSelfIdentityAudit))
  m.HandleFunc("POST "+apiPrefix+"/admin/preaggregates/rebuild",s.auth(s.startDerivedRebuild))
  m.HandleFunc("POST "+apiPrefix+"/admin/preaggregates/warm",s.auth(s.startManualWarm))
+ m.HandleFunc("POST "+apiPrefix+"/admin/preaggregates/daily-warm",s.auth(s.startDailyWarm))
+ m.HandleFunc("POST "+apiPrefix+"/admin/preaggregates/daily-warm/control",s.auth(s.controlDailyWarm))
 	m.HandleFunc("GET "+apiPrefix+"/sync/runs", s.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.syncer.Runs()) }))
 	m.HandleFunc("GET "+apiPrefix+"/snapshots", s.auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.store.Snapshots()) }))
 	m.HandleFunc("GET "+apiPrefix+"/backups", s.auth(s.backupList))
@@ -976,11 +979,12 @@ func (s *Server) runWarm(ctx context.Context) {
  // A periodic wake means remaining historical days do not depend on
  // another publication. Each wake computes at most one missing daily
  // target and one rolling target; foreground work can cancel either.
- ticker:=time.NewTicker(20*time.Second);defer ticker.Stop()
+ ticker:=time.NewTicker(5*time.Second);defer ticker.Stop()
  daily,rolling:=0,0
  for {
   select{case <-ctx.Done():return;case <-s.warm:case <-ticker.C:}
   m:=s.store.Current()
+  if s.runDailyWarmStep(ctx,m){continue}
   policy:=s.cache.Policy()
   if !policy.AutoWarm{continue}
   s.warmOne(ctx,m,warmTargetsLimit(m,true,policy.WarmDays),&daily)
@@ -1089,9 +1093,8 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 	go s.runWarm(ctx)
 	if o.Mode == "mirror" {
 		go syncer.Run(ctx, s.queueWarm)
-	} else {
-		s.queueWarm(store.Current())
 	}
+ s.queueWarm(store.Current())
 	server := &http.Server{Addr: o.Listen, Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 32 * 1024}
 	errc := make(chan error, 1)
 	go func() { errc <- server.ListenAndServe() }()

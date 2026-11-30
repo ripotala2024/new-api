@@ -339,11 +339,16 @@ func(s *Server) releaseQueryWaiter(w http.ResponseWriter,r *http.Request){
 func(s *Server) cancelQueryJob(w http.ResponseWriter,r *http.Request){
  job,ok:=s.jobs.Cancel(r.PathValue("job"));if !ok{fail(w,404,"QUERY_JOB_EXPIRED");return};writeJSON(w,202,job)
 }
-func(s *Server) canAutoWarm(m Manifest)bool{
+func(s *Server) warmBlockReason(m Manifest)string{
  st:=s.syncer.Status()
- // Bulk completion can warm the newly committed snapshot once even while
- // ordinary sync is intentionally paused. Do not warm an unfinished import.
- return s.cache.Policy().AutoWarm&&m.ID==s.store.Current().ID&&m.Bulk==nil&&!st.Running&&!st.PGMaintenanceHold&&(!st.Paused||st.Bulk.State=="success")&&s.jobs.Pending()==0&&(s.selfJobs==nil||s.selfJobs.Pending()==0)
+ if m.ID==""{return "SNAPSHOT_NOT_READY"}
+ if m.Bulk!=nil||st.Running||st.PGMaintenanceHold||s.activationBlocked(){return "SYNC_BUSY"}
+ if m.ID!=s.store.Current().ID{return "SNAPSHOT_CHANGED"}
+ if s.jobs.Pending()>0||(s.selfJobs!=nil&&s.selfJobs.Pending()>0){return "WARM_DEFERRED"}
+ return ""
+}
+func(s *Server) canAutoWarm(m Manifest)bool{
+ return s.cache.Policy().AutoWarm&&s.warmBlockReason(m)==""
 }
 var warmPresets=[]string{"today","yesterday","7d","30d","60d"}
 func warmQuery(m Manifest,preset string)(Query,error){
@@ -374,7 +379,7 @@ func(s *Server) preaggregateStatus(w http.ResponseWriter,r *http.Request){
   }
   hot=append(hot,row)
  }
- writeJSON(w,200,map[string]any{"snapshot":Info(m),"coverage":coverage,"hot":hot,"daily_hot":s.warmDailyStatus(ctx,m),"jobs":s.jobs.List()})
+ writeJSON(w,200,map[string]any{"snapshot":Info(m),"coverage":coverage,"hot":hot,"daily_hot":s.warmDailyStatus(ctx,m),"jobs":s.jobs.List(),"warm_policy":map[string]any{"auto_enabled":s.cache.Policy().AutoWarm,"days":s.cache.Policy().WarmDays,"history_ttl":s.cache.Policy().HistoryTTL,"rolling_ttl":s.cache.Policy().RollingTTL,"blocked_reason":s.warmBlockReason(m)},"daily_warm":s.warmControl.view(),"auto_warm":s.warmControl.autoView()})
 }
 func(s *Server) startDerivedRebuild(w http.ResponseWriter,r *http.Request){
  if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
@@ -404,12 +409,13 @@ func(s *Server) startDerivedRebuild(w http.ResponseWriter,r *http.Request){
  if e!=nil{fail(w,429,"QUERY_QUEUE_FULL");return};writeJSON(w,202,job)
 }
 func(s *Server) startManualWarm(w http.ResponseWriter,r *http.Request){
+ if s.activationBlocked(){fail(w,409,"RESTORE_RESTART_REQUIRED");return}
  var body struct{Preset string `json:"preset"`}
  if decode(w,r,&body)!=nil{fail(w,400,"INVALID_QUERY_JOB");return}
  valid:=false;for _,p:=range warmPresets{if p==body.Preset{valid=true}}
  m:=s.store.Current();st:=s.syncer.Status()
  if !valid{fail(w,400,"INVALID_QUERY_JOB");return}
- if m.Bulk!=nil||st.Running{fail(w,409,"SYNC_BUSY");return}
+ if m.Bulk!=nil||st.Running||st.PGMaintenanceHold{fail(w,409,"SYNC_BUSY");return}
  q,e:=warmQuery(m,body.Preset);if e!=nil{fail(w,409,"WINDOW_NOT_COVERED");return}
  job,e:=s.jobs.Start(s.jobContext,"warm:"+m.ID+":"+body.Preset,"warm",m.ID,10*time.Minute,func(ctx context.Context)(json.RawMessage,error){
   for i,op:=range []string{"statistics","rankings"}{

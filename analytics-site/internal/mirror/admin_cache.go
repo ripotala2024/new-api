@@ -103,30 +103,27 @@ func(s *Server) warmOne(ctx context.Context,m Manifest,targets []warmTarget,curs
  pipe:=s.cache.client.Pipeline()
  commands:=make([]func()int64,len(targets))
  for i,t:=range targets{cmd:=pipe.Exists(lookup,s.cache.key(adminCacheQuery(m,t.q,t.shape),t.shape));commands[i]=cmd.Val}
- _,e:=pipe.Exec(lookup);cancel();if e!=nil{return}
+ _,e:=pipe.Exec(lookup);cancel();if e!=nil{s.warmControl.recordAuto("failed","", "REDIS_CACHE_WRITE_FAILED");return}
  for step:=0;step<len(targets);step++{
   i:=(*cursor+step)%len(targets)
   if commands[i]()>0{continue}
   *cursor=(i+1)%len(targets)
   t:=targets[i]
-  job,cancel:=context.WithTimeout(ctx,45*time.Second)
+  job,cancel:=context.WithTimeout(ctx,5*time.Minute)
   finish,ok:=s.jobs.beginWarm(job,cancel)
   if !ok{cancel();return}
+  label:=day(t.q.Start)+" · "+t.shape
+  s.warmControl.recordAuto("running",label,"")
   if s.canAutoWarm(m){
-   _,_=s.cache.getDirect(job,adminCacheQuery(m,t.q,t.shape),t.shape,func(work context.Context)(any,error){
-    switch t.shape{
-    case overviewHistoryShape:return s.store.StatisticsHistory(work,m,t.q)
-    case recentRateShape:return s.store.RecentRates(work,m,t.q)
-    default:return s.store.RankingBundle(work,m,t.q,50)
-    }
-   })
-  }
+   e:=s.fillWarmTarget(job,m,t)
+   if e==nil{s.warmControl.recordAuto("success",label,"")}else if errors.Is(job.Err(),context.Canceled){s.warmControl.recordAuto("waiting",label,"WARM_PREEMPTED")}else{s.warmControl.recordAuto("failed",label,warmError(e))}
+  }else{s.warmControl.recordAuto("waiting",label,"WARM_DEFERRED")}
   finish();cancel()
   return
  }
 }
 func(s *Server) warmDailyStatus(ctx context.Context,m Manifest)[]WarmState{
- days:=historicalDayQueriesLimit(m,s.cache.Policy().WarmDays)
+ days:=allHistoricalDayQueries(m)
  result:=make([]WarmState,len(days))
  pipe:=s.cache.client.Pipeline()
  type stateReader struct{overview,rank func()int64}

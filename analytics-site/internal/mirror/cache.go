@@ -102,3 +102,14 @@ func(c *ResultCache) Get(ctx context.Context,q Query,shape string,fn func(contex
  })
  select{case <-ctx.Done():return nil,ctx.Err();case r:=<-result:if r.Err!=nil{return nil,r.Err};return r.Val.([]byte),nil}
 }
+
+var errWarmCacheWrite=errors.New("warm Redis write failed")
+func(c *ResultCache) fillWarm(ctx context.Context,q Query,shape string,fn func(context.Context)(any,error))error{
+ if _,ok,e:=c.getCached(ctx,q,shape);e!=nil{return errWarmCacheWrite}else if ok{return nil}
+ if e:=ctx.Err();e!=nil{return e}
+ v,e:=fn(ctx);if e!=nil{return e}
+ if e=ctx.Err();e!=nil{return e}
+ b,e:=marshalCacheResult(shape,v);if e!=nil{return e}
+ if e=c.client.Set(ctx,c.key(q,shape),b,c.resultTTL(q,shape)).Err();e!=nil{c.failures.Add(1);return errWarmCacheWrite}
+ return nil
+}

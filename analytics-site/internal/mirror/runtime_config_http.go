@@ -229,6 +229,7 @@ func(s *Server) commitRuntime(ctx context.Context,req runtimeEdit)error{
  if s.selfStore!=nil{s.selfStore.reservedSpillMB=cfg.DuckDBSpillMB}
  s.currencyMu.Lock();s.opt.Currency=o.Currency;s.rate=o.Currency.Rate;s.currencyMu.Unlock()
  s.cache.setPolicy(o.CachePolicy)
+ s.queueWarm(s.store.Current())
  c.markActive(desired)
  // Run wakes, and then re-reads configuration on the next loop.
  s.syncer.Trigger()
