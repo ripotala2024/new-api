@@ -19,7 +19,9 @@ type consistencyCheckpoint struct{
 }
 func(s *Store) consistencyCheckpoint()(consistencyCheckpoint,error){
  var cp consistencyCheckpoint
- raw,e:=readSmallBackupFile(filepath.Join(s.Root,consistencyCheckpointName),2*1024*1024)
+ path:=filepath.Join(s.Root,consistencyCheckpointName)
+ if _,e:=os.Stat(path);e!=nil{return cp,e}
+ raw,e:=readSmallBackupFile(path,2*1024*1024)
  if e!=nil{return cp,e}
  if e=json.Unmarshal(raw,&cp);e!=nil{return cp,e}
  if !validConsistencyCheckpoint(cp){return consistencyCheckpoint{},errConsistencyChanged}

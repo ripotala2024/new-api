@@ -10,6 +10,7 @@ export default function DataConsistencyPanel({status,api,post,reload,reportError
  const [range,setRange]=useState(()=>({start:day(-7),end:day()}))
  const [quiet,setQuiet]=useState(false),[job,setJob]=useState<Obj|null>(null),[busy,setBusy]=useState(false),[onlyDiff,setOnlyDiff]=useState(true)
  const [selection,setSelection]=useState<Obj|null>(null),[retention,setRetention]=useState(false),[backup,setBackup]=useState(false),[repairQuiet,setRepairQuiet]=useState(false)
+ const [checkpoint,setCheckpoint]=useState<Obj|null>(null)
  const mounted=useRef(true),ticket=useRef(0)
  const sync=status?.sync||{}
  const canStart=status?.mode==='mirror'&&!!status?.snapshot?.snapshot_id&&sync.paused&&!sync.running&&!sync.bulk_checkpoint&&!sync.pg_maintenance_hold&&quiet&&!busy&&!active(job)&&range.start<range.end&&range.end<=day()
@@ -19,6 +20,8 @@ export default function DataConsistencyPanel({status,api,post,reload,reportError
   const poll=async()=>{
    const t=++ticket.current
    try{
+    const saved=await api('/admin/data-consistency/checkpoint')
+    if(!stopped&&ticket.current===t)setCheckpoint(saved.checkpoint||null)
     const all:Obj[]=await api('/query-jobs')
     const latest=all.filter(j=>j.operation==='data-consistency'||j.operation==='data-consistency-repair').sort((a,b)=>Number(active(b))-Number(active(a))||b.started-a.started)[0]
     if(latest){
@@ -30,10 +33,12 @@ export default function DataConsistencyPanel({status,api,post,reload,reportError
   }
   void poll();return()=>{stopped=true;mounted.current=false;clearTimeout(timer);ticket.current++}
  },[])
- async function run(){
-  if(!canStart)return
+ const savedReport=checkpoint?.report
+ const canResume=!!savedReport&&!savedReport.finished_at&&savedReport.snapshot_id===status?.snapshot?.snapshot_id&&sync.paused&&!sync.running&&!sync.bulk_checkpoint&&!sync.pg_maintenance_hold&&quiet&&!busy&&!active(job)
+ async function run(resume=false){
+  if(resume?!canResume:!canStart)return
   setBusy(true);ticket.current++
-  try{const j=await post('/admin/data-consistency/check',{from_date:range.start,to_date:range.end,quiet_confirmed:quiet});if(mounted.current){ticket.current++;setJob(j);toast('已提交只读数据一致性检查')}}
+  try{const j=await post('/admin/data-consistency/check',{from_date:resume?savedReport.from_date:range.start,to_date:resume?savedReport.to_date:range.end,quiet_confirmed:quiet,...(resume?{resume_id:savedReport.audit_id}:{})});if(mounted.current){ticket.current++;setJob(j);toast('已提交只读数据一致性检查')}}
   catch(e:any){if(mounted.current)reportError(e.message)}
   finally{if(mounted.current)setBusy(false)}
  }
@@ -44,14 +49,14 @@ export default function DataConsistencyPanel({status,api,post,reload,reportError
   catch(e:any){if(mounted.current)reportError(e.message)}
   finally{if(mounted.current)setBusy(false)}
  }
- const result=job?.operation==='data-consistency'?job?.result:null
+ const result=job?.operation==='data-consistency'&&job?.state==='success'?job.result:savedReport?.finished_at?savedReport:null
  const repairResult=job?.operation==='data-consistency-repair'&&job.state==='success'?job.result:null
  const stale=result&&result.snapshot_id!==status?.snapshot?.snapshot_id
- const repairAllowed=!!result&&job?.state==='success'&&!stale&&sync.paused&&!sync.running&&!sync.bulk_checkpoint&&!sync.pg_maintenance_hold&&!active(job)&&!busy
+ const repairAllowed=!!result&&!stale&&sync.paused&&!sync.running&&!sync.bulk_checkpoint&&!sync.pg_maintenance_hold&&!active(job)&&!busy
  async function repair(){
   if(!selection||!repairAllowed||!retention||!backup||!repairQuiet)return
   setBusy(true);ticket.current++
-  try{const j=await post('/admin/data-consistency/repair',{audit_job_id:job!.id,date:selection.date,kind:selection.kind,quiet_confirmed:repairQuiet,retention_confirmed:retention,backup_confirmed:backup,ack:'replace-local-day'});if(mounted.current){ticket.current++;setJob(j);setSelection(null);toast('已提交异常分区重建任务')}}catch(e:any){if(mounted.current)reportError(e.message)}finally{if(mounted.current)setBusy(false)}
+  try{const j=await post('/admin/data-consistency/repair',{audit_job_id:job?.id,audit_id:result.audit_id,date:selection.date,kind:selection.kind,quiet_confirmed:repairQuiet,retention_confirmed:retention,backup_confirmed:backup,ack:'replace-local-day'});if(mounted.current){ticket.current++;setJob(j);setSelection(null);toast('已提交异常分区重建任务')}}catch(e:any){if(mounted.current)reportError(e.message)}finally{if(mounted.current)setBusy(false)}
  }
  const match=(d:Obj)=>d.covered&&!d.missing&&!d.local_only&&!d.changed&&!d.pg_duplicates&&d.pg_rows===d.local_rows
  return <Panel title="PG / DuckDB 数据一致性" extra={<Badge>只读核对 · 授权修复</Badge>}>
@@ -59,11 +64,12 @@ export default function DataConsistencyPanel({status,api,post,reload,reportError
    <p className="text-sm leading-6 text-muted">逐日比较使用、登录、绘图、任务四类日志的逻辑身份和规范化内容指纹。检查本身不修改 PG 或本地数据；PG 查不到的记录可能已超过保留期限，不能据此删除历史。</p>
    <DateRangePicker dateOnly value={range} onChange={setRange} disabled={busy||active(job)}/>
    <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={quiet} disabled={busy||active(job)} onChange={e=>setQuiet(e.target.checked)}/>已暂停普通同步，并确认目标 PG 在检查期间停止业务写入、归档与清理；核实源数据保留范围。</label>
-   <div className="flex items-center gap-3"><Btn primary disabled={!canStart} onClick={run}>检查历史数据</Btn>{active(job)&&<Btn danger disabled={busy||job?.state==='canceling'} onClick={cancel}>取消任务</Btn>}<span className="text-xs text-muted">北京时间完整自然日，结束日期不含在内。</span></div>
+   <div className="flex items-center gap-3"><Btn primary disabled={!canStart} onClick={()=>run()}>重新检查历史数据</Btn>{savedReport&&!savedReport.finished_at&&<Btn disabled={!canResume} onClick={()=>run(true)}>继续上次检查</Btn>}{active(job)&&<Btn danger disabled={busy||job?.state==='canceling'} onClick={cancel}>取消任务</Btn>}<span className="text-xs text-muted">北京时间完整自然日，结束日期不含在内。</span></div>
+   {savedReport&&!savedReport.finished_at&&<p className="text-xs text-muted">已保存断点：{savedReport.from_date} 至 {savedReport.to_date}（不含），{savedReport.days?.length||0} / {savedReport.total_days*4} 日期类别。{savedReport.snapshot_id!==status?.snapshot?.snapshot_id?'快照已变化，不可继续；请重新检查。':'续跑前请确认目标 PG 自上次检查以来仍未写入或清理。'}</p>}
    {job&&<div className="rounded-lg border border-line p-3 space-y-2"><div className="flex justify-between gap-2"><b>{job.operation==='data-consistency-repair'?'修复任务':'检查任务'} · {({queued:'排队中',running:'检查中',canceling:'取消中',success:'已完成',failed:'失败',canceled:'已取消'} as Obj)[job.state]||job.state}</b><span className="text-sm">{job.done||0} / {job.total||'—'} {job.operation==='data-consistency-repair'?'阶段':'日期类别'}</span></div>{job.total>0&&<div className="h-2 rounded bg-slate-100 overflow-hidden"><div className="h-full bg-teal-600" style={{width:Math.min(100,100*job.done/job.total)+'%'}}/></div>}{job.error&&<p className="text-xs text-muted">{queryJobErrors[job.error]||job.error}</p>}</div>}
    {result&&<div className="space-y-3">
     <div className="flex flex-wrap items-center gap-3"><Badge tone={stale?'warn':result.all_matched?'good':'bad'}>{stale?'旧快照检查结果':result.all_matched?'本次比较全部匹配':'存在差异或覆盖不足'}</Badge><span>匹配日期 {result.matched_days} / {result.total_days}</span><label className="ml-auto flex gap-2 text-sm"><input type="checkbox" checked={onlyDiff} onChange={e=>setOnlyDiff(e.target.checked)}/>仅看差异</label></div>
-    <p className="text-xs text-muted break-all">快照 {result.snapshot_id} · {result.from_date} 至 {result.to_date}（不含）。报告只代表本次读取时的比较，不等于全库统一事务或切流验收。</p>
+    <p className="text-xs text-muted break-all">快照 {result.snapshot_id} · {result.from_date} 至 {result.to_date}（不含）。报告只代表本次读取时的比较，不等于全库统一事务或切流验收。{result.resumed?' 本报告包含断点续跑前的检查结果。':''}</p>
     <div className="overflow-auto max-h-[65vh]"><table><thead><tr><th>日期</th><th>类别</th><th>PG 逻辑行</th><th>本地逻辑行</th><th>本地缺失</th><th>仅本地</th><th>内容不同</th><th>PG 重复</th><th>状态</th><th>操作</th></tr></thead><tbody>{result.days.filter((d:Obj)=>!onlyDiff||!match(d)).map((d:Obj)=><tr key={d.date+':'+d.kind}><td>{d.date}</td><td>{labels[d.kind]}</td><td>{fmt(d.pg_rows)}</td><td>{fmt(d.local_rows)}</td><td>{fmt(d.missing)}</td><td>{fmt(d.local_only)}</td><td>{fmt(d.changed)}</td><td>{fmt(d.pg_duplicates)}</td><td><Badge tone={match(d)?'good':'warn'}>{!d.covered?'覆盖不足':match(d)?'匹配':'有差异'}</Badge></td><td>{!match(d)&&d.covered&&d.pg_rows>0&&!d.pg_duplicates?<Btn disabled={!repairAllowed} onClick={()=>{setRetention(false);setBackup(false);setRepairQuiet(false);setSelection(d)}}>重建此分区</Btn>:'—'}</td></tr>)}</tbody></table></div>
     <p className="text-xs text-muted">差异日期可先核实源保留范围，再通过历史导入补录缺失。仅本地记录及跨日变动需人工核实。重建必须重新确认源保留范围，原快照保留；空源、重复身份及跨日冲突拒绝自动修复。</p>
    </div>}

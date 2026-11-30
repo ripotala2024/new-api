@@ -96,10 +96,11 @@ func(s *Server) startDataConsistencyRepair(w http.ResponseWriter,r *http.Request
  m:=s.store.Current();st:=s.syncer.Status()
  if m.ID==""||!st.Paused||st.Running||m.Bulk!=nil||st.PGMaintenanceHold{fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return}
  var report consistencyReport
+ var checkpointText *bool
  if body.AuditID!=""{
   cp,e:=s.store.consistencyCheckpoint()
   if e!=nil||cp.Report.AuditID!=body.AuditID||cp.Report.FinishedAt==0{fail(w,409,"CONSISTENCY_CHANGED");return}
-  report=cp.Report
+  report=cp.Report;checkpointText=&cp.IncludeText
  }else{
   job,ok:=s.jobs.Get(body.AuditJobID,true)
   if !ok||job.Operation!="data-consistency"||job.State!="success"||json.Unmarshal(job.Result,&report)!=nil{fail(w,409,"CONSISTENCY_CHANGED");return}
@@ -116,7 +117,7 @@ func(s *Server) startDataConsistencyRepair(w http.ResponseWriter,r *http.Request
   cfg,source:=s.syncer.cfg,s.syncer.Source
   s.syncer.mu.Unlock()
   defer func(){s.syncer.mu.Lock();s.syncer.status.Running=false;s.syncer.identityChecking=false;s.syncer.mu.Unlock()}()
-  identity,e:=source.Identity();if e!=nil||identity!=report.SourceIdentity{return nil,errConsistencyChanged}
+  identity,e:=source.Identity();if e!=nil||identity!=report.SourceIdentity||checkpointText!=nil&&*checkpointText!=source.IncludeText{return nil,errConsistencyChanged}
   pacer,e:=limits.New(int64(cfg.IOBytesPerSecond),int64(cfg.IOOpsPerSecond));if e!=nil{return nil,e}
   next,e:=s.store.repairConsistencyDay(ctx,m.ID,source,target,pacer);if e!=nil{return nil,e}
   s.queueWarm(next)
