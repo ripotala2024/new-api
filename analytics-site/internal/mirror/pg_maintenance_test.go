@@ -94,7 +94,7 @@ func TestPGMaintenanceFinishReleasesFence(t *testing.T){
    s:=&Server{pgMaint:m,syncer:&Syncer{Store:store,status:SyncStatus{Paused:true,Running:true,PGMaintenanceHold:true}}}
    // startPGMaintenance hands both locks to the run.
    s.pgHealthMu.Lock()
-   s.backupMu.Lock()
+   require.True(t, s.backups.tryAcquire(backupOperationPG))
    s.finishPGMaintenance(tc.ctx,tc.err)
 
    st:=s.syncer.Status()
@@ -116,7 +116,7 @@ func TestPGMaintenanceFinishReleasesFence(t *testing.T){
    assert.Equal(t,tc.code,disk.Records[0].Error)
    assert.Equal(t,disk.Records[0].Finished,disk.Records[0].Released)
    assert.True(t,s.pgHealthMu.TryLock(),"诊断锁已释放")
-   assert.True(t,s.backupMu.TryLock(),"备份锁已释放")
+   assert.Nil(t, s.backups.status().Active, "备份锁已释放")
   })
  }
 }

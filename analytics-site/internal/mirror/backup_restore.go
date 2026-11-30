@@ -114,14 +114,14 @@ func (s *Server) cloudBackups(w http.ResponseWriter,r *http.Request){
 func (s *Server) restoreAdmission() (func(),error){
  if s.opt.Mode!="mirror"{return nil,errors.New("mirror restore required")}
  if s.activationBlocked(){return nil,errBulkPause}
- if !s.backupMu.TryLock(){return nil,errBulkBusy}
+ if !s.backups.tryAcquire(backupOperationRestore){return nil,errBulkBusy}
  s.syncer.mu.Lock()
  if s.syncer.activationPending||s.activationBlocked()||!s.syncer.status.Paused||s.syncer.status.Running||s.syncer.status.PGMaintenanceHold||s.store.Current().Bulk!=nil{
-  s.syncer.mu.Unlock();s.backupMu.Unlock();return nil,errBulkPause
+  s.syncer.mu.Unlock();s.backups.release();return nil,errBulkPause
  }
  s.syncer.status.Running=true;s.syncer.identityChecking=true;s.syncer.mu.Unlock()
  s.jobs.stopWarm()
- return func(){s.syncer.mu.Lock();s.syncer.status.Running=false;s.syncer.identityChecking=false;s.syncer.mu.Unlock();s.backupMu.Unlock()},nil
+ return func(){s.syncer.mu.Lock();s.syncer.status.Running=false;s.syncer.identityChecking=false;s.syncer.mu.Unlock();s.backups.release()},nil
 }
 func(s *Server) restoreParent()(string,error){
  root:=s.store.Root;if s.opt.RestoreControlDir!=""{root=s.opt.RestoreControlDir}

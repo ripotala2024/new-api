@@ -170,6 +170,14 @@ func (s *Store) pinBackupManifest(ctx context.Context, id string) (Manifest, err
 }
 
 func (s *Store) Backup(ctx context.Context, cfg BackupConfig, snapshotID string) (BackupRecord, error) {
+	m, err := s.pinBackupManifest(ctx, snapshotID)
+	if err != nil {
+		return BackupRecord{}, err
+	}
+	return s.backupArchive(ctx, cfg, m, m.ID == s.Current().ID)
+}
+
+func (s *Store) backupArchive(ctx context.Context, cfg BackupConfig, m Manifest, includeMetadata bool) (BackupRecord, error) {
 	var result BackupRecord
 	if err := cfg.Validate(); err != nil {
 		return result, err
@@ -188,12 +196,8 @@ func (s *Store) Backup(ctx context.Context, cfg BackupConfig, snapshotID string)
  if cfg.Target=="local"{cfg.StagingDir=cfg.LocalDir}
  if err:=backupStagePath(s.Root,cfg.StagingDir);err!=nil{return result,err}
  if cfg.reserveBytes==nil{cfg.reserveBytes=s.backupReserve}
- m, err := s.pinBackupManifest(ctx, snapshotID)
-	if err != nil {
-		return result, err
-	}
-	backupID := fmt.Sprintf("backup-%019d", time.Now().UnixNano())
-	sources, err := collectBackupSources(s.Root, m, m.ID == s.Current().ID)
+ backupID := fmt.Sprintf("backup-%019d", time.Now().UnixNano())
+	sources, err := collectBackupSources(ctx, s.Root, m, includeMetadata)
 	if err != nil {
 		return result, err
 	}
@@ -205,6 +209,7 @@ func (s *Store) Backup(ctx context.Context, cfg BackupConfig, snapshotID string)
  // Verify the archive against both the pinned in-memory snapshot and the
  // original manifest inside the archive before publication or upload.
  if err=validateBackupSnapshot(index,m);err!=nil{return result,err}
+ reportBackupProgress(ctx, "verifying_archive", backupProgress{TotalFiles: len(index.Files), HashedFiles: len(index.Files), ProcessedFiles: len(index.Files)})
  verified,err:=verifyBackupArchiveContext(ctx,archive);if err!=nil{return result,err}
  if verified.SnapshotID!=m.ID||verified.BackupID!=backupID{return result,errors.New("archive identity mismatch")}
  if err=validateBackupSnapshot(verified,m);err!=nil{return result,err}
@@ -213,8 +218,11 @@ func (s *Store) Backup(ctx context.Context, cfg BackupConfig, snapshotID string)
 	if err != nil {
 		return result, err
 	}
-	archiveHash, err := fileSHA256(archive)
+	archiveHash, err := fileSHA256(ctx, archive)
 	if err != nil {
+		return result, err
+	}
+	if err := beginBackupPublish(ctx); err != nil {
 		return result, err
 	}
 	result = BackupRecord{BackupID: backupID, SnapshotID: m.ID, CreatedAt: time.Now().Unix(), Target: cfg.Target, Bytes: stat.Size(), SHA256: archiveHash, Files: len(index.Files)}
@@ -241,9 +249,12 @@ func (s *Store) Backup(ctx context.Context, cfg BackupConfig, snapshotID string)
 	return result, nil
 }
 
-func collectBackupSources(root string, m Manifest, includeMetadata bool) ([]backupSource, error) {
+func collectBackupSources(ctx context.Context, root string, m Manifest, includeMetadata bool) ([]backupSource, error) {
 	seen := map[string]bool{}
 	addFile := func(rel, role string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		rel = filepath.ToSlash(rel)
 		if !safeArchivePath(rel) || seen[rel] {
 			return errors.New("invalid or duplicate backup path: " + rel)
@@ -321,7 +332,7 @@ func safeArchivePath(p string) bool {
  return p != "" && p != "." && !strings.HasPrefix(p, "/") && path.Clean(p) == p && p != ".." && !strings.HasPrefix(p, "../") && !strings.ContainsRune(p, '\x00')
 }
 
-func sourceBytes(src backupSource) (int64, string, error) {
+func sourceBytes(ctx context.Context, src backupSource) (int64, string, error) {
 	if src.Data != nil {
 		h := sha256.Sum256(src.Data)
 		return int64(len(src.Data)), hex.EncodeToString(h[:]), nil
@@ -333,22 +344,26 @@ func sourceBytes(src backupSource) (int64, string, error) {
 	if !st.Mode().IsRegular() {
 		return 0, "", errors.New("backup source is not a regular file")
 	}
-	h, err := fileSHA256(src.FilePath)
+	h, err := fileSHA256(ctx, src.FilePath)
 	return st.Size(), h, err
 }
 
 func createBackupArchive(ctx context.Context, cfg BackupConfig, backupID, snapshotID string, sources []backupSource) (string, BackupManifest, error) {
 	var index BackupManifest
 	index = BackupManifest{FormatVersion: backupManifestVersion, BackupID: backupID, SnapshotID: snapshotID, CreatedAt: time.Now().Unix(), Compression: "gzip"}
+	progress := backupProgress{TotalFiles: len(sources), RemainingFiles: len(sources)}
+	reportBackupProgress(ctx, "hashing", progress)
 	for _, src := range sources {
 		if err := ctx.Err(); err != nil {
 			return "", index, err
 		}
-		size, hash, err := sourceBytes(src)
+		size, hash, err := sourceBytes(ctx, src)
 		if err != nil {
 			return "", index, err
 		}
 		index.Files = append(index.Files, BackupFile{Path: src.ArchivePath, Role: src.Role, Size: size, SHA256: hash})
+		progress.HashedFiles++
+		reportBackupProgress(ctx, "hashing", progress)
 	}
 	if err:=validateBackupIndex(index);err!=nil{return "",index,err}
  // Reject a known bad input before spending disk space writing the archive.
@@ -380,6 +395,7 @@ func createBackupArchive(ctx context.Context, cfg BackupConfig, backupID, snapsh
 			return "", index, err
 		}
 	}
+	reportBackupProgress(ctx, "packing", progress)
 	budget,err:=backupStageBudget(tempDir,cfg);if err!=nil{return "",index,err}
  f, err := os.CreateTemp(tempDir, ".analytics-backup-*.tar.gz")
 	if err != nil {
@@ -411,7 +427,7 @@ func createBackupArchive(ctx context.Context, cfg BackupConfig, backupID, snapsh
 		if src.Data != nil {
 			err = writeTarBytes(tw, src.ArchivePath, src.Data)
 		} else {
-			err = writeTarFile(tw, src.ArchivePath, src.FilePath, index.Files)
+			err = writeTarFile(ctx, tw, src.ArchivePath, src.FilePath, index.Files)
 		}
 		if err != nil {
 			_ = tw.Close()
@@ -419,6 +435,9 @@ func createBackupArchive(ctx context.Context, cfg BackupConfig, backupID, snapsh
 			_ = f.Close()
 			return "", index, err
 		}
+		progress.ProcessedFiles++
+		progress.RemainingFiles--
+		reportBackupProgress(ctx, "packing", progress)
 	}
 	if err = tw.Close(); err == nil {
   err = gz.Close()
@@ -447,7 +466,7 @@ func writeTarBytes(tw *tar.Writer, name string, data []byte) error {
 	return err
 }
 
-func writeTarFile(tw *tar.Writer, name, file string, entries []BackupFile) error {
+func writeTarFile(ctx context.Context, tw *tar.Writer, name, file string, entries []BackupFile) error {
 	if !safeArchivePath(name) {
 		return errors.New("invalid archive path")
 	}
@@ -462,7 +481,7 @@ func writeTarFile(tw *tar.Writer, name, file string, entries []BackupFile) error
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(tw, f)
+	_, copyErr := io.Copy(tw, backupContextReader{ctx: ctx, r: f})
 	closeErr := f.Close()
 	if copyErr != nil {
 		return copyErr
@@ -474,8 +493,11 @@ func writeTarFile(tw *tar.Writer, name, file string, entries []BackupFile) error
 	// immutable; a mutation here means the backup must be discarded.
 	for _, entry := range entries {
 		if entry.Path == name {
-			size, hash, e := sourceBytes(backupSource{FilePath: file})
-			if e != nil || size != entry.Size || hash != entry.SHA256 {
+			size, hash, e := sourceBytes(ctx, backupSource{FilePath: file})
+			if e != nil {
+				return e
+			}
+			if size != entry.Size || hash != entry.SHA256 {
 				return errors.New("backup source changed while archiving: " + name)
 			}
 			break
@@ -511,14 +533,14 @@ func copyFileAtomic(src, dest string) error {
 	return os.Rename(tmp, dest)
 }
 
-func fileSHA256(name string) (string, error) {
+func fileSHA256(ctx context.Context, name string) (string, error) {
 	f, err := os.Open(name)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, backupContextReader{ctx: ctx, r: f}); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

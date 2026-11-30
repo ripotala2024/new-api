@@ -87,13 +87,13 @@ func TestBackupSharedGateAndStreamingVerify(t *testing.T){
  m,sources:=backupFixture(t)
  data:=testArchiveBytes(t,m.ID,sources)
  s:=&Server{opt:Options{Backup:BackupConfig{Target:"local"}}}
- s.backupMu.Lock()
+ if !s.backups.tryAcquire(backupOperationCreate){t.Fatal("备份门禁未空闲")}
  for _,kind:=range []string{"create","verify"}{
   w:=httptest.NewRecorder()
   if kind=="create"{s.backupCreate(w,httptest.NewRequest(http.MethodPost,"/",strings.NewReader(`{"snapshot_id":"latest"}`)))}else{s.backupVerify(w,httptest.NewRequest(http.MethodPost,"/",bytes.NewReader(data)))}
   if w.Code!=http.StatusConflict||!strings.Contains(w.Body.String(),"BACKUP_BUSY"){t.Fatalf("%s: %d %s",kind,w.Code,w.Body.String())}
  }
- s.backupMu.Unlock()
+ s.backups.release()
  // No Store or staging directory supplied: verification must not use disk.
  w:=httptest.NewRecorder();s.backupVerify(w,httptest.NewRequest(http.MethodPost,"/",bytes.NewReader(data)))
  if w.Code!=http.StatusOK{t.Fatalf("%d %s",w.Code,w.Body.String())}

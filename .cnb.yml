@@ -214,7 +214,7 @@ $:
                 -t "${IMAGE}:${VERSION}" \
                 --push cctest-probe/
 
-# analytics-site 独立制品：analytics-site-* 标签触发，双架构，独立镜像名。
+# analytics-site 独立制品：analytics-site-* 标签触发，仅构建 linux/amd64，独立镜像名。
 # 例: git tag analytics-site-v0.1.0 && git push cnb-sync analytics-site-v0.1.0
 # 产物: ${REGISTRY}/${REPO}/analytics-site:v0.1.0；版本号同时写入程序，页面显示 v0.1.0。
 # 仅推送版本标签，不推 :latest，避免特性分支标签覆盖生产镜像。
@@ -230,7 +230,7 @@ $:
       docker:
         image: docker:24
       stages:
-        - name: build and push analytics-site multi-arch image
+        - name: build and push analytics-site amd64 image
           script:
             - |
               set -eu
@@ -238,7 +238,7 @@ $:
               IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/analytics-site"
               printf '%s' "${CNB_TOKEN}" | docker login \
                 --username "${CNB_TOKEN_USER_NAME}" --password-stdin "${CNB_DOCKER_REGISTRY}"
-              docker buildx build --platform linux/amd64,linux/arm64 \
+              docker buildx build --platform linux/amd64 \
                 --build-arg VERSION="${VERSION}" \
                 -f analytics-site/Dockerfile \
                 -t "${IMAGE}:${VERSION}" \

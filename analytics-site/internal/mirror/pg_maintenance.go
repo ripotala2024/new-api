@@ -134,9 +134,9 @@ func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
  rc:=s.opt.Runtime;rc.mu.Lock();defer rc.mu.Unlock()
  if rc.hasPending()||rc.broken{fail(w,409,"CONFIG_RESTART_REQUIRED");return}
  if !s.pgHealthMu.TryLock(){fail(w,409,"PG_HEALTH_CHECK_RUNNING");return}
- if !s.backupMu.TryLock(){s.pgHealthMu.Unlock();fail(w,409,"BACKUP_BUSY");return}
+ if !s.backups.tryAcquire(backupOperationPG){s.pgHealthMu.Unlock();fail(w,409,"BACKUP_BUSY");return}
  admitted:=false
- defer func(){if !admitted{s.backupMu.Unlock();s.pgHealthMu.Unlock()}}()
+ defer func(){if !admitted{s.backups.release();s.pgHealthMu.Unlock()}}()
  sourceID,e:=s.opt.Source.Identity()
  if e!=nil||sourceID!=body.SourceIdentity||validateActivationRoot(s.store.Root,sourceID,true)!=nil||validateSourceSite(s.store.Root,s.opt.Source.LocalSite)!=nil{fail(w,409,"PG_MAINTENANCE_SOURCE_CHANGED");return}
  endpoint,e:=readPGMaintenanceEndpoint(s.opt.Source)
@@ -198,7 +198,7 @@ func(s *Server) finishPGMaintenance(ctx context.Context,err error){
  // If the outcome is not on disk, keep sync fenced until a restart replays
  // the hold from the audit file.
  s.syncer.mu.Lock();s.syncer.status.Running=false;s.syncer.status.Paused=true;s.syncer.status.PGMaintenanceHold=!persisted;s.syncer.mu.Unlock()
- s.backupMu.Unlock();s.pgHealthMu.Unlock()
+ s.backups.release();s.pgHealthMu.Unlock()
  close(m.done)
  m.mu.Unlock()
 }

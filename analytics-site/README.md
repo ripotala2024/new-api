@@ -8,7 +8,7 @@ Go + DuckDB + Parquet + Redis，React/Tailwind 前端由 Vite 构建并通过 go
 
 ## CNB 镜像构建
 
-根目录 `.cnb.yml` 为分析站配置了独立的 `tag_push` 制品规则。推送 `analytics-site-*` 标签到 CNB 后，会构建 `linux/amd64` 与 `linux/arm64`，并推送到独立的 `analytics-site` 镜像路径；只推送版本标签，不更新 `latest`。
+根目录 `.cnb.yml` 为分析站配置了独立的 `tag_push` 制品规则。推送新的 `analytics-site-*` 标签到 CNB 后，只构建 `linux/amd64` 镜像，并推送到独立的 `analytics-site` 镜像路径；只推送版本标签，不更新 `latest`。
 
 ```sh
 git tag analytics-site-v0.1.0
@@ -17,7 +17,7 @@ git push cnb-sync analytics-site-v0.1.0
 
 上面的版本标签会生成 `analytics-site:v0.1.0`。标签应指向已经包含所需代码和 `.cnb.yml` 的提交；不要在未准备发布的特性提交上复用同一个版本标签。
 
-流水线会把同一个版本号（标签去掉 `analytics-site-` 前缀）写入程序：页面侧边栏底部和页脚显示的版本、`/api/analytics/v1/status` 返回的 `version`、容器内 `analytics-site version` 的输出都与镜像标签一致。本地或 Compose 构建未传 `--build-arg VERSION=...` 时显示 `dev`。
+流水线会把同一个版本号（标签去掉 `analytics-site-` 前缀）写入程序：页面标题旁和页脚显示的版本、`/api/analytics/v1/status` 返回的 `version`、容器内 `analytics-site version` 的输出都与镜像标签一致。本地或 Compose 构建未传 `--build-arg VERSION=...` 时显示 `dev`。页面标题和侧栏使用部署配置的 `ANALYTICS_ENVIRONMENT_NAME`，为空时显示运行方式，不推断是正式还是测试环境。正式部署也可使用 `ANALYTICS_MODE=mirror`。
 
 ## PostgreSQL 健康检查与维护
 

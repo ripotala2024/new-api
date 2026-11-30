@@ -44,10 +44,14 @@ func verifyObjectMetadata(f BackupFile,b []byte)error{
 }
 func objectBackupIndex(ctx context.Context,id,backupID string,sources []backupSource)(BackupManifest,error){
  index:=BackupManifest{FormatVersion:backupManifestVersion,BackupID:backupID,SnapshotID:id,CreatedAt:time.Now().Unix(),Compression:"none"}
+ progress := backupProgress{TotalFiles: len(sources), RemainingFiles: len(sources), UnclassifiedFiles: len(sources)}
+ reportBackupProgress(ctx, "hashing", progress)
  for _,src:=range sources{
   if e:=ctx.Err();e!=nil{return index,e}
-  size,hash,e:=sourceBytes(src);if e!=nil{return index,e}
+  size,hash,e:=sourceBytes(ctx, src);if e!=nil{return index,e}
   index.Files=append(index.Files,BackupFile{Path:src.ArchivePath,Role:src.Role,Size:size,SHA256:hash})
+  progress.HashedFiles++
+  reportBackupProgress(ctx, "hashing", progress)
  }
  if e:=validateObjectBackupIndex(index);e!=nil{return index,e}
  var original Manifest
@@ -90,14 +94,18 @@ func verifyObjectPayload(ctx context.Context,resp *http.Response,f BackupFile,co
  if hex.EncodeToString(h.Sum(nil))!=f.SHA256{return errors.New("cloud object SHA-256 mismatch")}
  return nil
 }
-func verifyOrUploadBlob(ctx context.Context,c BackupConfig,f BackupFile,src backupSource)(bool,error){
+func verifyOrUploadBlob(ctx context.Context,c BackupConfig,f BackupFile,src backupSource,report func(string))(bool,error){
  key:=objectBlobKey(c,f.SHA256)
  resp,e:=getBackupObject(ctx,c,key);if e!=nil{return false,e}
- if resp.StatusCode==http.StatusOK{return true,verifyObjectPayload(ctx,resp,f,nil)}
+ if resp.StatusCode==http.StatusOK{
+  report("verifying_object")
+  return true,verifyObjectPayload(ctx,resp,f,nil)
+ }
  status:=resp.StatusCode;resp.Body.Close()
  // A missing object may be created. A damaged or inaccessible one is not
  // overwritten, and no existing marker or blob is deleted.
  if status!=http.StatusNotFound{return false,fmt.Errorf("cloud object lookup HTTP %d",status)}
+ report("uploading_object")
  var reader io.Reader
  if src.Data!=nil{reader=bytes.NewReader(src.Data)}else{
   file,e:=os.Open(src.FilePath);if e!=nil{return false,e};defer file.Close();st,e:=file.Stat();if e!=nil||!st.Mode().IsRegular()||st.Size()!=f.Size{return false,errors.New("backup source changed")};reader=file
@@ -105,6 +113,7 @@ func verifyOrUploadBlob(ctx context.Context,c BackupConfig,f BackupFile,src back
  resp,e=objectRequest(ctx,c,http.MethodPut,key,backupContextReader{ctx:ctx,r:reader},f.Size,f.SHA256)
  if e!=nil{return false,e};status=resp.StatusCode;resp.Body.Close()
  if status<200||status>=300{return false,fmt.Errorf("cloud object upload HTTP %d",status)}
+ report("verifying_upload")
  resp,e=getBackupObject(ctx,c,key);if e!=nil{return false,e}
  return false,verifyObjectPayload(ctx,resp,f,nil)
 }
@@ -113,27 +122,54 @@ func publishObjectBackup(ctx context.Context,c BackupConfig,id string,sources []
  index,e:=objectBackupIndex(ctx,id,backupID,sources);if e!=nil{return BackupRecord{},e}
  raw,e:=json.Marshal(index);if e!=nil||int64(len(raw))>maxBackupManifestSize{return BackupRecord{},errBackupArchiveLimit}
  result:=BackupRecord{BackupID:backupID,SnapshotID:id,CreatedAt:index.CreatedAt,Target:"s3",Format:"objects",Files:len(index.Files),SHA256:hex.EncodeToString(sha256Bytes(raw))}
+ progress := backupProgress{TotalFiles: len(index.Files), HashedFiles: len(index.Files), RemainingFiles: len(index.Files), UnclassifiedFiles: len(index.Files)}
+ reportObject := func(phase string) {
+  view := progress
+  view.UnclassifiedFiles-- // 当前对象的 GET 已确认存在或不存在，其他对象尚未检查。
+  if phase == "uploading_object" {
+   view.PendingUploadFiles = 1
+  }
+  reportBackupProgress(ctx, phase, view)
+ }
  for i,f:=range index.Files{
   if e=ctx.Err();e!=nil{return BackupRecord{},e}
-  reportQueryPhase(ctx,"backup_objects",i,len(index.Files))
-  reused,e:=verifyOrUploadBlob(ctx,c,f,sources[i]);if e!=nil{return BackupRecord{},e}
-  result.Bytes+=f.Size;if reused{result.ReusedBytes+=f.Size}else{result.UploadedBytes+=f.Size}
+  reportBackupProgress(ctx, "checking_objects", progress)
+  reused,e:=verifyOrUploadBlob(ctx,c,f,sources[i],reportObject);if e!=nil{return BackupRecord{},e}
+  progress.ProcessedFiles++
+  progress.RemainingFiles--
+  progress.UnclassifiedFiles--
+  if reused {
+   progress.ReusedFiles++
+   progress.ReusedBytes += f.Size
+  } else {
+   progress.UploadedFiles++
+   progress.UploadedBytes += f.Size
+  }
  }
- if e=ctx.Err();e!=nil{return BackupRecord{},e}
+ result.UploadedBytes = progress.UploadedBytes
+ result.ReusedBytes = progress.ReusedBytes
+ result.Bytes = progress.UploadedBytes + progress.ReusedBytes
+ reportBackupProgress(ctx, "checking_objects", progress)
+ if e=beginBackupPublish(ctx);e!=nil{return BackupRecord{},e}
  key:=s3BackupKey(c.S3Prefix,id,"analytics-site-"+id+"-"+backupID+".objects.json")
  resp,e:=objectRequest(ctx,c,http.MethodPut,key,bytes.NewReader(raw),int64(len(raw)),result.SHA256)
  if e!=nil{return BackupRecord{},e};status:=resp.StatusCode;resp.Body.Close()
  if status<200||status>=300{return BackupRecord{},fmt.Errorf("cloud manifest HTTP %d",status)}
  resp,e=getBackupObject(ctx,c,key);if e!=nil{return BackupRecord{},e}
  if e=verifyObjectPayload(ctx,resp,BackupFile{Size:int64(len(raw)),SHA256:result.SHA256},nil);e!=nil{return BackupRecord{},e}
- result.Object=key;reportQueryPhase(ctx,"backup_objects",len(index.Files),len(index.Files));return result,nil
+ result.Object=key;return result,nil
 }
 func(s *Store) BackupObjects(ctx context.Context,c BackupConfig,snapshotID string)(BackupRecord,error){
+ m,e:=s.pinBackupManifest(ctx,snapshotID);if e!=nil{return BackupRecord{},e}
+ if m.ID!=s.Current().ID{return BackupRecord{},errors.New("object backup requires current complete snapshot")}
+ return s.backupObjectSnapshot(ctx,c,m)
+}
+
+func(s *Store) backupObjectSnapshot(ctx context.Context,c BackupConfig,m Manifest)(BackupRecord,error){
  if c.Target!="s3"{return BackupRecord{},errors.New("object backup requires S3-compatible storage")}
  if e:=c.Validate();e!=nil{return BackupRecord{},e}
- m,e:=s.pinBackupManifest(ctx,snapshotID);if e!=nil{return BackupRecord{},e}
- if m.ID!=s.Current().ID||m.Bulk!=nil{return BackupRecord{},errors.New("object backup requires current complete snapshot")}
- sources,e:=collectBackupSources(s.Root,m,true);if e!=nil{return BackupRecord{},e}
+ if m.Bulk!=nil{return BackupRecord{},errors.New("object backup requires current complete snapshot")}
+ sources,e:=collectBackupSources(ctx,s.Root,m,true);if e!=nil{return BackupRecord{},e}
  result,e:=publishObjectBackup(ctx,c,m.ID,sources);if e!=nil{return BackupRecord{},e}
  if e=appendBackupRecord(s.Root,result);e!=nil{return BackupRecord{},e};return result,nil
 }

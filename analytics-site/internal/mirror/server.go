@@ -153,7 +153,7 @@ type Server struct {
 	lastResource ResourceSample
 	storageMu sync.Mutex
 	lastStorage StorageInfo
-	backupMu    sync.Mutex
+	backups      backupGate
  pgHealthMu sync.Mutex
  pgHealthLast atomic.Pointer[pgHealthReport]
  pgMaint *pgMaintenance
@@ -364,6 +364,10 @@ func (s *Server) routes(assets fs.FS) {
  m.HandleFunc("POST "+apiPrefix+"/admin/backup/restore/activate",s.auth(s.scheduleRestoreActivation))
 	m.HandleFunc("POST "+apiPrefix+"/admin/backup", s.auth(s.backupCreate))
 	m.HandleFunc("POST "+apiPrefix+"/admin/backup/verify", s.auth(s.backupVerify))
+	m.HandleFunc("GET "+apiPrefix+"/admin/backup/task", s.auth(s.backupTaskStatus))
+	m.HandleFunc("POST "+apiPrefix+"/admin/backup/task", s.auth(s.startBackupTask))
+	m.HandleFunc("POST "+apiPrefix+"/admin/backup/task/{id}/cancel", s.auth(s.cancelBackupTask))
+	m.HandleFunc("POST "+apiPrefix+"/admin/backup/task/{id}/retry", s.auth(s.startBackupTask))
 	m.HandleFunc("POST "+apiPrefix+"/queries", s.auth(s.createQuery))
  m.HandleFunc("GET "+apiPrefix+"/filter-options",s.auth(s.filterSuggestions))
 	m.HandleFunc("GET "+apiPrefix+"/queries/{id}/{operation}", s.auth(s.query))
@@ -464,38 +468,45 @@ func (s *Server) backupCreate(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "BACKUP_NOT_CONFIGURED")
 		return
 	}
-	var body struct {
-		SnapshotID string `json:"snapshot_id"`
- Format string `json:"format,omitempty"`
-	}
-	if decode(w, r, &body) != nil {
+	var body backupRequest
+	if decode(w, r, &body) != nil || !body.normalize(s.opt.Backup.Target) {
 		fail(w, 400, "INVALID_BACKUP_REQUEST")
 		return
-	}
- if body.Format==""{body.Format="archive"}
- if body.Format!="archive"&&(body.Format!="objects"||s.opt.Backup.Target!="s3"){fail(w,400,"INVALID_BACKUP_REQUEST");return}
-	if body.SnapshotID == "" {
-		body.SnapshotID = "latest"
 	}
 	if e := http.NewResponseController(w).SetWriteDeadline(time.Time{}); e != nil && !errors.Is(e, http.ErrNotSupported) {
 		fail(w, 500, "BACKUP_DEADLINE_FAILED")
 		return
 	}
-	if !s.backupMu.TryLock(){fail(w,409,"BACKUP_BUSY");return}
- defer s.backupMu.Unlock()
- ctx, cancel := context.WithTimeout(r.Context(), 24*time.Hour)
+	if !s.backups.tryAcquire(backupOperationCreate) {
+		fail(w, 409, "BACKUP_BUSY")
+		return
+	}
+	defer s.backups.release()
+	ctx, cancel := context.WithTimeout(r.Context(), backupTaskTimeout)
 	defer cancel()
-	cfg:=s.opt.Backup;cfg.reserveBytes=s.backupReserve
- var record BackupRecord;var err error
- if body.Format=="objects"{record,err=s.store.BackupObjects(ctx,cfg,body.SnapshotID)}else{record,err=s.store.Backup(ctx,cfg,body.SnapshotID)}
+	cfg := s.opt.Backup
+	cfg.reserveBytes = s.backupReserve
+	var record BackupRecord
+	var err error
+	if body.Format == "objects" {
+		record, err = s.store.BackupObjects(ctx, cfg, body.SnapshotID)
+	} else {
+		record, err = s.store.Backup(ctx, cfg, body.SnapshotID)
+	}
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			fail(w, 499, "BACKUP_CANCELED")
 			return
 		}
-		if errors.Is(err,errBackupDisk){fail(w,507,"BACKUP_DISK_BUDGET");return}
-  if errors.Is(err,errBackupArchiveLimit){fail(w,413,"BACKUP_ARCHIVE_LIMIT");return}
-  if strings.Contains(err.Error(), "SNAPSHOT_EXPIRED") {
+		if errors.Is(err, errBackupDisk) {
+			fail(w, 507, "BACKUP_DISK_BUDGET")
+			return
+		}
+		if errors.Is(err, errBackupArchiveLimit) {
+			fail(w, 413, "BACKUP_ARCHIVE_LIMIT")
+			return
+		}
+		if strings.Contains(err.Error(), "SNAPSHOT_EXPIRED") {
 			fail(w, 409, "SNAPSHOT_EXPIRED")
 			return
 		}
@@ -507,8 +518,8 @@ func (s *Server) backupCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) backupVerify(w http.ResponseWriter, r *http.Request) {
- if !s.backupMu.TryLock(){fail(w,409,"BACKUP_BUSY");return}
- defer s.backupMu.Unlock()
+ if !s.backups.tryAcquire(backupOperationVerify){fail(w,409,"BACKUP_BUSY");return}
+ defer s.backups.release()
  if r.ContentLength>maxBackupArchiveSize{fail(w,413,"BACKUP_ARCHIVE_LIMIT");return}
  controller:=http.NewResponseController(w)
  if e:=controller.SetReadDeadline(time.Now().Add(30*time.Minute));e!=nil&&!errors.Is(e,http.ErrNotSupported){fail(w,500,"BACKUP_DEADLINE_FAILED");return}
@@ -1077,6 +1088,7 @@ func serveRuntime(cfg config.Config,assets fs.FS,rc *runtimeConfig,version strin
 		if waitErr := syncer.WaitBulk(shutdown); e == nil { e = waitErr }
 		if waitErr := s.billService.Close(shutdown); e == nil { e = waitErr }
   if waitErr:=s.waitPGMaintenance(shutdown);e==nil{e=waitErr}
+		if waitErr := s.backups.wait(shutdown); e == nil { e = waitErr }
 		return e
 	case e := <-errc:
 		if errors.Is(e, http.ErrServerClosed) {
