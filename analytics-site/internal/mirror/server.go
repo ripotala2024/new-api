@@ -813,6 +813,7 @@ type bulkImportRequest struct {
 	FromDate string `json:"from_date"`
 	ToDate string `json:"to_date"`
 	BatchSize *int `json:"batch_size"`
+ SourceTimeoutSeconds *int `json:"source_timeout_seconds,omitempty"`
 	Resources *EngineBudget `json:"resources,omitempty"`
 	ResumeID string `json:"resume_id,omitempty"`
 }
@@ -841,6 +842,7 @@ func (s *Server) parseBulkRequest(w http.ResponseWriter, r *http.Request) (body 
 		fail(w, 400, "INVALID_BULK_BATCH_SIZE")
 		return
 	}
+ if body.SourceTimeoutSeconds!=nil&&!validBulkSourceTimeout(*body.SourceTimeoutSeconds){fail(w,400,"INVALID_SOURCE_TIMEOUT");return}
 	return body, from.Unix(), to.Unix(), batchSize, true
 }
 
@@ -855,7 +857,8 @@ func (s *Server) bulkImport(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "BULK_IMPORT_DEADLINE_FAILED")
 		return
 	}
-	n, e := s.syncer.BulkImport(r.Context(), from, to, batchSize, bulkRunOptions{onReserved:s.jobs.stopWarm})
+	opt:=bulkRunOptions{onReserved:s.jobs.stopWarm};if body.SourceTimeoutSeconds!=nil{opt.SourceTimeoutSeconds=*body.SourceTimeoutSeconds}
+ n, e := s.syncer.BulkImport(r.Context(), from, to, batchSize, opt)
 	if errors.Is(e, errBulkBusy) {
 		fail(w, 409, "SYNC_BUSY")
 		return
@@ -875,7 +878,8 @@ func (s *Server) startBulkImport(w http.ResponseWriter, r *http.Request) {
 	if !ok { return }
 	// Rejected requests must not affect a running warm. The syncer invokes
 	// onReserved after it owns the writer and before starting the worker.
- job, e := s.syncer.StartBulkImport(s.jobContext, from, to, batchSize, s.queueWarm,bulkRunOptions{Budget:body.Resources,ResumeID:body.ResumeID,onReserved:s.jobs.stopWarm})
+ opt:=bulkRunOptions{Budget:body.Resources,ResumeID:body.ResumeID,onReserved:s.jobs.stopWarm};if body.SourceTimeoutSeconds!=nil{opt.SourceTimeoutSeconds=*body.SourceTimeoutSeconds}
+ job, e := s.syncer.StartBulkImport(s.jobContext, from, to, batchSize, s.queueWarm,opt)
 	switch {
 	case errors.Is(e,errBulkBusy):
 		fail(w,409,"SYNC_BUSY")

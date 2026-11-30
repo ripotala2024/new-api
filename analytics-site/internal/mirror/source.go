@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type tableSpec struct { Table, Stamp, Projection string; Scale int64 }
@@ -38,7 +39,7 @@ func (s Source) connect(ctx context.Context)(*pgx.Conn,error){
 	if cfg.RuntimeParams==nil{cfg.RuntimeParams=map[string]string{}}
 	cfg.RuntimeParams["application_name"]="analytics-site-mirror-readonly"
 	cfg.RuntimeParams["default_transaction_read_only"]="on"
-	cfg.RuntimeParams["statement_timeout"]="5000"
+	cfg.RuntimeParams["statement_timeout"]=fmt.Sprint(sourceTimeoutSeconds(ctx)*1000)
 	cfg.RuntimeParams["lock_timeout"]="750"
 	conn,err:=pgx.ConnectConfig(ctx,cfg)
 	if err!=nil{return nil,errors.New("mirror PG connection failed")}
@@ -70,20 +71,22 @@ func(s Source) Pull(ctx context.Context,kind,mode string,after Cursor,cutoff int
 	spec,ok:=specs[kind];if !ok||limit<=0||limit>MaxBatchRows{return Page{},errors.New("invalid source page")}
 	stamp:=spec.Stamp
 	if mode=="updated"&&kind=="task"{stamp="updated_at"}else if mode!="created"{return Page{},errors.New("unsupported cursor mode")}
-	conn,err:=s.connect(ctx);if err!=nil{return Page{},err};defer conn.Close(context.Background())
-	tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly});if err!=nil{return Page{},errors.New("read-only transaction failed")}
+	// Bound the whole page, including connection, decode and commit.
+	ctx,cancel:=context.WithTimeout(ctx,time.Duration(sourceTimeoutSeconds(ctx)+10)*time.Second);defer cancel()
+	conn,err:=s.connect(ctx);if err!=nil{return Page{},sourceReadFailure(ctx,"source connection",err)};defer conn.Close(context.Background())
+	tx,err:=conn.BeginTx(ctx,pgx.TxOptions{IsoLevel:pgx.RepeatableRead,AccessMode:pgx.ReadOnly});if err!=nil{return Page{},sourceReadFailure(ctx,"read-only transaction begin",err)}
 	defer tx.Rollback(context.Background())
 	where:="(t."+stamp+",t.id) > ($1,$2) AND t."+stamp+" < $3"
 	if kind=="common"{where+=" AND t.type <> 7"}
 	q:=fmt.Sprintf("SELECT q.cursor_stamp,q.id,to_jsonb(q)-'cursor_stamp' FROM (SELECT t.%s AS cursor_stamp,%s FROM public.%s t WHERE %s ORDER BY t.%s,t.id LIMIT $4) q ORDER BY q.cursor_stamp,q.id",stamp,spec.Projection,spec.Table,where,stamp)
 	rows,err:=tx.Query(ctx,q,after.Stamp,after.ID,cutoff,limit+1)
-	if err!=nil{return Page{},fmt.Errorf("%s source projection failed; verify single PG schema",kind)}
+	if err!=nil{return Page{},sourceReadFailure(ctx,"source projection",err)}
 	defer rows.Close()
 	page:=Page{Next:after,Exhausted:true}
 	for rows.Next(){
 		if len(page.Rows)>=limit{page.Exhausted=false;break}
 		var pos Cursor;var raw []byte
-		if err=rows.Scan(&pos.Stamp,&pos.ID,&raw);err!=nil{return Page{},fmt.Errorf("%s source row decode failed",kind)}
+		if err=rows.Scan(&pos.Stamp,&pos.ID,&raw);err!=nil{return Page{},sourceReadFailure(ctx,"source row decode",err)}
 		if page.Bytes+len(raw)>MaxBatchBytes {
 			if len(page.Rows)==0{return Page{},errors.New("single source row exceeds batch byte limit")}
 			page.Exhausted=false;break
@@ -93,9 +96,11 @@ func(s Source) Pull(ctx context.Context,kind,mode string,after Cursor,cutoff int
 		if err=row.Normalize(kind,s.LocalSite,s.IncludeText);err!=nil{return Page{},fmt.Errorf("%s source identity/time validation failed",kind)}
 		page.Rows=append(page.Rows,row);page.Positions=append(page.Positions,pos);page.Next=pos;page.Bytes+=len(raw)
 	}
-	if err=rows.Err();err!=nil{return Page{},fmt.Errorf("%s source read failed",kind)}
+	// Close drains the remaining result, including the lookahead row. Inspect
+	// Err AFTER Close to catch late server errors before attempting COMMIT.
 	rows.Close()
-	if err=tx.Commit(ctx);err!=nil{return Page{},errors.New("source read transaction did not complete")}
+	if err=rows.Err();err!=nil{return Page{},sourceReadFailure(ctx,"source read",err)}
+	if err=tx.Commit(ctx);err!=nil{return Page{},sourceReadFailure(ctx,"source read transaction commit",err)}
 	if page.Exhausted{page.Next=Cursor{Stamp:cutoff,ID:0}}
 	return page,nil
 }
@@ -110,4 +115,39 @@ func(s Source) Identity()(string,error){
  cfg,e:=pgx.ParseConfig(s.DSN);if e!=nil{return "",errors.New("invalid source configuration")}
  value:=fmt.Sprintf("%s:%d/%s|%s",cfg.Host,cfg.Port,cfg.Database,s.LocalSite)
  h:=sha256.Sum256([]byte(value));return hex.EncodeToString(h[:]),nil
+}
+
+const defaultBulkSourceTimeoutSeconds=60
+const maxBulkSourceTimeoutSeconds=120
+type sourceTimeoutKey struct{}
+func validBulkSourceTimeout(n int)bool{return n>=5&&n<=maxBulkSourceTimeoutSeconds}
+func sourceTimeoutSeconds(ctx context.Context)int{
+ if n,ok:=ctx.Value(sourceTimeoutKey{}).(int);ok&&validBulkSourceTimeout(n){return n}
+ return 5
+}
+func bulkSourceTimeout(n int)int{if validBulkSourceTimeout(n){return n};return defaultBulkSourceTimeoutSeconds}
+var errSourceStatementTimeout=errors.New("PG statement_timeout (SQLSTATE 57014)")
+var errSourceLockTimeout=errors.New("PG lock unavailable/timeout (SQLSTATE 55P03)")
+var errSourceReadDeadline=errors.New("PG page read deadline exceeded")
+var errSourceReadRollback=errors.New("PG read-only transaction rolled back (cause not available)")
+var errSourceQueryCanceled=errors.New("PG query canceled (SQLSTATE 57014)")
+// Never expose DSN, source SQL, row contents or raw server error details.
+func sourceReadFailure(ctx context.Context,stage string,err error)error{
+ if errors.Is(ctx.Err(),context.Canceled)||errors.Is(err,context.Canceled){return context.Canceled}
+ var pg *pgconn.PgError
+ if errors.As(err,&pg){
+  switch pg.Code{
+  case "57014":
+   if strings.Contains(strings.ToLower(pg.Message),"statement timeout"){return fmt.Errorf("%s: %w",stage,errSourceStatementTimeout)}
+   return fmt.Errorf("%s: %w",stage,errSourceQueryCanceled)
+  case "55P03":return fmt.Errorf("%s: %w",stage,errSourceLockTimeout)
+  default:return fmt.Errorf("%s failed (PG SQLSTATE %s); check source schema/permissions",stage,pg.Code)
+  }
+ }
+ if errors.Is(ctx.Err(),context.DeadlineExceeded)||errors.Is(err,context.DeadlineExceeded)||pgconn.Timeout(err){return fmt.Errorf("%s: %w",stage,errSourceReadDeadline)}
+ if errors.Is(err,pgx.ErrTxCommitRollback){return fmt.Errorf("%s: %w",stage,errSourceReadRollback)}
+ return fmt.Errorf("%s failed; check PG connection and schema",stage)
+}
+func retryableSourceRead(err error)bool{
+ return errors.Is(err,errSourceStatementTimeout)||errors.Is(err,errSourceLockTimeout)||errors.Is(err,errSourceReadDeadline)||errors.Is(err,errSourceReadRollback)
 }

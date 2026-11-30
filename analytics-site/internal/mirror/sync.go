@@ -244,6 +244,7 @@ const maxBulkDays = 365
 var errBulkBusy = errors.New("sync busy")
 var errBulkRange = errors.New("invalid bulk import date range")
 var errBulkBatch = errors.New("invalid bulk import batch size")
+var errBulkSourceTimeout = errors.New("invalid bulk source timeout")
 var errBulkPause = errors.New("pause ordinary sync first")
 var errBulkJob = errors.New("bulk job not active or changed")
 var errBulkCheckpoint = errors.New("bulk checkpoint missing, invalid or changed")
@@ -259,6 +260,9 @@ type BulkImportStatus struct {
 	EffectiveBatch int `json:"effective_batch_size"`
 	Budget EngineBudget `json:"budget"`
 	Retries int `json:"retries"`
+ SourceRetries int `json:"source_retries"`
+ SourceTimeoutSeconds int `json:"source_timeout_seconds"`
+ SourceRetryReason string `json:"source_retry_reason,omitempty"`
 	Phase string `json:"phase"`
 	RankDay string `json:"rank_day,omitempty"`
 	RankDaysRemaining int `json:"rank_days_remaining"`
@@ -294,6 +298,7 @@ type BulkCheckpoint struct{
  Pages int `json:"pages"`
  KindRows [4]int `json:"kind_rows"`
  LastCreatedPositions [4]Cursor `json:"last_created_positions,omitempty"`
+ SourceTimeoutSeconds int `json:"source_timeout_seconds,omitempty"`
  BatchSize int `json:"batch_size"`
  Budget EngineBudget `json:"budget"`
  Catchup bool `json:"catchup,omitempty"`
@@ -309,6 +314,7 @@ type BulkCheckpoint struct{
 func cloneBulkCheckpoint(cp *BulkCheckpoint)*BulkCheckpoint{if cp==nil{return nil};v:=*cp;return &v}
 func validBulkCheckpoint(cp *BulkCheckpoint)bool{
  if cp==nil||cp.ID==""||!validBulkRange(cp.From,cp.To)||cp.CertifiedEnd>cp.To||cp.KindIndex<0||cp.KindIndex>len(kinds)||cp.Rows<0||cp.Pages<0||cp.BatchSize<1||cp.BatchSize>MaxBatchRows{return false}
+ if cp.SourceTimeoutSeconds!=0&&!validBulkSourceTimeout(cp.SourceTimeoutSeconds){return false}
  if cp.Catchup{if !validCatchupRate(cp.IOBytesPerSecond)||cp.IOOpsPerSecond<0||cp.IOOpsPerSecond>100000||cp.CertifiedEnd!=cp.To{return false}}else if cp.IOBytesPerSecond!=0||cp.IOOpsPerSecond!=0||cp.AutoResume{return false}
  if cp.TaskRepairFrom==0{
   if cp.TaskRepairCursor!=(Cursor{})||cp.TaskRepairDone{return false}
@@ -327,7 +333,7 @@ func validBulkCheckpoint(cp *BulkCheckpoint)bool{
  return cp.Cursor.Stamp>=cp.From*scale&&cp.Cursor.Stamp<=cp.To*scale&&cp.Cursor.ID>=0
 }
 func checkpointStatus(cp *BulkCheckpoint,state string)BulkImportStatus{
- st:=BulkImportStatus{ID:cp.ID,State:state,From:cp.From,To:cp.To,Started:cp.Started,BatchSize:cp.BatchSize,EffectiveBatch:cp.BatchSize,Budget:cp.Budget,Rows:cp.Rows,Pages:cp.Pages,KindRows:cp.KindRows,CompletedKinds:cp.KindIndex,Phase:"scan",Catchup:cp.Catchup,IOBytesPerSecond:cp.IOBytesPerSecond,AutoResume:cp.AutoResume,TaskRepairFrom:cp.TaskRepairFrom,TaskRepairDone:cp.TaskRepairDone}
+ st:=BulkImportStatus{ID:cp.ID,State:state,From:cp.From,To:cp.To,Started:cp.Started,BatchSize:cp.BatchSize,EffectiveBatch:cp.BatchSize,SourceTimeoutSeconds:bulkSourceTimeout(cp.SourceTimeoutSeconds),Budget:cp.Budget,Rows:cp.Rows,Pages:cp.Pages,KindRows:cp.KindRows,CompletedKinds:cp.KindIndex,Phase:"scan",Catchup:cp.Catchup,IOBytesPerSecond:cp.IOBytesPerSecond,AutoResume:cp.AutoResume,TaskRepairFrom:cp.TaskRepairFrom,TaskRepairDone:cp.TaskRepairDone}
  if cp.KindIndex<len(kinds){st.Kind=kinds[cp.KindIndex];st.CursorUnix=cp.Cursor.Stamp/specs[st.Kind].Scale}else if cp.Catchup&&!cp.TaskRepairDone{
   st.Phase="task_repair";st.Kind="task";st.CompletedKinds=len(kinds)-1;st.CursorUnix=cp.TaskRepairCursor.Stamp
   if st.CursorUnix==0{st.CursorUnix=cp.From}
@@ -336,6 +342,7 @@ func checkpointStatus(cp *BulkCheckpoint,state string)BulkImportStatus{
 }
 type bulkRunOptions struct{
  Budget *EngineBudget
+ SourceTimeoutSeconds int
  ResumeID string
  Catchup bool
  ExpectedSnapshot string
@@ -426,6 +433,8 @@ func (s *Syncer) reserveBulkState(ctx context.Context, fromUnix, toUnix int64, b
 		if !validBulkCheckpoint(old)||old.ID!=opt.ResumeID||old.From!=fromUnix||old.To!=toUnix||old.Catchup!=opt.Catchup{return nil,BulkImportStatus{},errBulkCheckpoint}
 		cp=cloneBulkCheckpoint(old);cp.ID=id;cp.BatchSize=batchSize;cp.Budget=budget
 	}
+ if opt.SourceTimeoutSeconds!=0{if !validBulkSourceTimeout(opt.SourceTimeoutSeconds){return nil,BulkImportStatus{},errBulkSourceTimeout};cp.SourceTimeoutSeconds=opt.SourceTimeoutSeconds}
+ cp.SourceTimeoutSeconds=bulkSourceTimeout(cp.SourceTimeoutSeconds)
  if opt.Catchup{
   cp.Catchup=true;cp.IOBytesPerSecond=opt.IOBytesPerSecond;cp.IOOpsPerSecond=int64(s.cfg.IOOpsPerSecond);cp.AutoResume=opt.AutoResume
   if cp.TaskRepairFrom==0{
@@ -522,11 +531,22 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
   s.mu.Lock();s.status.Bulk.Kind=kind;s.status.Bulk.Phase=phase;s.status.Bulk.CursorUnix=cursor.Stamp/scale;s.mu.Unlock()
   if err=ctx.Err();err!=nil{return total,err}
   if err=checkFree(s.Store.Root);err!=nil{return total,err}
-  retries:=0
-  for{
-   started:=time.Now()
-   page,e:=source.Pull(ctx,kind,mode,cursor,upper,effective)
-   if e!=nil{return total,fmt.Errorf("%s source page: %w",kind,e)}
+  retries,sourceRetries:=0,0
+   for{
+    started:=time.Now()
+    s.mu.Lock();s.status.Bulk.Phase=phase;s.status.Bulk.SourceRetryReason="";s.mu.Unlock()
+    page,e:=source.Pull(context.WithValue(ctx,sourceTimeoutKey{},bulkSourceTimeout(cp.SourceTimeoutSeconds)),kind,mode,cursor,upper,effective)
+    if e!=nil{
+     // No failed read page has committed anything. Retry the same cursor
+     // and cutoff, independently of DuckDB resource retry counters.
+     if ctx.Err()!=nil{return total,ctx.Err()}
+     if !retryableSourceRead(e)||sourceRetries>=4{return total,fmt.Errorf("%s source page (limit %d, PG timeout %ds, %d retries): %w",kind,effective,bulkSourceTimeout(cp.SourceTimeoutSeconds),sourceRetries,e)}
+     sourceRetries++;if effective>1{effective=(effective+1)/2}
+     s.mu.Lock();st:=&s.status.Bulk;st.SourceRetries++;st.EffectiveBatch=effective;st.Phase="source_retry";st.SourceRetryReason=e.Error();st.Rate=0;s.mu.Unlock()
+     timer:=time.NewTimer(time.Duration(1<<(sourceRetries-1))*time.Second)
+     select{case <-ctx.Done():timer.Stop();return total,ctx.Err();case <-timer.C:}
+     continue
+    }
    if pacer!=nil{if e=paceCatchupSource(ctx,pacer,page.Bytes);e!=nil{return total,e}}
    if !page.Exhausted&&(len(page.Rows)==0||page.Next.Stamp<cursor.Stamp||(page.Next.Stamp==cursor.Stamp&&page.Next.ID<=cursor.ID)||page.Next.Stamp>=upper){return total,errors.New("bulk source cursor did not advance")}
    if repairing&&page.Exhausted&&page.Next!=(Cursor{Stamp:upper}){return total,errors.New("task updated_at phase did not exhaust its frozen cutoff")}

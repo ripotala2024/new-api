@@ -36,6 +36,7 @@ func catchupWindow(m Manifest,now int64)(from,to int64,err error){
 type catchupRequest struct{
  ResumeID string `json:"resume_id,omitempty"`
  BatchSize *int `json:"batch_size,omitempty"`
+ SourceTimeoutSeconds *int `json:"source_timeout_seconds,omitempty"`
  IOBytesPerSecond *int64 `json:"io_bytes_per_second,omitempty"`
  Resources *EngineBudget `json:"resources,omitempty"`
  AutoResume *bool `json:"auto_resume,omitempty"`
@@ -67,6 +68,7 @@ func (s *Server) startCatchup(w http.ResponseWriter,r *http.Request){
  if body.IOBytesPerSecond!=nil{opt.IOBytesPerSecond=*body.IOBytesPerSecond}
  if body.AutoResume!=nil{opt.AutoResume=*body.AutoResume}
  if body.BatchSize!=nil{batch=*body.BatchSize}
+ if body.SourceTimeoutSeconds!=nil{if !validBulkSourceTimeout(*body.SourceTimeoutSeconds){fail(w,400,"INVALID_SOURCE_TIMEOUT");return};opt.SourceTimeoutSeconds=*body.SourceTimeoutSeconds}
  if !validCatchupRate(opt.IOBytesPerSecond){fail(w,400,"INVALID_CATCHUP_RATE");return}
  if batch<1||batch>MaxBatchRows{fail(w,400,"INVALID_BULK_BATCH_SIZE");return}
  job,e:=s.syncer.StartBulkImport(s.jobContext,from,to,batch,s.queueWarm,opt)
