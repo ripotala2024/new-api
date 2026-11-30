@@ -610,6 +610,46 @@ def config_access_spec(name):
             {'configMap':{'name':'kube-root-ca.crt','items':[{'key':'ca.crt','path':'ca.crt'}]}}]}}]}
 
 
+def contains_spec(actual, desired):
+    """Compare a desired subset while tolerating API-defaulted fields."""
+    if isinstance(desired,dict):
+        return isinstance(actual,dict) and all(k in actual and contains_spec(actual[k],v) for k,v in desired.items())
+    if isinstance(desired,list):
+        return isinstance(actual,list) and all(any(contains_spec(item,want) for item in actual) for want in desired)
+    return actual==desired
+
+
+def config_access_status(context, ns, name, owner, sts):
+    desired=config_access_spec(name)
+    template=contains_spec(sts['spec']['template']['spec'],desired)
+    expected=config_access_resources(ns,name,owner)
+    rows=[]
+    for kind,want in zip(('serviceaccount','role','rolebinding'),expected):
+        live=get(context,ns,kind,name+'-config-access',missing=True)
+        if live is None:
+            rows.append((kind,'缺失'))
+            continue
+        if kind=='role':
+            # Exact rule contents: an unexpected broader grant must not
+            # be reported as healthy just because the required rules exist.
+            ok=live.get('rules')==want['rules']
+        elif kind=='rolebinding':
+            subjects=[{k:v for k,v in x.items() if k!='apiGroup' or v} for x in live.get('subjects',[])]
+            ok=subjects==want['subjects'] and live.get('roleRef')==want['roleRef']
+        else:
+            ok=live.get('automountServiceAccountToken') is False
+        rows.append((kind,'正确' if ok else '不一致，请核对授权'))
+    pod=get(context,ns,'pod',name+'-0',missing=True)
+    pod_ready=bool(pod and contains_spec(pod.get('spec',{}),desired) and any(c.get('type')=='Ready' and c.get('status')=='True' for c in pod.get('status',{}).get('conditions',[])))
+    print('在线配置授权检查：')
+    for kind,result in rows:
+        print(f'  {kind}: {result}')
+    print('  StatefulSet 授权模板：'+('正确，无需修改' if template else '待补充，修改会滚动重建'))
+    print('  当前 Pod：'+('已就绪且使用专用身份' if pod_ready else '尚未确认已就绪并使用新模板'))
+    print('  这里只核对声明及 Pod 状态；实际 API 连通性以 Portal 检测为准。')
+    return all(result=='正确' for _,result in rows),template,pod_ready
+
+
 def app_templates(ns, name, node, host, image, pull, owner, settings_digest):
     values = {'namespace':ns,'name':name,'headless':name+'-headless','config':name+'-config','secret':name+'-secret','config-access':name+'-config-access','node':node,'host-path':host,'image':image,'listen':':3004','port':'3004'}
     docs = [json.dumps(item,ensure_ascii=False,indent=2)+'\n' for item in config_access_resources(ns,name,owner)]
@@ -635,7 +675,7 @@ SETUP_STEPS = (
     ('image','分析站镜像和拉取 Secret'), ('pg','PostgreSQL 来源与凭据'),
     ('redis','Redis 连接和独立 DB'), ('oss_config','OSS 开关、地址、Bucket 和地域'),
     ('oss_credentials','OSS 访问凭据'), ('admin','管理员密码和加密主密钥'),
-    ('customer_api','对客 API 开关、鉴权地址和覆盖起点'), ('pg_maintenance','PG 停服维护开关'),
+    ('customer_api','对客 API 开关、鉴权地址和覆盖起点'), ('pg_maintenance','PG 在线维护开关'),
     ('http_debug','管理入口：HTTPS / 内网 HTTP 调试（可选）'),
     ('sync_policy','同步启动、首次范围和 I/O 预算（可选）'), ('cache_policy','缓存与自动预热（可选）'), ('billing_display','账单显示单位和汇率（可选）'),
 )
@@ -1383,7 +1423,7 @@ def interactive():
     target = restore_menu_target()
     selected = 1 if target else 0
     feedback = '已恢复上次配置目录（未连接或操作集群）。' if target else ''
-    options=[('1','选择集群和配置目录'),('2','设置或修改部署配置'),('3','检查安装目标（不写集群）'),('4','安装或更新（提交前再次确认）'),('5','查看部署状态'),('6','卸载（保留数据和凭据）'),('7','查看镜像 PG root 密码'),('8','查看分析站管理员密码'),('9','检查 OSS 既有备份'),('0','退出')]
+    options=[('1','选择集群和配置目录'),('2','设置或修改部署配置'),('3','检查安装目标（不写集群）'),('4','安装或更新（提交前再次确认）'),('5','查看部署状态'),('6','卸载（保留数据和凭据）'),('7','查看镜像 PG root 密码'),('8','查看分析站管理员密码'),('9','检查 OSS 既有备份'),('10','启用 / 修复 K3s 在线配置授权'),('0','退出')]
     while True:
         out=io.StringIO()
         with redirect_stdout(out):
@@ -1404,7 +1444,7 @@ def interactive():
                     selected = 1
                     feedback = '目标已选择，可继续设置部署配置。'
                 continue
-            actions = {'2':'setup','3':'install','4':'install','5':'status','6':'uninstall'}
+            actions = {'2':'setup','3':'install','4':'install','5':'status','6':'uninstall','10':'config-access'}
             if target is None:
                 target = choose_menu_target()
                 if target is None: continue
@@ -1423,6 +1463,20 @@ def interactive():
             if option != '2' and not (path/'profile.json').is_file():
                 fail('请先设置部署配置')
             argv = [actions[option], '--context', context, '--namespace', ns, '--output', str(path)]
+            if option == '10':
+                out=io.StringIO()
+                with redirect_stdout(out):
+                    main(argv)
+                mode=choose('K3s 在线配置授权',[('back','返回主菜单（仅检查）'),('repair','启用 / 修复授权（需再次确认）')],header=out.getvalue())
+                if mode=='repair':
+                    main(argv+['--apply'])
+                    feedback='授权操作结束，请在 Portal 核对在线配置连接。'
+                else:
+                    feedback='已完成只读授权检查，未写入集群。'
+                selected=options.index(('10','启用 / 修复 K3s 在线配置授权'))
+                if sys.stdin.isatty():
+                    input('按 Enter 返回菜单…')
+                continue
             if option == '2': argv.append('--wizard')
             if option in ('4','6'): argv.append('--apply')
             if option == '4' and choose('由脚本在已核实的本机节点准备数据目录？',[('no','不创建'),('yes','创建新的专用目录')])=='yes':
@@ -1509,20 +1563,28 @@ def main(argv=None):
             fail('工作负载不是预期单实例分析站或 ConfigMap 引用不一致')
         if spec.get('serviceAccountName','default') not in ('default','',name+'-config-access'):
             fail('已配置其他 ServiceAccount，请人工核对，拒绝覆盖')
+        rbac_ok,template_ok,pod_ready=config_access_status(context,ns,name,p['owner'],sts)
+        if rbac_ok and template_ok:
+            print('声明授权与模板已正确，无需重复修改。'+('请到 Portal 检查连接。' if pod_ready else '请等待当前 Pod 就绪；不强制删除 Pod。'))
+            return
         desired=config_access_spec(name)
         patch={'metadata':{'resourceVersion':sts['metadata']['resourceVersion']},'spec':{'template':{'spec':desired}}}
         objects=json.dumps({'apiVersion':'v1','kind':'List','items':config_access_resources(ns,name,p['owner'])})
         if not a.apply:
-            print('预览：仅补充专用 ServiceAccount/Role/RoleBinding 和本 StatefulSet Pod 模板；不会覆盖 ConfigMap/Secret/镜像。加 --apply 后将滚动重建分析站。')
+            print('预览：仅补充专用 ServiceAccount/Role/RoleBinding 和本 StatefulSet Pod 模板；不会覆盖 ConfigMap/Secret/镜像。'+('模板变更将滚动重建。' if not template_ok else '仅修复 RBAC，无需修改 Pod 模板。'))
             return
-        print('请先暂停分析站同步，等待账单、备份及维护任务结束；本操作会正常重建分析站。')
+        print('请先暂停分析站同步，等待账单、备份及维护任务结束。'+('本操作会正常重建分析站。' if not template_ok else '本次仅修复 RBAC。'))
         if ask('输入 CONFIG-ACCESS 确认')!='CONFIG-ACCESS': fail('确认不匹配，未写入集群')
         flags=('apply','--server-side','--field-manager=analytics-site-config-access','--request-timeout=30s')
-        run(context,ns,*flags,'--dry-run=server','-f','-',stdin=objects,description='检查专用授权')
-        run(context,ns,'patch','statefulset',name,'--type=strategic','--patch',json.dumps(patch),'--dry-run=server','--request-timeout=30s',description='检查 Pod 授权模板')
-        print(run(context,ns,*flags,'-f','-',stdin=objects,description='提交专用授权'),end='')
-        print(run(context,ns,'patch','statefulset',name,'--type=strategic','--patch',json.dumps(patch),'--request-timeout=30s',description='提交 Pod 授权模板'),end='')
-        print('授权已提交；等待 StatefulSet 正常滚动重建，再在 Portal 系统设置核对连接。')
+        if not rbac_ok:
+            run(context,ns,*flags,'--dry-run=server','-f','-',stdin=objects,description='检查专用授权')
+        if not template_ok:
+            run(context,ns,'patch','statefulset',name,'--type=strategic','--patch',json.dumps(patch),'--dry-run=server','--request-timeout=30s',description='检查 Pod 授权模板')
+        if not rbac_ok:
+            print(run(context,ns,*flags,'-f','-',stdin=objects,description='提交专用授权'),end='')
+        if not template_ok:
+            print(run(context,ns,'patch','statefulset',name,'--type=strategic','--patch',json.dumps(patch),'--request-timeout=30s',description='提交 Pod 授权模板'),end='')
+        print('授权已提交；'+('等待 StatefulSet 正常滚动重建，再' if not template_ok else '无需重复重建，')+'在 Portal 系统设置核对连接。')
         return
     if a.action=='status':
         print(f'分析站镜像版本（本地配置）：{image_version(v["image"])}')

@@ -127,6 +127,42 @@ class InstallationTest(unittest.TestCase):
             with self.assertRaises(helpers['ConfigError']):
                 check(bad, live)
 
+    def test_config_access_menu_checks_before_apply(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        menu=helpers['interactive']; env=menu.__globals__
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory); (path/'profile.json').touch()
+            calls=[]; replies=iter(('10','back','10','repair','0'))
+            def choose(title,options,default=0,header=''):
+                if title.startswith('K3s 在线'):
+                    self.assertIn('授权检查',header)
+                return next(replies)
+            def action(argv):
+                calls.append(argv)
+                print('授权检查')
+            env['choose']=choose
+            env['restore_menu_target']=lambda:('fixture','newapi-master',path)
+            env['show_menu_status']=lambda target: None
+            env['main']=action
+            menu()
+        self.assertEqual([a[0] for a in calls],['config-access','config-access','config-access'])
+        self.assertTrue(all('--apply' not in a for a in calls[:2]))
+        self.assertIn('--apply',calls[2])
+
+    def test_config_access_status_checks_template_and_exact_rbac(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        fn=helpers['config_access_status']; env=fn.__globals__
+        ns,name,owner='fixture','app','owner'
+        desired=helpers['config_access_spec'](name)
+        objects=dict(zip(('serviceaccount','role','rolebinding'),helpers['config_access_resources'](ns,name,owner)))
+        objects['pod']={'spec':desired,'status':{'conditions':[{'type':'Ready','status':'True'}]}}
+        env['get']=lambda context,namespace,kind,item,missing=False:objects.get(kind)
+        sts={'spec':{'template':{'spec':desired}}}
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(fn('ctx',ns,name,owner,sts),(True,True,True))
+            objects['role']['rules'].append({'resources':['secrets'],'verbs':['get']})
+            self.assertEqual(fn('ctx',ns,name,owner,sts),(False,True,True))
+
     def test_config_access_is_name_scoped(self):
         helpers=runpy.run_path(str(BASE/'install.py'))
         items=helpers['config_access_resources']('test-ns','custom-app','fixture-owner')
