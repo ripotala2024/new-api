@@ -99,6 +99,7 @@ func RankBenchCLI(parent context.Context,args []string,out io.Writer)error{
  data:=fs.String("data-dir","","fixed snapshot root (read-only mount recommended)")
  scratch:=fs.String("scratch-dir","","separate writable work directory")
  snapshotID:=fs.String("snapshot","latest","snapshot ID or latest")
+ previousID:=fs.String("previous-snapshot","","compare old/new same-day snapshots in one process, with exact reference checks")
  preset:=fs.String("preset","30d","today|yesterday|7d|30d|60d|custom")
  from:=fs.Int64("start",0,"custom start Unix seconds")
  to:=fs.Int64("end-exclusive",0,"custom exclusive end Unix seconds")
@@ -132,6 +133,11 @@ func RankBenchCLI(parent context.Context,args []string,out io.Writer)error{
  q,e=Resolve(m,q);if e!=nil{return e}
  if q.Start<m.CoverageStart{q.Start=m.CoverageStart};if q.End>m.DataAsOf{q.End=m.DataAsOf}
  if q.Start>=q.End{return errors.New("benchmark window outside snapshot coverage")}
+ if *previousID!=""{
+  if *algorithm!="compare"{return errors.New("incremental benchmark requires compare algorithm")}
+  previous,e:=s.Version(*previousID);if e!=nil{return e}
+  return runIncrementalBench(parent,s,previous,m,q,scratchPath,budget,*forced,*limit,*timeout,out)
+ }
  reports:=[]rankBenchResult{}
  run:=func(algo,op string,work func(context.Context,*rankBenchResult)error)error{
   dir,e:=os.MkdirTemp(scratchPath,"analytics-rank-bench-");if e!=nil{return e};defer os.RemoveAll(dir)

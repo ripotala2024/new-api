@@ -31,10 +31,13 @@ type rankPrefixCache struct{
 func rankDeltaPrefixKey(m Manifest,q Query,chunks []rankInputChunk,dims []string,scope rankScope,buckets int)string{
  midnight:=todayStart(time.Unix(q.End,0))
  if q.Start!=todayStart(time.Unix(q.Start,0))||q.Start>=midnight||q.End<=midnight{return ""}
+ facts,valid:=map[string]bool{},map[string]bool{}
+ left,right:=day(q.Start),day(midnight)
  for _,f:=range m.Files{
-  k,d,ok:=pathKindDay(f.Path)
-  if ok&&k=="common"&&d>=day(q.Start)&&d<day(midnight)&&!hasCurrentDerivedDay(m,"rank-state",d){return ""}
+  k,d,ok:=pathKindDay(f.Path);if !ok||d<left||d>=right{continue}
+  if k=="common"{facts[d]=true}else if k=="rank-state"{current:=currentDerivedFile(k,f.Path);if old,seen:=valid[d];seen{valid[d]=old&&current}else{valid[d]=current}}
  }
+ for d:=range facts{if !valid[d]{return ""}}
  stable:=[]string{}
  for _,c:=range chunks{if c.fingerprint!=""{stable=append(stable,c.fingerprint)}}
  if len(stable)==0{return ""}

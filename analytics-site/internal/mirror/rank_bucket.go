@@ -133,7 +133,9 @@ func(s *Store) buildRankScopedResults(ctx context.Context,db *sql.DB,m Manifest,
   reportQueryPhase(ctx,"rank_partition",0,len(chunks))
   totalMB,e:=effectiveSpillWithReserve(s.workRoot(),s.Budget().SpillMB,s.reservedSpillMB);if e!=nil{return e}
   total:=int64(totalMB)*1000000
-  if s.overviewIndex!=nil{total-=s.overviewIndex.file.size;totalMB=int(total/1000000);if totalMB<256{return errRankScratch}}
+  if s.overviewIndex!=nil{
+   if total-s.overviewIndex.file.size<256000000{if e=s.clearOverviewIndex();e!=nil{return e}}else{total-=s.overviewIndex.file.size;totalMB=int(total/1000000)}
+  }
   // Reserve bounded space for prefix aggregate cache from the same
   // spill/staging allowance. Eligibility requires stable complete history.
   prefixKey:=rankDeltaPrefixKey(m,q,chunks,dims,scope,buckets)
