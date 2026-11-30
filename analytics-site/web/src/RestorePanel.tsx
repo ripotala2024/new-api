@@ -78,7 +78,33 @@ export default function RestorePanel({status,target,api,post,reload,reportError,
    <label className="flex gap-2 text-sm"><input type="checkbox" checked={ack} onChange={e=>setAck(e.target.checked)}/>已暂停普通同步，并确认有足够磁盘空间及分析站维护窗口。</label>
    {target==='s3'&&<div className="space-y-3">
     <div className="flex flex-wrap justify-between items-center gap-2"><b className="text-sm">COS / OSS / S3 云端备份</b><Btn disabled={busy} onClick={()=>loadCloud()}>连接测试 / 刷新列表</Btn></div>
-    <div className="overflow-auto"><table><thead><tr><th>对象 / 快照</th><th>对象修改时间</th><th>大小</th><th>操作</th></tr></thead><tbody>{objects.map(o=><tr key={o.key}><td className="max-w-[320px] break-all text-xs" title={o.key}>{o.snapshot_id}<br/>{o.key}</td><td>{o.modified||'—'}</td><td>{formatBytes(o.bytes)}{o.format==='objects'&&<div className="text-xs text-muted">对象清单大小（非整库）</div>}</td><td><Btn disabled={!available} onClick={()=>restoreCloud(o.key)}>恢复至暂存目录</Btn></td></tr>)}</tbody></table></div>
+    {objects.length>0&&<ul aria-label="云端备份列表" className="divide-y divide-line rounded-lg border border-line">
+     {objects.map(o=>{
+      const filename=o.key.split('/').pop()||o.key
+      const modified=Date.parse(o.modified)
+      return <li key={o.key} className="min-w-0 space-y-2 p-3">
+       <div className="grid min-w-0 items-start gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_10rem_7rem_auto]">
+        <div className="min-w-0">
+         <div className="truncate font-mono text-xs text-muted" title={o.snapshot_id}>{o.snapshot_id}</div>
+         <div className="mt-1 truncate text-sm font-medium" title={filename}>{filename}</div>
+        </div>
+        <div className="min-w-0">
+         <div className="text-xs text-muted">对象修改时间</div>
+         <time className="mt-1 block break-all text-sm tabular-nums" dateTime={o.modified||undefined} title={o.modified}>{Number.isFinite(modified)?timestamp(modified/1000):o.modified||'—'}</time>
+        </div>
+        <div className="text-sm">
+         <div className="text-xs text-muted">{o.format==='objects'?'清单大小（非整库）':'归档大小'}</div>
+         <div className="mt-1 tabular-nums">{formatBytes(o.bytes)}</div>
+        </div>
+        <div className="lg:justify-self-end"><Btn disabled={!available} onClick={()=>restoreCloud(o.key)}>恢复至暂存目录</Btn></div>
+       </div>
+       <details className="text-xs text-muted">
+        <summary className="w-fit cursor-pointer">查看完整 OSS / S3 路径</summary>
+        <code className="mt-2 block select-all break-all rounded bg-slate-50 p-2">{o.key}</code>
+       </details>
+      </li>
+     })}
+    </ul>}
     {!objects.length&&<p className="text-xs text-muted">点击刷新读取当前 Bucket / Prefix（不依赖本机备份记录）。实际数据截止时间以恢复后的清单为准。</p>}
     {marker&&<Btn disabled={busy} onClick={()=>loadCloud(true)}>加载下一页</Btn>}
    </div>}

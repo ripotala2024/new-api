@@ -132,13 +132,91 @@ function Overview({stats,openError}:any){
  if(!stats)return <Empty text="选择时间范围后查询统计数据"/>
  return <div className="space-y-4"><div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6"><Metric label="消耗金额（人民币）" value={quotaCny(stats.quota,currency)} accent/><Metric label="请求总数" value={pretty(stats.total)} small="按请求身份去重"/><Metric label="成功次数" value={pretty(stats.success_count)}/><Metric label="失败请求" value={pretty(stats.failed_count)}/><Metric label="输入 Token" value={compact(stats.prompt_tokens)}/><Metric label="输出 Token" value={compact(stats.completion_tokens)}/><Metric label="缓存命中" value={compact(stats.cache_tokens)}/><Metric label="缓存创建" value={compact(stats.cache_creation_tokens)}/><Metric label="综合缓存命中率" value={stats.cache_hit_rate==null?'—':(Number(stats.cache_hit_rate)*100).toFixed(2)+'%'} small={Number(stats.cache_usage_unknown_rows)>0?'存在无法确认协议或用量的消费记录':'按实际总输入加权'}/><Metric label="OpenAI 命中率" value={stats.openai_cache_hit_rate==null?'—':(Number(stats.openai_cache_hit_rate)*100).toFixed(2)+'%'} small="缓存读取 / 输入 Token"/><Metric label="Claude 命中率" value={stats.anthropic_cache_hit_rate==null?'—':(Number(stats.anthropic_cache_hit_rate)*100).toFixed(2)+'%'} small="缓存读取 / (非缓存输入 + 读取 + 创建)"/><Metric label="RPM" value={pretty(stats.rpm)} small="截至快照最近60秒"/><Metric label="TPM" value={compact(stats.tpm)} small="截至快照最近60秒"/><Metric label="流异常" value={pretty(stats.stream_error_count)}/><Metric label="其他日志" value={pretty(stats.unknown_count)}/></div><div className="grid gap-4 xl:grid-cols-2"><Panel title="请求用时 · 秒"><div className="p-5"><div className="grid grid-cols-3 sm:grid-cols-6 gap-3">{['avg','min','max','p50','p95','p99'].map(k=><div key={k}><div className="text-xs text-muted">{k.toUpperCase()}</div><div className="num mt-1 text-lg font-semibold">{pretty(stats['use_time_'+k])}</div></div>)}</div><Histogram data={stats.use_time_hist} labels={['<1','1–2','2–4','4–8','8–16','16–32','32–64','≥64']}/></div></Panel><Panel title="首字延迟 · 毫秒"><div className="p-5"><div className="grid grid-cols-3 sm:grid-cols-6 gap-3">{['avg','min','max','p50','p95','p99'].map(k=><div key={k}><div className="text-xs text-muted">{k.toUpperCase()}</div><div className="num mt-1 text-lg font-semibold">{pretty(stats['frt_'+k])}</div></div>)}</div><Histogram data={stats.frt_hist} labels={['<100','100','200','500','1k','2k','5k','≥10k']}/></div></Panel></div><Panel title="错误码分布" extra={<Btn onClick={()=>openError('stream_error')}>流异常下钻</Btn>}><div className="p-4 space-y-3">{(stats.error_codes||[]).length?(stats.error_codes||[]).map((r:Obj)=><button key={r.code} className="flex w-full items-center gap-3 rounded-lg border border-line px-4 py-3 text-left hover:bg-slate-50" onClick={()=>openError(String(r.code))}><span className="w-20 font-semibold">HTTP {r.code}</span><span className="flex-1 h-2.5 rounded-full bg-slate-100"><span className="block h-full rounded-full bg-amber-500" style={{width:100*Number(r.count)/Math.max(1,...stats.error_codes.map((x:Obj)=>Number(x.count)))+'%'}}/></span><span className="num">{pretty(r.count)}</span><Icon name="chevron" size={15}/></button>):<Empty text="当前窗口无错误码统计"/>}</div></Panel><p className="text-xs text-muted">统计卡片按现有日志统计规则保留独立过滤口径；Request ID / IP 等明细条件不会自动改变访问统计。逐字段对账尚待完成。</p></div>
 }
+function PageTabs<Key extends string>({id,label,tabs,value,onChange}:{id:string;label:string;tabs:readonly (readonly [Key,string])[];value:Key;onChange:(key:Key)=>void}){
+ return <div role="tablist" aria-label={label} className="flex flex-wrap gap-1 rounded-lg border border-line bg-white p-1">
+  {tabs.map(([key,text],index)=><button key={key} type="button" role="tab" id={`${id}-tab-${key}`} aria-controls={`${id}-panel-${key}`} aria-selected={value===key} tabIndex={value===key?0:-1} className={'rounded-md px-4 py-2.5 text-sm font-medium '+(value===key?'bg-accent text-white':'text-muted hover:bg-slate-50')} onClick={()=>onChange(key)} onKeyDown={e=>{
+   const count=tabs.length
+   const next=e.key==='ArrowRight'?(index+1)%count:e.key==='ArrowLeft'?(index+count-1)%count:e.key==='Home'?0:e.key==='End'?count-1:null
+   if(next===null)return
+   e.preventDefault()
+   const nextKey=tabs[next][0]
+   onChange(nextKey)
+   document.getElementById(`${id}-tab-${nextKey}`)?.focus()
+  }}>{text}</button>)}
+ </div>
+}
+const syncTabs=[['overview','同步概况'],['import','历史导入'],['source','数据源与水位'],['resources','资源与 I/O'],['history','同步记录']] as const
+const syncKinds=['common','login','drawing','task'] as const
 function Ops({status,reload,reportError,toast}:any){
  const sync=status?.sync||{},snap=status?.snapshot||{},settings=status?.settings||{}
+ const [tab,setTab]=useState<(typeof syncTabs)[number][0]>('overview')
  const [busy,setBusy]=useState(false),[runs,setRuns]=useState<Obj[]>([])
+ const [runsError,setRunsError]=useState(false),[runsLoading,setRunsLoading]=useState(false),[runsRefresh,setRunsRefresh]=useState(0)
  const bulkActive=['running','stopping'].includes(sync.bulk_import?.state)
- useEffect(()=>{api('/sync/runs').then(setRuns).catch(()=>{})},[sync.last_finished])
+ const syncState=bulkActive?(sync.bulk_import.catchup?'快速追平中':'历史导入中'):sync.running?'同步中':sync.paused?'已暂停':sync.last_error?'异常':'待命'
+ useEffect(()=>{
+  if(tab!=='history')return
+  const controller=new AbortController()
+  setRunsLoading(true);setRunsError(false)
+  api('/sync/runs',{signal:controller.signal}).then(next=>{if(!controller.signal.aborted)setRuns(next)}).catch(()=>{if(!controller.signal.aborted)setRunsError(true)}).finally(()=>{if(!controller.signal.aborted)setRunsLoading(false)})
+  return()=>controller.abort()
+ },[tab,sync.last_finished,runsRefresh])
  async function act(action:string){setBusy(true);try{await post('/admin/sync',{action});await reload();toast('操作已提交')}catch(e:any){reportError(e.message)}finally{setBusy(false)}}
- return <div className="space-y-4"><div className="grid gap-3 sm:grid-cols-3"><Metric label="数据同步状态" value={bulkActive?'批量导入中':sync.running?'刷新中':sync.paused?'已暂停':sync.last_error?'异常':'待命'}/><Metric label="最近一轮读取行数" value={pretty(sync.rows)}/><Metric label="数据延迟" value={status?.lag_seconds>=0?pretty(status.lag_seconds):'—'} unit="秒"/></div><Panel title="同步控制" extra={<div className="flex flex-wrap gap-2"><Btn icon="refresh" primary disabled={busy||sync.running||sync.paused||status?.mode!=='mirror'} onClick={()=>act('trigger')}>立即同步</Btn><Btn disabled={busy||bulkActive||status?.mode!=='mirror'} onClick={()=>act(sync.paused?'resume':'pause')}>{sync.paused?'恢复同步':'暂停同步'}</Btn></div>}><div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-4">{[['数据源模式',status?.mode==='mirror'?'单 PG 只读':'合成演示'],['上轮开始',date(sync.last_started)],['上轮结束',date(sync.last_finished)],['同步周期',pretty(settings.SyncIntervalSeconds)+' s'],['修正窗口',pretty(settings.CorrectionSeconds)+' s'],['数据截至',date(snap.data_as_of)],['历史回扫范围',pretty(status?.history_days)+' 天'],['Redis',status?.redis_ok?'可用':'异常']].map(([k,v])=><div key={k}><div className="text-xs text-muted">{k}</div><div className="mt-1 font-medium break-all">{v}</div></div>)}</div>{sync.last_error&&<div className="m-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-700 break-all">{sync.last_error}</div>}</Panel><BulkImportPanel status={status} reload={reload} api={api} post={post} reportError={reportError} toast={toast} Modal={Modal} Btn={Btn} Badge={Badge}/><Panel title="数据源表检查"><div className="p-4 grid grid-cols-2 sm:grid-cols-3 gap-3">{['common','login','drawing','task','channels','users'].map(k=><div key={k} className="flex items-center justify-between rounded-lg border border-line p-3"><span>{catName[k]||k}</span><Badge tone={sync.inventory?.[k]===true?'good':sync.inventory?.[k]===false?'bad':'neutral'}>{sync.inventory?.[k]===true?'通过':sync.inventory?.[k]===false?'缺失':'待检查'}</Badge></div>)}</div></Panel><Panel title="各数据集同步水位"><div className="overflow-auto"><table><thead><tr><th>分类</th><th>新增水位（原始时间戳）</th><th>源 ID</th><th>修正游标</th><th>修正截止</th><th>历史回扫</th><th>已覆盖至</th></tr></thead><tbody>{['common','login','drawing','task'].map(k=>{const p=snap.progress?.[k]||{};return <tr key={k}><td>{catName[k]}</td><td className="num">{pretty(p.new?.stamp)}</td><td>{pretty(p.new?.id)}</td><td>{k==='task'?<><span>{date(p.repair?.stamp)}</span><div className="text-[10px] text-muted">updated_at · ID {pretty(p.repair?.id)}</div></>:pretty(p.repair?.stamp)}</td><td>{pretty(p.repair_end)}</td><td>{date(p.history_checked_at)}</td><td>{date(p.as_of)}</td></tr>})}</tbody></table></div></Panel><Panel title="资源与缓存"><ResourceDiagnostics status={status}/></Panel><Panel title="容器实际 I/O（按块设备）"><div className="p-4"><div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm"><div>CPU 限额<br/><b>{formatCPUQuota(status?.resource?.sample?.cpu_max)}</b></div><div>内存限制<br/><b>{formatBytes(status?.resource?.sample?.memory_max,true)}</b></div><div>内存当前<br/><b>{formatBytes(status?.resource?.sample?.memory_current)}</b></div><div>峰值<br/><b>{formatBytes(status?.resource?.sample?.memory_peak)}</b></div></div><div className="mt-4 overflow-auto"><table><thead><tr><th>设备</th><th>读取 MB/s</th><th>写入 MB/s</th><th>IOPS（合计）</th></tr></thead><tbody>{Object.entries(status?.resource?.rates||{}).map(([device,v]:any)=><tr key={device}><td>{device}</td><td>{(v.read_bytes_per_sec/1e6).toFixed(3)}</td><td>{(v.write_bytes_per_sec/1e6).toFixed(3)}</td><td>{v.combined_iops.toFixed(1)}</td></tr>)}</tbody></table></div><pre className="mt-3 whitespace-pre-wrap text-xs text-muted">{status?.resource?.sample?.io_max||'未发现宿主硬限速配置'}</pre><p className="mt-2 text-xs text-muted">按 cgroup 设备统计整个容器 I/O，设备映射和硬限速需现场验证。</p></div></Panel><Panel title="最近同步记录（最多100轮）"><div className="overflow-auto"><table><thead><tr><th>开始</th><th>结束</th><th>类型</th><th>读取行数</th><th>结果</th><th>快照</th><th>错误</th></tr></thead><tbody>{runs.map((v,i)=><tr key={i}><td>{date(v.started)}</td><td>{date(v.finished)}</td><td>{v.kind==='bulk'?'历史批量':'普通同步'}</td><td>{pretty(v.rows)}</td><td><Badge tone={v.result==='success'?'good':v.result==='stopped'?'warn':'bad'}>{v.result==='success'?'成功':v.result==='stopped'?'已停止':'失败'}</Badge></td><td className="text-xs font-mono">{v.snapshot_id}</td><td className="max-w-xs truncate">{v.error||'—'}</td></tr>)}</tbody></table>{!runs.length&&<Empty text="暂无同步记录"/>}</div></Panel></div>
+ return <div className="space-y-4">
+  <Panel title="同步控制" extra={<div className="flex flex-wrap items-center gap-2">
+   <Badge tone={bulkActive||sync.paused||sync.running?'warn':sync.last_error?'bad':'neutral'}>{syncState}</Badge>
+   <Btn icon="refresh" primary disabled={busy||sync.running||sync.paused||status?.mode!=='mirror'} onClick={()=>act('trigger')}>立即同步</Btn>
+   <Btn disabled={busy||bulkActive||status?.mode!=='mirror'} onClick={()=>act(sync.paused?'resume':'pause')}>{sync.paused?'恢复同步':'暂停同步'}</Btn>
+  </div>}>
+   {sync.last_error&&<p className="break-all px-5 py-3 text-sm text-rose-700">上次同步错误：{sync.last_error}</p>}
+  </Panel>
+  <PageTabs id="sync" label="数据源与同步" tabs={syncTabs} value={tab} onChange={setTab}/>
+  <div role="tabpanel" id="sync-panel-overview" aria-labelledby="sync-tab-overview" hidden={tab!=='overview'}>
+   <Panel title="同步概况">
+    <dl className="grid grid-cols-2 gap-4 p-5 xl:grid-cols-4">{[
+     ['数据截至',date(snap.data_as_of)],['数据延迟',status?.lag_seconds>=0?pretty(status.lag_seconds)+' 秒':'—'],['最近一轮读取行数',pretty(sync.rows)],['数据源模式',status?.mode==='mirror'?'单 PG 只读':'合成演示'],
+     ['上轮开始',date(sync.last_started)],['上轮结束',date(sync.last_finished)],['同步周期',pretty(settings.SyncIntervalSeconds)+' 秒'],['修正窗口',pretty(settings.CorrectionSeconds)+' 秒'],['历史回扫范围',pretty(status?.history_days)+' 天'],['Redis',status?.redis_ok?'可用':'异常']
+    ].map(([label,value])=><div key={label} className="min-w-0"><dt className="text-xs text-muted">{label}</dt><dd className="mt-1 break-words font-medium tabular-nums">{value}</dd></div>)}</dl>
+   </Panel>
+  </div>
+  <div role="tabpanel" id="sync-panel-import" aria-labelledby="sync-tab-import" hidden={tab!=='import'}>
+   <BulkImportPanel status={status} reload={reload} api={api} post={post} reportError={reportError} toast={toast} Modal={Modal} Btn={Btn} Badge={Badge}/>
+  </div>
+  <div role="tabpanel" id="sync-panel-source" aria-labelledby="sync-tab-source" hidden={tab!=='source'} className="space-y-4">
+   <Panel title="数据源表检查">
+    <div className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3">{[...syncKinds,'channels','users'].map(key=>{
+     const checked=sync.inventory?.[key]
+     return <div key={key} className="flex items-center justify-between gap-2 rounded-lg border border-line p-3 text-sm"><span>{catName[key]||(key==='channels'?'渠道表':'用户表')}</span><Badge tone={checked===true?'good':checked===false?'bad':'neutral'}>{checked===true?'通过':checked===false?'缺失':'待检查'}</Badge></div>
+    })}</div>
+   </Panel>
+   <Panel title="各数据集同步水位">
+    <div className="overflow-x-auto"><table><thead><tr><th>分类</th><th>新增水位（原始时间戳）</th><th>源 ID</th><th>修正游标</th><th>修正截止</th><th>历史回扫</th><th>已覆盖至</th></tr></thead><tbody>{syncKinds.map(key=>{
+     const p=snap.progress?.[key]||{}
+     return <tr key={key}><td>{catName[key]}</td><td className="num">{pretty(p.new?.stamp)}</td><td>{pretty(p.new?.id)}</td><td>{key==='task'?<><span>{date(p.repair?.stamp)}</span><div className="text-[10px] text-muted">updated_at · ID {pretty(p.repair?.id)}</div></>:pretty(p.repair?.stamp)}</td><td>{pretty(p.repair_end)}</td><td>{date(p.history_checked_at)}</td><td>{date(p.as_of)}</td></tr>
+    })}</tbody></table></div>
+   </Panel>
+  </div>
+  <div role="tabpanel" id="sync-panel-resources" aria-labelledby="sync-tab-resources" hidden={tab!=='resources'} className="space-y-4">
+   <Panel title="容器实际 I/O（按块设备）">
+    <div className="p-4"><dl className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">{[
+     ['CPU 限额',formatCPUQuota(status?.resource?.sample?.cpu_max)],['内存限制',formatBytes(status?.resource?.sample?.memory_max,true)],['内存当前',formatBytes(status?.resource?.sample?.memory_current)],['内存峰值',formatBytes(status?.resource?.sample?.memory_peak)]
+    ].map(([label,value])=><div key={label}><dt>{label}</dt><dd className="font-semibold">{value}</dd></div>)}</dl>
+     <div className="mt-4 overflow-x-auto"><table><thead><tr><th>设备</th><th>读取 MB/s</th><th>写入 MB/s</th><th>IOPS（合计）</th></tr></thead><tbody>{Object.entries(status?.resource?.rates||{}).map(([device,v]:any)=><tr key={device}><td>{device}</td><td>{(v.read_bytes_per_sec/1e6).toFixed(3)}</td><td>{(v.write_bytes_per_sec/1e6).toFixed(3)}</td><td>{v.combined_iops.toFixed(1)}</td></tr>)}</tbody></table></div>
+     <pre className="mt-3 whitespace-pre-wrap break-all text-xs text-muted">{status?.resource?.sample?.io_max||'未发现宿主硬限速配置'}</pre>
+     <p className="mt-2 text-xs text-muted">按 cgroup 设备统计整个容器 I/O，设备映射和硬限速需现场验证。</p>
+    </div>
+   </Panel>
+   <Panel title="资源与缓存"><ResourceDiagnostics status={status}/></Panel>
+  </div>
+  <div role="tabpanel" id="sync-panel-history" aria-labelledby="sync-tab-history" hidden={tab!=='history'}>
+   <Panel title="最近同步记录（最多 100 轮）" extra={<Btn icon="refresh" disabled={runsLoading} onClick={()=>setRunsRefresh(n=>n+1)}>刷新记录</Btn>}>
+    {runsError&&<p role="alert" className="px-5 py-3 text-sm text-rose-700">读取同步记录失败，请刷新重试。{runs.length>0?'下方保留上次读取的记录。':''}</p>}
+    {!runs.length?(runsLoading?<p role="status" className="p-5 text-sm text-muted">正在读取同步记录…</p>:!runsError&&<Empty text="暂无同步记录"/>):<div className="overflow-x-auto"><table><thead><tr><th>开始</th><th>结束</th><th>类型</th><th>读取行数</th><th>结果</th><th>快照</th><th>错误</th></tr></thead><tbody>{runs.map((v,i)=><tr key={i}>
+     <td>{date(v.started)}</td><td>{date(v.finished)}</td><td>{v.kind==='bulk'?'历史批量':'普通同步'}</td><td>{pretty(v.rows)}</td><td><Badge tone={v.result==='success'?'good':v.result==='stopped'?'warn':'bad'}>{v.result==='success'?'成功':v.result==='stopped'?'已停止':'失败'}</Badge></td><td className="font-mono text-xs">{v.snapshot_id}</td><td className="max-w-xs truncate" title={v.error}>{v.error||'—'}</td>
+    </tr>)}</tbody></table></div>}
+   </Panel>
+  </div>
+ </div>
 }
 function Snapshots({status,reload,reportError,toast}:any){
  const [rows,setRows]=useState<Obj[]>([]),[busy,setBusy]=useState(false)
@@ -148,7 +226,9 @@ function Snapshots({status,reload,reportError,toast}:any){
  async function rollback(r:Obj){if(!window.confirm('确认发布一个引用此旧版本的回退快照？同步水位也将回退，原文件不会被删除。'))return;setBusy(true);try{await post('/admin/rollback',{target:r.snapshot_id,expected:status.snapshot.snapshot_id});await reload();await load();toast('已发布回退版本')}catch(e:any){reportError(e.message)}finally{setBusy(false)}}
  return <div className="space-y-4"><Panel title="当前快照" extra={<Btn icon="check" onClick={verify} disabled={busy||!status?.snapshot?.snapshot_id}>校验快照</Btn>}><div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-3">{[['快照 ID',status?.snapshot?.snapshot_id],['数据截至',date(status?.snapshot?.data_as_of)],['生成时间',date(status?.snapshot?.generated_at)],['覆盖起点',date(status?.snapshot?.coverage_start)],['物理文件数',pretty(status?.snapshot?.files)],['物理事件行数（含版本）',pretty(status?.snapshot?.physical_rows)]].map(([k,v])=><div key={k}><div className="text-xs text-muted">{k}</div><div className="mt-1 font-medium break-all">{v||'—'}</div></div>)}</div></Panel><Panel title="近期版本" extra={<Btn icon="refresh" onClick={load}>刷新</Btn>}><div className="overflow-auto"><table><thead><tr><th>Snapshot</th><th>数据截至</th><th>生成时间</th><th>文件</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows.map(r=><tr key={r.snapshot_id}><td className="font-mono text-xs">{r.snapshot_id}</td><td>{date(r.data_as_of)}</td><td>{date(r.generated_at)}</td><td>{r.files}</td><td><Badge tone={r.snapshot_id===status?.snapshot?.snapshot_id?'good':'neutral'}>{r.snapshot_id===status?.snapshot?.snapshot_id?'当前':'旧版本'}</Badge></td><td><Btn disabled={busy||r.snapshot_id===status?.snapshot?.snapshot_id||!status?.sync?.paused||status?.sync?.running} onClick={()=>rollback(r)}>回退</Btn></td></tr>)}</tbody></table>{!rows.length&&<Empty/>}</div></Panel><Panel title="重建与历史保留"><div className="p-5 text-sm leading-7 text-muted">分析站默认保留所有已发布文件，不自动删除历史数据。完整源重建请使用新数据卷和相同只读镜像源重新同步；不覆盖当前数据卷。生产归档、GC、授权删除和重建切换仍需在镜像验证后完善。</div></Panel></div>
 }
+const backupTabs=[['create','创建备份'],['restore','恢复数据'],['verify','归档校验'],['history','备份记录']] as const
 function Backups({status,reload,reportError,toast}:any){
+ const [tab,setTab]=useState<(typeof backupTabs)[number][0]>('create')
  const [records,setRecords]=useState<Obj[]>([]),[target,setTarget]=useState('none'),[file,setFile]=useState<File|null>(null),[checking,setChecking]=useState(false),[manifest,setManifest]=useState<Obj|null>(null),[backupFormat,setBackupFormat]=useState('archive')
  async function load(){try{const v=await api('/backups');setRecords(v.records||[]);setTarget(v.target||'none')}catch(e:any){reportError(e.message)}}
  useEffect(()=>{load()},[status?.backup?.last?.backup_id])
@@ -169,6 +249,8 @@ function Backups({status,reload,reportError,toast}:any){
   finally{setChecking(false)}
  }
  return <div className="space-y-4">
+  <PageTabs id="backup" label="备份管理" tabs={backupTabs} value={tab} onChange={setTab}/>
+  <div role="tabpanel" id="backup-panel-create" aria-labelledby="backup-tab-create" hidden={tab!=='create'} className="min-w-0 space-y-4">
   <Panel title="备份出口" extra={<Badge tone={target==='none'?'warn':'good'}>{target==='none'?'未配置':target==='local'?'本地目录':'S3 兼容存储'}</Badge>}>
    <div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-4">
     {[
@@ -184,6 +266,11 @@ function Backups({status,reload,reportError,toast}:any){
    </div>
   </Panel>
   <BackupTaskPanel controller={taskController} currentSnapshot={status?.snapshot?.snapshot_id} disabled={checking} Panel={Panel} Btn={Btn} Badge={Badge}/>
+  </div>
+  <div role="tabpanel" id="backup-panel-restore" aria-labelledby="backup-tab-restore" hidden={tab!=='restore'} className="min-w-0">
+   <RestorePanel status={status} target={target} api={api} post={post} reload={reload} reportError={reportError} toast={toast} Panel={Panel} Btn={Btn} Badge={Badge} Modal={Modal}/>
+  </div>
+  <div role="tabpanel" id="backup-panel-verify" aria-labelledby="backup-tab-verify" hidden={tab!=='verify'} className="min-w-0">
   <Panel title="导入归档 / 安全校验" extra={<Badge tone={manifest?'good':'neutral'}>{manifest?'归档与原清单一致':'待校验'}</Badge>}>
    <div className="space-y-4 p-5">
     <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">直接流式校验归档内容、SHA-256、CURRENT 和原快照清单，不在数据卷暂存上传文件。校验一致不等于恢复验收通过；仍需在新的空目录中执行解压、快照及来源校验，再切换挂载。</div>
@@ -203,10 +290,12 @@ function Backups({status,reload,reportError,toast}:any){
     <p className="text-xs leading-6 text-muted">命令行恢复示例：<code className="rounded bg-slate-100 px-1.5 py-0.5">analytics-site backup verify --archive &lt;归档&gt;</code>。当前页面不提供覆盖式恢复，避免误操作在线数据目录。</p>
    </div>
   </Panel>
-  <RestorePanel status={status} target={target} api={api} post={post} reload={reload} reportError={reportError} toast={toast} Panel={Panel} Btn={Btn} Badge={Badge} Modal={Modal}/>
+  </div>
+  <div role="tabpanel" id="backup-panel-history" aria-labelledby="backup-tab-history" hidden={tab!=='history'} className="min-w-0">
   <Panel title="备份记录" extra={<Btn icon="refresh" onClick={load}>刷新</Btn>}>
    <div className="overflow-auto"><table><thead><tr><th>时间</th><th>Snapshot</th><th>目标</th><th>对象 / 文件</th><th>大小</th><th>SHA-256</th></tr></thead><tbody>{records.map(r=><tr key={r.backup_id}><td>{date(r.created_at)}</td><td className="font-mono text-xs">{r.snapshot_id}</td><td><Badge tone={r.target==='s3'?'good':'neutral'}>{r.target==='s3'?'S3':'本地'}</Badge><div className="text-xs text-muted">{r.format==='objects'?'对象增量':'归档'}</div></td><td className="max-w-[360px] truncate" title={r.object}>{r.object||r.archive_path||'—'}</td><td className="num">{formatBytes(r.bytes)}<div className="text-xs text-muted">{pretty(r.files)} 个文件</div>{r.format==='objects'&&<div className="text-xs text-muted">上传 {formatBytes(r.uploaded_bytes||0)} · 复用 {formatBytes(r.reused_bytes||0)}</div>}</td><td className="max-w-[220px] truncate font-mono text-xs" title={r.sha256}>{r.sha256||'—'}</td></tr>)}</tbody></table>{!records.length&&<Empty text="暂无备份记录"/>}</div>
   </Panel>
+  </div>
  </div>
 }
 function Settings({status,reload,reportError,toast}:any){

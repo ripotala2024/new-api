@@ -139,6 +139,7 @@ try{
   await route.fulfill({response,json:status})
  })
  await page.getByRole('button',{name:'数据源与同步',exact:true}).click()
+ await page.getByRole('tab',{name:'资源与 I/O',exact:true}).click()
  const field=page.getByTestId('resource-diagnostics').getByText('活跃快照大小',{exact:true}).locator('..')
  await field.getByText('573 MiB',{exact:true}).waitFor({timeout:20000})
  console.log('PASS switching pages, waiter release, shared layout newline and storage units')
