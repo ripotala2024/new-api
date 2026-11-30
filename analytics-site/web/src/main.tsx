@@ -215,7 +215,7 @@ function Ops({status,reload,reportError,toast}:any){
    </Panel>
   </div>
   <div role="tabpanel" id="sync-panel-consistency" aria-labelledby="sync-tab-consistency" hidden={tab!=='consistency'}>
-   {tab==='consistency'&&<DataConsistencyPanel status={effectiveStatus} api={api} post={post} reload={reload} reportError={reportError} toast={toast} Panel={Panel} Btn={Btn} Badge={Badge}/>}
+   {tab==='consistency'&&<DataConsistencyPanel status={effectiveStatus} api={api} post={post} reload={reload} reportError={reportError} toast={toast} Panel={Panel} Btn={Btn} Badge={Badge} Modal={Modal}/>}
   </div>
   <div role="tabpanel" id="sync-panel-resources" aria-labelledby="sync-tab-resources" hidden={tab!=='resources'} className="space-y-4">
    <Panel title="容器实际 I/O（按块设备）">
