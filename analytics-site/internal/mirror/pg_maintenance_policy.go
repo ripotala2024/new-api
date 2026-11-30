@@ -32,12 +32,14 @@ type pgMaintenanceRequest struct{
  Action string `json:"action"`
  SourceIdentity string `json:"source_identity"`
  Password string `json:"password"`
+ // Stopped is accepted for older clients; online confirmation is explicit.
  Stopped bool `json:"stopped"`
+ OnlineConfirmed bool `json:"online_confirmed"`
  Backup bool `json:"backup_verified"`
  Space bool `json:"disk_wal_verified"`
 }
 func(r pgMaintenanceRequest) valid(sharedCredentials bool)bool{
- return validPGMaintenanceAction(r.Action)&&validPGMaintenanceSourceID(r.SourceIdentity)&&r.Stopped&&r.Backup&&r.Space&&(sharedCredentials||len(r.Password)>0)&&len(r.Password)<=4096&&!strings.ContainsRune(r.Password,0)
+ return validPGMaintenanceAction(r.Action)&&validPGMaintenanceSourceID(r.SourceIdentity)&&(r.OnlineConfirmed||r.Stopped)&&r.Backup&&r.Space&&(sharedCredentials||len(r.Password)>0)&&len(r.Password)<=4096&&!strings.ContainsRune(r.Password,0)
 }
 type pgMaintenanceTarget struct{
  Database,Address,DatabaseOID,LogsOID,PostmasterStarted string

@@ -41,6 +41,8 @@ type pgMaintenanceRecord struct{
  Started int64 `json:"started_at"`
  Finished int64 `json:"finished_at,omitempty"`
  CancelRequested bool `json:"cancel_requested"`
+ SyncWasRunning bool `json:"sync_was_running,omitempty"`
+ SyncResumed bool `json:"sync_resumed,omitempty"`
  VacuumComplete bool `json:"vacuum_complete"`
  AnalyzeComplete bool `json:"analyze_complete"`
  Before json.RawMessage `json:"before,omitempty"`
@@ -63,6 +65,7 @@ type pgMaintenance struct{
  broken bool
  cancel context.CancelFunc
  done chan struct{}
+ progress *pgOnlineProgress
 }
 func(m *pgMaintenance) persist(next pgMaintenanceLedger)error{
  if e:=durableJSON(m.path,next);e!=nil{m.broken=true;return errors.New("PG_MAINTENANCE_AUDIT_FAILED")}
@@ -116,7 +119,7 @@ func(s *Server) pgMaintenanceStatus(w http.ResponseWriter,r *http.Request){
  view:=map[string]any{"enabled":s.opt.PGMaintenance.Enabled,"user":pgMaintenanceUser,"shared_credentials":usesSharedPGMaintenanceCredentials(s.opt.Source)}
  if target,e:=readPGMaintenanceEndpoint(s.opt.Source);e==nil{view["target"]=target}else{view["target_error"]=e.Error()}
  m.mu.Lock();defer m.mu.Unlock()
- view["active"]=m.cancel!=nil;view["audit_failed"]=m.broken;view["records"]=m.ledger.Records
+ view["active"]=m.cancel!=nil;view["audit_failed"]=m.broken;view["records"]=m.ledger.Records;view["progress"]=m.progress
  writeJSON(w,200,view)
 }
 func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
@@ -142,27 +145,27 @@ func(s *Server) startPGMaintenance(w http.ResponseWriter,r *http.Request){
  endpoint,e:=readPGMaintenanceEndpoint(s.opt.Source)
  if e!=nil{fail(w,409,e.Error());return}
  // Check admission twice because network inspection must not hold Syncer.mu.
- eligible:=func()bool{return s.syncer.status.Paused&&!s.syncer.status.Running&&!s.syncer.status.PGMaintenanceHold&&!s.syncer.activationPending&&!s.activationBlocked()&&s.store.Current().Bulk==nil}
+ eligible:=func()bool{return !s.syncer.status.Running&&!s.syncer.status.PGMaintenanceHold&&!s.syncer.activationPending&&!s.activationBlocked()&&s.store.Current().Bulk==nil}
  s.syncer.mu.Lock();ok:=eligible();s.syncer.mu.Unlock()
- if !ok{fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return}
+ if !ok{fail(w,409,"SYNC_BUSY");return}
  probeCtx,done:=context.WithTimeout(r.Context(),8*time.Second)
  target,e:=probePGMaintenanceSource(probeCtx,s.opt.Source,body.Action,lastConfirmedPGAnalyze(m.ledger.Records,sourceID))
  done()
  if e!=nil{s.pgHealthLast.Store(nil);fail(w,409,e.Error());return}
  s.syncer.mu.Lock()
  defer s.syncer.mu.Unlock()
- if !eligible(){fail(w,409,"PAUSE_SYNC_AND_WAIT_FIRST");return}
+ if !eligible(){fail(w,409,"SYNC_BUSY");return}
  if r.Context().Err()!=nil{fail(w,400,"INVALID_PG_MAINTENANCE_REQUEST");return}
  var id [16]byte
  if _,e=rand.Read(id[:]);e!=nil{fail(w,500,"PG_MAINTENANCE_AUDIT_FAILED");return}
- record:=pgMaintenanceRecord{ID:hex.EncodeToString(id[:]),Action:body.Action,State:"running",Phase:"preflight",SourceIdentity:sourceID,SourceSite:s.opt.Source.LocalSite,TargetHost:endpoint.Host,TargetPort:endpoint.Port,TargetFingerprint:target.fingerprint(),Database:target.Database,Started:time.Now().Unix()}
+ record:=pgMaintenanceRecord{ID:hex.EncodeToString(id[:]),Action:body.Action,State:"running",Phase:"preflight",SourceIdentity:sourceID,SourceSite:s.opt.Source.LocalSite,TargetHost:endpoint.Host,TargetPort:endpoint.Port,TargetFingerprint:target.fingerprint(),Database:target.Database,Started:time.Now().Unix(),SyncWasRunning:!s.syncer.status.Paused}
  next:=m.ledger;next.Hold=true;next.Records=append([]pgMaintenanceRecord{record},m.ledger.Records...)
  if len(next.Records)>pgMaintenanceMaxRecords{next.Records=next.Records[:pgMaintenanceMaxRecords]}
  // Persist the hold before the maintenance password is used or SQL can run.
  if e=m.persist(next);e!=nil{s.syncer.status.PGMaintenanceHold=true;fail(w,500,"PG_MAINTENANCE_AUDIT_FAILED");return}
- s.syncer.status.Running=true;s.syncer.status.PGMaintenanceHold=true
+ s.syncer.status.Paused=true;s.syncer.status.Running=true;s.syncer.status.PGMaintenanceHold=true;s.syncer.pgMaintenanceKeepPaused=false
  ctx,cancel:=context.WithTimeout(s.jobContext,pgMaintenanceDuration)
- m.cancel=cancel;m.done=make(chan struct{});admitted=true
+ m.cancel=cancel;m.done=make(chan struct{});m.progress=nil;admitted=true
  go s.runPGMaintenance(ctx,body)
  body.Password=""
  writeJSON(w,202,record)
@@ -175,7 +178,8 @@ func(s *Server) runPGMaintenance(ctx context.Context,body pgMaintenanceRequest){
 }
 // finishPGMaintenance records the outcome and lifts the run's fences. It runs
 // after executePGMaintenance has closed its dedicated connection; a canceled
-// backend may still be unwinding on PG. Sync stays paused either way.
+// backend may still be unwinding on PG. Resume only after confirmed success
+// or confirmed backend exit; interrupted/unknown outcomes stay paused.
 func(s *Server) finishPGMaintenance(ctx context.Context,err error){
  m:=s.pgMaint
  m.mu.Lock()
@@ -185,22 +189,27 @@ func(s *Server) finishPGMaintenance(ctx context.Context,err error){
  switch{
  case err==nil:
   rec.State="success";rec.Phase="done"
+ case err.Error()=="PG_MAINTENANCE_ONLINE_BLOCKING"||err.Error()=="PG_MAINTENANCE_MONITOR_LOST":rec.State="canceled";rec.Error=err.Error()
  case rec.CancelRequested||errors.Is(ctx.Err(),context.Canceled):rec.State="canceled";rec.Error="PG_MAINTENANCE_CANCELED"
  case errors.Is(ctx.Err(),context.DeadlineExceeded):rec.State="failed";rec.Error="PG_MAINTENANCE_TIMEOUT"
  default:rec.State="failed";rec.Error=err.Error()
  }
  // Error strings come exclusively from the fixed internal error vocabulary.
  // Never record driver messages, supplied credentials or query text.
+ s.syncer.mu.Lock()
+ resume:=rec.SyncWasRunning&&!s.syncer.pgMaintenanceKeepPaused&&ctx.Err()==nil&&(err==nil||pgMaintenanceBackendExited(err))
+ rec.SyncResumed=resume
  persisted:=m.persist(next)==nil
  if !persisted{m.ledger=next}
- m.cancel();m.cancel=nil
+ m.cancel();m.cancel=nil;m.progress=nil
  s.pgHealthLast.Store(nil)
  // If the outcome is not on disk, keep sync fenced until a restart replays
  // the hold from the audit file.
- s.syncer.mu.Lock();s.syncer.status.Running=false;s.syncer.status.Paused=true;s.syncer.status.PGMaintenanceHold=!persisted;s.syncer.mu.Unlock()
+ s.syncer.status.Running=false;s.syncer.status.Paused=!(persisted&&resume);s.syncer.status.PGMaintenanceHold=!persisted;s.syncer.pgMaintenanceKeepPaused=false;s.syncer.mu.Unlock()
  s.backups.release();s.pgHealthMu.Unlock()
  close(m.done)
  m.mu.Unlock()
+ if persisted&&resume{s.syncer.Trigger()}
 }
 func(s *Server) waitPGMaintenance(ctx context.Context)error{
  m:=s.pgMaint;if m==nil{return nil}

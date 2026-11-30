@@ -43,7 +43,7 @@ func TestPGMaintenanceSQLAllowlist(t *testing.T){
 }
 
 func TestPGMaintenanceRequestRequiresPasswordAndAcknowledgements(t *testing.T){
- req:=pgMaintenanceRequest{Action:"vacuum-analyze",SourceIdentity:strings.Repeat("a",64),Password:"test-secret",Stopped:true,Backup:true,Space:true}
+ req:=pgMaintenanceRequest{Action:"vacuum-analyze",SourceIdentity:strings.Repeat("a",64),Password:"test-secret",OnlineConfirmed:true,Backup:true,Space:true}
  require.True(t,req.valid(false))
  shared:=req;shared.Password=""
  assert.True(t,shared.valid(true))
@@ -51,7 +51,7 @@ func TestPGMaintenanceRequestRequiresPasswordAndAcknowledgements(t *testing.T){
  assert.False(t,shared.valid(true),"共用账号仍必须确认备份")
  for name,mutate:=range map[string]func(*pgMaintenanceRequest){
   "缺少密码":func(r *pgMaintenanceRequest){r.Password=""},
-  "未确认停服":func(r *pgMaintenanceRequest){r.Stopped=false},
+  "未确认在线维护":func(r *pgMaintenanceRequest){r.OnlineConfirmed=false},
   "未确认备份":func(r *pgMaintenanceRequest){r.Backup=false},
   "未确认磁盘余量":func(r *pgMaintenanceRequest){r.Space=false},
   "白名单外操作":func(r *pgMaintenanceRequest){r.Action="VACUUM FULL"},

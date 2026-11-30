@@ -179,3 +179,27 @@ func TestPGMaintenanceKeepsPastSuccessAsAuditOnly(t *testing.T) {
  assert.True(t,status.Enabled);assert.False(t,status.Closed);assert.False(t,status.Active)
  require.Len(t,status.Records,1);assert.Equal(t,"success",status.Records[0].State)
 }
+
+func TestPGOnlineMaintenanceRestoresSyncIntent(t *testing.T){
+ for _,tc:=range []struct{name string; wasRunning,manualPause bool;err error;wantPaused bool}{
+  {"running before successful maintenance",true,false,nil,false},
+  {"already paused",false,false,nil,true},
+  {"operator paused during maintenance",true,true,nil,true},
+  {"backend exit verified after cancellation",true,false,&pgMaintenanceExitedError{errors.New("PG_MAINTENANCE_ONLINE_BLOCKING")},false},
+  {"unconfirmed backend exit",true,false,errors.New("PG_MAINTENANCE_VACUUM_UNCONFIRMED"),true},
+ }{
+  t.Run(tc.name,func(t *testing.T){
+   m:=&pgMaintenance{path:filepath.Join(t.TempDir(),pgMaintenanceFile)}
+   record:=pgMaintenanceRecord{ID:strings.Repeat("1",32),Action:"vacuum",State:"running",SourceIdentity:strings.Repeat("a",64),Started:time.Now().Unix(),SyncWasRunning:tc.wasRunning}
+   require.NoError(t,m.persist(pgMaintenanceLedger{Version:1,Hold:true,Records:[]pgMaintenanceRecord{record}}))
+   _,m.cancel=context.WithCancel(context.Background());m.done=make(chan struct{})
+   store,e:=NewStore(t.TempDir(),128,0);require.NoError(t,e)
+   syncer:=&Syncer{Store:store,status:SyncStatus{Paused:true,Running:true,PGMaintenanceHold:true},pgMaintenanceKeepPaused:tc.manualPause}
+   s:=&Server{pgMaint:m,syncer:syncer}
+   s.pgHealthMu.Lock();require.True(t,s.backups.tryAcquire(backupOperationPG))
+   s.finishPGMaintenance(context.Background(),tc.err)
+   assert.Equal(t,tc.wantPaused,syncer.Status().Paused)
+   assert.Equal(t,!tc.wantPaused,m.ledger.Records[0].SyncResumed)
+  })
+ }
+}

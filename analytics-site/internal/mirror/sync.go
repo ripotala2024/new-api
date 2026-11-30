@@ -28,6 +28,7 @@ type SyncStatus struct{
 	SnapshotID string `json:"snapshot_id"`
 }
 type Syncer struct{
+ pgMaintenanceKeepPaused bool
 	Store *Store
 	Source Source
 	mu sync.Mutex
@@ -104,7 +105,7 @@ func (s *Syncer) Pause(p bool){s.mu.Lock();if p||!s.status.PGMaintenanceHold{s.s
 func(s *Syncer) RequestPause()bool{
  s.mu.Lock();defer s.mu.Unlock()
  if s.bulkCancel!=nil&&s.status.Bulk.Catchup&&s.status.Bulk.AutoResume{return false}
- s.status.Paused=true;return true
+ if s.status.PGMaintenanceHold{s.pgMaintenanceKeepPaused=true};s.status.Paused=true;return true
 }
 // Resume cannot release maintenance mode while a bulk job is active.
 func (s *Syncer) Resume() bool {
