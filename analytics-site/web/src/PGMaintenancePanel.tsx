@@ -13,7 +13,7 @@ const errors:Record<string,string>={
  PG_MAINTENANCE_TARGET_INVALID:'目标不是符合条件的 PG 15+ 可写主库及普通 logs 表',
  PG_MAINTENANCE_SOURCE_CHANGED:'目标 PG 或数据来源身份变化，已停止',
  PG_MAINTENANCE_MULTIPLE_TARGETS:'多主机 PG DSN 不支持在线维护',
- PG_MAINTENANCE_NOT_NEEDED:'最新统计显示至少一项无需维护，请刷新评估或只选择有需要的项目。',
+ PG_MAINTENANCE_NOT_NEEDED:'最新评估显示，所选维护项目中有暂不需要执行的项目。本次未启动维护。',
  PG_MAINTENANCE_ASSESSMENT_UNAVAILABLE:'最新统计不足，未发起维护。请刷新只读检查，必要时交由 DBA 判断。',
  PG_MAINTENANCE_LOGIN_FAILED:'维护账号登录失败，请核对密码',
  PG_MAINTENANCE_ROLE_INSUFFICIENT:'维护账号缺少 logs 表维护权限或活动统计可见性',
@@ -83,8 +83,12 @@ export default function PGMaintenancePanel({status,report,api,reload,refreshHeal
    if(alive.current){setConfirming('');setStopped(false);setBackup(false);setSpace(false);setView(old=>old?{...old,active:true,records:[record,...old.records].slice(0,30)}:old);toast('维护任务已开始')}
    await reload?.()
   }catch(err:any){if(alive.current){
-   setConfirming('');setError(errors[err.message]||err.message||'维护任务提交结果未知，请先刷新状态')
-   if(err.message==='PG_MAINTENANCE_NOT_NEEDED'||err.message==='PG_MAINTENANCE_ASSESSMENT_UNAVAILABLE')void refreshHealth?.()
+   setConfirming('')
+   setError('')
+   const code=err.code??err.message
+   const assessmentChanged=code==='PG_MAINTENANCE_NOT_NEEDED'||code==='PG_MAINTENANCE_ASSESSMENT_UNAVAILABLE'
+   toast(errors[code]||err.message||'维护任务提交失败或结果未知，请先刷新状态',assessmentChanged?'warning':'error')
+   if(assessmentChanged)void refreshHealth?.()
   }}
   finally{body.password='';posting.current=false;if(alive.current){setBusy(false);void load()}}
  }
@@ -92,14 +96,14 @@ export default function PGMaintenancePanel({status,report,api,reload,refreshHeal
   if(!latest||posting.current||busy)return
   posting.current=true;setBusy(true);setError('')
   try{await command('/admin/pg-maintenance/cancel',{id:latest.id});toast('已请求取消，PG 后端可能仍需片刻退出');await reload?.()}
-  catch(e:any){if(alive.current)setError(e.message)}
+  catch(e:any){if(alive.current)toast(errors[e.code??e.message]||e.message||'未能确认取消请求，请查看最新维护状态','error')}
   finally{posting.current=false;if(alive.current){setBusy(false);void load()}}
  }
  async function pause(){
   if(posting.current||busy)return
   posting.current=true;setBusy(true);setError('')
   try{await command('/admin/sync',{action:'pause'});await reload?.();toast('已请求暂停分析站同步，请等待当前轮次结束')}
-  catch(e:any){if(alive.current)setError(e.message)}
+  catch(e:any){if(alive.current)toast(errors[e.code??e.message]||e.message||'未能确认暂停请求，请查看最新同步状态','error')}
   finally{posting.current=false;if(alive.current)setBusy(false)}
  }
  const missing=[!paused?'同步暂停、无活动任务与断点':null,!sourceOK?'当前只读来源检测':null,!stopped||!backup||!space?'停服、备份和空间确认':null].filter(Boolean).join('；')

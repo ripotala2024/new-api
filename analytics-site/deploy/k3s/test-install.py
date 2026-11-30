@@ -46,7 +46,7 @@ class InstallationTest(unittest.TestCase):
             env={**os.environ,'HOME':str(root),'PATH':str(root)+':'+os.environ['PATH'],'KUBECTL_TEST_LOG':str(log)}
             def run(action, *opts, inputs='', extra=None):
                 return subprocess.run([sys.executable,'-I',str(BASE/'install.py'),action,'--context','fixture-context','--output',str(output),*opts],input=inputs,env=env| (extra or {}),text=True,capture_output=True,check=False)
-            image='registry.svc/analytics@sha256:'+'a'*64
+            image='registry.svc/analytics:v0.1.3@sha256:'+'a'*64
             entries=['','', 'fixture', '测试账单环境', '', image, '', '', '', '', '', '', '', 'fixture-pg-password', 'READONLY', '', '', '', '']
             result=run('setup',inputs='\n'.join(entries)+'\n')
             self.assertEqual(result.returncode,0,result.stderr)
@@ -60,6 +60,8 @@ class InstallationTest(unittest.TestCase):
             self.assertIn('PG：未设置',menu.stdout)
             self.assertIn('PG：已设置（凭据隐藏）',menu.stdout)
             self.assertIn('测试账单环境',menu.stdout)
+            self.assertIn('分析站镜像版本（本地配置）：v0.1.3',menu.stdout)
+            self.assertNotIn('@sha256:',menu.stdout)
             self.assertNotIn('fixture-pg-password',menu.stdout+menu.stderr)
             self.assertNotIn(values['admin'],menu.stdout+menu.stderr)
             self.assertNotIn('30432',values['dsn'])
@@ -73,7 +75,10 @@ class InstallationTest(unittest.TestCase):
             self.assertIn('requests: {cpu: "200m"',(output/'app.yaml').read_text())
             self.assertEqual(values['host'],'/data/analytics-site')
             self.assertIn('path: "/data/analytics-site"',(output/'app.yaml').read_text())
-            self.assertEqual(run('status').returncode,0)
+            self.assertIn(f'image: "{image}"',(output/'app.yaml').read_text())
+            status=run('status')
+            self.assertEqual(status.returncode,0,status.stderr)
+            self.assertIn('分析站镜像版本（本地配置）：v0.1.3',status.stdout)
             log.write_text('')
             self.assertEqual(run('install').returncode,0)
             self.assertNotIn('"apply"',log.read_text())
@@ -85,6 +90,7 @@ class InstallationTest(unittest.TestCase):
             result=run('install','--apply',inputs='APPLY\n')
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertIn('操作目标：fixture-context/newapi-master/analytics-site',result.stdout)
+            self.assertIn('待部署的分析站镜像版本：v0.1.3',result.stdout)
             calls=[json.loads(line) for line in log.read_text().splitlines()]
             self.assertEqual([Path(c[-1]).name for c in calls if c[0]=='apply' and '--dry-run=server' not in c], ['settings.yaml','redis-rendered.yaml','app.yaml'])
             denied=run('uninstall','--apply',extra={'KUBECTL_TEST_COLLISION':'1'})
@@ -174,11 +180,17 @@ class InstallationTest(unittest.TestCase):
             return subprocess.CompletedProcess(argv,0,'sha256:'+'a'*64+'\n','')
         with patch.object(subprocess,'run',side_effect=inspect):
             value=resolve('registry.local/team/analytics-site:v0.1.0','mirror','newapi-master','registry-secret')
-        self.assertEqual(value,'registry.local/team/analytics-site@sha256:'+'a'*64)
+        self.assertEqual(value,'registry.local/team/analytics-site:v0.1.0@sha256:'+'a'*64)
         self.assertEqual(lookups,[('mirror','newapi-master','secret','registry-secret')])
         self.assertFalse(paths[0].exists())
         with self.assertRaises(helpers['ConfigError']):
             resolve('unknown.local/team/analytics-site:v0.1.0','mirror','newapi-master','registry-secret')
+
+    def test_legacy_image_pin_keeps_working_without_inventing_a_version(self):
+        helpers=runpy.run_path(str(BASE/'install.py'))
+        image='registry.local:5000/team/analytics-site@sha256:'+'a'*64
+        self.assertEqual(helpers['resolve_image'](image,'fixture','newapi-master','unused-secret'),image)
+        self.assertEqual(helpers['image_version'](image),'未记录版本号（sha256:aaaaaaaaaaaa…）')
 
     def test_oss_restore_offer_only_saves_selection_after_confirmed_listing(self):
         helpers=runpy.run_path(str(BASE/'install.py'))
@@ -229,7 +241,7 @@ class InstallationTest(unittest.TestCase):
             self.assertEqual(saved['completed'],['identity','node'])
             self.assertEqual(stat.S_IMODE(stage.stat().st_mode),0o600)
             self.assertFalse((output/'settings.yaml').exists())
-            image='registry.svc/analytics@sha256:'+'a'*64
+            image='registry.svc/analytics:v0.1.3@sha256:'+'a'*64
             second=subprocess.run(args,input=f'image\n{image}\n\ngenerate\nback\n',env=env,text=True,capture_output=True,check=False)
             self.assertEqual(second.returncode,0,second.stderr)
             self.assertIn('[已保存] 环境 ID 和显示名称',second.stdout)
@@ -238,6 +250,11 @@ class InstallationTest(unittest.TestCase):
             self.assertEqual(saved['completed'],['identity','image','node'])
             self.assertEqual(saved['values']['display'],'示例环境')
             self.assertEqual(saved['values']['image'],image)
+            reopened=subprocess.run(args,input='image\n\n\nback\n',env=env,text=True,capture_output=True,check=False)
+            self.assertEqual(reopened.returncode,0,reopened.stderr)
+            self.assertIn('[registry.svc/analytics:v0.1.3]',reopened.stdout)
+            self.assertNotIn('@sha256:',reopened.stdout)
+            self.assertEqual(json.loads(stage.read_text())['values']['image'],image)
             self.assertFalse((output/'settings.yaml').exists())
             self.assertFalse(any(json.loads(line)[0]=='apply' for line in log.read_text().splitlines()))
 

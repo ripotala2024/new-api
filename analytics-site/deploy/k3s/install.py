@@ -248,6 +248,14 @@ def pinned_image(value):
     return value
 
 
+def image_version(image):
+    reference, _, sha = image.partition('@')
+    _, _, tag = reference.rsplit('/', 1)[-1].partition(':')
+    if tag:
+        return tag
+    return f'未记录版本号（{sha[:19]}…）' if sha else '未设置'
+
+
 
 def image_registry(repository):
     host, slash, _ = repository.partition('/')
@@ -322,7 +330,7 @@ def resolve_image(value, ctx, ns, pull):
     sha=result.stdout.strip()
     if not re.fullmatch(r'sha256:[a-f0-9]{64}',sha):
         fail('仓库未返回可识别的镜像摘要')
-    return pinned_image(repository+'@'+sha)
+    return pinned_image(value+'@'+sha)
 
 def internal_pg_service(host, port, ctx, ns, services=None):
     # 只接受同 namespace 的 Service DNS，不把任意相似域名当作集群内地址。
@@ -689,7 +697,10 @@ class SetupSession:
 
     def edit_image(self):
         a,old,previous=self.a,self.values,self.previous
-        requested_image=ask('分析站镜像（支持 :标签 或 @sha256:摘要）',old.get('image',''))
+        saved_image=old.get('image','')
+        saved_ref=saved_image.partition('@')[0]
+        default_image=saved_ref if ':' in saved_ref.rsplit('/',1)[-1] else saved_image
+        requested_image=ask('分析站镜像（建议填写 仓库/镜像:v版本号）',default_image)
         default_pull=old.get('pull','')
         if a.wizard and not previous and requested_image and '/' in requested_image:
             default_pull=pull_secret_suggestion(a.context,a.namespace,image_registry(requested_image))
@@ -698,11 +709,15 @@ class SetupSession:
         pull=ask('镜像拉取 Secret（公共仓库留空，输入 - 不使用）',default_pull)
         if pull=='-': pull=''
         if pull: label(pull)
-        image=resolve_image(requested_image,a.context,a.namespace,pull)
-        if image!=requested_image:
-            print('已验证仓库清单并固定摘要：'+image)
-            if a.wizard and choose('采用这个镜像摘要写入配置？',[('yes','确认采用'),('no','取消设置')])!='yes':
-                fail('未确认使用该摘要，未保存')
+        if saved_image and requested_image==default_image:
+            # 未改版本时保留原摘要，不因标签被重新发布而换镜像。
+            image=pinned_image(saved_image)
+        else:
+            image=resolve_image(requested_image,a.context,a.namespace,pull)
+            if image!=requested_image:
+                print(f'已验证镜像 {requested_image}，并固定仓库返回的摘要。')
+                if a.wizard and choose(f'采用镜像版本 {image_version(image)}？',[('yes','确认采用'),('no','取消设置')])!='yes':
+                    fail('未确认使用该镜像版本，未保存')
         old.update(image=image,pull=pull)
 
     def edit_pg(self):
@@ -1192,8 +1207,9 @@ def show_menu_status(target):
         print('目标：未选择    命名空间默认 newapi-master')
     print('状态：'+message)
     print('固定设置：NodePort 32004 · 数据目录 '+HOST_PATH)
-    for title, key in (('环境 ID', 'site'), ('环境名称', 'display'), ('固定节点', 'node'), ('分析站镜像', 'image')):
+    for title, key in (('环境 ID', 'site'), ('环境名称', 'display'), ('固定节点', 'node')):
         print(f'  {title}：{values.get(key) or "未设置"}')
+    print(f'  分析站镜像版本（本地配置）：{image_version(values.get("image", ""))}')
     pg = '已设置（凭据隐藏）' if values.get('dsn') else '未设置'
     redis = '已设置（凭据隐藏）' if values.get('redis_url') else '未设置'
     oss = '已关闭' if values.get('backup')=='none' else '已设置（凭据隐藏）' if values.get('ak') and values.get('sk') else '未设置'
@@ -1413,6 +1429,7 @@ def main(argv=None):
     name=v['name']; context=a.context; ns=a.namespace
     check_owner(context,ns,p['owner'],app+redis+settings)
     if a.action=='status':
+        print(f'分析站镜像版本（本地配置）：{image_version(v["image"])}')
         for kind,item in app+redis:
             print(run(context,ns,'get',kind,item,'--ignore-not-found','-o','wide',description='检查状态'),end='')
         print(run(context,ns,'get','pods','-l','app='+name,'-o','wide',description='检查分析站 Pod'),end='')
@@ -1427,6 +1444,7 @@ def main(argv=None):
         return
     print(f'操作目标：{context}/{ns}/{name}')
     if a.action=='install':
+        print(f'待部署的分析站镜像版本：{image_version(v["image"])}')
         print('分析站将使用固定 NodePort 32004；先确认端口未占用且节点防火墙只允许管理网段。')
         confirmation='APPLY'
     else:
