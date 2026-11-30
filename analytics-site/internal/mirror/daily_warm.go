@@ -82,7 +82,7 @@ func warmError(e error)string{if errors.Is(e,errWarmCacheWrite){return "REDIS_CA
 func(s *Server) fillWarmTarget(ctx context.Context,m Manifest,t warmTarget)error{
  return s.cache.fillWarm(ctx,adminCacheQuery(m,t.q,t.shape),t.shape,func(work context.Context)(any,error){
   switch t.shape{
-  case overviewHistoryShape:return s.store.StatisticsHistory(work,m,t.q)
+  case overviewHistoryShape:return s.statisticsHistoryCached(work,m,t.q)
   case recentRateShape:return s.store.RecentRates(work,m,t.q)
   default:return s.store.RankingBundle(work,m,t.q,50)
   }

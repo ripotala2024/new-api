@@ -170,22 +170,34 @@ func(s *Store) prepareOverview(ctx context.Context,db *sql.DB,m Manifest,q Query
 
 func(s *Store) Statistics(ctx context.Context,m Manifest,q Query)(Record,error){return s.statistics(ctx,m,q,true)}
 func(s *Store) StatisticsHistory(ctx context.Context,m Manifest,q Query)(Record,error){return s.statistics(ctx,m,q,false)}
-func(s *Store) statistics(ctx context.Context,m Manifest,q Query,includeRecent bool)(out Record,err error){
+func(s *Store) statistics(ctx context.Context,m Manifest,q Query,includeRecent bool)(Record,error){
+ return s.statisticsWithMerged(ctx,m,q,includeRecent,nil)
+}
+func overviewCondition(q Query)(string,error){
+ typ:=2
+ if v:=q.Filters["type"];v!=""&&v!="0"{n,e:=strconv.Atoi(v);if e!=nil||n<1||n>6{return "",errors.New("invalid type")};typ=n}
+ cond:=fmt.Sprintf("type=%d",typ);if q.Filters["stream_status"]=="error"{cond+=" AND stream_error=TRUE"}
+ return cond,nil
+}
+func overviewSumQuery(cond string)string{
+ parts:=[]string{}
+ for _,k:=range strings.Split(overviewSums,","){parts=append(parts,"CAST(coalesce(sum("+k+") FILTER(WHERE "+cond+"),0) AS BIGINT) AS "+k)}
+ for _,v:=range []struct{key,filter string}{{"success_count","type=2"},{"unknown_count","type NOT IN(2,5)"},{"stream_error_count","type=2 AND is_stream AND stream_error"}}{
+  parts=append(parts,"CAST(coalesce(sum(samples) FILTER(WHERE "+v.filter+"),0) AS BIGINT) AS "+v.key)
+ }
+ return "SELECT "+strings.Join(parts,",")+" FROM overview_window"
+}
+func(s *Store) statisticsWithMerged(ctx context.Context,m Manifest,q Query,includeRecent bool,merged Record)(out Record,err error){
  if q.Category!="common"{return nil,errors.New("common logs required")}
  err=s.Read(ctx,func(db *sql.DB)error{
   reportQueryPhase(ctx,"prepare",0,0)
   if e:=s.prepareOverview(ctx,db,m,q);e!=nil{return fmt.Errorf("overview prepare: %w",e)}
-  typ:=2
-  if v:=q.Filters["type"];v!=""&&v!="0"{n,e:=strconv.Atoi(v);if e!=nil||n<1||n>6{return errors.New("invalid type")};typ=n}
-  cond:=fmt.Sprintf("type=%d",typ);if q.Filters["stream_status"]=="error"{cond+=" AND stream_error=TRUE"}
+  cond,e:=overviewCondition(q);if e!=nil{return e}
   reportQueryPhase(ctx,"aggregate",0,0)
-  parts:=[]string{}
-  for _,k:=range strings.Split(overviewSums,","){parts=append(parts,"CAST(coalesce(sum("+k+") FILTER(WHERE "+cond+"),0) AS BIGINT) AS "+k)}
-  for _,v:=range []struct{key,filter string}{{"success_count","type=2"},{"unknown_count","type NOT IN(2,5)"},{"stream_error_count","type=2 AND is_stream AND stream_error"}}{
-   parts=append(parts,"CAST(coalesce(sum(samples) FILTER(WHERE "+v.filter+"),0) AS BIGINT) AS "+v.key)
+  if merged!=nil{out=merged}else{
+   rows,e:=selectRecords(ctx,db,overviewSumQuery(cond),1);if e!=nil{return fmt.Errorf("overview sums: %w",e)}
+   out=rows[0];applyCacheRates(out)
   }
-  rows,e:=selectRecords(ctx,db,"SELECT "+strings.Join(parts,",")+" FROM overview_window",1);if e!=nil{return fmt.Errorf("overview sums: %w",e)}
-  out=rows[0];applyCacheRates(out)
   // Exact distincts across day and event shards. All instances of a request
   // hash into the same bucket. Adaptive splitting is only for resource errors.
   var count,total,failed int64
@@ -205,10 +217,11 @@ func(s *Store) statistics(ctx context.Context,m Manifest,q Query,includeRecent b
   codeRows:=[]Record{};for code,n:=range codes{codeRows=append(codeRows,Record{"code":code,"count":n})}
   sort.Slice(codeRows,func(i,j int)bool{a,b:=intValue(codeRows[i]["count"]),intValue(codeRows[j]["count"]);if a==b{return intValue(codeRows[i]["code"])<intValue(codeRows[j]["code"])};return a>b})
   if len(codeRows)>5{codeRows=codeRows[:5]};out["error_codes"]=codeRows
-  for i,h:=range []struct{name,col,extra string;bounds []int}{{"use_time","use_time","",[]int{1,2,4,8,16,32,64}},{"frt","frt_ms"," AND is_stream",[]int{100,200,500,1000,2000,5000,10000}}}{
+  if merged==nil{for i,h:=range []struct{name,col,extra string;bounds []int}{{"use_time","use_time","",[]int{1,2,4,8,16,32,64}},{"frt","frt_ms"," AND is_stream",[]int{100,200,500,1000,2000,5000,10000}}}{
    reportQueryPhase(ctx,"latency",i,2)
    filter:=cond+h.extra+" AND "+h.col+" IS NOT NULL"
    if e=overviewLatency(ctx,db,out,h.name,h.col,filter,h.bounds);e!=nil{return fmt.Errorf("overview %s latency: %w",h.name,e)}
+  }
   }
   if includeRecent{
    rr,e:=s.recentRates(ctx,db,m,q);if e!=nil{return e}

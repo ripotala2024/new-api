@@ -688,7 +688,7 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
     defer s.jobs.beginForeground()()
     if e:=s.waitAdminMaintenance(job);e!=nil{return nil,e}
     switch operation{
-    case "statistics":return s.store.StatisticsHistory(job,m,q)
+    case "statistics":return s.statisticsHistoryCached(job,m,q)
     case "rankings":return s.store.RankingBundle(job,m,q,limit)
     default:
      return s.store.RankingPageScoped(job,m,q,req.Dimension,limit,offset,req.scope())

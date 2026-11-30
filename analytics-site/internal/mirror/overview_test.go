@@ -78,3 +78,38 @@ func TestOverviewPredicateLiteral(t *testing.T){
  if e!=nil||!strings.Contains(got,"username = 'a'' OR 1=1 -- ?'"){t.Fatalf("%s %v",got,e)}
  if _,e=bindOverviewPredicate("x=?",[]any{true});e==nil{t.Fatal("unsupported argument accepted")}
 }
+
+func TestOverviewPrefixMergeRetainsCrossDayDistinctAndExactPercentiles(t *testing.T){
+ ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
+ from:=time.Date(2025,1,1,0,0,0,0,tz).Unix()
+ store,e:=NewStore(t.TempDir(),400,from);if e!=nil{t.Fatal(e)}
+ rows:=[]Row{
+ {ID:1,CreatedAt:from+10,Type:5,RequestID:"retry",RawOther:"{\"status_code\":429}"},
+ {ID:2,CreatedAt:from+20,Type:2,RequestID:"same",Quota:9,PromptTokens:100,UseTime:overviewFloatPtr(1),FrtMS:overviewFloatPtr(100),IsStream:true},
+ {ID:3,CreatedAt:from+86401,Type:2,RequestID:"retry",Quota:7,PromptTokens:50,UseTime:overviewFloatPtr(5),FrtMS:overviewFloatPtr(400),IsStream:true},
+ {ID:4,CreatedAt:from+86402,Type:2,RequestID:"same",Quota:3,UseTime:overviewFloatPtr(2)},
+ }
+ for i:=range rows{if e=rows[i].Normalize("common","local",false);e!=nil{t.Fatal(e)}}
+ m,e:=store.Apply(ctx,map[string][]Row{"common":rows},nil,from+86410,nil);if e!=nil{t.Fatal(e)}
+ cache:=map[string]overviewMergeState{};keys:=&ResultCache{prefix:"test:"};computations:=0
+ run:=func(m Manifest,q Query)(Record,error){return store.statisticsHistoryWithPrefix(ctx,m,q,func(work context.Context,prefix Query,compute func(context.Context)(overviewMergeState,error))(overviewMergeState,error){
+  key:=keys.key(adminCacheQuery(m,prefix,overviewPrefixShape),overviewPrefixShape)
+  if state,ok:=cache[key];ok{return state,nil}
+  computations++;state,e:=compute(work);if e==nil{cache[key]=state};return state,e
+ })}
+ q:=Query{SnapshotID:m.ID,Category:"common",Start:from,End:m.DataAsOf}
+ got,e:=run(m,q);if e!=nil{t.Fatal(e)}
+ want,e:=store.StatisticsHistory(ctx,m,q);if e!=nil{t.Fatal(e)};equalOverview(t,got,want)
+ if computations!=1{t.Fatal("expected one prefix build")}
+ extra:=Row{ID:5,CreatedAt:from+86411,Type:2,RequestID:"new",UseTime:overviewFloatPtr(10)}
+ if e=extra.Normalize("common","local",false);e!=nil{t.Fatal(e)}
+ next,e:=store.Apply(ctx,map[string][]Row{"common":{extra}},nil,from+86420,nil);if e!=nil{t.Fatal(e)}
+ q.SnapshotID=next.ID;q.End=next.DataAsOf
+ got,e=run(next,q);if e!=nil{t.Fatal(e)}
+ want,e=store.StatisticsHistory(ctx,next,q);if e!=nil{t.Fatal(e)};equalOverview(t,got,want)
+ if computations!=1{t.Fatal("unchanged history rebuilt after current day update")}
+ q.Filters=map[string]string{"type":"5"}
+ got,e=run(next,q);if e!=nil{t.Fatal(e)}
+ want,e=store.StatisticsHistory(ctx,next,q);if e!=nil{t.Fatal(e)};equalOverview(t,got,want)
+ if computations!=2{t.Fatal("different filter reused prefix")}
+}

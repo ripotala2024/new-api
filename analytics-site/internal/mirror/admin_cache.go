@@ -23,7 +23,7 @@ func adminCacheQuery(m Manifest,q Query,shape string)Query{
  k:=q.Category
  derived:=""
  switch{
- case shape==overviewHistoryShape: k="common";derived="overview-state";q=commonFilters(q,true)
+ case shape==overviewHistoryShape||shape==overviewPrefixShape: k="common";derived="overview-state";q=commonFilters(q,true)
  case shape==recentRateShape: k="common";q=recentRateQuery(m,q)
  case strings.HasPrefix(shape,"rankings:")||strings.HasPrefix(shape,"ranking:"):k="common";derived="rank-state";q=commonFilters(q,false)
  case shape=="log-count"||shape=="log-count-day-v1":
