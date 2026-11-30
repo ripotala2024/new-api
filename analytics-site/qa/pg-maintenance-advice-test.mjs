@@ -14,3 +14,9 @@ for(const unavailable of [{...report,refresh_deferred:true},{...report,checked_a
  assert.equal(result.analyze.label,'无法判断')
 }
 console.log('PASS: 后端建议、过期检查及未知状态')
+
+const low=pgMaintenanceAdvice({...report,maintenance_advice:{...report.maintenance_advice,vacuum:{state:'recommended',reason:'可见页低于90%'}}},now)
+assert.equal(low.vacuum.allowed,true)
+const recheck=pgMaintenanceAdvice({...report,maintenance_advice:{...report.maintenance_advice,vacuum:{state:'recheck',reason:'刚维护，等待复检'}}},now)
+assert.equal(recheck.vacuum.allowed,false)
+assert.equal(recheck.vacuum.label,'等待复检')

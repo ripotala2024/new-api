@@ -123,7 +123,7 @@ export default function PGMaintenancePanel({status,report,api,reload,refreshHeal
       const result=advice[key],run=advice.ran[key]
       const confirmed=report?.source_identity&&view.records.find(record=>record.source_identity===report.source_identity&&(key==='vacuum'?record.vacuum_complete:record.analyze_complete))
       return <div key={key} className="space-y-2 rounded-lg border border-line bg-white p-3">
-       <div className="flex flex-wrap items-center justify-between gap-2"><b className="text-sm">{key==='vacuum'?'普通 VACUUM':'request_id 定向 ANALYZE'}</b><Badge tone={result.state==='not_needed'?'good':'neutral'}>{result.label}</Badge></div>
+       <div className="flex flex-wrap items-center justify-between gap-2"><b className="text-sm">{key==='vacuum'?'普通 VACUUM':'request_id 定向 ANALYZE'}</b><Badge tone={result.state==='not_needed'?'good':result.state==='recommended'||result.state==='recheck'?'warn':'neutral'}>{result.label}</Badge></div>
        <p className="text-xs leading-5 text-muted">{run?'PG 最近记录（含自动维护）：'+stamp(run):'PG 暂无可见的执行记录，不代表从未执行。'}</p>
        {confirmed&&<p className="text-xs text-muted">本页面有已确认完成记录：{stamp(confirmed.finished_at||confirmed.started_at)}</p>}
        <p className="text-xs leading-5 text-muted">{result.reason}</p>

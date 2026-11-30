@@ -69,18 +69,34 @@ func assessPGMaintenance(logs, settings pgHealthSection, now time.Time, previous
 		}
 		return value, !math.IsInf(value, 0)
 	}
-	if l.Dead != nil && *l.Dead >= 0 {
-		limit, known := threshold("vacuum")
-		last := max(l.LastVacuum, l.LastAutovacuum)
-		switch {
-		case *l.Dead == 0 || known && float64(*l.Dead) <= limit:
-			out.Vacuum = pgMaintenanceAdviceItem{"not_needed", "死元组为零或未超过常规清理阈值；不建议停服手工 VACUUM。"}
-		case l.Visible != nil && *l.Visible >= 90 && last > 0 && now.Unix() >= last && now.Unix()-last < 300:
-			out.Vacuum = pgMaintenanceAdviceItem{"not_needed", "最近 5 分钟已有清理且可见页比例较高，等待统计更新后再评估。"}
-		case known:
-			out.Vacuum = pgMaintenanceAdviceItem{"recommended", "死元组估计已超过常规清理阈值；如自动清理没有及时跟上，可安排手工 VACUUM。"}
-		}
-	}
+ // Visibility and dead tuples are independent maintenance signals.
+ // Insert-heavy logs can need VACUUM for index-only scans even with zero
+ // dead tuples. A recent vacuum gets a short recheck interval, not a
+ // misleading healthy verdict when visibility remains low.
+ limit, known := threshold("vacuum")
+ last := max(l.LastVacuum, l.LastAutovacuum)
+ recent := last > 0 && now.Unix() >= last && now.Unix()-last < 300
+ visibleKnown := l.Visible != nil && *l.Visible >= 0 && *l.Visible <= 100
+ lowVisibility := visibleKnown && *l.Visible < 90
+ deadKnown := l.Dead != nil && *l.Dead >= 0
+ deadOver := deadKnown && known && float64(*l.Dead) > limit
+ deadOK := deadKnown && (*l.Dead == 0 || known && float64(*l.Dead) <= limit)
+ switch {
+ case lowVisibility && recent:
+  out.Vacuum = pgMaintenanceAdviceItem{"recheck", "可见页比例仍低于 90%，但最近 5 分钟已有 VACUUM；暂缓重复执行，待统计更新后复检。"}
+ case lowVisibility:
+  out.Vacuum = pgMaintenanceAdviceItem{"recommended", "可见页比例低于 90%，即使死元组未超阈值，仍可为索引仅扫描和精确计数安排普通 VACUUM。比例为估算，需核对业务影响。"}
+ case deadOver && visibleKnown && recent:
+  out.Vacuum = pgMaintenanceAdviceItem{"not_needed", "最近 5 分钟已有清理且可见页比例较高，等待统计更新后再评估。"}
+ case deadOver:
+  out.Vacuum = pgMaintenanceAdviceItem{"recommended", "死元组估计已超过常规清理阈值；如自动清理没有及时跟上，可安排手工 VACUUM。"}
+ case deadOK && visibleKnown:
+  out.Vacuum = pgMaintenanceAdviceItem{"not_needed", "死元组为零或未超过常规清理阈值，且可见页比例不低于 90%；当前无需重复维护。"}
+ case deadOK && l.Rows != nil && *l.Rows == 0:
+  out.Vacuum = pgMaintenanceAdviceItem{"not_needed", "表估计为空且无清理压力，当前无需重复维护。"}
+ case deadOK:
+  out.Vacuum = pgMaintenanceAdviceItem{"unknown", "死元组未超阈值，但可见页比例未知；不能确认是否需要为索引仅扫描执行 VACUUM。"}
+ }
 	if !l.HasRequestID {
 		out.Analyze = pgMaintenanceAdviceItem{"unknown", "未确认 request_id 列存在，不能执行定向 ANALYZE。"}
 	} else if l.Rows != nil && *l.Rows == 0 && l.Modified != nil && *l.Modified == 0 {

@@ -2,6 +2,7 @@ import React,{useEffect,useRef,useState} from 'react'
 import {copyLogText} from './LogTable'
 import {formatBytes} from './ResourceDiagnostics'
 import PGMaintenancePanel from './PGMaintenancePanel'
+import {pgMaintenanceAdvice} from './pg-maintenance-advice'
 
 type Section<T>={ok:boolean;data?:T|null;error?:string}
 type Identity={database:string;version:string;version_num:number;in_recovery:boolean;read_only:boolean;started_at:number;full_activity_visibility:boolean;pg_stat_statements_installed:boolean}
@@ -10,7 +11,7 @@ type Logs={estimated_rows:number|null;total_bytes:number;table_bytes:number;inde
 type Index={table:string;name:string;method:string;valid:boolean;partial:boolean;keys:string[]|null;scans:number|null;size_bytes:number}
 type Indexes={total:number;items:Index[]}
 type Activity={full_visibility:boolean;other_clients:number;active_clients:number|null;open_transactions:number|null;idle_in_transaction:number|null;active_autovacuum:number|null;logs_conflicting_locks:number;logs_vacuum_running:boolean|null}
-type Report={checked_at:number;connected:boolean;refresh_deferred?:boolean;source_site:string;source_identity?:string;error?:string;sections:{identity?:Section<Identity>;settings?:Section<Setting[]>;logs?:Section<Logs>;indexes?:Section<Indexes>;activity?:Section<Activity>}}
+type Report={maintenance_advice?:{vacuum:{state:'recommended'|'not_needed'|'unknown'|'recheck';reason:string};analyze:{state:'recommended'|'not_needed'|'unknown'|'recheck';reason:string}};checked_at:number;connected:boolean;refresh_deferred?:boolean;source_site:string;source_identity?:string;error?:string;sections:{identity?:Section<Identity>;settings?:Section<Setting[]>;logs?:Section<Logs>;indexes?:Section<Indexes>;activity?:Section<Activity>}}
 const stamp=(n:number|null|undefined)=>n!=null&&n>0?new Date(n*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'未记录 / 未知'
 const num=(v:number|null|undefined)=>v==null?'未知':v.toLocaleString('zh-CN',{maximumFractionDigits:2})
 const size=(v:number|null|undefined)=>v==null?'未知':formatBytes(v,true)
@@ -154,6 +155,7 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,Modal,toast,r
  const section=<T,>(s:Section<T>|undefined):T|undefined=>s?.ok&&s.data!=null?s.data:undefined
  const identity=section(report?.sections.identity),logs=section(report?.sections.logs),settings=section(report?.sections.settings)||[],indexes=section(report?.sections.indexes),activity=section(report?.sections.activity)
  const requestIndex=leadingIndex(indexes,'logs',['request_id']),taskIndex=leadingIndex(indexes,'tasks',['updated_at','id'])
+ const advice=pgMaintenanceAdvice(report,Math.floor(Date.now()/1000))
  const globalVacuum=settings.find(s=>s.name==='autovacuum')?.value
  const tableVacuum=logs?.autovacuum_options?.autovacuum_enabled
  const vacuumOff=globalVacuum==='off'||tableVacuum==='false'||tableVacuum==='off'||tableVacuum==='0'
@@ -192,7 +194,7 @@ export default function PGHealthCenter({status,api,Panel,Btn,Badge,Modal,toast,r
   <nav aria-label="PG 检测分类" className="flex flex-wrap gap-1 rounded-lg border border-line bg-white p-1">{tabs.map(([key,label])=><button key={key} type="button" aria-current={tab===key?'page':undefined} onClick={()=>setTab(key)} className={'rounded-md px-4 py-2 text-sm '+(tab===key?'bg-accent text-white':'text-muted hover:bg-slate-50')}>{label}</button>)}</nav>
   {tab==='health'&&<>
    <Panel title="已验证有效的维护项目"><div className="divide-y divide-line px-5">
-    <div className="py-4 space-y-2"><div className="flex items-center justify-between gap-2"><b className="text-sm">普通 VACUUM · 可见页与精确计数</b><Badge tone={logs?.visible_pct==null?'neutral':logs.visible_pct<90?'warn':'good'}>{logs?.visible_pct==null?'无法判断':logs.visible_pct<90?'可见页偏低':'可见页较高'}</Badge></div><p className="text-xs leading-5 text-muted">上次普通维护：{stamp(logs?.last_vacuum)} · 自动维护：{stamp(logs?.last_autovacuum)} · 死元组估计：{num(logs?.dead_rows)}。90% 是本页面关注提示线，不是强制执行或已验证的性能阈值。</p><p className="text-xs text-muted">历史镜像 793 万行：固定 7 日 COUNT 从 4.599 秒到 84.059 ms，Heap Fetches 从 834,847 到 0。缓存条件不同，不能直接外推倍数。</p></div>
+    <div className="py-4 space-y-2"><div className="flex items-center justify-between gap-2"><b className="text-sm">普通 VACUUM · 可见页与精确计数</b><Badge tone={logs?.visible_pct==null?'neutral':logs.visible_pct<90?'warn':'good'}>{logs?.visible_pct==null?'无法判断':logs.visible_pct<90?'可见页偏低':'可见页较高'}</Badge></div><p className="text-xs leading-5 text-muted">上次普通维护：{stamp(logs?.last_vacuum)} · 自动维护：{stamp(logs?.last_autovacuum)} · 死元组估计：{num(logs?.dead_rows)}。90% 是关注提示线，不是强制执行或已验证的性能阈值。</p><p className="text-xs leading-5 text-muted">维护建议：{advice.vacuum.label} · {advice.vacuum.reason}</p><p className="text-xs text-muted">历史镜像 793 万行：固定 7 日 COUNT 从 4.599 秒到 84.059 ms，Heap Fetches 从 834,847 到 0。缓存条件不同，不能直接外推倍数。</p></div>
     <div className="py-4 space-y-2"><div className="flex items-center justify-between gap-2"><b className="text-sm">request_id 定向 ANALYZE</b>{logs?.request_id_exists===false?state(false,'列存在','request_id 列缺失'):state(logs?.request_id_stats,'列统计存在','列统计缺失')}</div><p className="text-xs leading-5 text-muted">最后 ANALYZE：{stamp(logs?.last_analyze)} · 自动分析：{stamp(logs?.last_autoanalyze)} · 索引前缀 {truth(requestIndex,'存在','未发现')}。统计存在不代表规划器一定使用索引；旧版应用迁移可能导致统计丢失。</p><p className="text-xs text-muted">历史镜像同一不命中 Request ID 查询由 2 秒超时改善至 0.026 ms（共享缓冲命中样本）。</p></div>
     <div className="py-4 space-y-2"><div className="flex items-center justify-between gap-2"><b className="text-sm">自动维护与阈值</b>{state(vacuumKnown?!vacuumOff:null,'开启','已关闭 / 需评估')}</div><div className="overflow-auto"><table><thead><tr><th>表级参数</th><th>实际值 / 来源</th><th>原脚本候选</th></tr></thead><tbody><tr><td>vacuum_scale_factor</td><td>{scale.value} · {scale.source}</td><td>0.02 <span className="text-xs text-muted">{scale.value==='未知'?'待检测':Number(scale.value)===0.02?'· 一致':'· 不同'}</span></td></tr><tr><td>analyze_scale_factor</td><td>{analyzeScale.value} · {analyzeScale.source}</td><td>0.01 <span className="text-xs text-muted">{analyzeScale.value==='未知'?'待检测':Number(analyzeScale.value)===0.01?'· 一致':'· 不同'}</span></td></tr></tbody></table></div><p className="text-xs text-muted">候选不等于已批准目标；不要仅因不等于候选值判定需要修改。</p></div>
    </div></Panel>
