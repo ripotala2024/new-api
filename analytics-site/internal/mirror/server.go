@@ -187,6 +187,7 @@ func NewServer(o Options, store *Store, syncer *Syncer, cache *ResultCache, asse
 		return nil, e
 	}
 	s.jobs=NewQueryJobs()
+ if syncer!=nil{syncer.mu.Lock();syncer.beforeSync=s.jobs.stopWarm;syncer.mu.Unlock()}
 	billService, err := NewAnalyticsBillService(store)
 	if err != nil {
 		return nil, err
@@ -981,12 +982,14 @@ func (s *Server) runWarm(ctx context.Context) {
  // target and one rolling target; foreground work can cancel either.
  ticker:=time.NewTicker(5*time.Second);defer ticker.Stop()
  daily,rolling:=0,0
+ var nextAuto time.Time
  for {
   select{case <-ctx.Done():return;case <-s.warm:case <-ticker.C:}
   m:=s.store.Current()
   if s.runDailyWarmStep(ctx,m){continue}
   policy:=s.cache.Policy()
-  if !policy.AutoWarm{continue}
+  if !policy.AutoWarm||time.Now().Before(nextAuto){continue}
+  nextAuto=time.Now().Add(20*time.Second)
   s.warmOne(ctx,m,warmTargetsLimit(m,true,policy.WarmDays),&daily)
   m=s.store.Current()
   s.warmOne(ctx,m,warmTargetsLimit(m,false,policy.WarmDays),&rolling)

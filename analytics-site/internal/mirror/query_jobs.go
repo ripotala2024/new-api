@@ -245,6 +245,7 @@ func queryError(e error)string{
  case errors.Is(e,errBackupDisk):return "BACKUP_DISK_BUDGET"
  case errors.Is(e,errBackupArchiveLimit):return "BACKUP_ARCHIVE_LIMIT"
  case errors.Is(e,errParquetMismatch):return "PARQUET_MISMATCH"
+ case errors.Is(e,errWarmCacheWrite):return "REDIS_CACHE_WRITE_FAILED"
  case errors.Is(e,errBulkBusy):return "SYNC_BUSY"
  case errors.Is(e,errSelfSite):return "SELF_RANK_SITE"
  case errors.Is(e,errSelfIdentityUnknown):return "SELF_RANK_IDENTITY_UNKNOWN"
@@ -418,13 +419,14 @@ func(s *Server) startManualWarm(w http.ResponseWriter,r *http.Request){
  if m.Bulk!=nil||st.Running||st.PGMaintenanceHold{fail(w,409,"SYNC_BUSY");return}
  q,e:=warmQuery(m,body.Preset);if e!=nil{fail(w,409,"WINDOW_NOT_COVERED");return}
  job,e:=s.jobs.Start(s.jobContext,"warm:"+m.ID+":"+body.Preset,"warm",m.ID,10*time.Minute,func(ctx context.Context)(json.RawMessage,error){
-  for i,op:=range []string{"statistics","rankings"}{
+  targets:=[]warmTarget{{q,overviewHistoryShape},{q,bundleWarmShape},{q,recentRateShape}}
+  for i,t:=range targets{
    if s.store.Current().ID!=m.ID{return nil,errors.New("snapshot changed during warm")}
-   st:=s.syncer.Status();if st.Running||s.store.Current().Bulk!=nil{return nil,errBulkBusy}
-   reportQueryPhase(ctx,"warm",i,2)
-   req:=queryJobRequest{Operation:op,Limit:50}
-   if _,e:=s.computeJob(ctx,m,q,req);e!=nil{return nil,e}
+   st:=s.syncer.Status();if st.Running||st.PGMaintenanceHold||s.store.Current().Bulk!=nil{return nil,errBulkBusy}
+   reportQueryPhase(ctx,"warm",i,len(targets))
+   if e:=s.fillWarmTarget(ctx,m,t);e!=nil{return nil,e}
   }
+  reportQueryPhase(ctx,"warm",len(targets),len(targets))
   return json.RawMessage(`{"ok":true}`),nil
  })
  if errors.Is(e,errWarmDeferred){fail(w,409,"WARM_DEFERRED");return}

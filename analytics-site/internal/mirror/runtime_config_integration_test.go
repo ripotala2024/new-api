@@ -31,9 +31,9 @@ func TestRuntimeConfigMigrationAndTransactionalApply(t *testing.T){
  store,e:=NewStore(root,cfg.DuckDBMemoryMB,0);if e!=nil{t.Fatal(e)}
  s:=&Server{opt:o,store:store,syncer:NewSyncer(store,o.Source,cfg,o.HistoryDays),cache:&ResultCache{},jobs:NewQueryJobs(),rate:o.Currency.Rate}
  apply:=func(changes map[string]*string)error{return s.commitRuntime(ctx,runtimeEdit{ExpectedVersion:c.state.Current.Version,Changes:changes,Confirm:true})}
- interval,rate,ttl:="240","7.3","900"
- if e=apply(map[string]*string{"ANALYTICS_SYNC_INTERVAL_SECONDS":&interval,"ANALYTICS_CURRENCY_RATE":&rate,"ANALYTICS_ROLLING_CACHE_TTL_SECONDS":&ttl});e!=nil{t.Fatal(e)}
- if s.syncer.Config().SyncIntervalSeconds!=240||s.currency().Rate!=7.3||s.cache.Policy().RollingTTL!=900||c.hasPending(){t.Fatal("hot settings not applied together")}
+ interval,rate,ttl,auto,days,history:="240","7.3","900","0","90","86400"
+ if e=apply(map[string]*string{"ANALYTICS_SYNC_INTERVAL_SECONDS":&interval,"ANALYTICS_CURRENCY_RATE":&rate,"ANALYTICS_ROLLING_CACHE_TTL_SECONDS":&ttl,"ANALYTICS_AUTO_WARM_ENABLED":&auto,"ANALYTICS_HISTORY_WARM_DAYS":&days,"ANALYTICS_HISTORY_CACHE_TTL_SECONDS":&history});e!=nil{t.Fatal(e)}
+ if s.syncer.Config().SyncIntervalSeconds!=240||s.currency().Rate!=7.3||s.cache.Policy().RollingTTL!=900||s.cache.Policy().AutoWarm||s.cache.Policy().WarmDays!=90||s.cache.Policy().HistoryTTL!=86400||c.hasPending(){t.Fatal("hot settings not applied together")}
  prior:=c.state.Current.Version
  secret,newRate:="fixture-new-administrator-password","7.4"
  if e=apply(map[string]*string{"ANALYTICS_ADMIN_PASSWORD":&secret,"ANALYTICS_CURRENCY_RATE":&newRate});e!=nil{t.Fatal(e)}

@@ -30,9 +30,10 @@ func adminCacheQuery(m Manifest,q Query,shape string)Query{
  default:return q
  }
  files:=[]snapshot.File{}
+ from,to:=day(q.Start),day(q.End-1)
  for _,f:=range m.Files{
   kind,d,ok:=pathKindDay(f.Path)
-  if ok&&(kind==k||derived!=""&&kind==derived)&&d>=day(q.Start)&&d<=day(q.End-1){files=append(files,f)}
+  if ok&&(kind==k||derived!=""&&kind==derived)&&d>=from&&d<=to{files=append(files,f)}
  }
  sort.Slice(files,func(i,j int)bool{return files[i].Path<files[j].Path})
  raw,_:=json.Marshal(struct{Schema int;Rule,Zone string;Files []snapshot.File}{m.SchemaVersion,m.RuleVersion,m.Timezone,files})
@@ -97,16 +98,31 @@ func warmTargetsLimit(m Manifest,daily bool,limit int)[]warmTarget{
  if !daily&&len(qs)>0{out=append(out,warmTarget{qs[0],recentRateShape})}
  return out
 }
+// Index single-day warm fingerprints once per scan, not once per target.
+// The fingerprint still includes the exact same relevant manifest entries.
+func warmDayManifestIndex(m Manifest)map[string][]snapshot.File{
+ out:=map[string][]snapshot.File{}
+ for _,f:=range m.Files{
+  k,d,ok:=pathKindDay(f.Path)
+  if ok&&(k=="common"||k=="overview-state"||k=="rank-state"){out[d]=append(out[d],f)}
+ }
+ return out
+}
+func indexedWarmQuery(m Manifest,t warmTarget,idx map[string][]snapshot.File)Query{
+ if idx!=nil&&t.shape!=recentRateShape&&t.q.End-t.q.Start==86400&&day(t.q.Start)==day(t.q.End-1){m.Files=idx[day(t.q.Start)]}
+ return adminCacheQuery(m,t.q,t.shape)
+}
 func(s *Server) warmOne(ctx context.Context,m Manifest,targets []warmTarget,cursor *int){
  if len(targets)==0||!s.canAutoWarm(m){return}
  lookup,cancel:=context.WithTimeout(ctx,2*time.Second)
  pipe:=s.cache.client.Pipeline()
  commands:=make([]func()int64,len(targets))
- for i,t:=range targets{cmd:=pipe.Exists(lookup,s.cache.key(adminCacheQuery(m,t.q,t.shape),t.shape));commands[i]=cmd.Val}
+ keys:=make([]string,len(targets));idx:=warmDayManifestIndex(m)
+ for i,t:=range targets{keys[i]=s.cache.key(indexedWarmQuery(m,t,idx),t.shape);cmd:=pipe.Exists(lookup,keys[i]);commands[i]=cmd.Val}
  _,e:=pipe.Exec(lookup);cancel();if e!=nil{s.warmControl.recordAuto("failed","", "REDIS_CACHE_WRITE_FAILED");return}
  for step:=0;step<len(targets);step++{
   i:=(*cursor+step)%len(targets)
-  if commands[i]()>0{continue}
+  if commands[i]()>0||s.warmControl.autoCooling(keys[i]){continue}
   *cursor=(i+1)%len(targets)
   t:=targets[i]
   job,cancel:=context.WithTimeout(ctx,5*time.Minute)
@@ -116,7 +132,7 @@ func(s *Server) warmOne(ctx context.Context,m Manifest,targets []warmTarget,curs
   s.warmControl.recordAuto("running",label,"")
   if s.canAutoWarm(m){
    e:=s.fillWarmTarget(job,m,t)
-   if e==nil{s.warmControl.recordAuto("success",label,"")}else if errors.Is(job.Err(),context.Canceled){s.warmControl.recordAuto("waiting",label,"WARM_PREEMPTED")}else{s.warmControl.recordAuto("failed",label,warmError(e))}
+   if e==nil{s.warmControl.autoResult(keys[i],label,nil)}else if errors.Is(job.Err(),context.Canceled){s.warmControl.recordAuto("waiting",label,"WARM_PREEMPTED")}else{s.warmControl.autoResult(keys[i],label,e)}
   }else{s.warmControl.recordAuto("waiting",label,"WARM_DEFERRED")}
   finish();cancel()
   return
@@ -127,11 +143,11 @@ func(s *Server) warmDailyStatus(ctx context.Context,m Manifest)[]WarmState{
  result:=make([]WarmState,len(days))
  pipe:=s.cache.client.Pipeline()
  type stateReader struct{overview,rank func()int64}
- readers:=make([]stateReader,len(days))
+ readers:=make([]stateReader,len(days));idx:=warmDayManifestIndex(m)
  for i,q:=range days{
   result[i].Preset=day(q.Start)
-  a:=pipe.Exists(ctx,s.cache.key(adminCacheQuery(m,q,overviewHistoryShape),overviewHistoryShape))
-  b:=pipe.Exists(ctx,s.cache.key(adminCacheQuery(m,q,bundleWarmShape),bundleWarmShape))
+  a:=pipe.Exists(ctx,s.cache.key(indexedWarmQuery(m,warmTarget{q,overviewHistoryShape},idx),overviewHistoryShape))
+  b:=pipe.Exists(ctx,s.cache.key(indexedWarmQuery(m,warmTarget{q,bundleWarmShape},idx),bundleWarmShape))
   readers[i]=stateReader{a.Val,b.Val}
  }
  if len(days)>0{if _,e:=pipe.Exec(ctx);e==nil{for i,rd:=range readers{x,y:=rd.overview()>0,rd.rank()>0;result[i].Overview=&x;result[i].Ranking=&y}}}

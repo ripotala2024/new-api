@@ -28,11 +28,16 @@ type autoWarmStatus struct{
  Target string `json:"target,omitempty"`
  Error string `json:"error,omitempty"`
  Updated int64 `json:"updated"`
+ LastError string `json:"last_error,omitempty"`
+ LastErrorTarget string `json:"last_error_target,omitempty"`
+ LastErrorAt int64 `json:"last_error_at,omitempty"`
 }
+type warmRetry struct{ attempts int; next time.Time }
 type dailyWarmControl struct{
  mu sync.Mutex
  status dailyWarmStatus
  auto autoWarmStatus
+ retries map[string]warmRetry
  targets []warmTarget
  index,attempts int
  cancel context.CancelFunc
@@ -40,7 +45,27 @@ type dailyWarmControl struct{
 }
 func(c *dailyWarmControl)view()dailyWarmStatus{c.mu.Lock();defer c.mu.Unlock();return c.status}
 func(c *dailyWarmControl)autoView()autoWarmStatus{c.mu.Lock();defer c.mu.Unlock();return c.auto}
-func(c *dailyWarmControl)recordAuto(state,target,code string){c.mu.Lock();defer c.mu.Unlock();c.auto=autoWarmStatus{state,target,code,time.Now().Unix()}}
+func(c *dailyWarmControl)recordAuto(state,target,code string){
+ c.mu.Lock();defer c.mu.Unlock()
+ c.recordAutoLocked(state,target,code)
+}
+func(c *dailyWarmControl)recordAutoLocked(state,target,code string){
+ c.auto.State,c.auto.Target,c.auto.Error,c.auto.Updated=state,target,code,time.Now().Unix()
+ if state=="failed"{c.auto.LastError,c.auto.LastErrorTarget,c.auto.LastErrorAt=code,target,c.auto.Updated}
+}
+func(c *dailyWarmControl)autoCooling(key string)bool{
+ c.mu.Lock();defer c.mu.Unlock();return time.Now().Before(c.retries[key].next)
+}
+func(c *dailyWarmControl)autoResult(key,target string,e error){
+ c.mu.Lock();defer c.mu.Unlock()
+ if e==nil{delete(c.retries,key);c.recordAutoLocked("success",target,"");return}
+ if c.retries==nil||len(c.retries)>=4096{c.retries=map[string]warmRetry{}}
+ r:=c.retries[key];r.attempts++
+ delays:=[]time.Duration{30*time.Second,2*time.Minute,10*time.Minute}
+ i:=r.attempts-1;if i>=len(delays){i=len(delays)-1}
+ r.next=time.Now().Add(delays[i]);c.retries[key]=r
+ c.recordAutoLocked("failed",target,warmError(e))
+}
 func allHistoricalDayQueries(m Manifest)[]Query{
  if m.DataAsOf<=m.CoverageStart||m.CoverageStart<=0{return nil}
  return historicalDayQueriesLimit(m,int((m.DataAsOf-m.CoverageStart)/86400)+1)
@@ -63,11 +88,11 @@ func(s *Server) fillWarmTarget(ctx context.Context,m Manifest,t warmTarget)error
   }
  })
 }
-func(c *dailyWarmControl) start(id string,targets []warmTarget)bool{
+func(c *dailyWarmControl) start(id string,targets []warmTarget,skipped int)bool{
  c.mu.Lock();defer c.mu.Unlock()
  if c.status.State=="running"||c.status.State=="waiting"||c.status.State=="paused"{return false}
  c.generation++;c.targets=targets;c.index=0;c.attempts=0
- now:=time.Now().Unix();c.status=dailyWarmStatus{ID:id,State:"waiting",Total:len(targets),Started:now,Updated:now}
+ now:=time.Now().Unix();c.status=dailyWarmStatus{ID:id,State:"waiting",Total:len(targets)+skipped,Done:skipped,Skipped:skipped,Started:now,Updated:now}
  if len(targets)==0{c.status.State="success"}
  return true
 }
@@ -89,9 +114,23 @@ func(s *Server) startDailyWarm(w http.ResponseWriter,r *http.Request){
  m:=s.store.Current()
  if m.ID==""||m.Bulk!=nil||s.activationBlocked(){fail(w,409,"SYNC_BUSY");return}
  targets:=dailyWarmTargets(m,body.Overview,body.Ranking)
+ // Existing keys need not consume one worker tick each. The worker still
+ // checks the current fingerprint before generating each missing target.
+ skipped:=0
+ if len(targets)>0{
+  ctx,cancel:=context.WithTimeout(r.Context(),5*time.Second);defer cancel()
+  idx:=warmDayManifestIndex(m);pipe:=s.cache.client.Pipeline()
+  checks:=make([]func()int64,len(targets))
+  for i,t:=range targets{cmd:=pipe.Exists(ctx,s.cache.key(indexedWarmQuery(m,t,idx),t.shape));checks[i]=cmd.Val}
+  if _,e:=pipe.Exec(ctx);e!=nil{fail(w,503,"REDIS_CACHE_WRITE_FAILED");return}
+  if s.store.Current().ID!=m.ID{fail(w,409,"SNAPSHOT_CHANGED");return}
+  missing:=make([]warmTarget,0,len(targets))
+  for i,t:=range targets{if checks[i]()>0{skipped++}else{missing=append(missing,t)}}
+  targets=missing
+ }
  id:="daily-"+time.Now().UTC().Format("20060102T150405.000000000")
- if !s.warmControl.start(id,targets){fail(w,409,"DAILY_WARM_ACTIVE");return}
- s.jobs.stopWarm()
+ if !s.warmControl.start(id,targets,skipped){fail(w,409,"DAILY_WARM_ACTIVE");return}
+ s.jobs.mu.Lock();if s.jobs.warmCancel!=nil{s.jobs.warmCancel()};s.jobs.mu.Unlock()
  s.queueWarm(m)
  writeJSON(w,202,s.warmControl.view())
 }
@@ -128,6 +167,10 @@ func(s *Server) runDailyWarmStep(ctx context.Context,m Manifest)bool{
  if reason:=s.warmBlockReason(m);reason!=""{wait(reason);e=context.Canceled}else{
   _,skipped,e=s.cache.getCached(work,adminCacheQuery(m,t.q,t.shape),t.shape)
   if e!=nil{e=errWarmCacheWrite}else if !skipped{e=s.fillWarmTarget(work,m,t)}
+ }
+ if e==nil{
+  current:=s.store.Current()
+  if current.ID!=m.ID&&s.cache.key(adminCacheQuery(current,t.q,t.shape),t.shape)!=s.cache.key(adminCacheQuery(m,t.q,t.shape),t.shape){wait("SNAPSHOT_CHANGED");return true}
  }
  c.mu.Lock();defer c.mu.Unlock()
  if c.generation!=generation||c.index!=index{return true}

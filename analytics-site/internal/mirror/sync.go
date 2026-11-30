@@ -43,6 +43,7 @@ type Syncer struct{
  derivedRebuilding bool
  identityChecking bool
  activationPending bool
+ beforeSync func()
 }
 func NewSyncer(store *Store,source Source,cfg config.Config,historyDays int)*Syncer{
 	s:=&Syncer{Store:store,Source:source,cfg:cfg,HistoryDays:historyDays,trigger:make(chan struct{},1)};s.loadRuns()
@@ -171,7 +172,8 @@ func(s *Syncer) Once(ctx context.Context)(Manifest,error){
 // tests. Only the real source and clock are selected by the public entry.
 func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(m Manifest,err error){
 	s.mu.Lock();if s.status.Running||s.status.Paused||s.status.PGMaintenanceHold{s.mu.Unlock();return s.Store.Current(),errors.New("sync busy or paused")}
-	s.status.Running=true;s.status.LastStarted=time.Now().Unix();cfg:=s.cfg;s.mu.Unlock()
+	s.status.Running=true;s.status.LastStarted=time.Now().Unix();cfg:=s.cfg;before:=s.beforeSync;s.mu.Unlock()
+ if before!=nil{before()}
 	defer func(){
   s.mu.Lock();s.status.Running=false;s.status.LastFinished=time.Now().Unix()
   result:="success";if err!=nil{result="failed";s.status.LastError=scrub(err.Error())}else{s.status.LastError=""}
