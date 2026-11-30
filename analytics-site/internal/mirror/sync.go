@@ -195,6 +195,7 @@ func(s *Syncer) once(ctx context.Context,source bulkSource,now func()time.Time)(
 		spec:=specs[kind];p:=progress[kind];upper:=cutoff*spec.Scale
 		if p.New.Stamp==0{p.New=Cursor{Stamp:old.CoverageStart*spec.Scale}}
 		page,e:=source.Pull(ctx,kind,"created",p.New,upper,batchSize);if e!=nil{return old,e}
+		p=observeCreatedPage(p,page,spec.Scale)
 		batches[kind]=append(batches[kind],page.Rows...);p.New=page.Next;p.AsOf=p.New.Stamp/spec.Scale;total+=len(page.Rows)
 		// Keep a frozen repair cursor until every page in the correction range
 		// is read. For tasks use updated_at to capture old task state changes.
@@ -292,6 +293,7 @@ type BulkCheckpoint struct{
  Rows int `json:"rows"`
  Pages int `json:"pages"`
  KindRows [4]int `json:"kind_rows"`
+ LastCreatedPositions [4]Cursor `json:"last_created_positions,omitempty"`
  BatchSize int `json:"batch_size"`
  Budget EngineBudget `json:"budget"`
  Catchup bool `json:"catchup,omitempty"`
@@ -534,6 +536,7 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
     next.TaskRepairCursor=page.Next;next.TaskRepairDone=page.Exhausted
    }else{
     next.Cursor=page.Next
+    if len(page.Positions)>0{next.LastCreatedPositions[index]=page.Positions[len(page.Positions)-1]}
     if page.Exhausted{
      next.KindIndex++
      if next.KindIndex<len(kinds){next.Cursor=Cursor{Stamp:fromUnix*specs[kinds[next.KindIndex]].Scale}}else{next.Cursor=Cursor{}}
@@ -579,6 +582,19 @@ func (s *Syncer) runBulk(ctx context.Context, source bulkSource, fromUnix, toUni
  if err=checkFree(s.Store.Root);err!=nil{return total,err}
  s.mu.Lock();s.status.Bulk.Phase="publish";s.mu.Unlock()
  progress,asOf,coverage:=bulkCoverage(old,fromUnix,cp.CertifiedEnd)
+ // Only the completed created-time stream changes empty-tail evidence.
+ for i,kind:=range kinds{
+  p:=progress[kind];scale:=specs[kind].Scale;last:=cp.LastCreatedPositions[i]
+  if last.Stamp>0&&last.Stamp/scale>p.LastCreatedAt{p.LastCreatedAt=last.Stamp/scale}
+  if p.New.ID==0&&p.New.Stamp==cp.CertifiedEnd*scale{
+   if last.Stamp>0&&last.Stamp<p.New.Stamp{p.EmptyTail=last}else if cp.KindRows[i]==0{
+    tail:=Cursor{Stamp:fromUnix*scale}
+    if prev:=old.Progress[kind];prev.EmptyTail.Stamp>0&&prev.EmptyTail.Stamp<=tail.Stamp&&prev.New.Stamp>=tail.Stamp{tail=prev.EmptyTail}
+    p.EmptyTail=tail
+   }else{p.EmptyTail=Cursor{}} // old resumed checkpoints lack provenance
+  }
+  progress[kind]=p
+ }
  if cp.Catchup{
   if !cp.TaskRepairDone||cp.TaskRepairCursor!=(Cursor{Stamp:cp.CertifiedEnd}){return total,errors.New("task updated_at phase not complete")}
   // Only the final publication certifies task update progress. Changes to
@@ -619,6 +635,7 @@ func bulkCoverage(old Manifest, fromUnix, toUnix int64) (map[string]Progress, in
 		if fromUnix*scale <= stamp && toUnix*scale > stamp {
 			p.New = Cursor{Stamp: toUnix * scale}
 			p.AsOf = toUnix
+            p.EmptyTail=Cursor{}
 			progress[kind] = p
 		}
 		if p.AsOf < minAsOf {

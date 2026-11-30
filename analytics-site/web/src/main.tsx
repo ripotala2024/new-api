@@ -209,9 +209,10 @@ function Ops({status,reload,reportError,toast}:any){
     })}</div>
    </Panel>
    <Panel title="各数据集同步水位">
-    <div className="overflow-x-auto"><table><thead><tr><th>分类</th><th>新增水位（原始时间戳）</th><th>源 ID</th><th>修正游标</th><th>修正截止</th><th>历史回扫</th><th>已覆盖至</th></tr></thead><tbody>{syncKinds.map(key=>{
+    <p className="px-5 py-3 text-xs text-muted">成功空扫描仍保存扫描水位；空尾起点与最后观察到的新增记录独立记录，不能作为跨库数据完整性证明。</p>
+    <div className="overflow-x-auto"><table><thead><tr><th>分类</th><th>新增水位（原始时间戳）</th><th>源 ID</th><th>修正游标</th><th>修正截止</th><th>历史回扫</th><th>扫描至</th><th>最后新增记录</th><th>新增扫描空尾起点</th></tr></thead><tbody>{syncKinds.map(key=>{
      const p=snap.progress?.[key]||{}
-     return <tr key={key}><td>{catName[key]}</td><td className="num">{pretty(p.new?.stamp)}</td><td>{pretty(p.new?.id)}</td><td>{key==='task'?<><span>{date(p.repair?.stamp)}</span><div className="text-[10px] text-muted">updated_at · ID {pretty(p.repair?.id)}</div></>:pretty(p.repair?.stamp)}</td><td>{pretty(p.repair_end)}</td><td>{date(p.history_checked_at)}</td><td>{date(p.as_of)}</td></tr>
+     return <tr key={key}><td>{catName[key]}</td><td className="num">{pretty(p.new?.stamp)}</td><td>{pretty(p.new?.id)}</td><td>{key==='task'?<><span>{date(p.repair?.stamp)}</span><div className="text-[10px] text-muted">updated_at · ID {pretty(p.repair?.id)}</div></>:pretty(p.repair?.stamp)}</td><td>{pretty(p.repair_end)}</td><td>{date(p.history_checked_at)}</td><td>{date(p.as_of)}</td><td>{date(p.last_created_at)}</td><td>{p.empty_tail?.stamp>0?<span className="text-amber-700">{date(Math.floor(p.empty_tail.stamp/(key==='drawing'?1000:1)))}</span>:"—"}</td></tr>
     })}</tbody></table></div>
    </Panel>
   </div>

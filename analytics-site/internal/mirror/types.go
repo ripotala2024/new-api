@@ -37,6 +37,9 @@ type Progress struct {
 	HistoryCheckedAt int64 `json:"history_checked_at"`
 	AsOf int64 `json:"as_of"`
 	HandoffFrom int64 `json:"handoff_from,omitempty"`
+ // Native exclusive cursor at the beginning of the observed empty suffix.
+ EmptyTail Cursor `json:"empty_tail,omitempty"`
+ LastCreatedAt int64 `json:"last_created_at,omitempty"`
 }
 type Row struct {
 	ID int64 `json:"id"`
